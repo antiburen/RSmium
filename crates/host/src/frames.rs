@@ -439,9 +439,9 @@ impl Processes {
             if let Some((_, c)) = f.nav.take() {
                 c.cancel();
             }
-            f.pending_load = true;
         }
         self.forget_page(top, page);
+        // Solo si se esperaba su carga: un marco ya cargado no vuelve a disparar `load`.
         self.notify_loaded(id);
         if let Some(t) = self.pages.get_mut(&top) {
             // El motivo en la consola: sin el no hay forma de saber por que fallo un marco ajeno.
@@ -859,9 +859,13 @@ impl Processes {
             if unchanged {
                 continue;
             }
-            p.tree.sent_tree = Some((doc, view.clone()));
-            let TreeView { self_index, top, parent, children, same_top, same_parent, same_children } = view;
-            self.send_page(page, ToRenderer::FrameTree { page, doc, self_index, top, parent, children, same_top, same_parent, same_children });
+            let TreeView { self_index, top, parent, children, same_top, same_parent, same_children } = view.clone();
+            // Lo que no sale no se da por dicho: se repite en el siguiente cambio.
+            if self.send_page(page, ToRenderer::FrameTree { page, doc, self_index, top, parent, children, same_top, same_parent, same_children })
+                && let Some(p) = self.pages.get_mut(&page)
+            {
+                p.tree.sent_tree = Some((doc, view));
+            }
         }
     }
 
@@ -1100,7 +1104,8 @@ impl Processes {
         };
         let (doc, origin) = (dest.doc, from.origin.serialize());
         let Some(ports) = self.ports.translate(page, to, ports) else { return };
-        self.send_page(to, ToRenderer::FrameMessage { page: to, doc, source, origin, data, ports });
+        let Some(sender_host) = self.pages.get(&page).map(|p| p.host) else { return };
+        self.send_page_from(sender_host, to, ToRenderer::FrameMessage { page: to, doc, source, origin, data, ports });
     }
 
     /// Mensaje para un puerto que esta en otra ventana. Solo llega si el navegador dio ese
@@ -1109,7 +1114,8 @@ impl Processes {
         let Some((to, port)) = self.ports.target(page, port) else { return };
         let Some(doc) = self.pages.get(&to).map(|p| p.doc) else { return };
         let Some(ports) = self.ports.translate(page, to, ports) else { return };
-        self.send_page(to, ToRenderer::PortMessage { page: to, doc, port, data, ports });
+        let Some(sender_host) = self.pages.get(&page).map(|p| p.host) else { return };
+        self.send_page_from(sender_host, to, ToRenderer::PortMessage { page: to, doc, port, data, ports });
     }
 
     // ---- sonido ----
@@ -1564,15 +1570,15 @@ impl Processes {
         let now = Instant::now();
         let send = |s: &mut Self, page: PageId, event: InputEvent| {
             if matches!(event, InputEvent::MouseDown { .. } | InputEvent::Key { pressed: true, .. } | InputEvent::Text { .. })
-                && let Some(p) = s.pages.get_mut(&page)
+                && let Some(p) = s.pages.get_mut(&page).filter(|p| p.sees_current())
             {
                 (p.last_input, p.activated) = (Some(now), Some(p.doc));
             }
-            s.send_page(page, ToRenderer::Input { page, event });
+            s.send_input(page, event);
         };
         let enter = |s: &mut Self, page: PageId, out: &mut Vec<PageEvent>| {
             if page != pointer {
-                s.send_page(pointer, ToRenderer::Input { page: pointer, event: InputEvent::MouseLeave {} });
+                s.send_input(pointer, InputEvent::MouseLeave {});
                 if let Some(t) = s.pages.get_mut(&top) {
                     t.tree.pointer = Some(page);
                 }

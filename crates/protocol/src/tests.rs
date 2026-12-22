@@ -65,10 +65,10 @@ fn samples_to_renderer() -> Vec<ToRenderer> {
             error: None,
             body: Some(BodyTiming { response_end: 90, transfer_size: 1300, encoded_body_size: 1000, decoded_body_size: 4000 }),
         },
-        ToRenderer::Input { page: 1, event: InputEvent::MouseDown { button: MouseButton::Left, x: 3, y: -4, clicks: 2, mods: mods() } },
-        ToRenderer::Input { page: 1, event: InputEvent::Wheel { x: 1, y: 2, dx: 0.0, dy: -1.5, precise: true, mods: mods() } },
-        ToRenderer::Input { page: 1, event: InputEvent::ImePreedit { text: "ñá".into(), cursor: Some(2) } },
-        ToRenderer::Input { page: 1, event: InputEvent::MouseLeave {} },
+        ToRenderer::Input { page: 1, doc: 1, event: InputEvent::MouseDown { button: MouseButton::Left, x: 3, y: -4, clicks: 2, mods: mods() } },
+        ToRenderer::Input { page: 1, doc: 1, event: InputEvent::Wheel { x: 1, y: 2, dx: 0.0, dy: -1.5, precise: true, mods: mods() } },
+        ToRenderer::Input { page: 1, doc: 1, event: InputEvent::ImePreedit { text: "ñá".into(), cursor: Some(2) } },
+        ToRenderer::Input { page: 1, doc: 1, event: InputEvent::MouseLeave {} },
         ToRenderer::Resize { page: 1, width: 10, height: 20, scale: 2.0 },
         ToRenderer::Visibility { page: 1, visible: false },
         ToRenderer::Find { page: 1, find_id: 3, text: "hola".into(), forward: true, match_case: false, find_next: true },
@@ -163,7 +163,7 @@ fn samples_to_browser() -> Vec<ToBrowser> {
     vec![
         ToBrowser::Hello { version: PROTOCOL_VERSION },
         ToBrowser::Pong { seq: 5 },
-        ToBrowser::FrameReady { page: 1, surface: 2, buffer: 0, seq: 1, damage: vec![Rect::new(0, 0, 10, 10)] },
+        ToBrowser::FrameReady { page: 1, doc: 1, surface: 2, buffer: 0, seq: 1, damage: vec![Rect::new(0, 0, 10, 10)] },
         ToBrowser::TitleChanged { page: 1, doc: 2, title: "Titulo".into() },
         ToBrowser::FaviconChanged { page: 1, doc: 2, width: 2, height: 1, rgba: Bytes(vec![0; 8]) },
         ToBrowser::CursorChanged { page: 1, cursor: Cursor::Hand },
@@ -353,9 +353,9 @@ fn version_and_tags() {
 #[test]
 fn semantic_validation() {
     let bad = [
-        ToBrowser::FrameReady { page: 1, surface: 1, buffer: 2, seq: 0, damage: vec![] },
-        ToBrowser::FrameReady { page: 1, surface: 1, buffer: 0, seq: 0, damage: vec![Rect::new(0, 0, -5, 3)] },
-        ToBrowser::FrameReady { page: 1, surface: 1, buffer: 0, seq: 0, damage: vec![Rect::new(0, 0, 1, 1); 65] },
+        ToBrowser::FrameReady { page: 1, doc: 1, surface: 1, buffer: 2, seq: 0, damage: vec![] },
+        ToBrowser::FrameReady { page: 1, doc: 1, surface: 1, buffer: 0, seq: 0, damage: vec![Rect::new(0, 0, -5, 3)] },
+        ToBrowser::FrameReady { page: 1, doc: 1, surface: 1, buffer: 0, seq: 0, damage: vec![Rect::new(0, 0, 1, 1); 65] },
         ToBrowser::FaviconChanged { page: 1, doc: 1, width: 2, height: 2, rgba: Bytes(vec![0; 15]) },
         ToBrowser::FaviconChanged { page: 1, doc: 1, width: 1000, height: 1, rgba: Bytes(vec![0; 4000]) },
         ToBrowser::TitleChanged { page: 1, doc: 1, title: "x".repeat(5000) },

@@ -6,7 +6,7 @@
 #![forbid(unsafe_code)]
 
 use rsm_net::{Client, Config, Request};
-use rsm_protocol::{Bytes, FramePlacement, InputEvent, Modifiers, MouseButton, Rect, ReferrerPolicy, ToBrowser, ToRenderer, WindowRef};
+use rsm_protocol::{Bytes, FramePlacement, InputEvent, LoadState, Modifiers, MouseButton, Rect, ReferrerPolicy, ToBrowser, ToRenderer, WindowRef};
 use rsm_sys::sandbox;
 use rsm_url::Url;
 use rsmium::host::fonts::FontShare;
@@ -1280,6 +1280,22 @@ fn hostile_main() -> ! {
                 send(&form_to("_top", "http://127.0.0.3/directo".into(), false));
             }
             "caida" => std::process::exit(9),
+            "lento" => {
+                // Como un proceso que casi no tiene turno: gasta un poco de CPU de cuando en cuando y
+                // no contesta a los latidos hasta pasados 10 s (el plazo del vigilante es 3 s).
+                let cpu = || rsm_sys::process::current_cpu_time().unwrap();
+                let end = std::time::Instant::now() + Duration::from_secs(10);
+                while std::time::Instant::now() < end {
+                    let spent = cpu() + Duration::from_millis(40);
+                    while cpu() < spent {}
+                    std::thread::sleep(Duration::from_secs(1));
+                }
+                send(&post(page, WindowRef::Parent {}, "*", "sigo aqui"));
+            }
+            "carga_y_cae" => {
+                send(&ToBrowser::LoadStateChanged { page, doc, state: LoadState::Complete, progress: 1.0 });
+                std::process::exit(9);
+            }
             "colgado" => std::thread::sleep(Duration::from_secs(120)),
             "parpadeo" => std::thread::sleep(Duration::from_secs(120)),
             // "hambre_arranque": solo se prueba el arranque; despues no responde.
@@ -1332,9 +1348,9 @@ fn hostile_main() -> ! {
             // "pestana_ocupada": oculta, encadena tareas largas (8 s: mas que el plazo del vigilante
             // y que lo que tarda en responder un proceso que solo esperaba CPU) en los latidos 1 a 3
             // y despues en uno de cada tres; en los demas responde enseguida.
-            // "pestana_tardia": como la ocupada, pero las tareas de los latidos 1 y 2 duran 5,5 s:
-            // con la prioridad devuelta (a los 3 s) responde 2,5 s despues, tarde para un proceso
-            // que solo esperaba CPU (mas de un cuarto del plazo) pero dentro del plazo.
+            // "pestana_tardia": como la ocupada, pero la tarea del latido 1 sigue 2,5 s despues de que
+            // le devuelvan la prioridad (tarde para un proceso que solo esperaba CPU, mas de un
+            // cuarto del plazo) y la del latido 2 dura 5,5 s.
             Ok(ToRenderer::Visibility { visible: false, .. }) if matches!(scenario.as_str(), "pestana_ocupada" | "pestana_tardia") && !framed => {
                 busy_pings = Some(0)
             }
@@ -1342,7 +1358,15 @@ fn hostile_main() -> ! {
                 let k = busy_pings.unwrap_or_default() + 1;
                 busy_pings = Some(k);
                 if scenario == "pestana_tardia" {
-                    if k <= 2 {
+                    if k == 1 {
+                        // Desde la subida, no desde el latido: con el equipo ocupado el navegador
+                        // puede darla tarde. El tope es por si no la da (ya la tuvo antes).
+                        let end = std::time::Instant::now() + Duration::from_secs(20);
+                        while background() && std::time::Instant::now() < end {
+                            std::thread::sleep(Duration::from_millis(20));
+                        }
+                        std::thread::sleep(Duration::from_millis(2500));
+                    } else if k == 2 {
                         std::thread::sleep(Duration::from_millis(5500));
                     }
                 } else if k <= 3 || k.is_multiple_of(3) {
@@ -1369,6 +1393,9 @@ fn hostile_main() -> ! {
             }
             Ok(ToRenderer::FrameLoaded { frame, .. }) => {
                 say(format!("cargado {frame}"));
+            }
+            Ok(ToRenderer::Input { event: InputEvent::MouseDown { .. }, .. }) if scenario == "carga_y_cae" => {
+                say("clic visto".into());
             }
             Ok(ToRenderer::CookieReply { request, cookies, .. }) => {
                 say(format!("cookies {request}={cookies}"));
@@ -1549,6 +1576,19 @@ fn crashed_or_hung_frame_does_not_take_the_tab_down() {
     }
 }
 
+/// El proceso de un marco que ya habia cargado cae: su elemento no vuelve a disparar `load` (como
+/// en Chrome, que no lo dispara al perder el proceso de un marco).
+#[test]
+fn a_frame_lost_after_loading_does_not_load_again() {
+    let (mut p, page, _a, _b) = hostile("carga_y_cae");
+    let mut seen = Seen::default();
+    assert!(console_has(&mut p, &mut seen, page, "El proceso de un marco"), "{:#?}", p.console(page));
+    // La pagina atiende en orden: cuando conteste a este clic ya habra contado todas las cargas.
+    click(&mut p, page, 300, 300);
+    assert!(console_has(&mut p, &mut seen, page, "clic visto"), "{:#?}", p.console(page));
+    assert_eq!(p.console(page).iter().filter(|l| l.contains("cargado 7")).count(), 1, "{:#?}", p.console(page));
+}
+
 fn frame_lost(p: &Processes, page: u32) -> bool {
     p.console(page).iter().any(|l| l.contains("El proceso de un marco"))
 }
@@ -1575,6 +1615,19 @@ fn starved_background_frame_is_not_taken_for_hung() {
     let (n, bg) = frame_priority(&p, page).expect("el marco sigue");
     assert!(n >= 2 && bg == Some(true), "{n} {bg:?}");
     assert!(!seen.events.iter().any(|e| matches!(e, PageEvent::Gone { .. } | PageEvent::Unresponsive { .. })), "{:?}", seen.events);
+}
+
+/// Un marco que se ve y tarda mucho mas que el plazo en contestar, pero va gastando CPU (poca), no
+/// esta colgado: con el equipo saturado un proceso sano puede ir asi.
+#[test]
+fn a_frame_starved_of_cpu_is_not_closed() {
+    let (mut p, page, _a, _b) = hostile("lento");
+    let mut seen = Seen::default();
+    let said = |p: &Processes| p.console(page).iter().any(|l| l.contains("sigo aqui"));
+    pump_progress(&mut p, &mut seen, page, Duration::from_secs(60), |p, _| said(p) || frame_lost(p, page));
+    assert!(!frame_lost(&p, page), "{:#?}", p.console(page));
+    assert!(said(&p), "{:#?}", p.console(page));
+    assert_eq!(p.frame_pages(page).len(), 1);
 }
 
 /// Lo mismo al arrancar: el proceso del marco no saluda mientras esta en segundo plano. Se le sube

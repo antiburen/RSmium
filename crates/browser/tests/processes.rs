@@ -2465,3 +2465,58 @@ fn cancelled_fetches_count_until_their_threads_end() {
     assert!(after.contains("despues None"), "{after}");
     assert!(p.violations.is_empty(), "{:?}", p.violations);
 }
+
+/// Lo tecleado mientras se veia un documento no le llega al siguiente, que aun no se ha pintado.
+#[test]
+fn una_tecla_no_llega_a_un_documento_que_no_se_ha_visto() {
+    use rsm_protocol::{InputEvent, Modifiers};
+    let (port, _log) = server();
+    let net = net();
+    let mut p = processes("engine_child_entry", vec![]);
+    let (head, _, _) = net.client.fetch(Request::navigate(Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap())).collect().unwrap();
+    let page = p
+        .create_page(PageOptions { key: SiteKey::for_url(&head.url, true), net: net.clone(), width: 320, height: 200, scale: 1.0, zoom: 1.0, visible: true })
+        .unwrap();
+    let show = |p: &mut Processes, name: &str| {
+        let body = format!(
+            "<!DOCTYPE html><body>{name}<script>onkeydown = e => document.title = '{name} ' + e.key; onbeforeunload = () => 1; document.title = '{name}'</script>"
+        );
+        let doc = p.load_document(page, &head, String::new(), 1).unwrap();
+        assert!(p.document_data(page, doc, body.as_bytes()));
+        p.document_end(page, doc, None);
+        doc
+    };
+    let key = |key| InputEvent::Key { key, scancode: 0, pressed: true, repeat: false, mods: Modifiers::default() };
+    // El plazo solo protege de un cuelgue.
+    let seen = |p: &mut Processes, doc| {
+        let end = Instant::now() + Duration::from_secs(60);
+        let mut evs = Vec::new();
+        while p.painted_doc(page) != Some(doc) && Instant::now() < end {
+            evs.extend(pump_until(p, Duration::from_millis(100), |e| matches!(e, PageEvent::Frame { .. })));
+        }
+        assert_eq!(p.painted_doc(page), Some(doc), "sin fotograma del documento");
+        evs
+    };
+    let first = show(&mut p, "uno");
+    seen(&mut p, first);
+    // Oculta no pinta: «dos» carga y corre su script, pero lo ultimo que se vio es «uno».
+    p.set_visible(page, false);
+    let second = show(&mut p, "dos");
+    let is = |what: &'static str| move |e: &PageEvent| matches!(e, PageEvent::Title { title, .. } if title == what);
+    let evs = pump_until(&mut p, Duration::from_secs(30), is("dos"));
+    assert!(evs.iter().any(is("dos")), "{evs:?}");
+    p.set_visible(page, true);
+    // Aun no se ha leido ningun fotograma de «dos»: se teclea viendo «uno».
+    assert_eq!(p.painted_doc(page), Some(first));
+    p.input(page, key(0x41));
+    let mut evs = seen(&mut p, second);
+    // Ni es un gesto para «dos»: con solo eso, cerrar no le pregunta.
+    assert!(!p.before_unload(page));
+    p.input(page, key(0x42));
+    evs.extend(pump_until(&mut p, Duration::from_secs(30), is("dos b")));
+    assert!(evs.iter().any(is("dos b")), "{evs:?}");
+    assert!(!evs.iter().any(is("dos a")), "{evs:?}");
+    // La de despues si (y confirma que el navegador sabe de sus oyentes).
+    assert!(p.before_unload(page));
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+}

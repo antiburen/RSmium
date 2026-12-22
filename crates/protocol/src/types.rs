@@ -78,6 +78,14 @@ wire_enum! {
     }
 }
 
+impl InputEvent {
+    /// Hace algo en el documento que se esta viendo (teclas, texto, botones, rueda). Seguir al raton
+    /// y el foco valen para cualquiera.
+    pub fn acts_on_document(&self) -> bool {
+        !matches!(self, InputEvent::MouseMove { .. } | InputEvent::MouseLeave {} | InputEvent::Focus { .. })
+    }
+}
+
 wire_unit_enum! {
     /// Destino de una peticion de subrecurso. Las navegaciones no van por aqui.
     pub enum Destination { Script = 0, Style = 1, Image = 2, Font = 3, Media = 4, Worker = 5, Manifest = 6, Empty = 7 }

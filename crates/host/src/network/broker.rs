@@ -4,7 +4,7 @@
 
 use rsm_net::{Body, CacheMode, CredentialsMode, Destination, Event, Fetch, Method, Mode, NetError, RedirectMode, ReferrerPolicy, Request};
 use rsm_protocol as p;
-use rsm_sys::ipc::{AsyncChannel, IpcError};
+use rsm_sys::ipc::{AsyncChannel, IpcError, Patience};
 use rsm_url::{Origin, Site, Url};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -56,6 +56,8 @@ impl Drop for ThreadSlot {
 }
 /// Espera maxima cuando la cola hacia el renderer esta llena.
 const BACKPRESSURE_LIMIT: Duration = Duration::from_secs(20);
+/// Cada cuanto se vuelve a intentar.
+const RETRY: Duration = Duration::from_millis(5);
 
 /// Lo que el navegador sabe del documento que pide.
 pub struct DocContext {
@@ -406,32 +408,33 @@ pub fn error_code(e: &NetError) -> p::NetErrorCode {
 }
 
 /// Envia con reintentos si la cola del renderer esta llena (el renderer no lee: se corta).
-pub(crate) fn send(chan: &AsyncChannel, m: &p::ToRenderer, deadline: &mut Option<Instant>) -> bool {
-    send_unless(chan, m, deadline, None)
+pub(crate) fn send(chan: &AsyncChannel, m: &p::ToRenderer, patience: &mut Option<Patience>) -> bool {
+    send_unless(chan, m, patience, None)
 }
 
 /// Como [`send`], pero no envia nada si `gone` esta puesto. Lo tiene tomado mientras encola: al
 /// ponerlo, el mensaje ya esta delante de lo que envie quien lo pone, o no sale.
-fn send_unless(chan: &AsyncChannel, m: &p::ToRenderer, deadline: &mut Option<Instant>, gone: Option<&Mutex<bool>>) -> bool {
+fn send_unless(chan: &AsyncChannel, m: &p::ToRenderer, patience: &mut Option<Patience>, gone: Option<&Mutex<bool>>) -> bool {
     let bytes = m.encode();
     loop {
         let held = gone.map(|g| g.lock().unwrap_or_else(PoisonError::into_inner));
         if held.as_ref().is_some_and(|g| **g) {
             return false;
         }
-        let sent = chan.send(bytes.clone());
+        let sent = chan.send_below(bytes.clone(), crate::host::delivery::BULK_CEILING);
         drop(held);
         match sent {
             Ok(()) => {
-                *deadline = None;
+                *patience = None;
                 return true;
             }
             Err(IpcError::QueueFull) => {
-                let d = *deadline.get_or_insert_with(|| Instant::now() + BACKPRESSURE_LIMIT);
-                if Instant::now() >= d {
+                // El plazo solo corre mientras corre el navegador (ver [`Patience`]).
+                let waiting = patience.get_or_insert_with(|| Patience::new(Instant::now()));
+                std::thread::sleep(RETRY);
+                if waiting.round(RETRY, Instant::now()) >= BACKPRESSURE_LIMIT {
                     return false;
                 }
-                std::thread::sleep(Duration::from_millis(5));
             }
             Err(_) => return false,
         }
@@ -535,25 +538,25 @@ pub fn pump(
     gone: &Mutex<bool>,
 ) {
     // Nada sale hacia el renderer una vez que el documento que la pidio se fue (`gone`).
-    let send = |chan: &AsyncChannel, m: &p::ToRenderer, deadline: &mut Option<Instant>| send_unless(chan, m, deadline, Some(gone));
+    let send = |chan: &AsyncChannel, m: &p::ToRenderer, patience: &mut Option<Patience>| send_unless(chan, m, patience, Some(gone));
     let cancel = fetch.canceller();
-    let end = |deadline: &mut Option<Instant>| {
-        send(&chan, &p::ToRenderer::NetEnd { page, request, error: None, body: None }, deadline);
+    let end = |patience: &mut Option<Patience>| {
+        send(&chan, &p::ToRenderer::NetEnd { page, request, error: None, body: None }, patience);
         cancel.cancel();
     };
     // Hasta la cabecera no se entrega nada.
     let mut gate = Gate::Withhold;
-    let mut deadline = None;
-    let data = |d: &[u8], deadline: &mut Option<Instant>| {
-        d.chunks(p::limits::MAX_DATA_CHUNK).all(|c| send(&chan, &p::ToRenderer::NetData { page, request, data: p::Bytes(c.to_vec()) }, deadline))
+    let mut patience = None;
+    let data = |d: &[u8], patience: &mut Option<Patience>| {
+        d.chunks(p::limits::MAX_DATA_CHUNK).all(|c| send(&chan, &p::ToRenderer::NetData { page, request, data: p::Bytes(c.to_vec()) }, patience))
     };
     // Decide una respuesta en olfateo: envia la cabecera y, si pasa, lo retenido.
-    let release = |gate: &mut Gate, allow: bool, deadline: &mut Option<Instant>| -> bool {
+    let release = |gate: &mut Gate, allow: bool, patience: &mut Option<Patience>| -> bool {
         let Gate::Sniff { head, raw_type, held, timing, .. } = std::mem::replace(gate, if allow { Gate::Open } else { Gate::Withhold }) else { return true };
         let head = decided_head(head, &raw_type, allow);
         let timing = crate::timing::resource_timing(&timing, !allow);
-        let ok = send(&chan, &p::ToRenderer::NetResponse { page, request, head, timing }, deadline);
-        ok && (!allow || held.iter().all(|d| data(d, deadline)))
+        let ok = send(&chan, &p::ToRenderer::NetResponse { page, request, head, timing }, patience);
+        ok && (!allow || held.iter().all(|d| data(d, patience)))
     };
     let mut fetch = fetch;
     let mut joined = Coalescer::default();
@@ -565,7 +568,7 @@ pub fn pump(
                 // Nada mas en el plazo: sale lo juntado.
                 None if left.is_zero() => {
                     if let Some(d) = joined.take(Instant::now())
-                        && !data(&d, &mut deadline)
+                        && !data(&d, &mut patience)
                     {
                         if let Some(e) = log.as_mut() {
                             e.error("el renderer no recibe");
@@ -598,7 +601,7 @@ pub fn pump(
         // Lo juntado sale antes que cualquier otra cosa (el fin, un error), en orden.
         if !matches!(ev, Event::Data(_) | Event::Progress { .. })
             && let Some(d) = joined.take(Instant::now())
-            && !data(&d, &mut deadline)
+            && !data(&d, &mut patience)
         {
             if let Some(e) = log.as_mut() {
                 e.error("el renderer no recibe");
@@ -632,10 +635,10 @@ pub fn pump(
                         gate = if allow { Gate::Open } else { Gate::Withhold };
                         let head = decided_head(head, &raw_type, allow);
                         let timing = crate::timing::resource_timing(&h.timing, !allow);
-                        let ok = send(&chan, &p::ToRenderer::NetResponse { page, request, head, timing }, &mut deadline);
+                        let ok = send(&chan, &p::ToRenderer::NetResponse { page, request, head, timing }, &mut patience);
                         if !allow {
                             if ok {
-                                end(&mut deadline)
+                                end(&mut patience)
                             } else {
                                 cancel.cancel()
                             }
@@ -646,7 +649,7 @@ pub fn pump(
                 }
             }
             Event::Data(d) => match &mut gate {
-                Gate::Open => joined.data(d, Instant::now()).is_none_or(|d| data(&d, &mut deadline)),
+                Gate::Open => joined.data(d, Instant::now()).is_none_or(|d| data(&d, &mut patience)),
                 Gate::Withhold => true,
                 Gate::Sniff { orb, held, .. } => {
                     let verdict = orb.feed(&d);
@@ -656,14 +659,14 @@ pub fn pump(
                             if let Some(e) = log.as_mut() {
                                 e.blocked("ORB: respuesta opaca no entregada");
                             }
-                            if release(&mut gate, false, &mut deadline) {
-                                end(&mut deadline)
+                            if release(&mut gate, false, &mut patience) {
+                                end(&mut patience)
                             } else {
                                 cancel.cancel()
                             }
                             break;
                         }
-                        Some(true) => release(&mut gate, true, &mut deadline),
+                        Some(true) => release(&mut gate, true, &mut patience),
                         None => true,
                     }
                 }
@@ -675,21 +678,21 @@ pub fn pump(
                     if !allow && let Some(e) = log.as_mut() {
                         e.blocked("ORB: respuesta opaca no entregada");
                     }
-                    if !release(&mut gate, allow, &mut deadline) {
+                    if !release(&mut gate, allow, &mut patience) {
                         break;
                     }
                 }
                 let body = Some(crate::timing::body_timing(&timing, matches!(gate, Gate::Withhold)));
-                send(&chan, &p::ToRenderer::NetEnd { page, request, error: None, body }, &mut deadline);
+                send(&chan, &p::ToRenderer::NetEnd { page, request, error: None, body }, &mut patience);
                 break;
             }
             Event::Error(e) => {
                 if matches!(e, rsm_net::NetError::Blocked(rsm_net::BlockReason::Csp))
                     && let Some(blocked) = csp.as_ref().and_then(|c| c.lock().ok()?.take())
                 {
-                    send(&chan, &p::ToRenderer::NetBlocked { page, request, blocked }, &mut deadline);
+                    send(&chan, &p::ToRenderer::NetBlocked { page, request, blocked }, &mut patience);
                 }
-                send(&chan, &p::ToRenderer::NetEnd { page, request, error: Some(error_code(&e)), body: None }, &mut deadline);
+                send(&chan, &p::ToRenderer::NetEnd { page, request, error: Some(error_code(&e)), body: None }, &mut patience);
                 break;
             }
         };

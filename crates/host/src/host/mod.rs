@@ -8,12 +8,14 @@
 
 mod autofill;
 mod coord;
+pub(crate) mod delivery;
 mod dialogs;
 pub use crate::embed;
 pub use crate::frames::storage_access;
 use crate::frames::{self, ports};
 pub use crate::graphics::gpu;
 use crate::graphics::{vsync, webgl};
+use crate::hang::{self, Silence};
 pub mod fonts;
 mod idb;
 pub mod isolation;
@@ -445,7 +447,7 @@ struct Counters {
 
 pub(crate) struct RendererHost {
     key: SiteKey,
-    process: Arc<SandboxedProcess>,
+    pub(crate) process: Arc<SandboxedProcess>,
     pub(crate) chan: Arc<AsyncChannel>,
     counters: Arc<Counters>,
     hello: bool,
@@ -453,6 +455,8 @@ pub(crate) struct RendererHost {
     closed_pages: HashSet<PageId>,
     ping: Option<(u32, Instant)>,
     last_ping: Instant,
+    /// Cuanto lleva sin contestar lo que se espera de el (el saludo o un Ping).
+    silence: Silence,
     seq: u32,
     hung: bool,
     quota: MessageQuota,
@@ -471,10 +475,12 @@ pub(crate) struct RendererHost {
     /// Sin paginas: termina al contestar al `Ping` de `retire_seq`, que va tras el ultimo
     /// `ClosePage` (los mensajes se atienden en orden: ya corrieron sus oyentes de salida y llego
     /// lo que enviaron), o en este momento si no contesta (colgado).
-    retiring: Option<Instant>,
+    retiring: Option<Silence>,
     retire_seq: Option<u32>,
     /// Respuestas de IndexedDB y Cache Storage que esperan sitio en su canal.
     storage: storage_out::StorageOut,
+    /// Documentos, respuestas y mensajes en orden que esperan sitio en su canal.
+    ordered: delivery::Ordered,
 }
 
 struct Surface {
@@ -497,6 +503,8 @@ pub(crate) struct PageState {
     pub(crate) content: Option<Arc<rsm_gfx::Image>>,
     /// La pagina ya pinto en la superficie actual (`content` no es solo lo que habia antes).
     drawn: bool,
+    /// Documento del ultimo fotograma recibido: el que el usuario ve. 0 sin ninguno.
+    shown: DocumentId,
     /// Donde `content` tapa los videos; se olvida lo que la pagina repinta.
     cover: Mutex<rsm_media::scale::Cover>,
     /// Videos que se componen por debajo de `content`, y los de la superficie que viene.
@@ -539,13 +547,21 @@ pub(crate) struct PageState {
     frozen: Frozen,
 }
 
+impl PageState {
+    /// Lo que el usuario haga va al documento actual. Si aun ve el anterior, el renderer lo descarta
+    /// y no es un gesto para el nuevo.
+    pub(crate) fn sees_current(&self) -> bool {
+        self.shown == 0 || self.shown == self.doc
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Frozen {
     No,
-    /// Pedido (en ese momento): lo que abriria medios o marcos no se atiende, por si el renderer
+    /// Pedido (y cuanto se lleva esperando): lo que abriria medios o marcos no se atiende, por si el renderer
     /// no llega a contestar; uno legitimo que lo enviase antes de recibir la orden no pierde nada,
     /// porque la pagina acaba congelada (y sus medios cerrados) o cerrada.
-    Asked(Instant),
+    Asked(Silence),
     /// Confirmado por el renderer.
     Yes,
 }
@@ -607,6 +623,8 @@ pub struct Processes {
     pub cache: crate::cache::CacheHub,
     /// WebSocket de las paginas (ver [`sockets`]).
     sockets: sockets::Sockets,
+    /// Lo que se apunta a cada renderer por lo que espera en orden.
+    accounts: delivery::Accounts,
     /// Contextos WebGL de las paginas (ver [`webgl`]).
     pub(crate) gl: webgl::GlRoutes,
 }
@@ -687,6 +705,7 @@ impl Processes {
             cache,
             coord: crate::coord::CoordHub::new(),
             sockets: sockets::Sockets::default(),
+            accounts: Default::default(),
             gl: webgl::GlRoutes::default(),
         }
     }
@@ -695,12 +714,18 @@ impl Processes {
         &self.cfg
     }
 
-    pub(crate) fn send(&self, host: u32, m: ToRenderer) -> bool {
-        self.hosts.get(&host).is_some_and(|h| h.chan.send(m.encode()).is_ok())
+    pub(crate) fn send(&mut self, host: u32, m: ToRenderer) -> bool {
+        self.deliver(host, &m, delivery::Payer::Receiver(host))
     }
 
-    pub(crate) fn send_page(&self, page: PageId, m: ToRenderer) -> bool {
-        self.pages.get(&page).is_some_and(|p| self.send(p.host, m))
+    pub(crate) fn send_page(&mut self, page: PageId, m: ToRenderer) -> bool {
+        self.pages.get(&page).map(|p| p.host).is_some_and(|host| self.send(host, m))
+    }
+
+    /// Como [`Self::send_page`], para lo que un renderer manda a otro: si espera, lo paga quien lo
+    /// manda.
+    pub(crate) fn send_page_from(&mut self, sender: u32, page: PageId, m: ToRenderer) -> bool {
+        self.pages.get(&page).map(|p| p.host).is_some_and(|host| self.deliver(host, &m, delivery::Payer::Sender(sender)))
     }
 
     /// Lanza el renderer de un sitio. Con el equipo saturado el aislamiento falla a veces con
@@ -779,6 +804,7 @@ impl Processes {
                 closed_pages: HashSet::new(),
                 ping: None,
                 last_ping: now,
+                silence: Silence::new(now),
                 seq: 0,
                 hung: false,
                 quota: MessageQuota::new(now, self.cfg.message_burst),
@@ -791,6 +817,7 @@ impl Processes {
                 retiring: None,
                 retire_seq: None,
                 storage: Default::default(),
+                ordered: Default::default(),
             },
         );
         self.by_key.insert(key.clone(), id);
@@ -825,6 +852,7 @@ impl Processes {
                 surface: None,
                 content: None,
                 drawn: false,
+                shown: 0,
                 cover: Mutex::default(),
                 videos: Vec::new(),
                 next_videos: None,
@@ -891,10 +919,10 @@ impl Processes {
         };
         if let Some(h) = self.hosts.get_mut(&p.host).filter(|_| empty) {
             // Lo que no conteste en el plazo de un renderer colgado no va a enviar ya nada.
-            h.retiring = Some(Instant::now() + self.cfg.hang_timeout);
+            h.retiring = Some(Silence::new(Instant::now()));
             h.seq = h.seq.wrapping_add(1);
             h.retire_seq = Some(h.seq);
-            let _ = h.chan.send(ToRenderer::Ping { seq: h.seq }.encode());
+            let _ = delivery::post(&h.chan, &ToRenderer::Ping { seq: h.seq });
         } else {
             self.update_priority(p.host);
         }
@@ -904,7 +932,7 @@ impl Processes {
     fn shutdown_host(&mut self, id: u32) {
         if let Some(h) = self.hosts.remove(&id) {
             self.idb.set_backlog(id, 0);
-            let _ = h.chan.send(ToRenderer::Shutdown {}.encode());
+            let _ = delivery::post(&h.chan, &ToRenderer::Shutdown {});
             if self.by_key.get(&h.key) == Some(&id) {
                 self.by_key.remove(&h.key);
             }
@@ -1000,7 +1028,7 @@ impl Processes {
         p.cover.get_mut().unwrap_or_else(|e| e.into_inner()).reset();
         p.surface = Some(Surface { id, shm, layout });
         let m = ToRenderer::Surface { page, surface: id, handle: handle.0, width: p.width, height: p.height };
-        let _ = h.chan.send(m.encode());
+        let _ = delivery::post(&h.chan, &m);
     }
 
     /// La pagina ya entrego un fotograma en su superficie actual. Tras crearla o cambiar de tamano,
@@ -1176,7 +1204,7 @@ impl Processes {
         self.media.close_page(page);
         self.cancel_dialog(page);
         if let Some(p) = self.pages.get_mut(&page) {
-            p.frozen = Frozen::Asked(Instant::now());
+            p.frozen = Frozen::Asked(Silence::new(Instant::now()));
         }
         self.send_page(page, ToRenderer::Freeze { page });
         self.set_visible(page, false);
@@ -1218,10 +1246,23 @@ impl Processes {
         }
         if let Some(p) = self.pages.get_mut(&page)
             && matches!(event, InputEvent::MouseDown { .. } | InputEvent::Key { pressed: true, .. } | InputEvent::Text { .. })
+            && p.sees_current()
         {
             (p.last_input, p.activated) = (Some(Instant::now()), Some(p.doc));
         }
-        self.send_page(page, ToRenderer::Input { page, event });
+        self.send_input(page, event);
+    }
+
+    /// Documento del ultimo fotograma recibido de `page`: el que el usuario ve.
+    pub fn painted_doc(&self, page: PageId) -> Option<DocumentId> {
+        self.pages.get(&page).map(|p| p.shown).filter(|&d| d != 0)
+    }
+
+    pub(crate) fn send_input(&mut self, page: PageId, event: InputEvent) {
+        let Some(p) = self.pages.get(&page) else { return };
+        // El que ve; si aun no ha visto ninguno, no hay otro al que pudiera ir dirigido.
+        let doc = self.painted_doc(page).unwrap_or(p.doc);
+        self.send_page(page, ToRenderer::Input { page, doc, event });
     }
 
     pub fn resize(&mut self, page: PageId, width: u32, height: u32, scale: f32) {
@@ -1464,7 +1505,7 @@ impl Processes {
                     let formats = [false, true].map(|incognito| (!incognito || any_incognito).then(|| self.media.renderer_formats(incognito)).flatten());
                     for h in self.hosts.values() {
                         if let Some(f) = &formats[usize::from(h.key.incognito)] {
-                            let _ = h.chan.send(ToRenderer::MediaFormats { formats: f.names().to_vec() }.encode());
+                            let _ = delivery::post(&h.chan, &ToRenderer::MediaFormats { formats: f.names().to_vec() });
                         }
                     }
                 }
@@ -1511,7 +1552,15 @@ impl Processes {
         self.before_unload_expired(out);
         self.keepalive.expire(Instant::now());
         self.start_queued();
-        let retired: Vec<u32> = self.hosts.iter().filter(|(_, h)| h.retiring.is_some_and(|t| now >= t)).map(|(&id, _)| id).collect();
+        let mut retired: Vec<u32> = Vec::new();
+        for (&id, h) in self.hosts.iter_mut() {
+            if let Some(silence) = &mut h.retiring {
+                silence.look(now, hang::cpu(&h.process));
+                if silence.hung(self.cfg.hang_timeout) {
+                    retired.push(id);
+                }
+            }
+        }
         for id in retired {
             self.shutdown_host(id);
         }
@@ -1520,18 +1569,21 @@ impl Processes {
         for (&id, h) in self.hosts.iter_mut() {
             // Esperando al usuario: no puede contestar; el plazo cuenta desde que conteste el.
             if asking.contains(&id) {
+                h.silence = Silence::new(now);
                 if let Some((seq, _)) = h.ping {
                     h.ping = Some((seq, now));
                 }
                 continue;
             }
-            // Sin Hello (arrancando) o sin respuesta al ultimo Ping dentro del plazo.
-            let late = if h.hello {
-                h.ping.is_some_and(|(_, sent)| now.duration_since(sent) > self.cfg.hang_timeout)
-            } else {
-                now.duration_since(h.last_ping) > self.cfg.hang_timeout * 2
-            };
-            if late && !h.hung && !h.boosted && h.boost_ok && h.background == Some(true) {
+            // Sin Hello (arrancando) o sin respuesta al ultimo Ping: fuera de plazo (`overdue`) y,
+            // ademas, sin que la falta de CPU lo explique (`late`; ver [`Silence::hung`]).
+            let limit = if h.hello { self.cfg.hang_timeout } else { self.cfg.hang_timeout * 2 };
+            let waiting = !h.hello || h.ping.is_some();
+            if waiting {
+                h.silence.look(now, hang::cpu(&h.process));
+            }
+            let (overdue, late) = (waiting && h.silence.overdue(limit), waiting && h.silence.hung(limit));
+            if overdue && !h.hung && !h.boosted && h.boost_ok && h.background == Some(true) {
                 // En segundo plano (prioridad ociosa) un proceso sano puede no recibir CPU mientras
                 // el equipo esta ocupado: no es un bloqueo. Vuelve a prioridad normal y el plazo
                 // empieza de nuevo, una sola vez por espera; al responder recupera la de segundo
@@ -1540,7 +1592,7 @@ impl Processes {
                 h.restores += 1;
                 h.background = Some(false);
                 let _ = h.process.set_background(false);
-                h.last_ping = now;
+                h.silence = Silence::new(now);
                 if let Some((seq, _)) = h.ping {
                     h.ping = Some((seq, now));
                 }
@@ -1562,7 +1614,8 @@ impl Processes {
                     h.seq = h.seq.wrapping_add(1);
                     h.ping = Some((h.seq, now));
                     h.last_ping = now;
-                    let _ = h.chan.send(ToRenderer::Ping { seq: h.seq }.encode());
+                    h.silence = Silence::new(now);
+                    let _ = delivery::post(&h.chan, &ToRenderer::Ping { seq: h.seq });
                 }
                 _ => {}
             }
@@ -1585,12 +1638,15 @@ impl Processes {
             self.update_priority(id);
         }
         // Una pagina que no contesta a la orden de congelarse no se queda en la cache.
-        let unanswered: Vec<PageId> = self
-            .pages
-            .iter()
-            .filter(|(_, p)| matches!(p.frozen, Frozen::Asked(t) if now.duration_since(t) > self.cfg.freeze_timeout))
-            .map(|(&id, _)| id)
-            .collect();
+        let mut unanswered: Vec<PageId> = Vec::new();
+        for (&id, p) in self.pages.iter_mut() {
+            if let Frozen::Asked(silence) = &mut p.frozen {
+                silence.look(now, self.hosts.get(&p.host).and_then(|h| hang::cpu(&h.process)));
+                if silence.hung(self.cfg.freeze_timeout) {
+                    unanswered.push(id);
+                }
+            }
+        }
         for page in unanswered {
             if let Some(p) = self.pages.get_mut(&page) {
                 // Sigue sin poder abrir medios hasta que el navegador la cierre.
@@ -1611,6 +1667,7 @@ impl Processes {
                 self.kill_host(id, GoneReason::OutOfMemory, out);
             }
         }
+        self.evict_unread(out);
     }
 
     fn emit_hung(&mut self, host: u32, hung: bool, out: &mut Vec<PageEvent>) {
@@ -1639,6 +1696,7 @@ impl Processes {
                     h.hello = true;
                     h.boosted = false;
                     h.last_ping = now;
+                    h.silence = Silence::new(now);
                     // Si se le subio la prioridad para arrancar, vuelve a la que le toca.
                     self.update_priority(host_id);
                 }
@@ -1664,7 +1722,7 @@ impl Processes {
             ToBrowser::FontRequest { file } => {
                 h.font_requests += 1;
                 if h.font_requests > self.cfg.max_font_requests {
-                    let _ = h.chan.send(ToRenderer::FontData { file, shared: None }.encode());
+                    let _ = delivery::post(&h.chan, &ToRenderer::FontData { file, shared: None });
                 } else {
                     self.font_server.request(file, h.process.clone(), h.chan.clone());
                 }
@@ -1943,8 +2001,9 @@ impl Processes {
         let p = self.pages.get_mut(&page).expect("pagina existe");
         match m {
             B::VideoLayers { surface, videos, gl, .. } => p.next_videos = Some((surface, videos, gl)),
-            B::FrameReady { surface, buffer, damage, .. } => {
+            B::FrameReady { doc, surface, buffer, damage, .. } => {
                 let Some(s) = p.surface.as_ref().filter(|s| s.id == surface) else { return };
+                p.shown = doc;
                 if let Some((_, v, gl)) = p.next_videos.take_if(|n| n.0 == surface) {
                     p.videos = v;
                     p.gl = gl;
