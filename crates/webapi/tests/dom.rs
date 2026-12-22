@@ -320,6 +320,43 @@ fn los_nodos_de_un_registro_cuentan() {
 }
 
 #[test]
+fn el_valor_anterior_corto_de_un_registro_cuenta() {
+    // Mismo registro salvo `oldValue`: 1 B contra 60 B, cortos los dos (fuera del monton).
+    let make = |old: &str| {
+        format!(
+            "(() => {{ const t = document.createTextNode('{old}'); const mo = new MutationObserver(() => {{}});
+               mo.observe(t, {{ characterData: true, characterDataOldValue: true }});
+               for (let i = 0; i < 20000; i++) t.data = '{old}';
+               window.rs = mo.takeRecords(); mo.disconnect(); window.t = t; }})()"
+        )
+    };
+    let short = freed_per_record(&make("x"), 20_000);
+    let long = freed_per_record(&make(&"x".repeat(60)), 20_000);
+    assert!(long >= short + 55, "oldValue de 60 B: {long} bytes por registro; de 1 B: {short}");
+}
+
+#[test]
+fn los_nodos_quitados_de_un_registro_cuentan() {
+    // Mismo registro salvo los nodos quitados: 50 contra 1. Los nodos los sigue sujetando la
+    // pagina, asi que lo que se suelta de mas es la lista del registro (8 B por nodo).
+    let make = |k: usize| {
+        format!(
+            "(() => {{ const d = document.createElement('div'); window.keep = []; const mo = new MutationObserver(() => {{}});
+               mo.observe(d, {{ childList: true }}); const h = '<i></i>'.repeat({k});
+               window.rs = [];
+               for (let i = 0; i < 4000; i++) {{
+                 d.insertAdjacentHTML('beforeend', h); for (const n of d.childNodes) keep.push(n); mo.takeRecords();
+                 d.textContent = ''; rs.push(...mo.takeRecords());
+               }}
+               mo.disconnect(); window.d = d; }})()"
+        )
+    };
+    let one = freed_per_record(&make(1), 4000);
+    let fifty = freed_per_record(&make(50), 4000);
+    assert!(fifty >= one + 49 * 8 * 9 / 10, "50 nodos quitados: {fifty} bytes por registro; 1 nodo: {one}");
+}
+
+#[test]
 fn formularios() {
     let (mut w, sh) = window();
     check(

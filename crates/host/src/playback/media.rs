@@ -12,7 +12,7 @@
 
 use super::mediastream;
 use super::mixer::{Listener, Meter, Mixer, Notice};
-use crate::graphics::gpu::GpuHost;
+use crate::graphics::gpu::{GpuHost, GpuStatus};
 use crate::media;
 use rsm_media::mime::Formats;
 use rsm_media::scale::{Cover, Placement, compose};
@@ -34,8 +34,6 @@ use std::time::{Duration, Instant};
 /// Reproductores abiertos a la vez por pagina.
 pub const MAX_PLAYERS_PER_PAGE: usize = 48;
 
-/// Hilos `rsm-medios-mse` vivos (ver [`MediaHub::mse_threads`]).
-static MSE_THREADS: AtomicUsize = AtomicUsize::new(0);
 /// Memoria comprometida maxima de un proceso de medios.
 const MEMORY_LIMIT: usize = 2 << 30;
 /// Un proceso de medios sin reproductores se conserva este tiempo por si llega otro.
@@ -239,6 +237,8 @@ pub(crate) struct Inner {
     /// Alguna ventana del perfil (normal, incognito) se presenta por su proceso de GPU: solo
     /// entonces se decodifica H.264 alli (si no, nadie podria componer esos fotogramas).
     gpu_compositing: [AtomicBool; 2],
+    /// Hilos `rsm-medios-mse` vivos de este navegador (ver [`MediaHub::mse_threads`]).
+    mse_threads: Arc<AtomicUsize>,
 }
 
 /// Todos los reproductores del navegador.
@@ -556,6 +556,38 @@ impl Inner {
         };
         // HEVC no tiene otra via: se decodifica aunque ahora mismo no se componga por GPU.
         let hevc = codec == rsm_protocol::gpu::VIDEO_CODEC_HEVC;
+        // Y si su proceso de GPU aun arranca (el de incognito se lanza con la primera pagina), se
+        // espera a que termine, en otro hilo: los formatos ya anunciaron HEVC (los del perfil normal).
+        if hevc && let Some(g) = self.gpu(p.incognito).filter(|g| !g.running()) {
+            g.ensure_started();
+            if matches!(g.status(), GpuStatus::Starting) {
+                let (hub, waiting) = (self.clone(), p.clone());
+                let spawned = std::thread::Builder::new().name("gpu-espera-hevc".into()).spawn(move || {
+                    // Sin plazo propio: un arranque atascado lo da por caido `GpuHost`, que acaba
+                    // en `Unavailable` tras tres caidas.
+                    while matches!(g.status(), GpuStatus::Starting) && !waiting.closed() {
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                    if !waiting.closed() {
+                        hub.gpu_open_now(&waiting, codec, width, height, config);
+                    }
+                });
+                if spawned.is_err() {
+                    tell(p, ToMedia::GpuOpened { player: p.key, ok: false });
+                }
+                return;
+            }
+        }
+        self.gpu_open_now(p, codec, width, height, config);
+    }
+
+    fn gpu_open_now(self: &Arc<Self>, p: &Arc<Player>, codec: u8, width: u32, height: u32, config: Vec<u8>) {
+        let tell = |p: &Player, m: ToMedia| {
+            if let Some(proc) = &*lock(&p.process) {
+                let _ = proc.chan.send(m.encode());
+            }
+        };
+        let hevc = codec == rsm_protocol::gpu::VIDEO_CODEC_HEVC;
         let Some(gpu) = self.gpu(p.incognito).filter(|g| if hevc { g.dxva_hevc() } else { self.compositing(p.incognito) && g.dxva_h264() }) else {
             return tell(p, ToMedia::GpuOpened { player: p.key, ok: false });
         };
@@ -638,6 +670,7 @@ impl MediaHub {
                 hidden: Mutex::default(),
                 gpu: Mutex::new([None, None]),
                 gpu_compositing: [AtomicBool::new(false), AtomicBool::new(false)],
+                mse_threads: Arc::default(),
             }),
         }
     }
@@ -943,15 +976,17 @@ impl MediaHub {
         p.tell(MediaEvent::Origin { opaque: false });
         let i2 = inner.clone();
         inner.prewarm(host, MediaProfile::Strict);
-        let spawned = std::thread::Builder::new().name("rsm-medios-mse".into()).stack_size(512 << 10).spawn(move || {
-            MSE_THREADS.fetch_add(1, Ordering::AcqRel);
-            struct Gone;
-            impl Drop for Gone {
-                fn drop(&mut self) {
-                    MSE_THREADS.fetch_sub(1, Ordering::AcqRel);
-                }
+        // Se cuenta antes de lanzarlo: el hilo vive hasta que suelta `_gone`.
+        struct Gone(Arc<AtomicUsize>);
+        impl Drop for Gone {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::AcqRel);
             }
-            let _gone = Gone;
+        }
+        inner.mse_threads.fetch_add(1, Ordering::AcqRel);
+        let gone = Gone(inner.mse_threads.clone());
+        let spawned = std::thread::Builder::new().name("rsm-medios-mse".into()).stack_size(512 << 10).spawn(move || {
+            let _gone = gone;
             if let Err((code, why)) = mediastream::run_mse(&i2, &p, &rx)
                 && !p.closed()
             {
@@ -1166,10 +1201,10 @@ impl MediaHub {
         lock(&self.inner.processes).keys().filter(|k| k.1 == MediaProfile::Extensions).count()
     }
 
-    /// Hilos que alimentan reproductores de Media Source Extensions, de todos los navegadores
-    /// del proceso (pruebas y pagina de estado).
-    pub fn mse_threads() -> usize {
-        MSE_THREADS.load(Ordering::Acquire)
+    /// Hilos que alimentan reproductores de Media Source Extensions de este navegador (pruebas y
+    /// pagina de estado).
+    pub fn mse_threads(&self) -> usize {
+        self.inner.mse_threads.load(Ordering::Acquire)
     }
 
     /// Procesos de medios vivos: identificador, memoria privada y residente.

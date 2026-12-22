@@ -173,6 +173,25 @@ fn script(port: u16, incognito: bool) -> String {
     s
 }
 
+/// Un contexto pedido mientras el proceso de GPU arranca espera lo que tarde: con el equipo
+/// cargado arrancar lleva mas de 15 s, y antes el contexto se daba por perdido a los 15 s de
+/// reloj. `lento` tarda 20 s en saludar, avanzando (no es un arranque atascado).
+#[test]
+fn a_context_waits_for_a_slow_gpu_start() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    if !hardware() {
+        println!("OMITIDA: sin GPU de hardware");
+        return;
+    }
+    let port = server();
+    let s = format!("navegar http://127.0.0.1:{port}/\nesperar_carga\nesperar_titulo webgl: 180\ntitulo titulos.txt\nsalir\n");
+    let o = run("lento", &s, Some("lento"), false);
+    assert_eq!(o.code, 0);
+    assert_eq!(o.titles(), vec!["webgl:rojo".to_string()], "el contexto debe esperar al proceso de GPU");
+}
+
 #[test]
 fn draws_through_the_gpu_process_in_both_profiles() {
     if sandbox::is_sandboxed_child() {

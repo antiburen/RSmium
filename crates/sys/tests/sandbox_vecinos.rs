@@ -12,6 +12,15 @@ use rsm_sys::sandbox::{self, MediaProfile, SandboxConfig};
 use std::os::windows::io::AsHandle;
 use std::time::Duration;
 
+/// Dato que solo tienen los procesos de este binario, en la misma direccion en todos (ASLR
+/// reubica cada imagen una vez por arranque del sistema).
+static SECRETO: [u8; 32] = *b"rsm-vecino-secreto-0123456789abc";
+
+/// Hilos que barren PID a la vez en el atacante.
+const SCANNERS: u32 = 4;
+/// Hasta donde se barre: los PID de Windows rara vez pasan de unos cientos de miles.
+const MAX_PID: u32 = 1 << 19;
+
 /// Hijo: dice su PID y el TID de un hilo que crea el (sus hilos nuevos salen con la DACL por
 /// defecto de su token; el inicial, que el padre conoce, con la que le puso al crearlo); despues, por
 /// cada `abre <pid> <tid>`, contesta que derechos consigue sobre ese proceso y ese hilo; con
@@ -31,7 +40,45 @@ fn child_main() -> ! {
         let Ok(m) = chan.recv() else { std::process::exit(4) };
         let m = String::from_utf8_lossy(&m).into_owned();
         let mut it = m.split(' ');
-        match (it.next(), it.next().and_then(|p| p.parse().ok()), it.next().and_then(|t| t.parse().ok())) {
+        let verb = it.next();
+        if verb == Some("barre") {
+            // Barre PID hasta `para`, con varios hilos, y dice a cuantos leyo la memoria.
+            let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let address = std::hint::black_box(&SECRETO).as_ptr() as usize;
+            let threads: Vec<_> = (0..SCANNERS)
+                .map(|i| {
+                    let stop = stop.clone();
+                    std::thread::spawn(move || sandbox::scan_read_probe(address, &SECRETO, i, SCANNERS, MAX_PID, &stop))
+                })
+                .collect();
+            let _ = chan.send(b"barriendo");
+            let _ = chan.recv();
+            stop.store(true, std::sync::atomic::Ordering::Release);
+            let mut hits: Vec<u32> = threads.into_iter().flat_map(|t| t.join().unwrap_or_default()).collect();
+            hits.sort_unstable();
+            let _ = chan.send(format!("leidos {} {hits:?}", hits.len()).as_bytes());
+            continue;
+        }
+        if verb == Some("crea") {
+            let tag = it.next().unwrap_or("");
+            let r = sandbox::NamedProbe::create(tag);
+            let _ = chan.send(
+                match &r {
+                    Ok(_) => b"creado".to_vec(),
+                    Err(e) => format!("no creado: {e}").into_bytes(),
+                }
+                .as_slice(),
+            );
+            // Vive mientras viva el proceso.
+            std::mem::forget(r);
+            continue;
+        }
+        if verb == Some("nombres") {
+            let (e, s) = sandbox::NamedProbe::open(it.next().unwrap_or(""));
+            let _ = chan.send(format!("evento={} seccion={}", if e { "SI" } else { "no" }, if s { "SI" } else { "no" }).as_bytes());
+            continue;
+        }
+        match (verb, it.next().and_then(|p| p.parse().ok()), it.next().and_then(|t| t.parse().ok())) {
             (Some("abre"), Some(pid), Some(tid)) => {
                 let fmt = |v: Vec<(&str, bool)>| v.iter().map(|(n, ok)| format!("{n}={}", if *ok { "SI" } else { "no" })).collect::<Vec<_>>().join(",");
                 let r = format!("proceso:{} hilo:{}", fmt(sandbox::open_probe(pid, false)), fmt(sandbox::open_probe(tid, true)));
@@ -131,4 +178,97 @@ fn renderer_no_abre_la_gpu() {
 #[test]
 fn las_dos_gpu_tienen_appcontainer_propio() {
     assert_ne!(sandbox::gpu_config().app_container, sandbox::gpu_incognito_config().app_container);
+}
+
+/// Un vecino que barre PID mientras el navegador lanza otros procesos de su mismo perfil no llega
+/// a abrir ninguno: nacen ya con la DACL cerrada. Antes nacian con la de por defecto y se cerraban
+/// despues, y en ese hueco el vecino conseguia un handle que le seguia valiendo (leia la memoria
+/// de 39 de cada 300). Con la DACL desde el nacimiento no hay hueco que acertar: 0 siempre.
+fn no_hits_while_launching(label: &str, cfg: impl Fn() -> SandboxConfig) {
+    const VICTIMS: usize = 300;
+    let attacker = launch(cfg());
+    attacker.chan.send(b"barre").unwrap();
+    assert_eq!(attacker.chan.recv().unwrap(), b"barriendo");
+    let mut pids = Vec::with_capacity(VICTIMS);
+    for _ in 0..VICTIMS {
+        let v = launch(cfg());
+        pids.push(v.pid);
+        // Se termina en el acto: lo que cuenta es el momento de nacer.
+    }
+    attacker.chan.send(b"para").unwrap();
+    let r = String::from_utf8(attacker.chan.recv().unwrap()).unwrap();
+    println!("{label}: {r} (de {VICTIMS})");
+    assert!(r.starts_with("leidos 0 "), "{label}: un vecino leyo la memoria de procesos recien nacidos: {r}");
+    let _ = attacker.chan.send(b"fin");
+}
+
+#[test]
+fn ningun_renderer_se_abre_mientras_nace() {
+    no_hits_while_launching("renderer", SandboxConfig::default);
+}
+
+#[test]
+fn ningun_proceso_de_medios_se_abre_mientras_nace() {
+    no_hits_while_launching("medios estricto", || sandbox::media_config(MediaProfile::Strict));
+}
+
+type Profile = (&'static str, fn() -> SandboxConfig);
+
+/// Los objetos con nombre que un proceso crea sin descriptor no los abre ningun otro, ni de su
+/// mismo perfil: cada hijo tiene su SID de paquete y su espacio de nombres. Antes cada perfil
+/// compartia un AppContainer con nombre, y su directorio de objetos dejaba a todos los procesos
+/// del perfil abrir lo de los demas (y medios estricto y con extensiones compartian uno).
+#[test]
+fn los_objetos_con_nombre_no_los_abre_otro_proceso() {
+    let profiles: [Profile; 5] = [
+        ("renderer", SandboxConfig::default),
+        ("medios estricto", || sandbox::media_config(MediaProfile::Strict)),
+        ("medios con extensiones", || sandbox::media_config(MediaProfile::Extensions)),
+        ("gpu", sandbox::gpu_config),
+        ("gpu de incognito", sandbox::gpu_incognito_config),
+    ];
+    for (i, (vl, vc)) in profiles.iter().enumerate() {
+        let victim = launch(vc());
+        let tag = format!("{}-{i}-{}", std::process::id(), victim.pid);
+        victim.chan.send(format!("crea {tag}").as_bytes()).unwrap();
+        assert_eq!(victim.chan.recv().unwrap(), b"creado", "{vl}");
+        // Control: el propio proceso si los encuentra por su nombre.
+        victim.chan.send(format!("nombres {tag}").as_bytes()).unwrap();
+        assert_eq!(victim.chan.recv().unwrap(), b"evento=SI seccion=SI", "{vl}");
+        for (j, (al, ac)) in profiles.iter().enumerate() {
+            let attacker = launch(ac());
+            attacker.chan.send(format!("nombres {tag}").as_bytes()).unwrap();
+            let r = String::from_utf8(attacker.chan.recv().unwrap()).unwrap();
+            let _ = attacker.chan.send(b"fin");
+            println!("{vl} -> {al}{}: {r}", if i == j { " (mismo perfil)" } else { "" });
+            assert_eq!(r, "evento=no seccion=no", "{al} abre los objetos con nombre de {vl}");
+        }
+        let _ = victim.chan.send(b"fin");
+    }
+}
+
+/// Otro proceso del usuario de integridad baja (sin AppContainer: un navegador ajeno en modo
+/// protegido, un visor con sandbox flojo) no abre los hijos para nada que importe, aunque la
+/// DACL deje pasar al usuario: el proceso y su hilo inicial llevan la etiqueta media con
+/// `NO_READ_UP | NO_WRITE_UP | NO_EXECUTE_UP`. Sin ella heredarian la baja del token del hijo.
+#[test]
+fn un_proceso_de_integridad_baja_no_abre_los_hijos() {
+    const HARMLESS: [&str; 2] = ["consultar_poco", "esperar_y_leer_permisos"];
+    for (label, cfg) in [
+        ("renderer", SandboxConfig::default()),
+        ("medios estricto", sandbox::media_config(MediaProfile::Strict)),
+        ("medios con extensiones", sandbox::media_config(MediaProfile::Extensions)),
+        ("gpu", sandbox::gpu_config()),
+    ] {
+        let victim = launch(cfg);
+        for (what, id, thread) in [("proceso", victim.pid, false), ("hilo inicial", victim.main_tid, true)] {
+            let r = sandbox::open_probe_low_integrity(id, thread).expect("suplantacion de integridad baja");
+            println!("{label} {what}: {r:?}");
+            let opened: Vec<_> = r.iter().filter(|(n, ok)| *ok && !HARMLESS.contains(n)).map(|(n, _)| *n).collect();
+            assert!(opened.is_empty(), "{label}: un proceso de integridad baja abre su {what} con {opened:?}");
+        }
+        // Y la prueba no es vacia: el mismo proceso, sin bajar su integridad, si lo abre.
+        assert!(sandbox::open_probe(victim.pid, false).iter().any(|(n, ok)| *n == "todo" && *ok), "{label}");
+        let _ = victim.chan.send(b"fin");
+    }
 }

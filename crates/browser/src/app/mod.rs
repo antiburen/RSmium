@@ -3,6 +3,7 @@
 pub mod autofill;
 mod bfcache;
 pub mod cmd;
+mod legacy;
 pub mod nav;
 pub mod omnibox;
 mod pages;
@@ -303,6 +304,12 @@ pub fn run(opts: Options, started: Instant) -> i32 {
         Some(d) => Profile::open(&d),
         None => Profile::memory(),
     };
+    // Las pruebas no tocan el registro del usuario.
+    if let Some(d) = &profile_dir
+        && opts.test_script.is_none()
+    {
+        legacy::spawn_cleanup(d);
+    }
     let user_agent = opts.user_agent.map(crate::identity::UaVariant::user_agent);
     let client_hints = opts.client_hints.map(crate::identity::net_client_hints);
     let normal = net_context(&profile, false, user_agent.as_deref(), client_hints.as_ref());
@@ -551,11 +558,12 @@ impl App {
             self.s.gpu_hevc = hevc;
             self.s.procs.media.refresh_formats();
         }
-        // Cada video, en la GPU solo si el navegador lo compone debajo de una ventana por GPU.
+        // Cada video, en la GPU solo si el navegador lo compone debajo de una ventana por GPU (la
+        // de incognito, en su propio proceso de GPU).
         let shown: Vec<(rsm_protocol::PageId, rsm_protocol::PlayerId)> = self
             .windows
             .iter()
-            .filter(|w| !w.incognito && w.gpu.is_some())
+            .filter(|w| w.gpu.is_some())
             .filter_map(|w| w.tab().page)
             .flat_map(|page| self.s.procs.videos(page).iter().map(move |v| (page, v.player)))
             .collect();
@@ -781,6 +789,8 @@ impl App {
             }
             self.s.downloads.retain(|d| !d.incognito);
             self.s.closed.retain(|c| !c.incognito);
+            // Su proceso de GPU tambien: la proxima sesion de incognito empieza con uno nuevo.
+            self.s.procs.gpu_incognito.shutdown();
         }
         self.session_dirty = true;
     }

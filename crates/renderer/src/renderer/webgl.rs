@@ -15,9 +15,12 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 pub const ENV_NO_WEBGL2: &str = "RSM_SIN_WEBGL2";
 use std::time::{Duration, Instant};
 
-/// Espera maxima por una respuesta (el navegador contesta siempre, aunque sea con contexto
-/// perdido; esto solo cubre un navegador que no contesta).
-const REPLY_TIMEOUT: Duration = Duration::from_secs(20);
+/// Espera maxima por una respuesta. El navegador contesta siempre, aunque sea con contexto
+/// perdido, y mientras su proceso de GPU arranca hace esperar al mensaje lo que tarde: con el
+/// equipo cargado mas de 20 s, y el arranque solo se da por caido sin avanzar en 15 s o pasados
+/// 180 s, con tres intentos (`rsm-host`, `graphics/gpu.rs`). Esto solo cubre un navegador que no
+/// contesta, asi que queda por encima de todo eso; un plazo menor perdia contextos sanos.
+const REPLY_TIMEOUT: Duration = Duration::from_secs(600);
 /// Cuanto vale la respuesta a "hay WebGL".
 const PROBE_TTL: Duration = Duration::from_secs(5);
 

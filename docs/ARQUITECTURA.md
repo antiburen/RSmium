@@ -14,6 +14,20 @@
 Las paginas se pintan en memoria compartida que el navegador compone. Un renderer caido deja
 la pestana en error sin afectar al resto.
 
+## Aislamiento entre procesos del sandbox
+Cada hijo (renderer, medios, GPU) tiene su propio AppContainer: un SID de paquete aleatorio, sin perfil, y su
+propio directorio de objetos con nombre (`\Sessions\<n>\AppContainerNamedObjects\<SID>`), que crea el navegador
+y entrega al token del hijo. El token se hace con `NtCreateLowBoxToken` de ntdll, que no esta documentada: es
+el camino lowbox de Chromium (`CreateLowBoxToken` y `CreateLowBoxObjectDirectory` en `sandbox/win`), usado alli
+desde Windows 8. Probado en Windows 11 (10.0.26300). Si esa llamada o cualquier otro paso falla, el hijo no se
+lanza (`sys/src/sandbox.rs`, `launch`). Cuesta unos 30 µs por proceso (un perfil de AppContainer costaba 20 ms)
+y no deja nada si el navegador se cae: los directorios son objetos temporales del nucleo. Ningun ACL puede
+nombrar un SID de paquete fijo.
+
+El proceso, su hilo inicial y lo que crea nacen con una DACL que solo admite a SYSTEM, al navegador y a ese
+hijo, con etiqueta de integridad media (`NO_READ_UP | NO_WRITE_UP | NO_EXECUTE_UP`). Ni otro hijo del mismo
+tipo ni otro proceso de integridad baja del usuario pueden abrirlos (`sys/tests/sandbox_vecinos.rs`).
+
 ## Marcos
 El árbol de marcos de cada pestaña solo existe en el navegador (`rsm-host`, `frames.rs`). El documento de un marco es una página más del
 renderer de su sitio; la clave de proceso es sitio, perfil y, si el marco es de otro sitio, sitio de nivel superior. Los documentos

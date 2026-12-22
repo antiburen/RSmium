@@ -6,15 +6,14 @@
 //! perdido: el renderer nunca espera para siempre. Si el proceso de GPU dice que las ordenes no
 //! eran validas, el renderer miente y se le expulsa.
 
+use crate::graphics::gpu::GpuStatus;
 use crate::host::{HostMsg, PageEvent, Processes};
 use rsm_protocol::{PageId, ToRenderer};
 use rsm_webgl::gl::remote::{Reply, Request, VIDEO_PIXELS_CTX};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
-/// Espera maxima de un mensaje a que arranque el proceso de GPU.
-const START_WAIT: Duration = Duration::from_secs(15);
 /// Mensajes en espera de que arranque el proceso de GPU.
 const MAX_WAITING: usize = 256;
 
@@ -221,7 +220,10 @@ impl Processes {
             let gpu = if p.net.incognito { self.gpu_incognito.clone() } else { self.gpu.clone() };
             if gpu.running() {
                 self.on_gl(host, page, ctx, data, out);
-            } else if !gpu.webgl_available() || since.elapsed() > START_WAIT {
+            } else if !gpu.webgl_available() || matches!(gpu.status(), GpuStatus::Idle) {
+                // Mientras arranca (o se relanza) se espera lo que tarde, sin plazo propio: con el
+                // equipo cargado puede llevar decenas de segundos, y un arranque atascado ya lo da
+                // por caido `GpuHost` (tres caidas lo desactivan, y entonces se pierde).
                 self.send(host, ToRenderer::Gl { ctx, data: rsm_protocol::Bytes(Reply::Lost.encode()) });
             } else {
                 self.gl.waiting.push((host, page, ctx, data, since));

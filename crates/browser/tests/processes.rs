@@ -756,7 +756,9 @@ fn hostile_invalid_messages_are_killed() {
 #[test]
 fn video_requests_wait_for_the_gpu_without_killing_the_renderer() {
     let (mut p, page, _) = hostile("video_con_gpu_arrancando", vec![]);
-    let end = Instant::now() + Duration::from_secs(40);
+    // El plazo solo corta un cuelgue: lo que espera se contesta cuando el proceso de GPU acaba de
+    // arrancar, que con el equipo cargado puede pasar de 40 s (el navegador ya no corta a los 15).
+    let end = Instant::now() + Duration::from_secs(300);
     while Instant::now() < end && !p.console(page).iter().any(|l| l.contains("terminado")) {
         pump_until(&mut p, Duration::from_millis(300), |_| false);
     }
@@ -1266,4 +1268,29 @@ fn webcrypto_works_inside_the_sandboxed_renderer() {
     assert!(seen.ends_with(expected), "{seen}");
     p.close_page(page);
     assert!(p.violations.is_empty(), "{:?}", p.violations);
+}
+
+/// Una pagina tiene un solo perfil: si el de su proceso y el de su red no coinciden, no se crea
+/// (una pagina de incognito no acaba en un renderer normal ni con la red normal, ni al reves).
+#[test]
+fn a_page_cannot_mix_profiles() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let mut p = processes("renderer_child_entry", Vec::new());
+    let incognito_net = net();
+    let mut normal_net = net();
+    normal_net.incognito = false;
+    let opts = |incognito: bool, net: &NetContext| PageOptions {
+        key: SiteKey { site: "http://127.0.0.1".into(), incognito, within: None },
+        net: net.clone(),
+        width: 64,
+        height: 64,
+        scale: 1.0,
+        zoom: 1.0,
+        visible: false,
+    };
+    assert!(p.create_page(opts(false, &incognito_net)).is_err(), "proceso normal con la red de incognito");
+    assert!(p.create_page(opts(true, &normal_net)).is_err(), "proceso de incognito con la red normal");
+    assert!(p.create_page(opts(true, &incognito_net)).is_ok());
 }

@@ -10,7 +10,7 @@ use rsm_sys::media::{MediaWriter, TICKS_PER_SECOND};
 use rsm_sys::sandbox;
 use rsm_url::Url;
 use rsmium::host::fonts::FontShare;
-use rsmium::host::media::{MediaConfig, MediaHub};
+use rsmium::host::media::MediaConfig;
 use rsmium::host::{HostConfig, NetContext, PageEvent, PageOptions, Processes, SiteKey};
 use rsmium::storage::LocalStorage;
 use std::io::{Read, Write};
@@ -494,7 +494,7 @@ fn open_with(path: &str, extensions: bool) -> Run {
     open_site(path, extensions, true)
 }
 
-/// `incognito`: el de la pagina (sus formatos y su proceso de GPU); la red va siempre en memoria.
+/// `incognito`: el perfil de la pagina (sus formatos, su proceso de GPU y su red).
 fn open_site(path: &str, extensions: bool, incognito: bool) -> Run {
     static FONTS: OnceLock<Arc<FontShare>> = OnceLock::new();
     let server = server();
@@ -511,8 +511,9 @@ fn open_site(path: &str, extensions: bool, incognito: bool) -> Run {
     while p.media.formats().is_none() && Instant::now() < end {
         std::thread::sleep(Duration::from_millis(20));
     }
+    // La red en memoria tambien en el perfil normal: estas pruebas no dejan nada en disco.
     let client = Client::new(Config { incognito: true, ..Config::default() }).unwrap();
-    let net = NetContext { client, storage: Arc::new(LocalStorage::new()), incognito: true };
+    let net = NetContext { client, storage: Arc::new(LocalStorage::new()), incognito };
     let url = format!("http://127.0.0.1:{}{path}", server.port);
     let (head, body, _) = net.client.fetch(Request::navigate(Url::parse(&url).unwrap())).collect().unwrap();
     let page =
@@ -720,11 +721,8 @@ fn hevc_through_media_source(incognito: bool) {
     // Lo mismo en los dos perfiles, este o no listo ya el proceso de GPU de incognito.
     let names = |r: &Run, incognito| r.p.media.formats_for(incognito).map(|f| f.names().to_vec());
     assert_eq!(names(&r, true), names(&r, false));
-    if incognito {
-        while !r.p.gpu_incognito.running() && Instant::now() < end {
-            r.pump(Duration::from_millis(20));
-        }
-    }
+    // Sin esperar al proceso de GPU de incognito: si aun arranca cuando llega el video, el
+    // decodificador espera a que termine (no se da por imposible).
     r.p.media.refresh_formats();
     r.click(500, 300);
     let said = r.until("TIPOS");
@@ -1129,8 +1127,8 @@ fn closed_media_sources_leave_no_threads() {
     // Queda abierto el ultimo; los 99 anteriores ya se cerraron. Sus hilos no esperan ninguna
     // vuelta: sin el cierre que los despierta, los que ya esperaban (la pausa de 20 ms deja que
     // lleguen) se quedarian para siempre.
-    r.wait_for(|_| MediaHub::mse_threads() <= 4);
-    let most = MediaHub::mse_threads();
-    // Otras pruebas del binario pueden tener alguno abierto a la vez: de ahi el margen.
-    assert!(most <= 4, "{most} hilos de MSE vivos");
+    // Solo cuenta los de este navegador: lo que hagan a la vez otras pruebas del binario no entra.
+    r.wait_for(|r| r.p.media.mse_threads() <= 1);
+    let most = r.p.media.mse_threads();
+    assert!(most <= 1, "{most} hilos de MSE vivos");
 }

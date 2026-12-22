@@ -5,7 +5,8 @@
 //! Una orden por linea (`#` comenta). Coordenadas en DIP de la ventana:
 //! `esperar <ms>`, `esperar_carga`, `esperar_gpu [s]` (a que cada ventana presente por GPU o esta
 //! no este disponible; 40 s como mucho por defecto), `esperar_video_gpu <n> [s]` (a que haya `n`
-//! videos decodificandose en el proceso de GPU), `tecla <combinacion>` (p. ej. `ctrl+shift+n`, `alt+left`,
+//! videos decodificandose en el proceso de GPU), `esperar_fotogramas_gpu <n> [s]` (a que se muestren `n`
+//! fotogramas mas de video decodificados en la GPU), `tecla <combinacion>` (p. ej. `ctrl+shift+n`, `alt+left`,
 //! `f5`, `enter`), `teclear <texto>`, `clic <x> <y> [derecho|central|doble]`, `mover <x> <y>`,
 //! `rueda <x> <y> <muescas>`, `navegar <texto>`, `ventana <n>`, `capturar <archivo.png>`,
 //! `silenciar <pestana>`, `medios <archivo>` (reloj, nivel de audio y procesos de medios),
@@ -33,6 +34,8 @@ pub struct Runner {
     wait_gpu_off: Option<Instant>,
     /// Espera a que haya este numero de videos decodificandose en el proceso de GPU.
     wait_video_gpu: Option<(usize, Instant)>,
+    /// Espera a que el contador de fotogramas de video de la GPU mostrados llegue a este valor.
+    wait_gpu_frames: Option<(u32, Instant)>,
     /// `esperar_titulo`: prefijo que espera en el titulo de la pestana activa y plazo.
     wait_title: Option<(String, Instant)>,
     /// Mayor hueco entre dos pasos (la interfaz bloqueada), desde la ultima orden `gpu`.
@@ -57,6 +60,7 @@ impl Runner {
             wait_gpu: None,
             wait_gpu_off: None,
             wait_video_gpu: None,
+            wait_gpu_frames: None,
             wait_title: None,
             last_step: None,
             max_gap: Duration::ZERO,
@@ -117,6 +121,12 @@ impl Runner {
             }
             self.wait_video_gpu = None;
         }
+        if let Some((target, limit)) = self.wait_gpu_frames {
+            if crate::host::media::gpu_stats()[2] < target && now < limit {
+                return false;
+            }
+            self.wait_gpu_frames = None;
+        }
         if let Some(limit) = self.wait_gpu_off {
             let off = matches!(app.s.procs.gpu.status(), crate::host::gpu::GpuStatus::Unavailable(_) | crate::host::gpu::GpuStatus::Off);
             if !off && now < limit {
@@ -168,6 +178,14 @@ impl Runner {
                     let n = args.first().and_then(|a| a.parse::<usize>().ok()).unwrap_or(0);
                     let secs = args.get(1).and_then(|a| a.parse::<u64>().ok()).unwrap_or(180).clamp(1, 600);
                     self.wait_video_gpu = Some((n, now + Duration::from_secs(secs)));
+                    return false;
+                }
+                "esperar_fotogramas_gpu" => {
+                    // `esperar_fotogramas_gpu <n> [s]`: hasta que se muestren `n` fotogramas mas
+                    // decodificados en la GPU (el tope, 180 s por defecto, solo protege de un cuelgue).
+                    let n = args.first().and_then(|a| a.parse::<u32>().ok()).unwrap_or(1);
+                    let secs = args.get(1).and_then(|a| a.parse::<u64>().ok()).unwrap_or(180).clamp(1, 600);
+                    self.wait_gpu_frames = Some((crate::host::media::gpu_stats()[2].saturating_add(n), now + Duration::from_secs(secs)));
                     return false;
                 }
                 "esperar_gpu" => {
@@ -330,6 +348,7 @@ impl Runner {
                         app.s.procs.media.gpu_players(),
                         crate::host::media::gpu_stats()
                     ));
+                    out.push_str(&format!("flujos_gpu {} {}\n", app.s.procs.gpu.video_streams(), app.s.procs.gpu_incognito.video_streams()));
                     self.max_gap = Duration::ZERO;
                     for (i, win) in app.windows.iter().enumerate() {
                         let how = win.gpu.as_ref().map_or("gdi".to_string(), |g| format!("gpu {}", g.pid()));

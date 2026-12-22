@@ -665,6 +665,11 @@ impl Processes {
 
     /// Crea una pagina en el renderer de su sitio (lanzandolo si hace falta).
     pub fn create_page(&mut self, o: PageOptions) -> Result<PageId, String> {
+        // Un solo perfil por pagina: el del proceso (`key`) y el de la red tienen que coincidir, o
+        // una pagina de incognito podria acabar en un renderer normal (o con la red normal).
+        if o.key.incognito != o.net.incognito {
+            return Err("el perfil de la pagina y el de su red no coinciden".into());
+        }
         let host = match self.by_key.get(&o.key) {
             Some(&h) => h,
             None => self.launch(&o.key)?,

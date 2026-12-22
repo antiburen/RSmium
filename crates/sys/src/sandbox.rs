@@ -1,5 +1,6 @@
 //! Sandbox del renderer: relanza el propio ejecutable dentro de un AppContainer sin
-//! capacidades, con token restringido, integridad baja, job object y mitigaciones.
+//! capacidades (propio de cada proceso, sin perfil), con token restringido, integridad baja,
+//! job object y mitigaciones.
 //!
 //! Falla cerrado: si cualquier paso no se puede aplicar, el hijo no llega a ejecutar ni una
 //! instruccion (se crea suspendido y se termina) y [`launch`] devuelve error. Ademas el hijo
@@ -100,19 +101,27 @@ pub enum MediaProfile {
 ///   `decodes_inside_the_media_sandbox`). Detalle y medidas en `docs/estado/medios.md`.
 /// - [`MediaProfile::Extensions`]: lo descrito en su documentacion, solo para los medios
 ///   que lo necesitan.
+///
+/// No lleva `lpacCom` (ni debe llevarlo sin una revision aparte): esa capacidad deja al proceso
+/// activar servidores COM fuera de proceso, y algunos corren como SYSTEM o con el usuario
+/// completo; cada uno seria superficie de ataque al alcance de un decodificador comprometido.
 pub fn media_config(profile: MediaProfile) -> SandboxConfig {
     let mut capabilities = vec!["registryRead".to_string()];
     if profile == MediaProfile::Strict {
         capabilities.push(LPAC_APP_EXPERIENCE.into());
     }
     let relax = Relax { capabilities, unrestricted_token: profile == MediaProfile::Extensions, ..Relax::default() };
-    SandboxConfig { app_container: "RSmium.Medios".into(), less_privileged: profile == MediaProfile::Strict, relax, ..SandboxConfig::default() }
+    // El nombre es solo diagnostico (cada proceso tiene su propio AppContainer); el de extensiones
+    // se distingue porque carga codigo de terceros.
+    let app_container = if profile == MediaProfile::Extensions { "RSmium.Medios.Extensiones" } else { "RSmium.Medios" };
+    SandboxConfig { app_container: app_container.into(), less_privileged: profile == MediaProfile::Strict, relax, ..SandboxConfig::default() }
 }
 
 /// Como [`verify_current`], para un proceso de medios del perfil dado.
 pub fn verify_current_media(profile: MediaProfile) -> io::Result<SandboxStatus> {
     let s = current_status()?;
     let ok = s.app_container
+        && (s.less_privileged || profile == MediaProfile::Extensions)
         && (s.restricted_token || profile == MediaProfile::Extensions)
         && s.integrity_rid <= 0x1000
         && s.in_job
@@ -154,6 +163,7 @@ pub fn gpu_incognito_config() -> SandboxConfig {
 pub fn verify_current_gpu() -> io::Result<SandboxStatus> {
     let s = current_status()?;
     let ok = s.app_container
+        && s.less_privileged
         && s.restricted_token
         && s.integrity_rid <= 0x1000
         && s.in_job
@@ -199,6 +209,95 @@ pub fn open_probe(id: u32, thread: bool) -> Vec<(&'static str, bool)> {
         .collect()
 }
 
+/// Como [`open_probe`], pero desde un proceso cualquiera del usuario de integridad baja: el hilo
+/// actual se hace pasar por una copia del token del proceso con la etiqueta baja (el usuario
+/// completo, sin AppContainer ni SID restrictivos) mientras prueba, y vuelve a si mismo al acabar.
+pub fn open_probe_low_integrity(id: u32, thread: bool) -> io::Result<Vec<(&'static str, bool)>> {
+    let mut raw: HANDLE = std::ptr::null_mut();
+    // SAFETY: pseudo-handle del proceso actual; `raw` recibe un handle nuevo.
+    w32::check(unsafe { k32::OpenProcessToken(k32::GetCurrentProcess(), k32::TOKEN_DUPLICATE | k32::TOKEN_QUERY, &mut raw) })?;
+    let own = w32::owned_or_null(raw)?;
+    let mut dup: HANDLE = std::ptr::null_mut();
+    // SAFETY: token valido con TOKEN_DUPLICATE; `dup` recibe un handle nuevo.
+    w32::check(unsafe {
+        k32::DuplicateTokenEx(own.as_raw_handle(), k32::TOKEN_ALL_ACCESS, std::ptr::null(), k32::SecurityImpersonation, k32::TokenImpersonation, &mut dup)
+    })?;
+    let dup = w32::owned_or_null(dup)?;
+    let low = SidBuf::well_known(k32::WinLowLabelSid)?;
+    let label = k32::SID_AND_ATTRIBUTES { Sid: low.ptr(), Attributes: k32::SE_GROUP_INTEGRITY };
+    // SAFETY: `TOKEN_MANDATORY_LABEL` es un `SID_AND_ATTRIBUTES`; el SID vive durante la llamada.
+    w32::check(unsafe {
+        k32::SetTokenInformation(dup.as_raw_handle(), k32::TokenIntegrityLevel, (&raw const label).cast(), size_of::<k32::SID_AND_ATTRIBUTES>() as u32)
+    })?;
+    // SAFETY: token de suplantacion valido para el hilo actual (NULL = este hilo).
+    w32::check(unsafe { k32::SetThreadToken(std::ptr::null(), dup.as_raw_handle()) })?;
+    let r = open_probe(id, thread);
+    // SAFETY: deja de suplantar; no falla para un hilo que suplantaba.
+    w32::check(unsafe { k32::RevertToSelf() })?;
+    Ok(r)
+}
+
+/// Barre los PID de 8 a `max_pid` (de cuatro en cuatro, uno de cada `stride` empezando por
+/// `first`) hasta que `stop` se active, como lo haria un proceso comprometido que busca vecinos.
+/// Cada proceso que abre para leer memoria lo lee en `address` (la de un dato estatico del mismo
+/// ejecutable, que con ASLR esta en la misma direccion en todos) y, si encuentra `want`, apunta
+/// su PID. Diagnostico para las pruebas de aislamiento entre procesos del sandbox.
+pub fn scan_read_probe(address: usize, want: &[u8], first: u32, stride: u32, max_pid: u32, stop: &std::sync::atomic::AtomicBool) -> Vec<u32> {
+    let me = k32::GetCurrentProcessId();
+    let mut hits = Vec::new();
+    let mut buf = vec![0u8; want.len()];
+    while !stop.load(std::sync::atomic::Ordering::Acquire) {
+        let mut pid = 8 + 4 * first;
+        while pid <= max_pid {
+            if pid != me && !hits.contains(&pid) {
+                // SAFETY: sin herencia; un PID invalido o sin derechos solo da NULL.
+                let h = unsafe { k32::OpenProcess(k32::PROCESS_VM_READ | k32::PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+                if let Ok(h) = w32::owned_or_null(h) {
+                    let mut read = 0usize;
+                    // SAFETY: `buf` tiene `want.len()` bytes; una direccion sin mapear solo da error.
+                    let ok = unsafe { k32::ReadProcessMemory(h.as_raw_handle(), address as *const c_void, buf.as_mut_ptr().cast(), buf.len(), &mut read) };
+                    if ok != 0 && read == want.len() && buf == want {
+                        hits.push(pid);
+                    }
+                }
+            }
+            pid += 4 * stride.max(1);
+        }
+    }
+    hits
+}
+
+/// Un evento y una seccion con nombre (`Local\rsm-vecino-<tag>-...`) creados sin descriptor,
+/// como los crearia cualquier biblioteca del hijo. Diagnostico de las pruebas de aislamiento.
+pub struct NamedProbe {
+    _event: OwnedHandle,
+    _section: OwnedHandle,
+}
+
+fn probe_names(tag: &str) -> io::Result<(Vec<u16>, Vec<u16>)> {
+    Ok((w32::wide(format!("Local\\rsm-vecino-{tag}-evento"))?, w32::wide(format!("Local\\rsm-vecino-{tag}-seccion"))?))
+}
+
+impl NamedProbe {
+    pub fn create(tag: &str) -> io::Result<NamedProbe> {
+        let (e, s) = probe_names(tag)?;
+        // SAFETY: nombres terminados en NUL; sin descriptor (el por defecto).
+        let event = w32::owned_or_null(unsafe { k32::CreateEventW(std::ptr::null(), 1, 0, e.as_ptr()) })?;
+        // SAFETY: seccion respaldada por el archivo de paginacion (-1), de 4 KiB.
+        let section = w32::owned_or_null(unsafe { k32::CreateFileMappingW(-1isize as HANDLE, std::ptr::null(), k32::PAGE_READWRITE, 0, 4096, s.as_ptr()) })?;
+        Ok(NamedProbe { _event: event, _section: section })
+    }
+    /// Si este proceso abre el evento y la seccion de otro que hizo `create(tag)`.
+    pub fn open(tag: &str) -> (bool, bool) {
+        let Ok((e, s)) = probe_names(tag) else { return (false, false) };
+        // SAFETY: nombres terminados en NUL; sin herencia.
+        let event = unsafe { k32::OpenEventW(k32::EVENT_ALL_ACCESS, 0, e.as_ptr()) };
+        // SAFETY: igual.
+        let section = unsafe { k32::OpenFileMappingW(k32::FILE_MAP_ALL_ACCESS, 0, s.as_ptr()) };
+        (w32::owned_or_null(event).is_ok(), w32::owned_or_null(section).is_ok())
+    }
+}
+
 /// Si este proceso puede leer el registro del usuario (`true`) o el de la maquina (`false`).
 /// Diagnostico para las pruebas de aislamiento.
 pub fn can_read_registry(user_hive: bool) -> bool {
@@ -224,7 +323,9 @@ pub struct SandboxConfig {
     pub env: Vec<(OsString, OsString)>,
     /// Limite de memoria comprometida del proceso.
     pub memory_limit: usize,
-    /// Nombre del AppContainer (se deriva su SID; no se crea perfil).
+    /// Nombre del tipo de AppContainer, para diagnostico. No comparte nada entre procesos: cada
+    /// hijo recibe un SID de paquete aleatorio y su propio espacio de nombres de objetos, sin
+    /// perfil (ver `PrivateNamespace`).
     pub app_container: String,
     /// AppContainer de privilegios reducidos (sin acceso de "ALL APPLICATION PACKAGES").
     pub less_privileged: bool,
@@ -366,7 +467,9 @@ impl SidBuf {
         Ok(b)
     }
     /// SID aleatorio de la autoridad nula con cuatro subautoridades, como el que Chromium da a
-    /// cada proceso del sandbox (`Sid::GenerateRandomSid`): ningun otro proceso lo tiene.
+    /// cada proceso del sandbox (`Sid::GenerateRandomSid`): ningun otro proceso lo tiene. Es
+    /// defensa en profundidad: por si solo no aisla nada (un perfil sin SID restrictivos ni lo
+    /// lleva); lo que separa a los vecinos es que la DACL no nombra nada que compartan.
     fn random() -> io::Result<SidBuf> {
         let mut b = SidBuf([0; 17]);
         // Revision 1, 4 subautoridades, autoridad de 6 bytes a cero (SECURITY_NULL_SID_AUTHORITY).
@@ -382,79 +485,198 @@ impl SidBuf {
         }
         Ok(b)
     }
+    /// SID de paquete de AppContainer aleatorio (`S-1-15-2-` y siete subautoridades, como los
+    /// que Windows deriva de un nombre): cada proceso del sandbox tiene el suyo, sin perfil.
+    /// Por eso ningun ACL puede nombrar un SID de paquete fijo: no lo tendria ningun hijo.
+    fn random_package() -> io::Result<SidBuf> {
+        let mut b = SidBuf([0; 17]);
+        // Revision 1, 8 subautoridades, autoridad 15 (SECURITY_APP_PACKAGE_AUTHORITY, el ultimo
+        // de sus 6 bytes big endian), primera subautoridad 2 (SECURITY_APP_PACKAGE_BASE_RID).
+        b.0[0] = 1 | (8 << 8);
+        b.0[1] = 15 << 24;
+        b.0[2] = 2;
+        for i in 0..7 {
+            b.0[3 + i] = w32::random_u64()? as u32;
+        }
+        // SAFETY: el bufer esta alineado y tiene sitio para un SID de 8 subautoridades.
+        if unsafe { k32::IsValidSid(b.ptr()) } == 0 {
+            return Err(io::Error::other("SID de paquete aleatorio no valido"));
+        }
+        Ok(b)
+    }
     fn ptr(&self) -> PSID {
         self.0.as_ptr().cast_mut().cast()
     }
-}
-
-/// SID derivado del nombre del AppContainer (se libera con FreeSid).
-struct AppContainerSid(PSID);
-
-impl AppContainerSid {
-    fn derive(name: &str) -> io::Result<AppContainerSid> {
-        if name.is_empty() || name.len() > 64 || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-') {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "nombre de AppContainer invalido"));
-        }
-        let api = Userenv::get()?;
-        let w = w32::wide(name)?;
-        let mut sid: PSID = std::ptr::null_mut();
-        // El sistema necesita el perfil (y su directorio de objetos) para crear el proceso:
-        // se crea la primera vez, sin capacidades; si ya existe se deriva el SID.
-        // SAFETY: cadenas validas terminadas en NUL; sin capacidades; `sid` recibe un SID
-        // que se libera con FreeSid.
-        // La creacion concurrente del mismo perfil falla de formas variadas (E_UNEXPECTED, acceso
-        // denegado, entorno incorrecto, archivo en uso): se serializa dentro del proceso y,
-        // con un mutex con nombre, entre todos los procesos de la sesion que lancen hijos.
-        static PROFILE_LOCK: Mutex<()> = Mutex::new(());
-        let _g = PROFILE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-        let _cross = ProfileMutex::acquire();
-        let hr = unsafe { (api.CreateAppContainerProfile)(w.as_ptr(), w.as_ptr(), w.as_ptr(), std::ptr::null(), 0, &mut sid) };
-        const HR_ALREADY_EXISTS: i32 = 0x8007_00B7u32 as i32;
-        const HR_UNEXPECTED: i32 = 0x8000_FFFFu32 as i32;
-        if hr == HR_ALREADY_EXISTS || hr == HR_UNEXPECTED {
-            sid = std::ptr::null_mut();
-            // SAFETY: igual que arriba.
-            w32::check_hr(unsafe { (api.DeriveAppContainerSidFromAppContainerName)(w.as_ptr(), &mut sid) })?;
-        } else {
-            w32::check_hr(hr)?;
-        }
-        if sid.is_null() {
-            return Err(io::Error::other("SID de AppContainer nulo"));
-        }
-        Ok(AppContainerSid(sid))
+    /// Forma `S-1-15-2-...` de un SID de [`SidBuf::random_package`].
+    fn package_string(&self) -> String {
+        let subs: Vec<String> = self.0[2..10].iter().map(u32::to_string).collect();
+        format!("S-1-15-{}", subs.join("-"))
     }
 }
 
-impl Drop for AppContainerSid {
-    fn drop(&mut self) {
-        // SAFETY: SID devuelto por DeriveAppContainerSidFromAppContainerName.
-        unsafe { k32::FreeSid(self.0) };
+/// Espacio de nombres de objetos propio de un hijo: el directorio
+/// `\Sessions\<n>\AppContainerNamedObjects\<SID de paquete>` que Windows le asigna por su
+/// SID, con lo que espera dentro (`Local` y `Session` apuntando a el, `Global` y `RPC Control`).
+///
+/// Como el SID de paquete es aleatorio y no hay perfil, nadie mas crea ese directorio: lo crea el
+/// navegador, y sus handles pasan al token del hijo (`NtCreateLowBoxToken`), que los mantiene
+/// vivos lo que viva el token. Son objetos temporales del nucleo: si el navegador se cae no queda
+/// nada (ni registro ni archivos, a diferencia de un perfil de AppContainer). Es lo que hace
+/// Chromium con sus tokens lowbox (`CreateLowBoxObjectDirectory`).
+///
+/// Con un AppContainer con nombre compartido por todos los procesos del mismo tipo, su directorio
+/// (creado por Windows) deja crear a cualquiera y hereda el SID del paquete: un evento o una
+/// seccion con nombre de un renderer lo abria cualquier otro renderer.
+struct PrivateNamespace(Vec<OwnedHandle>);
+
+impl PrivateNamespace {
+    fn create(package: &SidBuf) -> io::Result<PrivateNamespace> {
+        let mut session = 0u32;
+        // SAFETY: `session` recibe el valor.
+        w32::check(unsafe { k32::ProcessIdToSessionId(k32::GetCurrentProcessId(), &mut session) })?;
+        let base = format!("\\Sessions\\{session}\\AppContainerNamedObjects\\{}", package.package_string());
+        let mut out = vec![nt_object(std::ptr::null_mut(), &base, None)?];
+        let root = out[0].as_raw_handle();
+        out.push(nt_object(root, "RPC Control", None)?);
+        out.push(nt_object(root, "Global", None)?);
+        out.push(nt_object(root, "Local", Some(&base))?);
+        out.push(nt_object(root, "Session", Some(&base))?);
+        // Se crean con la DACL por defecto del navegador (que si puede crear dentro) y despues se
+        // cierran como Windows cierra el de un perfil, pero sin nada compartido: SYSTEM y el
+        // navegador del todo; el hijo solo recorre, consulta y crea. Lo que cree hereda acceso
+        // completo para SYSTEM, el navegador, el SID de logon (para las comprobaciones normal y
+        // restringida del token del hijo, que lo lleva en las dos) y su SID de paquete (para la
+        // de AppContainer): asi el hijo vuelve a abrir sus propios objetos, y ningun vecino pasa
+        // la de AppContainer, porque su SID de paquete es otro. Sin SID de logon (no deberia
+        // faltar en una sesion interactiva) se usa `Everyone`, con el mismo limite.
+        let system = SidBuf::well_known(k32::WinLocalSystemSid)?;
+        let everyone = SidBuf::well_known(k32::WinWorldSid)?;
+        let user = current_user()?;
+        let logon = current_logon()?;
+        let shared = logon.as_ref().unwrap_or(&everyone);
+        let child = k32::DIRECTORY_QUERY | k32::DIRECTORY_TRAVERSE | k32::DIRECTORY_CREATE_OBJECT | k32::DIRECTORY_CREATE_SUBDIRECTORY;
+        let inherit = k32::OBJECT_INHERIT_ACE | k32::CONTAINER_INHERIT_ACE | k32::INHERIT_ONLY_ACE;
+        let all = k32::GENERIC_ALL;
+        let dacl = LockdownDacl::with_aces(&[
+            (system.ptr(), all, 0),
+            (user.ptr(), all, 0),
+            (shared.ptr(), child, 0),
+            (package.ptr(), child, 0),
+            (system.ptr(), all, inherit),
+            (user.ptr(), all, inherit),
+            (shared.ptr(), all, inherit),
+            (package.ptr(), all, inherit),
+        ])?;
+        for h in &out {
+            dacl.apply(h.as_raw_handle())?;
+        }
+        Ok(PrivateNamespace(out))
+    }
+    fn handles(&self) -> Vec<HANDLE> {
+        self.0.iter().map(|h| h.as_raw_handle()).collect()
     }
 }
 
-/// Mutex con nombre de la sesion alrededor de la creacion de perfiles de AppContainer. Si no se
-/// puede crear o esperar, se sigue sin el (los reintentos de [`launch`] cubren el choque).
-struct ProfileMutex(Option<OwnedHandle>);
-
-impl ProfileMutex {
-    fn acquire() -> ProfileMutex {
-        let Ok(name) = w32::wide("Local\\RSmium.PerfilesAppContainer") else { return ProfileMutex(None) };
-        // SAFETY: nombre terminado en NUL; sin atributos de seguridad; no se toma al crear.
-        let h = unsafe { k32::CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
-        let Ok(h) = w32::owned_or_null(h) else { return ProfileMutex(None) };
-        // SAFETY: handle de mutex valido. WAIT_ABANDONED (0x80) tambien da la propiedad.
-        let r = unsafe { k32::WaitForSingleObject(h.as_raw_handle(), 10_000) };
-        if r == k32::WAIT_OBJECT_0 || r == 0x80 { ProfileMutex(Some(h)) } else { ProfileMutex(None) }
+/// Crea un directorio (o, con `link`, un enlace simbolico) del espacio de objetos del nucleo, sin
+/// nombre permanente: desaparece al cerrarse el ultimo handle.
+fn nt_object(root: HANDLE, path: &str, link: Option<&str>) -> io::Result<OwnedHandle> {
+    let name: Vec<u16> = path.encode_utf16().collect();
+    let name_us = k32::UNICODE_STRING { Length: (name.len() * 2) as u16, MaximumLength: (name.len() * 2) as u16, Buffer: name.as_ptr() };
+    let oa = k32::OBJECT_ATTRIBUTES {
+        Length: size_of::<k32::OBJECT_ATTRIBUTES>() as u32,
+        RootDirectory: root,
+        ObjectName: &name_us,
+        Attributes: k32::OBJ_CASE_INSENSITIVE,
+        SecurityDescriptor: std::ptr::null(),
+        SecurityQualityOfService: std::ptr::null(),
+    };
+    let mut h: HANDLE = std::ptr::null_mut();
+    let status = match link {
+        // SAFETY: estructuras validas que viven durante la llamada; `h` recibe un handle nuevo.
+        None => unsafe { k32::NtCreateDirectoryObject(&mut h, k32::DIRECTORY_ALL_ACCESS, &oa) },
+        Some(target) => {
+            let t: Vec<u16> = target.encode_utf16().collect();
+            let t_us = k32::UNICODE_STRING { Length: (t.len() * 2) as u16, MaximumLength: (t.len() * 2) as u16, Buffer: t.as_ptr() };
+            // SAFETY: igual; el destino vive durante la llamada (el nucleo lo copia).
+            unsafe { k32::NtCreateSymbolicLinkObject(&mut h, k32::SYMBOLIC_LINK_ALL_ACCESS, &oa, &t_us) }
+        }
+    };
+    if status < 0 {
+        return Err(io::Error::other(format!("{path}: NTSTATUS {status:#x}")));
     }
+    w32::owned_or_null(h)
 }
 
-impl Drop for ProfileMutex {
-    fn drop(&mut self) {
-        if let Some(h) = &self.0 {
-            // SAFETY: este hilo tiene el mutex (se adquirio en `acquire`).
-            unsafe { k32::ReleaseMutex(h.as_raw_handle()) };
+/// SID de logon de este proceso, si lo tiene.
+fn current_logon() -> io::Result<Option<SidBuf>> {
+    let mut raw: HANDLE = std::ptr::null_mut();
+    // SAFETY: pseudo-handle del proceso actual; `raw` recibe un handle nuevo.
+    w32::check(unsafe { k32::OpenProcessToken(k32::GetCurrentProcess(), k32::TOKEN_QUERY, &mut raw) })?;
+    let token = w32::owned_or_null(raw)?;
+    let buf = token_info(token.as_raw_handle(), k32::TokenGroups)?;
+    for g in token_groups(&buf) {
+        if g.Attributes & k32::SE_GROUP_LOGON_ID == k32::SE_GROUP_LOGON_ID {
+            return copy_sid(g.Sid).map(Some);
         }
     }
+    Ok(None)
+}
+
+/// Copia un SID a un [`SidBuf`].
+fn copy_sid(sid: PSID) -> io::Result<SidBuf> {
+    let len = sid_len(sid) as usize;
+    if len > size_of::<SidBuf>() {
+        return Err(io::Error::other("SID demasiado largo"));
+    }
+    let mut b = SidBuf([0; 17]);
+    // SAFETY: `sid` apunta a un SID valido de `len` bytes; caben en `b`.
+    unsafe { std::ptr::copy_nonoverlapping(sid.cast::<u8>(), b.0.as_mut_ptr().cast::<u8>(), len) };
+    Ok(b)
+}
+
+/// SID del usuario de este proceso.
+fn current_user() -> io::Result<SidBuf> {
+    let mut raw: HANDLE = std::ptr::null_mut();
+    // SAFETY: pseudo-handle del proceso actual; `raw` recibe un handle nuevo.
+    w32::check(unsafe { k32::OpenProcessToken(k32::GetCurrentProcess(), k32::TOKEN_QUERY, &mut raw) })?;
+    let token = w32::owned_or_null(raw)?;
+    let buf = token_info(token.as_raw_handle(), k32::TokenUser)?;
+    // SAFETY: TOKEN_USER empieza por SID_AND_ATTRIBUTES.
+    let user = unsafe { buf.as_ptr().cast::<k32::SID_AND_ATTRIBUTES>().read() };
+    // `user.Sid` apunta dentro de `buf`, que sigue vivo.
+    copy_sid(user.Sid)
+}
+
+/// Token lowbox (de AppContainer) del hijo a partir de su token restringido: el SID de paquete
+/// propio, sus capacidades y los handles de su espacio de nombres (que el token conserva).
+///
+/// `NtCreateLowBoxToken` (ntdll) no esta documentada. Es la que usa el camino lowbox de Chromium
+/// (`sandbox/win`: `CreateLowBoxToken`, con el directorio de `CreateLowBoxObjectDirectory`) desde
+/// Windows 8, y la que usa por dentro `CreateProcess` con `SECURITY_CAPABILITIES`. Probada en
+/// Windows 11 10.0.26300. Si falla (o si algun dia desaparece), devuelve error y [`launch`] no
+/// lanza al hijo: falla cerrado, no se cae a un sandbox menor.
+fn lowbox_token(base: &OwnedHandle, package: &SidBuf, caps: &CapabilitySids, ns: &PrivateNamespace) -> io::Result<OwnedHandle> {
+    let handles = ns.handles();
+    let mut raw: HANDLE = std::ptr::null_mut();
+    // SAFETY: token base valido; SID y listas validos durante la llamada (el nucleo los copia y
+    // duplica los handles); lista de capacidades nula si esta vacia (si no, falla).
+    let status = unsafe {
+        k32::NtCreateLowBoxToken(
+            &mut raw,
+            base.as_raw_handle(),
+            k32::TOKEN_ALL_ACCESS,
+            std::ptr::null(),
+            package.ptr(),
+            caps.list.len() as u32,
+            if caps.list.is_empty() { std::ptr::null() } else { caps.list.as_ptr() },
+            handles.len() as u32,
+            handles.as_ptr(),
+        )
+    };
+    if status < 0 {
+        return Err(io::Error::other(format!("NtCreateLowBoxToken: NTSTATUS {status:#x}")));
+    }
+    w32::owned_or_null(raw)
 }
 
 fn sid_eq(a: PSID, b: PSID) -> bool {
@@ -520,10 +742,11 @@ fn token_u32(token: HANDLE, class: i32) -> io::Result<u32> {
 /// Devuelve tambien la DACL con la que se cierra el hijo ([`LockdownDacl::lock_child`]): la de su
 /// proceso, sus hilos y lo que cree, como `SetLockdownDefaultDacl` + `AddRestrictingRandomSid`
 /// de Chromium: SYSTEM, el usuario completo (el navegador) y el SID aleatorio. Ni RESTRICTED, ni
-/// logon, ni el SID del AppContainer, que comparten todos los procesos del mismo perfil: con
-/// ellos un renderer podia abrir otro renderer (o una GPU la otra) y leer su memoria. Otro
-/// proceso del sandbox no pasa ni la comprobacion del AppContainer (su SID no esta en la DACL)
-/// ni la restringida (su SID aleatorio es otro); `sys/tests/sandbox_vecinos.rs` lo comprueba con
+/// logon (los comparten todos los procesos del sandbox), ni el SID del paquete (aunque ya es
+/// propio de cada proceso): cuando los procesos de un perfil compartian AppContainer, con ellos
+/// un renderer podia abrir otro renderer (o una GPU la otra) y leer su memoria. Otro proceso del
+/// sandbox no pasa ni la comprobacion del AppContainer (su SID de paquete no esta en la DACL) ni
+/// la restringida (su SID aleatorio es otro); `sys/tests/sandbox_vecinos.rs` lo comprueba con
 /// cada perfil.
 ///
 /// La DACL por defecto de este token es otra, la que hereda el objeto token del hijo al crearse:
@@ -616,14 +839,18 @@ struct LockdownDacl(Vec<u32>);
 
 impl LockdownDacl {
     fn new(sids: &[PSID]) -> io::Result<LockdownDacl> {
-        let acl_len: u32 = 8 + sids.iter().map(|&s| 8 + sid_len(s)).sum::<u32>();
+        Self::with_aces(&sids.iter().map(|&s| (s, k32::GENERIC_ALL, 0)).collect::<Vec<_>>())
+    }
+    /// ACE de permiso: SID, mascara y banderas de herencia.
+    fn with_aces(aces: &[(PSID, u32, u32)]) -> io::Result<LockdownDacl> {
+        let acl_len: u32 = 8 + aces.iter().map(|&(s, _, _)| 8 + sid_len(s)).sum::<u32>();
         let mut acl = vec![0u32; (acl_len as usize).div_ceil(4)];
         let acl_ptr = acl.as_mut_ptr().cast::<k32::ACL>();
         // SAFETY: `acl` tiene `acl_len` bytes alineados a 4.
         w32::check(unsafe { k32::InitializeAcl(acl_ptr, acl_len, k32::ACL_REVISION) })?;
-        for s in sids {
+        for &(s, mask, flags) in aces {
             // SAFETY: ACL inicializada con espacio para cada ACE; `s` es un SID valido.
-            w32::check(unsafe { k32::AddAccessAllowedAce(acl_ptr, k32::ACL_REVISION, k32::GENERIC_ALL, *s) })?;
+            w32::check(unsafe { k32::AddAccessAllowedAceEx(acl_ptr, k32::ACL_REVISION, flags, mask, s) })?;
         }
         Ok(LockdownDacl(acl))
     }
@@ -643,10 +870,10 @@ impl LockdownDacl {
         let r = unsafe { k32::SetSecurityInfo(object, k32::SE_KERNEL_OBJECT, info, std::ptr::null_mut(), std::ptr::null_mut(), self.ptr(), std::ptr::null()) };
         if r == 0 { Ok(()) } else { Err(io::Error::from_raw_os_error(r as i32)) }
     }
-    /// Al crear un proceso de AppContainer, Windows anade el SID del paquete a su DACL por defecto
-    /// y a la de su proceso y su hilo; en un perfil sin SID restrictivos (medios con extensiones)
-    /// eso basta para que otro proceso del mismo AppContainer lo abra. Se quita de los tres antes
-    /// de dejarlo correr.
+    /// Al crear un proceso de AppContainer, Windows anade el SID del paquete a su DACL por defecto;
+    /// en un perfil sin SID restrictivos (medios con extensiones) eso basta para que otro proceso
+    /// del mismo AppContainer abra lo que cree. Se quita antes de dejarlo correr, y se vuelve a
+    /// poner la DACL del proceso y de su hilo (ya nacen con ella: ver [`ChildDescriptor`]).
     fn lock_child(&self, process: HANDLE, thread: HANDLE) -> io::Result<()> {
         let mut raw: HANDLE = std::ptr::null_mut();
         // SAFETY: handle de proceso con acceso completo; `raw` recibe un handle nuevo.
@@ -654,8 +881,92 @@ impl LockdownDacl {
         let tok = w32::owned_or_null(raw)?;
         self.set_default(tok.as_raw_handle())?;
         self.apply(process)?;
-        self.apply(thread)
+        self.apply(thread)?;
+        let label = medium_label()?;
+        set_label(process, &label)?;
+        set_label(thread, &label)
     }
+}
+
+/// Descriptor con el que nacen el proceso hijo y su hilo inicial (`psa` y `tsa` de
+/// `CreateProcessAsUserW`): la DACL de [`LockdownDacl`] desde el primer instante. Si el proceso
+/// naciera con la DACL por defecto y se cerrara despues, un vecino que barriera PIDs podria
+/// abrirlo en ese hueco y el handle le seguiria valiendo (se midio: la memoria de 39 de 300
+/// renderers). La etiqueta de integridad no puede ir aqui (una SACL al crear pide
+/// `SeSecurityPrivilege`): la pone [`LockdownDacl::lock_child`] con el hijo aun suspendido.
+struct ChildDescriptor {
+    sd: [u64; k32::SECURITY_DESCRIPTOR_LEN / 8],
+}
+
+impl ChildDescriptor {
+    /// `dacl` tiene que vivir mientras se use el descriptor.
+    fn new(dacl: &LockdownDacl) -> io::Result<Box<ChildDescriptor>> {
+        let mut d = Box::new(ChildDescriptor { sd: [0; k32::SECURITY_DESCRIPTOR_LEN / 8] });
+        let sd = d.sd.as_mut_ptr().cast::<c_void>();
+        // SAFETY: bufer de SECURITY_DESCRIPTOR_LEN bytes alineado a 8; la ACL la conserva el
+        // llamador.
+        unsafe {
+            w32::check(k32::InitializeSecurityDescriptor(sd, k32::SECURITY_DESCRIPTOR_REVISION))?;
+            w32::check(k32::SetSecurityDescriptorDacl(sd, 1, dacl.ptr(), 0))?;
+        }
+        Ok(d)
+    }
+    fn attributes(&mut self) -> k32::SECURITY_ATTRIBUTES {
+        k32::SECURITY_ATTRIBUTES { nLength: size_of::<k32::SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: self.sd.as_mut_ptr().cast(), bInheritHandle: 0 }
+    }
+}
+
+/// Perfiles de AppContainer que creaban versiones anteriores (uno por tipo de proceso, compartido
+/// por todos los de ese tipo). Ya no se usan: cada hijo tiene su AppContainer sin perfil.
+pub const LEGACY_PROFILES: [&str; 5] = ["RSmium.Renderer", "RSmium.Medios", "RSmium.Medios.Extensiones", "RSmium.Gpu", "RSmium.Gpu.Incognito"];
+
+/// Borra los perfiles de [`LEGACY_PROFILES`] (sus claves del registro y su carpeta en
+/// `%LOCALAPPDATA%\Packages`). Solo esos nombres exactos, nunca por patron; uno que no existe no
+/// es error (Windows devuelve exito). Devuelve los que no se pudieron borrar, con su error.
+pub fn remove_legacy_profiles() -> io::Result<Vec<(&'static str, io::Error)>> {
+    let api = Userenv::get()?;
+    let mut failed = Vec::new();
+    for name in LEGACY_PROFILES {
+        let w = w32::wide(name)?;
+        // SAFETY: nombre terminado en NUL.
+        if let Err(e) = w32::check_hr(unsafe { (api.DeleteAppContainerProfile)(w.as_ptr()) }) {
+            failed.push((name, e));
+        }
+    }
+    Ok(failed)
+}
+
+/// Etiqueta de integridad media con `NO_READ_UP | NO_WRITE_UP | NO_EXECUTE_UP` para el proceso
+/// y el hilo inicial del hijo: deja fuera a cualquier otro proceso del usuario de integridad
+/// baja, que la DACL dejaria pasar por el usuario (sin `NO_EXECUTE_UP` aun podria terminarlo,
+/// que para un proceso es un derecho de ejecucion). El navegador, de integridad media, si llega.
+fn medium_label() -> io::Result<Vec<u32>> {
+    let medium = SidBuf::well_known(k32::WinMediumLabelSid)?;
+    let len = 8 + 8 + sid_len(medium.ptr());
+    let mut sacl = vec![0u32; (len as usize).div_ceil(4)];
+    let p = sacl.as_mut_ptr().cast::<k32::ACL>();
+    // SAFETY: `sacl` tiene `len` bytes alineados a 4, con sitio para la ACE de etiqueta.
+    w32::check(unsafe { k32::InitializeAcl(p, len, k32::ACL_REVISION) })?;
+    let policy = k32::SYSTEM_MANDATORY_LABEL_NO_WRITE_UP | k32::SYSTEM_MANDATORY_LABEL_NO_READ_UP | k32::SYSTEM_MANDATORY_LABEL_NO_EXECUTE_UP;
+    // SAFETY: ACL inicializada; el SID se copia.
+    w32::check(unsafe { k32::AddMandatoryAce(p, k32::ACL_REVISION, 0, policy, medium.ptr()) })?;
+    Ok(sacl)
+}
+
+fn set_label(object: HANDLE, sacl: &[u32]) -> io::Result<()> {
+    // SAFETY: handle valido con WRITE_OWNER; la ACL vive durante la llamada.
+    let r = unsafe {
+        k32::SetSecurityInfo(
+            object,
+            k32::SE_KERNEL_OBJECT,
+            k32::LABEL_SECURITY_INFORMATION,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            sacl.as_ptr().cast(),
+        )
+    };
+    if r == 0 { Ok(()) } else { Err(io::Error::from_raw_os_error(r as i32)) }
 }
 
 w32::dll_api! { struct KernelBase from "kernelbase.dll" {
@@ -834,12 +1145,12 @@ fn ctx(step: &str, e: io::Error) -> io::Error {
 /// Serializa la creacion de hijos mientras exista un handle heredable temporal.
 static SPAWN_LOCK: Mutex<()> = Mutex::new(());
 
-/// El sistema esta tocando a la vez el mismo perfil de AppContainer (otro navegador que
-/// arranca): mientras tanto su carpeta o su clave del registro no existen.
+/// Fallos pasajeros al crear el hijo. Vienen de cuando los hijos usaban un perfil de
+/// AppContainer compartido (otro navegador que arrancaba lo estaba tocando); ya no hay perfil,
+/// pero se conservan por si CreateProcessAsUserW los da con el equipo saturado.
 fn transient(text: &str) -> bool {
-    // 31 (ERROR_GEN_FAILURE) y 0x80070020 (ERROR_SHARING_VIOLATION): CreateProcessAsUserW y el
-    // perfil del AppContainer los devuelven a veces cuando muchos procesos se crean a la vez
-    // (visto con el equipo saturado); al repetirlo funciona.
+    // 31 (ERROR_GEN_FAILURE) y 0x80070020 (ERROR_SHARING_VIOLATION): vistos con el equipo
+    // saturado; al repetirlo funciona.
     ["os error 2)", "os error 3)", "os error 31)", "os error -2147024864)", "os error -2147024894)", "os error -2147024893)", "os error -2147023878)"]
         .iter()
         .any(|c| text.ends_with(c))
@@ -847,8 +1158,8 @@ fn transient(text: &str) -> bool {
 
 /// Lanza el propio ejecutable aislado. Devuelve el proceso y el extremo del canal del padre.
 ///
-/// Reintenta solo los choques pasajeros al preparar el perfil del AppContainer; cada intento
-/// pasa por todas las comprobaciones, de modo que sigue fallando cerrado.
+/// Reintenta solo los fallos pasajeros ([`transient`]); cada intento pasa por todas las
+/// comprobaciones, de modo que sigue fallando cerrado.
 pub fn launch(cfg: &SandboxConfig) -> io::Result<(SandboxedProcess, Channel)> {
     let mut tries = 0u32;
     loop {
@@ -863,11 +1174,23 @@ pub fn launch(cfg: &SandboxConfig) -> io::Result<(SandboxedProcess, Channel)> {
     }
 }
 
+fn valid_kind(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 64 && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+}
+
 fn launch_once(cfg: &SandboxConfig) -> io::Result<(SandboxedProcess, Channel)> {
     let exe = std::env::current_exe()?;
     let sysdir = crate::system::system_directory()?;
-    let app = AppContainerSid::derive(&cfg.app_container).map_err(|e| ctx("AppContainer", e))?;
-    let (token, lock) = restricted_token(app.0, !cfg.relax.unrestricted_token).map_err(|e| ctx("token restringido", e))?;
+    if !valid_kind(&cfg.app_container) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "nombre de AppContainer invalido"));
+    }
+    // Cada proceso su AppContainer: SID de paquete aleatorio y espacio de nombres propio.
+    let package = SidBuf::random_package().map_err(|e| ctx("AppContainer", e))?;
+    let namespace = PrivateNamespace::create(&package).map_err(|e| ctx("espacio de nombres", e))?;
+    let (restricted, lock) = restricted_token(package.ptr(), !cfg.relax.unrestricted_token).map_err(|e| ctx("token restringido", e))?;
+    let cap_sids = CapabilitySids::derive(&cfg.relax.capabilities).map_err(|e| ctx("capacidades", e))?;
+    let token = lowbox_token(&restricted, &package, &cap_sids, &namespace).map_err(|e| ctx("token de AppContainer", e))?;
+    drop(restricted);
     let job = create_job(cfg.memory_limit).map_err(|e| ctx("job", e))?;
     let (server, client) = pipe_pair().map_err(|e| ctx("tuberia", e))?;
 
@@ -916,20 +1239,15 @@ fn launch_once(cfg: &SandboxConfig) -> io::Result<(SandboxedProcess, Channel)> {
     // Valores apuntados por la lista de atributos: viven hasta despues de CreateProcess.
     let handle_list: [HANDLE; 1] = [inheritable.as_raw_handle()];
     let job_list: [HANDLE; 1] = [job.as_raw_handle()];
-    let mut cap_sids = CapabilitySids::derive(&cfg.relax.capabilities).map_err(|e| ctx("capacidades", e))?;
-    let mut caps = k32::SECURITY_CAPABILITIES {
-        AppContainerSid: app.0,
-        Capabilities: if cap_sids.list.is_empty() { std::ptr::null_mut() } else { cap_sids.list.as_mut_ptr() },
-        CapabilityCount: cap_sids.list.len() as u32,
-        Reserved: 0,
-    };
     let mitigations: [u64; 2] = cfg.relax.mitigations();
     let child_policy: u32 = 1; // PROCESS_CREATION_CHILD_PROCESS_RESTRICTED
     let lpac_policy: u32 = 1; // PROCESS_CREATION_ALL_APPLICATION_PACKAGES_OPT_OUT
 
-    let mut attrs = AttrList::new(if cfg.less_privileged { 6 } else { 5 })?;
+    // Sin PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES: el token ya es de AppContainer (y con esa
+    // lista Windows exigiria un perfil). La politica de LPAC si se aplica a un token lowbox: anade
+    // al token del hijo el atributo `WIN://NOALLAPPPKG` (lo comprueba `lpac_attribute`).
+    let mut attrs = AttrList::new(if cfg.less_privileged { 5 } else { 4 })?;
     attrs.set(k32::PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handle_list.as_ptr().cast(), size_of_val(&handle_list))?;
-    attrs.set(k32::PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, (&raw mut caps).cast_const().cast(), size_of::<k32::SECURITY_CAPABILITIES>())?;
     attrs.set(k32::PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, mitigations.as_ptr().cast(), size_of_val(&mitigations))?;
     attrs.set(k32::PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY, (&raw const child_policy).cast(), 4)?;
     attrs.set(k32::PROC_THREAD_ATTRIBUTE_JOB_LIST, job_list.as_ptr().cast(), size_of_val(&job_list))?;
@@ -948,6 +1266,8 @@ fn launch_once(cfg: &SandboxConfig) -> io::Result<(SandboxedProcess, Channel)> {
     // El hijo hereda el modo de error del padre al crearse: se pone el silencioso solo durante
     // la creacion (bajo SPAWN_LOCK), para que ningun fallo de carga anterior a su primera
     // instruccion abra un dialogo.
+    let mut descriptor = ChildDescriptor::new(&lock).map_err(|e| ctx("descriptor del hijo", e))?;
+    let child_sa = descriptor.attributes();
     let parent_mode = k32::SetErrorMode(k32::GetErrorMode() | QUIET_ERROR_MODE);
     // SAFETY: todos los punteros (lineas de comando, entorno, atributos y lo que estos
     // referencian) viven durante la llamada; el token es una restriccion del token propio.
@@ -956,8 +1276,8 @@ fn launch_once(cfg: &SandboxConfig) -> io::Result<(SandboxedProcess, Channel)> {
             token.as_raw_handle(),
             exe_w.as_ptr(),
             cmd.as_mut_ptr(),
-            std::ptr::null(),
-            std::ptr::null(),
+            &child_sa,
+            &child_sa,
             1,
             k32::EXTENDED_STARTUPINFO_PRESENT | k32::CREATE_SUSPENDED | k32::CREATE_UNICODE_ENVIRONMENT | k32::DETACHED_PROCESS,
             env.as_ptr().cast(),
@@ -1046,6 +1366,8 @@ pub fn child_channel(limits: Limits) -> io::Result<Channel> {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SandboxStatus {
     pub app_container: bool,
+    /// AppContainer de privilegios reducidos (LPAC): el token lleva `WIN://NOALLAPPPKG`.
+    pub less_privileged: bool,
     pub restricted_token: bool,
     /// RID de integridad: 0 untrusted, 0x1000 baja, 0x2000 media.
     pub integrity_rid: u32,
@@ -1074,6 +1396,44 @@ fn policy(p: i32) -> u32 {
     if ok == 0 { 0 } else { v[0] }
 }
 
+/// Si el token lleva el atributo de seguridad `WIN://NOALLAPPPKG` (LPAC: los ACE de "ALL
+/// APPLICATION PACKAGES" no le valen).
+fn has_lpac_attribute(token: HANDLE) -> io::Result<bool> {
+    const NAME: &str = "WIN://NOALLAPPPKG";
+    let buf = match token_info(token, k32::TokenSecurityAttributes) {
+        Ok(b) => b,
+        Err(_) => return Ok(false),
+    };
+    // TOKEN_SECURITY_ATTRIBUTES_INFORMATION: version y reservado (u16), cuantos (u32) y el
+    // puntero a la tabla de TOKEN_SECURITY_ATTRIBUTE_V1 (40 bytes; el nombre, un UNICODE_STRING,
+    // al principio). Todo dentro de `buf`.
+    if buf.len() < 2 {
+        return Ok(false);
+    }
+    let count = (buf[0] >> 32) as usize;
+    let table = buf[1] as *const u8;
+    let range = buf.as_ptr() as usize..buf.as_ptr() as usize + buf.len() * 8;
+    for i in 0..count {
+        let entry = table.wrapping_add(i * 40);
+        if !range.contains(&(entry as usize)) || !range.contains(&(entry as usize + 39)) {
+            return Ok(false);
+        }
+        // SAFETY: la entrada esta dentro de `buf` (comprobado) y alineada a 8.
+        let name = unsafe { entry.cast::<k32::UNICODE_STRING>().read() };
+        let len = usize::from(name.Length) / 2;
+        let start = name.Buffer as usize;
+        if len != NAME.len() || !range.contains(&start) || !range.contains(&(start + len * 2 - 1)) {
+            continue;
+        }
+        // SAFETY: el texto esta dentro de `buf` (comprobado).
+        let text = unsafe { std::slice::from_raw_parts(name.Buffer, len) };
+        if NAME.encode_utf16().eq(text.iter().copied()) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 pub fn current_status() -> io::Result<SandboxStatus> {
     let mut raw: HANDLE = std::ptr::null_mut();
     // SAFETY: pseudo-handle del proceso actual; `raw` recibe un handle nuevo.
@@ -1087,6 +1447,7 @@ pub fn current_status() -> io::Result<SandboxStatus> {
     let image = policy(k32::ProcessImageLoadPolicy);
     Ok(SandboxStatus {
         app_container: token_u32(th, k32::TokenIsAppContainer)? != 0,
+        less_privileged: has_lpac_attribute(th)?,
         // SAFETY: token valido con TOKEN_QUERY.
         restricted_token: unsafe { k32::IsTokenRestricted(th) } != 0,
         integrity_rid: integrity_rid(th)?,
@@ -1188,5 +1549,29 @@ mod tests {
         assert!(!s.app_container);
         assert!(verify_current().is_err());
         assert!(child_channel(Limits::default()).is_err());
+    }
+
+    /// Los perfiles que dejaban versiones anteriores se borran (registro y carpeta), y volver a
+    /// borrar lo que ya no existe no es un fallo.
+    #[test]
+    fn los_perfiles_antiguos_se_borran() {
+        let api = Userenv::get().unwrap();
+        let name = LEGACY_PROFILES[4];
+        let w = w32::wide(name).unwrap();
+        let mut sid: PSID = std::ptr::null_mut();
+        // SAFETY: cadenas terminadas en NUL; sin capacidades; el SID se libera con FreeSid.
+        let hr = unsafe { (api.CreateAppContainerProfile)(w.as_ptr(), w.as_ptr(), w.as_ptr(), std::ptr::null(), 0, &mut sid) };
+        if !sid.is_null() {
+            // SAFETY: SID devuelto por CreateAppContainerProfile.
+            unsafe { k32::FreeSid(sid) };
+        }
+        const HR_ALREADY_EXISTS: i32 = 0x8007_00B7u32 as i32;
+        assert!(hr == 0 || hr == HR_ALREADY_EXISTS, "{hr:#x}");
+        let folder = std::path::Path::new(&std::env::var_os("LOCALAPPDATA").unwrap()).join("Packages").join(name.to_ascii_lowercase());
+        assert!(folder.exists(), "{folder:?}");
+        let failed = remove_legacy_profiles().unwrap();
+        assert!(failed.is_empty(), "{failed:?}");
+        assert!(!folder.exists(), "{folder:?}");
+        assert!(remove_legacy_profiles().unwrap().is_empty());
     }
 }
