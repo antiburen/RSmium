@@ -170,9 +170,8 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
 - Custom elements: el parser no construye los elementos al crearlos, sino al empezar la siguiente tarea (sus hijos ya
   están analizados cuando corre el constructor); sin registros con ámbito, elementos asociados a formularios
   (`setFormValue`, validación), reflejo ARIA de `ElementInternals` ni `:state()`.
-- Shadow DOM: `delegatesFocus` y la navegación con tabulador no entran en las sombras; `elementFromPoint` y
-  `relatedTarget` no se redirigen; las `<link rel=stylesheet>` de un árbol de sombra no se cargan; no se clonan ni
-  serializan raíces de sombra (`clonable`, `getHTML`). Con varios elementos del mismo nombre, la ventana da el primero.
+- Shadow DOM: `delegatesFocus` y la navegación con tabulador no entran en las sombras; las `<link rel=stylesheet>` de un árbol
+  de sombra no se cargan; no se clonan ni serializan raíces de sombra (`clonable`, `getHTML`). Con varios elementos del mismo nombre, la ventana da el primero.
 - Resource Timing (`rsm-webapi-perf`): entradas `resource` de `fetch()`, XHR, `<script src>`, imágenes, hojas
   (`link`), fuentes y archivos de `<use>`, también en los workers (con sus propios tiempos), con los tiempos y tamaños que
   da la red (opacos sin `Timing-Allow-Origin`, decidido en el navegador), anclados al reloj del documento y acotados entre
@@ -241,9 +240,12 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
   la palabra), deshacer y rehacer, Ctrl+B/I/U, composición con IME y pegar y cortar (el HTML pegado se limpia de lo que
   se ejecuta), con `beforeinput`/`input`, `inputType` y `getTargetRanges()` como Chrome. La selección de `getSelection()`
   es la que se ve: cursor, ratón y flechas, con `selectionchange` y `selectstart`; en los campos de texto va al paso de
-  `selectionStart`/`selectionEnd`. También dentro de un árbol de sombra: ahí la selección del documento enseña los nodos
-  de dentro (Chrome los esconde en `document.getSelection()` tras el anfitrión) y `shadowRoot.getSelection()` devuelve esa
-  misma selección; `getComposedRanges` no está. No está: arrastrar el texto seleccionado; escribir con JavaScript
+  `selectionStart`/`selectionEnd`. También dentro de un árbol de sombra, y como en Chrome desde fuera no se ve dentro:
+  `document.getSelection()` apunta al anfitrión (con el texto y el `type` de verdad), `shadowRoot.getSelection()` enseña
+  lo de dentro, `getComposedRanges({shadowRoots})` solo entra en las raíces que se le pasan, `getTargetRanges()` va vacío
+  y `relatedTarget` se redirige. Difiere de Chrome: nodos de dentro puestos por un script con `document.getSelection()` no
+  se devuelven, mover el `Range` redirigido no mueve la selección, y los eventos cuyo `relatedTarget` redirigido coincide
+  con su objetivo sí salen de la sombra. No está: arrastrar el texto seleccionado; escribir con JavaScript
   desactivado; el texto bidireccional (el cursor va en orden lógico); en texto girado o inclinado el cursor se pinta
   vertical (con `translate` y `scale`, cursor y pulsación van donde se ve). El deshacer propio es uno por documento y guarda 100 pasos.
 - Documento y globales de otras ventanas (ver Marcos, en rsmium); `document.write` fuera del análisis.

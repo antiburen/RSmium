@@ -31,14 +31,36 @@ fn shown(doc: &Document, styles: &StyleEngine, n: NodeId) -> bool {
     parent.and_then(|p| styles.style(p)).is_some_and(|s| s.inherited.visibility == Visibility::Visible && s.layout.display != Display::None)
 }
 
-/// `n` es un `<br>` que se ve como salto de linea. El ultimo de un bloque detras de algo no
-/// anade ninguno: solo sujeta la linea.
+/// `n` es un `<br>` que se ve.
 fn breaks(doc: &Document, styles: &StyleEngine, n: NodeId) -> bool {
-    let br = |x: NodeId| doc.element(x).is_some_and(|e| e.is_html("br"));
-    let Some(node) = doc.get(n).filter(|_| br(n)) else { return false };
-    let shown = styles.style(n).is_some_and(|s| s.inherited.visibility == Visibility::Visible)
-        && !std::iter::once(n).chain(doc.ancestors(n)).take(512).any(|a| styles.style(a).is_some_and(|s| s.layout.display == Display::None));
-    shown && (node.next_sibling().is_some() || node.prev_sibling().is_none_or(br))
+    doc.element(n).is_some_and(|e| e.is_html("br"))
+        && styles.style(n).is_some_and(|s| s.inherited.visibility == Visibility::Visible)
+        && !std::iter::once(n).chain(doc.ancestors(n)).take(512).any(|a| styles.style(a).is_some_and(|s| s.layout.display == Display::None))
+}
+
+/// Detras de `n`, hasta el final de su bloque, no hay nada que ver: es el `<br>` que solo sujeta
+/// la linea.
+fn ends_block(doc: &Document, styles: &StyleEngine, n: NodeId) -> bool {
+    let block = block_of(doc, styles, n);
+    let content = |x: NodeId| match doc.get(x).and_then(|y| y.as_text()) {
+        Some(t) => !t.trim_ascii().is_empty(),
+        None => doc.element(x).is_some_and(|e| ["br", "img", "input", "textarea", "select", "button"].iter().any(|t| e.is_html(t))),
+    };
+    let mut x = n;
+    for _ in 0..512 {
+        let mut next = doc.get(x).and_then(|y| y.next_sibling());
+        while let Some(s) = next {
+            if content(s) || doc.descendants(s).take(512).any(content) {
+                return false;
+            }
+            next = doc.get(s).and_then(|y| y.next_sibling());
+        }
+        match doc.get(x).and_then(|y| y.parent()) {
+            Some(p) if Some(p) != block => x = p,
+            _ => break,
+        }
+    }
+    true
 }
 
 /// El nodo siguiente a `n` y a todo lo que contiene.
@@ -125,6 +147,8 @@ impl Selection {
     pub fn text(&self, doc: &Document, styles: &StyleEngine) -> String {
         let mut out = String::new();
         let mut block = None;
+        // Lo ultimo escrito es el salto de un `<br>` que solo sujeta su linea.
+        let mut holds = false;
         let ranges = self.ranges(doc);
         let mut ranges = ranges.iter().peekable();
         // Los nodos de texto van con su trozo; los `<br>` de en medio, como salto de linea.
@@ -135,6 +159,7 @@ impl Selection {
                 }
                 block = block_of(doc, styles, n);
                 out.push('\n');
+                holds = ends_block(doc, styles, n);
                 continue;
             }
             let Some((_, r)) = ranges.next_if(|(x, _)| *x == n) else { continue };
@@ -146,6 +171,7 @@ impl Selection {
             if gone || st.inherited.visibility != Visibility::Visible || st.misc.user_select == UserSelect::None || out.len() + t.len() > MAX_COPY {
                 continue;
             }
+            holds &= t.trim_ascii().is_empty();
             let b = block_of(doc, styles, n);
             if block.is_some() && block != b && !out.ends_with('\n') && !out.is_empty() {
                 out.push('\n');
@@ -163,6 +189,10 @@ impl Selection {
             } else {
                 out.push_str(t);
             }
+        }
+        // Como Chrome, al final de lo copiado ese `<br>` no anade linea.
+        if holds && out.ends_with('\n') {
+            out.pop();
         }
         out.trim_end_matches(' ').to_string()
     }

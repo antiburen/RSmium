@@ -37,7 +37,7 @@ pub(crate) fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
         rt.define_property(proto, name, m, false).map_err(|e| cx.jerr(e))?;
     }
     install_design_mode(cx, rt, proto)?;
-    install_shadow_selection(cx, rt, proto)?;
+    crate::shadow_selection::install(cx, rt)?;
     let class = rt.get_property(g, "InputEvent").map_err(|e| cx.jerr(e))?;
     if class.is_object() {
         let proto = rt.get_property(class, "prototype").map_err(|e| cx.jerr(e))?;
@@ -46,30 +46,6 @@ pub(crate) fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
         rt.define_property(proto, "getTargetRanges", m, false).map_err(|e| cx.jerr(e))?;
     }
     Ok(())
-}
-
-/// `ShadowRoot.getSelection()`, como Chrome: la seleccion del documento, que aqui no esconde los
-/// nodos de dentro de la sombra. Es lo que usan los editores metidos en un componente.
-fn install_shadow_selection(cx: &Rc<Cx>, rt: &mut Runtime, document: Value) -> Res<()> {
-    let g = rt.global_object();
-    let class = rt.get_property(g, "ShadowRoot").map_err(|e| cx.jerr(e))?;
-    if !class.is_object() {
-        return Ok(());
-    }
-    let proto = rt.get_property(class, "prototype").map_err(|e| cx.jerr(e))?;
-    let original = rt.get_property(document, "getSelection").map_err(|e| cx.jerr(e))?;
-    cx.set_misc(rt, "docSelection", original);
-    let c = cx.clone();
-    let m = rt.new_function("getSelection", 0, move |rt, call_| {
-        if !c.node_of(rt, call_.this).is_some_and(|n| c.doc().is_shadow_root(n)) {
-            return Err(c.type_error(rt, "Illegal invocation"));
-        }
-        let root = c.doc().root();
-        let document = c.wrap(rt, root)?;
-        let f = c.misc(rt, "docSelection");
-        call(&c, rt, f, document, &[])
-    });
-    rt.define_property(proto, "getSelection", m, false).map_err(|e| cx.jerr(e))
 }
 
 /// `document.designMode`.
@@ -99,14 +75,29 @@ fn install_design_mode(cx: &Rc<Cx>, rt: &mut Runtime, proto: Value) -> Res<()> {
     Ok(())
 }
 
-/// Los rangos que el `beforeinput` de una edicion del usuario dijo que iba a tocar.
+/// Los rangos que el `beforeinput` de una edicion del usuario dijo que iba a tocar. Como Chrome,
+/// ninguno para quien escucha desde donde no se ven sus nodos.
 fn target_ranges(cx: &Rc<Cx>, rt: &mut Runtime, call_: &CallInfo) -> rsm_js::HostResult {
     let list = cx.slot_get(rt, call_.this, "targetRanges")?;
-    if !list.is_object() {
-        return rt.array(&[]).map_err(|e| cx.jerr(e));
+    let mut ranges = Vec::new();
+    if list.is_object() {
+        let current = cx.slot_get(rt, call_.this, "currentTarget")?;
+        let from = cx.node_of(rt, current).unwrap_or_else(|| cx.doc().root());
+        let length = get(cx, rt, list, "length")?;
+        for i in 0..to_u32(cx, rt, length)? {
+            let range = rt.get_index(list, i).map_err(|e| cx.jerr(e))?;
+            for end in ["ks", "ke"] {
+                let node = cx.slot_get(rt, range, end)?;
+                if let Some(n) = cx.node_of(rt, node)
+                    && crate::shadow_selection::retarget(&cx.doc(), n, from) != n
+                {
+                    return rt.array(&[]).map_err(|e| cx.jerr(e));
+                }
+            }
+            ranges.push(range);
+        }
     }
-    let slice = get(cx, rt, list, "slice")?;
-    call(cx, rt, slice, list, &[])
+    rt.array(&ranges).map_err(|e| cx.jerr(e))
 }
 
 /// `editing.js`, cargado una vez.
@@ -118,6 +109,8 @@ fn api(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<Value> {
     let init = rt.eval(include_str!("editing.js"), "rsm:editing").map_err(|e| cx.jerr(e))?;
     let natives = rt.object();
     let keep = rt.root(natives);
+    let range_at = crate::shadow_selection::raw_get_range_at(cx, rt);
+    rt.define_property(natives, "getRangeAt", range_at, false).map_err(|e| cx.jerr(e))?;
     native(cx, rt, natives, "input", 3, input)?;
     native(cx, rt, natives, "before", 6, before)?;
     native(cx, rt, natives, "composition", 3, composition)?;

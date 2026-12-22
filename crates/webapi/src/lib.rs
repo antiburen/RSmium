@@ -69,6 +69,7 @@ mod compat;
 mod editing;
 mod permissions;
 mod plugins;
+mod shadow_selection;
 pub use rsm_webapi_host::netinfo;
 mod trusted;
 mod uadata;
