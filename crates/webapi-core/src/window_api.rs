@@ -549,8 +549,8 @@ pub(crate) fn navigator_common(c: Cls) -> Cls {
         .getter("appCodeName", |_, rt, _| sv(rt, "Mozilla"))
         .getter("product", |_, rt, _| sv(rt, "Gecko"))
         .getter("productSub", |_, rt, _| sv(rt, "20030107"))
-        // El de los navegadores Chromium (Chrome, Edge, Opera...) cuando se anuncia su agente.
-        .getter("vendor", |_, rt, _| sv(rt, if user_agent().contains(" Chrome/") { "Google Inc." } else { "" }))
+        // Vacio a proposito, tambien con el agente de Chrome: RSmium no dice ser de Google.
+        .getter("vendor", |_, rt, _| sv(rt, ""))
         .getter("vendorSub", |_, rt, _| sv(rt, ""))
         .getter("platform", |_, rt, _| sv(rt, "Win32"))
         .getter("language", move |cx, rt, _| {

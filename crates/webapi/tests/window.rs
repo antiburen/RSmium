@@ -28,16 +28,15 @@ fn location_e_historial() {
     assert_eq!(sh.history.borrow().len(), 3);
 }
 
-/// Lo que lee BotGuard (la atestacion de YouTube) de la ventana: el `vendor` de los navegadores
-/// Chromium con su agente, las barras de la ventana y `navigator.userActivation`, que sigue a los
-/// gestos de verdad del usuario.
+/// El `vendor` vacio (RSmium no dice ser de Google, aunque anuncie el agente de Chrome), las
+/// barras de la ventana y `navigator.userActivation`, que sigue a los gestos de verdad del usuario.
 #[test]
 fn vendor_barras_y_activacion() {
     let (mut w, _) = window();
     check(
         &mut w,
         r#"
-        eq(navigator.vendor, 'Google Inc.');
+        eq(navigator.vendor, '');
         for (const b of ['locationbar', 'menubar', 'personalbar', 'scrollbars', 'statusbar', 'toolbar']) {
           eq(window[b] instanceof BarProp, true, b); eq(window[b].visible, true, b); eq(window[b] === window[b], true, b);
         }

@@ -2,7 +2,7 @@
 //! `navigator` (ventanas y workers), si existe `window.chrome` y las Client Hints de agente de
 //! usuario (`Sec-CH-UA*` y `navigator.userAgentData`).
 //!
-//! Por defecto: el agente de Chrome, `window.chrome` vacio y las Client Hints que manda todo
+//! Por defecto: el agente de Chrome, `window.chrome` con lo que trae Chrome y las Client Hints que manda todo
 //! navegador basado en Chromium con ese agente: la marca propia, Chromium y la GREASE (como Brave o
 //! Edge con la suya; ver [`default_client_hints`]). Las opciones ocultas
 //! `--ua=chrome|propio|minimo|hibrido`, `--window-chrome=si|no` y
