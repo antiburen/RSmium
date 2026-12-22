@@ -97,11 +97,12 @@ mod tests {
     use std::cell::Cell;
     use std::sync::mpsc::channel;
 
-    /// Proceso de mentira: gasta `step` de CPU cada vez que se mira y saluda (por `tx`) a la
-    /// vez numero `hello`.
+    /// Proceso de mentira: gasta `step` de CPU cada vez que se mira (las primeras `busy` veces,
+    /// si se da) y saluda (por `tx`) a la vez numero `hello`.
     struct Fake {
         spent: Cell<Duration>,
         step: Duration,
+        busy: Option<u32>,
         looks: Cell<u32>,
         hello: Option<(u32, std::sync::mpsc::Sender<u32>)>,
         exits_at: Option<u32>,
@@ -116,7 +117,9 @@ mod tests {
             {
                 let _ = tx.send(7);
             }
-            self.spent.set(self.spent.get() + self.step);
+            if self.busy.is_none_or(|b| n <= b) {
+                self.spent.set(self.spent.get() + self.step);
+            }
             Some(self.spent.get())
         }
         fn exited(&self) -> bool {
@@ -131,6 +134,7 @@ mod tests {
         let f = Fake {
             spent: Cell::new(Duration::ZERO),
             step: Duration::from_millis(step_ms),
+            busy: None,
             looks: Cell::new(0),
             hello: hello.map(|n| (n, tx.clone())),
             exits_at,
@@ -163,8 +167,11 @@ mod tests {
     /// Gastando CPU sin terminar: el tope es de CPU, por mucho que avance.
     #[test]
     fn burning_cpu_without_finishing_is_a_crash() {
-        let (f, rx) = fake(100, None, None);
-        let limits = Limits { stall: Duration::from_secs(3600), cpu_limit: Duration::from_secs(2) };
+        // Deja de gastar tras 4 s de CPU: sin el tope (2 s) la espera acabaria igual, por no
+        // avanzar, y la prueba fallaria en vez de quedarse colgada.
+        let (mut f, rx) = fake(100, None, None);
+        f.busy = Some(40);
+        let limits = Limits { stall: Duration::from_secs(2), cpu_limit: Duration::from_secs(2) };
         let (got, why) = wait_polling(&rx, &f, 1, limits, POLL);
         assert!(got.is_empty());
         assert!(why.ends_with("tope de CPU"), "{why}");

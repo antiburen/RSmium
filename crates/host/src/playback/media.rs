@@ -233,12 +233,25 @@ impl Player {
     }
 }
 
+/// Un lanzamiento en curso. Quien llega mientras tanto espera su resultado en vez de lanzar otro.
+#[derive(Default)]
+struct Launching {
+    done: Mutex<Option<Result<Arc<Process>, String>>>,
+    cv: Condvar,
+    /// Se cerro el renderer (o se apago su perfil) mientras arrancaba: al acabar, se termina.
+    cancelled: AtomicBool,
+}
+
 /// Nombres de formato del perfil estricto y del de extensiones.
 type Probed = (Option<Vec<String>>, Option<Vec<String>>);
 
 pub(crate) struct Inner {
     cfg: MediaConfig,
     processes: Mutex<HashMap<(u32, MediaProfile), Arc<Process>>>,
+    /// Lanzamientos en curso, por la misma clave. El arranque puede tardar minutos (ver
+    /// [`crate::startup`]) y se espera sin el candado de `processes`: cerrar un renderer o apagar
+    /// el perfil de extensiones (desde el hilo de la interfaz) no espera a ningun arranque.
+    launching: Mutex<HashMap<(u32, MediaProfile), Arc<Launching>>>,
     players: Mutex<HashMap<u32, Arc<Player>>>,
     next: AtomicU32,
     listener: HubListener,
@@ -404,15 +417,69 @@ impl Inner {
     }
 
     pub fn process(self: &Arc<Self>, key: (u32, MediaProfile)) -> Result<Arc<Process>, String> {
-        // Se lanza con el mapa cerrado: dos reproductores a la vez no deben crear dos procesos.
-        let mut g = lock(&self.processes);
-        if let Some(p) = g.get(&key).filter(|p| !p.dead.load(Ordering::Acquire)) {
-            *lock(&p.idle) = None;
-            return Ok(p.clone());
+        // Dos reproductores a la vez no deben crear dos procesos: el segundo espera al primero.
+        // El arranque se espera sin candados (ver `launching`).
+        let (launch, mine) = {
+            let g = lock(&self.processes);
+            if let Some(p) = g.get(&key).filter(|p| !p.dead.load(Ordering::Acquire)) {
+                *lock(&p.idle) = None;
+                return Ok(p.clone());
+            }
+            let mut l = lock(&self.launching);
+            match l.get(&key) {
+                Some(x) => (x.clone(), false),
+                None => {
+                    let x = Arc::new(Launching::default());
+                    l.insert(key, x.clone());
+                    (x, true)
+                }
+            }
+        };
+        if !mine {
+            let mut done = lock(&launch.done);
+            while done.is_none() {
+                done = launch.cv.wait(done).unwrap_or_else(|e| e.into_inner());
+            }
+            return done.clone().unwrap_or_else(|| Err("el proceso de medios no arranco".into()));
         }
-        let (p, _) = self.launch(Some(key), key.1)?;
-        g.insert(key, p.clone());
-        Ok(p)
+        // Si `launch` fallara sin volver (panico), quien espera no debe quedarse colgado.
+        struct Finish<'a>(&'a Inner, (u32, MediaProfile), &'a Launching, Option<Result<Arc<Process>, String>>);
+        impl Drop for Finish<'_> {
+            fn drop(&mut self) {
+                let r = self.3.take().unwrap_or_else(|| Err("el proceso de medios no arranco".into()));
+                let (r, unwanted) = {
+                    let mut g = lock(&self.0.processes);
+                    lock(&self.0.launching).remove(&self.1);
+                    let cancelled =
+                        self.2.cancelled.load(Ordering::Acquire) || (self.1.1 == MediaProfile::Extensions && !self.0.extensions.load(Ordering::Acquire));
+                    match r {
+                        Ok(p) if cancelled => (Err("el renderer se cerro (o su perfil se apago) mientras arrancaba el proceso de medios".into()), Some(p)),
+                        Ok(p) => {
+                            g.insert(self.1, p.clone());
+                            (Ok(p), None)
+                        }
+                        Err(e) => (Err(e), None),
+                    }
+                };
+                // Fuera del candado: soltar un proceso espera a su hilo lector, que puede quererlo.
+                if let Some(p) = unwanted {
+                    let _ = p.process.kill();
+                }
+                *lock(&self.2.done) = Some(r);
+                self.2.cv.notify_all();
+            }
+        }
+        let mut finish = Finish(self, key, &launch, None);
+        finish.3 = Some(self.launch(Some(key), key.1).map(|(p, _)| p));
+        drop(finish);
+        lock(&launch.done).clone().unwrap_or_else(|| Err("el proceso de medios no arranco".into()))
+    }
+
+    /// Los lanzamientos en curso que cumplen `f` terminan su proceso al acabar de arrancar.
+    fn cancel_launches(&self, f: impl Fn(&(u32, MediaProfile)) -> bool) {
+        for (_, x) in lock(&self.launching).iter().filter(|(k, _)| f(k)) {
+            x.cancelled.store(true, Ordering::Release);
+        }
     }
 
     fn process_gone(self: &Arc<Self>, key: (u32, MediaProfile)) {
@@ -659,6 +726,7 @@ impl MediaHub {
             inner: Arc::new(Inner {
                 cfg,
                 processes: Mutex::default(),
+                launching: Mutex::default(),
                 players: Mutex::default(),
                 next: AtomicU32::new(1),
                 listener,
@@ -849,6 +917,19 @@ impl MediaHub {
         Ok(())
     }
 
+    /// Pide el proceso de medios estricto de un renderer, como al abrir un reproductor
+    /// (pruebas del arranque).
+    #[doc(hidden)]
+    pub fn check_host_start(&self, host: u32) -> Result<(), String> {
+        self.inner.process((host, MediaProfile::Strict)).map(|_| ())
+    }
+
+    /// Lanzamientos de procesos de medios en curso (pruebas del arranque).
+    #[doc(hidden)]
+    pub fn launches(&self) -> usize {
+        lock(&self.inner.launching).len()
+    }
+
     /// Formatos para un renderer de ese perfil: HEVC, que solo se decodifica por hardware, si
     /// el proceso de GPU lo decodifica y no es incognito (cuyo proceso de GPU solo presenta).
     pub fn formats_for(&self, incognito: bool) -> Option<Formats> {
@@ -881,6 +962,7 @@ impl MediaHub {
         if on {
             return self.probe();
         }
+        self.inner.cancel_launches(|k| k.1 == MediaProfile::Extensions);
         let keys: Vec<(u32, MediaProfile)> = lock(&self.inner.processes).keys().filter(|k| k.1 == MediaProfile::Extensions).copied().collect();
         for k in keys {
             self.inner.process_gone(k);
@@ -1137,6 +1219,7 @@ impl MediaHub {
     /// El renderer termino: sus procesos de medios tambien.
     pub fn close_host(&self, host: u32) {
         self.close_where(|p| p.host == host);
+        self.inner.cancel_launches(|k| k.0 == host);
         let gone: Vec<Arc<Process>> = {
             let mut g = lock(&self.inner.processes);
             let keys: Vec<_> = g.keys().filter(|k| k.0 == host).copied().collect();
@@ -1266,6 +1349,7 @@ impl MediaHub {
 impl Drop for MediaHub {
     fn drop(&mut self) {
         self.close_where(|_| true);
+        self.inner.cancel_launches(|_| true);
         let all: Vec<Arc<Process>> = lock(&self.inner.processes).drain().map(|(_, p)| p).collect();
         for p in all {
             let _ = p.process.kill();
@@ -1276,6 +1360,15 @@ impl Drop for MediaHub {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Solo un video que se sabe no opaco va a una textura WebGL: ni uno opaco ni uno del que aun
+    /// no se sabe (la respuesta no ha llegado).
+    #[test]
+    fn only_known_non_opaque_videos_are_texturable() {
+        assert!(texturable(Some(false)));
+        assert!(!texturable(Some(true)));
+        assert!(!texturable(None));
+    }
 
     /// Un proceso de medios que repite la apertura de un mismo video mientras arranca el proceso
     /// de GPU no hace crecer la lista: queda la ultima. Y las de reproductores cerrados se van.

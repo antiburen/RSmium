@@ -486,6 +486,12 @@ impl GpuHost {
         p.send(&ToGpu::GlCommands { context, data: Bytes(data) })
     }
 
+    /// Contextos WebGL abiertos en el proceso de GPU actual (sin cerrar por [`Self::gl_close`]).
+    #[doc(hidden)]
+    pub fn gl_contexts(&self) -> usize {
+        self.process().map_or(0, |p| lock(&p.gl).ctxs.values().filter(|c| c.sink.is_some()).count())
+    }
+
     /// Cierra un contexto WebGL (la pagina se fue). Las respuestas que aun esten en camino se
     /// descartan al llegar; hasta entonces se recuerda cuantas faltan.
     pub fn gl_close(&self, context: u32) {

@@ -360,7 +360,7 @@ fn opaque_canvas_is_a_gpu_layer() {
 /// Al cambiar de documento en la misma pagina (`location.replace`: sin cache de ida y vuelta, la
 /// pagina y su renderer se reutilizan), sus contextos WebGL se cierran en el proceso de GPU: no
 /// siguen contando para el tope de la pagina (16). Cuatro documentos de seis contextos cada uno
-/// tienen los seis.
+/// tienen los seis, y al final el proceso de GPU solo tiene abiertos los seis del ultimo.
 #[test]
 fn contexts_of_previous_documents_are_closed() {
     if sandbox::is_sandboxed_child() {
@@ -375,10 +375,13 @@ fn contexts_of_previous_documents_are_closed() {
     for i in 1..4 {
         s.push_str(&format!("js location.replace('/varios?{i}')\nesperar_titulo varios?{i}: 180\ntitulo titulos.txt\n"));
     }
-    s.push_str("salir\n");
+    s.push_str("gpu gpu.txt\nsalir\n");
     let o = run("varios", &s, None, false);
     assert_eq!(o.code, 0);
     assert_eq!(o.titles(), (0..4).map(|i| format!("varios?{i}:6")).collect::<Vec<_>>());
+    let gpu = std::fs::read_to_string(o.dir.join("gpu.txt")).unwrap_or_default();
+    let open = gpu.lines().find_map(|l| l.strip_prefix("contextos_gl ")).and_then(|n| n.parse::<usize>().ok());
+    assert_eq!(open, Some(6), "{gpu}");
 }
 
 /// Un lienzo con alfa va como capa sobre el color liso que tiene debajo (el fondo de la

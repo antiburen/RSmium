@@ -875,6 +875,26 @@ mod tests {
             }),
             None
         );
+        // Una caja de otro espacio de desplazamiento (fija, o de un elemento con su propio scroll)
+        // no se queda debajo al desplazar: no sirve de fondo. Una del mismo espacio, si.
+        let big = Rect::new(0.0, 0.0, 60.0, 60.0);
+        for s in [Space::Fixed, Space::Document] {
+            assert_eq!(
+                hole(&|r| {
+                    r.push_space(s);
+                    r.rect(big, RED);
+                    r.pop();
+                }),
+                None,
+                "{s:?}"
+            );
+        }
+        let mut r = Recorder::new(view, view, Color::WHITE);
+        r.push_space(Space::Fixed);
+        r.rect(big, Color::rgb(1, 2, 3));
+        assert!(r.gl_hole(3, false, canvas, canvas, Radii::default()));
+        r.pop();
+        assert_eq!(r.finish().videos[0].backdrop, 0x0102_03FF);
         // Opaco, da igual lo que haya debajo.
         let mut r = Recorder::new(view, view, Color::rgba(0, 0, 0, 0));
         assert!(!r.gl_hole(3, false, canvas, canvas, Radii::default()));

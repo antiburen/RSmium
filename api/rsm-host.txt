@@ -28,6 +28,7 @@ GpuHost:: fn enabled(&self) -> bool
 GpuHost:: fn ensure_started(&self)
 GpuHost:: fn epoch(&self) -> u32
 GpuHost:: fn gl_close(&self, context: u32)
+GpuHost:: fn gl_contexts(&self) -> usize
 GpuHost:: fn gl_send(&self, context: u32, data: Vec<u8>, sink: GlSink) -> bool
 GpuHost:: fn new(cfg: GpuConfig, waker: Waker, start: bool) -> GpuHost
 GpuHost:: fn open_video(&self, stream: u32, codec: u8, width: u32, height: u32, config: Vec<u8>, sink: VideoSink) -> bool
@@ -68,6 +69,7 @@ Inbox:: fn new(waker: Waker) -> Arc<Inbox<T>>
 Inbox:: fn push(&self, m: T)
 Inbox:: fn wait(&self, timeout: Duration)
 Inbox:: fn wake(&self)
+MediaHub:: fn check_host_start(&self, host: u32) -> Result<(), String>
 MediaHub:: fn check_start(&self) -> Result<(), String>
 MediaHub:: fn close(&self, page: PageId, id: PlayerId)
 MediaHub:: fn close_host(&self, host: u32)
@@ -85,6 +87,7 @@ MediaHub:: fn gpu_players(&self) -> usize
 MediaHub:: fn gpu_texture_frame(&self, page: PageId, id: PlayerId) -> Option<(u32, u32)>
 MediaHub:: fn housekeeping(&self, now: Instant)
 MediaHub:: fn kill_processes(&self)
+MediaHub:: fn launches(&self) -> usize
 MediaHub:: fn meters(&self, page: PageId) -> Vec<Meter>
 MediaHub:: fn mse(&self, page: PageId, id: PlayerId, op: rsm_protocol::MseOp)
 MediaHub:: fn new(cfg: MediaConfig, listener: HubListener) -> MediaHub

@@ -425,8 +425,11 @@ proceso de GPU: rsm_webgl_gpu::Server por contexto, sobre el mismo dispositivo y
   pregunta si hay WebGL: con la GPU desactivada, sin dispositivo o tras tres caídas, la respuesta es no y las
   interfaces de WebGL no existen en la página.
 - Nunca hay espera sin fin: sin proceso de GPU (o si muere con contextos abiertos) el navegador contesta `Lost` y la
-  página recibe `webglcontextlost`; mientras el proceso arranca (incógnito, relanzamiento) los mensajes esperan como
-  mucho 15 s; el renderer espera cada respuesta como mucho 20 s.
+  página recibe `webglcontextlost`; mientras el proceso arranca (incógnito, relanzamiento) los mensajes esperan en el
+  navegador, en una cola acotada (`MAX_WAITING`, y por renderer), lo que dure el arranque: no tiene tope de reloj sino
+  el de progreso y CPU del propio arranque (ver «Arranca despacio»), y si falla se contesta `Lost`. El arranque va en
+  su propio hilo: el hilo de la interfaz no lo espera nunca, solo el renderer que hizo la llamada. El renderer espera
+  cada respuesta sin plazo de reloj; si el canal con el navegador se corta, sus esperas acaban en el acto.
 - `Rejected` (órdenes mal formadas o que no pasan la validación del estado de GL): el renderer miente y el navegador lo
   expulsa. Una respuesta de un contexto que no se abrió hace que el navegador dé por roto el proceso de GPU.
 - Incógnito usa su propio proceso de GPU. Un contexto del proceso anterior a una caída no se reutiliza: la página lo
@@ -435,6 +438,9 @@ proceso de GPU: rsm_webgl_gpu::Server por contexto, sobre el mismo dispositivo y
   límite de memoria del proceso de GPU. Los lienzos por defecto y las imágenes presentadas de la capa de todos los
   contextos del proceso comparten un presupuesto de 2 GiB (`rsm_webgl_gpu::Budget`): el lienzo por defecto siempre
   cuenta; si la imagen presentada no cabe, `Snapshot` responde `NoPixels` y el lienzo sigue por la lectura de siempre.
+  **Límite conocido:** el presupuesto es del proceso de GPU, no de cada sitio (el proceso de GPU no sabe de sitios): un
+  sitio con muchos lienzos grandes (16 por página, en varias pestañas) puede gastarlo y los lienzos de otros sitios
+  pierden la capa y vuelven a la lectura por fotograma. Se pierde rendimiento, no contenido ni memoria fuera del tope.
 - Al cambiar de documento (la página o un marco), el navegador cierra en el proceso de GPU los contextos del
   documento anterior (`retire_gl`): no siguen ocupando memoria ni contando para los 16 de la página.
 - Vídeo en WebGL: `VideoTexture` (copia de GPU a GPU del fotograma a una textura) solo se resuelve para un vídeo de la

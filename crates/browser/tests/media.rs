@@ -118,6 +118,40 @@ fn media_start_is_limited_by_progress_and_cpu_not_wall_clock() {
     assert!(spinning.contains("no arranco") && spinning.ends_with("tope de CPU)"), "{spinning}");
 }
 
+/// Mientras arranca el proceso de medios de un renderer, cerrar ese renderer (lo hace el hilo de
+/// la interfaz) vuelve en el acto, sin esperar al arranque; y el proceso que acaba arrancando se
+/// termina en vez de quedarse sin dueno.
+#[test]
+fn closing_a_renderer_does_not_wait_for_its_media_start() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let args = ["media_child_slow", "--exact", "--test-threads=1", "-q"].iter().map(Into::into).collect();
+    let cfg = MediaConfig {
+        null_audio: true,
+        launch_args: Some(args),
+        start_stall: Some(Duration::from_secs(3)),
+        start_cpu_limit: Some(Duration::from_secs(3600)),
+        ..MediaConfig::default()
+    };
+    let hub = rsmium::host::media::MediaHub::new(cfg, Arc::new(|_| {}));
+    std::thread::scope(|s| {
+        let start = s.spawn(|| hub.check_host_start(7));
+        let t = Instant::now();
+        while hub.launches() == 0 {
+            assert!(!start.is_finished() && t.elapsed() < Duration::from_secs(60), "el lanzamiento no empezo");
+            std::thread::yield_now();
+        }
+        let t = Instant::now();
+        hub.close_host(7);
+        assert!(t.elapsed() < Duration::from_secs(2), "cerrar el renderer espero al arranque: {:?}", t.elapsed());
+        let r = start.join().unwrap();
+        assert!(r.as_ref().is_err_and(|e| e.contains("se cerro")), "{r:?}");
+    });
+    assert!(hub.processes().is_empty(), "quedo un proceso de medios sin renderer");
+    assert_eq!(hub.launches(), 0);
+}
+
 /// Video gris: oscuro el primer segundo, medio el segundo y claro el tercero. Con un tono.
 fn clip() -> &'static [u8] {
     static V: OnceLock<Vec<u8>> = OnceLock::new();
