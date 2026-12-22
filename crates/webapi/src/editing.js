@@ -20,8 +20,10 @@
   const isEditable = G('HTMLElement', 'isContentEditable'), styleOf = G('HTMLElement', 'style');
   const computedStyle = g.getComputedStyle, computed = el => apply(computedStyle, g, [el]);
   const textData = G('CharacterData', 'data'), insertData = M('CharacterData', 'insertData'), deleteData = M('CharacterData', 'deleteData'), splitText = M('Text', 'splitText');
-  const rangeCount = G('Selection', 'rangeCount'), getRangeAt = M('Selection', 'getRangeAt'), removeAllRanges = M('Selection', 'removeAllRanges');
+  const rangeCount = G('Selection', 'rangeCount'), removeAllRanges = M('Selection', 'removeAllRanges');
   const setBaseAndExtent = M('Selection', 'setBaseAndExtent'), selectionText = M('Selection', 'toString');
+  // El de verdad: el de `Selection` esconde a los scripts lo que hay dentro de una sombra.
+  const getRangeAt = (s, i) => apply(N.getRangeAt, s, [i]);
   const startC = G('Range', 'startContainer'), startO = G('Range', 'startOffset'), endC = G('Range', 'endContainer'), endO = G('Range', 'endOffset');
   const collapsed = G('Range', 'collapsed'), commonAncestor = G('Range', 'commonAncestorContainer'), deleteContents = M('Range', 'deleteContents');
   const extractContents = M('Range', 'extractContents'), setStart = M('Range', 'setStart'), setEnd = M('Range', 'setEnd'), intersects = M('Range', 'intersectsNode');

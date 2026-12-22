@@ -70,6 +70,7 @@ mod editing;
 mod permissions;
 mod plugins;
 pub use rsm_webapi_host::credentials;
+mod shadow_selection;
 pub use rsm_webapi_host::netinfo;
 mod trusted;
 mod uadata;

@@ -643,3 +643,119 @@ fn el_cursor_y_la_pulsacion_siguen_las_transformaciones() {
     let at = carets(&mut t);
     assert!(at.len() == 1 && at[0].0 > 172.0 && at[0].1 > 30.0, "{at:?}");
 }
+
+/// Un editor en una sombra cerrada y una pagina que mira por todas las salidas.
+const CLOSED: &str = r#"<style>body{margin:0;font:16px/20px monospace}p{margin:0;height:20px}</style><p>antes</p><div id=host></div><p id=after>despues</p><input id=out><script>
+var sr = host.attachShadow({mode: 'closed'});
+sr.innerHTML = '<style>div{margin:0;width:300px}</style><div id=h contenteditable>abc<br>def</div><button id=b>b</button>';
+var h = sr.getElementById('h'), inner = [], outer = [], saved = [], leaks = [], seen = 0;
+// Un nodo de dentro de la sombra, lo entregue quien lo entregue.
+const dentro = n => n instanceof Node && n !== host && n.getRootNode() !== document;
+const mira = (de, ...nodes) => { for (const n of nodes) { seen++; if (dentro(n)) leaks.push(de + ' ' + (n.data ?? n.localName)); } };
+const rangos = (de, list) => { for (const r of list) mira(de, r.startContainer, r.endContainer); };
+window.mirar = de => {
+  const s = getSelection();
+  mira(de + ' seleccion', s.anchorNode, s.focusNode);
+  if (s.rangeCount) { const r = s.getRangeAt(0); mira(de + ' rango', r.startContainer, r.endContainer, r.commonAncestorContainer); }
+  rangos(de + ' compuesto', s.getComposedRanges());
+  rangos(de + ' compuesto sin raices', s.getComposedRanges({shadowRoots: []}));
+  mira(de + ' activo', document.activeElement, document.elementFromPoint(10, 30), ...document.elementsFromPoint(10, 30));
+};
+for (const t of ['selectionchange', 'selectstart', 'beforeinput', 'input', 'keydown', 'keyup', 'focus', 'blur', 'focusin', 'focusout', 'mouseover', 'mouseout', 'pointerover', 'mousedown', 'click', 'copy']) {
+  document.addEventListener(t, e => {
+    saved.push(e);
+    mira(t, e.target, e.srcElement, e.relatedTarget, e.currentTarget, ...e.composedPath());
+    if (e.getTargetRanges) rangos(t + ' getTargetRanges', e.getTargetRanges());
+    mirar(t);
+  }, true);
+}
+h.addEventListener('beforeinput', e => { rangos('dentro', []); inner.push(e.getTargetRanges().map(r => r.startContainer.data).join()); });
+host.addEventListener('beforeinput', e => outer.push(e.getTargetRanges().length));
+window.guardados = () => { for (const e of saved) { mira('despues ' + e.type, e.target, e.relatedTarget, ...e.composedPath()); if (e.getTargetRanges) rangos('despues', e.getTargetRanges()); } };
+</script>"#;
+
+#[test]
+fn nada_de_una_sombra_cerrada_sale_a_la_pagina() {
+    let mut t = page(CLOSED);
+    t.click(100, 30);
+    t.text("x");
+    t.key_with(Key::Left, SHIFT);
+    t.key_with(Key::Left, SHIFT);
+    t.js("mirar('seleccionado'); ''");
+    ctrl(&mut t, b'A');
+    edit(&mut t, EditCommand::SelectAll);
+    edit(&mut t, EditCommand::Copy);
+    ctrl(&mut t, b'B');
+    // Salir a la pagina y volver.
+    t.click(100, 90);
+    t.click(100, 30);
+    // El foco pasa de dentro a un campo de fuera: su `relatedTarget` es el anfitrion.
+    t.js("out.focus(); ''");
+    // `selectionchange` va en la cola de tareas.
+    t.tick(20);
+    t.js("mirar('al final'); guardados(); ''");
+    assert_eq!(t.js("leaks.slice(0, 8).join('; ')"), "");
+    // La prueba sabe reconocer un nodo de dentro.
+    assert_eq!(t.js("[dentro(h), dentro(h.firstChild), dentro(host)].join()"), "true,true,false");
+    assert_eq!(t.js("String(saved.some(e => e.type === 'focusin' && e.target === out && e.relatedTarget === host))"), "true");
+    // La prueba ha visto de verdad cada clase de evento.
+    assert_eq!(t.js("String(seen > 200) + ' ' + ['selectionchange','beforeinput','input','keydown','focusin','focusout','mouseover','click','copy'].filter(t => !saved.some(e => e.type === t)).join()"), "true ");
+    // Dentro si se ve; desde el anfitrion, ningun rango.
+    assert_eq!(t.js("inner[0] + ' ' + outer[0]"), "abc 0");
+}
+
+#[test]
+fn la_seleccion_de_fuera_apunta_al_anfitrion_y_la_de_la_raiz_ve_dentro() {
+    let mut t = page(CLOSED);
+    t.click(100, 30);
+    t.key_with(Key::Left, SHIFT);
+    let outer = "(() => { const s = getSelection(), r = s.getRangeAt(0), n = x => x.id || x.data || x.localName; return [n(s.anchorNode) + s.anchorOffset, n(s.focusNode) + s.focusOffset, s.rangeCount, s.type, s.isCollapsed, String(s), r.startOffset, r.endOffset, r === s.getRangeAt(0)].join(); })()";
+    // Como Chrome: el punto del anfitrion, pero con el texto y el tipo de verdad.
+    assert_eq!(t.js(outer), "body1,body1,1,Range,true,c,1,1,true");
+    let composed = "(() => { const n = x => x.data || x.localName, s = getSelection(); const f = r => n(r.startContainer) + r.startOffset + ' ' + n(r.endContainer) + r.endOffset; return f(s.getComposedRanges()[0]) + ' | ' + f(s.getComposedRanges({shadowRoots: [sr]})[0]); })()";
+    assert_eq!(t.js(composed), "body1 body2 | abc2 abc3");
+    assert_eq!(t.js("(() => { const s = sr.getSelection(); return [s === sr.getSelection(), s === getSelection(), s.anchorNode.data, s.anchorOffset, s.focusOffset, s.rangeCount, s.isCollapsed, s.getRangeAt(0).startContainer.data].join(); })()"), "true,false,abc,3,2,1,false,abc");
+    // Quitar el rango que se dio quita la seleccion.
+    assert_eq!(t.js("const s = getSelection(); s.removeRange(s.getRangeAt(0)); [s.rangeCount, sr.getSelection().rangeCount, sr.getSelection().anchorNode, sr.getSelection().type].join()"), "0,0,,None");
+    // Fuera de la raiz, la suya no ve nada.
+    t.js("getSelection().selectAllChildren(after); ''");
+    assert_eq!(t.js("[sr.getSelection().rangeCount, sr.getSelection().anchorNode, getSelection().anchorNode.id].join()"), "0,,after");
+    // Con sombra abierta, igual.
+    t.js("const d = document.createElement('div'); document.body.append(d); window.open_ = d.attachShadow({mode: 'open'}); open_.innerHTML = '<p>zz</p>'; open_.getSelection().setBaseAndExtent(open_.firstChild.firstChild, 0, open_.firstChild.firstChild, 1); ''");
+    assert_eq!(t.js("[getSelection().anchorNode === document.body, open_.getSelection().anchorNode.data].join()"), "true,zz");
+}
+
+/// Los saltos de linea de lo copiado, medidos en Chrome 159 con `Selection.toString()`.
+#[test]
+fn los_br_de_lo_copiado_como_chrome() {
+    let cases = [
+        ("abc<br>def", "abc\ndef"),
+        ("abc<br>", "abc"),
+        ("<div>abc<br></div><div>def</div>", "abc\ndef"),
+        ("<div><br></div>", ""),
+        ("hola<div><br></div>mundo", "hola\n\nmundo"),
+        ("abc<br><br>def", "abc\n\ndef"),
+        ("abc<br><br>", "abc\n"),
+        ("<div>a</div><div><br></div><div>b</div>", "a\n\nb"),
+        ("a<span><br></span>", "a"),
+        ("<b>a<br></b>b", "a\nb"),
+        ("<span>a</span><br>", "a"),
+        ("a<br> <div>b</div>", "a\nb"),
+        ("<div>a</div><br><div>b</div>", "a\n\nb"),
+        ("<br>abc", "\nabc"),
+        ("a<br><span></span>", "a"),
+        ("<div>a<br> </div>b", "a\nb"),
+        ("a<br style=display:none>b", "ab"),
+        ("<ul><li>a<br></li><li>b</li></ul>", "a\nb"),
+    ];
+    for (html, want) in cases {
+        let mut t = editor(html, "getSelection().selectAllChildren(h)");
+        edit(&mut t, EditCommand::Copy);
+        let got = last_copy(&t).0;
+        assert_eq!(got, want, "{html}");
+    }
+    // Acabando detras de un `<br>` con mas linea despues, el salto si sale.
+    let mut t = editor("abc<br>def", "getSelection().setBaseAndExtent(h, 0, h, 2)");
+    edit(&mut t, EditCommand::Copy);
+    assert_eq!(last_copy(&t).0, "abc\n");
+}
