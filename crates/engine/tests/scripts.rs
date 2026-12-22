@@ -1026,6 +1026,17 @@ fn blocked_parser_preloads_what_follows() {
     assert_eq!(t.host.states.last(), Some(&LoadState::Complete));
 }
 
+/// Una pagina con mas de cien scripts seguidos: todos salen a la vez, no de uno en uno segun
+/// llega el parser.
+#[test]
+fn blocked_parser_preloads_a_long_run_of_scripts() {
+    let mut t = Test::scripted();
+    t.page.load_document(&mut t.host, &head("https://example.test/dir/page.html", "text/html; charset=utf-8"), t.script.clone());
+    let html: String = (0..150).map(|i| format!("<script src=s{i}.js></script>")).collect();
+    t.page.document_data(&mut t.host, format!("<!DOCTYPE html>{html}").as_bytes());
+    assert_eq!(t.urls().len(), 150);
+}
+
 /// Cache de ida y vuelta: `pagehide` y `pageshow` con `persisted`, y lo que la impide.
 #[test]
 fn freeze_and_thaw_fire_page_transition_events() {

@@ -28,6 +28,7 @@ Prepared:: fn script(text: Vec<u16>, name: &str, limits: &Limits) -> Prepared
 Rooted:: fn get(&self, rt: &Runtime) -> Value
 Runtime:: fn allow_shared_bytes(&self, v: Value) -> Option<std::borrow::Cow<'_, [u8]>>
 Runtime:: fn allow_shared_len(&self, v: Value) -> Option<usize>
+Runtime:: fn allow_shared_range(&self, v: Value, at: usize, len: usize) -> Option<std::borrow::Cow<'_, [u8]>>
 Runtime:: fn allow_shared_write(&mut self, v: Value, at: usize, src: &[u8]) -> bool
 Runtime:: fn array(&mut self, items: &[Value]) -> Result<Value, JsError>
 Runtime:: fn array_buffer(&mut self, bytes: &[u8]) -> Result<Value, JsError>

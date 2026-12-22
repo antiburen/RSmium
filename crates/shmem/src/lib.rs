@@ -90,6 +90,15 @@ type Chunk = OnceLock<Box<[AtomicU64]>>;
 /// Entrada del nivel de arriba: un grupo de `GROUP` trozos.
 type Group = OnceLock<Box<[Chunk]>>;
 
+thread_local!(static COPIED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) });
+
+/// Bytes que este hilo ha copiado en bloque desde memorias compartidas, para que las pruebas
+/// midan trabajo y no tiempo.
+#[doc(hidden)]
+pub fn copied_bytes() -> u64 {
+    COPIED.with(std::cell::Cell::get)
+}
+
 /// Memoria compartida: se comparte con `Arc<SharedMemory>`.
 pub struct SharedMemory {
     /// Grupos de `GROUP` trozos; cada grupo y cada trozo se reservan al crecer hasta el.
@@ -364,6 +373,10 @@ impl SharedMemory {
     /// Copia `out.len()` bytes desde `addr`.
     pub fn read_into(&self, addr: usize, out: &mut [u8]) -> Option<()> {
         self.check(addr, out.len())?;
+        // Las lecturas sueltas de WebAssembly (hasta 16 bytes) no cuentan.
+        if out.len() > 16 {
+            COPIED.with(|c| c.set(c.get() + out.len() as u64));
+        }
         let mut i = 0;
         while i < out.len() {
             let a = addr + i;

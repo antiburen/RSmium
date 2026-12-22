@@ -1102,6 +1102,25 @@ impl Runtime {
         let mut out = vec![0; r.len()];
         d.read(r.start, &mut out).then(|| out.into())
     }
+    /// Como [`Runtime::allow_shared_bytes`], pero solo los bytes `at..at + len` de la vista,
+    /// recortados a su largo (vacio si `at` queda fuera). Con la memoria de WebAssembly la vista
+    /// suele ser el monton entero y se usa un trozo: copiarlo todo cuesta cientos de megas. `None`
+    /// si el buffer esta separado o la vista se sale de el.
+    pub fn allow_shared_range(&self, v: Value, at: usize, len: usize) -> Option<std::borrow::Cow<'_, [u8]>> {
+        let (buf, range) = self.source_of(v)?;
+        let Kind::Buffer(d) = &self.heap.obj(buf).kind else { return None };
+        let r = range.unwrap_or(0..d.len());
+        if d.detached || r.end > d.len() {
+            return None;
+        }
+        let from = r.start + at.min(r.len());
+        let to = from + len.min(r.end - from);
+        if d.shared.is_none() {
+            return d.data.get(from..to).map(Into::into);
+        }
+        let mut out = vec![0; to - from];
+        d.read(from, &mut out).then(|| out.into())
+    }
     /// Bytes que abarca un `BufferSource` con `[AllowShared]`, sin leerlos.
     pub fn allow_shared_len(&self, v: Value) -> Option<usize> {
         let (buf, range) = self.source_of(v)?;
