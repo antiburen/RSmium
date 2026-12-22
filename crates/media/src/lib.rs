@@ -44,6 +44,7 @@ pub mod ranges;
 pub mod scale;
 pub mod shared;
 pub mod vp9;
+pub mod vtt;
 pub mod webm;
 pub mod yuv;
 

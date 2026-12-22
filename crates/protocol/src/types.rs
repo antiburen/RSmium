@@ -468,6 +468,8 @@ wire_enum! {
         /// Atributo `loop`: al llegar al final, el navegador vuelve al principio por su cuenta
         /// (sin esperar a la pagina, que puede estar ocupada) y lo avisa con `Looped`.
         Loop = 7 { on: bool },
+        /// `preservesPitch`: a otra velocidad, el sonido conserva el tono.
+        PreservesPitch = 8 { on: bool },
     }
 }
 

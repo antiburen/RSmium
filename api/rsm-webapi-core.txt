@@ -107,16 +107,28 @@ areas: Areas.uadata_register: Register
 areas: Areas.wasm_register: Register
 areas: Areas.webgl_context: fn(&Cx, &mut Runtime, Option<NodeId>, Value, Value, Value, Value, bool) -> HostResult
 areas: Areas.webgl_register: Register
-areas: Areas.webgl_snapshot: fn(&Cx, &mut Runtime, Value) -> Res<Option<crate::Bitmap>>, pub webgl_is_global: fn(&str) -> bool, pub lazy_is_global: fn(&str) -> bool, pub lazy_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub cache_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub cache_relay: fn(&Cx, u32, Vec<u8>), pub cache_relay_gone: fn(&Cx, u32), pub media_element: fn(Cls) -> Cls, pub media_video: fn(Cls) -> Cls, pub media_track_element: fn(Cls) -> Cls, pub media_audio_ctor: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult, pub is_media_source: fn(&ObjData) -> bool, pub cites_node: fn(&ObjData, &dyn Fn(&NodeId) -> bool) -> bool, pub worker_main: fn(crate::worker::Init), pub crypto_key_of: fn(&Cx, &Runtime, Value) -> Option<Arc<rsm_crypto::Key>>, pub crypto_wrap_key: fn(&Cx, &mut Runtime, Arc<rsm_crypto::Key>) -> Res<Value>, pub perf_register: Register, pub perf_register_observers: Register, pub perf_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub perf_request: fn(&Cx, &mut Runtime, crate::host::RequestId, &str, &'static str) -> Res<()>, pub csp_violation: fn(&Cx, &mut Runtime, &str, &str, &str, &str, bool) -> Res<()>, pub cssom_register: Register, pub cssom_install: fn(&mut Runtime) -> Result<(), rsm_js::JsError>, pub style_mixin: fn(Cls) -> Cls, pub sheet_owner_mixin: fn(Cls) -> Cls, pub style_sheets: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult, pub computed_style: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult, pub sheet_id: fn(&Cx, &Runtime, Value) -> Option<u64>, pub constructed_sheet: fn(&ObjData) -> Option<u64>, pub fonts_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub audio_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>,
+areas: Areas.webgl_snapshot: fn(&Cx, &mut Runtime, Value) -> Res<Option<crate::Bitmap>>, pub webgl_is_global: fn(&str) -> bool, pub lazy_is_global: fn(&str) -> bool, pub lazy_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub cache_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub cache_relay: fn(&Cx, u32, Vec<u8>), pub cache_relay_gone: fn(&Cx, u32), pub media_element: fn(Cls) -> Cls, pub media_video: fn(Cls) -> Cls, pub media_track_element: fn(Cls) -> Cls, pub media_session: fn(&Cx, &mut Runtime, Value) -> HostResult, pub media_audio_ctor: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult, pub is_media_source: fn(&ObjData) -> bool, pub cites_node: fn(&ObjData, &dyn Fn(&NodeId) -> bool) -> bool, pub worker_main: fn(crate::worker::Init), pub crypto_key_of: fn(&Cx, &Runtime, Value) -> Option<Arc<rsm_crypto::Key>>, pub crypto_wrap_key: fn(&Cx, &mut Runtime, Arc<rsm_crypto::Key>) -> Res<Value>, pub perf_register: Register, pub perf_register_observers: Register, pub perf_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub perf_request: fn(&Cx, &mut Runtime, crate::host::RequestId, &str, &'static str) -> Res<()>, pub csp_violation: fn(&Cx, &mut Runtime, &str, &str, &str, &str, bool) -> Res<()>, pub cssom_register: Register, pub cssom_install: fn(&mut Runtime) -> Result<(), rsm_js::JsError>, pub style_mixin: fn(Cls) -> Cls, pub sheet_owner_mixin: fn(Cls) -> Cls, pub style_sheets: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult, pub computed_style: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult, pub sheet_id: fn(&Cx, &Runtime, Value) -> Option<u64>, pub constructed_sheet: fn(&ObjData) -> Option<u64>, pub fonts_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub audio_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>,
 areas: IdbState.out: RefCell<Vec<u8>>, pub stream: RefCell<Stream>, pub inbox: RefCell<VecDeque<Item>>, pub queued: Cell<bool>, pub woken: Cell<bool>, pub cleanup: Cell<bool>, pub installed: Cell<bool>, pub busy: Cell<bool>, pub activity: Cell<bool>, pub broken: Cell<bool>,
+areas: Pending.cue_serial: u64
+areas: Pending.last_time: HashMap<NodeId, f64>
 areas: Pending.next: u32
 areas: Pending.playing: HashMap<NodeId, Rooted>
 areas: Pending.promises: HashMap<u32, Rooted>
+areas: Pending.session: Session
+areas: Pending.track_fetches: HashMap<RequestId, TrackFetch>
+areas: Pending.video_callbacks: Vec<(NodeId, u32, Rooted)>
+areas: Session.handlers: Vec<(&'static str, Rooted)>
+areas: Session.playback: &'static str
+areas: TrackFetch.bytes: Vec<u8>
+areas: TrackFetch.status: u16
+areas: TrackFetch.track: Rooted
 areas: fn areas() -> &'static Areas
 areas: fn install(a: Areas)
 areas: struct Areas
 areas: struct IdbState
 areas: struct Pending
+areas: struct Session
+areas: struct TrackFetch
 bind: Cls.b: ClassBuilder
 bind: Reg.by_name: HashMap<String, ClassId>
 bind: fn arg_str(cx: &Cx, rt: &mut Runtime, call: &CallInfo, i: usize) -> Res<String>
@@ -214,7 +226,9 @@ collections: CollKind::TagNs(Option<Rc<str>>, Rc<str>), Class(Rc<[String]>), For
 collections: enum CollKind
 collections: struct CollData
 csp: fn check(cx: &Cx, directive: &'static str, blocked: &str, ok: impl FnMut(&Policy) -> bool) -> bool
+csp: fn check_media(cx: &Cx, url: &str) -> bool
 csp: fn check_sample(cx: &Cx, directive: &'static str, blocked: &str, sample: &str, ok: impl FnMut(&Policy) -> bool) -> bool
+csp: fn media_lists(cx: &Cx) -> Vec<Vec<String>>
 csp: fn report_raw(cx: &Cx, directive: String, blocked: String, original: String, report_only: bool)
 csp: use rsm_webapi_host::csp::{CONNECT, SCRIPT}
 csp: use rsm_webapi_host::csp::{Disposition, Kind, Policy}
@@ -319,6 +333,8 @@ data: struct UrlData
 document: fn storage_access_reply(cx: &Cx, id: u32, granted: bool)
 domcore: const MAX_DEPTH: usize
 domcore: const MAX_NODES: usize
+domcore: fn append(cx: &Cx, rt: &mut Runtime, node: NodeId, parent: NodeId) -> Res<()>
+domcore: fn check_capacity(cx: &Cx, rt: &mut Runtime, extra: usize) -> Res<()>
 domcore: fn create_element(cx: &Cx, rt: &mut Runtime, ns: Namespace, name: &str) -> Res<NodeId>
 domcore: fn get_attr(doc: &Document, el: NodeId, name: &str) -> Option<String>
 domcore: fn set_attribute(cx: &Cx, rt: &mut Runtime, el: NodeId, ns: Option<rsm_dom::Atom>, prefix: Option<rsm_dom::Atom>, local: &str, value: &str) -> Res<()>
@@ -843,6 +859,7 @@ page: PageState.window_name: String
 page: PageState.ws: crate::websocket::WsState
 page: const ACTIVATION_EXPIRY: std::time::Duration
 page: fn base_url(cx: &Cx) -> Url
+page: fn resolve(cx: &Cx, s: &str) -> Option<Url>
 page: fn secure_context(cx: &Cx) -> bool
 page: struct PageState
 range: RangeData.end: (NodeId, u32)

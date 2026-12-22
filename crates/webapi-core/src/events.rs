@@ -75,6 +75,7 @@ impl EventData {
 /// Clases de evento: (nombre, padre, miembros del diccionario de inicializacion).
 pub(crate) const EVENT_CLASSES: &[(&str, &str, &[(&str, F)])] = &[
     ("CustomEvent", "Event", &[("detail", F::J)]),
+    ("TrackEvent", "Event", &[("track", F::J)]),
     ("IDBVersionChangeEvent", "Event", &[("oldVersion", F::N), ("newVersion", F::J)]),
     ("UIEvent", "Event", &[("view", F::J), ("detail", F::N), ("which", F::N)]),
     (

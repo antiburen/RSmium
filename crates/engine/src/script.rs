@@ -1070,6 +1070,12 @@ impl w::Host for Bridge {
         self.services(None, |s| s.digest(alg, data))
     }
 
+    fn text_tracks_changed(&mut self, doc: &Document, node: NodeId) {
+        self.view((), |v, _| v.shared.media.borrow_mut().tracks_changed(doc, node));
+    }
+    fn video_frame_requested(&mut self, doc: &Document, node: NodeId) {
+        self.view((), |v, _| v.shared.media.borrow_mut().frame_requested(doc, node));
+    }
     fn media_state(&mut self, _doc: &Document, node: NodeId) -> Option<w::MediaState> {
         self.view(None, |v, _| v.shared.media.borrow().state(node))
     }

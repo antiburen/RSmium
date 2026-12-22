@@ -221,6 +221,8 @@ pub struct MediaState {
     pub volume: f64,
     pub rate: f64,
     pub default_rate: f64,
+    /// `preservesPitch` esta apagado.
+    pub varies_pitch: bool,
     pub current_src: String,
     /// Codigo y mensaje de `MediaError`.
     pub error: Option<(u8, String)>,
@@ -242,6 +244,7 @@ impl Default for MediaState {
             current_time: 0.0,
             duration: f64::NAN,
             volume: 1.0,
+            varies_pitch: false,
             rate: 1.0,
             default_rate: 1.0,
             current_src: String::new(),
@@ -279,6 +282,7 @@ pub enum MediaAction {
     DefaultRate(f64),
     Volume(f64),
     Muted(bool),
+    PreservesPitch(bool),
 }
 
 /// Lo que el integrador cuenta a los scripts de un elemento multimedia (ver
@@ -741,6 +745,15 @@ pub trait Host {
     fn media_action(&mut self, doc: &Document, node: NodeId, action: MediaAction) -> bool {
         let _ = (doc, node, action);
         true
+    }
+    /// Las pistas de texto de `node` cambiaron: el integrador vuelve a repasarlas
+    /// (`Window::update_text_tracks`).
+    fn text_tracks_changed(&mut self, doc: &Document, node: NodeId) {
+        let _ = (doc, node);
+    }
+    /// Hay un `requestVideoFrameCallback` esperando el siguiente fotograma de `node`.
+    fn video_frame_requested(&mut self, doc: &Document, node: NodeId) {
+        let _ = (doc, node);
     }
     /// Datos o cambios del `MediaSource` adjunto a `node`.
     fn media_source(&mut self, doc: &Document, node: NodeId, request: MseRequest) {

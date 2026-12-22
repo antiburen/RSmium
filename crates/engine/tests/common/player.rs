@@ -151,6 +151,8 @@ impl Player {
 
 #[derive(Default)]
 pub struct Players {
+    /// Cuenta un fotograma nuevo (sin imagen) cada vez que avanza el reloj de un video.
+    pub frames: bool,
     players: BTreeMap<u32, Player>,
     /// Lo pedido desde la ultima apertura, para la vuelta siguiente: un reproductor de verdad no
     /// contesta en el mismo instante en que se abre (la pagina ve antes `loadstart`).
@@ -256,7 +258,7 @@ impl Players {
                         }
                         Command::Rate(r) => p.rate = r,
                         Command::Loop(on) => p.looping = on,
-                        Command::Volume(..) | Command::Visible(_) => {}
+                        Command::Volume(..) | Command::Visible(_) | Command::PreservesPitch(_) => {}
                     }
                     p.last = Some(now);
                 }
@@ -304,7 +306,11 @@ impl Players {
                 out.push((id, MediaUpdate::State(Update::Ready(state))));
             }
             if let Some(m) = &p.control {
-                Control(Mem(m.clone())).set_clock(p.clock, p.playing && enough && !p.ended);
+                let control = Control(Mem(m.clone()));
+                if self.frames && (control.frame_seq() == 0 || control.clock() != p.clock) {
+                    control.bump_frame_seq();
+                }
+                control.set_clock(p.clock, p.playing && enough && !p.ended);
             }
         }
         out

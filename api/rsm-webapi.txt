@@ -47,6 +47,7 @@ Window:: fn js_heap_bytes(&self) -> usize
 Window:: fn listens_to(&self, types: &[&str]) -> bool
 Window:: fn media_changed(&mut self)
 Window:: fn media_notice(&mut self, node: NodeId, notice: crate::MediaNotice)
+Window:: fn media_session_action(&mut self, action: &'static str) -> bool
 Window:: fn media_source_attach(&mut self, url: &str, node: NodeId) -> bool
 Window:: fn media_source_detach(&mut self, node: NodeId)
 Window:: fn message_from(&mut self, source: crate::WindowRef, origin: &str, data: &[u8], ports: &[(u64, u64)])
@@ -76,6 +77,7 @@ Window:: fn run_idle_callbacks(&mut self, deadline: f64)
 Window:: fn run_intersection_observers(&mut self)
 Window:: fn run_resize_observers(&mut self)
 Window:: fn run_tasks(&mut self, max: usize) -> usize
+Window:: fn run_video_frame_callbacks(&mut self, node: NodeId, now: f64, frame: crate::VideoFrame)
 Window:: fn runtime(&mut self) -> &mut Runtime
 Window:: fn selection(&mut self) -> Option<((NodeId, u32), (NodeId, u32))>
 Window:: fn serialize_for_tests(&mut self, expr: &str) -> Result<HeldMessage, String>
@@ -87,6 +89,7 @@ Window:: fn set_timezone(&mut self, changes: &[(i64, i32)])
 Window:: fn storage_access_reply(&mut self, id: u32, granted: bool)
 Window:: fn swap_tree(&mut self, tree: &mut crate::Tree)
 Window:: fn unload(&mut self, budget: Duration, pagehide: bool)
+Window:: fn update_text_tracks(&mut self, node: NodeId, time: Option<f64>, playing: bool) -> crate::CueState
 Window:: fn wants_animation_frame(&self) -> bool
 Window:: fn wants_idle(&self) -> bool
 Window:: fn wheel_blockers(&self) -> Vec<NodeId>
@@ -120,6 +123,8 @@ use rsm_webapi_host::csp::redirect_allowed as csp_redirect_allowed
 use rsm_webapi_host::csp::{ CONNECT as CSP_CONNECT, FONT as CSP_FONT, IMG as CSP_IMG, MEDIA as CSP_MEDIA, SCRIPT as CSP_SCRIPT, STYLE as CSP_STYLE, STYLE_ATTR as CSP_STYLE_ATTR, WORKER as CSP_WORKER, violation_message as csp_violation_message }
 use rsm_webapi_host::csp::{Disposition as CspDisposition, enforced_lists as csp_enforced_lists, evaluate as csp_evaluate}
 use rsm_webapi_host::netinfo
+use rsm_webapi_media::media::VideoFrame
+use rsm_webapi_media::texttracks::{CueState, ShownCue}
 use scripts::ScriptOutcome
 use uadata::{UaData, set_ua_data}
 use wasm::{keep_natives_for_tests as wasm_keep_natives_for_tests, natives_for_tests as wasm_natives_for_tests}

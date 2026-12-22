@@ -402,6 +402,38 @@ fn html(path: &str) -> Option<String> {
              const t0 = performance.now(); const c = v.getVideoPlaybackQuality().creationTime; say('creada ' + (c >= t0 && c <= performance.now()));
              await when('canplaythrough'); await v.play(); await when('ended'); say('CALIDAD ' + q());",
         ),
+        // Lo que usan las paginas con video: pistas de texto, `requestVideoFrameCallback`,
+        // `preservesPitch`, `srcObject` y `mediaSession`.
+        "/pistas" => page(
+            "<video id=v src=/clip.mp4 muted width=320 height=180><track default src=/s.vtt></video>",
+            "const t = v.querySelector('track'), k = t.track; if (t.readyState !== 2) await new Promise(r => t.addEventListener('load', r, { once: true }));
+             const seen = []; for (const c of k.cues) { c.onenter = () => seen.push('entra ' + c.id); c.onexit = () => seen.push('sale ' + c.id); }
+             say('cargada ' + t.readyState + ' ' + k.mode + ' ' + k.cues.length);
+             k.cues[1].pauseOnExit = true; await when('canplaythrough'); v.play(); await when('pause');
+             say('PARADA ' + seen.join() + ' ' + (v.currentTime >= 1.5) + ' ' + Array.from(k.activeCues, c => c.id).join());",
+        ),
+        "/pintada" => page(
+            "<video id=v src=/clip.mp4 muted width=320 height=180><track default src=/s.vtt></video>",
+            "const t = v.querySelector('track'), k = t.track; if (t.readyState !== 2) await new Promise(r => t.addEventListener('load', r, { once: true }));
+             await when('canplaythrough'); const active = new Promise(r => k.addEventListener('cuechange', r, { once: true }));
+             v.currentTime = 1.2; await when('seeked'); await active; say('ACTIVA ' + Array.from(k.activeCues, c => c.id).join());
+             addEventListener('mousedown', () => { k.mode = 'disabled'; say('QUITADA'); });",
+        ),
+        "/fotogramas" => page(
+            "<video id=v src=/clip.mp4 muted loop width=320 height=180></video>",
+            "const got = []; const each = (now, m) => { got.push(m); if (got.length < 5) v.requestVideoFrameCallback(each); else say('CINCO ' + [got.every(x => x.width === 320 && x.height === 180), got.every((x, i) => !i || x.presentedFrames > got[i - 1].presentedFrames), got.every(x => x.mediaTime >= 0 && x.mediaTime <= v.duration)].join()); };
+             v.requestVideoFrameCallback(each); await when('canplaythrough'); v.play();",
+        ),
+        "/tono" => page(
+            "<video id=v src=/clip.mp4 width=320 height=180></video>",
+            "v.playbackRate = 2; say('tono ' + v.preservesPitch); await when('canplaythrough'); addEventListener('mousedown', async () => { await v.play(); await when('ended'); say('FIN ' + v.currentTime.toFixed(1)); }, { once: true }); say('LISTO');",
+        ),
+        "/sesion" => page(
+            "<video id=v src=/clip.mp4 muted loop width=320 height=180></video>",
+            "try { v.srcObject = new MediaSource(); say('MAL'); } catch (e) { say('objeto ' + e.name); }
+             await when('canplaythrough'); await v.play(); v.addEventListener('pause', () => say('pausado')); v.addEventListener('play', () => say('sigue')); say('LISTO');
+             addEventListener('mousedown', () => { navigator.mediaSession.metadata = new MediaMetadata({ title: 'x' }); navigator.mediaSession.setActionHandler('pause', d => say('accion ' + d.action + ' ' + v.paused)); say('PUESTA'); });",
+        ),
         "/quieto" => page(
             "<video src=/clip.mp4 preload=metadata muted width=320 height=180></video>",
             "await when('loadeddata'); say('DATOS ' + v.readyState + ' ' + v.paused);",
@@ -602,6 +634,9 @@ fn server() -> Server {
                     ("text/html; charset=utf-8", h.into_bytes(), false)
                 } else if path == "/clip.mp4" {
                     ("video/mp4", clip().to_vec(), true)
+                } else if path == "/s.vtt" {
+                    let vtt = "WEBVTT\n\nuno\n00:00.200 --> 00:00.700\nuno\n\ndos\n00:01.000 --> 00:01.500\n<b>MMMMMMMM</b>\n";
+                    ("text/vtt", vtt.as_bytes().to_vec(), false)
                 } else if path == "/fragv.mp4" {
                     ("video/mp4", fragmented_video().to_vec(), true)
                 } else if path == "/fragh.mp4" {
@@ -1009,6 +1044,98 @@ fn video_playback_quality_counts_frames() {
     assert!(n[0] >= frames && n[0] < 2 * frames, "{said:?}");
     assert!(n[1] < n[0] && n[2] == 0, "{said:?}");
     assert_eq!((n[3], n[4]), (n[0], n[1]), "{said:?}");
+}
+
+/// Un `<track>` cargado de la red: las entradas entran y salen segun avanza el video de verdad,
+/// `pauseOnExit` lo para y la que queda activa se pinta sobre la imagen hasta apagar la pista.
+#[test]
+fn text_track_cues_are_timed_and_painted() {
+    let mut r = open("/pistas");
+    let said = r.until("PARADA");
+    assert_eq!(said[0], "cargada 2 showing 2");
+    // Parado al salir de la segunda: ya no esta activa.
+    assert_eq!(said[1], "PARADA entra uno,sale uno,entra dos,sale dos true ");
+    assert_eq!(r.server.log.lock().unwrap().iter().filter(|q| q.starts_with("GET /s.vtt ")).count(), 1);
+    assert!(r.p.violations.is_empty(), "{:?}", r.p.violations);
+}
+
+/// La entrada activa en pausa oscurece su fondo y pinta sus letras encima del video, y al apagar
+/// la pista vuelve a verse la imagen lisa.
+#[test]
+fn an_active_cue_is_drawn_over_the_video() {
+    let mut r = open("/pintada");
+    r.until("ACTIVA dos");
+    // Los extremos de luz en la franja donde va la entrada.
+    let range = |r: &Run| {
+        let mut ends = (255u8, 0u8);
+        for y in 140..178 {
+            for x in 100..220 {
+                let l = r.light(x, y);
+                ends = (ends.0.min(l), ends.1.max(l));
+            }
+        }
+        ends
+    };
+    let gray = shown(luma(1));
+    r.wait_for(|r| i32::from(range(r).0) < gray / 2 && range(r).1 > 220);
+    let (low, high) = range(&r);
+    assert!(i32::from(low) < gray / 2 && high > 220, "fondo y letras: {low} {high} sobre {gray}");
+    r.click(10, 300);
+    r.until("QUITADA");
+    let smooth = |r: &Run| near(range(r).0, gray) && near(range(r).1, gray);
+    r.wait_for(smooth);
+    assert!(smooth(&r), "{:?} sobre {gray}", range(&r));
+    assert!(r.p.violations.is_empty(), "{:?}", r.p.violations);
+}
+
+/// Con fotogramas de verdad, `requestVideoFrameCallback` corre una vez por cada uno que se pide.
+#[test]
+fn video_frame_callbacks_count_real_frames() {
+    let mut r = open("/fotogramas");
+    let said = r.until("CINCO");
+    assert_eq!(said.last().map(String::as_str), Some("CINCO true,true,true"));
+    assert!(r.p.violations.is_empty(), "{:?}", r.p.violations);
+}
+
+/// Al doble de velocidad y conservando el tono, el video con sonido llega a su final y lo que
+/// sale es el tono, no silencio.
+#[test]
+fn double_speed_keeps_the_pitch_to_the_end() {
+    let mut r = open("/tono");
+    let said = r.until("LISTO");
+    assert_eq!(said[0], "tono true");
+    r.click(100, 100);
+    let said = r.until("FIN");
+    assert_eq!(said.last().map(String::as_str), Some("FIN 3.0"));
+    let m = r.p.media.meters(r.page);
+    // El tono de 12 000 sobre 32 768: energia media en torno a 0,067.
+    assert!(m.iter().any(|m| m.mean_energy > 0.02 && m.samples > 48_000), "{m:?}");
+    assert!(r.p.violations.is_empty(), "{:?}", r.p.violations);
+}
+
+/// Las teclas multimedia: sin nada puesto paran y reanudan el video; con la accion `pause` puesta
+/// la llama a ella y no toca el video.
+#[test]
+fn media_keys_reach_the_media_session() {
+    let mut r = open("/sesion");
+    let said = r.until("LISTO");
+    assert_eq!(said[0], "objeto TypeError");
+    let key = |r: &mut Run| {
+        let mods = Modifiers::default();
+        for pressed in [true, false] {
+            r.p.input(r.page, InputEvent::Key { key: 0xB3, scancode: 0, pressed, repeat: false, mods });
+        }
+    };
+    key(&mut r);
+    r.until("pausado");
+    key(&mut r);
+    r.until("sigue");
+    r.click(10, 300);
+    r.until("PUESTA");
+    key(&mut r);
+    let said = r.until("accion");
+    assert_eq!(said.last().map(String::as_str), Some("accion pause false"));
+    assert!(r.p.violations.is_empty(), "{:?}", r.p.violations);
 }
 
 #[test]

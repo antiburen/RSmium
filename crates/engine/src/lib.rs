@@ -26,6 +26,7 @@ pub mod autofill;
 use rsm_canvas::canvas2d;
 pub mod compose;
 mod controls;
+mod cues;
 mod display;
 mod dom;
 mod fonts;

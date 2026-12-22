@@ -333,6 +333,10 @@ impl Doc {
             self.dispatch(root, DomEvent::Simple("scroll"));
         }
         let Some(s) = self.dom.script() else { return };
+        let ms = s.now_ms();
+        self.video_frame_callbacks(ms);
+        self.drain(host);
+        let Some(s) = self.dom.script() else { return };
         if s.window.wants_animation_frame() {
             let ms = s.now_ms();
             self.js(move |w| w.run_animation_frame(ms));

@@ -11,6 +11,7 @@ use rsm_dom::NodeId;
 use rsm_idb::tlv::{Item, Stream};
 use rsm_js::Rooted;
 use rsm_js::{CallInfo, HostResult, Runtime, Value};
+use rsm_webapi_host::host::RequestId;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
@@ -67,6 +68,8 @@ pub struct Areas {
     pub media_element: fn(Cls) -> Cls,
     pub media_video: fn(Cls) -> Cls,
     pub media_track_element: fn(Cls) -> Cls,
+    /// `navigator.mediaSession`.
+    pub media_session: fn(&Cx, &mut Runtime, Value) -> HostResult,
     pub media_audio_ctor: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult,
     /// El estado es el de un `MediaSource`.
     pub is_media_source: fn(&ObjData) -> bool,
@@ -150,6 +153,7 @@ static SIN_AREAS: Areas = Areas {
     media_element: |c| c,
     media_video: |c| c,
     media_track_element: |c| c,
+    media_session: |_, _, _| Ok(Value::UNDEFINED),
     media_audio_ctor: |cx, rt, _| Err(cx.type_error(rt, "Illegal constructor")),
     is_media_source: |_| false,
     cites_node: |_, _| false,
@@ -182,6 +186,32 @@ pub struct Pending {
     pub next: u32,
     /// Elementos en reproduccion: no se recogen aunque ningun script los recuerde.
     pub playing: HashMap<NodeId, Rooted>,
+    /// Entradas de subtitulos metidas en alguna pista (para su orden).
+    pub cue_serial: u64,
+    /// Posicion de cada elemento en el ultimo repaso de sus pistas de texto.
+    pub last_time: HashMap<NodeId, f64>,
+    /// Archivos de `<track>` en camino.
+    pub track_fetches: HashMap<RequestId, TrackFetch>,
+    pub session: Session,
+    /// `requestVideoFrameCallback` pendientes: elemento, numero y funcion.
+    pub video_callbacks: Vec<(NodeId, u32, Rooted)>,
+}
+
+/// El archivo WebVTT de un `<track>` mientras llega.
+pub struct TrackFetch {
+    /// Su `TextTrack`.
+    pub track: Rooted,
+    pub bytes: Vec<u8>,
+    pub status: u16,
+}
+
+/// Lo de `navigator.mediaSession`.
+#[derive(Default)]
+pub struct Session {
+    /// Accion y funcion que la atiende.
+    pub handlers: Vec<(&'static str, Rooted)>,
+    /// `playbackState`; vacio, `none`.
+    pub playback: &'static str,
 }
 
 /// Estado de IndexedDB de un contexto (lo usa `idb`).

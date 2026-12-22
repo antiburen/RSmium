@@ -593,7 +593,7 @@ impl Test {
     }
 
     /// Lo que pidieron los medios de la pagina y el paso de sus relojes ([`player`]).
-    fn pump_media(&mut self) -> usize {
+    pub fn pump_media(&mut self) -> usize {
         let host = self.host.resources.clone();
         let disk = self.host.disk.clone();
         let doc = self.host.doc_url.clone();

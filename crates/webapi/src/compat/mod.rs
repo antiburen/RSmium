@@ -35,6 +35,7 @@ pub(crate) fn install(cx: &Rc<Cx>, rt: &mut Runtime, worker: bool) -> Res<()> {
     memory::install(cx, rt, def)?;
     chrome::install(cx, rt)?;
     crate::plugins::install(cx, rt)?;
+    rsm_webapi_media::texttracks::install(cx, rt)?;
     drop(keep);
     Ok(())
 }

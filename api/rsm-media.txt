@@ -1,4 +1,7 @@
 # Interfaz publica de rsm-media (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+Align:: const ALL: [(Align, &'static str); 5] = [(Align::Start, ""), (Align::Center, ""), (Align::End, ""), (Align::Left, ""), (Align::Right, "")]
+Align:: fn from_name(s: &str) -> Option<Align>
+Align:: fn name(self) -> &'static str
 BitReader:: fn bit(&mut self) -> u32
 BitReader:: fn bytes(&self) -> usize
 BitReader:: fn f(&mut self, n: u32) -> u32
@@ -81,6 +84,7 @@ Element:: fn played(&self, clock: Option<i64>) -> TimeRanges
 Element:: fn seek(&mut self, to: f64, clock: Option<i64>)
 Element:: fn seekable(&self) -> TimeRanges
 Element:: fn set_default_rate(&mut self, rate: f64) -> bool
+Element:: fn set_preserves_pitch(&mut self, on: bool)
 Element:: fn set_rate(&mut self, rate: f64, clock: Option<i64>) -> bool
 Element:: fn set_suspended(&mut self, on: bool, clock: Option<i64>)
 Element:: fn set_volume(&mut self, volume: f64, muted: bool, activated: bool, clock: Option<i64>)
@@ -158,6 +162,8 @@ Sps:: fn max_poc_lsb(&self) -> i32
 Sps:: fn min_cb(&self) -> u32
 Sps:: fn pic_size_in_ctbs(&self) -> u32
 StRps:: fn num_delta_pocs(&self) -> u32
+Stretcher:: fn process(&mut self, input: &[f32], hz: u32, speed: f64, out: &mut Vec<f32>, max_out: usize) -> usize
+Stretcher:: fn reset(&mut self)
 TimeRanges:: fn add(&mut self, start: f64, end: f64)
 TimeRanges:: fn contains(&self, t: f64) -> bool
 TimeRanges:: fn end(&self, i: usize) -> Option<f64>
@@ -189,12 +195,15 @@ audio: fn apply_gain(samples: &mut [f32], from: f32, to: f32)
 audio: fn energy(samples: &[f32]) -> f64
 audio: fn to_stereo(input: &[f32], channels: usize, out: &mut Vec<f32>)
 audio: struct Resampler
+audio: use stretch::Stretcher
+audio::stretch: struct Stretcher
 const MAX_VIDEO_PIXELS: u64
 const MAX_VIDEO_SIDE: u32
 const TICKS: i64
 element: Command::Loop(bool)
 element: Command::Pause { at: Option<i64> }
 element: Command::Play
+element: Command::PreservesPitch(bool)
 element: Command::Rate(f64)
 element: Command::Seek { ticks: i64, seq: u32 }
 element: Command::Visible(bool)
@@ -214,6 +223,7 @@ element: Element.paused: bool
 element: Element.rate: f64
 element: Element.ready: u8
 element: Element.seeking: bool
+element: Element.varies_pitch: bool
 element: Element.volume: f64
 element: Element.width: u32
 element: Markup.autoplay: bool
@@ -447,6 +457,7 @@ hevc::ps: struct ScalingLists
 hevc::ps: struct SliceHeader
 hevc::ps: struct Sps
 hevc::ps: struct StRps
+impl Align
 impl Codec
 impl Container
 impl Converter
@@ -457,6 +468,7 @@ impl Default for Element
 impl Default for Parser
 impl Default for Persist
 impl Default for ScalingLists
+impl Default for Settings
 impl Demuxer
 impl Element
 impl Error
@@ -478,6 +490,7 @@ impl ScalingLists
 impl SharedBytes for LocalBytes
 impl Sps
 impl StRps
+impl Stretcher
 impl TimeRanges
 impl Track
 impl VuiColor
@@ -531,6 +544,7 @@ mod shared
 mod vp9
 mod vp9::dxva
 mod vp9::header
+mod vtt
 mod webm
 mod webm::stream
 mod yuv
@@ -730,6 +744,48 @@ vp9::header: fn superframe(data: &[u8]) -> Vec<std::ops::Range<usize>>
 vp9::header: struct BitReader<'a>
 vp9::header: struct Header
 vp9::header: struct Persist
+vtt: Align::Center
+vtt: Align::End
+vtt: Align::Left
+vtt: Align::Right
+vtt: Align::Start
+vtt: Cue.end: f64
+vtt: Cue.id: String
+vtt: Cue.settings: Settings
+vtt: Cue.start: f64
+vtt: Cue.text: String
+vtt: Node::Element { tag: Tag, classes: Vec<String>, annotation: String, children: Vec<Node> }
+vtt: Node::Text(String)
+vtt: Node::Time(String)
+vtt: Settings.align: Align
+vtt: Settings.line: Option<f64>
+vtt: Settings.position: Option<f64>
+vtt: Settings.size: f64
+vtt: Settings.snap_to_lines: bool
+vtt: Settings.vertical: Vertical
+vtt: Tag::Bold
+vtt: Tag::Class
+vtt: Tag::Italic
+vtt: Tag::Lang
+vtt: Tag::Ruby
+vtt: Tag::RubyText
+vtt: Tag::Underline
+vtt: Tag::Voice
+vtt: Vertical::Horizontal
+vtt: Vertical::LeftToRight
+vtt: Vertical::RightToLeft
+vtt: const MAX_CUES: usize
+vtt: const MAX_FILE: usize
+vtt: const MAX_TEXT: usize
+vtt: enum Align
+vtt: enum Node
+vtt: enum Tag
+vtt: enum Vertical
+vtt: fn cue_tree(text: &str) -> Vec<Node>
+vtt: fn parse(data: &[u8]) -> Option<Vec<Cue>>
+vtt: fn timestamp(s: &str) -> Option<f64>
+vtt: struct Cue
+vtt: struct Settings
 webm: Codec::Av1
 webm: Codec::Opus
 webm: Codec::Other

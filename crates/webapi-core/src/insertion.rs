@@ -15,6 +15,10 @@ pub(crate) fn after_insert(cx: &Cx, rt: &mut Runtime, parent: NodeId, nodes: &[N
     if nodes.iter().any(|n| cx.doc().element(*n).is_some_and(|e| e.is_html("source"))) {
         picture_changed(cx, rt, parent)?;
     }
+    // Un `<track>` carga aunque su elemento de medios no este en el documento.
+    if nodes.iter().any(|n| cx.doc().element(*n).is_some_and(|e| e.is_html("track"))) {
+        cx.with_host(|h, d| h.text_tracks_changed(d, parent));
+    }
     if !cx.doc().is_connected(parent) {
         return Ok(());
     }
@@ -119,6 +123,12 @@ pub(crate) fn attribute_steps(cx: &Cx, rt: &mut Runtime, el: NodeId, local: &str
         ("audio" | "video", "src") if value.is_some() => cx.with_host(|h, d| {
             h.media_action(d, el, crate::host::MediaAction::Source);
         }),
+        ("track", "src" | "default") => {
+            let parent = cx.doc().get(el).and_then(|n| n.parent());
+            if let Some(p) = parent {
+                cx.with_host(|h, d| h.text_tracks_changed(d, p));
+            }
+        }
         ("script", "src") if connected && old.is_none() && value.is_some() => crate::scripts::on_connected(cx, rt, el)?,
         ("img", "src" | "srcset" | "sizes" | "crossorigin" | "referrerpolicy") => image_changed(cx, rt, el, true)?,
         ("source", "srcset" | "sizes" | "media" | "type") => {

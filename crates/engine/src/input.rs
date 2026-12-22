@@ -1047,6 +1047,9 @@ impl Doc {
         {
             return;
         }
+        if (0xB0..=0xB3).contains(&self.input.vk) && self.hardware_media_key(host, self.input.vk) {
+            return;
+        }
         let doc = self.dom.doc();
         if let Some(p) = &mut self.view.popup {
             let list = forms::choices(doc, p.node);

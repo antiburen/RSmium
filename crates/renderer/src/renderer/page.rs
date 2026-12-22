@@ -634,6 +634,7 @@ impl e::Host for Bridge<'_> {
                 C::Volume(v, muted) => p::MediaCommand::Volume { volume: v as f32, muted },
                 C::Visible(visible) => p::MediaCommand::Visible { visible },
                 C::Loop(on) => p::MediaCommand::Loop { on },
+                C::PreservesPitch(on) => p::MediaCommand::PreservesPitch { on },
             },
         );
     }

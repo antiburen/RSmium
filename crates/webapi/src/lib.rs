@@ -96,6 +96,8 @@ pub use rsm_webapi_host::csp::{
     WORKER as CSP_WORKER, violation_message as csp_violation_message,
 };
 pub use rsm_webapi_host::csp::{Disposition as CspDisposition, enforced_lists as csp_enforced_lists, evaluate as csp_evaluate};
+pub use rsm_webapi_media::media::VideoFrame;
+pub use rsm_webapi_media::texttracks::{CueState, ShownCue};
 pub use scripts::ScriptOutcome;
 pub use uadata::{UaData, set_ua_data};
 #[doc(hidden)] // solo para pruebas

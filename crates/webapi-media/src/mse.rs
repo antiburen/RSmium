@@ -53,19 +53,6 @@ pub fn is_media_source(o: &ObjData) -> bool {
     o.area::<MsData>().is_some()
 }
 
-/// Cambio `enabled`/`selected` una pista de `sb`: entra o sale de `activeSourceBuffers`.
-pub(crate) fn tracks_changed(cx: &Cx, rt: &mut Runtime, sb: Value) -> Res<()> {
-    let Some(b) = cx.obj_data(rt, sb) else { return Ok(()) };
-    let on = crate::tracks::any_on(cx, rt, sb)?;
-    let Some((was, removed, d)) = sb_data(cx, b, |x| (std::mem::replace(&mut x.active, on), x.removed, x.source)) else { return Ok(()) };
-    if was == on || removed {
-        return Ok(());
-    }
-    let ms = ms_value_of(cx, rt, sb)?;
-    refresh_lists(cx, rt, ms, d, tracks_of(cx, d).len())?;
-    fire_list(cx, rt, ms, "active", if on { &["addsourcebuffer"] } else { &["removesourcebuffer"] })
-}
-
 /// Enganche de `transplant`: un `MediaSource` adjunto cita su elemento.
 pub(crate) fn cites_node(o: &ObjData, cites: &dyn Fn(&NodeId) -> bool) -> bool {
     o.area::<MsData>().is_some_and(|m| m.media.as_ref().is_some_and(cites))
@@ -558,20 +545,10 @@ fn run_append(cx: &Cx, rt: &mut Runtime, sb: Value, b: u64, generation: u32) -> 
                 Ok(false) => {}
                 // Pasa a `activeSourceBuffers`.
                 Ok(true) => {
-                    // Sus pistas, en el `SourceBuffer` y en el elemento; esta activo si alguna lo esta.
-                    let list: Vec<(bool, String, String)> =
-                        sb_data(cx, b, |x| x.init.as_ref().map(|i| i.tracks.iter().map(|t| (t.video, t.id.to_string(), t.language.clone())).collect()))
-                            .flatten()
-                            .unwrap_or_default();
-                    let media = ms_data(cx, d, |m| m.media).flatten();
-                    crate::tracks::add(cx, rt, sb, media, &list)?;
-                    let on = crate::tracks::any_on(cx, rt, sb)?;
-                    sb_data(cx, b, |x| x.active = on);
-                    if on {
-                        let ms = ms_value_of(cx, rt, sb)?;
-                        refresh_lists(cx, rt, ms, d, tracks_of(cx, d).len())?;
-                        fire_list(cx, rt, ms, "active", &["addsourcebuffer"])?;
-                    }
+                    sb_data(cx, b, |x| x.active = true);
+                    let ms = ms_value_of(cx, rt, sb)?;
+                    refresh_lists(cx, rt, ms, d, tracks_of(cx, d).len())?;
+                    fire_list(cx, rt, ms, "active", &["addsourcebuffer"])?;
                 }
                 Err(e) => {
                     failure = Some(e);
@@ -739,9 +716,6 @@ pub fn detach(cx: &Cx, rt: &mut Runtime, node: NodeId) {
     .unwrap_or_default();
     let mut any_active = false;
     for b in &buffers {
-        if let Ok(sb) = cx.slot_get(rt, ms, &format!("sb{b}")) {
-            let _ = crate::tracks::remove(cx, rt, sb, Some(node));
-        }
         any_active |= sb_data(cx, *b, |x| {
             x.removed = true;
             std::mem::replace(&mut x.active, false)
@@ -900,8 +874,6 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
             };
             let sb = call.arg(0);
             let was_active = sb_data(cx, b, |x| x.active).unwrap_or(false);
-            let media = ms_data(cx, d, |m| m.media).flatten();
-            crate::tracks::remove(cx, rt, sb, media)?;
             let was = sb_data(cx, b, |x| {
                 x.removed = true;
                 x.generation += 1;
@@ -994,14 +966,6 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
                 UNDEF
             },
         )
-        .getter("audioTracks", |cx, rt, call| {
-            this_sb(cx, rt, call)?;
-            crate::tracks::list(cx, rt, call.this, false)
-        })
-        .getter("videoTracks", |cx, rt, call| {
-            this_sb(cx, rt, call)?;
-            crate::tracks::list(cx, rt, call.this, true)
-        })
         .getter("updating", |cx, rt, call| {
             let b = this_sb(cx, rt, call)?;
             boolean(sb_data(cx, b, |x| x.updating).unwrap_or(false))

@@ -1447,6 +1447,9 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
         let p = if k == GlKind::VertexArray { reg.get("WebGLObject") } else { base };
         Cls::new(cx, k.class()).parent(p).obj(rt, reg);
     }
+    // La extension tiene sus objetos, pero su interfaz no se ve en el global (como en Chrome).
+    let g = rt.global_object();
+    rt.delete_property(g, "WebGLVertexArrayObjectOES").map_err(|e| cx.jerr(e))?;
     Cls::new(cx, "WebGLUniformLocation").obj(rt, reg);
     Cls::new(cx, "WebGLActiveInfo")
         .getter("name", |cx, rt, call| match info_of(cx, rt, call.this) {
@@ -1520,7 +1523,6 @@ const GLOBALS: &[&str] = &[
     "WebGLActiveInfo",
     "WebGLShaderPrecisionFormat",
     "WebGLContextEvent",
-    "WebGLVertexArrayObjectOES",
     "WebGL2RenderingContext",
     "WebGLQuery",
     "WebGLSampler",

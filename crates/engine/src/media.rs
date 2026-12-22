@@ -25,6 +25,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+mod extra;
+
 /// Elementos con estado a la vez; los que pasen de aqui no cargan nada.
 const MAX_MEDIA: usize = 256;
 /// Buferes de fotograma que se conservan por video.
@@ -109,6 +111,13 @@ pub(crate) struct Media {
     clean: Option<bool>,
     /// Decodificado en el proceso de GPU (aviso del navegador).
     gpu: bool,
+    /// Un script cambio sus pistas de texto, o alguna esta activada: hay que repasarlas.
+    tracks_dirty: bool,
+    tracks_watch: bool,
+    /// Entradas de subtitulos que se ven ahora.
+    pub cues: Vec<w::ShownCue>,
+    /// Fotogramas que habia al pedir `requestVideoFrameCallback` (`None`: nadie espera).
+    frame_wait: Option<u32>,
 }
 
 impl Media {
@@ -263,6 +272,10 @@ impl Medias {
             mse_duration: -1,
             mse_seconds: f64::INFINITY,
             mse_meta: false,
+            tracks_dirty: false,
+            tracks_watch: false,
+            cues: Vec::new(),
+            frame_wait: None,
             clean: None,
             gpu: false,
         });
@@ -394,6 +407,7 @@ impl Medias {
                 w::MediaAction::DefaultRate(r) => return e.set_default_rate(r),
                 w::MediaAction::Volume(v) => e.set_volume(v, e.muted, activated, clock),
                 w::MediaAction::Muted(v) => e.set_volume(e.volume, v, activated, clock),
+                w::MediaAction::PreservesPitch(on) => e.set_preserves_pitch(on),
             }
             true
         })
@@ -426,6 +440,7 @@ impl Medias {
             volume: e.volume,
             rate: e.rate,
             default_rate: e.default_rate,
+            varies_pitch: e.varies_pitch,
             current_src: e.current_src.clone(),
             error: e.error.clone(),
             width: e.width,
@@ -614,10 +629,12 @@ impl Doc {
             let clock = m.clock();
             // Un `<audio>` no muestra la imagen aunque su archivo la tenga.
             let video = doc.element(n).is_some_and(|e| e.is_html("video"));
-            let watched = shown && connected && near && video;
+            // Quien pide cada fotograma (`requestVideoFrameCallback`) lo usa aunque no se vea.
+            let wanted = near || m.frame_wait.is_some();
+            let watched = shown && connected && wanted && video;
             if m.el.has_video {
                 // Fuera del documento no hay donde verlo, pero la pagina puede estar usandolo.
-                let idle = video && m.el.silent() && (!shown || (connected && !near));
+                let idle = video && m.el.silent() && (!shown || (connected && !wanted));
                 m.el.set_suspended(idle, clock);
                 if watched != m.watched && m.player.is_some() {
                     m.watched = watched;
@@ -654,6 +671,11 @@ impl Doc {
                     host.request_frame();
                 }
             }
+            if let Some(base) = m.frame_wait
+                && (m.el.advancing() || m.control.as_ref().map_or(0, Control::frame_seq) != base)
+            {
+                host.request_frame();
+            }
             if shown && near && crate::mediaui::has_controls(doc, n, full) {
                 // La barra de progreso y la ocultacion de los controles.
                 if m.el.advancing() {
@@ -679,7 +701,8 @@ impl Doc {
         if redraw {
             self.view.canvas.stale = true;
         }
-        next
+        let cue = self.text_tracks(now);
+        next.into_iter().chain(cue).min()
     }
 
     /// Entrega las ordenes al anfitrion y los avisos a los scripts. `true` si hubo avisos.
@@ -743,8 +766,10 @@ impl Doc {
                 self.view.content_resized(doc, n);
             }
         }
+        // Pistas de texto cambiadas desde un script: el siguiente paso las repasa.
+        let tracks = self.view.shared.media.borrow().map.values().any(|m| m.tracks_dirty);
         if notices.is_empty() || !self.dom.scripted() {
-            return false;
+            return tracks && self.dom.scripted();
         }
         for (n, x) in notices {
             if self.dom.doc().get(n).is_some() {
