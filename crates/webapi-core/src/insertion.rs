@@ -18,6 +18,15 @@ pub(crate) fn after_insert(cx: &Cx, rt: &mut Runtime, parent: NodeId, nodes: &[N
     if !cx.doc().is_connected(parent) {
         return Ok(());
     }
+    // Un texto nuevo dentro de un `<style>` o un `<script>` cambia su contenido (Aphrodite, en
+    // Khan Academy, anade cada bloque de reglas como un nodo de texto mas).
+    let text = {
+        let d = cx.doc();
+        nodes.iter().any(|n| d.get(*n).is_some_and(|x| x.as_text().is_some()))
+    };
+    if text {
+        child_text_changed(cx, rt, parent)?;
+    }
     let mut scripts = Vec::new();
     let mut resources = Vec::new();
     {
@@ -54,6 +63,9 @@ pub(crate) fn after_remove(cx: &Cx, rt: &mut Runtime, node: NodeId, parent: Node
     }
     if !was_connected {
         return Ok(());
+    }
+    if cx.doc().element(parent).is_some_and(|e| e.is_html("style")) {
+        cx.with_host(|h, d| h.resource_element_changed(d, parent));
     }
     crate::custom::after_remove(cx, rt, node);
     // Un marco que sale del documento pierde su ventana aunque se vuelva a insertar enseguida.

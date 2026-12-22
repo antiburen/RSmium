@@ -377,3 +377,59 @@ fn collapsed_through_box_is_placed_without_its_bottom_margin() {
     assert_eq!(p.rect("s").y, 12.0);
     assert_eq!(p.rect("a").y, 24.0);
 }
+
+/// Regresion (aviso de cookies de CNN): una linea con un `inline-block` alto esquiva los flotados
+/// que alcanza con toda su altura, no solo los de su primer pixel. Valores de Chrome.
+#[test]
+fn tall_inline_block_avoids_every_float_it_reaches() {
+    let p = standards_page(
+        "<div style=\"width:1000px;font:16px Arial\"><div style=\"float:left;width:490px;height:25px;margin-bottom:10px\"></div>\
+         <div style=\"float:left;clear:both;width:490px;height:171px;padding-right:16px;border-right:1px solid\"></div>\
+         <div id=d style=\"display:inline-block;width:441px;height:166px\"></div></div>\
+         <div style=\"width:1000px;height:300px;font:16px Arial;clear:both\"><div style=\"float:left;width:100px;height:20px\"></div>\
+         <div style=\"float:left;clear:left;width:900px;height:180px\"></div><span id=a style=\"display:inline-block;width:200px;height:100px\"></span></div>",
+    );
+    assert_eq!((p.rect("d").x, p.rect("d").y), (507.0, 0.0));
+    // Junto al flotado ancho no cabe: baja hasta que no queda ninguno.
+    assert_eq!((p.rect("a").x, p.rect("a").y), (0.0, 406.0));
+}
+
+/// Regresion (centro de ayuda de WhatsApp): con `line-height` menor que la fuente, el puntal queda
+/// entero por encima de la linea base y la linea no mide lo que va de el a la linea base. Valores
+/// de Chrome (Arial 16px).
+#[test]
+fn tiny_line_height_does_not_reach_down_to_the_baseline() {
+    let p = standards_page(
+        "<div style=\"font:16px Arial\"><div id=a style=\"line-height:0\">x</div>\
+         <div id=b style=\"line-height:0\"><span style=\"display:inline-block;vertical-align:bottom\"></span></div>\
+         <div id=c style=\"line-height:0\"><span style=\"display:inline-block;vertical-align:baseline\"></span></div>\
+         <div id=f style=\"line-height:2px\">x</div>\
+         <div id=e style=\"line-height:0;font-size:30px\">x<span style=\"display:inline-block;vertical-align:top;height:10px;width:5px\"></span></div></div>",
+    );
+    assert_eq!(p.rect("a").h, 0.0);
+    assert_eq!(p.rect("b").h, 0.0);
+    assert_eq!(p.rect("c").h, 5.0, "la caja en la linea base sigue bajando hasta ella");
+    assert_eq!(p.rect("f").h, 2.0);
+    assert_eq!(p.rect("e").h, 10.0);
+}
+
+/// `scrollbar-gutter: stable` reserva el canal de la barra aunque no haya nada que desplazar, en
+/// cajas que pueden desplazarse (no con `overflow: visible`), tambien en flex, grid y anchos
+/// intrinsecos. Valores de Chrome con barras de 15 px.
+#[test]
+fn stable_scrollbar_gutter_is_reserved_without_overflow() {
+    let p = standards_page(
+        "<div style=\"font:16px Arial\">\
+         <div style=\"overflow:auto;width:200px;height:100px;scrollbar-gutter:stable\"><div id=a>x</div></div>\
+         <div style=\"overflow:hidden;width:200px;height:100px;scrollbar-gutter:stable\"><div id=b>x</div></div>\
+         <div style=\"width:200px;scrollbar-gutter:stable\"><div id=c>x</div></div>\
+         <div style=\"display:flex;overflow:auto;width:200px;scrollbar-gutter:stable\"><div id=d style=\"flex:1\">x</div></div>\
+         <div style=\"display:grid;overflow:auto;width:200px;scrollbar-gutter:stable\"><div id=e>x</div></div>\
+         <div id=f style=\"overflow:auto;float:left;height:50px;scrollbar-gutter:stable\"><div style=\"width:100px\">x</div></div></div>",
+    );
+    for id in ["a", "b", "d", "e"] {
+        assert_eq!(p.rect(id).w, 185.0, "{id}");
+    }
+    assert_eq!(p.rect("c").w, 200.0, "con overflow visible no hay canal");
+    assert_eq!(p.rect("f").w, 115.0);
+}

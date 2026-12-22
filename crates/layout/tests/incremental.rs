@@ -252,9 +252,47 @@ fn small_change_is_cheap() {
     let old = p.doc.attr(n, "style").map(str::to_string);
     p.doc.set_attr(n, "style", "color: red");
     p.styles.attribute_changed(&p.doc, n, "style", old.as_deref());
-    assert_eq!(p.update(), rsm_layout::LayoutStats::default());
+    assert_eq!(p.update(), rsm_layout::LayoutStats { compared: 1, ..Default::default() });
     // Sin cambios, nada.
     assert_eq!(p.update(), rsm_layout::LayoutStats::default());
+}
+
+/// AliExpress: tras cada cambio del DOM, una pasada de estilos y otra por las animaciones antes
+/// del layout. Con solo la ultima, el layout comparaba los estilos de todo el documento.
+#[test]
+fn several_restyles_before_layout_compare_only_what_changed() {
+    let mut body = String::new();
+    for i in 0..500 {
+        body.push_str(&format!("<p id=p{i}>Parrafo {i}</p>"));
+    }
+    let mut p = page(&body);
+    let (a, b) = (p.id("p10"), p.id("p20"));
+    p.doc.set_attr(a, "style", "color: red");
+    p.styles.attribute_changed(&p.doc, a, "style", None);
+    p.styles.restyle(&p.doc, &NoState);
+    p.doc.set_attr(b, "style", "margin-left: 7px");
+    p.styles.attribute_changed(&p.doc, b, "style", None);
+    let s = p.update();
+    assert_eq!(s.compared, 2, "{s:?}");
+    assert!(s.laid_out <= 8, "{s:?}");
+    let mut fresh = page(&body);
+    for (n, v) in [(a, "color: red"), (b, "margin-left: 7px")] {
+        fresh.doc.set_attr(n, "style", v);
+    }
+    fresh.styles.invalidate_all();
+    fresh.layout.invalidate_all();
+    fresh.update();
+    assert_eq!(p.dump(), fresh.dump());
+    // Si se pierde la cuenta (demasiadas pasadas), se comparan todos.
+    for i in 0..6 {
+        let n = p.id(&format!("p{}", 100 + i));
+        p.doc.set_attr(n, "style", "color: blue");
+        p.styles.attribute_changed(&p.doc, n, "style", None);
+        if i < 5 {
+            p.styles.restyle(&p.doc, &NoState);
+        }
+    }
+    assert!(p.update().compared >= 500);
 }
 
 /// apple.com cambia variables en `<html>` en cada fotograma: los `::before` de muchos elementos

@@ -151,8 +151,21 @@ pub struct MatchContext<'a> {
     /// mientras viva el contexto (el arbol no cambia mientras se compara). Sin ellos, `A ~ B`
     /// con un `:has()` en `B` recorre el subarbol de cada hermano una y otra vez.
     has_cache: RefCell<FastMap<HasKey, bool>>,
+    /// Padres cuyos hijos se compararon con algo que depende de sus hermanos (`:nth-child`,
+    /// `:last-child`, `+`, `~`...), con el sentido: como las marcas de Blink, solo esos padres
+    /// necesitan mirar a los hermanos cuando se inserta o se quita un hijo. Vease [`SIB_FORWARD`].
+    sibling_parents: RefCell<FastMap<NodeId, u8>>,
     names: Names,
 }
+
+/// Un hijo depende de su posicion contando desde el principio (`:first-child`, `:nth-child`,
+/// `:first-of-type`). Hasta donde llega lo dice la hoja (las dependencias de su indice).
+pub const SIB_FORWARD: u8 = 1;
+/// Un hijo depende de su posicion contando desde el final (`:last-child`, `:nth-last-child`).
+pub const SIB_BACKWARD: u8 = 2;
+/// Un hijo se comparo con un `+` o un `~`: depende de que hermanos anteriores cumplen el
+/// compuesto de la izquierda, no de cuantos hay.
+pub const SIB_ADJACENT: u8 = 4;
 
 /// Selector relativo (direccion), ancla, `:scope` y raiz de sombra.
 type HasKey = (usize, NodeId, Option<NodeId>, Option<NodeId>);
@@ -174,8 +187,21 @@ impl<'a> MatchContext<'a> {
             has_anchor: Cell::new(None),
             nth: RefCell::default(),
             has_cache: RefCell::default(),
+            sibling_parents: RefCell::default(),
             names: Names::get(),
         }
+    }
+
+    /// Apunta que lo que se compara de `node` depende de sus hermanos en el sentido `bits`.
+    fn note_siblings(&self, node: NodeId, bits: u8) {
+        if let Some(p) = self.doc.get(node).and_then(|n| n.parent()) {
+            *self.sibling_parents.borrow_mut().entry(p).or_insert(0) |= bits;
+        }
+    }
+
+    /// Padres anotados desde la ultima llamada (vease [`SIB_FORWARD`]).
+    pub fn take_sibling_parents(&self) -> FastMap<NodeId, u8> {
+        std::mem::take(&mut *self.sibling_parents.borrow_mut())
     }
 
     /// Cuenta un paso de trabajo. `false` cuando hay que abandonar la comparacion.
@@ -319,7 +345,14 @@ impl<'a> MatchContext<'a> {
         }
         let first = |from: NodeId, comb: Combinator| match comb {
             Combinator::Descendant | Combinator::Child => self.parent_element(from),
-            Combinator::NextSibling | Combinator::LaterSibling => self.prev_element(from),
+            Combinator::NextSibling => {
+                self.note_siblings(from, SIB_ADJACENT);
+                self.prev_element(from)
+            }
+            Combinator::LaterSibling => {
+                self.note_siblings(from, SIB_ADJACENT);
+                self.prev_element(from)
+            }
             Combinator::Slot => self.slot_in_scope(from),
             Combinator::Part => self.part_host(from),
         };
@@ -479,6 +512,13 @@ impl<'a> MatchContext<'a> {
     }
 
     fn nth(&self, n: &Nth, node: NodeId, depth: u16) -> bool {
+        self.note_siblings(
+            node,
+            match n.kind {
+                NthKind::Child | NthKind::OfType => SIB_FORWARD,
+                NthKind::LastChild | NthKind::LastOfType => SIB_BACKWARD,
+            },
+        );
         let index = match &n.of {
             None => {
                 let info = self.nth_info(node);
@@ -662,12 +702,28 @@ impl<'a> MatchContext<'a> {
                 Some(rsm_dom::NodeData::Text(t)) => !t.is_empty(),
                 _ => false,
             }),
-            P::FirstChild => self.prev_element(node).is_none(),
-            P::LastChild => self.next_element(node).is_none(),
-            P::OnlyChild => self.prev_element(node).is_none() && self.next_element(node).is_none(),
-            P::FirstOfType => self.nth_info(node)[2] == 1,
-            P::LastOfType => self.nth_info(node)[3] == 1,
+            P::FirstChild => {
+                self.note_siblings(node, SIB_FORWARD);
+                self.prev_element(node).is_none()
+            }
+            P::LastChild => {
+                self.note_siblings(node, SIB_BACKWARD);
+                self.next_element(node).is_none()
+            }
+            P::OnlyChild => {
+                self.note_siblings(node, SIB_FORWARD | SIB_BACKWARD);
+                self.prev_element(node).is_none() && self.next_element(node).is_none()
+            }
+            P::FirstOfType => {
+                self.note_siblings(node, SIB_FORWARD);
+                self.nth_info(node)[2] == 1
+            }
+            P::LastOfType => {
+                self.note_siblings(node, SIB_BACKWARD);
+                self.nth_info(node)[3] == 1
+            }
             P::OnlyOfType => {
+                self.note_siblings(node, SIB_FORWARD | SIB_BACKWARD);
                 let i = self.nth_info(node);
                 i[2] == 1 && i[3] == 1
             }

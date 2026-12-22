@@ -499,6 +499,7 @@ properties! {
         overscroll_behavior_y "overscroll-behavior-y": OverscrollBehavior =
             OverscrollBehavior::Auto;
         scrollbar_width "scrollbar-width": ScrollbarWidth = ScrollbarWidth::Auto;
+        scrollbar_gutter "scrollbar-gutter": ScrollbarGutter = ScrollbarGutter::Auto;
         overflow_anchor "overflow-anchor": OverflowAnchor = OverflowAnchor::Auto;
         break_before "break-before": BreakBetween = BreakBetween::Auto;
         break_after "break-after": BreakBetween = BreakBetween::Auto;

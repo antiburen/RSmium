@@ -93,4 +93,22 @@ impl FontSource for IpcFontSource {
     fn file_name(&self, file: u32) -> String {
         format!("ipc:{file}")
     }
+
+    fn mapped(&self) -> bool {
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Lo que llega del navegador son vistas de los archivos del sistema: la base de fuentes no
+    /// debe contarlas en su presupuesto ni expulsarlas, o las volveria a pedir por IPC.
+    #[test]
+    fn served_fonts_are_mapped() {
+        let (chan, _other) = Channel::pair().unwrap();
+        let source = IpcFontSource::new(0, Arc::new(chan), Arc::new(FontReplies::default()));
+        assert!(source.mapped());
+    }
 }

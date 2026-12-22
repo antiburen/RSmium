@@ -1,12 +1,13 @@
 //! API pequenas que los sitios esperan: elementos con nombre como propiedades de la
-//! ventana, `PerformanceObserver` y la entrada de navegacion, `document.fonts`,
-//! `navigator.sendBeacon` y `visualViewport`.
+//! ventana, `PerformanceObserver` y la entrada de navegacion, `navigator.sendBeacon` y
+//! `visualViewport`. `document.fonts` y `FontFace` viven en `rsm-webapi-fonts`; aqui queda que
+//! `document.fonts.ready` se cumpla con la carga.
 //!
 //! Contra la huella digital: `visualViewport` da lo mismo que `innerWidth`/`innerHeight`
-//! (escala 1) y `document.fonts` no enumera fuentes.
+//! (escala 1).
 
 use crate::bind::*;
-use crate::cx::{Cx, Res, UNDEF};
+use crate::cx::{Cx, Res};
 use crate::events::{self, Tgt};
 use crate::host::{Destination, FetchRequest};
 use crate::obj::ObjData;
@@ -131,25 +132,6 @@ fn named_element(cx: &Cx, name: &str) -> Option<(NodeId, bool)> {
 fn round(v: f64) -> f64 {
     // La misma resolucion que `performance.now()`.
     (v * 10.0).round() / 10.0
-}
-
-// ---- document.fonts ----
-
-fn fonts_obj(cx: &Cx, rt: &mut Runtime) -> HostResult {
-    let g = rt.global_object();
-    let v = cx.slot_get(rt, g, "fontSet")?;
-    if v.is_object() {
-        return Ok(v);
-    }
-    let c = cx.c().get("FontFaceSet");
-    let v = cx.new_obj(rt, c, ObjData::Plain)?;
-    let p = rt.create_promise();
-    if cx.page.borrow().ready_state == "complete" {
-        rt.fulfill_promise(p, v).map_err(|e| cx.jerr(e))?;
-    }
-    cx.slot_set(rt, v, "ready", p)?;
-    cx.slot_set(rt, g, "fontSet", v)?;
-    Ok(v)
 }
 
 /// El documento termino de cargar: `document.fonts.ready` se cumple.
@@ -294,7 +276,6 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             let done = cx.page.borrow().ready_state == "complete";
             sv(rt, if done { "loaded" } else { "loading" })
         })
-        .getter("size", |_, _, _| num(0.0))
         .method("check", 1, |cx, rt, c| {
             need(cx, rt, c, 1, "check")?;
             arg_str(cx, rt, c, 0)?;
@@ -307,9 +288,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             let a = rt.array(&[])?;
             rt.fulfill_promise(p, a).map_err(|e| cx.jerr(e))?;
             Ok(p)
-        })
-        .method("has", 1, |_, _, _| boolean(false))
-        .method("forEach", 1, |_, _, _| UNDEF);
+        });
     let fonts = events::handler_props(fonts, &["loading", "loadingdone", "loadingerror"]);
     fonts.obj(rt, reg);
     let vv = Cls::new(cx, "VisualViewport")
@@ -339,11 +318,6 @@ pub(crate) fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
     let def = rt
         .eval("(function(){const d=Object.defineProperty;return(o,n,g)=>d(o,n,{__proto__:null,get:g,enumerable:true,configurable:true});})()", "rsm:extras")
         .map_err(|e| cx.jerr(e))?;
-    let docp = rt.class_prototype(cx.c().get("Document"));
-    let c3 = cx.clone();
-    let g = rt.new_function("get fonts", 0, move |rt, _| fonts_obj(&c3, rt));
-    let k = rt.string("fonts")?;
-    call(cx, rt, def, Value::UNDEFINED, &[docp, k, g])?;
     let c4 = cx.clone();
     let g = rt.new_function("get visualViewport", 0, move |rt, _| viewport_obj(&c4, rt));
     let k = rt.string("visualViewport")?;
@@ -352,6 +326,7 @@ pub(crate) fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
     let c5 = cx.clone();
     let f = rt.new_function("sendBeacon", 1, move |rt, call| send_beacon(&c5, rt, call));
     rt.define_property(navp, "sendBeacon", f, false).map_err(|e| cx.jerr(e))?;
+    (crate::areas::areas().fonts_install)(cx, rt)?;
     let _ = Tgt::Window;
     Ok(())
 }

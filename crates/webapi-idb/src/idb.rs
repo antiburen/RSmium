@@ -98,6 +98,7 @@ fn ensure(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
             Box::new(|cx, rt, call| {
                 let it = to_item(cx, rt, call.arg(0), 0)?;
                 frame(&it, &mut cx.idb.out.borrow_mut());
+                cx.idb.activity.set(true);
                 Ok(Value::UNDEFINED)
             }),
         ),
@@ -174,6 +175,7 @@ fn ensure(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
             0,
             Box::new(|cx, _, _| {
                 cx.idb.woken.set(true);
+                cx.idb.activity.set(true);
                 schedule(cx);
                 Ok(Value::UNDEFINED)
             }),
@@ -331,6 +333,7 @@ fn schedule(cx: &Cx) {
 /// Tarea: entrega respuestas y pasos del JavaScript, con microtareas entre ellos.
 fn drain(cx: &Cx, rt: &mut Runtime) -> Res<()> {
     cx.idb.woken.set(false);
+    cx.idb.activity.set(true);
     let r = drain_inner(cx, rt);
     cx.idb.queued.set(false);
     schedule(cx);
@@ -406,12 +409,13 @@ fn checkpoint(cx: &Cx, rt: &mut Runtime) -> Res<()> {
 #[doc(hidden)] // interno de rsm-webapi
 pub fn after_task(cx: &Cx, rt: &mut Runtime) {
     if cx.idb.cleanup.replace(false) {
+        cx.idb.activity.set(true);
         let f = cx.misc(rt, "idbCleanup");
         if !f.is_undefined() {
             let _ = cx.invoke(rt, f, Value::UNDEFINED, &[]);
         }
     }
-    if cx.idb.installed.get() {
+    if cx.idb.installed.get() && cx.idb.activity.replace(false) {
         let f = cx.misc(rt, "idbBusy");
         let b = !f.is_undefined() && rt.call_function(f, Value::UNDEFINED, &[]).is_ok_and(|v| v == Value::TRUE);
         cx.idb.busy.set(b);

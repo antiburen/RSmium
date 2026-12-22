@@ -3,6 +3,7 @@ MatchContext:: fn matches(&self, sel: &Selector, node: NodeId) -> bool
 MatchContext:: fn matches_list(&self, list: &SelectorList, node: NodeId) -> bool
 MatchContext:: fn new(doc: &'a Document, state: &'a dyn ElementState) -> Self
 MatchContext:: fn set_shadow_scope(&self, root: Option<NodeId>)
+MatchContext:: fn take_sibling_parents(&self) -> FastMap<NodeId, u8>
 Names:: fn attr(e: &Element, name: Atom) -> Option<&str>
 Names:: fn classes_of(self, e: &Element) -> impl Iterator<Item = &str>
 Names:: fn get() -> Self
@@ -70,6 +71,9 @@ matching: Names.td: Atom
 matching: Names.th: Atom
 matching: VisitedMode::Hidden
 matching: VisitedMode::Revealed
+matching: const SIB_ADJACENT: u8
+matching: const SIB_BACKWARD: u8
+matching: const SIB_FORWARD: u8
 matching: enum VisitedMode
 matching: fn closest(doc: &Document, state: &dyn ElementState, node: NodeId, list: &SelectorList) -> Option<NodeId>
 matching: fn matches(doc: &Document, state: &dyn ElementState, node: NodeId, list: &SelectorList) -> bool

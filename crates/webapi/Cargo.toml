@@ -22,6 +22,7 @@ rsm-webapi-crypto.workspace = true
 rsm-webapi-wasm.workspace = true
 rsm-webapi-perf.workspace = true
 rsm-webapi-coord.workspace = true
+rsm-webapi-fonts.workspace = true
 
 [dev-dependencies]
 rsm-idb.workspace = true

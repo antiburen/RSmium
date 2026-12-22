@@ -276,6 +276,15 @@ host: FetchRequest.body: Option<Rc<[u8]>>, pub mode: String, pub credentials: St
 host: FetchRequest.headers: Vec<(String, String)>
 host: FetchRequest.method: String
 host: FetchRequest.url: String
+host: FontFaceEntry.display: String
+host: FontFaceEntry.family: String
+host: FontFaceEntry.feature_settings: String
+host: FontFaceEntry.key: usize
+host: FontFaceEntry.status: &'static str
+host: FontFaceEntry.stretch: String
+host: FontFaceEntry.style: String
+host: FontFaceEntry.unicode_range: String
+host: FontFaceEntry.weight: String
 host: FrameSel::Index(u32)
 host: FrameSel::Name(std::rc::Rc<str>)
 host: Host: fn abort_fetch(&mut self, id: RequestId)
@@ -300,6 +309,11 @@ host: Host: fn element_from_point(&mut self, doc: &Document, x: f64, y: f64) -> 
 host: Host: fn fetch(&mut self, request: FetchRequest) -> Option<RequestId>
 host: Host: fn fetch_from_worker(&mut self, request: FetchRequest, worker: u32) -> Option<RequestId>
 host: Host: fn focus_changed(&mut self, doc: &Document, node: Option<NodeId>)
+host: Host: fn font_face_add(&mut self, key: usize, added: bool) -> bool
+host: Host: fn font_face_create(&mut self, doc: &Document, css: &str) -> Option<usize>
+host: Host: fn font_face_load(&mut self, doc: &Document, key: usize)
+host: Host: fn font_face_status(&mut self, key: usize) -> &'static str
+host: Host: fn font_faces(&mut self, doc: &Document) -> Vec<FontFaceEntry>
 host: Host: fn form_submitted(&mut self, form: NodeId)
 host: Host: fn has_focus(&mut self) -> bool
 host: Host: fn has_storage_access(&mut self) -> bool
@@ -531,6 +545,7 @@ host: enum WsNotice
 host: struct BodyTiming
 host: struct BoxSizes
 host: struct FetchRequest
+host: struct FontFaceEntry
 host: struct ImageState
 host: struct Intersection
 host: struct LockEntry

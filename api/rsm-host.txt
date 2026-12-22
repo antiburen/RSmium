@@ -344,7 +344,6 @@ host: use crate::playback::{media, mixer}
 host::fonts: FontShare.db: Arc<FontDb>
 host::fonts: FontShare.index: Arc<Vec<u8>>, pub files: u32,
 host::fonts: FontShare.source: Arc<DirSource>
-host::fonts: const MAX_SERVED_PER_RENDERER: u64
 host::fonts: const UI_FONT_BUDGET: usize
 host::fonts: struct FontServer
 host::fonts: struct FontShare

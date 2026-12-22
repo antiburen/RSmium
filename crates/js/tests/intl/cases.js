@@ -151,5 +151,18 @@ var CASES = (function () {
   out.push("['es','en','zh-TW','pt','und-US','sr','ca-ES','en-Latn-GB','eu'].map(t => [new Intl.Locale(t).maximize().toString(), new Intl.Locale(t).minimize().toString()])");
   out.push("(l => [l.language, l.script, l.region, l.calendar, l.hourCycle, l.numeric, l.baseName, l.toString()])(new Intl.Locale('es-Latn-ES-u-ca-gregory-hc-h23-kn', {numberingSystem:'latn'}))");
   out.push("['I','İ','ß','ǆ','straße'].map(s => [s.toLocaleUpperCase('es'), s.toLocaleLowerCase('es')])");
+  // Nombres de unidad y de moneda con notacion cientifica o compacta: la forma del numero entero.
+  out.push("[1,1e4,1000,0.001].map(v => [new Intl.NumberFormat('en', {style:'unit',unit:'bit',unitDisplay:'long',notation:'scientific'}).format(v), new Intl.NumberFormat('en', {style:'unit',unit:'bit',unitDisplay:'long',notation:'compact'}).format(v), new Intl.NumberFormat('en', {style:'currency',currency:'USD',currencyDisplay:'name',notation:'engineering'}).format(v)])");
+  // Plural del nombre de moneda sin forma `many`, exponentes negativos y enteros de mas de 15 cifras.
+  out.push("[0.5,1,2,2000000,1e21].map(v => new Intl.NumberFormat(\"es\", {\"notation\":\"compact\",\"style\":\"currency\",\"currency\":\"EUR\",\"currencyDisplay\":\"name\"}).format(v))");
+  out.push("[0.5,1,2,2000000,1e21].map(v => new Intl.NumberFormat(\"es\", {\"notation\":\"compact\",\"compactDisplay\":\"long\",\"style\":\"currency\",\"currency\":\"USD\",\"currencyDisplay\":\"name\"}).format(v))");
+  out.push("[0.5,1,1.5,2,1e6,2e6,1e21].map(v => new Intl.NumberFormat(\"fr\", {\"notation\":\"scientific\",\"style\":\"unit\",\"unit\":\"kilometer\",\"unitDisplay\":\"long\"}).format(v))");
+  out.push("[0.5,1,1.5,2,1e6,2e6,1e21].map(v => new Intl.NumberFormat(\"fr\", {\"style\":\"unit\",\"unit\":\"kilometer\",\"unitDisplay\":\"long\"}).format(v))");
+  out.push("[0.5,1,2,1e6,1e21].map(v => new Intl.NumberFormat(\"fr\", {\"notation\":\"engineering\",\"style\":\"currency\",\"currency\":\"EUR\",\"currencyDisplay\":\"name\"}).format(v))");
+  out.push("[0.5,1,2,1e6,1e21].map(v => new Intl.PluralRules(\"fr\").select(v))");
+  out.push("[0.5,1,2,2000000,1e21].map(v => new Intl.NumberFormat(\"it\", {\"notation\":\"compact\",\"style\":\"currency\",\"currency\":\"EUR\",\"currencyDisplay\":\"name\"}).format(v))");
+  out.push("[1e14,1e15,1e16,1e17,1e18,1e19,2e15,1234567890123456789].map(v => new Intl.PluralRules(\"fr\").select(v))");
+  out.push("[1e15,1e16,1e17,1e18,1e19,1e21].map(v => new Intl.NumberFormat(\"fr\", {\"style\":\"unit\",\"unit\":\"kilometer\",\"unitDisplay\":\"long\"}).format(v))");
+  out.push("[0.5,1,2,1e21].map(v => new Intl.NumberFormat(\"pt-PT\", {\"notation\":\"scientific\",\"style\":\"unit\",\"unit\":\"meter\",\"unitDisplay\":\"long\"}).format(v))");
   return out;
 })();

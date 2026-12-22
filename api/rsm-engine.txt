@@ -72,6 +72,7 @@ Page:: fn set_zoom(&mut self, host: &mut dyn Host, zoom: f32)
 Page:: fn stop(&mut self, host: &mut dyn Host)
 Page:: fn stop_find(&mut self, host: &mut dyn Host, action: StopFind)
 Page:: fn storage_access_reply(&mut self, host: &mut dyn Host, id: u32, granted: bool)
+Page:: fn style_installs(&self) -> u64
 Page:: fn style_scans(&self) -> (usize, usize)
 Page:: fn thaw(&mut self, host: &mut dyn Host)
 Page:: fn tick(&mut self, host: &mut dyn Host, now: Instant) -> Option<Instant>
@@ -469,8 +470,10 @@ limits: const MAX_PLAIN_TEXT: usize
 limits: const MAX_PLAYERS: usize
 limits: const MAX_PRELOADS: usize
 limits: const MAX_PRELOAD_BYTES: usize
+limits: const MAX_RANGE_RECT_NODES: usize
 limits: const MAX_RESTART_BYTES: usize
 limits: const MAX_SCRIPT: usize
+limits: const MAX_SCRIPT_FONT_FACES: usize
 limits: const MAX_SHEET: usize
 limits: const MAX_SHEETS: usize
 limits: const MAX_SRCDOC: usize

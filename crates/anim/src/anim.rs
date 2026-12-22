@@ -71,6 +71,10 @@ struct Animation {
     offset: f32,
     /// Curva del progreso de cada vuelta (la `easing` de `Element.animate()`).
     progress_easing: Option<Easing>,
+    /// Regla `@keyframes` y estilo del elemento con que se resolvieron `frames` (las de CSS):
+    /// mientras no cambien, se reutilizan. Resolverlas cuesta una cascada por fotograma clave y
+    /// se repetia en cada pasada de estilos que tocaba el elemento.
+    source: Option<(Rc<KeyframesRule>, Rc<ComputedStyle>)>,
 }
 
 struct Scripted {
@@ -266,6 +270,7 @@ impl Animations {
             rate: spec.rate,
             offset: spec.current_time,
             progress_easing,
+            source: None,
         };
         match pos {
             Some(i) => self.scripted[i].anim = anim,
@@ -337,7 +342,9 @@ impl Animations {
         for (i, name) in a.animation_name.iter().enumerate().take(room.min(64)) {
             let AnimationName::Name(name) = name else { continue };
             let Some(rule) = styles.keyframes(&name.0) else { continue };
-            let kept = old.iter().position(|o| o.name == name.0).map(|k| old.remove(k));
+            let mut kept = old.iter().position(|o| o.name == name.0).map(|k| old.remove(k));
+            let same = |o: &Animation| o.source.as_ref().is_some_and(|(r, b)| Rc::ptr_eq(r, &rule) && (Rc::ptr_eq(b, st) || **b == **st));
+            let reuse = kept.as_mut().filter(|o| same(o)).map(|o| std::mem::take(&mut o.frames));
             let (start, mut paused, over, started, turn) = kept.map_or((now, None, false, false, 0.0), |o| (o.start, o.paused, o.over, o.started, o.turn));
             let mut start = start;
             let stop = a.animation_play_state.cycle(i) == Some(&AnimationPlayState::Paused);
@@ -349,7 +356,7 @@ impl Animations {
                 }
                 _ => {}
             }
-            let frames = frames(doc, styles, state, n, st, &rule);
+            let frames = reuse.unwrap_or_else(|| frames(doc, styles, state, n, st, &rule));
             list.push(Animation {
                 name: name.0.clone(),
                 start,
@@ -371,6 +378,7 @@ impl Animations {
                 rate: 1.0,
                 offset: 0.0,
                 progress_easing: None,
+                source: Some((rule.clone(), st.clone())),
             });
         }
         // Las que salieron de `animation-name` sin acabar se cancelan.
@@ -660,6 +668,28 @@ mod tests {
         assert!(!a.running());
         let seen: Vec<(&str, &str, f32)> = a.events.iter().map(|e| (e.kind, &*e.name, e.elapsed)).collect();
         assert_eq!(seen, vec![("transitionrun", "opacity", 0.0), ("transitionstart", "opacity", 0.0), ("transitionend", "opacity", 1.0)]);
+    }
+
+    /// Una pasada de estilos que toca un elemento animado sin cambiar su estilo no vuelve a
+    /// resolver los fotogramas clave (una cascada por fotograma): en AliExpress eran 0,8 ms por
+    /// consulta de layout. Si cambia el estilo, si.
+    #[test]
+    fn keyframes_are_resolved_again_only_when_the_style_changes() {
+        let (mut doc, mut s, n, mut a) = setup("@keyframes k{from{opacity:.2} to{opacity:.8}} #a{animation:k 1s linear infinite} #a.y{font-size:30px}");
+        let t0 = Instant::now();
+        a.detect(&doc, &mut s, &NoState, t0);
+        let frames = |a: &Animations| a.targets[&n].animations[0].frames.as_ptr();
+        let first = frames(&a);
+        doc.set_attr(n, "title", "t");
+        s.attribute_changed(&doc, n, "title", None);
+        s.restyle(&doc, &NoState);
+        a.detect_in(&doc, &mut s, &NoState, t0, Some(vec![n]));
+        assert_eq!(frames(&a), first, "mismo estilo: mismos fotogramas");
+        doc.set_attr(n, "class", "y");
+        s.attribute_changed(&doc, n, "class", None);
+        s.restyle(&doc, &NoState);
+        a.detect_in(&doc, &mut s, &NoState, t0, Some(vec![n]));
+        assert_ne!(frames(&a), first, "otro estilo: se resuelven de nuevo");
     }
 
     #[test]

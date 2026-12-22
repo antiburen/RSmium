@@ -339,24 +339,29 @@ impl Tree {
     /// pintura se aplican en el sitio; los demas marcan el elemento.
     /// Con `only`, solo se miran esos elementos: los que `rsm-css` recalculo desde la
     /// pasada anterior.
-    pub fn scan_styles(&mut self, doc: &Document, styles: &StyleEngine, only: Option<&[NodeId]>) {
+    /// Devuelve cuantos se compararon.
+    pub fn scan_styles(&mut self, doc: &Document, styles: &StyleEngine, only: Option<&[NodeId]>) -> usize {
         if self.all_dirty {
-            return;
+            return 0;
         }
+        let mut compared = 0;
         match only {
             Some(list) => {
                 for &n in list {
                     if self.slot(n).is_some() {
+                        compared += 1;
                         self.scan_slot(doc, styles, n.index());
                     }
                 }
             }
             None => {
                 for i in 0..self.slots.len() {
+                    compared += usize::from(self.slots[i].is_some());
                     self.scan_slot(doc, styles, i);
                 }
             }
         }
+        compared
     }
 
     fn scan_slot(&mut self, doc: &Document, styles: &StyleEngine, i: usize) {

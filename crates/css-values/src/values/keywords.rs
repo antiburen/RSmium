@@ -353,3 +353,43 @@ impl CssValue for Align {
         self.kind.write(out);
     }
 }
+
+/// `scrollbar-gutter`: `auto | stable && both-edges?`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum ScrollbarGutter {
+    Auto,
+    Stable,
+    StableBothEdges,
+}
+
+impl CssValue for ScrollbarGutter {
+    fn parse(p: &mut Parser, _: &Ctx) -> Option<Self> {
+        if p.keyword("auto") {
+            return Some(Self::Auto);
+        }
+        let (mut stable, mut both) = (false, false);
+        loop {
+            let slot = match p.peek_ident().map(lower).as_deref() {
+                Some("stable") => &mut stable,
+                Some("both-edges") => &mut both,
+                _ => break,
+            };
+            if std::mem::replace(slot, true) {
+                return None;
+            }
+            p.next();
+        }
+        match (stable, both) {
+            (true, false) => Some(Self::Stable),
+            (true, true) => Some(Self::StableBothEdges),
+            _ => None,
+        }
+    }
+    fn write(&self, out: &mut String) {
+        out.push_str(match self {
+            Self::Auto => "auto",
+            Self::Stable => "stable",
+            Self::StableBothEdges => "stable both-edges",
+        });
+    }
+}

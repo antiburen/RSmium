@@ -166,3 +166,76 @@ fn faces_can_carry_their_own_font_key() {
     assert_eq!(f.key(), mine);
     assert_ne!(f.key(), plain);
 }
+
+/// Origen que cuenta las cargas de archivos completos.
+struct Counting {
+    inner: rsm_text::db::DirSource,
+    mapped: bool,
+    loads: std::sync::atomic::AtomicUsize,
+}
+
+impl rsm_text::FontSource for Counting {
+    fn file_count(&self) -> u32 {
+        self.inner.file_count()
+    }
+    fn read(&self, file: u32, offset: u64, len: usize) -> Option<Vec<u8>> {
+        self.inner.read(file, offset, len)
+    }
+    fn load(&self, file: u32) -> Option<rsm_text::FontBytes> {
+        self.loads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.inner.load(file)
+    }
+    fn mapped(&self) -> bool {
+        self.mapped
+    }
+}
+
+/// Regresion (Wikipedia en japones): las fuentes que llegan mapeadas (las del renderer, por IPC)
+/// no se expulsan por presupuesto. Con unas cuantas fuentes CJK de 14-20 MB cada una se pedian
+/// una y otra vez, la pagina tardaba segundos en pintarse y, agotado el cupo de peticiones del
+/// renderer, el texto salia en cuadros vacios.
+#[test]
+fn mapped_fonts_are_not_evicted_by_the_budget() {
+    let db = need!(db());
+    let q = FontQuery::default();
+    let a = need!(db.match_family("Arial", &q));
+    let b = need!(db.match_family("Times New Roman", &q).or_else(|| db.match_family("Courier New", &q)));
+    for (mapped, want) in [(true, 2), (false, 3)] {
+        let source = Arc::new(Counting { inner: rsm_text::db::DirSource::system(), mapped, loads: Default::default() });
+        // Presupuesto menor que cualquiera de los dos archivos.
+        let page = FontDb::new(db.faces().to_vec(), source.clone(), 1 << 10);
+        for face in [a, b, a] {
+            assert!(page.load(face).is_some());
+        }
+        assert_eq!(source.loads.load(std::sync::atomic::Ordering::SeqCst), want, "mapped={mapped}");
+    }
+}
+
+/// Las genericas dependen del idioma como en Chrome para Windows (medido con anchos de texto):
+/// `sans-serif` en arabe es Segoe UI, `monospace` en ruso o griego es Courier New, en japones MS
+/// Gothic... Sin idioma, o en uno sin fuentes propias, siguen siendo las de siempre.
+#[test]
+fn generic_families_follow_the_language() {
+    let db = need!(db());
+    let q = FontQuery::default();
+    let fam = |g: &str, lang: Option<&str>| db.match_families_for(&[FamilyName::parse(g)], &q, lang).map(|id| db.face(id).unwrap().family.clone());
+    if db.match_family("Segoe UI", &q).is_none() || db.match_family("Courier New", &q).is_none() {
+        eprintln!("omitida: faltan Segoe UI o Courier New");
+        return;
+    }
+    assert_eq!(fam("sans-serif", Some("ar")).as_deref(), Some("Segoe UI"));
+    assert_eq!(fam("sans-serif", Some("fa-IR")).as_deref(), Some("Segoe UI"));
+    assert_eq!(fam("serif", Some("ar")).as_deref(), Some("Times New Roman"));
+    assert_eq!(fam("monospace", Some("ar")).as_deref(), Some("Courier New"));
+    assert_eq!(fam("monospace", Some("ru")).as_deref(), Some("Courier New"));
+    assert_eq!(fam("monospace", Some("el")).as_deref(), Some("Courier New"));
+    assert_eq!(fam("sans-serif", Some("en")).as_deref(), Some("Arial"));
+    assert_eq!(fam("sans-serif", None).as_deref(), Some("Arial"));
+    assert_eq!(fam("monospace", Some("de")).as_deref(), Some("Consolas"));
+    if db.match_family("Malgun Gothic", &q).is_some() {
+        assert_eq!(fam("serif", Some("ko-KR")).as_deref(), Some("Malgun Gothic"));
+    }
+    if db.match_family("MS Gothic", &q).is_some() {
+        assert_eq!(fam("monospace", Some("ja")).as_deref(), Some("MS Gothic"));
+    }
+}

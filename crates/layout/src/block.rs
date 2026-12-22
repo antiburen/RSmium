@@ -163,7 +163,7 @@ impl Engine<'_> {
         let st = x.style.clone();
         let o = self.overflow(b);
         let bar = self.bar_of(&st);
-        let mut gutter = (if o.1 == Overflow::Scroll { bar } else { 0.0 }, if o.0 == Overflow::Scroll { bar } else { 0.0 });
+        let mut gutter = Self::initial_gutter(&st, o, bar);
         loop {
             let f = self.block_in(b, cs, None, gutter);
             let next = self.scrollbars(&f, o, bar, gutter);
@@ -317,7 +317,10 @@ impl Engine<'_> {
                 continue;
             }
             let m = margins(&self.t.b(c.bx).style, 0.0).used();
-            r = r.union(Rect::new(k.x, k.y, c.w + m.r.max(0.0), c.h + m.b.max(0.0)));
+            // Una caja vacia cuyos margenes se atraviesan ya los dejo en la posicion de la siguiente
+            // (o en el alto del padre): sumar su margen inferior lo contaria dos veces.
+            let mb = if c.h == 0.0 && self.t.b(c.bx).is(EMPTY) { 0.0 } else { m.b.max(0.0) };
+            r = r.union(Rect::new(k.x, k.y, c.w + m.r.max(0.0), c.h + mb));
             any = true;
         }
         for l in f.lines.iter().flat_map(|l| &l.lines) {

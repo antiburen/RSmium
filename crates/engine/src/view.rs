@@ -316,9 +316,19 @@ pub(crate) struct View {
     style_pending: bool,
     /// Pasadas de layout hechas (para pruebas y diagnostico).
     pub layout_passes: u64,
+    /// Veces que se leyo de nuevo la hoja de un `<style>` que cambio un script.
+    pub style_installs: u64,
     /// Ya hubo una pasada completa: los avisos del DOM sirven de algo.
     laid_out: bool,
     check_fonts: bool,
+    /// Caras creadas con `new FontFace(...)`; `true` si estan en `document.fonts`.
+    script_faces: Vec<(Rc<rsm_css::FontFaceRule>, bool)>,
+    /// `<style>` cuyo texto cambio un script y aun no se ha vuelto a leer: se leen al hacer falta
+    /// (estilos, layout, `document.styleSheets`), no en cada nodo de texto que se anade.
+    pending_styles: Vec<NodeId>,
+    /// Clave opaca de cada cara que han visto los scripts (un contador, nunca una direccion).
+    face_keys: Vec<(std::rc::Weak<rsm_css::FontFaceRule>, u32)>,
+    next_face_key: u32,
     /// La pasada en curso la pidio un script: ver [`View::flush_for_script`].
     script_flush: bool,
     /// Cuenta los cambios de estilo, para las caches de pintura.
@@ -403,8 +413,13 @@ impl View {
             relayout: true,
             style_pending: false,
             layout_passes: 0,
+            style_installs: 0,
             laid_out: false,
             check_fonts: true,
+            script_faces: Vec::new(),
+            pending_styles: Vec::new(),
+            face_keys: Vec::new(),
+            next_face_key: 0,
             script_flush: false,
             style_gen: 0,
             images_due: None,
@@ -488,6 +503,80 @@ impl View {
         }
         if !visible {
             self.canvas.forget();
+        }
+    }
+
+    /// Pasa a las fuentes web las caras de las hojas y las de los scripts. `true` si cambio alguna
+    /// que ya se usaba.
+    fn sync_font_rules(&mut self) -> bool {
+        let sheets = self.styles.font_faces().into_iter().map(|r| (r, true));
+        self.fonts.set_rules(sheets.chain(self.script_faces.iter().cloned()).collect())
+    }
+
+    /// Caras de `@font-face` de las hojas y, detras, las de los scripts que estan en
+    /// `document.fonts`, como las ordena Chrome.
+    pub fn font_faces(&self) -> Vec<Rc<rsm_css::FontFaceRule>> {
+        let added = self.script_faces.iter().filter(|f| f.1).map(|f| f.0.clone());
+        self.styles.font_faces().into_iter().chain(added).collect()
+    }
+
+    /// `new FontFace(familia, origen, descriptores)`: la cara de `@font-face` con ese texto. Su
+    /// clave, o `None` si no es valida o ya hay demasiadas.
+    pub fn create_font_face(&mut self, doc: &Document, css: &str) -> Option<usize> {
+        if self.script_faces.len() >= MAX_SCRIPT_FONT_FACES {
+            return None;
+        }
+        let base = self.shared.base.borrow().as_str().to_string();
+        let sheet = rsm_css::StyleSheet::parse(css, Self::parse_options(doc, &base));
+        let [rsm_css::CssRule::FontFace(rule)] = &sheet.rules[..] else { return None };
+        if rule.sources.is_empty() {
+            return None;
+        }
+        self.script_faces.push((rule.clone(), false));
+        Some(self.face_key(rule) as usize)
+    }
+
+    /// Clave que ven los scripts para una cara: la misma mientras la cara exista.
+    pub(crate) fn face_key(&mut self, rule: &Rc<rsm_css::FontFaceRule>) -> u32 {
+        if let Some(k) = self.face_keys.iter().find(|f| f.0.upgrade().is_some_and(|r| Rc::ptr_eq(&r, rule))).map(|f| f.1) {
+            return k;
+        }
+        if self.face_keys.len() >= 256 {
+            self.face_keys.retain(|f| f.0.strong_count() > 0);
+        }
+        self.next_face_key += 1;
+        self.face_keys.push((Rc::downgrade(rule), self.next_face_key));
+        self.next_face_key
+    }
+
+    fn face_rule(&self, key: usize) -> Option<Rc<rsm_css::FontFaceRule>> {
+        self.face_keys.iter().find(|f| f.1 as usize == key).and_then(|f| f.0.upgrade())
+    }
+
+    /// Estado de una cara (`FontFace.status`).
+    pub fn font_face_status(&self, key: usize) -> &'static str {
+        self.face_rule(key).map_or("error", |r| self.fonts.status(&r))
+    }
+
+    /// Mete o saca de `document.fonts` una cara creada por un script. `false` si no es de un
+    /// script o ya estaba asi.
+    pub fn add_font_face(&mut self, key: usize, added: bool) -> bool {
+        let Some(rule) = self.face_rule(key) else { return false };
+        let Some(f) = self.script_faces.iter_mut().find(|f| Rc::ptr_eq(&f.0, &rule) && f.1 != added) else { return false };
+        f.1 = added;
+        self.check_fonts = true;
+        true
+    }
+
+    /// `FontFace.load()`: descarga la cara aunque ningun texto la use.
+    pub fn load_font_face(&mut self, doc: &Document, key: usize, now: Instant) {
+        let Some(rule) = self.face_rule(key) else { return };
+        if self.sync_font_rules() {
+            self.rebuild_fonts(doc);
+        }
+        match self.fonts.force(&rule, now) {
+            Some(r) => self.want_fonts.push(r),
+            None => self.check_fonts = true,
         }
     }
 
@@ -609,12 +698,35 @@ impl View {
     /// La hoja de un `<style>` que un script acaba de insertar o cambiar existe en el acto:
     /// el propio script puede pedir `sheet` y anadirle reglas. Las que importan otras hojas
     /// siguen el camino normal, que sabe esperarlas.
+    /// Apunta que el texto de un `<style>` cambio. Leerlo en cada cambio hacia cuadratico anadir
+    /// sus reglas nodo a nodo; Chrome tambien espera a que se necesite la hoja.
+    pub fn style_changed(&mut self, doc: &Document, n: NodeId) {
+        if self.pending_styles.last() != Some(&n) {
+            self.pending_styles.push(n);
+        }
+        if self.pending_styles.len() > 4096 {
+            self.install_pending_styles(doc);
+        }
+    }
+    /// Lee los `<style>` pendientes, cada uno una vez.
+    pub fn install_pending_styles(&mut self, doc: &Document) {
+        if self.pending_styles.is_empty() {
+            return;
+        }
+        let mut seen = std::collections::HashSet::new();
+        for n in std::mem::take(&mut self.pending_styles) {
+            if seen.insert(n) && doc.get(n).is_some() {
+                self.install_style(doc, n);
+            }
+        }
+    }
     pub fn install_style(&mut self, doc: &Document, n: NodeId) {
         let Some((text, media, sum)) = Self::style_source(doc, n) else { return };
         // Lo que la CSP no deja pasar sin mas lo decide el documento, que avisa.
         if !Self::style_allowed(&self.style_csp, doc.element(n).and_then(|e| e.attr("nonce")).unwrap_or(""), &text) {
             return;
         }
+        self.style_installs += 1;
         let base = self.shared.base.borrow().as_str().to_string();
         let mut sheet = rsm_css::StyleSheet::parse(&crate::svg::preprocess(&text), Self::parse_options(doc, &base));
         if !sheet.pending_imports().is_empty() || self.slots.iter().any(|s| s.owner == Some(n) && s.loading) {
@@ -665,7 +777,8 @@ impl View {
         self.dirty = true;
     }
     /// La hoja de un `<style>` ya corresponde a su contenido actual.
-    pub fn style_is_current(&self, doc: &Document, n: NodeId) -> bool {
+    pub fn style_is_current(&mut self, doc: &Document, n: NodeId) -> bool {
+        self.install_pending_styles(doc);
         let Some(s) = self.slots.iter().rev().find(|s| s.owner == Some(n)) else { return false };
         s.source.is_some() && s.source == Self::style_source(doc, n).map(|x| x.2)
     }
@@ -794,6 +907,7 @@ impl View {
 
     /// Pone al dia estilos y layout. Es barato si no hay nada pendiente.
     pub fn flush(&mut self, doc: &Document, now: Instant) {
+        self.install_pending_styles(doc);
         self.root = doc.document_element();
         self.sync_shadow(doc);
         let mut change = self.restyle_step(doc, now);
@@ -840,7 +954,7 @@ impl View {
         if self.script_flush || !std::mem::take(&mut self.check_fonts) {
             return;
         }
-        if self.fonts.set_rules(self.styles.font_faces()) {
+        if self.sync_font_rules() {
             // Se retiro una fuente en uso.
             self.rebuild_fonts(doc);
             return self.flush(doc, now);

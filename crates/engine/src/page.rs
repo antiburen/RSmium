@@ -860,6 +860,11 @@ impl Page {
 
     // --- Consultas, para pruebas y diagnostico ---
 
+    /// Veces que se volvio a leer un `<style>` que cambio un script, en el documento actual.
+    pub fn style_installs(&self) -> u64 {
+        self.doc.as_ref().map_or(0, |d| d.view.style_installs)
+    }
+
     /// Pasadas de layout del documento actual.
     pub fn layout_passes(&self) -> u64 {
         self.doc.as_ref().map_or(0, |d| d.view.layout_passes)

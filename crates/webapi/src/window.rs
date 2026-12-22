@@ -75,7 +75,13 @@ impl Window {
     /// dentro siguen vivos hasta el final y el presupuesto de tiempo se aplica
     /// al conjunto. Despues se vacian las microtareas y se recolectan los arboles
     /// que nadie alcanza.
+    #[track_caller]
     pub(crate) fn run<R: 'static>(&mut self, f: impl FnOnce(&Cx, &mut Runtime) -> R + 'static) -> Option<R> {
+        if self.rt.js_profiling() {
+            // Con el perfil, el tiempo de Rust de cada clase de tarea va a la linea que la lanza.
+            let at = std::panic::Location::caller();
+            self.rt.label_next_host_call(format!("{}:{}", at.file().replace('\\', "/"), at.line()));
+        }
         let out: Rc<RefCell<Option<R>>> = Rc::new(RefCell::new(None));
         let o2 = out.clone();
         let cx2 = self.cx.clone();
@@ -881,4 +887,5 @@ const AREAS: crate::areas::Areas = crate::areas::Areas {
     perf_install: rsm_webapi_perf::observer::install,
     perf_request: rsm_webapi_perf::resource::request,
     csp_violation: crate::violation::fire,
+    fonts_install: rsm_webapi_fonts::install,
 };

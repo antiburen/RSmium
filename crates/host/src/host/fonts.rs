@@ -12,8 +12,6 @@ use std::sync::{Arc, Mutex};
 
 /// Presupuesto de fuentes cargadas por la interfaz.
 pub const UI_FONT_BUDGET: usize = 24 << 20;
-/// Bytes maximos de fuentes servidos a un mismo renderer.
-pub const MAX_SERVED_PER_RENDERER: u64 = 1 << 30;
 
 /// Indice de fuentes del sistema.
 pub struct FontShare {
@@ -41,6 +39,10 @@ impl FontSource for MappedSource {
     }
     fn file_name(&self, file: u32) -> String {
         self.0.file_name(file)
+    }
+
+    fn mapped(&self) -> bool {
+        true
     }
 }
 
@@ -83,5 +85,18 @@ impl FontServer {
 
     pub fn request(&self, file: u32, process: Arc<SandboxedProcess>, chan: Arc<AsyncChannel>) {
         let _ = self.tx.lock().unwrap_or_else(|p| p.into_inner()).send((file, process, chan));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Los archivos van mapeados: si la base de fuentes los creyera leidos, los contaria en su
+    /// presupuesto y los expulsaria y volveria a abrir sin ganar memoria.
+    #[test]
+    fn system_fonts_are_mapped() {
+        let source = MappedSource(Arc::new(DirSource::new(Path::new("."))));
+        assert!(source.mapped());
     }
 }

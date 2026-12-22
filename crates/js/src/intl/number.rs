@@ -815,7 +815,8 @@ impl NumberFormat {
         let mut core: Vec<Part> = Vec::new();
         let mut ops = plural::Operands::default();
         let mut compact: Option<&'static str> = None;
-        // Operandos del numero tal como se escribe, para elegir la forma de los textos.
+        // Operandos del numero entero (con su exponente) para elegir la forma de los textos: Chrome
+        // escribe `1E4 bits` y `1K US dollars`, no la forma de la mantisa.
         let mut shown: Option<plural::Operands> = None;
         let zero;
         if x.special == 2 {
@@ -832,9 +833,7 @@ impl NumberFormat {
             let (exp, d, int, frac) = self.scale(&v);
             zero = d.is_zero();
             let scaled = plural::Operands::new(&int, &frac, 0);
-            shown = Some(scaled);
-            ops = if self.notation == "compact" && exp != 0 {
-                // `PluralRules` mira el numero entero y su exponente, no el abreviado.
+            let full = if exp != 0 && self.notation != "standard" {
                 let mut full = d.clone();
                 full.point += exp;
                 let (i, f) = full.int_frac(1, 0);
@@ -842,6 +841,9 @@ impl NumberFormat {
             } else {
                 scaled
             };
+            shown = Some(full);
+            // `PluralRules` mira el numero entero y su exponente, no el abreviado.
+            ops = if self.notation == "compact" { full } else { scaled };
             self.group(&int, &mut core);
             if !frac.is_empty() {
                 core.push(("decimal", self.sym(0).to_string()));
@@ -899,7 +901,14 @@ impl NumberFormat {
         };
         if name_style {
             let code = self.currency.as_str();
-            let name = self.node.sub("c.pl").get_str(&format!("{code}-{cat}")).or(self.node.sub("c.name").get_str(code)).unwrap_or(code);
+            let name = self
+                .node
+                .sub("c.pl")
+                .get_str(&format!("{code}-{cat}"))
+                // Sin la forma de la categoria vale la de `other`; la de `one` es el nombre.
+                .or_else(|| self.node.sub("c.pl").get_str(&format!("{code}-other")).filter(|_| cat != "one"))
+                .or(self.node.sub("c.name").get_str(code))
+                .unwrap_or(code);
             let cup = self.node.sub("n.cup");
             let pat = cup.get_str(cat).or(cup.get_str("other")).unwrap_or("{0} {1}");
             let mut out = Vec::new();

@@ -9,6 +9,7 @@ use crate::positioned::relative_offset;
 use crate::tree::{Kind, flag::*};
 use rsm_css::ComputedStyle;
 use rsm_css::values::*;
+use rsm_dom::Namespace;
 use std::rc::Rc;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -488,7 +489,7 @@ impl Engine<'_> {
         let st = self.st(b);
         let o = self.overflow(b);
         let bar = self.bar_of(&st);
-        let mut gutter = (if o.1 == Overflow::Scroll { bar } else { 0.0 }, if o.0 == Overflow::Scroll { bar } else { 0.0 });
+        let mut gutter = Self::initial_gutter(&st, o, bar);
         loop {
             let f = self.grid_in(b, &st, cs, gutter);
             let next = self.scrollbars(&f, o, bar, gutter);
@@ -566,9 +567,12 @@ impl Engine<'_> {
                 i.min = m.ver() + self.edges(i.bx, area_w).ver();
             }
             let pct = |z: &Size| matches!(z, Size::Length(l) if l.has_percent());
-            if self.t.b(i.bx).kind == Kind::Replaced && (pct(&i.st.layout.height) || pct(&i.st.layout.max_height)) {
-                // Reemplazado con alto porcentual: comprimible, su aportacion minima es cero
-                // (CSS Sizing 3, 5.2.2); la pista crece con el espacio que haya, no con el.
+            let svg = self.t.b(i.bx).node.and_then(|n| self.doc.element(n)).is_some_and(|e| e.namespace == Namespace::Svg && e.name == "svg");
+            if svg && pct(&i.st.layout.height) {
+                // Un `<svg>` con alto porcentual es comprimible: su aportacion minima es cero
+                // (CSS Sizing 3, 5.2.2) y la pista crece con el espacio que haya, no con el. Chrome
+                // solo lo hace con `<svg>`: `<img>` y `<canvas>` aportan su alto natural. (Con
+                // `max-height` porcentual no hace falta: ya se resuelve contra la rejilla al medir.)
                 let floor = m.ver() + self.edges(i.bx, area_w).ver();
                 (i.min, i.min_c) = (floor, floor);
             }

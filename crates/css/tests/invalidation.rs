@@ -1213,3 +1213,177 @@ fn style_gate_forgets_freed_nodes() {
     e.restyle(&doc, &NoState);
     assert_eq!(e.style_gate_len(), Some(1));
 }
+
+/// Como en Blink, insertar o quitar un hijo solo hace mirar a sus hermanos bajo un padre cuyos
+/// hijos se compararon con una regla de hermanos. Con `li:last-child` en la hoja, anadir al
+/// `<body>` (cientos de `<div>`, como en AliExpress) no recalcula sus hijos; en la lista, si.
+#[test]
+fn sibling_rules_only_walk_parents_whose_children_were_tested() {
+    let css = "li:last-child { top: 1px } li:nth-last-child(2) { left: 2px } li:first-child { right: 3px } \
+               .on + li { bottom: 4px } .on ~ li.far { width: 5px } li:nth-child(odd) { height: 6px }";
+    let mut body_html = String::from("<html><body id=body><ul id=ul><li id=a>a</li><li id=b class=on>b</li><li id=c class=far>c</li></ul>");
+    for i in 0..300 {
+        body_html.push_str(&format!("<div id=d{i}>x</div>"));
+    }
+    body_html.push_str("</body></html>");
+    let mut doc = dom(&body_html);
+    let mut e = engine_with(&doc, css);
+    let (body, ul) = (by_id(&doc, "body"), by_id(&doc, "ul"));
+    // En el `<body>`: solo el nuevo, por mucho que la hoja tenga reglas de hermanos lejanos.
+    let d = doc.create_element("div");
+    let d150 = by_id(&doc, "d150");
+    doc.insert_before(body, d, Some(d150)).unwrap();
+    e.node_inserted(&doc, d);
+    assert_eq!(e.restyle(&doc, &NoState).elements, 1);
+    let first = doc.get(body).unwrap().first_child();
+    let d2 = doc.create_element("div");
+    doc.insert_before(body, d2, first).unwrap();
+    e.node_inserted(&doc, d2);
+    assert_eq!(e.restyle(&doc, &NoState).elements, 1);
+    let d0 = by_id(&doc, "d0");
+    remove(&mut doc, &mut e, d0, true);
+    assert_eq!(e.restyle(&doc, &NoState).elements, 0);
+    assert_matches_full_restyle(&doc, &e, css, &NoState);
+    // En la lista, los hermanos que dependen de la posicion cambian.
+    let li = doc.create_element("li");
+    doc.set_attr(li, "id", "d");
+    doc.append(ul, li).unwrap();
+    e.node_inserted(&doc, li);
+    e.restyle(&doc, &NoState);
+    assert_eq!(value(&doc, &e, "c", "top"), "auto");
+    assert_eq!(value(&doc, &e, "c", "left"), "2px");
+    assert_eq!(value(&doc, &e, "d", "top"), "1px");
+    assert_matches_full_restyle(&doc, &e, css, &NoState);
+    let li0 = doc.create_element("li");
+    doc.set_attr(li0, "id", "z");
+    let a = by_id(&doc, "a");
+    doc.insert_before(ul, li0, Some(a)).unwrap();
+    e.node_inserted(&doc, li0);
+    e.restyle(&doc, &NoState);
+    assert_eq!(value(&doc, &e, "a", "right"), "auto");
+    assert_eq!(value(&doc, &e, "a", "height"), "auto");
+    assert_matches_full_restyle(&doc, &e, css, &NoState);
+    let b = by_id(&doc, "b");
+    remove(&mut doc, &mut e, b, true);
+    e.restyle(&doc, &NoState);
+    assert_eq!(value(&doc, &e, "c", "bottom"), "auto");
+    assert_eq!(value(&doc, &e, "c", "width"), "auto");
+    assert_matches_full_restyle(&doc, &e, css, &NoState);
+}
+
+/// Un `+` o `~` cuyo compuesto de la izquierda esta en otro nivel (`.on ~ p span`): se apunta el
+/// padre de los hermanos, no el del sujeto.
+#[test]
+fn sibling_flags_go_to_the_parent_of_the_siblings() {
+    let css = ".on ~ p span { left: 2px } p:last-child > span { top: 1px }";
+    let mut doc = dom("<html><body><div id=box><p id=p1 class=on>a</p><p id=p2><span id=s2>b</span></p></div></body></html>");
+    let mut e = engine_with(&doc, css);
+    let bx = by_id(&doc, "box");
+    assert_eq!(value(&doc, &e, "s2", "top"), "1px");
+    let p = doc.create_element("p");
+    doc.append(bx, p).unwrap();
+    e.node_inserted(&doc, p);
+    e.restyle(&doc, &NoState);
+    assert_eq!(value(&doc, &e, "s2", "top"), "auto");
+    let p1 = by_id(&doc, "p1");
+    remove(&mut doc, &mut e, p1, true);
+    let q = doc.create_element("p");
+    doc.set_attr(q, "class", "on");
+    let p2 = by_id(&doc, "p2");
+    doc.insert_before(bx, q, Some(p2)).unwrap();
+    e.node_inserted(&doc, q);
+    e.restyle(&doc, &NoState);
+    assert_eq!(value(&doc, &e, "s2", "left"), "2px");
+    assert_matches_full_restyle(&doc, &e, css, &NoState);
+}
+
+/// Como en AliExpress (`.comet-v2-checkbox-input + *`, `.top-banner-container ~ .root-sidecart`):
+/// por `+` y `~`, insertar o quitar un hijo del `<body>` solo hace mirar a sus hermanos si el nodo,
+/// o el elemento que queda antes de su hueco, puede cumplir el compuesto de la izquierda.
+#[test]
+fn adjacent_rules_only_walk_when_the_left_compound_can_match() {
+    let css = ".x + * { top: 1px } .t ~ .s { left: 2px } .t ~ div span { right: 3px }";
+    let mut html = String::from("<html><body id=body><div id=x class=x></div><div id=after class=s><span id=sp></span></div>");
+    for i in 0..300 {
+        html.push_str(&format!("<div id=d{i} class=s>x</div>"));
+    }
+    html.push_str("</body></html>");
+    let mut doc = dom(&html);
+    let mut e = engine_with(&doc, css);
+    let body = by_id(&doc, "body");
+    assert_eq!(value(&doc, &e, "after", "top"), "1px");
+    // Un `<div>` sin `.x` ni `.t`, lejos de `.x`: solo el nuevo.
+    let d = doc.create_element("div");
+    let d150 = by_id(&doc, "d150");
+    doc.insert_before(body, d, Some(d150)).unwrap();
+    e.node_inserted(&doc, d);
+    assert_eq!(e.restyle(&doc, &NoState).elements, 1);
+    remove(&mut doc, &mut e, d, false);
+    assert_eq!(e.restyle(&doc, &NoState).elements, 0);
+    // Justo detras de `.x`: el siguiente deja de ser su hermano contiguo.
+    let after = by_id(&doc, "after");
+    let gap = doc.create_element("div");
+    doc.set_attr(gap, "id", "gap");
+    doc.insert_before(body, gap, Some(after)).unwrap();
+    e.node_inserted(&doc, gap);
+    e.restyle(&doc, &NoState);
+    assert_eq!(value(&doc, &e, "after", "top"), "auto");
+    assert_eq!(value(&doc, &e, "gap", "top"), "1px");
+    remove(&mut doc, &mut e, gap, true);
+    e.restyle(&doc, &NoState);
+    assert_eq!(value(&doc, &e, "after", "top"), "1px");
+    assert_matches_full_restyle(&doc, &e, css, &NoState);
+    // Un `.t`: los `.s` de detras, y lo de dentro de los `<div>`.
+    let t = doc.create_element("p");
+    doc.set_attr(t, "class", "t");
+    let x = by_id(&doc, "x");
+    doc.insert_before(body, t, Some(x)).unwrap();
+    e.node_inserted(&doc, t);
+    e.restyle(&doc, &NoState);
+    assert_eq!(value(&doc, &e, "d299", "left"), "2px");
+    assert_eq!(value(&doc, &e, "sp", "right"), "3px");
+    assert_matches_full_restyle(&doc, &e, css, &NoState);
+    remove(&mut doc, &mut e, t, false);
+    e.restyle(&doc, &NoState);
+    assert_eq!(value(&doc, &e, "d299", "left"), "auto");
+    assert_eq!(value(&doc, &e, "sp", "right"), "auto");
+    assert_matches_full_restyle(&doc, &e, css, &NoState);
+}
+
+#[test]
+fn restyled_after_joins_the_last_passes() {
+    let css = ".item { top: 1px } .x { left: 2px }";
+    let mut doc = dom(LIST);
+    let mut e = engine_with(&doc, css);
+    let (p1, p2, p3) = (by_id(&doc, "p1"), by_id(&doc, "p2"), by_id(&doc, "p3"));
+    let g0 = e.restyle_generation();
+    assert_eq!(e.restyled_after(g0), Some(Vec::new()));
+    set_attr(&mut doc, &mut e, p1, "class", "item x");
+    e.restyle(&doc, &NoState);
+    let g1 = e.restyle_generation();
+    set_attr(&mut doc, &mut e, p2, "class", "item x");
+    set_attr(&mut doc, &mut e, p1, "class", "item");
+    e.restyle(&doc, &NoState);
+    let mut both = e.restyled_after(g0).unwrap();
+    both.sort_unstable();
+    assert_eq!(both, {
+        let mut v = vec![p1, p2];
+        v.sort_unstable();
+        v
+    });
+    assert_eq!(e.restyled_after(g1).unwrap().len(), 2);
+    // Una generacion que no es de este motor, o ya olvidada.
+    assert_eq!(e.restyled_after(g0 + 1_000_000), None);
+    for _ in 0..4 {
+        set_attr(&mut doc, &mut e, p3, "class", "item x");
+        e.restyle(&doc, &NoState);
+        set_attr(&mut doc, &mut e, p3, "class", "item");
+        e.restyle(&doc, &NoState);
+    }
+    assert_eq!(e.restyled_after(g0), None);
+    // Tras una pasada completa no se sabe cuales cambiaron.
+    let g = e.restyle_generation();
+    e.invalidate_all();
+    e.restyle(&doc, &NoState);
+    assert_eq!(e.restyled_after(g), None);
+}

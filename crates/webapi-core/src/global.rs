@@ -192,7 +192,7 @@ function inspect(v, depth) {
   if (v === null || t !== 'object') return StringC(v);
   try {
     const k = tag(v);
-    if (k === '[object Error]') { const d = gopd(v, 'stack'); return d && 'value' in d ? StringC(d.value) : StringC(v); }
+    if (k === '[object Error]' || k === '[object DOMException]') { const d = gopd(v, 'stack'); return d && 'value' in d ? StringC(d.value) : StringC(v); }
     if (depth > 2 || inspectLeft <= 0) return k === '[object Array]' ? '[Array]' : '[Object]';
     if (k === '[object Array]') {
       const parts = []; const n = v.length > 100 ? 100 : v.length;

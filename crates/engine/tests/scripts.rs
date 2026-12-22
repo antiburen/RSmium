@@ -810,6 +810,28 @@ fn style_sheets_exist_as_soon_as_they_are_inserted() {
     assert_eq!(t.rect("a")[3], 0.0);
 }
 
+/// Regresion (logotipo de Twitch, styled-components): `fill` y `stroke` insertados con
+/// `insertRule` o `replaceSync` cuentan igual que en una hoja, y `cssText` los da con su nombre.
+#[test]
+fn svg_properties_from_insert_rule_apply() {
+    let mut t = Test::scripted();
+    t.load(
+        "<!DOCTYPE html><style id=v></style><svg id=s width=10 height=10><rect id=r width=10 height=10 /><circle id=c r=4 /></svg><script>
+        const v = document.getElementById('v').sheet;
+        v.insertRule('#s{fill:currentColor;color:rgb(145, 71, 255)}', 0);
+        v.insertRule('#c{stroke:rgb(0, 0, 255);stroke-width:2px}', 1);
+        const k = new CSSStyleSheet(); k.replaceSync('#r{fill:rgb(0, 128, 0)}'); document.adoptedStyleSheets = [k];
+        console.log(v.cssRules[0].cssText + ' | ' + k.cssRules[0].cssText);</script>",
+    );
+    // (Chrome escribe `currentcolor`; aqui el valor se guarda tal cual, sin normalizar.)
+    assert_eq!(t.logs(), ["#s { fill: currentColor; color: rgb(145, 71, 255); } | #r { fill: rgb(0, 128, 0); }"]);
+    let fill = |t: &mut Test, id: &str| t.js(&format!("getComputedStyle(document.getElementById('{id}')).fill"));
+    assert_eq!(fill(&mut t, "s"), "rgb(145, 71, 255)");
+    assert_eq!(fill(&mut t, "r"), "rgb(0, 128, 0)");
+    assert_eq!(fill(&mut t, "c"), "rgb(145, 71, 255)", "hereda del <svg>");
+    assert_eq!(t.js("getComputedStyle(document.getElementById('c')).stroke"), "rgb(0, 0, 255)");
+}
+
 #[test]
 fn accordion_rows_collapse_with_a_transition() {
     let mut t = Test::scripted();
@@ -1178,4 +1200,120 @@ fn before_unload_for_the_browser() {
     t.tick(10);
     assert!(t.logs().contains(&"sigue"));
     assert!(t.errors().iter().any(|e| e.starts_with("A script exceeded its time budget (2000 ms)")), "{:?}", t.errors());
+}
+
+/// `document.fonts` es un conjunto (setlike) con las caras `@font-face` del documento, como en
+/// Chrome: `size`, `forEach`, iteracion y `has`, con el mismo `FontFace` para la misma regla.
+/// Una cara solo con `local()` no dice si cargo (huella digital).
+#[test]
+fn document_fonts_lists_the_document_font_faces() {
+    let mut t = Test::scripted();
+    t.load(
+        "<!DOCTYPE html><style>\
+         @font-face{font-family:\"Marr Sans\";src:url(nofont.woff2) format(\"woff2\");font-weight:400;font-display:swap}\
+         @font-face{font-family:Other Face;src:local(Arial);font-weight:100 900;font-style:italic;unicode-range:U+0000-00FF,U+0131;font-stretch:75% 125%;font-feature-settings:\"liga\" 0}\
+         </style><p>x</p><p style='font-family:\"Other Face\"'>y</p>",
+    );
+    let f = |t: &mut Test, e: &str| t.js(&format!("(F => {{ {e} }})(document.fonts)"));
+    assert_eq!(f(&mut t, "return F.size"), "2");
+    assert_eq!(
+        f(
+            &mut t,
+            "const a = []; F.forEach((x, y, s) => a.push([x === y, s === F, x.family, x.style, x.weight, x.stretch, x.unicodeRange, x.display, x.featureSettings, String(x)].join('|'))); return a.join(' / ')"
+        ),
+        "true|true|Marr Sans|normal|400|normal|U+0-10FFFF|swap|normal|[object FontFace] / \
+         true|true|Other Face|italic|100 900|75% 125%|U+0-FF, U+131|auto|\"liga\" 0|[object FontFace]"
+    );
+    assert_eq!(
+        f(
+            &mut t,
+            "const a = [...F]; return [a.length, F.has(a[1]), a[0] === [...F.values()][0], F[Symbol.iterator] === F.values, F.delete(a[0]), F.size, String(F.entries())].join()"
+        ),
+        "2,true,true,true,false,2,[object FontFaceSet Iterator]"
+    );
+    assert_eq!(f(&mut t, "try { F.has({}); return 'no' } catch (e) { return e.name }"), "TypeError");
+    assert_eq!(f(&mut t, "return [...F][1].status"), "unloaded", "solo local()");
+    // Una regla nueva aparece; la que se quita, desaparece.
+    t.js("document.head.insertAdjacentHTML('beforeend', '<style id=n>@font-face{font-family:Nueva;src:url(n.woff2)}</style>')");
+    assert_eq!(f(&mut t, "return [...F].map(x => x.family).join()"), "Marr Sans,Other Face,Nueva");
+    t.js("document.getElementById('n').remove()");
+    assert_eq!(f(&mut t, "return F.size"), "2");
+}
+
+/// Cada nodo de texto que se anade a un `<style>` (o se quita) cambia su hoja, como en Chrome:
+/// Aphrodite (Khan Academy) mete asi sus reglas y sin esto solo valian las primeras. Un `<script>`
+/// vacio se ejecuta al recibir su texto, una sola vez.
+#[test]
+fn text_children_update_style_and_script_contents() {
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><p id=p class=c>x</p>");
+    assert_eq!(
+        t.js("var s = document.createElement('style'); document.head.append(s); s.append(document.createTextNode('.a{color:red}')); var n = [s.sheet.cssRules.length]; s.append(document.createTextNode('.c{color:rgb(0, 0, 255)}')); n.push(s.sheet.cssRules.length, getComputedStyle(p).color); n.join()"),
+        "1,2,rgb(0, 0, 255)"
+    );
+    assert_eq!(t.js("s.lastChild.remove(); [s.sheet.cssRules.length, getComputedStyle(p).color].join()"), "1,rgb(0, 0, 0)");
+    assert_eq!(
+        t.js("window.runs = 0; var k = document.createElement('script'); document.body.append(k); k.append(document.createTextNode('runs++')); k.append(document.createTextNode(';runs++')); runs"),
+        "1"
+    );
+}
+
+/// Anadir reglas a un `<style>` nodo a nodo no vuelve a leer la hoja en cada uno (era cuadratico):
+/// se lee cuando hace falta.
+#[test]
+fn style_text_nodes_are_read_once_when_needed() {
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><p id=p class=c999>x</p>");
+    let before = t.page.style_installs();
+    assert_eq!(
+        t.js("var s = document.createElement('style'); document.head.append(s); for (let i = 0; i < 2000; i++) s.append(document.createTextNode('.c' + i + '{color:rgb(0, 0, ' + (i % 256) + ')}')); [s.sheet.cssRules.length, getComputedStyle(p).color].join()"),
+        "2000,rgb(0, 0, 231)"
+    );
+    let n = t.page.style_installs() - before;
+    assert!(n <= 3, "{n} lecturas de la hoja");
+}
+
+/// Un `<script>` vacio que puso el parser tambien se ejecuta al recibir texto por el DOM, como en
+/// Chrome.
+#[test]
+fn empty_parser_script_runs_when_it_gets_text() {
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><script id=k></script><p>x</p>");
+    assert_eq!(t.js("window.runs = 0; k.append(document.createTextNode('runs++')); k.append(document.createTextNode(';runs++')); runs"), "1");
+}
+
+/// Las caras de letra no dejan ver direcciones de memoria: aunque la pagina cambie `Map`,
+/// `WeakMap` y `Array.prototype.map`, la cola de `FontFace` no le pasa nada que lo parezca.
+#[test]
+fn font_faces_never_show_addresses() {
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><style>@font-face{font-family:A;src:local(Arial)}</style><p>x</p>");
+    let seen = t.js(
+        "const seen = [], push = [].push, apply = Reflect.apply; const spy = (P, k) => { const o = P[k]; P[k] = function (...a) { apply(push, seen, a); return apply(o, this, a); }; };\
+         spy(Map.prototype, 'set'); spy(Map.prototype, 'get'); spy(WeakMap.prototype, 'set'); spy(WeakMap.prototype, 'get'); spy(Array.prototype, 'map');\
+         spy(Array.prototype, 'includes'); spy(Promise.prototype, 'then');\
+         const f = new FontFace('B', 'url(b.woff2)'); document.fonts.add(f); f.status; f.load();\
+         [...document.fonts].forEach(x => x.status); document.fonts.has(f); document.fonts.delete(f);\
+         const nums = []; const walk = v => { if (typeof v === 'number') apply(push, nums, [v]); else if (Array.isArray(v)) for (const x of v) walk(x); };\
+         for (const v of seen) walk(v); [seen.length, nums.filter(n => n > 1e6).length, document.fonts.size].join()",
+    );
+    let parts: Vec<&str> = seen.split(',').collect();
+    assert_eq!(parts.get(1), Some(&"0"), "{seen}");
+    assert_eq!(parts.get(2), Some(&"1"), "{seen}");
+}
+
+/// `console.error(e)` muestra la traza del error, tambien de una `DOMException`, con la fuente y
+/// la linea de quien llama, como Chrome: sin ella no se sabe de donde viene un `TypeError`.
+#[test]
+fn console_shows_error_stacks_and_where_it_was_called() {
+    let mut t = Test::scripted();
+    t.load(
+        "<!DOCTYPE html><script>\nfunction f(o) { return o.x.y }\ntry { f({}) } catch (e) { console.error(e) }\n\
+         try { document.querySelector('##') } catch (e) { console.error('fallo:', e) }\n</script>",
+    );
+    let e = t.errors();
+    assert!(e[0].starts_with("TypeError: Cannot read properties of undefined") && e[0].contains("\n    at f (https://example.test/dir/page.html:2:"), "{e:?}");
+    assert!(e[1].starts_with("fallo: SyntaxError: ") && e[1].contains("\n    at "), "{e:?}");
+    let at = &t.host.console_at;
+    assert_eq!(at[at.len() - 2..], [("https://example.test/dir/page.html".to_string(), 3), ("https://example.test/dir/page.html".to_string(), 4)]);
 }

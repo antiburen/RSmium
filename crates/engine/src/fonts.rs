@@ -41,6 +41,8 @@ struct Face {
     /// Siguiente origen que probar.
     next: usize,
     buf: Vec<u8>,
+    /// Cara de un `FontFace` que se carga sin estar en `document.fonts`: no se usa para pintar.
+    hidden: bool,
 }
 
 struct PageSource {
@@ -95,6 +97,34 @@ impl WebFonts {
         Self { base, faces: Vec::new(), by_family: HashMap::new(), next_id: 0, bytes: 0, tx, rx, waker, stale: false }
     }
 
+    /// Estado de la cara de `rule` como lo da `FontFace.status`. Una cara que solo tiene origenes
+    /// `local()` se queda en `unloaded`: su exito o su fallo diria que fuentes tiene instaladas el
+    /// sistema (huella digital).
+    pub fn status(&self, rule: &Rc<FontFaceRule>) -> &'static str {
+        if rule.sources.iter().all(|s| matches!(s, CssSource::Local(_))) {
+            return "unloaded";
+        }
+        match self.faces.iter().find(|f| Rc::ptr_eq(&f.rule, rule) || *f.rule == **rule).map(|f| &f.state) {
+            Some(State::Loading { .. }) => "loading",
+            Some(State::Ready { .. }) => "loaded",
+            Some(State::Failed) => "error",
+            Some(State::Idle) | None => "unloaded",
+        }
+    }
+
+    /// Empieza a descargar la cara de `rule` aunque ningun texto la pida (`FontFace.load()`).
+    pub fn force(&mut self, rule: &Rc<FontFaceRule>, now: Instant) -> Option<FontRequest> {
+        let i = self.faces.iter().position(|f| Rc::ptr_eq(&f.rule, rule) || *f.rule == **rule)?;
+        if !matches!(self.faces[i].state, State::Idle) {
+            return None;
+        }
+        let r = self.start(i, now);
+        if r.is_none() {
+            self.stale = true;
+        }
+        r
+    }
+
     pub fn is_empty(&self) -> bool {
         self.faces.is_empty()
     }
@@ -104,24 +134,30 @@ impl WebFonts {
         self.faces.iter().any(|f| matches!(f.state, State::Idle) && f.rule.sources.iter().any(|s| matches!(s, CssSource::Local(_))))
     }
 
-    /// Adopta las reglas activas. Las caras que siguen conservan su estado. Devuelve `true` si
-    /// desaparecio alguna que se estaba usando.
-    pub fn set_rules(&mut self, rules: Vec<Rc<FontFaceRule>>) -> bool {
-        let same = rules.len() == self.faces.len() && rules.iter().zip(&self.faces).all(|(a, b)| Rc::ptr_eq(a, &b.rule));
+    /// Adopta las reglas activas; las que van con `false` solo se descargan (`FontFace.load()` sin
+    /// `document.fonts.add`). Las caras que siguen conservan su estado. Devuelve `true` si
+    /// desaparecio alguna que se estaba usando o cambio cuales se usan.
+    pub fn set_rules(&mut self, rules: Vec<(Rc<FontFaceRule>, bool)>) -> bool {
+        let same = rules.len() == self.faces.len() && rules.iter().zip(&self.faces).all(|(a, b)| Rc::ptr_eq(&a.0, &b.rule) && a.1 != b.hidden);
         if same {
             return false;
         }
+        let mut lost = false;
         // Las caras que siguen, esten donde esten, conservan su estado y su descarga.
         let mut old: Vec<Option<Face>> = std::mem::take(&mut self.faces).into_iter().map(Some).collect();
-        for rule in rules.into_iter().take(MAX_WEB_FONTS) {
+        for (rule, shown) in rules.into_iter().take(MAX_WEB_FONTS) {
             let same = |f: &&mut Option<Face>| f.as_ref().is_some_and(|f| Rc::ptr_eq(&rule, &f.rule) || *rule == *f.rule);
-            let face = old.iter_mut().find(same).and_then(Option::take).unwrap_or_else(|| {
+            let mut face = old.iter_mut().find(same).and_then(Option::take).unwrap_or_else(|| {
                 self.next_id += 1;
-                Face { id: self.next_id, family: rule.family.trim().to_lowercase(), rule, state: State::Idle, next: 0, buf: Vec::new() }
+                Face { id: self.next_id, family: rule.family.trim().to_lowercase(), rule, state: State::Idle, next: 0, buf: Vec::new(), hidden: !shown }
             });
+            if face.hidden == shown {
+                // Una cara ya cargada que empieza o deja de usarse cambia la base de fuentes.
+                lost |= matches!(face.state, State::Ready { .. });
+                face.hidden = !shown;
+            }
             self.faces.push(face);
         }
-        let mut lost = false;
         for f in old.into_iter().flatten() {
             if let State::Ready { data, .. } = f.state {
                 lost = true;
@@ -129,7 +165,7 @@ impl WebFonts {
             }
         }
         self.by_family.clear();
-        for (i, f) in self.faces.iter().enumerate() {
+        for (i, f) in self.faces.iter().enumerate().filter(|(_, f)| !f.hidden) {
             self.by_family.entry(f.family.clone()).or_default().push(i);
         }
         self.stale = true;
@@ -373,7 +409,7 @@ impl WebFonts {
         let mut web = Vec::new();
         let mut keys = Vec::new();
         // Entre caras iguales gana la primera: delante, la que cubre las letras corrientes.
-        let mut ready: Vec<&Face> = self.faces.iter().filter(|f| matches!(f.state, State::Ready { .. })).collect();
+        let mut ready: Vec<&Face> = self.faces.iter().filter(|f| !f.hidden && matches!(f.state, State::Ready { .. })).collect();
         ready.sort_by_key(|f| {
             let r = &f.rule.unicode_range;
             !(r.is_empty() || r.iter().any(|r| (r.0..=r.1).contains(&0x61)))
@@ -469,5 +505,30 @@ fn describe(info: FaceInfo, r: &FontFaceRule) -> FaceInfo {
             rsm_css::values::FontStyle::Oblique(_) => FontStyle::Oblique,
         },
         ..info
+    }
+}
+
+/// Lo que `FontFace` muestra de una regla: los descriptores como se escribieron (como Chrome) y el
+/// rango de caracteres ya normalizado.
+pub(crate) fn entry(rule: &Rc<FontFaceRule>, key: u32, status: &'static str) -> rsm_webapi::FontFaceEntry {
+    let desc = |name: &str, default: &str| {
+        rule.descriptors.iter().rev().find(|d| d.0.eq_ignore_ascii_case(name)).map_or(default.to_string(), |d| d.1.trim().to_string())
+    };
+    let range = if rule.unicode_range.is_empty() {
+        "U+0-10FFFF".to_string()
+    } else {
+        let one = |&(a, b): &(u32, u32)| if a == b { format!("U+{a:X}") } else { format!("U+{a:X}-{b:X}") };
+        rule.unicode_range.iter().map(one).collect::<Vec<_>>().join(", ")
+    };
+    rsm_webapi::FontFaceEntry {
+        key: key as usize,
+        family: rule.family.trim().to_string(),
+        style: desc("font-style", "normal"),
+        weight: desc("font-weight", "normal"),
+        stretch: desc("font-stretch", "normal"),
+        unicode_range: range,
+        display: desc("font-display", "auto"),
+        feature_settings: desc("font-feature-settings", "normal"),
+        status,
     }
 }

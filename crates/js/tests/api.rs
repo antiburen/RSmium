@@ -274,6 +274,40 @@ fn perfil_por_funcion() {
     assert!(!rt.js_profile_report(10).contains("caliente"));
 }
 
+/// JS que llama a una funcion nativa que vuelve a llamar a JS (`sort` con comparador) dentro de
+/// una funcion del anfitrion: el tiempo de esas llamadas es del JS, no del anfitrion. Asi se
+/// atribuia al trampolin de tareas de la ventana el JS de AliExpress (unos 3 s).
+#[test]
+fn perfil_de_llamadas_nativas_desde_el_anfitrion() {
+    let mut rt = runtime();
+    rt.set_js_profiling(true);
+    rt.register_function("tarea", 1, |rt, call| rt.call_function(call.arg(0), Value::UNDEFINED, &[]).map_err(Value::from));
+    let job = rt
+        .eval(
+            "function ordenar() { const a = []; for (let i = 0; i < 3e5; i++) a.push((i * 7919) % 100003); a.sort((x, y) => x - y); return a[0] }\nordenar",
+            "nativas.js",
+        )
+        .unwrap();
+    let t = rt.eval("tarea", "nativas.js").unwrap();
+    rt.call_function(t, Value::UNDEFINED, &[job]).unwrap();
+    let r = rt.js_profile_report(20);
+    let ms = |name: &str| -> f64 { r.lines().find(|l| l.split('\t').nth(3) == Some(name)).and_then(|l| l.split('\t').next()?.parse().ok()).unwrap_or(0.0) };
+    assert!(ms("tarea") < ms("ordenar") + ms("<anonima>"), "{r}");
+}
+
+/// Compilar cada fuente tiene su entrada: un script grande no carga su coste a quien lo evalua.
+#[test]
+fn perfil_cuenta_lo_que_cuesta_compilar() {
+    let mut rt = runtime();
+    rt.set_js_profiling(true);
+    let big = "function f(a) { return a + 1 }\n".repeat(20_000);
+    rt.eval(&big, "grande.js").unwrap();
+    let r = rt.js_profile_report(10);
+    let linea = r.lines().find(|l| l.ends_with("\t(compilar)\tgrande.js")).unwrap_or_else(|| panic!("{r}"));
+    let ms: f64 = linea.split('\t').next().unwrap().parse().unwrap();
+    assert!(ms > 0.0, "{linea}");
+}
+
 /// Almacen oculto del anfitrion: no se ve desde JS, no atraviesa un Proxy y no se pone dos veces.
 #[test]
 fn almacen_oculto() {

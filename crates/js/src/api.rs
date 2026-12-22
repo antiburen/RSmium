@@ -660,6 +660,20 @@ impl Runtime {
         self.keep(v);
         Some(s)
     }
+    /// Lineas `    at nombre (fuente:linea:columna)` de la pila JS actual, como las de `stack` en
+    /// los errores: para los errores del anfitrion (`DOMException`).
+    pub fn stack_trace(&self) -> String {
+        self.trace()
+    }
+    /// Fuente y linea del marco JS mas interno (quien llamo a la funcion del anfitrion en curso),
+    /// como las que muestra la consola de Chrome junto a cada mensaje. `None` sin JS en marcha.
+    pub fn caller_location(&self) -> Option<(String, u32)> {
+        let f = self.frames.last()?;
+        let code = &self.heap.func(f.func)?.code;
+        let pos = crate::bytecode::find_pos(&code.pos, f.pc.saturating_sub(1));
+        let (l, _) = code.consts.source.line_col(pos.max(code.src.0));
+        Some((code.consts.source.name.to_string(), l))
+    }
     /// Marca un objeto para que emule `undefined` como `document.all` ([[IsHTMLDDA]]): `typeof`
     /// da `"undefined"`, es falso y `== null`, pero `=== undefined` no.
     pub fn set_emulates_undefined(&mut self, v: Value) {

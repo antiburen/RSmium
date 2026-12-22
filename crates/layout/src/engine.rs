@@ -25,6 +25,11 @@ pub struct LayoutStats {
     pub laid_out: usize,
     /// Medidas reutilizadas.
     pub reused: usize,
+    /// Segmentos que examino el corte de lineas, contando cada repeticion: mide el trabajo de
+    /// partir en lineas sin depender del reloj.
+    pub line_steps: usize,
+    /// Estilos de elementos comparados con los de la pasada anterior para ver que cambio.
+    pub compared: usize,
 }
 
 pub(crate) struct Engine<'a> {
@@ -167,6 +172,14 @@ impl Engine<'_> {
                 a => return a,
             }
         }
+    }
+
+    /// Barras con las que empieza una caja: las de `overflow: scroll` y el canal que reserva
+    /// `scrollbar-gutter: stable` aunque no haga falta desplazar. (`both-edges` aun no reserva el
+    /// del otro lado.)
+    pub fn initial_gutter(st: &ComputedStyle, o: (Overflow, Overflow), bar: f32) -> (f32, f32) {
+        let stable = st.misc.scrollbar_gutter != ScrollbarGutter::Auto && matches!(o.1, Overflow::Hidden | Overflow::Scroll | Overflow::Auto);
+        (if o.1 == Overflow::Scroll || stable { bar } else { 0.0 }, if o.0 == Overflow::Scroll { bar } else { 0.0 })
     }
 
     pub fn bar_of(&self, st: &ComputedStyle) -> f32 {
@@ -338,8 +351,8 @@ impl Engine<'_> {
             _ => self.block_min_max(b),
         };
         let mut extra = self.edges(b, 0.0).hor();
-        if self.scrolls(b) && st.layout.overflow_y == Overflow::Scroll {
-            extra += self.bar_of(&st);
+        if self.scrolls(b) {
+            extra += Self::initial_gutter(&st, (st.layout.overflow_x, st.layout.overflow_y), self.bar_of(&st)).0;
         }
         let r = (snap_up(mn) + extra, snap_up(mx.max(mn)) + extra);
         self.t.bm(b).cache.get_or_insert_with(Box::<Cache>::default).min_max = Some(r);

@@ -339,6 +339,7 @@ impl CssValue for Pair
 impl CssValue for Point
 impl CssValue for Quotes
 impl CssValue for RepeatStyle
+impl CssValue for ScrollbarGutter
 impl CssValue for Shadow
 impl CssValue for SingleTransform
 impl CssValue for Size
@@ -653,6 +654,10 @@ values::image: struct RepeatStyle
 values::image: struct UrlRef
 values::keywords: Align.kind: AlignKind
 values::keywords: Align.safe: bool
+values::keywords: ScrollbarGutter::Auto
+values::keywords: ScrollbarGutter::Stable
+values::keywords: ScrollbarGutter::StableBothEdges
+values::keywords: enum ScrollbarGutter
 values::keywords: struct Align
 values::text: ColorScheme.dark: bool
 values::text: ColorScheme.light: bool

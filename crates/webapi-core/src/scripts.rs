@@ -195,6 +195,11 @@ pub fn prepare(cx: &Cx, rt: &mut Runtime, n: NodeId, parser: bool) -> Res<Script
         (crate::domcore::has_attr(&d, n, "src"), crate::domcore::child_text(&d, n), d.is_connected(n))
     };
     if !has_src && text.is_empty() || !connected {
+        // Un script vacio del parser deja de ser "del parser" (el estandar le quita su documento
+        // del parser): si despues recibe texto por el DOM, se ejecuta, como en Chrome.
+        if parser && let Some(x) = cx.s.borrow_mut().node_extra.get_mut(&n) {
+            x.script.parser_inserted = false;
+        }
         return Ok(ScriptOutcome::Continue);
     }
     let Some(ty) = script_type(cx, n) else { return Ok(ScriptOutcome::Continue) };

@@ -79,6 +79,8 @@ pub struct Areas {
     pub perf_request: fn(&Cx, &mut Runtime, crate::host::RequestId, &str, &'static str) -> Res<()>,
     /// `securitypolicyviolation`: directiva, lo negado, la politica, la muestra y si es de solo aviso.
     pub csp_violation: fn(&Cx, &mut Runtime, &str, &str, &str, &str, bool) -> Res<()>,
+    /// `document.fonts` y `FontFace` en la ventana.
+    pub fonts_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>,
 }
 
 static AREAS: OnceLock<Areas> = OnceLock::new();
@@ -132,6 +134,7 @@ static SIN_AREAS: Areas = Areas {
     perf_install: |_, _| Ok(()),
     perf_request: |_, _, _, _, _| Ok(()),
     csp_violation: |_, _, _, _, _, _, _| Ok(()),
+    fonts_install: |_, _| Ok(()),
 };
 
 // ---- estado de las areas que guarda el nucleo ----
@@ -161,6 +164,9 @@ pub struct IdbState {
     pub installed: Cell<bool>,
     /// Tiene conexiones abiertas o peticiones en curso (al final de la ultima tarea).
     pub busy: Cell<bool>,
+    /// En esta tarea el JavaScript de IndexedDB mando algo, pidio despertar o recibio respuestas:
+    /// solo entonces puede cambiar `busy` (mirarlo tras cada tarea costaba una llamada a JS).
+    pub activity: Cell<bool>,
     /// La corriente de entrada se rompio: el navegador no habla bien; se deja de escuchar.
     pub broken: Cell<bool>,
 }

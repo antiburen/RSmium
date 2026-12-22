@@ -230,11 +230,13 @@ impl Layout {
 
     /// Pone al dia el layout. `styles` debe estar recalculado para el estado actual de `doc`.
     pub fn update(&mut self, doc: &Document, styles: &StyleEngine, change: StyleChange) -> LayoutStats {
+        let mut compared = 0;
         if change == StyleChange::Unknown {
             // Si `rsm-css` sabe que elementos recalculo desde la ultima revision, basta con
-            // mirar esos; si no, se comparan todos.
-            let only = styles.restyled_since(self.style_generation);
-            self.tree.scan_styles(doc, styles, only);
+            // mirar esos, aunque haya hecho varias pasadas (la de las animaciones va detras de la
+            // otra); si no, se comparan todos.
+            let only = styles.restyled_after(self.style_generation);
+            compared = self.tree.scan_styles(doc, styles, only.as_deref());
             self.style_generation = styles.restyle_generation();
             // Aunque solo cambie la pintura, el apilamiento puede ser otro.
             self.painted.take();
@@ -245,7 +247,7 @@ impl Layout {
             self.tree.mark_all();
         }
         if !self.tree.is_dirty() && !self.stale && self.root != NONE {
-            return LayoutStats::default();
+            return LayoutStats { compared, ..LayoutStats::default() };
         }
         self.geometry.take();
         self.painted.take();
@@ -269,6 +271,7 @@ impl Layout {
         let f = e.viewport();
         let mut stats = e.stats;
         stats.boxes = self.tree.rebuilt;
+        stats.compared = compared;
         self.root = self.store.add(f);
         self.store.collect(&self.tree, self.root);
         self.scroll.retain(|n, _| doc.get(*n).is_some());

@@ -83,7 +83,11 @@ fn inline_block(cx: &Cx, n: NodeId) -> DeclarationBlock {
 
 /// Texto de un bloque como lo ven los scripts: las propiedades de SVG con su nombre.
 fn public_css_text(b: &DeclarationBlock) -> String {
-    let t = b.css_text();
+    public_names(b.css_text())
+}
+
+/// Cambia los nombres internos de las propiedades de SVG por los suyos.
+fn public_names(t: String) -> String {
     if !t.contains(rsm_css::svg::PREFIX) {
         return t;
     }
@@ -726,6 +730,9 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             let text = arg_str(cx, rt, call, 0)?;
             let idx = if call.arg(1).is_undefined() { 0 } else { to_u32(cx, rt, call.arg(1))? as usize };
             let mut res = Err(rsm_css::CssError::IndexSize);
+            // Como en las hojas: `fill`, `stroke`... se guardan con su nombre interno (lo usan
+            // styled-components y Emotion, que insertan casi todas sus reglas asi).
+            let text = rsm_css::svg::preprocess(&text).into_owned();
             let found = crate::shadow::modify_style_sheet(cx, id, &mut |s| res = s.insert_rule(&text, idx));
             match (found, res) {
                 (true, Ok(i)) => num(i as f64),
@@ -751,7 +758,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         })
         .getter("cssText", |cx, rt, call| {
             let (s, p) = rule_path(cx, rt, call)?;
-            let t = with_rule(cx, s, &p, |r| r.css_text()).unwrap_or_default();
+            let t = with_rule(cx, s, &p, |r| public_names(r.css_text())).unwrap_or_default();
             sv(rt, &t)
         })
         .getter("parentStyleSheet", |cx, rt, call| cx.slot_get(rt, call.this, "sheet"))

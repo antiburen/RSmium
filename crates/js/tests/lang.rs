@@ -304,5 +304,11 @@ fn generadores_y_async() {
         ("function* g() { try { yield 1 } catch (e) { yield 'c' + e } } var i = g(); i.next(); i.throw('x').value", "cx"),
         ("var r = ''; async function f() { r += 'a'; await null; r += 'c' } f(); r += 'b'; r", "ab"),
         ("var o = { *[Symbol.iterator]() { yield* [1, 2, 3] } }; Math.max(...o)", "3"),
+        // El `await` o el `yield` del cuerpo de una funcion que esta en los parametros de una
+        // flecha no es de esos parametros (Duolingo: `(e, t, r = async e => (await fetch(e)).json()) => ...`).
+        ("var f = (a, r = (async e => await e)) => typeof r; f(1)", "function"),
+        ("var f = (r = async function () { await 1 }, s = function* () { yield 1 }) => typeof s; f()", "function"),
+        ("var f = async (r = async x => await x) => r; typeof f", "function"),
+        ("function* g() { var f = (x = yield) => x }", "SyntaxError: Yield or await expression not allowed in formal parameter"),
     ]);
 }

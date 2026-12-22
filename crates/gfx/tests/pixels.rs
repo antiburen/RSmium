@@ -230,6 +230,22 @@ fn border_triangles_and_seamless_same_color_corners() {
     }
 }
 
+/// Regresion (flechas de los menus de Amazon y Stack Overflow): con los lados de los costados
+/// transparentes, el unico lado visible sigue siendo un triangulo y no el rectangulo entero.
+#[test]
+fn border_arrow_with_transparent_sides_stays_a_triangle() {
+    let side = |width: f32, color: Color| BorderSide { width, color, style: BorderStyle::Solid };
+    let (clear, red) = (Color::rgba(0, 0, 0, 0), Color::rgb(255, 0, 0));
+    let mut b = white();
+    // `width: 0; height: 0; border-width: 20px 20px 0; border-color: red transparent transparent`.
+    b.border(Rect::new(10.0, 10.0, 40.0, 20.0), Radii::default(), [side(20.0, red), side(20.0, clear), side(0.0, clear), side(20.0, clear)]);
+    let px = draw(&b.finish());
+    assert_eq!(at(&px, 30, 11), [0, 0, 255, 255], "base del triangulo (BGRA)");
+    assert_eq!(at(&px, 30, 27), [0, 0, 255, 255], "cerca de la punta");
+    assert_eq!(at(&px, 12, 27), [255, 255, 255, 255], "fuera del triangulo, abajo a la izquierda");
+    assert_eq!(at(&px, 47, 27), [255, 255, 255, 255], "fuera del triangulo, abajo a la derecha");
+}
+
 fn rich_list() -> DisplayList {
     let mut b = Builder::new().with_background(Color::rgb(250, 250, 250));
     b.rect(Rect::new(1.0, 1.0, 20.0, 10.0), Color::rgb(200, 10, 10));
