@@ -28,7 +28,7 @@ None. `#![forbid(unsafe_code)]`.
 - `cargo x api`: regenerates `api/<crate>.txt` (an in-house, tolerant parser: `pub` items reachable from
   the root, fields, variants, trait items, `impl`s of exported types, re-exports and exported
   macros, in a normalized format so that reformatting does not change the interface).
-- `cargo x probar humo | afectado | completo | nocturno` (test: smoke | affected | full | nightly):
+- `cargo x probar humo | afectado | completo | estres | nocturno` (test: smoke | affected | full | stress | nightly):
   - `afectado` reads paths or a diff (arguments or standard input) and tests the touched crates and their
     dependents according to the `Cargo.toml` files; `--mostrar` (show) only lists them.
   - `afectado` and `completo` use the in-house runner: test binaries in parallel (`--paralelo N`,
@@ -41,7 +41,9 @@ None. `#![forbid(unsafe_code)]`.
     `Command::new` or `.spawn(` in their `tests/`) use N threads and first take a machine slot
     (a locked file in the temporary folder, shared by all working copies; `--ranuras N` (slots), 1 by
     default). Via environment: `RSM_PRUEBAS_REPETIR`, `RSM_PRUEBAS_PROCESOS`, `RSM_PRUEBAS_RANURAS`.
-  - `nocturno [--exigir] [--sin-presupuestos]` (`--exigir`: enforce; `--sin-presupuestos`: skip budgets): full run, suites and budgets.
+  - `estres`: the `rsm-js` tests with the collector running at every safepoint (`RSM_JS_ESTRES=1`); slow (several minutes).
+  - `nocturno [--exigir] [--sin-presupuestos] [--sin-estres]` (`--exigir`: enforce; `--sin-presupuestos`: skip budgets;
+    `--sin-estres`: skip the stress run, which CI runs as a parallel job): full run, suites, budgets and stress.
 - `cargo x historial` (history): trends in the test history (`<CARGO_TARGET_DIR>/rsm-xtask/historial.jsonl`,
   in-house JSON Lines, outside the repository): the slowest tests and those that fail or are flaky. The output of
   each `FALLA SIEMPRE` or `INESTABLE` (last 200 lines of each failed attempt) is kept in `rsm-xtask/fallos/`,

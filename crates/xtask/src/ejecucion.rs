@@ -39,6 +39,8 @@ pub struct Opciones {
     pub paralelo: usize,
     /// Usar `cargo test` en vez del corredor propio (`--cargo`).
     pub cargo: bool,
+    /// Variables de entorno de las ordenes de [`probar`] (tambien al repetir a solas lo que falle).
+    pub entorno: Vec<(&'static str, &'static str)>,
 }
 
 impl Opciones {
@@ -60,7 +62,7 @@ impl Opciones {
         let ranuras = valor("--ranuras", "RSM_PRUEBAS_RANURAS")?.unwrap_or(1).max(1);
         let paralelo = valor("--paralelo", "RSM_PRUEBAS_PARALELO")?.unwrap_or_else(crate::corredor::trabajadores_por_omision).max(1);
         let cargo = args.iter().any(|a| a == "--cargo");
-        Ok(Opciones { repetir, procesos, ranuras, paralelo, cargo })
+        Ok(Opciones { repetir, procesos, ranuras, paralelo, cargo, entorno: Vec::new() })
     }
 }
 
@@ -283,7 +285,7 @@ pub fn probar(raiz: &Path, nombre: &str, args: &[String], hilos: Option<usize>, 
     let mut sin_detalle = 0u32;
     let t = Instant::now();
     for i in 1..=op.repetir {
-        let mut c = cargo_test(raiz);
+        let mut c = orden(raiz, op);
         c.args(["--no-fail-fast"]).args(args);
         if let Some(h) = hilos {
             if !args.iter().any(|a| a == "--") {
@@ -315,7 +317,7 @@ pub fn probar(raiz: &Path, nombre: &str, args: &[String], hilos: Option<usize>, 
         let mut pasa = 0;
         let mut intentos = fallidas.clone();
         for i in 1..=REPETICIONES_AISLADAS {
-            let mut c = cargo_test(raiz);
+            let mut c = orden(raiz, op);
             c.args(f.argumentos());
             eprintln!("==> a solas: {}", f.describir());
             let (ok, salida) = ejecutar_capturando(c);
@@ -353,6 +355,13 @@ pub fn texto(v: Veredicto) -> &'static str {
         Veredicto::Inestable => "INESTABLE (hay pruebas que fallan a veces: es un fallo)",
         Veredicto::Falla => "FALLO",
     }
+}
+
+/// [`cargo_test`] con el entorno de `op`.
+fn orden(raiz: &Path, op: &Opciones) -> Command {
+    let mut c = cargo_test(raiz);
+    c.envs(op.entorno.iter().copied());
+    c
 }
 
 /// `cargo test` sin las variables de las suites externas: las suites se miden aparte (`cargo x suites`),
@@ -443,6 +452,13 @@ error: 4 targets failed:
         assert_eq!((o.repetir, o.procesos), (3, Some(2)));
         assert!(Opciones::de_argumentos(&a(&["--repetir", "x"])).is_err());
         assert!(Opciones::de_argumentos(&a(&["--repetir"])).is_err());
+    }
+
+    #[test]
+    fn el_entorno_llega_a_la_orden() {
+        let op = Opciones { entorno: vec![("RSM_JS_ESTRES", "1")], ..Opciones::default() };
+        let c = orden(&proceso::raiz(), &op);
+        assert!(c.get_envs().any(|(k, v)| k == "RSM_JS_ESTRES" && v.is_some_and(|v| v == "1")));
     }
 
     #[test]

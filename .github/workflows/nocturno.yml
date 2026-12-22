@@ -56,4 +56,27 @@ jobs:
       # 127.0.0.1). Con --exigir falla si alguna suite con minimos no se pudo ejecutar (html5lib no se
       # descarga todavia: no tiene minimos).
       - name: Pruebas nocturnas
-        run: cargo x probar nocturno --exigir
+        run: cargo x probar nocturno --exigir --sin-estres
+
+  # El recolector en cada punto seguro multiplica el tiempo de las pruebas del motor: trabajo aparte
+  # para no alargar el otro.
+  estres:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Obtener el código
+        run: |
+          git init -q .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch -q --depth 1 origin "${GITHUB_SHA}"
+          git checkout -q FETCH_HEAD
+      - name: Rust estable
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          rustc -vV
+      - name: Pruebas del motor de JavaScript con el recolector al límite
+        run: cargo x probar estres

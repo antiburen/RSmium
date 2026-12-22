@@ -430,6 +430,28 @@ fn computed_style_reads_do_not_force_layout() {
     assert_eq!(t.rect("b")[2], 49.0);
 }
 
+/// reddit anima con `element.animate()` entre inserciones: cada llamada hacia estilos y layout.
+/// Ahora las animaciones entran con la siguiente pasada, y quien las lee antes las ve igual.
+#[test]
+fn animate_does_not_force_layout() {
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><body><div id=c></div>");
+    t.paint();
+    let before = t.page.layout_passes();
+    t.js("var wide = [{width: '30px'}, {width: '30px'}]; for (var i = 0; i < 20; i++) { var d = document.createElement('div'); c.append(d); d.animate(wide, {duration: 100000, fill: 'both'}); }");
+    assert!(t.page.layout_passes() <= before + 1, "{} pasadas", t.page.layout_passes() - before);
+    assert_eq!(t.js("getComputedStyle(c.firstChild).width + ' ' + c.lastChild.offsetWidth"), "30px 30");
+    // Cancelada antes de la siguiente pasada: no llega a aplicarse.
+    assert_eq!(t.js("var e = document.createElement('div'); e.style.width = '12px'; c.append(e); e.animate(wide, 100000).cancel(); e.offsetWidth"), "12");
+    // Cambiada antes de la siguiente pasada: vale lo ultimo.
+    assert_eq!(
+        t.js(
+            "var f = document.createElement('div'); c.append(f); f.animate(wide, 100000).effect.setKeyframes([{width: '40px'}, {width: '40px'}]); f.offsetWidth"
+        ),
+        "40"
+    );
+}
+
 #[test]
 fn storage_cookies_history_and_dialogs() {
     let mut t = Test::scripted();
