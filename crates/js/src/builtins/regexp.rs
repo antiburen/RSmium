@@ -3,6 +3,7 @@
 use super::iter::IT_REGEXP;
 use super::*;
 use crate::regexp::{NONE, Regex};
+use crate::runtime::clip_name;
 use std::rc::Rc;
 
 /// Cache de expresiones compiladas: entradas y bytes maximos por entrada (4 MiB en total).
@@ -28,7 +29,10 @@ impl Runtime {
                 }
                 Ok(r)
             }
-            Err(e) => Err(self.err(ErrKind::Syntax, &format!("Invalid regular expression: /{pattern}/{flags}: {e}"))),
+            Err(e) => {
+                let (p, f) = (clip_name(pattern.view()), clip_name(flags.view()));
+                Err(self.err(ErrKind::Syntax, &format!("Invalid regular expression: /{p}/{f}: {e}")))
+            }
         }
     }
     /// Expresion compilada para un patron y unas banderas.

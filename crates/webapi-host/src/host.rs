@@ -923,6 +923,12 @@ pub trait Host {
         let _ = id;
         Some(self.has_storage_access())
     }
+    /// Lo que el usuario ya decidio sobre `what` para el origen del documento, sin preguntar nada
+    /// (`Notification.permission`, `permissions.query`); `None`, nada.
+    fn permission_state(&mut self, what: Permission) -> Option<bool> {
+        let _ = what;
+        None
+    }
     /// Un permiso que pide la pagina (`Notification.requestPermission()`...). `Some` si la respuesta
     /// ya se sabe; si no, llega despues con `Window::permission_reply(id, ..)`. Sin navegador que
     /// pregunte, denegado.

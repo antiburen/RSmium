@@ -8,7 +8,7 @@ mod chrome;
 mod memory;
 mod notification;
 
-pub(crate) use notification::permission_reply;
+pub(crate) use notification::{permission_reply, state as notification_state};
 
 use rsm_js::{Runtime, Value};
 use rsm_webapi_core::bind::*;

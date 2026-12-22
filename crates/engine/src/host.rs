@@ -648,6 +648,11 @@ pub trait ScriptServices {
         let _ = id;
         Some(self.storage_access())
     }
+    /// Lo que el usuario ya decidio sobre `what` para el origen del documento; `None`, nada.
+    fn permission_state(&mut self, what: Permission) -> Option<bool> {
+        let _ = what;
+        None
+    }
     /// Un permiso que pide la pagina (`Notification.requestPermission()`): `Some` si ya se sabe;
     /// si no, la respuesta llega con `Page::permission_reply(id, ..)`. Sin navegador, denegado.
     fn request_permission(&mut self, what: Permission, id: u32) -> Option<bool> {

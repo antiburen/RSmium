@@ -20,15 +20,27 @@ const MAX_ACTIONS: f64 = 2.0;
 const MAX_VIBRATE_LEN: usize = 99;
 const MAX_VIBRATE_MS: f64 = 10_000.0;
 
-/// Lo que la pagina puede saber ya del permiso: "denied" donde no se puede pedir.
-fn state(cx: &Cx, rt: &mut Runtime) -> Res<String> {
-    let blocked = !rsm_webapi_core::page::secure_context(cx) || cx.page.borrow().frame.depth > 0;
+/// Lo que la pagina puede saber ya del permiso: "denied" donde no se puede pedir, lo contestado
+/// a este documento, o lo que el usuario ya habia decidido para su origen. Es tambien lo que dice
+/// `navigator.permissions.query`.
+pub(crate) fn state(cx: &Cx, rt: &mut Runtime) -> Res<String> {
+    let blocked = !rsm_webapi_core::page::secure_context(cx) || {
+        let p = cx.page.borrow();
+        p.frame.depth > 0 || p.origin().is_opaque()
+    };
     if blocked {
         return Ok("denied".into());
     }
     let g = rt.global_object();
     let v = cx.slot_get(rt, g, "notifPerm")?;
-    Ok(if v.is_string() { rt.value_to_string(v).map_err(|e| cx.jerr(e))? } else { "default".into() })
+    if v.is_string() {
+        return rt.value_to_string(v).map_err(|e| cx.jerr(e));
+    }
+    Ok(match cx.host().permission_state(Permission::Notifications) {
+        Some(true) => "granted".into(),
+        Some(false) => "denied".into(),
+        None => "default".into(),
+    })
 }
 
 /// Cumple la promesa y llama a la funcion (la forma antigua) con el estado.

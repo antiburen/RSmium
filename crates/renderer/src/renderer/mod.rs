@@ -822,8 +822,9 @@ impl Process {
             T::Locks { doc, ctx, event, .. } if doc == h.doc => e.coord_event(h, ctx, page::lock_event(event)),
             T::FrameRendered { rendered, .. } => e.set_rendered(h, rendered),
             T::AutofillFill { doc, field, values, .. } if doc == h.doc => e.autofill(h, field, &values),
-            T::ScriptContext { doc, enabled, cookies_allowed, cookies, local, visited, referrer, history_length, time_origin_ms, .. } => {
-                e.script_context(h, ScriptContext { doc, enabled, cookies_allowed, cookies, local, visited, referrer, history_length, time_origin_ms });
+            T::ScriptContext { doc, enabled, cookies_allowed, cookies, local, visited, referrer, history_length, time_origin_ms, notifications, .. } => {
+                let ctx = ScriptContext { doc, enabled, cookies_allowed, cookies, local, visited, referrer, history_length, time_origin_ms, notifications };
+                e.script_context(h, ctx);
             }
             _ => {}
         }
@@ -1017,6 +1018,7 @@ mod tests {
                 referrer: String::new(),
                 history_length: 1,
                 time_origin_ms: 0,
+                notifications: None,
             },
         );
         if framed {

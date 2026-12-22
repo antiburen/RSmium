@@ -77,6 +77,8 @@ wire_enum! {
             page: PageId, doc: DocumentId, enabled: bool, cookies_allowed: bool, cookies: String,
             local: Vec<(String, String)>, visited: Vec<String>, referrer: String, history_length: u32,
             time_origin_ms: i64,
+            /// Lo que el usuario ya decidio sobre las notificaciones del origen del documento.
+            notifications: Option<bool>,
         },
         /// Hubo un refresco del monitor despues de un `FrameRequest`.
         FrameTick = 31 { page: PageId },

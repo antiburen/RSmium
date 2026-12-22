@@ -382,6 +382,7 @@ host: ScriptServices: fn cookies(&mut self) -> String
 host: ScriptServices: fn decided_media_formats(&mut self) -> Option<rsm_media::mime::Formats>
 host: ScriptServices: fn digest(&mut self, alg: DigestAlg, data: &[u8]) -> Option<Vec<u8>>
 host: ScriptServices: fn history_length(&mut self) -> u32
+host: ScriptServices: fn permission_state(&mut self, what: Permission) -> Option<bool>
 host: ScriptServices: fn random_bytes(&mut self, out: &mut [u8])
 host: ScriptServices: fn request_permission(&mut self, what: Permission, id: u32) -> Option<bool>
 host: ScriptServices: fn request_storage_access(&mut self, id: u32) -> Option<bool>

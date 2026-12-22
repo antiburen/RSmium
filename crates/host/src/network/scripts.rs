@@ -216,6 +216,8 @@ impl ScriptPolicy {
             referrer,
             history_length: history_length.max(1),
             time_origin_ms: unix_ms(),
+            // Lo pone quien carga el documento de una pestana; en un marco no hay notificaciones.
+            notifications: None,
         }
     }
 }

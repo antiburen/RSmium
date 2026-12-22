@@ -175,7 +175,7 @@ impl Runtime {
         let Some(s) = self.opt_string(o, name)? else { return Ok(None) };
         match allowed.iter().find(|a| **a == s) {
             Some(a) => Ok(Some(a)),
-            None => Err(self.range_err(&format!("Value {s} out of range for Intl option {name}"))),
+            None => Err(self.range_err(&format!("Value {} out of range for Intl option {name}", s.chars().take(64).collect::<String>()))),
         }
     }
     pub(crate) fn opt_enum_or(&mut self, o: Option<ObjId>, name: &str, allowed: &[&'static str], default: &'static str) -> Res<&'static str> {

@@ -202,6 +202,7 @@ renderer::engine: ScriptContext.doc: DocumentId
 renderer::engine: ScriptContext.enabled: bool
 renderer::engine: ScriptContext.history_length: u32
 renderer::engine: ScriptContext.local: Vec<(String, String)>
+renderer::engine: ScriptContext.notifications: Option<bool>
 renderer::engine: ScriptContext.referrer: String
 renderer::engine: ScriptContext.time_origin_ms: i64
 renderer::engine: ScriptContext.visited: Vec<String>

@@ -675,8 +675,8 @@ pub fn paint_site_info(p: &mut P, w: &BrowserWindow, sh: &Shared, t: &Theme, l: 
     }
     let origin = tab.url().map(|u| u.origin().serialize()).unwrap_or_default();
     let cookies = if host.is_empty() { 0 } else { sh.ctx(w.incognito).client.cookies().all().iter().filter(|c| host.ends_with(c.domain.as_str())).count() };
-    let perms: Vec<(String, bool)> =
-        sh.profile.settings.permissions.iter().filter(|(o, _)| *o == origin).map(|(_, k)| (s::permission_short(k >> 1), k & 1 == 1)).collect();
+    let listed = super::permissions::listed(&sh.profile.settings, &sh.incog_permissions, w.incognito, &origin);
+    let perms: Vec<(String, bool)> = listed.into_iter().map(|(k, granted)| (s::permission_short(k), granted)).collect();
     let body_lines = if body.is_empty() { Vec::new() } else { crate::ui::wrap(p.fonts, body, 12.0, wdt - 70.0) };
     // JavaScript solo se decide para paginas de la red.
     let scripts = tab.url().filter(|u| matches!(u.scheme(), "http" | "https") && !host.is_empty()).map(|u| sh.procs.scripts.allows(u));

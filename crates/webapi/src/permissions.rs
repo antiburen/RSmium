@@ -1,12 +1,11 @@
 //! `navigator.permissions` (Permissions API), minimo y como en Chrome: `query({name})` resuelve
 //! un `PermissionStatus` nuevo con `name`, `state` y `onchange`.
 //!
-//! El estado es el que da Chrome con un perfil sin decisiones: no hay nada guardado que leer,
-//! porque ninguna API de la pagina pide hoy estos permisos al navegador (la unica peticion que
-//! llega al usuario es la de Storage Access, que se contesta aparte). Cuando alguna los pida
-//! (geolocalizacion, `Notification.requestPermission`...), `query` tendra que leer la decision que
-//! el navegador guarda por origen. Asi no se distingue nada entre origenes ni en incognito: el
-//! estado solo depende del nombre, del contexto seguro y de si es un marco.
+//! El estado es el que da Chrome con un perfil sin decisiones, salvo el de `notifications`, que se
+//! calcula como `Notification.permission` (la decision guardada del origen del documento, que el
+//! navegador le manda al cargarlo; en un marco, la que ve ahi). El resto no lo pide hoy ninguna
+//! API de la pagina (la de Storage Access se contesta aparte); el que empiece a pedirse tendra
+//! que leer tambien la decision guardada. El documento no recibe decisiones de otros origenes.
 //!
 //! En un marco se contesta como Chrome en uno de otro origen sin atributo `allow` (no se lee la
 //! politica de permisos del marco ni si es del mismo origen que la ventana superior). En los
@@ -172,14 +171,19 @@ fn query(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     settle(cx, rt, r)
 }
 
-/// `name` o `state` de un `PermissionStatus`.
+/// `name` o `state` de un `PermissionStatus`. El estado de las notificaciones es el de ahora, el
+/// mismo que `Notification.permission` ("prompt" donde este dice "default").
 fn field(cx: &Cx, rt: &mut Runtime, call: &CallInfo, state: bool) -> HostResult {
     let v = cx.own_data(rt, call.this).filter(|(c, _)| *c == cx.c().get("PermissionStatus")).and_then(|(_, d)| {
         let s = cx.s.borrow();
-        s.objs.get(d).and_then(ObjData::area::<Status>).map(|s| if state { s.state } else { s.name })
+        s.objs.get(d).and_then(ObjData::area::<Status>).map(|s| (if state { s.state } else { s.name }, state && s.name == "notifications"))
     });
     match v {
-        Some(v) => sv(rt, v),
+        Some((_, true)) => {
+            let now = crate::compat::notification_state(cx, rt)?;
+            sv(rt, if now == "default" { "prompt" } else { &now })
+        }
+        Some((v, _)) => sv(rt, v),
         None => Err(cx.type_error(rt, "Illegal invocation")),
     }
 }

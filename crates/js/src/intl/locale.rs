@@ -463,7 +463,9 @@ fn locale_ctor(rt: &mut Runtime, a: Args) -> Res<Value> {
         _ => rt.to_rust_string(tag)?,
     };
     let opts = rt.coerce_opts(rt.arg(&a, 1))?;
-    let Some(mut t) = Tag::parse(&text) else { return Err(rt.range_err(&format!("Incorrect locale information provided: {text}"))) };
+    let Some(mut t) = Tag::parse(&text) else {
+        return Err(rt.range_err(&format!("Incorrect locale information provided: {}", text.chars().take(64).collect::<String>())));
+    };
     t.canonicalize();
     let lang = rt.opt_string(opts, "language")?;
     if let Some(l) = &lang {

@@ -4,6 +4,7 @@ use super::nav::{Decision, ErrorKind};
 use rsm_net::{Canceller, ConnectionInfo};
 use rsm_protocol::{Cursor, DialogKind, DocumentId, PageId, PermissionKind, RequestId};
 use rsm_url::{Origin, Url};
+use std::collections::VecDeque;
 use std::sync::{Arc, mpsc};
 use std::time::Instant;
 
@@ -210,6 +211,10 @@ pub struct Tab {
     pub last_active: Instant,
     pub dialog: Option<PageDialog>,
     pub permission: Option<PermissionPrompt>,
+    /// Preguntas que esperan a que se conteste `permission`, por orden de llegada.
+    pub(crate) permission_queue: VecDeque<PermissionPrompt>,
+    /// Incognito: peticiones que se deniegan sin preguntar a partir de ese instante.
+    pub(crate) quiet_denials: Vec<(Instant, PermissionPrompt)>,
     /// Espacio de direcciones (IP) de donde vino el documento: sus navegaciones lo llevan como el
     /// de quien las pide, como las de sus marcos (proteccion de red local).
     pub address_space: rsm_net::AddressSpace,
@@ -262,6 +267,8 @@ impl Tab {
             last_active: now,
             dialog: None,
             permission: None,
+            permission_queue: VecDeque::new(),
+            quiet_denials: Vec::new(),
             address_space: rsm_net::AddressSpace::Public,
             download_prompt: None,
             input_seq: 0,
