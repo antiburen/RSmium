@@ -847,6 +847,11 @@ pub trait Host {
     }
 
     // ---- estilos ----
+    /// `CSS.registerProperty`. `false` si la propiedad ya estaba registrada asi.
+    fn register_property(&mut self, registration: rsm_css::Registration) -> bool {
+        let _ = registration;
+        false
+    }
     /// Estilo computado (resolviendo `restyle` si hace falta). `pseudo` es
     /// `before`, `after`, `marker`...
     fn computed_style(&mut self, doc: &Document, node: NodeId, pseudo: Option<&str>) -> Option<Rc<rsm_css::ComputedStyle>> {

@@ -182,7 +182,10 @@ fn replace_sync_detaches_the_old_rules() {
 #[test]
 fn css_is_a_namespace() {
     let mut t = page("");
-    assert_eq!(t.js("[typeof CSS, String(CSS), Object.keys(CSS).join(), CSS.supports.length].join('|')"), "object|[object CSS]|escape,supports|1");
+    assert_eq!(
+        t.js("[typeof CSS, String(CSS), Object.keys(CSS).join(), CSS.supports.length].join('|')"),
+        "object|[object CSS]|escape,registerProperty,supports|1"
+    );
     assert_eq!(
         t.js("[CSS.supports('selector(a > b)'), CSS.supports('selector(a, b)'), CSS.supports('selector(::first-line)'), CSS.supports('color: red'), CSS.supports('color', 'red'), CSS.supports('color', 'red !important'), CSS.supports('not selector(:frob)')].join()"),
         "true,false,false,true,true,false,true"
@@ -204,4 +207,196 @@ fn style_objects_enumerate_the_supported_properties() {
                n.includes('fill'), n.includes('margin'), n.every(x => c.getPropertyValue(x) !== undefined), c.length === n.length, c.item(0), c.cssText].join('|')"),
         "--b,--z|true|true|true|true|false|true|true|accent-color|"
     );
+}
+
+/// Propiedades registradas: los valores que da Chrome 159 para la misma pagina.
+const REGISTERED: &str = "
+    @property --a { syntax: '<length>'; inherits: false; initial-value: 5px }
+    @property --b { syntax: '<color>'; inherits: true; initial-value: red }
+    @property --c { syntax: '*'; inherits: false }
+    @property --d { syntax: '<length>'; inherits: false }
+    @property --g { syntax: '<length>'; inherits: false; initial-value: 1em }
+    @property --h { syntax: 'foo | <number>+'; inherits: false; initial-value: foo }
+    @property --i { syntax: '<length-percentage>'; inherits: false; initial-value: calc(50% + 1in) }
+    @property --k { syntax: '<angle>'; inherits: false; initial-value: 0.25turn }
+    @property --r { syntax: '<integer>'; inherits: false; initial-value: 3 }
+    @property --z { syntax: '<length>+'; inherits: false; initial-value: 1px 2em }
+    @property notdashed { syntax: '*'; inherits: false }
+    @property --dup { syntax: '<number>'; inherits: false; initial-value: 1 }
+    @property --dup { syntax: '<number>'; inherits: false; initial-value: 2 }
+    #t { font-size: 20px; --a: 2em; --b: hsl(120 100% 50%); --d: foo; --h: 1 2 3; --i: 10%; --k: 100grad; --r: 2.5 }
+    #u { --a: initial; --b: inherit }
+    #v { --a: inherit; --c: unset; --b: unset }
+    #w { --a: unset; width: var(--a, 77px) }
+    #bad { --a: red; width: var(--a, 77px); height: var(--d, 9px) }";
+
+fn registered_page() -> Test {
+    let mut t = Test::scripted();
+    t.load(&format!(
+        "<!DOCTYPE html><style id=s>{REGISTERED}</style><body><div id=t><div id=u></div><div id=v></div><div id=w></div></div><div id=bad></div><div id=plain></div>
+         <script>var $ = document.getElementById('s').sheet;
+         function v(id, ...names) {{ const cs = getComputedStyle(document.getElementById(id)); return names.map(n => cs.getPropertyValue('--' + n)).join('|') }}
+         function err(f) {{ try {{ f(); return 'ok' }} catch (e) {{ return e.name }} }}</script>"
+    ));
+    assert!(t.errors().is_empty(), "{:?}", t.errors());
+    t
+}
+
+#[test]
+fn registered_properties_compute_by_their_syntax() {
+    let mut t = registered_page();
+    let names = "'a','b','c','d','g','h','i','k','r','z','dup'";
+    assert_eq!(t.js(&format!("v('t', {names})")), "40px|rgb(0, 255, 0)||foo||1 2 3|10%|90deg|3||2");
+    assert_eq!(t.js(&format!("v('u', {names})")), "5px|rgb(0, 255, 0)||foo||foo|calc(50% + 96px)|90deg|3||2");
+    assert_eq!(t.js("v('v', 'a', 'b', 'd', 'h')"), "40px|rgb(0, 255, 0)|foo|foo");
+    assert_eq!(t.js("v('w', 'a') + ' ' + getComputedStyle(w).width"), "5px 5px");
+    // Invalido al computarlo: el inicial, no el respaldo de `var()`; sin registrar, si.
+    assert_eq!(t.js("v('bad', 'a') + ' ' + getComputedStyle(bad).width + ' ' + getComputedStyle(bad).height"), "5px 5px 9px");
+    assert_eq!(t.js("v('plain', 'a', 'b', 'h')"), "5px|rgb(255, 0, 0)|foo");
+}
+
+#[test]
+fn property_rules_appear_in_the_cssom_when_they_are_valid() {
+    let mut t = registered_page();
+    assert_eq!(
+        t.js("[...$.cssRules].filter(r => r.constructor.name === 'CSSPropertyRule').map(r => r.name).join()"),
+        "--a,--b,--c,--h,--i,--k,--r,--dup,--dup"
+    );
+    assert_eq!(t.js("const r = $.cssRules; [r[0].syntax, r[0].inherits, r[0].initialValue, r[2].initialValue, r[0].type].join('|')"), "<length>|false|5px||0");
+    assert_eq!(t.js("$.cssRules[0].cssText"), "@property --a { syntax: \"<length>\"; inherits: false; initial-value: 5px; }");
+    assert_eq!(t.js("$.cssRules[2].cssText"), "@property --c { syntax: \"*\"; inherits: false; }");
+    assert_eq!(t.js("$.cssRules[2].initialValue === null"), "true");
+}
+
+#[test]
+fn register_property_validates_and_wins_over_the_rule() {
+    let mut t = registered_page();
+    let reg = |d: &str| format!("err(() => CSS.registerProperty({d}))");
+    for (definition, result) in [
+        ("{name:'--rp', syntax:'<length>', inherits:false, initialValue:'3px'}", "ok"),
+        ("{name:'--rp', syntax:'<length>', inherits:false, initialValue:'3px'}", "InvalidModificationError"),
+        ("{name:'--a', syntax:'<number>', inherits:false, initialValue:'7'}", "ok"),
+        ("{name:'x', inherits:false}", "SyntaxError"),
+        ("{name:'--q1', syntax:'<length>', inherits:false}", "SyntaxError"),
+        ("{name:'--q2', syntax:'<length>', inherits:false, initialValue:'1em'}", "SyntaxError"),
+        ("{name:'--q3', syntax:'<bad>', inherits:false}", "SyntaxError"),
+        ("{name:'--q4'}", "TypeError"),
+        ("{name:'--q5', inherits:true}", "ok"),
+        ("{name:'--q6', inherits:true, initialValue:'var(--a)'}", "SyntaxError"),
+        ("{name:'--q7', inherits:true, initialValue:' 1px '}", "ok"),
+    ] {
+        assert_eq!(t.js(&reg(definition)), result, "{definition}");
+    }
+    assert_eq!(t.js("v('plain', 'a', 'rp', 'q7')"), "7|3px|1px");
+}
+
+#[test]
+fn a_new_style_element_counts_for_computed_style_at_once() {
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><style>#x { width: 10px }</style><div id=x></div>");
+    t.paint();
+    assert_eq!(
+        t.js("const s = document.createElement('style'); s.textContent = '#x { height: 7px }'; document.head.append(s);
+              const before = getComputedStyle(x).height; s.textContent = '#x { height: 9px }';
+              before + ' ' + getComputedStyle(x).height"),
+        "7px 9px"
+    );
+    // El de un arbol de sombra no sale de el.
+    assert_eq!(
+        t.js("const h = document.createElement('div'); document.body.append(h);
+              h.attachShadow({mode: 'open'}).innerHTML = '<style>#x { height: 3px }</style>';
+              getComputedStyle(x).height"),
+        "9px"
+    );
+    t.paint();
+    assert_eq!(t.js("getComputedStyle(x).height"), "9px");
+}
+
+#[test]
+fn registrations_follow_the_style_sheets() {
+    let mut t = registered_page();
+    // Las hojas de un arbol de sombra no registran.
+    assert_eq!(
+        t.js("var h = document.createElement('div'); document.body.append(h); var s = h.attachShadow({mode:'open'});
+              s.innerHTML = '<style>@property --sh { syntax: \"<length>\"; inherits: false; initial-value: 8px }</style><div></div>';
+              '[' + getComputedStyle(s.querySelector('div')).getPropertyValue('--sh') + v('plain', 'sh') + ']'"),
+        "[]"
+    );
+    assert_eq!(
+        t.js("var late = document.createElement('style'); late.textContent = '@property --late { syntax: \"<number>\"; inherits: false; initial-value: 4 }';
+              document.head.append(late); v('plain', 'late')"),
+        "4"
+    );
+    // La hoja se retira al acabar la tarea que quito el elemento.
+    t.js("late.remove()");
+    assert_eq!(t.js("v('plain', 'late')"), "");
+    assert_eq!(
+        t.js("var more = document.createElement('style'); more.textContent = '@layer z { @property --ly { syntax: \"<number>\"; inherits: false; initial-value: 1 } } @property --ly { syntax: \"<number>\"; inherits: false; initial-value: 2 } @layer y { @property --ly { syntax: \"<number>\"; inherits: false; initial-value: 3 } } @media (min-width: 1px) { @property --md { syntax: \"<number>\"; inherits: false; initial-value: 5 } } #plain { @property --ns { syntax: \"<number>\"; inherits: false; initial-value: 6 } }';
+              document.head.append(more); v('plain', 'ly', 'md', 'ns')"),
+        "2|5|"
+    );
+}
+
+#[test]
+fn registered_values_follow_their_inheritance() {
+    let mut t = registered_page();
+    // Cambiar en el padre lo que no se hereda solo llega a quien lo pide con `inherit`; lo que se
+    // hereda, a todos.
+    assert_eq!(t.js("t.style.setProperty('--a', '9px'); [v('t','a'), v('u','a'), v('v','a'), v('w','a')].join()"), "9px,5px,9px,5px");
+    assert_eq!(
+        t.js("t.style.setProperty('--b', 'blue'); [v('t','b'), v('u','b'), v('v','b'), v('plain','b')].join('/')"),
+        "rgb(0, 0, 255)/rgb(0, 0, 255)/rgb(0, 0, 255)/rgb(255, 0, 0)"
+    );
+    // Los `em` se computan con la fuente del elemento y se heredan ya en pixeles.
+    assert_eq!(t.js("t.style.cssText = '--a: 2em; font-size: 10px'; [v('t','a'), v('v','a')].join()"), "20px,20px");
+    assert_eq!(t.js("t.style.fontSize = '12px'; [v('t','a'), v('v','a')].join()"), "24px,24px");
+}
+
+#[test]
+fn a_font_size_cycle_with_a_registered_property_leaves_it_initial() {
+    let mut t = Test::scripted();
+    t.load(
+        "<!DOCTYPE html><style>@property --cyc { syntax: '<length>'; inherits: false; initial-value: 3px }
+         #f { font-size: 10px; --cyc: 2em; font-size: var(--cyc) }</style><div id=f></div>",
+    );
+    assert_eq!(t.js("const cs = getComputedStyle(f); cs.fontSize + ' ' + cs.getPropertyValue('--cyc')"), "16px 3px");
+}
+
+#[test]
+fn registered_properties_animate_by_their_type() {
+    let mut t = page(
+        "@property --l { syntax: '<length>'; inherits: false; initial-value: 0px }
+         @property --c { syntax: '<color>'; inherits: true; initial-value: black }
+         @property --n { syntax: '<number>'; inherits: false; initial-value: 0 }
+         @property --i { syntax: '<integer>'; inherits: false; initial-value: 0 }
+         @property --a-n { syntax: '<angle>'; inherits: false; initial-value: 0deg }
+         @property --lp { syntax: '<length-percentage>'; inherits: false; initial-value: 0px }
+         @property --k { syntax: 'a | b'; inherits: false; initial-value: a }
+         @property --t { syntax: '<transform-list>'; inherits: false; initial-value: translateX(0px) }
+         @property --ll { syntax: '<length>#'; inherits: false; initial-value: 0px }
+         #h { transition: --l 1s linear, width 1s linear; --l: 0px; width: var(--l) }
+         #h.on { --l: 100px }
+         @keyframes k { from { --l: 10px } to { --l: 30px } }
+         #j { animation: k 1s linear -0.5s paused; width: var(--l) }
+         #j2 { animation: k 1s linear -0.5s paused; --l: 7px }",
+    );
+    t.js("for (const id of ['h', 'j', 'j2', 'e']) { const d = document.createElement('div'); d.id = id; document.body.append(d) }
+         var cs = id => getComputedStyle(document.getElementById(id));
+         function mid(p, a, b, ms) {
+           const e = document.getElementById('e'), an = e.animate({[p]: [a, b]}, {duration: 1000, fill: 'both'});
+           an.pause(); an.currentTime = ms;
+           const v = getComputedStyle(e).getPropertyValue(p);
+           an.cancel();
+           return v;
+         }");
+    assert_eq!(t.js("[cs('j').getPropertyValue('--l'), cs('j').width, cs('j2').getPropertyValue('--l')].join()"), "20px,20px,20px");
+    t.js("cs('h').width; document.getElementById('h').classList.add('on'); cs('h').width");
+    t.tick(250);
+    assert_eq!(t.js("[cs('h').getPropertyValue('--l'), cs('h').width].join()"), "25px,25px");
+    let got = t.js("[['--l','1em','11px',500], ['--c','red','blue',500], ['--c','rgb(255 0 0 / 0%)','blue',500], ['--n','1','2',300],
+          ['--i','0','3',500], ['--a-n','0deg','1turn',500], ['--lp','10px','50%',500], ['--k','a','b',400], ['--k','a','b',600],
+          ['--t','translateX(0px)','translateX(10px) rotate(90deg)',500], ['--ll','1px, 2px','3px, 6px',500],
+          ['--ll','1px','3px, 6px',500], ['--u','x','y',400], ['--u','x','y',600]].map(c => mid(...c)).join('|')");
+    // Como Chrome, salvo que `translateX` sale escrito `translate` a mitad de la interpolacion.
+    assert_eq!(got, "13.5px|rgb(128, 0, 128)|rgba(0, 0, 255, 0.5)|1.3|2|180deg|calc(25% + 5px)|a|b|translate(5px, 0px) rotate(45deg)|2px, 4px|3px, 6px|x|y");
 }

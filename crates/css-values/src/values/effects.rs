@@ -120,6 +120,18 @@ pub enum TransformOp {
 }
 
 impl TransformOp {
+    /// La funcion del mismo tipo que no transforma.
+    fn identity(&self) -> Self {
+        match self {
+            Self::Translate(..) => Self::Translate(LengthPercentage::ZERO, LengthPercentage::ZERO, 0.0),
+            Self::Scale(..) => Self::Scale(1.0, 1.0, 1.0),
+            Self::Rotate(x, y, z, _) => Self::Rotate(*x, *y, *z, 0.0),
+            Self::Skew(..) => Self::Skew(0.0, 0.0),
+            Self::Matrix(_) => Self::Matrix(IDENTITY.into()),
+            Self::Perspective(_) => Self::Perspective(None),
+        }
+    }
+
     /// Los porcentajes de las traslaciones se refieren a la caja de referencia.
     pub fn to_matrix(&self, width: f32, height: f32) -> Matrix {
         let mut m = IDENTITY;
@@ -310,10 +322,11 @@ impl TransformOp {
             (Self::Scale(a, b, c), Self::Scale(d, e, f)) => Self::Scale(mix(*a, *d, t), mix(*b, *e, t), mix(*c, *f, t)),
             (Self::Rotate(a, b, c, x), Self::Rotate(d, e, f, y)) if (a, b, c) == (d, e, f) => Self::Rotate(*a, *b, *c, mix(*x, *y, t)),
             (Self::Skew(a, b), Self::Skew(c, d)) => Self::Skew(mix(*a, *c, t), mix(*b, *d, t)),
-            (Self::Perspective(Some(a)), Self::Perspective(Some(b))) => {
-                // Se interpola la inversa de la distancia.
-                let inv = mix(1.0 / a.max(1.0), 1.0 / b.max(1.0), t);
-                Self::Perspective(Some(1.0 / inv))
+            (Self::Perspective(a), Self::Perspective(b)) => {
+                // Se interpola la inversa de la distancia; `none` es el infinito.
+                let inverse = |d: &Option<f32>| d.map_or(0.0, |d| 1.0 / d.max(1.0));
+                let inv = mix(inverse(a), inverse(b), t);
+                Self::Perspective((inv > 0.0).then(|| 1.0 / inv))
             }
             _ => return None,
         })
@@ -397,11 +410,12 @@ impl CssValue for Transform {
         }
     }
     fn lerp(&self, o: &Self, t: f32) -> Option<Self> {
-        if self.0.len() == o.0.len() {
-            let ops: Option<Vec<_>> = self.0.iter().zip(o.0.iter()).map(|(a, b)| a.lerp(b, t)).collect();
-            if let Some(ops) = ops {
-                return Some(Self(ops.into()));
-            }
+        // Funcion a funcion; a la lista mas corta (o `none`) se le completan las que faltan con la
+        // que no transforma.
+        let at = |a: &Self, b: &Self, i: usize| a.0.get(i).cloned().unwrap_or_else(|| b.0[i].identity());
+        let ops: Option<Vec<_>> = (0..self.0.len().max(o.0.len())).map(|i| at(self, o, i).lerp(&at(o, self, i), t)).collect();
+        if let Some(ops) = ops {
+            return Some(Self(ops.into()));
         }
         let (ta, sa, mut ra, ma) = decompose(self.affine()?);
         let (tb, sb, mut rb, mb) = decompose(o.affine()?);
