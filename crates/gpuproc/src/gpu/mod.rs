@@ -180,7 +180,16 @@ fn child_main(test: Option<String>) -> ! {
         Some("colgado-al-vaciar") => Mode::DrainHang,
         _ => Mode::Normal,
     };
-    let mut gpu = Gpu { device, compositor, surfaces: HashMap::new(), videos: Videos::default(), gl: HashMap::new(), mode, pixel_target: None };
+    let mut gpu = Gpu {
+        device,
+        compositor,
+        surfaces: HashMap::new(),
+        videos: Videos::default(),
+        gl: HashMap::new(),
+        gl_budget: rsm_webgl_gpu::Budget::new(rsm_webgl_gpu::DEFAULT_BUDGET),
+        mode,
+        pixel_target: None,
+    };
     loop {
         let Ok(bytes) = chan.recv() else { std::process::exit(0) };
         // El navegador no deberia mandar nada invalido; si lo hace, se ignora.
@@ -250,6 +259,8 @@ struct Gpu {
     /// Contextos WebGL, por el numero que les da el navegador. Usan el mismo dispositivo y el
     /// mismo hilo que la composicion.
     gl: HashMap<u32, rsm_webgl_gpu::Server>,
+    /// Memoria de video de los lienzos de todos los contextos de este proceso.
+    gl_budget: std::sync::Arc<rsm_webgl_gpu::Budget>,
     mode: Mode,
     /// Destino de la ultima lectura de un fotograma de video (se reutiliza si el tamano no
     /// cambia: cada lectura no crea una textura nueva).
@@ -340,7 +351,7 @@ impl Gpu {
                         let lost = rsm_webgl::gl::remote::Reply::Lost.encode();
                         return vec![FromGpu::GlReply { context, data: rsm_protocol::Bytes(lost) }];
                     }
-                    self.gl.insert(context, rsm_webgl_gpu::Server::shared(&self.device));
+                    self.gl.insert(context, rsm_webgl_gpu::Server::shared(&self.device, self.gl_budget.clone()));
                 }
                 let server = self.gl.get_mut(&context).expect("creado");
                 let reply = if tag == Some(GL_VIDEO_TEXTURE_AT) {

@@ -138,9 +138,14 @@ impl GlLink {
     /// los dos caminos y cuenta los que dieron pixeles y los que no contestaron a tiempo.
     /// Con `until_found` (el control, en una pagina con su propio video) repite hasta leer algo: el
     /// video puede tardar en pasar a la GPU, con el equipo cargado mas de 10 s. (Tope de unos 5 min
-    /// solo contra cuelgues: la prueba ya pone el suyo al esperar el titulo.)
+    /// solo contra cuelgues: la prueba ya pone el suyo al esperar el titulo.) Con `after`, una vez
+    /// leido algo hace `after` vueltas mas, cada medio segundo, con una textura de verdad en el
+    /// contexto 1, y dice de cuantos reproductores distintos copio algo a la textura, de cuantos
+    /// leyo pixeles y cuantas peticiones no contestaron (`tras <t> <p> <s>`): en una pagina con un
+    /// video propio y otro de otro origen sin CORS, la textura solo la da el suyo (WebGL no admite
+    /// videos contaminados) y los pixeles los dos (el lienzo 2D si los dibuja, contaminado).
     #[cfg(feature = "pruebas")]
-    pub fn probe_foreign_videos(&self, page: PageId, doc: DocumentId, until_found: bool) {
+    pub fn probe_foreign_videos(&self, page: PageId, doc: DocumentId, until_found: bool, after: u32) {
         let players: Vec<u32> = (0..=64).chain([u32::MAX, 0x7fff_ffff, 12_345, 987_654_321, 1 << 20]).collect();
         let (mut got, mut silent) = (0, 0);
         for round in 0..600 {
@@ -153,7 +158,40 @@ impl GlLink {
             }
             self.probe_round(page, doc, &players, &mut got, &mut silent);
         }
-        let title = format!("sonda:{got} {silent} {}", players.len() * 2);
+        let mut title = format!("sonda:{got} {silent} {}", players.len() * 2);
+        if after > 0 && got > 0 {
+            use rsm_webgl::gl::consts::{RGBA, TEXTURE_2D, UNSIGNED_BYTE};
+            use rsm_webgl::gl::remote::{Reply, Request, command_messages};
+            use rsm_webgl::gl::{Attrs, Cmd};
+            let mut stream = Vec::new();
+            for c in [
+                Cmd::Init { attrs: Attrs::default(), width: 4, height: 4 },
+                Cmd::CreateTexture(1),
+                Cmd::BindTexture(TEXTURE_2D, 1),
+                Cmd::TexImage2D { target: TEXTURE_2D, level: 0, internal: RGBA, width: 4, height: 4, format: RGBA, ty: UNSIGNED_BYTE, data: None },
+            ] {
+                c.encode(&mut stream);
+            }
+            for m in command_messages(&stream) {
+                let _ = self.ask(page, doc, 1, m);
+            }
+            let (mut tex, mut px, mut quiet) = (Vec::new(), Vec::new(), 0);
+            for _ in 0..after {
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                for &player in &players {
+                    let t = Request::VideoTexture { player, target: TEXTURE_2D, level: 0, flip: false }.encode();
+                    for (ctx, data, seen) in [(1, t, &mut tex), (VIDEO_CTX, Request::VideoPixels { player }.encode(), &mut px)] {
+                        match self.ask(page, doc, ctx, data).map(|r| Reply::decode(&r)) {
+                            None => quiet += 1,
+                            Some(Ok(Reply::NoPixels | Reply::Lost)) => {}
+                            Some(_) if !seen.contains(&player) => seen.push(player),
+                            Some(_) => {}
+                        }
+                    }
+                }
+            }
+            title.push_str(&format!(" tras {} {} {quiet}", tex.len(), px.len()));
+        }
         let _ = self.chan.send(&ToBrowser::TitleChanged { page, doc, title }.encode());
     }
 

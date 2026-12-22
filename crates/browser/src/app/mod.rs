@@ -31,6 +31,10 @@ use std::time::{Duration, Instant};
 use tab::{Entry, Internal, NavInFlight, Security, Tab, Transition, View};
 use window::{BrowserWindow, Focus, Overlay};
 
+/// Presentaciones de lienzos WebGL compuestos por la GPU que pidieron volver a presentar la ventana
+/// (diagnostico: modo de prueba).
+pub(crate) static GL_FRAMES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// Niveles de zoom (como Chrome).
 pub const ZOOM_LEVELS: [f32; 17] = [0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 5.0];
 /// Pestanas cerradas recordadas.
@@ -1596,6 +1600,7 @@ impl App {
                 if active && win.gpu.is_some() {
                     win.gpu_video_dirty = true;
                     win.win.request_redraw();
+                    GL_FRAMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 }
             }
             PageEvent::Title { title, .. } => {

@@ -327,7 +327,13 @@ fn gl_layers_are_validated() {
     let m = |gl| ToBrowser::VideoLayers { page: 1, surface: 1, videos: vec![], gl };
     let good = m(vec![gl(3, r), gl(4, Rect::new(-5, -5, 20, 20))]);
     assert_eq!(ToBrowser::decode(&good.encode()).unwrap(), good);
-    for bad in [m(vec![gl(0, r)]), m(vec![gl(1, Rect::new(0, 0, 0, 5))]), m(vec![gl(1, Rect::new(0, 0, -1, 5))]), m(vec![gl(1, r); 17])] {
+    for bad in [
+        m(vec![gl(0, r)]),
+        m(vec![gl(1, Rect::new(0, 0, 0, 5))]),
+        m(vec![gl(1, Rect::new(0, 0, -1, 5))]),
+        m(vec![gl(1, r); 17]),
+        m(vec![GlRect { area: Rect::new(0, 0, 5, -1), ..gl(1, r) }]),
+    ] {
         assert!(ToBrowser::decode(&bad.encode()).is_err(), "{bad:?}");
     }
     let on = ToRenderer::GlLayers { page: 7, on: true };

@@ -933,6 +933,7 @@ impl Processes {
         self.cache.gone(|c| c.page == page);
         let old_csp = self.pages.get(&page).map(|p| p.tree.csp.clone()).unwrap_or_default();
         self.set_csp(page, crate::csp::document_headers(head.headers.get_all("content-security-policy")));
+        self.retire_gl(page);
         let p = self.pages.get_mut(&page)?;
         for c in p.fetches.values() {
             c.cancel();

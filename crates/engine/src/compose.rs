@@ -342,7 +342,8 @@ impl Composer {
             let d = f.shift(h.space, self.at);
             let area = h.area.translate(d.0, d.1).intersect(&full);
             let dest = h.dest.round_out().translate(d.0, d.1);
-            (!area.is_empty()).then_some(VideoLayer { player: h.player, dest, area })
+            // Desplazado puede quedar fuera de lo que el navegador acepta: no se nombra.
+            (!area.is_empty() && crate::display::hole_fits(&dest)).then_some(VideoLayer { player: h.player, dest, area })
         };
         f.videos.iter().filter(|h| h.gl == gl).filter_map(place).collect()
     }

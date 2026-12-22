@@ -81,6 +81,7 @@ MediaHub:: fn formats_for(&self, incognito: bool) -> Option<Formats>
 MediaHub:: fn gpu_frame(&self, page: PageId, id: PlayerId) -> Option<(u32, u32)>
 MediaHub:: fn gpu_layer(&self, page: PageId, id: PlayerId) -> Option<(u32, u32)>
 MediaHub:: fn gpu_players(&self) -> usize
+MediaHub:: fn gpu_texture_frame(&self, page: PageId, id: PlayerId) -> Option<(u32, u32)>
 MediaHub:: fn housekeeping(&self, now: Instant)
 MediaHub:: fn kill_processes(&self)
 MediaHub:: fn meters(&self, page: PageId) -> Vec<Meter>

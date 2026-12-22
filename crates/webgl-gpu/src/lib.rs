@@ -12,5 +12,5 @@
 mod exec;
 mod server;
 
-pub use exec::{Executor, Lost, ReadBack};
+pub use exec::{Budget, DEFAULT_BUDGET, Executor, Lost, ReadBack};
 pub use server::{Server, VideoDraw};

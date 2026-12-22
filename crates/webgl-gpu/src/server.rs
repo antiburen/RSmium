@@ -36,10 +36,16 @@ impl Server {
     }
 
     /// Contexto sobre el dispositivo de la composicion (mismo dispositivo y contexto inmediato,
-    /// mismo hilo). `Reset` crea el ejecutor de nuevo sobre el mismo dispositivo.
-    pub fn shared(dev: &rsm_sys::gpu::Device) -> Server {
+    /// mismo hilo), con la memoria de video contada en `budget` (el del proceso). `Reset` crea el
+    /// ejecutor de nuevo sobre el mismo dispositivo.
+    pub fn shared(dev: &rsm_sys::gpu::Device, budget: std::sync::Arc<crate::Budget>) -> Server {
         let gl = rsm_sys::gpu::gl::Device::share(dev).ok();
-        Server::with_factory(Box::new(move || gl.as_ref().and_then(|g| Executor::with_device(g.clone()).ok())))
+        Server::with_factory(Box::new(move || gl.as_ref().and_then(|g| Executor::with_budget(g.clone(), budget.clone()).ok())))
+    }
+
+    /// Contexto con dispositivo propio, con la memoria de video contada en `budget`.
+    pub fn with_budget(driver: Driver, budget: std::sync::Arc<crate::Budget>) -> Server {
+        Server::with_factory(Box::new(move || rsm_sys::gpu::gl::Device::new(driver).and_then(|d| Executor::with_budget(d, budget.clone())).ok()))
     }
 
     fn with_factory(mut make: Box<dyn FnMut() -> Option<Executor>>) -> Server {

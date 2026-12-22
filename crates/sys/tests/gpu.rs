@@ -129,11 +129,21 @@ fn compositor_draws_opaque_webgl_canvas() {
     assert_eq!(at(0, 0), &[0, 255, 0, 255]);
     assert_eq!(at(1, 1), &[0, 0, 255, 255]);
     assert_eq!(at(0, 3), &[255, 0, 0, 255]);
+    // Un recorte mas ancho que el destino (y que la textura) no dibuja fuera del destino.
+    let wide = gpu::Quad { clip: Some([-5, -5, 100, 100]), ..q(&tex) };
+    comp.draw(&dev, &dst, Some([0.0, 0.0, 1.0, 1.0]), &[wide]).unwrap();
+    let px = dev.read_back(&dst).unwrap();
+    let at = |x: usize, y: usize| &px[(y * 2 + x) * 4..(y * 2 + x) * 4 + 4];
+    assert_eq!(at(0, 0), &[0, 255, 0, 255]);
+    assert_eq!(at(1, 2), &[255, 0, 0, 255], "debajo del destino, el fondo");
     let other = gpu::gl::Device::new(Driver::Warp).unwrap();
     let foreign = other.texture(TextureDesc::plain(2, 2, Format::Rgba8)).unwrap();
     let msaa = gl.texture(TextureDesc { samples: 4, sampled: false, ..TextureDesc::plain(2, 2, Format::Rgba8) }).unwrap();
     let hidden = gl.texture(TextureDesc { sampled: false, ..TextureDesc::plain(2, 2, Format::Rgba8) }).unwrap();
-    for t in [&foreign, &msaa, &hidden] {
+    // Con varias muestras aunque se pueda muestrear (Direct3D lo permite, como Texture2DMS): el
+    // sombreador de la composicion lee una sola.
+    let msaa_sampled = gl.texture(TextureDesc { samples: 4, sampled: true, ..TextureDesc::plain(2, 2, Format::Rgba8) }).unwrap();
+    for t in [&foreign, &msaa, &hidden, &msaa_sampled] {
         assert!(!gpu::gl_layer_usable(&dev, t));
         assert!(comp.draw(&dev, &dst, Some([0.0, 0.0, 0.0, 1.0]), &[q(t)]).is_err());
     }

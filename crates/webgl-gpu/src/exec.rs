@@ -69,8 +69,50 @@ struct ClearProg {
     cb: d3d::Buffer,
 }
 
+/// Memoria de video de los lienzos por defecto y de sus imagenes presentadas que pueden tener a
+/// la vez los contextos de un proceso (los que comparten el presupuesto).
+pub const DEFAULT_BUDGET: u64 = 2 << 30;
+
+/// Presupuesto de memoria de video compartido por varios contextos: lo que ocupan sus lienzos por
+/// defecto y sus imagenes presentadas. El lienzo por defecto siempre cuenta (no se le niega); la
+/// imagen presentada solo se crea si cabe.
+#[derive(Debug)]
+pub struct Budget {
+    limit: u64,
+    used: std::sync::atomic::AtomicU64,
+}
+
+impl Budget {
+    pub fn new(limit: u64) -> std::sync::Arc<Budget> {
+        std::sync::Arc::new(Budget { limit, used: std::sync::atomic::AtomicU64::new(0) })
+    }
+
+    /// Bytes en uso.
+    pub fn used(&self) -> u64 {
+        self.used.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    fn charge(&self, n: u64) {
+        self.used.fetch_add(n, std::sync::atomic::Ordering::AcqRel);
+    }
+
+    /// Cuenta `n` si cabe.
+    fn try_charge(&self, n: u64) -> bool {
+        use std::sync::atomic::Ordering;
+        self.used.try_update(Ordering::AcqRel, Ordering::Acquire, |u| u.checked_add(n).filter(|t| *t <= self.limit)).is_ok()
+    }
+
+    fn release(&self, n: u64) {
+        use std::sync::atomic::Ordering;
+        let _ = self.used.try_update(Ordering::AcqRel, Ordering::Acquire, |u| Some(u.saturating_sub(n)));
+    }
+}
+
 pub struct Executor {
     dev: Device,
+    budget: std::sync::Arc<Budget>,
+    /// Bytes contados en `budget`: lienzo por defecto e imagen presentada.
+    held: (u64, u64),
     /// La perdida fue por ordenes invalidas (renderer hostil), no por el dispositivo.
     rejected: bool,
     st: State,
@@ -307,9 +349,22 @@ struct Target {
     no_alpha: bool,
 }
 
+impl Drop for Executor {
+    fn drop(&mut self) {
+        self.budget.release(self.held.0 + self.held.1);
+    }
+}
+
 impl Executor {
     pub fn new(driver: Driver) -> std::io::Result<Executor> {
         Executor::with_device(Device::new(driver)?)
+    }
+
+    /// Como [`Self::with_device`], contando su memoria de video en `budget`.
+    pub fn with_budget(dev: Device, budget: std::sync::Arc<Budget>) -> std::io::Result<Executor> {
+        let mut e = Executor::with_device(dev)?;
+        e.budget = budget;
+        Ok(e)
     }
 
     /// Sobre un dispositivo ya creado (el de la composicion del proceso de GPU).
@@ -341,6 +396,8 @@ impl Executor {
         let blacks = (0..4).map(|k| black(&dev, k)).collect::<std::io::Result<Vec<_>>>()?;
         Ok(Executor {
             dev,
+            budget: Budget::new(DEFAULT_BUDGET),
+            held: (0, 0),
             rejected: false,
             st: State::new(),
             lost: None,
@@ -740,6 +797,9 @@ impl Executor {
         let (w, h) = (self.st.width, self.st.height);
         self.default_color = None;
         self.default_depth = None;
+        // La imagen presentada era del tamano anterior: ya no es lo que se ve.
+        self.drop_shown();
+        self.budget.release(std::mem::take(&mut self.held.0));
         if w == 0 || h == 0 {
             return Ok(());
         }
@@ -762,6 +822,8 @@ impl Executor {
             self.dev.clear(&rtv, [0.0, 0.0, 0.0, 1.0]);
         }
         self.default_color = Some(GpuTex { tex, srv: None, w, h, levels: 1, storage: Storage::Rgba8, cube: false, layered: false });
+        self.held.0 = u64::from(w) * u64::from(h) * 4;
+        self.budget.charge(self.held.0);
         if self.st.attrs.depth || self.st.attrs.stencil {
             self.default_depth = Some(io(self.dev.texture(TextureDesc {
                 array: false,
@@ -1647,20 +1709,33 @@ impl Executor {
         if self.lost.is_some() {
             return false;
         }
-        let Some(c) = self.default_color.as_ref() else {
-            self.shown = None;
+        let Some((w, h)) = self.default_color.as_ref().map(|c| (c.w, c.h)) else {
+            self.drop_shown();
             return false;
         };
-        let (w, h) = (c.w, c.h);
         if self.shown.as_ref().is_none_or(|s| (s.desc().width, s.desc().height) != (w, h)) {
+            self.drop_shown();
+            // Sin sitio en el presupuesto no hay copia: el lienzo sigue por la lectura de siempre.
+            let bytes = u64::from(w) * u64::from(h) * 4;
+            if !self.budget.try_charge(bytes) {
+                return false;
+            }
+            self.held.1 = bytes;
             self.shown = self.dev.texture(TextureDesc::plain(w, h, Format::Rgba8)).ok();
         }
-        let ok = self.shown.as_ref().is_some_and(|s| self.dev.copy_region(s, 0, 0, 0, 0, &c.tex, 0, 0, [0, 0, w, h]).is_ok());
+        let c = self.default_color.as_ref().map(|c| &c.tex);
+        let ok = self.shown.as_ref().zip(c).is_some_and(|(s, c)| self.dev.copy_region(s, 0, 0, 0, 0, c, 0, 0, [0, 0, w, h]).is_ok());
         if !ok {
-            self.shown = None;
+            self.drop_shown();
         }
         self.end_frame();
         ok
+    }
+
+    /// Suelta la imagen presentada y lo que contaba.
+    fn drop_shown(&mut self) {
+        self.shown = None;
+        self.budget.release(std::mem::take(&mut self.held.1));
     }
 
     /// Imagen de la ultima [`Self::snapshot`] (RGBA8, abajo primero), si el contexto sigue vivo.

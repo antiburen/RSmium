@@ -106,17 +106,15 @@ impl BrowserWindow {
             (Some(_), Some(page), Some(_)) => videos
                 .iter()
                 .filter_map(|v| {
+                    // Desplazada a la ventana, una caja que el proceso de GPU no aceptaria haria
+                    // rechazar la presentacion entera: ese video no va por la GPU.
+                    let dest = Some(offset(v.dest)).filter(rsm_protocol::Rect::is_sane)?;
                     let (stream, frame) = sh.procs.media.gpu_layer(page, v.player)?;
                     let a = offset(v.area);
                     let area = SRect::new(a.x, a.y, a.width, a.height).intersect(&port)?;
                     Some((
                         v.player,
-                        rsm_protocol::gpu::VideoLayer {
-                            stream,
-                            frame,
-                            dest: offset(v.dest),
-                            area: rsm_protocol::Rect::new(area.x, area.y, area.width, area.height),
-                        },
+                        rsm_protocol::gpu::VideoLayer { stream, frame, dest, area: rsm_protocol::Rect::new(area.x, area.y, area.width, area.height) },
                     ))
                 })
                 .collect(),
@@ -130,9 +128,10 @@ impl BrowserWindow {
                 .gl_layers(page)
                 .into_iter()
                 .filter_map(|(context, l)| {
+                    let dest = Some(offset(l.dest)).filter(rsm_protocol::Rect::is_sane)?;
                     let a = offset(l.area);
                     let area = SRect::new(a.x, a.y, a.width, a.height).intersect(&port)?;
-                    Some(rsm_protocol::gpu::GlLayer { context, dest: offset(l.dest), area: rsm_protocol::Rect::new(area.x, area.y, area.width, area.height) })
+                    Some(rsm_protocol::gpu::GlLayer { context, dest, area: rsm_protocol::Rect::new(area.x, area.y, area.width, area.height) })
                 })
                 .collect(),
             _ => Vec::new(),

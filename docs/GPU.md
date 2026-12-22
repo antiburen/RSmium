@@ -432,7 +432,18 @@ proceso de GPU: rsm_webgl_gpu::Server por contexto, sobre el mismo dispositivo y
 - Incógnito usa su propio proceso de GPU. Un contexto del proceso anterior a una caída no se reutiliza: la página lo
   pierde y, si cancela el evento, lo restaura en el nuevo.
 - Memoria: 1 GiB de buffers, texturas y renderbuffers por contexto (`MAX_CONTEXT_BYTES`), 16 contextos por página y el
-  límite de memoria del proceso de GPU.
+  límite de memoria del proceso de GPU. Los lienzos por defecto y las imágenes presentadas de la capa de todos los
+  contextos del proceso comparten un presupuesto de 2 GiB (`rsm_webgl_gpu::Budget`): el lienzo por defecto siempre
+  cuenta; si la imagen presentada no cabe, `Snapshot` responde `NoPixels` y el lienzo sigue por la lectura de siempre.
+- Al cambiar de documento (la página o un marco), el navegador cierra en el proceso de GPU los contextos del
+  documento anterior (`retire_gl`): no siguen ocupando memoria ni contando para los 16 de la página.
+- Vídeo en WebGL: `VideoTexture` (copia de GPU a GPU del fotograma a una textura) solo se resuelve para un vídeo de la
+  página o con CORS (`MediaHub::gpu_texture_frame`); de otro origen sin CORS (respuesta opaca) el navegador no da el
+  fotograma aunque un renderer comprometido lo pida (la página ya recibe `SecurityError`). `VideoPixels` (los píxeles
+  para el lienzo 2D, que los dibuja y queda contaminado) sí los da, como Chrome. **Límite conocido del modelo, no un
+  agujero:** como en Chrome, donde ORB deja pasar los medios de otro origen al renderer, un renderer comprometido puede
+  llegar a los píxeles de un vídeo sin CORS que su página reproduce (por `VideoPixels`, o directamente con el vídeo por
+  software, cuyos fotogramas ya recibe para pintarlos). Lo que protege a la página honesta es el lienzo contaminado.
 - **Capa de composición (hecha).** Un lienzo opaco (`alpha: false`) de un `<canvas>`, con la ventana presentando por
   el proceso de GPU, no se lee: al acabar cada tarea que lo dibujó, el renderer manda `Request::Snapshot`, el proceso
   de GPU copia el lienzo por defecto a una textura propia del contexto (lo presentado; sin `preserveDrawingBuffer`
@@ -441,7 +452,10 @@ proceso de GPU: rsm_webgl_gpu::Server por contexto, sobre el mismo dispositivo y
   y el navegador lo pasa como `GlLayer` en `ToGpu::Present`, que lo compone encima de los vídeos y debajo de la
   página (volteado, con alfa 1). Al reenviar un `Snapshot` el navegador vuelve a presentar aunque la página no cambie
   (`PageEvent::GlFrame`).
-  - Seguridad: el renderer solo nombra sus números de contexto; el navegador los traduce a los del proceso de GPU solo
+  - Seguridad: el hueco solo se abre si cabe en lo que el navegador acepta (lado de 16384 como mucho y origen dentro
+    de -16384..=32768, `hole_fits`); si no, el lienzo o el vídeo se pinta en la página, y un hueco que al desplazarse
+    sale de ahí no se nombra. El navegador tampoco pasa al proceso de GPU un destino que, ya en la ventana, no aceptaría
+    (si no, rechazaría la presentación entera). El renderer solo nombra sus números de contexto; el navegador los traduce a los del proceso de GPU solo
     para contextos de esa página, de ese renderer, del perfil y del proceso de GPU actuales y no perdidos
     (`GlRoutes::layers`), y recorta la parte visible a la de la página. El proceso de GPU solo compone un contexto
     suyo, vivo, opaco y con algo presentado (`Server::layer`), una textura RGBA8 de un nivel, sin multimuestreo y de

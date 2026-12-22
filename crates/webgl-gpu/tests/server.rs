@@ -101,6 +101,42 @@ fn ask(s: &mut Server, r: Request) -> Reply {
     Reply::decode(&s.handle(&r.encode())).unwrap()
 }
 
+/// La memoria de video de los lienzos (por defecto y presentado) de los contextos que comparten
+/// un presupuesto tiene tope: si la imagen presentada no cabe, `Snapshot` responde `NoPixels` (el
+/// lienzo sigue por la lectura de siempre). Lo que suelta un contexto (reiniciado, cerrado o de
+/// otro tamano) vuelve a estar disponible.
+#[test]
+fn snapshot_respects_the_video_memory_budget() {
+    // 4x2 RGBA son 32 bytes: caben el lienzo y la imagen de uno (64) y el lienzo de otro (96).
+    let budget = rsm_webgl_gpu::Budget::new(100);
+    let mut a = Server::with_budget(Driver::Warp, budget.clone());
+    let mut b = Server::with_budget(Driver::Warp, budget.clone());
+    let init = Cmd::Init { attrs: Attrs { alpha: false, ..Attrs::default() }, width: 4, height: 2 };
+    assert!(send(&mut a, std::slice::from_ref(&init)));
+    assert_eq!(ask(&mut a, Request::Snapshot), Reply::Ok);
+    assert_eq!(budget.used(), 64);
+    assert!(send(&mut b, std::slice::from_ref(&init)));
+    assert_eq!(budget.used(), 96, "el lienzo por defecto siempre cuenta");
+    assert_eq!(ask(&mut b, Request::Snapshot), Reply::NoPixels);
+    assert!(b.layer().is_none());
+    assert_eq!(budget.used(), 96);
+    // Presentar otra vez con la imagen ya hecha no pide mas.
+    assert_eq!(ask(&mut a, Request::Snapshot), Reply::Ok);
+    assert_eq!(budget.used(), 96);
+    // Reiniciado, `a` lo suelta todo y `b` ya cabe.
+    assert_eq!(ask(&mut a, Request::Reset), Reply::Ok);
+    assert_eq!(budget.used(), 32);
+    assert_eq!(ask(&mut b, Request::Snapshot), Reply::Ok);
+    assert!(b.layer().is_some());
+    assert_eq!(budget.used(), 64);
+    // Otro tamano suelta la imagen presentada y cuenta el lienzo nuevo (8x2: 64).
+    assert!(send(&mut b, &[Cmd::Resize { width: 8, height: 2 }]));
+    assert_eq!(budget.used(), 64);
+    drop(b);
+    assert_eq!(budget.used(), 0, "cerrar un contexto lo suelta todo");
+    drop(a);
+}
+
 /// `Snapshot` presenta sin leer: la imagen queda como capa (solo de un lienzo opaco), `Shown` la
 /// lee por franjas y, sin `preserveDrawingBuffer`, el lienzo queda borrado. Un cambio de tamano
 /// cambia la capa; perder el contexto o reiniciarlo la quita.
@@ -118,14 +154,20 @@ fn snapshot_feeds_the_layer() {
         Reply::Pixels { width: 4, height: 1, data, .. } => assert_eq!(data, [255, 128, 0, 255].repeat(4)),
         o => panic!("{o:?}"),
     }
+    // Una franja que pasa del alto se recorta a el; una que empieza fuera no da nada.
+    assert!(matches!(ask(&mut s, Request::Shown { y: 1, h: 5 }), Reply::Pixels { width: 4, height: 1, .. }));
+    assert_eq!(ask(&mut s, Request::Shown { y: 2, h: 1 }), Reply::NoPixels);
     // Presentado: el lienzo por defecto vuelve a negro opaco; la capa sigue con lo presentado.
     match ask(&mut s, Request::ReadPixels { x: 0, y: 0, w: 1, h: 1 }) {
         Reply::Pixels { data, .. } => assert_eq!(data, [0, 0, 0, 255]),
         o => panic!("{o:?}"),
     }
     assert!(matches!(ask(&mut s, Request::Shown { y: 0, h: 1 }), Reply::Pixels { data, .. } if data[..4] == [255, 128, 0, 255]));
-    // Otro tamano: la capa es la nueva imagen entera.
+    // Otro tamano: la imagen presentada (del tamano anterior) ya no es capa hasta presentar de
+    // nuevo; luego, la nueva imagen entera.
     assert!(send(&mut s, &[Cmd::Resize { width: 8, height: 3 }, Cmd::Clear(COLOR_BUFFER_BIT)]));
+    assert!(s.layer().is_none(), "tras cambiar de tamano, sin capa vieja");
+    assert_eq!(ask(&mut s, Request::Shown { y: 0, h: 1 }), Reply::NoPixels);
     assert_eq!(ask(&mut s, Request::Snapshot), Reply::Ok);
     assert_eq!(s.layer().map(|t| (t.desc().width, t.desc().height)), Some((8, 3)));
     // Una franja enorme de una vez no se lee.

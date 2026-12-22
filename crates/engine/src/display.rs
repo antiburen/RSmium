@@ -302,6 +302,11 @@ impl Recorder {
         if !t.is_axis_aligned() || !self.layers.is_empty() || self.videos.iter().filter(|h| h.gl == gl).count() >= 16 {
             return false;
         }
+        // Lo que el navegador acepta de un hueco (`rsm_protocol::Rect::is_sane`): uno mas grande
+        // o mas lejos se pinta en la pagina, sin hueco.
+        if !hole_fits(&t.map_rect(&dest).round_out()) {
+            return false;
+        }
         let seen = dest.intersect(&frame);
         let mut h = Hash::new(if gl { 22 } else { 21 });
         h.u(player).size(&dest).f(dest.x - seen.x).f(dest.y - seen.y).radii(&radii);
@@ -723,6 +728,15 @@ impl Zones {
     }
 }
 
+/// Lado mayor de un hueco y alcance de su origen: los de `rsm_protocol::MAX_SIDE`.
+pub(crate) const HOLE_MAX_SIDE: i32 = 16_384;
+
+/// `r` (en el dispositivo) cabe en lo que el navegador acepta de un hueco.
+pub(crate) fn hole_fits(r: &IRect) -> bool {
+    let side = HOLE_MAX_SIDE;
+    (0..=side).contains(&r.w) && (0..=side).contains(&r.h) && (-side..=2 * side).contains(&r.x) && (-side..=2 * side).contains(&r.y)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -758,6 +772,30 @@ mod tests {
         assert_eq!(v.len(), 1);
         assert_eq!(v[0].dest, Rect::new(10.0, 10.0, 80.0, 40.0));
         assert_eq!(v[0].area, IRect::new(10, 10, 80, 40));
+    }
+
+    /// Un hueco que el navegador no aceptaria (mas de 16384 de lado, o con el origen demasiado
+    /// lejos) no se abre: el lienzo o el video se pinta en la pagina. Uno que solo asoma en
+    /// parte, si.
+    #[test]
+    fn oversized_holes_are_not_opened() {
+        let view = Rect::new(0.0, 0.0, 100.0, 100.0);
+        let mut r = Recorder::new(view, view, Color::WHITE);
+        let wide = Rect::new(0.0, 0.0, 20_000.0, 300.0);
+        assert!(!r.gl_hole(1, wide, wide, Radii::default()));
+        assert!(!r.hole(2, wide, wide, Radii::default()));
+        let far = Rect::new(-17_000.0, 0.0, 17_050.0, 50.0);
+        assert!(!r.gl_hole(3, far, far, Radii::default()));
+        // Con escala, lo que cuenta es el tamano en el dispositivo.
+        r.push_transform(Transform::scale(2.0, 2.0));
+        let half = Rect::new(0.0, 0.0, 9_000.0, 50.0);
+        assert!(!r.gl_hole(4, half, half, Radii::default()));
+        r.pop();
+        let edge = Rect::new(-16_000.0, 0.0, 16_384.0, 50.0);
+        assert!(r.gl_hole(5, edge, edge, Radii::default()));
+        assert!(r.hole(6, Rect::new(0.0, 0.0, 16_384.0, 16_384.0), view, Radii::default()));
+        let v = r.finish().videos;
+        assert_eq!(v.iter().map(|h| h.player).collect::<Vec<_>>(), [5, 6]);
     }
 
     #[test]

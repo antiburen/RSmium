@@ -670,6 +670,7 @@ impl Processes {
         let policy_url = if matches!(ctx.url.scheme(), "http" | "https") { ctx.url.clone() } else { parent_url.clone() };
         let enabled = scripts_allowed && self.scripts.allows(&policy_url);
         self.media.close_page(page);
+        self.retire_gl(page);
         self.ports.forget(page);
         self.idb.gone(|c| c.page == page);
         self.cache.gone(|c| c.page == page);

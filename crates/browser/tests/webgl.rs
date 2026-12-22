@@ -113,6 +113,22 @@ window.grow = () => { c.width = 500; c.height = 300; n = 0; label = 'grande'; };
 window.lose = () => gl.getExtension('WEBGL_lose_context').loseContext();
 </script></body>"#;
 
+/// Seis contextos WebGL vivos a la vez: deja `varios?<consulta>:<n>` con cuantos borran y leen bien (sin
+/// perderse).
+const MANY_PAGE: &str = r#"<!doctype html><body><script>
+const live = [];
+let ok = 0;
+for (let i = 0; i < 6; i++) {
+  const c = document.createElement('canvas'); c.width = c.height = 4;
+  const gl = c.getContext('webgl'); if (!gl) continue;
+  live.push(gl);
+  gl.clearColor(0, 1, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT);
+  const px = new Uint8Array(4); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+  if (!gl.isContextLost() && px[1] === 255) ok++;
+}
+document.title = 'varios' + location.search + ':' + ok;
+</script></body>"#;
+
 fn server() -> u16 {
     use std::io::{Read, Write};
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -129,7 +145,13 @@ fn server() -> u16 {
                         Ok(n) => buf.extend_from_slice(&b[..n]),
                     }
                 }
-                let page = if buf.starts_with(b"GET /capa") { LAYER_PAGE } else { PAGE };
+                let page = if buf.starts_with(b"GET /varios") {
+                    MANY_PAGE
+                } else if buf.starts_with(b"GET /capa") {
+                    LAYER_PAGE
+                } else {
+                    PAGE
+                };
                 let head = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", page.len());
                 let _ = s.write_all(head.as_bytes()).and_then(|_| s.write_all(page.as_bytes()));
             });
@@ -287,12 +309,39 @@ fn opaque_canvas_is_a_gpu_layer() {
     let gpu = std::fs::read_to_string(o.dir.join("gpu.txt")).unwrap_or_default();
     let layers: Vec<&str> = gpu.lines().filter(|l| l.starts_with("lienzos_gpu ")).collect();
     assert_eq!(layers, ["lienzos_gpu 1", "lienzos_gpu 0"], "{gpu}");
+    // Cada presentacion del lienzo, aunque la pagina no cambie, vuelve a presentar la ventana.
+    let frames = gpu.lines().find_map(|l| l.strip_prefix("presentaciones_lienzo ")).and_then(|n| n.parse::<u64>().ok());
+    assert!(frames.is_some_and(|n| n >= 1), "{gpu}");
     assert_eq!(o.titles(), vec!["capa:copia-255-0-0".to_string()], "drawImage del lienzo entre fotogramas: lo presentado");
     let (a, b, c) = (o.red_pixels("a.png"), o.red_pixels("b.png"), o.red_pixels("c.png"));
     // 200x200 CSS, luego 500x300 (con la escala de la pantalla, por lo menos eso).
     assert!(a >= 30_000, "a.png: {a} pixeles rojos");
     assert!(b >= 120_000, "b.png, tras crecer: {b} pixeles rojos");
     assert!(c < 1_000, "c.png, perdido: {c} pixeles rojos");
+}
+
+/// Al cambiar de documento en la misma pagina (`location.replace`: sin cache de ida y vuelta, la
+/// pagina y su renderer se reutilizan), sus contextos WebGL se cierran en el proceso de GPU: no
+/// siguen contando para el tope de la pagina (16). Cuatro documentos de seis contextos cada uno
+/// tienen los seis.
+#[test]
+fn contexts_of_previous_documents_are_closed() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    if !hardware() {
+        println!("OMITIDA: sin GPU de hardware");
+        return;
+    }
+    let port = server();
+    let mut s = format!("esperar_gpu\nnavegar http://127.0.0.1:{port}/varios?0\nesperar_carga\nesperar_titulo varios?0: 180\ntitulo titulos.txt\n");
+    for i in 1..4 {
+        s.push_str(&format!("js location.replace('/varios?{i}')\nesperar_titulo varios?{i}: 180\ntitulo titulos.txt\n"));
+    }
+    s.push_str("salir\n");
+    let o = run("varios", &s, None, false);
+    assert_eq!(o.code, 0);
+    assert_eq!(o.titles(), (0..4).map(|i| format!("varios?{i}:6")).collect::<Vec<_>>());
 }
 
 #[test]
@@ -609,8 +658,17 @@ fn video_page_server(data: Vec<u8>) -> u16 {
                     .lines()
                     .find_map(|l| l.to_ascii_lowercase().strip_prefix("range: bytes=").map(str::to_string))
                     .and_then(|r| r.split('-').next()?.parse::<usize>().ok());
+                // `/mezcla/<puerto>/...`: su propio video y el de otro origen (`<puerto>`), sin CORS.
+                let mixed = path.strip_prefix("/mezcla/").and_then(|r| r.split('/').next()).map(|p| {
+                    format!(
+                        "<!doctype html><body style=margin:0><video src=/v.mp4 autoplay muted loop width=64 height=64></video>\
+                         <video src=http://127.0.0.1:{p}/v.mp4 autoplay muted loop width=64 height=64></video>"
+                    )
+                });
                 let (ct, body): (&str, &[u8]) = if path == "/v.mp4" {
                     ("video/mp4", &data[..])
+                } else if let Some(m) = &mixed {
+                    ("text/html; charset=utf-8", m.as_bytes())
                 } else if path.starts_with("/propio") {
                     // Control: una pagina con su propio video que tambien sondea.
                     ("text/html; charset=utf-8", VIDEO_PAGE.as_bytes())
@@ -982,6 +1040,38 @@ fn other_pages_cannot_read_a_gpu_video() {
     // El video de la victima seguia en la GPU mientras tanto (si no, la sonda no probaria nada).
     let gpu = std::fs::read_to_string(o.dir.join("gpu.txt")).unwrap_or_default();
     assert!(gpu.contains("videos_gpu 1"), "{gpu}");
+}
+
+/// Un video de otro origen sin CORS (respuesta opaca) que la pagina reproduce en la GPU no se
+/// copia a una textura WebGL aunque su renderer lo pida directamente (como uno comprometido, sin
+/// el `SecurityError` de la pagina): el navegador no da su fotograma. El suyo, en la misma pagina
+/// y a la vez, si (control: la sonda veria una fuga). Sus pixeles si se dan, como en Chrome: el
+/// lienzo 2D lo dibuja (y queda contaminado); ver docs/GPU.md.
+#[test]
+fn cross_origin_gpu_video_cannot_be_read() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    if !hardware() {
+        println!("OMITIDA: sin GPU de hardware");
+        return;
+    }
+    let page = video_page_server(quadrants_clip("propio"));
+    let foreign = video_page_server(quadrants_clip("ajeno"));
+    let s = format!(
+        "esperar_gpu\nnavegar http://127.0.0.1:{page}/mezcla/{foreign}/sonda-video\nesperar_carga\nesperar_video_gpu 2\ngpu gpu.txt\n\
+         esperar_titulo sonda: 300\ntitulo titulos.txt\ngpu gpu.txt\nsalir\n"
+    );
+    let env = vec![("RSM_PRUEBA_SONDA_VIDEO".into(), "1".into())];
+    let o = run_env("video-ajeno", &s, None, false, env);
+    assert_eq!(o.code, 0);
+    let t = o.titles();
+    println!("{t:?}");
+    assert_eq!(t.len(), 1, "{t:?}");
+    // Tras leer el suyo, diez vueltas mas: textura solo del suyo; pixeles de los dos; todo contesta.
+    assert!(t[0].ends_with(" tras 1 2 0"), "textura solo de su propio video: {}", t[0]);
+    let gpu = std::fs::read_to_string(o.dir.join("gpu.txt")).unwrap_or_default();
+    assert_eq!(gpu.matches("videos_gpu 2").count(), 2, "los dos videos en la GPU mientras tanto: {gpu}");
 }
 
 /// Regresion (la inestabilidad de `without_gpu_webgl_does_not_exist` bajo carga): si lanzar el

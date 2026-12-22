@@ -978,11 +978,13 @@ impl PageEngine for Engine {
                 && let Some(link) = super::webgl::link()
             {
                 let page = host.page();
-                let control = response.url.contains("/propio/");
+                // `/propio/`: con su video; `/mezcla/`: con el suyo y otro de otro origen sin CORS.
+                let mixed = response.url.contains("/mezcla/");
+                let control = mixed || response.url.contains("/propio/");
                 std::thread::spawn(move || {
                     // Despues de que el documento ponga su propio titulo.
                     std::thread::sleep(std::time::Duration::from_secs(3));
-                    link.probe_foreign_videos(page, doc, control);
+                    link.probe_foreign_videos(page, doc, control, if mixed { 10 } else { 0 });
                 });
             }
             s.out.clear();

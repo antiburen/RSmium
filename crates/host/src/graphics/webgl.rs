@@ -65,6 +65,11 @@ impl GlRoutes {
             .collect()
     }
 
+    /// Contextos abiertos de la pagina: (numero en el proceso de GPU, renderer, contexto).
+    fn of_page(&self, page: PageId) -> Vec<(u32, u32, u32)> {
+        self.by_gid.iter().filter(|(_, c)| c.page == page).map(|(g, c)| (*g, c.host, c.ctx)).collect()
+    }
+
     /// La pagina tiene una lectura de fotograma de video sin contestar.
     fn video_read_pending(&self, host: u32, page: PageId) -> bool {
         self.by_gid.values().any(|c| c.host == host && c.page == page && c.video_pending)
@@ -136,7 +141,7 @@ impl Processes {
         if matches!(data.first(), Some(5 | 6)) {
             let resolved = match Request::decode(&data) {
                 Ok(Request::VideoTexture { player, target, level, flip }) => {
-                    self.media.gpu_frame(page, player).map(|(stream, frame)| Request::VideoTextureAt { stream, frame, target, level, flip })
+                    self.media.gpu_texture_frame(page, player).map(|(stream, frame)| Request::VideoTextureAt { stream, frame, target, level, flip })
                 }
                 Ok(Request::VideoPixels { player }) => {
                     // Cada lectura cuesta un dibujo y una copia sincrona en la GPU compartida: como
@@ -288,6 +293,25 @@ impl Processes {
         }
     }
 
+    /// La pagina cambio de documento: los contextos del anterior se cierran en el proceso de GPU
+    /// (si no, seguirian ocupando memoria y contando para [`MAX_GL_PER_PAGE`]). Su renderer
+    /// recibe contexto perdido: el documento viejo podia estar esperando una respuesta.
+    pub(crate) fn retire_gl(&mut self, page: PageId) {
+        for (g, host, ctx) in self.gl.of_page(page) {
+            self.close_gl(g);
+            self.gl_unanswerable(host, ctx);
+        }
+        self.gl.lost.retain(|k| k.1 != page);
+        let waiting = std::mem::take(&mut self.gl.waiting);
+        for w in waiting {
+            if w.1 == page {
+                self.gl_unanswerable(w.0, w.2);
+            } else {
+                self.gl.waiting.push(w);
+            }
+        }
+    }
+
     /// Cierra los contextos de paginas que ya no existen o cambiaron de renderer. Su renderer
     /// recibe contexto perdido: podia estar esperando una respuesta que ya no llegara.
     pub(crate) fn sweep_gl(&mut self) {
@@ -305,6 +329,20 @@ impl Processes {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Los contextos de una pagina son solo los suyos, de cualquier renderer.
+    #[test]
+    fn contexts_of_a_page() {
+        let mut r = GlRoutes::default();
+        let client = |host, page, ctx| Client { host, page, ctx, incognito: false, epoch: 1, video_pending: false };
+        r.by_gid.insert(1, client(1, 10, 3));
+        r.by_gid.insert(2, client(1, 11, 4));
+        r.by_gid.insert(3, client(2, 10, VIDEO_PIXELS_CTX));
+        let mut of = r.of_page(10);
+        of.sort();
+        assert_eq!(of, [(1, 1, 3), (3, 2, VIDEO_PIXELS_CTX)]);
+        assert!(r.of_page(12).is_empty());
+    }
 
     /// Como mucho una lectura de video en vuelo por pagina: la siguiente no llega a la GPU.
     #[test]

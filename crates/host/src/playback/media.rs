@@ -151,6 +151,12 @@ pub(crate) struct Player {
     pub opaque: Mutex<Option<bool>>,
 }
 
+/// Un video con ese origen de respuesta puede ir a una textura WebGL: solo si se sabe que no fue
+/// opaca.
+fn texturable(opaque: Option<bool>) -> bool {
+    opaque == Some(false)
+}
+
 /// Ultimo valor de cada orden que llego antes de tiempo.
 #[derive(Default)]
 pub(crate) struct Early {
@@ -955,7 +961,8 @@ impl MediaHub {
             gpu_only: AtomicBool::new(false),
             gpu_unwanted: Mutex::new(None),
             gpu_switched: Mutex::new(Some(Instant::now())),
-            opaque: Mutex::new(None),
+            // Los datos los da la propia pagina.
+            opaque: Mutex::new(Some(false)),
         });
         {
             let mut g = lock(&inner.players);
@@ -999,6 +1006,19 @@ impl MediaHub {
         }
         let f = (*lock(&p.gpu_frame))?;
         Some((p.key, f))
+    }
+
+    /// Como [`Self::gpu_frame`], para copiarlo a una textura WebGL: solo un video de la pagina o
+    /// con CORS. De otro origen sin el (respuesta opaca), o sin saberlo aun, no se da: la pagina
+    /// ya no lo pide (`texImage2D` de un video contaminado es un `SecurityError`), pero un renderer
+    /// comprometido si podria, y luego leer la textura. Sus pixeles para el lienzo 2D si se dan
+    /// (ver docs/GPU.md).
+    pub fn gpu_texture_frame(&self, page: PageId, id: PlayerId) -> Option<(u32, u32)> {
+        let p = self.find(page, id)?;
+        if !texturable(*lock(&p.opaque)) {
+            return None;
+        }
+        self.gpu_frame(page, id)
     }
 
     fn find(&self, page: PageId, id: PlayerId) -> Option<Arc<Player>> {

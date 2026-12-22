@@ -280,6 +280,27 @@ mod tests {
                 videos: vec![],
                 gl: vec![GlLayer { dest: Rect::new(0, 0, 0, 10), ..gl }],
             },
+            // Una zona visible imposible, en un lienzo o en un video.
+            ToGpu::Present {
+                surface: 1,
+                seq: 3,
+                width: 800,
+                height: 600,
+                full: false,
+                damage: vec![],
+                videos: vec![],
+                gl: vec![GlLayer { area: Rect::new(0, 0, -1, 10), ..gl }],
+            },
+            ToGpu::Present {
+                surface: 1,
+                seq: 3,
+                width: 800,
+                height: 600,
+                full: false,
+                damage: vec![],
+                videos: vec![VideoLayer { area: Rect::new(0, 99_999, 5, 5), ..layer }],
+                gl: vec![],
+            },
             ToGpu::VideoPacket { stream: 4, generation: 0, time: -1, duration: 0, key: true, data: Bytes(vec![1]) },
             ToGpu::VideoOpen { stream: 4, codec: VIDEO_CODEC_H264, width: 100_000, height: 1080, config: Bytes(vec![]) },
         ] {
