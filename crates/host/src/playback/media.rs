@@ -356,8 +356,7 @@ impl Player {
     /// solo pide el fotograma al proceso de GPU cuando esta alli). Al dejarla se olvida el
     /// fotograma. Devuelve si estaba activo o tenia fotograma.
     fn set_gpu(&self, on: bool) -> bool {
-        let had_frame = if on { false } else { lock(&self.gpu_frame).take().is_some() };
-        let was = self.gpu_active.swap(on, Ordering::AcqRel);
+        let (was, had_frame) = switch_gpu(&self.gpu_active, &self.gpu_frame, on);
         if was != on {
             self.tell(MediaEvent::Decoder { gpu: on });
         }
@@ -390,6 +389,26 @@ impl Player {
 
 /// Numero del proximo proceso de medios: cada uno tiene el suyo, nunca repetido.
 static NEXT_PROCESS: AtomicU64 = AtomicU64::new(1);
+
+/// Marca si el video se decodifica en la GPU (al dejarla se olvida el fotograma). Devuelve si
+/// estaba y si tenia fotograma. Con el candado del fotograma: [`show_on_gpu`] no lo fija a medias.
+fn switch_gpu(active: &AtomicBool, shown: &Mutex<Option<u32>>, on: bool) -> (bool, bool) {
+    let mut frame = lock(shown);
+    let had = !on && frame.take().is_some();
+    (active.swap(on, Ordering::AcqRel), had)
+}
+
+/// Fotograma que el reproductor dice que toca. Falso si el video ya no esta en la GPU: es uno que
+/// venia en camino, su flujo se cerro, y componerlo dejaria un hueco donde va la imagen por
+/// software.
+fn show_on_gpu(active: &AtomicBool, shown: &Mutex<Option<u32>>, frame: u32) -> bool {
+    let mut slot = lock(shown);
+    let on = active.load(Ordering::Acquire);
+    if on {
+        *slot = Some(frame);
+    }
+    on
+}
 
 /// Lo que ocupa `key` en `map` es el proceso `id`.
 fn is_current<K: Eq + std::hash::Hash, T>(map: &HashMap<K, T>, key: &K, id: u64, id_of: impl Fn(&T) -> u64) -> bool {
@@ -811,13 +830,15 @@ impl Inner {
                 self.to_gpu(&p, ToGpu::VideoClose { stream: key });
             }
             F::GpuShow { frame, .. } => {
+                if !show_on_gpu(&p.gpu_active, &p.gpu_frame, frame) {
+                    return;
+                }
                 count(2);
                 // El anterior sigue en pantalla hasta la proxima presentacion: el proceso de GPU
                 // conserva el que se muestra aunque se suelte.
                 if frame > 1 {
                     self.to_gpu(&p, ToGpu::VideoRelease { stream: key, frame: frame - 1 });
                 }
-                *lock(&p.gpu_frame) = Some(frame);
                 (self.listener)(HubEvent::Frame { page: p.page });
             }
             F::Hello { .. } | F::Formats { .. } => {}
@@ -1810,6 +1831,22 @@ mod tests {
 
     /// Solo un video que se sabe no opaco va a una textura WebGL: ni uno opaco ni uno del que aun
     /// no se sabe (la respuesta no ha llegado).
+    /// El proceso de medios aun no se entero de que el video dejo la GPU y manda otro `GpuShow`:
+    /// no vuelve a dejar un fotograma que componer (se veia negro donde iba el video).
+    #[test]
+    fn a_late_gpu_show_is_ignored() {
+        let (active, shown) = (AtomicBool::new(false), Mutex::new(None));
+        assert_eq!(switch_gpu(&active, &shown, true), (false, false));
+        assert!(show_on_gpu(&active, &shown, 1));
+        assert_eq!(switch_gpu(&active, &shown, false), (true, true));
+        assert!(!show_on_gpu(&active, &shown, 2));
+        assert_eq!(*lock(&shown), None);
+        // De vuelta en la GPU, los de despues si cuentan.
+        switch_gpu(&active, &shown, true);
+        assert!(show_on_gpu(&active, &shown, 1));
+        assert_eq!(*lock(&shown), Some(1));
+    }
+
     #[test]
     fn only_known_non_opaque_videos_are_texturable() {
         assert!(texturable(Some(false)));
