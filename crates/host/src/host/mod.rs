@@ -2431,23 +2431,9 @@ impl Processes {
                     f.cancel.cancel();
                 }
             }
-<<<<<<< HEAD
-            B::ClipboardWrite { command_id, text, .. } => {
-                if p.pending_edit.take().is_some_and(|(id, t)| id == command_id && t.elapsed() < self.cfg.user_activation) {
-                    out.push(PageEvent::Clipboard { page: top, text });
-                }
-            }
-||||||| bb54b51a
-            B::ClipboardWrite { command_id, text, .. } => {
-                if p.pending_edit.take().is_some_and(|(id, t)| id == command_id && t.elapsed() < USER_ACTIVATION) {
-                    out.push(PageEvent::Clipboard { page: top, text });
-                }
-            }
-=======
             B::ClipboardWrite { command_id, request, data, .. } => self.on_clipboard_write(page, command_id, request, data, out),
             B::ClipboardPixels { data, .. } => self.on_clipboard_pixels(page, &data.0),
             B::ClipboardRead { request, image, .. } => self.on_clipboard_read(page, request, image, out),
->>>>>>> lote7
             B::SameDocumentNavigation { url, replace, .. } => {
                 let Some(ctx) = p.ctx.as_mut() else { return };
                 let Ok(url) = Url::parse(&url) else { return };
