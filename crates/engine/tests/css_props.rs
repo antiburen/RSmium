@@ -292,3 +292,34 @@ fn containment_does_not_apply_without_a_box_or_to_table_parts() {
     t.js("b.style.contain = 'none'");
     assert_eq!(t.js("document.elementFromPoint(100, b.offsetTop + 5) === b.firstChild"), "true");
 }
+
+#[test]
+fn specified_values_keep_colour_keywords_and_functions() {
+    let mut t = page("<div id=d></div><style>a{color:RED;border-top:1px solid blue}</style>");
+    // (declarado, especificado, calculado), como Chrome 159.
+    let cases = [
+        ("red", "red", "rgb(255, 0, 0)"),
+        ("RED", "red", "rgb(255, 0, 0)"),
+        ("Transparent", "transparent", "rgba(0, 0, 0, 0)"),
+        ("currentColor", "currentcolor", "rgb(0, 0, 0)"),
+        ("CanvasText", "canvastext", "rgb(0, 0, 0)"),
+        ("grey", "grey", "rgb(128, 128, 128)"),
+        ("#F00", "rgb(255, 0, 0)", "rgb(255, 0, 0)"),
+        ("rgb(from red r g b)", "rgb(from red r g b)", "color(srgb 1 0 0)"),
+        ("RGB( FROM  Red   r g b )", "rgb(from red r g b)", "color(srgb 1 0 0)"),
+        ("rgb(from #ff0000 r g b / 50%)", "rgb(from rgb(255, 0, 0) r g b / 50%)", "color(srgb 1 0 0 / 0.5)"),
+        ("color-mix(in srgb, red, blue)", "color-mix(in srgb, red, blue)", "color(srgb 0.5 0 0.5)"),
+        ("light-dark(red, blue)", "light-dark(red, blue)", "rgb(255, 0, 0)"),
+    ];
+    for (declared, specified, computed) in cases {
+        let read = t.js(&format!("d.style.color = '{declared}'; d.style.color + ' | ' + getComputedStyle(d).color"));
+        assert_eq!(read, format!("{specified} | {computed}"), "{declared}");
+    }
+    t.js("d.style.cssText = 'box-shadow: 1px 1px red; background-image: linear-gradient(red, transparent); fill: red'");
+    assert_eq!(t.js("d.getAttribute('style')"), "box-shadow: red 1px 1px 0px; background-image: linear-gradient(red, transparent); fill: red;");
+    assert_eq!(
+        t.js("var c = getComputedStyle(d); c.backgroundImage + ' | ' + c.boxShadow"),
+        "linear-gradient(rgb(255, 0, 0), rgba(0, 0, 0, 0)) | rgb(255, 0, 0) 1px 1px 0px"
+    );
+    assert_eq!(t.js("document.styleSheets[0].cssRules[0].cssText"), "a { color: red; border-top: 1px solid blue; }");
+}

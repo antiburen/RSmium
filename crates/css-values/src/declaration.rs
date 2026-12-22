@@ -1,5 +1,6 @@
 //! Declaraciones y bloques de declaraciones, con la parte de CSSOM que los lee y modifica.
 
+use crate::color::{Specified, system_keyword};
 use crate::context::Ctx;
 use crate::custom::references;
 use crate::parser::Parser;
@@ -305,7 +306,8 @@ impl Value {
             Self::Wide(k) => out.push_str(k.as_str()),
             Self::Parsed(v) => v.write(out),
             // La longhand de un shorthand pendiente no tiene texto propio.
-            Self::Raw(r) if r.shorthand.is_none() => out.push_str(&r.text),
+            // Un color del sistema se guarda sin resolver, y se lee en minusculas.
+            Self::Raw(r) if r.shorthand.is_none() => out.push_str(system_keyword(&r.text).unwrap_or(&r.text)),
             Self::Raw(_) => {}
         }
     }
@@ -386,6 +388,7 @@ impl DeclarationBlock {
     }
 
     fn shorthand_value(&self, sh: ShorthandId) -> Option<String> {
+        let _specified = Specified::begin();
         let parts = self.shorthand_parts(sh)?;
         let first = &parts[0].value;
         match first {
@@ -403,6 +406,7 @@ impl DeclarationBlock {
 
     /// `getPropertyValue()`: cadena vacia si la propiedad no esta declarada.
     pub fn property_value(&self, name: &str) -> String {
+        let _specified = Specified::begin();
         let mut out = String::new();
         match PropertyId::parse(name) {
             Some(PropertyId::Shorthand(s)) => return self.shorthand_value(s).unwrap_or_default(),
@@ -484,6 +488,7 @@ impl DeclarationBlock {
 
     /// `cssText`: agrupa en shorthands las longhands que pueden expresarse juntas.
     pub fn css_text(&self) -> String {
+        let _specified = Specified::begin();
         thread_local! {
             static CONTAINING: HashMap<LonghandId, Vec<ShorthandId>> = {
                 let mut all: Vec<ShorthandId> =

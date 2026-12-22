@@ -1914,7 +1914,7 @@ impl StyleEngine {
         let (v, n) = (d.visited.as_ref()?, &d.style);
         let pick = |get: fn(&ComputedStyle) -> &crate::color::Color| {
             let visited = v.resolve_color(get(v));
-            AbsColor { alpha: n.resolve_color(get(n)).alpha, ..visited }
+            visited.with_alpha(n.resolve_color(get(n)).alpha)
         };
         let caret = |s: &ComputedStyle| match &s.inherited.caret_color {
             AutoColor::Auto => None,
@@ -1932,7 +1932,7 @@ impl StyleEngine {
             outline_color: pick(|s| &s.surround.outline_color),
             text_decoration_color: pick(|s| &s.misc.text_decoration_color),
             column_rule_color: pick(|s| &s.misc.column_rule_color),
-            caret_color: caret(v).map(|c| AbsColor { alpha: caret(n).map_or(c.alpha, |n| n.alpha), ..c }),
+            caret_color: caret(v).map(|c| c.with_alpha(caret(n).map_or(c.alpha, |n| n.alpha))),
         })
     }
 

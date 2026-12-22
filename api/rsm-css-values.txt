@@ -7,6 +7,7 @@ AbsColor:: fn new(space: ColorSpace, c: [f32; 3], alpha: f32) -> Self
 AbsColor:: fn rgb(hex: u32) -> Self
 AbsColor:: fn to_rgba8(self) -> [u8; 4]
 AbsColor:: fn to_srgb(self) -> [f32; 4]
+AbsColor:: fn with_alpha(self, alpha: f32) -> Self
 AbsColor:: fn write(&self, out: &mut String)
 Align:: const AUTO: Self = Self
 Align:: const NORMAL: Self = Self
@@ -23,6 +24,7 @@ AutoLength:: fn resolve(&self, base: f32) -> Option<f32>
 BgSize:: const AUTO: Self = Self::Size(AutoLength::Auto, AutoLength::Auto)
 Color:: const BLACK: Self = Self::Abs(AbsColor::BLACK)
 Color:: const TRANSPARENT: Self = Self::Abs(AbsColor::TRANSPARENT)
+Color:: fn as_abs(&self) -> Option<AbsColor>
 Color:: fn is_transparent(&self) -> bool
 Color:: fn lerp(&self, other: &Self, t: f32) -> Self
 Color:: fn parse(p: &mut Parser, cx: &Ctx) -> Option<Self>
@@ -191,6 +193,7 @@ color: Color::Abs(AbsColor)
 color: Color::Current
 color: Color::Mix(Rc<ColorMix>)
 color: Color::Relative(Rc<RelativeColor>)
+color: Color::Written(Rc<(AbsColor, Box<str>)>)
 color: ColorMix.a: Color
 color: ColorMix.alpha: f32
 color: ColorMix.b: Color
@@ -414,6 +417,7 @@ impl Gradient
 impl GridAreas
 impl GridLine
 impl GridTemplate
+impl HueMethod
 impl Ident
 impl Image
 impl ImageSides
@@ -456,6 +460,7 @@ impl TransformOp
 impl UrlRef
 impl Value
 impl VarRefs
+impl std::fmt::Debug for AbsColor
 impl<'a> Ctx<'a>
 impl<F> Condition<F>
 impl<T: CssValue> CssValue for List<T>

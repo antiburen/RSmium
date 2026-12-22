@@ -35,11 +35,15 @@ const SHEET: &str = "body{margin:0;font:14px/18px monospace} .a{color:green} .b{
 .p{display:table-cell} .q::before{content:attr(data-x) ' '} .r::after{content:attr(title)} [data-x=xx]{margin-left:10px}
 [title=t]>div{padding:2px} .s{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;width:90px}
 .t{display:contents} .v{position:sticky;top:0} .w{display:inline} .x{width:10rem;min-height:1rem}
-.y{height:50%} html.scroll{overflow-y:scroll} html.big{font-size:22px} html.none{overflow:hidden}";
+.y{height:50%} html.scroll{overflow-y:scroll} html.big{font-size:22px} html.none{overflow:hidden}
+.z1{contain:layout paint} .z2{contain:size;contain-intrinsic-size:40px 30px;border:1px solid} .z3{content-visibility:auto}
+.z4{content-visibility:hidden;min-height:4px;background:#eee} .z5{height:70px;overflow:auto;scroll-snap-type:y mandatory}
+.z5>*{scroll-snap-align:start} .z6{text-emphasis:dot red} .z7{contain:style} .z7 b::before,.z8 b::before{counter-increment:n;content:counter(n)}
+.z9{-webkit-text-stroke:2px red;-webkit-text-security:disc} html.snap{scroll-snap-type:y proximity} html.snap div{scroll-snap-align:end}";
 
 const CLASSES: &[&str] = &[
     "", "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "tall", "wide", "m", "n", "o", "p", "q", "r", "q b", "s", "t", "v", "w", "x", "y", "i tall",
-    "d x",
+    "d x", "z1", "z2", "z3", "z4", "z5", "z6", "z7", "z8", "z9", "z5 i", "e z2", "d z1", "o z1", "p z2", "t z1",
 ];
 
 const STYLES: &[&str] = &[
@@ -69,6 +73,21 @@ const STYLES: &[&str] = &[
     "visibility:collapse",
     "line-height:0",
     "border:3px dashed",
+    "contain:layout",
+    "contain:paint",
+    "contain:size;height:30px",
+    "contain:inline-size",
+    "contain:strict",
+    "contain:content",
+    "contain-intrinsic-size:50px 20px;contain:size",
+    "content-visibility:hidden",
+    "content-visibility:auto",
+    "scroll-snap-type:y mandatory;overflow:auto;height:50px",
+    "scroll-snap-type:x mandatory;overflow:auto;width:80px;white-space:nowrap",
+    "scroll-snap-align:center",
+    "text-emphasis:circle;text-emphasis-position:under",
+    "-webkit-text-stroke:1px red",
+    "-webkit-text-security:square",
 ];
 
 const TEXTS: &[&str] = &["uno", "dos tres cuatro", " ", "", "palabralarguisimasinespacios", "a b c d e f g h i j k l m n o p q r s t u v w x y z"];
@@ -110,7 +129,7 @@ fn mutation(rng: &mut Rng) -> String {
         6 => "if (all.length > 12) e.remove()".into(),
         7 => format!("var to = all[{j} % all.length]; if (to && !e.contains(to)) to.appendChild(e)"),
         8 => format!("var t = e.firstChild; if (t && t.nodeType === 3) t.data = '{0}'; else e.appendChild(document.createTextNode('{0}'))", rng.pick(TEXTS)),
-        9 => format!("document.documentElement.className = '{}'", rng.pick(&["", "", "scroll", "big", "none"])),
+        9 => format!("document.documentElement.className = '{}'", rng.pick(&["", "", "scroll", "big", "none", "snap"])),
         10 => format!("e.hidden = {}", rng.next(2) == 0),
         // La capa superior.
         11 => "e.popover = 'manual'; if (e.matches(':popover-open')) e.hidePopover(); else e.showPopover()".into(),
