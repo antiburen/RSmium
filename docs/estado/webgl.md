@@ -72,3 +72,9 @@ puntos miden un píxel y `gl_PointCoord` vale 0,5), muestrear texturas de profun
 luminancia o alfa (copia RGBA tal cual), conversión de espacio de color al subir imágenes, y los objetos de GL viven
 hasta su `delete*` o hasta que desaparece el contexto (no los libera el recolector). El lienzo WebGL se compone leyendo
 sus píxeles en cada fotograma (falta la capa de composición en el proceso de GPU).
+
+Idea apuntada, sin hacer: un tope a la espera mientras arranca el proceso de GPU (`getContext` daría un contexto
+perdido y, al estar lista, `webglcontextrestored`). Chrome mata una GPU colgada a los 30 s. No se hace porque la causa
+de las esperas de minutos está quitada (`docs/GPU.md`, 4.5): en 20 ternas con la máquina cargada, crear el dispositivo
+tardó 5,2 s de mediana, 14 s en el percentil 90 y 18 s como mucho (sin el arreglo, 14, 291 y 407 s). Sigue siendo una
+espera sin plazo: si vuelve a verse una de más de 30 s, retomarla.

@@ -20,6 +20,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+/// Los tipos que se preguntan a `MediaSource.isTypeSupported`, sin GPU y con ella.
+macro_rules! mse_types {
+    () => {
+        "const types = ['video/mp4; codecs=\"avc1.42E01E, mp4a.40.2\"', 'video/mp4; codecs=\"avc1.640028\"', 'audio/mp4; codecs=\"mp4a.40.2\"', 'video/webm; codecs=\"vp9\"', 'video/mp4; codecs=\"hev1.1.6.L93.B0\"', 'video/mp4; codecs=\"av01.0.05M.08\"', 'audio/mp4; codecs=\"ec-3\"'];"
+    };
+}
+
 const W: u32 = 320;
 const H: u32 = 180;
 const FPS: u32 = 30;
@@ -184,29 +191,11 @@ fn fragmented_video() -> &'static [u8] {
     V.get_or_init(|| make_with("fragv.mp4", false, true))
 }
 
-/// MP4 fragmentado HEVC con el codificador de hardware (gris como `clip`), o vacio si no hay.
-fn fragmented_hevc() -> &'static [u8] {
-    static V: OnceLock<Vec<u8>> = OnceLock::new();
-    V.get_or_init(|| {
-        let dir = std::env::temp_dir().join(format!("rsmium-medios-hevc-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("fragh.mp4");
-        let made = (|| -> std::io::Result<()> {
-            let mut w = MediaWriter::create_fragmented_with_hardware(&path)?;
-            let v = w.add_hevc(W, H, FPS, 300_000)?;
-            let dur = TICKS_PER_SECOND / i64::from(FPS);
-            for f in 0..FPS * SECONDS {
-                let mut frame = vec![luma(f / FPS); (W * H) as usize];
-                frame.resize((W * H * 3 / 2) as usize, 128);
-                w.write(v, &frame, i64::from(f) * dur, dur)?;
-            }
-            w.finish()
-        })();
-        let d = made.ok().and_then(|_| std::fs::read(&path).ok()).unwrap_or_default();
-        let _ = std::fs::remove_dir_all(&dir);
-        d
-    })
-}
+/// MP4 fragmentado HEVC, gris como `clip`, guardado en el arbol: el escritor fragmentado del sistema
+/// no admite HEVC, y con el clip hecho las pruebas no dependen de que haya codificador. Se hizo con
+/// el codificador HEVC del sistema (`MediaWriter`, 320x180, 30 fps, 3 s, un nivel de gris por
+/// segundo: 50, 120, 200) y se fragmento despues, sin fechas ni nombres.
+const FRAGMENTED_HEVC: &[u8] = include_bytes!("data/hevc-gris-frag.mp4");
 
 fn fragmented_audio() -> &'static [u8] {
     static V: OnceLock<Vec<u8>> = OnceLock::new();
@@ -466,7 +455,9 @@ fn html(path: &str) -> Option<String> {
         // ya al final, sin 0,5 s por delante (fallaba asi en la CI).
         "/mse" => page(
             "<video muted width=320 height=180></video>",
-            "const types = ['video/mp4; codecs=\"avc1.42E01E, mp4a.40.2\"', 'video/mp4; codecs=\"avc1.640028\"', 'audio/mp4; codecs=\"mp4a.40.2\"', 'video/webm; codecs=\"vp9\"', 'video/mp4; codecs=\"hev1.1.6.L93.B0\"', 'video/mp4; codecs=\"av01.0.05M.08\"', 'audio/mp4; codecs=\"ec-3\"'];
+            concat!(
+                mse_types!(),
+                "
              say('tipos ' + types.map(t => MediaSource.isTypeSupported(t)).join());
              const ms = new MediaSource(); say('estado ' + ms.readyState + ' ' + isNaN(ms.duration));
              v.src = URL.createObjectURL(ms);
@@ -491,7 +482,17 @@ fn html(path: &str) -> Option<String> {
              const t0 = v.currentTime; await v.play(); while (v.currentTime < t0 + 0.5) await new Promise(r => setTimeout(r, 20));
              say('avanza ' + (v.currentTime > t0));
              v.pause(); v.currentTime = 2.5; await when('seeked'); say('salto ' + v.currentTime.toFixed(1));
-             v.play(); await when('ended'); say('FIN ' + v.ended + ' ' + v.currentTime.toFixed(1));",
+             v.play(); await when('ended'); say('FIN ' + v.ended + ' ' + v.currentTime.toFixed(1));"
+            ),
+        ),
+        // Los mismos tipos, preguntados cuando el navegador ya sabe lo que decodifica su GPU.
+        "/mse-tipos" => page(
+            "<video muted></video>",
+            concat!(
+                "say('LISTO'); await new Promise(r => addEventListener('mousedown', r, { once: true }));",
+                mse_types!(),
+                "say('tipos ' + types.map(t => MediaSource.isTypeSupported(t)).join());"
+            ),
         ),
         "/msemuchos" => page(
             "<video muted></video>",
@@ -514,7 +515,11 @@ fn html(path: &str) -> Option<String> {
              ms.endOfStream();
              if (v.readyState < 2) await when('loadeddata');
              say('HEVC ' + v.videoWidth + 'x' + v.videoHeight + ' ' + v.duration.toFixed(1) + ' ' + v.buffered.end(0).toFixed(1));
-             v.currentTime = 1.5; await when('seeked'); say('SALTO ' + v.currentTime.toFixed(1));",
+             v.currentTime = 1.5; await when('seeked'); say('SALTO ' + v.currentTime.toFixed(1));
+             const c = document.createElement('canvas'); c.width = 320; c.height = 180;
+             const x = c.getContext('2d'); let luz = 0;
+             while (luz < 16) { x.drawImage(v, 0, 0); luz = x.getImageData(160, 90, 1, 1).data[1]; await new Promise(r => setTimeout(r, 20)); }
+             say('LUZ ' + luz);",
         ),
         "/mse2" => page(
             "<video muted width=320 height=180></video>",
@@ -614,7 +619,7 @@ fn server() -> Server {
                 } else if path == "/fragv.mp4" {
                     ("video/mp4", fragmented_video().to_vec(), true)
                 } else if path == "/fragh.mp4" {
-                    ("video/mp4", fragmented_hevc().to_vec(), true)
+                    ("video/mp4", FRAGMENTED_HEVC.to_vec(), true)
                 } else if path == "/fraga.mp4" {
                     ("audio/mp4", fragmented_audio().to_vec(), true)
                 } else if path == "/frag.mp4" {
@@ -1083,12 +1088,9 @@ fn hevc_through_media_source_in_incognito_too() {
     hevc_through_media_source(true);
 }
 
-fn hevc_through_media_source(incognito: bool) {
-    // Un fragmento HEVC propio (codificador de hardware) por Media Source Extensions: si el
-    // navegador dice que lo admite, se decodifica en el proceso de GPU y se ve; si no, lo niega
-    // igual que `canPlayType`. Se omite (y lo dice) sin codificador HEVC de hardware.
-    let mut r = open_site("/msehevc", false, incognito, gpu_on(), |_| {});
-    r.until("LISTO");
+/// Espera, como la aplicacion, a que los procesos de GPU de los dos perfiles digan que
+/// decodifican, y lo pasa a los renderers.
+fn wait_for_gpu_formats(r: &mut Run) {
     // Como la aplicacion: cuando el proceso de GPU ya dice que decodifica, los renderers lo saben.
     let end = Instant::now() + Duration::from_secs(60);
     while !r.p.gpu.running() && Instant::now() < end {
@@ -1098,30 +1100,44 @@ fn hevc_through_media_source(incognito: bool) {
     // (el de incognito arranca al pedir sus formatos; hasta entonces su renderer espera antes de
     // responder por HEVC).
     let names = |r: &Run, incognito| r.p.media.renderer_formats(incognito).map(|f| f.names().to_vec());
-    let _ = names(&r, true);
+    let _ = names(r, true);
     let end = Instant::now() + Duration::from_secs(120);
     while !(r.p.gpu.decided() && r.p.gpu_incognito.decided()) {
         assert!(Instant::now() < end, "GPU sin decidir: {:?} y {:?}", r.p.gpu.status(), r.p.gpu_incognito.status());
         r.pump(Duration::from_millis(20));
     }
-    assert_eq!(names(&r, true), names(&r, false));
+    assert_eq!(names(r, true), names(r, false));
     r.p.media.refresh_formats();
+}
+
+fn hevc_through_media_source(incognito: bool) {
+    // Un fragmento HEVC propio por Media Source Extensions: si el navegador dice que lo admite, se
+    // decodifica en el proceso de GPU y se ve; si no, lo niega igual que `canPlayType`, y el resto
+    // se omite (y lo dice).
+    let mut r = open_site("/msehevc", false, incognito, gpu_on(), |_| {});
+    r.until("LISTO");
+    wait_for_gpu_formats(&mut r);
     r.click(500, 300);
     let said = r.until("TIPOS");
     let line = said.iter().find_map(|l| l.strip_prefix("TIPOS ")).unwrap().to_string();
     let decodes = r.p.media.renderer_formats(incognito).is_some_and(|f| f.can_play_type("video/mp4; codecs=\"hvc1.1.6.L93.B0\"") == "probably");
     let (bytes, kinds) = line.split_once(' ').unwrap();
+    assert_eq!(bytes, FRAGMENTED_HEVC.len().to_string(), "{said:?}");
     assert_eq!(kinds, if decodes { "true,true" } else { "false,false" }, "{said:?}");
-    if bytes == "0" || !decodes {
-        eprintln!("omitida: sin codificador HEVC de hardware ({bytes} bytes) o sin decodificador HEVC en la GPU ({kinds})");
+    if !decodes {
+        // Por `stderr` directamente: `eprintln!` lo retiene el arnes y una omitida pasaria por verde.
+        let who = if incognito { "hevc_through_media_source_in_incognito_too" } else { "hevc_through_media_source_when_the_gpu_decodes_it" };
+        let _ = writeln!(std::io::stderr(), "OMITIDA {who}: sin decodificador HEVC en la GPU ({kinds})");
         return;
     }
-    let said = r.until("SALTO");
+    let said = r.until("LUZ");
     assert!(said.iter().any(|l| l == "HEVC 320x180 3.0 3.0"), "{said:?}");
     assert!(said.iter().any(|l| l == "SALTO 1.5"), "{said:?}");
     assert_eq!(r.p.media.gpu_players(), 1, "HEVC solo se decodifica en la GPU");
-    r.wait_for(|r| near(r.light(160, 90), shown(luma(1))));
-    assert!(near(r.light(160, 90), shown(luma(1))), "luz {} esperada {} ({said:?})", r.light(160, 90), shown(luma(1)));
+    // La imagen se mira leyendo el fotograma desde la pagina: el fotograma esta en la GPU y la
+    // captura del navegador (`light`) no lo lleva.
+    let light: u8 = said.iter().find_map(|l| l.strip_prefix("LUZ ")).unwrap().parse().unwrap();
+    assert!(near(light, shown(luma(1))), "luz {light} esperada {} ({said:?})", shown(luma(1)));
     assert!(r.p.violations.is_empty(), "{:?}", r.p.violations);
 }
 
@@ -1452,6 +1468,21 @@ fn media_source_extensions() {
     let said = r.until("FIN");
     assert_eq!(said.last().unwrap(), "FIN true 3.0");
     assert!(r.p.violations.is_empty(), "{:?}", r.p.violations);
+    drop(r);
+
+    // Lo que tiene un usuario de verdad: con la GPU decidida, VP9 y HEVC segun lo que ella diga que
+    // decodifica; el resto, igual.
+    let mut r = open_site("/mse-tipos", false, false, gpu_on(), |_| {});
+    r.until("LISTO");
+    wait_for_gpu_formats(&mut r);
+    let (vp9, hevc) = (r.p.gpu.dxva_vp9(false).is_some(), r.p.gpu.dxva_hevc());
+    if !vp9 || !hevc {
+        let _ =
+            writeln!(std::io::stderr(), "OMITIDA media_source_extensions: la GPU no decodifica todo (VP9 {vp9}, HEVC {hevc}); lo que no, se comprueba negado");
+    }
+    r.click(500, 300);
+    let said = r.until("tipos");
+    assert_eq!(said.last().unwrap(), &format!("tipos true,true,true,{vp9},{hevc},false,false"), "{:?}", r.p.gpu.status());
 }
 
 /// Dos `SourceBuffer` (video y audio por separado), quitar y volver a anadir.
