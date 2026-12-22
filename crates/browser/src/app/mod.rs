@@ -1424,6 +1424,12 @@ impl App {
         let decided =
             (!origin.is_opaque()).then(|| permissions::saved(&self.s.profile.settings, &self.s.incog_permissions, incog, &origin.serialize(), kind)).flatten();
         self.s.procs.set_notification_permission(page, decided);
+        let kind = self.windows[w].tabs[t].nav.as_ref().map_or(0, |n| match n.transition {
+            Transition::Reload => 1,
+            Transition::BackForward(_) => 2,
+            _ => 0,
+        });
+        self.s.procs.set_navigation_kind(page, kind);
         let Some(doc) = self.s.procs.load_document(page, &head, referrer, history_length) else {
             let _ = decide.send(Decision::Cancel);
             return;

@@ -80,6 +80,10 @@ wire_enum! {
             /// Tiempos de la peticion del documento (Navigation Timing), contados desde
             /// `time_origin_ms`; opacos (todo a 0) si no hubo red o no se pueden saber.
             navigation: ResourceTiming,
+            /// Como se llego al documento: 0 una navegacion, 1 una recarga, 2 por el historial.
+            navigation_kind: u32,
+            /// Redirecciones de su peticion (0 si alguna fue a otro origen).
+            redirects: u32,
             /// Lo que el usuario ya decidio sobre las notificaciones del origen del documento.
             notifications: Option<bool>,
             /// `crossOriginIsolated` del documento (lo decide el navegador).
@@ -487,8 +491,9 @@ impl ToRenderer {
                 check(time_zone.len() <= limits::MAX_TIME_CHANGES && time_zone.iter().all(|c| c.1.abs() <= 24 * 60), "zona horaria")?;
                 check(languages.len() <= 32 && languages.iter().all(|l| l.len() <= 64), "idiomas")
             }
-            ScriptContext { cookies, local, visited, referrer, history_length, navigation, features, .. } => {
+            ScriptContext { cookies, local, visited, referrer, history_length, navigation, navigation_kind, redirects, features, .. } => {
                 check_timing(navigation)?;
+                check(*navigation_kind <= 2 && *redirects <= limits::MAX_REDIRECTS, "navegacion")?;
                 max_len(cookies, limits::MAX_COOKIE_STRING, "cookies")?;
                 max_len(referrer, limits::MAX_URL, "referrer")?;
                 check(local.iter().map(|i| i.0.len() + i.1.len()).sum::<usize>() <= limits::MAX_STORAGE_ITEM, "almacenamiento")?;

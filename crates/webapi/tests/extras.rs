@@ -49,8 +49,10 @@ fn observador_de_rendimiento() {
         eq(o2.takeRecords().length, 1);
         o2.disconnect();
         throws(() => o.observe({}), 'TypeError');
+        eq(got.length, 0, 'se entrega en otra tarea');
         "#,
     );
+    w.run_tasks(10);
     assert_eq!(js(&mut w, "got.join()"), "mark:a");
 }
 

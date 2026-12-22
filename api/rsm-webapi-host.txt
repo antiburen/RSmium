@@ -489,12 +489,19 @@ host: NavigationRequest.body: Option<Vec<u8>>, pub content_type: Option<String>,
 host: NavigationRequest.method: String
 host: NavigationRequest.url: String
 host: NavigationTiming.body: BodyTiming
+host: NavigationTiming.kind: u8
+host: NavigationTiming.redirects: u32
 host: NavigationTiming.response: ResourceTiming
 host: OffsetBox.height: f64
 host: OffsetBox.left: f64
 host: OffsetBox.parent: Option<NodeId>
 host: OffsetBox.top: f64
 host: OffsetBox.width: f64
+host: PaintedContent.identifier: Option<String>
+host: PaintedContent.image: Option<(String, f64, f64)>
+host: PaintedContent.node: NodeId
+host: PaintedContent.rect: [f64; 4]
+host: PaintedContent.size: f64
 host: Permission::Notifications
 host: Rect.height: f64
 host: Rect.width: f64
@@ -540,6 +547,9 @@ host: SheetInfo.id: u64
 host: SheetInfo.media: String
 host: SheetInfo.owner: Option<NodeId>
 host: SheetInfo.title: Option<String>
+host: ShiftedBox.current: [f64; 4]
+host: ShiftedBox.node: Option<NodeId>
+host: ShiftedBox.previous: [f64; 4]
 host: StorageError::Denied
 host: StorageError::Quota
 host: StorageKind::Local
@@ -609,6 +619,7 @@ host: struct MseTrackInfo
 host: struct NavigationRequest
 host: struct NavigationTiming
 host: struct OffsetBox
+host: struct PaintedContent
 host: struct Rect
 host: struct ResourceTiming
 host: struct ResponseHead
@@ -616,6 +627,7 @@ host: struct ScreenInfo
 host: struct ScriptAnimation
 host: struct ScrollMetrics
 host: struct SheetInfo
+host: struct ShiftedBox
 host: struct SvgGeometry
 host: struct Viewport
 host: struct WsOpen

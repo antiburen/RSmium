@@ -40,6 +40,7 @@ mod media;
 mod mediaui;
 mod page;
 mod paint;
+mod perfwatch;
 mod pictures;
 mod pool;
 mod preload;

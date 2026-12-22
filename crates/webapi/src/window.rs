@@ -78,6 +78,7 @@ impl Window {
         let mut w = Window { rt, cx, task_limit: o.task_time_limit, budget: o.task_time_limit };
         if let Some(link) = worker {
             crate::worker::setup_scope(&w.cx, &mut w.rt, &before, link).map_err(|v| w.rt.to_js_error(v).to_string())?;
+            rsm_webapi_perf::observer::for_worker(&w.cx, &mut w.rt).map_err(|v| w.rt.to_js_error(v).to_string())?;
         }
         crate::canvas::hide_if_unsupported(&w.cx, &mut w.rt).map_err(|v| w.rt.to_js_error(v).to_string())?;
         crate::webgl::hide_if_unsupported(&w.cx, &mut w.rt).map_err(|v| w.rt.to_js_error(v).to_string())?;
@@ -89,8 +90,22 @@ impl Window {
     /// dentro siguen vivos hasta el final y el presupuesto de tiempo se aplica
     /// al conjunto. Despues se vacian las microtareas y se recolectan los arboles
     /// que nadie alcanza.
+    /// Ademas, lo que ocupe el hilo mas de la cuenta queda anotado como tarea larga.
     #[track_caller]
     pub(crate) fn run<R: 'static>(&mut self, f: impl FnOnce(&Cx, &mut Runtime) -> R + 'static) -> Option<R> {
+        let start = rsm_webapi_core::window_api::coarse_now(&self.cx);
+        let out = self.run_untimed(f);
+        let spent = rsm_webapi_core::window_api::coarse_now(&self.cx) - start;
+        if spent > rsm_webapi_perf::kinds::LONG_TASK_MS && !crate::worker::is_worker(&self.cx) && !self.cx.terminated.get() {
+            self.run_untimed(move |cx, rt| {
+                let _ = rsm_webapi_perf::kinds::long_task(cx, rt, start, spent);
+            });
+        }
+        out
+    }
+
+    #[track_caller]
+    fn run_untimed<R: 'static>(&mut self, f: impl FnOnce(&Cx, &mut Runtime) -> R + 'static) -> Option<R> {
         if self.rt.js_profiling() {
             // Con el perfil, el tiempo de Rust de cada clase de tarea va a la linea que la lanza.
             let at = std::panic::Location::caller();
@@ -433,7 +448,7 @@ impl Window {
     pub fn navigation_body(&mut self, body: &crate::BodyTiming) {
         let b = body.clone();
         self.run(move |cx, rt| {
-            let _ = rsm_webapi_perf::observer::navigation_body(cx, rt, &b);
+            let _ = rsm_webapi_perf::navigation::navigation_body(cx, rt, &b);
         });
     }
     /// Fin y tamanos del cuerpo (antes de su [`Window::fetch_finished`]).
@@ -626,6 +641,7 @@ impl Window {
         }
         self.cx.page.borrow_mut().hidden = hidden;
         self.run(|cx, rt| {
+            let _ = rsm_webapi_perf::timeline::visibility_changed(cx, rt);
             let root = cx.doc().root();
             let _ = crate::events::fire(cx, rt, crate::events::Tgt::Node(root), "visibilitychange", true, false, true);
         });
@@ -779,6 +795,12 @@ impl Window {
     pub fn element_loaded(&mut self, node: NodeId, ok: bool) {
         self.run(move |cx, rt| {
             crate::eventloop::settle_decodes(cx, rt, node, ok);
+            if ok
+                && let Ok(element) = cx.wrap(rt, node)
+                && element.is_object()
+            {
+                rsm_webapi_perf::kinds::loaded(cx, rt, element);
+            }
             let _ = crate::events::fire(cx, rt, crate::events::Tgt::Node(node), if ok { "load" } else { "error" }, false, false, true);
             // Un oyente pudo poner otra imagen, que aun esta en camino.
             if cx.with_host(|h, d| h.image_state(d, node)).complete {
@@ -904,7 +926,58 @@ impl Window {
     /// Devuelve falso si el script cancelo la accion por defecto. Un `click`
     /// ejecuta ademas la activacion (enlaces, envios, casillas, etiquetas...).
     pub fn dispatch_event(&mut self, target: Option<NodeId>, event: crate::TrustedEvent) -> bool {
-        self.run(move |cx, rt| crate::input::dispatch_trusted(cx, rt, target, &event).unwrap_or(true)).unwrap_or(true)
+        self.dispatch_queued(target, event, 0.0)
+    }
+    /// Como [`Window::dispatch_event`], con los ms que el evento espero antes de llegar aqui
+    /// (Event Timing los cuenta como retraso de entrada).
+    pub fn dispatch_queued(&mut self, target: Option<NodeId>, event: crate::TrustedEvent, queued: f64) -> bool {
+        self.run(move |cx, rt| {
+            let timing = input_timing(&event).and_then(|(ty, cancelable)| {
+                let entry = rsm_webapi_perf::input::dispatching(cx, rt, ty, queued).ok()??;
+                Some((entry, cancelable))
+            });
+            let handled = crate::input::dispatch_trusted(cx, rt, target, &event).unwrap_or(true);
+            if let Some((entry, cancelable)) = timing {
+                let t = target.and_then(|n| cx.wrap(rt, n).ok()).unwrap_or(Value::NULL);
+                let _ = rsm_webapi_perf::input::dispatched(cx, rt, entry, t, cancelable);
+            }
+            handled
+        })
+        .unwrap_or(true)
+    }
+    /// Se pinto un refresco (o no hacia falta): los eventos que esperaban tienen ya su duracion.
+    pub fn perf_presented(&mut self) {
+        self.run(|cx, rt| {
+            let _ = rsm_webapi_perf::input::presented(cx, rt);
+        });
+    }
+    /// Un refresco pinto algo por primera vez (`any`), `contentful` si hay texto o imagen, y
+    /// `content` es lo que no se habia pintado antes.
+    pub fn perf_painted(&mut self, any: bool, contentful: bool, content: Vec<crate::PaintedContent>) {
+        self.run(move |cx, rt| {
+            let content: Vec<_> = content
+                .into_iter()
+                .filter_map(|c| {
+                    let element = cx.wrap(rt, c.node).ok().filter(|v| v.is_object())?;
+                    Some(rsm_webapi_perf::kinds::Content { element, rect: c.rect, size: c.size, identifier: c.identifier, image: c.image })
+                })
+                .collect();
+            let _ = rsm_webapi_perf::kinds::painted(cx, rt, any, &content, contentful);
+        });
+    }
+    /// Un refresco movio cajas que ya estaban, con puntuacion `value`.
+    pub fn perf_layout_shift(&mut self, value: f64, moved: Vec<crate::ShiftedBox>) {
+        self.run(move |cx, rt| {
+            let moved: Vec<_> = moved
+                .iter()
+                .take(rsm_webapi_perf::kinds::MAX_SHIFT_SOURCES)
+                .map(|m| {
+                    let node = m.node.and_then(|n| cx.wrap(rt, n).ok()).unwrap_or(Value::NULL);
+                    rsm_webapi_perf::kinds::Moved { node, previous: m.previous, current: m.current }
+                })
+                .collect();
+            let _ = rsm_webapi_perf::kinds::layout_shift(cx, rt, value, &moved);
+        });
     }
     /// Mueve el foco por una accion del usuario (con sus eventos).
     pub fn set_focus(&mut self, node: Option<NodeId>) {
@@ -1038,10 +1111,25 @@ const AREAS: crate::areas::Areas = crate::areas::Areas {
     crypto_key_of: crate::subtle::key_of,
     crypto_wrap_key: crate::subtle::wrap_key_object,
     perf_register: rsm_webapi_perf::timeline::register,
-    perf_register_observers: rsm_webapi_perf::observer::register_observers,
-    perf_install: rsm_webapi_perf::observer::install,
+    perf_register_observers: rsm_webapi_perf::register_observers,
+    perf_install: rsm_webapi_perf::install,
     perf_request: rsm_webapi_perf::resource::request,
     csp_violation: crate::violation::fire,
     fonts_install: rsm_webapi_fonts::install,
     audio_install: rsm_webapi_audio::install,
 };
+
+/// El tipo (y si es cancelable) de un evento del usuario que cuenta para Event Timing.
+fn input_timing(event: &crate::TrustedEvent) -> Option<(&str, bool)> {
+    use crate::TrustedEvent as E;
+    match event {
+        E::Mouse { kind, .. } | E::Pointer { kind, .. } => {
+            Some((kind, !matches!(kind.as_str(), "mouseenter" | "mouseleave" | "pointerenter" | "pointerleave")))
+        }
+        E::Keyboard { kind, .. } => Some((kind, true)),
+        E::Input { kind, .. } => Some((kind, kind == "beforeinput")),
+        E::Wheel { .. } => Some(("wheel", true)),
+        E::Simple { kind, cancelable, .. } => Some((kind, *cancelable)),
+        E::Animation { .. } | E::Transition { .. } => None,
+    }
+}

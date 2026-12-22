@@ -56,6 +56,8 @@ pub(crate) struct Canvas {
     /// Desplazamiento que el compositor aun no conoce, y el numero de la ultima orden.
     pub order: Option<ScrollOrder>,
     pub serial: u32,
+    /// Fotogramas grabados.
+    pub records: u64,
     /// Fotograma ya entregado al compositor.
     handed: bool,
     /// Parte de [`OVERSCAN`] que se usa: baja si la lista grabada ocupa demasiado.
@@ -259,6 +261,7 @@ impl View {
             canvas.shrink = canvas.shrink.saturating_sub(1);
         }
         (canvas.frame, canvas.stale, canvas.handed) = (Some(Arc::new(frame)), false, false);
+        canvas.records += 1;
         self.canvas = canvas;
     }
 

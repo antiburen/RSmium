@@ -2064,6 +2064,7 @@ const WORKER_GLOBALS: &[&str] = &[
     "PerformanceMeasure",
     "PerformanceObserver",
     "PerformanceObserverEntryList",
+    "PerformanceResourceTiming",
     "Crypto",
     "SubtleCrypto",
     "CryptoKey",

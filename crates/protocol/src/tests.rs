@@ -112,6 +112,8 @@ fn samples_to_renderer() -> Vec<ToRenderer> {
                 from_cache: false,
                 timing_allow_passed: true,
             },
+            navigation_kind: 1,
+            redirects: 2,
             notifications: Some(true),
             cross_origin_isolated: true,
             features: frame_features::FULLSCREEN,

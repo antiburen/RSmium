@@ -346,6 +346,31 @@ impl Doc {
         }
     }
 
+    /// Lo que acaba de grabarse para pintar: a `performance` le interesa lo que aparece por
+    /// primera vez y lo que se mueve.
+    pub(crate) fn observe_paint(&mut self, host: &mut dyn Host) {
+        if !self.dom.scripted() {
+            return;
+        }
+        let Some(report) = self.watch.observe(&self.view, self.dom.doc()) else { return };
+        if report.painted.is_none() && report.shift.is_none() {
+            return;
+        }
+        // Anotar entradas no ejecuta nada de la pagina: un `<meta charset>` tardio aun puede
+        // rehacer el documento.
+        let raw = self.raw.take();
+        if let Some((any, contentful, content)) = report.painted {
+            self.js(move |w| w.perf_painted(any, contentful, content));
+        }
+        if let Some((value, moved)) = report.shift {
+            self.js(move |w| w.perf_layout_shift(value, moved));
+        }
+        self.raw = raw;
+        self.drain(host);
+        // Las entradas llegan a los observadores en una tarea.
+        host.request_frame();
+    }
+
     /// Paso de "actualizar el renderizado" para los scripts.
     fn frame(&mut self, host: &mut dyn Host, now: Instant) {
         self.frame_at = Some(now);
@@ -379,6 +404,11 @@ impl Doc {
         if idle {
             let deadline = self.dom.script().map_or(0.0, |s| s.now_ms() + 10.0);
             self.js(move |w| w.run_idle_callbacks(deadline));
+            self.drain(host);
+        }
+        // Los sucesos del usuario esperan este paso para saber cuanto tardo su respuesta.
+        if std::mem::take(&mut self.input_waiting) {
+            self.js(|w| w.perf_presented());
             self.drain(host);
         }
     }

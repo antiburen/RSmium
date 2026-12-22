@@ -14,6 +14,7 @@ Window:: fn control_state(&self, node: NodeId) -> Option<ControlState>
 Window:: fn coord_event(&mut self, ctx: u32, ev: crate::host::CoordEvent)
 Window:: fn deliver_for_tests(&mut self, message: HeldMessage, claim_isolated: Option<bool>) -> Result<(), String>
 Window:: fn dispatch_event(&mut self, target: Option<NodeId>, event: crate::TrustedEvent) -> bool
+Window:: fn dispatch_queued(&mut self, target: Option<NodeId>, event: crate::TrustedEvent, queued: f64) -> bool
 Window:: fn document(&self) -> Ref<'_, Document>
 Window:: fn document_mut(&self) -> RefMut<'_, Document>
 Window:: fn dom_content_loaded(&self) -> bool
@@ -62,6 +63,9 @@ Window:: fn parser(&self) -> Option<RefMut<'_, Parser>>
 Window:: fn parser_inserted(&mut self, list: Vec<rsm_html::Insertion>)
 Window:: fn parser_script(&mut self, node: NodeId) -> crate::ScriptOutcome
 Window:: fn pending_scripts(&self) -> usize
+Window:: fn perf_layout_shift(&mut self, value: f64, moved: Vec<crate::ShiftedBox>)
+Window:: fn perf_painted(&mut self, any: bool, contentful: bool, content: Vec<crate::PaintedContent>)
+Window:: fn perf_presented(&mut self)
 Window:: fn permission_reply(&mut self, id: u32, granted: Option<bool>)
 Window:: fn port_message(&mut self, port: u64, data: &[u8], ports: &[(u64, u64)])
 Window:: fn preload_module(&mut self, link: NodeId)

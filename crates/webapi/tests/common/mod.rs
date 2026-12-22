@@ -15,6 +15,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 #[derive(Default)]
 pub struct Shared {
     pub now: Cell<f64>,
+    /// Cuanto avanza el reloj en cada lectura (0: solo lo mueve el test).
+    pub step: Cell<f64>,
     pub console: RefCell<Vec<(ConsoleLevel, String)>>,
     pub navigations: RefCell<Vec<NavigationRequest>>,
     pub history: RefCell<Vec<(String, bool)>>,
@@ -152,7 +154,9 @@ impl Host for TestHost {
         Some(Box::new(RemoteGl::new(Box::new(move |m| (!s.gl_dead.get()).then(|| server.handle(m))))))
     }
     fn now(&mut self) -> f64 {
-        self.0.now.get()
+        let t = self.0.now.get();
+        self.0.now.set(t + self.0.step.get());
+        t
     }
     fn audio_thread(&mut self) -> Option<fn()> {
         self.0.audio_threaded.get().then_some(|| {})

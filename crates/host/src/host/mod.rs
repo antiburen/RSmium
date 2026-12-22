@@ -527,6 +527,8 @@ pub(crate) struct PageState {
     pub(crate) saa_prompt: Option<(RequestId, DocumentId)>,
     /// Lo decidido sobre las notificaciones del origen del documento que esta por cargarse.
     notification_permission: Option<bool>,
+    /// Como se llega al proximo documento (ver `ScriptContext::navigation_kind`).
+    navigation_kind: u32,
     console: VecDeque<String>,
     /// Lugar de la pagina en el arbol de marcos de su pestana.
     pub(crate) tree: frames::Node,
@@ -842,6 +844,7 @@ impl Processes {
                 storage_access: None,
                 saa_prompt: None,
                 notification_permission: None,
+                navigation_kind: 0,
                 console: VecDeque::new(),
                 tree: frames::Node::default(),
                 retired: None,
@@ -1095,6 +1098,13 @@ impl Processes {
 
     /// Lo que el usuario ya decidio sobre las notificaciones del origen del documento que se va a
     /// cargar en `page` (`Notification.permission`). Solo vale para el siguiente `load_document`.
+    /// El proximo documento de `page` es una recarga (1) o sale del historial (2).
+    pub fn set_navigation_kind(&mut self, page: PageId, kind: u32) {
+        if let Some(p) = self.pages.get_mut(&page) {
+            p.navigation_kind = kind.min(2);
+        }
+    }
+
     pub fn set_notification_permission(&mut self, page: PageId, decided: Option<bool>) {
         if let Some(p) = self.pages.get_mut(&page) {
             p.notification_permission = decided;
@@ -1127,6 +1137,7 @@ impl Processes {
         p.doc = doc;
         p.pending_edit = None;
         let decided = p.notification_permission.take();
+        let kind = std::mem::take(&mut p.navigation_kind);
         let url = head.url.clone();
         let origin = if pdf { Origin::new_opaque() } else { url.origin() };
         let secure = url.origin().is_potentially_trustworthy();
@@ -1150,8 +1161,9 @@ impl Processes {
         if !pdf && let ToRenderer::ScriptContext { notifications, .. } = &mut context {
             *notifications = decided;
         }
-        if !pdf && let ToRenderer::ScriptContext { time_origin_ms, navigation, .. } = &mut context {
+        if !pdf && let ToRenderer::ScriptContext { time_origin_ms, navigation, navigation_kind, redirects, .. } = &mut context {
             *navigation = crate::timing::navigation_timing(head);
+            (*navigation_kind, *redirects) = (kind, crate::timing::redirect_count(head));
             // El origen de tiempo del documento es el principio de su peticion.
             *time_origin_ms -= navigation.marks.last().map_or(0, |m| i64::from(*m / 10));
         }

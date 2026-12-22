@@ -49,9 +49,9 @@ opcional, que vendrá más adelante, podrá recortarlo; por defecto se comporta 
   decisión del usuario para ese origen, como en Chrome. `new Notification()` valida como Chrome y lanza `error`: aún no
   se muestran notificaciones. Pendiente: que un documento ya cargado note lo decidido después en otra pestaña o al
   restablecer los permisos (hasta recargarlo).
-- `chrome.loadTimes()`, `chrome.csi()` y `chrome.app` (solo con `window.chrome`): formas y valores fijos de Chrome
-  (`navigationType` `"Other"`, `tran` 15, `connectionInfo` `"http/1.1"`, `app` no instalada); los instantes salen
-  de la misma línea de tiempo que `performance.timing`, así que no revelan nada nuevo.
+- `chrome.loadTimes()`, `chrome.csi()` y `chrome.app` (solo con `window.chrome`): formas de Chrome, `tran` 15 y `app`
+  no instalada, fijos; el protocolo, la clase de navegación (`"Reload"`, `"BackForward"` u `"Other"`) y los instantes
+  son los mismos que dan `performance` y su entrada de navegación, así que no revelan nada nuevo.
 - `screenX`/`screenY`, `outerWidth`/`outerHeight`: la posición y el tamaño reales de la ventana del navegador en px
   CSS, ya en el primer script de una pestaña nueva (antes valían los del viewport hasta el primer pintado). Revelan
   dónde está la ventana y, con `screen`, algo de la disposición de los monitores, igual que en Chrome.
@@ -178,9 +178,22 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
   da la red (opacos sin `Timing-Allow-Origin`, decidido en el navegador), anclados al reloj del documento y acotados entre
   su inicio y ahora; una imagen repetida da una entrada; el icono de la página no la tiene. Búfer de 250 con
   `setResourceTimingBufferSize`, `clearResourceTimings` y `resourcetimingbufferfull`. Aún sin entradas para los módulos
-  ni los marcos, sin distinguir `css` de `img` en las imágenes de las hojas ni `@import` de `link`, y sin `serverTiming`. `PerformanceObserver`
-  no conoce `paint`, y los tiempos de la navegación son los del cambio de `readyState`; los de red de su petición
-  (`fetchStart`, `requestStart`...) y los tamaños valen 0. `document.fonts` enumera como conjunto las caras `@font-face`
+  ni los marcos, sin distinguir `css` de `img` en las imágenes de las hojas ni `@import` de `link`, y sin `serverTiming`,
+  `contentType` ni `contentEncoding`.
+- La entrada `navigation` da los tiempos, tamaños y protocolo de la petición del documento, `type` (también
+  `reload` y `back_forward`) y `redirectCount` (0 si alguna redirección pasó por otro origen).
+- `PerformanceObserver` (entrega en una tarea) con `element`, `event`, `first-input`, `largest-contentful-paint`,
+  `layout-shift`, `longtask`, `mark`, `measure`, `navigation`, `paint`, `resource` y `visibility-state`;
+  `performance.eventCounts` e `interactionCount`. Todo se mide: las tareas de más de 50 ms del hilo de la ventana; la
+  pintura, de la lista de cada fotograma (`perfwatch.rs` del motor); los sucesos del usuario, hasta el paso de
+  "actualizar el renderizado" que les sigue. Límites: `presentationTime` es `null`; la duración de un suceso no
+  incluye lo que esperó en la cola del renderer antes de despacharse ni el pintado; en los saltos solo se siguen las
+  cajas que pintan algo y no se cuenta lo transformado ni lo que está dentro de una caja desplazada; una
+  `longtask` no dice de qué marco vino (`attribution` fija, como Chrome en la propia ventana). Sin
+  `long-animation-frame`, `soft-navigation`, `interaction-contentful-paint`, `back-forward-cache`,
+  `performance.measureUserAgentSpecificMemory` (no sabríamos medirlo sin inventar) ni entradas en los marcos de
+  lo que pasa en otros.
+- `document.fonts` enumera como conjunto las caras `@font-face`
   del documento (`size`, `forEach`, iteración, `has`), con su estado; las que solo tienen `local()` se quedan en `unloaded`
   (huella digital), pero con `local()` y `url()` juntos el estado sí deja ver si la fuente local está instalada, como en
   Chrome. `new FontFace(familia, 'url(...)', descriptores)` crea caras: `load()` las descarga y
