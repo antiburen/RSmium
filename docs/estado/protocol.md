@@ -9,5 +9,16 @@ IndexedDB y Cache Storage (16 MiB), para que una descarga no los deje sin sitio.
 superficies, entrada, tamano y visibilidad, medios, cierre de pagina, peticiones rechazadas...) entran tambien con la
 cola llena, en una reserva de 1 MiB (`send_control`). El renderer que no recoge (un mensaje que no sale en 20 s, o un
 control que ya no cabe en la reserva) se expulsa. Los plazos solo corren mientras corre el navegador: el tiempo
-dormido, hibernado o parado por un depurador no cuenta, y al volver se espera el plazo entero. Lo demas (documentos,
-`postMessage`, cookies, permisos...) todavia se pierde si la cola esta llena.
+dormido, hibernado o parado por un depurador no cuenta, y al volver se espera el plazo entero.
+
+Lo demas (documentos y sus datos, `postMessage`, puertos, `BroadcastChannel`, locks, cookies, permisos, congelar y
+descongelar...) va **en orden**: si no cabe por debajo de 16 MiB, espera en una cola del navegador, que se turna con la
+de IndexedDB y Cache Storage, y no se pierde. Un control puede adelantar a lo que espera, nunca al reves. Al cambiar el
+documento de una pagina o cerrarla se descarta lo que esperaba para ella (salvo congelar y descongelar), y de cada
+pagina solo espera el ultimo arbol de marcos. Puede esperar hasta 256 MiB de lo propio de un renderer y otros 256 MiB
+de lo que uno manda a otros (lo paga quien manda, aunque ya no exista), 1 GiB entre todos: quien pasa su tope se
+expulsa, y si se pasa el de todos, el que mas tenga. Un documento cuyos datos no caben cancela su navegacion sin
+expulsar a nadie.
+
+La entrada lleva el documento del ultimo fotograma que el navegador recibio (el que el usuario ve): si el renderer ya
+tiene otro, las teclas, el texto, los botones y la rueda se descartan; el movimiento del raton y el foco no.

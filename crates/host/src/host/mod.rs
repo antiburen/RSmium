@@ -479,6 +479,8 @@ pub(crate) struct RendererHost {
     retire_seq: Option<u32>,
     /// Respuestas de IndexedDB y Cache Storage que esperan sitio en su canal.
     storage: storage_out::StorageOut,
+    /// Documentos, respuestas y mensajes en orden que esperan sitio en su canal.
+    ordered: delivery::Ordered,
 }
 
 struct Surface {
@@ -501,6 +503,8 @@ pub(crate) struct PageState {
     pub(crate) content: Option<Arc<rsm_gfx::Image>>,
     /// La pagina ya pinto en la superficie actual (`content` no es solo lo que habia antes).
     drawn: bool,
+    /// Documento del ultimo fotograma recibido: el que el usuario ve. 0 sin ninguno.
+    shown: DocumentId,
     /// Donde `content` tapa los videos; se olvida lo que la pagina repinta.
     cover: Mutex<rsm_media::scale::Cover>,
     /// Videos que se componen por debajo de `content`, y los de la superficie que viene.
@@ -541,6 +545,14 @@ pub(crate) struct PageState {
     /// En la cache de ida y vuelta: medios que abra o ponga a sonar una pagina congelada son de un
     /// renderer comprometido.
     frozen: Frozen,
+}
+
+impl PageState {
+    /// Lo que el usuario haga va al documento actual. Si aun ve el anterior, el renderer lo descarta
+    /// y no es un gesto para el nuevo.
+    pub(crate) fn sees_current(&self) -> bool {
+        self.shown == 0 || self.shown == self.doc
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -611,6 +623,8 @@ pub struct Processes {
     pub cache: crate::cache::CacheHub,
     /// WebSocket de las paginas (ver [`sockets`]).
     sockets: sockets::Sockets,
+    /// Lo que se apunta a cada renderer por lo que espera en orden.
+    accounts: delivery::Accounts,
     /// Contextos WebGL de las paginas (ver [`webgl`]).
     pub(crate) gl: webgl::GlRoutes,
 }
@@ -691,6 +705,7 @@ impl Processes {
             cache,
             coord: crate::coord::CoordHub::new(),
             sockets: sockets::Sockets::default(),
+            accounts: Default::default(),
             gl: webgl::GlRoutes::default(),
         }
     }
@@ -699,12 +714,18 @@ impl Processes {
         &self.cfg
     }
 
-    pub(crate) fn send(&self, host: u32, m: ToRenderer) -> bool {
-        self.hosts.get(&host).is_some_and(|h| delivery::post(&h.chan, &m).is_ok())
+    pub(crate) fn send(&mut self, host: u32, m: ToRenderer) -> bool {
+        self.deliver(host, &m, delivery::Payer::Receiver(host))
     }
 
-    pub(crate) fn send_page(&self, page: PageId, m: ToRenderer) -> bool {
-        self.pages.get(&page).is_some_and(|p| self.send(p.host, m))
+    pub(crate) fn send_page(&mut self, page: PageId, m: ToRenderer) -> bool {
+        self.pages.get(&page).map(|p| p.host).is_some_and(|host| self.send(host, m))
+    }
+
+    /// Como [`Self::send_page`], para lo que un renderer manda a otro: si espera, lo paga quien lo
+    /// manda.
+    pub(crate) fn send_page_from(&mut self, sender: u32, page: PageId, m: ToRenderer) -> bool {
+        self.pages.get(&page).map(|p| p.host).is_some_and(|host| self.deliver(host, &m, delivery::Payer::Sender(sender)))
     }
 
     /// Lanza el renderer de un sitio. Con el equipo saturado el aislamiento falla a veces con
@@ -796,6 +817,7 @@ impl Processes {
                 retiring: None,
                 retire_seq: None,
                 storage: Default::default(),
+                ordered: Default::default(),
             },
         );
         self.by_key.insert(key.clone(), id);
@@ -830,6 +852,7 @@ impl Processes {
                 surface: None,
                 content: None,
                 drawn: false,
+                shown: 0,
                 cover: Mutex::default(),
                 videos: Vec::new(),
                 next_videos: None,
@@ -1216,10 +1239,23 @@ impl Processes {
         }
         if let Some(p) = self.pages.get_mut(&page)
             && matches!(event, InputEvent::MouseDown { .. } | InputEvent::Key { pressed: true, .. } | InputEvent::Text { .. })
+            && p.sees_current()
         {
             (p.last_input, p.activated) = (Some(Instant::now()), Some(p.doc));
         }
-        self.send_page(page, ToRenderer::Input { page, event });
+        self.send_input(page, event);
+    }
+
+    /// Documento del ultimo fotograma recibido de `page`: el que el usuario ve.
+    pub fn painted_doc(&self, page: PageId) -> Option<DocumentId> {
+        self.pages.get(&page).map(|p| p.shown).filter(|&d| d != 0)
+    }
+
+    pub(crate) fn send_input(&mut self, page: PageId, event: InputEvent) {
+        let Some(p) = self.pages.get(&page) else { return };
+        // El que ve; si aun no ha visto ninguno, no hay otro al que pudiera ir dirigido.
+        let doc = self.painted_doc(page).unwrap_or(p.doc);
+        self.send_page(page, ToRenderer::Input { page, doc, event });
     }
 
     pub fn resize(&mut self, page: PageId, width: u32, height: u32, scale: f32) {
@@ -1932,8 +1968,9 @@ impl Processes {
         let p = self.pages.get_mut(&page).expect("pagina existe");
         match m {
             B::VideoLayers { surface, videos, gl, .. } => p.next_videos = Some((surface, videos, gl)),
-            B::FrameReady { surface, buffer, damage, .. } => {
+            B::FrameReady { doc, surface, buffer, damage, .. } => {
                 let Some(s) = p.surface.as_ref().filter(|s| s.id == surface) else { return };
+                p.shown = doc;
                 if let Some((_, v, gl)) = p.next_videos.take_if(|n| n.0 == surface) {
                     p.videos = v;
                     p.gl = gl;

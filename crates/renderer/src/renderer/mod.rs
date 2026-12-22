@@ -826,7 +826,7 @@ impl Process {
                 e.fetch_end(h, request, error)
             }
             T::NetBlocked { request, blocked, .. } => e.fetch_blocked(h, request, &blocked),
-            T::Input { event, .. } => e.input(h, &event),
+            T::Input { doc, event, .. } if doc == h.doc || !event.acts_on_document() => e.input(h, &event),
             T::Resize { width, height, scale, .. } => {
                 (p.geometry.0, p.geometry.1, p.geometry.2) = (width, height, scale);
                 e.resize(h, width, height, scale);

@@ -43,7 +43,9 @@ wire_enum! {
         /// La peticion `request` no siguio una redireccion porque la CSP (`connect-src`) no deja
         /// conectar con su destino. `blocked`: solo el origen de ese destino. Le sigue su `NetEnd`.
         NetBlocked = 35 { page: PageId, request: RequestId, blocked: String },
-        Input = 12 { page: PageId, event: InputEvent },
+        /// `doc` es el documento que el usuario veia: si el renderer ya tiene otro, lo que haria algo en
+        /// el se descarta ([`InputEvent::acts_on_document`]).
+        Input = 12 { page: PageId, doc: DocumentId, event: InputEvent },
         Resize = 13 { page: PageId, width: u32, height: u32, scale: f32 },
         Visibility = 14 { page: PageId, visible: bool },
         Find = 15 { page: PageId, find_id: u32, text: String, forward: bool, match_case: bool, find_next: bool },
@@ -195,7 +197,8 @@ wire_enum! {
         Hello = 1 { version: u16 },
         Pong = 2 { seq: u32 },
         /// Fotograma listo en `buffer`; `damage` vacio = todo.
-        FrameReady = 3 { page: PageId, surface: u32, buffer: u8, seq: u32, damage: Vec<Rect> },
+        /// `doc` es el documento pintado.
+        FrameReady = 3 { page: PageId, doc: DocumentId, surface: u32, buffer: u8, seq: u32, damage: Vec<Rect> },
         TitleChanged = 4 { page: PageId, doc: DocumentId, title: String },
         /// Icono RGBA no premultiplicado.
         FaviconChanged = 5 { page: PageId, doc: DocumentId, width: u32, height: u32, rgba: Bytes },
