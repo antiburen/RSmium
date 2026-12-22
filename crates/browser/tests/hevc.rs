@@ -13,6 +13,13 @@ use rsm_sys::media::{ByteSource, Codec, Container, Demuxed, Demuxer, MediaWriter
 use std::sync::Arc;
 use std::time::Duration;
 
+/// Dice que la prueba (o parte de ella) se omite. Por `stderr` directo: lo de `println!` y
+/// `eprintln!` lo retiene el arnes y una omitida pasaria por verde. `cargo x probar` las lista.
+fn omitida(motivo: impl std::fmt::Display) {
+    let prueba = std::thread::current().name().unwrap_or("?").to_string();
+    let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("OMITIDA {prueba}: {motivo}\n"));
+}
+
 const W: u32 = 320;
 const H: u32 = 180;
 const FRAMES: u32 = 40;
@@ -129,16 +136,16 @@ fn setup() -> Option<(Device, Vec<u8>, Packets)> {
     let dev = match Device::create(Driver::Hardware, true) {
         Ok(d) if !d.adapter().is_ok_and(|a| a.software) => d,
         _ => {
-            println!("OMITIDA: sin GPU de hardware");
+            omitida("sin GPU de hardware");
             return None;
         }
     };
     if !dev.supports_hw_codec(HwCodec::HevcMain) {
-        println!("OMITIDA: la GPU no decodifica HEVC");
+        omitida("la GPU no decodifica HEVC");
         return None;
     }
     let Some(file) = make() else {
-        println!("OMITIDA: no hay codificador HEVC de hardware para generar el video");
+        omitida("no hay codificador HEVC de hardware para generar el video");
         return None;
     };
     let demux = Demuxer::open(Arc::new(Mem(file)), Container::Mp4, Duration::from_secs(10)).unwrap();

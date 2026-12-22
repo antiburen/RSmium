@@ -1447,6 +1447,13 @@ mod tests {
     use super::*;
     use rsm_sys::ipc::{SharedAccess, SharedHandle};
 
+    /// Dice que la prueba (o parte de ella) se omite. Por `stderr` directo: lo de `println!` y
+    /// `eprintln!` lo retiene el arnes y una omitida pasaria por verde. `cargo x probar` las lista.
+    fn omitida(motivo: impl std::fmt::Display) {
+        let prueba = std::thread::current().name().unwrap_or("?").to_string();
+        let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("OMITIDA {prueba}: {motivo}\n"));
+    }
+
     #[test]
     fn a_frame_of_another_size_waits_for_its_own_memory() {
         // Ultimos fotogramas de la calidad baja y primeros de la alta, todos ya vencidos.
@@ -1992,7 +1999,7 @@ mod tests {
     #[test]
     fn a_hevc_video_asks_the_relaunched_gpu_again_and_its_audio_goes_on() {
         let Some(data) = write_clip("hevc-perdida", 6, true) else {
-            println!("OMITIDA: sin codificador HEVC");
+            omitida("sin codificador HEVC");
             return;
         };
         let mut f = Fake::start(data, 0, true);

@@ -20,6 +20,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+/// Dice que la prueba (o parte de ella) se omite. Por `stderr` directo: lo de `println!` y
+/// `eprintln!` lo retiene el arnes y una omitida pasaria por verde. `cargo x probar` las lista.
+fn omitida(motivo: impl std::fmt::Display) {
+    let prueba = std::thread::current().name().unwrap_or("?").to_string();
+    let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("OMITIDA {prueba}: {motivo}\n"));
+}
+
 /// Los tipos que se preguntan a `MediaSource.isTypeSupported`, sin GPU y con ella.
 macro_rules! mse_types {
     () => {
@@ -1475,9 +1482,7 @@ fn hevc_through_media_source(incognito: bool) {
     assert_eq!(bytes, FRAGMENTED_HEVC.len().to_string(), "{said:?}");
     assert_eq!(kinds, if decodes { "true,true" } else { "false,false" }, "{said:?}");
     if !decodes {
-        // Por `stderr` directamente: `eprintln!` lo retiene el arnes y una omitida pasaria por verde.
-        let who = if incognito { "hevc_through_media_source_in_incognito_too" } else { "hevc_through_media_source_when_the_gpu_decodes_it" };
-        let _ = writeln!(std::io::stderr(), "OMITIDA {who}: sin decodificador HEVC en la GPU ({kinds})");
+        omitida(format_args!("sin decodificador HEVC en la GPU ({kinds})"));
         return;
     }
     let said = r.until("LUZ");
@@ -1550,7 +1555,7 @@ fn h264_through_media_source_decodes_on_the_gpu_when_the_page_is_composed_there(
 fn h264_on_the_gpu(path: &str, seek: &str, expected: &str) {
     let mut r = open_gpu(path, true);
     if !r.p.gpu_incognito.dxva_h264() {
-        eprintln!("omitida: sin decodificador H.264 por hardware: {:?}", r.p.gpu_incognito.status());
+        omitida(format_args!("sin decodificador H.264 por hardware: {:?}", r.p.gpu_incognito.status()));
         return;
     }
     let on_gpu = |r: &Run| r.p.videos(r.page).first().is_some_and(|v| r.p.media.gpu_layer(r.page, v.player).is_some());
@@ -1879,8 +1884,7 @@ fn media_source_extensions() {
     wait_for_gpu_formats(&mut r);
     let (vp9, hevc) = (r.p.gpu.dxva_vp9(false).is_some(), r.p.gpu.dxva_hevc());
     if !vp9 || !hevc {
-        let _ =
-            writeln!(std::io::stderr(), "OMITIDA media_source_extensions: la GPU no decodifica todo (VP9 {vp9}, HEVC {hevc}); lo que no, se comprueba negado");
+        omitida(format_args!("la GPU no decodifica todo (VP9 {vp9}, HEVC {hevc}); lo que no, se comprueba negado"));
     }
     r.click(500, 300);
     let said = r.until("tipos");

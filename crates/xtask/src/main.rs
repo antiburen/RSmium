@@ -19,6 +19,7 @@ mod grafo;
 mod historial;
 mod json;
 mod minimos;
+mod omitidas;
 mod presupuestos;
 mod probar;
 mod proceso;
@@ -115,6 +116,9 @@ fn main() -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             };
+            // En la CI (GitHub pone `CI=true`) y con `--exigir`, una omitida que no se esperaba es un fallo.
+            let exigir = tiene("--exigir") || std::env::var("CI").is_ok_and(|v| !v.is_empty() && v != "false");
+            let v = if omitidas::informar(&raiz, exigir) { v } else { ejecucion::Veredicto::Falla };
             // 0 bien, 1 fallo que se reproduce, 3 solo fallos inestables (que tambien hay que arreglar).
             return match v {
                 ejecucion::Veredicto::Bien => ExitCode::SUCCESS,
