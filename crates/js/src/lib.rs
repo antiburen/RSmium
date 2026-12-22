@@ -202,9 +202,10 @@ mod perfil;
 mod runtime;
 
 pub use api::{
-    CallInfo, ClassBuilder, ClassId, ErrorKind, ErrorType, HostArgs, HostResult, InterruptHandle, JsError, RealmId, Rooted, ValueType, WasmLoan, WasmLoans,
+    BudgetClock, CallInfo, ClassBuilder, ClassId, ErrorKind, ErrorType, HostArgs, HostResult, InterruptHandle, JsError, RealmId, Rooted, ValueType, WasmLoan,
+    WasmLoans,
 };
 pub use eval::{LazyWork, Prepared, compile_threads, set_compile_thread_init, spawn_compile};
 pub use modules::{DynamicImport, ModuleId, ModuleRequest};
-pub use runtime::{Limits, MAX_REALMS, Runtime};
+pub use runtime::{CodeForEval, Limits, MAX_REALMS, Runtime};
 pub use value::Value;

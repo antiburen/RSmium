@@ -51,7 +51,7 @@ jobs:
       - name: Pruebas completas
         if: github.event_name != 'pull_request'
         run: cargo x probar completo
-      # Informativo: lo que el cambio pueda debilitar en las pruebas (NORMAS, regla 8) o lo que se salga de
+      # Informativo: lo que el cambio pueda debilitar en las pruebas (RULES, regla 8) o lo que se salga de
       # su alcance (regla 10: formato en archivos pendientes, borrados, vaciados, cambios masivos) debe estar
       # declarado en la descripción del PR. No bloquea: lo revisa quien fusiona.
       - name: Vigilar pruebas y alcance

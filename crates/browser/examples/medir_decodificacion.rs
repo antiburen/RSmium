@@ -33,7 +33,7 @@ fn main() -> io::Result<()> {
     let demux = Demuxer::open(Arc::new(Bytes(std::fs::read(file)?)), Container::Mp4, Duration::from_secs(10))?;
     let index = demux.streams().iter().find(|s| s.kind == StreamKind::Video).map(|s| s.index).ok_or_else(|| io::Error::other("sin video"))?;
     demux.select(index, true)?;
-    let mut dec = if threads == 0 { demux.video_decoder(index)? } else { demux.video_decoder_with(index, threads)? };
+    let mut dec = if threads == 0 { demux.video_decoder(index)? } else { demux.video_decoder_with(index, threads, false)? };
     let start = Instant::now();
     let (mut shown, mut decoded) = (0u32, 0u32);
     let mut first: Option<i64> = None;

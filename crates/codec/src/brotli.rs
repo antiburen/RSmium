@@ -5,7 +5,7 @@
 use crate::Error;
 use crate::bits::Bits;
 use crate::brotli_tables::{LUT0, LUT1, LUT2, TRANSFORMS};
-use crate::huff::Tree;
+use crate::huff::{HEADER_WORK, Tree, add_work};
 use crate::window::Window;
 
 static DICT: &[u8; 122784] = include_bytes!("brotli_dict.bin");
@@ -179,6 +179,8 @@ fn read_wbits(br: &mut Bits) -> Result<u32, Error> {
 }
 
 fn read_meta_header(br: &mut Bits, last_out: &mut bool, ht: &mut Vec<u32>) -> Result<Hdr, Error> {
+    // Un meta-bloque de metadatos vacio no produce nada, pero cuesta leerlo.
+    add_work(HEADER_WORK);
     let last = br.take(1)? == 1;
     *last_out = last;
     if last && br.take(1)? == 1 {
@@ -265,6 +267,8 @@ fn read_compressed_header(br: &mut Bits, mlen: u32, ht: &mut Vec<u32>) -> Result
     }
     let npostfix = br.take(2)?;
     let ndirect = br.take(4)? << npostfix;
+    // Modos y mapas de contexto (leidos o a cero) de cada tipo de bloque.
+    add_work(nbl[0] as usize * 65 + nbl[2] as usize * 4);
     let mut modes = Vec::with_capacity(nbl[0] as usize);
     for _ in 0..nbl[0] {
         modes.push(br.take(2)? as u8);
@@ -334,7 +338,10 @@ fn context_map_body(br: &mut Bits, size: usize, rle: u32, h: Tree, ht: &[u32]) -
             map.push((s - rle) as u8);
         }
     }
+    add_work(size);
     if br.take(1)? == 1 {
+        // Cada entrada mueve hasta 255 bytes (medido: unos 10 ns una de 255).
+        add_work(size + map.iter().map(|&v| v as usize).sum::<usize>() / 64);
         let mut mtf: [u8; 256] = std::array::from_fn(|i| i as u8);
         for v in map.iter_mut() {
             let idx = *v as usize;
@@ -349,6 +356,7 @@ fn context_map_body(br: &mut Bits, size: usize, rle: u32, h: Tree, ht: &[u32]) -
 
 fn read_prefix(br: &mut Bits, alpha: usize, ht: &mut Vec<u32>) -> Result<Tree, Error> {
     debug_assert!(alpha <= 704);
+    add_work(HEADER_WORK);
     let root = if alpha > 300 { 10 } else { 8 };
     let hskip = br.take(2)? as usize;
     if hskip == 1 {

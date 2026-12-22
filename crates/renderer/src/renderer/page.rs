@@ -75,6 +75,7 @@ pub fn create(init: EngineInit) -> Box<dyn PageEngine> {
         access_requests: Vec::new(),
         access_after_cookies: Vec::new(),
         quota: (now, OUT_BURST),
+        listeners: None,
     })
 }
 
@@ -99,6 +100,8 @@ struct Engine {
     access_after_cookies: Vec<u32>,
     /// Cupo de mensajes de los scripts: ultima reposicion y cuantos quedan.
     quota: (Instant, f64),
+    /// Lo ultimo que se dijo al navegador de los oyentes de `beforeunload`: (documento, hay).
+    listeners: Option<(p::DocumentId, bool)>,
 }
 
 /// Presupuesto de workers y lienzos de una pestana: el mismo para todos sus documentos que
@@ -366,7 +369,9 @@ fn fetch_request(r: e::FetchRequest) -> FetchRequest {
             e::Destination::Image => p::Destination::Image,
             e::Destination::Font => p::Destination::Font,
             e::Destination::Script => p::Destination::Script,
+            e::Destination::Worker => p::Destination::Worker,
             e::Destination::Empty => p::Destination::Empty,
+            e::Destination::Media => p::Destination::Media,
         },
     );
     req.method = r.method;
@@ -396,6 +401,7 @@ fn fetch_request(r: e::FetchRequest) -> FetchRequest {
         e::Credentials::Include => p::Credentials::Include,
     };
     req.referrer_policy = referrer(r.referrer_policy);
+    req.worker = r.worker;
     req
 }
 
@@ -558,12 +564,15 @@ impl e::Host for Bridge<'_> {
         self.0.ws_abort(socket);
     }
     fn media_open(&mut self, player: u32, url: &str, cors: e::MediaCors, mime: &str) {
+        self.media_open_csp(player, url, cors, mime, Vec::new());
+    }
+    fn media_open_csp(&mut self, player: u32, url: &str, cors: e::MediaCors, mime: &str, csp_src: Vec<Vec<String>>) {
         let cors = match cors {
             e::MediaCors::None => p::MediaCors::None,
             e::MediaCors::Anonymous => p::MediaCors::Anonymous,
             e::MediaCors::UseCredentials => p::MediaCors::UseCredentials,
         };
-        self.0.media_open(player, url, cors, mime);
+        self.0.media_open(player, url, cors, mime, csp_src);
     }
     fn media_command(&mut self, player: u32, c: rsm_media::element::Command) {
         use rsm_media::element::Command as C;
@@ -655,6 +664,9 @@ impl e::Host for Bridge<'_> {
     }
     fn idb_send(&mut self, ctx: u32, data: Vec<u8>) {
         self.0.idb(ctx, data);
+    }
+    fn cache_send(&mut self, ctx: u32, data: Vec<u8>) {
+        self.0.cache(ctx, data);
     }
     fn coord_send(&mut self, ctx: u32, op: rsm_webapi::CoordOp) {
         if let Some(m) = coord_msg(op) {
@@ -816,6 +828,14 @@ impl Engine {
     }
 
     fn flush(&mut self, host: &mut dyn EngineHost) {
+        // Si tiene oyentes de `beforeunload` (sin ellos el navegador no pregunta): solo cuando cambia.
+        let (doc, any) = (host.document(), self.page.has_before_unload_listeners());
+        if self.listeners != Some((doc, any)) {
+            if any || self.listeners == Some((doc, true)) {
+                host.before_unload_listeners(any);
+            }
+            self.listeners = Some((doc, any));
+        }
         let now = Instant::now();
         let mut s = self.services.borrow_mut();
         let (at, left) = self.quota;
@@ -907,6 +927,10 @@ impl PageEngine for Engine {
     }
     fn idb_message(&mut self, host: &mut dyn EngineHost, ctx: u32, data: &[u8]) {
         self.page.idb_message(&mut Bridge(host), ctx, data);
+        self.after(host);
+    }
+    fn cache_message(&mut self, host: &mut dyn EngineHost, ctx: u32, data: &[u8]) {
+        self.page.cache_message(&mut Bridge(host), ctx, data);
         self.after(host);
     }
     fn coord_event(&mut self, host: &mut dyn EngineHost, ctx: u32, ev: rsm_webapi::CoordEvent) {
@@ -1007,6 +1031,7 @@ impl PageEngine for Engine {
                     s.local = c.local.into_iter().collect();
                     c.enabled.then(|| e::ScriptOptions {
                         canvas_noise: true,
+                        pdf_viewer: self.environment.pdf_viewer,
                         services: self.services.clone(),
                         referrer: c.referrer,
                         languages: if self.environment.languages.is_empty() { vec!["en-US".into(), "en".into()] } else { self.environment.languages.clone() },
@@ -1014,6 +1039,8 @@ impl PageEngine for Engine {
                         budget: budget(tab),
                         heap_bytes: JS_HEAP,
                         task_time: JS_TASK_TIME,
+                        // Regla 9: el presupuesto de una tarea cuenta CPU del hilo, no reloj de pared.
+                        budget_clock: Some(|| rsm_sys::process::current_thread_cpu_time().ok()),
                         time_origin_ms: c.time_origin_ms as f64,
                         time_zone: self.environment.time_zone.iter().map(|c| e::TimeChange { from_ms: c.0, offset_min: c.1 }).collect(),
                     })
@@ -1181,6 +1208,20 @@ impl PageEngine for Engine {
     fn thaw(&mut self, host: &mut dyn EngineHost) {
         self.page.thaw(&mut Bridge(host));
         self.after(host);
+    }
+    fn before_unload(&mut self, host: &mut dyn EngineHost) -> bool {
+        let mark = self.services.borrow().out.len();
+        let wants = self.page.before_unload(&mut Bridge(host));
+        // Tampoco sale lo que pidio entonces al usuario (`requestStorageAccess`).
+        let mut s = self.services.borrow_mut();
+        let mut i = 0;
+        s.out.retain(|m| {
+            i += 1;
+            i <= mark || !matches!(m, Out::StorageAccess(_))
+        });
+        drop(s);
+        self.after(host);
+        wants
     }
     fn restore_same_document(&mut self, host: &mut dyn EngineHost, url: &str, index: u32) {
         self.page.restore_same_document(&mut Bridge(host), url, index);

@@ -55,6 +55,9 @@ struct Entry {
     is_svg: bool,
     animated: bool,
     bitmap: Option<Bitmap>,
+    /// SVG rasterizado a su tamano natural para `drawImage` (aparte del de la pantalla, que
+    /// tiene el tamano con que se ve).
+    natural_svg: Option<Bitmap>,
     /// Tamano para el que se pidio `bitmap`.
     made_for: (u32, u32),
     pending: Option<(u32, u32)>,
@@ -150,6 +153,7 @@ impl Images {
                 is_svg: false,
                 animated: false,
                 bitmap: None,
+                natural_svg: None,
                 made_for: (0, 0),
                 pending: None,
                 broken: false,
@@ -306,8 +310,20 @@ impl Images {
     /// en el acto y se guardan para la pagina.
     pub fn natural_bitmap(&mut self, url: &str) -> Option<Bitmap> {
         let e = self.entries.get_mut(url)?;
-        if e.status != Status::Ready || e.broken || e.is_svg {
-            return e.bitmap.clone().filter(|_| e.is_svg);
+        if e.status != Status::Ready || e.broken {
+            return None;
+        }
+        if e.is_svg {
+            // Como en Chrome: a su tamano natural, aunque no este en la pagina (`new Image()`).
+            if let Some(b) = &e.natural_svg {
+                return Some(b.clone());
+            }
+            let (v, (nw, nh)) = (e.vector.clone()?, e.size?.concrete());
+            let k = (4096.0 / nw.max(nh).max(1.0)).min(1.0);
+            let size = ((nw * k).round().clamp(1.0, 32768.0) as u32, (nh * k).round().clamp(1.0, 32768.0) as u32);
+            let b = rasterize(&v, (nw, nh), size)?;
+            e.natural_svg = Some(b.clone());
+            return Some(b);
         }
         let (nw, nh) = e.size?.concrete();
         let size = (nw.round().clamp(1.0, 32768.0) as u32, nh.round().clamp(1.0, 32768.0) as u32);
@@ -365,14 +381,16 @@ impl Images {
             return;
         }
         let mut idle: Vec<(u64, Rc<str>)> =
-            self.entries.iter().filter(|(_, e)| e.bitmap.is_some() && e.seen < frame).map(|(k, e)| (e.seen, k.clone())).collect();
+            self.entries.iter().filter(|(_, e)| (e.bitmap.is_some() || e.natural_svg.is_some()) && e.seen < frame).map(|(k, e)| (e.seen, k.clone())).collect();
         idle.sort_unstable();
         for (_, k) in idle {
             if used <= IMAGE_PIXEL_BUDGET * 3 / 4 && used - seen <= IMAGE_IDLE_BUDGET * 3 / 4 {
                 break;
             }
-            if let Some(b) = self.entries.get_mut(&k).and_then(|e| e.bitmap.take()) {
-                used = used.saturating_sub(b.bytes());
+            if let Some(e) = self.entries.get_mut(&k) {
+                for b in [e.bitmap.take(), e.natural_svg.take()].into_iter().flatten() {
+                    used = used.saturating_sub(b.bytes());
+                }
             }
         }
     }
@@ -384,6 +402,7 @@ impl Images {
             for e in self.entries.values_mut() {
                 e.player = None;
                 e.bitmap = None;
+                e.natural_svg = None;
             }
         }
     }
@@ -445,7 +464,7 @@ impl Images {
     }
 
     fn pixel_bytes(&self) -> usize {
-        self.entries.values().filter_map(|e| e.bitmap.as_ref()).map(|b| b.bytes()).sum()
+        self.entries.values().flat_map(|e| e.bitmap.iter().chain(e.natural_svg.iter())).map(|b| b.bytes()).sum()
     }
 
     pub fn memory(&self) -> usize {

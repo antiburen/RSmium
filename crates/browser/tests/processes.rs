@@ -5,7 +5,9 @@
 //! `hostile_child_entry` solo actuan si el proceso fue lanzado por `sandbox::launch`.
 
 use rsm_net::{Client, Config, Request};
-use rsm_protocol::{CacheMode, ConsoleLevel, Credentials, Destination, LoadState, RedirectMode, ReferrerPolicy, RequestMode, ToBrowser, ToRenderer};
+use rsm_protocol::{
+    CacheMode, ConsoleLevel, Credentials, Destination, InputEvent, LoadState, RedirectMode, ReferrerPolicy, RequestMode, ToBrowser, ToRenderer,
+};
 use rsm_sys::sandbox;
 use rsm_url::Url;
 use rsmium::host::fonts::FontShare;
@@ -85,6 +87,11 @@ fn server() -> (u16, Arc<Mutex<Vec<String>>>) {
                 let req = String::from_utf8_lossy(&buf).to_string();
                 log.lock().unwrap().push(req.clone());
                 let path = req.split_whitespace().nth(1).unwrap_or("/").to_string();
+                // Sin respuesta: un `keepalive` que salio sigue en vuelo mientras dura la prueba.
+                if path == "/ka-cerrada" {
+                    std::thread::sleep(Duration::from_secs(600));
+                    return;
+                }
                 // Redireccion abierta del propio origen: `/redir?a=<url>`.
                 if let Some(to) = path.strip_prefix("/redir?a=") {
                     let head = format!("HTTP/1.1 302 Found\r\nLocation: {to}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
@@ -96,6 +103,7 @@ fn server() -> (u16, Arc<Mutex<Vec<String>>>) {
                     "/csp" => "Content-Security-Policy: connect-src 'self'; img-src 'self'\r\n",
                     "/csp-ro" => "Content-Security-Policy-Report-Only: connect-src 'self'\r\n",
                     "/csp-form" => "Content-Security-Policy: form-action 'self'\r\n",
+                    "/w-estricto.js" => "Content-Security-Policy: connect-src 'none'\r\n",
                     _ => "",
                 };
                 let (ct, body): (&str, Vec<u8>) = match path.as_str() {
@@ -109,6 +117,7 @@ fn server() -> (u16, Arc<Mutex<Vec<String>>>) {
                     // HTML pasaria, como en Chrome: riesgo aceptado en docs/estado/net.md.)
                     "/secreto" => ("text/html", b"<!doctype html><title>x</title><p>SECRETO-DE-OTRO-ORIGEN".to_vec()),
                     "/dato.txt" => ("text/plain", b"dato publico".to_vec()),
+                    "/w-estricto.js" | "/w-libre.js" | "/w-ajeno.js" => ("text/javascript", b"postMessage(1)".to_vec()),
                     _ => ("text/plain", b"no encontrado".to_vec()),
                 };
                 let head = format!(
@@ -332,6 +341,7 @@ fn fetch(page: u32, doc: u64, request: u32, url: &str, headers: Vec<(String, Str
         referrer_policy: ReferrerPolicy::UnsafeUrl,
         keepalive: false,
         csp_src: Vec::new(),
+        worker: 0,
     }
 }
 
@@ -362,6 +372,9 @@ fn hostile_main() -> ! {
         }
     }
     let report = |text: String| ToBrowser::Console { page, doc, level: ConsoleLevel::Log, message: text, source: String::new(), line: 0 };
+    // Ya arrancado: las pruebas cuentan sus plazos desde aqui, no desde el lanzamiento (que con
+    // la maquina cargada puede tardar mas que el plazo entero).
+    send(&report("hostil: listo".into()));
     match scenario.as_str() {
         "basura" => {
             let _ = chan.send(&[0xFF, 0xFE, 1, 2, 3]);
@@ -407,6 +420,56 @@ fn hostile_main() -> ! {
             got.sort();
             send(&report(format!("respuestas {}", got.join(" "))));
             send(&report("terminado".into()));
+        }
+        // `beforeunload`: dice tener oyentes y a todo `BeforeUnload` contesta que pide confirmar,
+        // y tambien en nombre de un documento que no es el suyo.
+        "salida" => {
+            send(&ToBrowser::BeforeUnloadListeners { page, doc, any: true });
+            send(&report("listo".into()));
+            while let Ok(b) = chan.recv() {
+                if let Ok(ToRenderer::BeforeUnload { request, .. }) = ToRenderer::decode(&b) {
+                    send(&ToBrowser::BeforeUnloadReply { page, doc: doc - 1, request, wants: true });
+                    send(&ToBrowser::BeforeUnloadReply { page, doc, request, wants: true });
+                }
+            }
+        }
+        // Oyentes de salida de una pagina cerrada: tras `ClosePage` manda lo que podria mandar su
+        // documento retirado y lo que no. Con `?pagina=P&doc=D` en la URL hace de otro renderer
+        // que escribe en nombre de la pagina cerrada P.
+        "cerrada" => {
+            if let Some((_, q)) = url.split_once('?') {
+                let get = |k: &str| q.split('&').find_map(|kv| kv.strip_prefix(k)?.strip_prefix('=')?.parse::<u64>().ok()).unwrap_or(0);
+                send(&ToBrowser::SetCookie { page: get("pagina") as u32, doc: get("doc"), line: "intruso=1".into() });
+            } else {
+                // Otra pagina que el navegador abra en este renderer (sin documento).
+                let mut other = None;
+                while let Ok(b) = chan.recv() {
+                    match ToRenderer::decode(&b) {
+                        Ok(ToRenderer::CreatePage { page: p, .. }) => other = Some(p),
+                        Ok(ToRenderer::ClosePage { page: p }) if p == page => break,
+                        _ => {}
+                    }
+                }
+                send(&ToBrowser::SetCookie { page, doc, line: "cerrada=1".into() });
+                let op = rsm_protocol::StorageOp::Set { key: "cerrada".into(), value: "1".into() };
+                send(&ToBrowser::Storage { page, doc, request: 1, op });
+                send(&ToBrowser::Storage { page, doc, request: 2, op: rsm_protocol::StorageOp::Get { key: "cerrada".into() } });
+                send(&fetch(page, doc, 3, &format!("{url}no-cerrada"), vec![]));
+                let mut m = fetch(page, doc, 4, &format!("{url}ka-cerrada"), vec![]);
+                if let ToBrowser::Fetch { keepalive, .. } = &mut m {
+                    *keepalive = true;
+                }
+                send(&m);
+                send(&report("despues de cerrar".into()));
+                // Con `RSM_CERRADA_FIN`, despues el titulo de la otra pagina: la prueba sabe asi que
+                // el navegador ya proceso todo lo anterior (los mensajes de un renderer se atienden
+                // en orden).
+                if std::env::var("RSM_CERRADA_FIN").is_ok()
+                    && let Some(o) = other
+                {
+                    send(&ToBrowser::TitleChanged { page: o, doc: 0, title: "fin".into() });
+                }
+            }
         }
         // Ultimas escrituras de un documento retirado. Con `?pagina=P&doc=D` en la URL hace de
         // otro renderer que intenta usar la ventana del documento retirado de la pagina P.
@@ -555,6 +618,86 @@ fn hostile_main() -> ! {
             send(&ToBrowser::Console { page, doc: next, level: ConsoleLevel::Log, message, source: String::new(), line: 0 });
         }
         // Un documento con CSP de solo aviso: el navegador no bloquea nada con ella.
+        // CSP de los workers en el navegador. Registra tres workers con su script principal: uno
+        // cuya respuesta niega `connect-src`, uno sin CSP y uno de otro origen (que no cuenta).
+        // Despues pide, en nombre de cada uno (y de uno que no existe y del documento), algo que
+        // la CSP del documento (`connect-src 'self'`) y la propia deciden distinto.
+        "csp_workers" => {
+            let target = format!("http://127.0.0.1:{port2}");
+            let base = url.trim_end_matches("csp").to_string();
+            let mk = |request: u32, worker: u32, to: String, destination: Destination| {
+                let mut m = fetch(page, doc, request, &to, vec![]);
+                if let ToBrowser::Fetch { mode, destination: d, worker: w, .. } = &mut m {
+                    (*d, *w) = (destination, worker);
+                    *mode = if destination == Destination::Worker && worker != 9 { RequestMode::SameOrigin } else { RequestMode::NoCors };
+                }
+                m
+            };
+            let wait = |request: u32| {
+                while let Ok(b) = chan.recv() {
+                    if let Ok(ToRenderer::NetEnd { request: r, error, .. }) = ToRenderer::decode(&b)
+                        && r == request
+                    {
+                        return format!("{request}:{}", if error.is_some() { "negada" } else { "bien" });
+                    }
+                }
+                String::new()
+            };
+            let mut said = Vec::new();
+            for (request, worker, to) in [(1, 7, format!("{base}w-estricto.js")), (2, 8, format!("{base}w-libre.js")), (3, 9, format!("{target}/w-ajeno.js"))] {
+                send(&mk(request, worker, to, Destination::Worker));
+                said.push(wait(request));
+            }
+            let asks = [
+                (4, 7, format!("{base}dato.txt")),
+                (5, 8, format!("{target}/libre")),
+                (6, 9, format!("{target}/ajeno")),
+                (7, 10, format!("{target}/desconocido")),
+                (8, 0, format!("{target}/documento")),
+            ];
+            for (request, worker, to) in asks {
+                send(&mk(request, worker, to, Destination::Empty));
+                said.push(wait(request));
+            }
+            send(&report(format!("workers {}", said.join(" "))));
+        }
+        // CSP de los workers en el navegador con una redireccion abierta del propio origen hacia
+        // otro: ni en `no-cors` (worker 11) ni en `same-origin` (worker 12) el script principal
+        // que acaba en otro origen registra su CSP (aqui, ninguna) para las peticiones del worker.
+        "csp_workers_redir" => {
+            let target = format!("http://127.0.0.1:{port2}");
+            let base = url.trim_end_matches("csp").to_string();
+            let mk = |request: u32, worker: u32, to: String, destination: Destination, m: RequestMode| {
+                let mut f = fetch(page, doc, request, &to, vec![]);
+                if let ToBrowser::Fetch { mode, destination: d, worker: w, .. } = &mut f {
+                    (*d, *w, *mode) = (destination, worker, m);
+                }
+                f
+            };
+            let wait = |request: u32| {
+                while let Ok(b) = chan.recv() {
+                    if let Ok(ToRenderer::NetEnd { request: r, error, .. }) = ToRenderer::decode(&b)
+                        && r == request
+                    {
+                        return format!("{request}:{}", if error.is_some() { "negada" } else { "bien" });
+                    }
+                }
+                String::new()
+            };
+            let main = format!("{base}redir?a={target}/w-libre.js");
+            let asks = [
+                (1, 11, main.clone(), Destination::Worker, RequestMode::NoCors),
+                (2, 12, main, Destination::Worker, RequestMode::SameOrigin),
+                (3, 11, format!("{target}/via-11"), Destination::Empty, RequestMode::NoCors),
+                (4, 12, format!("{target}/via-12"), Destination::Empty, RequestMode::NoCors),
+            ];
+            let mut said = Vec::new();
+            for (request, worker, to, destination, mode) in asks {
+                send(&mk(request, worker, to, destination, mode));
+                said.push(wait(request));
+            }
+            send(&report(format!("redir {}", said.join(" "))));
+        }
         "csp_ro" => {
             let target = format!("http://127.0.0.1:{port2}");
             let base = url.trim_end_matches("csp-ro").to_string();
@@ -692,6 +835,8 @@ fn hostile_main() -> ! {
         }
         _ => {}
     }
+    // Todo enviado: si el navegador lo lee sin haberlo expulsado, el escenario no se detecto.
+    send(&report("hostil: fin".into()));
     while chan.recv().is_ok() {}
     std::process::exit(0);
 }
@@ -710,15 +855,54 @@ fn hostile_with(scenario: &str, extra: Vec<(OsString, OsString)>, tweak: impl Fn
     (p, page, net)
 }
 
+/// Espera a que el renderer hostil diga que ha arrancado (o a que ya no exista). El tope solo
+/// protege contra un cuelgue de la prueba: arrancar no es lo que se comprueba.
+fn wait_started(p: &mut Processes, page: u32) -> Vec<PageEvent> {
+    let t0 = Instant::now();
+    let mut evs = Vec::new();
+    while t0.elapsed() < Duration::from_secs(300)
+        && !p.console(page).iter().any(|l| l.contains("hostil: listo"))
+        && !evs.iter().any(|e| matches!(e, PageEvent::Gone { .. }))
+    {
+        evs.extend(pump_until(p, Duration::from_millis(100), |e| matches!(e, PageEvent::Gone { .. })));
+    }
+    println!("renderer hostil arrancado en {:?}", t0.elapsed());
+    evs
+}
+
+/// Eventos hasta que la pagina desaparezca: como mucho `limit` desde que el renderer arranco.
+fn wait_gone(p: &mut Processes, page: u32, limit: Duration) -> Vec<PageEvent> {
+    let mut evs = wait_started(p, page);
+    if !evs.iter().any(|e| matches!(e, PageEvent::Gone { .. })) {
+        evs.extend(pump_until(p, limit, |e| matches!(e, PageEvent::Gone { .. })));
+    }
+    evs
+}
+
+/// Un escenario que debe acabar en expulsion: se espera a que la pagina desaparezca o a que el
+/// renderer diga que ya lo envio todo (entonces el navegador lo leyo todo sin expulsarlo). No hay
+/// plazo de tiempo real: la inundacion se mide en mensajes por segundo, y con la maquina muy
+/// cargada el propio renderer los envia mas despacio y la deteccion tarda mas. El tope solo
+/// protege contra un cuelgue de la prueba.
+fn wait_killed_or_done(p: &mut Processes, page: u32) -> Vec<PageEvent> {
+    let mut evs = wait_started(p, page);
+    let t0 = Instant::now();
+    let gone = |evs: &[PageEvent]| evs.iter().any(|e| matches!(e, PageEvent::Gone { .. }));
+    while !gone(&evs) && t0.elapsed() < Duration::from_secs(300) && !p.console(page).iter().any(|l| l.contains("hostil: fin")) {
+        evs.extend(pump_until(p, Duration::from_millis(100), |e| matches!(e, PageEvent::Gone { .. })));
+    }
+    println!("expulsado o terminado {:?} despues de arrancar", t0.elapsed());
+    evs
+}
+
 fn expect_killed(scenario: &str) -> Vec<String> {
     expect_killed_with(scenario, vec![], |_| {})
 }
 
-/// Espera a que el navegador mate al renderer. El plazo solo corta un cuelgue: termina en cuanto
-/// llega el aviso, tarde lo que tarde la maquina.
+/// Espera a que el navegador mate al renderer (ver `wait_killed_or_done`).
 fn expect_killed_with(scenario: &str, extra: Vec<(OsString, OsString)>, tweak: impl FnOnce(&mut HostConfig)) -> Vec<String> {
     let (mut p, page, _) = hostile_with(scenario, extra, tweak);
-    let evs = pump_until(&mut p, Duration::from_secs(120), |e| matches!(e, PageEvent::Gone { .. }));
+    let evs = wait_killed_or_done(&mut p, page);
     let gone = evs.iter().find_map(|e| match e {
         PageEvent::Gone { page: x, reason } if *x == page => Some(reason.clone()),
         _ => None,
@@ -843,6 +1027,128 @@ fn retired_document_writes_with_its_own_origin() {
     p.close_page(page);
 }
 
+/// Al cerrar una pagina su renderer corre los oyentes de salida: lo que su documento retirado
+/// puede mandar (escrituras y `keepalive`) llega con su contexto aunque la pagina ya no exista;
+/// lo demas (lecturas, red normal, consola) se ignora, y otro renderer que escribe en su nombre
+/// es expulsado. El renderer, sin paginas, termina despues.
+#[test]
+fn closed_page_sends_only_what_a_retired_document_may() {
+    let (port, log) = server();
+    let net = net();
+    let mut p = processes("hostile_child_entry", vec![("RSM_HOSTIL".into(), "cerrada".into())]);
+    let (page, doc) = load(&mut p, &net, &format!("http://127.0.0.1:{port}/"));
+    p.close_page(page);
+    assert_eq!(p.process_count(), 0);
+    let asked = |path: &str| log.lock().unwrap().iter().any(|l| l.split_whitespace().nth(1) == Some(path));
+    let cookie = |name: &str| net.client.cookies().all().iter().any(|c| c.name == name);
+    let end = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < end && !(asked("/ka-cerrada") && cookie("cerrada")) {
+        pump_until(&mut p, Duration::from_millis(100), |_| false);
+    }
+    assert!(asked("/ka-cerrada") && cookie("cerrada"));
+    let origin = format!("http://127.0.0.1:{port}");
+    let r = net.storage.apply("http://127.0.0.1", &origin, &rsm_protocol::StorageOp::Get { key: "cerrada".into() });
+    assert!(matches!(r, rsm_protocol::StorageResult::Value { value: Some(_) }), "{r:?}");
+    assert!(!asked("/no-cerrada"));
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+    // Otro renderer escribe en nombre de la pagina cerrada.
+    let key = SiteKey { site: "http://intruso.test".into(), incognito: true, within: None };
+    let intruder = p.create_page(PageOptions { key, net: net.clone(), width: 64, height: 64, scale: 1.0, zoom: 1.0, visible: false }).unwrap();
+    let url = format!("http://127.0.0.1:{port}/?pagina={page}&doc={doc}");
+    let (head, body, _) = net.client.fetch(Request::navigate(Url::parse(&url).unwrap())).collect().unwrap();
+    let d = p.load_document(intruder, &head, String::new(), 1).unwrap();
+    assert!(p.document_data(intruder, d, &body));
+    let evs = pump_until(&mut p, Duration::from_secs(20), |e| matches!(e, PageEvent::Gone { page: x, .. } if *x == intruder));
+    assert!(evs.iter().any(|e| matches!(e, PageEvent::Gone { page: x, reason: GoneReason::Killed(_) } if *x == intruder)), "{evs:?}");
+    assert!(p.violations.iter().any(|v| v.contains("ajena")), "{:?}", p.violations);
+    assert!(!cookie("intruso"));
+}
+
+/// Al cerrar la ultima ventana de incognito (cierra sus paginas y en seguida el perfil, en ese
+/// orden): lo que sus oyentes de salida envian despues no sale (ni `keepalive` ni escrituras), y
+/// sus renderers en retirada terminan ya, asi que una sesion nueva de incognito no reutiliza su
+/// proceso.
+#[test]
+fn closing_incognito_forgets_its_closed_pages_and_renderers() {
+    let (port, log) = server();
+    let net = net();
+    assert!(net.incognito);
+    let mut p = processes("hostile_child_entry", vec![("RSM_HOSTIL".into(), "cerrada".into())]);
+    let url = format!("http://127.0.0.1:{port}/");
+    let (page, _) = load(&mut p, &net, &url);
+    let old: Vec<u32> = p.memory_report().iter().map(|r| r.pid).collect();
+    assert_eq!(old.len(), 1);
+    p.close_page(page);
+    p.close_profile_requests(true);
+    assert!(p.memory_report().is_empty(), "renderer en retirada: {:?}", p.memory_report().iter().map(|r| r.pid).collect::<Vec<_>>());
+    pump_until(&mut p, Duration::from_millis(500), |_| false);
+    let asked = |path: &str| log.lock().unwrap().iter().any(|l| l.split_whitespace().nth(1) == Some(path));
+    assert!(!asked("/ka-cerrada"));
+    assert!(!net.client.cookies().all().iter().any(|c| c.name == "cerrada"));
+    // Otra sesion de incognito, mismo sitio: otro proceso.
+    let (page2, _) = load(&mut p, &net, &url);
+    let new: Vec<u32> = p.memory_report().iter().map(|r| r.pid).collect();
+    assert!(new.len() == 1 && new != old, "{old:?} {new:?}");
+    p.close_page(page2);
+}
+
+/// Borrar los datos del perfil olvida tambien lo que sus paginas cerradas aun podian enviar: lo
+/// que llega despues (escrituras y `keepalive`) no sale.
+#[test]
+fn clearing_data_forgets_what_closed_pages_could_send() {
+    let (port, log) = server();
+    let net = net();
+    let env = vec![("RSM_HOSTIL".into(), "cerrada".into()), ("RSM_CERRADA_FIN".into(), "1".into())];
+    let mut p = processes("hostile_child_entry", env);
+    let url = format!("http://127.0.0.1:{port}/");
+    let (page, _) = load(&mut p, &net, &url);
+    // Otra pagina (sin documento) en el mismo renderer: no se queda sin paginas, asi que no se
+    // retira ni se termina por tiempo, y todo lo que envia llega al navegador por lenta que vaya
+    // la maquina (NORMAS, regla 9).
+    let key = SiteKey::for_url(&Url::parse(&url).unwrap(), true);
+    let keep = p.create_page(PageOptions { key, net: net.clone(), width: 64, height: 64, scale: 1.0, zoom: 1.0, visible: false }).unwrap();
+    assert_eq!(p.memory_report().len(), 1, "las dos paginas en el mismo renderer");
+    p.close_page(page);
+    p.forget_retired(true);
+    // Hasta que el navegador atienda el titulo de la otra pagina, lo ultimo que envia el renderer.
+    // El plazo solo evita que la prueba cuelgue si algo se rompe.
+    let evs = pump_until(&mut p, Duration::from_secs(300), |e| matches!(e, PageEvent::Title { page: x, .. } if *x == keep));
+    assert!(evs.iter().any(|e| matches!(e, PageEvent::Title { page: x, .. } if *x == keep)), "{evs:?}");
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+    // El servidor no contesta a `/ka-cerrada`: si hubiera salido, seguiria en vuelo.
+    assert_eq!(p.keepalive_in_flight(), 0, "salio el keepalive de la pagina cerrada");
+    assert!(!log.lock().unwrap().iter().any(|l| l.split_whitespace().nth(1) == Some("/ka-cerrada")));
+    assert!(!net.client.cookies().all().iter().any(|c| c.name == "cerrada"));
+}
+
+/// `beforeunload`: la activacion la decide el navegador. Un renderer que siempre pide confirmar
+/// no consigue la pregunta sin entrada del usuario en su documento; con ella si, una por cada
+/// intento, y lo que contesta en nombre de otro documento no cuenta.
+#[test]
+fn before_unload_needs_activation_the_browser_saw() {
+    let (port, _) = server();
+    let net = net();
+    let mut p = processes("hostile_child_entry", vec![("RSM_HOSTIL".into(), "salida".into())]);
+    let (page, _) = load(&mut p, &net, &format!("http://127.0.0.1:{port}/"));
+    let end = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < end && !p.console(page).iter().any(|l| l.contains("listo")) {
+        pump_until(&mut p, Duration::from_millis(100), |_| false);
+    }
+    // Sin entrada: ni se espera.
+    assert!(!p.before_unload(page));
+    // Con entrada en su documento: se espera y se pregunta.
+    p.input(page, InputEvent::MouseDown { button: rsm_protocol::MouseButton::Left, x: 5, y: 5, clicks: 1, mods: Default::default() });
+    for _ in 0..2 {
+        assert!(p.before_unload(page));
+        let evs = pump_until(&mut p, Duration::from_secs(20), |e| matches!(e, PageEvent::BeforeUnload { .. }));
+        let asked: Vec<bool> =
+            evs.iter().filter_map(|e| if let PageEvent::BeforeUnload { page: x, ask, .. } = e { (*x == page).then_some(*ask) } else { None }).collect();
+        assert_eq!(asked, [true]);
+    }
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+    p.close_page(page);
+}
+
 /// CSP `connect-src` en el navegador: ni una redireccion abierta del propio origen (en `no-cors`,
 /// como baliza o desde un documento retirado) ni una peticion directa de un renderer que no
 /// manda sus listas llegan a un destino que la politica niega; el renderer sabe solo el origen.
@@ -873,6 +1179,51 @@ fn connect_src_blocks_redirects_before_connecting() {
     let origin = format!("http://127.0.0.1:{target}");
     assert!(said.contains(&format!("negadas 1:{origin},2:{origin},3:{origin} fin 4")), "{said}");
     assert!(target_log.lock().unwrap().is_empty(), "el destino negado recibio: {:?}", target_log.lock().unwrap());
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+    p.close_page(page);
+}
+
+/// CSP de los workers en el navegador: lo que pide un worker de red se juzga con la CSP de la
+/// respuesta de su script principal (que el navegador recibio), tanto si niega lo que el
+/// documento permite como al reves. Un worker de otro origen, uno que no existe o el documento
+/// se juzgan con la del documento: un renderer no se libra de ella cambiando el worker.
+#[test]
+fn workers_have_their_own_csp_in_the_browser() {
+    let (target, target_log) = server();
+    let (port, _) = server();
+    let net = net();
+    let mut p = processes("hostile_child_entry", vec![("RSM_HOSTIL".into(), "csp_workers".into()), ("RSM_PUERTO2".into(), target.to_string().into())]);
+    let (page, _) = load(&mut p, &net, &format!("http://127.0.0.1:{port}/csp"));
+    let end = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < end && !p.console(page).iter().any(|l| l.contains("workers")) {
+        pump_until(&mut p, Duration::from_millis(100), |_| false);
+    }
+    let said = p.console(page).join("\n");
+    assert!(said.contains("workers 1:bien 2:bien 3:bien 4:negada 5:bien 6:negada 7:negada 8:negada"), "{said}");
+    let asked: Vec<String> = target_log.lock().unwrap().iter().filter_map(|l| l.split_whitespace().nth(1).map(str::to_string)).collect();
+    assert_eq!(asked, ["/w-ajeno.js", "/libre"], "{asked:?}");
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+    p.close_page(page);
+}
+
+/// CSP de los workers en el navegador: un renderer no registra como CSP de un worker la de una
+/// respuesta de otro origen pidiendo su script principal por una redireccion del propio origen,
+/// ni en `no-cors` ni en `same-origin`; las peticiones de ese worker siguen la del documento.
+#[test]
+fn workers_do_not_take_the_csp_of_a_redirect_to_another_origin() {
+    let (target, target_log) = server();
+    let (port, _) = server();
+    let net = net();
+    let mut p = processes("hostile_child_entry", vec![("RSM_HOSTIL".into(), "csp_workers_redir".into()), ("RSM_PUERTO2".into(), target.to_string().into())]);
+    let (page, _) = load(&mut p, &net, &format!("http://127.0.0.1:{port}/csp"));
+    let end = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < end && !p.console(page).iter().any(|l| l.contains("redir ")) {
+        pump_until(&mut p, Duration::from_millis(100), |_| false);
+    }
+    let said = p.console(page).join("\n");
+    assert!(said.contains(" 3:negada 4:negada"), "{said}");
+    let asked: Vec<String> = target_log.lock().unwrap().iter().filter_map(|l| l.split_whitespace().nth(1).map(str::to_string)).collect();
+    assert!(!asked.iter().any(|a| a.starts_with("/via-")), "{asked:?}");
     assert!(p.violations.is_empty(), "{:?}", p.violations);
     p.close_page(page);
 }
@@ -942,7 +1293,8 @@ fn hanging_server() -> (u16, Arc<Mutex<Vec<std::net::TcpStream>>>) {
 
 /// Las peticiones con `keepalive` de documentos retirados no acaparan la red del perfil: aunque
 /// cada documento pida las suyas a un servidor que no contesta, en vuelo hay pocas, y la
-/// navegacion del mismo perfil sigue funcionando. Al terminar el renderer se cortan.
+/// navegacion del mismo perfil sigue funcionando. Cerrar la pagina (y con ella su renderer) no
+/// las corta, como en Chrome: siguen acotadas hasta su plazo o hasta cerrarse el perfil.
 #[test]
 fn retired_keepalive_cannot_starve_the_profile() {
     let (hang, held) = hanging_server();
@@ -967,8 +1319,12 @@ fn retired_keepalive_cannot_starve_the_profile() {
     let (head, _, _) = net.client.fetch(Request::navigate(Url::parse(&format!("{url}dato.txt")).unwrap())).collect().unwrap();
     assert_eq!(head.status, 200);
     assert!(t.elapsed() < Duration::from_secs(10), "{:?}", t.elapsed());
-    // Al cerrar la pagina (y con ella su renderer), las que quedaban se cortan.
     p.close_page(page);
+    pump_until(&mut p, Duration::from_secs(2), |_| false);
+    assert_eq!(p.process_count(), 0);
+    let left = p.keepalive_in_flight();
+    assert!((1..=8).contains(&left), "en vuelo: {left}");
+    p.close_profile_requests(true);
     assert_eq!(p.keepalive_in_flight(), 0);
 }
 
@@ -986,7 +1342,7 @@ fn hung_renderer_is_detected_and_can_be_killed() {
 #[test]
 fn crashed_renderer_reports_gone() {
     let (mut p, page, _) = hostile("caida", vec![]);
-    let evs = pump_until(&mut p, Duration::from_secs(15), |e| matches!(e, PageEvent::Gone { .. }));
+    let evs = wait_gone(&mut p, page, Duration::from_secs(15));
     let r = evs.iter().find_map(|e| match e {
         PageEvent::Gone { page: x, reason } if *x == page => Some(reason.clone()),
         _ => None,
@@ -1007,7 +1363,7 @@ fn renderer_over_memory_limit_is_killed() {
     };
     let mut p = Processes::new(cfg, fonts(), Arc::new(|| {}));
     let (page, _) = load(&mut p, &net, &format!("http://127.0.0.1:{port}/"));
-    let evs = pump_until(&mut p, Duration::from_secs(20), |e| matches!(e, PageEvent::Gone { .. }));
+    let evs = wait_gone(&mut p, page, Duration::from_secs(20));
     assert!(evs.iter().any(|e| matches!(e, PageEvent::Gone { page: x, reason: GoneReason::OutOfMemory } if *x == page)), "{evs:?}");
 }
 

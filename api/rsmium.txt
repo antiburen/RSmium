@@ -1,5 +1,6 @@
 # Interfaz publica de rsmium (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
 App:: fn activate_tab(&mut self, w: usize, i: usize)
+App:: fn cached_pages(&self, w: usize, t: usize) -> usize
 App:: fn clear_data(&mut self, incognito: bool, range: u8, flags: u8)
 App:: fn close_tab(&mut self, w: usize, i: usize)
 App:: fn discard(&mut self, w: usize, t: usize)
@@ -52,6 +53,7 @@ Fonts:: fn runs(&self, s: &str, size: f32, bold: bool) -> Vec<ShapedRun>
 Fonts:: fn style(size: f32, bold: bool) -> TextStyle
 Internal:: fn from_url(u: &Url) -> Option<Internal>
 Internal:: fn url(self) -> &'static str
+Internal:: fn url_in(self, lang: rsm_strings::Lang) -> &'static str
 MenuItem:: fn checked(mut self, c: bool) -> MenuItem
 MenuItem:: fn disabled(mut self, off: bool) -> MenuItem
 MenuItem:: fn icon(mut self, i: Icon) -> MenuItem
@@ -131,7 +133,9 @@ app: Options.custom_profile: bool
 app: Options.gpu_block_vendor: Option<u32>
 app: Options.gpu_test: Option<String>
 app: Options.incognito: bool
+app: Options.lang: Option<rsm_strings::Lang>
 app: Options.log_console: bool
+app: Options.net_log: Option<PathBuf>
 app: Options.no_gpu: bool
 app: Options.no_webgl2: bool
 app: Options.profile_dir: Option<PathBuf>
@@ -153,6 +157,7 @@ app: Shared.profile: Profile
 app: Shared.raster: rsm_gfx::Renderer
 app: Shared.ui: Fonts
 app: const ZOOM_LEVELS: [f32; 17]
+app: fn choose_language(opt: Option<rsm_strings::Lang>, permissions: &[(String, u32)], windows: &[String]) -> rsm_strings::Lang
 app: fn frame_options(t: &crate::ui::theme::Theme) -> FrameOptions
 app: fn parse_args(args: &[String]) -> Options
 app: fn run(opts: Options, started: Instant) -> i32
@@ -299,6 +304,8 @@ app::cmd: SettingChange::Engine(u8)
 app::cmd: SettingChange::Gpu(bool)
 app::cmd: SettingChange::HomeButton(bool)
 app::cmd: SettingChange::Javascript(bool)
+app::cmd: SettingChange::Language(u32)
+app::cmd: SettingChange::OpenPdf(bool)
 app::cmd: SettingChange::Startup(u8)
 app::cmd: SettingChange::Theme(u8)
 app::cmd: SettingChange::Webm(bool)
@@ -420,6 +427,8 @@ app::tab: Tab.id: u64
 app::tab: Tab.index: Option<usize>
 app::tab: Tab.input_seq: u64
 app::tab: Tab.last_active: Instant
+app::tab: Tab.leave_refused: Option<u64>
+app::tab: Tab.leaving: Option<super::leave::Leave>
 app::tab: Tab.load_start: Instant
 app::tab: Tab.loading: bool
 app::tab: Tab.muted: bool
@@ -664,6 +673,7 @@ strings: fn internal_title(i: Internal) -> &'static str
 strings: fn permission_name(k: PermissionKind) -> &'static str
 strings: use rsm_strings::*
 testmode: fn memory_report(app: &App, label: &str) -> String
+testmode: fn net_log(opts: &crate::app::Options) -> Option<std::sync::Arc<rsm_host::netlog::NetLog>>
 testmode: struct Runner
 ui: Align::Center
 ui: Align::Left

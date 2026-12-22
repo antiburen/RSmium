@@ -848,7 +848,7 @@ pub(crate) fn fetch(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         integrity,
         keepalive,
         destination: Destination::Empty,
-        csp_src: crate::csp::connect_lists(cx),
+        csp_src: crate::csp::source_lists(cx, crate::csp::CONNECT),
     });
     let Some(id) = id else {
         let e = network_error(cx, rt);
@@ -1003,7 +1003,7 @@ pub fn on_blocked(cx: &Cx, rt: &mut Runtime, id: RequestId, blocked: &str) -> Re
             Some(true) => crate::csp::report_redirect_blocked(cx, blocked),
             Some(false) => crate::csp::report_blocked_as(cx, blocked, "script-src-elem", crate::csp::SCRIPT),
             None if script => crate::csp::report_blocked_as(cx, blocked, "script-src-elem", crate::csp::SCRIPT),
-            None => {}
+            None => crate::worker::report_blocked(cx, id, blocked),
         }
         return Ok(());
     }
@@ -1309,7 +1309,7 @@ fn xhr_send_sync(
             integrity: String::new(),
             keepalive: false,
             destination: Destination::Empty,
-            csp_src: crate::csp::connect_lists(cx),
+            csp_src: crate::csp::source_lists(cx, crate::csp::CONNECT),
         };
         let limit = if timeout > 0 { std::time::Duration::from_millis(u64::from(timeout)).min(MAX_SYNC_XHR_WAIT) } else { MAX_SYNC_XHR_WAIT };
         let Some(r) = crate::worker::fetch_blocking(cx, req, limit, MAX_BLOB_BYTES) else {
@@ -1454,7 +1454,7 @@ fn xhr_send(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
             integrity: String::new(),
             keepalive: false,
             destination: Destination::Empty,
-            csp_src: crate::csp::connect_lists(cx),
+            csp_src: crate::csp::source_lists(cx, crate::csp::CONNECT),
         })
     } else {
         None

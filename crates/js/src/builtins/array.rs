@@ -176,10 +176,11 @@ fn array_from(rt: &mut Runtime, a: Args) -> Res<Value> {
     let src = rt.to_object(items)?;
     let len = rt.length_of(src)?;
     let o = create_with(rt, a.this, Some(len))?;
+    let mut cb = rt.callback(map_fn);
     for i in 0..len {
         let mut v = rt.elem(src, i)?;
         if !map_fn.is_undefined() {
-            v = rt.call(map_fn, this_arg, &[v, Value::number(i as f64)])?;
+            v = rt.call_cb(&mut cb, this_arg, &[v, Value::number(i as f64)])?;
         }
         let k = rt.index_key(i);
         rt.create_data(o, k, v)?;
@@ -300,6 +301,7 @@ fn each(rt: &mut Runtime, a: Args) -> Res<Value> {
     };
     let mut kept = 0usize;
     let mark = rt.tmp.len();
+    let mut cb = rt.callback(f);
     for i in 0..len {
         rt.tmp.truncate(mark);
         let mut v = rt.heap.elem(o, i);
@@ -310,7 +312,7 @@ fn each(rt: &mut Runtime, a: Args) -> Res<Value> {
             }
             v = rt.elem(o, i)?;
         }
-        let r = rt.call(f, this_arg, &[v, Value::number(i as f64), Value::obj(o)])?;
+        let r = rt.call_cb(&mut cb, this_arg, &[v, Value::number(i as f64), Value::obj(o)])?;
         match which {
             0 if !rt.truthy(r) => return Ok(Value::FALSE),
             1 if rt.truthy(r) => return Ok(Value::TRUE),
@@ -347,11 +349,12 @@ fn find(rt: &mut Runtime, a: Args) -> Res<Value> {
     let f = callback(rt, &a)?;
     let this_arg = rt.arg(&a, 1);
     let mark = rt.tmp.len();
+    let mut cb = rt.callback(f);
     for n in 0..len {
         rt.tmp.truncate(mark);
         let i = if which >= 2 { len - 1 - n } else { n };
         let v = rt.elem(o, i)?;
-        let r = rt.call(f, this_arg, &[v, Value::number(i as f64), Value::obj(o)])?;
+        let r = rt.call_cb(&mut cb, this_arg, &[v, Value::number(i as f64), Value::obj(o)])?;
         if rt.truthy(r) {
             return Ok(if which & 1 == 0 { v } else { Value::number(i as f64) });
         }
@@ -567,6 +570,7 @@ fn reduce(rt: &mut Runtime, a: Args) -> Res<Value> {
     let f = callback(rt, &a)?;
     let mut acc = if a.argc > 1 { Some(rt.arg(&a, 1)) } else { None };
     let mark = rt.tmp.len();
+    let mut cb = rt.callback(f);
     for n in 0..len {
         let i = if right == 1 { len - 1 - n } else { n };
         if !typed && !rt.has_elem(o, i)? {
@@ -577,7 +581,7 @@ fn reduce(rt: &mut Runtime, a: Args) -> Res<Value> {
         acc = Some(match acc {
             None => v,
             Some(x) => {
-                let r = rt.call(f, Value::UNDEFINED, &[x, v, Value::number(i as f64), Value::obj(o)])?;
+                let r = rt.call_cb(&mut cb, Value::UNDEFINED, &[x, v, Value::number(i as f64), Value::obj(o)])?;
                 rt.tmp.truncate(mark);
                 rt.keep(r)
             }
@@ -795,8 +799,9 @@ impl Runtime {
             keyed.sort_by(|a, b| a.1.view().cmp(b.1.view()));
             *vals = keyed.into_iter().map(|k| k.0).collect();
         } else {
+            let mut cb = self.callback(cmp_fn);
             let mut cmp = |rt: &mut Runtime, x: Value, y: Value| -> Res<Ordering> {
-                let r = rt.call(cmp_fn, Value::UNDEFINED, &[x, y])?;
+                let r = rt.call_cb(&mut cb, Value::UNDEFINED, &[x, y])?;
                 let n = rt.to_number(r)?;
                 Ok(if n > 0.0 {
                     Ordering::Greater

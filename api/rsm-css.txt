@@ -2,6 +2,7 @@
 CssRule:: fn child_rules(&self) -> &[CssRule]
 CssRule:: fn css_text(&self) -> String
 StyleEngine:: fn add_sheet(&mut self, sheet: Rc<StyleSheet>, origin: Origin) -> SheetId
+StyleEngine:: fn admit_style_attr(&mut self, node: NodeId, text: Option<&str>)
 StyleEngine:: fn attribute_changed(&mut self, doc: &Document, node: NodeId, name: &str, old: Option<&str>)
 StyleEngine:: fn computed_style(&mut self, doc: &Document, state: &dyn ElementState, node: NodeId, extra: Option<&Rc<DeclarationBlock>>) -> Option<Rc<ComputedStyle>>
 StyleEngine:: fn device(&self) -> &Device
@@ -26,10 +27,13 @@ StyleEngine:: fn set_container_size(&mut self, node: NodeId, size: Option<(f32, 
 StyleEngine:: fn set_device(&mut self, device: Device)
 StyleEngine:: fn set_extra_hint(&mut self, node: NodeId, prop: &'static str, value: Option<String>)
 StyleEngine:: fn set_shadow_sheets(&mut self, root: NodeId, sheets: Vec<Rc<StyleSheet>>)
+StyleEngine:: fn set_style_gate<'t>(&mut self, on: bool, admitted: impl IntoIterator<Item = (NodeId, &'t str)>)
 StyleEngine:: fn sheet(&self, id: SheetId) -> Option<&Rc<StyleSheet>>
 StyleEngine:: fn sheet_mut(&mut self, id: SheetId) -> Option<&mut StyleSheet>
 StyleEngine:: fn state_changed(&mut self, doc: &Document, node: NodeId, changed: StateFlags)
 StyleEngine:: fn style(&self, node: NodeId) -> Option<Rc<ComputedStyle>>
+StyleEngine:: fn style_attr_admitted(&self, node: NodeId, text: &str) -> bool
+StyleEngine:: fn style_gate_len(&self) -> Option<usize>
 StyleEngine:: fn stylist_appends(&self) -> u32
 StyleEngine:: fn text_changed(&mut self, doc: &Document, parent: NodeId)
 StyleEngine:: fn uses_container_queries(&self) -> bool

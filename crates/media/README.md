@@ -1,23 +1,23 @@
 # rsm-media
 
-Lo que la reproduccion de medios no necesita del sistema: maquina de estados de `HTMLMediaElement`,
-`TimeRanges`, tipos y deteccion de formatos, MP4 fragmentado (MSE), YUV a BGRA, escalado, mezcla de
-audio, formato de la memoria compartida y demultiplexor WebM propio (`webm`).
+The parts of media playback that do not need the system: the `HTMLMediaElement` state machine,
+`TimeRanges`, format types and detection, fragmented MP4 (MSE), YUV to BGRA, scaling, audio
+mixing, the shared-memory format and an in-house WebM demuxer (`webm`).
 
-## Dependencias permitidas
-Ninguna. Los codecs de Windows viven en `rsm-sys`; los propios, en `rsm-codecs` (que depende de este crate solo en
-pruebas, nunca al reves).
+## Allowed dependencies
+None. The Windows codecs live in `rsm-sys`; the in-house ones in `rsm-codecs` (which depends on this crate only in
+tests, never the other way round).
 
-## Interfaz publica
+## Public interface
 `element`, `ranges`, `mime` (`canPlayType`), `fmp4`, `yuv`, `scale`, `shared`, `audio`, `webm`.
 
-## Invariantes de seguridad
-- `element` es puro: ni DOM ni procesos ni reloj propio.
-- Lo que llega del proceso de medios y de las paginas (MSE) es hostil: cajas MP4, elementos EBML y tamanos validados.
-- Los fotogramas se leen de secciones de solo lectura.
+## Security invariants
+- `element` is pure: no DOM, no processes, no clock of its own.
+- Whatever comes from the media process and from pages (MSE) is hostile: MP4 boxes, EBML elements and sizes are validated.
+- Video frames are read from read-only sections.
 
-## Como probarlo
-`cargo test -p rsm-media`; extremo a extremo en `rsmium --test media`. No esta en el humo.
+## How to test
+`cargo test -p rsm-media`; end to end in `rsmium --test media`. Not part of the smoke level.
 
-## Archivos clave
+## Key files
 `src/element.rs`, `src/fmp4.rs`, `src/shared.rs`, `src/mime.rs`, `src/yuv.rs`.

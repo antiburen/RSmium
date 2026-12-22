@@ -89,6 +89,8 @@ impl Inflater {
     }
 
     fn read_header(&mut self, br: &mut Bits) -> Result<(), Error> {
+        // Un bloque guardado vacio no produce nada ni construye tablas, pero cuesta leerlo.
+        crate::huff::add_work(crate::huff::HEADER_WORK);
         let h = br.take(3)?;
         self.last = h & 1 != 0;
         match h >> 1 {

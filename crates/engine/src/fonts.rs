@@ -85,8 +85,6 @@ pub(crate) struct WebFonts {
     tx: Sender<Opened>,
     rx: Receiver<Opened>,
     waker: Waker,
-    /// Clave unica de cada cara de la base actual de la pagina, desde `base.faces().len()`.
-    keys: Vec<u64>,
     /// Estilos de fuente ya revisados en la ultima pasada, para no repetir el trabajo.
     stale: bool,
 }
@@ -94,7 +92,7 @@ pub(crate) struct WebFonts {
 impl WebFonts {
     pub fn new(base: Arc<FontDb>, waker: Waker) -> Self {
         let (tx, rx) = channel();
-        Self { base, faces: Vec::new(), by_family: HashMap::new(), next_id: 0, bytes: 0, tx, rx, waker, keys: Vec::new(), stale: false }
+        Self { base, faces: Vec::new(), by_family: HashMap::new(), next_id: 0, bytes: 0, tx, rx, waker, stale: false }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -367,13 +365,13 @@ impl WebFonts {
 
     /// Base de fuentes con las del sistema y las que ya llegaron.
     pub fn database(&mut self, budget: usize) -> Arc<FontDb> {
-        self.keys.clear();
         let mut faces = self.base.faces().to_vec();
         let mut files = HashMap::new();
         for (i, f) in faces.iter().enumerate() {
             files.entry(f.file).or_insert(i as u32);
         }
         let mut web = Vec::new();
+        let mut keys = Vec::new();
         // Entre caras iguales gana la primera: delante, la que cubre las letras corrientes.
         let mut ready: Vec<&Face> = self.faces.iter().filter(|f| matches!(f.state, State::Ready { .. })).collect();
         ready.sort_by_key(|f| {
@@ -387,21 +385,17 @@ impl WebFonts {
                 info.file = WEB_FILE + web.len() as u32;
                 web.push(d.clone());
             }
+            keys.push((faces.len() as u32, *key));
             faces.push(info);
-            self.keys.push(*key);
         }
         let source = PageSource { base: self.base.clone(), faces: files, web };
-        Arc::new(FontDb::new(faces, Arc::new(source), budget))
-    }
-
-    /// Fuente con una clave que no choca con las de otras paginas del proceso: la cache de
-    /// glifos del rasterizador es comun.
-    pub fn unique(&self, f: &Font, face: Option<u32>) -> Font {
-        let own = face.and_then(|i| (i as usize).checked_sub(self.base.faces().len())).and_then(|i| self.keys.get(i));
-        match own {
-            Some(k) => f.clone().with_key(*k),
-            None => f.clone(),
+        let mut db = FontDb::new(faces, Arc::new(source), budget);
+        // Cada cara lleva su clave en la fuente que abre: los tramos ya formados con una base
+        // anterior (donde la cara tenia otro id) siguen pintando sus propios glifos.
+        for (face, key) in keys {
+            db.set_face_key(face, key);
         }
+        Arc::new(db)
     }
 
     /// El texto con esta fuente aun no se muestra porque la suya esta en plazo de llegar.

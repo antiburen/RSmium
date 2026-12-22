@@ -110,7 +110,7 @@ impl Runtime {
             _ => {
                 let mut e = self.heap.values(2);
                 e.extend_from_slice(&[k, v]);
-                Value::obj(self.new_array(e))
+                Value::obj(self.new_array_counted(e))
             }
         })
     }

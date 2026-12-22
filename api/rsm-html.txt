@@ -162,3 +162,5 @@ use rsm_encoding as encoding
 use rsm_encoding::Encoding
 use serialize::{serialize, serialize_outer, serialize_with}
 use tree_builder::{MAX_ACTIVE_FORMATTING, MAX_DEPTH, Notification}
+use work::take as work_taken
+work: fn take() -> u64

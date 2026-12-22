@@ -276,6 +276,12 @@ fn a_click_is_one_gesture() {
 /// Con la lista de sitios de la pestana llena (64), un sitio nuevo ya no tiene descarga gratis:
 /// pregunta. La pestana pasa por 65 sitios (un servidor por puerto) y cada uno hace una
 /// descarga automatica: solo se guardan las 64 primeras.
+///
+/// El guion lleva la pestana de un sitio al siguiente solo cuando el navegador ya no tiene
+/// ninguna descarga en curso (`esperar_descargas`): que el servidor vea la conexion cerrada no
+/// quiere decir que el archivo este escrito, y con el equipo cargado las descargas anteriores
+/// aun ocupaban plaza (el tope de descargas a la vez cancelaba las nuevas) o quedaban a medias al
+/// salir.
 #[test]
 fn full_site_list_asks() {
     if sandbox::is_sandboxed_child() {
@@ -284,23 +290,27 @@ fn full_site_list_asks() {
     let listeners: Vec<TcpListener> = (0..65).map(|_| TcpListener::bind("127.0.0.1:0").unwrap()).collect();
     let ports: Vec<u16> = listeners.iter().map(|l| l.local_addr().unwrap().port()).collect();
     for (i, l) in listeners.into_iter().enumerate() {
-        // Cada pagina descarga y, decidida su descarga, pasa al sitio siguiente. La ultima no
-        // espera (su descarga queda en la pregunta).
-        let next = match ports.get(i + 1) {
-            Some(p) => format!("location.href = 'http://127.0.0.1:{p}/';"),
-            None => "document.title = 'hecho';".into(),
-        };
-        let wait = if i + 1 < ports.len() { "while (await n('cerradas') < 1) await pause();" } else { "while (await n('escritas') < 1) await pause();" };
+        // Cada pagina descarga sin gesto. La ultima no espera a que se decida (su descarga queda
+        // en la pregunta): avisa en cuanto la respuesta esta escrita.
+        let after = if i + 1 < ports.len() { "" } else { "while (await n('escritas') < 1) await pause(); document.title = 'hecho';" };
         let page = format!(
             "<!doctype html><title>sitio {i}</title><script>
 const n = async (q) => +(await (await fetch('/estado?' + q)).text());
 const pause = () => new Promise(r => setTimeout(r, 20));
-(async () => {{ location.href = '/dl'; {wait} {next} }})();
+(async () => {{ location.href = '/dl'; {after} }})();
 </script>"
         );
         server_on(l, page);
     }
-    let script = format!("navegar http://127.0.0.1:{}/\nesperar_carga\nesperar_titulo hecho 600\ntitulo titulos.txt\norden bloquear\nsalir\n", ports[0]);
+    let mut script = String::new();
+    for (i, p) in ports.iter().enumerate() {
+        script.push_str(&format!("navegar http://127.0.0.1:{p}/\n"));
+        if i + 1 < ports.len() {
+            script.push_str(&format!("esperar_descargas {} 600\n", i + 1));
+        }
+    }
+    // Tambien antes de salir: ninguna descarga a medias.
+    script.push_str("esperar_titulo hecho 600\nesperar_descargas 64 600\ntitulo titulos.txt\norden bloquear\nsalir\n");
     let (dir, titles) = run("sitios", &script, |_| {});
     assert_eq!(titles, ["hecho"]);
     assert_eq!(downloaded(&dir).len(), 64, "el sitio 65 pregunta");

@@ -32,6 +32,9 @@ pub const MAX_RESULTS: usize = 1000;
 /// [`MAX_BODY`] con su peticion y sus cabeceras). Un lote mayor no se manda: el renderer lo
 /// rechaza antes (`QuotaExceededError`), y el navegador expulsa al que lo manda.
 pub const MAX_CALL: usize = MAX_BODY + (16 << 20);
+/// `Cache` abiertos (manejadores sin soltar) por documento o worker como mucho: el renderer no
+/// abre mas (`QuotaExceededError`), y el navegador expulsa al que lo hace.
+pub const MAX_HANDLES: usize = 10_000;
 /// Bytes de llamadas sin respuesta de un renderer como mucho (sumando sus documentos y workers):
 /// el renderer espera respuestas antes de mandar mas; pasarse expulsa.
 pub const MAX_IN_FLIGHT: usize = 2 * MAX_CALL;
@@ -45,6 +48,8 @@ mod op {
     pub const MATCH: u32 = 5;
     pub const BATCH: u32 = 6;
     pub const RELEASE: u32 = 7;
+    pub const GONE: u32 = 8;
+    pub const ESTIMATE: u32 = 9;
 }
 
 /// Tipo de una respuesta guardada.
@@ -55,6 +60,8 @@ pub enum ResponseType {
     Default,
     Opaque,
     OpaqueRedirect,
+    /// `Response.error()`: sin estado, cabeceras ni cuerpo.
+    Error,
 }
 
 impl ResponseType {
@@ -65,6 +72,7 @@ impl ResponseType {
             ResponseType::Default => 2,
             ResponseType::Opaque => 3,
             ResponseType::OpaqueRedirect => 4,
+            ResponseType::Error => 5,
         }
     }
 
@@ -75,6 +83,7 @@ impl ResponseType {
             2 => ResponseType::Default,
             3 => ResponseType::Opaque,
             4 => ResponseType::OpaqueRedirect,
+            5 => ResponseType::Error,
             _ => return None,
         })
     }
@@ -169,6 +178,11 @@ pub enum Call {
     Release {
         handle: u32,
     },
+    /// El contexto (un worker que termino) se va: el navegador suelta sus caches y su corriente
+    /// (sin respuesta; nada puede llegar detras).
+    Gone,
+    /// `navigator.storage.estimate()`: uso de la particion.
+    Estimate,
 }
 
 /// Error que la API convierte en una `DOMException` o un `TypeError`.
@@ -219,6 +233,11 @@ pub enum Outcome {
     /// Lote: si cada `delete` borro algo (los `put`, `true`).
     Batch(Vec<bool>),
     Failed(Failure),
+    /// `estimate`: bytes de la particion en IndexedDB y en Cache Storage.
+    Usage {
+        idb: u64,
+        cache: u64,
+    },
 }
 
 /// Respuesta del navegador: el identificador de la peticion y su resultado.
@@ -337,6 +356,8 @@ impl Call {
                 v[0] = num(op::RELEASE);
                 v.push(num(*handle));
             }
+            Call::Gone => v[0] = num(op::GONE),
+            Call::Estimate => v[0] = num(op::ESTIMATE),
         }
         Item::List(v)
     }
@@ -384,6 +405,8 @@ impl Call {
                 Call::Batch { handle: h.u32()?, ops: out }
             }
             (op::RELEASE, [h]) => Call::Release { handle: h.u32()? },
+            (op::GONE, []) => Call::Gone,
+            (op::ESTIMATE, []) => Call::Estimate,
             _ => return None,
         };
         Some((id, call))
@@ -404,6 +427,7 @@ impl Reply {
             ]),
             Outcome::Batch(b) => v.extend([num(4), Item::List(b.iter().map(|x| Item::Bool(*x)).collect())]),
             Outcome::Failed(f) => v.extend([num(5), num(f.code())]),
+            Outcome::Usage { idb, cache } => v.extend([num(6), bytes_num(*idb), bytes_num(*cache)]),
         }
         Item::List(v)
     }
@@ -436,10 +460,54 @@ impl Reply {
             }
             (4, [b]) => Outcome::Batch(b.list()?.iter().map(Item::bool).collect::<Option<_>>()?),
             (5, [f]) => Outcome::Failed(Failure::from_code(f.u32()?)?),
+            (6, [i, c]) => Outcome::Usage { idb: bytes_of(i)?, cache: bytes_of(c)? },
             _ => return None,
         };
         Some(Reply { id, outcome })
     }
+}
+
+/// Un tamano en bytes como numero (exacto hasta 2^53).
+fn bytes_num(n: u64) -> Item {
+    Item::Num(n.min(1 << 53) as f64)
+}
+
+fn bytes_of(i: &Item) -> Option<u64> {
+    let Item::Num(n) = *i else { return None };
+    (n >= 0.0 && n <= (1u64 << 53) as f64 && n.fract() == 0.0).then_some(n as u64)
+}
+
+/// Identificador de una llamada enmarcada (el cuerpo de la trama, sin su longitud) sin
+/// decodificarla entera: para quien solo la reenvia y lleva la cuenta de lo pendiente (la ventana,
+/// con las de sus workers). `Some(0)` si no espera respuesta; `None` si no empieza como una llamada.
+pub fn peek_call_id(body: &[u8]) -> Option<u32> {
+    let id = peek_num(body, 1)?;
+    let op = peek_num(body, 0)?;
+    // Las que no tienen respuesta llevan 0.
+    Some(if op == op::RELEASE || op == op::GONE { 0 } else { id })
+}
+
+/// Identificador de una respuesta enmarcada, sin decodificarla entera.
+pub fn peek_reply_id(body: &[u8]) -> Option<u32> {
+    peek_num(body, 0)
+}
+
+/// El numero entero `i` (0 o 1) del principio de una lista codificada.
+fn peek_num(body: &[u8], i: usize) -> Option<u32> {
+    let (mut list, mut n) = (Vec::new(), Vec::new());
+    Item::List(Vec::new()).encode(&mut list);
+    Item::Num(0.0).encode(&mut n);
+    let (lt, nt) = (list[0], n[0]);
+    let count = u32::from_le_bytes(body.get(1..5)?.try_into().ok()?) as usize;
+    if body.first() != Some(&lt) || count <= i {
+        return None;
+    }
+    let at = 5 + i * 9;
+    if body.get(at) != Some(&nt) {
+        return None;
+    }
+    let x = f64::from_bits(u64::from_le_bytes(body.get(at + 1..at + 9)?.try_into().ok()?));
+    (x >= 0.0 && x <= f64::from(u32::MAX) && x.fract() == 0.0).then_some(x as u32)
 }
 
 // ---- lectura ----

@@ -56,6 +56,7 @@ Store:: fn memory_mut(&mut self, m: u32) -> Option<&mut [u8]>
 Store:: fn module_types(&mut self, m: &Module) -> Vec<u32>
 Store:: fn new() -> Store
 Store:: fn profile(&self) -> Vec<(u64, String)>
+Store:: fn profile_listing(&self, n: usize) -> String
 Store:: fn profile_pairs(&self) -> Vec<(u64, String)>
 Store:: fn ref_kind(&self, v: u64) -> RefKind
 Store:: fn set_memory_budget(&mut self, b: Arc<MemoryBudget>)

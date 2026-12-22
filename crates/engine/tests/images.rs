@@ -184,3 +184,52 @@ fn loose_images_survive_while_loading_and_are_freed_after() {
     t.tick(1);
     assert_eq!(count(&t), 1);
 }
+
+/// `<object>` sin complementos ni documentos anidados: si `data` es una imagen (por `type`, por
+/// el tipo de una URL `data:` o por la extension) se muestra como un `<img>`; si no, o si falla,
+/// su contenido alternativo. Es lo que necesitan los ojos de Acid2.
+#[test]
+fn object_shows_an_image_or_its_fallback() {
+    let mut t = Test::new();
+    t.resource(&format!("{BASE}a.png"), "image/png", png(20, 10, [200, 0, 0, 255]));
+    t.resource(&format!("{BASE}roto.png"), "image/png", "esto no es una imagen");
+    t.load(
+        "<!DOCTYPE html><body style='margin:0;font:10px/10px sans-serif'>\
+         <object id=u data='data:application/x-unknown,ERROR'><span id=fu>alt</span></object>\
+         <object id=h data='a.png' type='text/html'><span id=fh>alt</span></object>\
+         <object id=b data='roto.png' type='image/png'><span id=fb>alt</span></object>\
+         <object id=i data='a.png' style='display:block'><span id=fi>alt</span></object>\
+         <object id=t data='a.png' type='image/png' style='display:block;padding:3px'>alt</object>\
+         <object id=d data=\"data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='8' height='4'/>\" style='display:block'>alt</object>",
+    );
+    for f in ["fu", "fh", "fb"] {
+        assert!(t.rect(f)[2] > 0.0, "{f}: se ve el contenido alternativo");
+    }
+    assert_eq!(t.rect("i")[2..], [20.0, 10.0]);
+    let fi = t.id("fi");
+    assert!(t.page.node_rect(fi).is_none(), "con imagen, el contenido no se muestra");
+    assert_eq!(t.rect("t")[2..], [26.0, 16.0]);
+    assert_eq!(t.rect("d")[2..], [8.0, 4.0]);
+    assert!(images(&t.paint()) >= 2);
+}
+
+/// Regresion (logotipo de BBC News): un `<svg>` sin tamano natural, con `width: auto` y
+/// `height: 100%`, dentro de una rejilla de alto fijo toma el alto de su zona y el ancho de su
+/// proporcion, como en Chrome; antes ocupaba todo el ancho y desbordaba la fila.
+#[test]
+fn grid_svg_with_percentage_height_takes_its_area_height() {
+    let mut t = Test::new();
+    t.load(
+        "<!DOCTYPE html><body style='margin:0'>\
+         <h1 style='display:grid;place-items:center;height:26px;width:300px;margin:0'><svg id=a viewBox='0 0 104 27' style='display:block;width:auto;height:100%'></svg></h1>\
+         <div style='display:grid;height:26px;width:300px'><svg id=b viewBox='0 0 104 27' style='display:block;width:auto;height:100%'></svg></div>\
+         <div id=c style='display:grid;width:300px'><svg viewBox='0 0 104 27' style='display:block;width:50px;height:100%'></svg></div>",
+    );
+    for id in ["a", "b"] {
+        let r = t.rect(id);
+        assert!((r[2] - 100.15).abs() < 0.6 && (r[3] - 26.0).abs() < 0.01, "{id}: {r:?}");
+    }
+    assert!((t.rect("a")[0] - 99.93).abs() < 0.3, "centrado en su zona de 300px: {:?}", t.rect("a"));
+    // Con el alto del contenedor automatico el porcentaje no se resuelve: manda el ancho.
+    assert!((t.rect("c")[3] - 13.0).abs() < 0.6, "{:?}", t.rect("c"));
+}

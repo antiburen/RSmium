@@ -45,6 +45,8 @@ pub struct Shared {
     pub animations: RefCell<BTreeMap<u64, Option<ScriptAnimation>>>,
     /// Corrientes de IndexedDB enviadas: (contexto, bytes).
     pub idb: RefCell<Vec<(u32, Vec<u8>)>>,
+    /// Corrientes de Cache Storage enviadas: (contexto, bytes).
+    pub cache: RefCell<Vec<(u32, Vec<u8>)>>,
     /// Ordenes de `BroadcastChannel` y Web Locks: (contexto, orden).
     pub coord: RefCell<Vec<(u32, CoordOp)>>,
     /// Error de todos los elementos multimedia (`MediaError`): codigo y mensaje.
@@ -54,6 +56,8 @@ pub struct Shared {
     /// Pantalla y ventana del navegador que da el `Host`, y su viewport.
     pub screen: Cell<Option<ScreenInfo>>,
     pub viewport: Cell<Option<Viewport>>,
+    /// Respuesta de `has_storage_access` (sin fijar, la del `Host` por defecto: si).
+    pub storage_access: Cell<Option<bool>>,
 }
 
 pub struct TestHost(pub Rc<Shared>);
@@ -228,6 +232,9 @@ impl Host for TestHost {
     fn storage_keys(&mut self, kind: StorageKind) -> Result<Vec<String>, StorageError> {
         Ok(self.store(kind).borrow().keys().cloned().collect())
     }
+    fn has_storage_access(&mut self) -> bool {
+        self.0.storage_access.get().unwrap_or(true)
+    }
     fn cookie_get(&mut self) -> String {
         self.0.cookies.borrow().iter().map(|c| c.split(';').next().unwrap_or("").trim().to_string()).collect::<Vec<_>>().join("; ")
     }
@@ -267,6 +274,9 @@ impl Host for TestHost {
     }
     fn idb_send(&mut self, ctx: u32, data: Vec<u8>) {
         self.0.idb.borrow_mut().push((ctx, data));
+    }
+    fn cache_send(&mut self, ctx: u32, data: Vec<u8>) {
+        self.0.cache.borrow_mut().push((ctx, data));
     }
     fn coord_send(&mut self, ctx: u32, op: CoordOp) {
         self.0.coord.borrow_mut().push((ctx, op));
@@ -326,7 +336,10 @@ pub fn window_with(html: &str, opts: WindowOptions) -> (Window, Rc<Shared>) {
 }
 
 /// Como [`window_with`], con el estado del `Host` ya preparado.
-pub fn window_with_shared(html: &str, opts: WindowOptions, shared: Rc<Shared>) -> (Window, Rc<Shared>) {
+pub fn window_with_shared(html: &str, mut opts: WindowOptions, shared: Rc<Shared>) -> (Window, Rc<Shared>) {
+    // Como en el renderer: el presupuesto de cada tarea cuenta CPU del hilo (regla 9), no lo que
+    // la prueba pasa sin turno con el equipo cargado.
+    opts.budget_clock.get_or_insert(|| rsm_sys::process::current_thread_cpu_time().ok());
     let mut parser = rsm_html::Parser::new(rsm_html::ParserOptions::default());
     parser.feed_str(html);
     parser.finish();

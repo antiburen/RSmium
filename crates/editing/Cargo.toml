@@ -13,6 +13,7 @@ rsm-encoding.workspace = true
 rsm-url.workspace = true
 rsm-text.workspace = true
 rsm-layout.workspace = true
+rsm-strings.workspace = true
 
 [dev-dependencies]
 rsm-html.workspace = true

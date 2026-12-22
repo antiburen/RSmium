@@ -1,5 +1,5 @@
 //! Enganches del nucleo hacia las areas que pueden vivir en su propio crate: WebGL, IndexedDB,
-//! medios y MSE, y WebCrypto. El nucleo no nombra sus modulos ni sus tipos; los llama por esta
+//! Cache Storage, medios y MSE, y WebCrypto. El nucleo no nombra sus modulos ni sus tipos; los llama por esta
 //! tabla, que la ventana rellena una sola vez (la primera que se crea; las siguientes ya la
 //! encuentran puesta) y que despues no cambia. Son punteros a funciones de Rust: nada de esto es
 //! accesible desde JavaScript.
@@ -31,10 +31,17 @@ pub struct Areas {
     pub mse_register: Register,
     pub webgl_register: Register,
     pub crypto_register: Register,
+    /// `PluginArray`, `MimeTypeArray`, `Plugin` y `MimeType` (los del visor de PDF).
+    pub plugins_register: Register,
     /// `WebAssembly` (area de WebAssembly).
     pub wasm_register: Register,
     /// `NavigatorUAData`, si el proceso anuncia Client Hints.
     pub uadata_register: Register,
+    /// `Permissions` y `PermissionStatus` (`navigator.permissions`).
+    pub permissions_register: Register,
+    /// Trusted Types: sus clases y el getter `trustedTypes` de la ventana.
+    pub trusted_register: Register,
+    pub trusted_types: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult,
     /// `getContext('webgl' | 'webgl2')` de un `<canvas>` (con su nodo) o de un `OffscreenCanvas`.
     pub webgl_context: fn(&Cx, &mut Runtime, Option<NodeId>, Value, Value, Value, Value, bool) -> HostResult,
     /// Imagen actual de un lienzo con contexto WebGL, si lo tiene.
@@ -44,6 +51,11 @@ pub struct Areas {
     /// Locks): sus nombres globales (que tambien existen en los workers) y la instalacion.
     pub lazy_is_global: fn(&str) -> bool,
     pub lazy_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>,
+    /// `caches` y las interfaces de Cache Storage (solo en contexto seguro).
+    pub cache_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>,
+    /// Llamadas de Cache Storage del worker `ctx`, que la ventana reenvia; y su final.
+    pub cache_relay: fn(&Cx, u32, Vec<u8>),
+    pub cache_relay_gone: fn(&Cx, u32),
     pub media_element: fn(Cls) -> Cls,
     pub media_video: fn(Cls) -> Cls,
     pub media_track_element: fn(Cls) -> Cls,
@@ -65,6 +77,8 @@ pub struct Areas {
     pub perf_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>,
     /// Empieza una peticion que tendra su entrada de Resource Timing (URL y `initiatorType`).
     pub perf_request: fn(&Cx, &mut Runtime, crate::host::RequestId, &str, &'static str) -> Res<()>,
+    /// `securitypolicyviolation`: directiva, lo negado, la politica, la muestra y si es de solo aviso.
+    pub csp_violation: fn(&Cx, &mut Runtime, &str, &str, &str, &str, bool) -> Res<()>,
 }
 
 static AREAS: OnceLock<Areas> = OnceLock::new();
@@ -90,13 +104,20 @@ static SIN_AREAS: Areas = Areas {
     mse_register: |_, _, _| Ok(()),
     webgl_register: |_, _, _| Ok(()),
     crypto_register: |_, _, _| Ok(()),
+    plugins_register: |_, _, _| Ok(()),
     wasm_register: |_, _, _| Ok(()),
     uadata_register: |_, _, _| Ok(()),
+    permissions_register: |_, _, _| Ok(()),
+    trusted_register: |_, _, _| Ok(()),
+    trusted_types: |_, _, _| Ok(Value::UNDEFINED),
     webgl_context: |_, _, _, _, _, _, _, _| Ok(Value::NULL),
     webgl_snapshot: |_, _, _| Ok(None),
     webgl_is_global: |_| false,
     lazy_is_global: |_| false,
     lazy_install: |_, _| Ok(()),
+    cache_install: |_, _| Ok(()),
+    cache_relay: |_, _, _| {},
+    cache_relay_gone: |_, _| {},
     media_element: |c| c,
     media_video: |c| c,
     media_track_element: |c| c,
@@ -110,6 +131,7 @@ static SIN_AREAS: Areas = Areas {
     perf_register_observers: |_, _, _| Ok(()),
     perf_install: |_, _| Ok(()),
     perf_request: |_, _, _, _, _| Ok(()),
+    csp_violation: |_, _, _, _, _, _, _| Ok(()),
 };
 
 // ---- estado de las areas que guarda el nucleo ----

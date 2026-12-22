@@ -58,7 +58,7 @@ Demuxer:: fn streams(&self) -> &[StreamInfo]
 Demuxer:: fn video_config(&self, index: u32) -> io::Result<(Codec, u32, u32, Vec<u8>)>
 Demuxer:: fn video_decoder(&self, index: u32) -> io::Result<VideoDecoder>
 Demuxer:: fn video_decoder_gpu(&self, index: u32, device: &crate::gpu::Device) -> io::Result<VideoDecoder>
-Demuxer:: fn video_decoder_with(&self, index: u32, threads: u32) -> io::Result<VideoDecoder>
+Demuxer:: fn video_decoder_with(&self, index: u32, threads: u32, low_latency: bool) -> io::Result<VideoDecoder>
 Device:: fn adapter(&self) -> io::Result<AdapterInfo>
 Device:: fn blend_state(&self, rts: &[BlendDesc]) -> io::Result<BlendState>
 Device:: fn buffer(&self, size: u32, kind: BufferKind) -> io::Result<Buffer>
@@ -202,8 +202,8 @@ VertexFormat:: fn supported(self) -> bool
 VideoDecoder:: fn drain(&mut self)
 VideoDecoder:: fn flush(&mut self)
 VideoDecoder:: fn format(&self) -> Option<VideoFormat>
-VideoDecoder:: fn h264(width: u32, height: u32, sequence_header: &[u8]) -> io::Result<VideoDecoder>
-VideoDecoder:: fn h264_gpu(width: u32, height: u32, sequence_header: &[u8], device: &crate::gpu::Device) -> io::Result<VideoDecoder>
+VideoDecoder:: fn h264(width: u32, height: u32, sequence_header: &[u8], low_latency: bool) -> io::Result<VideoDecoder>
+VideoDecoder:: fn h264_gpu(width: u32, height: u32, sequence_header: &[u8], device: &crate::gpu::Device, low_latency: bool) -> io::Result<VideoDecoder>
 VideoDecoder:: fn is_hardware(&self) -> bool
 VideoDecoder:: fn pull(&mut self) -> io::Result<Option<VideoFrame>>
 VideoDecoder:: fn push(&mut self, p: &Packet) -> io::Result<bool>
@@ -290,6 +290,7 @@ crypto::keys: enum Curve
 crypto::keys: enum RsaSignPad
 crypto::keys: fn aes_cbc_decrypt(key: &[u8], iv: &[u8], data: &[u8]) -> Result<Vec<u8>, CryptoError>
 crypto::keys: fn aes_cbc_encrypt(key: &[u8], iv: &[u8], data: &[u8]) -> Result<Vec<u8>, CryptoError>
+crypto::keys: fn aes_cbc_raw(key: &[u8], iv: &[u8], data: &[u8], encrypt: bool) -> Result<Vec<u8>, CryptoError>
 crypto::keys: fn aes_gcm_decrypt(key: &[u8], iv: &[u8], aad: &[u8], data: &[u8], tag: &[u8; 16]) -> Result<Vec<u8>, CryptoError>
 crypto::keys: fn aes_gcm_encrypt(key: &[u8], iv: &[u8], aad: &[u8], data: &[u8]) -> Result<(Vec<u8>, [u8; 16]), CryptoError>
 crypto::keys: fn ec_generate(curve: Curve) -> Result<EcPrivate, CryptoError>
@@ -300,6 +301,7 @@ crypto::keys: fn ecdsa_sign(curve: Curve, key: &EcPrivate, digest: &[u8]) -> Res
 crypto::keys: fn ecdsa_verify(curve: Curve, x: &[u8], y: &[u8], digest: &[u8], sig: &[u8]) -> Result<bool, CryptoError>
 crypto::keys: fn hmac(alg: HashAlg, key: &[u8], data: &[u8]) -> Result<Vec<u8>, CryptoError>
 crypto::keys: fn pbkdf2(alg: HashAlg, password: &[u8], salt: &[u8], iterations: u64, out: &mut [u8]) -> Result<(), CryptoError>
+crypto::keys: fn rc4_legacy_pdf(key: &[u8], data: &[u8]) -> Result<Vec<u8>, CryptoError>
 crypto::keys: fn rsa_generate(bits: u32) -> Result<RsaPrivate, CryptoError>
 crypto::keys: fn rsa_oaep_decrypt(key: &RsaPrivate, hash: HashAlg, label: &[u8], data: &[u8]) -> Result<Vec<u8>, CryptoError>
 crypto::keys: fn rsa_oaep_encrypt(key: &RsaPublic, hash: HashAlg, label: &[u8], data: &[u8]) -> Result<Vec<u8>, CryptoError>
@@ -813,6 +815,7 @@ process: enum ProcessAccess
 process: fn cpu_cycles(process: BorrowedHandle<'_>) -> io::Result<u64>
 process: fn cpu_time(process: BorrowedHandle<'_>) -> io::Result<std::time::Duration>
 process: fn current_cpu_time() -> io::Result<std::time::Duration>
+process: fn current_is_background() -> io::Result<bool>
 process: fn current_memory_usage() -> io::Result<MemoryUsage>
 process: fn current_pid() -> u32
 process: fn current_process() -> BorrowedHandle<'static>

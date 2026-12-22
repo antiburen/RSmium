@@ -5,6 +5,9 @@ use rsm_dom::NodeId;
 use rsm_html::encoding::Encoding;
 use rsm_url::Url;
 
+/// Cuanto dura la activacion transitoria tras un gesto del usuario (la de Chrome).
+pub const ACTIVATION_EXPIRY: std::time::Duration = std::time::Duration::from_secs(5);
+
 #[doc(hidden)] // interno de rsm-webapi
 pub struct PageState {
     pub url: Url,
@@ -23,8 +26,16 @@ pub struct PageState {
     pub last_modified: String,
     pub content_type: String,
     pub charset: String,
+    /// Se esta atendiendo un gesto de verdad del usuario (tecla o clic).
     pub user_activation: bool,
+    /// Activacion transitoria: cuando empezo el ultimo gesto, mientras no se haya consumido (ver
+    /// [`transient_activation`]).
+    pub last_activation: Option<std::time::Instant>,
+    /// Activacion persistente: hubo algun gesto (`navigator.userActivation.hasBeenActive`).
+    pub has_been_active: bool,
     pub languages: Vec<String>,
+    /// El navegador abre los PDF: `navigator.pdfViewerEnabled` y la lista fija de plugins.
+    pub pdf_viewer: bool,
     pub time_origin: f64,
     pub cookies_allowed: bool,
     pub window_name: String,
@@ -65,7 +76,10 @@ impl PageState {
             content_type: "text/html".into(),
             charset: "UTF-8".into(),
             user_activation: false,
+            last_activation: None,
+            has_been_active: false,
             languages: vec!["en-US".into(), "en".into()],
+            pdf_viewer: false,
             time_origin: 0.0,
             cookies_allowed: true,
             window_name: String::new(),
@@ -89,6 +103,21 @@ impl PageState {
     pub fn origin(&self) -> rsm_url::Origin {
         self.frame.origin.clone().unwrap_or_else(|| self.url.origin())
     }
+}
+
+/// Activacion transitoria del HTML, como Chrome: durante un gesto del usuario y hasta
+/// [`ACTIVATION_EXPIRY`] despues, mientras nada la consuma. La miran `isActive` y lo que exige un
+/// gesto (abrir ventanas, navegar a otra ventana, enviar formularios a otra).
+pub(crate) fn transient_activation(cx: &Cx) -> bool {
+    let pg = cx.page.borrow();
+    pg.user_activation || pg.last_activation.is_some_and(|t| t.elapsed() < ACTIVATION_EXPIRY)
+}
+
+/// Consume la activacion transitoria (`window.open`): la persistente sigue.
+pub(crate) fn consume_activation(cx: &Cx) {
+    let mut pg = cx.page.borrow_mut();
+    pg.user_activation = false;
+    pg.last_activation = None;
 }
 
 /// URL del documento.

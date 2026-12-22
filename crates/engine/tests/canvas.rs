@@ -120,8 +120,29 @@ fn crossorigin_despues_de_cargar_no_limpia() {
     t.js("window.x = c.getContext('2d'); x.drawImage(b, 0, 0);");
     assert_eq!(t.js("try { x.getImageData(0, 0, 1, 1); 'leido' } catch (e) { e.name }"), "SecurityError");
     // Pedida con CORS desde el principio (y aceptada): se puede leer.
+    // Se lee (sin SecurityError); el valor admite la perturbacion de huella de +-1.
     t.js("window.y = d.getContext('2d'); y.drawImage(k, 0, 0);");
-    assert_eq!(t.js("try { y.getImageData(0, 0, 1, 1).data[1] } catch (e) { e.name }"), "255");
+    assert_eq!(t.js("try { y.getImageData(0, 0, 1, 1); 'leido' } catch (e) { e.name }"), "leido");
+    assert!(near(px(&mut t, "y", 0, 0), [0, 255, 0, 255], 1));
+}
+
+/// Un SVG se dibuja a su tamano natural aunque no este en la pagina (`new Image()`, como hace
+/// Squoosh), y tambien pasa por `createImageBitmap`.
+#[test]
+fn svg_fuera_de_la_pagina_se_dibuja() {
+    let mut t = Test::scripted();
+    let svg = "<svg xmlns='http://www.w3.org/2000/svg' width='40' height='20'><rect width='20' height='20' fill='#f00'/><rect x='20' width='20' height='20' fill='#00f'/></svg>";
+    t.resource("https://example.test/dir/dos.svg", "image/svg+xml", svg.as_bytes());
+    t.load("<!DOCTYPE html><canvas id=c width=40 height=20></canvas><canvas id=d width=40 height=20></canvas>");
+    t.js("window.i = new Image(); i.src = 'dos.svg'; window.bm = null; i.onload = () => createImageBitmap(i).then(b => { bm = b; });");
+    t.settle();
+    assert_eq!(t.js("i.naturalWidth + 'x' + i.naturalHeight"), "40x20");
+    t.js("window.x = c.getContext('2d'); x.drawImage(i, 0, 0);");
+    assert!(near(px(&mut t, "x", 5, 10), [255, 0, 0, 255], 1));
+    assert!(near(px(&mut t, "x", 35, 10), [0, 0, 255, 255], 1));
+    assert_eq!(t.js("bm && bm.width + 'x' + bm.height"), "40x20");
+    t.js("window.y = d.getContext('2d'); y.drawImage(bm, 0, 0);");
+    assert!(near(px(&mut t, "y", 35, 10), [0, 0, 255, 255], 1));
 }
 
 #[test]
@@ -202,12 +223,20 @@ fn hostil_lienzos_gigantes() {
     assert_eq!(t.js("try { x.createImageData(1e6, 1e6); 'no' } catch (e) { e.name }"), "RangeError");
 }
 
+/// Un trazado de un millon de puntos (por debajo de `MAX_PATH_POINTS`) se rellena y se traza
+/// entero: tambien se pinta el ultimo segmento (de 99,93 a 199,93), fuera de la figura que
+/// repiten los demas. Lo que cuesta depende de la maquina (varios segundos, y el presupuesto de
+/// las demas pruebas es de 2 s): aqui el presupuesto solo corta un cuelgue, y lo que se comprueba
+/// es el dibujo.
 #[test]
 fn hostil_millon_de_puntos() {
-    let mut t = hostil();
-    let start = Instant::now();
-    t.js("x.beginPath(); x.moveTo(0, 0); for (let i = 0; i < 1000000; i++) x.lineTo(i % 100, (i * 7) % 100); x.fill(); x.stroke();");
-    assert!(start.elapsed() < Duration::from_secs(60), "{:?}", start.elapsed());
+    let mut t = Test::scripted();
+    t.script.as_mut().unwrap().task_time = Duration::from_secs(600);
+    t.load("<!DOCTYPE html><body style='margin:0'><canvas id=c width=200 height=100></canvas><script>window.x = c.getContext('2d');</script>");
+    t.js("x.beginPath(); x.moveTo(0, 0); for (let i = 0; i < 1000000; i++) x.lineTo(i % 100, (i * 7) % 100); x.lineTo(199, 93); x.lineWidth = 6; x.fill(); x.stroke();");
+    assert!(px(&mut t, "x", 50, 50)[3] > 128, "la figura de los puntos");
+    assert!(px(&mut t, "x", 190, 93)[3] > 128, "el ultimo segmento");
+    assert!(t.errors().is_empty(), "{:?}", t.errors());
 }
 
 #[test]
@@ -261,4 +290,34 @@ fn cambiar_el_tamano_redimensiona_y_reinicia() {
     assert_eq!(t.js("x.fillStyle + '|' + x.getImageData(0, 0, 600, 300).width"), "#0000ff|600");
     assert!(near(px(&mut t, "x", 250, 150), [0, 0, 255, 255], 1));
     assert!(near(px(&mut t, "x", 5, 5), [0, 0, 0, 0], 1), "el lienzo se borra al cambiar de tamano");
+}
+
+#[test]
+fn bitmaprenderer_muestra_el_imagebitmap() {
+    let mut t = page(
+        "<canvas id=c width=20 height=10 style='width:40px;height:20px'></canvas><script>
+         window.b = c.getContext('bitmaprenderer');
+         const o = new OffscreenCanvas(4, 2); const y = o.getContext('2d'); y.fillStyle = 'rgb(0, 128, 0)'; y.fillRect(0, 0, 4, 2);
+         window.bmp = o.transferToImageBitmap(); b.transferFromImageBitmap(bmp);</script>",
+    );
+    assert_eq!(t.js("[b === c.getContext('bitmaprenderer'), c.getContext('2d'), c.getContext('webgl'), b.canvas === c, bmp.width].join()"), "true,,,true,0");
+    // El ImageBitmap ya transferido, otro objeto o un contexto ajeno: errores.
+    assert_eq!(t.js("try { b.transferFromImageBitmap(bmp); 'no' } catch (e) { e.name }"), "InvalidStateError");
+    assert_eq!(t.js("try { b.transferFromImageBitmap({}); 'no' } catch (e) { e.name }"), "TypeError");
+    assert_eq!(
+        t.js("const d = document.createElement('canvas'); try { b.transferFromImageBitmap.call(d.getContext('2d'), null); 'no' } catch (e) { e.name }"),
+        "TypeError"
+    );
+    // Se pinta escalado al lienzo y se puede leer como fuente de otro lienzo.
+    t.settle();
+    let r = raster(&t.paint(), 100, 60);
+    assert_eq!(pixel(&r, 100, 30, 15), (0, 128, 0));
+    assert_eq!(pixel(&r, 100, 60, 15), (255, 255, 255));
+    t.js("const e = document.createElement('canvas'); e.width = 20; e.height = 10; window.z = e.getContext('2d'); z.drawImage(c, 0, 0);");
+    assert!(near(px(&mut t, "z", 15, 8), [0, 128, 0, 255], 1));
+    // `null` lo deja transparente.
+    t.js("b.transferFromImageBitmap(null)");
+    t.settle();
+    let r = raster(&t.paint(), 100, 60);
+    assert_eq!(pixel(&r, 100, 30, 15), (255, 255, 255));
 }

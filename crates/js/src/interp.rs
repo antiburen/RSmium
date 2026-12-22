@@ -13,6 +13,15 @@ use crate::value::*;
 use std::cell::{Cell, OnceCell};
 use std::rc::Rc;
 
+/// Funcion que el codigo nativo llama muchas veces seguidas (callbacks de `map`, `forEach`,
+/// `sort`...): se mira una vez si es de bytecode y admite el marco sencillo.
+pub(crate) struct Callback {
+    f: Value,
+    simple: Option<(ObjId, Rc<FuncData>)>,
+    /// Una funcion aplazada se compila en su primera llamada: entonces se mira otra vez.
+    retry: bool,
+}
+
 impl Runtime {
     // ---- funciones ----
     pub(crate) fn code(&self, id: CodeId) -> Option<Rc<Code>> {
@@ -20,7 +29,8 @@ impl Runtime {
     }
 
     /// Crea el objeto funcion de un codigo compilado.
-    pub(crate) fn make_closure(&mut self, code_id: CodeId, code: Rc<Code>, upvals: Box<[Value]>) -> ObjId {
+    pub(crate) fn make_closure(&mut self, code_id: CodeId, code: Rc<Code>, upvals: impl Into<Upvals>) -> ObjId {
+        let upvals = upvals.into();
         let fl = code.flags;
         let proto = match (fl & flags::ASYNC != 0, fl & flags::GEN != 0) {
             (true, true) => P::AsyncGeneratorFn,
@@ -47,7 +57,6 @@ impl Runtime {
             ob.shape = shape;
             ob.slots = slots;
             ob.slots.extend_from_slice(&[len, name, Value::EMPTY][..2 + has_proto as usize]);
-            self.heap.charge(24);
             return f;
         }
         self.heap.add_prop(f, atom::LENGTH, A_C, len);
@@ -141,6 +150,17 @@ impl Runtime {
     /// Prototipo para un objeto creado con `new`: `new_target.prototype` o el intrinseco.
     pub(crate) fn proto_from_ctor(&mut self, new_target: Value, default: P) -> Res<Value> {
         if let Some(nt) = new_target.as_obj() {
+            // Lo habitual: una funcion con `prototype` propio de datos que es un objeto.
+            let ob = self.heap.obj(nt);
+            if matches!(ob.kind, Kind::Func(_))
+                && let Some((slot, attrs)) = self.heap.lookup(ob.shape, atom::PROTOTYPE)
+                && attrs & A_ACC == 0
+            {
+                let p = self.heap.obj(nt).slots[slot as usize];
+                if p.is_object() {
+                    return Ok(p);
+                }
+            }
             let p = self.get_o(nt, atom::PROTOTYPE)?;
             if p.is_object() {
                 return Ok(p);
@@ -153,6 +173,46 @@ impl Runtime {
             return Ok(Value::obj(self.intrinsic_in(realm, default)));
         }
         Ok(Value::obj(self.proto(default)))
+    }
+
+    pub(crate) fn callback(&self, f: Value) -> Callback {
+        let simple = f.as_obj().and_then(|fo| match &self.heap.obj(fo).kind {
+            Kind::Func(d) if d.code.flags & (flags::CLASS | flags::HAS_REST | flags::HAS_ARGS | flags::LAZY) == 0 => Some((fo, d.clone())),
+            _ => None,
+        });
+        Callback { f, retry: simple.is_none() && f.as_obj().is_some_and(|fo| matches!(self.heap.obj(fo).kind, Kind::Func(_))), simple }
+    }
+    /// [`Self::call`] de un [`Callback`]: sin volver a mirar que funcion es.
+    pub(crate) fn call_cb(&mut self, cb: &mut Callback, this: Value, args: &[Value]) -> Res<Value> {
+        let Some((fo, d)) = &cb.simple else {
+            let r = self.call(cb.f, this, args);
+            if std::mem::take(&mut cb.retry) {
+                cb.simple = self.callback(cb.f).simple;
+            }
+            return r;
+        };
+        if self.native_depth >= self.limits.native_depth {
+            return Err(self.overflow());
+        }
+        self.tick()?;
+        if self.stack.len() + args.len() + 2 > self.limits.stack_values {
+            return Err(self.overflow());
+        }
+        self.native_depth += 1;
+        let sp = self.stack.len();
+        self.stack.push(cb.f);
+        self.stack.push(this);
+        self.stack.extend_from_slice(args);
+        let stop = self.frames.len();
+        let r = if self.push_simple::<false>(*fo, &d.code, this, sp + 2, args.len(), NO_DST, Value::EMPTY) {
+            self.run(stop)
+        } else {
+            self.call_at(*fo, this, sp + 2, args.len(), Value::EMPTY)
+        };
+        self.stack.truncate(sp);
+        self.native_depth -= 1;
+        let r = r?;
+        Ok(self.keep(r))
     }
 
     /// Llama a una funcion cualquiera desde codigo nativo.
@@ -184,6 +244,17 @@ impl Runtime {
     /// Llama o construye con los argumentos ya en la pila; devuelve el resultado.
     fn call_at(&mut self, fo: ObjId, this: Value, args: usize, argc: usize, new_target: Value) -> Res<Value> {
         match &self.heap.obj(fo).kind {
+            // Lo habitual desde codigo nativo (callbacks de `sort`, `map`...): el marco sencillo.
+            Kind::Func(d) if new_target.is_empty() && d.code.flags & (flags::CLASS | flags::HAS_REST | flags::HAS_ARGS | flags::LAZY) == 0 => {
+                let stop = self.frames.len();
+                let d = d.clone();
+                if self.push_simple::<false>(fo, &d.code, this, args, argc, NO_DST, Value::EMPTY) {
+                    drop(d);
+                    return self.run(stop);
+                }
+                self.push_frame(fo, this, args, argc, new_target, NO_DST, 0)?;
+                self.run(stop)
+            }
             Kind::Func(d) => {
                 let stop = self.frames.len();
                 let mut this = this;
@@ -885,7 +956,7 @@ impl Runtime {
                         sync!();
                         let x = reg!(a);
                         if reg!(o).is_nullish() {
-                            let (bs, ks) = (self.show(reg!(o)), self.show(x));
+                            let (bs, ks) = (self.show(reg!(o)), self.show_key(x));
                             throw!(self.type_err(&format!("Cannot read properties of {bs} (reading {ks})")));
                         }
                         if x.is_number() || x.is_string() || x.is_symbol() {
@@ -1152,7 +1223,7 @@ impl Runtime {
                         safepoint!();
                         let id = code.children[i as usize];
                         let Some(child) = self.code(id) else { throw!(self.type_err("bad bytecode")) };
-                        let captured: Box<[Value]> =
+                        let captured: Upvals =
                             child.upvals.iter().map(|u| if u.from_reg { self.stack[base + u.idx as usize] } else { ups[u.idx as usize] }).collect();
                         reg!(d) = Value::obj(self.make_closure(id, child, captured));
                     }
@@ -1273,7 +1344,7 @@ impl Runtime {
                         };
                         if f == Value::obj(self.proto(P::EvalFn)) {
                             let x = list.first().copied().unwrap_or(Value::UNDEFINED);
-                            let Some(src) = x.as_str() else {
+                            let Some(src) = self.code_for_eval(x) else {
                                 reg!(d) = x;
                                 continue;
                             };
@@ -2046,7 +2117,10 @@ impl Runtime {
         }
         let from = self.to_object(src)?;
         if let Some(props) = self.heap.plain_props(from) {
-            self.charge(props.len() * 8)?;
+            // Los slots se cargan al crearlos, por capacidad; aqui solo se mira el limite.
+            if self.heap.bytes.saturating_add(props.len() * 8) > self.heap.limit {
+                return Err(self.oom());
+            }
             let (a, b) = (self.heap.obj(from), self.heap.obj(dst));
             if excluded.is_empty()
                 && props.len() <= 64

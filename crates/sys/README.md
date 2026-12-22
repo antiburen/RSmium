@@ -1,35 +1,35 @@
 # rsm-sys
 
-Unico crate con `unsafe`: FFI propia a Win32 detras de API seguras. Ventanas, IPC y memoria compartida,
-procesos y sandbox, TLS (Schannel), CNG (hashes y aleatoriedad), DPAPI, Media Foundation y WASAPI.
+The only crate with `unsafe`: in-house FFI to Win32 behind safe APIs. Windows, IPC and shared memory,
+processes and sandbox, TLS (Schannel), CNG (hashes and randomness), DPAPI, Media Foundation and WASAPI.
 
-## Dependencias permitidas
-Ninguna (solo `std`). Es la base: no puede depender de otro crate del workspace.
+## Allowed dependencies
+None (only `std`). It is the base: it cannot depend on any other crate in the workspace.
 
-## Interfaz publica
-- `window`: ventanas con marco propio, eventos y dialogos del sistema.
-- `ipc`: canales con mensajes enmarcados y secciones de memoria compartida.
-- `process` y `sandbox`: lanzar renderers y procesos de medios con token restringido, AppContainer y
-  capacidades minimas. Todo proceso se lanza por `sandbox::launch` (clippy prohibe `Command::new`).
-- `tls`, `crypto`: conexiones TLS y primitivas de CNG (MD5 solo para comprobar vectores de conformidad); la
-  validacion de certificados no se desactiva.
-- `simd`: unica via a las intrinsecas x86_64. Justificantes `Ssse3`/`Sse41`/`Avx2` que solo existen tras detectar la
-  CPU, la macro `simd_fn!` (cuerpo en codigo seguro) y cargas y almacenes desde referencias.
-- `media`: decodificacion por Media Foundation y salida de audio por WASAPI.
-- `system`, `time`: datos del sistema y relojes.
+## Public interface
+- `window`: windows with a custom frame, events and system dialogs.
+- `ipc`: channels with framed messages and shared-memory sections.
+- `process` and `sandbox`: launching renderers and media processes with a restricted token, AppContainer and
+  minimal capabilities. Every process is launched through `sandbox::launch` (clippy forbids `Command::new`).
+- `tls`, `crypto`: TLS connections and CNG primitives (MD5 only for checking conformance vectors);
+  certificate validation is never disabled.
+- `simd`: the only way to x86_64 intrinsics. `Ssse3`/`Sse41`/`Avx2` witness tokens that only exist after detecting the
+  CPU, the `simd_fn!` macro (body in safe code) and loads and stores from references.
+- `media`: decoding through Media Foundation and audio output through WASAPI.
+- `system`, `time`: system information and clocks.
 
-## Invariantes de seguridad
-- Cada bloque `unsafe` lleva `// SAFETY:` y queda detras de una funcion segura: ningun llamante
-  puede provocar comportamiento indefinido con argumentos validos de Rust.
-- No se implementa criptografia propia (NORMAS, regla 2).
-- `simd`: una funcion acelerada solo se puede llamar con el justificante de su caracteristica; el `unsafe` de la
-  llamada vive en la macro, dentro de este crate.
-- Los handles que cruzan a otro proceso se duplican con los permisos minimos.
+## Security invariants
+- Every `unsafe` block carries `// SAFETY:` and sits behind a safe function: no caller
+  can cause undefined behavior with valid Rust arguments.
+- No in-house cryptography (RULES, rule 2).
+- `simd`: an accelerated function can only be called with the witness token for its feature; the `unsafe` of the
+  call lives in the macro, inside this crate.
+- Handles that cross into another process are duplicated with minimal access rights.
 
-## Como probarlo
-`cargo test -p rsm-sys` (sandbox, medios y audio sobre el sistema real; nada suena: el audio va a un
-sumidero). No esta en el humo directamente: lo cubre `rsmium --test processes`.
+## How to test
+`cargo test -p rsm-sys` (sandbox, media and audio on the real system; nothing is audible: audio goes to a
+null sink). Not directly in the smoke level: it is covered by `rsmium --test processes`.
 
-## Archivos clave
+## Key files
 `src/sandbox.rs`, `src/process.rs`, `src/ipc/`, `src/tls.rs`, `src/media/`, `src/window/`, `src/w32/`
-(declaraciones FFI).
+(FFI declarations).

@@ -11,6 +11,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+/// Reloj del presupuesto de tiempo de un script (ver [`Runtime::set_budget_clock`]): lo lee el
+/// anfitrion (p. ej. el tiempo de CPU del hilo); `None` si no puede, y entonces manda el de pared.
+pub type BudgetClock = fn() -> Option<Duration>;
+
 /// Resultado de una funcion del anfitrion: `Err` lleva el valor JS lanzado.
 pub type HostResult = Result<Value, Value>;
 
@@ -396,6 +400,7 @@ impl Runtime {
             self.ticks = TICKS;
             self.stop = None;
             self.deadline = self.budget.map(|d| Instant::now() + d);
+            self.budget_start = self.budget_clock.filter(|_| self.budget.is_some()).and_then(|clock| clock());
             self.drain_roots();
             // Si el script anterior agoto la memoria, se recolecta y se concede un
             // margen para que el anfitrion (o la pagina) pueda soltar datos.
@@ -630,6 +635,30 @@ impl Runtime {
     /// interno); el activo si no hay JS en marcha. Es lo que la web llama realm "incumbent".
     pub fn caller_realm(&self) -> RealmId {
         self.realm_id(self.frames.last().map_or(self.heap.realm, |f| self.heap.obj(f.func).realm))
+    }
+    /// HostGetCodeForEval: `f` recibe el objeto que se pasa a `eval` y devuelve su codigo (una
+    /// cadena) si es un objeto "con codigo" del anfitrion (`TrustedScript`), o `None` si no lo es
+    /// (entonces `eval` lo devuelve tal cual, como a cualquier otro objeto).
+    pub fn set_code_for_eval(&mut self, f: crate::runtime::CodeForEval) {
+        self.code_for_eval = Some(f);
+    }
+    /// El enganche de [`Runtime::set_code_for_eval`] en uso, para encadenar otro delante.
+    pub fn code_for_eval_hook(&self) -> Option<crate::runtime::CodeForEval> {
+        self.code_for_eval.clone()
+    }
+    /// Codigo de `x` para `eval`: la propia cadena, el de un objeto con codigo o `None`.
+    pub(crate) fn code_for_eval(&mut self, x: Value) -> Option<crate::value::StrId> {
+        if let Some(s) = x.as_str() {
+            return Some(s);
+        }
+        if !x.is_object() {
+            return None;
+        }
+        let f = self.code_for_eval.clone()?;
+        let v = f(self, x)?;
+        let s = v.as_str()?;
+        self.keep(v);
+        Some(s)
     }
     /// Marca un objeto para que emule `undefined` como `document.all` ([[IsHTMLDDA]]): `typeof`
     /// da `"undefined"`, es falso y `== null`, pero `=== undefined` no.
@@ -1582,6 +1611,13 @@ impl Runtime {
     /// o vaciado de microtareas). `None` lo desactiva.
     pub fn set_time_budget(&mut self, budget: Option<Duration>) {
         self.budget = budget;
+    }
+    /// Mide el presupuesto de tiempo con `clock` (p. ej. el tiempo de CPU del hilo, que el
+    /// anfitrion sabe leer) en vez del reloj de pared: lo que el hilo pasa esperando (sin turno
+    /// en un equipo cargado, o a una respuesta sincrona del anfitrion) no cuenta. Siempre se
+    /// llama desde el hilo del runtime. Si `clock` no da lectura, se usa el reloj de pared.
+    pub fn set_budget_clock(&mut self, clock: BudgetClock) {
+        self.budget_clock = Some(clock);
     }
     /// Fija la zona horaria local de `Date` como desplazamiento en minutos al
     /// este de UTC (sin horario de verano). Por defecto, UTC.

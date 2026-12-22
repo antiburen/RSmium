@@ -41,6 +41,8 @@ pub struct Environment {
     /// Cambios de desplazamiento de la zona horaria: (ms UTC desde 1970, minutos al este).
     pub time_zone: Vec<(i64, i32)>,
     pub languages: Vec<String>,
+    /// El usuario abre los PDF en el navegador: las paginas ven el visor y sus plugins.
+    pub pdf_viewer: bool,
 }
 
 /// Lo que el navegador concede a los scripts del proximo documento de una pagina.
@@ -76,6 +78,8 @@ pub struct FetchRequest {
     pub referrer_policy: ReferrerPolicy,
     /// Fuentes de `connect-src` del documento para las redirecciones (ver `ToBrowser::Fetch`).
     pub csp_src: Vec<Vec<String>>,
+    /// Worker de la pagina que la pide (0: el documento; ver `ToBrowser::Fetch`).
+    pub worker: u32,
 }
 
 impl FetchRequest {
@@ -92,6 +96,7 @@ impl FetchRequest {
             redirect: RedirectMode::Follow,
             referrer_policy: ReferrerPolicy::Default,
             csp_src: Vec::new(),
+            worker: 0,
         }
     }
 }
@@ -131,6 +136,10 @@ pub trait EngineHost {
     /// Peticion con `keepalive` del documento que se va: sale en su nombre y sin respuesta.
     fn fetch_keepalive(&mut self, req: FetchRequest) {
         let _ = req;
+    }
+    /// El documento actual tiene (o dejo de tener) oyentes de `beforeunload`.
+    fn before_unload_listeners(&mut self, any: bool) {
+        let _ = any;
     }
     fn cancel_fetch(&mut self, id: RequestId);
     /// WebSocket `socket` del documento actual: abrir, enviar, cerrar y cortar.
@@ -173,6 +182,8 @@ pub trait EngineHost {
     fn history_go(&mut self, delta: i32);
     /// `location.reload()` de la pagina.
     fn reload(&mut self);
+    /// El usuario pidio guardar el documento (boton «Descargar» del visor de PDF).
+    fn save_document(&mut self) {}
     /// Carga algo en el marco `frame` del documento.
     fn frame_navigate(&mut self, frame: u32, req: FrameNavigation);
     fn frame_detach(&mut self, frame: u32);
@@ -185,6 +196,10 @@ pub trait EngineHost {
     fn idb(&mut self, ctx: u32, data: Vec<u8>) {
         let _ = (ctx, data);
     }
+    /// Corriente de Cache Storage del documento (`ctx` 0).
+    fn cache(&mut self, ctx: u32, data: Vec<u8>) {
+        let _ = (ctx, data);
+    }
     /// `BroadcastChannel` y Web Locks del documento (`ctx` 0) o de uno de sus workers, ya
     /// validado.
     fn coord(&mut self, ctx: u32, m: CoordMsg) {
@@ -194,7 +209,8 @@ pub trait EngineHost {
     fn frame_rendered(&mut self, frame: u32, rendered: bool);
     /// Navegacion de otra ventana, por referencia o por nombre.
     fn navigate_frame(&mut self, window: Option<rsm_protocol::WindowRef>, name: &str, req: NavigationRequest);
-    fn media_open(&mut self, player: PlayerId, url: &str, cors: MediaCors, mime: &str);
+    /// `csp_src`: listas de `media-src` para las redirecciones.
+    fn media_open(&mut self, player: PlayerId, url: &str, cors: MediaCors, mime: &str, csp_src: Vec<Vec<String>>);
     fn media_command(&mut self, player: PlayerId, command: MediaCommand);
     fn media_close(&mut self, player: PlayerId);
     /// Reproductor de un `MediaSource` de la pagina, y lo que este le pasa.
@@ -292,6 +308,11 @@ pub trait PageEngine {
         false
     }
     fn thaw(&mut self, host: &mut dyn EngineHost) {}
+    /// El navegador va a dejar el documento: `beforeunload`, con plazo. Verdadero si sus oyentes
+    /// piden confirmar la salida.
+    fn before_unload(&mut self, host: &mut dyn EngineHost) -> bool {
+        false
+    }
     /// Llega antes del `load_document` del documento `ctx.doc` cuando la pagina es un marco.
     fn frame_context(&mut self, host: &mut dyn EngineHost, ctx: FrameContext) {}
     /// El marco `frame` del documento termino de cargar.
@@ -302,6 +323,8 @@ pub trait PageEngine {
     fn port_message(&mut self, host: &mut dyn EngineHost, port: u64, data: &[u8], ports: &[(u64, u64)]) {}
     /// Respuestas de IndexedDB para el documento (`ctx` 0) o uno de sus workers.
     fn idb_message(&mut self, host: &mut dyn EngineHost, ctx: u32, data: &[u8]) {}
+    /// Respuestas de Cache Storage para el documento (`ctx` 0).
+    fn cache_message(&mut self, host: &mut dyn EngineHost, ctx: u32, data: &[u8]) {}
     /// Novedad de `BroadcastChannel` o Web Locks para el documento (`ctx` 0) o uno de sus workers.
     fn coord_event(&mut self, host: &mut dyn EngineHost, ctx: u32, ev: rsm_webapi::CoordEvent) {}
     /// Quien contiene a este marco dejo de mostrarlo, o volvio a hacerlo.

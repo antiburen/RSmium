@@ -27,6 +27,94 @@ fn location_e_historial() {
     assert_eq!(sh.history.borrow().len(), 3);
 }
 
+/// Lo que lee BotGuard (la atestacion de YouTube) de la ventana: el `vendor` de los navegadores
+/// Chromium con su agente, las barras de la ventana y `navigator.userActivation`, que sigue a los
+/// gestos de verdad del usuario.
+#[test]
+fn vendor_barras_y_activacion() {
+    let (mut w, _) = window();
+    check(
+        &mut w,
+        r#"
+        eq(navigator.vendor, 'Google Inc.');
+        for (const b of ['locationbar', 'menubar', 'personalbar', 'scrollbars', 'statusbar', 'toolbar']) {
+          eq(window[b] instanceof BarProp, true, b); eq(window[b].visible, true, b); eq(window[b] === window[b], true, b);
+        }
+        const ua = navigator.userActivation;
+        eq(ua instanceof UserActivation, true); eq(ua === navigator.userActivation, true);
+        eq(ua.hasBeenActive, false); eq(ua.isActive, false);
+        document.body.click();
+        eq(ua.hasBeenActive, false, 'un clic del script no activa');
+        window.durante = null;
+        addEventListener('click', () => { durante = navigator.userActivation.isActive; });
+        "#,
+    );
+    let click = TrustedEvent::Mouse { kind: "click".into(), data: MouseData { client_x: 1.0, client_y: 1.0, detail: 1, ..Default::default() } };
+    w.dispatch_event(None, click);
+    assert_eq!(js(&mut w, "[durante, navigator.userActivation.hasBeenActive, navigator.userActivation.isActive].join('|')"), "true|true|true");
+}
+
+/// Activacion transitoria como Chrome: tras un gesto de verdad dura un rato (tambien fuera del
+/// evento) y la mira lo que exige un gesto; `window.open` la gasta, la persistente sigue.
+#[test]
+fn activacion_transitoria_y_window_open() {
+    let (mut w, sh) = window();
+    js(&mut w, "window.open('/sin-gesto')");
+    let click = TrustedEvent::Mouse { kind: "click".into(), data: MouseData { client_x: 1.0, client_y: 1.0, detail: 1, ..Default::default() } };
+    w.dispatch_event(None, click);
+    // Ya fuera del evento: la activacion sigue y la primera ventana cuenta como gesto.
+    js(&mut w, "window.open('/primera'); window.open('/segunda')");
+    let estado = js(&mut w, "[navigator.userActivation.isActive, navigator.userActivation.hasBeenActive].join('|')");
+    assert_eq!(estado, "false|true", "window.open gasta la transitoria, no la persistente");
+    let gestos: Vec<(String, bool)> = sh.navigations.borrow().iter().map(|n| (n.url.rsplit('/').next().unwrap().to_string(), n.user_gesture)).collect();
+    assert_eq!(gestos, [("sin-gesto".into(), false), ("primera".into(), true), ("segunda".into(), false)]);
+}
+
+/// La activacion transitoria caduca a los 5 s del gesto, como en Chrome; la persistente sigue.
+#[test]
+fn activacion_transitoria_caduca() {
+    let (mut w, sh) = window();
+    let click = TrustedEvent::Mouse { kind: "click".into(), data: MouseData { client_x: 1.0, client_y: 1.0, detail: 1, ..Default::default() } };
+    w.dispatch_event(None, click);
+    w.age_user_activation(std::time::Duration::from_millis(4900));
+    assert_eq!(js(&mut w, "navigator.userActivation.isActive"), "true");
+    w.age_user_activation(std::time::Duration::from_millis(200));
+    assert_eq!(js(&mut w, "[navigator.userActivation.isActive, navigator.userActivation.hasBeenActive].join('|')"), "false|true");
+    js(&mut w, "window.open('/tarde')");
+    assert_eq!(sh.navigations.borrow().iter().map(|n| n.user_gesture).collect::<Vec<_>>(), [false]);
+}
+
+/// Con el visor de PDF, `navigator` anuncia la lista fija de HTML: cinco `Plugin` y dos
+/// `MimeType`, siempre los mismos objetos; sin el, listas vacias.
+#[test]
+fn pdf_viewer_plugins() {
+    let opts = WindowOptions { url: "https://example.test/".into(), pdf_viewer: true, ..Default::default() };
+    let (mut w, _) = window_with("<!DOCTYPE html><body>", opts);
+    check(
+        &mut w,
+        r#"
+        eq(navigator.pdfViewerEnabled, true);
+        const p = navigator.plugins, m = navigator.mimeTypes;
+        eq(p.length, 5); eq(m.length, 2);
+        eq(Array.from(p, x => x.name).join('|'), 'PDF Viewer|Chrome PDF Viewer|Chromium PDF Viewer|Microsoft Edge PDF Viewer|WebKit built-in PDF');
+        eq(p[0], p.item(0)); eq(p[4], p.namedItem('WebKit built-in PDF')); eq(p['Chrome PDF Viewer'], p[1]); eq(p[5], undefined); eq(p.item(5), null);
+        eq(p.namedItem('Flash'), null); eq(p === navigator.plugins, true);
+        eq(p[0] instanceof Plugin, true); eq(m[0] instanceof MimeType, true); eq(p instanceof PluginArray, true);
+        eq(p[2].description, 'Portable Document Format'); eq(p[2].filename, 'internal-pdf-viewer'); eq(p[2].length, 2);
+        eq(p[3][0], m[0]); eq(p[3].namedItem('text/pdf'), m[1]); eq(p[3]['application/pdf'], m[0]);
+        eq(m[0].type, 'application/pdf'); eq(m[1].type, 'text/pdf'); eq(m[1].suffixes, 'pdf'); eq(m[1].description, 'Portable Document Format');
+        eq(m[0].enabledPlugin, p[0]); eq(m.namedItem('text/pdf'), m[1]); eq(m['application/pdf'], m[0]);
+        eq(Object.keys(p).join(), '0,1,2,3,4');
+        throws(() => Object.getOwnPropertyDescriptor(Plugin.prototype, 'name').get.call({}), 'TypeError');
+        "#,
+    );
+    let (mut w, _) = window();
+    check(
+        &mut w,
+        "eq(navigator.pdfViewerEnabled, false); eq(navigator.plugins.length, 0); eq(navigator.mimeTypes[0], undefined); eq(navigator.plugins.namedItem('PDF Viewer'), null);",
+    );
+}
+
 #[test]
 fn antihuellas() {
     let (mut w, _) = window();
@@ -40,7 +128,7 @@ fn antihuellas() {
         eq('userAgentData' in navigator, false); eq('sendBeacon' in navigator, true);
         eq(screen.width % 100, 0); eq(screen.colorDepth, 24); eq(devicePixelRatio, 1);
         const t = performance.now(); eq(Math.round(t * 10) / 10, t, 'resolucion reducida');
-        eq('WebSocket' in window, true); eq('EventSource' in window, true); eq('SharedWorker' in window, false); eq('indexedDB' in window, true); eq('caches' in window, false);
+        eq('WebSocket' in window, true); eq('EventSource' in window, true); eq('SharedWorker' in window, false); eq('indexedDB' in window, true); eq('caches' in window, true);
         eq('customElements' in window, true); eq('Audio' in window, true); eq('RTCPeerConnection' in window, false);
         eq('CanvasRenderingContext2D' in window, false); eq('WebGLRenderingContext' in window, false); eq('Notification' in window, false);
         "#,
@@ -262,4 +350,30 @@ fn memoria_redondeada() {
     assert_eq!(gb(100), 0.25);
     assert_eq!(gb(0), 0.25);
     assert_eq!(gb(u64::MAX), 8.0);
+}
+
+/// Registrar un objeto grande lo resume (como la vista previa de Chrome) en vez de recorrerlo
+/// entero: `console.log` cuesta lo mismo sea cual sea su tamano. Algunos scripts lo miden para
+/// adivinar si las herramientas de desarrollo estan abiertas.
+#[test]
+fn console_summarizes_large_values() {
+    let (mut w, sh) = window();
+    let reads = js(
+        &mut w,
+        r#"
+        let reads = 0;
+        const o = {}; for (let j = 0; j < 500; j++) o['k' + j] = j;
+        const items = []; for (let i = 0; i < 5000; i++) items.push(o);
+        // Se cuentan los elementos que se miran.
+        const big = new Proxy(items, { getOwnPropertyDescriptor(t, k) { reads++; return Reflect.getOwnPropertyDescriptor(t, k); } });
+        console.log(big);
+        console.log({ uno: 1, dos: { a: 1, b: 2, c: 3, d: 4, e: 5, f: 6 } });
+        reads
+        "#,
+    );
+    let reads: usize = reads.parse().unwrap();
+    assert!(reads <= 30, "elementos leidos: {reads}");
+    let logs: Vec<String> = sh.console.borrow().iter().map(|c| c.1.clone()).collect();
+    assert!(logs[0].len() < 2000 && logs[0].starts_with("[{k0: 0, k1: 1, k2: 2, k3: 3, k4: 4, ...}"), "{}", &logs[0][..200.min(logs[0].len())]);
+    assert_eq!(logs[1], "{uno: 1, dos: {a: 1, b: 2, c: 3, d: 4, e: 5, ...}}");
 }

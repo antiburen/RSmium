@@ -102,6 +102,7 @@ pub(crate) fn child(cx: &Cx, rt: &mut Runtime, n: NodeId) -> Res<Option<Child>> 
             frame_name: name,
             budget: cx.wk.budget.borrow().clone(),
             canvas_noise: !cx.cv.no_noise.get(),
+            pdf_viewer: p.pdf_viewer,
             ..Default::default()
         };
         (o, p.origin())
@@ -204,7 +205,8 @@ pub fn descendants(cx: &Cx) -> Vec<Child> {
 /// blanco o quien lo contiene). Un metodo de la plataforma acepta como `this` cualquier objeto de
 /// su interfaz aunque venga de otro realm, asi que se atiende con la ventana duena del objeto; la
 /// comprobacion de interfaz la sigue haciendo el propio metodo. Solo realms de este runtime.
-pub(crate) fn owner_of(cx: &Cx, rt: &Runtime, this: Value) -> Option<(Rc<Cx>, RealmId)> {
+#[doc(hidden)] // interno de rsm-webapi
+pub fn owner_of(cx: &Cx, rt: &Runtime, this: Value) -> Option<(Rc<Cx>, RealmId)> {
     owner_from(cx, rt, this, false)
 }
 

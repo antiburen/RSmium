@@ -5,6 +5,8 @@ Call:: fn decode(item: &Item) -> Option<(u32, Call)>
 Call:: fn encode(&self, id: u32) -> Item
 Call::Batch { handle: u32, ops: Vec<BatchOp> }
 Call::Delete { name: Vec<u16> }
+Call::Estimate
+Call::Gone
 Call::Has { name: Vec<u16> }
 Call::Match { target: Target, query: Option<Request>, options: Options, mode: Mode, skip: u32 }
 Call::Names
@@ -22,7 +24,7 @@ Options.ignore_search: bool
 Options.ignore_vary: bool
 Outcome::Bool(bool)
 Outcome::Handle(u32)
-Outcome::Names(Vec<Vec<u16>>), Entries { entries: Vec<(Request, Option<Response>)>, more: bool }, Batch(Vec<bool>), Failed(Failure),
+Outcome::Names(Vec<Vec<u16>>), Entries { entries: Vec<(Request, Option<Response>)>, more: bool }, Batch(Vec<bool>), Failed(Failure), Usage { idb: u64, cache: u64 },
 Reply.id: u32
 Reply.outcome: Outcome
 Reply:: fn decode(item: &Item) -> Option<Reply>
@@ -44,6 +46,7 @@ ResponseType:: fn is_opaque(self) -> bool
 ResponseType::Basic
 ResponseType::Cors
 ResponseType::Default
+ResponseType::Error
 ResponseType::Opaque
 ResponseType::OpaqueRedirect
 Target::Handle(u32)
@@ -51,6 +54,7 @@ Target::Storage { cache_name: Option<Vec<u16>> },
 const MAX_BATCH: usize
 const MAX_BODY: usize
 const MAX_CALL: usize
+const MAX_HANDLES: usize
 const MAX_HEADERS: usize
 const MAX_HEADER_BYTES: usize
 const MAX_IN_FLIGHT: usize
@@ -67,6 +71,8 @@ enum Mode
 enum Outcome
 enum ResponseType
 enum Target
+fn peek_call_id(body: &[u8]) -> Option<u32>
+fn peek_reply_id(body: &[u8]) -> Option<u32>
 impl Call
 impl Failure
 impl Options

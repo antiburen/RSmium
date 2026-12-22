@@ -3,6 +3,7 @@
 pub mod autofill;
 mod bfcache;
 pub mod cmd;
+mod leave;
 pub mod nav;
 pub mod omnibox;
 mod pages;
@@ -84,6 +85,8 @@ pub struct Options {
     pub incognito: bool,
     pub urls: Vec<String>,
     pub log_console: bool,
+    /// `--lang=en|es`: idioma de la interfaz en esta sesion, por encima del ajuste y de Windows.
+    pub lang: Option<rsm_strings::Lang>,
     pub window_size: Option<(u32, u32)>,
     /// Sin proceso de GPU en esta sesion, se diga lo que se diga en la configuracion.
     pub no_gpu: bool,
@@ -109,6 +112,9 @@ pub struct Options {
     /// `--client-hints=rsmium|rsmium-chromium` (oculta, para medir): `Sec-CH-UA*` y
     /// `navigator.userAgentData` con esas marcas.
     pub client_hints: Option<crate::identity::ClientHints>,
+    /// `--registro-red=<archivo>`: registro de red de diagnostico, solo con `--prueba=`
+    /// (ver [`crate::testmode::net_log`]).
+    pub net_log: Option<PathBuf>,
 }
 
 /// Argumentos con los que se relanza el binario para cada clase de proceso aislado.
@@ -131,6 +137,8 @@ pub fn parse_args(args: &[String]) -> Options {
             o.scale = v.parse::<f32>().ok().filter(|s| (0.5..=4.0).contains(s));
         } else if let Some(v) = a.strip_prefix("--tamano=") {
             o.window_size = v.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)));
+        } else if let Some(v) = a.strip_prefix("--lang=") {
+            o.lang = rsm_strings::Lang::parse(v);
         } else if a == "--incognito" {
             o.incognito = true;
         } else if a == "--sin-gpu" {
@@ -147,6 +155,8 @@ pub fn parse_args(args: &[String]) -> Options {
                 "no" => Some(false),
                 _ => None,
             };
+        } else if let Some(v) = a.strip_prefix("--registro-red=") {
+            o.net_log = Some(PathBuf::from(v));
         } else if a == "--consola" {
             o.log_console = true;
         } else if a == "--perfil-js" {
@@ -244,10 +254,33 @@ pub struct App {
     last_mem: Instant,
     low_mem: Option<rsm_sys::system::LowMemoryMonitor>,
     pub exiting: bool,
+    /// Se esta repitiendo una navegacion de la pagina que ya paso por `beforeunload` (ver `leave`).
+    leave_replay: bool,
+}
+
+/// Idiomas que se piden a los sitios en esta sesion: siguen al de la interfaz si lo eligio el
+/// usuario y, si salio de Windows, los de Windows (`locale::site_languages`).
+static LANGUAGES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+fn requested_languages() -> Vec<String> {
+    let chosen = LANGUAGES.lock().map(|l| l.clone()).unwrap_or_default();
+    if chosen.is_empty() { rsm_sys::system::preferred_languages().unwrap_or_default() } else { chosen }
+}
+
+/// Idioma de la interfaz, como Chrome: `--lang`, si no el elegido en Configuracion y, si no, el de la
+/// interfaz de Windows (espanol si lo es; ingles en cualquier otro caso).
+pub fn choose_language(opt: Option<rsm_strings::Lang>, permissions: &[(String, u32)], windows: &[String]) -> rsm_strings::Lang {
+    use crate::locale::{UI_LANGUAGE_EN, UI_LANGUAGE_ES, ui_language};
+    use rsm_strings::Lang;
+    opt.unwrap_or_else(|| match ui_language(permissions) {
+        UI_LANGUAGE_EN => Lang::En,
+        UI_LANGUAGE_ES => Lang::Es,
+        _ => Lang::from_ui_languages(windows),
+    })
 }
 
 fn net_context(profile: &Profile, incognito: bool, user_agent: Option<&str>, client_hints: Option<&rsm_net::ClientHints>) -> NetContext {
-    let languages = rsm_sys::system::preferred_languages().unwrap_or_default();
+    let languages = requested_languages();
     let cfg = Config {
         incognito,
         profile_dir: if incognito { None } else { profile.net_dir() },
@@ -303,6 +336,13 @@ pub fn run(opts: Options, started: Instant) -> i32 {
         Some(d) => Profile::open(&d),
         None => Profile::memory(),
     };
+    let windows_languages = rsm_sys::system::preferred_languages().unwrap_or_default();
+    let ui_lang = choose_language(opts.lang, &profile.settings.permissions, &windows_languages);
+    rsm_strings::set_lang(ui_lang);
+    if let Ok(mut l) = LANGUAGES.lock() {
+        let chosen = opts.lang.is_some() || crate::locale::ui_language(&profile.settings.permissions) != crate::locale::UI_LANGUAGE_SYSTEM;
+        *l = crate::locale::site_languages(ui_lang.code(), chosen, &windows_languages);
+    }
     let user_agent = opts.user_agent.map(crate::identity::UaVariant::user_agent);
     let client_hints = opts.client_hints.map(crate::identity::net_client_hints);
     let normal = net_context(&profile, false, user_agent.as_deref(), client_hints.as_ref());
@@ -320,12 +360,14 @@ pub fn run(opts: Options, started: Instant) -> i32 {
         autofill_loopback_http: opts.test_script.is_some(),
         gpu: gpu_config(&opts, &profile),
         launch_failures: opts.renderer_launch_failures,
+        net_log: crate::testmode::net_log(&opts),
         launch_env: {
             let mut env = opts.renderer_env.clone();
             if opts.no_webgl2 {
                 env.push((crate::renderer::webgl::ENV_NO_WEBGL2.into(), "1".into()));
             }
             env.extend(crate::identity::renderer_env(opts.user_agent, opts.window_chrome, opts.client_hints));
+            env.push((rsm_strings::ENV_LANG.into(), ui_lang.code().into()));
             env
         },
         ..HostConfig::default()
@@ -335,7 +377,7 @@ pub fn run(opts: Options, started: Instant) -> i32 {
         procs.idb.open_profile(&d.join("IndexedDB"), true);
         procs.cache.open_profile(&d.join("Cache Storage"), true);
     }
-    let languages = crate::locale::navigator_languages(&rsm_sys::system::preferred_languages().unwrap_or_default());
+    let languages = crate::locale::navigator_languages(&requested_languages());
     procs.scripts.load(&profile.settings.permissions, &languages);
     let test = opts.test_script.is_some();
     let raster = rsm_gfx::Renderer::new(rsm_gfx::RenderOptions::default(), 4 << 20, 1 << 20);
@@ -368,6 +410,7 @@ pub fn run(opts: Options, started: Instant) -> i32 {
         autofill: autofill::AutofillState::open(profile_dir.as_deref(), test),
     };
     let mut app = App {
+        leave_replay: false,
         windows: Vec::new(),
         s,
         test: None,
@@ -443,10 +486,7 @@ impl App {
     pub fn window_event(&mut self, el: &EventLoop, w: usize, ev: WindowEvent) {
         match &ev {
             WindowEvent::CloseRequested => {
-                self.close_window(w);
-                if self.windows.is_empty() {
-                    self.exiting = true;
-                }
+                self.close_window_asking(w, 0);
                 return;
             }
             WindowEvent::RedrawRequested => {
@@ -1222,11 +1262,17 @@ impl App {
         }
     }
 
-    fn should_download(head: &rsm_net::ResponseHead) -> bool {
+    /// Si la respuesta se descarga en vez de mostrarse. Los PDF se muestran en el visor salvo
+    /// que el usuario prefiera descargarlos (`pdf_viewer`).
+    fn should_download(head: &rsm_net::ResponseHead, pdf_viewer: bool) -> bool {
         if head.headers.get("content-disposition").is_some_and(crate::downloads::is_attachment) {
             return true;
         }
-        let m = crate::host::broker::mime_essence(head.headers.get("content-type").unwrap_or(""));
+        let ct = head.headers.get("content-type").unwrap_or("");
+        if crate::host::broker::is_pdf_mime(ct) {
+            return !pdf_viewer;
+        }
+        let m = crate::host::broker::mime_essence(ct);
         let render = m.is_empty()
             || m.starts_with("text/")
             || m.starts_with("image/")
@@ -1256,7 +1302,7 @@ impl App {
             self.windows[w].redraw();
             return;
         }
-        if Self::should_download(&head) {
+        if Self::should_download(&head, self.s.procs.scripts.pdf_viewer) {
             return self.automatic_download(w, t, head, decide);
         }
         // El documento que se deja, a la cache de ida y vuelta si puede (no al recargar ni al
@@ -1267,8 +1313,12 @@ impl App {
         if park {
             self.park_current(w, t);
         }
-        // Renderer del sitio de la URL final.
-        let key = SiteKey::for_url(&head.url, incog);
+        // Renderer del sitio de la URL final; un PDF, en el del visor.
+        let key = if crate::host::broker::is_pdf_mime(head.headers.get("content-type").unwrap_or("")) {
+            SiteKey::for_pdf(&head.url, &rsm_url::Site::from_url(&head.url), incog)
+        } else {
+            SiteKey::for_url(&head.url, incog)
+        };
         let host = head.url.host_str().unwrap_or("").to_string();
         let zoom = self.s.profile.settings.zoom_for(&host);
         let win = &mut self.windows[w];
@@ -1360,6 +1410,53 @@ impl App {
         self.prune_bfcache();
     }
 
+    /// Donde guardar una descarga llamada `name`: la carpeta de descargas (con el nombre ya
+    /// reservado) o lo que elija el usuario si quiere que se le pregunte (`None` si cancela).
+    fn download_path(&self, w: usize, name: &str) -> Option<PathBuf> {
+        let dir = self.s.profile.download_dir(self.s.custom_profile);
+        if self.s.profile.settings.ask_download_location && !self.s.test {
+            match rsm_sys::window::dialog::save_file_in(Some(&self.windows[w].win), s::SAVE_AS, &[], name, Some(&dir)) {
+                Ok(Some(p)) => Some(p),
+                _ => None,
+            }
+        } else {
+            let _ = std::fs::create_dir_all(&dir);
+            nav::reserve_download_path(&dir, name).ok()
+        }
+    }
+
+    /// Descarga `url` sin navegar (boton «Descargar» del visor de PDF). La peticion sale del
+    /// navegador, con las cookies del perfil de la ventana, como al reanudar una descarga.
+    fn download_url(&mut self, w: usize, url: Url) {
+        let incog = self.windows[w].incognito;
+        let (active, max) = self.download_slots(incog);
+        if active >= max {
+            return;
+        }
+        let name = crate::downloads::suggested_name(None, &url, "application/pdf");
+        let Some(path) = self.download_path(w, &name) else { return };
+        let id = self.s.id();
+        let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(name);
+        let rec = DownloadRecord {
+            id,
+            url: url.as_str().chars().take(2048).collect(),
+            path: path.display().to_string(),
+            name: file,
+            received: 0,
+            total: 0,
+            state: profile::DL_IN_PROGRESS,
+            started: profile::now(),
+        };
+        let fetch = self.s.ctx(incog).client.fetch(Request::get(url));
+        let cancel = fetch.canceller();
+        self.s.downloads.push(Download { id, incognito: incog, rec, cancel: Some(cancel), validator: None, partial: None });
+        nav::spawn_resume(fetch, self.s.inbox.clone(), id, path, 0);
+        if let Some(win) = self.windows.get_mut(w) {
+            win.overlay = Some(Overlay::Downloads);
+            win.redraw();
+        }
+    }
+
     /// La navegacion en curso de la pestana acaba en descarga: deja de serlo y suelta su
     /// cancelador.
     fn detach_nav(&mut self, w: usize, t: usize) -> Option<Canceller> {
@@ -1449,16 +1546,7 @@ impl App {
         }
         let mime = crate::host::broker::mime_essence(head.headers.get("content-type").unwrap_or(""));
         let name = crate::downloads::suggested_name(head.headers.get("content-disposition"), &head.url, &mime);
-        let dir = self.s.profile.download_dir(self.s.custom_profile);
-        let path = if self.s.profile.settings.ask_download_location && !self.s.test {
-            match rsm_sys::window::dialog::save_file_in(Some(&self.windows[w].win), s::SAVE_AS, &[], &name, Some(&dir)) {
-                Ok(Some(p)) => Some(p),
-                _ => None,
-            }
-        } else {
-            let _ = std::fs::create_dir_all(&dir);
-            nav::reserve_download_path(&dir, &name).ok()
-        };
+        let path = self.download_path(w, &name);
         let Some(path) = path else {
             let _ = decide.send(Decision::Cancel);
             return;
@@ -1542,10 +1630,12 @@ impl App {
             | PageEvent::Unresponsive { page, .. }
             | PageEvent::HistoryGo { page, .. }
             | PageEvent::Reload { page }
+            | PageEvent::Download { page, .. }
             | PageEvent::Audible { page, .. }
             | PageEvent::Fullscreen { page, .. }
             | PageEvent::VideoFrame { page }
             | PageEvent::Frozen { page, .. }
+            | PageEvent::BeforeUnload { page, .. }
             | PageEvent::AutofillFocus { page, .. }
             | PageEvent::FormSubmitted { page, .. }
             | PageEvent::Gone { page, .. } => *page,
@@ -1554,6 +1644,15 @@ impl App {
             return self.on_frozen(page, ok);
         }
         let Some((w, t)) = self.find_page(page) else { return };
+        // Lo que la pagina pide para la pestana entera pasa antes por `beforeunload`.
+        let leaves = match &e {
+            PageEvent::Navigate { nav, .. } => nav.disposition == rsm_protocol::Disposition::CurrentTab,
+            PageEvent::HistoryGo { .. } | PageEvent::Reload { .. } => true,
+            _ => false,
+        };
+        if leaves && !std::mem::take(&mut self.leave_replay) && self.page_leave_asks(w, t, &e) {
+            return;
+        }
         let active = self.windows[w].active == t;
         let incog = self.windows[w].incognito;
         match e {
@@ -1688,6 +1787,10 @@ impl App {
                 self.windows[w].tabs[t].opener_popup_blocked = Some(url);
                 self.windows[w].damage_strip();
             }
+            // Con el dialogo de salida delante, los de la pagina se descartan.
+            PageEvent::Dialog { dialog, .. } if self.windows[w].tabs[t].dialog.as_ref().is_some_and(|d| d.kind == rsm_protocol::DialogKind::BeforeUnload) => {
+                self.s.procs.dialog_reply(page, dialog, false, None)
+            }
             PageEvent::Dialog { dialog, kind, message, default_text, origin, .. } => {
                 self.windows[w].tabs[t].dialog =
                     Some(tab::PageDialog { page, id: dialog, kind, message, origin, edit: crate::ui::edit::TextEdit::new(&default_text) });
@@ -1773,7 +1876,9 @@ impl App {
             }
             PageEvent::HistoryGo { delta, .. } => self.go_history(w, t, delta),
             PageEvent::Reload { .. } => self.reload(w, t, false),
+            PageEvent::Download { url, .. } => self.download_url(w, url),
             PageEvent::Frozen { .. } => {}
+            PageEvent::BeforeUnload { ask, frame, .. } => self.on_before_unload(el, w, t, ask, frame),
             PageEvent::Unresponsive { hung, .. } => {
                 self.windows[w].tabs[t].hung = hung;
                 self.windows[w].redraw();
@@ -1789,6 +1894,7 @@ impl App {
                 tb.nav = None;
                 tb.view = View::Error(ErrorKind::Crashed(reason));
                 self.windows[w].redraw();
+                self.leave_gone(el, w, t);
             }
         }
     }
@@ -1799,6 +1905,9 @@ impl App {
 
     pub fn exec(&mut self, el: &EventLoop, w: usize, c: Cmd) {
         if w >= self.windows.len() {
+            return;
+        }
+        if self.leave_first(el, w, &c) {
             return;
         }
         let active = self.windows[w].active;
@@ -1991,10 +2100,8 @@ impl App {
                 win.win.set_fullscreen(fs);
                 win.redraw();
             }
-            Cmd::Exit => {
-                self.save(true);
-                self.exiting = true;
-            }
+            // Pasa antes por `leave_first`, que pregunta a las pestanas.
+            Cmd::Exit => self.quit_now(),
             Cmd::CloseWindow => {
                 self.close_window(w);
                 if self.windows.is_empty() {
@@ -2077,6 +2184,10 @@ impl App {
                 let t = self.new_tab(w, i + 1, true);
                 self.navigate_internal(w, t, Internal::NewTab, Transition::Typed);
                 self.windows[w].focus_omnibox(Some(String::new()));
+            }
+            Cmd::DialogReply { accepted, .. } if self.windows[w].tab().dialog.as_ref().is_some_and(|d| d.kind == rsm_protocol::DialogKind::BeforeUnload) => {
+                self.windows[w].tab_mut().dialog = None;
+                self.leave_reply(el, w, active, accepted);
             }
             Cmd::DialogReply { accepted, text } => {
                 if let Some(d) = self.windows[w].tab_mut().dialog.take() {
@@ -2218,6 +2329,7 @@ impl App {
             SettingChange::Engine(v) => st.search_engine = v,
             SettingChange::Startup(v) => st.startup = v,
             SettingChange::AskDownload(v) => st.ask_download_location = v,
+            SettingChange::OpenPdf(v) => self.s.procs.set_pdf_viewer(&mut st.permissions, v),
             SettingChange::Javascript(v) => self.s.procs.scripts.set_enabled(&mut st.permissions, v),
             SettingChange::Webm(v) => {
                 crate::host::scripts::set_webm_allowed(&mut st.permissions, v);
@@ -2227,6 +2339,7 @@ impl App {
                 crate::host::scripts::set_gpu_enabled(&mut st.permissions, v);
                 self.s.procs.gpu.set_enabled(v);
             }
+            SettingChange::Language(v) => crate::locale::set_ui_language(&mut st.permissions, v),
         }
         self.s.profile.dirty_settings = true;
         if theme {
@@ -2366,6 +2479,7 @@ impl App {
             ctx.storage.clear();
             self.s.procs.idb.clear(incognito, |_, _, modified| modified >= since);
             self.s.procs.cache.clear(incognito, move |_, _, modified| modified >= since);
+            self.s.procs.forget_retired(incognito);
             if !incognito {
                 self.s.procs.scripts.clear_visited();
             }
@@ -2377,7 +2491,7 @@ impl App {
             ctx.client.cookies().clear_storage_access();
             if !incognito {
                 // La preferencia de JavaScript es un ajuste, no un dato de navegacion.
-                self.s.profile.settings.permissions.retain(|(k, _)| crate::host::scripts::ScriptPolicy::is_preference(k));
+                crate::host::scripts::ScriptPolicy::reset_site_settings(&mut self.s.profile.settings.permissions);
                 self.s.profile.dirty_settings = true;
             }
         }
@@ -2399,4 +2513,26 @@ impl App {
 pub fn frame_options(t: &crate::ui::theme::Theme) -> FrameOptions {
     let rgb = |c: rsm_gfx::Color| (u32::from(c.r) << 16) | (u32::from(c.g) << 8) | u32::from(c.b);
     FrameOptions { backdrop: rsm_sys::window::Backdrop::None, dark: Some(t.dark), caption_color: Some(rgb(t.frame)), border_color: Some(rgb(t.frame)) }
+}
+
+#[cfg(test)]
+mod language_tests {
+    use super::*;
+    use rsm_strings::Lang;
+
+    /// Como Chrome: `--lang`, despues el ajuste y por ultimo el idioma de la interfaz de Windows.
+    #[test]
+    fn interface_language_is_chosen_like_chrome() {
+        let es = vec!["es-ES".to_string(), "en-US".to_string()];
+        let de = vec!["de-DE".to_string()];
+        let mut perms = Vec::new();
+        assert_eq!(choose_language(None, &perms, &es), Lang::Es);
+        assert_eq!(choose_language(None, &perms, &de), Lang::En);
+        crate::locale::set_ui_language(&mut perms, crate::locale::UI_LANGUAGE_EN);
+        assert_eq!(choose_language(None, &perms, &es), Lang::En);
+        assert_eq!(choose_language(Some(Lang::Es), &perms, &de), Lang::Es);
+        let o = parse_args(&["--lang=en".to_string()]);
+        assert_eq!(o.lang, Some(Lang::En));
+        assert_eq!(parse_args(&["--lang=fr".to_string()]).lang, None);
+    }
 }

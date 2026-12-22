@@ -314,6 +314,8 @@ pub enum Destination {
     Script,
     /// Modulo ES (o JSON): como `Script`, pero no retrasa por si mismo el evento `load`.
     Module,
+    /// Script principal de un worker clasico (`worker-src`).
+    Worker,
     Style,
     Image,
     Document,
@@ -692,6 +694,12 @@ pub trait Host {
         let _ = request;
         None
     }
+    /// Como [`Host::fetch`], de parte del worker `worker` de la pagina: el navegador la juzga
+    /// con la CSP de la respuesta del script principal de ese worker, si la conoce.
+    fn fetch_from_worker(&mut self, request: FetchRequest, worker: u32) -> Option<RequestId> {
+        let _ = worker;
+        self.fetch(request)
+    }
     fn abort_fetch(&mut self, id: RequestId) {
         let _ = id;
     }
@@ -783,6 +791,12 @@ pub trait Host {
     /// [`crate::Window::idb_message`]. Sin integrador que las atienda, las peticiones no
     /// terminan nunca.
     fn idb_send(&mut self, ctx: u32, data: Vec<u8>) {
+        let _ = (ctx, data);
+    }
+    /// Mensajes de Cache Storage para el proceso navegador (corriente de `rsm_idb::tlv` con las
+    /// llamadas de `rsm-cache-wire`), como [`Host::idb_send`]. Las respuestas llegan con
+    /// [`crate::Window::cache_message`].
+    fn cache_send(&mut self, ctx: u32, data: Vec<u8>) {
         let _ = (ctx, data);
     }
     /// `BroadcastChannel` y Web Locks: orden para el navegador. `ctx` como en
@@ -910,6 +924,17 @@ pub trait Host {
     /// Cambio un atributo; `old` es el valor anterior.
     fn attribute_changed(&mut self, doc: &Document, node: NodeId, name: &str, old: Option<&str>) {
         let _ = (doc, node, name, old);
+    }
+    /// El atributo `style` de `node` va a pasar a ser `text` por el CSSOM (`el.style`): la CSP no
+    /// lo rige (a un `setAttribute`, si).
+    fn cssom_style(&mut self, node: NodeId, text: &str) {
+        let _ = (node, text);
+    }
+    /// El atributo `style` actual de `node` se aplica (no lo nego la CSP): si no, el CSSOM
+    /// empieza sin sus declaraciones, como en Chrome (no las blanquea al escribir otra).
+    fn style_attr_applied(&mut self, doc: &Document, node: NodeId) -> bool {
+        let _ = (doc, node);
+        true
     }
     /// Cambio el texto de un nodo de caracteres hijo de `parent`.
     fn text_changed(&mut self, doc: &Document, parent: NodeId) {

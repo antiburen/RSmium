@@ -1,24 +1,24 @@
 # rsm-layout
 
-Layout incremental: bloque, inline, flotados, posicionamiento, flexbox, grid, tablas y multicolumna,
-con consultas de geometria, orden de pintado y deteccion de punteria.
+Incremental layout: block, inline, floats, positioning, flexbox, grid, tables and multi-column,
+with geometry queries, paint order and hit testing.
 
-## Dependencias permitidas
+## Allowed dependencies
 `rsm-dom`, `rsm-css`, `rsm-text`.
 
-## Interfaz publica
-`Layout` (`new`, avisos como `node_changed`, `update`, `set_scroll`), `Frag`, `Line`, `PaintItem`,
+## Public interface
+`Layout` (`new`, notifications such as `node_changed`, `update`, `set_scroll`), `Frag`, `Line`, `PaintItem`,
 `Hit`, `ScrollMetrics`, `TextPosition`, `limits`.
 
-## Invariantes de seguridad
-- Arboles y estilos son de la pagina: recorridos iterativos, tamanos acotados por `MAX_LEN` y limites
-  de `src/limits.rs`.
-- El desplazamiento no recoloca nada; se aplica en consultas y pintura.
+## Security invariants
+- Trees and styles come from the page: iterative traversals, sizes bounded by `MAX_LEN` and the limits
+  in `src/limits.rs`.
+- Scrolling does not re-lay anything out; it is applied in queries and painting.
 
-## Como probarlo
-`cargo test -p rsm-layout` (`tests/chrome.rs` compara con resultados de Chrome en `tests/cases`).
-Lo cubre el humo a traves de `rsm-engine --test lifecycle`.
+## How to test
+`cargo test -p rsm-layout` (`tests/chrome.rs` compares against Chrome results in `tests/cases`).
+Covered by the smoke level through `rsm-engine --test lifecycle`.
 
-## Archivos clave
+## Key files
 `src/tree.rs`, `src/engine.rs`, `src/block.rs`, `src/inline.rs`, `src/lines.rs`, `src/flex.rs`,
 `src/grid.rs`, `src/table.rs`, `src/paint.rs`, `src/query.rs`.

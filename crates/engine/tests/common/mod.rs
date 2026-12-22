@@ -39,6 +39,14 @@ pub struct Fake {
     pub csp_src: std::collections::HashMap<RequestId, Vec<Vec<String>>>,
     /// Redirecciones que sigue `serve` (URL pedida -> URL final).
     pub redirects: std::collections::HashMap<String, String>,
+    /// No comprobar las redirecciones con las listas CSP (un navegador que no lo hiciera): para
+    /// probar la comprobacion del renderer sola.
+    pub no_browser_csp: bool,
+    /// Lo contrario: las respuestas no dicen que se redirigieron, y el renderer no puede
+    /// comprobarlas; solo protege el navegador (con las listas que recibio).
+    pub no_renderer_csp: bool,
+    /// Cabeceras de mas de la respuesta de una URL.
+    pub resource_headers: std::collections::HashMap<String, Vec<(String, String)>>,
     pub cancelled: Vec<RequestId>,
     pub titles: Vec<String>,
     pub favicons: Vec<(u32, u32)>,
@@ -83,7 +91,11 @@ pub struct Fake {
     pub submitted: Vec<rsm_engine::autofill::Submitted>,
     /// Reproductores de los medios de la pagina ([`player`]) y lo que les pidio.
     pub media_calls: Vec<player::Call>,
+    /// Listas de `media-src` con las que se abrio cada reproductor (por la URL).
+    pub media_csp: Vec<(String, Vec<Vec<String>>)>,
     pub players: player::Players,
+    /// Corrientes de Cache Storage enviadas: (contexto, bytes); las atiende quien use el anfitrion.
+    pub cache: Vec<(u32, Vec<u8>)>,
 }
 
 impl Fake {
@@ -116,6 +128,10 @@ impl Fake {
 impl Host for Fake {
     fn media_open(&mut self, player: u32, url: &str, cors: MediaCors, _mime: &str) {
         self.media_calls.push(player::Call::Open { player, url: url.into(), cors });
+    }
+    fn media_open_csp(&mut self, player: u32, url: &str, cors: MediaCors, mime: &str, csp_src: Vec<Vec<String>>) {
+        self.media_csp.push((url.into(), csp_src));
+        self.media_open(player, url, cors, mime);
     }
     fn media_open_mse(&mut self, player: u32) {
         self.media_calls.push(player::Call::OpenMse { player });
@@ -231,6 +247,9 @@ impl Host for Fake {
     }
     fn port_close(&mut self, port: u64) {
         self.port_closed.push(port);
+    }
+    fn cache_send(&mut self, ctx: u32, data: Vec<u8>) {
+        self.cache.push((ctx, data));
     }
     fn frame_rendered(&mut self, key: u32, rendered: bool) {
         self.frame_rendered.push((key, rendered));
@@ -350,8 +369,6 @@ pub struct Test {
     pub services: Rc<RefCell<Services>>,
     /// Cabeceras extra de la respuesta del documento.
     pub headers: Vec<(String, String)>,
-    /// Reloj real en el ultimo `tick`.
-    real: Instant,
 }
 
 /// `esquema://anfitrion:puerto` de una URL.
@@ -382,8 +399,12 @@ impl Test {
             composited: false,
             waker: Arc::new(|| {}),
         };
+        // Reloj fijo: la pagina solo ve pasar el tiempo que piden las pruebas con `tick`, nunca
+        // el real (una maquina lenta u otras pruebas en paralelo no cambian lo que vence).
         let now = Instant::now();
-        Test { page: Page::new(o), host: Fake::default(), now, script: None, services: Rc::default(), headers: Vec::new(), real: now }
+        let mut page = Page::new(o);
+        page.fix_clock(now);
+        Test { page, host: Fake::default(), now, script: None, services: Rc::default(), headers: Vec::new() }
     }
 
     /// Pagina cuyo desplazamiento presenta un compositor.
@@ -414,10 +435,15 @@ impl Test {
             languages: vec!["es-ES".into(), "es".into()],
             cookies_allowed: true,
             heap_bytes: 64 << 20,
-            task_time: Duration::from_secs(2),
+            // Holgado: un script pesado de una prueba en debug no debe cortarse; las pruebas del plazo
+            // ponen el suyo. El plazo cuenta CPU del hilo, no reloj de pared (RULES, regla 9).
+            task_time: Duration::from_secs(120),
+            // Como en el renderer: el presupuesto cuenta CPU del hilo (regla 9).
+            budget_clock: Some(|| rsm_sys::process::current_thread_cpu_time().ok()),
             time_origin_ms: 1_700_000_000_000.0,
             budget: Default::default(),
             canvas_noise: true,
+            pdf_viewer: true,
             time_zone: vec![
                 TimeChange { from_ms: 0, offset_min: 60 },
                 TimeChange { from_ms: 1_711_846_800_000, offset_min: 120 },
@@ -466,6 +492,9 @@ impl Test {
         h.headers = self.headers.clone();
         self.host.doc_url = url.into();
         self.page.load_document(&mut self.host, &h, self.script.clone());
+        // El cuerpo llega 1 ms despues del origen de tiempo del documento, como en una carga de
+        // verdad: lo que mide desde el origen (`performance`, fotogramas) no empieza en cero.
+        self.tick(1);
         self.page.document_data(&mut self.host, body);
         self.page.document_end(&mut self.host, false);
         self.settle()
@@ -485,7 +514,7 @@ impl Test {
             let url = to.clone().unwrap_or_else(|| req.url.clone());
             // Como el navegador: una redireccion se comprueba con las listas de la CSP de la
             // peticion antes de seguirla; negada, `fetch_blocked` con el origen y fallo.
-            if let (Some(t), Some(lists)) = (&to, self.host.csp_src.get(&id))
+            if let (Some(t), Some(lists)) = (&to, self.host.csp_src.get(&id).filter(|_| !self.host.no_browser_csp))
                 && let (Ok(t), Ok(doc)) = (rsm_url::Url::parse(t), rsm_url::Url::parse(&self.host.doc_url))
                 && !rsm_webapi::csp_redirect_allowed(lists, &t, &doc)
             {
@@ -496,7 +525,8 @@ impl Test {
             match self.host.resources.get(&url).cloned().or_else(|| self.host.disk_resource(&url)) {
                 Some((ct, body)) => {
                     let mut h = head(&url, &ct);
-                    h.redirected = to.is_some();
+                    h.redirected = to.is_some() && !self.host.no_renderer_csp;
+                    h.headers.extend(self.host.resource_headers.get(&url).cloned().unwrap_or_default());
                     h.opaque = req.mode == RequestMode::NoCors && origin_of(&req.url) != origin_of(&self.host.doc_url);
                     // Tiempos de Resource Timing como los daria el navegador (sin TAO si es opaca).
                     let tao = !h.opaque;
@@ -574,15 +604,10 @@ impl Test {
         self
     }
 
-    /// Avanza el reloj de la pagina.
-    ///
-    /// `ms` se cuenta desde el instante que la pagina ve ahora, no desde el ultimo `tick`: el
-    /// tiempo real gastado entre medias (una maquina lenta, otras pruebas en paralelo) no
-    /// acorta el avance pedido.
+    /// Avanza `ms` el reloj de la pagina, que esta fijo (ver [`Test::sized`]): el tiempo real
+    /// gastado entre medias no cuenta.
     pub fn tick(&mut self, ms: u64) -> &mut Self {
-        let real = Instant::now();
-        self.now += real.saturating_duration_since(self.real) + Duration::from_millis(ms);
-        self.real = real;
+        self.now += Duration::from_millis(ms);
         self.page.tick(&mut self.host, self.now);
         self
     }

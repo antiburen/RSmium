@@ -886,7 +886,7 @@ fn a_busy_page_does_not_freeze_the_video() {
     // En la CI llego a preguntar sin parar a un decodificador lleno. No se compara la CPU con el
     // reloj: en un equipo saturado el decodificador del sistema gasta mucho mas por fotograma (en la
     // CI, 1,33 nucleos para 30 fotogramas en 8 s, todo dentro de su `ProcessOutput`) sin que el
-    // reproductor gire, y esa cuenta depende de la carga (NORMAS, regla 9).
+    // reproductor gire, y esa cuenta depende de la carga (RULES, regla 9).
     let media = cpu_used(&cpu, &after, "medios");
     let (eager, work) = (loops[1], loops[2] + loops[3]);
     assert!(eager <= 4 * work + 100, "{eager} vueltas sin esperar para {work} lecturas y fotogramas (CPU de medios {media:?}): {report}");

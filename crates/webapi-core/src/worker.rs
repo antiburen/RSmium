@@ -755,6 +755,8 @@ pub enum Up {
     LoadError(String),
     /// Mensajes de IndexedDB para el navegador.
     Idb(Vec<u8>),
+    /// Llamadas de Cache Storage: la ventana las reenvia contandolas con las suyas.
+    Cache(Vec<u8>),
     /// `BroadcastChannel` y Web Locks.
     Coord(crate::host::CoordOp),
     Exited,
@@ -773,6 +775,7 @@ pub enum Down {
     Done(u64, bool),
     /// Respuestas de IndexedDB.
     Idb(Vec<u8>),
+    Cache(Vec<u8>),
     Coord(crate::host::CoordEvent),
     Ws(u64, crate::host::WsNotice),
     Terminate,
@@ -845,8 +848,8 @@ struct Parent {
     services: Arc<dyn ThreadServices>,
     workers: HashMap<u32, Handle>,
     next: u32,
-    /// Peticion de la ventana -> (worker, peticion del worker).
-    routes: HashMap<RequestId, (u32, u64)>,
+    /// Peticion de la ventana -> (worker, peticion del worker, destino).
+    routes: HashMap<RequestId, (u32, u64, Destination)>,
     /// Conexion WebSocket de la ventana -> (worker, conexion del worker).
     ws_routes: HashMap<crate::host::WsId, (u32, u64)>,
     /// Puerto -> donde esta ahora (0 es la ventana).
@@ -885,6 +888,8 @@ pub struct Child {
     pub started: Cell<bool>,
     /// Presupuesto de lienzos de la pagina.
     pub canvas_budget: Arc<AtomicUsize>,
+    /// CSP de la respuesta del ultimo [`fetch_sync`] (la del script principal rige el worker).
+    pub csp: RefCell<Vec<crate::csp::Policy>>,
 }
 impl Child {
     #[doc(hidden)] // interno de rsm-webapi
@@ -929,7 +934,8 @@ fn child(cx: &Cx) -> Option<Rc<Child>> {
 }
 
 /// Este contexto es un worker.
-pub(crate) fn is_worker(cx: &Cx) -> bool {
+#[doc(hidden)] // interno de rsm-webapi
+pub fn is_worker(cx: &Cx) -> bool {
     cx.wk.child.borrow().is_some()
 }
 
@@ -1257,12 +1263,13 @@ pub fn pump(cx: &Cx) -> bool {
         match m {
             Up::Fetch(wid, req) => {
                 let alive = cx.wk.parent.borrow().as_ref().and_then(|p| p.workers.get(&id)).is_some_and(|h| !h.shared.closing.load(Ordering::SeqCst));
-                let rid = if alive { cx.host().fetch((*req).into()) } else { None };
+                let dest = req.destination;
+                let rid = if alive { cx.host().fetch_from_worker((*req).into(), id) } else { None };
                 let mut slot = cx.wk.parent.borrow_mut();
                 let Some(p) = slot.as_mut() else { continue };
                 match rid {
                     Some(r) => {
-                        p.routes.insert(r, (id, wid));
+                        p.routes.insert(r, (id, wid, dest));
                     }
                     None => {
                         if let Some(h) = p.workers.get(&id) {
@@ -1275,7 +1282,7 @@ pub fn pump(cx: &Cx) -> bool {
                 let rid = {
                     let mut slot = cx.wk.parent.borrow_mut();
                     let Some(p) = slot.as_mut() else { continue };
-                    let r = p.routes.iter().find(|(_, v)| **v == (id, wid)).map(|(k, _)| *k);
+                    let r = p.routes.iter().find(|(_, v)| (v.0, v.1) == (id, wid)).map(|(k, _)| *k);
                     if let Some(r) = r {
                         p.routes.remove(&r);
                     }
@@ -1339,6 +1346,12 @@ pub fn pump(cx: &Cx) -> bool {
                 };
                 if alive {
                     cx.host().idb_send(id, data);
+                }
+            }
+            Up::Cache(data) => {
+                let alive = cx.wk.parent.borrow().as_ref().and_then(|p| p.workers.get(&id)).is_some_and(|h| !h.shared.closing.load(Ordering::SeqCst));
+                if alive {
+                    (crate::areas::areas().cache_relay)(cx, id, data);
                 }
             }
             Up::Coord(op) => {
@@ -1445,6 +1458,7 @@ pub fn pump(cx: &Cx) -> bool {
                 if let Some(b) = gone.take() {
                     cx.host().idb_send(id, b);
                 }
+                (crate::areas::areas().cache_relay_gone)(cx, id);
                 if coord_gone {
                     cx.host().coord_send(id, crate::host::CoordOp::Gone);
                 }
@@ -1520,6 +1534,14 @@ pub fn idb_to_worker(cx: &Cx, id: u32, data: &[u8]) {
     }
 }
 
+/// Respuestas de Cache Storage para el worker `id`.
+#[doc(hidden)] // interno de rsm-webapi
+pub fn cache_to_worker(cx: &Cx, id: u32, data: &[u8]) {
+    if let Some(h) = cx.wk.parent.borrow().as_ref().and_then(|p| p.workers.get(&id)) {
+        let _ = h.down.send(Down::Cache(data.to_vec()));
+    }
+}
+
 /// Novedad de `BroadcastChannel` o Web Locks para el worker `id`.
 #[doc(hidden)] // interno de rsm-webapi
 pub fn coord_to_worker(cx: &Cx, id: u32, ev: crate::host::CoordEvent) {
@@ -1564,10 +1586,17 @@ pub fn route_data(cx: &Cx, id: RequestId, data: &[u8]) -> bool {
 pub fn route_done(cx: &Cx, id: RequestId, ok: bool) -> bool {
     route(cx, id, true, |wid| Down::Done(wid, ok))
 }
+/// Aviso, en el documento dueno, de una redireccion de un worker que corto el navegador.
+pub(crate) fn report_blocked(cx: &Cx, id: RequestId, blocked: &str) {
+    let dest = cx.wk.parent.borrow().as_ref().and_then(|p| p.routes.get(&id)).map(|r| r.2);
+    if let Some((directive, names)) = dest.map(rsm_webapi_host::csp::destination_directive) {
+        crate::csp::report_blocked_as(cx, blocked, directive, names);
+    }
+}
 fn route(cx: &Cx, id: RequestId, last: bool, f: impl FnOnce(u64) -> Down) -> bool {
     let mut slot = cx.wk.parent.borrow_mut();
     let Some(p) = slot.as_mut() else { return false };
-    let Some(&(w, wid)) = p.routes.get(&id) else { return false };
+    let Some(&(w, wid, _)) = p.routes.get(&id) else { return false };
     if last {
         p.routes.remove(&id);
     }
@@ -1608,6 +1637,11 @@ impl Host for WorkerHost {
     fn idb_send(&mut self, _ctx: u32, data: Vec<u8>) {
         if !self.child.closing() {
             self.child.send(Up::Idb(data));
+        }
+    }
+    fn cache_send(&mut self, _ctx: u32, data: Vec<u8>) {
+        if !self.child.closing() {
+            self.child.send(Up::Cache(data));
         }
     }
     fn coord_send(&mut self, ctx: u32, op: crate::host::CoordOp) {
@@ -1715,6 +1749,7 @@ pub fn fetch_sync(
         };
         match m {
             Down::Head(i, h) if i == id => {
+                *child.csp.borrow_mut() = rsm_webapi_host::csp::response_policies(&h.headers);
                 status = h.status;
                 ct = h.headers.iter().find(|x| x.0.eq_ignore_ascii_case("content-type")).map(|x| x.1.clone());
             }
@@ -2081,8 +2116,9 @@ pub fn setup_scope(cx: &Cx, rt: &mut Runtime, before: &[String], link: Rc<Child>
         }
         rt.delete_property(g, &name).map_err(|e| cx.jerr(e))?;
     }
-    // IndexedDB y las demas perezosas se instalan en el prototipo del global, que acaba de cambiar.
+    // IndexedDB y las demas perezosas, y Cache Storage, se instalan en el prototipo del global, que acaba de cambiar.
     (crate::areas::areas().lazy_install)(&cx.self_rc(), rt)?;
+    (crate::areas::areas().cache_install)(&cx.self_rc(), rt)?;
     cx.cv.set_budget(link.canvas_budget.clone());
     *cx.wk.child.borrow_mut() = Some(link);
     Ok(())

@@ -7,7 +7,7 @@
 //! - [`shape`] / [`shaper`]: shaping de tramos y API para layout.
 //! - [`raster`] / [`glyph`]: rasterizado por cobertura y cache de mascaras.
 //!
-//! No soportado (pendiente de declarar en `docs/ESTADO.md`):
+//! No soportado (pendiente de declarar en `docs/STATUS.md`):
 //! - Shaping indico/brahmico (reordenacion, silabas, `dev2` etc.): se aplican solo los rasgos
 //!   genericos; tampoco Khmer/Myanmar/USE. Saltos de linea de tailandes/lao/jemer sin diccionario.
 //! - Hinting TrueType/CFF (el texto se dibuja sin hinting, con antialiasing en gris).

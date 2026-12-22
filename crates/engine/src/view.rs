@@ -176,8 +176,14 @@ impl ReplacedContent for Shared {
             "audio" => Some(NaturalSize::control(300.0, 54.0, None)),
             "video" if self.media.borrow().size(n).is_some() => self.media.borrow().size(n).map(|(w, h)| NaturalSize::fixed(w as f32, h as f32)),
             "video" => Some(self.node_image(n).and_then(|i| i.2).unwrap_or(NaturalSize::fixed(300.0, 150.0))),
-            // Sin complementos, se muestra su contenido alternativo.
-            "object" | "embed" => None,
+            // Un PDF es un marco del visor. Lo demas, sin complementos ni documentos anidados: una
+            // imagen o su contenido alternativo (tambien mientras llega o si falla).
+            "object" | "embed" if crate::frames::is_pdf_embed(e) => Some(NaturalSize::control(dim("width", 300.0), dim("height", 150.0), None)),
+            "object" => match self.node_image(n) {
+                Some((_, Status::Ready, Some(size))) => Some(size),
+                _ => None,
+            },
+            "embed" => None,
             "img" => Some(match self.node_image(n) {
                 Some((_, Status::Ready | Status::Loading, Some(size))) => size,
                 Some((_, Status::Loading, None)) => NaturalSize::fixed(0.0, 0.0),
@@ -331,6 +337,13 @@ pub(crate) struct View {
     hidden_since: Option<Instant>,
     /// Hojas de los arboles de sombra.
     shadow: crate::shadow::ShadowSheets,
+    /// Politicas de la CSP que rigen los `<style>` (ver [`View::style_allowed`]); vacio si
+    /// ninguna los restringe.
+    pub(crate) style_csp: Vec<rsm_webapi::CspPolicy>,
+    /// `<style>` de los arboles de sombra que juzgo el documento (por su nonce y su texto), y los
+    /// que esperan a que los juzgue (ver `Doc::judge_shadow_styles`).
+    pub(crate) style_verdicts: HashMap<u64, bool>,
+    pub(crate) shadow_pending: Vec<(u64, String, String)>,
     /// Elementos con oyentes de la rueda que pueden cancelarla.
     pub wheel_blockers: Vec<NodeId>,
     /// Destino de la ultima animacion pedida al compositor y cuando acaba.
@@ -401,6 +414,9 @@ impl View {
             glides: Vec::new(),
             hidden_since: (!env.visible).then(Instant::now),
             shadow: Default::default(),
+            style_csp: Vec::new(),
+            style_verdicts: HashMap::new(),
+            shadow_pending: Vec::new(),
             wheel_blockers: Vec::new(),
             goal: None,
             env,
@@ -595,6 +611,10 @@ impl View {
     /// siguen el camino normal, que sabe esperarlas.
     pub fn install_style(&mut self, doc: &Document, n: NodeId) {
         let Some((text, media, sum)) = Self::style_source(doc, n) else { return };
+        // Lo que la CSP no deja pasar sin mas lo decide el documento, que avisa.
+        if !Self::style_allowed(&self.style_csp, doc.element(n).and_then(|e| e.attr("nonce")).unwrap_or(""), &text) {
+            return;
+        }
         let base = self.shared.base.borrow().as_str().to_string();
         let mut sheet = rsm_css::StyleSheet::parse(&crate::svg::preprocess(&text), Self::parse_options(doc, &base));
         if !sheet.pending_imports().is_empty() || self.slots.iter().any(|s| s.owner == Some(n) && s.loading) {
@@ -612,6 +632,37 @@ impl View {
         let id = self.styles.add_sheet(Rc::new(sheet), rsm_css::Origin::Author);
         self.slots.push(SheetSlot { id: Some(id), loading: false, owner: Some(n), href: None, media, source: Some(sum) });
         self.sheets_changed();
+    }
+    /// Un `<style>` con `nonce` y `text` pasa todas las politicas (tambien las de solo aviso, que
+    /// avisa el documento) sin calcular hashes. Lo que no, lo juzga el documento con hashes y
+    /// avisos.
+    pub(crate) fn style_allowed(csp: &[rsm_webapi::CspPolicy], nonce: &str, text: &str) -> bool {
+        csp.iter().all(|p| p.allows_inline_style(false, nonce, text, &mut |_, _| None))
+    }
+
+    /// Si se aplica un `<style>` de un arbol de sombra. Lo que no se decide sin hashes ni avisos
+    /// queda para el documento; mientras, se aplica si ninguna politica que bloquea lo impide sin
+    /// hashes (las de solo aviso nunca bloquean).
+    fn shadow_style(csp: &[rsm_webapi::CspPolicy], verdicts: &HashMap<u64, bool>, pending: &mut Vec<(u64, String, String)>, nonce: &str, text: &str) -> bool {
+        use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+        if Self::style_allowed(csp, nonce, text) {
+            return true;
+        }
+        let key = BuildHasherDefault::<DefaultHasher>::default().hash_one((nonce, text));
+        if let Some(v) = verdicts.get(&key) {
+            return *v;
+        }
+        if pending.len() < 256 && !pending.iter().any(|p| p.0 == key) {
+            pending.push((key, nonce.to_string(), text.to_string()));
+        }
+        let enforcing = csp.iter().filter(|p| p.disposition() == rsm_webapi::CspDisposition::Enforce);
+        enforcing.into_iter().all(|p| p.allows_inline_style(false, nonce, text, &mut |_, _| None))
+    }
+
+    /// Hay que volver a reunir las hojas de los arboles de sombra.
+    pub(crate) fn shadow_changed(&mut self) {
+        self.shadow.reset();
+        self.dirty = true;
     }
     /// La hoja de un `<style>` ya corresponde a su contenido actual.
     pub fn style_is_current(&self, doc: &Document, n: NodeId) -> bool {
@@ -641,7 +692,8 @@ impl View {
             }
         }
         let base = self.shared.base.borrow().as_str().to_string();
-        if let Some((roots, document)) = self.shadow.collect(doc, &base) {
+        let (csp, verdicts, pending) = (&self.style_csp, &self.style_verdicts, &mut self.shadow_pending);
+        if let Some((roots, document)) = self.shadow.collect(doc, &base, &mut |nonce, text| Self::shadow_style(csp, verdicts, pending, nonce, text)) {
             for (root, sheets) in roots {
                 self.styles.set_shadow_sheets(root, sheets);
             }

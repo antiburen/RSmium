@@ -9,6 +9,7 @@ Engine:: fn loaded(&self) -> usize
 Engine:: fn memory(&self) -> u64
 Engine:: fn new() -> Engine
 Engine:: fn quota(&mut self) -> Quota
+Engine:: fn set_idb_usage(&mut self, f: PartUsage)
 Engine:: fn set_index_budget(&mut self, bytes: u64)
 Engine:: fn set_memory_budget(&mut self, bytes: u64)
 Engine:: fn set_other_usage(&mut self, f: OtherUsage)

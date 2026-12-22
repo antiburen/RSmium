@@ -1,27 +1,27 @@
 # rsm-webgl
 
-WebGL sin GPU: compilador de GLSL ES (preprocesador, analisis, validacion de WebGL, enlace y traduccion a HLSL),
-estado de GL con toda su validacion, formato de ordenes y mensajes entre el renderer y el proceso de GPU.
+WebGL without a GPU: GLSL ES compiler (preprocessor, parsing, WebGL validation, linking and translation to HLSL),
+GL state with all its validation, the command format and the messages between the renderer and the GPU process.
 
-## Dependencias permitidas
-Ninguna (en pruebas, `rsm-sys` para compilar el HLSL con `d3dcompiler_47`).
+## Allowed dependencies
+None (in tests, `rsm-sys` to compile the HLSL with `d3dcompiler_47`).
 
-## Interfaz publica
-- `glsl`: `compile`, `link::link`, `hlsl::emit` y la representacion tipada (`ir`).
-- `gl`: `State::apply` (la misma validacion en los dos extremos), `cmd` (ordenes), `remote` (mensajes de
-  `GlCommands`/`GlReply` y de `ToBrowser::Gl`/`ToRenderer::Gl`), `formats` y `consts`.
-- `caps`: limites que ve la pagina, iguales en todos los equipos.
+## Public interface
+- `glsl`: `compile`, `link::link`, `hlsl::emit` and the typed representation (`ir`).
+- `gl`: `State::apply` (the same validation at both ends), `cmd` (commands), `remote` (messages for
+  `GlCommands`/`GlReply` and for `ToBrowser::Gl`/`ToRenderer::Gl`), `formats` and `consts`.
+- `caps`: the limits the page sees, identical on every machine.
 
-## Invariantes de seguridad
-- Entrada hostil en los dos sentidos: sin panics, recursion acotada (`glsl::limits`), ninguna reserva dictada por
-  un tamano declarado sin limite. El proceso de GPU vuelve a aplicar cada orden con `State::apply`: si falla, el
-  renderer miente.
-- El HLSL generado acota todo indice dinamico e inicializa toda variable: ninguna lectura fuera ni memoria ajena.
+## Security invariants
+- Hostile input in both directions: no panics, bounded recursion (`glsl::limits`), no allocation dictated by
+  an unbounded declared size. The GPU process applies every command again with `State::apply`: if it fails, the
+  renderer is lying.
+- The generated HLSL clamps every dynamic index and initializes every variable: no out-of-bounds reads and no foreign memory.
 
-## Como probarlo
-`cargo test -p rsm-webgl` (con `WEBGL_CTS_GLSL`, los casos de sombreadores de la suite de Khronos); los pixeles en
-`rsm-webgl-gpu`, la API en `rsm-webapi --test webgl` y de extremo a extremo en `rsmium --test webgl`.
+## How to test
+`cargo test -p rsm-webgl` (with `WEBGL_CTS_GLSL`, the shader cases from the Khronos suite); pixels in
+`rsm-webgl-gpu`, the API in `rsm-webapi --test webgl` and end to end in `rsmium --test webgl`.
 
-## Archivos clave
+## Key files
 `src/glsl/parse.rs`, `src/glsl/parse/expr.rs`, `src/glsl/hlsl.rs`, `src/glsl/link.rs`, `src/gl/state.rs`,
 `src/gl/cmd.rs`, `src/gl/remote.rs`.

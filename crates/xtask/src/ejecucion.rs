@@ -2,7 +2,7 @@
 //!
 //! Una prueba que falla se vuelve a ejecutar sola. Si entonces pasa, o si falla solo en algunas de las
 //! repeticiones, es **inestable**: depende de la carga de la maquina, del orden o del tiempo. Eso sigue
-//! siendo un fallo que hay que arreglar (NORMAS, regla 9): el informe lo distingue y el codigo de salida
+//! siendo un fallo que hay que arreglar (RULES, regla 9): el informe lo distingue y el codigo de salida
 //! tambien, pero nunca se da por buena.
 
 use crate::grafo::Grafo;
@@ -333,7 +333,7 @@ pub fn probar(raiz: &Path, nombre: &str, args: &[String], hilos: Option<usize>, 
         } else {
             format!(
                 "INESTABLE      {}  (fallo en {veces} de {} ejecuciones; a solas paso {pasa} de {REPETICIONES_AISLADAS}). Sigue siendo un fallo: \
-                 suele ser un plazo de reloj de pared o una dependencia del orden (NORMAS, regla 9).{guardada}",
+                 suele ser un plazo de reloj de pared o una dependencia del orden (RULES, regla 9).{guardada}",
                 f.describir(),
                 op.repetir
             )

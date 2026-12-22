@@ -476,10 +476,12 @@ fn hevc_plays_only_on_gpu() {
     let port = video_server_with(data, script);
     let run = |no_gpu: bool, tag: &str| {
         // Sin GPU no hay video en ella que esperar: solo a que la pagina diga lo suyo.
+        // Con GPU: a que muestre fotogramas de verdad (no un plazo fijo, que con el equipo cargado
+        // no alcanzaba) y a que el video siga en la GPU al tomar el informe.
         let script = if no_gpu {
             "esperar 3000\ngpu gpu.txt\nconsola consola.txt\nsalir\n"
         } else {
-            "esperar_gpu\nesperar_video_gpu 1\nesperar 2500\ngpu gpu.txt\nconsola consola.txt\ncapturar a.png\nsalir\n"
+            "esperar_gpu\nesperar_video_gpu 1\nesperar_fotogramas_gpu 60\nesperar_video_gpu 1\ngpu gpu.txt\nconsola consola.txt\ncapturar a.png\nsalir\n"
         };
         let dir = std::env::temp_dir().join(format!("rsmium-gpu-{}-{tag}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
@@ -799,7 +801,8 @@ fn quality(width: u32, height: u32, vertical: bool) -> Vec<u8> {
 }
 
 /// Pagina que anade la calidad baja (0-2 s) y, por delante, la alta (2-4 s) con otro segmento de
-/// inicializacion, y mira cada fotograma que se ve (al empezar, reproduciendo y tras saltar).
+/// inicializacion, y mira cada fotograma que se ve (al empezar, reproduciendo y tras saltar). Sin
+/// plazos propios: deja en el titulo por donde va y la prueba solo se rinde si deja de avanzar.
 const QUALITY_PAGE: &str = "<!doctype html><body style='margin:0'><video muted width=640 height=360></video><script>
 const LA = [40, 90, 140, 190], LB = [60, 110, 160, 210], XS = [4, 12, 20, 28], YS = [2, 7, 11, 16];
 const lv = y => ((y - 16) * 298 + 128) >> 8;
@@ -807,6 +810,7 @@ const v = document.querySelector('video'), c = document.createElement('canvas');
 const g = c.getContext('2d', { willReadFrequently: true });
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const when = n => new Promise(r => v.addEventListener(n, r, { once: true }));
+const step = t => { t = 'avance ' + t; if (document.title != t) document.title = t; };
 function kind() {
   g.drawImage(v, 0, 0, 32, 18); const d = g.getImageData(0, 0, 32, 18).data; let a = true, b = true; const px = [];
   for (let j = 0; j < 4; j++) for (let i = 0; i < 4; i++) {
@@ -819,20 +823,20 @@ function kind() {
 }
 (async () => {
   const bad = [], seen = new Set();
-  const look = () => { if (v.readyState < 2) return; const k = kind(); if (k == 'n') return; seen.add(k[0]); if (k[0] == 'x' && bad.length < 6) bad.push(v.currentTime.toFixed(2) + ':' + k); };
+  const look = () => { if (v.readyState < 2) return; const k = kind(); if (k == 'n') return; seen.add(k[0]); if (k[0] == 'x' && bad.length < 6) bad.push(v.currentTime.toFixed(2) + ':' + k); step('viendo ' + v.currentTime.toFixed(1) + ' ' + k[0]); };
   try {
     const ms = new MediaSource(); v.src = URL.createObjectURL(ms);
-    await new Promise(r => ms.addEventListener('sourceopen', r, { once: true }));
+    await new Promise(r => ms.addEventListener('sourceopen', r, { once: true })); step('abierto');
     const sb = ms.addSourceBuffer('video/mp4; codecs=\"avc1.42E01E\"');
     const add = async (u, off) => { sb.timestampOffset = off; sb.appendBuffer(await (await fetch(u)).arrayBuffer()); await new Promise(r => sb.addEventListener('updateend', r, { once: true })); };
-    await add('/baja.mp4', 0); await add('/alta.mp4', 2); ms.endOfStream();
+    await add('/baja.mp4', 0); step('baja'); await add('/alta.mp4', 2); step('alta'); ms.endOfStream();
     let first = 'n';
-    for (const end = performance.now() + 20000; first == 'n' && performance.now() < end; await sleep(20)) if (v.readyState >= 2) first = kind();
-    look();
+    for (; first == 'n'; await sleep(20)) if (v.readyState >= 2) first = kind();
+    step('inicio ' + first); look();
     const iv = setInterval(look, 30); await v.play(); await when('ended'); clearInterval(iv);
     const at = async (t, want) => {
-      v.currentTime = t; await when('seeked'); const end = performance.now() + 20000; let k;
-      do { await sleep(40); k = kind(); if (k[0] == 'x' && bad.length < 6) bad.push('salto ' + t + ':' + k); } while (k != want && performance.now() < end);
+      v.currentTime = t; await when('seeked'); step('saltado ' + t); let k;
+      do { await sleep(40); k = kind(); if (k[0] == 'x' && bad.length < 6) bad.push('salto ' + t + ':' + k); step('salto ' + t + ' ' + k); } while (k != want);
       return k;
     };
     const s3 = await at(3, 'b'), s1 = await at(1, 'a'), s35 = await at(3.5, 'b');
@@ -888,7 +892,7 @@ fn mse_quality_switch_decodes_each_part_with_its_own_parameters() {
     for no_gpu in [false, true] {
         let tag = if no_gpu { "calidad-sin-gpu" } else { "calidad" };
         let wait_gpu = if no_gpu { "" } else { "esperar_gpu\n" };
-        let script = format!("{wait_gpu}navegar http://127.0.0.1:{port}/\nesperar_titulo mse: 120\ntitulo titulos.txt\ngpu gpu.txt\nsalir\n");
+        let script = format!("{wait_gpu}navegar http://127.0.0.1:{port}/\nesperar_titulo mse: 120 avance\ntitulo titulos.txt\ngpu gpu.txt\nsalir\n");
         let dir = std::env::temp_dir().join(format!("rsmium-gpu-{}-{tag}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let _ = std::fs::remove_file(dir.join("titulos.txt"));
@@ -945,7 +949,8 @@ fn silent_aac(seconds: u32) -> Vec<u8> {
 }
 
 /// Pagina con audio de 4 s y solo los 2 primeros segundos de video: el reloj tiene que pararse
-/// al acabarse la imagen (`waiting`) y seguir cuando llega el resto.
+/// al acabarse la imagen (`waiting`), como en Chrome justo en su final (2 s, no antes: se espera
+/// a que llegue, sin plazo que dependa de la carga) y seguir cuando llega el resto.
 const SHORT_VIDEO_PAGE: &str = "<!doctype html><body style='margin:0'><video muted width=640 height=360></video><script>
 const v = document.querySelector('video'), sleep = ms => new Promise(r => setTimeout(r, ms));
 (async () => {
@@ -957,13 +962,13 @@ const v = document.querySelector('video'), sleep = ms => new Promise(r => setTim
     await add(sv, '/baja.mp4', 0); await add(sa, '/audio.mp4', 0);
     let waited = false; v.addEventListener('waiting', () => { if (v.currentTime > 1) waited = true; });
     await v.play();
-    for (const end = performance.now() + 30000; !waited && performance.now() < end; ) await sleep(20);
+    for (const end = performance.now() + 30000; !(waited && v.currentTime >= 1.9) && performance.now() < end; ) await sleep(20);
     const at = v.currentTime; await sleep(1000); const later = v.currentTime;
     await add(sv, '/alta.mp4', 2); ms.endOfStream();
     for (const end = performance.now() + 30000; !v.ended && performance.now() < end; ) await sleep(20);
     const b = v.buffered, ranges = [...Array(b.length).keys()].map(i => b.start(i).toFixed(2) + '-' + b.end(i).toFixed(2)).join(' ');
     // Lo de detras de «fin» explica un fallo: tiempos, estado y lo almacenado.
-    document.title = 'mse: espera ' + waited + ' ' + (at <= 2.1) + ' ' + (later <= 2.1) + ' fin ' + v.ended + ' | ' + [at, later, v.currentTime].map(t => t.toFixed(2)) + ' rs ' + v.readyState + ' [' + ranges + '] ' + (v.error ? 'error ' + v.error.code : '');
+    document.title = 'mse: espera ' + waited + ' ' + (at >= 1.9 && at <= 2.1) + ' ' + (later <= 2.1) + ' fin ' + v.ended + ' | ' + [at, later, v.currentTime].map(t => t.toFixed(2)) + ' rs ' + v.readyState + ' [' + ranges + '] ' + (v.error ? 'error ' + v.error.code : '');
   } catch (e) { document.title = 'mse: excepcion ' + e; }
 })();
 </script></body>";

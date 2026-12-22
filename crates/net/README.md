@@ -1,26 +1,26 @@
 # rsm-net
 
-Red del navegador: HTTP/1.1 y HTTP/2 sobre TLS, cookies, cache, HSTS, CORS, WebSocket y la
-politica de privacidad.
+The browser's networking: HTTP/1.1 and HTTP/2 over TLS, cookies, cache, HSTS, CORS, WebSocket and the
+privacy policy.
 
-## Dependencias permitidas
-`rsm-sys` (sockets TLS), `rsm-codec` (descompresion), `rsm-url`.
+## Allowed dependencies
+`rsm-sys` (TLS sockets), `rsm-codec` (decompression), `rsm-url`.
 
-## Interfaz publica
-- `Client` (con `Config` y `Proxy`), `Request`, `Client::fetch` y los `Event` de cada `Fetch`.
-- `cookies`, `cache`, `hsts`, `headers`, `ClearFilter` (borrar datos).
-- `ws`: cliente WebSocket (`WebSocket`, `WsController`).
+## Public interface
+- `Client` (with `Config` and `Proxy`), `Request`, `Client::fetch` and the `Event`s of each `Fetch`.
+- `cookies`, `cache`, `hsts`, `headers`, `ClearFilter` (clearing data).
+- `ws`: WebSocket client (`WebSocket`, `WsController`).
 
-## Invariantes de seguridad
-- Solo hace las peticiones que pide el integrador; HTTPS primero, HSTS, contenido mixto bloqueado.
-- Cookies de terceros bloqueadas; proteccion de red local sobre la IP resuelta, no sobre el nombre.
-- La validacion de certificados nunca se desactiva. Respuestas y tramas son hostiles: limites en
-  cabeceras, cuerpos, ventanas de HTTP/2 y mensajes de WebSocket.
+## Security invariants
+- It only makes the requests the embedder asks for; HTTPS first, HSTS, mixed content blocked.
+- Third-party cookies blocked; local network protection based on the resolved IP, not on the name.
+- Certificate validation is never disabled. Responses and frames are hostile: limits on
+  headers, bodies, HTTP/2 windows and WebSocket messages.
 
-## Como probarlo
-`cargo test -p rsm-net`. Las pruebas usan servidores en 127.0.0.1 (`tests/local.rs`); `tests/internet.rs`
-sale a la red. Humo: `-p rsm-net --test local`.
+## How to test
+`cargo test -p rsm-net`. The tests use servers on 127.0.0.1 (`tests/local.rs`); `tests/internet.rs`
+goes out to the network. Smoke: `-p rsm-net --test local`.
 
-## Archivos clave
+## Key files
 `src/fetch.rs`, `src/h1.rs`, `src/h2/`, `src/cookies.rs`, `src/cache.rs`, `src/policy.rs`, `src/ws.rs`,
 `src/wsframe.rs`.

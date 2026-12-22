@@ -52,6 +52,33 @@ fn peticiones_ida_y_vuelta() {
         ],
     });
     round(Call::Release { handle: 9 });
+    round(Call::Gone);
+    round(Call::Estimate);
+}
+
+/// El identificador se lee sin decodificar la llamada (la ventana reenvia las de sus workers);
+/// las que no tienen respuesta dan 0.
+#[test]
+fn identificador_sin_decodificar() {
+    let body = |c: Call, id: u32| c.encode(id).to_bytes();
+    assert_eq!(peek_call_id(&body(Call::Names, 7)), Some(7));
+    assert_eq!(peek_call_id(&body(Call::Estimate, u32::MAX)), Some(u32::MAX));
+    assert_eq!(peek_call_id(&body(Call::Batch { handle: 1, ops: vec![BatchOp::Put(req("https://a.example/1"), resp())] }, 3)), Some(3));
+    assert_eq!(peek_call_id(&body(Call::Release { handle: 2 }, 0)), Some(0));
+    assert_eq!(peek_call_id(&body(Call::Gone, 5)), Some(0));
+    let r = Reply { id: 42, outcome: Outcome::Bool(true) }.encode().to_bytes();
+    assert_eq!(peek_reply_id(&r), Some(42));
+    // Lo que no empieza como una llamada.
+    for bad in [
+        vec![],
+        Item::Num(1.0).to_bytes(),
+        Item::List(vec![Item::Num(1.0)]).to_bytes(),
+        Item::List(vec![Item::Num(1.0), Item::Num(-1.0)]).to_bytes(),
+        Item::List(vec![Item::Num(1.0), Item::Num(0.5)]).to_bytes(),
+        Item::List(vec![Item::Num(1.0), Item::Str(vec![])]).to_bytes(),
+    ] {
+        assert_eq!(peek_call_id(&bad), None, "{bad:?}");
+    }
 }
 
 #[test]
@@ -63,6 +90,7 @@ fn respuestas_ida_y_vuelta() {
         Outcome::Entries { entries: vec![(req("https://a.example/"), Some(resp())), (req("https://a.example/k"), None)], more: true },
         Outcome::Batch(vec![true, false]),
         Outcome::Failed(Failure::Quota),
+        Outcome::Usage { idb: 0, cache: (1 << 53) },
     ] {
         let r = Reply { id: 11, outcome: o };
         assert_eq!(Reply::decode(&r.encode()), Some(r));

@@ -1,0 +1,10 @@
+# Interfaz publica de rsm-webapi-cache (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+cache: fn after_task(cx: &Cx)
+cache: fn busy(cx: &Cx) -> bool
+cache: fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()>
+cache: fn receive(cx: &Cx, data: &[u8])
+cache: fn relay_down(cx: &Cx, ctx: u32, mut data: &[u8])
+cache: fn relay_gone(cx: &Cx, ctx: u32)
+cache: fn relay_up(cx: &Cx, ctx: u32, data: Vec<u8>)
+cache: fn set_in_flight_limit_for_tests(limit: Option<usize>)
+use cache::{after_task, busy, install, receive, relay_down, relay_gone, relay_up, set_in_flight_limit_for_tests}

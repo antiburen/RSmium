@@ -32,9 +32,10 @@ impl Internal {
             "descargas" | "downloads" => Internal::Downloads,
             "contrasenas" | "passwords" => Internal::Passwords,
             "ajustes" | "settings" => {
-                if u.path().contains("direcciones") {
+                let path = u.path().to_ascii_lowercase();
+                if path.contains("direcciones") || path.contains("addresses") {
                     Internal::Addresses
-                } else if u.path().contains("borrar") {
+                } else if path.contains("borrar") || path.contains("clear") {
                     Internal::ClearData
                 } else {
                     Internal::Settings
@@ -44,16 +45,29 @@ impl Internal {
         })
     }
 
+    /// Direccion de la pagina en el idioma de la interfaz; [`Internal::from_url`] acepta las dos.
     pub fn url(self) -> &'static str {
-        match self {
-            Internal::NewTab => "rsm://nueva-pestana/",
-            Internal::History => "rsm://historial/",
-            Internal::Bookmarks => "rsm://marcadores/",
-            Internal::Downloads => "rsm://descargas/",
-            Internal::Settings => "rsm://ajustes/",
-            Internal::ClearData => "rsm://ajustes/borrar",
-            Internal::Passwords => "rsm://contrasenas/",
-            Internal::Addresses => "rsm://ajustes/direcciones",
+        self.url_in(rsm_strings::lang())
+    }
+
+    pub fn url_in(self, lang: rsm_strings::Lang) -> &'static str {
+        match (self, lang == rsm_strings::Lang::En) {
+            (Internal::NewTab, false) => "rsm://nueva-pestana/",
+            (Internal::History, false) => "rsm://historial/",
+            (Internal::Bookmarks, false) => "rsm://marcadores/",
+            (Internal::Downloads, false) => "rsm://descargas/",
+            (Internal::Settings, false) => "rsm://ajustes/",
+            (Internal::ClearData, false) => "rsm://ajustes/borrar",
+            (Internal::Passwords, false) => "rsm://contrasenas/",
+            (Internal::Addresses, false) => "rsm://ajustes/direcciones",
+            (Internal::NewTab, true) => "rsm://newtab/",
+            (Internal::History, true) => "rsm://history/",
+            (Internal::Bookmarks, true) => "rsm://bookmarks/",
+            (Internal::Downloads, true) => "rsm://downloads/",
+            (Internal::Settings, true) => "rsm://settings/",
+            (Internal::ClearData, true) => "rsm://settings/clearBrowserData",
+            (Internal::Passwords, true) => "rsm://passwords/",
+            (Internal::Addresses, true) => "rsm://settings/addresses",
         }
     }
 }
@@ -209,6 +223,11 @@ pub struct Tab {
     pub bfcache: Vec<Cached>,
     /// El documento actual podria entrar en ella (HTTP(S), sin `Cache-Control: no-store`).
     pub cacheable: bool,
+    /// Lo que espera a `beforeunload` (ver `leave`).
+    pub leaving: Option<super::leave::Leave>,
+    /// Valor de `input_seq` cuando el usuario se quedo en la pagina ante una pregunta que ella
+    /// provoco: hasta otra entrada suya, la pagina no consigue otra (ver `leave`).
+    pub leave_refused: Option<u64>,
     /// Ultima imagen del documento anterior, que se sigue viendo hasta el primer fotograma de una
     /// pagina nueva (la del documento anterior quedo congelada o cerrada).
     pub held: Option<(Arc<rsm_gfx::Image>, Instant)>,
@@ -248,6 +267,8 @@ impl Tab {
             opener_popup_blocked: None,
             bfcache: Vec::new(),
             cacheable: false,
+            leaving: None,
+            leave_refused: None,
             held: None,
         }
     }
@@ -364,6 +385,28 @@ mod tests {
 
     fn entry(url: &str, doc: Option<(PageId, DocumentId)>) -> Entry {
         Entry { url: Url::parse(url).unwrap(), title: String::new(), favicon: None, post: false, doc }
+    }
+
+    /// Las direcciones internas de los dos idiomas llevan a la misma pagina, sea cual sea la interfaz.
+    #[test]
+    fn internal_urls_round_trip_in_both_languages() {
+        use rsm_strings::Lang;
+        let all = [
+            Internal::NewTab,
+            Internal::History,
+            Internal::Bookmarks,
+            Internal::Downloads,
+            Internal::Settings,
+            Internal::ClearData,
+            Internal::Passwords,
+            Internal::Addresses,
+        ];
+        for i in all {
+            for l in [Lang::Es, Lang::En] {
+                let u = Url::parse(i.url_in(l)).unwrap();
+                assert_eq!(Internal::from_url(&u), Some(i), "{}", i.url_in(l));
+            }
+        }
     }
 
     #[test]

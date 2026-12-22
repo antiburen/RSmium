@@ -29,6 +29,34 @@ pub(crate) enum Exit {
     Throw(Value),
 }
 
+/// Valor numerico de un primitivo que no es cadena, simbolo ni BigInt (ToNumber sin efectos).
+#[inline(always)]
+fn plain_num(v: Value) -> Option<f64> {
+    if let Some(n) = v.as_number() {
+        Some(n)
+    } else if let Some(b) = v.as_bool() {
+        Some(b as u8 as f64)
+    } else if v.is_null() {
+        Some(0.0)
+    } else if v.is_undefined() {
+        Some(f64::NAN)
+    } else {
+        None
+    }
+}
+
+/// Forma reservada de las entradas de cache de los metodos de un primitivo (cadena o numero).
+#[inline(always)]
+fn prim_shape(v: Value) -> Option<ShapeId> {
+    if v.is_string() {
+        Some(STRING_SHAPE)
+    } else if v.is_number() {
+        Some(NUMBER_SHAPE)
+    } else {
+        None
+    }
+}
+
 /// Las funciones de biblioteca no garantizan la forma de sus NaN.
 fn canon(n: f64) -> f64 {
     if n.is_nan() { f64::NAN } else { n }
@@ -201,11 +229,11 @@ impl Runtime {
         {
             return Ok(r);
         }
-        if let (Some(_), PropKey::Str(_)) = (v.as_str(), code.keys[k])
+        if let (Some(shape), PropKey::Str(_)) = (prim_shape(v), code.keys[k])
             && code.keys[k] != atom::LENGTH
         {
-            // Metodos de cadenas: entrada con una forma reservada.
-            let p = self.proto(P::String);
+            // Metodos de cadenas y numeros: entrada con una forma reservada.
+            let p = self.proto(if shape == STRING_SHAPE { P::String } else { P::Number });
             if let Found::Value(r) = self.find(p, k, code) {
                 if let Some(ics) = code.ics.get()
                     && let Some((slot, _)) = self.heap.lookup(self.heap.obj(p).shape, code.keys[k])
@@ -213,7 +241,7 @@ impl Runtime {
                     self.heap.obj_mut(p).flags |= oflags::WATCHED;
                     let key = code.keys[k];
                     ics[k].put(Ic {
-                        shape: STRING_SHAPE,
+                        shape,
                         slot,
                         proto: ProtoRef::NONE,
                         holder: p,
@@ -237,7 +265,8 @@ impl Runtime {
             && let Some(e) = self.heap.mega_w_get(o, key)
         {
             let epoch = self.heap.epoch_of(key);
-            let x = self.heap.obj_mut(o);
+            self.heap.dirty(o);
+            let x = &mut self.heap.objs.items[o.0 as usize];
             let done = match e.kind {
                 IcKind::OwnRw => {
                     x.slots[e.slot as usize] = v;
@@ -245,8 +274,10 @@ impl Runtime {
                 }
                 IcKind::Add if e.epoch == epoch && x.flags & (oflags::EXTENSIBLE | oflags::WATCHED) == oflags::EXTENSIBLE => {
                     x.shape = ShapeId(e.slot);
-                    x.slots.push(v);
-                    self.heap.charge(8);
+                    let grown = push_slot(&mut self.heap.pool, &mut x.slots, v);
+                    if grown != 0 {
+                        self.heap.charge(grown);
+                    }
                     true
                 }
                 _ => false,
@@ -380,7 +411,7 @@ impl Runtime {
     #[inline(never)]
     pub(crate) fn get_index_v(&mut self, b: Value, kv: Value) -> Res<Value> {
         if b.is_nullish() {
-            let (bs, ks) = (self.show(b), self.show(kv));
+            let (bs, ks) = (self.show(b), self.show_key(kv));
             return Err(self.type_err(&format!("Cannot read properties of {bs} (reading {ks})")));
         }
         let key = self.to_key(kv)?;
@@ -396,7 +427,7 @@ impl Runtime {
     #[inline(never)]
     pub(crate) fn set_index_v(&mut self, b: Value, kv: Value, v: Value, strict: bool) -> Res<()> {
         if b.is_nullish() {
-            let (bs, ks) = (self.show(b), self.show(kv));
+            let (bs, ks) = (self.show(b), self.show_key(kv));
             return Err(self.type_err(&format!("Cannot set properties of {bs} (setting {ks})")));
         }
         let key = self.to_key(kv)?;
@@ -416,10 +447,22 @@ impl Runtime {
     }
 
     /// Apila el marco de una funcion sin argumentos especiales; el resto usa `push_frame`.
+    /// Con `NEW`, llamada con `new` y `new_target` (las clases se admiten entonces).
     #[inline(always)]
-    fn push_simple(&mut self, func: ObjId, code: &Code, this: Value, args: usize, argc: usize, dst: u32) -> bool {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn push_simple<const NEW: bool>(
+        &mut self,
+        func: ObjId,
+        code: &Code,
+        this: Value,
+        args: usize,
+        argc: usize,
+        dst: u32,
+        new_target: Value,
+    ) -> bool {
         let end = args + code.nregs as usize;
-        if code.flags & (flags::CLASS | flags::HAS_REST | flags::HAS_ARGS | flags::LAZY) != 0
+        let class = if NEW { 0 } else { flags::CLASS };
+        if code.flags & (class | flags::HAS_REST | flags::HAS_ARGS | flags::LAZY) != 0
             || self.frames.len() >= self.limits.call_depth
             || end > self.limits.stack_values
             || self.heap.obj(func).realm != self.heap.realm
@@ -428,8 +471,17 @@ impl Runtime {
         }
         self.stack.truncate(args + argc.min(code.nparams as usize));
         self.stack.resize(end, Value::UNDEFINED);
-        self.frames.push(Frame { pc: 0, base: args as u32, func, this, new_target: Value::EMPTY, dst, flags: 0, co: None, realm: 0 });
+        let flags = if NEW { F_CONSTRUCT } else { 0 };
+        self.frames.push(Frame { pc: 0, base: args as u32, func, this, new_target, dst, flags, co: None, realm: 0 });
         true
+    }
+
+    /// [`Self::push_simple`] de una llamada con `new`, fuera de linea: asi no engorda el bucle
+    /// principal (lo notaban las llamadas corrientes).
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn push_simple_new(&mut self, func: ObjId, code: &Code, this: Value, args: usize, argc: usize, dst: u32, new_target: Value) -> bool {
+        self.push_simple::<true>(func, code, this, args, argc, dst, new_target)
     }
 
     /// Ejecuta el marco superior hasta que termine, lance o necesite `run`.
@@ -660,11 +712,11 @@ impl Runtime {
                     let mut r = Value::EMPTY;
                     if let Some(ob) = v.as_obj() {
                         r = cached!(ob, $k);
-                    } else if v.is_string()
+                    } else if let Some(prim) = prim_shape(v)
                         && let Some(ics) = code.ics.get()
                     {
                         let ic = ics[$k as usize].0.get();
-                        if ic.shape == STRING_SHAPE && self.heap.ic_valid(&ic) {
+                        if ic.shape == prim && self.heap.ic_valid(&ic) {
                             r = self.heap.obj(ic.holder).slots[ic.slot as usize];
                         }
                     }
@@ -790,11 +842,29 @@ impl Runtime {
                     reg!(d) = match (x.as_number(), y.as_number()) {
                         (Some(p), Some(q)) => Value::num(p + q),
                         _ => {
+                            let str_num = match (x.as_str(), y.as_str(), x.as_number(), y.as_number()) {
+                                (Some(s), _, _, Some(n)) => Some((s, n, true)),
+                                (_, Some(s), Some(n), _) => Some((s, n, false)),
+                                _ => None,
+                            };
                             if let (Some(p), Some(q)) = (x.as_str(), y.as_str()) {
                                 match self.heap.concat(p, q) {
                                     Some(s) if self.heap.bytes <= self.heap.limit => Value::str(s),
                                     _ => slow!(),
                                 }
+                            } else if let Some((s, n, left)) = str_num {
+                                // Cadena y numero (`'n' + i`): el numero pasa a texto sin ToPrimitive.
+                                let t = self.num_to_str(n);
+                                reload!();
+                                let Some(t) = t.as_str() else { slow!() };
+                                let (p, q) = if left { (s, t) } else { (t, s) };
+                                match self.heap.concat(p, q) {
+                                    Some(r) if self.heap.bytes <= self.heap.limit => Value::str(r),
+                                    _ => slow!(),
+                                }
+                            } else if let (Some(p), Some(q)) = (plain_num(x), plain_num(y)) {
+                                // Numeros con booleanos, null o undefined (`s += a > b`).
+                                Value::num(p + q)
                             } else {
                                 call_rt!(self.add_slow(x, y))
                             }
@@ -1006,8 +1076,10 @@ impl Runtime {
                                         && x.flags & (oflags::EXTENSIBLE | oflags::WATCHED) == oflags::EXTENSIBLE =>
                                 {
                                     x.shape = ShapeId(ic.slot);
-                                    x.slots.push(v);
-                                    self.heap.charge(8);
+                                    let grown = push_slot(&mut self.heap.pool, &mut x.slots, v);
+                                    if grown != 0 {
+                                        self.heap.charge(grown);
+                                    }
                                     continue;
                                 }
                                 _ => {}
@@ -1019,7 +1091,8 @@ impl Runtime {
                 Op::DefField(o, k, s) => {
                     let (Some(ob), v) = (reg!(o).as_obj(), reg!(s)) else { slow!() };
                     if let Some(ics) = code.ics.get() {
-                        let x = self.heap.obj_mut(ob);
+                        self.heap.dirty(ob);
+                        let x = &mut self.heap.objs.items[ob.0 as usize];
                         let p = &ics[k as usize];
                         let mut ic = p.0.get();
                         if ic.shape != x.shape || ic.kind != IcKind::Def {
@@ -1027,8 +1100,10 @@ impl Runtime {
                         }
                         if ic.shape == x.shape && ic.kind == IcKind::Def && x.flags & (oflags::EXTENSIBLE | oflags::WATCHED) == oflags::EXTENSIBLE {
                             x.shape = ShapeId(ic.slot);
-                            x.slots.push(v);
-                            self.heap.charge(8);
+                            let grown = push_slot(&mut self.heap.pool, &mut x.slots, v);
+                            if grown != 0 {
+                                self.heap.charge(grown);
+                            }
                             continue;
                         }
                     }
@@ -1098,7 +1173,7 @@ impl Runtime {
                     safepoint!();
                     let id = code.children[i as usize];
                     let Some(child) = self.heap.codes.items.get(id.0 as usize).cloned().flatten() else { slow!() };
-                    let captured: Box<[Value]> = child.upvals.iter().map(|u| if u.from_reg { reg!(u.idx) } else { data.upvals[u.idx as usize] }).collect();
+                    let captured: Upvals = child.upvals.iter().map(|u| if u.from_reg { reg!(u.idx) } else { data.upvals[u.idx as usize] }).collect();
                     let f = self.make_closure(id, child, captured);
                     reload!();
                     reg!(d) = Value::obj(f);
@@ -1118,7 +1193,7 @@ impl Runtime {
                             sync!();
                             let dst = (base + d as usize) as u32;
                             let next = f.clone();
-                            if self.push_simple(fo, &next.code, this, args, argc as usize, dst) {
+                            if self.push_simple::<false>(fo, &next.code, this, args, argc as usize, dst, Value::EMPTY) {
                                 fi += 1;
                                 data = next;
                                 code = &data.code;
@@ -1153,9 +1228,21 @@ impl Runtime {
                     match &x.kind {
                         Kind::Func(fd) if x.flags & oflags::CTOR != 0 => {
                             sync!();
-                            let this = if fd.code.flags & flags::DERIVED != 0 { Value::EMPTY } else { tri!(self.construct_this(f)) };
-                            tri!(self.push_frame(fo, this, args, argc as usize, f, (base + d as usize) as u32, F_CONSTRUCT));
-                            enter!();
+                            let next = fd.clone();
+                            let this = if next.code.flags & flags::DERIVED != 0 { Value::EMPTY } else { tri!(self.construct_this(f)) };
+                            let dst = (base + d as usize) as u32;
+                            if self.push_simple_new(fo, &next.code, this, args, argc as usize, dst, f) {
+                                fi += 1;
+                                data = next;
+                                code = &data.code;
+                                (base, pc) = (args, 0);
+                                ops = &code.ops[..];
+                                reload!();
+                            } else {
+                                drop(next);
+                                tri!(self.push_frame(fo, this, args, argc as usize, f, dst, F_CONSTRUCT));
+                                enter!();
+                            }
                         }
                         &(Kind::Native(nf, _) | Kind::NativeData(nf, _)) if x.flags & oflags::CTOR != 0 && x.realm == self.heap.realm => {
                             let a = Args { this: Value::UNDEFINED, base: args as u32, argc: argc as u32, new_target: f, callee: fo };

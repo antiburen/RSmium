@@ -4,6 +4,25 @@ use crate::Error;
 use crate::bits::Bits;
 
 const LINK: u32 = 0x80;
+
+thread_local! {
+    /// Trabajo de construir tablas en este hilo: longitudes leidas mas entradas de tabla escritas.
+    static TABLE_WORK: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Trabajo fijo de leer la cabecera de un bloque o meta-bloque, o un codigo de prefijo aunque
+/// no haya tabla que construir.
+pub(crate) const HEADER_WORK: usize = 16;
+
+/// Trabajo acumulado de construir tablas en este hilo (ver [`crate::Decoder::table_work`]).
+pub(crate) fn table_work() -> u64 {
+    TABLE_WORK.with(std::cell::Cell::get)
+}
+
+/// Anota trabajo de cabeceras y tablas que no pasa por [`Huff::build`].
+pub(crate) fn add_work(n: usize) {
+    TABLE_WORK.with(|w| w.set(w.get().wrapping_add(n as u64)));
+}
 const INVALID: u32 = 0xff;
 
 pub(crate) struct Huff {
@@ -82,6 +101,7 @@ impl Huff {
 /// subtablas son relativos a `base`, asi que varias tablas comparten un mismo bufer.
 fn fill(table: &mut Vec<u32>, lengths: &[u8], root: u32, complete: bool) -> Result<(), Error> {
     debug_assert!((7..=11).contains(&root));
+    add_work(lengths.len());
     let base = table.len();
     let mut count = [0u32; 16];
     for &l in lengths {
@@ -165,6 +185,7 @@ fn fill(table: &mut Vec<u32>, lengths: &[u8], root: u32, complete: bool) -> Resu
             }
         }
     }
+    add_work(table.len() - base);
     Ok(())
 }
 

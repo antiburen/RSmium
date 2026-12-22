@@ -320,3 +320,27 @@ fn sin_memoria_conserva_la_cuenta() {
     assert!(rt.memory_usage() + (1 << 20) >= used, "{} -> {}", used, rt.memory_usage());
     assert!(used > 8 << 20, "la cuenta quedo recortada al limite: {used}");
 }
+
+/// Los vectores de ranuras y elementos de lo liberado se guardan para reutilizarlos: los
+/// objetos y arrays nuevos que los reciben empiezan vacios, y lo vivo (ciclos, cierres,
+/// referencias debiles) no se toca. Muchos a la vez (mas que la reserva) y con estres.
+#[test]
+fn vectores_reutilizados_entre_recolecciones() {
+    for (n, stress, want) in [(60000, false, "0:8572:257147142:51"), (6000, true, "0:858:2573571:5")] {
+        let mut rt = runtime();
+        rt.set_gc_stress(stress);
+        let crear = format!(
+            "var keep = [], weaks = [], reg = new FinalizationRegistry(() => {{}}); (function () {{ for (let i = 0; i < {n}; i++) {{ \
+             const o = {{ a: i, b: [i, i + 1], c: {{ d: i }} }}; o.self = o; o.c.up = o; const f = () => o.a + o.b[1] - o.c.d - 1; \
+             if (i % 1000 === 0) {{ weaks.push(new WeakRef(o)); reg.register(o, i) }} if (i % 7 === 0) keep.push(f) }} }})(); keep.length"
+        );
+        let mut want_n = want.split(':');
+        assert_eq!(ev_in(&mut rt, &crear), want_n.nth(1).unwrap());
+        rt.collect_garbage();
+        let usar = format!(
+            "var bad = 0; for (let i = 0; i < {n}; i++) {{ const o = {{ x: i }}, a = [i], e = []; if (Object.keys(o).length !== 1 || a.length !== 1 || a[0] !== i || e.length || 0 in e) bad++ }} \
+             bad + ':' + keep.length + ':' + keep.reduce((s, f) => s + f(), 0) + ':' + weaks.filter(w => w.deref() === undefined).length"
+        );
+        assert_eq!(ev_in(&mut rt, &usar), want, "estres: {stress}");
+    }
+}

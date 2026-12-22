@@ -26,6 +26,9 @@ pub struct WindowOptions {
     /// Tiempo maximo de cada tarea (script, temporizador, evento...): un script
     /// colgado se corta al superarlo.
     pub task_time_limit: Duration,
+    /// Reloj con el que se mide `task_time_limit` (el anfitrion da el tiempo de CPU del hilo:
+    /// lo que el hilo pasa sin turno o esperando una respuesta no cuenta). Sin el, reloj de pared.
+    pub budget_clock: Option<rsm_js::BudgetClock>,
     /// Cabeceras `Content-Security-Policy` del documento. (Las de solo aviso, con
     /// `Window::add_csp_report_only`.)
     pub csp: Vec<String>,
@@ -46,6 +49,8 @@ pub struct WindowOptions {
     pub budget: crate::PageBudget,
     /// Perturbar los pixeles que leen los scripts de los lienzos (contra la huella digital).
     pub canvas_noise: bool,
+    /// El navegador abre los PDF (`navigator.pdfViewerEnabled`, `navigator.plugins`).
+    pub pdf_viewer: bool,
 }
 impl Default for WindowOptions {
     fn default() -> Self {
@@ -57,6 +62,7 @@ impl Default for WindowOptions {
             languages: vec!["en-US".into(), "en".into()],
             limits: Limits { heap_bytes: 256 << 20, ..Limits::default() },
             task_time_limit: Duration::from_secs(10),
+            budget_clock: None,
             csp: Vec::new(),
             cookies_allowed: true,
             time_origin: 0.0,
@@ -66,6 +72,7 @@ impl Default for WindowOptions {
             base_url: None,
             budget: crate::PageBudget::default(),
             canvas_noise: true,
+            pdf_viewer: false,
         }
     }
 }
@@ -75,7 +82,7 @@ impl Default for WindowOptions {
 const HELPERS: &str = r#"(function () {
 'use strict';
 const O = Object, create = O.create, setProto = O.setPrototypeOf, freeze = O.freeze, gopd = O.getOwnPropertyDescriptor, defProp = O.defineProperty;
-const apply = Reflect.apply, ownKeys = Reflect.ownKeys;
+const apply = Reflect.apply, ownKeys = Reflect.ownKeys, hasOwn = Object.prototype.hasOwnProperty;
 const isProto = O.prototype.isPrototypeOf;
 const ArrayC = Array, from = Array.from, isArray = Array.isArray;
 const WeakRefC = WeakRef, deref = WeakRef.prototype.deref;
@@ -171,8 +178,12 @@ function clone(v, transfer) {
 const typedTags = create(null);
 for (const n in ctors) typedTags['[object ' + n + ']'] = true;
 let isHost = () => false, detach = null, cloneHost = null, noDetach = null;
+// Presupuesto de entradas por mensaje: como la vista previa de Chrome, un objeto grande se resume
+// y registrar no cuesta mas por ser grande (hay scripts que miden lo que tarda `console.log`).
+let inspectLeft = 0;
 function inspect(v, depth) {
   depth = depth || 0;
+  if (!depth) inspectLeft = 100;
   const t = typeof v;
   if (t === 'string') return depth ? apply(jsonStr, undefined, [v]) : v;
   if (t === 'function') return '[Function' + (v.name ? ': ' + StringC(v.name) : '') + ']';
@@ -182,19 +193,25 @@ function inspect(v, depth) {
   try {
     const k = tag(v);
     if (k === '[object Error]') { const d = gopd(v, 'stack'); return d && 'value' in d ? StringC(d.value) : StringC(v); }
-    if (depth > 2) return k === '[object Array]' ? '[Array]' : '[Object]';
+    if (depth > 2 || inspectLeft <= 0) return k === '[object Array]' ? '[Array]' : '[Object]';
     if (k === '[object Array]') {
       const parts = []; const n = v.length > 100 ? 100 : v.length;
-      for (let i = 0; i < n; i++) { const d = gopd(v, StringC(i)); push(parts, d && 'value' in d ? inspect(d.value, depth + 1) : ''); }
-      if (v.length > 100) push(parts, '...');
+      let i = 0;
+      for (; i < n && inspectLeft > 0; i++) { inspectLeft--; const d = gopd(v, StringC(i)); push(parts, d && 'value' in d ? inspect(d.value, depth + 1) : ''); }
+      if (v.length > i) push(parts, '...');
       return '[' + parts.join(', ') + ']';
     }
     if (k !== '[object Object]') return k;
-    const keys = ownKeys(v), parts = [];
-    for (let i = 0; i < keys.length && i < 100; i++) {
-      const key = keys[i]; if (typeof key !== 'string') continue;
+    // Dentro de otro valor, solo las primeras propiedades (con `for-in` no hace falta pedirlas todas).
+    const parts = [], max = depth ? 5 : 100;
+    let more = false;
+    for (const key in v) {
+      if (!apply(hasOwn, v, [key])) continue;
+      if (parts.length >= max || inspectLeft <= 0) { more = true; break; }
+      inspectLeft--;
       const d = gopd(v, key); push(parts, key + ': ' + (d && 'value' in d ? inspect(d.value, depth + 1) : '[Getter]'));
     }
+    if (more) push(parts, '...');
     return '{' + parts.join(', ') + '}';
   } catch (e) { return '[object]'; }
 }
@@ -265,6 +282,7 @@ pub fn install(rt: &mut Runtime, host: Box<dyn Host>, o: &WindowOptions, doc: Do
     page.content_type = o.content_type.clone();
     page.charset = o.charset.clone();
     page.languages = o.languages.clone();
+    page.pdf_viewer = o.pdf_viewer;
     page.time_origin = o.time_origin;
     page.cookies_allowed = o.cookies_allowed;
     page.frame.depth = o.frame_depth;
@@ -354,6 +372,10 @@ pub fn install(rt: &mut Runtime, host: Box<dyn Host>, o: &WindowOptions, doc: Do
     crate::canvas::install(&cx, rt).map_err(|v| rt.to_js_error(v).to_string())?;
     setup_global(&cx, rt).map_err(|v| rt.to_js_error(v).to_string())?;
     (crate::areas::areas().lazy_install)(&cx, rt).map_err(|v| rt.to_js_error(v).to_string())?;
+    // En los workers, en `worker::setup_scope` (con el prototipo del global ya cambiado).
+    if !worker {
+        (crate::areas::areas().cache_install)(&cx, rt).map_err(|v| rt.to_js_error(v).to_string())?;
+    }
     cx.realm.set(Some(rt.current_realm()));
     Ok(cx)
 }

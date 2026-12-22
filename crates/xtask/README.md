@@ -1,68 +1,68 @@
 # rsm-xtask
 
-Herramientas del proyecto, en Rust y sin dependencias: `cargo x <orden>` (alias en `.cargo/config.toml`;
-`cargo x ayuda` las lista). No forma parte del navegador.
+The project's tooling, in Rust and without dependencies: `cargo x <orden>` (alias in `.cargo/config.toml`;
+`cargo x ayuda` (help) lists the commands). It is not part of the browser.
 
-## Dependencias permitidas
-Ninguna. `#![forbid(unsafe_code)]`.
+## Allowed dependencies
+None. `#![forbid(unsafe_code)]`.
 
-## Ordenes
-- `cargo x comprobar [--sin-formato] [--sin-clippy]`:
-  - formato (la lista `pruebas/formato-pendiente.txt` solo encoge) y clippy con `-D warnings`;
-  - `unsafe` solo en `crates/sys`; dependencias solo por ruta (manifiestos y `Cargo.lock`);
-  - capas y dependencias permitidas, aristas prohibidas tambien indirectas (`prohibido`), y presupuestos de
-    lineas por crate y modulo (`pruebas/capas.txt`),
-    con los crates mas grandes y su crecimiento desde la medida anterior;
-  - interfaces publicas iguales a `api/<crate>.txt`;
-  - datos privados, etiquetas del protocolo, licencias, fichas de crates y archivos de mas de 2.000 lineas.
-- `cargo x api`: regenera `api/<crate>.txt` (analizador propio y tolerante: items `pub` alcanzables desde
-  la raiz, campos, variantes, items de rasgos, `impl` de tipos exportados, reexportaciones y macros
-  exportadas, con el formato normalizado para que reformatear no cambie la interfaz).
-- `cargo x probar humo | afectado | completo | nocturno`:
-  - `afectado` lee rutas o un diff (argumentos o entrada estandar) y prueba los crates tocados y sus
-    dependientes segun los `Cargo.toml`; `--mostrar` solo los lista.
-  - `afectado` y `completo` usan el corredor propio: binarios de pruebas en paralelo (`--paralelo N`,
-    `RSM_PRUEBAS_PARALELO`; por omision un cuarto de los nucleos, hasta 4), primero lo que fallo hace poco,
-    luego los crates tocados y el resto de mas largo a mas corto segun el historial; las pruebas que lanzan
-    procesos van despues, una a una y solas. `--cargo` usa `cargo test` tal cual.
-  - Lo que falla se repite a solas dos veces: `FALLA SIEMPRE` o `INESTABLE` (salida 1 o 3; una inestable
-    sigue siendo un fallo). `--repetir N` ejecuta todo N veces.
-  - `--procesos N`: las pruebas que lanzan procesos (se detectan por `CARGO_BIN_EXE_`, `sandbox::launch`,
-    `Command::new` o `.spawn(` en sus `tests/`) usan N hilos y toman antes una ranura de la maquina
-    (archivo bloqueado en la carpeta temporal, compartido por todas las copias; `--ranuras N`, 1 por
-    omision). Por entorno: `RSM_PRUEBAS_REPETIR`, `RSM_PRUEBAS_PROCESOS`, `RSM_PRUEBAS_RANURAS`.
-  - `nocturno [--exigir] [--sin-presupuestos]`: completo, suites y presupuestos.
-- `cargo x historial`: tendencias del historial de pruebas (`<CARGO_TARGET_DIR>/rsm-xtask/historial.jsonl`,
-  JSON por lineas propio, fuera del repositorio): los mas lentos y los que fallan o son inestables. La salida de
-  cada `FALLA SIEMPRE` o `INESTABLE` (ultimas 200 lineas de cada intento fallido) queda en `rsm-xtask/fallos/`,
-  con los 100 archivos mas recientes; la linea del aviso dice cual.
-- `cargo x suites [--solo s] [--salida f] [--exigir]`: suites externas comparadas con `pruebas/minimos.txt`.
-  Carpetas: `RSM_TEST262_DIR`, `RSM_WPT_DIR`, `RSM_HTML5LIB_DIR`, `WEBGL_CTS_DIR` (`sdk/tests` de Khronos),
-  `RSM_WASM_SPEC_DIR` (raiz de `WebAssembly/spec`). `cargo x minimos comparar <resultados>`.
-- `cargo x presupuestos [--solo binario|ram] [--salida f]`: compila `rsmium` en release con el mapa del
-  enlazador (`/MAP`, solo se reenlaza el ejecutable) y mide su tamano y lo que aporta cada crate; abre el
-  navegador en modo de prueba en cada pagina de `pruebas/paginas/` (servidas en 127.0.0.1) y mide la memoria
-  privada del navegador y de sus renderers. Compara con `pruebas/presupuestos.txt`: falla si algo se pasa y
-  sugiere bajar el presupuesto si sobra mas del 15 %.
-- `cargo x vigilar-pruebas [diff]`: lo que debilita pruebas (NORMAS, regla 8), tambien bajar minimos o
-  subir presupuestos. Sale con 1 si encuentra algo.
-- `cargo x vigilar-alcance [diff] [--declarados lista] [--maximo N]`: lo que se sale del alcance (regla 10):
-  formato en archivos de `formato-pendiente.txt`, archivos no declarados, borrados, vaciados, reducidos o
-  reescritos, mas de N archivos (60), y cambios de `api/` y de `pruebas/capas.txt` para revisar.
-- `cargo x formato-pendiente`: quita de la lista lo que ya tiene formato.
-- `cargo x codificaciones <carpeta> [--comprobar]`: genera los datos de `rsm-encoding` (`src/tables.rs` y
-  `data/indices.bin`) a partir de `encodings.json` e `index-*.txt` del Encoding Standard descargados en la
-  carpeta; con `--comprobar` no escribe y falla si los del repositorio no coinciden.
+## Commands
+- `cargo x comprobar [--sin-formato] [--sin-clippy]` (check; the flags skip formatting and clippy):
+  - formatting (the `pruebas/formato-pendiente.txt` list, files still pending formatting, only shrinks) and clippy with `-D warnings`;
+  - `unsafe` only in `crates/sys`; dependencies only by path (manifests and `Cargo.lock`);
+  - layers and allowed dependencies, forbidden edges including indirect ones (`prohibido`), and line budgets
+    per crate and per module (`pruebas/capas.txt`),
+    with the largest crates and their growth since the previous measurement;
+  - public interfaces identical to `api/<crate>.txt`;
+  - private data, protocol tags, licenses, crate sheets and files over 2,000 lines.
+- `cargo x api`: regenerates `api/<crate>.txt` (an in-house, tolerant parser: `pub` items reachable from
+  the root, fields, variants, trait items, `impl`s of exported types, re-exports and exported
+  macros, in a normalized format so that reformatting does not change the interface).
+- `cargo x probar humo | afectado | completo | nocturno` (test: smoke | affected | full | nightly):
+  - `afectado` reads paths or a diff (arguments or standard input) and tests the touched crates and their
+    dependents according to the `Cargo.toml` files; `--mostrar` (show) only lists them.
+  - `afectado` and `completo` use the in-house runner: test binaries in parallel (`--paralelo N`,
+    `RSM_PRUEBAS_PARALELO`; by default a quarter of the cores, up to 4), first whatever failed recently,
+    then the touched crates and the rest from longest to shortest according to the history; tests that launch
+    processes go afterwards, one at a time and alone. `--cargo` uses plain `cargo test`.
+  - Whatever fails is rerun alone twice: `FALLA SIEMPRE` (always fails) or `INESTABLE` (flaky) (exit code 1 or 3; a flaky
+    test is still a failure). `--repetir N` (repeat) runs everything N times.
+  - `--procesos N` (processes): tests that launch processes (detected by `CARGO_BIN_EXE_`, `sandbox::launch`,
+    `Command::new` or `.spawn(` in their `tests/`) use N threads and first take a machine slot
+    (a locked file in the temporary folder, shared by all working copies; `--ranuras N` (slots), 1 by
+    default). Via environment: `RSM_PRUEBAS_REPETIR`, `RSM_PRUEBAS_PROCESOS`, `RSM_PRUEBAS_RANURAS`.
+  - `nocturno [--exigir] [--sin-presupuestos]` (`--exigir`: enforce; `--sin-presupuestos`: skip budgets): full run, suites and budgets.
+- `cargo x historial` (history): trends in the test history (`<CARGO_TARGET_DIR>/rsm-xtask/historial.jsonl`,
+  in-house JSON Lines, outside the repository): the slowest tests and those that fail or are flaky. The output of
+  each `FALLA SIEMPRE` or `INESTABLE` (last 200 lines of each failed attempt) is kept in `rsm-xtask/fallos/`,
+  with the 100 most recent files; the warning line says which one.
+- `cargo x suites [--solo s] [--salida f] [--exigir]` (`--solo`: only; `--salida`: output file): external suites compared with `pruebas/minimos.txt`.
+  Folders: `RSM_TEST262_DIR`, `RSM_WPT_DIR`, `RSM_HTML5LIB_DIR`, `WEBGL_CTS_DIR` (Khronos `sdk/tests`),
+  `RSM_WASM_SPEC_DIR` (root of `WebAssembly/spec`). `cargo x minimos comparar <resultados>` (minimums: compare results).
+- `cargo x presupuestos [--solo binario|ram] [--salida f]` (budgets): builds `rsmium` in release with the linker
+  map (`/MAP`, only the executable is relinked) and measures its size and what each crate contributes; opens the
+  browser in test mode on each page in `pruebas/paginas/` (served on 127.0.0.1) and measures the private
+  memory of the browser and its renderers. It compares with `pruebas/presupuestos.txt`: it fails if anything exceeds its budget and
+  suggests lowering the budget if there is more than 15 % to spare.
+- `cargo x vigilar-pruebas [diff]` (watch tests): whatever weakens tests (RULES, rule 8), including lowering minimums or
+  raising budgets. Exits with 1 if it finds anything.
+- `cargo x vigilar-alcance [diff] [--declarados lista] [--maximo N]` (watch scope; `--declarados`: the declared file list): whatever goes beyond the scope (rule 10):
+  formatting in files listed in `formato-pendiente.txt`, undeclared files, files deleted, emptied, shrunk or
+  rewritten, more than N files (60), and changes to `api/` and `pruebas/capas.txt` for review.
+- `cargo x formato-pendiente` (pending formatting): removes from the list whatever is already formatted.
+- `cargo x codificaciones <carpeta> [--comprobar]` (encodings): generates the `rsm-encoding` data (`src/tables.rs` and
+  `data/indices.bin`) from the Encoding Standard's `encodings.json` and `index-*.txt` downloaded into the
+  folder; with `--comprobar` it writes nothing and fails if the files in the repository do not match.
 
-## Invariantes
-- No usa git: lo que necesita un diff lo recibe por entrada estandar o archivo. Red solo en 127.0.0.1.
-- Lee el repositorio una vez y en paralelo; nada de listas a mano que crezcan con el codigo.
-- Las comprobaciones no se relajan para que pase el codigo: se corrige el codigo.
+## Invariants
+- It does not use git: whatever needs a diff receives it on standard input or from a file. Network only on 127.0.0.1.
+- It reads the repository once and in parallel; no hand-maintained lists that grow with the code.
+- Checks are not relaxed to let the code pass: the code is fixed.
 
-## Como probarlo
-`cargo test -p rsm-xtask` (diffs, mapas, informes y JSON fabricados, y el propio repositorio). Humo: `-p rsm-xtask`.
+## How to test
+`cargo test -p rsm-xtask` (fabricated diffs, maps, reports and JSON, and the repository itself). Smoke: `-p rsm-xtask`.
 
-## Archivos clave
+## Key files
 `src/comprobar.rs`, `src/capas.rs`, `src/api.rs`, `src/vigilar.rs`, `src/alcance.rs`, `src/probar.rs`,
 `src/corredor.rs`, `src/historial.rs`, `src/ejecucion.rs`, `src/presupuestos.rs`, `src/suites.rs`,
 `src/minimos.rs`, `src/grafo.rs`, `src/protocolo.rs`, `src/archivos.rs`, `src/diff.rs`, `src/json.rs`,

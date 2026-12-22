@@ -1,22 +1,22 @@
 # rsm-webgl-gpu
 
-Ejecutor de las ordenes de WebGL sobre Direct3D 11, en el proceso de GPU: un `Server` por contexto, sobre el
-dispositivo de la composicion.
+Executor of WebGL commands on Direct3D 11, in the GPU process: one `Server` per context, on the
+compositing device.
 
-## Dependencias permitidas
+## Allowed dependencies
 `rsm-sys`, `rsm-webgl`.
 
-## Interfaz publica
-`Server` (atiende los mensajes de `rsm_webgl::gl::remote`), `Executor` (ordenes ya decodificadas), `ReadBack`, `Lost`.
+## Public interface
+`Server` (handles the `rsm_webgl::gl::remote` messages), `Executor` (already decoded commands), `ReadBack`, `Lost`.
 
-## Invariantes de seguridad
-- Cada orden se decodifica y se vuelve a validar con el estado de GL de `rsm-webgl`; si no pasa, el contexto se
-  pierde y la respuesta es `Rejected` (el navegador expulsa al renderer).
-- Recursos creados a cero; rangos de vertices e indices validados antes de dibujar; Direct3D solo por
+## Security invariants
+- Every command is decoded and validated again against the GL state in `rsm-webgl`; if it does not pass, the context is
+  lost and the reply is `Rejected` (the browser kills the renderer).
+- Resources are created zeroed; vertex and index ranges are validated before drawing; Direct3D only through
   `rsm_sys::gpu`.
 
-## Como probarlo
-`cargo test -p rsm-webgl-gpu` (pixeles sobre WARP, mensajes hostiles, flujo troceado).
+## How to test
+`cargo test -p rsm-webgl-gpu` (pixels on WARP, hostile messages, chunked stream).
 
-## Archivos clave
+## Key files
 `src/exec.rs`, `src/server.rs`.

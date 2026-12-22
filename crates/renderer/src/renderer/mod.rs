@@ -10,6 +10,7 @@ pub mod compositor;
 pub mod engine;
 pub mod fonts;
 pub mod page;
+pub mod pdf_view;
 pub mod provisional;
 pub mod webgl;
 
@@ -256,14 +257,8 @@ impl PageCtx {
             keepalive,
             // Dentro de los topes del mensaje: sin las fuentes que no caben (mas estricto); con mas
             // politicas de las que caben, una lista vacia, que lo niega todo.
-            csp_src: if req.csp_src.len() > limits::MAX_CSP_LISTS {
-                vec![Vec::new()]
-            } else {
-                req.csp_src
-                    .into_iter()
-                    .map(|l| l.into_iter().filter(|s| !s.is_empty() && s.len() <= limits::MAX_CSP_SOURCE).take(limits::MAX_CSP_SOURCES).collect())
-                    .collect()
-            },
+            csp_src: csp_within_limits(req.csp_src),
+            worker: req.worker,
         });
         request
     }
@@ -284,6 +279,9 @@ impl EngineHost for PageCtx {
     }
     fn fetch_keepalive(&mut self, req: FetchRequest) {
         self.send_fetch(req, true);
+    }
+    fn before_unload_listeners(&mut self, any: bool) {
+        self.out.push(ToBrowser::BeforeUnloadListeners { page: self.id, doc: self.doc, any });
     }
     fn cancel_fetch(&mut self, id: RequestId) {
         self.out.push(ToBrowser::CancelFetch { page: self.id, request: id });
@@ -393,6 +391,9 @@ impl EngineHost for PageCtx {
     fn request_animation_frame(&mut self) {
         self.raf = true;
     }
+    fn save_document(&mut self) {
+        self.out.push(ToBrowser::SaveDocument { page: self.id, doc: self.doc });
+    }
     fn history_go(&mut self, delta: i32) {
         self.out.push(ToBrowser::HistoryGo { page: self.id, doc: self.doc, delta: delta.clamp(-1000, 1000) });
     }
@@ -420,6 +421,11 @@ impl EngineHost for PageCtx {
     fn idb(&mut self, ctx: u32, data: Vec<u8>) {
         for c in data.chunks(limits::MAX_IDB_CHUNK) {
             self.out.push(ToBrowser::Idb { page: self.id, doc: self.doc, ctx, data: Bytes(c.to_vec()) });
+        }
+    }
+    fn cache(&mut self, ctx: u32, data: Vec<u8>) {
+        for c in data.chunks(limits::MAX_CACHE_CHUNK) {
+            self.out.push(ToBrowser::Cache { page: self.id, doc: self.doc, ctx, data: Bytes(c.to_vec()) });
         }
     }
     fn coord(&mut self, ctx: u32, m: engine::CoordMsg) {
@@ -450,9 +456,10 @@ impl EngineHost for PageCtx {
             form: req.form,
         });
     }
-    fn media_open(&mut self, player: PlayerId, url: &str, cors: MediaCors, mime: &str) {
+    fn media_open(&mut self, player: PlayerId, url: &str, cors: MediaCors, mime: &str, csp_src: Vec<Vec<String>>) {
         let mime: String = mime.chars().filter(|c| !c.is_control()).take(64).collect();
-        self.out.push(ToBrowser::MediaOpen { page: self.id, doc: self.doc, player, url: url.into(), cors, mime });
+        let csp_src = csp_within_limits(csp_src);
+        self.out.push(ToBrowser::MediaOpen { page: self.id, doc: self.doc, player, url: url.into(), cors, mime, csp_src });
     }
     fn media_command(&mut self, player: PlayerId, command: MediaCommand) {
         if command.is_valid() {
@@ -488,6 +495,10 @@ struct Page {
     in_flight: Option<Instant>,
     /// En la cache de ida y vuelta: ni tareas ni fotogramas.
     frozen: bool,
+    /// El motor es el visor de PDF (ver [`pdf_view`]).
+    pdf: bool,
+    /// Ancho, alto, escala y zoom actuales, para crear otro motor para la pagina.
+    geometry: (u32, u32, f32, f32),
 }
 
 struct Process {
@@ -567,10 +578,13 @@ impl Process {
                 return true;
             }
             T::Init { .. } | T::FontData { .. } | T::Gl { .. } => return true,
-            // Cache Storage aun no tiene API en la pagina (paso 3): nada que entregar.
-            T::Cache { .. } => return true,
-            T::Environment { reduced_motion, time_zone, languages } => {
-                self.environment = Arc::new(Environment { reduced_motion: *reduced_motion, time_zone: time_zone.clone(), languages: languages.clone() });
+            T::Environment { reduced_motion, time_zone, languages, pdf_viewer } => {
+                self.environment = Arc::new(Environment {
+                    reduced_motion: *reduced_motion,
+                    time_zone: time_zone.clone(),
+                    languages: languages.clone(),
+                    pdf_viewer: *pdf_viewer,
+                });
                 for p in self.pages.values_mut() {
                     p.engine.set_environment(&mut p.ctx, self.environment.clone());
                     Self::flush(&self.chan, &mut p.ctx);
@@ -609,11 +623,23 @@ impl Process {
                     engine.set_media_formats(&self.formats);
                 }
                 let ctx = PageCtx { id: *page, doc: 0, fonts: self.fonts.clone(), out: Vec::new(), dirty: true, raf: false, next_id: 0 };
-                self.pages.insert(*page, Page { engine, ctx, visible: *visible, next_tick: None, asked: false, frame: false, in_flight: None, frozen: false });
+                let geometry = (*width, *height, *scale, *zoom);
+                self.pages.insert(
+                    *page,
+                    Page { engine, ctx, visible: *visible, next_tick: None, asked: false, frame: false, in_flight: None, frozen: false, pdf: false, geometry },
+                );
                 return true;
             }
             T::ClosePage { page } => {
-                self.pages.remove(page);
+                // El documento se va (otra pagina, otro sitio, la pestana se cierra): sus oyentes
+                // de salida corren con su plazo y solo sale lo que puede enviar un documento
+                // retirado. Uno congelado ya recibio `pagehide`.
+                if let Some(mut p) = self.pages.remove(page)
+                    && !p.frozen
+                {
+                    p.engine.unload_document(&mut p.ctx);
+                    Self::flush(&self.chan, &mut p.ctx);
+                }
                 return true;
             }
             // Son del compositor.
@@ -643,11 +669,13 @@ impl Process {
             | T::RestoreSameDocument { page, .. }
             | T::Freeze { page }
             | T::Thaw { page }
+            | T::BeforeUnload { page, .. }
             | T::FrameContext { page, .. }
             | T::FrameLoaded { page, .. }
             | T::FrameMessage { page, .. }
             | T::PortMessage { page, .. }
             | T::Idb { page, .. }
+            | T::Cache { page, .. }
             | T::Broadcast { page, .. }
             | T::Locks { page, .. }
             | T::FrameRendered { page, .. }
@@ -660,6 +688,30 @@ impl Process {
             | T::TestEval { page, .. } => *page,
         };
         let Some(p) = self.pages.get_mut(&page_id) else { return true };
+        // Un PDF lo muestra el visor y lo demas el motor de paginas: si cambia, cambia el motor.
+        if let T::LoadDocument { response, .. } = &m
+            && pdf_view::is_pdf(&response.content_type) != p.pdf
+        {
+            p.engine.unload_document(&mut p.ctx);
+            p.pdf = !p.pdf;
+            let (width, height, scale, zoom) = p.geometry;
+            let init = EngineInit {
+                page: page_id,
+                fonts: self.fonts.clone(),
+                width,
+                height,
+                scale,
+                zoom,
+                visible: p.visible,
+                scheme: self.scheme,
+                waker: self.waker.clone(),
+                environment: self.environment.clone(),
+            };
+            p.engine = if p.pdf { pdf_view::create(init) } else { (self.factory)(init) };
+            if !self.formats.is_empty() {
+                p.engine.set_media_formats(&self.formats);
+            }
+        }
         let (e, h) = (&mut p.engine, &mut p.ctx);
         match m {
             T::LoadDocument { doc, response, secure_context, .. } => start_document(e.as_mut(), h, doc, &response, secure_context),
@@ -677,6 +729,7 @@ impl Process {
             T::NetBlocked { request, blocked, .. } => e.fetch_blocked(h, request, &blocked),
             T::Input { event, .. } => e.input(h, &event),
             T::Resize { width, height, scale, .. } => {
+                (p.geometry.0, p.geometry.1, p.geometry.2) = (width, height, scale);
                 e.resize(h, width, height, scale);
                 h.dirty = true;
             }
@@ -692,7 +745,10 @@ impl Process {
             }
             T::Find { find_id, text, forward, match_case, find_next, .. } => e.find(h, find_id, &text, forward, match_case, find_next),
             T::StopFind { action, .. } => e.stop_find(h, action),
-            T::Zoom { factor, .. } => e.set_zoom(h, factor),
+            T::Zoom { factor, .. } => {
+                p.geometry.3 = factor;
+                e.set_zoom(h, factor);
+            }
             T::Stop { .. } => e.stop(h),
             T::TestEval { code, .. } => e.test_eval(h, &code),
             T::Edit { command, command_id, text, .. } => e.edit(h, command, command_id, text.as_deref()),
@@ -710,6 +766,10 @@ impl Process {
             T::WsFailed { doc, socket, .. } if doc == h.doc => e.ws_notice(h, socket, WsNotice::Error),
             T::WsClosed { doc, socket, code, reason, clean, .. } if doc == h.doc => e.ws_notice(h, socket, WsNotice::Closed { code, reason, clean }),
             T::RestoreSameDocument { doc, url, index, .. } if doc == h.doc => e.restore_same_document(h, &url, index),
+            T::BeforeUnload { page, request } => {
+                let wants = !p.frozen && e.before_unload(h);
+                h.out.push(ToBrowser::BeforeUnloadReply { page, doc: h.doc, request, wants });
+            }
             T::Freeze { page } => {
                 let ok = e.freeze(h);
                 p.frozen = ok;
@@ -728,6 +788,7 @@ impl Process {
             T::FrameMessage { doc, source, origin, data, ports, .. } if doc == h.doc => e.frame_message(h, source, &origin, &data.0, &ports),
             T::PortMessage { doc, port, data, ports, .. } if doc == h.doc => e.port_message(h, port, &data.0, &ports),
             T::Idb { doc, ctx, data, .. } if doc == h.doc => e.idb_message(h, ctx, &data.0),
+            T::Cache { doc, ctx, data, .. } if doc == h.doc => e.cache_message(h, ctx, &data.0),
             T::Broadcast { doc, ctx, channels, data, .. } if doc == h.doc => {
                 e.coord_event(h, ctx, rsm_webapi::CoordEvent::Message { channels, data: data.0 });
             }
@@ -784,6 +845,15 @@ impl Process {
 /// Empieza el documento `doc` de una pagina. El anterior se retira antes, aun con su
 /// identidad: lo que pidan sus oyentes de `unload` sale en su nombre (y el navegador, que ya
 /// cambio de documento, lo descarta), nunca en el del nuevo.
+/// Listas de la CSP de una peticion dentro de los topes del mensaje: sin las fuentes que no caben
+/// (mas estricto); con mas politicas de las que caben, una lista vacia, que lo niega todo.
+fn csp_within_limits(lists: Vec<Vec<String>>) -> Vec<Vec<String>> {
+    if lists.len() > limits::MAX_CSP_LISTS {
+        return vec![Vec::new()];
+    }
+    lists.into_iter().map(|l| l.into_iter().filter(|s| !s.is_empty() && s.len() <= limits::MAX_CSP_SOURCE).take(limits::MAX_CSP_SOURCES).collect()).collect()
+}
+
 fn start_document(e: &mut dyn PageEngine, h: &mut PageCtx, doc: DocumentId, response: &rsm_protocol::ResponseHead, secure_context: bool) {
     e.unload_document(h);
     h.doc = doc;
@@ -882,7 +952,7 @@ mod tests {
     }
 
     /// Al navegar a otro origen del mismo sitio (la misma pagina del renderer), lo que el
-    /// documento viejo hace al irse (`beforeunload`, `pagehide`, `unload`) ve sus propios datos y
+    /// documento viejo hace al irse (`pagehide`, `visibilitychange`, `unload`) ve sus propios datos y
     /// nada sale en nombre del nuevo: ni cookies, ni almacenamiento, ni red, ni mensajes, ni IDB.
     fn unload_keeps_its_identity(framed: bool) {
         let (mut e, mut h) = engine();
@@ -903,6 +973,7 @@ mod tests {
             }
             addEventListener('beforeunload', () => irse('beforeunload'));
             addEventListener('pagehide', () => irse('pagehide'));
+            document.addEventListener('visibilitychange', () => irse('visibilitychange'));
             addEventListener('unload', () => irse('unload'));
         </script>"#;
         load(e.as_mut(), &mut h, 1, "https://a.ejemplo.test/", framed, ("x=viejo", &[("k", "viejo")]), old);
@@ -937,8 +1008,10 @@ mod tests {
             console(&h.out, 1).into_iter().chain(console(&h.out, 2)).collect::<Vec<_>>()
         );
         // Sus escrituras salen en su nombre (el navegador las aplica con su origen): las de los
-        // tres oyentes, y ninguna peticion de acceso al almacenamiento.
-        for ev in ["beforeunload", "pagehide", "unload"] {
+        // tres oyentes, y ninguna peticion de acceso al almacenamiento. `beforeunload` no se repite
+        // al retirarlo (llega, si acaso, al empezar la navegacion).
+        assert!(!h.out.iter().any(|m| matches!(m, ToBrowser::SetCookie { line, .. } if line.starts_with("zbeforeunload"))));
+        for ev in ["pagehide", "visibilitychange", "unload"] {
             assert!(h.out.iter().any(|m| matches!(m, ToBrowser::SetCookie { doc: 1, line, .. } if *line == format!("z{ev}=viejo"))), "cookie de {ev}");
             assert!(
                 h.out.iter().any(|m| matches!(m, ToBrowser::Storage { doc: 1, op: StorageOp::Set { key, .. }, .. } if *key == format!("w{ev}"))),

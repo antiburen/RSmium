@@ -1,24 +1,24 @@
 # rsm-css
 
-Parser CSS, selectores de nivel 4, cascada con capas, valores computados, invalidacion, CSSOM basico y
-hoja de estilo del agente de usuario. Es la fachada de los crates de CSS: sintaxis y limites estan en
-`rsm-css-syntax`, selectores en `rsm-selectors` y valores, propiedades y declaraciones en
-`rsm-css-values`; este crate los reexporta y anade hojas, cascada, estilista e invalidacion.
+CSS parser, level 4 selectors, cascade with layers, computed values, invalidation, basic CSSOM and
+user agent style sheet. It is the facade of the CSS crates: syntax and limits are in
+`rsm-css-syntax`, selectors in `rsm-selectors`, and values, properties and declarations in
+`rsm-css-values`; this crate re-exports them and adds style sheets, cascade, stylist and invalidation.
 
-## Dependencias permitidas
+## Allowed dependencies
 `rsm-css-syntax`, `rsm-selectors`, `rsm-css-values`, `rsm-dom`.
 
-## Interfaz publica
-- `StyleSheet::parse`, `StyleEngine` (`add_sheet`, `restyle`, `style`, avisos de cambios del DOM).
-- `ComputedStyle` y sus grupos compartidos con `Rc`; `values`, `properties`, `selector`, `media`.
+## Public interface
+- `StyleSheet::parse`, `StyleEngine` (`add_sheet`, `restyle`, `style`, DOM change notifications).
+- `ComputedStyle` and its groups shared with `Rc`; `values`, `properties`, `selector`, `media`.
 
-## Invariantes de seguridad
-- Hojas y selectores son hostiles: limites en `rsm-css-syntax` (`src/limits.rs`) (reglas, anidamiento, presupuesto de
-  coincidencia en arboles profundos).
+## Security invariants
+- Style sheets and selectors are hostile: limits in `rsm-css-syntax` (`src/limits.rs`) (rules, nesting, matching
+  budget in deep trees).
 
-## Como probarlo
-`cargo test -p rsm-css` (`tests/hostile.rs` es la mas lenta, unos 20 s). Lo cubre el humo a traves
-de `rsm-engine --test lifecycle`.
+## How to test
+`cargo test -p rsm-css` (`tests/hostile.rs` is the slowest, about 20 s). Covered by the smoke tests through
+`rsm-engine --test lifecycle`.
 
-## Archivos clave
+## Key files
 `src/engine.rs`, `src/stylist.rs`, `src/cascade.rs`, `src/stylesheet.rs`, `src/hints.rs`, `src/svg.rs`.

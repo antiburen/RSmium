@@ -1,34 +1,34 @@
 # rsm-js
 
-Motor JavaScript: lexer, parser, compilador a bytecode, maquina virtual, recolector de basura, builtins,
-RegExp, `Intl` y modulos ES. No conoce el DOM: el integrador expone sus objetos con funciones y clases
-del anfitrion. La base (valor, cadenas, numeros, BigInt, Unicode) esta en `rsm-js-base`, el frente (lexer, AST,
-parser, RegExp) en `rsm-js-syntax` y el compilador a bytecode en `rsm-js-compiler`; este crate
-reexporta `Value`.
+JavaScript engine: lexer, parser, bytecode compiler, virtual machine, garbage collector, builtins,
+RegExp, `Intl` and ES modules. It knows nothing about the DOM: the embedder exposes its objects through
+host functions and classes. The base (value, strings, numbers, BigInt, Unicode) lives in `rsm-js-base`, the
+front end (lexer, AST, parser, RegExp) in `rsm-js-syntax` and the bytecode compiler in `rsm-js-compiler`; this
+crate re-exports `Value`.
 
-## Dependencias permitidas
+## Allowed dependencies
 `rsm-js-base`, `rsm-js-syntax`, `rsm-js-compiler`.
 
-## Interfaz publica
-- `Runtime` con `Limits`: `eval`, modulos (`compile_module`, `link_module`, `evaluate_module`), realms,
-  microtareas, presupuesto de tiempo e `InterruptHandle`.
+## Public interface
+- `Runtime` with `Limits`: `eval`, modules (`compile_module`, `link_module`, `evaluate_module`), realms,
+  microtasks, time budget and `InterruptHandle`.
 - `Value`, `Rooted`, `ClassBuilder`, `CallInfo`, `JsError`, `DynamicImport`, `ModuleId`.
-- Memoria de WebAssembly: `wasm_memory_buffer`, `with_wasm_buffer_lent`, `with_wasm_loans` y `lend_more` (prestan y devuelven siempre),
-  `wasm_buffer_detach`, `is_wasm_memory_buffer`; `poll_interrupt` para el codigo del anfitrion que corre mucho.
+- WebAssembly memory: `wasm_memory_buffer`, `with_wasm_buffer_lent`, `with_wasm_loans` and `lend_more` (they always lend and give back),
+  `wasm_buffer_detach`, `is_wasm_memory_buffer`; `poll_interrupt` for long-running host code.
 
-## Invariantes de seguridad
-- Todo script es hostil: limites de memoria, pila, anidamiento y realms; RegExp con presupuesto de
-  pasos; interrupcion por tiempo o desde otro hilo. Nunca un panico por entrada de la pagina.
-- Sin JIT ni codigo generado en ejecucion (el renderer lo prohibe).
-- El GC solo libera lo que no alcanza ninguna raiz; lo que guarda el anfitrion va en `Rooted`.
-- Un ArrayBuffer de memoria de WebAssembly no lo separa JS (transferencia); mientras sus bytes estan
-  prestados a WebAssembly se ve separado (longitud 0) por todos los caminos, y no cuenta en el montón de JS.
+## Security invariants
+- Every script is hostile: limits on memory, stack, nesting and realms; RegExp with a step
+  budget; interruption by time or from another thread. Never a panic caused by page input.
+- No JIT and no code generated at run time (the renderer forbids it).
+- The GC only frees what no root reaches; whatever the host holds goes in `Rooted`.
+- A WebAssembly memory ArrayBuffer cannot be detached by JS (transfer); while its bytes are
+  lent to WebAssembly it looks detached (length 0) on every path, and it does not count towards the JS heap.
 
-## Como probarlo
-`cargo test -p rsm-js` (`tests/hostile.rs` tarda unos 30 s). test262: `cargo x suites --solo test262`
-con `RSM_TEST262_DIR` (minimos en `pruebas/minimos.txt`). Humo: `-p rsm-js --test lang`.
+## How to test
+`cargo test -p rsm-js` (`tests/hostile.rs` takes about 30 s). test262: `cargo x suites --solo test262`
+with `RSM_TEST262_DIR` (minimums in `pruebas/minimos.txt`). Smoke: `-p rsm-js --test lang`.
 
-## Archivos clave
+## Key files
 `src/interp.rs`, `src/fast.rs`,
 `src/heap.rs`, `src/runtime.rs`, `src/api.rs`, `src/builtins/`, `src/intl/`,
-`src/modules.rs`. Ejecutor de test262: `examples/test262.rs`.
+`src/modules.rs`. test262 runner: `examples/test262.rs`.

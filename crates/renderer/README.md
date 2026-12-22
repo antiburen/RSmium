@@ -1,32 +1,33 @@
 # rsm-renderer
 
-Proceso renderer del navegador, en sandbox: un proceso por sitio con los motores de sus paginas
-(`rsm-engine`), el compositor que rasteriza y lleva a la superficie compartida, las fuentes y el motor
-provisional de texto. Tambien la identidad que lee del entorno al arrancar (`identity`) y el envoltorio
-`Shm` de la memoria compartida (`media`). Salio de `rsmium` (`src/renderer/`, docs/DIVISION-DE-CRATES.md);
-`rsmium` lo reexporta como `rsmium::renderer` y lo arranca desde `main_entry`.
+The browser's renderer process, sandboxed: one process per site with the engines of its pages
+(`rsm-engine`), the compositor that rasterizes and presents to the shared surface, the fonts and the
+provisional text engine. Also the identity it reads from the environment at startup (`identity`) and the
+`Shm` wrapper for shared memory (`media`). Split out of `rsmium` (`src/renderer/`, docs/CRATE-SPLIT.md);
+`rsmium` re-exports it as `rsmium::renderer` and starts it from `main_entry`.
 
-## Dependencias permitidas
+## Allowed dependencies
 `rsm-sys`, `rsm-url`, `rsm-image`, `rsm-text`, `rsm-gfx`, `rsm-protocol`, `rsm-engine`, `rsm-media`,
-`rsm-webapi`, `rsm-webgl`, `rsm-strings`. Prohibido llegar, ni indirectamente, a la red, el broker, el
-perfil o los procesos de medios y de GPU (`prohibido rsm-renderer` en `pruebas/capas.txt`).
+`rsm-webapi`, `rsm-webgl`, `rsm-pdf`, `rsm-strings`. It must not reach, even indirectly, the network, the
+broker, the profile or the media and GPU processes (`prohibido rsm-renderer` in `pruebas/capas.txt`).
 
-## Interfaz publica
+## Public interface
 `renderer` (`child_main`, `engine::PageEngine`, `webgl::ENV_NO_WEBGL2`...), `identity` (`ClientHints`,
-`ENV_*`, `apply_in_renderer`) y `media::Shm`, todo para `rsmium`.
+`ENV_*`, `apply_in_renderer`) and `media::Shm`, all for `rsmium`.
 
-## Invariantes de seguridad
-- Verifica su aislamiento antes de nada (`child_main`); solo habla con el navegador por IPC.
-- La identidad solo se lee del entorno que pone el navegador; nada de la pagina la cambia.
-- `media::Shm` es una copia del de `rsm-mediaproc` (para no depender de ese crate); la prueba
-  `shm_del_renderer_igual_que_el_de_medios` de `rsmium` comprueba que se comportan igual.
-- Los ganchos de prueba (`pruebas`) solo existen con esa feature, que solo activan las pruebas de
-  `rsmium`; el binario normal no los lleva.
+## Security invariants
+- It verifies its isolation before anything else (`child_main`); it only talks to the browser over IPC.
+- The identity is only read from the environment set by the browser; nothing on the page changes it.
+- `media::Shm` is a copy of the one in `rsm-mediaproc` (to avoid depending on that crate); the
+  `shm_del_renderer_igual_que_el_de_medios` test in `rsmium` checks that both behave the same.
+- The test hooks (`pruebas`) only exist with that feature, which only the `rsmium` tests
+  enable; the normal binary does not include them.
 
-## Como probarlo
-`cargo test -p rsm-renderer` (unitarias de `compositor`, `page`, `provisional`...). El proceso entero, por
+## How to test
+`cargo test -p rsm-renderer` (unit tests for `compositor`, `page`, `provisional`, `pdf_view`...). The whole process, through
 `rsmium`: `cargo test -p rsmium` (`processes`, `frames`, `webgl`, `identity`...).
 
-## Archivos clave
+## Key files
 `src/renderer/mod.rs`, `src/renderer/page.rs`, `src/renderer/compositor.rs`, `src/renderer/engine.rs`,
-`src/renderer/webgl.rs`, `src/identity.rs`, `src/media.rs`.
+`src/renderer/webgl.rs`, `src/renderer/pdf_view.rs` (visor de PDF: sustituye al motor de paginas cuando
+la respuesta es un PDF; pinta con `rsm-pdf`, sin JavaScript), `src/identity.rs`, `src/media.rs`.

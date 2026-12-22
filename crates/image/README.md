@@ -1,28 +1,27 @@
 # rsm-image
 
-Decodificadores PNG/APNG, JPEG, GIF, WebP (VP8 y VP8L), BMP e ICO, animaciones bajo demanda y
-codificador PNG. Todo a RGBA8 premultiplicado. AVIF: el contenedor HEIF (`avif.rs`), la conversion de YUV a RGB
-(`yuv.rs`) y AV1 con `rsm-av1` (8 a 12 bits, cualquier submuestreo).
+PNG/APNG, JPEG, GIF, WebP (VP8 and VP8L), BMP and ICO decoders, on-demand animations and a
+PNG encoder. Everything to premultiplied RGBA8. AVIF: the HEIF container (`avif.rs`), the YUV to RGB conversion
+(`yuv.rs`) and AV1 through `rsm-av1` (8 to 12 bits, any subsampling).
 
-## Dependencias permitidas
+## Allowed dependencies
 `rsm-codec`, `rsm-av1`.
 
-## Interfaz publica
+## Public interface
 `detect`, `read_info`, `decode`, `decode_scaled` (1/2, 1/4, 1/8), `Animation`, `Image`, `Limits`, `encode_png`.
 
-## Invariantes de seguridad
-- Las dimensiones declaradas se comparan con `Limits` antes de reservar nada.
-- Una imagen truncada devuelve lo decodificado hasta el corte (`complete == false`), sin panico.
-- JPEG: como mucho 99 scans (cada uno recorre la imagen entera); con 100 o mas la decodificacion falla, como en
-  Chrome.
-- AVIF: topes de cajas, elementos, trozos, propiedades, referencias, teselas, OBU de `av1C` e ICC (`avif::MAX_*`); los
-  datos de los elementos no suman mas que el archivo; cada imagen se comprueba con `Limits` (tambien en planos de
-  16 bits) antes de decodificarla, y los planos que entrega el decodificador se validan antes de leerlos.
+## Security invariants
+- Declared dimensions are checked against `Limits` before allocating anything.
+- A truncated image returns what was decoded up to the cut (`complete == false`), without panicking.
+- JPEG: at most 99 scans (each one walks the whole image); with 100 or more decoding fails, as in Chrome.
+- AVIF: caps on boxes, items, extents, properties, references, tiles, `av1C` OBUs and ICC (`avif::MAX_*`); item
+  data never adds up to more than the file; each image is checked against `Limits` (also for 16-bit planes)
+  before decoding it, and the planes the decoder hands back are validated before reading them.
 
-## Como probarlo
-`cargo test -p rsm-image` (vectores en `tests/data`, fuzz con `RSM_FUZZ_ITERS`; imagenes AVIF externas con su PNG
-en `RSM_AVIF_IMAGENES`). No esta en el humo:
-lo cubre `rsm-engine` al cargar imagenes. Rendimiento: `examples/imgtool.rs`.
+## How to test
+`cargo test -p rsm-image` (vectors in `tests/data`, fuzzing with `RSM_FUZZ_ITERS`; external AVIF images with their
+PNG in `RSM_AVIF_IMAGENES`). Not part of the smoke tests: it is covered by `rsm-engine` when loading images.
+Performance: `examples/imgtool.rs`.
 
-## Archivos clave
+## Key files
 `src/png.rs`, `src/jpeg.rs`, `src/gif.rs`, `src/webp.rs`, `src/vp8.rs`, `src/vp8l.rs`, `src/anim.rs`.

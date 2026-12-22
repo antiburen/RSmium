@@ -72,6 +72,9 @@ pub struct HostConfig {
     /// Pruebas (caracteristica `pruebas`): cuantos lanzamientos de renderer fallan a proposito,
     /// con un error que el aislamiento no reconoce como pasajero.
     pub launch_failures: u32,
+    /// Registro de red de diagnostico (`--registro-red=`, solo en modo de prueba). Sin el, no
+    /// se registra nada.
+    pub net_log: Option<Arc<crate::netlog::NetLog>>,
 }
 
 /// Intentos de lanzar un renderer (esperas de 100, 200 y 400 ms entre ellos).
@@ -95,6 +98,7 @@ impl Default for HostConfig {
             autofill_loopback_http: false,
             gpu: gpu::GpuConfig::default(),
             launch_failures: 0,
+            net_log: None,
         }
     }
 }
@@ -127,6 +131,10 @@ pub struct NetContext {
     pub incognito: bool,
 }
 
+/// Prefijo del sitio de las claves del visor de PDF. Ningun sitio serializado lleva espacios
+/// (`https://a.com`, `opaco:3`), asi que no se confunde con el de una pagina.
+const PDF_SITE: &str = "pdf ";
+
 /// Clave de asignacion de procesos: sitio y perfil.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct SiteKey {
@@ -149,6 +157,31 @@ impl SiteKey {
             site.serialize()
         };
         SiteKey { site: s, incognito, within: None }
+    }
+
+    /// Proceso del visor de PDF: uno por sitio del PDF, sitio de nivel superior y perfil, aparte
+    /// de los de paginas. Un PDF de un sitio no comparte proceso con el de otro, aunque los
+    /// incruste la misma pagina: un PDF hostil no debe convivir con el extracto del banco.
+    pub fn for_pdf(pdf: &Url, top: &Site, incognito: bool) -> SiteKey {
+        let k = SiteKey::for_url(pdf, incognito);
+        SiteKey { site: format!("{PDF_SITE}{}", k.site), incognito, within: Some(top.serialize()) }
+    }
+
+    /// Si es la clave de un proceso del visor de PDF.
+    pub fn is_pdf(&self) -> bool {
+        self.site.starts_with(PDF_SITE)
+    }
+
+    /// Un documento de `url` y tipo `content_type` puede cargarse con esta clave. Un PDF va
+    /// solo en un proceso del visor, con origen opaco y sin scripts ni cookies, y del visor de
+    /// su propio sitio; y ese proceso no recibe otra cosa.
+    pub fn fits(&self, url: &Url, content_type: &str) -> bool {
+        if !broker::is_pdf_mime(content_type) {
+            return !self.is_pdf();
+        }
+        let Some(own) = self.site.strip_prefix(PDF_SITE) else { return false };
+        let site = Site::from_url(url);
+        if site.is_opaque() { own.starts_with("opaco:") } else { own == site.serialize() }
     }
 
     /// Clave del documento de un marco dentro de una pestana de `top`.
@@ -287,6 +320,12 @@ pub enum PageEvent {
     Reload {
         page: PageId,
     },
+    /// El usuario pulso «Descargar» en el visor de PDF de `page` (o de uno de sus marcos):
+    /// descargar `url`, la del documento.
+    Download {
+        page: PageId,
+        url: Url,
+    },
     Gone {
         page: PageId,
         reason: GoneReason,
@@ -295,6 +334,14 @@ pub enum PageEvent {
     Frozen {
         page: PageId,
         ok: bool,
+    },
+    /// Respuesta a [`Processes::before_unload`]: `ask`, preguntar al usuario antes de seguir.
+    /// `frame`: la pregunta es por la carga de un marco de la pestana, que espera a
+    /// [`Processes::frame_leave_answer`].
+    BeforeUnload {
+        page: PageId,
+        ask: bool,
+        frame: bool,
     },
     /// La pagina empezo o dejo de emitir sonido.
     Audible {
@@ -386,8 +433,18 @@ pub(crate) struct RendererHost {
     hung: bool,
     quota: MessageQuota,
     background: Option<bool>,
+    /// Estaba en segundo plano, no respondio a tiempo y se le devolvio la prioridad normal: hasta
+    /// que responda (Hello o Pong) no vuelve a segundo plano ni tiene otro plazo.
+    boosted: bool,
+    /// Veces que se le devolvio la prioridad normal por no responder en segundo plano.
+    restores: u32,
     font_requests: u32,
     fetches: usize,
+    /// Sin paginas: termina al contestar al `Ping` de `retire_seq`, que va tras el ultimo
+    /// `ClosePage` (los mensajes se atienden en orden: ya corrieron sus oyentes de salida y llego
+    /// lo que enviaron), o en este momento si no contesta (colgado).
+    retiring: Option<Instant>,
+    retire_seq: Option<u32>,
 }
 
 struct Surface {
@@ -418,6 +475,9 @@ pub(crate) struct PageState {
     /// Pulsacion (su `last_input`) que ya abrio una ventana emergente: cada una abre como mucho
     /// una, como el bloqueador de Chrome.
     pub(crate) popup_input: Option<Instant>,
+    /// Documento que recibio entrada del usuario, y el que tiene oyentes de `beforeunload`.
+    pub(crate) activated: Option<DocumentId>,
+    pub(crate) before_unload: Option<DocumentId>,
     pub(crate) pending_edit: Option<(u32, Instant)>,
     pub(crate) dialog_open: bool,
     /// Documento que obtuvo acceso a sus cookies sin particionar (Storage Access API).
@@ -472,6 +532,10 @@ pub struct Processes {
     pub(crate) deferred: Vec<PageEvent>,
     /// Peticiones con `keepalive` de documentos retirados, en vuelo.
     keepalive: keepalive::Keepalive,
+    /// Paginas cerradas cuyo documento aun puede enviar lo de un documento retirado.
+    closed: storage_access::ClosedPages,
+    /// Preguntas de `beforeunload` en curso (ver [`frames::before_unload`]).
+    pub(crate) leave: frames::before_unload::BeforeUnload,
     pub media: media::MediaHub,
     /// Proceso de GPU (ver [`gpu`]).
     pub gpu: gpu::GpuHost,
@@ -553,6 +617,8 @@ impl Processes {
             ports: ports::Ports::default(),
             deferred: Vec::new(),
             keepalive: keepalive::Keepalive::default(),
+            closed: Default::default(),
+            leave: Default::default(),
             media,
             gpu,
             gpu_incognito,
@@ -656,8 +722,12 @@ impl Processes {
                 hung: false,
                 quota: MessageQuota::new(now, self.cfg.message_burst),
                 background: None,
+                boosted: false,
+                restores: 0,
                 font_requests: 0,
                 fetches: 0,
+                retiring: None,
+                retire_seq: None,
             },
         );
         self.by_key.insert(key.clone(), id);
@@ -692,6 +762,8 @@ impl Processes {
                 fetches: HashMap::new(),
                 last_input: None,
                 popup_input: None,
+                activated: None,
+                before_unload: None,
                 pending_edit: None,
                 dialog_open: false,
                 storage_access: None,
@@ -703,21 +775,26 @@ impl Processes {
         );
         if let Some(h) = self.hosts.get_mut(&host) {
             h.pages.push(page);
+            (h.retiring, h.retire_seq) = (None, None);
         }
         let p = &self.pages[&page];
         let m = ToRenderer::CreatePage { page, width: p.width, height: p.height, scale: p.scale, zoom: p.zoom, visible: p.visible };
+        // La prioridad que le toca, antes de que el proceso empiece a trabajar en la pagina.
+        self.update_priority(host);
         self.send(host, m);
         if o.visible {
             self.make_surface(page);
         }
-        self.update_priority(host);
         Ok(page)
     }
 
     /// Cierra una pagina; si el renderer se queda sin paginas, termina.
     pub fn close_page(&mut self, page: PageId) {
+        let cross = self.cross_site(page);
         self.page_closing(page);
-        let Some(p) = self.pages.remove(&page) else { return };
+        let Some(mut p) = self.pages.remove(&page) else { return };
+        self.forget_before_unload(page);
+        self.closed.add(page, &mut p, cross);
         for c in p.fetches.values() {
             c.cancel();
         }
@@ -731,15 +808,19 @@ impl Processes {
         } else {
             false
         };
-        if empty {
-            self.shutdown_host(p.host);
+        if let Some(h) = self.hosts.get_mut(&p.host).filter(|_| empty) {
+            // Lo que no conteste en el plazo de un renderer colgado no va a enviar ya nada.
+            h.retiring = Some(Instant::now() + self.cfg.hang_timeout);
+            h.seq = h.seq.wrapping_add(1);
+            h.retire_seq = Some(h.seq);
+            let _ = h.chan.send(ToRenderer::Ping { seq: h.seq }.encode());
         } else {
             self.update_priority(p.host);
         }
     }
 
+    /// Cierre ordenado: sus peticiones con `keepalive` siguen hasta su plazo.
     fn shutdown_host(&mut self, id: u32) {
-        self.keepalive.close_host(id);
         if let Some(h) = self.hosts.remove(&id) {
             let _ = h.chan.send(ToRenderer::Shutdown {}.encode());
             if self.by_key.get(&h.key) == Some(&id) {
@@ -776,7 +857,7 @@ impl Processes {
                 continue;
             }
             // Si era un marco, la pestana que lo contiene sigue con el marco vacio.
-            let frame = self.page_lost(page, out);
+            let frame = self.page_lost(page, &reason, out);
             self.media.forget_page(page);
             self.sockets.close_page(page);
             if let Some(p) = self.pages.remove(&page) {
@@ -799,6 +880,7 @@ impl Processes {
     fn update_priority(&mut self, host: u32) {
         let visible = self.pages.values().any(|p| p.host == host && p.visible);
         if let Some(h) = self.hosts.get_mut(&host)
+            && !h.boosted
             && h.background != Some(!visible)
         {
             h.background = Some(!visible);
@@ -891,6 +973,18 @@ impl Processes {
         self.pages.get(&page).map(|p| p.console.iter().cloned().collect()).unwrap_or_default()
     }
 
+    /// «Abrir los PDF en RSmium»: lo guarda en `permissions` y lo dice a los renderers, que
+    /// lo reflejan en `navigator.pdfViewerEnabled` y `navigator.plugins`.
+    pub fn set_pdf_viewer(&mut self, permissions: &mut Vec<(String, u32)>, on: bool) {
+        scripts::set_pdf_viewer(permissions, on);
+        self.scripts.pdf_viewer = on;
+        let env = self.scripts.environment();
+        let ids: Vec<u32> = self.hosts.keys().copied().collect();
+        for h in ids {
+            self.send(h, env.clone());
+        }
+    }
+
     pub fn set_color_scheme(&mut self, dark: bool) {
         let s = if dark { rsm_protocol::ColorScheme::Dark } else { rsm_protocol::ColorScheme::Light };
         if s == self.scheme {
@@ -905,6 +999,10 @@ impl Processes {
 
     /// Empieza un documento: fija lo que el navegador sabe de el y cancela lo anterior.
     pub fn load_document(&mut self, page: PageId, head: &rsm_net::ResponseHead, referrer: String, history_length: u32) -> Option<DocumentId> {
+        let pdf = broker::is_pdf_mime(head.headers.get("content-type").unwrap_or(""));
+        if !self.page_key(page)?.fits(&head.url, head.headers.get("content-type").unwrap_or("")) {
+            return None;
+        }
         let doc = self.next_doc;
         self.next_doc += 1;
         // Los marcos del documento anterior se van con el.
@@ -925,13 +1023,21 @@ impl Processes {
         p.dialog_open = false;
         p.pending_edit = None;
         let url = head.url.clone();
-        let origin = url.origin();
-        p.ctx = Some(DocContext { top_site: Site::from_url(&url), origin: origin.clone(), address_space: head.address_space, url });
+        let origin = if pdf { Origin::new_opaque() } else { url.origin() };
+        let secure = url.origin().is_potentially_trustworthy();
+        p.ctx = Some(DocContext { top_site: Site::from_url(&url), origin, address_space: head.address_space, url });
         let response = broker::to_document_head(head);
-        let secure = origin.is_potentially_trustworthy();
         // Antes del documento, lo que sus scripts pueden usar con respuesta inmediata.
         let p = self.pages.get(&page)?;
-        let context = self.scripts.context(page, doc, p.ctx.as_ref()?, &p.net, referrer, history_length);
+        let mut context = self.scripts.context(page, doc, p.ctx.as_ref()?, &p.net, referrer, history_length);
+        if let ToRenderer::ScriptContext { enabled, cookies_allowed, cookies, local, visited, .. } = &mut context
+            && pdf
+        {
+            (*enabled, *cookies_allowed) = (false, false);
+            cookies.clear();
+            local.clear();
+            visited.clear();
+        }
         let _ = self.send_page(page, context);
         self.send_page(page, ToRenderer::LoadDocument { page, doc, response, secure_context: secure }).then_some(doc)
     }
@@ -948,8 +1054,8 @@ impl Processes {
     /// Cache de ida y vuelta: oculta la pagina y le pide que se congele (responde con
     /// [`PageEvent::Frozen`]).
     pub fn freeze(&mut self, page: PageId) {
-        self.set_visible(page, false);
         self.send_page(page, ToRenderer::Freeze { page });
+        self.set_visible(page, false);
     }
 
     /// Saca una pagina de la cache de ida y vuelta; el llamante la hace visible antes.
@@ -980,7 +1086,7 @@ impl Processes {
         if let Some(p) = self.pages.get_mut(&page)
             && matches!(event, InputEvent::MouseDown { .. } | InputEvent::Key { pressed: true, .. } | InputEvent::Text { .. })
         {
-            p.last_input = Some(Instant::now());
+            (p.last_input, p.activated) = (Some(Instant::now()), Some(p.doc));
         }
         self.send_page(page, ToRenderer::Input { page, event });
     }
@@ -1104,14 +1210,46 @@ impl Processes {
         v
     }
 
-    pub fn process_count(&self) -> usize {
-        self.hosts.len()
+    /// Veces que el vigilante devolvio la prioridad normal al proceso de `page` (pruebas).
+    pub fn priority_restores(&self, page: PageId) -> u32 {
+        self.pages.get(&page).and_then(|p| self.hosts.get(&p.host)).map_or(0, |h| h.restores)
     }
 
-    /// Corta las peticiones con `keepalive` en vuelo del perfil (al cerrarse la ultima ventana de
-    /// incognito).
+    /// Si el proceso de `page` esta en segundo plano, segun el navegador (pruebas).
+    pub fn page_in_background(&self, page: PageId) -> Option<bool> {
+        self.pages.get(&page).and_then(|p| self.hosts.get(&p.host)).and_then(|h| h.background)
+    }
+
+    /// Si el proceso de `page` tiene la prioridad devuelta y aun no ha respondido (pruebas).
+    pub fn priority_boosted(&self, page: PageId) -> bool {
+        self.pages.get(&page).and_then(|p| self.hosts.get(&p.host)).is_some_and(|h| h.boosted)
+    }
+
+    /// Renderers con paginas: los que se retiran tras cerrar la ultima no cuentan.
+    pub fn process_count(&self) -> usize {
+        self.hosts.values().filter(|h| h.retiring.is_none()).count()
+    }
+
+    /// Se cierra el perfil (la ultima ventana de incognito): corta sus peticiones con
+    /// `keepalive` en vuelo, olvida lo que aun podian enviar sus documentos retirados (ver
+    /// [`Self::forget_retired`]) y termina ya sus renderers en retirada, que ninguna pagina de una
+    /// sesion nueva debe reutilizar.
     pub fn close_profile_requests(&mut self, incognito: bool) {
         self.keepalive.close_profile(incognito);
+        self.forget_retired(incognito);
+        let ids: Vec<u32> = self.hosts.iter().filter(|(_, h)| h.key.incognito == incognito && h.retiring.is_some()).map(|(&id, _)| id).collect();
+        for id in ids {
+            self.shutdown_host(id);
+        }
+    }
+
+    /// Lo que los documentos retirados y las paginas cerradas del perfil aun podian enviar
+    /// (escrituras y `keepalive`) ya no sale: el perfil se cerro o se borraron sus datos.
+    pub fn forget_retired(&mut self, incognito: bool) {
+        self.closed.forget(incognito);
+        for p in self.pages.values_mut().filter(|p| p.net.incognito == incognito) {
+            p.retired = None;
+        }
     }
 
     /// Peticiones con `keepalive` en vuelo (diagnostico y pruebas).
@@ -1208,17 +1346,43 @@ impl Processes {
 
     fn housekeeping(&mut self, out: &mut Vec<PageEvent>) {
         let now = Instant::now();
+        self.before_unload_expired(out);
+        let retired: Vec<u32> = self.hosts.iter().filter(|(_, h)| h.retiring.is_some_and(|t| now >= t)).map(|(&id, _)| id).collect();
+        for id in retired {
+            self.shutdown_host(id);
+        }
         let mut hung_change: Vec<(u32, bool)> = Vec::new();
         for (&id, h) in self.hosts.iter_mut() {
+            // Sin Hello (arrancando) o sin respuesta al ultimo Ping dentro del plazo.
+            let late = if h.hello {
+                h.ping.is_some_and(|(_, sent)| now.duration_since(sent) > self.cfg.hang_timeout)
+            } else {
+                now.duration_since(h.last_ping) > self.cfg.hang_timeout * 2
+            };
+            if late && !h.hung && !h.boosted && h.background == Some(true) {
+                // En segundo plano (prioridad ociosa) un proceso sano puede no recibir CPU mientras
+                // el equipo esta ocupado: no es un bloqueo. Vuelve a prioridad normal y el plazo
+                // empieza de nuevo, una sola vez por espera; al responder recupera la de segundo
+                // plano. Si tampoco responde asi, esta colgado.
+                h.boosted = true;
+                h.restores += 1;
+                h.background = Some(false);
+                let _ = h.process.set_background(false);
+                h.last_ping = now;
+                if let Some((seq, _)) = h.ping {
+                    h.ping = Some((seq, now));
+                }
+                continue;
+            }
             if !h.hello {
-                if now.duration_since(h.last_ping) > self.cfg.hang_timeout * 2 && !h.hung {
+                if late && !h.hung {
                     h.hung = true;
                     hung_change.push((id, true));
                 }
                 continue;
             }
             match h.ping {
-                Some((_, sent)) if now.duration_since(sent) > self.cfg.hang_timeout && !h.hung => {
+                Some(_) if late && !h.hung => {
                     h.hung = true;
                     hung_change.push((id, true));
                 }
@@ -1238,6 +1402,11 @@ impl Processes {
                 continue;
             }
             self.emit_hung(id, hung, out);
+            // Ya se sabe que esta colgado: la prioridad subida no sirvio y vuelve a la que le toca.
+            if let Some(h) = self.hosts.get_mut(&id) {
+                h.boosted = false;
+            }
+            self.update_priority(id);
         }
         if now.duration_since(self.last_memory_check) >= Duration::from_secs(2) {
             self.last_memory_check = now;
@@ -1278,20 +1447,29 @@ impl Processes {
             return match msg {
                 ToBrowser::Hello { version } if version == PROTOCOL_VERSION => {
                     h.hello = true;
+                    h.boosted = false;
                     h.last_ping = now;
+                    // Si se le subio la prioridad para arrancar, vuelve a la que le toca.
+                    self.update_priority(host_id);
                 }
                 _ => self.violation(host_id, "primer mensaje distinto de Hello".into(), out),
             };
         }
         match msg {
             ToBrowser::Hello { .. } => self.violation(host_id, "Hello repetido".into(), out),
+            ToBrowser::Pong { seq } if h.retire_seq == Some(seq) && h.pages.is_empty() => {
+                // Ya llego todo lo de sus paginas cerradas.
+                self.shutdown_host(host_id);
+            }
             ToBrowser::Pong { seq } => {
                 if h.ping.is_some_and(|(s, _)| s == seq) {
                     h.ping = None;
+                    h.boosted = false;
                     if h.hung {
                         h.hung = false;
                         self.emit_hung(host_id, false, out);
                     }
+                    self.update_priority(host_id);
                 }
             }
             ToBrowser::FontRequest { file } => {
@@ -1314,14 +1492,21 @@ impl Processes {
         else {
             return;
         };
-        let Some(p) = self.pages.get_mut(&page) else { return };
+        // De la pagina, o de una ya cerrada.
+        let (net, retired) = match self.pages.get_mut(&page) {
+            Some(p) => (&p.net, p.retired.as_mut()),
+            None => match self.closed.get(host_id, page) {
+                Some((n, r)) => (n, Some(r)),
+                None => return,
+            },
+        };
         let size = body.as_ref().map_or(0, |b| b.0.len());
         // Las que hay en vuelo, acotadas por renderer y por perfil (ver [`keepalive`]).
-        let incognito = p.net.incognito;
+        let incognito = net.incognito;
         if !self.keepalive.fits(host_id, incognito, size) {
             return;
         }
-        let Some((ctx, access, csp)) = p.retired.as_mut().and_then(|r| r.keepalive(host_id, doc, size)) else { return };
+        let Some((ctx, access, csp)) = retired.and_then(|r| r.keepalive(host_id, doc, size)) else { return };
         // CSP `connect-src` del documento retirado (sus cabeceras) mas las que manda el renderer.
         let own = ctx.network_url().unwrap_or_else(|| ctx.url.clone());
         let lists = crate::csp::lists(csp, destination, csp_src);
@@ -1340,7 +1525,7 @@ impl Processes {
         if !lists.is_empty() {
             req.redirect_check = Some(crate::csp::redirect_check(lists, own, Arc::new(Mutex::new(None))));
         }
-        let fetch = p.net.client.fetch(req);
+        let fetch = net.client.fetch(req);
         let id = self.keepalive.start(host_id, incognito, size, fetch.canceller());
         let inbox = self.inbox.clone();
         // Nadie espera la respuesta: basta con que la peticion salga; la descarga se corta al
@@ -1390,9 +1575,12 @@ impl Processes {
             | B::MediaOpen { page, doc, .. }
             | B::MediaOpenMse { page, doc, .. }
             | B::HistoryGo { page, doc, .. }
+            | B::SaveDocument { page, doc }
             | B::Reload { page, doc, .. }
             | B::SameDocumentNavigation { page, doc, .. }
             | B::Frozen { page, doc, .. }
+            | B::BeforeUnloadReply { page, doc, .. }
+            | B::BeforeUnloadListeners { page, doc, .. }
             | B::FrameNavigate { page, doc, .. }
             | B::FrameDetach { page, doc, .. }
             | B::PostMessage { page, doc, .. }
@@ -1419,6 +1607,12 @@ impl Processes {
             let known = self.hosts.get(&host_id).is_some_and(|h| h.closed_pages.contains(&page));
             if !known {
                 self.violation(host_id, format!("pagina {page} ajena"), out);
+            } else if let Some(d) = doc {
+                // Lo que su documento retirado aun puede enviar (oyentes de salida al cerrarla).
+                if matches!(m, B::Fetch { keepalive: true, .. }) {
+                    return self.retired_keepalive(host_id, page, d, m);
+                }
+                self.closed.write(host_id, page, d, &m);
             }
             return;
         };
@@ -1449,6 +1643,10 @@ impl Processes {
             p.retired = None;
         }
         let Some(p) = self.pages.get(&page) else { return };
+        if self.leave.waiting(page) && matches!(m, B::Dialog { .. } | B::PermissionRequest { .. } | B::Navigate { .. } | B::HistoryGo { .. } | B::Reload { .. })
+        {
+            return;
+        }
         // Si la pagina es un marco, la interfaz solo oye hablar de su pestana (`top`), y lo
         // que es de la pestana entera (titulo, icono, busqueda) no sale de el.
         let framed = p.tree.link.is_some();
@@ -1493,6 +1691,7 @@ impl Processes {
                 return self.on_navigate_frame(page, window, &name, &url, method, body.map(|b| b.0), content_type, (user_gesture, replace, form), out);
             }
             B::AutofillFocus { doc, field, .. } => return self.on_autofill_focus(page, doc, field, out),
+            B::BeforeUnloadReply { doc, request, wants, .. } => return self.before_unload_reply(page, doc, request, wants, out),
             B::FormSubmitted { form, .. } => return self.on_form_submitted(page, form, out),
             _ => {}
         }
@@ -1683,7 +1882,7 @@ impl Processes {
                 let Some(c) = &p.ctx else { return };
                 out.push(PageEvent::Permission { page, request, kind, origin: c.origin.clone() });
             }
-            B::Fetch { request, url, method, headers, body, destination, mode, credentials, cache, redirect, referrer_policy, csp_src, .. } => {
+            B::Fetch { request, url, method, headers, body, destination, mode, credentials, cache, redirect, referrer_policy, csp_src, worker, .. } => {
                 if p.fetches.contains_key(&request) {
                     return self.violation(host_id, format!("peticion {request} repetida"), out);
                 }
@@ -1691,13 +1890,21 @@ impl Processes {
                 // CSP: las listas de sus cabeceras, que el navegador conoce, mas las que manda el
                 // renderer (las de `<meta>`). Todas solo restringen.
                 let own = ctx.network_url().unwrap_or_else(|| ctx.url.clone());
-                let lists = crate::csp::lists(&p.tree.csp, destination, csp_src);
+                let (lists, slot) = p.tree.workers.lists((p.doc, &p.tree.csp, &own), (worker, &url, destination, mode), csp_src);
                 if !lists.is_empty() && Url::parse(&url).is_ok_and(|u| matches!(u.scheme(), "http" | "https") && !crate::csp::allowed(&lists, &u, &own)) {
                     let _ = self.send(host_id, ToRenderer::NetEnd { page, request, error: Some(NetErrorCode::Blocked), body: None });
                     return;
                 }
                 let reply_err = |code: NetErrorCode| ToRenderer::NetEnd { page, request, error: Some(code), body: None };
+                let mut log = self.cfg.net_log.as_ref().map(|l| {
+                    let who = format!("{} {page:?} {}", if framed { "marco" } else { "pagina" }, ctx.url.as_str().chars().take(300).collect::<String>());
+                    l.begin(&method, &url, who, format!("{destination:?} {mode:?} {credentials:?} {redirect:?}"))
+                });
                 if p.fetches.len() >= broker::MAX_FETCHES_PER_PAGE {
+                    if let Some(mut e) = log {
+                        e.blocked("demasiadas peticiones");
+                        e.finish();
+                    }
                     let _ = self.send(host_id, reply_err(NetErrorCode::TooManyRequests));
                     return;
                 }
@@ -1716,11 +1923,18 @@ impl Processes {
                 ) {
                     Ok(r) => r,
                     Err(broker::Reject::Policy(why)) => {
+                        if let Some(mut e) = log {
+                            e.blocked(format!("politica: {why}"));
+                            e.finish();
+                        }
                         push_console(p, format!("{}: {why}", crate::strings::FETCH_REJECTED));
                         let _ = self.send(host_id, reply_err(NetErrorCode::Rejected));
                         return;
                     }
                 };
+                if let Some(e) = log.as_mut() {
+                    e.request(&req.headers, req.body.len());
+                }
                 // Con acceso concedido, sus peticiones a su propio sitio llevan sus cookies.
                 if storage_access::has_access(p) {
                     req.storage_access = Some(Site::from_origin(&ctx.origin));
@@ -1736,7 +1950,7 @@ impl Processes {
                 let chan = h.chan.clone();
                 let inbox = self.inbox.clone();
                 let spawned = std::thread::Builder::new().name("rsm-fetch".into()).stack_size(256 << 10).spawn(move || {
-                    broker::pump(fetch, chan, page, request, csp);
+                    broker::pump(fetch, chan, page, request, csp, slot, log);
                     inbox.push(HostMsg::FetchDone { host: host_id, page, request });
                 });
                 if spawned.is_err() {
@@ -1754,7 +1968,7 @@ impl Processes {
             B::WsSend { doc, socket, binary, data, .. } => self.sockets.send(page, doc, socket, binary, data.0),
             B::WsClose { doc, socket, code, reason, .. } => self.sockets.close(page, doc, socket, code, &reason),
             B::WsAbort { doc, socket, .. } => self.sockets.abort(page, doc, socket),
-            B::MediaOpen { doc, player, url, cors, mime, .. } => {
+            B::MediaOpen { doc, player, url, cors, mime, csp_src, .. } => {
                 let Some(ctx) = &p.ctx else { return };
                 use rsm_protocol::{CacheMode, Credentials, Destination, MediaCors, RedirectMode, ReferrerPolicy, RequestMode};
                 let (mode, credentials) = match cors {
@@ -1776,7 +1990,7 @@ impl Processes {
                         RedirectMode::Follow,
                         ReferrerPolicy::Default,
                     ),
-                    &p.tree.csp,
+                    crate::csp::lists(&p.tree.csp, Destination::Media, csp_src),
                     ctx.network_url().unwrap_or_else(|| ctx.url.clone()),
                 );
                 match req {
@@ -1838,7 +2052,18 @@ impl Processes {
                 }
             }
             B::Reload { .. } => out.push(PageEvent::Reload { page }),
+            B::SaveDocument { .. } => {
+                // Solo el visor lo pide, y solo tras una pulsacion real del usuario.
+                let gesture = p.last_input.is_some_and(|t| t.elapsed() < USER_ACTIVATION);
+                let pdf = self.hosts.get(&host_id).is_some_and(|h| h.key.is_pdf());
+                if let Some(url) = p.ctx.as_ref().map(|c| c.url.clone()).filter(|u| gesture && pdf && matches!(u.scheme(), "http" | "https" | "file" | "data"))
+                {
+                    out.push(PageEvent::Download { page: top, url });
+                }
+            }
             B::Frozen { ok, .. } => out.push(PageEvent::Frozen { page, ok }),
+            B::BeforeUnloadListeners { doc, any, .. } => p.before_unload = any.then_some(doc),
+            B::BeforeUnloadReply { .. } => {}
             B::Hello { .. } | B::Pong { .. } | B::FontRequest { .. } => {}
             B::FrameNavigate { .. } | B::FrameDetach { .. } | B::FramePlacements { .. } | B::PostMessage { .. } | B::NavigateFrame { .. } => {}
             B::PortMessage { .. } | B::PortClose { .. } | B::FrameRendered { .. } | B::Idb { .. } | B::Cache { .. } | B::Gl { .. } => {}
@@ -1869,6 +2094,37 @@ impl Drop for Processes {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pdf_keys_only_take_pdfs_of_their_site() {
+        let u = |s: &str| Url::parse(s).unwrap();
+        let (bank, evil) = (u("https://banco.example/extracto.pdf"), u("https://malo.example/a.pdf"));
+        let top = Site::from_url(&evil);
+        let viewer = SiteKey::for_pdf(&bank, &top, false);
+        let normal = SiteKey::for_url(&bank, false);
+        assert!(viewer.is_pdf() && !normal.is_pdf());
+        assert!(viewer.fits(&bank, "application/pdf"));
+        assert!(viewer.fits(&bank, "Application/PDF; charset=x"));
+        // Otro tipo, u otro sitio, no.
+        assert!(!viewer.fits(&bank, "text/html"));
+        assert!(!viewer.fits(&bank, ""));
+        assert!(!viewer.fits(&evil, "application/pdf"));
+        assert!(!normal.fits(&bank, "application/pdf"));
+        assert!(normal.fits(&bank, "text/html"));
+        // Un PDF opaco (`data:`) va en un visor opaco propio.
+        let data = u("data:application/pdf,x");
+        let opaque = SiteKey::for_pdf(&data, &top, false);
+        assert!(opaque.is_pdf() && opaque.fits(&data, "application/pdf") && !opaque.fits(&bank, "application/pdf"));
+        assert!(!viewer.fits(&data, "application/pdf"));
+        assert_ne!(opaque, SiteKey::for_pdf(&data, &top, false));
+        // La clave separa sitio del PDF, sitio de la pestana y perfil.
+        assert_ne!(viewer, SiteKey::for_pdf(&evil, &top, false));
+        assert_ne!(viewer, SiteKey::for_pdf(&bank, &Site::from_url(&bank), false));
+        assert_ne!(viewer, SiteKey::for_pdf(&bank, &top, true));
+        assert_eq!(viewer, SiteKey::for_pdf(&u("https://www.banco.example/otro.pdf"), &top, false));
+        // Ningun sitio de pagina pasa por una clave del visor.
+        assert!(!SiteKey::for_url(&u("http://pdf/"), false).is_pdf());
+    }
 
     /// Mensajes aceptados enviando a ritmo fijo durante `secs` segundos, o `None` si nunca se corta.
     fn cut_after(per_second: u32, secs: u32) -> Option<u32> {

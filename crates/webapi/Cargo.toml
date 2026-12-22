@@ -16,6 +16,7 @@ rsm-webapi-host.workspace = true
 rsm-webapi-core.workspace = true
 rsm-webapi-webgl.workspace = true
 rsm-webapi-idb.workspace = true
+rsm-webapi-cache.workspace = true
 rsm-webapi-media.workspace = true
 rsm-webapi-crypto.workspace = true
 rsm-webapi-wasm.workspace = true
@@ -24,9 +25,12 @@ rsm-webapi-coord.workspace = true
 
 [dev-dependencies]
 rsm-idb.workspace = true
+rsm-cache.workspace = true
+rsm-cache-wire.workspace = true
 rsm-webgl.workspace = true
 rsm-webgl-gpu.workspace = true
 rsm-sys.workspace = true
+rsm-strings.workspace = true
 
 [lints]
 workspace = true

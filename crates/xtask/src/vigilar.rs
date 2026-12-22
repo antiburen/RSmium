@@ -1,4 +1,4 @@
-//! `cargo x vigilar-pruebas`: senala en un diff lo que puede debilitar las pruebas (NORMAS, regla 8).
+//! `cargo x vigilar-pruebas`: senala en un diff lo que puede debilitar las pruebas (RULES, regla 8).
 //!
 //! No decide si el cambio es legitimo: lo senala para que se declare y se justifique. Busca pocos
 //! falsos positivos: solo mira codigo de prueba (archivos de `tests/`, modulos `#[cfg(test)]` y
@@ -468,7 +468,7 @@ pub fn informe(h: &[Hallazgo]) -> String {
         s.push_str("vigilar-pruebas: nada que senalar.\n");
     } else {
         s.push_str(&format!(
-            "\nvigilar-pruebas: {} hallazgo(s). Cada uno se corrige o se declara y justifica en el informe de la entrega (docs/NORMAS.md, regla 8).\n",
+            "\nvigilar-pruebas: {} hallazgo(s). Cada uno se corrige o se declara y justifica en el informe de la entrega (docs/RULES.md, regla 8).\n",
             h.len()
         ));
     }

@@ -11,7 +11,12 @@
 - Interprete sin JIT (`compile.rs`, `exec.rs`): traduccion en una pasada a codigo de registros (operandos
   por ranura del marco, `local.get` y constantes sin copias, destino redirigido al `local.set` siguiente,
   variantes con inmediato, comparacion y salto fundidos, `x + (y << k)` y suma + carga (`i32.load`,
-  `i32.load8_u`) fundidos, saltos ya resueltos). Llamadas sin recursion de
+  `i32.load8_s/u`, `i32.load16_s/u`) fundidos, saltos ya resueltos; los saltos de vuelta a un bucle cobran
+  su presupuesto; `i32.add` con inmediato + salto, `i32.add` + comparacion y salto, dos comparaciones al
+  mismo destino y `(x << k) + C` como direccion van en una instruccion; constantes como inmediato tambien a
+  la izquierda, en la resta al reves, la division y el resto, `select` y los almacenes; `select` de tres
+  operandos escrito en la local; las copias de una local leida antes de un `local.tee` que la cambia van
+  delante del calculo). Llamadas sin recursion de
   Rust; memoria lineal con comprobacion de limites en cada acceso; trampas exactas; NaN segun la
   especificacion; excepciones entre WebAssembly y el anfitrion; relaxed SIMD con la semantica determinista
   de la version no relajada.
@@ -26,14 +31,95 @@
   funcion; cada 4 M de instrucciones se consulta al anfitrion (`Host::check_interrupt`).
 - Limites de ejecucion: 50 000 marcos, 64 MiB de pila de valores, 256 activaciones anidadas
   anfitrion-WebAssembly; marcos de hasta 65 535 ranuras (una funcion mayor no compila).
+- SIMD contra la traduccion de antes (`src/simd_fuzz.rs`, prueba dentro del crate): 600 modulos al azar con
+  semilla fija (todas las operaciones v128 no relajadas, cargas y almacenes de carril, memoria de 64 bits y
+  segunda memoria, direcciones fuera de rango) comparan resultado, trampa y memoria con la traduccion que
+  copia los operandos y lo pasa todo por `simd::exec`.
+- Fusiones del traductor contra la misma funcion sin fusiones: `tests/exec.rs` genera 500 modulos al azar
+  con semilla fija (bloques con salidas tempranas, bucles con contador, cargas con direcciones compuestas,
+  valor absoluto, copia y suma, indices leidos de tablas) y compara resultado, trampa y memoria con la
+  misma funcion con un `block end` vacio entre cada dos instrucciones (cada fin de bloque es una etiqueta y
+  corta las fusiones que miran atras). Las comprobaciones de etiqueta y de ranura de las fusiones
+  (mutantes) las detecta esta prueba sola.
 - Suite oficial (`WebAssembly/spec`, commit de `pruebas/suites.txt`) con lector propio de `.wast`/WAT:
   `test/core` 64 161 de 64 161 asertos (GC incluido) y `test/legacy` 164 de 164.
 - Rendimiento (minimo de 5 ejecuciones; `--features perfil` cuenta las instrucciones internas ejecutadas):
   - inflate de 1 MiB x20 compilado de Rust (`examples/bench.rs`): 492 M instrucciones (751 M antes de las
     fusiones), 1,66 s frente a 133 ms en Chrome (unas 12 veces);
-  - decodificador Draco 1.5.7 de Emscripten (`bunny.drc`): 40,4 M instrucciones por decodificacion (47,1 M
+  - decodificador Draco 1.5.7 de Emscripten (`bunny.drc`): 37,1 M instrucciones por decodificacion (47,1 M
     antes), unos 75 ms frente a 10 ms en Chrome (unas 7,5 veces); compilar el modulo de 286 KB, 10 ms
-    (Chrome, 4-5 ms).
+    (Chrome, 4-5 ms);
+  - Squoosh, MozJPEG (worker, embind): la imagen de 13 KB, 188 M instrucciones (250 M antes de las fusiones
+    de saltos, cargas y comparaciones y de las mejoras del traductor), unos 0,5 s frente a 150 ms en Chrome. La
+    foto de 2,8 MB (3872x2592) en un banco fuera del navegador, en tiempo de CPU: 18,1-18,8 s antes, 11,9 s
+    despues del despacho mas ligero (la instruccion se lee por referencia y cada brazo decodifica solo sus
+    campos; el pc se enmascara sobre un codigo de longitud potencia de dos, sin comprobar limites; las
+    comparaciones de los saltos fundidos sin salto indirecto; la memoria 0 como porcion en registros) y de
+    fusiones nuevas (carga de 16 bits con el indice leido de una tabla, contador de bucle con su
+    comparacion, dos sumas encadenadas por un salto, `br_if` sobre una carga); 7,1 G instrucciones internas
+    (6,5 G despues). Chrome, 0,94 s: unas 12-13 veces. Compilar el modulo de 252 KB, 9 ms. Despues, sin
+    generar codigo maquina: el despacho sin comprobar el limite del codigo (el pc se enmascara con
+    `len - 1`), las trampas como camino frio y las cargas sin pasar por un `Result` con los bytes; mas
+    fusiones (tres sumandos, valor absoluto con su signo, base mas constante dentro de la carga con la suma
+    en 32 bits, carga a una local con su `br_if`, `x & ~y`, desplazamiento de una constante, copia y
+    post-incremento, carga f32 con suma); las operaciones poco frecuentes (redondeos, raices, conversiones
+    raras) en una sola variante para dejar sitio. A media resolucion, 1,67 G instrucciones internas pasan a
+    1,55 G (-7 %) y el tiempo de CPU baja un 12-16 % (minimo y mediana de 8, maquina cargada). Las ranuras de
+    constantes se probaron y se quitaron: en MozJPEG casi todas las constantes son asignaciones reales.
+  - Distancia a Chrome por carga (2026-12-21, los dos navegadores uno detras de otro con la maquina igual de
+    cargada, al 90-100 % por otros procesos: las cifras absolutas estan infladas, las proporciones valen;
+    tiempo de reloj medido por la pagina):
+
+    | Carga | RSmium | Chrome | Veces |
+    |---|---|---|---|
+    | Squoosh MozJPEG, captura de 1,6 MB (706x1442) | 2,2 s | 0,39 s | ~6 |
+    | Squoosh OxiPNG nivel 2, la misma | 31,7 s | 2,26 s | ~14 |
+    | Squoosh WebP, la misma | 11,0-22,4 s | 0,23-0,25 s | 45-100 |
+    | Squoosh AVIF, la misma | no acaba en 120 s | 1,8-3,1 s | > 40 |
+    | Squoosh redimensionado lanczos3 de la foto de 2,8 MB | 6,3-9,5 s | 2,6-7,4 s | 1,3-2,4 |
+    | Rapier 3D 0.14 (fisica, modulo de 1,44 MB), 1000 cajas, 200 pasos | 13,0 s | 1,10 s | ~12 |
+    | Rapier: compilar, instanciar y crear el mundo | 399 ms | 252 ms | 1,6 |
+    | Draco 1.5.7, 10 decodificaciones de `bunny.drc` | 1,01 s | 81 ms | ~12,5 |
+    | Draco: compilar el modulo de 286 KB | 43 ms | 3,5 ms | ~12 |
+    | MozJPEG de la foto de 2,8 MB, banco fuera del navegador (CPU) | 14,6 s | 0,94 s (limpio) | ~15 con carga; ~12 limpio |
+
+    El codigo escalar (MozJPEG, OxiPNG, Rapier, Draco, inflate) queda a 6-15 veces de Chrome con su JIT. WebP y AVIF se
+    salen: Squoosh carga sus versiones SIMD si el navegador valida SIMD, y aqui cada operacion v128 sale del
+    despacho a `simd::exec` (una `match` de unas 250 operaciones), con los operandos copiados a temporales y el
+    v128 armado byte a byte. Medido aparte: unos 19 ns por operacion v128 frente a unos 2 ns por operacion
+    escalar, asi que ocho carriles de i16 cuestan como cuatro i32 escalares en lugar de uno. El redimensionado
+    sale cerca porque el de Chrome tambien es WebAssembly (Rust) y le toca compilarlo.
+
+    Juicio: en el camino escalar el interprete esta cerca de su limite. Las ultimas rondas de fusiones dieron
+    un 7 % de instrucciones y un 12-16 % de tiempo, y el perfil de MozJPEG es plano (ninguna instruccion pasa
+    del 10 %); lo que queda son fusiones de un punto o dos cada una y la representacion de los marcos. Lo que
+    no esta agotado es SIMD: llevar las operaciones v128 frecuentes (cargas y almacenes con direccion, sumas,
+    restas, productos y desplazamientos por carril, `shuffle`, `splat`, `extract_lane`, comparaciones,
+    `bitselect`) al despacho principal, con ranuras directas y el valor como `u128` o carriles nativos, deberia
+    acercar WebP y AVIF a la distancia del resto (estimacion por el banco aparte, sin medir aun). Despues de eso, bajar de
+    ~10 veces en codigo escalar pide generar codigo (regla 11).
+  - SIMD con ranuras directas (2026-12-21): cada operacion v128 lee sus operandos donde esten (una local sin
+    copiarla) y escribe en su destino, que un `local.set` puede redirigir a la local (`Ins::V`); `v128.load`
+    y `v128.store` de la memoria 0 de 32 bits van por el despacho principal (`V128Load`, `V128Store`). Las
+    operaciones frecuentes (aritmetica, comparaciones, desplazamientos, extensiones y estrechamientos por
+    carril, `shuffle`, `swizzle`, `splat`, `extract_lane`, `replace_lane`, `bitselect`, constantes) se hacen
+    en el mismo despacho con el v128 como `u128` y los carriles como arrays: llamar a una funcion aparte
+    costaba mas que la operacion (unos 25 ns frente a 4-6 ns en el banco aparte). Las raras siguen en
+    `simd::exec`. En WebP de Squoosh (banco fuera del navegador, captura de 1,6 MB, tiempo de CPU) se pasa de
+    11,5 s a 5,2 s (2,2 veces), con el mismo resultado byte a byte; las instrucciones internas bajan de 476 M
+    a 333 M a media resolucion (las copias de v128 eran el 28 %). En el navegador, con la maquina al 100 %:
+    11,4 s frente a 1,2 s en Chrome (unas 10 veces; antes 45-100). Lo que queda en WebP es sobre todo codigo
+    escalar y `shuffle` (el 22 % de las operaciones v128; sin `pshufb` en Rust seguro). El traductor
+    reconoce las formas frecuentes de `shuffle` (intercalar carriles bajos o altos de 1, 2, 4 u 8 bytes,
+    carriles pares o impares, `alignr`, giro de un solo v128, un carril repetido; en WebP son casi el 90 %
+    de los `shuffle` ejecutados) y las hace con desplazamientos y carriles en vez de byte a byte: WebP
+    pasa de 5,2 s a 4,6 s de CPU (-10 %), mismo resultado; MozJPEG igual. Las constantes v128 dentro de
+    bucles no se sacaron fuera: son el 2 % de las instrucciones de WebP y de las mas baratas.
+  - Squoosh elige la version: WebP con SIMD si `WebAssembly.validate` acepta SIMD (aqui si); AVIF y OxiPNG
+    no tienen version SIMD, sino una con hilos que Chrome usa en squoosh.app (aislamiento de origen cruzado,
+    `SharedArrayBuffer`) y RSmium todavia no (`crossOriginIsolated` es `false`, no hay `SharedArrayBuffer`).
+    Por eso AVIF (> 40 veces) y OxiPNG (~14) comparan un hilo contra varios: falta COOP/COEP y
+    `SharedArrayBuffer` en el navegador, no el interprete.
 
 - API JS (`rsm-webapi-wasm`, area de la API web, en ventanas y workers): `Module`, `Instance`, `Memory`,
   `Table`, `Global`, `Tag`, `Exception`, `JSTag`, `compile`, `instantiate`, `validate`, `compileStreaming` e
@@ -64,6 +150,8 @@
   el realm: falta el marcado cooperativo con el recolector de JS (paso 4).
 - GC: ciclos entre objetos de JS y de WebAssembly (integracion con el recolector de JS, fase 3). Las
   operaciones de GC pasan por el camino lento del interprete (fuera del bucle caliente).
+- `Sec-Fetch-Dest` de `<link rel=preload as=audio|track>`: el destino `Media` del protocolo, rsm-net y rsm-host
+  sale siempre como `video` (la CSP ya los juzga bien por `media-src`); faltan variantes `audio` y `track`.
 - Hilos (`shared` y atomicos, prefijo 0xfe): se rechazan los atomicos como opcode ilegal.
 - Los `exnref` y las excepciones creadas viven hasta que se libera el almacen (sin recoleccion propia).
 - `module quote` con texto mal formado (pruebas del formato de texto) no se cuenta: no es parte del navegador.

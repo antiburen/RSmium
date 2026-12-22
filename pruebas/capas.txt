@@ -24,7 +24,7 @@ crate rsm-css-syntax 0
 
 # Capa 1: red, analizadores y decodificadores.
 crate rsm-net        1  rsm-sys rsm-codec rsm-url dev:rsm-net
-crate rsm-html       1  rsm-dom rsm-encoding
+crate rsm-html       1  rsm-dom rsm-encoding dev:rsm-html
 crate rsm-selectors  1  rsm-css-syntax rsm-dom
 crate rsm-css-values 1  rsm-css-syntax
 crate rsm-image      1  rsm-codec rsm-av1
@@ -46,18 +46,22 @@ crate rsm-js-compiler 2 rsm-js-base rsm-js-syntax
 
 # Capa 3: layout, maquina virtual de JS y contratos de la API web con el integrador.
 crate rsm-layout     3  rsm-dom rsm-css rsm-text
-crate rsm-js         3  rsm-js-base rsm-js-syntax rsm-js-compiler
+crate rsm-js         3  rsm-js-base rsm-js-syntax rsm-js-compiler dev:rsm-sys
 crate rsm-webapi-host 3 rsm-url rsm-dom rsm-css rsm-webgl
+# Interprete de PDF del visor (entrada hostil, corre en el renderer). Por fases: rsm-codec y rsm-sys (CNG,
+# cifrado) en F1; rsm-image, rsm-text y rsm-gfx en F2 (docs/estado/pdf.md).
+crate rsm-pdf        3  rsm-sys rsm-codec rsm-image rsm-text rsm-gfx
 
 # Capa 4: nucleo de la API web y piezas del motor sin JavaScript.
 crate rsm-canvas     4  rsm-gfx rsm-image rsm-text rsm-webapi-host
 crate rsm-anim       4  rsm-css rsm-dom rsm-webapi-host dev:rsm-html
-crate rsm-editing    4  rsm-css rsm-dom rsm-encoding rsm-url rsm-text rsm-layout dev:rsm-html
-crate rsm-webapi-core 4 rsm-url rsm-dom rsm-html rsm-css rsm-js rsm-idb rsm-crypto rsm-webapi-host
+crate rsm-editing    4  rsm-css rsm-dom rsm-encoding rsm-url rsm-text rsm-layout rsm-strings dev:rsm-html
+crate rsm-webapi-core 4 rsm-url rsm-dom rsm-html rsm-css rsm-js rsm-idb rsm-crypto rsm-webapi-host rsm-strings
 
 # Capa 5: areas de la API web que el nucleo llama por enganches.
 crate rsm-webapi-webgl 5 rsm-dom rsm-js rsm-webgl rsm-webapi-host rsm-webapi-core
 crate rsm-webapi-idb 5  rsm-idb rsm-js rsm-webapi-host rsm-webapi-core
+crate rsm-webapi-cache 5 rsm-idb rsm-cache-wire rsm-js rsm-webapi-host rsm-webapi-core
 crate rsm-webapi-media 5 rsm-dom rsm-js rsm-media rsm-webapi-host rsm-webapi-core
 crate rsm-webapi-crypto 5 rsm-crypto rsm-js rsm-webapi-core
 crate rsm-webapi-wasm 5  rsm-wasm rsm-js rsm-webapi-core
@@ -65,18 +69,18 @@ crate rsm-webapi-perf 5 rsm-js rsm-webapi-host rsm-webapi-core
 crate rsm-webapi-coord 5 rsm-js rsm-webapi-host rsm-webapi-core
 
 # Capa 6: fachada de la API web.
-crate rsm-webapi     6  rsm-url rsm-dom rsm-html rsm-css rsm-js rsm-webapi-host rsm-webapi-core rsm-webapi-webgl rsm-webapi-idb rsm-webapi-media rsm-webapi-crypto rsm-webapi-wasm rsm-webapi-perf rsm-webapi-coord dev:rsm-idb dev:rsm-webgl dev:rsm-webgl-gpu dev:rsm-sys
+crate rsm-webapi     6  rsm-url rsm-dom rsm-html rsm-css rsm-js rsm-webapi-host rsm-webapi-core rsm-webapi-webgl rsm-webapi-idb rsm-webapi-cache rsm-webapi-media rsm-webapi-crypto rsm-webapi-wasm rsm-webapi-perf rsm-webapi-coord dev:rsm-idb dev:rsm-cache dev:rsm-cache-wire dev:rsm-webgl dev:rsm-webgl-gpu dev:rsm-sys dev:rsm-strings
 
 # Capa 7: motor de paginas (nunca net ni el protocolo: no conoce procesos ni red; ver `prohibido`). No depende
 # de sys directamente, pero lo alcanza por rsm-webapi-core -> rsm-crypto -> rsm-sys: pendiente de partir
-# rsm-sys (docs/DIVISION-DE-CRATES.md).
-crate rsm-engine     7  rsm-url rsm-dom rsm-html rsm-css rsm-image rsm-text rsm-gfx rsm-layout rsm-js rsm-webapi rsm-media rsm-canvas rsm-anim rsm-editing dev:rsm-webgl-gpu
+# rsm-sys (docs/CRATE-SPLIT.md).
+crate rsm-engine     7  rsm-url rsm-dom rsm-html rsm-css rsm-image rsm-text rsm-gfx rsm-layout rsm-js rsm-webapi rsm-media rsm-canvas rsm-anim rsm-editing rsm-strings dev:rsm-webgl-gpu dev:rsm-cache dev:rsm-idb dev:rsm-sys
 
 # Capa 7 (con el motor): broker (ver `prohibido`).
 crate rsm-host       7  rsm-sys rsm-url rsm-encoding rsm-net rsm-protocol rsm-media rsm-idb rsm-cache rsm-cache-wire rsm-gfx rsm-text rsm-webgl rsm-webapi rsm-strings rsm-profile rsm-mediaproc rsm-gpuproc
 
 # Capa 8: proceso renderer (en sandbox; ver `prohibido`).
-crate rsm-renderer   8  rsm-sys rsm-url rsm-image rsm-text rsm-gfx rsm-protocol rsm-engine rsm-media rsm-webapi rsm-webgl rsm-strings
+crate rsm-renderer   8  rsm-sys rsm-url rsm-image rsm-text rsm-gfx rsm-protocol rsm-engine rsm-media rsm-webapi rsm-webgl rsm-strings rsm-pdf
 
 # Capa 9: la aplicacion.
 crate rsmium         9  rsm-sys rsm-url rsm-net rsm-image rsm-text rsm-gfx rsm-protocol rsm-engine rsm-media rsm-strings rsm-mediaproc rsm-gpuproc rsm-renderer rsm-profile rsm-host dev:rsm-codec dev:rsm-cache-wire dev:rsm-idb dev:rsm-webapi dev:rsm-webgl dev:rsmium
@@ -93,19 +97,23 @@ prohibido rsm-mediaproc  rsm-net rsm-host rsm-profile rsm-renderer rsm-engine rs
 prohibido rsm-gpuproc    rsm-net rsm-host rsm-profile rsm-renderer rsm-engine rsm-webapi rsm-js
 prohibido rsm-host       rsm-renderer rsm-engine rsm-layout
 prohibido rsm-profile    rsm-renderer rsm-engine rsm-webapi
+prohibido rsm-pdf        rsm-net rsm-js rsm-dom rsm-webapi rsm-engine rsm-protocol rsm-host rsm-renderer rsm-profile
 prohibido rsm-cache      rsm-js rsm-webapi rsm-webapi-core
 prohibido rsm-renderer   rsm-cache
 prohibido rsm-engine     rsm-cache
 prohibido rsm-webapi     rsm-cache
+prohibido rsm-webapi-cache rsm-cache
 
 # Presupuestos de lineas de src/ (sin tablas generadas): aviso desde el 90 %, error al pasarse.
 # Un modulo es el de primer nivel con sus submodulos (`rsm-js/builtins`).
 lineas-crate   25000
 lineas-modulo   6000
+# rsm-pdf: el general (25 000 el crate, 6 000 por modulo); v1 estimada en unas 19 000 lineas en modulos
+# de menos de 6 000 (docs/estado/pdf.md). Si hiciera falta mas, se pide como excepcion.
 
 # Excepciones: `excepcion <crate[/modulo]> <limite> <caduca AAAA-MM-DD> <motivo>`. Al caducar, error.
-excepcion rsm-webapi-core      36000  2027-06-30  segunda ronda de la division de webapi (docs/DIVISION-DE-CRATES.md)
-excepcion rsm-js               40000  2027-06-30  division propuesta en docs/DIVISION-DE-CRATES.md
+excepcion rsm-webapi-core      36000  2027-06-30  segunda ronda de la division de webapi (docs/CRATE-SPLIT.md)
+excepcion rsm-js               40000  2027-06-30  division propuesta en docs/CRATE-SPLIT.md
 excepcion rsm-js/builtins       9500  2027-06-30  partir por familias de builtins al dividir rsm-js
 excepcion rsmium/app            8500  2027-06-30  interfaz y orquestacion; partir con rsmium
 excepcion rsm-webgl/glsl        8000  2027-06-30  compilador GLSL propio; candidato a crate aparte

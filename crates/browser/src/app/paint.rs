@@ -719,7 +719,9 @@ impl BrowserWindow {
             p.shadow(r, 10.0, 18.0, t.shadow);
             p.rrect(r, 10.0, t.menu);
             p.hit(r, Hit::Overlay);
-            let title = s::page_says(&d.origin);
+            // El de salida es del navegador: su titulo va en `origin` (ver `leave`).
+            let leave = d.kind == rsm_protocol::DialogKind::BeforeUnload;
+            let title = if leave { d.origin.clone() } else { s::page_says(&d.origin) };
             p.text_in(&title, Rect::new(r.x + 24.0, r.y + 16.0, w - 48.0, 24.0), 15.0, t.text, true, Align::Left);
             let mut y = r.y + 50.0;
             for line in lines.iter().take(12) {
@@ -741,9 +743,16 @@ impl BrowserWindow {
                 p.hit(f, Hit::DialogField);
             }
             let by = r.bottom() - 48.0;
-            self.button(p, t, Rect::new(r.right() - 24.0 - 90.0, by, 90.0, 34.0), s::OK, Hit::DialogOk, true);
+            let reload = leave && d.origin == **s::LEAVE_RELOAD_TITLE;
+            let ok = match leave {
+                true if reload => s::LEAVE_RELOAD,
+                true => s::LEAVE,
+                false => s::OK,
+            };
+            let ow = if reload { 140.0 } else { 90.0 };
+            self.button(p, t, Rect::new(r.right() - 24.0 - ow, by, ow, 34.0), ok, Hit::DialogOk, true);
             if d.kind != rsm_protocol::DialogKind::Alert {
-                self.button(p, t, Rect::new(r.right() - 24.0 - 190.0, by, 92.0, 34.0), s::CANCEL, Hit::DialogCancel, false);
+                self.button(p, t, Rect::new(r.right() - 24.0 - ow - 100.0, by, 92.0, 34.0), s::CANCEL, Hit::DialogCancel, false);
             }
         } else if tab.hung {
             let r = Rect::new(x, c.y + 12.0, w, 128.0);

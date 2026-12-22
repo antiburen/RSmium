@@ -1,22 +1,22 @@
 # rsm-anim
 
-Transiciones y animaciones CSS del motor, y las de `Element.animate()` que le pasa `rsm-webapi`
-(`ScriptAnimation`): estado por elemento, interpolacion de valores y lo que hay que aplicar en cada
-instante. Salio de `rsm-engine` (`src/anim.rs`, docs/DIVISION-DE-CRATES.md); el motor lo usa como
-`crate::anim` y reexporta su limite en `rsm_engine::limits`.
+The engine's CSS transitions and animations, plus the `Element.animate()` ones that `rsm-webapi` hands it
+(`ScriptAnimation`): per-element state, value interpolation and what has to be applied at each
+instant. Split out of `rsm-engine` (`src/anim.rs`, docs/CRATE-SPLIT.md); the engine uses it as
+`crate::anim` and re-exports its limit in `rsm_engine::limits`.
 
-## Dependencias permitidas
-`rsm-css`, `rsm-dom`, `rsm-webapi-host` (en pruebas, `rsm-html`). Prohibido llegar, ni indirectamente, a
-JavaScript, a la API web ni a la red (`prohibido rsm-anim` en `pruebas/capas.txt`).
+## Allowed dependencies
+`rsm-css`, `rsm-dom`, `rsm-webapi-host` (in tests, `rsm-html`). It must not reach, not even indirectly,
+JavaScript, the web API or the network (`prohibido rsm-anim` in `pruebas/capas.txt`).
 
-## Interfaz publica
-`limits` (`MAX_ANIMATIONS`, reexportado por `rsm_engine::limits`). `anim` es interno del motor.
+## Public interface
+`limits` (`MAX_ANIMATIONS`, re-exported by `rsm_engine::limits`). `anim` is internal to the engine.
 
-## Invariantes de seguridad
-- Hojas y scripts hostiles: como mucho `MAX_ANIMATIONS` (2 000) animaciones y transiciones en curso.
+## Security invariants
+- Hostile style sheets and scripts: at most `MAX_ANIMATIONS` (2,000) running animations and transitions.
 
-## Como probarlo
-`cargo test -p rsm-anim`; por `rsm-engine` y la suite `wpt-engine` (`web-animations`).
+## How to test
+`cargo test -p rsm-anim`; through `rsm-engine` and the `wpt-engine` suite (`web-animations`).
 
-## Archivos clave
+## Key files
 `src/anim.rs`, `src/limits.rs`.

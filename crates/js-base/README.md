@@ -1,27 +1,27 @@
 # rsm-js-base
 
-Base del motor JavaScript: el valor de 8 bytes (NaN-boxing sin `unsafe`) con sus identificadores y
-claves de propiedad, cadenas Latin-1/UTF-16, conversion entre numeros y texto (`Number.prototype.toString`,
-`toFixed`, `toExponential`...), enteros grandes de `BigInt` y tablas de Unicode (categorias, mayusculas,
-normalizacion). Salio de `rsm-js` (docs/DIVISION-DE-CRATES.md); los integradores siguen usando `rsm-js`.
+Base of the JavaScript engine: the 8-byte value (NaN-boxing without `unsafe`) with its identifiers and
+property keys, Latin-1/UTF-16 strings, number-to-text conversion (`Number.prototype.toString`,
+`toFixed`, `toExponential`...), big integers for `BigInt` and Unicode tables (categories, case mapping,
+normalization). Split out of `rsm-js` (docs/CRATE-SPLIT.md); embedders keep using `rsm-js`.
 
-## Dependencias permitidas
-Ninguna (solo `std`).
+## Allowed dependencies
+None (only `std`).
 
-## Interfaz publica
-- `value::Value`, reexportado como `rsm_js::Value`.
-- El resto es interno de rsm-js (`#[doc(hidden)]`): identificadores del heap, `PropKey`, `Str`,
-  `Big`, `numconv`, `unicode` y la macro `ids!`.
+## Public interface
+- `value::Value`, re-exported as `rsm_js::Value`.
+- The rest is internal to rsm-js (`#[doc(hidden)]`): heap identifiers, `PropKey`, `Str`,
+  `Big`, `numconv`, `unicode` and the `ids!` macro.
 
-## Invariantes de seguridad
-- Un `Value` es un indice comprobado, no un puntero: uno caducado o fabricado no compromete la
-  memoria, como mucho se refiere a otro objeto.
-- Las conversiones y la aritmetica de `BigInt` estan acotadas (`MAX_LIMBS`); nunca un panico por
-  entrada de la pagina.
+## Security invariants
+- A `Value` is a checked index, not a pointer: a stale or forged one does not compromise
+  memory; at worst it refers to another object.
+- `BigInt` conversions and arithmetic are bounded (`MAX_LIMBS`); never a panic caused by
+  page input.
 
-## Como probarlo
-`cargo test -p rsm-js-base`; las pruebas de integracion y test262 siguen en `rsm-js`.
+## How to test
+`cargo test -p rsm-js-base`; the integration tests and test262 remain in `rsm-js`.
 
-## Archivos clave
-`src/value.rs`, `src/strings.rs`, `src/numconv.rs`, `src/bigint.rs`, `src/unicode.rs`. Generado:
+## Key files
+`src/value.rs`, `src/strings.rs`, `src/numconv.rs`, `src/bigint.rs`, `src/unicode.rs`. Generated:
 `src/unicode_data.rs`.

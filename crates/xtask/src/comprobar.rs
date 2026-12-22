@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::Instant;
 
-/// Unico crate con `unsafe` (NORMAS, regla 3).
+/// Unico crate con `unsafe` (RULES, regla 3).
 const CRATE_UNSAFE: &str = "crates/sys/";
 
 /// Lineas a partir de las que un archivo merece partirse (aviso).
@@ -175,7 +175,7 @@ pub fn comprobar_archivo(rel: &str, bytes: &[u8], vetadas: &[String]) -> Vec<Pro
         let codigo = rust::solo_codigo(&texto);
         if !rel.starts_with(CRATE_UNSAFE) {
             for p in rust::palabras(&codigo, "unsafe") {
-                out.push(error(rel, rust::linea_de(&codigo, p), "unsafe", "`unsafe` fuera de crates/sys (NORMAS, regla 3)".into()));
+                out.push(error(rel, rust::linea_de(&codigo, p), "unsafe", "`unsafe` fuera de crates/sys (RULES, regla 3)".into()));
             }
             for p in rust::palabras(&codigo, "unsafe_code") {
                 let linea = codigo[..p].rsplit('\n').next().unwrap_or("").to_string() + codigo[p..].split('\n').next().unwrap_or("");
@@ -204,7 +204,7 @@ pub fn comprobar_manifiesto(rel: &str, texto: &str) -> Vec<Problema> {
         let ws = d.campo("workspace") == Some(&Valor::Bool(true));
         let externa = ["git", "registry", "registry-index", "branch", "tag", "rev"].iter().any(|k| d.campo(k).is_some());
         if externa || (!ruta && !ws) {
-            out.push(error(rel, d.linea, "dependencias", format!("`{}` no es una dependencia por ruta (NORMAS, regla 1)", d.alias)));
+            out.push(error(rel, d.linea, "dependencias", format!("`{}` no es una dependencia por ruta (RULES, regla 1)", d.alias)));
         }
     }
     for x in &e {

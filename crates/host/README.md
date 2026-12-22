@@ -1,33 +1,33 @@
 # rsm-host
 
-Broker del navegador: orquesta los renderers (uno por sitio) y los procesos de medios y de GPU, hace de
-intermediario de red (cookies, CORS, politicas), y gestiona marcos, puertos, sockets, fuentes, WebGL,
-almacenamiento e IndexedDB del navegador (`idb`). Salio de `rsmium` (`src/host/`, `src/idb.rs`,
-`src/inbox.rs`; docs/DIVISION-DE-CRATES.md); `rsmium` lo reexporta como `rsmium::host`, `rsmium::idb` y
+The browser's broker: it orchestrates the renderers (one per site) and the media and GPU processes, acts as
+network broker (cookies, CORS, policies), and manages frames, ports, sockets, fonts, WebGL,
+storage and the browser-side IndexedDB (`idb`). Split out of `rsmium` (`src/host/`, `src/idb.rs`,
+`src/inbox.rs`; docs/CRATE-SPLIT.md); `rsmium` re-exports it as `rsmium::host`, `rsmium::idb` and
 `rsmium::inbox`.
 
-## Dependencias permitidas
+## Allowed dependencies
 `rsm-sys`, `rsm-url`, `rsm-net`, `rsm-protocol`, `rsm-media`, `rsm-idb`, `rsm-gfx`, `rsm-text`,
-`rsm-webgl`, `rsm-webapi` (solo `validate_message` y el extractor e inyector de IndexedDB), `rsm-strings`,
-`rsm-profile`, y los contratos de arranque de `rsm-mediaproc` y `rsm-gpuproc`. Prohibido llegar, ni
-indirectamente, al renderer o al motor de paginas (`prohibido rsm-host` en `pruebas/capas.txt`).
+`rsm-webgl`, `rsm-webapi` (only `validate_message` and the IndexedDB extractor and injector), `rsm-strings`,
+`rsm-profile`, and the startup contracts of `rsm-mediaproc` and `rsm-gpuproc`. It must not reach, not even
+indirectly, the renderer or the page engine (`prohibido rsm-host` in `pruebas/capas.txt`).
 
-## Interfaz publica
-`host` (el `Host` del navegador y sus tipos), `idb` (`IdbHub`) e `inbox`, para `rsmium`.
+## Public interface
+`host` (the browser's `Host` and its types), `idb` (`IdbHub`) and `inbox`, for `rsmium`.
 
-## Invariantes de seguridad
-- Todo lo que llega de un renderer se valida antes de usarlo (mensajes, URL, permisos); un mensaje no
-  permitido cierra el renderer (`GoneReason::Killed`).
-- La red solo sale del broker; los renderers piden y el broker decide (origen, cookies, CORS).
-- Los ganchos de prueba (`pruebas`) solo existen con esa feature, que solo activan las pruebas de
-  `rsmium`; el binario normal no los lleva.
+## Security invariants
+- Everything that comes from a renderer is validated before use (messages, URLs, permissions); a
+  disallowed message shuts down the renderer (`GoneReason::Killed`).
+- The network is only reached from the broker; renderers ask and the broker decides (origin, cookies, CORS).
+- The test hooks (`pruebas`) only exist with that feature, which only `rsmium`'s tests
+  enable; the normal binary does not include them.
 
-## Como probarlo
-`cargo test -p rsm-host`; el broker entero, por `rsmium`: `cargo test -p rsmium` (`frames`, `processes`,
+## How to test
+`cargo test -p rsm-host`; the whole broker, through `rsmium`: `cargo test -p rsmium` (`frames`, `processes`,
 `idb`, `media`, `gpu`, `webgl`...).
 
-## Archivos clave
-`src/host/mod.rs` (procesos y paginas), `src/frames.rs` (marcos, puertos, acceso al almacenamiento),
-`src/network/` (intermediario de red, sockets, scripts), `src/playback/` (medios y mezcla),
-`src/graphics/` (GPU, WebGL, vsync), `src/embed.rs`, `src/idb.rs`, `src/inbox.rs`. Los modulos
-publicos siguen en sus rutas de siempre (`host::gpu`, `host::media`, `host::broker`...).
+## Key files
+`src/host/mod.rs` (processes and pages), `src/frames.rs` (frames, ports, storage access),
+`src/network/` (network broker, sockets, scripts), `src/playback/` (media and mixing),
+`src/graphics/` (GPU, WebGL, vsync), `src/embed.rs`, `src/idb.rs`, `src/inbox.rs`. The public
+modules keep their usual paths (`host::gpu`, `host::media`, `host::broker`...).

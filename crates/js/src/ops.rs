@@ -18,6 +18,16 @@ pub(crate) fn num_mod(a: f64, b: f64) -> f64 {
     if b.is_infinite() && a.is_finite() {
         return a;
     }
+    // Enteros exactos (lo habitual): resto entero, mucho mas barato que fmod. El signo es el
+    // del dividendo, como en fmod, y un cero con dividendo negativo es -0.
+    const EXACT: f64 = 9_007_199_254_740_992.0;
+    if a.abs() <= EXACT && b.abs() <= EXACT {
+        let (i, j) = (a as i64, b as i64);
+        if i as f64 == a && j as f64 == b && j != 0 {
+            let r = i % j;
+            return if r == 0 && a.is_sign_negative() { -0.0 } else { r as f64 };
+        }
+    }
     // `%` de Rust es fmod: conserva el signo del dividendo.
     a % b
 }

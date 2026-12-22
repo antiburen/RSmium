@@ -1,24 +1,24 @@
 # rsm-profile
 
-Perfil del navegador, solo para el broker: carpeta y archivos del perfil cifrados, `localStorage`
-particionado, contrasenas y direcciones guardadas (con su importacion CSV y el generador), descargas e
-idioma de la interfaz. Salio de `rsmium` (docs/DIVISION-DE-CRATES.md); `rsmium` reexporta cada modulo con
-su nombre de siempre (`rsmium::profile`, `rsmium::storage`, `rsmium::passwords`...).
+The browser profile, for the broker only: the encrypted profile folder and files, partitioned
+`localStorage`, saved passwords and addresses (with CSV import and the generator), downloads and
+interface language. Split out of `rsmium` (docs/CRATE-SPLIT.md); `rsmium` re-exports each module under
+its usual name (`rsmium::profile`, `rsmium::storage`, `rsmium::passwords`...).
 
-## Dependencias permitidas
-`rsm-sys`, `rsm-url`, `rsm-protocol`. Prohibido llegar, ni indirectamente, al renderer, al motor o a la
-API web (`prohibido rsm-profile` en `pruebas/capas.txt`): los datos del perfil no se enlazan con codigo
-que procese paginas.
+## Allowed dependencies
+`rsm-sys`, `rsm-url`, `rsm-protocol`. It must not reach, even indirectly, the renderer, the engine or the
+web API (`prohibido rsm-profile` in `pruebas/capas.txt`): profile data is never linked with code
+that processes pages.
 
-## Interfaz publica
-`profile`, `storage`, `passwords`, `downloads`, `locale` (los usa `rsmium`).
+## Public interface
+`profile`, `storage`, `passwords`, `downloads`, `locale` (used by `rsmium`).
 
-## Invariantes de seguridad
-- Todo salvo los ajustes va cifrado con DPAPI y la escritura es atomica (`src/profile.rs`); en
-  incognito no se escribe el perfil.
+## Security invariants
+- Everything except the settings is encrypted with DPAPI and writes are atomic (`src/profile.rs`); in
+  incognito the profile is not written.
 
-## Como probarlo
-`cargo test -p rsm-profile`; por `rsmium`: `cargo test -p rsmium` (`autofill`...).
+## How to test
+`cargo test -p rsm-profile`; through `rsmium`: `cargo test -p rsmium` (`autofill`...).
 
-## Archivos clave
+## Key files
 `src/profile.rs`, `src/storage.rs`, `src/passwords/store.rs`, `src/downloads.rs`, `src/locale.rs`.

@@ -255,6 +255,7 @@ impl TreeBuilder {
         // Puntero de formulario: el `form` mas cercano subiendo desde el contexto.
         let mut node = Some(context);
         while let Some(n) = node {
+            crate::work::add(1);
             if doc.element(n).is_some_and(|e| e.is_html("form")) {
                 self.form = Some(n);
                 break;
@@ -295,7 +296,7 @@ impl TreeBuilder {
         }
         if e.is(N::Option)
             && !self.selects.is_empty()
-            && let Some(sel) = self.stack.iter().rev().find(|x| x.is(N::Select))
+            && let Some(sel) = crate::work::counted(&self.stack).rev().find(|x| x.is(N::Select))
         {
             self.closed_options.push((e.id, sel.id));
         }
@@ -305,6 +306,7 @@ impl TreeBuilder {
     /// con `selectedcontent`, se copia su contenido alli.
     fn update_selected_content(&mut self, doc: &mut Document) {
         for (option, select) in std::mem::take(&mut self.closed_options) {
+            crate::work::add(1);
             let Some((content, selected)) = self.selects.get_mut(&select) else { continue };
             let explicit = doc.attr(option, "selected").is_some();
             if !explicit && selected.is_some() {
@@ -313,10 +315,12 @@ impl TreeBuilder {
             *selected = Some(option);
             let content = *content;
             while let Some(c) = doc.get(content).and_then(|n| n.first_child()) {
+                crate::work::add(1);
                 doc.free_subtree(c);
             }
             let kids: Vec<NodeId> = doc.children(option).collect();
             for k in kids {
+                crate::work::add(1);
                 let copy = clone_subtree(doc, k);
                 if doc.append(content, copy).is_err() {
                     doc.free_subtree(copy);
@@ -339,7 +343,7 @@ impl TreeBuilder {
     }
 
     fn remove_node(&mut self, id: NodeId) {
-        if let Some(i) = self.stack.iter().rposition(|e| e.id == id) {
+        if let Some(i) = crate::work::counted(&self.stack).rposition(|e| e.id == id) {
             self.remove_at(i);
         }
     }
@@ -369,8 +373,9 @@ impl TreeBuilder {
     }
 
     fn pop_until(&mut self, pred: impl Fn(&Entry) -> bool) {
-        let Some(i) = self.stack.iter().rposition(pred) else { return };
+        let Some(i) = crate::work::counted(&self.stack).rposition(pred) else { return };
         while self.stack.len() > i {
+            crate::work::add(1);
             self.pop();
         }
     }
@@ -382,7 +387,8 @@ impl TreeBuilder {
     }
 
     fn in_scope_by(&self, pred: impl Fn(&Entry) -> bool, scope: Scope) -> bool {
-        for e in self.stack.iter().rev() {
+        for e in crate::work::counted(&self.stack).rev() {
+            crate::work::add(1);
             if pred(e) {
                 return true;
             }
@@ -410,6 +416,7 @@ impl TreeBuilder {
 
     fn generate_implied(&mut self, except: Option<N>) {
         while let Some(e) = self.current() {
+            crate::work::add(1);
             let implied = e.is_any(&[N::Dd, N::Dt, N::Li, N::Optgroup, N::Option, N::P, N::Rb, N::Rp, N::Rt, N::Rtc]);
             if !implied || except.is_some_and(|x| e.is(x)) {
                 break;
@@ -420,6 +427,7 @@ impl TreeBuilder {
 
     fn generate_implied_thoroughly(&mut self) {
         while let Some(e) = self.current() {
+            crate::work::add(1);
             if !e.is_any(&[
                 N::Caption,
                 N::Colgroup,
@@ -459,6 +467,7 @@ impl TreeBuilder {
 
     fn clear_to_context(&mut self, keep: &[N]) {
         while let Some(e) = self.current() {
+            crate::work::add(1);
             if e.is_any(keep) || e.is_any(&[N::Template, N::Html]) || self.stack.len() <= 1 {
                 break;
             }
@@ -469,6 +478,7 @@ impl TreeBuilder {
     fn reset_insertion_mode(&mut self) {
         let mut i = self.stack.len();
         while i > 0 {
+            crate::work::add(1);
             i -= 1;
             let last = i == 0;
             let node = if last { self.context.as_ref().unwrap_or(&self.stack[0]) } else { &self.stack[i] };
@@ -514,7 +524,7 @@ impl TreeBuilder {
         let t = &self.stack[idx];
         let (mut parent, mut reference) = (t.id, None);
         if self.foster && t.is_any(&[N::Table, N::Tbody, N::Tfoot, N::Thead, N::Tr]) {
-            match self.stack.iter().rposition(|e| e.is(N::Template) || e.is(N::Table)) {
+            match crate::work::counted(&self.stack).rposition(|e| e.is(N::Template) || e.is(N::Table)) {
                 None => parent = self.stack[0].id,
                 Some(i) if self.stack[i].is(N::Template) => parent = self.stack[i].id,
                 Some(i) => {
@@ -558,6 +568,7 @@ impl TreeBuilder {
         let mut el = Element::new(ns, tag.name.as_str());
         el.attributes.reserve(tag.attrs.len());
         for a in &tag.attrs {
+            crate::work::add(1);
             let (prefix, local) = if ns == Namespace::Html {
                 (None, a.name.as_str())
             } else {
@@ -614,12 +625,14 @@ impl TreeBuilder {
     fn insert_element(&mut self, doc: &mut Document, tag: &Tag, ns: Namespace) -> NodeId {
         self.flush_text(doc);
         for t in std::mem::take(&mut self.finished_shadow_templates) {
+            crate::work::add(1);
             if let Some(e) = doc.element_mut(t) {
                 e.template_contents = None;
             }
             doc.free_subtree(t);
         }
         while self.stack.len() >= MAX_DEPTH {
+            crate::work::add(1);
             self.pop();
         }
         let (id, entry) = self.create_element(doc, tag, ns);
@@ -640,7 +653,7 @@ impl TreeBuilder {
         }
         if ns == Namespace::Html
             && tag.name == "selectedcontent"
-            && let Some(sel) = self.stack.iter().rev().find(|x| x.is(N::Select))
+            && let Some(sel) = crate::work::counted(&self.stack).rev().find(|x| x.is(N::Select))
             && doc.attr(sel.id, "multiple").is_none()
         {
             self.selects.entry(sel.id).or_insert((id, None));
@@ -737,7 +750,8 @@ impl TreeBuilder {
     fn add_missing_attrs(doc: &mut Document, id: NodeId, tag: &Tag) {
         let Some(e) = doc.element_mut(id) else { return };
         for a in &tag.attrs {
-            if !e.attributes.iter().any(|x| x.prefix.is_none() && x.name == *a.name.as_str()) {
+            crate::work::add(1);
+            if !crate::work::counted(&e.attributes).any(|x| x.prefix.is_none() && x.name == *a.name.as_str()) {
                 e.attributes.push(Attribute::new(a.name.as_str(), &a.value));
             }
         }
@@ -754,9 +768,10 @@ impl TreeBuilder {
 
     fn push_af(&mut self, id: NodeId, tag: &Tag) {
         // Arca de Noe: como mucho tres iguales desde la ultima marca.
-        let start = self.af.iter().rposition(|f| matches!(f, Fmt::Marker)).map_or(0, |i| i + 1);
+        let start = crate::work::counted(&self.af).rposition(|f| matches!(f, Fmt::Marker)).map_or(0, |i| i + 1);
         let mut same = Vec::new();
-        for (i, f) in self.af.iter().enumerate().skip(start) {
+        for (i, f) in crate::work::counted(&self.af).enumerate().skip(start) {
+            crate::work::add(1);
             if let Fmt::El { tag: t, .. } = f
                 && t.name == tag.name
                 && same_attrs(&t.attrs, &tag.attrs)
@@ -782,6 +797,7 @@ impl TreeBuilder {
 
     fn clear_af_to_marker(&mut self) {
         while let Some(f) = self.af.pop() {
+            crate::work::add(1);
             if matches!(f, Fmt::Marker) {
                 break;
             }
@@ -789,7 +805,7 @@ impl TreeBuilder {
     }
 
     fn af_index(&self, id: NodeId) -> Option<usize> {
-        self.af.iter().rposition(|f| matches!(f, Fmt::El { id: x, .. } if *x == id))
+        crate::work::counted(&self.af).rposition(|f| matches!(f, Fmt::El { id: x, .. } if *x == id))
     }
 
     fn reconstruct(&mut self, doc: &mut Document) {
@@ -799,12 +815,14 @@ impl TreeBuilder {
         }
         let mut i = last;
         while i > 0 {
+            crate::work::add(1);
             if self.af_contains_in_stack(i - 1) {
                 break;
             }
             i -= 1;
         }
         while i < self.af.len() {
+            crate::work::add(1);
             if self.stack.len() >= MAX_DEPTH {
                 return;
             }
@@ -830,12 +848,13 @@ impl TreeBuilder {
             return true;
         }
         for _ in 0..8 {
-            let marker = self.af.iter().rposition(|f| matches!(f, Fmt::Marker)).map_or(0, |i| i + 1);
+            crate::work::add(1);
+            let marker = crate::work::counted(&self.af).rposition(|f| matches!(f, Fmt::Marker)).map_or(0, |i| i + 1);
             let Some(fi) = (marker..self.af.len()).rev().find(|&i| matches!(&self.af[i], Fmt::El { tag, .. } if tag.name == subject)) else {
                 return false;
             };
             let Fmt::El { id: fe, tag: fe_tag } = self.af[fi].clone() else { return false };
-            let Some(fe_idx) = self.stack.iter().rposition(|e| e.id == fe) else {
+            let Some(fe_idx) = crate::work::counted(&self.stack).rposition(|e| e.id == fe) else {
                 self.af.remove(fi);
                 return true;
             };
@@ -844,6 +863,7 @@ impl TreeBuilder {
             }
             let Some(fb_idx) = (fe_idx + 1..self.stack.len()).find(|&i| self.stack[i].is_special()) else {
                 while self.stack.len() > fe_idx {
+                    crate::work::add(1);
                     self.pop();
                 }
                 self.af.remove(fi);
@@ -893,13 +913,14 @@ impl TreeBuilder {
                 last_node = new_id;
             }
             // Insertar el ultimo nodo en el lugar apropiado con el ancestro comun como destino.
-            let common_now = self.stack.iter().rposition(|e| e.id == common_id);
+            let common_now = crate::work::counted(&self.stack).rposition(|e| e.id == common_id);
             let loc = self.place(doc, common_now);
             doc.detach(last_node);
             let _ = self.insert_node_at(doc, last_node, loc);
             // Nuevo elemento para el de formato, con los hijos del bloque mas lejano.
             let (new_id, entry) = self.create_element(doc, &fe_tag, Namespace::Html);
             while let Some(c) = doc.get(fb).and_then(|n| n.first_child()) {
+                crate::work::add(1);
                 if doc.append(new_id, c).is_err() {
                     doc.detach(c);
                 }
@@ -917,7 +938,7 @@ impl TreeBuilder {
             let bookmark = bookmark.min(self.af.len());
             self.af.insert(bookmark, Fmt::El { id: new_id, tag: fe_tag });
             self.remove_node(fe);
-            if let Some(fb_pos) = self.stack.iter().rposition(|e| e.id == fb) {
+            if let Some(fb_pos) = crate::work::counted(&self.stack).rposition(|e| e.id == fb) {
                 if entry.ns == Namespace::Html {
                     self.counts[entry.local as usize] += 1;
                 }
@@ -1289,7 +1310,7 @@ impl TreeBuilder {
             return;
         }
         // La plantilla de un Shadow DOM declarativo no queda en el arbol: se libera sin su contenido.
-        if let Some(top) = self.stack.iter().rev().find(|e| e.is(N::Template)).map(|e| e.id)
+        if let Some(top) = crate::work::counted(&self.stack).rev().find(|e| e.is(N::Template)).map(|e| e.id)
             && self.shadow_templates.last() == Some(&top)
         {
             self.shadow_templates.pop();
@@ -1472,6 +1493,7 @@ impl TreeBuilder {
                     let body = self.stack[1].id;
                     doc.detach(body);
                     while self.stack.len() > 1 {
+                        crate::work::add(1);
                         self.pop();
                     }
                     self.insert_html(doc, &t);
@@ -1535,6 +1557,7 @@ impl TreeBuilder {
                 let targets: &[N] = if n == N::Li { &[N::Li] } else { &[N::Dd, N::Dt] };
                 let mut i = self.stack.len();
                 while i > 0 {
+                    crate::work::add(1);
                     i -= 1;
                     let e = &self.stack[i];
                     if e.is_any(targets) {
@@ -1565,8 +1588,8 @@ impl TreeBuilder {
                 self.frameset_ok = false;
             }
             N::A => {
-                let marker = self.af.iter().rposition(|f| matches!(f, Fmt::Marker)).map_or(0, |i| i + 1);
-                let existing = self.af[marker..].iter().rev().find_map(|f| match f {
+                let marker = crate::work::counted(&self.af).rposition(|f| matches!(f, Fmt::Marker)).map_or(0, |i| i + 1);
+                let existing = crate::work::counted(&self.af[marker..]).rev().find_map(|f| match f {
                     Fmt::El { id, tag } if tag.name == "a" => Some(*id),
                     _ => None,
                 });
@@ -1840,12 +1863,14 @@ impl TreeBuilder {
         let name = Atom::new(&t.name);
         let mut i = self.stack.len();
         while i > 0 {
+            crate::work::add(1);
             i -= 1;
             let e = &self.stack[i];
             if e.ns == Namespace::Html && e.name == name {
                 let local = e.local;
                 self.generate_implied(Some(local));
                 while self.stack.len() > i {
+                    crate::work::add(1);
                     self.pop();
                 }
                 return;
@@ -2491,6 +2516,7 @@ impl TreeBuilder {
                     }
                     if self.stack[i].name.as_str().eq_ignore_ascii_case(&t.name) {
                         while self.stack.len() > i {
+                            crate::work::add(1);
                             self.pop();
                         }
                         return None;
@@ -2508,6 +2534,7 @@ impl TreeBuilder {
 
     fn foreign_breakout(&mut self, doc: &mut Document, token: Token) -> Option<Token> {
         while let Some(e) = self.current() {
+            crate::work::add(1);
             if e.ns == Namespace::Html || e.is_mathml_text_ip() || e.is_html_ip() {
                 break;
             }
@@ -2539,8 +2566,10 @@ fn clone_subtree(doc: &mut Document, top: NodeId) -> NodeId {
     let root = copy_one(doc, top);
     let mut stack = vec![(top, root)];
     while let Some((src, dst)) = stack.pop() {
+        crate::work::add(1);
         let kids: Vec<NodeId> = doc.children(src).collect();
         for k in kids {
+            crate::work::add(1);
             let c = copy_one(doc, k);
             let _ = doc.append(dst, c);
             stack.push((k, c));
@@ -2560,7 +2589,7 @@ fn entry_for(id: NodeId, e: &Element) -> Entry {
 }
 
 fn same_attrs(a: &[Attr], b: &[Attr]) -> bool {
-    a.len() == b.len() && a.iter().all(|x| b.iter().any(|y| y.name == x.name && y.value == x.value))
+    a.len() == b.len() && crate::work::counted(a).all(|x| crate::work::counted(b).any(|y| y.name == x.name && y.value == x.value))
 }
 
 fn breaks_out(t: &Tag) -> bool {
@@ -2575,6 +2604,7 @@ fn breaks_out(t: &Tag) -> bool {
 
 fn adjust_mathml_attrs(t: &mut Tag) {
     for a in &mut t.attrs {
+        crate::work::add(1);
         if a.name == "definitionurl" {
             a.name = "definitionURL".to_owned();
         }
@@ -2583,6 +2613,7 @@ fn adjust_mathml_attrs(t: &mut Tag) {
 
 fn adjust_svg_attrs(t: &mut Tag) {
     for a in &mut t.attrs {
+        crate::work::add(1);
         if let Some(n) = adjust_svg_attr(&a.name) {
             a.name = n.to_owned();
         }
@@ -2597,6 +2628,7 @@ pub(crate) fn charset_from_content(s: &str) -> Option<&str> {
         let rel = find_ci(&b[pos..], b"charset")?;
         pos += rel + 7;
         while pos < b.len() && is_ws(b[pos] as char) {
+            crate::work::add(1);
             pos += 1;
         }
         if b.get(pos) != Some(&b'=') {
@@ -2604,6 +2636,7 @@ pub(crate) fn charset_from_content(s: &str) -> Option<&str> {
         }
         pos += 1;
         while pos < b.len() && is_ws(b[pos] as char) {
+            crate::work::add(1);
             pos += 1;
         }
         return match b.get(pos)? {

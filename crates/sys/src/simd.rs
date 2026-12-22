@@ -1,5 +1,5 @@
 //! SIMD seguro para el resto de crates: la unica via permitida para usar intrinsecas x86
-//! (ver `docs/NORMAS.md`).
+//! (ver `docs/RULES.md`).
 //!
 //! Rust exige `unsafe` para entrar en una funcion `#[target_feature]` desde una que no la tiene
 //! y para cargar o guardar vectores por puntero. Este modulo encierra las dos cosas:

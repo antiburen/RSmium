@@ -5,6 +5,7 @@
 
 use crate::compile::{Code, HKind, NONE, Side};
 use crate::ins::{Cold, Ins};
+use crate::simd;
 use crate::store::{FUEL_CHECK, Frame, FuncInst, Host, MAX_FRAMES, MAX_STACK_SLOTS, Store, Trap, TrapKind, Val, slots};
 use crate::types;
 
@@ -102,10 +103,12 @@ fn ix(x: u32) -> usize {
     (x as usize) & (FRAME_WINDOW - 1)
 }
 
+// Las trampas son el camino frio: asi el compilador deja en registros lo que usa el despacho.
 macro_rules! trap {
-    ($k:ident) => {
-        return Err(Trap::new(TrapKind::$k))
-    };
+    ($k:ident) => {{
+        std::hint::cold_path();
+        return Err(Trap::new(TrapKind::$k));
+    }};
 }
 
 // ---------- flotantes con la semantica de WebAssembly ----------
@@ -196,12 +199,8 @@ macro_rules! imm64 {
 macro_rules! load {
     ($r:ident, $mem:ident, $m:expr, $n:literal) => {{
         let ea = ($r[ix($m.a)] as u32 as usize) + $m.off as usize;
-        match $mem.get(ea..ea + $n) {
-            Some(b) => {
-                let mut a = [0u8; $n];
-                a.copy_from_slice(b);
-                a
-            }
+        match $mem.get(ea..ea + $n).and_then(|b| <[u8; $n]>::try_from(b).ok()) {
+            Some(a) => a,
             None => trap!(MemoryOutOfBounds),
         }
     }};
@@ -211,11 +210,189 @@ macro_rules! store {
     ($r:ident, $mem:ident, $m:expr, $bytes:expr) => {{
         let ea = ($r[ix($m.a)] as u32 as usize) + $m.off as usize;
         let b = $bytes;
-        match $mem.get_mut(ea..ea + b.len()) {
-            Some(d) => d.copy_from_slice(&b),
+        match $mem.get_mut(ea..ea + b.len()).and_then(|d| <&mut [u8; _]>::try_from(d).ok()) {
+            Some(d) => *d = b,
             None => trap!(MemoryOutOfBounds),
         }
     }};
+}
+
+/// Las operaciones de `Ins::Conv` (fuera del bucle de despacho: son poco frecuentes).
+#[inline(never)]
+fn conv(k: u8, x: u64) -> u64 {
+    match k {
+        0 => {
+            let a = <f32 as Get>::get(x);
+            Put::put(a.ceil())
+        }
+        1 => {
+            let a = <f32 as Get>::get(x);
+            Put::put(a.floor())
+        }
+        2 => {
+            let a = <f32 as Get>::get(x);
+            Put::put(a.trunc())
+        }
+        3 => {
+            let a = <f32 as Get>::get(x);
+            Put::put(a.round_ties_even())
+        }
+        4 => {
+            let a = <f32 as Get>::get(x);
+            Put::put(a.sqrt())
+        }
+        5 => {
+            let a = <f64 as Get>::get(x);
+            Put::put(a.ceil())
+        }
+        6 => {
+            let a = <f64 as Get>::get(x);
+            Put::put(a.floor())
+        }
+        7 => {
+            let a = <f64 as Get>::get(x);
+            Put::put(a.trunc())
+        }
+        8 => {
+            let a = <f64 as Get>::get(x);
+            Put::put(a.round_ties_even())
+        }
+        9 => {
+            let a = <f64 as Get>::get(x);
+            Put::put(a.sqrt())
+        }
+        10 => {
+            let a = <u32 as Get>::get(x);
+            Put::put(a as f32)
+        }
+        11 => {
+            let a = <i64 as Get>::get(x);
+            Put::put(a as f32)
+        }
+        12 => {
+            let a = <u64 as Get>::get(x);
+            Put::put(a as f32)
+        }
+        13 => {
+            let a = <f64 as Get>::get(x);
+            Put::put(a as f32)
+        }
+        14 => {
+            let a = <u32 as Get>::get(x);
+            Put::put(a as f64)
+        }
+        15 => {
+            let a = <i64 as Get>::get(x);
+            Put::put(a as f64)
+        }
+        16 => {
+            let a = <u64 as Get>::get(x);
+            Put::put(a as f64)
+        }
+        17 => {
+            let a = <f32 as Get>::get(x);
+            Put::put(a as f64)
+        }
+        18 => {
+            let a = <u64 as Get>::get(x);
+            Put::put(a as i8 as i64)
+        }
+        19 => {
+            let a = <u64 as Get>::get(x);
+            Put::put(a as i16 as i64)
+        }
+        20 => {
+            let a = <u64 as Get>::get(x);
+            Put::put(a as i32 as i64)
+        }
+        _ => x,
+    }
+}
+
+/// `Ins::Trunc`: flotante a entero; `k` 0-7 atrapan fuera de rango, 8-15 saturan.
+#[inline(never)]
+fn trunc(k: u8, x: u64) -> Result<u64, Trap> {
+    let f32v = || f32::get(x) as f64;
+    let f64v = || f64::get(x);
+    const I32: (f64, f64) = (-2147483649.0, 2147483648.0);
+    const U32: (f64, f64) = (-1.0, 4294967296.0);
+    const U64: (f64, f64) = (-1.0, 18446744073709551616.0);
+    Ok(match k {
+        0 => (trunc_check(f32v(), I32.0, I32.1)? as i32).put(),
+        1 => (trunc_check(f32v(), U32.0, U32.1)? as u32).put(),
+        2 => (trunc_check(f64v(), I32.0, I32.1)? as i32).put(),
+        3 => (trunc_check(f64v(), U32.0, U32.1)? as u32).put(),
+        4 => (trunc_check(f32v(), -9223373136366403584.0, 9223372036854775808.0)? as i64).put(),
+        5 => (trunc_check(f32v(), U64.0, U64.1)? as u64).put(),
+        6 => (trunc_check(f64v(), -9223372036854777856.0, 9223372036854775808.0)? as i64).put(),
+        7 => (trunc_check(f64v(), U64.0, U64.1)? as u64).put(),
+        8 => (f32::get(x) as i32).put(),
+        9 => (f32::get(x) as u32).put(),
+        10 => (f64::get(x) as i32).put(),
+        11 => (f64::get(x) as u32).put(),
+        12 => (f32::get(x) as i64).put(),
+        13 => (f32::get(x) as u64).put(),
+        14 => (f64::get(x) as i64).put(),
+        _ => (f64::get(x) as u64).put(),
+    })
+}
+
+/// Locales a cero de un marco nuevo en `base` (la pila ya alcanza).
+#[inline(always)]
+fn init_frame(stack: &mut [u64], base: usize, code: &Code) {
+    stack[base + code.param_slots as usize..base + code.local_slots as usize].fill(0);
+}
+
+/// Lee `N` bytes de la memoria en `ea`.
+#[inline(always)]
+fn load_n<const N: usize>(mem: &[u8], ea: usize) -> Option<[u8; N]> {
+    mem.get(ea..ea + N).and_then(|b| <[u8; N]>::try_from(b).ok())
+}
+
+/// `load_n` o la trampa (sin pasar por un `Result` con los bytes: su error arrastraria el valor
+/// cargado por la pila en cada carga).
+macro_rules! mload {
+    ($n:literal, $mem:expr, $ea:expr) => {
+        match load_n::<$n>($mem, $ea) {
+            Some(b) => b,
+            None => trap!(MemoryOutOfBounds),
+        }
+    };
+}
+
+/// Escribe los `N` bytes bajos de `imm` (extendido con ceros) en `a + off`.
+#[inline(always)]
+fn store_imm<const N: usize>(mem: &mut [u8], a: u64, off: u32, imm: u32) -> Result<(), Trap> {
+    let ea = (a as u32 as usize) + off as usize;
+    let bytes = (imm as u64).to_le_bytes();
+    match (mem.get_mut(ea..ea + N).and_then(|d| <&mut [u8; N]>::try_from(d).ok()), bytes.first_chunk::<N>()) {
+        (Some(d), Some(b)) => {
+            *d = *b;
+            Ok(())
+        }
+        _ => {
+            std::hint::cold_path();
+            Err(Trap::new(TrapKind::MemoryOutOfBounds))
+        }
+    }
+}
+
+/// Direccion de las cargas `LoadShl*`: `((a << sh) + imm)` en 32 bits, mas `off`.
+#[inline(always)]
+fn shl_imm_ea(a: u64, sh: u8, imm: u32, off: u32) -> usize {
+    (a as u32).wrapping_shl(sh as u32).wrapping_add(imm) as usize + off as usize
+}
+
+/// Direccion de las cargas fundidas con una suma: `b + (a << sh)` en 32 bits, mas `off`.
+#[inline(always)]
+fn add_ea(r: &[u64; FRAME_WINDOW], x: crate::ins::LA) -> usize {
+    (r[ix(x.b as u32)] as u32).wrapping_add((r[ix(x.a as u32)] as u32).wrapping_shl(x.sh as u32)) as usize + x.off as usize
+}
+
+/// Direccion de las cargas `...AddI`: `b + (a << sh) + off`, todo en 32 bits.
+#[inline(always)]
+fn add_imm_ea(r: &[u64; FRAME_WINDOW], x: crate::ins::LA) -> usize {
+    (r[ix(x.b as u32)] as u32).wrapping_add((r[ix(x.a as u32)] as u32).wrapping_shl(x.sh as u32)).wrapping_add(x.off) as usize
 }
 
 /// Resultado de buscar un manejador: (pc destino) o propagar al llamante.
@@ -331,7 +508,7 @@ impl Store {
         if stack.len() < end {
             stack.resize(end, 0);
         }
-        stack[base + code.param_slots as usize..base + code.local_slots as usize].fill(0);
+        init_frame(stack, base, code);
         self.frames.push(Frame { inst, func: idx, pc: 0, base: base as u32 });
         Ok(())
     }
@@ -396,21 +573,29 @@ impl Store {
     fn run_loop(&mut self, entry: usize, host: &mut dyn Host, stack: &mut Vec<u64>, mem_id: &mut u32, mem: &mut Vec<u8>) -> Result<(), Trap> {
         // Excepcion pendiente de desenrollar (indice) y su pc.
         let mut pending: Option<(u32, u32)> = None;
+        // Modulo de la instancia en curso: solo se vuelve a clonar (operacion atomica) al cambiar de
+        // instancia, no en cada llamada y retorno.
+        let mut cm_inst = usize::MAX;
+        let mut cm = None;
         'outer: loop {
             if let Some((exn, pc)) = pending.take()
                 && !self.unwind(entry, stack, exn, pc)
             {
                 return Err(Trap::new(TrapKind::Exception(exn)));
             }
-            let depth = self.frames.len();
+            let mut depth = self.frames.len();
             if depth <= entry {
                 return Ok(());
             }
-            let fr = self.frames[depth - 1];
+            let mut fr = self.frames[depth - 1];
             let inst_idx = fr.inst as usize;
-            let cm = self.instances[inst_idx].module.clone();
+            if cm_inst != inst_idx {
+                cm = Some(self.instances[inst_idx].module.clone());
+                cm_inst = inst_idx;
+            }
+            let Some(cm) = cm.as_deref() else { trap!(Unreachable) };
             let nimp = cm.module.num_imported_funcs;
-            let code = &cm.code[(fr.func - nimp) as usize];
+            let mut code = &cm.code[(fr.func - nimp) as usize];
             let want = self.instances[inst_idx].mems.first().copied().unwrap_or(NONE);
             if *mem_id != want {
                 if *mem_id != NONE {
@@ -421,10 +606,10 @@ impl Store {
                 }
                 *mem_id = want;
             }
-            let base = fr.base as usize;
+            let mut base = fr.base as usize;
             let mut pc = fr.pc as usize;
-            let fs = code.frame_slots as usize;
-            let Ok(r) = <&mut [u64; FRAME_WINDOW]>::try_from(&mut stack[base..base + FRAME_WINDOW]) else { trap!(StackExhausted) };
+            let mut fs = code.frame_slots as usize;
+            let Ok(mut r) = <&mut [u64; FRAME_WINDOW]>::try_from(&mut stack[base..base + FRAME_WINDOW]) else { trap!(StackExhausted) };
             macro_rules! put_back {
                 () => {
                     if *mem_id != NONE {
@@ -433,28 +618,214 @@ impl Store {
                     }
                 };
             }
-            let code_ins: &[Ins] = &code.ins;
+            let mut code_ins: &[Ins] = &code.ins;
+            // Potencia de dos (ver `compile_func`): el pc enmascarado con `len - 1` es el mismo pc
+            // mientras no se salga del codigo y el compilador no comprueba el limite en el despacho.
+            if !code_ins.len().is_power_of_two() {
+                trap!(Unreachable);
+            }
+            // Cambia al marco de arriba sin salir a `'outer` si es de la misma instancia (misma
+            // memoria y mismo modulo): llamadas y retornos entre funciones de un modulo.
+            macro_rules! switch_frame {
+                () => {{
+                    depth = self.frames.len();
+                    if depth <= entry {
+                        return Ok(());
+                    }
+                    fr = self.frames[depth - 1];
+                    if fr.inst as usize != inst_idx {
+                        continue 'outer;
+                    }
+                    code = &cm.code[(fr.func - nimp) as usize];
+                    base = fr.base as usize;
+                    pc = fr.pc as usize;
+                    fs = code.frame_slots as usize;
+                    r = match <&mut [u64; FRAME_WINDOW]>::try_from(&mut stack[base..base + FRAME_WINDOW]) {
+                        Ok(r) => r,
+                        Err(_) => trap!(StackExhausted),
+                    };
+                    code_ins = &code.ins;
+                    if !code_ins.len().is_power_of_two() {
+                        trap!(Unreachable);
+                    }
+                }};
+            }
+            // Llamada a una funcion de WebAssembly de la misma instancia sin pasar por `do_call` ni
+            // por `'outer` (lo mismo que `do_call` + `push_frame`); si no cabe, por el camino general.
+            macro_rules! fast_call {
+                ($sf:expr, $b:expr) => {{
+                    if let Some(&FuncInst::Wasm { inst, idx, .. }) = self.funcs.get($sf as usize)
+                        && inst as usize == inst_idx
+                        && let Some(callee) = idx.checked_sub(nimp).and_then(|k| cm.code.get(k as usize))
+                    {
+                        let nb = base + $b as usize;
+                        let end = nb + FRAME_WINDOW.max(callee.frame_slots as usize);
+                        if self.frames.len() < MAX_FRAMES && end <= MAX_STACK_SLOTS {
+                            self.frames[depth - 1].pc = pc as u32;
+                            fuel!(callee.len);
+                            if stack.len() < end {
+                                stack.resize(end, 0);
+                            }
+                            init_frame(stack, nb, callee);
+                            self.frames.push(Frame { inst, func: idx, pc: 0, base: nb as u32 });
+                            switch_frame!();
+                            continue;
+                        }
+                    }
+                }};
+            }
+            macro_rules! fuel {
+                ($cost:expr) => {{
+                    self.fuel -= $cost as i64;
+                    if self.fuel <= 0 {
+                        std::hint::cold_path();
+                        self.fuel = FUEL_CHECK;
+                        host.check_interrupt()?;
+                    }
+                }};
+            }
+            // La memoria 0 como porcion: su puntero y su longitud se quedan en registros. Lo que la
+            // cambia de tamano (o la devuelve al almacen) sale antes a `'outer`.
+            let heap: &mut [u8] = mem.as_mut_slice();
             loop {
-                let Some(&ins) = code_ins.get(pc) else { trap!(Unreachable) };
+                // Por referencia: cada brazo lee solo los campos que usa (copiar la instruccion
+                // entera antes del `match` hace decodificarlos todos en el despacho comun).
+                let ins = &code_ins[pc & (code_ins.len() - 1)];
                 pc += 1;
                 #[cfg(feature = "perfil")]
                 {
-                    self.prof.entry(std::mem::discriminant(&ins)).or_insert((0, ins)).0 += 1;
+                    self.prof.entry(std::mem::discriminant(ins)).or_insert((0, *ins)).0 += 1;
                     if let Some(p) = self.prof_prev {
-                        self.prof_pairs.entry((std::mem::discriminant(&p), std::mem::discriminant(&ins))).or_insert((0, p, ins)).0 += 1;
+                        self.prof_pairs.entry((std::mem::discriminant(&p), std::mem::discriminant(ins))).or_insert((0, p, *ins)).0 += 1;
                     }
-                    self.prof_prev = Some(ins);
+                    self.prof_prev = Some(*ins);
+                    *self.prof_pc.entry((inst_idx as u32, fr.func, pc as u32 - 1)).or_default() += 1;
                 }
-                match ins {
+                match *ins {
                     Ins::Unreachable => trap!(Unreachable),
-                    Ins::Fuel(cost) => {
-                        self.fuel -= cost as i64;
-                        if self.fuel <= 0 {
-                            self.fuel = FUEL_CHECK;
-                            host.check_interrupt()?;
+                    Ins::Fuel(cost) => fuel!(cost),
+                    Ins::Br(t) => pc = t as usize,
+                    Ins::BrFuel { t, cost } => {
+                        fuel!(cost);
+                        pc = t as usize;
+                    }
+                    Ins::BrIfFuel { c, t, cost } => {
+                        if r[ix(c)] as u32 != 0 {
+                            fuel!(cost);
+                            pc = t as usize;
                         }
                     }
-                    Ins::Br(t) => pc = t as usize,
+                    Ins::BrIfNotFuel { c, t, cost } => {
+                        if r[ix(c)] as u32 == 0 {
+                            fuel!(cost);
+                            pc = t as usize;
+                        }
+                    }
+                    Ins::BrCmpFuel { op, a, b, cost, t } => {
+                        if op.eval(r[ix(a as u32)] as u32, r[ix(b as u32)] as u32) {
+                            fuel!(cost);
+                            pc = t as usize;
+                        }
+                    }
+                    Ins::BrCmpIFuel { op, a, imm, t, cost } => {
+                        if op.eval(r[ix(a as u32)] as u32, imm) {
+                            fuel!(cost);
+                            pc = t as usize;
+                        }
+                    }
+                    Ins::BrCmpOr { op1, op2, a1, b1, a2, b2, t } => {
+                        if op1.eval(r[ix(a1 as u32)] as u32, r[ix(b1 as u32)] as u32) || op2.eval(r[ix(a2 as u32)] as u32, r[ix(b2 as u32)] as u32) {
+                            pc = t as usize;
+                        } else {
+                            pc += 1;
+                        }
+                    }
+                    Ins::I32AddBrCmp { op, d, a, b, c, t } => {
+                        let v = (r[ix(a as u32)] as u32).wrapping_add(r[ix(b as u32)] as u32);
+                        r[ix(d as u32)] = v as u64;
+                        if op.eval(v, r[ix(c as u32)] as u32) {
+                            pc = t as usize;
+                        } else {
+                            pc += 1;
+                        }
+                    }
+                    Ins::I32AddIBr { d, a, cost, imm, t } => {
+                        r[ix(d as u32)] = (r[ix(a as u32)] as u32).wrapping_add(imm) as u64;
+                        fuel!(cost);
+                        pc = t as usize;
+                    }
+                    Ins::I32AddI2Br { d1, imm1, d2, imm2, cost, t } => {
+                        r[ix(d1 as u32)] = (r[ix(d1 as u32)] as u32).wrapping_add(imm1 as i32 as u32) as u64;
+                        r[ix(d2 as u32)] = (r[ix(d2 as u32)] as u32).wrapping_add(imm2 as i32 as u32) as u64;
+                        fuel!(cost);
+                        pc = t as usize;
+                    }
+                    Ins::I32AddIBrCmp { op, d, imm, c, cost, t } => {
+                        let v = (r[ix(d as u32)] as u32).wrapping_add(imm as i32 as u32);
+                        r[ix(d as u32)] = v as u64;
+                        if op.eval(v, r[ix(c as u32)] as u32) {
+                            fuel!(cost);
+                            pc = t as usize;
+                        } else {
+                            pc += 1;
+                        }
+                    }
+                    Ins::I32AddIBrCmpI { op, d, imm, cost, k, t } => {
+                        let v = (r[ix(d as u32)] as u32).wrapping_add(imm as i32 as u32);
+                        r[ix(d as u32)] = v as u64;
+                        if op.eval(v, k) {
+                            fuel!(cost);
+                            pc = t as usize;
+                        } else {
+                            pc += 1;
+                        }
+                    }
+                    Ins::I32Load16SIdx { v, i, b, sh1, sh2, imm } => {
+                        let k = u32::from_le_bytes(mload!(4, heap, shl_imm_ea(r[ix(i as u32)], sh1, imm, 0)));
+                        let ea = (r[ix(b as u32)] as u32).wrapping_add(k.wrapping_shl(sh2 as u32)) as usize;
+                        r[ix(v as u32)] = i16::from_le_bytes(mload!(2, heap, ea)) as i32 as u32 as u64;
+                    }
+                    Ins::I32Load16UIdx { v, i, b, sh1, sh2, imm } => {
+                        let k = u32::from_le_bytes(mload!(4, heap, shl_imm_ea(r[ix(i as u32)], sh1, imm, 0)));
+                        let ea = (r[ix(b as u32)] as u32).wrapping_add(k.wrapping_shl(sh2 as u32)) as usize;
+                        r[ix(v as u32)] = u16::from_le_bytes(mload!(2, heap, ea)) as u64;
+                    }
+                    Ins::BrLoadNz { a, off, t } => {
+                        if u32::from_le_bytes(mload!(4, heap, (r[ix(a)] as u32 as usize) + off as usize)) != 0 {
+                            pc = t as usize;
+                        }
+                    }
+                    Ins::BrLoadZ { a, off, t } => {
+                        if u32::from_le_bytes(mload!(4, heap, (r[ix(a)] as u32 as usize) + off as usize)) == 0 {
+                            pc = t as usize;
+                        }
+                    }
+                    Ins::LoadBrNz { v, a, off, t } => {
+                        let x = u32::from_le_bytes(mload!(4, heap, (r[ix(a as u32)] as u32 as usize) + off as usize));
+                        r[ix(v as u32)] = x as u64;
+                        pc = if x != 0 { t as usize } else { pc + 1 };
+                    }
+                    Ins::LoadBrZ { v, a, off, t } => {
+                        let x = u32::from_le_bytes(mload!(4, heap, (r[ix(a as u32)] as u32 as usize) + off as usize));
+                        r[ix(v as u32)] = x as u64;
+                        pc = if x == 0 { t as usize } else { pc + 1 };
+                    }
+                    Ins::I32Add3 { d, a, b, c } => {
+                        r[ix(d as u32)] = (r[ix(a as u32)] as u32).wrapping_add(r[ix(b as u32)] as u32).wrapping_add(r[ix(c as u32)] as u32) as u64;
+                    }
+                    Ins::I32CopyAddI { c, d, a, imm } => {
+                        let x = r[ix(a as u32)];
+                        r[ix(c as u32)] = x;
+                        r[ix(d as u32)] = (x as u32).wrapping_add(imm) as u64;
+                    }
+                    Ins::I32AndNot(x) => bin!(r, x, u32, |a, b| !a & b),
+                    Ins::I32ShlRI(x) => r[ix(x.d)] = x.imm.wrapping_shl(r[ix(x.a)] as u32) as u64,
+                    Ins::I32AbsSign { d, s, a } => {
+                        let x = r[ix(a as u32)] as u32 as i32;
+                        let sv = x >> 31;
+                        r[ix(s as u32)] = sv as u32 as u64;
+                        r[ix(d as u32)] = (x.wrapping_add(sv) ^ sv) as u32 as u64;
+                    }
                     Ins::BrIf { c, t } => {
                         if r[ix(c)] as u32 != 0 {
                             pc = t as usize;
@@ -481,11 +852,14 @@ impl Store {
                     }
                     Ins::Return => {
                         self.frames.pop();
-                        continue 'outer;
+                        switch_frame!();
                     }
                     Ins::Call { f, base: b } | Ins::ReturnCall { f, base: b } => {
                         let sf = self.instances[inst_idx].funcs[f as usize];
-                        let tail = matches!(ins, Ins::ReturnCall { .. });
+                        if matches!(*ins, Ins::Call { .. }) {
+                            fast_call!(sf, b);
+                        }
+                        let tail = matches!(*ins, Ins::ReturnCall { .. });
                         self.frames[depth - 1].pc = pc as u32;
                         match self.do_call(host, stack, mem_id, mem, base + fs, sf, base, b as usize, tail, depth) {
                             Ok(()) => continue 'outer,
@@ -511,7 +885,10 @@ impl Store {
                         if have != want_ty && !types::concrete_subtype(&self.registry.types, have, want_ty) {
                             trap!(IndirectCallTypeMismatch);
                         }
-                        let tail = matches!(ins, Ins::ReturnCallIndirect { .. });
+                        if matches!(*ins, Ins::CallIndirect { .. }) {
+                            fast_call!(sf, b);
+                        }
+                        let tail = matches!(*ins, Ins::ReturnCallIndirect { .. });
                         self.frames[depth - 1].pc = pc as u32;
                         match self.do_call(host, stack, mem_id, mem, base + fs, sf, base, b as usize, tail, depth) {
                             Ok(()) => continue 'outer,
@@ -528,7 +905,7 @@ impl Store {
                         if e == 0 {
                             trap!(NullFunction);
                         }
-                        let tail = matches!(ins, Ins::ReturnCallRef { .. });
+                        let tail = matches!(*ins, Ins::ReturnCallRef { .. });
                         self.frames[depth - 1].pc = pc as u32;
                         match self.do_call(host, stack, mem_id, mem, base + fs, (e - 1) as u32, base, b as usize, tail, depth) {
                             Ok(()) => continue 'outer,
@@ -564,6 +941,16 @@ impl Store {
                         r[ix(d + 1)] = y;
                     }
                     Ins::Const { d, v } => r[ix(d)] = v,
+                    Ins::StoreI8 { a, off, imm } => store_imm::<1>(heap, r[ix(a)], off, imm)?,
+                    Ins::StoreI16 { a, off, imm } => store_imm::<2>(heap, r[ix(a)], off, imm)?,
+                    Ins::StoreI32 { a, off, imm } => store_imm::<4>(heap, r[ix(a)], off, imm)?,
+                    Ins::StoreI64 { a, off, imm } => store_imm::<8>(heap, r[ix(a)], off, imm)?,
+                    Ins::SelectR { d, a, b, c } => {
+                        r[ix(d as u32)] = if r[ix(c as u32)] as u32 != 0 { r[ix(a as u32)] } else { r[ix(b as u32)] };
+                    }
+                    Ins::SelectRI { d, a, c, inv, imm } => {
+                        r[ix(d as u32)] = if (r[ix(c as u32)] as u32 != 0) != inv { r[ix(a as u32)] } else { imm as u64 };
+                    }
                     Ins::Select { d, b, c } => {
                         if r[ix(c)] as u32 == 0 {
                             r[ix(d)] = r[ix(b)];
@@ -594,48 +981,110 @@ impl Store {
                         self.globals[gi].lo = r[ix(s)];
                         self.globals[gi].hi = r[ix(s + 1)];
                     }
-                    Ins::I32Load(m) => r[ix(m.v)] = u32::from_le_bytes(load!(r, mem, m, 4)) as u64,
+                    Ins::I32Load(m) => r[ix(m.v)] = u32::from_le_bytes(load!(r, heap, m, 4)) as u64,
                     Ins::I32LoadAdd(x) => {
                         let base = (r[ix(x.b as u32)] as u32).wrapping_add((r[ix(x.a as u32)] as u32).wrapping_shl(x.sh as u32));
                         let ea = base as usize + x.off as usize;
-                        match mem.get(ea..ea + 4) {
+                        match heap.get(ea..ea + 4) {
                             Some(b) => r[ix(x.v as u32)] = u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as u64,
                             None => trap!(MemoryOutOfBounds),
                         }
                     }
                     Ins::I32Load8UAdd(x) => {
                         let base = (r[ix(x.b as u32)] as u32).wrapping_add((r[ix(x.a as u32)] as u32).wrapping_shl(x.sh as u32));
-                        match mem.get(base as usize + x.off as usize) {
+                        match heap.get(base as usize + x.off as usize) {
                             Some(b) => r[ix(x.v as u32)] = *b as u64,
                             None => trap!(MemoryOutOfBounds),
                         }
                     }
+                    Ins::I32Load8SAdd(x) => {
+                        let base = (r[ix(x.b as u32)] as u32).wrapping_add((r[ix(x.a as u32)] as u32).wrapping_shl(x.sh as u32));
+                        match heap.get(base as usize + x.off as usize) {
+                            Some(b) => r[ix(x.v as u32)] = *b as i8 as i32 as u32 as u64,
+                            None => trap!(MemoryOutOfBounds),
+                        }
+                    }
+                    Ins::I32Load16SAdd(x) => {
+                        let b = mload!(2, heap, add_ea(r, x));
+                        r[ix(x.v as u32)] = i16::from_le_bytes(b) as i32 as u32 as u64;
+                    }
+                    Ins::I32Load16UAdd(x) => {
+                        let b = mload!(2, heap, add_ea(r, x));
+                        r[ix(x.v as u32)] = u16::from_le_bytes(b) as u64;
+                    }
+                    Ins::F32LoadAdd(x) => {
+                        let b = mload!(4, heap, add_ea(r, x));
+                        r[ix(x.v as u32)] = u32::from_le_bytes(b) as u64;
+                    }
+                    Ins::I32LoadAddI(x) => {
+                        let b = mload!(4, heap, add_imm_ea(r, x));
+                        r[ix(x.v as u32)] = u32::from_le_bytes(b) as u64;
+                    }
+                    Ins::I32Load8SAddI(x) => {
+                        let b = mload!(1, heap, add_imm_ea(r, x));
+                        r[ix(x.v as u32)] = b[0] as i8 as i32 as u32 as u64;
+                    }
+                    Ins::I32Load8UAddI(x) => {
+                        let b = mload!(1, heap, add_imm_ea(r, x));
+                        r[ix(x.v as u32)] = b[0] as u64;
+                    }
+                    Ins::I32Load16SAddI(x) => {
+                        let b = mload!(2, heap, add_imm_ea(r, x));
+                        r[ix(x.v as u32)] = i16::from_le_bytes(b) as i32 as u32 as u64;
+                    }
+                    Ins::I32Load16UAddI(x) => {
+                        let b = mload!(2, heap, add_imm_ea(r, x));
+                        r[ix(x.v as u32)] = u16::from_le_bytes(b) as u64;
+                    }
+                    Ins::I32ShlAddI { d, a, sh, imm } => {
+                        r[ix(d)] = (r[ix(a)] as u32).wrapping_shl(sh as u32).wrapping_add(imm) as u64;
+                    }
+                    Ins::LoadShl32 { sh, v, a, imm, off } => {
+                        let b = mload!(4, heap, shl_imm_ea(r[ix(a as u32)], sh, imm, off));
+                        r[ix(v as u32)] = u32::from_le_bytes(b) as u64;
+                    }
+                    Ins::LoadShl8S { sh, v, a, imm, off } => {
+                        let b = mload!(1, heap, shl_imm_ea(r[ix(a as u32)], sh, imm, off));
+                        r[ix(v as u32)] = b[0] as i8 as i32 as u32 as u64;
+                    }
+                    Ins::LoadShl8U { sh, v, a, imm, off } => {
+                        let b = mload!(1, heap, shl_imm_ea(r[ix(a as u32)], sh, imm, off));
+                        r[ix(v as u32)] = b[0] as u64;
+                    }
+                    Ins::LoadShl16S { sh, v, a, imm, off } => {
+                        let b = mload!(2, heap, shl_imm_ea(r[ix(a as u32)], sh, imm, off));
+                        r[ix(v as u32)] = i16::from_le_bytes(b) as i32 as u32 as u64;
+                    }
+                    Ins::LoadShl16U { sh, v, a, imm, off } => {
+                        let b = mload!(2, heap, shl_imm_ea(r[ix(a as u32)], sh, imm, off));
+                        r[ix(v as u32)] = u16::from_le_bytes(b) as u64;
+                    }
                     Ins::I32ShlAdd { d, a, b, sh } => {
                         r[ix(d)] = (r[ix(b)] as u32).wrapping_add((r[ix(a)] as u32).wrapping_shl(sh as u32)) as u64;
                     }
-                    Ins::I64Load(m) => r[ix(m.v)] = u64::from_le_bytes(load!(r, mem, m, 8)),
-                    Ins::F32Load(m) => r[ix(m.v)] = u32::from_le_bytes(load!(r, mem, m, 4)) as u64,
-                    Ins::F64Load(m) => r[ix(m.v)] = u64::from_le_bytes(load!(r, mem, m, 8)),
-                    Ins::I32Load8S(m) => r[ix(m.v)] = load!(r, mem, m, 1)[0] as i8 as i32 as u32 as u64,
-                    Ins::I32Load8U(m) => r[ix(m.v)] = load!(r, mem, m, 1)[0] as u64,
-                    Ins::I32Load16S(m) => r[ix(m.v)] = i16::from_le_bytes(load!(r, mem, m, 2)) as i32 as u32 as u64,
-                    Ins::I32Load16U(m) => r[ix(m.v)] = u16::from_le_bytes(load!(r, mem, m, 2)) as u64,
-                    Ins::I64Load8S(m) => r[ix(m.v)] = load!(r, mem, m, 1)[0] as i8 as i64 as u64,
-                    Ins::I64Load8U(m) => r[ix(m.v)] = load!(r, mem, m, 1)[0] as u64,
-                    Ins::I64Load16S(m) => r[ix(m.v)] = i16::from_le_bytes(load!(r, mem, m, 2)) as i64 as u64,
-                    Ins::I64Load16U(m) => r[ix(m.v)] = u16::from_le_bytes(load!(r, mem, m, 2)) as u64,
-                    Ins::I64Load32S(m) => r[ix(m.v)] = i32::from_le_bytes(load!(r, mem, m, 4)) as i64 as u64,
-                    Ins::I64Load32U(m) => r[ix(m.v)] = u32::from_le_bytes(load!(r, mem, m, 4)) as u64,
-                    Ins::I32Store(m) | Ins::F32Store(m) => store!(r, mem, m, (r[ix(m.v)] as u32).to_le_bytes()),
-                    Ins::I64Store(m) | Ins::F64Store(m) => store!(r, mem, m, r[ix(m.v)].to_le_bytes()),
-                    Ins::I32Store8(m) | Ins::I64Store8(m) => store!(r, mem, m, [r[ix(m.v)] as u8]),
-                    Ins::I32Store16(m) | Ins::I64Store16(m) => store!(r, mem, m, (r[ix(m.v)] as u16).to_le_bytes()),
-                    Ins::I64Store32(m) => store!(r, mem, m, (r[ix(m.v)] as u32).to_le_bytes()),
+                    Ins::I64Load(m) => r[ix(m.v)] = u64::from_le_bytes(load!(r, heap, m, 8)),
+                    Ins::F32Load(m) => r[ix(m.v)] = u32::from_le_bytes(load!(r, heap, m, 4)) as u64,
+                    Ins::F64Load(m) => r[ix(m.v)] = u64::from_le_bytes(load!(r, heap, m, 8)),
+                    Ins::I32Load8S(m) => r[ix(m.v)] = load!(r, heap, m, 1)[0] as i8 as i32 as u32 as u64,
+                    Ins::I32Load8U(m) => r[ix(m.v)] = load!(r, heap, m, 1)[0] as u64,
+                    Ins::I32Load16S(m) => r[ix(m.v)] = i16::from_le_bytes(load!(r, heap, m, 2)) as i32 as u32 as u64,
+                    Ins::I32Load16U(m) => r[ix(m.v)] = u16::from_le_bytes(load!(r, heap, m, 2)) as u64,
+                    Ins::I64Load8S(m) => r[ix(m.v)] = load!(r, heap, m, 1)[0] as i8 as i64 as u64,
+                    Ins::I64Load8U(m) => r[ix(m.v)] = load!(r, heap, m, 1)[0] as u64,
+                    Ins::I64Load16S(m) => r[ix(m.v)] = i16::from_le_bytes(load!(r, heap, m, 2)) as i64 as u64,
+                    Ins::I64Load16U(m) => r[ix(m.v)] = u16::from_le_bytes(load!(r, heap, m, 2)) as u64,
+                    Ins::I64Load32S(m) => r[ix(m.v)] = i32::from_le_bytes(load!(r, heap, m, 4)) as i64 as u64,
+                    Ins::I64Load32U(m) => r[ix(m.v)] = u32::from_le_bytes(load!(r, heap, m, 4)) as u64,
+                    Ins::I32Store(m) | Ins::F32Store(m) => store!(r, heap, m, (r[ix(m.v)] as u32).to_le_bytes()),
+                    Ins::I64Store(m) | Ins::F64Store(m) => store!(r, heap, m, r[ix(m.v)].to_le_bytes()),
+                    Ins::I32Store8(m) | Ins::I64Store8(m) => store!(r, heap, m, [r[ix(m.v)] as u8]),
+                    Ins::I32Store16(m) | Ins::I64Store16(m) => store!(r, heap, m, (r[ix(m.v)] as u16).to_le_bytes()),
+                    Ins::I64Store32(m) => store!(r, heap, m, (r[ix(m.v)] as u32).to_le_bytes()),
                     Ins::MemOp { k, v, a, side } => {
                         let Side::Mem { mem: mi, off, lane } = code.side[side as usize] else { trap!(Unreachable) };
                         let id = self.instances[inst_idx].mems[mi as usize];
                         let m64 = self.memories[id as usize].memory64;
-                        let data: &mut Vec<u8> = if *mem_id == id { &mut *mem } else { &mut self.memories[id as usize].data };
+                        let data: &mut [u8] = if *mem_id == id { &mut *heap } else { &mut self.memories[id as usize].data };
                         let addr = if m64 { r[ix(a)] } else { r[ix(a)] as u32 as u64 };
                         let Some(ea) = addr.checked_add(off) else { trap!(MemoryOutOfBounds) };
                         mem_op(k, data, ea, r, v as usize, lane)?;
@@ -679,6 +1128,50 @@ impl Store {
                         continue 'outer;
                     }
                     Ins::Simd { op, base: b, imm } => crate::simd::exec(op, r, b as usize, imm, &code.consts)?,
+                    // Las operaciones v128 frecuentes, aqui mismo (llamar a una funcion cuesta mas
+                    // que la operacion); las demas, en `simd::fast`.
+                    Ins::V { op: op @ simd::bin_ops!(), d, a, b, .. } => {
+                        let v = simd::bin(op, simd::rv(r, a), simd::rv(r, b));
+                        simd::wv(r, d, v);
+                    }
+                    Ins::V { op: op @ simd::un_ops!(), d, a, .. } => {
+                        let v = simd::un(op, simd::rv(r, a));
+                        simd::wv(r, d, v);
+                    }
+                    Ins::V { op: op @ simd::shift_ops!(), d, a, b, .. } => {
+                        let v = simd::shift(op, simd::rv(r, a), r[ix(b as u32)] as u32);
+                        simd::wv(r, d, v);
+                    }
+                    Ins::V { op: 12, d, imm, .. } => simd::wv(r, d, code.consts.get(imm as usize).copied().unwrap_or(0)),
+                    Ins::V { op: 13, d, a, b, imm, .. } => {
+                        let v = simd::shuffle(simd::rv(r, a), simd::rv(r, b), code.consts.get(imm as usize).copied().unwrap_or(0));
+                        simd::wv(r, d, v);
+                    }
+                    Ins::V { op: op @ simd::shuf_ops!(), d, a, b, imm, .. } => {
+                        let v = simd::shuffle_op(op, simd::rv(r, a), simd::rv(r, b), imm);
+                        simd::wv(r, d, v);
+                    }
+                    Ins::V { op: op @ simd::splat_ops!(), d, a, .. } => simd::wv(r, d, simd::splat_of(op, r[ix(a as u32)])),
+                    Ins::V { op: op @ simd::extract_ops!(), d, a, imm, .. } => r[ix(d as u32)] = simd::extract(op, simd::rv(r, a), imm),
+                    Ins::V { op: op @ simd::replace_ops!(), d, a, b, imm, .. } => {
+                        let v = simd::replace(op, simd::rv(r, a), r[ix(b as u32)], imm);
+                        simd::wv(r, d, v);
+                    }
+                    Ins::V { op: 82, d, a, b, c, .. } => {
+                        let m = simd::rv(r, c);
+                        let v = (simd::rv(r, a) & m) | (simd::rv(r, b) & !m);
+                        simd::wv(r, d, v);
+                    }
+                    Ins::V { op, d, a, b, c, imm } => simd::fast(op, r, d, a, b, c, imm, &code.consts)?,
+                    Ins::V128Load(m) => {
+                        let v = u128::from_le_bytes(load!(r, heap, m, 16));
+                        r[ix(m.v)] = v as u64;
+                        r[ix(m.v.wrapping_add(1))] = (v >> 64) as u64;
+                    }
+                    Ins::V128Store(m) => {
+                        let v = r[ix(m.v)] as u128 | (r[ix(m.v.wrapping_add(1))] as u128) << 64;
+                        store!(r, heap, m, v.to_le_bytes());
+                    }
                     Ins::I32Eqz(u) => un!(r, u, u32, |a| a == 0),
                     Ins::I32Eq(x) => bin!(r, x, u32, |a, b| a == b),
                     Ins::I32Ne(x) => bin!(r, x, u32, |a, b| a != b),
@@ -805,11 +1298,6 @@ impl Store {
                     Ins::I64Rotr(x) => bin!(r, x, u64, |a, b| a.rotate_right((b & 63) as u32)),
                     Ins::F32Abs(u) => un!(r, u, u32, |a| a & 0x7fff_ffff),
                     Ins::F32Neg(u) => un!(r, u, u32, |a| a ^ 0x8000_0000),
-                    Ins::F32Ceil(u) => un!(r, u, f32, |a| a.ceil()),
-                    Ins::F32Floor(u) => un!(r, u, f32, |a| a.floor()),
-                    Ins::F32Trunc(u) => un!(r, u, f32, |a| a.trunc()),
-                    Ins::F32Nearest(u) => un!(r, u, f32, |a| a.round_ties_even()),
-                    Ins::F32Sqrt(u) => un!(r, u, f32, |a| a.sqrt()),
                     Ins::F32Add(x) => bin!(r, x, f32, |a, b| a + b),
                     Ins::F32Sub(x) => bin!(r, x, f32, |a, b| a - b),
                     Ins::F32Mul(x) => bin!(r, x, f32, |a, b| a * b),
@@ -819,11 +1307,6 @@ impl Store {
                     Ins::F32Copysign(x) => bin!(r, x, u32, |a, b| (a & 0x7fff_ffff) | (b & 0x8000_0000)),
                     Ins::F64Abs(u) => un!(r, u, u64, |a| a & 0x7fff_ffff_ffff_ffff),
                     Ins::F64Neg(u) => un!(r, u, u64, |a| a ^ 0x8000_0000_0000_0000),
-                    Ins::F64Ceil(u) => un!(r, u, f64, |a| a.ceil()),
-                    Ins::F64Floor(u) => un!(r, u, f64, |a| a.floor()),
-                    Ins::F64Trunc(u) => un!(r, u, f64, |a| a.trunc()),
-                    Ins::F64Nearest(u) => un!(r, u, f64, |a| a.round_ties_even()),
-                    Ins::F64Sqrt(u) => un!(r, u, f64, |a| a.sqrt()),
                     Ins::F64Add(x) => bin!(r, x, f64, |a, b| a + b),
                     Ins::F64Sub(x) => bin!(r, x, f64, |a, b| a - b),
                     Ins::F64Mul(x) => bin!(r, x, f64, |a, b| a * b),
@@ -832,67 +1315,22 @@ impl Store {
                     Ins::F64Max(x) => bin!(r, x, f64, |a, b| f64_max(a, b)),
                     Ins::F64Copysign(x) => bin!(r, x, u64, |a, b| (a & 0x7fff_ffff_ffff_ffff) | (b & 0x8000_0000_0000_0000)),
                     Ins::I32WrapI64(u) => un!(r, u, u64, |a| a as u32),
-                    Ins::I32TruncF32S(u) => {
-                        let v = trunc_check(f32::get(r[ix(u.a)]) as f64, -2147483649.0, 2147483648.0)?;
-                        r[ix(u.d)] = (v as i32).put();
-                    }
-                    Ins::I32TruncF32U(u) => {
-                        let v = trunc_check(f32::get(r[ix(u.a)]) as f64, -1.0, 4294967296.0)?;
-                        r[ix(u.d)] = (v as u32).put();
-                    }
-                    Ins::I32TruncF64S(u) => {
-                        let v = trunc_check(f64::get(r[ix(u.a)]), -2147483649.0, 2147483648.0)?;
-                        r[ix(u.d)] = (v as i32).put();
-                    }
-                    Ins::I32TruncF64U(u) => {
-                        let v = trunc_check(f64::get(r[ix(u.a)]), -1.0, 4294967296.0)?;
-                        r[ix(u.d)] = (v as u32).put();
-                    }
+                    Ins::Trunc { k, d, a } => r[ix(d)] = trunc(k, r[ix(a)])?,
+                    Ins::Conv { k, d, a } => r[ix(d)] = conv(k, r[ix(a)]),
                     Ins::I64ExtendI32S(u) => un!(r, u, i32, |a| a as i64),
                     Ins::I64ExtendI32U(u) => un!(r, u, u32, |a| a as u64),
-                    Ins::I64TruncF32S(u) => {
-                        let x = f32::get(r[ix(u.a)]) as f64;
-                        let v = trunc_check(x, -9223373136366403584.0, 9223372036854775808.0)?;
-                        r[ix(u.d)] = (v as i64).put();
-                    }
-                    Ins::I64TruncF32U(u) => {
-                        let v = trunc_check(f32::get(r[ix(u.a)]) as f64, -1.0, 18446744073709551616.0)?;
-                        r[ix(u.d)] = (v as u64).put();
-                    }
-                    Ins::I64TruncF64S(u) => {
-                        let v = trunc_check(f64::get(r[ix(u.a)]), -9223372036854777856.0, 9223372036854775808.0)?;
-                        r[ix(u.d)] = (v as i64).put();
-                    }
-                    Ins::I64TruncF64U(u) => {
-                        let v = trunc_check(f64::get(r[ix(u.a)]), -1.0, 18446744073709551616.0)?;
-                        r[ix(u.d)] = (v as u64).put();
-                    }
                     Ins::F32ConvertI32S(u) => un!(r, u, i32, |a| a as f32),
-                    Ins::F32ConvertI32U(u) => un!(r, u, u32, |a| a as f32),
-                    Ins::F32ConvertI64S(u) => un!(r, u, i64, |a| a as f32),
-                    Ins::F32ConvertI64U(u) => un!(r, u, u64, |a| a as f32),
-                    Ins::F32DemoteF64(u) => un!(r, u, f64, |a| a as f32),
                     Ins::F64ConvertI32S(u) => un!(r, u, i32, |a| a as f64),
-                    Ins::F64ConvertI32U(u) => un!(r, u, u32, |a| a as f64),
-                    Ins::F64ConvertI64S(u) => un!(r, u, i64, |a| a as f64),
-                    Ins::F64ConvertI64U(u) => un!(r, u, u64, |a| a as f64),
-                    Ins::F64PromoteF32(u) => un!(r, u, f32, |a| a as f64),
                     Ins::Reinterpret32(u) => un!(r, u, u32, |a| a),
                     Ins::I32Extend8S(u) => un!(r, u, u32, |a| a as i8 as i32),
                     Ins::I32Extend16S(u) => un!(r, u, u32, |a| a as i16 as i32),
-                    Ins::I64Extend8S(u) => un!(r, u, u64, |a| a as i8 as i64),
-                    Ins::I64Extend16S(u) => un!(r, u, u64, |a| a as i16 as i64),
-                    Ins::I64Extend32S(u) => un!(r, u, u64, |a| a as i32 as i64),
-                    Ins::I32TruncSatF32S(u) => un!(r, u, f32, |a| a as i32),
-                    Ins::I32TruncSatF32U(u) => un!(r, u, f32, |a| a as u32),
-                    Ins::I32TruncSatF64S(u) => un!(r, u, f64, |a| a as i32),
-                    Ins::I32TruncSatF64U(u) => un!(r, u, f64, |a| a as u32),
-                    Ins::I64TruncSatF32S(u) => un!(r, u, f32, |a| a as i64),
-                    Ins::I64TruncSatF32U(u) => un!(r, u, f32, |a| a as u64),
-                    Ins::I64TruncSatF64S(u) => un!(r, u, f64, |a| a as i64),
-                    Ins::I64TruncSatF64U(u) => un!(r, u, f64, |a| a as u64),
                     Ins::I32AddI(x) => imm32!(r, x, |a, b| a.wrapping_add(b)),
                     Ins::I32MulI(x) => imm32!(r, x, |a, b| a.wrapping_mul(b)),
+                    Ins::I32RSubI(x) => imm32!(r, x, |a, b| b.wrapping_sub(a)),
+                    Ins::I32DivSI(x) => imm32!(r, x, |a, b| ((a as i32) / (b as i32)) as u32),
+                    Ins::I32DivUI(x) => imm32!(r, x, |a, b| a / b),
+                    Ins::I32RemSI(x) => imm32!(r, x, |a, b| ((a as i32) % (b as i32)) as u32),
+                    Ins::I32RemUI(x) => imm32!(r, x, |a, b| a % b),
                     Ins::I32AndI(x) => imm32!(r, x, |a, b| a & b),
                     Ins::I32OrI(x) => imm32!(r, x, |a, b| a | b),
                     Ins::I32XorI(x) => imm32!(r, x, |a, b| a ^ b),
@@ -948,7 +1386,7 @@ impl Store {
         self.fuel -= match fi {
             FuncInst::Wasm { inst, idx, .. } => {
                 let m = &self.instances[inst as usize].module;
-                m.code[(idx - m.module.num_imported_funcs) as usize].ins.len() as i64
+                m.code[(idx - m.module.num_imported_funcs) as usize].len as i64
             }
             FuncInst::Host { .. } => 1,
         };

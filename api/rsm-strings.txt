@@ -1,212 +1,276 @@
 # Interfaz publica de rsm-strings (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
-const ADDRESSES: &str
-const ADDR_ADD: &str
-const ADDR_EMPTY: &str
-const ADDR_ENABLE: &str
-const ADDR_ENABLE_TEXT: &str
-const ADDR_FIELDS: [&str; 9]
-const ADVANCED: &str
-const ALLOW: &str
-const ALLOWED: &str
-const ALLOW_HERE: &str
+Lang:: fn code(self) -> &'static str
+Lang:: fn from_ui_languages(preferred: &[String]) -> Lang
+Lang:: fn parse(s: &str) -> Option<Lang>
+Lang::En
+Lang::Es
+Text.en: &'static str
+Text.es: &'static str
+Text:: const fn new(es: &'static str, en: &'static str) -> Text
+Text:: fn get(&self) -> &'static str
+Text:: fn in_lang(&self, l: Lang) -> &'static str
+const ADDRESSES: &Text
+const ADDR_ADD: &Text
+const ADDR_CITY: &Text
+const ADDR_COMPANY: &Text
+const ADDR_COUNTRY: &Text
+const ADDR_EMAIL: &Text
+const ADDR_EMPTY: &Text
+const ADDR_ENABLE: &Text
+const ADDR_ENABLE_TEXT: &Text
+const ADDR_FIELDS: [&Text; 9]
+const ADDR_NAME: &Text
+const ADDR_PHONE: &Text
+const ADDR_POSTAL: &Text
+const ADDR_REGION: &Text
+const ADDR_STREET: &Text
+const ADVANCED: &Text
+const ALL: &[(&str, &Text)]
+const ALLOW: &Text
+const ALLOWED: &Text
+const ALLOW_HERE: &Text
 const APP_NAME: &str
-const AUTOFILL: &str
-const BACK: &str
-const BACK_TO_SAFETY: &str
-const BLOCK: &str
-const BLOCKED: &str
-const BLOCK_HERE: &str
-const BOOKMARKS: &str
-const BOOKMARKS_EMPTY: &str
-const BOOKMARKS_EMPTY_BAR: &str
-const BOOKMARK_ADDED: &str
-const BOOKMARK_MANAGER: &str
-const BOOKMARK_REMOVED: &str
-const BOOKMARK_THIS: &str
-const CANCEL: &str
-const CERTIFICATE: &str
-const CERT_TITLE: &str
-const CHANGE: &str
-const CHOOSE_DOWNLOAD_DIR: &str
-const CLEAR_ALL: &str
-const CLEAR_BUTTON: &str
-const CLEAR_CACHE: &str
-const CLEAR_COOKIES: &str
-const CLEAR_DATA: &str
-const CLEAR_DATA_LINK: &str
-const CLEAR_DOWNLOADS: &str
-const CLEAR_HISTORY: &str
-const CLEAR_RANGE: &str
-const CLEAR_RANGES: [&str; 5]
-const CLEAR_SITE_DATA: &str
-const CLEAR_SITE_SETTINGS: &str
-const CLOSE: &str
-const CLOSE_OTHERS: &str
-const CLOSE_RIGHT: &str
-const CONN_DANGEROUS: &str
-const CONN_DANGEROUS_TEXT: &str
-const CONN_FILE: &str
-const CONN_INSECURE: &str
-const CONN_INSECURE_TEXT: &str
-const CONN_INTERNAL: &str
-const CONN_SECURE: &str
-const CONN_SECURE_TEXT: &str
-const CONTINUE_HTTP: &str
-const COPY: &str
-const COPY_IMAGE_URL: &str
-const COPY_LINK: &str
-const COPY_PATH: &str
-const CRASH_TITLE: &str
-const CUT: &str
-const DL_CANCELLED: &str
-const DL_COMPLETE: &str
-const DL_FAILED: &str
-const DL_INTERRUPTED: &str
-const DONE: &str
-const DOWNLOADS: &str
-const DOWNLOADS_EMPTY: &str
-const DUPLICATE: &str
-const ERR_FILE: &str
-const ERR_INVALID_URL: &str
-const ERR_TITLE: &str
-const EXIT: &str
-const FETCH_REJECTED: &str
-const FIND: &str
-const FORWARD: &str
-const FRAME_BLOCKED: &str
-const FRAME_CRASHED: &str
-const FRAME_HUNG: &str
-const FRAME_LIMIT: &str
-const GO_BACK: &str
-const HANG_KILL: &str
-const HANG_TEXT: &str
-const HANG_TITLE: &str
-const HANG_WAIT: &str
-const HIDE_DETAILS: &str
-const HISTORY: &str
-const HISTORY_EMPTY: &str
-const HISTORY_INCOGNITO: &str
-const HTTP_TITLE: &str
-const INCOGNITO: &str
-const INCOGNITO_TEXT: &str
-const INCOGNITO_TITLE: &str
-const JAVASCRIPT: &str
-const MULTIPLE_DOWNLOADS: &str
-const MUTE_TAB: &str
-const NAV_BLOCKED_FRAME: &str
-const NAV_BLOCKED_SCHEME: &str
-const NEW_INCOGNITO: &str
-const NEW_TAB: &str
-const NEW_WINDOW: &str
-const NOT_SECURE: &str
-const OK: &str
-const OPEN_IMAGE_TAB: &str
-const OPEN_LINK_INCOGNITO: &str
-const OPEN_LINK_TAB: &str
-const OPEN_LINK_WINDOW: &str
-const PASSWORDS: &str
-const PASTE: &str
-const PIN: &str
-const PROTOCOL: &str
-const PROV_BANNER: &str
-const PROV_INCOMPLETE: &str
-const PROV_STATUS: &str
-const PROV_TRUNCATED: &str
-const PROV_TYPE: &str
-const PW_COPIED: &str
-const PW_COPY: &str
-const PW_DELETE: &str
-const PW_EDIT: &str
-const PW_EDIT_DUPLICATE: &str
-const PW_EMPTY: &str
-const PW_EXPORT: &str
-const PW_EXPORTED: &str
-const PW_EXPORT_CONFIRM: &str
-const PW_EXPORT_WARNING: &str
-const PW_FILE_ERROR: &str
-const PW_HIDE: &str
-const PW_IMPORT: &str
-const PW_IMPORT_WARNING: &str
-const PW_INCOGNITO: &str
-const PW_INCOGNITO_TEXT: &str
-const PW_MANAGE: &str
-const PW_MANAGE_ADDRESSES: &str
-const PW_NEVER: &str
-const PW_NEVER_LIST: &str
-const PW_NONE_FOUND: &str
-const PW_NOT_NOW: &str
-const PW_NO_USERNAME: &str
-const PW_OFFER_SAVE: &str
-const PW_PASSWORD: &str
-const PW_REAUTH_CAPTION: &str
-const PW_REAUTH_FAILED: &str
-const PW_REAUTH_MESSAGE: &str
-const PW_REAUTH_UNAVAILABLE: &str
-const PW_SAVE: &str
-const PW_SAVE_CHANGES: &str
-const PW_SAVE_TITLE: &str
-const PW_SEARCH: &str
-const PW_SHOW: &str
-const PW_SUGGEST: &str
-const PW_SUGGEST_DETAIL: &str
-const PW_UPDATE: &str
-const PW_UPDATE_TITLE: &str
-const PW_USERNAME: &str
-const RECENT_DOWNLOADS: &str
-const REDO: &str
-const RELOAD: &str
-const REMOVE: &str
-const REOPEN_CLOSED: &str
-const RESET: &str
-const RESET_PERMISSIONS: &str
-const RESUME: &str
-const SAVE_AS: &str
-const SEARCH_HISTORY: &str
-const SELECT_ALL: &str
-const SETTINGS: &str
-const SET_ABOUT: &str
-const SET_APPEARANCE: &str
-const SET_ASK_DOWNLOAD: &str
-const SET_BOOKMARKS: &str
-const SET_DOWNLOAD_DIR: &str
-const SET_GPU: &str
-const SET_GPU_TEXT: &str
-const SET_HOME_BUTTON: &str
-const SET_JAVASCRIPT: &str
-const SET_PRIVACY: &str
-const SET_PRIVACY_TEXT: &str
-const SET_SEARCH: &str
-const SET_SEARCH_HINT: &str
-const SET_STARTUP: &str
-const SET_SYSTEM: &str
-const SET_THEME: &str
-const SET_THIRD_PARTY_NONE: &str
-const SET_THIRD_PARTY_TEXT: &str
-const SET_WEBM: &str
-const SET_WEBM_TEXT: &str
-const SHOW_ALL_DOWNLOADS: &str
-const SHOW_BOOKMARKS_BAR: &str
-const STARTUP_CONTINUE: &str
-const STARTUP_NEW_TAB: &str
-const TAB_NEW_RIGHT: &str
-const THEME_DARK: &str
-const THEME_LIGHT: &str
-const THEME_SYSTEM: &str
-const THIRD_PARTY_COOKIES: &str
-const TODAY: &str
-const TP_ALLOWED_TEXT: &str
-const TP_ALLOWED_TITLE: &str
-const TP_ALLOW_BUTTON: &str
-const TP_BLOCKED_TEXT: &str
-const TP_BLOCKED_TITLE: &str
-const TP_BLOCK_BUTTON: &str
-const UNDO: &str
-const UNLOADED_TITLE: &str
-const UNMUTE_TAB: &str
-const UNPIN: &str
-const UNSUPPORTED_TITLE: &str
-const YESTERDAY: &str
-const ZOOM: &str
+const AUTOFILL: &Text
+const BACK: &Text
+const BACK_TO_SAFETY: &Text
+const BLOCK: &Text
+const BLOCKED: &Text
+const BLOCK_HERE: &Text
+const BOOKMARKS: &Text
+const BOOKMARKS_EMPTY: &Text
+const BOOKMARKS_EMPTY_BAR: &Text
+const BOOKMARK_ADDED: &Text
+const BOOKMARK_MANAGER: &Text
+const BOOKMARK_REMOVED: &Text
+const BOOKMARK_THIS: &Text
+const CANCEL: &Text
+const CERTIFICATE: &Text
+const CERT_TITLE: &Text
+const CHANGE: &Text
+const CHOOSE_DOWNLOAD_DIR: &Text
+const CLEAR_ALL: &Text
+const CLEAR_BUTTON: &Text
+const CLEAR_CACHE: &Text
+const CLEAR_COOKIES: &Text
+const CLEAR_DATA: &Text
+const CLEAR_DATA_LINK: &Text
+const CLEAR_DOWNLOADS: &Text
+const CLEAR_HISTORY: &Text
+const CLEAR_RANGE: &Text
+const CLEAR_RANGES: [&Text; 5]
+const CLEAR_SITE_DATA: &Text
+const CLEAR_SITE_SETTINGS: &Text
+const CLOSE: &Text
+const CLOSE_OTHERS: &Text
+const CLOSE_RIGHT: &Text
+const CONN_DANGEROUS: &Text
+const CONN_DANGEROUS_TEXT: &Text
+const CONN_FILE: &Text
+const CONN_INSECURE: &Text
+const CONN_INSECURE_TEXT: &Text
+const CONN_INTERNAL: &Text
+const CONN_SECURE: &Text
+const CONN_SECURE_TEXT: &Text
+const CONTINUE_HTTP: &Text
+const COPY: &Text
+const COPY_IMAGE_URL: &Text
+const COPY_LINK: &Text
+const COPY_PATH: &Text
+const CRASH_TITLE: &Text
+const CUT: &Text
+const DL_CANCELLED: &Text
+const DL_COMPLETE: &Text
+const DL_FAILED: &Text
+const DL_INTERRUPTED: &Text
+const DONE: &Text
+const DOWNLOADS: &Text
+const DOWNLOADS_EMPTY: &Text
+const DUPLICATE: &Text
+const ENV_LANG: &str
+const ERR_FILE: &Text
+const ERR_INVALID_URL: &Text
+const ERR_TITLE: &Text
+const EXIT: &Text
+const FETCH_REJECTED: &Text
+const FILE_BUTTON: &Text
+const FILE_NONE: &Text
+const FIND: &Text
+const FORM_CHECKBOX: &Text
+const FORM_EMAIL: &Text
+const FORM_FILE: &Text
+const FORM_INVALID: &Text
+const FORM_NUMBER: &Text
+const FORM_PATTERN: &Text
+const FORM_RADIO: &Text
+const FORM_REQUIRED: &Text
+const FORM_SELECT: &Text
+const FORM_URL: &Text
+const FORWARD: &Text
+const FRAME_BLOCKED: &Text
+const FRAME_CRASHED: &Text
+const FRAME_HUNG: &Text
+const FRAME_HUNG_CLOSED: &Text
+const FRAME_LIMIT: &Text
+const GO_BACK: &Text
+const HANG_KILL: &Text
+const HANG_TEXT: &Text
+const HANG_TITLE: &Text
+const HANG_WAIT: &Text
+const HIDE_DETAILS: &Text
+const HISTORY: &Text
+const HISTORY_EMPTY: &Text
+const HISTORY_INCOGNITO: &Text
+const HTTP_TITLE: &Text
+const INCOGNITO: &Text
+const INCOGNITO_TEXT: &Text
+const INCOGNITO_TITLE: &Text
+const JAVASCRIPT: &Text
+const KEY_DELETE: &Text
+const KEY_LEFT: &Text
+const KEY_RIGHT: &Text
+const KEY_SHIFT: &Text
+const LANGUAGE_ENGLISH: &Text
+const LANGUAGE_SPANISH: &Text
+const LANGUAGE_SYSTEM: &Text
+const LEAVE: &Text
+const LEAVE_RELOAD: &Text
+const LEAVE_RELOAD_TITLE: &Text
+const LEAVE_TEXT: &Text
+const LEAVE_TITLE: &Text
+const MULTIPLE_DOWNLOADS: &Text
+const MUTE_TAB: &Text
+const NAV_BLOCKED_FRAME: &Text
+const NAV_BLOCKED_SCHEME: &Text
+const NEW_INCOGNITO: &Text
+const NEW_TAB: &Text
+const NEW_WINDOW: &Text
+const NOT_SECURE: &Text
+const OK: &Text
+const OPEN_IMAGE_TAB: &Text
+const OPEN_LINK_INCOGNITO: &Text
+const OPEN_LINK_TAB: &Text
+const OPEN_LINK_WINDOW: &Text
+const PASSWORDS: &Text
+const PASTE: &Text
+const PDF_DOWNLOAD: &Text
+const PDF_FAILED: &Text
+const PDF_FIT: &Text
+const PDF_GO_TO_PAGE: &Text
+const PDF_INCOMPLETE: &Text
+const PDF_LOADING: &Text
+const PDF_PASSWORD: &Text
+const PDF_TOO_BIG: &Text
+const PIN: &Text
+const PROTOCOL: &Text
+const PROV_BANNER: &Text
+const PROV_INCOMPLETE: &Text
+const PROV_STATUS: &Text
+const PROV_TRUNCATED: &Text
+const PROV_TYPE: &Text
+const PW_COPIED: &Text
+const PW_COPY: &Text
+const PW_DELETE: &Text
+const PW_EDIT: &Text
+const PW_EDIT_DUPLICATE: &Text
+const PW_EMPTY: &Text
+const PW_EXPORT: &Text
+const PW_EXPORTED: &Text
+const PW_EXPORT_CONFIRM: &Text
+const PW_EXPORT_FILE: &Text
+const PW_EXPORT_WARNING: &Text
+const PW_FILE_ERROR: &Text
+const PW_HIDE: &Text
+const PW_IMPORT: &Text
+const PW_IMPORT_WARNING: &Text
+const PW_INCOGNITO: &Text
+const PW_INCOGNITO_TEXT: &Text
+const PW_MANAGE: &Text
+const PW_MANAGE_ADDRESSES: &Text
+const PW_NEVER: &Text
+const PW_NEVER_LIST: &Text
+const PW_NONE_FOUND: &Text
+const PW_NOT_NOW: &Text
+const PW_NO_USERNAME: &Text
+const PW_OFFER_SAVE: &Text
+const PW_PASSWORD: &Text
+const PW_REAUTH_CAPTION: &Text
+const PW_REAUTH_FAILED: &Text
+const PW_REAUTH_MESSAGE: &Text
+const PW_REAUTH_UNAVAILABLE: &Text
+const PW_SAVE: &Text
+const PW_SAVE_CHANGES: &Text
+const PW_SAVE_TITLE: &Text
+const PW_SEARCH: &Text
+const PW_SHOW: &Text
+const PW_SUGGEST: &Text
+const PW_SUGGEST_DETAIL: &Text
+const PW_UPDATE: &Text
+const PW_UPDATE_TITLE: &Text
+const PW_USERNAME: &Text
+const RANGE_ALL: &Text
+const RANGE_DAY: &Text
+const RANGE_HOUR: &Text
+const RANGE_MONTH: &Text
+const RANGE_WEEK: &Text
+const RECENT_DOWNLOADS: &Text
+const REDO: &Text
+const RELOAD: &Text
+const REMOVE: &Text
+const REOPEN_CLOSED: &Text
+const RESET: &Text
+const RESET_PERMISSIONS: &Text
+const RESUME: &Text
+const SAVE_AS: &Text
+const SEARCH_HISTORY: &Text
+const SELECT_ALL: &Text
+const SETTINGS: &Text
+const SET_ABOUT: &Text
+const SET_APPEARANCE: &Text
+const SET_ASK_DOWNLOAD: &Text
+const SET_BOOKMARKS: &Text
+const SET_DOWNLOAD_DIR: &Text
+const SET_GPU: &Text
+const SET_GPU_TEXT: &Text
+const SET_HOME_BUTTON: &Text
+const SET_JAVASCRIPT: &Text
+const SET_LANGUAGE: &Text
+const SET_LANGUAGE_TEXT: &Text
+const SET_OPEN_PDF: &Text
+const SET_PRIVACY: &Text
+const SET_PRIVACY_TEXT: &Text
+const SET_SEARCH: &Text
+const SET_SEARCH_HINT: &Text
+const SET_STARTUP: &Text
+const SET_SYSTEM: &Text
+const SET_THEME: &Text
+const SET_THIRD_PARTY_NONE: &Text
+const SET_THIRD_PARTY_TEXT: &Text
+const SET_WEBM: &Text
+const SET_WEBM_TEXT: &Text
+const SHOW_ALL_DOWNLOADS: &Text
+const SHOW_BOOKMARKS_BAR: &Text
+const STARTUP_CONTINUE: &Text
+const STARTUP_NEW_TAB: &Text
+const TAB_NEW_RIGHT: &Text
+const THEME_DARK: &Text
+const THEME_LIGHT: &Text
+const THEME_SYSTEM: &Text
+const THIRD_PARTY_COOKIES: &Text
+const TODAY: &Text
+const TP_ALLOWED_TEXT: &Text
+const TP_ALLOWED_TITLE: &Text
+const TP_ALLOW_BUTTON: &Text
+const TP_BLOCKED_TEXT: &Text
+const TP_BLOCKED_TITLE: &Text
+const TP_BLOCK_BUTTON: &Text
+const UNDO: &Text
+const UNLOADED_TITLE: &Text
+const UNMUTE_TAB: &Text
+const UNPIN: &Text
+const UNSUPPORTED_TITLE: &Text
+const YESTERDAY: &Text
+const ZOOM: &Text
+enum Lang
 fn about(version: &str) -> String
 fn bytes(n: u64) -> String
 fn cert_hsts(host: &str) -> String
@@ -223,18 +287,34 @@ fn err_redirects(host: &str) -> String
 fn err_refused(host: &str) -> String
 fn err_timeout(host: &str) -> String
 fn err_tls(host: &str, code: u32) -> String
+fn form_over_max(max: &str) -> String
+fn form_too_long(max: usize, len: usize) -> String
+fn form_too_short(min: usize, len: usize) -> String
+fn form_under_min(min: &str) -> String
+fn frame_lost(code: Option<u32>, hung: bool, out_of_memory: bool) -> String
 fn http_text(host: &str) -> String
+fn lang() -> Lang
 fn omnibox_placeholder(engine: &str) -> String
 fn page_says(origin: &str) -> String
 fn permission_short(k: u32) -> String
 fn pw_imported(added: usize, skipped: usize) -> String
 fn search_for(text: &str, engine: &str) -> String
 fn search_with(engine: &str) -> String
+fn set_lang(l: Lang)
+fn set_lang_from_env()
+fn shortcut(keys: &str) -> String
 fn storage_access_prompt(top: &str) -> String
 fn tls_version(v: &str) -> String
 fn tp_access(embedded: &str, top: &str, granted: bool) -> String
 fn tp_exception(host: &str) -> String
 fn tp_sites(hosts: &[String]) -> String
+fn tr(es: String, en: String) -> String
 fn unsupported_text(scheme: &str) -> String
 fn waiting_for(host: &str) -> String
 fn wants(origin: &str) -> String
+impl AsRef<str> for Text
+impl Lang
+impl Text
+impl std::fmt::Display for Text
+impl std::ops::Deref for Text
+struct Text

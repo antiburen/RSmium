@@ -18,6 +18,8 @@ Policy:: fn allows(&self, names: &[&str], url: &Url, doc: &Url) -> bool
 Policy:: fn allows_connect(&self, url: &Url, doc: &Url) -> bool
 Policy:: fn allows_eval(&self) -> bool
 Policy:: fn allows_inline(&self, kind: Kind, nonce: &str, source: &str, host: &mut dyn Host) -> bool
+Policy:: fn allows_inline_style(&self, attr: bool, nonce: &str, source: &str, digest: &mut dyn FnMut(DigestAlgorithm, &[u8]) -> Option<Vec<u8>>) -> bool
+Policy:: fn allows_nonced(&self, names: &[&str], url: &Url, doc: &Url, nonce: &str) -> bool
 Policy:: fn allows_url(&self, url: &Url, doc: &Url, nonce: &str, parser_inserted: bool) -> bool
 Policy:: fn allows_wasm(&self) -> bool
 Policy:: fn allows_worker(&self, url: &Url, doc: &Url) -> bool
@@ -30,6 +32,8 @@ Policy:: fn parse_report_only(header: &str) -> Policy
 Policy:: fn parse_report_only_list(header: &str) -> Vec<Policy>
 Policy:: fn script_url_list(&self, nonce: &str) -> Option<&[String]>
 Policy:: fn text(&self) -> &str
+Policy:: fn url_list(&self, names: &[&str], nonce: &str) -> Option<&[String]>
+Policy:: fn worker_list(&self) -> Option<&[String]>
 RemoteGl:: fn new(send: Box<dyn FnMut(&[u8]) -> Option<Vec<u8>>>) -> RemoteGl
 canvas_api: Bitmap.data: Arc<[u8]>
 canvas_api: Bitmap.height: u32
@@ -191,14 +195,22 @@ csp: Kind::Eval
 csp: Verdict.allowed: bool
 csp: Verdict.violated: Vec<&'a Policy>
 csp: const CONNECT: &[&str]
+csp: const FONT: &[&str]
+csp: const IMG: &[&str]
+csp: const MEDIA: &[&str]
 csp: const SCRIPT: &[&str]
+csp: const STYLE: &[&str]
+csp: const STYLE_ATTR: &[&str]
 csp: const WORKER: &[&str]
 csp: enum Disposition
 csp: enum Kind
+csp: fn blocked_origin(blocked: &str) -> Option<Url>
 csp: fn blocking_policy<'a>(policies: &'a [Policy], names: &[&str], url: &Url, doc: &Url) -> Option<&'a Policy>
+csp: fn destination_directive(destination: crate::host::Destination) -> (&'static str, &'static [&'static str])
 csp: fn enforced_lists<'a>(policies: &'a [Policy], pick: impl FnMut(&'a Policy) -> Option<&'a [String]>) -> Vec<Vec<String>>
 csp: fn evaluate<'a>(policies: &'a [Policy], mut ok: impl FnMut(&Policy) -> bool) -> Verdict<'a>
 csp: fn redirect_allowed(lists: &[Vec<String>], url: &Url, doc: &Url) -> bool
+csp: fn response_policies(headers: &[(String, String)]) -> Vec<Policy>
 csp: fn violation_message(directive: &str, blocked: &str, report_only: bool) -> String
 csp: struct Policy
 csp: struct Verdict<'a>
@@ -255,6 +267,7 @@ host: Destination::Image
 host: Destination::Module
 host: Destination::Script
 host: Destination::Style
+host: Destination::Worker
 host: DigestAlgorithm::Sha1
 host: DigestAlgorithm::Sha256
 host: DigestAlgorithm::Sha384
@@ -269,6 +282,7 @@ host: Host: fn abort_fetch(&mut self, id: RequestId)
 host: Host: fn alert(&mut self, message: &str)
 host: Host: fn attribute_changed(&mut self, doc: &Document, node: NodeId, name: &str, old: Option<&str>)
 host: Host: fn box_sizes(&mut self, doc: &Document, node: NodeId) -> Option<BoxSizes>
+host: Host: fn cache_send(&mut self, ctx: u32, data: Vec<u8>)
 host: Host: fn can_play_type(&mut self, mime: &str) -> &'static str
 host: Host: fn canvas_backend(&mut self) -> Option<Box<dyn crate::CanvasBackend>>
 host: Host: fn canvas_frame(&mut self, doc: &Document, node: NodeId, frame: Option<crate::Bitmap>)
@@ -279,10 +293,12 @@ host: Host: fn console(&mut self, level: ConsoleLevel, message: &str, source: &s
 host: Host: fn cookie_get(&mut self) -> String
 host: Host: fn cookie_set(&mut self, cookie: &str)
 host: Host: fn coord_send(&mut self, ctx: u32, op: CoordOp)
+host: Host: fn cssom_style(&mut self, node: NodeId, text: &str)
 host: Host: fn decode_image(&mut self, bytes: &[u8]) -> Option<crate::Bitmap>
 host: Host: fn digest(&mut self, algorithm: DigestAlgorithm, data: &[u8]) -> Option<Vec<u8>>
 host: Host: fn element_from_point(&mut self, doc: &Document, x: f64, y: f64) -> Option<NodeId>
 host: Host: fn fetch(&mut self, request: FetchRequest) -> Option<RequestId>
+host: Host: fn fetch_from_worker(&mut self, request: FetchRequest, worker: u32) -> Option<RequestId>
 host: Host: fn focus_changed(&mut self, doc: &Document, node: Option<NodeId>)
 host: Host: fn form_submitted(&mut self, form: NodeId)
 host: Host: fn has_focus(&mut self) -> bool
@@ -329,6 +345,7 @@ host: Host: fn storage_get(&mut self, kind: StorageKind, key: &str) -> Result<Op
 host: Host: fn storage_keys(&mut self, kind: StorageKind) -> Result<Vec<String>, StorageError>
 host: Host: fn storage_remove(&mut self, kind: StorageKind, key: &str) -> Result<(), StorageError>
 host: Host: fn storage_set(&mut self, kind: StorageKind, key: &str, value: &str) -> Result<(), StorageError>
+host: Host: fn style_attr_applied(&mut self, doc: &Document, node: NodeId) -> bool
 host: Host: fn style_sheet(&mut self, id: u64) -> Option<Rc<rsm_css::StyleSheet>>
 host: Host: fn style_sheets(&mut self, doc: &Document) -> Vec<SheetInfo>
 host: Host: fn svg_geometry(&mut self, doc: &Document, node: NodeId, at: Option<f64>) -> Option<SvgGeometry>

@@ -50,7 +50,8 @@ pub(crate) struct Queue {
     pub console: Vec<(ConsoleLevel, String, String, u32)>,
     pub console_dropped: u32,
     pub alerts: Vec<String>,
-    pub fetches: Vec<(u64, w::FetchRequest)>,
+    /// Con el worker que la pidio (0: el documento).
+    pub fetches: Vec<(u64, w::FetchRequest, u32)>,
     pub aborts: Vec<u64>,
     /// Ordenes de WebSocket, en orden.
     pub ws: Vec<WsOp>,
@@ -63,6 +64,8 @@ pub(crate) struct Queue {
     pub messages: Vec<Outgoing>,
     /// IndexedDB: (contexto, bytes). No se descartan: sin ellos las transacciones no acaban.
     pub idb: Vec<(u32, Vec<u8>)>,
+    /// Cache Storage: (contexto, bytes). Tampoco se descartan: la pagina ya conto con ellos.
+    pub cache: Vec<(u32, Vec<u8>)>,
     /// `BroadcastChannel` y Web Locks: (contexto, orden). Tampoco se descartan (un lock sin
     /// soltar bloquea a otras pestanas).
     pub coord: Vec<(u32, w::CoordOp)>,
@@ -82,6 +85,9 @@ pub(crate) struct Queue {
     pub removed: bool,
     /// Elementos cuyo texto cambio.
     pub texts: Vec<NodeId>,
+    /// Elementos cuyo atributo `style` cambio un script (lo juzga la CSP; el que pone el CSSOM ya
+    /// queda admitido).
+    pub style_attrs: Vec<NodeId>,
     /// Controles cuyo valor o marca cambiaron los scripts.
     pub controls: Vec<NodeId>,
     pub focus: Option<Option<NodeId>>,
@@ -118,9 +124,42 @@ impl Queue {
     }
 }
 
+/// De donde sale el instante actual del documento.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TimeBase {
+    /// El reloj del sistema adelantado lo que dicto el ultimo `tick`.
+    Ahead(Duration),
+    /// Fijo en el ultimo `tick`: solo avanza con el (pruebas deterministas, ver
+    /// `Page::fix_clock`). El tiempo real que pase entre dos `tick` no cuenta.
+    Fixed(Instant),
+}
+
+impl Default for TimeBase {
+    fn default() -> Self {
+        TimeBase::Ahead(Duration::ZERO)
+    }
+}
+
+impl TimeBase {
+    pub(crate) fn now(self) -> Instant {
+        match self {
+            TimeBase::Ahead(d) => Instant::now() + d,
+            TimeBase::Fixed(t) => t,
+        }
+    }
+
+    /// La base tras un `tick` en `now`.
+    pub(crate) fn at(self, now: Instant) -> TimeBase {
+        match self {
+            TimeBase::Ahead(_) => TimeBase::Ahead(now.saturating_duration_since(Instant::now())),
+            TimeBase::Fixed(_) => TimeBase::Fixed(now),
+        }
+    }
+}
+
 struct Clock {
     start: Instant,
-    ahead: Cell<Duration>,
+    ahead: Cell<TimeBase>,
     /// Instante fijo mientras corre una tarea de los scripts, para lo que hacen con la vista:
     /// una animacion puesta en un instante y su estilo leido despues en la misma tarea se
     /// muestrean en el mismo momento, como en los navegadores (el estilo no avanza dentro de una
@@ -130,7 +169,7 @@ struct Clock {
 
 impl Clock {
     fn now(&self) -> Instant {
-        Instant::now() + self.ahead.get()
+        self.ahead.get().now()
     }
     fn view_now(&self) -> Instant {
         self.held.get().unwrap_or_else(|| self.now())
@@ -157,7 +196,7 @@ impl Script {
         parser: Parser,
         doc: (&Url, &str, &str),
         csp: Vec<String>,
-        clock: (Instant, Duration),
+        clock: (Instant, TimeBase),
         frame: Option<&host::FrameOptions>,
         env: (host::Waker, std::sync::Arc<rsm_text::FontDb>),
     ) -> Result<Script, String> {
@@ -184,6 +223,7 @@ impl Script {
             languages: o.languages.clone(),
             limits: rsm_js::Limits { heap_bytes: o.heap_bytes, ..rsm_js::Limits::default() },
             task_time_limit: o.task_time,
+            budget_clock: o.budget_clock,
             csp,
             cookies_allowed: o.cookies_allowed,
             time_origin: o.time_origin_ms,
@@ -193,6 +233,7 @@ impl Script {
             base_url: frame.filter(|f| !f.base.is_empty() && url.scheme() == "about").map(|f| f.base.clone()),
             budget: o.budget.clone(),
             canvas_noise: o.canvas_noise,
+            pdf_viewer: o.pdf_viewer,
         };
         let mut window = w::Window::with_parser(Box::new(bridge), options, parser)?;
         let zone: Vec<(i64, i32)> = o.time_zone.iter().map(|c| (c.from_ms, c.offset_min)).collect();
@@ -200,7 +241,7 @@ impl Script {
         Ok(Script { window, loan, q, clock })
     }
 
-    pub fn set_ahead(&self, ahead: Duration) {
+    pub(crate) fn set_ahead(&self, ahead: TimeBase) {
         self.clock.ahead.set(ahead);
     }
 
@@ -668,13 +709,16 @@ impl w::Host for Bridge {
     }
 
     fn fetch(&mut self, request: w::FetchRequest) -> Option<w::RequestId> {
+        self.fetch_from_worker(request, 0)
+    }
+    fn fetch_from_worker(&mut self, request: w::FetchRequest, worker: u32) -> Option<w::RequestId> {
         let mut q = self.q.borrow_mut();
         if q.fetches.len() >= MAX_QUEUED {
             return None;
         }
         q.next_fetch += 1;
         let id = q.next_fetch;
-        q.fetches.push((id, request));
+        q.fetches.push((id, request, worker));
         Some(id)
     }
     fn abort_fetch(&mut self, id: w::RequestId) {
@@ -741,6 +785,9 @@ impl w::Host for Bridge {
     }
     fn idb_send(&mut self, ctx: u32, data: Vec<u8>) {
         self.q.borrow_mut().idb.push((ctx, data));
+    }
+    fn cache_send(&mut self, ctx: u32, data: Vec<u8>) {
+        self.q.borrow_mut().cache.push((ctx, data));
     }
     fn coord_send(&mut self, ctx: u32, op: w::CoordOp) {
         self.q.borrow_mut().coord.push((ctx, op));
@@ -981,7 +1028,20 @@ impl w::Host for Bridge {
             }
             return;
         }
+        if name == "style" {
+            let mut q = self.q.borrow_mut();
+            if q.style_attrs.len() < MAX_QUEUED {
+                q.style_attrs.push(node);
+            }
+        }
         self.view((), |v, _| v.attribute_changed(doc, node, name, old));
+    }
+    fn cssom_style(&mut self, node: NodeId, text: &str) {
+        self.view((), |v, _| v.styles.admit_style_attr(node, Some(text)));
+    }
+    fn style_attr_applied(&mut self, doc: &Document, node: NodeId) -> bool {
+        let text = doc.attr(node, "style").unwrap_or("");
+        self.view(true, |v, _| v.styles.style_attr_admitted(node, text))
     }
     fn text_changed(&mut self, doc: &Document, parent: NodeId) {
         self.view((), |v, _| v.text_changed(doc, parent));
@@ -1139,6 +1199,7 @@ pub(crate) fn fetch_request(r: &w::FetchRequest) -> host::FetchRequest {
         url: r.url.clone(),
         destination: match r.destination {
             w::Destination::Script | w::Destination::Module => host::Destination::Script,
+            w::Destination::Worker => host::Destination::Worker,
             w::Destination::Style => host::Destination::Style,
             w::Destination::Image => host::Destination::Image,
             w::Destination::Empty | w::Destination::Document => host::Destination::Empty,
@@ -1170,6 +1231,7 @@ pub(crate) fn fetch_request(r: &w::FetchRequest) -> host::FetchRequest {
             "manual" => R::Manual,
             _ => R::Follow,
         },
+        worker: 0,
     }
 }
 

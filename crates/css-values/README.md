@@ -1,27 +1,27 @@
 # rsm-css-values
 
-Valores de CSS sin la cascada: numeros y `calc()`, colores de CSS Color 4, valores de cada propiedad,
-tabla de propiedades y estilo computado, abreviaturas, declaraciones y su CSSOM, propiedades
-personalizadas y `var()`, entorno (`Device`) y condiciones de `@media`, `@supports` y `@container`.
-Salio de `rsm-css` (docs/DIVISION-DE-CRATES.md); los integradores siguen usando la fachada `rsm-css`.
+CSS values without the cascade: numbers and `calc()`, CSS Color 4 colors, the values of each property,
+the property table and computed style, shorthands, declarations and their CSSOM, custom
+properties and `var()`, environment (`Device`) and `@media`, `@supports` and `@container` conditions.
+Split out of `rsm-css` (docs/CRATE-SPLIT.md); embedders keep using the `rsm-css` facade.
 
-## Dependencias permitidas
+## Allowed dependencies
 `rsm-css-syntax`.
 
-## Interfaz publica
-- `values` (reexportado como `rsm_css::values`) y los tipos que reexporta `rsm-css`: `Color`,
-  `CalcNode`, `DeclarationBlock`, `PropertyId`, `ComputedStyle` y la tabla de `properties`,
+## Public interface
+- `values` (re-exported as `rsm_css::values`) and the types that `rsm-css` re-exports: `Color`,
+  `CalcNode`, `DeclarationBlock`, `PropertyId`, `ComputedStyle` and the `properties` table,
   `ShorthandId`, `Device`, `MediaList`...
-- Lo marcado `#[doc(hidden)]` es interno de rsm-css (lo usan la cascada y el analizador de hojas).
+- Whatever is marked `#[doc(hidden)]` is internal to rsm-css (used by the cascade and the style sheet parser).
 
-## Invariantes de seguridad
-- Valores hostiles: anidamiento, nodos de `calc()`, lineas de rejilla y bytes de `var()` limitados
-  (`rsm_css_syntax::limits`). Un valor que supera un limite es invalido, nunca aborta.
+## Security invariants
+- Hostile values: nesting, `calc()` nodes, grid lines and `var()` bytes are limited
+  (`rsm_css_syntax::limits`). A value that exceeds a limit is invalid, never aborts.
 
-## Como probarlo
-`cargo test -p rsm-css-values`. Las pruebas de integracion estan en `rsm-css` (`tests/values.rs`,
+## How to test
+`cargo test -p rsm-css-values`. The integration tests are in `rsm-css` (`tests/values.rs`,
 `tests/cssom.rs`, `tests/cascade.rs`).
 
-## Archivos clave
+## Key files
 `src/properties.rs`, `src/shorthand.rs`, `src/declaration.rs`, `src/calc.rs`, `src/color.rs`,
 `src/custom.rs`, `src/media.rs`, `src/computed.rs`, `src/values/`.

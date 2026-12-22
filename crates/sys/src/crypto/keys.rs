@@ -54,6 +54,7 @@ enum Prov {
     AesEcb,
     AesCbc,
     AesGcm,
+    Rc4,
     Hmac(HashAlg),
     Ecdsa(Curve),
     Ecdh(Curve),
@@ -74,6 +75,7 @@ fn provider(p: Prov) -> Result<ffi::BcryptHandle, CryptoError> {
         Prov::AesEcb => ("AES", 0, Some(("ChainingMode", "ChainingModeECB"))),
         Prov::AesCbc => ("AES", 0, Some(("ChainingMode", "ChainingModeCBC"))),
         Prov::AesGcm => ("AES", 0, Some(("ChainingMode", "ChainingModeGCM"))),
+        Prov::Rc4 => ("RC4", 0, None),
         Prov::Hmac(a) => (hash_name(a), ffi::BCRYPT_ALG_HANDLE_HMAC_FLAG, None),
         Prov::Ecdsa(Curve::P256) => ("ECDSA_P256", 0, None),
         Prov::Ecdsa(Curve::P384) => ("ECDSA_P384", 0, None),
@@ -239,6 +241,32 @@ pub fn aes_cbc_decrypt(key: &[u8], iv: &[u8], data: &[u8]) -> Result<Vec<u8>, Cr
     }
     out.truncate(n - p as usize);
     Ok(out)
+}
+
+/// AES-CBC sin relleno: `data` de longitud multiplo de 16 e `iv` de 16 bytes. Para formatos que
+/// fijan su propio relleno o no lo llevan (el manejador de seguridad de PDF, ISO 32000 7.6.4).
+pub fn aes_cbc_raw(key: &[u8], iv: &[u8], data: &[u8], encrypt: bool) -> Result<Vec<u8>, CryptoError> {
+    aes_key_ok(key)?;
+    if iv.len() != 16 || !data.len().is_multiple_of(16) {
+        return Err(INVALID);
+    }
+    let k = symmetric_key(Prov::AesCbc, key)?;
+    let mut ivc = iv.to_vec();
+    crypt(&k, data, Some(&mut ivc), ptr::null_mut(), 0, encrypt)
+}
+
+/// RC4, HEREDADO: solo para descifrar PDF del manejador de seguridad estandar (ISO 32000 7.6.2,
+/// revisiones 2 a 4). Roto como cifrado; nunca se expone a WebCrypto ni se usa para nada mas.
+/// Clave de 5 a 16 bytes. Cifrar y descifrar son la misma operacion.
+pub fn rc4_legacy_pdf(key: &[u8], data: &[u8]) -> Result<Vec<u8>, CryptoError> {
+    if !(5..=16).contains(&key.len()) {
+        return Err(INVALID);
+    }
+    if data.is_empty() {
+        return Ok(Vec::new());
+    }
+    let k = symmetric_key(Prov::Rc4, key)?;
+    crypt(&k, data, None, ptr::null_mut(), 0, false)
 }
 
 fn gcm(key: &[u8], iv: &[u8], aad: &[u8], data: &[u8], tag: &mut [u8; 16], encrypt: bool) -> Result<Vec<u8>, CryptoError> {

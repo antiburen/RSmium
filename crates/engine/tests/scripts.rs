@@ -270,7 +270,7 @@ fn class_triggered_transitions_fire_events() {
 /// Menus como el de apple.com: esperan `transitionend` de una propiedad concreta y `animationend`
 /// de una animacion por su nombre, y se cancelan al cambiar de opinion.
 ///
-/// El reloj de la prueba suma el tiempo real entre fotogramas (NORMAS, regla 9): lo que no debe
+/// El reloj de la prueba suma el tiempo real entre fotogramas (RULES, regla 9): lo que no debe
 /// acabar dura 200 s y lo que se comprueba no depende de cuanto mas pase.
 #[test]
 fn animation_events_carry_names_and_cancel() {
@@ -422,6 +422,56 @@ fn images_and_sheets_added_by_script_load() {
     assert_eq!(&t.rect("i")[2..], [40.0, 30.0]);
     assert_eq!(t.rect("p")[3], 77.0);
     assert_eq!(images(&t.paint()), 1);
+}
+
+#[test]
+fn link_preload_fires_load_and_error() {
+    // Cargadores AMD (Squoosh) insertan el <script> en el `load` de su <link rel=preload as=script>.
+    let mut t = Test::scripted();
+    t.resource("https://example.test/dir/m.js", "text/javascript", "console.log('modulo')");
+    t.load("<!DOCTYPE html><script>
+        const add = (as, href, then) => { const l = document.createElement('link'); l.rel = 'preload'; if (as) l.as = as; l.href = href; l.onload = () => { console.log('load ' + href); if (then) then(); }; l.onerror = () => console.log('error ' + href); document.head.appendChild(l); };
+        add('script', 'm.js', () => { const s = document.createElement('script'); s.src = 'm.js'; document.head.appendChild(s); });
+        add('fetch', 'no.json');
+        add('', 'sin-as.js');</script>");
+    t.settle().tick(1);
+    t.settle().tick(1);
+    let mut logs = t.logs();
+    logs.sort_unstable();
+    assert_eq!(logs, ["error no.json", "load m.js", "modulo"]);
+    // Resource Timing: una precarga es de `link`.
+    assert_eq!(
+        t.js("performance.getEntriesByType('resource').map(e => e.initiatorType + ' ' + e.name.split('/').pop()).sort().join('|')"),
+        "link m.js|link no.json|script m.js"
+    );
+}
+
+#[test]
+fn link_preload_requests_follow_as_crossorigin_and_referrerpolicy() {
+    let mut t = Test::scripted();
+    t.load(
+        "<!DOCTYPE html><link rel=preload as=font href=f.woff2 crossorigin><link rel=preload as=image href=i.png referrerpolicy=no-referrer>
+         <link rel=preload as=video href=v.mp4><link rel=preload as=worker href=w.js crossorigin=use-credentials><link rel=preload as=worker href=w2.js><link rel=preload as=json href=d.json>
+         <link rel=preload as=style href=s.css><link rel=preload as=document href=no.html><link rel=preload as=desconocido href=no.bin>",
+    );
+    t.settle();
+    let got: Vec<_> = t
+        .host
+        .requests
+        .iter()
+        .map(|(_, r)| (r.url.rsplit('/').next().unwrap_or("").to_string(), r.destination, r.mode, r.credentials, r.referrer_policy))
+        .collect();
+    let want = [
+        ("f.woff2", Destination::Font, RequestMode::Cors, Credentials::SameOrigin, None),
+        ("i.png", Destination::Image, RequestMode::NoCors, Credentials::Include, Some(ReferrerPolicy::NoReferrer)),
+        ("v.mp4", Destination::Media, RequestMode::NoCors, Credentials::Include, None),
+        ("w.js", Destination::Worker, RequestMode::Cors, Credentials::Include, None),
+        ("w2.js", Destination::Worker, RequestMode::SameOrigin, Credentials::SameOrigin, None),
+        ("d.json", Destination::Empty, RequestMode::NoCors, Credentials::Include, None),
+        ("s.css", Destination::Style, RequestMode::NoCors, Credentials::Include, None),
+    ];
+    let want: Vec<_> = want.iter().map(|w| (w.0.to_string(), w.1, w.2, w.3, w.4)).collect();
+    assert_eq!(got, want);
 }
 
 #[test]
@@ -1070,4 +1120,61 @@ fn preload_uses_document_encoding() {
     let asked: Vec<String> = t.host.requests.iter().map(|r| r.1.url.clone()).collect();
     assert!(asked.iter().any(|u| u == "https://example.test/i.png?%93%FA"), "{asked:?}");
     assert!(!asked.iter().any(|u| u.contains("%EF%BF%BD") || u.contains("%E6%97%A5") || u.contains("65533")), "{asked:?}");
+}
+
+/// Al retirar el documento: `pagehide` (sin `persisted`), `visibilitychange` y `unload`, en ese
+/// orden y sin `beforeunload` (ese llega al empezar la navegacion). Un oyente que no termina no
+/// retiene la pagina: el plazo es de los tres juntos y despues el documento ya no ejecuta nada.
+#[test]
+fn unload_fires_in_order_and_cannot_hold_the_page() {
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><script>for (const ev of ['beforeunload', 'pagehide', 'unload']) addEventListener(ev, e => console.log(ev + ' ' + e.persisted + ' ' + document.visibilityState)); document.addEventListener('visibilitychange', () => console.log('visibilitychange ' + document.visibilityState));</script>");
+    t.page.unload_document(&mut t.host);
+    assert_eq!(t.logs(), ["pagehide false visible", "visibilitychange hidden", "unload undefined hidden"]);
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><script>addEventListener('pagehide', () => { console.log('dentro'); for (;;) {} }); addEventListener('unload', () => console.log('nunca'));</script>");
+    t.page.unload_document(&mut t.host);
+    assert_eq!(t.logs(), ["dentro"]);
+    // Lo corta el plazo de los oyentes de salida, no el de cualquier tarea.
+    assert!(t.errors().iter().any(|e| e.starts_with("A script exceeded its time budget (500 ms)")), "{:?}", t.errors());
+    t.load("<!DOCTYPE html><script>console.log('siguiente')</script>");
+    assert!(t.logs().contains(&"siguiente"), "{:?}", t.logs());
+}
+
+/// `beforeunload` que pide el navegador: si piden confirmar, con su plazo propio (despues las
+/// tareas vuelven al general), y sin dejar salir lo que intentan entonces (dialogos, ventanas,
+/// navegaciones).
+#[test]
+fn before_unload_for_the_browser() {
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><script>addEventListener('beforeunload', e => console.log('b'));</script>");
+    assert!(t.page.has_before_unload_listeners());
+    assert!(!t.page.before_unload(&mut t.host));
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><p>x");
+    assert!(!t.page.has_before_unload_listeners());
+    t.js("onbeforeunload = () => 'texto'");
+    assert!(t.page.has_before_unload_listeners());
+    assert!(t.page.before_unload(&mut t.host));
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><script>addEventListener('beforeunload', e => { e.preventDefault(); alert('x'); window.open('/otra'); location.href = '/desvio'; });</script>");
+    let before = t.urls().len();
+    assert!(t.page.before_unload(&mut t.host));
+    t.tick(10);
+    assert_eq!(t.urls().len(), before, "{:?}", t.urls());
+    assert!(t.host.alerts.is_empty() && t.host.navigations.is_empty(), "{:?}", t.host.navigations);
+    let mut t = Test::scripted();
+    // Un plazo general propio, distinto del de salida, para ver que vuelve tras el evento.
+    if let Some(o) = &mut t.script {
+        o.task_time = std::time::Duration::from_secs(2);
+    }
+    t.load("<!DOCTYPE html><script>addEventListener('beforeunload', e => { e.preventDefault(); for (;;) {} });</script>");
+    assert!(!t.page.before_unload(&mut t.host));
+    assert!(t.errors().iter().any(|e| e.starts_with("A script exceeded its time budget (500 ms)")), "{:?}", t.errors());
+    // El documento sigue, con el plazo general.
+    t.js("console.log('sigue')");
+    t.js("setTimeout(() => { for (;;) {} }, 0)");
+    t.tick(10);
+    assert!(t.logs().contains(&"sigue"));
+    assert!(t.errors().iter().any(|e| e.starts_with("A script exceeded its time budget (2000 ms)")), "{:?}", t.errors());
 }

@@ -23,6 +23,12 @@ CoordHub:: fn new() -> CoordHub
 CoordHub:: fn take_out(&mut self) -> Vec<Out>
 DocContext:: fn may_become(&self, url: &Url) -> bool
 DocContext:: fn network_url(&self) -> Option<Url>
+Entry:: fn blocked(&mut self, why: impl Into<String>)
+Entry:: fn data(&mut self, len: usize)
+Entry:: fn error(&mut self, e: impl std::fmt::Display)
+Entry:: fn finish(self)
+Entry:: fn request(&mut self, headers: &Headers, body_len: usize)
+Entry:: fn response(&mut self, head: &ResponseHead)
 FontServer:: fn new(source: Arc<DirSource>, files: u32) -> FontServer
 FontServer:: fn request(&self, file: u32, process: Arc<SandboxedProcess>, chan: Arc<AsyncChannel>)
 FontShare:: fn system() -> FontShare
@@ -111,7 +117,10 @@ Mixer:: fn set_rate(&self, player: u32, rate: f32)
 Mixer:: fn set_tab_muted(&self, player: u32, muted: bool)
 Mixer:: fn set_tracks(&self, player: u32, audio: bool, video: bool)
 Mixer:: fn set_volume(&self, player: u32, volume: f32, muted: bool)
+NetLog:: fn begin(self: &Arc<Self>, method: &str, url: &str, initiator: String, destination: String) -> Entry
+NetLog:: fn create(path: &Path) -> std::io::Result<Arc<NetLog>>
 Processes:: fn autofill_fill(&mut self, page: PageId, doc: DocumentId, field: u32, origin: &Origin, values: Vec<(FieldRole, String)>) -> bool
+Processes:: fn before_unload(&mut self, top: PageId) -> bool
 Processes:: fn close_page(&mut self, page: PageId)
 Processes:: fn close_profile_requests(&mut self, incognito: bool)
 Processes:: fn composite_videos(&self, page: PageId, zone: (i32, i32, i32, i32), out: &mut [u8], stride: usize, origin: (i32, i32))
@@ -125,6 +134,8 @@ Processes:: fn document_data(&mut self, page: PageId, doc: DocumentId, data: &[u
 Processes:: fn document_end(&mut self, page: PageId, doc: DocumentId, error: Option<NetErrorCode>)
 Processes:: fn edit(&mut self, page: PageId, command: EditCommand, text: Option<String>)
 Processes:: fn find(&mut self, page: PageId, find_id: u32, text: &str, forward: bool, match_case: bool, find_next: bool)
+Processes:: fn forget_retired(&mut self, incognito: bool)
+Processes:: fn frame_leave_answer(&mut self, top: PageId, go: bool)
 Processes:: fn frame_pages(&self, top: PageId) -> Vec<(PageId, u8, String)>
 Processes:: fn freeze(&mut self, page: PageId)
 Processes:: fn has_frames(&self, top: PageId) -> bool
@@ -137,14 +148,18 @@ Processes:: fn memory_report(&self) -> Vec<ProcessInfo>
 Processes:: fn new(cfg: HostConfig, fonts: Arc<fonts::FontShare>, waker: Waker) -> Processes
 Processes:: fn page_at(&self, top: PageId, x: i32, y: i32) -> (PageId, (i32, i32))
 Processes:: fn page_doc(&self, page: PageId) -> Option<DocumentId>
+Processes:: fn page_in_background(&self, page: PageId) -> Option<bool>
 Processes:: fn page_key(&self, page: PageId) -> Option<&SiteKey>
 Processes:: fn page_pid(&self, page: PageId) -> Option<u32>
 Processes:: fn permission_reply(&mut self, page: PageId, request: RequestId, granted: bool)
 Processes:: fn poll(&mut self, out: &mut Vec<PageEvent>)
+Processes:: fn priority_boosted(&self, page: PageId) -> bool
+Processes:: fn priority_restores(&self, page: PageId) -> u32
 Processes:: fn process_count(&self) -> usize
 Processes:: fn resize(&mut self, page: PageId, width: u32, height: u32, scale: f32)
 Processes:: fn restore_same_document(&mut self, page: PageId, doc: DocumentId, url: &Url, index: u32) -> bool
 Processes:: fn set_color_scheme(&mut self, dark: bool)
+Processes:: fn set_pdf_viewer(&mut self, permissions: &mut Vec<(String, u32)>, on: bool)
 Processes:: fn set_tab_muted(&mut self, top: PageId, muted: bool)
 Processes:: fn set_tab_screen(&mut self, top: PageId, screen: Rect, avail: Rect, window: Rect)
 Processes:: fn set_visible(&mut self, page: PageId, visible: bool)
@@ -165,15 +180,20 @@ ScriptPolicy:: fn context(&self, page: PageId, doc: DocumentId, ctx: &DocContext
 ScriptPolicy:: fn environment(&self) -> ToRenderer
 ScriptPolicy:: fn is_preference(key: &str) -> bool
 ScriptPolicy:: fn load(&mut self, permissions: &[(String, u32)], languages: &[String])
+ScriptPolicy:: fn reset_site_settings(permissions: &mut Vec<(String, u32)>)
 ScriptPolicy:: fn set_enabled(&mut self, permissions: &mut Vec<(String, u32)>, enabled: bool)
 ScriptPolicy:: fn set_site(&mut self, permissions: &mut Vec<(String, u32)>, host: &str, allow: bool)
 ScriptPolicy:: fn visited(&mut self, from: &DocContext, url: &Url)
 SharedUsage:: fn cache_of_site(&self, origin: &str) -> u64
+SharedUsage:: fn idb_of(&self, k: &OriginKey) -> u64
 SharedUsage:: fn idb_of_site(&self, site: &str) -> u64
 SharedUsage:: fn replace_idb(&self, all: Vec<(OriginKey, u64)>)
 SharedUsage:: fn set_idb(&self, k: &OriginKey, bytes: u64)
+SiteKey:: fn fits(&self, url: &Url, content_type: &str) -> bool
 SiteKey:: fn for_frame(url: &Url, top: &Site, incognito: bool) -> SiteKey
+SiteKey:: fn for_pdf(pdf: &Url, top: &Site, incognito: bool) -> SiteKey
 SiteKey:: fn for_url(url: &Url, incognito: bool) -> SiteKey
+SiteKey:: fn is_pdf(&self) -> bool
 cache: const INCOGNITO_QUOTA: Quota
 cache: const MAX_DRAIN: usize
 cache: const MAX_OUT: usize
@@ -194,6 +214,7 @@ coord: struct CoordHub
 coord: struct Key
 embed: fn embedding_allowed(headers: &[(&str, &str)], url: &Url, ancestors: &[Origin]) -> Result<(), &'static str>
 embed: fn frame_src_allowed(policies: &[String], own: &Url, target: &Url) -> bool
+embed: fn object_src_allowed(policies: &[String], own: &Url, target: &Url) -> bool
 frames::storage_access: const ACCESS_KIND: u32
 frames::storage_access: const ACCESS_PREFIX: &str
 frames::storage_access: const EXCEPTION_KIND: u32
@@ -252,6 +273,7 @@ host: HostConfig.media: media::MediaConfig
 host: HostConfig.memory_limit: usize
 host: HostConfig.message_burst: u32
 host: HostConfig.message_rate: u32
+host: HostConfig.net_log: Option<Arc<crate::netlog::NetLog>>,
 host: HostConfig.ping_interval: Duration
 host: HostConfig.soft_memory_limit: u64
 host: NetContext.client: Client
@@ -259,10 +281,12 @@ host: NetContext.incognito: bool
 host: NetContext.storage: Arc<LocalStorage>
 host: PageEvent::Audible { page: PageId, audible: bool }
 host: PageEvent::AutofillFocus { page: PageId, frame: PageId, doc: DocumentId, field: Option<rsm_protocol::autofill::AutofillField>, origin: Origin }
+host: PageEvent::BeforeUnload { page: PageId, ask: bool, frame: bool }
 host: PageEvent::Clipboard { page: PageId, text: String }
 host: PageEvent::ContextMenu { page: PageId, info: ContextMenuInfo }
 host: PageEvent::Cursor { page: PageId, cursor: Cursor }
 host: PageEvent::Dialog { page: PageId, dialog: u32, kind: DialogKind, message: String, default_text: String, origin: String }
+host: PageEvent::Download { page: PageId, url: Url }
 host: PageEvent::Favicon { page: PageId, image: Arc<rsm_gfx::Image> }
 host: PageEvent::FindResult { page: PageId, find_id: u32, matches: u32, active: u32, final_update: bool }
 host: PageEvent::FormSubmitted { page: PageId, origin: Origin, url: Url, form: rsm_protocol::autofill::SubmittedForm, incognito: bool }
@@ -338,6 +362,7 @@ impl Drop for GpuWindow
 impl Drop for MediaHub
 impl Drop for Mixer
 impl Drop for Processes
+impl Entry
 impl FontServer
 impl FontShare
 impl GpuHost
@@ -346,10 +371,12 @@ impl GpuWindow
 impl IdbHub
 impl MediaHub
 impl Mixer
+impl NetLog
 impl Processes
 impl ScriptPolicy
 impl SharedUsage
 impl SiteKey
+impl std::fmt::Debug for NetLog
 impl<T> Inbox<T>
 inbox: struct Inbox<T>
 inbox: type Waker = Arc<dyn Fn() + Send + Sync>
@@ -360,7 +387,10 @@ mod host
 mod host::fonts
 mod idb
 mod inbox
+mod netlog
 mod timing
+netlog: struct Entry
+netlog: struct NetLog
 network::broker: DocContext.address_space: rsm_net::AddressSpace
 network::broker: DocContext.origin: Origin
 network::broker: DocContext.top_site: Site
@@ -373,21 +403,26 @@ network::broker: fn destination(d: p::Destination) -> Destination
 network::broker: fn error_code(e: &NetError) -> p::NetErrorCode
 network::broker: fn filter_head(h: &rsm_net::ResponseHead) -> (p::ResponseHead, bool)
 network::broker: fn form_navigation(method: &str, content_type: Option<&str>, body: Option<Vec<u8>>) -> Option<(Method, Option<String>, Option<Vec<u8>>)>
+network::broker: fn is_pdf_mime(content_type: &str) -> bool
 network::broker: fn mime_essence(content_type: &str) -> String
 network::broker: fn opaque_content_class(content_type: &str) -> String
-network::broker: fn pump(fetch: Fetch, chan: Arc<AsyncChannel>, page: p::PageId, request: p::RequestId, csp: Option<Arc<std::sync::Mutex<Option<String>>>>)
+network::broker: fn pump(fetch: Fetch, chan: Arc<AsyncChannel>, page: p::PageId, request: p::RequestId, csp: Option<Arc<std::sync::Mutex<Option<String>>>>, worker: Option<crate::csp::WorkerSlot>, mut log: Option<crate::netlog::Entry>)
 network::broker: fn to_document_head(h: &rsm_net::ResponseHead) -> p::ResponseHead
 network::broker: struct DocContext
 network::scripts: ScriptPolicy.enabled: bool
 network::scripts: ScriptPolicy.languages: Vec<String>
+network::scripts: ScriptPolicy.pdf_viewer: bool
 network::scripts: ScriptPolicy.reduced_motion: bool
 network::scripts: ScriptPolicy.sites: HashMap<String, bool>
 network::scripts: const GPU_OFF_KEY: &str
 network::scripts: const KIND: u32
+network::scripts: const PDF_DOWNLOAD_KEY: &str
 network::scripts: const WEBM_KEY: &str
 network::scripts: const ZONE_YEARS: i64
 network::scripts: fn gpu_enabled(permissions: &[(String, u32)]) -> bool
+network::scripts: fn pdf_viewer_enabled(permissions: &[(String, u32)]) -> bool
 network::scripts: fn set_gpu_enabled(permissions: &mut Vec<(String, u32)>, on: bool)
+network::scripts: fn set_pdf_viewer(permissions: &mut Vec<(String, u32)>, on: bool)
 network::scripts: fn set_webm_allowed(permissions: &mut Vec<(String, u32)>, on: bool)
 network::scripts: fn webm_allowed(permissions: &[(String, u32)]) -> bool
 network::scripts: fn zone_table(from: i64, to: i64, offset: &dyn Fn(i64) -> i32) -> Vec<(i64, i32)>

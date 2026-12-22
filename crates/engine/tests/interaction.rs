@@ -78,6 +78,26 @@ fn target_pseudo_class_and_initial_fragment() {
     assert_eq!(t.rect("b")[1], 0.0);
 }
 
+/// Regresion (Acid2 en vivo, a veces sin desplazar): si la carga acaba antes del primer pintado,
+/// ese pintado pide un `tick` para saltar al fragmento; antes esperaba al siguiente suceso.
+#[test]
+fn first_paint_after_load_still_jumps_to_the_fragment() {
+    let mut t = Test::new();
+    let url = "https://example.test/p#b";
+    let h = head(url, "text/html; charset=utf-8");
+    t.host.doc_url = url.into();
+    t.page.load_document(&mut t.host, &h, t.script.clone());
+    t.page.document_data(&mut t.host, b"<!DOCTYPE html><div style='height:3000px'></div><p id=b>b</p><div style='height:3000px'></div>");
+    t.page.document_end(&mut t.host, false);
+    t.tick(0);
+    assert_eq!(t.host.states.last(), Some(&LoadState::Complete));
+    let before = t.host.frames;
+    t.paint();
+    assert!(t.host.frames > before, "el primer pintado pide el tick del fragmento");
+    t.tick(0);
+    assert_eq!(t.rect("b")[1], 0.0);
+}
+
 #[test]
 fn scroll_padding_and_margin_keep_the_target_clear_of_a_fixed_bar() {
     let mut t = Test::new();

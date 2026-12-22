@@ -1,13 +1,13 @@
-//! Entradas hostiles: profundidad limitada y coste lineal. Los limites de tiempo son
-//! holgados (tambien valen en compilacion de depuracion); un algoritmo cuadratico los
-//! superaria por ordenes de magnitud.
-
-use std::time::{Duration, Instant};
+//! Entradas hostiles: profundidad limitada y coste lineal.
+//!
+//! El coste no se cronometra (dependeria de la carga de la maquina, NORMAS regla 9): se cuenta
+//! con el contador de trabajo del crate (`work_taken`, caracteristica `contador`), que suma los
+//! caracteres consumidos, los elementos recorridos de las pilas y las iteraciones de los bucles
+//! del parser y del serializador. Cada entrada se analiza con dos tamanos, `n` y `2n`: con un
+//! coste lineal el trabajo se duplica; uno cuadratico lo multiplicaria por cuatro.
 
 use rsm_dom::{Document, NodeId};
-use rsm_html::{MAX_DEPTH, ParserOptions, parse_document, parse_fragment, serialize};
-
-const BUDGET: Duration = Duration::from_secs(10);
+use rsm_html::{MAX_DEPTH, ParserOptions, parse_document, parse_fragment, serialize, work_taken};
 
 fn max_element_depth(doc: &Document) -> usize {
     let mut max = 0;
@@ -20,16 +20,29 @@ fn max_element_depth(doc: &Document) -> usize {
     max
 }
 
-fn timed(name: &str, src: &str) -> Document {
-    let t = Instant::now();
+/// Analiza y serializa `src`: el documento y el trabajo que costo.
+fn parse(name: &str, src: &str) -> (Document, u64) {
+    work_taken();
     let doc = parse_document(src, ParserOptions::default());
-    let el = t.elapsed();
-    assert!(el < BUDGET, "{name}: {el:?}");
-    let t = Instant::now();
     let out = serialize(&doc, doc.root());
-    assert!(t.elapsed() < BUDGET, "{name}: serializar {:?}", t.elapsed());
+    let work = work_taken();
     assert!(!out.is_empty());
     assert!(max_element_depth(&doc) <= MAX_DEPTH, "{name}: profundidad {}", max_element_depth(&doc));
+    (doc, work)
+}
+
+/// Con el doble de entrada, como mucho algo mas del doble de trabajo (margen para lo que no
+/// escala, como los topes de profundidad).
+fn assert_linear(name: &str, small: u64, big: u64) {
+    assert!(small > 0, "{name}: sin trabajo contado");
+    assert!(big * 4 <= small * 9 + 4000, "{name}: {small} pasos con n y {big} con 2n (no es lineal)");
+}
+
+/// Analiza `make(n)` con `n` = [`N`] / 2 y [`N`]; devuelve el documento grande.
+fn linear(name: &str, make: impl Fn(usize) -> String) -> Document {
+    let (_, small) = parse(name, &make(N / 2));
+    let (doc, big) = parse(name, &make(N));
+    assert_linear(name, small, big);
     doc
 }
 
@@ -37,57 +50,61 @@ const N: usize = 100_000;
 
 #[test]
 fn deep_nesting_is_capped() {
-    let doc = timed("div", &"<div>".repeat(N));
+    let doc = linear("div", |n| "<div>".repeat(n));
     assert_eq!(max_element_depth(&doc), MAX_DEPTH);
-    timed("span+text", &"<span>x".repeat(N));
-    timed("table", &"<table><tr><td>".repeat(N / 3));
-    timed("svg", &"<svg><g>".repeat(N / 2));
-    timed("template", &"<template>".repeat(N));
-    timed("object", &"<p><object>".repeat(N / 2));
-    timed("button", &"<button><div>".repeat(N / 2));
-    timed("li", &"<ul><li>".repeat(N / 2));
-    timed("select", &"<select><option><optgroup>".repeat(N / 3));
-    timed("ruby", &"<ruby><rb><rtc>".repeat(N / 3));
+    linear("span+text", |n| "<span>x".repeat(n));
+    linear("table", |n| "<table><tr><td>".repeat(n / 3));
+    linear("svg", |n| "<svg><g>".repeat(n / 2));
+    linear("template", |n| "<template>".repeat(n));
+    linear("object", |n| "<p><object>".repeat(n / 2));
+    linear("button", |n| "<button><div>".repeat(n / 2));
+    linear("li", |n| "<ul><li>".repeat(n / 2));
+    linear("select", |n| "<select><option><optgroup>".repeat(n / 3));
+    linear("ruby", |n| "<ruby><rb><rtc>".repeat(n / 3));
 }
 
 #[test]
 fn formatting_elements_are_bounded() {
-    let distinct: String = (0..N).map(|i| format!("<b id={i}>")).collect();
-    timed("formato distinto", &distinct);
-    timed("formato + texto", &format!("{distinct}{}", "x<!---->".repeat(N)));
-    timed("adopcion", &"<a><div>".repeat(N / 2));
-    timed("adopcion cierre", &format!("{}{}", "<b><p>".repeat(N / 2), "</b>".repeat(N / 2)));
-    timed("misnest", &"<b><i></b></i>".repeat(N / 2));
-    timed("nobr", &"<nobr><div>".repeat(N / 2));
-    timed("formato en tabla", &format!("<table>{}", "<b><tr>x".repeat(N / 3)));
-    timed("a anidados", &"<a href=x><table><a>".repeat(N / 3));
+    let distinct = |n: usize| (0..n).map(|i| format!("<b id={i}>")).collect::<String>();
+    linear("formato distinto", distinct);
+    linear("formato + texto", |n| format!("{}{}", distinct(n), "x<!---->".repeat(n)));
+    linear("adopcion", |n| "<a><div>".repeat(n / 2));
+    linear("adopcion cierre", |n| format!("{}{}", "<b><p>".repeat(n / 2), "</b>".repeat(n / 2)));
+    linear("misnest", |n| "<b><i></b></i>".repeat(n / 2));
+    linear("nobr", |n| "<nobr><div>".repeat(n / 2));
+    linear("formato en tabla", |n| format!("<table>{}", "<b><tr>x".repeat(n / 3)));
+    linear("a anidados", |n| "<a href=x><table><a>".repeat(n / 3));
 }
 
 #[test]
 fn tokenizer_inputs_are_linear() {
-    let attrs: String = (0..N).map(|i| format!(" a{i}=v")).collect();
-    let doc = timed("atributos", &format!("<p{attrs}>"));
+    let attrs = |n: usize| (0..n).map(|i| format!(" a{i}=v")).collect::<String>();
+    let doc = linear("atributos", |n| format!("<p{}>", attrs(n)));
     let p = doc.descendants(doc.root()).find(|&n| doc.element(n).is_some_and(|e| e.is_html("p"))).unwrap();
     assert_eq!(doc.element(p).unwrap().attributes.len(), N);
-    timed("atributos repetidos", &format!("<p{}>", " a=1".repeat(N)));
-    timed("entidades", &"&amp&notit;&#x110000;&#99999999999999;&".repeat(N / 4));
-    timed("entidad larga", &format!("&{}", "a".repeat(N * 10)));
-    timed("comentario", &format!("<!--{}", "-!<".repeat(N)));
-    timed("script escapado", &format!("<script><!--<script>{}", "--<s".repeat(N)));
-    timed("cdata", &format!("<svg><![CDATA[{}", "]]".repeat(N)));
-    timed("texto largo", &"a ".repeat(N * 20));
-    timed("muchos nodos", &"<i>a</i><!--b-->c".repeat(N));
-    timed("doctype", &format!("<!DOCTYPE {}", "x ".repeat(N)));
-    timed("etiquetas de cierre", &"</x>".repeat(N));
-    timed("tabla con espacios", &format!("<table>{}", " <!---->".repeat(N)));
+    linear("atributos repetidos", |n| format!("<p{}>", " a=1".repeat(n)));
+    linear("entidades", |n| "&amp&notit;&#x110000;&#99999999999999;&".repeat(n / 4));
+    linear("entidad larga", |n| format!("&{}", "a".repeat(n * 10)));
+    linear("comentario", |n| format!("<!--{}", "-!<".repeat(n)));
+    linear("script escapado", |n| format!("<script><!--<script>{}", "--<s".repeat(n)));
+    linear("cdata", |n| format!("<svg><![CDATA[{}", "]]".repeat(n)));
+    linear("texto largo", |n| "a ".repeat(n * 20));
+    linear("muchos nodos", |n| "<i>a</i><!--b-->c".repeat(n));
+    linear("doctype", |n| format!("<!DOCTYPE {}", "x ".repeat(n)));
+    linear("etiquetas de cierre", |n| "</x>".repeat(n));
+    linear("tabla con espacios", |n| format!("<table>{}", " <!---->".repeat(n)));
 }
 
 #[test]
 fn hostile_fragments() {
-    let mut doc = Document::new();
-    let ctx = doc.create_element("div");
-    let t = Instant::now();
-    let f = parse_fragment(&mut doc, ctx, &"<div><b>".repeat(N / 2), true);
-    assert!(t.elapsed() < BUDGET);
-    assert!(doc.children(f).count() > 0);
+    let fragment = |n: usize| {
+        let mut doc = Document::new();
+        let ctx = doc.create_element("div");
+        work_taken();
+        let f = parse_fragment(&mut doc, ctx, &"<div><b>".repeat(n / 2), true);
+        let work = work_taken();
+        assert!(doc.children(f).count() > 0);
+        work
+    };
+    assert_linear("fragmento", fragment(N / 2), fragment(N));
 }

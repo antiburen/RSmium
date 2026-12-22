@@ -1,26 +1,26 @@
 # rsm-webapi-coord
 
-Coordinacion entre pestanas para scripts: `BroadcastChannel` y Web Locks (`navigator.locks`, solo en
-contextos seguros). La API en JavaScript (`coord.js`) se instala al primer uso, como IndexedDB; el
-reparto de mensajes y las colas de locks las lleva el navegador (`rsm_host::coord`), al que se habla
-con `Host::coord_send` y que contesta con `CoordEvent`. El nucleo (`rsm-webapi-core`) lo llama por
-sus enganches (`areas.rs`) y la fachada `rsm-webapi` lo registra.
+Cross-tab coordination for scripts: `BroadcastChannel` and Web Locks (`navigator.locks`, only in secure
+contexts). The JavaScript API (`coord.js`) is installed on first use, like IndexedDB; message distribution and
+the lock queues are handled by the browser (`rsm_host::coord`), which is reached through `Host::coord_send` and
+answers with `CoordEvent`. The core (`rsm-webapi-core`) calls it through its hooks (`areas.rs`) and the
+`rsm-webapi` facade registers it.
 
-## Dependencias permitidas
+## Allowed dependencies
 `rsm-js`, `rsm-webapi-host`, `rsm-webapi-core`.
 
-## Interfaz publica
-Ninguna para integradores: lo marcado `#[doc(hidden)]` es interno de rsm-webapi.
+## Public interface
+None for embedders: whatever is marked `#[doc(hidden)]` is internal to rsm-webapi.
 
-## Invariantes de seguridad
-- El ambito (perfil, particion y origen) lo pone el navegador a partir del documento; el renderer
-  solo elige numeros de canal y de peticion, que valen dentro de su propio documento o worker.
-- Los mensajes se clonan al enviar y se reconstruyen al recibir; lo que no se reconstruye da
-  `messageerror`. Cada mensaje entregado se acusa (`Delivered`) para que el navegador lleve la cuenta
-  de lo pendiente y deje de enviar a quien no lo consume.
-- La bandeja de entrada esta acotada y se vacia por tandas de tareas.
-- Un documento con canales abiertos, locks o peticiones no entra en la cache de ida y vuelta.
+## Security invariants
+- The scope (profile, partition and origin) is set by the browser from the document; the renderer only picks
+  channel and request numbers, which are valid only inside its own document or worker.
+- Messages are cloned when sent and rebuilt when received; whatever cannot be rebuilt gives `messageerror`.
+  Every delivered message is acknowledged (`Delivered`) so the browser can keep count of what is pending and stop
+  sending to whoever does not consume it.
+- The inbox is bounded and is drained in batches of tasks.
+- A document with open channels, locks or requests does not enter the back/forward cache.
 
-## Como probarlo
-`cargo test -p rsm-webapi --test coord`, `cargo test -p rsm-host coord` y, con procesos reales,
+## How to test
+`cargo test -p rsm-webapi --test coord`, `cargo test -p rsm-host coord` and, with real processes,
 `cargo test -p rsmium --test coord`.

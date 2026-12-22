@@ -47,6 +47,7 @@ jobs:
           echo "RSM_WPT_DIR=$RUNNER_TEMP/suites/wpt" >> "$GITHUB_ENV"
           echo "RSM_WASM_SPEC_DIR=$RUNNER_TEMP/suites/wasm-spec" >> "$GITHUB_ENV"
           echo "RSM_WYCHEPROOF_DIR=$RUNNER_TEMP/suites/wycheproof" >> "$GITHUB_ENV"
+          echo "RSM_PDFJS_DIR=$RUNNER_TEMP/suites/pdfjs" >> "$GITHUB_ENV"
       - name: Comprobaciones
         run: cargo x comprobar
       # Completo, suites y presupuestos (pruebas/presupuestos.txt: compila el ejecutable de release con el

@@ -1,0 +1,235 @@
+# Architecture
+
+## Processes
+- **Browser** (privileged): window, tabs, omnibox, profile, network and privacy policy.
+- **Renderer** (one per site, sandboxed): HTML, CSS, JS, layout and painting. No network and no disk:
+  it asks for everything over IPC, and the browser validates every message as hostile.
+- **Media** (one per renderer and isolation profile, only while there is an `<audio>` or `<video>`):
+  runs the Media Foundation decoders. It receives bytes and returns video frames and samples.
+- **GPU** (one per profile; the incognito one only when an incognito window is opened; unless the user
+  turns it off): owns the graphics card driver, composites the windows (DirectComposition) and decodes
+  video through DXVA (H.264 and HEVC). Renderer sandbox plus win32k and `registryRead`. If it fails, everything
+  continues in software; three crashes disable it until restart (`docs/GPU.md`).
+
+Pages are painted into shared memory that the browser composites. A crashed renderer leaves
+the tab in an error state without affecting the rest.
+
+## Frames
+The frame tree of each tab exists only in the browser (`rsm-host`, `frames.rs`). A frame's document is just another page of the
+renderer for its site; the process key is site, profile and, if the frame is cross-site, top-level site. Documents
+without network (`srcdoc`, `data:`) go with whoever wrote them. Every loaded document has its own JavaScript runtime; the initial
+blank document of a frame is another realm of its container's runtime (`rsm-webapi-core/blank.rs`), and each window only
+recognizes as its own the objects of its realm.
+
+The browser sets each document's origin, its top-level site and its isolation, and applies the embedding policy
+(`host/embed.rs`) before delivering anything. A renderer names another window with a relative reference that the browser
+resolves; the browser sets the origin of a message itself. Speaking on behalf of another page gets the renderer killed.
+
+Messages use the workers' format (`webapi-core/worker.rs`), serialized to bytes by `webapi-core/message.rs`; the browser checks their
+shape. Transferred ports are identified in each document by numbers handed out by the browser (`rsm-host`, `frames/ports.rs`): a port that
+nobody gave to a page does not exist for it.
+
+Each frame paints into its own surface. The renderer that contains it says where it goes, how it is clipped and what covers it; the browser composites
+and dispatches the mouse with that same data, so whatever the user sees is what receives the click.
+
+## IndexedDB
+The data lives in the browser (`rsm-idb`), with one engine per profile: the normal one writes a log per partition and origin,
+encrypted with DPAPI like the rest of the profile; the incognito one lives only in memory. The renderer has the API (`rsm-webapi-idb/idb.js`,
+on top of primitives in `idb.rs`) and talks to the engine through an asynchronous stream of lists (`rsm_idb::tlv`) in `Idb` messages;
+workers send theirs up through the window that created them. The partition and the origin are set by the browser; the identifiers of
+connections, transactions and requests are chosen by the renderer and checked by the engine. Index keys and generated keys
+are evaluated on the stored clone with `rsm-webapi` functions that the browser passes to the engine.
+
+## BroadcastChannel and Web Locks
+The browser distributes them (`rsm_host::coord::CoordHub`). The scope is that of `localStorage`: profile (normal or
+incognito), partition and origin, which the browser takes from the document; an opaque origin only finds itself. The
+renderer (`rsm-webapi-coord`) only picks channel and request numbers, private to each document or worker, in
+`Broadcast`, `Locks` and `CoordGone` messages. Each message goes out once per receiving client, with the list of its
+channels; what is unacknowledged is capped per client and per process, and above the cap it is dropped for that
+receiver. Whatever a document or a worker held is released when it goes away (navigation, close, terminated worker or
+crashed renderer), and a document with channels or locks does not enter the back/forward cache.
+
+## Media
+```
+network (browser) --bytes--> media process --NV12 in shared memory--> renderer --> compositor
+                                  |--f32 samples in a ring--> browser --> WASAPI
+browser: master clock (control block read by the other two)
+```
+- The codecs are Windows'. They are not in the renderer because `MFStartup` fails without reading the
+  machine's registry, and the renderer sandbox is not relaxed for anything.
+- **Strict** profile (MP4, MP3, AAC, WAV, FLAC): the renderer sandbox plus the
+  `registryRead` capability. **Extensions** profile (WebM): additionally without LPAC or restricting lists in the
+  token, because Windows only finds VP8/VP9, which come in a package, with the user's
+  identity. Each profile is a separate process; the extensions one is only launched for WebM and only if the
+  user allows it in the settings (off by default), and the browser checks that at launch.
+- The media process does not see URLs, cookies or headers, and whatever it says is validated as hostile. The
+  renderer receives the video frames in read-only sections. If it dies, its elements receive
+  `error` and nothing else.
+- Downloading goes through the network broker with range requests and only advances as far as the
+  media process asks; the media process keeps at most 16 MiB per player.
+- The audio device is opened by the browser, which only receives already decoded samples. If nothing
+  is going to play, it is not opened: a null sink keeps the pace.
+- The `HTMLMediaElement` state machine (`rsm-media::element`) is pure: no DOM and no processes.
+- Media Source Extensions: the renderer demultiplexes the fragmented MP4 the page appends (`rsm-media::fmp4`), decides which
+  samples remain and computes `buffered`; the samples go, through the browser, to the media process, which stores them and
+  decodes them like those of a file. There is no network: the `blob:` URL only links the element to its `MediaSource`.
+
+## WebSocket and EventSource
+```
+page (JS) --Host::ws_*--> engine --ToBrowser::Ws*--> browser (rsm-host: network/sockets.rs) --rsm_net::WebSocket--> server
+                 <--WsNotice-- <--ToRenderer::Ws*--  (one thread per connection)
+worker --Up::Ws*--> page (dispatches by identifier) --> same as above
+```
+- Connections are opened only by the browser. The renderer picks a connection number per document and asks to open, send,
+  close and abort; the browser checks that the page and the document belong to it, validates the URL again (scheme,
+  mixed content, banned ports, local network on the resolved IP, cookies with their third-party policy) and enforces the
+  limits (connections per page and per origin, send rate, queues bounded in bytes, and messages of up to 4 MiB over the
+  IPC). Every message coming back carries the document: anything from an earlier one is discarded. Navigating, closing the tab or
+  the renderer dying aborts its connections.
+- `rsm_net::ws` is the client (RFC 6455 over HTTP/1.1); `wsframe` holds the frames and messages, pure and tested with
+  hostile inputs. A worker asks the page that created it for its connections, as it does with `fetch`.
+- `EventSource` has no path of its own: it is written in JavaScript (`webapi-core/eventsource.js`) on top of `fetch` with a streaming body,
+  in windows and workers.
+
+## WebGL
+```
+page --WebGLRenderingContext (webapi)--> State::apply (webgl) --valid commands--> RemoteGl (renderer)
+   --ToBrowser::Gl--> browser (rsm-host: graphics/webgl.rs) --ToGpu::GlCommands (4 MiB chunks)--> GPU process:
+   Server (webgl-gpu): Assembler + State::apply again --> Direct3D 11 (the compositing device)
+   <--FromGpu::GlReply (Ok, Lost, Rejected, pixels in strips)-- browser <--ToRenderer::Gl--
+```
+- The renderer never touches the GPU. Every call is validated against the GL state in `rsm-webgl`; those that produce an error are recorded
+  for `getError` and are not sent. The GPU process applies every command it receives to the same state and, if any does not pass, the
+  renderer is lying: the context is lost. Shaders are compiled on both sides with the same compiler; the
+  GPU process translates to HLSL and compiles with `d3dcompiler_47.dll`.
+- Format: `rsm_webgl::gl::cmd` (commands) and `rsm_webgl::gl::remote` (requests and replies). Pixel reads
+  go in strips that fit in one message. The embedder provides a `WebGlBackend` (`Host::webgl_backend`); `RemoteGl`
+  implements it on top of a function that sends a message and waits for its reply, and the GPU process creates one
+  `rsm_webgl_gpu::Server` per context and hands it the contents of each `GlCommands` (details in `docs/GPU.md`, 5.4).
+- Direct3D is in a single place: `rsm_sys::gpu` (`gpu::gl` is what WebGL adds on top of the same device).
+
+## Crates (each one only depends on the earlier ones listed)
+| Crate | Depends on | Role |
+|---|---|---|
+| sys | - | Win32: windows, TLS (Schannel), CNG, IPC, sandbox, Media Foundation, WASAPI; Direct3D 11 and DirectComposition (`docs/GPU.md`); safe SIMD (`simd`) |
+| codec | - | inflate, gzip, zlib, brotli, zstd, checksums, base64 |
+| url | - | URL Standard, origins, registrable domain |
+| encoding | - | Encoding Standard: encodings, BOM, prescan and detection |
+| net | sys, codec, url | HTTP/1.1 and HTTP/2, cookies, cache, HSTS |
+| dom | - | arena tree |
+| html | dom, encoding | tokenizer and tree construction |
+| css-syntax | - | CSS tokenizer and cursor, serialization utilities, limits against hostile stylesheets |
+| selectors | css-syntax, dom | Level 4 selectors: parsing, specificity and matching against the DOM |
+| css-values | css-syntax | values, `calc()`, colors, property table, shorthands, declarations, `@media` |
+| css | css-syntax, selectors, css-values, dom | facade: stylesheets, cascade, computed styles, invalidation; re-exports the interface of the previous three |
+| js-base | - | JS engine base: 8-byte value, strings, number-text conversion, BigInt, Unicode tables |
+| js-syntax | js-base | JS engine front end: lexer, AST, parser with early errors, regular expressions |
+| js-compiler | js-base, js-syntax | JS engine compiler: AST to bytecode, scopes and captures |
+| js | js-base, js-syntax, js-compiler | VM, GC, builtins, `Intl` and modules, without knowing about the DOM; re-exports `Value` from js-base |
+| wasm | - | WebAssembly: decoder, validator and interpreter (no JIT), store and instantiation |
+| webapi-wasm | wasm, js, webapi-core | WebAssembly JS API (web API area) |
+| image | codec | PNG, JPEG, GIF, WebP, BMP, ICO |
+| idb | codec | IndexedDB: keys, message format and the browser's storage engine |
+| crypto | sys | WebCrypto: algorithms, key formats (DER, JWK) and operations on top of the CNG primitives |
+| cache-wire | idb | Cache Storage: format of the messages between renderer and browser (the receiver validates) |
+| cache | sys, idb, cache-wire | the browser's Cache Storage: caches per partition, queries, batches, quotas and filling |
+| text | codec | TrueType/CFF, shaping, glyph rasterization |
+| gfx | text | display list and rasterizer |
+| media | - | `HTMLMediaElement` state, formats, fragmented MP4, YUV to BGRA, compositing, shared memory |
+| layout | dom, css, text | box and fragment tree |
+| codecs | (sys in tests) | our own WebM decoders (Opus and VP9; VP8 and Vorbis in progress), only for the media process |
+| webapi-host | dom, css, webgl | web API contracts with the embedder: `Host` trait, 2D canvas (`CanvasBackend`, paths), WebGL (`WebGlBackend`) |
+| webapi-core | url, dom, html, css, js, idb, crypto, webapi-host | web API core: DOM, events, CSSOM, forms, network, 2D canvas, workers, global setup; calls the areas through hooks (`areas.rs`) |
+| webapi-webgl | dom, js, webgl, webapi-host, webapi-core | WebGL 1 and 2 for scripts |
+| webapi-idb | idb, js, webapi-host, webapi-core | IndexedDB for scripts (`idb.js`) |
+| webapi-media | dom, js, media, webapi-host, webapi-core | `HTMLMediaElement`, text tracks and Media Source Extensions |
+| webapi-crypto | crypto, js, webapi-core | WebCrypto (`crypto.subtle`, `CryptoKey`) |
+| webapi-perf | js, webapi-host, webapi-core | performance timeline: `performance`, `PerformanceObserver`, navigation and resource entries (Resource Timing) |
+| webapi-coord | js, webapi-host, webapi-core | `BroadcastChannel` and Web Locks for scripts (`coord.js`); the browser does the distribution |
+| webapi | url, dom, html, css, js, webapi-host, webapi-core and the areas | facade: `Window`, worker thread, hook table; re-exports the interface of all of them; geometry, network and storage are provided by the embedder |
+| webgl | - | GLSL ES to HLSL, validated WebGL GL state, commands and messages with the GPU process |
+| webgl-gpu | sys, webgl | WebGL command executor on Direct3D 11 and context server (GPU process) |
+| editing | css, dom, url, text, layout | text editing: fields, forms (state and submission), selection, find and copy (no JavaScript) |
+| anim | css, dom, webapi-host | CSS transitions and animations and `Element.animate()` (no JavaScript) |
+| canvas | gfx, image, text, webapi-host | 2D canvas rasterizer (no JavaScript; tainting is decided by webapi) |
+| engine | the renderer ones | page lifecycle, style, layout and painting |
+| protocol | - | browser-renderer messages, with decoding that validates everything |
+| host | sys, url, net, protocol, media, idb, gfx, text, webgl, webapi, strings, profile, mediaproc, gpuproc | broker: orchestration of renderers and of the media and GPU processes, network broker, frames, ports, sockets, the browser's IndexedDB; never the renderer or the engine (`prohibido`) |
+| profile | sys, url, protocol | browser profile (broker only): encrypted files, `localStorage`, passwords, downloads, language |
+| renderer | sys, url, image, text, gfx, protocol, engine, media, webapi, webgl, strings | sandboxed renderer process: page engines, compositor, fonts, identity read from the environment; never network, broker, profile or other processes (`prohibido`) |
+| gpuproc | sys, media, protocol, webgl, webgl-gpu | isolated GPU process: window compositing, video with DXVA, WebGL on Direct3D 11 |
+| mediaproc | sys, media, protocol | isolated media process: Media Foundation on hostile data, talks only to the browser |
+| strings | - | user interface strings (no broker types); used by renderer, broker and application |
+| rsmium | all | application, user interface and process orchestration |
+| xtask | - | project tools (`cargo x`): checks, test levels and suite minimums |
+
+## Pipeline
+bytes -> html -> DOM -> css -> layout -> display list (gfx) -> pixels -> shared memory -> window
+
+## How to work on the project at scale
+The project grows with many agents working in parallel, each on its own copy, and a coordinator who merges.
+To keep that from collapsing:
+
+1. **Read the crate sheet** (`crates/<crate>/README.md`): purpose, allowed dependencies, interface,
+   security invariants, how to test it and key files. Only the crates of the task are touched.
+   A new dependency between crates is declared in `pruebas/capas.txt` (layer and allowed dependencies;
+   `comprobar` fails if a `Cargo.toml` uses one that is not allowed or that is in the same or a higher layer) and in the sheets.
+   The table above is a guide; the source of truth is `pruebas/capas.txt`.
+2. **Every agent uses its own `CARGO_TARGET_DIR`.** The tools do not use git: whatever needs a
+   diff receives it on standard input.
+3. **While working:** `cargo x probar afectado <paths>` (test affected; or with the diff on standard input)
+   tests the touched crates and all those that depend on them, using the graph of the `Cargo.toml` files.
+   `cargo x probar humo` (smoke test; under a minute with a warm build) checks that the main path is still alive.
+   With several agents on the same machine, `RSM_PRUEBAS_PROCESOS=2` (or `--procesos 2`) is advisable: the tests
+   that launch renderers and media processes run with few threads and one copy at a time.
+   A test that `probar` marks `INESTABLE` (flaky) is a failure (RULES, rule 9); `--repetir N` helps reproduce it.
+4. **Before submitting:** `cargo x comprobar` (check: formatting, clippy, `unsafe`, dependencies, private data,
+   protocol tags, crate sheets) and `cargo x probar afectado`. The coordinator, on the diff of the
+   submission: `git diff | cargo x vigilar-pruebas` (watch tests), `git diff | cargo x vigilar-alcance --declarados <list>` (watch scope)
+   and, before merging, `cargo x probar completo` (full test run).
+   **Every submission lists the files it touches** (one path per line; it is the `--declarados` list). Without
+   an explicit assignment, nothing is run that rewrites files outside that list (`cargo fmt` without a file,
+   `cargo fix`, scripts over file trees): RULES, rule 10.
+5. **Testing rule** (RULES, rule 8): a test is not weakened to make it pass; if that is needed, it is
+   declared and justified in the report. Every fix comes with its regression test. The figures of the
+   external suites are in `pruebas/minimos.txt` and only go up; `cargo x probar nocturno` (nightly run) checks them.
+6. **Protocol:** each area has its tag range declared next to the enum (`crates/protocol/src/msg.rs`);
+   a new message takes the next free tag of its area, and a new area reserves a block of 100 starting at 200.
+7. **Status:** what works and what does not is recorded in the file for its area in `docs/estado/`, never in
+   a shared file. A new area is a new file linked from `docs/STATUS.md`.
+8. **Large files:** `comprobar` warns above 2,000 lines; the file is split before it keeps growing.
+   The split of the large crates is proposed in `docs/CRATE-SPLIT.md`.
+   Against catch-all crates, `pruebas/capas.txt` sets line budgets per crate (25,000) and
+   per top-level module (6,000): a warning from 90 %, an error when exceeded unless there is an exception with an expiry
+   date. `comprobar` shows the largest crates and how much they have grown since the previous measurement.
+9. **Contracts between crates:** the public interface of each crate is in `api/<crate>.txt` (`cargo x api`
+   regenerates it). `comprobar` fails if it changes without updating the file, and `vigilar-alcance` flags every change
+   to `api/` and to `pruebas/capas.txt` for the coordinator to review. Changing an interface is changing a
+   contract: it is declared in the submission.
+10. **Binary and RAM budgets** (`pruebas/presupuestos.txt`, maximums just like the minimums): the size of the
+   release executable and what each crate contributes (linker map), and the private memory of the browser and
+   of its renderers on `pruebas/paginas/` (served on 127.0.0.1). `cargo x presupuestos` measures them; the
+   nightly run fails if anything goes over and suggests lowering them if there is a lot of headroom. Raising a budget is justified like
+   lowering a minimum (`vigilar-pruebas` flags it).
+
+## Testing at scale
+- **Levels:** `humo` (smoke: build everything and run `pruebas/humo.txt`), `afectado` (affected: touched crates and their dependents),
+  `completo` (full: the whole workspace) and `nocturno` (nightly: full, plus external suites with their minimums and budgets).
+- **Our own runner:** `probar afectado|completo` builds with cargo and runs the test binaries in
+  parallel (`--paralelo N`, by default a quarter of the cores, up to 4). Order: what failed recently,
+  the touched crates, and the rest from longest to shortest according to the history, so that the work finishes
+  sooner. The tests that launch processes (renderers, GPU, media) go afterwards, one at a time and with nothing else
+  running, because they are the most sensitive to load. Whatever fails is rerun alone (`FALLA SIEMPRE` (always fails) or
+  `INESTABLE` (flaky); both are failures). Documentation tests are run by cargo.
+  `--cargo` falls back to plain `cargo test`.
+- **History:** each binary leaves a JSON line (duration, tests, result, failures) in
+  `<CARGO_TARGET_DIR>/rsm-xtask/historial.jsonl`, outside the repository. `cargo x historial` shows the
+  slowest ones with their trend and those that have failed or been flaky in their last ten runs.
+  The output of the failed attempts of each `FALLA SIEMPRE` or `INESTABLE` stays in `rsm-xtask/fallos/`
+  (the 100 most recent files) and the warning gives its path.
+- **CI:** on every PR, `comprobar`, `humo` and `afectado` on the diff against the base; on every push to `main`,
+  `completo`; every night, `nocturno`. `afectado` is exact with respect to the crate graph (a change outside
+  the crates, in manifests or configuration, tests everything), so whatever is merged has passed every
+  test it could change. So that two PRs merged at the same time do not break `main` without anyone noticing, the
+  branch must be up to date with `main` before merging (GitHub branch protection, which is enabled by hand), and
+  the `completo` of every push to `main` and the nightly run check everything again.

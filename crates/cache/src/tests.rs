@@ -155,6 +155,46 @@ fn lotes_atomicos_y_estado_invalido() {
     assert_eq!(t.e.usage(&p), 0);
 }
 
+/// Dentro de un lote, dos `put` de la misma URL solo chocan si la peticion posterior coincide con la
+/// anterior segun el `Vary` de la respuesta anterior (como Batch Cache Operations).
+#[test]
+fn lote_duplicado_segun_vary_de_la_anterior() {
+    let mut t = t();
+    let (c, p) = (cl(1), part("https://a.example"));
+    let h = t.open(c, &p, "c");
+    let req = |shape: &str, size: &str| {
+        let mut r = rq("https://a.example/v");
+        r.headers = vec![("x-shape".into(), shape.into()), ("x-size".into(), size.into())];
+        r
+    };
+    let resp = |vary: &str| {
+        let mut r = rs(b"x");
+        r.headers.push(("vary".into(), vary.into()));
+        r
+    };
+    // Difieren en la cabecera que nombra el Vary de la primera: se guardan las dos.
+    let r = t.call(
+        c,
+        &p,
+        Call::Batch { handle: h, ops: vec![BatchOp::Put(req("circle", "big"), resp("x-shape")), BatchOp::Put(req("square", "big"), resp("x-size"))] },
+    );
+    assert_eq!(r, Outcome::Batch(vec![true, true]));
+    // En el otro orden, segun el Vary de la primera (x-size) son la misma: InvalidStateError.
+    let r = t.call(
+        c,
+        &p,
+        Call::Batch { handle: h, ops: vec![BatchOp::Put(req("square", "big"), resp("x-size")), BatchOp::Put(req("circle", "big"), resp("x-shape"))] },
+    );
+    assert_eq!(r, Outcome::Failed(Failure::InvalidState));
+    // Un `delete` detras de un `put` del lote: tambien con el Vary de la respuesta del `put`.
+    let h = t.open(c, &p, "d");
+    let del = |r: Request| BatchOp::Delete(r, Options::default());
+    let r = t.call(c, &p, Call::Batch { handle: h, ops: vec![BatchOp::Put(req("circle", "big"), resp("x-shape")), del(req("square", "big"))] });
+    assert_eq!(r, Outcome::Batch(vec![true, false]));
+    let r = t.call(c, &p, Call::Batch { handle: h, ops: vec![BatchOp::Put(req("circle", "small"), resp("x-shape")), del(req("circle", "big"))] });
+    assert_eq!(r, Outcome::Failed(Failure::InvalidState));
+}
+
 #[test]
 fn cuotas_por_sitio() {
     let mut t = t();
@@ -835,4 +875,30 @@ fn borrar_todo_quita_las_ilegibles() {
     // Y la particion vuelve a poder usarse.
     assert!(matches!(t.call(cl(2), &a, Call::Open { name: name("c") }), Outcome::Handle(_)));
     let _ = std::fs::remove_dir_all(&d);
+}
+
+/// `estimate` da el uso de la particion que pregunta (Cache Storage, con el relleno de las
+/// opacas, e IndexedDB de la suya), nunca el de otras.
+#[test]
+fn estimacion_de_la_propia_particion() {
+    let mut t = t();
+    t.e.set_idb_usage(Box::new(|p: &OriginKey| if p.1 == "https://a.example" { 1000 } else { 7 }));
+    let (c, a, b) = (cl(1), part("https://a.example"), part("https://b.example"));
+    let h = t.open(c, &a, "c");
+    t.put(c, &a, h, "https://a.example/x", &[1; 300]);
+    let Outcome::Usage { idb, cache } = t.call(c, &a, Call::Estimate) else { panic!() };
+    assert_eq!((idb, cache), (1000, t.e.usage(&a)));
+    assert!(cache >= 300);
+    assert_eq!(t.call(c, &b, Call::Estimate), Outcome::Usage { idb: 7, cache: 0 });
+}
+
+/// `Gone` suelta los manejadores del cliente (un worker que termino) y no tiene respuesta.
+#[test]
+fn gone_suelta_los_manejadores() {
+    let mut t = t();
+    let (w, p) = (Client { host: 1, page: 1, doc: 1, ctx: 3 }, part("https://a.example"));
+    let h = t.open(w, &p, "c");
+    assert_eq!(t.e.handle(w, &p, &Call::Gone.encode(0)).expect("valida"), None);
+    // El manejador ya no es suyo: usarlo es una violacion.
+    assert!(t.e.handle(w, &p, &Call::Release { handle: h }.encode(0)).is_err());
 }

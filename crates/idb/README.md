@@ -1,25 +1,25 @@
 # rsm-idb
 
-IndexedDB del lado del navegador: claves y rangos del estandar, formato de mensajes validado, motor con
-transacciones, cursores y versiones, y registro en disco cifrado con compactacion y cuotas.
+Browser-side IndexedDB: the standard's keys and ranges, a validated message format, an engine with
+transactions, cursors and versions, and an encrypted on-disk log with compaction and quotas.
 
-## Dependencias permitidas
+## Allowed dependencies
 `rsm-codec`.
 
-## Interfaz publica
-- `tlv`: corriente de listas entre renderer y navegador (y formato del registro).
-- `key`: `Key`, `KeyPath`, `Range` y la comparacion del estandar.
-- `engine`: `Backend`, `Client`, `Extractor`/`Injector` (los da `rsm-webapi`), `OriginKey`, `Quota`.
-- `disk`: registro por origen con escritura atomica.
+## Public interface
+- `tlv`: stream of lists between renderer and browser (and the log format).
+- `key`: `Key`, `KeyPath`, `Range` and the standard's comparison.
+- `engine`: `Backend`, `Client`, `Extractor`/`Injector` (provided by `rsm-webapi`), `OriginKey`, `Quota`.
+- `disk`: per-origin log with atomic writes.
 
-## Invariantes de seguridad
-- Todo lo que llega del renderer es hostil: identificadores, ambitos, modos y tamanos se validan; un
-  error de forma expulsa al renderer (lo decide el navegador).
-- La particion y el origen los pone el navegador, nunca el renderer. Cuotas por origen y total.
+## Security invariants
+- Everything that comes from the renderer is hostile: identifiers, scopes, modes and sizes are validated; a
+  malformed message gets the renderer killed (the browser decides).
+- The partition and the origin are set by the browser, never by the renderer. Per-origin and total quotas.
 
-## Como probarlo
-`cargo test -p rsm-idb`; la API completa se prueba en `rsm-webapi` (`crates/webapi/tests/idb.rs` y la suite
-`wpt-webapi IndexedDB`) y de extremo a extremo en `rsmium --test idb`.
+## How to test
+`cargo test -p rsm-idb`; the full API is tested in `rsm-webapi` (`crates/webapi/tests/idb.rs` and the
+`wpt-webapi IndexedDB` suite) and end to end in `rsmium --test idb`.
 
-## Archivos clave
+## Key files
 `src/engine.rs`, `src/tlv.rs`, `src/key.rs`, `src/disk.rs`.

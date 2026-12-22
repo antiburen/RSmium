@@ -6,7 +6,7 @@
 /// Version mayor de Chrome que se anuncia, como texto (de aqui salen las dos constantes).
 macro_rules! chrome_major {
     () => {
-        "143"
+        "159"
     };
 }
 
@@ -72,7 +72,7 @@ mod tests {
 
     #[test]
     fn version_and_string_agree() {
-        assert_eq!(CHROME_MAJOR, 143);
+        assert_eq!(CHROME_MAJOR, 159);
         assert!(USER_AGENT.contains(&format!(" Chrome/{CHROME_MAJOR}.0.0.0 ")), "{USER_AGENT}");
     }
 }

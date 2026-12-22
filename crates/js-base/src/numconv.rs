@@ -4,8 +4,46 @@ use crate::strings::{Str, View, trim};
 
 /// Descompone en digitos decimales minimos (round-trip) y exponente `n` tal que
 /// el valor es 0.d1d2d3... * 10^n.
-fn shortest(x: f64) -> (String, i32) {
-    split_exp(&format!("{x:e}"))
+fn shortest(x: f64) -> (Digits, i32) {
+    // Sin reservas: `{:e}` se escribe en la pila y de ahi salen digitos y exponente.
+    let mut w = Digits { b: [0; 32], n: 0 };
+    let _ = std::fmt::Write::write_fmt(&mut w, format_args!("{x:e}"));
+    let (mut d, mut exp, mut neg, mut in_exp) = (Digits { b: [0; 32], n: 0 }, 0i32, false, false);
+    for &c in &w.b[..w.n] {
+        match c {
+            b'e' => in_exp = true,
+            b'-' if in_exp => neg = true,
+            b'0'..=b'9' if in_exp => exp = exp * 10 + (c - b'0') as i32,
+            b'0'..=b'9' if d.n < d.b.len() => {
+                d.b[d.n] = c;
+                d.n += 1;
+            }
+            _ => {}
+        }
+    }
+    (d, if neg { -exp } else { exp } + 1)
+}
+
+/// Digitos (o el texto de `{:e}`) de un double en la pila: como mucho 17 digitos y exponente.
+struct Digits {
+    b: [u8; 32],
+    n: usize,
+}
+
+impl Digits {
+    fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.b[..self.n]).unwrap_or("")
+    }
+}
+
+impl std::fmt::Write for Digits {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        let end = self.n + s.len();
+        let dst = self.b.get_mut(self.n..end).ok_or(std::fmt::Error)?;
+        dst.copy_from_slice(s.as_bytes());
+        self.n = end;
+        Ok(())
+    }
 }
 
 fn split_exp(s: &str) -> (String, i32) {
@@ -20,36 +58,61 @@ fn zeros(out: &mut String, n: i32) {
 
 #[doc(hidden)] // interno de rsm-js
 pub fn num_to_string(x: f64) -> String {
+    num_text(x).as_str().to_string()
+}
+
+/// Texto de un numero (Number::toString en base 10) en la pila: como mucho 25 caracteres.
+#[doc(hidden)] // interno de rsm-js
+pub struct NumText(Digits);
+
+impl NumText {
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+}
+
+/// [`num_to_string`] sin reservar memoria.
+#[doc(hidden)] // interno de rsm-js
+pub fn num_text(x: f64) -> NumText {
+    use std::fmt::Write;
+    let mut out = Digits { b: [0; 32], n: 0 };
+    let zeros = |out: &mut Digits, n: i32| {
+        for _ in 0..n.max(0) {
+            let _ = out.write_char('0');
+        }
+    };
     if x.is_nan() {
-        return "NaN".into();
-    }
-    if x.is_infinite() {
-        return if x > 0.0 { "Infinity".into() } else { "-Infinity".into() };
-    }
-    if x.abs() < 9e15 && x.trunc() == x {
-        return (x as i64).to_string();
-    }
-    let mut out = String::new();
-    if x < 0.0 {
-        out.push('-');
-    }
-    let (d, n) = shortest(x.abs());
-    let k = d.len() as i32;
-    if k <= n && n <= 21 {
-        out.push_str(&d);
-        zeros(&mut out, n - k);
-    } else if 0 < n && n <= 21 {
-        out.push_str(&d[..n as usize]);
-        out.push('.');
-        out.push_str(&d[n as usize..]);
-    } else if -6 < n && n <= 0 {
-        out.push_str("0.");
-        zeros(&mut out, -n);
-        out.push_str(&d);
+        let _ = out.write_str("NaN");
+    } else if x.is_infinite() {
+        let _ = out.write_str(if x > 0.0 { "Infinity" } else { "-Infinity" });
+    } else if x.abs() < 9e15 && x.trunc() == x {
+        let _ = write!(out, "{}", x as i64);
     } else {
-        push_exp(&mut out, &d, n - 1);
+        if x < 0.0 {
+            let _ = out.write_char('-');
+        }
+        let (digits, n) = shortest(x.abs());
+        let d = digits.as_str();
+        let k = d.len() as i32;
+        if k <= n && n <= 21 {
+            let _ = out.write_str(d);
+            zeros(&mut out, n - k);
+        } else if 0 < n && n <= 21 {
+            let _ = write!(out, "{}.{}", &d[..n as usize], &d[n as usize..]);
+        } else if -6 < n && n <= 0 {
+            let _ = out.write_str("0.");
+            zeros(&mut out, -n);
+            let _ = out.write_str(d);
+        } else {
+            let e = n - 1;
+            let _ = out.write_str(&d[..1]);
+            if d.len() > 1 {
+                let _ = write!(out, ".{}", &d[1..]);
+            }
+            let _ = write!(out, "e{}{}", if e < 0 { '-' } else { '+' }, e.abs());
+        }
     }
-    out
+    NumText(out)
 }
 
 fn push_exp(out: &mut String, d: &str, e: i32) {
@@ -128,7 +191,7 @@ pub fn to_exponential(x: f64, f: Option<usize>) -> String {
         Some(f) => sci_digits(a, f + 1),
         None => {
             let (d, n) = shortest(a);
-            (d, n - 1)
+            (d.as_str().to_string(), n - 1)
         }
     };
     push_exp(&mut out, &d, e);
@@ -164,10 +227,38 @@ pub fn digit_char(d: u32) -> char {
     char::from_digit(d, 36).unwrap_or('0')
 }
 
+/// Entero exacto (|x| < 2^53) en base `radix` (2 a 36), escrito al final de `buf`: lo
+/// habitual, con division entera y sin reservas. `None` si `x` no es un entero exacto.
+#[doc(hidden)] // interno de rsm-js
+pub fn int_radix(x: f64, radix: u32, buf: &mut [u8; 65]) -> Option<&[u8]> {
+    if x.trunc() != x || x.abs() >= 9_007_199_254_740_992.0 || !(2..=36).contains(&radix) {
+        return None;
+    }
+    let (r, mut n) = (radix as u64, x.abs() as u64);
+    let mut i = buf.len();
+    loop {
+        i -= 1;
+        buf[i] = b"0123456789abcdefghijklmnopqrstuvwxyz"[(n % r) as usize];
+        n /= r;
+        if n == 0 {
+            break;
+        }
+    }
+    if x < 0.0 {
+        i -= 1;
+        buf[i] = b'-';
+    }
+    Some(&buf[i..])
+}
+
 #[doc(hidden)] // interno de rsm-js
 pub fn to_radix(x: f64, radix: u32) -> String {
     if radix == 10 || !x.is_finite() || x == 0.0 {
         return num_to_string(x);
+    }
+    let mut buf = [0u8; 65];
+    if let Some(b) = int_radix(x, radix, &mut buf) {
+        return std::str::from_utf8(b).unwrap_or("").to_string();
     }
     let r = radix as f64;
     let a = x.abs();

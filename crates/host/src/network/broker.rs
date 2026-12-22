@@ -147,10 +147,9 @@ pub fn build_request(
     for (n, v) in headers {
         let lower = n.to_ascii_lowercase();
         // Cabeceras que solo puede poner el navegador (ademas de las prohibidas por Fetch).
-        if matches!(lower.as_str(), "cookie" | "cookie2" | "origin" | "referer" | "host" | "authorization")
-            || lower.starts_with("sec-")
-            || lower.starts_with("proxy-")
-        {
+        // `Authorization` no lo es: la pagina la pone (APIs con token, como la de X) y, hacia otro
+        // origen, obliga a un preflight que el servidor debe aceptar; en `no-cors` se cae abajo.
+        if matches!(lower.as_str(), "cookie" | "cookie2" | "origin" | "referer" | "host") || lower.starts_with("sec-") || lower.starts_with("proxy-") {
             continue;
         }
         // `no-cors`: solo las cabeceras "no-CORS-safelisted" de Fetch (sin CORS no hay preflight
@@ -224,6 +223,11 @@ fn is_no_cors_safelisted(lower_name: &str, value: &str) -> bool {
 /// Esencia MIME en minusculas.
 pub fn mime_essence(content_type: &str) -> String {
     content_type.split(';').next().unwrap_or("").trim().to_ascii_lowercase()
+}
+
+/// Tipos que abre el visor de PDF (`application/pdf` y `text/pdf`, como Chrome).
+pub fn is_pdf_mime(content_type: &str) -> bool {
+    matches!(mime_essence(content_type).as_str(), "application/pdf" | "text/pdf")
 }
 
 /// Respuestas opacas que nunca se entregan a un renderer (como CORB): documentos de datos que
@@ -383,8 +387,17 @@ fn decided_head(mut head: p::ResponseHead, raw_type: &str, allow: bool) -> p::Re
 /// cabecera y el fin sin error.
 ///
 /// `csp`: donde la comprobacion de las redirecciones deja el origen que nego, para avisar al
-/// renderer (`NetBlocked`) antes del `NetEnd`.
-pub fn pump(fetch: Fetch, chan: Arc<AsyncChannel>, page: p::PageId, request: p::RequestId, csp: Option<Arc<std::sync::Mutex<Option<String>>>>) {
+/// renderer (`NetBlocked`) antes del `NetEnd`. Con `log`, deja la peticion en el registro de
+/// red de prueba al terminar.
+pub fn pump(
+    fetch: Fetch,
+    chan: Arc<AsyncChannel>,
+    page: p::PageId,
+    request: p::RequestId,
+    csp: Option<Arc<std::sync::Mutex<Option<String>>>>,
+    worker: Option<crate::csp::WorkerSlot>,
+    mut log: Option<crate::netlog::Entry>,
+) {
     let cancel = fetch.canceller();
     let end = |deadline: &mut Option<Instant>| {
         send(&chan, &p::ToRenderer::NetEnd { page, request, error: None, body: None }, deadline);
@@ -405,8 +418,18 @@ pub fn pump(fetch: Fetch, chan: Arc<AsyncChannel>, page: p::PageId, request: p::
         ok && (!allow || held.iter().all(|d| data(d, deadline)))
     };
     for ev in fetch {
+        if let Some(e) = log.as_mut() {
+            match &ev {
+                Event::Head(h) => e.response(h),
+                Event::Data(d) => e.data(d.len()),
+                Event::Error(NetError::Blocked(r)) => e.blocked(format!("{r:?}")),
+                Event::Error(err) => e.error(err),
+                _ => {}
+            }
+        }
         let ok = match ev {
             Event::Head(h) => {
+                worker.iter().for_each(|w| crate::csp::note_worker(w, &h.url, h.status, &h.headers));
                 let (head, _) = filter_head(&h);
                 let raw_type = h.headers.get("content-type").unwrap_or("").chars().take(1024).collect::<String>();
                 let decision = match head.kind {
@@ -421,12 +444,24 @@ pub fn pump(fetch: Fetch, chan: Arc<AsyncChannel>, page: p::PageId, request: p::
                     }
                     d => {
                         let allow = d == rsm_net::orb::Start::Allow;
+                        if !allow && let Some(e) = log.as_mut() {
+                            e.blocked(if head.kind == p::ResponseKind::OpaqueRedirect {
+                                "redireccion opaca (redirect: manual)"
+                            } else {
+                                "ORB: respuesta opaca no entregada"
+                            });
+                        }
                         gate = if allow { Gate::Open } else { Gate::Withhold };
                         let head = decided_head(head, &raw_type, allow);
                         let timing = crate::timing::resource_timing(&h.timing, !allow);
                         let ok = send(&chan, &p::ToRenderer::NetResponse { page, request, head, timing }, &mut deadline);
                         if !allow {
-                            return if ok { end(&mut deadline) } else { cancel.cancel() };
+                            if ok {
+                                end(&mut deadline)
+                            } else {
+                                cancel.cancel()
+                            }
+                            break;
                         }
                         ok
                     }
@@ -439,7 +474,17 @@ pub fn pump(fetch: Fetch, chan: Arc<AsyncChannel>, page: p::PageId, request: p::
                     let verdict = orb.feed(&d);
                     held.push(d);
                     match verdict {
-                        Some(false) => return if release(&mut gate, false, &mut deadline) { end(&mut deadline) } else { cancel.cancel() },
+                        Some(false) => {
+                            if let Some(e) = log.as_mut() {
+                                e.blocked("ORB: respuesta opaca no entregada");
+                            }
+                            if release(&mut gate, false, &mut deadline) {
+                                end(&mut deadline)
+                            } else {
+                                cancel.cancel()
+                            }
+                            break;
+                        }
                         Some(true) => release(&mut gate, true, &mut deadline),
                         None => true,
                     }
@@ -449,6 +494,9 @@ pub fn pump(fetch: Fetch, chan: Arc<AsyncChannel>, page: p::PageId, request: p::
             Event::Done { timing, .. } => {
                 if let Gate::Sniff { orb, .. } = &mut gate {
                     let allow = orb.finish();
+                    if !allow && let Some(e) = log.as_mut() {
+                        e.blocked("ORB: respuesta opaca no entregada");
+                    }
                     if !release(&mut gate, allow, &mut deadline) {
                         break;
                     }
@@ -468,8 +516,14 @@ pub fn pump(fetch: Fetch, chan: Arc<AsyncChannel>, page: p::PageId, request: p::
             }
         };
         if !ok {
+            if let Some(e) = log.as_mut() {
+                e.error("el renderer no recibe");
+            }
             break;
         }
+    }
+    if let Some(e) = log {
+        e.finish();
     }
 }
 
@@ -489,6 +543,7 @@ mod tests {
             ("Origin".to_string(), "https://victima.example".to_string()),
             ("Sec-Fetch-Site".to_string(), "same-origin".to_string()),
             ("X-Propia".to_string(), "1".to_string()),
+            ("Authorization".to_string(), "Bearer t".to_string()),
         ];
         let r = build_request(
             &doc(),
@@ -508,6 +563,23 @@ mod tests {
         assert_eq!(r.top_level_site.as_ref().unwrap(), &doc().top_site);
         assert!(r.headers.get("cookie").is_none() && r.headers.get("origin").is_none() && r.headers.get("sec-fetch-site").is_none());
         assert_eq!(r.headers.get("x-propia"), Some("1"));
+        // `Authorization` la pone la pagina (con preflight hacia otro origen); sin CORS, no.
+        assert_eq!(r.headers.get("authorization"), Some("Bearer t"));
+        let opaque = build_request(
+            &doc(),
+            "https://b.example/datos",
+            "GET",
+            &headers,
+            None,
+            p::Destination::Empty,
+            p::RequestMode::NoCors,
+            p::Credentials::Include,
+            p::CacheMode::Default,
+            p::RedirectMode::Follow,
+            p::ReferrerPolicy::Default,
+        )
+        .unwrap();
+        assert!(opaque.headers.get("authorization").is_none() && opaque.headers.get("x-propia").is_none());
         let bad = |u: &str| {
             build_request(
                 &doc(),

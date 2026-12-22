@@ -1,47 +1,47 @@
 # rsm-wasm
 
-WebAssembly propio: decodificador del formato binario y validador completos e interprete sin JIT
-(traduccion a codigo de registros). El enlace con JavaScript va en `rsm-wasm-js` (`docs/estado/wasm.md`).
+In-house WebAssembly: a complete binary-format decoder and validator and an interpreter without JIT
+(translation to register-based code). The JavaScript binding lives in `rsm-wasm-js` (`docs/estado/wasm.md`).
 
-## Dependencias permitidas
-Ninguna (solo `std`). `#![forbid(unsafe_code)]`.
+## Allowed dependencies
+None (only `std`). `#![forbid(unsafe_code)]`.
 
-## Interfaz publica
-- `decode(bytes) -> Result<Module, Error>` (decodifica y valida) y `validate(bytes)`.
-- `compile(bytes) -> Arc<CompiledModule>` (valida y traduce) y `Store`: instanciacion con importaciones,
-  llamadas (`Store::call`), tablas, memorias, globales, etiquetas y excepciones; el integrador da un `Host`
-  (funciones importadas e interrupcion).
-- `Module`: tipos, importaciones, exportaciones, funciones, tablas, memorias, globales, etiquetas,
-  segmentos, cuerpos y secciones personalizadas, ya validados.
-- `types`: tipos de valor y de referencia (con GC y `exnref`) y la relacion de subtipos.
-- `limits`: limites de la API JS de WebAssembly y los propios (profundidad de bloques, pila de operandos).
+## Public interface
+- `decode(bytes) -> Result<Module, Error>` (decodes and validates) and `validate(bytes)`.
+- `compile(bytes) -> Arc<CompiledModule>` (validates and translates) and `Store`: instantiation with imports,
+  calls (`Store::call`), tables, memories, globals, tags and exceptions; the embedder provides a `Host`
+  (imported functions and interruption).
+- `Module`: types, imports, exports, functions, tables, memories, globals, tags,
+  segments, bodies and custom sections, already validated.
+- `types`: value and reference types (with GC and `exnref`) and the subtyping relation.
+- `limits`: the limits of the WebAssembly JS API and our own (block depth, operand stack).
 
-## Invariantes de seguridad
-- Todo modulo es hostil: sin panicos, sin recursion (pilas explicitas de operandos y de control), limites
-  de tamano como los de los navegadores (`limits.rs`). Ninguna reserva depende de una cuenta declarada sin
-  comprobar antes que caben esos bytes.
-- GC: el monton tiene tope (`MAX_GC_HEAP_BYTES`) y se comprueba antes de reservar; el recolector no recursa.
-- `MemoryBudget` (compartido por proceso) cubre memorias, tablas y monton de GC: se cobra antes de reservar
-  y se devuelve al crecer que falla, al recolectar, al soltar el `Store` y cuando una instanciacion falla
-  sin dejar escapar nada (antes de los segmentos de tablas importadas y de la funcion de inicio).
-  Lo que el anfitrion guarde de `Val::AnyRef` debe protegerlo con `Store::gc_root`.
-- Excepciones heredadas y `exnref` no se mezclan en un modulo (como exige la propuesta).
-- Ejecucion: cada acceso a memoria y tabla se comprueba; llamadas sin recursion de Rust (marcos en el
-  almacen), con limites de marcos, de pila de valores y de reentradas del anfitrion; presupuesto de pasos
-  proporcional al trabajo para poder interrumpir. Indices de ranura enmascarados a una ventana fija del
-  marco (el traductor garantiza que caben), sin `unsafe`.
+## Security invariants
+- Every module is hostile: no panics, no recursion (explicit operand and control stacks), size
+  limits like those of browsers (`limits.rs`). No allocation depends on a declared count without
+  first checking that those bytes are actually there.
+- GC: the heap has a cap (`MAX_GC_HEAP_BYTES`) that is checked before allocating; the collector does not recurse.
+- `MemoryBudget` (shared per process) covers memories, tables and the GC heap: it is charged before allocating
+  and refunded when a grow fails, on collection, when the `Store` is dropped and when an instantiation fails,
+  without leaking anything (before the segments of imported tables and the start function).
+  Whatever the host keeps from `Val::AnyRef` must be protected with `Store::gc_root`.
+- Legacy exceptions and `exnref` are not mixed in one module (as the proposal requires).
+- Execution: every memory and table access is checked; calls without Rust recursion (frames in the
+  store), with limits on frames, value stack and host re-entries; a step budget
+  proportional to the work done so execution can be interrupted. Slot indices are masked to a fixed window of the
+  frame (the translator guarantees they fit), without `unsafe`.
 
-## Como probarlo
-`cargo test -p rsm-wasm` (`tests/hostile.rs` con mutaciones que tambien se ejecutan, `RSM_FUZZ_ITERS` sube
-las iteraciones; `tests/exec.rs`: trampas, interrupcion, reentrada, excepciones del anfitrion). Medida:
-`cargo run --release -p rsm-wasm --example bench -- <modulo.wasm> <export> [args]`; con `--features perfil`
-cuenta las instrucciones internas ejecutadas y los pares mas frecuentes (`Store::profile`, solo para medir). Suite
-oficial: `cargo run --release -p rsm-wasm --example wast -- <raiz de WebAssembly/spec>` (o
-`cargo x suites --solo wasm-spec` con `RSM_WASM_SPEC_DIR`); minimos en `pruebas/minimos.txt`. El lector de
-`.wast` y WAT es propio (`examples/wast/`). No esta en el humo.
+## How to test
+`cargo test -p rsm-wasm` (`tests/hostile.rs` with mutations that are also executed, `RSM_FUZZ_ITERS` raises
+the iteration count; `tests/exec.rs`: traps, interruption, re-entry, host exceptions). Benchmarking:
+`cargo run --release -p rsm-wasm --example bench -- <module.wasm> <export> [args]`; with `--features perfil`
+it counts the internal instructions executed and the most frequent pairs (`Store::profile`, for measurement only). Official
+suite: `cargo run --release -p rsm-wasm --example wast -- <WebAssembly/spec root>` (or
+`cargo x suites --solo wasm-spec` with `RSM_WASM_SPEC_DIR`); minimums in `pruebas/minimos.txt`. The
+`.wast` and WAT reader is in-house (`examples/wast/`). Not part of the smoke level.
 
-## Archivos clave
-`src/decode.rs` (secciones, tipos y expresiones constantes), `src/validate.rs` (cuerpos de funcion),
-`src/ops.rs` (instrucciones), `src/compile.rs` (traductor), `src/ins.rs` (codigo interno), `src/exec.rs`
-(interprete), `src/simd.rs`, `src/gc.rs` (montón y recolector de GC), `src/store.rs` (almacen, enlace e instanciacion), `src/types.rs`,
-`src/limits.rs`. Ejecutor de la suite: `examples/wast/`.
+## Key files
+`src/decode.rs` (sections, types and constant expressions), `src/validate.rs` (function bodies),
+`src/ops.rs` (instructions), `src/compile.rs` (translator), `src/ins.rs` (internal code), `src/exec.rs`
+(interpreter), `src/simd.rs`, `src/gc.rs` (GC heap and collector), `src/store.rs` (store, linking and instantiation), `src/types.rs`,
+`src/limits.rs`. Suite runner: `examples/wast/`.

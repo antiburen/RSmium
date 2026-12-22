@@ -14,6 +14,13 @@ Contra la huella digital: `navigator` y `screen` dan valores genéricos y redond
 0,1 ms de resolución, `visualViewport` repite `innerWidth`/`innerHeight` con escala 1, `document.fonts` no enumera
 fuentes y no existen `deviceMemory`, `connection`, `getBattery` ni `userAgentData`.
 
+`navigator.permissions.query({name})` (en `rsm-webapi`, `permissions.rs`) contesta lo que da Chrome con un perfil sin
+decisiones, comparado con Chrome sin cabeza: el estado depende solo del nombre, del contexto seguro, de si es un marco y de si el origen es opaco,
+así que no distingue orígenes ni incógnito. Los nombres desconocidos rechazan con `TypeError`. Pendiente: leer la decisión
+que guarda el navegador cuando alguna API pida estos permisos (hoy solo se pide Storage Access); en los marcos, el atributo
+`allow` y si son del mismo origen que la ventana superior (hoy se contesta como en uno de otro origen sin `allow`); y los
+workers.
+
 Custom elements: definición, mejora (también de los elementos del parser), reacciones con su pila de colas y la cola de
 respaldo, elementos personalizados integrados (`is`), `:defined`, `disabledFeatures` y `ElementInternals` con
 `shadowRoot` y `states`. Shadow DOM: `attachShadow`, slots con asignación por nombre y manual, `slotchange`,
@@ -82,7 +89,7 @@ compone sobre el lienzo; la página pinta la instantánea del lienzo sin copiarl
   (`drawElementImage`, capas, HDR, gama amplia), el texto con fuentes web y `ImageBitmap` desde vídeo o con EXIF.
 - Extremo a extremo: una demo de Chart.js 4 (barras, rosco y líneas con relleno) se ve como en Chrome. En
   stackoverflow.com la verificación de Cloudflare ya no falla con `undefined is not a constructor`: ahora pide
-  `contentWindow.eval` de un iframe (`Cannot read properties of null (reading "eval")`), que necesita iframes con documento.
+  `contentWindow.eval` de un iframe (`Cannot read properties of null (reading 'eval')`), que necesita iframes con documento.
 
 Flujos: `ReadableStream` (sin flujos de bytes ni lectores BYOB), `WritableStream`, `TransformStream`,
 `TextDecoderStream`, `TextEncoderStream`, `pipeTo` (con `signal` y `prevent*`), `pipeThrough` y `tee`. La
@@ -91,7 +98,16 @@ El cuerpo de `Response` y `Request` sigue el estándar: mirar `body` no lo gasta
 flujo), `clone()` lo bifurca y `text()`, `json()`... lo leen entero aunque la página ya tomara `body`. YouTube clona así la
 respuesta de `get_watch`; antes fallaba y la página del vídeo salía como «Conéctate a Internet».
 
+Trusted Types: `trustedTypes` (`TrustedTypePolicyFactory`) con `createPolicy` (sujeta a la directiva CSP `trusted-types`:
+nombres, `'none'`, `'allow-duplicates'`, `*` y una sola política `default`), `TrustedHTML`, `TrustedScript` y
+`TrustedScriptURL`, `isHTML`/`isScript`/`isScriptURL`, `emptyHTML`/`emptyScript`, `getAttributeType` y `getPropertyType`.
+`eval` de un `TrustedScript` ejecuta su texto, como en Chrome (BotGuard, la atestación de YouTube, se ejecuta así).
+`navigator.userActivation` sigue a los gestos de verdad del usuario (activación transitoria de 5 s, como Chrome) y las
+barras de la ventana (`locationbar`, `menubar`, `toolbar`...) son `BarProp` visibles.
+
 No soportado (las API ausentes faltan de verdad, no son simulacros):
+- Trusted Types: la directiva CSP `require-trusted-types-for` no se aplica (las asignaciones de texto a `innerHTML`,
+  `src` de scripts... no se rechazan ni pasan por la política `default`), y no hay `trustedTypes` en los workers.
 - Workers: anidados (`Worker` no existe dentro de un worker), `requestAnimationFrame` en workers y CSP propia del
   worker (hereda la de la página).
 - Canvas: WebGL, `bitmaprenderer` y WebGPU (`getContext` devuelve null), `captureStream`, regiones de pulsación,
@@ -114,6 +130,8 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
   no conoce `paint`, y los tiempos de la navegación son los del cambio de `readyState`; los de red de su petición
   (`fetchStart`, `requestStart`...) y los tamaños valen 0. `document.fonts.check` responde según haya terminado la carga y
   `load` no devuelve fuentes; no existe `FontFace`.
+- Falta Resource Timing: `performance.getEntriesByType('resource')` da 0 entradas y no hay `PerformanceResourceTiming`.
+  Es un hueco de compatibilidad real (algunas páginas y bibliotecas de analítica lo leen); queda para más adelante.
 - Web Animations: `Element.animate()`, `Animation` (reproducir, pausar, cancelar, terminar, invertir, velocidad, tiempos,
   `finished`, eventos y retirada de las tapadas), `KeyframeEffect`, `document.timeline` y `getAnimations()`. Falta la
   composición `add`/`accumulate`, `iterationStart` al pintar, otras líneas de tiempo y que `getAnimations()` incluya las de

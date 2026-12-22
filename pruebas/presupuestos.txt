@@ -2,7 +2,7 @@
 # Formato: `grupo clave valor`. `binario` en bytes (release; por crate segun el mapa del enlazador, aproximado
 # porque LTO mezcla crates). `ram` en KiB de memoria privada en pruebas/paginas/ (navegador y sus renderers).
 # Medidos el 2026-12-17: binario con un 10 % de margen, RAM con un 15 %. Subirlos se justifica como bajar
-# un minimo (NORMAS, regla 8); si sobra mas del 15 %, `presupuestos` sugiere bajarlos.
+# un minimo (RULES, regla 8); si sobra mas del 15 %, `presupuestos` sugiere bajarlos.
 
 binario rsmium.exe 16641997
 binario-crate rsm-codec 96466

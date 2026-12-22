@@ -1,0 +1,17 @@
+[package]
+name = "rsm-pdf"
+description = "Interprete de PDF (ISO 32000) para el visor: objetos, xref, filtros y, por fases, pintura y texto"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+rsm-codec.workspace = true
+rsm-gfx.workspace = true
+rsm-image.workspace = true
+rsm-sys.workspace = true
+rsm-text.workspace = true
+
+[lints]
+workspace = true

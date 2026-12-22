@@ -82,6 +82,8 @@ pub struct Decoder {
     piece: u64,
     /// La ultima llamada se paro con la pieza llena.
     more: bool,
+    /// Trabajo de tablas del hilo al crearlo.
+    work0: u64,
 }
 
 impl Decoder {
@@ -115,6 +117,7 @@ impl Decoder {
             err: None,
             piece: u64::MAX,
             more: false,
+            work0: crate::huff::table_work(),
         };
         if kind == Kind::Brotli {
             d.br = Some(Box::new(brotli::State::new()));
@@ -143,6 +146,14 @@ impl Decoder {
     /// La ultima llamada dejo salida por sacar sin necesitar mas entrada.
     pub fn has_more_output(&self) -> bool {
         self.more
+    }
+
+    /// Trabajo de construir tablas de Huffman desde que se creo (longitudes leidas mas entradas
+    /// escritas; del orden de 2 ns cada una). Un flujo de bloques dinamicos vacios no produce
+    /// salida pero cuesta esto: quien limite el trabajo debe cobrarlo. Cuenta lo hecho en este
+    /// hilo, asi que solo vale si el decodificador no cambia de hilo entre `new` y la consulta.
+    pub fn table_work(&self) -> u64 {
+        crate::huff::table_work().wrapping_sub(self.work0)
     }
 
     /// `true` si el flujo ya termino.

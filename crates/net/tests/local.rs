@@ -956,3 +956,76 @@ fn resource_timing_and_timing_allow_origin() {
     assert_eq!(b.transfer_size, 0);
     assert_eq!(b.decoded_body_size, 11_000);
 }
+
+/// `Authorization` no cruza de origen: se quita en la redireccion a otro origen (en cualquier
+/// modo) y el comodin `*` de `Access-Control-Allow-Headers` no la cubre.
+#[test]
+fn rev_authorization() {
+    let b = serve(|s, req, _| {
+        let line = req.line().to_string();
+        let origin = req.header("origin").unwrap_or_default();
+        if line.starts_with("OPTIONS") {
+            let allow = if line.contains("/star") { "*" } else { "authorization, x-a" };
+            return respond(
+                s,
+                "204 No Content",
+                &[("Access-Control-Allow-Origin", &origin), ("Access-Control-Allow-Methods", "GET"), ("Access-Control-Allow-Headers", allow)],
+                b"",
+            );
+        }
+        respond(s, "200 OK", &[("Access-Control-Allow-Origin", &origin)], b"b")
+    });
+    let b_addr = b.addr;
+    let a = serve(move |s, req, _| {
+        let line = req.line().to_string();
+        if line.contains("/redir") {
+            respond(s, "307 Temporary Redirect", &[("Location", &format!("http://{b_addr}/final"))], b"")
+        } else if line.contains("/tostar") {
+            respond(s, "307 Temporary Redirect", &[("Location", &format!("http://{b_addr}/star"))], b"")
+        } else {
+            respond(s, "200 OK", &[], b"a")
+        }
+    });
+    let c = http_client();
+    let doc = a.url("/");
+    let mk = |url: Url, mode: Mode| {
+        let mut r = Request::cors(Method::Get, url, &doc, Site::from_url(&doc));
+        r.mode = mode;
+        r.allow_local_network = true;
+        r.headers.append("authorization", "Bearer secreto");
+        r.headers.append("x-a", "1");
+        r
+    };
+    let at_b = |from: usize| b.reqs.lock().unwrap()[from..].to_vec();
+    let leaked = |reqs: &[Req]| reqs.iter().any(|r| r.header("authorization").is_some());
+
+    // CORS a A que redirige a B: B no ve la cabecera, ni en el preflight ni en el GET.
+    let _ = c.fetch(mk(a.url("/redir"), Mode::Cors)).collect();
+    let seen = at_b(0);
+    assert!(!seen.is_empty(), "la redireccion llega a B");
+    assert!(!leaked(&seen), "{seen:?}");
+
+    // CORS a A que redirige a B/star: tras quitarla, `*` cubre `x-a` y la peticion sigue sin ella.
+    let from = b.count();
+    let _ = c.fetch(mk(a.url("/tostar"), Mode::Cors)).collect();
+    let seen = at_b(from);
+    assert!(!seen.is_empty() && !leaked(&seen), "{seen:?}");
+
+    // CORS directo a B con `*`: el comodin no cubre `authorization`; sin GET.
+    let from = b.count();
+    let e = c.fetch(mk(b.url("/star"), Mode::Cors)).collect().unwrap_err();
+    assert!(matches!(e, NetError::Blocked(BlockReason::Cors(_))), "{e:?}");
+    assert!(at_b(from).iter().all(|r| !r.line().starts_with("GET")), "{:?}", at_b(from));
+
+    // Mismo origen: la redireccion a otro origen falla sin tocar B.
+    let from = b.count();
+    assert!(c.fetch(mk(a.url("/redir"), Mode::SameOrigin)).collect().is_err());
+    assert_eq!(b.count(), from);
+
+    // Sin CORS: la redireccion tambien quita la cabecera.
+    let from = b.count();
+    let _ = c.fetch(mk(a.url("/redir"), Mode::NoCors)).collect();
+    let seen = at_b(from);
+    assert!(!seen.is_empty(), "la redireccion llega a B");
+    assert!(!leaked(&seen), "{seen:?}");
+}

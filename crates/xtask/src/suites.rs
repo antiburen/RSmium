@@ -100,6 +100,14 @@ pub const SUITES: &[Suite] = &[
         leer: leer_solo_genericas,
     },
     Suite {
+        nombre: "pdfjs",
+        variable: "RSM_PDFJS_DIR",
+        descripcion: "corpus de pruebas de pdf.js (`test/pdfs`, Apache 2.0) por rsm-pdf: archivos procesados sin panico y dentro de su presupuesto; la cifra la dan lineas `SUITE`",
+        argumentos: &["test", "--locked", "-q", "--release", "-p", "rsm-pdf", "--test", "corpus", "--", "--nocapture"],
+        carpetas_wpt: false,
+        leer: leer_solo_genericas,
+    },
+    Suite {
         nombre: "codec-vp9",
         variable: "RSM_VP9_VECTORES",
         descripcion: "vectores oficiales de VP9 perfil 0: `vectores` conformes bit a bit; la cifra la dan lineas `SUITE`",

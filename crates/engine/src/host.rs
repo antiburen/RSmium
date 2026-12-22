@@ -42,6 +42,11 @@ pub enum Destination {
     Script,
     /// `fetch` y `XMLHttpRequest`.
     Empty,
+    /// Audio, video y pistas (`<link rel=preload as=video>`...).
+    Media,
+    /// Script de un worker: el principal, sus `import` estaticos y `<link rel=preload as=worker>`
+    /// (`worker-src`).
+    Worker,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -125,6 +130,8 @@ pub struct FetchRequest {
     pub body: Option<Vec<u8>>,
     pub cache: CacheMode,
     pub redirect: RedirectMode,
+    /// Worker de la pagina que la pide (0: el documento; ver `ToBrowser::Fetch`).
+    pub worker: u32,
 }
 
 /// Cabecera de una respuesta. Las opacas llegan con `url` vacia y estado 0.
@@ -488,6 +495,11 @@ pub trait Host {
     fn idb_send(&mut self, ctx: u32, data: Vec<u8>) {
         let _ = (ctx, data);
     }
+    /// Mensajes de Cache Storage del documento (`ctx` 0) para el navegador; las respuestas llegan
+    /// con [`crate::Page::cache_message`].
+    fn cache_send(&mut self, ctx: u32, data: Vec<u8>) {
+        let _ = (ctx, data);
+    }
     /// `BroadcastChannel` y Web Locks del documento (`ctx` 0) o de un worker suyo; las
     /// novedades llegan con [`crate::Page::coord_event`].
     fn coord_send(&mut self, ctx: u32, op: rsm_webapi::CoordOp) {
@@ -508,6 +520,12 @@ pub trait Host {
     /// Abre un reproductor para `url`; sus novedades llegan con [`crate::Page::media_event`].
     fn media_open(&mut self, player: u32, url: &str, cors: MediaCors, mime: &str) {
         let _ = (player, url, cors, mime);
+    }
+    /// Como [`Self::media_open`], con las listas de `media-src` de la CSP que cada redireccion
+    /// tiene que cumplir (como [`Self::fetch_csp`]).
+    fn media_open_csp(&mut self, player: u32, url: &str, cors: MediaCors, mime: &str, csp_src: Vec<Vec<String>>) {
+        let _ = csp_src;
+        self.media_open(player, url, cors, mime);
     }
     /// Abre un reproductor alimentado por un `MediaSource` de la pagina (ver [`Self::media_source`]).
     fn media_open_mse(&mut self, player: u32) {
@@ -681,6 +699,8 @@ pub struct ScriptOptions {
     pub heap_bytes: usize,
     /// Tiempo maximo de una tarea; al superarlo el script se corta.
     pub task_time: std::time::Duration,
+    /// Reloj con el que se mide `task_time` (ver `rsm_webapi::WindowOptions::budget_clock`).
+    pub budget_clock: Option<rsm_js::BudgetClock>,
     /// Milisegundos desde 1970 (UTC) al empezar la navegacion.
     pub time_origin_ms: f64,
     /// Cambios de hora de la zona del usuario, por orden. Vacia: UTC.
@@ -690,4 +710,6 @@ pub struct ScriptOptions {
     /// Perturbar los pixeles que leen los scripts de los lienzos (defensa contra la huella
     /// digital). Solo se desactiva para medir conformidad.
     pub canvas_noise: bool,
+    /// El navegador abre los PDF: `navigator.pdfViewerEnabled` y la lista fija de plugins.
+    pub pdf_viewer: bool,
 }

@@ -1,24 +1,24 @@
 # rsm-selectors
 
-Selectores de nivel 4: estructura, analisis, especificidad, serializacion, claves para los cubos del
-estilista y coincidencia con elementos del DOM sin recursion sobre el arbol. Salio de `rsm-css`
-(docs/DIVISION-DE-CRATES.md); los integradores siguen usando la fachada `rsm-css`.
+Level 4 selectors: structure, parsing, specificity, serialization, keys for the style resolver's
+buckets and matching against DOM elements without recursion over the tree. Split out of `rsm-css`
+(docs/CRATE-SPLIT.md); embedders keep using the `rsm-css` facade.
 
-## Dependencias permitidas
+## Allowed dependencies
 `rsm-css-syntax`, `rsm-dom`.
 
-## Interfaz publica
-- `selector` y `matching`, reexportados por `rsm-css` (`Selector`, `SelectorList`,
+## Public interface
+- `selector` and `matching`, re-exported by `rsm-css` (`Selector`, `SelectorList`,
   `parse_selector_list`, `ElementState`, `MatchContext`, `matches`, `query_selector`...).
-- Lo marcado `#[doc(hidden)]` es interno de rsm-css (cubos, `Names`).
+- Whatever is marked `#[doc(hidden)]` is internal to rsm-css (buckets, `Names`).
 
-## Invariantes de seguridad
-- Selectores hostiles: partes, recursion y pasos de coincidencia limitados (`rsm_css_syntax::limits`);
-  agotado el presupuesto, el selector no coincide.
+## Security invariants
+- Hostile selectors: parts, recursion and matching steps are limited (`rsm_css_syntax::limits`);
+  once the budget is exhausted, the selector does not match.
 
-## Como probarlo
-`cargo test -p rsm-selectors`. Las pruebas de integracion estan en `rsm-css` (`tests/selectors.rs`,
+## How to test
+`cargo test -p rsm-selectors`. The integration tests are in `rsm-css` (`tests/selectors.rs`,
 `tests/invalidation.rs`, `tests/hostile.rs`).
 
-## Archivos clave
+## Key files
 `src/selector.rs`, `src/matching.rs`.

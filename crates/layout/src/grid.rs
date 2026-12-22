@@ -565,6 +565,13 @@ impl Engine<'_> {
                 // Una caja con scroll puede encoger mas que su contenido.
                 i.min = m.ver() + self.edges(i.bx, area_w).ver();
             }
+            let pct = |z: &Size| matches!(z, Size::Length(l) if l.has_percent());
+            if self.t.b(i.bx).kind == Kind::Replaced && (pct(&i.st.layout.height) || pct(&i.st.layout.max_height)) {
+                // Reemplazado con alto porcentual: comprimible, su aportacion minima es cero
+                // (CSS Sizing 3, 5.2.2); la pista crece con el espacio que haya, no con el.
+                let floor = m.ver() + self.edges(i.bx, area_w).ver();
+                (i.min, i.min_c) = (floor, floor);
+            }
             if base {
                 let v = m.t + if f.first.is_nan() { f.h } else { f.first };
                 own_base[n] = v;
@@ -616,6 +623,9 @@ impl Engine<'_> {
                 left = iw - left - aw;
             }
             let base = (!own_base[n].is_nan()).then(|| bases[i.area.0 as usize].0 - own_base[n]);
+            // El ancho de un reemplazado puede salir de su alto porcentual, que solo ahora tiene
+            // a que referirse: el alto de su zona.
+            let iw_ = if self.t.b(i.bx).kind == Kind::Replaced { self.item_width(i, st, aw, Some(bottom - top)) } else { iw_ };
             let link = self.grid_item(i, st, (left, top, aw, bottom - top), iw_, base);
             let f = self.f.get(link.frag);
             let (x, y) = (link.x + e.l, link.y + e.t);

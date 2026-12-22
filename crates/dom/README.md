@@ -1,22 +1,22 @@
 # rsm-dom
 
-Arbol DOM en arena con identificadores generacionales, arboles de sombra con slots y arbol aplanado.
+Arena-based DOM tree with generational identifiers, shadow trees with slots and flat tree.
 
-## Dependencias permitidas
-Ninguna.
+## Allowed dependencies
+None.
 
-## Interfaz publica
+## Public interface
 - `Document`, `Node`, `NodeId`, `NodeData`, `Element`, `Attribute`, `Namespace`, `QuirksMode`.
-- Recorridos `Children`, `Descendants`, `Ancestors`, `FlatChildren`.
-- `ShadowRoot`, `ShadowMode`, estado de custom elements, `Atom`.
+- Traversals `Children`, `Descendants`, `Ancestors`, `FlatChildren`.
+- `ShadowRoot`, `ShadowMode`, custom element state, `Atom`.
 
-## Invariantes de seguridad
-- Un `NodeId` de un nodo liberado nunca resuelve a otro nodo.
-- Todos los recorridos son iterativos: la profundidad la decide la pagina.
-- Limites de atomos (`MAX_ATOMS`, `MAX_ATOM_BYTES`).
+## Security invariants
+- A `NodeId` of a freed node never resolves to another node.
+- All traversals are iterative: the depth is decided by the page.
+- Atom limits (`MAX_ATOMS`, `MAX_ATOM_BYTES`).
 
-## Como probarlo
-`cargo test -p rsm-dom`. Lo cubren en el humo `rsm-html --test api` y `rsm-webapi --test dom`.
+## How to test
+`cargo test -p rsm-dom`. Covered in the smoke tests by `rsm-html --test api` and `rsm-webapi --test dom`.
 
-## Archivos clave
-`src/lib.rs` (tipos y operaciones), `src/tree.rs`, `src/shadow.rs`, `src/atom.rs`, `src/ids.rs` (indice de `id`).
+## Key files
+`src/lib.rs` (types and operations), `src/tree.rs`, `src/shadow.rs`, `src/atom.rs`, `src/ids.rs` (`id` index).

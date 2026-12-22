@@ -51,8 +51,8 @@
 // Modulos de los crates de debajo con sus rutas de siempre (`crate::cx`...): la fachada
 // reexporta su interfaz publica tal como era antes de la division.
 use rsm_webapi_core::{
-    areas, blank, canvas, csp, custom, cx, data, document, eventloop, events, extras, focus, forms, frames, global, input, message, modules, net, observers,
-    range, scripts, state, websocket, window_api, worker,
+    areas, bind, blank, canvas, csp, custom, cx, data, document, eventloop, events, extras, focus, forms, frames, global, input, message, modules, net, obj,
+    observers, range, scripts, state, websocket, window_api, worker,
 };
 use rsm_webapi_crypto::subtle;
 use rsm_webapi_host::{canvas_api, canvas_path, gl_backend, host};
@@ -62,7 +62,11 @@ use rsm_webapi_wasm::wasm;
 use rsm_webapi_webgl::webgl;
 
 pub use rsm_webapi_core::limits;
+mod permissions;
+mod plugins;
+mod trusted;
 mod uadata;
+mod violation;
 mod window;
 mod worker_thread;
 
@@ -80,8 +84,14 @@ pub use host::*;
 pub use idb::{extract as idb_extract, extractor as idb_extractor, injector as idb_injector};
 pub use input::{Modifiers, MouseData, TrustedEvent};
 pub use message::{MAX_MESSAGE_PORTS, validate as validate_message};
+#[doc(hidden)] // solo para pruebas
+pub use rsm_webapi_cache::set_in_flight_limit_for_tests as cache_in_flight_limit_for_tests;
 pub use rsm_webapi_host::csp::redirect_allowed as csp_redirect_allowed;
-pub use rsm_webapi_host::csp::{Disposition as CspDisposition, evaluate as csp_evaluate};
+pub use rsm_webapi_host::csp::{
+    CONNECT as CSP_CONNECT, FONT as CSP_FONT, IMG as CSP_IMG, MEDIA as CSP_MEDIA, SCRIPT as CSP_SCRIPT, STYLE as CSP_STYLE, STYLE_ATTR as CSP_STYLE_ATTR,
+    WORKER as CSP_WORKER, violation_message as csp_violation_message,
+};
+pub use rsm_webapi_host::csp::{Disposition as CspDisposition, enforced_lists as csp_enforced_lists, evaluate as csp_evaluate};
 pub use scripts::ScriptOutcome;
 pub use uadata::{UaData, set_ua_data};
 #[doc(hidden)] // solo para pruebas

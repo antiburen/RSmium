@@ -1,39 +1,39 @@
 # rsm-encoding
 
-Encoding Standard (WHATWG): etiquetas, decodificadores y codificadores de todas sus codificaciones
-(UTF-8, UTF-16, las de un byte, gbk, gb18030, Big5, EUC-JP, ISO-2022-JP, Shift_JIS, EUC-KR,
-`replacement` y `x-user-defined`) y lo que decide la codificacion de un documento HTML: BOM,
-prescan de `<meta>` y deteccion por el contenido.
+Encoding Standard (WHATWG): labels, decoders and encoders for all of its encodings
+(UTF-8, UTF-16, the single-byte ones, gbk, gb18030, Big5, EUC-JP, ISO-2022-JP, Shift_JIS, EUC-KR,
+`replacement` and `x-user-defined`) and whatever decides the encoding of an HTML document: BOM,
+`<meta>` prescan and content-based detection.
 
-## Dependencias permitidas
-Ninguna. `#![forbid(unsafe_code)]`.
+## Allowed dependencies
+None. `#![forbid(unsafe_code)]`.
 
-## Interfaz publica
-- `Encoding`: `for_label` ("get an encoding", recorta solo espacios ASCII), `name`, `output_encoding`.
-- `Decoder`: por trozos; modo `replacement` o `fatal`; `Bom::{Keep, Strip, Sniff}`. `decode_bytes`
-  ("decode", la BOM manda) y `decode_without_bom`.
-- `Encoder`: modo `fatal` (`encode`), `html` (`encode_html`, `&#NNNN;`) y por partes
-  (`encode_parts`, "encode or fail" de las URL). `encode` y `encode_or_fail` de una vez.
-- `sniff_bom`, `prescan` (HTML) y `detect` con `Detection` (heuristica propia, como la de Chrome:
-  UTF-8 solo si se permite).
-- `encoder_table_bytes`: memoria de las tablas inversas ya construidas.
+## Public interface
+- `Encoding`: `for_label` ("get an encoding", trims ASCII whitespace only), `name`, `output_encoding`.
+- `Decoder`: chunked; `replacement` or `fatal` mode; `Bom::{Keep, Strip, Sniff}`. `decode_bytes`
+  ("decode", the BOM wins) and `decode_without_bom`.
+- `Encoder`: `fatal` mode (`encode`), `html` (`encode_html`, `&#NNNN;`) and in parts
+  (`encode_parts`, the "encode or fail" used by URLs). One-shot `encode` and `encode_or_fail`.
+- `sniff_bom`, `prescan` (HTML) and `detect` with `Detection` (in-house heuristic, like Chrome's:
+  UTF-8 only if allowed).
+- `encoder_table_bytes`: memory used by the reverse tables built so far.
 
-## Invariantes de seguridad
-- Toda entrada es hostil: sin panicos, tiempo lineal y memoria acotada por la entrada.
-- El resultado de decodificar no depende de como se trocee la entrada.
+## Security invariants
+- All input is hostile: no panics, linear time and memory bounded by the input.
+- The decoding result does not depend on how the input is chunked.
 
-## Datos
-`data/indices.bin` (134 KB, en el ejecutable y compartido entre procesos) y `src/tables.rs` salen
-de los archivos del estandar con `cargo x codificaciones <carpeta>`; `--comprobar` verifica que
-coinciden. Licencia y procedencia: `data/AVISO.txt`. Para codificar, cada indice construye la
-primera vez que se usa una tabla inversa de sus literales (2 bytes por literal, de 12 a 37 KB por indice: 128 KB si se
-usan todos, medido en `index::tests::reverse_tables_memory`).
+## Data
+`data/indices.bin` (134 KB, in the executable and shared between processes) and `src/tables.rs` are generated
+from the standard's files with `cargo x codificaciones <carpeta>`; `--comprobar` verifies that
+they match. License and provenance: `data/AVISO.txt`. For encoding, each index builds, the
+first time it is used, a reverse table of its literals (2 bytes per literal, 12 to 37 KB per index: 128 KB if
+all of them are used, measured in `index::tests::reverse_tables_memory`).
 
-## Como probarlo
-`cargo test -p rsm-encoding`. Con `RSM_ENCODING_INDICES_DIR` (la carpeta de los `index-*.txt`)
-`tests/indices.rs` compara cada puntero y cada punto de codigo con los indices del estandar.
-Las WPT de `encoding` van por el arnes del motor (`wpt-engine encoding`).
+## How to test
+`cargo test -p rsm-encoding`. With `RSM_ENCODING_INDICES_DIR` (the folder with the `index-*.txt` files)
+`tests/indices.rs` compares every pointer and every code point with the standard's indexes.
+The `encoding` WPT run through the engine harness (`wpt-engine encoding`).
 
-## Archivos clave
+## Key files
 `src/decode.rs`, `src/encode.rs`, `src/index.rs`, `src/detect.rs`, `src/prescan.rs`.
-Generados: `src/tables.rs`, `data/indices.bin`.
+Generated: `src/tables.rs`, `data/indices.bin`.

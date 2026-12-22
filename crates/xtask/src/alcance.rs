@@ -1,4 +1,4 @@
-//! `cargo x vigilar-alcance`: senala en un diff lo que se sale del alcance de una entrega (NORMAS, regla 10).
+//! `cargo x vigilar-alcance`: senala en un diff lo que se sale del alcance de una entrega (RULES, regla 10).
 //!
 //! - Cambios de formato en archivos de `pruebas/formato-pendiente.txt` (solo formato, bloques que solo
 //!   cambian espacios o el archivo entero ya formateado), aunque vengan con cambios reales.
@@ -114,7 +114,7 @@ pub fn vigilar(archivos: &[Archivo], op: &Opciones, leer: &dyn Fn(&str) -> Optio
         let todo_quitado = sin_espacios(&a.lineas.iter().filter(|l| l.tipo == Tipo::Quitada).map(|l| l.texto.as_str()).collect::<String>());
         let todo_anadido = sin_espacios(&a.lineas.iter().filter(|l| l.tipo == Tipo::Anadida).map(|l| l.texto.as_str()).collect::<String>());
         if quitadas + anadidas > 0 && todo_quitado == todo_anadido {
-            out.push(h(0, "solo-formato", "archivo de formato-pendiente con un cambio que es solo de formato (prohibido, NORMAS regla 10)".into()));
+            out.push(h(0, "solo-formato", "archivo de formato-pendiente con un cambio que es solo de formato (prohibido, RULES regla 10)".into()));
             continue;
         }
         let mut de_formato = 0;
@@ -158,7 +158,7 @@ pub fn informe(h: &[Hallazgo]) -> String {
     if h.is_empty() {
         s.push_str("vigilar-alcance: nada que senalar.\n");
     } else {
-        s.push_str(&format!("\nvigilar-alcance: {} hallazgo(s). Lo que no sea parte del encargo se deshace (docs/NORMAS.md, regla 10).\n", h.len()));
+        s.push_str(&format!("\nvigilar-alcance: {} hallazgo(s). Lo que no sea parte del encargo se deshace (docs/RULES.md, regla 10).\n", h.len()));
     }
     s
 }

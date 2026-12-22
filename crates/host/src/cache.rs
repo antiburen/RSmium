@@ -16,6 +16,7 @@
 //! partir de lo que sabe del documento.
 
 use rsm_cache::{DiskStore, Engine, Quota, Store, site_of};
+use rsm_cache_wire::Call;
 use rsm_idb::disk::Cipher;
 use rsm_idb::tlv::{Item, Stream, frame};
 use rsm_idb::{Client, OriginKey};
@@ -128,6 +129,11 @@ impl SharedUsage {
         *u = Usage::default();
     }
 
+    /// IndexedDB de una particion (para `navigator.storage.estimate()`).
+    pub fn idb_of(&self, k: &OriginKey) -> u64 {
+        lock(&self.0).idb.get(k).map_or(0, |e| e.1)
+    }
+
     /// IndexedDB del sitio (para Cache Storage).
     pub fn idb_of_site(&self, site: &str) -> u64 {
         site_sum(&lock(&self.0).idb, site)
@@ -157,6 +163,9 @@ struct Flow {
     out_items: usize,
     /// Bytes de llamadas encoladas sin atender, por renderer.
     queued: HashMap<u32, usize>,
+    /// Los mismos bytes por cliente: al irse un cliente ([`CacheHub::gone`]) se descuentan en el
+    /// acto, como hace el renderer, sin esperar a que el hilo de E/S llegue a `Job::Gone`.
+    by_client: HashMap<Client, usize>,
     /// El hilo tiene llamadas esperando a que se recojan respuestas.
     waiting: bool,
     /// Terminar sin atender lo que quede en la cola.
@@ -164,6 +173,19 @@ struct Flow {
 }
 
 type FlowRef = Arc<(Mutex<Flow>, Condvar)>;
+
+/// Descuenta `size` bytes atendidos de `client`, si sigue (si se fue, ya se desconto todo).
+fn unqueue(f: &mut Flow, client: Client, size: usize) {
+    let Some(c) = f.by_client.get_mut(&client) else { return };
+    let n = size.min(*c);
+    *c -= n;
+    if *c == 0 {
+        f.by_client.remove(&client);
+    }
+    if let Some(q) = f.queued.get_mut(&client.host) {
+        *q = q.saturating_sub(n);
+    }
+}
 
 /// Llamadas de un tramo de la cola: por cliente, en orden, y se atienden por turnos entre
 /// renderers y, dentro de cada uno, entre sus clientes (documentos y workers, que elige el
@@ -222,13 +244,10 @@ impl Sched {
     }
 
     /// Quita las llamadas de clientes que ya no existen; devuelve sus bytes por renderer.
-    fn drop_clients(&mut self, cs: &[Client]) -> Vec<(u32, usize)> {
-        let mut freed = Vec::new();
+    fn drop_clients(&mut self, cs: &[Client]) {
         for seg in &mut self.segs {
             for c in cs {
-                if let Some(q) = seg.calls.remove(c) {
-                    freed.push((c.host, q.iter().map(|x| x.2).sum()));
-                }
+                seg.calls.remove(c);
                 if let Some(l) = seg.clients.get_mut(&c.host) {
                     l.retain(|x| x != c);
                     if l.is_empty() {
@@ -238,7 +257,6 @@ impl Sched {
                 }
             }
         }
-        freed
     }
 
     /// Lo siguiente que toca; con `calls` falso, solo un borrado que no tenga llamadas delante.
@@ -333,15 +351,9 @@ fn run(mut engine: Engine, jobs: Receiver<Job>, out: Sender<Out>, memory: Arc<At
         for job in first.into_iter().chain(std::iter::from_fn(|| jobs.try_recv().ok())) {
             match job {
                 Job::Handle(c, part, item, size) => sched.push_call(c, (part, item, size)),
+                // Sus bytes ya se descontaron en `CacheHub::gone`.
                 Job::Gone(cs) => {
-                    let freed = sched.drop_clients(&cs);
-                    let mut f = lock(&flow.0);
-                    for (host, n) in freed {
-                        if let Some(q) = f.queued.get_mut(&host) {
-                            *q = q.saturating_sub(n);
-                        }
-                    }
-                    drop(f);
+                    sched.drop_clients(&cs);
                     engine.clients_gone(|c| cs.contains(c));
                 }
                 Job::Clear(pred) => {
@@ -381,9 +393,7 @@ fn run(mut engine: Engine, jobs: Receiver<Job>, out: Sender<Out>, memory: Arc<At
                     Err(v) => Some(Err(format!("Cache Storage: {}", v.0))),
                 };
                 let mut f = lock(&flow.0);
-                if let Some(q) = f.queued.get_mut(&client.host) {
-                    *q = q.saturating_sub(size);
-                }
+                unqueue(&mut f, client, size);
                 if let Some(r) = r {
                     f.out_bytes += r.as_ref().map_or(0, Vec::len);
                     f.out_items += 1;
@@ -402,8 +412,9 @@ fn run(mut engine: Engine, jobs: Receiver<Job>, out: Sender<Out>, memory: Arc<At
 impl Worker {
     fn start(mut engine: Engine, usage: &SharedUsage, wake: Arc<Mutex<Option<Wake>>>) -> Worker {
         let alive = Arc::new(AtomicBool::new(true));
-        let (u1, u2, a) = (usage.clone(), usage.clone(), alive.clone());
+        let (u1, u2, u3, a) = (usage.clone(), usage.clone(), usage.clone(), alive.clone());
         engine.set_other_usage(Box::new(move |site| u1.idb_of_site(site)));
+        engine.set_idb_usage(Box::new(move |k| u3.idb_of(k)));
         engine.set_usage_sink(Box::new(move |k, b| u2.set_cache_if(&a, k, b)));
         let (tx, jobs) = channel();
         let (out, rx) = channel();
@@ -562,9 +573,18 @@ impl CacheHub {
         }
         let s = self.streams.entry((incognito, client)).or_insert_with(|| ClientStream { st: Stream::default(), part: part.clone() });
         let before = s.st.pending();
-        let frames = s.st.push(data).map_err(|_| "Cache Storage: corriente mal formada".to_string())?;
+        let mut frames = s.st.push(data).map_err(|_| "Cache Storage: corriente mal formada".to_string())?;
         if frames.is_empty() {
             return Ok(());
+        }
+        // `Gone` (termino un worker) cierra la corriente: lo anterior se atiende o se descarta como
+        // al cerrarse una pagina, y su cuenta se suelta ya. Nada puede venir detras.
+        let gone = frames.iter().position(|f| f.list().is_some_and(|l| l.len() == 2) && matches!(Call::decode(f), Some((_, Call::Gone))));
+        if let Some(i) = gone {
+            if i + 1 != frames.len() || s.st.pending() > 0 {
+                return Err("Cache Storage: llamadas detras de Gone".into());
+            }
+            frames.truncate(i);
         }
         // Bytes de las llamadas completas: lo que habia a medias, lo nuevo y lo que queda.
         let size = before + data.len() - s.st.pending();
@@ -577,10 +597,14 @@ impl CacheHub {
                 return Err("Cache Storage: demasiadas llamadas sin respuesta".into());
             }
             *q += size;
+            *f.by_client.entry(client).or_insert(0) += size;
         }
         let n = frames.len();
         for (i, f) in frames.into_iter().enumerate() {
             w.send(Job::Handle(client, part.clone(), f, if i + 1 == n { size } else { 0 }));
+        }
+        if gone.is_some() {
+            self.gone(|c| *c == client);
         }
         Ok(())
     }
@@ -619,7 +643,18 @@ impl CacheHub {
         for inc in [false, true] {
             let cs: Vec<Client> = self.streams.keys().filter(|(i, c)| *i == inc && pred(c)).map(|(_, c)| *c).collect();
             if !cs.is_empty() {
-                self.worker(inc).send(Job::Gone(cs));
+                let w = self.worker(inc);
+                {
+                    let mut f = lock(&w.flow.0);
+                    for c in &cs {
+                        if let Some(n) = f.by_client.remove(c)
+                            && let Some(q) = f.queued.get_mut(&c.host)
+                        {
+                            *q = q.saturating_sub(n);
+                        }
+                    }
+                }
+                w.send(Job::Gone(cs));
             }
         }
         self.streams.retain(|(_, c), _| !pred(c));
@@ -666,7 +701,7 @@ impl CacheHub {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rsm_cache_wire::{BatchOp, Call, Outcome, Reply, Request, Response, ResponseType};
+    use rsm_cache_wire::{BatchOp, Outcome, Reply, Request, Response, ResponseType};
     use std::collections::HashSet;
     use std::sync::Condvar;
     use std::time::Instant;
@@ -862,6 +897,126 @@ mod tests {
             n >= 64 * (4 << 20)
         });
         assert_eq!(hub.normal.queued(c.host), 0);
+    }
+
+    /// Almacen en memoria que deja escribir un cuerpo por cada permiso que da la prueba.
+    struct Turnstile {
+        permits: Arc<(Mutex<usize>, Condvar)>,
+        bodies: HashMap<u64, Vec<u8>>,
+    }
+
+    impl Store for Turnstile {
+        fn load(&mut self, _: &OriginKey) -> Option<Item> {
+            None
+        }
+        fn save(&mut self, _: &OriginKey, _: &Item) -> bool {
+            true
+        }
+        fn put_body(&mut self, _: &OriginKey, id: u64, body: &[u8]) -> bool {
+            let (m, cv) = &*self.permits;
+            let mut n = m.lock().unwrap();
+            while *n == 0 {
+                n = cv.wait(n).unwrap();
+            }
+            *n -= 1;
+            self.bodies.insert(id, body.to_vec());
+            true
+        }
+        fn get_body(&mut self, _: &OriginKey, id: u64) -> Option<Vec<u8>> {
+            self.bodies.get(&id).cloned()
+        }
+        fn remove_body(&mut self, _: &OriginKey, id: u64) {
+            self.bodies.remove(&id);
+        }
+        fn sweep(&mut self, _: &OriginKey, _: &HashSet<u64>) {}
+        fn remove(&mut self, _: &OriginKey) {}
+        fn list(&mut self) -> Vec<(OriginKey, i64)> {
+            Vec::new()
+        }
+        fn size(&self, _: Option<&OriginKey>) -> u64 {
+            0
+        }
+    }
+
+    /// Da `n` permisos mas.
+    fn grant(p: &(Mutex<usize>, Condvar), n: usize) {
+        *p.0.lock().unwrap() += n;
+        p.1.notify_all();
+    }
+
+    /// Al soltarse abre del todo: si una comprobacion falla, el hilo de E/S no se queda esperando
+    /// y la prueba falla en vez de colgarse.
+    struct OpenOnDrop(Arc<(Mutex<usize>, Condvar)>);
+
+    impl Drop for OpenOnDrop {
+        fn drop(&mut self) {
+            grant(&self.0, usize::MAX / 2);
+        }
+    }
+
+    /// Al cerrarse una pagina, sus llamadas sin respuesta dejan de contar en el acto (el renderer
+    /// tambien las suelta al momento), aunque el hilo de E/S siga ocupado con una de ellas: otra
+    /// pagina del mismo renderer puede usar ese margen sin que se la expulse. Y cuando el hilo
+    /// termina la llamada de la pagina cerrada no la vuelve a descontar (a costa de la otra).
+    #[test]
+    fn las_paginas_cerradas_dejan_de_contar_en_el_acto() {
+        let permits = Arc::new((Mutex::new(0), Condvar::new()));
+        let mut hub = CacheHub::new();
+        hub.open_store(Box::new(Turnstile { permits: permits.clone(), bodies: HashMap::new() }));
+        let _open = OpenOnDrop(permits.clone());
+        let (a, b) = (client(1), client(2));
+        let ha = open_handle(&mut hub, false, a);
+        let hb = open_handle(&mut hub, false, b);
+        // A: dos puts de 100 MiB; el primero se queda escribiendo (sin permisos).
+        send(&mut hub, false, a, put_call(ha, "https://a.example/1", vec![1; 100 << 20]), 2);
+        send(&mut hub, false, a, put_call(ha, "https://a.example/2", vec![2; 100 << 20]), 3);
+        hub.gone(|c| *c == a);
+        assert_eq!(hub.normal.queued(1), 0);
+        // B: 100 MiB mas cabe (200 + 100 superaria MAX_QUEUED si A siguiera contando).
+        let mut buf = Vec::new();
+        frame(&put_call(hb, "https://a.example/3", vec![3; 100 << 20]).encode(4), &mut buf);
+        let part: OriginKey = ("https://a.example".into(), "https://a.example".into());
+        assert_eq!(hub.receive(false, b, &part, &buf), Ok(()));
+        let b_bytes = hub.normal.queued(1);
+        assert_eq!(b_bytes, buf.len());
+        // Termina el put de A (su respuesta llega; el navegador la descarta al encaminarla porque
+        // la pagina ya no existe). El de B espera: lo suyo sigue contando entero.
+        grant(&permits, 1);
+        let mut got = Vec::new();
+        wait_until("put de A", || {
+            replies(&mut hub, &mut got);
+            !got.is_empty()
+        });
+        assert_eq!(got, vec![(1, Outcome::Batch(vec![true]))]);
+        assert_eq!(hub.normal.queued(1), b_bytes, "lo de A no se descuenta dos veces");
+        grant(&permits, 1);
+        wait_until("put de B", || {
+            replies(&mut hub, &mut got);
+            got.len() == 2
+        });
+        assert_eq!(got[1], (2, Outcome::Batch(vec![true])));
+        assert_eq!(hub.normal.queued(1), 0);
+    }
+
+    /// `Gone` (un worker que termino) cierra su corriente en el acto y suelta sus caches; lo que
+    /// llegue detras en la misma corriente es una violacion.
+    #[test]
+    fn gone_cierra_la_corriente_de_un_worker() {
+        let mut hub = CacheHub::new();
+        let w = Client { host: 1, page: 1, doc: 1, ctx: 3 };
+        let h = open_handle(&mut hub, false, w);
+        send(&mut hub, false, w, Call::Gone, 0);
+        assert!(hub.streams.is_empty());
+        assert_eq!(hub.normal.queued(1), 0);
+        // Su manejador ya no existe: usarlo (como haria otro contexto con ese numero) expulsa.
+        send(&mut hub, false, w, Call::Release { handle: h }, 0);
+        wait_until("violacion", || hub.messages().into_iter().any(|(_, r)| matches!(r, Err(e) if e.contains("manejador"))));
+        // Una llamada detras de `Gone` en el mismo envio.
+        let mut b = Vec::new();
+        frame(&Call::Gone.encode(0), &mut b);
+        frame(&Call::Names.encode(9), &mut b);
+        let part: OriginKey = ("https://a.example".into(), "https://a.example".into());
+        assert!(hub.receive(false, Client { ctx: 4, ..w }, &part, &b).is_err());
     }
 
     /// Bytes a medias, corrientes y llamadas sin respuesta se cuentan por renderer, no por `ctx`.

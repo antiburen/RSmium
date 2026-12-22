@@ -125,6 +125,43 @@ fn iframes_ask_the_host_for_their_documents() {
     assert_eq!(t.js("String(suelto.contentWindow) + ' ' + (s.contentWindow !== null) + ' ' + s.contentDocument + ' ' + length"), "null true null 6");
 }
 
+/// `<embed>` y `<object>` son marcos solo para un PDF: por su `type` o, sin el, por la ruta.
+/// Lo demas sigue sin complementos (y `<object>` muestra su contenido alternativo).
+#[test]
+fn pdf_embeds_and_objects_are_frames() {
+    use rsm_engine::compose::Composer;
+    let mut t = Test::scripted_composited();
+    open(
+        &mut t,
+        "<!DOCTYPE html><body style='margin:0'>
+         <embed src='/a.pdf' style='display:block;width:200px;height:100px'>
+         <object data='/b' type='application/pdf; x=1' width=150 height=80 style='display:block'>alternativo</object>
+         <embed src='/c.PDF?d=1#p=2' type=''>
+         <embed src='/d' type='text/pdf' sandbox='allow-scripts' loading=lazy>
+         <embed src='/e.pdf' type='image/png'>
+         <object data='/f.html'><p id=alt>alt</p></object>
+         <embed src='/g.pdfx'>
+         <embed type='application/pdf'>
+         <object src='/h.pdf'></object>",
+    );
+    let urls: Vec<&str> = (0..t.host.frame_loads.len()).map(|i| frame_url(&t, i)).collect();
+    assert_eq!(urls, ["https://example.test/a.pdf", "https://example.test/b", "https://example.test/c.PDF?d=1#p=2", "https://example.test/d"]);
+    // Sin `sandbox` ni `srcdoc`, que son de `<iframe>`.
+    assert_eq!(t.host.frame_loads[3].1.sandbox, None);
+    // Ocupan su caja como un `<iframe>`; `<object>` con su `width` y `height`.
+    let frame = t.page.commit(&mut t.host).and_then(|c| c.frame).expect("fotograma");
+    let mut c = Composer::default();
+    c.commit(frame, None, std::time::Instant::now());
+    let rects: Vec<(i32, i32, i32, i32)> = c.frames().iter().map(|f| (f.rect.x, f.rect.y, f.rect.w, f.rect.h)).collect();
+    assert!(rects.contains(&(0, 0, 200, 100)) && rects.contains(&(0, 100, 150, 80)), "{rects:?}");
+    // Cambiar el tipo deja de ser un PDF: el marco se retira.
+    let key = t.host.frame_loads[0].0;
+    t.js("document.querySelector('embed').type = 'image/png'");
+    t.serve();
+    t.tick(0).paint();
+    assert!(t.host.frame_detached.contains(&key), "{:?}", t.host.frame_detached);
+}
+
 /// Sin scripts tambien hay marcos; `loading=lazy` espera a estar cerca de lo visible.
 #[test]
 fn lazy_frames_wait_until_near_the_viewport() {

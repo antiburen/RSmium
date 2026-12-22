@@ -295,3 +295,50 @@ fn elementos_con_nombre_en_la_ventana() {
         "#,
     );
 }
+
+/// `validationMessage` de cada tipo de fallo, en los dos idiomas de la interfaz: los mismos textos
+/// que la burbuja del navegador.
+#[test]
+fn validation_messages_follow_the_interface_language() {
+    let (mut w, _) = window();
+    let probe = r#"
+        var mk = (attrs, value) => { const i = document.createElement('input'); Object.assign(i, attrs); i.value = value; return i; };
+        [mk({ type: 'email' }, 'x').validationMessage,
+         mk({ type: 'url' }, 'x').validationMessage,
+         mk({ pattern: '[a-z]+' }, 'ABC').validationMessage,
+         mk({ maxLength: 3 }, 'abcde').validationMessage,
+         mk({ type: 'number', min: '10' }, '5').validationMessage,
+         mk({ type: 'number', max: '10' }, '50').validationMessage,
+         mk({ required: true }, '').validationMessage].join('|')
+    "#;
+    let cases = [
+        (
+            rsm_strings::Lang::En,
+            "Please enter an email address.|Please enter a URL.|Please match the requested format.|Please shorten this text to 3 characters or less (you are currently using 5 characters).|Value must be greater than or equal to 10.|Value must be less than or equal to 10.|Please fill out this field.",
+        ),
+        (
+            rsm_strings::Lang::Es,
+            "Introduce una dirección de correo electrónico.|Introduce una URL.|Utiliza un formato que coincida con el solicitado.|Reduce la longitud del texto a 3 caracteres como máximo (actualmente, el texto tiene 5).|El valor debe ser superior o igual a 10.|El valor debe ser inferior o igual a 10.|Rellena este campo.",
+        ),
+    ];
+    for (lang, want) in cases {
+        with_lang(lang, || assert_eq!(js(&mut w, probe), want, "{lang:?}"));
+    }
+}
+
+/// El idioma de la interfaz es global del proceso y las pruebas de este binario corren en
+/// paralelo: toda prueba que lea textos de la interfaz (`validationMessage` y similares) lo fija
+/// con esto, que las serializa y deja el idioma como estaba aunque la prueba falle.
+fn with_lang<R>(lang: rsm_strings::Lang, f: impl FnOnce() -> R) -> R {
+    static LANG: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    struct Restore(rsm_strings::Lang);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            rsm_strings::set_lang(self.0);
+        }
+    }
+    let _guard = LANG.lock().unwrap_or_else(|e| e.into_inner());
+    let _restore = Restore(rsm_strings::lang());
+    rsm_strings::set_lang(lang);
+    f()
+}

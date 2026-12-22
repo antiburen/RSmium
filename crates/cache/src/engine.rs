@@ -30,8 +30,8 @@ pub const INDEX_DECODE_OVERHEAD: u64 = ((8 + 4 * MAX_CACHES) * std::mem::size_of
 pub const MAX_RAM_BODIES: u64 = 256 << 20;
 /// Lo mismo, por sitio: un sitio no se queda con todo el de su perfil.
 pub const MAX_RAM_BODIES_SITE: u64 = 64 << 20;
-/// Manejadores abiertos por cliente como mucho.
-pub const MAX_HANDLES: usize = 10_000;
+/// Manejadores abiertos por cliente como mucho (pasarse expulsa: la pagina no lo intenta).
+pub const MAX_HANDLES: usize = rsm_cache_wire::MAX_HANDLES;
 /// Bytes de entradas por respuesta de consulta como mucho (el resto, en otra peticion con `skip`).
 pub const MAX_REPLY_BYTES: usize = 64 << 20;
 /// Bytes que se anaden a cada entrada por su estructura.
@@ -252,6 +252,8 @@ impl Part {
 pub type OtherUsage = Box<dyn Fn(&str) -> u64 + Send>;
 /// Avisa del uso de Cache Storage de una particion cada vez que cambia (para la otra API).
 pub type UsageSink = Box<dyn Fn(&OriginKey, u64) + Send>;
+/// Uso de IndexedDB de una particion (para `navigator.storage.estimate()`).
+pub type PartUsage = Box<dyn Fn(&OriginKey) -> u64 + Send>;
 
 /// Sitio de un origen serializado: esquema y dominio registrable (o el host si no tiene).
 pub fn site_of(origin: &str) -> String {
@@ -288,6 +290,7 @@ pub struct Engine {
     quota: Quota,
     other: Option<OtherUsage>,
     sink: Option<UsageSink>,
+    idb_usage: Option<PartUsage>,
     store: Option<Box<dyn Store>>,
     /// Todas las particiones (las del disco, al primer uso del catalogo).
     catalog: HashMap<OriginKey, Cat>,
@@ -344,6 +347,7 @@ impl Engine {
             quota: Quota::default(),
             other: None,
             sink: None,
+            idb_usage: None,
             store: None,
             catalog: HashMap::new(),
             cataloged: true,
@@ -398,6 +402,11 @@ impl Engine {
     /// Uso de otras APIs del sitio que cuenta en la misma cuota.
     pub fn set_other_usage(&mut self, f: OtherUsage) {
         self.other = Some(f);
+    }
+
+    /// Uso de IndexedDB de cada particion, que `estimate` suma al de Cache Storage.
+    pub fn set_idb_usage(&mut self, f: PartUsage) {
+        self.idb_usage = Some(f);
     }
 
     /// A quien contar el uso de cada particion cuando cambia.
@@ -580,6 +589,15 @@ impl Engine {
             }
             Call::Release { handle } => {
                 self.release(client, part, handle)?;
+                return Ok(None);
+            }
+            // Solo de la particion del que pregunta: ni otros origenes ni otros perfiles.
+            Call::Estimate => {
+                let cache = self.usage(part);
+                Outcome::Usage { idb: self.idb_usage.as_ref().map_or(0, |f| f(part)), cache }
+            }
+            Call::Gone => {
+                self.clients_gone(|c| *c == client);
                 return Ok(None);
             }
         };
@@ -824,7 +842,9 @@ impl Engine {
         // en `memory()`, con tope, y se sueltan con el ultimo manejador).
         let persist = in_store && cache.named;
         let mut undo: Vec<Undo> = Vec::new();
-        let mut added: Vec<Request> = Vec::new();
+        // Lo anadido en el lote, con las cabeceras de su respuesta: el estandar compara con el
+        // `Vary` de la entrada anterior (Batch Cache Operations, con Query Cache sobre lo anadido).
+        let mut added: Vec<(Request, Response)> = Vec::new();
         let mut written: Vec<u64> = Vec::new();
         let mut grow: i64 = 0;
         let mut results = Vec::with_capacity(ops.len());
@@ -832,7 +852,7 @@ impl Engine {
         for op in ops {
             match op {
                 BatchOp::Delete(req, o) => {
-                    if added.iter().any(|a| matches(&req, a, None, &o)) {
+                    if added.iter().any(|(a, r)| matches(&req, a, Some(r), &o)) {
                         fail = Some(Failure::InvalidState);
                         break;
                     }
@@ -847,7 +867,7 @@ impl Engine {
                 }
                 BatchOp::Put(req, mut resp) => {
                     let o = Options::default();
-                    if added.iter().any(|a| matches(&req, a, None, &o)) {
+                    if added.iter().any(|(a, r)| matches(&req, a, Some(r), &o)) {
                         fail = Some(Failure::InvalidState);
                         break;
                     }
@@ -887,7 +907,16 @@ impl Engine {
                         written.push(body_id);
                         resp.body = Vec::new();
                     }
-                    added.push(req.clone());
+                    // Sin copiar el cuerpo: solo cuentan las cabeceras (`Vary`).
+                    let head = Response {
+                        kind: resp.kind,
+                        status: resp.status,
+                        status_text: String::new(),
+                        headers: resp.headers.clone(),
+                        url_list: Vec::new(),
+                        body: Vec::new(),
+                    };
+                    added.push((req.clone(), head));
                     let e = Entry { req, resp, padding: pad, body_id, body_len };
                     grow += e.size() as i64;
                     let seq = cache.insert(e);

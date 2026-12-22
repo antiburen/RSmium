@@ -15,6 +15,16 @@
 //! presenta cada ventana), `gpu_matar` (lo termina como si fallara), `descartar <pestana>`, `cerrar_ventana`, `salir`.
 //! Gestor de contrasenas: `autorrelleno <fila>` y `contrasenas <orden>` (ver [`passwords`]); el
 //! dialogo de credenciales de Windows nunca se muestra: `contrasenas reautenticar si|no`.
+//! El dialogo de salida (`beforeunload`) tampoco: lo contesta `salida salir|cancelar` (por
+//! defecto, salir), `esperar_salida <n> [s]` espera a que haya habido `n` y `salidas <archivo>`
+//! anota cuantos hubo; con `anotar_salidas <archivo>`, cada uno anota al momento una linea con el
+//! titulo de su pestana. `orden salir_navegador` sale como el menu (preguntando a las pestanas).
+//! `esperar_cache <n> [s]` espera a que la pestana activa tenga `n` paginas
+//! congeladas en la cache de ida y vuelta (con la confirmacion de su renderer).
+//! `esperar_descargas <n> [s]` espera a que haya habido `n` descargas y ninguna siga en curso
+//! (escritas y con su nombre final, o ya fallidas o canceladas). `esperar_fotogramas_gpu <n> [s]`
+//! espera a que se hayan mostrado `n` fotogramas mas de videos decodificados en el proceso de GPU
+//! (contados desde la orden).
 
 use crate::app::App;
 use crate::app::cmd::{Cmd, PageAction, SettingChange};
@@ -22,6 +32,20 @@ use rsm_sys::window::{EventLoop, HitArea, KeyEvent, Modifiers, MouseButton, Wind
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+
+/// Registro de red de diagnostico: solo existe en modo de prueba y con `--registro-red=`.
+/// Sin las dos cosas no se crea ningun archivo ni se guarda nada en memoria.
+pub fn net_log(opts: &crate::app::Options) -> Option<std::sync::Arc<rsm_host::netlog::NetLog>> {
+    let path = opts.net_log.as_ref()?;
+    opts.test_script.as_ref()?;
+    match rsm_host::netlog::NetLog::create(path) {
+        Ok(l) => Some(l),
+        Err(e) => {
+            eprintln!("registro de red {}: {e}", path.display());
+            None
+        }
+    }
+}
 
 pub struct Runner {
     lines: Vec<String>,
@@ -35,6 +59,9 @@ pub struct Runner {
     wait_video_gpu: Option<(usize, Instant)>,
     /// `esperar_titulo`: prefijo que espera en el titulo de la pestana activa y plazo.
     wait_title: Option<(String, Instant)>,
+    /// `esperar_titulo ... avance`: el plazo cuenta desde el ultimo cambio de titulo (el ultimo
+    /// visto y lo que se alarga el plazo con cada cambio).
+    title_progress: Option<(String, Duration)>,
     /// Mayor hueco entre dos pasos (la interfaz bloqueada), desde la ultima orden `gpu`.
     last_step: Option<Instant>,
     max_gap: Duration,
@@ -42,6 +69,18 @@ pub struct Runner {
     base: PathBuf,
     /// Ultima posicion del raton que movio el guion (px fisicos de la ventana).
     mouse: Option<(i32, i32)>,
+    /// Dialogos de salida (`beforeunload`): la respuesta (`salida salir|cancelar`) y cuantos
+    /// hubo (`salidas <archivo>`). Ni se pintan ni esperan. `esperar_salida <n> [s]`: hasta que
+    /// haya habido `n`.
+    leave: (bool, u32),
+    wait_leave: Option<(u32, Instant)>,
+    wait_cache: Option<(usize, Instant)>,
+    /// `esperar_descargas`: cuantas descargas tiene que haber habido, todas ya decididas.
+    wait_downloads: Option<(usize, Instant)>,
+    /// `esperar_fotogramas_gpu`: total de fotogramas de GPU mostrados que hay que alcanzar.
+    wait_gpu_frames: Option<(u32, Instant)>,
+    /// Archivo donde cada dialogo de salida anota el titulo de su pestana (`anotar_salidas`).
+    leave_log: Option<PathBuf>,
 }
 
 impl Runner {
@@ -58,12 +97,29 @@ impl Runner {
             wait_gpu_off: None,
             wait_video_gpu: None,
             wait_title: None,
+            title_progress: None,
             last_step: None,
             max_gap: Duration::ZERO,
             window: 0,
             base: path.parent().map(Path::to_path_buf).unwrap_or_default(),
             mouse: None,
+            leave: (true, 0),
+            wait_leave: None,
+            wait_cache: None,
+            wait_downloads: None,
+            wait_gpu_frames: None,
+            leave_log: None,
         })
+    }
+
+    /// Aparecio un dialogo de salida en la pestana de titulo `title`: lo anota y devuelve si se
+    /// sale.
+    pub(crate) fn leave_dialog(&mut self, title: &str) -> bool {
+        self.leave.1 += 1;
+        if let Some(path) = &self.leave_log {
+            let _ = std::fs::OpenOptions::new().create(true).append(true).open(path).and_then(|mut f| writeln!(f, "{title}"));
+        }
+        self.leave.0
     }
 
     /// El raton real del sistema no participa en la prueba: solo pasan los movimientos que
@@ -134,13 +190,50 @@ impl Runner {
             self.wait_until = Some(now + Duration::from_millis(300));
             return false;
         }
-        if let Some((prefix, limit)) = &self.wait_title {
+        if let Some((n, limit)) = self.wait_leave {
+            if self.leave.1 < n && now < limit {
+                return false;
+            }
+            self.wait_leave = None;
+        }
+        if let Some((n, limit)) = self.wait_cache {
             let w = self.window.min(app.windows.len().saturating_sub(1));
-            let done = app.windows.get(w).is_some_and(|x| x.tab().title().starts_with(prefix.as_str()));
+            let have = app.windows.get(w).map_or(0, |x| app.cached_pages(w, x.active));
+            if have < n && now < limit {
+                return false;
+            }
+            self.wait_cache = None;
+        }
+        if let Some((n, limit)) = self.wait_downloads {
+            let d = &app.s.downloads;
+            let settled = d.len() >= n && d.iter().all(|x| x.rec.state != crate::profile::DL_IN_PROGRESS);
+            if !settled && now < limit {
+                return false;
+            }
+            self.wait_downloads = None;
+        }
+        if let Some((n, limit)) = self.wait_gpu_frames {
+            if crate::host::media::gpu_stats()[2] < n && now < limit {
+                return false;
+            }
+            self.wait_gpu_frames = None;
+        }
+        if let Some((prefix, limit)) = &mut self.wait_title {
+            let w = self.window.min(app.windows.len().saturating_sub(1));
+            let title = app.windows.get(w).map(|x| x.tab().title()).unwrap_or_default();
+            let done = title.starts_with(prefix.as_str());
+            // Con `avance`, mientras la pagina siga cambiando el titulo no se rinde.
+            if let Some((last, span)) = &mut self.title_progress
+                && *last != title
+            {
+                *last = title.to_string();
+                *limit = now + *span;
+            }
             if !done && now < *limit {
                 return false;
             }
             self.wait_title = None;
+            self.title_progress = None;
             // Margen para que se pinte el fotograma que acompana al titulo.
             self.wait_until = Some(now + Duration::from_millis(300));
             return false;
@@ -170,6 +263,23 @@ impl Runner {
                     self.wait_video_gpu = Some((n, now + Duration::from_secs(secs)));
                     return false;
                 }
+                "esperar_descargas" => {
+                    // `esperar_descargas <n> [s]`: el tope (300 s por defecto) solo protege de una
+                    // prueba colgada; con el equipo cargado, escribir y renombrar puede tardar.
+                    let n = args.first().and_then(|a| a.parse::<usize>().ok()).unwrap_or(0);
+                    let secs = args.get(1).and_then(|a| a.parse::<u64>().ok()).unwrap_or(300).clamp(1, 600);
+                    self.wait_downloads = Some((n, now + Duration::from_secs(secs)));
+                    return false;
+                }
+                "esperar_fotogramas_gpu" => {
+                    // `esperar_fotogramas_gpu <n> [s]`: `n` fotogramas de GPU mas que al dar la orden
+                    // (el contador es del proceso entero y no vuelve a cero).
+                    let n = args.first().and_then(|a| a.parse::<u32>().ok()).unwrap_or(0);
+                    let secs = args.get(1).and_then(|a| a.parse::<u64>().ok()).unwrap_or(180).clamp(1, 600);
+                    let base = crate::host::media::gpu_stats()[2];
+                    self.wait_gpu_frames = Some((base.saturating_add(n), now + Duration::from_secs(secs)));
+                    return false;
+                }
                 "esperar_gpu" => {
                     // Plazo opcional en segundos. Es solo un tope contra cuelgues de la prueba: con el
                     // equipo saturado arrancar el proceso puede llevar decenas de segundos.
@@ -191,10 +301,14 @@ impl Runner {
                     return false;
                 }
                 "esperar_titulo" => {
-                    // `esperar_titulo <prefijo> [segundos]`: hasta que el titulo empiece por el prefijo
-                    // (lo pone la pagina cuando termina), sin depender de la carga de la maquina.
+                    // `esperar_titulo <prefijo> [segundos] [avance]`: hasta que el titulo empiece por el
+                    // prefijo (lo pone la pagina cuando termina), sin depender de la carga de la maquina.
+                    // Con `avance`, los segundos cuentan desde el ultimo cambio de titulo: una pagina
+                    // que va dejando en el titulo lo que avanza no se corta por ir lenta, solo si se para.
                     let secs = args.get(1).and_then(|a| a.parse::<u64>().ok()).unwrap_or(30).clamp(1, 600);
-                    self.wait_title = Some((args.first().copied().unwrap_or("").to_string(), now + Duration::from_secs(secs)));
+                    let span = Duration::from_secs(secs);
+                    self.wait_title = Some((args.first().copied().unwrap_or("").to_string(), now + span));
+                    self.title_progress = (args.get(2) == Some(&"avance")).then(|| (String::new(), span));
                     self.wait_until = Some(now + Duration::from_millis(50));
                     return false;
                 }
@@ -258,6 +372,8 @@ impl Runner {
                         "marcador" => Some(Cmd::ToggleBookmark),
                         "barra_marcadores" => Some(Cmd::ToggleBookmarksBar),
                         "volver" => Some(Cmd::Back),
+                        "salir_navegador" => Some(Cmd::Exit),
+                        "nueva_ventana" => Some(Cmd::NewWindow),
                         "recargar" => Some(Cmd::Reload),
                         "permitir" => Some(Cmd::PermissionReply(true)),
                         "bloquear" => Some(Cmd::PermissionReply(false)),
@@ -305,11 +421,24 @@ impl Runner {
                 "informe" => {
                     let path = self.path(rest);
                     let t = app.s.first_paint.map_or(-1.0, |d| d.as_secs_f64() * 1000.0);
-                    let _ = std::fs::OpenOptions::new()
-                        .create(true)
-                        .append(true)
-                        .open(path)
-                        .and_then(|mut f| writeln!(f, "primer fotograma: {t:.1} ms desde el inicio del proceso"));
+                    // Y el estado de cada pestana de la ventana (para diagnosticar una prueba que no acaba).
+                    let mut out = format!("primer fotograma: {t:.1} ms desde el inicio del proceso\n");
+                    for (i, tb) in app.windows[w].tabs.iter().enumerate() {
+                        out += &format!(
+                            "pestana {i}: vista={:?} cargando={} colgada={} pagina={:?} navegando={} dialogo={} permiso={} progreso={:.2} desde_carga={:?} titulo={:?}\n",
+                            tb.view,
+                            tb.loading,
+                            tb.hung,
+                            tb.page,
+                            tb.nav.is_some(),
+                            tb.dialog.is_some(),
+                            tb.permission.is_some(),
+                            tb.progress,
+                            tb.load_start.elapsed(),
+                            tb.title()
+                        );
+                    }
+                    let _ = std::fs::OpenOptions::new().create(true).append(true).open(path).and_then(|mut f| f.write_all(out.as_bytes()));
                 }
                 "gpu" => {
                     // Estado del proceso de GPU y como presenta cada ventana.
@@ -338,6 +467,22 @@ impl Runner {
                     let _ = std::fs::OpenOptions::new().create(true).append(true).open(path).and_then(|mut f| f.write_all(out.as_bytes()));
                 }
                 "gpu_matar" => app.s.procs.gpu.crash_for_test(),
+                "salida" => self.leave.0 = rest != "cancelar",
+                "esperar_salida" => {
+                    let secs = args.get(1).and_then(|a| a.parse::<u64>().ok()).unwrap_or(30).clamp(1, 600);
+                    self.wait_leave = Some((num(0) as u32, now + Duration::from_secs(secs)));
+                    return false;
+                }
+                "esperar_cache" => {
+                    let secs = args.get(1).and_then(|a| a.parse::<u64>().ok()).unwrap_or(30).clamp(1, 600);
+                    self.wait_cache = Some((num(0) as usize, now + Duration::from_secs(secs)));
+                    return false;
+                }
+                "anotar_salidas" => self.leave_log = Some(self.path(rest)),
+                "salidas" => {
+                    let path = self.path(rest);
+                    let _ = std::fs::OpenOptions::new().create(true).append(true).open(path).and_then(|mut f| writeln!(f, "{}", self.leave.1));
+                }
                 "titulo" => {
                     // Titulo de la pestana activa (las paginas de prueba dejan ahi su resultado).
                     let path = self.path(rest);
@@ -565,6 +710,27 @@ fn parse_key(s: &str) -> (u16, Modifiers) {
 mod tests {
     use super::parse_key;
     use rsm_sys::window::vk;
+
+    /// Sin `--registro-red=` o fuera del modo de prueba no hay registro ni archivo.
+    #[test]
+    fn net_log_only_with_option_in_test_mode() {
+        let dir = std::env::temp_dir().join(format!("rsm-registro-red-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("red.jsonl");
+        let arg = format!("--registro-red={}", file.display());
+        let script = format!("--prueba={}", dir.join("guion.txt").display());
+        let args = |a: &[&str]| crate::app::parse_args(&a.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+
+        assert!(super::net_log(&args(&[&script])).is_none());
+        assert!(super::net_log(&args(&[&arg])).is_none(), "fuera del modo de prueba");
+        assert!(!file.exists(), "sin la opcion en modo de prueba no se crea nada");
+        assert!(crate::host::HostConfig::default().net_log.is_none());
+
+        assert!(super::net_log(&args(&[&script, &arg])).is_some());
+        assert!(file.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn keys() {

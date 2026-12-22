@@ -67,7 +67,8 @@ wire_enum! {
         Shutdown = 28 {},
         /// Preferencias del usuario que ven las paginas. `time_zone`: cambios de desplazamiento
         /// de su zona horaria, (instante UTC en ms desde 1970, minutos al este de UTC).
-        Environment = 29 { reduced_motion: bool, time_zone: Vec<(i64, i32)>, languages: Vec<String> },
+        /// `pdf_viewer`: el usuario abre los PDF en el navegador (`navigator.pdfViewerEnabled`).
+        Environment = 29 { reduced_motion: bool, time_zone: Vec<(i64, i32)>, languages: Vec<String>, pdf_viewer: bool },
         /// Precede al `LoadDocument` de `doc`: si puede ejecutar scripts y, en ese caso, lo
         /// que necesitan con respuesta inmediata. `cookies` son las visibles para scripts;
         /// `local`, el `localStorage` de su origen; `visited`, los enlaces que este sitio ya
@@ -93,6 +94,9 @@ wire_enum! {
         Freeze = 48 { page: PageId },
         /// La pagina congelada vuelve a mostrarse (`pageshow` con `persisted`).
         Thaw = 49 { page: PageId },
+        /// El navegador va a dejar el documento (barra de direcciones, historial, recargar,
+        /// cerrar): `beforeunload`, con un plazo, y responde con `BeforeUnloadReply`.
+        BeforeUnload = 56 { page: PageId, request: u32 },
         /// Precede al `LoadDocument` de `doc` cuando la pagina es un marco: lo que el
         /// navegador decidio de el. `origin` es su origen serializado (`null` si es opaco) y
         /// `base`, la URL base de un documento `about:` (vacia en los demas). Con
@@ -191,6 +195,10 @@ wire_enum! {
             /// Fuentes de `connect-src` (o `default-src`) de cada politica del documento, para
             /// comprobar cada redireccion. Solo restringen: el navegador las suma a las que conoce.
             csp_src: Vec<Vec<String>>,
+            /// Worker de la pagina que la pide (0: el documento). Con un worker de red, el
+            /// navegador aplica la CSP de la respuesta de su script principal (la que conoce); con
+            /// uno que no conoce (`blob:`, `data:`), la del documento.
+            worker: u32,
         },
         CancelFetch = 19 { page: PageId, request: RequestId },
         FontRequest = 20 { file: u32 },
@@ -200,12 +208,16 @@ wire_enum! {
         TextInputState = 23 { page: PageId, editable: bool, caret: Rect },
         /// `history.go(delta)`.
         HistoryGo = 24 { page: PageId, doc: DocumentId, delta: i32 },
+        /// El usuario pulso «Descargar» en el visor de PDF: el navegador descarga la URL del
+        /// documento `doc`, que ya conoce. Solo cuenta tras una entrada real del usuario.
+        SaveDocument = 34 { page: PageId, doc: DocumentId },
         /// `location.reload()`.
         Reload = 25 { page: PageId, doc: DocumentId },
         /// Pide un `FrameTick` tras el proximo refresco del monitor.
         FrameRequest = 26 { page: PageId },
         /// Abre un reproductor para `url`. `mime`: tipo declarado por la pagina, si lo hay.
-        MediaOpen = 27 { page: PageId, doc: DocumentId, player: PlayerId, url: String, cors: MediaCors, mime: String },
+        /// `csp_src`: listas de `media-src` que cada redireccion tiene que cumplir (como en `Fetch`).
+        MediaOpen = 27 { page: PageId, doc: DocumentId, player: PlayerId, url: String, cors: MediaCors, mime: String, csp_src: Vec<Vec<String>> },
         MediaCommand = 28 { page: PageId, player: PlayerId, command: MediaCommand },
         MediaClose = 29 { page: PageId, player: PlayerId },
         /// Un video de la pagina pasa a ocupar toda la pantalla, o deja de hacerlo.
@@ -265,6 +277,12 @@ wire_enum! {
         WsAbort = 103 { page: PageId, doc: DocumentId, socket: u32 },
         /// Respuesta a `Freeze`: `ok` si el documento quedo congelado; si no, sigue como estaba.
         Frozen = 48 { page: PageId, doc: DocumentId, ok: bool },
+        /// Respuesta a `BeforeUnload`: `wants` si un oyente pidio confirmar la salida. Decide el
+        /// navegador (solo cuenta con activacion del usuario).
+        BeforeUnloadReply = 56 { page: PageId, doc: DocumentId, request: u32, wants: bool },
+        /// El documento tiene (o dejo de tener) oyentes de `beforeunload`: sin ellos el navegador
+        /// no pregunta antes de dejarlo.
+        BeforeUnloadListeners = 57 { page: PageId, doc: DocumentId, any: bool },
         /// El foco paso a un campo rellenable (o salio, con `None`).
         AutofillFocus = 90 { page: PageId, doc: DocumentId, field: Option<AutofillField> },
         /// Se va a enviar un formulario con contrasena.
@@ -291,6 +309,15 @@ fn no_controls(s: &str, what: &'static str) -> Result<(), DecodeError> {
 fn check_url(s: &str) -> Result<(), DecodeError> {
     max_len(s, limits::MAX_URL, "url")?;
     check(!s.is_empty(), "url vacia")
+}
+
+/// Listas de la CSP de una peticion, dentro de los topes.
+fn check_csp(lists: &[Vec<String>]) -> Result<(), DecodeError> {
+    check(lists.len() <= limits::MAX_CSP_LISTS, "politicas")?;
+    for l in lists {
+        check(l.len() <= limits::MAX_CSP_SOURCES && l.iter().all(|s| !s.is_empty() && s.len() <= limits::MAX_CSP_SOURCE), "fuentes de la CSP")?;
+    }
+    Ok(())
 }
 
 fn check_size(width: u32, height: u32, scale: f32) -> Result<(), DecodeError> {
@@ -518,20 +545,15 @@ impl ToBrowser {
             }
             Fetch { url, method, headers, body, csp_src, .. } => {
                 check_url(url)?;
-                check(csp_src.len() <= limits::MAX_CSP_LISTS, "politicas")?;
-                for l in csp_src {
-                    check(
-                        l.len() <= limits::MAX_CSP_SOURCES && l.iter().all(|s| !s.is_empty() && s.len() <= limits::MAX_CSP_SOURCE),
-                        "fuentes de connect-src",
-                    )?;
-                }
+                check_csp(csp_src)?;
                 check(!method.is_empty() && method.len() <= 32 && method.bytes().all(|b| b.is_ascii_graphic()), "metodo")?;
                 check_headers(headers)?;
                 check(body.as_ref().is_none_or(|b| b.0.len() <= limits::MAX_REQUEST_BODY), "cuerpo")
             }
             FontRequest { file } => check(*file < limits::MAX_FONT_FILES, "archivo de fuente"),
-            MediaOpen { url, mime, .. } => {
+            MediaOpen { url, mime, csp_src, .. } => {
                 check_url(url)?;
+                check_csp(csp_src)?;
                 max_len(mime, 256, "tipo de medio")?;
                 no_controls(mime, "tipo de medio")
             }

@@ -1,53 +1,51 @@
 # rsm-av1
 
-Decodificador de AV1 para imagenes fijas (AVIF), escrito desde la especificacion de AOMedia
-(AV1 Bitstream & Decoding Process Specification). Escalar y sin `unsafe` (`#![forbid(unsafe_code)]`).
+AV1 decoder for still images (AVIF), written from the AOMedia specification (AV1 Bitstream & Decoding Process
+Specification). Scalar and without `unsafe` (`#![forbid(unsafe_code)]`).
 
-Decodifica la trama intra que se muestra: OBU, cabeceras de secuencia y de trama, teselas, decodificador
-de simbolos con CDF adaptativas, prediccion intra (direccional con filtro y realce de bordes, DC, suave,
-Paeth, filtro recursivo, paleta y croma desde luma), coeficientes, cuantizacion por segmento y delta,
-matrices de cuantizacion, transformadas inversas (DCT de 4 a 64, ADST, identidad y WHT sin perdidas),
-desbloqueo, CDEF y restauracion (Wiener y autoguiada), copia intra de bloques (intrabc: pila de vectores,
-arbol de transformadas y tipos inter, prediccion bilineal). 8, 10 y 12 bits; 4:2:0, 4:2:2, 4:4:4 y
-monocromo.
+It decodes the shown intra frame: OBUs, sequence and frame headers, tiles, symbol decoder with adaptive CDFs,
+intra prediction (directional with filter and edge upsampling, DC, smooth, Paeth, recursive filter, palette and
+chroma from luma), coefficients, per-segment and delta quantization, quantization matrices, inverse transforms
+(DCT from 4 to 64, ADST, identity and lossless WHT), deblocking, CDEF and loop restoration (Wiener and
+self-guided), intra block copy (intrabc: vector stack, transform tree and inter types, bilinear prediction).
+8, 10 and 12 bits; 4:2:0, 4:2:2, 4:4:4 and monochrome.
 
-## Memoria
-Una sola trama: CDEF filtra en su sitio por filas de superbloques de 64 (lee de una copia de la fila y dos
-de margen) y la restauracion por franjas (lee de una copia de la franja y de las filas desbloqueadas de
-sus bordes, guardadas antes de CDEF). La salida reutiliza los planos. `work_bytes` lo cuenta segun el
-formato: en 4:2:0, 3 B por pixel de planos (`u16`, 1,5 muestras por pixel) mas 1 B por pixel de datos
-por bloque y poco mas; una foto de 4000x3000 en 4:2:0 pide unos 56 MB.
+## Memory
+A single frame: CDEF filters in place by rows of 64 superblocks (it reads from a copy of the row and two rows of
+margin) and loop restoration by stripes (it reads from a copy of the stripe and of the deblocked rows at its edges,
+saved before CDEF). The output reuses the planes. `work_bytes` counts it according to the format: in 4:2:0, 3 B
+per pixel of planes (`u16`, 1.5 samples per pixel) plus 1 B per pixel of per-block data and little more; a
+4000x3000 photo in 4:2:0 needs about 56 MB.
 
-## Dependencias permitidas
-Ninguna.
+## Allowed dependencies
+None.
 
-## Interfaz publica
-`decode_still(config, datos, limits) -> Frame` (planos `u16` sin margen), `probe(config, datos)` (solo
-cabeceras), `work_bytes(ancho, alto, mono, sub_x, sub_y)`, `Frame`, `Color`, `Limits`, `Error`.
+## Public interface
+`decode_still(config, data, limits) -> Frame` (`u16` planes without margin), `probe(config, data)` (headers
+only), `work_bytes(width, height, mono, sub_x, sub_y)`, `Frame`, `Color`, `Limits`, `Error`.
 
-## No soportado
-Devuelven `Error::Unsupported`: superresolucion, varias capas espaciales y tramas inter u ocultas. Un
-vector intrabc que no cumple `is_mv_valid` (fuera de la tesela o dentro del retardo) es `Corrupt`. El grano de
-pelicula se lee y no se sintetiza (la imagen sale sin grano).
+## Not supported
+These return `Error::Unsupported`: super-resolution, several spatial layers and inter or hidden frames. An intrabc
+vector that does not satisfy `is_mv_valid` (outside the tile or inside the delay) is `Corrupt`. Film grain is
+parsed but not synthesized (the image comes out without grain).
 
-## Invariantes de seguridad
-- El tamano de la trama se compara con `Limits` (pixeles, lado, memoria de trabajo con `work_bytes` y, si se da, el
-  tamano exacto que declara el contenedor) y con el maximo de la secuencia antes de reservar nada.
-- Una tesela que se acaba se rellena con ceros, como manda la especificacion, y si se lee de mas se
-  devuelve `Truncated`; ningun valor del flujo indexa fuera de las tablas ni de los planos.
-- `leb128` y los tamanos de tesela se comprueban contra los datos que quedan.
+## Security invariants
+- The frame size is checked against `Limits` (pixels, side, working memory with `work_bytes` and, if given, the
+  exact size declared by the container) and against the sequence maximum before allocating anything.
+- A tile that runs out is padded with zeros, as the specification requires, and reading past it returns
+  `Truncated`; no value from the stream indexes outside the tables or the planes.
+- `leb128` and tile sizes are checked against the remaining data.
 
-## Datos de terceros
-`src/tables*.rs` son tablas numericas de la especificacion (CDF iniciales, cuantizadores, ordenes de
-barrido, nucleos de filtros), excepcion aprobada en `docs/NORMAS.md`. Se generaron con un script desde el
-texto de la especificacion.
+## Third-party data
+`src/tables*.rs` are numeric tables from the specification (initial CDFs, quantizers, scan orders, filter
+kernels), an exception approved in `docs/RULES.md`. They were generated with a script from the specification text.
 
-## Como probarlo
-`cargo test -p rsm-av1`: piezas sueltas (lector de bits, decodificador de simbolos, transformadas),
-cabeceras validas con teselas al azar y flujos mutados (sin panicos). Vectores externos: con
-`RSM_AV1_VECTORES=<dir>` se decodifica la primera trama de cada `.ivf` del directorio y se compara con su
-`.md5` (los vectores de libaom `av1-1-b8-*`, que se descargan aparte y no entran en el repositorio).
+## How to test
+`cargo test -p rsm-av1`: individual pieces (bit reader, symbol decoder, transforms), valid headers with random
+tiles and mutated streams (no panics). External vectors: with `RSM_AV1_VECTORES=<dir>` the first frame of every
+`.ivf` in the directory is decoded and compared with its `.md5` (libaom's `av1-1-b8-*` vectors, downloaded
+separately and not part of the repository).
 
-## Archivos clave
-`src/lib.rs` (OBU y teselas), `src/obu.rs` (cabeceras), `src/decode.rs` (sintaxis de bloques),
-`src/residual.rs` (coeficientes), `src/predict.rs`, `src/transform.rs`, `src/filter.rs`, `src/symbol.rs`.
+## Key files
+`src/lib.rs` (OBUs and tiles), `src/obu.rs` (headers), `src/decode.rs` (block syntax), `src/residual.rs`
+(coefficients), `src/predict.rs`, `src/transform.rs`, `src/filter.rs`, `src/symbol.rs`.

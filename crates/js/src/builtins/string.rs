@@ -400,7 +400,14 @@ fn change_case(rt: &mut Runtime, a: Args) -> Res<Value> {
             return rt.to_string(a.this);
         }
         rt.check_str_len(b.len())?;
-        let out: Vec<u8> = b.iter().map(|c| if upper == 1 { c.to_ascii_uppercase() } else { c.to_ascii_lowercase() }).collect();
+        let conv = |c: &u8| if upper == 1 { c.to_ascii_uppercase() } else { c.to_ascii_lowercase() };
+        // Las cortas (lo habitual) sin reservar memoria.
+        let mut short = [0u8; 32];
+        if let Some(dst) = short.get_mut(..b.len()) {
+            dst.iter_mut().zip(b).for_each(|(d, c)| *d = conv(c));
+            return Ok(rt.new_string(Str::from_l1(dst)));
+        }
+        let out: Vec<u8> = b.iter().map(conv).collect();
         return Ok(rt.new_string(Str::from_l1(&out)));
     }
     rt.check_str_len(v.len() * 3)?;

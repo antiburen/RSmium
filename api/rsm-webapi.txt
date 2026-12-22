@@ -1,10 +1,13 @@
 # Interfaz publica de rsm-webapi (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
 Window:: fn add_csp(&mut self, header: &str)
 Window:: fn add_csp_report_only(&mut self, header: &str)
+Window:: fn age_user_activation(&mut self, ago: std::time::Duration)
 Window:: fn before_unload(&mut self) -> bool
+Window:: fn before_unload_within(&mut self, budget: Duration) -> bool
 Window:: fn blocking_script_ready(&self) -> bool
 Window:: fn blocks_back_forward_cache(&self) -> bool
 Window:: fn body_timing(&mut self, id: crate::RequestId, body: &crate::BodyTiming)
+Window:: fn cache_message(&mut self, ctx: u32, data: &[u8])
 Window:: fn collect_garbage(&mut self)
 Window:: fn control_state(&self, node: NodeId) -> Option<ControlState>
 Window:: fn coord_event(&mut self, ctx: u32, ev: crate::host::CoordEvent)
@@ -25,6 +28,7 @@ Window:: fn fire_load(&mut self)
 Window:: fn focused(&self) -> Option<NodeId>
 Window:: fn fragment_navigated(&mut self, url: &str)
 Window:: fn gc_count(&self) -> u64
+Window:: fn has_before_unload_listeners(&self) -> bool
 Window:: fn has_blocking_script(&self) -> bool
 Window:: fn has_new_observations(&self) -> bool
 Window:: fn history_traversed(&mut self, url: &str, index: u32)
@@ -70,7 +74,7 @@ Window:: fn set_selection(&mut self, anchor: (NodeId, u32), focus: (NodeId, u32)
 Window:: fn set_timezone(&mut self, changes: &[(i64, i32)])
 Window:: fn storage_access_reply(&mut self, id: u32, granted: bool)
 Window:: fn swap_tree(&mut self, tree: &mut crate::Tree)
-Window:: fn unload(&mut self)
+Window:: fn unload(&mut self, budget: Duration, pagehide: bool)
 Window:: fn wants_animation_frame(&self) -> bool
 Window:: fn wants_idle(&self) -> bool
 Window:: fn wheel_blockers(&self) -> Vec<NodeId>
@@ -98,9 +102,11 @@ use host::*
 use idb::{extract as idb_extract, extractor as idb_extractor, injector as idb_injector}
 use input::{Modifiers, MouseData, TrustedEvent}
 use message::{MAX_MESSAGE_PORTS, validate as validate_message}
+use rsm_webapi_cache::set_in_flight_limit_for_tests as cache_in_flight_limit_for_tests
 use rsm_webapi_core::limits
 use rsm_webapi_host::csp::redirect_allowed as csp_redirect_allowed
-use rsm_webapi_host::csp::{Disposition as CspDisposition, evaluate as csp_evaluate}
+use rsm_webapi_host::csp::{ CONNECT as CSP_CONNECT, FONT as CSP_FONT, IMG as CSP_IMG, MEDIA as CSP_MEDIA, SCRIPT as CSP_SCRIPT, STYLE as CSP_STYLE, STYLE_ATTR as CSP_STYLE_ATTR, WORKER as CSP_WORKER, violation_message as csp_violation_message }
+use rsm_webapi_host::csp::{Disposition as CspDisposition, enforced_lists as csp_enforced_lists, evaluate as csp_evaluate}
 use scripts::ScriptOutcome
 use uadata::{UaData, set_ua_data}
 use wasm::{keep_natives_for_tests as wasm_keep_natives_for_tests, natives_for_tests as wasm_natives_for_tests}

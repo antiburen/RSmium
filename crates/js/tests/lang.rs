@@ -50,6 +50,142 @@ fn expresiones() {
     ]);
 }
 
+/// Caminos rapidos de numeros: resto entero (signo del dividendo, -0, limites de 2^53),
+/// `toString` de enteros en otra base y digitos minimos de un double sin reservas.
+#[test]
+fn numeros_por_el_camino_rapido() {
+    check(&[
+        ("Object.is(-6 % 3, -0) && Object.is(-0 % 5, -0) && Object.is(6 % -3, 0)", "true"),
+        ("[-7 % 2, 7 % -2, 5.5 % 2, 9007199254740992 % 3, -9007199254740992 % 7]", "-1,1,1.5,2,-4"),
+        ("[5 % 0, Infinity % 2, 2 % Infinity, -2 % -Infinity, 1e300 % 7]", "NaN,NaN,2,-2,1"),
+        ("let s = 0; for (let i = -50; i < 50; i++) s += i % 7 + (i * 3) % -4; s", "-3"),
+        ("[(255).toString(16), (-255).toString(2), (35).toString(36), (-0).toString(2), (0.5).toString(2)]", "ff,-11111111,z,0,0.1"),
+        ("[(9007199254740991).toString(36), (-9007199254740991).toString(2).length, (2 ** 60).toString(16)]", "2gosa7pa2gv,54,1000000000000000"),
+        (
+            "[1 / 3, 1e21, 123e-20, -1.5e-7, 5e-324, 1.7976931348623157e308, -0.000001].join()",
+            "0.3333333333333333,1e+21,1.23e-18,-1.5e-7,5e-324,1.7976931348623157e+308,-0.000001",
+        ),
+        ("(1 / 3).toExponential() + ' ' + JSON.stringify([0.1, -2.5e30, 1e-7])", "3.333333333333333e-1 [0.1,-2.5e+30,1e-7]"),
+    ]);
+}
+
+/// Objetos nuevos por el cache (escritura que anade, campo de clase) tras muchas recolecciones
+/// menores, y `prototype` del constructor por el camino rapido y el general.
+#[test]
+fn objetos_nuevos_por_el_cache() {
+    check(&[
+        ("let s = 0; for (let i = 0; i < 200000; i++) { const o = {}; o.a = i; o.b = i + 1; s += o.b - o.a } s", "200000"),
+        ("class C { x = 1; y = 2 } let s = 0; for (let i = 0; i < 100000; i++) { const c = new C(); c.z = i; s += c.x + c.y + (c.z === i) } s", "400000"),
+        ("function F() {} F.prototype = 5; Object.getPrototypeOf(new F()) === Object.prototype", "true"),
+        ("function G() { this.w = 2 } G.prototype = { z: 1 }; const g = new G(); g.z + g.w", "3"),
+        ("class A {} const B = A.bind(); Object.getPrototypeOf(new B()) === A.prototype", "true"),
+    ]);
+}
+
+/// Texto de los numeros (escrito en la pila) en sus formas mas largas, por String, por la
+/// concatenacion y por JSON.
+#[test]
+fn texto_de_numeros_en_sus_formas_largas() {
+    let nums = "[0.1 + 0.2, -1.2345678901234567e-308, -0.0000012345678901234567, 1.2345678901234568e20, -1e21, 5e-324, -0, 2 ** 53, -(2 ** 60), 1 / 3, -Infinity, NaN, 1e-7, 123.456]";
+    let want = "0.30000000000000004|-1.2345678901234567e-308|-0.0000012345678901234567|123456789012345680000|-1e+21|5e-324|0|9007199254740992|-1152921504606847000|0.3333333333333333|-Infinity|NaN|1e-7|123.456";
+    check(&[
+        (&format!("{nums}.map(String).join('|')"), want),
+        (&format!("{nums}.map(x => '' + x).join('|')"), want),
+        (
+            &format!("JSON.stringify({nums})"),
+            "[0.30000000000000004,-1.2345678901234567e-308,-0.0000012345678901234567,123456789012345680000,-1e+21,5e-324,0,9007199254740992,-1152921504606847000,0.3333333333333333,null,null,1e-7,123.456]",
+        ),
+    ]);
+}
+
+/// Callbacks llamados desde codigo nativo por el camino preparado (map, filter, reduce, find,
+/// sort, typed arrays, Array.from): funciones que no lo admiten, excepciones, recursion sin
+/// fin, una funcion de compilacion aplazada, y todo tambien con el recolector en estres.
+#[test]
+fn callbacks_desde_codigo_nativo() {
+    let relleno =
+        "function relleno_N(a, b) { var t = a + b; for (var i = 0; i < 3; i++) { t += i * 2 } if (t > 100) { return t - 1 } return { t, lista: [a, b, t] } }\n";
+    let mut src: String = (0..200).map(|i| relleno.replace("_N", &format!("_{i}"))).collect();
+    src.push_str("var out = []; out.push([1, 2, 3].map(x => x * 2).join() + ';' + [5, 1, 4].sort((a, b) => a - b).join() + ';' + [1, 2, 3, 4].filter(x => x & 1).join() + ';' + [1, 2, 3].reduce((p, x) => p + x, 10) + ';' + [1, 2, 3].findLastIndex(x => x < 3)); out.push(['1', '2', '3'].map(Number).join() + ';' + ['10', '10', '10'].map(parseInt).join() + ';' + [1, 2].map(function () { return arguments.length }).join() + ';' + [1, 2].map((...r) => r.length).join()); out.push([1].map(function () { return typeof this }, 5) + ';' + [1].map(function () { 'use strict'; return typeof this }, 5) + ';' + [1].map(Math.max.bind(null, 7))); try { [1, 2, 3].forEach(x => { if (x === 2) throw new Error('corte' + x) }) } catch (e) { out.push(e.message) } try { [1].map(class C {}) } catch (e) { out.push(e.name) } function r(n) { return [n].map(x => r(x + 1)) } try { r(0) } catch (e) { out.push(e.name) } out.push([1, 2, 3].map(x => [x].map(y => [y, y].reduce((a, b) => a + b))).join()); var g = []; [3, 1, 2].sort((a, b) => { g.push(a + b); return a - b }); out.push(g.length > 0); var arr = [1, 2, 3, 4]; out.push(arr.map((x, i, a) => { if (i === 0) a.pop(); return x }).length + ':' + arr.length); out.push(new Int8Array([1, 2, 3]).map(x => x * 3).join() + ';' + new Int8Array([1, 2, 3]).filter(x => x > 1).join() + ';' + Array.from([1, 2], x => x + 1).join()); let k = 0; const objs = []; for (let i = 0; i < 2000; i++) objs.push({ v: i }); out.push(objs.map(o => ({ w: o.v * 2 })).filter(o => o.w % 4 === 0).reduce((s, o) => s + o.w, 0));");
+    src.push_str("; [1, 2, 3].map(relleno_5).map(o => o.t).join() + '/' + [1, 2, 3].map(relleno_6).map(o => o.t).join() + '/' + out.join('|')");
+    for stress in [false, true] {
+        let mut rt = common::runtime();
+        rt.set_gc_stress(stress);
+        assert_eq!(
+            common::ev_in(&mut rt, &src),
+            "7,9,11/7,9,11/2,4,6;1,4,5;1,3;16;1|1,2,3;10,NaN,2;3,3;3,3|object;number;7|corte2|TypeError|RangeError|2,4,6|true|4:3|3,6,9;2,3;2,3|1998000",
+            "estres: {stress}"
+        );
+    }
+}
+
+/// Cadena mas numero por el camino rapido (sin ToPrimitive) y metodos de los numeros por el
+/// cache de primitivos, que se invalida al cambiar `Number.prototype`.
+#[test]
+fn cadenas_con_numeros_y_metodos_de_numeros() {
+    check(&[
+        (
+            "[1 + 'a', 'a' + 1.5, 'x' + -0, NaN + 's', 's' + 1e21, 's' + -1e-7, 0 + '' + 0, 'n' + 2 ** 53].join('|')",
+            "1a|a1.5|x0|NaNs|s1e+21|s-1e-7|00|n9007199254740992",
+        ),
+        ("let s = ''; for (let i = 0; i < 2000; i++) s = 'k' + i; s", "k1999"),
+        (
+            "[true + 1, 1 + false, null + 2, 3 + undefined, true + true, null + null, undefined + null, 1 + { valueOf() { return 5 } }, 's' + true, true + 's'].join()",
+            "2,1,2,NaN,2,0,NaN,6,strue,trues",
+        ),
+        ("let s = 0; for (let i = 0; i < 3000; i++) s += i % 3 > 0; s", "2000"),
+        (
+            "const P = Number.prototype; let r = new Set(); for (let i = 0; i < 3000; i++) { if (i === 1000) P.toString = function () { return 'P' }; if (i === 2000) delete P.toString; r.add(i % 2 ? (5).toString(2) : i.toString().length) } [...r].join()",
+            "1,101,2,3,P,15,[object Number]",
+        ),
+        (
+            "let r = new Set(); for (let i = 0; i < 3000; i++) { if (i === 1000) Number.prototype.toFixed = () => 'F'; if (i === 2000) Object.defineProperty(Number.prototype, 'toFixed', { get() { return () => 'G' } }); r.add((2).toFixed(1) + 'ab'.at(0)) } [...r].join()",
+            "2.0a,Fa,Ga",
+        ),
+        (
+            "String.prototype.big = function () { return 'S' }; Number.prototype.big = function () { return 'N' }; const xs = [1, 'a', 2.5, 'b']; let r = new Set(); for (let i = 0; i < 4000; i++) { const x = xs[i & 3]; r.add(x.big() + x.toString() + x.valueOf()) } [...r].join()",
+            "N11,Saa,N2.52.5,Sbb",
+        ),
+    ]);
+}
+
+/// Cierres con cero, uno, dos y mas valores capturados (los pocos van dentro de la funcion)
+/// que sobreviven a muchas recolecciones con lo capturado como unica referencia.
+#[test]
+fn cierres_con_pocos_y_muchos_capturados() {
+    check(&[(
+        "const fs = []; for (let i = 0; i < 3000; i++) { const o = { v: i }, s = 'k' + i, t = [i, i], u = { w: -i }; \
+         if (i % 4 === 0) fs.push(() => 1); else if (i % 4 === 1) fs.push(() => o.v); else if (i % 4 === 2) fs.push(() => o.v + s.length); \
+         else fs.push(() => o.v + s.length + t[1] + u.w); for (let j = 0; j < 30; j++) ({ a: j, b: [j] }) } \
+         let sum = 0; for (const f of fs) sum += f(); let c = 0; const inc = () => ++c, get = () => c; for (let i = 0; i < 1000; i++) inc(); sum + ':' + get()",
+        "3382696:1000",
+    )]);
+}
+
+/// `new` por el marco sencillo y llamadas desde codigo nativo por el suyo: `new.target`, valor
+/// devuelto, clases derivadas, y lo que necesita el marco completo (`arguments`, resto, clases
+/// llamadas sin `new`).
+#[test]
+fn marcos_sencillos_de_new_y_de_callbacks() {
+    check(&[
+        ("function F(a, b) { this.s = a + b; this.t = new.target === F } const f = new F(1, 2); f.s + ':' + f.t", "3:true"),
+        ("function G() { this.x = 1; return { y: 2 } } function H() { this.x = 1; return 5 } JSON.stringify([new G(), new H()])", "[{\"y\":2},{\"x\":1}]"),
+        (
+            "class A { constructor(v) { this.v = v } } class B extends A { constructor() { super(7); this.w = 1 } } const b = new B(); b.v + b.w + (b instanceof A)",
+            "9",
+        ),
+        ("function K() { this.n = arguments.length } function L(...r) { this.n = r.length } new K(1, 2, 3).n + new L(4, 5).n", "5"),
+        ("let n = 0; function M() { n++; if (n < 50) new M() } new M(); n", "50"),
+        ("[3, 1, 2].sort(function () { return arguments[0] - arguments[1] }).join() + [1, 2].map((...r) => r.length).join()", "1,2,33,3"),
+        ("try { [1].map(class C {}) } catch (e) { e instanceof TypeError }", "true"),
+        (
+            "const o = { k: 2, f(x) { return x * this.k } }; [1, 2, 3].map(o.f, o).join() + [1, 2].map(function (x) { return this === undefined }).join()",
+            "2,4,6false,false",
+        ),
+        ("'use strict'; [1].map(function () { return this === undefined }).join()", "true"),
+    ]);
+}
+
 #[test]
 fn ambitos_y_closures() {
     check(&[
@@ -112,7 +248,14 @@ fn control_de_flujo() {
         ("1; if (false) 2", "undefined"),
         ("label: { break label; }", "undefined"),
         ("throw 5", "Uncaught 5"),
-        ("null.x", "TypeError: Cannot read properties of null (reading \"x\")"),
+        ("null.x", "TypeError: Cannot read properties of null (reading 'x')"),
+        // Como V8: la clave entre comillas simples, tambien un indice.
+        ("var n = null; n[0]", "TypeError: Cannot read properties of null (reading '0')"),
+        ("var u; u.y = 1", "TypeError: Cannot set properties of undefined (setting 'y')"),
+        ("null[Symbol('s')]", "TypeError: Cannot read properties of null (reading 'Symbol(s)')"),
+        ("null[Symbol()]", "TypeError: Cannot read properties of null (reading 'Symbol()')"),
+        ("null[{}]", "TypeError: Cannot read properties of null (reading '[object Object]')"),
+        ("undefined[true]", "TypeError: Cannot read properties of undefined (reading 'true')"),
         ("(void 0)()", "TypeError: (void 0) is not a function"),
         // Lo llamado se nombra con su texto, como en los demas navegadores.
         ("var o = { a: {} }; o.a.metodo(1)", "TypeError: o.a.metodo is not a function"),

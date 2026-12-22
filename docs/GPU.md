@@ -1,447 +1,449 @@
-# Aceleración por GPU
+# GPU acceleration
 
-Estado: **fase 2 en curso** (perfil aprobado: el de 2.5, activado por defecto). Hecho y probado de extremo a extremo:
-proceso de GPU real (`rsmium::gpu`, lanzado por `host::gpu`) con latido, caída a software y lista de bloqueo; la ventana
-se presenta por DirectComposition desde él sin que el navegador cargue el controlador; incógnito tiene su propio
-proceso de GPU; ajuste en Configuración > Sistema y `--sin-gpu`. Hecho también: vídeo H.264 por DXVA en el proceso de GPU
-(2.7); medidas en 4.4.
+Status: **phase 2 in progress** (approved profile: the one in 2.5, on by default). Done and tested end to end: a real
+GPU process (`rsmium::gpu`, launched by `host::gpu`) with heartbeat, fallback to software and a blocklist; the window is
+presented through DirectComposition from it without the browser loading the driver; incognito has its own GPU process;
+a setting in Settings > System and `--sin-gpu` (run without GPU). Also done: H.264 video through DXVA in the GPU process
+(2.7); measurements in 4.4.
 
-Pruebas de fallo (`crates/browser/tests/gpu.rs`, la aplicación entera con sus procesos reales): proceso de GPU
-colgado, hostil (basura en el arranque), que se cae, que pierde el dispositivo, que contesta con superficies que no
-se pidieron o con un handle que no es una superficie, que intenta escribir en los píxeles de la ventana, sin GPU y con
-el controlador bloqueado. En todos los casos cada captura sale pintada, la interfaz no se bloquea más de un instante
-(se mide el mayor hueco entre pasos del guion: como mucho 0,9 s en la prueba más dura, el máximo admitido es 1,5 s) y,
-tras tres caídas, la GPU queda desactivada con la ventana por GDI. La interfaz nunca espera al proceso de GPU para crear
-una superficie, y como mucho 300 ms a que suba un fotograma: si no llega, la ventana vuelve a GDI en el acto.
+Failure tests (`crates/browser/tests/gpu.rs`, the whole application with its real processes): a GPU process that hangs,
+that is hostile (garbage at startup), that crashes, that loses the device, that answers with surfaces nobody asked for
+or with a handle that is not a surface, that tries to write into the window's pixels, no GPU, and a blocklisted driver.
+In every case each capture comes out painted, the UI never blocks for more than an instant (the largest gap between
+script steps is measured: at most 0.9 s in the hardest test, the maximum allowed is 1.5 s) and, after three crashes, the
+GPU stays disabled with the window on GDI. The UI never waits for the GPU process to create a surface, and waits at most
+300 ms for a frame to be uploaded: if it does not arrive, the window falls back to GDI immediately.
 
-Todo proceso aislado arranca con el modo de error silencioso (`sandbox::QUIET_ERROR_MODE`): la captura de pantalla de
-NVIDIA (`nvspcap64.dll`) se inyecta en los procesos con Direct3D y la política de firmas la bloquea; sin ese modo,
-Windows mostraba un diálogo «Imagen incorrecta» (0xC0000428) en el escritorio y el proceso esperaba a que se cerrara.
+Every isolated process starts in silent error mode (`sandbox::QUIET_ERROR_MODE`): NVIDIA's screen capture
+(`nvspcap64.dll`) injects itself into processes that use Direct3D and the signature policy blocks it; without that mode,
+Windows showed a "Bad Image" dialog (0xC0000428) on the desktop and the process waited for it to be closed.
 
-Prototipo: `rsm-sys::gpu` (Direct3D 11, DXGI y DirectComposition con FFI propia), `Demuxer::video_decoder_gpu` (DXVA),
-`sandbox::Relax` con tres relajaciones nuevas (`win32k`, `dynamic_code`, `non_microsoft_binaries`) y
-`process::cpu_cycles`. Pruebas: `cargo test -p rsm-sys --test gpu` (las que necesitan una GPU real se omiten diciéndolo).
-Medidas: `cargo run --release -p rsm-sys --example medir_gpu -- [video.mp4]`.
+Prototype: `rsm-sys::gpu` (Direct3D 11, DXGI and DirectComposition with our own FFI), `Demuxer::video_decoder_gpu` (DXVA),
+`sandbox::Relax` with three new relaxations (`win32k`, `dynamic_code`, `non_microsoft_binaries`) and
+`process::cpu_cycles`. Tests: `cargo test -p rsm-sys --test gpu` (those that need a real GPU are skipped, saying so).
+Measurements: `cargo run --release -p rsm-sys --example medir_gpu -- [video.mp4]`.
 
-Equipo de las medidas: Windows 11, NVIDIA GeForce RTX 2060 (controlador 32.0.16.2147), Core i5-12600KF, monitor
-1920×1080 a 60 Hz. Solo se ha probado un fabricante: AMD e Intel quedan por medir (sección 3.4).
+Measurement machine: Windows 11, NVIDIA GeForce RTX 2060 (driver 32.0.16.2147), Core i5-12600KF, 1920×1080 monitor at
+60 Hz. Only one vendor has been tested: AMD and Intel are still to be measured (section 3.4).
 
-## 1. Resumen
+## 1. Summary
 
-- **Direct3D necesita win32k.** Sin las llamadas al sistema de win32k no se crea ningún dispositivo, ni siquiera WARP
-  (`E_UNEXPECTED`): Direct3D llega al núcleo gráfico (`dxgkrnl`) por llamadas `NtGdiDdDDI*`, que son de win32k. Es la
-  única restricción del renderer que hay que quitar, más `registryRead` (sin ella el sistema no encuentra el
-  controlador: `DXGI_ERROR_UNSUPPORTED`).
-- **Lo demás se conserva**, también con el controlador de NVIDIA cargado y decodificando: AppContainer de privilegios
-  reducidos (LPAC), token restringido, integridad baja, solo binarios firmados por Microsoft (el controlador de NVIDIA
-  carga igual, probablemente porque su firma WHQL la emite Microsoft), sin código dinámico, sin procesos hijos, job sin portapapeles, sin red y
-  sin archivos del usuario.
-- `d3dcompiler_47.dll` compila HLSL incluso con el sandbox del renderer completo.
-- El proceso aislado comparte con el navegador texturas (handle NT) y superficies de composición (handle de
-  DirectComposition) que el navegador muestra **sin crear un dispositivo Direct3D**: el controlador no entra en el
-  proceso privilegiado.
-- Ganancia medida: decodificar H.264 1080p pasa de 11,7 a 0,7 ms de CPU por fotograma (de 35 % a 2 % de un núcleo a
-  30 fps); presentar a pantalla completa, de 2,3-2,9 ms (GDI) a 0,5-0,65 ms si la imagen ya está en la GPU. El 37 % del
-  vídeo de referencia quedaría, estimado, en 10-15 % (sección 4).
-- Lo que **no** arregla: la lentitud al cargar páginas y los botones que tardan en responder son de estilo, layout,
-  scripts y rasterizado por CPU, no de presentar. La GPU solo ayuda ahí cuando el rasterizado también vaya a la GPU, que
-  es otro proyecto (sección 6).
+- **Direct3D needs win32k.** Without win32k system calls no device can be created, not even WARP (`E_UNEXPECTED`):
+  Direct3D reaches the graphics kernel (`dxgkrnl`) through `NtGdiDdDDI*` calls, which belong to win32k. It is the only
+  renderer restriction that has to be lifted, plus `registryRead` (without it the system cannot find the driver:
+  `DXGI_ERROR_UNSUPPORTED`).
+- **Everything else is kept**, even with the NVIDIA driver loaded and decoding: less-privileged AppContainer (LPAC),
+  restricted token, low integrity, Microsoft-signed binaries only (the NVIDIA driver loads anyway, probably because its
+  WHQL signature is issued by Microsoft), no dynamic code, no child processes, a job without clipboard, no network and
+  no user files.
+- `d3dcompiler_47.dll` compiles HLSL even with the full renderer sandbox.
+- The isolated process shares with the browser textures (NT handle) and composition surfaces (DirectComposition
+  handle) that the browser displays **without creating a Direct3D device**: the driver never enters the privileged
+  process.
+- Measured gain: decoding 1080p H.264 goes from 11.7 to 0.7 ms of CPU per video frame (from 35 % to 2 % of a core at
+  30 fps); full-screen presentation, from 2.3-2.9 ms (GDI) to 0.5-0.65 ms if the image is already on the GPU. The 37 %
+  of the reference video would drop, by estimate, to 10-15 % (section 4).
+- What it does **not** fix: slow page loads and buttons that are slow to respond come from style, layout, scripts and
+  CPU rasterization, not from presentation. The GPU only helps there once rasterization also moves to the GPU, which is
+  a separate project (section 6).
 
-## 2. Diseño del proceso de GPU
+## 2. GPU process design
 
-### 2.1 Procesos y canales
+### 2.1 Processes and channels
 
 ```
-                      +------------------- navegador (sin dispositivo D3D) -------------------+
-                      | ventana, interfaz, arbol DirectComposition (dcomp.dll), lanza procesos |
+                      +------------------- browser (no D3D device) ---------------------------+
+                      | window, UI, DirectComposition tree (dcomp.dll), launches processes     |
                       +--------^------------------------^-------------------------^-----------+
-                   superficie  | handle DComp     orden, |damage, fotos          | paquetes H.264
-                               |                         |                        | (via navegador)
-renderer --memoria compartida--+--> proceso de GPU <-----+-------- proceso de medios (demultiplexa, audio)
- (pinta en CPU)  (solo lectura)      D3D11 + controlador, compone, decodifica DXVA
+                     surface   | DComp handle   command, |damage, frames         | H.264 packets
+                               |                         |                        | (via the browser)
+renderer ---shared memory------+--> GPU process <--------+-------- media process (demuxes, audio)
+ (paints on CPU) (read-only)         D3D11 + driver, composes, decodes with DXVA
 ```
 
-- **Uno por perfil del navegador**, como Chrome. Lo lanza el navegador, solo si el ajuste está activado (2.6) y solo
-  cuando hay algo que componer. Es el único proceso con el controlador cargado.
-- **Navegador ↔ GPU**: el navegador sigue siendo quien decide; el proceso de GPU solo ejecuta órdenes y devuelve
-  superficies. Le pasa, duplicados de solo lectura, los mismos handles de memoria compartida que hoy usa para componer
-  (página de cada marco, interfaz) y le dice qué zonas cambiaron. El proceso de GPU sube solo esas zonas, compone con
-  sombreadores (copia escalada, alfa, NV12→RGB) y presenta en una superficie de composición cuyo handle el navegador
-  pone en su árbol de DirectComposition (probado: `SurfaceProducer` / `SurfaceView`).
-- **Medios ↔ GPU**: el vídeo con decodificación por hardware se decodifica *en el proceso de GPU*, como en Chrome. El
-  proceso de medios sigue demultiplexando y decodificando audio; los paquetes H.264 pasan por el navegador (que ya hace
-  de intermediario) en memoria compartida. Así los fotogramas no salen nunca de la GPU ni hace falta un segundo proceso
-  con el controlador cargado. Un códec sin hardware sigue en el proceso de medios por software, como hoy.
-- **Renderer ↔ GPU**: en la fase 2 no hablan. Con WebGL (sección 5) el renderer tendrá un canal propio con el proceso de
-  GPU, que el navegador crea y entrega, como los de Chrome.
+- **One per browser profile**, like Chrome. The browser launches it only if the setting is on (2.6) and only when there
+  is something to compose. It is the only process with the driver loaded.
+- **Browser ↔ GPU**: the browser is still the one that decides; the GPU process only executes commands and returns
+  surfaces. The browser passes it, duplicated read-only, the same shared memory handles it uses today to compose (the
+  page of each frame, the UI) and tells it which areas changed. The GPU process uploads only those areas, composes with
+  shaders (scaled copy, alpha, NV12→RGB) and presents into a composition surface whose handle the browser places in its
+  DirectComposition tree (tested: `SurfaceProducer` / `SurfaceView`).
+- **Media ↔ GPU**: hardware-decoded video is decoded *in the GPU process*, as in Chrome. The media process keeps
+  demuxing and decoding audio; the H.264 packets go through the browser (which already acts as intermediary) in shared
+  memory. That way video frames never leave the GPU and no second process with the driver loaded is needed. A codec
+  without hardware support stays in the media process in software, as today.
+- **Renderer ↔ GPU**: in phase 2 they do not talk. With WebGL (section 5) the renderer will have its own channel to the
+  GPU process, which the browser creates and hands over, like Chrome's.
 
-### 2.2 Órdenes que acepta (todas validadas como hostiles)
+### 2.2 Commands it accepts (all validated as hostile)
 
-El proceso de GPU desconfía de quien le habla y quien le habla desconfía de él: si se compromete, solo puede mentir sobre
-píxeles. Formato binario de `rsm-protocol`, con decodificación que valida todo.
+The GPU process distrusts whoever talks to it and whoever talks to it distrusts it: if it is compromised, it can only
+lie about pixels. Binary format from `rsm-protocol`, with decoding that validates everything.
 
-| Orden | Validación en el proceso de GPU |
+| Command | Validation in the GPU process |
 |---|---|
-| `CreateSurface { id, width, height }` | id nuevo, tamaño ≤ 16 384 y ≤ presupuesto de memoria de GPU por proceso |
-| `AttachSharedMemory { id, handle, width, height, stride }` | handle duplicado por el navegador; tamaño de la sección ≥ `stride × height` (lo comprueba el mapeo); solo lectura |
-| `Damage { surface, rects[] }` | rectángulos recortados a la superficie; como mucho 64; si no, toda |
-| `Compose { surface, layers[] }` | capas con id existente, rectángulos finitos y dentro de límites, opacidad 0..1, ≤ 256 capas |
-| `VideoConfigure { player, codec, width, height, avcC }` | códec admitido por hardware; tamaño ≤ 8192 y ≤ 8K de píxeles; `avcC` ≤ 64 KiB |
-| `VideoPacket { player, offset, len, pts, key }` | dentro de la sección compartida del reproductor; ≤ 16 MiB por reproductor (como hoy) |
-| `Destroy { id }` / `Resize` / `LoseDevice` (prueba) | id existente del propio cliente |
+| `CreateSurface { id, width, height }` | new id, size ≤ 16,384 and ≤ the per-process GPU memory budget |
+| `AttachSharedMemory { id, handle, width, height, stride }` | handle duplicated by the browser; section size ≥ `stride × height` (checked by the mapping); read-only |
+| `Damage { surface, rects[] }` | rectangles clipped to the surface; at most 64; otherwise, the whole surface |
+| `Compose { surface, layers[] }` | layers with an existing id, finite rectangles within limits, opacity 0..1, ≤ 256 layers |
+| `VideoConfigure { player, codec, width, height, avcC }` | codec supported by hardware; size ≤ 8192 and ≤ 8K pixels; `avcC` ≤ 64 KiB |
+| `VideoPacket { player, offset, len, pts, key }` | inside the player's shared section; ≤ 16 MiB per player (as today) |
+| `Destroy { id }` / `Resize` / `LoseDevice` (test) | existing id belonging to the same client |
 
-| Respuesta del proceso de GPU | Validación en el navegador |
+| GPU process response | Validation in the browser |
 |---|---|
-| `SurfaceReady { id, handle }` | id que pidió; el handle se duplica desde el hijo y solo se acepta si `CreateSurfaceFromHandle` lo admite |
-| `VideoFrame { player, pts, texture }` | reproductor existente; pts finito; textura abierta con `open_shared`, que exige BGRA o NV12, un nivel y tamaño admitido |
-| `DeviceLost { reason }` / `Stats` | solo informativos |
+| `SurfaceReady { id, handle }` | an id it asked for; the handle is duplicated from the child and only accepted if `CreateSurfaceFromHandle` takes it |
+| `VideoFrame { player, pts, texture }` | existing player; finite pts; texture opened with `open_shared`, which requires BGRA or NV12, a single mip level and an allowed size |
+| `DeviceLost { reason }` / `Stats` | informational only |
 
-Reglas comunes: identificadores que reparte quien crea (nunca punteros ni índices de tabla), límites en constantes,
-ningún tamaño de reserva dictado por el mensaje, presupuesto de memoria de GPU por cliente (texturas contadas en bytes)
-y ritmo acotado (las órdenes de un cliente se procesan en orden y con cola de tamaño fijo).
+Common rules: identifiers handed out by the creator (never pointers or table indices), limits in constants, no
+allocation size dictated by the message, a GPU memory budget per client (textures counted in bytes) and bounded rate
+(a client's commands are processed in order, with a fixed-size queue).
 
-### 2.3 Texturas y superficies compartidas
+### 2.3 Shared textures and surfaces
 
-- **Handles NT.** `create_shared_texture` crea la textura con `SHARED | SHARED_NTHANDLE` y su handle con la DACL por
-  defecto del token (en el hijo aislado, la que fija el sandbox). Quien la recibe la duplica desde el otro proceso
-  (`receive_shared_handle`, igual que hoy la memoria compartida pero en sentido inverso) y la abre con `open_shared`,
-  que la rechaza si no es una textura 2D BGRA de un nivel y tamaño admitido. Un valor ajeno solo da al navegador un
-  handle de algo que el hijo ya tenía y que `OpenSharedResource1` rechaza (probado con una sección de memoria).
-- **Sincronización.** El prototipo usa `Flush` y lectura síncrona. En la fase 2: mutex con clave (`IDXGIKeyedMutex`)
-  o vallas compartidas (`ID3D11Fence`, Windows 10) para no leer una textura a medio escribir.
-- **Superficies de composición.** El proceso de GPU crea un handle de superficie (`DCompositionCreateSurfaceHandle`) y
-  una cadena de intercambio sobre él (`IDXGIFactoryMedia`); el navegador lo duplica y lo pone como contenido de un visual
-  con un dispositivo de DirectComposition *sin* dispositivo Direct3D. Probado de un hijo aislado al padre, comprobando
-  el color en la captura de la ventana.
-- **Vídeo.** Los fotogramas DXVA son texturas NV12 del proceso de GPU, que las compone él mismo. Más adelante, un visual
-  propio con una cadena de intercambio de decodificación (`CreateDecodeSwapChainForCompositionSurfaceHandle`) permite
-  que DWM use un plano de superposición del hardware.
+- **NT handles.** `create_shared_texture` creates the texture with `SHARED | SHARED_NTHANDLE` and its handle with the
+  token's default DACL (in the isolated child, the one set by the sandbox). The receiver duplicates it from the other
+  process (`receive_shared_handle`, just like shared memory today but in the opposite direction) and opens it with
+  `open_shared`, which rejects it unless it is a 2D BGRA texture with a single mip level and an allowed size. A foreign
+  value only gives the browser a handle to something the child already had, and `OpenSharedResource1` rejects it
+  (tested with a memory section).
+- **Synchronization.** The prototype uses `Flush` and synchronous readback. In phase 2: keyed mutex
+  (`IDXGIKeyedMutex`) or shared fences (`ID3D11Fence`, Windows 10) so as not to read a half-written texture.
+- **Composition surfaces.** The GPU process creates a surface handle (`DCompositionCreateSurfaceHandle`) and a swap
+  chain on top of it (`IDXGIFactoryMedia`); the browser duplicates it and sets it as the content of a visual with a
+  DirectComposition device *without* a Direct3D device. Tested from an isolated child to the parent, checking the color
+  in the window capture.
+- **Video.** DXVA video frames are NV12 textures in the GPU process, which composes them itself. Later on, a dedicated
+  visual with a decode swap chain (`CreateDecodeSwapChainForCompositionSurfaceHandle`) lets DWM use a hardware overlay
+  plane.
 
-### 2.4 Caída a software
+### 2.4 Fallback to software
 
-- **No arranca, o el dispositivo no se crea** (sin GPU, controlador en la lista de bloqueo, adaptador de software):
-  todo sigue como hoy (GDI y decodificación por software). WARP **no** se usa como alternativa: gasta más CPU que GDI.
-- **Arranca despacio**: mientras el proceso siga vivo y gastando CPU no cuenta como caída (con el equipo saturado o el
-  antivirus revisando el binario puede tardar decenas de segundos). Si en 15 s no avanza nada (ni mensajes ni tiempo de
-  CPU), o pasa de 180 s en total, sí cuenta. Mientras tanto, GDI.
-- **Se cuelga**: el navegador le manda un latido cada segundo; sin respuesta en 10 s (como el vigilante de Chrome: con
-  el equipo saturado un proceso sano puede tardar segundos en tener turno, y cada falsa caída acerca la GPU a quedar
-  desactivada) lo mata y relanza. La interfaz no espera ese plazo: cada fotograma espera como mucho 300 ms a que se
-  suba, y si no, la ventana vuelve a GDI en el acto con la imagen que tiene en memoria compartida (la página nunca deja
-  de pintarse en CPU, así que no hay nada que recuperar). Los reproductores DXVA pasan a software desde el último fotograma clave.
-- **Se cae o pierde el dispositivo** (`removed_reason`, reinicio del controlador): se relanza. Tres caídas en 5 min
-  desactivan la GPU hasta reiniciar el navegador, como Chrome.
-- **Lista de bloqueo** de controladores, propia y mínima (fabricante, dispositivo, versión), que se consulta antes de
-  lanzar: empieza vacía y se llena con lo que fallen las pruebas y los usuarios.
+- **It does not start, or the device is not created** (no GPU, blocklisted driver, software adapter): everything keeps
+  working as today (GDI and software decoding). WARP is **not** used as an alternative: it uses more CPU than GDI.
+- **It starts slowly**: as long as the process is alive and using CPU it does not count as a crash (with the machine
+  saturated or an antivirus scanning the binary it can take tens of seconds). If nothing progresses in 15 s (neither
+  messages nor CPU time), or it exceeds 180 s in total, then it does count. Meanwhile, GDI.
+- **It hangs**: the browser sends it a heartbeat every second; with no answer in 10 s (like Chrome's watchdog: on a
+  saturated machine a healthy process can take seconds to get scheduled, and every false crash brings the GPU closer to
+  being disabled) it kills and relaunches it. The UI does not wait for that deadline: each frame waits at most 300 ms to
+  be uploaded, and otherwise the window falls back to GDI immediately with the image it has in shared memory (the page
+  never stops being painted on the CPU, so there is nothing to recover). DXVA players switch to software from the last
+  keyframe.
+- **It crashes or loses the device** (`removed_reason`, driver reset): it is relaunched. Three crashes within 5 min
+  disable the GPU until the browser restarts, as in Chrome.
+- **Driver blocklist**, our own and minimal (vendor, device, version), checked before launching: it starts empty and is
+  filled with whatever fails in tests and for users.
 
-### 2.5 Perfil de aislamiento propuesto
+### 2.5 Proposed isolation profile
 
-Medido con hijos reales (`gpu_sandbox_matrix`): cada fila parte del perfil de medios estricto y cambia una cosa. Cada hijo
-crea un dispositivo de hardware y otro WARP, compila HLSL, dibuja y lee el resultado, comparte una textura y una
-superficie con el padre, crea un dispositivo de DirectComposition y decodifica un H.264 con DXVA. En **todas** las filas se
-comprobó además: sin red (tampoco loopback), sin leer ni listar archivos del usuario y sin crear procesos.
+Measured with real children (`gpu_sandbox_matrix`): each row starts from the "strict" media profile and changes one
+thing. Each child creates a hardware device and a WARP one, compiles HLSL, draws and reads back the result, shares a
+texture and a surface with the parent, creates a DirectComposition device and decodes an H.264 stream with DXVA. In
+**every** row it was also checked: no network (not even loopback), no reading or listing of user files and no process
+creation.
 
-| Perfil | Disp. GPU | WARP | Compilar HLSL | Dibujar | DComp | DXVA | Textura al padre | Superficie al padre | Qué falla |
+| Profile | GPU device | WARP | Compile HLSL | Draw | DComp | DXVA | Texture to parent | Surface to parent | What fails |
 |---|---|---|---|---|---|---|---|---|---|
-| Renderer (todo cerrado) | no | no | **sí** | no | no | no | - | - | `E_UNEXPECTED` al crear el dispositivo |
-| Medios estricto (renderer + `registryRead`) | no | no | sí | no | no | no | - | - | igual |
-| + binarios no Microsoft | no | no | sí | no | no | no | - | - | igual |
-| + código dinámico | no | no | sí | no | no | no | - | - | igual |
-| + AppContainer normal (sin LPAC) | no | no | sí | no | no | no | - | - | igual |
-| + token sin restringir | no | no | sí | no | no | no | - | - | igual (y lee el registro del usuario) |
-| Todo relajado salvo win32k | no | no | sí | no | no | no | - | - | igual |
-| **Propuesto: medios estricto + win32k** | **sí** | **sí** | **sí** | **sí** | **sí** | **sí** | **sí** | **sí** | nada |
-| Renderer + win32k (sin `registryRead`) | no | sí | sí | WARP | no | no | - | - | `DXGI_ERROR_UNSUPPORTED`: no encuentra el controlador |
-| Todo relajado | sí | sí | sí | sí | sí | sí | sí | sí | nada (y lee el registro del usuario) |
+| Renderer (fully locked down) | no | no | **yes** | no | no | no | - | - | `E_UNEXPECTED` when creating the device |
+| Strict media (renderer + `registryRead`) | no | no | yes | no | no | no | - | - | same |
+| + non-Microsoft binaries | no | no | yes | no | no | no | - | - | same |
+| + dynamic code | no | no | yes | no | no | no | - | - | same |
+| + regular AppContainer (no LPAC) | no | no | yes | no | no | no | - | - | same |
+| + unrestricted token | no | no | yes | no | no | no | - | - | same (and it reads the user's registry) |
+| Everything relaxed except win32k | no | no | yes | no | no | no | - | - | same |
+| **Proposed: strict media + win32k** | **yes** | **yes** | **yes** | **yes** | **yes** | **yes** | **yes** | **yes** | nothing |
+| Renderer + win32k (no `registryRead`) | no | yes | yes | WARP | no | no | - | - | `DXGI_ERROR_UNSUPPORTED`: cannot find the driver |
+| Everything relaxed | yes | yes | yes | yes | yes | yes | yes | yes | nothing (and it reads the user's registry) |
 
-Restricción por restricción, para el proceso de GPU:
+Restriction by restriction, for the GPU process:
 
-| Restricción del renderer | ¿Compatible? | Qué falla sin relajarla |
+| Renderer restriction | Compatible? | What fails without relaxing it |
 |---|---|---|
-| Sin win32k | **No** | Ningún dispositivo, ni WARP; tampoco DirectComposition ni DXVA |
-| AppContainer sin capacidades | **No**: hace falta `registryRead` | El controlador no se localiza; solo WARP |
-| LPAC (privilegios reducidos) | Sí | — |
-| Token restringido | Sí | — |
-| Solo binarios de Microsoft | Sí con NVIDIA (WHQL); AMD e Intel sin medir | — |
-| Sin código dinámico | Sí con NVIDIA; AMD e Intel sin medir | — |
-| Sin procesos hijos, job (1 proceso, memoria, sin UI ajena) | Sí; el portapapeles sigue bloqueado aunque cargue `user32` | — |
+| No win32k | **No** | No device, not even WARP; no DirectComposition or DXVA either |
+| AppContainer without capabilities | **No**: `registryRead` is required | The driver cannot be located; only WARP |
+| LPAC (less privileged) | Yes | — |
+| Restricted token | Yes | — |
+| Microsoft binaries only | Yes with NVIDIA (WHQL); AMD and Intel not measured | — |
+| No dynamic code | Yes with NVIDIA; AMD and Intel not measured | — |
+| No child processes, job (1 process, memory, no foreign UI) | Yes; the clipboard stays blocked even though `user32` is loaded | — |
 
-Perfil propuesto, `RSmium.Gpu`: **el de medios estricto con win32k**. Relaja respecto al renderer exactamente dos cosas:
-`registryRead` (la misma que medios) y las llamadas a win32k. Conserva: LPAC, token restringido con integridad baja, solo
-binarios de Microsoft, sin código dinámico, sin procesos hijos, job con un proceso, límite de memoria y restricciones de
-interfaz (sin portapapeles, sin handles de ventanas ajenas), sin red, sin archivos del usuario, sin registro del usuario.
+Proposed profile, `RSmium.Gpu`: **the "strict" media profile plus win32k**. Compared with the renderer it relaxes exactly
+two things: `registryRead` (the same as media) and win32k calls. It keeps: LPAC, restricted token with low integrity,
+Microsoft binaries only, no dynamic code, no child processes, a job with one process, a memory limit and UI restrictions
+(no clipboard, no handles to foreign windows), no network, no user files, no user registry.
 
-Lo que se pierde al permitir win32k, y por qué se acepta: es la superficie de ataque del núcleo más usada para escapar
-de sandboxes; por eso el renderer la cierra y la seguirá cerrando. El proceso de GPU, en cambio, no ejecuta JavaScript ni
-analiza HTML: solo recibe órdenes validadas, píxeles ya rasterizados y paquetes de vídeo. Además el controlador del
-fabricante procesa en modo núcleo lo que se le manda, así que se hereda su superficie de ataque. Chrome asume lo mismo
-(su proceso de GPU no bloquea win32k). Mitigación posible más adelante: el filtro de llamadas al sistema de win32k
-(`ProcessSystemCallFilterPolicy`), que no está documentado; no se propone ahora.
+What is lost by allowing win32k, and why it is accepted: it is the kernel attack surface most used to escape sandboxes;
+that is why the renderer blocks it and will keep blocking it. The GPU process, on the other hand, runs no JavaScript
+and parses no HTML: it only receives validated commands, already rasterized pixels and video packets. Besides, the
+vendor's driver processes whatever it is sent in kernel mode, so its attack surface is inherited anyway. Chrome
+accepts the same (its GPU process does not block win32k). A possible mitigation later on: the win32k system call filter
+(`ProcessSystemCallFilterPolicy`), which is undocumented; it is not proposed for now.
 
-Si en otro equipo el controlador no carga con «solo binarios de Microsoft» o «sin código dinámico», el dispositivo no se
-crea y se cae a software (2.4); **nunca se relaja sola**. Si hiciera falta para AMD o Intel, sería una decisión aparte,
-medida y por fabricante.
+If on another machine the driver does not load with "Microsoft binaries only" or "no dynamic code", the device is not
+created and everything falls back to software (2.4); **it is never relaxed automatically**. If that were needed for AMD
+or Intel, it would be a separate decision, measured and per vendor.
 
-### 2.6 Ajuste de usuario
+### 2.6 User setting
 
-«Usar aceleración por hardware cuando esté disponible», en Configuración > Sistema, como Chrome. Al cambiarlo, se aplica
-al reiniciar el navegador (Chrome hace lo mismo; evitar un cambio en caliente simplifica la caída a software). Sin GPU,
-con la GPU en la lista de bloqueo o tras tres caídas, el ajuste se ve activado pero con una nota «no disponible».
+"Use hardware acceleration when available", in Settings > System, like Chrome. A change takes effect when the browser
+restarts (Chrome does the same; avoiding a live switch keeps the fallback to software simpler). With no GPU, with the
+GPU on the blocklist or after three crashes, the setting shows as on but with a "not available" note.
 
-**Valor por defecto recomendado: activado**, si el usuario acepta el perfil de 2.5.
+**Recommended default: on**, if the user accepts the profile in 2.5.
 
-| | Activado | Desactivado |
+| | On | Off |
 |---|---|---|
-| CPU con vídeo 1080p | ~10-15 % de un núcleo (estimado) | 37 % (medido) |
-| Batería, ruido y calor | mejor | peor |
-| WebGL (cuando exista) | posible | no (como Chrome sin GPU: `getContext` nulo) |
-| Procesos con win32k | +1 (el de GPU) | ninguno aislado |
-| Código del fabricante | se carga en un proceso aislado | nunca |
-| Fallos del controlador | cuelgues y reinicios del proceso de GPU, con caída a software | no aplican |
+| CPU with 1080p video | ~10-15 % of a core (estimated) | 37 % (measured) |
+| Battery, noise and heat | better | worse |
+| WebGL (once it exists) | possible | no (like Chrome without GPU: `getContext` returns null) |
+| Processes with win32k | +1 (the GPU one) | no isolated one |
+| Vendor code | loaded into an isolated process | never |
+| Driver failures | hangs and restarts of the GPU process, with fallback to software | not applicable |
 
-Lo que pesa a favor: el perfil propuesto conserva todo salvo win32k, el navegador no carga el controlador, el
-renderer no cambia y el vídeo es el caso más común de consumo. En contra: un proceso más con acceso a win32k y al
-controlador, y depender de la calidad de cada controlador.
+In favor: the proposed profile keeps everything except win32k, the browser does not load the driver, the renderer does
+not change and video is the most common source of CPU use. Against: one more process with access to win32k and the
+driver, and depending on the quality of each driver.
 
-### 2.7 Vídeo por DXVA (hecho)
+### 2.7 Video through DXVA (done)
 
 ```
-proceso de medios (demultiplexa, audio, decide cuándo toca cada fotograma)
-   --FromMedia::GpuOpen / GpuPacket (Annex B)--> navegador --ToGpu::VideoOpen / VideoPacket--> proceso de GPU
-   <--ToMedia::GpuFrame { frame, time }--        navegador <--FromGpu::VideoFrame--           (decodifica y guarda)
-   --FromMedia::GpuShow { frame }--> navegador: compone ese fotograma debajo de la ventana (ToGpu::Present, videos)
+media process (demuxes, audio, decides when each video frame is due)
+   --FromMedia::GpuOpen / GpuPacket (Annex B)--> browser --ToGpu::VideoOpen / VideoPacket--> GPU process
+   <--ToMedia::GpuFrame { frame, time }--        browser <--FromGpu::VideoFrame--           (decodes and stores)
+   --FromMedia::GpuShow { frame }--> browser: composes that video frame beneath the window (ToGpu::Present, videos)
 ```
 
-- El reproductor del proceso de medios (`media/player.rs`) no cambia de lógica: solo su decodificador, que puede ser
-  local o remoto (`media/remote.rs`). El remoto manda las muestras y recibe números de fotograma; los píxeles se
-  quedan en la GPU (copia GPU a GPU a una textura propia y conversión NV12 a RGB con un sombreador al componer).
-- Solo se decodifica en la GPU mientras alguna ventana normal se presenta por ella (si no, nadie podría componer esos
-  fotogramas). Al aparecer, los vídeos en curso pasan a la GPU en su siguiente fotograma clave (`ToMedia::GpuReady`);
-  al desaparecer, o si el proceso de GPU falla, se cuelga o deja de entregar fotogramas 3 s, el reproductor sigue por
-  software desde el siguiente fotograma clave (`ToMedia::GpuLost`) o, si no queda ninguno por delante (vídeos con un
-  solo fotograma clave), desde el anterior al instante actual, decodificando sin mostrar hasta allí.
-- Incógnito no decodifica en la GPU: tiene su propio proceso de GPU, que solo presenta.
-- Con el vídeo dentro de una transformación o una capa (opacidad, filtros), en una pestaña de fondo o fuera de la
-  vista, el renderer lo dibuja desde la memoria compartida de fotogramas o nadie lo ve: el navegador lo pasa a software
-  (`MediaHub::reconcile`, con 2 s de margen entre cambios) y lo devuelve a la GPU cuando vuelve a componerlo él.
+- The media process player (`media/player.rs`) keeps the same logic: only its decoder changes, which can be local or
+  remote (`media/remote.rs`). The remote one sends the samples and receives video frame numbers; the pixels stay on the
+  GPU (GPU-to-GPU copy into a texture of its own and NV12-to-RGB conversion with a shader when composing).
+- Decoding happens on the GPU only while some normal window is presented through it (otherwise nobody could compose
+  those video frames). When one appears, the videos already playing move to the GPU at their next keyframe
+  (`ToMedia::GpuReady`); when it disappears, or if the GPU process fails, hangs or stops delivering video frames for
+  3 s, the player continues in software from the next keyframe (`ToMedia::GpuLost`) or, if there is none ahead (videos
+  with a single keyframe), from the one before the current position, decoding without displaying up to that point.
+- Incognito does not decode on the GPU: it has its own GPU process, which only presents.
+- When the video is inside a transform or a layer (opacity, filters), in a background tab or out of view, the renderer
+  draws it from the shared video frame memory or nobody sees it: the browser switches it to software
+  (`MediaHub::reconcile`, with a 2 s margin between switches) and returns it to the GPU once it composes it itself again.
 
-- **Lectura de fotogramas.** WebGL (`texImage2D(video)`) y los lectores en CPU (`drawImage`, `createImageBitmap`)
-  piden el fotograma con `rsm_webgl::gl::remote::Request::VideoTexture`/`VideoPixels` por el canal de WebGL; el
-  navegador comprueba que el reproductor es de la página y pasa `VideoTextureAt`/`VideoPixelsAt` (flujo y fotograma)
-  al proceso de GPU, que dibuja el fotograma en la textura de WebGL (`Compositor::draw_video`, solo en vistas del
-  mismo dispositivo) o lo lee acotado (`Videos::frame_for_read`: el pedido o el más cercano que quede, en una
-  textura de destino que se reutiliza). La página solo pregunta si el navegador le dijo que ese vídeo está en la GPU
-  (`MediaEvent::Decoder`); con vídeo por software no hay ida y vuelta. Las lecturas van solo por su contexto
-  (`VIDEO_PIXELS_CTX`) y hay como mucho una en vuelo por página; lo que espera a que arranque el proceso de GPU se
-  guarda sin resolver y se resuelve al reintentar.
+- **Reading video frames.** WebGL (`texImage2D(video)`) and CPU readers (`drawImage`, `createImageBitmap`) request the
+  video frame with `rsm_webgl::gl::remote::Request::VideoTexture`/`VideoPixels` over the WebGL channel; the browser
+  checks that the player belongs to the page and passes `VideoTextureAt`/`VideoPixelsAt` (stream and video frame) to
+  the GPU process, which draws the video frame into the WebGL texture (`Compositor::draw_video`, only in views on the
+  same device) or reads it back with bounds (`Videos::frame_for_read`: the requested one or the closest one still
+  available, into a destination texture that is reused). The page only asks if the browser told it that this video is
+  on the GPU (`MediaEvent::Decoder`); with software video there is no round trip. Readbacks go only through their own
+  context (`VIDEO_PIXELS_CTX`) and there is at most one in flight per page; whatever waits for the GPU process to start
+  is kept unresolved and resolved on retry.
 
-### 2.8 HEVC por hardware (hecho)
+### 2.8 Hardware HEVC (done)
 
-Como Chrome en Windows: HEVC solo se reproduce si la GPU lo decodifica. No hay decodificador de Media Foundation de por
-medio (el de HEVC es una extensión de pago); el proceso de GPU habla directamente con `ID3D11VideoDecoder`:
+Like Chrome on Windows: HEVC is only played if the GPU decodes it. No Media Foundation decoder is involved (the HEVC one
+is a paid extension); the GPU process talks directly to `ID3D11VideoDecoder`:
 
-- `rsm-media::hevc` (Rust seguro, sin nada del sistema): unidades NAL, VPS/SPS/PPS, cabeceras de corte, POC,
-  conjuntos de referencias de corto y largo plazo, DPB, salida en orden de presentación, superficies, imágenes RASL
-  tras un salto y las estructuras de DXVA (`DXVA_PicParams_HEVC`, matrices de cuantización y cortes cortos) escritas
-  byte a byte. Todo acotado; probado con un flujo sintético con imágenes B y con 3000 rondas de entradas mutadas y
-  2000 de basura, sin pánicos.
-- `rsm-sys::gpu::HwDecoder`: crea el decodificador (perfiles HEVC Main y Main 10, NV12 o P010; Main 10 sin probar
-  con un vídeo real: el codificador de la GPU que se usa en las pruebas solo genera 8 bits), sus superficies y
-  le pasa esos bytes; `Device::supports_hw_codec` dice si el adaptador lo hace.
-- El proceso de GPU lo usa con `VIDEO_CODEC_HEVC` por el mismo punto de entrada que H.264
-  (`gpu::video::open_decoder`). El proceso de medios demultiplexa el MP4 con Windows (que entrega HEVC con códigos de
-  inicio aunque no haya decodificador instalado) y nunca lo decodifica: si no hay GPU, el elemento da «fuente no
-  admitida». Un vídeo HEVC sigue en la GPU aunque la ventana pase a GDI un momento; si el proceso de GPU cae, da error
-  (no hay a dónde caer).
-- Pruebas: `crates/browser/tests/hevc.rs` (40 fotogramas generados por el codificador HEVC de la GPU con un gris
-  distinto cada uno: se decodifican todos, en orden y con su gris; y 12 rondas de muestras mutadas sin que el
-  controlador caiga) y `hevc_plays_only_on_gpu` en `crates/browser/tests/gpu.rs` (de extremo a extremo, y
-  `canPlayType` dice la verdad con y sin GPU).
-- Medida (1080p30 a 8,6 Mb/s, mismo método que 4.4): RSmium 16,5 / 15,4 / 18,2 / 14,6 % de un núcleo (mediana 16,0;
-  la mayor parte es el proceso de medios: demultiplexar, audio y pasar las muestras) frente a Chrome con aceleración
-  sin ventana 17,2 / 13,6 / 18,7 (mediana 17,2). Sin herramientas para verlo, no consta que Chrome sin ventana
-  decodificara de verdad el HEVC; su consumo es el mismo que con H.264.
-- Pendiente: HEVC en Media Source Extensions, extensiones de rango (4:2:2, 4:4:4, 12 bits) y la matriz de color de la
-  VUI (se supone BT.709 en alta definición y BT.601 si no).
+- `rsm-media::hevc` (safe Rust, nothing from the system): NAL units, VPS/SPS/PPS, slice headers, POC, short- and
+  long-term reference picture sets, DPB, output in presentation order, surfaces, RASL pictures after a seek and the DXVA
+  structures (`DXVA_PicParams_HEVC`, quantization matrices and short slices) written byte by byte. Everything bounded;
+  tested with a synthetic stream with B pictures and with 3000 rounds of mutated input and 2000 of garbage, without
+  panics.
+- `rsm-sys::gpu::HwDecoder`: creates the decoder (HEVC Main and Main 10 profiles, NV12 or P010; Main 10 not tested with
+  a real video: the GPU encoder used in the tests only produces 8 bits), its surfaces, and passes it those bytes;
+  `Device::supports_hw_codec` says whether the adapter can do it.
+- The GPU process uses it with `VIDEO_CODEC_HEVC` through the same entry point as H.264
+  (`gpu::video::open_decoder`). The media process demuxes the MP4 with Windows (which delivers HEVC with start codes even
+  when no decoder is installed) and never decodes it: if there is no GPU, the element reports "unsupported source". An
+  HEVC video stays on the GPU even if the window drops to GDI for a moment; if the GPU process crashes, it errors out
+  (there is nothing to fall back to).
+- Tests: `crates/browser/tests/hevc.rs` (40 video frames produced by the GPU's HEVC encoder, each with a different gray:
+  all of them are decoded, in order and with their gray; and 12 rounds of mutated samples without the driver crashing)
+  and `hevc_plays_only_on_gpu` in `crates/browser/tests/gpu.rs` (end to end, and `canPlayType` tells the truth with and
+  without GPU).
+- Measurement (1080p30 at 8.6 Mb/s, same method as 4.4): RSmium 16.5 / 15.4 / 18.2 / 14.6 % of a core (median 16.0;
+  most of it is the media process: demuxing, audio and passing the samples) versus headless Chrome with acceleration
+  17.2 / 13.6 / 18.7 (median 17.2). With no tools to check it, there is no evidence that headless Chrome actually
+  decoded the HEVC; its usage is the same as with H.264.
+- Pending: HEVC in Media Source Extensions, range extensions (4:2:2, 4:4:4, 12 bits) and the VUI color matrix (BT.709 is
+  assumed for high definition and BT.601 otherwise).
 
-**Punto de entrada para otro códec (VP9 del módulo de WebM)**, sin tocar el resto:
+**Entry point for another codec (VP9 from the WebM module)**, without touching the rest:
 
-1. Proceso de GPU: `rsmium::gpu::video::open_decoder(codec, width, height, config, device)` devuelve el
-   decodificador de Media Foundation para `codec` (`rsm_protocol::gpu::VIDEO_CODEC_*`; `VIDEO_CODEC_VP9` = 2 ya está
-   reservado y validado en el protocolo). Debe entregar fotogramas NV12 en texturas DXGI, como `VideoDecoder::h264_gpu`
-   (`rsm-sys`), que muestra cómo pasar el dispositivo con `IMFDXGIDeviceManager`. Copias, numeración, composición y
-   caída a software no dependen del códec.
-2. Proceso de medios: `Source::h264_config` (en `media/player.rs`) da el tamaño y la configuración del flujo; para VP9
-   haría falta su equivalente y llamar a `Remote::open` con `VIDEO_CODEC_VP9`.
-3. Navegador: hoy solo se pide la GPU si el proceso de GPU anuncia H.264 (`FromGpu::Info::dxva_h264`); un VP9 por
-   hardware necesitaría su propio aviso. Ojo: WebM se demultiplexa en el perfil de medios de extensiones, que el
-   usuario activa aparte.
+1. GPU process: `rsmium::gpu::video::open_decoder(codec, width, height, config, device)` returns the Media Foundation
+   decoder for `codec` (`rsm_protocol::gpu::VIDEO_CODEC_*`; `VIDEO_CODEC_VP9` = 2 is already reserved and validated in
+   the protocol). It must deliver NV12 video frames in DXGI textures, like `VideoDecoder::h264_gpu` (`rsm-sys`), which
+   shows how to pass the device with `IMFDXGIDeviceManager`. Copies, numbering, composition and fallback to software do
+   not depend on the codec.
+2. Media process: `Source::h264_config` (in `media/player.rs`) gives the size and the stream configuration; VP9 would
+   need its equivalent and to call `Remote::open` with `VIDEO_CODEC_VP9`.
+3. Browser: today the GPU is only requested if the GPU process announces H.264 (`FromGpu::Info::dxva_h264`); hardware
+   VP9 would need its own announcement. Note: WebM is demuxed in the "extensions" media profile, which the user enables
+   separately.
 
-## 3. Pruebas del prototipo
+## 3. Prototype tests
 
 `cargo test -p rsm-sys --test gpu`:
 
-| Prueba | Qué comprueba |
+| Test | What it checks |
 |---|---|
-| `warp_draws_with_system_compiler` | WARP + `d3dcompiler_47`: compila, crea sombreadores, dibuja y lee el resultado exacto |
-| `hardware_draws_with_system_compiler` | lo mismo en la GPU real (se omite sin ella) |
-| `compiler_rejects_bad_input` | errores del compilador, punto de entrada, tamaño de fuente, bytecode basura, texturas fuera de límites |
-| `shared_texture_crosses_devices` | textura con handle NT de un dispositivo a otro; un handle que no es textura se rechaza |
-| `presents_texture_in_own_window` | cadena de intercambio de composición en una ventana propia (sin activarla); la captura muestra la textura |
-| `surface_handle_shows_foreign_drawing` | superficie de composición dibujada por un lado y mostrada por el otro, sin D3D en el que muestra |
-| `dxva_decodes_like_software` | mismo número de fotogramas y misma imagen que por software; los fotogramas están en la GPU |
-| `gpu_sandbox_matrix` | la tabla de 2.5, con todas las comprobaciones de aislamiento |
+| `warp_draws_with_system_compiler` | WARP + `d3dcompiler_47`: compiles, creates shaders, draws and reads back the exact result |
+| `hardware_draws_with_system_compiler` | the same on the real GPU (skipped without one) |
+| `compiler_rejects_bad_input` | compiler errors, entry point, source size, garbage bytecode, out-of-bounds textures |
+| `shared_texture_crosses_devices` | texture with an NT handle from one device to another; a handle that is not a texture is rejected |
+| `presents_texture_in_own_window` | composition swap chain in a window of its own (without activating it); the capture shows the texture |
+| `surface_handle_shows_foreign_drawing` | composition surface drawn by one side and displayed by the other, with no D3D on the displaying side |
+| `dxva_decodes_like_software` | same number of video frames and same image as in software; the video frames are on the GPU |
+| `gpu_sandbox_matrix` | the table in 2.5, with all the isolation checks |
 
-Un error encontrado al decodificar por DXVA: el decodificador entrega sus muestras de un conjunto fijo de superficies, y
-`VideoFrame` las guardaba en el almacén de muestras propias en lugar de devolverlas; a los pocos fotogramas el
-decodificador se quedaba sin superficies y dejaba de aceptar entrada. Ahora solo se reutilizan las muestras propias
-(arreglo en `media::mf`, también aplicable al camino por software). Y bloquear (`Lock`) un buffer DXGI se queda
-esperando: `with_data` lo rechaza y `read_back_gpu` copia la textura.
+A bug found while decoding through DXVA: the decoder delivers its samples from a fixed pool of surfaces, and
+`VideoFrame` kept them in the store of its own samples instead of returning them; after a few video frames the decoder
+ran out of surfaces and stopped accepting input. Now only our own samples are reused (fix in `media::mf`, which also
+applies to the software path). Also, locking (`Lock`) a DXGI buffer hangs: `with_data` refuses it and `read_back_gpu`
+copies the texture.
 
-## 4. Medidas
+## 4. Measurements
 
-`medir_gpu` en release. La CPU se cuenta en ciclos de todo el proceso (`QueryProcessCycleTime`, exacto; el tiempo por
-ticks de reloj no sirve para trabajos de 1 ms), incluidos los hilos del controlador, y no incluye lo que gasta DWM.
-Tres tandas; el equipo tenía otros procesos ocupados, de ahí la dispersión.
+`medir_gpu` in release. CPU is counted in cycles of the whole process (`QueryProcessCycleTime`, exact; clock-tick time
+is useless for 1 ms workloads), including the driver's threads, and does not include what DWM spends. Three runs; the
+machine had other busy processes, hence the spread.
 
-### 4.1 Presentar 1920×1080, 240 fotogramas al ritmo del monitor (ms de CPU por fotograma)
+### 4.1 Presenting 1920×1080, 240 frames at the monitor's rate (ms of CPU per frame)
 
-| Camino | Tanda 1 | Tanda 2 | Tanda 3 |
+| Path | Run 1 | Run 2 | Run 3 |
 |---|---|---|---|
-| GDI: copiar a la DIB + `BitBlt` (lo actual, pantalla entera) | 2,55 | 2,29 | 2,92 |
-| DirectComposition: subir 8 MB desde la CPU + presentar | 1,67 | 1,73 | 2,22 |
-| DirectComposition: textura ya en la GPU (copia) + presentar | 0,49 | 0,51 | 0,58 |
-| DirectComposition: componer con sombreador + presentar | 0,66 | 0,61 | 0,64 |
-| Solo esperar al refresco (referencia) | 0,03 | 0,02 | 0,02 |
+| GDI: copy into the DIB + `BitBlt` (current path, full screen) | 2.55 | 2.29 | 2.92 |
+| DirectComposition: upload 8 MB from the CPU + present | 1.67 | 1.73 | 2.22 |
+| DirectComposition: texture already on the GPU (copy) + present | 0.49 | 0.51 | 0.58 |
+| DirectComposition: compose with a shader + present | 0.66 | 0.61 | 0.64 |
+| Just waiting for the refresh (baseline) | 0.03 | 0.02 | 0.02 |
 
-Subir desde la CPU apenas gana a GDI: lo que cuesta es mover 8 MB. La ganancia está en no moverlos (vídeo que ya está en
-la GPU) y en subir solo lo que cambia. Con GDI, además, DWM previsiblemente vuelve a subir la superficie de la
-ventana, coste que aquí no se mide.
+Uploading from the CPU barely beats GDI: the cost is moving 8 MB. The gain lies in not moving them (video already on the
+GPU) and in uploading only what changes. With GDI, moreover, DWM presumably uploads the window surface again, a cost
+not measured here.
 
-### 4.2 Decodificar H.264 1080p30 (ms de CPU por fotograma, sin copiar los fotogramas)
+### 4.2 Decoding 1080p30 H.264 (ms of CPU per video frame, without copying the video frames)
 
-Vídeo generado de 10 s, 300 fotogramas, con movimiento y ruido (salió a 21 Mb/s, más pesado que el vídeo de
-referencia de `docs/estado/medios.md`, de 8 Mb/s):
+Generated 10 s video, 300 video frames, with motion and noise (it came out at 21 Mb/s, heavier than the reference video
+in `docs/estado/medios.md`, at 8 Mb/s):
 
-| | Tanda 1 | Tanda 2 | Tanda 3 | % de un núcleo a 30 fps |
+| | Run 1 | Run 2 | Run 3 | % of a core at 30 fps |
 |---|---|---|---|---|
-| Software (Media Foundation, 4 hilos) | 11,69 | 11,62 | 12,57 | 35-38 % |
-| DXVA (RTX 2060) | 0,75 | 0,79 | 0,66 | 2,0-2,4 % |
+| Software (Media Foundation, 4 threads) | 11.69 | 11.62 | 12.57 | 35-38 % |
+| DXVA (RTX 2060) | 0.75 | 0.79 | 0.66 | 2.0-2.4 % |
 
-### 4.3 Estimación con el vídeo de referencia (37 % hoy)
+### 4.3 Estimate with the reference video (37 % today)
 
-Hoy: decodificación 27 puntos (unos 14 del decodificador y el resto demultiplexar, audio y copiar cada fotograma a la
-memoria compartida) y navegador 10 (convertir NV12 a BGRA y copiar 8 MB por GDI). Con GPU: el decodificador pasa a 1-2
-puntos y desaparece la copia del fotograma; demultiplexar y audio siguen (unos 8-10); el navegador pasa de 10 a 1-2
-(solo órdenes y la composición de DWM, ya fuera de nuestro proceso). Total estimado: **10-15 % de un núcleo**, frente a
-los 20 % que da Chrome con aceleración. Se medirá de verdad en la fase 2.
+Today: decoding 27 points (about 14 for the decoder and the rest for demuxing, audio and copying each video frame into
+shared memory) and the browser 10 (converting NV12 to BGRA and copying 8 MB through GDI). With the GPU: the decoder goes
+down to 1-2 points and the video frame copy disappears; demuxing and audio remain (about 8-10); the browser goes from 10
+to 1-2 (only commands and DWM composition, now outside our process). Estimated total: **10-15 % of a core**, versus the
+20 % of Chrome with acceleration. It will be measured for real in phase 2.
 
-### 4.4 Medido con el navegador: H.264 1080p30 a 8,6 Mb/s
+### 4.4 Measured with the browser: 1080p30 H.264 at 8.6 Mb/s
 
-Vídeo generado por `medios_prueba` (`cargo run --release -p rsmium --example medios_prueba -- v.mp4 <puerto> 1920 1080
-30 10`), en bucle y en silencio, ventana de 1600×900 en modo de prueba. CPU de todos los procesos del navegador durante
-20 s, con la reproducción ya en marcha, en % de un núcleo (`GetProcessTimes`); no incluye DWM. Tres tandas
-intercaladas, en la misma sesión y con el equipo cargado por otros procesos (de ahí que el software salga por encima
-del 37 % de `docs/estado/medios.md`):
+Video generated by `medios_prueba` (`cargo run --release -p rsmium --example medios_prueba -- v.mp4 <puerto> 1920 1080
+30 10`), looping and muted, 1600×900 window in test mode. CPU of all browser processes over 20 s, with playback already
+running, in % of a core (`GetProcessTimes`); DWM not included. Three interleaved runs, in the same session and with the
+machine loaded by other processes (which is why software comes out above the 37 % in `docs/estado/medios.md`):
 
-| | Tanda 1 | Tanda 2 | Tanda 3 | **Mediana** | Reparto típico |
+| | Run 1 | Run 2 | Run 3 | **Median** | Typical breakdown |
 |---|---|---|---|---|---|
-| RSmium por software (`--sin-gpu`) | 47,7 | 50,1 | 36,8 | **47,7** | medios 37, navegador 10 |
-| RSmium con GPU | 16,5 | 14,1 | 12,8 | **14,1** | medios 8, GPU 4-5, navegador 1,5 |
-| Chrome con aceleración, sin ventana | 17,9 | 15,9 | 10,5 | **15,9** | GPU 4-7, navegador 3-6, resto 3-4 |
+| RSmium in software (`--sin-gpu`) | 47.7 | 50.1 | 36.8 | **47.7** | media 37, browser 10 |
+| RSmium with GPU | 16.5 | 14.1 | 12.8 | **14.1** | media 8, GPU 4-5, browser 1.5 |
+| Headless Chrome with acceleration | 17.9 | 15.9 | 10.5 | **15.9** | GPU 4-7, browser 3-6, rest 3-4 |
 
-Con GPU se decodificaron ~28-29 fotogramas por segundo, todos en el proceso de GPU (contadores de `gpu <archivo>` en
-el modo de prueba), y no apareció ningún diálogo. Lo que queda en el proceso de medios es demultiplexar, el audio y
-copiar cada muestra comprimida al canal. Chrome sin ventana no presenta en pantalla, así que la comparación le favorece
-algo.
+With the GPU, ~28-29 video frames per second were decoded, all of them in the GPU process (counters from
+`gpu <archivo>` in test mode), and no dialog appeared. What remains in the media process is demuxing, audio and copying
+each compressed sample to the channel. Headless Chrome does not present on screen, so the comparison favors it
+somewhat.
 
 ## 5. WebGL
 
-### 5.1 Arquitectura
+### 5.1 Architecture
 
-Como Chrome con ANGLE, sin ANGLE: el renderer implementa la API de WebGL (estado, validación de argumentos y errores de
-GL) y serializa las llamadas en un búfer de órdenes en memoria compartida; el proceso de GPU las vuelve a validar y las
-ejecuta sobre Direct3D 11.
+Like Chrome with ANGLE, without ANGLE: the renderer implements the WebGL API (state, argument validation and GL errors)
+and serializes the calls into a command buffer in shared memory; the GPU process validates them again and executes them
+on Direct3D 11.
 
-- **Sombreadores**: traductor propio de GLSL ES a HLSL, en Rust seguro y **en el proceso de GPU** (el renderer también lo
-  pasa, para dar errores a la página sin ida y vuelta, pero el proceso de GPU no se fía de su resultado). Analiza,
-  valida contra la especificación de WebGL (límites de bucles e índices en WebGL 1, identificadores reservados, tamaño de
-  matrices, profundidad de anidado, nada de recursión) y emite HLSL de modelo 4/5 con comprobación de límites en los
-  accesos a matrices. Lo compila `d3dcompiler_47.dll` del sistema (medido: funciona incluso con el sandbox del renderer).
-- **Recursos**: buffers y texturas se crean siempre inicializados a cero (no se filtra memoria de vídeo ajena); los
-  límites de tamaño y número se fijan por contexto y por proceso; `drawElements` valida el rango de índices contra los
-  buffers enlazados (con caché de rangos, como Chrome); `readPixels` y `texImage2D` validan tamaños y formatos.
-- **Contexto perdido**: un sombreador que tarda demasiado provoca un reinicio de la GPU (TDR); el proceso de GPU lo ve
-  como dispositivo perdido, todos los contextos reciben `webglcontextlost` y, como Chrome, el origen que lo provocó no
-  vuelve a obtener contexto en esa sesión tras repetirlo.
-- **Orígenes cruzados**: imágenes, vídeos y lienzos contaminados no se pueden subir como textura (`SecurityError`).
-  Nada de extensiones de temporización (`EXT_disjoint_timer_query`) para no dar relojes precisos.
+- **Shaders**: our own GLSL ES to HLSL translator, in safe Rust and **in the GPU process** (the renderer runs it too, to
+  report errors to the page without a round trip, but the GPU process does not trust its result). It parses, validates
+  against the WebGL specification (loop and index limits in WebGL 1, reserved identifiers, array sizes, nesting depth,
+  no recursion) and emits shader model 4/5 HLSL with bounds checks on array accesses. It is compiled by the system's
+  `d3dcompiler_47.dll` (measured: it works even with the renderer sandbox).
+- **Resources**: buffers and textures are always created zero-initialized (no foreign video memory leaks); size and
+  count limits are set per context and per process; `drawElements` validates the index range against the bound
+  buffers (with a range cache, like Chrome); `readPixels` and `texImage2D` validate sizes and formats.
+- **Lost context**: a shader that takes too long triggers a GPU reset (TDR); the GPU process sees it as a lost device,
+  every context receives `webglcontextlost` and, like Chrome, the origin that caused it gets no context again in that
+  session after repeated offenses.
+- **Cross origin**: tainted images, videos and canvases cannot be uploaded as textures (`SecurityError`). No timing
+  extensions (`EXT_disjoint_timer_query`), so as not to provide precise clocks.
 
-### 5.2 Alcance
+### 5.2 Scope
 
-- **WebGL 1** (OpenGL ES 2.0, GLSL ES 1.00) con las extensiones habituales: `ANGLE_instanced_arrays`,
+- **WebGL 1** (OpenGL ES 2.0, GLSL ES 1.00) with the usual extensions: `ANGLE_instanced_arrays`,
   `OES_vertex_array_object`, `OES_standard_derivatives`, `OES_element_index_uint`, `OES_texture_float`/`half_float`
   (+`_linear`), `WEBGL_depth_texture`, `EXT_texture_filter_anisotropic`, `WEBGL_compressed_texture_s3tc`,
   `WEBGL_lose_context`, `EXT_blend_minmax`, `EXT_shader_texture_lod`, `WEBGL_draw_buffers`.
-- **WebGL 2** (OpenGL ES 3.0, GLSL ES 3.00) después: buffers de uniformes, varios destinos de dibujo, texturas 3D y de
-  matrices, enteras, objetos de muestreo, `transformFeedback`, consultas de oclusión, `fenceSync`,
-  `texStorage`, `blitFramebuffer`, multimuestreo.
-- **Fuera**: WebGPU, `OffscreenCanvas` en workers en una primera versión, y `EXT_disjoint_timer_query`.
-- Conformidad: la suite de Khronos (WebGL CTS) como medida, como html5lib para el parser.
+- **WebGL 2** (OpenGL ES 3.0, GLSL ES 3.00) afterwards: uniform buffers, multiple render targets, 3D and array
+  textures, integer textures, sampler objects, `transformFeedback`, occlusion queries, `fenceSync`, `texStorage`,
+  `blitFramebuffer`, multisampling.
+- **Out**: WebGPU, `OffscreenCanvas` in workers in a first version, and `EXT_disjoint_timer_query`.
+- Conformance: the Khronos suite (WebGL CTS) as the yardstick, like html5lib for the parser.
 
-### 5.3 Tamaño estimado
+### 5.3 Estimated size
 
-| Pieza | Líneas de Rust |
+| Piece | Lines of Rust |
 |---|---|
-| Traductor GLSL ES 1.00 → HLSL (léxico, preprocesador, análisis, validación, emisión) | 12-16 k |
-| Añadidos de GLSL ES 3.00 | 5-8 k |
-| Búfer de órdenes, validación y estado de GL en el proceso de GPU (WebGL 1) | 8-12 k |
-| Ídem WebGL 2 | 6-10 k |
-| Bindings y validación en el renderer (`WebGLRenderingContext`, `WebGL2RenderingContext`) | 6-9 k |
-| Pruebas y adaptación a la CTS | 4-6 k |
+| GLSL ES 1.00 → HLSL translator (lexer, preprocessor, parsing, validation, emission) | 12-16 k |
+| GLSL ES 3.00 additions | 5-8 k |
+| Command buffer, validation and GL state in the GPU process (WebGL 1) | 8-12 k |
+| Same for WebGL 2 | 6-10 k |
+| Bindings and validation in the renderer (`WebGLRenderingContext`, `WebGL2RenderingContext`) | 6-9 k |
+| Tests and adaptation to the CTS | 4-6 k |
 | **WebGL 1** | **30-43 k** |
-| **WebGL 2 además** | **15-24 k** |
+| **WebGL 2 on top** | **15-24 k** |
 
-### 5.4 Conexión con el proceso de GPU (hecha)
+### 5.4 Connection to the GPU process (done)
 
 ```
-renderer --ToBrowser::Gl {page, doc, ctx} (300)--> navegador (rsm-host: graphics/webgl.rs) --ToGpu::GlCommands {context}-->
-proceso de GPU: rsm_webgl_gpu::Server por contexto, sobre el mismo dispositivo y el mismo hilo que la composición
-<--FromGpu::GlReply {context}-- navegador --ToRenderer::Gl {ctx} (300)--> hilo lector del renderer --> la llamada que espera
+renderer --ToBrowser::Gl {page, doc, ctx} (300)--> browser (rsm-host: graphics/webgl.rs) --ToGpu::GlCommands {context}-->
+GPU process: one rsm_webgl_gpu::Server per context, on the same device and the same thread as composition
+<--FromGpu::GlReply {context}-- browser --ToRenderer::Gl {ctx} (300)--> renderer reader thread --> the waiting call
 ```
 
-- Contenido de los mensajes: `rsm_webgl::gl::remote` (peticiones: trozo de órdenes, lectura de píxeles por franjas,
-  franja del fotograma, reinicio; respuestas: `Ok`, `Lost`, píxeles, `NoPixels`, `Rejected`). Cada mensaje cabe en
-  `MAX_GL_COMMANDS`; el flujo de órdenes se trocea por cualquier byte y el proceso de GPU lo reensambla con límite.
-- El navegador reparte los números de contexto del proceso de GPU (la página nunca los ve), limita 16 contextos por
-  página (el proceso de GPU, 256 en total) y no mira dentro de los mensajes. `ToBrowser::Gl` con `ctx` 0 y sin datos
-  pregunta si hay WebGL: con la GPU desactivada, sin dispositivo o tras tres caídas, la respuesta es no y las
-  interfaces de WebGL no existen en la página.
-- Nunca hay espera sin fin: sin proceso de GPU (o si muere con contextos abiertos) el navegador contesta `Lost` y la
-  página recibe `webglcontextlost`; mientras el proceso arranca (incógnito, relanzamiento) los mensajes esperan como
-  mucho 15 s; el renderer espera cada respuesta como mucho 20 s.
-- `Rejected` (órdenes mal formadas o que no pasan la validación del estado de GL): el renderer miente y el navegador lo
-  expulsa. Una respuesta de un contexto que no se abrió hace que el navegador dé por roto el proceso de GPU.
-- Incógnito usa su propio proceso de GPU. Un contexto del proceso anterior a una caída no se reutiliza: la página lo
-  pierde y, si cancela el evento, lo restaura en el nuevo.
-- Memoria: 1 GiB de buffers, texturas y renderbuffers por contexto (`MAX_CONTEXT_BYTES`), 16 contextos por página y el
-  límite de memoria del proceso de GPU.
-- El lienzo WebGL se compone leyendo su imagen en cada fotograma (por franjas) y pintándola como la de un lienzo 2D;
-  falta la capa de composición en `ToGpu::Present`, que evitaría esa lectura.
-- Pruebas de extremo a extremo: `cargo test -p rsmium --test webgl` (GPU normal e incógnito con captura, GPU
-  desactivada, proceso de GPU que cae al recibir órdenes de WebGL, y una página real de three.js comparada con Chrome).
+- Message contents: `rsm_webgl::gl::remote` (requests: a chunk of commands, pixel readback in strips, a strip of the
+  frame, reset; responses: `Ok`, `Lost`, pixels, `NoPixels`, `Rejected`). Each message fits in `MAX_GL_COMMANDS`; the
+  command stream may be split at any byte and the GPU process reassembles it with a limit.
+- The browser hands out the GPU process context numbers (the page never sees them), limits contexts to 16 per page
+  (the GPU process, 256 in total) and does not look inside the messages. `ToBrowser::Gl` with `ctx` 0 and no data asks
+  whether WebGL is available: with the GPU disabled, with no device or after three crashes, the answer is no and the
+  WebGL interfaces do not exist in the page.
+- There is never an endless wait: with no GPU process (or if it dies with contexts open) the browser answers `Lost` and
+  the page receives `webglcontextlost`; while the process is starting (incognito, relaunch) messages wait at most 15 s;
+  the renderer waits at most 20 s for each response.
+- `Rejected` (malformed commands or commands that fail GL state validation): the renderer is lying and the browser
+  expels it. A response for a context that was never opened makes the browser treat the GPU process as broken.
+- Incognito uses its own GPU process. A context from the process before a crash is not reused: the page loses it and,
+  if it cancels the event, restores it in the new one.
+- Memory: 1 GiB of buffers, textures and renderbuffers per context (`MAX_CONTEXT_BYTES`), 16 contexts per page and the
+  GPU process memory limit.
+- The WebGL canvas is composited by reading back its image every frame (in strips) and painting it like a 2D canvas
+  image; the composition layer in `ToGpu::Present`, which would avoid that readback, is still missing.
+- End-to-end tests: `cargo test -p rsmium --test webgl` (normal and incognito GPU with capture, GPU disabled, a GPU
+  process that crashes on receiving WebGL commands, and a real three.js page compared with Chrome).
 
-## 6. Fase 2 (pendiente de aprobación)
+## 6. Phase 2 (pending approval)
 
-| Paso | Contenido | Líneas estimadas |
+| Step | Content | Estimated lines |
 |---|---|---|
-| 1 | `sandbox::gpu_config` y `verify_current_gpu` con el perfil de 2.5; proceso de GPU con latido, relanzamiento y caída a software | 1,5-2 k |
-| 2 | Protocolo navegador ↔ GPU con validación completa (2.2) y pruebas de mensajes hostiles | 1-1,5 k |
-| 3 | Composición en el proceso de GPU: subir zonas dañadas, capas, NV12→RGB por sombreador; el navegador pasa de GDI a `SurfaceView` y vuelve a GDI si algo falla | 2,5-3,5 k |
-| 4 | Vídeo por DXVA en el proceso de GPU, con paquetes desde el proceso de medios y cambio a software en caliente | 1,5-2,5 k |
-| 5 | Ajuste de usuario, página de estado de la GPU, lista de bloqueo | 0,5-1 k |
+| 1 | `sandbox::gpu_config` and `verify_current_gpu` with the profile in 2.5; GPU process with heartbeat, relaunch and fallback to software | 1.5-2 k |
+| 2 | Browser ↔ GPU protocol with full validation (2.2) and hostile-message tests | 1-1.5 k |
+| 3 | Composition in the GPU process: upload damaged areas, layers, NV12→RGB in a shader; the browser moves from GDI to `SurfaceView` and back to GDI if anything fails | 2.5-3.5 k |
+| 4 | DXVA video in the GPU process, with packets from the media process and live switching to software | 1.5-2.5 k |
+| 5 | User setting, GPU status page, blocklist | 0.5-1 k |
 | | **Total** | **7-10 k** |
 
-El rasterizado de páginas en la GPU (lo que haría que una página compleja tardara menos en pintarse) no está en la
-fase 2: `rsm-gfx` rasteriza en paralelo por CPU en 1,9 ms una pantalla de texto denso, y la lentitud percibida al
-cargar páginas viene antes, de estilo, layout y scripts.
+Rasterizing pages on the GPU (what would make a complex page paint faster) is not part of phase 2: `rsm-gfx`
+rasterizes a screen of dense text in parallel on the CPU in 1.9 ms, and the perceived slowness when loading pages comes
+earlier, from style, layout and scripts.
