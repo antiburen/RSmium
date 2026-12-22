@@ -5,6 +5,8 @@ Aead:: fn seal(&self, nonce: &[u8; 12], aad: &[u8], data: &mut [u8]) -> Result<[
 AeadAlg:: const NONCE_LEN: usize = 12
 AeadAlg:: const TAG_LEN: usize = 16
 AeadAlg:: const fn key_len(self) -> usize
+Aes:: fn encrypt_blocks(&self, data: &mut [u8]) -> bool
+Aes:: fn new(key: &[u8]) -> Option<Aes>
 AesGcm:: fn new(key: &[u8]) -> Result<AesGcm, Error>
 AesGcm:: fn open(&self, nonce: &[u8; 12], aad: &[u8], data: &mut [u8], tag: &[u8; 16]) -> Result<bool, Error>
 AesGcm:: fn seal(&self, nonce: &[u8; 12], aad: &[u8], data: &mut [u8]) -> Result<[u8; 16], Error>
@@ -182,11 +184,13 @@ hmac: const MAX_PBKDF2_BYTES: usize
 hmac: const MAX_PBKDF2_WORK: u64
 impl Aead
 impl AeadAlg
+impl Aes
 impl AesGcm
 impl Alg
 impl ChaCha20Poly1305
 impl Default for Sha256
 impl Default for Sha512
+impl Drop for Aes
 impl Drop for AesGcm
 impl Drop for ChaCha20Poly1305
 impl Drop for Jwk
@@ -270,6 +274,7 @@ mod alg
 mod der
 mod jwk
 mod prim
+mod prim::aes
 mod prim::chacha
 mod prim::gcm
 mod prim::hkdf
@@ -311,11 +316,13 @@ prim: enum AeadAlg
 prim: fn random(buf: &mut [u8]) -> Result<(), Error>
 prim: struct EcdhKey
 prim: struct X25519Key
+prim: use aes::Aes
 prim: use chacha::ChaCha20Poly1305
 prim: use gcm::AesGcm
 prim: use hkdf::{Hmac, derive_secret, hkdf_expand, hkdf_expand_label, hkdf_extract, hmac}
 prim: use sha2::{HashKind, Hasher, Sha256, Sha512}
 prim: use sig::{EcCurve, PublicKey, SigAlg, verify}
+prim::aes: struct Aes
 prim::chacha: const MAX_INPUT: u64
 prim::chacha: fn chacha20_block(key: &[u8; 32], counter: u32, nonce: &[u8; 12]) -> [u8; 64]
 prim::chacha: fn chacha20_xor(key: &[u8; 32], counter: u32, nonce: &[u8; 12], data: &mut [u8])

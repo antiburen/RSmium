@@ -130,7 +130,7 @@ page --WebGLRenderingContext (webapi)--> State::apply (webgl) --valid commands--
 | webapi-wasm | wasm, js, webapi-core | WebAssembly JS API (web API area) |
 | image | codec | PNG, JPEG, GIF, WebP, BMP, ICO |
 | idb | codec | IndexedDB: keys, message format and the browser's storage engine |
-| crypto | sys | WebCrypto: algorithms, key formats (DER, JWK) and operations; TLS crypto base (`prim`: own SHA-2, HMAC/HKDF, ChaCha20-Poly1305, GCM, X25519, CNG behind the same interface for the rest; `x509`) |
+| crypto | sys | WebCrypto: algorithms, key formats (DER, JWK) and operations; TLS crypto base (`prim`: own SHA-2, HMAC/HKDF, ChaCha20-Poly1305, AES and AES-GCM, X25519, CNG behind the same interface for the rest; `x509`) |
 | tls | crypto | own TLS 1.3 client without I/O plus a blocking stream: records, handshake, key schedule, verifier interface (not used by net yet) |
 | cache-wire | idb | Cache Storage: format of the messages between renderer and browser (the receiver validates) |
 | cache | sys, idb, cache-wire | the browser's Cache Storage: caches per partition, queries, batches, quotas and filling |

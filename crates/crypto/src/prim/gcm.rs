@@ -1,14 +1,13 @@
-//! AES-GCM (NIST SP 800-38D) con IV de 96 bits: contador y GHASH en Rust seguro sobre el cifrado de
-//! bloque AES de CNG (`AesEcb`, que prepara la clave una vez). Cuando haya AES propio, solo cambia
-//! [`AesGcm::new`].
+//! AES-GCM (NIST SP 800-38D) con IV de 96 bits, todo propio y en Rust seguro: el cifrado de bloque
+//! bitsliced de [`super::aes`], el contador y GHASH.
 //!
 //! GHASH en tiempo constante: la multiplicacion sin acarreo se hace con productos enteros de bits
 //! espaciados (cuatro clases de bits con huecos, de modo que los acarreos caen en otras clases y se
 //! descartan con una mascara) y Karatsuba; la reduccion modulo `x^128 + x^7 + x^2 + x + 1` solo
 //! desplaza y hace XOR. Sin tablas ni ramas que dependan de la clave o de los datos.
 
-use crate::{Error, ct_eq, op_err, wipe};
-use rsm_sys::crypto::keys::AesEcb;
+use super::aes::Aes;
+use crate::{Error, ct_eq, wipe};
 
 /// Mayor entrada de una operacion: el contador de 32 bits da `2^32 - 2` bloques.
 pub const MAX_INPUT: u64 = ((1u64 << 32) - 2) * 16;
@@ -97,7 +96,7 @@ impl Ghash {
 
 /// Clave de AES-GCM (128 o 256 bits) preparada para muchas operaciones.
 pub struct AesGcm {
-    aes: AesEcb,
+    aes: Aes,
     /// `H = E(0^128)` como polinomio.
     h: u128,
 }
@@ -107,12 +106,10 @@ impl AesGcm {
         if !matches!(key.len(), 16 | 32) {
             return Err(Error::Data("AES-GCM key must be 128 or 256 bits"));
         }
-        let aes = AesEcb::new(key).map_err(op_err)?;
-        let mut z = aes.encrypt(&[0u8; 16]).map_err(op_err)?;
+        let aes = Aes::new(key).ok_or(Error::Data("AES-GCM key must be 128 or 256 bits"))?;
         let mut hb = [0u8; 16];
-        hb.copy_from_slice(&z);
+        aes.encrypt_blocks(&mut hb);
         let h = to_poly(&hb);
-        wipe(&mut z);
         wipe(&mut hb);
         Ok(AesGcm { aes, h })
     }
@@ -139,8 +136,8 @@ impl AesGcm {
             if ctrs.is_empty() {
                 break;
             }
-            let mut ks = self.aes.encrypt(&ctrs).map_err(op_err)?;
-            let mut k = &ks[..];
+            self.aes.encrypt_blocks(&mut ctrs);
+            let mut k = &ctrs[..];
             if first {
                 ej0.copy_from_slice(&k[..16]);
                 k = &k[16..];
@@ -151,11 +148,12 @@ impl AesGcm {
                 *d ^= x;
             }
             pos += n;
-            wipe(&mut ks);
             if pos >= data.len() {
                 break;
             }
         }
+        // El flujo de clave se queda en `ctrs`.
+        wipe(&mut ctrs);
         Ok(ej0)
     }
 
@@ -191,10 +189,9 @@ impl AesGcm {
         let mut j0 = [0u8; 16];
         j0[..12].copy_from_slice(nonce);
         j0[15] = 1;
-        let mut e = self.aes.encrypt(&j0).map_err(op_err)?;
-        let mut ej0 = [0u8; 16];
-        ej0.copy_from_slice(&e);
-        wipe(&mut e);
+        self.aes.encrypt_blocks(&mut j0);
+        let mut ej0 = j0;
+        wipe(&mut j0);
         let t = self.tag(&ej0, aad, data);
         wipe(&mut ej0);
         if !ct_eq(&t, tag) {

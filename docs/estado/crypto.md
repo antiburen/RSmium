@@ -41,6 +41,10 @@ X25519 (rechaza el secreto todo ceros). Aun de CNG detras de la misma interfaz: 
 P-384, la operacion de clave publica de ECDSA (firmas DER) y de RSA (PKCS #1 v1.5 y PSS con sal del tamano del resumen), y
 el generador aleatorio. Lo siguiente sera tener P-256, P-384, RSA y AES propios.
 
+AES propio (paso B1 de la fase 3 de TLS): `prim::Aes` bitsliced y en tiempo constante; AES-GCM de `prim` ya no usa el
+cifrado de bloque de CNG. Pruebas, mutaciones y medidas en [tls](tls.md). Los modos AES de WebCrypto (`aes.rs`) siguen sobre
+`AesEcb` de CNG: pasarlos al AES propio es lo siguiente.
+
 `rsm_crypto::x509` lee certificados con DER estricto (version 1 o 3, mismo algoritmo de firma dentro y fuera, extensiones
 sin duplicados, fechas `UTCTime`/`GeneralizedTime` validas) y comprueba su firma (ECDSA con SHA-2, RSA PKCS #1 v1.5 con SHA-2
 y RSA-PSS con los parametros de TLS; nunca SHA-1). `x509::policy::check_leaf` aplica a la hoja lo que hace Chrome: nombre solo

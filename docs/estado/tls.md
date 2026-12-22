@@ -18,5 +18,18 @@ navegar: `rsm-net` sigue con Schannel hasta la fase 3 (detras de un interruptor,
 ## No soportado
 - 0-RTT y reanudacion (los tickets se descartan), certificado de cliente, TLS 1.2 (lo hace Schannel), firmas PKCS #1 v1.5 en
   CertificateVerify (prohibidas en TLS 1.3), OCSP grapado y SCT (no se ofrecen), CT y CRLSets.
-- `TlsStream` no es `Send` mientras AES siga sobre CNG (`AesEcb`); hace falta antes de la fase 3 (HTTP/2 mueve el flujo a otro
-  hilo): AES propio o `Send` en `rsm-sys`.
+
+## AES propio (fase 3, paso B1)
+- `rsm_crypto::prim::Aes`: AES-128/192/256 bitsliced (cuatro bloques en ocho palabras de 64 bits, S-box por el circuito de
+  Boyar y Peralta), en Rust seguro y en tiempo constante. AES-GCM de `prim` ya no usa CNG, asi que `Client` y `TlsStream`
+  son `Send` (lo comprueba `cliente_y_flujo_son_send`).
+- Pruebas: S-box completa contra su definicion en GF(2^8), FIPS 197 apendice C, SP 800-38A (ECB con las tres claves y CTR),
+  contraste con el AES y el AES-GCM de CNG, y Wycheproof `aes_gcm_test.json` por `prim` (tls-aes-gcm: 133 conformes, 0 no).
+- Mutaciones a mano, todas detectadas: una puerta de la S-box (AND por XOR, una entrada cambiada, un XNOR quitado), la
+  expansion de clave (Rcon, RotWord, la SubWord extra de AES-256), ShiftRows al reves, xtime sin reduccion y el orden del
+  contador de GCM (little-endian, empezar en 2, no avanzar).
+- Rendimiento (release, un hilo, en esta maquina de desarrollo con otras pruebas en marcha, asi que con ruido): bloque AES-128
+  170-245 MB/s y AES-256 95-190 MB/s; AES-128-GCM en registros de 16 KiB 100-130 MB/s y AES-256-GCM 60-77 MB/s. Basta para
+  navegar; el siguiente paso de rendimiento es AES-NI y PCLMULQDQ por `rsm-arch` (B2, despues del lote 5).
+- Siguiente: llevar los modos AES de WebCrypto (`crates/crypto/src/aes.rs`: CTR, CBC, KW) al AES propio para quitar `AesEcb`
+  de CNG del todo.

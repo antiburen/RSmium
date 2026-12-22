@@ -196,3 +196,11 @@ fn mutaciones_de_hellos_y_registros() {
         }
     }
 }
+
+/// HTTP/2 mueve el flujo a otro hilo: el cliente y el flujo tienen que ser `Send`.
+#[test]
+fn cliente_y_flujo_son_send() {
+    fn send<T: Send>() {}
+    send::<Client>();
+    send::<crate::TlsStream<std::net::TcpStream>>();
+}

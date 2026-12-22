@@ -450,6 +450,22 @@ fn secretos_sin_ramas() {
         (include_str!("sha2.rs"), &["fn compress256(", "fn compress512("][..]),
         (include_str!("chacha.rs"), &["fn quarter(", "pub fn chacha20_block(", "fn block(&mut self"][..]),
         (include_str!("gcm.rs"), &["fn clmul32(", "fn clmul64(", "fn gf_mul(", "fn update_padded("][..]),
+        (
+            include_str!("aes.rs"),
+            &[
+                "fn sbox(",
+                "fn sub_bytes(",
+                "fn shift_rows(",
+                "fn rot_row1(",
+                "fn rot_row2(",
+                "fn mix_columns(",
+                "fn transpose8(",
+                "fn pack(",
+                "fn unpack(",
+                "fn sub_word(",
+                "fn encrypt4(",
+            ][..],
+        ),
     ];
     for (src, sigs) in files {
         for sig in sigs {
@@ -465,4 +481,20 @@ fn secretos_sin_ramas() {
     let fin = body(include_str!("chacha.rs"), "pub fn finish(mut self) -> [u8; 16]");
     assert_eq!(fin.matches(" if ").count(), 1);
     assert!(fin.contains("if self.n > 0"));
+}
+
+/// El AES propio contra el de CNG: claves de 128, 192 y 256 bits y entradas de 1 a 9 bloques.
+#[test]
+fn aes_igual_que_cng() {
+    for klen in [16, 24, 32] {
+        for i in 0..20u64 {
+            let key = datos(i * 31 + klen as u64, klen);
+            let blocks = 1 + (i as usize % 9);
+            let msg = datos(i + 101, 16 * blocks);
+            let want = rsm_sys::crypto::keys::AesEcb::new(&key).unwrap().encrypt(&msg).unwrap();
+            let mut got = msg.clone();
+            assert!(super::Aes::new(&key).unwrap().encrypt_blocks(&mut got));
+            assert_eq!(got, want, "{klen} {i}");
+        }
+    }
 }

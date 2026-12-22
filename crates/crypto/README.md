@@ -18,7 +18,7 @@ system, and X.509 certificates with Chrome's checks for a server leaf. RULES, ru
 - `Key` (`serialize`/`deserialize` for structured cloning), `KeyAlgorithm`, `Usages`, `Format`, `KeyData`, `Jwk`.
 - `der`, `jwk`: DER and JWK readers and writers.
 - `prim`: `HashKind`/`Hasher`/`Sha256`/`Sha512` (cloneable), `Hmac`, `hkdf_extract`, `hkdf_expand`, `hkdf_expand_label`,
-  `derive_secret`, `Aead` (`AeadAlg`: AES-128/256-GCM, ChaCha20-Poly1305; in place, tag apart), `X25519Key`, `EcdhKey`
+  `derive_secret`, `Aes` (block cipher, encryption only), `Aead` (`AeadAlg`: AES-128/256-GCM, ChaCha20-Poly1305; in place, tag apart), `X25519Key`, `EcdhKey`
   (P-256, P-384), `PublicKey::from_spki`, `verify` (`SigAlg`: ECDSA with DER signatures, RSA PKCS #1 v1.5 and PSS), `random`.
 - `x509`: `Certificate::parse` (strict DER, `signed_by`), `policy::check_leaf` (name, dates, EKU, key usage, critical
   extensions), `policy::matches_host`, `policy::validity_too_long`.
@@ -26,8 +26,8 @@ system, and X.509 certificates with Chrome's checks for a server leaf. RULES, ru
 ## Security invariants
 - `#![forbid(unsafe_code)]`. WebCrypto uses the CNG primitives with our own mode composition (AES-CTR and AES-KW on top of AES-ECB,
   HKDF on top of HMAC, short GCM tags on top of full GCM), Ed25519 (CNG does not have it) and X25519 (the CNG one rejects valid
-  RFC 7748 keys). `prim` has its own SHA-2, HMAC, HKDF, ChaCha20-Poly1305 and GHASH (GCM on top of the CNG AES block cipher);
-  ECDH, the public-key operation of ECDSA and RSA, and AES are still CNG's. Constant-time for everything secret (selection by
+  RFC 7748 keys). `prim` has its own SHA-2, HMAC, HKDF, ChaCha20-Poly1305, AES (bitsliced, constant-time) and AES-GCM;
+  ECDH and the public-key operation of ECDSA and RSA are still CNG's (WebCrypto's AES modes too, for now). Constant-time for everything secret (selection by
   masks, no branches or indices that depend on secrets; checked by `seleccion_sin_ramas` and `secretos_sin_ramas`). AEAD
   tags are checked before decrypting; a bad tag leaves the data untouched.
 - Certificates and server keys are hostile: strict DER, `x509::MAX_CERT`, RSA moduli of 1024 to 8192 bits with an odd exponent

@@ -1,14 +1,15 @@
 //! Primitivas para TLS y X.509, con una interfaz que no depende del sistema operativo.
 //!
 //! Propias, en Rust seguro: SHA-256/384/512, HMAC, HKDF (con `HKDF-Expand-Label` de TLS 1.3),
-//! ChaCha20-Poly1305, GHASH y X25519. De CNG de momento, detras de esta misma interfaz: el cifrado de
-//! bloque AES (sobre el que se montan el contador y GHASH de GCM), ECDH en P-256 y P-384, la operacion
-//! de clave publica de ECDSA y RSA, y el generador aleatorio. Cada pieza de CNG se cambiara por una
+//! ChaCha20-Poly1305, AES (bitsliced) y AES-GCM, y X25519. De CNG de momento, detras de esta misma
+//! interfaz: ECDH en P-256 y P-384, la operacion de clave publica de ECDSA y RSA, y el generador
+//! aleatorio. Cada pieza de CNG se cambiara por una
 //! propia sin tocar a quien la usa.
 //!
 //! Lo que toca secretos va en tiempo constante (sin ramas ni indices que dependan de ellos) y se
 //! borra al soltarse.
 
+pub mod aes;
 pub mod chacha;
 pub mod gcm;
 pub mod hkdf;
@@ -18,6 +19,7 @@ pub mod sig;
 #[cfg(test)]
 pub(crate) mod tests;
 
+pub use aes::Aes;
 pub use chacha::ChaCha20Poly1305;
 pub use gcm::AesGcm;
 pub use hkdf::{Hmac, derive_secret, hkdf_expand, hkdf_expand_label, hkdf_extract, hmac};
