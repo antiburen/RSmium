@@ -14,7 +14,15 @@ fn at(url: &str) -> WindowOptions {
 fn a_cross_origin_window_shows_only_what_the_standard_allows() {
     let (mut w, _) = window_with("<!DOCTYPE html><html><body></body></html>", WindowOptions { frame_depth: 1, ..at("https://hijo.test/") });
     let names = ["", "caja", "open"].map(String::from).to_vec();
-    w.set_frame_tree(FrameTree { self_index: 0, top: names.clone(), parent: names, children: Vec::new() });
+    w.set_frame_tree(FrameTree {
+        self_index: 0,
+        top: names.clone(),
+        parent: names,
+        children: Vec::new(),
+        same_top: false,
+        same_parent: false,
+        same_children: Vec::new(),
+    });
     check(
         &mut w,
         r#"

@@ -125,6 +125,7 @@ pub struct NavigationRequest {
     pub replace: bool,
     /// Envio de un formulario (`form-action`).
     pub form: bool,
+    pub referrer_policy: ReferrerPolicy,
 }
 
 /// Servicios del proceso renderer para el motor. Todo es asincrono: las respuestas llegan

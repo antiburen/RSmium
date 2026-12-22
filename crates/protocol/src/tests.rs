@@ -179,6 +179,7 @@ fn samples_to_browser() -> Vec<ToBrowser> {
             user_gesture: true,
             replace: false,
             form: true,
+            referrer_policy: ReferrerPolicy::Default,
         },
         ToBrowser::Dialog { page: 1, doc: 2, dialog: 1, kind: DialogKind::Prompt, message: "?".into(), default_text: "x".into() },
         ToBrowser::ContextMenu {
@@ -276,6 +277,7 @@ fn samples_to_browser() -> Vec<ToBrowser> {
             user_gesture: true,
             replace: false,
             form: true,
+            referrer_policy: ReferrerPolicy::Origin,
         },
         ToBrowser::WsOpen { page: 1, doc: 2, socket: 3, url: "wss://a.example/s".into(), protocols: vec!["a".into(), "b".into()] },
         ToBrowser::WsSend { page: 1, doc: 2, socket: 3, binary: false, data: Bytes(b"hola".to_vec()) },
@@ -371,6 +373,7 @@ fn semantic_validation() {
             user_gesture: false,
             replace: false,
             form: false,
+            referrer_policy: ReferrerPolicy::Default,
         },
     ];
     for m in bad {
@@ -676,6 +679,9 @@ fn frame_trees_are_bounded() {
         top: names.clone(),
         parent: names,
         children: (0..kids).map(|i| (i as u32, vec!["a".to_string()])).collect(),
+        same_top: true,
+        same_parent: false,
+        same_children: (0..kids.min(1)).map(|i| i as u32).collect(),
     };
     let ok = tree(vec![String::new(), "uno".into()], 2);
     assert!(ok.validate().is_ok());

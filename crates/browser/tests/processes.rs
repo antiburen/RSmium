@@ -997,6 +997,7 @@ fn hostile_main() -> ! {
                 user_gesture: false,
                 replace: false,
                 form,
+                referrer_policy: rsm_protocol::ReferrerPolicy::Default,
             };
             send(&nav(format!("{target}/directo"), true));
             send(&nav(format!("{base}redir?a={target}/salto"), true));

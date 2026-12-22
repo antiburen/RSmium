@@ -1130,6 +1130,7 @@ fn hostile_main() -> ! {
         user_gesture,
         replace: false,
         form: true,
+        referrer_policy: ReferrerPolicy::Default,
     };
     let post = |page: u32, target: WindowRef, origin: &str, text: &str| ToBrowser::PostMessage {
         page,
@@ -1180,6 +1181,7 @@ fn hostile_main() -> ! {
                     user_gesture: true,
                     replace: false,
                     form: false,
+                    referrer_policy: ReferrerPolicy::Default,
                 });
                 send(&ToBrowser::NavigateFrame {
                     page,
@@ -1193,6 +1195,7 @@ fn hostile_main() -> ! {
                     user_gesture: true,
                     replace: false,
                     form: false,
+                    referrer_policy: ReferrerPolicy::Default,
                 });
             }
             // Mensajes en nombre de la pagina que lo contiene, que es de otro renderer.
@@ -1267,6 +1270,7 @@ fn hostile_main() -> ! {
                     user_gesture: false,
                     replace: false,
                     form: true,
+                    referrer_policy: rsm_protocol::ReferrerPolicy::Default,
                 });
             }
             "csp_form_nombre" => {

@@ -97,6 +97,9 @@ struct TreeView {
     top: Vec<String>,
     parent: Vec<String>,
     children: Vec<(u32, Vec<String>)>,
+    same_top: bool,
+    same_parent: bool,
+    same_children: Vec<u32>,
 }
 
 /// Lo que una pagina sabe del arbol: su lugar y sus marcos.
@@ -857,21 +860,26 @@ impl Processes {
                 continue;
             }
             p.tree.sent_tree = Some((doc, view.clone()));
-            let TreeView { self_index, top, parent, children } = view;
-            self.send_page(page, ToRenderer::FrameTree { page, doc, self_index, top, parent, children });
+            let TreeView { self_index, top, parent, children, same_top, same_parent, same_children } = view;
+            self.send_page(page, ToRenderer::FrameTree { page, doc, self_index, top, parent, children, same_top, same_parent, same_children });
         }
     }
 
     fn tree_view(&self, top: PageId, page: PageId) -> TreeView {
         let kids = |p: PageId| self.pages.get(&p).map_or(&[][..], |p| p.tree.children.as_slice());
         let names = |p: PageId| -> Vec<String> { kids(p).iter().map(|c| self.frames.get(c).map_or_else(String::new, |f| f.name.clone())).collect() };
+        let origin = |p: PageId| self.pages.get(&p).and_then(|p| p.ctx.as_ref()).map(|c| &c.origin);
+        let same = |p: PageId| origin(page).zip(origin(p)).is_some_and(|(a, b)| a.same_origin(b));
         let mut view = TreeView::default();
         if let Some((id, f)) = self.frame_of(page) {
+            view.same_top = same(top);
+            view.same_parent = same(f.parent);
             view.top = names(top);
             view.parent = names(f.parent);
             view.self_index = kids(f.parent).iter().position(|c| *c == id).unwrap_or(0) as u32;
         }
         view.children = kids(page).iter().filter_map(|c| self.frames.get(c)).map(|f| (f.key, f.page.map_or_else(Vec::new, names))).collect();
+        view.same_children = kids(page).iter().filter_map(|c| self.frames.get(c)).filter(|f| f.page.is_some_and(same)).map(|f| f.key).collect();
         view
     }
 
@@ -1195,7 +1203,7 @@ impl Processes {
         method: String,
         body: Option<Vec<u8>>,
         content_type: Option<String>,
-        (user_gesture, replace, form): (bool, bool, bool),
+        (user_gesture, replace, form, referrer_policy): (bool, bool, bool, ReferrerPolicy),
         out: &mut Vec<PageEvent>,
     ) {
         let Ok(url) = Url::parse(url) else { return };
@@ -1272,6 +1280,7 @@ impl Processes {
                     url,
                     initiator,
                     referrer,
+                    referrer_policy: broker::referrer_policy(referrer_policy),
                     body: if method == "POST" { body } else { None },
                     method,
                     content_type,

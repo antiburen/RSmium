@@ -117,9 +117,10 @@ function proxy(op, own, keys) {
   return p;
 }
 function location(op) {
-  const source = { __proto__: null, set href(url) { op(6, url, false); }, replace(url) { op(6, url, true); } };
-  const props = { __proto__: null, href: accessor(source, 'href'), replace: data(source.replace, false) };
-  return proxy(op, k => (typeof k === 'string' ? props[k] : undefined), () => list(0, LOCATION_NAMES));
+  const source = { __proto__: null, set href(url) { op(6, url, false); }, replace(url) { op(6, url, true); }, assign(url) { op(6, url, false); } };
+  const props = { __proto__: null, href: accessor(source, 'href'), replace: data(source.replace, false), assign: data(source.assign, false) };
+  // `assign` solo para un documento del mismo origen, mientras no sea la ventana de verdad.
+  return proxy(op, k => (typeof k === 'string' && (k !== 'assign' || op(8)) ? props[k] : undefined), () => list(0, LOCATION_NAMES));
 }
 function view(op) {
   let self, place;
@@ -240,7 +241,8 @@ fn parent_of(r: &WindowRef) -> Option<WindowRef> {
 }
 
 /// Lo que un objeto de la ventana `r` pide: 0 marco por posicion, 1 por nombre, 2 cuantos tiene,
-/// 3 `parent`, 4 `top`, 5 `postMessage`, 6 navegarla, 7 negar el acceso a una propiedad.
+/// 3 `parent`, 4 `top`, 5 `postMessage`, 6 navegarla, 7 negar el acceso a una propiedad, 8 si
+/// muestra un documento del mismo origen.
 fn window_op(cx: &Cx, rt: &mut Runtime, r: &WindowRef, call: &CallInfo) -> HostResult {
     let a = call.arg(1);
     match call.arg(0).as_number().unwrap_or(-1.0) as i32 {
@@ -268,12 +270,24 @@ fn window_op(cx: &Cx, rt: &mut Runtime, r: &WindowRef, call: &CallInfo) -> HostR
             navigate(cx, r.clone(), &url, to_bool(rt, call.arg(2)));
             UNDEF
         }
+        8 => boolean(same_origin(cx, r)),
         _ => {
             let name = if a.is_string() { rt.value_to_string(a).map_err(|e| cx.jerr(e))? } else { "Symbol".to_string() };
             let name: String = name.chars().take(64).collect();
             Err(dom_err(cx, rt, "SecurityError", &format!("Blocked a frame from accessing a cross-origin frame (property '{name}').")))
         }
     }
+}
+
+/// La ventana `r` muestra un documento cargado del mismo origen que este, segun el navegador.
+fn same_origin(cx: &Cx, r: &WindowRef) -> bool {
+    let page = cx.page.borrow();
+    page.frame.tree.as_ref().is_some_and(|t| match r {
+        WindowRef::Top => t.same_top,
+        WindowRef::Parent => t.same_parent,
+        WindowRef::Child(k) => t.same_children.contains(k),
+        WindowRef::Frame(_) | WindowRef::Named(..) => false,
+    })
 }
 
 fn depth(cx: &Cx) -> u8 {

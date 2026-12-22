@@ -453,6 +453,11 @@ pub struct FrameTree {
     pub parent: Vec<String>,
     /// Los marcos de cada marco de este documento, por la clave de su elemento.
     pub children: Vec<(u32, Vec<String>)>,
+    /// Ventanas con documento cargado del mismo origen que este: la superior, la que lo contiene
+    /// y marcos suyos, por clave.
+    pub same_top: bool,
+    pub same_parent: bool,
+    pub same_children: Vec<u32>,
 }
 
 /// Orden de `BroadcastChannel` o de Web Locks de la ventana o de un worker para el navegador
@@ -558,6 +563,8 @@ pub struct NavigationRequest {
     pub replace: bool,
     /// Envio de un formulario (`form-action`).
     pub form: bool,
+    /// Enlace o formulario que la pide: su `rel` y su `referrerpolicy` la rigen.
+    pub source: Option<NodeId>,
 }
 /// El integrador. Lo implementa `rsm-engine`; en las pruebas, un `Host` de mentira.
 ///

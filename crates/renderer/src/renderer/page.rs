@@ -515,6 +515,7 @@ impl e::Host for Bridge<'_> {
             user_gesture: r.user_gesture,
             replace: r.replace,
             form: r.form,
+            referrer_policy: referrer(r.referrer_policy),
         });
     }
     fn context_menu(&mut self, m: e::ContextMenu) {
@@ -757,6 +758,7 @@ impl e::Host for Bridge<'_> {
             user_gesture: r.user_gesture,
             replace: r.replace,
             form: r.form,
+            referrer_policy: referrer(r.referrer_policy),
         };
         self.0.navigate_frame(window.map(window_ref), name, req);
     }
