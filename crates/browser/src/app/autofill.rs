@@ -11,7 +11,7 @@ use crate::passwords::clipboard::{SecretCopy, System};
 use crate::passwords::store::{PREF_ADDRESSES, PREF_INCOGNITO, PREF_OFFER_SAVE};
 use crate::passwords::{Offer, PasswordStore, csv, generator};
 use crate::strings as s;
-use crate::ui::{Align, Icon, Painter, theme::Theme};
+use crate::ui::{Align, Icon, Painter, origin, theme::Theme};
 use rsm_gfx::Rect;
 use rsm_protocol::autofill::{AutofillField, FieldRole, SubmittedForm};
 use rsm_protocol::{DocumentId, PageId};
@@ -506,7 +506,11 @@ pub fn paint(w: &BrowserWindow, p: &mut Painter<Hit>, sh: &Shared, t: &Theme, c:
     if let Some(offer) = a.bubbles.get(&tab.id) {
         let o = w.layout.omnibox;
         let bw = 360.0f32.min(c.w - 16.0);
-        let r = Rect::new((o.right() - bw).max(c.x + 8.0), o.bottom() + 6.0, bw, 196.0);
+        let fonts = p.fonts;
+        let fits = |l: &str| fonts.measure(l, 12.0, false) <= bw - 40.0;
+        let site = origin::lines(&crate::passwords::store::display_origin(offer.origin()), str::to_string, fits);
+        let extra = 18.0 * (site.len() - 1) as f32;
+        let r = Rect::new((o.right() - bw).max(c.x + 8.0), o.bottom() + 6.0, bw, 196.0 + extra);
         p.shadow(r, 10.0, 18.0, t.shadow);
         p.rrect(r, 10.0, t.menu);
         p.hit(r, Hit::Overlay);
@@ -521,9 +525,10 @@ pub fn paint(w: &BrowserWindow, p: &mut Painter<Hit>, sh: &Shared, t: &Theme, c:
             Align::Left,
         );
         let user = if offer.username().is_empty() { s::PW_NO_USERNAME } else { offer.username() };
-        let site = crate::passwords::store::display_origin(offer.origin());
-        p.text_in(&site, Rect::new(r.x + 20.0, r.y + 52.0, r.w - 40.0, 20.0), 12.0, t.text_dim, false, Align::Left);
-        let field = Rect::new(r.x + 20.0, r.y + 76.0, r.w - 40.0, 30.0);
+        for (i, line) in site.iter().enumerate() {
+            p.text_in(line, Rect::new(r.x + 20.0, r.y + 52.0 + i as f32 * 18.0, r.w - 40.0, 20.0), 12.0, t.text_dim, false, Align::Left);
+        }
+        let field = Rect::new(r.x + 20.0, r.y + 76.0 + extra, r.w - 40.0, 30.0);
         p.stroke_rrect(field, 6.0, 1.0, t.separator);
         p.text_in(user, Rect::new(field.x + 10.0, field.y, field.w * 0.5, field.h), 13.0, t.text, false, Align::Left);
         p.text_in(&"\u{2022}".repeat(10), Rect::new(field.x + field.w * 0.55, field.y, field.w * 0.45 - 10.0, field.h), 13.0, t.text, false, Align::Left);

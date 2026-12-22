@@ -207,6 +207,44 @@ fn incognito_does_not_inherit_granted_notifications() {
     assert_eq!(titles, want.map(String::from).to_vec(), "registro: {log}");
 }
 
+/// Una pregunta recien aparecida no se contesta con el raton (un doble clic, o un clic que iba a
+/// otra cosa): hasta que no lleva medio segundo a la vista. El reloj lo mueve el guion.
+#[test]
+fn a_prompt_just_shown_ignores_clicks() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let port = server(ASKING.to_string());
+    let script = format!(
+        "navegar http://127.0.0.1:{port}/1\nesperar_carga\nesperar_titulo listo/1 120\nreloj 0\n\
+         js pedir()\nesperar_permiso 120\n\
+         clic_pregunta bloquear\nreloj 499\nclic_pregunta bloquear\nreloj 1\nclic_pregunta permitir\n\
+         esperar_titulo respuesta 120\ntitulo titulos.txt\nsalir\n"
+    );
+    let (titles, log) = run("recien", &script);
+    assert_eq!(titles, ["respuesta granted granted granted"].map(String::from).to_vec(), "registro: {log}");
+    assert!(!log.contains("no hay pregunta"), "{log}");
+}
+
+/// La denegacion sin preguntar de incognito solo cuenta el tiempo con la pestana a la vista: con
+/// otra delante no llega, por mucho que pase.
+#[test]
+fn an_incognito_denial_waits_for_the_tab_to_be_seen() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let port = server(ASKING.to_string());
+    let script = format!(
+        "reloj 0\ntecla ctrl+shift+n\nventana 1\nnavegar http://127.0.0.1:{port}/1\nesperar_carga\nesperar_titulo listo/1 120\n\
+         js pedir(), document.title = 'pedido'\nesperar_titulo pedido 120\n\
+         tecla ctrl+t\nreloj 10000\ntecla ctrl+w\nreloj 0\n\
+         js document.title = 'pendiente ' + Notification.permission\nesperar_titulo pendiente 120\ntitulo titulos.txt\n\
+         reloj 2000\nesperar_titulo respuesta 120\ntitulo titulos.txt\nsalir\n"
+    );
+    let (titles, log) = run("oculta", &script);
+    assert_eq!(titles, ["pendiente default", "respuesta denied denied denied"].map(String::from).to_vec(), "registro: {log}");
+}
+
 /// Irse de la pagina con una pregunta abierta: su documento no va a la cache de ida y vuelta con
 /// la promesa sin contestar, y al volver se puede pedir de nuevo.
 #[test]

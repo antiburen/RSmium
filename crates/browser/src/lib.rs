@@ -17,6 +17,8 @@ pub use rsm_profile::downloads;
 pub(crate) mod download_queue;
 pub mod identity;
 pub mod omnibox;
+pub(crate) mod permission_policy;
+pub(crate) mod question_guard;
 pub use rsm_host::idb;
 pub use rsm_host::inbox;
 pub use rsm_mediaproc::media;

@@ -228,6 +228,8 @@ pub struct Shared {
     /// Decisiones de permisos tomadas en incognito (solo `permissions`): en memoria hasta que se
     /// cierra la ultima ventana de incognito.
     pub(crate) incog_permissions: profile::Settings,
+    /// Reloj de los plazos de las preguntas y denegaciones.
+    pub(crate) clock: crate::question_guard::Clock,
 }
 
 impl Shared {
@@ -444,6 +446,7 @@ pub fn run(opts: Options, started: Instant) -> i32 {
         auto_downloads: [Vec::new(), Vec::new()],
         next_nav_gesture: None,
         incog_permissions: profile::Settings::default(),
+        clock: Default::default(),
         closed: Vec::new(),
         next_id: 0,
         scale_override: opts.scale,
@@ -886,6 +889,7 @@ impl App {
             self.waiting.forget(true);
             self.s.closed.retain(|c| !c.incognito);
             self.s.incog_permissions = Default::default();
+            self.s.auto_downloads[1].clear();
             // Su proceso de GPU tambien: la proxima sesion de incognito empieza con uno nuevo.
             self.s.procs.gpu_incognito.shutdown();
         }

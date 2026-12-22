@@ -214,7 +214,7 @@ pub struct Tab {
     /// Preguntas que esperan a que se conteste `permission`, por orden de llegada.
     pub(crate) permission_queue: VecDeque<PermissionPrompt>,
     /// Incognito: peticiones que se deniegan sin preguntar a partir de ese instante.
-    pub(crate) quiet_denials: Vec<(Instant, PermissionPrompt)>,
+    pub(crate) quiet_denials: Vec<(crate::permission_policy::VisibleDelay, PermissionPrompt)>,
     /// Espacio de direcciones (IP) de donde vino el documento: sus navegaciones lo llevan como el
     /// de quien las pide, como las de sus marcos (proteccion de red local).
     pub address_space: rsm_net::AddressSpace,

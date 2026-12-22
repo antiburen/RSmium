@@ -560,3 +560,52 @@ fn incognito_counts_automatic_downloads_apart() {
     assert_eq!(downloaded(&dir).len(), 2, "una en cada perfil");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Cerrar la ultima ventana de incognito olvida que sitios hicieron ya su descarga automatica: en
+/// la sesion siguiente, la primera vuelve a ir sin preguntar.
+#[test]
+fn a_new_incognito_session_starts_its_automatic_downloads_over() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let (port, _) = server(PAGE_ONE);
+    let visit = format!("tecla ctrl+shift+n\nventana 1\nnavegar http://127.0.0.1:{port}/\nesperar_carga\n");
+    let script = format!(
+        "{visit}esperar_titulo hecho 300\ntitulo titulos.txt\ncerrar_ventana\nventana 0\n\
+         {visit}esperar_titulo hecho 60\nesperar_descargas 1 60\ntitulo titulos.txt\nsalir\n"
+    );
+    let (dir, titles) = run("sesiones", &script, |_| {});
+    assert_eq!(titles, ["hecho", "hecho"]);
+    assert_eq!(downloaded(&dir).len(), 2, "una en cada sesion de incognito");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Una pagina que descarga dos archivos seguidos sin gesto: el segundo pregunta.
+const PAGE_TWO: &str = r#"<!doctype html><title>dos</title><script>
+const n = async (q) => +(await (await fetch('/estado?' + q)).text());
+const pause = () => new Promise(r => setTimeout(r, 20));
+(async () => {
+  const base = await n('cerradas');
+  location.href = '/dl';
+  while (await n('cerradas') <= base) await pause();
+  location.href = '/dl';
+})();
+</script>"#;
+
+/// La pregunta de descargar varios archivos tampoco se contesta con el raton recien aparecida. Con
+/// la primera descarga ya escrita, la primera pulsacion cierra su burbuja si esta abierta y la
+/// segunda ya cae en el boton.
+#[test]
+fn a_downloads_prompt_just_shown_ignores_clicks() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let (port, _) = server(PAGE_TWO);
+    let script = format!(
+        "reloj 0\nnavegar http://127.0.0.1:{port}/\nesperar_pregunta_descarga 120\nesperar_descargas 1 60\n\
+         clic_pregunta bloquear\nclic_pregunta bloquear\nreloj 500\nclic_pregunta permitir\nesperar_descargas 2 60\nsalir\n"
+    );
+    let (dir, _) = run("pregunta", &script, |_| {});
+    assert_eq!(downloaded(&dir).len(), 2, "el clic temprano no la bloqueo");
+    let _ = std::fs::remove_dir_all(&dir);
+}
