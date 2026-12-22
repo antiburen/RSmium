@@ -1,6 +1,7 @@
 //! Pintura de paginas: cada prueba pinta una pagina de 100 x 100 puntos a un pixel por punto y
 //! mira pixeles concretos. El origen de PDF esta abajo a la izquierda: el punto (x, y) cae en el
 //! pixel (x, 100 - y).
+#![forbid(unsafe_code)]
 mod common;
 
 use common::PdfWriter;

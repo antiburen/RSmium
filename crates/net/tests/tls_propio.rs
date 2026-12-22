@@ -1,6 +1,7 @@
 //! El TLS 1.3 propio a traves de `rsm-net` (`Config::own_tls13`) contra el servidor de prueba de
 //! `rsm-tls`, solo en 127.0.0.1: peticiones, errores de certificado tipados, servidores hostiles y la
 //! vuelta a Schannel solo cuando el servidor no habla TLS 1.3.
+#![forbid(unsafe_code)]
 
 use rsm_net::*;
 use rsm_sys::crypto::keys::{self as sys, Curve};

@@ -2,6 +2,7 @@
 //! `TrustedScript` y la directiva `trusted-types` de la CSP. (BotGuard, que da la atestacion del
 //! video de YouTube, crea una politica y ejecuta su programa con `eval(policy.createScript(...))`:
 //! sin esto el servidor deja de mandar video al minuto.)
+#![forbid(unsafe_code)]
 
 mod common;
 use common::*;

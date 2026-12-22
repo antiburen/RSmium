@@ -284,10 +284,16 @@ fn chunked_trailers_and_gzip() {
     assert_eq!(srv.conns.load(Ordering::SeqCst), 1);
 }
 
+/// Datos de prueba de rsm-codec, leidos al ejecutar.
+fn codec_data(name: &str) -> Vec<u8> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../codec/tests/data").join(name);
+    std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
 #[test]
 fn zstd_bodies() {
     // Trama de libzstd (nivel 19, con suma) y bomba de bloques RLE de 128 KiB (4 bytes cada uno).
-    let zst = include_bytes!("../../codec/tests/data/text1.l19.zst");
+    let zst = codec_data("text1.l19.zst");
     let mut bomb = vec![0x28, 0xb5, 0x2f, 0xfd, 0x00, 0x58];
     for i in 0..4096u32 {
         let h = (128u32 << 10) << 3 | 1 << 1 | u32::from(i == 4095);
@@ -301,7 +307,7 @@ fn zstd_bodies() {
     let c = Client::new(Config { max_body_bytes: 4 << 20, ..Config::default() }).unwrap();
     c.allow_http("127.0.0.1");
     let (_, body, _) = c.fetch(Request::get(srv.url("/t"))).collect().unwrap();
-    assert_eq!(body, include_bytes!("../../codec/tests/data/text1.raw"));
+    assert_eq!(body, codec_data("text1.raw"));
     let e = c.fetch(Request::get(srv.url("/bomb"))).collect().unwrap_err();
     assert!(matches!(e, NetError::TooLarge(_)), "{e:?}");
 }

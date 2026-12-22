@@ -1,6 +1,7 @@
 //! Una prueba por cada limite de la pintura (F2) y por cada arreglo de la tercera revision de
 //! seguridad: con el limite o el cobro, la prueba pasa; sin el, falla. Las paginas miden 100 x 100
 //! puntos y se pintan a un pixel por punto salvo que se diga otra cosa.
+#![forbid(unsafe_code)]
 mod common;
 
 use common::PdfWriter;

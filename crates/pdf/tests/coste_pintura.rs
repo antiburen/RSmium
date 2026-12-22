@@ -2,6 +2,7 @@
 //! de unos 10 ns medidos en release), para que el peor caso por pagina con el tope de pasos quede
 //! en uno o dos segundos. Cada prueba fija el valor medido y comprueba que se cobra: sin el cobro,
 //! falla. Las paginas miden 100 x 100 puntos.
+#![forbid(unsafe_code)]
 mod common;
 
 use common::PdfWriter;

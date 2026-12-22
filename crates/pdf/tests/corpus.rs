@@ -6,6 +6,7 @@
 //! `contrasena_correcta` (los cifrados de contrasena conocida, que la norma obliga a abrir con ella) y
 //! `pintados` (documentos cuyas primeras paginas se pintan sin error, a escala 1 y rasterizadas;
 //! `RSM_PDF_ESCALA` cambia la escala).
+#![forbid(unsafe_code)]
 
 mod common;
 

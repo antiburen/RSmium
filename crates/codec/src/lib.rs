@@ -11,7 +11,6 @@
 //! como en Chrome).
 #![forbid(unsafe_code)]
 #![doc(test(attr(forbid(unsafe_code))))]
-
 #![allow(
     clippy::needless_range_loop,
     clippy::collapsible_if,

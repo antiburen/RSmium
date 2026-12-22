@@ -8,6 +8,8 @@
 //! Fases (ver `docs/estado/pdf.md`): F0 lexico, limites y arneses; F1 objetos, xref y filtros;
 //! F2 pintura; F3 visor; F4 texto; F5 impresion. JavaScript de PDF: fuera de v1 (punto de extension
 //! apuntado en `docs/estado/pdf.md`, sin codigo).
+#![forbid(unsafe_code)]
+#![doc(test(attr(forbid(unsafe_code))))]
 
 pub mod color;
 pub mod content;

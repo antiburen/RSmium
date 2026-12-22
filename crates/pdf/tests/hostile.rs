@@ -2,6 +2,7 @@
 //! clasica, stream de xref con object streams y cifrados) y, si se da `RSM_PDFJS_DIR`, sobre una
 //! muestra del corpus de pdf.js, que tambien se pinta. `RSM_FUZZ_ITERS` sube las iteraciones. Cada
 //! caso debe terminar sin panico y dentro de su presupuesto (lo comprueba `walk`).
+#![forbid(unsafe_code)]
 
 mod common;
 

@@ -10,6 +10,7 @@
 //! use otra implementacion; si ademas marca una rebaja, [`Error::Downgrade`], que nunca se reintenta.
 //! Sin 0-RTT y, de momento, sin reanudacion.
 #![forbid(unsafe_code)]
+#![doc(test(attr(forbid(unsafe_code))))]
 
 mod client;
 mod codec;

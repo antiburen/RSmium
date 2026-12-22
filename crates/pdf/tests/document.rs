@@ -1,5 +1,6 @@
 //! Documentos completos generados aqui: tablas clasicas y streams de xref, object streams,
 //! actualizaciones incrementales, reparacion, ciclos, limites y los tres tipos de cifrado.
+#![forbid(unsafe_code)]
 
 mod common;
 

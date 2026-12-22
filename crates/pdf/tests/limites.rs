@@ -1,5 +1,6 @@
 //! Una prueba dirigida por cada limite contra entradas hostiles: con `Limits` pequenos, el limite
 //! salta; sin el, la prueba falla. Incluye las regresiones de la revision de seguridad de la F1.
+#![forbid(unsafe_code)]
 mod common;
 
 use common::PdfWriter;

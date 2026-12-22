@@ -2,6 +2,7 @@
 //! el servidor de prueba de `rsm-tls` en 127.0.0.1: su CA no es de confianza, asi que el error tiene
 //! que ser `UntrustedRoot`, con los datos de la hoja. Va en su propio binario porque el verificador
 //! de pruebas es global.
+#![forbid(unsafe_code)]
 
 use rsm_net::*;
 use rsm_sys::crypto::keys::{self as sys, Curve};
