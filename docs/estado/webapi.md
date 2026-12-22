@@ -132,9 +132,14 @@ compone sobre el lienzo; la página pinta la instantánea del lienzo sin copiarl
   stackoverflow.com la verificación de Cloudflare ya no falla con `undefined is not a constructor`: ahora pide
   `contentWindow.eval` de un iframe (`Cannot read properties of null (reading 'eval')`), que necesita iframes con documento.
 
-Flujos: `ReadableStream` (sin flujos de bytes ni lectores BYOB), `WritableStream`, `TransformStream`,
-`TextDecoderStream`, `TextEncoderStream`, `pipeTo` (con `signal` y `prevent*`), `pipeThrough` y `tee`. La
-contrapresión es mínima: cada escritura espera a la anterior, `ready` no espera y no se usan las estrategias de cola.
+Flujos (`rsm-webapi-streams`, escritos en JavaScript): `ReadableStream` (también de bytes, con lectores BYOB),
+`WritableStream`, `TransformStream`, estrategias de colas, contrapresión, `pipeTo`/`pipeThrough` (con sus opciones y
+`signal`), `tee`, iteración asíncrona, `TextEncoderStream`, `TextDecoderStream`, `CompressionStream` y
+`DecompressionStream` (`deflate`, `deflate-raw`, `gzip`; sin `brotli`, como Chrome 159) y transferencia por
+`postMessage` (ventana, puerto y worker). Límites: la compresión sale entera al cerrar (la descompresión, trozo a trozo),
+con tope de 256 MiB; `structuredClone` no transfiere flujos; sin `ReadableStream.from` (Chrome 159 no lo tiene); llamar
+al constructor sin `new` da el mensaje del motor, no el de Chrome. web-platform-tests de `streams`, `compression`,
+`encoding/streams`, cuerpos de `fetch` y `FileAPI/blob`: 4 700 de 5 555 subpruebas (antes 2 237 de 5 454).
 El cuerpo de `Response` y `Request` sigue el estándar: mirar `body` no lo gasta (`bodyUsed` solo cambia al leer o cancelar el
 flujo), `clone()` lo bifurca y `text()`, `json()`... lo leen entero aunque la página ya tomara `body`. YouTube clona así la
 respuesta de `get_watch`; antes fallaba y la página del vídeo salía como «Conéctate a Internet».

@@ -193,7 +193,7 @@ const MapC = Map, mapGet = Map.prototype.get, mapSet = Map.prototype.set, mapHas
 const SetC = Set, setAdd = Set.prototype.add, setForEach = Set.prototype.forEach;
 const DateC = Date, dateValue = Date.prototype.valueOf, RegExpC = RegExp, reSource = gopd(RegExp.prototype, 'source').get, reFlags = gopd(RegExp.prototype, 'flags').get;
 const BooleanC = Boolean, NumberC = Number, StringC = String, BigIntC = BigInt, ErrorC = Error;
-const boolValue = Boolean.prototype.valueOf, numValue = Number.prototype.valueOf, strValue = String.prototype.valueOf, bigValue = BigInt.prototype.valueOf;
+const DomError = DOMException, boolValue = Boolean.prototype.valueOf, numValue = Number.prototype.valueOf, strValue = String.prototype.valueOf, bigValue = BigInt.prototype.valueOf;
 const TA = O.getPrototypeOf(Uint8Array), taBuf = gopd(TA.prototype, 'buffer').get, taOff = gopd(TA.prototype, 'byteOffset').get, taLength = gopd(TA.prototype, 'length').get, taTag = gopd(TA.prototype, Symbol.toStringTag).get;
 const DV = DataView, dvBuf = gopd(DataView.prototype, 'buffer').get, dvOff = gopd(DataView.prototype, 'byteOffset').get, dvLen = gopd(DataView.prototype, 'byteLength').get;
 const ctors = { __proto__: null, Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array, Float32Array, Float64Array, BigInt64Array, BigUint64Array };
@@ -202,8 +202,9 @@ const typed = { __proto__: null };
 for (const n in ctors) typed['[object ' + n + ']'] = true;
 function push(a, v) { defProp(a, a.length, { __proto__: null, value: v, writable: true, enumerable: true, configurable: true }); }
 let kindOf = null, fail = null;
-function ser(v, transfer) {
-  const out = [], memo = new MapC(), tset = new MapC(), tl = [];
+// `streams`: lo que sabe transferir flujos (su area), o `undefined`.
+function ser(v, transfer, streams) {
+  const out = [], memo = new MapC(), tset = new MapC(), sset = new MapC(), tl = [];
   let n = 0, count = 0;
   if (transfer !== undefined && transfer !== null) {
     const list = apply(from, ArrayC, [transfer]);
@@ -214,6 +215,9 @@ function ser(v, transfer) {
       const k = tt === '' ? -1 : tt === '[object ArrayBuffer]' ? 0 : kindOf(t);
       if (k !== 0 && k !== 2 && k !== 4 && k !== 5) throw fail('Value at index ' + i + ' does not have a transferable type.');
       if (apply(mapHas, tset, [t])) throw fail('Value at index ' + i + ' is a duplicate of an earlier value.');
+      const s = k === 0 && tt !== '[object ArrayBuffer]' && streams !== undefined ? streams.kind(t) : 0;
+      if (s < 0) throw fail('A locked stream cannot be transferred.');
+      if (s > 0) apply(mapSet, sset, [t, true]);
       apply(mapSet, tset, [t, true]);
       push(tl, t);
     }
@@ -231,7 +235,16 @@ function ser(v, transfer) {
     if (t === 'function') throw fail('function could not be cloned.');
     if (apply(mapHas, memo, [x])) { push(out, 7); push(out, apply(mapGet, memo, [x])); return; }
     apply(mapSet, memo, [x, n++]);
+    // Un flujo viaja como su forma y sus puertos (31: puerto que no sale en `event.ports`).
+    if (apply(mapHas, sset, [x])) {
+      const r = streams.export(x);
+      push(out, 30); push(out, r[0]);
+      for (let i = 1; i < r.length; i++) { push(out, 31); push(out, r[i]); }
+      return;
+    }
     const hk = kindOf(x);
+    // Un `DOMException` es un objeto del anfitrion que se serializa como sus datos.
+    if (hk < 0 && tag(x) === '[object DOMException]') { push(out, 29); push(out, x.name); push(out, x.message); return; }
     if (hk > 0) {
       const tr = apply(mapHas, tset, [x]);
       if ((hk === 2 || hk === 5) && !tr) throw fail('An object could not be cloned because it was not transferred.');
@@ -283,10 +296,10 @@ function ser(v, transfer) {
   };
   go(v, 0);
   // Los objetos transferidos que no estan en el valor viajan igual (`event.ports`).
-  for (let i = 0; i < tl.length; i++) { const t = tl[i]; if (tag(t) !== '[object ArrayBuffer]' && !apply(mapHas, memo, [t])) { push(out, 26); push(out, t); } }
+  for (let i = 0; i < tl.length; i++) { const t = tl[i]; if (tag(t) !== '[object ArrayBuffer]' && !apply(mapHas, memo, [t]) && !apply(mapHas, sset, [t])) { push(out, 26); push(out, t); } }
   return [out, tl];
 }
-function deser(a) {
+function deser(a, streams) {
   let i = 0;
   const objs = [];
   const rd = () => a[i++];
@@ -309,6 +322,12 @@ function deser(a) {
       case 12: return reg(new DateC(rd()));
       case 13: { const s = rd(), f = rd(); return reg(new RegExpC(s, f)); }
       case 14: case 22: case 25: case 26: case 27: case 28: return reg(rd());
+      case 29: { const name = rd(), msg = rd(); return reg(new DomError(msg, name)); }
+      case 30: {
+        const slot = objs.length; push(objs, null); const kind = rd(), ports = [];
+        for (let j = kind === 3 ? 2 : 1; j > 0; j--) { rd(); push(ports, rd()); }
+        const o = streams.import(kind, ports); objs[slot] = o; return o;
+      }
       case 15: { const slot = objs.length; push(objs, null); const name = rd(); const b = go(depth + 1); const off = rd(), len = rd(); const C = ctors[name]; if (!C) throw fail('Malformed message.'); const o = new C(b, off, len); objs[slot] = o; return o; }
       case 16: { const slot = objs.length; push(objs, null); const b = go(depth + 1); const off = rd(), len = rd(); const o = new DV(b, off, len); objs[slot] = o; return o; }
       case 17: { const m = reg(new MapC()); const c = rd(); for (let j = 0; j < c; j++) { const k = go(depth + 1); const v = go(depth + 1); apply(mapSet, m, [k, v]); } return m; }
@@ -359,7 +378,8 @@ fn kind_of(cx: &Cx, rt: &Runtime, v: Value) -> i32 {
 #[doc(hidden)] // interno de rsm-webapi
 pub fn serialize(cx: &Cx, rt: &mut Runtime, v: Value, transfer: Value) -> Res<Vec<Item>> {
     let f = cx.misc(rt, "wSer");
-    let r = call(cx, rt, f, Value::UNDEFINED, &[v, transfer])?;
+    let streams = cx.misc(rt, "streamTransfer");
+    let r = call(cx, rt, f, Value::UNDEFINED, &[v, transfer, streams])?;
     let keep = rt.root(r);
     let flat = rt.get_index(r, 0).map_err(|e| cx.jerr(e))?;
     let tl = rt.get_index(r, 1).map_err(|e| cx.jerr(e))?;
@@ -393,7 +413,7 @@ pub fn serialize(cx: &Cx, rt: &mut Runtime, v: Value, transfer: Value) -> Res<Ve
                         moved.push((items.len(), i));
                         Item::Bytes(Vec::new())
                     }
-                    22 | 26 => Item::Host(host_item(cx, rt, x, tag == 26)?),
+                    22 | 26 | 31 => Item::Host(host_item(cx, rt, x, tag != 22)?),
                     27 => match rt.shared_memory_of(x) {
                         Some(m) => Item::Host(HostItem::SharedBuffer(m)),
                         None => return Err(dom_err(cx, rt, "DataCloneError", "The object could not be cloned.")),
@@ -531,6 +551,7 @@ fn transfer_port(cx: &Cx, rt: &mut Runtime, v: Value, d: u64) -> Res<HostItem> {
     }
     let r = cx.wk.ports.borrow_mut().remove(&id);
     drop(r);
+    cx.wk.transit.borrow_mut().insert(id, Vec::new());
     Ok(HostItem::Port { id, peer, pending })
 }
 
@@ -540,8 +561,11 @@ pub fn deserialize_ports(cx: &Cx, rt: &mut Runtime, items: Vec<Item>) -> Res<(Va
     let (mut ports, mut err) = (Vec::new(), None);
     let arr = rt.array(&[])?;
     let keep = rt.root(arr);
+    // El puerto que sigue a la etiqueta 31 es de un flujo transferido: no sale en `event.ports`.
+    let mut internal = false;
     // Un fallo (sin memoria) no corta el bucle: los puertos transferidos se adoptan igual.
     for (i, it) in items.into_iter().enumerate() {
+        let hidden = std::mem::replace(&mut internal, matches!(it, Item::Num(t) if t == 31.0));
         let v = (|| -> Res<Value> {
             Ok(match it {
                 Item::Undef => Value::UNDEFINED,
@@ -561,7 +585,8 @@ pub fn deserialize_ports(cx: &Cx, rt: &mut Runtime, items: Vec<Item>) -> Res<(Va
                 }
                 Item::Host(HostItem::Port { id, peer, pending }) => {
                     let mut queue = Vec::with_capacity(pending.len());
-                    for items in pending {
+                    let held = cx.wk.transit.borrow_mut().remove(&id).unwrap_or_default();
+                    for items in pending.into_iter().chain(held) {
                         let (v, held) = deserialize_ports(cx, rt, items)?;
                         queue.push((rt.root(v), held.iter().map(|p| rt.root(*p)).collect()));
                     }
@@ -570,7 +595,9 @@ pub fn deserialize_ports(cx: &Cx, rt: &mut Runtime, items: Vec<Item>) -> Res<(Va
                     let o = cx.new_obj(rt, c, ObjData::Port(Box::new(pd)))?;
                     let r = rt.root(o);
                     cx.wk.ports.borrow_mut().insert(id, r);
-                    ports.push(o);
+                    if !hidden {
+                        ports.push(o);
+                    }
                     o
                 }
             })
@@ -582,7 +609,8 @@ pub fn deserialize_ports(cx: &Cx, rt: &mut Runtime, items: Vec<Item>) -> Res<(Va
         return Err(e);
     }
     let f = cx.misc(rt, "wDeser");
-    let r = call(cx, rt, f, Value::UNDEFINED, &[arr]);
+    let streams = cx.misc(rt, "streamTransfer");
+    let r = call(cx, rt, f, Value::UNDEFINED, &[arr, streams]);
     drop(keep);
     Ok((r?, ports))
 }
@@ -634,10 +662,10 @@ fn route_port(cx: &Cx, from: u32, target: u64, items: Vec<Item>, size: usize) {
         let here = cx.wk.ports.borrow().contains_key(&target);
         match slot.as_mut() {
             // Sin workers, los puertos son todos de esta ventana.
-            None if !here => return,
+            None if !here => return hold_in_transit(cx, target, items),
             None => {}
             Some(p) => {
-                let Some(dest) = p.owners.get(&target).copied().or(here.then_some(0)) else { return };
+                let Some(dest) = p.owners.get(&target).copied().or(here.then_some(0)) else { return hold_in_transit(cx, target, items) };
                 for (id, peer) in port_ids(&items) {
                     p.owners.insert(id, dest);
                     p.owners.entry(peer).or_insert(from);
@@ -655,6 +683,16 @@ fn route_port(cx: &Cx, from: u32, target: u64, items: Vec<Item>, size: usize) {
     }
     queue_port_incoming(cx, target, items);
 }
+
+/// Mensaje para un puerto que aun viaja dentro de otro (`postMessage` a la propia ventana): se
+/// entregara con el. Si el puerto no viene hacia aqui, se descarta.
+fn hold_in_transit(cx: &Cx, target: u64, items: Vec<Item>) {
+    if let Some(held) = cx.wk.transit.borrow_mut().get_mut(&target).filter(|h| h.len() < MAX_HELD_MESSAGES) {
+        held.push(items);
+    }
+}
+
+const MAX_HELD_MESSAGES: usize = 4096;
 
 /// Encola la entrega de un mensaje a un puerto de este hilo.
 fn queue_port_incoming(cx: &Cx, target: u64, items: Vec<Item>) {
@@ -996,6 +1034,8 @@ pub struct Workers {
     /// Puertos de este hilo cuyo otro extremo esta (o estuvo) en otro, por identificador.
     pub ports: RefCell<HashMap<u64, Rooted>>,
     next_port: Cell<u64>,
+    /// Puertos que van dentro de un mensaje sin entregar, con lo que les llega mientras tanto.
+    transit: RefCell<HashMap<u64, Vec<Vec<Item>>>>,
     /// Presupuesto que comparte con los demas documentos de su pagina.
     pub budget: RefCell<PageBudget>,
     /// Puertos que ahora estan en otra ventana: lo que se les mande sale por el integrador.
@@ -2041,10 +2081,24 @@ const WORKER_GLOBALS: &[&str] = &[
     "Origin",
     "FormData",
     "TextEncoder",
-    "TextDecoder",
+    "ByteLengthQueuingStrategy",
+    "CompressionStream",
+    "CountQueuingStrategy",
+    "DecompressionStream",
+    "ReadableByteStreamController",
     "ReadableStream",
-    "ReadableStreamDefaultReader",
+    "ReadableStreamBYOBReader",
+    "ReadableStreamBYOBRequest",
     "ReadableStreamDefaultController",
+    "ReadableStreamDefaultReader",
+    "TextDecoderStream",
+    "TextEncoderStream",
+    "TransformStream",
+    "TransformStreamDefaultController",
+    "WritableStream",
+    "WritableStreamDefaultController",
+    "WritableStreamDefaultWriter",
+    "TextDecoder",
     "Headers",
     "Request",
     "Response",

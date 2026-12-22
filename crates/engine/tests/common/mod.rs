@@ -415,8 +415,8 @@ impl Test {
         Self::sized(W, H, 1.0)
     }
 
-    pub fn sized(width: u32, height: u32, scale: f32) -> Test {
-        let o = PageOptions {
+    fn options(width: u32, height: u32, scale: f32) -> PageOptions {
+        PageOptions {
             fonts: fonts(),
             width,
             height,
@@ -427,7 +427,18 @@ impl Test {
             reduced_motion: false,
             composited: false,
             waker: Arc::new(|| {}),
-        };
+        }
+    }
+
+    /// La misma prueba con el reloj de verdad: el tiempo pasa dentro de una tarea, como en un
+    /// navegador (hay pruebas de WPT que esperan en bucle a que pase). Antes de cargar nada.
+    pub fn real_clock(mut self) -> Test {
+        self.page = Page::new(Self::options(W, H, 1.0));
+        self
+    }
+
+    pub fn sized(width: u32, height: u32, scale: f32) -> Test {
+        let o = Self::options(width, height, scale);
         // Reloj manual: la pagina ve solo el tiempo que marca `tick` (regla 9), no lo que tarda la
         // maquina entre medias.
         let now = Instant::now();

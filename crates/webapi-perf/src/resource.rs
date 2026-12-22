@@ -165,7 +165,8 @@ pub fn finished(cx: &Cx, rt: &mut Runtime, id: RequestId, ok: bool) -> Res<()> {
     let end = if ok { cx.slot_get(rt, p, "responseEnd")?.as_number() } else { None };
     let end = end.unwrap_or_else(|| coarse_now(cx).max(start));
     cx.slot_set(rt, e, "responseEnd", Value::number(end))?;
-    cx.slot_set(rt, e, "duration", Value::number(coarse(end - start)))?;
+    // Como Chrome, la resta exacta: `duration === responseEnd - startTime`.
+    cx.slot_set(rt, e, "duration", Value::number(end - start))?;
     if ok {
         let mut keys: Vec<&str> = MARK_NAMES.to_vec();
         keys.extend(["nextHopProtocol", "deliveryType", "responseStatus", "transferSize", "encodedBodySize", "decodedBodySize"]);

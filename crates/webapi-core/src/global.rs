@@ -108,7 +108,7 @@ const tag = v => apply(toStr, v, []);
 class B { constructor(o) { return o; } }
 class S extends B { #s; constructor(o, s) { super(o); this.#s = s; } static g(o) { return #s in o ? o.#s : undefined; } }
 function push(a, v) { defProp(a, a.length, { __proto__: null, value: v, writable: true, enumerable: true, configurable: true }); }
-let cloneError = null;
+let cloneError = null, DomError = null;
 function dce(msg) { return cloneError ? cloneError(msg) : new TypeError(msg); }
 function clone(v, transfer, storage) {
   const memo = new MapC();
@@ -144,6 +144,7 @@ function clone(v, transfer, storage) {
       case '[object DataView]': { const b = go(apply(dvBuf, x, []), depth + 1); out = new DV(b, apply(dvOff, x, []), apply(dvLen, x, [])); break; }
       case '[object Map]': out = new MapC(); apply(mapSet, memo, [x, out]); apply(mapForEach, x, [(val, key) => apply(mapSet, out, [go(key, depth + 1), go(val, depth + 1)])]); return out;
       case '[object Set]': out = new SetC(); apply(mapSet, memo, [x, out]); apply(setForEach, x, [val => apply(setAdd, out, [go(val, depth + 1)])]); return out;
+      case '[object DOMException]': out = new DomError(x.message, x.name); break;
       case '[object Error]': {
         const name = StringC(x.name);
         const C = errors[name] || ErrorC;
@@ -252,7 +253,7 @@ return {
   copyBytes: (dst, src) => { apply(taSet, new U8(apply(taBuf, dst, []), apply(taOff, dst, []), apply(taLen, dst, [])), [new U8(src)]); },
   inspect: v => inspect(v, 0),
   clone,
-  setCloneHooks: (err, host, det, copy, nodet) => { cloneError = err; isHost = host; detach = det; cloneHost = copy; noDetach = nodet; },
+  setCloneHooks: (err, host, det, copy, nodet) => { cloneError = err; isHost = host; detach = det; cloneHost = copy; noDetach = nodet; DomError = DOMException; },
   bufferLen: b => apply(abLen, b, []),
 };
 })()"#;

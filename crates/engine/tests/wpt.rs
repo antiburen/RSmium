@@ -185,7 +185,7 @@ fn serve(t: &mut Test, server: &wptserve::Server, served: &mut Served) -> usize 
 }
 
 fn run_one(root: &Path, url_path: &str, html: Option<&str>, extra: &[(String, String)]) -> (usize, usize, String) {
-    let mut t = Test::scripted();
+    let mut t = Test::scripted().real_clock();
     // Las pruebas `.https.` se cargan en un origen seguro, como en wptserve.
     let origin = if url_path.contains(".https.") { ORIGIN.replace("http:", "https:") } else { ORIGIN.to_string() };
     let server = wptserve::Server::new(root);
@@ -233,6 +233,7 @@ fn run_one(root: &Path, url_path: &str, html: Option<&str>, extra: &[(String, St
     // ninguna subprueba; entonces se le dice al arnes que se acabo el tiempo, como hace el de WPT.
     let (mut last, mut since) = (String::new(), Instant::now());
     let mut i = 0usize;
+    let mut ahead = Duration::ZERO;
     let mut stop_at = None;
     while !done(&mut t) {
         if stop_at.is_some_and(|s| i >= s) {
@@ -241,7 +242,11 @@ fn run_one(root: &Path, url_path: &str, html: Option<&str>, extra: &[(String, St
         serve(&mut t, &server, &mut served);
         serve_clicks(&mut t);
         serve_fullscreen(&mut t);
-        t.tick(if i < 100 { 10 } else { 100 });
+        // El reloj de la pagina es el de verdad mas los saltos simulados: nunca va hacia atras.
+        let step = if i < 100 { 10 } else { 100 };
+        t.now = Instant::now() + ahead;
+        ahead += Duration::from_millis(step);
+        t.tick(step);
         if i.is_multiple_of(10) {
             t.paint();
             let now = finished(&mut t);

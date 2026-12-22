@@ -1113,6 +1113,7 @@ const AREAS: crate::areas::Areas = crate::areas::Areas {
     perf_register: rsm_webapi_perf::timeline::register,
     perf_register_observers: rsm_webapi_perf::register_observers,
     perf_install: rsm_webapi_perf::install,
+    streams_install: rsm_webapi_streams::install,
     perf_request: rsm_webapi_perf::resource::request,
     csp_violation: crate::violation::fire,
     fonts_install: rsm_webapi_fonts::install,

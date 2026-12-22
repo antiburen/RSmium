@@ -695,6 +695,9 @@ impl Page {
     pub fn input(&mut self, host: &mut dyn Host, event: &InputEvent) {
         if let Some(d) = &mut self.doc {
             d.handle_input(host, event);
+            if matches!(event, InputEvent::MouseDown { .. } | InputEvent::KeyDown { .. } | InputEvent::Wheel { .. }) {
+                d.watch.settled = true;
+            }
             if d.dom.scripted() {
                 d.input_waiting = true;
                 host.request_frame();
@@ -706,6 +709,7 @@ impl Page {
     /// La rueda ya la atendio el compositor: la pagina solo avisa a sus scripts.
     pub fn wheel_seen(&mut self, host: &mut dyn Host, event: &InputEvent) {
         if let Some(d) = &mut self.doc {
+            d.watch.settled = true;
             d.wheel_seen(event);
         }
         self.sync(host);
@@ -949,6 +953,7 @@ impl Page {
         if let Some(d) = &mut self.doc
             && d.view.follow(d.dom.doc(), to, serial)
         {
+            d.watch.settled = true;
             // Los observadores, `scroll` y lo que hay bajo el raton van en el proximo `tick`.
             d.moved = true;
             host.request_frame();

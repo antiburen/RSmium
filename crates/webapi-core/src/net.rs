@@ -406,8 +406,7 @@ fn taken_stream(cx: &Cx, rt: &mut Runtime, this: Value) -> Res<Option<(Value, bo
     if !s.is_object() {
         return Ok(None);
     }
-    let locked = cx.slot_get(rt, s, "reader")?.is_object();
-    let disturbed = cx.slot_get(rt, s, "disturbed")? == Value::TRUE;
+    let (locked, disturbed) = data::stream_usage(cx, rt, s)?;
     Ok(Some((s, locked || disturbed)))
 }
 
@@ -486,7 +485,7 @@ fn body_mixin(c: Cls) -> Cls {
         .getter("bodyUsed", |cx, rt, call| {
             let d = cx.obj_data(rt, call.this).and_then(|d| body_of(cx, d));
             let s = cx.slot_get(rt, call.this, "stream")?;
-            let disturbed = s.is_object() && cx.slot_get(rt, s, "disturbed")? == Value::TRUE;
+            let disturbed = s.is_object() && data::stream_usage(cx, rt, s)?.1;
             boolean(d.is_some_and(|x| x.1) || disturbed)
         })
         .getter("body", |cx, rt, call| {

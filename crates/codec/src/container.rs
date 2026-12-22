@@ -82,6 +82,8 @@ pub struct Decoder {
     piece: u64,
     /// La ultima llamada se paro con la pieza llena.
     more: bool,
+    /// Ver [`Decoder::trailing`].
+    trailing: bool,
     /// Trabajo de tablas del hilo al crearlo.
     work0: u64,
 }
@@ -117,6 +119,7 @@ impl Decoder {
             err: None,
             piece: u64::MAX,
             more: false,
+            trailing: false,
             work0: crate::huff::table_work(),
         };
         if kind == Kind::Brotli {
@@ -132,6 +135,11 @@ impl Decoder {
     /// Bytes de salida producidos hasta ahora.
     pub fn total_out(&self) -> u64 {
         self.win.total()
+    }
+
+    /// Llego entrada despues del final del flujo (que se ignora).
+    pub fn trailing(&self) -> bool {
+        self.trailing
     }
 
     /// Limita la salida de cada llamada a `feed` o `finish` a unos `bytes` (se pasa como mucho
@@ -176,6 +184,7 @@ impl Decoder {
         }
         self.more = false;
         if self.phase == Phase::Done {
+            self.trailing |= !input.is_empty();
             return Ok(Status::Done);
         }
         self.win.set_stop(self.win.total().saturating_add(self.piece));
@@ -286,7 +295,10 @@ impl Decoder {
         loop {
             let rest = &data[pos..];
             match self.phase {
-                Phase::Done => return Ok(Exit::Done),
+                Phase::Done => {
+                    self.trailing |= !rest.is_empty();
+                    return Ok(Exit::Done);
+                }
                 Phase::Header => {
                     let n = match self.parse_header(rest) {
                         Ok(n) => n,

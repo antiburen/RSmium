@@ -362,6 +362,8 @@ pub(crate) struct View {
     script_flush: bool,
     /// Cuenta los cambios de estilo, para las caches de pintura.
     pub style_gen: u64,
+    /// Cuenta los cambios de desplazamiento (del documento o de una caja).
+    pub scrolls: u64,
     /// Elementos restilados desde que se buscaron las imagenes de los estilos; `None`: hay que
     /// mirarlos todos (al empezar, tras una pasada completa o si son demasiados).
     images_due: Option<Vec<NodeId>>,
@@ -460,6 +462,7 @@ impl View {
             next_face_key: 0,
             script_flush: false,
             style_gen: 0,
+            scrolls: 0,
             images_due: None,
             images_checked: 0,
             svg_hidden: ((u64::MAX, 0), Default::default()),
@@ -1270,6 +1273,7 @@ impl View {
             (x, y) = (x.min((m.max_left * s).floor() / s), y.min((m.max_top * s).floor() / s));
         }
         let at = self.layout.set_scroll(n, x, y);
+        self.scrolls += 1;
         let moved = at != (m.left, m.top);
         if root && self.env.composited {
             self.canvas.order((at.0 * s, at.1 * s), None);
