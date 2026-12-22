@@ -629,7 +629,7 @@ impl Inner {
         let p = Arc::new(Process { id, process, chan, idle: Mutex::new(None), dead: AtomicBool::new(false) });
         let limits =
             crate::startup::Limits { stall: self.cfg.start_stall.unwrap_or(START_STALL), cpu_limit: self.cfg.start_cpu_limit.unwrap_or(START_CPU_LIMIT) };
-        let (got, waited) = crate::startup::wait(&rx, &p.process, 1, limits);
+        let (got, waited) = crate::startup::wait(&rx, &p.process, 1, limits, &|| true);
         match got.first() {
             Some(FromMedia::Hello { version }) if *version == rsm_protocol::media::MEDIA_PROTOCOL_VERSION => Ok((p, rx)),
             _ => {
