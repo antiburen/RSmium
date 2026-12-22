@@ -226,8 +226,8 @@ pub(crate) struct Ui {
     pub visited: HashSet<NodeId>,
     pub caret_on: bool,
     /// Dialogos modales y popovers abiertos (`:modal`, `:popover-open`; capa superior), segun
-    /// los scripts.
-    pub layer: HashMap<NodeId, StateFlags>,
+    /// los scripts, con el numero de su ultima entrada.
+    pub layer: HashMap<NodeId, (StateFlags, u32)>,
     /// Elementos a pantalla completa, en orden de entrada.
     pub fullscreen: Vec<NodeId>,
     /// Cuando entro en la capa superior cada elemento que esta en ella (dialogo modal, popover
@@ -265,8 +265,8 @@ impl ElementState for State<'_> {
         on(ui.active.contains(&n), StateFlags::ACTIVE);
         on(ui.target == Some(n), StateFlags::TARGET);
         on(ui.visited.contains(&n), StateFlags::VISITED);
-        if let Some(&l) = ui.layer.get(&n) {
-            on(true, l);
+        if let Some(&(flags, _)) = ui.layer.get(&n) {
+            on(true, flags);
         }
         on(ui.fullscreen.contains(&n), StateFlags::FULLSCREEN | StateFlags::MODAL);
         on(self.within.contains(&n), StateFlags::FOCUS_WITHIN);
@@ -879,10 +879,11 @@ impl View {
 
     /// Cambio el estado de un control: sus pseudoclases pueden ser otras.
     /// Los scripts abrieron o cerraron `n` como dialogo modal o popover: `flags` son los de
-    /// `:modal` y `:popover-open` que tiene ahora.
-    pub fn layer_changed(&mut self, doc: &Document, n: NodeId, flags: StateFlags) {
-        let old = self.ui.layer.get(&n).copied().unwrap_or(StateFlags::NONE);
-        if old == flags {
+    /// `:modal` y `:popover-open` que tiene ahora, y `entry` el numero de su ultima entrada:
+    /// cerrado y vuelto a abrir en la misma tarea queda encima, aunque los indicadores no cambien.
+    pub fn layer_changed(&mut self, doc: &Document, n: NodeId, flags: StateFlags, entry: u32) {
+        let old = self.ui.layer.get(&n).copied();
+        if old.map_or(flags == StateFlags::NONE, |o| o == (flags, entry)) {
             return;
         }
         if flags == StateFlags::NONE {
@@ -891,8 +892,8 @@ impl View {
                 self.ui.layer_order.remove(&n);
             }
         } else {
-            self.ui.layer.insert(n, flags);
-            if old == StateFlags::NONE {
+            self.ui.layer.insert(n, (flags, entry));
+            if old.is_none_or(|o| o.1 != entry) {
                 self.ui.enter_layer(n);
             }
         }

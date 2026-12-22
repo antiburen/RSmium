@@ -1,5 +1,5 @@
 use super::*;
-use rsm_cache_wire::{BatchOp, Call, Failure, Mode, Options, Outcome, Reply, Request, Response, ResponseType, Target};
+use rsm_cache_wire::{BatchOp, Call, Failure, MARK_EMBEDDABLE, MARK_NO_CREDENTIALS, Mode, Options, Outcome, Reply, Request, Response, ResponseType, Target};
 use rsm_idb::engine::{Client, OriginKey};
 use rsm_idb::tlv::Item;
 
@@ -1132,4 +1132,55 @@ fn tope_de_entradas() {
     assert_eq!(t.put(c, &p, h, "https://a.example/otra", b""), Outcome::Failed(Failure::Quota));
     // Sustituir una no anade ninguna.
     assert_eq!(t.put(c, &p, h, "https://a.example/0-0", b""), Outcome::Batch(vec![true]));
+}
+
+/// Una opaca guardada por un documento sin COEP solo llega a quien su politica admita: con
+/// `require-corp`, si su CORP la deja incrustar; con `credentialless`, tambien si se pidio sin
+/// credenciales. Si no, la consulta entera falla (`TypeError`), salvo `keys`. Las guardadas sin
+/// marcas (versiones anteriores) no llegan a ninguna de las dos.
+#[test]
+fn una_opaca_no_llega_a_un_documento_que_exige_coep() {
+    let mut t = t();
+    let (writer, p) = (cl(1), part("https://a.example"));
+    let h = t.open(writer, &p, "v");
+    let mark = |m: (&str, &str)| (m.0.to_string(), m.1.to_string());
+    let opaque = |marks: &[(&str, &str)]| {
+        let mut headers: Vec<(String, String)> = marks.iter().map(|m| mark(*m)).collect();
+        headers.push(("set-cookie".into(), "x".into()));
+        Response { kind: ResponseType::Opaque, status: 0, status_text: String::new(), headers, ..rs(b"") }
+    };
+    let cases = [("sin", vec![]), ("corp", vec![MARK_EMBEDDABLE]), ("omit", vec![MARK_NO_CREDENTIALS])];
+    for (path, marks) in &cases {
+        let url = format!("https://b.example/{path}");
+        let op = BatchOp::Put(rq(&url), opaque(marks));
+        assert_eq!(t.call(writer, &p, Call::Batch { handle: h, ops: vec![op] }), Outcome::Batch(vec![true]));
+    }
+    let readers = [(Embedder::UnsafeNone, [true, true, true]), (Embedder::RequireCorp, [false, true, false]), (Embedder::Credentialless, [false, true, true])];
+    for (doc, (embedder, allowed)) in (2..).zip(readers) {
+        let c = cl(doc);
+        t.e.set_embedder(c, embedder);
+        let handle = t.open(c, &p, "v");
+        let mut ask = |target, url: Option<&str>, mode| t.call(c, &p, Call::Match { target, query: url.map(rq), options: Options::default(), mode, skip: 0 });
+        for ((path, marks), ok) in cases.iter().zip(allowed) {
+            let url = format!("https://b.example/{path}");
+            for target in [Target::Handle(handle), Target::Storage { cache_name: None }] {
+                match ask(target, Some(&url), Mode::First) {
+                    Outcome::Entries { entries, .. } if ok => {
+                        // Solo las marcas: nada mas de lo que mando quien la guardo.
+                        let resp = entries[0].1.as_ref().expect("respuesta");
+                        assert_eq!(resp.headers, marks.iter().map(|m| mark(*m)).collect::<Vec<_>>(), "{embedder:?} {path}");
+                    }
+                    o => assert_eq!((ok, o), (false, Outcome::Failed(Failure::Type)), "{embedder:?} {path}"),
+                }
+            }
+        }
+        let all = ask(Target::Handle(handle), None, Mode::All);
+        assert_eq!(matches!(all, Outcome::Failed(Failure::Type)), allowed.contains(&false), "{embedder:?} {all:?}");
+        let keys = ask(Target::Handle(handle), None, Mode::Keys);
+        assert!(matches!(&keys, Outcome::Entries { entries, .. } if entries.len() == 3), "{embedder:?} {keys:?}");
+    }
+    // Al irse, el cliente pierde su politica.
+    t.e.clients_gone(|c| *c == cl(3));
+    let found = t.find(cl(3), &p, Target::Storage { cache_name: None }, Some("https://b.example/sin"), Options::default(), Mode::First);
+    assert_eq!(found.len(), 1);
 }

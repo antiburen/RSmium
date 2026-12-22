@@ -326,6 +326,11 @@ impl Runner {
             if !settled && now < limit {
                 return false;
             }
+            if !settled {
+                // Se sigue (la prueba comprueba el resultado), pero queda anotado para diagnosticarla.
+                let curso = d.iter().filter(|x| x.rec.state == crate::profile::DL_IN_PROGRESS).count();
+                log(&self.base, &format!("plazo agotado: esperar_descargas {n} (hay {}, {curso} en curso)", d.len()));
+            }
             self.wait_downloads = None;
         }
         if let Some(limit) = self.wait_link {
@@ -429,6 +434,9 @@ impl Runner {
             }
             if !done && now < *limit {
                 return false;
+            }
+            if !done {
+                log(&self.base, &format!("plazo agotado: esperar_titulo {prefix} (titulo {title:?})"));
             }
             self.wait_title = None;
             self.title_progress = None;

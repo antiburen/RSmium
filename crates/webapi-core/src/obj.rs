@@ -133,6 +133,8 @@ pub struct NodeExtra {
     /// Popover abierto, y el boton que lo abrio.
     pub popover_open: bool,
     pub popover_invoker: Option<NodeId>,
+    /// Numero de su ultima entrada en la capa superior (`showModal`, popover), creciente.
+    pub layer_entry: u32,
     /// `toggle` pendiente: numero del ultimo y estado de antes del primero.
     pub popover_toggle: (u32, Option<&'static str>),
     pub return_value: Option<String>,

@@ -139,6 +139,9 @@ pub(crate) struct Doc {
     pub(crate) open_scripts: u32,
     pub(crate) base_set: bool,
     title: Option<String>,
+    /// El historial o la cache de ida y vuelta pueden haber dejado a la vista otro titulo que
+    /// `title`: el siguiente se cuenta aunque sea el mismo.
+    title_stale: bool,
     pub(crate) policy: Option<ReferrerPolicy>,
     loading: HashMap<u32, Loading>,
     next_load: u32,
@@ -748,6 +751,7 @@ impl Page {
     pub fn thaw(&mut self, host: &mut dyn Host) {
         if let Some(d) = &mut self.doc {
             d.hid = false;
+            d.title_stale = true;
             d.js(|w| w.page_transition(true, true));
         }
         host.invalidate(None);
@@ -766,6 +770,7 @@ impl Page {
                 d.entry_scroll.insert(d.entry, d.view.root_scroll(doc));
             }
             d.entry = index;
+            d.title_stale = true;
             // Como Chrome: la entrada vuelve donde se dejo; si no se conoce, a su fragmento.
             match (d.entry_scroll.get(&index).copied(), doc.document_element()) {
                 (Some((x, y)), Some(root)) => {

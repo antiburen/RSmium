@@ -1338,6 +1338,7 @@ pub(crate) fn fetch_request(r: &w::FetchRequest) -> host::FetchRequest {
             "manual" => R::Manual,
             _ => R::Follow,
         },
+        keepalive: r.keepalive,
         worker: 0,
     }
 }

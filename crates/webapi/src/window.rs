@@ -225,6 +225,11 @@ impl Window {
     pub fn element_state(&self, node: NodeId) -> rsm_css::StateFlags {
         crate::state::element_state(&self.cx, node)
     }
+    /// Numero de la ultima entrada de `node` en la capa superior como dialogo modal o popover:
+    /// la mas reciente tiene el mayor. Cero si nunca entro.
+    pub fn layer_entry(&self, node: NodeId) -> u32 {
+        self.cx.s.borrow().node_extra.get(&node).map_or(0, |x| x.layer_entry)
+    }
 
     // ---- scripts ----
 

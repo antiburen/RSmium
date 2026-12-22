@@ -454,6 +454,8 @@ response: HttpVersion::Http2
 response: HttpVersion::None
 response: ResponseHead.address_space: AddressSpace
 response: ResponseHead.content_length: Option<u64>
+response: ResponseHead.credentials: bool
+response: ResponseHead.embeddable: bool
 response: ResponseHead.from_cache: bool
 response: ResponseHead.headers: Headers
 response: ResponseHead.referrer_policy: Option<crate::request::ReferrerPolicy>

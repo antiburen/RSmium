@@ -54,6 +54,11 @@ pub struct ResponseHead {
     pub headers: Headers,
     pub version: HttpVersion,
     pub response_type: ResponseType,
+    /// Su `Cross-Origin-Resource-Policy` deja que quien la pidio la incruste aunque exija
+    /// `Cross-Origin-Embedder-Policy: require-corp`.
+    pub embeddable: bool,
+    /// La peticion que la trajo (la ultima, si hubo redirecciones) iba con credenciales.
+    pub credentials: bool,
     pub from_cache: bool,
     pub remote_addr: Option<SocketAddr>,
     /// Espacio de direcciones del servidor; los documentos lo pasan a sus subrecursos.
