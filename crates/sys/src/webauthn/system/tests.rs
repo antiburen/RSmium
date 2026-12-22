@@ -96,3 +96,27 @@ fn without_an_owner_window_no_dialog_is_ever_shown() {
     };
     assert_eq!(provider.get_assertion(Owner::NONE, &get, &Cancel::default()), Err(Failure::NotAllowed));
 }
+
+#[test]
+fn the_cancellation_is_repeated_with_growing_pauses_while_the_call_runs() {
+    let running = AtomicBool::new(true);
+    let aborts = std::cell::Cell::new(0);
+    let mut pauses = Vec::new();
+    insist(
+        &running,
+        || aborts.set(aborts.get() + 1),
+        |d| {
+            pauses.push(d.as_millis());
+            running.store(pauses.len() < 8, Ordering::SeqCst);
+        },
+    );
+    assert_eq!(aborts.get(), 8);
+    assert_eq!(pauses, [100, 200, 400, 800, 1600, 2000, 2000, 2000]);
+}
+
+#[test]
+fn the_cancellation_gives_up_long_after_the_longest_timeout() {
+    let mut total = Duration::ZERO;
+    insist(&AtomicBool::new(true), || (), |d| total += d);
+    assert!(total > Duration::from_secs(15 * 60));
+}

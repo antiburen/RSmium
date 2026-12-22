@@ -3,8 +3,9 @@
 //! Leer puede ejecutar codigo de la pagina; cada miembro se lee una vez.
 
 use rsm_js::{Runtime, Value};
-use rsm_webapi_core::bind::{dict_get, list_from, to_i32, to_str, to_u32};
+use rsm_webapi_core::bind::{call, dict_get, list_from, to_i32, to_str, to_u32};
 use rsm_webapi_core::cx::{Cx, Res};
+use rsm_webapi_core::data::reject_shared;
 use rsm_webapi_host::credentials::{Attachment, Conveyance, Requirement, TRANSPORTS};
 use rsm_webapi_host::host::ConsoleLevel;
 
@@ -20,7 +21,27 @@ pub(crate) struct Descriptor {
 #[derive(Default)]
 pub(crate) struct Extensions {
     pub appid: bool,
+    pub cred_blob: bool,
     pub cred_props: bool,
+    pub get_cred_blob: bool,
+    pub hmac_create_secret: bool,
+    pub large_blob: Option<LargeBlob>,
+    pub payment: bool,
+    pub prf: Option<Prf>,
+}
+
+#[derive(Default)]
+pub(crate) struct LargeBlob {
+    pub read: Option<bool>,
+    pub support: Option<String>,
+    /// Longitud de lo que se quiere escribir.
+    pub write: Option<usize>,
+}
+
+#[derive(Default)]
+pub(crate) struct Prf {
+    /// Las claves de `evalByCredential`, sin decodificar.
+    pub by_credential: Option<Vec<String>>,
 }
 
 pub(crate) struct Creation {
@@ -74,6 +95,8 @@ fn required(cx: &Cx, rt: &mut Runtime, o: Value, name: &str, dict: &str, at: &st
 }
 
 fn buffer(cx: &Cx, rt: &mut Runtime, v: Value, at: &str) -> Res<Vec<u8>> {
+    // Ningun miembro es `[AllowShared]`.
+    reject_shared(cx, rt, v, at.trim_end_matches(": "))?;
     match rt.buffer_bytes(v) {
         Some(b) => Ok(b.to_vec()),
         None => Err(cx.type_error(rt, &format!("{at}The provided value is not of type '(ArrayBuffer or ArrayBufferView)'."))),
@@ -81,7 +104,11 @@ fn buffer(cx: &Cx, rt: &mut Runtime, v: Value, at: &str) -> Res<Vec<u8>> {
 }
 
 fn sequence(cx: &Cx, rt: &mut Runtime, v: Value, at: &str) -> Res<Vec<Value>> {
-    if !v.is_object() {
+    let iterable = v.is_object() && {
+        let has = cx.misc(rt, "hasIterator");
+        call(cx, rt, has, Value::UNDEFINED, &[v])? == Value::TRUE
+    };
+    if !iterable {
         return Err(cx.type_error(rt, &format!("{at}The provided value cannot be converted to a sequence.")));
     }
     list_from(cx, rt, v, MAX_SEQUENCE)
@@ -150,11 +177,92 @@ fn descriptors(cx: &Cx, rt: &mut Runtime, o: Value, name: &str, dict: &str, at: 
 fn extensions(cx: &Cx, rt: &mut Runtime, o: Value, dict: &str, at: &str) -> Res<Extensions> {
     let v = dict_get(cx, rt, o, "extensions")?;
     let v = dictionary(cx, rt, v, &reading(at, "extensions", dict), "AuthenticationExtensionsClientInputs")?;
+    let here = reading(at, "extensions", dict);
+    const INPUTS: &str = "AuthenticationExtensionsClientInputs";
     let appid = optional_string(cx, rt, v, "appid")?.is_some();
     // Se lee para convertirlo como Chrome; esa extension no se atiende.
     optional_string(cx, rt, v, "appidExclude")?;
-    let cred_props = dict_get(cx, rt, v, "credProps")?;
-    Ok(Extensions { appid, cred_props: rt.to_boolean(cred_props) })
+    let blob = dict_get(cx, rt, v, "credBlob")?;
+    let cred_blob = !blob.is_undefined();
+    if cred_blob {
+        buffer(cx, rt, blob, &reading(&here, "credBlob", INPUTS))?;
+    }
+    let cred_props = flag(cx, rt, v, "credProps")?;
+    let get_cred_blob = flag(cx, rt, v, "getCredBlob")?;
+    let hmac_create_secret = flag(cx, rt, v, "hmacCreateSecret")?;
+    let large_blob = large_blob(cx, rt, v, &here)?;
+    let payment = dict_get(cx, rt, v, "payment")?;
+    let payment = !payment.is_undefined();
+    let prf = prf(cx, rt, v, &here)?;
+    Ok(Extensions { appid, cred_blob, cred_props, get_cred_blob, hmac_create_secret, large_blob, payment, prf })
+}
+
+fn flag(cx: &Cx, rt: &mut Runtime, o: Value, name: &str) -> Res<bool> {
+    let v = dict_get(cx, rt, o, name)?;
+    Ok(rt.to_boolean(v))
+}
+
+fn large_blob(cx: &Cx, rt: &mut Runtime, o: Value, at: &str) -> Res<Option<LargeBlob>> {
+    const DICT: &str = "AuthenticationExtensionsLargeBlobInputs";
+    let v = dict_get(cx, rt, o, "largeBlob")?;
+    if v.is_undefined() {
+        return Ok(None);
+    }
+    let here = reading(at, "largeBlob", "AuthenticationExtensionsClientInputs");
+    let v = dictionary(cx, rt, v, &here, DICT)?;
+    let read = dict_get(cx, rt, v, "read")?;
+    let read = (!read.is_undefined()).then(|| rt.to_boolean(read));
+    let support = optional_string(cx, rt, v, "support")?;
+    let write = dict_get(cx, rt, v, "write")?;
+    let write = match write.is_undefined() {
+        true => None,
+        false => Some(buffer(cx, rt, write, &reading(&here, "write", DICT))?.len()),
+    };
+    Ok(Some(LargeBlob { read, support, write }))
+}
+
+/// `AuthenticationExtensionsPRFValues`.
+fn prf_values(cx: &Cx, rt: &mut Runtime, v: Value, at: &str) -> Res<()> {
+    const DICT: &str = "AuthenticationExtensionsPRFValues";
+    let v = dictionary(cx, rt, v, at, DICT)?;
+    let (first, here) = required(cx, rt, v, "first", DICT, at)?;
+    buffer(cx, rt, first, &here)?;
+    let second = dict_get(cx, rt, v, "second")?;
+    if !second.is_undefined() {
+        buffer(cx, rt, second, &reading(at, "second", DICT))?;
+    }
+    Ok(())
+}
+
+fn prf(cx: &Cx, rt: &mut Runtime, o: Value, at: &str) -> Res<Option<Prf>> {
+    const DICT: &str = "AuthenticationExtensionsPRFInputs";
+    let v = dict_get(cx, rt, o, "prf")?;
+    if v.is_undefined() {
+        return Ok(None);
+    }
+    let here = reading(at, "prf", "AuthenticationExtensionsClientInputs");
+    let v = dictionary(cx, rt, v, &here, DICT)?;
+    let eval = dict_get(cx, rt, v, "eval")?;
+    if !eval.is_undefined() {
+        prf_values(cx, rt, eval, &reading(&here, "eval", DICT))?;
+    }
+    let record = dict_get(cx, rt, v, "evalByCredential")?;
+    if record.is_undefined() {
+        return Ok(Some(Prf::default()));
+    }
+    let at = reading(&here, "evalByCredential", DICT);
+    if !record.is_object() {
+        return Err(cx.type_error(rt, &format!("{at}The provided value is not an object.")));
+    }
+    let keys = rt.own_property_names(record).map_err(|e| cx.jerr(e))?;
+    if keys.len() > MAX_SEQUENCE {
+        return Err(cx.range_error(rt, "Sequence too long"));
+    }
+    for key in &keys {
+        let value = dict_get(cx, rt, record, key)?;
+        prf_values(cx, rt, value, &at)?;
+    }
+    Ok(Some(Prf { by_credential: Some(keys) }))
 }
 
 /// `hints`: se comprueba que es una secuencia; no cambia nada.

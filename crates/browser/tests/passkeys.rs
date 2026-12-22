@@ -213,3 +213,91 @@ onload = next;
         "{log}"
     );
 }
+
+/// El usuario cambia de pestana con el dialogo abierto: como en Chrome, el alta que acaba
+/// entonces se pierde y la firma se entrega. La peticion 0xcc del autenticador de mentira espera
+/// hasta que la otra pestana pregunta por el autenticador integrado: asi «responde el usuario».
+const SWITCH: &str = r#"<script>
+async function flow() {
+  if (location.pathname === '/libera') {
+    do { await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable(); }
+    while (await tried(get(1)) !== 'ok');
+    document.title = 'liberada';
+    return;
+  }
+  const signing = location.pathname === '/firma';
+  const waiting = tried(signing ? get(0xcc) : create(0xcc));
+  // Contestada: el navegador ya tiene la primera peticion.
+  await tried(get(1));
+  document.title = 'esperando';
+  const r = await waiting;
+  document.title = (signing ? 'firma ' : 'alta ') + r;
+}
+flow().catch(e => document.title = 'fallo ' + e.name + ' ' + e.message);
+</script>"#;
+
+#[test]
+fn switching_tabs_with_the_dialog_open_loses_a_registration_but_not_a_signature() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let port = server(format!("{COMMON}{SWITCH}"));
+    let step = |path: &str, title: &str| {
+        format!(
+            "navegar http://localhost:{port}/{path}\nesperar_titulo esperando 120\n\
+             tecla ctrl+t\nnavegar http://localhost:{port}/libera\nesperar_titulo liberada 120\n\
+             tecla ctrl+w\nesperar_titulo {title} 120\ntitulo titulos.txt\n"
+        )
+    };
+    let (titles, log) = run("cambio", &[step("alta", "alta"), step("firma", "firma"), "salir\n".into()].concat());
+    assert_eq!(titles, ["alta NotAllowedError", "firma ok"], "{log}");
+}
+
+/// Marcos sin origen (`data:` y aislado) y uno en blanco ya retirado, como en Chrome.
+const FRAMES: &str = r#"<!doctype html><title>cargando</title><script>
+const PROBE = `<script>
+(async () => {
+  const c = navigator.credentials;
+  const got = c ? await c.get({ publicKey: { challenge: new Uint8Array(1) } }).then(() => 'ok', e => e.name) : '-';
+  parent.postMessage(isSecureContext + ' ' + String(c) + ' ' + got, '*');
+})();
+<\/script>`;
+function ask(setup) {
+  return new Promise(done => {
+    const f = document.createElement('iframe');
+    onmessage = e => { f.remove(); done(e.data); };
+    setup(f);
+    document.documentElement.appendChild(f);
+  });
+}
+async function flow() {
+  const got = [];
+  got.push(await ask(f => f.src = 'data:text/html,' + encodeURIComponent(PROBE)));
+  got.push(await ask(f => { f.sandbox = 'allow-scripts'; f.srcdoc = PROBE; }));
+  const f = document.createElement('iframe');
+  document.documentElement.appendChild(f);
+  const frame = f.contentWindow;
+  const credentials = frame.navigator.credentials;
+  f.remove();
+  for (const call of [() => credentials.get(), () => credentials.create(), () => credentials.preventSilentAccess()]) {
+    got.push(await call().then(() => 'ok', e => e.name + ' ' + (e instanceof frame.DOMException)));
+  }
+  document.title = 'sueltos ' + got.join(' | ');
+}
+onload = () => flow().catch(e => document.title = 'fallo ' + e.name + ' ' + e.message);
+</script>"#;
+
+#[test]
+fn frames_without_an_origin_are_refused_and_a_removed_one_is_no_longer_active() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let port = server(FRAMES.to_string());
+    let (titles, log) = run("sueltos", &format!("navegar http://localhost:{port}/\nesperar_titulo sueltos 120\ntitulo titulos.txt\nsalir\n"));
+    assert_eq!(
+        titles,
+        ["sueltos true [object CredentialsContainer] NotAllowedError | true [object CredentialsContainer] NotAllowedError | \
+             InvalidStateError true | InvalidStateError true | InvalidStateError true"],
+        "{log}"
+    );
+}

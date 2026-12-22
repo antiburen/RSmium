@@ -6,9 +6,10 @@
 //! origen y el `clientDataJSON`, decide quien puede pedirlas y habla con el autenticador. La
 //! respuesta llega con [`receive`].
 //!
-//! No soportado: contrasenas y credenciales federadas, la mediacion condicional, los metodos
-//! `signal*` y las extensiones salvo `credProps`. En el documento en blanco de un marco las
-//! peticiones se rechazan.
+//! No soportado: contrasenas y credenciales federadas, la mediacion condicional y la inmediata,
+//! los metodos `signal*` y las extensiones salvo `credProps` (las demas se comprueban como en
+//! Chrome y se contestan como con un autenticador que no las admite). En el documento en blanco
+//! de un marco las peticiones se rechazan.
 #![forbid(unsafe_code)]
 #![doc(test(attr(forbid(unsafe_code))))]
 
@@ -37,6 +38,8 @@ const MAX_CREDENTIAL_ID: usize = 4096;
 const MAX_NAME: usize = 1024;
 const MAX_RP_ID: usize = 253;
 const MAX_ALGORITHMS: usize = 64;
+/// Lo que se puede escribir con `largeBlob` (como Chrome).
+const MAX_LARGE_BLOB: usize = 2048;
 
 #[derive(Default)]
 struct State {
@@ -52,22 +55,54 @@ struct Pending {
 
 #[derive(Clone, Copy)]
 enum What {
-    Create {
-        cred_props: bool,
-    },
-    Get,
+    Create(Asked),
+    Get(Asked),
     /// `isUserVerifyingPlatformAuthenticatorAvailable()`.
     Available,
     /// `getClientCapabilities()`.
     Capabilities,
 }
 
+/// Extensiones pedidas, que deciden lo que devuelve `getClientExtensionResults()`.
+#[derive(Clone, Copy, Default)]
+struct Asked {
+    appid: bool,
+    cred_blob: bool,
+    cred_props: bool,
+    get_cred_blob: bool,
+    hmac_create_secret: bool,
+    /// `largeBlob`, y si queria escribir.
+    large_blob: Option<bool>,
+    prf: bool,
+}
+
+impl Asked {
+    fn of(e: &convert::Extensions) -> Asked {
+        Asked {
+            appid: e.appid,
+            cred_blob: e.cred_blob,
+            cred_props: e.cred_props,
+            get_cred_blob: e.get_cred_blob,
+            hmac_create_secret: e.hmac_create_secret,
+            large_blob: e.large_blob.as_ref().map(|b| b.write.is_some()),
+            prf: e.prf.is_some(),
+        }
+    }
+}
+
+/// Lo pedido y, de un alta, lo que dijo el autenticador sobre `credProps`.
+#[derive(Clone, Copy)]
+struct Results {
+    asked: Asked,
+    creating: bool,
+    resident_key: Option<bool>,
+}
+
 /// Datos de un `PublicKeyCredential`; sus bufferes y su respuesta estan en el propio objeto.
 struct Credential {
     id: String,
     attachment: Option<Attachment>,
-    /// `credProps` pedido, y lo que dijo el autenticador.
-    cred_props: Option<Option<bool>>,
+    results: Results,
 }
 
 /// Datos de una respuesta.
@@ -219,6 +254,8 @@ fn relying_party(cx: &Cx, rt: &mut Runtime, id: &Option<String>) -> Res<()> {
 /// Los miembros de `CredentialRequestOptions` y `CredentialCreationOptions` que se miran.
 struct Options {
     federated: bool,
+    /// `uiMode: 'immediate'` (solo en `get()`).
+    immediate: bool,
     mediation: Option<String>,
     password: bool,
     public_key: Option<Value>,
@@ -236,7 +273,7 @@ fn options(cx: &Cx, rt: &mut Runtime, v: Value, at: &str, dict: &str) -> Res<Opt
         None
     } else {
         let m = to_str(cx, rt, mediation)?;
-        if !matches!(m.as_str(), "silent" | "optional" | "conditional" | "required" | "immediate") {
+        if !matches!(m.as_str(), "silent" | "optional" | "conditional" | "required") {
             let here = convert::reading(at, "mediation", dict);
             return Err(cx.type_error(rt, &format!("{here}The provided value '{m}' is not a valid enum value of type CredentialMediationRequirement.")));
         }
@@ -256,7 +293,95 @@ fn options(cx: &Cx, rt: &mut Runtime, v: Value, at: &str, dict: &str) -> Res<Opt
         }
         Some(signal)
     };
-    Ok(Options { federated, mediation, password, public_key, signal })
+    let mut immediate = false;
+    if dict == "CredentialRequestOptions" {
+        let mode = dict_get(cx, rt, v, "uiMode")?;
+        if !mode.is_undefined() {
+            let m = to_str(cx, rt, mode)?;
+            if !matches!(m.as_str(), "active" | "immediate" | "passive") {
+                let here = convert::reading(at, "uiMode", dict);
+                return Err(cx.type_error(rt, &format!("{here}The provided value '{m}' is not a valid enum value of type CredentialUiModeRequirement.")));
+            }
+            immediate = m == "immediate";
+        }
+    }
+    Ok(Options { federated, immediate, mediation, password, public_key, signal })
+}
+
+/// Un documento retirado no puede pedir nada.
+fn active(cx: &Cx, rt: &mut Runtime, at: &str) -> Res<()> {
+    if rsm_webapi_core::blank::is_retired(cx) {
+        return Err(dom_err(cx, rt, "InvalidStateError", &format!("{at}Context is detached")));
+    }
+    Ok(())
+}
+
+fn not_supported(cx: &Cx, rt: &mut Runtime, message: &str) -> Value {
+    dom_err(cx, rt, "NotSupportedError", message)
+}
+
+/// Las extensiones de una firma, como las comprueba Chrome.
+fn get_extensions(cx: &Cx, rt: &mut Runtime, e: &convert::Extensions, allow: &[Descriptor]) -> Res<()> {
+    if e.cred_props {
+        return Err(not_supported(cx, rt, "The 'credProps' extension is only valid when creating a credential"));
+    }
+    if let Some(blob) = &e.large_blob {
+        let message = if blob.support.is_some() {
+            Some("The 'largeBlob' extension's 'support' parameter is only valid when creating a credential")
+        } else if blob.write.is_some_and(|n| n > MAX_LARGE_BLOB) {
+            Some("The 'largeBlob' extension's 'write' parameter exceeds the maximum allowed size (2kb)")
+        } else if blob.read == Some(true) && blob.write.is_some() {
+            Some("Only one of the 'largeBlob' extension's 'read' and 'write' parameters is allowed at a time")
+        } else if blob.write.is_some() && allow.len() != 1 {
+            Some("The 'largeBlob' extension's 'write' parameter can only be used with a single credential present on 'allowCredentials'")
+        } else {
+            None
+        };
+        if let Some(m) = message {
+            return Err(not_supported(cx, rt, m));
+        }
+    }
+    if let Some(keys) = e.prf.as_ref().and_then(|p| p.by_credential.as_ref()) {
+        if allow.is_empty() {
+            return Err(not_supported(cx, rt, "'prf' extension has 'evalByCredential' with an empty allow list"));
+        }
+        for key in keys {
+            let id = (!key.contains('=')).then(|| rsm_codec::base64::decode_url(key.as_bytes())).flatten();
+            let message = match id {
+                None => "'prf' extension contains invalid base64url data in 'evalByCredential'",
+                Some(id) if id.is_empty() => "'prf' extension contains an empty credential ID in 'evalByCredential'",
+                Some(id) if !allow.iter().any(|d| d.id == id) => "'prf' extension contains 'evalByCredential' key that doesn't match any in allowedCredentials",
+                Some(_) => continue,
+            };
+            return Err(dom_err(cx, rt, "SyntaxError", message));
+        }
+    }
+    if e.payment {
+        return Err(dom_err(cx, rt, "NotAllowedError", "The 'payment' extension is only valid when creating a credential"));
+    }
+    Ok(())
+}
+
+/// Las de un alta.
+fn create_extensions(cx: &Cx, rt: &mut Runtime, e: &convert::Extensions) -> Res<()> {
+    if e.appid {
+        return Err(not_supported(
+            cx,
+            rt,
+            "The 'appid' extension is only valid when requesting an assertion for a pre-existing credential that was registered using the legacy FIDO U2F API.",
+        ));
+    }
+    let blob = e.large_blob.as_ref();
+    if blob.is_some_and(|b| b.read.is_some()) {
+        return Err(not_supported(cx, rt, "The 'largeBlob' extension's 'read' parameter is only valid when requesting an assertion"));
+    }
+    if blob.is_some_and(|b| b.write.is_some()) {
+        return Err(not_supported(cx, rt, "The 'largeBlob' extension's 'write' parameter is only valid when requesting an assertion"));
+    }
+    if e.prf.as_ref().is_some_and(|p| p.by_credential.is_some()) {
+        return Err(not_supported(cx, rt, "The 'evalByCredential' field cannot be set when creating a credential."));
+    }
+    Ok(())
 }
 
 /// Rechaza con la razon de la senal si ya esta abortada.
@@ -303,8 +428,12 @@ fn get_call(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Res<Value> {
         }
         None => None,
     };
+    active(cx, rt, GET)?;
     not_aborted(cx, rt, o.signal)?;
     let conditional = o.mediation.as_deref() == Some("conditional");
+    if conditional && o.immediate {
+        return Err(not_supported(cx, rt, "Immediate uiMode is not compatible with conditional mediation"));
+    }
     let Some(k) = public_key else {
         if !o.password && !o.federated {
             return Err(dom_err(cx, rt, "NotSupportedError", "No credential type was specified in the request."));
@@ -322,15 +451,19 @@ fn get_call(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Res<Value> {
     }
     challenge_size(cx, rt, &k.challenge)?;
     let allow = listed(cx, rt, k.allow, "allowCredentials")?;
-    if k.extensions.cred_props {
-        return Err(dom_err(cx, rt, "NotSupportedError", "The 'credProps' extension is only valid when creating a credential"));
+    if o.immediate && !allow.is_empty() {
+        return Err(dom_err(cx, rt, "NotAllowedError", "An allowCredentials is not allowed with immediate mediation."));
     }
+    get_extensions(cx, rt, &k.extensions, &allow)?;
     relying_party(cx, rt, &k.rp_id)?;
-    if blank(cx) {
+    // La mediacion inmediata solo ofrece lo que ya esta en el equipo sin preguntar, y aqui no se
+    // puede saber: se contesta como sin ninguna clave, para que el sitio siga con su formulario.
+    if blank(cx) || o.immediate {
         return Err(not_allowed(cx, rt));
     }
+    let what = What::Get(Asked::of(&k.extensions));
     let request = Box::new(GetRequest { rp_id: k.rp_id, challenge: k.challenge, timeout_ms: k.timeout, user_verification: k.user_verification, allow });
-    let (id, promise) = ask(cx, rt, What::Get, |id| CredentialsOp::Get { id, request })?;
+    let (id, promise) = ask(cx, rt, what, |id| CredentialsOp::Get { id, request })?;
     watch(cx, rt, o.signal, id);
     Ok(promise)
 }
@@ -348,6 +481,7 @@ fn create_call(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Res<Value> {
         }
         None => None,
     };
+    active(cx, rt, CREATE)?;
     not_aborted(cx, rt, o.signal)?;
     if usize::from(o.password) + usize::from(o.federated) + usize::from(public_key.is_some()) != 1 {
         return Err(dom_err(
@@ -365,14 +499,7 @@ fn create_call(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Res<Value> {
         return Err(range_error(cx, rt, "The `user.id` attribute exceeds the maximum allowed size."));
     }
     let exclude = listed(cx, rt, k.exclude, "excludeCredentials")?;
-    if k.extensions.appid {
-        return Err(dom_err(
-            cx,
-            rt,
-            "NotSupportedError",
-            "The 'appid' extension is only valid when requesting an assertion for a pre-existing credential that was registered using the legacy FIDO U2F API.",
-        ));
-    }
+    create_extensions(cx, rt, &k.extensions)?;
     if k.user_id.len() > MAX_USER_ID {
         return Err(cx.type_error(rt, &format!("{CREATE}User handle exceeds 64 bytes.")));
     }
@@ -381,9 +508,12 @@ fn create_call(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Res<Value> {
     };
     algorithms.truncate(MAX_ALGORITHMS);
     relying_party(cx, rt, &k.rp_id)?;
-    if blank(cx) {
+    // Un autenticador con `largeBlob` obligatorio: aqui no hay ninguno.
+    let needs_blob = k.extensions.large_blob.as_ref().is_some_and(|b| b.support.as_deref() == Some("required"));
+    if blank(cx) || needs_blob {
         return Err(not_allowed(cx, rt));
     }
+    let what = What::Create(Asked::of(&k.extensions));
     let request = Box::new(CreateRequest {
         rp_id: k.rp_id,
         rp_name: name(k.rp_name),
@@ -399,7 +529,6 @@ fn create_call(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Res<Value> {
         attestation: k.attestation,
         exclude,
     });
-    let what = What::Create { cred_props: k.extensions.cred_props };
     let (id, promise) = ask(cx, rt, what, |id| CredentialsOp::Create { id, request })?;
     watch(cx, rt, o.signal, id);
     Ok(promise)
@@ -409,6 +538,7 @@ fn prevent_silent_access(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Res<Valu
     if !is_class(cx, rt, call.this, "CredentialsContainer") {
         return Err(illegal(cx, rt));
     }
+    active(cx, rt, "")?;
     let p = rt.create_promise();
     rt.fulfill_promise(p, Value::UNDEFINED).map_err(|e| cx.jerr(e))?;
     Ok(p)
@@ -420,6 +550,7 @@ fn store(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Res<Value> {
         return Err(illegal(cx, rt));
     }
     need(cx, rt, call, 1, "store' on 'CredentialsContainer")?;
+    active(cx, rt, "Failed to execute 'store' on 'CredentialsContainer': ")?;
     let v = call.arg(0);
     let credential = cx.obj_data(rt, v).is_some_and(|d| cx.s.borrow().objs.get(d).and_then(ObjData::area::<Credential>).is_some());
     if !credential {
@@ -493,7 +624,7 @@ fn credential_id(raw: &[u8]) -> String {
     rsm_codec::base64::encode_url(raw, false)
 }
 
-fn created(cx: &Cx, rt: &mut Runtime, a: &Attestation, cred_props: bool) -> Res<Value> {
+fn created(cx: &Cx, rt: &mut Runtime, a: &Attestation, asked: Asked) -> Res<Value> {
     let data = Response::Attestation { transports: a.transports, key: cose::public_key(&a.authenticator_data) };
     let class = cx.c().get("AuthenticatorAttestationResponse");
     let response = cx.new_obj(rt, class, ObjData::area_new(data))?;
@@ -506,13 +637,14 @@ fn created(cx: &Cx, rt: &mut Runtime, a: &Attestation, cred_props: bool) -> Res<
         None => Value::NULL,
     };
     cx.slot_set(rt, response, "publicKey", key)?;
-    let data = Credential { id: credential_id(&a.credential_id), attachment: a.attachment, cred_props: cred_props.then_some(a.resident_key) };
+    let results = Results { asked, creating: true, resident_key: a.resident_key };
+    let data = Credential { id: credential_id(&a.credential_id), attachment: a.attachment, results };
     let out = new_credential(cx, rt, data, &a.credential_id, response);
     drop(held);
     out
 }
 
-fn asserted(cx: &Cx, rt: &mut Runtime, a: &Assertion) -> Res<Value> {
+fn asserted(cx: &Cx, rt: &mut Runtime, a: &Assertion, asked: Asked) -> Res<Value> {
     let class = cx.c().get("AuthenticatorAssertionResponse");
     let response = cx.new_obj(rt, class, ObjData::area_new(Response::Assertion))?;
     let held = rt.root(response);
@@ -523,7 +655,8 @@ fn asserted(cx: &Cx, rt: &mut Runtime, a: &Assertion) -> Res<Value> {
         Some(h) => buffer(cx, rt, response, "userHandle", h)?,
         None => cx.slot_set(rt, response, "userHandle", Value::NULL)?,
     }
-    let data = Credential { id: credential_id(&a.credential_id), attachment: a.attachment, cred_props: None };
+    let results = Results { asked, creating: false, resident_key: None };
+    let data = Credential { id: credential_id(&a.credential_id), attachment: a.attachment, results };
     let out = new_credential(cx, rt, data, &a.credential_id, response);
     drop(held);
     out
@@ -542,7 +675,7 @@ fn attachment_value(rt: &mut Runtime, a: Option<Attachment>) -> HostResult {
 /// Hay un alta o una firma sin contestar: el documento no entra en la cache de ida y vuelta, que
 /// la dejaria esperando para siempre.
 pub fn busy(cx: &Cx) -> bool {
-    state(cx, |s| s.pending.iter().any(|p| matches!(p.what, What::Create { .. } | What::Get)))
+    state(cx, |s| s.pending.iter().any(|p| matches!(p.what, What::Create(_) | What::Get(_))))
 }
 
 /// El navegador contesta una peticion: se atiende en una tarea.
@@ -560,11 +693,11 @@ fn deliver(cx: &Cx, rt: &mut Runtime, ev: CredentialsEvent) -> Res<()> {
     // Abortada, o de un documento anterior.
     let Some(p) = take(cx, id) else { return Ok(()) };
     let outcome: Res<Value> = match (ev, p.what) {
-        (CredentialsEvent::Created { response, .. }, What::Create { cred_props }) => Ok(created(cx, rt, &response, cred_props)?),
-        (CredentialsEvent::Asserted { response, .. }, What::Get) => Ok(asserted(cx, rt, &response)?),
+        (CredentialsEvent::Created { response, .. }, What::Create(asked)) => Ok(created(cx, rt, &response, asked)?),
+        (CredentialsEvent::Asserted { response, .. }, What::Get(asked)) => Ok(asserted(cx, rt, &response, asked)?),
         (CredentialsEvent::Available { available, .. }, What::Available) => Ok(Value::boolean(available)),
         (CredentialsEvent::Available { available, .. }, What::Capabilities) => Ok(json::capabilities(cx, rt, available)?),
-        (CredentialsEvent::Failed { error: CredentialsError::PolicyBlocked, .. }, what) => Err(policy_failure(cx, rt, matches!(what, What::Create { .. }))),
+        (CredentialsEvent::Failed { error: CredentialsError::PolicyBlocked, .. }, what) => Err(policy_failure(cx, rt, matches!(what, What::Create(_)))),
         (CredentialsEvent::Failed { error, .. }, _) => Err(failure(cx, rt, error)),
         _ => Err(failure(cx, rt, CredentialsError::Unknown)),
     };
@@ -640,8 +773,8 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
             attachment_value(rt, a)
         })
         .method("getClientExtensionResults", 0, |cx, rt, call| {
-            let p = with_credential(cx, rt, call.this, |c| c.cred_props)?;
-            json::extension_results(cx, rt, p)
+            let p = with_credential(cx, rt, call.this, |c| c.results)?;
+            json::extension_results(cx, rt, p, false)
         })
         .method("toJSON", 0, |cx, rt, call| json::credential(cx, rt, call.this))
         .static_method("isUserVerifyingPlatformAuthenticatorAvailable", 0, |cx, rt, _| query(cx, rt, What::Available))

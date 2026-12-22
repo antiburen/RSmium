@@ -207,6 +207,26 @@ dll_api! { struct WebAuthnDll from "webauthn.dll" {
     fn WebAuthNCancelCurrentOperation(id: *const Guid) -> HRESULT;
 }}
 
+/// Primera pausa entre avisos de cancelacion, la mayor, y cuantos avisos como mucho (mas de
+/// un cuarto de hora: pasa del plazo maximo que se da a Windows).
+const CANCEL_FIRST: Duration = Duration::from_millis(100);
+const CANCEL_PAUSE: Duration = Duration::from_secs(2);
+const CANCEL_TRIES: u32 = 500;
+
+/// Repite el aviso mientras la operacion siga en marcha: uno que llegue antes de que Windows la
+/// registre (su dialogo puede tardar en arrancar) se pierde.
+fn insist<R>(running: &AtomicBool, abort: impl Fn() -> R, mut pause: impl FnMut(Duration)) {
+    let mut wait = CANCEL_FIRST;
+    for _ in 0..CANCEL_TRIES {
+        if !running.load(Ordering::SeqCst) {
+            break;
+        }
+        abort();
+        pause(wait);
+        wait = (wait * 2).min(CANCEL_PAUSE);
+    }
+}
+
 pub(super) struct WindowsAuthenticator {
     dll: &'static WebAuthnDll,
     api: u32,
@@ -343,18 +363,16 @@ impl WindowsAuthenticator {
         let (flag, dll) = (running.clone(), self.dll);
         let armed = cancel.arm(move || {
             let (flag, id) = (flag.clone(), id);
-            std::thread::spawn(move || {
-                // Un aviso que llegue antes de que Windows registre la operacion se pierde:
-                // se repite mientras siga en marcha.
-                for _ in 0..50 {
-                    if !flag.load(Ordering::SeqCst) {
-                        break;
-                    }
-                    // SAFETY: `id` es una copia local del identificador de la operacion.
-                    unsafe { (dll.WebAuthNCancelCurrentOperation)(&id) };
-                    std::thread::sleep(Duration::from_millis(100));
-                }
+            // SAFETY: `id` es una copia local del identificador de la operacion.
+            let abort = move || unsafe { (dll.WebAuthNCancelCurrentOperation)(&id) };
+            let repeat = std::thread::Builder::new().name("rsm-passkey-cancel".into()).spawn(move || {
+                insist(&flag, abort, std::thread::sleep);
             });
+            // Sin hilo (sistema agotado) se avisa al menos una vez: este es el hilo de la
+            // interfaz y no puede caer.
+            if repeat.is_err() {
+                abort();
+            }
         });
         if armed.is_none() {
             return Err(Failure::NotAllowed);

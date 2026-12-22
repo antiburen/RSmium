@@ -318,3 +318,182 @@ fn static_queries_and_json() {
         assert!(got.contains(expected), "{call}: {got}");
     }
 }
+
+#[test]
+fn extensions_are_checked_and_answered_as_by_an_authenticator_without_them() {
+    let (mut w, sh) = page();
+    let cases = [
+        (
+            "create",
+            "{ largeBlob: { read: true } }",
+            "NotSupportedError: The 'largeBlob' extension's 'read' parameter is only valid when requesting an assertion",
+        ),
+        (
+            "create",
+            "{ largeBlob: { write: new Uint8Array(1) } }",
+            "NotSupportedError: The 'largeBlob' extension's 'write' parameter is only valid when requesting an assertion",
+        ),
+        ("create", "{ largeBlob: { support: 'required' } }", "NotAllowedError"),
+        (
+            "create",
+            "{ prf: { evalByCredential: { AQ: { first: new Uint8Array(1) } } } }",
+            "NotSupportedError: The 'evalByCredential' field cannot be set when creating a credential.",
+        ),
+        (
+            "get",
+            "{ largeBlob: { support: 'preferred' } }",
+            "NotSupportedError: The 'largeBlob' extension's 'support' parameter is only valid when creating a credential",
+        ),
+        ("get", "{ largeBlob: { read: true, write: new Uint8Array(1) } }", "NotSupportedError: Only one of"),
+        (
+            "get",
+            "{ largeBlob: { write: new Uint8Array(1) } }",
+            "NotSupportedError: The 'largeBlob' extension's 'write' parameter can only be used with a single credential",
+        ),
+        ("get", "{ largeBlob: { write: new Uint8Array(2049) } }", "exceeds the maximum allowed size (2kb)"),
+        (
+            "get",
+            "{ prf: { evalByCredential: { AQ: { first: new Uint8Array(1) } } } }",
+            "NotSupportedError: 'prf' extension has 'evalByCredential' with an empty allow list",
+        ),
+        ("get", "{ payment: {} }", "NotAllowedError: The 'payment' extension is only valid when creating a credential"),
+    ];
+    for (op, extensions, error) in cases {
+        let options = match op {
+            "create" => format!("make({{ extensions: {extensions} }})"),
+            _ => format!("{{ challenge: new Uint8Array([1]), extensions: {extensions} }}"),
+        };
+        js(&mut w, &format!("run(navigator.credentials.{op}({{ publicKey: {options} }}));"));
+        w.run_tasks(10);
+        let out = log(&mut w);
+        assert!(out.contains(error), "{op} {extensions}: {out}");
+    }
+    // Las claves de `evalByCredential` tienen que ser de la lista.
+    for (key, error) in [("Ag", "doesn't match any"), ("=", "invalid base64url"), ("", "empty credential ID")] {
+        js(
+            &mut w,
+            &format!(
+                "run(navigator.credentials.get({{ publicKey: {{ challenge: new Uint8Array([1]), allowCredentials: [{{ type: 'public-key', id: new Uint8Array([1]) }}],
+                   extensions: {{ prf: {{ evalByCredential: {{ '{key}': {{ first: new Uint8Array(1) }} }} }} }} }} }}));"
+            ),
+        );
+        w.run_tasks(10);
+        let out = log(&mut w);
+        assert!(out.starts_with("SyntaxError") && out.contains(error), "{key}: {out}");
+    }
+    assert!(take(&sh).is_empty());
+
+    js(
+        &mut w,
+        "const ext = { largeBlob: { support: 'preferred' }, prf: {}, credBlob: new Uint8Array(1), hmacCreateSecret: true, appid: undefined };
+         run(navigator.credentials.create({ publicKey: make({ extensions: ext }) }), c => { self.cred = c; return 'listo'; });",
+    );
+    let ops = take(&sh);
+    let [CredentialsOp::Create { id, .. }] = ops.as_slice() else { panic!("{ops:?}") };
+    let response = Attestation {
+        client_data_json: b"{}".to_vec(),
+        credential_id: vec![1],
+        authenticator_data: authenticator_data(true),
+        attestation_object: vec![0xA0],
+        transports: 0,
+        attachment: None,
+        resident_key: None,
+    };
+    deliver(&mut w, CredentialsEvent::Created { id: *id, response: Box::new(response) });
+    assert_eq!(log(&mut w), "listo");
+    let results = r#"{"credBlob":false,"hmacCreateSecret":false,"largeBlob":{"supported":false},"prf":{"enabled":false}}"#;
+    assert_eq!(js(&mut w, "JSON.stringify(cred.getClientExtensionResults())"), results);
+    assert_eq!(js(&mut w, "JSON.stringify(cred.toJSON().clientExtensionResults)"), results);
+
+    js(
+        &mut w,
+        "const asked = { appid: 'https://example.test/', getCredBlob: true, largeBlob: { write: new Uint8Array(1) }, prf: {} };
+         run(navigator.credentials.get({ publicKey: { challenge: new Uint8Array([1]), extensions: asked,
+           allowCredentials: [{ type: 'public-key', id: new Uint8Array([1]) }] } }), c => { self.cred = c; return 'listo'; });",
+    );
+    let ops = take(&sh);
+    let [CredentialsOp::Get { id, .. }] = ops.as_slice() else { panic!("{ops:?}") };
+    let response = Assertion {
+        client_data_json: b"{}".to_vec(),
+        credential_id: vec![1],
+        authenticator_data: authenticator_data(false),
+        signature: vec![3],
+        user_handle: None,
+        attachment: None,
+    };
+    deliver(&mut w, CredentialsEvent::Asserted { id: *id, response: Box::new(response) });
+    assert_eq!(log(&mut w), "listo");
+    assert_eq!(
+        js(
+            &mut w,
+            "const r = cred.getClientExtensionResults(); [Object.keys(r).join(), r.appid, r.getCredBlob.byteLength, r.largeBlob.written, JSON.stringify(r.prf)].join(' ')"
+        ),
+        "appid,getCredBlob,largeBlob,prf false 0 false {}"
+    );
+    assert_eq!(js(&mut w, "JSON.stringify(cred.toJSON().clientExtensionResults.getCredBlob)"), r#""""#);
+}
+
+#[test]
+fn the_immediate_ui_mode_finds_nothing_and_asks_nobody() {
+    let (mut w, sh) = page();
+    let request = "publicKey: { challenge: new Uint8Array([1]) }";
+    js(
+        &mut w,
+        &format!(
+            "run(navigator.credentials.get({{ uiMode: 'immediate', {request} }}));
+             run(navigator.credentials.get({{ uiMode: 'immediate', mediation: 'conditional', {request} }}));
+             run(navigator.credentials.get({{ uiMode: 'immediate', publicKey: {{ challenge: new Uint8Array([1]), allowCredentials: [{{ type: 'public-key', id: new Uint8Array([1]) }}] }} }}));
+             run(navigator.credentials.get({{ uiMode: 'ya', {request} }}));
+             run(navigator.credentials.get({{ mediation: 'immediate', {request} }}));"
+        ),
+    );
+    w.run_tasks(10);
+    let out = log(&mut w);
+    let lines: Vec<&str> = out.split('|').collect();
+    assert_eq!(lines.len(), 5, "{out}");
+    for expected in [
+        "NotAllowedError: The operation either timed out",
+        "NotSupportedError: Immediate uiMode is not compatible with conditional mediation",
+        "NotAllowedError: An allowCredentials is not allowed with immediate mediation.",
+        "is not a valid enum value of type CredentialUiModeRequirement",
+        "is not a valid enum value of type CredentialMediationRequirement",
+    ] {
+        assert_eq!(lines.iter().filter(|l| l.contains(expected)).count(), 1, "{expected}: {out}");
+    }
+    assert!(take(&sh).is_empty());
+}
+
+#[test]
+fn a_shared_buffer_is_not_a_buffer_source() {
+    let shared = Rc::new(Shared { seed: Cell::new(1), ..Default::default() });
+    shared.passkeys.set(true);
+    let options = WindowOptions { url: "https://example.test/".into(), cross_origin_isolated: true, ..Default::default() };
+    let (mut w, sh) = window_with_shared(HTML, options, shared);
+    js(&mut w, PRELUDE);
+    js(
+        &mut w,
+        "const s = new SharedArrayBuffer(4);
+         for (const challenge of [s, new Uint8Array(s)]) run(navigator.credentials.get({ publicKey: { challenge } }));",
+    );
+    w.run_tasks(10);
+    let out = log(&mut w);
+    assert_eq!(out.matches("TypeError").count(), 2, "{out}");
+    assert!(take(&sh).is_empty());
+}
+
+#[test]
+fn a_removed_blank_frame_is_no_longer_active() {
+    let (mut w, sh) = page();
+    js(
+        &mut w,
+        "const f = document.createElement('iframe'); document.body.appendChild(f);
+         const c = f.contentWindow.navigator.credentials; f.remove();
+         const options = { publicKey: { challenge: new Uint8Array([1]) } };
+         run(c.get(options)); run(c.create({ publicKey: make() })); run(c.preventSilentAccess()); run(c.store({}));",
+    );
+    w.run_tasks(10);
+    let out = log(&mut w);
+    assert_eq!(out.matches("InvalidStateError").count(), 4, "{out}");
+    assert!(out.contains("Context is detached"), "{out}");
+    assert!(take(&sh).is_empty());
+}
