@@ -926,7 +926,7 @@ fn block_frames(b: &[u8], simple: bool, meta: BlockMeta, tracks: &[Track], clust
     let data = &rest[3..];
     let Some(t) = tracks.iter().find(|t| t.number == track) else { return Ok(()) };
     let default_duration = t.default_duration_ns;
-    let scale = timestamp_scale as i64;
+    let scale = i64::try_from(timestamp_scale).unwrap_or(i64::MAX);
     let units = i64::try_from(cluster_ts).unwrap_or(i64::MAX).saturating_add(rel);
     let time_ns = units.saturating_mul(scale);
     let keyframe = if simple { flags & 0x80 != 0 } else { meta.keyframe.unwrap_or(true) };
@@ -938,9 +938,11 @@ fn block_frames(b: &[u8], simple: bool, meta: BlockMeta, tracks: &[Track], clust
     }
     let (sizes, mut p) = lace_sizes(lacing, data)?;
     let count = sizes.len() as i64;
+    // Duraciones de 64 bits sin signo: mas alla de i64::MAX no se vuelven negativas.
+    let signed = |d: u64| i64::try_from(d).unwrap_or(i64::MAX);
     let each = match (meta.duration, default_duration) {
-        (_, d) if d > 0 => d as i64,
-        (Some(d), _) => (d.saturating_mul(timestamp_scale) as i64) / count.max(1),
+        (_, d) if d > 0 => signed(d),
+        (Some(d), _) => signed(d.saturating_mul(timestamp_scale)) / count.max(1),
         _ => 0,
     };
     for (i, s) in sizes.into_iter().enumerate() {
@@ -1092,6 +1094,24 @@ mod tests {
             v.push(f);
         }
         Ok((d, v))
+    }
+
+    /// Una duracion de 64 bits sin signo mayor que i64::MAX no se vuelve negativa en un bloque
+    /// con lacing: los tiempos no retroceden y la duracion se queda en el maximo.
+    #[test]
+    fn huge_lacing_durations_are_clamped() {
+        let file = sample_file(false);
+        let d = Demuxer::open(&file).unwrap();
+        let mut t = d.tracks[0].clone();
+        t.default_duration_ns = u64::MAX;
+        // Pista 1, tiempo relativo 0, clave con lacing fijo; dos fotogramas de un byte.
+        let block = [0x81, 0, 0, 0x84, 1, b'a', b'b'];
+        let mut q = VecDeque::new();
+        block_frames(&block, true, BlockMeta { duration: None, keyframe: None, discard_padding: 0 }, &[t], 0, 1_000_000, &mut q).unwrap();
+        let f: Vec<&Frame> = q.iter().collect();
+        assert_eq!(f.len(), 2);
+        assert!(f[1].time_ns >= f[0].time_ns, "{} {}", f[0].time_ns, f[1].time_ns);
+        assert_eq!(f[0].duration_ns, Some(i64::MAX as u64));
     }
 
     #[test]

@@ -204,6 +204,13 @@ impl Formats {
     pub fn worth_trying(&self, mime: &str) -> bool {
         mime.trim().is_empty() || !self.can_play_type(mime).is_empty()
     }
+    /// El navegador ya sabe que decodifica el proceso de GPU (arranco, no hay o no puede): lo que
+    /// dicen estos formatos de HEVC y VP9 es definitivo. Mientras no, se espera (ver
+    /// [`depends_on_gpu`]).
+    pub fn gpu_decided(&self) -> bool {
+        self.has(GPU_DECIDED)
+    }
+
     /// Mayor tamano de VP9 que decodifica el proceso de GPU (perfil 2 si `ten_bit`), segun
     /// los nombres de [`mse_vp9_name`].
     pub fn vp9_hardware(&self, ten_bit: bool) -> Option<(u32, u32)> {
@@ -215,8 +222,8 @@ impl Formats {
     }
 
     /// `MediaSource.isTypeSupported` para WebM: solo VP9 (`vp9` o `vp09.PP.LL.DD...`, perfiles 0
-    /// y 2 de 8 y 10 bits), solo si el proceso de GPU decodifica ese perfil y, si el tipo dice
-    /// `width` y `height`, ese tamano. Sin codecs no se promete nada.
+    /// y 2 de 8 y 10 bits), solo si el proceso de GPU decodifica ese perfil. Sin codecs no se
+    /// promete nada.
     pub fn mse_vp9(&self, mime: &str) -> bool {
         if mime.len() > 512 || essence(mime) != "video/webm" {
             return false;
@@ -229,23 +236,25 @@ impl Formats {
                 None => return false,
             }
         }
-        let Some((mw, mh)) = self.vp9_hardware(ten_bit) else { return false };
-        let param = |name: &str| {
-            mime.split(';').skip(1).find_map(|p| {
-                let (k, v) = p.split_once('=')?;
-                k.trim().eq_ignore_ascii_case(name).then(|| v.trim().trim_matches('"').parse::<u64>().ok())?
-            })
-        };
-        match (param("width"), param("height")) {
-            (None, None) => true,
-            (w, h) => {
-                let (w, h) = (w.unwrap_or(1), h.unwrap_or(1));
-                // En cualquier orientacion.
-                let (big, small) = (w.max(h), w.min(h));
-                big <= u64::from(mw.max(mh)) && small <= u64::from(mw.min(mh))
-            }
-        }
+        // Como Chrome, de los parametros solo cuenta `codecs`: con `width` y `height` la pagina
+        // averiguaria el tamano maximo del hardware (una huella).
+        self.vp9_hardware(ten_bit).is_some()
     }
+}
+
+/// Nombre de formato que marca que el navegador ya sabe que decodifica el proceso de GPU.
+pub const GPU_DECIDED: &str = "gpu-decidida";
+
+/// Si la respuesta de `canPlayType` depende del proceso de GPU: HEVC (`hvc1`, `hev1`), que solo
+/// se decodifica por hardware. Chrome espera a conocerlo antes de responder.
+pub fn depends_on_gpu(mime: &str) -> bool {
+    let lower = mime.to_ascii_lowercase();
+    lower.split(';').skip(1).filter_map(|p| p.trim().strip_prefix("codecs=")).any(|c| {
+        c.trim_matches(|c| c == '"' || c == '\'' || c == ' ').split(',').any(|x| {
+            let x = x.trim();
+            x.starts_with("hvc1") || x.starts_with("hev1")
+        })
+    })
 }
 
 /// Nombre de formato con el que el navegador anuncia el VP9 por hardware al renderer.
@@ -291,6 +300,17 @@ mod tests {
     }
 
     #[test]
+    fn what_waits_for_the_gpu() {
+        assert!(depends_on_gpu("video/mp4; codecs=\"hvc1.1.6.L93.B0\""));
+        assert!(depends_on_gpu("video/mp4; codecs=\"mp4a.40.2, HEV1.1.6.L93.B0\""));
+        assert!(!depends_on_gpu("video/mp4; codecs=\"avc1.42E01E\""));
+        assert!(!depends_on_gpu("video/mp4"));
+        assert!(!depends_on_gpu("video/hvc1"));
+        assert!(!all().gpu_decided());
+        assert!(Formats::new(vec![GPU_DECIDED.into()]).gpu_decided());
+    }
+
+    #[test]
     fn mse_vp9_only_with_hardware() {
         let none = all();
         assert!(!none.mse_vp9("video/webm; codecs=\"vp9\""));
@@ -321,14 +341,15 @@ mod tests {
             "video/webm; codecs=\"vp09.00.12.08\"",
             "video/webm; codecs=\"vp09.00.1.08\"",
             "video/webm; codecs=\"vp09.00.10.08.02\"",
-            "video/webm; codecs=\"vp9\"; width=16384; height=2160",
         ] {
             assert!(!p0.mse_vp9(no), "{no}");
         }
         names.push(mse_vp9_name(true, 4096, 2304));
         let p2 = Formats::new(names);
         assert!(p2.mse_vp9("video/webm; codecs=\"vp09.02.10.10\""));
-        assert!(!p2.mse_vp9("video/webm; codecs=\"vp09.02.10.10\"; width=8192; height=4352"));
+        // El tamano no se mira (como Chrome): no delata el maximo del hardware.
+        assert!(p2.mse_vp9("video/webm; codecs=\"vp09.02.10.10\"; width=8192; height=4352"));
+        assert!(p0.mse_vp9("video/webm; codecs=\"vp9\"; width=16384; height=2160"));
         assert!(p2.mse_vp9("video/webm; codecs=\"vp09.00.10.08\"; width=8192; height=4352"));
         // Un nombre de formato mal escrito no anuncia nada.
         assert_eq!(Formats::new(vec!["mse-vp9:0x10".into(), "mse-vp9:x".into()]).vp9_hardware(false), None);

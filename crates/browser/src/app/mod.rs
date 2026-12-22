@@ -170,8 +170,9 @@ pub fn parse_args(args: &[String]) -> Options {
     o
 }
 
-/// Video por hardware que anuncia el proceso de GPU: HEVC y el mayor VP9 de 8 y de 10 bits.
-pub type GpuDecoders = (bool, Option<(u32, u32)>, Option<(u32, u32)>);
+/// Video por hardware que anuncia el proceso de GPU: si ya se sabe (arranco o no puede), HEVC y
+/// el mayor VP9 de 8 y de 10 bits.
+pub type GpuDecoders = (bool, bool, Option<(u32, u32)>, Option<(u32, u32)>);
 
 /// Estado compartido por todas las ventanas.
 pub struct Shared {
@@ -382,7 +383,7 @@ pub fn run(opts: Options, started: Instant) -> i32 {
         closed: Vec::new(),
         next_id: 0,
         scale_override: opts.scale,
-        gpu_decoders: (false, None, None),
+        gpu_decoders: (false, false, None, None),
         clipboard: !test,
         test,
         window_size: opts.window_size,
@@ -570,7 +571,7 @@ impl App {
         self.s.procs.media.set_gpu_compositing(composing);
         // Si cambia lo que decodifica el proceso de GPU, los renderers lo saben (canPlayType).
         let gpu = &self.s.procs.gpu;
-        let decoders = (gpu.dxva_hevc(), gpu.dxva_vp9(false), gpu.dxva_vp9(true));
+        let decoders = (gpu.decided(), gpu.dxva_hevc(), gpu.dxva_vp9(false), gpu.dxva_vp9(true));
         if self.s.gpu_decoders != decoders {
             self.s.gpu_decoders = decoders;
             self.s.procs.media.refresh_formats();

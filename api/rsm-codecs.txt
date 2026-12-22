@@ -1,6 +1,7 @@
 # Interfaz publica de rsm-codecs (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
 Decoder:: fn decode(&mut self, data: &[u8]) -> Result<Option<Arc<Frame>>, Error>
 Decoder:: fn new() -> Decoder
+Decoder:: fn set_max_size(&mut self, big: usize, small: usize)
 Decoder:: fn set_threads(&mut self, n: usize)
 Frame:: fn new(width: usize, height: usize, ss_x: usize, ss_y: usize) -> Frame
 Frame:: fn rows(&self, plane: usize) -> impl Iterator<Item = &[u8]>

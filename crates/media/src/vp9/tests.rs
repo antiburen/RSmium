@@ -34,6 +34,11 @@ impl Bits {
 /// Lo comun a toda cabecera desde `refresh_frame_context`: filtro con deltas, cuantizador con
 /// un delta de luma, segmentos con datos, sin teselas extra y cabecera comprimida de 5 bytes.
 fn tail(b: &mut Bits, ctx: u32) {
+    tail_with(b, ctx, false);
+}
+
+/// Como [`tail`]; `wide`: el ancho admite columnas de teselas y hay que decir que no se suman.
+fn tail_with(b: &mut Bits, ctx: u32, wide: bool) {
     b.put(1, 1).put(0, 1).put(ctx, 2); // refresh_frame_context, frame_parallel, frame_context_idx
     b.put(10, 6).put(2, 3); // filter_level, sharpness
     b.put(1, 1).put(1, 1); // lf delta enabled, update
@@ -60,6 +65,9 @@ fn tail(b: &mut Bits, ctx: u32) {
         }
     }
     // tile_info: 352 de ancho no permite columnas extra; filas: 0.
+    if wide {
+        b.put(0, 1);
+    }
     b.put(0, 1);
     b.put(5, 16); // header_size_in_bytes
 }
@@ -104,6 +112,69 @@ fn inter_frame(refresh: u32, show: bool) -> Vec<u8> {
     v.extend_from_slice(&[0xAA; 5]);
     v.extend_from_slice(&[0x33; 10]);
     v
+}
+
+/// Inter visible de `w` x `h` dicho en la cabecera (no tomado de una referencia) sobre las
+/// ranuras 0, 1 y 2.
+fn inter_sized(w: u32, h: u32) -> Vec<u8> {
+    let mut b = Bits::default();
+    b.put(2, 2).put(0, 1).put(0, 1);
+    b.put(0, 1).put(1, 1).put(1, 1).put(0, 1);
+    b.put(1, 2).put(0, 8);
+    for i in 0..3 {
+        b.put(i, 3).put(0, 1);
+    }
+    b.put(0, 3); // ningun tamano de referencia
+    b.put(w - 1, 16).put(h - 1, 16).put(0, 1);
+    b.put(1, 1).put(0, 1).put(0, 2);
+    tail(&mut b, 1);
+    let mut v = b.out;
+    v.extend_from_slice(&[0xAA; 5]);
+    v.extend_from_slice(&[0x33; 10]);
+    v
+}
+
+/// Solo intra de perfil 0, oculto, de `w` x `h`, que refresca las ranuras de `refresh`.
+fn intra_only(w: u32, h: u32, refresh: u32) -> Vec<u8> {
+    let mut b = Bits::default();
+    b.put(2, 2).put(0, 1).put(0, 1);
+    b.put(0, 1).put(1, 1).put(0, 1).put(0, 1); // no clave, oculto
+    b.put(1, 1).put(0, 2).put(0x49_83_42, 24); // intra_only, reset_frame_context, sync
+    b.put(refresh, 8).put(w - 1, 16).put(h - 1, 16).put(0, 1);
+    tail(&mut b, 0);
+    let mut v = b.out;
+    v.extend_from_slice(&[0xAA; 5]);
+    v.extend_from_slice(&[0x55; 10]);
+    v
+}
+
+/// Seccion 7.2: cada referencia de un inter, entre 1/16 y el doble del fotograma. Se comprueba
+/// en las tres, se usen o no: el controlador no sabe cuales y fuera de eso no esta definido.
+#[test]
+fn reference_scaling_is_bounded() {
+    let mut d = Decoder::new();
+    d.feed(&key_frame(), 0, 1).unwrap();
+    // La ranura 0 pasa a 16x16; la 1 y la 2 siguen en 352x288.
+    assert!(d.feed(&intra_only(16, 16, 1), 1, 1).is_ok());
+    assert_eq!(d.feed(&inter_sized(W, H), 2, 1), Err(Error::Invalid("referencia con una escala fuera de 1/16 a 2")), "352 > 16 * 16");
+    // Y al reves: 16x16 sobre referencias de 352 (mas del doble).
+    let mut d = Decoder::new();
+    d.feed(&key_frame(), 0, 1).unwrap();
+    d.feed(&intra_only(16, 16, 1), 1, 1).unwrap();
+    assert_eq!(d.feed(&inter_frame(0, true), 2, 1), Err(Error::Invalid("referencia con una escala fuera de 1/16 a 2")));
+    // Dentro de los limites (mitad), bien.
+    let mut d = Decoder::new();
+    d.feed(&key_frame(), 0, 1).unwrap();
+    assert!(d.feed(&inter_sized(W / 2, H / 2), 1, 1).is_ok());
+}
+
+/// Un inter mayor que las superficies reservadas no se decodifica (haria falta otra
+/// configuracion, que solo trae un fotograma clave o uno solo intra).
+#[test]
+fn inter_larger_than_the_surfaces_is_an_error() {
+    let mut d = Decoder::new();
+    d.feed(&key_frame(), 0, 1).unwrap();
+    assert_eq!(d.feed(&inter_sized(W * 2, H * 2), 1, 1), Err(Error::Invalid("fotograma mayor que las superficies sin fotograma clave")));
 }
 
 fn show_existing(slot: u32) -> Vec<u8> {
@@ -275,6 +346,30 @@ fn rejects_what_the_hardware_does_not_do() {
     let mut v = b.out.clone();
     v.extend_from_slice(&[0; 8]);
     assert!(matches!(Decoder::new().feed(&v, 0, 1), Err(Error::Unsupported(_))));
+    // Perfil 1 con 4:2:0: no existe (los perfiles 1 y 3 son los que no son 4:2:0).
+    let mut b = Bits::default();
+    b.put(2, 2).put(1, 1).put(0, 1).put(0, 1).put(0, 1).put(1, 1).put(0, 1).put(0x49_83_42, 24);
+    b.put(2, 3).put(0, 1).put(1, 1).put(1, 1).put(0, 1); // 4:2:0
+    b.put(W - 1, 16).put(H - 1, 16).put(0, 1);
+    tail(&mut b, 0);
+    let mut v = b.out.clone();
+    v.extend_from_slice(&[0; 8]);
+    assert_eq!(Decoder::new().feed(&v, 0, 1), Err(Error::Invalid("4:2:0 en un perfil 1 o 3")));
+    // Un inter de otro perfil sobre superficies de perfil 0.
+    let mut d = Decoder::new();
+    d.feed(&key_frame(), 0, 1).unwrap();
+    let mut other = inter_frame(0, true);
+    other[0] |= 0b0010_0000; // profile_low_bit = 1
+    assert_eq!(d.feed(&other, 1, 1), Err(Error::Invalid("fotograma inter de otro perfil")));
+    // Mas pixeles de los que se decodifican, aunque cada lado quepa.
+    let mut b = Bits::default();
+    b.put(2, 2).put(0, 1).put(0, 1).put(0, 1).put(0, 1).put(1, 1).put(0, 1).put(0x49_83_42, 24);
+    b.put(2, 3).put(0, 1);
+    b.put(8191, 16).put(8191, 16).put(0, 1);
+    tail_with(&mut b, 0, true);
+    let mut v = b.out.clone();
+    v.extend_from_slice(&[0; 8]);
+    assert_eq!(Decoder::new().feed(&v, 0, 1), Err(Error::Unsupported("fotograma demasiado grande para el hardware")));
     // Una cabecera comprimida que no cabe.
     let mut key = key_frame();
     key.truncate(key.len() - 21);
@@ -292,8 +387,9 @@ fn hostile_input_is_bounded() {
         seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
         (seed >> 33) as usize
     };
-    let base = [key_frame(), inter_frame(0b101, false), inter_frame(0, true), show_existing(2)];
+    let base = [key_frame(), inter_frame(0b101, false), inter_frame(0, true), show_existing(2), intra_only(16, 16, 1), inter_sized(W / 2, H / 2)];
     let mut d = Decoder::new();
+    let mut configured = (0, 0);
     for round in 0..3000 {
         let mut p = base[round % base.len()].clone();
         for _ in 0..next() % 6 {
@@ -309,6 +405,9 @@ fn hostile_input_is_bounded() {
                 match e {
                     Event::Decode(j) => {
                         assert!(j.slot < SURFACES);
+                        // Nunca un fotograma mayor que las superficies de la ultima configuracion.
+                        let (w, h) = (u32::from_le_bytes(j.pic_params[4..8].try_into().unwrap()), u32::from_le_bytes(j.pic_params[8..12].try_into().unwrap()));
+                        assert!(w <= configured.0 && h <= configured.1, "{w}x{h} con superficies de {configured:?}");
                         assert_eq!(j.pic_params.len(), dxva::PIC_PARAMS_LEN);
                         assert!(j.pic_params[16..24].iter().all(|&s| s < SURFACES || s == dxva::NO_PIC));
                     }
@@ -318,6 +417,8 @@ fn hostile_input_is_bounded() {
                     }
                     Event::Configure { width, height, surfaces, .. } => {
                         assert!(width <= MAX_SIDE && height <= MAX_SIDE && surfaces == SURFACES);
+                        assert!(u64::from(width) * u64::from(height) <= crate::MAX_VIDEO_PIXELS);
+                        configured = (width, height);
                     }
                 }
             }

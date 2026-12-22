@@ -141,6 +141,8 @@ pub struct Decoder {
     /// Fotogramas que ya no usa nadie, para no reservar (ni poner a cero) uno nuevo cada vez.
     pool: Vec<Frame>,
     pub(crate) threads: usize,
+    /// Lado mayor y menor que se aceptan (ver [`Decoder::set_max_size`]).
+    max_size: (usize, usize),
 }
 
 impl Default for Decoder {
@@ -177,12 +179,20 @@ impl Decoder {
             mi: Vec::new(),
             pool: Vec::new(),
             threads: 1,
+            max_size: (MAX_DIMENSION, MAX_DIMENSION),
         }
     }
 
     /// Hilos para decodificar columnas de teselas y el filtro (1 = todo en el llamante).
     pub fn set_threads(&mut self, n: usize) {
         self.threads = n.clamp(1, 16);
+    }
+
+    /// Tamano maximo de fotograma, en cualquier orientacion (`big` el lado mayor, `small` el
+    /// menor). Se comprueba en la cabecera de cada fotograma (tambien ocultos y solo intra), antes
+    /// de reservar nada; mas grande es [`Error::Unsupported`].
+    pub fn set_max_size(&mut self, big: usize, small: usize) {
+        self.max_size = (big.min(MAX_DIMENSION), small.min(big).min(MAX_DIMENSION));
     }
 
     /// Decodifica un paquete (quiza una supertrama, anexo B) y devuelve el fotograma que se muestra.
@@ -350,6 +360,9 @@ impl Decoder {
         }
         if h.width == 0 || h.height == 0 || h.width > MAX_DIMENSION || h.height > MAX_DIMENSION || h.width * h.height > MAX_PIXELS {
             return Err(Error::Unsupported("tamano de fotograma"));
+        }
+        if h.width.max(h.height) > self.max_size.0 || h.width.min(h.height) > self.max_size.1 {
+            return Err(Error::Unsupported("fotograma mayor que el maximo pedido"));
         }
         if h.error_resilient {
             h.refresh_frame_context = false;

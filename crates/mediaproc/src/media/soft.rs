@@ -53,6 +53,16 @@ fn unsupported(why: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::Unsupported, why)
 }
 
+/// Decodificador que rechaza en la cabecera (antes de reservar) cualquier fotograma, visible o
+/// no, mayor que [`rsm_media::vp9::SOFTWARE_MAX`].
+fn new_decoder(threads: usize) -> vp9::Decoder {
+    let mut dec = vp9::Decoder::new();
+    dec.set_threads(threads);
+    let (big, small) = rsm_media::vp9::SOFTWARE_MAX;
+    dec.set_max_size(big as usize, small as usize);
+    dec
+}
+
 impl SoftVp9 {
     /// `width` x `height`: lo que declara la pista. Mas de lo que se decodifica por software es
     /// `Unsupported`.
@@ -61,8 +71,7 @@ impl SoftVp9 {
             return Err(unsupported("VP9 por software solo hasta 1080p"));
         }
         let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(MAX_THREADS);
-        let mut dec = vp9::Decoder::new();
-        dec.set_threads(threads);
+        let dec = new_decoder(threads);
         Ok(SoftVp9 { dec, threads, ready: VecDeque::new(), size: (width, height) })
     }
 
@@ -78,9 +87,6 @@ impl SoftVp9 {
         })?;
         if let Some(frame) = shown {
             let (w, h) = (frame.width as u32, frame.height as u32);
-            if !rsm_media::vp9::software_ok(w, h) {
-                return Err(unsupported("VP9 por software solo hasta 1080p"));
-            }
             if (frame.ss_x, frame.ss_y) != (1, 1) {
                 return Err(unsupported("VP9 por software solo en 4:2:0"));
             }
@@ -97,8 +103,7 @@ impl SoftVp9 {
     /// Salto: lo decodificado se tira y se empieza de cero (el siguiente paquete es clave).
     pub fn flush(&mut self) {
         self.ready.clear();
-        self.dec = vp9::Decoder::new();
-        self.dec.set_threads(self.threads);
+        self.dec = new_decoder(self.threads);
     }
 
     pub fn size(&self) -> (u32, u32) {
@@ -138,6 +143,33 @@ mod tests {
         for (w, h) in [(2560, 1440), (3840, 2160), (1921, 1080), (1920, 1089)] {
             assert_eq!(SoftVp9::new(w, h).err().map(|e| e.kind()), Some(io::ErrorKind::Unsupported), "{w}x{h}");
         }
+    }
+
+    /// Un fotograma clave de 3840x2160 en una pista que dijo 1080p: falla en su cabecera, sin
+    /// reservar sus planos (la pista no puede pasar de lo que se sostiene por software).
+    #[test]
+    fn larger_frames_fail_in_the_header() {
+        let mut bits: Vec<bool> = Vec::new();
+        let mut put = |v: u32, n: u32| (0..n).rev().for_each(|i| bits.push((v >> i) & 1 == 1));
+        put(2, 2);
+        put(0, 2);
+        put(0b0010, 4); // ni show_existing ni inter; show_frame; sin error_resilient
+        put(0x49_83_42, 24);
+        put(2, 3);
+        put(0, 1);
+        put(3839, 16);
+        put(2159, 16);
+        put(0, 1);
+        let mut data = vec![0u8; bits.len().div_ceil(8) + 64];
+        for (i, b) in bits.iter().enumerate() {
+            if *b {
+                data[i / 8] |= 0x80 >> (i % 8);
+            }
+        }
+        let mut d = SoftVp9::new(1920, 1080).unwrap();
+        let p = Packet::new(0, &data, 0, 1, true).unwrap();
+        assert_eq!(d.push(&p).err().map(|e| e.to_string()), Some("fotograma mayor que el maximo pedido".to_string()));
+        assert!(d.pull().is_none());
     }
 
     /// Luma tal cual y croma en NV12, sin el relleno de alineacion.

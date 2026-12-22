@@ -153,3 +153,22 @@ fn kind_of_mime() {
     assert_eq!(Kind::of("video/mp4; codecs=\"avc1.42E01E\""), Kind::Mp4);
     assert_eq!(Kind::of("audio/mp4"), Kind::Mp4);
 }
+
+/// Segmentos de inicializacion que cambian de numero de pista: la lista de duraciones vistas no
+/// crece (solo las pistas del segmento en curso).
+#[test]
+fn longest_durations_only_for_current_tracks() {
+    let mut p = StreamParser::new(Kind::WebM);
+    for n in 1..=40u8 {
+        p.push(
+            &[
+                init(&[track(u64::from(n), 1, "V_VP9", Some((640, 360)))]),
+                cluster(u64::from(n) * 1000, &[simple(n, 0, true, &[1]), simple(n, 40, false, &[2])]),
+            ]
+            .concat(),
+        );
+        while p.next().unwrap().is_some() {}
+    }
+    let Inner::WebM(w) = &p.inner else { panic!("WebM") };
+    assert!(w.longest.len() <= 1, "{:?}", w.longest);
+}

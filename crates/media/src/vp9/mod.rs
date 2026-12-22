@@ -50,6 +50,9 @@ struct Config {
     width: u32,
     height: u32,
     ten_bit: bool,
+    /// El perfil queda fijado hasta la siguiente configuracion: un fotograma de otro perfil sobre
+    /// estas superficies no es valido.
+    profile: u8,
 }
 
 /// Lo mas grande que se decodifica por software en Media Source Extensions (el decodificador
@@ -188,13 +191,16 @@ impl Decoder {
         if self.need_key && !h.intra() {
             return Ok(None);
         }
-        if h.width > MAX_SIDE || h.height > MAX_SIDE {
+        if h.width > MAX_SIDE || h.height > MAX_SIDE || u64::from(h.width) * u64::from(h.height) > crate::MAX_VIDEO_PIXELS {
             return Err(Error::Unsupported("fotograma demasiado grande para el hardware"));
         }
         let ten_bit = p.bit_depth == 10;
-        let fits = self.config.is_some_and(|c| c.ten_bit == ten_bit && h.width <= c.width && h.height <= c.height);
+        if !h.intra() && self.config.is_some_and(|c| c.profile != h.profile) {
+            return Err(Error::Invalid("fotograma inter de otro perfil"));
+        }
+        let fits = self.config.is_some_and(|c| c.ten_bit == ten_bit && c.profile == h.profile && h.width <= c.width && h.height <= c.height);
         if h.frame_type == header::KEY_FRAME || (h.intra_only && !fits) {
-            let want = Config { width: h.width, height: h.height, ten_bit };
+            let want = Config { width: h.width, height: h.height, ten_bit, profile: h.profile };
             if self.config != Some(want) {
                 // Superficies nuevas: las referencias de antes dejan de valer.
                 self.config = Some(want);

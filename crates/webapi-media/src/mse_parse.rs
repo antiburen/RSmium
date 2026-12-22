@@ -203,6 +203,10 @@ impl WebmState {
                     // Lo retenido era del segmento anterior: sale con su duracion estimada.
                     self.flush_held(&mut out);
                     self.tracks = i.tracks.iter().map(|t| (t.number, t.kind == TrackKind::Video)).collect();
+                    // Solo las pistas de este segmento: con segmentos que cambian de numero de
+                    // pista la lista no crece (ni buscar en ella).
+                    let tracks = &self.tracks;
+                    self.longest.retain(|l| tracks.iter().any(|t| t.0 == l.0));
                     if out.is_empty() {
                         return Ok(Some(Parsed::Init(desc)));
                     }

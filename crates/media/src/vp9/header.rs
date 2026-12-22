@@ -182,6 +182,10 @@ fn color_config(br: &mut BitReader, h: &mut Header, p: &mut Persist) -> Result<(
         p.subsampling = if h.profile == 1 || h.profile == 3 {
             let s = (br.bit() as u8, br.bit() as u8);
             br.bit();
+            // Los perfiles 1 y 3 son los que no son 4:2:0 (seccion 7.2).
+            if s == (1, 1) {
+                return Err(HeaderError::Invalid("4:2:0 en un perfil 1 o 3"));
+            }
             s
         } else {
             (1, 1)
@@ -280,8 +284,15 @@ pub fn parse(data: &[u8], p: &mut Persist) -> Result<Header, HeaderError> {
             h.allow_hp = br.bit() == 1;
             h.interp_filter = if br.bit() == 1 { SWITCHABLE } else { [1u8, 0, 2, 3][br.f(2) as usize] };
             for i in 0..3 {
-                if p.ref_size[usize::from(h.ref_frame_idx[i])].0 == 0 {
+                let (rw, rh) = p.ref_size[usize::from(h.ref_frame_idx[i])];
+                if rw == 0 {
                     return Err(HeaderError::NoReference);
+                }
+                // Seccion 7.2: cada referencia, como mucho el doble de grande y 16 veces mas
+                // pequena que el fotograma. Se exige a las tres (libvpx solo a las que usa): el
+                // hardware no se entera de cuales usa y escalar fuera de eso no esta definido.
+                if 2 * h.width < rw || 2 * h.height < rh || h.width > 16 * rw || h.height > 16 * rh {
+                    return Err(HeaderError::Invalid("referencia con una escala fuera de 1/16 a 2"));
                 }
             }
         }

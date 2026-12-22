@@ -1162,8 +1162,8 @@ fn video_returns_to_the_gpu_after_falling_to_software() {
 }
 
 /// Servidor de una pagina que mete `/v.webm` en un `SourceBuffer` de `video/webm; codecs="vp9"`
-/// en cuanto `isTypeSupported` lo admite (los formatos de la GPU llegan al renderer cuando el
-/// proceso de GPU arranca) y pone en el titulo como acaba.
+/// y pone en el titulo como acaba. Pregunta `isTypeSupported` nada mas cargar: como en Chrome,
+/// la respuesta espera a que el navegador sepa que decodifica el proceso de GPU.
 fn vp9_mse_server(webm: Vec<u8>) -> u16 {
     use std::io::{Read, Write};
     const PAGE: &str = r#"<!doctype html><body style='margin:0'><video muted autoplay width=320 height=240></video><script>
@@ -1172,7 +1172,7 @@ const end = (t) => { const q = v.getVideoPlaybackQuality(); document.title = t +
 v.onerror = () => end('error ' + v.error.message);
 v.onended = () => end('fin');
 const go = () => {
-  if (!MediaSource.isTypeSupported(type)) return setTimeout(go, 100);
+  if (!MediaSource.isTypeSupported(type)) return end('no admitido');
   const ms = new MediaSource();
   v.src = URL.createObjectURL(ms);
   ms.onsourceopen = async () => {
@@ -1209,8 +1209,8 @@ go();
     port
 }
 
-/// VP9 en Media Source Extensions: se decodifica en el proceso de GPU con el analizador propio
-/// y, en un tamano que el controlador no decodifica (66x66 en una RTX 2060), sigue por el VP9
+/// VP9 en Media Source Extensions: `isTypeSupported` espera al proceso de GPU aunque arranque
+/// tarde; se decodifica alli con el analizador propio y, en un tamano que el controlador no decodifica (66x66 en una RTX 2060), sigue por el VP9
 /// propio por software. Con los vectores oficiales de `RSM_VP9_VECTORES`, como
 /// `vp9_dxva_official_vectors`.
 #[test]
@@ -1239,6 +1239,8 @@ fn vp9_mse_plays_on_gpu_and_falls_back_to_software() {
             window_size: Some((900, 600)),
             child_launch: Some(ChildLaunch { renderer: args("engine_child_entry"), media: args("media_child_entry"), gpu: args("gpu_child_entry") }),
             urls: vec![format!("http://127.0.0.1:{port}/")],
+            // El proceso de GPU arranca 3 s tarde: la pagina pregunta antes.
+            gpu_test: Some("tarde".into()),
             ..Options::default()
         };
         let _g = ONE_AT_A_TIME.lock().unwrap_or_else(|p| p.into_inner());

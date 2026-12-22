@@ -47,6 +47,45 @@ pub fn gpu_stats() -> [u32; 4] {
     [0, 1, 2, 3].map(|i| GPU_STATS[i].load(Ordering::Relaxed))
 }
 
+/// Videos de un mismo renderer que decodifican a la vez en el proceso de GPU: una pagina hostil
+/// no se queda con los decodificadores (y su memoria de video) de las demas.
+const MAX_GPU_VIDEOS_PER_RENDERER: usize = 8;
+
+/// Si un renderer con `busy` videos en la GPU puede abrir otro alli.
+fn renderer_has_room(busy: usize) -> bool {
+    busy < MAX_GPU_VIDEOS_PER_RENDERER
+}
+
+/// Lo que el proceso de GPU decodifica, para anunciarlo a los renderers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GpuCaps {
+    /// Ya se sabe (arranco, no hay o no puede).
+    pub decided: bool,
+    pub hevc: bool,
+    pub vp9: Option<(u32, u32)>,
+    pub vp9_10: Option<(u32, u32)>,
+}
+
+/// Los formatos de los procesos de medios mas lo que decodifica el proceso de GPU: HEVC, que
+/// solo se decodifica por hardware, y VP9 en Media Source Extensions. Cuando ya se sabe que hace
+/// el proceso de GPU, [`rsm_media::mime::GPU_DECIDED`]: hasta entonces el renderer espera antes de
+/// responder por HEVC o VP9, como Chrome.
+pub fn with_gpu(base: &Formats, caps: GpuCaps) -> Formats {
+    let mut names = base.names().to_vec();
+    if caps.decided {
+        names.push(rsm_media::mime::GPU_DECIDED.to_string());
+    }
+    if caps.hevc {
+        names.push(rsm_media::mime::codec::HEVC.to_string());
+    }
+    for (ten_bit, size) in [(false, caps.vp9), (true, caps.vp9_10)] {
+        if let Some((w, h)) = size {
+            names.push(rsm_media::mime::mse_vp9_name(ten_bit, w, h));
+        }
+    }
+    Formats::new(names)
+}
+
 fn count(i: usize) {
     GPU_STATS[i].fetch_add(1, Ordering::Relaxed);
 }
@@ -543,8 +582,11 @@ impl Inner {
         let hevc = codec == rsm_protocol::gpu::VIDEO_CODEC_HEVC;
         let vp9 = codec == rsm_protocol::gpu::VIDEO_CODEC_VP9;
         let only = hevc || (vp9 && !rsm_media::vp9::software_ok(width, height));
+        // Los demas videos de su renderer que ya decodifican en la GPU.
+        let busy = lock(&self.players).values().filter(|q| q.host == p.host && q.key != p.key && q.gpu_active.load(Ordering::Acquire)).count();
         let Some(gpu) = self.gpu().filter(|g| {
             p.gpu_ok
+                && renderer_has_room(busy)
                 && match (hevc, vp9) {
                     (true, _) => g.dxva_hevc(),
                     (_, true) => g.dxva_vp9(false).is_some() && (only || self.gpu_compositing.load(Ordering::Acquire)),
@@ -775,23 +817,15 @@ impl MediaHub {
         self.inner.current_formats()
     }
 
-    /// Formatos para un renderer de ese perfil: HEVC, que solo se decodifica por hardware, y VP9
-    /// en Media Source Extensions, que se anuncia solo hasta donde lo decodifica el hardware, si
-    /// el proceso de GPU los decodifica y no es incognito (cuyo proceso de GPU solo presenta).
-    pub fn formats_for(&self, incognito: bool) -> Option<Formats> {
+    /// Formatos para los renderers, los mismos en incognito: que cambien con el perfil lo
+    /// delataria (`isTypeSupported`, `canPlayType`). Ver [`with_gpu`].
+    pub fn renderer_formats(&self) -> Option<Formats> {
         let f = self.inner.current_formats()?;
-        let gpu = self.inner.gpu().filter(|_| !incognito);
-        let Some(gpu) = gpu else { return Some(f) };
-        let mut names = f.names().to_vec();
-        if gpu.dxva_hevc() {
-            names.push(rsm_media::mime::codec::HEVC.to_string());
-        }
-        for ten_bit in [false, true] {
-            if let Some((w, h)) = gpu.dxva_vp9(ten_bit) {
-                names.push(rsm_media::mime::mse_vp9_name(ten_bit, w, h));
-            }
-        }
-        Some(Formats::new(names))
+        let caps = match self.inner.gpu() {
+            Some(g) => GpuCaps { decided: g.decided(), hevc: g.dxva_hevc(), vp9: g.dxva_vp9(false), vp9_10: g.dxva_vp9(true) },
+            None => GpuCaps { decided: true, ..GpuCaps::default() },
+        };
+        Some(with_gpu(&f, caps))
     }
 
     /// Vuelve a anunciar los formatos (cambio en el proceso de GPU).
@@ -1178,5 +1212,32 @@ impl Drop for MediaHub {
         for p in all {
             let _ = p.process.kill();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Lo que se anuncia depende solo de la GPU (no hay perfil que lo cambie) y lleva la marca
+    /// de decidido solo cuando ya se sabe.
+    #[test]
+    fn gpu_videos_per_renderer_are_bounded() {
+        assert!(renderer_has_room(0) && renderer_has_room(MAX_GPU_VIDEOS_PER_RENDERER - 1));
+        assert!(!renderer_has_room(MAX_GPU_VIDEOS_PER_RENDERER));
+    }
+
+    #[test]
+    fn gpu_formats_for_renderers() {
+        let base = Formats::new(vec!["mp4".into(), "h264".into()]);
+        let starting = with_gpu(&base, GpuCaps::default());
+        assert_eq!(starting.names(), base.names());
+        assert!(!starting.gpu_decided());
+        let caps = GpuCaps { decided: true, hevc: true, vp9: Some((8192, 8192)), vp9_10: None };
+        let f = with_gpu(&base, caps);
+        assert!(f.gpu_decided() && f.has(rsm_media::mime::codec::HEVC));
+        assert_eq!(f.vp9_hardware(false), Some((8192, 8192)));
+        assert_eq!(f.vp9_hardware(true), None);
+        assert!(f.mse_vp9("video/webm; codecs=\"vp9\""));
     }
 }

@@ -22,6 +22,61 @@ const MAX_STREAMS: usize = 32;
 const MAX_FRAMES: usize = 12;
 /// Texturas libres que se guardan para reutilizar, por flujo.
 const MAX_FREE: usize = 4;
+/// Memoria de video de las superficies de los decodificadores propios (HEVC, VP9), entre todos
+/// los flujos: un 8K de 10 bits con sus 10 superficies son ~1 GiB.
+const MAX_VIDEO_BYTES: u64 = 2 << 30;
+/// Lado mayor de un fotograma que se decodifica (nivel 6.2), ademas de
+/// [`rsm_media::MAX_VIDEO_PIXELS`].
+const MAX_SIDE: u32 = 8192;
+/// Cambios de configuracion (decodificador nuevo) seguidos como mucho, y paquetes que tienen que
+/// pasar para poder hacer uno mas: crear un decodificador cuesta memoria y tiempo del controlador.
+const RECONFIG_BURST: u32 = 8;
+const RECONFIG_EVERY: u32 = 16;
+
+/// Ritmo de cambios de configuracion de un flujo, contado en paquetes (no en tiempo).
+#[derive(Debug)]
+struct Reconfigs {
+    tokens: u32,
+    packets: u32,
+}
+
+impl Reconfigs {
+    fn new() -> Reconfigs {
+        Reconfigs { tokens: RECONFIG_BURST, packets: 0 }
+    }
+
+    fn packet(&mut self) {
+        self.packets += 1;
+        if self.packets >= RECONFIG_EVERY {
+            self.packets = 0;
+            self.tokens = (self.tokens + 1).min(RECONFIG_BURST);
+        }
+    }
+
+    fn allow(&mut self) -> bool {
+        let ok = self.tokens > 0;
+        self.tokens = self.tokens.saturating_sub(1);
+        ok
+    }
+}
+
+/// Bytes de las superficies de un decodificador (NV12 o P010, alineadas a 16).
+fn decoder_bytes(width: u32, height: u32, ten_bit: bool, surfaces: u8) -> u64 {
+    let (w, h) = (u64::from(width.next_multiple_of(16)), u64::from(height.next_multiple_of(16)));
+    w * h * 3 / 2 * if ten_bit { 2 } else { 1 } * u64::from(surfaces)
+}
+
+/// Si un decodificador nuevo de ese tamano cabe: lado, pixeles y memoria que queda (`budget`).
+fn configure_ok(width: u32, height: u32, ten_bit: bool, surfaces: u8, budget: u64) -> Result<u64, &'static str> {
+    if width.max(height) > MAX_SIDE || u64::from(width) * u64::from(height) > rsm_media::MAX_VIDEO_PIXELS {
+        return Err("fotograma demasiado grande");
+    }
+    let need = decoder_bytes(width, height, ten_bit, surfaces);
+    if need > budget {
+        return Err("sin memoria de video para otro decodificador");
+    }
+    Ok(need)
+}
 
 /// Textura, zona visible (uv) y matriz de color de un fotograma.
 pub type Shown<'a> = (&'a VideoTexture, [f32; 4], [[f32; 4]; 3]);
@@ -44,6 +99,17 @@ enum Parser {
 pub struct Own {
     parser: Parser,
     hw: Option<(HwDecoder, u32, u32)>,
+    /// Memoria de video que este flujo puede usar ahora (la que dejan los demas).
+    budget: u64,
+    /// La que usan sus superficies.
+    bytes: u64,
+    reconfigs: Reconfigs,
+}
+
+impl Own {
+    fn new(parser: Parser, budget: u64) -> Own {
+        Own { parser, hw: None, budget, bytes: 0, reconfigs: Reconfigs::new() }
+    }
 }
 
 /// Un decodificador por hardware de cualquier codec.
@@ -58,14 +124,15 @@ pub enum Decoder {
 /// devolver aqui su decodificador: uno de Media Foundation que entregue NV12 en texturas DXGI
 /// (como [`VideoDecoder::h264_gpu`]) u otro analizado aqui como [`Own`]. Lo demas (copias,
 /// numeros de fotograma, composicion y caida a software) no depende del codec.
-pub fn open_decoder(codec: u8, width: u32, height: u32, config: &[u8], dev: &Device) -> io::Result<Decoder> {
+/// `budget`: memoria de video que dejan los demas flujos.
+pub fn open_decoder(codec: u8, width: u32, height: u32, config: &[u8], dev: &Device, budget: u64) -> io::Result<Decoder> {
     match codec {
         VIDEO_CODEC_H264 => VideoDecoder::h264_gpu(width, height, config, dev).map(Decoder::Mf),
         VIDEO_CODEC_HEVC => {
             if !dev.supports_hw_codec(HwCodec::HevcMain) {
                 return Err(io::Error::new(io::ErrorKind::Unsupported, "sin HEVC por hardware"));
             }
-            let mut h = Own { parser: Parser::Hevc(hevc::Decoder::new()), hw: None };
+            let mut h = Own::new(Parser::Hevc(hevc::Decoder::new()), budget);
             // Los VPS/SPS/PPS del contenedor, antes que la primera muestra.
             let mut ignored = Vec::new();
             h.feed(dev, config, 0, 0, &mut ignored)?;
@@ -76,7 +143,7 @@ pub fn open_decoder(codec: u8, width: u32, height: u32, config: &[u8], dev: &Dev
             if !dev.supports_hw_codec(HwCodec::Vp9Profile0) {
                 return Err(io::Error::new(io::ErrorKind::Unsupported, "sin VP9 por hardware"));
             }
-            Ok(Decoder::Own(Box::new(Own { parser: Parser::Vp9(vp9::Decoder::new()), hw: None })))
+            Ok(Decoder::Own(Box::new(Own::new(Parser::Vp9(vp9::Decoder::new()), budget))))
         }
         _ => Err(io::Error::new(io::ErrorKind::Unsupported, "codec sin decodificador por hardware")),
     }
@@ -99,9 +166,6 @@ struct Ready<'a> {
     duration: i64,
 }
 
-/// Lado mayor de un VP9 que se decodifica.
-const VP9_MAX_SIDE: u32 = 8192;
-
 fn unsupported(why: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::Unsupported, why)
 }
@@ -110,6 +174,7 @@ impl Own {
     /// Ejecuta los eventos de una unidad de acceso (HEVC) o un paquete (VP9). Las superficies que
     /// salen van a `ready` (tiempo, duracion, superficie, recorte).
     fn feed(&mut self, dev: &Device, au: &[u8], time: i64, duration: i64, ready: &mut Vec<OwnOut>) -> io::Result<()> {
+        self.reconfigs.packet();
         let events = match &mut self.parser {
             Parser::Hevc(p) => p.feed(au, time, duration).map_err(|hevc::Error::Unsupported(why)| unsupported(why))?,
             Parser::Vp9(p) => p.feed(au, time, duration).map_err(|e| match e {
@@ -158,17 +223,20 @@ impl Own {
             match e {
                 hevc::Event::Configure { width, height, ten_bit, surfaces } => {
                     let codec = self.hw_codec(ten_bit);
-                    // VP9 hasta 8192 de lado (el nivel 6.2): mas no lo pide ningun sitio y es memoria
-                    // de video que un flujo hostil reservaria.
-                    if matches!(self.parser, Parser::Vp9(_)) && width.max(height) > VP9_MAX_SIDE {
-                        return Err(unsupported("VP9 de mas de 8192 de lado"));
-                    }
                     if ten_bit && !dev.supports_hw_codec(codec) {
                         return Err(unsupported("sin 10 bits por hardware"));
                     }
+                    // Lo que un flujo hostil podria reservar: tamano (nivel 6.2), memoria de video
+                    // entre todos y ritmo de decodificadores nuevos.
+                    let need = configure_ok(width, height, ten_bit, surfaces, self.budget).map_err(unsupported)?;
+                    if !self.reconfigs.allow() {
+                        return Err(unsupported("demasiados cambios de configuracion"));
+                    }
                     // El anterior se suelta antes de crear el nuevo (memoria de video).
                     self.hw = None;
+                    self.bytes = 0;
                     self.hw = Some((HwDecoder::new(dev, codec, width, height, u32::from(surfaces))?, width, height));
+                    self.bytes = need;
                 }
                 hevc::Event::Decode(job) => {
                     let Some((hw, ..)) = &self.hw else { continue };
@@ -206,13 +274,19 @@ fn clip(s: &str) -> String {
 }
 
 impl Videos {
+    /// Memoria de video de los decodificadores propios de los demas flujos.
+    fn bytes_except(&self, stream: u32) -> u64 {
+        self.streams.iter().filter(|(k, _)| **k != stream).map(|(_, s)| if let Decoder::Own(h) = &s.dec { h.bytes } else { 0 }).sum()
+    }
+
     pub fn handle(&mut self, dev: &Device, m: ToGpu) -> Vec<FromGpu> {
         match m {
             ToGpu::VideoOpen { stream, codec, width, height, config } => {
                 if self.streams.len() >= MAX_STREAMS && !self.streams.contains_key(&stream) {
                     return vec![FromGpu::VideoOpened { stream, ok: false, message: "demasiados videos".into() }];
                 }
-                match open_decoder(codec, width, height, &config.0, dev) {
+                let budget = MAX_VIDEO_BYTES.saturating_sub(self.bytes_except(stream));
+                match open_decoder(codec, width, height, &config.0, dev, budget) {
                     Ok(dec) => {
                         self.streams.insert(stream, Stream { dec, generation: 0, next: 1, frames: VecDeque::new(), free: Vec::new(), shown: None });
                         vec![FromGpu::VideoOpened { stream, ok: true, message: String::new() }]
@@ -221,7 +295,9 @@ impl Videos {
                 }
             }
             ToGpu::VideoPacket { stream, generation, time, duration, key, data } => {
+                let others = self.bytes_except(stream);
                 let Some(s) = self.streams.get_mut(&stream) else { return vec![] };
+                s.set_budget(others);
                 if generation != s.generation {
                     return vec![];
                 }
@@ -251,7 +327,9 @@ impl Videos {
                 vec![]
             }
             ToGpu::VideoDrain { stream, generation } => {
+                let others = self.bytes_except(stream);
                 let Some(s) = self.streams.get_mut(&stream) else { return vec![] };
+                s.set_budget(others);
                 if generation != s.generation {
                     return vec![];
                 }
@@ -333,6 +411,12 @@ fn mf_ready<'a>(f: &VideoFrame) -> Ready<'a> {
 }
 
 impl Stream {
+    fn set_budget(&mut self, others: u64) {
+        if let Decoder::Own(h) = &mut self.dec {
+            h.budget = MAX_VIDEO_BYTES.saturating_sub(others);
+        }
+    }
+
     fn recycle(&mut self, tex: VideoTexture) {
         if self.free.len() < MAX_FREE {
             self.free.push(tex);
@@ -460,5 +544,46 @@ impl Stream {
             matrix,
             full_range,
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Lado, pixeles (nivel 6.2) y memoria de video: lo que un flujo hostil podria reservar.
+    #[test]
+    fn decoder_size_and_memory_are_bounded() {
+        assert!(configure_ok(8192, 4352, true, 10, MAX_VIDEO_BYTES).is_ok());
+        assert!(configure_ok(4352, 8192, false, 10, MAX_VIDEO_BYTES).is_ok());
+        assert_eq!(configure_ok(8193, 16, false, 10, MAX_VIDEO_BYTES), Err("fotograma demasiado grande"));
+        assert_eq!(configure_ok(8192, 8192, false, 10, MAX_VIDEO_BYTES), Err("fotograma demasiado grande"), "cada lado cabe, el area no");
+        let one = decoder_bytes(3840, 2160, false, 10);
+        assert_eq!(one, 3840 * 2160 * 3 / 2 * 10);
+        assert_eq!(configure_ok(3840, 2160, false, 10, one), Ok(one));
+        assert_eq!(configure_ok(3840, 2160, false, 10, one - 1), Err("sin memoria de video para otro decodificador"));
+        assert_eq!(decoder_bytes(1, 1, true, 1), 16 * 16 * 3);
+    }
+
+    /// Tras una rafaga, un decodificador nuevo cada `RECONFIG_EVERY` paquetes.
+    #[test]
+    fn reconfigurations_are_rate_limited() {
+        let mut r = Reconfigs::new();
+        for _ in 0..RECONFIG_BURST {
+            assert!(r.allow());
+        }
+        assert!(!r.allow());
+        for _ in 0..RECONFIG_EVERY - 1 {
+            r.packet();
+        }
+        assert!(!r.allow());
+        r.packet();
+        assert!(r.allow());
+        assert!(!r.allow());
+        // El cupo no pasa de la rafaga.
+        for _ in 0..RECONFIG_EVERY * (RECONFIG_BURST + 5) {
+            r.packet();
+        }
+        assert_eq!((0..RECONFIG_BURST + 3).filter(|_| r.allow()).count(), RECONFIG_BURST as usize);
     }
 }

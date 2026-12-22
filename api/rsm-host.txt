@@ -22,6 +22,7 @@ FontServer:: fn request(&self, file: u32, process: Arc<SandboxedProcess>, chan: 
 FontShare:: fn system() -> FontShare
 GpuHost:: fn crash_for_test(&self)
 GpuHost:: fn crash_log(&self) -> Vec<String>
+GpuHost:: fn decided(&self) -> bool
 GpuHost:: fn dxva_h264(&self) -> bool
 GpuHost:: fn dxva_hevc(&self) -> bool
 GpuHost:: fn dxva_vp9(&self, ten_bit: bool) -> Option<(u32, u32)>
@@ -74,7 +75,6 @@ MediaHub:: fn extension_processes(&self) -> usize
 MediaHub:: fn extensions(&self) -> bool
 MediaHub:: fn forget_page(&self, page: PageId)
 MediaHub:: fn formats(&self) -> Option<Formats>
-MediaHub:: fn formats_for(&self, incognito: bool) -> Option<Formats>
 MediaHub:: fn gpu_frame(&self, page: PageId, id: PlayerId) -> Option<(u32, u32)>
 MediaHub:: fn gpu_layer(&self, page: PageId, id: PlayerId) -> Option<(u32, u32)>
 MediaHub:: fn gpu_players(&self) -> usize
@@ -89,6 +89,7 @@ MediaHub:: fn probe(&self)
 MediaHub:: fn processes(&self) -> Vec<(u32, u64, u64)>
 MediaHub:: fn reconcile(&self, composited: impl Fn(PageId, PlayerId) -> bool)
 MediaHub:: fn refresh_formats(&self)
+MediaHub:: fn renderer_formats(&self) -> Option<Formats>
 MediaHub:: fn set_extensions(&self, on: bool)
 MediaHub:: fn set_gpu(&self, gpu: GpuHost)
 MediaHub:: fn set_gpu_compositing(&self, on: bool)
@@ -380,6 +381,10 @@ network::scripts: fn set_webm_allowed(permissions: &mut Vec<(String, u32)>, on: 
 network::scripts: fn webm_allowed(permissions: &[(String, u32)]) -> bool
 network::scripts: fn zone_table(from: i64, to: i64, offset: &dyn Fn(i64) -> i32) -> Vec<(i64, i32)>
 network::scripts: struct ScriptPolicy
+playback::media: GpuCaps.decided: bool
+playback::media: GpuCaps.hevc: bool
+playback::media: GpuCaps.vp9: Option<(u32, u32)>
+playback::media: GpuCaps.vp9_10: Option<(u32, u32)>
 playback::media: HubEvent::Audible { page: PageId, audible: bool }
 playback::media: HubEvent::Formats(Formats)
 playback::media: HubEvent::Frame { page: PageId }
@@ -389,6 +394,8 @@ playback::media: const MAX_PLAYERS_PER_PAGE: usize
 playback::media: enum HubEvent
 playback::media: fn gpu_last_error() -> String
 playback::media: fn gpu_stats() -> [u32; 4]
+playback::media: fn with_gpu(base: &Formats, caps: GpuCaps) -> Formats
+playback::media: struct GpuCaps
 playback::media: struct MediaConfig
 playback::media: struct MediaHub
 playback::media: type HubListener = Arc<dyn Fn(HubEvent) + Send + Sync>

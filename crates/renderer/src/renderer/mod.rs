@@ -9,6 +9,7 @@ mod autofill;
 pub mod compositor;
 pub mod engine;
 pub mod fonts;
+mod formats;
 pub mod page;
 pub mod provisional;
 pub mod webgl;
@@ -105,6 +106,9 @@ fn run(chan: Arc<Channel>, factory: EngineFactory) -> i32 {
                 Ok(ToRenderer::FontData { file, shared }) => rrep.deliver(file, shared),
                 Ok(ToRenderer::Gl { ctx, data }) => webgl::deliver(ctx, data.0),
                 Ok(m) => {
+                    if let ToRenderer::MediaFormats { formats } = &m {
+                        formats::deliver(formats);
+                    }
                     let mine = match compositor::route(&m) {
                         Some(true) => {
                             let _ = rcomp.send(Msg::Browser(m));

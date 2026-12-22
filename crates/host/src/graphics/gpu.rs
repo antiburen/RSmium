@@ -209,6 +209,11 @@ impl GpuHost {
         lock(&self.inner.state).status.clone()
     }
 
+    /// Ya se sabe si hay proceso de GPU y que decodifica: ni sin lanzar ni arrancando.
+    pub fn decided(&self) -> bool {
+        !matches!(lock(&self.inner.state).status, GpuStatus::Idle | GpuStatus::Starting)
+    }
+
     /// La espera mas larga del hilo de la interfaz a este proceso desde la ultima llamada (la
     /// unica es la de cada fotograma, acotada por [`PRESENT_TIMEOUT`]).
     pub fn take_max_wait(&self) -> Duration {

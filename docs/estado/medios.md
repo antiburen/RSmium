@@ -130,20 +130,34 @@ VP9 por DXVA:
   de ese mínimo.
 - Empieza en un fotograma clave o en uno solo intra; lo que depende de referencias que faltan se salta, y tras un error
   espera al siguiente fotograma clave.
+- Lo que no llega al controlador: referencias con una escala fuera de 1/16 a 2 (las tres activas), perfil 1 o 3 con
+  4:2:0, un fotograma inter de otro perfil que el decodificador creado, y más de 8192·4352 píxeles
+  (`rsm_media::MAX_VIDEO_PIXELS`, nivel 6.2) o 8192 de lado. El proceso de GPU, para HEVC y VP9, reparte 2 GiB de
+  superficies entre todos los flujos y deja crear 8 decodificadores seguidos y uno más cada 16 paquetes; el navegador deja
+  8 vídeos por renderer en la GPU (además del máximo de 32 en total).
 
 VP9 en Media Source Extensions:
 - El proceso de GPU dice al arrancar hasta qué tamaño decodifica VP9 de 8 y de 10 bits (prueba 8192x8192, 8192x4352,
   4096x2304, 3840x2160 y 1920x1088). El navegador lo pasa a los renderers del perfil normal como nombres de formato
-  (`mse-vp9:WxH`, `mse-vp9-10:WxH`); en incógnito no hay.
+  (`mse-vp9:WxH`, `mse-vp9-10:WxH`). Todos los renderers reciben los mismos, también los de incógnito: si no, una página
+  sabría que está en incógnito preguntando por VP9.
 - `MediaSource.isTypeSupported` y `addSourceBuffer` admiten `video/webm` con `vp9` o `vp09.PP.LL.DD` (perfil 0 con 8 bits
-  o perfil 2 con 10 bits, croma 4:2:0, niveles válidos, `width`/`height` dentro de lo anunciado) solo si el hardware lo
-  decodifica. `canPlayType` de archivos WebM no cambia (sigue siendo del perfil de extensiones).
+  o perfil 2 con 10 bits, croma 4:2:0, niveles válidos) solo si el hardware lo decodifica. Como Chrome, `width` y
+  `height` no cuentan: delatarían el tamaño máximo del hardware. `canPlayType` de archivos WebM no cambia (sigue siendo
+  del perfil de extensiones).
+- Como Chrome (`RenderMediaClient`), la respuesta espera a que el navegador sepa qué decodifica el proceso de GPU: los
+  nombres de formato llevan la marca `gpu-decidida` cuando la GPU ya arrancó, falló o no hay. Sin ella, `isTypeSupported`
+  de WebM y `canPlayType` de HEVC bloquean el hilo de la página hasta que llega (máximo 20 s; si se agota, no se vuelve a
+  esperar y se responde con lo que haya). Medido en reposo: la GPU se decide de 0,5 a 1,4 s después de abrir el navegador
+  (con carga, más de 8 s); una página que pregunta nada más cargar espera de 0,9 a 1,3 s. Chrome espera sin límite.
 - El renderer lee el WebM con `rsm-media::webm::stream` (mismo `SourceBuffer` que MP4: marcas de tiempo, cuota, `buffered`).
-  Solo pistas VP9; con audio en el WebM (Opus) el segmento falla. Duración de cada muestra como Chrome: hasta la siguiente
+  Solo pistas VP9; con audio en el WebM (Opus) el segmento falla. Lo que el proceso de medios guarda antes de conocer las
+  pistas se cuenta también en bytes (160 MB). Duración de cada muestra como Chrome: hasta la siguiente
   de su pista; la última de un cluster, la mayor vista (o 63 ms), y espera al cierre del cluster.
 - El proceso de medios pide el decodificador de la GPU (`VIDEO_CODEC_VP9`) con el tamaño de la pista. Si el controlador no
   lo acepta (tamaños por debajo de su mínimo, o un cambio de tamaño que rechaza) sigue con el VP9 propio por software
-  (`rsm-codecs::vp9`, perfil 0, hasta 1920x1088; `media/soft.rs`). Por encima de 1080p no hay software: espera al proceso de
+  (`rsm-codecs::vp9`, perfil 0, hasta 1920x1088; `media/soft.rs`). Ese límite se comprueba en la cabecera de cada
+  fotograma, también los ocultos y solo intra, antes de reservar nada (`Decoder::set_max_size`). Por encima de 1080p no hay software: espera al proceso de
   GPU como HEVC, no se rinde por lentitud, y si la GPU falla el error llega a la página.
 - Medido en loopback con un VP9 3840x2160 a 30 fps (24 s, solo vídeo) en una RTX 2060: primer fotograma a 200-240 ms del
   `sourceopen`, 0 perdidos en 714 fotogramas. Un vector de 66x66 pasa a software y llega al final. Prueba extremo a extremo:

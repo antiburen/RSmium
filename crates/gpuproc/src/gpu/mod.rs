@@ -65,8 +65,8 @@ fn child_main(test: Option<String>) -> ! {
     };
     let send = |m: FromGpu| chan.send(&m.encode()).is_ok();
     // Pruebas de arranque lento, con el plazo sin avanzar de siempre (15 s): `lento` trabaja 20 s
-    // antes de saludar (avanza, como con el equipo saturado) y `dormido` duerme 60 s (no avanza,
-    // como uno colgado).
+    // antes de saludar (avanza, como con el equipo saturado), `dormido` duerme 60 s (no avanza,
+    // como uno colgado) y `tarde` duerme 3 s (llega despues de que la pagina pregunte).
     match std::env::var(ENV_TEST).ok().as_deref() {
         Some("lento") => {
             let t = std::time::Instant::now();
@@ -76,6 +76,7 @@ fn child_main(test: Option<String>) -> ! {
             }
         }
         Some("dormido") => std::thread::sleep(Duration::from_secs(60)),
+        Some("tarde") => std::thread::sleep(Duration::from_secs(3)),
         _ => {}
     }
     if !send(FromGpu::Hello { version: GPU_PROTOCOL_VERSION }) {

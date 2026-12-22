@@ -644,7 +644,7 @@ impl Processes {
         };
         let _ = chan.send(init.encode());
         let _ = chan.send(self.scripts.environment().encode());
-        if let Some(f) = self.media.formats_for(key.incognito) {
+        if let Some(f) = self.media.renderer_formats() {
             let _ = chan.send(ToRenderer::MediaFormats { formats: f.names().to_vec() }.encode());
         }
         let now = Instant::now();
@@ -1213,9 +1213,9 @@ impl Processes {
                     }
                 }
                 HostMsg::Media(media::HubEvent::Formats(_)) => {
-                    // Cada renderer, los de su perfil: HEVC solo existe en el normal (por la GPU).
-                    for h in self.hosts.values() {
-                        if let Some(f) = self.media.formats_for(h.key.incognito) {
+                    // Los mismos en todos los renderers, tambien en incognito.
+                    if let Some(f) = self.media.renderer_formats() {
+                        for h in self.hosts.values() {
                             let _ = h.chan.send(ToRenderer::MediaFormats { formats: f.names().to_vec() }.encode());
                         }
                     }

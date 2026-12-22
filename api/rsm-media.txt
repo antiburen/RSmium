@@ -89,6 +89,7 @@ Error:: fn message(&self) -> &'static str
 Error:: fn message(&self) -> String
 Formats:: fn can_play_type(&self, mime: &str) -> &'static str
 Formats:: fn container(&self, c: Container) -> bool
+Formats:: fn gpu_decided(&self) -> bool
 Formats:: fn has(&self, name: &str) -> bool
 Formats:: fn mse_vp9(&self, mime: &str) -> bool
 Formats:: fn names(&self) -> &[String]
@@ -158,6 +159,7 @@ audio: fn apply_gain(samples: &mut [f32], from: f32, to: f32)
 audio: fn energy(samples: &[f32]) -> f64
 audio: fn to_stereo(input: &[f32], channels: usize, out: &mut Vec<f32>)
 audio: struct Resampler
+const MAX_VIDEO_PIXELS: u64
 const TICKS: i64
 element: Command::Loop(bool)
 element: Command::Pause
@@ -452,7 +454,9 @@ mime: Container::Mp3 = 2
 mime: Container::Mp4 = 1
 mime: Container::Wav = 4
 mime: Container::WebM = 5
+mime: const GPU_DECIDED: &str
 mime: enum Container
+mime: fn depends_on_gpu(mime: &str) -> bool
 mime: fn essence(mime: &str) -> String
 mime: fn mse_vp9_name(ten_bit: bool, width: u32, height: u32) -> String
 mime: struct Formats(Vec<String>)

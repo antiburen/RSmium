@@ -229,6 +229,9 @@ impl e::ThreadWebGl for ThreadGl {
 }
 
 impl e::ScriptServices for Services {
+    fn decided_media_formats(&mut self) -> Option<rsm_media::mime::Formats> {
+        super::formats::wait_decided()
+    }
     fn webgl_supported(&mut self) -> bool {
         super::webgl::link().is_some_and(|l| l.supported(self.gl.0, self.gl.1))
     }

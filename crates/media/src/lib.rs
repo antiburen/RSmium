@@ -18,6 +18,11 @@
 //! - [`shared`]: formato de la memoria compartida (reloj, fotogramas y audio).
 //! - [`audio`]: mezcla a estereo y cambio de velocidad.
 
+/// Pixeles de un fotograma de video que se decodifica, como mucho (8192x4352, el nivel 6.2 de
+/// VP9 y HEVC). Junto al lado maximo de cada codec, acota la memoria de video que un flujo hostil
+/// puede reservar.
+pub const MAX_VIDEO_PIXELS: u64 = 8192 * 4352;
+
 pub mod audio;
 pub mod element;
 pub mod fmp4;
