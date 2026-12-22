@@ -32,6 +32,7 @@ Runtime:: fn buffer_bytes_mut(&mut self, v: Value) -> Option<&mut [u8]>
 Runtime:: fn call_function(&mut self, f: Value, this: Value, args: &[Value]) -> Result<Value, JsError>
 Runtime:: fn call_raw(&mut self, f: Value, this: Value, args: &[Value]) -> HostResult
 Runtime:: fn caller_realm(&self) -> RealmId
+Runtime:: fn can_block(&self) -> bool
 Runtime:: fn check_syntax_of(&mut self, source: &str, name: &str, module: bool) -> Result<(), JsError>
 Runtime:: fn class_constructor(&self, class: ClassId) -> Value
 Runtime:: fn class_prototype(&self, class: ClassId) -> Value
@@ -53,6 +54,7 @@ Runtime:: fn enter_realm(&mut self, realm: RealmId) -> Option<RealmId>
 Runtime:: fn eval(&mut self, source: &str, name: &str) -> Result<Value, JsError>
 Runtime:: fn eval_utf16(&mut self, source: &[u16], name: &str) -> Result<Value, JsError>
 Runtime:: fn evaluate_module(&mut self, module: ModuleId) -> Result<Value, JsError>
+Runtime:: fn expose_shared_array_buffer(&mut self)
 Runtime:: fn finish_dynamic_import(&mut self, promise: Value, module: Result<ModuleId, Value>) -> Result<(), JsError>
 Runtime:: fn fulfill_promise(&mut self, promise: Value, value: Value) -> Result<(), JsError>
 Runtime:: fn gc_count(&self) -> u64
@@ -96,6 +98,7 @@ Runtime:: fn remove_realm(&mut self, realm: RealmId) -> bool
 Runtime:: fn root(&mut self, v: Value) -> Rooted
 Runtime:: fn run_microtasks(&mut self) -> Result<(), JsError>
 Runtime:: fn run_prepared(&mut self, p: Prepared) -> Result<Value, crate::JsError>
+Runtime:: fn set_can_block(&mut self, can: bool)
 Runtime:: fn set_default_locale(&mut self, tag: &str)
 Runtime:: fn set_dynamic_import_hook(&mut self, f: impl Fn(&mut Runtime, DynamicImport) + 'static)
 Runtime:: fn set_emulates_undefined(&mut self, v: Value)
@@ -107,9 +110,12 @@ Runtime:: fn set_index(&mut self, obj: Value, index: u32, value: Value) -> Resul
 Runtime:: fn set_js_profiling(&mut self, on: bool)
 Runtime:: fn set_module_dependency(&mut self, module: ModuleId, index: usize, dependency: ModuleId)
 Runtime:: fn set_property(&mut self, obj: Value, name: &str, value: Value) -> Result<(), JsError>
+Runtime:: fn set_shared_budget(&mut self, b: std::sync::Arc<dyn rsm_shmem::Budget>)
 Runtime:: fn set_time_budget(&mut self, budget: Option<Duration>)
 Runtime:: fn set_timezone(&mut self, changes: &[(i64, i32)])
 Runtime:: fn set_timezone_offset(&mut self, minutes_east: i32)
+Runtime:: fn shared_array_buffer(&mut self, m: std::sync::Arc<rsm_shmem::SharedMemory>, wasm: bool) -> Value
+Runtime:: fn shared_memory_of(&self, v: Value) -> Option<std::sync::Arc<rsm_shmem::SharedMemory>>
 Runtime:: fn show_wasm_loan<R>(&mut self, loan: &mut WasmLoan, f: impl FnOnce(&mut Runtime, Option<Value>) -> (R, Value)) -> R
 Runtime:: fn show_wasm_loans<R>(&mut self, loans: &mut [WasmLoan], f: impl FnOnce(&mut Runtime, &[Option<Value>]) -> (R, Vec<Value>)) -> R
 Runtime:: fn strict_equals(&mut self, a: Value, b: Value) -> bool

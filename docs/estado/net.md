@@ -59,8 +59,7 @@ dentro de un grupo aislado: una pasada lineal y sin tope propio, como Chrome (lo
 pasa del atributo `allow` solo directivas enteras hasta 4 KiB. Comparado con
 Chrome con paginas propias en 127.0.0.1 (COOP+COEP, COOP+`credentialless`, con `Permissions-Policy` que lo quita, solo COOP,
 solo COEP, sin nada): mismo `crossOriginIsolated`, misma resolucion de `performance.now()` (5 us y 100 us), mismos scripts
-bloqueados o cargados, mismas cookies, mismos workers y mismos marcos cargados y aislados. Diferencia: `SharedArrayBuffer`
-aun no existe.
+bloqueados o cargados, mismas cookies, mismos workers y mismos marcos cargados y aislados, y `SharedArrayBuffer` solo con `crossOriginIsolated`.
 
 Credenciales de cada subrecurso, comparadas con Chrome con un servidor del mismo sitio y otro origen que apunta la cookie
 de cada peticion (22 casos): sin `crossorigin`, los scripts clasicos (del parser, adelantados por el analisis especulativo,

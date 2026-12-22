@@ -867,7 +867,7 @@ pub(crate) fn history_entry(cx: &Cx, rt: &mut Runtime, push: bool, state: Value)
 
 fn history_state(cx: &Cx, rt: &mut Runtime, call: &CallInfo, replace: bool) -> HostResult {
     need(cx, rt, call, 2, if replace { "replaceState" } else { "pushState" })?;
-    let state = crate::eventloop::structured_clone(cx, rt, call.arg(0), Value::UNDEFINED)?;
+    let state = crate::eventloop::structured_clone_for_storage(cx, rt, call.arg(0))?;
     let cur = crate::page::doc_url(cx);
     let url = match opt_str(cx, rt, call.arg(2))?.filter(|_| !call.arg(2).is_null()) {
         Some(s) => match crate::page::resolve(cx, &s) {

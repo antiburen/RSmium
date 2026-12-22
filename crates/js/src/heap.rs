@@ -748,6 +748,53 @@ pub(crate) struct BufData {
     pub lent: bool,
     /// Longitud al prestarlo (si vuelve con otra, la memoria crecio).
     pub lent_len: usize,
+    /// `SharedArrayBuffer`: los bytes viven aqui, compartidos con otros hilos, y `data` esta vacio
+    /// (los caminos rapidos fallan solos y pasan al lento, que mira esto). Su longitud es la de
+    /// `lent_len`, fija al crearlo: si la memoria de WebAssembly crece, el buffer viejo no cambia.
+    pub shared: Option<std::sync::Arc<rsm_shmem::SharedMemory>>,
+}
+
+impl BufData {
+    /// Buffer propio con estos bytes.
+    pub(crate) fn plain(data: Vec<u8>, wasm: bool) -> BufData {
+        BufData { data, detached: false, wasm, lent: false, lent_len: 0, shared: None }
+    }
+
+    /// Longitud en bytes (la de la memoria compartida si lo es).
+    pub(crate) fn len(&self) -> usize {
+        match &self.shared {
+            Some(m) => self.lent_len.min(m.len()),
+            None => self.data.len(),
+        }
+    }
+
+    /// Copia `out.len()` bytes desde `off`; `false` fuera de rango.
+    pub(crate) fn read(&self, off: usize, out: &mut [u8]) -> bool {
+        match &self.shared {
+            Some(m) => off.checked_add(out.len()).is_some_and(|e| e <= self.lent_len) && m.read_into(off, out).is_some(),
+            None => match off.checked_add(out.len()).and_then(|e| self.data.get(off..e)) {
+                Some(s) => {
+                    out.copy_from_slice(s);
+                    true
+                }
+                None => false,
+            },
+        }
+    }
+
+    /// Escribe `src` desde `off`; `false` fuera de rango.
+    pub(crate) fn write(&mut self, off: usize, src: &[u8]) -> bool {
+        match &self.shared {
+            Some(m) => off.checked_add(src.len()).is_some_and(|e| e <= self.lent_len) && m.write_from(off, src).is_some(),
+            None => match off.checked_add(src.len()).and_then(|e| self.data.get_mut(off..e)) {
+                Some(d) => {
+                    d.copy_from_slice(src);
+                    true
+                }
+                None => false,
+            },
+        }
+    }
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum TKind {

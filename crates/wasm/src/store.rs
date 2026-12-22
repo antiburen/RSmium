@@ -15,9 +15,16 @@ use std::sync::Arc;
 pub struct CompiledModule {
     pub module: Module,
     pub(crate) code: Vec<Code>,
+    threads: bool,
 }
 
 impl CompiledModule {
+    /// Si usa hilos: memorias compartidas (definidas o importadas) o atomicas (prefijo 0xfe). Chrome
+    /// solo los acepta con `SharedArrayBuffer` (aislamiento de origen cruzado).
+    pub fn uses_threads(&self) -> bool {
+        self.threads
+    }
+
     /// Bytes que ocupa aproximadamente (el binario, los tipos y el codigo traducido).
     pub fn memory_estimate(&self) -> usize {
         let code: usize = self
@@ -37,7 +44,11 @@ pub fn compile(bytes: &[u8]) -> Result<Arc<CompiledModule>, Error> {
         let f = module.num_imported_funcs + i as u32;
         code.push(compile_func(&module, f, body)?);
     }
-    Ok(Arc::new(CompiledModule { module, code }))
+    use crate::ins::{ATOMIC_K, Cold, Ins};
+    let atomics =
+        code.iter().any(|c| c.ins.iter().any(|i| matches!(i, Ins::MemOp { k, .. } if *k >= ATOMIC_K) || matches!(i, Ins::Cold { op: Cold::AtomicFence, .. })));
+    let threads = atomics || module.memories.iter().any(|m| m.shared);
+    Ok(Arc::new(CompiledModule { module, code, threads }))
 }
 
 /// Valor de WebAssembly. Las referencias llevan el indice en el almacen (o el asa del anfitrion).
@@ -94,6 +105,12 @@ pub enum TrapKind {
     Interrupted,
     /// Error del anfitrion (por ejemplo, una excepcion de JS).
     Host(String),
+    /// Atomica en una direccion sin su alineacion natural.
+    UnalignedAtomic,
+    /// `memory.atomic.wait` en una memoria no compartida.
+    ExpectedSharedMemory,
+    /// `memory.atomic.wait` en un hilo que no puede bloquearse (el principal de una pagina).
+    WaitNotAllowed,
     /// Instrucciones aun no soportadas.
     Unsupported(&'static str),
 }
@@ -134,6 +151,9 @@ impl fmt::Display for Trap {
             TrapKind::Exception(_) => "uncaught exception",
             TrapKind::Interrupted => "interrupted",
             TrapKind::Host(s) => s,
+            TrapKind::UnalignedAtomic => "unaligned atomic",
+            TrapKind::ExpectedSharedMemory => "expected shared memory",
+            TrapKind::WaitNotAllowed => "Atomics.wait cannot be called in this context",
             TrapKind::Unsupported(s) => s,
         };
         f.write_str(s)
@@ -158,6 +178,10 @@ pub trait Host {
     /// Se llama cada cierto numero de pasos: `Err` interrumpe la ejecucion.
     fn check_interrupt(&mut self) -> Result<(), Trap> {
         Ok(())
+    }
+    /// Si este hilo puede bloquearse en `memory.atomic.wait` (no el principal de una pagina).
+    fn can_block(&self) -> bool {
+        true
     }
 }
 
@@ -193,7 +217,10 @@ pub(crate) struct Instance {
 
 #[derive(Debug)]
 pub(crate) struct MemInst {
+    /// Bytes de una memoria propia (vacio si es compartida).
     pub data: Vec<u8>,
+    /// Memoria compartida entre hilos: sus bytes viven aqui y se cobran solos (`charged` es 0).
+    pub shm: Option<Arc<rsm_shmem::SharedMemory>>,
     /// Bytes cobrados al presupuesto (la memoria puede estar prestada fuera y `data` vacio).
     pub charged: u64,
     pub max_pages: u64,
@@ -201,6 +228,22 @@ pub(crate) struct MemInst {
     pub declared: bool,
     pub memory64: bool,
     pub shared: bool,
+}
+
+impl MemInst {
+    pub(crate) fn byte_len(&self) -> u64 {
+        match &self.shm {
+            Some(m) => m.len() as u64,
+            None => self.data.len() as u64,
+        }
+    }
+
+    pub(crate) fn view(&mut self) -> crate::mem::MemView<'_> {
+        match &self.shm {
+            Some(m) => crate::mem::MemView::Shared(m),
+            None => crate::mem::MemView::Plain(&mut self.data),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -522,6 +565,18 @@ impl Store {
         if min > cap {
             return Err(InstantiateError::Resource("memory too large".into()));
         }
+        if shared {
+            // Las compartidas declaran maximo (lo exige el validador); sus trozos se cobran al crecer.
+            let max_pages = max.unwrap_or(cap).min(cap);
+            let too = || InstantiateError::Resource("memory too large".into());
+            let max_bytes = usize::try_from(max_pages * limits::PAGE_SIZE).map_err(|_| too())?.min(rsm_shmem::MAX_BYTES);
+            let budget = self.budget.clone().map(|b| b as Arc<dyn rsm_shmem::Budget>);
+            let m = rsm_shmem::SharedMemory::with_budget((min * limits::PAGE_SIZE) as usize, max_bytes, budget).map_err(|e| match e {
+                rsm_shmem::Error::TooLarge => too(),
+                rsm_shmem::Error::Budget => InstantiateError::Resource("out of memory".into()),
+            })?;
+            return Ok(self.adopt_shared_memory(Arc::new(m), memory64));
+        }
         let bytes = (min * limits::PAGE_SIZE) as usize;
         if !self.charge(bytes as u64) {
             return Err(InstantiateError::Resource("out of memory".into()));
@@ -532,8 +587,33 @@ impl Store {
             return Err(InstantiateError::Resource("out of memory".into()));
         }
         data.resize(bytes, 0);
-        self.memories.push(MemInst { data, charged: bytes as u64, max_pages: max.unwrap_or(cap).min(cap), declared: max.is_some(), memory64, shared });
+        self.memories.push(MemInst {
+            data,
+            shm: None,
+            charged: bytes as u64,
+            max_pages: max.unwrap_or(cap).min(cap),
+            declared: max.is_some(),
+            memory64,
+            shared,
+        });
         Ok(self.memories.len() as u32 - 1)
+    }
+
+    /// Memoria compartida que viene de otro almacen (de otro hilo): la misma memoria, no una copia.
+    pub fn adopt_shared_memory(&mut self, m: Arc<rsm_shmem::SharedMemory>, memory64: bool) -> u32 {
+        let max_pages = m.max_len() as u64 / limits::PAGE_SIZE;
+        self.memories.push(MemInst { data: Vec::new(), shm: Some(m), charged: 0, max_pages, declared: true, memory64, shared: true });
+        self.memories.len() as u32 - 1
+    }
+
+    /// La memoria compartida `m` (para darla a otro hilo o verla desde JS); `None` si no lo es.
+    pub fn shared_memory(&self, m: u32) -> Option<&Arc<rsm_shmem::SharedMemory>> {
+        self.memories.get(m as usize)?.shm.as_ref()
+    }
+
+    /// Bytes de la memoria `m` (propia o compartida).
+    pub fn memory_len(&self, m: u32) -> Option<u64> {
+        self.memories.get(m as usize).map(MemInst::byte_len)
     }
 
     /// Tabla nueva de `funcref`/`externref`/`exnref` (o del tipo abstracto dado).
@@ -593,7 +673,7 @@ impl Store {
     /// Si la memoria `m` puede crecer `delta` paginas (maximo y presupuesto), sin intentarlo.
     pub fn memory_can_grow(&self, m: u32, delta: u64) -> bool {
         let Some(mi) = self.memories.get(m as usize) else { return false };
-        let pages = mi.charged / limits::PAGE_SIZE;
+        let pages = mi.byte_len() / limits::PAGE_SIZE;
         pages.checked_add(delta).is_some_and(|n| n <= mi.max_pages)
             && self.budget.as_ref().is_none_or(|b| b.used().saturating_add(delta * limits::PAGE_SIZE) <= b.cap())
     }
@@ -687,6 +767,7 @@ impl Store {
         }
     }
 
+    /// Bytes de una memoria propia (una compartida da una porcion vacia: ver [`Store::shared_memory`]).
     pub fn memory(&self, m: u32) -> Option<&[u8]> {
         self.memories.get(m as usize).map(|m| &m.data[..])
     }
@@ -705,6 +786,12 @@ impl Store {
 
     /// Hace crecer la memoria `m` cobrando el presupuesto antes de reservar; `None` si no cabe.
     pub(crate) fn grow_mem(&mut self, m: usize, delta: u64) -> Option<u64> {
+        if let Some(sm) = &self.memories[m].shm {
+            // Cobra el propio trozo nuevo al presupuesto con que se creo.
+            let old = sm.len() as u64 / limits::PAGE_SIZE;
+            let new = old.checked_add(delta).filter(|n| *n <= self.memories[m].max_pages)?;
+            return sm.grow_to(usize::try_from(new * limits::PAGE_SIZE).ok()?).ok().map(|o| o as u64 / limits::PAGE_SIZE);
+        }
         let (len, max) = (self.memories[m].data.len() as u64, self.memories[m].max_pages);
         let old = len / limits::PAGE_SIZE;
         let new = old.checked_add(delta).filter(|n| *n <= max)?;
@@ -874,7 +961,7 @@ impl Store {
                 (ImportDesc::Memory(mt), Extern::Memory(mm)) => {
                     let Some(mi) = self.memories.get(mm as usize) else { return Self::link_err("unknown memory") };
                     let max = if mi.declared { Some(mi.max_pages) } else { None };
-                    let lim = Limits { min: mi.data.len() as u64 / limits::PAGE_SIZE, max };
+                    let lim = Limits { min: mi.byte_len() / limits::PAGE_SIZE, max };
                     if mi.memory64 != mt.memory64 || mi.shared != mt.shared || !types::limits_match(lim, mt.limits) {
                         return Self::link_err("incompatible import type");
                     }
@@ -1085,11 +1172,10 @@ impl Store {
         let dseg = &i.module.module.datas[data as usize];
         let bytes: &[u8] = if i.data_dropped[data as usize] { &[] } else { &i.module.module.bytes[dseg.range.clone()] };
         let mm = &mut self.memories[i.mems[mem as usize] as usize];
-        if s.checked_add(n).is_none_or(|e| e > bytes.len() as u64) || d.checked_add(n).is_none_or(|e| e > mm.data.len() as u64) {
+        if s.checked_add(n).is_none_or(|e| e > bytes.len() as u64) || d.checked_add(n).is_none_or(|e| e > mm.byte_len()) {
             return Err(Trap::new(TrapKind::MemoryOutOfBounds));
         }
-        mm.data[d as usize..(d + n) as usize].copy_from_slice(&bytes[s as usize..(s + n) as usize]);
-        Ok(())
+        mm.view().put(d, &bytes[s as usize..(s + n) as usize])
     }
 }
 
@@ -1139,6 +1225,15 @@ impl MemoryBudget {
 }
 
 /// Hace crecer una memoria; `None` si pasa del maximo o no hay memoria.
+impl rsm_shmem::Budget for MemoryBudget {
+    fn try_charge(&self, n: u64) -> bool {
+        MemoryBudget::try_charge(self, n)
+    }
+    fn release(&self, n: u64) {
+        MemoryBudget::release(self, n)
+    }
+}
+
 pub(crate) fn grow_memory(data: &mut Vec<u8>, max_pages: u64, delta: u64) -> Option<u64> {
     let old = data.len() as u64 / limits::PAGE_SIZE;
     let new = old.checked_add(delta)?;

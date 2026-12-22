@@ -6,7 +6,7 @@ mensajes y la instalacion del global de una ventana (`global.rs`). Salio de `rsm
 (docs/DIVISION-DE-CRATES.md); los integradores siguen usando la fachada `rsm-webapi`.
 
 ## Dependencias permitidas
-`rsm-url`, `rsm-dom`, `rsm-html`, `rsm-css`, `rsm-js`, `rsm-idb`, `rsm-crypto`, `rsm-webapi-host`.
+`rsm-url`, `rsm-dom`, `rsm-html`, `rsm-css`, `rsm-js`, `rsm-idb`, `rsm-crypto`, `rsm-shmem`, `rsm-webapi-host`.
 
 ## Interfaz publica
 La reexporta `rsm-webapi`. Lo marcado `#[doc(hidden)]` es interno de rsm-webapi (lo usan las areas y la
@@ -14,7 +14,8 @@ fachada).
 
 ## Invariantes de seguridad
 - Los scripts son hostiles: limites en `src/limits.rs`; CSP en `src/csp.rs`; clonado estructurado que
-  valida lo recibido en `src/message.rs`.
+  valida lo recibido en `src/message.rs`. `SharedArrayBuffer` y los objetos de WebAssembly solo viajan dentro
+  del grupo de agentes (la ventana y sus workers dedicados): `message.rs` (otro proceso, disco) los rechaza.
 - Las areas (WebGL, IndexedDB, medios, WebCrypto) guardan su estado en `ObjData::Area` y solo se lee con su
   tipo exacto (`ObjData::area::<T>`), con el mismo error que antes si no lo es. El nucleo las llama por la
   tabla de `src/areas.rs`, que se pone una sola vez al crear la primera ventana y no es accesible desde

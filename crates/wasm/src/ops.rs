@@ -120,6 +120,9 @@ pub enum Op {
     RefAsNonNull,
     BrOnNull(u32),
     BrOnNonNull(u32),
+    /// Atomica de hilos (prefijo 0xfe): el subopcode (0x00..=0x02 y 0x10..=0x4e).
+    Atomic(u8, MemArg),
+    AtomicFence,
     // SIMD con inmediatos: el subopcode de 0xfd.
     SimdLoad(u16, MemArg),
     SimdStore(MemArg),
@@ -376,7 +379,53 @@ pub(crate) fn read_op(r: &mut Reader) -> Result<Op, Error> {
         0xfb => read_gc(r)?,
         0xfc => read_fc(r)?,
         0xfd => read_simd(r)?,
+        0xfe => read_atomic(r)?,
         _ => return Err(Error::malformed(r.offset() - 1, "illegal opcode")),
+    })
+}
+
+/// Clase de una atomica (prefijo 0xfe).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum AtomicKind {
+    Notify,
+    Wait,
+    Load,
+    Store,
+    /// Lectura-modificacion-escritura: 0 add, 1 sub, 2 and, 3 or, 4 xor, 5 xchg.
+    Rmw(u8),
+    Cmpxchg,
+}
+
+/// Clase, bytes de memoria y tipo del valor de la atomica `sub` (de `Op::Atomic`).
+pub(crate) fn atomic_info(sub: u8) -> (AtomicKind, u8, crate::types::ValType) {
+    use crate::types::ValType::{I32, I64};
+    // Anchos de cada grupo de 7: i32, i64, i32 8, i32 16, i64 8, i64 16, i64 32.
+    const W: [(u8, crate::types::ValType); 7] = [(4, I32), (8, I64), (1, I32), (2, I32), (1, I64), (2, I64), (4, I64)];
+    match sub {
+        0 => (AtomicKind::Notify, 4, I32),
+        1 => (AtomicKind::Wait, 4, I32),
+        2 => (AtomicKind::Wait, 8, I64),
+        0x10..=0x16 => (AtomicKind::Load, W[(sub - 0x10) as usize].0, W[(sub - 0x10) as usize].1),
+        0x17..=0x1d => (AtomicKind::Store, W[(sub - 0x17) as usize].0, W[(sub - 0x17) as usize].1),
+        _ => {
+            let k = sub.saturating_sub(0x1e);
+            let (n, t) = W[(k % 7) as usize];
+            (if k / 7 >= 6 { AtomicKind::Cmpxchg } else { AtomicKind::Rmw(k / 7) }, n, t)
+        }
+    }
+}
+
+fn read_atomic(r: &mut Reader) -> Result<Op, Error> {
+    let n = r.u32()?;
+    Ok(match n {
+        0..=2 | 0x10..=0x4e => Op::Atomic(n as u8, read_memarg(r)?),
+        3 => {
+            if r.u8()? != 0 {
+                return Err(r.malformed("malformed atomic.fence"));
+            }
+            Op::AtomicFence
+        }
+        _ => return Err(r.malformed("illegal opcode")),
     })
 }
 

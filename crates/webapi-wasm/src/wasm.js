@@ -173,11 +173,14 @@
     if (iv === undefined) throw new TypeErrorC("WebAssembly.Memory(): Property 'initial' is required");
     const initial = enforce(iv, "WebAssembly.Memory(): Property 'initial'");
     const maximum = mv === undefined ? undefined : enforce(mv, "WebAssembly.Memory(): Property 'maximum'");
-    if (d.shared) throw new TypeErrorC('WebAssembly.Memory(): shared memory is not supported');
+    // Con hilos (aislamiento de origen cruzado), como Chrome: compartida si lo pide, con maximo.
+    // Sin ellos `shared` no se lee y la memoria es normal.
+    const shared = N.threads ? !!d.shared : false;
+    if (shared && maximum === undefined) throw new TypeErrorC("WebAssembly.Memory(): Property 'maximum': If shared is true, maximum property should be defined.");
     if (initial > 65536) throw new RangeErrorC("WebAssembly.Memory(): Property 'initial': value " + initial + ' is above the upper bound 65536');
     if (maximum !== undefined && maximum > 65536) throw new RangeErrorC("WebAssembly.Memory(): Property 'maximum': value " + maximum + ' is above the upper bound 65536');
     if (maximum !== undefined && maximum < initial) throw new RangeErrorC("WebAssembly.Memory(): Property 'maximum': value " + maximum + ' is below the lower bound ' + initial);
-    const h = check(N.memNew(initial, maximum));
+    const h = check(N.memNew(initial, maximum, shared));
     return remember('Memory', mark(o, { k: 'Mem', h }), h);
   });
   const memH = (m, what) => need(m, 'Mem', 'WebAssembly.Memory.' + what + ': Receiver is not a WebAssembly.Memory').h;
@@ -458,5 +461,8 @@
   const wrapGc = () => freeze(create(null));
   const wrapExn = (e) => mark(create(Exception.prototype), { k: 'Exn', e });
   N.setHelpers(callImport, wrapFunc, wrapGc, wrapExn);
+  // Clonado estructurado (postMessage a un worker, structuredClone): `Module` y `Memory` por su asa.
+  N.setShare((o) => { const r = brand(o); return r !== undefined && (r.k === 'M' || r.k === 'Mem') ? [r.k, r.h] : undefined; },
+    (k, h) => k === 'M' ? moduleObj(h) : byHandle('Memory', Memory, 'Mem', h));
   return ns;
 }

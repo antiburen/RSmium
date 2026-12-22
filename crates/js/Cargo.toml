@@ -10,6 +10,7 @@ license.workspace = true
 rsm-js-base.workspace = true
 rsm-js-syntax.workspace = true
 rsm-js-compiler.workspace = true
+rsm-shmem.workspace = true
 
 [lints]
 workspace = true

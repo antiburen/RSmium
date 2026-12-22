@@ -378,6 +378,12 @@ pub fn structured_clone(cx: &Cx, rt: &mut Runtime, v: Value, transfer: Value) ->
     call_fn(cx, rt, f, &[v, transfer])
 }
 
+/// Igual, para guardar (`history.pushState`): sin `SharedArrayBuffer` ni objetos de WebAssembly.
+pub(crate) fn structured_clone_for_storage(cx: &Cx, rt: &mut Runtime, v: Value) -> HostResult {
+    let f = cx.misc(rt, "clone");
+    call_fn(cx, rt, f, &[v, Value::UNDEFINED, Value::TRUE])
+}
+
 /// Despacha un evento `message` en `target`, con los puertos transferidos (`event.ports`).
 #[doc(hidden)] // interno de rsm-webapi
 pub fn deliver_message_ports(cx: &Cx, rt: &mut Runtime, target: Value, data: Value, origin: &str, source: Value, ports: &[Value]) -> Res<()> {

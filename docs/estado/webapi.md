@@ -43,7 +43,10 @@ service workers sí (los para tras unos minutos con un evento sin acabar): aquí
 que la ventana), `WorkerLocation`, `importScripts`, `fetch`, XHR, temporizadores, `crypto`, `performance`, `Blob`, `URL`,
 `TextEncoder`... (las mismas clases de la ventana, sin las del documento). Toda su red pasa por el `Host` de la página.
 Mensajes con clonado estructurado entre hilos y transferencia de `ArrayBuffer` (sin copia) y `MessagePort` (también entre
-dos workers); errores sin capturar llegan al `Worker` como `ErrorEvent`; `terminate()` corta también un bucle infinito o
+dos workers); con `crossOriginIsolated`, `SharedArrayBuffer`, `WebAssembly.Module` y `WebAssembly.Memory` compartida
+viajan a los workers dedicados de la página (la misma memoria, sin copia) y a `structuredClone`; fuera del grupo de
+agentes (otra ventana de otro proceso, IndexedDB, `history.pushState`) dan `DataCloneError`; `Atomics.wait` solo en los
+workers; errores sin capturar llegan al `Worker` como `ErrorEvent`; `terminate()` corta también un bucle infinito o
 una espera de red (y aborta sus peticiones); CSP `worker-src` (con `child-src`, `script-src` y `default-src` de respaldo).
 Límites por página: 16 workers vivos y 1 GiB de heap entre todos (los que pasan del límite reciben `error`); colas de
 mensajes de 64 MiB o 65 536 mensajes por sentido (el worker espera; la página descarta con aviso). Medido: 8 workers

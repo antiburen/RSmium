@@ -576,17 +576,15 @@ pub(crate) fn exec(op: u16, r: &mut [u64], b: usize, imm: u32, consts: &[u128]) 
 
 /// Accesos SIMD a memoria (`MemOp` con `k = 0x100 + sub`). `v` es la ranura del valor (en las de carril,
 /// el v128 de entrada; el resultado va una ranura antes, en la base).
-pub(crate) fn mem(sub: u16, data: &mut [u8], ea: u64, r: &mut [u64], v: usize, lane: u8) -> Result<(), Trap> {
-    let oob = || Trap::new(TrapKind::MemoryOutOfBounds);
-    let ea = usize::try_from(ea).map_err(|_| oob())?;
-    let rd = |n: usize| -> Result<&[u8], Trap> { data.get(ea..ea.checked_add(n).ok_or_else(oob)?).ok_or_else(oob) };
+pub(crate) fn mem(sub: u16, mut data: crate::mem::MemView, ea: u64, r: &mut [u64], v: usize, lane: u8) -> Result<(), Trap> {
+    let rd = |n: usize| -> Result<[u8; 16], Trap> {
+        let mut b = [0u8; 16];
+        data.get(ea, &mut b[..n])?;
+        Ok(b)
+    };
     let l = lane as usize;
     match sub {
-        0 => {
-            let mut o = [0u8; 16];
-            o.copy_from_slice(rd(16)?);
-            set(r, v, o);
-        }
+        0 => set(r, v, rd(16)?),
         1..=6 => {
             let b = rd(8)?;
             let o = match sub {
@@ -609,31 +607,29 @@ pub(crate) fn mem(sub: u16, data: &mut [u8], ea: u64, r: &mut [u64], v: usize, l
             let b = rd(n)?;
             let mut o = [0u8; 16];
             if sub >= 92 {
-                o[..n].copy_from_slice(b);
+                o[..n].copy_from_slice(&b[..n]);
             } else {
                 for k in 0..16 / n {
-                    o[k * n..k * n + n].copy_from_slice(b);
+                    o[k * n..k * n + n].copy_from_slice(&b[..n]);
                 }
             }
             set(r, v, o);
         }
         11 => {
             let x = get(r, v);
-            let d = data.get_mut(ea..ea.checked_add(16).ok_or_else(oob)?).ok_or_else(oob)?;
-            d.copy_from_slice(&x);
+            data.put(ea, &x)?;
         }
         84..=87 => {
             let n = 1 << (sub - 84);
             let b = rd(n)?;
             let mut x = get(r, v);
-            x[l * n..l * n + n].copy_from_slice(b);
+            x[l * n..l * n + n].copy_from_slice(&b[..n]);
             set(r, v - 1, x);
         }
         88..=91 => {
             let n = 1 << (sub - 88);
             let x = get(r, v);
-            let d = data.get_mut(ea..ea.checked_add(n).ok_or_else(oob)?).ok_or_else(oob)?;
-            d.copy_from_slice(&x[l * n..l * n + n]);
+            data.put(ea, &x[l * n..l * n + n])?;
         }
         _ => return Err(Trap::new(TrapKind::Unsupported("unknown SIMD memory instruction"))),
     }

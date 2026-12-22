@@ -4,7 +4,7 @@ WebAssembly propio: decodificador del formato binario y validador completos e in
 (traduccion a codigo de registros). El enlace con JavaScript va en `rsm-wasm-js` (`docs/estado/wasm.md`).
 
 ## Dependencias permitidas
-Ninguna (solo `std`). `#![forbid(unsafe_code)]`.
+`rsm-shmem` (memoria compartida de los hilos). `#![forbid(unsafe_code)]`.
 
 ## Interfaz publica
 - `decode(bytes) -> Result<Module, Error>` (decodifica y valida) y `validate(bytes)`.
@@ -14,6 +14,8 @@ Ninguna (solo `std`). `#![forbid(unsafe_code)]`.
 - `Module`: tipos, importaciones, exportaciones, funciones, tablas, memorias, globales, etiquetas,
   segmentos, cuerpos y secciones personalizadas, ya validados.
 - `types`: tipos de valor y de referencia (con GC y `exnref`) y la relacion de subtipos.
+- Hilos: `Store::adopt_shared_memory`/`shared_memory` (dar la misma `SharedMemory` a otro hilo),
+  `CompiledModule::uses_threads` y `Host::can_block` (si `memory.atomic.wait` puede bloquear aqui).
 - `limits`: limites de la API JS de WebAssembly y los propios (profundidad de bloques, pila de operandos).
 
 ## Invariantes de seguridad

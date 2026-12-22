@@ -157,10 +157,18 @@
     (3,1 %) y el resto repartido en fusiones de un 2-3 % cada una.
   - Squoosh elige la version: WebP con SIMD si `WebAssembly.validate` acepta SIMD (aqui si); AVIF y OxiPNG
     no tienen version SIMD, sino una con hilos que Chrome usa en squoosh.app (aislamiento de origen cruzado,
-    `SharedArrayBuffer`) y RSmium todavia no (`crossOriginIsolated` es `false`, no hay `SharedArrayBuffer`).
-    Por eso AVIF (> 40 veces) y OxiPNG (~14) comparan un hilo contra varios: falta COOP/COEP y
-    `SharedArrayBuffer` en el navegador, no el interprete.
+    `SharedArrayBuffer`). Estas medidas son de antes de los hilos: AVIF (> 40 veces) y OxiPNG (~14)
+    comparan un hilo contra varios. Ya hay memoria compartida y atomicos (abajo); falta medir esas versiones
+    (cada acceso a una memoria compartida va por el camino general de `MemOp`, sin el rapido).
 
+- Hilos (propuesta *threads*): memorias `shared` (en `rsm-shmem`: trozos de 64 KiB que se reservan al crecer y
+  se cobran al presupuesto de memoria del proceso mientras viva algun almacen o buffer que la vea), todos los
+  atomicos del prefijo 0xfe (cargas, almacenamientos, `rmw`, `cmpxchg`, `wait`/`notify` y `atomic.fence`, con
+  alineacion natural obligada) y `memory.atomic.wait` interrumpible (la terminacion de un worker lo corta;
+  en el hilo principal de una pagina, trampa como en Chrome). Suite `wasm-threads` (`test/core/threads`
+  del repositorio de la propuesta, con hilos de verdad en el ejecutor de `.wast`): 456/456. En el navegador,
+  solo con `crossOriginIsolated`: si no, un modulo con memoria compartida o atomicos no compila
+  (`validate` da `false`) y `Memory({shared: true})` da una memoria normal, como Chrome.
 - API JS (`rsm-webapi-wasm`, area de la API web, en ventanas y workers): `Module`, `Instance`, `Memory`,
   `Table`, `Global`, `Tag`, `Exception`, `JSTag`, `compile`, `instantiate`, `validate`, `compileStreaming` e
   `instantiateStreaming` (exigen `Content-Type: application/wasm`, respuesta CORS legible y estado correcto),
@@ -192,6 +200,5 @@
   operaciones de GC pasan por el camino lento del interprete (fuera del bucle caliente).
 - `Sec-Fetch-Dest` de `<link rel=preload as=audio|track>`: el destino `Media` del protocolo, rsm-net y rsm-host
   sale siempre como `video` (la CSP ya los juzga bien por `media-src`); faltan variantes `audio` y `track`.
-- Hilos (`shared` y atomicos, prefijo 0xfe): se rechazan los atomicos como opcode ilegal.
 - Los `exnref` y las excepciones creadas viven hasta que se libera el almacen (sin recoleccion propia).
 - `module quote` con texto mal formado (pruebas del formato de texto) no se cuenta: no es parte del navegador.

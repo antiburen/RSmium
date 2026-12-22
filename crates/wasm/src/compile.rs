@@ -9,7 +9,7 @@
 
 use crate::Error;
 use crate::gc::GcOp;
-use crate::ins::{self, CmpOp, Cold, Ins, M};
+use crate::ins::{self, ATOMIC_K, CmpOp, Cold, Ins, M};
 use crate::module::{FuncBody, Module};
 use crate::numsig::{SIMD, num_sig};
 use crate::ops::{self, BlockType, Catch, Op};
@@ -968,7 +968,8 @@ impl<'a> Tr<'a> {
 
     fn mem_access(&mut self, code: u8, a: &ops::MemArg, is_load: bool) {
         let mt = self.m.memories[a.mem as usize];
-        let fast = a.mem == 0 && !mt.memory64 && a.offset <= u32::MAX as u64;
+        // Las compartidas no se prestan como porcion al bucle (otros hilos las escriben): por `MemOp`.
+        let fast = a.mem == 0 && !mt.memory64 && !mt.shared && a.offset <= u32::MAX as u64;
         let (_, t) = if is_load { crate::validate::load_info(code) } else { crate::validate::store_info(code) };
         if is_load {
             let addr = self.pop();
@@ -1622,6 +1623,23 @@ impl<'a> Tr<'a> {
             Op::MemoryCopy { dst, src } => self.cold(Cold::MemoryCopy, 3, 0, *dst, *src),
             Op::MemoryInit { data, mem } => self.cold(Cold::MemoryInit, 3, 0, *data, *mem),
             Op::DataDrop(d) => self.cold(Cold::DataDrop, 0, 0, *d, 0),
+            Op::Atomic(sub, a) => {
+                use crate::ops::AtomicKind as K;
+                let (kind, _, _) = crate::ops::atomic_info(*sub);
+                let (n_in, out) = match kind {
+                    K::Load => (1, true),
+                    K::Store => (2, false),
+                    K::Notify | K::Rmw(_) => (2, true),
+                    K::Wait | K::Cmpxchg => (3, true),
+                };
+                let side = self.side(Side::Mem { mem: a.mem, off: a.offset, lane: 0 });
+                let base = self.pop_materialized(n_in);
+                self.emit(Ins::MemOp { k: ATOMIC_K + *sub as u16, v: base, a: base, side });
+                if out {
+                    self.push_temp(false);
+                }
+            }
+            Op::AtomicFence => self.cold(Cold::AtomicFence, 0, 0, 0, 0),
             Op::I32Const(v) => {
                 self.push(Src::Const(*v as u32 as u64), false);
             }
@@ -1690,14 +1708,14 @@ impl<'a> Tr<'a> {
                     self.pop();
                 }
             }
-            Op::SimdLoad(0, a) if !old_simd() && a.mem == 0 && !self.m.memories[0].memory64 && a.offset <= u32::MAX as u64 => {
+            Op::SimdLoad(0, a) if !old_simd() && a.mem == 0 && !self.m.memories[0].memory64 && !self.m.memories[0].shared && a.offset <= u32::MAX as u64 => {
                 let addr = self.pop();
                 let sa = self.src(addr);
                 let d = addr.slot;
                 self.emit_val(Ins::V128Load(M { v: d, a: sa, off: a.offset as u32 }), d);
                 self.push_temp(true);
             }
-            Op::SimdStore(a) if !old_simd() && a.mem == 0 && !self.m.memories[0].memory64 && a.offset <= u32::MAX as u64 => {
+            Op::SimdStore(a) if !old_simd() && a.mem == 0 && !self.m.memories[0].memory64 && !self.m.memories[0].shared && a.offset <= u32::MAX as u64 => {
                 let v = self.pop();
                 let addr = self.pop();
                 let sv = self.src(v);

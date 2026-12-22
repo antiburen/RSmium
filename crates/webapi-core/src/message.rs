@@ -133,6 +133,9 @@ fn put_items(items: &[Item], out: &mut Vec<u8>, ports: &mut Vec<(u64, u64)>, max
             Item::Host(HostItem::Bitmap { image: None, .. } | HostItem::Offscreen { .. }) => {
                 return Err("An OffscreenCanvas cannot be sent to another window.");
             }
+            // Solo dentro del grupo de agentes (este proceso): ni a otra ventana ni a disco.
+            Item::Host(HostItem::SharedBuffer(_)) => return Err("#<SharedArrayBuffer> could not be cloned."),
+            Item::Host(HostItem::Wasm(_)) => return Err("A WebAssembly object could not be cloned outside its agent cluster."),
         }
         if out.len() > max {
             return Err("The message is too large.");

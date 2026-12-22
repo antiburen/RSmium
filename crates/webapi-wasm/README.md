@@ -29,7 +29,9 @@ es interno de rsm-webapi.
   exactas de tablas, memorias, globales, etiquetas, funciones y excepciones que JS haya recibido, del tipo
   que pide el modulo.
 - Compilar e instanciar siguen la CSP (`'wasm-unsafe-eval'` o `'unsafe-eval'` en `script-src`, o en
-  `default-src` si no hay; `script-src-elem` no cuenta), tambien en los workers. Memoria compartida e hilos: no.
+  `default-src` si no hay; `script-src-elem` no cuenta), tambien en los workers. Memoria compartida e hilos solo con `crossOriginIsolated`: su `buffer` es un
+  `SharedArrayBuffer` (el mismo hasta que crece), `Module` y `Memory` compartida se envian a los workers, y
+  `memory.atomic.wait` en el hilo principal es trampa.
 - Las trampas son `RuntimeError`; las interrupciones y el presupuesto de tiempo de JS cortan WebAssembly como
   a un script; las excepciones de JS cruzan WebAssembly y vuelven a JS intactas.
 

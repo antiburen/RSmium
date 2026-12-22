@@ -810,6 +810,39 @@ fn random_float_functions_agree_with_and_without_fusions() {
     agree_with_and_without_fusions(true);
 }
 
+/// Las mismas funciones al azar con la memoria compartida (`shared`): todos sus accesos van por el
+/// camino general de las memorias compartidas (palabras atomicas) y dan lo mismo que con la porcion.
+#[test]
+fn random_functions_agree_on_shared_memory() {
+    for floats in [false, true] {
+        let mut g = Gen { seed: 0x5ba3_ed00 + floats as u64, out: Vec::new(), labels: Vec::new(), loops: 0, floats };
+        let args: [[i32; 3]; 3] = [[0, 4, 8], [3, 64, 1], [0x4000_0001, 6, -0x4000_0003]];
+        let mut ran = 0;
+        for n in 0..250 {
+            let (fused, _) = g.module();
+            let shared = fused.replacen("(module (memory 1)", "(module (memory 1 1 shared)", 1);
+            assert_ne!(shared, fused);
+            let run = |text: &str| {
+                let mut s = Store::new();
+                let mut h = TestHost { limit: Some(50), ..TestHost::default() };
+                let Ok(cm) = rsm_wasm::compile(&wasm(text)) else { panic!("no compila:\n{text}") };
+                let i = s.instantiate(&cm, &[], &mut h).expect("instancia");
+                let mut r = Vec::new();
+                for a in args {
+                    let v = s.call(func(&s, i, "f"), &a.map(Val::I32), &mut h);
+                    let m = s.call(func(&s, i, "m"), &[], &mut h);
+                    r.push((v, m));
+                }
+                r
+            };
+            let (a, b) = (run(&fused), run(&shared));
+            assert_eq!(a, b, "modulo {n}:\n{shared}");
+            ran += a.iter().filter(|(v, _)| v.is_ok()).count();
+        }
+        assert!(ran > 300, "solo {ran} llamadas sin trampa");
+    }
+}
+
 fn agree_with_and_without_fusions(floats: bool) {
     let mut g = Gen { seed: 0x5eed_0ff5e, out: Vec::new(), labels: Vec::new(), loops: 0, floats };
     let args: [[i32; 3]; 5] = [[0, 4, 8], [3, 64, 1], [-5, 17, 2], [100, 0, -1], [0x4000_0001, 6, -0x4000_0003]];

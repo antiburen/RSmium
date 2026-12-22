@@ -848,7 +848,11 @@ pub(crate) enum Cold {
     /// `x` = segmento, `y` = tabla.
     TableInit,
     ElemDrop,
+    AtomicFence,
 }
+
+/// `Ins::MemOp` con `k` desde aqui: atomica `k - ATOMIC_K` (subopcode de 0xfe).
+pub(crate) const ATOMIC_K: u16 = 0x200;
 
 impl Ins {
     /// Cambia la ranura de destino; `false` si esta instruccion no lo admite.

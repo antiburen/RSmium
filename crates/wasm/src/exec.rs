@@ -1144,11 +1144,21 @@ impl Store {
                     Ins::MemOp { k, v, a, side } => {
                         let Side::Mem { mem: mi, off, lane } = code.side[side as usize] else { trap!(Unreachable) };
                         let id = self.instances[inst_idx].mems[mi as usize];
-                        let m64 = self.memories[id as usize].memory64;
-                        let data: &mut [u8] = if *mem_id == id { &mut *heap } else { &mut self.memories[id as usize].data };
+                        let mi = &mut self.memories[id as usize];
+                        let m64 = mi.memory64;
+                        let data = if *mem_id == id && mi.shm.is_none() { crate::mem::MemView::Plain(&mut *heap) } else { mi.view() };
                         let addr = if m64 { r[ix(a)] } else { r[ix(a)] as u32 as u64 };
                         let Some(ea) = addr.checked_add(off) else { trap!(MemoryOutOfBounds) };
-                        mem_op(k, data, ea, r, v as usize, lane)?;
+                        if k >= crate::ins::ATOMIC_K {
+                            // Operandos seguidos desde la direccion (`pop_materialized`).
+                            let v = ix(v);
+                            if v + 3 > r.len() {
+                                trap!(Unreachable);
+                            }
+                            crate::mem::atomic((k - crate::ins::ATOMIC_K) as u8, data, ea, r, v, host)?;
+                        } else {
+                            mem_op(k, data, ea, r, v as usize, lane)?;
+                        }
                     }
                     Ins::Cold { op, base: b, x, y } => {
                         put_back!();
@@ -1538,8 +1548,9 @@ impl Store {
         let oob = || Err(Trap::new(TrapKind::MemoryOutOfBounds));
         match op {
             Cold::MemorySize => {
-                r[b] = self.memories[mem(x)].data.len() as u64 / crate::limits::PAGE_SIZE;
+                r[b] = self.memories[mem(x)].byte_len() / crate::limits::PAGE_SIZE;
             }
+            Cold::AtomicFence => std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst),
             Cold::MemoryGrow => {
                 let idx = mem(x);
                 let m64 = self.memories[idx].memory64;
@@ -1554,19 +1565,42 @@ impl Store {
                 let m = &mut self.memories[mem(x)];
                 let (d, v, n) = (r[b], r[b + 1] as u8, r[b + 2]);
                 match d.checked_add(n) {
-                    Some(e) if e <= m.data.len() as u64 => m.data[d as usize..e as usize].fill(v),
+                    Some(e) if e <= m.byte_len() => match &m.shm {
+                        Some(sm) => {
+                            sm.fill(d as usize, v, n as usize).ok_or(Trap::new(TrapKind::MemoryOutOfBounds))?;
+                        }
+                        None => m.data[d as usize..e as usize].fill(v),
+                    },
                     _ => return oob(),
                 }
             }
             Cold::MemoryCopy => {
                 let (d, s, n) = (r[b], r[b + 1], r[b + 2]);
                 let (md, ms) = (mem(x), mem(y));
-                let dl = self.memories[md].data.len() as u64;
-                let sl = self.memories[ms].data.len() as u64;
+                let dl = self.memories[md].byte_len();
+                let sl = self.memories[ms].byte_len();
                 if d.checked_add(n).is_none_or(|e| e > dl) || s.checked_add(n).is_none_or(|e| e > sl) {
                     return oob();
                 }
-                if md == ms {
+                let (shd, shs) = (self.memories[md].shm.clone(), self.memories[ms].shm.clone());
+                if shd.is_some() || shs.is_some() {
+                    let fail = || Trap::new(TrapKind::MemoryOutOfBounds);
+                    match (&shd, &shs) {
+                        (Some(a), Some(b)) if std::sync::Arc::ptr_eq(a, b) => a.copy_within(s as usize, d as usize, n as usize).ok_or_else(fail)?,
+                        _ => {
+                            // Por trozos, para no copiar de golpe una memoria entera.
+                            let mut buf = vec![0u8; (n as usize).min(1 << 16)];
+                            let step = buf.len().max(1) as u64;
+                            let mut done = 0u64;
+                            while done < n {
+                                let k = step.min(n - done) as usize;
+                                self.memories[ms].view().get(s + done, &mut buf[..k])?;
+                                self.memories[md].view().put(d + done, &buf[..k])?;
+                                done += k as u64;
+                            }
+                        }
+                    }
+                } else if md == ms {
                     self.memories[md].data.copy_within(s as usize..(s + n) as usize, d as usize);
                 } else {
                     let src = self.memories[ms].data[s as usize..(s + n) as usize].to_vec();
@@ -1635,17 +1669,7 @@ fn continue_frame(f: &mut Frame, pc: usize) {
 }
 
 /// Acceso a memoria general (`MemOp`): escalares de otra memoria o de 64 bits y los de SIMD.
-fn mem_op(k: u16, data: &mut [u8], ea: u64, r: &mut [u64], v: usize, lane: u8) -> Result<(), Trap> {
-    let oob = || Trap::new(TrapKind::MemoryOutOfBounds);
-    let get = |n: usize| -> Result<&[u8], Trap> {
-        let ea = usize::try_from(ea).map_err(|_| oob())?;
-        data.get(ea..ea.checked_add(n).ok_or_else(oob)?).ok_or_else(oob)
-    };
-    let le = |b: &[u8]| -> u64 {
-        let mut a = [0u8; 8];
-        a[..b.len()].copy_from_slice(b);
-        u64::from_le_bytes(a)
-    };
+fn mem_op(k: u16, mut data: crate::mem::MemView, ea: u64, r: &mut [u64], v: usize, lane: u8) -> Result<(), Trap> {
     if k < 0x100 {
         let code = k as u8;
         if code <= 0x35 {
@@ -1663,7 +1687,7 @@ fn mem_op(k: u16, data: &mut [u8], ea: u64, r: &mut [u64], v: usize, lane: u8) -
                 0x34 => (4, true),
                 _ => (4, false),
             };
-            let raw = le(get(n)?);
+            let raw = data.get_le(ea, n)?;
             let i64res = matches!(code, 0x29 | 0x2b | 0x30..=0x35);
             let val = if signed {
                 let sh = 64 - 8 * n as u32;
@@ -1682,10 +1706,7 @@ fn mem_op(k: u16, data: &mut [u8], ea: u64, r: &mut [u64], v: usize, lane: u8) -
             _ => 2,
         };
         let bytes = r[v].to_le_bytes();
-        let ea = usize::try_from(ea).map_err(|_| oob())?;
-        let d = data.get_mut(ea..ea.checked_add(n).ok_or_else(oob)?).ok_or_else(oob)?;
-        d.copy_from_slice(&bytes[..n]);
-        return Ok(());
+        return data.put(ea, &bytes[..n]);
     }
     crate::simd::mem(k - 0x100, data, ea, r, v, lane)
 }

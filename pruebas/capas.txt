@@ -16,7 +16,7 @@ crate rsm-js-base    0
 crate rsm-media      0
 crate rsm-protocol   0
 crate rsm-webgl      0  dev:rsm-sys
-crate rsm-wasm       0
+crate rsm-shmem      0
 crate rsm-codecs     1  rsm-sys dev:rsm-media
 crate rsm-xtask      0
 crate rsm-css-syntax 0
@@ -34,6 +34,7 @@ crate rsm-crypto     1  rsm-sys
 crate rsm-mediaproc  1  rsm-sys rsm-media rsm-protocol
 crate rsm-profile    1  rsm-sys rsm-url rsm-protocol
 crate rsm-js-syntax  1  rsm-js-base
+crate rsm-wasm       1  rsm-shmem
 
 # Capa 2: cascada, pintura y compilador de JS.
 crate rsm-gpuproc    2  rsm-sys rsm-media rsm-protocol rsm-webgl rsm-webgl-gpu
@@ -43,14 +44,14 @@ crate rsm-js-compiler 2 rsm-js-base rsm-js-syntax
 
 # Capa 3: layout, maquina virtual de JS y contratos de la API web con el integrador.
 crate rsm-layout     3  rsm-dom rsm-css rsm-text
-crate rsm-js         3  rsm-js-base rsm-js-syntax rsm-js-compiler
+crate rsm-js         3  rsm-js-base rsm-js-syntax rsm-js-compiler rsm-shmem
 crate rsm-webapi-host 3 rsm-url rsm-dom rsm-css rsm-webgl
 
 # Capa 4: nucleo de la API web y piezas del motor sin JavaScript.
 crate rsm-canvas     4  rsm-gfx rsm-image rsm-text rsm-webapi-host
 crate rsm-anim       4  rsm-css rsm-dom rsm-webapi-host dev:rsm-html
 crate rsm-editing    4  rsm-css rsm-dom rsm-encoding rsm-url rsm-text rsm-layout dev:rsm-html
-crate rsm-webapi-core 4 rsm-url rsm-dom rsm-html rsm-css rsm-js rsm-idb rsm-crypto rsm-webapi-host
+crate rsm-webapi-core 4 rsm-url rsm-dom rsm-html rsm-css rsm-js rsm-idb rsm-crypto rsm-shmem rsm-webapi-host
 
 # Capa 5: areas de la API web que el nucleo llama por enganches.
 crate rsm-webapi-webgl 5 rsm-dom rsm-js rsm-webgl rsm-webapi-host rsm-webapi-core

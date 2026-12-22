@@ -892,8 +892,9 @@ impl Runtime {
             }
             _ => return None,
         };
+        // Un `SharedArrayBuffer` no: sus bytes cambian desde otros hilos (`shared_buffer_of`).
         match &self.heap.obj(buf).kind {
-            Kind::Buffer(d) if !d.detached => match range {
+            Kind::Buffer(d) if !d.detached && d.shared.is_none() => match range {
                 Some(r) => d.data.get(r),
                 None => Some(&d.data),
             },
@@ -933,7 +934,7 @@ impl Runtime {
             _ => return None,
         };
         match &mut self.heap.obj_mut(buf).kind {
-            Kind::Buffer(d) if !d.detached => match range {
+            Kind::Buffer(d) if !d.detached && d.shared.is_none() => match range {
                 Some(r) => d.data.get_mut(r),
                 None => Some(&mut d.data),
             },
@@ -944,12 +945,45 @@ impl Runtime {
     /// WebAssembly no se separa asi (`None`): solo al crecer, con [`Runtime::wasm_buffer_detach`].
     pub fn detach_array_buffer(&mut self, v: Value) -> Option<Vec<u8>> {
         match &mut self.heap.obj_mut(v.as_obj()?).kind {
-            Kind::Buffer(d) if !d.detached && !d.wasm => {
+            Kind::Buffer(d) if !d.detached && !d.wasm && d.shared.is_none() => {
                 d.detached = true;
                 Some(std::mem::take(&mut d.data))
             }
             _ => None,
         }
+    }
+
+    // ---- SharedArrayBuffer ----
+
+    /// Publica el global `SharedArrayBuffer` (solo en contextos aislados de origen cruzado, como
+    /// Chrome; sin el, el constructor existe igual para los buffers de memorias compartidas).
+    pub fn expose_shared_array_buffer(&mut self) {
+        let c = Value::obj(self.proto(P::SharedArrayBufferCtor));
+        let k = self.key("SharedArrayBuffer");
+        let g = self.global;
+        self.def(g, k, c, A_WC);
+    }
+    /// Si este hilo puede bloquearse en `Atomics.wait` (no el principal de una pagina).
+    pub fn set_can_block(&mut self, can: bool) {
+        self.can_block = can;
+    }
+    /// Si este hilo puede bloquearse (lo que fijo [`Runtime::set_can_block`]; por defecto, si).
+    pub fn can_block(&self) -> bool {
+        self.can_block
+    }
+    /// Presupuesto (de todo el proceso) al que se cobran los `SharedArrayBuffer` que crea JS.
+    pub fn set_shared_budget(&mut self, b: std::sync::Arc<dyn rsm_shmem::Budget>) {
+        self.shared_budget = Some(b);
+    }
+    /// SharedArrayBuffer sobre `m` (la misma memoria, no una copia): de otro hilo o de una memoria
+    /// compartida de WebAssembly (`wasm`).
+    pub fn shared_array_buffer(&mut self, m: std::sync::Arc<rsm_shmem::SharedMemory>, wasm: bool) -> Value {
+        let proto = Value::obj(self.proto(P::SharedArrayBuffer));
+        Value::obj(self.new_shared_obj(m, wasm, proto))
+    }
+    /// La memoria de un SharedArrayBuffer.
+    pub fn shared_memory_of(&self, v: Value) -> Option<std::sync::Arc<rsm_shmem::SharedMemory>> {
+        self.shared_of(v.as_obj()?).cloned()
     }
 
     // ---- memoria de WebAssembly ----
@@ -963,7 +997,7 @@ impl Runtime {
     pub fn wasm_memory_buffer(&mut self, data: Vec<u8>) -> Result<Value, JsError> {
         self.enter();
         let proto = Value::obj(self.proto(P::ArrayBuffer));
-        let o = self.new_obj_proto(proto, Kind::Buffer(Box::new(crate::heap::BufData { data, detached: false, wasm: true, lent: false, lent_len: 0 })));
+        let o = self.new_obj_proto(proto, Kind::Buffer(Box::new(crate::heap::BufData::plain(data, true))));
         self.leave(Ok(Value::obj(o)))
     }
 
@@ -1072,7 +1106,7 @@ impl Runtime {
 
     fn new_wasm_buffer_object(&mut self, data: Vec<u8>) -> Value {
         let proto = Value::obj(self.proto(P::ArrayBuffer));
-        let o = self.new_obj_proto(proto, Kind::Buffer(Box::new(crate::heap::BufData { data, detached: false, wasm: true, lent: false, lent_len: 0 })));
+        let o = self.new_obj_proto(proto, Kind::Buffer(Box::new(crate::heap::BufData::plain(data, true))));
         Value::obj(o)
     }
 

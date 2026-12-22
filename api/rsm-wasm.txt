@@ -1,5 +1,6 @@
 # Interfaz publica de rsm-wasm (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
 CompiledModule:: fn memory_estimate(&self) -> usize
+CompiledModule:: fn uses_threads(&self) -> bool
 ElemSegment:: fn is_empty(&self) -> bool
 ElemSegment:: fn len(&self) -> usize
 Error.kind: ErrorKind
@@ -21,6 +22,7 @@ RefType:: const EXNREF: RefType = RefType
 RefType:: const EXTERNREF: RefType = RefType
 RefType:: const FUNCREF: RefType = RefType
 StorageType:: fn unpacked(self) -> ValType
+Store:: fn adopt_shared_memory(&mut self, m: Arc<rsm_shmem::SharedMemory>, memory64: bool) -> u32
 Store:: fn alloc_exception(&mut self, tag: u32, vals: &[Val]) -> u32
 Store:: fn alloc_global(&mut self, val: ValType, mutable: bool, v: Val) -> u32
 Store:: fn alloc_host_func(&mut self, ty: &FuncType, id: u32) -> u32
@@ -52,6 +54,7 @@ Store:: fn memory_can_grow(&self, m: u32, delta: u64) -> bool
 Store:: fn memory_data_mut(&mut self, m: u32) -> Option<&mut Vec<u8>>
 Store:: fn memory_grow(&mut self, m: u32, delta: u64) -> Option<u64>
 Store:: fn memory_info(&self, m: u32) -> Option<(u64, Option<u64>, bool)>
+Store:: fn memory_len(&self, m: u32) -> Option<u64>
 Store:: fn memory_mut(&mut self, m: u32) -> Option<&mut [u8]>
 Store:: fn module_types(&mut self, m: &Module) -> Vec<u32>
 Store:: fn new() -> Store
@@ -60,6 +63,7 @@ Store:: fn profile_listing(&self, n: usize) -> String
 Store:: fn profile_pairs(&self) -> Vec<(u64, String)>
 Store:: fn ref_kind(&self, v: u64) -> RefKind
 Store:: fn set_memory_budget(&mut self, b: Arc<MemoryBudget>)
+Store:: fn shared_memory(&self, m: u32) -> Option<&Arc<rsm_shmem::SharedMemory>>
 Store:: fn table_elem_type(&self, t: u32) -> Option<crate::types::RefType>
 Store:: fn table_get(&self, t: u32, i: u64) -> Option<Val>
 Store:: fn table_grow(&mut self, t: u32, delta: u64, init: Val) -> Option<u64>
@@ -100,6 +104,7 @@ impl Trap
 impl ValType
 impl fmt::Display for Error
 impl fmt::Display for Trap
+impl rsm_shmem::Budget for MemoryBudget
 impl std::error::Error for Error
 limits: const MAX_ARRAY_NEW_FIXED: u32
 limits: const MAX_BLOCK_DEPTH: usize
@@ -232,6 +237,7 @@ store: Extern::Memory(u32)
 store: Extern::Table(u32)
 store: Extern::Tag(u32)
 store: Host: fn call(&mut self, store: &mut Store, id: u32, args: &[Val]) -> Result<Vec<Val>, Trap>
+store: Host: fn can_block(&self) -> bool
 store: Host: fn check_interrupt(&mut self) -> Result<(), Trap>
 store: InstantiateError::Link(String)
 store: InstantiateError::Resource(String)
@@ -241,6 +247,7 @@ store: TrapKind::ArrayOutOfBounds
 store: TrapKind::CastFailure
 store: TrapKind::DivByZero
 store: TrapKind::Exception(u32)
+store: TrapKind::ExpectedSharedMemory
 store: TrapKind::Host(String)
 store: TrapKind::IndirectCallTypeMismatch
 store: TrapKind::IntOverflow
@@ -255,10 +262,12 @@ store: TrapKind::NullStruct
 store: TrapKind::OutOfMemory
 store: TrapKind::StackExhausted
 store: TrapKind::TableOutOfBounds
+store: TrapKind::UnalignedAtomic
 store: TrapKind::UndefinedElement
 store: TrapKind::UninitializedElement
 store: TrapKind::Unreachable
 store: TrapKind::Unsupported(&'static str)
+store: TrapKind::WaitNotAllowed
 store: Val::AnyRef(u64)
 store: Val::ExnRef(Option<u32>)
 store: Val::ExternRef(Option<u32>)
@@ -363,4 +372,5 @@ types: struct TagType
 types: trait TypeContext
 use gc::{MAX_GC_HEAP_BYTES, RefKind, i31_ref}
 use module::Module
+use rsm_shmem::SharedMemory
 use store::{ CompiledModule, Extern, Host, InstantiateError, MAX_ACTIVATIONS, MAX_FRAMES, MAX_STACK_SLOTS, MemoryBudget, Store, Trap, TrapKind, Val, compile }
