@@ -1184,7 +1184,7 @@ impl Runtime {
                 }
                 Op::Closure(d, i) => {
                     safepoint!();
-                    let id = code.children[i as usize];
+                    let id = code.children()[i as usize];
                     let Some(child) = self.heap.codes.items.get(id.0 as usize).cloned().flatten() else { slow!() };
                     let captured: Upvals = child.upvals.iter().map(|u| if u.from_reg { reg!(u.idx) } else { data.upvals[u.idx as usize] }).collect();
                     let f = self.make_closure(id, child, captured);

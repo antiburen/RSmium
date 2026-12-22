@@ -47,6 +47,11 @@ cargar (diciembre de 2026): YouTube 8,9 MiB, Google (busqueda) 10,4 MiB, react.d
 mayor (30-49 %), luego cadenas (9-19 %), funciones (8-17 %), formas (8-13 %) y vectores de ranuras (7-15 %); los objetos
 corrientes, 3-11 %.
 
+Memoria del codigo (un guion grande de 3 MB cargado sin interaccion): el texto fuente es un tercio; las funciones
+compiladas que no se ejecutan, la mitad (las de menos de 160 caracteres y los constructores de clase se compilan al
+cargar); las aplazadas sin compilar, un 11 % (unos 260 bytes cada una). El analisis completo, que se hace siempre para
+dar los errores al cargar, es la mayor parte del tiempo de compilacion.
+
 Probado y descartado por ahora: ranuras dentro del objeto (hasta 2, sin vector; el objeto sigue en 64 bytes). Ahorra
 memoria donde hay muchos objetos pequenos (pico del caso `objects` -17 %, `json` -13 %), pero la lectura de cada ranura
 pasa por un `match` y cambia el codigo de `run_fast`: `objects` +2 %, `calls` +5 %, `typed` +7 % en ciclos (`json` -4 %).

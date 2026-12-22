@@ -377,20 +377,19 @@ impl Runtime {
                 keys.push(key);
             }
             let as_str = |i: u32| data.consts[i as usize].as_str().unwrap_or(sk(atom::EMPTY));
-            let templates: Vec<Vec<(Option<StrId>, StrId)>> =
-                f.templates.iter().map(|t| t.iter().map(|&(c, r)| (c.map(as_str), as_str(r))).collect()).collect();
-            let rare = !f.handlers.is_empty() || !f.evals.is_empty() || !templates.is_empty() || f.lazy.is_some();
-            let rare = rare.then(|| {
-                let tpl_cache = RefCell::new(vec![Value::UNDEFINED; templates.len()]);
-                Box::new(RareCode { handlers: f.handlers, evals: f.evals, templates, tpl_cache, lazy: f.lazy })
+            let extra = (!f.handlers.is_empty() || !f.evals.is_empty() || !f.templates.is_empty()).then(|| {
+                let templates: Box<[TemplateParts]> = f.templates.iter().map(|t| t.iter().map(|&(c, r)| (c.map(as_str), as_str(r))).collect()).collect();
+                let tpl_cache = RefCell::new(vec![Value::UNDEFINED; templates.len()].into());
+                Box::new(ExtraCode { handlers: f.handlers.into(), evals: f.evals.into(), templates, tpl_cache })
             });
+            let children: Box<[CodeId]> = f.children.iter().map(|&c| ids[c as usize]).collect();
+            let rare = (!children.is_empty() || f.lazy.is_some() || extra.is_some()).then(|| Box::new(RareCode { children, lazy: f.lazy, extra }));
             let mut code = Code {
                 ops: f.ops.into(),
                 keys: keys.into(),
                 consts: data.clone(),
                 pos: f.pos.into(),
                 upvals: f.upvals.into(),
-                children: f.children.iter().map(|&c| ids[c as usize]).collect(),
                 rare,
                 ics: Default::default(),
                 heat: Default::default(),

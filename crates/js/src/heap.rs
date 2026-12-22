@@ -488,7 +488,6 @@ pub(crate) struct Code {
     pub consts: Rc<UnitData>,
     pub pos: Box<[u8]>,
     pub upvals: Box<[UpDesc]>,
-    pub children: Box<[CodeId]>,
     /// Lo que la mayoria de las funciones no tiene.
     pub rare: Option<Box<RareCode>>,
     /// Caches por indice de `keys`; se crean cuando la funcion se calienta.
@@ -503,25 +502,47 @@ pub(crate) struct Code {
     pub args_reg: u16,
     pub rest_reg: u16,
 }
+/// Las funciones anidadas, la fuente aplazada y, aparte, lo demas: una funcion aplazada o que
+/// solo tiene hijas no paga los huecos de lo que no usa.
 #[derive(Default)]
 pub(crate) struct RareCode {
-    pub handlers: Vec<Handler>,
-    pub evals: Vec<crate::bytecode::EvalSite>,
-    pub templates: Vec<Vec<(Option<StrId>, StrId)>>,
-    pub tpl_cache: RefCell<Vec<Value>>,
+    pub children: Box<[CodeId]>,
+    /// La funcion aun no esta compilada.
     pub lazy: Option<Box<crate::bytecode::LazyOut>>,
+    pub extra: Option<Box<ExtraCode>>,
+}
+/// Trozos de una plantilla etiquetada: (cocinado, crudo).
+pub(crate) type TemplateParts = Box<[(Option<StrId>, StrId)]>;
+/// `try`, `eval` directo y plantillas etiquetadas.
+pub(crate) struct ExtraCode {
+    pub handlers: Box<[Handler]>,
+    pub evals: Box<[crate::bytecode::EvalSite]>,
+    pub templates: Box<[TemplateParts]>,
+    /// Los objetos ya creados de `templates`.
+    pub tpl_cache: RefCell<Box<[Value]>>,
 }
 impl Code {
+    #[inline]
+    pub fn children(&self) -> &[CodeId] {
+        self.rare.as_ref().map_or(&[], |r| &r.children)
+    }
+    pub fn extra(&self) -> Option<&ExtraCode> {
+        self.rare.as_ref()?.extra.as_deref()
+    }
     pub fn handlers(&self) -> &[Handler] {
-        self.rare.as_ref().map_or(&[], |r| &r.handlers)
+        self.extra().map_or(&[], |x| &x.handlers)
     }
     /// Bytes estimados.
     pub fn bytes(&self) -> usize {
         let rare = self.rare.as_ref().map_or(0, |r| {
-            let lazy = r.lazy.as_ref().map_or(0, |l| 32 + size_of_val(&*l.vars));
-            size_of::<RareCode>() + r.handlers.len() * size_of::<Handler>() + r.templates.iter().map(|t| 24 + t.len() * 16).sum::<usize>() + lazy
+            let lazy = r.lazy.as_ref().map_or(0, |l| size_of_val(&**l) + size_of_val(&*l.vars));
+            let extra = r.extra.as_ref().map_or(0, |x| {
+                let templates = x.templates.iter().map(|t| 24 + size_of_val(&**t)).sum::<usize>();
+                size_of::<ExtraCode>() + size_of_val(&*x.handlers) + size_of_val(&*x.evals) + templates
+            });
+            size_of::<RareCode>() + size_of_val(&*r.children) + lazy + extra
         });
-        let tables = size_of_val(&*self.ops) + size_of_val(&*self.keys) + self.pos.len() + size_of_val(&*self.upvals) + size_of_val(&*self.children);
+        let tables = size_of_val(&*self.ops) + size_of_val(&*self.keys) + self.pos.len() + size_of_val(&*self.upvals);
         size_of::<Code>() + 24 + tables + rare + self.ics.get().map_or(0, |v| v.len() * size_of::<IcPair>())
     }
 }
@@ -1383,17 +1404,17 @@ impl Marks<'_> {
         for &k in code.keys.iter() {
             self.key(k);
         }
-        for &ch in code.children.iter() {
+        for &ch in code.children() {
             self.code(ch);
         }
-        if let Some(r) = &code.rare {
-            for &(a, b) in r.templates.iter().flatten() {
+        if let Some(x) = code.extra() {
+            for &(a, b) in x.templates.iter().flatten() {
                 if let Some(a) = a {
                     self.mark_str(a.0);
                 }
                 self.mark_str(b.0);
             }
-            for &v in r.tpl_cache.borrow().iter() {
+            for &v in x.tpl_cache.borrow().iter() {
                 self.value(v);
             }
         }

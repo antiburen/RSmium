@@ -1264,7 +1264,7 @@ impl Runtime {
                     }
                     Op::Closure(d, i) => {
                         safepoint!();
-                        let id = code.children[i as usize];
+                        let id = code.children()[i as usize];
                         let Some(child) = self.code(id) else { throw!(self.type_err("bad bytecode")) };
                         let captured: Upvals =
                             child.upvals.iter().map(|u| if u.from_reg { self.stack[base + u.idx as usize] } else { ups[u.idx as usize] }).collect();
@@ -1275,7 +1275,7 @@ impl Runtime {
                         sync!();
                         let i = target!();
                         pc += 1;
-                        let id = code.children[i as usize];
+                        let id = code.children()[i as usize];
                         let Some(child) = self.code(id) else { throw!(self.type_err("bad bytecode")) };
                         let captured: Box<[Value]> =
                             child.upvals.iter().map(|u| if u.from_reg { self.stack[base + u.idx as usize] } else { ups[u.idx as usize] }).collect();
@@ -1383,7 +1383,7 @@ impl Runtime {
                                 reg!(d) = x;
                                 continue;
                             };
-                            let Some(es) = code.rare.as_ref().and_then(|r| r.evals.get(site)) else { throw!(self.type_err("bad bytecode")) };
+                            let Some(es) = code.extra().and_then(|x| x.evals.get(site)) else { throw!(self.type_err("bad bytecode")) };
                             let captured: Box<[Value]> =
                                 es.cells.iter().map(|u| if u.from_reg { self.stack[base + u.idx as usize] } else { ups[u.idx as usize] }).collect();
                             let fo = tri!(self.compile_eval(src, Some(es.env.clone()), captured));
@@ -2206,25 +2206,21 @@ impl Runtime {
     }
 
     fn template_object(&mut self, code: &Rc<Code>, i: usize) -> Res<Value> {
-        let Some(rare) = &code.rare else { return Ok(Value::UNDEFINED) };
-        if let Some(&v) = rare.tpl_cache.borrow().get(i)
+        let Some(x) = code.extra() else { return Ok(Value::UNDEFINED) };
+        if let Some(&v) = x.tpl_cache.borrow().get(i)
             && v.is_object()
         {
             return Ok(v);
         }
-        let parts = &rare.templates[i];
+        let parts = &x.templates[i];
         let cooked: Vec<Value> = parts.iter().map(|p| p.0.map_or(Value::UNDEFINED, Value::str)).collect();
         let raw: Vec<Value> = parts.iter().map(|p| Value::str(p.1)).collect();
         let (c, r) = (self.new_array(cooked), self.new_array(raw));
         self.freeze(r)?;
         self.def(c, atom::RAW, Value::obj(r), 0);
         self.freeze(c)?;
-        let mut cache = rare.tpl_cache.borrow_mut();
-        if cache.len() <= i {
-            cache.resize(rare.templates.len(), Value::UNDEFINED);
-        }
-        cache[i] = Value::obj(c);
-        drop(cache);
+        // Un hueco por plantilla, y `i` ya es una.
+        x.tpl_cache.borrow_mut()[i] = Value::obj(c);
         self.heap.remember(Value::obj(c));
         Ok(Value::obj(c))
     }
