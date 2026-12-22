@@ -70,10 +70,13 @@ Historial y cache de ida y vuelta:
   `unload`); si se agotan, el documento ya no ejecuta nada más y la navegación sigue. Sus últimas escrituras de cookies
   y almacenamiento se aplican con su origen, y lo que pida entonces con `keepalive` (`sendBeacon`, `fetch`) sale en su
   nombre y sin respuesta, hasta 16 peticiones y 64 KiB de cuerpos por documento; nada más (ni ventanas, ni navegación,
-  ni diálogos, ni permisos, ni lecturas). En vuelo, como mucho 4 (64 KiB) por renderer y 8 (256 KiB) por perfil, con
-  30 s de plazo: lo que no cabe se descarta, y se cortan si su renderer cae o se le expulsa o al cerrarse el perfil, no al
-  cerrarse en orden. De las que tenía en curso al irse, las que pidió con `keepalive` (antes o en `beforeunload`)
-  siguen, dentro de esos mismos topes y con 30 s desde entonces, sin respuesta; las demás se cancelan. El navegador
+  ni diálogos, ni permisos, ni lecturas). Una vez enviadas son del navegador, con la CSP, el CORS, el `Referer` y las
+  credenciales decididos al pedirlas. En vuelo, como mucho 8 (128 KiB) por sitio y 16 (256 KiB) por perfil, con 30 s de
+  plazo; las que no caben esperan turno en el navegador (32 por sitio, dentro de esos 128 KiB; 128 y 1 MiB entre todas,
+  contando URL y cabeceras) y solo se descartan si tampoco caben ahí. De las que tenía en curso al irse, las que pidió
+  con `keepalive` (antes o en `beforeunload`) siguen hasta 64 KiB por documento, 16 por sitio y 24 por perfil, con 30 s
+  desde entonces y sin respuesta; las demás se cancelan. Siguen también si su renderer cae; se cortan (y se olvidan las
+  que esperan) si se le expulsa o al cerrarse el perfil o el navegador. Chrome no tiene estos topes por sitio ni el plazo. El navegador
   recuerda 10 s las 32 últimas páginas cerradas, cada una solo para su renderer. Un renderer sin páginas termina en
   cuanto contesta a un `Ping` enviado tras la última (ya corrieron sus oyentes de salida y llegó lo que enviaron), o a
   los 8 s si no contesta. Al cerrar el perfil de incógnito o borrar los datos se olvida lo que sus documentos retirados

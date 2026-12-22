@@ -112,7 +112,6 @@ impl Window {
             }
             crate::idb::after_task(&cx2, rt);
             rsm_webapi_cache::after_task(&cx2);
-            rsm_webapi_audio::after_task(&cx2);
         }));
         let t = self.cx.hp().trampoline.get(&self.rt);
         let r = self.rt.call_function(t, Value::UNDEFINED, &[]);
@@ -1034,5 +1033,4 @@ const AREAS: crate::areas::Areas = crate::areas::Areas {
     csp_violation: crate::violation::fire,
     fonts_install: rsm_webapi_fonts::install,
     audio_install: rsm_webapi_audio::install,
-    audio_flush: rsm_webapi_audio::flush,
 };

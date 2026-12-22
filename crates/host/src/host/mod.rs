@@ -923,7 +923,6 @@ impl Processes {
     }
 
     fn kill_host(&mut self, id: u32, reason: GoneReason, out: &mut Vec<PageEvent>) {
-        self.keepalive.close_host(id);
         let Some(h) = self.hosts.remove(&id) else { return };
         self.host_clients_gone(id);
         if self.by_key.get(&h.key) == Some(&id) {
@@ -941,10 +940,9 @@ impl Processes {
             let frame = self.page_lost(page, &reason, out);
             self.media.forget_page(page);
             self.sockets.close_page(page);
-            if let Some(p) = self.pages.remove(&page) {
-                for f in p.fetches.values() {
-                    f.cancel.cancel();
-                }
+            if let Some(mut p) = self.pages.remove(&page) {
+                // Sus `keepalive` ya son del navegador: siguen; las demas se cancelan.
+                self.keepalive.release(id, p.net.incognito, &mut p.fetches);
             }
             if !frame {
                 out.push(PageEvent::Gone { page, reason: reason.clone() });
@@ -955,17 +953,26 @@ impl Processes {
     pub(crate) fn violation(&mut self, host: u32, what: String, out: &mut Vec<PageEvent>) {
         eprintln!("rsmium: renderer {host} expulsado: {what}");
         self.violations.push(what.clone());
+        // De un renderer expulsado no sigue nada, tampoco sus `keepalive`.
+        self.keepalive.close_host(host);
+        for p in self.pages.values_mut().filter(|p| p.host == host) {
+            for (_, f) in p.fetches.drain() {
+                f.cancel.cancel();
+            }
+        }
         self.kill_host(host, GoneReason::Killed(what), out);
     }
 
-    fn update_priority(&mut self, host: u32) {
-        let visible = self.pages.values().any(|p| p.host == host && p.visible);
+    /// Un renderer pasa a segundo plano cuando no tiene ninguna pagina a la vista ni, como en
+    /// Chrome, ninguna que este sonando.
+    pub(crate) fn update_priority(&mut self, host: u32) {
+        let wanted = self.pages.values().any(|p| p.host == host && (p.visible || p.tree.audible));
         if let Some(h) = self.hosts.get_mut(&host)
             && !h.boosted
-            && h.background != Some(!visible)
+            && h.background != Some(!wanted)
         {
-            h.background = Some(!visible);
-            let _ = h.process.set_background(!visible);
+            h.background = Some(!wanted);
+            let _ = h.process.set_background(!wanted);
         }
     }
 
@@ -1346,6 +1353,11 @@ impl Processes {
         self.pages.get(&page).and_then(|p| p.background_at_create)
     }
 
+    /// El renderer de `page` esta en segundo plano (diagnostico y pruebas).
+    pub fn in_background(&self, page: PageId) -> bool {
+        self.pages.get(&page).and_then(|p| self.hosts.get(&p.host)).is_some_and(|h| h.background == Some(true))
+    }
+
     /// Si el proceso de `page` tiene la prioridad devuelta y aun no ha respondido (pruebas).
     pub fn priority_boosted(&self, page: PageId) -> bool {
         self.pages.get(&page).and_then(|p| self.hosts.get(&p.host)).is_some_and(|h| h.boosted)
@@ -1376,6 +1388,7 @@ impl Processes {
     /// (escrituras y `keepalive`) ya no sale: el perfil se cerro o se borraron sus datos.
     pub fn forget_retired(&mut self, incognito: bool) {
         self.closed.forget(incognito);
+        self.keepalive.forget_queued(incognito);
         for p in self.pages.values_mut().filter(|p| p.net.incognito == incognito) {
             p.retired = None;
         }
@@ -1454,7 +1467,10 @@ impl Processes {
                         }
                     }
                 }
-                HostMsg::KeepaliveDone(id) => self.keepalive.done(id),
+                HostMsg::KeepaliveDone(id) => {
+                    self.keepalive.done(id);
+                    self.start_queued();
+                }
                 HostMsg::FetchDone { page, request, id } => {
                     if let Some(p) = self.pages.get_mut(&page)
                         && p.fetches.get(&request).is_some_and(|f| f.id == id)
@@ -1463,6 +1479,7 @@ impl Processes {
                     }
                     // Si su documento se fue y seguia, libera su sitio.
                     self.keepalive.done(id);
+                    self.start_queued();
                 }
                 HostMsg::Frame { frame, nav, ev } => self.on_frame_event(frame, nav, ev, out),
             }
@@ -1492,6 +1509,7 @@ impl Processes {
         let now = Instant::now();
         self.before_unload_expired(out);
         self.keepalive.expire(Instant::now());
+        self.start_queued();
         let retired: Vec<u32> = self.hosts.iter().filter(|(_, h)| h.retiring.is_some_and(|t| now >= t)).map(|(&id, _)| id).collect();
         for id in retired {
             self.shutdown_host(id);
@@ -1671,13 +1689,9 @@ impl Processes {
             },
         };
         let size = body.as_ref().map_or(0, |b| b.0.len());
-        // Las que hay en vuelo, acotadas por renderer y por perfil (ver [`keepalive`]).
         let incognito = net.incognito;
-        self.keepalive.expire(Instant::now());
-        if !self.keepalive.fits(host_id, incognito, size) {
-            return;
-        }
         let Some((ctx, access, csp)) = retired.and_then(|r| r.keepalive(host_id, doc, size)) else { return };
+        let site = Site::from_origin(&ctx.origin);
         // CSP `connect-src` del documento retirado (sus cabeceras) mas las que manda el renderer.
         let own = ctx.network_url().unwrap_or_else(|| ctx.url.clone());
         let lists = crate::csp::lists(csp, destination, csp_src);
@@ -1696,8 +1710,20 @@ impl Processes {
         if !lists.is_empty() {
             req.redirect_check = Some(crate::csp::redirect_check(lists, own, Arc::new(Mutex::new(None))));
         }
-        let fetch = net.client.fetch(req);
-        let id = self.keepalive.start(host_id, incognito, size, fetch.canceller());
+        // Las que hay en vuelo, acotadas por sitio y por perfil; lo que no cabe espera turno (ver
+        // [`keepalive`]).
+        let queued = keepalive::Queued { host: host_id, site, incognito, size, request: req, client: net.client.clone() };
+        self.keepalive.expire(Instant::now());
+        self.start_queued();
+        if let Some(q) = self.keepalive.admit(queued) {
+            self.send_keepalive(q);
+        }
+    }
+
+    /// Envia una peticion con `keepalive` de un documento retirado.
+    fn send_keepalive(&mut self, q: keepalive::Queued) {
+        let fetch = q.client.fetch(q.request);
+        let id = self.keepalive.start(q.host, q.site, q.incognito, q.size, fetch.canceller());
         let inbox = self.inbox.clone();
         // Nadie espera la respuesta: basta con que la peticion salga; la descarga se corta al
         // llegar la cabecera.
@@ -1711,6 +1737,13 @@ impl Processes {
         });
         if spawned.is_err() {
             self.keepalive.done(id);
+        }
+    }
+
+    /// Envia lo que esperaba turno y ya cabe.
+    fn start_queued(&mut self) {
+        while let Some(q) = self.keepalive.ready() {
+            self.send_keepalive(q);
         }
     }
 
@@ -2150,7 +2183,7 @@ impl Processes {
                 let size = req.body.len();
                 let fetch = p.net.client.fetch(req);
                 let (id, gone) = (self.keepalive.number(), Arc::new(Mutex::new(false)));
-                let beacon = keepalive.then_some(size);
+                let beacon = keepalive.then(|| (size, Site::from_origin(&ctx.origin)));
                 p.fetches.insert(request, keepalive::PageFetch { id, cancel: fetch.canceller(), beacon, gone: gone.clone() });
                 let inbox = self.inbox.clone();
                 let spawned = std::thread::Builder::new().name("rsm-fetch".into()).stack_size(256 << 10).spawn(move || {

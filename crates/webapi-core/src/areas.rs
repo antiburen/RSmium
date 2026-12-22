@@ -103,8 +103,6 @@ pub struct Areas {
     pub fonts_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>,
     /// Web Audio (`AudioContext` y los suyos), solo en ventanas.
     pub audio_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>,
-    /// Entrega al hilo de audio lo que la tarea lleva pedido (antes de un dialogo, que espera).
-    pub audio_flush: fn(&Cx),
 }
 
 static AREAS: OnceLock<Areas> = OnceLock::new();
@@ -165,7 +163,6 @@ static SIN_AREAS: Areas = Areas {
     csp_violation: |_, _, _, _, _, _, _| Ok(()),
     fonts_install: |_, _| Ok(()),
     audio_install: |_, _| Ok(()),
-    audio_flush: |_| {},
     cssom_register: |_, _, _| Ok(()),
     cssom_install: |_| Ok(()),
     style_mixin: |c| c,

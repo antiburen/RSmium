@@ -925,8 +925,6 @@ fn dialog(kind: u8) -> impl Fn(&Cx, &mut Runtime, &CallInfo) -> HostResult {
                 _ => Ok(Value::NULL),
             };
         }
-        // Lo que la tarea pidio a Web Audio suena mientras se espera la respuesta.
-        (crate::areas::areas().audio_flush)(cx);
         match kind {
             0 => {
                 cx.host().alert(&msg);

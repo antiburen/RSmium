@@ -853,6 +853,7 @@ process: fn lower_current_thread() -> io::Result<()>
 process: fn memory_usage(process: BorrowedHandle<'_>) -> io::Result<MemoryUsage>
 process: fn priority_class(process: BorrowedHandle<'_>) -> io::Result<u32>
 process: fn raise_current_thread() -> io::Result<()>
+process: fn set_audio_thread() -> io::Result<bool>
 process: fn set_background(process: BorrowedHandle<'_>, background: bool) -> io::Result<()>
 process: fn set_realtime_media(process: BorrowedHandle<'_>) -> io::Result<()>
 process: fn system_busy_time() -> io::Result<std::time::Duration>

@@ -176,6 +176,7 @@ Processes:: fn fullscreen_reply(&mut self, top: PageId, granted: bool)
 Processes:: fn gl_layers(&self, page: PageId) -> Vec<(u32, rsm_protocol::GlRect)>
 Processes:: fn has_frames(&self, top: PageId) -> bool
 Processes:: fn has_page(&self, page: PageId) -> bool
+Processes:: fn in_background(&self, page: PageId) -> bool
 Processes:: fn input(&mut self, page: PageId, event: InputEvent)
 Processes:: fn keepalive_in_flight(&self) -> usize
 Processes:: fn kill_page_renderer(&mut self, page: PageId, reason: GoneReason, out: &mut Vec<PageEvent>)

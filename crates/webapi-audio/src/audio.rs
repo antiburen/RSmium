@@ -88,9 +88,9 @@ pub use rsm_webaudio::delay_bytes;
 /// nodos y formas de onda (cada una una vez) y decodificaciones en curso. La de los `Float32Array` la
 /// cuenta el tope del motor JS.
 pub const MAX_NATIVE_BYTES: usize = 512 << 20;
-/// Llamadas que una tarea acumula como mucho sin entregar (entre todos sus contextos), y bytes
-/// que retienen (curvas, muestras, respuestas preparadas): al pasarlos se entregan a media tarea,
-/// y esa tarea deja de aplicarse de una sola vez.
+/// Llamadas entregadas que un contexto junta como mucho sin aplicar en el grafo que suena, y bytes
+/// que retienen (curvas, muestras, respuestas preparadas): al pasarlos las aplica el hilo de los
+/// scripts.
 pub const MAX_BATCH_CALLS: usize = 1 << 16;
 pub const MAX_BATCH_BYTES: usize = 32 << 20;
 /// Contextos sin conexion terminados que se conservan (los mas recientes).
@@ -119,20 +119,14 @@ struct Realtime {
     sound: Arc<Live>,
     /// Lo calcula el hilo de audio.
     threaded: bool,
-    /// Llamadas de esta tarea, aun sin entregar; lo que retienen que el grafo de los scripts ya no
-    /// (o nunca) tiene, y las tablas de oscilador ya contadas en ello.
+    /// Llamadas de la primitiva en curso, aun sin entregar; lo que retienen que el grafo de los
+    /// scripts ya no (o nunca) tiene, y las tablas de oscilador ya contadas en ello.
     ops: Vec<Op>,
     held: usize,
     waves: HashSet<usize>,
     /// Salida del integrador (tras la primera reanudacion).
     out: Option<u32>,
     running: bool,
-    /// Tramas que ya vio el script (el reloj no retrocede) y el reloj en esta tarea.
-    reported: u64,
-    task_time: Option<f64>,
-    /// Parametros con `value` puesto en esta tarea, y nodos que ya tiene el grafo que suena.
-    set: HashSet<(u32, u32)>,
-    delivered: u32,
 }
 
 impl Drop for Realtime {
@@ -167,7 +161,7 @@ fn sounding<'a>(cx: &Cx, r: &'a Realtime) -> MutexGuard<'a, Sound> {
     let mut s = r.sound.sound(r.now(cx));
     if !r.threaded {
         let mut dev = r.out.map(|id| HostDevice { cx, id });
-        s.sync(dev.as_mut().map(|d| d as &mut dyn Device));
+        s.sync(r.now(cx), dev.as_mut().map(|d| d as &mut dyn Device));
     }
     s
 }
@@ -218,11 +212,11 @@ impl Ctx {
         }
     }
 
-    /// Lee del grafo que suena; lo que esta tarea cambio y aun no llego alli, del de los scripts.
-    fn read<R>(&mut self, cx: &Cx, node: NodeId, param: Option<u32>, f: impl FnOnce(&mut Graph) -> R) -> R {
+    /// Lee del grafo que suena (en tiempo real) o del de los scripts.
+    fn read<R>(&mut self, cx: &Cx, f: impl FnOnce(&mut Graph) -> R) -> R {
         match &self.live {
-            Some(r) if r.ops.is_empty() || (node < r.delivered && !param.is_some_and(|p| r.set.contains(&(node, p)))) => f(&mut sounding(cx, r).graph),
-            _ => f(&mut self.graph),
+            Some(r) => f(&mut sounding(cx, r).graph),
+            None => f(&mut self.graph),
         }
     }
 }
@@ -329,7 +323,7 @@ fn ensure(cx: &Rc<Cx>, rt: &mut Runtime, primordials: Value) -> Res<()> {
         let (c, s) = (cx.clone(), st.clone());
         let v = rt.new_function(name, arity, move |rt, call| {
             let r = f(&c, rt, call, &s);
-            relieve(&c, &s);
+            deliver(&c, &s);
             r
         });
         rt.set_property(n, name, v).map_err(|e| cx.jerr(e))?;
@@ -505,60 +499,34 @@ fn state_of(cx: &Cx) -> Option<&Rc<RefCell<State>>> {
     cx.audio.get().and_then(|b| b.downcast_ref())
 }
 
-/// Entrega al grafo que suena las llamadas hechas desde la anterior, todas juntas.
-fn commit(cx: &Cx, st: &RefCell<State>, task_ends: bool) {
+/// Entrega al grafo que suena las llamadas de una primitiva: las aplica antes del cuanto
+/// siguiente.
+fn deliver(cx: &Cx, st: &RefCell<State>) {
+    if !st.borrow().ctxs.values().any(|c| c.live.as_ref().is_some_and(|r| !r.ops.is_empty())) {
+        return;
+    }
     let mut s = st.borrow_mut();
-    let any = s.ctxs.values().any(|c| c.live.as_ref().is_some_and(|r| !r.ops.is_empty()));
-    let room = if any { MAX_NATIVE_BYTES.saturating_sub(s.native()) } else { 0 };
+    let room = MAX_NATIVE_BYTES.saturating_sub(s.native());
     let mut wake = false;
     for c in s.ctxs.values_mut() {
         let Some(r) = &mut c.live else { continue };
-        if task_ends {
-            r.task_time = None;
-        }
         if r.ops.is_empty() {
             continue;
         }
-        r.sound.commit(std::mem::take(&mut r.ops), room);
-        r.held = 0;
+        let behind = r.sound.commit(std::mem::take(&mut r.ops), room, std::mem::take(&mut r.held));
         r.waves.clear();
-        r.delivered = c.graph.node_count();
-        r.set.clear();
-        // Los tiempos pasados de las llamadas siguientes se recortan con lo que vio el script.
-        c.graph.set_frame(r.reported);
-        if r.threaded && r.running {
+        // Los tiempos pasados de las llamadas siguientes se recortan con el reloj.
+        c.graph.set_frame(r.sound.frame());
+        if r.threaded && r.running && !behind {
             wake = true;
         } else {
-            // Sin hilo, o parado (el hilo no lo mira): se aplica ya.
+            // Sin hilo, parado (el hilo no lo mira) o atrasado: se aplica ya.
             drop(r.sound.sound(r.now(cx)));
         }
     }
     if wake {
         live::wake();
     }
-}
-
-/// Una tarea que pide demasiado no lo acumula sin tope: se entrega lo que lleva.
-fn relieve(cx: &Cx, st: &RefCell<State>) {
-    let (calls, held) = st.borrow().ctxs.values().filter_map(|c| c.live.as_ref()).fold((0, 0), |(n, b), r| (n + r.ops.len(), b + r.held));
-    if calls >= MAX_BATCH_CALLS || held >= MAX_BATCH_BYTES {
-        commit(cx, st, false);
-    }
-}
-
-/// Fin de una tarea: se entregan sus llamadas y el reloj vuelve a avanzar.
-#[doc(hidden)] // interno de rsm-webapi
-pub fn after_task(cx: &Cx) {
-    if let Some(st) = state_of(cx) {
-        commit(cx, st, true);
-    }
-}
-
-/// Antes de que la tarea se quede esperando (un `alert`): lo ya pedido empieza a sonar, y al
-/// volver el reloj marca lo que sono entretanto (como en Chrome).
-#[doc(hidden)] // interno de rsm-webapi
-pub fn flush(cx: &Cx) {
-    after_task(cx);
 }
 
 /// Algun `AudioContext` esta en marcha.
@@ -593,28 +561,29 @@ fn ended_list(rt: &mut Runtime, ids: Vec<NodeId>) -> Res<Value> {
     Ok(rt.array(&v)?)
 }
 
-/// Las fuentes cuyo final ya alcanzo el reloj. Sin hilo de audio, antes calcula hasta `LEAD` por
-/// delante y entrega lo calculado a la salida.
-fn pump(cx: &Cx, st: &RefCell<State>, id: Value) -> Vec<NodeId> {
-    let threaded = with(st, id, |x| x.live.as_ref().is_none_or(|r| r.threaded)).unwrap_or(true);
-    if !threaded {
-        commit(cx, st, false);
+/// Sin hilo de audio, calcula hasta `LEAD` por delante del reloj del contexto `id` y entrega lo
+/// calculado a la salida: antes de leer de el.
+fn advance(cx: &Cx, st: &RefCell<State>, id: Value) {
+    if with(st, id, |x| x.live.as_ref().is_none_or(|r| r.threaded)).unwrap_or(true) {
+        return;
     }
-    let room = if threaded { 0 } else { MAX_NATIVE_BYTES.saturating_sub(st.borrow_mut().native()) };
+    let room = MAX_NATIVE_BYTES.saturating_sub(st.borrow_mut().native());
     with(st, id, |x| {
-        let Some(r) = &x.live else { return Vec::new() };
+        let Some(r) = &x.live else { return };
         let now = r.now(cx);
         let mut s = sounding(cx, r);
-        if !r.threaded {
-            let mut dev = r.out.map(|id| HostDevice { cx, id });
-            s.graph.set_headroom(room);
-            s.drive(now, dev.as_mut().map(|d| d as &mut dyn Device));
-            s.graph.set_headroom(0);
-            r.sound.recount(&mut s);
-        }
-        s.due(now)
-    })
-    .unwrap_or_default()
+        let mut dev = r.out.map(|id| HostDevice { cx, id });
+        s.graph.set_headroom(room);
+        s.drive(now, dev.as_mut().map(|d| d as &mut dyn Device));
+        s.graph.set_headroom(0);
+        r.sound.recount(&mut s);
+    });
+}
+
+/// Las fuentes que acabaron desde la consulta anterior.
+fn pump(cx: &Cx, st: &RefCell<State>, id: Value) -> Vec<NodeId> {
+    advance(cx, st, id);
+    with(st, id, |x| x.live.as_ref().map_or_else(Vec::new, |r| sounding(cx, r).due())).unwrap_or_default()
 }
 
 fn prims() -> Vec<(&'static str, u32, Prim)> {
@@ -634,19 +603,7 @@ fn prims() -> Vec<(&'static str, u32, Prim)> {
                     let rate = Graph::new(rate, channels).sample_rate();
                     let sound = Live::new(rate, channels);
                     let threaded = cx.with_host(|h, _| h.audio_thread()).is_some_and(|setup| live::attach(&sound, setup));
-                    Realtime {
-                        sound,
-                        threaded,
-                        ops: Vec::new(),
-                        held: 0,
-                        waves: HashSet::new(),
-                        out: None,
-                        running: false,
-                        reported: 0,
-                        task_time: None,
-                        set: HashSet::new(),
-                        delivered: 0,
-                    }
+                    Realtime { sound, threaded, ops: Vec::new(), held: 0, waves: HashSet::new(), out: None, running: false }
                 });
                 s.next = s.next.wrapping_add(1).max(1);
                 let id = s.next;
@@ -733,7 +690,8 @@ fn prims() -> Vec<(&'static str, u32, Prim)> {
             3,
             Box::new(|cx, _, c, st| {
                 let (n, p) = (u(c.arg(1)), u(c.arg(2)));
-                Ok(Value::number(f64::from(with(st, c.arg(0), |x| x.read(cx, n, Some(p), |g| g.param_value(n, p))).unwrap_or(0.0))))
+                advance(cx, st, c.arg(0));
+                Ok(Value::number(f64::from(with(st, c.arg(0), |x| x.read(cx, |g| g.param_value(n, p))).unwrap_or(0.0))))
             }),
         ),
         (
@@ -741,12 +699,7 @@ fn prims() -> Vec<(&'static str, u32, Prim)> {
             4,
             Box::new(|_, _, c, st| {
                 let (n, p, v) = (u(c.arg(1)), u(c.arg(2)), num(c.arg(3)) as f32);
-                with(st, c.arg(0), |x| {
-                    x.call(move |g| g.set_param_value(n, p, v));
-                    if let Some(r) = &mut x.live {
-                        r.set.insert((n, p));
-                    }
-                });
+                with(st, c.arg(0), |x| x.call(move |g| g.set_param_value(n, p, v)));
                 Ok(Value::UNDEFINED)
             }),
         ),
@@ -902,7 +855,8 @@ fn prims() -> Vec<(&'static str, u32, Prim)> {
                 let freqs = f32s(rt, c.arg(2)).unwrap_or_default();
                 let (mut mag, mut phase) = (vec![0.0f32; freqs.len()], vec![0.0f32; freqs.len()]);
                 let n = u(c.arg(1));
-                with(st, c.arg(0), |x| x.read(cx, n, None, |g| g.frequency_response(n, &freqs, &mut mag, &mut phase)));
+                advance(cx, st, c.arg(0));
+                with(st, c.arg(0), |x| x.read(cx, |g| g.frequency_response(n, &freqs, &mut mag, &mut phase)));
                 write_f32s(rt, c.arg(3), &mag);
                 write_f32s(rt, c.arg(4), &phase);
                 Ok(Value::UNDEFINED)
@@ -955,6 +909,7 @@ fn prims() -> Vec<(&'static str, u32, Prim)> {
             Box::new(|cx, rt, c, st| {
                 // 0: frecuencia en float, 1: en bytes, 2: tiempo en float, 3: en bytes.
                 let (node, arr, what) = (u(c.arg(1)), c.arg(2), u(c.arg(3)));
+                advance(cx, st, c.arg(0));
                 let len = match what {
                     0 | 2 => rt.buffer_bytes(arr).map_or(0, |b| b.len() / 4),
                     _ => rt.buffer_bytes(arr).map_or(0, <[u8]>::len),
@@ -964,7 +919,7 @@ fn prims() -> Vec<(&'static str, u32, Prim)> {
                         let mut v = vec![0.0f32; len];
                         // Un contexto ya soltado (mas antiguo que los `MAX_CLOSED` guardados) no toca el array.
                         if with(st, c.arg(0), |x| {
-                            x.read(cx, node, None, |g| if what == 0 { g.analyser_float_frequency(node, &mut v) } else { g.analyser_float_time(node, &mut v) })
+                            x.read(cx, |g| if what == 0 { g.analyser_float_frequency(node, &mut v) } else { g.analyser_float_time(node, &mut v) })
                         })
                         .is_some()
                         {
@@ -974,7 +929,7 @@ fn prims() -> Vec<(&'static str, u32, Prim)> {
                     _ => {
                         let mut v = vec![0u8; len];
                         let alive = with(st, c.arg(0), |x| {
-                            x.read(cx, node, None, |g| if what == 1 { g.analyser_byte_frequency(node, &mut v) } else { g.analyser_byte_time(node, &mut v) })
+                            x.read(cx, |g| if what == 1 { g.analyser_byte_frequency(node, &mut v) } else { g.analyser_byte_time(node, &mut v) })
                         });
                         if alive.is_some()
                             && let Some(b) = rt.buffer_bytes_mut(arr)
@@ -1038,31 +993,48 @@ fn prims() -> Vec<(&'static str, u32, Prim)> {
             2,
             Box::new(|cx, _, c, st| {
                 let n = u(c.arg(1));
-                Ok(Value::number(f64::from(with(st, c.arg(0), |x| x.read(cx, n, None, |g| g.compressor_reduction(n))).unwrap_or(0.0))))
+                advance(cx, st, c.arg(0));
+                Ok(Value::number(f64::from(with(st, c.arg(0), |x| x.read(cx, |g| g.compressor_reduction(n))).unwrap_or(0.0))))
             }),
         ),
         (
             "time",
             1,
             Box::new(|cx, _, c, st| {
+                advance(cx, st, c.arg(0));
                 let t = with(st, c.arg(0), |x| {
-                    // Sin conexion: lo calculado.
-                    let done = x.graph.current_time();
-                    let rate = f64::from(x.graph.sample_rate());
-                    let Some(r) = &mut x.live else { return done };
-                    // En tiempo real, el reloj (en cuantos), se haya calculado o no; en una tarea,
-                    // siempre el mismo.
-                    if let Some(t) = r.task_time {
-                        return t;
+                    // Sin conexion, lo calculado. En tiempo real, la trama que se calcula a
+                    // continuacion: avanza tambien dentro de una tarea (como en Chrome).
+                    if let Some(r) = &x.live {
+                        x.graph.set_frame(r.sound.frame());
                     }
-                    let now = r.now(cx);
-                    let f = sounding(cx, r).played(now);
-                    r.reported = r.reported.max(f - f % QUANTUM as u64);
-                    let t = r.reported as f64 / rate;
-                    r.task_time = Some(t);
-                    t
+                    x.graph.current_time()
                 });
                 Ok(Value::number(t.unwrap_or(0.0)))
+            }),
+        ),
+        (
+            "stamp",
+            1,
+            Box::new(|cx, rt, c, st| {
+                // La posicion que se oye (s) y hace cuantos ms era esa.
+                advance(cx, st, c.arg(0));
+                let (time, age) = with(st, c.arg(0), |x| {
+                    let Some(r) = &x.live else { return (0.0, 0.0) };
+                    let (frame, age) = sounding(cx, r).stamp(r.now(cx));
+                    (frame as f64 / f64::from(x.graph.sample_rate()), age)
+                })
+                .unwrap_or((0.0, 0.0));
+                Ok(rt.array(&[Value::number(time), Value::number(age)])?)
+            }),
+        ),
+        (
+            "latency",
+            1,
+            Box::new(|cx, _, c, st| {
+                advance(cx, st, c.arg(0));
+                let l = with(st, c.arg(0), |x| x.live.as_ref().map_or(0.0, |r| sounding(cx, r).latency()));
+                Ok(Value::number(l.unwrap_or(0.0)))
             }),
         ),
         (

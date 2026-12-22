@@ -20,28 +20,33 @@
   ya tuvo activacion del usuario; si no, `suspended` con el aviso de Chrome en la consola, y `resume()`
   queda pendiente hasta que arranca tras un gesto. `suspend()`, `close()` y `statechange`.
 - Valores de Chrome en Windows: `sampleRate` 48 000 (o el de las opciones, 3 000 a 768 000),
-  `baseLatency` 0,01, `outputLatency` 0 (Chrome, 0,04 a 0,05), `destination.maxChannelCount` 2, `renderQuantumSize` 128.
+  `baseLatency` 0,01, `destination.maxChannelCount` 2, `renderQuantumSize` 128. `outputLatency` es 0 al
+  arrancar y despues el adelanto medio de lo calculado sobre lo oido, en multiplos de 8 ms como Chrome sin
+  permiso de microfono (aqui 0,040, como el Chrome 159 medido): lo fija el diseno, no el equipo.
 - Hilo de audio (`rsm-webapi-audio`, `live.rs`): los contextos en marcha se calculan en un hilo aparte, asi
   que siguen sonando y su reloj avanzando con un `alert`, `confirm` o `prompt` abierto o durante un
   script largo (como en Chrome). Hay un hilo por proceso de renderizado (un proceso sirve a un solo
   sitio), no uno por documento: hasta 64 contextos por ventana harian muchas pilas para el mismo
   trabajo. Se crea con el primer contexto y duerme sin despertares si no hay ninguno en marcha; una
-  pagina sin `AudioContext` no lo tiene. Con prioridad de hilo `HIGHEST` dentro de su proceso (como el
-  del mezclador).
+  pagina sin `AudioContext` no lo tiene. Como el del mezclador, va con prioridad `HIGHEST` dentro de su
+  proceso, fuera de EcoQoS y en la tarea "Audio" de MMCSS (`rsm-sys`; en el renderer entra desde dentro
+  del sandbox). Un renderer con alguna pagina sonando no pasa a segundo plano aunque este oculta.
 - Cada contexto en tiempo real lleva dos grafos con las mismas llamadas: el de los scripts, que
   responde al momento (errores, `value` recien puesto, nodos nuevos) y no se calcula, y el que suena,
-  que las recibe en orden y agrupadas por tarea y las aplica entre dos cuantos: lo que cambia una tarea
-  entra de una sola vez (tambien se entrega antes de un dialogo). Una tarea con mas de 65 536 llamadas
-  o 32 MiB en curvas, muestras y respuestas entrega lo que lleva a media tarea. Los parametros ya
-  entregados, los analizadores y `reduction` se leen del que suena. La memoria de los dos cuenta en el
-  tope de la pagina (las muestras compartidas, una vez).
-- `currentTime` y `getOutputTimestamp` no cambian dentro de una tarea (salvo al volver de un dialogo) y no
-  retroceden.
+  que recibe cada llamada en cuanto se hace y la aplica antes del cuanto siguiente, como Chrome: no hay
+  atomicidad por tarea, solo por llamada. Si junta mas de 65 536 llamadas o 32 MiB en curvas, muestras y
+  respuestas sin aplicar, las aplica el hilo de los scripts. Los parametros, los analizadores y
+  `reduction` se leen del que suena. La memoria de los dos cuenta en el tope de la pagina (las muestras
+  compartidas, una vez).
+- Reloj, como en Chrome 159 (medido): `currentTime` es la trama que se calcula a continuacion, avanza
+  dentro de una tarea (un `while (ctx.currentTime < t)` termina, tambien nada mas crear el contexto) y
+  `start(ctx.currentTime)` suena alli aunque la tarea siga. `ended` sale cuando se calcula el final.
+  `getOutputTimestamp` da lo que ya se oye, unos 50 ms por detras, y lo conserva en pausa.
 - Salida: el contexto en marcha calcula 50 ms por delante del reloj y el hilo lo escribe en el anillo del
   mezclador (`Host::audio_open`, `audio_stream`, `audio_pause`, `audio_close`). Sin salida (sin
   dispositivo) se calcula igual y se descarta: `currentTime`, `ended` y los analizadores se comportan
-  igual. Con salida que da su posicion, el reloj del contexto es el del dispositivo (lo que ya sono
-  mas lo que no cupo), y no calcula mas de 100 ms por delante de el. Un integrador sin hilo
+  igual. Con salida que da su posicion, lo oido es lo que dice el dispositivo (mas lo que no cupo), y
+  no se calcula mas de 100 ms por delante de eso. Un integrador sin hilo
   (`Host::audio_thread` devuelve `None`; pruebas con reloj propio) calcula en el hilo de los scripts a
   golpe de temporizador, con `audio_write` y `audio_position`.
 - Medido (mezclador con sumidero nulo, 10 s, equipo de 16 nucleos): 35 ms de media por delante de lo que
@@ -297,12 +302,11 @@
   pagina cambie despues en los globales no le afecta.
 
 ## Pendiente
-- `currentTime` no avanza dentro de una tarea: un bucle que espere a que llegue a un valor no acaba (en
-  Chrome avanza).
 - Un contexto creado y arrancado en la misma tarea que abre un dialogo no suena hasta que se cierra: la
   salida se pide al acabar la tarea.
-- Las pestanas ocultas pasan su renderer a prioridad ociosa tambien con Web Audio sonando (Chrome no lo
-  hace): con el equipo ocupado podrian oirse cortes (sin medir).
+- Lo que cuenta para no bajar la prioridad es que la pagina suene (energia en la salida, con 2 s de
+  margen); un contexto en marcha que solo da silencio no la mantiene.
+- Sin hilo de audio (integradores con reloj propio) el reloj solo avanza si avanza el del `Host`.
 - `decodeAudioData` de MP3 en MP4 y de HE-AAC: faltan (rechazan con `EncodingError`).
 - La longitud de un ADTS se estima con su primera trama: si es mas larga que la media, la salida
   crece a pasos y copiarla cuesta decenas de ms en una tarea (archivos de minutos).

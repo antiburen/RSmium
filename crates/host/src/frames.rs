@@ -120,7 +120,7 @@ pub(crate) struct Node {
     screen: Option<(Rect, Rect, Rect)>,
     // --- En cualquier pagina ---
     /// Esta sonando.
-    audible: bool,
+    pub(crate) audible: bool,
 }
 
 pub(crate) enum FrameEv {
@@ -1037,6 +1037,8 @@ impl Processes {
         let was = self.tab_audible(top);
         if let Some(p) = self.pages.get_mut(&page) {
             p.tree.audible = audible;
+            let host = p.host;
+            self.update_priority(host);
         }
         let is = self.tab_audible(top);
         if was != is {

@@ -443,10 +443,10 @@ fn html(path: &str) -> Option<String> {
         "/webaudio-parado" => page(
             "<audio></audio>",
             "let c; addEventListener('mousedown', async e => {
-               if (!c) { c = new AudioContext(); const o = c.createOscillator(), g = c.createGain(); g.gain.value = 0.5; o.connect(g).connect(c.destination); o.start(); await c.resume(); say('SUENA ' + c.state); return; }
+               if (!c) { c = new AudioContext(); const o = c.createOscillator(), g = c.createGain(); g.gain.value = 0.5; o.connect(g).connect(c.destination); o.start(); const stop = performance.now() + 20000; while (c.currentTime < 0.3 && performance.now() < stop); say('NUEVO ' + c.currentTime); await c.resume(); say('SUENA ' + c.state); return; }
                const t = c.currentTime;
                if (e.clientX < 320) { alert('x'); }
-               else { const end = performance.now() + 2000; while (performance.now() < end); }
+               else { const end = performance.now() + 2000; while (performance.now() < end); say('EN-TAREA ' + (c.currentTime - t)); }
                setTimeout(() => say((e.clientX < 320 ? 'TRAS-ALERTA ' : 'TRAS-BUCLE ') + (c.currentTime - t)), 0);
              }); say('LISTO');",
         ),
@@ -1261,6 +1261,10 @@ fn web_audio_keeps_playing_while_scripts_are_blocked() {
     let mut r = open("/webaudio-parado");
     r.until("LISTO");
     r.click(500, 300);
+    // En la misma tarea que crea el contexto, el reloj ya avanza.
+    let said = r.until("NUEVO");
+    let t: f64 = said.iter().find_map(|l| l.strip_prefix("NUEVO")).and_then(|l| l.trim().parse().ok()).unwrap();
+    assert!(t >= 0.3, "{t}");
     r.until("SUENA running");
     r.settle("suena", |r| r.p.media.meters(r.page).first().is_some_and(|m| m.mean_energy > 0.05 && m.clock > 0.1));
     r.click(50, 300);
@@ -1282,8 +1286,24 @@ fn web_audio_keeps_playing_while_scripts_are_blocked() {
     // Un bucle de dos segundos: el reloj (el de lo que ya sono) avanzo mientras, mucho mas de lo
     // que habia calculado por delante.
     r.click(500, 300);
+    let t = advanced(&mut r, "EN-TAREA");
+    assert!(t > 0.5, "dentro de la tarea: {t}");
     let t = advanced(&mut r, "TRAS-BUCLE");
     assert!(t > 0.5, "{t}");
+}
+
+#[test]
+fn a_hidden_page_keeps_its_priority_while_it_sounds() {
+    let mut r = open("/webaudio-parado");
+    r.until("LISTO");
+    r.p.set_visible(r.page, false);
+    assert!(r.p.in_background(r.page), "callada y oculta, en segundo plano");
+    r.p.set_visible(r.page, true);
+    r.click(500, 300);
+    r.until("SUENA running");
+    r.settle("suena", |r| !r.audible.is_empty());
+    r.p.set_visible(r.page, false);
+    assert!(!r.p.in_background(r.page), "oculta pero sonando");
 }
 
 #[test]

@@ -544,7 +544,7 @@ impl Drop for Mixer {
 }
 
 fn run(weak: &std::sync::Weak<Inner>) {
-    let _ = rsm_sys::process::raise_current_thread();
+    let _ = rsm_sys::process::set_audio_thread();
     loop {
         // Sin mezclador, el contador ya no lo lee nadie.
         let Some(inner) = weak.upgrade() else { return };

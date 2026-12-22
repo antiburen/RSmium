@@ -18,4 +18,4 @@ mod decode;
 mod live;
 
 #[doc(hidden)] // interno de rsm-webapi
-pub use audio::{after_task, flush, install, running};
+pub use audio::{install, running};

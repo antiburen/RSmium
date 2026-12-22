@@ -137,6 +137,11 @@ pub const ProcessPowerThrottling: i32 = 4;
 pub const PROCESS_POWER_THROTTLING_CURRENT_VERSION: u32 = 1;
 pub const PROCESS_POWER_THROTTLING_EXECUTION_SPEED: u32 = 1;
 
+// THREAD_INFORMATION_CLASS (SetThreadInformation)
+pub const ThreadPowerThrottling: i32 = 3;
+pub const THREAD_POWER_THROTTLING_CURRENT_VERSION: u32 = 1;
+pub const THREAD_POWER_THROTTLING_EXECUTION_SPEED: u32 = 1;
+
 // PROCESS_MITIGATION_POLICY
 pub const ProcessDEPPolicy: i32 = 0;
 pub const ProcessASLRPolicy: i32 = 1;
@@ -301,6 +306,13 @@ pub struct MEMORYSTATUSEX {
 }
 
 #[repr(C)]
+pub struct THREAD_POWER_THROTTLING_STATE {
+    pub Version: u32,
+    pub ControlMask: u32,
+    pub StateMask: u32,
+}
+
+#[repr(C)]
 pub struct PROCESS_POWER_THROTTLING_STATE {
     pub Version: u32,
     pub ControlMask: u32,
@@ -444,6 +456,7 @@ unsafe extern "system" {
     pub fn SetPriorityClass(h: HANDLE, class: u32) -> BOOL;
     pub fn GetCurrentThread() -> HANDLE;
     pub fn SetThreadPriority(h: HANDLE, priority: i32) -> BOOL;
+    pub fn SetThreadInformation(h: HANDLE, class: i32, info: *const c_void, size: u32) -> BOOL;
     pub fn GetPriorityClass(h: HANDLE) -> u32;
     pub fn SetProcessInformation(h: HANDLE, class: i32, info: *const c_void, size: u32) -> BOOL;
     pub fn GetProcessMitigationPolicy(h: HANDLE, policy: i32, buf: *mut c_void, len: usize) -> BOOL;
@@ -466,6 +479,11 @@ unsafe extern "system" {
     pub fn SystemTimeToFileTime(st: *const SYSTEMTIME, ft: *mut FILETIME) -> BOOL;
     pub fn FileTimeToSystemTime(ft: *const FILETIME, st: *mut SYSTEMTIME) -> BOOL;
     pub fn GetUserPreferredUILanguages(flags: u32, count: *mut u32, buf: *mut u16, len: *mut u32) -> BOOL;
+}
+
+#[link(name = "avrt", kind = "raw-dylib")]
+unsafe extern "system" {
+    pub fn AvSetMmThreadCharacteristicsW(task: *const u16, index: *mut u32) -> HANDLE;
 }
 
 #[link(name = "advapi32", kind = "raw-dylib")]

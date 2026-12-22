@@ -15,10 +15,8 @@ audio: const MAX_PUMP: f64
 audio: const MAX_RENDER_CHUNK: usize
 audio: const NAMES: &[&str]
 audio: const RENDER_WORK: u64
-audio: fn after_task(cx: &Cx)
-audio: fn flush(cx: &Cx)
 audio: fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()>
 audio: fn running(cx: &Cx) -> bool
 audio: use rsm_webaudio::delay_bytes
 mod audio
-use audio::{after_task, flush, install, running}
+use audio::{install, running}
