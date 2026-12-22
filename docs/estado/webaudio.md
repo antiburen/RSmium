@@ -75,7 +75,8 @@
   | 0 | `media_time` 500, 191 500 | 191 500 | 191 500 |
   | 0 | ninguna | 192 000 | 192 000 |
 
-  Las ediciones vacias del principio no cuentan, una duracion de cero llega hasta el final y los
+  Unas tablas que repiten la misma posicion no dan mas muestras que bytes tiene el archivo. Las
+  ediciones vacias del principio no cuentan, una duracion de cero llega hasta el final y los
   tiempos pasan a 48 kHz hacia abajo. No se admiten aun AAC (Chrome si) ni MP3 en MP4, ni el
   MP4 fragmentado en `decodeAudioData`; `rsm-media::adts` lee ya las tramas ADTS de AAC.
 - `decodeAudioData` de MP3 (capa III: MPEG-1, MPEG-2 y MPEG-2.5, `rsm-codecs::mp3` con
@@ -172,7 +173,7 @@
   los canales de la `AudioBuffer`, reservados de una vez con la longitud que diga el archivo
   (`STREAMINFO` de FLAC, la duracion de WebM, la ultima posicion de granulo de Ogg, LAME o Xing, o
   en un MP3 sin ellos la primera trama por el numero de tramas que caben), como mucho 256 tramas
-  por byte del archivo y nunca mas que el margen; sin longitud, o si no basta, crece (doblando, o
+  por byte del archivo (de entrada y, remuestreadas, de salida) y nunca mas que el margen; sin longitud, o si no basta, crece (doblando, o
   un cuarto mas pasada la longitud, o lo justo si no cabe) solo dentro de la memoria propia de la
   pagina, con el estado de los decodificadores. A otra frecuencia se remuestrea mientras se
   decodifica (de la entrada solo queda la ventana del nucleo; lo que el final de un MP3 o la primera
@@ -203,6 +204,9 @@
   Con una senal de prueba (tonos, un barrido y un impulso), la diferencia con Chrome es de -83 dB
   (RMS, respecto de la senal) de 44,1 a 48 kHz y de 48 a 44,1, y de -54 dB de 22,05 a 48 kHz.
   Tres minutos de estereo de 44,1 a 48 kHz se remuestrean en unos 0,14 s de CPU (antes, 3,4 s).
+  Los nucleos ocupan como mucho 8 MiB (entre las frecuencias de un contexto y las de un archivo,
+  menos de 2): bajar mas de unas mil veces con frecuencias sin relacion entera pequena no se
+  remuestrea (la `AudioBuffer` queda a la frecuencia del archivo; Chrome si remuestrea).
 - `ConvolverNode`: particiones crecientes (de un cuanto a 2^15 tramas), sin latencia; espectros en
   `f32`. El trabajo de cada bloque (FFT y productos) se reparte entre los cuantos de ese bloque: sin
   picos cada 2^15 tramas.

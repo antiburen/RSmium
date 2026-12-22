@@ -1296,6 +1296,15 @@ fn declared_lengths_that_overstate_are_capped() {
     let (d, peak, extra) = decode_peak(&f, None, 1 << 12, usize::MAX).unwrap();
     assert_eq!(d.channels[0].len(), 10 * 960);
     assert!(peak - extra <= cap, "{peak} {cap}");
+    // Subiendo de frecuencia (de 1000 a 48 000 Hz, 48 veces), el tope es de tramas de salida.
+    let frames = flac_frames(&mut r, 1, 100, 1);
+    let mut f = flac_file(&frames, (1 << 36) - 1);
+    let info = ((1000u64 << 44) | (15 << 36) | ((1 << 36) - 1)).to_be_bytes();
+    f[18..26].copy_from_slice(&info);
+    let cap = f.len() * MAX_HINT_FRAMES_PER_BYTE as usize * 4;
+    let (d, peak, extra) = decode_peak(&f, Some(48_000.0), 1 << 12, usize::MAX).unwrap();
+    assert_eq!((d.sample_rate, d.channels[0].len()), (48_000.0, 4800));
+    assert!(peak - extra <= cap, "{peak} {cap}");
 }
 
 /// Remuestrear mientras se decodifica da lo mismo, bit a bit, que remuestrear lo decodificado

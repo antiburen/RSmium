@@ -136,10 +136,12 @@ impl Output {
         self.rs.as_ref().map_or_else(|| self.frames_out(), |s| s.fed)
     }
 
-    /// Lo que dice el contenedor: `frames` tramas de entrada. Solo para reservar.
-    fn set_hint(&mut self, frames: u64) {
-        let frames = usize::try_from(frames).unwrap_or(usize::MAX);
-        self.hint = Some(self.rs.as_ref().map_or(frames, |s| s.r.ended(frames).out_len()));
+    /// Lo que dice el contenedor: `frames` tramas de entrada, como mucho `cap` de salida (ya
+    /// remuestreadas: subir de frecuencia multiplica). Solo para reservar.
+    fn set_hint(&mut self, frames: u64, cap: u64) {
+        let frames = usize::try_from(frames.min(cap)).unwrap_or(usize::MAX);
+        let out = self.rs.as_ref().map_or(frames, |s| s.r.ended(frames).out_len());
+        self.hint = Some(out.min(usize::try_from(cap).unwrap_or(usize::MAX)));
     }
 
     /// Sitio para `add` tramas de salida mas; false si no caben en `room`.
@@ -784,10 +786,10 @@ impl Compressed {
         }
     }
 
-    /// Reserva de una vez lo que dice el contenedor, acotado por el tamano del archivo (y al
-    /// reservar, por la memoria que haya).
+    /// Reserva de una vez lo que dice el contenedor, acotado por el tamano del archivo (en tramas
+    /// de entrada y de salida) y al reservar, por la memoria que haya.
     fn hint(&mut self, frames: u64) {
-        self.out.set_hint(frames.min(self.file_len.saturating_mul(MAX_HINT_FRAMES_PER_BYTE)));
+        self.out.set_hint(frames, self.file_len.saturating_mul(MAX_HINT_FRAMES_PER_BYTE));
     }
 
     /// Tramas de entrada que ya no se pueden quitar: en MP3, las que no quitaria el final; en

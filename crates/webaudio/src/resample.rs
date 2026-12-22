@@ -25,6 +25,10 @@ const MAX_TABLE_BYTES: usize = 1 << 20;
 /// Fases por muestra de entrada de la tabla general, como mucho y como poco.
 const MAX_PHASES: usize = 1024;
 const MIN_PHASES: usize = 64;
+/// Bytes de los nucleos como mucho, aun con `MIN_PHASES` fases: bajar mas de unas 1000 veces
+/// (con frecuencias sin relacion entera pequena) no se remuestrea. Las de un contexto (de 3000 a
+/// 768 000 Hz) con las de un archivo (hasta 655 350) se quedan en menos de 2 MiB.
+const MAX_KERNEL_BYTES: usize = 8 << 20;
 
 /// Nucleo en `x` muestras de entrada del centro: `c * sinc(pi * c * x) * blackman(u)`, con
 /// `c = CUTOFF * cutoff` y `u = |x| / half` (cero desde `u = 1`).
@@ -82,7 +86,8 @@ fn gcd(a: u64, b: u64) -> u64 {
 }
 
 impl Kernels {
-    fn new(from: f64, to: f64, cutoff: f64, half: f64) -> Kernels {
+    /// `None` si los nucleos no caben en `MAX_KERNEL_BYTES`.
+    fn new(from: f64, to: f64, cutoff: f64, half: f64) -> Option<Kernels> {
         let reach = half.ceil() as usize;
         let taps = 2 * reach + 2;
         // Nucleo de la fase `phi` en [0, 1): el producto `i` es la muestra `floor(t) - reach + i`.
@@ -98,15 +103,18 @@ impl Kernels {
                 for ph in 0..l {
                     push(&mut w, ph as f64 / l as f64);
                 }
-                return Kernels { phases: Phases::Rational { l, m }, taps, reach, w };
+                return Some(Kernels { phases: Phases::Rational { l, m }, taps, reach, w });
             }
         }
         let p = (MAX_TABLE_BYTES / (taps * 4)).saturating_sub(1).clamp(MIN_PHASES, MAX_PHASES);
+        if (p + 1).saturating_mul(taps).saturating_mul(4) > MAX_KERNEL_BYTES {
+            return None;
+        }
         let mut w = Vec::with_capacity((p + 1) * taps);
         for i in 0..=p {
             push(&mut w, i as f64 / p as f64);
         }
-        Kernels { phases: Phases::Table { p }, taps, reach, w }
+        Some(Kernels { phases: Phases::Table { p }, taps, reach, w })
     }
 }
 
@@ -136,7 +144,7 @@ impl Resampler {
         if half > 1e6 {
             return None;
         }
-        let k = Arc::new(Kernels::new(from, to, cutoff, half));
+        let k = Arc::new(Kernels::new(from, to, cutoff, half)?);
         let inv = from / to;
         Some(Resampler { ratio, inv, len, out_len: out_len(len, inv), k })
     }
@@ -307,6 +315,27 @@ mod tests {
         let r = Resampler::new(3000.0, 768_000.0, 10).unwrap();
         assert_eq!(r.out_len(), 2560);
         assert!(Resampler::new(0.0, 48000.0, 10).is_none() && Resampler::new(48000.0, f32::NAN, 10).is_none());
+    }
+
+    /// Los nucleos caben siempre en `MAX_KERNEL_BYTES`: de 48 001 a 1 Hz harian falta 374 MB, y no
+    /// se remuestrea; entre las frecuencias de un contexto y las de un archivo, siempre.
+    #[test]
+    fn kernels_are_bounded() {
+        assert!(Resampler::new(48_001.0, 1.0, 10).is_none());
+        assert!(Resampler::new(48_001.5, 1.0, 10).is_none());
+        for ctx in [3000.0, 8000.0, 22_050.0, 44_100.0, 48_000.0, 96_000.0, 768_000.0] {
+            for file in [1.0, 7.0, 1000.0, 8000.0, 11_025.0, 44_100.0, 48_000.0, 88_200.5, 192_000.0, 655_349.0, 655_350.0] {
+                match Resampler::new(file, ctx, 10) {
+                    Some(r) => assert!(r.bytes() <= MAX_KERNEL_BYTES, "{file} {ctx}: {}", r.bytes()),
+                    // Solo al bajar mas de mil veces.
+                    None => assert!(file / ctx > 1000.0, "{file} {ctx}"),
+                }
+            }
+            for file in [655_349.0, 655_350.0, 192_000.0, 96_000.5] {
+                let r = Resampler::new(file, ctx, 10).unwrap();
+                assert!(r.bytes() <= 2 << 20, "{file} {ctx}: {}", r.bytes());
+            }
+        }
     }
 
     /// Por trozos, mientras llega la entrada, da lo mismo bit a bit que con la entrada entera.

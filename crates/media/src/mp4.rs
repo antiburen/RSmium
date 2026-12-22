@@ -106,6 +106,9 @@ pub struct Demuxer {
     left: u64,
     pos: u64,
     work: usize,
+    /// Bytes de las muestras dadas (las vacias cuentan uno): no pasan de los del archivo, aunque
+    /// las tablas repitan la misma posicion.
+    given: u64,
 }
 
 /// Una caja dentro de `b[from..to]`: tipo, cuerpo (posiciones en `b`) y donde acaba.
@@ -347,7 +350,7 @@ impl Demuxer {
         }
         let samples = u32::try_from(sizes.count).ok()?;
         let track = Track { codec, channels, rate, timescale, movie_timescale, samples, duration, edit: edit(b, trak) };
-        Some(Demuxer { track, smpb, fixed, sizes, stsc, chunks, sample: 0, chunk: 0, entry: 0, left: 0, pos: 0, work: 0 })
+        Some(Demuxer { track, smpb, fixed, sizes, stsc, chunks, sample: 0, chunk: 0, entry: 0, left: 0, pos: 0, work: 0, given: 0 })
     }
 
     /// Lo que costo leer (entradas de las tablas).
@@ -355,9 +358,11 @@ impl Demuxer {
         self.work
     }
 
-    /// Siguiente muestra (en `b`, el mismo archivo); `None` al acabar o si la tabla no vale.
+    /// Siguiente muestra (en `b`, el mismo archivo); `None` al acabar, si la tabla no vale o
+    /// cuando las muestras dadas suman ya los bytes del archivo (unas tablas que repiten la misma
+    /// posicion no dan mas muestras que bytes tiene).
     pub fn next(&mut self, b: &[u8]) -> Option<Range<usize>> {
-        if self.sample >= self.sizes.count {
+        if self.sample >= self.sizes.count || self.given >= b.len() as u64 {
             return None;
         }
         let mut empty = 0;
@@ -388,6 +393,7 @@ impl Demuxer {
         let start = usize::try_from(self.pos).ok()?;
         let end = start.checked_add(usize::try_from(size).ok()?).filter(|&e| e <= b.len())?;
         self.pos += size;
+        self.given += size.max(1);
         self.left -= 1;
         self.sample += 1;
         self.work += 1;
@@ -493,6 +499,31 @@ mod tests {
 
     fn all(d: &mut Demuxer, f: &[u8]) -> Vec<Vec<u8>> {
         std::iter::from_fn(|| d.next(f)).map(|r| f[r].to_vec()).collect()
+    }
+
+    /// Tablas que repiten la misma posicion: un `stsz` de tamano fijo y 1000 bloques de 1000
+    /// muestras en el mismo sitio dirian un millon de muestras en unos 4 KB; salen como
+    /// mucho tantas como bytes tiene el archivo (y con el mismo trabajo). Muestras vacias de la
+    /// tabla igual: cuentan un byte cada una.
+    #[test]
+    fn repeated_offsets_give_no_more_samples_than_bytes() {
+        let entry = mp4a(2, 44_100, &esds(0x40, &[0x12, 0x10]));
+        for fixed in [true, false] {
+            let n = 1_000_000_000u32;
+            let (stsz, count) = if fixed { (full(b"stsz", 0, &u32s(&[4, n])), n) } else { (full(b"stsz", 0, &[u32s(&[0, 200]), vec![0; 800]].concat()), 200) };
+            let t = Tables { stsz, stsc: full(b"stsc", 0, &u32s(&[1, 1, 1000, 1])), chunks: full(b"stco", 0, &[u32s(&[1000]), vec![0; 4000]].concat()) };
+            let f = m4a(&entry, &t, &[0; 16], &[], None);
+            let mut d = Demuxer::open(&f).unwrap();
+            assert_eq!(d.track.samples, count);
+            let mut got = 0usize;
+            while let Some(r) = d.next(&f) {
+                assert!(r.end <= f.len());
+                got += 1;
+                assert!(got <= f.len(), "{got} muestras de {} bytes", f.len());
+            }
+            assert!(d.work() <= 3 * f.len(), "{}", d.work());
+            assert!(got > 0);
+        }
     }
 
     #[test]
