@@ -131,7 +131,10 @@ impl Recorder {
     pub(crate) fn connect_start(&self) -> Instant {
         Instant::now()
     }
+    /// `start` puede ser de antes de resolver el nombre, pero la conexion empieza cuando acaba la
+    /// resolucion (Resource Timing). El renderer rechaza unos tiempos desordenados y se cierra.
     pub(crate) fn connected(&self, start: Instant) {
+        let start = self.dns.get().map_or(start, |(_, looked_up)| start.max(looked_up));
         self.connect.set(Some((start, Instant::now())));
     }
     pub(crate) fn tls_start(&self) {
@@ -244,6 +247,21 @@ mod tests {
             x.append("timing-allow-origin", v);
         }
         x
+    }
+
+    /// La resolucion del nombre cae entre pedir la conexion y tenerla: `connectStart` no puede
+    /// quedar antes de `domainLookupEnd`.
+    #[test]
+    fn connect_starts_after_the_name_lookup() {
+        let r = Recorder::new();
+        let start = r.connect_start();
+        // `sleep` espera al menos eso: la resolucion acaba despues de `start` con cualquier carga.
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        r.dns(start);
+        r.connected(start);
+        let t = r.timing(HttpVersion::Http11, false, false);
+        assert!(t.domain_lookup_end >= 2000, "{t:?}");
+        assert!(t.domain_lookup_end <= t.connect_start && t.connect_start <= t.connect_end, "{t:?}");
     }
 
     #[test]

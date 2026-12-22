@@ -726,7 +726,8 @@ impl Processes {
         // Lo que decide el usuario sobre scripts sigue al documento de la red; los que no
         // vienen de ella siguen al que los contiene.
         let policy_url = if matches!(ctx.url.scheme(), "http" | "https") { ctx.url.clone() } else { parent_url.clone() };
-        let enabled = scripts_allowed && !pdf && self.scripts.allows(&policy_url);
+        let incognito = self.pages.get(&page)?.net.incognito;
+        let enabled = scripts_allowed && !pdf && self.scripts.allows_in(&policy_url, incognito);
         self.media.close_page(page);
         self.retire_gl(page);
         self.ports.forget(page);

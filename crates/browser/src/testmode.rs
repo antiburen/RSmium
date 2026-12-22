@@ -30,6 +30,8 @@
 //! turno; `esperar_pregunta_descarga [s]`, a que la pestana activa pregunte si deja descargar
 //! varios archivos, y `descargas <archivo>` anota cuantas hay en la lista, en curso, completas,
 //! fallidas y esperando turno (y, en otra linea cada una, las que fallaron con motivo).
+//! `ajustes_cookies <archivo>` anota las excepciones y accesos que la pagina de ajustes de la
+//! pestana activa deja quitar, y `quitar_ajuste_cookies <clave>` quita uno como su boton.
 
 use crate::app::App;
 use crate::app::cmd::{Cmd, PageAction, SettingChange};
@@ -640,6 +642,7 @@ impl Runner {
                         "permitir" => Some(Cmd::PermissionReply(true)),
                         "bloquear" => Some(Cmd::PermissionReply(false)),
                         "cookies_terceros" => Some(Cmd::ToggleThirdPartyCookies),
+                        "scripts_sitio" => Some(Cmd::ToggleSiteScripts),
                         "inicio_continuar" => Some(Cmd::Page(PageAction::Setting(SettingChange::Startup(crate::profile::STARTUP_CONTINUE)))),
                         _ => None,
                     };
@@ -748,6 +751,19 @@ impl Runner {
                     self.lost_at_kill = crate::host::media::gpu_stats()[3];
                     app.s.procs.gpu.crash_for_test();
                 }
+                "ajustes_cookies" => {
+                    // Lo que la pagina de ajustes ofrece quitar, tras pintarla.
+                    let path = self.path(rest);
+                    app.windows[w].redraw();
+                    app.window_event(el, w, WindowEvent::RedrawRequested);
+                    let keys = app.windows[w].page_actions.iter().filter_map(|a| match a {
+                        PageAction::RemoveCookieSetting(k) => Some(k.as_str()),
+                        _ => None,
+                    });
+                    let line = keys.collect::<Vec<_>>().join(" | ");
+                    let _ = std::fs::OpenOptions::new().create(true).append(true).open(path).and_then(|mut f| writeln!(f, "{line}"));
+                }
+                "quitar_ajuste_cookies" => app.exec(el, w, Cmd::Page(PageAction::RemoveCookieSetting(rest.to_string()))),
                 "salida" => self.leave.0 = rest != "cancelar",
                 "esperar_salida" => {
                     let secs = args.get(1).and_then(|a| a.parse::<u64>().ok()).unwrap_or(30).clamp(1, 600);
