@@ -6,19 +6,17 @@ use super::{PageEvent, Processes};
 use rsm_protocol::{DialogKind, DocumentId, PageId, ToBrowser, ToRenderer, limits, sandbox};
 use rsm_url::{Origin, Url};
 
-/// El origen que cuenta para un dialogo: el de la direccion de red del documento, tambien aislado
-/// con `sandbox`; si no vino de la red, el suyo.
-fn dialog_origin(url: &Url, origin: &Origin) -> Origin {
-    match url.scheme() {
+/// Quien habla en el dialogo de un documento, y si es un marco que no es del origen de la pestana
+/// (`top`, el del documento de arriba; `None` si el que pregunta es ese): la interfaz lo dice como
+/// pagina incrustada, nunca como el sitio de la pestana. Se nombra el origen de la direccion de
+/// red del documento, tambien aislado con `sandbox`; si no vino de la red, el suyo, y si es opaco
+/// (`data:`) no se nombra ninguno.
+fn speaker(top: Option<&Origin>, url: &Url, origin: &Origin) -> (Origin, bool) {
+    let named = match url.scheme() {
         "http" | "https" => url.origin(),
         _ => origin.clone(),
-    }
-}
-
-/// Un marco de otro origen no abre dialogos (la frase saldria como si hablase el sitio de la
-/// pestana). Los que no tienen origen (`data:`) se dejan, como Chrome.
-fn foreign(top: &Origin, frame: &Origin) -> bool {
-    !frame.is_opaque() && !frame.same_origin(top)
+    };
+    (named, top.is_some_and(|t| !origin.same_origin(t)))
 }
 
 impl Processes {
@@ -50,16 +48,15 @@ impl Processes {
         if doc > p.doc {
             return self.violation(host_id, format!("documento {doc} desconocido"), out);
         }
-        let origin = self.may_open_dialog(page, doc, kind);
-        match origin {
-            Some(origin) => {
+        match self.may_open_dialog(page, doc, kind) {
+            Some((origin, embedded)) => {
                 let framed = self.pages.get(&page).is_some_and(|p| p.tree.link.is_some());
                 let top = self.top_of(page);
                 if let Some(p) = self.pages.get_mut(&page) {
                     p.dialog = Some(dialog);
                 }
                 self.set_dialog_owner(top, framed.then_some(page));
-                out.push(PageEvent::Dialog { page: top, dialog, kind, message, default_text, origin });
+                out.push(PageEvent::Dialog { page: top, dialog, kind, message, default_text, origin, embedded });
             }
             None => {
                 self.send(host_id, refuse);
@@ -67,8 +64,9 @@ impl Processes {
         }
     }
 
-    /// Si el documento `doc` de `page` puede abrir ahora un dialogo, el origen que se ensena.
-    fn may_open_dialog(&self, page: PageId, doc: DocumentId, kind: DialogKind) -> Option<String> {
+    /// Si el documento `doc` de `page` puede abrir ahora un dialogo, lo que se ensena de quien lo
+    /// pide ([`speaker`]).
+    fn may_open_dialog(&self, page: PageId, doc: DocumentId, kind: DialogKind) -> Option<(String, bool)> {
         let p = self.pages.get(&page)?;
         let ctx = p.ctx.as_ref()?;
         // Ni de un documento ya retirado, ni mientras se le pregunta si se puede salir, ni
@@ -81,16 +79,14 @@ impl Processes {
         if self.pages.iter().any(|(id, x)| x.dialog.is_some() && self.top_of(*id) == top) {
             return None;
         }
-        if p.tree.link.is_some() {
-            if !sandbox::allows(self.frame_sandbox(page), sandbox::MODALS) {
-                return None;
-            }
-            let above = self.pages.get(&top)?.ctx.as_ref()?;
-            if foreign(&dialog_origin(&above.url, &above.origin), &dialog_origin(&ctx.url, &ctx.origin)) {
-                return None;
-            }
-        }
-        Some(ctx.origin.serialize())
+        // Como Chrome, un marco de otro origen tambien pregunta; aislado, solo con `allow-modals`.
+        let above = match p.tree.link {
+            Some(_) if !sandbox::allows(self.frame_sandbox(page), sandbox::MODALS) => return None,
+            Some(_) => Some(&self.pages.get(&top)?.ctx.as_ref()?.origin),
+            None => None,
+        };
+        let (named, embedded) = speaker(above, &ctx.url, &ctx.origin);
+        Some((named.serialize(), embedded))
     }
 
     /// La respuesta del usuario (o del navegador) al dialogo `dialog` de la pestana `page`. Si ya
@@ -120,21 +116,28 @@ impl Processes {
 mod tests {
     use super::*;
 
-    fn origin(url: &str) -> Origin {
+    fn frame(top: &Origin, url: &str, origin: Option<Origin>) -> (String, bool) {
         let url = Url::parse(url).unwrap();
-        dialog_origin(&url, &url.origin())
+        let (named, embedded) = speaker(Some(top), &url, &origin.unwrap_or_else(|| url.origin()));
+        (named.serialize(), embedded)
     }
 
     #[test]
-    fn frames_of_another_origin_are_foreign() {
-        let top = origin("https://a.example/x");
-        assert!(!foreign(&top, &origin("https://a.example/marco")));
-        for other in ["http://a.example/", "https://b.example/", "https://sub.a.example/", "https://a.example:444/"] {
-            assert!(foreign(&top, &origin(other)), "{other}");
+    fn a_frame_of_another_origin_speaks_as_embedded_with_its_own_address() {
+        let top = Url::parse("https://a.example/x").unwrap().origin();
+        assert_eq!(frame(&top, "https://a.example/marco", None), ("https://a.example".into(), false));
+        for other in ["http://a.example", "https://b.example", "https://sub.a.example", "https://a.example:444"] {
+            assert_eq!(frame(&top, other, None), (other.into(), true));
         }
-        assert!(!foreign(&top, &Origin::new_opaque()));
-        // Aislado con `sandbox` (origen opaco) sigue siendo de la direccion que lo cargo.
-        let framed = Url::parse("https://b.example/").unwrap();
-        assert!(foreign(&top, &dialog_origin(&framed, &Origin::new_opaque())));
+        // Aislado con `sandbox` (origen opaco) es incrustado aunque venga del sitio de la pestana.
+        for host in ["https://a.example", "https://b.example"] {
+            assert_eq!(frame(&top, host, Some(Origin::new_opaque())), (host.into(), true));
+        }
+        // Sin direccion de red no se nombra a nadie.
+        assert_eq!(frame(&top, "data:text/html,x", Some(Origin::new_opaque())), ("null".into(), true));
+        assert_eq!(frame(&top, "about:srcdoc", Some(Origin::new_opaque())), ("null".into(), true));
+        // El documento de arriba no es incrustado.
+        let url = Url::parse("https://a.example/").unwrap();
+        assert!(!speaker(None, &url, &url.origin()).1);
     }
 }

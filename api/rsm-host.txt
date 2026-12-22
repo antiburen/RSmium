@@ -321,7 +321,7 @@ host: PageEvent::BeforeUnload { page: PageId, ask: bool, frame: bool }
 host: PageEvent::Clipboard { page: PageId, text: String }
 host: PageEvent::ContextMenu { page: PageId, info: ContextMenuInfo }
 host: PageEvent::Cursor { page: PageId, cursor: Cursor }
-host: PageEvent::Dialog { page: PageId, dialog: u32, kind: DialogKind, message: String, default_text: String, origin: String }
+host: PageEvent::Dialog { page: PageId, dialog: u32, kind: DialogKind, message: String, default_text: String, origin: String, embedded: bool }
 host: PageEvent::Download { page: PageId, url: Url }
 host: PageEvent::Favicon { page: PageId, image: Arc<rsm_gfx::Image> }
 host: PageEvent::FindResult { page: PageId, find_id: u32, matches: u32, active: u32, final_update: bool }

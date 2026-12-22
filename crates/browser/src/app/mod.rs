@@ -1960,8 +1960,8 @@ impl App {
                 self.windows[w].tabs[t].opener_popup_blocked = Some(url);
                 self.windows[w].damage_strip();
             }
-            PageEvent::Dialog { dialog, kind, message, default_text, origin, .. } => {
-                self.page_dialog(w, t, page, dialog, kind, &message, &default_text, origin)
+            PageEvent::Dialog { dialog, kind, message, default_text, origin, embedded, .. } => {
+                self.page_dialog(w, t, page, dialog, kind, &message, &default_text, (origin, embedded))
             }
             PageEvent::ContextMenu { info, .. } => {
                 if !active {

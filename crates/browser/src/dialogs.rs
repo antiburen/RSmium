@@ -52,6 +52,8 @@ pub struct PageDialog {
     pub message: String,
     /// Quien habla; en el de salida, el titulo del navegador (ver `app::leave`).
     pub origin: String,
+    /// Es un marco que no es del origen de la pestana.
+    embedded: bool,
     pub edit: TextEdit,
     /// Documento de la pagina cuando se abrio.
     doc: Option<DocumentId>,
@@ -75,6 +77,7 @@ impl PageDialog {
             // Saltos de linea como manda HTML.
             message: cut(&cut(message).replace("\r\n", "\n").replace('\r', "\n")),
             origin,
+            embedded: false,
             edit: TextEdit::new(&cut(default_text)),
             doc: None,
             answered: false,
@@ -90,6 +93,20 @@ impl PageDialog {
         self.doc = doc;
         self.answered = true;
         self
+    }
+
+    /// Las lineas del titulo, que dicen quien habla; `fits`, si un texto cabe en una. El de salida
+    /// es del navegador y su titulo va en `origin` (ver `app::leave`).
+    pub(crate) fn title(&self, fits: impl Fn(&str) -> bool) -> Vec<String> {
+        if self.kind == DialogKind::BeforeUnload {
+            return vec![self.origin.clone()];
+        }
+        match (self.origin.as_str(), self.embedded) {
+            ("null", false) => vec![s::THIS_PAGE_SAYS.to_string()],
+            ("null", true) => vec![s::EMBEDDED_PAGE_SAYS.to_string()],
+            (from, false) => origin::lines(from, s::page_says, fits),
+            (from, true) => origin::lines(from, s::embedded_page_says, fits),
+        }
     }
 
     /// Las paradas del tabulador, en orden.
@@ -139,7 +156,17 @@ impl App {
 
     /// La pagina de la pestana `t` pide un dialogo, y su script espera.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn page_dialog(&mut self, w: usize, t: usize, page: PageId, id: u32, kind: DialogKind, message: &str, default_text: &str, origin: String) {
+    pub(crate) fn page_dialog(
+        &mut self,
+        w: usize,
+        t: usize,
+        page: PageId,
+        id: u32,
+        kind: DialogKind,
+        message: &str,
+        default_text: &str,
+        (origin, embedded): (String, bool),
+    ) {
         let front = self.dialog_in_front(w, t);
         let doc = self.s.procs.page_doc(page);
         let tab = &mut self.windows[w].tabs[t];
@@ -153,6 +180,7 @@ impl App {
         }
         let mut d = PageDialog::new(page, id, kind, message, origin, default_text);
         d.doc = doc;
+        d.embedded = embedded;
         d.offer_mute = tab.dialog_log.shown > 0;
         tab.dialog_log.shown = tab.dialog_log.shown.saturating_add(1);
         if !front {
@@ -245,15 +273,8 @@ impl BrowserWindow {
         let fits = |l: &str| fonts.measure(l, 13.0, false) <= w - 48.0;
         let wrapped = crate::ui::wrap(fonts, &d.message, 13.0, w - 48.0);
         let lines: Vec<String> = wrapped.iter().take(MAX_LINES + 1).flat_map(|l| origin::break_line(l, fits)).collect();
-        // El de salida es del navegador: su titulo va en `origin` (ver `leave`).
         let leave = d.kind == DialogKind::BeforeUnload;
-        let title = if leave {
-            vec![d.origin.clone()]
-        } else if d.origin == "null" {
-            vec![s::THIS_PAGE_SAYS.to_string()]
-        } else {
-            origin::lines(&d.origin, s::page_says, |l| fonts.measure(l, 15.0, true) <= w - 48.0)
-        };
+        let title = d.title(|l| fonts.measure(l, 15.0, true) <= w - 48.0);
         let extra = 22.0 * (title.len() - 1) as f32;
         let prompt = d.kind == DialogKind::Prompt;
         let below = if prompt { 44.0 } else { 0.0 } + if d.offer_mute { 30.0 } else { 0.0 };

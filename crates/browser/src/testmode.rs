@@ -788,13 +788,14 @@ impl Runner {
                     let mut out = format!("primer fotograma: {t:.1} ms desde el inicio del proceso\n");
                     for (i, tb) in app.windows[w].tabs.iter().enumerate() {
                         out += &format!(
-                            "pestana {i}: vista={:?} cargando={} colgada={} pagina={:?} navegando={} dialogo={} enlace={:?} permiso={} progreso={:.2} desde_carga={:?} titulo={:?}\n",
+                            "pestana {i}: vista={:?} cargando={} colgada={} pagina={:?} navegando={} dialogo={} frase={:?} enlace={:?} permiso={} progreso={:.2} desde_carga={:?} titulo={:?}\n",
                             tb.view,
                             tb.loading,
                             tb.hung,
                             tb.page,
                             tb.nav.is_some(),
                             tb.dialog.is_some(),
+                            tb.dialog.as_ref().map(|d| d.title(|_| true).join(" ")).unwrap_or_default(),
                             tb.hover_url.as_ref().map(|u| u.as_str()),
                             tb.permission.is_some(),
                             tb.progress,

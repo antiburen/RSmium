@@ -438,6 +438,10 @@ fn html(path: &str) -> Option<String> {
                else if (x < 400) { await c.close(); say('CERRADO ' + c.state); }
              }); say('LISTO');",
         ),
+        "/dialogo" => page(
+            "<video muted loop src=/clip.mp4 width=320 height=180></video>",
+            "await when('canplaythrough'); await v.play(); alert('x'); say('SIGUE');",
+        ),
         "/webm" => page(
             "<video muted src=/falso.webm width=320 height=180></video>",
             "say('tipos ' + ['video/webm', 'video/webm; codecs=\"vp9, opus\"', 'audio/webm; codecs=opus', 'video/mp4'].map(t => v.canPlayType(t)).join('|'));
@@ -707,6 +711,8 @@ struct Run {
     page: u32,
     server: Server,
     audible: Vec<bool>,
+    /// El dialogo que pidio la pagina y aun no se ha contestado.
+    dialog: Option<u32>,
 }
 
 fn open(path: &str) -> Run {
@@ -744,7 +750,7 @@ fn open_site(path: &str, extensions: bool, incognito: bool) -> Run {
     let doc = p.load_document(page, &head, String::new(), 1).unwrap();
     p.document_data(page, doc, &body);
     p.document_end(page, doc, None);
-    Run { p, page, server, audible: Vec::new() }
+    Run { p, page, server, audible: Vec::new(), dialog: None }
 }
 
 impl Run {
@@ -755,6 +761,7 @@ impl Run {
         for e in &out {
             match e {
                 PageEvent::Audible { audible, .. } => self.audible.push(*audible),
+                PageEvent::Dialog { dialog, .. } => self.dialog = Some(*dialog),
                 PageEvent::Gone { reason, .. } => panic!("el renderer murio: {reason:?}"),
                 _ => {}
             }
@@ -1577,4 +1584,18 @@ fn closed_media_sources_leave_no_threads() {
     r.wait_for(|r| r.p.media.mse_threads() <= 1);
     let most = r.p.media.mse_threads();
     assert!(most <= 1, "{most} hilos de MSE vivos");
+}
+
+/// Con un `alert` abierto y el script parado, el video sigue: lo reproduce el proceso de medios y
+/// lo compone el navegador.
+#[test]
+fn a_video_keeps_playing_while_a_dialog_is_open() {
+    let mut r = open("/dialogo");
+    r.settle("el dialogo", |r| r.dialog.is_some());
+    r.settle("el reloj avanza", |r| r.p.media.meters(r.page).first().is_some_and(|m| m.clock > 1.0));
+    // Y la imagen con el: llega al tercer segundo, el claro.
+    r.settle("la imagen avanza", |r| near(r.light(160, 90), shown(luma(2))));
+    assert!(!r.said().iter().any(|l| l == "SIGUE"), "el script no esperaba: {:?}", r.said());
+    r.p.dialog_reply(r.page, r.dialog.unwrap(), true, None);
+    r.until("SIGUE");
 }

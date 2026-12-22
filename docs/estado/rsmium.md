@@ -13,13 +13,18 @@ internas no pasan por el renderer y nunca ejecutan scripts. Lo que los scripts n
   que es de CPU; el navegador no da el renderer por colgado y el compositor sigue desplazando). Como en Chrome: solo en
   la pestaña activa de la última ventana usada y sin minimizar; desde otra, `confirm` y `prompt` salen cancelados y
   `alert` deja seguir y se enseña al volver; cambiar de pestaña o de ventana, navegar, recargar o cerrar los cancela.
-  Ninguno en `beforeunload`, `pagehide` ni `unload`, ni en marcos aislados sin `allow-modals`. Desde el segundo de un
-  documento se puede no dejarle abrir más. A diferencia de Chrome:
-  - Los marcos de otro origen no los abren (Chrome 159 los permite: tiene la supresión desactivada por defecto).
+  Ninguno en `beforeunload`, `pagehide` ni `unload`, ni en marcos aislados sin `allow-modals`. Los marcos de otro origen
+  también preguntan, como en Chrome 159 (guarda la negativa tras una marca apagada): el título dice que habla una página
+  incrustada, con la dirección de red de la que viene o sin ninguna (`data:`, `srcdoc` aislado), nunca como si hablase
+  el sitio de la pestaña. Hay uno a la vez por pestaña, y desde el segundo de un documento se puede no dejar abrir más
+  en toda ella, marcos incluidos. El audio y el vídeo de `<video>` y `<audio>` siguen mientras se espera. A diferencia de
+  Chrome:
   - Las pestañas del mismo sitio comparten renderer: mientras una ventana tiene un diálogo delante, los scripts de las
-    demás pestañas de ese sitio también esperan.
+    demás pestañas de ese sitio también esperan (a Chrome le pasa solo cuando dos pestañas comparten proceso).
+  - Los `AudioContext` se callan y su reloj se para: Web Audio se calcula en el hilo de los scripts.
+  - Un vídeo que va pintado dentro de la página (girado, o bajo `opacity`, filtros o mezclas), y no compuesto aparte
+    por el navegador, se queda en el último fotograma.
   - Sin aviso en la consola al suprimirlos ni marca en la pestaña de un `alert` pendiente.
-  - El vídeo que compone el renderer (sin proceso de GPU) se queda en el último fotograma mientras espera.
   - `window.print()` no existe (llamarlo lanza `TypeError`).
   `beforeunload` solo pregunta con activación del usuario y nunca retiene (ver abajo).
 - Permisos: cerrar tres veces la pregunta de un origen sin contestarla lo bloquea una semana (como Chrome), hasta que se

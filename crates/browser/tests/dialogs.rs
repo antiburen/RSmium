@@ -84,7 +84,8 @@ const claves = Object.keys(localStorage).filter(k => k.startsWith('dio_')).sort(
 fetch('/dio/' + claves.map(k => k.slice(4) + '=' + localStorage[k]).join('/')).then(() => document.title = 'listo');
 </script>"#;
 
-/// Cuatro marcos a los que la pagina pide por turno que pregunten.
+/// Marcos a los que la pagina pide por turno que pregunten: de otro sitio, aislados con y sin
+/// `allow-modals`, del mismo origen y de una direccion `data:`.
 fn frames_page(port: u16) -> String {
     format!(
         r#"<!doctype html><title>cargando</title><body>
@@ -92,6 +93,8 @@ fn frames_page(port: u16) -> String {
 <iframe sandbox="allow-scripts allow-same-origin" src="/marco?sin_modales"></iframe>
 <iframe sandbox="allow-scripts allow-same-origin allow-modals" src="/marco?con_modales"></iframe>
 <iframe src="/marco?mismo_origen"></iframe>
+<iframe sandbox="allow-scripts allow-modals" src="/marco?aislado"></iframe>
+<iframe src="data:text/html,<script>onmessage=()=>parent.postMessage('datos-'+confirm('marco'),'*')</script>"></iframe>
 <script>
 const marcos = [...document.querySelectorAll('iframe')];
 const respuestas = [];
@@ -101,6 +104,21 @@ onmessage = e => {{
   if (respuestas.length < marcos.length) pedir(); else fetch('/dio/marcos/' + respuestas.join('/'));
   document.title = 'respuestas ' + respuestas.length;
 }};
+onload = () => document.title = 'listo';
+</script>"#
+    )
+}
+
+/// Un solo marco, de otro sitio (otro proceso), que pregunta cada vez que se le pide.
+fn other_site_page(port: u16) -> String {
+    format!(
+        r#"<!doctype html><title>cargando</title><body>
+<iframe src="http://127.0.0.2:{port}/marco?ajeno"></iframe>
+<script>
+const marco = document.querySelector('iframe');
+const pedir = () => marco.contentWindow.postMessage('pregunta', '*');
+let n = 0;
+onmessage = e => fetch('/dio/' + e.data, {{ keepalive: true }}).then(() => document.title = 'respuestas ' + ++n);
 onload = () => document.title = 'listo';
 </script>"#
     )
@@ -139,6 +157,8 @@ fn sites() -> Sites {
                         log.lock().unwrap().push(path.clone());
                         let page = if path.starts_with("/marcos") {
                             frames_page(port)
+                        } else if path.starts_with("/ajeno") {
+                            other_site_page(port)
                         } else if path.starts_with("/marco") {
                             FRAME.to_string()
                         } else if path.starts_with("/lee") {
@@ -189,6 +209,11 @@ fn run(tag: &str, script: &str) -> (Vec<bool>, String) {
     }
     let open = report.lines().filter(|l| l.starts_with("pestana 0:")).map(|l| l.contains("dialogo=true")).collect();
     (open, format!("{report}{log}"))
+}
+
+/// El titulo del dialogo de la pestana 0 en cada informe (vacio sin dialogo).
+fn said_by(report: &str) -> Vec<&str> {
+    report.lines().filter(|l| l.starts_with("pestana 0:")).filter_map(|l| l.split_once("frase=\"")?.1.split_once("\" enlace=")).map(|x| x.0).collect()
 }
 
 /// Espera al dialogo, deja pasar su plazo y manda `orden` (una tecla, un clic...).
@@ -287,26 +312,65 @@ fn a_background_tab_does_not_stop_to_ask() {
     assert_eq!(s.answers(), ["fondo/false/null", "tras_el_alert"]);
 }
 
-/// Ni un marco de otro origen ni uno aislado sin `allow-modals` abren dialogo: reciben `false` al
-/// momento. Los demas esperan la respuesta.
+/// Un marco que no es del origen de la pestana pregunta como pagina incrustada, con su direccion o
+/// sin ninguna; uno aislado sin `allow-modals` recibe `false` al momento.
 #[test]
-fn frames_that_may_not_ask_get_an_answer_at_once() {
+fn frames_ask_in_their_own_name() {
     if sandbox::is_sandboxed_child() {
         return;
     }
     let s = sites();
+    let port = s.port;
+    let look = |order: &str| format!("esperar_dialogo 120\ninforme informe.txt\n{}", answer(order));
     let script = [
-        open(s.port, "/marcos"),
+        open(port, "/marcos"),
         "js pedir()\n".into(),
-        // Los dos primeros contestan solos; los otros dos abren el suyo.
-        answer("tecla enter"),
-        "esperar_titulo respuestas 120\n".into(),
-        answer("tecla escape"),
-        "esperar 0\njs document.title = 'vivo'\nesperar_titulo vivo 120\nsalir\n".into(),
+        // El de `sin_modales` contesta solo, despues del primero.
+        look("tecla enter"),
+        look("tecla enter"),
+        look("tecla escape"),
+        look("tecla enter"),
+        look("tecla enter"),
+        "esperar_titulo respuestas 6 120\nsalir\n".into(),
     ]
     .concat();
-    run("marcos", &script);
-    assert_eq!(s.answers(), ["marcos/otro_sitio-false/sin_modales-false/con_modales-true/mismo_origen-false"]);
+    let (_, log) = run("marcos", &script);
+    assert_eq!(s.answers(), ["marcos/otro_sitio-true/sin_modales-false/con_modales-true/mismo_origen-false/aislado-true/datos-true"], "{log}");
+    let tab = rsm_strings::page_says(&format!("http://127.0.0.1:{port}"));
+    let embedded = |host: &str| rsm_strings::embedded_page_says(&format!("http://{host}:{port}"));
+    assert_eq!(said_by(&log), [embedded("127.0.0.2"), tab.clone(), tab, embedded("127.0.0.1"), rsm_strings::EMBEDDED_PAGE_SAYS.to_string()], "{log}");
+}
+
+/// El dialogo de un marco de otro proceso cuenta para toda la pestana: mientras esta abierto la
+/// pagina de arriba no abre otro, al quitar el marco se cierra, y no dejar abrir mas vale para
+/// todos.
+#[test]
+fn one_dialog_at_a_time_and_one_mute_for_the_whole_tab() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let s = sites();
+    let port = s.port;
+    let script = [
+        open(port, "/ajeno"),
+        "js pedir()\nesperar_dialogo 120\ninforme informe.txt\n".into(),
+        "js alert('arriba'); document.title = 'volvio'\nesperar_titulo volvio 120\ninforme informe.txt\n".into(),
+        "js marco.remove(); document.title = 'quitado'\nesperar_titulo quitado 120\ninforme informe.txt\n".into(),
+        open(port, "/ajeno"),
+        "js pedir()\n".into(),
+        answer("tecla enter"),
+        "esperar_titulo respuestas 1 120\njs pedir()\n".into(),
+        answer("clic_pregunta silenciar\nclic_pregunta permitir"),
+        "esperar_titulo respuestas 2 120\n".into(),
+        "js alert('callado'); fetch('/dio/arriba-' + confirm('arriba'), { keepalive: true }).then(() => document.title = 'mudo')\n".into(),
+        "esperar_titulo mudo 120\njs pedir()\nesperar_titulo respuestas 3 120\ninforme informe.txt\nsalir\n".into(),
+    ]
+    .concat();
+    let (open_after, log) = run("pestana", &script);
+    assert_eq!(open_after, [true, true, false, false], "{log}");
+    let frame = rsm_strings::embedded_page_says(&format!("http://127.0.0.2:{port}"));
+    assert_eq!(said_by(&log), [frame.as_str(), frame.as_str(), "", ""], "{log}");
+    assert_eq!(s.answers(), ["ajeno-true", "ajeno-true", "arriba-false", "ajeno-false"], "{log}");
 }
 
 /// Desde el segundo dialogo de un documento se puede no dejarle abrir mas: los siguientes salen

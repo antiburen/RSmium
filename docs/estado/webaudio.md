@@ -220,6 +220,9 @@
   pagina cambie despues en los globales no le afecta.
 
 ## Pendiente
+- El grafo se calcula en el hilo de los scripts del documento, 50 ms por delante: mientras hay un `alert`,
+  `confirm` o `prompt` abierto, o un script largo, la salida se queda en silencio y `currentTime` parado.
+  Chrome lo calcula en un hilo de audio aparte.
 - `decodeAudioData` de AAC (MP4 y ADTS) y de MP3 en MP4: con decodificadores propios; hoy
   rechaza con `EncodingError`.
 - `MediaElementAudioSourceNode` existe pero no lleva el sonido del elemento al grafo: el elemento sigue

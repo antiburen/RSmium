@@ -265,7 +265,10 @@ pub enum PageEvent {
         kind: DialogKind,
         message: String,
         default_text: String,
+        /// Origen de quien pregunta (`null` si no tiene direccion que ensenar).
         origin: String,
+        /// Pregunta un marco que no es del origen de la pestana.
+        embedded: bool,
     },
     ContextMenu {
         page: PageId,
