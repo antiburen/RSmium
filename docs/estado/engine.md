@@ -33,6 +33,11 @@ No soportado o pendiente:
   `getComputedStyle` solo cubren `width` y `height`; el aviso de validación nativo no sale si el envío lo inicia un clic.
 - `Content-Security-Policy` solo restringe scripts (cabecera y `<meta>`), no imágenes ni estilos.
 - Al abrir un menú desplegable hecho con scripts puede quedar una franja sin repintar junto a él.
+- Pendiente en el coste por pasada: cambiar `transform` vuelve a colocar la cadena de ancestros (Blink solo
+  recalcula el desbordamiento), las cajas con barra de desplazamiento propia se colocan dos veces y no hay límites de
+  relayout; las hojas de los árboles de sombra se recogen recorriéndolos tras cada cambio del DOM.
+- Animaciones CSS: un elemento con `display: none` las mantiene (Chrome las cancela) y un recálculo completo reinicia
+  las de los árboles de sombra.
 - `<embed>` y `<object>` con algo que no sea una imagen (se muestra su contenido alternativo), `<meta name=viewport>` y hojas alternativas.
 - Desplazamiento: lo anima y lo pinta un hilo compositor del renderer con una lista grabada de varias pantallas (con
   presupuesto en bytes), al ritmo del refresco del monitor y sin esperar a scripts ni a layout. Solo el del documento:
@@ -67,6 +72,13 @@ No soportado o pendiente:
   `<svg>` (`<use>`, `url(#...)`) se buscan en el índice de ids en vez de recorrer el documento en cada pintado. En los
   primeros 30 s de un vídeo de YouTube el trabajo del hilo de la página fuera de JavaScript bajó en torno a un tercio
   (perfil de muestreo); Chrome, en la misma carga: 2,4 s de scripts, 0,21 s de estilos y 0,18 s de layout.
+- Los valores animados entran en la misma pasada de estilos que los cambios del DOM; transiciones y animaciones se
+  deciden con el estilo sin animaciones (propias ni heredadas), como en Blink. El reloj de la vista no avanza dentro
+  de una tarea de script, así que las consultas repetidas no restilan los elementos animados.
+- Cambiar `class`, `style`, `id`, `title`, `role`, `tabindex`, `data-*` o `aria-*` no rehace cajas salvo que cambie
+  el estilo con efecto en la colocación o el atributo se vea por `content: attr()`. En una página sintética de 120
+  tarjetas en grid, una pasada sin cambios de caja baja de 1,2 millones de ciclos a unos 45 000, y cambiar el texto
+  de una tarjeta, de 1,2-1,3 millones a 0,7.
 - Imágenes de `<img>` fuera del documento: cargan, avisan con `load` o `error` y se liberan con la recolección de
   basura cuando nadie las referencia. La caché de imágenes es por página, no HTTP: una ya cargada no se vuelve a pedir.
 - `getComputedStyle` recalcula los estilos pendientes sin forzar el layout, salvo para valores que dependen de él

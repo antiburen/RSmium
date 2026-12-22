@@ -6,6 +6,9 @@ En flex y grid, un tramo de texto solo con espacios en blanco no forma elemento 
 CSS. `-webkit-box` vertical con `-webkit-line-clamp` es un bloque con las líneas recortadas y sus hijos en línea siguen en
 línea (Chrome lo da como `flow-root`).
 
+Como en Blink, el viewport conserva sus barras entre pasadas cuando el contenido dobla su alto: una página larga no se
+coloca dos veces (sin barra y con ella) en cada cambio.
+
 Geometría comparada con Chrome 159 (tolerancia de 1 px) en una batería propia: 308 de 315 casos (98 %).
 En casos aleatorios: 99,5 % en los pequeños, 97,3 % en los medianos y 92 % en los muy grandes.
 

@@ -814,6 +814,16 @@ impl Page {
         self.doc.as_ref().map_or(0, |d| d.view.layout_passes)
     }
 
+    /// Cajas que colocaron de nuevo las pasadas de layout del documento actual.
+    pub fn boxes_laid_out(&self) -> u64 {
+        self.doc.as_ref().map_or(0, |d| d.view.boxes_laid_out)
+    }
+
+    /// Elementos que recalcularon las pasadas de estilos del documento actual.
+    pub fn restyled_elements(&self) -> u64 {
+        self.doc.as_ref().map_or(0, |d| d.view.restyled_elements)
+    }
+
     /// Elementos que miraron, tras la ultima pasada de estilos que los busco, la busqueda de
     /// imagenes de los estilos y la de transiciones y animaciones.
     pub fn style_scans(&self) -> (usize, usize) {

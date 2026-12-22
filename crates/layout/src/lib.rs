@@ -253,6 +253,10 @@ impl Layout {
         let repl = self.replaced.clone();
         self.tree.update(doc, styles, &*repl);
         let budget = limits::LAYOUT_BUDGET + 64 * self.tree.boxes.len();
+        let kept_bars = match self.root {
+            NONE => (0.0, 0.0),
+            root => positioned::bars_to_keep(self.store.get(root), self.viewport),
+        };
         let mut e = Engine {
             t: &mut self.tree,
             f: &mut self.store,
@@ -262,6 +266,7 @@ impl Layout {
             vh: self.viewport.1,
             bar: self.bar,
             quirks,
+            kept_bars,
             budget,
             stats: LayoutStats::default(),
             subs: Default::default(),
