@@ -20,36 +20,75 @@ pub(crate) const BULK_CEILING: usize = storage_out::CHANNEL_SHARE / 2;
 
 const NOT_READING: &str = "el renderer no recoge sus mensajes";
 
-/// Mensajes pequenos cuyo efecto alguien espera o que nadie volvera a mandar.
+/// Mensajes pequenos cuyo efecto alguien espera o que nadie volvera a mandar. Sin comodin: un
+/// mensaje nuevo no compila hasta que se decide por donde va.
 fn is_control(m: &ToRenderer) -> bool {
     use ToRenderer as R;
-    matches!(
-        m,
+    match m {
         R::Ping { .. }
-            | R::Shutdown {}
-            | R::FontData { .. }
-            | R::MediaFormats { .. }
-            | R::MediaEvent { .. }
-            | R::CreatePage { .. }
-            | R::ClosePage { .. }
-            | R::Surface { .. }
-            | R::SurfaceAck { .. }
-            | R::Input { .. }
-            | R::Resize { .. }
-            | R::Visibility { .. }
-            | R::Zoom { .. }
-            | R::Screen { .. }
-            | R::GlLayers { .. }
-            | R::FrameRendered { .. }
-            | R::SetColorScheme { .. }
-            | R::Freeze { .. }
-            | R::Thaw { .. }
-            | R::BeforeUnload { .. }
-            // Hay script parado esperandola.
-            | R::DialogReply { .. }
-            // El de una peticion rechazada: no hay datos suyos que no deba adelantar.
-            | R::NetEnd { error: Some(_), body: None, .. }
-    )
+        | R::Shutdown {}
+        | R::FontData { .. }
+        | R::MediaFormats { .. }
+        | R::MediaEvent { .. }
+        | R::CreatePage { .. }
+        | R::ClosePage { .. }
+        | R::Surface { .. }
+        | R::SurfaceAck { .. }
+        | R::Input { .. }
+        | R::Resize { .. }
+        | R::Visibility { .. }
+        | R::Zoom { .. }
+        | R::Screen { .. }
+        | R::GlLayers { .. }
+        | R::FrameRendered { .. }
+        | R::Fullscreen { .. }
+        | R::FrameFullscreen { .. }
+        | R::SetColorScheme { .. }
+        | R::Freeze { .. }
+        | R::Thaw { .. }
+        | R::BeforeUnload { .. }
+        // Hay script parado esperandola.
+        | R::DialogReply { .. } => true,
+        // El de una peticion rechazada: no hay datos suyos que no deba adelantar.
+        R::NetEnd { error, body, .. } => error.is_some() && body.is_none(),
+        // Documentos, datos y respuestas: en su orden y sin reserva.
+        R::Init { .. }
+        | R::Environment { .. }
+        | R::ScriptContext { .. }
+        | R::FrameContext { .. }
+        | R::LoadDocument { .. }
+        | R::DocumentData { .. }
+        | R::DocumentTiming { .. }
+        | R::DocumentEnd { .. }
+        | R::RestoreSameDocument { .. }
+        | R::Stop { .. }
+        | R::Find { .. }
+        | R::StopFind { .. }
+        | R::Edit { .. }
+        | R::AutofillFill { .. }
+        | R::TestEval { .. }
+        | R::FrameLoaded { .. }
+        | R::FrameMessage { .. }
+        | R::PortMessage { .. }
+        | R::Broadcast { .. }
+        | R::Locks { .. }
+        | R::PermissionReply { .. }
+        | R::CookieReply { .. }
+        | R::StorageReply { .. }
+        | R::Idb { .. }
+        | R::Cache { .. }
+        | R::NetResponse { .. }
+        | R::NetData { .. }
+        | R::NetBlocked { .. }
+        | R::WsOpened { .. }
+        | R::WsMessage { .. }
+        | R::WsSent { .. }
+        | R::WsFailed { .. }
+        | R::WsClosed { .. }
+        // El siguiente fotograma lo vuelve a pedir; las de WebGL se reenvian solas.
+        | R::FrameTick { .. }
+        | R::Gl { .. } => false,
+    }
 }
 
 /// Encola `m` sin bloquear, por el camino que le toca.
@@ -80,8 +119,8 @@ mod tests {
     use super::super::broker;
     use super::*;
     use rsm_protocol::{Bytes, ColorScheme, InputEvent, NetErrorCode};
-    use rsm_sys::ipc::{Channel, Limits};
-    use std::time::Instant;
+    use rsm_sys::ipc::{Channel, Limits, Patience};
+    use std::time::{Duration, Instant};
 
     /// Un canal con los topes del navegador y su otro extremo, que no lee.
     fn unread() -> (AsyncChannel, Channel) {
@@ -115,6 +154,8 @@ mod tests {
             ToRenderer::Thaw { page: 1 },
             ToRenderer::BeforeUnload { page: 1, request: 1 },
             ToRenderer::DialogReply { page: 1, dialog: 1, accepted: true, text: None },
+            ToRenderer::Fullscreen { page: 1, doc: 1, request: 0, on: false },
+            ToRenderer::FrameFullscreen { page: 1, doc: 1, frame: 1, on: false },
             ToRenderer::NetEnd { page: 1, request: 1, error: Some(NetErrorCode::Blocked), body: None },
         ];
         for m in &controls {
@@ -136,9 +177,14 @@ mod tests {
     #[test]
     fn una_descarga_deja_sitio_al_almacen() {
         let (a, _b) = unread();
-        // Con el plazo ya cumplido, `send` no espera: falla en cuanto no tiene sitio.
         let mut sent = 0;
-        while broker::send(&a, &data(1 << 20), &mut Some(Instant::now())) {
+        // Con la espera ya agotada, `send` falla en cuanto no tiene sitio.
+        let spent = || {
+            let mut p = Patience::new(Instant::now());
+            p.round(Duration::from_secs(3600), Instant::now());
+            Some(p)
+        };
+        while broker::send(&a, &data(1 << 20), &mut spent()) {
             sent += 1;
             assert!(sent < 64);
         }

@@ -158,6 +158,8 @@ Packet:: fn duration(&self) -> i64
 Packet:: fn new(stream: u32, data: &[u8], time: i64, duration: i64, keyframe: bool) -> io::Result<Packet>
 Packet:: fn size(&self) -> usize
 Packet:: fn to_vec(&self) -> io::Result<Vec<u8>>
+Patience:: fn new(now: Instant) -> Patience
+Patience:: fn round(&mut self, asked: Duration, now: Instant) -> Duration
 Presenter:: fn back_buffer(&self) -> io::Result<Texture>
 Presenter:: fn new(device: &Device, window: &Window, width: u32, height: u32) -> io::Result<Presenter>
 Presenter:: fn present(&self, vsync: bool) -> io::Result<()>
@@ -665,6 +667,7 @@ impl LowMemoryMonitor
 impl MediaWriter
 impl NamedProbe
 impl Packet
+impl Patience
 impl Presenter
 impl Process
 impl Program
@@ -700,7 +703,7 @@ impl<S: Read + Write> Read for TlsStream<S>
 impl<S: Read + Write> TlsStream<S>
 impl<S: Read + Write> Write for TlsStream<S>
 impl<S> fmt::Debug for TlsStream<S>
-ipc: use channel::{AsyncChannel, Channel, IpcError, Limits}
+ipc: use channel::{AsyncChannel, Channel, IpcError, Limits, Patience}
 ipc: use shm::{FrozenMemory, SharedAccess, SharedHandle, SharedMemory}
 ipc::channel: IpcError::Broken
 ipc::channel: IpcError::Closed
@@ -719,6 +722,7 @@ ipc::channel: enum IpcError
 ipc::channel: struct AsyncChannel
 ipc::channel: struct Channel
 ipc::channel: struct Limits
+ipc::channel: struct Patience
 ipc::shm: SharedAccess::ReadOnly
 ipc::shm: SharedAccess::ReadWrite
 ipc::shm: enum SharedAccess

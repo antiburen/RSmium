@@ -6,7 +6,7 @@ use std::os::windows::io::{AsRawHandle, OwnedHandle};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Tamano del bloque de lectura y escritura: la memoria del receptor crece por bloques.
 const CHUNK: usize = 64 * 1024;
@@ -19,6 +19,55 @@ const MAX_CONTROL_MESSAGE: usize = 4 << 10;
 /// Sitio de la cola por encima de `max_queued_bytes`, solo para mensajes de control.
 const CONTROL_RESERVE: usize = 1 << 20;
 
+/// Las esperas con plazo se hacen en tramos de esto.
+const SLICE: Duration = Duration::from_millis(500);
+/// Lo que puede pasar entre dos tramos, ademas del propio tramo, antes de entender que este
+/// proceso estuvo parado.
+const STOPPED: Duration = Duration::from_secs(2);
+
+/// Un plazo que solo corre mientras corre este proceso. Se espera en tramos y cada uno cuenta lo
+/// que pidio; si entre dos pasa mucho mas (el equipo durmio o hiberno, o un depurador o el
+/// planificador tuvieron parado el proceso), el otro extremo no ha tenido ocasion de contestar y la
+/// cuenta empieza de cero.
+#[derive(Clone, Copy, Debug)]
+pub struct Patience {
+    waited: Duration,
+    last: Instant,
+}
+
+impl Patience {
+    /// Empieza a esperar en `now`.
+    pub fn new(now: Instant) -> Patience {
+        Patience { waited: Duration::ZERO, last: now }
+    }
+
+    /// Anota un tramo de `asked` sin resultado, que acaba en `now`, y devuelve lo esperado que
+    /// cuenta.
+    pub fn round(&mut self, asked: Duration, now: Instant) -> Duration {
+        let passed = now.saturating_duration_since(self.last);
+        self.last = now;
+        self.waited = if passed > asked.saturating_add(STOPPED) { Duration::ZERO } else { self.waited.saturating_add(asked) };
+        self.waited
+    }
+}
+
+/// Llama a `wait` por tramos hasta que de algo o se agote `limit` (ver [`Patience`]). `now` es el
+/// reloj.
+fn wait_running<T>(limit: Duration, mut now: impl FnMut() -> Instant, mut wait: impl FnMut(Duration) -> Option<T>) -> Option<T> {
+    let mut patience = Patience::new(now());
+    let mut waited = Duration::ZERO;
+    loop {
+        let slice = SLICE.min(limit.saturating_sub(waited));
+        if let Some(done) = wait(slice) {
+            return Some(done);
+        }
+        waited = patience.round(slice, now());
+        if waited >= limit {
+            return None;
+        }
+    }
+}
+
 /// Limites de un canal. Todos son explicitos y aplican a cada extremo por separado.
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
@@ -30,6 +79,8 @@ pub struct Limits {
     /// canal se rompe en lugar de bloquear para siempre. `None`: sin limite.
     pub write_timeout: Option<Duration>,
     /// Tiempo maximo esperando un mensaje completo. `None`: sin limite.
+    ///
+    /// Los dos plazos solo corren mientras corre este proceso (ver [`Patience`]).
     pub read_timeout: Option<Duration>,
 }
 
@@ -186,7 +237,11 @@ impl Inner {
         }
         let handles = [ev, self.stop.as_raw_handle()];
         // SAFETY: dos handles de evento validos.
-        let w = unsafe { k32::WaitForMultipleObjects(2, handles.as_ptr(), 0, timeout_ms(timeout)) };
+        let wait = |t: Option<Duration>| unsafe { k32::WaitForMultipleObjects(2, handles.as_ptr(), 0, timeout_ms(t)) };
+        let w = match timeout {
+            None => wait(None),
+            Some(limit) => wait_running(limit, Instant::now, |slice| Some(wait(Some(slice))).filter(|&w| w != k32::WAIT_TIMEOUT)).unwrap_or(k32::WAIT_TIMEOUT),
+        };
         let mut n = 0u32;
         if w != k32::WAIT_OBJECT_0 {
             let err = match w {
@@ -672,6 +727,44 @@ mod tests {
             thread::sleep(Duration::from_millis(5));
         }
         assert!(!a.stalled());
+    }
+
+    /// El plazo solo corre mientras corre el proceso: una parada (suspension, hibernacion,
+    /// depurador) no cuenta, y despues hay que esperar otra vez el plazo entero.
+    #[test]
+    fn a_stop_of_the_process_does_not_count_against_the_peer() {
+        let start = Instant::now();
+        // Reloj y espera falsos: cada tramo adelanta el reloj lo pedido, mas una parada en la ronda
+        // que diga `stops`. Devuelve cuantas rondas hicieron falta para agotar 20 s.
+        let rounds = |stops: &[(u32, Duration)]| {
+            let clock = std::cell::Cell::new(start);
+            let mut done = 0;
+            let out = wait_running(
+                Duration::from_secs(20),
+                || clock.get(),
+                |slice| {
+                    done += 1;
+                    let stop = stops.iter().find(|s| s.0 == done).map_or(Duration::ZERO, |s| s.1);
+                    clock.set(clock.get() + slice + stop);
+                    None::<()>
+                },
+            );
+            assert!(out.is_none());
+            done
+        };
+        assert_eq!(rounds(&[]), 40);
+        // Ocho horas dormido a falta de una ronda: quedan las 40 enteras.
+        assert_eq!(rounds(&[(39, Duration::from_secs(8 * 3600))]), 79);
+        assert_eq!(rounds(&[(10, Duration::from_secs(30)), (45, Duration::from_secs(30))]), 85);
+        // Una ronda algo lenta cuenta como una mas.
+        assert_eq!(rounds(&[(1, Duration::from_secs(1))]), 40);
+        // Una parada entre dos tramos tambien.
+        let mut patience = Patience::new(start);
+        let half = Duration::from_millis(500);
+        assert_eq!(patience.round(half, start + half), half);
+        assert_eq!(patience.round(half, start + Duration::from_secs(60)), Duration::ZERO);
+        // Lo que llega se devuelve en su tramo.
+        assert_eq!(wait_running(Duration::from_secs(20), Instant::now, |_| Some(7)), Some(7));
     }
 
     /// Los mensajes de control entran con la cola llena, en su sitio entre los demas; solo si son

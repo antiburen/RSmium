@@ -8,7 +8,7 @@
 mod channel;
 mod shm;
 
-pub use channel::{AsyncChannel, Channel, IpcError, Limits};
+pub use channel::{AsyncChannel, Channel, IpcError, Limits, Patience};
 pub use shm::{FrozenMemory, SharedAccess, SharedHandle, SharedMemory};
 
 pub(crate) use channel::pipe_pair;

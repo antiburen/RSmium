@@ -1019,7 +1019,8 @@ if (location.pathname === '/marco') {
                  'img-propia=' + check(ownImg), 'img-cambiada=' + check(changedImg), 'img-redir=' + check(redirImg), frame];
       document.title = 'origen:' + r.join('|');
     } else if (++n < 3000) requestAnimationFrame(step);
-    else document.title = 'origen:sin-datos ' + [own, changed, redir].map(v => v.readyState) + ' ' + !!frame;
+    else document.title = 'origen:sin-datos ' + [own, changed, redir].map(v => v.readyState + '@' + v.currentTime.toFixed(2) + (v.paused ? 'p' : '')) +
+      ' img ' + [ownImg, changedImg, redirImg].map(iready) + ' marco ' + !!frame + ' ' + Math.round(performance.now()) + 'ms';
   };
   requestAnimationFrame(step);
 }
