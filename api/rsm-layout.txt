@@ -13,6 +13,7 @@ Layout:: fn caret_rect(&self, pos: TextPosition) -> Option<Rect>
 Layout:: fn children_changed(&mut self, doc: &Document, parent: NodeId)
 Layout:: fn client_rect(&self, node: NodeId) -> Rect
 Layout:: fn client_rects(&self, node: NodeId) -> Vec<Rect>
+Layout:: fn client_transform(&self, node: NodeId) -> Option<[f32; 6]>
 Layout:: fn collapsed_borders(&self, i: &PaintItem) -> Vec<(Rect, &ComputedStyle, u8)>
 Layout:: fn column_rules(&self, i: &PaintItem) -> Vec<Rect>
 Layout:: fn emphasis_centers(&self, i: &PaintItem) -> Vec<f32>

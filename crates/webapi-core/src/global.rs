@@ -461,5 +461,6 @@ fn setup_global(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
     // Constructores con nombre propio.
     crate::forms::install_named_constructors(cx, rt)?;
     crate::matrix::install(cx, rt)?;
+    (crate::areas::areas().svg_install)(cx, rt)?;
     Ok(())
 }

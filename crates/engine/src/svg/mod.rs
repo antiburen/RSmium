@@ -4,16 +4,18 @@
 //! Las propiedades de SVG (`fill`, `stroke`, `cx`...) son propiedades CSS de `rsm-css`; los
 //! atributos de presentacion entran en la cascada con especificidad cero.
 //!
-//! No soportado: filtros, mascaras, patrones, marcadores, `<image>`, `<foreignObject>`,
+//! No soportado: filtros, mascaras, marcadores, `<image>`, `<foreignObject>`,
 //! `textPath` y animaciones.
 
 mod geometry;
 pub(crate) mod hit;
 mod path;
 mod props;
+mod server;
 pub(crate) mod sprites;
+mod text;
 
-pub(crate) use geometry::geometry;
+pub(crate) use geometry::{ctm, geometry, text_chars, viewport_of};
 pub(crate) use props::parse_color;
 use props::parse_color_in;
 
@@ -25,12 +27,10 @@ use props::{inline_value, length, opacity, reference_id};
 use rsm_css::values::{Display, DominantBaseline, PathData, PointerEvents, TransformBox, Visibility};
 use rsm_css::{ComputedStyle, Device, ElementState, LonghandId, NoState, Origin, ParseOptions, PropertyId, PropertyValue, StyleEngine, StyleSheet};
 use rsm_dom::{Document, Namespace, NodeId};
-use rsm_gfx::list::{GradientKind, Spread};
-use rsm_gfx::{BlendMode, Builder, Color, DisplayList, FillRule, Gradient, LineCap, LineJoin, Paint, Path, Point, Radii, Rect, Stroke, Transform};
+use rsm_gfx::{BlendMode, Builder, Color, DisplayList, FillRule, LineCap, LineJoin, Path, Point, Radii, Rect, Transform};
 use rsm_text::{FamilyName, TextShaper, TextStyle};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
-use std::sync::Arc;
 
 /// Anidamiento maximo, contando las referencias de `use`.
 const MAX_DEPTH: usize = 48;
@@ -151,6 +151,10 @@ struct State {
     weight: f32,
     italic: bool,
     families: Rc<[FamilyName]>,
+    /// Rasgos de fuente que vienen de las hojas.
+    font: Option<Rc<TextStyle>>,
+    letter_spacing: f32,
+    word_spacing: f32,
     /// 0 inicio, 1 centro, 2 final.
     anchor: u8,
     /// Esquema de color oscuro, para `light-dark()`.
@@ -185,6 +189,9 @@ impl State {
             weight: 400.0,
             italic: false,
             families: Rc::new([FamilyName::Serif]),
+            font: None,
+            letter_spacing: 0.0,
+            word_spacing: 0.0,
             anchor: 0,
             dark: false,
             pointer: PointerEvents::Auto,
@@ -348,7 +355,12 @@ pub(crate) enum Ids<'a> {
 }
 
 impl Ids<'_> {
+    /// Un fragmento se busca tal cual y, si no esta, descodificado (`url(#%66oo)` es `#foo`).
     pub(crate) fn get(&self, id: &str) -> Option<NodeId> {
+        self.find(id).or_else(|| self.find(&percent_decoded(id)?))
+    }
+
+    fn find(&self, id: &str) -> Option<NodeId> {
         let Ids::Doc(doc) = self else { return None };
         let svg = |n: NodeId| doc.element(n).is_some_and(|e| e.namespace == Namespace::Svg);
         match doc.element_by_id(id) {
@@ -358,6 +370,30 @@ impl Ids<'_> {
             None => None,
         }
     }
+}
+
+/// `None` si no hay nada que descodificar.
+fn percent_decoded(s: &str) -> Option<String> {
+    let mut out = Vec::with_capacity(s.len());
+    let mut rest = s.as_bytes();
+    let mut changed = false;
+    while let Some((&first, tail)) = rest.split_first() {
+        let code = (first == b'%').then(|| tail.get(..2)).flatten();
+        let byte =
+            code.and_then(|h| std::str::from_utf8(h).ok()).filter(|h| h.bytes().all(|b| b.is_ascii_hexdigit())).and_then(|h| u8::from_str_radix(h, 16).ok());
+        match byte {
+            Some(b) => {
+                out.push(b);
+                rest = &tail[2..];
+                changed = true;
+            }
+            None => {
+                out.push(first);
+                rest = tail;
+            }
+        }
+    }
+    changed.then(|| String::from_utf8(out).ok()).flatten()
 }
 
 impl<'a> Renderer<'a> {
@@ -413,7 +449,9 @@ impl<'a> Renderer<'a> {
             let t = rsm_layout::text_style(&st.font, None);
             s.weight = t.query.weight;
             s.italic = t.query.style != rsm_text::FontStyle::Normal;
-            s.families = t.families.into();
+            s.families = t.families.clone().into();
+            (s.letter_spacing, s.word_spacing) = (t.letter_spacing, t.word_spacing);
+            s.font = Some(Rc::new(t));
         }
         if let Some(c) = get("color").and_then(|v| parse_color_in(&v, up.color, s.dark)) {
             s.color = c;
@@ -493,6 +531,11 @@ impl<'a> Renderer<'a> {
         }
         if let Some(v) = get("font-family") {
             s.families = v.split(',').take(16).map(FamilyName::parse).collect();
+        }
+        for (name, slot) in [("letter-spacing", &mut s.letter_spacing), ("word-spacing", &mut s.word_spacing)] {
+            if let Some(v) = get(name).and_then(|v| length(&v, 0.0, s.font_size)) {
+                *slot = v;
+            }
         }
         if let Some(v) = get("paint-order") {
             let mut words = v.split_ascii_whitespace().filter(|w| *w != "markers");
@@ -614,7 +657,7 @@ impl<'a> Renderer<'a> {
                 if st.visible
                     && let Some(p) = self.shape(n, &st)
                 {
-                    self.paint_path(p, &st);
+                    self.paint_path(p, &st, depth);
                 }
             }
         }
@@ -758,118 +801,15 @@ impl<'a> Renderer<'a> {
         (!p.is_empty()).then_some(p)
     }
 
-    fn paint_path(&mut self, p: Path, st: &State) {
-        let bounds = p.bounds();
+    fn paint_path(&mut self, p: Path, st: &State, depth: usize) {
         let rule = if st.even_odd { FillRule::EvenOdd } else { FillRule::NonZero };
-        let stroke = (st.width > 0.0).then(|| self.ink(&st.stroke, st.stroke_opacity, bounds)).flatten();
-        let fill = self.ink(&st.fill, st.fill_opacity, bounds);
-        let style = Stroke { width: st.width, cap: st.cap, join: st.join, miter_limit: st.miter, dashes: st.dashes.to_vec(), dash_offset: st.dash_offset };
         if st.stroke_first {
-            if let Some(c) = stroke {
-                self.out.stroke_path(p.clone(), style, c);
-            }
-            if let Some(f) = fill {
-                self.out.fill_path(p, rule, f);
-            }
+            self.stroke(&p, st, depth);
+            self.fill(&p, st, rule, depth);
         } else {
-            if let Some(f) = fill {
-                self.out.fill_path(p.clone(), rule, f);
-            }
-            if let Some(c) = stroke {
-                self.out.stroke_path(p, style, c);
-            }
+            self.fill(&p, st, rule, depth);
+            self.stroke(&p, st, depth);
         }
-    }
-
-    fn ink(&self, i: &Ink, alpha: f32, bounds: Rect) -> Option<Paint> {
-        let solid = |c: Color| (c.a > 0 && alpha > 0.0).then(|| Paint::Solid(c.with_alpha_f(alpha)));
-        match i {
-            Ink::None => None,
-            Ink::Color(c) => solid(*c),
-            Ink::Ref(id, other) => match self.ids.get(id) {
-                Some(n) => self.gradient(n, alpha, bounds),
-                None => other.and_then(solid),
-            },
-        }
-    }
-
-    /// Atributo de un gradiente o del primero de los que referencia.
-    fn gradient_attr(&self, n: NodeId, name: &str) -> Option<String> {
-        let mut n = n;
-        for _ in 0..8 {
-            if let Some(v) = self.doc.attr(n, name) {
-                return Some(v.to_string());
-            }
-            n = self.href(n)?;
-        }
-        None
-    }
-
-    fn stops(&self, n: NodeId, alpha: f32) -> Vec<(f32, Color)> {
-        let mut n = n;
-        for _ in 0..8 {
-            let mut v: Vec<(f32, Color)> = Vec::new();
-            for s in self.doc.children(n).filter(|c| self.doc.element(*c).is_some_and(|e| e.name == *"stop")).take(256) {
-                let at = self.doc.attr(s, "offset").and_then(opacity).unwrap_or(0.0);
-                let current = self.prop(s, "color").and_then(|c| parse_color(&c, Color::BLACK)).unwrap_or(Color::BLACK);
-                let c = self.prop(s, "stop-color").and_then(|c| parse_color(&c, current)).unwrap_or(Color::BLACK);
-                let a = self.prop(s, "stop-opacity").and_then(|v| opacity(&v)).unwrap_or(1.0);
-                let at = at.max(v.last().map_or(0.0, |l| l.0));
-                v.push((at, c.with_alpha_f(a * alpha)));
-            }
-            if !v.is_empty() {
-                return v;
-            }
-            match self.href(n) {
-                Some(next) => n = next,
-                None => break,
-            }
-        }
-        Vec::new()
-    }
-
-    fn gradient(&self, n: NodeId, alpha: f32, b: Rect) -> Option<Paint> {
-        let name = self.doc.element(n)?.name.as_str();
-        let stops = self.stops(n, alpha);
-        let last = stops.last()?.1;
-        if stops.len() == 1 {
-            return Some(Paint::Solid(last));
-        }
-        let user = self.gradient_attr(n, "gradientUnits").is_some_and(|u| u == "userSpaceOnUse");
-        let (w, h) = if user { self.view } else { (1.0, 1.0) };
-        let num = |a: &str, base: f32, d: &str| {
-            let v = self.gradient_attr(n, a);
-            length(v.as_deref().unwrap_or(d), base, 16.0).unwrap_or(0.0)
-        };
-        let diag = (w * w + h * h).sqrt() / std::f32::consts::SQRT_2;
-        let kind = match &*name {
-            "linearGradient" => {
-                GradientKind::Linear { start: Point::new(num("x1", w, "0%"), num("y1", h, "0%")), end: Point::new(num("x2", w, "100%"), num("y2", h, "0%")) }
-            }
-            "radialGradient" => {
-                let c = Point::new(num("cx", w, "50%"), num("cy", h, "50%"));
-                let r = num("r", diag, "50%");
-                if r <= 0.0 {
-                    return Some(Paint::Solid(last));
-                }
-                let f = |a: &str, base: f32, d: f32| self.gradient_attr(n, a).and_then(|v| length(&v, base, 16.0)).unwrap_or(d);
-                GradientKind::Radial { c0: Point::new(f("fx", w, c.x), f("fy", h, c.y)), r0: num("fr", diag, "0%").max(0.0), c1: c, r1: r }
-            }
-            _ => return None,
-        };
-        let spread = match self.gradient_attr(n, "spreadMethod").as_deref() {
-            Some("repeat") => Spread::Repeat,
-            Some("reflect") => Spread::Reflect,
-            _ => Spread::Pad,
-        };
-        let mut t = self.gradient_attr(n, "gradientTransform").map_or(Transform::IDENTITY, |v| parse_transform(&v));
-        if !user {
-            if b.w <= 0.0 || b.h <= 0.0 {
-                return None;
-            }
-            t = Transform::new(b.w, 0.0, 0.0, b.h, b.x, b.y).pre(&t);
-        }
-        Some(Paint::Gradient(Arc::new(Gradient { kind, stops, spread, transform: t })))
     }
 
     /// Recorte `url(#id)`, como un solo trazado.
@@ -904,107 +844,6 @@ impl<'a> Renderer<'a> {
             }
         }
         Some((out, rule))
-    }
-
-    /// Texto en una linea; cada `tspan` puede fijar su posicion.
-    fn text(&mut self, n: NodeId, st: &State) {
-        for c in self.text_chunks(n, st) {
-            let shift = c.shift();
-            for (r, at, s) in &c.runs {
-                let b = c.rect(s);
-                let color = match self.ink(&s.fill, s.fill_opacity, b) {
-                    Some(Paint::Solid(c)) => c,
-                    Some(Paint::Gradient(g)) => g.stops.first().map_or(Color::BLACK, |s| s.1),
-                    None => continue,
-                };
-                if s.visible {
-                    self.out.shaped_run(r, Point::new(c.x - shift + at, c.y + baseline_offset(s.baseline, &r.metrics)), color);
-                }
-            }
-        }
-    }
-
-    /// Tramos del texto ya colocados.
-    fn text_chunks(&self, n: NodeId, st: &State) -> Vec<Chunk> {
-        let first = |r: &Self, n: NodeId, a: &str, base: f32, em: f32| {
-            let v = r.doc.attr(n, a)?;
-            length(v.split(|c: char| c == ',' || c.is_ascii_whitespace()).find(|s| !s.is_empty())?, base, em)
-        };
-        let mut chunks: Vec<Chunk> = Vec::new();
-        let mut stack = vec![(n, st.clone())];
-        let (mut x, mut y) = (0.0, 0.0);
-        let mut space = true;
-        while let Some((c, s)) = stack.pop() {
-            let Some(node) = self.doc.get(c) else { continue };
-            if let Some(t) = node.as_text() {
-                let mut text = util::collapse(t);
-                if text.is_empty() {
-                    continue;
-                }
-                if !space && t.starts_with(|c: char| c.is_ascii_whitespace()) {
-                    text.insert(0, ' ');
-                }
-                space = t.ends_with(|c: char| c.is_ascii_whitespace());
-                let style = TextStyle {
-                    families: s.families.to_vec(),
-                    size: s.font_size,
-                    query: rsm_text::FontQuery {
-                        weight: s.weight,
-                        style: if s.italic { rsm_text::FontStyle::Italic } else { rsm_text::FontStyle::Normal },
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                };
-                let (_, runs) = self.shaper.shape_paragraph(&text, &style, None);
-                if let Some(k) = chunks.last_mut() {
-                    for r in runs {
-                        let at = k.width;
-                        k.width += r.width;
-                        k.runs.push((r, at, s.clone()));
-                    }
-                    x = k.x + k.width;
-                }
-                continue;
-            }
-            let ok = node.as_element().is_some_and(|e| e.name == *"text" || e.name == *"tspan" || e.name == *"a");
-            if !ok || stack.len() > 4096 {
-                continue;
-            }
-            let s = if c == n { s } else { self.state(c, &s) };
-            let (vw, vh) = self.view;
-            let (nx, ny) = (first(self, c, "x", vw, s.font_size), first(self, c, "y", vh, s.font_size));
-            let (dx, dy) = (first(self, c, "dx", vw, s.font_size), first(self, c, "dy", vh, s.font_size));
-            if c == n || nx.is_some() || ny.is_some() || dx.is_some() || dy.is_some() {
-                x = nx.unwrap_or(x) + dx.unwrap_or(0.0);
-                y = ny.unwrap_or(y) + dy.unwrap_or(0.0);
-                chunks.push(Chunk { x, y, anchor: s.anchor, width: 0.0, runs: Vec::new() });
-            }
-            let from = stack.len();
-            stack.extend(self.doc.children(c).map(|k| (k, s.clone())));
-            stack[from..].reverse();
-        }
-        chunks
-    }
-}
-
-/// Tramo de texto que empieza en una posicion propia.
-struct Chunk {
-    x: f32,
-    y: f32,
-    anchor: u8,
-    width: f32,
-    runs: Vec<(rsm_text::ShapedRun, f32, State)>,
-}
-
-impl Chunk {
-    /// Desplazamiento por `text-anchor`.
-    fn shift(&self) -> f32 {
-        self.width * f32::from(self.anchor) / 2.0
-    }
-
-    /// Caja aproximada del tramo con el estilo `s`.
-    fn rect(&self, s: &State) -> Rect {
-        Rect::new(self.x - self.shift(), self.y - s.font_size, self.width, s.font_size * 1.2)
     }
 }
 

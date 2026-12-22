@@ -5,7 +5,7 @@
 use crate::bind::*;
 use crate::cx::{Cx, Res, UNDEF};
 use crate::domcore::{self, get_attr, has_attr};
-use crate::element::this_element;
+use crate::element::{find_attr, this_element};
 use crate::exc::dom_err;
 use rsm_dom::{Document, Namespace, NodeData, NodeId};
 use rsm_js::{CallInfo, ClassId, HostResult, Runtime, Value};
@@ -1590,43 +1590,48 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<Hash
         });
     let svg = crate::events::handler_props(svg, crate::events::GLOBAL_HANDLERS);
     let svg_id = svg.node(rt, reg);
-    let gfx = crate::svgdom::graphics(Cls::new(cx, "SVGGraphicsElement").parent(svg_id)).node(rt, reg);
+    let gfx = (crate::areas::areas().svg_graphics)(Cls::new(cx, "SVGGraphicsElement").parent(svg_id)).node(rt, reg);
     Cls::new(cx, "SVGSVGElement").parent(gfx).node(rt, reg);
     // Interfaces de cada elemento de SVG (las bibliotecas preguntan `instanceof SVGPathElement`).
     // De sus miembros propios hay pocos: ver docs/estado/webapi.md.
     for (name, parent) in SVG_INTERFACES {
         let p = reg.get(parent);
         let c = Cls::new(cx, name).parent(p);
-        let c = if *name == "SVGGeometryElement" { crate::svgdom::geometry(c) } else { c };
+        let c = match *name {
+            "SVGGeometryElement" => (crate::areas::areas().svg_geometry)(c),
+            "SVGTextContentElement" => (crate::areas::areas().svg_text_content)(c),
+            _ => c,
+        };
         c.node(rt, reg);
     }
-    let anim_class = |cx: &Cx, rt: &mut Runtime, call: &CallInfo| -> Res<NodeId> {
+    // `SVGAnimatedString` refleja `class` o el atributo que diga su hueco `attr` (`href`).
+    let anim = |cx: &Cx, rt: &mut Runtime, call: &CallInfo| -> Res<(NodeId, String)> {
         let el = cx.slot_get(rt, call.this, "el")?;
-        match cx.node_of(rt, el) {
-            Some(n) => Ok(n),
-            None => Err(cx.type_error(rt, "Illegal invocation")),
-        }
+        let Some(n) = cx.node_of(rt, el) else { return Err(cx.type_error(rt, "Illegal invocation")) };
+        let attr = cx.slot_get(rt, call.this, "attr")?;
+        let attr = if attr == Value::UNDEFINED { "class".to_string() } else { crate::bind::to_str(cx, rt, attr)? };
+        Ok((n, attr))
+    };
+    // `href` sin prefijo manda sobre `xlink:href`, y se escribe donde estuviera.
+    let found = |cx: &Cx, n: NodeId, attr: &str| {
+        let d = cx.doc();
+        let xlink = || (attr == "href").then(|| find_attr(&d, n, "xlink:href")).flatten();
+        find_attr(&d, n, attr).or_else(xlink)
+    };
+    let read = move |cx: &Cx, rt: &mut Runtime, call: &CallInfo| {
+        let (n, attr) = anim(cx, rt, call)?;
+        sv(rt, &found(cx, n, &attr).map_or_else(String::new, |a| a.3))
     };
     Cls::new(cx, "SVGAnimatedString")
-        .accessor(
-            "baseVal",
-            move |cx, rt, call| {
-                let n = anim_class(cx, rt, call)?;
-                let v = get_attr(&cx.doc(), n, "class").unwrap_or_default();
-                sv(rt, &v)
-            },
-            move |cx, rt, call| {
-                let n = anim_class(cx, rt, call)?;
-                let v = arg_str(cx, rt, call, 0)?;
-                domcore::set_attribute(cx, rt, n, None, None, "class", &v)?;
-                UNDEF
-            },
-        )
-        .getter("animVal", move |cx, rt, call| {
-            let n = anim_class(cx, rt, call)?;
-            let v = get_attr(&cx.doc(), n, "class").unwrap_or_default();
-            sv(rt, &v)
+        .accessor("baseVal", read, move |cx, rt, call| {
+            let (n, attr) = anim(cx, rt, call)?;
+            let at = found(cx, n, &attr);
+            let v = arg_str(cx, rt, call, 0)?;
+            let (ns, prefix, local) = at.map_or((None, None, rsm_dom::Atom::new(&attr)), |a| (a.0, a.1, a.2));
+            domcore::set_attribute(cx, rt, n, ns, prefix, &local.as_str(), &v)?;
+            UNDEF
         })
+        .getter("animVal", read)
         .obj(rt, reg);
     let math = Cls::new(cx, "MathMLElement")
         .parent(reg.get("Element"))

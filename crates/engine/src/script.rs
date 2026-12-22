@@ -423,7 +423,35 @@ impl Bridge {
     }
 }
 
+/// El `<svg>` mas externo que contiene a un elemento y su caja de contenido.
+struct SvgOuter {
+    root: NodeId,
+    /// Desde la caja de borde hasta la de contenido.
+    offset: (f32, f32),
+    size: (f32, f32),
+}
+
 impl Bridge {
+    /// `None` si el `<svg>` mas externo no tiene caja.
+    fn svg_outer(v: &View, doc: &Document, node: NodeId) -> Option<SvgOuter> {
+        let (mut root, mut cur) = (node, node);
+        while let Some(p) = doc.get(cur).and_then(|x| x.parent()) {
+            if !doc.element(p).is_some_and(|e| e.namespace == rsm_dom::Namespace::Svg) {
+                break;
+            }
+            if doc.element(p).is_some_and(|e| e.name == *"svg") {
+                root = p;
+            }
+            cur = p;
+        }
+        let border = v.layout.offset_rect(doc, root)?;
+        let st = v.styles.style(root)?;
+        let side = |s: &str| (px(&st, &format!("border-{s}-width")), px(&st, &format!("padding-{s}")));
+        let ((bl, pl), (br, pr), (bt, pt), (bb, pb)) = (side("left"), side("right"), side("top"), side("bottom"));
+        let size = ((border.w - bl - br - pl - pr).max(0.0), (border.h - bt - bb - pt - pb).max(0.0));
+        Some(SvgOuter { root, offset: (bl + pl, bt + pt), size })
+    }
+
     /// `scrollTo` (a una posicion) y `scrollBy` (con direccion), con su `scroll-snap`.
     fn scroll(&mut self, doc: &Document, node: Option<NodeId>, to: (f64, f64), behavior: w::ScrollBehavior, relative: bool) {
         let Some(n) = node.or(doc.document_element()) else { return };
@@ -629,23 +657,50 @@ impl w::Host for Bridge {
     }
     fn svg_geometry(&mut self, doc: &Document, node: NodeId, at: Option<f64>) -> Option<w::SvgGeometry> {
         self.fresh(doc, None, |v| {
-            // Los porcentajes sin `viewBox` van contra la caja del `<svg>` mas externo.
-            let mut root = node;
-            let mut cur = node;
-            while let Some(p) = doc.get(cur).and_then(|x| x.parent()) {
-                if !doc.element(p).is_some_and(|e| e.namespace == rsm_dom::Namespace::Svg) {
-                    break;
-                }
-                if doc.element(p).is_some_and(|e| e.name == *"svg") {
-                    root = p;
-                }
-                cur = p;
-            }
-            let vp = v.layout.bounding_client_rect(root).map_or((0.0, 0.0), |b| (b.w, b.h));
+            let vp = Bridge::svg_outer(v, doc, node).map_or((0.0, 0.0), |o| o.size);
             let shaper = v.shared.shaper();
             let g = crate::svg::geometry(doc, Some((&v.styles, &v.svg_hidden.1)), &shaper, node, vp, at.map(|a| a as f32))?;
             let r = |b: rsm_gfx::Rect| w::Rect { x: f64::from(b.x), y: f64::from(b.y), width: f64::from(b.w), height: f64::from(b.h) };
             Some(w::SvgGeometry { bbox: g.bbox.map(r), length: f64::from(g.length), point: g.point.map(|p| (f64::from(p.x), f64::from(p.y))) })
+        })
+    }
+    fn svg_text(&mut self, doc: &Document, node: NodeId) -> Vec<w::SvgChar> {
+        self.fresh(doc, Vec::new(), |v| {
+            let Some(o) = Bridge::svg_outer(v, doc, node) else { return Vec::new() };
+            let shaper = v.shared.shaper();
+            let chars = crate::svg::text_chars(doc, Some((&v.styles, &v.svg_hidden.1)), &shaper, node, o.size).unwrap_or_default();
+            let pt = |p: rsm_gfx::Point| (f64::from(p.x), f64::from(p.y));
+            chars
+                .into_iter()
+                .map(|c| w::SvgChar {
+                    start: pt(c.start),
+                    end: pt(c.end),
+                    extent: w::Rect { x: f64::from(c.extent.x), y: f64::from(c.extent.y), width: f64::from(c.extent.w), height: f64::from(c.extent.h) },
+                    rotate: f64::from(c.rotate),
+                    advance: f64::from(c.advance),
+                    trailing: c.trailing,
+                })
+                .collect()
+        })
+    }
+    fn svg_ctm(&mut self, doc: &Document, node: NodeId) -> Option<(w::Matrix2d, w::Matrix2d)> {
+        self.fresh(doc, None, |v| {
+            let o = Bridge::svg_outer(v, doc, node)?;
+            v.styles.style(node)?;
+            let shaper = v.shared.shaper();
+            let (near, outer) = crate::svg::ctm(doc, Some((&v.styles, &v.svg_hidden.1)), &shaper, node, o.size)?;
+            let [a, b, c, d, e, f] = v.layout.client_transform(o.root)?;
+            let screen = rsm_gfx::Transform::new(a, b, c, d, e, f).pre(&rsm_gfx::Transform::translate(o.offset.0, o.offset.1)).pre(&outer);
+            let m = |t: rsm_gfx::Transform| [t.a, t.b, t.c, t.d, t.e, t.f].map(f64::from);
+            Some((m(near), m(screen)))
+        })
+    }
+    fn svg_viewport(&mut self, doc: &Document, node: NodeId) -> (f64, f64, f64) {
+        self.fresh(doc, (0.0, 0.0, 16.0), |v| {
+            let size = Bridge::svg_outer(v, doc, node).map_or((0.0, 0.0), |o| o.size);
+            let shaper = v.shared.shaper();
+            let found = crate::svg::viewport_of(doc, Some((&v.styles, &v.svg_hidden.1)), &shaper, node, size);
+            found.map_or((0.0, 0.0, 16.0), |((w, h), em)| (f64::from(w), f64::from(h), f64::from(em)))
         })
     }
     fn box_sizes(&mut self, doc: &Document, node: NodeId) -> Option<w::BoxSizes> {

@@ -35,7 +35,8 @@ fn make_rect(cx: &Cx, rt: &mut Runtime, class: &str, r: Rect, call: Option<&Call
     }
     Ok(v)
 }
-pub(crate) fn dom_rect(cx: &Cx, rt: &mut Runtime, r: Rect) -> HostResult {
+#[doc(hidden)] // interno de rsm-webapi
+pub fn dom_rect(cx: &Cx, rt: &mut Runtime, r: Rect) -> HostResult {
     make_rect(cx, rt, "DOMRect", r, None)
 }
 pub(crate) fn rect_list(cx: &Cx, rt: &mut Runtime, rects: &[Rect]) -> HostResult {

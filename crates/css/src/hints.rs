@@ -91,12 +91,21 @@ fn url(v: &str) -> String {
 
 /// Atributos de presentacion de SVG que son propiedades CSS con el mismo valor. `d` no: puede
 /// ser enorme y cambiar a cada fotograma, y quien lo dibuja ya lee el atributo.
-const SVG_PRESENTATION: [&str; 17] = [
+const SVG_PRESENTATION: [&str; 28] = [
     "clip-rule",
+    "color",
+    "direction",
     "dominant-baseline",
     "fill",
     "fill-opacity",
     "fill-rule",
+    "font-family",
+    "font-size",
+    "font-stretch",
+    "font-style",
+    "font-variant",
+    "font-weight",
+    "letter-spacing",
     "paint-order",
     "stop-color",
     "stop-opacity",
@@ -109,6 +118,8 @@ const SVG_PRESENTATION: [&str; 17] = [
     "stroke-opacity",
     "stroke-width",
     "text-anchor",
+    "visibility",
+    "word-spacing",
 ];
 
 /// Los de geometria, que solo lo son en los elementos que la tienen.
@@ -134,7 +145,9 @@ fn svg_hints(e: &Element, css: &mut String) {
         let v = a.value.trim();
         // Un `;` o una llave abririan otra declaracion.
         if (SVG_PRESENTATION.contains(&&*n) || geometry.contains(&&*n)) && !v.is_empty() && !v.contains([';', '{', '}', '!']) {
-            let _ = write!(css, "{}:{v};", &*n);
+            // En los atributos, las longitudes del texto admiten un numero suelto, en px.
+            let px = matches!(&*n, "font-size" | "letter-spacing" | "word-spacing") && v.parse::<f32>().is_ok();
+            let _ = write!(css, "{}:{v}{};", &*n, if px { "px" } else { "" });
         }
     }
 }
