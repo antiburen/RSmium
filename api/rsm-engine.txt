@@ -19,6 +19,8 @@ Page:: fn autofill(&mut self, host: &mut dyn Host, field: u32, values: &[(crate:
 Page:: fn before_unload(&mut self, host: &mut dyn Host) -> bool
 Page:: fn body_timing(&mut self, id: RequestId, b: rsm_webapi::BodyTiming)
 Page:: fn cache_message(&mut self, host: &mut dyn Host, ctx: u32, data: &[u8])
+
+Page:: fn boxes_laid_out(&self) -> u64
 Page:: fn collect_garbage(&mut self)
 Page:: fn commit(&mut self, host: &mut dyn Host) -> Option<Commit>
 Page:: fn computed(&mut self, node: NodeId, property: &str) -> Option<String>
@@ -56,6 +58,7 @@ Page:: fn port_message(&mut self, host: &mut dyn Host, port: u64, data: &[u8], p
 Page:: fn resize(&mut self, host: &mut dyn Host, width: u32, height: u32, scale: f32)
 Page:: fn resource_timing(&mut self, id: RequestId, t: rsm_webapi::ResourceTiming)
 Page:: fn restore_same_document(&mut self, host: &mut dyn Host, url: &str, index: u32)
+Page:: fn restyled_elements(&self) -> u64
 Page:: fn scripted(&self) -> bool
 Page:: fn scroll_position(&self) -> (f32, f32)
 Page:: fn scrolled(&mut self, host: &mut dyn Host, to: (f32, f32), serial: u32)

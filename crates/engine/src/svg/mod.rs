@@ -28,7 +28,7 @@ use rsm_dom::{Document, Namespace, NodeId};
 use rsm_gfx::list::{GradientKind, Spread};
 use rsm_gfx::{BlendMode, Builder, Color, DisplayList, FillRule, Gradient, LineCap, LineJoin, Paint, Path, Point, Radii, Rect, Stroke, Transform};
 use rsm_text::{FamilyName, TextShaper, TextStyle};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -36,6 +36,8 @@ use std::sync::Arc;
 const MAX_DEPTH: usize = 48;
 /// Elementos sin caja a los que se calcula estilo para que un `use` los muestre.
 const MAX_HIDDEN: usize = 4096;
+/// Con mas `<use>` apuntados que estos, se vuelven a buscar en el documento.
+pub(crate) const MAX_TRACKED_USES: usize = 65_536;
 
 /// Estilos de elementos sin caja (dentro de `<symbol>`, `<defs>` o un `<svg>` oculto) que un
 /// `<use>` muestra: los demas navegadores aplican las hojas a la copia.
@@ -273,32 +275,48 @@ pub(crate) fn hidden_styles(doc: &Document, styles: &mut StyleEngine, state: &dy
     }
 }
 
-/// Lo que muestran los `<use>` del documento que apuntan a algo sin caja.
-pub(crate) fn page_hidden_styles(doc: &Document, styles: &mut StyleEngine, state: &dyn ElementState, out: &mut Hidden) {
+/// Lo que muestran los `<use>` del documento que apuntan a algo sin caja. `uses` son los `<use>`
+/// del documento que lleva la vista (los que salieron se descartan aqui); `None` si no se sabe y
+/// hay que buscarlos. Antes se recorria el documento entero tras cada cambio del DOM.
+pub(crate) fn page_hidden_styles(doc: &Document, styles: &mut StyleEngine, state: &dyn ElementState, uses: &mut Option<Vec<NodeId>>, out: &mut Hidden) {
     out.clear();
-    // Una sola pasada por el documento: se repite tras cada cambio del DOM con estilos al dia.
-    let mut uses: Vec<NodeId> = Vec::new();
-    let mut ids: HashMap<&str, NodeId> = HashMap::new();
-    for n in doc.descendants(doc.root()) {
-        let Some(e) = doc.element(n).filter(|e| e.namespace == Namespace::Svg) else { continue };
-        if e.name == *"use" {
-            uses.push(n);
-        }
-        if let Some(id) = e.id() {
-            ids.entry(id).or_insert(n);
-        }
-    }
-    if uses.is_empty() {
+    let list = uses.get_or_insert_with(|| doc.descendants(doc.root()).filter(|n| is_use(doc, *n)).collect());
+    list.retain(|n| is_use(doc, *n) && doc.is_connected(*n));
+    // Uno que se movio se aviso dos veces.
+    list.sort_unstable();
+    list.dedup();
+    if list.is_empty() {
         return;
     }
-    let mut targets: Vec<NodeId> = uses
-        .iter()
-        .filter_map(|n| doc.element(*n)?.attributes.iter().find(|a| a.name == *"href").and_then(|a| ids.get(a.value.trim().strip_prefix('#')?)).copied())
-        .filter(|t| styles.style(*t).is_none())
-        .collect();
+    // Un elemento HTML con el mismo id va antes en el indice: el SVG, si lo hay, esta mas
+    // adelante. Se buscan todos esos en un solo recorrido, no uno por `<use>`.
+    let mut targets: Vec<NodeId> = Vec::new();
+    let mut shadowed: HashSet<&str> = HashSet::new();
+    for n in list.iter() {
+        let href = doc.element(*n).and_then(|e| e.attributes.iter().find(|a| a.name == *"href"));
+        let Some(id) = href.and_then(|a| a.value.trim().strip_prefix('#')) else { continue };
+        match doc.element_by_id(id) {
+            Some(t) if is_svg(doc, t) => targets.push(t),
+            Some(_) => _ = shadowed.insert(id),
+            None => {}
+        }
+    }
+    if !shadowed.is_empty() {
+        targets.extend(doc.descendants(doc.root()).filter(|n| is_svg(doc, *n) && doc.element(*n).and_then(|e| e.id()).is_some_and(|id| shadowed.remove(id))));
+    }
+    targets.retain(|t| styles.style(*t).is_none());
     targets.sort_unstable();
     targets.dedup();
     hidden_styles(doc, styles, state, targets, out);
+}
+
+fn is_svg(doc: &Document, n: NodeId) -> bool {
+    doc.element(n).is_some_and(|e| e.namespace == Namespace::Svg)
+}
+
+/// Un `<use>` de SVG.
+pub(crate) fn is_use(doc: &Document, n: NodeId) -> bool {
+    doc.element(n).is_some_and(|e| e.namespace == Namespace::Svg && e.name == *"use")
 }
 
 /// Analiza y convierte un archivo SVG.

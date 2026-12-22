@@ -42,6 +42,8 @@ pub(crate) struct Engine<'a> {
     /// Ancho de las barras de desplazamiento.
     pub bar: f32,
     pub quirks: bool,
+    /// Barras del viewport de la pasada anterior si su contenido las pedia de sobra, o (0, 0).
+    pub kept_bars: (f32, f32),
     /// Colocaciones a partir de las que cada caja se conforma con una medida que ya tenga y
     /// `overflow: auto` deja de repetir la suya. Solo lo alcanzan anidamientos patologicos.
     pub budget: usize,
