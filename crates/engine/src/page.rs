@@ -242,6 +242,8 @@ pub struct Page {
     frame: Option<FrameOptions>,
     /// Lo ultimo que el navegador dijo de los marcos de otras ventanas para el documento actual.
     frame_tree: Option<FrameTree>,
+    /// Lo que se sabe de la ventana del documento que se va a cargar (ver [`WindowState`]).
+    window_context: Option<WindowState>,
     pub(crate) doc: Option<Doc>,
     /// Cuando acabo el ultimo calculo de estilos y layout, y lo que costo.
     laid: Option<(Instant, Duration)>,
@@ -295,7 +297,17 @@ impl Page {
             gl_overlay: false,
             screen: None,
         };
-        Page { env, clock: DocTime::default(), manual: false, visited: Rc::default(), frame: None, frame_tree: None, doc: None, laid: None }
+        Page {
+            env,
+            clock: DocTime::default(),
+            manual: false,
+            visited: Rc::default(),
+            frame: None,
+            frame_tree: None,
+            window_context: None,
+            doc: None,
+            laid: None,
+        }
     }
 
     /// La pagina es un marco dentro de otra: vale para los documentos que se carguen a partir
@@ -311,6 +323,25 @@ impl Page {
     pub fn frame_tree(&mut self, tree: FrameTree) {
         self.frame_tree = Some(tree);
         self.apply_frame_tree();
+    }
+
+    /// `opener`, nombre y permisos de la ventana del proximo documento.
+    pub fn set_window_context(&mut self, context: Option<WindowState>) {
+        self.window_context = context;
+    }
+
+    /// Lo que el navegador dice de la ventana del documento o de las que conoce.
+    pub fn window_state(&mut self, host: &mut dyn Host, state: WindowState) {
+        if let Some(d) = &mut self.doc {
+            d.js(|w| w.window_state(state));
+        }
+        self.sync(host);
+    }
+
+    fn apply_window_context(&mut self) {
+        if let (Some(s), Some(state)) = (self.doc.as_mut().and_then(|d| d.dom.script_mut()), &self.window_context) {
+            s.window.window_state(state.clone());
+        }
     }
 
     fn apply_frame_tree(&mut self) {
@@ -454,6 +485,7 @@ impl Page {
         d.visited = self.visited.clone();
         self.doc = Some(d);
         self.frame_tree = None;
+        self.apply_window_context();
         let d = self.doc.as_mut().expect("recien creado");
         d.begin(host, head);
         d.report(host);
@@ -480,6 +512,7 @@ impl Page {
         n.begin(host, &head);
         n.data(host, &raw);
         self.doc = Some(n);
+        self.apply_window_context();
         self.apply_frame_tree();
     }
 

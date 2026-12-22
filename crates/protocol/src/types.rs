@@ -272,6 +272,65 @@ wire_enum! {
         /// ventana ([`window_base`]), con `id` si es un hijo o un marco; `index` es la posicion,
         /// o `u32::MAX` si cuenta `name`.
         Named = 5 { base: u8, id: u32, index: u32, name: String },
+        /// La que abrio la ventana de este documento (`window.opener`).
+        Opener = 6 {},
+        /// La que este documento abrio con `window.open`, por la clave que eligio.
+        Popup = 7 { key: u32 },
+        /// Otra ventana de su grupo, por el identificador que le dio el navegador (`e.source`).
+        Window = 8 { id: u32 },
+    }
+}
+
+wire_struct! {
+    /// Tamano y sitio que pide `window.open` para una ventana emergente, en px CSS.
+    #[derive(Copy, Default, Eq)]
+    pub struct PopupFeatures {
+        pub width: Option<u32>,
+        pub height: Option<u32>,
+        pub left: Option<i32>,
+        pub top: Option<i32>,
+    }
+}
+
+wire_enum! {
+    /// Lo que un documento pide hacer con las ventanas que abre o que lo abrieron. Todo lo
+    /// decide el navegador.
+    pub enum WindowOp {
+        /// `window.open`; `key` la elige el documento para nombrar la ventana despues. `url`
+        /// puede ser `about:blank`. `features`: pide una ventana emergente.
+        Open = 1 {
+            key: u32, url: String, name: String, features: Option<PopupFeatures>, noopener: bool,
+            referrer_policy: ReferrerPolicy, user_gesture: bool,
+        },
+        /// `close()` de la propia ventana (`None`) o de la que se diga.
+        Close = 2 { target: Option<WindowRef> },
+        Focus = 3 { target: WindowRef },
+        /// `window.opener = null`.
+        Disown = 4 {},
+    }
+}
+
+wire_enum! {
+    /// Lo que el navegador dice a un documento sobre su ventana y las que conoce.
+    pub enum WindowState {
+        /// Antes del documento: si tiene `opener`, si puede cerrarse, su nombre y si su marco
+        /// tiene prohibido abrir ventanas.
+        Context = 1 { opener: bool, script_opened: bool, name: String, popups_blocked: bool, unblocked: bool },
+        Closed = 2 { window: WindowRef },
+    }
+}
+
+impl WindowOp {
+    /// Los textos, acotados, y las referencias con sentido.
+    pub fn is_valid(&self) -> bool {
+        match self {
+            WindowOp::Open { url, name, .. } => {
+                !url.is_empty() && url.len() <= crate::limits::MAX_URL && name.len() <= crate::limits::MAX_FRAME_NAME && !name.chars().any(char::is_control)
+            }
+            WindowOp::Close { target } => target.as_ref().is_none_or(WindowRef::is_valid),
+            WindowOp::Focus { target } => target.is_valid(),
+            WindowOp::Disown {} => true,
+        }
     }
 }
 

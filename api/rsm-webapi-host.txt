@@ -406,6 +406,7 @@ host: Host: fn viewport(&mut self) -> Viewport
 host: Host: fn webgl2_enabled(&mut self) -> bool
 host: Host: fn webgl_backend(&mut self) -> Option<Box<dyn crate::WebGlBackend>>
 host: Host: fn webgl_supported(&mut self) -> bool
+host: Host: fn window_op(&mut self, op: WindowOp)
 host: Host: fn ws_abort(&mut self, id: WsId)
 host: Host: fn ws_close(&mut self, id: WsId, code: Option<u16>, reason: &str)
 host: Host: fn ws_open(&mut self, request: WsOpen) -> Option<WsId>
@@ -491,6 +492,10 @@ host: OffsetBox.parent: Option<NodeId>
 host: OffsetBox.top: f64
 host: OffsetBox.width: f64
 host: Permission::Notifications
+host: PopupFeatures.height: Option<u32>
+host: PopupFeatures.left: Option<i32>
+host: PopupFeatures.top: Option<i32>
+host: PopupFeatures.width: Option<u32>
 host: Rect.height: f64
 host: Rect.width: f64
 host: Rect.x: f64
@@ -556,11 +561,20 @@ host: Viewport.height: f64
 host: Viewport.scroll_x: f64
 host: Viewport.scroll_y: f64
 host: Viewport.width: f64
+host: WindowOp::Close(Option<WindowRef>)
+host: WindowOp::Disown
+host: WindowOp::Focus(WindowRef)
+host: WindowOp::Open { key: u32, url: String, name: String, features: Option<PopupFeatures>, noopener: bool, noreferrer: bool, user_gesture: bool }
 host: WindowRef::Child(u32)
 host: WindowRef::Frame(u32)
 host: WindowRef::Named(NamedBase, FrameSel)
+host: WindowRef::Opener
 host: WindowRef::Parent
+host: WindowRef::Popup(u32)
 host: WindowRef::Top
+host: WindowRef::Window(u32)
+host: WindowState::Closed(WindowRef)
+host: WindowState::Context { opener: bool, script_opened: bool, name: String, popups_blocked: bool, unblocked: bool }
 host: WsData::Binary(Vec<u8>)
 host: WsData::Text(String)
 host: WsNotice::Binary(Vec<u8>)
@@ -587,7 +601,9 @@ host: enum Permission
 host: enum ScrollBehavior
 host: enum StorageError
 host: enum StorageKind
+host: enum WindowOp
 host: enum WindowRef
+host: enum WindowState
 host: enum WsData
 host: enum WsNotice
 host: struct BodyTiming
@@ -604,6 +620,7 @@ host: struct MseTrackInfo
 host: struct NavigationRequest
 host: struct NavigationTiming
 host: struct OffsetBox
+host: struct PopupFeatures
 host: struct Rect
 host: struct ResourceTiming
 host: struct ResponseHead

@@ -92,6 +92,7 @@ Window:: fn unload(&mut self, budget: Duration, pagehide: bool)
 Window:: fn wants_animation_frame(&self) -> bool
 Window:: fn wants_idle(&self) -> bool
 Window:: fn wheel_blockers(&self) -> Vec<NodeId>
+Window:: fn window_state(&mut self, state: crate::WindowState)
 Window:: fn with_parser(host: Box<dyn Host>, options: WindowOptions, parser: Parser) -> Result<Window, String>
 Window:: fn worker_threads(&self) -> usize
 Window:: fn wrapper_count(&self) -> usize

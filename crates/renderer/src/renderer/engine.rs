@@ -125,6 +125,8 @@ pub struct NavigationRequest {
     pub replace: bool,
     /// Envio de un formulario (`form-action`).
     pub form: bool,
+    /// Ver `ToBrowser::NavigateFrame`.
+    pub opener: bool,
     pub referrer_policy: ReferrerPolicy,
 }
 
@@ -202,6 +204,7 @@ pub trait EngineHost {
     fn post_message(&mut self, target: rsm_protocol::WindowRef, target_origin: &str, data: Vec<u8>, ports: Vec<(u64, u64)>);
     /// Mensaje para un puerto que esta en otra ventana.
     fn port_message(&mut self, port: u64, data: Vec<u8>, ports: Vec<(u64, u64)>);
+    fn window_op(&mut self, op: rsm_protocol::WindowOp);
     fn port_close(&mut self, port: u64);
     /// Corriente de IndexedDB del documento (`ctx` 0) o de uno de sus workers.
     fn idb(&mut self, ctx: u32, data: Vec<u8>) {
@@ -351,6 +354,8 @@ pub trait PageEngine {
     fn frame_message(&mut self, host: &mut dyn EngineHost, source: rsm_protocol::WindowRef, origin: &str, data: &[u8], ports: &[(u64, u64)]) {}
     /// Mensaje de otra ventana para un puerto de esta.
     fn port_message(&mut self, host: &mut dyn EngineHost, port: u64, data: &[u8], ports: &[(u64, u64)]) {}
+    /// Lo que el navegador dice de la ventana del documento `doc` (puede no haber llegado aun).
+    fn window_state(&mut self, host: &mut dyn EngineHost, doc: DocumentId, state: rsm_protocol::WindowState) {}
     /// Respuestas de IndexedDB para el documento (`ctx` 0) o uno de sus workers.
     fn idb_message(&mut self, host: &mut dyn EngineHost, ctx: u32, data: &[u8]) {}
     /// Respuestas de Cache Storage para el documento (`ctx` 0).

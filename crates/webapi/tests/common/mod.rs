@@ -240,6 +240,22 @@ impl Host for TestHost {
     fn navigate(&mut self, request: NavigationRequest) {
         self.0.navigations.borrow_mut().push(request);
     }
+    /// Las ventanas abiertas se apuntan como las navegaciones.
+    fn window_op(&mut self, op: WindowOp) {
+        if let WindowOp::Open { url, name, user_gesture, .. } = op {
+            self.0.navigations.borrow_mut().push(NavigationRequest {
+                url,
+                method: "GET".into(),
+                body: None,
+                content_type: None,
+                target: name,
+                user_gesture,
+                replace: false,
+                form: false,
+                source: None,
+            });
+        }
+    }
     fn history_update(&mut self, url: &str, replace: bool) {
         self.0.history.borrow_mut().push((url.to_string(), replace));
     }

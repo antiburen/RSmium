@@ -191,7 +191,7 @@ impl Doc {
         let Some(q) = self.dom.script().map(|s| s.q.clone()) else { return false };
         let mark = {
             let q = q.borrow();
-            (q.navigations.len(), q.window_navs.len(), q.go.len(), q.reload)
+            (q.navigations.len(), q.window_navs.len(), q.go.len(), q.reload, q.messages.len())
         };
         let wants = self.js(|w| w.before_unload_within(UNLOAD_BUDGET)).unwrap_or(false);
         {
@@ -200,6 +200,11 @@ impl Doc {
             q.window_navs.truncate(mark.1);
             q.go.truncate(mark.2);
             q.reload = mark.3;
+            let mut at = 0;
+            q.messages.retain(|m| {
+                at += 1;
+                at <= mark.4 || !matches!(m, script::Outgoing::Op(w::WindowOp::Open { .. }))
+            });
         }
         self.drain(host);
         wants
@@ -513,11 +518,19 @@ impl Doc {
         for d in q.go {
             host.history_go(d);
         }
+        // Lo pedido antes de abrir una ventana sale antes: la pulsacion es suya.
+        let mut navigations = q.navigations;
+        let first = q.navigations_first.unwrap_or(0).min(navigations.len());
+        self.send_navigations(host, navigations.drain(..first).collect());
         for m in q.messages {
             match m {
                 script::Outgoing::Window(target, origin, data, ports) => host.post_message(target, &origin, data, ports),
                 script::Outgoing::Port(port, data, ports) => host.port_message(port, data, ports),
                 script::Outgoing::Close(port) => host.port_close(port),
+                script::Outgoing::Op(op) => {
+                    let noreferrer = matches!(op, w::WindowOp::Open { noreferrer: true, .. });
+                    host.window_op(op, if noreferrer { Some(ReferrerPolicy::NoReferrer) } else { self.policy });
+                }
             }
         }
         for (ctx, data) in q.idb {
@@ -539,6 +552,7 @@ impl Doc {
                 user_gesture,
                 replace,
                 form: false,
+                opener: false,
                 referrer_policy: self.policy,
             };
             host.navigate_frame(Some(target), "", req);
@@ -551,7 +565,15 @@ impl Doc {
                 self.report_submission(host, form);
             }
         }
-        for n in q.navigations {
+        self.send_navigations(host, navigations);
+        if q.scrolled {
+            self.view.canvas.stale = true;
+        }
+    }
+
+    /// Las navegaciones que pidieron los scripts, en orden.
+    fn send_navigations(&mut self, host: &mut dyn Host, navigations: Vec<w::NavigationRequest>) {
+        for n in navigations {
             let method = if n.method.eq_ignore_ascii_case("post") { "POST" } else { "GET" };
             let target = trim(&n.target).to_ascii_lowercase();
             let own = target != "_blank";
@@ -575,6 +597,7 @@ impl Doc {
                 continue;
             }
             let req = NavigationRequest {
+                opener: self.keeps_opener(n.source, &target),
                 referrer_policy: self.navigation_policy(n.source),
                 url: n.url,
                 method,
@@ -586,9 +609,6 @@ impl Doc {
                 form: n.form,
             };
             self.go(host, Some(&target), req);
-        }
-        if q.scrolled {
-            self.view.canvas.stale = true;
         }
     }
 

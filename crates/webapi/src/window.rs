@@ -789,6 +789,10 @@ impl Window {
     pub fn set_frame_tree(&mut self, tree: crate::FrameTree) {
         self.cx.page.borrow_mut().frame.tree = Some(tree);
     }
+    /// Lo que el navegador dice de esta ventana y de las que conoce.
+    pub fn window_state(&mut self, state: crate::WindowState) {
+        crate::windows::state(&self.cx, state);
+    }
     /// Mensaje de otra ventana (`postMessage`). `origin` es el del remitente segun el
     /// navegador y `data`, lo que serializo [`Host::post_message`] en su ventana.
     /// `ports`, los puertos que lleva, con los identificadores que valen aqui.

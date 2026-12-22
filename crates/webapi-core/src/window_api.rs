@@ -1001,10 +1001,10 @@ fn register_window(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
         .getter("frames", |_, rt, _| Ok(rt.global_object()))
         .getter("top", |cx, rt, _| crate::frames::top(cx, rt))
         .getter("parent", |cx, rt, _| crate::frames::parent(cx, rt))
-        .getter("opener", |_, _, _| Ok(Value::NULL))
+        .accessor("opener", |cx, rt, _| crate::windows::opener(cx, rt), crate::windows::set_opener)
         .getter("frameElement", |cx, rt, _| crate::blank::frame_element(cx, rt))
         .getter("length", |cx, _, _| num(f64::from(crate::frames::frame_count(cx))))
-        .getter("closed", |_, _, _| boolean(false))
+        .getter("closed", |cx, _, _| boolean(crate::windows::closing(cx)))
         .accessor(
             "name",
             |cx, rt, _| {
@@ -1067,19 +1067,12 @@ fn register_window(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
         .method("getComputedStyle", 1, |cx, rt, c| (crate::areas::areas().computed_style)(cx, rt, c))
         .method("focus", 0, |_, _, _| UNDEF)
         .method("blur", 0, |_, _, _| UNDEF)
-        .method("close", 0, |_, _, _| UNDEF)
-        .method("stop", 0, |_, _, _| UNDEF)
-        .method("open", 0, |cx, rt, call| {
-            let url = opt_str(cx, rt, call.arg(0))?.unwrap_or_default();
-            let target = opt_str(cx, rt, call.arg(1))?.filter(|s| !s.is_empty()).unwrap_or_else(|| "_blank".into());
-            let u = if url.is_empty() { Url::parse("about:blank").ok() } else { crate::page::resolve(cx, &url) };
-            let Some(u) = u else { return Err(dom_err(cx, rt, "SyntaxError", &format!("Unable to open a window with invalid URL '{url}'."))) };
-            navigate_to(cx, rt, u, false, &target)?;
-            // Abrir una ventana gasta la activacion: otra llamada ya no cuenta como gesto (Chrome).
-            crate::page::consume_activation(cx);
-            // Sin acceso a la otra ventana (como con `noopener`).
-            Ok(Value::NULL)
+        .method("close", 0, |cx, _, _| {
+            crate::windows::close(cx);
+            UNDEF
         })
+        .method("stop", 0, |_, _, _| UNDEF)
+        .method("open", 0, crate::windows::open)
         .method("reportError", 1, |cx, rt, call| {
             need(cx, rt, call, 1, "reportError")?;
             crate::events::report_exception(cx, rt, call.arg(0))?;

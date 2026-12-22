@@ -10,6 +10,7 @@ pub use crate::omnibox;
 mod pages;
 mod paint;
 pub(crate) mod permissions;
+mod popups;
 pub mod tab;
 pub mod window;
 
@@ -915,6 +916,7 @@ impl App {
         for c in &t.bfcache {
             self.s.procs.close_page(c.page);
         }
+        self.s.procs.tab_closed(t.id);
     }
 
     pub fn new_tab(&mut self, w: usize, at: usize, select: bool) -> usize {
@@ -1424,6 +1426,7 @@ impl App {
         let decided =
             (!origin.is_opaque()).then(|| permissions::saved(&self.s.profile.settings, &self.s.incog_permissions, incog, &origin.serialize(), kind)).flatten();
         self.s.procs.set_notification_permission(page, decided);
+        self.s.procs.tab_page(self.windows[w].tabs[t].id, page);
         let Some(doc) = self.s.procs.load_document(page, &head, referrer, history_length) else {
             let _ = decide.send(Decision::Cancel);
             return;
@@ -1485,6 +1488,9 @@ impl App {
             | PageEvent::HoverLink { page, .. }
             | PageEvent::Navigate { page, .. }
             | PageEvent::PopupBlocked { page, .. }
+            | PageEvent::Window { page, .. }
+            | PageEvent::CloseWindow { page, .. }
+            | PageEvent::FocusWindow { page, .. }
             | PageEvent::Dialog { page, .. }
             | PageEvent::ContextMenu { page, .. }
             | PageEvent::LoadState { page, .. }
@@ -1522,6 +1528,11 @@ impl App {
             }
             if let PageEvent::FullscreenRequest { .. } = e {
                 self.s.procs.fullscreen_reply(page, false);
+            }
+            if let PageEvent::Window { window, .. } = e
+                && self.s.procs.window_tab(window).is_none()
+            {
+                self.s.procs.window_closed(window);
             }
             return;
         };
@@ -1617,60 +1628,8 @@ impl App {
                 let c = win.layout.content;
                 win.damage(rsm_gfx::Rect::new(c.x, c.bottom() - 30.0, c.w, 30.0));
             }
-            PageEvent::Navigate { nav, .. } => {
-                // Solo GET y POST con los tipos de un formulario: el renderer no elige otra cosa.
-                let Some((method, ct, body)) = crate::host::broker::form_navigation(&nav.method, nav.content_type.as_deref(), nav.body.clone()) else {
-                    return;
-                };
-                let mut r = Request::navigate(nav.url.clone());
-                // `form-action` del documento en cada redireccion del envio (ver `PageNavigation`).
-                r.redirect_check = nav.form_check.clone();
-                r.initiator = Some(nav.initiator.clone());
-                (r.referrer, r.referrer_policy) = (Some(nav.referrer.clone()), nav.referrer_policy);
-                r.user_activated = nav.user_gesture;
-                // Una pulsacion vale para una sola navegacion con gesto, como en Chrome (el proceso
-                // navegador da por buena cualquiera en los segundos siguientes): las demas de la
-                // misma pulsacion, aunque abran otras pestanas, son de la pagina.
-                let src = &mut self.windows[w].tabs[t];
-                let (src_id, src_seq) = (src.id, src.input_seq);
-                let gesture = nav.user_gesture && src.download_gesture != Some(src.input_seq);
-                if gesture {
-                    src.download_gesture = Some(src.input_seq);
-                }
-                // Como las de sus marcos: la pagina pide desde la red de donde vino.
-                r.initiator_address_space = self.windows[w].tabs[t].address_space;
-                r.method = method;
-                if let Some(b) = body {
-                    r.body = rsm_net::Body::from(b);
-                }
-                if let Some(ct) = &ct {
-                    r.headers.set("content-type", ct);
-                }
-                use rsm_protocol::Disposition as D;
-                self.s.next_nav_gesture = Some(gesture);
-                // Sin ninguna pulsacion en la pagina no hay a cual atribuirlo.
-                self.s.next_nav_click = (src_seq > 0).then_some((src_id, src_seq));
-                match nav.disposition {
-                    D::CurrentTab => {
-                        self.navigate(w, t, nav.url.clone(), Transition::Link, Some(r));
-                        if let Some(n) = self.windows[w].tabs[t].nav.as_mut() {
-                            n.replace = nav.replace;
-                        }
-                    }
-                    D::NewForegroundTab | D::NewBackgroundTab => {
-                        let nt = self.new_tab(w, t + 1, nav.disposition == D::NewForegroundTab);
-                        self.navigate(w, nt, nav.url.clone(), Transition::Link, Some(r));
-                    }
-                    D::NewWindow | D::NewPopup => {
-                        if let Some(nw) = self.create_window(el, incog) {
-                            let nt = self.new_tab(nw, 0, true);
-                            self.navigate(nw, nt, nav.url.clone(), Transition::Link, Some(r));
-                        }
-                    }
-                }
-                self.s.next_nav_gesture = None;
-                self.s.next_nav_click = None;
-            }
+            PageEvent::Navigate { nav, .. } => self.page_navigate(el, (w, t), *nav, None),
+            PageEvent::Window { .. } | PageEvent::CloseWindow { .. } | PageEvent::FocusWindow { .. } => self.script_window_event(el, (w, t), e),
             PageEvent::PopupBlocked { url, .. } => {
                 self.windows[w].tabs[t].opener_popup_blocked = Some(url);
                 self.windows[w].damage_strip();

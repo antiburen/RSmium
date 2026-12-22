@@ -440,6 +440,58 @@ pub enum WindowRef {
     /// Marco de otra ventana por su nombre o su posicion (`w.frames[x]`). Existe o no segun el
     /// arbol en el momento de usarla.
     Named(NamedBase, FrameSel),
+    /// La que abrio la ventana de este documento.
+    Opener,
+    /// La que este documento abrio, por la clave que eligio.
+    Popup(u32),
+    /// Otra ventana, por el identificador que le dio el navegador.
+    Window(u32),
+}
+
+/// Tamano y sitio que pide `window.open` para una ventana emergente, en px CSS.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PopupFeatures {
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub left: Option<i32>,
+    pub top: Option<i32>,
+}
+
+/// Lo que un documento pide hacer con las ventanas que abre o que lo abrieron
+/// ([`Host::window_op`]); el navegador decide.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WindowOp {
+    /// `window.open`: `key` nombra despues la ventana ([`WindowRef::Popup`]); `user_gesture`,
+    /// como lo ve la pagina.
+    Open {
+        key: u32,
+        url: String,
+        name: String,
+        features: Option<PopupFeatures>,
+        noopener: bool,
+        noreferrer: bool,
+        user_gesture: bool,
+    },
+    /// `close()` de la propia ventana (`None`) o de otra.
+    Close(Option<WindowRef>),
+    Focus(WindowRef),
+    /// `window.opener = null`.
+    Disown,
+}
+
+/// Lo que el navegador dice de la ventana del documento y de las que conoce
+/// ([`crate::Window::window_state`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WindowState {
+    /// `unblocked`: abrir ventanas no pide una pulsacion (solo en pruebas).
+    Context {
+        opener: bool,
+        script_opened: bool,
+        name: String,
+        popups_blocked: bool,
+        unblocked: bool,
+    },
+    Closed(WindowRef),
 }
 
 /// Nombres de los marcos que hay en las ventanas ajenas que este documento puede tocar, en el
@@ -889,6 +941,10 @@ pub trait Host {
     /// `ports` son los puertos que lleva: (identificador, el de su otro extremo).
     fn post_message(&mut self, target: WindowRef, target_origin: &str, data: Vec<u8>, ports: Vec<(u64, u64)>) {
         let _ = (target, target_origin, data, ports);
+    }
+    /// Abrir, cerrar o enfocar una ventana.
+    fn window_op(&mut self, op: WindowOp) {
+        let _ = op;
     }
     /// Mensaje para el puerto `port`, que esta en otra ventana.
     fn port_message(&mut self, port: u64, data: Vec<u8>, ports: Vec<(u64, u64)>) {
