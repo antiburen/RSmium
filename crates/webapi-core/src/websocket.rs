@@ -302,6 +302,7 @@ pub fn on_notice(cx: &Cx, rt: &mut Runtime, id: WsId, n: WsNotice) -> Res<()> {
 fn send(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let d = this_ws(cx, rt, call)?;
     need(cx, rt, call, 1, "send")?;
+    data::reject_shared(cx, rt, call.arg(0), "Failed to execute 'send' on 'WebSocket'")?;
     let (ready, id) = with_ws(cx, d, |w| (w.ready, w.id)).unwrap_or((3, None));
     if ready == 0 {
         return Err(dom_err(cx, rt, "InvalidStateError", "Still in CONNECTING state."));

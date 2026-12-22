@@ -209,6 +209,8 @@ pub struct FrameRequest {
     pub no_scrollbars: bool,
     /// `marginwidth` y `marginheight`: margenes del `body` del documento del marco, en px CSS.
     pub margin: (Option<u32>, Option<u32>),
+    /// Atributo `allow` de un `<iframe>` (Permissions Policy), recortado a 4096 bytes.
+    pub allow: String,
 }
 
 /// Lo que el anfitrion decidio de la pagina cuando es un marco dentro de otra.
@@ -729,6 +731,8 @@ pub struct ScriptOptions {
     pub time_origin_ms: f64,
     /// Tiempos de la peticion del documento, contados desde `time_origin_ms`.
     pub navigation: rsm_webapi::NavigationTiming,
+    /// `crossOriginIsolated` (lo decide el anfitrion): tambien da a los relojes su resolucion.
+    pub cross_origin_isolated: bool,
     /// Cambios de hora de la zona del usuario, por orden. Vacia: UTC.
     pub time_zone: Vec<TimeChange>,
     /// Presupuesto de workers y lienzos, comun a los documentos de una pagina y sus marcos.

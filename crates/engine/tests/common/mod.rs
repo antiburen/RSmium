@@ -454,6 +454,7 @@ impl Test {
             budget_clock: Some(|| rsm_sys::process::current_thread_cpu_time().ok()),
             time_origin_ms: 1_700_000_000_000.0,
             navigation: Default::default(),
+            cross_origin_isolated: false,
             budget: Default::default(),
             canvas_noise: true,
             pdf_viewer: true,

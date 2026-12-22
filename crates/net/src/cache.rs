@@ -183,9 +183,11 @@ impl CachedResponse {
     }
 }
 
-/// Clave: particion (sitio de nivel superior) + URL sin fragmento.
-pub fn cache_key(partition: &str, url: &str) -> String {
-    format!("{partition} {url}")
+/// Clave: particion (sitio de nivel superior) + URL sin fragmento; las peticiones sin credenciales
+/// van aparte (`-` delante), como `SplitCacheByIncludeCredentials` de Chrome: una respuesta
+/// personalizada con cookies nunca llega a quien pidio sin ellas (COEP `credentialless`).
+pub fn cache_key(partition: &str, url: &str, credentials: bool) -> String {
+    if credentials { format!("{partition} {url}") } else { format!("-{partition} {url}") }
 }
 
 /// Cabeceras de la peticion seleccionadas por `Vary`. `None` si Vary es `*`.

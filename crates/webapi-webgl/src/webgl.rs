@@ -664,10 +664,11 @@ fn obj_id(cx: &Cx, d: u64, a: ObjArg) -> Option<u32> {
     }
 }
 
-/// Bytes de un `ArrayBuffer` o una vista, con su clase.
+/// Bytes de un `ArrayBuffer`, `SharedArrayBuffer` o una vista, con su clase (todo WebGL admite
+/// memoria compartida, `[AllowShared]`: se copia).
 fn view_bytes(rt: &Runtime, v: Value) -> Option<(&'static str, Vec<u8>)> {
     let ty = rt.typed_array_type(v).unwrap_or("ArrayBuffer");
-    rt.buffer_bytes(v).map(|b| (ty, b.to_vec()))
+    rt.allow_shared_bytes(v).map(|b| (ty, b.into_owned()))
 }
 
 /// Lista de numeros de un typed array del tipo dado o de una secuencia.
@@ -676,7 +677,7 @@ fn number_list(cx: &Cx, rt: &mut Runtime, v: Value, float: bool, what: &str) -> 
     if let Some(t) = rt.typed_array_type(v)
         && t == want
     {
-        let b = rt.buffer_bytes(v).unwrap_or(&[]);
+        let b = rt.allow_shared_bytes(v).unwrap_or_default();
         return Ok(b.as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes(*c)).collect());
     }
     if rt.is_array_value(v) || (v.is_object() && rt.typed_array_type(v).is_some()) {
@@ -1073,7 +1074,7 @@ fn read_pixels(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         lose(cx, rt, d, false);
         return UNDEF;
     }
-    let len = rt.buffer_bytes(dst).map_or(0, |b| b.len());
+    let len = rt.allow_shared_len(dst).unwrap_or(0);
     if len < need {
         with(cx, d, |g| g.set_error(GlError::InvalidOperation));
         return UNDEF;
@@ -1096,11 +1097,9 @@ fn read_pixels(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     {
         crate::canvas_style::perturb(&mut rows, key, x, y, w as u32);
     }
-    if let Some(out) = rt.buffer_bytes_mut(dst) {
-        for r in 0..h as usize {
-            let s = &rows[r * row..(r + 1) * row];
-            out[r * stride..r * stride + row].copy_from_slice(s);
-        }
+    // Fila a fila: el hueco entre filas (`PACK_ALIGNMENT`) no se toca.
+    for r in 0..h as usize {
+        rt.allow_shared_write(dst, r * stride, &rows[r * row..(r + 1) * row]);
     }
     UNDEF
 }

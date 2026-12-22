@@ -83,7 +83,8 @@ No soportado o pendiente:
   y variantes de colación; fuera de latín, griego y cirílico se ordena por punto de código. `Segmenter` no usa diccionarios
   (chino, japonés, tailandés). Zonas: la local, UTC, desplazamientos fijos y unas sesenta zonas IANA cuya regla actual se
   aplica a cualquier fecha; las demás dan RangeError. Sin las mayúsculas propias del turco, azerí y lituano.
-- `SharedArrayBuffer`, `Atomics` y `ShadowRealm`. `FinalizationRegistry` limpia en una microtarea tras la recolección. Con varios realms: el prototipo de generadores
+- `ShadowRealm` y `Atomics.waitAsync`; `SharedArrayBuffer` crecible (`growable` siempre `false`). `SharedArrayBuffer`
+  solo existe si el anfitrion lo publica (`crossOriginIsolated`, como Chrome); `Atomics` siempre. `FinalizationRegistry` limpia en una microtarea tras la recolección. Con varios realms: el prototipo de generadores
   y funciones cuando `prototype` no es un objeto, y el realm de algunos errores de constructores derivados.
 - Casi todo lo posterior a ES2023: ayudantes de iteradores, operaciones de conjuntos, buffers redimensionables, `Temporal`.
 - RegExp: cadenas multicarácter en clases `v` y propiedades de secuencias (`RGI_Emoji`...).

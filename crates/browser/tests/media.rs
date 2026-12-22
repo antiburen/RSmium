@@ -1065,7 +1065,8 @@ fn hevc_through_media_source(incognito: bool) {
     let names = |r: &Run, incognito| r.p.media.renderer_formats(incognito).map(|f| f.names().to_vec());
     let _ = names(&r, true);
     let end = Instant::now() + Duration::from_secs(120);
-    while !r.p.gpu_incognito.decided() && Instant::now() < end {
+    while !(r.p.gpu.decided() && r.p.gpu_incognito.decided()) {
+        assert!(Instant::now() < end, "GPU sin decidir: {:?} y {:?}", r.p.gpu.status(), r.p.gpu_incognito.status());
         r.pump(Duration::from_millis(20));
     }
     assert_eq!(names(&r, true), names(&r, false));

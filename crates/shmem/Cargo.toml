@@ -1,0 +1,12 @@
+[package]
+name = "rsm-shmem"
+description = "Memoria compartida entre hilos en Rust seguro: SharedArrayBuffer y memorias compartidas de WebAssembly"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

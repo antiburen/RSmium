@@ -25,7 +25,6 @@ mod reflect;
 mod regexp;
 mod string;
 pub(crate) mod symbol;
-mod typed;
 
 impl Runtime {
     /// Funcion nativa con selector y dato asociado.
@@ -207,7 +206,7 @@ pub(crate) fn init(rt: &mut Runtime) {
     promise::init(rt);
     proxy::init(rt);
     reflect::init(rt);
-    typed::init(rt);
+    crate::buffers::init(rt);
     global::init(rt);
     crate::intl::init(rt);
 }

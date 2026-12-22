@@ -6,8 +6,8 @@ messaging and the installation of a window's global object (`global.rs`). Split 
 (docs/CRATE-SPLIT.md); embedders keep using the `rsm-webapi` facade.
 
 ## Allowed dependencies
-`rsm-url`, `rsm-dom`, `rsm-html`, `rsm-css`, `rsm-js`, `rsm-idb`, `rsm-crypto`, `rsm-webapi-host`, `rsm-strings`
-(validation messages in the interface language).
+`rsm-url`, `rsm-dom`, `rsm-html`, `rsm-css`, `rsm-js`, `rsm-idb`, `rsm-crypto`, `rsm-shmem`, `rsm-webapi-host`,
+`rsm-strings` (validation messages in the interface language).
 
 ## Public interface
 Re-exported by `rsm-webapi`. Whatever is marked `#[doc(hidden)]` is internal to rsm-webapi (used by the areas and the
@@ -15,7 +15,8 @@ facade).
 
 ## Security invariants
 - Scripts are hostile: limits in `src/limits.rs`; CSP in `src/csp.rs`; structured cloning that
-  validates what it receives in `src/message.rs`.
+  validates what it receives in `src/message.rs`. `SharedArrayBuffer` and WebAssembly objects only travel within
+  the agent cluster (the window and its dedicated workers): `message.rs` (another process, disk) rejects them.
 - The areas (WebGL, 2D canvas, IndexedDB, media, WebCrypto) keep their state in `ObjData::Area`, which can only be read with its
   exact type (`ObjData::area::<T>`), giving the same error as before if it is not. The core calls them through the
   table in `src/areas.rs`, which is set only once when the first window is created and is not reachable from

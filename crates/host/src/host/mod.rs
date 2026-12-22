@@ -15,6 +15,7 @@ pub use crate::graphics::gpu;
 use crate::graphics::{vsync, webgl};
 pub mod fonts;
 mod idb;
+pub mod isolation;
 mod storage_out;
 use crate::keepalive;
 use crate::network::sockets;
@@ -149,6 +150,8 @@ pub struct SiteKey {
     /// no comparte proceso con sus propias pestanas ni con el mismo incrustado en otra parte:
     /// su almacenamiento esta particionado y su memoria tambien debe estarlo.
     pub within: Option<String>,
+    /// Documento de un grupo aislado ([`isolation`]): por origen y aparte de los que no lo son.
+    pub isolated: bool,
 }
 
 impl SiteKey {
@@ -161,7 +164,7 @@ impl SiteKey {
         } else {
             site.serialize()
         };
-        SiteKey { site: s, incognito, within: None }
+        SiteKey { site: s, incognito, within: None, isolated: false }
     }
 
     /// Proceso del visor de PDF: uno por sitio del PDF, sitio de nivel superior y perfil, aparte
@@ -169,7 +172,7 @@ impl SiteKey {
     /// incruste la misma pagina: un PDF hostil no debe convivir con el extracto del banco.
     pub fn for_pdf(pdf: &Url, top: &Site, incognito: bool) -> SiteKey {
         let k = SiteKey::for_url(pdf, incognito);
-        SiteKey { site: format!("{PDF_SITE}{}", k.site), incognito, within: Some(top.serialize()) }
+        SiteKey { site: format!("{PDF_SITE}{}", k.site), within: Some(top.serialize()), ..k }
     }
 
     /// Si es la clave de un proceso del visor de PDF.
@@ -1105,7 +1108,9 @@ impl Processes {
         let url = head.url.clone();
         let origin = if pdf { Origin::new_opaque() } else { url.origin() };
         let secure = url.origin().is_potentially_trustworthy();
-        p.ctx = Some(DocContext { top_site: Site::from_url(&url), top_origin: url.origin(), origin, address_space: head.address_space, url });
+        // El visor de PDF no ejecuta scripts: nunca aislado.
+        let isolation = if pdf { Default::default() } else { isolation::Isolation::top(&head.url, &head.headers) };
+        p.ctx = Some(DocContext { top_site: Site::from_url(&url), top_origin: url.origin(), origin, address_space: head.address_space, url, isolation });
         let response = broker::to_document_head(head);
         // Antes del documento, lo que sus scripts pueden usar con respuesta inmediata.
         let p = self.pages.get(&page)?;
@@ -1829,8 +1834,8 @@ impl Processes {
             }
         }
         match m {
-            B::FrameNavigate { frame, url, srcdoc, name, sandbox, referrer_policy, look, .. } => {
-                return self.on_frame_navigate(page, frame, &url, srcdoc, (name, look), sandbox, referrer_policy);
+            B::FrameNavigate { frame, url, srcdoc, name, sandbox, referrer_policy, look, allow, .. } => {
+                return self.on_frame_navigate(page, frame, &url, srcdoc, (name, look, allow), sandbox, referrer_policy);
             }
             B::FrameDetach { frame, .. } => return self.on_frame_detach(page, frame, out),
             B::FramePlacements { frames, .. } => return self.on_placements(page, frames, out),
