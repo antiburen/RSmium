@@ -25,7 +25,7 @@ impl Env {
     fn setup(&self, faults: Faults) -> Setup {
         let key = sys::ec_generate(Curve::P256).unwrap();
         let cert = self.ca.issue(&key, &["prueba.test"], NOW - 86_400, NOW + 30 * 86_400);
-        Setup { chain: vec![cert], key, suite: CipherSuite::AES_128_GCM_SHA256, alpn: vec![b"h2".to_vec(), b"http/1.1".to_vec()], faults }
+        Setup { chain: vec![cert], key, suite: CipherSuite::AES_128_GCM_SHA256, alpn: vec![b"h2".to_vec(), b"http/1.1".to_vec()], faults, http_reply: None }
     }
 
     fn config(&self) -> ClientConfig {

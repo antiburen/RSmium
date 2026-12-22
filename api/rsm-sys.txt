@@ -948,8 +948,11 @@ tls: TlsError::Expired(Option<Box<CertificateInfo>>), NameMismatch(Option<Box<Ce
 tls: TlsVersion::Other(u32)
 tls: TlsVersion::Tls12
 tls: TlsVersion::Tls13
+tls: const MAX_CERT_DER: usize
+tls: const MAX_CHAIN: usize
 tls: enum TlsError
 tls: enum TlsVersion
+tls: fn verify_chain(server_name: &str, chain: &[Vec<u8>]) -> Result<(Vec<CertificateInfo>, bool), TlsError>
 tls: struct CertificateInfo
 tls: struct ConnectionInfo
 tls: struct TlsStream<S>

@@ -6,7 +6,8 @@ that only speak TLS 1.2). It does not do I/O by itself: `Client` takes bytes and
 to a blocking transport.
 
 ## Allowed dependencies
-`rsm-crypto`. In tests, `rsm-sys` (ECDSA signing and P-256 keys for the test server).
+`rsm-crypto`. `rsm-sys` only in tests and with the `pruebas` feature (ECDSA signing and P-256 keys for the test server,
+which `rsm-net` uses in its tests; never in the binary).
 
 ## Public interface
 - `Client`: the connection without I/O (`new`, `receive`, `take_output`, `read`, `write`, `close`, `info`).

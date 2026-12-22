@@ -1,4 +1,5 @@
-//! Servidor TLS 1.3 minimo, solo para las pruebas y solo en 127.0.0.1: un hilo por conexion, una
+//! Servidor TLS 1.3 minimo, solo para las pruebas (de este crate y, con la caracteristica `pruebas`,
+//! de `rsm-net`) y solo en 127.0.0.1: un hilo por conexion, una
 //! conexion por servidor. Usa las mismas piezas que el cliente (registros, programa de claves,
 //! lectura del ClientHello) y puede portarse mal a proposito ([`Faults`]) para probar que el
 //! cliente se defiende. Certificados ECDSA P-256 emitidos aqui mismo por una CA de prueba.
@@ -21,7 +22,7 @@ use rsm_sys::crypto::keys::{self as sys, Curve, EcPrivate};
 
 /// Plazo de seguridad de los sockets de prueba: solo evita que una prueba rota se cuelgue; ninguna
 /// prueba depende de el.
-pub(crate) const SAFETY_TIMEOUT: Duration = Duration::from_secs(60);
+pub const SAFETY_TIMEOUT: Duration = Duration::from_secs(60);
 
 const OID_EC_KEY: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01];
 const OID_P256: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07];
@@ -73,21 +74,21 @@ fn ecdsa_der(key: &EcPrivate, msg: &[u8]) -> Vec<u8> {
 }
 
 /// CA de prueba.
-pub(crate) struct Ca {
+pub struct Ca {
     key: EcPrivate,
 }
 
 impl Ca {
-    pub(crate) fn new() -> Ca {
+    pub fn new() -> Ca {
         Ca { key: sys::ec_generate(Curve::P256).unwrap() }
     }
 
-    pub(crate) fn public(&self) -> PublicKey {
+    pub fn public(&self) -> PublicKey {
         PublicKey::from_spki(&spki(&self.key)).unwrap()
     }
 
     /// Hoja para `dns` firmada por la CA, valida entre `from` y `to` (segundos Unix).
-    pub(crate) fn issue(&self, leaf: &EcPrivate, dns: &[&str], from: i64, to: i64) -> Vec<u8> {
+    pub fn issue(&self, leaf: &EcPrivate, dns: &[&str], from: i64, to: i64) -> Vec<u8> {
         let mut t = Vec::new();
         tlv(der::CTX0, &wrap(der::INTEGER, &[2]), &mut t);
         tlv(der::INTEGER, &[0x10], &mut t);
@@ -100,7 +101,12 @@ impl Ca {
         t.extend_from_slice(&spki(leaf));
         let mut names = Vec::new();
         for d in dns {
-            tlv(0x82, d.as_bytes(), &mut names);
+            // Una IP literal va como `iPAddress`; lo demas como `dNSName`.
+            match d.parse::<std::net::IpAddr>() {
+                Ok(std::net::IpAddr::V4(a)) => tlv(0x87, &a.octets(), &mut names),
+                Ok(std::net::IpAddr::V6(a)) => tlv(0x87, &a.octets(), &mut names),
+                Err(_) => tlv(0x82, d.as_bytes(), &mut names),
+            }
         }
         let mut e = wrap(der::OID, OID_SAN);
         tlv(der::OCTET_STRING, &wrap(der::SEQUENCE, &names), &mut e);
@@ -113,8 +119,14 @@ impl Ca {
     }
 }
 
+impl Default for Ca {
+    fn default() -> Ca {
+        Ca::new()
+    }
+}
+
 /// Verificador de prueba: la hoja firmada por la CA de prueba y las comprobaciones de Chrome.
-pub(crate) struct CaVerifier(pub PublicKey);
+pub struct CaVerifier(pub PublicKey);
 
 impl CertVerifier for CaVerifier {
     fn verify(&self, server_name: &str, chain: &[Vec<u8>], now: i64) -> Result<VerifiedChain, CertError> {
@@ -129,7 +141,7 @@ impl CertVerifier for CaVerifier {
 
 /// Comportamientos incorrectos a proposito.
 #[derive(Clone, Default)]
-pub(crate) struct Faults {
+pub struct Faults {
     /// Pide otro grupo con un HelloRetryRequest.
     pub retry_group: Option<u16>,
     /// Un segundo HelloRetryRequest.
@@ -154,34 +166,44 @@ pub(crate) struct Faults {
     pub late_ccs: bool,
     /// Cierra el socket tras el ServerHello sin enviar nada mas.
     pub close_after_hello: bool,
+    /// Contesta al ClientHello con esta alerta (sin cifrar) en lugar de un ServerHello.
+    pub alert_instead_of_hello: Option<u8>,
 }
 
-pub(crate) struct Setup {
+pub struct Setup {
     pub chain: Vec<Vec<u8>>,
     pub key: EcPrivate,
     pub suite: CipherSuite,
     /// Protocolos ALPN que acepta, en su orden.
     pub alpn: Vec<Vec<u8>>,
     pub faults: Faults,
+    /// Con `Some`, los datos de aplicacion se contestan con estos bytes (una respuesta HTTP) en
+    /// lugar del eco, y el cierre del socket sin `close_notify` termina bien.
+    pub http_reply: Option<Vec<u8>>,
 }
 
 /// Resultado del servidor: los datos de aplicacion que recibio (cada mensaje se devolvio con `eco:`
 /// delante).
-pub(crate) type Outcome = Result<Vec<u8>, String>;
+pub type Outcome = Result<Vec<u8>, String>;
 
 /// Arranca un servidor en 127.0.0.1 en un puerto libre que atiende una conexion.
-pub(crate) fn spawn(setup: Setup) -> (SocketAddr, JoinHandle<Outcome>) {
+pub fn spawn(setup: Setup) -> (SocketAddr, JoinHandle<Outcome>) {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = l.local_addr().unwrap();
     let h = std::thread::spawn(move || {
         let (s, _) = l.accept().map_err(|e| e.to_string())?;
-        s.set_read_timeout(Some(SAFETY_TIMEOUT)).map_err(|e| e.to_string())?;
-        Conn { s, d: Deframer::default(), read: None, write: None, byte_by_byte: setup.faults.byte_by_byte }.serve(&setup)
+        serve(s, &setup)
     });
     (addr, h)
 }
 
-pub(crate) fn connect(addr: SocketAddr) -> TcpStream {
+/// Atiende una conexion ya aceptada.
+pub fn serve(s: TcpStream, setup: &Setup) -> Outcome {
+    s.set_read_timeout(Some(SAFETY_TIMEOUT)).map_err(|e| e.to_string())?;
+    Conn { s, d: Deframer::default(), read: None, write: None, byte_by_byte: setup.faults.byte_by_byte }.serve(setup)
+}
+
+pub fn connect(addr: SocketAddr) -> TcpStream {
     let s = TcpStream::connect(addr).unwrap();
     s.set_read_timeout(Some(SAFETY_TIMEOUT)).unwrap();
     s
@@ -255,6 +277,12 @@ impl Conn {
         let mut offer = Offer::parse(&ch).ok_or("ClientHello")?;
         let mut transcript = Transcript::new();
         let (aead, hash) = st.suite.params().unwrap();
+        if let Some(a) = f.alert_instead_of_hello {
+            let mut out = Vec::new();
+            record::plaintext(record::ALERT, 3, &[2, a], &mut out);
+            self.send(&out)?;
+            return Ok(Vec::new());
+        }
         if let Some(downgrade) = f.tls12 {
             let mut random = [7u8; 32];
             if downgrade {
@@ -458,12 +486,18 @@ impl Conn {
         // Eco hasta el close_notify del cliente.
         let mut got = Vec::new();
         loop {
-            let (ty, body) = self.record()?;
+            let (ty, body) = match self.record() {
+                Ok(r) => r,
+                Err(m) if m == "eof" && st.http_reply.is_some() => return Ok(got),
+                Err(m) => return Err(m),
+            };
             match ty {
                 record::APPLICATION_DATA => {
                     got.extend_from_slice(&body);
-                    let mut reply = b"eco:".to_vec();
-                    reply.extend_from_slice(&body);
+                    let reply = match &st.http_reply {
+                        Some(r) => r.clone(),
+                        None => [&b"eco:"[..], &body].concat(),
+                    };
                     for c in reply.chunks(record::MAX_PLAINTEXT) {
                         self.seal(record::APPLICATION_DATA, c)?;
                     }

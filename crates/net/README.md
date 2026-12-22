@@ -4,7 +4,8 @@ The browser's networking: HTTP/1.1 and HTTP/2 over TLS, cookies, cache, HSTS, CO
 privacy policy.
 
 ## Allowed dependencies
-`rsm-sys` (TLS sockets), `rsm-codec` (decompression), `rsm-url`.
+`rsm-sys` (Schannel TLS and the Windows certificate chain), `rsm-codec` (decompression), `rsm-url`, `rsm-tls` (our
+own TLS 1.3 client, behind `Config::own_tls13`, off by default).
 
 ## Public interface
 - `Client` (with `Config` and `Proxy`), `Request`, `Client::fetch` and the `Event`s of each `Fetch`.
@@ -14,13 +15,17 @@ privacy policy.
 ## Security invariants
 - It only makes the requests the embedder asks for; HTTPS first, HSTS, mixed content blocked.
 - Third-party cookies blocked; local network protection based on the resolved IP, not on the name.
+- `Config::own_tls13` (experimental, off): TLS 1.3 with `rsm-tls`, certificates checked with the Windows chain plus
+  Chrome's leaf checks; falls back to Schannel only when the server speaks TLS 1.2 (`Tls12Only` or a `protocol_version`
+  alert), never after a certificate error or a downgrade sentinel.
 - Certificate validation is never disabled. Responses and frames are hostile: limits on
   headers, bodies, HTTP/2 windows and WebSocket messages.
 
 ## How to test
 `cargo test -p rsm-net`. The tests use servers on 127.0.0.1 (`tests/local.rs`); `tests/internet.rs`
-goes out to the network. Smoke: `-p rsm-net --test local`.
+goes out to the network. `tests/tls_propio.rs` and `tests/tls_propio_windows.rs` run our own TLS against the hostile
+test server of `rsm-tls` on 127.0.0.1. Smoke: `-p rsm-net --test local`.
 
 ## Key files
-`src/fetch.rs`, `src/h1.rs`, `src/h2/`, `src/cookies.rs`, `src/cache.rs`, `src/policy.rs`, `src/ws.rs`,
+`src/fetch.rs`, `src/tls.rs`, `src/h1.rs`, `src/h2/`, `src/cookies.rs`, `src/cache.rs`, `src/policy.rs`, `src/ws.rs`,
 `src/wsframe.rs`.

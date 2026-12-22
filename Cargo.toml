@@ -58,6 +58,7 @@ rsm-idb = { path = "crates/idb" }
 rsm-wasm = { path = "crates/wasm" }
 rsm-webapi-wasm = { path = "crates/webapi-wasm" }
 rsm-crypto = { path = "crates/crypto" }
+rsm-tls = { path = "crates/tls" }
 rsm-cache-wire = { path = "crates/cache-wire" }
 rsm-cache = { path = "crates/cache" }
 

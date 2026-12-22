@@ -22,6 +22,9 @@ Alert:: const UNSUPPORTED_CERTIFICATE: Alert = Alert(43)
 Alert:: const UNSUPPORTED_EXTENSION: Alert = Alert(110)
 Alert:: const USER_CANCELED: Alert = Alert(90)
 Alert:: fn name(self) -> &'static str
+Ca:: fn issue(&self, leaf: &EcPrivate, dns: &[&str], from: i64, to: i64) -> Vec<u8>
+Ca:: fn new() -> Ca
+Ca:: fn public(&self) -> PublicKey
 CertError:: fn alert(self) -> Alert
 CipherSuite:: const AES_128_GCM_SHA256: CipherSuite = CipherSuite(0x1301)
 CipherSuite:: const AES_256_GCM_SHA384: CipherSuite = CipherSuite(0x1302)
@@ -86,10 +89,13 @@ error: struct Alert(pub u8)
 hello: const SIGNATURE_SCHEMES: &[u16]
 hello: struct NamedGroup(pub u16)
 impl Alert
+impl Ca
 impl CertError
+impl CertVerifier for CaVerifier
 impl CipherSuite
 impl Client
 impl ClientConfig
+impl Default for Ca
 impl Error
 impl From<Error> for std::io::Error
 impl NamedGroup
@@ -98,9 +104,27 @@ impl std::error::Error for Error
 impl<S: Read + Write> Read for TlsStream<S>
 impl<S: Read + Write> TlsStream<S>
 impl<S: Read + Write> Write for TlsStream<S>
+mod server
 record: const MAX_CIPHERTEXT: usize
 record: const MAX_PLAINTEXT: usize
 schedule: struct CipherSuite(pub u16)
+server: Faults.alpn_override: Option<Vec<u8>>, pub tls12: Option<bool>, pub byte_by_byte: bool, pub tickets: u32, pub key_updates: u32, pub oversize_record: bool, pub late_ccs: bool, pub close_after_hello: bool, pub alert_instead_of_hello: Option<u8>,
+server: Faults.bad_finished: bool
+server: Faults.bad_signature: bool
+server: Faults.request_cert: bool
+server: Faults.retry_group: Option<u16>
+server: Faults.second_retry: bool
+server: Faults.unoffered_extension: bool
+server: Setup.chain: Vec<Vec<u8>>, pub key: EcPrivate, pub suite: CipherSuite, pub alpn: Vec<Vec<u8>>, pub faults: Faults, pub http_reply: Option<Vec<u8>>,
+server: const SAFETY_TIMEOUT: Duration
+server: fn connect(addr: SocketAddr) -> TcpStream
+server: fn serve(s: TcpStream, setup: &Setup) -> Outcome
+server: fn spawn(setup: Setup) -> (SocketAddr, JoinHandle<Outcome>)
+server: struct Ca
+server: struct CaVerifier(pub PublicKey)
+server: struct Faults
+server: struct Setup
+server: type Outcome = Result<Vec<u8>, String>
 stream: struct TlsStream<S>
 use client::{Client, ClientConfig, ConnectionInfo, KEY_UPDATE_AFTER, MAX_CHAIN, MAX_EMPTY_RECORDS, MAX_HANDSHAKE, MAX_MESSAGE, MAX_NOISE}
 use error::{Alert, CertError, Error}

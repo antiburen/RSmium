@@ -22,8 +22,11 @@ mod verify;
 
 #[cfg(test)]
 mod rfc8448;
-#[cfg(test)]
-mod server;
+/// Servidor TLS 1.3 de pruebas (solo 127.0.0.1). Con la caracteristica `pruebas`, para las pruebas
+/// de `rsm-net`; nunca en el binario.
+#[cfg(any(test, feature = "pruebas"))]
+#[doc(hidden)]
+pub mod server;
 #[cfg(test)]
 mod tests;
 

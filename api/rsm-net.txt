@@ -158,6 +158,7 @@ client: Config.max_idle_connections: usize
 client: Config.max_queued: usize
 client: Config.max_workers: usize
 client: Config.memory_cache_bytes: usize
+client: Config.own_tls13: bool
 client: Config.profile_dir: Option<PathBuf>
 client: Config.proxy: Option<Proxy>
 client: Config.read_timeout: Duration
@@ -457,6 +458,13 @@ timing: const HEADER_ESTIMATE: u64
 timing: const MARKS: usize
 timing: struct BodyTiming
 timing: struct Timing
+tls: TlsProbe.alpn: Option<Vec<u8>>, pub revocation_checked: bool,
+tls: TlsProbe.cipher_suite: String
+tls: TlsProbe.own: bool
+tls: TlsProbe.version: TlsVersion
+tls: fn test_tls_probe(host: &str, port: u16, own: bool, timeout: std::time::Duration) -> Result<TlsProbe, NetError>
+tls: fn test_tls_verifier(v: Option<Arc<dyn CertVerifier>>)
+tls: struct TlsProbe
 use clear::ClearFilter
 use client::{Client, Config, Proxy}
 use client_hints::ClientHints
@@ -470,6 +478,7 @@ use response::{Canceller, ContentRange, Event, Fetch, HttpVersion, ResponseHead,
 use rsm_sys::tls::{CertificateInfo, ConnectionInfo, TlsVersion}
 use schemes::{DataUrl, parse_data_url}
 use timing::{BodyTiming, Timing}
+use tls::{TlsProbe, test_tls_probe, test_tls_verifier}
 use ws::{ MAX_MESSAGE as WS_MAX_MESSAGE, MAX_QUEUED_OUT as WS_MAX_QUEUED_OUT, SendError as WsSendError, WebSocket, WsController, WsEvent, WsRequest, valid_close_code as ws_valid_close_code }
 ws: SendError::Closed
 ws: SendError::Full

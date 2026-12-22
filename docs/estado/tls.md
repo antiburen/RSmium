@@ -1,7 +1,8 @@
 # tls
 
-Cliente TLS 1.3 propio (`rsm-tls`), en Rust seguro sobre `rsm_crypto::prim` y `rsm_crypto::x509`. Todavia no se usa para
-navegar: `rsm-net` sigue con Schannel hasta la fase 3 (detras de un interruptor, con Schannel de respaldo para TLS 1.2).
+Cliente TLS 1.3 propio (`rsm-tls`), en Rust seguro sobre `rsm_crypto::prim` y `rsm_crypto::x509`. No se usa para navegar:
+`rsm-net` lo tiene detras de `Config::own_tls13`, apagado, y nada del navegador lo enciende (fase 3, pendiente de la
+revision de seguridad).
 
 ## Hecho (fase 2)
 - Capa de registros (limites de RFC 8446, relleno, numeros de secuencia sin vuelta), programa de claves, transcript con
@@ -33,3 +34,23 @@ navegar: `rsm-net` sigue con Schannel hasta la fase 3 (detras de un interruptor,
   navegar; el siguiente paso de rendimiento es AES-NI y PCLMULQDQ por `rsm-arch` (B2, despues del lote 5).
 - Siguiente: llevar los modos AES de WebCrypto (`crates/crypto/src/aes.rs`: CTR, CBC, KW) al AES propio para quitar `AesEcb`
   de CNG del todo.
+
+## Fase 3: en `rsm-net` detras de un interruptor apagado
+- `Config::own_tls13` (por defecto `false`): HTTPS y WebSocket negocian con `rsm-tls`. Solo se vuelve a Schannel, en una
+  conexion TCP nueva, si el servidor solo habla TLS 1.2 (`Tls12Only` o alerta `protocol_version`); un error de
+  certificado, una marca de rebaja o cualquier otro fallo es definitivo. Schannel tambien negocia TLS 1.3, asi que forzar
+  la vuelta no rebaja el protocolo por debajo de lo de hoy.
+- Certificados: la cadena de Windows (`rsm_sys::tls::verify_chain`, las mismas reglas y la misma revocacion con fallo suave
+  que con Schannel) y ademas `check_leaf` de Chrome. Los errores salen con el mismo tipo y los datos de la hoja que con
+  Schannel; la informacion de la conexion (version, suite, ALPN, cadena, revocacion) tiene el mismo formato.
+- HTTP/2 funciona sobre el `TlsStream` propio (es `Send`). ClientHello generico, sin imitar a Chrome.
+- Pruebas en 127.0.0.1 (`crates/net/tests/tls_propio*.rs`): peticion completa, errores de certificado tipados (nombre,
+  caducado, CA desconocida con la cadena de Windows), servidores hostiles sin vuelta a Schannel y vuelta solo con TLS 1.2.
+  Contra Internet (`#[ignore]`): cinco sitios con HTTP/2 y un nombre que no coincide (IP literal de un servidor de TLS 1.3).
+- Medida (2026-12-22, 100 dominios publicos muy conocidos, sin Google; un handshake sin HTTP con cada cliente, dos rondas
+  alternando el orden y la mejor de cada uno): 92 con TLS 1.3 propio, 6 de TLS 1.2 que volvieron a Schannel bien, 1 sin DNS
+  para ninguno y 1 fallo solo del propio: un servidor de TLS 1.2 que contesta `handshake_failure` porque no ve ninguna suite
+  de TLS 1.2 en el ClientHello (no hay vuelta a Schannel con esa alerta). ALPN igual en todos (h2 en 88 de 92). Mediana del
+  handshake 244 ms el propio y 213 ms Schannel (p90: 418 y 393 ms).
+- Pendiente de decidir: ese caso de `handshake_failure` (volver tambien con esa alerta antes del ServerHello, u ofrecer suites
+  de TLS 1.2 para que el servidor conteste con un ServerHello de TLS 1.2).

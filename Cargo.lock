@@ -254,6 +254,7 @@ dependencies = [
  "rsm-codec",
  "rsm-net",
  "rsm-sys",
+ "rsm-tls",
  "rsm-url",
 ]
 

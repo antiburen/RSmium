@@ -29,6 +29,7 @@ mod schemes;
 mod store;
 pub mod time;
 pub mod timing;
+mod tls;
 pub mod ws;
 mod wsframe;
 
@@ -46,6 +47,8 @@ pub use response::{Canceller, ContentRange, Event, Fetch, HttpVersion, ResponseH
 pub use rsm_sys::tls::{CertificateInfo, ConnectionInfo, TlsVersion};
 pub use schemes::{DataUrl, parse_data_url};
 pub use timing::{BodyTiming, Timing};
+#[cfg(feature = "pruebas")]
+pub use tls::{TlsProbe, test_tls_probe, test_tls_verifier};
 pub use ws::{
     MAX_MESSAGE as WS_MAX_MESSAGE, MAX_QUEUED_OUT as WS_MAX_QUEUED_OUT, SendError as WsSendError, WebSocket, WsController, WsEvent, WsRequest,
     valid_close_code as ws_valid_close_code,
