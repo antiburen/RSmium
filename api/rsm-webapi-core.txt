@@ -105,7 +105,7 @@ areas: Areas.uadata_register: Register
 areas: Areas.wasm_register: Register
 areas: Areas.webgl_context: fn(&Cx, &mut Runtime, Option<NodeId>, Value, Value, Value, Value, bool) -> HostResult
 areas: Areas.webgl_register: Register
-areas: Areas.webgl_snapshot: fn(&Cx, &mut Runtime, Value) -> Res<Option<crate::Bitmap>>, pub webgl_is_global: fn(&str) -> bool, pub lazy_is_global: fn(&str) -> bool, pub lazy_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub cache_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub cache_relay: fn(&Cx, u32, Vec<u8>), pub cache_relay_gone: fn(&Cx, u32), pub media_element: fn(Cls) -> Cls, pub media_video: fn(Cls) -> Cls, pub media_track_element: fn(Cls) -> Cls, pub media_audio_ctor: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult, pub is_media_source: fn(&ObjData) -> bool, pub cites_node: fn(&ObjData, &dyn Fn(&NodeId) -> bool) -> bool, pub worker_main: fn(crate::worker::Init), pub crypto_key_of: fn(&Cx, &Runtime, Value) -> Option<Arc<rsm_crypto::Key>>, pub crypto_wrap_key: fn(&Cx, &mut Runtime, Arc<rsm_crypto::Key>) -> Res<Value>, pub perf_register: Register, pub perf_register_observers: Register, pub perf_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub perf_request: fn(&Cx, &mut Runtime, crate::host::RequestId, &str, &'static str) -> Res<()>, pub csp_violation: fn(&Cx, &mut Runtime, &str, &str, &str, &str, bool) -> Res<()>, pub fonts_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub audio_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>,
+areas: Areas.webgl_snapshot: fn(&Cx, &mut Runtime, Value) -> Res<Option<crate::Bitmap>>, pub webgl_is_global: fn(&str) -> bool, pub lazy_is_global: fn(&str) -> bool, pub lazy_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub cache_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub cache_relay: fn(&Cx, u32, Vec<u8>), pub cache_relay_gone: fn(&Cx, u32), pub media_element: fn(Cls) -> Cls, pub media_video: fn(Cls) -> Cls, pub media_track_element: fn(Cls) -> Cls, pub media_audio_ctor: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult, pub is_media_source: fn(&ObjData) -> bool, pub cites_node: fn(&ObjData, &dyn Fn(&NodeId) -> bool) -> bool, pub worker_main: fn(crate::worker::Init), pub crypto_key_of: fn(&Cx, &Runtime, Value) -> Option<Arc<rsm_crypto::Key>>, pub crypto_wrap_key: fn(&Cx, &mut Runtime, Arc<rsm_crypto::Key>) -> Res<Value>, pub perf_register: Register, pub perf_register_observers: Register, pub perf_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub perf_request: fn(&Cx, &mut Runtime, crate::host::RequestId, &str, &'static str) -> Res<()>, pub csp_violation: fn(&Cx, &mut Runtime, &str, &str, &str, &str, bool) -> Res<()>, pub cssom_register: Register, pub cssom_install: fn(&mut Runtime) -> Result<(), rsm_js::JsError>, pub style_mixin: fn(Cls) -> Cls, pub sheet_owner_mixin: fn(Cls) -> Cls, pub style_sheets: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult, pub computed_style: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult, pub sheet_id: fn(&Cx, &Runtime, Value) -> Option<u64>, pub constructed_sheet: fn(&ObjData) -> Option<u64>, pub fonts_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub audio_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>,
 areas: IdbState.out: RefCell<Vec<u8>>, pub stream: RefCell<Stream>, pub inbox: RefCell<VecDeque<Item>>, pub queued: Cell<bool>, pub woken: Cell<bool>, pub cleanup: Cell<bool>, pub installed: Cell<bool>, pub busy: Cell<bool>, pub activity: Cell<bool>, pub broken: Cell<bool>,
 areas: Pending.next: u32
 areas: Pending.playing: HashMap<NodeId, Rooted>
@@ -216,15 +216,6 @@ csp: fn check_sample(cx: &Cx, directive: &'static str, blocked: &str, sample: &s
 csp: fn report_raw(cx: &Cx, directive: String, blocked: String, original: String, report_only: bool)
 csp: use rsm_webapi_host::csp::{CONNECT, SCRIPT}
 csp: use rsm_webapi_host::csp::{Disposition, Kind, Policy}
-cssom: SheetData.href: Option<String>
-cssom: SheetData.id: u64
-cssom: SheetData.media: String
-cssom: SheetData.title: Option<String>
-cssom: StyleData::Computed { node: NodeId, pseudo: Option<String> }
-cssom: StyleData::Inline(NodeId)
-cssom: StyleData::Rule { sheet: u64, path: Vec<usize> }
-cssom: enum StyleData
-cssom: struct SheetData
 custom: Arg::Node(NodeId)
 custom: Arg::Null
 custom: Arg::Str(String)
@@ -556,7 +547,6 @@ mod canvas_style
 mod classes
 mod collections
 mod csp
-mod cssom
 mod custom
 mod cx
 mod data
@@ -708,6 +698,7 @@ net: struct NetState
 net: struct RequestData
 net: struct ResponseData
 net: struct XhrData
+node: fn this_node(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Res<NodeId>
 obj: AttrData.local: Atom
 obj: AttrData.namespace: Option<Atom>
 obj: AttrData.owner: Option<NodeId>
@@ -771,9 +762,7 @@ obj: ObjData::Remote(crate::host::WindowRef)
 obj: ObjData::Request(Box<crate::net::RequestData>)
 obj: ObjData::Response(Box<crate::net::ResponseData>)
 obj: ObjData::Selection
-obj: ObjData::Sheet(Box<crate::cssom::SheetData>)
 obj: ObjData::Storage(crate::host::StorageKind)
-obj: ObjData::Style(Box<crate::cssom::StyleData>)
 obj: ObjData::TextCodec(Box<crate::data::CodecData>)
 obj: ObjData::TokenList { el: NodeId, attr: &'static str }
 obj: ObjData::Url(Box<crate::data::UrlData>)
@@ -842,6 +831,7 @@ page: PageState.user_activation: bool
 page: PageState.window_name: String
 page: PageState.ws: crate::websocket::WsState
 page: const ACTIVATION_EXPIRY: std::time::Duration
+page: fn base_url(cx: &Cx) -> Url
 page: fn secure_context(cx: &Cx) -> bool
 page: struct PageState
 range: RangeData.end: (NodeId, u32)
@@ -894,8 +884,12 @@ scripts: fn try_finish_defer(cx: &Cx, rt: &mut Runtime) -> Res<()>
 scripts: fn wasm_allowed(cx: &Cx) -> bool
 scripts: struct Pending
 scripts: struct ScriptState
+shadow: const CONSTRUCTED: u64
 shadow: const MAX_ADOPTED: usize
 shadow: const MAX_CONSTRUCTED_SHEETS: usize
+shadow: fn add_constructed_sheet(cx: &Cx, rt: &mut Runtime, sheet: rsm_css::StyleSheet) -> Res<u64>
+shadow: fn modify_style_sheet(cx: &Cx, id: u64, f: &mut dyn FnMut(&mut rsm_css::StyleSheet)) -> bool
+shadow: fn style_sheet(cx: &Cx, id: u64) -> Option<Rc<rsm_css::StyleSheet>>
 shadow: struct ShadowState
 state: fn element_state(cx: &Cx, node: NodeId) -> StateFlags
 traversal: WalkerData.active: bool
