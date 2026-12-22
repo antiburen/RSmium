@@ -28,6 +28,7 @@ impl Doc {
             body: None,
             cache: CacheMode::Default,
             redirect: RedirectMode::Follow,
+            keepalive: false,
             worker: 0,
         }
     }
@@ -257,7 +258,10 @@ impl Doc {
             self.js(move |w| w.fetch_finished(sid, false));
         }
         self.counts.1 = self.counts.0;
-        self.queue.clear();
+        // Las de `keepalive` que aun esperaban sitio salen ya: si no, se perderian con la cola.
+        for (req, _, csp) in self.queue.drain(..).filter(|q| q.0.keepalive) {
+            host.fetch_keepalive(req, csp.unwrap_or_default());
+        }
         self.buffers.clear();
         self.loading.clear();
         self.view.slots.iter_mut().for_each(|s| s.loading = false);

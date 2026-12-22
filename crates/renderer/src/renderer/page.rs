@@ -150,8 +150,10 @@ struct Services {
     history_length: u32,
     /// Lo que el usuario ya decidio sobre las notificaciones del origen del documento.
     notifications: Option<bool>,
+    /// Bits de [`rsm_protocol::frame_features`] que su politica de permisos concede al documento.
+    features: u32,
     out: VecDeque<Out>,
-    /// Pagina y documento en cuyo nombre se abren los contextos WebGL.
+    /// Pagina y documento en cuyo nombre se abren los contextos WebGL y los dialogos.
     gl: (p::PageId, p::DocumentId),
 }
 
@@ -259,6 +261,17 @@ impl e::ThreadWebGl for ThreadGl {
 }
 
 impl e::ScriptServices for Services {
+    fn fullscreen_allowed(&mut self) -> bool {
+        self.features & p::frame_features::FULLSCREEN != 0
+    }
+    fn dialog(&mut self, kind: e::ScriptDialog<'_>, message: &str) -> Option<String> {
+        let (kind, default) = match kind {
+            e::ScriptDialog::Alert => (p::DialogKind::Alert, ""),
+            e::ScriptDialog::Confirm => (p::DialogKind::Confirm, ""),
+            e::ScriptDialog::Prompt(default) => (p::DialogKind::Prompt, default),
+        };
+        super::dialogs::ask(self.gl.0, self.gl.1, kind, message, default)
+    }
     fn decided_media_formats(&mut self) -> Option<rsm_media::mime::Formats> {
         super::formats::wait_decided()
     }
@@ -415,6 +428,7 @@ fn fetch_request(r: e::FetchRequest) -> FetchRequest {
         },
     );
     req.method = r.method;
+    req.keepalive = r.keepalive;
     req.headers = r.headers;
     req.body = r.body;
     req.cache = match r.cache {
@@ -586,11 +600,6 @@ impl e::Host for Bridge<'_> {
         let cut = |s: &str, max: usize| s.chars().take(max).collect::<String>();
         self.0.console(level, &cut(message, 4096), &cut(source, 1024), line);
     }
-    fn alert(&mut self, message: &str) {
-        // Sin respuesta que esperar: el script ya siguio.
-        let cut: String = message.chars().take(4096).collect();
-        self.0.dialog(p::DialogKind::Alert, &cut, "");
-    }
     fn ws_open(&mut self, socket: u32, url: &str, protocols: &[String]) {
         self.0.ws_open(socket, url, protocols.to_vec());
     }
@@ -682,8 +691,11 @@ impl e::Host for Bridge<'_> {
     fn media_close(&mut self, player: u32) {
         self.0.media_close(player);
     }
-    fn set_fullscreen(&mut self, on: bool) {
-        self.0.set_fullscreen(on);
+    fn fullscreen(&mut self, id: u32, on: bool) {
+        self.0.fullscreen(id, on);
+    }
+    fn frame_fullscreen_exit(&mut self, frame: u32) {
+        self.0.frame_fullscreen_exit(frame);
     }
     fn history_go(&mut self, delta: i32) {
         self.0.history_go(delta);
@@ -705,6 +717,7 @@ impl e::Host for Bridge<'_> {
                 replace: r.replace,
                 look: p::FrameLook { no_scrollbars: r.no_scrollbars, margin: r.margin },
                 allow: r.allow,
+                allowfullscreen: r.allowfullscreen,
             },
         );
     }
@@ -1071,6 +1084,7 @@ impl PageEngine for Engine {
         let script = {
             let mut s = self.services.borrow_mut();
             s.gl = (host.page(), doc);
+            s.features = ctx.as_ref().map_or(0, |c| c.features);
             // Solo pruebas: sonda de aislamiento de los videos (ver `webgl::ENV_PROBE`). No se
             // compila en el binario normal.
             #[cfg(feature = "pruebas")]
@@ -1196,6 +1210,14 @@ impl PageEngine for Engine {
                 }
             }
         }
+        self.after(host);
+    }
+    fn fullscreen_reply(&mut self, host: &mut dyn EngineHost, id: u32, on: bool) {
+        self.page.fullscreen_reply(&mut Bridge(host), id, on);
+        self.after(host);
+    }
+    fn frame_fullscreen(&mut self, host: &mut dyn EngineHost, frame: u32, on: bool) {
+        self.page.frame_fullscreen(&mut Bridge(host), frame, on);
         self.after(host);
     }
     fn permission_reply(&mut self, host: &mut dyn EngineHost, id: p::RequestId, granted: Option<bool>) {

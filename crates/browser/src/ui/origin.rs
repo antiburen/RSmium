@@ -80,17 +80,22 @@ pub(crate) fn share(hosts: [&str; 2], room: f32, width: impl Fn(&str) -> f32) ->
     [0, 1].map(|i| elide_line(hosts[i], |h| width(h) <= budget(i)))
 }
 
-/// Las lineas de `text(origin)`, que empieza por el origen: una si cabe; si ni recortandolo, el
-/// origen en las suyas y el resto del texto debajo.
+/// Las lineas de `text(origin)`: una si cabe; si ni recortandolo, el origen en las suyas, con lo
+/// que la frase dice antes encima y lo de despues debajo.
 pub(crate) fn lines(origin: &str, text: impl Fn(&str) -> String, fits: impl Fn(&str) -> bool) -> Vec<String> {
     let one = text(&elide(origin, |o| fits(&text(o))));
     if fits(&one) {
         return vec![one];
     }
-    let mut lines = break_line(&elide(origin, &fits), &fits);
-    let rest = text("");
-    if !rest.trim().is_empty() {
-        lines.push(rest.trim().to_string());
+    let around = text("\0");
+    let (before, after) = around.split_once('\0').unwrap_or((&around, ""));
+    let mut lines = Vec::new();
+    if !before.trim().is_empty() {
+        lines.extend(break_line(before.trim(), &fits));
+    }
+    lines.extend(break_line(&elide(origin, &fits), &fits));
+    if !after.trim().is_empty() {
+        lines.push(after.trim().to_string());
     }
     lines
 }
@@ -138,5 +143,8 @@ mod tests {
         assert_eq!(lines("https://www.attacker.example", wants, width(20)), ["www.attacker.example", "wants to"]);
         assert_eq!(lines("https://www.attacker.example", wants, width(10)), ["\u{2026}attacker.", "example", "wants to"]);
         assert_eq!(lines("https://www.attacker.example", |o| o.to_string(), width(10)), ["\u{2026}attacker.", "example"]);
+        let at = |o: &str| format!("Page at {o} says");
+        assert_eq!(lines("https://a.example", at, width(40)), ["Page at https://a.example says"]);
+        assert_eq!(lines("https://www.attacker.example", at, width(20)), ["Page at", "www.attacker.example", "says"]);
     }
 }

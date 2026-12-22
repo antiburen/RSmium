@@ -122,7 +122,7 @@ impl Engine<'_> {
     /// `b` es bloque contenedor de la clase que busca la caja fuera de flujo `bx`.
     pub fn contains_oof(&self, b: u32, bx: u32) -> bool {
         // Lo de la capa superior lo contiene siempre el bloque contenedor inicial.
-        if self.t.b(bx).style.top_layer {
+        if self.t.b(bx).style.top_layer > 0 {
             return false;
         }
         let fixed = self.t.b(bx).style.layout.position == Position::Fixed;
@@ -132,7 +132,7 @@ impl Engine<'_> {
     /// Caja en linea de `b` que contiene a `bx`, si la hay. Las cajas en linea nunca contienen
     /// a las fijas.
     fn inline_holder(&self, b: u32, bx: u32) -> Option<u32> {
-        if self.t.b(bx).style.layout.position == Position::Fixed || self.t.b(bx).style.top_layer {
+        if self.t.b(bx).style.layout.position == Position::Fixed || self.t.b(bx).style.top_layer > 0 {
             return None;
         }
         let mut p = self.t.b(bx).parent;

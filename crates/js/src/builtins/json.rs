@@ -2,10 +2,24 @@
 
 use super::*;
 use crate::numconv;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 /// Anidamiento maximo al analizar o serializar.
 const MAX_DEPTH: usize = 2000;
+/// Anidamiento maximo al recorrer el resultado con un `reviver`.
+const MAX_REVIVE: usize = 400;
+
+/// Un valor tal como salio del texto, para el `source` que recibe el `reviver`.
+struct Source {
+    value: Value,
+    start: usize,
+    end: usize,
+    /// Los elementos de un array.
+    elems: Vec<Source>,
+    /// Las propiedades de un objeto; de una clave repetida, la ultima.
+    props: HashMap<PropKey, Source>,
+}
 
 struct Parser<'a> {
     s: View<'a>,
@@ -317,6 +331,93 @@ impl Parser<'_> {
     }
 }
 
+impl Parser<'_> {
+    /// Salta un valor (de un texto ya validado) sin recursion.
+    fn skip_value(&mut self) {
+        let mut depth = 0usize;
+        while let Some(c) = self.s.at(self.i) {
+            match c {
+                34 => {
+                    self.i += 1;
+                    while let Some(c) = self.s.at(self.i)
+                        && c != 34
+                    {
+                        self.i += if c == 92 { 2 } else { 1 };
+                    }
+                }
+                91 | 123 => depth += 1,
+                93 | 125 if depth == 0 => return,
+                93 | 125 => depth -= 1,
+                44 | 58 | 32 | 9 | 10 | 13 if depth == 0 => return,
+                _ => {}
+            }
+            self.i += 1;
+            if depth == 0 && matches!(c, 34 | 93 | 125) {
+                return;
+            }
+        }
+    }
+    /// Donde esta en el texto cada parte de `v`, que es lo que salio de analizarlo. Los valores
+    /// quedan en las raices temporales: el `reviver` puede soltarlos antes de compararlos.
+    fn source(&mut self, rt: &mut Runtime, v: Value, depth: usize, bytes: &mut usize) -> Res<Source> {
+        self.ws();
+        let mut node = Source { value: v, start: self.i, end: self.i, elems: Vec::new(), props: HashMap::new() };
+        if v.as_obj().is_some() || v.as_str().is_some() {
+            rt.keep(v);
+        }
+        *bytes += 2 * std::mem::size_of::<Source>();
+        if rt.heap.bytes.saturating_add(*bytes) > rt.heap.limit {
+            return Err(rt.oom());
+        }
+        rt.work(64)?;
+        let open = self.s.at(self.i);
+        // Una clave repetida puede dejar aqui texto de otro tipo que el valor: se salta.
+        let walk = match v.as_obj() {
+            Some(o) if depth <= MAX_REVIVE => match open {
+                Some(91) => rt.is_array(v)?.then_some(o),
+                Some(123) => (!rt.is_array(v)?).then_some(o),
+                _ => None,
+            },
+            _ => None,
+        };
+        let Some(o) = walk else {
+            self.skip_value();
+            node.end = self.i;
+            return Ok(node);
+        };
+        self.i += 1;
+        loop {
+            self.ws();
+            match self.s.at(self.i) {
+                Some(93 | 125) | None => break,
+                Some(44) => {
+                    self.i += 1;
+                    continue;
+                }
+                _ => {}
+            }
+            if open == Some(91) {
+                let child = rt.heap.elem(o, node.elems.len());
+                let child = if child.is_empty() { Value::UNDEFINED } else { child };
+                let child = self.source(rt, child, depth + 1, bytes)?;
+                node.elems.push(child);
+            } else {
+                let name = self.string(rt)?;
+                let k = rt.key_of_str(name);
+                rt.keep_key(k);
+                self.ws();
+                self.i += 1;
+                let child = rt.get_own(o, k)?.map_or(Value::UNDEFINED, |d| d.value);
+                let child = self.source(rt, child, depth + 1, bytes)?;
+                node.props.insert(k, child);
+            }
+        }
+        self.i += 1;
+        node.end = self.i;
+        Ok(node)
+    }
+}
+
 impl Runtime {
     pub(crate) fn json_parse(&mut self, text: &Str) -> Res<Value> {
         let mut p = Parser { s: text.view(), i: 0, first: Vec::new() };
@@ -339,32 +440,99 @@ fn parse(rt: &mut Runtime, a: Args) -> Res<Value> {
     }
     let root = rt.new_object();
     rt.def(root, atom::EMPTY, v, A_WEC);
-    revive(rt, root, atom::EMPTY, reviver, 0)
+    rt.keep(Value::obj(root));
+    // El texto original solo se busca si el `reviver` puede leer su tercer argumento.
+    let source = if reads_context(rt, reviver)? { Some(Parser { s: text.view(), i: 0, first: Vec::new() }.source(rt, v, 0, &mut 0)?) } else { None };
+    Reviver { text: &text, f: reviver, context: source.is_some() }.revive(rt, root, atom::EMPTY, source.as_ref(), 0)
 }
-fn revive(rt: &mut Runtime, holder: ObjId, key: PropKey, reviver: Value, depth: usize) -> Res<Value> {
-    if depth > 400 {
-        return Err(rt.range_err("JSON nesting is too deep"));
-    }
-    let v = rt.get_o(holder, key)?;
-    if let Some(o) = v.as_obj() {
-        let keys = if rt.is_array(v)? {
-            let n = rt.length_of(o)?;
-            (0..n).map(|i| rt.index_key(i)).collect()
-        } else {
-            rt.enum_keys(o)?
-        };
-        for k in keys {
-            rt.keep_key(k);
-            let nv = revive(rt, o, k, reviver, depth + 1)?;
-            if nv.is_undefined() {
-                rt.delete(o, k)?;
+
+/// Si `f` puede ver un tercer argumento. No puede una funcion del script con dos parametros o
+/// menos, sin resto ni `arguments` (un `eval` directo lo crea): a esa no se le prepara.
+fn reads_context(rt: &mut Runtime, f: Value) -> Res<bool> {
+    let Some(o) = f.as_obj().filter(|&o| rt.heap.func(o).is_some()) else { return Ok(true) };
+    rt.compile_lazy(o)?;
+    Ok(rt.heap.func(o).is_none_or(|d| d.code.nparams > 2 || d.code.flags & (crate::bytecode::flags::HAS_REST | crate::bytecode::flags::HAS_ARGS) != 0))
+}
+
+struct Reviver<'a> {
+    text: &'a Str,
+    f: Value,
+    context: bool,
+}
+
+impl Reviver<'_> {
+    fn revive(&self, rt: &mut Runtime, holder: ObjId, key: PropKey, source: Option<&Source>, depth: usize) -> Res<Value> {
+        if depth > MAX_REVIVE {
+            return Err(rt.range_err("JSON nesting is too deep"));
+        }
+        let v = rt.get_o(holder, key)?;
+        rt.keep(v);
+        // Si el valor ya no es el que salio del texto, no hay `source` ni para el ni para lo que
+        // contiene.
+        let source = source.filter(|s| rt.same_value(s.value, v));
+        let context = if self.context { Some(self.make_context(rt, v, source)) } else { None };
+        if let Some(o) = v.as_obj() {
+            let array = rt.is_array(v)?;
+            let keys = if array {
+                let n = rt.length_of(o)?;
+                (0..n).map(|i| rt.index_key(i)).collect()
             } else {
-                rt.define(o, k, Desc::data(nv, A_WEC))?;
+                rt.enum_keys(o)?
+            };
+            for (i, k) in keys.into_iter().enumerate() {
+                rt.keep_key(k);
+                let child = source.and_then(|s| if array { s.elems.get(i) } else { s.props.get(&k) });
+                let mark = rt.tmp.len();
+                let nv = self.revive(rt, o, k, child, depth + 1)?;
+                rt.tmp.truncate(mark);
+                rt.keep(nv);
+                if nv.is_undefined() {
+                    rt.delete(o, k)?;
+                } else {
+                    rt.define(o, k, Desc::data(nv, A_WEC))?;
+                }
             }
         }
+        let kv = rt.key_value(key);
+        let args = [kv, v, context.unwrap_or(Value::UNDEFINED)];
+        rt.call(self.f, Value::obj(holder), &args[..2 + usize::from(context.is_some())])
     }
-    let kv = rt.key_value(key);
-    rt.call(reviver, Value::obj(holder), &[kv, v])
+    /// El tercer argumento: un objeto, con `source` si `v` es un primitivo tal como se leyo.
+    fn make_context(&self, rt: &mut Runtime, v: Value, source: Option<&Source>) -> Value {
+        let context = rt.new_object();
+        rt.keep(Value::obj(context));
+        if let Some(s) = source
+            && v.as_obj().is_none()
+        {
+            let raw = rt.substr(self.text, s.start, s.end);
+            let k = rt.key("source");
+            rt.def(context, k, raw, A_WEC);
+        }
+        Value::obj(context)
+    }
+}
+
+fn raw_json(rt: &mut Runtime, a: Args) -> Res<Value> {
+    let text = rt.to_str(rt.arg(&a, 0))?;
+    let edge = |i: usize| matches!(text.view().at(i), Some(9 | 10 | 13 | 32));
+    if text.len() == 0 || edge(0) || edge(text.len() - 1) {
+        return Err(rt.err(ErrKind::Syntax, "Invalid value for JSON.rawJSON"));
+    }
+    if matches!(text.view().at(0), Some(91 | 123)) {
+        return Err(rt.err(ErrKind::Syntax, "JSON.rawJSON only accepts primitive values"));
+    }
+    rt.json_parse(&text)?;
+    let o = rt.new_obj_proto(Value::NULL, Kind::RawJson);
+    let raw = rt.new_string(text);
+    let k = rt.key("rawJSON");
+    rt.def(o, k, raw, A_E);
+    rt.heap.obj_mut(o).flags &= !oflags::EXTENSIBLE;
+    Ok(Value::obj(o))
+}
+
+fn is_raw_json(rt: &mut Runtime, a: Args) -> Res<Value> {
+    let raw = rt.arg(&a, 0).as_obj().is_some_and(|o| matches!(rt.heap.obj(o).kind, Kind::RawJson));
+    Ok(Value::boolean(raw))
 }
 
 pub(crate) fn quote(out: &mut StrBuf, s: View<'_>) {
@@ -528,6 +696,16 @@ impl Ser {
         }
         if let Some(o) = v.as_obj() {
             match rt.heap.obj(o).kind {
+                Kind::RawJson => {
+                    // Esta congelado y su texto es un primitivo ya validado.
+                    let k = rt.key("rawJSON");
+                    let raw = rt.get_o(o, k)?;
+                    let raw = rt.to_str(raw)?;
+                    self.out.push_str(&raw);
+                    self.room_now(rt)?;
+                    rt.check_str_len(self.out.len())?;
+                    return Ok(true);
+                }
                 Kind::Prim(p) if p.is_number() => v = Value::number(rt.to_number(v)?),
                 Kind::Prim(p) if p.is_string() => v = rt.to_string(v)?,
                 Kind::Prim(p) if p.as_bool().is_some() || p.is_bigint() => v = p,
@@ -752,6 +930,8 @@ pub(super) fn init(rt: &mut Runtime) {
     let j = rt.new_object();
     rt.method(j, "parse", 2, parse);
     rt.method(j, "stringify", 3, stringify);
+    rt.method(j, "rawJSON", 1, raw_json);
+    rt.method(j, "isRawJSON", 1, is_raw_json);
     rt.tag(j, "JSON");
     let (g, k) = (rt.global, rt.key("JSON"));
     rt.def(g, k, Value::obj(j), A_WC);

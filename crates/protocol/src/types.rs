@@ -295,6 +295,13 @@ impl WindowRef {
     }
 }
 
+/// Funciones que la politica de permisos da al documento de un marco (`FrameContext`).
+pub mod frame_features {
+    pub const FULLSCREEN: u32 = 1;
+    pub const PICTURE_IN_PICTURE: u32 = 1 << 1;
+    pub const ALL: u32 = 3;
+}
+
 /// Bits del atributo `sandbox` de un marco. Sin [`sandbox::ON`] el marco no esta aislado y
 /// el resto de bits no cuenta; con el, cada bit es un permiso concedido.
 pub mod sandbox {

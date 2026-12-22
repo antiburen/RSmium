@@ -278,6 +278,10 @@ impl BrowserWindow {
         let mut actions = Vec::new();
         self.keep_question_focus();
         let above = self.paint_all(&mut p, sh, &t, &mut actions);
+        // El aviso, lo ultimo: nada lo tapa. Flota su caja justa, no la holgada de su texto, que
+        // alrededor dejaria de verse el video que pone debajo la GPU.
+        let floating = p.b.len();
+        let notice = self.paint_fullscreen_notice(&mut p, sh, self.layout.content);
         p.b.pop_transform();
         self.page_actions = actions;
         self.hits = std::mem::take(&mut p.hits);
@@ -292,7 +296,7 @@ impl BrowserWindow {
             let r = Rect::new(r.x * s, r.y * s, r.w * s, r.h * s).round_out();
             SRect::new(r.x, r.y, r.w, r.h)
         };
-        self.overlays = list.items[above.min(list.items.len())..].iter().filter_map(|i| i.bounds()).map(outer).collect();
+        self.overlays = list.items[above.min(floating)..floating].iter().filter_map(|i| i.bounds()).chain(notice).map(outer).collect();
         list
     }
 
@@ -722,7 +726,7 @@ impl BrowserWindow {
         p.text_in(&text, Rect::new(r.x + 8.0, r.y, r.w - 12.0, r.h), 12.0, t.text, false, Align::Left);
     }
 
-    fn button(&self, p: &mut P, t: &Theme, r: Rect, label: &str, hit: Hit, primary: bool) {
+    pub(crate) fn button(&self, p: &mut P, t: &Theme, r: Rect, label: &str, hit: Hit, primary: bool) {
         let hot = self.hover == Some(hit);
         if primary {
             p.rrect(r, r.h / 2.0, t.accent);
@@ -746,57 +750,7 @@ impl BrowserWindow {
         let w = 440.0f32.min(c.w - 24.0);
         let x = c.x + (c.w - w) / 2.0;
         if let Some(d) = &tab.dialog {
-            p.rect(c, Color::rgba(0, 0, 0, 0x30));
-            p.hit(c, Hit::Overlay);
-            let fonts = p.fonts;
-            let lines = crate::ui::wrap(fonts, &d.message, 13.0, w - 48.0);
-            // El de salida es del navegador: su titulo va en `origin` (ver `leave`).
-            let leave = d.kind == rsm_protocol::DialogKind::BeforeUnload;
-            let title = match leave {
-                true => vec![d.origin.clone()],
-                false => origin::lines(&d.origin, s::page_says, |l| fonts.measure(l, 15.0, true) <= w - 48.0),
-            };
-            let extra = 22.0 * (title.len() - 1) as f32;
-            let prompt = d.kind == rsm_protocol::DialogKind::Prompt;
-            let h = 110.0 + extra + lines.len().min(12) as f32 * 19.0 + if prompt { 44.0 } else { 0.0 };
-            let r = Rect::new(x, c.y + 12.0, w, h);
-            p.shadow(r, 10.0, 18.0, t.shadow);
-            p.rrect(r, 10.0, t.menu);
-            p.hit(r, Hit::Overlay);
-            for (i, line) in title.iter().enumerate() {
-                p.text_in(line, Rect::new(r.x + 24.0, r.y + 16.0 + i as f32 * 22.0, w - 48.0, 24.0), 15.0, t.text, true, Align::Left);
-            }
-            let mut y = r.y + 50.0 + extra;
-            for line in lines.iter().take(12) {
-                p.text_in(line, Rect::new(r.x + 24.0, y, w - 48.0, 19.0), 13.0, t.text, false, Align::Left);
-                y += 19.0;
-            }
-            if prompt {
-                let f = Rect::new(r.x + 24.0, y + 6.0, w - 48.0, 32.0);
-                p.stroke_rrect(
-                    f,
-                    6.0,
-                    if self.focus == Focus::Dialog { 2.0 } else { 1.0 },
-                    if self.focus == Focus::Dialog { t.focus_ring } else { t.separator },
-                );
-                p.b.push_clip_rect(f);
-                let tw = p.text_in(&d.edit.text, Rect::new(f.x + 8.0, f.y, f.w - 16.0, f.h), 13.0, t.text, false, Align::Left);
-                p.rect(Rect::new(f.x + 8.0 + tw, f.y + 7.0, 1.0, f.h - 14.0), t.text);
-                p.b.pop_clip();
-                p.hit(f, Hit::DialogField);
-            }
-            let by = r.bottom() - 48.0;
-            let reload = leave && d.origin == **s::LEAVE_RELOAD_TITLE;
-            let ok = match leave {
-                true if reload => s::LEAVE_RELOAD,
-                true => s::LEAVE,
-                false => s::OK,
-            };
-            let ow = if reload { 140.0 } else { 90.0 };
-            self.button(p, t, Rect::new(r.right() - 24.0 - ow, by, ow, 34.0), ok, Hit::DialogOk, true);
-            if d.kind != rsm_protocol::DialogKind::Alert {
-                self.button(p, t, Rect::new(r.right() - 24.0 - ow - 100.0, by, 92.0, 34.0), s::CANCEL, Hit::DialogCancel, false);
-            }
+            self.paint_dialog(p, t, c, d);
         } else if tab.hung {
             let r = Rect::new(x, c.y + 12.0, w, 128.0);
             p.shadow(r, 10.0, 18.0, t.shadow);

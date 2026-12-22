@@ -29,18 +29,20 @@
 //! rige tambien para el.
 //!
 //! No soportado: historial conjunto (navegar dentro de un marco no anade entradas), mover el
-//! foco entre marcos con el tabulador, buscar dentro de los marcos, pantalla completa,
+//! foco entre marcos con el tabulador, buscar dentro de los marcos,
 //! transformaciones, opacidad y esquinas del elemento del marco (se muestra recto y opaco), rueda
 //! encadenada al padre, permisos en
 //! marcos (se deniegan) y descargas iniciadas en un marco.
 
 pub(crate) mod before_unload;
+pub(crate) mod fullscreen;
 pub(crate) mod ports;
 pub mod storage_access;
 
 use crate::host::isolation::Isolation;
 use crate::host::{GoneReason, HostMsg, PageEvent, PageNavigation, PageOptions, Processes, SiteKey, USER_ACTIVATION, embed, image_bytes_mut, push_console};
 use crate::network::broker::{self, DocContext};
+use rsm_net::permissions_policy::Container;
 use rsm_net::{Canceller, Event, Fetch, Request};
 use rsm_protocol::{
     Bytes, Cursor, Disposition, DocumentId, FrameId, FramePlacement, InputEvent, LoadState, NetErrorCode, PageId, Rect, ReferrerPolicy, ToRenderer, WindowRef,
@@ -84,8 +86,8 @@ pub(crate) struct Frame {
     pending_load: bool,
     /// Lo que su elemento dice de como se ve (`scrolling`, margenes).
     look: rsm_protocol::FrameLook,
-    /// Lo que su `allow` concede a `cross-origin-isolated` (`'src'`: su URL; con `srcdoc`, quien lo contiene).
-    allow: Option<rsm_net::isolation::Allowlist>,
+    /// Lo que su elemento concede (`allow`, `allowfullscreen`) a la politica de permisos.
+    container: Container,
 }
 
 /// Lo que una pagina sabe del arbol: su lugar y sus marcos.
@@ -110,7 +112,8 @@ pub(crate) struct Node {
     capture: Option<PageId>,
     focus: Option<PageId>,
     /// Pagina del dialogo abierto.
-    dialog: Option<PageId>,
+    pub(crate) dialog: Option<PageId>,
+    pub(crate) fullscreen: fullscreen::Tab,
     /// El usuario silencio la pestana.
     muted: bool,
     /// Pantalla, area de trabajo y ventana de la pestana (ver `ToRenderer::Screen`).
@@ -341,6 +344,9 @@ impl Processes {
 
     /// Cierra la pagina del marco, sin tocar la navegacion que tenga en curso.
     fn close_frame_page(&mut self, id: FrameId) {
+        if let Some(page) = self.frames.get(&id).and_then(|f| f.page) {
+            self.fullscreen_lost(page);
+        }
         let Some(f) = self.frames.get_mut(&id) else { return };
         if let Some(page) = f.page.take() {
             let top = f.top;
@@ -410,6 +416,7 @@ impl Processes {
     /// El renderer de `page` cayo o fue expulsado. Devuelve `true` si era un marco: la
     /// pestana sigue, con el marco vacio.
     pub(crate) fn page_lost(&mut self, page: PageId, reason: &GoneReason, out: &mut Vec<PageEvent>) -> bool {
+        self.fullscreen_lost(page);
         self.drop_frames(page);
         self.leave(page);
         let Some((id, top)) = self.frame_of(page).map(|f| (f.0, f.1.top)) else { return false };
@@ -456,15 +463,15 @@ impl Processes {
         key: u32,
         url: &str,
         srcdoc: Option<String>,
-        name: (String, rsm_protocol::FrameLook, String),
+        name: (String, rsm_protocol::FrameLook),
+        allow: (String, bool),
         flags: u32,
         policy: ReferrerPolicy,
     ) {
-        let (name, look, allow) = name;
+        let (name, look) = name;
         let Some(p) = self.pages.get(&page) else { return };
         let Some(pctx) = p.ctx.as_ref() else { return };
-        let src = if srcdoc.is_some() { Some(pctx.origin.clone()) } else { Url::parse(url).ok().map(|u| u.origin()) };
-        let allow = rsm_net::isolation::container_allowlist(&allow, rsm_net::isolation::FEATURE, &pctx.origin, src.as_ref());
+        let parent_origin = pctx.origin.clone();
         let doc = p.doc;
         let (top, depth, parent_flags) = match self.frame_of(page) {
             Some((_, f)) => (f.top, f.depth, f.sandbox),
@@ -499,7 +506,7 @@ impl Processes {
                         received: 0,
                         pending_load: false,
                         look,
-                        allow: None,
+                        container: Container::default(),
                     },
                 );
                 if let Some(p) = self.pages.get_mut(&page) {
@@ -508,13 +515,20 @@ impl Processes {
                 id
             }
         };
+        let flags = sandbox::inherit(parent_flags, flags);
+        // El origen que el elemento pide, al que se refiere `'src'` en `allow`.
+        let src = if flags & sandbox::ON != 0 && flags & sandbox::SAME_ORIGIN == 0 {
+            Origin::new_opaque()
+        } else {
+            Url::parse(url).ok().filter(|u| srcdoc.is_none() && u.scheme() != "about").map_or_else(|| parent_origin.clone(), |u| u.origin())
+        };
         if let Some(f) = self.frames.get_mut(&id) {
             f.name = name;
             f.look = look;
-            f.sandbox = sandbox::inherit(parent_flags, flags);
+            f.container = Container::new(&allow.0, allow.1, &parent_origin, &src);
+            f.sandbox = flags;
             f.referrer_policy = policy;
             f.pending_load = true;
-            f.allow = allow;
         }
         let source = match (srcdoc, Url::parse(url)) {
             (Some(s), _) => Source::Srcdoc(s),
@@ -592,8 +606,7 @@ impl Processes {
                     redirected: false,
                 };
                 let url = Url::parse("about:srcdoc").expect("valida");
-                let allow = self.frames.get(&id).and_then(|f| f.allow.as_ref());
-                let isolation = Isolation::frame(&pctx.isolation, &pctx.origin, allow, &pctx.origin, &url, &rsm_net::Headers::new());
+                let isolation = Isolation::frame(&pctx.isolation, &url, &rsm_net::Headers::new());
                 let ctx = DocContext {
                     url,
                     origin: pctx.origin.clone(),
@@ -601,8 +614,12 @@ impl Processes {
                     top_origin: pctx.top_origin.clone(),
                     address_space: pctx.address_space,
                     isolation,
+                    policy: Default::default(),
                 };
-                let Some((page, doc)) = self.commit_frame(id, ctx, head, crate::timing::no_timing(), csp, true) else { return self.notify_loaded(id) };
+                let headers = rsm_net::Headers::new();
+                let Some((page, doc)) = self.commit_frame(id, ctx, &headers, head, crate::timing::no_timing(), csp, true) else {
+                    return self.notify_loaded(id);
+                };
                 self.document_data(page, doc, text.as_bytes());
                 self.document_end(page, doc, None);
             }
@@ -672,11 +689,14 @@ impl Processes {
     }
 
     /// Pone un documento nuevo en el marco: elige proceso, fija lo que el navegador sabe de
-    /// el y lo anuncia al renderer. Devuelve su pagina y su documento.
+    /// el y lo anuncia al renderer. Devuelve su pagina y su documento. `headers`: las de su
+    /// respuesta.
+    #[allow(clippy::too_many_arguments)]
     fn commit_frame(
         &mut self,
         id: FrameId,
         mut ctx: DocContext,
+        headers: &rsm_net::Headers,
         response: rsm_protocol::ResponseHead,
         navigation: rsm_protocol::ResourceTiming,
         csp: Vec<String>,
@@ -692,7 +712,15 @@ impl Processes {
         }
         let pp = self.pages.get(&parent)?;
         let parent_url = pp.ctx.as_ref()?.url.clone();
+        // La politica de permisos se fija al cargar el documento: la de quien lo contiene, lo
+        // que concede su elemento y lo que declara su cabecera.
+        let pctx = pp.ctx.as_ref()?;
+        ctx.policy = pctx.policy.frame(&pctx.origin, &f.container, &ctx.origin, headers);
         let (net, scale, zoom) = (pp.net.clone(), pp.scale, pp.zoom);
+        // El documento que habia se va, y con el su pantalla completa.
+        if let Some(old) = old {
+            self.fullscreen_lost(old);
+        }
         let mut key = if pdf {
             SiteKey::for_pdf(&ctx.url, &ctx.top_site, net.incognito)
         } else if inherits_process {
@@ -744,6 +772,8 @@ impl Processes {
         let enabled = scripts_allowed && !pdf && self.scripts.allows_in(&policy_url, incognito);
         self.media.close_page(page);
         self.retire_gl(page);
+        // El script del documento que se va puede estar esperando un dialogo.
+        self.cancel_dialog(page);
         self.ports.forget(page);
         self.page_clients_gone(page);
         let origin = ctx.origin.serialize();
@@ -752,14 +782,10 @@ impl Processes {
         let base = if ctx.url.scheme() == "about" { parent_url.as_str().to_string() } else { String::new() };
         let cross_before = self.cross_site(page);
         let p = self.pages.get_mut(&page)?;
-        for c in p.fetches.values() {
-            c.cancel();
-        }
-        p.fetches.clear();
+        self.keepalive.release(p.host, p.net.incognito, &mut p.fetches);
         let old_csp = p.tree.csp.clone();
         p.retired = storage_access::retire(p, cross_before, old_csp);
         p.doc = doc;
-        p.dialog_open = false;
         p.pending_edit = None;
         p.tree.csp = csp;
         p.ctx = Some(ctx);
@@ -843,8 +869,7 @@ impl Processes {
                 if let Err(e) = rsm_net::isolation::frame_response_allowed(pctx.isolation.coep, &pctx.origin, &url, &head.headers) {
                     return self.block_frame(id, url.as_str(), if e == rsm_net::BlockReason::Coep { "COEP" } else { "CORP" });
                 }
-                let allow = self.frames.get(&id).and_then(|f| f.allow.as_ref());
-                let isolation = Isolation::frame(&pctx.isolation, &pctx.origin, allow, &url.origin(), &url, &head.headers);
+                let isolation = Isolation::frame(&pctx.isolation, &url, &head.headers);
                 let ctx = DocContext {
                     origin: url.origin(),
                     top_site: pctx.top_site.clone(),
@@ -852,6 +877,7 @@ impl Processes {
                     address_space: head.address_space,
                     url: url.clone(),
                     isolation,
+                    policy: Default::default(),
                 };
                 let mut csp: Vec<String> = head.headers.get_all("content-security-policy").map(str::to_string).take(16).collect();
                 let mut doc_head = broker::to_document_head(&head);
@@ -863,7 +889,7 @@ impl Processes {
                     csp = parent_csp;
                 }
                 let timing = crate::timing::navigation_timing(&head);
-                if self.commit_frame(id, ctx, doc_head, timing, csp, inherits).is_none() {
+                if self.commit_frame(id, ctx, &head.headers, doc_head, timing, csp, inherits).is_none() {
                     self.block_frame(id, url.as_str(), "sin proceso");
                 }
                 self.recompose_all(self.frames.get(&id).map_or(parent, |f| f.top), out);

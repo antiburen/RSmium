@@ -441,10 +441,6 @@ impl Doc {
             self.input.drag = Drag::Media(n, part);
             self.media_drag(n, part, x);
         }
-        if self.view.shared.media.borrow().full.is_some() {
-            self.input.pressed = None;
-            return;
-        }
         let Some(h) = hit else { return };
         if h.scrollbar {
             self.input.pressed = None;

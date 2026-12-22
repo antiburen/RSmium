@@ -41,6 +41,10 @@ pub fn element_state(cx: &Cx, node: NodeId) -> StateFlags {
             f |= StateFlags::FOCUS_WITHIN.0;
         }
     }
+    // Un elemento a pantalla completa tambien es `:modal`.
+    if cx.page.try_borrow().is_ok_and(|p| p.fullscreen.contains(node)) {
+        f |= StateFlags::FULLSCREEN.0 | StateFlags::MODAL.0;
+    }
     if let (Ok(d), Ok(s)) = (cx.doc.try_borrow(), cx.s.try_borrow()) {
         f |= crate::forms::state_flags(cx, d.get(), &s, node);
         if !d.get().is_defined(node) {

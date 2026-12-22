@@ -30,8 +30,6 @@ pub enum ObjData {
     MutationRecord(Box<crate::mutation::RecData>),
     /// Objeto sin estado propio mas alla de su clase y sus ranuras.
     Plain,
-    Style(Box<crate::cssom::StyleData>),
-    Sheet(Box<crate::cssom::SheetData>),
     Abort(Box<crate::eventloop::AbortData>),
     Port(Box<crate::eventloop::PortData>),
     Observer(Box<crate::observers::ObsData>),
@@ -58,7 +56,7 @@ pub enum ObjData {
     ImageData(u32, u32),
     Bitmap(Box<crate::canvas::BitmapData>),
     Offscreen(Box<crate::canvas::Offscreen>),
-    /// Estado de un area que se puede separar del nucleo (WebGL, medios y MSE, WebCrypto): el
+    /// Estado de un area que se puede separar del nucleo (CSSOM, WebGL, medios y MSE, WebCrypto): el
     /// nucleo no conoce su tipo. Se lee con [`ObjData::area`], que solo lo devuelve si es
     /// exactamente del tipo pedido; cada area usa tipos propios, asi que un objeto de un area
     /// nunca pasa por otro.
@@ -135,6 +133,8 @@ pub struct NodeExtra {
     /// Popover abierto, y el boton que lo abrio.
     pub popover_open: bool,
     pub popover_invoker: Option<NodeId>,
+    /// Numero de su ultima entrada en la capa superior (`showModal`, popover), creciente.
+    pub layer_entry: u32,
     /// `toggle` pendiente: numero del ultimo y estado de antes del primero.
     pub popover_toggle: (u32, Option<&'static str>),
     pub return_value: Option<String>,

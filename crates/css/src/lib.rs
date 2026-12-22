@@ -23,6 +23,7 @@ pub use rsm_css_syntax::limits;
 mod shadow;
 mod stylesheet;
 mod stylist;
+mod supports;
 pub mod svg;
 pub use rsm_css_values::values;
 
@@ -41,5 +42,8 @@ pub use selector::{
     AttrOp, AttrSelector, Combinator, Compound, Nth, NthKind, PseudoClass, PseudoElement, RelativeSelector, Selector, SelectorList, Simple, parse_selector_list,
 };
 pub use shorthand::ShorthandId;
-pub use stylesheet::{CssError, CssRule, FontDisplay, FontFaceRule, FontSource, ImportRule, Keyframe, KeyframesRule, LayerName, StyleRule, StyleSheet};
+pub use stylesheet::{
+    CssError, CssRule, FontDisplay, FontFaceRule, FontSource, ImportRule, Keyframe, KeyframesRule, LayerName, StyleRule, StyleSheet, parse_keyframe_selector,
+};
 pub use stylist::Origin;
+pub use supports::{supports_condition, supports_declaration};

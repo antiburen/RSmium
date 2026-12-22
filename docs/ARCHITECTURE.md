@@ -55,6 +55,13 @@ nobody gave to a page does not exist for it.
 Each frame paints into its own surface. The renderer that contains it says where it goes, how it is clipped and what covers it; the browser composites
 and dispatches the mouse with that same data, so whatever the user sees is what receives the click.
 
+## Permissions policy
+`rsm_net::permissions_policy` holds the one policy of the platform: for each document the browser computes which features it
+may use from the parent's policy, the frame element's `allow` and `allowfullscreen` attributes and the `Permissions-Policy`
+header of every document on the way down. Features: `fullscreen`, `picture-in-picture`, `cross-origin-isolated`. The result
+travels in the `DocContext` of the page; the browser checks it before granting anything and the renderer only receives the
+bits (`ScriptContext::features`) to answer its scripts.
+
 ## Cross-origin isolation
 COOP `same-origin` and COEP (`require-corp` or `credentialless`) on a top-level document of a secure context open an
 isolated group (`rsm_net::isolation`). The browser decides it with the headers it received itself; the renderer only gets
@@ -67,8 +74,8 @@ with the origin at the top.
   another origin without `Cross-Origin-Resource-Policy`; `credentialless` lets them through without cookies. `rsm-net` does it
   before handing over a single byte.
 - Frames: inside a document with COEP, a frame's document has to carry it (and CORP if it is from another origin); otherwise the
-  frame stays empty. The capability reaches a frame according to Permissions Policy `cross-origin-isolated` (by default only to
-  the same origin; `allow` attribute and `Permissions-Policy` header). The PDF viewer runs no scripts and is never isolated.
+  frame stays empty. The capability reaches a frame according to the permissions policy (`cross-origin-isolated`, by default only
+  to the same origin). The PDF viewer runs no scripts and is never isolated.
 - Dedicated workers: their script is requested with destination `worker` in `same-origin` mode and, if whoever creates it has
   COEP, it has to carry it (the static imports of a module worker do not); they inherit `crossOriginIsolated` from their creator.
 - Windows: `window.open` gives no access to the new window nor is there an `opener` (always like `noopener`), so there are no
@@ -193,6 +200,7 @@ page --WebGLRenderingContext (webapi)--> State::apply (webgl) --valid commands--
 | webapi-media | dom, js, media, webapi-host, webapi-core | `HTMLMediaElement`, text tracks and Media Source Extensions |
 | webapi-crypto | crypto, js, webapi-core | WebCrypto (`crypto.subtle`, `CryptoKey`) |
 | webapi-perf | js, webapi-host, webapi-core | performance timeline: `performance`, `PerformanceObserver`, navigation and resource entries (Resource Timing) |
+| webapi-cssom | css, dom, js, webapi-host, webapi-core | CSSOM: `element.style`, `getComputedStyle`, `CSS`, sheets, rules and `MediaList` |
 | webapi-fonts | js, webapi-host, webapi-core | `document.fonts` (`FontFaceSet`) and `FontFace` |
 | webapi-audio | js, webaudio, media, codecs, webapi-host, webapi-core | Web Audio for scripts (`audio.js`, `decodeAudioData`) |
 | webapi-coord | js, webapi-host, webapi-core | `BroadcastChannel` and Web Locks for scripts (`coord.js`); the browser does the distribution |

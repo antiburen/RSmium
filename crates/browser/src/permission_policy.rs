@@ -3,6 +3,10 @@
 //! Como Chrome, una ventana de incognito no hereda lo que se concedio en el perfil normal (vuelve
 //! a preguntar) pero si lo que se bloqueo, y lo que se decide en ella vive solo en memoria hasta
 //! que se cierra la ultima. Las notificaciones, ademas, se deniegan alli sin preguntar.
+//!
+//! Como Chrome, quien cierra tres veces la pregunta de un origen sin contestarla lo deja
+//! bloqueado una semana. La cuenta va en `Settings::permissions` (ver [`RECORD`]), asi que se
+//! guarda con el perfil y la borran «Restablecer permisos» y el borrado de datos.
 
 use crate::profile::Settings;
 use rsm_protocol::PermissionKind;
@@ -11,6 +15,52 @@ use std::time::{Duration, Instant};
 
 /// Decisiones que recuerda la sesion de incognito; con mas, se olvida la mas antigua.
 const MAX_INCOGNITO: usize = 1024;
+
+/// Veces que se cierra la pregunta sin contestar antes de bloquear, y dias que dura (como Chrome).
+const DISMISSALS_BEFORE_BLOCK: u32 = 3;
+const EMBARGO_DAYS: u32 = 7;
+/// Marca las entradas que cuentan cierres: `RECORD | dia en que acaba el bloqueo << 8 | veces << 5
+/// | tipo`. Ningun tipo de permiso llega a valores asi.
+const RECORD: u32 = 1 << 31;
+const COUNT_MAX: u32 = 7;
+
+/// Dias desde 1970.
+pub(crate) fn today() -> u32 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| (d.as_secs() / 86_400) as u32)
+}
+
+/// El tipo de permiso de una entrada de `Settings::permissions`.
+fn kind_of(k: u32) -> u32 {
+    if k & RECORD != 0 { k & 31 } else { k >> 1 }
+}
+
+/// (cierres, dia en que acaba el bloqueo) de `origin` para `kind`.
+fn record(s: &Settings, origin: &str, kind: u32) -> (u32, u32) {
+    let found = s.permissions.iter().find(|(o, k)| k & RECORD != 0 && kind_of(*k) == kind && o == origin);
+    found.map_or((0, 0), |(_, k)| ((k >> 5) & COUNT_MAX, (k >> 8) & 0xffff))
+}
+
+fn embargoed(s: &Settings, origin: &str, kind: u32, day: u32) -> bool {
+    day < record(s, origin, kind).1
+}
+
+fn forget_dismissals(s: &mut Settings, origin: &str, kind: u32) {
+    s.permissions.retain(|(o, k)| !(k & RECORD != 0 && kind_of(*k) == kind && o == origin));
+}
+
+/// El usuario cerro sin contestar la pregunta de `origin` el dia `day`. `true` si cambio el
+/// perfil (hay que guardarlo).
+pub(crate) fn dismissed(normal: &mut Settings, private: &mut Settings, incognito: bool, origin: &str, kind: u32, day: u32) -> bool {
+    let s = if incognito { private } else { normal };
+    let count = (record(s, origin, kind).0 + 1).min(COUNT_MAX);
+    let until = if count >= DISMISSALS_BEFORE_BLOCK { (day + EMBARGO_DAYS).min(0xffff) } else { 0 };
+    forget_dismissals(s, origin, kind);
+    s.permissions.push((origin.to_string(), RECORD | until << 8 | count << 5 | (kind & 31)));
+    if incognito && s.permissions.len() > MAX_INCOGNITO {
+        s.permissions.remove(0);
+    }
+    !incognito
+}
 
 /// Que se hace con lo que pide una pagina.
 #[derive(Debug, PartialEq, Eq)]
@@ -24,14 +74,23 @@ pub(crate) enum Ask {
 /// La decision que vale para `origin` en una ventana normal o de incognito. `private`: lo decidido
 /// en incognito.
 pub(crate) fn saved(normal: &Settings, private: &Settings, incognito: bool, origin: &str, kind: u32) -> Option<bool> {
-    if !incognito {
-        return normal.permission(origin, kind);
-    }
-    private.permission(origin, kind).or_else(|| normal.permission(origin, kind).filter(|granted| !granted))
+    saved_on(normal, private, incognito, origin, kind, today())
+}
+
+fn saved_on(normal: &Settings, private: &Settings, incognito: bool, origin: &str, kind: u32, day: u32) -> Option<bool> {
+    let chosen = if incognito {
+        private.permission(origin, kind).or_else(|| normal.permission(origin, kind).filter(|granted| !granted))
+    } else {
+        normal.permission(origin, kind)
+    };
+    // Sin decision, lo bloqueado por cerrar la pregunta (en incognito tambien lo del perfil).
+    let blocked = embargoed(normal, origin, kind, day) || (incognito && embargoed(private, origin, kind, day));
+    chosen.or(blocked.then_some(false))
 }
 
 /// Recuerda una decision del usuario donde toca. `true` si cambio el perfil (hay que guardarlo).
 pub(crate) fn remember(normal: &mut Settings, private: &mut Settings, incognito: bool, origin: &str, kind: u32, granted: bool) -> bool {
+    forget_dismissals(if incognito { &mut *private } else { &mut *normal }, origin, kind);
     if !incognito {
         normal.set_permission(origin, kind, Some(granted));
         return true;
@@ -48,8 +107,8 @@ pub(crate) fn listed(normal: &Settings, private: &Settings, incognito: bool, ori
     let own = incognito.then_some(&private.permissions);
     let mut kinds: Vec<u32> = Vec::new();
     for (o, k) in normal.permissions.iter().chain(own.into_iter().flatten()) {
-        if o == origin && !kinds.contains(&(k >> 1)) {
-            kinds.push(k >> 1);
+        if o == origin && !kinds.contains(&kind_of(*k)) {
+            kinds.push(kind_of(*k));
         }
     }
     kinds.into_iter().filter_map(|k| saved(normal, private, incognito, origin, k).map(|g| (k, g))).collect()
@@ -151,6 +210,38 @@ mod tests {
         for r in [0, 999, 1000, u64::MAX] {
             assert!((Duration::from_secs(1)..Duration::from_secs(2)).contains(&quiet_delay(r)));
         }
+    }
+
+    /// Tres cierres sin contestar bloquean el origen una semana; contestar o restablecer borra la
+    /// cuenta. Lo de incognito no toca el perfil, y lo del perfil vale en incognito.
+    #[test]
+    fn dismissing_three_times_blocks_for_a_week() {
+        let (mut normal, mut private) = (Settings::default(), Settings::default());
+        let site = "https://a.example";
+        let day = today();
+        for n in 1..=3 {
+            assert_eq!(saved_on(&normal, &private, false, site, NOTIF, day), None, "tras {}", n - 1);
+            assert!(dismissed(&mut normal, &mut private, false, site, NOTIF, day));
+        }
+        assert_eq!(saved_on(&normal, &private, false, site, NOTIF, day + 6), Some(false));
+        assert_eq!(saved_on(&normal, &private, true, site, NOTIF, day), Some(false));
+        assert_eq!(saved_on(&normal, &private, false, site, 0, day), None, "solo ese permiso");
+        assert_eq!(normal.permissions.len(), 1);
+        assert_eq!(listed(&normal, &private, false, site), vec![(NOTIF, false)]);
+        assert_eq!(saved_on(&normal, &private, false, site, NOTIF, day + 7), None);
+        // Pasado el bloqueo, un cierre mas vuelve a bloquear.
+        dismissed(&mut normal, &mut private, false, site, NOTIF, day + 7);
+        assert_eq!(saved_on(&normal, &private, false, site, NOTIF, day + 7), Some(false));
+        remember(&mut normal, &mut private, false, site, NOTIF, true);
+        assert_eq!(saved_on(&normal, &private, false, site, NOTIF, day + 7), Some(true));
+        assert_eq!(normal.permissions.len(), 1);
+        let before = normal.permissions.clone();
+        for _ in 0..3 {
+            assert!(!dismissed(&mut normal, &mut private, true, "https://b.example", NOTIF, day));
+        }
+        assert_eq!(normal.permissions, before);
+        assert_eq!(saved_on(&normal, &private, true, "https://b.example", NOTIF, day), Some(false));
+        assert_eq!(saved_on(&normal, &private, false, "https://b.example", NOTIF, day), None);
     }
 
     #[test]
