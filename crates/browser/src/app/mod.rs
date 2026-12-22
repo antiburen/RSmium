@@ -941,10 +941,12 @@ impl App {
         if i >= win.tabs.len() {
             return;
         }
-        for (j, t) in win.tabs.iter().enumerate() {
+        for (j, t) in win.tabs.iter_mut().enumerate() {
             if j != i
                 && let Some(p) = t.page
             {
+                // Al volver no se ensena lo anterior: la entrada ya es para lo nuevo.
+                t.held = None;
                 self.s.procs.set_visible(p, false);
             }
         }
@@ -1432,6 +1434,9 @@ impl App {
         let tb = &mut win.tabs[t];
         // Con otra pagina, lo ultimo de la anterior sigue a la vista hasta su primer fotograma.
         tb.held = held.filter(|_| old != Some(page)).map(|i| (i, Instant::now()));
+        if tb.held.is_some() {
+            self.s.procs.hold_input(page);
+        }
         tb.page = Some(page);
         tb.audible = false;
         if tb.muted {
