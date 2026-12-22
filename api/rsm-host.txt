@@ -295,7 +295,7 @@ graphics::gpu: AdapterInfo.dxva_vp9: (u32, u32)
 graphics::gpu: AdapterInfo.dxva_vp9_10: (u32, u32)
 graphics::gpu: AdapterInfo.vendor: u32
 graphics::gpu: GpuConfig.enabled: bool
-graphics::gpu: GpuConfig.launch_args: Option<Vec<OsString>>, pub launch_env: Vec<(OsString, OsString)>, pub start_stall: Option<Duration>, pub start_cpu_limit: Option<Duration>, pub extra_blocklist: Vec<(u32, Option<u32>, Option<u64>)>, pub incognito: bool,
+graphics::gpu: GpuConfig.launch_args: Option<Vec<OsString>>, pub launch_env: Vec<(OsString, OsString)>, pub start_stall: Option<Duration>, pub start_cpu_limit: Option<Duration>, pub crash_window: Option<Duration>, pub extra_blocklist: Vec<(u32, Option<u32>, Option<u64>)>, pub incognito: bool,
 graphics::gpu: GpuStatus::Idle
 graphics::gpu: GpuStatus::Off
 graphics::gpu: GpuStatus::Running(AdapterInfo)
@@ -327,6 +327,7 @@ host: GoneReason::UserKilled
 host: HostConfig.autofill_loopback_http: bool
 host: HostConfig.freeze_timeout: Duration
 host: HostConfig.gpu: gpu::GpuConfig
+host: HostConfig.hang_cap: Duration
 host: HostConfig.hang_timeout: Duration
 host: HostConfig.launch_args: Vec<OsString>
 host: HostConfig.launch_env: Vec<(OsString, OsString)>

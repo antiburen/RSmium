@@ -4,6 +4,9 @@
 //! y, pasado el plazo, se mira si el proceso tambien lo ha tenido (como en [`crate::startup`]):
 //! gasto un plazo entero de CPU sin contestar (un bucle) o no gasta nada (bloqueado). Uno que
 //! avanza poco a poco sigue teniendo tiempo, hasta un tope de varios plazos.
+//!
+//! Donde darlo por colgado es matarlo sin preguntar, no gastar nada no basta: uno sin turno o
+//! paginando tampoco gasta (ver [`Silence::lost`]).
 
 use crate::startup::PROGRESS;
 use rsm_sys::ipc::Patience;
@@ -71,8 +74,18 @@ impl Silence {
     /// Hay que darlo por colgado: paso `limit` y ademas lleva ese rato sin gastar CPU, o ha gastado
     /// tanta sin contestar, o van ya demasiados plazos.
     pub fn hung(&self, limit: Duration) -> bool {
-        self.overdue(limit)
-            && (self.quiet >= limit.max(MIN_QUIET) || self.cpu.is_some_and(|(first, seen)| seen - first >= limit) || self.waited >= limit * MAX_LIMITS)
+        self.overdue(limit) && (self.quiet >= limit.max(MIN_QUIET) || self.spent(limit) || self.waited >= limit * MAX_LIMITS)
+    }
+
+    /// Como [`Silence::hung`] donde se le mata sin preguntar (el proceso que solo aloja marcos, el
+    /// saludo): paso `limit` y ademas gasto tanta CPU sin contestar (un bucle) o van `cap` de
+    /// espera. No gastar CPU, por si solo, no cuenta.
+    pub fn lost(&self, limit: Duration, cap: Duration) -> bool {
+        self.overdue(limit) && (self.spent(limit) || self.waited >= cap.max(limit))
+    }
+
+    fn spent(&self, limit: Duration) -> bool {
+        self.cpu.is_some_and(|(first, seen)| seen - first >= limit)
     }
 }
 
@@ -87,10 +100,14 @@ mod tests {
     /// falso que ademas salta lo que diga `stop(t)`. Devuelve cuanto se espero (sin las paradas)
     /// hasta darlo por colgado.
     fn until_hung(cpu: impl Fn(Duration) -> Duration, stop: impl Fn(Duration) -> Duration) -> Duration {
+        until(cpu, stop, |s| s.hung(LIMIT))
+    }
+
+    fn until(cpu: impl Fn(Duration) -> Duration, stop: impl Fn(Duration) -> Duration, done: impl Fn(&Silence) -> bool) -> Duration {
         let start = Instant::now();
         let (mut now, mut ran) = (start, Duration::ZERO);
         let mut s = Silence::new(start);
-        while !s.hung(LIMIT) {
+        while !done(&s) {
             ran += LOOK;
             now += LOOK + stop(ran);
             s.look(now, Some(cpu(ran)));
@@ -116,6 +133,20 @@ mod tests {
     fn a_starved_process_is_given_more_than_the_limit() {
         let starved = |t: Duration| Duration::from_millis(30) * (t.as_secs() / 3) as u32;
         assert!(close(until_hung(starved, |_| Duration::ZERO), LIMIT * MAX_LIMITS));
+    }
+
+    /// Donde se mata sin preguntar: un bucle se nota al pasar el plazo; quien no gasta nada o va
+    /// poco a poco, solo en el tope; y el tope no acorta un plazo mas largo que el.
+    #[test]
+    fn killing_without_asking_waits_the_cap_for_a_process_without_cpu() {
+        let cap = Duration::from_secs(60);
+        let (none, awake) = (|_| Duration::ZERO, |_| Duration::ZERO);
+        let lost = |s: &Silence| s.lost(LIMIT, cap);
+        assert!(close(until(|t| t, awake, lost), LIMIT));
+        assert!(close(until(none, awake, lost), cap));
+        let starved = |t: Duration| Duration::from_millis(30) * (t.as_secs() / 3) as u32;
+        assert!(close(until(starved, awake, lost), cap));
+        assert!(close(until(none, awake, |s| s.lost(LIMIT, Duration::from_secs(1))), LIMIT));
     }
 
     /// El tiempo que el equipo estuvo dormido no cuenta: despues hace falta el plazo entero.

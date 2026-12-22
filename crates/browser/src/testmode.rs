@@ -2,9 +2,14 @@
 //! teclado del sistema ni quitar el foco) y las captura con `Window::capture`. El raton real se
 //! ignora mientras dura: el puntero de la pagina solo lo mueven `mover` y `clic`.
 //!
-//! Una orden por linea (`#` comenta). Coordenadas en DIP de la ventana:
+//! Una orden por linea (`#` comenta). Un paso que agota su espera (cualquiera que espere algo,
+//! `capturar` incluido) acaba el guion como fallo, con el paso en `prueba.log` y en la salida de
+//! errores, y la aplicacion sale con [`EXIT_WAIT_EXHAUSTED`]; con `quiza` delante del paso
+//! (`quiza esperar_dialogo 5`) agotarse es lo esperado: se anota y se sigue. Coordenadas en DIP de
+//! la ventana. Los topes por omision (de dos a cinco minutos) solo protegen de una prueba colgada:
+//! agotarse es un fallo, asi que ninguno puede quedarse corto en un equipo cargado.
 //! `esperar <ms>`, `esperar_carga`, `esperar_gpu [s]` (a que cada ventana presente por GPU o esta
-//! no este disponible; 40 s como mucho por defecto), `esperar_video_gpu <n> [s]` (a que haya `n`
+//! no este disponible), `esperar_video_gpu <n> [s]` (a que haya `n`
 //! videos decodificandose en el proceso de GPU), `esperar_video_compuesto [s]` (a que la ventana
 //! presente por GPU un fotograma de video compuesto debajo de la pagina), `esperar_video_perdido [s]`
 //! (a que algun video deje la GPU por la ultima `gpu_matar`), `esperar_permiso [s] [n]` (a que la pestana pregunte un
@@ -50,6 +55,9 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+/// Con lo que sale la aplicacion si un paso del guion agoto su espera sin `quiza`.
+pub const EXIT_WAIT_EXHAUSTED: i32 = 4;
+
 /// Registro de red de diagnostico: solo existe en modo de prueba y con `--registro-red=`.
 /// Sin las dos cosas no se crea ningun archivo ni se guarda nada en memoria.
 pub fn net_log(opts: &crate::app::Options) -> Option<std::sync::Arc<rsm_host::netlog::NetLog>> {
@@ -67,6 +75,10 @@ pub fn net_log(opts: &crate::app::Options) -> Option<std::sync::Arc<rsm_host::ne
 pub struct Runner {
     lines: Vec<String>,
     pc: usize,
+    /// El paso en curso lleva `quiza`: agotar su espera no es un fallo.
+    may_expire: bool,
+    /// Un paso agoto su espera sin `quiza`: el guion acabo como fallo.
+    exhausted: bool,
     wait_until: Option<Instant>,
     wait_load: Option<Instant>,
     wait_gpu: Option<Instant>,
@@ -144,6 +156,8 @@ impl Runner {
         Ok(Runner {
             lines,
             pc: 0,
+            may_expire: false,
+            exhausted: false,
             wait_until: None,
             wait_load: None,
             wait_gpu: None,
@@ -181,6 +195,28 @@ impl Runner {
             base: path.parent().map(Path::to_path_buf).unwrap_or_default(),
             mouse: None,
         })
+    }
+
+    /// Si el guion acabo porque un paso agoto su espera.
+    pub fn exhausted(&self) -> bool {
+        self.exhausted
+    }
+
+    /// El paso en curso agoto su espera (`missing`: lo que no llego). Devuelve si el guion tiene
+    /// que acabar ahi.
+    fn gave_up(&mut self, missing: &str) -> bool {
+        let line = self.lines.get(self.pc.saturating_sub(1)).map_or("", String::as_str);
+        if self.may_expire {
+            log(&self.base, &format!("plazo agotado (esperado): {line}: {missing}"));
+            return false;
+        }
+        let message = format!("plazo agotado: {line}: {missing}");
+        log(&self.base, &message);
+        // La carpeta del guion dice de que prueba es.
+        let guion = self.base.file_name().unwrap_or_default().to_string_lossy();
+        eprintln!("rsmium: guion de prueba ({guion}): {message}");
+        self.exhausted = true;
+        true
     }
 
     /// Aparecio un dialogo de salida en la pestana de titulo `title`: lo anota y devuelve si se
@@ -234,25 +270,36 @@ impl Runner {
                 return false;
             }
             self.wait_load = None;
+            if loading && self.gave_up("la pagina seguia cargando") {
+                return true;
+            }
             // Margen para el ultimo fotograma.
             self.wait_until = Some(now + Duration::from_millis(300));
             return false;
         }
         if let Some((n, limit)) = self.wait_video_gpu {
-            if app.s.procs.media.gpu_players() != n && now < limit {
+            let have = app.s.procs.media.gpu_players();
+            if have != n && now < limit {
                 return false;
             }
             self.wait_video_gpu = None;
+            if have != n && self.gave_up(&format!("hay {have} videos en la GPU")) {
+                return true;
+            }
         }
         if let Some((n, limit)) = self.wait_gl_layers {
-            if gl_layers(app) != n && now < limit {
+            let have = gl_layers(app);
+            if have != n && now < limit {
                 return false;
             }
             self.wait_gl_layers = None;
+            if have != n && self.gave_up(&format!("hay {have} lienzos en la GPU")) {
+                return true;
+            }
         }
         if let Some((path, w, redrawn, limit)) = &mut self.wait_capture {
-            let (w, open) = (*w, *w < app.windows.len());
-            if open && now < *limit {
+            let (w, open, expired) = (*w, *w < app.windows.len(), now >= *limit);
+            if open && !expired {
                 if !page_drawn(app, w) {
                     return false;
                 }
@@ -270,18 +317,29 @@ impl Runner {
                 log(&self.base, &format!("captura {}: {e}", path.display()));
             }
             self.wait_capture = None;
+            if open && expired && !(page_drawn(app, w) && presented(app, w)) && self.gave_up("la pagina no llego a pintarse y presentarse") {
+                return true;
+            }
         }
         if let Some(limit) = self.wait_video_lost {
-            if crate::host::media::gpu_stats()[3] <= self.lost_at_kill && now < limit {
+            let lost = crate::host::media::gpu_stats()[3] > self.lost_at_kill;
+            if !lost && now < limit {
                 return false;
             }
             self.wait_video_lost = None;
+            if !lost && self.gave_up("ningun video dejo la GPU") {
+                return true;
+            }
         }
         if let Some((target, limit)) = self.wait_gpu_frames {
-            if crate::host::media::gpu_stats()[2] < target && now < limit {
+            let shown = crate::host::media::gpu_stats()[2];
+            if shown < target && now < limit {
                 return false;
             }
             self.wait_gpu_frames = None;
+            if shown < target && self.gave_up(&format!("la GPU mostro {shown} fotogramas de {target}")) {
+                return true;
+            }
         }
         if let Some(limit) = self.wait_video_shown {
             // Que haya un video en la GPU no quiere decir que ya se vea: falta su primer fotograma
@@ -292,6 +350,9 @@ impl Runner {
                 return false;
             }
             self.wait_video_shown = None;
+            if !shown && self.gave_up("ningun video compuesto a la vista") {
+                return true;
+            }
         }
         if let Some(limit) = self.wait_gpu_off {
             let off = matches!(app.s.procs.gpu.status(), crate::host::gpu::GpuStatus::Unavailable(_) | crate::host::gpu::GpuStatus::Off);
@@ -299,14 +360,21 @@ impl Runner {
                 return false;
             }
             self.wait_gpu_off = None;
+            if !off && self.gave_up("la GPU sigue activada") {
+                return true;
+            }
             self.wait_until = Some(now + Duration::from_millis(300));
             return false;
         }
         if let Some(limit) = self.wait_gpu {
-            if !gpu_settled(app) && now < limit {
+            let settled = gpu_settled(app);
+            if !settled && now < limit {
                 return false;
             }
             self.wait_gpu = None;
+            if !settled && self.gave_up("la ventana no presenta por GPU ni se sabe que no lo hara") {
+                return true;
+            }
             self.wait_until = Some(now + Duration::from_millis(300));
             return false;
         }
@@ -315,6 +383,9 @@ impl Runner {
                 return false;
             }
             self.wait_leave = None;
+            if self.leave.1 < n && self.gave_up(&format!("hubo {} dialogos de salida", self.leave.1)) {
+                return true;
+            }
         }
         if let Some((n, limit)) = self.wait_cache {
             let w = self.window.min(app.windows.len().saturating_sub(1));
@@ -323,6 +394,9 @@ impl Runner {
                 return false;
             }
             self.wait_cache = None;
+            if have < n && self.gave_up(&format!("hay {have} paginas en la cache")) {
+                return true;
+            }
         }
         if let Some((n, limit)) = self.wait_downloads {
             let d = &app.s.downloads;
@@ -330,12 +404,14 @@ impl Runner {
             if !settled && now < limit {
                 return false;
             }
-            if !settled {
-                // Se sigue (la prueba comprueba el resultado), pero queda anotado para diagnosticarla.
-                let curso = d.iter().filter(|x| x.rec.state == crate::profile::DL_IN_PROGRESS).count();
-                log(&self.base, &format!("plazo agotado: esperar_descargas {n} (hay {}, {curso} en curso)", d.len()));
-            }
             self.wait_downloads = None;
+            if !settled {
+                let curso = d.iter().filter(|x| x.rec.state == crate::profile::DL_IN_PROGRESS).count();
+                let missing = format!("hay {} descargas, {curso} en curso", d.len());
+                if self.gave_up(&missing) {
+                    return true;
+                }
+            }
         }
         if let Some(limit) = self.wait_link {
             let shown = app.windows.get(self.window).is_some_and(|x| x.tab().hover_url.is_some());
@@ -343,8 +419,8 @@ impl Runner {
                 return false;
             }
             self.wait_link = None;
-            if !shown {
-                log(&self.base, "esperar_enlace: no aparecio ningun enlace");
+            if !shown && self.gave_up("no aparecio ningun enlace") {
+                return true;
             }
         }
         if let Some(limit) = self.wait_dialog {
@@ -353,8 +429,8 @@ impl Runner {
                 return false;
             }
             self.wait_dialog = None;
-            if !shown {
-                log(&self.base, "esperar_dialogo: no aparecio ningun dialogo");
+            if !shown && self.gave_up("no aparecio ningun dialogo") {
+                return true;
             }
         }
         if let Some(limit) = self.wait_held {
@@ -363,6 +439,9 @@ impl Runner {
                 return false;
             }
             self.wait_held = None;
+            if !held && app.s.downloads.is_empty() && self.gave_up("ninguna respuesta retenida ni descarga") {
+                return true;
+            }
         }
         if let Some(limit) = self.wait_prompt {
             let asked = app.windows.get(self.window).is_some_and(|x| x.tab().download_prompt.is_some());
@@ -370,8 +449,8 @@ impl Runner {
                 return false;
             }
             self.wait_prompt = None;
-            if !asked {
-                log(&self.base, "plazo agotado: esperar_pregunta_descarga");
+            if !asked && self.gave_up("no llego la pregunta de descarga") {
+                return true;
             }
         }
         if let Some((active, queued, limit)) = self.wait_queue {
@@ -381,8 +460,8 @@ impl Runner {
                 return false;
             }
             self.wait_queue = None;
-            if !met {
-                log(&self.base, &format!("plazo agotado: esperar_cola {active} {queued} (hay {now_active} {})", app.waiting.len()));
+            if !met && self.gave_up(&format!("hay {now_active} {}", app.waiting.len())) {
+                return true;
             }
         }
         if let Some((n, limit)) = self.wait_failed {
@@ -391,23 +470,32 @@ impl Runner {
                 return false;
             }
             self.wait_failed = None;
-            if failed < n {
-                log(&self.base, &format!("plazo agotado: esperar_fallidas {n} (hay {failed})"));
+            if failed < n && self.gave_up(&format!("hay {failed} fallidas")) {
+                return true;
             }
         }
         if let Some(limit) = self.wait_media_settled {
-            if app.s.procs.media.seeking() && now < limit {
+            let seeking = app.s.procs.media.seeking();
+            if seeking && now < limit {
                 return false;
             }
             self.wait_media_settled = None;
+            if seeking && self.gave_up("un reproductor sigue a mitad de un salto") {
+                return true;
+            }
         }
         if let Some((n, limit)) = self.wait_abandoned {
             let w = self.window.min(app.windows.len().saturating_sub(1));
             let Some(win) = app.windows.get(w) else { return true };
             let host = win.gpu_host(&app.s);
             if n > 0 {
-                if !host.running() && now < limit {
-                    return false;
+                if !host.running() {
+                    if now < limit {
+                        return false;
+                    }
+                    if self.gave_up("el proceso de GPU no arranco") {
+                        return true;
+                    }
                 }
                 // Como una ventana que deja de esperar justo despues de pedirla, `n` veces seguidas.
                 for _ in 0..n {
@@ -416,28 +504,44 @@ impl Runner {
                 self.wait_abandoned = Some((0, now + Duration::from_secs(60)));
                 return false;
             }
-            if host.surfaces_in_flight() > 0 && now < limit {
+            let in_flight = host.surfaces_in_flight();
+            if in_flight > 0 && now < limit {
                 return false;
             }
             self.wait_abandoned = None;
+            if in_flight > 0 && self.gave_up(&format!("{in_flight} superficies sin contestar")) {
+                return true;
+            }
         }
         if let Some((n, list, limit)) = &mut self.wait_unclaimed {
             let w = self.window.min(app.windows.len().saturating_sub(1));
             let Some(win) = app.windows.get(w) else { return true };
             let host = win.gpu_host(&app.s);
             if *n > 0 {
-                if !host.running() && now < *limit {
-                    return false;
+                let expired = now >= *limit;
+                if !host.running() {
+                    if !expired {
+                        return false;
+                    }
+                    if self.gave_up("el proceso de GPU no arranco") {
+                        return true;
+                    }
                 }
+                let Some((n, list, limit)) = &mut self.wait_unclaimed else { return false };
                 for _ in 0..*n {
                     list.extend(crate::host::gpu::GpuPending::request(host, &win.win));
                 }
                 (*n, *limit) = (0, now + Duration::from_secs(60));
                 return false;
             }
-            if list.iter().any(|p| p.answered().is_none()) && now < *limit {
+            let unanswered = list.iter().filter(|p| p.answered().is_none()).count();
+            if unanswered > 0 && now < *limit {
                 return false;
             }
+            if unanswered > 0 && self.gave_up(&format!("{unanswered} superficies sin contestar")) {
+                return true;
+            }
+            let Some((_, list, _)) = &self.wait_unclaimed else { return false };
             // Contestadas todas y sin recoger: al soltarlas, el proceso tiene que liberarlas.
             self.surfaces_failed += list.iter().filter(|p| p.answered() == Some(false)).count();
             self.wait_unclaimed = None;
@@ -456,11 +560,12 @@ impl Runner {
             if !done && now < *limit {
                 return false;
             }
-            if !done {
-                log(&self.base, &format!("plazo agotado: esperar_titulo {prefix} (titulo {title:?})"));
-            }
+            let missing = (!done).then(|| format!("titulo {title:?}"));
             self.wait_title = None;
             self.title_progress = None;
+            if missing.is_some_and(|m| self.gave_up(&m)) {
+                return true;
+            }
             // Margen para que se pinte el fotograma que acompana al titulo.
             self.wait_until = Some(now + Duration::from_millis(300));
             return false;
@@ -472,8 +577,8 @@ impl Runner {
                 return false;
             }
             self.wait_permission = None;
-            if !asked {
-                log(&self.base, "esperar_permiso: no llego ninguna pregunta");
+            if !asked && self.gave_up("no llego ninguna pregunta") {
+                return true;
             }
             self.wait_until = Some(now + Duration::from_millis(50));
             return false;
@@ -481,7 +586,10 @@ impl Runner {
         while self.pc < self.lines.len() {
             let line = self.lines[self.pc].clone();
             self.pc += 1;
-            let (cmd, rest) = line.split_once(' ').unwrap_or((line.as_str(), ""));
+            let step = line.strip_prefix("quiza ").map(str::trim_start);
+            self.may_expire = step.is_some();
+            let line = step.unwrap_or(&line);
+            let (cmd, rest) = line.split_once(' ').unwrap_or((line, ""));
             let args: Vec<&str> = rest.split_whitespace().collect();
             let num = |i: usize| args.get(i).and_then(|a| a.parse::<f32>().ok()).unwrap_or(0.0);
             if app.windows.is_empty() {
@@ -616,7 +724,7 @@ impl Runner {
                     return false;
                 }
                 "esperar_carga" => {
-                    self.wait_load = Some(now + Duration::from_secs(25));
+                    self.wait_load = Some(now + Duration::from_secs(180));
                     self.wait_until = Some(now + Duration::from_millis(150));
                     return false;
                 }
@@ -658,7 +766,7 @@ impl Runner {
                     // prefijo (lo pone la pagina cuando termina), sin depender de la carga de la maquina.
                     // Con `avance`, los segundos cuentan desde el ultimo cambio de titulo: una pagina
                     // que va dejando en el titulo lo que avanza no se corta por ir lenta, solo si se para.
-                    let secs = args.get(1).and_then(|a| a.parse::<u64>().ok()).unwrap_or(30).clamp(1, 600);
+                    let secs = args.get(1).and_then(|a| a.parse::<u64>().ok()).unwrap_or(180).clamp(1, 600);
                     let span = Duration::from_secs(secs);
                     self.wait_title = Some((args.first().copied().unwrap_or("").to_string(), now + span));
                     self.title_progress = (args.get(2) == Some(&"avance")).then(|| (String::new(), span));
@@ -668,7 +776,7 @@ impl Runner {
                 "esperar_permiso" => {
                     // `esperar_permiso [segundos] [n]`: hasta que la pestana muestre una pregunta de permiso
                     // (y, con `n`, haya `n` entre ella y las que esperan turno).
-                    let secs = args.first().and_then(|a| a.parse::<u64>().ok()).unwrap_or(30).clamp(1, 600);
+                    let secs = args.first().and_then(|a| a.parse::<u64>().ok()).unwrap_or(180).clamp(1, 600);
                     let n = args.get(1).and_then(|a| a.parse::<usize>().ok()).unwrap_or(1);
                     self.wait_permission = Some((n, now + Duration::from_secs(secs)));
                     return false;
@@ -908,12 +1016,12 @@ impl Runner {
                 "quitar_ajuste_cookies" => app.exec(el, w, Cmd::Page(PageAction::RemoveCookieSetting(rest.to_string()))),
                 "salida" => self.leave.0 = rest != "cancelar",
                 "esperar_salida" => {
-                    let secs = args.get(1).and_then(|a| a.parse::<u64>().ok()).unwrap_or(30).clamp(1, 600);
+                    let secs = args.get(1).and_then(|a| a.parse::<u64>().ok()).unwrap_or(180).clamp(1, 600);
                     self.wait_leave = Some((num(0) as u32, now + Duration::from_secs(secs)));
                     return false;
                 }
                 "esperar_cache" => {
-                    let secs = args.get(1).and_then(|a| a.parse::<u64>().ok()).unwrap_or(30).clamp(1, 600);
+                    let secs = args.get(1).and_then(|a| a.parse::<u64>().ok()).unwrap_or(180).clamp(1, 600);
                     self.wait_cache = Some((num(0) as usize, now + Duration::from_secs(secs)));
                     return false;
                 }

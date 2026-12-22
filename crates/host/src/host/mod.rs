@@ -59,6 +59,10 @@ pub struct HostConfig {
     pub ping_interval: Duration,
     /// Sin respuesta a un ping durante este tiempo: la pagina no responde.
     pub hang_timeout: Duration,
+    /// Donde no contestar es la muerte sin preguntar (el proceso que solo aloja marcos, el
+    /// saludo), lo que se espera como mucho a uno que no gasta CPU: sin turno o paginando no
+    /// gasta, y no esta colgado.
+    pub hang_cap: Duration,
     /// Sin respuesta a la orden de congelarse durante este tiempo, la pagina no se congela (y el
     /// navegador la cierra, como cuando el renderer dice que no).
     pub freeze_timeout: Duration,
@@ -105,6 +109,7 @@ impl Default for HostConfig {
             soft_memory_limit: 1536 << 20,
             ping_interval: Duration::from_secs(2),
             hang_timeout: Duration::from_secs(8),
+            hang_cap: Duration::from_secs(60),
             freeze_timeout: Duration::from_secs(30),
             max_pending: 4096,
             message_burst: 20_000,
@@ -1645,6 +1650,7 @@ impl Processes {
         }
         let mut hung_change: Vec<(u32, bool)> = Vec::new();
         let asking = self.hosts_in_dialog();
+        let frames_only: Vec<u32> = self.hosts.keys().copied().filter(|&id| self.only_hosts_frames(id)).collect();
         for (&id, h) in self.hosts.iter_mut() {
             // Esperando al usuario: no puede contestar; el plazo cuenta desde que conteste el.
             if asking.contains(&id) {
@@ -1655,13 +1661,17 @@ impl Processes {
                 continue;
             }
             // Sin Hello (arrancando) o sin respuesta al ultimo Ping: fuera de plazo (`overdue`) y,
-            // ademas, sin que la falta de CPU lo explique (`late`; ver [`Silence::hung`]).
+            // ademas, sin que la falta de CPU lo explique (`late`; ver [`Silence::hung`]). Quien solo
+            // aloja marcos moriria sin preguntar a nadie, y quien no saluda no ha hecho nada aun:
+            // para ellos no gastar CPU no basta (ver [`Silence::lost`]).
             let limit = if h.hello { self.cfg.hang_timeout } else { self.cfg.hang_timeout * 2 };
             let waiting = !h.hello || h.ping.is_some();
             if waiting {
                 h.silence.look(now, hang::cpu(&h.process));
             }
-            let (overdue, late) = (waiting && h.silence.overdue(limit), waiting && h.silence.hung(limit));
+            let patient = !h.hello || frames_only.contains(&id);
+            let given_up = if patient { h.silence.lost(limit, self.cfg.hang_cap) } else { h.silence.hung(limit) };
+            let (overdue, late) = (waiting && h.silence.overdue(limit), waiting && given_up);
             if overdue && !h.hung && !h.boosted && h.boost_ok && h.background == Some(true) {
                 // En segundo plano (prioridad ociosa) un proceso sano puede no recibir CPU mientras
                 // el equipo esta ocupado: no es un bloqueo. Vuelve a prioridad normal y el plazo

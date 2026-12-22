@@ -57,6 +57,61 @@ const MAGNITUDES: &[&str] = &[
 /// Palabras de bucles de reintento.
 const REINTENTOS: &[&str] = &["retry", "retries", "reintent", "intento", "attempt"];
 
+/// Las unidades con que se puede leer una duracion y los segundos que vale cada una.
+const UNIDADES: &[(&str, f64)] = &[("secs_f64", 1.0), ("secs_f32", 1.0), ("secs", 1.0), ("millis", 1e-3), ("micros", 1e-6), ("nanos", 1e-9), ("mins", 60.0)];
+/// Por debajo de este tope (segundos), comparar con el reloj de pared es medir la carga del equipo.
+const TOPE_RELOJ: f64 = 60.0;
+
+/// Los segundos de la unidad con la que empieza `s`, y lo que sigue a ella.
+fn unidad(s: &str) -> Option<(f64, &str)> {
+    UNIDADES.iter().find_map(|&(n, v)| s.strip_prefix(n).map(|resto| (v, resto)))
+}
+
+/// Si justo despues de `elapsed()` (`resto`) se lee en una unidad, cual.
+fn leido_en(resto: &str) -> (Option<f64>, &str) {
+    match resto.strip_prefix(".as_").and_then(unidad) {
+        Some((v, r)) => (Some(v), r.strip_prefix("()").unwrap_or(r)),
+        None => (None, resto),
+    }
+}
+
+/// El nombre que una linea `let` da a lo que sale de `elapsed()`, y la unidad en que lo lee.
+fn medida(c: &str) -> Option<(String, Option<f64>)> {
+    let resto = c.trim().strip_prefix("let ")?.trim_start_matches("mut ");
+    let nombre: String = resto.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+    let (_, despues) = c.split_once("elapsed()")?;
+    let (en, fin) = leido_en(despues);
+    (!nombre.is_empty() && fin.trim() == ";").then_some((nombre, en))
+}
+
+/// Si `resto` (lo que sigue a un tiempo medido, leido en `en`) lo quiere por debajo de un tope
+/// escrito de menos de [`TOPE_RELOJ`].
+fn tope_corto(resto: &str, en: Option<f64>) -> bool {
+    let Some(tope) = resto.trim_start().strip_prefix('<').filter(|t| !t.starts_with('<')) else { return false };
+    let tope = tope.strip_prefix('=').unwrap_or(tope).trim_start();
+    let primero = |s: &str| s.starts_with(|c: char| c.is_ascii_digit()).then(|| numeros(s).first().copied()).flatten();
+    let segundos = match en {
+        Some(u) => primero(tope).map(|n| n * u),
+        None => tope
+            .split_once("Duration::from_")
+            .filter(|(ruta, _)| ruta.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == ':'))
+            .and_then(|(_, t)| unidad(t))
+            .and_then(|(u, t)| t.strip_prefix('(').and_then(primero).map(|n| n * u)),
+    };
+    segundos.is_some_and(|s| s < TOPE_RELOJ)
+}
+
+/// Una comprobacion que exige al reloj de pared (`elapsed()`, o un nombre sacado de el) menos de
+/// [`TOPE_RELOJ`]: con el equipo cargado falla sin que nada se haya roto (RULES, regla 9).
+fn reloj_como_prueba(c: &str, medidas: &BTreeMap<String, Option<f64>>) -> bool {
+    let directo = c.split("elapsed()").skip(1).any(|resto| {
+        let (en, resto) = leido_en(resto);
+        tope_corto(resto, en)
+    });
+    let palabra = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '.';
+    directo || medidas.iter().any(|(n, &en)| c.match_indices(n.as_str()).any(|(i, _)| !c[..i].ends_with(palabra) && tope_corto(&c[i + n.len()..], en)))
+}
+
 pub fn es_archivo_de_prueba(ruta: &str) -> bool {
     let r = ruta.replace('\\', "/");
     let nombre = r.rsplit('/').next().unwrap_or(&r);
@@ -217,6 +272,8 @@ pub fn vigilar(archivos: &[Archivo], leer: &dyn Fn(&str) -> Option<String>) -> V
     let anadidas: BTreeSet<String> =
         archivos.iter().flat_map(|a| a.lineas.iter()).filter(|l| l.tipo == Tipo::Anadida).map(|l| normal(&codigo(&l.texto))).collect();
     let pruebas_anadidas = nombres_de_pruebas(archivos, Tipo::Anadida);
+    let quitadas_en_todo: BTreeSet<String> =
+        archivos.iter().flat_map(|a| a.lineas.iter()).filter(|l| l.tipo == Tipo::Quitada).map(|l| normal(&codigo(&l.texto))).collect();
 
     for a in archivos {
         let ruta = a.ruta().to_string();
@@ -368,9 +425,15 @@ pub fn vigilar(archivos: &[Archivo], leer: &dyn Fn(&str) -> Option<String>) -> V
                 }
             }
             // Lo anadido en codigo de prueba.
+            let medidas: BTreeMap<String, Option<f64>> =
+                lineas.iter().filter(|l| l.tipo != Tipo::Quitada).filter_map(|l| medida(&rust::solo_codigo(&codigo(&l.texto)))).collect();
             for n in &anad {
                 let c = codigo(&n.texto);
                 let cs = rust::solo_codigo(&c);
+                if nuevo.contains(&(n.num, Tipo::Anadida)) && reloj_como_prueba(&cs, &medidas) && !quitadas_en_todo.contains(&normal(&c)) {
+                    let msg = "exige menos de 60 s al reloj de pared, que depende de la carga: medir CPU o contar trabajo (regla 9)";
+                    out.push(h(n.num, "reloj-como-prueba", msg.into(), &n.texto));
+                }
                 if contiene_alguna(&cs, REINTENTOS) {
                     out.push(h(n.num, "reintento", "posible bucle de reintento en una prueba".into(), &n.texto));
                 }
@@ -647,6 +710,37 @@ mod pruebas {
         // Un archivo de datos nuevo no lo es.
         let y = "diff --git a/crates/a/tests/data/n.bin b/crates/a/tests/data/n.bin\nnew file mode 100644\n--- /dev/null\n+++ b/crates/a/tests/data/n.bin\n@@ -0,0 +1 @@\n+x\n";
         assert!(analizar(y).is_empty());
+    }
+
+    #[test]
+    fn reloj_de_pared_como_prueba() {
+        for linea in [
+            "+    assert!(t.elapsed() < Duration::from_secs(5), \"tarda\");",
+            "+    assert!(start.elapsed() <= std::time::Duration::from_millis(500));",
+            "+    assert!(t.elapsed().as_secs_f64() < 2.5);",
+            "+    assert!(\n+        t.elapsed() < Duration::from_secs(59),\n+        \"{t:?}\"\n+    );",
+            "+    let took = t.elapsed();\n+    assert!(took < Duration::from_secs(2));",
+            " let ms = t.elapsed().as_millis();\n+    assert!(ok && ms < 1_500);",
+        ] {
+            assert_eq!(codigos(&d("crates/a/tests/t.rs", linea)), ["reloj-como-prueba"], "{linea}");
+        }
+        for linea in [
+            // Topes contra cuelgues, cotas inferiores, CPU y lo que no es una comprobacion.
+            "+    assert!(t.elapsed() < Duration::from_secs(60));",
+            "+    assert!(t.elapsed() < Duration::from_secs(600));",
+            "+    assert!(t.elapsed().as_millis() < 90_000);",
+            "+    assert!(t.elapsed() >= Duration::from_secs(1));",
+            "+    assert!(cpu() - antes < Duration::from_secs(5));",
+            "+    while t.elapsed() < Duration::from_secs(5) {}",
+            "+    assert!(n < 5, \"t.elapsed() < Duration::from_secs(1)\");",
+            "+    let took = t.elapsed();\n+    assert!(mistook < 5);",
+            // Movida de sitio, no nueva.
+            "-    assert!(t.elapsed() < Duration::from_secs(5));\n     f();\n+    assert!(t.elapsed() < Duration::from_secs(5));",
+        ] {
+            let h = codigos(&d("crates/a/tests/t.rs", linea));
+            assert!(!h.contains(&"reloj-como-prueba"), "{linea}: {h:?}");
+        }
+        assert!(analizar(&d("crates/a/src/red.rs", "+    assert!(t.elapsed() < Duration::from_secs(1));")).is_empty());
     }
 
     #[test]

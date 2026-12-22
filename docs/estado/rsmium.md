@@ -37,7 +37,9 @@ internas no pasan por el renderer y nunca ejecutan scripts. Lo que los scripts n
   (y cierra sin preguntar el proceso que solo aloja marcos). Esos 8 s solo cuentan mientras corre el navegador (no el
   tiempo dormido ni parado), y pasados se mira si el proceso tuvo CPU: se da por colgado si gastó 8 s sin contestar o
   no gasta nada; uno sin turno en un equipo saturado tiene más, hasta seis plazos. Lo mismo al esperar que un renderer
-  sin páginas se cierre, que una página se congele o conteste a `beforeunload`, y con el proceso de GPU.
+  sin páginas se cierre, que una página se congele o conteste a `beforeunload`, y con el proceso de GPU. Antes de
+  cerrar sin preguntar el proceso que solo aloja marcos, o de dar por colgado al que no saluda, no gastar CPU no
+  basta: se cierra si gastó el plazo entero sin contestar o a los 60 s.
   Heap de 384 MB por página. Los errores sin capturar llegan a la consola con su traza, como en Chrome.
 
 Cookies de terceros (bloqueadas por defecto), como en Chrome:

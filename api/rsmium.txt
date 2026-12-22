@@ -73,6 +73,7 @@ Painter:: fn shadow(&mut self, r: Rect, radius: f32, blur: f32, c: Color)
 Painter:: fn stroke_rrect(&mut self, r: Rect, radius: f32, width: f32, c: Color)
 Painter:: fn text(&mut self, s: &str, x: f32, baseline: f32, size: f32, c: Color, bold: bool) -> f32
 Painter:: fn text_in(&mut self, s: &str, r: Rect, size: f32, c: Color, bold: bool, align: Align) -> f32
+Runner:: fn exhausted(&self) -> bool
 Runner:: fn load(path: &Path) -> std::io::Result<Runner>
 Runner:: fn mouse_allowed(&self, ev: &WindowEvent) -> bool
 Runner:: fn step(&mut self, app: &mut App, el: &EventLoop) -> bool
@@ -133,6 +134,7 @@ app: Options.child_launch: Option<ChildLaunch>
 app: Options.client_hints: Option<crate::identity::ClientHints>
 app: Options.custom_profile: bool
 app: Options.gpu_block_vendor: Option<u32>
+app: Options.gpu_crash_window: Option<Duration>
 app: Options.gpu_start_cpu: Option<Duration>
 app: Options.gpu_test: Option<String>
 app: Options.incognito: bool
@@ -696,6 +698,7 @@ strings: fn gpu_status(status: &crate::host::gpu::GpuStatus, enabled: bool) -> S
 strings: fn internal_title(i: Internal) -> &'static str
 strings: fn permission_name(k: PermissionKind) -> &'static str
 strings: use rsm_strings::*
+testmode: const EXIT_WAIT_EXHAUSTED: i32
 testmode: fn memory_report(app: &App, label: &str) -> String
 testmode: fn net_log(opts: &crate::app::Options) -> Option<std::sync::Arc<rsm_host::netlog::NetLog>>
 testmode: struct Runner

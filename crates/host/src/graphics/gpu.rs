@@ -86,6 +86,8 @@ pub struct GpuConfig {
     pub start_stall: Option<Duration>,
     /// Pruebas: CPU que puede gastar el arranque (por omision [`START_CPU_LIMIT`]).
     pub start_cpu_limit: Option<Duration>,
+    /// Pruebas: cuanto cuentan las caidas para desactivar la GPU (por omision [`CRASH_WINDOW`]).
+    pub crash_window: Option<Duration>,
     /// Entradas de lista de bloqueo anadidas (pruebas).
     pub extra_blocklist: Vec<(u32, Option<u32>, Option<u64>)>,
     /// El proceso de las ventanas de incognito (su propio AppContainer).
@@ -974,7 +976,8 @@ impl Inner {
     /// [`GpuHost::shutdown`] no se cuela entre medias.
     fn crashed_locked(self: &Arc<Self>, mut g: MutexGuard<'_, State>, why: &str) {
         let now = Instant::now();
-        g.crashes.retain(|t| now.duration_since(*t) < CRASH_WINDOW);
+        let window = lock(&self.cfg).crash_window.unwrap_or(CRASH_WINDOW);
+        g.crashes.retain(|t| now.duration_since(*t) < window);
         g.crashes.push(now);
         log_loss(&mut g, why);
         self.after_loss_locked(g);

@@ -101,6 +101,8 @@ pub struct Options {
     pub gpu_block_vendor: Option<u32>,
     /// Pruebas: CPU que puede gastar el arranque del proceso de GPU (por omision, la de siempre).
     pub gpu_start_cpu: Option<Duration>,
+    /// Pruebas: cuanto cuentan las caidas de la GPU para desactivarla (por omision, lo de siempre).
+    pub gpu_crash_window: Option<Duration>,
     /// `--sin-webgl2`: desactiva WebGL 2 (`getContext('webgl2')` da null).
     pub no_webgl2: bool,
     /// Pruebas: variables de entorno de mas para los renderers.
@@ -281,6 +283,8 @@ pub struct App {
     last_mem: Instant,
     low_mem: Option<rsm_sys::system::LowMemoryMonitor>,
     pub exiting: bool,
+    /// Pruebas: el guion acabo porque un paso agoto su espera.
+    script_failed: bool,
     /// Se esta repitiendo una navegacion de la pagina que ya paso por `beforeunload` (ver `leave`).
     leave_replay: bool,
     /// Descargas que esperan plaza.
@@ -358,6 +362,7 @@ fn gpu_config(opts: &Options, profile: &Profile) -> crate::host::gpu::GpuConfig 
             c.extra_blocklist.push((v, None, None));
         }
         c.start_cpu_limit = opts.gpu_start_cpu;
+        c.crash_window = opts.gpu_crash_window;
     }
     if let Some(l) = &opts.child_launch {
         c.launch_args = Some(l.gpu.clone());
@@ -478,6 +483,7 @@ pub fn run(opts: Options, started: Instant) -> i32 {
         last_mem: Instant::now(),
         low_mem: rsm_sys::system::LowMemoryMonitor::new().ok(),
         exiting: false,
+        script_failed: false,
     };
     for d in app.s.profile.downloads.clone() {
         let mut d = Download { id: d.id, incognito: false, rec: d, cancel: None, validator: None, partial: None, reason: None };
@@ -517,6 +523,9 @@ pub fn run(opts: Options, started: Instant) -> i32 {
     app.shutdown();
     if let Err(e) = &r {
         eprintln!("rsmium: bucle de eventos: {e}");
+    }
+    if app.script_failed {
+        return crate::testmode::EXIT_WAIT_EXHAUSTED;
     }
     i32::from(r.is_err())
 }
@@ -712,6 +721,7 @@ impl App {
         if let Some(mut r) = self.test.take() {
             let done = r.step(self, el);
             if done {
+                self.script_failed = r.exhausted();
                 self.exiting = true;
             } else {
                 self.test = Some(r);

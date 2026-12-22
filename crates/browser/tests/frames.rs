@@ -130,15 +130,20 @@ fn net() -> NetContext {
 }
 
 fn processes(entry: &str, env: Vec<(OsString, OsString)>) -> Processes {
-    // Los plazos cortos de cuelgue son para los renderers hostiles, que lo provocan a proposito. A
-    // uno de verdad, con el equipo saturado, le pasan mas de 3 s sin contestar (o 6 sin saludar) y
-    // se le mataba: su marco quedaba vacio y la pagina no terminaba.
-    let hang = if entry == "engine_child_entry" { 60 } else { 3 };
+    // El tope de espera a un proceso que no gasta CPU antes de matarlo: corto para los marcos
+    // hostiles que duermen para siempre, que solo se cierran en el, y sin alcance para el que gira,
+    // que tiene que cerrarse por la CPU que gasta.
+    let cap = match env.iter().find(|(k, _)| k == "RSM_HOSTIL").and_then(|(_, v)| v.to_str()) {
+        Some("colgado" | "parpadeo") => 8,
+        Some("bucle") => 3600,
+        _ => 60,
+    };
     let cfg = HostConfig {
         launch_args: [entry, "--exact", "--test-threads=1", "-q"].iter().map(Into::into).collect(),
         launch_env: env,
         ping_interval: Duration::from_millis(300),
-        hang_timeout: Duration::from_secs(hang),
+        hang_timeout: Duration::from_secs(3),
+        hang_cap: Duration::from_secs(cap),
         log_console: true,
         gpu: gpu_on(),
         ..HostConfig::default()
@@ -1105,6 +1110,10 @@ fn hostile_main() -> ! {
             }
         }
     }
+    // "saluda_tarde": sin turno al arrancar mas que el plazo del saludo (6 s en estas pruebas).
+    if scenario == "saluda_tarde" {
+        std::thread::sleep(Duration::from_secs(9));
+    }
     send(&ToBrowser::Hello { version: rsm_protocol::PROTOCOL_VERSION });
     while let Ok(b) = chan.recv() {
         match ToRenderer::decode(&b) {
@@ -1300,6 +1309,21 @@ fn hostile_main() -> ! {
                     std::thread::sleep(Duration::from_secs(1));
                 }
                 send(&post(page, WindowRef::Parent {}, "*", "sigo aqui"));
+            }
+            // "dormido": ni un poco de CPU durante mas que el plazo (como paginando), y despues
+            // contesta. "saluda_tarde" ya lo hizo antes del saludo.
+            "dormido" | "saluda_tarde" => {
+                if scenario == "dormido" {
+                    std::thread::sleep(Duration::from_secs(9));
+                }
+                send(&post(page, WindowRef::Parent {}, "*", "sigo aqui"));
+            }
+            // Un bucle sin fin (el tope solo evita que un proceso suelto gire para siempre).
+            "bucle" => {
+                let end = std::time::Instant::now() + Duration::from_secs(900);
+                while std::time::Instant::now() < end {
+                    std::hint::spin_loop();
+                }
             }
             "carga_y_cae" => {
                 send(&ToBrowser::LoadStateChanged { page, doc, state: LoadState::Complete, progress: 1.0 });
@@ -1641,6 +1665,36 @@ fn a_frame_starved_of_cpu_is_not_closed() {
     assert!(!frame_lost(&p, page), "{:#?}", p.console(page));
     assert!(said(&p), "{:#?}", p.console(page));
     assert_eq!(p.frame_pages(page).len(), 1);
+}
+
+/// Uno que no gasta nada de CPU durante mas que el plazo (sin turno o paginando) y despues
+/// contesta no se cierra: sin preguntar solo se mata al que gasta CPU sin contestar o al que
+/// pasa el tope. Lo mismo al saludar, tambien a la pestana, de la que ademas no se avisa.
+#[test]
+fn a_process_without_any_cpu_for_a_while_is_not_closed() {
+    for scenario in ["dormido", "saluda_tarde"] {
+        let (mut p, page, _a, _b) = hostile(scenario);
+        let mut seen = Seen::default();
+        let said = |p: &Processes| p.console(page).iter().any(|l| l.contains("sigo aqui"));
+        pump(&mut p, &mut seen, Duration::from_secs(600), |p, _| said(p) || frame_lost(p, page));
+        assert!(!frame_lost(&p, page), "{scenario}: {:#?}", p.console(page));
+        assert!(said(&p), "{scenario}: {:#?}", p.console(page));
+        assert_eq!(p.frame_pages(page).len(), 1, "{scenario}");
+        if scenario == "saluda_tarde" {
+            assert!(!seen.events.iter().any(|e| matches!(e, PageEvent::Gone { .. } | PageEvent::Unresponsive { .. })), "{:?}", seen.events);
+        }
+    }
+}
+
+/// Un marco en un bucle se cierra por la CPU que gasta, sin esperar al tope.
+#[test]
+fn a_frame_spinning_in_a_loop_is_closed() {
+    let (mut p, page, _a, _b) = hostile("bucle");
+    let mut seen = Seen::default();
+    let closed = |p: &Processes| p.console(page).iter().any(|l| l.contains(&**rsm_strings::FRAME_HUNG_CLOSED));
+    assert!(pump(&mut p, &mut seen, Duration::from_secs(600), |p, _| closed(p)), "{:#?}", p.console(page));
+    assert!(p.has_page(page) && p.frame_pages(page).is_empty());
+    assert!(!seen.events.iter().any(|e| matches!(e, PageEvent::Gone { .. } | PageEvent::Unresponsive { .. })), "{:?}", seen.events);
 }
 
 /// Lo mismo al arrancar: el proceso del marco no saluda mientras esta en segundo plano. Se le sube
