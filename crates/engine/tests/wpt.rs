@@ -226,6 +226,8 @@ fn run_one(root: &Path, url_path: &str, html: Option<&str>, extra: &[(String, St
     if let Some(s) = t.script.as_mut() {
         s.budget_clock = Some(budget_clock);
     }
+    // Un video que avanza cuenta fotogramas nuevos (`requestVideoFrameCallback`).
+    t.host.players.frames = true;
     // Las pruebas `.https.` se cargan en un origen seguro, como en wptserve.
     let origin = if url_path.contains(".https.") { ORIGIN.replace("http:", "https:") } else { ORIGIN.to_string() };
     let server = wptserve::Server::new(root);

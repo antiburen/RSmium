@@ -22,6 +22,7 @@ Policy:: fn allows_connect(&self, url: &Url, doc: &Url) -> bool
 Policy:: fn allows_eval(&self) -> bool
 Policy:: fn allows_inline(&self, kind: Kind, nonce: &str, source: &str, host: &mut dyn Host) -> bool
 Policy:: fn allows_inline_style(&self, attr: bool, nonce: &str, source: &str, digest: &mut dyn FnMut(DigestAlgorithm, &[u8]) -> Option<Vec<u8>>) -> bool
+Policy:: fn allows_media(&self, url: &Url, doc: &Url) -> bool
 Policy:: fn allows_nonced(&self, names: &[&str], url: &Url, doc: &Url, nonce: &str) -> bool
 Policy:: fn allows_url(&self, url: &Url, doc: &Url, nonce: &str, parser_inserted: bool) -> bool
 Policy:: fn allows_wasm(&self) -> bool
@@ -491,9 +492,11 @@ host: Host: fn svg_geometry(&mut self, doc: &Document, node: NodeId, at: Option<
 host: Host: fn svg_text(&mut self, doc: &Document, node: NodeId) -> Vec<SvgChar>
 host: Host: fn svg_viewport(&mut self, doc: &Document, node: NodeId) -> (f64, f64, f64)
 host: Host: fn text_changed(&mut self, doc: &Document, parent: NodeId)
+host: Host: fn text_tracks_changed(&mut self, doc: &Document, node: NodeId)
 host: Host: fn thread_services(&mut self) -> Option<Arc<dyn ThreadServices>>
 host: Host: fn title_changed(&mut self, title: &str)
 host: Host: fn used_value(&mut self, doc: &Document, node: NodeId, pseudo: Option<&str>, property: &str) -> Option<String>
+host: Host: fn video_frame_requested(&mut self, doc: &Document, node: NodeId)
 host: Host: fn video_player(&mut self, doc: &Document, node: NodeId) -> Option<(u32, u32, u32)>
 host: Host: fn video_tainted(&mut self, doc: &Document, node: NodeId) -> bool
 host: Host: fn viewport(&mut self) -> Viewport
@@ -520,6 +523,7 @@ host: MediaAction::Load
 host: MediaAction::Muted(bool)
 host: MediaAction::Pause
 host: MediaAction::Play { promise: u32 }
+host: MediaAction::PreservesPitch(bool)
 host: MediaAction::Rate(f64)
 host: MediaAction::Seek(f64)
 host: MediaAction::Source
@@ -545,6 +549,7 @@ host: MediaState.paused: bool
 host: MediaState.rate: f64
 host: MediaState.ready: u8
 host: MediaState.seeking: bool
+host: MediaState.varies_pitch: bool
 host: MediaState.volume: f64
 host: MediaState.width: u32
 host: MseCodec::Aac
@@ -570,6 +575,7 @@ host: MseTrackInfo.b: u32
 host: MseTrackInfo.codec: MseCodec
 host: MseTrackInfo.config: Vec<u8>
 host: MseTrackInfo.id: u32
+host: MseTrackInfo.par: (u32, u32)
 host: MseTrackInfo.video: bool
 host: NamedBase::Child(u32)
 host: NamedBase::Frame(u32)

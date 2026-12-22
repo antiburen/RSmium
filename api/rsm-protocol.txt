@@ -588,6 +588,7 @@ types: LockOp::SnapshotRead = 4 {}
 types: MediaCommand::Loop = 7 { on: bool }
 types: MediaCommand::Pause = 2 { at: i64 }
 types: MediaCommand::Play = 1 {}
+types: MediaCommand::PreservesPitch = 8 { on: bool }
 types: MediaCommand::Rate = 4 { rate: f32 }
 types: MediaCommand::Seek = 3 { ticks: i64, seq: u32 }
 types: MediaCommand::Visible = 6 { visible: bool }
@@ -638,6 +639,8 @@ types: MseTrack.b: u32
 types: MseTrack.codec: u8
 types: MseTrack.config: Bytes
 types: MseTrack.id: u32
+types: MseTrack.par_h: u32
+types: MseTrack.par_v: u32
 types: MseTrack.video: bool
 types: NetErrorCode::Aborted = 1
 types: NetErrorCode::Blocked = 2

@@ -140,6 +140,7 @@ Mixer:: fn seek(&self, player: u32, ticks: i64)
 Mixer:: fn seeked(&self, player: u32)
 Mixer:: fn seeking(&self) -> bool
 Mixer:: fn set_hidden(&self, player: u32, hidden: bool)
+Mixer:: fn set_preserves_pitch(&self, player: u32, on: bool)
 Mixer:: fn set_rate(&self, player: u32, rate: f32)
 Mixer:: fn set_stream(&self, player: u32, rate: u32)
 Mixer:: fn set_tab_muted(&self, player: u32, muted: bool)

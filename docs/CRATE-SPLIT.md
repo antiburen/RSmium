@@ -84,8 +84,6 @@ the core barely names move up above it.
 **Pending issues in their areas (they already existed; found during the phase 0 review, not part of the split):**
 - WebGL: the state of an extension object (`GlExt`) only stores its context, not which extension it is; the
   methods of one extension accept as `this` the object of another extension from the same context.
-- `transplant::movable` only looks, among the areas, at the `TextTrackList` (`TextTracksData`): it does not see the nodes that
-  reference `TrackData` (`<track>` and the media element) nor `MsData` (the element it is attached to).
 - `TextTrackList.length` does not check its `this`; the `MediaSource` and the `CryptoKey` of a blank frame are accepted
   by the window's methods (same `Cx`). This is pinned by `crates/webapi/tests/areas.rs`.
 

@@ -17,7 +17,7 @@ use rsm_protocol::gpu::{VIDEO_CODEC_H264, VIDEO_CODEC_HEVC, VIDEO_CODEC_VP9};
 use rsm_protocol::media::FromMedia;
 use rsm_protocol::{MAX_MEDIA_TICKS, MAX_VIDEO_SIDE};
 use rsm_sys::ipc::Channel;
-use rsm_sys::media::{ColorMatrix, Container, Demuxed, Demuxer, Packet, PixelLayout, StreamKind, TICKS_PER_SECOND, VideoDecoder, VideoFormat, VideoFrame};
+use rsm_sys::media::{ColorMatrix, Container, Demuxed, Demuxer, Packet, PixelLayout, StreamKind, TICKS_PER_SECOND, VideoDecoder, VideoFrame};
 use rsm_sys::wait;
 use std::collections::VecDeque;
 use std::io;
@@ -148,6 +148,14 @@ impl Source {
         }
     }
 
+    /// Proporcion de los pixeles segun el contenedor (la del flujo no cuenta, como en Chrome).
+    fn video_par(&self, i: u32) -> (u32, u32) {
+        match self {
+            Source::File(d) => d.video_par(i),
+            Source::Mse(s) => s.video_par(i).unwrap_or((1, 1)),
+        }
+    }
+
     /// Decodificador en este proceso: VP9 de Media Source Extensions con el propio (hasta
     /// 1080p); lo demas con el del sistema.
     fn local_video(&self, i: u32) -> io::Result<VDec> {
@@ -208,15 +216,15 @@ impl VDec {
     }
     fn pull(&mut self) -> io::Result<Pulled<Ready>> {
         let ready = match self {
-            VDec::Local(d) => d.pull()?.map(|f| Ready { time: f.time, duration: f.duration, frame: Decoded::Local(f) }),
+            VDec::Local(d) => d.pull()?.map(|f| Ready::new(f.time, f.duration, Decoded::Local(f))),
             VDec::Gpu(r) => {
                 return Ok(match r.pull()? {
-                    Pulled::Frame(f) => Pulled::Frame(Ready { time: f.time, duration: f.duration, frame: Decoded::Gpu(f) }),
+                    Pulled::Frame(f) => Pulled::Frame(Ready::new(f.time, f.duration, Decoded::Gpu(f))),
                     Pulled::Input => Pulled::Input,
                     Pulled::Waiting => Pulled::Waiting,
                 });
             }
-            VDec::Soft(d) => d.pull().map(|f| Ready { time: f.time, duration: f.duration, frame: Decoded::Soft(f) }),
+            VDec::Soft(d) => d.pull().map(|f| Ready::new(f.time, f.duration, Decoded::Soft(f))),
         };
         Ok(ready.map_or(Pulled::Input, Pulled::Frame))
     }
@@ -250,7 +258,7 @@ impl VDec {
     }
     fn size(&self) -> Option<(u32, u32)> {
         match self {
-            VDec::Local(d) => d.format().map(|f| display_size(&f)),
+            VDec::Local(d) => d.format().map(|f| (f.width, f.height)),
             VDec::Gpu(r) => Some((r.width, r.height)),
             VDec::Soft(d) => Some(d.size()),
         }
@@ -271,9 +279,14 @@ struct Ready {
     time: i64,
     duration: i64,
     frame: Decoded,
+    /// La proporcion de pixel de la configuracion con la que se decodifico.
+    par: (u32, u32),
 }
 
 impl Ready {
+    fn new(time: i64, duration: i64, frame: Decoded) -> Ready {
+        Ready { time, duration, frame, par: (1, 1) }
+    }
     fn size(&self) -> (u32, u32) {
         match &self.frame {
             Decoded::Local(f) => (f.format.width, f.format.height),
@@ -283,10 +296,8 @@ impl Ready {
     }
     /// El tamano natural (con la proporcion de sus pixeles).
     fn natural(&self) -> (u32, u32) {
-        match &self.frame {
-            Decoded::Local(f) => display_size(&f.format),
-            _ => self.size(),
-        }
+        let (w, h) = self.size();
+        rsm_media::natural_size(w, h, self.par)
     }
     fn gpu_id(&self) -> Option<u32> {
         match &self.frame {
@@ -299,6 +310,8 @@ impl Ready {
 struct Video {
     stream: u32,
     dec: VDec,
+    /// La proporcion de pixel de la configuracion del decodificador.
+    par: (u32, u32),
     parked: VecDeque<Packet>,
     parked_bytes: usize,
     ready: VecDeque<Ready>,
@@ -418,6 +431,7 @@ impl Player {
                             video = Some(Video {
                                 stream: index,
                                 dec,
+                                par: demux.video_par(index),
                                 parked: VecDeque::new(),
                                 parked_bytes: 0,
                                 ready: VecDeque::new(),
@@ -476,7 +490,10 @@ impl Player {
             demux.select(s).map_err(|e| (4, e))?;
         }
         let (w, h) = match &video {
-            Some(v) => v.dec.size().ok_or_else(|| decode_error(io::Error::other("video sin formato")))?,
+            Some(v) => {
+                let (w, h) = v.dec.size().ok_or_else(|| decode_error(io::Error::other("video sin formato")))?;
+                rsm_media::natural_size(w, h, v.par)
+            }
             None => (0, 0),
         };
         let duration = demux.duration().map_or(-1, |d| d.min(MAX_MEDIA_TICKS));
@@ -626,6 +643,7 @@ impl Player {
             v.parked_bytes -= v.parked.drain(..n.min(v.parked.len())).map(|p| p.size()).sum::<usize>();
             v.draining = false;
         }
+        v.par = self.demux.video_par(v.stream);
         // Sin decodificador aqui (VP9 de mas de 1080p), el error que cuenta es el de la GPU.
         v.dec = match self.demux.local_video(v.stream) {
             Ok(d) => d,
@@ -745,6 +763,8 @@ impl Player {
             show_size(v, f.natural(), &self.o);
             if let (Some(id), VDec::Gpu(r)) = (f.gpu_id(), &v.dec) {
                 r.show(id);
+                let (w, h) = f.size();
+                self.o.control.set_frame_size(w, h);
                 // Que la pagina sepa que ya hay imagen y abra el hueco donde la GPU la pone.
                 self.o.control.bump_frame_seq();
             }
@@ -765,6 +785,7 @@ impl Player {
         }
         self.preview = false;
         show_size(v, f.natural(), &self.o);
+        self.o.control.set_frame_size(w, h);
         let Some(v) = &mut self.video else { return };
         match (&mut v.writer, &f.frame) {
             (Some(w), Decoded::Local(frame)) => publish(w, &self.o.control, frame),
@@ -888,7 +909,8 @@ impl Player {
                 r => r.map_err(decode_error)?,
             };
             match pulled {
-                Pulled::Frame(f) => {
+                Pulled::Frame(mut f) => {
+                    f.par = v.par;
                     self.o.control.count(3);
                     self.o.control.frame_decoded();
                     // Anterior al punto de salto: solo servia de referencia.
@@ -1042,6 +1064,7 @@ impl Player {
                         Source::File(_) => {
                             forget_next_gpu(v, &self.o);
                             v.reconfigured = true;
+                            v.par = self.demux.video_par(i);
                             v.dec = VDec::Local(self.demux.video_decoder(i).map_err(decode_error)?);
                         }
                     }
@@ -1258,6 +1281,7 @@ fn wait_gpu(shared: &remote::Shared, control: &Control<Arc<Shm>>, left: Duration
 /// el anterior estaba alli (se cierra antes su flujo, que es el mismo) y si no por software.
 fn reopen(v: &mut Video, demux: &Source, o: &Shared) -> Result<(), Failure> {
     (v.switch, v.draining) = (None, false);
+    v.par = demux.video_par(v.stream);
     forget_next_gpu(v, o);
     if let VDec::Gpu(r) = &mut v.dec {
         r.close();
@@ -1354,12 +1378,6 @@ fn take_due<T, M: SharedBytes>(
     }
     control.frames_dropped(popped.saturating_sub(1));
     due
-}
-
-/// Tamano natural: la zona visible con la relacion de aspecto del pixel aplicada.
-fn display_size(f: &VideoFormat) -> (u32, u32) {
-    let w = u64::from(f.width) * u64::from(f.par.0) / u64::from(f.par.1.max(1));
-    ((w.clamp(1, u64::from(MAX_VIDEO_SIDE))) as u32, f.height)
 }
 
 /// Copia la zona visible a la memoria compartida como NV12.
@@ -1916,10 +1934,12 @@ mod tests {
         for kind in [32u8, 33, 34] {
             hvcc.extend_from_slice(&[0x80 | kind, 0, 1, 0, 3, kind << 1, 1, 7]);
         }
-        let picture_track = MseTrack { id: 1, video: true, codec: rsm_protocol::MSE_CODEC_HEVC, a: 640, b: 360, config: rsm_protocol::Bytes(hvcc) };
+        let picture_track =
+            MseTrack { id: 1, video: true, codec: rsm_protocol::MSE_CODEC_HEVC, a: 640, b: 360, config: rsm_protocol::Bytes(hvcc), par_h: 1, par_v: 1 };
         let mut head = b"OpusHead".to_vec();
         head.extend_from_slice(&[1, 2, 0, 0, 0x80, 0xBB, 0, 0, 0, 0, 0]);
-        let audio = MseTrack { id: 2, video: false, codec: rsm_protocol::MSE_CODEC_OPUS, a: 48_000, b: 2, config: rsm_protocol::Bytes(head) };
+        let audio =
+            MseTrack { id: 2, video: false, codec: rsm_protocol::MSE_CODEC_OPUS, a: 48_000, b: 2, config: rsm_protocol::Bytes(head), par_h: 1, par_v: 1 };
         let store = Arc::new(Store::default());
         store.apply(MseOp::Tracks { tracks: vec![picture_track, audio] }).unwrap();
         let add = |track, sample: &dyn Fn(i64) -> (Vec<u8>, bool), count: i64, duration: i64| {

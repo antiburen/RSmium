@@ -94,6 +94,8 @@ pub enum Command {
     Visible(bool),
     /// Atributo `loop` (el reproductor vuelve solo al principio y avisa con [`Update::Looped`]).
     Loop(bool),
+    /// `preservesPitch` (encendido al abrir el reproductor).
+    PreservesPitch(bool),
 }
 
 /// Novedad del reproductor.
@@ -179,6 +181,8 @@ pub struct Element {
     pub rate: f64,
     pub volume: f64,
     pub muted: bool,
+    /// `preservesPitch` esta apagado: el tono cambia con la velocidad.
+    pub varies_pitch: bool,
     pub width: u32,
     pub height: u32,
     pub has_audio: bool,
@@ -233,6 +237,7 @@ impl Default for Element {
             rate: 1.0,
             volume: 1.0,
             muted: false,
+            varies_pitch: false,
             width: 0,
             height: 0,
             has_audio: false,
@@ -384,8 +389,15 @@ impl Element {
                 self.fire("timeupdate");
             }
         }
-        let keep =
-            Element { default_rate: self.default_rate, rate: self.default_rate, volume: self.volume, muted: self.muted, seq: self.seq, ..Element::default() };
+        let keep = Element {
+            default_rate: self.default_rate,
+            rate: self.default_rate,
+            volume: self.volume,
+            muted: self.muted,
+            varies_pitch: self.varies_pitch,
+            seq: self.seq,
+            ..Element::default()
+        };
         let out = std::mem::take(&mut self.out);
         let changed = self.rate != self.default_rate;
         *self = Element { out, explicit, ..keep };
@@ -462,6 +474,9 @@ impl Element {
         self.open = true;
         self.out.push(Out::Open { url, mime });
         self.command(Command::Volume(self.volume, self.muted));
+        if self.varies_pitch {
+            self.command(Command::PreservesPitch(false));
+        }
         if self.rate != 1.0 {
             self.command(Command::Rate(self.rate));
         }
@@ -625,6 +640,13 @@ impl Element {
             self.sync();
         }
         true
+    }
+
+    pub fn set_preserves_pitch(&mut self, on: bool) {
+        if self.varies_pitch == on {
+            self.varies_pitch = !on;
+            self.command(Command::PreservesPitch(on));
+        }
     }
 
     pub fn set_default_rate(&mut self, rate: f64) -> bool {
@@ -926,6 +948,26 @@ mod tests {
         e.update(Update::Buffered { ranges: vec![(0, 10 * TICKS)], done: true }, &m, false, None);
         assert_eq!(log(&mut e), ["progress", "suspend"]);
         assert_eq!(e.network, Network::Idle);
+    }
+
+    /// `preservesPitch` se manda al cambiar y, apagado, tambien a cada reproductor que se abra.
+    #[test]
+    fn preserves_pitch_reaches_every_player() {
+        let pitch = |e: &mut Element| -> Vec<bool> {
+            e.take().into_iter().filter_map(|o| if let Out::Command(Command::PreservesPitch(on)) = o { Some(on) } else { None }).collect()
+        };
+        let m = src("a");
+        let mut e = loaded(&m);
+        e.set_preserves_pitch(true);
+        assert_eq!(pitch(&mut e), [false; 0]);
+        e.set_preserves_pitch(false);
+        e.set_preserves_pitch(false);
+        assert_eq!(pitch(&mut e), [false]);
+        e.load(&m, None);
+        assert_eq!(pitch(&mut e), [false]);
+        assert!(e.varies_pitch);
+        e.set_preserves_pitch(true);
+        assert_eq!(pitch(&mut e), [true]);
     }
 
     #[test]

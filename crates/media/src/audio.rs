@@ -1,6 +1,9 @@
 //! Audio decodificado: mezcla a estereo, cambio de velocidad, ganancia y medida de nivel.
 //! Todo en `f32` entrelazado.
 
+mod stretch;
+pub use stretch::Stretcher;
+
 /// Mezcla `channels` canales a estereo y lo anade a `out`. Los canales siguen el orden
 /// habitual (L, R, C, LFE, traseros...); el LFE se descarta.
 pub fn to_stereo(input: &[f32], channels: usize, out: &mut Vec<f32>) {
@@ -42,7 +45,8 @@ pub fn to_stereo(input: &[f32], channels: usize, out: &mut Vec<f32>) {
     }
 }
 
-/// Cambio de velocidad por interpolacion lineal sobre audio estereo. No conserva el tono.
+/// Cambio de velocidad por interpolacion lineal sobre audio estereo. No conserva el tono (para eso,
+/// [`Stretcher`]).
 #[derive(Debug, Default)]
 pub struct Resampler {
     /// Posicion fraccionaria respecto a la proxima trama de entrada (de -1 en adelante).

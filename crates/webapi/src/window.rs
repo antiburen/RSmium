@@ -427,7 +427,10 @@ impl Window {
         }
         let ct = head.headers.iter().find(|h| h.0.eq_ignore_ascii_case("content-type")).map(|h| h.1.clone());
         let final_url = head.redirected.then_some(head.url.as_str()).filter(|u| !u.is_empty());
-        if crate::scripts::fetch_head(&self.cx, id, head.status, ct.as_deref(), final_url) || crate::modules::fetch_head(&self.cx, id, head) {
+        if crate::scripts::fetch_head(&self.cx, id, head.status, ct.as_deref(), final_url)
+            || crate::modules::fetch_head(&self.cx, id, head)
+            || rsm_webapi_media::texttracks::fetch_head(&self.cx, id, head)
+        {
             return;
         }
         let head = head.clone();
@@ -489,7 +492,10 @@ impl Window {
         if crate::worker::route_data(&self.cx, id, data) {
             return;
         }
-        if crate::scripts::fetch_data(&self.cx, id, data) || crate::modules::fetch_data(&self.cx, id, data) {
+        if crate::scripts::fetch_data(&self.cx, id, data)
+            || crate::modules::fetch_data(&self.cx, id, data)
+            || rsm_webapi_media::texttracks::fetch_data(&self.cx, id, data)
+        {
             return;
         }
         let data = data.to_vec();
@@ -505,7 +511,10 @@ impl Window {
         self.run(move |cx, rt| {
             // La entrada de Resource Timing existe antes de que los scripts sepan del fin.
             let _ = rsm_webapi_perf::resource::finished(cx, rt, id, ok);
-            if !crate::scripts::fetch_done(cx, rt, id, ok).unwrap_or(true) && !crate::modules::fetch_done(cx, rt, id, ok).unwrap_or(true) {
+            if !crate::scripts::fetch_done(cx, rt, id, ok).unwrap_or(true)
+                && !crate::modules::fetch_done(cx, rt, id, ok).unwrap_or(true)
+                && !rsm_webapi_media::texttracks::fetch_done(cx, rt, id, ok).unwrap_or(true)
+            {
                 let _ = crate::net::on_finished(cx, rt, id, ok);
             }
         });
@@ -944,6 +953,24 @@ impl Window {
         });
     }
 
+    /// Repasa las pistas de texto de `node` (posicion `time`, `None` sin datos; `playing`: se
+    /// llego reproduciendo): sus eventos, sus archivos y lo que se ve.
+    pub fn update_text_tracks(&mut self, node: NodeId, time: Option<f64>, playing: bool) -> crate::CueState {
+        self.run(move |cx, rt| rsm_webapi_media::texttracks::update(cx, rt, node, time, playing).unwrap_or_default()).unwrap_or_default()
+    }
+
+    /// Acaba de salir un fotograma de `node` para sus `requestVideoFrameCallback`.
+    pub fn run_video_frame_callbacks(&mut self, node: NodeId, now: f64, frame: crate::VideoFrame) {
+        self.run(move |cx, rt| {
+            let _ = crate::media::run_video_callbacks(cx, rt, node, now, frame);
+        });
+    }
+
+    /// El usuario pide `action` con una tecla multimedia. `false` si la pagina no la atiende.
+    pub fn media_session_action(&mut self, action: &'static str) -> bool {
+        self.run(move |cx, rt| rsm_webapi_media::session::run_action(cx, rt, action)).unwrap_or(false)
+    }
+
     pub fn media_notice(&mut self, node: NodeId, notice: crate::MediaNotice) {
         self.run(move |cx, rt| {
             let _ = crate::media::notice(cx, rt, node, notice);
@@ -1171,7 +1198,8 @@ const AREAS: crate::areas::Areas = crate::areas::Areas {
     cache_relay_gone: rsm_webapi_cache::relay_gone,
     media_element: crate::media::element,
     media_video: crate::media::video,
-    media_track_element: crate::media::track_element,
+    media_track_element: rsm_webapi_media::texttracks::track_element,
+    media_session: rsm_webapi_media::session::navigator_session,
     media_audio_ctor: crate::media::audio_ctor,
     is_media_source: crate::mse::is_media_source,
     cites_node: |o, cites| crate::media::cites_node(o, cites) || rsm_webapi_cssom::cites_node(o, cites),

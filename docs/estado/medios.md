@@ -111,9 +111,10 @@ avisos propios de YouTube (`Polymer::Attributes: couldn't decode Array as JSON`)
 - Si el audio añadido va por delante del vídeo, el reloj se para al acabarse la imagen (`waiting`), como en Chrome, y
   sigue cuando llega el resto.
 - Los eventos de cada `appendBuffer` y `remove` salen en una sola tarea. El audio que cruza la ventana de añadido se descarta
-  entero, sin recortar. El modo `sequence` solo encadena grupos. `audioTracks`/`videoTracks` (del
-  `SourceBuffer` y del elemento, con idioma del `mdhd`) deciden `activeSourceBuffers`, pero desactivar una pista no la
-  deja de reproducir. Con archivos (sin MSE) las listas existen y estan vacias. Se aplica la lista de edicion (`elst`).
+  entero, sin recortar. El modo `sequence` solo encadena grupos. Un `SourceBuffer` entra en
+  `activeSourceBuffers` con su segmento de inicialización; como en Chrome, no hay `audioTracks`/`videoTracks` (ni en el
+  `SourceBuffer` ni en el elemento), así que no se puede elegir entre las pistas de un archivo. Se aplica la lista de
+  edición (`elst`).
   MSE con `audio/mpeg` y `audio/aac` (ADTS), que generan sus tiempos, no se admite.
 - La expulsión por cuota solo quita lo que queda más de 10 s por detrás del instante actual. `setLiveSeekableRange` no cambia
   `seekable`.
@@ -125,6 +126,11 @@ avisos propios de YouTube (`Polymer::Attributes: couldn't decode Array as JSON`)
   `videoWidth`/`videoHeight` cambian y sale `resize` al mostrarse el primer fotograma del tamaño nuevo (también al
   volver atrás a la calidad anterior), como en Chrome. Lo añadido solo sustituye lo que hay desde el fin de lo anterior
   (algoritmo de fotogramas codificados de MSE): un fragmento que empieza con fotogramas B no quita los que necesitan.
+- Píxeles que no son cuadrados (vídeo anamórfico), como en Chrome: la proporción la dice el contenedor (`pasp`, el tamaño
+  de presentación del `tkhd` o `DisplayWidth`/`DisplayHeight` de WebM), no el flujo (la VUI del SPS no cuenta).
+  `videoWidth`, el tamaño del elemento, `drawImage`, `createPattern` y `createImageBitmap` usan el tamaño natural;
+  `texImage2D` y `requestVideoFrameCallback` (`width`/`height`), los píxeles del fotograma. En un archivo entero (no MSE)
+  solo cuenta el `pasp`, que es lo que lee el sistema.
 - Una URL `blob:` de un `Blob` (no de un `MediaSource`) como fuente de un medio no se reproduce.
 
 Reproducción sin gesto, saltos y estadísticas, comparados con Chrome sin ventana en las mismas páginas de loopback:
@@ -256,7 +262,6 @@ YouTube sin sesión (perfil nuevo, sin Google Search):
   petición lleva un token de atestación. Chrome recibe 2 (pendiente) y luego 1 (bien). Unas peticiones a `videoplayback`
   sin `rn` reciben 403. Que se acepte la atestación es cosa de la integridad de Google: no se intenta engañar.
 - Cambiar la calidad a 1080p (`setPlaybackQualityRange`) deja el vídeo en pausa a los pocos segundos.
-- `HTMLMediaElement.fastSeek()` existe y Chrome no la tiene; YouTube no la usa al saltar.
 
 Qué cubre WPT y qué cubren las pruebas de proceso real:
 - WPT (`media-source` y `html/semantics/embedded-content/media-elements`) corre en el arnés del motor
@@ -275,16 +280,35 @@ Pruebas con archivos truncados y mutados con semilla fija, y matando el decodifi
 pestaña sigue. El vídeo de la portada de www.apple.com/es/ se reproduce en la propia página, y un vídeo VP9 de Wikimedia
 Commons se reproduce y admite saltos con el ajuste de WebM activado.
 
+Pistas de texto, fotogramas, tono y sesión de medios:
+- `<track>` y `addTextTrack` con `VTTCue`: el archivo WebVTT se descarga (mismo origen salvo que el vídeo lleve
+  `crossorigin`; vale la CSP `media-src`), las entradas entran y salen según avanza el medio (`enter`, `exit`, `cuechange`,
+  `pauseOnExit`, también las que se saltan entre dos comprobaciones), `getCueAsHTML` da el árbol como Chrome y lo activo en
+  una pista `showing` de `subtitles` o `captions` se pinta sobre el vídeo (posición, tamaño, alineación, ajuste de línea y
+  sin pisarse; cursiva, negrita y subrayado). No se hace: texto vertical (`vertical` se guarda pero se pinta en
+  horizontal), `::cue`, regiones (`VTTRegion` no existe, como en Chrome), ruby encima de la base, clases de color ni el
+  menú de subtítulos de los controles. En el texto de una entrada solo se resuelven `&amp;`, `&lt;`, `&gt;`, `&quot;`,
+  `&apos;`, `&nbsp;`, `&lrm;`, `&rlm;` y las referencias numéricas, no toda la tabla de HTML. Un `<track default>` está ya
+  `showing` al insertarlo (Chrome lo decide en una tarea posterior). Límites: 4 MiB y 4096 entradas por archivo, 8 KiB por
+  entrada.
+- `requestVideoFrameCallback` corre con cada fotograma nuevo antes de `requestAnimationFrame`. `mediaTime` es la posición
+  de reproducción en ese momento, no la marca exacta del fotograma, y `presentedFrames` cuenta los que ha visto la página.
+- `preservesPitch` (encendido por defecto): a otra velocidad el sonido se estira solapando trozos (WSOLA) en el mezclador
+  del navegador. No hay `webkitPreservesPitch`, como en Chrome.
+- `navigator.mediaSession` guarda `metadata` (`MediaMetadata` con `artwork` y capítulos), `playbackState`,
+  `setPositionState` y las acciones, con las comprobaciones y los nombres que admite Chrome. Las teclas multimedia llegan
+  con la ventana enfocada: llaman a la acción puesta o, sin ninguna, paran y reanudan lo que sonaba. No hay integración con
+  los controles de medios de Windows (SMTC): ni panel, ni pantalla de bloqueo, ni teclas con la ventana en segundo plano.
+
 No soportado o pendiente:
 - DRM (EME): queda fuera.
 - Decodificación por hardware: exige abrir el dispositivo gráfico dentro del sandbox (ver arriba).
-- `textTracks`, `addTextTrack` y `HTMLTrackElement.track` existen con su tipo, etiqueta, idioma, modo y eventos (`change`,
-  `addtrack`), pero no se descarga ni se pinta ningún subtítulo: `cues` y `activeCues` están siempre vacías y no hay `VTTCue`
-  ni `addCue`.
-- `requestVideoFrameCallback`, subtítulos, `captureStream`, imagen en imagen y `setSinkId`.
+- `captureStream`, `setSinkId` e imagen en imagen.
+- `srcObject` solo admite `null`: como en Chrome, ponerle un `MediaSource` da `TypeError`. `MediaSourceHandle` no existe
+  (no hay MSE en workers) y no hay `MediaStream` en el elemento.
 - Abrir un archivo de vídeo o audio directamente en la pestaña: se trata como una descarga.
-- `playbackRate` cambia también el tono (`preservesPitch` no existe). Los giros de vídeo (`rotate` del MP4) se ignoran.
-- `buffered` es proporcional a los bytes, no al índice del archivo. La CSP `media-src` no se aplica.
+- Los giros de vídeo (`rotate` del MP4) se ignoran.
+- `buffered` es proporcional a los bytes, no al índice del archivo.
 - La imagen la compone el navegador por debajo de la página, en un hueco transparente: no pasa por el renderer y sigue aunque un
   script lo ocupe (hay una prueba). Dentro de una traslación o una escala sigue componiéndose así (el vídeo de la portada de
   apple.com usa `translate(-50%)`); una máscara sin transparencia (`mask-image: radial-gradient(white, black)`, el truco de

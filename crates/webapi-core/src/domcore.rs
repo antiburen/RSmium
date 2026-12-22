@@ -221,7 +221,8 @@ pub(crate) fn pre_insert(cx: &Cx, rt: &mut Runtime, node: NodeId, parent: NodeId
 }
 
 /// Comprueba los limites de tamano antes de anadir nodos.
-pub(crate) fn check_capacity(cx: &Cx, rt: &mut Runtime, extra: usize) -> Res<()> {
+#[doc(hidden)] // interno de rsm-webapi
+pub fn check_capacity(cx: &Cx, rt: &mut Runtime, extra: usize) -> Res<()> {
     if cx.doc().len().saturating_add(extra) <= MAX_NODES {
         return Ok(());
     }
@@ -291,7 +292,7 @@ pub(crate) fn insert(cx: &Cx, rt: &mut Runtime, node: NodeId, parent: NodeId, ch
 }
 
 /// "append".
-pub(crate) fn append(cx: &Cx, rt: &mut Runtime, node: NodeId, parent: NodeId) -> Res<()> {
+pub fn append(cx: &Cx, rt: &mut Runtime, node: NodeId, parent: NodeId) -> Res<()> {
     pre_insert(cx, rt, node, parent, None)
 }
 

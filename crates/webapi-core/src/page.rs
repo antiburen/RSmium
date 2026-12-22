@@ -201,7 +201,8 @@ pub(crate) fn doc_encoding(cx: &Cx) -> Encoding {
 
 /// Resuelve una URL contra la base del documento, con la consulta en la codificacion del
 /// documento ("encoding-parse a URL").
-pub(crate) fn resolve(cx: &Cx, s: &str) -> Option<Url> {
+#[doc(hidden)] // interno de rsm-webapi
+pub fn resolve(cx: &Cx, s: &str) -> Option<Url> {
     let b = base_url(cx);
     let s = s.trim_matches(|c: char| c.is_ascii_whitespace());
     match doc_encoding(cx).output_encoding() {

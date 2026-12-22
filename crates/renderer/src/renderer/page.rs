@@ -654,6 +654,7 @@ impl e::Host for Bridge<'_> {
                 C::Volume(v, muted) => p::MediaCommand::Volume { volume: v as f32, muted },
                 C::Visible(visible) => p::MediaCommand::Visible { visible },
                 C::Loop(on) => p::MediaCommand::Loop { on },
+                C::PreservesPitch(on) => p::MediaCommand::PreservesPitch { on },
             },
         );
     }
@@ -678,6 +679,8 @@ impl e::Host for Bridge<'_> {
                         a: t.a.min(1 << 20),
                         b: t.b.min(1 << 20),
                         config: p::Bytes(t.config),
+                        par_h: t.par.0,
+                        par_v: t.par.1,
                     })
                     .collect();
                 self.0.media_mse(player, p::MseOp::Tracks { tracks });

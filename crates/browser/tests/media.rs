@@ -398,6 +398,38 @@ fn html(path: &str) -> Option<String> {
              const t0 = performance.now(); const c = v.getVideoPlaybackQuality().creationTime; say('creada ' + (c >= t0 && c <= performance.now()));
              await when('canplaythrough'); await v.play(); await when('ended'); say('CALIDAD ' + q());",
         ),
+        // Lo que usan las paginas con video: pistas de texto, `requestVideoFrameCallback`,
+        // `preservesPitch`, `srcObject` y `mediaSession`.
+        "/pistas" => page(
+            "<video id=v src=/clip.mp4 muted width=320 height=180><track default src=/s.vtt></video>",
+            "const t = v.querySelector('track'), k = t.track; if (t.readyState !== 2) await new Promise(r => t.addEventListener('load', r, { once: true }));
+             const seen = []; for (const c of k.cues) { c.onenter = () => seen.push('entra ' + c.id); c.onexit = () => seen.push('sale ' + c.id); }
+             say('cargada ' + t.readyState + ' ' + k.mode + ' ' + k.cues.length);
+             k.cues[1].pauseOnExit = true; await when('canplaythrough'); v.play(); await when('pause');
+             say('PARADA ' + seen.join() + ' ' + (v.currentTime >= 1.5) + ' ' + Array.from(k.activeCues, c => c.id).join());",
+        ),
+        "/pintada" => page(
+            "<video id=v src=/clip.mp4 muted width=320 height=180><track default src=/s.vtt></video>",
+            "const t = v.querySelector('track'), k = t.track; if (t.readyState !== 2) await new Promise(r => t.addEventListener('load', r, { once: true }));
+             await when('canplaythrough'); const active = new Promise(r => k.addEventListener('cuechange', r, { once: true }));
+             v.currentTime = 1.2; await when('seeked'); await active; say('ACTIVA ' + Array.from(k.activeCues, c => c.id).join());
+             addEventListener('mousedown', () => { k.mode = 'disabled'; say('QUITADA'); });",
+        ),
+        "/fotogramas" => page(
+            "<video id=v src=/clip.mp4 muted loop width=320 height=180></video>",
+            "const got = []; const each = (now, m) => { got.push(m); if (got.length < 5) v.requestVideoFrameCallback(each); else say('CINCO ' + [got.every(x => x.width === 320 && x.height === 180), got.every((x, i) => !i || x.presentedFrames > got[i - 1].presentedFrames), got.every(x => x.mediaTime >= 0 && x.mediaTime <= v.duration)].join()); };
+             v.requestVideoFrameCallback(each); await when('canplaythrough'); v.play();",
+        ),
+        "/tono" => page(
+            "<video id=v src=/clip.mp4 width=320 height=180></video>",
+            "v.playbackRate = 2; say('tono ' + v.preservesPitch); await when('canplaythrough'); addEventListener('mousedown', async () => { await v.play(); await when('ended'); say('FIN ' + v.currentTime.toFixed(1)); }, { once: true }); say('LISTO');",
+        ),
+        "/sesion" => page(
+            "<video id=v src=/clip.mp4 muted loop width=320 height=180></video>",
+            "try { v.srcObject = new MediaSource(); say('MAL'); } catch (e) { say('objeto ' + e.name); }
+             await when('canplaythrough'); await v.play(); v.addEventListener('pause', () => say('pausado')); v.addEventListener('play', () => say('sigue')); say('LISTO');
+             addEventListener('mousedown', () => { navigator.mediaSession.metadata = new MediaMetadata({ title: 'x' }); navigator.mediaSession.setActionHandler('pause', d => say('accion ' + d.action + ' ' + v.paused)); say('PUESTA'); });",
+        ),
         "/quieto" => page(
             "<video src=/clip.mp4 preload=metadata muted width=320 height=180></video>",
             "await when('loadeddata'); say('DATOS ' + v.readyState + ' ' + v.paused);",
@@ -507,6 +539,42 @@ fn html(path: &str) -> Option<String> {
              const out = [];
              for (const at of [1.95, 3.51, 4.11, 5.51, 7.91]) { v.pause(); v.currentTime = at; await when('seeked'); out.push(look()); }
              say('FOTOS ' + out.join(' ') + ' / ' + sizes.join());",
+        ),
+        // Video de 480x360 con pixeles de 4:3 de ancho, de un archivo o (`-mse`) con Media Source
+        // Extensions, sin tamano en el elemento. `ancho` lo dice en su contenedor (`pasp`): se ve
+        // a 640x360. `vui` solo en el flujo, que no cuenta (como en Chrome): se ve a 480x360.
+        "/ancho" | "/ancho-mse" | "/vui-mse" => page(
+            "<video muted></video>",
+            "say('LISTO'); await new Promise(r => document.addEventListener('click', r, { once: true }));
+             if (location.pathname === '/ancho') v.src = '/ancho.mp4';
+             else {
+               const ms = new MediaSource(); v.src = URL.createObjectURL(ms);
+               await new Promise(r => ms.addEventListener('sourceopen', r, { once: true }));
+               const sb = ms.addSourceBuffer('video/mp4; codecs=\"avc1.64001f\"');
+               (async () => {
+                 for (const n of ['init', '0']) { sb.appendBuffer(await (await fetch('/seg/' + location.pathname.slice(1, -4) + '-' + n)).arrayBuffer()); await new Promise(r => sb.addEventListener('updateend', r, { once: true })); }
+                 ms.endOfStream();
+               })();
+             }
+             const size = () => v.videoWidth + 'x' + v.videoHeight + ' ' + v.offsetWidth + 'x' + v.offsetHeight;
+             await when('loadedmetadata'); say('META ' + size());
+             const frame = new Promise(r => v.requestVideoFrameCallback((t, m) => r(m.width + 'x' + m.height)));
+             v.play(); say('CUADRO ' + await frame);
+             await when('ended'); v.currentTime = 1; await when('seeked');
+             const b = await createImageBitmap(v);
+             const c = document.createElement('canvas'); c.width = 640; c.height = 360; const x2 = c.getContext('2d', { willReadFrequently: true });
+             x2.drawImage(v, 0, 0); const d = x2.getImageData(0, 0, 640, 360).data;
+             say('COPIA ' + b.width + 'x' + b.height + ' ' + d[(100 * 640 + 400) * 4 + 3] + '/' + d[(100 * 640 + 560) * 4 + 3]);
+             x2.drawImage(v, 0, 0, 640, 360); const e = x2.getImageData(0, 0, 640, 360).data;
+             const scene = (x, y, n) => y < 40 ? (n >> Math.min(Math.floor(x / 80), 7) & 1 ? 220 : 30) : (Math.floor((x + y + n * 6) / 48) % 2 ? 190 : 60);
+             let n = 0; for (let i = 0; i < 8; i++) if (e[(20 * 640 + i * 80 + 40) * 4 + 1] > 128) n |= 1 << i;
+             let bad = 0;
+             for (let y = 60; y < 340; y += 20) for (let x = 10; x < 630; x += 20) {
+               const want = scene(x, y, n);
+               if ([[-6, 0], [6, 0], [0, -6], [0, 6]].some(o => scene(x + o[0], y + o[1], n) !== want)) continue;
+               if (Math.abs(e[(y * 640 + x) * 4 + 1] - ((want - 16) * 298 + 128 >> 8)) > 40) bad++;
+             }
+             say('FIN ' + size() + ' ' + n + ':' + bad);",
         ),
         "/mse" => page(
             "<video muted width=320 height=180></video>",
@@ -739,6 +807,9 @@ fn server() -> Server {
                     ("text/html; charset=utf-8", h.into_bytes(), false)
                 } else if path == "/clip.mp4" {
                     ("video/mp4", clip().to_vec(), true)
+                } else if path == "/s.vtt" {
+                    let vtt = "WEBVTT\n\nuno\n00:00.200 --> 00:00.700\nuno\n\ndos\n00:01.000 --> 00:01.500\n<b>MMMMMMMM</b>\n";
+                    ("text/vtt", vtt.as_bytes().to_vec(), false)
                 } else if path == "/fragv.mp4" {
                     ("video/mp4", fragmented_video().to_vec(), true)
                 } else if path == "/fragh.mp4" {
@@ -843,6 +914,14 @@ fn server() -> Server {
                     drop(open);
                     let _ = s.write_all(&c[first..]);
                     return;
+                } else if let Some(name) = path.strip_prefix("/seg/ancho-") {
+                    let (init, media) = anamorphic_segment(true);
+                    ("video/mp4", if name == "init" { init.clone() } else { media.clone() }, false)
+                } else if let Some(name) = path.strip_prefix("/seg/vui-") {
+                    let (init, media) = anamorphic_segment(false);
+                    ("video/mp4", if name == "init" { init.clone() } else { media.clone() }, false)
+                } else if path == "/ancho.mp4" {
+                    ("video/mp4", anamorphic_file().to_vec(), true)
                 } else if let Some(name) = path.strip_prefix("/seg/") {
                     let (quality, k) = name.split_once('-').unwrap_or(("360", "init"));
                     let all = segments(quality != "360");
@@ -1214,6 +1293,98 @@ fn video_playback_quality_counts_frames() {
     assert!(n[0] >= frames && n[0] < 2 * frames, "{said:?}");
     assert!(n[1] < n[0] && n[2] == 0, "{said:?}");
     assert_eq!((n[3], n[4]), (n[0], n[1]), "{said:?}");
+}
+
+/// Un `<track>` cargado de la red: las entradas entran y salen segun avanza el video de verdad,
+/// `pauseOnExit` lo para y la que queda activa se pinta sobre la imagen hasta apagar la pista.
+#[test]
+fn text_track_cues_are_timed_and_painted() {
+    let mut r = open("/pistas");
+    let said = r.until("PARADA");
+    assert_eq!(said[0], "cargada 2 showing 2");
+    // Parado al salir de la segunda: ya no esta activa.
+    assert_eq!(said[1], "PARADA entra uno,sale uno,entra dos,sale dos true ");
+    assert_eq!(r.server.log.lock().unwrap().iter().filter(|q| q.starts_with("GET /s.vtt ")).count(), 1);
+    assert!(r.p.violations.is_empty(), "{:?}", r.p.violations);
+}
+
+/// La entrada activa en pausa oscurece su fondo y pinta sus letras encima del video, y al apagar
+/// la pista vuelve a verse la imagen lisa.
+#[test]
+fn an_active_cue_is_drawn_over_the_video() {
+    let mut r = open("/pintada");
+    r.until("ACTIVA dos");
+    // Los extremos de luz en la franja donde va la entrada.
+    let range = |r: &Run| {
+        let mut ends = (255u8, 0u8);
+        for y in 140..178 {
+            for x in 100..220 {
+                let l = r.light(x, y);
+                ends = (ends.0.min(l), ends.1.max(l));
+            }
+        }
+        ends
+    };
+    let gray = shown(luma(1));
+    r.wait_for(|r| i32::from(range(r).0) < gray / 2 && range(r).1 > 220);
+    let (low, high) = range(&r);
+    assert!(i32::from(low) < gray / 2 && high > 220, "fondo y letras: {low} {high} sobre {gray}");
+    r.click(10, 300);
+    r.until("QUITADA");
+    let smooth = |r: &Run| near(range(r).0, gray) && near(range(r).1, gray);
+    r.wait_for(smooth);
+    assert!(smooth(&r), "{:?} sobre {gray}", range(&r));
+    assert!(r.p.violations.is_empty(), "{:?}", r.p.violations);
+}
+
+/// Con fotogramas de verdad, `requestVideoFrameCallback` corre una vez por cada uno que se pide.
+#[test]
+fn video_frame_callbacks_count_real_frames() {
+    let mut r = open("/fotogramas");
+    let said = r.until("CINCO");
+    assert_eq!(said.last().map(String::as_str), Some("CINCO true,true,true"));
+    assert!(r.p.violations.is_empty(), "{:?}", r.p.violations);
+}
+
+/// Al doble de velocidad y conservando el tono, el video con sonido llega a su final y lo que
+/// sale es el tono, no silencio.
+#[test]
+fn double_speed_keeps_the_pitch_to_the_end() {
+    let mut r = open("/tono");
+    let said = r.until("LISTO");
+    assert_eq!(said[0], "tono true");
+    r.click(100, 100);
+    let said = r.until("FIN");
+    assert_eq!(said.last().map(String::as_str), Some("FIN 3.0"));
+    let m = r.p.media.meters(r.page);
+    // El tono de 12 000 sobre 32 768: energia media en torno a 0,067.
+    assert!(m.iter().any(|m| m.mean_energy > 0.02 && m.samples > 48_000), "{m:?}");
+    assert!(r.p.violations.is_empty(), "{:?}", r.p.violations);
+}
+
+/// Las teclas multimedia: sin nada puesto paran y reanudan el video; con la accion `pause` puesta
+/// la llama a ella y no toca el video.
+#[test]
+fn media_keys_reach_the_media_session() {
+    let mut r = open("/sesion");
+    let said = r.until("LISTO");
+    assert_eq!(said[0], "objeto TypeError");
+    let key = |r: &mut Run| {
+        let mods = Modifiers::default();
+        for pressed in [true, false] {
+            r.p.input(r.page, InputEvent::Key { key: 0xB3, scancode: 0, pressed, repeat: false, mods });
+        }
+    };
+    key(&mut r);
+    r.until("pausado");
+    key(&mut r);
+    r.until("sigue");
+    r.click(10, 300);
+    r.until("PUESTA");
+    key(&mut r);
+    let said = r.until("accion");
+    assert_eq!(said.last().map(String::as_str), Some("accion pause false"));
+    assert!(r.p.violations.is_empty(), "{:?}", r.p.violations);
 }
 
 #[test]
@@ -1948,11 +2119,17 @@ fn word(d: &[u8], at: usize) -> u32 {
 /// posiciones desde su `moof` (el escritor del sistema las da desde el principio del archivo) y
 /// `tfdt`.
 fn segment(w: u32, h: u32, first: u32) -> (Vec<u8>, Vec<u8>) {
-    let dir = std::env::temp_dir().join(format!("rsmium-medios-{}-seg-{w}-{first}", std::process::id()));
+    split_segment(&record(w, h, first, (1, 1), true), first)
+}
+
+/// 2 s de la escena desde el fotograma `first`, a `w`x`h` con pixeles de proporcion `par` y perfil
+/// alto, en un MP4 (`fragmented`: por fragmentos).
+fn record(w: u32, h: u32, first: u32, par: (u32, u32), fragmented: bool) -> Vec<u8> {
+    let dir = std::env::temp_dir().join(format!("rsmium-medios-{}-seg-{w}-{first}-{}-{fragmented}", std::process::id(), par.0));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("s.mp4");
-    let mut writer = MediaWriter::create_fragmented(&path).unwrap();
-    let v = writer.add_h264_high(w, h, FPS, w * h * 4).unwrap();
+    let mut writer = if fragmented { MediaWriter::create_fragmented(&path).unwrap() } else { MediaWriter::create(&path).unwrap() };
+    let v = writer.add_h264_anamorphic(w, h, FPS, w * h * 4, par).unwrap();
     let dur = TICKS_PER_SECOND / i64::from(FPS);
     for f in 0..FPS * 2 {
         let mut frame: Vec<u8> = (0..h).flat_map(|y| (0..w).map(move |x| scene(x * 640 / w, y * 360 / h, first + f))).collect();
@@ -1963,11 +2140,58 @@ fn segment(w: u32, h: u32, first: u32) -> (Vec<u8>, Vec<u8>) {
     let d = std::fs::read(&path).unwrap();
     let _ = std::fs::remove_file(&path);
     let _ = std::fs::remove_dir(&dir);
+    d
+}
 
+/// 480x360 con pixeles de 4:3 de ancho (lo dice el flujo), y si `boxed` tambien el contenedor.
+fn anamorphic_segment(boxed: bool) -> &'static (Vec<u8>, Vec<u8>) {
+    static RECORDED: OnceLock<Vec<u8>> = OnceLock::new();
+    static SEGMENTS: [OnceLock<(Vec<u8>, Vec<u8>)>; 2] = [OnceLock::new(), OnceLock::new()];
+    SEGMENTS[usize::from(boxed)].get_or_init(|| {
+        let d = RECORDED.get_or_init(|| record(480, 360, 0, (4, 3), true)).clone();
+        split_segment(&if boxed { with_pasp(d, 4, 3) } else { d }, 0)
+    })
+}
+
+fn anamorphic_file() -> &'static [u8] {
+    static FILE: OnceLock<Vec<u8>> = OnceLock::new();
+    FILE.get_or_init(|| with_pasp(record(480, 360, 0, (4, 3), false), 4, 3))
+}
+
+/// El MP4 `d` con un `pasp` en su pista de video (el escritor del sistema no lo pone).
+fn with_pasp(mut d: Vec<u8>, h: u32, v: u32) -> Vec<u8> {
+    // Cajas desde `moov` hasta la descripcion de la muestra, y lo que ocupa lo propio de cada una.
+    let path = [(b"moov", 8), (b"trak", 8), (b"mdia", 8), (b"minf", 8), (b"stbl", 8), (b"stsd", 16), (b"avc1", 86)];
+    let size = |d: &[u8], at: usize| u32::from_be_bytes(d[at..at + 4].try_into().unwrap()) as usize;
+    let (mut at, mut end, mut around) = (0, d.len(), Vec::new());
+    for (kind, inside) in path {
+        while &d[at + 4..at + 8] != kind {
+            at += size(&d, at);
+            assert!(at < end, "sin {kind:?}");
+        }
+        around.push(at);
+        end = at + size(&d, at);
+        at += inside;
+    }
+    // En un MP4 entero las muestras se cuentan desde el principio: tienen que ir delante (en uno
+    // por fragmentos, desde su `moof`).
+    let has = |kind: &[u8]| d.windows(4).position(|w| w == kind);
+    assert!(has(b"moof").is_some() || has(b"mdat").is_some_and(|m| m < around[0]), "habria que mover las muestras");
+    let pasp = [&16u32.to_be_bytes()[..], b"pasp", &h.to_be_bytes(), &v.to_be_bytes()].concat();
+    for &a in &around {
+        let grown = (size(&d, a) + pasp.len()) as u32;
+        d[a..a + 4].copy_from_slice(&grown.to_be_bytes());
+    }
+    d.splice(end..end, pasp);
+    d
+}
+
+/// La inicializacion y los fragmentos de `d`, como los quiere Media Source Extensions.
+fn split_segment(d: &[u8], first: u32) -> (Vec<u8>, Vec<u8>) {
     let (mut init, mut media, mut moof) = (Vec::new(), Vec::new(), None);
     let mut shifts = std::collections::HashSet::new();
     let (mut time, mut scale) = (0u64, 0);
-    for (kind, b) in boxes(&d) {
+    for (kind, b) in boxes(d) {
         match kind {
             b"moof" => moof = Some(b),
             b"mdat" => {
@@ -2125,4 +2349,77 @@ fn a_new_quality_on_the_gpu() {
 #[test]
 fn a_quality_change_inside_the_stream_on_the_gpu() {
     quality_switch("/cambio-banda", true);
+}
+
+/// Un video anamorfico se ve con la forma que dice su contenedor y dice su tamano tal como se
+/// ve, de un archivo y con Media Source Extensions, decodificado aqui o en la GPU. Lo que solo
+/// dice el flujo no cuenta. Como en Chrome.
+fn anamorphic(path: &str, gpu: bool) {
+    let mut r = open(path);
+    r.until("LISTO");
+    if gpu {
+        let end = Instant::now() + Duration::from_secs(120);
+        while !r.p.gpu_incognito.running() && Instant::now() < end {
+            r.pump(Duration::from_millis(20));
+        }
+        if !r.p.gpu_incognito.running() {
+            eprintln!("omitida: sin proceso de GPU ({:?})", r.p.gpu_incognito.status());
+            return;
+        }
+        r.p.media.set_gpu_compositing(true, true);
+    }
+    r.click(100, 100);
+    let said = r.until("FIN");
+    let line = |prefix: &str| said.iter().find_map(|l| l.strip_prefix(prefix)).unwrap_or("").to_string();
+    let wide = if path.starts_with("/vui") { 480 } else { 640 };
+    let size = format!("{wide}x360 {wide}x360");
+    let drawn = format!("{wide}x360 255/{}", if wide == 640 { 255 } else { 0 });
+    let got = (line("META "), line("CUADRO "), line("COPIA "), line("FIN "));
+    // En el segundo 1 se ve el fotograma 29, tambien en Chrome.
+    assert_eq!(got, (size.clone(), "480x360".to_string(), drawn, format!("{size} 29:0")), "{said:?}");
+    if gpu {
+        // En la GPU la imagen la pone el navegador debajo de la pagina, que solo deja su hueco: lo
+        // dibujado en el lienzo ya salio de alli.
+        if r.p.media.gpu_frame(r.page, 1).is_none() {
+            eprintln!("omitida: el proceso de GPU no decodifica este H.264");
+        }
+    } else {
+        // Lo mismo en pantalla, con las barras de la escena donde toca (lejos de sus bordes).
+        let points = [(30, 100), (93, 100), (273, 100), (129, 150), (126, 200), (270, 250)];
+        let want = |x: usize, y: usize| shown(scene(x as u32 * 640 / wide, y as u32, 29));
+        let seen = |r: &Run| points.iter().all(|&(x, y)| near(r.light(x, y), want(x, y)));
+        r.wait_for(seen);
+        assert!(seen(&r), "{:?}", points.map(|(x, y)| (r.light(x, y), want(x, y))));
+    }
+    assert!(r.p.violations.is_empty(), "{:?}", r.p.violations);
+}
+
+#[test]
+fn an_anamorphic_file_has_the_shape_it_is_seen_with() {
+    anamorphic("/ancho", false);
+}
+
+#[test]
+fn an_anamorphic_file_on_the_gpu() {
+    anamorphic("/ancho", true);
+}
+
+#[test]
+fn an_anamorphic_stream_has_the_shape_it_is_seen_with() {
+    anamorphic("/ancho-mse", false);
+}
+
+#[test]
+fn an_anamorphic_stream_on_the_gpu() {
+    anamorphic("/ancho-mse", true);
+}
+
+#[test]
+fn an_aspect_only_in_the_bitstream_does_not_count() {
+    anamorphic("/vui-mse", false);
+}
+
+#[test]
+fn an_aspect_only_in_the_bitstream_does_not_count_on_the_gpu() {
+    anamorphic("/vui-mse", true);
 }

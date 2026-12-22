@@ -496,6 +496,11 @@ impl Doc {
                     self.picture(host, n, false);
                 }
             }
+            "track" => {
+                if let Some(p) = doc.get(n).and_then(|x| x.parent()) {
+                    self.view.shared.media.borrow_mut().tracks_changed(doc, p);
+                }
+            }
             "iframe" | "frame" | "embed" => self.frame_changed(host, n, scripted),
             "input" | "select" | "textarea" | "button" => {
                 // Un script pudo darle valor o marca antes de insertarlo: se conservan.

@@ -735,6 +735,9 @@ impl<'a> Painter<'a> {
             done = true;
         }
         let full = self.v.fullscreen_element() == Some(n);
+        if done {
+            self.cues(n, i, st, full);
+        }
         if mediaui::has_controls(self.doc, n, full) {
             if !done
                 && has_poster
@@ -746,6 +749,26 @@ impl<'a> Painter<'a> {
             done = true;
         }
         done
+    }
+
+    /// Los subtitulos sobre la imagen del video, por encima de sus controles si se ven.
+    fn cues(&mut self, n: NodeId, i: &PaintItem, st: &ComputedStyle, full: bool) {
+        let shared = &self.v.shared;
+        let (cues, size) = {
+            let g = shared.media.borrow();
+            let cues = g.get(n).map(|m| m.cues.clone()).unwrap_or_default();
+            (cues, g.size(n))
+        };
+        let Some((w, h)) = size.filter(|_| !cues.is_empty()) else { return };
+        let natural = rsm_layout::NaturalSize::fixed(w as f32, h as f32);
+        let (dest, frame, _) = self.fit(natural, i, st);
+        let seen = dest.intersect(&frame);
+        let s = self.s;
+        let mut area = rsm_layout::Rect::new(seen.x / s, seen.y / s, seen.w / s, seen.h / s);
+        if mediaui::has_controls(self.doc, n, full) && mediaui::controls_shown(self, n) {
+            area.h = (area.h - mediaui::BAR).max(0.0);
+        }
+        crate::cues::paint(self, st, area, &cues);
     }
 
     /// Imagen con `object-fit` y `object-position`, recortada al hueco.

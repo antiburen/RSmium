@@ -574,6 +574,8 @@ wire_enum! {
         /// Atributo `loop`: al llegar al final, el navegador vuelve al principio por su cuenta
         /// (sin esperar a la pagina, que puede estar ocupada) y lo avisa con `Looped`.
         Loop = 7 { on: bool },
+        /// `preservesPitch`: a otra velocidad, el sonido conserva el tono.
+        PreservesPitch = 8 { on: bool },
     }
 }
 
@@ -667,7 +669,8 @@ pub const MSE_CODEC_HEVC: u8 = 5;
 wire_struct! {
     /// Pista de Media Source Extensions: `a` y `b` son ancho y alto (video) o frecuencia y
     /// canales (audio); `config` el `avcC`, el `hvcC`, el AudioSpecificConfig o el `CodecPrivate` de WebM.
-    pub struct MseTrack { pub id: u32, pub video: bool, pub codec: u8, pub a: u32, pub b: u32, pub config: Bytes }
+    /// `par_h`:`par_v`, la proporcion de los pixeles de un video segun su contenedor.
+    pub struct MseTrack { pub id: u32, pub video: bool, pub codec: u8, pub a: u32, pub b: u32, pub config: Bytes, pub par_h: u32, pub par_v: u32 }
 }
 
 wire_struct! {

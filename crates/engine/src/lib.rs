@@ -28,6 +28,7 @@ use rsm_canvas::canvas2d;
 mod clipboard;
 pub mod compose;
 mod controls;
+mod cues;
 mod display;
 mod dom;
 mod fonts;

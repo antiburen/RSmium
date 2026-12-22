@@ -348,6 +348,7 @@ pub(crate) struct Early {
     pub playing: bool,
     pub seek: Option<(i64, u32)>,
     pub rate: Option<f32>,
+    pub preserves_pitch: Option<bool>,
     pub volume: Option<(f32, bool)>,
     pub hidden: bool,
 }
@@ -1614,6 +1615,7 @@ impl MediaHub {
                 MediaCommand::Pause { .. } => early.playing = false,
                 MediaCommand::Seek { ticks, seq } => early.seek = Some((ticks, seq)),
                 MediaCommand::Rate { rate } => early.rate = Some(rate),
+                MediaCommand::PreservesPitch { on } => early.preserves_pitch = Some(on),
                 MediaCommand::Volume { volume, muted } => early.volume = Some((volume, muted)),
                 MediaCommand::Visible { visible } => early.hidden = !visible,
                 MediaCommand::Loop { .. } => {}
@@ -1643,6 +1645,7 @@ impl MediaHub {
                 p.to_media(&ToMedia::Seek { player: p.key, ticks, seq });
             }
             MediaCommand::Rate { rate } => mixer.set_rate(p.key, rate),
+            MediaCommand::PreservesPitch { on } => mixer.set_preserves_pitch(p.key, on),
             MediaCommand::Volume { volume, muted } => mixer.set_volume(p.key, volume, muted),
             MediaCommand::Visible { visible } => {
                 early.hidden = !visible;

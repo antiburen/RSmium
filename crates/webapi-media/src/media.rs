@@ -105,13 +105,6 @@ pub fn element(c: Cls) -> Cls {
         act(cx, n, MediaAction::Pause);
         UNDEF
     })
-    .method("fastSeek", 1, |cx, rt, call| {
-        let n = this_media(cx, rt, call)?;
-        need(cx, rt, call, 1, "fastSeek")?;
-        let t = finite(cx, rt, call.arg(0), "currentTime")?;
-        act(cx, n, MediaAction::Seek(t));
-        UNDEF
-    })
     .method("canPlayType", 1, |cx, rt, call| {
         this_media(cx, rt, call)?;
         need(cx, rt, call, 1, "canPlayType")?;
@@ -140,6 +133,12 @@ pub fn element(c: Cls) -> Cls {
         act(cx, n, MediaAction::Muted(v));
         UNDEF
     })
+    .accessor("preservesPitch", b(|s| !s.varies_pitch), |cx, rt, call| {
+        let n = this_media(cx, rt, call)?;
+        let v = to_bool(rt, call.arg(0));
+        act(cx, n, MediaAction::PreservesPitch(v));
+        UNDEF
+    })
     .accessor("playbackRate", n(|s| s.rate), set_rate(false))
     .accessor("defaultPlaybackRate", n(|s| s.default_rate), set_rate(true))
     .getter("duration", n(|s| s.duration))
@@ -148,51 +147,36 @@ pub fn element(c: Cls) -> Cls {
     .getter("paused", b(|s| s.paused))
     .getter("ended", b(|s| s.ended))
     .getter("seeking", b(|s| s.seeking))
+    // Como Chrome: solo admite un `MediaStream` o un `MediaSourceHandle`, que no existen aqui,
+    // asi que solo se le puede poner `null` (que vuelve a cargar el elemento).
+    .accessor(
+        "srcObject",
+        |cx, rt, call| {
+            this_media(cx, rt, call)?;
+            Ok(Value::NULL)
+        },
+        |cx, rt, call| {
+            let n = this_media(cx, rt, call)?;
+            let v = call.arg(0);
+            if !v.is_null() && !v.is_undefined() {
+                let m = "Failed to set the 'srcObject' property on 'HTMLMediaElement': The provided value is not of type '(MediaSourceHandle or MediaStream)'.";
+                return Err(cx.type_error(rt, m));
+            }
+            act(cx, n, MediaAction::Load);
+            UNDEF
+        },
+    )
     .getter("currentSrc", |cx, rt, call| {
         let s = state(cx, rt, call)?;
         sv(rt, &s.current_src)
     })
-    .getter("audioTracks", |cx, rt, call| {
-        this_media(cx, rt, call)?;
-        crate::tracks::list(cx, rt, call.this, false)
-    })
-    .getter("videoTracks", |cx, rt, call| {
-        this_media(cx, rt, call)?;
-        crate::tracks::list(cx, rt, call.this, true)
-    })
     .getter("textTracks", |cx, rt, call| {
         let n = this_media(cx, rt, call)?;
-        text_tracks(cx, rt, n)
+        crate::texttracks::text_tracks(cx, rt, n)
     })
     .method("addTextTrack", 1, |cx, rt, call| {
         let n = this_media(cx, rt, call)?;
-        need(cx, rt, call, 1, "addTextTrack")?;
-        let kind = arg_str(cx, rt, call, 0)?;
-        if !KINDS.contains(&kind.as_str()) {
-            return Err(cx.type_error(
-                rt,
-                &format!(
-                    "Failed to execute 'addTextTrack' on 'HTMLMediaElement': The provided value '{kind}' is not a valid enum value of type TextTrackKind."
-                ),
-            ));
-        }
-        let label = opt_str(cx, rt, call.arg(1))?.unwrap_or_default();
-        let language = opt_str(cx, rt, call.arg(2))?.unwrap_or_default();
-        let list = text_tracks(cx, rt, n)?;
-        let c = cx.c().get("TextTrack");
-        let t = cx.new_obj(rt, c, ObjData::area_new(TrackData { el: None, media: Some(n), kind, label, language, mode: Mode::Hidden }))?;
-        let (Some(ld), Some(td)) = (cx.obj_data(rt, list), cx.obj_data(rt, t)) else { return Ok(t) };
-        let count = match cx.s.borrow_mut().objs.get_mut(ld).and_then(ObjData::area_mut::<TextTracksData>) {
-            Some(TextTracksData { added, .. }) if added.len() < MAX_ADDED_TRACKS => {
-                added.push(td);
-                added.len()
-            }
-            _ => return Err(dom_err(cx, rt, "QuotaExceededError", "Too many text tracks.")),
-        };
-        cx.slot_set(rt, list, &format!("t{td}"), t)?;
-        let _ = count;
-        queue_track_event(cx, rt, list, "addtrack", Some(t));
-        Ok(t)
+        crate::texttracks::add_text_track(cx, rt, n, call)
     })
     .getter("buffered", ranges(MediaRanges::Buffered))
     .getter("played", ranges(MediaRanges::Played))
@@ -204,29 +188,6 @@ pub fn element(c: Cls) -> Cls {
         }
         None => Ok(Value::NULL),
     })
-}
-
-/// Pistas anadidas por script a un elemento, como mucho.
-const MAX_ADDED_TRACKS: usize = 1024;
-
-/// Valores de `TextTrackKind`.
-const KINDS: [&str; 5] = ["subtitles", "captions", "descriptions", "chapters", "metadata"];
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Mode {
-    Disabled,
-    Hidden,
-    Showing,
-}
-
-impl Mode {
-    fn name(self) -> &'static str {
-        match self {
-            Mode::Disabled => "disabled",
-            Mode::Hidden => "hidden",
-            Mode::Showing => "showing",
-        }
-    }
 }
 
 /// `TimeRanges`: intervalos de tiempo.
@@ -242,217 +203,102 @@ pub(crate) struct QualityData {
     dropped: u32,
 }
 
-/// `TextTrackList` de un elemento de medios y las pistas que se le anadieron por script.
-pub(crate) struct TextTracksData {
-    pub media: NodeId,
-    pub added: Vec<u64>,
-}
-
 /// Enganche de `transplant`: los objetos de medios que citan nodos (una `TextTrackList` su
 /// elemento, una `TextTrack` su `<track>` o su elemento de medios, un `MediaSource` el elemento
 /// al que esta adjunto) impiden trasladarlos a otra ventana.
 #[doc(hidden)] // interno de rsm-webapi
 pub fn cites_node(o: &ObjData, cites: &dyn Fn(&NodeId) -> bool) -> bool {
-    if let Some(t) = o.area::<TextTracksData>() {
-        return cites(&t.media);
-    }
-    if let Some(t) = o.area::<TrackData>() {
-        return t.el.as_ref().is_some_and(cites) || t.media.as_ref().is_some_and(cites);
-    }
-    crate::mse::cites_node(o, cites) || crate::tracks::cites_node(o, cites)
+    crate::texttracks::cites_node(o, cites) || crate::mse::cites_node(o, cites)
 }
 
-/// Una `TextTrack`. Las de un `<track>` leen su tipo, etiqueta e idioma del elemento.
-pub(crate) struct TrackData {
-    el: Option<NodeId>,
-    /// Elemento de medios de una pista anadida por script.
-    media: Option<NodeId>,
-    kind: String,
-    label: String,
-    language: String,
-    mode: Mode,
+/// `requestVideoFrameCallback` pendientes en una ventana, como mucho.
+const MAX_VIDEO_CALLBACKS: usize = 1024;
+
+/// Lo que se sabe del fotograma que acaba de salir (`VideoFrameCallbackMetadata`).
+#[derive(Clone, Copy, Debug)]
+pub struct VideoFrame {
+    pub width: u32,
+    pub height: u32,
+    /// Segundos del medio.
+    pub media_time: f64,
+    /// Fotogramas entregados a la pantalla desde que se abrio el reproductor.
+    pub presented: u32,
 }
 
-/// `kind` de un `<track>`: subtitulos si falta y metadatos si no es valido.
-fn track_kind(doc: &rsm_dom::Document, el: NodeId) -> String {
-    match domcore::get_attr(doc, el, "kind").map(|k| k.to_ascii_lowercase()) {
-        None => "subtitles".into(),
-        Some(k) if KINDS.contains(&k.as_str()) => k,
-        Some(_) => "metadata".into(),
-    }
-}
-
-/// La `TextTrackList` de un elemento de medios: siempre la misma.
-fn text_tracks(cx: &Cx, rt: &mut Runtime, n: NodeId) -> HostResult {
-    let w = cx.wrap(rt, n)?;
-    let v = cx.slot_get(rt, w, "textTracks")?;
-    if v.is_object() {
-        return Ok(v);
-    }
-    let c = cx.c().get("TextTrackList");
-    let list = cx.new_obj(rt, c, ObjData::area_new(TextTracksData { media: n, added: Vec::new() }))?;
-    cx.slot_set(rt, list, "el", w)?;
-    cx.slot_set(rt, w, "textTracks", list)?;
-    Ok(list)
-}
-
-/// La pista de un `<track>`: siempre la misma. Con `default`, los subtitulos se muestran (no
-/// se pinta nada, pero el modo es el que pide la pagina) y el resto queda oculto.
-fn element_track(cx: &Cx, rt: &mut Runtime, el: NodeId) -> HostResult {
-    let w = cx.wrap(rt, el)?;
-    let v = cx.slot_get(rt, w, "track")?;
-    if v.is_object() {
-        return Ok(v);
-    }
-    let mode = {
-        let d = cx.doc();
-        match domcore::get_attr(&d, el, "default") {
-            Some(_) if matches!(track_kind(&d, el).as_str(), "subtitles" | "captions") => Mode::Showing,
-            Some(_) => Mode::Hidden,
-            None => Mode::Disabled,
-        }
-    };
-    let c = cx.c().get("TextTrack");
-    let t = cx.new_obj(
-        rt,
-        c,
-        ObjData::area_new(TrackData { el: Some(el), media: None, kind: String::new(), label: String::new(), language: String::new(), mode }),
-    )?;
-    cx.slot_set(rt, t, "el", w)?;
-    cx.slot_set(rt, w, "track", t)?;
-    Ok(t)
-}
-
-/// Pistas de una lista, en orden: las de los `<track>` hijos y despues las anadidas.
-/// El `this` de un metodo de `TextTrackList`, o `TypeError` si no lo es.
-fn this_tracks(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Res<u64> {
-    match cx.obj_data(rt, call.this) {
-        Some(d) if cx.s.borrow().objs.get(d).and_then(ObjData::area::<TextTracksData>).is_some() => Ok(d),
-        _ => Err(cx.type_error(rt, "Illegal invocation")),
-    }
-}
-
-fn list_items(cx: &Cx, rt: &mut Runtime, d: u64) -> Res<Vec<Value>> {
-    let Some((media, added)) = (match cx.s.borrow().objs.get(d).and_then(ObjData::area::<TextTracksData>) {
-        Some(TextTracksData { media, added }) => Some((*media, added.clone())),
-        _ => None,
-    }) else {
-        return Ok(Vec::new());
-    };
-    let els: Vec<NodeId> = {
-        let doc = cx.doc();
-        doc.children(media).filter(|c| doc.element(*c).is_some_and(|e| e.is_html("track"))).collect()
-    };
-    let mut out = Vec::with_capacity(els.len() + added.len());
-    for el in els {
-        out.push(element_track(cx, rt, el)?);
-    }
-    let w = cx.wrap(rt, media)?;
-    let list = cx.slot_get(rt, w, "textTracks")?;
-    for t in added {
-        let v = cx.slot_get(rt, list, &format!("t{t}"))?;
-        if v.is_object() {
-            out.push(v);
-        }
-    }
-    Ok(out)
-}
-
-/// Encola un evento de pista (`addtrack`, `change`) en una lista.
-fn queue_track_event(cx: &Cx, rt: &mut Runtime, list: Value, ty: &'static str, track: Option<Value>) {
-    let r = rt.root(list);
-    let t = track.map(|t| rt.root(t));
-    crate::eventloop::queue_task(
-        cx,
-        Box::new(move |cx, rt| {
-            let list = r.get(rt);
-            let target = crate::events::target_of(cx, rt, list)?;
-            let (ev, ed) = crate::events::new_event(cx, rt, "Event", ty, false, false)?;
-            crate::events::with_event(cx, ed, |e| e.trusted = true);
-            if let Some(t) = &t {
-                let t = t.get(rt);
-                define(cx, rt, ev, "track", t)?;
-            }
-            crate::events::dispatch(cx, rt, target, list, ev, ed)?;
-            Ok(())
-        }),
-    );
-}
-
-fn track_data<R>(cx: &Cx, rt: &mut Runtime, call: &CallInfo, f: impl FnOnce(&TrackData) -> R) -> Res<R> {
-    let d = cx.obj_data(rt, call.this);
-    match d.and_then(|d| cx.s.borrow().objs.get(d).and_then(ObjData::area::<TrackData>).map(f)) {
-        Some(r) => Ok(r),
-        None => Err(cx.type_error(rt, "Illegal invocation")),
-    }
-}
-
-/// Un atributo de la pista: el del `<track>` o el guardado.
-fn track_text(what: &'static str) -> impl Fn(&Cx, &mut Runtime, &CallInfo) -> HostResult {
-    move |cx, rt, call| {
-        let (el, own) = track_data(cx, rt, call, |t| {
-            (
-                t.el,
-                match what {
-                    "kind" => t.kind.clone(),
-                    "label" => t.label.clone(),
-                    "language" => t.language.clone(),
-                    _ => String::new(),
-                },
-            )
-        })?;
-        let v = match el {
-            Some(el) => {
-                let d = cx.doc();
-                match what {
-                    "kind" => track_kind(&d, el),
-                    "label" => domcore::get_attr(&d, el, "label").unwrap_or_default(),
-                    "language" => domcore::get_attr(&d, el, "srclang").unwrap_or_default(),
-                    "id" => domcore::get_attr(&d, el, "id").unwrap_or_default(),
-                    _ => String::new(),
-                }
-            }
-            None => own,
-        };
-        sv(rt, &v)
-    }
-}
-
-/// `cues` y `activeCues`: nulas con la pista desactivada; si no, una lista vacia (no se cargan
-/// subtitulos), siempre la misma.
-fn track_cues(slot: &'static str) -> impl Fn(&Cx, &mut Runtime, &CallInfo) -> HostResult {
-    move |cx, rt, call| {
-        if track_data(cx, rt, call, |t| t.mode)? == Mode::Disabled {
-            return Ok(Value::NULL);
-        }
-        let v = cx.slot_get(rt, call.this, slot)?;
-        if v.is_object() {
-            return Ok(v);
-        }
-        let c = cx.c().get("TextTrackCueList");
-        let l = cx.new_obj(rt, c, ObjData::Plain)?;
-        cx.slot_set(rt, call.this, slot, l)?;
-        Ok(l)
-    }
-}
-
-/// `HTMLTrackElement`: su pista y su estado de carga (nunca se carga).
+/// Llama a lo pedido con `requestVideoFrameCallback` para `node`: acaba de salir `frame`.
 #[doc(hidden)] // interno de rsm-webapi
-pub fn track_element(c: Cls) -> Cls {
-    c.getter("track", |cx, rt, call| {
-        let n = this_element(cx, rt, call)?;
-        element_track(cx, rt, n)
-    })
-    .getter("readyState", |cx, rt, call| {
-        this_element(cx, rt, call)?;
-        num(0.0)
-    })
+pub fn run_video_callbacks(cx: &Cx, rt: &mut Runtime, node: NodeId, now: f64, frame: VideoFrame) -> Res<()> {
+    // Los de este fotograma: los que se pidan desde uno de ellos esperan al siguiente y los que
+    // se cancelen desde uno de ellos ya no se llaman.
+    let due: Vec<u32> = cx.page.borrow().media.video_callbacks.iter().filter(|c| c.0 == node).map(|c| c.1).collect();
+    let at = rsm_webapi_core::window_api::coarse(now);
+    for id in due {
+        let f = {
+            let mut p = cx.page.borrow_mut();
+            let i = p.media.video_callbacks.iter().position(|c| c.0 == node && c.1 == id);
+            i.map(|i| p.media.video_callbacks.remove(i).2)
+        };
+        let Some(f) = f else { continue };
+        let meta = rt.object();
+        for (name, value) in [
+            ("presentationTime", at),
+            ("expectedDisplayTime", at),
+            ("width", f64::from(frame.width)),
+            ("height", f64::from(frame.height)),
+            ("mediaTime", frame.media_time),
+            ("presentedFrames", f64::from(frame.presented)),
+        ] {
+            rt.set_property(meta, name, Value::number(value)).map_err(|e| cx.jerr(e))?;
+        }
+        let f = f.get(rt);
+        // Un fallo en uno no deja sin llamar a los demas.
+        let _ = cx.invoke(rt, f, Value::UNDEFINED, &[Value::number(at), meta]);
+    }
+    Ok(())
+}
+
+fn request_video_frame(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
+    let n = this_media(cx, rt, call)?;
+    need(cx, rt, call, 1, "requestVideoFrameCallback")?;
+    if !is_callable(rt, call.arg(0)) {
+        return Err(
+            cx.type_error(rt, "Failed to execute 'requestVideoFrameCallback' on 'HTMLVideoElement': The callback provided as parameter 1 is not a function.")
+        );
+    }
+    let f = rt.root(call.arg(0));
+    let id = {
+        let mut p = cx.page.borrow_mut();
+        if p.media.video_callbacks.len() >= MAX_VIDEO_CALLBACKS {
+            drop(p);
+            return Err(dom_err(cx, rt, "QuotaExceededError", "Too many video frame callbacks."));
+        }
+        p.media.next = p.media.next.wrapping_add(1).max(1);
+        let id = p.media.next;
+        p.media.video_callbacks.push((n, id, f));
+        id
+    };
+    cx.with_host(|h, d| h.video_frame_requested(d, n));
+    num(f64::from(id))
 }
 
 /// Miembros propios de `HTMLVideoElement`.
 #[doc(hidden)] // interno de rsm-webapi
 pub fn video(c: Cls) -> Cls {
-    c.getter("videoWidth", |cx, rt, call| num(f64::from(state(cx, rt, call)?.width)))
+    c.method("requestVideoFrameCallback", 1, request_video_frame)
+        .method("cancelVideoFrameCallback", 1, |cx, rt, call| {
+            let n = this_media(cx, rt, call)?;
+            need(cx, rt, call, 1, "cancelVideoFrameCallback")?;
+            let id = to_u32(cx, rt, call.arg(0))?;
+            let gone: Vec<(NodeId, u32, Rooted)> = {
+                let mut p = cx.page.borrow_mut();
+                let (gone, rest) = std::mem::take(&mut p.media.video_callbacks).into_iter().partition(|c| c.0 == n && c.1 == id);
+                p.media.video_callbacks = rest;
+                gone
+            };
+            drop(gone);
+            UNDEF
+        })
+        .getter("videoWidth", |cx, rt, call| num(f64::from(state(cx, rt, call)?.width)))
         .getter("videoHeight", |cx, rt, call| num(f64::from(state(cx, rt, call)?.height)))
         // Como Chrome: un objeto nuevo en cada llamada, con lo contado hasta ahora por el
         // reproductor del elemento (se reinicia con cada carga). Un fotograma con datos danados
@@ -469,7 +315,6 @@ pub fn video(c: Cls) -> Cls {
 
 #[doc(hidden)] // interno de rsm-webapi
 pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
-    crate::tracks::register(cx, rt, reg)?;
     crate::capabilities::register(cx, rt, reg)?;
     fn list(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Res<Vec<(f64, f64)>> {
         let d = cx.obj_data(rt, call.this);
@@ -489,80 +334,8 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
             }
         }
     }
-    let tracks = Cls::new(cx, "TextTrackList")
-        .parent(reg.get("EventTarget"))
-        .getter("length", |cx, rt, call| {
-            let d = this_tracks(cx, rt, call)?;
-            num(list_items(cx, rt, d)?.len() as f64)
-        })
-        .method("getTrackById", 1, |cx, rt, call| {
-            let d = this_tracks(cx, rt, call)?;
-            need(cx, rt, call, 1, "getTrackById")?;
-            let id = arg_str(cx, rt, call, 0)?;
-            for t in list_items(cx, rt, d)? {
-                let tid = crate::bind::get(cx, rt, t, "id")?;
-                if to_str(cx, rt, tid)? == id {
-                    return Ok(t);
-                }
-            }
-            Ok(Value::NULL)
-        })
-        .indexed(|cx, rt, d, i| Ok(list_items(cx, rt, d)?.get(i as usize).copied()), |cx, rt, d| list_items(cx, rt, d).map_or(0, |l| l.len() as u32));
-    crate::events::handler_props(tracks, &["change", "addtrack", "removetrack"]).obj(rt, reg);
-    let track = Cls::new(cx, "TextTrack")
-        .parent(reg.get("EventTarget"))
-        .getter("kind", track_text("kind"))
-        .getter("label", track_text("label"))
-        .getter("language", track_text("language"))
-        .getter("id", track_text("id"))
-        .getter("inBandMetadataTrackDispatchType", |cx, rt, call| {
-            track_data(cx, rt, call, |_| ())?;
-            sv(rt, "")
-        })
-        .accessor(
-            "mode",
-            |cx, rt, call| {
-                let m = track_data(cx, rt, call, |t| t.mode)?;
-                sv(rt, m.name())
-            },
-            |cx, rt, call| {
-                let v = to_str(cx, rt, call.arg(0))?;
-                // Un valor que no es del enumerado se ignora, como manda WebIDL para atributos.
-                let Some(mode) = [Mode::Disabled, Mode::Hidden, Mode::Showing].into_iter().find(|m| m.name() == v) else { return UNDEF };
-                let d = cx.obj_data(rt, call.this).unwrap_or(0);
-                let changed = match cx.s.borrow_mut().objs.get_mut(d).and_then(ObjData::area_mut::<TrackData>) {
-                    Some(t) if t.mode != mode => {
-                        t.mode = mode;
-                        Some((t.media, t.el))
-                    }
-                    Some(_) => None,
-                    _ => return Err(cx.type_error(rt, "Illegal invocation")),
-                };
-                // La lista que avisa: la del elemento de medios de la pista.
-                let media = changed.and_then(|(media, el)| {
-                    media.or_else(|| {
-                        let d = cx.doc();
-                        el.and_then(|e| d.get(e)?.parent()).filter(|p| d.element(*p).is_some_and(|x| x.is_html("audio") || x.is_html("video")))
-                    })
-                });
-                if let Some(media) = media {
-                    let w = cx.wrap(rt, media)?;
-                    let list = cx.slot_get(rt, w, "textTracks")?;
-                    if list.is_object() {
-                        queue_track_event(cx, rt, list, "change", None);
-                    }
-                }
-                UNDEF
-            },
-        )
-        .getter("cues", track_cues("cues"))
-        .getter("activeCues", track_cues("activeCues"));
-    crate::events::handler_props(track, &["cuechange"]).obj(rt, reg);
-    Cls::new(cx, "TextTrackCueList")
-        .getter("length", |_, _, _| num(0.0))
-        .method("getCueById", 1, |_, _, _| Ok(Value::NULL))
-        .indexed(|_, _, _, _| Ok(None), |_, _, _| 0)
-        .obj(rt, reg);
+    crate::texttracks::register(cx, rt, reg)?;
+    crate::session::register(cx, rt, reg)?;
     let te = reg.get("HTMLTrackElement");
     constants(rt, te, &[("NONE", 0), ("LOADING", 1), ("LOADED", 2), ("ERROR", 3)])?;
 

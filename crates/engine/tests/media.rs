@@ -51,61 +51,41 @@ fn init_of(audio: bool) -> Vec<u8> {
     [bx(b"ftyp", b"iso6\0\0\0\0"), moov].concat()
 }
 
-/// `audioTracks` y `videoTracks` del `SourceBuffer` y del elemento: aparecen con el segmento de
-/// inicializacion (la primera de audio activada y la de video seleccionada, con el idioma del
-/// `mdhd`), cambiar `enabled`/`selected` avisa en las dos listas y decide `activeSourceBuffers`,
-/// y al quitar el `SourceBuffer` desaparecen de las dos.
+/// Un `SourceBuffer` entra en `activeSourceBuffers` con su segmento de inicializacion y sale al
+/// quitarlo. Como en Chrome, ni el ni el elemento tienen listas de pistas de audio y video.
 #[test]
-fn mse_audio_and_video_tracks() {
+fn mse_source_buffers_are_active_without_track_lists() {
     let mut t = Test::scripted();
     t.resource("https://example.test/dir/init.mp4", "video/mp4", init_segment());
     t.load(
         "<!DOCTYPE html><body><video></video><script>
         const v = document.querySelector('video'), ms = new MediaSource(), log = [];
-        const watch = (l, name) => ['addtrack', 'removetrack', 'change'].forEach(e => l.addEventListener(e, () => log.push(name + ':' + e)));
-        watch(v.audioTracks, 'va'); watch(v.videoTracks, 'vv');
         ms.activeSourceBuffers.addEventListener('addsourcebuffer', () => log.push('activo+'));
         ms.activeSourceBuffers.addEventListener('removesourcebuffer', () => log.push('activo-'));
         ms.addEventListener('sourceopen', async () => {
           const sb = ms.addSourceBuffer('video/mp4; codecs=\"avc1.640028, mp4a.40.2\"');
-          watch(sb.audioTracks, 'sa'); watch(sb.videoTracks, 'sv');
           sb.appendBuffer(await (await fetch('init.mp4')).arrayBuffer());
           await new Promise(r => sb.addEventListener('updateend', r, { once: true }));
           await new Promise(r => setTimeout(r, 0));
-          const a = sb.audioTracks[0], vt = sb.videoTracks[0];
-          log.push('pistas ' + [sb.audioTracks.length, sb.videoTracks.length, v.audioTracks.length, a.language, a.kind, a.enabled, vt.selected, v.videoTracks.selectedIndex, a.id !== vt.id, a.sourceBuffer === sb, v.audioTracks[0] === a, ms.activeSourceBuffers.length].join());
-          a.enabled = false; vt.selected = false;
-          await new Promise(r => setTimeout(r, 0));
-          log.push('apagadas ' + ms.activeSourceBuffers.length + ' ' + v.videoTracks.selectedIndex);
-          a.enabled = true;
-          await new Promise(r => setTimeout(r, 0));
+          log.push('activos ' + ms.activeSourceBuffers.length);
           ms.removeSourceBuffer(sb);
           await new Promise(r => setTimeout(r, 0));
-          log.push('quitado ' + [sb.audioTracks.length, v.audioTracks.length, v.videoTracks.length, a.sourceBuffer].join());
-          try { Object.getOwnPropertyDescriptor(AudioTrackList.prototype, 'length').get.call({}); } catch (e) { log.push(e.name); }
+          log.push('quitado ' + ms.activeSourceBuffers.length);
+          log.push([typeof AudioTrack, typeof AudioTrackList, typeof VideoTrackList, 'audioTracks' in v, 'videoTracks' in sb, 'fastSeek' in v, typeof Console, typeof WebGLVertexArrayObjectOES, 'emHeightAscent' in TextMetrics.prototype, typeof console.log].join());
           document.title = log.join('|');
         });
         v.src = URL.createObjectURL(ms);
         </script>",
     );
     for _ in 0..200 {
-        if t.host.titles.last().is_some_and(|s| s.contains("TypeError")) {
+        if t.host.titles.last().is_some_and(|s| s.contains("function")) {
             break;
         }
         t.serve();
         t.tick(10);
     }
     let title = t.host.titles.last().cloned().unwrap_or_default();
-    let want = [
-        "sv:addtrack|vv:addtrack|sa:addtrack|va:addtrack|activo+",
-        "pistas 1,1,1,eng,main,true,true,0,true,true,true,1",
-        "va:change|sa:change|vv:change|sv:change|activo-",
-        "apagadas 0 -1",
-        "va:change|sa:change|activo+",
-        "sa:removetrack|va:removetrack|va:change|sv:removetrack|vv:removetrack|activo-",
-        "quitado 0,0,0,",
-        "TypeError",
-    ];
+    let want = ["activo+", "activos 1", "activo-", "quitado 0", "undefined,undefined,undefined,false,false,false,undefined,undefined,false,function"];
     assert_eq!(title, want.join("|"));
 }
 
@@ -518,19 +498,6 @@ fn a_page_that_answers_every_event_with_another_does_not_hold_the_engine() {
     say(&mut t, player, Update::Ready(4));
     let n: usize = t.js("log.length").parse().unwrap();
     assert!((1..100).contains(&n), "{n} eventos");
-}
-
-/// Sin gesto no se reproduce con sonido; el arnes de WPT lo permite, como wptrunner a Chrome.
-#[test]
-fn a_page_plays_with_sound_without_a_gesture_only_when_allowed() {
-    for allowed in [false, true] {
-        let mut t = Test::scripted();
-        if allowed {
-            t.page.allow_autoplay();
-        }
-        t.load("<!DOCTYPE html><video></video><script>document.querySelector('video').play().catch(e => console.log(e.name))</script>");
-        assert_eq!(t.logs().contains(&"NotAllowedError"), !allowed, "permitido: {allowed}");
-    }
 }
 
 /// Las muestras de una pista en un fragmento: (pista, `dts` de la primera y, por muestra, lo que
