@@ -2657,7 +2657,8 @@ mod tests {
             let o = parse_args(&args.iter().map(|a| a.to_string()).collect::<Vec<_>>());
             renderer_launch_env(&o).into_iter().find(|(k, _)| k == crate::identity::ENV_CLIENT_HINTS).map(|(_, v)| v)
         };
-        assert_eq!(hints(&[]), Some("rsmium-chromium".into()));
+        assert_eq!(hints(&[]), None);
+        assert_eq!(hints(&["--ua=hibrido"]), Some("rsmium-chromium".into()));
         assert_eq!(hints(&["--client-hints=rsmium"]), Some("rsmium".into()));
         assert_eq!(hints(&["--client-hints=no"]), None);
     }

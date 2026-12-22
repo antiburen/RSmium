@@ -57,7 +57,7 @@ pasan. Pendiente: sustituir el olfateo final por el analisis de JavaScript que p
 (no en el navegador) y con limite de tamano.
 
 Cabeceras de petición en el orden de Chrome (pseudo-campos de HTTP/2 incluidos: `:method`, `:authority`, `:scheme`,
-`:path`). Client Hints de agente de usuario: las de baja entropía (`Sec-CH-UA`, `-Mobile`, `-Platform`) en toda petición a
+`:path`). Client Hints de agente de usuario (apagadas por defecto, ver webapi.md): las de baja entropía (`Sec-CH-UA`, `-Mobile`, `-Platform`) en toda petición a
 un origen confiable; las de alta entropía, las que pidió con `Accept-CH` el origen de nivel superior (en la respuesta a una
 navegación de nivel superior), y solo a ese mismo origen: sin delegación por Permissions-Policy, ningún otro las recibe. Lo
 pedido se borra con las cookies (por sitio o por fecha) y, con más de 1024 orígenes, se olvida el menos usado.

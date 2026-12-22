@@ -13,7 +13,8 @@ del 61,4 % al 62,1 %. Lo que falta en `shadow-dom` es sobre todo foco, `relatedT
 Contra la huella digital: `navigator` y `screen` dan valores genéricos y redondeados, `performance.now` tiene
 0,1 ms de resolución, `visualViewport` repite `innerWidth`/`innerHeight` con escala 1, `document.fonts` no enumera
 fuentes y no existen `deviceMemory` ni `getBattery`. `userAgentData` solo existe si el integrador da la
-identidad (`set_ua_data`): el navegador lo hace por defecto, con las mismas marcas que sus cabeceras `Sec-CH-UA`.
+identidad (`set_ua_data`), con las mismas marcas que sus cabeceras `Sec-CH-UA`. El navegador no manda ninguna de las dos
+por defecto: con la marca RSmium, Reddit pide demostrar que se es humano (medido 7 de 7 cargas; sin ellas, 0 de 6).
 
 `navigator.connection` (`NetworkInformation`, también en workers) da lo mismo que Chrome de escritorio: `effectiveType`,
 `rtt`, `downlink`, `saveData` (siempre `false`) y `onchange`, sin `type` ni `downlinkMax`. Los valores salen de lo que
