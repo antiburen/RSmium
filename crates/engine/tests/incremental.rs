@@ -3,6 +3,8 @@
 //! las cajas y el pintado de la pagina que se ha ido poniendo al dia deben ser los de una que
 //! recibe los mismos cambios antes de colocar nada.
 
+#![forbid(unsafe_code)]
+
 mod common;
 use common::*;
 use rsm_gfx::{DisplayList, RenderOptions, Renderer};
