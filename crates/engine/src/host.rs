@@ -348,6 +348,13 @@ pub enum InputEvent {
         mods: Modifiers,
     },
     MouseLeave,
+    /// Con el puntero bloqueado: cuanto se movio el raton, en px fisicos.
+    MouseMotion {
+        dx: i32,
+        dy: i32,
+        left: bool,
+        mods: Modifiers,
+    },
     /// Muescas; positivo hacia arriba y hacia la izquierda.
     Wheel {
         x: i32,
@@ -554,6 +561,11 @@ pub trait Host {
     /// responde con [`crate::Page::fullscreen_reply`]; cero solo avisa de que la deja.
     fn fullscreen(&mut self, id: u32, on: bool) {
         let _ = (id, on);
+    }
+    /// El documento pide bloquear el puntero (`on`; `unadjusted`: sin la aceleracion del
+    /// sistema) o soltarlo. Se responde con [`crate::Page::pointer_lock_reply`].
+    fn pointer_lock(&mut self, id: u32, on: bool, unadjusted: bool) {
+        let _ = (id, on, unadjusted);
     }
     /// El documento saco de la pantalla completa el elemento del marco `frame`.
     fn frame_fullscreen_exit(&mut self, frame: u32) {

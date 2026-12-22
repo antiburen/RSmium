@@ -360,6 +360,15 @@ impl Page {
         self.sync(host);
     }
 
+    /// Respuesta del anfitrion a [`Host::pointer_lock`] (la peticion `id`; `result` es el
+    /// `PointerLockResult` del protocolo) o, con `id` cero, el raton queda libre.
+    pub fn pointer_lock_reply(&mut self, host: &mut dyn Host, id: u32, result: u8) {
+        if let Some(d) = &mut self.doc {
+            d.pointer_lock_reply(host, id, result);
+        }
+        self.sync(host);
+    }
+
     /// El elemento del marco `key` entra (`on`) o sale de pantalla completa porque su documento
     /// lo pide y el anfitrion lo permite.
     pub fn frame_fullscreen(&mut self, host: &mut dyn Host, key: u32, on: bool) {

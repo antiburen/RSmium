@@ -56,15 +56,20 @@ impl PageFullscreen {
 }
 
 impl BrowserWindow {
-    /// Escape sale de la pantalla completa antes que ninguna otra cosa, y la pagina no ve ni la
-    /// pulsacion ni el soltado. `true` si la tecla se queda aqui.
+    /// Escape sale de la pantalla completa y suelta el puntero antes que ninguna otra cosa, y la
+    /// pagina no ve ni la pulsacion ni el soltado. `true` si la tecla se queda aqui.
     pub(crate) fn fullscreen_key(&mut self, k: &KeyEvent, out: &mut Vec<Cmd>) -> bool {
         if k.key != vk::ESCAPE {
             return false;
         }
-        if k.pressed && self.page_fullscreen.is_some() {
+        if k.pressed && (self.page_fullscreen.is_some() || self.page_lock.is_some()) {
             self.swallow_escape = true;
-            out.push(Cmd::ExitPageFullscreen);
+            if self.page_lock.is_some() {
+                out.push(Cmd::ReleasePointer);
+            }
+            if self.page_fullscreen.is_some() {
+                out.push(Cmd::ExitPageFullscreen);
+            }
             return true;
         }
         if !self.swallow_escape {
@@ -81,31 +86,41 @@ impl BrowserWindow {
         }
     }
 
-    /// Quien ocupa la pantalla y como salir, unos segundos al entrar y al llevar el raton arriba.
-    /// Devuelve la caja que ocupa.
+    /// Quien ocupa la pantalla o tiene el raton y como salir, unos segundos al entrar y al llevar
+    /// el raton arriba. Devuelve la caja que ocupa.
     pub(crate) fn paint_fullscreen_notice(&self, p: &mut Painter<Hit>, sh: &Shared, c: Rect) -> Option<Rect> {
-        let full = self.page_fullscreen.as_ref().filter(|f| f.noticed(sh.clock.now()))?;
-        let room = (c.w - 48.0).clamp(0.0, 520.0);
-        let fonts = p.fonts;
-        let mut lines = origin::lines(&full.origin, s::fullscreen_by, |l| fonts.measure(l, 15.0, true) <= room);
-        let title = lines.len();
-        lines.push(s::FULLSCREEN_EXIT.to_string());
-        let widest = lines.iter().enumerate().map(|(i, l)| fonts.measure(l, if i < title { 15.0 } else { 13.0 }, i < title)).fold(0.0, f32::max);
-        let w = (widest + 40.0).min(c.w);
-        let h = 20.0 + 22.0 * title as f32 + 19.0;
-        let r = Rect::new(c.x + (c.w - w) / 2.0, c.y + 12.0, w, h);
-        // Colores fijos y opacos: se lee sobre cualquier pagina.
-        p.rrect(r, 10.0, Color::rgb(0x20, 0x21, 0x24));
-        p.stroke_rrect(r, 10.0, 1.0, Color::rgb(0x8a, 0x8d, 0x91));
-        let mut y = r.y + 10.0;
-        for (i, line) in lines.iter().enumerate() {
-            let (size, step, bold) = if i < title { (15.0, 22.0, true) } else { (13.0, 19.0, false) };
-            p.text_in(line, Rect::new(r.x + 8.0, y, w - 16.0, step), size, Color::rgb(0xff, 0xff, 0xff), bold, Align::Center);
-            y += step;
+        let now = sh.clock.now();
+        if let Some(full) = self.page_fullscreen.as_ref().filter(|f| f.noticed(now)) {
+            let exit = if self.page_lock.is_some() { s::FULLSCREEN_POINTER_EXIT } else { s::FULLSCREEN_EXIT };
+            return Some(paint_notice(p, c, &full.origin, s::fullscreen_by, exit.to_string()));
         }
-        p.hit(r, Hit::Overlay);
-        Some(r)
+        let lock = self.page_lock.as_ref().filter(|l| l.noticed(now))?;
+        Some(paint_notice(p, c, &lock.origin, s::pointer_locked_by, s::POINTER_EXIT.to_string()))
     }
+}
+
+/// Caja arriba y en el centro de `c`: quien (`origin`, con la frase `who`) y como salir (`exit`).
+fn paint_notice(p: &mut Painter<Hit>, c: Rect, origin: &str, who: fn(&str) -> String, exit: String) -> Rect {
+    let room = (c.w - 48.0).clamp(0.0, 520.0);
+    let fonts = p.fonts;
+    let mut lines = origin::lines(origin, who, |l| fonts.measure(l, 15.0, true) <= room);
+    let title = lines.len();
+    lines.push(exit);
+    let widest = lines.iter().enumerate().map(|(i, l)| fonts.measure(l, if i < title { 15.0 } else { 13.0 }, i < title)).fold(0.0, f32::max);
+    let w = (widest + 40.0).min(c.w);
+    let h = 20.0 + 22.0 * title as f32 + 19.0;
+    let r = Rect::new(c.x + (c.w - w) / 2.0, c.y + 12.0, w, h);
+    // Colores fijos y opacos: se lee sobre cualquier pagina.
+    p.rrect(r, 10.0, Color::rgb(0x20, 0x21, 0x24));
+    p.stroke_rrect(r, 10.0, 1.0, Color::rgb(0x8a, 0x8d, 0x91));
+    let mut y = r.y + 10.0;
+    for (i, line) in lines.iter().enumerate() {
+        let (size, step, bold) = if i < title { (15.0, 22.0, true) } else { (13.0, 19.0, false) };
+        p.text_in(line, Rect::new(r.x + 8.0, y, w - 16.0, step), size, Color::rgb(0xff, 0xff, 0xff), bold, Align::Center);
+        y += step;
+    }
+    p.hit(r, Hit::Overlay);
+    r
 }
 
 impl App {
@@ -147,11 +162,13 @@ impl App {
         self.resize_active(w);
     }
 
-    /// Antes de atender `e`: una ventana o pestana que la pagina pone delante la termina.
+    /// Antes de atender `e`: una ventana o pestana que la pagina pone delante la termina (y
+    /// suelta el puntero).
     pub(crate) fn fullscreen_before(&mut self, w: usize, e: &PageEvent) {
         if let PageEvent::Navigate { nav, .. } = e
             && !matches!(nav.disposition, Disposition::CurrentTab | Disposition::NewBackgroundTab)
         {
+            self.release_pointer(w);
             self.leave_page_fullscreen(w);
         }
     }
@@ -190,6 +207,7 @@ impl App {
 
     /// Termina la pantalla completa de las ventanas en las que ya no debe seguir.
     pub(crate) fn guard_fullscreen(&mut self) {
+        self.guard_pointer();
         for w in 0..self.windows.len() {
             let win = &self.windows[w];
             let Some(full) = &win.page_fullscreen else { continue };
@@ -208,7 +226,8 @@ impl App {
         self.guard_fullscreen();
         let now = self.s.clock.now();
         for win in &mut self.windows {
-            if win.page_fullscreen.as_mut().is_some_and(|f| f.expire(now)) {
+            let full = win.page_fullscreen.as_mut().is_some_and(|f| f.expire(now));
+            if win.page_lock.as_mut().is_some_and(|l| l.expire(now)) || full {
                 win.redraw();
             }
         }

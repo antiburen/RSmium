@@ -75,6 +75,8 @@ wire_enum! {
         ImeCommit = 10 { text: String },
         ImeEnd = 11 {},
         Focus = 12 { focused: bool },
+        /// Con el puntero bloqueado: cuanto se movio el raton, en pixeles fisicos.
+        MouseMotion = 13 { dx: i32, dy: i32, buttons: u8, mods: Modifiers },
     }
 }
 
@@ -293,6 +295,11 @@ impl WindowRef {
             _ => true,
         }
     }
+}
+
+wire_unit_enum! {
+    /// Como queda una peticion de bloqueo del puntero. `Released` tambien es la orden de soltarlo.
+    pub enum PointerLockResult { Released = 0, Locked = 1, NoGesture = 2, NotFocused = 3, Sandboxed = 4, InUse = 5 }
 }
 
 /// Funciones que la politica de permisos da al documento de un marco (`FrameContext`).

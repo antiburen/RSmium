@@ -700,6 +700,15 @@ pub trait Host {
     fn frame_fullscreen_exit(&mut self, frame: u32) {
         let _ = frame;
     }
+    /// La pagina pide bloquear el puntero (`on`; `unadjusted`: sin la aceleracion del sistema) o
+    /// soltarlo. La respuesta llega con `Window::pointer_lock_reply(id, ..)`.
+    fn pointer_lock(&mut self, id: u32, on: bool, unadjusted: bool) {
+        let _ = (id, on, unadjusted);
+    }
+    /// El elemento que tiene el puntero bloqueado es ahora `target`: el raton va a el.
+    fn pointer_locked(&mut self, doc: &Document, target: Option<NodeId>) {
+        let _ = (doc, target);
+    }
     fn element_from_point(&mut self, doc: &Document, x: f64, y: f64) -> Option<NodeId> {
         let _ = (doc, x, y);
         None

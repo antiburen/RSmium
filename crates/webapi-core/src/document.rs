@@ -668,6 +668,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         .getter("styleSheets", |cx, rt, c| (crate::areas::areas().style_sheets)(cx, rt, c));
     let c = crate::node::parent_node_mixin(c);
     let c = crate::fullscreen::document_extras(c);
+    let c = crate::pointerlock::document_extras(c);
     let c = crate::events::handler_props(c, crate::events::GLOBAL_HANDLERS);
     let c = crate::events::handler_props(c, &["readystatechange", "visibilitychange", "DOMContentLoaded_"]);
     let doc_cls = c.node(rt, reg);

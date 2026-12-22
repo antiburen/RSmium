@@ -314,6 +314,7 @@ pub(crate) fn remove(cx: &Cx, rt: &mut Runtime, node: NodeId, suppress: bool) ->
     cx.doc_mut().detach(node);
     if was_connected {
         crate::fullscreen::after_remove(cx);
+        crate::pointerlock::after_remove(cx);
     }
     {
         let main_root = cx.doc().root();

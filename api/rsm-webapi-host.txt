@@ -364,6 +364,8 @@ host: Host: fn node_removed(&mut self, doc: &Document, parent: NodeId, node: Nod
 host: Host: fn now(&mut self) -> f64
 host: Host: fn offset_box(&mut self, doc: &Document, node: NodeId) -> OffsetBox
 host: Host: fn permission_state(&mut self, what: Permission) -> Option<bool>
+host: Host: fn pointer_lock(&mut self, id: u32, on: bool, unadjusted: bool)
+host: Host: fn pointer_locked(&mut self, doc: &Document, target: Option<NodeId>)
 host: Host: fn port_close(&mut self, port: u64)
 host: Host: fn port_message(&mut self, port: u64, data: Vec<u8>, ports: Vec<(u64, u64)>)
 host: Host: fn post_message(&mut self, target: WindowRef, target_origin: &str, data: Vec<u8>, ports: Vec<(u64, u64)>)

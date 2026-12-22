@@ -874,6 +874,12 @@ impl Window {
         });
     }
 
+    /// Respuesta del navegador a la peticion `id` de bloquear el puntero (`result` es el
+    /// `PointerLockResult` del protocolo) o, con `id` cero, lo solto.
+    pub fn pointer_lock_reply(&mut self, id: u32, result: u8) {
+        self.run(move |cx, _| crate::pointerlock::reply(cx, id, result));
+    }
+
     /// El elemento del marco `node` entra o sale de pantalla completa porque su documento lo
     /// pide, con el permiso del navegador.
     pub fn frame_fullscreen(&mut self, node: NodeId, on: bool) {

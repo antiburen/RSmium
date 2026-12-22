@@ -497,6 +497,7 @@ impl Item
 impl ObjData
 impl PageBudget
 impl PageState
+impl PointerLockState
 impl RecData
 impl Reg
 impl ScriptState
@@ -604,6 +605,7 @@ mod node
 mod obj
 mod observers
 mod page
+mod pointerlock
 mod popover
 mod range
 mod scripts
@@ -851,6 +853,7 @@ page: PageState.mo: crate::mutation::MoState
 page: PageState.navigation: crate::host::NavigationTiming
 page: PageState.net: crate::net::NetState
 page: PageState.pdf_viewer: bool
+page: PageState.pointer_lock: crate::pointerlock::PointerLockState
 page: PageState.popovers: Vec<NodeId>
 page: PageState.ready_state: &'static str
 page: PageState.referrer: String
@@ -867,6 +870,10 @@ page: fn base_url(cx: &Cx) -> Url
 page: fn resolve(cx: &Cx, s: &str) -> Option<Url>
 page: fn secure_context(cx: &Cx) -> bool
 page: struct PageState
+pointerlock: const LOCKED: u8
+pointerlock: const RELEASED: u8
+pointerlock: fn reply(cx: &Cx, id: u32, result: u8)
+pointerlock: struct PointerLockState
 range: RangeData.end: (NodeId, u32)
 range: RangeData.start: (NodeId, u32)
 range: const MAX_RANGE_DEPTH: usize

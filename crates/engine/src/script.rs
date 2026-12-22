@@ -80,6 +80,8 @@ pub(crate) struct Queue {
     pub fullscreen: Vec<(u32, bool)>,
     /// Marcos cuyo elemento salio de la pantalla completa.
     pub frame_exits: Vec<u32>,
+    /// Bloqueo del puntero: (numero de peticion, pedirlo, sin aceleracion).
+    pub pointer_lock: Vec<(u32, bool, bool)>,
     /// Elementos insertados, o cuyo recurso cambio.
     pub resources: Vec<NodeId>,
     /// `<img>` cuya imagen puede ser otra, y si la cambiaron sus atributos.
@@ -920,6 +922,15 @@ impl w::Host for Bridge {
     fn fullscreen_stack(&mut self, doc: &Document, stack: &[NodeId]) {
         self.view((), |v, _| v.set_fullscreen(doc, stack));
     }
+    fn pointer_lock(&mut self, id: u32, on: bool, unadjusted: bool) {
+        let mut q = self.q.borrow_mut();
+        if q.pointer_lock.len() < MAX_QUEUED {
+            q.pointer_lock.push((id, on, unadjusted));
+        }
+    }
+    fn pointer_locked(&mut self, _doc: &Document, target: Option<NodeId>) {
+        self.view((), |v, _| v.ui.pointer_lock = target);
+    }
     fn frame_fullscreen_exit(&mut self, frame: u32) {
         let mut q = self.q.borrow_mut();
         if q.frame_exits.len() < MAX_QUEUED {
@@ -1228,6 +1239,17 @@ fn key_names(key: Key, vk: u16, shift: bool) -> (String, String, u32) {
             _ => named("Unidentified", "", u32::from(vk)),
         },
     }
+}
+
+/// Pone en `ev` cuanto se movio el raton, si es de los que lo dicen.
+pub(crate) fn moved(mut ev: w::TrustedEvent, (x, y): (f32, f32)) -> w::TrustedEvent {
+    use w::TrustedEvent as T;
+    if let T::Mouse { kind, data } | T::Pointer { kind, data, .. } = &mut ev
+        && matches!(kind.as_str(), "mousemove" | "pointermove")
+    {
+        (data.movement_x, data.movement_y) = (f64::from(x), f64::from(y));
+    }
+    ev
 }
 
 /// Traduce un evento del motor al de confianza que despacha la ventana. `m` son las teclas

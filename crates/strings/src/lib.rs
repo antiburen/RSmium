@@ -778,6 +778,8 @@ pub const ALL: &[(&str, &Text)] = &[
     ("FILE_BUTTON", FILE_BUTTON),
     ("FILE_NONE", FILE_NONE),
     ("FULLSCREEN_EXIT", FULLSCREEN_EXIT),
+    ("FULLSCREEN_POINTER_EXIT", FULLSCREEN_POINTER_EXIT),
+    ("POINTER_EXIT", POINTER_EXIT),
 ];
 
 /// Intervalos de "Borrar datos", del mas corto al mas largo.
@@ -854,6 +856,13 @@ pub fn fullscreen_by(origin: &str) -> String {
     tr(format!("{origin} está a pantalla completa"), format!("{origin} is full screen"))
 }
 pub const FULLSCREEN_EXIT: &Text = &Text::new("Pulsa Esc para salir", "Press Esc to exit full screen");
+/// A pantalla completa y con el puntero bloqueado a la vez.
+pub const FULLSCREEN_POINTER_EXIT: &Text = &Text::new("Pulsa Esc para salir y recuperar el ratón", "Press Esc to exit full screen and get your pointer back");
+
+pub fn pointer_locked_by(origin: &str) -> String {
+    tr(format!("{origin} controla el ratón"), format!("{origin} has your mouse pointer"))
+}
+pub const POINTER_EXIT: &Text = &Text::new("Pulsa Esc para recuperarlo", "Press Esc to get it back");
 
 pub fn page_says(origin: &str) -> String {
     tr(format!("{origin} dice"), format!("{origin} says"))

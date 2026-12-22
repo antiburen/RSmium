@@ -697,6 +697,9 @@ impl e::Host for Bridge<'_> {
     fn fullscreen(&mut self, id: u32, on: bool) {
         self.0.fullscreen(id, on);
     }
+    fn pointer_lock(&mut self, id: u32, on: bool, unadjusted: bool) {
+        self.0.pointer_lock(id, on, unadjusted);
+    }
     fn frame_fullscreen_exit(&mut self, frame: u32) {
         self.0.frame_fullscreen_exit(frame);
     }
@@ -856,6 +859,7 @@ fn input(ev: &p::InputEvent) -> Option<e::InputEvent> {
         I::MouseDown { button: b, x, y, clicks, mods: m } => e::InputEvent::MouseDown { button: button(*b), x: *x, y: *y, clicks: *clicks, mods: mods(m) },
         I::MouseUp { button: b, x, y, mods: m } => e::InputEvent::MouseUp { button: button(*b), x: *x, y: *y, mods: mods(m) },
         I::MouseLeave {} => e::InputEvent::MouseLeave,
+        I::MouseMotion { dx, dy, buttons, mods: m } => e::InputEvent::MouseMotion { dx: *dx, dy: *dy, left: buttons & 1 != 0, mods: mods(m) },
         I::Wheel { x, y, dx, dy, precise, mods: m } => e::InputEvent::Wheel { x: *x, y: *y, dx: *dx, dy: *dy, precise: *precise, mods: mods(m) },
         I::Key { key: k, pressed: true, mods: m, .. } => e::InputEvent::KeyDown { key: key(*k), vk: *k, mods: mods(m) },
         I::Key { key: k, mods: m, .. } => e::InputEvent::KeyUp { key: key(*k), vk: *k, mods: mods(m) },
@@ -1220,6 +1224,10 @@ impl PageEngine for Engine {
     }
     fn fullscreen_reply(&mut self, host: &mut dyn EngineHost, id: u32, on: bool) {
         self.page.fullscreen_reply(&mut Bridge(host), id, on);
+        self.after(host);
+    }
+    fn pointer_lock_reply(&mut self, host: &mut dyn EngineHost, id: u32, result: u8) {
+        self.page.pointer_lock_reply(&mut Bridge(host), id, result);
         self.after(host);
     }
     fn frame_fullscreen(&mut self, host: &mut dyn EngineHost, frame: u32, on: bool) {

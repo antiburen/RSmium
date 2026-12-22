@@ -202,9 +202,10 @@ impl Processes {
         true
     }
 
-    /// El documento de `page` cambia o desaparece: si la pantalla completa era suya o de algo que
-    /// tenia dentro, la pestana sale de ella.
+    /// El documento de `page` cambia o desaparece: si la pantalla completa (o el puntero) era
+    /// suyo o de algo que tenia dentro, la pestana sale de ella.
     pub(crate) fn fullscreen_lost(&mut self, page: PageId) {
+        self.pointer_lock_lost(page);
         let top = self.top_of(page);
         let Some(t) = self.pages.get(&top) else { return };
         let held = t.tree.fullscreen.owner.into_iter().chain(t.tree.fullscreen.pending.as_ref().map(|p| p.page));

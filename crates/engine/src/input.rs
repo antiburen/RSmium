@@ -70,6 +70,8 @@ pub(crate) struct InputState {
     vk: u16,
     /// Elemento bajo el raton del que ya saben los scripts.
     pub over: Option<NodeId>,
+    /// `movementX`/`movementY` del movimiento que se esta atendiendo.
+    pub movement: (f32, f32),
 }
 
 /// Control al que se refiere una etiqueta.
@@ -276,6 +278,10 @@ impl Doc {
     }
 
     fn hover(&mut self, host: &mut dyn Host, x: f32, y: f32) {
+        // Con el puntero bloqueado no hay nada "bajo el raton".
+        if self.view.ui.pointer_lock.is_some() {
+            return;
+        }
         self.flush();
         let mut hit = self.view.hit_test(self.dom.doc(), x, y);
         if self.dom.scripted() && self.view.popup.is_none() {
@@ -333,23 +339,31 @@ impl Doc {
             self.view.shared.media.borrow_mut().activated = true;
         }
         match event {
-            InputEvent::MouseMove { mods, left, .. } => (self.input.mods, self.input.left) = (*mods, *left),
+            InputEvent::MouseMove { mods, left, .. } | InputEvent::MouseMotion { mods, left, .. } => (self.input.mods, self.input.left) = (*mods, *left),
             InputEvent::MouseDown { mods, button, .. } => (self.input.mods, self.input.left) = (*mods, *button == MouseButton::Left || self.input.left),
             InputEvent::MouseUp { mods, button, .. } => (self.input.mods, self.input.left) = (*mods, self.input.left && *button != MouseButton::Left),
             InputEvent::Wheel { mods, .. } => self.input.mods = *mods,
             InputEvent::KeyDown { mods, vk, .. } | InputEvent::KeyUp { mods, vk, .. } => (self.input.mods, self.input.vk) = (*mods, *vk),
             _ => {}
         }
+        if let Some(target) = self.view.ui.pointer_lock
+            && self.locked_input(host, target, event)
+        {
+            return;
+        }
         match event {
             InputEvent::MouseMove { x, y, left, .. } => {
                 let (x, y) = self.css(*x, *y);
+                self.input.movement = self.input.mouse.map_or((0.0, 0.0), |m| (x - m.0, y - m.1));
                 self.input.mouse = Some((x, y));
                 if *left && !matches!(self.input.drag, Drag::None) {
                     self.drag(x, y);
                 } else {
                     self.hover(host, x, y);
                 }
+                self.input.movement = (0.0, 0.0);
             }
+            InputEvent::MouseMotion { .. } => {}
             InputEvent::MouseLeave => {
                 self.input.mouse = None;
                 if matches!(self.input.drag, Drag::None) {
@@ -419,6 +433,50 @@ impl Doc {
                 }
             }
         }
+    }
+
+    /// Con el puntero bloqueado el raton no mira lo que hay debajo: todo va a `target`, con las
+    /// coordenadas de cuando se bloqueo. `false` si `event` no es del raton.
+    fn locked_input(&mut self, host: &mut dyn Host, target: NodeId, event: &InputEvent) -> bool {
+        let (x, y) = self.input.mouse.unwrap_or_default();
+        let index = |b: &MouseButton| match b {
+            MouseButton::Left => Some(0),
+            MouseButton::Middle => Some(1),
+            MouseButton::Right => Some(2),
+            MouseButton::Other => None,
+        };
+        match event {
+            InputEvent::MouseMotion { dx, dy, .. } => {
+                self.input.movement = self.css(*dx, *dy);
+                self.dispatch(target, DomEvent::Mouse { kind: "mousemove", x, y, button: 0, clicks: 0 });
+                self.input.movement = (0.0, 0.0);
+            }
+            InputEvent::MouseDown { button, clicks, .. } => {
+                let Some(button) = index(button) else { return true };
+                self.input.pressed = Some(target);
+                self.dispatch(target, DomEvent::Mouse { kind: "mousedown", x, y, button, clicks: *clicks });
+            }
+            InputEvent::MouseUp { button, mods, .. } => {
+                let Some(button) = index(button) else { return true };
+                self.dispatch(target, DomEvent::Mouse { kind: "mouseup", x, y, button, clicks: 1 });
+                if self.input.pressed.take() != Some(target) {
+                    return true;
+                }
+                if button == 2 {
+                    self.dispatch(target, DomEvent::Mouse { kind: "contextmenu", x, y, button, clicks: 1 });
+                }
+                let kind = if button == 0 { "click" } else { "auxclick" };
+                if self.dispatch(target, DomEvent::Mouse { kind, x, y, button, clicks: 1 }) && button == 0 {
+                    self.activate(host, target, *mods, false);
+                }
+            }
+            InputEvent::Wheel { dx, dy, precise, mods, .. } => {
+                self.wheel(x, y, *dx, *dy, *precise, *mods);
+            }
+            InputEvent::MouseMove { .. } | InputEvent::MouseLeave => {}
+            _ => return false,
+        }
+        true
     }
 
     fn press(&mut self, x: f32, y: f32, clicks: u8, mods: Modifiers) {
@@ -959,7 +1017,7 @@ impl Doc {
             self.view.canvas.stale = true;
             return;
         }
-        let hit = self.view.hit_test(self.dom.doc(), x, y).map(|h| h.element);
+        let hit = self.view.ui.pointer_lock.or_else(|| self.view.hit_test(self.dom.doc(), x, y).map(|h| h.element));
         if !self.wheel_event(x, y, dx, dy, hit) {
             return;
         }

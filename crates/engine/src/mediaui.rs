@@ -284,6 +284,13 @@ impl Doc {
         }
     }
 
+    pub(crate) fn pointer_lock_reply(&mut self, host: &mut dyn Host, id: u32, result: u8) {
+        if self.dom.scripted() {
+            self.js(move |w| w.pointer_lock_reply(id, result));
+            self.drain(host);
+        }
+    }
+
     /// Respuesta del anfitrion a una peticion de pantalla completa o, con `id` cero, la salida
     /// que decidio el.
     pub(crate) fn fullscreen_reply(&mut self, host: &mut dyn Host, id: u32, on: bool) {

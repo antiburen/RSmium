@@ -567,6 +567,9 @@ impl EngineHost for PageCtx {
     fn fullscreen(&mut self, id: u32, on: bool) {
         self.out.push(ToBrowser::Fullscreen { page: self.id, doc: self.doc, request: id, on });
     }
+    fn pointer_lock(&mut self, id: u32, on: bool, unadjusted: bool) {
+        self.out.push(ToBrowser::PointerLock { page: self.id, doc: self.doc, request: id, on, unadjusted });
+    }
     fn frame_fullscreen_exit(&mut self, frame: u32) {
         self.out.push(ToBrowser::FrameFullscreen { page: self.id, doc: self.doc, frame, on: false });
     }
@@ -773,6 +776,7 @@ impl Process {
             | T::Locks { page, .. }
             | T::FrameRendered { page, .. }
             | T::Fullscreen { page, .. }
+            | T::PointerLock { page, .. }
             | T::FrameFullscreen { page, .. }
             | T::WsOpened { page, .. }
             | T::WsMessage { page, .. }
@@ -883,6 +887,7 @@ impl Process {
                 e.frame_context(h, engine::FrameContext { doc, tab, depth, origin, base, sandbox, name, cookies_blocked, look })
             }
             T::Fullscreen { doc, request, on, .. } if doc == h.doc => e.fullscreen_reply(h, request, on),
+            T::PointerLock { doc, request, result, .. } if doc == h.doc => e.pointer_lock_reply(h, request, result as u8),
             T::FrameFullscreen { doc, frame, on, .. } if doc == h.doc => {
                 e.frame_fullscreen(h, frame, on);
                 if on && h.frame_acks.len() < limits::MAX_FRAMES_PER_DOCUMENT {

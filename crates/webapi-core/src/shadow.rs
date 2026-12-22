@@ -391,6 +391,10 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             let r = this_root(cx, rt, c)?;
             crate::fullscreen::shadow_element(cx, rt, r)
         })
+        .getter("pointerLockElement", |cx, rt, c| {
+            let r = this_root(cx, rt, c)?;
+            crate::pointerlock::shadow_element(cx, rt, r)
+        })
         .getter("activeElement", |cx, rt, c| {
             let r = this_root(cx, rt, c)?;
             let focused = cx.page.borrow().focused;

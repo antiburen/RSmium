@@ -664,6 +664,13 @@ impl Runner {
                     app.windows[w].win.simulate_mouse_move(x, y);
                 }
                 "simular" => simulate(app, w, rest),
+                // Movimiento relativo del raton, como el que da la ventana con el puntero bloqueado.
+                "mover_relativo" => {
+                    let ev = WindowEvent::MouseMotion { dx: num(0) as i32, dy: num(1) as i32, mods: Modifiers::default() };
+                    app.window_event(el, w, ev);
+                }
+                // La ventana deja de ser la que el usuario tiene delante.
+                "desenfocar" => app.window_event(el, w, WindowEvent::Focused(false)),
                 // Adelanta el reloj de las preguntas, parado desde la primera vez.
                 "reloj" => {
                     // Antes se pinta: los plazos cuentan desde lo que ya esta a la vista.
@@ -779,13 +786,16 @@ impl Runner {
                     let path = self.path(rest);
                     let win = &app.windows[w];
                     let chrome = if win.layout.content_px.1 == 0 { "sin_barras" } else { "con_barras" };
-                    let line = match &win.page_fullscreen {
-                        Some(f) => {
-                            let notice = if f.noticed(app.s.clock.now()) { "con_aviso" } else { "sin_aviso" };
-                            format!("pagina {} {notice} {chrome}\n", f.origin)
-                        }
-                        None => format!("normal {chrome}\n"),
+                    let now = app.s.clock.now();
+                    let said = |noticed: bool| if noticed { "con_aviso" } else { "sin_aviso" };
+                    let mut line = match &win.page_fullscreen {
+                        Some(f) => format!("pagina {} {} {chrome}", f.origin, said(f.noticed(now))),
+                        None => format!("normal {chrome}"),
                     };
+                    if let Some(l) = &win.page_lock {
+                        line += &format!(" raton {} {}", l.origin, said(l.noticed(now)));
+                    }
+                    line.push('\n');
                     let _ = std::fs::OpenOptions::new().create(true).append(true).open(path).and_then(|mut f| f.write_all(line.as_bytes()));
                 }
                 "medios" => {

@@ -10,6 +10,7 @@
 pub mod auth;
 pub mod clipboard;
 pub mod dialog;
+mod pointer_lock;
 mod types;
 
 pub use types::*;
@@ -64,6 +65,7 @@ const WM_IME_ENDCOMPOSITION: u32 = 0x010E;
 const WM_IME_COMPOSITION: u32 = 0x010F;
 const WM_SYSCOMMAND: u32 = 0x0112;
 const WM_TIMER: u32 = 0x0113;
+const WM_INPUT: u32 = 0x00FF;
 const WM_MOUSEMOVE: u32 = 0x0200;
 const WM_LBUTTONDOWN: u32 = 0x0201;
 const WM_LBUTTONUP: u32 = 0x0202;
@@ -673,6 +675,7 @@ struct WinState {
     nc_tracking: Cell<bool>,
     nc_pressed: Cell<Option<HitArea>>,
     buttons_down: Cell<u32>,
+    lock: Cell<Option<pointer_lock::Lock>>,
     click: RefCell<ClickState>,
     high_surrogate: Cell<u16>,
     ime_area: Cell<Option<Rect>>,
@@ -1079,10 +1082,12 @@ fn handle(st: &WinState, u: &'static User32, hwnd: HWND, msg: u32, wp: usize, lp
             Some(0)
         }
         WM_SIZE => {
+            st.apply_lock();
             st.emit_resize();
             Some(0)
         }
         WM_MOVE => {
+            st.apply_lock();
             st.emit(WindowEvent::Moved { x: lo(lp), y: hi(lp) });
             Some(0)
         }
@@ -1120,6 +1125,7 @@ fn handle(st: &WinState, u: &'static User32, hwnd: HWND, msg: u32, wp: usize, lp
             Some(0)
         }
         WM_KILLFOCUS => {
+            st.unlock();
             st.emit(WindowEvent::Focused(false));
             Some(0)
         }
@@ -1130,6 +1136,11 @@ fn handle(st: &WinState, u: &'static User32, hwnd: HWND, msg: u32, wp: usize, lp
         WM_EXITSIZEMOVE => {
             st.emit(WindowEvent::MoveSizeEnded);
             None
+        }
+        WM_SETCURSOR if st.pointer_locked() => {
+            // SAFETY: cursor nulo: ninguno.
+            unsafe { (u.SetCursor)(std::ptr::null_mut()) };
+            Some(1)
         }
         WM_SETCURSOR if (lp & 0xFFFF) == HTCLIENT => {
             let id = match st.cursor.get() {
@@ -1156,6 +1167,15 @@ fn handle(st: &WinState, u: &'static User32, hwnd: HWND, msg: u32, wp: usize, lp
             Some(1)
         }
         // ----- raton en el area cliente -----
+        // Sigue a `DefWindowProc`, que libera la entrada.
+        WM_INPUT => {
+            st.raw_input(lp);
+            None
+        }
+        WM_MOUSEMOVE if st.pointer_locked() => {
+            st.locked_move(lo(lp), hi(lp));
+            Some(0)
+        }
         WM_MOUSEMOVE => {
             st.track_leave(false);
             st.emit(WindowEvent::MouseMove { x: lo(lp), y: hi(lp), area: HitArea::Client, mods: st.mods() });
@@ -1795,6 +1815,7 @@ impl Window {
 
 impl Drop for Window {
     fn drop(&mut self) {
+        self.st.unlock();
         let h = self.st.hwnd.get();
         // SAFETY: si sigue existiendo, es nuestra ventana.
         unsafe {
@@ -1831,6 +1852,7 @@ fn new_state(el: &EventLoop, kind: Kind, frame: FrameOptions, min_size: (u32, u3
         nc_tracking: Cell::new(false),
         nc_pressed: Cell::new(None),
         buttons_down: Cell::new(0),
+        lock: Cell::new(None),
         click: RefCell::new(ClickState { button: None, time: 0, x: 0, y: 0, count: 0 }),
         high_surrogate: Cell::new(0),
         ime_area: Cell::new(None),

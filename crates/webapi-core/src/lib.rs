@@ -91,6 +91,8 @@ pub mod obj;
 pub mod observers;
 #[doc(hidden)]
 pub mod page;
+#[doc(hidden)] // interno de rsm-webapi
+pub mod pointerlock;
 #[doc(hidden)]
 pub mod popover;
 #[doc(hidden)]

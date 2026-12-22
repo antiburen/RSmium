@@ -103,6 +103,8 @@ pub struct Fake {
     pub media_closed: Vec<u32>,
     /// Pantalla completa pedida o dejada: (numero, entrar). La atiende quien use el anfitrion.
     pub fullscreen: Vec<(u32, bool)>,
+    /// Peticiones de bloqueo del puntero: (numero, pedirlo, sin aceleracion).
+    pub pointer_lock: Vec<(u32, bool, bool)>,
 }
 
 impl Fake {
@@ -135,6 +137,9 @@ impl Fake {
 impl Host for Fake {
     fn fullscreen(&mut self, id: u32, on: bool) {
         self.fullscreen.push((id, on));
+    }
+    fn pointer_lock(&mut self, id: u32, on: bool, unadjusted: bool) {
+        self.pointer_lock.push((id, on, unadjusted));
     }
     fn media_open(&mut self, player: u32, url: &str, cors: MediaCors, _mime: &str) {
         self.media_calls.push(player::Call::Open { player, url: url.into(), cors });

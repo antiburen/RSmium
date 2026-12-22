@@ -114,6 +114,7 @@ const FRAME_HUNG: &Text
 const FRAME_HUNG_CLOSED: &Text
 const FRAME_LIMIT: &Text
 const FULLSCREEN_EXIT: &Text
+const FULLSCREEN_POINTER_EXIT: &Text
 const GO_BACK: &Text
 const HANG_KILL: &Text
 const HANG_TEXT: &Text
@@ -164,6 +165,7 @@ const PDF_LOADING: &Text
 const PDF_PASSWORD: &Text
 const PDF_TOO_BIG: &Text
 const PIN: &Text
+const POINTER_EXIT: &Text
 const PROTOCOL: &Text
 const PROV_BANNER: &Text
 const PROV_INCOMPLETE: &Text
@@ -303,6 +305,7 @@ fn lang() -> Lang
 fn omnibox_placeholder(engine: &str) -> String
 fn page_says(origin: &str) -> String
 fn permission_short(k: u32) -> String
+fn pointer_locked_by(origin: &str) -> String
 fn pw_imported(added: usize, skipped: usize) -> String
 fn search_for(text: &str, engine: &str) -> String
 fn search_with(engine: &str) -> String

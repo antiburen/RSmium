@@ -64,6 +64,8 @@ pub struct PageState {
     pub storage_access: (u32, std::collections::HashMap<u32, rsm_js::Rooted>),
     /// Pantalla completa: la capa superior y lo que espera al navegador.
     pub fullscreen: crate::fullscreen::FullscreenState,
+    /// Bloqueo del puntero.
+    pub pointer_lock: crate::pointerlock::PointerLockState,
 }
 
 impl PageState {
@@ -108,6 +110,7 @@ impl PageState {
             frame: Default::default(),
             storage_access: Default::default(),
             fullscreen: Default::default(),
+            pointer_lock: Default::default(),
         }
     }
 

@@ -56,6 +56,7 @@ Page:: fn new(o: PageOptions) -> Page
 Page:: fn node_rect(&mut self, node: NodeId) -> Option<[f32; 4]>
 Page:: fn paint(&mut self, host: &mut dyn Host) -> Painted
 Page:: fn permission_reply(&mut self, host: &mut dyn Host, id: u32, granted: Option<bool>)
+Page:: fn pointer_lock_reply(&mut self, host: &mut dyn Host, id: u32, result: u8)
 Page:: fn port_message(&mut self, host: &mut dyn Host, port: u64, data: &[u8], ports: &[(u64, u64)])
 Page:: fn resize(&mut self, host: &mut dyn Host, width: u32, height: u32, scale: f32)
 Page:: fn resource_timing(&mut self, id: RequestId, t: rsm_webapi::ResourceTiming)
@@ -288,6 +289,7 @@ host: Host: fn media_open_mse(&mut self, player: u32)
 host: Host: fn media_source(&mut self, player: u32, request: MseRequest)
 host: Host: fn navigate(&mut self, req: NavigationRequest)
 host: Host: fn navigate_frame(&mut self, window: Option<WindowRef>, name: &str, req: NavigationRequest)
+host: Host: fn pointer_lock(&mut self, id: u32, on: bool, unadjusted: bool)
 host: Host: fn port_close(&mut self, port: u64)
 host: Host: fn port_message(&mut self, port: u64, data: Vec<u8>, ports: Vec<(u64, u64)>)
 host: Host: fn post_message(&mut self, target: WindowRef, target_origin: &str, data: Vec<u8>, ports: Vec<(u64, u64)>)
@@ -312,6 +314,7 @@ host: InputEvent::KeyDown { key: Key, vk: u16, mods: Modifiers }
 host: InputEvent::KeyUp { key: Key, vk: u16, mods: Modifiers }
 host: InputEvent::MouseDown { button: MouseButton, x: i32, y: i32, clicks: u8, mods: Modifiers }
 host: InputEvent::MouseLeave
+host: InputEvent::MouseMotion { dx: i32, dy: i32, left: bool, mods: Modifiers }
 host: InputEvent::MouseMove { x: i32, y: i32, left: bool, mods: Modifiers }
 host: InputEvent::MouseUp { button: MouseButton, x: i32, y: i32, mods: Modifiers }
 host: InputEvent::Text(String)

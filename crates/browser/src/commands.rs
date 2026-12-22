@@ -97,6 +97,8 @@ pub enum Cmd {
     Fullscreen,
     /// Escape con una pagina a pantalla completa.
     ExitPageFullscreen,
+    /// Suelta el puntero que tiene bloqueado una pagina.
+    ReleasePointer,
     Exit,
     CloseWindow,
     Edit(EditCommand),

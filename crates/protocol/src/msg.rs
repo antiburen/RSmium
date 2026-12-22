@@ -123,6 +123,8 @@ wire_enum! {
         /// El elemento del marco `frame` pasa a pantalla completa, o sale de ella: lo pide el
         /// documento del marco, y el navegador ya comprobo que puede.
         FrameFullscreen = 66 { page: PageId, doc: DocumentId, frame: u32, on: bool },
+        /// Respuesta a `ToBrowser::PointerLock`; con `request` cero, el navegador suelta el puntero.
+        PointerLock = 67 { page: PageId, doc: DocumentId, request: u32, result: PointerLockResult },
         /// El marco `frame` del documento termino de cargar (bien o mal: no se dice cual).
         FrameLoaded = 61 { page: PageId, doc: DocumentId, frame: u32 },
         /// `postMessage` de otra ventana. `origin` lo pone el navegador: es el del documento
@@ -250,6 +252,9 @@ wire_enum! {
         /// Sobre el elemento del marco `frame`: con `on`, ya esta a pantalla completa y pintado
         /// (respuesta a `ToRenderer::FrameFullscreen`); sin el, este documento lo saco.
         FrameFullscreen = 68 { page: PageId, doc: DocumentId, frame: u32, on: bool },
+        /// `requestPointerLock` (`on`; `unadjusted`: sin la aceleracion del sistema) o
+        /// `exitPointerLock`. `request` es un numero del documento, distinto de cero.
+        PointerLock = 69 { page: PageId, doc: DocumentId, request: u32, on: bool, unadjusted: bool },
         /// Carga `url` (o `srcdoc`) en el marco `frame` del documento, creandolo si no existia.
         FrameNavigate = 60 {
             page: PageId, doc: DocumentId, frame: u32, url: String, srcdoc: Option<String>, name: String,
@@ -401,6 +406,7 @@ fn check_input(e: &InputEvent) -> Result<(), DecodeError> {
         }
         InputEvent::Wheel { dx, dy, .. } => check(dx.abs() <= 1e4 && dy.abs() <= 1e4, "rueda"),
         InputEvent::MouseMove { buttons, .. } => check(*buttons < 8, "botones"),
+        InputEvent::MouseMotion { dx, dy, buttons, .. } => check(dx.unsigned_abs() <= 100_000 && dy.unsigned_abs() <= 100_000 && *buttons < 8, "movimiento"),
         _ => Ok(()),
     }
 }

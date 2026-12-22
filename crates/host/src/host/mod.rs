@@ -379,6 +379,17 @@ pub enum PageEvent {
     FullscreenEnded {
         page: PageId,
     },
+    /// Un documento de la pestana `page` pide bloquear el puntero (`origin` es el que hay que
+    /// ensenar): se contesta con [`Processes::pointer_lock_reply`].
+    PointerLockRequest {
+        page: PageId,
+        origin: String,
+        unadjusted: bool,
+    },
+    /// La pestana `page` suelta el puntero porque la pagina o su documento lo decidieron.
+    PointerLockEnded {
+        page: PageId,
+    },
     /// El foco del teclado paso a un campo rellenable del documento `doc` de `frame` (la propia
     /// pestana o uno de sus marcos), o salio de el. `origin` lo fijo el navegador; la caja ya
     /// esta en coordenadas de la pestana.
@@ -514,6 +525,7 @@ pub(crate) struct PageState {
     pub(crate) popup_input: Option<Instant>,
     /// Pulsacion (su `last_input`) que ya uso la pantalla completa (ver `frames/fullscreen.rs`).
     pub(crate) fullscreen_input: Option<Instant>,
+    pub(crate) pointer_lock: crate::frames::pointerlock::Page,
     /// Documento que recibio entrada del usuario, y el que tiene oyentes de `beforeunload`.
     pub(crate) activated: Option<DocumentId>,
     pub(crate) before_unload: Option<DocumentId>,
@@ -834,6 +846,7 @@ impl Processes {
                 last_input: None,
                 popup_input: None,
                 fullscreen_input: None,
+                pointer_lock: Default::default(),
                 activated: None,
                 before_unload: None,
                 pending_edit: None,
@@ -1771,6 +1784,7 @@ impl Processes {
             | B::Gl { page, doc, .. }
             | B::FrameRendered { page, doc, .. }
             | B::Fullscreen { page, doc, .. }
+            | B::PointerLock { page, doc, .. }
             | B::FrameFullscreen { page, doc, .. }
             | B::WsOpen { page, doc, .. }
             | B::WsSend { page, doc, .. }
@@ -1888,6 +1902,7 @@ impl Processes {
             B::FrameRendered { frame, rendered, .. } => return self.on_frame_rendered(page, frame, rendered),
             B::Fullscreen { doc, request, on, .. } => return self.on_fullscreen(page, doc, request, on, out),
             B::FrameFullscreen { frame, on, .. } => return self.on_frame_fullscreen(page, frame, on),
+            B::PointerLock { doc, request, on, unadjusted, .. } => return self.on_pointer_lock(page, doc, request, on, unadjusted, out),
             B::NavigateFrame { window, name, url, method, body, content_type, user_gesture, replace, form, .. } => {
                 return self.on_navigate_frame(page, window, &name, &url, method, body.map(|b| b.0), content_type, (user_gesture, replace, form), out);
             }
@@ -2283,7 +2298,7 @@ impl Processes {
             B::Hello { .. } | B::Pong { .. } | B::FontRequest { .. } | B::Dialog { .. } => {}
             B::FrameNavigate { .. } | B::FrameDetach { .. } | B::FramePlacements { .. } | B::PostMessage { .. } | B::NavigateFrame { .. } => {}
             B::PortMessage { .. } | B::PortClose { .. } | B::FrameRendered { .. } | B::Idb { .. } | B::Cache { .. } | B::Gl { .. } => {}
-            B::Broadcast { .. } | B::Locks { .. } | B::CoordGone { .. } | B::Fullscreen { .. } | B::FrameFullscreen { .. } => {}
+            B::Broadcast { .. } | B::Locks { .. } | B::CoordGone { .. } | B::Fullscreen { .. } | B::PointerLock { .. } | B::FrameFullscreen { .. } => {}
             B::AutofillFocus { .. } | B::FormSubmitted { .. } => {}
         }
     }

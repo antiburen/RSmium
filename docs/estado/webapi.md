@@ -156,6 +156,14 @@ dominio registrable) y cómo salir, y vuelve a enseñarlo al llevar el ratón ar
 al cambiar de pestaña, abrir otra ventana, navegar, abrir un diálogo, preguntar un permiso o usar la barra de direcciones; no
 cuenta con el renderer. El botón de los controles de `<video>` y la tecla F usan lo mismo.
 
+Bloqueo del puntero: `requestPointerLock` (con `unadjustedMovement`, movimiento sin la aceleración del sistema) y su
+promesa, `exitPointerLock`, `pointerLockElement` (también en raíces de sombra), `pointerlockchange`/`pointerlockerror`,
+`movementX`/`movementY` (con y sin bloqueo) y los marcos aislados, que necesitan `allow-pointer-lock`. Exige un gesto
+del usuario, salvo para volver a pedirlo tras soltarlo la propia página. El navegador enseña unos segundos el origen y
+cómo recuperar el ratón (a pantalla completa, en el mismo aviso). Lo suelta Esc (la página no ve la tecla), y
+cambiar de pestaña o ventana, perder el foco, un diálogo, una pregunta, una navegación, la barra de direcciones, un
+menú, o que la página se cuelgue o muera; soltarlo no cuenta con el renderer.
+
 No soportado (las API ausentes faltan de verdad, no son simulacros):
 - Trusted Types: la directiva CSP `require-trusted-types-for` no se aplica (las asignaciones de texto a `innerHTML`,
   `src` de scripts... no se rechazan ni pasan por la política `default`), y no hay `trustedTypes` en los workers.

@@ -230,6 +230,8 @@ pub(crate) struct Ui {
     pub layer: HashMap<NodeId, (StateFlags, u32)>,
     /// Elementos a pantalla completa, en orden de entrada.
     pub fullscreen: Vec<NodeId>,
+    /// Elemento que tiene el puntero bloqueado: el raton va a el sin mirar lo que hay debajo.
+    pub pointer_lock: Option<NodeId>,
     /// Cuando entro en la capa superior cada elemento que esta en ella (dialogo modal, popover
     /// o pantalla completa): el ultimo se pinta encima.
     pub layer_order: HashMap<NodeId, u32>,

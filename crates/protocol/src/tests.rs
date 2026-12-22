@@ -69,6 +69,7 @@ fn samples_to_renderer() -> Vec<ToRenderer> {
         ToRenderer::Input { page: 1, event: InputEvent::Wheel { x: 1, y: 2, dx: 0.0, dy: -1.5, precise: true, mods: mods() } },
         ToRenderer::Input { page: 1, event: InputEvent::ImePreedit { text: "ñá".into(), cursor: Some(2) } },
         ToRenderer::Input { page: 1, event: InputEvent::MouseLeave {} },
+        ToRenderer::Input { page: 1, event: InputEvent::MouseMotion { dx: -7, dy: 3, buttons: 1, mods: mods() } },
         ToRenderer::Resize { page: 1, width: 10, height: 20, scale: 2.0 },
         ToRenderer::Visibility { page: 1, visible: false },
         ToRenderer::Find { page: 1, find_id: 3, text: "hola".into(), forward: true, match_case: false, find_next: true },
@@ -129,6 +130,7 @@ fn samples_to_renderer() -> Vec<ToRenderer> {
             look: FrameLook { no_scrollbars: true, margin: (Some(0), None) },
         },
         ToRenderer::Fullscreen { page: 1, doc: 2, request: 3, on: true },
+        ToRenderer::PointerLock { page: 1, doc: 2, request: 3, result: PointerLockResult::Locked },
         ToRenderer::FrameFullscreen { page: 1, doc: 2, frame: 3, on: false },
         ToRenderer::FrameLoaded { page: 1, doc: 2, frame: 3 },
         ToRenderer::FrameMessage {
@@ -248,6 +250,7 @@ fn samples_to_browser() -> Vec<ToBrowser> {
             allowfullscreen: true,
         },
         ToBrowser::Fullscreen { page: 1, doc: 2, request: 3, on: true },
+        ToBrowser::PointerLock { page: 1, doc: 2, request: 3, on: true, unadjusted: false },
         ToBrowser::FrameFullscreen { page: 1, doc: 2, frame: 3, on: true },
         ToBrowser::FrameDetach { page: 1, doc: 2, frame: 3 },
         ToBrowser::FramePlacements {
