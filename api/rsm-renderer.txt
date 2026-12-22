@@ -31,14 +31,20 @@ impl SharedBytes for Shm
 media: struct Shm(pub SharedMemory)
 mod identity
 mod media
+mod pdf_view
 mod provisional
 mod renderer
 mod renderer::compositor
 mod renderer::engine
 mod renderer::fonts
 mod renderer::page
-mod renderer::pdf_view
 mod renderer::webgl
+pdf_view: const MAX_CACHE_BYTES: usize
+pdf_view: const MAX_PAGE_PIXELS: u64
+pdf_view: const MAX_PDF_BYTES: usize
+pdf_view: fn create(init: EngineInit) -> Box<dyn PageEngine>
+pdf_view: fn is_pdf(content_type: &str) -> bool
+pdf_view: struct PdfView
 provisional: fn create(init: EngineInit) -> Box<dyn PageEngine>
 renderer: Wake::Engine
 renderer: Wake::Message(ToRenderer)
@@ -240,12 +246,6 @@ renderer::engine: type EngineFactory = fn(EngineInit) -> Box<dyn PageEngine>
 renderer::fonts: struct FontReplies
 renderer::fonts: struct IpcFontSource
 renderer::page: fn create(init: EngineInit) -> Box<dyn PageEngine>
-renderer::pdf_view: const MAX_CACHE_BYTES: usize
-renderer::pdf_view: const MAX_PAGE_PIXELS: u64
-renderer::pdf_view: const MAX_PDF_BYTES: usize
-renderer::pdf_view: fn create(init: EngineInit) -> Box<dyn PageEngine>
-renderer::pdf_view: fn is_pdf(content_type: &str) -> bool
-renderer::pdf_view: struct PdfView
 renderer::webgl: const ENV_NO_WEBGL2: &str
 renderer::webgl: const ENV_PROBE: &str
 renderer::webgl: fn deliver(ctx: u32, data: Vec<u8>)

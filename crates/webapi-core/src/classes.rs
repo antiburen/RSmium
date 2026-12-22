@@ -170,10 +170,10 @@ pub(crate) fn register_all(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<Classes> {
     crate::collections::register(cx, rt, &mut reg)?;
     crate::mutation::register(cx, rt, &mut reg)?;
     crate::range::register(cx, rt, &mut reg)?;
-    crate::traversal::register(cx, rt, &mut reg)?;
+    (crate::areas::areas().traversal_register)(cx, rt, &mut reg)?;
     crate::geometry::register(cx, rt, &mut reg)?;
     (crate::areas::areas().cssom_register)(cx, rt, &mut reg)?;
-    crate::markup::register(cx, rt, &mut reg)?;
+    (crate::areas::areas().markup_register)(cx, rt, &mut reg)?;
     crate::eventloop::register(cx, rt, &mut reg)?;
     crate::observers::register(cx, rt, &mut reg)?;
     crate::data::register(cx, rt, &mut reg)?;

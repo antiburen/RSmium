@@ -107,8 +107,11 @@ fn run(tag: &str, script: &str) -> (Vec<String>, Vec<String>, String) {
         ..Options::default()
     };
     assert_eq!(rsmium::app::run(opts, Instant::now()), 0);
+    // Un paso que agota su plazo no detiene el guion: sin esto solo lo alargaria.
+    let log = std::fs::read_to_string(dir.join("prueba.log")).unwrap_or_default();
+    assert!(!log.contains("plazo agotado"), "{log}");
     let lines = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap_or_default().lines().map(str::to_string).collect();
-    let out = (lines("titulos.txt"), lines("clip.txt"), std::fs::read_to_string(dir.join("prueba.log")).unwrap_or_default());
+    let out = (lines("titulos.txt"), lines("clip.txt"), log);
     let _ = std::fs::remove_dir_all(&dir);
     out
 }
@@ -258,7 +261,7 @@ const seen = [];
 let cancel = '';
 addEventListener('keydown', e => { if (e.ctrlKey && e.key !== 'Control') { seen.push(e.key); if (cancel.includes(e.key)) e.preventDefault(); } });
 addEventListener('keyup', e => { if (e.ctrlKey && e.key !== 'Control') seen.push('^' + e.key); });
-window.block = k => { cancel = k; };
+window.block = k => { cancel = k; document.title = 'b' + k; };
 window.ver = n => document.title = n + ' ' + seen.splice(0).join() + ' [' + h.textContent + ']';
 document.title = 'listo';
 </script>"#;

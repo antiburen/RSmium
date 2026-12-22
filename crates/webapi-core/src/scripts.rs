@@ -237,7 +237,8 @@ pub fn prepare(cx: &Cx, rt: &mut Runtime, n: NodeId, parser: bool) -> Res<Script
         match ty {
             "module" => prepare_module(cx, rt, n, parser, Err(&text))?,
             "importmap" => modules::register_import_map(cx, rt, &text)?,
-            _ => execute(cx, rt, n, &text, None)?,
+            // El que inserta el analizador no tiene codigo debajo, salvo `document.write`.
+            _ => execute_with(cx, rt, n, &text, None, None, parser)?,
         }
         return Ok(ScriptOutcome::Continue);
     }
@@ -359,18 +360,16 @@ impl crate::obj::ScriptFlags {
     }
 }
 
-/// Ejecuta un script clasico con `currentScript` apuntando al elemento.
-pub(crate) fn execute(cx: &Cx, rt: &mut Runtime, n: NodeId, source: &str, url: Option<&str>) -> Res<()> {
-    execute_with(cx, rt, n, source, url, None)
-}
-
-/// Como [`execute`]; con `prepared`, el codigo ya compilado en otro hilo.
-fn execute_with(cx: &Cx, rt: &mut Runtime, n: NodeId, source: &str, url: Option<&str>, prepared: Option<Prepared>) -> Res<()> {
+/// Ejecuta un script clasico con `currentScript` apuntando al elemento (`null` en un arbol de
+/// sombra). Con `prepared`, el codigo ya compilado en otro hilo. `top`: lo lanza el analizador
+/// o la cola de scripts, no una llamada de otro codigo.
+fn execute_with(cx: &Cx, rt: &mut Runtime, n: NodeId, source: &str, url: Option<&str>, prepared: Option<Prepared>, top: bool) -> Res<()> {
     if !cx.doc().is_connected(n) {
         return Ok(());
     }
     let prev = cx.page.borrow().scripts.current;
-    cx.page.borrow_mut().scripts.current = Some(n);
+    let shadowed = cx.doc().containing_shadow_root(n).is_some();
+    cx.page.borrow_mut().scripts.current = (!shadowed).then_some(n);
     let name = match url {
         Some(u) => u.to_string(),
         None => cx.page.borrow().url.as_str().to_string(),
@@ -383,6 +382,8 @@ fn execute_with(cx: &Cx, rt: &mut Runtime, n: NodeId, source: &str, url: Option<
         }
         None => run_source(cx, rt, source, &name),
     };
+    // Las microtareas de un script sin nada debajo corren antes de soltar `currentScript`.
+    let r = if top && prev.is_none() { r.and_then(|()| checkpoint(cx, rt)) } else { r };
     cx.page.borrow_mut().scripts.current = prev;
     r?;
     if url.is_some() {
@@ -644,7 +645,7 @@ fn run_pending(cx: &Cx, rt: &mut Runtime, p: Pending) -> Res<()> {
         return Ok(());
     }
     let src = p.source.unwrap_or_default();
-    execute_with(cx, rt, n, &src, Some(&p.url), p.prepared)?;
+    execute_with(cx, rt, n, &src, Some(&p.url), p.prepared, true)?;
     checkpoint(cx, rt)
 }
 

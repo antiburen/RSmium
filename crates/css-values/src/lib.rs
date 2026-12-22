@@ -28,5 +28,7 @@ mod named_colors;
 #[doc(hidden)]
 pub mod properties;
 #[doc(hidden)]
+pub mod registered;
+#[doc(hidden)]
 pub mod shorthand;
 pub mod values;

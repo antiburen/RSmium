@@ -10,8 +10,10 @@ pub fn runtime() -> Runtime {
     // el equipo cargado no cuenta (regla 9).
     rt.set_budget_clock(|| rsm_sys::process::current_thread_cpu_time().ok());
     // `RSM_JS_ESTRES=1`: todas las pruebas con el recolector en estres (y su verificacion).
+    // Recolectar en cada punto seguro multiplica el coste por el tamano del monton: el
+    // presupuesto crece en proporcion para que un fallo en estres sea un fallo de verdad.
     if std::env::var_os("RSM_JS_ESTRES").is_some() {
-        rt.set_time_budget(Some(std::time::Duration::from_secs(120)));
+        rt.set_time_budget(Some(std::time::Duration::from_secs(20 * 90)));
         rt.set_gc_stress(true);
     }
     rt

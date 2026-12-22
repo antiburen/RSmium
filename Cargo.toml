@@ -55,6 +55,7 @@ rsm-webapi-cssom = { path = "crates/webapi-cssom" }
 rsm-webapi-svg = { path = "crates/webapi-svg" }
 rsm-webapi-frames = { path = "crates/webapi-frames" }
 rsm-webapi-fullscreen = { path = "crates/webapi-fullscreen" }
+rsm-webapi-dom = { path = "crates/webapi-dom" }
 rsm-webapi-perf = { path = "crates/webapi-perf" }
 rsm-webapi-coord = { path = "crates/webapi-coord" }
 rsm-webapi-credentials = { path = "crates/webapi-credentials" }

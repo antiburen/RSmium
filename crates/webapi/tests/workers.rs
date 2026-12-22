@@ -164,17 +164,18 @@ fn errores_y_carga_fallida() {
         a.onerror = e => { log.push('err:' + e.constructor.name + ':' + e.message + ':' + e.lineno); e.preventDefault(); };
         const b = new Worker('no-existe.js');
         b.onerror = e => log.push('carga:' + e.constructor.name);
-        const c = new Worker('data:text/javascript,self.onerror = () => true; throw 1');
+        const c = new Worker('data:text/javascript,self.onerror = () => true; setTimeout(() => postMessage("sigue"), 0); throw 1');
         c.onerror = () => log.push('no debe llegar');
+        // El error que `c` se quedo llegaria antes que este mensaje, que sale despues.
+        c.onmessage = e => log.push(e.data);
         "#,
     );
-    let r = wait_log(&mut w, &sh, &net, &mut served, 2);
+    let r = wait_log(&mut w, &sh, &net, &mut served, 3);
     let mut parts: Vec<&str> = r.split('|').collect();
     parts.sort();
-    assert_eq!(parts, ["carga:Event", "err:ErrorEvent:Uncaught RangeError: mal:1"]);
-    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(parts, ["carga:Event", "err:ErrorEvent:Uncaught RangeError: mal:1", "sigue"]);
     w.run_tasks(100);
-    assert_eq!(log_len(&mut w), 2);
+    assert_eq!(log_len(&mut w), 3);
     check(
         &mut w,
         r#"

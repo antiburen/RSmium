@@ -44,7 +44,7 @@ fn doc_of_simple(d: &Document, s: &crate::cx::State, n: NodeId) -> NodeId {
 }
 
 /// El nodo pertenece a un documento HTML.
-pub(crate) fn is_html_document(cx: &Cx, d: &Document, n: NodeId) -> bool {
+pub fn is_html_document(cx: &Cx, d: &Document, n: NodeId) -> bool {
     let doc = doc_of(cx, d, n);
     if doc == d.root() {
         return cx.page.try_borrow().map_or(true, |p| !p.content_type.contains("xml"));
@@ -87,7 +87,7 @@ pub fn this_doc(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Res<NodeId> {
 }
 
 /// Crea un documento secundario vacio.
-pub(crate) fn new_document(cx: &Cx, rt: &mut Runtime, info: DocInfo) -> Res<NodeId> {
+pub fn new_document(cx: &Cx, rt: &mut Runtime, info: DocInfo) -> Res<NodeId> {
     domcore::check_capacity(cx, rt, 1)?;
     let n = cx.doc_mut().create(NodeData::Document);
     cx.s.borrow_mut().docs.insert(n, info);
@@ -699,8 +699,8 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         .method("close", 0, crate::scripts::document_close)
         .method("createEvent", 1, crate::events::create_event)
         .method("createRange", 0, crate::range::create_range)
-        .method("createNodeIterator", 1, crate::traversal::create_node_iterator)
-        .method("createTreeWalker", 1, crate::traversal::create_tree_walker)
+        .method("createNodeIterator", 1, |cx, rt, c| (crate::areas::areas().create_node_iterator)(cx, rt, c))
+        .method("createTreeWalker", 1, |cx, rt, c| (crate::areas::areas().create_tree_walker)(cx, rt, c))
         .method("getSelection", 0, crate::range::get_selection)
         .method("elementFromPoint", 2, crate::geometry::element_from_point)
         .method("elementsFromPoint", 2, crate::geometry::elements_from_point)

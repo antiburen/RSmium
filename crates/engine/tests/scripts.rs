@@ -802,10 +802,12 @@ fn a_change_just_after_a_frame_wakes_the_page_for_its_observers() {
 
 /// Lleva la pagina como el anfitrion: solo llama a `tick` cuando ella lo pide.
 fn run_on_demand(t: &mut Test, rounds: usize) {
+    // Con el reloj manual de la prueba: se salta a cuando la pagina pide volver (como mucho 50 ms
+    // por vuelta) y `t.tick` sigue desde ahi. Mezclarlo con el reloj del sistema hacia retroceder
+    // el de la pagina en cuanto cargar tardaba mas que los plazos de la prueba.
     for _ in 0..rounds {
-        let now = std::time::Instant::now();
-        match t.page.tick(&mut t.host, now) {
-            Some(at) => std::thread::sleep(at.saturating_duration_since(now).min(std::time::Duration::from_millis(50))),
+        match t.page.tick(&mut t.host, t.now) {
+            Some(at) => t.now = at.clamp(t.now, t.now + Duration::from_millis(50)),
             None => return,
         }
     }
@@ -2113,4 +2115,30 @@ fn the_root_scrollbar_width_applies_to_the_viewport() {
     );
     assert_eq!(t.js("d.style.scrollbarWidth = 'thin'; String(innerWidth - d.clientWidth)"), "11");
     assert_eq!(t.js("d.style.scrollbarWidth = ''; String(innerWidth - d.clientWidth)"), "0");
+}
+
+#[test]
+fn a_manual_clock_with_a_step_ends_a_script_that_waits_for_time_to_pass() {
+    let mut t = Test::scripted();
+    t.page.set_manual_clock_step(std::time::Duration::from_micros(20));
+    t.load("<!DOCTYPE html><script>const t0 = performance.now(); while (performance.now() - t0 < 50) {} window.waited = performance.now() - t0;</script>");
+    assert_eq!(t.js("waited >= 50 && waited < 60"), "true");
+    // Lo que avanzo leyendo se queda, y un `tick` sigue sumando lo que dice.
+    let before: f64 = t.js("const t1 = performance.now(); while (performance.now() - t1 < 50) {} String(performance.now())").parse().unwrap();
+    t.tick(10);
+    let after: f64 = t.js("performance.now()").parse().unwrap();
+    assert!((9.5..12.0).contains(&(after - before)), "{before} {after}");
+}
+
+#[test]
+fn commit_styles_writes_the_style_attribute_once() {
+    let mut t = Test::scripted();
+    t.load(
+        "<!DOCTYPE html><body><script>let writes = 0;
+      customElements.define('x-c', class extends HTMLElement { static observedAttributes = ['style']; attributeChangedCallback() { writes++; } });
+      const e = document.createElement('x-c'); e.style.marginTop = '1px'; document.body.append(e);
+      const a = e.animate({ opacity: [0.5, 0.5], visibility: ['hidden', 'hidden'] }, 1000);
+      writes = 0; a.commitStyles();</script>",
+    );
+    assert_eq!(t.js("[writes, e.style.opacity, e.style.visibility, e.style.marginTop].join(' ')"), "1 0.5 hidden 1px");
 }

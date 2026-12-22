@@ -11,6 +11,13 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+/// Dice que la prueba (o parte de ella) se omite. Por `stderr` directo: lo de `println!` y
+/// `eprintln!` lo retiene el arnes y una omitida pasaria por verde. `cargo x probar` las lista.
+fn omitida(motivo: impl std::fmt::Display) {
+    let prueba = std::thread::current().name().unwrap_or("?").to_string();
+    let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("OMITIDA {prueba}: {motivo}\n"));
+}
+
 #[link(name = "kernel32", kind = "raw-dylib")]
 unsafe extern "system" {
     fn LoadLibraryExW(name: *const u16, file: *mut c_void, flags: u32) -> *mut c_void;
@@ -176,31 +183,30 @@ fn logged(pid: u32) -> Result<bool, String> {
 /// rechazo ya esta anotado, los anteriores tambien lo estarian.
 #[test]
 fn creating_the_device_leaves_no_rejected_load() {
-    const NAME: &str = "creating_the_device_leaves_no_rejected_load";
     let system = rsm_sys::system::system_directory().unwrap();
     if !system.join(HOOK).is_file() {
-        println!("OMITIDA {NAME}: no hay {HOOK} (sin controlador de NVIDIA)");
+        omitida(format_args!("no hay {HOOK} (sin controlador de NVIDIA)"));
         return;
     }
     let (loaded, control) = child("control");
     if loaded != "0" {
-        println!("OMITIDA {NAME}: el sistema no rechaza {HOOK} en un proceso aislado");
+        omitida(format_args!("el sistema no rechaza {HOOK} en un proceso aislado"));
         return;
     }
     match logged(control) {
         Ok(true) => {}
         Ok(false) => {
-            println!("OMITIDA {NAME}: el rechazo no aparece en el registro de Code Integrity");
+            omitida("el rechazo no aparece en el registro de Code Integrity");
             return;
         }
         Err(e) => {
-            println!("OMITIDA {NAME}: no se puede leer el registro de Code Integrity ({e})");
+            omitida(format_args!("no se puede leer el registro de Code Integrity ({e})"));
             return;
         }
     }
     let (vendor, ruled) = child("regla");
     if vendor != "4318" {
-        println!("OMITIDA {NAME}: el adaptador no es de NVIDIA o no hay dispositivo ({vendor})");
+        omitida(format_args!("el adaptador no es de NVIDIA o no hay dispositivo ({vendor})"));
         return;
     }
     let (loaded, barrier) = child("control");

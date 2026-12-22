@@ -22,6 +22,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+/// Dice que la prueba (o parte de ella) se omite. Por `stderr` directo: lo de `println!` y
+/// `eprintln!` lo retiene el arnes y una omitida pasaria por verde. `cargo x probar` las lista.
+fn omitida(motivo: impl std::fmt::Display) {
+    let prueba = std::thread::current().name().unwrap_or("?").to_string();
+    let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("OMITIDA {prueba}: {motivo}\n"));
+}
+
 /// Proceso de GPU real en estas pruebas: el navegador lo lleva activado por defecto.
 #[test]
 fn gpu_child_entry() {
@@ -1316,7 +1323,7 @@ fn empty_gl_orders_do_not_kill_the_gpu() {
     let joined = p.console(page).join("\n");
     println!("{joined} {:?}", p.gpu_incognito.crash_log());
     if !p.gpu_incognito.webgl_available() {
-        println!("OMITIDA: sin GPU");
+        omitida("sin GPU");
         return;
     }
     // Si el proceso debiera la respuesta de la orden vacia, la del contexto 2 (que llega detras)
@@ -2033,6 +2040,12 @@ fn retired_keepalive_cannot_starve_the_profile() {
         p.document_end(page, doc, None);
         pump_until(&mut p, Duration::from_millis(300), |_| false);
     }
+    // Se espera a la primera (con el equipo cargado tarda en salir) y un rato mas, por si salieran
+    // mas de las que caben. El plazo solo protege de un cuelgue.
+    let end = Instant::now() + Duration::from_secs(60);
+    while p.keepalive_in_flight() == 0 && Instant::now() < end {
+        pump_until(&mut p, Duration::from_millis(100), |_| false);
+    }
     pump_until(&mut p, Duration::from_secs(1), |_| false);
     let in_flight = p.keepalive_in_flight();
     assert!((1..=8).contains(&in_flight), "en vuelo: {in_flight}");
@@ -2041,9 +2054,15 @@ fn retired_keepalive_cannot_starve_the_profile() {
     let t = Instant::now();
     let (head, _, _) = net.client.fetch(Request::navigate(Url::parse(&format!("{url}dato.txt")).unwrap())).collect().unwrap();
     assert_eq!(head.status, 200);
-    assert!(t.elapsed() < Duration::from_secs(10), "{:?}", t.elapsed());
+    // No ha esperado a que venzan las retenidas: siguen en vuelo. El tope solo protege de un
+    // cuelgue.
+    assert!(p.keepalive_in_flight() >= 1, "la navegacion espero a las retenidas ({:?})", t.elapsed());
+    assert!(t.elapsed() < Duration::from_secs(60), "{:?}", t.elapsed());
     p.close_page(page);
-    pump_until(&mut p, Duration::from_secs(2), |_| false);
+    let end = Instant::now() + Duration::from_secs(60);
+    while p.process_count() != 0 && Instant::now() < end {
+        pump_until(&mut p, Duration::from_millis(100), |_| false);
+    }
     assert_eq!(p.process_count(), 0);
     let left = p.keepalive_in_flight();
     assert!((1..=8).contains(&left), "en vuelo: {left}");
