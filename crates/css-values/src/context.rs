@@ -36,15 +36,24 @@ pub struct Ctx<'a> {
     /// URL de la hoja, respecto a la que se resuelven sus `url()`.
     pub base: Option<&'a Rc<str>>,
     dependent: Cell<bool>,
+    /// Canales del color de origen que puede nombrar un color relativo (`rgb(from ...)`).
+    channels: Option<Channels>,
+}
+
+/// Nombres y valores de los tres canales y, el cuarto, `alpha`.
+#[derive(Clone, Copy)]
+pub(crate) struct Channels {
+    pub names: [&'static str; 3],
+    pub values: [f32; 4],
 }
 
 impl<'a> Ctx<'a> {
     pub fn parse_time(quirks: bool, base: Option<&'a Rc<str>>) -> Self {
-        Self { element: None, quirks, base, dependent: Cell::new(false) }
+        Self { element: None, quirks, base, dependent: Cell::new(false), channels: None }
     }
 
     pub fn computed(element: &'a ElementCx<'a>, quirks: bool, base: Option<&'a Rc<str>>) -> Self {
-        Self { element: Some(element), quirks, base, dependent: Cell::new(false) }
+        Self { element: Some(element), quirks, base, dependent: Cell::new(false), channels: None }
     }
 
     /// Marca el valor como dependiente del elemento y devuelve sus datos, si se conocen.
@@ -55,7 +64,19 @@ impl<'a> Ctx<'a> {
 
     /// Mismo contexto sin las tolerancias del modo quirks.
     pub(crate) fn strict(&self) -> Ctx<'a> {
-        Ctx { element: self.element, quirks: false, base: self.base, dependent: Cell::new(false) }
+        Ctx { element: self.element, quirks: false, base: self.base, dependent: Cell::new(false), channels: self.channels }
+    }
+
+    /// Mismo contexto en el que los canales dados tienen nombre.
+    pub(crate) fn with_channels(&self, channels: Channels) -> Ctx<'a> {
+        Ctx { element: self.element, quirks: false, base: self.base, dependent: Cell::new(false), channels: Some(channels) }
+    }
+
+    /// Valor del canal `name` si estamos dentro de un color relativo que lo tiene.
+    pub(crate) fn channel(&self, name: &str) -> Option<f32> {
+        let c = self.channels.as_ref()?;
+        let i = c.names.iter().position(|n| n.eq_ignore_ascii_case(name)).or_else(|| name.eq_ignore_ascii_case("alpha").then_some(3))?;
+        Some(c.values[i])
     }
 
     pub(crate) fn take_dependent(&self) -> bool {

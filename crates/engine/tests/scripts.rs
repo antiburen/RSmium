@@ -1830,3 +1830,112 @@ fn boxes_that_stop_scrolling_forget_their_offset() {
     assert_eq!(t.js("d.className = ''; d.offsetTop; d.scrollTop"), "0");
     assert_eq!(t.js("d.className = 's'; d.offsetTop; d.scrollTop"), "0");
 }
+
+/// La opcion que un script elige con `option.selected` o `selectedIndex` es la que se pinta.
+#[test]
+fn a_select_shows_the_option_a_script_picks() {
+    let page = |first: &str, second: &str| {
+        format!(
+            "<!DOCTYPE html><body style='margin:0;font:16px sans-serif'>\
+             <select id=a style='display:block;width:200px'><option>uno uno</option><option {first}>dos dos</option></select>\
+             <select id=b style='display:block;width:200px'><option>tres</option><option {second}>cuatro</option></select>"
+        )
+    };
+    let shot = |t: &mut Test| raster(&t.paint(), W, H);
+    let mut t = Test::scripted();
+    t.load(&page("selected", "selected"));
+    let want = shot(&mut t);
+    t.load(&page("", ""));
+    let before = shot(&mut t);
+    assert_ne!(before, want, "las dos elecciones se ven distintas");
+    t.js("a.options[1].selected = true; b.selectedIndex = 1; 0");
+    assert_eq!(shot(&mut t), want);
+
+    // Tambien si las opciones se eligen antes de entrar en la lista, al quitar o poner otras y
+    // con el atributo cuando un script ya habia tocado la lista.
+    t.load(&page("", ""));
+    t.js("for (const [s, first, second] of [[a, 'uno uno', 'dos dos'], [b, 'tres', 'cuatro']]) {\n\
+            const o = document.createElement('option'); o.textContent = second; o.selected = true;\n\
+            s.textContent = ''; s.add(new Option(first)); s.add(o);\n\
+          } 0");
+    assert_eq!(shot(&mut t), want);
+    t.js("a.selectedIndex = 0; b.selectedIndex = 0; 0");
+    assert_eq!(shot(&mut t), before);
+    t.js("a.options[1].selected = true; a.options[0].remove(); a.add(new Option('uno uno'), 0); b.add(new Option('x'), 0); b.options[2].selected = true; 0");
+    assert_eq!(shot(&mut t), want);
+    t.load(&page("", ""));
+    t.js("for (const s of [a, b]) { s.add(new Option('z')); s.remove(2); } 0");
+    assert_eq!(shot(&mut t), before);
+    t.js("a.options[1].setAttribute('selected', ''); b.options[1].defaultSelected = true; 0");
+    assert_eq!(shot(&mut t), want);
+    // Y al reiniciar el formulario.
+    t.load("<!DOCTYPE html><body style='margin:0'><form id=f><input id=i value=antes style='width:200px'></form>");
+    let fresh = shot(&mut t);
+    t.js("i.value = 'despues'; 0");
+    assert_ne!(shot(&mut t), fresh);
+    t.js("f.reset(); 0");
+    assert_eq!(shot(&mut t), fresh);
+}
+
+/// `innerText` sigue los estilos: lo oculto no sale, los bloques y las celdas separan, y los
+/// espacios se colapsan como al pintar. Lo esperado es lo que da Chrome.
+#[test]
+fn inner_text_follows_the_rendering() {
+    let cases: &[(&str, &str)] = &[
+        (r#"a <span style="display:none">x</span> b"#, r"a b"),
+        (r#"a<span style="visibility:hidden">x<b style="visibility:visible">y</b>z</span>b"#, r"ayb"),
+        (r#"<p>one</p><p>two</p>"#, r"one\n\ntwo"),
+        (r#"  <div>a</div>  <div>b</div>  "#, r"a\nb"),
+        (r#"<table> <caption>cap</caption> <tr> <td>a</td> <td>b</td> </tr> <tr> <td>c</td> <td></td> </tr> </table>"#, r"cap\na\tb\nc\t"),
+        (r#"<span style="text-transform:uppercase">abc <span style="text-transform:capitalize">hello world</span></span>"#, r"ABC Hello World"),
+        (r#"<div style="white-space:pre">a  b&#10; c </div>"#, r"a  b\n c "),
+        (r#"<div style="white-space:pre-line">  a   b&#10;   c  </div>"#, r"a b\nc"),
+        (r#"<details><summary>s</summary>hidden</details>t"#, r"s\nt"),
+        (r#"a<br>b<br>"#, r"a\nb\n"),
+        (r#"q<select><option>a</option><optgroup label=g><option>b</option></optgroup></select>r"#, r"q\na\nb\nr"),
+        (
+            r#"a<img alt=x>b<input value=v>c<textarea>ta</textarea>d<canvas>cv</canvas>e<video>vd</video>f<iframe>if</iframe>g<object>ob</object>h<audio controls>au</audio>i"#,
+            r"abcdefgobhi",
+        ),
+        (r#"<span style="display:inline-block">a</span> <span style="display:inline-block"> b </span>"#, r"a b"),
+        (r#"<div style="display:flex"><span>a</span> <span>b</span></div>"#, r"a\nb"),
+        (r#"k<span style="float:left">f</span>l<span style="position:absolute">m</span>n"#, r"k\nf\nl\nm\nn"),
+        (r#"<ul><li>a</li><li>b</li></ul>"#, r"a\nb"),
+        (r#"a <span style="display:contents">b</span> c <div style="display:contents">d</div> e"#, r"a b c d e"),
+        (r#"<div style="content-visibility:hidden"><span>x</span></div>y"#, r"y"),
+        (r#"<span> a </span><span> b </span>"#, r"a b"),
+        (r#"<div hidden=until-found>u</div>v"#, r"v"),
+        (
+            r#"<table><tr style="display:none"><td>a</td></tr><tr><td>b</td><td style="display:none">c</td></tr><tr style="visibility:collapse"><td>d</td></tr></table>"#,
+            r"b\n",
+        ),
+        (r#"a<p></p>b"#, r"a\n\nb"),
+        (r#"<div style="width:0;height:0;overflow:hidden;opacity:0">x</div>"#, r"x"),
+        (r#"<span>a </span> <span> b</span><span style="display:block"> c </span> d "#, r"a b\nc\nd"),
+        (r#"<div></div><span></span>x<div> </div>"#, r"x"),
+        (r#"a <span></span> b <img> c <br> d "#, r"a b  c\nd"),
+        (r#"<div id=host></div>z"#, r"light\nz"),
+        (r#"<svg width=20 height=20><title>tt</title><text x=0 y=10>sv</text></svg>w"#, r"sv\nw"),
+        (r#"<span style="display:inline-table">it</span>a<span style="display:table-cell">tc</span><span style="display:table-cell">td</span>"#, r"itatc\ttd"),
+        (r#"<ruby>k<rp>(</rp><rt>r</rt><rp>)</rp></ruby>"#, r"kr"),
+        (r#"<div style="display:grid"><a>g1</a><a>g2</a></div>"#, r"g1\ng2"),
+        (r#"<fieldset><legend>lg</legend>fs</fieldset>"#, r"lg\nfs"),
+        (r#"a<noscript>ns</noscript><script></script><style></style><template>tp</template>b"#, r"ab"),
+        (r#"<dialog>dd</dialog><dialog open>op</dialog>"#, r"op"),
+        (r#"<div style="visibility:hidden">h<span style="visibility:visible">i</span></div>"#, r"i"),
+        (r#"<span style="white-space:pre">a </span> b "#, r"a  b"),
+    ];
+    let body: String = cases.iter().enumerate().map(|(i, c)| format!("<div id=c{i}>{}</div>", c.0)).collect();
+    let mut t = Test::scripted();
+    t.load(&format!(
+        "<!DOCTYPE html><body>{body}<div id=none style='display:none'>x <p>y</p></div>\
+         <script>host.attachShadow({{mode:'open'}}).innerHTML = '<span>sh </span><slot></slot>'; host.textContent = 'light';</script>"
+    ));
+    for (i, (html, want)) in cases.iter().enumerate() {
+        let got = t.js(&format!("JSON.stringify(c{i}.innerText).slice(1, -1)"));
+        assert_eq!(&got, want, "{html}");
+    }
+    // Lo que no se pinta, y lo que esta fuera del documento, da su `textContent`.
+    assert_eq!(t.js("none.innerText + '|' + none.lastChild.innerText"), "x y|y");
+    assert_eq!(t.js("let d = document.createElement('div'); d.innerHTML = 'a <p>b</p>'; d.innerText"), "a b");
+}

@@ -794,9 +794,9 @@ const BLOCKISH: &[&str] = &[
     "caption",
 ];
 
-/// `innerText` aproximado sin layout: omite contenido no renderizado y pone
-/// saltos de linea en `<br>` y alrededor de bloques.
-pub(crate) fn inner_text(d: &Document, n: NodeId) -> String {
+/// `innerText` sin estilos: omite contenido no renderizado y pone saltos de linea en `<br>` y
+/// alrededor de bloques, segun las etiquetas. Con estilos manda [`crate::inner_text`].
+pub(crate) fn approximate_text(d: &Document, n: NodeId) -> String {
     let mut out = String::new();
     let mut stack: Vec<(NodeId, bool)> = d.children(n).collect::<Vec<_>>().into_iter().rev().map(|c| (c, false)).collect();
     while let Some((c, closing)) = stack.pop() {
@@ -1018,7 +1018,7 @@ fn html_element_class(cx: &Rc<Cx>, reg: &Reg) -> Cls {
             "innerText",
             |cx, rt, call| {
                 let n = this_element(cx, rt, call)?;
-                let t = inner_text(&cx.doc(), n);
+                let t = crate::inner_text::inner_text(cx, n);
                 sv(rt, &t)
             },
             inner_text_set,
@@ -1027,7 +1027,7 @@ fn html_element_class(cx: &Rc<Cx>, reg: &Reg) -> Cls {
             "outerText",
             |cx, rt, call| {
                 let n = this_element(cx, rt, call)?;
-                let t = inner_text(&cx.doc(), n);
+                let t = crate::inner_text::inner_text(cx, n);
                 sv(rt, &t)
             },
             |cx, rt, call| {

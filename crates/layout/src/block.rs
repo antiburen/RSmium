@@ -541,7 +541,7 @@ impl Engine<'_> {
             // Los margenes pueden quedar bajo los flotados; la caja de borde, no.
             let (ml, mr) = if free { (u.l, u.r) } else { (u.l.max(l - l0) - (l - l0), u.r.max(r0 - r) - (r0 - r)) };
             let avail = (r - l - ml - mr).max(0.0);
-            let w = if replaced { self.replaced_size(c, a.w, a.cb_h, avail).0 } else { self.used_width(c, avail, false, (a.w, a.cb_h)) };
+            let w = if replaced { self.replaced_size(c, a.w, a.cb_h, avail).0 } else { self.used_width(c, avail, self.t.b(c).is(FIT), (a.w, a.cb_h)) };
             let id = self.layout(c, &Constraint::new(w, a.w, a.cb_h));
             let w = self.f.get(id).w;
             if !free
