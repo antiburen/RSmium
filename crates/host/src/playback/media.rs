@@ -51,6 +51,13 @@ fn count(i: usize) {
     GPU_STATS[i].fetch_add(1, Ordering::Relaxed);
 }
 
+/// Ultimo error de un decodificador del proceso de GPU (diagnostico, como [`gpu_stats`]).
+static GPU_ERROR: Mutex<String> = Mutex::new(String::new());
+
+pub fn gpu_last_error() -> String {
+    lock(&GPU_ERROR).clone()
+}
+
 /// Numero de salto de la vuelta de `loop` (los de la pagina empiezan en 1).
 const LOOP_SEQ: u32 = 0;
 
@@ -531,13 +538,22 @@ impl Inner {
                 let _ = proc.chan.send(m.encode());
             }
         };
-        // HEVC no tiene otra via: se decodifica aunque ahora mismo no se componga por GPU.
+        // HEVC no tiene otra via, ni VP9 por encima de lo que se decodifica por software: se
+        // decodifican aunque ahora mismo no se componga por GPU.
         let hevc = codec == rsm_protocol::gpu::VIDEO_CODEC_HEVC;
-        let Some(gpu) = self.gpu().filter(|g| p.gpu_ok && if hevc { g.dxva_hevc() } else { self.gpu_compositing.load(Ordering::Acquire) && g.dxva_h264() })
-        else {
+        let vp9 = codec == rsm_protocol::gpu::VIDEO_CODEC_VP9;
+        let only = hevc || (vp9 && !rsm_media::vp9::software_ok(width, height));
+        let Some(gpu) = self.gpu().filter(|g| {
+            p.gpu_ok
+                && match (hevc, vp9) {
+                    (true, _) => g.dxva_hevc(),
+                    (_, true) => g.dxva_vp9(false).is_some() && (only || self.gpu_compositing.load(Ordering::Acquire)),
+                    _ => self.gpu_compositing.load(Ordering::Acquire) && g.dxva_h264(),
+                }
+        }) else {
             return tell(p, ToMedia::GpuOpened { player: p.key, ok: false });
         };
-        p.gpu_only.store(hevc, Ordering::Release);
+        p.gpu_only.store(only, Ordering::Release);
         p.set_gpu(true);
         let weak = Arc::downgrade(p);
         let sink: crate::graphics::gpu::VideoSink = Arc::new(move |m: FromGpu| {
@@ -550,8 +566,11 @@ impl Inner {
                     ToMedia::GpuFrame { player, generation, frame, time, duration, width, height }
                 }
                 FromGpu::VideoDrained { generation, .. } => ToMedia::GpuDrained { player, generation },
-                _ => {
+                m => {
                     count(3);
+                    if let FromGpu::VideoError { message, .. } = m {
+                        *lock(&GPU_ERROR) = message;
+                    }
                     // Error del decodificador o proceso de GPU perdido: el reproductor sigue por
                     // software y este video deja de componerse desde la GPU.
                     p.set_gpu(false);
@@ -756,15 +775,22 @@ impl MediaHub {
         self.inner.current_formats()
     }
 
-    /// Formatos para un renderer de ese perfil: HEVC, que solo se decodifica por hardware, si
-    /// el proceso de GPU lo decodifica y no es incognito (cuyo proceso de GPU solo presenta).
+    /// Formatos para un renderer de ese perfil: HEVC, que solo se decodifica por hardware, y VP9
+    /// en Media Source Extensions, que se anuncia solo hasta donde lo decodifica el hardware, si
+    /// el proceso de GPU los decodifica y no es incognito (cuyo proceso de GPU solo presenta).
     pub fn formats_for(&self, incognito: bool) -> Option<Formats> {
         let f = self.inner.current_formats()?;
-        if incognito || !self.inner.gpu().is_some_and(|g| g.dxva_hevc()) {
-            return Some(f);
-        }
+        let gpu = self.inner.gpu().filter(|_| !incognito);
+        let Some(gpu) = gpu else { return Some(f) };
         let mut names = f.names().to_vec();
-        names.push(rsm_media::mime::codec::HEVC.to_string());
+        if gpu.dxva_hevc() {
+            names.push(rsm_media::mime::codec::HEVC.to_string());
+        }
+        for ten_bit in [false, true] {
+            if let Some((w, h)) = gpu.dxva_vp9(ten_bit) {
+                names.push(rsm_media::mime::mse_vp9_name(ten_bit, w, h));
+            }
+        }
         Some(Formats::new(names))
     }
 

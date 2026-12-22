@@ -101,7 +101,20 @@ wire_enum! {
     pub enum FromGpu {
         Hello = 1 { version: u16 },
         /// Adaptador en uso. `error` no vacio: no hay dispositivo y el proceso va a terminar.
-        Info = 2 { description: String, vendor: u32, device: u32, driver: u64, software: bool, dxva_h264: bool, dxva_hevc: bool, error: String },
+        /// `dxva_vp9` y `dxva_vp9_10`: tamano mayor que se decodifica de VP9 perfil 0 y perfil 2 por
+        /// hardware, `(0, 0)` si no se decodifica.
+        Info = 2 {
+            description: String,
+            vendor: u32,
+            device: u32,
+            driver: u64,
+            software: bool,
+            dxva_h264: bool,
+            dxva_hevc: bool,
+            dxva_vp9: (u32, u32),
+            dxva_vp9_10: (u32, u32),
+            error: String,
+        },
         Pong = 3 { seq: u32 },
         /// `handle`: handle de superficie de composicion valido en el proceso de GPU.
         SurfaceReady = 4 { surface: u32, handle: u64 },
@@ -208,7 +221,10 @@ impl FromGpu {
 
     pub fn validate(&self) -> Result<(), DecodeError> {
         match self {
-            FromGpu::Info { description, error, .. } => check(text(description) && text(error), "informacion"),
+            FromGpu::Info { description, error, dxva_vp9, dxva_vp9_10, .. } => {
+                let size = |s: &(u32, u32)| *s == (0, 0) || (side(s.0) && side(s.1));
+                check(text(description) && text(error) && size(dxva_vp9) && size(dxva_vp9_10), "informacion")
+            }
             FromGpu::VideoOpened { message, .. } | FromGpu::VideoError { message, .. } => check(text(message), "mensaje"),
             FromGpu::DeviceLost { reason } => check(text(reason), "motivo"),
             FromGpu::VideoFrame { time, duration, width, height, matrix, .. } => check(
@@ -261,6 +277,8 @@ mod tests {
                 software: false,
                 dxva_h264: true,
                 dxva_hevc: true,
+                dxva_vp9: (8192, 4352),
+                dxva_vp9_10: (0, 0),
                 error: String::new(),
             },
             FromGpu::SurfaceReady { surface: 1, handle: 0x40 },
@@ -278,6 +296,20 @@ mod tests {
                 software: false,
                 dxva_h264: false,
                 dxva_hevc: false,
+                dxva_vp9: (0, 0),
+                dxva_vp9_10: (0, 0),
+                error: String::new(),
+            },
+            FromGpu::Info {
+                description: String::new(),
+                vendor: 0,
+                device: 0,
+                driver: 0,
+                software: false,
+                dxva_h264: false,
+                dxva_hevc: false,
+                dxva_vp9: (8192, 0),
+                dxva_vp9_10: (0, 0),
                 error: String::new(),
             },
             FromGpu::VideoFrame { stream: 1, generation: 0, frame: 1, time: 0, duration: 1, width: 0, height: 1080, matrix: 1, full_range: false },

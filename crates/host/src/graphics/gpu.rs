@@ -87,6 +87,9 @@ pub struct AdapterInfo {
     pub dxva_h264: bool,
     /// HEVC Main por hardware (la unica forma en que se reproduce HEVC).
     pub dxva_hevc: bool,
+    /// Mayor tamano de VP9 perfil 0 y perfil 2 por hardware, `(0, 0)` si no hay.
+    pub dxva_vp9: (u32, u32),
+    pub dxva_vp9_10: (u32, u32),
 }
 
 /// Estado visible (pagina de estado y pruebas).
@@ -246,6 +249,14 @@ impl GpuHost {
     /// Si hay decodificacion HEVC por hardware ahora mismo.
     pub fn dxva_hevc(&self) -> bool {
         matches!(self.status(), GpuStatus::Running(AdapterInfo { dxva_hevc: true, .. })) && self.process().is_some()
+    }
+
+    /// Mayor tamano de VP9 (perfil 2 si `ten_bit`) que decodifica el hardware ahora mismo.
+    pub fn dxva_vp9(&self, ten_bit: bool) -> Option<(u32, u32)> {
+        match self.status() {
+            GpuStatus::Running(a) if self.process().is_some() => Some(if ten_bit { a.dxva_vp9_10 } else { a.dxva_vp9 }).filter(|s| s.0 > 0),
+            _ => None,
+        }
     }
 
     /// Pid del proceso (pruebas).
@@ -429,12 +440,11 @@ impl Inner {
         );
         let mut got = got.into_iter();
         let (hello, info) = (got.next().ok_or(()), got.next().ok_or(()));
-        let (description, vendor, device, driver, software, dxva_h264, dxva_hevc, error) = match (hello, info) {
-            (Ok(FromGpu::Hello { version }), Ok(FromGpu::Info { description, vendor, device, driver, software, dxva_h264, dxva_hevc, error }))
-                if version == GPU_PROTOCOL_VERSION =>
-            {
-                (description, vendor, device, driver, software, dxva_h264, dxva_hevc, error)
-            }
+        let (description, vendor, device, driver, software, dxva_h264, dxva_hevc, dxva_vp9, dxva_vp9_10, error) = match (hello, info) {
+            (
+                Ok(FromGpu::Hello { version }),
+                Ok(FromGpu::Info { description, vendor, device, driver, software, dxva_h264, dxva_hevc, dxva_vp9, dxva_vp9_10, error }),
+            ) if version == GPU_PROTOCOL_VERSION => (description, vendor, device, driver, software, dxva_h264, dxva_hevc, dxva_vp9, dxva_vp9_10, error),
             _ => {
                 let _ = process.kill();
                 return Err((format!("el proceso de GPU no arranco ({waited})"), true));
@@ -467,7 +477,7 @@ impl Inner {
         });
         *lock(&slot) = Some(Arc::downgrade(&p));
         self.heartbeat(&p);
-        Ok((p, AdapterInfo { description, vendor, device, driver, dxva_h264, dxva_hevc }))
+        Ok((p, AdapterInfo { description, vendor, device, driver, dxva_h264, dxva_hevc, dxva_vp9, dxva_vp9_10 }))
     }
 
     fn heartbeat(self: &Arc<Self>, p: &Arc<Proc>) {

@@ -13,6 +13,7 @@ pub mod cache;
 mod mse;
 mod player;
 mod remote;
+mod soft;
 
 use cache::Cache;
 use player::{Cmd, Opened, Pulse};

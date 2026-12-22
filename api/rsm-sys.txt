@@ -80,6 +80,7 @@ Device:: fn dsv(&self, t: &Texture, level: u32, layer: u32) -> io::Result<Dsv>
 Device:: fn feature_level(&self) -> u32
 Device:: fn flush(&self)
 Device:: fn generate_mips(&self, t: &Texture, srv: &Srv) -> io::Result<()>
+Device:: fn hw_codec_max(&self, codec: HwCodec) -> Option<(u32, u32)>
 Device:: fn input_layout(&self, vs: &VertexShader, elems: &[InputElement]) -> io::Result<InputLayout>
 Device:: fn lost(&self) -> bool
 Device:: fn new(driver: Driver) -> io::Result<Device>

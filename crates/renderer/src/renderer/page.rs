@@ -596,7 +596,14 @@ impl e::Host for Bridge<'_> {
                     .into_iter()
                     .take(p::MAX_MSE_TRACKS)
                     .filter(|t| t.config.len() <= p::MAX_MSE_CONFIG)
-                    .map(|t| p::MseTrack { id: t.id, video: t.video, a: t.a.min(1 << 20), b: t.b.min(1 << 20), config: p::Bytes(t.config) })
+                    .map(|t| p::MseTrack {
+                        id: t.id,
+                        video: t.video,
+                        codec: mse_codec(t.codec),
+                        a: t.a.min(1 << 20),
+                        b: t.b.min(1 << 20),
+                        config: p::Bytes(t.config),
+                    })
                     .collect();
                 self.0.media_mse(player, p::MseOp::Tracks { tracks });
             }
@@ -1217,6 +1224,15 @@ impl PageEngine for Engine {
     }
     fn memory_bytes(&self) -> usize {
         self.page.memory_bytes()
+    }
+}
+
+/// Codec de una pista de Media Source Extensions en el protocolo.
+fn mse_codec(c: e::MseCodec) -> u8 {
+    match c {
+        e::MseCodec::H264 => p::MSE_CODEC_H264,
+        e::MseCodec::Aac => p::MSE_CODEC_AAC,
+        e::MseCodec::Vp9 => p::MSE_CODEC_VP9,
     }
 }
 

@@ -137,11 +137,20 @@ pub enum StorageError {
     Denied,
 }
 
+/// Codec de una pista de un `MediaSource`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MseCodec {
+    H264,
+    Aac,
+    Vp9,
+}
+
 /// Pista de un `MediaSource`: `a` y `b` son ancho y alto (video) o frecuencia y canales.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MseTrackInfo {
     pub id: u32,
     pub video: bool,
+    pub codec: MseCodec,
     pub a: u32,
     pub b: u32,
     pub config: Vec<u8>,
@@ -585,6 +594,12 @@ pub trait Host {
     fn can_play_type(&mut self, mime: &str) -> &'static str {
         let _ = mime;
         ""
+    }
+    /// `MediaSource.isTypeSupported` de un tipo WebM: VP9 que decodifica el proceso de GPU
+    /// (`rsm_media::mime::Formats::mse_vp9`).
+    fn mse_vp9(&mut self, mime: &str) -> bool {
+        let _ = mime;
+        false
     }
 
     // ---- estilos ----

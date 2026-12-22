@@ -88,7 +88,7 @@ const PROTOCOL_VERSION: u16
 gpu: FromGpu::DeviceLost = 10 { reason: String }
 gpu: FromGpu::GlReply = 11 { context: u32, data: Bytes }
 gpu: FromGpu::Hello = 1 { version: u16 }
-gpu: FromGpu::Info = 2 { description: String, vendor: u32, device: u32, driver: u64, software: bool, dxva_h264: bool, dxva_hevc: bool, error: String }
+gpu: FromGpu::Info = 2 { description: String, vendor: u32, device: u32, driver: u64, software: bool, dxva_h264: bool, dxva_hevc: bool, dxva_vp9: (u32, u32), dxva_vp9_10: (u32, u32), error: String }
 gpu: FromGpu::Pong = 3 { seq: u32 }
 gpu: FromGpu::Presented = 5 { surface: u32, seq: u32 }
 gpu: FromGpu::SurfaceReady = 4 { surface: u32, handle: u64 }
@@ -461,6 +461,7 @@ types: MseOp::Remove = 4 { track: u32, start: i64, end: i64 }
 types: MseOp::Tracks = 1 { tracks: Vec<MseTrack> }
 types: MseTrack.a: u32
 types: MseTrack.b: u32
+types: MseTrack.codec: u8
 types: MseTrack.config: Bytes
 types: MseTrack.id: u32
 types: MseTrack.video: bool
@@ -544,6 +545,9 @@ types: const MAX_MSE_TRACKS: usize
 types: const MAX_SIDE: u32
 types: const MAX_VIDEO_SIDE: u32
 types: const MEDIA_TICKS: i64
+types: const MSE_CODEC_AAC: u8
+types: const MSE_CODEC_H264: u8
+types: const MSE_CODEC_VP9: u8
 types: enum CacheMode
 types: enum ColorScheme
 types: enum ConsoleLevel

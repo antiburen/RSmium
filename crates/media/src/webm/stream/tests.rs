@@ -118,10 +118,13 @@ fn init_and_media_in_any_chunks() {
             frame(1, 1000, true, None, &[1, 2, 3]),
             frame(2, 1010, true, None, &[4]),
             frame(1, 1040, false, Some(20), &[7, 7]),
+            Item::ClusterEnd,
             Item::Cluster { time_ns: 2_000_000_000 },
             frame(1, 1995, false, None, &[5; 1000]),
+            Item::ClusterEnd,
             Item::Cluster { time_ns: 3_000_000_000 },
             frame(1, 3000, true, None, &[6]),
+            Item::ClusterEnd,
         ]
     );
 }
@@ -136,7 +139,7 @@ fn skipped_elements_are_not_buffered() {
     let stream = [big, vec![0; 1 << 20], el(ID_CLUSTER, &[uel(ID_TIMESTAMP, 0), simple(1, 0, true, &[1])].concat())].concat();
     let (items, most) = run(&mut p, &stream, 4096);
     assert!(most <= 4096 + MAX_ELEMENT_HEADER, "{most}");
-    assert_eq!(items, [Item::Cluster { time_ns: 0 }, frame(1, 0, true, None, &[1])]);
+    assert_eq!(items, [Item::Cluster { time_ns: 0 }, frame(1, 0, true, None, &[1]), Item::ClusterEnd]);
 }
 
 fn first_error(data: &[u8]) -> Error {
@@ -230,13 +233,13 @@ fn reset_and_a_new_init_segment() {
     p.reset();
     assert_eq!(p.pending(), 0);
     let (items, _) = run(&mut p, &el(ID_CLUSTER, &[uel(ID_TIMESTAMP, 9), simple(1, 0, true, &[2])].concat()), 5);
-    assert_eq!(items, [Item::Cluster { time_ns: 9_000_000 }, frame(1, 9, true, None, &[2])]);
+    assert_eq!(items, [Item::Cluster { time_ns: 9_000_000 }, frame(1, 9, true, None, &[2]), Item::ClusterEnd]);
     // Otro segmento de inicializacion (otra calidad) con otra escala: cuenta para lo que sigue.
     let other = [ebml(), open(ID_SEGMENT), el(ID_INFO, &uel(ID_TIMESTAMP_SCALE, 1000)), el(ID_TRACKS, &track(1, 1, "V_VP8"))].concat();
     let (items, _) = run(&mut p, &[other, el(ID_CLUSTER, &[uel(ID_TIMESTAMP, 7), simple(1, 1, true, &[3])].concat())].concat(), 9);
     let Item::Init(i) = &items[0] else { panic!("{items:?}") };
     assert_eq!((i.timestamp_scale, i.duration_ns, i.tracks[0].codec), (1000, None, Codec::Vp8));
-    assert_eq!(items[1..], [Item::Cluster { time_ns: 7000 }, frame(1, 0, true, None, &[3]).with_time(8000)]);
+    assert_eq!(items[1..], [Item::Cluster { time_ns: 7000 }, frame(1, 0, true, None, &[3]).with_time(8000), Item::ClusterEnd]);
     // Sin inicializacion, tras `reset()` hace falta la cabecera EBML.
     let mut fresh = Parser::default();
     fresh.push(&[1, 2]);

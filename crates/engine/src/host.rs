@@ -8,7 +8,7 @@
 
 use rsm_gfx::{DisplayList, IRect};
 use rsm_text::FontDb;
-pub use rsm_webapi::MseRequest;
+pub use rsm_webapi::{MseCodec, MseRequest};
 use std::sync::Arc;
 
 pub type RequestId = u32;

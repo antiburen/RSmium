@@ -170,6 +170,9 @@ pub fn parse_args(args: &[String]) -> Options {
     o
 }
 
+/// Video por hardware que anuncia el proceso de GPU: HEVC y el mayor VP9 de 8 y de 10 bits.
+pub type GpuDecoders = (bool, Option<(u32, u32)>, Option<(u32, u32)>);
+
 /// Estado compartido por todas las ventanas.
 pub struct Shared {
     pub fonts: Arc<FontShare>,
@@ -186,8 +189,8 @@ pub struct Shared {
     pub closed: Vec<ClosedTab>,
     pub next_id: u64,
     pub scale_override: Option<f32>,
-    /// Lo ultimo que se anuncio de HEVC por hardware.
-    pub gpu_hevc: bool,
+    /// Lo ultimo que se anuncio de video por hardware: HEVC y tamanos de VP9 de 8 y 10 bits.
+    pub gpu_decoders: GpuDecoders,
     pub clipboard: bool,
     pub test: bool,
     pub window_size: Option<(u32, u32)>,
@@ -379,7 +382,7 @@ pub fn run(opts: Options, started: Instant) -> i32 {
         closed: Vec::new(),
         next_id: 0,
         scale_override: opts.scale,
-        gpu_hevc: false,
+        gpu_decoders: (false, None, None),
         clipboard: !test,
         test,
         window_size: opts.window_size,
@@ -566,9 +569,10 @@ impl App {
         let composing = self.windows.iter().any(|w| !w.incognito && w.gpu.is_some());
         self.s.procs.media.set_gpu_compositing(composing);
         // Si cambia lo que decodifica el proceso de GPU, los renderers lo saben (canPlayType).
-        let hevc = self.s.procs.gpu.dxva_hevc();
-        if self.s.gpu_hevc != hevc {
-            self.s.gpu_hevc = hevc;
+        let gpu = &self.s.procs.gpu;
+        let decoders = (gpu.dxva_hevc(), gpu.dxva_vp9(false), gpu.dxva_vp9(true));
+        if self.s.gpu_decoders != decoders {
+            self.s.gpu_decoders = decoders;
             self.s.procs.media.refresh_formats();
         }
         // Cada video, en la GPU solo si el navegador lo compone debajo de una ventana por GPU.

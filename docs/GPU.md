@@ -264,18 +264,15 @@ medio (el de HEVC es una extensión de pago); el proceso de GPU habla directamen
 - Pendiente: HEVC en Media Source Extensions, extensiones de rango (4:2:2, 4:4:4, 12 bits) y la matriz de color de la
   VUI (se supone BT.709 en alta definición y BT.601 si no).
 
-**Punto de entrada para otro códec (VP9 del módulo de WebM)**, sin tocar el resto:
+**VP9 (Media Source Extensions)**, con el mismo camino que HEVC:
 
-1. Proceso de GPU: `rsmium::gpu::video::open_decoder(codec, width, height, config, device)` devuelve el
-   decodificador de Media Foundation para `codec` (`rsm_protocol::gpu::VIDEO_CODEC_*`; `VIDEO_CODEC_VP9` = 2 ya está
-   reservado y validado en el protocolo). Debe entregar fotogramas NV12 en texturas DXGI, como `VideoDecoder::h264_gpu`
-   (`rsm-sys`), que muestra cómo pasar el dispositivo con `IMFDXGIDeviceManager`. Copias, numeración, composición y
-   caída a software no dependen del códec.
-2. Proceso de medios: `Source::h264_config` (en `media/player.rs`) da el tamaño y la configuración del flujo; para VP9
-   haría falta su equivalente y llamar a `Remote::open` con `VIDEO_CODEC_VP9`.
-3. Navegador: hoy solo se pide la GPU si el proceso de GPU anuncia H.264 (`FromGpu::Info::dxva_h264`); un VP9 por
-   hardware necesitaría su propio aviso. Ojo: WebM se demultiplexa en el perfil de medios de extensiones, que el
-   usuario activa aparte.
+1. Proceso de GPU: `open_decoder` con `VIDEO_CODEC_VP9` crea un `Own` con el analizador `rsm-media::vp9`, que da los
+   mismos eventos que el de HEVC (configurar, decodificar, sacar). `FromGpu::Info` lleva `dxva_vp9` y `dxva_vp9_10`, el
+   mayor tamaño que el controlador acepta (`Device::hw_codec_max`), o (0, 0).
+2. Proceso de medios: `Source::gpu_config` da `VIDEO_CODEC_VP9` y el tamaño de la pista. Si la GPU no puede, el
+   decodificador local es el VP9 propio (`media/soft.rs`) hasta 1080p; por encima, como HEVC, solo GPU (`gpu_only`).
+3. Navegador: `MediaHub::formats_for` añade `mse-vp9:WxH` a los formatos de los renderers del perfil normal, y la
+   aplicación los vuelve a anunciar cuando cambia lo que decodifica el proceso de GPU.
 
 ## 3. Pruebas del prototipo
 

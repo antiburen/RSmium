@@ -204,6 +204,82 @@ impl Formats {
     pub fn worth_trying(&self, mime: &str) -> bool {
         mime.trim().is_empty() || !self.can_play_type(mime).is_empty()
     }
+    /// Mayor tamano de VP9 que decodifica el proceso de GPU (perfil 2 si `ten_bit`), segun
+    /// los nombres de [`mse_vp9_name`].
+    pub fn vp9_hardware(&self, ten_bit: bool) -> Option<(u32, u32)> {
+        let prefix = if ten_bit { "mse-vp9-10:" } else { "mse-vp9:" };
+        self.0.iter().find_map(|n| {
+            let (w, h) = n.strip_prefix(prefix)?.split_once('x')?;
+            Some((w.parse().ok()?, h.parse().ok()?)).filter(|s: &(u32, u32)| s.0 > 0 && s.1 > 0)
+        })
+    }
+
+    /// `MediaSource.isTypeSupported` para WebM: solo VP9 (`vp9` o `vp09.PP.LL.DD...`, perfiles 0
+    /// y 2 de 8 y 10 bits), solo si el proceso de GPU decodifica ese perfil y, si el tipo dice
+    /// `width` y `height`, ese tamano. Sin codecs no se promete nada.
+    pub fn mse_vp9(&self, mime: &str) -> bool {
+        if mime.len() > 512 || essence(mime) != "video/webm" {
+            return false;
+        }
+        let Some(list) = codecs_param(mime).filter(|l| !l.is_empty()) else { return false };
+        let mut ten_bit = false;
+        for c in &list {
+            match vp9_profile(c) {
+                Some(t) => ten_bit |= t,
+                None => return false,
+            }
+        }
+        let Some((mw, mh)) = self.vp9_hardware(ten_bit) else { return false };
+        let param = |name: &str| {
+            mime.split(';').skip(1).find_map(|p| {
+                let (k, v) = p.split_once('=')?;
+                k.trim().eq_ignore_ascii_case(name).then(|| v.trim().trim_matches('"').parse::<u64>().ok())?
+            })
+        };
+        match (param("width"), param("height")) {
+            (None, None) => true,
+            (w, h) => {
+                let (w, h) = (w.unwrap_or(1), h.unwrap_or(1));
+                // En cualquier orientacion.
+                let (big, small) = (w.max(h), w.min(h));
+                big <= u64::from(mw.max(mh)) && small <= u64::from(mw.min(mh))
+            }
+        }
+    }
+}
+
+/// Nombre de formato con el que el navegador anuncia el VP9 por hardware al renderer.
+pub fn mse_vp9_name(ten_bit: bool, width: u32, height: u32) -> String {
+    format!("{}:{width}x{height}", if ten_bit { "mse-vp9-10" } else { "mse-vp9" })
+}
+
+/// Perfil de una cadena de codec VP9: `Some(false)` 8 bits (perfil 0), `Some(true)` 10 bits
+/// (perfil 2), `None` si no es VP9 o pide otra cosa (perfiles 1 y 3, 12 bits, un nivel que no
+/// existe, campos mal escritos).
+fn vp9_profile(c: &str) -> Option<bool> {
+    if c == "vp9" || c == "vp9.0" {
+        return Some(false);
+    }
+    let mut f = c.strip_prefix("vp09.")?.split('.');
+    let num = |s: Option<&str>| s.filter(|s| s.len() == 2 && s.bytes().all(|b| b.is_ascii_digit())).and_then(|s| s.parse::<u8>().ok());
+    let (profile, level, depth) = (num(f.next())?, num(f.next())?, num(f.next())?);
+    const LEVELS: [u8; 14] = [10, 11, 20, 21, 30, 31, 40, 41, 50, 51, 52, 60, 61, 62];
+    if !LEVELS.contains(&level) {
+        return None;
+    }
+    // Lo demas (croma, primarios, transferencia, matriz, rango) es opcional y no cambia nada aqui
+    // salvo el submuestreo: solo 4:2:0 (0 o 1).
+    if let Some(chroma) = f.next() {
+        let c = num(Some(chroma))?;
+        if c > 1 {
+            return None;
+        }
+    }
+    match (profile, depth) {
+        (0, 8) => Some(false),
+        (2, 10) => Some(true),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -212,6 +288,50 @@ mod tests {
 
     fn all() -> Formats {
         Formats::new(["mp4", "mp3file", "adts", "wav", "webm", "flacfile", "h264", "aac", "mp3", "opus", "flac"].iter().map(|s| s.to_string()).collect())
+    }
+
+    #[test]
+    fn mse_vp9_only_with_hardware() {
+        let none = all();
+        assert!(!none.mse_vp9("video/webm; codecs=\"vp9\""));
+        let mut names = all().names().to_vec();
+        names.push(mse_vp9_name(false, 8192, 4352));
+        let p0 = Formats::new(names.clone());
+        assert_eq!(p0.vp9_hardware(false), Some((8192, 4352)));
+        for yes in [
+            "video/webm; codecs=\"vp9\"",
+            "video/webm; codecs=vp9",
+            "VIDEO/WEBM; codecs=\"vp09.00.51.08\"",
+            "video/webm; codecs=\"vp09.00.10.08.01.01.01.01.00\"",
+            "video/webm; codecs=\"vp9\"; width=3840; height=2160",
+            "video/webm; codecs=\"vp9\"; width=4352; height=8192",
+        ] {
+            assert!(p0.mse_vp9(yes), "{yes}");
+        }
+        for no in [
+            "video/webm",
+            "video/webm; codecs=\"\"",
+            "audio/webm; codecs=\"vp9\"",
+            "video/mp4; codecs=\"vp09.00.10.08\"",
+            "video/webm; codecs=\"vp9, opus\"",
+            "video/webm; codecs=\"vp8\"",
+            "video/webm; codecs=\"vp09.02.10.10\"",
+            "video/webm; codecs=\"vp09.01.10.08\"",
+            "video/webm; codecs=\"vp09.00.10.10\"",
+            "video/webm; codecs=\"vp09.00.12.08\"",
+            "video/webm; codecs=\"vp09.00.1.08\"",
+            "video/webm; codecs=\"vp09.00.10.08.02\"",
+            "video/webm; codecs=\"vp9\"; width=16384; height=2160",
+        ] {
+            assert!(!p0.mse_vp9(no), "{no}");
+        }
+        names.push(mse_vp9_name(true, 4096, 2304));
+        let p2 = Formats::new(names);
+        assert!(p2.mse_vp9("video/webm; codecs=\"vp09.02.10.10\""));
+        assert!(!p2.mse_vp9("video/webm; codecs=\"vp09.02.10.10\"; width=8192; height=4352"));
+        assert!(p2.mse_vp9("video/webm; codecs=\"vp09.00.10.08\"; width=8192; height=4352"));
+        // Un nombre de formato mal escrito no anuncia nada.
+        assert_eq!(Formats::new(vec!["mse-vp9:0x10".into(), "mse-vp9:x".into()]).vp9_hardware(false), None);
     }
 
     #[test]

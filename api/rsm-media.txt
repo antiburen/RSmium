@@ -51,6 +51,7 @@ Converter:: fn nv12(&self, y: &[u8], y_stride: usize, uv: &[u8], uv_stride: usiz
 Converter:: fn row(&self, y: &[u8], uv: &[u8], out: &mut [u8])
 Cover:: fn forget(&mut self, y0: usize, y1: usize)
 Cover:: fn reset(&mut self)
+Decoder:: fn color(&self) -> (u8, bool)
 Decoder:: fn drain(&mut self) -> Vec<Event>
 Decoder:: fn feed(&mut self, au: &[u8], time: i64, duration: i64) -> Result<Vec<Event>, Error>
 Decoder:: fn feed(&mut self, packet: &[u8], time: i64, duration: i64) -> Result<Vec<Event>, Error>
@@ -89,8 +90,10 @@ Error:: fn message(&self) -> String
 Formats:: fn can_play_type(&self, mime: &str) -> &'static str
 Formats:: fn container(&self, c: Container) -> bool
 Formats:: fn has(&self, name: &str) -> bool
+Formats:: fn mse_vp9(&self, mime: &str) -> bool
 Formats:: fn names(&self) -> &[String]
 Formats:: fn new(names: Vec<String>) -> Formats
+Formats:: fn vp9_hardware(&self, ten_bit: bool) -> Option<(u32, u32)>
 Formats:: fn worth_trying(&self, mime: &str) -> bool
 FrameLayout:: fn chroma_rows(&self) -> usize
 FrameLayout:: fn new(width: u32, height: u32) -> Option<FrameLayout>
@@ -451,6 +454,7 @@ mime: Container::Wav = 4
 mime: Container::WebM = 5
 mime: enum Container
 mime: fn essence(mime: &str) -> String
+mime: fn mse_vp9_name(ten_bit: bool, width: u32, height: u32) -> String
 mime: struct Formats(Vec<String>)
 mime::codec: const AAC: &str
 mime::codec: const AV1: &str
@@ -541,8 +545,10 @@ vp9: Error::Invalid(&'static str)
 vp9: Error::Unsupported(&'static str)
 vp9: const MAX_FRAME_BYTES: usize
 vp9: const MAX_SIDE: u32
+vp9: const SOFTWARE_MAX: (u32, u32)
 vp9: const SURFACES: u8
 vp9: enum Error
+vp9: fn software_ok(width: u32, height: u32) -> bool
 vp9: struct Decoder
 vp9: use crate::hevc::{Event, Job}
 vp9::dxva: Surfaces.current: u8
@@ -604,6 +610,11 @@ vp9::header: Persist.ref_deltas: [i8; 4]
 vp9::header: Persist.ref_size: [(u32, u32); 8]
 vp9::header: Persist.seg_abs_delta: bool
 vp9::header: Persist.subsampling: (u8, u8)
+vp9::header: const CS_BT_2020: u8
+vp9::header: const CS_BT_601: u8
+vp9::header: const CS_BT_709: u8
+vp9::header: const CS_SMPTE_170: u8
+vp9::header: const CS_SMPTE_240: u8
 vp9::header: const KEY_FRAME: u8
 vp9::header: const SWITCHABLE: u8
 vp9::header: enum HeaderError
@@ -672,6 +683,7 @@ webm::stream: Init.duration_ns: Option<u64>
 webm::stream: Init.timestamp_scale: u64
 webm::stream: Init.tracks: Vec<Track>
 webm::stream: Item::Cluster { time_ns: i64 }
+webm::stream: Item::ClusterEnd
 webm::stream: Item::Frame(Frame)
 webm::stream: Item::Init(Init)
 webm::stream: enum Item

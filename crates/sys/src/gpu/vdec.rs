@@ -110,6 +110,27 @@ fn video_device(dev: &Device) -> io::Result<ComPtr> {
     dev.raw().query(&IID_ID3D11VIDEODEVICE)
 }
 
+/// Cuantas configuraciones ofrece el controlador para `desc` y la primera con cortes cortos
+/// (`ConfigBitstreamRaw` 1), si la hay.
+fn raw_config(vd: &ComPtr, desc: &DECODER_DESC) -> io::Result<(u32, Option<DECODER_CONFIG>)> {
+    let mut count = 0u32;
+    // SAFETY: GetVideoDecoderConfigCount (14).
+    hr_check(unsafe { com_call!(vd.as_ptr(), 14, fn(*const DECODER_DESC, *mut u32) -> HRESULT, desc, &mut count) })?;
+    for i in 0..count.min(64) {
+        let mut c = DECODER_CONFIG::default();
+        // SAFETY: GetVideoDecoderConfig (15) escribe una configuracion.
+        if unsafe { com_call!(vd.as_ptr(), 15, fn(*const DECODER_DESC, u32, *mut DECODER_CONFIG) -> HRESULT, desc, i, &mut c) } >= 0
+            && c.ConfigBitstreamRaw == 1
+        {
+            return Ok((count, Some(c)));
+        }
+    }
+    Ok((count, None))
+}
+
+/// Tamanos que se prueban para saber hasta donde decodifica un perfil, de mayor a menor.
+const PROBE_SIZES: [(u32, u32); 5] = [(8192, 8192), (8192, 4352), (4096, 2304), (3840, 2160), (1920, 1088)];
+
 impl Device {
     /// Si el adaptador decodifica `codec` por hardware.
     pub fn supports_hw_codec(&self, codec: HwCodec) -> bool {
@@ -134,6 +155,20 @@ impl Device {
         let hr = unsafe { com_call!(vd.as_ptr(), 13, fn(*const GUID, u32, *mut i32) -> HRESULT, &want, format, &mut ok) };
         hr >= 0 && ok != 0
     }
+
+    /// El mayor de [`PROBE_SIZES`] para el que el controlador decodifica `codec` con cortes cortos,
+    /// o `None` si ninguno (ni el codec).
+    pub fn hw_codec_max(&self, codec: HwCodec) -> Option<(u32, u32)> {
+        if !self.supports_hw_codec(codec) {
+            return None;
+        }
+        let vd = video_device(self).ok()?;
+        let (profile, format) = codec.profile();
+        PROBE_SIZES.into_iter().find(|&(w, h)| {
+            let desc = DECODER_DESC { Guid: profile, SampleWidth: w, SampleHeight: h, OutputFormat: format };
+            matches!(raw_config(&vd, &desc), Ok((_, Some(_))))
+        })
+    }
 }
 
 /// Decodificador con sus superficies (una matriz de texturas).
@@ -154,24 +189,24 @@ impl HwDecoder {
         let video_context = dev.context.query(&IID_ID3D11VIDEOCONTEXT)?;
         let (profile, format) = codec.profile();
         let desc = DECODER_DESC { Guid: profile, SampleWidth: width, SampleHeight: height, OutputFormat: format };
-        let mut count = 0u32;
-        // SAFETY: GetVideoDecoderConfigCount (14).
-        hr_check(unsafe { com_call!(vd.as_ptr(), 14, fn(*const DECODER_DESC, *mut u32) -> HRESULT, &desc, &mut count) })?;
-        let mut chosen = None;
-        for i in 0..count.min(64) {
-            let mut c = DECODER_CONFIG::default();
-            // SAFETY: GetVideoDecoderConfig (15) escribe una configuracion.
-            if unsafe { com_call!(vd.as_ptr(), 15, fn(*const DECODER_DESC, u32, *mut DECODER_CONFIG) -> HRESULT, &desc, i, &mut c) } >= 0
-                && c.ConfigBitstreamRaw == 1
-            {
-                chosen = Some(c);
-                break;
+        let (count, chosen) = raw_config(&vd, &desc)?;
+        // Sin configuraciones: el tamano esta fuera de lo que hace el hardware (el de VP9 de una
+        // RTX 2060 no tiene para 66 px y si para 130). Es `Unsupported`, como un codec sin
+        // hardware: se decodifica por CPU si se puede.
+        let Some(config) = chosen else {
+            if count == 0 {
+                return Err(io::Error::new(io::ErrorKind::Unsupported, "el controlador no decodifica este tamano"));
             }
-        }
-        // Sin configuraciones: el tamano esta fuera de lo que hace el hardware (el de VP9 de NVIDIA
-        // de una RTX 2060 no tiene para 66 px y si para 130). Es `Unsupported`, como un codec sin hardware: se decodifica por CPU.
-        let why = if count == 0 { "el controlador no decodifica este tamano" } else { "el controlador no acepta cortes cortos" };
-        let config = chosen.ok_or_else(|| io::Error::new(io::ErrorKind::Unsupported, why))?;
+            // Diagnostico: se ha visto alguna vez sin poder repetirlo (VP9 4K en una RTX 2060).
+            let mut seen = String::new();
+            for i in 0..count.min(4) {
+                let mut c = DECODER_CONFIG::default();
+                // SAFETY: GetVideoDecoderConfig (15) escribe una configuracion.
+                let hr = unsafe { com_call!(vd.as_ptr(), 15, fn(*const DECODER_DESC, u32, *mut DECODER_CONFIG) -> HRESULT, &desc, i, &mut c) };
+                seen += &format!(" {hr:#x}/{}", c.ConfigBitstreamRaw);
+            }
+            return Err(io::Error::new(io::ErrorKind::Unsupported, format!("el controlador no acepta cortes cortos ({count}:{seen}, {width}x{height})")));
+        };
         let mut d = std::ptr::null_mut();
         // SAFETY: CreateVideoDecoder (3); `d` recibe una referencia.
         let decoder = unsafe {

@@ -52,6 +52,17 @@ struct Config {
     ten_bit: bool,
 }
 
+/// Lo mas grande que se decodifica por software en Media Source Extensions (el decodificador
+/// propio de `rsm-codecs`): 1080p en cualquier orientacion. Lo que el hardware no hace y pasa de
+/// aqui no se reproduce, para no prometer lo que no se puede mantener.
+pub const SOFTWARE_MAX: (u32, u32) = (1920, 1088);
+
+/// Si un fotograma de `width` x `height` se decodifica por software.
+pub fn software_ok(width: u32, height: u32) -> bool {
+    let (big, small) = (width.max(height), width.min(height));
+    big <= SOFTWARE_MAX.0 && small <= SOFTWARE_MAX.1
+}
+
 /// Estado del decodificador.
 pub struct Decoder {
     persist: Persist,
@@ -68,6 +79,8 @@ pub struct Decoder {
     /// La siguiente superficie que se prueba para un fotograma nuevo.
     next_surface: u8,
     feedback: u32,
+    /// `color_space` y `color_range` del ultimo fotograma intra.
+    color: (u8, u8),
 }
 
 impl Default for Decoder {
@@ -89,7 +102,20 @@ impl Decoder {
             last_intra_only: false,
             next_surface: 0,
             feedback: 0,
+            color: (0, 0),
         }
+    }
+
+    /// Matriz de color (0 BT.601, 1 BT.709, 2 BT.2020) y rango completo de lo que se decodifica,
+    /// segun la cabecera; sin espacio de color declarado, BT.709 en alta definicion y BT.601 si no.
+    pub fn color(&self) -> (u8, bool) {
+        let matrix = match self.color.0 {
+            header::CS_BT_601 | header::CS_SMPTE_170 => 0,
+            header::CS_BT_709 | header::CS_SMPTE_240 => 1,
+            header::CS_BT_2020 => 2,
+            _ => u8::from(self.config.is_some_and(|c| c.height >= 720)),
+        };
+        (matrix, self.color.1 == 1)
     }
 
     /// Superficies que hace falta reservar ahora (0 si aun no se sabe).
@@ -186,6 +212,10 @@ impl Decoder {
         let surfaces =
             dxva::Surfaces { current, ref_map: self.refs.map(|r| r.unwrap_or(dxva::NO_PIC)), ref_size: p.ref_size, use_prev_mvs, feedback: self.feedback };
         let pic_params = dxva::pic_params(&h, &p, &surfaces);
+        // La cabecera lo dice en los fotogramas clave y en los solo intra de perfil 1 a 3.
+        if h.frame_type == header::KEY_FRAME || (h.intra_only && h.profile > 0) {
+            self.color = (h.color_space, h.color_range);
+        }
         self.sizes[usize::from(current)] = (h.width, h.height);
         out.push(Event::Decode(Job { slot: current, pic_params, qmatrix: None, bitstream: data.to_vec(), slices: dxva::slice(data.len() as u32) }));
         for i in 0..8 {

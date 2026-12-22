@@ -44,6 +44,8 @@ pub enum Item {
     Cluster {
         time_ns: i64,
     },
+    /// Acaba el cluster en curso (su tamano, o lo siguiente de nivel superior si es desconocido).
+    ClusterEnd,
     Frame(Frame),
 }
 
@@ -164,6 +166,8 @@ impl Parser {
             && c.end.is_some_and(|e| self.pos >= e)
         {
             self.cluster = None;
+            self.out.push_back(Item::ClusterEnd);
+            return Ok(true);
         }
         let Some(h) = parse_header(self.avail()) else {
             if self.avail().len() >= MAX_ELEMENT_HEADER || self.avail().first() == Some(&0) {
@@ -176,6 +180,7 @@ impl Parser {
             // Un cluster de tamano desconocido acaba donde empieza algo de nivel superior.
             if c.end.is_none() && (TOP_LEVEL.contains(&h.id) || h.id == ID_EBML) {
                 self.cluster = None;
+                self.out.push_back(Item::ClusterEnd);
                 return Ok(true);
             }
             let size = h.size.ok_or(Error::Unsupported("elemento de tamano desconocido en un cluster"))?;

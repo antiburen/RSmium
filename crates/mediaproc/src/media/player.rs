@@ -9,9 +9,10 @@ use super::Shm;
 use super::cache::Cache;
 use super::mse::Store;
 use super::remote::{self, GpuFrame, Remote};
+use super::soft::{self, SoftFrame, SoftVp9};
 use rsm_media::audio::to_stereo;
 use rsm_media::shared::{Control, FrameLayout, FrameWriter, MEDIA_AUDIO_DONE, MEDIA_FINISHED, MEDIA_STARVING, RingWriter, SharedBytes};
-use rsm_protocol::gpu::{VIDEO_CODEC_H264, VIDEO_CODEC_HEVC};
+use rsm_protocol::gpu::{VIDEO_CODEC_H264, VIDEO_CODEC_HEVC, VIDEO_CODEC_VP9};
 use rsm_protocol::media::FromMedia;
 use rsm_protocol::{MAX_MEDIA_TICKS, MAX_VIDEO_SIDE};
 use rsm_sys::ipc::Channel;
@@ -133,8 +134,21 @@ impl Source {
                 (rsm_sys::media::Codec::Hevc, w, h, seq) => Some((VIDEO_CODEC_HEVC, w, h, seq)),
                 _ => None,
             },
-            Source::Mse(s) => s.h264_config(i).map(|(w, h, c)| (VIDEO_CODEC_H264, w, h, c)),
+            Source::Mse(s) => {
+                s.h264_config(i).map(|(w, h, c)| (VIDEO_CODEC_H264, w, h, c)).or_else(|| s.vp9_config(i).map(|(w, h)| (VIDEO_CODEC_VP9, w, h, Vec::new())))
+            }
         }
+    }
+
+    /// Decodificador en este proceso: VP9 de Media Source Extensions con el propio (hasta
+    /// 1080p); lo demas con el del sistema.
+    fn local_video(&self, i: u32) -> io::Result<VDec> {
+        if let Source::Mse(s) = self
+            && let Some((w, h)) = s.vp9_config(i)
+        {
+            return SoftVp9::new(w, h).map(|d| VDec::Soft(Box::new(d)));
+        }
+        self.video_decoder(i).map(VDec::Local)
     }
     fn audio_decoder(&self, i: u32) -> io::Result<AudioDecoder> {
         match self {
@@ -171,6 +185,8 @@ enum VDec {
     Local(VideoDecoder),
     /// En el proceso de GPU: los fotogramas se quedan alli.
     Gpu(Remote),
+    /// VP9 con el decodificador propio.
+    Soft(Box<SoftVp9>),
 }
 
 impl VDec {
@@ -178,30 +194,36 @@ impl VDec {
         match self {
             VDec::Local(d) => d.push(p),
             VDec::Gpu(r) => r.push(p),
+            VDec::Soft(d) => d.push(p),
         }
     }
     fn pull(&mut self) -> io::Result<Option<Ready>> {
         Ok(match self {
             VDec::Local(d) => d.pull()?.map(|f| Ready { time: f.time, duration: f.duration, frame: Decoded::Local(f) }),
             VDec::Gpu(r) => r.pull()?.map(|f| Ready { time: f.time, duration: f.duration, frame: Decoded::Gpu(f) }),
+            VDec::Soft(d) => d.pull().map(|f| Ready { time: f.time, duration: f.duration, frame: Decoded::Soft(f) }),
         })
     }
     fn drain(&mut self) {
         match self {
             VDec::Local(d) => d.drain(),
             VDec::Gpu(r) => r.drain(),
+            // No retiene nada.
+            VDec::Soft(_) => {}
         }
     }
     fn flush(&mut self) {
         match self {
             VDec::Local(d) => d.flush(),
             VDec::Gpu(r) => r.flush(),
+            VDec::Soft(d) => d.flush(),
         }
     }
     fn size(&self) -> Option<(u32, u32)> {
         match self {
             VDec::Local(d) => d.format().map(|f| display_size(&f)),
             VDec::Gpu(r) => Some((r.width, r.height)),
+            VDec::Soft(d) => Some(d.size()),
         }
     }
     fn is_gpu(&self) -> bool {
@@ -212,6 +234,7 @@ impl VDec {
 enum Decoded {
     Local(VideoFrame),
     Gpu(GpuFrame),
+    Soft(SoftFrame),
 }
 
 /// Fotograma listo para mostrarse cuando le toque.
@@ -226,12 +249,13 @@ impl Ready {
         match &self.frame {
             Decoded::Local(f) => (f.format.width, f.format.height),
             Decoded::Gpu(f) => (f.width, f.height),
+            Decoded::Soft(f) => f.size(),
         }
     }
     fn gpu_id(&self) -> Option<u32> {
         match &self.frame {
             Decoded::Gpu(f) => Some(f.frame),
-            Decoded::Local(_) => None,
+            Decoded::Local(_) | Decoded::Soft(_) => None,
         }
     }
 }
@@ -515,14 +539,18 @@ impl Player {
     /// desde el anterior al instante actual, como un salto que la pagina no ve. Los fotogramas que
     /// estaban en la GPU se pierden.
     fn fall_back(&mut self, why: io::Error) -> Result<bool, Failure> {
-        let _ = why;
         let v = self.video.as_mut().expect("hay video");
         if let Some(n) = v.switch.take() {
             // El decodificador nuevo es ya de la configuracion siguiente: lo anterior no le sirve.
             v.parked_bytes -= v.parked.drain(..n.min(v.parked.len())).map(|p| p.size()).sum::<usize>();
             v.draining = false;
         }
-        v.dec = VDec::Local(self.demux.video_decoder(v.stream).map_err(decode_error)?);
+        // Sin decodificador aqui (VP9 de mas de 1080p), el error que cuenta es el de la GPU.
+        v.dec = match self.demux.local_video(v.stream) {
+            Ok(d) => d,
+            Err(e) if e.kind() == io::ErrorKind::Unsupported => return Err(decode_error(why)),
+            Err(e) => return Err(decode_error(e)),
+        };
         v.ready.clear();
         if let Some(k) = v.parked.iter().position(|p| p.keyframe) {
             v.parked_bytes -= v.parked.drain(..k).map(|p| p.size()).sum::<usize>();
@@ -590,10 +618,16 @@ impl Player {
         let Some(f) = due else { return };
         v.end = f.time + f.duration;
         self.preview = false;
-        if let (Some(w), Decoded::Local(frame)) = (&mut v.writer, &f.frame) {
-            publish(w, &self.o.control, frame);
-            let _ = self.o.chan.send(&FromMedia::Frame { player: self.o.player }.encode());
+        match (&mut v.writer, &f.frame) {
+            (Some(w), Decoded::Local(frame)) => publish(w, &self.o.control, frame),
+            (Some(w), Decoded::Soft(s)) => {
+                let (matrix, full) = s.color();
+                let mut line = Vec::new();
+                w.publish(&self.o.control, s.time, matrix, full, |chroma, r, put| soft::rows(&s.frame, chroma, r, &mut line, put));
+            }
+            _ => return,
         }
+        let _ = self.o.chan.send(&FromMedia::Frame { player: self.o.player }.encode());
     }
 
     /// Lleva al anillo lo que quepa del audio decodificado.
@@ -957,24 +991,33 @@ fn open_video(
         (shared, Some((VIDEO_CODEC_HEVC, w, h, config))) => {
             let unsupported = || io::Error::new(io::ErrorKind::Unsupported, "HEVC solo se decodifica por hardware");
             let shared = shared.ok_or_else(unsupported)?;
-            if !ready {
-                // Esperar al proceso de GPU no es un decodificador atascado: como la red, no cuenta
-                // para el vigilante.
-                control.set_blocked(true);
-                let ok = shared.wait_ready(HEVC_READY_TIMEOUT);
-                control.set_blocked(false);
-                if !ok {
-                    return Err(unsupported());
-                }
+            if !ready && !wait_gpu(shared, control) {
+                return Err(unsupported());
             }
             Remote::open(player, chan.clone(), shared.clone(), VIDEO_CODEC_HEVC, w, h, config).map(VDec::Gpu)
         }
+        // VP9 mayor de lo que se decodifica por software: como HEVC, solo en la GPU.
+        (Some(shared), Some((VIDEO_CODEC_VP9, w, h, config))) if !rsm_media::vp9::software_ok(w, h) => {
+            if !ready && !wait_gpu(shared, control) {
+                return Err(io::Error::new(io::ErrorKind::Unsupported, "VP9 por encima de 1080p solo por hardware"));
+            }
+            Remote::open(player, chan.clone(), shared.clone(), VIDEO_CODEC_VP9, w, h, config).map(VDec::Gpu)
+        }
         (Some(shared), Some((codec, w, h, config))) if ready => match Remote::open(player, chan.clone(), shared.clone(), codec, w, h, config) {
             Ok(r) => Ok(VDec::Gpu(r)),
-            Err(_) => demux.video_decoder(index).map(VDec::Local),
+            Err(_) => demux.local_video(index),
         },
-        _ => demux.video_decoder(index).map(VDec::Local),
+        _ => demux.local_video(index),
     }
+}
+
+/// Espera a que el navegador permita el proceso de GPU. Esperarlo no es un decodificador
+/// atascado: como la red, no cuenta para el vigilante.
+fn wait_gpu(shared: &remote::Shared, control: &Control<Arc<Shm>>) -> bool {
+    control.set_blocked(true);
+    let ok = shared.wait_ready(HEVC_READY_TIMEOUT);
+    control.set_blocked(false);
+    ok
 }
 
 /// Cambio de configuracion: un decodificador nuevo con la de las muestras que siguen, en la GPU si
@@ -990,7 +1033,7 @@ fn reopen(v: &mut Video, demux: &Source, o: &Shared) -> Result<(), Failure> {
             return Ok(());
         }
     }
-    v.dec = VDec::Local(demux.video_decoder(v.stream).map_err(decode_error)?);
+    v.dec = demux.local_video(v.stream).map_err(decode_error)?;
     Ok(())
 }
 

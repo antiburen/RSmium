@@ -1160,3 +1160,104 @@ fn video_returns_to_the_gpu_after_falling_to_software() {
     assert!(r[0].contains("videos_gpu 0"), "girado, por software: {}", r[0]);
     assert!(r[1].contains("videos_gpu 1"), "de nuevo sin girar, vuelve a la GPU: {}", r[1]);
 }
+
+/// Servidor de una pagina que mete `/v.webm` en un `SourceBuffer` de `video/webm; codecs="vp9"`
+/// en cuanto `isTypeSupported` lo admite (los formatos de la GPU llegan al renderer cuando el
+/// proceso de GPU arranca) y pone en el titulo como acaba.
+fn vp9_mse_server(webm: Vec<u8>) -> u16 {
+    use std::io::{Read, Write};
+    const PAGE: &str = r#"<!doctype html><body style='margin:0'><video muted autoplay width=320 height=240></video><script>
+const v = document.querySelector('video'), type = 'video/webm; codecs="vp9"';
+const end = (t) => { const q = v.getVideoPlaybackQuality(); document.title = t + ' ' + q.totalVideoFrames + ' ' + v.videoWidth + 'x' + v.videoHeight; };
+v.onerror = () => end('error ' + v.error.message);
+v.onended = () => end('fin');
+const go = () => {
+  if (!MediaSource.isTypeSupported(type)) return setTimeout(go, 100);
+  const ms = new MediaSource();
+  v.src = URL.createObjectURL(ms);
+  ms.onsourceopen = async () => {
+    const sb = ms.addSourceBuffer(type);
+    sb.appendBuffer(await (await fetch('/v.webm')).arrayBuffer());
+    sb.onupdateend = () => ms.endOfStream();
+  };
+};
+go();
+</script>"#;
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let webm = std::sync::Arc::new(webm);
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let Ok(mut s) = s else { continue };
+            let webm = webm.clone();
+            std::thread::spawn(move || {
+                let mut buf = Vec::new();
+                let mut b = [0u8; 4096];
+                while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match s.read(&mut b) {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => buf.extend_from_slice(&b[..n]),
+                    }
+                }
+                let video = String::from_utf8_lossy(&buf).split_whitespace().nth(1) == Some("/v.webm");
+                let (ct, body) = if video { ("video/webm", &webm[..]) } else { ("text/html; charset=utf-8", PAGE.as_bytes()) };
+                let head = format!("HTTP/1.1 200 OK\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let _ = s.write_all(head.as_bytes()).and_then(|_| s.write_all(body));
+            });
+        }
+    });
+    port
+}
+
+/// VP9 en Media Source Extensions: se decodifica en el proceso de GPU con el analizador propio
+/// y, en un tamano que el controlador no decodifica (66x66 en una RTX 2060), sigue por el VP9
+/// propio por software. Con los vectores oficiales de `RSM_VP9_VECTORES`, como
+/// `vp9_dxva_official_vectors`.
+#[test]
+fn vp9_mse_plays_on_gpu_and_falls_back_to_software() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let Ok(dir) = std::env::var("RSM_VP9_VECTORES") else {
+        println!("OMITIDA: sin RSM_VP9_VECTORES");
+        return;
+    };
+    if !rsm_sys::gpu::Device::create(rsm_sys::gpu::Driver::Hardware, true).is_ok_and(|d| d.hw_codec_max(rsm_sys::gpu::HwCodec::Vp9Profile0).is_some()) {
+        println!("OMITIDA: sin VP9 por hardware");
+        return;
+    }
+    let run = |name: &str| {
+        let data = std::fs::read(format!("{dir}/{name}")).expect("vector");
+        let port = vp9_mse_server(data);
+        let dir = std::env::temp_dir().join(format!("rsmium-gpu-{}-vp9-{name}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        std::fs::write(dir.join("guion.txt"), "esperar_titulo fin 60\ntitulo titulo.txt\ngpu gpu.txt\nsalir\n").unwrap();
+        let opts = Options {
+            profile_dir: Some(dir.join("perfil")),
+            custom_profile: true,
+            test_script: Some(dir.join("guion.txt")),
+            window_size: Some((900, 600)),
+            child_launch: Some(ChildLaunch { renderer: args("engine_child_entry"), media: args("media_child_entry"), gpu: args("gpu_child_entry") }),
+            urls: vec![format!("http://127.0.0.1:{port}/")],
+            ..Options::default()
+        };
+        let _g = ONE_AT_A_TIME.lock().unwrap_or_else(|p| p.into_inner());
+        let t = Instant::now();
+        let code = rsmium::app::run(opts, Instant::now());
+        let o = Outcome { dir, code, elapsed: t.elapsed() };
+        assert_eq!(o.code, 0);
+        let title = std::fs::read_to_string(o.dir.join("titulo.txt")).unwrap_or_default().trim().to_string();
+        (title, o.reports().pop().unwrap_or_default())
+    };
+    // Los contadores son de todo el proceso de pruebas: se mira lo que cambia en cada video.
+    let before = rsmium::host::media::gpu_stats();
+    // 352x288: por la GPU, sus 2 fotogramas.
+    let (title, r) = run("vp90-2-03-size-352x288.webm");
+    assert_eq!(title, "fin 2 352x288", "{r}");
+    let c = counters(&r);
+    assert!(c[1] - before[1] >= 2 && c[3] == before[3], "se decodifica en el proceso de GPU sin perdidas: {r}");
+    // 66x66: el controlador no tiene configuracion; se pasa al VP9 propio y llega al final.
+    let (title, r) = run("vp90-2-02-size-66x66.webm");
+    assert_eq!(title, "fin 10 66x66", "{r}");
+    assert!(counters(&r)[3] > c[3] && r.contains("no decodifica este tamano"), "la GPU lo rechaza: {r}");
+}

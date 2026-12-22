@@ -1,13 +1,15 @@
 //! Decodificacion de video por hardware dentro del proceso de GPU.
 //!
-//! H.264 va por el decodificador de Media Foundation con DXVA. HEVC va directamente al
-//! decodificador de Direct3D 11: el flujo lo analiza `rsm-media::hevc` (POC, referencias, DPB y
-//! las estructuras de DXVA) y aqui solo se ejecuta lo que decide. Nunca hay HEVC por software.
+//! H.264 va por el decodificador de Media Foundation con DXVA. HEVC y VP9 van directamente al
+//! decodificador de Direct3D 11: el flujo lo analizan `rsm-media::hevc` (POC, referencias, DPB y
+//! las estructuras de DXVA) y `rsm-media::vp9` (cabecera sin comprimir y ranuras de referencia;
+//! la cabecera comprimida la lee el hardware), y aqui solo se ejecuta lo que deciden. Nunca hay
+//! HEVC por software; VP9 cae al decodificador propio del proceso de medios.
 //! Cada fotograma se copia (en la GPU) a una textura propia, que se queda aqui con un numero; el
 //! proceso de medios decide cuando toca mostrarlo y el navegador lo pide al presentar.
 
-use rsm_media::hevc;
-use rsm_protocol::gpu::{FromGpu, ToGpu, VIDEO_CODEC_H264, VIDEO_CODEC_HEVC};
+use rsm_media::{hevc, vp9};
+use rsm_protocol::gpu::{FromGpu, ToGpu, VIDEO_CODEC_H264, VIDEO_CODEC_HEVC, VIDEO_CODEC_VP9};
 use rsm_sys::gpu::{Device, HwCodec, HwDecoder, VideoTexture, hw_buffer, yuv_matrix};
 use rsm_sys::media::{ColorMatrix, Packet, VideoDecoder, VideoFrame};
 use std::collections::{HashMap, VecDeque};
@@ -31,9 +33,16 @@ struct Frame {
     matrix: [[f32; 4]; 3],
 }
 
-/// HEVC: el analizador propio y el decodificador de Direct3D que crea su primera IRAP.
-pub struct Hevc {
-    parser: hevc::Decoder,
+/// Analizador propio de un codec que va directamente a Direct3D.
+enum Parser {
+    Hevc(hevc::Decoder),
+    Vp9(vp9::Decoder),
+}
+
+/// HEVC o VP9: el analizador propio y el decodificador de Direct3D que crea su primer fotograma
+/// de arranque (IRAP o fotograma clave).
+pub struct Own {
+    parser: Parser,
     hw: Option<(HwDecoder, u32, u32)>,
 }
 
@@ -41,13 +50,13 @@ pub struct Hevc {
 pub enum Decoder {
     /// Media Foundation (H.264).
     Mf(VideoDecoder),
-    Hevc(Box<Hevc>),
+    Own(Box<Own>),
 }
 
 /// Punto de entrada de la decodificacion por hardware: el decodificador para `codec`
 /// (`VIDEO_CODEC_*`) sobre el dispositivo del proceso de GPU. Para anadir un codec basta con
 /// devolver aqui su decodificador: uno de Media Foundation que entregue NV12 en texturas DXGI
-/// (como [`VideoDecoder::h264_gpu`]) u otro analizado aqui como [`Hevc`]. Lo demas (copias,
+/// (como [`VideoDecoder::h264_gpu`]) u otro analizado aqui como [`Own`]. Lo demas (copias,
 /// numeros de fotograma, composicion y caida a software) no depende del codec.
 pub fn open_decoder(codec: u8, width: u32, height: u32, config: &[u8], dev: &Device) -> io::Result<Decoder> {
     match codec {
@@ -56,11 +65,18 @@ pub fn open_decoder(codec: u8, width: u32, height: u32, config: &[u8], dev: &Dev
             if !dev.supports_hw_codec(HwCodec::HevcMain) {
                 return Err(io::Error::new(io::ErrorKind::Unsupported, "sin HEVC por hardware"));
             }
-            let mut h = Hevc { parser: hevc::Decoder::new(), hw: None };
+            let mut h = Own { parser: Parser::Hevc(hevc::Decoder::new()), hw: None };
             // Los VPS/SPS/PPS del contenedor, antes que la primera muestra.
             let mut ignored = Vec::new();
             h.feed(dev, config, 0, 0, &mut ignored)?;
-            Ok(Decoder::Hevc(Box::new(h)))
+            Ok(Decoder::Own(Box::new(h)))
+        }
+        // VP9 no tiene configuracion previa: todo va en la cabecera de cada fotograma clave.
+        VIDEO_CODEC_VP9 => {
+            if !dev.supports_hw_codec(HwCodec::Vp9Profile0) {
+                return Err(io::Error::new(io::ErrorKind::Unsupported, "sin VP9 por hardware"));
+            }
+            Ok(Decoder::Own(Box::new(Own { parser: Parser::Vp9(vp9::Decoder::new()), hw: None })))
         }
         _ => Err(io::Error::new(io::ErrorKind::Unsupported, "codec sin decodificador por hardware")),
     }
@@ -68,8 +84,8 @@ pub fn open_decoder(codec: u8, width: u32, height: u32, config: &[u8], dev: &Dev
 
 /// Copia de un fotograma del decodificador a una textura propia.
 type CopyFn<'a> = Box<dyn FnOnce(&VideoTexture) -> io::Result<()> + 'a>;
-/// Superficie de HEVC que sale: superficie, tiempo, duracion y recorte.
-type HevcOut = (u8, i64, i64, (u32, u32, u32, u32));
+/// Superficie que sale de un analizador propio: superficie, tiempo, duracion y recorte.
+type OwnOut = (u8, i64, i64, (u32, u32, u32, u32));
 
 /// Fotograma listo en una superficie del decodificador: se copia a una textura propia.
 struct Ready<'a> {
@@ -83,22 +99,75 @@ struct Ready<'a> {
     duration: i64,
 }
 
-impl Hevc {
-    /// Ejecuta los eventos de una unidad de acceso. Las superficies que salen van a `ready`
-    /// (tiempo, duracion, superficie, recorte).
-    fn feed(&mut self, dev: &Device, au: &[u8], time: i64, duration: i64, ready: &mut Vec<HevcOut>) -> io::Result<()> {
-        let events = self.parser.feed(au, time, duration).map_err(|hevc::Error::Unsupported(why)| io::Error::new(io::ErrorKind::Unsupported, why))?;
+/// Lado mayor de un VP9 que se decodifica.
+const VP9_MAX_SIDE: u32 = 8192;
+
+fn unsupported(why: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::Unsupported, why)
+}
+
+impl Own {
+    /// Ejecuta los eventos de una unidad de acceso (HEVC) o un paquete (VP9). Las superficies que
+    /// salen van a `ready` (tiempo, duracion, superficie, recorte).
+    fn feed(&mut self, dev: &Device, au: &[u8], time: i64, duration: i64, ready: &mut Vec<OwnOut>) -> io::Result<()> {
+        let events = match &mut self.parser {
+            Parser::Hevc(p) => p.feed(au, time, duration).map_err(|hevc::Error::Unsupported(why)| unsupported(why))?,
+            Parser::Vp9(p) => p.feed(au, time, duration).map_err(|e| match e {
+                vp9::Error::Unsupported(why) => unsupported(why),
+                vp9::Error::Invalid(why) => io::Error::new(io::ErrorKind::InvalidData, why),
+            })?,
+        };
         self.run(dev, events, ready)
     }
 
-    fn run(&mut self, dev: &Device, events: Vec<hevc::Event>, ready: &mut Vec<HevcOut>) -> io::Result<()> {
+    fn flush(&mut self) {
+        match &mut self.parser {
+            Parser::Hevc(p) => p.flush(),
+            Parser::Vp9(p) => p.flush(),
+        }
+    }
+
+    /// Lo que el analizador retiene (VP9 no reordena: nada).
+    fn drain(&mut self) -> Vec<hevc::Event> {
+        match &mut self.parser {
+            Parser::Hevc(p) => p.drain(),
+            Parser::Vp9(_) => Vec::new(),
+        }
+    }
+
+    /// Matriz de color y rango de lo que sale. HEVC: sin la matriz de la VUI (no se lee), BT.709
+    /// en alta definicion y BT.601 si no.
+    fn color(&self, height: u32) -> (u8, bool) {
+        match &self.parser {
+            Parser::Hevc(_) => (u8::from(height >= 720), false),
+            Parser::Vp9(p) => p.color(),
+        }
+    }
+
+    fn hw_codec(&self, ten_bit: bool) -> HwCodec {
+        match (&self.parser, ten_bit) {
+            (Parser::Hevc(_), false) => HwCodec::HevcMain,
+            (Parser::Hevc(_), true) => HwCodec::HevcMain10,
+            (Parser::Vp9(_), false) => HwCodec::Vp9Profile0,
+            (Parser::Vp9(_), true) => HwCodec::Vp9Profile2,
+        }
+    }
+
+    fn run(&mut self, dev: &Device, events: Vec<hevc::Event>, ready: &mut Vec<OwnOut>) -> io::Result<()> {
         for e in events {
             match e {
                 hevc::Event::Configure { width, height, ten_bit, surfaces } => {
-                    let codec = if ten_bit { HwCodec::HevcMain10 } else { HwCodec::HevcMain };
-                    if ten_bit && !dev.supports_hw_codec(codec) {
-                        return Err(io::Error::new(io::ErrorKind::Unsupported, "sin HEVC Main 10 por hardware"));
+                    let codec = self.hw_codec(ten_bit);
+                    // VP9 hasta 8192 de lado (el nivel 6.2): mas no lo pide ningun sitio y es memoria
+                    // de video que un flujo hostil reservaria.
+                    if matches!(self.parser, Parser::Vp9(_)) && width.max(height) > VP9_MAX_SIDE {
+                        return Err(unsupported("VP9 de mas de 8192 de lado"));
                     }
+                    if ten_bit && !dev.supports_hw_codec(codec) {
+                        return Err(unsupported("sin 10 bits por hardware"));
+                    }
+                    // El anterior se suelta antes de crear el nuevo (memoria de video).
+                    self.hw = None;
                     self.hw = Some((HwDecoder::new(dev, codec, width, height, u32::from(surfaces))?, width, height));
                 }
                 hevc::Event::Decode(job) => {
@@ -166,7 +235,7 @@ impl Videos {
                 if let Some(s) = self.streams.get_mut(&stream) {
                     match &mut s.dec {
                         Decoder::Mf(d) => d.flush(),
-                        Decoder::Hevc(h) => h.parser.flush(),
+                        Decoder::Own(h) => h.flush(),
                     }
                     s.generation = generation;
                     let shown = s.shown;
@@ -288,10 +357,10 @@ impl Stream {
                 while self.pull_mf(dev, stream, out)? {}
                 Ok(())
             }
-            Decoder::Hevc(h) => {
+            Decoder::Own(h) => {
                 let mut ready = Vec::new();
                 h.feed(dev, data, time, duration, &mut ready)?;
-                self.keep_hevc(dev, stream, ready, out)
+                self.keep_own(dev, stream, ready, out)
             }
         }
     }
@@ -303,11 +372,11 @@ impl Stream {
                 while self.pull_mf(dev, stream, out)? {}
                 Ok(())
             }
-            Decoder::Hevc(h) => {
-                let events = h.parser.drain();
+            Decoder::Own(h) => {
+                let events = h.drain();
                 let mut ready = Vec::new();
                 h.run(dev, events, &mut ready)?;
-                self.keep_hevc(dev, stream, ready, out)
+                self.keep_own(dev, stream, ready, out)
             }
         }
     }
@@ -322,19 +391,20 @@ impl Stream {
         Ok(true)
     }
 
-    fn keep_hevc(&mut self, dev: &Device, stream: u32, ready: Vec<HevcOut>, out: &mut Vec<FromGpu>) -> io::Result<()> {
+    fn keep_own(&mut self, dev: &Device, stream: u32, ready: Vec<OwnOut>, out: &mut Vec<FromGpu>) -> io::Result<()> {
         for (slot, time, duration, crop) in ready {
-            let Decoder::Hevc(h) = &self.dec else { return Ok(()) };
+            let Decoder::Own(h) = &self.dec else { return Ok(()) };
             let Some((hw, w, hgt)) = &h.hw else { continue };
             let (coded, ten_bit) = ((*w & !1, *hgt & !1), hw.ten_bit());
-            // Sin la matriz de la VUI (no se lee): BT.709 en alta definicion, BT.601 si no.
-            let matrix = if crop.3 >= 720 { 1 } else { 0 };
+            let (matrix, full_range) = h.color(crop.3);
             // Se copia aqui mismo: la superficie puede reutilizarse en la siguiente imagen.
             let tex = self.texture(dev, coded, ten_bit)?;
-            let Decoder::Hevc(h) = &self.dec else { return Ok(()) };
+            let Decoder::Own(h) = &self.dec else { return Ok(()) };
             let Some((hw, ..)) = &h.hw else { continue };
             hw.copy_to(dev, u32::from(slot), &tex)?;
-            self.push_frame(stream, tex, coded, crop, matrix, false, time, duration, out);
+            // VP9 puede mostrar un fotograma menor que las superficies (referencias escaladas).
+            let crop = (crop.0, crop.1, crop.2.min(coded.0), crop.3.min(coded.1));
+            self.push_frame(stream, tex, coded, crop, matrix, full_range, time, duration, out);
         }
         Ok(())
     }

@@ -433,8 +433,8 @@ host: trait ThreadCrypto: Send + Sync
 host: trait ThreadWebGl: Send + Sync
 host: type RequestId = u32
 host: type Waker = Arc<dyn Fn() + Send + Sync>
-host: use rsm_webapi::MseRequest
 host: use rsm_webapi::{FrameSel, NamedBase, PageBudget, WindowRef, WsNotice, validate_message}
+host: use rsm_webapi::{MseCodec, MseRequest}
 impl Composer
 impl Composition
 impl FieldInfo

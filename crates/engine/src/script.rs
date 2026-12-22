@@ -945,6 +945,9 @@ impl w::Host for Bridge {
     fn can_play_type(&mut self, mime: &str) -> &'static str {
         self.view("", |v, _| v.shared.media.borrow().formats().can_play_type(mime))
     }
+    fn mse_vp9(&mut self, mime: &str) -> bool {
+        self.view(false, |v, _| v.shared.media.borrow().formats().mse_vp9(mime))
+    }
     fn media_source(&mut self, doc: &Document, node: NodeId, request: w::MseRequest) {
         self.view((), |v, _| {
             let base = v.shared.base();

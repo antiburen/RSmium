@@ -94,6 +94,8 @@ fn child_main(test: Option<String>) -> ! {
         software: false,
         dxva_h264: false,
         dxva_hevc: false,
+        dxva_vp9: (0, 0),
+        dxva_vp9_10: (0, 0),
         error,
     };
     let device = match (test, Device::create(Driver::Hardware, true)) {
@@ -114,6 +116,8 @@ fn child_main(test: Option<String>) -> ! {
     let sin_dxva = test == Some("sin-dxva");
     let dxva_h264 = !sin_dxva && rsm_sys::media::VideoDecoder::h264_gpu(1280, 720, &[], &device).is_ok();
     let dxva_hevc = !sin_dxva && device.supports_hw_codec(rsm_sys::gpu::HwCodec::HevcMain);
+    let vp9_max = |c| if sin_dxva { (0, 0) } else { device.hw_codec_max(c).unwrap_or((0, 0)) };
+    let (dxva_vp9, dxva_vp9_10) = (vp9_max(rsm_sys::gpu::HwCodec::Vp9Profile0), vp9_max(rsm_sys::gpu::HwCodec::Vp9Profile2));
     let error = match (&adapter, &compositor) {
         (None, _) => "adaptador desconocido".to_string(),
         (_, Err(e)) => format!("compositor: {e}"),
@@ -135,6 +139,8 @@ fn child_main(test: Option<String>) -> ! {
         software: a.software,
         dxva_h264,
         dxva_hevc,
+        dxva_vp9,
+        dxva_vp9_10,
         error: error.clone(),
     });
     let Ok(compositor) = compositor.map_err(|_| ()).and_then(|c| if error.is_empty() { Ok(c) } else { Err(()) }) else { std::process::exit(0) };

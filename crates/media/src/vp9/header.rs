@@ -9,7 +9,12 @@
 pub const KEY_FRAME: u8 = 0;
 /// `interp_filter` que se elige por bloque.
 pub const SWITCHABLE: u8 = 4;
-/// Espacio de color RGB (solo en los perfiles 4:4:4).
+/// Espacios de color (`color_space`); RGB solo en los perfiles 4:4:4.
+pub const CS_BT_601: u8 = 1;
+pub const CS_BT_709: u8 = 2;
+pub const CS_SMPTE_170: u8 = 3;
+pub const CS_SMPTE_240: u8 = 4;
+pub const CS_BT_2020: u8 = 5;
 const CS_RGB: u8 = 7;
 
 /// Lector de bits, del mas significativo al menos.

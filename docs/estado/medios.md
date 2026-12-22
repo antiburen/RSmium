@@ -74,7 +74,8 @@ entero), decide qué muestras quedan (marcas de tiempo, `timestampOffset`, venta
 tramo, `remove`, expulsión por cuota de 150 MB con vídeo y 12 MB solo audio, `QuotaExceededError`) y calcula `buffered`; al
 proceso de medios solo le pasa las muestras, que este guarda y entrega a los mismos decodificadores de Windows creados a partir
 de `avcC` y AudioSpecificConfig. `MediaSource.isTypeSupported` responde según eso: `true` para MP4 con H.264 y AAC si el sistema
-los decodifica, `false` para WebM, VP9, HEVC, AV1, Opus o E-AC-3 (así YouTube elige H.264 y AAC). Probado con dos pruebas
+los decodifica; WebM con VP9 según el hardware (ver «VP9 en Media Source Extensions»); `false` para HEVC, AV1, Opus,
+Vorbis o E-AC-3, y para WebM con audio. Probado con dos pruebas
 extremo a extremo (vídeo y audio juntos y en dos `SourceBuffer`, a trozos que parten las cajas, salto, `remove`, volver a
 añadir, `endOfStream`, la imagen en pantalla y el audio en el sumidero) y en www.youtube.com: tras rechazar las cookies, «Big
 Buck Bunny 60fps 4K» se reproduce con imagen y sonido (al sumidero nulo) y avanza al ritmo del reloj; en la consola solo hay
@@ -115,7 +116,7 @@ Reproducción sin gesto, saltos y estadísticas, comparados con Chrome sin venta
   para la reproducción con `MEDIA_ERR_DECODE` en vez de mostrarse. Chrome actualiza sus contadores a ratos; los de RSmium van al
   día. No existen `webkitAudioDecodedByteCount` ni `webkitVideoDecodedByteCount`.
 
-VP9 por DXVA (fase 1, sin conectar aún al reproductor ni a `canPlayType`):
+VP9 por DXVA:
 - `rsm-media::vp9` lee la cabecera sin comprimir (perfiles 0 y 2; 8 y 10 bits; 4:2:0), parte las supertramas (anexo B),
   lleva las ocho ranuras de referencia y sus tamaños, y llena `DXVA_PicParams_VP9` (208 bytes) y un corte corto por
   fotograma. El fotograma va entero al búfer de datos: la cabecera comprimida y los contextos de probabilidad los
@@ -130,7 +131,26 @@ VP9 por DXVA (fase 1, sin conectar aún al reproductor ni a `canPlayType`):
 - Empieza en un fotograma clave o en uno solo intra; lo que depende de referencias que faltan se salta, y tras un error
   espera al siguiente fotograma clave.
 
-WebM por trozos para Media Source Extensions (`rsm-media::webm::stream`, sin conectar aún a `SourceBuffer`): segmento de
+VP9 en Media Source Extensions:
+- El proceso de GPU dice al arrancar hasta qué tamaño decodifica VP9 de 8 y de 10 bits (prueba 8192x8192, 8192x4352,
+  4096x2304, 3840x2160 y 1920x1088). El navegador lo pasa a los renderers del perfil normal como nombres de formato
+  (`mse-vp9:WxH`, `mse-vp9-10:WxH`); en incógnito no hay.
+- `MediaSource.isTypeSupported` y `addSourceBuffer` admiten `video/webm` con `vp9` o `vp09.PP.LL.DD` (perfil 0 con 8 bits
+  o perfil 2 con 10 bits, croma 4:2:0, niveles válidos, `width`/`height` dentro de lo anunciado) solo si el hardware lo
+  decodifica. `canPlayType` de archivos WebM no cambia (sigue siendo del perfil de extensiones).
+- El renderer lee el WebM con `rsm-media::webm::stream` (mismo `SourceBuffer` que MP4: marcas de tiempo, cuota, `buffered`).
+  Solo pistas VP9; con audio en el WebM (Opus) el segmento falla. Duración de cada muestra como Chrome: hasta la siguiente
+  de su pista; la última de un cluster, la mayor vista (o 63 ms), y espera al cierre del cluster.
+- El proceso de medios pide el decodificador de la GPU (`VIDEO_CODEC_VP9`) con el tamaño de la pista. Si el controlador no
+  lo acepta (tamaños por debajo de su mínimo, o un cambio de tamaño que rechaza) sigue con el VP9 propio por software
+  (`rsm-codecs::vp9`, perfil 0, hasta 1920x1088; `media/soft.rs`). Por encima de 1080p no hay software: espera al proceso de
+  GPU como HEVC, no se rinde por lentitud, y si la GPU falla el error llega a la página.
+- Medido en loopback con un VP9 3840x2160 a 30 fps (24 s, solo vídeo) en una RTX 2060: primer fotograma a 200-240 ms del
+  `sourceopen`, 0 perdidos en 714 fotogramas. Un vector de 66x66 pasa a software y llega al final. Prueba extremo a extremo:
+  `vp9_mse_plays_on_gpu_and_falls_back_to_software` (`crates/browser/tests/gpu.rs`, con `RSM_VP9_VECTORES`).
+- El VP9 de archivos WebM sigue por Media Foundation (perfil de extensiones), no por `rsm-codecs`.
+
+WebM por trozos para Media Source Extensions (`rsm-media::webm::stream`): segmento de
 inicialización (EBML, `Segment`, `Info`, `Tracks`) y clusteres de tamaño conocido o desconocido, en trozos de cualquier
 tamaño; los fotogramas salen según se completa cada bloque. Solo guarda un elemento que lee (cabeceras hasta 4 MiB,
 bloques hasta 16 MiB, y un tamaño mayor falla al llegar su cabecera); `Cues`, `SeekHead`, `Void`, capítulos y etiquetas se

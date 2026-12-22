@@ -132,7 +132,10 @@ impl Store {
         match op {
             MseOp::Tracks { tracks } => {
                 for t in tracks {
-                    let avc = if t.video {
+                    if t.codec == rsm_protocol::MSE_CODEC_VP9 && (t.a == 0 || t.b == 0 || t.a > rsm_media::vp9::MAX_SIDE || t.b > rsm_media::vp9::MAX_SIDE) {
+                        return Err("tamano de VP9 invalido");
+                    }
+                    let avc = if t.codec == rsm_protocol::MSE_CODEC_H264 {
                         let a = fmp4::avc_parameter_sets(&t.config.0).ok_or("avcC invalido")?;
                         Some(a)
                     } else {
@@ -296,11 +299,22 @@ impl Store {
     pub fn h264_config(&self, id: u32) -> Option<(u32, u32, Vec<u8>)> {
         let g = lock(&self.st);
         let c = g.tracks.iter().find(|t| t.id == id && t.video)?.given()?;
+        if c.cfg.codec != rsm_protocol::MSE_CODEC_H264 {
+            return None;
+        }
         let mut header = Vec::new();
         if let Some((_, sets)) = &c.avc {
             fmp4::avc_to_annexb(&[], 4, sets, &mut header)?;
         }
         Some((c.cfg.a, c.cfg.b, header))
+    }
+
+    /// Tamano de una pista VP9 (la configuracion de las muestras que se entregan ahora); `None`
+    /// si no es VP9.
+    pub fn vp9_config(&self, id: u32) -> Option<(u32, u32)> {
+        let g = lock(&self.st);
+        let c = g.tracks.iter().find(|t| t.id == id && t.video)?.given()?;
+        (c.cfg.codec == rsm_protocol::MSE_CODEC_VP9).then_some((c.cfg.a, c.cfg.b))
     }
 
     pub fn audio_decoder(&self, id: u32) -> io::Result<AudioDecoder> {
@@ -388,14 +402,17 @@ fn next(t: &mut Track, ended: bool) -> io::Result<Option<Demuxed>> {
         if let Some((_, n)) = &mut t.skip {
             *n += 1;
         }
-        let packet = match t.config(f.config).and_then(|c| c.avc.as_ref()) {
+        let config = t.config(f.config);
+        // VP9 dice cuales son clave; el audio, todo.
+        let vp9 = config.is_some_and(|c| c.cfg.codec == rsm_protocol::MSE_CODEC_VP9);
+        let packet = match config.and_then(|c| c.avc.as_ref()) {
             Some((length, sets)) => {
                 let mut out = Vec::with_capacity(f.data.len() + 64);
                 let prefix: &[Vec<u8>] = if f.key { sets } else { &[] };
                 fmp4::avc_to_annexb(&f.data, *length, prefix, &mut out).ok_or_else(|| invalid("NAL de H.264 mal formada"))?;
                 Packet::new(id, &out, f.pts, f.duration, f.key)?
             }
-            None => Packet::new(id, &f.data, f.pts, f.duration, true)?,
+            None => Packet::new(id, &f.data, f.pts, f.duration, f.key || !vp9)?,
         };
         return Ok(Some(Demuxed::Packet(packet)));
     }
@@ -491,7 +508,7 @@ mod tests {
 
     /// Lo que entrega `Store::read` tras resolver un salto a `at` desde la primera muestra.
     fn deliver(frames: &[(i64, i64, u8, u8)], at: Option<i64>) -> Vec<i64> {
-        let cfg = MseTrack { id: 1, video: true, a: 16, b: 16, config: rsm_protocol::Bytes(Vec::new()) };
+        let cfg = MseTrack { id: 1, video: true, codec: rsm_protocol::MSE_CODEC_H264, a: 16, b: 16, config: rsm_protocol::Bytes(Vec::new()) };
         let frames = frames.iter().map(|&(pts, dts, r, k)| Stored { pts, dts, duration: 1, key: k == 5, config: 0, data: slice(r, k) }).collect();
         let configs = vec![Config { serial: 0, cfg, avc: Some((4, Vec::new())) }];
         let mut t = Track {
@@ -537,7 +554,7 @@ mod tests {
     /// avcC con un SPS y un PPS que llevan `tag` (para reconocerlos en lo que se entrega).
     fn quality(tag: u8, width: u32) -> MseTrack {
         let avcc = vec![1, 0x42, 0, 0x1e, 0xff, 0xe1, 0, 2, 0x67, tag, 1, 0, 2, 0x68, tag];
-        MseTrack { id: 1, video: true, a: width, b: width / 2, config: rsm_protocol::Bytes(avcc) }
+        MseTrack { id: 1, video: true, codec: rsm_protocol::MSE_CODEC_H264, a: width, b: width / 2, config: rsm_protocol::Bytes(avcc) }
     }
 
     /// Anade muestras de un corte (IDR en `key`) en orden.
@@ -596,6 +613,23 @@ mod tests {
         store.apply(MseOp::Tracks { tracks: vec![quality(2, 640)] }).unwrap();
         append(&store, 8..10, 8);
         assert_eq!(delivered(&store), ["8k2", "9"]);
+    }
+
+    /// VP9: las muestras van tal cual con su marca de clave, sin avcC; el tamano de la pista es la
+    /// configuracion del decodificador y uno imposible no se acepta.
+    #[test]
+    fn vp9_samples_pass_through() {
+        let vp9 = |a, b| MseTrack { id: 1, video: true, codec: rsm_protocol::MSE_CODEC_VP9, a, b, config: rsm_protocol::Bytes(Vec::new()) };
+        let store = Store::default();
+        for (a, b) in [(0, 360), (640, 0), (rsm_media::vp9::MAX_SIDE + 1, 360)] {
+            assert!(store.apply(MseOp::Tracks { tracks: vec![vp9(a, b)] }).is_err(), "{a}x{b}");
+        }
+        store.apply(MseOp::Tracks { tracks: vec![vp9(640, 360)] }).unwrap();
+        // Mismos bytes que `append` (el sexto, 0x88 en la clave): aqui no se interpretan.
+        append(&store, 0..3, 0);
+        assert_eq!(store.vp9_config(1), Some((640, 360)));
+        assert_eq!(store.h264_config(1), None);
+        assert_eq!(delivered(&store), ["0k136", "1", "2"]);
     }
 
     /// El tope del reloj es el final del tramo de imagen en el que esta: crece al anadir lo que
