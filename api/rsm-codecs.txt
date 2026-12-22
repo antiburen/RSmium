@@ -1,12 +1,18 @@
 # Interfaz publica de rsm-codecs (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+Decoder:: fn bytes(&self) -> usize
+Decoder:: fn bytes_for(ident: &Ident) -> usize
 Decoder:: fn bytes_for(info: &StreamInfo) -> usize
+Decoder:: fn channel(&self, c: usize) -> &[f32]
 Decoder:: fn channel(&self, c: usize) -> &[i64]
 Decoder:: fn decode(&mut self, data: &[u8]) -> Result<Option<Arc<Frame>>, Error>
 Decoder:: fn decode(&mut self, data: &[u8], check_crc: bool) -> Result<(usize, usize), Error>
 Decoder:: fn decode(&mut self, frame: &[u8], pcm: &mut [f32]) -> Result<usize, Error>
+Decoder:: fn decode(&mut self, packet: &[u8]) -> Result<usize, Error>
 Decoder:: fn forget_reservoir(&mut self)
+Decoder:: fn ident(&self) -> &Ident
 Decoder:: fn info(&self) -> &StreamInfo
 Decoder:: fn new() -> Decoder
+Decoder:: fn new(ident: Ident, setup: Setup) -> Decoder
 Decoder:: fn new(info: StreamInfo) -> Decoder
 Decoder:: fn reset(&mut self)
 Decoder:: fn set_threads(&mut self, n: usize)
@@ -21,6 +27,7 @@ Header:: fn granules(&self) -> usize
 Header:: fn parse(b: &[u8]) -> Option<Header>
 Header:: fn samples(&self) -> usize
 Header:: fn side_len(&self) -> usize
+Ident:: fn parse(p: &[u8]) -> Option<Ident>
 MultiDecoder:: fn bytes_for(head: &Head) -> usize
 MultiDecoder:: fn channels(&self) -> usize
 MultiDecoder:: fn decode(&mut self, packet: &[u8], pcm: &mut [f32]) -> Result<usize, Error>
@@ -48,6 +55,9 @@ RangeDecoder:: fn tell(&self) -> i32
 RangeDecoder:: fn tell_frac(&self) -> u32
 RangeDecoder:: fn uint(&mut self, ft: u32) -> u32
 RangeDecoder:: fn update(&mut self, fl: u32, fh: u32, ft: u32)
+Setup:: fn bytes(&self) -> usize
+Setup:: fn parse(ident: &Ident, p: &[u8]) -> Result<Setup, Error>
+Setup:: fn parse_within(ident: &Ident, p: &[u8], max_bytes: usize) -> Result<Setup, Error>
 SideInfo:: fn parse(h: &Header, b: &[u8]) -> Result<SideInfo, Error>
 StreamInfo:: fn parse(b: &[u8]) -> Option<StreamInfo>
 flac: Error::BadCrc
@@ -82,8 +92,10 @@ impl Frame
 impl FrameHeader
 impl Head
 impl Header
+impl Ident
 impl MultiDecoder
 impl OpusDecoder
+impl Setup
 impl SideInfo
 impl StreamInfo
 impl<'a> RangeDecoder<'a>
@@ -91,6 +103,7 @@ mod flac
 mod mp3
 mod opus
 mod opus::range
+mod vorbis
 mod vp9
 mp3: Error::BufferTooSmall
 mp3: Error::InvalidFrame
@@ -154,6 +167,23 @@ opus::range: RangeDecoder.error: bool
 opus::range: const BITRES: u32
 opus::range: fn ilog(v: u32) -> i32
 opus::range: struct RangeDecoder<'a>
+vorbis: Error::InvalidHeader
+vorbis: Error::InvalidPacket
+vorbis: Error::InvalidSetup
+vorbis: Error::NotAudio
+vorbis: Error::TooLarge
+vorbis: Ident.blocksize: [usize; 2]
+vorbis: Ident.channels: usize
+vorbis: Ident.sample_rate: u32
+vorbis: const MAX_BLOCK: usize
+vorbis: const MAX_CHANNELS: usize
+vorbis: const MAX_PACKET_SAMPLES: usize
+vorbis: const MAX_SETUP_BYTES: usize
+vorbis: enum Error
+vorbis: fn is_comment(p: &[u8]) -> bool
+vorbis: struct Decoder
+vorbis: struct Ident
+vorbis: struct Setup
 vp9: Error::Invalid(&'static str)
 vp9: Error::Unsupported(&'static str)
 vp9: const MAX_DIMENSION: usize

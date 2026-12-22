@@ -1,0 +1,264 @@
+//! Libros de codigos de Vorbis (seccion 3): longitudes de Huffman, asignacion de palabras y tabla de
+//! valores para la cuantizacion vectorial.
+
+use super::Error;
+use super::bits::{Bits, ilog};
+
+/// Bits que se resuelven de una vez con la tabla rapida.
+const FAST: u32 = 10;
+
+pub(super) struct Codebook {
+    pub(super) dims: usize,
+    /// Por indice `peek & (2^FAST - 1)`: `entrada << 6 | longitud`, o `u32::MAX` si la palabra
+    /// es mas larga (o no existe).
+    fast: Vec<u32>,
+    /// Palabras de mas de `FAST` bits: (palabra con el primer bit en el bit 0, longitud, entrada),
+    /// por longitud.
+    long: Vec<(u32, u8, u32)>,
+    /// Un libro de una sola entrada usada: siempre da esa y consume un bit (seccion 3.2.1).
+    single: Option<u32>,
+    lookup: Option<Lookup>,
+}
+
+struct Lookup {
+    /// Tipo 1 (producto cartesiano de `values` valores) o 2 (un valor por dimension y entrada).
+    kind: u8,
+    minimum: f32,
+    delta: f32,
+    sequence: bool,
+    values: usize,
+    multiplicands: Vec<u16>,
+}
+
+/// `float32_unpack` (seccion 9.2.2).
+pub(super) fn float32_unpack(x: u32) -> f32 {
+    let mantissa = (x & 0x1f_ffff) as f64;
+    let exponent = ((x & 0x7fe0_0000) >> 21) as i32;
+    let m = if x & 0x8000_0000 != 0 { -mantissa } else { mantissa };
+    (m * 2f64.powi(exponent - 788)) as f32
+}
+
+/// `lookup1_values` (seccion 9.2.3): el mayor `r` con `r^dims <= entries`.
+pub(super) fn lookup1_values(entries: usize, dims: usize) -> usize {
+    let fits = |r: usize| {
+        let mut acc: u128 = 1;
+        for _ in 0..dims {
+            acc = acc.saturating_mul(r as u128);
+            if acc > entries as u128 {
+                return false;
+            }
+        }
+        true
+    };
+    let mut r = (entries as f64).powf(1.0 / dims as f64).floor() as usize;
+    while r > 0 && !fits(r) {
+        r -= 1;
+    }
+    while fits(r + 1) {
+        r += 1;
+    }
+    r
+}
+
+impl Codebook {
+    /// Lee un libro, descontando su memoria de `budget`.
+    pub(super) fn parse(r: &mut Bits, budget: &mut usize) -> Result<Codebook, Error> {
+        if r.read(24) != 0x56_4342 {
+            return Err(Error::InvalidSetup);
+        }
+        let dims = r.read(16) as usize;
+        let entries = r.read(24) as usize;
+        if dims == 0 || entries == 0 || r.eop() {
+            return Err(Error::InvalidSetup);
+        }
+        take(budget, entries)?;
+        let mut lengths = vec![0u8; entries];
+        if !r.bit() {
+            let sparse = r.bit();
+            // Cada entrada lleva al menos un bit: no se lee mas de lo que hay.
+            if r.left() < entries {
+                return Err(Error::InvalidSetup);
+            }
+            for l in &mut lengths {
+                if !sparse || r.bit() {
+                    *l = r.read(5) as u8 + 1;
+                }
+            }
+        } else {
+            let mut current = 0usize;
+            let mut length = r.read(5) + 1;
+            while current < entries {
+                if length > 32 {
+                    return Err(Error::InvalidSetup);
+                }
+                let number = r.read(ilog((entries - current) as u32)) as usize;
+                if current + number > entries {
+                    return Err(Error::InvalidSetup);
+                }
+                lengths[current..current + number].fill(length as u8);
+                current += number;
+                length += 1;
+                if r.eop() {
+                    return Err(Error::InvalidSetup);
+                }
+            }
+        }
+        let lookup = match r.read(4) {
+            0 => None,
+            kind @ (1 | 2) => {
+                let minimum = float32_unpack(r.read(32));
+                let delta = float32_unpack(r.read(32));
+                let bits = r.read(4) + 1;
+                let sequence = r.bit();
+                let values = if kind == 1 { lookup1_values(entries, dims) } else { entries.checked_mul(dims).ok_or(Error::InvalidSetup)? };
+                if values == 0 || values.saturating_mul(bits as usize) > r.left() {
+                    return Err(Error::InvalidSetup);
+                }
+                take(budget, values * 2)?;
+                let multiplicands = (0..values).map(|_| r.read(bits) as u16).collect();
+                Some(Lookup { kind: kind as u8, minimum, delta, sequence, values, multiplicands })
+            }
+            _ => return Err(Error::InvalidSetup),
+        };
+        if r.eop() {
+            return Err(Error::InvalidSetup);
+        }
+        let mut book = Codebook { dims, fast: Vec::new(), long: Vec::new(), single: None, lookup };
+        book.build(&lengths, budget)?;
+        Ok(book)
+    }
+
+    /// Asigna las palabras (seccion 3.2.1): cada entrada toma la palabra libre mas baja de su
+    /// longitud. Como Chrome, el arbol tiene que quedar completo, salvo un libro de una sola
+    /// entrada usada, que tiene que ser de longitud 1 (la norma admite arboles incompletos).
+    fn build(&mut self, lengths: &[u8], budget: &mut usize) -> Result<(), Error> {
+        let used: Vec<(usize, u8)> = lengths.iter().enumerate().filter(|(_, l)| **l > 0).map(|(i, &l)| (i, l)).collect();
+        match used.len() {
+            0 => return Ok(()),
+            // Una sola entrada: como Chrome, solo con longitud 1 (la norma admite cualquiera).
+            1 if used[0].1 == 1 => {
+                self.single = Some(used[0].0 as u32);
+                return Ok(());
+            }
+            1 => return Err(Error::InvalidSetup),
+            _ => {}
+        }
+        // Como Chrome, el arbol tiene que estar completo (la norma admite que sobren palabras).
+        if used.iter().map(|u| 1u64 << (32 - u32::from(u.1))).sum::<u64>() != 1 << 32 {
+            return Err(Error::InvalidSetup);
+        }
+        let max_len = used.iter().map(|u| u32::from(u.1)).max().unwrap_or(0);
+        let fast_bits = max_len.min(FAST);
+        take(budget, (4usize << fast_bits) + used.len() * 12)?;
+        self.fast = vec![u32::MAX; 1 << fast_bits];
+        // Siguiente palabra libre de cada longitud, alineada al bit 31 (0: ninguna).
+        let mut available = [0u32; 33];
+        for (n, &(entry, len)) in used.iter().enumerate() {
+            let len = u32::from(len);
+            let code = if n == 0 {
+                for (i, a) in available.iter_mut().enumerate().take(len as usize + 1).skip(1) {
+                    *a = 1u32 << (32 - i);
+                }
+                0
+            } else {
+                let mut z = len;
+                while z > 0 && available[z as usize] == 0 {
+                    z -= 1;
+                }
+                if z == 0 {
+                    return Err(Error::InvalidSetup);
+                }
+                let res = available[z as usize];
+                available[z as usize] = 0;
+                for y in (z + 1..=len).rev() {
+                    available[y as usize] = res + (1u32 << (32 - y));
+                }
+                res
+            };
+            let rev = code.reverse_bits();
+            if len <= fast_bits {
+                for j in 0..1u32 << (fast_bits - len) {
+                    self.fast[(rev | (j << len)) as usize] = (entry as u32) << 6 | len;
+                }
+            } else {
+                self.long.push((rev, len as u8, entry as u32));
+            }
+        }
+        self.long.sort_by_key(|l| l.1);
+        Ok(())
+    }
+
+    /// Lee una entrada; `None` en fin de paquete (o con una palabra que no existe, que se toma
+    /// como fin de paquete).
+    #[inline]
+    pub(super) fn decode(&self, r: &mut Bits) -> Option<usize> {
+        if let Some(e) = self.single {
+            r.read(1);
+            return (!r.eop()).then_some(e as usize);
+        }
+        if self.fast.is_empty() {
+            r.end();
+            return None;
+        }
+        let peek = r.peek();
+        let left = r.left();
+        let f = self.fast[(peek as usize) & (self.fast.len() - 1)];
+        if f != u32::MAX {
+            let len = (f & 63) as usize;
+            if len > left {
+                r.end();
+                return None;
+            }
+            r.skip(len);
+            return Some((f >> 6) as usize);
+        }
+        for &(code, len, entry) in &self.long {
+            let mask = if len == 32 { u32::MAX } else { (1u32 << len) - 1 };
+            if (peek as u32) & mask == code {
+                if len as usize > left {
+                    break;
+                }
+                r.skip(len as usize);
+                return Some(entry as usize);
+            }
+        }
+        r.end();
+        None
+    }
+
+    /// Si tiene valores (sirve para cuantizacion vectorial).
+    pub(super) fn has_values(&self) -> bool {
+        self.lookup.is_some()
+    }
+
+    /// El vector de la entrada `entry` (seccion 3.2.1), en `out` (`dims` valores).
+    #[inline]
+    pub(super) fn vector(&self, entry: usize, out: &mut [f32]) {
+        let Some(l) = &self.lookup else {
+            out.fill(0.0);
+            return;
+        };
+        let mut last = 0.0f32;
+        let mut divisor = 1u64;
+        for (i, o) in out.iter_mut().enumerate() {
+            let at = if l.kind == 1 {
+                let at = ((entry as u64 / divisor) % l.values as u64) as usize;
+                divisor = divisor.saturating_mul(l.values as u64);
+                at
+            } else {
+                entry * self.dims + i
+            };
+            let v = f32::from(l.multiplicands[at]) * l.delta + l.minimum + last;
+            if l.sequence {
+                last = v;
+            }
+            *o = v;
+        }
+    }
+}
+
+/// Descuenta `n` bytes del presupuesto.
+pub(super) fn take(budget: &mut usize, n: usize) -> Result<(), Error> {
+    *budget = budget.checked_sub(n).ok_or(Error::TooLarge)?;
+    Ok(())
+}

@@ -1,11 +1,14 @@
 //! `decodeAudioData` de audio comprimido, por pasos: contenedor (WebM/Matroska, Ogg, MP3 o FLAC)
-//! y codec (Opus, MP3 o FLAC), con decodificadores propios.
+//! y codec (Opus, Vorbis, MP3 o FLAC), con decodificadores propios.
 //!
 //! Como Chrome: se decodifica la primera pista de audio; se quitan las muestras de relleno del
 //! principio (`CodecDelay` de WebM, `pre-skip` de `OpusHead`, LAME o `iTunSMPB` en MP3) y del
 //! final (`DiscardPadding` de WebM, posicion de granulo de la pagina final de Ogg, LAME o
 //! `iTunSMPB`); un paquete de Opus que no se puede decodificar acaba la decodificacion con lo que
-//! haya (sin nada, es un error), y una trama de MP3 rota se salta. En FLAC no se recorta nada (ni
+//! haya (sin nada, es un error), y una trama de MP3 rota se salta. En Vorbis, un paquete que no se
+//! puede decodificar se salta; en Ogg se quita del principio lo que diga la primera posicion de
+//! granulo y del final lo que diga la ultima, y en WebM `CodecDelay` y `DiscardPadding`, a la
+//! frecuencia del flujo. En FLAC no se recorta nada (ni
 //! con el total de `STREAMINFO` ni con la posicion de granulo); en un archivo `.flac` una trama
 //! rota se salta buscando la siguiente cabecera, y en Ogg y WebM, donde cada paquete es una trama,
 //! un CRC-16 que no cuadra no impide usarla. Lo decodificado crece solo dentro del margen de
@@ -13,6 +16,7 @@
 use rsm_codecs::flac::{self, StreamInfo};
 use rsm_codecs::mp3;
 use rsm_codecs::opus::{self, Head, MultiDecoder};
+use rsm_codecs::vorbis;
 use rsm_media::{mp3 as mp3_file, ogg, webm};
 use rsm_webaudio::AudioData;
 
@@ -63,6 +67,11 @@ const MAX_FLAC_BLOCKS: usize = 1024;
 const MIN_SCAN: usize = 4096;
 /// Memoria del estado de un decodificador de FLAC aparte de sus muestras.
 const FLAC_STATE: usize = 1 << 10;
+/// Memoria de un decodificador de Vorbis aparte de sus bloques y su configuracion (y las
+/// muestras de un paquete en `pcm`).
+const VORBIS_STATE: usize = (4 << 10) + vorbis::MAX_PACKET_SAMPLES * vorbis::MAX_CHANNELS * 4;
+/// Bytes de configuracion de Vorbis que se crean por unidad de trabajo.
+const SETUP_BYTES_PER_UNIT: usize = 16;
 
 enum Container {
     WebM {
@@ -88,6 +97,7 @@ enum Container {
 
 enum Codec {
     Opus(MultiDecoder),
+    Vorbis(Box<vorbis::Decoder>),
     Mp3(Box<mp3::Decoder>),
     /// `scale`: de enteros a [-1, 1).
     Flac {
@@ -103,6 +113,8 @@ enum Pending {
     /// Canales, frecuencia y muestras que quitar al principio.
     Mp3(usize, f32, u64),
     Flac(StreamInfo),
+    /// Las tres cabeceras (de `CodecPrivate`) y `CodecDelay` y la escala de tiempo de WebM.
+    Vorbis(Box<[Vec<u8>; 3]>, u64),
 }
 
 /// Memoria de un decodificador de FLAC recien empezado.
@@ -159,6 +171,11 @@ pub struct Compressed {
     skip: usize,
     /// Muestras decodificadas, con las quitadas (la cuenta de la posicion de granulo de Ogg).
     raw: u64,
+    /// Vorbis en Ogg: la cabecera de identificacion (hasta crear el decodificador).
+    ident: Option<vorbis::Ident>,
+    /// Vorbis en Ogg: diferencia entre la primera posicion de granulo y las muestras decodificadas
+    /// hasta ella (`None` hasta verla).
+    granule_offset: Option<i64>,
     done: bool,
 }
 
@@ -185,9 +202,33 @@ fn webm_skip(delay_ns: u64, scale_ns: u64, pre_skip: usize) -> u64 {
     (delay.min(u128::from(u64::MAX)) as u64).max(pre_skip as u64)
 }
 
-/// Muestras a 48 kHz de `ns` nanosegundos, redondeadas.
-fn ns_to_samples(ns: u64) -> u64 {
-    ((u128::from(ns) * 48_000 + 500_000_000) / 1_000_000_000).min(u128::from(u64::MAX)) as u64
+/// Muestras a `rate` Hz de `ns` nanosegundos, redondeadas.
+fn ns_to_samples(ns: u64, rate: u32) -> u64 {
+    ((u128::from(ns) * u128::from(rate) + 500_000_000) / 1_000_000_000).min(u128::from(u64::MAX)) as u64
+}
+
+/// Las tres cabeceras de Vorbis de un `CodecPrivate` de Matroska (encaje de Xiph).
+fn xiph_headers(b: &[u8]) -> Option<[Vec<u8>; 3]> {
+    if b.first() != Some(&2) {
+        return None;
+    }
+    let mut at = 1;
+    let mut lens = [0usize; 2];
+    for l in &mut lens {
+        loop {
+            let v = *b.get(at)?;
+            at += 1;
+            *l += usize::from(v);
+            if v < 255 {
+                break;
+            }
+        }
+    }
+    let first = b.get(at..at.checked_add(lens[0])?)?.to_vec();
+    at += lens[0];
+    let second = b.get(at..at.checked_add(lens[1])?)?.to_vec();
+    at += lens[1];
+    Some([first, second, b[at..].to_vec()])
 }
 
 impl Compressed {
@@ -195,7 +236,7 @@ impl Compressed {
     /// cabeceras (acotadas por los demultiplexores).
     pub fn open(bytes: &[u8]) -> Option<Compressed> {
         let (container, pending) = if bytes.starts_with(b"OggS") {
-            let reader = ogg::Reader::open(bytes, |p| p.starts_with(b"OpusHead") || p.starts_with(b"\x7fFLAC"))?;
+            let reader = ogg::Reader::open(bytes, |p| p.starts_with(b"OpusHead") || p.starts_with(b"\x7fFLAC") || p.starts_with(b"\x01vorbis"))?;
             // La cabecera es el primer paquete: se lee en el primer paso.
             (Container::Ogg { reader, headers: 0 }, None)
         } else if bytes.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]) {
@@ -211,6 +252,10 @@ impl Compressed {
             } else if t.codec_id == "A_FLAC" {
                 // `CodecPrivate`: `fLaC` y los bloques de metadatos.
                 Pending::Flac(flac_stream(&t.codec_private)?.0)
+            } else if t.codec == webm::Codec::Vorbis {
+                // Las cabeceras se comprueban al crear el decodificador. Como Chrome, los canales y
+                // la frecuencia son los de la cabecera, no los de la pista.
+                Pending::Vorbis(Box::new(xiph_headers(&t.codec_private)?), t.codec_delay_ns)
             } else {
                 return None;
             };
@@ -238,6 +283,8 @@ impl Compressed {
             out: Vec::new(),
             skip: 0,
             raw: 0,
+            ident: None,
+            granule_offset: None,
             done: false,
         })
     }
@@ -248,7 +295,33 @@ impl Compressed {
             Pending::Opus(head, skip) => self.start_opus(head, skip, room),
             Pending::Mp3(channels, rate, skip) => self.start_mp3(channels, rate, skip, room),
             Pending::Flac(info) => self.start_flac(info, room),
+            Pending::Vorbis(h, delay_ns) => {
+                let Some(ident) = vorbis::Ident::parse(&h[0]) else { return false };
+                if !vorbis::is_comment(&h[1]) || !self.start_vorbis(ident, &h[2], room) {
+                    return false;
+                }
+                self.skip = usize::try_from(ns_to_samples(delay_ns, ident.sample_rate)).unwrap_or(usize::MAX);
+                true
+            }
         }
+    }
+
+    /// Crea el decodificador de Vorbis si su configuracion y su estado caben en `room`.
+    fn start_vorbis(&mut self, ident: vorbis::Ident, setup: &[u8], room: &mut usize) -> bool {
+        let state = vorbis::Decoder::bytes_for(&ident) + VORBIS_STATE;
+        let Some(left) = room.checked_sub(state) else { return false };
+        let Ok(s) = vorbis::Setup::parse_within(&ident, setup, left) else { return false };
+        *room = left - s.bytes();
+        self.dec_bytes = state + s.bytes();
+        self.coded = 0;
+        let n = ident.channels;
+        self.order = ORDER[n].to_vec();
+        self.pcm = Vec::with_capacity(vorbis::MAX_PACKET_SAMPLES * n);
+        self.out = vec![Vec::new(); n];
+        self.skip = 0;
+        self.rate = ident.sample_rate as f32;
+        self.dec = Some(Codec::Vorbis(Box::new(vorbis::Decoder::new(ident, s))));
+        true
     }
 
     /// Crea el decodificador de Opus si cabe en `room`.
@@ -296,6 +369,12 @@ impl Compressed {
     /// Lee un paquete de cabecera de Ogg (el `n`, desde 0): false si el flujo no vale.
     fn ogg_header(&mut self, n: usize, p: &[u8], room: &mut usize) -> bool {
         match (n, &self.dec) {
+            (0, _) if p.starts_with(b"\x01vorbis") => {
+                self.ident = vorbis::Ident::parse(p);
+                self.ident.is_some()
+            }
+            (1, _) if self.ident.is_some() => vorbis::is_comment(p),
+            (2, _) => self.ident.take().is_some_and(|i| self.start_vorbis(i, p, room)),
             (0, _) if p.starts_with(b"OpusHead") => Head::parse(p).is_some_and(|h| {
                 let skip = h.pre_skip as u64;
                 self.start_opus(h, skip, room)
@@ -338,12 +417,17 @@ impl Compressed {
         if self.done {
             return Step::Done;
         }
-        if let Some(p) = self.pending.take()
-            && !self.start(p, &mut room)
-        {
-            return self.fail();
-        }
         let mut spent = 0usize;
+        if let Some(p) = self.pending.take() {
+            let before = room;
+            if !self.start(p, &mut room) {
+                return self.fail();
+            }
+            if matches!(self.dec, Some(Codec::Vorbis(_))) {
+                // Crear la configuracion de Vorbis cuesta como lo que ocupa.
+                spent = (before - room) / SETUP_BYTES_PER_UNIT;
+            }
+        }
         while spent < work {
             // Siguiente paquete: datos, muestras de relleno al final y posicion de granulo final.
             let (data, padding, end_granule) = match &mut self.container {
@@ -352,7 +436,8 @@ impl Compressed {
                     spent += w;
                     match r {
                         Ok(webm::Next::Frame(f)) if f.track == *track => {
-                            let pad = u64::try_from(f.discard_padding_ns).map_or(0, ns_to_samples);
+                            let rate = if matches!(self.dec, Some(Codec::Vorbis(_))) { self.rate as u32 } else { 48_000 };
+                            let pad = u64::try_from(f.discard_padding_ns).map_or(0, |ns| ns_to_samples(ns, rate));
                             (f.data, pad, None)
                         }
                         Ok(webm::Next::Frame(_) | webm::Next::Pending) => continue,
@@ -365,11 +450,26 @@ impl Compressed {
                     match reader.next(bytes) {
                         ogg::Event::Packet(p) => {
                             spent += (reader.work() - before).max(1);
-                            if *headers < 2 {
+                            // Vorbis lleva tres cabeceras; Opus y FLAC, dos.
+                            let count = if self.ident.is_some() { 3 } else { 2 };
+                            if *headers < count {
                                 let n = *headers;
                                 *headers += 1;
+                                let before = room;
                                 if !self.ogg_header(n, &p.data, &mut room) {
                                     return self.fail();
+                                }
+                                // Crear la configuracion de Vorbis cuesta como lo que ocupa.
+                                spent += (before - room) / SETUP_BYTES_PER_UNIT;
+                                continue;
+                            }
+                            if matches!(self.dec, Some(Codec::Vorbis(_))) {
+                                let (granule, eos) = (p.granule, p.eos);
+                                if !self.push_vorbis(&p.data, granule, eos, 0, &mut spent, &mut room) {
+                                    return self.fail();
+                                }
+                                if eos {
+                                    return self.end();
                                 }
                                 continue;
                             }
@@ -442,6 +542,12 @@ impl Compressed {
                     continue;
                 }
             };
+            if matches!(self.dec, Some(Codec::Vorbis(_))) {
+                if !self.push_vorbis(&data, None, false, padding, &mut spent, &mut room) {
+                    return self.fail();
+                }
+                continue;
+            }
             if let Some(Codec::Flac { dec, scale }) = &mut self.dec {
                 // Cada paquete es una trama; con el CRC mal se usa igual, como Chrome.
                 let res = dec.decode(&data, false);
@@ -512,6 +618,51 @@ impl Compressed {
             o.extend((from..to).map(|s| self.pcm[s * ch + c]));
         }
         true
+    }
+
+    /// Decodifica un paquete de Vorbis y anade sus muestras: en Ogg con la posicion de granulo de
+    /// su pagina (`granule`, si acaba en el) y si es el ultimo (`eos`); en WebM con las muestras
+    /// de `DiscardPadding`. Como Chrome, la primera posicion de granulo quita del principio lo
+    /// decodificado de mas, y la ultima del final, como mucho el ultimo paquete. Un paquete que no
+    /// se puede decodificar se salta. False si no cabe en `room`.
+    fn push_vorbis(&mut self, data: &[u8], granule: Option<i64>, eos: bool, padding: u64, spent: &mut usize, room: &mut usize) -> bool {
+        let Some(Codec::Vorbis(dec)) = &mut self.dec else { return false };
+        let res = dec.decode(data);
+        *spent += dec.work();
+        let n = res.unwrap_or(0);
+        let ch = self.out.len();
+        if n > 0 {
+            // Al orden de Chrome (el de Opus), entrelazado en `pcm`.
+            self.pcm.clear();
+            self.pcm.extend((0..n).flat_map(|i| (0..ch).map(move |c| (i, c))).map(|(i, c)| dec.channel(c)[i]));
+        }
+        self.raw = self.raw.saturating_add(n as u64);
+        let raw = i64::try_from(self.raw).unwrap_or(i64::MAX);
+        let mut keep = n;
+        if let Some(g) = granule {
+            if self.granule_offset.is_none() {
+                let offset = g.saturating_sub(raw);
+                self.granule_offset = Some(offset);
+                // Si la pagina dice menos de lo decodificado, sobra lo del principio.
+                let extra = usize::try_from(offset.saturating_neg()).unwrap_or(0);
+                let have = self.out.first().map_or(0, Vec::len);
+                let now = extra.min(have);
+                for o in &mut self.out {
+                    o.drain(..now);
+                }
+                let later = extra - now;
+                // Del paquete de ahora, y de los siguientes si no basta.
+                self.skip = self.skip.saturating_add(later);
+            }
+            if eos {
+                let excess = raw.saturating_add(self.granule_offset.unwrap_or(0)).saturating_sub(g);
+                keep = keep.saturating_sub(usize::try_from(excess).unwrap_or(0));
+            }
+        }
+        keep = keep.saturating_sub(usize::try_from(padding).unwrap_or(usize::MAX));
+        let from = self.skip.min(keep);
+        self.skip -= self.skip.min(n);
+        from >= keep || self.push(from, keep, room)
     }
 
     /// Anade las `n` muestras de la ultima trama de FLAC; false si no caben en `room`.
@@ -969,9 +1120,10 @@ mod tests {
         let mut r = Rng(9);
         let p: Vec<Vec<u8>> = (0..2).map(|_| frame(&mut r, false)).collect();
         assert!(Compressed::open(&webm("A_VORBIS", b"x", 0, 1, &p, 0)).is_none());
+        // Una cabecera de Vorbis que no vale se ve en el primer paso.
         let mut f = Vec::new();
         ogg::write_page(&mut f, 1, 0, ogg::BOS, 0, b"\x01vorbis");
-        assert!(Compressed::open(&f).is_none());
+        assert!(decode_all(&f, usize::MAX).is_none());
         assert!(Compressed::open(b"ID3\x04 no es nada").is_none());
         assert!(Compressed::open(b"fLaC").is_none());
         assert!(Compressed::open(&[]).is_none());
@@ -1430,8 +1582,12 @@ mod tests {
             flac_file(&flac_frames(&mut r, 4, 300, 2), 0),
             flac_ogg(&flac_frames(&mut r, 4, 300, 1).iter().enumerate().map(|(i, f)| flac_frame(i as u8, f)).collect::<Vec<_>>(), 1, true, 0),
             [lame_frame(false, 100, 900), (0..10).map(|i| mp3_frame(i % 4 == 3, i, i % 5 == 4)).collect::<Vec<_>>().concat()].concat(),
+            vorbis_ogg(&vorbis_headers(2, 44_100), &vorbis_packets(&mut r, 2, 12), 0, 0),
+            webm("A_VORBIS", &xiph(&vorbis_headers(3, 22_050)), 1_000_000, 3, &vorbis_packets(&mut r, 3, 8), 300_000),
         ];
-        for base in &bases {
+        for (b, base) in bases.iter().enumerate() {
+            // Vorbis, como Chrome, puede dar valores no finitos (libros con valores enormes).
+            let vorbis = b >= bases.len() - 2;
             for _ in 0..1500 {
                 let mut f = base.clone();
                 for _ in 0..(r.next() % 6 + 1) {
@@ -1448,8 +1604,270 @@ mod tests {
                     assert!(steps < 100_000);
                 }
                 let d = c.finish();
-                assert!(d.channels.iter().all(|ch| ch.iter().all(|v| v.is_finite())));
+                assert!(vorbis || d.channels.iter().all(|ch| ch.iter().all(|v| v.is_finite())));
             }
         }
+    }
+
+    /// Escritor de bits de Vorbis (del menos significativo al mas).
+    #[derive(Default)]
+    struct Lsb {
+        out: Vec<u8>,
+        bit: usize,
+    }
+
+    impl Lsb {
+        fn put(&mut self, v: u64, n: u32) {
+            for i in 0..n {
+                if self.bit.is_multiple_of(8) {
+                    self.out.push(0);
+                }
+                if (v >> i) & 1 == 1 {
+                    *self.out.last_mut().unwrap() |= 1 << (self.bit % 8);
+                }
+                self.bit += 1;
+            }
+        }
+    }
+
+    /// Cabeceras de un Vorbis sencillo con bloques de 64: un libro escalar de dos entradas (valores
+    /// -1 y 1), suelo 1 de dos puntos, residuo 1 de una particion de 32 y un modo.
+    fn vorbis_headers(channels: usize, rate: u32) -> [Vec<u8>; 3] {
+        let mut id = b"\x01vorbis\0\0\0\0".to_vec();
+        id.push(channels as u8);
+        id.extend(rate.to_le_bytes());
+        id.extend([0; 12]);
+        id.extend([0x66, 1]);
+        let comment = b"\x03vorbis\0\0\0\0\0\0\0\0\x01".to_vec();
+        let mut w = Lsb::default();
+        for &b in b"\x05vorbis" {
+            w.put(u64::from(b), 8);
+        }
+        w.put(0, 8);
+        // Libro: dimension 1, dos entradas de longitud 1, valores -1 + 2 * (0 o 1).
+        w.put(0x56_4342, 24);
+        w.put(1, 16);
+        w.put(2, 24);
+        w.put(0, 1);
+        w.put(0, 1);
+        w.put(0, 5);
+        w.put(0, 5);
+        w.put(1, 4);
+        w.put(0x8000_0000 | 788 << 21 | 1, 32);
+        w.put(789 << 21 | 1, 32);
+        w.put(0, 4);
+        w.put(0, 1);
+        w.put(0, 1);
+        w.put(1, 1);
+        // Transformadas de tiempo: una, a cero.
+        w.put(0, 6);
+        w.put(0, 16);
+        // Suelo 1 sin particiones, multiplicador 1, X de 6 bits.
+        w.put(0, 6);
+        w.put(1, 16);
+        w.put(0, 5);
+        w.put(0, 2);
+        w.put(6, 4);
+        // Residuo 1: de 0 a 32, particion de 32, una clase, libro de clases 0, pasada 0 con el 0.
+        w.put(0, 6);
+        w.put(1, 16);
+        w.put(0, 24);
+        w.put(32, 24);
+        w.put(31, 24);
+        w.put(0, 6);
+        w.put(0, 8);
+        w.put(1, 3);
+        w.put(0, 1);
+        w.put(0, 8);
+        // Un mapeo sin acoplar, un submapa; un modo corto.
+        w.put(0, 6);
+        w.put(0, 16);
+        w.put(0, 1);
+        w.put(0, 1);
+        w.put(0, 2);
+        w.put(0, 8);
+        w.put(0, 8);
+        w.put(0, 8);
+        w.put(0, 6);
+        w.put(0, 1);
+        w.put(0, 16);
+        w.put(0, 16);
+        w.put(0, 8);
+        w.put(1, 1);
+        [id, comment, w.out]
+    }
+
+    /// Paquetes de audio al azar para [`vorbis_headers`]: 32 muestras cada uno (el primero, ninguna).
+    fn vorbis_packets(r: &mut Rng, channels: usize, n: usize) -> Vec<Vec<u8>> {
+        (0..n)
+            .map(|_| {
+                let mut w = Lsb::default();
+                w.put(0, 1);
+                for _ in 0..channels {
+                    w.put(1, 1);
+                    w.put(u64::from(150 + r.next() % 100), 8);
+                    w.put(u64::from(150 + r.next() % 100), 8);
+                }
+                for _ in 0..channels {
+                    w.put(0, 1);
+                    w.put(u64::from(r.next()), 32);
+                }
+                w.out
+            })
+            .collect()
+    }
+
+    /// Lo que da `vorbis::Decoder` con los paquetes uno tras otro: canales en el orden de Vorbis.
+    fn vorbis_direct(h: &[Vec<u8>; 3], packets: &[Vec<u8>]) -> Vec<Vec<f32>> {
+        let id = vorbis::Ident::parse(&h[0]).unwrap();
+        let mut d = vorbis::Decoder::new(id, vorbis::Setup::parse(&id, &h[2]).unwrap());
+        let mut out = vec![Vec::new(); id.channels];
+        for p in packets {
+            let n = d.decode(p).unwrap_or(0);
+            for (c, o) in out.iter_mut().enumerate() {
+                o.extend_from_slice(&d.channel(c)[..n]);
+            }
+        }
+        out
+    }
+
+    /// Ogg Vorbis con una pagina por paquete: granulos con las muestras de cada uno mas `offset`, y
+    /// `end` mas en la ultima.
+    fn vorbis_ogg(h: &[Vec<u8>; 3], packets: &[Vec<u8>], offset: i64, end: i64) -> Vec<u8> {
+        let mut f = Vec::new();
+        for (i, x) in h.iter().enumerate() {
+            ogg::write_page(&mut f, 3, i as u32, if i == 0 { ogg::BOS } else { 0 }, 0, x);
+        }
+        for (i, p) in packets.iter().enumerate() {
+            let last = i + 1 == packets.len();
+            let g = 32 * i as i64 + offset + if last { end } else { 0 };
+            ogg::write_page(&mut f, 3, 3 + i as u32, if last { ogg::EOS } else { 0 }, g, p);
+        }
+        f
+    }
+
+    /// `CodecPrivate` de Matroska con las tres cabeceras (encaje de Xiph).
+    fn xiph(h: &[Vec<u8>; 3]) -> Vec<u8> {
+        let mut v = vec![2u8];
+        for x in &h[..2] {
+            v.extend(std::iter::repeat_n(255, x.len() / 255));
+            v.push((x.len() % 255) as u8);
+        }
+        for x in h {
+            v.extend(x);
+        }
+        v
+    }
+
+    #[test]
+    fn vorbis_in_ogg_matches_direct_decoding_and_granules_trim_like_chrome() {
+        let mut r = Rng(31);
+        let h = vorbis_headers(2, 44_100);
+        let packets = vorbis_packets(&mut r, 2, 20);
+        let all = vorbis_direct(&h, &packets);
+        assert_eq!(all[0].len(), 19 * 32);
+        assert!(all[0].iter().any(|v| v.abs() > 1e-3));
+        let got = |offset, end| decode_all(&vorbis_ogg(&h, &packets, offset, end), usize::MAX).map(|(d, _)| d);
+        let d = got(0, 0).unwrap();
+        assert_eq!((d.sample_rate, &d.channels), (44_100.0, &all));
+        // Medido en Chrome: la ultima posicion de granulo quita del final, como mucho el ultimo
+        // paquete; una mayor no anade nada.
+        assert_eq!(got(0, -20).unwrap().channels[0], all[0][..all[0].len() - 20]);
+        assert_eq!(got(0, -1000).unwrap().channels[0], all[0][..all[0].len() - 32]);
+        assert_eq!(got(0, 700).unwrap().channels, all);
+        // La primera, si es menor que lo decodificado, quita del principio (aunque pase del primer
+        // paquete con muestras); si es mayor no cambia nada.
+        assert_eq!(got(-40, 0).unwrap().channels[1], all[1][40..]);
+        assert_eq!(got(-300, 0).unwrap().channels[1], all[1][300..]);
+        assert_eq!(got(1000, 0).unwrap().channels, all);
+        assert!(got(-10_000, 0).is_none());
+    }
+
+    #[test]
+    fn vorbis_in_webm_trims_codec_delay_and_discard_padding_at_its_rate() {
+        let mut r = Rng(37);
+        let h = vorbis_headers(1, 22_050);
+        let packets = vorbis_packets(&mut r, 1, 30);
+        let all = vorbis_direct(&h, &packets);
+        let got = |delay, pad| decode_all(&webm("A_VORBIS", &xiph(&h), delay, 1, &packets, pad), usize::MAX).unwrap().0;
+        let d = got(0, 0);
+        assert_eq!((d.sample_rate, &d.channels), (22_050.0, &all));
+        // Medido en Chrome: redondeado a la muestra mas cercana a la frecuencia del flujo (sin
+        // pasar por la escala de tiempo del archivo, al contrario que Opus).
+        let ns = |n: f64| (n * 1e9 / 22_050.0) as u64;
+        assert_eq!(got(ns(10.4), 0).channels[0], all[0][10..]);
+        assert_eq!(got(ns(10.6), 0).channels[0], all[0][11..]);
+        assert_eq!(got(0, ns(7.0) as i64 + 1).channels[0], all[0][..all[0].len() - 7]);
+        // Los canales y la frecuencia son los de la cabecera, no los de la pista.
+        let w = webm("A_VORBIS", &xiph(&h), 0, 2, &packets, 0);
+        assert_eq!(decode_all(&w, usize::MAX).unwrap().0.channels, all);
+    }
+
+    #[test]
+    fn vorbis_channels_go_in_chrome_order() {
+        let mut r = Rng(41);
+        for ch in 1..=8 {
+            let h = vorbis_headers(ch, 48_000);
+            let packets = vorbis_packets(&mut r, ch, 6);
+            let all = vorbis_direct(&h, &packets);
+            let d = decode_all(&vorbis_ogg(&h, &packets, 0, 0), usize::MAX).unwrap().0;
+            for (i, o) in d.channels.iter().enumerate() {
+                assert_eq!(o, &all[ORDER[ch][i]], "{ch} {i}");
+            }
+        }
+        // Seis: L, C, R, traseros y LFE de Vorbis pasan a L, R, C, LFE y traseros.
+        assert_eq!(ORDER[6], [0, 2, 1, 5, 3, 4]);
+    }
+
+    #[test]
+    fn vorbis_headers_and_broken_packets() {
+        let mut r = Rng(43);
+        let h = vorbis_headers(2, 44_100);
+        let mut packets = vorbis_packets(&mut r, 2, 10);
+        let all = vorbis_direct(&h, &packets);
+        // Un paquete vacio, uno que no es de audio y uno cortado: los dos primeros se saltan sin
+        // cambiar el estado y el ultimo da lo que se pueda leer (como Chrome).
+        packets.insert(4, Vec::new());
+        packets.insert(6, vec![1, 2, 3]);
+        let d = decode_all(&vorbis_ogg(&h, &packets, 0, 0), usize::MAX).unwrap().0;
+        assert_eq!(d.channels, all);
+        // Comentario o configuracion que no valen, configuracion que no cabe y encaje roto.
+        let mut bad = h.clone();
+        bad[1][0] = 4;
+        assert!(decode_all(&vorbis_ogg(&bad, &packets, 0, 0), usize::MAX).is_none());
+        let mut bad = h.clone();
+        bad[2].truncate(20);
+        assert!(decode_all(&vorbis_ogg(&bad, &packets, 0, 0), usize::MAX).is_none());
+        let f = vorbis_ogg(&h, &packets, 0, 0);
+        let mut c = Compressed::open(&f).unwrap();
+        while c.step(&f, usize::MAX, 64 << 10) == Step::More {}
+        assert!(c.finish().channels.is_empty());
+        let mut x = xiph(&h);
+        x[1] = 200;
+        assert!(decode_all(&webm("A_VORBIS", &x, 0, 2, &packets, 0), usize::MAX).is_none());
+        assert!(Compressed::open(&webm("A_VORBIS", &x[..3], 0, 2, &packets, 0)).is_none());
+    }
+
+    #[test]
+    fn vorbis_work_counts_blocks_and_setup() {
+        let mut r = Rng(47);
+        let h = vorbis_headers(8, 44_100);
+        let packets = vorbis_packets(&mut r, 8, 40);
+        let f = vorbis_ogg(&h, &packets, 0, 0);
+        // Cada paquete, al menos 8 canales por 32 muestras: con 1000 de trabajo, como mucho cuatro
+        // por paso.
+        let (d, steps) = decode_all(&f, 1000).unwrap();
+        assert_eq!(d.channels[0].len(), 39 * 32);
+        assert!(steps >= 10, "{steps} pasos");
+        // Su memoria se cuenta al crearlo: bloques, configuracion y las muestras de un paquete; y
+        // crearlo es trabajo (el paso acaba ahi, sin decodificar).
+        let mut c = Compressed::open(&f).unwrap();
+        while c.bytes() == 0 {
+            assert_eq!(c.step(&f, 1000, usize::MAX), Step::More);
+        }
+        assert!(c.out[0].is_empty());
+        let id = vorbis::Ident::parse(&h[0]).unwrap();
+        let setup = vorbis::Setup::parse(&id, &h[2]).unwrap().bytes();
+        assert!(c.bytes() >= vorbis::Decoder::bytes_for(&id) + setup + vorbis::MAX_PACKET_SAMPLES * 8 * 4);
     }
 }
