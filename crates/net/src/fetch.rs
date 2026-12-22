@@ -440,7 +440,9 @@ impl Fetcher {
     fn origin_header(&self, url: &Url) -> Option<String> {
         let init = self.req.initiator.as_ref()?;
         let cors = self.req.mode == Mode::Cors;
-        if !cors && matches!(self.method, Method::Get | Method::Head) {
+        // Fetch, «append a request Origin header»: un GET o HEAD solo la lleva si la respuesta es
+        // de tipo `cors`; al mismo origen no, aunque la peticion sea en modo `cors`.
+        if matches!(self.method, Method::Get | Method::Head) && self.response_tainting(url) != ResponseType::Cors {
             return None;
         }
         if self.tainted || init.is_opaque() {
@@ -885,6 +887,9 @@ impl Fetcher {
         let navigate_cross = self.req.mode == Mode::Navigate && self.req.initiator.as_ref().is_some_and(|o| !o.same_origin(&url.origin()));
         let basic = self.response_tainting(&url) == ResponseType::Basic;
         self.rec.check(origin.as_deref(), &resp.headers, navigate_cross, basic);
+        if self.req.mode == Mode::Navigate {
+            self.rec.for_document();
+        }
         if !resp.from_cache && matches!(url.scheme(), "http" | "https") {
             if self.include_credentials(&url) {
                 let top = self.top_site(&url);

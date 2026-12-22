@@ -1121,6 +1121,11 @@ impl Processes {
         if !pdf && let ToRenderer::ScriptContext { notifications, .. } = &mut context {
             *notifications = decided;
         }
+        if !pdf && let ToRenderer::ScriptContext { time_origin_ms, navigation, .. } = &mut context {
+            *navigation = crate::timing::navigation_timing(head);
+            // El origen de tiempo del documento es el principio de su peticion.
+            *time_origin_ms -= navigation.marks.last().map_or(0, |m| i64::from(*m / 10));
+        }
         let _ = self.send_page(page, context);
         self.send_page(page, ToRenderer::LoadDocument { page, doc, response, secure_context: secure }).then_some(doc)
     }
@@ -1162,6 +1167,12 @@ impl Processes {
             c.url = url.clone();
         }
         self.send_page(page, ToRenderer::RestoreSameDocument { page, doc, url: url.as_str().into(), index })
+    }
+
+    /// Fin y tamanos del cuerpo del documento (Navigation Timing), antes de `document_end`.
+    pub fn document_timing(&mut self, page: PageId, doc: DocumentId, body: &rsm_net::BodyTiming) {
+        let body = crate::timing::body_timing(body, false);
+        self.send_page(page, ToRenderer::DocumentTiming { page, doc, body });
     }
 
     pub fn document_end(&mut self, page: PageId, doc: DocumentId, error: Option<NetErrorCode>) {

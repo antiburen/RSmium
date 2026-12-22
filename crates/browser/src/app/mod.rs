@@ -1257,12 +1257,13 @@ impl App {
                     self.cancel_nav(w, t);
                 }
             }
-            AppMsg::NavDone { tab, nav } => {
+            AppMsg::NavDone { tab, nav, timing } => {
                 if let Some((w, t)) = self.find_tab(tab) {
                     let tb = &mut self.windows[w].tabs[t];
                     if tb.nav.as_ref().is_some_and(|n| n.id == nav) {
                         let n = tb.nav.take();
                         if let Some((page, doc)) = n.and_then(|n| n.doc) {
+                            self.s.procs.document_timing(page, doc, &timing);
                             self.s.procs.document_end(page, doc, None);
                         } else {
                             tb.loading = false;

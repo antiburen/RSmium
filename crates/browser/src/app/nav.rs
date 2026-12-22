@@ -29,6 +29,7 @@ pub enum AppMsg {
     NavDone {
         tab: u64,
         nav: u64,
+        timing: rsm_net::BodyTiming,
     },
     NavError {
         tab: u64,
@@ -91,8 +92,8 @@ fn run(mut fetch: Fetch, inbox: Arc<Inbox<AppMsg>>, in_flight: InFlight, rx: mps
                 inbox.push(AppMsg::NavData { tab, nav, data: d });
             }
             Event::Progress { .. } => {}
-            Event::Done { .. } => {
-                inbox.push(AppMsg::NavDone { tab, nav });
+            Event::Done { timing, .. } => {
+                inbox.push(AppMsg::NavDone { tab, nav, timing });
                 return;
             }
             Event::Error(error) => {

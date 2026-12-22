@@ -417,6 +417,14 @@ pub struct BodyTiming {
     pub decoded_body_size: u64,
 }
 
+/// Tiempos de la peticion del propio documento (Navigation Timing). El origen de tiempo de la
+/// ventana es el principio de esa peticion.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NavigationTiming {
+    pub response: ResourceTiming,
+    pub body: BodyTiming,
+}
+
 /// Otra ventana del arbol de marcos de la pestana, vista desde este documento. El navegador
 /// la resuelve contra el arbol que solo el conoce.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

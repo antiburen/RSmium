@@ -51,6 +51,11 @@ fn samples_to_renderer() -> Vec<ToRenderer> {
         ToRenderer::FrameTick { page: 1 },
         ToRenderer::LoadDocument { page: 1, doc: 9, response: head(), secure_context: true },
         ToRenderer::DocumentData { page: 1, doc: 9, data: Bytes(b"<p>hola</p>".to_vec()) },
+        ToRenderer::DocumentTiming {
+            page: 1,
+            doc: 9,
+            body: BodyTiming { response_end: 12, transfer_size: 400, encoded_body_size: 100, decoded_body_size: 300 },
+        },
         ToRenderer::DocumentEnd { page: 1, doc: 9, error: Some(NetErrorCode::Aborted) },
         ToRenderer::NetResponse { page: 1, request: 4, head: head(), timing: timing() },
         ToRenderer::NetData { page: 1, request: 4, data: Bytes(vec![0; 10]) },
@@ -101,6 +106,12 @@ fn samples_to_renderer() -> Vec<ToRenderer> {
             referrer: "https://example.org/".into(),
             history_length: 3,
             time_origin_ms: 1_700_000_000_000,
+            navigation: ResourceTiming {
+                marks: vec![0, 0, 0, 10, 20, 20, 30, 0, 40, 0, 90],
+                next_hop_protocol: "h2".into(),
+                from_cache: false,
+                timing_allow_passed: true,
+            },
             notifications: Some(true),
         },
         ToRenderer::FrameContext {

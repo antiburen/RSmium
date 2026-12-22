@@ -373,6 +373,13 @@ impl Window {
             let _ = rsm_webapi_perf::resource::timing(cx, rt, id, &t);
         });
     }
+    /// Fin y tamanos del cuerpo del propio documento (Navigation Timing).
+    pub fn navigation_body(&mut self, body: &crate::BodyTiming) {
+        let b = body.clone();
+        self.run(move |cx, rt| {
+            let _ = rsm_webapi_perf::observer::navigation_body(cx, rt, &b);
+        });
+    }
     /// Fin y tamanos del cuerpo (antes de su [`Window::fetch_finished`]).
     pub fn body_timing(&mut self, id: crate::RequestId, body: &crate::BodyTiming) {
         if crate::worker::route_body(&self.cx, id, body) {
