@@ -754,4 +754,9 @@ pub struct ScriptOptions {
     pub canvas_noise: bool,
     /// El navegador abre los PDF: `navigator.pdfViewerEnabled` y la lista fija de plugins.
     pub pdf_viewer: bool,
+    /// Con `Some`, Web Audio se calcula en el hilo de audio del proceso, que sigue mientras los
+    /// scripts estan ocupados; la funcion la ejecuta ese hilo al nacer (ver
+    /// `rsm_webapi::Host::audio_thread`). Con `None` (pruebas con reloj propio), a golpe de
+    /// temporizador en el de los scripts.
+    pub audio_thread: Option<fn()>,
 }

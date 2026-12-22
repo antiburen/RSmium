@@ -471,6 +471,7 @@ impl Test {
             budget: Default::default(),
             canvas_noise: true,
             pdf_viewer: true,
+            audio_thread: None,
             time_zone: vec![
                 TimeChange { from_ms: 0, offset_min: 60 },
                 TimeChange { from_ms: 1_711_846_800_000, offset_min: 120 },

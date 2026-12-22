@@ -438,6 +438,18 @@ fn html(path: &str) -> Option<String> {
                else if (x < 400) { await c.close(); say('CERRADO ' + c.state); }
              }); say('LISTO');",
         ),
+        // El primer clic arranca un tono; los siguientes paran los scripts: a la izquierda con un
+        // `alert`, a la derecha con dos segundos de bucle. El reloj se mira en una tarea posterior.
+        "/webaudio-parado" => page(
+            "<audio></audio>",
+            "let c; addEventListener('mousedown', async e => {
+               if (!c) { c = new AudioContext(); const o = c.createOscillator(), g = c.createGain(); g.gain.value = 0.5; o.connect(g).connect(c.destination); o.start(); await c.resume(); say('SUENA ' + c.state); return; }
+               const t = c.currentTime;
+               if (e.clientX < 320) { alert('x'); }
+               else { const end = performance.now() + 2000; while (performance.now() < end); }
+               setTimeout(() => say((e.clientX < 320 ? 'TRAS-ALERTA ' : 'TRAS-BUCLE ') + (c.currentTime - t)), 0);
+             }); say('LISTO');",
+        ),
         "/dialogo" => page(
             "<video muted loop src=/clip.mp4 width=320 height=180></video>",
             "await when('canplaythrough'); await v.play(); alert('x'); say('SIGUE');",
@@ -1240,6 +1252,38 @@ fn detached_audio_plays_with_its_volume() {
 /// suena y se puede silenciar, `suspend()` para su reloj, cada pagina tiene un tope de salidas, y
 /// `close()` o el cambio de documento las sueltan en el navegador. Todo se espera por condiciones:
 /// con el equipo cargado solo tarda mas.
+/// El grafo se calcula en el hilo de audio: con un `alert` abierto la salida sigue sonando, y
+/// durante un script largo el reloj del contexto sigue avanzando.
+#[test]
+fn web_audio_keeps_playing_while_scripts_are_blocked() {
+    let mut r = open("/webaudio-parado");
+    r.until("LISTO");
+    r.click(500, 300);
+    r.until("SUENA running");
+    r.settle("suena", |r| r.p.media.meters(r.page).first().is_some_and(|m| m.mean_energy > 0.05 && m.clock > 0.1));
+    r.click(50, 300);
+    r.settle("el dialogo", |r| r.dialog.is_some());
+    // Con el dialogo abierto: un segundo de salida no estaba calculado de antemano, y lleva tono.
+    let a = r.p.media.meters(r.page)[0];
+    r.settle("suena con el dialogo", |r| r.p.media.meters(r.page)[0].clock > a.clock + 1.0);
+    let b = r.p.media.meters(r.page)[0];
+    let energy = (b.mean_energy * b.samples as f64 - a.mean_energy * a.samples as f64) / (b.samples - a.samples) as f64;
+    assert!(energy > 0.05, "no es silencio: {a:?} {b:?}");
+    r.p.dialog_reply(r.page, r.dialog.take().unwrap(), true, None);
+    let advanced = |r: &mut Run, what: &str| -> f64 {
+        let said = r.until(what);
+        said.iter().find_map(|l| l.strip_prefix(what)).and_then(|l| l.trim().parse().ok()).unwrap()
+    };
+    // Y el reloj del contexto lo vio.
+    let t = advanced(&mut r, "TRAS-ALERTA");
+    assert!(t > 0.9, "{t}");
+    // Un bucle de dos segundos: el reloj (el de lo que ya sono) avanzo mientras, mucho mas de lo
+    // que habia calculado por delante.
+    r.click(500, 300);
+    let t = advanced(&mut r, "TRAS-BUCLE");
+    assert!(t > 0.5, "{t}");
+}
+
 #[test]
 fn web_audio_plays_through_the_browser_mixer() {
     use rsmium::host::media::MAX_AUDIO_OUTPUTS_PER_PAGE as CAP;

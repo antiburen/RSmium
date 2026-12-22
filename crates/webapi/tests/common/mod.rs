@@ -35,6 +35,8 @@ pub struct Shared {
     /// Web Audio: con `audio_sink`, salida nula que solo cuenta; lo que se pidio (`open:48000:2`,
     /// `pause:1:true`, `close:1`) y las muestras recibidas.
     pub audio_sink: Cell<bool>,
+    /// Web Audio calculado en el hilo de audio (con su propio reloj, no el de la prueba).
+    pub audio_threaded: Cell<bool>,
     pub audio: RefCell<Vec<String>>,
     pub audio_samples: Cell<usize>,
     pub audio_peak: Cell<f32>,
@@ -151,6 +153,9 @@ impl Host for TestHost {
     }
     fn now(&mut self) -> f64 {
         self.0.now.get()
+    }
+    fn audio_thread(&mut self) -> Option<fn()> {
+        self.0.audio_threaded.get().then_some(|| {})
     }
     fn audio_open(&mut self, sample_rate: f32, channels: u32) -> Option<u32> {
         self.0.audio.borrow_mut().push(format!("open:{sample_rate}:{channels}"));

@@ -17,11 +17,10 @@ internas no pasan por el renderer y nunca ejecutan scripts. Lo que los scripts n
   también preguntan, como en Chrome 159 (guarda la negativa tras una marca apagada): el título dice que habla una página
   incrustada, con la dirección de red de la que viene o sin ninguna (`data:`, `srcdoc` aislado), nunca como si hablase
   el sitio de la pestaña. Hay uno a la vez por pestaña, y desde el segundo de un documento se puede no dejar abrir más
-  en toda ella, marcos incluidos. El audio y el vídeo de `<video>` y `<audio>` siguen mientras se espera. A diferencia de
+  en toda ella, marcos incluidos. El audio y el vídeo de `<video>` y `<audio>` siguen mientras se espera, y Web Audio también. A diferencia de
   Chrome:
   - Las pestañas del mismo sitio comparten renderer: mientras una ventana tiene un diálogo delante, los scripts de las
     demás pestañas de ese sitio también esperan (a Chrome le pasa solo cuando dos pestañas comparten proceso).
-  - Los `AudioContext` se callan y su reloj se para: Web Audio se calcula en el hilo de los scripts.
   - Un vídeo que va pintado dentro de la página (girado, o bajo `opacity`, filtros o mezclas), y no compuesto aparte
     por el navegador, se queda en el último fotograma.
   - Sin aviso en la consola al suprimirlos ni marca en la pestaña de un `alert` pendiente.

@@ -112,6 +112,7 @@ impl Window {
             }
             crate::idb::after_task(&cx2, rt);
             rsm_webapi_cache::after_task(&cx2);
+            rsm_webapi_audio::after_task(&cx2);
         }));
         let t = self.cx.hp().trampoline.get(&self.rt);
         let r = self.rt.call_function(t, Value::UNDEFINED, &[]);
@@ -679,7 +680,8 @@ impl Window {
     /// tiene workers vivos.
     pub fn blocks_back_forward_cache(&self) -> bool {
         let unload = self.cx.s.borrow().listeners.get(&0).is_some_and(|v| v.iter().any(|l| &*l.ty == "unload"));
-        unload || self.worker_threads() > 0 || self.cx.idb.busy.get() || rsm_webapi_cache::busy(&self.cx) || rsm_webapi_coord::busy(&self.cx)
+        let areas = rsm_webapi_cache::busy(&self.cx) || rsm_webapi_coord::busy(&self.cx) || rsm_webapi_audio::running(&self.cx);
+        unload || self.worker_threads() > 0 || self.cx.idb.busy.get() || areas
     }
     /// Antes de descartar la pagina, como Chrome: `pagehide` (sin `persisted`), `visibilitychange`
     /// a `hidden` si se veia y `unload`, en una sola tarea con `budget` en total. Despues el
@@ -995,4 +997,5 @@ const AREAS: crate::areas::Areas = crate::areas::Areas {
     csp_violation: crate::violation::fire,
     fonts_install: rsm_webapi_fonts::install,
     audio_install: rsm_webapi_audio::install,
+    audio_flush: rsm_webapi_audio::flush,
 };

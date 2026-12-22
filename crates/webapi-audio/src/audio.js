@@ -1220,7 +1220,10 @@
     getOutputTimestamp() {
       const C = own(this, 'ctx');
       if (C.state !== 'running') return { contextTime: 0, performanceTime: 0 };
-      return { contextTime: N.time(C.id), performanceTime: perfNow ? apply(perfNow, perf, []) : 0 };
+      const time = N.time(C.id);
+      // Las dos lecturas del mismo instante: en una tarea, el par no cambia.
+      if (C.stamp !== time) { C.stamp = time; C.stampAt = perfNow ? apply(perfNow, perf, []) : 0; }
+      return { contextTime: time, performanceTime: C.stampAt };
     }
     resume() {
       let C;

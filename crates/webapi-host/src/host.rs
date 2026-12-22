@@ -587,6 +587,17 @@ pub struct ScriptAnimation {
     pub paused: bool,
 }
 
+/// La salida de un `AudioContext` vista desde el hilo de audio: lo mismo que
+/// [`Host::audio_write`] y [`Host::audio_position`].
+pub trait AudioStream: Send {
+    /// Muestras entrelazadas; devuelve las tramas aceptadas.
+    fn write(&mut self, samples: &[f32]) -> usize;
+    /// Segundos ya sonados, si hay reloj de dispositivo.
+    fn position(&mut self) -> Option<f64>;
+    /// La salida ya no existe (se cerro, o el documento se fue): el contexto deja de calcularse.
+    fn closed(&self) -> bool;
+}
+
 pub trait Host {
     // ---- reloj ----
     /// Milisegundos monotonicos desde el inicio de la navegacion.
@@ -767,6 +778,18 @@ pub trait Host {
     /// Cierra la salida (`close()` o el documento se va).
     fn audio_close(&mut self, id: u32) {
         let _ = id;
+    }
+    /// Con `Some`, los `AudioContext` en marcha se calculan en el hilo de audio del proceso, que no
+    /// para mientras los scripts estan ocupados; la funcion la ejecuta ese hilo al nacer (su
+    /// prioridad). Con `None` (lo de por defecto: pruebas con reloj propio) se calculan en el hilo
+    /// de los scripts a golpe de temporizador, con `audio_write` y `audio_position`.
+    fn audio_thread(&mut self) -> Option<fn()> {
+        None
+    }
+    /// La salida `id` para el hilo de audio (con `audio_thread`).
+    fn audio_stream(&mut self, id: u32) -> Option<Box<dyn AudioStream>> {
+        let _ = id;
+        None
     }
 
     // ---- estilos ----

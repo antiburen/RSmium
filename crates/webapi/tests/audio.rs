@@ -158,6 +158,59 @@ fn autoplay_waits_for_a_user_gesture() {
     assert!(sh.audio.borrow().iter().any(|a| a == "pause:1:true") && sh.audio.borrow().iter().any(|a| a == "close:1"), "{:?}", sh.audio.borrow());
 }
 
+/// Con el hilo de audio: el reloj no cambia dentro de una tarea y no retrocede entre tareas; lo
+/// que la tarea cambia lo lee ella misma aunque aun no haya llegado al grafo que suena, y despues
+/// se lee de alli. Sin salida, el reloj es el del hilo: aqui solo se espera a que avance.
+#[test]
+fn a_threaded_context_looks_consistent_to_scripts() {
+    let (mut w, sh) = window();
+    sh.audio_threaded.set(true);
+    click(&mut w);
+    let wait = |w: &mut Window, done: &str| {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while js(w, done) != "true" {
+            assert!(std::time::Instant::now() < end, "no se cumplio {done}");
+            sh.now.set(sh.now.get() + 20.0);
+            w.run_tasks(100);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
+    js(
+        &mut w,
+        "var c = new AudioContext(), o = c.createOscillator(), g = c.createGain(), a = c.createAnalyser(), ended = false;
+         g.gain.value = 0.25; o.connect(g).connect(a).connect(c.destination); o.start(); 0",
+    );
+    wait(&mut w, "c.currentTime > 0.05");
+    // Una tarea larga: el mismo instante de principio a fin, tambien en `getOutputTimestamp`.
+    let same = js(
+        &mut w,
+        "const t = c.currentTime, s = c.getOutputTimestamp();
+         let x = 0; for (let i = 0; i < 3e6; i++) x += i;
+         const u = c.getOutputTimestamp();
+         globalThis.last = t; [c.currentTime === t, s.contextTime === t, u.contextTime === t, u.performanceTime === s.performanceTime].join()",
+    );
+    assert_eq!(same, "true,true,true,true");
+    wait(&mut w, "const n = c.currentTime; if (n < last) throw new Error('atras'); n > last");
+    assert_eq!(js(&mut w, "const k = c.createGain(); g.gain.value = 0.75; k.gain.value + ' ' + g.gain.value"), "1 0.75");
+    assert_eq!(js(&mut w, "g.gain.value"), "0.75");
+    // El analizador recibe lo que calcula el hilo.
+    js(&mut w, "var d = new Float32Array(a.fftSize); 0");
+    wait(&mut w, "a.getFloatTimeDomainData(d); d.some(x => Math.abs(x) > 0.5)");
+    // Mas llamadas en una tarea de las que se guardan sin entregar.
+    js(&mut w, "for (let i = 0; i <= 70000; i++) g.gain.value = i / 1e5; 0");
+    assert_eq!(js(&mut w, "g.gain.value === Math.fround(0.7)"), "true");
+    js(&mut w, "o.onended = () => { ended = true; }; o.stop(c.currentTime + 0.05); 0");
+    wait(&mut w, "ended");
+    js(&mut w, "c.suspend(); 0");
+    let at = js(&mut w, "c.currentTime");
+    for _ in 0..5 {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        w.run_tasks(100);
+    }
+    assert_eq!(js(&mut w, "c.currentTime"), at);
+    js(&mut w, "c.close(); 0");
+}
+
 #[test]
 fn ended_fires_on_a_running_context() {
     let (mut w, sh) = window();

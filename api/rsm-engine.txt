@@ -383,7 +383,7 @@ host: ResponseHead.url: String
 host: ScriptDialog::Alert
 host: ScriptDialog::Confirm
 host: ScriptDialog::Prompt(&'a str)
-host: ScriptOptions.services: std::rc::Rc<std::cell::RefCell<dyn ScriptServices>>, pub referrer: String, pub languages: Vec<String>, pub cookies_allowed: bool, pub heap_bytes: usize, pub task_time: std::time::Duration, pub budget_clock: Option<rsm_js::BudgetClock>, pub time_origin_ms: f64, pub navigation: rsm_webapi::NavigationTiming, pub cross_origin_isolated: bool, pub time_zone: Vec<TimeChange>, pub budget: PageBudget, pub canvas_noise: bool, pub pdf_viewer: bool,
+host: ScriptOptions.services: std::rc::Rc<std::cell::RefCell<dyn ScriptServices>>, pub referrer: String, pub languages: Vec<String>, pub cookies_allowed: bool, pub heap_bytes: usize, pub task_time: std::time::Duration, pub budget_clock: Option<rsm_js::BudgetClock>, pub time_origin_ms: f64, pub navigation: rsm_webapi::NavigationTiming, pub cross_origin_isolated: bool, pub time_zone: Vec<TimeChange>, pub budget: PageBudget, pub canvas_noise: bool, pub pdf_viewer: bool, pub audio_thread: Option<fn()>,
 host: ScriptServices: fn cookies(&mut self) -> String
 host: ScriptServices: fn decided_media_formats(&mut self) -> Option<rsm_media::mime::Formats>
 host: ScriptServices: fn dialog(&mut self, kind: ScriptDialog<'_>, message: &str) -> Option<String>
@@ -507,8 +507,8 @@ limits: const MAX_WEB_FONTS: usize
 limits: const UNLOAD_BUDGET: std::time::Duration
 limits: use rsm_anim::limits::MAX_ANIMATIONS
 limits: use rsm_editing::limits::{MAX_COPY, MAX_FIELD, MAX_FORM_BODY, MAX_MATCHES, MAX_UNDO}
-media: MediaUpdate::AudioRing(Box<dyn SharedBytes>)
-media: MediaUpdate::Control(Box<dyn SharedBytes>)
+media: MediaUpdate::AudioRing(Box<dyn SharedBytes + Send>)
+media: MediaUpdate::Control(Box<dyn SharedBytes + Send>)
 media: MediaUpdate::Decoder { gpu: bool }
 media: MediaUpdate::Frames { memory: Box<dyn SharedBytes>, width: u32, height: u32 }
 media: MediaUpdate::Origin { opaque: bool }

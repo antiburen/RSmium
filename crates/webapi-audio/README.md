@@ -7,6 +7,9 @@ Web Audio for the scripts of a window: `AudioContext`, `OfflineAudioContext`, th
   the first use of any of its global names.
 - `src/audio.rs`: the primitives that `audio.js` uses (one `rsm-webaudio` graph per context, its clock, the output
   through `Host::audio_*`, WAV decoding and trusted events).
+- `src/live.rs`: realtime contexts. One audio thread per renderer process computes them; each context keeps a graph
+  for the scripts (answers at once, never rendered) and the one that sounds, which receives the same calls once per
+  task.
 - `src/decode.rs`: `decodeAudioData` of compressed audio in steps, with the decoders of `rsm-codecs` and the
   demuxers of `rsm-media`.
 

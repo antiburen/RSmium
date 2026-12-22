@@ -201,7 +201,17 @@ impl Script {
         let waited = o.navigation.response.marks.last().copied().unwrap_or(0.0).clamp(0.0, 3_600_000.0);
         let start = start.checked_sub(std::time::Duration::from_secs_f64(waited / 1000.0)).unwrap_or(start);
         let clock = Rc::new(Clock { start, time: Cell::new(time), held: Cell::new(None) });
-        let bridge = Bridge { view: loan.clone(), q: q.clone(), services: o.services.clone(), clock: clock.clone(), waker, threads: None, kit: None, fonts };
+        let bridge = Bridge {
+            view: loan.clone(),
+            q: q.clone(),
+            services: o.services.clone(),
+            clock: clock.clone(),
+            waker,
+            threads: None,
+            kit: None,
+            fonts,
+            audio_thread: o.audio_thread,
+        };
         let options = w::WindowOptions {
             url: url.as_str().to_string(),
             referrer: o.referrer.clone(),
@@ -301,6 +311,8 @@ struct Bridge {
     /// Rasterizador y texto de los lienzos, creados con el primero.
     kit: Option<std::sync::Arc<crate::canvas2d::CanvasKit>>,
     fonts: std::sync::Arc<rsm_text::FontDb>,
+    /// Ver `ScriptOptions::audio_thread`.
+    audio_thread: Option<fn()>,
 }
 
 /// Lo que los workers piden desde su hilo: la criptografia del anfitrion y despertar al motor.
@@ -436,6 +448,12 @@ impl w::Host for Bridge {
     }
     fn audio_close(&mut self, id: u32) {
         self.view((), |v, _| v.shared.media.borrow_mut().audio.close(id));
+    }
+    fn audio_thread(&mut self) -> Option<fn()> {
+        self.audio_thread
+    }
+    fn audio_stream(&mut self, id: u32) -> Option<Box<dyn w::AudioStream>> {
+        self.view(None, |v, _| v.shared.media.borrow().audio.stream(id).map(|s| Box::new(s) as Box<dyn w::AudioStream>))
     }
 
     fn console(&mut self, l: w::ConsoleLevel, message: &str, source: &str, line: u32) {
