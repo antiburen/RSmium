@@ -1184,7 +1184,7 @@ impl PageEngine for Engine {
         }
         self.after(host);
     }
-    fn permission_reply(&mut self, host: &mut dyn EngineHost, id: p::RequestId, granted: bool) {
+    fn permission_reply(&mut self, host: &mut dyn EngineHost, id: p::RequestId, granted: Option<bool>) {
         if let Some(i) = self.permission_requests.iter().position(|r| r.0 == id) {
             let (_, pid) = self.permission_requests.remove(i);
             self.page.permission_reply(&mut Bridge(host), pid, granted);
@@ -1192,7 +1192,7 @@ impl PageEngine for Engine {
         }
         let Some(i) = self.access_requests.iter().position(|r| r.0 == id) else { return };
         let (_, sid) = self.access_requests.remove(i);
-        if !granted {
+        if granted != Some(true) {
             self.page.storage_access_reply(&mut Bridge(host), sid, false);
             return self.after(host);
         }

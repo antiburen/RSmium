@@ -74,7 +74,7 @@ fn samples_to_renderer() -> Vec<ToRenderer> {
         ToRenderer::Edit { page: 1, command: EditCommand::Paste, command_id: 7, text: Some("x".into()) },
         ToRenderer::FontData { file: 2, shared: Some((0x44, 1234)) },
         ToRenderer::DialogReply { page: 1, dialog: 1, accepted: true, text: None },
-        ToRenderer::PermissionReply { page: 1, request: 2, granted: false },
+        ToRenderer::PermissionReply { page: 1, request: 2, granted: None },
         ToRenderer::CookieReply { page: 1, request: 3, cookies: "a=b".into() },
         ToRenderer::StorageReply { page: 1, request: 3, result: StorageResult::Keys { keys: vec!["k".into()] } },
         ToRenderer::RestoreSameDocument { page: 1, doc: 9, url: "https://example.org/#x".into(), index: 2 },

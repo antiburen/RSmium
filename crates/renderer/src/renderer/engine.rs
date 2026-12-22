@@ -306,7 +306,7 @@ pub trait PageEngine {
     /// Orden `js` del modo de prueba: evalua `code` y escribe el resultado en la consola.
     fn test_eval(&mut self, host: &mut dyn EngineHost, code: &str) {}
     fn dialog_reply(&mut self, host: &mut dyn EngineHost, dialog: u32, accepted: bool, text: Option<&str>) {}
-    fn permission_reply(&mut self, host: &mut dyn EngineHost, id: RequestId, granted: bool) {}
+    fn permission_reply(&mut self, host: &mut dyn EngineHost, id: RequestId, granted: Option<bool>) {}
     fn cookies_reply(&mut self, host: &mut dyn EngineHost, id: RequestId, cookies: &str) {}
     fn storage_reply(&mut self, host: &mut dyn EngineHost, id: RequestId, result: &StorageResult) {}
     fn restore_same_document(&mut self, host: &mut dyn EngineHost, url: &str, index: u32) {}

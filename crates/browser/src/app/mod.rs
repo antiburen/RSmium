@@ -13,7 +13,7 @@ pub(crate) mod permissions;
 pub mod tab;
 pub mod window;
 
-pub use pages::{civil as pages_civil, local_civil};
+pub use crate::dates::{civil as pages_civil, local_civil};
 
 use crate::download_queue::{self, DownloadQueue, Held, Waiting};
 use crate::host::fonts::FontShare;
@@ -671,6 +671,7 @@ impl App {
         self.pump(el);
         self.s.autofill.tick(self.s.clipboard);
         self.tick_permissions();
+        self.release_held_downloads();
         let loading = self.windows.iter().any(|w| w.tabs.iter().any(|t| t.loading));
         if loading && self.fast_timer.is_none() {
             self.fast_timer = el.set_timer(Duration::from_millis(60)).ok();
@@ -965,8 +966,7 @@ impl App {
         if win.tabs[i].is_internal() == Some(Internal::NewTab) {
             win.focus_omnibox(Some(String::new()));
         }
-        let title = format!("{} - {}", win.tabs[i].title(), s::APP_NAME);
-        win.win.set_title(&title);
+        win.win.set_title(&win.tabs[i].window_title());
         win.redraw();
         // Pestana descartada o restaurada: se carga al activarla el usuario.
         if matches!(self.windows[w].tabs[i].view, View::Unloaded) {
@@ -1146,6 +1146,7 @@ impl App {
             referrer,
             gesture,
             initiator,
+            held: None,
         });
         tab.loading = true;
         tab.progress = 0.05;
@@ -1489,8 +1490,7 @@ impl App {
         let _ = decide.send(Decision::Render);
         if visible {
             win.close_find();
-            let title = format!("{} - {}", win.tabs[t].title(), s::APP_NAME);
-            win.win.set_title(&title);
+            win.win.set_title(&win.tabs[t].window_title());
         }
         win.redraw();
         self.session_dirty = true;
@@ -1569,7 +1569,7 @@ impl App {
     fn automatic_download(&mut self, w: usize, t: usize, head: rsm_net::ResponseHead, decide: std::sync::mpsc::Sender<Decision>) {
         let tb = &self.windows[w].tabs[t];
         let Some(n) = tb.nav.as_ref() else { return };
-        let (gesture, idempotent) = (n.gesture, n.idempotent);
+        let (id, gesture, idempotent) = (n.id, n.gesture, n.idempotent);
         let origin = tb
             .url()
             .filter(|u| matches!(u.scheme(), "http" | "https"))
@@ -1579,12 +1579,21 @@ impl App {
         let incog = self.windows[w].incognito;
         let kind = profile::PERMISSION_AUTO_DOWNLOADS;
         let saved = permissions::saved(&self.s.profile.settings, &self.s.incog_permissions, incog, &origin, kind);
-        let cancel = self.detach_nav(w, t);
-        let tb = &mut self.windows[w].tabs[t];
         // Con la lista llena, un origen nuevo ya no tiene descarga gratis: pregunta.
-        let list = &mut self.s.auto_downloads[incog as usize];
+        let list = &self.s.auto_downloads[incog as usize];
         // La que espera turno ya tiene apartada la gratis de su sitio.
         let first = !list.contains(&origin) && !self.waiting.reserves(incog, &origin) && list.len() < MAX_AUTO_DOWNLOAD_SITES;
+        let earlier = self.asked_before(incog, id, &origin, !gesture);
+        if earlier && !gesture && saved.is_none() && first {
+            // Antes, la que el usuario pidio antes: la gratis es suya si acaba en descarga.
+            if let Some(n) = &mut self.windows[w].tabs[t].nav {
+                n.held = Some((Box::new(head), origin));
+            }
+            return;
+        }
+        let first = first && !(earlier && gesture);
+        let cancel = self.detach_nav(w, t);
+        let tb = &mut self.windows[w].tabs[t];
         if gesture || saved == Some(true) || (saved.is_none() && first) {
             // Tambien con gesto: despues, el sitio necesita otro gesto (o permiso), como en Chrome.
             // Se gasta al empezar la descarga, no si solo espera turno.
@@ -1598,6 +1607,28 @@ impl App {
             tb.download_prompt = Some(held);
         }
         self.windows[w].redraw();
+    }
+
+    /// Ver `download_queue::asked_before`, entre las pestanas del perfil.
+    fn asked_before(&self, incog: bool, id: u64, site: &str, gesture: bool) -> bool {
+        let tabs = self.windows.iter().filter(|w| w.incognito == incog).flat_map(|w| &w.tabs);
+        download_queue::asked_before(tabs.filter_map(|t| t.nav.as_ref()), id, site, gesture)
+    }
+
+    /// Las respuestas retenidas cuya descarga anterior ya se decidio.
+    fn release_held_downloads(&mut self) {
+        let ready = |w: &BrowserWindow| {
+            w.tabs.iter().find_map(|t| {
+                let n = t.nav.as_ref()?;
+                let (_, site) = n.held.as_ref()?;
+                (!self.asked_before(w.incognito, n.id, site, true)).then_some((t.id, n.id))
+            })
+        };
+        let Some((tab, nav)) = self.windows.iter().find_map(ready) else { return };
+        let Some((w, t)) = self.find_tab(tab) else { return };
+        if let Some((head, _)) = self.windows[w].tabs[t].nav.as_mut().and_then(|n| n.held.take()) {
+            self.on_nav_head(tab, nav, *head);
+        }
     }
 
     /// Respuesta del usuario a la pregunta de descargas automaticas de la pestana activa.
@@ -1833,8 +1864,7 @@ impl App {
                 }
                 let win = &mut self.windows[w];
                 if active {
-                    let tt = format!("{} - {}", win.tabs[t].title(), s::APP_NAME);
-                    win.win.set_title(&tt);
+                    win.win.set_title(&win.tabs[t].window_title());
                 }
                 win.damage_strip();
                 self.session_dirty = true;
@@ -1866,7 +1896,7 @@ impl App {
                 }
             }
             PageEvent::HoverLink { url, .. } => {
-                self.windows[w].tabs[t].hover_url = url.map(|u| omnibox::display_url(&u));
+                self.windows[w].tabs[t].hover_url = url;
                 let win = &mut self.windows[w];
                 let c = win.layout.content;
                 win.damage(rsm_gfx::Rect::new(c.x, c.bottom() - 30.0, c.w, 30.0));
@@ -1933,6 +1963,7 @@ impl App {
                 self.windows[w].tabs[t].dialog =
                     Some(tab::PageDialog { page, id: dialog, kind, message, origin, edit: crate::ui::edit::TextEdit::new(&default_text) });
                 if active {
+                    self.windows[w].blur_omnibox();
                     self.windows[w].focus = Focus::Dialog;
                 }
                 self.windows[w].redraw();
@@ -2332,6 +2363,7 @@ impl App {
             }
             Cmd::PermissionReply(g) => self.answer_permission(w, g),
             Cmd::DownloadsReply(allow) => self.download_prompt_reply(w, allow),
+            Cmd::QuestionDismiss => self.dismiss_question(w),
             Cmd::KillHung => {
                 if let Some(p) = page {
                     let mut evs = Vec::new();

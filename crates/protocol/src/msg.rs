@@ -56,7 +56,7 @@ wire_enum! {
         /// lectura con el archivo, valida en el renderer; `None` si no existe.
         FontData = 20 { file: u32, shared: Option<(u64, u64)> },
         DialogReply = 21 { page: PageId, dialog: u32, accepted: bool, text: Option<String> },
-        PermissionReply = 22 { page: PageId, request: RequestId, granted: bool },
+        PermissionReply = 22 { page: PageId, request: RequestId, granted: Option<bool> },
         CookieReply = 23 { page: PageId, request: RequestId, cookies: String },
         StorageReply = 24 { page: PageId, request: RequestId, result: StorageResult },
         /// Recorrido del historial dentro del mismo documento (fragmentos, `pushState`). `index`:

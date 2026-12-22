@@ -356,7 +356,7 @@ impl Page {
 
     /// Respuesta del anfitrion a un permiso que pidio la pagina (la peticion `id` de
     /// [`ScriptServices::request_permission`](crate::host::ScriptServices::request_permission)).
-    pub fn permission_reply(&mut self, host: &mut dyn Host, id: u32, granted: bool) {
+    pub fn permission_reply(&mut self, host: &mut dyn Host, id: u32, granted: Option<bool>) {
         if let Some(d) = &mut self.doc {
             d.js(|w| w.permission_reply(id, granted));
         }

@@ -172,7 +172,7 @@ renderer::engine: PageEngine: fn input(&mut self, host: &mut dyn EngineHost, eve
 renderer::engine: PageEngine: fn load_document(&mut self, host: &mut dyn EngineHost, doc: DocumentId, response: &ResponseHead, secure_context: bool)
 renderer::engine: PageEngine: fn media_event(&mut self, host: &mut dyn EngineHost, player: PlayerId, event: MediaEvent)
 renderer::engine: PageEngine: fn memory_bytes(&self) -> usize
-renderer::engine: PageEngine: fn permission_reply(&mut self, host: &mut dyn EngineHost, id: RequestId, granted: bool)
+renderer::engine: PageEngine: fn permission_reply(&mut self, host: &mut dyn EngineHost, id: RequestId, granted: Option<bool>)
 renderer::engine: PageEngine: fn port_message(&mut self, host: &mut dyn EngineHost, port: u64, data: &[u8], ports: &[(u64, u64)])
 renderer::engine: PageEngine: fn resize(&mut self, host: &mut dyn EngineHost, width: u32, height: u32, scale: f32)
 renderer::engine: PageEngine: fn resource_timing(&mut self, host: &mut dyn EngineHost, id: RequestId, timing: Option<&rsm_protocol::ResourceTiming>, body: Option<&rsm_protocol::BodyTiming>)

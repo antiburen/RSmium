@@ -2,15 +2,19 @@
 //! principio de `accounts.google.com.atacante.example` engana. Se quita por la izquierda, el
 //! dominio registrable se ve siempre y, si no cabe en una linea, sigue en la de debajo.
 
-/// Lo menos que se ensena de `host[:puerto]`: el dominio registrable (o el host entero si no lo
-/// tiene) con su puerto.
+/// Donde empieza en `host` lo que no puede faltar: el dominio registrable, o el host entero si no
+/// lo tiene.
+pub(crate) fn kept_start(host: &str) -> usize {
+    rsm_url::psl::registrable_domain(host).map_or(0, |d| host.len() - d.len())
+}
+
+/// Lo menos que se ensena de `host[:puerto]`: lo de [`kept_start`] con su puerto.
 fn kept(authority: &str) -> usize {
     let host = match authority.starts_with('[') {
         true => authority,
         false => authority.split(':').next().unwrap_or(authority),
     };
-    let start = rsm_url::psl::registrable_domain(host).map_or(0, |d| host.len() - d.len());
-    authority.len() - start
+    authority.len() - kept_start(host)
 }
 
 /// `origin` (un origen serializado o un host) tal cual si cabe; si no, sin esquema y recortado
@@ -60,6 +64,22 @@ pub(crate) fn break_line(line: &str, fits: impl Fn(&str) -> bool) -> Vec<String>
     lines
 }
 
+/// Como [`elide`] para una sola linea que no se puede partir: si ni el dominio registrable cabe,
+/// se ve su final.
+pub(crate) fn elide_line(origin: &str, fits: impl Fn(&str) -> bool) -> String {
+    let short = elide(origin, &fits);
+    crate::ui::url_view::cut_start(&short, fits)
+}
+
+/// Dos hosts en una linea con `room` para los dos: el que quepa en la mitad deja lo que le
+/// sobra al otro, y cada uno se recorta como en [`elide_line`].
+pub(crate) fn share(hosts: [&str; 2], room: f32, width: impl Fn(&str) -> f32) -> [String; 2] {
+    let half = room / 2.0;
+    let wide = hosts.map(&width);
+    let budget = |i: usize| half.max(room - wide[1 - i]);
+    [0, 1].map(|i| elide_line(hosts[i], |h| width(h) <= budget(i)))
+}
+
 /// Las lineas de `text(origin)`, que empieza por el origen: una si cabe; si ni recortandolo, el
 /// origen en las suyas y el resto del texto debajo.
 pub(crate) fn lines(origin: &str, text: impl Fn(&str) -> String, fits: impl Fn(&str) -> bool) -> Vec<String> {
@@ -98,6 +118,16 @@ mod tests {
         for whole in ["192.168.100.200", "[2001:db8::1]:8080", "localhost"] {
             assert_eq!(elide(&format!("http://{whole}"), width(3)), whole);
         }
+    }
+
+    #[test]
+    fn two_hosts_share_a_line() {
+        let width = |s: &str| s.chars().count() as f32;
+        let long = "accounts.google.com.attacker.example";
+        assert_eq!(share(["a.example", long], 40.0, width), ["a.example".to_string(), "\u{2026}ts.google.com.attacker.example".to_string()]);
+        assert_eq!(share([long, long], 40.0, width).map(|h| h.chars().count()), [20, 20]);
+        // Ni el dominio cabe: se ve su final.
+        assert_eq!(elide_line(long, |h| h.chars().count() <= 10), "\u{2026}r.example");
     }
 
     #[test]

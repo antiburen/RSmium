@@ -8,7 +8,7 @@ use super::super::window::{BrowserWindow, Focus, Hit};
 use super::{Pg, column, page_title};
 use crate::passwords::store::{PREF_ADDRESSES, PREF_INCOGNITO, PREF_OFFER_SAVE, display_origin};
 use crate::strings as s;
-use crate::ui::{Align, Icon};
+use crate::ui::{Align, Icon, origin};
 use rsm_gfx::Rect;
 
 /// Campo de texto de un formulario en edicion; `n` es su posicion.
@@ -115,7 +115,9 @@ pub(super) fn passwords(g: &mut Pg, w: &BrowserWindow, sh: &Shared) {
         }
         g.card(row);
         g.p.icon(Icon::Globe, Rect::new(row.x + 14.0, row.y + 19.0, 18.0, 18.0), t.icon);
-        g.p.text_in(&display_origin(&c.origin), Rect::new(row.x + 44.0, row.y + 6.0, cw * 0.4, 22.0), 13.0, t.text, true, Align::Left);
+        let fonts = g.p.fonts;
+        let site = origin::elide_line(&display_origin(&c.origin), |o| fonts.measure(o, 13.0, true) <= cw * 0.4);
+        g.p.text_in(&site, Rect::new(row.x + 44.0, row.y + 6.0, cw * 0.4, 22.0), 13.0, t.text, true, Align::Left);
         let user: &str = if c.username.is_empty() { s::PW_NO_USERNAME } else { &c.username };
         g.p.text_in(user, Rect::new(row.x + 44.0, row.y + 28.0, cw * 0.4, 20.0), 12.0, t.text_dim, false, Align::Left);
         if in_edit {
@@ -148,7 +150,9 @@ pub(super) fn passwords(g: &mut Pg, w: &BrowserWindow, sh: &Shared) {
             if !g.visible(&row) {
                 continue;
             }
-            g.p.text_in(&display_origin(o), Rect::new(row.x + 16.0, row.y, cw - 80.0, row.h), 13.0, t.text, false, Align::Left);
+            let fonts = g.p.fonts;
+            let site = origin::elide_line(&display_origin(o), |o| fonts.measure(o, 13.0, false) <= cw - 80.0);
+            g.p.text_in(&site, Rect::new(row.x + 16.0, row.y, cw - 80.0, row.h), 13.0, t.text, false, Align::Left);
             let xr = Rect::new(row.right() - 38.0, row.y + 6.0, 28.0, 28.0);
             if g.act(xr, PageAction::Pw(PwAction::RemoveNever(o.clone()))) {
                 g.p.rrect(xr, 14.0, t.button_hover);
