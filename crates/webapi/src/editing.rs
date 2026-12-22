@@ -37,6 +37,7 @@ pub(crate) fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
         rt.define_property(proto, name, m, false).map_err(|e| cx.jerr(e))?;
     }
     install_design_mode(cx, rt, proto)?;
+    install_shadow_selection(cx, rt, proto)?;
     let class = rt.get_property(g, "InputEvent").map_err(|e| cx.jerr(e))?;
     if class.is_object() {
         let proto = rt.get_property(class, "prototype").map_err(|e| cx.jerr(e))?;
@@ -45,6 +46,30 @@ pub(crate) fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
         rt.define_property(proto, "getTargetRanges", m, false).map_err(|e| cx.jerr(e))?;
     }
     Ok(())
+}
+
+/// `ShadowRoot.getSelection()`, como Chrome: la seleccion del documento, que aqui no esconde los
+/// nodos de dentro de la sombra. Es lo que usan los editores metidos en un componente.
+fn install_shadow_selection(cx: &Rc<Cx>, rt: &mut Runtime, document: Value) -> Res<()> {
+    let g = rt.global_object();
+    let class = rt.get_property(g, "ShadowRoot").map_err(|e| cx.jerr(e))?;
+    if !class.is_object() {
+        return Ok(());
+    }
+    let proto = rt.get_property(class, "prototype").map_err(|e| cx.jerr(e))?;
+    let original = rt.get_property(document, "getSelection").map_err(|e| cx.jerr(e))?;
+    cx.set_misc(rt, "docSelection", original);
+    let c = cx.clone();
+    let m = rt.new_function("getSelection", 0, move |rt, call_| {
+        if !c.node_of(rt, call_.this).is_some_and(|n| c.doc().is_shadow_root(n)) {
+            return Err(c.type_error(rt, "Illegal invocation"));
+        }
+        let root = c.doc().root();
+        let document = c.wrap(rt, root)?;
+        let f = c.misc(rt, "docSelection");
+        call(&c, rt, f, document, &[])
+    });
+    rt.define_property(proto, "getSelection", m, false).map_err(|e| cx.jerr(e))
 }
 
 /// `document.designMode`.
@@ -97,6 +122,10 @@ fn api(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<Value> {
     native(cx, rt, natives, "before", 6, before)?;
     native(cx, rt, natives, "composition", 3, composition)?;
     native(cx, rt, natives, "transfer", 2, transfer)?;
+    native(cx, rt, natives, "focused", 0, |cx, rt, _| {
+        let f = cx.page.borrow().focused.filter(|&f| cx.doc().is_connected(f));
+        cx.wrap_opt(rt, f)
+    })?;
     native(cx, rt, natives, "canCopy", 0, |cx, _, _| boolean(rsm_webapi_core::page::transient_activation(cx)))?;
     native(cx, rt, natives, "clipboard", 3, copy)?;
     let api = call(cx, rt, init, Value::UNDEFINED, &[natives])?;

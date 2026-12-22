@@ -77,6 +77,8 @@ pub(crate) struct InputState {
     pub left: bool,
     /// Codigo virtual de la ultima tecla.
     pub vk: u16,
+    /// Tecla con Ctrl que la pagina cancelo: la orden de edicion que viene detras no se hace.
+    pub cancelled: Option<u16>,
     /// Elemento bajo el raton del que ya saben los scripts.
     pub over: Option<NodeId>,
     /// Ultima seleccion que la ventana y el motor tenian en comun.
@@ -380,6 +382,7 @@ impl Doc {
                 }
             }
             InputEvent::MouseDown { button, x, y, clicks, mods } => {
+                self.input.cancelled = None;
                 let (x, y) = self.css(*x, *y);
                 self.input.mouse = Some((x, y));
                 self.hover(host, x, y);
@@ -401,6 +404,7 @@ impl Doc {
             }
             InputEvent::KeyDown { key, mods, .. } => self.key(host, *key, *mods),
             InputEvent::KeyUp { key, vk, .. } => {
+                self.input.cancelled = None;
                 let target = self.view.ui.focus.or(self.dom.doc().document_element());
                 if let Some(t) = target {
                     self.dispatch(t, DomEvent::Key { kind: "keyup", key: *key, vk: *vk });
@@ -1100,11 +1104,16 @@ impl Doc {
 
     fn key(&mut self, host: &mut dyn Host, key: Key, mods: Modifiers) {
         self.view.bubble = None;
+        self.input.cancelled = None;
         let doc = self.dom.doc();
         let focus = self.view.ui.focus;
         if let Some(t) = focus.or(doc.document_element())
             && !self.dispatch(t, DomEvent::Key { kind: "keydown", key, vk: self.input.vk })
         {
+            // Copiar, pegar, deshacer...: el navegador manda la orden detras de la tecla.
+            if mods.ctrl && !mods.alt {
+                self.input.cancelled = Some(self.input.vk);
+            }
             return;
         }
         let doc = self.dom.doc();
@@ -1447,6 +1456,21 @@ impl Doc {
     }
 
     pub(crate) fn edit(&mut self, host: &mut dyn Host, command: EditCommand, command_id: u32, data: Option<&Clipboard>) {
+        // La pagina cancelo la tecla que pedia esta orden. Las ordenes de un menu llegan tras
+        // una pulsacion del raton, que lo olvida.
+        let keys: &[u8] = match command {
+            EditCommand::Copy => b"C",
+            EditCommand::Cut => b"X",
+            EditCommand::Paste => b"V",
+            EditCommand::SelectAll => b"A",
+            EditCommand::Undo => b"Z",
+            EditCommand::Redo => b"YZ",
+            EditCommand::Delete | EditCommand::Unselect => b"",
+        };
+        if self.input.cancelled.is_some_and(|vk| keys.iter().any(|k| u16::from(*k) == vk)) {
+            self.input.cancelled = None;
+            return;
+        }
         let field = self.view.ui.focus.filter(|n| self.kind(*n).is_some_and(Kind::is_text));
         let writable = self.editing();
         let editable = self.editing_root();

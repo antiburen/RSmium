@@ -177,3 +177,70 @@ fn copiar_desde_un_oyente_manda_lo_que_el_ponga() {
     assert_eq!(writes.len(), 1);
     assert_eq!((writes[0].1.text.as_deref(), writes[0].1.html.as_deref()), (Some("propio"), Some("<i>propio</i>")));
 }
+
+/// Lo que Chrome 159 deja con `indent`.
+#[test]
+fn sangrar() {
+    let (mut w, _) = editor("");
+    check(
+        &mut w,
+        r#"
+        const q = h => '<blockquote style="margin: 0 0 0 40px; border: none; padding: 0px;">' + h + '</blockquote>';
+        const at = (html, pick) => { e.innerHTML = html; const [n, o] = pick(); sel(n, o); eq(run('indent'), true); return e.innerHTML; };
+        eq(at('abc', () => [e.firstChild, 1]), q('abc'));
+        eq(getSelection().anchorNode.parentNode.localName + getSelection().anchorOffset, 'blockquote1');
+        eq(at('<p>ab</p><p>cd</p>', () => [e.firstChild.firstChild, 1]), q('<p>ab</p>') + '<p>cd</p>');
+        run('indent'); eq(e.innerHTML, q(q('<p>ab</p>')) + '<p>cd</p>');
+        eq(at('ab<br>cd<br>ef', () => [e.childNodes[2], 1]), 'ab<br>' + q('cd') + 'ef');
+        e.innerHTML = '<p>ab</p><p>cd</p><p>e</p>';
+        getSelection().setBaseAndExtent(e.children[0].firstChild, 1, e.children[1].firstChild, 1);
+        run('indent'); eq(e.innerHTML, q('<p>ab</p><p>cd</p>') + '<p>e</p>'); eq(String(getSelection()), 'bc');
+        const li = i => () => [e.querySelectorAll('li')[i].firstChild, 1];
+        eq(at('<ul><li>a</li><li>b</li><li>c</li></ul>', li(1)), '<ul><li>a</li><ul><li>b</li></ul><li>c</li></ul>');
+        eq(at('<ul><li>a</li><li>b</li></ul>', li(0)), '<ul><ul><li>a</li></ul><li>b</li></ul>');
+        eq(at('<ul><li>a</li><ul><li>b</li></ul><li>c</li></ul>', li(2)), '<ul><li>a</li><ul><li>b</li><li>c</li></ul></ul>');
+        eq(at('', () => [e, 0]), q('<br>'));
+        inputs.length = 0; at('x', () => [e.firstChild, 0]); eq(inputs.join(), 'InputEvent:true:formatIndent:'); eq(antes, 0);
+        // Un cursor entre dos bloques no sangra nada.
+        eq(at('<p>foo</p><p>bar</p>', () => [e, 1]), '<p>foo</p><p>bar</p>');
+        // En `plaintext-only` las de formato no estan disponibles; dentro de un host con formato, si.
+        e.setAttribute('contenteditable', 'plaintext-only');
+        e.innerHTML = 'x'; sel(e.firstChild, 0);
+        for (const c of ['indent', 'outdent', 'bold', 'formatBlock', 'insertOrderedList']) {
+          eq(document.queryCommandEnabled(c), false, c); eq(run(c, 'p'), false, c);
+        }
+        eq(document.queryCommandEnabled('insertText'), true); eq(e.innerHTML, 'x');
+        e.setAttribute('contenteditable', '');
+        e.innerHTML = '<div contenteditable="plaintext-only">abc</div>';
+        sel(e.firstChild.firstChild, 0, 3); eq(run('bold'), true); eq(e.firstChild.innerHTML, '<b>abc</b>');
+        "#,
+    );
+}
+
+/// Lo que Chrome 159 deja con `outdent`, y las ordenes que no tiene.
+#[test]
+fn quitar_sangria() {
+    let (mut w, _) = editor("");
+    check(
+        &mut w,
+        r#"
+        const style = ' style="margin: 0 0 0 40px; border: none; padding: 0px;"';
+        const at = (html, pick) => { e.innerHTML = html; const [n, o] = pick(); sel(n, o); eq(run('outdent'), true); return e.innerHTML; };
+        const text = q => () => [e.querySelector(q).firstChild, 1];
+        eq(at('<blockquote' + style + '><p>ab</p><p>cd</p></blockquote>', text('p')), 'ab<br><blockquote' + style + '><p>cd</p></blockquote>');
+        eq(at('<blockquote' + style + '>ab</blockquote>', text('blockquote')), 'ab');
+        e.innerHTML = '<blockquote><p>ab</p><p>cd</p><p>e</p></blockquote>';
+        sel(e.querySelectorAll('p')[1].firstChild, 1); run('outdent');
+        eq(e.innerHTML, '<blockquote><p>ab</p></blockquote>cd<br><blockquote><p>e</p></blockquote>');
+        const li = i => () => [e.querySelectorAll('li')[i].firstChild, 1];
+        eq(at('<ul><li>a</li><ul><li>b</li></ul></ul>', li(1)), '<ul><li>a</li><li>b</li></ul>');
+        eq(at('<ul><li>a</li><li>b</li><li>c</li></ul>', li(1)), '<ul><li>a</li></ul>b<br><ul><li>c</li></ul>');
+        eq(getSelection().anchorNode.data + getSelection().anchorOffset, 'b1');
+        eq(at('<p>ab</p>', text('p')), '<p>ab</p>');
+        eq(inputs.at(-1), 'InputEvent:true:formatOutdent:');
+        for (const c of ['insertBrOnReturn', 'increaseFontSize', 'decreaseFontSize', 'heading']) {
+          eq(document.queryCommandSupported(c), false, c); eq(run(c), false, c);
+        }
+        "#,
+    );
+}

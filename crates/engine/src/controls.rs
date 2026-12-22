@@ -580,7 +580,7 @@ fn paint_edit_caret(p: &mut Painter) {
     let Some(element) = element else { return };
     let Some(st) = v.styles.style(element) else { return };
     let mut fixed = false;
-    for a in std::iter::once(element).chain(doc.ancestors(element)).take(256) {
+    for a in std::iter::successors(Some(element), |a| doc.flat_parent(*a)).take(256) {
         let Some(s) = v.styles.style(a) else { continue };
         fixed |= s.layout.position == rsm_css::values::Position::Fixed;
         let clips = s.layout.overflow_x != rsm_css::values::Overflow::Visible && doc.document_element() != Some(a);

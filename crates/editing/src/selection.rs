@@ -31,6 +31,16 @@ fn shown(doc: &Document, styles: &StyleEngine, n: NodeId) -> bool {
     parent.and_then(|p| styles.style(p)).is_some_and(|s| s.inherited.visibility == Visibility::Visible && s.layout.display != Display::None)
 }
 
+/// `n` es un `<br>` que se ve como salto de linea. El ultimo de un bloque detras de algo no
+/// anade ninguno: solo sujeta la linea.
+fn breaks(doc: &Document, styles: &StyleEngine, n: NodeId) -> bool {
+    let br = |x: NodeId| doc.element(x).is_some_and(|e| e.is_html("br"));
+    let Some(node) = doc.get(n).filter(|_| br(n)) else { return false };
+    let shown = styles.style(n).is_some_and(|s| s.inherited.visibility == Visibility::Visible)
+        && !std::iter::once(n).chain(doc.ancestors(n)).take(512).any(|a| styles.style(a).is_some_and(|s| s.layout.display == Display::None));
+    shown && (node.next_sibling().is_some() || node.prev_sibling().is_none_or(br))
+}
+
 /// El nodo siguiente a `n` y a todo lo que contiene.
 fn following(doc: &Document, mut n: NodeId) -> Option<NodeId> {
     loop {
@@ -67,10 +77,35 @@ impl Selection {
 
     pub fn ranges(&self, doc: &Document) -> Ranges {
         let mut out = Vec::new();
+        let nodes = self.nodes(doc);
+        if nodes.is_empty() {
+            return out;
+        }
+        let (a, z) = self.ordered(doc);
+        for x in nodes {
+            if let Some(t) = doc.get(x).and_then(|y| y.as_text()) {
+                let from = if x == a.node { a.position(doc).map_or(0, |p| p.offset) } else { 0 };
+                let to = if x == z.node { z.position(doc).map_or(t.len(), |p| p.offset) } else { t.len() };
+                if from < to {
+                    out.push((x, from..to));
+                }
+            }
+        }
+        out
+    }
+
+    /// Los nodos que empiezan dentro de lo seleccionado, y los de los extremos, en orden de
+    /// documento.
+    pub fn nodes(&self, doc: &Document) -> Vec<NodeId> {
+        let mut out = Vec::new();
         if self.is_empty() || !self.anchor.valid(doc) || !self.focus.valid(doc) {
             return out;
         }
         let (a, z) = self.ordered(doc);
+        // De un arbol a otro (el documento y una sombra) no hay recorrido: nada.
+        if doc.root_of(a.node) != doc.root_of(z.node) {
+            return out;
+        }
         let Some(first) = node_at(doc, a) else { return out };
         let inside = doc.get(z.node).is_some_and(|n| n.as_text().is_some());
         // El primer nodo que ya no entra.
@@ -80,13 +115,7 @@ impl Selection {
             if Some(x) == stop {
                 break;
             }
-            if let Some(t) = doc.get(x).and_then(|y| y.as_text()) {
-                let from = if x == a.node { a.position(doc).map_or(0, |p| p.offset) } else { 0 };
-                let to = if x == z.node { z.position(doc).map_or(t.len(), |p| p.offset) } else { t.len() };
-                if from < to {
-                    out.push((x, from..to));
-                }
-            }
+            out.push(x);
             n = doc.get(x).and_then(|y| y.first_child()).or_else(|| following(doc, x));
         }
         out
@@ -96,11 +125,25 @@ impl Selection {
     pub fn text(&self, doc: &Document, styles: &StyleEngine) -> String {
         let mut out = String::new();
         let mut block = None;
-        for (n, r) in self.ranges(doc) {
-            let Some(t) = doc.get(n).and_then(|x| x.as_text()).and_then(|t| t.get(r)) else { continue };
+        let ranges = self.ranges(doc);
+        let mut ranges = ranges.iter().peekable();
+        // Los nodos de texto van con su trozo; los `<br>` de en medio, como salto de linea.
+        for n in self.nodes(doc) {
+            if breaks(doc, styles, n) && out.len() < MAX_COPY {
+                if block_of(doc, styles, n) != block && block.is_some() && !out.ends_with('\n') {
+                    out.push('\n');
+                }
+                block = block_of(doc, styles, n);
+                out.push('\n');
+                continue;
+            }
+            let Some((_, r)) = ranges.next_if(|(x, _)| *x == n) else { continue };
+            let Some(t) = doc.get(n).and_then(|x| x.as_text()).and_then(|t| t.get(r.clone())) else { continue };
             let parent = doc.get(n).and_then(|x| x.parent());
             let Some(st) = parent.and_then(|p| styles.style(p)) else { continue };
-            if st.misc.user_select == UserSelect::None || out.len() + t.len() > MAX_COPY {
+            // Como Chrome, lo que no se ve no se copia.
+            let gone = doc.ancestors(n).take(512).any(|a| styles.style(a).is_some_and(|s| s.layout.display == Display::None));
+            if gone || st.inherited.visibility != Visibility::Visible || st.misc.user_select == UserSelect::None || out.len() + t.len() > MAX_COPY {
                 continue;
             }
             let b = block_of(doc, styles, n);

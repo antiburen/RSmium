@@ -28,7 +28,8 @@ fn editable(doc: &Document, n: NodeId, design: bool) -> bool {
             return false;
         }
     }
-    design
+    // Como Chrome, `designMode` no entra en las sombras.
+    design && !doc.is_shadow_root(doc.root_of(n))
 }
 
 /// Caracter que forma parte de una palabra para la doble pulsacion.
@@ -128,7 +129,7 @@ impl Doc {
     /// El cursor queda fuera de un contenedor con desplazamiento propio.
     fn clipped(&self, n: NodeId, top: f32, bottom: f32) -> bool {
         let doc = self.dom.doc();
-        std::iter::once(n).chain(doc.ancestors(n)).take(MAX_DEPTH).any(|a| {
+        std::iter::successors(Some(n), |a| doc.flat_parent(*a)).take(MAX_DEPTH).any(|a| {
             let m = self.view.layout.scroll_metrics(a);
             m.max_top > 0.0 && self.view.layout.bounding_client_rect(a).is_some_and(|b| top < b.y || bottom > b.bottom())
         })

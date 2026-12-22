@@ -50,6 +50,7 @@ Point:: fn text(doc: &Document, node: NodeId, byte: usize) -> Self
 Point:: fn valid(self, doc: &Document) -> bool
 Selection:: fn caret(p: Point) -> Self
 Selection:: fn is_empty(&self) -> bool
+Selection:: fn nodes(&self, doc: &Document) -> Vec<NodeId>
 Selection:: fn ordered(&self, doc: &Document) -> (Point, Point)
 Selection:: fn ranges(&self, doc: &Document) -> Ranges
 Selection:: fn text(&self, doc: &Document, styles: &StyleEngine) -> String

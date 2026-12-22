@@ -225,23 +225,27 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
   `text/html` e `image/png`, y los eventos `copy`, `cut` y `paste` de Copiar, Cortar y Pegar y de `execCommand`. Leer
   pregunta al usuario; escribir pide una pulsación de los últimos 5 s. Faltan: formatos `web ` (se rechazan), más de un
   `ClipboardItem` por escritura, `read({unsanitized})`, `onclipboardchange` y SVG. Copiar una selección de la página con el
-  teclado escribe solo texto, no HTML. Una escritura cuyos datos tardan más de 5 s en resolverse falla.
+  teclado escribe texto y HTML (etiquetas de formato y enlaces, sin estilos calculados; el texto oculto no se copia);
+  `execCommand('copy')` escribe solo texto. La página recibe `keydown`/`keyup` de Ctrl+C, X, V, A, Z e Y y puede
+  cancelarlos; los atajos del navegador no le llegan. Una escritura cuyos datos tardan más de 5 s en resolverse falla.
 - `execCommand` y `queryCommand*`: `copy`, `cut`, `selectAll`, `unselect`, `delete`, `forwardDelete`, `insertText`,
   `insertHTML`, `insertImage`, `insertLineBreak`, `insertParagraph`, `insertHorizontalRule`, `insertOrderedList`,
   `insertUnorderedList`, `formatBlock`, `bold`, `italic`, `underline`, `strikeThrough`, `superscript`, `subscript`,
-  `createLink`, `unlink`, `removeFormat`, `foreColor`, `backColor`, `hiliteColor`, `fontName`, `fontSize`, `justify*`,
+  `createLink`, `unlink`, `removeFormat`, `indent`, `outdent`, `foreColor`, `backColor`, `hiliteColor`, `fontName`, `fontSize`, `justify*`,
   `styleWithCSS`, `useCSS` y `defaultParagraphSeparator`. Los resultados siguen a Chrome en los casos corrientes, no en
   todos los del conjunto `editing` de web-platform-tests. `undo` y `redo` deshacen en los `contenteditable` lo que hizo
   el usuario o `execCommand`, no lo que un script cambió en el DOM ni lo escrito con `execCommand` en un campo de texto.
-  No están `paste` (devuelve `false`), `indent`, `outdent`, `heading`, `increaseFontSize`, `decreaseFontSize`,
+  No está `paste` (devuelve `false`). Como en Chrome, no existen `heading`, `increaseFontSize`, `decreaseFontSize`,
   `insertBrOnReturn`, `insertButton` y demás controles.
 - Escribir en `contenteditable` y `designMode` (también `plaintext-only`): texto, Intro, Mayús+Intro, borrar (con Ctrl,
   la palabra), deshacer y rehacer, Ctrl+B/I/U, composición con IME y pegar y cortar (el HTML pegado se limpia de lo que
   se ejecuta), con `beforeinput`/`input`, `inputType` y `getTargetRanges()` como Chrome. La selección de `getSelection()`
   es la que se ve: cursor, ratón y flechas, con `selectionchange` y `selectstart`; en los campos de texto va al paso de
-  `selectionStart`/`selectionEnd`. No está: arrastrar el texto seleccionado; escribir con JavaScript desactivado; el texto
-  bidireccional (el cursor va en orden lógico) y los editables dentro de un árbol de sombra; el cursor no sigue las
-  transformaciones CSS. El deshacer propio es uno por documento y guarda 100 pasos.
+  `selectionStart`/`selectionEnd`. También dentro de un árbol de sombra: ahí la selección del documento enseña los nodos
+  de dentro (Chrome los esconde en `document.getSelection()` tras el anfitrión) y `shadowRoot.getSelection()` devuelve esa
+  misma selección; `getComposedRanges` no está. No está: arrastrar el texto seleccionado; escribir con JavaScript
+  desactivado; el texto bidireccional (el cursor va en orden lógico); en texto girado o inclinado el cursor se pinta
+  vertical (con `translate` y `scale`, cursor y pulsación van donde se ve). El deshacer propio es uno por documento y guarda 100 pasos.
 - Documento y globales de otras ventanas (ver Marcos, en rsmium); `document.write` fuera del análisis.
 - Interfaces de SVG: existen las de cada elemento (`SVGPathElement`, `SVGRectElement`, `SVGTextElement`...), con su
   herencia. De sus miembros propios están `getBBox` (sin el texto, que da caja vacía, ni `use` o `<image>`),

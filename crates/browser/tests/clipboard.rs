@@ -227,6 +227,68 @@ fn typing_in_an_editable_through_the_browser() {
     assert!(clip[0].starts_with("Some(\"hola\\nmundo\")"), "{clip:?}");
 }
 
+/// Dos ordenes de Copiar o Cortar seguidas, sin esperar a que el renderer conteste a la primera,
+/// llegan las dos al portapapeles; otra orden entre medias tampoco anula la que esta en camino.
+#[test]
+fn copies_in_a_row_all_reach_the_clipboard() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let port = server(EDITOR.to_string());
+    let see = |n: u32| format!("js ver('v{n}')\nesperar_titulo v{n} 120\nportapapeles_ver clip.txt\nportapapeles viejo\n");
+    let script = format!(
+        "navegar http://127.0.0.1:{port}/\nesperar_carga\nesperar_titulo listo 120\nclic 100 100\n\
+         teclear hola\ntecla ctrl+a\ntecla ctrl+c\ntecla ctrl+c\n{}\
+         tecla ctrl+c\ntecla ctrl+a\n{}\
+         tecla ctrl+c\ntecla ctrl+x\n{}salir\n",
+        see(1),
+        see(2),
+        see(3),
+    );
+    let (_, clip, log) = run("dos-copias", &script);
+    assert_eq!(clip.len(), 3, "{clip:?}");
+    assert!(clip.iter().all(|c| c.starts_with("Some(\"hola\")")), "{clip:?} registro: {log}");
+}
+
+/// Un editable que anota las teclas con Ctrl que ve y cancela las que diga la prueba.
+const SHORTCUTS: &str = r#"<!doctype html><meta charset=utf-8><title>cargando</title><body style="margin:0">
+<div id=h contenteditable style="height:600px">hola</div>
+<script>
+const seen = [];
+let cancel = '';
+addEventListener('keydown', e => { if (e.ctrlKey && e.key !== 'Control') { seen.push(e.key); if (cancel.includes(e.key)) e.preventDefault(); } });
+addEventListener('keyup', e => { if (e.ctrlKey && e.key !== 'Control') seen.push('^' + e.key); });
+window.block = k => { cancel = k; };
+window.ver = n => document.title = n + ' ' + seen.splice(0).join() + ' [' + h.textContent + ']';
+document.title = 'listo';
+</script>"#;
+
+/// Como en Chrome, la pagina ve `keydown` y `keyup` de Ctrl+A, C, X, V y Z, y cancelar el
+/// `keydown` deja la orden sin hacer.
+#[test]
+fn a_page_sees_and_cancels_the_editing_shortcuts() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let port = server(SHORTCUTS.to_string());
+    let see = |n: u32| format!("js ver('v{n}')\nesperar_titulo v{n} 120\ntitulo titulos.txt\nportapapeles_ver clip.txt\n");
+    let script = format!(
+        "navegar http://127.0.0.1:{port}/\nesperar_carga\nesperar_titulo listo 120\nclic 100 100\n\
+         portapapeles previo\njs block('acxv')\nesperar_titulo bacxv 120\ntecla ctrl+a\ntecla ctrl+c\ntecla ctrl+x\ntecla ctrl+v\n{}\
+         js block('')\nesperar_titulo b 120\ntecla ctrl+a\ntecla ctrl+x\n{}tecla ctrl+z\n{}\
+         js block('z')\nesperar_titulo bz 120\ntecla ctrl+a\ntecla ctrl+x\ntecla ctrl+z\n{}salir\n",
+        see(1),
+        see(2),
+        see(3),
+        see(4),
+    );
+    let (titles, clip, log) = run("atajos", &script);
+    let want = ["v1 a,^a,c,^c,x,^x,v,^v [hola]", "v2 a,^a,x,^x []", "v3 z,^z [hola]", "v4 a,^a,x,^x,z,^z []"];
+    assert_eq!(titles, want.map(String::from), "registro: {log}");
+    let texts: Vec<&str> = clip.iter().map(|c| c.split(' ').next().unwrap_or("")).collect();
+    assert_eq!(texts, ["Some(\"previo\")", "Some(\"hola\")", "Some(\"hola\")", "Some(\"hola\")"], "{clip:?}");
+}
+
 fn fonts() -> Arc<FontShare> {
     static F: OnceLock<Arc<FontShare>> = OnceLock::new();
     F.get_or_init(|| Arc::new(FontShare::system())).clone()
