@@ -71,12 +71,18 @@ los que fallan por la red se pueden reintentar. Límites por página: 10 000 mó
 128 MiB en total. No admiten CSS (`type: "css"`) y la CSP no se vuelve a comprobar tras una redirección.
 
 Workers dedicados (`new Worker(url, {type, name, credentials})`, clásicos y de módulo, desde URL del mismo origen,
-`blob:` y `data:`): cada uno con su `Runtime`, su hilo (4 MiB de pila, comprobado en el sandbox real), su bucle de eventos,
-64 MiB de heap y 60 s por tarea. Dentro hay `self`, `WorkerGlobalScope`, `WorkerNavigator` (los mismos valores genéricos
+`blob:` y `data:`; el script principal se pide en modo `same-origin`, asi que no sigue una redirección a otro origen,
+y un worker `data:` nunca está aislado): cada uno con su `Runtime`, su hilo (4 MiB de pila, comprobado en el sandbox real), su bucle de eventos,
+64 MiB de heap y sin tope de tiempo por tarea, como Chrome (no bloquea la página; lo paran `terminate()`, el GC y que
+la página se cierre o navegue, también en un bucle de WebAssembly). Chrome tampoco lo pone a los `SharedWorker`; a los
+service workers sí (los para tras unos minutos con un evento sin acabar): aquí ninguno de los dos existe. Dentro hay `self`, `WorkerGlobalScope`, `WorkerNavigator` (los mismos valores genéricos
 que la ventana, con `mediaCapabilities`), `WorkerLocation`, `importScripts`, `fetch`, XHR, temporizadores, `crypto`, `performance`, `Blob`, `URL`,
 `TextEncoder`... (las mismas clases de la ventana, sin las del documento). Toda su red pasa por el `Host` de la página.
 Mensajes con clonado estructurado entre hilos y transferencia de `ArrayBuffer` (sin copia) y `MessagePort` (también entre
-dos workers); errores sin capturar llegan al `Worker` como `ErrorEvent`; `terminate()` corta también un bucle infinito o
+dos workers); `WebAssembly.Module` y, con `crossOriginIsolated`, `SharedArrayBuffer` y `WebAssembly.Memory` compartida
+viajan a los workers dedicados de la página (la misma memoria, sin copia) y a `structuredClone`; fuera del grupo de
+agentes (otra ventana de otro proceso, IndexedDB, `history.pushState`) dan `DataCloneError`; `Atomics.wait` solo en los
+workers; errores sin capturar llegan al `Worker` como `ErrorEvent`; `terminate()` corta también un bucle infinito o
 una espera de red (y aborta sus peticiones); CSP `worker-src` (con `child-src`, `script-src` y `default-src` de respaldo).
 Límites por página: 16 workers vivos y 1 GiB de heap entre todos (los que pasan del límite reciben `error`); colas de
 mensajes de 64 MiB o 65 536 mensajes por sentido (el worker espera; la página descarta con aviso). Medido: 8 workers

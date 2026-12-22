@@ -102,6 +102,7 @@ fn samples_to_renderer() -> Vec<ToRenderer> {
             history_length: 3,
             time_origin_ms: 1_700_000_000_000,
             notifications: Some(true),
+            cross_origin_isolated: true,
         },
         ToRenderer::FrameContext {
             page: 4,
@@ -229,6 +230,7 @@ fn samples_to_browser() -> Vec<ToBrowser> {
             referrer_policy: ReferrerPolicy::NoReferrer,
             replace: false,
             look: FrameLook { no_scrollbars: true, margin: (None, Some(7)) },
+            allow: "cross-origin-isolated".into(),
         },
         ToBrowser::FrameDetach { page: 1, doc: 2, frame: 3 },
         ToBrowser::FramePlacements {
@@ -499,8 +501,10 @@ fn frame_messages_are_bounded() {
         referrer_policy: ReferrerPolicy::Default,
         replace: false,
         look: FrameLook::default(),
+        allow: if sandbox == 7 { "a".repeat(limits::MAX_FRAME_ALLOW + 1) } else { String::new() },
     };
     assert!(nav("ok", 0).validate().is_ok());
+    assert!(nav("ok", 7).validate().is_err());
     assert!(nav(&"n".repeat(limits::MAX_FRAME_NAME + 1), 0).validate().is_err());
     assert!(nav("ok", sandbox::ALL + 1).validate().is_err());
     let margin = |m: Option<u32>| ToBrowser::FrameNavigate {
@@ -514,6 +518,7 @@ fn frame_messages_are_bounded() {
         referrer_policy: ReferrerPolicy::Default,
         replace: false,
         look: FrameLook { margin: (m, m), ..FrameLook::default() },
+        allow: String::new(),
     };
     assert!(margin(Some(limits::MAX_FRAME_MARGIN)).validate().is_ok());
     assert!(margin(Some(limits::MAX_FRAME_MARGIN + 1)).validate().is_err());

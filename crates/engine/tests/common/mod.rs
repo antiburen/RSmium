@@ -453,6 +453,7 @@ impl Test {
             // Como en el renderer: el presupuesto cuenta CPU del hilo (regla 9).
             budget_clock: Some(|| rsm_sys::process::current_thread_cpu_time().ok()),
             time_origin_ms: 1_700_000_000_000.0,
+            cross_origin_isolated: false,
             budget: Default::default(),
             canvas_noise: true,
             pdf_viewer: true,

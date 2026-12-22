@@ -10,6 +10,7 @@ license.workspace = true
 rsm-js-base.workspace = true
 rsm-js-syntax.workspace = true
 rsm-js-compiler.workspace = true
+rsm-shmem.workspace = true
 
 [dev-dependencies]
 # Solo para medir el presupuesto de las pruebas con el tiempo de CPU del hilo.

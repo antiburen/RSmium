@@ -222,7 +222,7 @@ fn construct(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let silent = dict_bool(cx, rt, opts, "silent", false)?;
     let require = dict_bool(cx, rt, opts, "requireInteraction", false)?;
     let data = dict_get(cx, rt, opts, "data")?;
-    let data = if data.is_undefined() || data.is_null() { Value::NULL } else { rsm_webapi_core::eventloop::structured_clone(cx, rt, data, Value::UNDEFINED)? };
+    let data = if data.is_undefined() || data.is_null() { Value::NULL } else { rsm_webapi_core::eventloop::structured_clone_for_storage(cx, rt, data)? };
     if silent && !vibrate.is_empty() {
         return Err(cx.type_error(rt, "Failed to construct 'Notification': Silent notifications must not specify vibration patterns."));
     }

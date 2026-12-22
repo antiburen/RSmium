@@ -442,8 +442,9 @@ impl EngineHost for PageCtx {
         self.out.push(ToBrowser::Reload { page: self.id, doc: self.doc });
     }
     fn frame_navigate(&mut self, frame: u32, req: engine::FrameNavigation) {
-        let engine::FrameNavigation { url, srcdoc, name, sandbox, referrer_policy, replace, look } = req;
-        self.out.push(ToBrowser::FrameNavigate { page: self.id, doc: self.doc, frame, url, srcdoc, name, sandbox, referrer_policy, replace, look });
+        let engine::FrameNavigation { url, srcdoc, name, sandbox, referrer_policy, replace, look, allow } = req;
+        let m = ToBrowser::FrameNavigate { page: self.id, doc: self.doc, frame, url, srcdoc, name, sandbox, referrer_policy, replace, look, allow };
+        self.out.push(m);
     }
     fn frame_detach(&mut self, frame: u32) {
         self.out.push(ToBrowser::FrameDetach { page: self.id, doc: self.doc, frame });
@@ -844,9 +845,34 @@ impl Process {
             T::Locks { doc, ctx, event, .. } if doc == h.doc => e.coord_event(h, ctx, page::lock_event(event)),
             T::FrameRendered { rendered, .. } => e.set_rendered(h, rendered),
             T::AutofillFill { doc, field, values, .. } if doc == h.doc => e.autofill(h, field, &values),
-            T::ScriptContext { doc, enabled, cookies_allowed, cookies, local, visited, referrer, history_length, time_origin_ms, notifications, .. } => {
-                let ctx = ScriptContext { doc, enabled, cookies_allowed, cookies, local, visited, referrer, history_length, time_origin_ms, notifications };
-                e.script_context(h, ctx);
+            T::ScriptContext {
+                doc,
+                enabled,
+                cookies_allowed,
+                cookies,
+                local,
+                visited,
+                referrer,
+                history_length,
+                time_origin_ms,
+                notifications,
+                cross_origin_isolated,
+                ..
+            } => {
+                let c = ScriptContext {
+                    doc,
+                    enabled,
+                    cookies_allowed,
+                    cookies,
+                    local,
+                    visited,
+                    referrer,
+                    history_length,
+                    time_origin_ms,
+                    notifications,
+                    cross_origin_isolated,
+                };
+                e.script_context(h, c);
             }
             _ => {}
         }
@@ -1081,6 +1107,7 @@ mod tests {
                 history_length: 1,
                 time_origin_ms: 0,
                 notifications: None,
+                cross_origin_isolated: false,
             },
         );
         if framed {

@@ -7,6 +7,7 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+rsm-shmem.workspace = true
 
 [features]
 # Cuenta las instrucciones internas ejecutadas por clase (`Store::profile`); solo para medir.

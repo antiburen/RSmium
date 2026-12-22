@@ -1393,11 +1393,11 @@ impl App {
         if park {
             self.park_current(w, t);
         }
-        // Renderer del sitio de la URL final; un PDF, en el del visor.
+        // Renderer del sitio de la URL final; un PDF, en el del visor (sin scripts: nunca aislado).
         let key = if crate::host::broker::is_pdf_mime(head.headers.get("content-type").unwrap_or("")) {
             SiteKey::for_pdf(&head.url, &rsm_url::Site::from_url(&head.url), incog)
         } else {
-            SiteKey::for_url(&head.url, incog)
+            SiteKey::for_document(&head.url, &head.headers, incog)
         };
         let host = head.url.host_str().unwrap_or("").to_string();
         let zoom = self.s.profile.settings.zoom_for(&host);

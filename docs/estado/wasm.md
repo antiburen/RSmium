@@ -32,15 +32,22 @@
 - Limites de ejecucion: 50 000 marcos, 64 MiB de pila de valores, 256 activaciones anidadas
   anfitrion-WebAssembly; marcos de hasta 65 535 ranuras (una funcion mayor no compila).
 - SIMD contra la traduccion de antes (`src/simd_fuzz.rs`, prueba dentro del crate): 600 modulos al azar con
-  semilla fija (todas las operaciones v128 no relajadas, cargas y almacenes de carril, memoria de 64 bits y
-  segunda memoria, direcciones fuera de rango) comparan resultado, trampa y memoria con la traduccion que
-  copia los operandos y lo pasa todo por `simd::exec`.
-- Fusiones del traductor contra la misma funcion sin fusiones: `tests/exec.rs` genera 500 modulos al azar
+  semilla fija (todas las operaciones v128 y las de relaxed SIMD, constantes de borde de f32 y f64, v128
+  como resultado de `block`, `if` y `loop`, como argumento de llamada y en `select`, cargas y almacenes de
+  carril, memoria de 64 bits y segunda memoria, direcciones fuera de rango) comparan resultado, trampa y
+  memoria con la traduccion que copia los operandos y lo pasa todo por `simd::exec`. Lo que comparten las
+  dos traducciones (las funciones de carriles) lo fijan resultados conocidos (`simd_known_results`:
+  redondeo de `q15mulr`, `any_true`, `swizzle` con el indice 15) y la suite de la especificacion.
+- Fusiones del traductor contra la misma funcion sin fusiones: `tests/fusions.rs` genera 500 modulos al azar
   con semilla fija (bloques con salidas tempranas, bucles con contador, cargas con direcciones compuestas,
   valor absoluto, copia y suma, indices leidos de tablas) y compara resultado, trampa y memoria con la
   misma funcion con un `block end` vacio entre cada dos instrucciones (cada fin de bloque es una etiqueta y
-  corta las fusiones que miran atras). Las comprobaciones de etiqueta y de ranura de las fusiones
-  (mutantes) las detecta esta prueba sola.
+  corta las fusiones que miran atras). Otros 500 con coma flotante (`f32` y `f64`: productos con sumas y
+  restas a uno u otro lado, acumuladores en locales, infinitos, NaN, cero negativo) y copias de memoria de
+  4 y 8 bytes; de un NaN se compara que lo sea, no su carga util, que la especificacion deja libre. Las
+  comprobaciones de etiqueta y de ranura de las fusiones (mutantes) las detecta esta prueba sola; que los
+  productos fundidos redondean cada paso (no son `fma`) lo fija una prueba aparte con valores en los que
+  `fma` daria otro resultado.
 - Suite oficial (`WebAssembly/spec`, commit de `pruebas/suites.txt`) con lector propio de `.wast`/WAT:
   `test/core` 64 161 de 64 161 asertos (GC incluido) y `test/legacy` 164 de 164.
 - Rendimiento (minimo de 5 ejecuciones; `--features perfil` cuenta las instrucciones internas ejecutadas):
@@ -115,12 +122,73 @@
     de los `shuffle` ejecutados) y las hace con desplazamientos y carriles en vez de byte a byte: WebP
     pasa de 5,2 s a 4,6 s de CPU (-10 %), mismo resultado; MozJPEG igual. Las constantes v128 dentro de
     bucles no se sacaron fuera: son el 2 % de las instrucciones de WebP y de las mas baratas.
+  - Distancia a Chrome con SIMD en el despacho principal y los patrones de `shuffle` (2026-12-21, segunda
+    medida; maquina al 60-100 % por otras compilaciones, cada carga en los dos navegadores una detras de otra:
+    valen las proporciones):
+
+    | Carga | RSmium | Chrome | Veces | Antes |
+    |---|---|---|---|---|
+    | Squoosh MozJPEG, captura de 1,6 MB | 3,8 s | 0,41 s | ~9 | ~6 |
+    | Squoosh WebP (SIMD), la misma, dos calidades | 8,8 y 7,4 s | 0,47 y 0,26 s | 19-28 | 45-100 (10 con la maquina al 100 %) |
+    | Squoosh AVIF, la misma | 54,7 s (la primera; la segunda la cortaba el tope de 60 s por tarea de worker, ya quitado) | 4,4 y 7,7 s | ~7-12 | no acababa en 120 s |
+    | Squoosh OxiPNG niveles 2 y 3 | 18,7 y 59,5 s | 5,5 y 3,9 s | 3,4-15 | ~14 |
+    | Rapier 3D, 1000 cajas, 200 pasos | 12,9 s | 0,89-1,04 s | ~13 | ~12 |
+    | Draco, 10 decodificaciones | 642 ms | 87 ms | ~7,4 | ~12,5 |
+    | Draco: compilar el modulo de 286 KB | 25 ms | 2,4 ms | ~10 | ~12 |
+
+    Lo que queda: el codigo escalar sigue a 7-13 veces (Rapier, MozJPEG, Draco), el limite del interprete sin generar
+    codigo; WebP baja pero sigue lejos (sobre todo escalar y `shuffle` sin `pshufb`); AVIF y OxiPNG comparan un hilo
+    contra los varios de Chrome, que en squoosh.app usa la version con hilos (`SharedArrayBuffer`, fase 2 del
+    aislamiento). Un AVIF de mas de 60 s lo mataba el tope por tarea de los workers, que ya no existe (Chrome no lo pone).
+  - Rapier, fusiones de coma flotante, de copias y de bucles enteros (2026-12-22). El perfil de los 200 pasos
+    (en tareas sueltas para no chocar con el tope por tarea de la pagina) es casi todo coma flotante:
+    productos seguidos de una suma o resta. El traductor funde `x * y +- z` y `z - x * y` (`f32` y `f64`) y
+    `x * y +- z * w` (`f32`) en una instruccion que redondea cada paso como sin fundir, y una carga de 4 u 8
+    bytes cuyo valor solo lee el almacenamiento siguiente en una copia de memoria a memoria (el `memcpy` por
+    palabras de compiler-builtins y las copias de campos). Con eso, el 30 % de lo ejecutado resulto ser un
+    `sqrtf` por software de `libm` (raiz bit a bit, unas 265 instrucciones internas por llamada; Chrome
+    ejecuta el mismo codigo). No se reconoce la funcion: se funden las formas genericas de su bucle,
+    `(a - b) << k` y una comparacion i32 con el `select` que lee su resultado (que sigue escribiendo la
+    condicion si va a una local), y el bucle de relleno por palabras (`memset`: almacenamiento por el
+    puntero, `p += 4` y comparacion en una instruccion). Instrucciones internas de los 200 pasos: 6,09 G a
+    4,99 G (-18 %), mismo resultado. Tiempo, 5 pares alternados: minimo 8,6 a 6,2 s, mediana 8,7 a 6,8 s
+    (-25 %; con la maquina menos cargada que en la tabla de arriba). Lo que queda: cargas `f32` con su
+    direccion (`base + k` en una local y la carga, 5,6 % de los pares), pares de cargas de la misma base
+    (3,1 %) y el resto repartido en fusiones de un 2-3 % cada una.
   - Squoosh elige la version: WebP con SIMD si `WebAssembly.validate` acepta SIMD (aqui si); AVIF y OxiPNG
     no tienen version SIMD, sino una con hilos que Chrome usa en squoosh.app (aislamiento de origen cruzado,
-    `SharedArrayBuffer`) y RSmium todavia no (`crossOriginIsolated` es `false`, no hay `SharedArrayBuffer`).
-    Por eso AVIF (> 40 veces) y OxiPNG (~14) comparan un hilo contra varios: falta COOP/COEP y
-    `SharedArrayBuffer` en el navegador, no el interprete.
+    `SharedArrayBuffer`). Estas medidas son de antes de los hilos: AVIF (> 40 veces) y OxiPNG (~14)
+    comparan un hilo contra varios. Ya hay memoria compartida y atomicos (abajo); falta medir esas versiones.
+    El bucle de despacho se instancia una vez por clase de memoria 0 (propia o compartida), con las mismas
+    instrucciones rapidas y fusionadas en las dos: en rsm-codec compilado a WebAssembly (inflate y CRC32) la
+    memoria compartida cuesta 1,13 veces la propia (2,5 cuando iba por `MemOp`); la propia no cambia (0,99).
 
+- Hilos (propuesta *threads*): memorias `shared` (en `rsm-shmem`: trozos de 64 KiB que se reservan al crecer;
+  la memoria, su tabla de trozos y los trozos se cobran al presupuesto del proceso, tambien las memorias
+  vacias, mientras viva algun almacen o buffer que la vea; `memory.grow` de varios hilos se suma sin
+  perderse), todos los
+  atomicos del prefijo 0xfe (cargas, almacenamientos, `rmw`, `cmpxchg`, `wait`/`notify` y `atomic.fence`, con
+  alineacion natural obligada) y `memory.atomic.wait` interrumpible (la terminacion de un worker lo corta;
+  en el hilo principal de una pagina, trampa como en Chrome). Suite `wasm-threads` (`test/core/threads`
+  del repositorio de la propuesta, con hilos de verdad en el ejecutor de `.wast`): 456/456. En el navegador,
+  la memoria compartida solo con `crossOriginIsolated`: si no, un modulo que la define o importa no compila
+  (`validate` da `false`) y `Memory({shared: true})` (que exige `maximum`) da una memoria normal. Aqui es mas estricto que Chrome,
+  que sin aislamiento oculta el global `SharedArrayBuffer` pero compila esos modulos y da un
+  `SharedArrayBuffer` como `buffer`. Las atomicas sobre una memoria propia no necesitan aislamiento.
+- Clonado y mensajes (el grupo de agentes aqui es la ventana y sus workers dedicados): un `Module` sin
+  memoria compartida va a `structuredClone`, a la propia ventana y a los workers este o no aislada; una
+  `Memory` compartida, un `SharedArrayBuffer` y un `Module` que usa memoria compartida, solo aislada.
+- Un worker `data:` nunca esta aislado (HTML, "run a worker"): sin `SharedArrayBuffer`, y lo compartido que
+  le llega da `messageerror`. Chrome 159 y la norma se lo entregan (al recibir solo exigen el mismo grupo
+  de agentes); aqui somos mas estrictos.
+- Vistas sobre un `SharedArrayBuffer` en las API, segun su Web IDL. Con `[AllowShared]` se copian o escriben
+  sus bytes: `TextDecoder`, `TextDecoderStream`, `TextEncoder.encodeInto`, todo WebGL y las claves de
+  IndexedDB. Sin el, `TypeError`: `Blob`/`File`, cuerpos de `fetch`/`Request`/`Response`/XHR,
+  `WebSocket.send`, `sendBeacon`, `crypto.getRandomValues`, WebCrypto, `ImageData`,
+  `SourceBuffer.appendBuffer`, las vistas de WebAudio (`copyToChannel`, `copyFromChannel`, el analizador,
+  `getFrequencyResponse`, `WaveShaperNode.curve`) y `WebAssembly.validate`/`Module`/`compile`/`instantiate`. Chrome 159 se aparta
+  del Web IDL en esto: rechaza la memoria compartida en `TextDecoder` y `encodeInto`, y la admite en los
+  cuerpos de `Request`/`Response` y en las vistas que compila WebAssembly. No hay WebCodecs.
 - API JS (`rsm-webapi-wasm`, area de la API web, en ventanas y workers): `Module`, `Instance`, `Memory`,
   `Table`, `Global`, `Tag`, `Exception`, `JSTag`, `compile`, `instantiate`, `validate`, `compileStreaming` e
   `instantiateStreaming` (exigen `Content-Type: application/wasm`, respuesta CORS legible y estado correcto),
@@ -141,7 +209,12 @@
   las excepciones de JS cruzan WebAssembly y vuelven intactas.
 
 ## Pendiente
-- `Module` por `postMessage`: de momento siempre `DataCloneError` (deberia poder dentro del agent cluster).
+- Marcos del mismo origen: por la norma comparten grupo de agentes y podrian pasarse un `Module` o un
+  `SharedArrayBuffer`; aqui cada documento tiene su runtime y los mensajes entre ellos van en bytes por el
+  navegador, asi que quien envia recibe `DataCloneError`. Entre origenes distintos nunca se comparte memoria
+  (con `crossOriginIsolated` el grupo de agentes es por origen), pero la norma entrega `messageerror` a quien
+  recibe en vez de fallar al enviar. Un `Module` a una ventana de otro origen del mismo sitio sin aislar
+  tampoco viaja.
 - Compilacion asincrona en otro hilo (ahora en una microtarea del hilo que la pide) y limite de 8 MB de la
   compilacion sincrona en el hilo principal.
 - Realms distintos del mismo proceso (iframes del mismo sitio) tienen almacenes separados: un objeto de
@@ -152,6 +225,5 @@
   operaciones de GC pasan por el camino lento del interprete (fuera del bucle caliente).
 - `Sec-Fetch-Dest` de `<link rel=preload as=audio|track>`: el destino `Media` del protocolo, rsm-net y rsm-host
   sale siempre como `video` (la CSP ya los juzga bien por `media-src`); faltan variantes `audio` y `track`.
-- Hilos (`shared` y atomicos, prefijo 0xfe): se rechazan los atomicos como opcode ilegal.
 - Los `exnref` y las excepciones creadas viven hasta que se libera el almacen (sin recoleccion propia).
 - `module quote` con texto mal formado (pruebas del formato de texto) no se cuenta: no es parte del navegador.

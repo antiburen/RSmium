@@ -138,6 +138,7 @@ renderer::engine: FrameContext.name: String
 renderer::engine: FrameContext.origin: String
 renderer::engine: FrameContext.sandbox: u32
 renderer::engine: FrameContext.tab: PageId
+renderer::engine: FrameNavigation.allow: String
 renderer::engine: FrameNavigation.look: rsm_protocol::FrameLook
 renderer::engine: FrameNavigation.name: String
 renderer::engine: FrameNavigation.referrer_policy: ReferrerPolicy
@@ -198,6 +199,7 @@ renderer::engine: PageEngine: fn wheel_seen(&mut self, host: &mut dyn EngineHost
 renderer::engine: PageEngine: fn ws_notice(&mut self, host: &mut dyn EngineHost, socket: u32, notice: rsm_engine::host::WsNotice)
 renderer::engine: ScriptContext.cookies: String
 renderer::engine: ScriptContext.cookies_allowed: bool
+renderer::engine: ScriptContext.cross_origin_isolated: bool
 renderer::engine: ScriptContext.doc: DocumentId
 renderer::engine: ScriptContext.enabled: bool
 renderer::engine: ScriptContext.history_length: u32

@@ -22,6 +22,7 @@ mod h1;
 mod h2;
 pub mod headers;
 pub mod hsts;
+pub mod isolation;
 pub mod orb;
 mod policy;
 mod pool;

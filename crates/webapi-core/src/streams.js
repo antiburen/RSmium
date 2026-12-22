@@ -273,7 +273,9 @@
       const dec = new g.TextDecoder(label, options);
       const t = new TransformStream({
         transform(chunk, c) {
-          if (!ArrayBuffer.isView(chunk) && !(chunk instanceof ArrayBuffer)) throw new TE('The provided value is not of type \'(ArrayBuffer or ArrayBufferView)\'');
+          // `AllowSharedBufferSource`: tambien un SharedArrayBuffer. Lo demas lo rechaza `decode`,
+          // que solo da por buena la ausencia de datos.
+          if (chunk === undefined) throw new TE('The provided value is not of type \'(ArrayBuffer or ArrayBufferView)\'');
           const s = dec.decode(chunk, { stream: true });
           if (s) c.enqueue(s);
         },

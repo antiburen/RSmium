@@ -685,6 +685,7 @@ impl e::Host for Bridge<'_> {
                 referrer_policy: policy,
                 replace: r.replace,
                 look: p::FrameLook { no_scrollbars: r.no_scrollbars, margin: r.margin },
+                allow: r.allow,
             },
         );
     }
@@ -1098,6 +1099,7 @@ impl PageEngine for Engine {
                         // Regla 9: el presupuesto de una tarea cuenta CPU del hilo, no reloj de pared.
                         budget_clock: Some(|| rsm_sys::process::current_thread_cpu_time().ok()),
                         time_origin_ms: c.time_origin_ms as f64,
+                        cross_origin_isolated: c.cross_origin_isolated,
                         time_zone: self.environment.time_zone.iter().map(|c| e::TimeChange { from_ms: c.0, offset_min: c.1 }).collect(),
                     })
                 }

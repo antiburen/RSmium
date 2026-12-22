@@ -59,6 +59,8 @@ pub struct ScriptContext {
     pub time_origin_ms: i64,
     /// Lo que el usuario ya decidio sobre las notificaciones de su origen.
     pub notifications: Option<bool>,
+    /// `crossOriginIsolated`, como lo decidio el navegador.
+    pub cross_origin_isolated: bool,
 }
 
 /// Crea el motor de una pagina.
@@ -243,6 +245,8 @@ pub struct FrameNavigation {
     pub referrer_policy: ReferrerPolicy,
     pub replace: bool,
     pub look: rsm_protocol::FrameLook,
+    /// Atributo `allow` del marco.
+    pub allow: String,
 }
 
 /// Lo que el navegador decidio de una pagina que es un marco.

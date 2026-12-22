@@ -216,8 +216,10 @@ fn la_memoria_de_wasm_no_se_transfiere() {
         i.exports.peek_after_store();
         eq(inside, 'DataCloneError');
         eq(mem.buffer.byteLength, 65536);
-        // Un modulo tampoco se clona fuera de su agent cluster (de momento, nunca).
-        throws(() => structuredClone(new WebAssembly.Module({add})), 'DataCloneError');
+        // Un modulo sin memoria compartida si se clona dentro de su agent cluster, sin aislamiento.
+        const clon = structuredClone(new WebAssembly.Module({add}));
+        eq(clon instanceof WebAssembly.Module, true);
+        eq(new WebAssembly.Instance(clon).exports.add(2, 3), 5);
         "#,
             mem = bytes(MEM),
             add = bytes(ADD)
@@ -640,5 +642,27 @@ fn los_argumentos_que_faltan_no_salen_de_array_prototype() {
         "#,
             mem = bytes(MEM)
         ),
+    );
+}
+
+/// Un `memory.grow` que no cabe deja el `ArrayBuffer` que JS tiene (sus bytes estan en el mientras tanto).
+#[test]
+fn un_grow_que_no_cabe_no_separa_el_buffer() {
+    let mut w = win();
+    check(
+        &mut w,
+        r#"
+        const mem = new WebAssembly.Memory({ initial: 1, maximum: 2 });
+        const buf = mem.buffer;
+        throws(() => mem.grow(2), 'RangeError');
+        eq(mem.buffer, buf);
+        eq(buf.byteLength, 65536);
+        eq(mem.grow(1), 1);
+        eq(mem.buffer.byteLength, 131072);
+        const full = mem.buffer;
+        throws(() => mem.grow(1), 'RangeError');
+        eq(mem.buffer, full);
+        eq(full.byteLength, 131072);
+        "#,
     );
 }

@@ -224,10 +224,12 @@ SharedUsage:: fn idb_of_site(&self, site: &str) -> u64
 SharedUsage:: fn replace_idb(&self, all: Vec<(OriginKey, u64)>)
 SharedUsage:: fn set_idb(&self, k: &OriginKey, bytes: u64)
 SiteKey:: fn fits(&self, url: &Url, content_type: &str) -> bool
+SiteKey:: fn for_document(url: &Url, headers: &rsm_net::Headers, incognito: bool) -> SiteKey
 SiteKey:: fn for_frame(url: &Url, top: &Site, incognito: bool) -> SiteKey
 SiteKey:: fn for_pdf(pdf: &Url, top: &Site, incognito: bool) -> SiteKey
 SiteKey:: fn for_url(url: &Url, incognito: bool) -> SiteKey
 SiteKey:: fn is_pdf(&self) -> bool
+SiteKey:: fn isolate(self, origin: &Origin, top: Option<&Origin>) -> SiteKey
 cache: const INCOGNITO_QUOTA: Quota
 cache: const MAX_DRAIN: usize
 cache: const MAX_HOST_OUT: usize
@@ -366,6 +368,7 @@ host: ProcessInfo.private_bytes: u64
 host: ProcessInfo.site: String
 host: ProcessInfo.working_set: u64
 host: SiteKey.incognito: bool
+host: SiteKey.isolated: bool
 host: SiteKey.site: String
 host: SiteKey.within: Option<String>
 host: enum GoneReason
@@ -388,6 +391,7 @@ host::fonts: FontShare.source: Arc<DirSource>
 host::fonts: const UI_FONT_BUDGET: usize
 host::fonts: struct FontServer
 host::fonts: struct FontShare
+host::isolation: use rsm_net::isolation::{FEATURE, Isolation}
 idb: fn host_of(origin: &str) -> &str
 idb: struct IdbHub
 impl CacheHub
@@ -426,6 +430,7 @@ mod coord
 mod embed
 mod host
 mod host::fonts
+mod host::isolation
 mod idb
 mod inbox
 mod netlog
@@ -433,6 +438,7 @@ mod timing
 netlog: struct Entry
 netlog: struct NetLog
 network::broker: DocContext.address_space: rsm_net::AddressSpace
+network::broker: DocContext.isolation: crate::host::isolation::Isolation
 network::broker: DocContext.origin: Origin
 network::broker: DocContext.top_origin: Origin
 network::broker: DocContext.top_site: Site

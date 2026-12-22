@@ -51,6 +51,8 @@
   const isF32 = v => isView(v) && v instanceof F32;
   const isU8 = v => isView(v) && v instanceof U8;
   const taLen = v => apply(taLenG, v, []);
+  // Ninguna vista de estas interfaces es `[AllowShared]`: sobre un `SharedArrayBuffer`, `TypeError`.
+  const notShared = (v, what, type = 'Float32Array') => { if (N.shared(v)) throw new TE(`${what}The provided ${type} value must not be shared.`); };
   const fire = (t, type) => N.event(t, type);
   // Numero de una AudioBuffer para el lado nativo (que comparte su copia entre los nodos).
   const bufKey = b => b.key || (b.key = N.bufkey());
@@ -536,6 +538,7 @@
     need(1, len, name, 'AnalyserNode');
     const ok = what === 0 || what === 2 ? isF32(array) : isU8(array);
     if (!ok) throw new TE(`Failed to execute '${name}' on 'AnalyserNode': parameter 1 is not of type '${what === 0 || what === 2 ? 'Float32Array' : 'Uint8Array'}'.`);
+    notShared(array, `Failed to execute '${name}' on 'AnalyserNode': `, what === 0 || what === 2 ? 'Float32Array' : 'Uint8Array');
     if (n.ctx.live) N.pump(n.ctx.id);
     N.aread(n.ctx.id, n.id, array, what);
   }
@@ -602,6 +605,7 @@
     if (!isF32(f)) throw new TE(`${w}parameter 1 is not of type 'Float32Array'.`);
     if (!isF32(m)) throw new TE(`${w}parameter 2 is not of type 'Float32Array'.`);
     if (!isF32(p)) throw new TE(`${w}parameter 3 is not of type 'Float32Array'.`);
+    notShared(f, w); notShared(m, w); notShared(p, w);
     const fl = taLen(f);
     if (taLen(m) !== fl) throw ex('InvalidAccessError', `${w}magResponse length (${taLen(m)}) must match frequencyHz length (${fl})`);
     if (taLen(p) !== fl) throw ex('InvalidAccessError', `${w}phaseResponse length (${taLen(p)}) must match frequencyHz length (${fl})`);
@@ -650,6 +654,7 @@
       const w = "Failed to set the 'curve' property on 'WaveShaperNode': ";
       if (v === null || v === undefined) { n.curve = null; N.curve(n.ctx.id, n.id, null); return; }
       if (!isF32(v)) throw new TE(`${w}The provided value is not of type 'Float32Array'.`);
+      notShared(v, w);
       setCurve(n, v, w);
     }
     get oversample() { return OVERS[own(this, 'node').over]; }
@@ -926,6 +931,7 @@
       need(2, arguments.length, 'copyFromChannel', 'AudioBuffer');
       const w = "Failed to execute 'copyFromChannel' on 'AudioBuffer': ";
       if (!isF32(destination)) throw new TE(`${w}parameter 1 is not of type 'Float32Array'.`);
+      notShared(destination, w);
       const c = ulong(channelNumber), off = ulong(bufferOffset);
       if (c >= b.chans.length) throw ex('IndexSizeError', `${w}The channelNumber provided (${c}) is outside the range [0, ${b.chans.length - 1}].`);
       if (off >= b.length) return;
@@ -937,6 +943,7 @@
       need(2, arguments.length, 'copyToChannel', 'AudioBuffer');
       const w = "Failed to execute 'copyToChannel' on 'AudioBuffer': ";
       if (!isF32(source)) throw new TE(`${w}parameter 1 is not of type 'Float32Array'.`);
+      notShared(source, w);
       const c = ulong(channelNumber), off = ulong(bufferOffset);
       if (c >= b.chans.length) throw ex('IndexSizeError', `${w}The channelNumber provided (${c}) is outside the range [0, ${b.chans.length - 1}].`);
       if (off >= b.length) return;

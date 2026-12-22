@@ -79,6 +79,8 @@ wire_enum! {
             time_origin_ms: i64,
             /// Lo que el usuario ya decidio sobre las notificaciones del origen del documento.
             notifications: Option<bool>,
+            /// `crossOriginIsolated` del documento (lo decide el navegador).
+            cross_origin_isolated: bool,
         },
         /// Hubo un refresco del monitor despues de un `FrameRequest`.
         FrameTick = 31 { page: PageId },
@@ -232,6 +234,8 @@ wire_enum! {
         FrameNavigate = 60 {
             page: PageId, doc: DocumentId, frame: u32, url: String, srcdoc: Option<String>, name: String,
             sandbox: u32, referrer_policy: ReferrerPolicy, replace: bool, look: FrameLook,
+            /// Atributo `allow` (Permissions Policy del marco), tal cual.
+            allow: String,
         },
         /// El elemento del marco salio del documento.
         FrameDetach = 61 { page: PageId, doc: DocumentId, frame: u32 },
@@ -585,10 +589,11 @@ impl ToBrowser {
             MediaCommand { command, .. } => check(command.is_valid(), "orden de medios"),
             MediaMse { op, .. } => check(op.is_valid(), "MediaSource"),
             AudioOpen { sample_rate, .. } => check((MIN_AUDIO_RATE..=MAX_AUDIO_RATE).contains(sample_rate), "frecuencia de audio"),
-            FrameNavigate { url, srcdoc, name, sandbox, look, .. } => {
+            FrameNavigate { url, srcdoc, name, sandbox, look, allow, .. } => {
                 check_url(url)?;
                 check(srcdoc.as_ref().is_none_or(|s| s.len() <= limits::MAX_SRCDOC), "srcdoc")?;
                 max_len(name, limits::MAX_FRAME_NAME, "nombre de marco")?;
+                max_len(allow, limits::MAX_FRAME_ALLOW, "allow")?;
                 check(*sandbox <= crate::sandbox::ALL && look.is_valid(), "sandbox o margenes")
             }
             FramePlacements { frames, .. } => {

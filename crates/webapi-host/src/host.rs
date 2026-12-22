@@ -349,7 +349,9 @@ pub enum Destination {
     Script,
     /// Modulo ES (o JSON): como `Script`, pero no retrasa por si mismo el evento `load`.
     Module,
-    /// Script principal de un worker clasico (`worker-src`).
+    /// Script principal de un worker (clasico o de modulo) y los `import` estaticos de un worker de
+    /// modulo (`worker-src`). Al principal, que va en modo `same-origin`, el navegador le exige la
+    /// COEP de quien lo crea.
     Worker,
     Style,
     Image,

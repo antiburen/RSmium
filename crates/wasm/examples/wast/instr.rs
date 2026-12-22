@@ -376,6 +376,37 @@ fn scalar_mem(name: &str) -> Option<(u8, u32)> {
     })
 }
 
+/// Atomica de hilos (prefijo 0xfe): subopcode y alineacion natural.
+fn atomic_mem(name: &str) -> Option<(u8, u32)> {
+    match name {
+        "memory.atomic.notify" => return Some((0, 2)),
+        "memory.atomic.wait32" => return Some((1, 2)),
+        "memory.atomic.wait64" => return Some((2, 3)),
+        _ => {}
+    }
+    // Cada grupo de 7 por anchos: i32, i64, i32 8, i32 16, i64 8, i64 16, i64 32.
+    const W: [(&str, &str, u32); 7] = [("i32", "", 2), ("i64", "", 3), ("i32", "8", 0), ("i32", "16", 1), ("i64", "8", 0), ("i64", "16", 1), ("i64", "32", 2)];
+    let (ty, rest) = name.split_once(".atomic.")?;
+    for (k, (t, w, nat)) in W.iter().enumerate() {
+        if *t != ty {
+            continue;
+        }
+        let u = if w.is_empty() { "" } else { "_u" };
+        if rest == format!("load{w}{u}") {
+            return Some((0x10 + k as u8, *nat));
+        }
+        if rest == format!("store{w}") {
+            return Some((0x17 + k as u8, *nat));
+        }
+        for (g, op) in ["add", "sub", "and", "or", "xor", "xchg", "cmpxchg"].iter().enumerate() {
+            if rest == format!("rmw{w}.{op}{u}") {
+                return Some((0x1e + (g * 7 + k) as u8, *nat));
+            }
+        }
+    }
+    None
+}
+
 fn lane_op(name: &str) -> Option<u32> {
     Some(match name {
         "i8x16.extract_lane_s" => 21,
@@ -438,6 +469,16 @@ fn plain(m: &mut Module, ctx: &mut FuncCtx, items: &[Sexp], mut i: usize, out: &
     if let Some((code, nat)) = scalar_mem(op) {
         out.push(code);
         memarg(m, items, &mut i, nat, false, out)?;
+        return Ok(i);
+    }
+    if let Some((code, nat)) = atomic_mem(op) {
+        out.push(0xfe);
+        leb_u(out, code as u64);
+        memarg(m, items, &mut i, nat, false, out)?;
+        return Ok(i);
+    }
+    if op == "atomic.fence" {
+        out.extend([0xfe, 0x03, 0x00]);
         return Ok(i);
     }
     if let Some((code, nat)) = simd_mem(op) {

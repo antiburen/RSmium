@@ -69,6 +69,15 @@ struct St {
     exn_by_bits: HashMap<u64, u32>,
     /// `ArrayBuffer` actual de cada memoria que JS puede ver.
     bufs: BTreeMap<u32, Rooted>,
+    /// `SharedArrayBuffer` actual de cada memoria compartida (no se prestan: sus bytes ya estan en
+    /// la memoria compartida) y su longitud.
+    sbufs: BTreeMap<u32, (Rooted, usize)>,
+    /// Aislamiento de origen cruzado: solo entonces hay hilos (memorias compartidas y atomicas).
+    threads: bool,
+    /// Memorias compartidas llegadas en mensajes (por su direccion): la misma siempre tiene la misma asa.
+    adopted: HashMap<usize, u32>,
+    /// `wasm.js`: asa de un `Module` o `Memory` (`[tipo, asa]`) y objeto de un asa.
+    share: Option<[Rooted; 2]>,
     /// Ayudantes de `wasm.js`: llamar a una importacion y envolver funciones, objetos de GC y excepciones.
     helpers: Option<[Rooted; 4]>,
     /// Interrupcion de JS pendiente de propagar al salir de WebAssembly.
@@ -116,6 +125,10 @@ impl St {
             exn_wrappers: HashMap::new(),
             exn_by_bits: HashMap::new(),
             bufs: BTreeMap::new(),
+            sbufs: BTreeMap::new(),
+            threads: false,
+            adopted: HashMap::new(),
+            share: None,
             helpers: None,
             term: None,
             exposed: HashSet::from([(Ext::Tag, js_tag)]),
@@ -477,6 +490,11 @@ impl Host for WasmHost<'_> {
         Ok(vals)
     }
 
+    /// `memory.atomic.wait` solo en un worker, como `Atomics.wait`.
+    fn can_block(&self) -> bool {
+        self.rt.can_block()
+    }
+
     fn check_interrupt(&mut self) -> Result<(), Trap> {
         match self.rt.poll_interrupt() {
             Ok(()) => Ok(()),
@@ -629,6 +647,10 @@ fn compile(cx: &Cx, st: &S, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         return err(rt, "G:WebAssembly.Module(): Out of memory");
     }
     match rsm_wasm::compile(&bytes) {
+        Ok(m) if m.uses_shared_memory() && !st.borrow().threads => {
+            budget().release(guess);
+            err(rt, "C:WebAssembly.Module(): shared memory requires cross-origin isolation (SharedArrayBuffer)")
+        }
         Ok(m) => {
             let cost = m.memory_estimate() as u64;
             if cost > guess && !budget().try_charge(cost - guess) {
@@ -856,8 +878,22 @@ fn call_func(cx: &Cx, st: &S, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     }
 }
 
-/// Crea el `ArrayBuffer` de una memoria si aun no lo tiene (los bytes pasan a el).
+/// Crea el `ArrayBuffer` de una memoria si aun no lo tiene (los bytes pasan a el). De una compartida,
+/// un `SharedArrayBuffer` sobre la misma memoria, otro si ha crecido (el viejo conserva su longitud).
 fn ensure_buffer(cx: &Cx, st: &S, rt: &mut Runtime, m: u32) -> Res<Value> {
+    let shared = with_store(st, |s| s.shared_memory(m).cloned()).flatten();
+    if let Some(sm) = shared {
+        let len = sm.len();
+        if let Some((b, l)) = st.borrow().sbufs.get(&m)
+            && *l == len
+        {
+            return Ok(b.get(rt));
+        }
+        let b = rt.shared_array_buffer(sm, true);
+        let root = rt.root(b);
+        st.borrow_mut().sbufs.insert(m, (root, len));
+        return Ok(b);
+    }
     if let Some(b) = st.borrow().bufs.get(&m) {
         return Ok(b.get(rt));
     }
@@ -872,7 +908,9 @@ fn ensure_buffer(cx: &Cx, st: &S, rt: &mut Runtime, m: u32) -> Res<Value> {
 fn mem_new(cx: &Cx, st: &S, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let initial = arg_num(call, 0) as u64;
     let max = if call.arg(1).is_undefined() { None } else { Some(arg_num(call, 1) as u64) };
-    let r = with_store(st, |s| s.alloc_memory(initial, max, false, false));
+    // `wasm.js` solo pide una compartida con hilos (y con maximo).
+    let shared = call.arg(2) == Value::TRUE && st.borrow().threads && max.is_some();
+    let r = with_store(st, |s| s.alloc_memory(initial, max, false, shared));
     match r {
         Some(Ok(m)) => {
             expose(st, Ext::Memory, m);
@@ -1152,7 +1190,130 @@ fn exn_info(cx: &Cx, st: &S, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     rt.array(&[Value::number(tag as f64), a]).map_err(|e| cx.jerr(e))
 }
 
+/// Lo que viaja en un mensaje (dentro del grupo de agentes).
+enum Shared {
+    Module(InFlight),
+    Memory(Arc<rsm_wasm::SharedMemory>, bool),
+}
+
+/// Un `Module` en un mensaje: su codigo se cobra mientras el mensaje exista, tambien si el realm que lo
+/// envio (un worker) muere antes de que llegue.
+struct InFlight {
+    module: Arc<CompiledModule>,
+    cost: u64,
+}
+
+impl InFlight {
+    /// `None` si no cabe en el presupuesto.
+    fn new(module: Arc<CompiledModule>) -> Option<InFlight> {
+        let cost = module.memory_estimate() as u64;
+        budget().try_charge(cost).then(|| InFlight { module, cost })
+    }
+}
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        budget().release(self.cost);
+    }
+}
+
+/// Clave del estado de un realm: la direccion de su `Cx`, unica mientras viva el estado (sus nativas
+/// guardan el `Cx`). Un `RealmId` no vale: se repite entre runtimes y un hilo tiene varias paginas.
+fn realm_key(cx: &Cx) -> usize {
+    std::ptr::from_ref(cx).addr()
+}
+
+/// Estado de WebAssembly del realm de `cx`.
+fn realm_state(cx: &Cx) -> Option<S> {
+    REALMS.with(|m| m.borrow().get(&realm_key(cx)).and_then(std::rc::Weak::upgrade))
+}
+
+/// `[tipo, asa]` de un `WebAssembly.Module` o `Memory` de este realm, por `wasm.js`.
+fn share_info(st: &S, rt: &mut Runtime, v: Value) -> Res<Option<(String, u32)>> {
+    let Some(f) = st.borrow().share.as_ref().map(|s| s[0].get(rt)) else { return Ok(None) };
+    let r = rt.call_raw(f, Value::UNDEFINED, &[v])?;
+    if !r.is_object() {
+        return Ok(None);
+    }
+    let k = rt.get_index(r, 0).ok().and_then(|k| rt.value_to_string(k).ok()).unwrap_or_default();
+    let h = rt.get_index(r, 1).ok().and_then(|h| h.as_number()).unwrap_or(-1.0);
+    Ok((h >= 0.0).then_some((k, h as u32)))
+}
+
+/// Saca un `WebAssembly.Module` (siempre) o una `Memory` compartida; otra memoria, `DataCloneError`.
+fn share_export(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<Option<rsm_webapi_core::worker::WasmShared>> {
+    let Some(st) = realm_state(cx) else { return Ok(None) };
+    let Some((k, h)) = share_info(&st, rt, v)? else { return Ok(None) };
+    let shared = match k.as_str() {
+        "M" => match st.borrow().modules.get(h as usize).cloned() {
+            Some(m) => match InFlight::new(m) {
+                Some(m) => Some(Shared::Module(m)),
+                None => return Err(rsm_webapi_core::exc::dom_err(cx, rt, "DataCloneError", "WebAssembly.Module could not be cloned: out of memory.")),
+            },
+            None => None,
+        },
+        _ => with_store(&st, |s| s.shared_memory(h).cloned().zip(s.memory_info(h).map(|i| i.2))).flatten().map(|(m, m64)| Shared::Memory(m, m64)),
+    };
+    match shared {
+        Some(x) => {
+            let isolated_only = match &x {
+                Shared::Module(m) => m.module.uses_shared_memory(),
+                Shared::Memory(..) => true,
+            };
+            Ok(Some(rsm_webapi_core::worker::WasmShared { isolated_only, object: Arc::new(x) }))
+        }
+        None => Err(rsm_webapi_core::exc::dom_err(cx, rt, "DataCloneError", "#<Memory> could not be cloned.")),
+    }
+}
+
+/// Reconstruye en este realm lo que saco [`share_export`]: el modulo (cobrado al presupuesto) o la
+/// memoria compartida, siempre con la misma asa.
+fn share_import(cx: &Cx, rt: &mut Runtime, w: rsm_webapi_core::worker::WasmShared) -> Res<Value> {
+    let bad = |cx: &Cx, rt: &mut Runtime| rsm_webapi_core::exc::dom_err(cx, rt, "DataCloneError", "The WebAssembly object could not be deserialized.");
+    let Some(st) = realm_state(cx) else { return Err(bad(cx, rt)) };
+    let (kind, h) = match w.object.downcast_ref::<Shared>() {
+        Some(Shared::Module(InFlight { module: m, .. })) => {
+            // Un modulo viaja por el grupo de agentes este o no aislado, salvo que use memoria compartida.
+            if m.uses_shared_memory() && !st.borrow().threads {
+                return Err(bad(cx, rt));
+            }
+            let cost = m.memory_estimate() as u64;
+            if st.borrow().modules.len() >= MAX_MODULES || !budget().try_charge(cost) {
+                return Err(cx.range_error(rt, "WebAssembly.Module(): Out of memory"));
+            }
+            let mut s = st.borrow_mut();
+            s.module_bytes += cost;
+            s.modules.push(m.clone());
+            ("M", s.modules.len() as u32 - 1)
+        }
+        Some(Shared::Memory(m, m64)) => {
+            let (m, m64) = (m.clone(), *m64);
+            if !st.borrow().threads {
+                return Err(bad(cx, rt));
+            }
+            let key = Arc::as_ptr(&m) as usize;
+            let known = st.borrow().adopted.get(&key).copied();
+            let h = match known {
+                Some(h) => h,
+                None => {
+                    let Some(h) = with_store(&st, |s| s.adopt_shared_memory(m, m64)) else { return Err(no_store(cx, rt)) };
+                    st.borrow_mut().adopted.insert(key, h);
+                    expose(&st, Ext::Memory, h);
+                    h
+                }
+            };
+            ("Mem", h)
+        }
+        None => return Err(bad(cx, rt)),
+    };
+    let Some(f) = st.borrow().share.as_ref().map(|s| s[1].get(rt)) else { return Err(bad(cx, rt)) };
+    let k = rt.string(kind).map_err(|e| cx.jerr(e))?;
+    rt.call_raw(f, Value::UNDEFINED, &[k, Value::number(h as f64)])
+}
+
 thread_local! {
+    /// Estado de WebAssembly de cada realm de este hilo (para el clonado estructurado).
+    static REALMS: RefCell<HashMap<usize, std::rc::Weak<RefCell<St>>>> = RefCell::new(HashMap::new());
     /// Objetos de nativas guardados para las pruebas (solo si [`keep_natives_for_tests`] lo pidio).
     static TEST_NATIVES: RefCell<Option<Vec<Rooted>>> = const { RefCell::new(None) };
 }
@@ -1173,6 +1334,10 @@ pub fn natives_for_tests(rt: &Runtime) -> Option<Value> {
 /// Instala `WebAssembly` en el global del realm.
 pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, _reg: &mut crate::bind::Reg) -> Res<()> {
     let st: S = Rc::new(RefCell::new(St::new()));
+    let threads = cx.page.borrow().cross_origin_isolated;
+    st.borrow_mut().threads = threads;
+    // Los `SharedArrayBuffer` de JS se cobran al mismo presupuesto que las memorias.
+    rt.set_shared_budget(budget());
     let natives = rt.object();
     TEST_NATIVES.with(|n| {
         if let Some(v) = n.borrow_mut().as_mut() {
@@ -1215,7 +1380,9 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, _reg: &mut crate::bind::Reg) -> R
         rt.set_property(natives, name, nf).map_err(|e| cx.jerr(e))?;
     }
     // `validate` no sigue la CSP ni guarda nada.
-    let validate = rt.new_function("validate", 1, |rt, call| Ok(Value::boolean(rt.buffer_bytes(call.arg(0)).is_some_and(|b| rsm_wasm::validate(b).is_ok()))));
+    let validate = rt.new_function("validate", 1, move |rt, call| {
+        Ok(Value::boolean(rt.buffer_bytes(call.arg(0)).is_some_and(|b| rsm_wasm::compile(b).is_ok_and(|m| threads || !m.uses_shared_memory()))))
+    });
     rt.set_property(natives, "validate", validate).map_err(|e| cx.jerr(e))?;
     let copy = rt.new_function("copyBytes", 1, |rt, call| {
         let b = rt.buffer_bytes(call.arg(0)).map(<[u8]>::to_vec).unwrap_or_default();
@@ -1224,6 +1391,7 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, _reg: &mut crate::bind::Reg) -> R
     rt.set_property(natives, "copyBytes", copy).map_err(|e| cx.jerr(e))?;
     let is_buffer = rt.new_function("isBuffer", 1, |rt, call| Ok(Value::boolean(rt.buffer_bytes(call.arg(0)).is_some())));
     rt.set_property(natives, "isBuffer", is_buffer).map_err(|e| cx.jerr(e))?;
+    rt.set_property(natives, "threads", Value::boolean(threads)).map_err(|e| cx.jerr(e))?;
     let js_tag = st.borrow().js_tag;
     rt.set_property(natives, "jsTag", Value::number(js_tag as f64)).map_err(|e| cx.jerr(e))?;
     let s2 = st.clone();
@@ -1233,6 +1401,18 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, _reg: &mut crate::bind::Reg) -> R
         Ok(Value::UNDEFINED)
     });
     rt.set_property(natives, "setHelpers", set_helpers).map_err(|e| cx.jerr(e))?;
+    let s3 = st.clone();
+    let set_share = rt.new_function("setShare", 2, move |rt, call| {
+        s3.borrow_mut().share = Some([rt.root(call.arg(0)), rt.root(call.arg(1))]);
+        Ok(Value::UNDEFINED)
+    });
+    rt.set_property(natives, "setShare", set_share).map_err(|e| cx.jerr(e))?;
+    REALMS.with(|m| {
+        let mut m = m.borrow_mut();
+        m.retain(|_, w| w.strong_count() > 0);
+        m.insert(realm_key(cx), Rc::downgrade(&st));
+    });
+    rsm_webapi_core::worker::set_wasm_clone(rsm_webapi_core::worker::WasmClone { export: share_export, import: share_import });
     let setup = rt.eval(include_str!("wasm.js"), "rsm:wasm").map_err(|e| cx.jerr(e))?;
     let ns = rt.call_raw(setup, Value::UNDEFINED, &[natives])?;
     let g = rt.global_object();

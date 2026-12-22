@@ -222,6 +222,7 @@ fn extract_body(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<(Vec<u8>, Option<Str
     if let Some(b) = data::blob_of(cx, rt, v) {
         return Ok((b.bytes.to_vec(), if b.ty.is_empty() { None } else { Some(b.ty) }));
     }
+    data::reject_shared(cx, rt, v, "Failed to read the body")?;
     if let Some(b) = rt.buffer_bytes(v) {
         return Ok((b.to_vec(), None));
     }

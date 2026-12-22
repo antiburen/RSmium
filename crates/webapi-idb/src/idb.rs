@@ -155,7 +155,8 @@ fn ensure(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
         (
             "binary",
             1,
-            Box::new(|cx, rt, call| match rt.buffer_bytes(call.arg(0)).map(<[u8]>::to_vec) {
+            // Una clave binaria puede venir de un SharedArrayBuffer (como Chrome): se copia.
+            Box::new(|cx, rt, call| match rt.allow_shared_bytes(call.arg(0)).map(|b| b.into_owned()) {
                 Some(b) => rt.array_buffer(&b).map_err(|e| cx.jerr(e)),
                 None => Ok(Value::NULL),
             }),
