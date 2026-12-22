@@ -64,6 +64,8 @@ pub const MAX_SCRIPT: usize = 64 << 20;
 pub const MAX_INSERTED: usize = 200_000;
 /// Marcos (`<iframe>`) con contenido por documento; los demas se quedan vacios.
 pub const MAX_FRAMES: usize = 256;
+/// Caracteres del atributo `allow` de un marco que se miran.
+pub const MAX_ALLOW: usize = 1024;
 /// Bytes de un mensaje entre ventanas (`postMessage`), ya serializado.
 pub const MAX_MESSAGE: usize = 4 << 20;
 /// Bytes del atributo `srcdoc` de un marco.

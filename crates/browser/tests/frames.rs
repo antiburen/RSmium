@@ -1013,6 +1013,8 @@ fn hostile_main() -> ! {
             referrer_policy: ReferrerPolicy::Default,
             replace: true,
             look: Default::default(),
+            allow: String::new(),
+            allowfullscreen: false,
         });
         // "hambre...", "parpadeo": el marco no se ve (como el de inicio de sesion de YouTube) y va
         // en segundo plano.
@@ -1077,7 +1079,14 @@ fn hostile_main() -> ! {
                     referrer_policy: ReferrerPolicy::Default,
                     replace: true,
                     look: Default::default(),
+                    allow: String::new(),
+                    allowfullscreen: false,
                 });
+            }
+            // Pide la pantalla sin gesto ni permiso del marco, y dice haber puesto un marco suyo.
+            "pantalla" => {
+                send(&ToBrowser::Fullscreen { page, doc, request: 1, on: true });
+                send(&ToBrowser::FrameFullscreen { page, doc, frame: 7, on: true });
             }
             // Cookies sin permiso: leer, escribir (sin particion y particionada), pedir acceso
             // sin gesto y mandar una cabecera `Cookie` propia.
@@ -1233,6 +1242,16 @@ fn hostile_main() -> ! {
             Ok(ToRenderer::Input { event: InputEvent::MouseDown { .. }, .. }) if framed && scenario == "acceso" => {
                 send(&ToBrowser::PermissionRequest { page, doc, request: 5, kind: rsm_protocol::PermissionKind::StorageAccess });
             }
+            Ok(ToRenderer::Input { event: InputEvent::MouseDown { .. }, .. }) if scenario == "pantalla" => {
+                send(&ToBrowser::Fullscreen { page, doc, request: if framed { 2 } else { 3 }, on: true });
+            }
+            // En cuanto se la dan o se la quitan, la vuelve a pedir sin gesto nuevo.
+            Ok(ToRenderer::Fullscreen { request, on, .. }) => {
+                say(format!("pantalla {request}={on}"));
+                if request == 3 && on || request == 0 {
+                    send(&ToBrowser::Fullscreen { page, doc, request: request + 4, on: true });
+                }
+            }
             Ok(ToRenderer::Input { event: InputEvent::MouseDown { .. }, .. }) if framed && scenario == "csp_form_top" => {
                 send(&form_to("_top", target.replace("/marco", "/redir"), true));
             }
@@ -1263,6 +1282,37 @@ fn hostile_in(scenario: &str, net: &NetContext, setup: impl FnOnce(&Site)) -> (P
 
 fn console_has(p: &mut Processes, seen: &mut Seen, page: u32, what: &str) -> bool {
     pump_progress(p, seen, page, Duration::from_secs(30), |p, _| p.console(page).iter().any(|l| l.contains(what)))
+}
+
+/// La pantalla completa solo se concede con un gesto del usuario, una vez por gesto, y a un
+/// marco solo si se la delegan; el navegador la quita sin contar con el renderer.
+#[test]
+fn hostile_renderers_cannot_take_or_keep_the_screen() {
+    let (mut p, page, _a, b) = hostile("pantalla");
+    let mut seen = Seen::default();
+    let asked = |seen: &Seen| seen.events.iter().filter(|e| matches!(e, PageEvent::FullscreenRequest { .. })).count();
+    assert!(console_has(&mut p, &mut seen, page, "pantalla 1=false"), "{:#?}", p.console(page));
+    // Fuera del marco: el gesto es de la pagina de arriba.
+    click(&mut p, page, 300, 300);
+    assert!(pump_progress(&mut p, &mut seen, page, Duration::from_secs(30), |_, s| asked(s) == 1), "{:?}", seen.events);
+    p.fullscreen_reply(page, true);
+    assert!(console_has(&mut p, &mut seen, page, "pantalla 3=true"), "{:#?}", p.console(page));
+    assert!(console_has(&mut p, &mut seen, page, "pantalla 7=false"), "{:#?}", p.console(page));
+    assert!(p.exit_fullscreen(page));
+    assert!(console_has(&mut p, &mut seen, page, "pantalla 0=false"), "{:#?}", p.console(page));
+    assert!(console_has(&mut p, &mut seen, page, "pantalla 4=false"), "{:#?}", p.console(page));
+    assert!(!p.exit_fullscreen(page));
+    // Un clic de verdad dentro del marco, que no tiene `allow`: tampoco.
+    click(&mut p, page, 50, 50);
+    assert!(console_has(&mut p, &mut seen, page, "pantalla 2=false"), "{:#?}", p.console(page));
+    assert_eq!(asked(&seen), 1, "{:?}", seen.events);
+    let origin = seen.events.iter().find_map(|e| match e {
+        PageEvent::FullscreenRequest { origin, .. } => Some(origin.clone()),
+        _ => None,
+    });
+    // El origen que se ensena lo sabe el navegador.
+    assert_ne!(origin.as_deref(), Some(b.base.as_str()));
+    assert!(origin.is_some_and(|o| o.starts_with("http://127.0.0.1:")));
 }
 
 /// Un renderer no elige el origen con el que llegan sus mensajes, no escribe a ventanas que

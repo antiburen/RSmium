@@ -19,8 +19,8 @@
 //! proceso. Si el navegador no abre los PDF, el marco queda vacio.
 //!
 //! No soportado: `<object>` y `<embed>` con otros documentos (se muestra el contenido
-//! alternativo de `<object>`), `allowfullscreen` (no hay pantalla completa) y redimensionar los
-//! marcos de un `<frameset>` arrastrando sus bordes.
+//! alternativo de `<object>`) y redimensionar los marcos de un `<frameset>` arrastrando sus
+//! bordes.
 
 use crate::host::*;
 use crate::limits::*;
@@ -86,6 +86,10 @@ impl Frames {
     pub fn has_lazy(&self) -> bool {
         !self.lazy.is_empty()
     }
+    /// El elemento del marco que el anfitrion conoce como `key_`.
+    pub fn node(&self, key_: u32) -> Option<NodeId> {
+        self.live.keys().copied().find(|&n| key(n) == key_)
+    }
 }
 
 impl Doc {
@@ -140,6 +144,8 @@ impl Doc {
             replace: !scripted || !self.frames.live.contains_key(&n),
             no_scrollbars: e.attr("scrolling").is_some_and(|s| trim(s).eq_ignore_ascii_case("no")),
             margin: (margin(e.attr("marginwidth")), margin(e.attr("marginheight"))),
+            allow: e.attr("allow").filter(|_| iframe).map(|s| s.chars().take(MAX_ALLOW).collect()).unwrap_or_default(),
+            allowfullscreen: iframe && e.attr("allowfullscreen").is_some(),
         };
         let rendered = self.frames.live.get(&n).is_none_or(|l| l.rendered);
         self.frames.live.insert(n, Live { wanted, loading: true, rendered });

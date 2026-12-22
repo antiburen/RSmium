@@ -771,6 +771,7 @@ pub const ALL: &[(&str, &Text)] = &[
     ("FORM_PATTERN", FORM_PATTERN),
     ("FILE_BUTTON", FILE_BUTTON),
     ("FILE_NONE", FILE_NONE),
+    ("FULLSCREEN_EXIT", FULLSCREEN_EXIT),
 ];
 
 /// Intervalos de "Borrar datos", del mas corto al mas largo.
@@ -842,6 +843,11 @@ pub fn tp_access(embedded: &str, top: &str, granted: bool) -> String {
 pub fn storage_access_prompt(top: &str) -> String {
     tr(format!("Usar sus cookies e información mientras navegas por {top}"), format!("Use its cookies and site data while you browse {top}"))
 }
+
+pub fn fullscreen_by(origin: &str) -> String {
+    tr(format!("{origin} está a pantalla completa"), format!("{origin} is full screen"))
+}
+pub const FULLSCREEN_EXIT: &Text = &Text::new("Pulsa Esc para salir", "Press Esc to exit full screen");
 
 pub fn page_says(origin: &str) -> String {
     tr(format!("{origin} dice"), format!("{origin} says"))

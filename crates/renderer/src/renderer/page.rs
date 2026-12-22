@@ -150,6 +150,8 @@ struct Services {
     history_length: u32,
     /// Lo que el usuario ya decidio sobre las notificaciones del origen del documento.
     notifications: Option<bool>,
+    /// En un marco, los bits de [`rsm_protocol::frame_features`] que le delegan.
+    frame_features: Option<u32>,
     out: VecDeque<Out>,
     /// Pagina y documento en cuyo nombre se abren los contextos WebGL.
     gl: (p::PageId, p::DocumentId),
@@ -240,6 +242,9 @@ impl e::ThreadWebGl for ThreadGl {
 }
 
 impl e::ScriptServices for Services {
+    fn fullscreen_allowed(&mut self) -> bool {
+        self.frame_features.is_none_or(|f| f & p::frame_features::FULLSCREEN != 0)
+    }
     fn decided_media_formats(&mut self) -> Option<rsm_media::mime::Formats> {
         super::formats::wait_decided()
     }
@@ -663,8 +668,11 @@ impl e::Host for Bridge<'_> {
     fn media_close(&mut self, player: u32) {
         self.0.media_close(player);
     }
-    fn set_fullscreen(&mut self, on: bool) {
-        self.0.set_fullscreen(on);
+    fn fullscreen(&mut self, id: u32, on: bool) {
+        self.0.fullscreen(id, on);
+    }
+    fn frame_fullscreen_exit(&mut self, frame: u32) {
+        self.0.frame_fullscreen_exit(frame);
     }
     fn history_go(&mut self, delta: i32) {
         self.0.history_go(delta);
@@ -685,6 +693,8 @@ impl e::Host for Bridge<'_> {
                 referrer_policy: policy,
                 replace: r.replace,
                 look: p::FrameLook { no_scrollbars: r.no_scrollbars, margin: r.margin },
+                allow: r.allow,
+                allowfullscreen: r.allowfullscreen,
             },
         );
     }
@@ -1033,7 +1043,9 @@ impl PageEngine for Engine {
         let mut origin = rsm_url::Url::parse(&response.url).map(|u| u.origin()).ok();
         let mut cookies_blocked = false;
         let mut tab = host.page();
+        let mut features = None;
         if let Some(f) = self.frame.take().filter(|f| f.doc == doc) {
+            features = Some(f.features);
             cookies_blocked = f.cookies_blocked;
             tab = f.tab;
             // El origen de un marco lo fija el navegador: puede ser opaco o el de quien lo contiene.
@@ -1051,6 +1063,7 @@ impl PageEngine for Engine {
         let script = {
             let mut s = self.services.borrow_mut();
             s.gl = (host.page(), doc);
+            s.frame_features = features;
             // Solo pruebas: sonda de aislamiento de los videos (ver `webgl::ENV_PROBE`). No se
             // compila en el binario normal.
             #[cfg(feature = "pruebas")]
@@ -1182,6 +1195,14 @@ impl PageEngine for Engine {
                 }
             }
         }
+        self.after(host);
+    }
+    fn fullscreen_reply(&mut self, host: &mut dyn EngineHost, id: u32, on: bool) {
+        self.page.fullscreen_reply(&mut Bridge(host), id, on);
+        self.after(host);
+    }
+    fn frame_fullscreen(&mut self, host: &mut dyn EngineHost, frame: u32, on: bool) {
+        self.page.frame_fullscreen(&mut Bridge(host), frame, on);
         self.after(host);
     }
     fn permission_reply(&mut self, host: &mut dyn EngineHost, id: p::RequestId, granted: Option<bool>) {

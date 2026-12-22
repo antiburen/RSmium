@@ -566,11 +566,17 @@ impl<'a> Pass<'a> {
         // Capa superior: su posicion pasa a absoluta si no es absoluta o fija.
         let flags = self.state.state(node);
         let popover = flags.contains(StateFlags::POPOVER_OPEN) && e.attr("popover").is_some();
-        let top_layer = flags.contains(StateFlags::MODAL) || flags.contains(StateFlags::FULLSCREEN) || popover;
+        let in_layer = flags.contains(StateFlags::MODAL) || flags.contains(StateFlags::FULLSCREEN) || popover;
+        // La raiz a pantalla completa ya es el lienzo: no cambia de sitio.
+        let order = if in_layer && !is_root { self.state.top_layer_order(node).saturating_add(1) } else { 0 };
         let lift = |style: &mut Rc<ComputedStyle>| {
-            if top_layer && style.layout.display != Display::None {
+            if order > 0 && style.layout.display != Display::None {
                 let s = Rc::make_mut(style);
-                s.top_layer = true;
+                s.top_layer = order;
+                // En la capa superior no hay `contents`: hace falta una caja.
+                if s.layout.display == Display::Contents {
+                    Rc::make_mut(&mut s.layout).display = Display::Block;
+                }
                 if !matches!(s.layout.position, Position::Absolute | Position::Fixed) {
                     Rc::make_mut(&mut s.layout).position = Position::Absolute;
                 }
@@ -615,7 +621,11 @@ impl<'a> Pass<'a> {
                 let applied = self.applied(Some(pseudo), &[]);
                 let root_font = self.root_font.clone();
                 let input = ElementInput { parent: Some(&style), root_font: root_font.as_ref(), container, animated: None, pseudo: true };
-                let ps = self.style_from(&applied, &input, false);
+                let mut ps = self.style_from(&applied, &input, false);
+                // El telon se pinta justo debajo de su elemento, en la capa superior.
+                if pseudo == PseudoElement::Backdrop {
+                    lift(&mut ps);
+                }
                 var_refs = var_refs.union(&self.scratch.var_refs);
                 if self.scratch.own_vars.is_some() {
                     var_refs = crate::custom::VarRefs::All;

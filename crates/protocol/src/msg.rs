@@ -108,7 +108,15 @@ wire_enum! {
         /// decide el navegador). `tab` agrupa los documentos de una pestana que
         /// comparten proceso, para sus limites.
         /// `look`: lo que el elemento del marco dice de como se ve (`scrolling`, margenes).
-        FrameContext = 60 { page: PageId, doc: DocumentId, tab: PageId, depth: u8, origin: String, base: String, sandbox: u32, name: String, cookies_blocked: bool, look: FrameLook },
+        /// `features`: funciones que su politica de permisos le concede (`frame_features`).
+        FrameContext = 60 { page: PageId, doc: DocumentId, tab: PageId, depth: u8, origin: String, base: String, sandbox: u32, name: String, cookies_blocked: bool, look: FrameLook, features: u32 },
+        /// Pantalla completa del documento `doc`. `request` distinto de cero contesta a su
+        /// peticion: concedida o negada (`on`), o hecha la salida. Cero: el navegador saca el
+        /// documento de la pantalla completa (Esc, otra pestana, un dialogo...).
+        Fullscreen = 65 { page: PageId, doc: DocumentId, request: u32, on: bool },
+        /// El elemento del marco `frame` pasa a pantalla completa, o sale de ella: lo pide el
+        /// documento del marco, y el navegador ya comprobo que puede.
+        FrameFullscreen = 66 { page: PageId, doc: DocumentId, frame: u32, on: bool },
         /// El marco `frame` del documento termino de cargar (bien o mal: no se dice cual).
         FrameLoaded = 61 { page: PageId, doc: DocumentId, frame: u32 },
         /// `postMessage` de otra ventana. `origin` lo pone el navegador: es el del documento
@@ -226,12 +234,19 @@ wire_enum! {
         MediaOpen = 27 { page: PageId, doc: DocumentId, player: PlayerId, url: String, cors: MediaCors, mime: String, csp_src: Vec<Vec<String>> },
         MediaCommand = 28 { page: PageId, player: PlayerId, command: MediaCommand },
         MediaClose = 29 { page: PageId, player: PlayerId },
-        /// Un video de la pagina pasa a ocupar toda la pantalla, o deja de hacerlo.
-        Fullscreen = 30 { page: PageId, on: bool },
+        /// `requestFullscreen` (`on`) o la salida del ultimo elemento a pantalla completa del
+        /// documento. `request` es un numero del documento, distinto de cero, que la respuesta
+        /// (`ToRenderer::Fullscreen`) repite.
+        Fullscreen = 30 { page: PageId, doc: DocumentId, request: u32, on: bool },
+        /// Sobre el elemento del marco `frame`: con `on`, ya esta a pantalla completa y pintado
+        /// (respuesta a `ToRenderer::FrameFullscreen`); sin el, este documento lo saco.
+        FrameFullscreen = 68 { page: PageId, doc: DocumentId, frame: u32, on: bool },
         /// Carga `url` (o `srcdoc`) en el marco `frame` del documento, creandolo si no existia.
         FrameNavigate = 60 {
             page: PageId, doc: DocumentId, frame: u32, url: String, srcdoc: Option<String>, name: String,
             sandbox: u32, referrer_policy: ReferrerPolicy, replace: bool, look: FrameLook,
+            /// Atributos `allow` y `allowfullscreen` del elemento, para la politica de permisos.
+            allow: String, allowfullscreen: bool,
         },
         /// El elemento del marco salio del documento.
         FrameDetach = 61 { page: PageId, doc: DocumentId, frame: u32 },
@@ -460,7 +475,8 @@ impl ToRenderer {
             }
             MediaEvent { event, .. } => check(event.is_valid(), "evento de medios"),
             MediaFormats { formats } => check(formats.len() <= 64 && formats.iter().all(|f| f.len() <= 64), "formatos de medios"),
-            FrameContext { origin, base, name, depth, sandbox, look, .. } => {
+            FrameContext { origin, base, name, depth, sandbox, look, features, .. } => {
+                check(*features <= crate::frame_features::ALL, "permisos del marco")?;
                 max_len(origin, limits::MAX_ORIGIN, "origen")?;
                 max_len(base, limits::MAX_URL, "url base")?;
                 max_len(name, limits::MAX_FRAME_NAME, "nombre de marco")?;
@@ -585,7 +601,8 @@ impl ToBrowser {
             MediaCommand { command, .. } => check(command.is_valid(), "orden de medios"),
             MediaMse { op, .. } => check(op.is_valid(), "MediaSource"),
             AudioOpen { sample_rate, .. } => check((MIN_AUDIO_RATE..=MAX_AUDIO_RATE).contains(sample_rate), "frecuencia de audio"),
-            FrameNavigate { url, srcdoc, name, sandbox, look, .. } => {
+            FrameNavigate { url, srcdoc, name, sandbox, look, allow, .. } => {
+                max_len(allow, limits::MAX_FRAME_ALLOW, "allow")?;
                 check_url(url)?;
                 check(srcdoc.as_ref().is_none_or(|s| s.len() <= limits::MAX_SRCDOC), "srcdoc")?;
                 max_len(name, limits::MAX_FRAME_NAME, "nombre de marco")?;

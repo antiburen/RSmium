@@ -162,11 +162,13 @@ Processes:: fn document_data(&mut self, page: PageId, doc: DocumentId, data: &[u
 Processes:: fn document_end(&mut self, page: PageId, doc: DocumentId, error: Option<NetErrorCode>)
 Processes:: fn drawn(&self, page: PageId) -> bool
 Processes:: fn edit(&mut self, page: PageId, command: EditCommand, text: Option<String>)
+Processes:: fn exit_fullscreen(&mut self, top: PageId) -> bool
 Processes:: fn find(&mut self, page: PageId, find_id: u32, text: &str, forward: bool, match_case: bool, find_next: bool)
 Processes:: fn forget_retired(&mut self, incognito: bool)
 Processes:: fn frame_leave_answer(&mut self, top: PageId, go: bool)
 Processes:: fn frame_pages(&self, top: PageId) -> Vec<(PageId, u8, String)>
 Processes:: fn freeze(&mut self, page: PageId)
+Processes:: fn fullscreen_reply(&mut self, top: PageId, granted: bool)
 Processes:: fn gl_layers(&self, page: PageId) -> Vec<(u32, rsm_protocol::GlRect)>
 Processes:: fn has_frames(&self, top: PageId) -> bool
 Processes:: fn has_page(&self, page: PageId) -> bool
@@ -252,6 +254,7 @@ coord: struct Client
 coord: struct CoordHub
 coord: struct Key
 embed: fn embedding_allowed(headers: &[(&str, &str)], url: &Url, ancestors: &[Origin]) -> Result<(), &'static str>
+embed: fn frame_allows(feature: &str, allow: &str, legacy: bool, parent: &Origin, src: Option<&Url>, child: &Origin) -> bool
 embed: fn frame_src_allowed(policies: &[String], own: &Url, target: &Url) -> bool
 embed: fn object_src_allowed(policies: &[String], own: &Url, target: &Url) -> bool
 frames::storage_access: const ACCESS_KIND: u32
@@ -334,7 +337,8 @@ host: PageEvent::FindResult { page: PageId, find_id: u32, matches: u32, active: 
 host: PageEvent::FormSubmitted { page: PageId, origin: Origin, url: Url, form: rsm_protocol::autofill::SubmittedForm, incognito: bool }
 host: PageEvent::Frame { page: PageId, damage: Vec<Rect> }
 host: PageEvent::Frozen { page: PageId, ok: bool }
-host: PageEvent::Fullscreen { page: PageId, on: bool }
+host: PageEvent::FullscreenEnded { page: PageId }
+host: PageEvent::FullscreenRequest { page: PageId, origin: String }
 host: PageEvent::GlFrame { page: PageId }
 host: PageEvent::Gone { page: PageId, reason: GoneReason }
 host: PageEvent::HistoryGo { page: PageId, delta: i32 }

@@ -271,6 +271,8 @@ struct PageCtx {
     dirty: bool,
     raf: bool,
     next_id: u32,
+    /// Marcos que pasaron a pantalla completa: el navegador lo sabe cuando ya esten pintados.
+    frame_acks: Vec<u32>,
 }
 
 impl PageCtx {
@@ -442,8 +444,9 @@ impl EngineHost for PageCtx {
         self.out.push(ToBrowser::Reload { page: self.id, doc: self.doc });
     }
     fn frame_navigate(&mut self, frame: u32, req: engine::FrameNavigation) {
-        let engine::FrameNavigation { url, srcdoc, name, sandbox, referrer_policy, replace, look } = req;
-        self.out.push(ToBrowser::FrameNavigate { page: self.id, doc: self.doc, frame, url, srcdoc, name, sandbox, referrer_policy, replace, look });
+        let engine::FrameNavigation { url, srcdoc, name, sandbox, referrer_policy, replace, look, allow, allowfullscreen } = req;
+        let (page, doc) = (self.id, self.doc);
+        self.out.push(ToBrowser::FrameNavigate { page, doc, frame, url, srcdoc, name, sandbox, referrer_policy, replace, look, allow, allowfullscreen });
     }
     fn frame_detach(&mut self, frame: u32) {
         self.out.push(ToBrowser::FrameDetach { page: self.id, doc: self.doc, frame });
@@ -524,8 +527,11 @@ impl EngineHost for PageCtx {
             self.out.push(ToBrowser::MediaMse { page: self.id, player, op });
         }
     }
-    fn set_fullscreen(&mut self, on: bool) {
-        self.out.push(ToBrowser::Fullscreen { page: self.id, on });
+    fn fullscreen(&mut self, id: u32, on: bool) {
+        self.out.push(ToBrowser::Fullscreen { page: self.id, doc: self.doc, request: id, on });
+    }
+    fn frame_fullscreen_exit(&mut self, frame: u32) {
+        self.out.push(ToBrowser::FrameFullscreen { page: self.id, doc: self.doc, frame, on: false });
     }
 }
 
@@ -669,7 +675,8 @@ impl Process {
                 if !self.formats.is_empty() {
                     engine.set_media_formats(&self.formats);
                 }
-                let ctx = PageCtx { id: *page, doc: 0, fonts: self.fonts.clone(), out: Vec::new(), dirty: true, raf: false, next_id: 0 };
+                let ctx =
+                    PageCtx { id: *page, doc: 0, fonts: self.fonts.clone(), out: Vec::new(), dirty: true, raf: false, next_id: 0, frame_acks: Vec::new() };
                 let geometry = (*width, *height, *scale, *zoom);
                 self.pages.insert(
                     *page,
@@ -727,6 +734,8 @@ impl Process {
             | T::Broadcast { page, .. }
             | T::Locks { page, .. }
             | T::FrameRendered { page, .. }
+            | T::Fullscreen { page, .. }
+            | T::FrameFullscreen { page, .. }
             | T::WsOpened { page, .. }
             | T::WsMessage { page, .. }
             | T::WsSent { page, .. }
@@ -830,8 +839,16 @@ impl Process {
                 h.dirty = true;
                 p.next_tick = Some(Instant::now());
             }
-            T::FrameContext { doc, tab, depth, origin, base, sandbox, name, cookies_blocked, look, .. } => {
-                e.frame_context(h, engine::FrameContext { doc, tab, depth, origin, base, sandbox, name, cookies_blocked, look })
+            T::FrameContext { doc, tab, depth, origin, base, sandbox, name, cookies_blocked, look, features, .. } => {
+                e.frame_context(h, engine::FrameContext { doc, tab, depth, origin, base, sandbox, name, cookies_blocked, look, features })
+            }
+            T::Fullscreen { doc, request, on, .. } if doc == h.doc => e.fullscreen_reply(h, request, on),
+            T::FrameFullscreen { doc, frame, on, .. } if doc == h.doc => {
+                e.frame_fullscreen(h, frame, on);
+                if on && h.frame_acks.len() < limits::MAX_FRAMES_PER_DOCUMENT {
+                    h.frame_acks.push(frame);
+                    h.dirty = true;
+                }
             }
             T::FrameLoaded { doc, frame, .. } if doc == h.doc => e.frame_loaded(h, frame),
             T::FrameMessage { doc, source, origin, data, ports, .. } if doc == h.doc => e.frame_message(h, source, &origin, &data.0, &ports),
@@ -884,6 +901,14 @@ impl Process {
                     let _ = self.comp.send(Msg::Commit { page: *id, doc: p.ctx.doc, frame: c.frame, order: c.order });
                 }
                 Self::flush(&self.chan, &mut p.ctx);
+            }
+            // Despues del fotograma entregado: el compositor las manda cuando los marcos ya estan
+            // en su sitio.
+            if !p.ctx.frame_acks.is_empty() && (!p.ctx.dirty || !p.visible) {
+                for frame in p.ctx.frame_acks.drain(..) {
+                    let ack = ToBrowser::FrameFullscreen { page: *id, doc: p.ctx.doc, frame, on: true };
+                    let _ = self.comp.send(Msg::AfterFrame(*id, ack));
+                }
             }
             if p.ctx.raf && p.visible && !std::mem::replace(&mut p.asked, true) {
                 let _ = self.comp.send(Msg::WantTick(*id));
@@ -1060,7 +1085,7 @@ mod tests {
             waker: Arc::new(|| {}),
             environment: Arc::default(),
         });
-        (e, PageCtx { id: PAGE, doc: 0, fonts, out: Vec::new(), dirty: true, raf: false, next_id: 0 })
+        (e, PageCtx { id: PAGE, doc: 0, fonts, out: Vec::new(), dirty: true, raf: false, next_id: 0, frame_acks: Vec::new() })
     }
 
     /// Carga `html` como documento `doc` de `url`, con lo que el navegador concede antes.
@@ -1096,6 +1121,7 @@ mod tests {
                     name: String::new(),
                     cookies_blocked: false,
                     look: Default::default(),
+                    features: rsm_protocol::frame_features::ALL,
                 },
             );
         }

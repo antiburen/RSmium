@@ -348,6 +348,8 @@ impl BrowserWindow {
             self.paint_popup(p, sh, t, &l);
         }
         self.paint_overlay(p, sh, t, &l);
+        // Lo ultimo: nada de la pagina ni de la interfaz lo tapa.
+        self.paint_fullscreen_notice(p, sh, c);
         above
     }
 

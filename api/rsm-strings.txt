@@ -111,6 +111,7 @@ const FRAME_CRASHED: &Text
 const FRAME_HUNG: &Text
 const FRAME_HUNG_CLOSED: &Text
 const FRAME_LIMIT: &Text
+const FULLSCREEN_EXIT: &Text
 const GO_BACK: &Text
 const HANG_KILL: &Text
 const HANG_TEXT: &Text
@@ -292,6 +293,7 @@ fn form_too_long(max: usize, len: usize) -> String
 fn form_too_short(min: usize, len: usize) -> String
 fn form_under_min(min: &str) -> String
 fn frame_lost(code: Option<u32>, hung: bool, out_of_memory: bool) -> String
+fn fullscreen_by(origin: &str) -> String
 fn http_text(host: &str) -> String
 fn lang() -> Lang
 fn omnibox_placeholder(engine: &str) -> String

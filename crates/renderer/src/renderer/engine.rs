@@ -221,7 +221,10 @@ pub trait EngineHost {
     fn audio_open(&mut self, player: PlayerId, sample_rate: u32);
     fn media_mse(&mut self, player: PlayerId, op: rsm_protocol::MseOp);
     /// Un video pasa a ocupar toda la pantalla, o deja de hacerlo.
-    fn set_fullscreen(&mut self, on: bool);
+    /// El documento pide la pantalla completa (`on`; `id` espera respuesta) o la deja.
+    fn fullscreen(&mut self, id: u32, on: bool);
+    /// El documento saco de la pantalla completa el elemento de su marco `frame`.
+    fn frame_fullscreen_exit(&mut self, frame: u32);
     /// El foco paso a un campo rellenable (o salio, con `None`).
     fn autofill_focus(&mut self, field: Option<rsm_protocol::autofill::AutofillField>) {
         let _ = field;
@@ -243,6 +246,9 @@ pub struct FrameNavigation {
     pub referrer_policy: ReferrerPolicy,
     pub replace: bool,
     pub look: rsm_protocol::FrameLook,
+    /// Atributos `allow` y `allowfullscreen` del elemento.
+    pub allow: String,
+    pub allowfullscreen: bool,
 }
 
 /// Lo que el navegador decidio de una pagina que es un marco.
@@ -258,6 +264,8 @@ pub struct FrameContext {
     pub name: String,
     pub cookies_blocked: bool,
     pub look: rsm_protocol::FrameLook,
+    /// Bits de [`rsm_protocol::frame_features`] que le delegan los marcos que lo contienen.
+    pub features: u32,
 }
 
 /// Motor de una pagina. Los metodos por defecto no hacen nada.
@@ -305,6 +313,12 @@ pub trait PageEngine {
     fn stop(&mut self, host: &mut dyn EngineHost) {}
     /// Orden `js` del modo de prueba: evalua `code` y escribe el resultado en la consola.
     fn test_eval(&mut self, host: &mut dyn EngineHost, code: &str) {}
+    /// Respuesta a `EngineHost::fullscreen` (`id`), o con `id` cero salida que decidio el
+    /// navegador.
+    fn fullscreen_reply(&mut self, host: &mut dyn EngineHost, id: u32, on: bool) {}
+    /// El elemento del marco `frame` entra o sale de pantalla completa porque su documento lo
+    /// pide.
+    fn frame_fullscreen(&mut self, host: &mut dyn EngineHost, frame: u32, on: bool) {}
     fn dialog_reply(&mut self, host: &mut dyn EngineHost, dialog: u32, accepted: bool, text: Option<&str>) {}
     fn permission_reply(&mut self, host: &mut dyn EngineHost, id: RequestId, granted: Option<bool>) {}
     fn cookies_reply(&mut self, host: &mut dyn EngineHost, id: RequestId, cookies: &str) {}

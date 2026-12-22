@@ -143,6 +143,13 @@ nombres, `'none'`, `'allow-duplicates'`, `*` y una sola política `default`), `T
 `navigator.userActivation` sigue a los gestos de verdad del usuario (activación transitoria de 5 s, como Chrome) y las
 barras de la ventana (`locationbar`, `menubar`, `toolbar`...) son `BarProp` visibles.
 
+Pantalla completa: `requestFullscreen`/`exitFullscreen` con sus promesas, `fullscreenElement` (también en raíces de sombra),
+`fullscreenEnabled`, `fullscreenchange`/`fullscreenerror`, los nombres `webkit*`, `:fullscreen`, `::backdrop` y los marcos con
+`allow="fullscreen"`. Exige un gesto del usuario, que se gasta. El navegador enseña unos segundos el origen (sin perder nunca el
+dominio registrable) y cómo salir, y vuelve a enseñarlo al llevar el ratón arriba. Sale con Esc (la página no ve la tecla), F11,
+al cambiar de pestaña, abrir otra ventana, navegar, abrir un diálogo, preguntar un permiso o usar la barra de direcciones; no
+cuenta con el renderer. El botón de los controles de `<video>` y la tecla F usan lo mismo.
+
 No soportado (las API ausentes faltan de verdad, no son simulacros):
 - Trusted Types: la directiva CSP `require-trusted-types-for` no se aplica (las asignaciones de texto a `innerHTML`,
   `src` de scripts... no se rechazan ni pasan por la política `default`), y no hay `trustedTypes` en los workers.
@@ -179,7 +186,10 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
   `finished`, eventos y retirada de las tapadas), `KeyframeEffect`, `document.timeline` y `getAnimations()`. Falta la
   composición `add`/`accumulate`, `iterationStart` al pintar, otras líneas de tiempo y que `getAnimations()` incluya las de
   CSS. El reloj lo lleva la página: `finish` llega con un temporizador y no con el fotograma.
-- API de pantalla completa. Popover: `hint` se trata como `auto`; el ancestro de un popover es el popover abierto que lo
+- Pantalla completa: sin bloqueo del teclado (`navigator.keyboard.lock`, `keyboardLock`), sin elegir pantalla (`screen`),
+  `navigationUI` se valida y no cambia nada, sin `:-webkit-full-screen-ancestor`, y no entran `<object>`/`<embed>` ni los
+  documentos creados por script.
+- Popover: `hint` se trata como `auto`; el ancestro de un popover es el popover abierto que lo
   contiene en el árbol o el de su botón (sin anclaje CSS ni `popovertarget` en marcos); no se devuelve el foco al cerrarlo
   ni se enfoca al abrirlo; `popoverTargetElement` guarda el `id` del elemento.
 - `WebSocket`: sin WebSocket sobre HTTP/2 (RFC 8441), `WebSocketStream` ni `permessage-deflate` con contexto compartido; un

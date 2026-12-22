@@ -61,6 +61,8 @@ pub mod focus;
 pub mod forms;
 #[doc(hidden)]
 pub mod frames;
+#[doc(hidden)] // interno de rsm-webapi
+pub mod fullscreen;
 #[doc(hidden)]
 pub mod geometry;
 #[doc(hidden)]

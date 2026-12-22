@@ -410,6 +410,13 @@ impl Doc {
         if q.frame {
             host.request_frame();
         }
+        // Antes que los marcos: quien salio de la pantalla completa la deja antes de irse.
+        for frame in q.frame_exits {
+            host.frame_fullscreen_exit(frame);
+        }
+        for (id, on) in q.fullscreen {
+            host.fullscreen(id, on);
+        }
         if q.focus.is_some() {
             self.view.popup = None;
             self.show_caret();
@@ -678,6 +685,8 @@ impl Queue {
     /// No queda nada que atender.
     pub(crate) fn is_idle(&self) -> bool {
         self.console.is_empty()
+            && self.fullscreen.is_empty()
+            && self.frame_exits.is_empty()
             && self.console_dropped == 0
             && self.alerts.is_empty()
             && self.canvases.is_empty()

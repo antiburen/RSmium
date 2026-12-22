@@ -585,7 +585,7 @@ impl App {
 
     /// Pantalla, area de trabajo y ventana reales para la pestana activa de la ventana `w` y sus
     /// marcos (`screen`, `outerWidth`, `screenX`...). El anfitrion solo los envia si cambian.
-    fn push_screen(&mut self, w: usize) {
+    pub(crate) fn push_screen(&mut self, w: usize) {
         if let Some(page) = self.windows[w].tab().page {
             self.push_screen_to(w, page);
         }
@@ -602,6 +602,7 @@ impl App {
 
     /// Ajusta el tamano de la pagina activa y pinta.
     fn paint(&mut self, w: usize) {
+        self.guard_fullscreen();
         let bm = self.s.profile.settings.show_bookmarks_bar;
         let home = self.s.profile.settings.show_home_button;
         let dl = self.s.has_downloads(self.windows[w].incognito);
@@ -672,6 +673,7 @@ impl App {
         self.s.autofill.tick(self.s.clipboard);
         self.tick_permissions();
         self.release_held_downloads();
+        self.tick_fullscreen();
         let loading = self.windows.iter().any(|w| w.tabs.iter().any(|t| t.loading));
         if loading && self.fast_timer.is_none() {
             self.fast_timer = el.set_timer(Duration::from_millis(60)).ok();
@@ -1784,7 +1786,8 @@ impl App {
             | PageEvent::Reload { page }
             | PageEvent::Download { page, .. }
             | PageEvent::Audible { page, .. }
-            | PageEvent::Fullscreen { page, .. }
+            | PageEvent::FullscreenEnded { page }
+            | PageEvent::FullscreenRequest { page, .. }
             | PageEvent::VideoFrame { page }
             | PageEvent::GlFrame { page }
             | PageEvent::Frozen { page, .. }
@@ -1802,6 +1805,9 @@ impl App {
             if let PageEvent::Permission { request, .. } = e {
                 self.s.procs.permission_reply(page, request, false);
             }
+            if let PageEvent::FullscreenRequest { .. } = e {
+                self.s.procs.fullscreen_reply(page, false);
+            }
             return;
         };
         // Lo que la pagina pide para la pestana entera pasa antes por `beforeunload`.
@@ -1813,6 +1819,7 @@ impl App {
         if leaves && !std::mem::take(&mut self.leave_replay) && self.page_leave_asks(w, t, &e) {
             return;
         }
+        self.fullscreen_before(w, &e);
         let active = self.windows[w].active == t;
         let incog = self.windows[w].incognito;
         match e {
@@ -1879,14 +1886,8 @@ impl App {
                 self.windows[w].tabs[t].audible = audible;
                 self.windows[w].damage_strip();
             }
-            PageEvent::Fullscreen { on, .. } => {
-                // En modo de prueba no se tapa la pantalla de quien usa el equipo.
-                let win = &mut self.windows[w];
-                if active && !self.s.test && win.win.is_fullscreen() != on {
-                    win.win.set_fullscreen(on);
-                    win.redraw();
-                }
-            }
+            PageEvent::FullscreenRequest { page, origin } => self.fullscreen_request(w, t, page, origin),
+            PageEvent::FullscreenEnded { page } => self.fullscreen_ended(w, page),
             PageEvent::Cursor { cursor, .. } => {
                 self.windows[w].tabs[t].cursor = cursor;
                 if active && self.windows[w].hover == Some(window::Hit::Content) {
@@ -2254,12 +2255,8 @@ impl App {
                     win.redraw();
                 }
             }
-            Cmd::Fullscreen => {
-                let win = &mut self.windows[w];
-                let fs = !win.win.is_fullscreen();
-                win.win.set_fullscreen(fs);
-                win.redraw();
-            }
+            Cmd::Fullscreen => self.toggle_fullscreen(w),
+            Cmd::ExitPageFullscreen => self.leave_page_fullscreen(w),
             // Pasa antes por `leave_first`, que pregunta a las pestanas.
             Cmd::Exit => self.quit_now(),
             Cmd::CloseWindow => {

@@ -56,6 +56,7 @@ impl std::ops::BitOr for StateFlags
 impl<'a> MatchContext<'a>
 impl<'a> SelectorParser<'a>
 matching: ElementState: fn state(&self, node: NodeId) -> StateFlags
+matching: ElementState: fn top_layer_order(&self, node: NodeId) -> u32
 matching: MatchContext.doc: &'a Document
 matching: MatchContext.quirks: bool
 matching: MatchContext.scope: Option<NodeId>

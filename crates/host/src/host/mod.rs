@@ -362,10 +362,15 @@ pub enum PageEvent {
     GlFrame {
         page: PageId,
     },
-    /// Un video de la pagina pide ocupar toda la pantalla, o deja de hacerlo.
-    Fullscreen {
+    /// Un documento de la pestana `page` pide la pantalla completa (`origin` es el que hay que
+    /// ensenar): se contesta con [`Processes::fullscreen_reply`].
+    FullscreenRequest {
         page: PageId,
-        on: bool,
+        origin: String,
+    },
+    /// La pestana `page` deja la pantalla completa porque la pagina o su documento lo decidieron.
+    FullscreenEnded {
+        page: PageId,
     },
     /// El foco del teclado paso a un campo rellenable del documento `doc` de `frame` (la propia
     /// pestana o uno de sus marcos), o salio de el. `origin` lo fijo el navegador; la caja ya
@@ -497,6 +502,8 @@ pub(crate) struct PageState {
     /// Pulsacion (su `last_input`) que ya abrio una ventana emergente: cada una abre como mucho
     /// una, como el bloqueador de Chrome.
     pub(crate) popup_input: Option<Instant>,
+    /// Pulsacion (su `last_input`) que ya uso la pantalla completa (ver `frames/fullscreen.rs`).
+    pub(crate) fullscreen_input: Option<Instant>,
     /// Documento que recibio entrada del usuario, y el que tiene oyentes de `beforeunload`.
     pub(crate) activated: Option<DocumentId>,
     pub(crate) before_unload: Option<DocumentId>,
@@ -814,6 +821,7 @@ impl Processes {
                 fetches: HashMap::new(),
                 last_input: None,
                 popup_input: None,
+                fullscreen_input: None,
                 activated: None,
                 before_unload: None,
                 pending_edit: None,
@@ -1082,6 +1090,7 @@ impl Processes {
         }
         let doc = self.next_doc;
         self.next_doc += 1;
+        self.fullscreen_lost(page);
         // Los marcos del documento anterior se van con el.
         self.drop_frames(page);
         self.ports.forget(page);
@@ -1684,7 +1693,6 @@ impl Processes {
             | B::MediaCommand { page, .. }
             | B::MediaClose { page, .. }
             | B::MediaMse { page, .. }
-            | B::Fullscreen { page, .. }
             | B::VideoLayers { page, .. }
             | B::TextInputState { page, .. } => (*page, None),
             B::TitleChanged { page, doc, .. }
@@ -1722,6 +1730,8 @@ impl Processes {
             | B::Cache { page, doc, .. }
             | B::Gl { page, doc, .. }
             | B::FrameRendered { page, doc, .. }
+            | B::Fullscreen { page, doc, .. }
+            | B::FrameFullscreen { page, doc, .. }
             | B::WsOpen { page, doc, .. }
             | B::WsSend { page, doc, .. }
             | B::WsClose { page, doc, .. }
@@ -1818,8 +1828,8 @@ impl Processes {
             }
         }
         match m {
-            B::FrameNavigate { frame, url, srcdoc, name, sandbox, referrer_policy, look, .. } => {
-                return self.on_frame_navigate(page, frame, &url, srcdoc, (name, look), sandbox, referrer_policy);
+            B::FrameNavigate { frame, url, srcdoc, name, sandbox, referrer_policy, look, allow, allowfullscreen, .. } => {
+                return self.on_frame_navigate(page, frame, &url, srcdoc, (name, look), (allow, allowfullscreen), sandbox, referrer_policy);
             }
             B::FrameDetach { frame, .. } => return self.on_frame_detach(page, frame, out),
             B::FramePlacements { frames, .. } => return self.on_placements(page, frames, out),
@@ -1836,8 +1846,8 @@ impl Processes {
             B::Cache { doc, ctx, data, .. } => return self.on_cache(host_id, page, doc, ctx, &data.0, out),
             B::Gl { ctx, data, .. } => return self.on_gl(host_id, page, ctx, data.0, out),
             B::FrameRendered { frame, rendered, .. } => return self.on_frame_rendered(page, frame, rendered),
-            // Los marcos aun no tienen pantalla completa: su video ocupa el marco.
-            B::Fullscreen { .. } if framed => return,
+            B::Fullscreen { doc, request, on, .. } => return self.on_fullscreen(page, doc, request, on, out),
+            B::FrameFullscreen { frame, on, .. } => return self.on_frame_fullscreen(page, frame, on),
             B::NavigateFrame { window, name, url, method, body, content_type, user_gesture, replace, form, .. } => {
                 return self.on_navigate_frame(page, window, &name, &url, method, body.map(|b| b.0), content_type, (user_gesture, replace, form), out);
             }
@@ -2169,12 +2179,6 @@ impl Processes {
             }
             B::MediaCommand { player, command, .. } => self.media.command(page, player, command),
             B::MediaClose { player, .. } => self.media.close(page, player),
-            // Entrar exige un gesto reciente del usuario en esa pagina; salir, no.
-            B::Fullscreen { on, .. } => {
-                if !on || (p.visible && p.last_input.is_some_and(|t| t.elapsed() < USER_ACTIVATION)) {
-                    out.push(PageEvent::Fullscreen { page, on });
-                }
-            }
             B::CancelFetch { request, .. } => {
                 if let Some(c) = p.fetches.remove(&request) {
                     c.cancel();
@@ -2235,7 +2239,7 @@ impl Processes {
             B::Hello { .. } | B::Pong { .. } | B::FontRequest { .. } => {}
             B::FrameNavigate { .. } | B::FrameDetach { .. } | B::FramePlacements { .. } | B::PostMessage { .. } | B::NavigateFrame { .. } => {}
             B::PortMessage { .. } | B::PortClose { .. } | B::FrameRendered { .. } | B::Idb { .. } | B::Cache { .. } | B::Gl { .. } => {}
-            B::Broadcast { .. } | B::Locks { .. } | B::CoordGone { .. } => {}
+            B::Broadcast { .. } | B::Locks { .. } | B::CoordGone { .. } | B::Fullscreen { .. } | B::FrameFullscreen { .. } => {}
             B::AutofillFocus { .. } | B::FormSubmitted { .. } => {}
         }
     }

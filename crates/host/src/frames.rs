@@ -29,12 +29,13 @@
 //! rige tambien para el.
 //!
 //! No soportado: historial conjunto (navegar dentro de un marco no anade entradas), mover el
-//! foco entre marcos con el tabulador, buscar dentro de los marcos, pantalla completa,
+//! foco entre marcos con el tabulador, buscar dentro de los marcos,
 //! transformaciones, opacidad y esquinas del elemento del marco (se muestra recto y opaco), rueda
 //! encadenada al padre, permisos en
 //! marcos (se deniegan) y descargas iniciadas en un marco.
 
 pub(crate) mod before_unload;
+pub(crate) mod fullscreen;
 pub(crate) mod ports;
 pub mod storage_access;
 
@@ -43,7 +44,7 @@ use crate::network::broker::{self, DocContext};
 use rsm_net::{Canceller, Event, Fetch, Request};
 use rsm_protocol::{
     Bytes, Cursor, Disposition, DocumentId, FrameId, FramePlacement, InputEvent, LoadState, NetErrorCode, PageId, Rect, ReferrerPolicy, ToRenderer, WindowRef,
-    limits, sandbox,
+    frame_features, limits, sandbox,
 };
 use rsm_url::{Origin, Site, Url};
 use std::sync::Arc;
@@ -83,6 +84,11 @@ pub(crate) struct Frame {
     pending_load: bool,
     /// Lo que su elemento dice de como se ve (`scrolling`, margenes).
     look: rsm_protocol::FrameLook,
+    /// Lo que dice de sus permisos: `allow`, `allowfullscreen` y la URL que pide.
+    allow: (String, bool),
+    src: Option<Url>,
+    /// Funciones que la politica deja al documento que muestra (`rsm_protocol::frame_features`).
+    features: u32,
 }
 
 /// Lo que una pagina sabe del arbol: su lugar y sus marcos.
@@ -108,6 +114,7 @@ pub(crate) struct Node {
     focus: Option<PageId>,
     /// Pagina del dialogo abierto.
     dialog: Option<PageId>,
+    pub(crate) fullscreen: fullscreen::Tab,
     /// El usuario silencio la pestana.
     muted: bool,
     /// Pantalla, area de trabajo y ventana de la pestana (ver `ToRenderer::Screen`).
@@ -338,6 +345,9 @@ impl Processes {
 
     /// Cierra la pagina del marco, sin tocar la navegacion que tenga en curso.
     fn close_frame_page(&mut self, id: FrameId) {
+        if let Some(page) = self.frames.get(&id).and_then(|f| f.page) {
+            self.fullscreen_lost(page);
+        }
         let Some(f) = self.frames.get_mut(&id) else { return };
         if let Some(page) = f.page.take() {
             let top = f.top;
@@ -407,6 +417,7 @@ impl Processes {
     /// El renderer de `page` cayo o fue expulsado. Devuelve `true` si era un marco: la
     /// pestana sigue, con el marco vacio.
     pub(crate) fn page_lost(&mut self, page: PageId, reason: &GoneReason, out: &mut Vec<PageEvent>) -> bool {
+        self.fullscreen_lost(page);
         self.drop_frames(page);
         self.leave(page);
         let Some((id, top)) = self.frame_of(page).map(|f| (f.0, f.1.top)) else { return false };
@@ -454,6 +465,7 @@ impl Processes {
         url: &str,
         srcdoc: Option<String>,
         name: (String, rsm_protocol::FrameLook),
+        allow: (String, bool),
         flags: u32,
         policy: ReferrerPolicy,
     ) {
@@ -496,6 +508,9 @@ impl Processes {
                         received: 0,
                         pending_load: false,
                         look,
+                        allow: Default::default(),
+                        src: None,
+                        features: 0,
                     },
                 );
                 if let Some(p) = self.pages.get_mut(&page) {
@@ -507,6 +522,8 @@ impl Processes {
         if let Some(f) = self.frames.get_mut(&id) {
             f.name = name;
             f.look = look;
+            f.allow = allow;
+            f.src = Url::parse(url).ok().filter(|_| srcdoc.is_none());
             f.sandbox = sandbox::inherit(parent_flags, flags);
             f.referrer_policy = policy;
             f.pending_load = true;
@@ -682,7 +699,20 @@ impl Processes {
         }
         let pp = self.pages.get(&parent)?;
         let parent_url = pp.ctx.as_ref()?.url.clone();
+        // La politica se fija al cargar el documento: la de quien lo contiene, y el atributo.
+        let parent_features = self.frame_of(parent).map_or(frame_features::ALL, |f| f.1.features);
+        let own_origin = &pp.ctx.as_ref()?.origin;
+        let features = [("fullscreen", frame_features::FULLSCREEN, f.allow.1), ("picture-in-picture", frame_features::PICTURE_IN_PICTURE, false)]
+            .iter()
+            .filter(|(name, _, legacy)| embed::frame_allows(name, &f.allow.0, *legacy, own_origin, f.src.as_ref(), &ctx.origin))
+            .fold(0, |all, (_, bit, _)| all | bit)
+            & parent_features;
         let (net, scale, zoom) = (pp.net.clone(), pp.scale, pp.zoom);
+        self.frames.get_mut(&id)?.features = features;
+        // El documento que habia se va, y con el su pantalla completa.
+        if let Some(old) = old {
+            self.fullscreen_lost(old);
+        }
         let key = if pdf {
             SiteKey::for_pdf(&ctx.url, &ctx.top_site, net.incognito)
         } else if inherits_process {
@@ -768,7 +798,10 @@ impl Processes {
         }
         self.send_page(page, context);
         let name: String = name.chars().take(256).collect();
-        self.send_page(page, ToRenderer::FrameContext { page, doc, tab: top, depth, origin, base, sandbox: flags, name, cookies_blocked: third_party, look });
+        self.send_page(
+            page,
+            ToRenderer::FrameContext { page, doc, tab: top, depth, origin, base, sandbox: flags, name, cookies_blocked: third_party, look, features },
+        );
         self.send_page(page, ToRenderer::LoadDocument { page, doc, response, secure_context: secure }).then_some((page, doc))
     }
 

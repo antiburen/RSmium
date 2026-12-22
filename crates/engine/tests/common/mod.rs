@@ -102,6 +102,8 @@ pub struct Fake {
     pub audio_opens: Vec<(u32, u32)>,
     /// Reproductores cerrados, en orden (las llamadas de `media_calls` se consumen al servirlas).
     pub media_closed: Vec<u32>,
+    /// Pantalla completa pedida o dejada: (numero, entrar). La atiende quien use el anfitrion.
+    pub fullscreen: Vec<(u32, bool)>,
 }
 
 impl Fake {
@@ -132,6 +134,9 @@ impl Fake {
 }
 
 impl Host for Fake {
+    fn fullscreen(&mut self, id: u32, on: bool) {
+        self.fullscreen.push((id, on));
+    }
     fn media_open(&mut self, player: u32, url: &str, cors: MediaCors, _mime: &str) {
         self.media_calls.push(player::Call::Open { player, url: url.into(), cors });
     }

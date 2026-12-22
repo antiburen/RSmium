@@ -56,6 +56,8 @@ pub struct PageState {
     pub frame: crate::frames::FrameState,
     /// Promesas de `document.requestStorageAccess()` que esperan al navegador, y el ultimo numero.
     pub storage_access: (u32, std::collections::HashMap<u32, rsm_js::Rooted>),
+    /// Pantalla completa: la capa superior y lo que espera al navegador.
+    pub fullscreen: crate::fullscreen::FullscreenState,
 }
 
 impl PageState {
@@ -96,6 +98,7 @@ impl PageState {
             media_sources: Default::default(),
             frame: Default::default(),
             storage_access: Default::default(),
+            fullscreen: Default::default(),
         }
     }
 

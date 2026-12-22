@@ -50,7 +50,7 @@ renderer: enum Wake
 renderer: fn channel_limits() -> Limits
 renderer: fn child_main(factory: EngineFactory) -> !
 renderer::compositor: Msg::Browser(ToRenderer)
-renderer::compositor: Msg::Commit { page: PageId, doc: DocumentId, frame: Option<Arc<Frame>>, order: Option<ScrollOrder> }, WantTick(PageId),
+renderer::compositor: Msg::Commit { page: PageId, doc: DocumentId, frame: Option<Arc<Frame>>, order: Option<ScrollOrder> }, WantTick(PageId), AfterFrame(PageId, ToBrowser),
 renderer::compositor: enum Msg
 renderer::compositor: fn route(m: &ToRenderer) -> Option<bool>
 renderer::compositor: fn spawn(chan: Arc<Channel>, main: Sender<Wake>) -> std::io::Result<(Sender<Msg>, Positions)>
@@ -76,8 +76,10 @@ renderer::engine: EngineHost: fn find_result(&mut self, find_id: u32, matches: u
 renderer::engine: EngineHost: fn fonts(&self) -> &Arc<FontDb>
 renderer::engine: EngineHost: fn form_submitted(&mut self, form: rsm_protocol::autofill::SubmittedForm)
 renderer::engine: EngineHost: fn frame_detach(&mut self, frame: u32)
+renderer::engine: EngineHost: fn frame_fullscreen_exit(&mut self, frame: u32)
 renderer::engine: EngineHost: fn frame_navigate(&mut self, frame: u32, req: FrameNavigation)
 renderer::engine: EngineHost: fn frame_rendered(&mut self, frame: u32, rendered: bool)
+renderer::engine: EngineHost: fn fullscreen(&mut self, id: u32, on: bool)
 renderer::engine: EngineHost: fn get_cookies(&mut self) -> RequestId
 renderer::engine: EngineHost: fn history_go(&mut self, delta: i32)
 renderer::engine: EngineHost: fn idb(&mut self, ctx: u32, data: Vec<u8>)
@@ -102,7 +104,6 @@ renderer::engine: EngineHost: fn save_document(&mut self)
 renderer::engine: EngineHost: fn set_cookie(&mut self, line: &str)
 renderer::engine: EngineHost: fn set_cursor(&mut self, cursor: Cursor)
 renderer::engine: EngineHost: fn set_favicon(&mut self, width: u32, height: u32, rgba: Vec<u8>)
-renderer::engine: EngineHost: fn set_fullscreen(&mut self, on: bool)
 renderer::engine: EngineHost: fn set_hover_link(&mut self, url: Option<&str>)
 renderer::engine: EngineHost: fn set_title(&mut self, title: &str)
 renderer::engine: EngineHost: fn storage(&mut self, op: StorageOp) -> RequestId
@@ -133,11 +134,14 @@ renderer::engine: FrameContext.base: String
 renderer::engine: FrameContext.cookies_blocked: bool
 renderer::engine: FrameContext.depth: u8
 renderer::engine: FrameContext.doc: DocumentId
+renderer::engine: FrameContext.features: u32
 renderer::engine: FrameContext.look: rsm_protocol::FrameLook
 renderer::engine: FrameContext.name: String
 renderer::engine: FrameContext.origin: String
 renderer::engine: FrameContext.sandbox: u32
 renderer::engine: FrameContext.tab: PageId
+renderer::engine: FrameNavigation.allow: String
+renderer::engine: FrameNavigation.allowfullscreen: bool
 renderer::engine: FrameNavigation.look: rsm_protocol::FrameLook
 renderer::engine: FrameNavigation.name: String
 renderer::engine: FrameNavigation.referrer_policy: ReferrerPolicy
@@ -164,9 +168,11 @@ renderer::engine: PageEngine: fn fetch_end(&mut self, host: &mut dyn EngineHost,
 renderer::engine: PageEngine: fn fetch_response(&mut self, host: &mut dyn EngineHost, id: RequestId, head: &ResponseHead)
 renderer::engine: PageEngine: fn find(&mut self, host: &mut dyn EngineHost, find_id: u32, text: &str, forward: bool, match_case: bool, find_next: bool)
 renderer::engine: PageEngine: fn frame_context(&mut self, host: &mut dyn EngineHost, ctx: FrameContext)
+renderer::engine: PageEngine: fn frame_fullscreen(&mut self, host: &mut dyn EngineHost, frame: u32, on: bool)
 renderer::engine: PageEngine: fn frame_loaded(&mut self, host: &mut dyn EngineHost, frame: u32)
 renderer::engine: PageEngine: fn frame_message(&mut self, host: &mut dyn EngineHost, source: rsm_protocol::WindowRef, origin: &str, data: &[u8], ports: &[(u64, u64)])
 renderer::engine: PageEngine: fn freeze(&mut self, host: &mut dyn EngineHost) -> bool
+renderer::engine: PageEngine: fn fullscreen_reply(&mut self, host: &mut dyn EngineHost, id: u32, on: bool)
 renderer::engine: PageEngine: fn idb_message(&mut self, host: &mut dyn EngineHost, ctx: u32, data: &[u8])
 renderer::engine: PageEngine: fn input(&mut self, host: &mut dyn EngineHost, event: &InputEvent)
 renderer::engine: PageEngine: fn load_document(&mut self, host: &mut dyn EngineHost, doc: DocumentId, response: &ResponseHead, secure_context: bool)

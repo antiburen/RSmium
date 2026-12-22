@@ -80,6 +80,8 @@ pub mod limits {
     /// Zonas que tapan un marco; si hay mas, el renderer las une.
     pub const MAX_FRAME_COVERS: usize = 32;
     pub const MAX_FRAME_NAME: usize = 1024;
+    /// Atributo `allow` de un marco.
+    pub const MAX_FRAME_ALLOW: usize = 1024;
     /// `marginwidth` y `marginheight` de un marco, en px CSS.
     pub const MAX_FRAME_MARGIN: u32 = 10_000;
     /// Origen serializado.

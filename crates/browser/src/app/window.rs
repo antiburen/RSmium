@@ -11,6 +11,8 @@ use rsm_protocol::{InputEvent, Modifiers, MouseButton as PB};
 use rsm_sys::window::{Cursor, HitArea, HitTestConfig, KeyEvent, MouseButton, Rect as SRect, SizeState, Window, WindowEvent, vk};
 use std::time::Instant;
 
+use crate::page_fullscreen::PageFullscreen;
+
 pub const STRIP_H: f32 = 42.0;
 pub const TAB_TOP: f32 = 8.0;
 pub const TOOLBAR_H: f32 = 46.0;
@@ -242,6 +244,10 @@ pub struct BrowserWindow {
     pub last_paint: Option<Instant>,
     /// Elemento de una pagina interna con el foco del teclado.
     pub page_focus: Option<usize>,
+    /// Una pagina ocupa toda la ventana (`requestFullscreen`).
+    pub page_fullscreen: Option<PageFullscreen>,
+    /// La pulsacion de Escape que la termino: su soltado tampoco llega a la pagina.
+    pub(crate) swallow_escape: bool,
 }
 
 pub fn px_rect(r: Rect, s: f32) -> SRect {
@@ -310,6 +316,8 @@ impl BrowserWindow {
             gpu_video_dirty: false,
             gpu_video_boxes: Vec::new(),
             page_focus: None,
+            page_fullscreen: None,
+            swallow_escape: false,
         }
     }
 
@@ -377,7 +385,7 @@ impl BrowserWindow {
     pub fn compute_layout(&mut self, bookmarks_bar: bool, home_button: bool, has_downloads: bool) {
         let s = self.scale;
         let (w, h) = (self.w as f32 / s, self.h as f32 / s);
-        let fullscreen = self.win.is_fullscreen();
+        let fullscreen = self.win.is_fullscreen() || self.page_fullscreen.is_some();
         let mut l = Layout { w, h, fullscreen, ..Layout::default() };
         let tab_internal_ntp = self.tabs.get(self.active).is_some_and(|t| t.is_internal() == Some(Internal::NewTab));
         let show_bm = (bookmarks_bar || tab_internal_ntp) && !fullscreen;
@@ -669,6 +677,7 @@ impl BrowserWindow {
     fn mouse_move(&mut self, s: &Shared, x: i32, y: i32, area: HitArea, m: rsm_sys::window::Modifiers, out: &mut Vec<Cmd>) {
         let (dx, dy) = (x as f32 / self.scale, y as f32 / self.scale);
         self.mouse = (dx, dy);
+        self.fullscreen_pointer(dy, s.clock.now());
         let cap = matches!(area, HitArea::Minimize | HitArea::Maximize | HitArea::Close).then_some(area);
         if cap != self.caption_hover {
             self.caption_hover = cap;
@@ -1121,6 +1130,9 @@ impl BrowserWindow {
     }
 
     fn key(&mut self, s: &Shared, k: &KeyEvent, out: &mut Vec<Cmd>) {
+        if self.fullscreen_key(k, out) {
+            return;
+        }
         if !k.pressed {
             if self.focus == Focus::Content && self.page_input_allowed() {
                 out.push(Cmd::PageInput(InputEvent::Key { key: k.key, scancode: k.scancode, pressed: false, repeat: false, mods: mods(k.mods) }));
