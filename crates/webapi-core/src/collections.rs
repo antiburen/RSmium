@@ -176,7 +176,9 @@ fn item(cx: &Cx, data: u64, i: u32) -> Option<NodeId> {
 }
 
 fn named(cx: &Cx, data: u64, name: &str) -> Option<NodeId> {
-    if name.is_empty() {
+    // Los miembros de la interfaz no los tapa un elemento con ese `id` o `name`; ademas,
+    // `length` se lee en cada vuelta de cada bucle y buscarlo recorria la coleccion entera.
+    if matches!(name, "" | "length" | "item" | "namedItem" | "constructor") {
         return None;
     }
     with_items(cx, data, |d, it| {

@@ -693,7 +693,7 @@ fn same_heritable(a: &ComputedStyle, b: &ComputedStyle) -> bool {
 /// El tercer campo dice si no cambio nada mas (ni lo que no se hereda): entonces tambien pueden
 /// tomarlo los hijos que piden con `inherit` algo que no se hereda.
 type InheritChange = (Rc<[u32]>, u8, bool);
-fn inherit_change(a: &ComputedStyle, b: &ComputedStyle) -> Option<InheritChange> {
+fn inherit_change(a: &ComputedStyle, b: &ComputedStyle, seen: &mut crate::custom::VarDiffs) -> Option<InheritChange> {
     fn eq<T: PartialEq>(x: &Rc<T>, y: &Rc<T>) -> bool {
         Rc::ptr_eq(x, y) || x == y
     }
@@ -717,7 +717,7 @@ fn inherit_change(a: &ComputedStyle, b: &ComputedStyle) -> Option<InheritChange>
             return None;
         }
     }
-    let vars: Rc<[u32]> = if eq(&a.custom, &b.custom) { Rc::from([]) } else { b.custom.changed_vars(&a.custom).into() };
+    let vars: Rc<[u32]> = if eq(&a.custom, &b.custom) { Rc::from([]) } else { b.custom.changed_vars(&a.custom, seen).into() };
     // Mismos valores con otra forma: los hijos que heredan el mapa tienen que tomar el nuevo, y
     // los que declaran variables propias, rehacer el suyo.
     if vars.is_empty() && !eq(&a.custom, &b.custom) {
@@ -1633,6 +1633,7 @@ impl StyleEngine {
         }
 
         let mut stack: Vec<Work> = Vec::new();
+        let mut var_diffs = crate::custom::VarDiffs::default();
         for (_, start, subtree) in roots {
             // Ya recalculado en esta pasada al propagar un cambio de su padre.
             if data.get(&start).is_some_and(|d| d.stamp == stamp && (d.forced || !subtree)) {
@@ -1704,8 +1705,11 @@ impl StyleEngine {
                             d.visited = Some(Rc::new(take(v, &style, &old_custom, false)));
                         }
                         // Con variables propias, a sus hijos solo les llegan las que no tapa.
-                        let vars: Rc<[u32]> =
-                            if own_vars.is_some() && !change.0.is_empty() { style.custom.changed_vars(&old_custom).into() } else { change.0.clone() };
+                        let vars: Rc<[u32]> = if own_vars.is_some() && !change.0.is_empty() {
+                            style.custom.changed_vars(&old_custom, &mut var_diffs).into()
+                        } else {
+                            change.0.clone()
+                        };
                         d.style = style;
                         d.stamp = stamp;
                         d.forced = false;
@@ -1742,6 +1746,10 @@ impl StyleEngine {
                 if let Some(old) = old {
                     if *old.style == *new.style {
                         new.style = old.style.clone();
+                    } else if !Rc::ptr_eq(&old.style.custom, &new.style.custom) && old.style.custom == new.style.custom {
+                        // Las mismas variables: el mapa de antes, que es el que conocen los hijos,
+                        // y compararlo con el suyo sigue costando un puntero.
+                        Rc::make_mut(&mut new.style).custom = old.style.custom.clone();
                     }
                     if let (Some(a), Some(b)) = (&old.base, &new.base)
                         && (Rc::ptr_eq(a, b) || **a == **b)
@@ -1776,7 +1784,9 @@ impl StyleEngine {
                 // Solo cambiaron las variables que se heredan: cuales.
                 // Si solo cambiaron variables o propiedades independientes, cuales.
                 let inherited = match old {
-                    Some(o) if !heritable && same(&o.visited, &new.visited) && !skewed_base(o) && !skewed_base(&new) => inherit_change(&o.style, &new.style),
+                    Some(o) if !heritable && same(&o.visited, &new.visited) && !skewed_base(o) && !skewed_base(&new) => {
+                        inherit_change(&o.style, &new.style, &mut var_diffs)
+                    }
                     _ => None,
                 }
                 .filter(|c| !c.0.is_empty() || c.1 != 0);
