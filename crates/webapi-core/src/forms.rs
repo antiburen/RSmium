@@ -331,6 +331,7 @@ pub(crate) fn set_checked(cx: &Cx, rt: &mut Runtime, n: NodeId, v: bool) -> Res<
 fn state_changed(cx: &Cx, _rt: &mut Runtime, n: NodeId) {
     // El estilo depende de :checked y compania: se avisa como cambio de atributo vacio.
     cx.with_host(|h, d| h.attribute_changed(d, n, "", None));
+    cx.doc().note_state_change();
 }
 
 // ---- select y option ----
@@ -446,13 +447,15 @@ fn set_selected_index(cx: &Cx, rt: &mut Runtime, sel: NodeId, i: i32) {
         state_changed(cx, rt, sel);
     }
 }
-fn coll_root(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<NodeId> {
-    let d = cx.obj_data(rt, v);
-    let r = d.and_then(|d| match cx.s.borrow().objs.get(d) {
-        Some(ObjData::Collection(c)) => Some(c.root),
+/// El `select` de una coleccion `options`.
+fn options_root(cx: &Cx, data: u64) -> Option<NodeId> {
+    match cx.s.borrow().objs.get(data) {
+        Some(ObjData::Collection(c)) if c.kind == crate::collections::CollKind::Options => Some(c.root),
         _ => None,
-    });
-    match r {
+    }
+}
+fn coll_root(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<NodeId> {
+    match cx.obj_data(rt, v).and_then(|d| options_root(cx, d)) {
         Some(n) => Ok(n),
         None => Err(cx.type_error(rt, "Illegal invocation")),
     }
@@ -554,11 +557,7 @@ fn set_option_at(cx: &Cx, rt: &mut Runtime, sel: NodeId, i: u32, v: Value) -> Re
     Ok(true)
 }
 pub(crate) fn options_index_set(cx: &Cx, rt: &mut Runtime, data: u64, i: u32, v: Value) -> Result<bool, Value> {
-    let r = match cx.s.borrow().objs.get(data) {
-        Some(ObjData::Collection(c)) => Some(c.root),
-        _ => None,
-    };
-    match r {
+    match options_root(cx, data) {
         Some(sel) => set_option_at(cx, rt, sel, i, v),
         None => Ok(false),
     }
@@ -1184,6 +1183,7 @@ fn reset_form(cx: &Cx, rt: &mut Runtime, form: NodeId) -> Res<()> {
     let controls = form_controls(cx, form);
     let mut s = cx.s.borrow_mut();
     let d = cx.doc();
+    d.note_state_change();
     for c in controls {
         if let Some(x) = s.node_extra.get_mut(&c) {
             x.value = None;
@@ -1646,7 +1646,7 @@ fn constraint_mixin(c: Cls) -> Cls {
         if v.is_object() {
             return Ok(v);
         }
-        let l = crate::collections::live_list(cx, rt, n, crate::obj::NodeListData::Labels(n))?;
+        let l = crate::collections::live_list(cx, rt, n, crate::collections::CollKind::Labels)?;
         cx.slot_set(rt, call.this, "labels", l)?;
         Ok(l)
     })
@@ -2178,7 +2178,8 @@ pub(crate) fn form_extras(name: &str, c: Cls) -> Cls {
                 "length",
                 |cx, rt, call| {
                     let n = this_control(cx, rt, call, &["select"])?;
-                    num(select_options(&cx.doc(), n).len() as f64)
+                    let c = option_list(cx, rt, n)?;
+                    num(crate::collections::len_of(cx, rt, c) as f64)
                 },
                 |cx, rt, call| {
                     let n = this_control(cx, rt, call, &["select"])?;
@@ -2245,12 +2246,10 @@ pub(crate) fn form_extras(name: &str, c: Cls) -> Cls {
             .indexed(
                 |cx, rt, d, i| {
                     let Some(n) = node_of_data(cx, rt, d) else { return Ok(None) };
-                    match select_options(&cx.doc(), n).get(i as usize).copied() {
-                        Some(o) => cx.wrap(rt, o).map(Some),
-                        None => Ok(None),
-                    }
+                    let c = option_list(cx, rt, n)?;
+                    crate::collections::item_of(cx, rt, c, i).map(|o| cx.wrap(rt, o)).transpose()
                 },
-                |cx, rt, d| node_of_data(cx, rt, d).map_or(0, |n| select_options(&cx.doc(), n).len() as u32),
+                |cx, rt, d| node_of_data(cx, rt, d).and_then(|n| option_list(cx, rt, n).ok()).map_or(0, |c| crate::collections::len_of(cx, rt, c)),
             )
             .indexed_setter(|cx, rt, d, i, v| match node_of_data(cx, rt, d) {
                 Some(n) => set_option_at(cx, rt, n, i, v),
@@ -2332,7 +2331,7 @@ pub(crate) fn form_extras(name: &str, c: Cls) -> Cls {
             .getter("length", |cx, rt, call| {
                 let n = this_control(cx, rt, call, &["form"])?;
                 let c = crate::collections::cached_collection(cx, rt, n, "elements", crate::collections::CollKind::FormElements)?;
-                num(crate::collections::items(cx, rt, c).map_or(0, |v| v.len()) as f64)
+                num(crate::collections::len_of(cx, rt, c) as f64)
             })
             .accessor(
                 "action",
@@ -2396,21 +2395,18 @@ pub(crate) fn form_extras(name: &str, c: Cls) -> Cls {
             .indexed(
                 |cx, rt, d, i| {
                     let Some(n) = node_of_data(cx, rt, d) else { return Ok(None) };
-                    let list = form_list(cx, n);
-                    match list.get(i as usize) {
-                        Some(&x) => cx.wrap(rt, x).map(Some),
-                        None => Ok(None),
-                    }
+                    let c = element_list(cx, rt, n)?;
+                    crate::collections::item_of(cx, rt, c, i).map(|x| cx.wrap(rt, x)).transpose()
                 },
-                |cx, rt, d| node_of_data(cx, rt, d).map_or(0, |n| form_list(cx, n).len() as u32),
+                |cx, rt, d| node_of_data(cx, rt, d).and_then(|n| element_list(cx, rt, n).ok()).map_or(0, |c| crate::collections::len_of(cx, rt, c)),
             )
             .named_getter(|cx, rt, d, name| {
                 let Some(n) = node_of_data(cx, rt, d) else { return Ok(None) };
+                let list = element_list(cx, rt, n)?;
+                let list = crate::collections::items(cx, rt, list).unwrap_or_default();
                 let found = {
                     let doc = cx.doc();
-                    form_list(cx, n)
-                        .into_iter()
-                        .find(|&x| get_attr(&doc, x, "id").as_deref() == Some(name) || get_attr(&doc, x, "name").as_deref() == Some(name))
+                    list.into_iter().find(|&x| get_attr(&doc, x, "id").as_deref() == Some(name) || get_attr(&doc, x, "name").as_deref() == Some(name))
                 };
                 match found {
                     Some(x) => cx.wrap(rt, x).map(Some),
@@ -2502,9 +2498,12 @@ fn node_of_data(cx: &Cx, _rt: &Runtime, d: u64) -> Option<NodeId> {
     let w = s.wraps.get(idx as usize)?;
     if w.data == d { w.node } else { None }
 }
-fn form_list(cx: &Cx, f: NodeId) -> Vec<NodeId> {
-    let d = cx.doc();
-    form_controls(cx, f).into_iter().filter(|&n| !(html_is(&d, n, "input") && input_type(&d, n) == "image")).collect()
+/// `select.options` y `form.elements`, las colecciones guardadas en el nodo.
+fn option_list(cx: &Cx, rt: &mut Runtime, sel: NodeId) -> Res<Value> {
+    crate::collections::cached_collection(cx, rt, sel, "options", crate::collections::CollKind::Options)
+}
+fn element_list(cx: &Cx, rt: &mut Runtime, form: NodeId) -> Res<Value> {
+    crate::collections::cached_collection(cx, rt, form, "elements", crate::collections::CollKind::FormElements)
 }
 fn form_action(cx: &Cx, rt: &mut Runtime, n: NodeId) -> HostResult {
     let v = get_attr(&cx.doc(), n, "formaction").filter(|s| !s.is_empty());
@@ -2535,7 +2534,7 @@ fn meter_progress(c: Cls, meter: bool) -> Cls {
     }
     let c = c.getter("labels", |cx, rt, call| {
         let n = this_element(cx, rt, call)?;
-        crate::collections::live_list(cx, rt, n, crate::obj::NodeListData::Labels(n))
+        crate::collections::live_list(cx, rt, n, crate::collections::CollKind::Labels)
     });
     if meter {
         let get = |which: u8| {

@@ -410,7 +410,7 @@ pub fn set_attribute(cx: &Cx, rt: &mut Runtime, el: NodeId, ns: Option<rsm_dom::
     crate::mutation::queue_attribute(cx, rt, el, local, ns, old.as_deref())?;
     {
         let mut d = cx.doc_mut();
-        if let Some(e) = d.element_mut(el) {
+        if let Some(e) = d.element_attr_mut(el, local) {
             match e.attributes.iter_mut().find(|a| a.name == local_atom && a.namespace == ns) {
                 Some(a) => a.value = value.into(),
                 None => e.attributes.push(Attribute { namespace: ns, prefix, name: local_atom, value: value.into() }),
@@ -432,7 +432,7 @@ pub(crate) fn remove_attribute(cx: &Cx, rt: &mut Runtime, el: NodeId, ns: Option
     crate::mutation::queue_attribute(cx, rt, el, local, ns, Some(&old))?;
     {
         let mut d = cx.doc_mut();
-        if let Some(e) = d.element_mut(el)
+        if let Some(e) = d.element_attr_mut(el, local)
             && let Some(i) = e.attributes.iter().position(|a| a.name == local_atom && a.namespace == ns)
         {
             e.attributes.remove(i);

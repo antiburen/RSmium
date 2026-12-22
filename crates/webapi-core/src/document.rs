@@ -585,7 +585,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         .method("getElementsByName", 1, |cx, rt, call| {
             let doc = this_doc(cx, rt, call)?;
             let name = arg_str(cx, rt, call, 0)?;
-            crate::collections::live_list(cx, rt, doc, crate::obj::NodeListData::ByName(doc, name.into()))
+            crate::collections::live_list(cx, rt, doc, crate::collections::CollKind::Name(name.into()))
         })
         .accessor("cookie", cookie_get, cookie_set)
         .method("hasStorageAccess", 0, has_storage_access)
