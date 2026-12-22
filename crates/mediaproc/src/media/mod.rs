@@ -89,6 +89,10 @@ pub fn child_entry() {
 }
 
 fn child_main(profile: MediaProfile) -> ! {
+    // Como `main_entry`, para quien entre por aqui sin pasar por el (los binarios de prueba): el
+    // modo de error heredado es global en el padre, y otro hilo suyo puede cambiarlo mientras crea
+    // este proceso, que entonces no pasaria la comprobacion.
+    sandbox::quiet_errors();
     // Antes de leer nada: sin aislamiento no se decodifica.
     if sandbox::verify_current_media(profile).is_err() {
         std::process::exit(2);

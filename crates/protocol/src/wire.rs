@@ -376,6 +376,14 @@ macro_rules! wire_enum {
             pub fn name(&self) -> &'static str {
                 match self { $($name::$var { .. } => stringify!($var)),* }
             }
+
+            /// Nombre de la variante con esa etiqueta.
+            pub fn name_of(tag: u16) -> Option<&'static str> {
+                match tag {
+                    $($tag => Some(stringify!($var)),)*
+                    _ => None,
+                }
+            }
         }
     };
 }

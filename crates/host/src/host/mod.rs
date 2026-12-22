@@ -1439,6 +1439,10 @@ impl Processes {
             return self.violation(host, e, out);
         }
         let code = h.process.wait(Some(Duration::from_millis(500))).ok().flatten();
+        // Solo la clase del mensaje: nada de lo que llevaba.
+        if let Some(kind) = code.and_then(ToRenderer::unreadable_kind) {
+            eprintln!("rsmium: renderer {host}: no pudo leer un mensaje del navegador ({kind})");
+        }
         let reason = if code == Some(rsm_sys_job_memory_code()) { GoneReason::OutOfMemory } else { GoneReason::Crashed(code) };
         self.kill_host(host, reason, out);
     }
