@@ -6,7 +6,7 @@
 //! lateral se comprueban contra lo que hay, la lectura de bits nunca pasa del final y el deposito
 //! tiene tope.
 
-mod bits;
+pub(crate) mod bits;
 mod huffman;
 mod layer3;
 mod synth;

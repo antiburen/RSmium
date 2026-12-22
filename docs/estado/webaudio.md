@@ -78,7 +78,33 @@
   Unas tablas que repiten la misma posicion no dan mas muestras que bytes tiene el archivo. Las
   ediciones vacias del principio no cuentan, una duracion de cero llega hasta el final y los
   tiempos pasan a 48 kHz hacia abajo. No se admiten aun AAC (Chrome si) ni MP3 en MP4, ni el
-  MP4 fragmentado en `decodeAudioData`; `rsm-media::adts` lee ya las tramas ADTS de AAC.
+  MP4 fragmentado en `decodeAudioData`.
+- AAC-LC propio (`rsm-codecs::aac`, MP4 y ADTS), **apagado**: `decode::OWN_AAC` es `false`, y con
+  el apagado `decodeAudioData` rechaza AAC con `EncodingError`, como antes (aqui no habia camino por
+  el decodificador de Windows; `<video>` y MSE no cambian). Encendido:
+  - AAC-LC de 1024 muestras, mono, estereo y hasta 7.1 (`channelConfiguration` 1 a 7 o
+    `program_config_element`), todas las ventanas, pulsos, TNS, M/S, intensidad y PNS. HE-AAC
+    (SBR, PS), declarado o hallado en el flujo, da `EncodingError` en vez de sonar a media banda.
+  - Recorte como Chrome, medido: en ADTS nada; en MP4, la primera edicion no vacia de la lista, el
+    retraso y el relleno de `iTunSMPB` y la duracion de `stts`. Una trama rota acaba la
+    decodificacion y se queda lo decodificado; si es la primera, `EncodingError`.
+  - Contrastado con Chrome en flujos sinteticos de cada herramienta (mas de 100 dB; en PNS cada uno
+    pone su ruido, con la misma energia) y con el decodificador de Windows en archivos de su
+    codificador (135 dB en las bandas sin ruido). Vectores de conformidad AAC-LC sin PNS, a mano:
+    a 2 pasos de 16 bits como mucho.
+  - No se admite: elementos de acoplamiento (CCE; los vectores al07 y al15 los usan), tramas de
+    960, frecuencia explicita, `channelConfiguration` de 8 en adelante, mas de 8 canales, PCE con
+    dos canales sueltos en los lados o detras, otros tipos de objeto (Main, LTP, ER) y el MP4
+    fragmentado.
+  - Difiere de Chrome: una edicion de duracion cero llega hasta el final (Chrome recorta a la
+    frontera de la trama); solo cuenta la primera edicion no vacia (Chrome encadena la segunda);
+    una lista solo con ediciones vacias, o que empieza pasado el final, no falla; un SCE donde la
+    configuracion dice estereo es un error (Chrome lo toma como el canal izquierdo); en un PCE con
+    la extension de alturas en su comentario no se miran las alturas y el orden de los canales puede
+    no ser el de Chrome.
+  - Medido (600 s de audio, decodificador solo, `--example medir_aac`): 0,7 s de CPU en estereo a
+    48 kHz (Windows, 1,7 a 2,4 s), 0,33 s en mono a 44,1 (Windows, 1,3 s) y 1,4 s en 5.1
+    (Windows, 2,6 s); monton propio de 123 a 197 KiB (Windows: unos 10 MiB residentes mas).
 - `decodeAudioData` de MP3 (capa III: MPEG-1, MPEG-2 y MPEG-2.5, `rsm-codecs::mp3` con
   `rsm-media::mp3`), a la frecuencia del archivo: la etiqueta ID3v2 del principio y la ID3v1 del
   final se saltan, hacen falta dos tramas seguidas que cuadren para reconocerlo, y se quitan las
@@ -220,8 +246,8 @@
   pagina cambie despues en los globales no le afecta.
 
 ## Pendiente
-- `decodeAudioData` de AAC (MP4 y ADTS) y de MP3 en MP4: con decodificadores propios; hoy
-  rechaza con `EncodingError`.
+- `decodeAudioData` de AAC (MP4 y ADTS): el decodificador propio esta apagado (ver arriba) hasta
+  su revision de seguridad. De MP3 en MP4: falta. Hoy los dos rechazan con `EncodingError`.
 - `MediaElementAudioSourceNode` existe pero no lleva el sonido del elemento al grafo: el elemento sigue
   sonando por su cuenta y el nodo da silencio.
 - `ScriptProcessorNode` existe (y `createScriptProcessor` valida como Chrome) pero no dispara
