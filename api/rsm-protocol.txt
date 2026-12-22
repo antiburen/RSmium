@@ -105,7 +105,7 @@ gpu: ToGpu::Present = 4 { surface: u32, seq: u32, width: u32, height: u32, full:
 gpu: ToGpu::VideoClose = 11 { stream: u32 }
 gpu: ToGpu::VideoDrain = 9 { stream: u32, generation: u32 }
 gpu: ToGpu::VideoFlush = 8 { stream: u32, generation: u32 }
-gpu: ToGpu::VideoOpen = 6 { stream: u32, codec: u8, width: u32, height: u32, config: Bytes }
+gpu: ToGpu::VideoOpen = 6 { stream: u32, owner: u32, codec: u8, width: u32, height: u32, config: Bytes }
 gpu: ToGpu::VideoPacket = 7 { stream: u32, generation: u32, time: i64, duration: i64, key: bool, data: Bytes }
 gpu: ToGpu::VideoRelease = 10 { stream: u32, frame: u32 }
 gpu: VideoLayer.area: Rect
@@ -547,6 +547,7 @@ types: const MAX_VIDEO_SIDE: u32
 types: const MEDIA_TICKS: i64
 types: const MSE_CODEC_AAC: u8
 types: const MSE_CODEC_H264: u8
+types: const MSE_CODEC_OPUS: u8
 types: const MSE_CODEC_VP9: u8
 types: enum CacheMode
 types: enum ColorScheme

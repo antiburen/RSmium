@@ -8,6 +8,7 @@
 use super::Shm;
 use super::cache::Cache;
 use super::mse::Store;
+use super::opus::ADec;
 use super::remote::{self, GpuFrame, Remote};
 use super::soft::{self, SoftFrame, SoftVp9};
 use rsm_media::audio::to_stereo;
@@ -16,9 +17,7 @@ use rsm_protocol::gpu::{VIDEO_CODEC_H264, VIDEO_CODEC_HEVC, VIDEO_CODEC_VP9};
 use rsm_protocol::media::FromMedia;
 use rsm_protocol::{MAX_MEDIA_TICKS, MAX_VIDEO_SIDE};
 use rsm_sys::ipc::Channel;
-use rsm_sys::media::{
-    AudioDecoder, ColorMatrix, Container, Demuxed, Demuxer, Packet, PixelLayout, StreamKind, TICKS_PER_SECOND, VideoDecoder, VideoFormat, VideoFrame,
-};
+use rsm_sys::media::{ColorMatrix, Container, Demuxed, Demuxer, Packet, PixelLayout, StreamKind, TICKS_PER_SECOND, VideoDecoder, VideoFormat, VideoFrame};
 use std::collections::VecDeque;
 use std::io;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -150,9 +149,9 @@ impl Source {
         }
         self.video_decoder(i).map(VDec::Local)
     }
-    fn audio_decoder(&self, i: u32) -> io::Result<AudioDecoder> {
+    fn audio_decoder(&self, i: u32) -> io::Result<ADec> {
         match self {
-            Source::File(d) => d.audio_decoder(i),
+            Source::File(d) => d.audio_decoder(i).map(ADec::System),
             Source::Mse(s) => s.audio_decoder(i),
         }
     }
@@ -286,7 +285,7 @@ struct Video {
 
 struct Audio {
     stream: u32,
-    dec: AudioDecoder,
+    dec: ADec,
     parked: VecDeque<Packet>,
     parked_bytes: usize,
     /// Estereo listo para el anillo.

@@ -32,7 +32,7 @@ GpuHost:: fn epoch(&self) -> u32
 GpuHost:: fn gl_close(&self, context: u32)
 GpuHost:: fn gl_send(&self, context: u32, data: Vec<u8>, sink: GlSink) -> bool
 GpuHost:: fn new(cfg: GpuConfig, waker: Waker, start: bool) -> GpuHost
-GpuHost:: fn open_video(&self, stream: u32, codec: u8, width: u32, height: u32, config: Vec<u8>, sink: VideoSink) -> bool
+GpuHost:: fn open_video(&self, stream: u32, owner: u32, codec: u8, width: u32, height: u32, config: Vec<u8>, sink: VideoSink) -> bool
 GpuHost:: fn pid(&self) -> Option<u32>
 GpuHost:: fn running(&self) -> bool
 GpuHost:: fn set_enabled(&self, on: bool)
@@ -83,16 +83,16 @@ MediaHub:: fn kill_processes(&self)
 MediaHub:: fn meters(&self, page: PageId) -> Vec<Meter>
 MediaHub:: fn mse(&self, page: PageId, id: PlayerId, op: rsm_protocol::MseOp)
 MediaHub:: fn new(cfg: MediaConfig, listener: HubListener) -> MediaHub
-MediaHub:: fn open(&self, host: u32, (page, doc): (PageId, DocumentId), id: PlayerId, renderer: Arc<SandboxedProcess>, chan: Arc<AsyncChannel>, client: Client, request: Request, mime: String, gpu_ok: bool)
-MediaHub:: fn open_mse(&self, host: u32, (page, doc): (PageId, DocumentId), id: PlayerId, renderer: Arc<SandboxedProcess>, chan: Arc<AsyncChannel>, gpu_ok: bool)
+MediaHub:: fn open(&self, host: u32, (page, doc): (PageId, DocumentId), id: PlayerId, renderer: Arc<SandboxedProcess>, chan: Arc<AsyncChannel>, client: Client, request: Request, mime: String, incognito: bool)
+MediaHub:: fn open_mse(&self, host: u32, (page, doc): (PageId, DocumentId), id: PlayerId, renderer: Arc<SandboxedProcess>, chan: Arc<AsyncChannel>, incognito: bool)
 MediaHub:: fn probe(&self)
 MediaHub:: fn processes(&self) -> Vec<(u32, u64, u64)>
 MediaHub:: fn reconcile(&self, composited: impl Fn(PageId, PlayerId) -> bool)
 MediaHub:: fn refresh_formats(&self)
-MediaHub:: fn renderer_formats(&self) -> Option<Formats>
+MediaHub:: fn renderer_formats(&self, incognito: bool) -> Option<Formats>
 MediaHub:: fn set_extensions(&self, on: bool)
-MediaHub:: fn set_gpu(&self, gpu: GpuHost)
-MediaHub:: fn set_gpu_compositing(&self, on: bool)
+MediaHub:: fn set_gpu(&self, incognito: bool, gpu: GpuHost)
+MediaHub:: fn set_gpu_compositing(&self, incognito: bool, on: bool)
 MediaHub:: fn set_page_muted(&self, page: PageId, muted: bool)
 MediaHub:: fn set_page_visible(&self, page: PageId, visible: bool)
 Mixer:: fn add(&self, player: u32, control: Arc<Shm>, ring: Shm) -> bool

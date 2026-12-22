@@ -1,6 +1,10 @@
 //! Los ultimos formatos de medios que anuncio el navegador, vistos desde el hilo que lee el
 //! canal: el del motor puede esperarlos mientras corre un script (`canPlayType` de HEVC,
 //! `isTypeSupported` de VP9), como Chrome espera a saber que decodifica la GPU antes de responder.
+//!
+//! Mientras espera, el hilo del motor no contesta los `Ping` del navegador, que lo daria por
+//! colgado (`hang_timeout`, 8 s) con el equipo cargado: esa espera es a proposito y acotada, asi
+//! que los contesta el hilo que lee el canal ([`answers_ping`]).
 
 use rsm_media::mime::Formats;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -16,17 +20,33 @@ pub struct Gate {
     latest: Mutex<Option<Vec<String>>>,
     changed: Condvar,
     gave_up: AtomicBool,
+    /// El hilo del motor esta en [`Gate::wait_decided`].
+    waiting: AtomicBool,
+}
+
+/// Quita la marca de espera al salir, tambien si algo falla.
+struct Waiting<'a>(&'a AtomicBool);
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
 }
 
 static GATE: Gate = Gate::new();
 
 impl Gate {
     pub const fn new() -> Gate {
-        Gate { latest: Mutex::new(None), changed: Condvar::new(), gave_up: AtomicBool::new(false) }
+        Gate { latest: Mutex::new(None), changed: Condvar::new(), gave_up: AtomicBool::new(false), waiting: AtomicBool::new(false) }
     }
 
     fn lock(&self) -> MutexGuard<'_, Option<Vec<String>>> {
         self.latest.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Si el hilo del motor esta esperando a los formatos.
+    pub fn waiting(&self) -> bool {
+        self.waiting.load(Ordering::Acquire)
     }
 
     pub fn deliver(&self, names: &[String]) {
@@ -40,6 +60,8 @@ impl Gate {
             return None;
         }
         let end = Instant::now() + limit;
+        self.waiting.store(true, Ordering::Release);
+        let _waiting = Waiting(&self.waiting);
         let mut g = self.lock();
         loop {
             if let Some(names) = g.as_ref().filter(|n| Formats::new(n.to_vec()).gpu_decided()) {
@@ -58,6 +80,19 @@ impl Gate {
 /// Desde el hilo que lee el canal.
 pub fn deliver(names: &[String]) {
     GATE.deliver(names);
+}
+
+/// Desde el hilo que lee el canal: la respuesta a un `Ping` si la tiene que dar el, porque el
+/// del motor esta en la espera acotada de los formatos (no colgado).
+pub fn answers_ping(m: &rsm_protocol::ToRenderer) -> Option<rsm_protocol::ToBrowser> {
+    answers_ping_with(&GATE, m)
+}
+
+fn answers_ping_with(g: &Gate, m: &rsm_protocol::ToRenderer) -> Option<rsm_protocol::ToBrowser> {
+    match m {
+        rsm_protocol::ToRenderer::Ping { seq } if g.waiting() => Some(rsm_protocol::ToBrowser::Pong { seq: *seq }),
+        _ => None,
+    }
 }
 
 /// Desde el hilo del motor.
@@ -84,6 +119,27 @@ mod tests {
         let f = g.wait_decided(Duration::from_secs(3600)).expect("formatos decididos");
         assert!(f.has("hevc") && f.gpu_decided());
         t.join().unwrap();
+    }
+
+    /// Solo mientras el motor espera los formatos contesta los `Ping` el hilo lector; antes y
+    /// despues (tambien tras rendirse), el motor, como siempre.
+    #[test]
+    fn pings_answered_while_waiting() {
+        let g = Arc::new(Gate::new());
+        let ping = rsm_protocol::ToRenderer::Ping { seq: 7 };
+        assert_eq!(answers_ping_with(&g, &ping), None);
+        let other = g.clone();
+        let t = std::thread::spawn(move || other.wait_decided(Duration::from_secs(3600)));
+        while !g.waiting() {
+            std::thread::yield_now();
+        }
+        assert_eq!(answers_ping_with(&g, &ping), Some(rsm_protocol::ToBrowser::Pong { seq: 7 }));
+        assert_eq!(answers_ping_with(&g, &rsm_protocol::ToRenderer::Shutdown {}), None);
+        g.deliver(&[rsm_media::mime::GPU_DECIDED.into()]);
+        assert!(t.join().unwrap().is_some());
+        assert_eq!(answers_ping_with(&g, &ping), None);
+        assert!(g.wait_decided(Duration::ZERO).is_some());
+        assert!(!g.waiting());
     }
 
     /// Si no llegan a tiempo se responde sin ellos, y no se vuelve a esperar.

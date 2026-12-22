@@ -5,6 +5,7 @@
 //! en orden de decodificacion y se entregan al reproductor desde donde toque tras cada salto.
 //! Lo que llega se valida igual: el navegador lo reenvia, pero viene de una pagina.
 
+use super::opus::{ADec, SoftOpus};
 use rsm_media::fmp4;
 use rsm_protocol::{MseFrame, MseOp, MseTrack};
 use rsm_sys::media::{AudioDecoder, Demuxed, Packet, StreamKind, VideoDecoder};
@@ -317,14 +318,18 @@ impl Store {
         (c.cfg.codec == rsm_protocol::MSE_CODEC_VP9).then_some((c.cfg.a, c.cfg.b))
     }
 
-    pub fn audio_decoder(&self, id: u32) -> io::Result<AudioDecoder> {
-        let (rate, channels, config) = {
+    /// AAC con el decodificador del sistema; Opus con el propio.
+    pub fn audio_decoder(&self, id: u32) -> io::Result<ADec> {
+        let (codec, rate, channels, config) = {
             let g = lock(&self.st);
             let c = g.tracks.iter().find(|t| t.id == id && !t.video).and_then(Track::given).ok_or_else(|| invalid("pista de audio inexistente"))?;
             let (rate, channels) = aac_format(&c.cfg.config.0).unwrap_or((c.cfg.a, c.cfg.b));
-            (rate, channels, c.cfg.config.0.clone())
+            (c.cfg.codec, rate, channels, c.cfg.config.0.clone())
         };
-        AudioDecoder::aac(rate, channels, &config)
+        if codec == rsm_protocol::MSE_CODEC_OPUS {
+            return SoftOpus::new(&config).map(|d| ADec::Opus(Box::new(d)));
+        }
+        AudioDecoder::aac(rate, channels, &config).map(ADec::System)
     }
 
     /// Desde donde seguir tras saltar a `ticks`; se resuelve cuando haya datos alli.

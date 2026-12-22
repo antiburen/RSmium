@@ -960,8 +960,12 @@ impl w::Host for Bridge {
         }
         self.view("", |v, _| v.shared.media.borrow().formats().can_play_type(mime))
     }
-    fn mse_vp9(&mut self, mime: &str) -> bool {
-        self.gpu_formats().mse_vp9(mime)
+    fn mse_webm(&mut self, mime: &str) -> bool {
+        // Solo VP9 depende del proceso de GPU: Opus responde sin esperarlo.
+        if rsm_media::mime::webm_depends_on_gpu(mime) {
+            return self.gpu_formats().mse_webm(mime);
+        }
+        self.view(false, |v, _| v.shared.media.borrow().formats().mse_webm(mime))
     }
     fn media_source(&mut self, doc: &Document, node: NodeId, request: w::MseRequest) {
         self.view((), |v, _| {

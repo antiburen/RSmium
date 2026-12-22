@@ -1209,9 +1209,10 @@ go();
     port
 }
 
-/// VP9 en Media Source Extensions: `isTypeSupported` espera al proceso de GPU aunque arranque
-/// tarde; se decodifica alli con el analizador propio y, en un tamano que el controlador no decodifica (66x66 en una RTX 2060), sigue por el VP9
-/// propio por software. Con los vectores oficiales de `RSM_VP9_VECTORES`, como
+/// VP9 en Media Source Extensions: se decodifica en el proceso de GPU con el analizador propio,
+/// tambien en incognito (en el suyo); en un tamano que el controlador no decodifica (66x66 en
+/// una RTX 2060) sigue por el VP9 propio por software, e `isTypeSupported` espera al proceso de
+/// GPU aunque arranque tarde. Con los vectores oficiales de `RSM_VP9_VECTORES`, como
 /// `vp9_dxva_official_vectors`.
 #[test]
 fn vp9_mse_plays_on_gpu_and_falls_back_to_software() {
@@ -1226,21 +1227,26 @@ fn vp9_mse_plays_on_gpu_and_falls_back_to_software() {
         println!("OMITIDA: sin VP9 por hardware");
         return;
     }
-    let run = |name: &str| {
+    // `late`: el proceso de GPU arranca 3 s tarde y la pagina pregunta antes. Si no, la pagina
+    // se abre cuando la ventana ya se presenta por GPU: con un video de dos fotogramas no hay
+    // otro clave en el que pasar de software a la GPU.
+    let run = |name: &str, incognito: bool, late: bool| {
         let data = std::fs::read(format!("{dir}/{name}")).expect("vector");
         let port = vp9_mse_server(data);
-        let dir = std::env::temp_dir().join(format!("rsmium-gpu-{}-vp9-{name}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rsmium-gpu-{}-vp9-{name}-{incognito}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
-        std::fs::write(dir.join("guion.txt"), "esperar_titulo fin 60\ntitulo titulo.txt\ngpu gpu.txt\nsalir\n").unwrap();
+        let url = format!("http://127.0.0.1:{port}/");
+        let open = if late { String::new() } else { format!("esperar_gpu\nnavegar {url}\n") };
+        std::fs::write(dir.join("guion.txt"), format!("{open}esperar_titulo fin 60\ntitulo titulo.txt\ngpu gpu.txt\nsalir\n")).unwrap();
         let opts = Options {
             profile_dir: Some(dir.join("perfil")),
             custom_profile: true,
             test_script: Some(dir.join("guion.txt")),
             window_size: Some((900, 600)),
             child_launch: Some(ChildLaunch { renderer: args("engine_child_entry"), media: args("media_child_entry"), gpu: args("gpu_child_entry") }),
-            urls: vec![format!("http://127.0.0.1:{port}/")],
-            // El proceso de GPU arranca 3 s tarde: la pagina pregunta antes.
-            gpu_test: Some("tarde".into()),
+            urls: vec![if late { url } else { "rsm://ajustes/".into() }],
+            gpu_test: late.then(|| "tarde".into()),
+            incognito,
             ..Options::default()
         };
         let _g = ONE_AT_A_TIME.lock().unwrap_or_else(|p| p.into_inner());
@@ -1254,12 +1260,27 @@ fn vp9_mse_plays_on_gpu_and_falls_back_to_software() {
     // Los contadores son de todo el proceso de pruebas: se mira lo que cambia en cada video.
     let before = rsmium::host::media::gpu_stats();
     // 352x288: por la GPU, sus 2 fotogramas.
-    let (title, r) = run("vp90-2-03-size-352x288.webm");
+    let (title, r) = run("vp90-2-03-size-352x288.webm", false, false);
     assert_eq!(title, "fin 2 352x288", "{r}");
     let c = counters(&r);
-    assert!(c[1] - before[1] >= 2 && c[3] == before[3], "se decodifica en el proceso de GPU sin perdidas: {r}");
+    assert!(c[1] - before[1] >= 2 && c[3] == before[3], "se decodifica en el proceso de GPU sin perdidas: {before:?} -> {c:?} {r}");
+    // En incognito igual, en su propio proceso de GPU: lo que anuncia es lo que reproduce, y
+    // la pagina no distingue el perfil.
+    let (title, r) = run("vp90-2-03-size-352x288.webm", true, false);
+    assert_eq!(title, "fin 2 352x288", "{r}");
+    let i = counters(&r);
+    // Solo lo que crece: los contadores son de todo el binario y otra prueba en paralelo puede
+    // sumar perdidas (la de la caida del proceso de GPU).
+    assert!(i[1] - c[1] >= 2, "incognito decodifica en su proceso de GPU: {c:?} -> {i:?} {r}");
+    assert!(r.contains("incognito Running"), "{r}");
+    let c = i;
     // 66x66: el controlador no tiene configuracion; se pasa al VP9 propio y llega al final.
-    let (title, r) = run("vp90-2-02-size-66x66.webm");
+    let (title, r) = run("vp90-2-02-size-66x66.webm", false, false);
     assert_eq!(title, "fin 10 66x66", "{r}");
     assert!(counters(&r)[3] > c[3] && r.contains("no decodifica este tamano"), "la GPU lo rechaza: {r}");
+    // Con el proceso de GPU arrancando 3 s tarde, `isTypeSupported` espera a saber que decodifica
+    // en vez de negar el VP9 (por donde se decodifique luego, segun llegue la presentacion por
+    // GPU).
+    let (title, r) = run("vp90-2-03-size-352x288.webm", false, true);
+    assert_eq!(title, "fin 2 352x288", "{r}");
 }

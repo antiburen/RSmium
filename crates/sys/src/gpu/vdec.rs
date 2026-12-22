@@ -69,7 +69,7 @@ struct DECODER_DESC {
 }
 
 #[repr(C)]
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 struct DECODER_CONFIG {
     guid1: GUID,
     guid2: GUID,
@@ -110,22 +110,65 @@ fn video_device(dev: &Device) -> io::Result<ComPtr> {
     dev.raw().query(&IID_ID3D11VIDEODEVICE)
 }
 
-/// Cuantas configuraciones ofrece el controlador para `desc` y la primera con cortes cortos
-/// (`ConfigBitstreamRaw` 1), si la hay.
-fn raw_config(vd: &ComPtr, desc: &DECODER_DESC) -> io::Result<(u32, Option<DECODER_CONFIG>)> {
-    let mut count = 0u32;
-    // SAFETY: GetVideoDecoderConfigCount (14).
-    hr_check(unsafe { com_call!(vd.as_ptr(), 14, fn(*const DECODER_DESC, *mut u32) -> HRESULT, desc, &mut count) })?;
-    for i in 0..count.min(64) {
-        let mut c = DECODER_CONFIG::default();
-        // SAFETY: GetVideoDecoderConfig (15) escribe una configuracion.
-        if unsafe { com_call!(vd.as_ptr(), 15, fn(*const DECODER_DESC, u32, *mut DECODER_CONFIG) -> HRESULT, desc, i, &mut c) } >= 0
-            && c.ConfigBitstreamRaw == 1
-        {
-            return Ok((count, Some(c)));
+/// Lo que dice el controlador de las configuraciones de un tamano.
+#[derive(Debug, PartialEq)]
+enum Offer<C> {
+    /// La primera con cortes cortos (`ConfigBitstreamRaw` 1).
+    Raw(C),
+    /// Ninguna para este tamano: fuera de lo que hace el hardware.
+    None,
+    /// Las hay, todas leidas, y ninguna con cortes cortos.
+    NoRaw,
+    /// Alguna no se pudo leer (`GetVideoDecoderConfig` fallo): puede ser pasajero.
+    Unread,
+}
+
+/// Elige entre las configuraciones leidas (`None` las que fallaron al leerse) segun su
+/// `ConfigBitstreamRaw`.
+fn choose<C>(read: impl IntoIterator<Item = Option<(C, u32)>>) -> Offer<C> {
+    let (mut any, mut unread) = (false, false);
+    for c in read {
+        any = true;
+        match c {
+            Some((c, 1)) => return Offer::Raw(c),
+            Some(_) => {}
+            None => unread = true,
         }
     }
-    Ok((count, None))
+    if unread {
+        Offer::Unread
+    } else if any {
+        Offer::NoRaw
+    } else {
+        Offer::None
+    }
+}
+
+/// Veces que se vuelven a leer las configuraciones si alguna no se pudo leer.
+const CONFIG_ATTEMPTS: usize = 3;
+
+/// Cuantas configuraciones ofrece el controlador para `desc` y la primera con cortes cortos, si
+/// la hay. Si alguna no se pudo leer se vuelve a intentar (se ha visto con VP9 4K en una RTX
+/// 2060, sin poder repetirlo): sin eso el video no se decodifica.
+fn raw_config(vd: &ComPtr, desc: &DECODER_DESC) -> io::Result<(u32, Offer<DECODER_CONFIG>)> {
+    let mut last = (0, Offer::None);
+    for _ in 0..CONFIG_ATTEMPTS {
+        let mut count = 0u32;
+        // SAFETY: GetVideoDecoderConfigCount (14).
+        hr_check(unsafe { com_call!(vd.as_ptr(), 14, fn(*const DECODER_DESC, *mut u32) -> HRESULT, desc, &mut count) })?;
+        let offer = choose((0..count.min(64)).map(|i| {
+            let mut c = DECODER_CONFIG::default();
+            // SAFETY: GetVideoDecoderConfig (15) escribe una configuracion.
+            let hr = unsafe { com_call!(vd.as_ptr(), 15, fn(*const DECODER_DESC, u32, *mut DECODER_CONFIG) -> HRESULT, desc, i, &mut c) };
+            (hr >= 0).then_some((c, c.ConfigBitstreamRaw))
+        }));
+        let retry = matches!(offer, Offer::Unread);
+        last = (count, offer);
+        if !retry {
+            break;
+        }
+    }
+    Ok(last)
 }
 
 /// Tamanos que se prueban para saber hasta donde decodifica un perfil, de mayor a menor.
@@ -166,7 +209,7 @@ impl Device {
         let (profile, format) = codec.profile();
         PROBE_SIZES.into_iter().find(|&(w, h)| {
             let desc = DECODER_DESC { Guid: profile, SampleWidth: w, SampleHeight: h, OutputFormat: format };
-            matches!(raw_config(&vd, &desc), Ok((_, Some(_))))
+            matches!(raw_config(&vd, &desc), Ok((_, Offer::Raw(_))))
         })
     }
 }
@@ -193,8 +236,8 @@ impl HwDecoder {
         // Sin configuraciones: el tamano esta fuera de lo que hace el hardware (el de VP9 de una
         // RTX 2060 no tiene para 66 px y si para 130). Es `Unsupported`, como un codec sin
         // hardware: se decodifica por CPU si se puede.
-        let Some(config) = chosen else {
-            if count == 0 {
+        let Offer::Raw(config) = chosen else {
+            if matches!(chosen, Offer::None) {
                 return Err(io::Error::new(io::ErrorKind::Unsupported, "el controlador no decodifica este tamano"));
             }
             // Diagnostico: se ha visto alguna vez sin poder repetirlo (VP9 4K en una RTX 2060).
@@ -307,5 +350,21 @@ impl HwDecoder {
             return Err(invalid("superficie inexistente"));
         }
         dev.copy_nv12(dst, &self.surfaces, slot)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Solo se reintenta si alguna configuracion no se pudo leer; sin configuraciones o sin
+    /// cortes cortos es definitivo.
+    #[test]
+    fn which_offers_are_retried() {
+        assert_eq!(choose([Some((7, 2)), Some((8, 1)), None]), Offer::Raw(8));
+        assert_eq!(choose([None, Some((8, 1))]), Offer::Raw(8), "una buena aunque otra falle");
+        assert_eq!(choose([Some((7, 2)), None]), Offer::Unread);
+        assert_eq!(choose([Some((7, 2)), Some((8, 0))]), Offer::NoRaw);
+        assert_eq!(choose(std::iter::empty::<Option<(u8, u32)>>()), Offer::None);
     }
 }

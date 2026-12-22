@@ -221,25 +221,36 @@ impl Formats {
         })
     }
 
-    /// `MediaSource.isTypeSupported` para WebM: solo VP9 (`vp9` o `vp09.PP.LL.DD...`, perfiles 0
-    /// y 2 de 8 y 10 bits), solo si el proceso de GPU decodifica ese perfil. Sin codecs no se
-    /// promete nada.
-    pub fn mse_vp9(&self, mime: &str) -> bool {
-        if mime.len() > 512 || essence(mime) != "video/webm" {
+    /// `MediaSource.isTypeSupported` para WebM: VP9 (`vp9` o `vp09.PP.LL.DD...`, perfiles 0 y 2
+    /// de 8 y 10 bits) solo si el proceso de GPU decodifica ese perfil, y Opus (`opus`, con el
+    /// decodificador propio) siempre. `audio/webm` solo con Opus. Sin codecs no se promete nada.
+    pub fn mse_webm(&self, mime: &str) -> bool {
+        let e = essence(mime);
+        if mime.len() > 512 || (e != "video/webm" && e != "audio/webm") {
             return false;
         }
         let Some(list) = codecs_param(mime).filter(|l| !l.is_empty()) else { return false };
-        let mut ten_bit = false;
+        let (mut vp9, mut ten_bit) = (false, false);
         for c in &list {
             match vp9_profile(c) {
-                Some(t) => ten_bit |= t,
+                Some(_) if e == "audio/webm" => return false,
+                Some(t) => {
+                    vp9 = true;
+                    ten_bit |= t;
+                }
+                None if c == "opus" => {}
                 None => return false,
             }
         }
         // Como Chrome, de los parametros solo cuenta `codecs`: con `width` y `height` la pagina
         // averiguaria el tamano maximo del hardware (una huella).
-        self.vp9_hardware(ten_bit).is_some()
+        !vp9 || self.vp9_hardware(ten_bit).is_some()
     }
+}
+
+/// Si la respuesta de `isTypeSupported` para este WebM depende del proceso de GPU: lleva VP9.
+pub fn webm_depends_on_gpu(mime: &str) -> bool {
+    codecs_param(mime).is_some_and(|l| l.iter().any(|c| vp9_profile(c).is_some()))
 }
 
 /// Nombre de formato que marca que el navegador ya sabe que decodifica el proceso de GPU.
@@ -311,14 +322,25 @@ mod tests {
     }
 
     #[test]
-    fn mse_vp9_only_with_hardware() {
+    fn mse_webm_vp9_with_hardware_opus_always() {
         let none = all();
-        assert!(!none.mse_vp9("video/webm; codecs=\"vp9\""));
+        assert!(!none.mse_webm("video/webm; codecs=\"vp9\""));
         let mut names = all().names().to_vec();
         names.push(mse_vp9_name(false, 8192, 4352));
         let p0 = Formats::new(names.clone());
         assert_eq!(p0.vp9_hardware(false), Some((8192, 4352)));
+        // Opus no necesita la GPU; VP9 si, tambien junto a Opus.
+        for opus in ["audio/webm; codecs=\"opus\"", "video/webm; codecs=\"opus\"", "audio/webm; codecs=opus"] {
+            assert!(none.mse_webm(opus), "{opus}");
+            assert!(!webm_depends_on_gpu(opus));
+        }
+        for no in ["audio/webm; codecs=\"vp9\"", "audio/webm; codecs=\"vorbis\"", "audio/webm", "audio/webm; codecs=\"opus, vorbis\""] {
+            assert!(!none.mse_webm(no), "{no}");
+        }
+        assert!(!none.mse_webm("video/webm; codecs=\"vp9, opus\""));
+        assert!(webm_depends_on_gpu("video/webm; codecs=\"vp9, opus\""));
         for yes in [
+            "video/webm; codecs=\"vp9, opus\"",
             "video/webm; codecs=\"vp9\"",
             "video/webm; codecs=vp9",
             "VIDEO/WEBM; codecs=\"vp09.00.51.08\"",
@@ -326,14 +348,13 @@ mod tests {
             "video/webm; codecs=\"vp9\"; width=3840; height=2160",
             "video/webm; codecs=\"vp9\"; width=4352; height=8192",
         ] {
-            assert!(p0.mse_vp9(yes), "{yes}");
+            assert!(p0.mse_webm(yes), "{yes}");
         }
         for no in [
             "video/webm",
             "video/webm; codecs=\"\"",
             "audio/webm; codecs=\"vp9\"",
             "video/mp4; codecs=\"vp09.00.10.08\"",
-            "video/webm; codecs=\"vp9, opus\"",
             "video/webm; codecs=\"vp8\"",
             "video/webm; codecs=\"vp09.02.10.10\"",
             "video/webm; codecs=\"vp09.01.10.08\"",
@@ -342,15 +363,15 @@ mod tests {
             "video/webm; codecs=\"vp09.00.1.08\"",
             "video/webm; codecs=\"vp09.00.10.08.02\"",
         ] {
-            assert!(!p0.mse_vp9(no), "{no}");
+            assert!(!p0.mse_webm(no), "{no}");
         }
         names.push(mse_vp9_name(true, 4096, 2304));
         let p2 = Formats::new(names);
-        assert!(p2.mse_vp9("video/webm; codecs=\"vp09.02.10.10\""));
+        assert!(p2.mse_webm("video/webm; codecs=\"vp09.02.10.10\""));
         // El tamano no se mira (como Chrome): no delata el maximo del hardware.
-        assert!(p2.mse_vp9("video/webm; codecs=\"vp09.02.10.10\"; width=8192; height=4352"));
-        assert!(p0.mse_vp9("video/webm; codecs=\"vp9\"; width=16384; height=2160"));
-        assert!(p2.mse_vp9("video/webm; codecs=\"vp09.00.10.08\"; width=8192; height=4352"));
+        assert!(p2.mse_webm("video/webm; codecs=\"vp09.02.10.10\"; width=8192; height=4352"));
+        assert!(p0.mse_webm("video/webm; codecs=\"vp9\"; width=16384; height=2160"));
+        assert!(p2.mse_webm("video/webm; codecs=\"vp09.00.10.08\"; width=8192; height=4352"));
         // Un nombre de formato mal escrito no anuncia nada.
         assert_eq!(Formats::new(vec!["mse-vp9:0x10".into(), "mse-vp9:x".into()]).vp9_hardware(false), None);
     }

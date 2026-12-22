@@ -11,6 +11,7 @@
 
 pub mod cache;
 mod mse;
+mod opus;
 mod player;
 mod remote;
 mod soft;

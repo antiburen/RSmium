@@ -156,12 +156,12 @@ fn this_sb(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Res<u64> {
     }
 }
 
-/// Codecs de un tipo MIME que MSE acepta aqui: MP4 con H.264 y AAC, y WebM con VP9 si el proceso
-/// de GPU decodifica ese perfil y ese tamano (por software solo se decodifica lo que el
-/// hardware no puede, y hasta 1080p: no se anuncia lo que no se puede mantener).
+/// Codecs de un tipo MIME que MSE acepta aqui: MP4 con H.264 y AAC, y WebM con Opus y con VP9 si
+/// el proceso de GPU decodifica ese perfil (por software solo se decodifica lo que el hardware
+/// no puede, y hasta 1080p: no se anuncia lo que no se puede mantener).
 pub(crate) fn supported(cx: &Cx, mime: &str) -> bool {
     if Kind::of(mime) == Kind::WebM {
-        return cx.with_host(|h, _| h.mse_vp9(mime));
+        return cx.with_host(|h, _| h.mse_webm(mime));
     }
     let lower = mime.trim().to_ascii_lowercase();
     let mut parts = lower.split(';');

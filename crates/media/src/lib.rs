@@ -22,6 +22,8 @@
 /// VP9 y HEVC). Junto al lado maximo de cada codec, acota la memoria de video que un flujo hostil
 /// puede reservar.
 pub const MAX_VIDEO_PIXELS: u64 = 8192 * 4352;
+/// Lado de un fotograma de video que se decodifica, como mucho (el de VP9 y HEVC; nivel 6.2).
+pub const MAX_VIDEO_SIDE: u32 = 8192;
 
 pub mod audio;
 pub mod element;

@@ -91,7 +91,7 @@ Formats:: fn can_play_type(&self, mime: &str) -> &'static str
 Formats:: fn container(&self, c: Container) -> bool
 Formats:: fn gpu_decided(&self) -> bool
 Formats:: fn has(&self, name: &str) -> bool
-Formats:: fn mse_vp9(&self, mime: &str) -> bool
+Formats:: fn mse_webm(&self, mime: &str) -> bool
 Formats:: fn names(&self) -> &[String]
 Formats:: fn new(names: Vec<String>) -> Formats
 Formats:: fn vp9_hardware(&self, ten_bit: bool) -> Option<(u32, u32)>
@@ -160,6 +160,7 @@ audio: fn energy(samples: &[f32]) -> f64
 audio: fn to_stereo(input: &[f32], channels: usize, out: &mut Vec<f32>)
 audio: struct Resampler
 const MAX_VIDEO_PIXELS: u64
+const MAX_VIDEO_SIDE: u32
 const TICKS: i64
 element: Command::Loop(bool)
 element: Command::Pause
@@ -459,6 +460,7 @@ mime: enum Container
 mime: fn depends_on_gpu(mime: &str) -> bool
 mime: fn essence(mime: &str) -> String
 mime: fn mse_vp9_name(ten_bit: bool, width: u32, height: u32) -> String
+mime: fn webm_depends_on_gpu(mime: &str) -> bool
 mime: struct Formats(Vec<String>)
 mime::codec: const AAC: &str
 mime::codec: const AV1: &str
@@ -679,6 +681,7 @@ webm: const MAX_TRACKS: usize
 webm: enum Codec
 webm: enum Error
 webm: enum TrackKind
+webm: fn opus_packet_duration_ns(p: &[u8]) -> Option<u64>
 webm: struct Demuxer
 webm: struct Frame
 webm: struct Track

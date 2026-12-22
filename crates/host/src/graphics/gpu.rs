@@ -305,10 +305,12 @@ impl GpuHost {
     }
 
     /// Abre un decodificador de video en el proceso de GPU. Sus mensajes van a `sink`.
-    pub fn open_video(&self, stream: u32, codec: u8, width: u32, height: u32, config: Vec<u8>, sink: VideoSink) -> bool {
+    /// `owner`: el renderer del video (el proceso de GPU reparte la memoria de video por el).
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_video(&self, stream: u32, owner: u32, codec: u8, width: u32, height: u32, config: Vec<u8>, sink: VideoSink) -> bool {
         let Some(p) = self.process() else { return false };
         lock(&p.videos).insert(stream, sink);
-        p.send(&ToGpu::VideoOpen { stream, codec, width, height, config: Bytes(config) })
+        p.send(&ToGpu::VideoOpen { stream, owner, codec, width, height, config: Bytes(config) })
     }
 
     /// Orden de video para un flujo abierto con [`Self::open_video`].

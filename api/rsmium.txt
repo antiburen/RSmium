@@ -164,7 +164,7 @@ app: struct ClosedTab
 app: struct Download
 app: struct Options
 app: struct Shared
-app: type GpuDecoders = (bool, bool, Option<(u32, u32)>, Option<(u32, u32)>)
+app: type GpuDecoders = [(bool, bool, Option<(u32, u32)>, Option<(u32, u32)>); 2]
 app: use pages::{civil as pages_civil, local_civil}
 app::autofill: AutofillState.addresses: AddressBook
 app::autofill: AutofillState.bubbles: HashMap<u64, Offer>

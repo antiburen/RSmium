@@ -170,9 +170,9 @@ pub fn parse_args(args: &[String]) -> Options {
     o
 }
 
-/// Video por hardware que anuncia el proceso de GPU: si ya se sabe (arranco o no puede), HEVC y
-/// el mayor VP9 de 8 y de 10 bits.
-pub type GpuDecoders = (bool, bool, Option<(u32, u32)>, Option<(u32, u32)>);
+/// Video por hardware que anuncia cada proceso de GPU (normal, incognito): si ya se sabe (arranco
+/// o no puede), HEVC y el mayor VP9 de 8 y de 10 bits.
+pub type GpuDecoders = [(bool, bool, Option<(u32, u32)>, Option<(u32, u32)>); 2];
 
 /// Estado compartido por todas las ventanas.
 pub struct Shared {
@@ -383,7 +383,7 @@ pub fn run(opts: Options, started: Instant) -> i32 {
         closed: Vec::new(),
         next_id: 0,
         scale_override: opts.scale,
-        gpu_decoders: (false, false, None, None),
+        gpu_decoders: [(false, false, None, None); 2],
         clipboard: !test,
         test,
         window_size: opts.window_size,
@@ -566,12 +566,16 @@ impl App {
                 w.win.request_redraw();
             }
         }
-        // El video solo se decodifica en la GPU mientras una ventana normal la usa para presentar.
-        let composing = self.windows.iter().any(|w| !w.incognito && w.gpu.is_some());
-        self.s.procs.media.set_gpu_compositing(composing);
-        // Si cambia lo que decodifica el proceso de GPU, los renderers lo saben (canPlayType).
-        let gpu = &self.s.procs.gpu;
-        let decoders = (gpu.decided(), gpu.dxva_hevc(), gpu.dxva_vp9(false), gpu.dxva_vp9(true));
+        // El video de cada perfil solo se decodifica en su proceso de GPU mientras una ventana del
+        // perfil lo usa para presentar.
+        for incognito in [false, true] {
+            let composing = self.windows.iter().any(|w| w.incognito == incognito && w.gpu.is_some());
+            self.s.procs.media.set_gpu_compositing(incognito, composing);
+        }
+        // Si cambia lo que decodifica un proceso de GPU, los renderers de su perfil lo saben
+        // (canPlayType, isTypeSupported).
+        let caps = |g: &crate::host::gpu::GpuHost| (g.decided(), g.dxva_hevc(), g.dxva_vp9(false), g.dxva_vp9(true));
+        let decoders = [caps(&self.s.procs.gpu), caps(&self.s.procs.gpu_incognito)];
         if self.s.gpu_decoders != decoders {
             self.s.gpu_decoders = decoders;
             self.s.procs.media.refresh_formats();

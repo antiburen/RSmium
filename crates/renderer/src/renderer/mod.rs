@@ -109,6 +109,10 @@ fn run(chan: Arc<Channel>, factory: EngineFactory) -> i32 {
                     if let ToRenderer::MediaFormats { formats } = &m {
                         formats::deliver(formats);
                     }
+                    if let Some(pong) = formats::answers_ping(&m) {
+                        let _ = rchan.send(&pong.encode());
+                        continue;
+                    }
                     let mine = match compositor::route(&m) {
                         Some(true) => {
                             let _ = rcomp.send(Msg::Browser(m));

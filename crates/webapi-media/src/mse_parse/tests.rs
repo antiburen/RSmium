@@ -81,9 +81,11 @@ fn webm_vp9_init_segment() {
         i.tracks,
         [TrackDesc { id: 1, video: true, codec: MseCodec::Vp9, a: 3840, b: 2160, config: vec![], timescale: 1_000_000_000, language: "und".into() }]
     );
-    // Solo VP9: Opus, VP8 o una pista sin tamano no se fingen.
+    // VP8, Vorbis, Opus sin OpusHead o una pista sin tamano no se fingen.
     for bad in [
         init(&[track(1, 1, "V_VP9", Some((640, 360))), track(2, 2, "A_OPUS", None)]),
+        init(&[track(1, 1, "V_VP9", Some((640, 360))), opus_track(2, 2, b"OpusHeax")]),
+        init(&[track(2, 2, "A_VORBIS", None)]),
         init(&[track(1, 1, "V_VP8", Some((640, 360)))]),
         init(&[track(1, 1, "V_VP9", None)]),
     ] {
@@ -171,4 +173,35 @@ fn longest_durations_only_for_current_tracks() {
     }
     let Inner::WebM(w) = &p.inner else { panic!("WebM") };
     assert!(w.longest.len() <= 1, "{:?}", w.longest);
+}
+
+/// Pista Opus con canales y `OpusHead`.
+fn opus_track(n: u64, channels: u64, head: &[u8]) -> Vec<u8> {
+    let b = [uel(0xD7, n), uel(0x83, 2), el(0x86, b"A_OPUS"), el(0x63A2, head), el(0xE1, &uel(0x9F, channels))].concat();
+    el(0xAE, &b)
+}
+
+/// Opus junto a VP9 (el itag 251 de YouTube va solo): la pista de audio a 48 kHz con su
+/// `OpusHead`, y cada paquete dura lo que dice su TOC aunque el bloque no lo diga, como Chrome.
+#[test]
+fn webm_opus_track_and_durations() {
+    let head = b"OpusHead\x01\x02\x38\x01\x80\xbb\x00\x00\x00\x00\x00".to_vec();
+    let mut p = StreamParser::new(Kind::WebM);
+    p.push(&init(&[track(1, 1, "V_VP9", Some((640, 360))), opus_track(2, 2, &head)]));
+    let items = all(&mut p);
+    let [Parsed::Init(i)] = &items[..] else { panic!("{} cosas", items.len()) };
+    assert_eq!(
+        i.tracks[1],
+        TrackDesc { id: 2, video: false, codec: MseCodec::Opus, a: 48_000, b: 2, config: head.clone(), timescale: 1_000_000_000, language: "und".into() }
+    );
+    // CELT de 20 ms y de 10 ms: salen sin esperar a la siguiente ni al fin del cluster.
+    p.push(&cluster(1000, &[simple(2, 0, true, &[0xFC, 1]), simple(2, 20, true, &[0xF4, 2])]));
+    assert_eq!(frames(&all(&mut p)), [(1000, 20, true, vec![0xFC, 1]), (1020, 10, true, vec![0xF4, 2])]);
+    // Un paquete que no dice su duracion se trata como antes: hasta el siguiente.
+    p.push(&cluster(2000, &[simple(2, 0, true, &[0x63]), simple(2, 30, true, &[0xFC])]));
+    assert_eq!(frames(&all(&mut p)), [(2000, 30, true, vec![0x63]), (2030, 20, true, vec![0xFC])]);
+    // Solo audio.
+    let mut p = StreamParser::new(Kind::WebM);
+    p.push(&init(&[opus_track(1, 1, &head)]));
+    assert!(matches!(&all(&mut p)[..], [Parsed::Init(i)] if i.tracks.len() == 1 && !i.tracks[0].video));
 }

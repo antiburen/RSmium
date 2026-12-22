@@ -514,6 +514,8 @@ pub const MSE_CODEC_H264: u8 = 1;
 pub const MSE_CODEC_AAC: u8 = 2;
 /// VP9 en WebM: muestras tal cual (supertramas incluidas), sin configuracion previa.
 pub const MSE_CODEC_VP9: u8 = 3;
+/// Opus en WebM: `config` es el `OpusHead` (`CodecPrivate`).
+pub const MSE_CODEC_OPUS: u8 = 4;
 
 wire_struct! {
     /// Pista de Media Source Extensions: `a` y `b` son ancho y alto (video) o frecuencia y
@@ -549,7 +551,7 @@ impl MseOp {
             MseOp::Tracks { tracks } => {
                 tracks.len() <= MAX_MSE_TRACKS
                     && tracks.iter().all(|t| {
-                        let codec = if t.video { matches!(t.codec, MSE_CODEC_H264 | MSE_CODEC_VP9) } else { t.codec == MSE_CODEC_AAC };
+                        let codec = if t.video { matches!(t.codec, MSE_CODEC_H264 | MSE_CODEC_VP9) } else { matches!(t.codec, MSE_CODEC_AAC | MSE_CODEC_OPUS) };
                         codec && t.config.0.len() <= MAX_MSE_CONFIG && t.a <= 1 << 20 && t.b <= 1 << 20
                     })
                     && tracks.iter().enumerate().all(|(i, t)| tracks[..i].iter().all(|o| o.id != t.id))

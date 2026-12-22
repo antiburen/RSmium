@@ -1236,6 +1236,7 @@ fn mse_codec(c: e::MseCodec) -> u8 {
         e::MseCodec::H264 => p::MSE_CODEC_H264,
         e::MseCodec::Aac => p::MSE_CODEC_AAC,
         e::MseCodec::Vp9 => p::MSE_CODEC_VP9,
+        e::MseCodec::Opus => p::MSE_CODEC_OPUS,
     }
 }
 

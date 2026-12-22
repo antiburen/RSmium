@@ -5,7 +5,7 @@
 use super::bits::{Bits, ceil_log2};
 
 /// Lado maximo de una imagen que se acepta.
-pub const MAX_SIDE: u32 = 8192;
+pub const MAX_SIDE: u32 = crate::MAX_VIDEO_SIDE;
 pub const MAX_ST_RPS: usize = 64;
 pub const MAX_LT_SPS: usize = 32;
 /// Imagenes de referencia de un conjunto corto (la especificacion limita a 16).

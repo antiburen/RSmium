@@ -171,6 +171,43 @@ const say = t => console.log('R:' + t);
 const when = n => new Promise(r => v.addEventListener(n, r, { once: true }));
 </script>";
 
+/// WebM de 2 s con una pista Opus estereo: 100 paquetes CELT de 20 ms con bytes cualesquiera
+/// (se decodifican a ruido; no hay codificador), sin `BlockDuration`, en clusters de 1 s, y un
+/// `pre_skip` de 312 muestras como el de YouTube.
+fn opus_webm() -> Vec<u8> {
+    fn size(n: usize) -> Vec<u8> {
+        let mut v = (n as u64 | (1 << 56)).to_be_bytes().to_vec();
+        v[0] = 0x01;
+        v
+    }
+    fn el(id: &[u8], body: &[u8]) -> Vec<u8> {
+        [id, &size(body.len()), body].concat()
+    }
+    let head = [b"OpusHead".as_slice(), &[1, 2], &312u16.to_le_bytes(), &48_000u32.to_le_bytes(), &[0, 0, 0]].concat();
+    let audio = el(&[0xE1], &[el(&[0x9F], &[2]), el(&[0xB5], &48_000f64.to_be_bytes())].concat());
+    let track = el(&[0xAE], &[el(&[0xD7], &[1]), el(&[0x83], &[2]), el(&[0x86], b"A_OPUS"), el(&[0x63, 0xA2], &head), audio].concat());
+    let info = el(&[0x15, 0x49, 0xA9, 0x66], &[el(&[0x2A, 0xD7, 0xB1], &1_000_000u32.to_be_bytes()), el(&[0x44, 0x89], &2000f64.to_be_bytes())].concat());
+    let mut body = [info, el(&[0x16, 0x54, 0xAE, 0x6B], &track)].concat();
+    let mut x = 0x9E37_79B9_u32;
+    for second in 0..2u16 {
+        let mut c = el(&[0xE7], &(u32::from(second) * 1000).to_be_bytes());
+        for i in 0..50u16 {
+            let mut b = vec![0x81];
+            b.extend_from_slice(&((i * 20) as i16).to_be_bytes());
+            b.extend_from_slice(&[0x80, 0xFC]);
+            b.extend((0..80).map(|_| {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                x as u8
+            }));
+            c.extend(el(&[0xA3], &b));
+        }
+        body.extend(el(&[0x1F, 0x43, 0xB6, 0x75], &c));
+    }
+    [el(&[0x1A, 0x45, 0xDF, 0xA3], &el(&[0x42, 0x82], b"webm")), el(&[0x18, 0x53, 0x80, 0x67], &body)].concat()
+}
+
 fn html(path: &str) -> Option<String> {
     let page = |media: &str, script: &str| {
         Some(format!(
@@ -307,6 +344,19 @@ fn html(path: &str) -> Option<String> {
              addEventListener('mousedown', async () => { v.muted = false; await v.play(); await when('ended'); say('FIN ' + v.currentTime.toFixed(1)); });
              say('LISTO');",
         ),
+        // Opus en WebM por Media Source Extensions (el itag 251 de YouTube), sin proceso de GPU.
+        "/mse-opus" => page(
+            "<audio></audio>",
+            "say('tipos ' + ['audio/webm; codecs=\"opus\"', 'video/webm; codecs=\"opus\"', 'audio/webm; codecs=\"vorbis\"', 'audio/webm'].map(t => MediaSource.isTypeSupported(t)).join());
+             const ms = new MediaSource(); v.src = URL.createObjectURL(ms);
+             await new Promise(r => ms.addEventListener('sourceopen', r, { once: true }));
+             const sb = ms.addSourceBuffer('audio/webm; codecs=\"opus\"');
+             sb.appendBuffer(await (await fetch('/opus.webm')).arrayBuffer()); await new Promise(r => sb.addEventListener('updateend', r, { once: true }));
+             say('anadido ' + sb.buffered.length + ' ' + sb.buffered.start(0).toFixed(2) + ' ' + sb.buffered.end(0).toFixed(2));
+             ms.endOfStream();
+             addEventListener('mousedown', async () => { await v.play(); await when('ended'); say('FIN ' + v.currentTime.toFixed(1) + ' ' + v.duration.toFixed(1)); });
+             say('LISTO');",
+        ),
         // Medios de otro origen sin CORS (opacos): ORB en la descarga de medios.
         "/opaco" => page(
             "<video muted width=320 height=180></video>",
@@ -373,6 +423,8 @@ fn server() -> Server {
                     ("video/mp4", fragmented_clip().to_vec(), true)
                 } else if path == "/mudo.mp4" {
                     ("video/mp4", mute_clip().to_vec(), true)
+                } else if path == "/opus.webm" {
+                    ("audio/webm", opus_webm(), true)
                 } else if path == "/falso.webm" {
                     // Cabecera EBML y relleno: basta para que el navegador lo tome por WebM.
                     let mut d = vec![0x1A, 0x45, 0xDF, 0xA3];
@@ -947,6 +999,24 @@ fn media_source_with_separate_audio_and_video() {
     let m = r.p.media.meters(r.page)[0];
     // Al sumidero nulo: el tono tiene energia media de 0,067 por muestra.
     assert!(m.samples > 48_000 && m.mean_energy > 0.01, "el audio no sono: {m:?}");
+}
+
+/// Opus en WebM por Media Source Extensions sin GPU: `isTypeSupported` como Chrome, cada paquete
+/// dura lo que dice su TOC (el ultimo del cluster no espera) y el audio suena hasta el final.
+#[test]
+fn media_source_opus() {
+    let mut r = open("/mse-opus");
+    let said = r.until("LISTO");
+    println!("{said:#?}");
+    assert_eq!(said[0], "tipos true,true,false,false");
+    assert_eq!(said[1], "anadido 1 0.00 2.00");
+    r.click(500, 300);
+    let said = r.until("FIN");
+    assert_eq!(said.last().unwrap(), "FIN 2.0 2.0");
+    let m = r.p.media.meters(r.page)[0];
+    // 2 s a 48 kHz menos el retardo del codificador, al sumidero nulo.
+    assert!(m.samples > 90_000 && m.mean_energy > 1e-4, "el audio no sono: {m:?}");
+    assert!(r.p.violations.is_empty(), "{:?}", r.p.violations);
 }
 
 /// La imagen la compone el navegador: un script que ocupa la pagina no la congela.

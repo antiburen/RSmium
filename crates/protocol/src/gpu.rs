@@ -76,7 +76,8 @@ wire_enum! {
         DestroySurface = 5 { surface: u32 },
         /// Decodificador por hardware. `codec`: `VIDEO_CODEC_*`. `config`: para H.264, SPS y PPS
         /// con codigos de inicio; para otros codecs, lo que defina su decodificador.
-        VideoOpen = 6 { stream: u32, codec: u8, width: u32, height: u32, config: Bytes },
+        /// `owner`: el renderer del que es, para repartir la memoria de video entre sitios.
+        VideoOpen = 6 { stream: u32, owner: u32, codec: u8, width: u32, height: u32, config: Bytes },
         /// Muestra comprimida (Annex B). `generation` cambia con cada salto.
         VideoPacket = 7 { stream: u32, generation: u32, time: i64, duration: i64, key: bool, data: Bytes },
         /// Descarta lo pendiente (salto); lo siguiente es de `generation`.
@@ -249,7 +250,7 @@ mod tests {
             ToGpu::CreateSurface { surface: 1, width: 800, height: 600 },
             ToGpu::Pixels { surface: 1, handle: 9, len: 800 * 600 * 4, width: 800, height: 600 },
             ToGpu::Present { surface: 1, seq: 3, width: 800, height: 600, full: false, damage: vec![Rect::new(1, 2, 3, 4)], videos: vec![layer] },
-            ToGpu::VideoOpen { stream: 4, codec: VIDEO_CODEC_H264, width: 1920, height: 1080, config: Bytes(vec![0, 0, 0, 1, 0x67]) },
+            ToGpu::VideoOpen { stream: 4, owner: 1, codec: VIDEO_CODEC_H264, width: 1920, height: 1080, config: Bytes(vec![0, 0, 0, 1, 0x67]) },
             ToGpu::VideoPacket { stream: 4, generation: 0, time: 0, duration: 333_333, key: true, data: Bytes(vec![1]) },
             ToGpu::VideoRelease { stream: 4, frame: 7 },
             ToGpu::GlCommands { context: 1, data: Bytes(vec![]) },
@@ -263,7 +264,7 @@ mod tests {
             ToGpu::Present { surface: 1, seq: 3, width: 800, height: 600, full: false, damage: vec![Rect::new(0, 0, -1, 4)], videos: vec![] },
             ToGpu::Present { surface: 1, seq: 3, width: 800, height: 600, full: false, damage: vec![], videos: vec![layer; MAX_GPU_VIDEOS + 1] },
             ToGpu::VideoPacket { stream: 4, generation: 0, time: -1, duration: 0, key: true, data: Bytes(vec![1]) },
-            ToGpu::VideoOpen { stream: 4, codec: VIDEO_CODEC_H264, width: 100_000, height: 1080, config: Bytes(vec![]) },
+            ToGpu::VideoOpen { stream: 4, owner: 1, codec: VIDEO_CODEC_H264, width: 100_000, height: 1080, config: Bytes(vec![]) },
         ] {
             assert!(ToGpu::decode(&bad.encode()).is_err(), "{bad:?}");
         }

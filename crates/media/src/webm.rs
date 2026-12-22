@@ -960,6 +960,26 @@ fn block_frames(b: &[u8], simple: bool, meta: BlockMeta, tracks: &[Track], clust
     Ok(())
 }
 
+/// Duracion de un paquete Opus segun su TOC (RFC 6716, 3.1), como la calcula Chrome para los
+/// bloques de WebM sin duracion. `None` si el paquete no la dice o pasa de 120 ms.
+pub fn opus_packet_duration_ns(p: &[u8]) -> Option<u64> {
+    let toc = *p.first()?;
+    let config = toc >> 3;
+    // En microsegundos.
+    let frame_us: u64 = match config {
+        0..=11 => [10_000, 20_000, 40_000, 60_000][usize::from(config % 4)],
+        12..=15 => [10_000, 20_000][usize::from(config % 2)],
+        _ => [2_500, 5_000, 10_000, 20_000][usize::from(config % 4)],
+    };
+    let frames = match toc & 3 {
+        0 => 1,
+        1 | 2 => 2,
+        _ => u64::from(*p.get(1)? & 0x3F),
+    };
+    let us = frame_us * frames;
+    (frames > 0 && us <= 120_000).then_some(us * 1000)
+}
+
 /// `Timestamp` de un cluster, si es su primer hijo (lo habitual) o esta entre los primeros.
 fn cluster_timestamp(src: &dyn Source, pos: u64, h: &Header) -> Res<Option<u64>> {
     let mut p = pos + h.len;
@@ -1094,6 +1114,18 @@ mod tests {
             v.push(f);
         }
         Ok((d, v))
+    }
+
+    #[test]
+    fn opus_durations_from_the_toc() {
+        // CELT 20 ms, una trama; SILK 60 ms, dos; CELT 2,5 ms, codigo 3 con 48 tramas.
+        assert_eq!(opus_packet_duration_ns(&[0xF8]), Some(20_000_000));
+        assert_eq!(opus_packet_duration_ns(&[0x19, 0]), Some(120_000_000));
+        assert_eq!(opus_packet_duration_ns(&[0x83, 48]), Some(120_000_000));
+        assert_eq!(opus_packet_duration_ns(&[0x63]), None, "codigo 3 sin cuenta");
+        assert_eq!(opus_packet_duration_ns(&[0xFB, 0]), None, "cero tramas");
+        assert_eq!(opus_packet_duration_ns(&[0xFB, 7]), None, "140 ms");
+        assert_eq!(opus_packet_duration_ns(&[]), None);
     }
 
     /// Una duracion de 64 bits sin signo mayor que i64::MAX no se vuelve negativa en un bloque

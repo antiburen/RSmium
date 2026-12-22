@@ -74,8 +74,8 @@ struct WebmState {
     parser: webm::Parser,
     held: Vec<Held>,
     longest: Vec<(u64, i64)>,
-    /// Pistas del ultimo segmento de inicializacion: numero y si es video.
-    tracks: Vec<(u64, bool)>,
+    /// Pistas del ultimo segmento de inicializacion: numero, si es video y si es Opus.
+    tracks: Vec<(u64, bool, bool)>,
     /// Segmento de inicializacion que llego detras de muestras aun sin entregar.
     init: Option<InitDesc>,
 }
@@ -156,29 +156,29 @@ fn from_mp4(i: &fmp4::Init) -> InitDesc {
     InitDesc { tracks, duration: i.duration }
 }
 
-/// Pistas de WebM que se reproducen aqui: VP9. El resto es un error (MSE no se finge).
+/// Pistas de WebM que se reproducen aqui: VP9 y Opus. El resto es un error (MSE no se finge).
 fn from_webm(i: &webm::Init) -> Result<InitDesc, &'static str> {
     let mut tracks = Vec::new();
     for t in &i.tracks {
-        match (t.kind, t.codec) {
-            (TrackKind::Video, WebmCodec::Vp9) => {}
+        let id = u32::try_from(t.number).map_err(|_| "numero de pista")?;
+        let (video, codec, a, b) = match (t.kind, t.codec) {
+            (TrackKind::Video, WebmCodec::Vp9) => {
+                if t.width == 0 || t.height == 0 {
+                    return Err("pista de video sin tamano");
+                }
+                (true, MseCodec::Vp9, t.width, t.height)
+            }
+            (TrackKind::Audio, WebmCodec::Opus) => {
+                // La cabecera la valida el proceso de medios; aqui, que lo parezca.
+                if !t.codec_private.starts_with(b"OpusHead") || t.channels == 0 {
+                    return Err("pista Opus sin OpusHead");
+                }
+                (false, MseCodec::Opus, 48_000, t.channels)
+            }
             (TrackKind::Other, _) => continue,
             _ => return Err("codec de WebM no admitido en MediaSource"),
-        }
-        let id = u32::try_from(t.number).map_err(|_| "numero de pista")?;
-        if t.width == 0 || t.height == 0 {
-            return Err("pista de video sin tamano");
-        }
-        tracks.push(TrackDesc {
-            id,
-            video: true,
-            codec: MseCodec::Vp9,
-            a: t.width,
-            b: t.height,
-            config: t.codec_private.clone(),
-            timescale: WEBM_TIMESCALE,
-            language: "und".into(),
-        });
+        };
+        tracks.push(TrackDesc { id, video, codec, a, b, config: t.codec_private.clone(), timescale: WEBM_TIMESCALE, language: "und".into() });
     }
     if tracks.is_empty() {
         return Err("WebM sin pistas que reproducir");
@@ -202,7 +202,7 @@ impl WebmState {
                     let desc = from_webm(&i)?;
                     // Lo retenido era del segmento anterior: sale con su duracion estimada.
                     self.flush_held(&mut out);
-                    self.tracks = i.tracks.iter().map(|t| (t.number, t.kind == TrackKind::Video)).collect();
+                    self.tracks = i.tracks.iter().map(|t| (t.number, t.kind == TrackKind::Video, t.codec == WebmCodec::Opus)).collect();
                     // Solo las pistas de este segmento: con segmentos que cambian de numero de
                     // pista la lista no crece (ni buscar en ella).
                     let tracks = &self.tracks;
@@ -251,11 +251,15 @@ impl WebmState {
         }
     }
 
-    /// Una muestra: si no trae duracion, espera a la siguiente de su pista.
-    fn frame(&mut self, f: rsm_media::webm::Frame, out: &mut Vec<rsm_media::webm::Frame>) {
+    /// Una muestra: si no trae duracion, espera a la siguiente de su pista. Opus la dice en el
+    /// propio paquete, y como Chrome se usa esa.
+    fn frame(&mut self, mut f: rsm_media::webm::Frame, out: &mut Vec<rsm_media::webm::Frame>) {
         let track = f.track;
         if self.is_video(track).is_none() || u32::try_from(track).is_err() {
             return;
+        }
+        if f.duration_ns.is_none_or(|d| d == 0) && self.tracks.iter().any(|t| t.0 == track && t.2) {
+            f.duration_ns = rsm_media::webm::opus_packet_duration_ns(&f.data);
         }
         if let Some(i) = self.held.iter().position(|h| h.track == track) {
             let mut prev = self.held.swap_remove(i).frame;

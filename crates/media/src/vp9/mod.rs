@@ -22,8 +22,8 @@ use header::{HeaderError, Persist};
 pub const SURFACES: u8 = 10;
 /// Bytes de un fotograma como mucho (un fotograma clave de 8K de mucha calidad cabe de sobra).
 pub const MAX_FRAME_BYTES: usize = 16 << 20;
-/// Lado de fotograma como mucho (el de las texturas).
-pub const MAX_SIDE: u32 = 16384;
+/// Lado de fotograma como mucho: el de todo el video ([`crate::MAX_VIDEO_SIDE`]).
+pub const MAX_SIDE: u32 = crate::MAX_VIDEO_SIDE;
 
 /// Por que no se puede decodificar.
 #[derive(Clone, Debug, PartialEq, Eq)]

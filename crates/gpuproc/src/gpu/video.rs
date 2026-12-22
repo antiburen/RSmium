@@ -22,12 +22,19 @@ const MAX_STREAMS: usize = 32;
 const MAX_FRAMES: usize = 12;
 /// Texturas libres que se guardan para reutilizar, por flujo.
 const MAX_FREE: usize = 4;
-/// Memoria de video de las superficies de los decodificadores propios (HEVC, VP9), entre todos
-/// los flujos: un 8K de 10 bits con sus 10 superficies son ~1 GiB.
+/// Memoria de video de los flujos: superficies de los decodificadores (los propios y, estimadas,
+/// las de Media Foundation) y texturas de los fotogramas copiados. Un 8K de 10 bits con sus 10
+/// superficies son ~1 GiB, y cada fotograma copiado ~107 MB.
 const MAX_VIDEO_BYTES: u64 = 2 << 30;
-/// Lado mayor de un fotograma que se decodifica (nivel 6.2), ademas de
-/// [`rsm_media::MAX_VIDEO_PIXELS`].
-const MAX_SIDE: u32 = 8192;
+/// La parte que pueden usar los flujos de un mismo renderer: un sitio no deja sin memoria de
+/// video a los demas.
+const MAX_OWNER_BYTES: u64 = 3 << 29;
+/// Superficies que se suponen a un decodificador H.264 de Media Foundation (las reserva el
+/// sistema: hasta 16 referencias y las de salida).
+const MF_SURFACES: u8 = 20;
+/// Fotogramas copiados que se conservan como minimo aunque falte memoria: el que se ve y el
+/// siguiente.
+const MIN_FRAMES: usize = 2;
 /// Cambios de configuracion (decodificador nuevo) seguidos como mucho, y paquetes que tienen que
 /// pasar para poder hacer uno mas: crear un decodificador cuesta memoria y tiempo del controlador.
 const RECONFIG_BURST: u32 = 8;
@@ -68,7 +75,7 @@ fn decoder_bytes(width: u32, height: u32, ten_bit: bool, surfaces: u8) -> u64 {
 
 /// Si un decodificador nuevo de ese tamano cabe: lado, pixeles y memoria que queda (`budget`).
 fn configure_ok(width: u32, height: u32, ten_bit: bool, surfaces: u8, budget: u64) -> Result<u64, &'static str> {
-    if width.max(height) > MAX_SIDE || u64::from(width) * u64::from(height) > rsm_media::MAX_VIDEO_PIXELS {
+    if width.max(height) > rsm_media::MAX_VIDEO_SIDE || u64::from(width) * u64::from(height) > rsm_media::MAX_VIDEO_PIXELS {
         return Err("fotograma demasiado grande");
     }
     let need = decoder_bytes(width, height, ten_bit, surfaces);
@@ -110,6 +117,17 @@ impl Own {
     fn new(parser: Parser, budget: u64) -> Own {
         Own { parser, hw: None, budget, bytes: 0, reconfigs: Reconfigs::new() }
     }
+
+    /// Si se puede crear un decodificador nuevo: tamano, memoria y ritmo de cambios. Devuelve
+    /// los bytes de sus superficies.
+    fn admit(&mut self, width: u32, height: u32, ten_bit: bool, surfaces: u8) -> io::Result<u64> {
+        // Lo que se suelta (el decodificador anterior) vuelve al presupuesto.
+        let need = configure_ok(width, height, ten_bit, surfaces, self.budget.saturating_add(self.bytes)).map_err(unsupported)?;
+        if !self.reconfigs.allow() {
+            return Err(unsupported("demasiados cambios de configuracion"));
+        }
+        Ok(need)
+    }
 }
 
 /// Un decodificador por hardware de cualquier codec.
@@ -124,7 +142,7 @@ pub enum Decoder {
 /// devolver aqui su decodificador: uno de Media Foundation que entregue NV12 en texturas DXGI
 /// (como [`VideoDecoder::h264_gpu`]) u otro analizado aqui como [`Own`]. Lo demas (copias,
 /// numeros de fotograma, composicion y caida a software) no depende del codec.
-/// `budget`: memoria de video que dejan los demas flujos.
+/// `budget`: memoria de video que dejan los demas flujos (y los fotogramas de este).
 pub fn open_decoder(codec: u8, width: u32, height: u32, config: &[u8], dev: &Device, budget: u64) -> io::Result<Decoder> {
     match codec {
         VIDEO_CODEC_H264 => VideoDecoder::h264_gpu(width, height, config, dev).map(Decoder::Mf),
@@ -228,10 +246,7 @@ impl Own {
                     }
                     // Lo que un flujo hostil podria reservar: tamano (nivel 6.2), memoria de video
                     // entre todos y ritmo de decodificadores nuevos.
-                    let need = configure_ok(width, height, ten_bit, surfaces, self.budget).map_err(unsupported)?;
-                    if !self.reconfigs.allow() {
-                        return Err(unsupported("demasiados cambios de configuracion"));
-                    }
+                    let need = self.admit(width, height, ten_bit, surfaces)?;
                     // El anterior se suelta antes de crear el nuevo (memoria de video).
                     self.hw = None;
                     self.bytes = 0;
@@ -257,6 +272,13 @@ impl Own {
 
 struct Stream {
     dec: Decoder,
+    /// Renderer del que es (lo dice el navegador): comparte con sus otros flujos
+    /// [`MAX_OWNER_BYTES`].
+    owner: u32,
+    /// Memoria de video que puede usar ahora (la que dejan los demas).
+    budget: u64,
+    /// Superficies estimadas de Media Foundation.
+    mf_bytes: u64,
     generation: u32,
     next: u32,
     frames: VecDeque<Frame>,
@@ -273,31 +295,67 @@ fn clip(s: &str) -> String {
     s.chars().take(200).collect()
 }
 
+/// Memoria de video que puede usar un flujo: lo que dejan los demas flujos, en total y de su
+/// renderer. `others`: (renderer, bytes) de cada uno de los demas.
+fn budget_for(owner: u32, others: impl Iterator<Item = (u32, u64)>) -> u64 {
+    let (mut all, mut mine) = (0u64, 0u64);
+    for (o, b) in others {
+        all = all.saturating_add(b);
+        if o == owner {
+            mine = mine.saturating_add(b);
+        }
+    }
+    MAX_VIDEO_BYTES.saturating_sub(all).min(MAX_OWNER_BYTES.saturating_sub(mine))
+}
+
 impl Videos {
-    /// Memoria de video de los decodificadores propios de los demas flujos.
-    fn bytes_except(&self, stream: u32) -> u64 {
-        self.streams.iter().filter(|(k, _)| **k != stream).map(|(_, s)| if let Decoder::Own(h) = &s.dec { h.bytes } else { 0 }).sum()
+    /// Memoria de video que puede usar `stream` (de `owner`).
+    fn budget(&self, stream: u32, owner: u32) -> u64 {
+        budget_for(owner, self.streams.iter().filter(|(k, _)| **k != stream).map(|(_, s)| (s.owner, s.bytes())))
+    }
+
+    /// Actualiza el presupuesto de `stream` antes de trabajar con el.
+    fn rebudget(&mut self, stream: u32) {
+        let Some(owner) = self.streams.get(&stream).map(|s| s.owner) else { return };
+        let budget = self.budget(stream, owner);
+        if let Some(s) = self.streams.get_mut(&stream) {
+            s.set_budget(budget);
+        }
     }
 
     pub fn handle(&mut self, dev: &Device, m: ToGpu) -> Vec<FromGpu> {
         match m {
-            ToGpu::VideoOpen { stream, codec, width, height, config } => {
+            ToGpu::VideoOpen { stream, owner, codec, width, height, config } => {
                 if self.streams.len() >= MAX_STREAMS && !self.streams.contains_key(&stream) {
                     return vec![FromGpu::VideoOpened { stream, ok: false, message: "demasiados videos".into() }];
                 }
-                let budget = MAX_VIDEO_BYTES.saturating_sub(self.bytes_except(stream));
+                // Lo que tuviera ese flujo se suelta antes de contar.
+                self.streams.remove(&stream);
+                let budget = self.budget(stream, owner);
+                // Media Foundation reserva sus superficies sin decirlo: se estiman con el tamano
+                // que declara la pista.
+                let mf_bytes = if codec == rsm_protocol::gpu::VIDEO_CODEC_H264 {
+                    match configure_ok(width, height, false, MF_SURFACES, budget) {
+                        Ok(b) => b,
+                        Err(why) => return vec![FromGpu::VideoOpened { stream, ok: false, message: why.into() }],
+                    }
+                } else {
+                    0
+                };
                 match open_decoder(codec, width, height, &config.0, dev, budget) {
                     Ok(dec) => {
-                        self.streams.insert(stream, Stream { dec, generation: 0, next: 1, frames: VecDeque::new(), free: Vec::new(), shown: None });
+                        self.streams.insert(
+                            stream,
+                            Stream { dec, owner, budget, mf_bytes, generation: 0, next: 1, frames: VecDeque::new(), free: Vec::new(), shown: None },
+                        );
                         vec![FromGpu::VideoOpened { stream, ok: true, message: String::new() }]
                     }
                     Err(e) => vec![FromGpu::VideoOpened { stream, ok: false, message: clip(&e.to_string()) }],
                 }
             }
             ToGpu::VideoPacket { stream, generation, time, duration, key, data } => {
-                let others = self.bytes_except(stream);
+                self.rebudget(stream);
                 let Some(s) = self.streams.get_mut(&stream) else { return vec![] };
-                s.set_budget(others);
                 if generation != s.generation {
                     return vec![];
                 }
@@ -327,9 +385,8 @@ impl Videos {
                 vec![]
             }
             ToGpu::VideoDrain { stream, generation } => {
-                let others = self.bytes_except(stream);
+                self.rebudget(stream);
                 let Some(s) = self.streams.get_mut(&stream) else { return vec![] };
-                s.set_budget(others);
                 if generation != s.generation {
                     return vec![];
                 }
@@ -411,9 +468,45 @@ fn mf_ready<'a>(f: &VideoFrame) -> Ready<'a> {
 }
 
 impl Stream {
-    fn set_budget(&mut self, others: u64) {
+    /// Bytes de las texturas de los fotogramas copiados (los guardados y los libres).
+    fn texture_bytes(&self) -> u64 {
+        self.frames.iter().map(|f| &f.tex).chain(&self.free).map(|t| decoder_bytes(t.width(), t.height(), t.ten_bit(), 1)).sum()
+    }
+
+    /// Memoria de video del flujo: decodificador y fotogramas copiados.
+    fn bytes(&self) -> u64 {
+        let dec = match &self.dec {
+            Decoder::Mf(_) => self.mf_bytes,
+            Decoder::Own(h) => h.bytes,
+        };
+        dec.saturating_add(self.texture_bytes())
+    }
+
+    fn set_budget(&mut self, budget: u64) {
+        self.budget = budget;
+        let textures = self.texture_bytes();
         if let Decoder::Own(h) = &mut self.dec {
-            h.budget = MAX_VIDEO_BYTES.saturating_sub(others);
+            h.budget = budget.saturating_sub(textures).saturating_sub(h.bytes);
+        }
+    }
+
+    /// Hace sitio para `need` bytes mas: suelta texturas libres y luego los fotogramas mas
+    /// antiguos que no se ven, sin bajar de [`MIN_FRAMES`]. `false` si aun asi no cabe.
+    fn make_room(&mut self, need: u64) -> bool {
+        loop {
+            if self.bytes().saturating_add(need) <= self.budget {
+                return true;
+            }
+            if self.free.pop().is_some() {
+                continue;
+            }
+            let shown = self.shown;
+            match self.frames.iter().position(|f| Some(f.id) != shown) {
+                Some(i) if self.frames.len() > MIN_FRAMES => {
+                    self.frames.remove(i);
+                }
+                _ => return false,
+            }
         }
     }
 
@@ -494,10 +587,13 @@ impl Stream {
     }
 
     fn texture(&mut self, dev: &Device, (w, h): (u32, u32), ten_bit: bool) -> io::Result<VideoTexture> {
-        match self.free.iter().position(|t| (t.width(), t.height(), t.ten_bit()) == (w, h, ten_bit)) {
-            Some(i) => Ok(self.free.swap_remove(i)),
-            None => dev.create_video_texture_as(w, h, ten_bit),
+        if let Some(i) = self.free.iter().position(|t| (t.width(), t.height(), t.ten_bit()) == (w, h, ten_bit)) {
+            return Ok(self.free.swap_remove(i));
         }
+        if !self.make_room(decoder_bytes(w, h, ten_bit, 1)) {
+            return Err(unsupported("sin memoria de video para el fotograma"));
+        }
+        dev.create_video_texture_as(w, h, ten_bit)
     }
 
     fn keep(&mut self, dev: &Device, stream: u32, r: Ready, out: &mut Vec<FromGpu>) -> io::Result<()> {
@@ -563,6 +659,40 @@ mod tests {
         assert_eq!(configure_ok(3840, 2160, false, 10, one), Ok(one));
         assert_eq!(configure_ok(3840, 2160, false, 10, one - 1), Err("sin memoria de video para otro decodificador"));
         assert_eq!(decoder_bytes(1, 1, true, 1), 16 * 16 * 3);
+    }
+
+    /// `Own::run` crea los decodificadores tras `admit`: el noveno cambio seguido se rechaza
+    /// (aunque quepa) y vuelve a valer tras `RECONFIG_EVERY` paquetes.
+    #[test]
+    fn own_rejects_the_ninth_reconfiguration() {
+        let mut own = Own::new(Parser::Vp9(vp9::Decoder::new()), MAX_VIDEO_BYTES);
+        for i in 0..RECONFIG_BURST {
+            assert!(own.admit(640 + 2 * i, 360, false, 10).is_ok(), "cambio {i}");
+        }
+        let e = own.admit(640, 360, false, 10).unwrap_err();
+        assert_eq!((e.kind(), e.to_string()), (io::ErrorKind::Unsupported, "demasiados cambios de configuracion".to_string()));
+        for _ in 0..RECONFIG_EVERY {
+            own.reconfigs.packet();
+        }
+        assert!(own.admit(640, 360, false, 10).is_ok());
+        // Sin memoria: lo que queda mas lo que ocupa el decodificador actual.
+        let mut own = Own::new(Parser::Vp9(vp9::Decoder::new()), 0);
+        own.bytes = decoder_bytes(640, 360, false, 10);
+        assert!(own.admit(640, 360, false, 10).is_ok(), "el anterior se suelta");
+        assert!(own.admit(1280, 720, false, 10).is_err());
+    }
+
+    /// Cada renderer usa como mucho su parte; entre todos, el total.
+    #[test]
+    fn video_memory_is_shared_per_renderer() {
+        assert_eq!(budget_for(1, std::iter::empty()), MAX_OWNER_BYTES);
+        assert_eq!(budget_for(1, [(1, MAX_OWNER_BYTES - 5)].into_iter()), 5);
+        assert_eq!(budget_for(1, [(1, MAX_OWNER_BYTES + 5)].into_iter()), 0);
+        assert_eq!(budget_for(2, [(1, MAX_OWNER_BYTES)].into_iter()), MAX_VIDEO_BYTES - MAX_OWNER_BYTES);
+        assert_eq!(budget_for(3, [(1, MAX_OWNER_BYTES), (2, MAX_VIDEO_BYTES - MAX_OWNER_BYTES)].into_iter()), 0);
+        // Un 8K de 10 bits con sus superficies y dos fotogramas copiados cabe en la parte de un renderer.
+        let big = decoder_bytes(8192, 4352, true, 10) + 2 * decoder_bytes(8192, 4352, true, 1);
+        assert!(big <= MAX_OWNER_BYTES, "{big}");
     }
 
     /// Tras una rafaga, un decodificador nuevo cada `RECONFIG_EVERY` paquetes.

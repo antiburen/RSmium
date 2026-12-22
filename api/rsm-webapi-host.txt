@@ -302,7 +302,7 @@ host: Host: fn media_ranges(&mut self, doc: &Document, node: NodeId, kind: Media
 host: Host: fn media_source(&mut self, doc: &Document, node: NodeId, request: MseRequest)
 host: Host: fn media_state(&mut self, doc: &Document, node: NodeId) -> Option<MediaState>
 host: Host: fn modify_style_sheet(&mut self, id: u64, f: &mut dyn FnMut(&mut rsm_css::StyleSheet)) -> bool
-host: Host: fn mse_vp9(&mut self, mime: &str) -> bool
+host: Host: fn mse_webm(&mut self, mime: &str) -> bool
 host: Host: fn navigate(&mut self, request: NavigationRequest)
 host: Host: fn navigate_window(&mut self, target: WindowRef, url: &str, replace: bool, user_gesture: bool)
 host: Host: fn node_inserted(&mut self, doc: &Document, node: NodeId)
@@ -389,6 +389,7 @@ host: MediaState.volume: f64
 host: MediaState.width: u32
 host: MseCodec::Aac
 host: MseCodec::H264
+host: MseCodec::Opus
 host: MseCodec::Vp9
 host: MseRequest::Buffered(Vec<(f64, f64)>)
 host: MseRequest::Duration(f64)

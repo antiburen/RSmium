@@ -143,6 +143,7 @@ pub enum MseCodec {
     H264,
     Aac,
     Vp9,
+    Opus,
 }
 
 /// Pista de un `MediaSource`: `a` y `b` son ancho y alto (video) o frecuencia y canales.
@@ -595,9 +596,9 @@ pub trait Host {
         let _ = mime;
         ""
     }
-    /// `MediaSource.isTypeSupported` de un tipo WebM: VP9 que decodifica el proceso de GPU
-    /// (`rsm_media::mime::Formats::mse_vp9`).
-    fn mse_vp9(&mut self, mime: &str) -> bool {
+    /// `MediaSource.isTypeSupported` de un tipo WebM: Opus, y VP9 que decodifica el proceso de
+    /// GPU (`rsm_media::mime::Formats::mse_webm`).
+    fn mse_webm(&mut self, mime: &str) -> bool {
         let _ = mime;
         false
     }
