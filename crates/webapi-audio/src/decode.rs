@@ -669,7 +669,9 @@ impl Compressed {
         self.pcm = Vec::with_capacity(vorbis::MAX_PACKET_SAMPLES * n);
         self.skip = 0;
         self.rate = ident.sample_rate as f32;
-        self.out = Output::new(n, self.rate, self.target);
+        if !self.open_output(n, room) {
+            return false;
+        }
         if let Some(f) = self.container_frames(ident.sample_rate) {
             self.hint(f);
         }
@@ -695,7 +697,9 @@ impl Compressed {
         self.pcm = vec![0.0; opus::MAX_PACKET_SAMPLES * n];
         self.skip = usize::try_from(pre_skip).unwrap_or(usize::MAX);
         self.rate = OPUS_RATE;
-        self.out = Output::new(n, self.rate, self.target);
+        if !self.open_output(n, room) {
+            return false;
+        }
         if let Container::Mp4 { expect, .. } = self.container {
             self.hint(expect);
         } else if let Some(f) = self.container_frames(48_000) {
@@ -718,7 +722,9 @@ impl Compressed {
         self.order = (0..info.channels).collect();
         self.skip = 0;
         self.rate = info.sample_rate as f32;
-        self.out = Output::new(info.channels, self.rate, self.target);
+        if !self.open_output(info.channels, room) {
+            return false;
+        }
         if let Some(f) = Some(info.total_samples).filter(|&t| t > 0).or_else(|| self.container_frames(info.sample_rate)) {
             self.hint(f);
         }
@@ -760,12 +766,25 @@ impl Compressed {
         self.pcm = vec![0.0; mp3::MAX_FRAME_SAMPLES * 2];
         self.skip = usize::try_from(skip).unwrap_or(usize::MAX);
         self.rate = rate;
-        self.out = Output::new(channels, self.rate, self.target);
+        if !self.open_output(channels, room) {
+            return false;
+        }
         // Sin LAME ni Xing, se calcula con la primera trama.
         if let Container::Mp3 { keep: Some(k), .. } = self.container {
             self.hint(k);
         }
         self.dec = Some(Codec::Mp3(Box::new(mp3::Decoder::new())));
+        true
+    }
+
+    /// La salida, con los nucleos del remuestreo (si hace falta) descontados de `room`; false si
+    /// no caben.
+    fn open_output(&mut self, channels: usize, room: &mut usize) -> bool {
+        let out = Output::new(channels, self.rate, self.target);
+        let kernels = out.rs.as_ref().map_or(0, |s| s.r.bytes());
+        let Some(rest) = room.checked_sub(kernels) else { return false };
+        *room = rest;
+        self.out = out;
         true
     }
 

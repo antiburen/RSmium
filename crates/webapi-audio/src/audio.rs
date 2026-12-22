@@ -190,7 +190,7 @@ impl State {
         // Cada grafo lleva su cuenta al dia: esto cuesta lo que hayan cambiado.
         let graphs: usize = self.ctxs.values_mut().chain(self.closed.iter_mut().map(|(_, c)| c)).map(|c| c.graph.native_bytes()).sum();
         graphs
-            + self.jobs.values().map(|j| j.data.bytes() + j.resampler.as_ref().map_or(0, rsm_webaudio::Resampler::bytes)).sum::<usize>()
+            + self.jobs.values().map(|j| job_bytes(&j.data, j.resampler.as_ref())).sum::<usize>()
             + self.decoding.values().map(|d| d.bytes()).sum::<usize>()
             + self.ready.values().map(|d| d.bytes()).sum::<usize>()
     }
@@ -311,9 +311,10 @@ fn prepare(st: &RefCell<State>, id: u32, d: rsm_webaudio::AudioData, rate: f32) 
     let resampler = (rate.is_finite() && rate > 0.0 && rate != d.sample_rate).then(|| rsm_webaudio::Resampler::new(d.sample_rate, rate, d.frames())).flatten();
     let frames = resampler.as_ref().map_or(d.frames(), |r| r.out_len());
     let nch = d.channels.len();
-    // La salida no pasa de lo que admite una `AudioBuffer`; la copia decodificada cuenta.
+    // La salida no pasa de lo que admite una `AudioBuffer`; la copia decodificada y los nucleos
+    // del remuestreo cuentan.
     let native = st.borrow_mut().native();
-    if !decode_fits(frames, nch, d.bytes(), native) {
+    if !decode_fits(frames, nch, job_bytes(&d, resampler.as_ref()), native) {
         return None;
     }
     let out_rate = if resampler.is_some() { rate } else { d.sample_rate };
@@ -325,6 +326,12 @@ fn prepare(st: &RefCell<State>, id: u32, d: rsm_webaudio::AudioData, rate: f32) 
 /// copiarlo, se copian (y `v` se suelta al volver: como mucho un canal de mas a la vez).
 fn array_buffer_from_vec(rt: &mut Runtime, v: Vec<u8>) -> Result<Value, rsm_js::JsError> {
     rt.array_buffer(&v)
+}
+
+/// Lo que cuenta una decodificacion de WAV a medias: la copia decodificada y los nucleos del
+/// remuestreo.
+fn job_bytes(data: &rsm_webaudio::AudioData, resampler: Option<&rsm_webaudio::Resampler>) -> usize {
+    data.bytes().saturating_add(resampler.map_or(0, rsm_webaudio::Resampler::bytes))
 }
 
 /// Si cabe una decodificacion de `frames` tramas y `nch` canales cuya copia decodificada ocupa
@@ -1291,6 +1298,28 @@ mod tests {
         assert!(decode_fits(n, 2, 0, 0) && !decode_fits(n + 1, 2, 0, 0));
         assert!(!decode_fits(0, 1, 0, 0));
         assert!(decode_fits(1, 1, 100, MAX_NATIVE_BYTES - 100) && !decode_fits(1, 1, 101, MAX_NATIVE_BYTES - 100));
+    }
+
+    /// Un WAV que se remuestrea cuenta tambien sus nucleos: al prepararlo (con lo que quede hasta
+    /// el tope) y despues, en `native`, lo mismo.
+    #[test]
+    fn wav_jobs_count_their_resampler() {
+        let d = rsm_webaudio::AudioData { sample_rate: 44_100.0, channels: vec![vec![0.25; 1000]; 2] };
+        let st = RefCell::new(State::default());
+        let [_, rate, frames, nch] = prepare(&st, 7, d.clone(), 48_000.0).unwrap();
+        assert_eq!((rate, frames, nch), (48_000.0, 1088.0, 2.0));
+        let kernels = {
+            let s = st.borrow();
+            let r = s.jobs[&7].resampler.as_ref();
+            assert_eq!(job_bytes(&d, r), d.bytes() + r.unwrap().bytes());
+            r.unwrap().bytes()
+        };
+        assert!(kernels > 0);
+        assert_eq!(st.borrow_mut().native(), d.bytes() + kernels);
+        // Justo hasta el tope cabe; un byte menos de margen, no.
+        let r = rsm_webaudio::Resampler::new(44_100.0, 48_000.0, 1000);
+        let used = job_bytes(&d, r.as_ref());
+        assert!(decode_fits(1088, 2, used, MAX_NATIVE_BYTES - used) && !decode_fits(1088, 2, used, MAX_NATIVE_BYTES - used + 1));
     }
 
     #[test]

@@ -1449,3 +1449,26 @@ fn opus_in_mp4_trims_the_edit_list_and_pre_skip_like_chrome() {
     f[at..at + 4].copy_from_slice(b"Opux");
     assert!(decode_all(&f, usize::MAX).is_none());
 }
+
+/// Los nucleos del remuestreo se descuentan del margen al crearlos: con cualquier margen, o no
+/// cabe (y falla) o lo que ocupa no pasa de el, aun decodificandolo todo en un solo paso (donde
+/// el margen no se vuelve a calcular).
+#[test]
+fn resampler_kernels_count_against_the_room() {
+    let mut r = Rng(61);
+    let frames = flac_frames(&mut r, 2, 1000, 2);
+    let f = flac_file(&frames, 2000);
+    let (_, need, _) = decode_peak(&f, Some(48_000.0), 1 << 12, usize::MAX).unwrap();
+    let mut ok = 0;
+    for room in (0..need + 4096).step_by(512) {
+        if let Some((d, peak, _)) = decode_peak(&f, Some(48_000.0), usize::MAX, room) {
+            assert!(peak <= room, "{peak} > {room}");
+            assert_eq!(d.channels[0].len(), 2176);
+            ok += 1;
+        }
+    }
+    assert!(ok > 0);
+    // Y cuenta los nucleos: sin remuestreo ocupa menos.
+    let (_, plain, _) = decode_peak(&f, None, 1 << 12, usize::MAX).unwrap();
+    assert!(need > plain + Resampler::streaming(44_100.0, 48_000.0).unwrap().bytes() / 2);
+}
