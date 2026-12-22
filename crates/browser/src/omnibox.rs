@@ -44,6 +44,11 @@ pub struct Omnibox {
 
 /// URL tal como se muestra: sin `https://`/`http://` y sin la barra final sola.
 pub fn display_url(u: &Url) -> String {
+    let mut clean = u.clone();
+    if clean.has_credentials() {
+        clean.strip_credentials();
+    }
+    let u = &clean;
     let full = u.as_str();
     let mut t = match u.scheme() {
         "https" | "http" => full.split_once("://").map_or(full, |x| x.1).to_string(),
@@ -53,6 +58,18 @@ pub fn display_url(u: &Url) -> String {
         t.pop();
     }
     readable(&t)
+}
+
+/// Caracteres que no se ensenan descodificados, como en Chrome: los de control, los invisibles,
+/// los que cambian el orden del texto, los espacios raros y los candados.
+fn hidden(c: char) -> bool {
+    c.is_control()
+        || matches!(c,
+            '\u{a0}' | '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}'
+            | '\u{180b}'..='\u{180f}' | '\u{1680}' | '\u{2000}'..='\u{200f}' | '\u{2028}'..='\u{202f}'
+            | '\u{205f}'..='\u{206f}' | '\u{2800}' | '\u{3000}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}'
+            | '\u{ffa0}' | '\u{fff0}'..='\u{fffb}' | '\u{1d173}'..='\u{1d17a}' | '\u{1f50f}'..='\u{1f513}'
+            | '\u{e0000}'..='\u{e0fff}')
 }
 
 /// Descodifica las secuencias `%XX` que forman texto UTF-8 legible. Las que no (bytes sueltos
@@ -85,11 +102,11 @@ fn readable(t: &str) -> String {
                 Err(e) => std::str::from_utf8(&run[k..k + e.valid_up_to()]).unwrap_or(""),
             };
             match valid.chars().next() {
-                Some(c) if !c.is_control() => {
+                Some(c) if !hidden(c) => {
                     out.push(c);
                     k += c.len_utf8();
                 }
-                // Byte suelto o caracter de control: tal cual estaba escrito.
+                // Byte suelto o caracter que no se ensena: tal cual estaba escrito.
                 _ => {
                     out.push_str(&t[i + k * 3..i + k * 3 + 3]);
                     k += 1;

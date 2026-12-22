@@ -7,6 +7,7 @@
 
 mod autofill;
 pub mod compositor;
+mod dialogs;
 pub mod engine;
 pub mod fonts;
 mod formats;
@@ -19,8 +20,8 @@ use compositor::{Msg, Positions};
 use engine::{EngineFactory, EngineHost, EngineInit, Environment, FetchRequest, NavigationRequest, PageEngine, ScriptContext};
 use rsm_engine::host::WsNotice;
 use rsm_protocol::{
-    Bytes, ColorScheme, ConsoleLevel, ContextMenuInfo, Cursor, DialogKind, DocumentId, InputEvent, LoadState, MediaCommand, MediaCors, PROTOCOL_VERSION,
-    PageId, PermissionKind, PlayerId, Rect, RequestId, StorageOp, ToBrowser, ToRenderer, limits,
+    Bytes, ColorScheme, ConsoleLevel, ContextMenuInfo, Cursor, DocumentId, InputEvent, LoadState, MediaCommand, MediaCors, PROTOCOL_VERSION, PageId,
+    PermissionKind, PlayerId, Rect, RequestId, StorageOp, ToBrowser, ToRenderer, limits,
 };
 use rsm_sys::ipc::{Channel, IpcError, Limits};
 use rsm_sys::sandbox;
@@ -89,7 +90,10 @@ fn read_browser(chan: &Channel, replies: &fonts::FontReplies, comp: &mpsc::Sende
         match ToRenderer::decode(&b) {
             Ok(ToRenderer::FontData { file, shared }) => replies.deliver(file, shared),
             Ok(ToRenderer::Gl { ctx, data }) => webgl::deliver(ctx, data.0),
+            // El hilo principal esta esperandola.
+            Ok(m @ ToRenderer::DialogReply { .. }) => dialogs::on_message(&m),
             Ok(m) => {
+                dialogs::on_message(&m);
                 webgl::page_message(&m);
                 let m = match incoming(formats::gate(), m) {
                     Incoming::Reply(pong) => {
@@ -118,6 +122,7 @@ fn read_browser(chan: &Channel, replies: &fonts::FontReplies, comp: &mpsc::Sende
         }
     }
     webgl::disconnected();
+    dialogs::disconnected();
     let _ = tx.send(Wake::Message(ToRenderer::Shutdown {}));
     None
 }
@@ -153,6 +158,7 @@ fn run(chan: Arc<Channel>, factory: EngineFactory) -> i32 {
     };
     let Ok((comp, positions)) = compositor::spawn(chan.clone(), tx.clone()) else { return 5 };
     webgl::install(chan.clone());
+    dialogs::install(chan.clone());
     let rcomp = comp.clone();
     let rchan = chan.clone();
     let rrep = replies.clone();
@@ -228,7 +234,6 @@ fn next(backlog: &mut VecDeque<Wake>) -> Option<Wake> {
                     | T::Zoom { .. }
                     | T::Shutdown {}
                     | T::RestoreSameDocument { .. }
-                    | T::DialogReply { .. }
             )
         )
     };
@@ -271,6 +276,8 @@ struct PageCtx {
     dirty: bool,
     raf: bool,
     next_id: u32,
+    /// Marcos que pasaron a pantalla completa: el navegador lo sabe cuando ya esten pintados.
+    frame_acks: Vec<u32>,
 }
 
 impl PageCtx {
@@ -375,11 +382,6 @@ impl EngineHost for PageCtx {
             form: req.form,
         });
     }
-    fn dialog(&mut self, kind: DialogKind, message: &str, default_text: &str) -> u32 {
-        let dialog = self.id();
-        self.out.push(ToBrowser::Dialog { page: self.id, doc: self.doc, dialog, kind, message: message.into(), default_text: default_text.into() });
-        dialog
-    }
     fn context_menu(&mut self, info: ContextMenuInfo) {
         self.out.push(ToBrowser::ContextMenu { page: self.id, doc: self.doc, info });
     }
@@ -442,8 +444,9 @@ impl EngineHost for PageCtx {
         self.out.push(ToBrowser::Reload { page: self.id, doc: self.doc });
     }
     fn frame_navigate(&mut self, frame: u32, req: engine::FrameNavigation) {
-        let engine::FrameNavigation { url, srcdoc, name, sandbox, referrer_policy, replace, look } = req;
-        self.out.push(ToBrowser::FrameNavigate { page: self.id, doc: self.doc, frame, url, srcdoc, name, sandbox, referrer_policy, replace, look });
+        let engine::FrameNavigation { url, srcdoc, name, sandbox, referrer_policy, replace, look, allow, allowfullscreen } = req;
+        let (page, doc) = (self.id, self.doc);
+        self.out.push(ToBrowser::FrameNavigate { page, doc, frame, url, srcdoc, name, sandbox, referrer_policy, replace, look, allow, allowfullscreen });
     }
     fn frame_detach(&mut self, frame: u32) {
         self.out.push(ToBrowser::FrameDetach { page: self.id, doc: self.doc, frame });
@@ -524,8 +527,11 @@ impl EngineHost for PageCtx {
             self.out.push(ToBrowser::MediaMse { page: self.id, player, op });
         }
     }
-    fn set_fullscreen(&mut self, on: bool) {
-        self.out.push(ToBrowser::Fullscreen { page: self.id, on });
+    fn fullscreen(&mut self, id: u32, on: bool) {
+        self.out.push(ToBrowser::Fullscreen { page: self.id, doc: self.doc, request: id, on });
+    }
+    fn frame_fullscreen_exit(&mut self, frame: u32) {
+        self.out.push(ToBrowser::FrameFullscreen { page: self.id, doc: self.doc, frame, on: false });
     }
 }
 
@@ -669,7 +675,8 @@ impl Process {
                 if !self.formats.is_empty() {
                     engine.set_media_formats(&self.formats);
                 }
-                let ctx = PageCtx { id: *page, doc: 0, fonts: self.fonts.clone(), out: Vec::new(), dirty: true, raf: false, next_id: 0 };
+                let ctx =
+                    PageCtx { id: *page, doc: 0, fonts: self.fonts.clone(), out: Vec::new(), dirty: true, raf: false, next_id: 0, frame_acks: Vec::new() };
                 let geometry = (*width, *height, *scale, *zoom);
                 self.pages.insert(
                     *page,
@@ -694,6 +701,7 @@ impl Process {
             T::LoadDocument { page, .. }
             | T::DocumentData { page, .. }
             | T::DocumentEnd { page, .. }
+            | T::DocumentTiming { page, .. }
             | T::NetResponse { page, .. }
             | T::NetData { page, .. }
             | T::NetEnd { page, .. }
@@ -727,6 +735,8 @@ impl Process {
             | T::Broadcast { page, .. }
             | T::Locks { page, .. }
             | T::FrameRendered { page, .. }
+            | T::Fullscreen { page, .. }
+            | T::FrameFullscreen { page, .. }
             | T::WsOpened { page, .. }
             | T::WsMessage { page, .. }
             | T::WsSent { page, .. }
@@ -765,6 +775,7 @@ impl Process {
             T::LoadDocument { doc, response, secure_context, .. } => start_document(e.as_mut(), h, doc, &response, secure_context),
             T::DocumentData { doc, data, .. } if doc == h.doc => e.document_data(h, &data.0),
             T::DocumentEnd { doc, error, .. } if doc == h.doc => e.document_end(h, error),
+            T::DocumentTiming { doc, body, .. } if doc == h.doc => e.document_timing(h, &body),
             T::NetResponse { request, head, timing, .. } => {
                 e.resource_timing(h, request, Some(&timing), None);
                 e.fetch_response(h, request, &head)
@@ -801,7 +812,8 @@ impl Process {
             T::Stop { .. } => e.stop(h),
             T::TestEval { code, .. } => e.test_eval(h, &code),
             T::Edit { command, command_id, text, .. } => e.edit(h, command, command_id, text.as_deref()),
-            T::DialogReply { dialog, accepted, text, .. } => e.dialog_reply(h, dialog, accepted, text.as_deref()),
+            // La entrega el hilo lector a quien la espera (ver `dialogs`).
+            T::DialogReply { .. } => {}
             T::PermissionReply { request, granted, .. } => e.permission_reply(h, request, granted),
             T::CookieReply { request, cookies, .. } => e.cookies_reply(h, request, &cookies),
             T::StorageReply { request, result, .. } => e.storage_reply(h, request, &result),
@@ -833,6 +845,14 @@ impl Process {
             T::FrameContext { doc, tab, depth, origin, base, sandbox, name, cookies_blocked, look, .. } => {
                 e.frame_context(h, engine::FrameContext { doc, tab, depth, origin, base, sandbox, name, cookies_blocked, look })
             }
+            T::Fullscreen { doc, request, on, .. } if doc == h.doc => e.fullscreen_reply(h, request, on),
+            T::FrameFullscreen { doc, frame, on, .. } if doc == h.doc => {
+                e.frame_fullscreen(h, frame, on);
+                if on && h.frame_acks.len() < limits::MAX_FRAMES_PER_DOCUMENT {
+                    h.frame_acks.push(frame);
+                    h.dirty = true;
+                }
+            }
             T::FrameLoaded { doc, frame, .. } if doc == h.doc => e.frame_loaded(h, frame),
             T::FrameMessage { doc, source, origin, data, ports, .. } if doc == h.doc => e.frame_message(h, source, &origin, &data.0, &ports),
             T::PortMessage { doc, port, data, ports, .. } if doc == h.doc => e.port_message(h, port, &data.0, &ports),
@@ -844,9 +864,38 @@ impl Process {
             T::Locks { doc, ctx, event, .. } if doc == h.doc => e.coord_event(h, ctx, page::lock_event(event)),
             T::FrameRendered { rendered, .. } => e.set_rendered(h, rendered),
             T::AutofillFill { doc, field, values, .. } if doc == h.doc => e.autofill(h, field, &values),
-            T::ScriptContext { doc, enabled, cookies_allowed, cookies, local, visited, referrer, history_length, time_origin_ms, notifications, .. } => {
-                let ctx = ScriptContext { doc, enabled, cookies_allowed, cookies, local, visited, referrer, history_length, time_origin_ms, notifications };
-                e.script_context(h, ctx);
+            T::ScriptContext {
+                doc,
+                enabled,
+                cookies_allowed,
+                cookies,
+                local,
+                visited,
+                referrer,
+                history_length,
+                time_origin_ms,
+                navigation,
+                notifications,
+                cross_origin_isolated,
+                features,
+                ..
+            } => {
+                let c = ScriptContext {
+                    doc,
+                    enabled,
+                    cookies_allowed,
+                    cookies,
+                    local,
+                    visited,
+                    referrer,
+                    history_length,
+                    time_origin_ms,
+                    navigation,
+                    notifications,
+                    cross_origin_isolated,
+                    features,
+                };
+                e.script_context(h, c);
             }
             _ => {}
         }
@@ -884,6 +933,14 @@ impl Process {
                     let _ = self.comp.send(Msg::Commit { page: *id, doc: p.ctx.doc, frame: c.frame, order: c.order });
                 }
                 Self::flush(&self.chan, &mut p.ctx);
+            }
+            // Despues del fotograma entregado: el compositor las manda cuando los marcos ya estan
+            // en su sitio.
+            if !p.ctx.frame_acks.is_empty() && (!p.ctx.dirty || !p.visible) {
+                for frame in p.ctx.frame_acks.drain(..) {
+                    let ack = ToBrowser::FrameFullscreen { page: *id, doc: p.ctx.doc, frame, on: true };
+                    let _ = self.comp.send(Msg::AfterFrame(*id, ack));
+                }
             }
             if p.ctx.raf && p.visible && !std::mem::replace(&mut p.asked, true) {
                 let _ = self.comp.send(Msg::WantTick(*id));
@@ -1060,7 +1117,7 @@ mod tests {
             waker: Arc::new(|| {}),
             environment: Arc::default(),
         });
-        (e, PageCtx { id: PAGE, doc: 0, fonts, out: Vec::new(), dirty: true, raf: false, next_id: 0 })
+        (e, PageCtx { id: PAGE, doc: 0, fonts, out: Vec::new(), dirty: true, raf: false, next_id: 0, frame_acks: Vec::new() })
     }
 
     /// Carga `html` como documento `doc` de `url`, con lo que el navegador concede antes.
@@ -1080,7 +1137,10 @@ mod tests {
                 referrer: String::new(),
                 history_length: 1,
                 time_origin_ms: 0,
+                navigation: rsm_protocol::ResourceTiming { marks: Vec::new(), next_hop_protocol: String::new(), from_cache: false, timing_allow_passed: false },
                 notifications: None,
+                cross_origin_isolated: false,
+                features: rsm_protocol::frame_features::ALL,
             },
         );
         if framed {

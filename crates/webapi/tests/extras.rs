@@ -309,7 +309,7 @@ fn notificaciones_por_el_flujo_de_permisos() {
     let asked = s.permissions.borrow().clone();
     assert_eq!(asked.len(), 1, "una sola pregunta al navegador: {asked:?}");
     assert_eq!(asked[0].0, rsm_webapi::Permission::Notifications);
-    w.permission_reply(asked[0].1, true);
+    w.permission_reply(asked[0].1, Some(true));
     w.run_tasks(100);
     // La funcion se llama al llegar la respuesta; las promesas, en sus microtareas.
     assert_eq!(js(&mut w, "r.join()"), "f:granted,p1:granted,p2:granted");
@@ -318,7 +318,7 @@ fn notificaciones_por_el_flujo_de_permisos() {
     assert_eq!(js(&mut w, "r.join()"), "f:granted,p1:granted,p2:granted,otra:granted");
     assert_eq!(s.permissions.borrow().len(), 1, "lo contestado no se vuelve a preguntar");
     // Una respuesta que llega sin nadie esperando no cambia nada.
-    w.permission_reply(asked[0].1, false);
+    w.permission_reply(asked[0].1, Some(false));
     w.run_tasks(100);
     check(&mut w, "eq(Notification.permission, 'granted');");
 
@@ -347,7 +347,7 @@ fn notificaciones_acotadas() {
     assert_eq!(s.permissions.borrow().len(), 1);
     assert_eq!(js(&mut w, "r.length + ' ' + r.every(v => v === 'default')"), "24 true");
     let id = s.permissions.borrow()[0].1;
-    w.permission_reply(id, false);
+    w.permission_reply(id, Some(false));
     w.run_tasks(200);
     assert_eq!(js(&mut w, "r.length + ' ' + r.filter(v => v === 'denied').length"), "40 16");
 }
@@ -414,10 +414,24 @@ fn notificaciones_igual_en_permissions_query() {
     w.run_tasks(20);
     js(&mut w, "Notification.requestPermission()");
     let id = s.permissions.borrow()[0].1;
-    w.permission_reply(id, true);
+    w.permission_reply(id, Some(true));
     w.run_tasks(20);
     assert_eq!(js(&mut w, "Notification.permission + ' ' + st.state"), "granted granted");
     js(&mut w, ASK);
     w.run_tasks(20);
     assert_eq!(js(&mut w, SEEN), "granted granted,granted");
+}
+
+/// `DOMException` tiene [[ErrorData]]: `Error.isError` la reconoce, creada por el script o
+/// lanzada por la plataforma, y no reconoce otros objetos del anfitrion.
+#[test]
+fn dom_exception_es_un_error() {
+    let (mut w, _) = window();
+    assert_eq!(
+        js(
+            &mut w,
+            "var thrown; try { document.body.appendChild(document) } catch (e) { thrown = e } [Error.isError(new DOMException()), thrown.name, Error.isError(thrown), Error.isError(document.body)].join()"
+        ),
+        "true,HierarchyRequestError,true,false"
+    );
 }

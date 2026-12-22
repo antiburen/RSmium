@@ -6,11 +6,11 @@ CacheHub:: fn forget_incognito(&mut self)
 CacheHub:: fn gone(&mut self, pred: impl Fn(&Client) -> bool)
 CacheHub:: fn has_out(&mut self) -> bool
 CacheHub:: fn memory(&self) -> u64
-CacheHub:: fn messages(&mut self) -> Vec<(Client, Result<rsm_protocol::ToRenderer, String>)>
 CacheHub:: fn new() -> CacheHub
 CacheHub:: fn open_profile(&mut self, dir: &Path, encrypt: bool)
 CacheHub:: fn open_store(&mut self, store: Box<dyn Store>)
-CacheHub:: fn receive(&mut self, incognito: bool, client: Client, part: &OriginKey, data: &[u8]) -> Result<(), String>
+CacheHub:: fn receive(&mut self, incognito: bool, client: Client, part: &OriginKey, data: &[u8], embedder: Embedder) -> Result<(), String>
+CacheHub:: fn replies(&mut self) -> Vec<(Client, Delivery)>
 CacheHub:: fn set_waker(&mut self, w: Wake)
 CacheHub:: fn tick(&mut self)
 CacheHub:: fn usage(&self, incognito: bool) -> SharedUsage
@@ -21,6 +21,7 @@ CoordHub:: fn has_out(&self) -> bool
 CoordHub:: fn locks(&mut self, c: Client, key: &Key, op: LockOp) -> Result<(), String>
 CoordHub:: fn new() -> CoordHub
 CoordHub:: fn take_out(&mut self) -> Vec<Out>
+DocContext:: fn features(&self) -> u32
 DocContext:: fn may_become(&self, url: &Url) -> bool
 DocContext:: fn network_url(&self) -> Option<Url>
 Entry:: fn blocked(&mut self, why: impl Into<String>)
@@ -75,6 +76,10 @@ IdbHub:: fn memory(&self) -> u64
 IdbHub:: fn new() -> IdbHub
 IdbHub:: fn open_profile(&mut self, dir: &Path, encrypt: bool)
 IdbHub:: fn receive(&mut self, incognito: bool, client: Client, origin: &OriginKey, data: &[u8]) -> Result<(), String>
+IdbHub:: fn resumable(&self) -> bool
+IdbHub:: fn resume(&mut self) -> Vec<(u32, String)>
+IdbHub:: fn set_backlog(&mut self, host: u32, bytes: usize)
+IdbHub:: fn set_max_unsent(&mut self, bytes: usize)
 IdbHub:: fn take_out(&mut self) -> Vec<(Client, Vec<u8>)>
 IdbHub:: fn tick(&mut self)
 IdbHub:: fn with_usage(normal: SharedUsage, incognito: SharedUsage) -> IdbHub
@@ -154,15 +159,19 @@ Processes:: fn console(&self, page: PageId) -> Vec<String>
 Processes:: fn content(&self, page: PageId) -> Option<&Arc<rsm_gfx::Image>>
 Processes:: fn create_page(&mut self, o: PageOptions) -> Result<PageId, String>
 Processes:: fn dialog_reply(&mut self, page: PageId, dialog: u32, accepted: bool, text: Option<String>)
+Processes:: fn dialog_waiting(&self, page: PageId, dialog: u32) -> bool
 Processes:: fn document_data(&mut self, page: PageId, doc: DocumentId, data: &[u8]) -> bool
 Processes:: fn document_end(&mut self, page: PageId, doc: DocumentId, error: Option<NetErrorCode>)
+Processes:: fn document_timing(&mut self, page: PageId, doc: DocumentId, body: &rsm_net::BodyTiming)
 Processes:: fn drawn(&self, page: PageId) -> bool
 Processes:: fn edit(&mut self, page: PageId, command: EditCommand, text: Option<String>)
+Processes:: fn exit_fullscreen(&mut self, top: PageId) -> bool
 Processes:: fn find(&mut self, page: PageId, find_id: u32, text: &str, forward: bool, match_case: bool, find_next: bool)
 Processes:: fn forget_retired(&mut self, incognito: bool)
 Processes:: fn frame_leave_answer(&mut self, top: PageId, go: bool)
 Processes:: fn frame_pages(&self, top: PageId) -> Vec<(PageId, u8, String)>
 Processes:: fn freeze(&mut self, page: PageId)
+Processes:: fn fullscreen_reply(&mut self, top: PageId, granted: bool)
 Processes:: fn gl_layers(&self, page: PageId) -> Vec<(u32, rsm_protocol::GlRect)>
 Processes:: fn has_frames(&self, top: PageId) -> bool
 Processes:: fn has_page(&self, page: PageId) -> bool
@@ -177,6 +186,7 @@ Processes:: fn page_doc(&self, page: PageId) -> Option<DocumentId>
 Processes:: fn page_in_background(&self, page: PageId) -> Option<bool>
 Processes:: fn page_key(&self, page: PageId) -> Option<&SiteKey>
 Processes:: fn page_pid(&self, page: PageId) -> Option<u32>
+Processes:: fn permission_dismiss(&mut self, page: PageId, request: RequestId)
 Processes:: fn permission_reply(&mut self, page: PageId, request: RequestId, granted: bool)
 Processes:: fn poll(&mut self, out: &mut Vec<PageEvent>)
 Processes:: fn priority_boosted(&self, page: PageId) -> bool
@@ -221,15 +231,20 @@ SharedUsage:: fn idb_of_site(&self, site: &str) -> u64
 SharedUsage:: fn replace_idb(&self, all: Vec<(OriginKey, u64)>)
 SharedUsage:: fn set_idb(&self, k: &OriginKey, bytes: u64)
 SiteKey:: fn fits(&self, url: &Url, content_type: &str) -> bool
+SiteKey:: fn for_document(url: &Url, headers: &rsm_net::Headers, incognito: bool) -> SiteKey
 SiteKey:: fn for_frame(url: &Url, top: &Site, incognito: bool) -> SiteKey
 SiteKey:: fn for_pdf(pdf: &Url, top: &Site, incognito: bool) -> SiteKey
 SiteKey:: fn for_url(url: &Url, incognito: bool) -> SiteKey
 SiteKey:: fn is_pdf(&self) -> bool
+SiteKey:: fn isolate(self, origin: &Origin, top: Option<&Origin>) -> SiteKey
 cache: const INCOGNITO_QUOTA: Quota
 cache: const MAX_DRAIN: usize
+cache: const MAX_HOST_OUT: usize
 cache: const MAX_OUT: usize
 cache: struct CacheHub
+cache: struct Credit
 cache: struct SharedUsage(Arc<Mutex<Usage>>)
+cache: type Delivery = Result<(Vec<u8>, Credit), String>
 cache: type Wake = Arc<dyn Fn() + Send + Sync>
 coord: Client.ctx: u32
 coord: Client.doc: DocumentId
@@ -319,14 +334,15 @@ host: PageEvent::BeforeUnload { page: PageId, ask: bool, frame: bool }
 host: PageEvent::Clipboard { page: PageId, text: String }
 host: PageEvent::ContextMenu { page: PageId, info: ContextMenuInfo }
 host: PageEvent::Cursor { page: PageId, cursor: Cursor }
-host: PageEvent::Dialog { page: PageId, dialog: u32, kind: DialogKind, message: String, default_text: String, origin: String }
+host: PageEvent::Dialog { page: PageId, dialog: u32, kind: DialogKind, message: String, default_text: String, origin: String, embedded: bool }
 host: PageEvent::Download { page: PageId, url: Url }
 host: PageEvent::Favicon { page: PageId, image: Arc<rsm_gfx::Image> }
 host: PageEvent::FindResult { page: PageId, find_id: u32, matches: u32, active: u32, final_update: bool }
 host: PageEvent::FormSubmitted { page: PageId, origin: Origin, url: Url, form: rsm_protocol::autofill::SubmittedForm, incognito: bool }
 host: PageEvent::Frame { page: PageId, damage: Vec<Rect> }
 host: PageEvent::Frozen { page: PageId, ok: bool }
-host: PageEvent::Fullscreen { page: PageId, on: bool }
+host: PageEvent::FullscreenEnded { page: PageId }
+host: PageEvent::FullscreenRequest { page: PageId, origin: String }
 host: PageEvent::GlFrame { page: PageId }
 host: PageEvent::Gone { page: PageId, reason: GoneReason }
 host: PageEvent::HistoryGo { page: PageId, delta: i32 }
@@ -360,6 +376,7 @@ host: ProcessInfo.private_bytes: u64
 host: ProcessInfo.site: String
 host: ProcessInfo.working_set: u64
 host: SiteKey.incognito: bool
+host: SiteKey.isolated: bool
 host: SiteKey.site: String
 host: SiteKey.within: Option<String>
 host: enum GoneReason
@@ -382,6 +399,7 @@ host::fonts: FontShare.source: Arc<DirSource>
 host::fonts: const UI_FONT_BUDGET: usize
 host::fonts: struct FontServer
 host::fonts: struct FontShare
+host::isolation: use rsm_net::isolation::Isolation
 idb: fn host_of(origin: &str) -> &str
 idb: struct IdbHub
 impl CacheHub
@@ -391,6 +409,7 @@ impl Default for HostConfig
 impl Default for IdbHub
 impl Default for ScriptPolicy
 impl DocContext
+impl Drop for Credit
 impl Drop for GpuPending
 impl Drop for GpuWindow
 impl Drop for MediaHub
@@ -419,6 +438,7 @@ mod coord
 mod embed
 mod host
 mod host::fonts
+mod host::isolation
 mod idb
 mod inbox
 mod netlog
@@ -426,7 +446,9 @@ mod timing
 netlog: struct Entry
 netlog: struct NetLog
 network::broker: DocContext.address_space: rsm_net::AddressSpace
+network::broker: DocContext.isolation: crate::host::isolation::Isolation
 network::broker: DocContext.origin: Origin
+network::broker: DocContext.policy: rsm_net::permissions_policy::Policy
 network::broker: DocContext.top_origin: Origin
 network::broker: DocContext.top_site: Site
 network::broker: DocContext.url: Url
@@ -495,4 +517,6 @@ playback::mixer: struct Meter
 playback::mixer: struct Mixer
 playback::mixer: type Listener = Arc<dyn Fn(Notice) + Send + Sync>
 timing: fn body_timing(b: &rsm_net::BodyTiming, withheld: bool) -> p::BodyTiming
+timing: fn navigation_timing(head: &rsm_net::ResponseHead) -> p::ResourceTiming
+timing: fn no_timing() -> p::ResourceTiming
 timing: fn resource_timing(t: &rsm_net::Timing, withheld: bool) -> p::ResourceTiming

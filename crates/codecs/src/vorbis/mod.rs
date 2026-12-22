@@ -15,8 +15,9 @@ mod residue;
 use bits::{Bits, ilog};
 use codebook::{Codebook, take};
 use floor::{Decoded, Floor};
-use mdct::Mdct;
+use mdct::{Block, Mdct};
 use residue::Residue;
+use rsm_arch::simd::Avx2;
 
 /// Canales como mucho.
 pub const MAX_CHANNELS: usize = 8;
@@ -120,6 +121,8 @@ pub struct Setup {
 const FLOOR_BYTES: usize = 1024;
 const RESIDUE_BYTES: usize = 1024;
 const MAPPING_BYTES: usize = 256;
+/// Memoria de las tablas de vectores de una configuracion como mucho.
+const TABLE_BYTES: usize = 256 << 10;
 
 impl Setup {
     pub fn parse(ident: &Ident, p: &[u8]) -> Result<Setup, Error> {
@@ -214,9 +217,23 @@ impl Setup {
         Ok(Setup { books, floors, residues, mappings, modes, max_dims, bytes: max - budget })
     }
 
-    /// Memoria que ocupa: todo lo que se ha descontado del presupuesto.
+    /// Memoria que ocupa: lo que se ha descontado del presupuesto y las tablas.
     pub fn bytes(&self) -> usize {
         self.bytes
+    }
+
+    /// Calcula de una vez los vectores de los libros de residuo, con `max_bytes` de memoria como
+    /// mucho (y [`TABLE_BYTES`]): se decodifica lo mismo sin recalcularlos en cada palabra. Los
+    /// libros que no caben se calculan al leer. Da los bytes que ocupan, ya en
+    /// [`Setup::bytes`].
+    pub fn precompute_vectors(&mut self, max_bytes: usize) -> usize {
+        let room = TABLE_BYTES.min(max_bytes);
+        let mut left = room;
+        for b in self.residues.iter().flat_map(Residue::books) {
+            self.books[b].build_table(&mut left);
+        }
+        self.bytes += room - left;
+        room - left
     }
 }
 
@@ -236,6 +253,8 @@ pub struct Decoder {
     /// El vector de un libro (contado en la configuracion).
     tmp: Vec<f32>,
     work: usize,
+    /// Con que se sintetiza: AVX2 si la CPU lo tiene.
+    simd: Option<Avx2>,
 }
 
 impl Decoder {
@@ -266,6 +285,7 @@ impl Decoder {
             scratch: Vec::new(),
             tmp: vec![0.0; setup.max_dims],
             work: 0,
+            simd: Avx2::detect(),
             ident,
             setup,
         }
@@ -362,28 +382,16 @@ impl Decoder {
         let right = if long && next_long { half } else { short / 2 };
         let left_start = n / 4 - left / 2;
         let right_start = 3 * n / 4 - right / 2;
-        let rise_l = &self.slopes[usize::from(left == half && long)];
-        let rise_r = &self.slopes[usize::from(right == half && long)];
+        // Cada pendiente mide `left` o `right`: la del bloque largo (`half`) o la del corto.
+        let rise_l = &self.slopes[usize::from(left == half && long)][..left];
+        let rise_r = &self.slopes[usize::from(right == half && long)][..right];
         for c in 0..ch {
-            let v = &mut self.cur[c];
             if used[c] {
                 s.floors[map.submaps[map.mux[c] as usize].0].curve(&floors[c], &mut curve, &mut self.work);
-                for (x, f) in v[..half].iter_mut().zip(&curve) {
-                    *x *= f;
-                }
-            } else {
-                v[..half].fill(0.0);
             }
             tick(n);
-            mdct.inverse(v, n, &mut self.scratch);
-            v[..left_start].fill(0.0);
-            for (x, w) in v[left_start..left_start + left].iter_mut().zip(rise_l.iter()) {
-                *x *= w;
-            }
-            for (x, w) in v[right_start..right_start + right].iter_mut().zip(rise_r.iter().rev()) {
-                *x *= w;
-            }
-            v[right_start + right..n].fill(0.0);
+            let block = Block { curve: used[c].then_some(&curve[..]), rise: (left_start, rise_l), fall: (right_start, rise_r) };
+            mdct.synthesize(&mut self.cur[c], &block, &mut self.scratch, self.simd);
         }
         // Solape con el bloque anterior: del centro del anterior al centro de este.
         let pn = self.prev_n;
@@ -393,17 +401,37 @@ impl Decoder {
             return Ok(0);
         }
         let count = pn / 4 + n / 4;
+        // `out[t] = a + b`, con `a = prev[pn/2 + t]` y `b = cur[t + n/4 - pn/4]` donde existen y
+        // 0 donde no (sumado igual: `x + 0.0` no es siempre `x`).
+        let a_len = (pn - pn / 2).min(count);
+        let b_from = (pn / 4).saturating_sub(n / 4).min(count);
+        let b_to = (n + pn / 4).saturating_sub(n / 4).min(count).max(b_from);
+        let b_at = b_from + n / 4 - pn / 4;
         for c in 0..ch {
             let (prev, cur, out) = (&self.cur[c], &self.prev[c], &mut self.out[c]);
-            for (t, o) in out[..count].iter_mut().enumerate() {
-                let a = if pn / 2 + t < pn { prev[pn / 2 + t] } else { 0.0 };
-                let ci = (t + n / 4) as isize - (pn / 4) as isize;
-                let b = if ci >= 0 && (ci as usize) < n { cur[ci as usize] } else { 0.0 };
-                *o = a + b;
+            let o = &mut out[..count];
+            o[..a_len].copy_from_slice(&prev[pn / 2..pn / 2 + a_len]);
+            o[a_len..].fill(0.0);
+            for x in &mut o[..b_from] {
+                *x += 0.0;
+            }
+            for (x, y) in o[b_from..b_to].iter_mut().zip(&cur[b_at..b_at + (b_to - b_from)]) {
+                *x += y;
+            }
+            for x in &mut o[b_to..] {
+                *x += 0.0;
             }
         }
         Ok(count)
     }
+}
+
+/// Magnitud y angulo a dos canales, sin saltos: con `t = av` si `mv > 0` y `-av` si no, sale
+/// `(mv, mv - t)` si `av > 0` y `(mv + t, mv)` si no (lo mismo que los cuatro casos de la norma).
+#[inline]
+fn couple(mv: f32, av: f32) -> (f32, f32) {
+    let t = if mv > 0.0 { av } else { -av };
+    if av > 0.0 { (mv, mv - t) } else { (mv + t, mv) }
 }
 
 /// Deshace el acoplamiento de los `half` primeros valores (seccion 4.3.5). Como Chrome, del primer
@@ -419,17 +447,19 @@ fn decouple(coupling: &[(usize, usize)], cur: &mut [Vec<f32>], half: usize, used
         }
         work += half;
         tick(half);
-        for j in 0..half {
-            let (mv, av) = (cur[m][j], cur[a][j]);
-            let (nm, na) = if mv > 0.0 {
-                if av > 0.0 { (mv, mv - av) } else { (mv + av, mv) }
-            } else if av > 0.0 {
-                (mv, mv + av)
-            } else {
-                (mv - av, mv)
-            };
-            cur[m][j] = nm;
-            cur[a][j] = na;
+        if m == a {
+            // Ningun archivo valido (la configuracion lo rechaza), pero se hace como dice.
+            for j in 0..half {
+                let (nm, na) = couple(cur[m][j], cur[a][j]);
+                cur[m][j] = nm;
+                cur[a][j] = na;
+            }
+            continue;
+        }
+        let (lo, hi) = cur.split_at_mut(m.max(a));
+        let (mc, ac) = if m < a { (&mut lo[m], &mut hi[0]) } else { (&mut hi[0], &mut lo[a]) };
+        for (x, y) in mc[..half].iter_mut().zip(&mut ac[..half]) {
+            (*x, *y) = couple(*x, *y);
         }
     }
     work

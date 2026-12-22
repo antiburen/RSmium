@@ -24,8 +24,8 @@ use crate::bind::*;
 use crate::cx::{Cx, Res};
 use crate::exc::dom_err;
 use rsm_cache_wire::{
-    BatchOp, Call, Failure, Headers, MAX_BATCH, MAX_BODY, MAX_CALL, MAX_HANDLES, MAX_HEADER_BYTES, MAX_HEADERS, MAX_IN_FLIGHT, MAX_METHOD, MAX_NAME,
-    MAX_STATUS_TEXT, MAX_URL, Mode, Options, Outcome, Reply, Request, Response, ResponseType, Target,
+    BatchOp, Call, Failure, Headers, MARK_EMBEDDABLE, MARK_NO_CREDENTIALS, MAX_BATCH, MAX_BODY, MAX_CALL, MAX_HANDLES, MAX_HEADER_BYTES, MAX_HEADERS,
+    MAX_IN_FLIGHT, MAX_METHOD, MAX_NAME, MAX_STATUS_TEXT, MAX_URL, Mode, Options, Outcome, Reply, Request, Response, ResponseType, Target,
 };
 use rsm_idb::tlv::{Item, Stream, frame};
 use rsm_js::{Runtime, Value};
@@ -190,6 +190,9 @@ fn ensure(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
             }),
         ),
         ("respInfo", 1, Box::new(resp_info)),
+        // El cuerpo y la peticion de `put`/`addAll`, sin pasar por promesas que la pagina pueda tocar.
+        ("readBody", 1, Box::new(|cx, rt, call| crate::net::read_boxed(cx, rt, call.arg(0)))),
+        ("fetch", 1, Box::new(|cx, rt, call| crate::net::fetch_boxed(cx, rt, call))),
         ("open", 2, Box::new(|cx, rt, call| storage_call(cx, rt, call, 0))),
         ("has", 2, Box::new(|cx, rt, call| storage_call(cx, rt, call, 1))),
         ("del", 2, Box::new(|cx, rt, call| storage_call(cx, rt, call, 2))),
@@ -384,7 +387,7 @@ fn response_type(ty: &str) -> Option<ResponseType> {
 fn wire_response(cx: &Cx, rt: &mut Runtime, v: Value, body: Value) -> Res<Response> {
     let Some(p) = crate::fetchobj::response_parts(cx, rt, v)? else { return Err(cx.type_error(rt, "Illegal invocation")) };
     let Some(kind) = response_type(&p.ty) else { return Err(cx.type_error(rt, "This response can not be stored.")) };
-    if let Some(r) = hidden(kind) {
+    if let Some(r) = hidden(kind, &p.marks) {
         return Ok(r);
     }
     if p.status_text.len() > MAX_STATUS_TEXT {
@@ -407,12 +410,18 @@ fn wire_response(cx: &Cx, rt: &mut Runtime, v: Value, body: Value) -> Res<Respon
 
 /// Lo que se guarda de una respuesta opaca o de error: ni cuerpo, ni cabeceras, ni estado (la
 /// pagina no puede verlos, y asi no los envia aunque los tuviera por dentro). `None` para las demas.
-fn hidden(kind: ResponseType) -> Option<Response> {
+/// Una opaca lleva como unicas cabeceras las marcas que le puso el navegador.
+fn hidden(kind: ResponseType, marks: &[String]) -> Option<Response> {
+    let headers = [MARK_EMBEDDABLE, MARK_NO_CREDENTIALS]
+        .iter()
+        .filter(|(name, _)| kind == ResponseType::Opaque && marks.iter().any(|m| m == name))
+        .map(|(n, v)| (n.to_string(), v.to_string()))
+        .collect();
     (kind.is_opaque() || kind == ResponseType::Error).then(|| Response {
         kind,
         status: 0,
         status_text: String::new(),
-        headers: Vec::new(),
+        headers,
         url_list: Vec::new(),
         body: Vec::new(),
     })
@@ -880,15 +889,21 @@ fn cached_response(cx: &Cx, rt: &mut Runtime, p: Response) -> Res<Value> {
         ResponseType::Error => "error",
     };
     let null_body = p.kind.is_opaque() || p.kind == ResponseType::Error || (p.body.is_empty() && matches!(p.status, 101 | 103 | 204 | 205 | 304));
+    // Las cabeceras de una opaca son sus marcas: la pagina no las ve.
+    let (headers, marks) = match p.kind.is_opaque() {
+        true => (Vec::new(), p.headers.into_iter().map(|h| h.0).collect()),
+        false => (p.headers, Vec::new()),
+    };
     let parts = crate::fetchobj::ResponseParts {
         status: p.status,
         status_text: p.status_text,
         ty: ty.into(),
         url: p.url_list.last().cloned().unwrap_or_default(),
         redirected: p.url_list.len() > 1,
-        headers: p.headers,
+        headers,
         unusable: false,
         null_body,
+        marks,
     };
     crate::fetchobj::cached_response(cx, rt, parts, (!null_body).then_some(p.body))
 }
@@ -901,12 +916,17 @@ mod tests {
     #[test]
     fn opacas_y_de_error_vacias() {
         for kind in [ResponseType::Opaque, ResponseType::OpaqueRedirect, ResponseType::Error] {
-            let r = hidden(kind).expect("vacia");
+            let r = hidden(kind, &[]).expect("vacia");
             assert_eq!((r.kind, r.status, r.status_text.len(), r.headers.len(), r.url_list.len(), r.body.len()), (kind, 0, 0, 0, 0, 0));
         }
         for kind in [ResponseType::Basic, ResponseType::Cors, ResponseType::Default] {
-            assert!(hidden(kind).is_none());
+            assert!(hidden(kind, &[]).is_none());
         }
+        // Solo se guardan las marcas conocidas, con su valor, y solo en una opaca.
+        let marks = [MARK_NO_CREDENTIALS.0.to_string(), "set-cookie".to_string()];
+        let only = vec![(MARK_NO_CREDENTIALS.0.to_string(), MARK_NO_CREDENTIALS.1.to_string())];
+        assert_eq!(hidden(ResponseType::Opaque, &marks).expect("vacia").headers, only);
+        assert!(hidden(ResponseType::OpaqueRedirect, &marks).expect("vacia").headers.is_empty());
     }
 
     /// `fits_decode` acepta exactamente lo que el navegador decodifica con su presupuesto.

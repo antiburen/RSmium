@@ -6,6 +6,8 @@ AsyncChannel:: fn close(&self)
 AsyncChannel:: fn is_alive(&self) -> bool
 AsyncChannel:: fn queued_bytes(&self) -> usize
 AsyncChannel:: fn send(&self, msg: Vec<u8>) -> Result<(), IpcError>
+AsyncChannel:: fn send_control(&self, msg: Vec<u8>) -> Result<(), IpcError>
+AsyncChannel:: fn when_below(&self, low: usize, f: impl FnOnce() + Send + 'static)
 AudioDecoder:: fn aac(rate: u32, channels: u32, config: &[u8]) -> io::Result<AudioDecoder>
 AudioDecoder:: fn channels(&self) -> u32
 AudioDecoder:: fn drain(&mut self)
@@ -706,6 +708,7 @@ ipc::channel: IpcError::QueueFull
 ipc::channel: IpcError::TimedOut
 ipc::channel: IpcError::TooLarge { len: usize, max: usize }
 ipc::channel: IpcError::Truncated
+ipc::channel: IpcError::Unresponsive
 ipc::channel: Limits.max_message: usize
 ipc::channel: Limits.max_queued_bytes: usize
 ipc::channel: Limits.read_timeout: Option<Duration>

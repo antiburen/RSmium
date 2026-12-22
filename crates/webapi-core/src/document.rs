@@ -52,7 +52,7 @@ pub(crate) fn is_html_document(cx: &Cx, d: &Document, n: NodeId) -> bool {
     cx.s.try_borrow().ok().and_then(|s| s.docs.get(&doc).map(|i| i.html)).unwrap_or(true)
 }
 
-fn this_doc(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Res<NodeId> {
+pub(crate) fn this_doc(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Res<NodeId> {
     let n = this_node(cx, rt, call)?;
     if !is_document(&cx.doc(), n) {
         return Err(cx.type_error(rt, "Illegal invocation"));
@@ -665,8 +665,9 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         .method("getSelection", 0, crate::range::get_selection)
         .method("elementFromPoint", 2, crate::geometry::element_from_point)
         .method("elementsFromPoint", 2, crate::geometry::elements_from_point)
-        .getter("styleSheets", crate::cssom::style_sheets);
+        .getter("styleSheets", |cx, rt, c| (crate::areas::areas().style_sheets)(cx, rt, c));
     let c = crate::node::parent_node_mixin(c);
+    let c = crate::fullscreen::document_extras(c);
     let c = crate::events::handler_props(c, crate::events::GLOBAL_HANDLERS);
     let c = crate::events::handler_props(c, &["readystatechange", "visibilitychange", "DOMContentLoaded_"]);
     let doc_cls = c.node(rt, reg);

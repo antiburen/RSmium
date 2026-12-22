@@ -72,9 +72,75 @@ const MEASURE: &str = r#"<!DOCTYPE html><title>empezando</title><script>
 })();
 </script>"#;
 
+/// Un documento sin COEP guarda respuestas opacas de otro origen: sin CORP pedida con credenciales,
+/// sin ellas, y con `Cross-Origin-Resource-Policy: cross-origin`.
+const OPAQUE: &str = r#"<!DOCTYPE html><title>empezando</title><script>
+(async () => {
+  try {
+    const c = await caches.open('opacas');
+    const other = location.origin.replace('127.0.0.1', 'localhost');
+    for (const [key, path, credentials] of [['/con', '/r/sin', 'include'], ['/omitidas', '/r/sin', 'omit'], ['/corp', '/r/corp', 'include']]) {
+      const r = await fetch(other + path, { mode: 'no-cors', credentials });
+      // Las marcas sobreviven a `clone` y a volver a guardar lo que devuelve la cache.
+      await c.put(key, key === '/corp' ? r.clone() : r);
+      await c.put(key, await c.match(key));
+    }
+    document.title = 'guardadas ' + (await c.keys()).length;
+  } catch (e) { document.title = 'error ' + e.name + ' ' + e.message; }
+})();
+</script>"#;
+
+/// Lo que puede recuperar de ellas quien la sirve (documento o worker).
+const TRY: &str = r#"async () => {
+  const c = await caches.open('opacas');
+  const one = p => p.then(r => Array.isArray(r) ? r.length : r.type, e => e.name);
+  const got = [];
+  for (const k of ['/con', '/omitidas', '/corp']) got.push(await one(c.match(k)), await one(caches.match(k)));
+  got.push(await one(c.matchAll()), await one(c.keys()));
+  return got.join(' ');
+}"#;
+
 /// Cuota que se anuncia con el almacenamiento vacio.
 const QUOTA: &str = r#"<!DOCTYPE html><title>empezando</title><script>
 navigator.storage.estimate().then(e => { document.title = 'cuota ' + e.usage + ' ' + e.quota + ' ' + JSON.stringify(e.usageDetails); }, e => { document.title = 'error ' + e.name; });
+</script>"#;
+
+/// Una respuesta de 100 MiB: mucho mas de lo que cabe en la cola del canal. Despues, otra llamada.
+const BIG: &str = r#"<!DOCTYPE html><title>empezando</title><script>
+const body = (n, seed) => { const a = new Uint8Array(n); for (let i = 0; i < n; i += 1 << 20) a[i] = ((i >> 20) + seed) % 251; a[n - 1] = 77; return a; };
+const check = (a, n, seed) => {
+  if (a.byteLength !== n) return 'tamano ' + a.byteLength;
+  for (let i = 0; i < n; i += 1 << 20) if (a[i] !== ((i >> 20) + seed) % 251) return 'cortado en ' + i;
+  return a[n - 1] === 77 ? 'ok' : 'cortado al final';
+};
+(async () => {
+  try {
+    const c = await caches.open('grande');
+    const n = 100 << 20;
+    await c.put('/g', new Response(body(n, 3)));
+    const read = check(new Uint8Array(await (await c.match('/g')).arrayBuffer()), n, 3);
+    document.title = 'grande ' + read + ' ' + (await caches.keys()).join(',');
+  } catch (e) { document.title = 'error ' + e.name + ' ' + e.message; }
+})();
+</script>"#;
+
+/// 40 respuestas de 4 MiB pedidas a la vez: 160 MiB.
+const MANY: &str = r#"<!DOCTYPE html><title>empezando</title><script>
+const body = (n, seed) => { const a = new Uint8Array(n); for (let i = 0; i < n; i += 1 << 20) a[i] = ((i >> 20) + seed) % 251; a[n - 1] = 77; return a; };
+const check = (a, n, seed) => {
+  if (a.byteLength !== n) return 'tamano ' + a.byteLength;
+  for (let i = 0; i < n; i += 1 << 20) if (a[i] !== ((i >> 20) + seed) % 251) return 'cortado en ' + i;
+  return a[n - 1] === 77 ? 'ok' : 'cortado al final';
+};
+(async () => {
+  try {
+    const c = await caches.open('muchas');
+    const n = 4 << 20;
+    await c.put('/p', new Response(body(n, 5)));
+    const all = await Promise.all(Array.from({ length: 40 }, () => c.match('/p').then(r => r.arrayBuffer()).then(b => check(new Uint8Array(b), n, 5))));
+    document.title = 'muchas ' + all.filter(x => x === 'ok').length + ' ' + (await c.keys()).length;
+  } catch (e) { document.title = 'error ' + e.name + ' ' + e.message; }
+})();
 </script>"#;
 
 const LIST: &str = r#"<!DOCTYPE html><title>empezando</title><script>
@@ -104,16 +170,33 @@ fn server() -> u16 {
                 }
                 let req = String::from_utf8_lossy(&buf).to_string();
                 let path = req.split_whitespace().nth(1).unwrap_or("/").to_string();
+                let tried = format!("<!DOCTYPE html><title>empezando</title><script>({TRY})().then(r => document.title = 'todo ' + r)</script>");
+                let worker = format!("({TRY})().then(r => postMessage(r))");
                 let (ct, body) = match path.as_str() {
+                    "/opacas" => ("text/html; charset=utf-8", OPAQUE),
+                    "/sin-coep" | "/require-corp" | "/credentialless" => ("text/html; charset=utf-8", tried.as_str()),
+                    "/worker" => (
+                        "text/html; charset=utf-8",
+                        "<!DOCTYPE html><title>empezando</title><script>new Worker('/worker.js').onmessage = e => document.title = 'todo ' + e.data</script>",
+                    ),
+                    "/worker.js" => ("text/javascript", worker.as_str()),
                     "/escribir" => ("text/html; charset=utf-8", WRITE),
                     "/leer" => ("text/html; charset=utf-8", READ),
                     "/listar" => ("text/html; charset=utf-8", LIST),
+                    "/grande" => ("text/html; charset=utf-8", BIG),
+                    "/muchas" => ("text/html; charset=utf-8", MANY),
                     "/medir" => ("text/html; charset=utf-8", MEASURE),
                     "/cuota" => ("text/html; charset=utf-8", QUOTA),
                     "/dato" => ("text/plain", "dato-del-servidor"),
                     _ => ("text/html; charset=utf-8", "<!DOCTYPE html><title>vacia</title>"),
                 };
-                let head = format!("HTTP/1.1 200 OK\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let extra = match path.as_str() {
+                    "/require-corp" | "/worker.js" => "Cross-Origin-Embedder-Policy: require-corp\r\n",
+                    "/credentialless" => "Cross-Origin-Embedder-Policy: credentialless\r\n",
+                    "/r/corp" => "Cross-Origin-Resource-Policy: cross-origin\r\n",
+                    _ => "",
+                };
+                let head = format!("HTTP/1.1 200 OK\r\nContent-Type: {ct}\r\nContent-Length: {}\r\n{extra}Connection: close\r\n\r\n", body.len());
                 let _ = s.write_all(head.as_bytes());
                 let _ = s.write_all(body.as_bytes());
             });
@@ -161,7 +244,12 @@ fn load(p: &mut Processes, net: &NetContext, url: &str) -> u32 {
 
 /// Titulo final de la pagina (el primero que no sea `empezando`).
 fn title_of(p: &mut Processes, page: u32) -> String {
-    let end = Instant::now() + Duration::from_secs(30);
+    title_within(p, page, Duration::from_secs(30))
+}
+
+/// Como [`title_of`], para paginas que mueven cientos de MiB.
+fn title_within(p: &mut Processes, page: u32, timeout: Duration) -> String {
+    let end = Instant::now() + timeout;
     let mut last = String::new();
     while Instant::now() < end {
         p.wait(Duration::from_millis(20));
@@ -241,5 +329,48 @@ fn estimate_y_workers_desde_la_pagina() {
     assert_eq!(title_of(&mut p, page), "cuota 0 10737418240 {}");
     let page = load(&mut p, &net(false), &format!("http://localhost:{port}/cuota"));
     assert_eq!(title_of(&mut p, page), "cuota 0 10737418240 {}");
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+}
+
+/// Una pagina que lee mas de lo que cabe en la cola de su canal lo recibe entero: ningun trozo se
+/// tira y las llamadas siguientes siguen funcionando.
+fn large_replies(path: &str, expected: &str) {
+    let port = server();
+    let mut p = processes();
+    // Incognito: en memoria, sin escribir cientos de MiB en disco.
+    let page = load(&mut p, &net(true), &format!("http://127.0.0.1:{port}{path}"));
+    assert_eq!(title_within(&mut p, page, Duration::from_secs(120)), expected, "{:?}", p.violations);
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+}
+
+#[test]
+fn una_respuesta_mayor_que_la_cola_del_canal() {
+    large_replies("/grande", "grande ok grande");
+}
+
+#[test]
+fn muchas_respuestas_a_la_vez() {
+    large_replies("/muchas", "muchas 40 1");
+}
+
+/// Las opacas que guarda un documento sin COEP solo llegan a otro del mismo origen si su politica
+/// las admite (la que asigno el navegador por sus cabeceras, tambien a un worker de red): si no,
+/// `TypeError`, como en Chrome.
+#[test]
+fn coep_no_recupera_opacas_sin_permiso() {
+    let port = server();
+    let mut p = processes();
+    let net = net(false);
+    let url = |path: &str| format!("http://127.0.0.1:{port}{path}");
+    let page = load(&mut p, &net, &url("/opacas"));
+    assert_eq!(title_of(&mut p, page), "guardadas 3");
+    // `match` de la cache y de todas, por cada una; `matchAll` y `keys`.
+    let all = "todo opaque opaque opaque opaque opaque opaque 3 3";
+    let strict = "todo TypeError TypeError TypeError TypeError opaque opaque TypeError 3";
+    let omitted = "todo TypeError TypeError opaque opaque opaque opaque TypeError 3";
+    for (path, expected) in [("/sin-coep", all), ("/require-corp", strict), ("/credentialless", omitted), ("/worker", strict)] {
+        let page = load(&mut p, &net, &url(path));
+        assert_eq!(title_of(&mut p, page), expected, "{path}");
+    }
     assert!(p.violations.is_empty(), "{:?}", p.violations);
 }

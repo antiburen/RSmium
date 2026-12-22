@@ -2,7 +2,7 @@
 
 use super::nav::{Decision, ErrorKind};
 use rsm_net::{Canceller, ConnectionInfo};
-use rsm_protocol::{Cursor, DialogKind, DocumentId, PageId, PermissionKind, RequestId};
+use rsm_protocol::{Cursor, DocumentId, PageId, PermissionKind, RequestId};
 use rsm_url::{Origin, Url};
 use std::collections::VecDeque;
 use std::sync::{Arc, mpsc};
@@ -132,6 +132,9 @@ pub struct NavInFlight {
     pub gesture: bool,
     /// Origen del documento que la pidio (para las descargas automaticas de un sitio).
     pub initiator: Option<String>,
+    /// Respuesta ya llegada que espera a que se decida una descarga pedida antes, con el sitio
+    /// de su descarga (ver `download_queue::asked_before`).
+    pub(crate) held: Option<(Box<rsm_net::ResponseHead>, String)>,
 }
 
 /// Un sitio ya hizo su descarga automatica en esta pestana y pide otra sin gesto del usuario:
@@ -154,15 +157,7 @@ impl DownloadPrompt {
     }
 }
 
-#[derive(Clone, Debug)]
-pub struct PageDialog {
-    pub page: PageId,
-    pub id: u32,
-    pub kind: DialogKind,
-    pub message: String,
-    pub origin: String,
-    pub edit: crate::ui::edit::TextEdit,
-}
+pub use crate::dialogs::PageDialog;
 
 #[derive(Clone, Debug)]
 pub struct PermissionPrompt {
@@ -205,11 +200,12 @@ pub struct Tab {
     pub muted: bool,
     pub find_id: u32,
     pub find_result: (u32, u32),
-    pub hover_url: Option<String>,
+    pub hover_url: Option<Url>,
     pub cursor: Cursor,
     pub hung: bool,
     pub last_active: Instant,
     pub dialog: Option<PageDialog>,
+    pub(crate) dialog_log: crate::dialogs::DialogLog,
     pub permission: Option<PermissionPrompt>,
     /// Preguntas que esperan a que se conteste `permission`, por orden de llegada.
     pub(crate) permission_queue: VecDeque<PermissionPrompt>,
@@ -266,6 +262,7 @@ impl Tab {
             hung: false,
             last_active: now,
             dialog: None,
+            dialog_log: Default::default(),
             permission: None,
             permission_queue: VecDeque::new(),
             quiet_denials: Vec::new(),
@@ -311,10 +308,25 @@ impl Tab {
                 None => super::omnibox::display_url(&e.url),
             },
             None => match &self.nav {
-                Some(n) => n.url.as_str().to_string(),
+                Some(n) => super::omnibox::display_url(&n.url),
                 None => crate::strings::NEW_TAB.to_string(),
             },
         }
+    }
+
+    /// La URL que hace de titulo, si la pagina no tiene uno (o el guardado es su URL).
+    pub fn url_title(&self) -> Option<&Url> {
+        match self.entry() {
+            Some(e) if !e.title.trim().is_empty() && e.title != super::omnibox::display_url(&e.url) => None,
+            Some(e) => Internal::from_url(&e.url).is_none().then_some(&e.url),
+            None => self.nav.as_ref().map(|n| &n.url),
+        }
+    }
+
+    /// El titulo de la ventana con esta pestana delante.
+    pub(crate) fn window_title(&self) -> String {
+        let title = self.url_title().map_or_else(|| self.title(), crate::ui::url_view::short);
+        format!("{title} - {}", crate::strings::APP_NAME)
     }
 
     pub fn favicon(&self) -> Option<&Arc<rsm_gfx::Image>> {

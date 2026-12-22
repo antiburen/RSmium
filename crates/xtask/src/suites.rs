@@ -92,6 +92,14 @@ pub const SUITES: &[Suite] = &[
         leer: leer_solo_genericas,
     },
     Suite {
+        nombre: "wasm-threads",
+        variable: "RSM_WASM_THREADS_DIR",
+        descripcion: "suite de hilos de WebAssembly (`test/core/threads` de WebAssembly/threads: atomicas, wait/notify y modelos de memoria con varios hilos): asertos superados; la cifra la dan lineas `SUITE`",
+        argumentos: &["run", "--locked", "-q", "--release", "-p", "rsm-wasm", "--example", "wast", "--", "{dir}"],
+        carpetas_wpt: false,
+        leer: leer_solo_genericas,
+    },
+    Suite {
         nombre: "crypto-vectores",
         variable: "RSM_WYCHEPROOF_DIR",
         descripcion: "vectores de Wycheproof por la interfaz de WebCrypto de rsm-crypto: casos conformes por familia; la cifra la dan lineas `SUITE`",

@@ -5,7 +5,7 @@
 use crate::Error;
 use crate::bits::Bits;
 use crate::brotli_tables::{LUT0, LUT1, LUT2, TRANSFORMS};
-use crate::huff::{HEADER_WORK, Tree, add_work};
+use crate::huff::{HEADER_WORK, Lengths, Tree, add_work};
 use crate::window::Window;
 
 static DICT: &[u8; 122784] = include_bytes!("brotli_dict.bin");
@@ -36,10 +36,19 @@ struct Cur {
 struct Meta {
     cur: Cur,
     nbl: [u32; 3],
-    /// Tablas de todos los codigos del meta-bloque (ver [`Tree`]).
-    ht: Vec<u32>,
+    t: Bufs,
     bt_tree: [Option<Tree>; 3],
     bc_tree: [Option<Tree>; 3],
+    npostfix: u32,
+    ndirect: u32,
+    step: Step,
+}
+
+/// Bufers de un meta-bloque, que se reutilizan en el siguiente y en los flujos siguientes del
+/// hilo (se vacian y se vuelven a llenar).
+#[derive(Default)]
+struct Bufs {
+    ht: Vec<u32>,
     modes: Vec<u8>,
     lit_map: Vec<u8>,
     /// Por tipo de bloque de literales: el arbol si sus 64 contextos usan el mismo (no hace falta
@@ -49,9 +58,8 @@ struct Meta {
     lit: Vec<Tree>,
     cmd: Vec<Tree>,
     dist: Vec<Tree>,
-    npostfix: u32,
-    ndirect: u32,
-    step: Step,
+    /// Las longitudes del codigo que se esta leyendo.
+    lens: Lengths,
 }
 
 enum Ph {
@@ -69,52 +77,48 @@ pub(crate) struct State {
     window: u64,
     rb: [u32; 4],
     meta: Option<Meta>,
-    /// Bufer de tablas del meta-bloque anterior (o de un intento de cabecera que pidio mas
-    /// entrada), para no reservarlo de nuevo.
-    ht: Vec<u32>,
+    /// Bufers del meta-bloque anterior (o de un intento de cabecera que pidio mas entrada), para
+    /// no reservarlos de nuevo.
+    bufs: Bufs,
 }
 
+#[allow(clippy::large_enum_variant)]
 enum Hdr {
     End,
     Uncompressed(usize),
     Metadata(usize),
-    Compressed(Box<Meta>),
+    Compressed(Meta),
 }
 
-/// Bufer de tablas de Huffman que deja un flujo terminado, para el siguiente de este hilo (sin
-/// reservar de nuevo). Acotado: uno por hilo y hasta `POOLED_TABLE` entradas (256 KiB).
+/// Los bufers que deja un flujo terminado, para el siguiente de este hilo (sin reservar de
+/// nuevo). Acotado: un juego por hilo, con hasta `POOLED_TABLE` entradas de tablas (256 KiB; el
+/// resto ya lo acota el formato a unos 20 KiB).
 const POOLED_TABLE: usize = 64 << 10;
 
 thread_local! {
-    static TABLES: std::cell::RefCell<Vec<Vec<u32>>> = const { std::cell::RefCell::new(Vec::new()) };
+    static SPARE: std::cell::Cell<Option<Bufs>> = const { std::cell::Cell::new(None) };
 }
 
 impl Drop for State {
     fn drop(&mut self) {
-        let mut ht = std::mem::take(&mut self.ht);
+        let mut bufs = std::mem::take(&mut self.bufs);
         if let Some(m) = self.meta.take() {
-            if m.ht.capacity() > ht.capacity() {
-                ht = m.ht;
+            if m.t.ht.capacity() > bufs.ht.capacity() {
+                bufs = m.t;
             }
         }
-        if ht.capacity() == 0 || ht.capacity() > POOLED_TABLE {
+        if bufs.ht.capacity() == 0 || bufs.ht.capacity() > POOLED_TABLE {
             return;
         }
-        // Las tablas se reescriben enteras al construirlas: no hace falta borrar su contenido.
-        ht.clear();
-        let _ = TABLES.try_with(|t| {
-            let mut t = t.borrow_mut();
-            if t.is_empty() {
-                t.push(ht);
-            }
-        });
+        // Todo se vacia y se reescribe antes de leerse: no hace falta borrar el contenido.
+        let _ = SPARE.try_with(|s| s.set(Some(bufs)));
     }
 }
 
 impl State {
     pub fn new() -> State {
-        let ht = TABLES.with(|t| t.borrow_mut().pop()).unwrap_or_default();
-        State { ph: Ph::Stream, last: false, window: 0, rb: [16, 15, 11, 4], meta: None, ht }
+        let bufs = SPARE.with(std::cell::Cell::take).unwrap_or_default();
+        State { ph: Ph::Stream, last: false, window: 0, rb: [16, 15, 11, 4], meta: None, bufs }
     }
 
     pub fn run(&mut self, br: &mut Bits, win: &mut Window, out: &mut Vec<u8>, max: u64) -> Result<(), Error> {
@@ -134,17 +138,17 @@ impl State {
                 }
                 Ph::MetaHeader => {
                     let cp = *br;
-                    match read_meta_header(br, &mut self.last, &mut self.ht) {
+                    match read_meta_header(br, &mut self.last, &mut self.bufs) {
                         Ok(Hdr::End) => self.ph = Ph::Done,
                         Ok(Hdr::Uncompressed(n)) => {
-                            win.expect(n);
+                            win.expect(n, false);
                             self.ph = Ph::Uncompressed(n);
                         }
                         Ok(Hdr::Metadata(n)) => self.ph = Ph::Metadata(n),
                         Ok(Hdr::Compressed(mut m)) => {
-                            win.expect(m.cur.remaining as usize);
+                            win.expect(m.cur.remaining as usize, self.last);
                             m.cur.rb = self.rb;
-                            self.meta = Some(*m);
+                            self.meta = Some(m);
                             self.ph = Ph::Commands;
                         }
                         Err(e) => return Err(restore(e, br, cp)),
@@ -155,7 +159,10 @@ impl State {
                     let rest = br.rest_bytes();
                     let mut n = rest.len().min(rem);
                     if keep_out {
-                        if win.total() + n as u64 > max {
+                        // Hasta el tope y ni un byte mas, llegue la entrada como llegue.
+                        let room = max - win.total();
+                        if n as u64 > room {
+                            win.extend(&rest[..room as usize], out);
                             return Err(Error::OutputLimit);
                         }
                         // Hasta el fin de la pieza; lo demas en la llamada siguiente.
@@ -180,7 +187,7 @@ impl State {
                     self.rb = meta.cur.rb;
                     r?;
                     if let Some(m) = self.meta.take() {
-                        self.ht = m.ht;
+                        self.bufs = m.t;
                     }
                     self.ph = if self.last { Ph::Done } else { Ph::MetaHeader };
                 }
@@ -212,7 +219,7 @@ fn read_wbits(br: &mut Bits) -> Result<u32, Error> {
     }
 }
 
-fn read_meta_header(br: &mut Bits, last_out: &mut bool, ht: &mut Vec<u32>) -> Result<Hdr, Error> {
+fn read_meta_header(br: &mut Bits, last_out: &mut bool, bufs: &mut Bufs) -> Result<Hdr, Error> {
     // Un meta-bloque de metadatos vacio no produce nada, pero cuesta leerlo.
     add_work(HEADER_WORK);
     let last = br.take(1)? == 1;
@@ -258,18 +265,7 @@ fn read_meta_header(br: &mut Bits, last_out: &mut bool, ht: &mut Vec<u32>) -> Re
         }
         return Ok(Hdr::Uncompressed(mlen as usize));
     }
-    let mut t = std::mem::take(ht);
-    t.clear();
-    match read_compressed_header(br, mlen, &mut t) {
-        Ok(mut m) => {
-            m.ht = t;
-            Ok(Hdr::Compressed(Box::new(m)))
-        }
-        Err(e) => {
-            *ht = t;
-            Err(e)
-        }
-    }
+    read_compressed_header(br, mlen, bufs).map(Hdr::Compressed)
 }
 
 fn read_varlen(br: &mut Bits) -> Result<u32, Error> {
@@ -283,7 +279,18 @@ fn read_varlen(br: &mut Bits) -> Result<u32, Error> {
     Ok((1 << n) + 1 + br.take(n)?)
 }
 
-fn read_compressed_header(br: &mut Bits, mlen: u32, ht: &mut Vec<u32>) -> Result<Meta, Error> {
+/// Cabecera de un meta-bloque comprimido. Si sale bien, `bufs` pasa al `Meta`; si falla (falta
+/// entrada), sigue en su sitio para el reintento.
+fn read_compressed_header(br: &mut Bits, mlen: u32, bufs: &mut Bufs) -> Result<Meta, Error> {
+    let Bufs { ht, modes, lit_map, lit_one, dist_map, lit, cmd, dist, lens } = bufs;
+    ht.clear();
+    modes.clear();
+    lit_map.clear();
+    lit_one.clear();
+    dist_map.clear();
+    lit.clear();
+    cmd.clear();
+    dist.clear();
     let mut nbl = [1u32; 3];
     let mut bt_tree: [Option<Tree>; 3] = [None, None, None];
     let mut bc_tree: [Option<Tree>; 3] = [None, None, None];
@@ -291,8 +298,8 @@ fn read_compressed_header(br: &mut Bits, mlen: u32, ht: &mut Vec<u32>) -> Result
     for c in 0..3 {
         nbl[c] = read_varlen(br)?;
         if nbl[c] >= 2 {
-            bt_tree[c] = Some(read_prefix(br, nbl[c] as usize + 2, ht)?);
-            let t = read_prefix(br, 26, ht)?;
+            bt_tree[c] = Some(read_prefix(br, nbl[c] as usize + 2, ht, lens)?);
+            let t = read_prefix(br, 26, ht, lens)?;
             br.refill();
             let s = t.decode(ht, br)? as usize;
             bc[c] = BC_BASE[s] + br.take(BC_EXTRA[s] as u32)?;
@@ -303,62 +310,63 @@ fn read_compressed_header(br: &mut Bits, mlen: u32, ht: &mut Vec<u32>) -> Result
     let ndirect = br.take(4)? << npostfix;
     // Modos y mapas de contexto (leidos o a cero) de cada tipo de bloque.
     add_work(nbl[0] as usize * 65 + nbl[2] as usize * 4);
-    let mut modes = Vec::with_capacity(nbl[0] as usize);
+    modes.reserve(nbl[0] as usize);
     for _ in 0..nbl[0] {
         modes.push(br.take(2)? as u8);
     }
     let ntl = read_varlen(br)? as usize;
-    let lit_map = if ntl >= 2 { read_context_map(br, 64 * nbl[0] as usize, ntl, ht)? } else { vec![0; 64 * nbl[0] as usize] };
-    let lit_one = lit_map.chunks_exact(64).map(|c| if c.iter().all(|&t| t == c[0]) { c[0] as u32 } else { u32::MAX }).collect();
+    if ntl >= 2 {
+        read_context_map(br, 64 * nbl[0] as usize, ntl, ht, lit_map, lens)?;
+    } else {
+        lit_map.resize(64 * nbl[0] as usize, 0);
+    }
+    lit_one.extend(lit_map.chunks_exact(64).map(|c| if c.iter().all(|&t| t == c[0]) { c[0] as u32 } else { u32::MAX }));
     let ntd = read_varlen(br)? as usize;
-    let dist_map = if ntd >= 2 { read_context_map(br, 4 * nbl[2] as usize, ntd, ht)? } else { vec![0; 4 * nbl[2] as usize] };
+    if ntd >= 2 {
+        read_context_map(br, 4 * nbl[2] as usize, ntd, ht, dist_map, lens)?;
+    } else {
+        dist_map.resize(4 * nbl[2] as usize, 0);
+    }
     // Las raices de todos los codigos que faltan, mas un poco por subtablas: casi nunca crece.
     let dalpha = 16 + ndirect as usize + (48usize << npostfix);
     let droot = if dalpha > 300 { 1024 } else { 256 };
     ht.reserve(ntl * 320 + nbl[1] as usize * 1280 + ntd * (droot + 64));
-    let mut lit = Vec::with_capacity(ntl);
+    lit.reserve(ntl);
     for _ in 0..ntl {
-        lit.push(read_prefix(br, 256, ht)?);
+        lit.push(read_prefix(br, 256, ht, lens)?);
     }
-    let mut cmd = Vec::with_capacity(nbl[1] as usize);
+    cmd.reserve(nbl[1] as usize);
     for _ in 0..nbl[1] {
-        cmd.push(read_prefix(br, 704, ht)?);
+        cmd.push(read_prefix(br, 704, ht, lens)?);
     }
-    let mut dist = Vec::with_capacity(ntd);
+    dist.reserve(ntd);
     for _ in 0..ntd {
-        dist.push(read_prefix(br, dalpha, ht)?);
+        dist.push(read_prefix(br, dalpha, ht, lens)?);
     }
     Ok(Meta {
         cur: Cur { remaining: mlen, bt: [0; 3], btp: [1; 3], bc, rb: [16, 15, 11, 4] },
         nbl,
-        ht: Vec::new(),
+        t: std::mem::take(bufs),
         bt_tree,
         bc_tree,
-        modes,
-        lit_map,
-        lit_one,
-        dist_map,
-        lit,
-        cmd,
-        dist,
         npostfix,
         ndirect,
         step: Step::Start,
     })
 }
 
-fn read_context_map(br: &mut Bits, size: usize, ntrees: usize, ht: &mut Vec<u32>) -> Result<Vec<u8>, Error> {
+fn read_context_map(br: &mut Bits, size: usize, ntrees: usize, ht: &mut Vec<u32>, map: &mut Vec<u8>, lens: &mut Lengths) -> Result<(), Error> {
     let rle = if br.take(1)? == 1 { br.take(4)? + 1 } else { 0 };
     // El codigo del mapa solo hace falta aqui: su tabla se quita al acabar.
     let mark = ht.len();
-    let h = read_prefix(br, ntrees + rle as usize, ht)?;
-    let r = context_map_body(br, size, rle, h, ht);
+    let h = read_prefix(br, ntrees + rle as usize, ht, lens)?;
+    let r = context_map_body(br, size, rle, h, ht, map);
     ht.truncate(mark);
     r
 }
 
-fn context_map_body(br: &mut Bits, size: usize, rle: u32, h: Tree, ht: &[u32]) -> Result<Vec<u8>, Error> {
-    let mut map: Vec<u8> = Vec::with_capacity(size);
+fn context_map_body(br: &mut Bits, size: usize, rle: u32, h: Tree, ht: &[u32], map: &mut Vec<u8>) -> Result<(), Error> {
+    map.reserve(size);
     while map.len() < size {
         br.refill();
         let s = h.decode(ht, br)?;
@@ -387,10 +395,10 @@ fn context_map_body(br: &mut Bits, size: usize, rle: u32, h: Tree, ht: &[u32]) -
             mtf[0] = val;
         }
     }
-    Ok(map)
+    Ok(())
 }
 
-fn read_prefix(br: &mut Bits, alpha: usize, ht: &mut Vec<u32>) -> Result<Tree, Error> {
+fn read_prefix(br: &mut Bits, alpha: usize, ht: &mut Vec<u32>, lens: &mut Lengths) -> Result<Tree, Error> {
     debug_assert!(alpha <= 704);
     add_work(HEADER_WORK);
     // Raiz de 8 bits para todos los alfabetos, como la referencia: menos entradas que llenar por
@@ -412,34 +420,26 @@ fn read_prefix(br: &mut Bits, alpha: usize, ht: &mut Vec<u32>) -> Result<Tree, E
             syms[i] = s;
         }
         if nsym == 1 {
-            return Ok(Tree::single(ht, syms[0] as u32));
+            return Ok(Tree::single_root(ht, syms[0] as u32, root));
         }
-        let mut lens = [0u8; 704];
-        let lens = &mut lens[..alpha];
-        match nsym {
-            2 => {
-                lens[syms[0]] = 1;
-                lens[syms[1]] = 1;
-            }
-            3 => {
-                lens[syms[0]] = 1;
-                lens[syms[1]] = 2;
-                lens[syms[2]] = 2;
-            }
+        // Los simbolos con sus longitudes, en orden de simbolo (el de los codigos canonicos).
+        let mut len_of = match nsym {
+            2 => [(syms[0], 1), (syms[1], 1), (0, 0), (0, 0)],
+            3 => [(syms[0], 1), (syms[1], 2), (syms[2], 2), (0, 0)],
             _ => {
                 if br.take(1)? == 0 {
-                    for &s in &syms {
-                        lens[s] = 2;
-                    }
+                    [(syms[0], 2), (syms[1], 2), (syms[2], 2), (syms[3], 2)]
                 } else {
-                    lens[syms[0]] = 1;
-                    lens[syms[1]] = 2;
-                    lens[syms[2]] = 3;
-                    lens[syms[3]] = 3;
+                    [(syms[0], 1), (syms[1], 2), (syms[2], 3), (syms[3], 3)]
                 }
             }
+        };
+        len_of[..nsym].sort_unstable();
+        lens.clear();
+        for &(s, l) in &len_of[..nsym] {
+            lens.push(s, 1, l);
         }
-        return Tree::build(ht, lens, root, true);
+        return Tree::build_list(ht, lens, alpha, root);
     }
     let mut cl = [0u8; 18];
     let mut space = 32i32;
@@ -464,8 +464,7 @@ fn read_prefix(br: &mut Bits, alpha: usize, ht: &mut Vec<u32>) -> Result<Tree, E
     // El codigo de longitudes es temporal: su tabla se quita antes de escribir la del codigo.
     let mark = ht.len();
     let clh = if num == 1 { Tree::single(ht, cl.iter().position(|&x| x != 0).unwrap_or(0) as u32) } else { Tree::build(ht, &cl, 5, true)? };
-    let mut lens = [0u8; 704];
-    let lens = &mut lens[..alpha];
+    lens.clear();
     let (mut sym, mut prev, mut rep, mut rep_len) = (0usize, 8u8, 0usize, 0u8);
     let mut space = 32768i32;
     while sym < alpha && space > 0 {
@@ -480,7 +479,7 @@ fn read_prefix(br: &mut Bits, alpha: usize, ht: &mut Vec<u32>) -> Result<Tree, E
         if c < 16 {
             rep = 0;
             if c != 0 {
-                lens[sym] = c as u8;
+                lens.push(sym, 1, c as u8);
                 prev = c as u8;
                 space -= 32768 >> c;
             }
@@ -503,7 +502,7 @@ fn read_prefix(br: &mut Bits, alpha: usize, ht: &mut Vec<u32>) -> Result<Tree, E
                 return Err(Error::Corrupt("repeticion de longitudes"));
             }
             if rep_len != 0 {
-                lens[sym..sym + d].fill(rep_len);
+                lens.push(sym, d, rep_len);
                 space -= (d as i32) << (15 - rep_len);
             }
             sym += d;
@@ -513,22 +512,27 @@ fn read_prefix(br: &mut Bits, alpha: usize, ht: &mut Vec<u32>) -> Result<Tree, E
     if space != 0 {
         return Err(Error::Corrupt("codigo incompleto"));
     }
-    Tree::build(ht, lens, root, true)
+    Tree::build_list(ht, lens, alpha, root)
 }
 
-/// Cambio de bloque. Toma y devuelve el lector por valor: asi el de los bucles rapidos no sale de
-/// sus registros (solo este camino, poco frecuente, lo pasa por memoria).
+/// Cambio de bloque de la categoria `cat` (literales, ordenes, distancias).
 #[cold]
 #[inline(never)]
 fn switch_block(m: &mut Meta, br: &mut Bits, cat: usize) -> Result<(), Error> {
+    let mut c = m.cur;
+    let r = switch_cur(m, &mut c, br, cat);
+    m.cur = c;
+    r
+}
+
+fn switch_cur(m: &Meta, cur: &mut Cur, br: &mut Bits, cat: usize) -> Result<(), Error> {
     let (Some(tt), Some(ct)) = (m.bt_tree[cat], m.bc_tree[cat]) else {
         return Err(Error::Corrupt("cambio de bloque"));
     };
     br.refill();
-    let t = tt.decode(&m.ht, br)?;
-    let c = ct.decode(&m.ht, br)? as usize;
+    let t = tt.decode(&m.t.ht, br)?;
+    let c = ct.decode(&m.t.ht, br)? as usize;
     let cnt = BC_BASE[c] + br.take(BC_EXTRA[c] as u32)?;
-    let cur = &mut m.cur;
     let mut nt = match t {
         0 => cur.btp[cat],
         1 => cur.bt[cat] + 1,
@@ -544,6 +548,20 @@ fn switch_block(m: &mut Meta, br: &mut Bits, cat: usize) -> Result<(), Error> {
     // que sigue no debe quedarse sin bits mientras queda entrada.
     br.refill();
     Ok(())
+}
+
+/// `true` en las pruebas que comparan con el camino lento (orden a orden, literal a literal,
+/// todo comprobado); siempre `false` fuera de ellas.
+#[inline(always)]
+fn slow_only() -> bool {
+    #[cfg(test)]
+    {
+        fuzz::slow_only()
+    }
+    #[cfg(not(test))]
+    {
+        false
+    }
 }
 
 /// Entrada que basta para leer una orden o una distancia entera, con sus cambios de bloque.
@@ -573,44 +591,17 @@ fn commands(m: &mut Meta, br: &mut Bits, win: &mut Window, out: &mut Vec<u8>, ma
                 if win.room(out) {
                     return Err(Error::Truncated);
                 }
-                if br.bytes_left() >= SAFE_BYTES {
-                    // Ordenes seguidas con el lector en una copia local (en registros), mientras
-                    // sobren entrada y sitio.
-                    let mut b = *br;
-                    let r = loop {
-                        if let Err(e) = fast_command(m, &mut b, win, max, window) {
-                            break Err(e);
-                        }
-                        if m.cur.remaining == 0 || !matches!(m.step, Step::Start) || win.free() == 0 || b.bytes_left() < SAFE_BYTES {
-                            break Ok(());
-                        }
-                    };
-                    *br = b;
-                    r?;
+                #[cfg(test)]
+                if fuzz::slow_only() {
+                    fuzz::slow_command(m, br, win, max)?;
                     continue;
                 }
-                // Con entrada de sobra no hace falta punto de control: una orden con sus cambios
-                // de bloque lee menos de 32 bytes.
-                let safe = br.bytes_left() >= SAFE_BYTES;
-                let cp = if safe { None } else { Some((m.cur, *br)) };
-                match read_command(m, br) {
-                    Ok((ins, copy, cmd)) => {
-                        if ins > m.cur.remaining {
-                            return Err(Error::Corrupt("insercion excede el meta-bloque"));
-                        }
-                        if win.total() + ins as u64 > max {
-                            return Err(Error::OutputLimit);
-                        }
-                        m.cur.remaining -= ins;
-                        m.step = Step::Insert { left: ins, copy, cmd };
-                    }
-                    Err(e) => {
-                        if let (Error::Truncated, Some((c, b))) = (e, cp) {
-                            m.cur = c;
-                            *br = b;
-                        }
-                        return Err(e);
-                    }
+                // Ordenes seguidas. Cerca del final de la entrada, con las comprobaciones que dejan
+                // cada orden a medias donde falte.
+                if br.bytes_left() >= SAFE_BYTES {
+                    fast_commands::<false>(m, br, win, max, window)?;
+                } else {
+                    fast_commands::<true>(m, br, win, max, window)?;
                 }
             }
             Step::Insert { left, copy, cmd } => {
@@ -656,93 +647,346 @@ fn commands(m: &mut Meta, br: &mut Bits, win: &mut Window, out: &mut Vec<u8>, ma
     }
 }
 
-/// Una orden de un tiron, sin puntos de control ni pasos, si su insercion y su copia miden
-/// `win.line()` como mucho (caben en la holgura: `idx` esta antes del final del anillo); si no, deja el
-/// paso que toque. Requiere al menos `SAFE_BYTES` de entrada.
-#[inline(always)]
-fn fast_command(m: &mut Meta, br: &mut Bits, win: &mut Window, max: u64, window: u64) -> Result<(), Error> {
-    let (ins, copy, cmd) = read_command(m, br)?;
-    if ins > m.cur.remaining {
-        return Err(Error::Corrupt("insercion excede el meta-bloque"));
+/// Codigo de orden ya desglosado: bases y bits extra de insercion y copia, y contexto de la
+/// distancia. Se calcula al compilar a partir de las tablas del RFC.
+#[derive(Clone, Copy)]
+struct CmdCode {
+    ins_base: u16,
+    copy_base: u16,
+    ins_extra: u8,
+    copy_extra: u8,
+    dctx: u8,
+}
+
+static CMD: [CmdCode; 704] = cmd_lut();
+
+const fn cmd_lut() -> [CmdCode; 704] {
+    let mut t = [CmdCode { ins_base: 0, copy_base: 0, ins_extra: 0, copy_extra: 0, dctx: 0 }; 704];
+    let mut cmd = 0;
+    while cmd < 704 {
+        let cell = cmd >> 6;
+        let ic = CELL_INS[cell] as usize + ((cmd >> 3) & 7);
+        let cc = CELL_COPY[cell] as usize + (cmd & 7);
+        let copy_base = COPY_BASE[cc];
+        let dctx = if COPY_EXTRA[cc] == 0 && copy_base <= 4 { copy_base - 2 } else { 3 };
+        t[cmd] = CmdCode { ins_base: INS_BASE[ic] as u16, copy_base: copy_base as u16, ins_extra: INS_EXTRA[ic], copy_extra: COPY_EXTRA[cc], dctx: dctx as u8 };
+        cmd += 1;
     }
-    if win.total() + ins as u64 > max {
-        return Err(Error::OutputLimit);
-    }
-    m.cur.remaining -= ins;
-    if ins as usize > win.line() || ins as usize > br.bytes_left() / 16 {
-        m.step = Step::Insert { left: ins, copy, cmd };
-        return Ok(());
-    }
-    if ins > 0 {
-        let bt = m.cur.bt[0] as usize;
-        if m.cur.bc[0] >= ins {
-            // Sin cambio de bloque: el mapa, el modo y la salida se fijan una vez por orden.
-            m.cur.bc[0] -= ins;
-            let at = win.idx;
-            let one = m.lit_one[bt];
-            let (mut p1, mut p2) = if one == u32::MAX { (win.back(1) as usize, win.back(2) as usize) } else { (0, 0) };
-            let dst = &mut win.data[at..at + ins as usize];
-            let (ht, trees) = (&m.ht[..], &m.lit[..]);
-            if one != u32::MAX {
-                // Un solo arbol: ni contexto.
-                let tree = trees[one as usize];
-                for d in dst {
-                    br.refill();
-                    *d = tree.decode_filled(ht, br)? as u8;
+    t
+}
+
+/// Lo que el camino rapido necesita del anillo, leido una vez.
+#[derive(Clone, Copy)]
+struct Ring {
+    /// Salida antes de `data[0]`.
+    lap: u64,
+    /// `idx` a partir del cual se sale (fin del anillo o de la pieza).
+    lim: usize,
+    line: usize,
+    size: usize,
+    wrapped: bool,
+}
+
+/// Ordenes seguidas mientras haya sitio (`idx` antes de `lim`: lo que escribe una orden, insercion
+/// y copia de hasta `line` cada una, cabe en la holgura). El estado caliente va en variables
+/// locales y el anillo prestado una vez; al salir lo deja todo en `m`, `br` y `win`. Si una orden
+/// no cabe, deja el paso que toque.
+///
+/// Sin `CHECKED`, mientras sobre entrada (`SAFE_BYTES`) y sin puntos de control. Con `CHECKED`
+/// (el final de la entrada), cada lectura se comprueba: si la entrada se acaba a media orden,
+/// deshace hasta su punto de control, deja el paso y devuelve `Truncated`.
+fn fast_commands<const CHECKED: bool>(m: &mut Meta, br: &mut Bits, win: &mut Window, max: u64, window: u64) -> Result<(), Error> {
+    let mut cur = m.cur;
+    let mut step = Step::Start;
+    let mut b = *br;
+    let mut idx = win.idx;
+    let ring = Ring { lap: win.total() - idx as u64, lim: idx + win.free(), line: win.line(), size: win.size(), wrapped: win.wrapped() };
+    let r = fast_loop::<CHECKED>(m, &mut cur, &mut step, &mut b, &mut win.data, &mut idx, ring, max, window);
+    m.cur = cur;
+    m.step = step;
+    *br = b;
+    win.idx = idx;
+    r
+}
+
+/// Cambio de bloque desde el camino rapido: por copias, para que el lector y el estado del
+/// bucle no salgan de sus registros.
+#[cold]
+#[inline(never)]
+fn fast_switch(m: &Meta, cur: &mut Cur, b: &mut Bits, cat: usize) -> Result<(), Error> {
+    let mut t = *b;
+    let mut c = *cur;
+    switch_cur(m, &mut c, &mut t, cat)?;
+    *b = t;
+    *cur = c;
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+fn fast_loop<const CHECKED: bool>(
+    m: &Meta,
+    cur: &mut Cur,
+    step: &mut Step,
+    b: &mut Bits,
+    data: &mut [u8],
+    idx: &mut usize,
+    ring: Ring,
+    max: u64,
+    window: u64,
+) -> Result<(), Error> {
+    loop {
+        // Codigo de orden y extras: con la entrada justa, o salen enteros o no se consume nada.
+        let (ins, copy, cmd, dctx) = if CHECKED {
+            let cp = (*cur, *b);
+            match fast_command_code::<true>(m, cur, b) {
+                Ok(x) => x,
+                Err(e) => {
+                    if e == Error::Truncated {
+                        (*cur, *b) = cp;
+                    }
+                    return Err(e);
+                }
+            }
+        } else {
+            fast_command_code::<false>(m, cur, b)?
+        };
+        if ins > cur.remaining {
+            return Err(Error::Corrupt("insercion excede el meta-bloque"));
+        }
+        if ring.lap + (*idx + ins as usize) as u64 > max {
+            return Err(Error::OutputLimit);
+        }
+        cur.remaining -= ins;
+        // Una insercion larga sigue aqui si cabe antes de `lim` (anillo justo de un flujo corto);
+        // la copia que venga detras empieza como mucho en `lim`, con su linea de holgura.
+        if ins as usize > ring.line && *idx + ins as usize > ring.lim {
+            *step = Step::Insert { left: ins, copy, cmd };
+            return Ok(());
+        }
+        if ins > 0 {
+            if let Err((done, e)) = fast_literals(m, cur, b, data, *idx, ins as usize, ring) {
+                *idx += done;
+                *step = Step::Insert { left: ins - done as u32, copy, cmd };
+                return Err(e);
+            }
+            *idx += ins as usize;
+        }
+        if cur.remaining == 0 {
+            return Ok(());
+        }
+        if !CHECKED && b.bytes_left() < SAFE_BYTES {
+            *step = Step::Dist { copy, cmd };
+            return Ok(());
+        }
+        // Distancia.
+        let (dist, push) = if CHECKED {
+            let cp = (*cur, *b);
+            match fast_distance::<true>(m, cur, b, cmd, dctx) {
+                Ok(x) => x,
+                Err(e) => {
+                    if e == Error::Truncated {
+                        (*cur, *b) = cp;
+                        *step = Step::Dist { copy, cmd };
+                    }
+                    return Err(e);
+                }
+            }
+        } else {
+            fast_distance::<false>(m, cur, b, cmd, dctx)?
+        };
+        let total = ring.lap + *idx as u64;
+        let max_dist = window.min(total) as i64;
+        if dist <= max_dist {
+            if copy > cur.remaining {
+                return Err(Error::Corrupt("copia excede el meta-bloque"));
+            }
+            if total + copy as u64 > max {
+                return Err(Error::OutputLimit);
+            }
+            cur.remaining -= copy;
+            if push {
+                cur.rb = [cur.rb[1], cur.rb[2], cur.rb[3], dist as u32];
+            }
+            let (d, len) = (dist as usize, copy as usize);
+            if len > ring.line {
+                *step = Step::Copy { dist: dist as u32, left: copy };
+                return Ok(());
+            }
+            if d <= *idx && d >= CHUNK && len <= 2 * CHUNK {
+                // Lo mas comun: uno o dos trozos fijos (con distancia de un trozo o mas, el
+                // segundo solo lee bytes ya escritos).
+                let s = *idx - d;
+                crate::window::chunk(data, s, *idx);
+                if len > CHUNK {
+                    crate::window::chunk(data, s + CHUNK, *idx + CHUNK);
                 }
             } else {
-                let map: &[u8; 64] = m.lit_map[bt * 64..bt * 64 + 64].try_into().map_err(|_| Error::Corrupt("estado"))?;
-                let lut = &CTX[m.modes[bt] as usize & 3];
-                for d in dst {
-                    br.refill();
-                    let ctx = (lut[p1] | lut[256 + p2]) as usize & 63;
-                    let v = trees[map[ctx] as usize].decode_filled(ht, br)? as u8;
-                    *d = v;
-                    p2 = p1;
-                    p1 = v as usize;
-                }
+                crate::window::copy_at(data, ring.size, *idx, d, len);
             }
-            win.idx = at + ins as usize;
+            *idx += len;
         } else {
-            let (mut p1, mut p2) = (win.back(1) as usize, win.back(2) as usize);
-            for _ in 0..ins {
-                let b = literal_filled(m, br, p1, p2)?;
-                win.data[win.idx] = b;
-                win.idx += 1;
-                p2 = p1;
-                p1 = b as usize;
+            let added = dictionary_word(&mut data[*idx..], dist, max_dist, copy)?;
+            // Una palabra que pasa del tope de salida no llega a salir.
+            let fits = total + added as u64 <= max;
+            if fits {
+                *idx += added;
             }
+            let added = added as u32;
+            if added > cur.remaining {
+                return Err(Error::Corrupt("palabra excede el meta-bloque"));
+            }
+            if !fits {
+                return Err(Error::OutputLimit);
+            }
+            cur.remaining -= added;
+        }
+        if cur.remaining == 0 || *idx >= ring.lim || (!CHECKED && b.bytes_left() < SAFE_BYTES) {
+            return Ok(());
         }
     }
-    if m.cur.remaining == 0 {
-        return Ok(());
+}
+
+/// Codigo de orden y extras: (insercion, copia, codigo, contexto de la distancia).
+#[inline(always)]
+fn fast_command_code<const CHECKED: bool>(m: &Meta, cur: &mut Cur, b: &mut Bits) -> Result<(u32, u32, u32, u8), Error> {
+    b.refill();
+    if cur.bc[1] == 0 {
+        fast_switch(m, cur, b, 1)?;
     }
-    if br.bytes_left() < SAFE_BYTES {
-        m.step = Step::Dist { copy, cmd };
-        return Ok(());
-    }
-    match distance(m, br, win, max, window, copy, cmd)? {
-        Step::Copy { dist, left } if (left as usize) <= win.line() => win.copy(dist as usize, left as usize),
-        next => m.step = next,
+    cur.bc[1] -= 1;
+    let cmd = m.t.cmd[cur.bt[1] as usize].decode8::<CHECKED>(&m.t.ht, b)?;
+    let c = CMD[cmd as usize];
+    let ins = c.ins_base as u32 + b.take(c.ins_extra as u32)?;
+    let copy = c.copy_base as u32 + b.take(c.copy_extra as u32)?;
+    Ok((ins, copy, cmd, c.dctx))
+}
+
+/// Distancia de la orden y si entra en las ultimas distancias.
+#[inline(always)]
+fn fast_distance<const CHECKED: bool>(m: &Meta, cur: &mut Cur, b: &mut Bits, cmd: u32, dctx: u8) -> Result<(i64, bool), Error> {
+    let dcode = if cmd < 128 {
+        0
+    } else {
+        b.refill();
+        if cur.bc[2] == 0 {
+            fast_switch(m, cur, b, 2)?;
+        }
+        cur.bc[2] -= 1;
+        let tree = m.t.dist_map[cur.bt[2] as usize * 4 + dctx as usize] as usize;
+        m.t.dist[tree].decode8::<CHECKED>(&m.t.ht, b)?
+    };
+    distance_value(m, cur.rb, b, dcode)
+}
+
+/// Trozo fijo de las copias del anillo.
+const CHUNK: usize = 16;
+
+/// Los `n` literales de una orden en `data[at..at + n]` (una comprobacion de limites), a rachas
+/// entre cambios de bloque: en cada racha el arbol (o el mapa y el modo de contexto) es fijo.
+/// Si no salen todos, devuelve cuantos quedan escritos y por que: cada literal es atomico.
+#[inline(always)]
+fn fast_literals(m: &Meta, cur: &mut Cur, b: &mut Bits, data: &mut [u8], at: usize, n: usize, ring: Ring) -> Result<(), (usize, Error)> {
+    let back = |k: usize, data: &[u8]| -> usize {
+        if k <= at {
+            data[at - k] as usize
+        } else if ring.wrapped {
+            data[at + ring.size - k] as usize
+        } else {
+            0
+        }
+    };
+    let (mut p1, mut p2) = (back(1, data), back(2, data));
+    let mut out = &mut data[at..at + n];
+    while !out.is_empty() {
+        if cur.bc[0] == 0 {
+            b.refill();
+            if let Err(e) = fast_switch(m, cur, b, 0) {
+                return Err((n - out.len(), e));
+            }
+        }
+        let run = out.len().min(cur.bc[0] as usize);
+        cur.bc[0] -= run as u32;
+        let bt = cur.bt[0] as usize;
+        let (now, rest) = std::mem::take(&mut out).split_at_mut(run);
+        out = rest;
+        // Con entrada de sobra para toda la racha (un codigo mide 15 bits como mucho) no hace
+        // falta mirar si se acaba.
+        let r = if b.bytes_left() >= 2 * run + 8 {
+            literal_run::<false>(m, b, now, bt, &mut p1, &mut p2)
+        } else {
+            // Por copias, como `fast_switch`: el lector no sale de sus registros.
+            let (mut t, mut q1, mut q2) = (*b, p1, p2);
+            let r = literal_tail(m, &mut t, now, bt, &mut q1, &mut q2);
+            (*b, p1, p2) = (t, q1, q2);
+            r
+        };
+        if let Err((got, e)) = r {
+            cur.bc[0] += (run - got) as u32;
+            return Err((n - out.len() - run + got, e));
+        }
     }
     Ok(())
 }
 
-/// Codigo de orden y extras: (insercion, copia, codigo).
+/// Una racha con la entrada cerca del final (poco frecuente).
+#[cold]
+#[inline(never)]
+fn literal_tail(m: &Meta, b: &mut Bits, now: &mut [u8], bt: usize, p1: &mut usize, p2: &mut usize) -> Result<(), (usize, Error)> {
+    literal_run::<true>(m, b, now, bt, p1, p2)
+}
+
+/// Racha de literales de un mismo tipo de bloque. Con `CHECKED` la entrada puede acabarse; si
+/// falla, devuelve cuantos quedan escritos.
 #[inline(always)]
-fn read_command(m: &mut Meta, br: &mut Bits) -> Result<(u32, u32, u32), Error> {
-    br.refill();
-    if m.cur.bc[1] == 0 {
-        switch_block(m, br, 1)?;
+fn literal_run<const CHECKED: bool>(m: &Meta, b: &mut Bits, now: &mut [u8], bt: usize, p1: &mut usize, p2: &mut usize) -> Result<(), (usize, Error)> {
+    let (ht, trees) = (&m.t.ht[..], &m.t.lit[..]);
+    let one = m.t.lit_one[bt];
+    let n = now.len();
+    if one != u32::MAX {
+        // Un solo arbol: ni contexto.
+        let tree = trees[one as usize];
+        let mut it = now.iter_mut();
+        while let Some(d) = it.next() {
+            // Un codigo mide 15 bits como mucho: con menos hay que recargar (uno de cada tres o
+            // mas literales).
+            if CHECKED || b.avail() < 15 {
+                b.refill();
+            }
+            match tree.decode8::<CHECKED>(ht, b) {
+                Ok(v) => *d = v as u8,
+                Err(e) => return Err((n - it.len() - 1, e)),
+            }
+        }
+        if let [.., x, y] = now {
+            (*p2, *p1) = (*x as usize, *y as usize);
+        } else if let [y] = now {
+            (*p2, *p1) = (*p1, *y as usize);
+        }
+    } else {
+        let Ok(map) = <&[u8; 64]>::try_from(&m.t.lit_map[bt * 64..bt * 64 + 64]) else {
+            return Err((0, Error::Corrupt("estado")));
+        };
+        let lut = &CTX[m.t.modes[bt] as usize & 3];
+        let (mut a, mut c) = (*p1, *p2);
+        let mut it = now.iter_mut();
+        while let Some(d) = it.next() {
+            if CHECKED || b.avail() < 15 {
+                b.refill();
+            }
+            let ctx = (lut[a] | lut[256 + c]) as usize & 63;
+            match trees[map[ctx] as usize].decode8::<CHECKED>(ht, b) {
+                Ok(v) => {
+                    *d = v as u8;
+                    c = a;
+                    a = v as usize & 0xff;
+                }
+                Err(e) => return Err((n - it.len() - 1, e)),
+            }
+        }
+        (*p1, *p2) = (a, c);
     }
-    m.cur.bc[1] -= 1;
-    let cmd = m.cmd[m.cur.bt[1] as usize].decode(&m.ht, br)? as usize;
-    let cell = cmd >> 6;
-    let ic = CELL_INS[cell] as usize + ((cmd >> 3) & 7);
-    let cc = CELL_COPY[cell] as usize + (cmd & 7);
-    let ins = INS_BASE[ic] + br.take(INS_EXTRA[ic] as u32)?;
-    let copy = COPY_BASE[cc] + br.take(COPY_EXTRA[cc] as u32)?;
-    Ok((ins, copy, cmd as u32))
+    Ok(())
 }
 
 /// Literales de la orden; cada uno es atomico.
@@ -750,7 +994,10 @@ fn insert(m: &mut Meta, br: &mut Bits, win: &mut Window, out: &mut Vec<u8>, mut 
     let (mut p1, mut p2) = (win.back(1) as usize, win.back(2) as usize);
     // Sin puntos de control mientras sobren entrada y sitio: un literal con cambio de bloque
     // lee menos de 16 bytes, asi que no puede faltar entrada a medias.
-    let fast = (left as usize).min(win.free()).min(br.bytes_left() / 16);
+    let mut fast = (left as usize).min(win.free()).min(br.bytes_left() / 16);
+    if slow_only() {
+        fast = 0;
+    }
     for i in 0..fast {
         let b = match literal_filled(m, br, p1, p2) {
             Ok(b) => b,
@@ -827,14 +1074,14 @@ fn literal_filled(m: &mut Meta, br: &mut Bits, p1: usize, p2: usize) -> Result<u
     }
     m.cur.bc[0] -= 1;
     let bt = m.cur.bt[0] as usize;
-    let ctx = match m.modes[bt] {
+    let ctx = match m.t.modes[bt] {
         0 => p1 & 63,
         1 => p1 >> 2,
         2 => (LUT0[p1] | LUT1[p2]) as usize,
         _ => ((LUT2[p1] << 3) | LUT2[p2]) as usize,
     };
-    let tree = m.lit_map[bt * 64 + ctx] as usize;
-    Ok(m.lit[tree].decode_filled(&m.ht, br)? as u8)
+    let tree = m.t.lit_map[bt * 64 + ctx] as usize;
+    Ok(m.t.lit[tree].decode_filled(&m.t.ht, br)? as u8)
 }
 
 #[inline(always)]
@@ -845,14 +1092,14 @@ fn literal(m: &mut Meta, br: &mut Bits, p1: usize, p2: usize) -> Result<u8, Erro
     }
     m.cur.bc[0] -= 1;
     let bt = m.cur.bt[0] as usize;
-    let ctx = match m.modes[bt] {
+    let ctx = match m.t.modes[bt] {
         0 => p1 & 63,
         1 => p1 >> 2,
         2 => (LUT0[p1] | LUT1[p2]) as usize,
         _ => ((LUT2[p1] << 3) | LUT2[p2]) as usize,
     };
-    let tree = m.lit_map[bt * 64 + ctx] as usize;
-    Ok(m.lit[tree].decode(&m.ht, br)? as u8)
+    let tree = m.t.lit_map[bt * 64 + ctx] as usize;
+    Ok(m.t.lit[tree].decode(&m.t.ht, br)? as u8)
 }
 
 /// Distancia de la orden: deja la copia lista (`Step::Copy`) o escribe la palabra del
@@ -873,20 +1120,50 @@ fn distance(m: &mut Meta, br: &mut Bits, win: &mut Window, max: u64, window: u64
             4 => 2,
             _ => 3,
         };
-        let tree = m.dist_map[m.cur.bt[2] as usize * 4 + ctx] as usize;
-        m.dist[tree].decode(&m.ht, br)?
+        let tree = m.t.dist_map[m.cur.bt[2] as usize * 4 + ctx] as usize;
+        m.t.dist[tree].decode(&m.t.ht, br)?
     };
-    let rb = m.cur.rb;
+    let (dist, push) = distance_value(m, m.cur.rb, br, dcode)?;
+    let max_dist = window.min(win.total()) as i64;
+    if dist <= max_dist {
+        if copy > m.cur.remaining {
+            return Err(Error::Corrupt("copia excede el meta-bloque"));
+        }
+        if win.total() + copy as u64 > max {
+            return Err(Error::OutputLimit);
+        }
+        m.cur.remaining -= copy;
+        if push {
+            let rb = m.cur.rb;
+            m.cur.rb = [rb[1], rb[2], rb[3], dist as u32];
+        }
+        return Ok(Step::Copy { dist: dist as u32, left: copy });
+    }
+    let added = dictionary_word(&mut win.data[win.idx..], dist, max_dist, copy)?;
+    let fits = win.total() + added as u64 <= max;
+    if fits {
+        win.idx += added;
+    }
+    let added = added as u32;
+    if added > m.cur.remaining {
+        return Err(Error::Corrupt("palabra excede el meta-bloque"));
+    }
+    if !fits {
+        return Err(Error::OutputLimit);
+    }
+    m.cur.remaining -= added;
+    Ok(Step::Start)
+}
+
+/// Distancia del codigo `dcode` (con sus bits extra) y si entra en las ultimas distancias.
+#[inline(always)]
+fn distance_value(m: &Meta, rb: [u32; 4], br: &mut Bits, dcode: u32) -> Result<(i64, bool), Error> {
+    // Codigos cortos (RFC 7932, 4): una de las ultimas cuatro distancias, quiza con un ajuste.
+    const SHORT_RB: [u8; 16] = [3, 2, 1, 0, 3, 3, 3, 3, 3, 3, 2, 2, 2, 2, 2, 2];
+    const SHORT_DELTA: [i8; 16] = [0, 0, 0, 0, -1, 1, -2, 2, -3, 3, -1, 1, -2, 2, -3, 3];
     let (dist, push): (i64, bool) = if dcode < 16 {
-        let (base, delta): (i64, i64) = match dcode {
-            0 => (rb[3] as i64, 0),
-            1 => (rb[2] as i64, 0),
-            2 => (rb[1] as i64, 0),
-            3 => (rb[0] as i64, 0),
-            4..=9 => (rb[3] as i64, [-1, 1, -2, 2, -3, 3][(dcode - 4) as usize]),
-            _ => (rb[2] as i64, [-1, 1, -2, 2, -3, 3][(dcode - 10) as usize]),
-        };
-        (base + delta, dcode != 0)
+        let k = dcode as usize;
+        (rb[SHORT_RB[k] as usize & 3] as i64 + SHORT_DELTA[k] as i64, dcode != 0)
     } else if dcode < 16 + m.ndirect {
         ((dcode - 15) as i64, true)
     } else {
@@ -901,20 +1178,13 @@ fn distance(m: &mut Meta, br: &mut Bits, win: &mut Window, max: u64, window: u64
     if dist <= 0 {
         return Err(Error::Corrupt("distancia no positiva"));
     }
-    let max_dist = window.min(win.total()) as i64;
-    if dist <= max_dist {
-        if copy > m.cur.remaining {
-            return Err(Error::Corrupt("copia excede el meta-bloque"));
-        }
-        if win.total() + copy as u64 > max {
-            return Err(Error::OutputLimit);
-        }
-        m.cur.remaining -= copy;
-        if push {
-            m.cur.rb = [rb[1], rb[2], rb[3], dist as u32];
-        }
-        return Ok(Step::Copy { dist: dist as u32, left: copy });
-    }
+    Ok((dist, push))
+}
+
+/// Palabra del diccionario (distancia mas alla de la ventana) escrita al principio de `buf`;
+/// devuelve cuantos bytes ocupa.
+#[cold]
+fn dictionary_word(buf: &mut [u8], dist: i64, max_dist: i64, copy: u32) -> Result<usize, Error> {
     if !(4..=24).contains(&copy) {
         return Err(Error::Corrupt("longitud de diccionario"));
     }
@@ -925,24 +1195,21 @@ fn distance(m: &mut Meta, br: &mut Bits, win: &mut Window, max: u64, window: u64
     if ti >= TRANSFORMS.len() {
         return Err(Error::Corrupt("transformacion de diccionario"));
     }
-    let mut off = 0usize;
-    for l in 4..copy as usize {
-        off += l << NDBITS[l];
-    }
-    off += idx * copy as usize;
+    let off = DICT_OFFSETS[copy as usize] + idx * copy as usize;
     let word = &DICT[off..off + copy as usize];
-    let added = apply_transform(&mut win.data[win.idx..], word, ti);
-    win.idx += added;
-    let added = added as u32;
-    if added > m.cur.remaining {
-        return Err(Error::Corrupt("palabra excede el meta-bloque"));
-    }
-    if win.total() > max {
-        return Err(Error::OutputLimit);
-    }
-    m.cur.remaining -= added;
-    Ok(Step::Start)
+    Ok(apply_transform(buf, word, ti))
 }
+
+/// Donde empiezan en el diccionario las palabras de cada longitud.
+const DICT_OFFSETS: [usize; 25] = {
+    let mut t = [0; 25];
+    let mut l = 4;
+    while l < 24 {
+        t[l + 1] = t[l] + (l << NDBITS[l]);
+        l += 1;
+    }
+    t
+};
 
 fn upper_at(b: &mut [u8]) -> usize {
     if b[0] < 0xc0 {
@@ -1020,16 +1287,9 @@ mod tests {
         let mut m = Meta {
             cur: Cur { remaining: 1, bt: [0; 3], btp: [0; 3], bc: [0; 3], rb: [4, 11, 15, 16] },
             nbl: [14, 1, 1],
-            ht,
+            t: Bufs { ht, ..Bufs::default() },
             bt_tree: [Some(bt), None, None],
             bc_tree: [Some(bcount), None, None],
-            modes: Vec::new(),
-            lit_map: Vec::new(),
-            lit_one: Vec::new(),
-            dist_map: Vec::new(),
-            lit: Vec::new(),
-            cmd: Vec::new(),
-            dist: Vec::new(),
             npostfix: 0,
             ndirect: 0,
             step: Step::Start,
@@ -1038,6 +1298,10 @@ mod tests {
         let mut br = Bits::new(&data, 0).unwrap();
         switch_block(&mut m, &mut br, 0).unwrap();
         assert_eq!((m.cur.bt[0], m.cur.bc[0]), (13, BC_BASE[25] + (1 << 24) - 1));
-        assert_eq!(lit.decode(&m.ht, &mut br), Ok(15));
+        assert_eq!(lit.decode(&m.t.ht, &mut br), Ok(15));
     }
 }
+
+#[cfg(test)]
+#[path = "brotli_fuzz.rs"]
+mod fuzz;

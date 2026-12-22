@@ -104,6 +104,9 @@ pub(crate) struct Recorder {
     response: Cell<Option<Instant>>,
     /// Algun salto no paso `Timing-Allow-Origin`: ya no se puede recuperar.
     failed: Cell<bool>,
+    /// La respuesta es el documento de una navegacion, que recibe todos sus tiempos aunque no
+    /// pasen `Timing-Allow-Origin` (HTML, "extract full timing info").
+    document: Cell<bool>,
     /// La respuesta de la cache se revalido con un 304 (fue a la red, sin cuerpo).
     revalidated: Cell<bool>,
 }
@@ -121,6 +124,7 @@ impl Recorder {
             request: Cell::new(None),
             response: Cell::new(None),
             failed: Cell::new(false),
+            document: Cell::new(false),
             revalidated: Cell::new(false),
         }
     }
@@ -150,6 +154,9 @@ impl Recorder {
     }
     pub(crate) fn response_start(&self) {
         self.response.set(Some(Instant::now()));
+    }
+    pub(crate) fn for_document(&self) {
+        self.document.set(true);
     }
     pub(crate) fn revalidated(&self) {
         self.revalidated.set(true);
@@ -192,7 +199,7 @@ impl Recorder {
     /// opaca, sin el estado de la cache.
     pub(crate) fn timing(&self, version: HttpVersion, from_cache: bool, opaque: bool) -> Timing {
         let fetch_start = self.us(self.hop_start.get());
-        if self.failed.get() {
+        if self.failed.get() && !self.document.get() {
             return Timing::default();
         }
         let from_cache = from_cache && !opaque;
@@ -220,7 +227,7 @@ impl Recorder {
                 HttpVersion::None => String::new(),
             },
             from_cache,
-            timing_allow_passed: true,
+            timing_allow_passed: !self.failed.get(),
         }
     }
 
@@ -228,7 +235,7 @@ impl Recorder {
     /// no se mide (Fetch). Sin `Timing-Allow-Origin`, tampoco.
     pub(crate) fn body(&self, encoded: u64, decoded: u64, from_cache: bool, opaque: bool) -> BodyTiming {
         let response_end = self.us(Instant::now());
-        if self.failed.get() || opaque {
+        if self.failed.get() && !self.document.get() || opaque {
             return BodyTiming { response_end, ..BodyTiming::default() };
         }
         let transfer_size = if from_cache {
@@ -294,6 +301,11 @@ mod tests {
         let r = Recorder::new();
         r.check(o, &h(&[]), true, true);
         assert!(!r.timing(HttpVersion::Http11, false, false).timing_allow_passed);
+        assert_eq!(r.timing(HttpVersion::Http11, false, false).next_hop_protocol, "");
+        // Su documento si recibe los tiempos; quien lo pidio sigue sin poder verlos.
+        r.for_document();
+        let t = r.timing(HttpVersion::Http11, false, false);
+        assert_eq!((t.next_hop_protocol.as_str(), t.timing_allow_passed), ("http/1.1", false));
         // Sin origen (la pide el navegador): siempre.
         let r = Recorder::new();
         r.check(None, &h(&[]), true, false);

@@ -257,7 +257,7 @@ fn tex_upload(cx: &Cx, rt: &mut Runtime, call: &CallInfo, three: bool, sub: bool
         if !unpack_fits(&u, w, h, three) {
             return err(cx, d, GlError::InvalidOperation);
         }
-        let bytes = rt.buffer_bytes(src).map(<[u8]>::to_vec).unwrap_or_default();
+        let bytes = rt.allow_shared_bytes(src).map(|b| b.into_owned()).unwrap_or_default();
         let off = if call.args.len() > src_i + 1 { to_u32(cx, rt, call.arg(src_i + 1))? as usize * elem_bytes(view) } else { 0 };
         if off > bytes.len() {
             return err(cx, d, GlError::InvalidValue);
@@ -458,7 +458,7 @@ fn read_pixels2(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         return UNDEF;
     }
     if pack_serial.is_none() {
-        let len = rt.buffer_bytes(dst).map_or(0, |b| b.len());
+        let len = rt.allow_shared_len(dst).unwrap_or(0);
         if dst_off > len || len - dst_off < need {
             return err(cx, d, GlError::InvalidOperation);
         }
@@ -493,10 +493,11 @@ fn read_pixels2(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         run(cx, d, Cmd::BufferSubData { target: PIXEL_PACK_BUFFER, offset: dst_off as u32, data: bytes });
         return UNDEF;
     }
-    if let Some(out) = rt.buffer_bytes_mut(dst) {
+    // Solo las columnas dentro del destino de lectura; lo de alrededor no se toca.
+    if cols.1 > cols.0 {
         for r in rows_in.0..rows_in.1 {
             let at = dst_off + start + r * stride;
-            copy_row(&mut out[at..at + row], &rows[r * row..(r + 1) * row]);
+            rt.allow_shared_write(dst, at + cols.0 * tb, &rows[r * row..(r + 1) * row][cols.0 * tb..cols.1 * tb]);
         }
     }
     UNDEF
@@ -1412,7 +1413,7 @@ fn get_buffer_sub_data(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult
         return Err(cx.type_error(rt, "Failed to execute 'getBufferSubData' on 'WebGL2RenderingContext': parameter 3 is not of type 'ArrayBufferView'."));
     };
     let eb = elem_bytes(view);
-    let dst_len = rt.buffer_bytes(dst).map_or(0, |b| b.len()) / eb;
+    let dst_len = rt.allow_shared_len(dst).unwrap_or(0) / eb;
     let dst_off = if call.args.len() > 3 { to_u32(cx, rt, call.arg(3))? as usize } else { 0 };
     let len = if call.args.len() > 4 { to_u32(cx, rt, call.arg(4))? as usize } else { 0 };
     if dst_off > dst_len || (len > 0 && dst_off + len > dst_len) || src_off < 0 {
@@ -1448,10 +1449,8 @@ fn get_buffer_sub_data(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult
     })
     .flatten();
     let Some(got) = got else { return UNDEF };
-    if let Some(out) = rt.buffer_bytes_mut(dst)
-        && got.len() == bytes
-    {
-        out[dst_off * eb..dst_off * eb + bytes].copy_from_slice(&got);
+    if got.len() == bytes {
+        rt.allow_shared_write(dst, dst_off * eb, &got);
     }
     UNDEF
 }

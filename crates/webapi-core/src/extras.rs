@@ -172,6 +172,7 @@ fn send_beacon(cx: &Cx, rt: &mut Runtime, c: &CallInfo) -> HostResult {
         return Err(cx.type_error(rt, "Failed to execute 'sendBeacon' on 'Navigator': Beacons are only supported over HTTP(S)."));
     }
     let data = c.arg(1);
+    crate::data::reject_shared(cx, rt, data, "Failed to execute 'sendBeacon' on 'Navigator'")?;
     let (body, ctype): (Option<Rc<[u8]>>, Option<&str>) = if data.is_nullish() {
         (None, None)
     } else if let Some(b) = rt.buffer_bytes(data) {

@@ -1,11 +1,21 @@
 # js
 
-**Resumen:** ES2023 en scripts y módulos ES: parser, bytecode, VM, GC propio, builtins, RegExp e `Intl`; API para clases y funciones del anfitrión.
+**Resumen:** ES2023, y parte de lo posterior, en scripts y módulos ES: parser, bytecode, VM, GC propio, builtins, RegExp e `Intl`; API para clases y funciones del anfitrión.
 
-Conformidad medida con test262 (`language`, `built-ins` y `annexB`): 40 261 de 40 347 pruebas aplicables (99,79 %),
+Conformidad medida con test262 (`language`, `built-ins` y `annexB`): 41 285 de 41 389 pruebas aplicables (99,75 %),
 incluidas las de módulos, `import()`, `import.meta`, `await` de nivel superior y módulos JSON.
-Contando como fallo las 8 650 omitidas por características no soportadas, 82,17 %. Sin compilación JIT, por seguridad:
+De lo posterior a ES2023 están los ayudantes de iteradores (con `concat`, `zip`, `join` e `includes`), las operaciones
+de `Set`, `getOrInsert`, `Promise.try`, `RegExp.escape`, `Error.isError` (también con `DOMException`),
+`Math.sumPrecise` y `f16round`, `JSON.rawJSON` y el texto original en el `reviver` (solo se prepara si la función puede
+leer su tercer argumento; si lo lee, analizar así cuesta más del doble que antes).
+Contando como fallo las 7 608 omitidas por características no soportadas, 84,26 %. Sin compilación JIT, por seguridad:
 el renderer prohíbe el código dinámico, así que el cálculo intensivo será bastante más lento que en Chrome.
+
+La pila de los errores (`stack`) lista las funciones de la biblioteca como V8 (`at Array.map (<anonymous>)`,
+`at g.next (<anonymous>)`), sin las del anfitrión ni las que solo pasan la llamada. Difiere de Chrome: el código de
+`eval` y `Function` se nombra de otra forma, `'' + array` muestra `join` y `toString` cuando V8 no los muestra, y
+`x is not a constructor` nombra por su valor lo que no es una cadena de nombres e índices simples (el `super` sin
+constructor dice otra cosa que V8).
 
 Compilación fuera del hilo que ejecuta (`Prepared`): el análisis y la compilación no dependen del heap, así que un
 script o módulo se prepara en otro hilo y el runtime solo lo carga y lo ejecuta, con el mismo resultado y los mismos
@@ -41,6 +51,11 @@ cargar (diciembre de 2026): YouTube 8,9 MiB, Google (busqueda) 10,4 MiB, react.d
 mayor (30-49 %), luego cadenas (9-19 %), funciones (8-17 %), formas (8-13 %) y vectores de ranuras (7-15 %); los objetos
 corrientes, 3-11 %.
 
+Memoria del codigo (un guion grande de 3 MB cargado sin interaccion): el texto fuente es un tercio; las funciones
+compiladas que no se ejecutan, la mitad (las de menos de 160 caracteres y los constructores de clase se compilan al
+cargar); las aplazadas sin compilar, un 11 % (unos 260 bytes cada una). El analisis completo, que se hace siempre para
+dar los errores al cargar, es la mayor parte del tiempo de compilacion.
+
 Probado y descartado por ahora: ranuras dentro del objeto (hasta 2, sin vector; el objeto sigue en 64 bytes). Ahorra
 memoria donde hay muchos objetos pequenos (pico del caso `objects` -17 %, `json` -13 %), pero la lectura de cada ranura
 pasa por un `match` y cambia el codigo de `run_fast`: `objects` +2 %, `calls` +5 %, `typed` +7 % en ciclos (`json` -4 %).
@@ -68,15 +83,21 @@ otras 19 están en `crates/js/tests/intl/diferencias.txt`. Incluye `Locale`, `Co
 
 No soportado o pendiente:
 - Módulos: `import defer`, `import source` y los de texto o bytes. Un módulo vive tanto como el runtime.
-- `Intl`: `DurationFormat`, `getWeekInfo` y similares de `Locale`, calendarios distintos del gregoriano, dígitos no latinos
+- `Intl`: `DurationFormat`, `getWeekInfo` y similares de `Locale`, `v8BreakIterator`, calendarios distintos del gregoriano, dígitos no latinos
   y variantes de colación; fuera de latín, griego y cirílico se ordena por punto de código. `Segmenter` no usa diccionarios
   (chino, japonés, tailandés). Zonas: la local, UTC, desplazamientos fijos y unas sesenta zonas IANA cuya regla actual se
   aplica a cualquier fecha; las demás dan RangeError. Sin las mayúsculas propias del turco, azerí y lituano.
-- `SharedArrayBuffer`, `Atomics` y `ShadowRealm`. `FinalizationRegistry` limpia en una microtarea tras la recolección. Con varios realms: el prototipo de generadores
+- `ShadowRealm` y `Atomics.waitAsync`; `SharedArrayBuffer` crecible (`growable` siempre `false`). `SharedArrayBuffer`
+  solo existe si el anfitrion lo publica (`crossOriginIsolated`, como Chrome); `Atomics` siempre. `FinalizationRegistry` limpia en una microtarea tras la recolección. Con varios realms: el prototipo de generadores
   y funciones cuando `prototype` no es un objeto, y el realm de algunos errores de constructores derivados.
-- Casi todo lo posterior a ES2023: ayudantes de iteradores, operaciones de conjuntos, buffers redimensionables, `Temporal`.
+- Posterior a ES2023: faltan buffers redimensionables y `transfer`, `Float16Array` y `DataView` de 16 bits, base64 y
+  hexadecimal en `Uint8Array`, `using`, `DisposableStack` y `SuppressedError`, modificadores y grupos repetidos en
+  RegExp, y `Temporal`. De los iteradores no hay `chunks` ni `windows` (Chrome tampoco).
+- `Function.prototype.caller` y `arguments` son los `%ThrowTypeError%` de la especificación; V8 usa otros accesores,
+  que devuelven `null` en las funciones no estrictas.
 - RegExp: cadenas multicarácter en clases `v` y propiedades de secuencias (`RGI_Emoji`...).
   Sí están `RegExp.$1`…`$9`, `input`, `lastMatch`, `lastParen`, `leftContext` y `rightContext` (los usan detectores de
-  navegador como Detectizr), sin el matiz de realms y subclases de la propuesta: test262 sigue omitiendo `legacy-regexp`.
+  navegador como Detectizr), con setters que no hacen nada como en V8 (la propuesta dice que no los haya, y 5 pruebas
+  de test262 lo comprueban) y sin su matiz de realms y subclases.
 - `Date` aplica la tabla de cambios de hora que le dé el anfitrión; sin ella, un desplazamiento fijo.
 - El límite de memoria es una estimación del motor, no contrastada con la RAM real del proceso.

@@ -22,6 +22,16 @@ fn install_cause(rt: &mut Runtime, o: ObjId, options: Value) -> Res<()> {
     Ok(())
 }
 
+fn is_error(rt: &mut Runtime, a: Args) -> Res<Value> {
+    let v = rt.arg(&a, 0);
+    let yes = v.as_obj().is_some_and(|o| match rt.heap.obj(o).kind {
+        Kind::Error => true,
+        Kind::Host(class, ..) => rt.class_ref(class).is_some_and(|c| c.error_data),
+        _ => false,
+    });
+    Ok(Value::boolean(yes))
+}
+
 fn error_ctor(rt: &mut Runtime, a: Args) -> Res<Value> {
     let (kind, _) = rt.fn_data(&a);
     let nt = if a.new_target.is_empty() { Value::obj(a.callee) } else { a.new_target };
@@ -33,6 +43,8 @@ fn error_ctor(rt: &mut Runtime, a: Args) -> Res<Value> {
         rt.def(o, atom::MESSAGE, m, A_WC);
     }
     install_cause(rt, o, rt.arg(&a, 1))?;
+    // Como en V8, el propio constructor no sale en la pila.
+    rt.hide_native();
     rt.capture_stack(o);
     Ok(Value::obj(o))
 }
@@ -50,6 +62,8 @@ fn aggregate_ctor(rt: &mut Runtime, a: Args) -> Res<Value> {
     let list = rt.iterate(rt.arg(&a, 0))?;
     let arr = rt.new_array(list);
     rt.def(o, atom::ERRORS, Value::obj(arr), A_WC);
+    // Como en V8, el propio constructor no sale en la pila.
+    rt.hide_native();
     rt.capture_stack(o);
     Ok(Value::obj(o))
 }
@@ -64,6 +78,7 @@ fn capture_stack_trace(rt: &mut Runtime, a: Args) -> Res<Value> {
         Some(f) => rt.frames.iter().rev().position(|fr| fr.func == f).map_or(usize::MAX, |i| i + 1),
         None => 0,
     };
+    rt.hide_native();
     let s = rt.stack_text(o, skip);
     if !rt.define(o, atom::STACK, Desc::data(s, A_WC))? {
         return Err(rt.type_err("Cannot define property stack, object is not extensible"));
@@ -107,6 +122,7 @@ pub(super) fn init(rt: &mut Runtime) {
                 let k = rt.key("stackTraceLimit");
                 rt.def(c, k, Value::int(10), A_WEC);
                 rt.method(c, "captureStackTrace", 2, capture_stack_trace);
+                rt.method(c, "isError", 1, is_error);
             }
             Some(b) => {
                 rt.heap.obj_mut(proto).proto = (Value::obj(base)).into();

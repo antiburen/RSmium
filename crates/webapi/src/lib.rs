@@ -53,8 +53,8 @@
 // Modulos de los crates de debajo con sus rutas de siempre (`crate::cx`...): la fachada
 // reexporta su interfaz publica tal como era antes de la division.
 use rsm_webapi_core::{
-    areas, bind, blank, canvas, csp, custom, cx, data, document, eventloop, events, extras, focus, forms, frames, global, input, message, modules, net, obj,
-    observers, range, scripts, state, websocket, window_api, worker,
+    areas, bind, blank, canvas, csp, custom, cx, data, document, eventloop, events, extras, focus, forms, frames, fullscreen, global, input, message, modules,
+    net, obj, observers, range, scripts, state, websocket, window_api, worker,
 };
 use rsm_webapi_crypto::subtle;
 use rsm_webapi_host::{canvas_api, canvas_path, gl_backend, host};
@@ -101,6 +101,8 @@ pub use uadata::{UaData, set_ua_data};
 #[doc(hidden)] // solo para pruebas
 pub use wasm::{keep_natives_for_tests as wasm_keep_natives_for_tests, natives_for_tests as wasm_natives_for_tests};
 pub use wasm::{memory_in_use as wasm_memory_in_use, set_memory_cap as set_wasm_memory_cap};
+#[doc(hidden)] // para las pruebas
+pub use window::HeldMessage;
 pub use window::Window;
 pub use window_api::{HARDWARE_CONCURRENCY, USER_AGENT, WINDOW_CHROME_DEFAULT, approximated_device_memory, set_identity, set_physical_memory_mb, user_agent};
 pub use worker::PageBudget;

@@ -5,12 +5,14 @@
 //! Lo usa un solo hilo (el de E/S de la cache en el navegador): nada de esto corre en el hilo de la
 //! interfaz.
 
-use crate::query::{base_url, matches, vary_star};
+use crate::query::{Query, base_url, parse_vary};
 use crate::store::Store;
-use rsm_cache_wire::{BatchOp, Call, Failure, Mode, Options, Outcome, Reply, Request, Response, Target};
+use rsm_cache_wire::{BatchOp, Call, Failure, MARK_EMBEDDABLE, MARK_NO_CREDENTIALS, Mode, Options, Outcome, Reply, Request, Response, ResponseType, Target};
 use rsm_idb::engine::{Client, OriginKey};
 use rsm_idb::tlv::Item;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::hash_map::RandomState;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::hash::BuildHasher;
 
 /// Caches por particion como mucho.
 pub const MAX_CACHES: usize = 1000;
@@ -41,6 +43,14 @@ pub const PADDING_RANGE: u64 = 14431 * 1024;
 /// Indices cargados en memoria (sin cuerpos, que estan en disco): por encima se descargan las
 /// particiones menos usadas sin manejadores abiertos ni cambios pendientes.
 pub const MEMORY_BUDGET: u64 = 64 << 20;
+/// Pasos de una consulta o un lote antes de ceder el hilo (ver [`Engine::start`]). Un paso es mirar
+/// una entrada o copiar unos [`STEP_BYTES`].
+pub const TURN_STEPS: u64 = 20_000;
+/// Pasos que cuesta escribir un cuerpo en disco (se espera a que llegue) y leerlo.
+const BODY_WRITE_STEPS: u64 = 1000;
+const BODY_READ_STEPS: u64 = 200;
+/// Bytes de un paso.
+const STEP_BYTES: u64 = 4096;
 
 /// Cuotas: por sitio (dominio registrable del origen, como Chrome, sumando Cache Storage de todas
 /// sus particiones y lo que digan otras APIs) y en total.
@@ -70,6 +80,8 @@ pub struct Entry {
     pub padding: u64,
     pub body_id: u64,
     pub body_len: u64,
+    /// El `Vary` de la respuesta, leido una vez ([`parse_vary`]).
+    pub(crate) vary: Option<Box<str>>,
 }
 
 impl Entry {
@@ -90,14 +102,17 @@ impl Entry {
     }
 }
 
-/// Una cache: entradas en orden de insercion e indice por URL base (sin consulta ni fragmento),
-/// para que buscar y reemplazar no recorran todo.
+/// Una cache: entradas en orden de insercion e indices por URL base (sin consulta ni fragmento) y
+/// por URL sin fragmento (su resumen), para que buscar y reemplazar no recorran todo.
 #[derive(Default, Clone)]
 pub(crate) struct CacheData {
     pub entries: BTreeMap<u64, Entry>,
-    by_url: HashMap<String, Vec<u64>>,
+    by_url: HashMap<String, BTreeSet<u64>>,
+    /// Con clave al azar: el renderer no puede provocar colisiones (y una solo cuesta comparar).
+    by_key: HashMap<u64, BTreeSet<u64>>,
+    keys: RandomState,
     next_seq: u64,
-    /// Manejadores abiertos que la nombran.
+    /// Manejadores abiertos que la nombran (y los lotes a medias sobre ella).
     refs: u32,
     /// Sigue teniendo nombre (no se borro con `caches.delete` ni con el borrado de datos).
     named: bool,
@@ -107,6 +122,8 @@ pub(crate) struct CacheData {
     cost: u64,
     /// Bytes de cuerpos que viven en memoria (sin disco, o de una cache sin nombre).
     ram: u64,
+    /// Entradas cuyo cuerpo esta en disco.
+    disk: usize,
 }
 
 /// Memoria de estructura que cuesta decodificar una entrada del indice: un `Item` por elemento de
@@ -128,13 +145,18 @@ impl CacheData {
         seq
     }
 
+    /// Clave de `by_key`.
+    fn key(&self, url: &str) -> u64 {
+        self.keys.hash_one(url.split('#').next().unwrap_or(url))
+    }
+
     fn put_at(&mut self, seq: u64, e: Entry) {
         self.meta += e.meta_size();
         self.cost += decode_cost(&e);
         self.ram += e.resp.body.len() as u64;
-        let list = self.by_url.entry(base_url(&e.req.url).to_string()).or_default();
-        let at = list.partition_point(|s| *s < seq);
-        list.insert(at, seq);
+        self.disk += usize::from(e.body_id != 0);
+        self.by_url.entry(base_url(&e.req.url).to_string()).or_default().insert(seq);
+        self.by_key.entry(self.key(&e.req.url)).or_default().insert(seq);
         self.entries.insert(seq, e);
     }
 
@@ -143,27 +165,58 @@ impl CacheData {
         self.meta -= e.meta_size();
         self.cost -= decode_cost(&e);
         self.ram -= e.resp.body.len() as u64;
+        self.disk -= usize::from(e.body_id != 0);
         let base = base_url(&e.req.url);
         if let Some(l) = self.by_url.get_mut(base) {
-            l.retain(|s| *s != seq);
+            l.remove(&seq);
             if l.is_empty() {
                 self.by_url.remove(base);
+            }
+        }
+        let key = self.key(&e.req.url);
+        if let Some(l) = self.by_key.get_mut(&key) {
+            l.remove(&seq);
+            if l.is_empty() {
+                self.by_key.remove(&key);
             }
         }
         Some(e)
     }
 
-    /// Entradas que pueden casar con `q` (las de su URL base), en orden; todas sin consulta.
-    fn candidates(&self, q: Option<&Request>) -> Vec<u64> {
-        match q {
-            Some(q) => self.by_url.get(base_url(&q.url)).cloned().unwrap_or_default(),
-            None => self.entries.keys().copied().collect(),
-        }
+    /// Entradas que pueden casar con la consulta (las de su URL, o las de su URL base con
+    /// `ignoreSearch`), en orden; todas sin consulta.
+    fn candidates(&self, q: Option<&Query>) -> Vec<u64> {
+        let list = match q {
+            None => return self.entries.keys().copied().collect(),
+            Some(q) if !q.can_match() || self.entries.is_empty() => None,
+            Some(q) if q.options.ignore_search => self.by_url.get(&q.url),
+            Some(q) => self.by_key.get(&self.keys.hash_one(q.url.as_str())),
+        };
+        list.map_or(Vec::new(), |l| l.iter().copied().collect())
     }
 
-    fn matching(&self, q: &Request, o: &Options, with_response: bool) -> Vec<u64> {
-        self.candidates(Some(q)).into_iter().filter(|s| self.entries.get(s).is_some_and(|e| matches(q, &e.req, with_response.then_some(&e.resp), o))).collect()
+    /// Las que casan y los pasos que ha costado mirarlo.
+    fn matching(&self, q: &Query) -> (Vec<u64>, u64) {
+        let candidates = self.candidates(Some(q));
+        let mut steps = 1 + q.url.len() as u64 / STEP_BYTES;
+        let found = candidates
+            .into_iter()
+            .filter(|s| {
+                self.entries.get(s).is_some_and(|e| {
+                    steps += match_steps(e);
+                    q.matches(&e.req, Some(&e.vary))
+                })
+            })
+            .collect();
+        (found, steps)
     }
+}
+
+/// Pasos que cuesta comparar una consulta con una entrada: cada nombre de su `Vary` recorre las
+/// cabeceras guardadas.
+fn match_steps(e: &Entry) -> u64 {
+    let names = e.vary.as_deref().map_or(0, |v| v.split(',').count());
+    1 + (names * e.req.headers.len()) as u64 / 64 + e.req.url.len() as u64 / STEP_BYTES
 }
 
 /// Datos de una particion cargada.
@@ -182,6 +235,48 @@ pub(crate) struct Part {
     last_use: u64,
     /// Ultimo cambio, en segundos desde 1970 (para borrar por intervalo).
     pub modified: i64,
+    /// Sumas de `caches`, al dia: preguntarlas no recorre las caches (tambien las borradas que
+    /// siguen abiertas, que pueden ser muchas). Solo se cambian por `edit`, `add` y `take`.
+    sum: Sum,
+}
+
+#[derive(Default, Clone, Copy)]
+struct Sum {
+    meta: u64,
+    cost: u64,
+    ram: u64,
+    entries: usize,
+    disk: usize,
+    /// Caches abiertas, y las que ademas no tienen nombre.
+    held: usize,
+    unnamed_held: usize,
+}
+
+impl Sum {
+    fn of(c: &CacheData) -> Sum {
+        let held = usize::from(c.refs > 0);
+        Sum { meta: c.meta, cost: c.cost, ram: c.ram, entries: c.entries.len(), disk: c.disk, held, unnamed_held: held * usize::from(!c.named) }
+    }
+
+    fn add(&mut self, o: Sum) {
+        self.meta += o.meta;
+        self.cost += o.cost;
+        self.ram += o.ram;
+        self.entries += o.entries;
+        self.disk += o.disk;
+        self.held += o.held;
+        self.unnamed_held += o.unnamed_held;
+    }
+
+    fn sub(&mut self, o: Sum) {
+        self.meta -= o.meta;
+        self.cost -= o.cost;
+        self.ram -= o.ram;
+        self.entries -= o.entries;
+        self.disk -= o.disk;
+        self.held -= o.held;
+        self.unnamed_held -= o.unnamed_held;
+    }
 }
 
 pub(crate) fn now() -> i64 {
@@ -199,37 +294,70 @@ fn fresh_key() -> [u8; 32] {
 
 impl Part {
     pub(crate) fn with_key(pad_key: [u8; 32]) -> Part {
-        Part { names: Vec::new(), caches: HashMap::new(), next: 1, next_body: 1, usage: 0, pad_key, garbage: Vec::new(), last_use: 0, modified: now() }
+        Part {
+            names: Vec::new(),
+            caches: HashMap::new(),
+            next: 1,
+            next_body: 1,
+            usage: 0,
+            pad_key,
+            garbage: Vec::new(),
+            last_use: 0,
+            modified: now(),
+            sum: Sum::default(),
+        }
     }
 
     fn id_of(&self, name: &[u16]) -> Option<u64> {
         self.names.iter().find(|(n, _)| n == name).map(|(_, id)| *id)
     }
 
+    /// Cambia una cache y deja las sumas al dia.
+    fn edit<R>(&mut self, id: u64, f: impl FnOnce(&mut CacheData) -> R) -> Option<R> {
+        let c = self.caches.get_mut(&id)?;
+        self.sum.sub(Sum::of(c));
+        let r = f(c);
+        self.sum.add(Sum::of(c));
+        Some(r)
+    }
+
+    pub(crate) fn add(&mut self, id: u64, data: CacheData) {
+        self.sum.add(Sum::of(&data));
+        if let Some(old) = self.caches.insert(id, data) {
+            self.sum.sub(Sum::of(&old));
+        }
+    }
+
+    fn take(&mut self, id: u64) -> Option<CacheData> {
+        let c = self.caches.remove(&id)?;
+        self.sum.sub(Sum::of(&c));
+        Some(c)
+    }
+
     fn meta(&self) -> u64 {
-        self.caches.values().map(|c| c.meta).sum()
+        self.sum.meta
     }
 
     fn cost(&self) -> u64 {
-        self.caches.values().map(|c| c.cost).sum()
+        self.sum.cost
     }
 
     fn ram(&self) -> u64 {
-        self.caches.values().map(|c| c.ram).sum()
+        self.sum.ram
     }
 
     fn entry_count(&self) -> usize {
-        self.caches.values().map(|c| c.entries.len()).sum()
+        self.sum.entries
     }
 
     fn has_refs(&self) -> bool {
-        self.caches.values().any(|c| c.refs > 0)
+        self.sum.held > 0
     }
 
     /// Todo lo que tiene abierto esta guardado (caches con nombre): se puede descargar y volver a
     /// cargar sin perder nada.
     fn reloadable(&self) -> bool {
-        self.caches.values().all(|c| c.refs == 0 || c.named)
+        self.sum.unnamed_held == 0
     }
 
     /// Suelta una cache que ya no tiene nombre ni manejadores; devuelve los bytes liberados.
@@ -237,7 +365,7 @@ impl Part {
         if let Some(c) = self.caches.get(&id)
             && !c.named
             && c.refs == 0
-            && let Some(c) = self.caches.remove(&id)
+            && let Some(c) = self.take(id)
         {
             let freed: u64 = c.entries.values().map(Entry::size).sum();
             self.garbage.extend(c.entries.values().map(|e| e.body_id).filter(|b| *b != 0));
@@ -287,6 +415,11 @@ pub struct Engine {
     pub(crate) parts: HashMap<OriginKey, Part>,
     handles: HashMap<(Client, u32), (OriginKey, u64)>,
     next_handle: HashMap<Client, u32>,
+    /// Manejadores abiertos de cada cliente.
+    open_handles: HashMap<Client, usize>,
+    /// Consultas y lotes que cedieron el hilo, por particion (una como mucho en cada una).
+    running: HashMap<OriginKey, Running>,
+    turn_steps: u64,
     quota: Quota,
     other: Option<OtherUsage>,
     sink: Option<UsageSink>,
@@ -309,6 +442,39 @@ pub struct Engine {
     /// Tope de cuerpos en memoria de caches sin nombre (ver [`MAX_RAM_BODIES`]).
     ram_limit: u64,
     ram_site_limit: u64,
+    /// Los clientes cuyo documento exige `Cross-Origin-Embedder-Policy`.
+    embedders: HashMap<Client, Embedder>,
+}
+
+/// La `Cross-Origin-Embedder-Policy` de quien consulta, la que le asigno el navegador. Una
+/// respuesta opaca guardada por otro documento del origen (que no la tenga) solo se le entrega si
+/// su politica la admite (Service Workers, "Query Cache", y la comprobacion CORP de Fetch).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Embedder {
+    #[default]
+    UnsafeNone,
+    RequireCorp,
+    Credentialless,
+}
+
+impl Embedder {
+    fn allows(self, r: &Response) -> bool {
+        let has = |mark: (&str, &str)| r.headers.iter().any(|(n, v)| n == mark.0 && v == mark.1);
+        r.kind != ResponseType::Opaque
+            || match self {
+                Embedder::UnsafeNone => true,
+                Embedder::RequireCorp => has(MARK_EMBEDDABLE),
+                Embedder::Credentialless => has(MARK_EMBEDDABLE) || has(MARK_NO_CREDENTIALS),
+            }
+    }
+}
+
+/// Las cabeceras que se guardan con una respuesta opaca: de las marcas, las que traiga (cada una,
+/// una vez).
+fn opaque_marks(kind: ResponseType, headers: &[(String, String)]) -> Vec<(String, String)> {
+    let marks = [MARK_EMBEDDABLE, MARK_NO_CREDENTIALS].into_iter();
+    let there = marks.filter(|m| kind == ResponseType::Opaque && headers.iter().any(|(n, v)| n == m.0 && v == m.1));
+    there.map(|(n, v)| (n.to_string(), v.to_string())).collect()
 }
 
 impl Default for Engine {
@@ -331,10 +497,75 @@ fn padding(key: &[u8; 32], url: &str) -> u64 {
     }
 }
 
-/// Lo que hay que deshacer si un lote falla.
-enum Undo {
-    Removed(u64, Entry),
-    Added(u64),
+/// Un cambio de un lote: la entrada que ocupaba `.0` y ahora no esta, o `None` si el lote la puso.
+type Undo = (u64, Option<Entry>);
+
+/// Cambia el estado de un cambio de un lote: aplicado sobre todos en orden inverso lo deshace, y
+/// despues en orden lo rehace.
+fn toggle(c: &mut CacheData, u: &mut Undo) {
+    match u.1.take() {
+        Some(e) => c.put_at(u.0, e),
+        None => u.1 = c.remove(u.0),
+    }
+}
+
+/// Que ha pasado con un mensaje en [`Engine::start`] o [`Engine::resume`].
+#[derive(Debug)]
+pub enum Progress {
+    /// Atendido: la respuesta (`None`: el mensaje no la tiene).
+    Done(Option<Item>),
+    /// Cedio el hilo: se sigue con [`Engine::resume`]; hasta entonces su particion no admite otro.
+    More,
+}
+
+/// Una llamada a medias.
+struct Running {
+    id: u32,
+    work: Work,
+}
+
+enum Work {
+    Query(Box<QueryRun>),
+    Batch(Box<BatchRun>),
+}
+
+/// Entrada encontrada: la peticion y, salvo en `keys`, la respuesta y el numero de su cuerpo.
+type Found = (Request, Option<(Response, u64)>);
+
+struct QueryRun {
+    /// Caches que quedan por mirar, al reves.
+    caches: Vec<u64>,
+    /// La que se esta mirando y sus candidatas que quedan.
+    cache: u64,
+    candidates: std::vec::IntoIter<u64>,
+    query: Option<Query>,
+    mode: Mode,
+    skip: usize,
+    seen: usize,
+    bytes: usize,
+    more: bool,
+    found: Vec<Found>,
+    /// Con todo encontrado: se leen los cuerpos.
+    reading: Option<std::vec::IntoIter<Found>>,
+    entries: Vec<(Request, Option<Response>)>,
+    embedder: Embedder,
+}
+
+struct BatchRun {
+    renderer: u32,
+    cache: u64,
+    /// Los cuerpos van a disco (perfil con disco y cache con nombre).
+    persist: bool,
+    ops: std::vec::IntoIter<BatchOp>,
+    undo: Vec<Undo>,
+    /// Lo anadido en el lote: el estandar no admite que otra operacion del mismo lote case con ello.
+    added: HashSet<u64>,
+    written: Vec<u64>,
+    next_body: u64,
+    ram_before: u64,
+    grow: i64,
+    results: Vec<bool>,
+    fail: Option<Failure>,
 }
 
 impl Engine {
@@ -344,6 +575,9 @@ impl Engine {
             parts: HashMap::new(),
             handles: HashMap::new(),
             next_handle: HashMap::new(),
+            open_handles: HashMap::new(),
+            running: HashMap::new(),
+            turn_steps: TURN_STEPS,
             quota: Quota::default(),
             other: None,
             sink: None,
@@ -360,6 +594,7 @@ impl Engine {
             index_budget: INDEX_DECODE_BUDGET,
             ram_limit: MAX_RAM_BODIES,
             ram_site_limit: MAX_RAM_BODIES_SITE,
+            embedders: HashMap::new(),
         }
     }
 
@@ -387,6 +622,24 @@ impl Engine {
     pub fn set_ram_bodies_limit(&mut self, total: u64, per_site: u64) {
         self.ram_limit = total;
         self.ram_site_limit = per_site;
+    }
+
+    /// La COEP de `client`, hasta que se vaya. Antes de atender sus llamadas.
+    pub fn set_embedder(&mut self, client: Client, embedder: Embedder) {
+        match embedder {
+            Embedder::UnsafeNone => self.embedders.remove(&client),
+            _ => self.embedders.insert(client, embedder),
+        };
+    }
+
+    /// Pasos por turno (por omision [`TURN_STEPS`]).
+    pub fn set_turn_steps(&mut self, steps: u64) {
+        self.turn_steps = steps.max(1);
+    }
+
+    /// Hay una llamada de la particion a medias: no se le puede atender otra hasta que termine.
+    pub fn busy(&self, part: &OriginKey) -> bool {
+        self.running.contains_key(part)
     }
 
     /// Particiones cargadas en memoria.
@@ -495,10 +748,8 @@ impl Engine {
         p.last_use = self.clock;
         // Manejadores que seguian abiertos cuando se descargo.
         for (k, id) in self.handles.values() {
-            if k == part
-                && let Some(c) = p.caches.get_mut(id)
-            {
-                c.refs += 1;
+            if k == part {
+                p.edit(*id, |c| c.refs += 1);
             }
         }
         self.parts.insert(part.clone(), p);
@@ -520,7 +771,12 @@ impl Engine {
                 let victim = self
                     .parts
                     .iter()
-                    .filter(|(k, p)| !self.dirty.contains(*k) && p.last_use != self.clock && (if hard { p.reloadable() } else { !p.has_refs() }))
+                    .filter(|(k, p)| {
+                        !self.dirty.contains(*k)
+                            && !self.running.contains_key(*k)
+                            && p.last_use != self.clock
+                            && (if hard { p.reloadable() } else { !p.has_refs() })
+                    })
                     .min_by_key(|(_, p)| p.last_use)
                     .map(|(k, _)| k.clone());
                 let Some(k) = victim else { break };
@@ -531,38 +787,63 @@ impl Engine {
         }
     }
 
-    /// Guarda los indices cambiados y borra los cuerpos que ya no se usan.
+    /// Guarda los indices cambiados y borra los cuerpos que ya no se usan. De un lote a medias no
+    /// se guarda nada: se guarda lo confirmado antes de el.
     pub fn flush(&mut self) {
-        let Some(store) = self.store.as_mut() else {
+        if self.store.is_none() {
             self.dirty.clear();
             return;
-        };
+        }
         for k in std::mem::take(&mut self.dirty) {
-            // Solo se guarda o se borra lo cargado: una particion con el indice ilegible nunca llega
-            // a `parts` (ni, por tanto, se pisa).
-            match self.parts.get_mut(&k) {
-                // Sin caches con nombre no queda nada que guardar: lo abierto vive en memoria.
-                Some(p) if p.names.is_empty() => {
-                    store.remove(&k);
-                    if !p.has_refs() {
-                        self.parts.remove(&k);
-                        self.catalog.remove(&k);
-                    }
-                }
-                Some(p) => {
-                    if store.save(&k, &crate::persist::encode(&k, p)) {
-                        for b in std::mem::take(&mut p.garbage) {
-                            store.remove_body(&k, b);
-                        }
-                    } else {
-                        // Se reintenta en el siguiente guardado.
-                        self.dirty.insert(k);
-                    }
-                }
-                None => {}
-            }
+            self.revert_pending(&k, true);
+            self.save(&k);
+            self.revert_pending(&k, false);
         }
         self.evict();
+    }
+
+    /// Quita (`revert`) o repone los cambios del lote a medias de la particion, si lo hay.
+    fn revert_pending(&mut self, part: &OriginKey, revert: bool) {
+        let Some(Running { work: Work::Batch(b), .. }) = self.running.get_mut(part) else { return };
+        let Some(p) = self.parts.get_mut(part) else { return };
+        let undo = &mut b.undo;
+        p.edit(b.cache, |c| {
+            if revert {
+                undo.iter_mut().rev().for_each(|u| toggle(c, u));
+            } else {
+                undo.iter_mut().for_each(|u| toggle(c, u));
+            }
+        });
+    }
+
+    fn save(&mut self, k: &OriginKey) {
+        let Some(store) = self.store.as_mut() else { return };
+        // Solo se guarda o se borra lo cargado: una particion con el indice ilegible nunca llega a
+        // `parts` (ni, por tanto, se pisa).
+        match self.parts.get_mut(k) {
+            // Sin caches con nombre ni nada en disco no queda nada que guardar: lo abierto vive en
+            // memoria. Con cuerpos en disco que un manejador sigue usando, se guarda el indice (sin
+            // caches) y se borra todo al soltar el ultimo.
+            Some(p) if p.names.is_empty() && p.sum.disk == 0 => {
+                store.remove(k);
+                p.garbage.clear();
+                if !p.has_refs() {
+                    self.parts.remove(k);
+                    self.catalog.remove(k);
+                }
+            }
+            Some(p) => {
+                if store.save(k, &crate::persist::encode(k, p)) {
+                    for b in std::mem::take(&mut p.garbage) {
+                        store.remove_body(k, b);
+                    }
+                } else {
+                    // Se reintenta en el siguiente guardado.
+                    self.dirty.insert(k.clone());
+                }
+            }
+            None => {}
+        }
     }
 
     fn touch(&mut self, part: &OriginKey) {
@@ -573,23 +854,46 @@ impl Engine {
         self.note_usage(part);
     }
 
-    /// Atiende un mensaje de `client`, cuya particion fija el navegador. `Ok(None)`: sin respuesta.
+    /// Atiende un mensaje de `client`, cuya particion fija el navegador, entero. `Ok(None)`: sin
+    /// respuesta.
     pub fn handle(&mut self, client: Client, part: &OriginKey, msg: &Item) -> Result<Option<Item>, Violation> {
+        let mut progress = self.start(client, part, msg)?;
+        loop {
+            match progress {
+                Progress::Done(reply) => return Ok(reply),
+                Progress::More => progress = self.resume(part),
+            }
+        }
+    }
+
+    /// Como [`Engine::handle`], por turnos: una consulta o un lote largos ceden el hilo cada
+    /// [`TURN_STEPS`] pasos y se siguen con [`Engine::resume`], para atender entretanto a otras
+    /// particiones. La suya queda [ocupada](Engine::busy): otra llamada de ella es un error.
+    pub fn start(&mut self, client: Client, part: &OriginKey, msg: &Item) -> Result<Progress, Violation> {
         let (id, call) = Call::decode(msg).ok_or(Violation("mensaje de Cache Storage mal formado"))?;
+        if self.busy(part) {
+            return Err(Violation("particion de Cache Storage ocupada"));
+        }
         self.ensure(part);
         let outcome = match call {
             Call::Open { name } => self.open(client, part, name)?,
             Call::Has { name } => Outcome::Bool(self.parts.get(part).is_some_and(|p| p.id_of(&name).is_some())),
             Call::Delete { name } => Outcome::Bool(self.delete_cache(part, &name)),
             Call::Names => Outcome::Names(self.parts.get(part).map_or(Vec::new(), |p| p.names.iter().map(|(n, _)| n.clone()).collect())),
-            Call::Match { target, query, options, mode, skip } => self.query(client, part, target, query.as_ref(), &options, mode, skip)?,
+            Call::Match { target, query, options, mode, skip } => {
+                let run = self.query(client, part, target, query.as_ref(), options, mode, skip)?;
+                return Ok(self.turn(part, Running { id, work: Work::Query(Box::new(run)) }));
+            }
             Call::Batch { handle, ops } => {
                 let cache = self.resolve(client, part, handle)?;
-                if self.broken.contains(part) { Outcome::Failed(Failure::Unknown) } else { self.batch(client.host, part, cache, ops) }
+                match self.batch(client.host, part, cache, ops) {
+                    Some(run) => return Ok(self.turn(part, Running { id, work: Work::Batch(Box::new(run)) })),
+                    None => Outcome::Failed(Failure::Unknown),
+                }
             }
             Call::Release { handle } => {
                 self.release(client, part, handle)?;
-                return Ok(None);
+                return Ok(Progress::Done(None));
             }
             // Solo de la particion del que pregunta: ni otros origenes ni otros perfiles.
             Call::Estimate => {
@@ -598,15 +902,48 @@ impl Engine {
             }
             Call::Gone => {
                 self.clients_gone(|c| *c == client);
-                return Ok(None);
+                return Ok(Progress::Done(None));
             }
         };
-        Ok(Some(Reply { id, outcome }.encode()))
+        Ok(Progress::Done(Some(Reply { id, outcome }.encode())))
+    }
+
+    /// Otro turno de la llamada a medias de la particion.
+    pub fn resume(&mut self, part: &OriginKey) -> Progress {
+        self.ensure(part);
+        match self.running.remove(part) {
+            Some(r) => self.turn(part, r),
+            None => Progress::Done(None),
+        }
+    }
+
+    fn turn(&mut self, part: &OriginKey, mut r: Running) -> Progress {
+        let outcome = match &mut r.work {
+            Work::Query(q) => self.query_turn(part, q),
+            Work::Batch(b) => self.batch_turn(part, b),
+        };
+        match outcome {
+            Some(outcome) => Progress::Done(Some(Reply { id: r.id, outcome }.encode())),
+            None => {
+                self.running.insert(part.clone(), r);
+                Progress::More
+            }
+        }
+    }
+
+    /// Abandona las llamadas a medias: los lotes se deshacen (no se habian confirmado) y ninguna
+    /// tiene respuesta.
+    pub fn abort_pending(&mut self) {
+        for (part, r) in std::mem::take(&mut self.running) {
+            if let Work::Batch(mut b) = r.work {
+                self.rollback(&part, &mut b);
+            }
+        }
     }
 
     fn open(&mut self, client: Client, part: &OriginKey, name: Vec<u16>) -> Result<Outcome, Violation> {
         let n = self.next_handle.get(&client).copied().unwrap_or(0);
-        if self.handles.keys().filter(|(c, _)| *c == client).count() >= MAX_HANDLES {
+        if self.open_handles.get(&client).is_some_and(|&n| n >= MAX_HANDLES) {
             return Err(Violation("demasiados manejadores de Cache Storage"));
         }
         if self.broken.contains(part) {
@@ -623,14 +960,15 @@ impl Engine {
                 let id = p.next;
                 p.next += 1;
                 p.names.push((name, id));
-                p.caches.insert(id, CacheData::named());
+                p.add(id, CacheData::named());
                 self.touch(part);
                 id
             }
         };
-        if let Some(c) = self.parts.get_mut(part).and_then(|p| p.caches.get_mut(&id)) {
-            c.refs += 1;
+        if let Some(p) = self.parts.get_mut(part) {
+            p.edit(id, |c| c.refs += 1);
         }
+        *self.open_handles.entry(client).or_default() += 1;
         let h = n.wrapping_add(1);
         self.next_handle.insert(client, h);
         self.handles.insert((client, h), (part.clone(), id));
@@ -641,9 +979,7 @@ impl Engine {
         let Some(p) = self.parts.get_mut(part) else { return false };
         let Some(i) = p.names.iter().position(|(n, _)| n == name) else { return false };
         let (_, id) = p.names.remove(i);
-        if let Some(c) = p.caches.get_mut(&id) {
-            c.named = false;
-        }
+        p.edit(id, |c| c.named = false);
         p.collect(id);
         self.touch(part);
         true
@@ -660,15 +996,16 @@ impl Engine {
     fn release(&mut self, client: Client, part: &OriginKey, handle: u32) -> Result<(), Violation> {
         let id = self.resolve(client, part, handle)?;
         self.handles.remove(&(client, handle));
+        if let Some(n) = self.open_handles.get_mut(&client) {
+            *n = n.saturating_sub(1);
+        }
         self.decref(part, id);
         Ok(())
     }
 
     fn decref(&mut self, part: &OriginKey, id: u64) {
         let Some(p) = self.parts.get_mut(part) else { return };
-        if let Some(c) = p.caches.get_mut(&id) {
-            c.refs = c.refs.saturating_sub(1);
-        }
+        p.edit(id, |c| c.refs = c.refs.saturating_sub(1));
         if p.collect(id) > 0 {
             self.touch(part);
         }
@@ -683,6 +1020,8 @@ impl Engine {
             }
         }
         self.next_handle.retain(|c, _| !pred(c));
+        self.open_handles.retain(|c, _| !pred(c));
+        self.embedders.retain(|c, _| !pred(c));
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -692,62 +1031,98 @@ impl Engine {
         part: &OriginKey,
         target: Target,
         q: Option<&Request>,
-        o: &Options,
+        options: Options,
         mode: Mode,
         skip: u32,
-    ) -> Result<Outcome, Violation> {
-        let empty = Outcome::Entries { entries: Vec::new(), more: false };
-        let ids: Vec<u64> = match target {
+    ) -> Result<QueryRun, Violation> {
+        let mut caches: Vec<u64> = match target {
             Target::Handle(h) => vec![self.resolve(client, part, h)?],
-            Target::Storage { cache_name } => {
-                let Some(p) = self.parts.get(part) else { return Ok(empty) };
-                match cache_name {
-                    Some(n) => p.id_of(&n).into_iter().collect(),
-                    None => p.names.iter().map(|(_, id)| *id).collect(),
-                }
-            }
+            Target::Storage { cache_name } => match (self.parts.get(part), cache_name) {
+                (None, _) => Vec::new(),
+                (Some(p), Some(n)) => p.id_of(&n).into_iter().collect(),
+                (Some(p), None) => p.names.iter().map(|(_, id)| *id).collect(),
+            },
         };
-        let Some(p) = self.parts.get(part) else { return Ok(empty) };
-        let mut found: Vec<(Request, Option<(Response, u64)>)> = Vec::new();
-        let mut seen = 0usize;
-        let mut bytes = 0usize;
-        let mut more = false;
-        'outer: for id in ids {
-            let Some(c) = p.caches.get(&id) else { continue };
-            // Solo las entradas de la URL base de la consulta (o todas, sin consulta).
-            for seq in c.candidates(q) {
-                let Some(e) = c.entries.get(&seq) else { continue };
-                if let Some(q) = q
-                    && !matches(q, &e.req, Some(&e.resp), o)
-                {
+        caches.reverse();
+        Ok(QueryRun {
+            caches,
+            cache: 0,
+            candidates: Vec::new().into_iter(),
+            query: q.map(|q| Query::new(q, options)),
+            mode,
+            skip: skip as usize,
+            seen: 0,
+            bytes: 0,
+            more: false,
+            found: Vec::new(),
+            reading: None,
+            entries: Vec::new(),
+            embedder: self.embedders.get(&client).copied().unwrap_or_default(),
+        })
+    }
+
+    /// Un turno de una consulta: primero busca y despues lee los cuerpos.
+    fn query_turn(&mut self, part: &OriginKey, q: &mut QueryRun) -> Option<Outcome> {
+        let mut left = self.turn_steps;
+        if q.reading.is_none() {
+            while let Some(p) = self.parts.get(part) {
+                if left == 0 {
+                    return None;
+                }
+                let Some(seq) = q.candidates.next() else {
+                    let Some(id) = q.caches.pop() else { break };
+                    q.cache = id;
+                    // Solo las entradas de la URL de la consulta (o todas, sin consulta).
+                    let found = p.caches.get(&id).map_or(Vec::new(), |c| c.candidates(q.query.as_ref()));
+                    let url = q.query.as_ref().map_or(0, |x| x.url.len() as u64 / STEP_BYTES);
+                    left = left.saturating_sub(1 + url + found.len() as u64 / 64);
+                    q.candidates = found.into_iter();
+                    continue;
+                };
+                let Some(e) = p.caches.get(&q.cache).and_then(|c| c.entries.get(&seq)) else { continue };
+                left = left.saturating_sub(if q.query.is_some() { match_steps(e) } else { 1 });
+                if q.query.as_ref().is_some_and(|x| !x.matches(&e.req, Some(&e.vary))) {
                     continue;
                 }
-                seen += 1;
-                if seen <= skip as usize {
+                q.seen += 1;
+                if q.seen <= q.skip {
                     continue;
+                }
+                // Una que no le puede llegar hace fallar la llamada entera (`keys` no la entrega).
+                if q.mode != Mode::Keys && !q.embedder.allows(&e.resp) {
+                    return Some(Outcome::Failed(Failure::Type));
                 }
                 let size = (e.meta_size() + e.body_len) as usize;
-                if found.len() >= rsm_cache_wire::MAX_RESULTS || (!found.is_empty() && bytes + size > MAX_REPLY_BYTES) {
-                    more = true;
-                    break 'outer;
+                if q.found.len() >= rsm_cache_wire::MAX_RESULTS || (!q.found.is_empty() && q.bytes + size > MAX_REPLY_BYTES) {
+                    q.more = true;
+                    break;
                 }
-                bytes += size;
-                found.push((e.req.clone(), (mode != Mode::Keys).then(|| (e.resp.clone(), e.body_id))));
-                if mode == Mode::First {
-                    break 'outer;
+                q.bytes += size;
+                left = left.saturating_sub((size + e.resp.body.len()) as u64 / STEP_BYTES / 4);
+                q.found.push((e.req.clone(), (q.mode != Mode::Keys).then(|| (e.resp.clone(), e.body_id))));
+                if q.mode == Mode::First {
+                    break;
                 }
             }
+            q.reading = Some(std::mem::take(&mut q.found).into_iter());
         }
-        // Los cuerpos del disco, al final (sin el indice prestado).
-        let mut entries = Vec::with_capacity(found.len());
-        for (req, resp) in found {
+        // Los cuerpos del disco, al final.
+        let reading = q.reading.as_mut()?;
+        while reading.len() > 0 {
+            if left == 0 {
+                return None;
+            }
+            let (req, resp) = reading.next()?;
             let resp = match resp {
                 Some((mut r, body_id)) => {
                     if body_id != 0
                         && let Some(store) = self.store.as_mut()
                     {
                         match store.get_body(part, body_id) {
-                            Some(b) => r.body = b,
+                            Some(b) => {
+                                left = left.saturating_sub(BODY_READ_STEPS + b.len() as u64 / STEP_BYTES);
+                                r.body = b;
+                            }
                             // Un cuerpo que falta o no se lee: la entrada no se devuelve.
                             None => continue,
                         }
@@ -756,9 +1131,9 @@ impl Engine {
                 }
                 None => None,
             };
-            entries.push((req, resp));
+            q.entries.push((req, resp));
         }
-        Ok(Outcome::Entries { entries, more })
+        Some(Outcome::Entries { entries: std::mem::take(&mut q.entries), more: q.more })
     }
 
     /// Uso de Cache Storage del sitio de `origin` (todas sus particiones, cargadas o no).
@@ -797,11 +1172,11 @@ impl Engine {
             }
         }
         let mut freed = 0;
+        let open: HashSet<OriginKey> = self.handles.values().map(|(p, _)| p.clone()).chain(self.running.keys().cloned()).collect();
         let ok = loop {
             if self.total_usage() <= target {
                 break true;
             }
-            let open: HashSet<OriginKey> = self.handles.values().map(|(p, _)| p.clone()).collect();
             let victim = self
                 .catalog
                 .iter()
@@ -829,164 +1204,192 @@ impl Engine {
     }
 
     /// Lote atomico (Service Workers, "Batch Cache Operations"): o se aplica entero o nada. Sin
-    /// copiar la cache: lo que cambia se apunta y se deshace si algo falla.
-    fn batch(&mut self, renderer: u32, part: &OriginKey, id: u64, ops: Vec<BatchOp>) -> Outcome {
-        let site = site_of(&part.1);
-        let ram_before: u64 = self.parts.values().map(Part::ram).sum();
-        let Some(p) = self.parts.get_mut(part) else { return Outcome::Failed(Failure::Unknown) };
-        let pad_key = p.pad_key;
-        let mut next_body = p.next_body;
+    /// copiar la cache: lo que cambia se apunta y se deshace si algo falla. Mientras dura, la cache
+    /// se mantiene abierta aunque se vaya quien lo pidio.
+    fn batch(&mut self, renderer: u32, part: &OriginKey, id: u64, ops: Vec<BatchOp>) -> Option<BatchRun> {
+        if self.broken.contains(part) {
+            return None;
+        }
         let in_store = self.store.is_some();
-        let Some(cache) = p.caches.get_mut(&id) else { return Outcome::Failed(Failure::Unknown) };
-        // Una cache sin nombre (borrada) vive solo en memoria: sus cuerpos no van a disco (cuentan
-        // en `memory()`, con tope, y se sueltan con el ultimo manejador).
-        let persist = in_store && cache.named;
-        let mut undo: Vec<Undo> = Vec::new();
-        // Lo anadido en el lote, con las cabeceras de su respuesta: el estandar compara con el
-        // `Vary` de la entrada anterior (Batch Cache Operations, con Query Cache sobre lo anadido).
-        let mut added: Vec<(Request, Response)> = Vec::new();
-        let mut written: Vec<u64> = Vec::new();
-        let mut grow: i64 = 0;
-        let mut results = Vec::with_capacity(ops.len());
-        let mut fail = None;
-        for op in ops {
-            match op {
-                BatchOp::Delete(req, o) => {
-                    if added.iter().any(|(a, r)| matches(&req, a, Some(r), &o)) {
-                        fail = Some(Failure::InvalidState);
-                        break;
-                    }
-                    let hits = cache.matching(&req, &o, true);
-                    for s in &hits {
-                        if let Some(e) = cache.remove(*s) {
-                            grow -= e.size() as i64;
-                            undo.push(Undo::Removed(*s, e));
-                        }
-                    }
-                    results.push(!hits.is_empty());
-                }
-                BatchOp::Put(req, mut resp) => {
-                    let o = Options::default();
-                    if added.iter().any(|(a, r)| matches(&req, a, Some(r), &o)) {
-                        fail = Some(Failure::InvalidState);
-                        break;
-                    }
-                    if req.method != "GET" || resp.status == 206 || vary_star(&resp) {
-                        fail = Some(Failure::Type);
-                        break;
-                    }
-                    for s in cache.matching(&req, &o, true) {
-                        if let Some(e) = cache.remove(s) {
-                            grow -= e.size() as i64;
-                            undo.push(Undo::Removed(s, e));
-                        }
-                    }
-                    let pad = if resp.kind.is_opaque() {
-                        // El cuerpo de una opaca no se guarda ni se devuelve: solo cuenta su relleno.
-                        resp.body = Vec::new();
-                        resp.headers.clear();
-                        resp.status = 0;
-                        resp.status_text.clear();
-                        resp.url_list.clear();
-                        padding(&pad_key, &req.url)
-                    } else {
-                        0
-                    };
-                    let body_len = resp.body.len() as u64;
-                    let mut body_id = 0;
-                    if persist
-                        && body_len > 0
-                        && let Some(store) = self.store.as_mut()
-                    {
-                        body_id = next_body;
-                        next_body += 1;
-                        if !store.put_body(part, body_id, &resp.body) {
-                            fail = Some(Failure::Unknown);
-                            break;
-                        }
-                        written.push(body_id);
-                        resp.body = Vec::new();
-                    }
-                    // Sin copiar el cuerpo: solo cuentan las cabeceras (`Vary`).
-                    let head = Response {
-                        kind: resp.kind,
-                        status: resp.status,
-                        status_text: String::new(),
-                        headers: resp.headers.clone(),
-                        url_list: Vec::new(),
-                        body: Vec::new(),
-                    };
-                    added.push((req.clone(), head));
-                    let e = Entry { req, resp, padding: pad, body_id, body_len };
-                    grow += e.size() as i64;
-                    let seq = cache.insert(e);
-                    undo.push(Undo::Added(seq));
-                    results.push(true);
+        let p = self.parts.get_mut(part)?;
+        let named = p.edit(id, |c| {
+            c.refs += 1;
+            c.named
+        })?;
+        Some(BatchRun {
+            renderer,
+            cache: id,
+            // Una cache sin nombre (borrada) vive solo en memoria: sus cuerpos no van a disco
+            // (cuentan en `memory()`, con tope, y se sueltan con el ultimo manejador).
+            persist: in_store && named,
+            ops: ops.into_iter(),
+            undo: Vec::new(),
+            added: HashSet::new(),
+            written: Vec::new(),
+            next_body: p.next_body,
+            ram_before: p.ram(),
+            grow: 0,
+            results: Vec::new(),
+            fail: None,
+        })
+    }
+
+    fn batch_turn(&mut self, part: &OriginKey, b: &mut BatchRun) -> Option<Outcome> {
+        let mut left = self.turn_steps;
+        while b.fail.is_none() && b.ops.len() > 0 {
+            if left == 0 {
+                return None;
+            }
+            let op = b.ops.next()?;
+            left = left.saturating_sub(self.batch_op(part, b, op));
+        }
+        Some(self.commit(part, b))
+    }
+
+    /// Aplica una operacion de un lote (o apunta por que falla); devuelve los pasos que ha costado.
+    fn batch_op(&mut self, part: &OriginKey, b: &mut BatchRun, op: BatchOp) -> u64 {
+        let (req, options, resp) = match op {
+            BatchOp::Delete(req, o) => (req, o, None),
+            BatchOp::Put(req, resp) => (req, Options::default(), Some(resp)),
+        };
+        let Some(p) = self.parts.get_mut(part) else {
+            b.fail = Some(Failure::Unknown);
+            return 1;
+        };
+        let pad_key = p.pad_key;
+        let Some(cache) = p.caches.get(&b.cache) else {
+            b.fail = Some(Failure::Unknown);
+            return 1;
+        };
+        let (hits, mut steps) = cache.matching(&Query::new(&req, options));
+        if hits.iter().any(|s| b.added.contains(s)) {
+            b.fail = Some(Failure::InvalidState);
+            return steps;
+        }
+        let deleting = resp.is_none();
+        // Un `put` que no vale no quita nada.
+        if let Some(r) = &resp
+            && (req.method != "GET" || r.status == 206 || parse_vary(&r.headers).is_none())
+        {
+            b.fail = Some(Failure::Type);
+            return steps;
+        }
+        let (undo, grow) = (&mut b.undo, &mut b.grow);
+        p.edit(b.cache, |c| {
+            for s in &hits {
+                if let Some(e) = c.remove(*s) {
+                    *grow -= e.size() as i64;
+                    undo.push((*s, Some(e)));
                 }
             }
+        });
+        steps += hits.len() as u64;
+        if deleting {
+            b.results.push(!hits.is_empty());
+            return steps;
         }
-        if fail.is_none() && cache.entries.len() > MAX_ENTRIES {
-            fail = Some(Failure::Quota);
+        let Some(mut resp) = resp else { return steps };
+        let pad = if resp.kind.is_opaque() {
+            // El cuerpo de una opaca no se guarda ni se devuelve: solo cuenta su relleno.
+            resp.body = Vec::new();
+            resp.headers = opaque_marks(resp.kind, &resp.headers);
+            resp.status = 0;
+            resp.status_text.clear();
+            resp.url_list.clear();
+            padding(&pad_key, &req.url)
+        } else {
+            0
+        };
+        let body_len = resp.body.len() as u64;
+        steps += body_len / STEP_BYTES;
+        let mut body_id = 0;
+        if b.persist
+            && body_len > 0
+            && let Some(store) = self.store.as_mut()
+        {
+            body_id = b.next_body;
+            b.next_body += 1;
+            steps += BODY_WRITE_STEPS;
+            if !store.put_body(part, body_id, &resp.body) {
+                b.fail = Some(Failure::Unknown);
+                return steps;
+            }
+            b.written.push(body_id);
+            resp.body = Vec::new();
         }
+        let vary = parse_vary(&resp.headers);
+        let e = Entry { req, resp, padding: pad, body_id, body_len, vary };
+        b.grow += e.size() as i64;
+        if let Some(seq) = p.edit(b.cache, |c| c.insert(e)) {
+            b.undo.push((seq, None));
+            b.added.insert(seq);
+            b.results.push(true);
+        }
+        steps
+    }
+
+    /// Termina un lote: si cabe en los limites y las cuotas se confirma; si no, se deshace.
+    fn commit(&mut self, part: &OriginKey, b: &mut BatchRun) -> Outcome {
+        let site = site_of(&part.1);
+        let grow = b.grow;
+        let Some(p) = self.parts.get(part) else { return Outcome::Failed(Failure::Unknown) };
         let p_usage = p.usage;
+        if b.fail.is_none() && p.caches.get(&b.cache).is_some_and(|c| c.entries.len() > MAX_ENTRIES) {
+            b.fail = Some(Failure::Quota);
+        }
         // Limites del indice de la particion (lo que se guarda y se vuelve a leer) y de los cuerpos
         // en memoria, con el lote ya aplicado.
-        if fail.is_none() && grow > 0 {
-            let p = &self.parts[part];
+        if b.fail.is_none() && grow > 0 {
             let over_index = p.entry_count() > MAX_PART_ENTRIES || p.meta() > MAX_INDEX_BYTES || p.cost() > self.index_budget;
-            let ram_after: u64 = self.parts.values().map(Part::ram).sum();
+            let grew = self.store.is_some() && p.ram() > b.ram_before;
+            let ram: u64 = self.parts.values().map(Part::ram).sum();
             let site_ram = || self.parts.iter().filter(|(k, _)| site_of(&k.1) == site).map(|(_, p)| p.ram()).sum::<u64>();
-            if over_index || (in_store && ram_after > ram_before && (ram_after > self.ram_limit || site_ram() > self.ram_site_limit)) {
-                fail = Some(Failure::Quota);
+            if over_index || (grew && (ram > self.ram_limit || site_ram() > self.ram_site_limit)) {
+                b.fail = Some(Failure::Quota);
             }
         }
         let usage = (p_usage as i64 + grow).max(0) as u64;
-        if fail.is_none() && grow > 0 {
+        if b.fail.is_none() && grow > 0 {
             // Cuota del sitio: Cache Storage de todas sus particiones mas lo que use IndexedDB.
             let other = self.other.as_ref().map_or(0, |f| f(&site));
             let site_now = self.site_usage(&site);
             let mine = self.catalog.get(part).map_or(p_usage, |c| c.usage);
             if site_now - mine.min(site_now) + usage + other > self.quota.per_site {
-                fail = Some(Failure::Quota);
+                b.fail = Some(Failure::Quota);
             } else {
                 // Cuota total: se hace sitio desalojando a otros antes que fallar.
                 let others = self.total_usage() - mine.min(self.total_usage());
-                if others + usage > self.quota.total && !self.free_total(self.quota.total.saturating_sub(usage), part, renderer) {
-                    fail = Some(Failure::Quota);
+                if others + usage > self.quota.total && !self.free_total(self.quota.total.saturating_sub(usage), part, b.renderer) {
+                    b.fail = Some(Failure::Quota);
                 }
             }
         }
-        let Some(p) = self.parts.get_mut(part) else { return Outcome::Failed(Failure::Unknown) };
-        let Some(cache) = p.caches.get_mut(&id) else { return Outcome::Failed(Failure::Unknown) };
-        if let Some(f) = fail {
-            for u in undo.into_iter().rev() {
-                match u {
-                    Undo::Added(s) => {
-                        cache.remove(s);
-                    }
-                    Undo::Removed(s, e) => cache.put_at(s, e),
-                }
-            }
-            if let Some(store) = self.store.as_mut() {
-                for b in written {
-                    store.remove_body(part, b);
-                }
-            }
-            p.next_body = next_body;
+        if let Some(f) = b.fail {
+            self.rollback(part, b);
             return Outcome::Failed(f);
         }
+        let Some(p) = self.parts.get_mut(part) else { return Outcome::Failed(Failure::Unknown) };
         // Cuerpos que ya no cita nadie: se borran tras guardar el indice.
-        for u in &undo {
-            if let Undo::Removed(_, e) = u
-                && e.body_id != 0
-            {
-                p.garbage.push(e.body_id);
+        p.garbage.extend(b.undo.iter().filter_map(|u| u.1.as_ref()).map(|e| e.body_id).filter(|id| *id != 0));
+        p.next_body = b.next_body;
+        p.usage = usage;
+        self.decref(part, b.cache);
+        self.touch(part);
+        Outcome::Batch(std::mem::take(&mut b.results))
+    }
+
+    /// Deshace un lote sin confirmar.
+    fn rollback(&mut self, part: &OriginKey, b: &mut BatchRun) {
+        let Some(p) = self.parts.get_mut(part) else { return };
+        let undo = &mut b.undo;
+        p.edit(b.cache, |c| undo.iter_mut().rev().for_each(|u| toggle(c, u)));
+        p.next_body = b.next_body;
+        if let Some(store) = self.store.as_mut() {
+            for id in b.written.drain(..) {
+                store.remove_body(part, id);
             }
         }
-        p.next_body = next_body;
-        p.usage = usage;
-        self.touch(part);
-        Outcome::Batch(results)
+        self.decref(part, b.cache);
     }
 
     /// Borra los datos de las particiones que cumplen `pred` (sitio superior, origen, ultimo
@@ -995,6 +1398,8 @@ impl Engine {
     /// valiendo, sobre caches vacias y sin nombre que viven solo en memoria, y la particion estrena
     /// clave de relleno.
     pub fn clear(&mut self, pred: impl Fn(&str, &str, i64) -> bool) {
+        // Quien borra espera antes a lo que este a medias; si queda algo, no se confirma.
+        self.abort_pending();
         let mut targets: Vec<OriginKey> = self.parts.iter().filter(|(k, p)| pred(&k.0, &k.1, p.modified)).map(|(k, _)| k.clone()).collect();
         if let Some(store) = self.store.as_mut() {
             // Las que no se pueden atribuir a un sitio: solo con un borrado que no mira el sitio
@@ -1019,13 +1424,18 @@ impl Engine {
         for k in targets {
             if let Some(p) = self.parts.get_mut(&k) {
                 p.names.clear();
-                for c in p.caches.values_mut() {
-                    c.entries.clear();
-                    c.by_url.clear();
-                    (c.meta, c.cost, c.ram) = (0, 0, 0);
-                    c.named = false;
+                for id in p.caches.keys().copied().collect::<Vec<_>>() {
+                    p.edit(id, |c| {
+                        c.entries.clear();
+                        c.by_url.clear();
+                        c.by_key.clear();
+                        (c.meta, c.cost, c.ram, c.disk) = (0, 0, 0, 0);
+                        c.named = false;
+                    });
+                    if p.caches.get(&id).is_some_and(|c| c.refs == 0) {
+                        p.take(id);
+                    }
                 }
-                p.caches.retain(|_, c| c.refs > 0);
                 p.usage = 0;
                 p.garbage.clear();
                 p.pad_key = fresh_key();

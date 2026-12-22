@@ -51,6 +51,11 @@ fn samples_to_renderer() -> Vec<ToRenderer> {
         ToRenderer::FrameTick { page: 1 },
         ToRenderer::LoadDocument { page: 1, doc: 9, response: head(), secure_context: true },
         ToRenderer::DocumentData { page: 1, doc: 9, data: Bytes(b"<p>hola</p>".to_vec()) },
+        ToRenderer::DocumentTiming {
+            page: 1,
+            doc: 9,
+            body: BodyTiming { response_end: 12, transfer_size: 400, encoded_body_size: 100, decoded_body_size: 300 },
+        },
         ToRenderer::DocumentEnd { page: 1, doc: 9, error: Some(NetErrorCode::Aborted) },
         ToRenderer::NetResponse { page: 1, request: 4, head: head(), timing: timing() },
         ToRenderer::NetData { page: 1, request: 4, data: Bytes(vec![0; 10]) },
@@ -74,7 +79,7 @@ fn samples_to_renderer() -> Vec<ToRenderer> {
         ToRenderer::Edit { page: 1, command: EditCommand::Paste, command_id: 7, text: Some("x".into()) },
         ToRenderer::FontData { file: 2, shared: Some((0x44, 1234)) },
         ToRenderer::DialogReply { page: 1, dialog: 1, accepted: true, text: None },
-        ToRenderer::PermissionReply { page: 1, request: 2, granted: false },
+        ToRenderer::PermissionReply { page: 1, request: 2, granted: None },
         ToRenderer::CookieReply { page: 1, request: 3, cookies: "a=b".into() },
         ToRenderer::StorageReply { page: 1, request: 3, result: StorageResult::Keys { keys: vec!["k".into()] } },
         ToRenderer::RestoreSameDocument { page: 1, doc: 9, url: "https://example.org/#x".into(), index: 2 },
@@ -101,7 +106,15 @@ fn samples_to_renderer() -> Vec<ToRenderer> {
             referrer: "https://example.org/".into(),
             history_length: 3,
             time_origin_ms: 1_700_000_000_000,
+            navigation: ResourceTiming {
+                marks: vec![0, 0, 0, 10, 20, 20, 30, 0, 40, 0, 90],
+                next_hop_protocol: "h2".into(),
+                from_cache: false,
+                timing_allow_passed: true,
+            },
             notifications: Some(true),
+            cross_origin_isolated: true,
+            features: frame_features::FULLSCREEN,
         },
         ToRenderer::FrameContext {
             page: 4,
@@ -115,6 +128,8 @@ fn samples_to_renderer() -> Vec<ToRenderer> {
             cookies_blocked: true,
             look: FrameLook { no_scrollbars: true, margin: (Some(0), None) },
         },
+        ToRenderer::Fullscreen { page: 1, doc: 2, request: 3, on: true },
+        ToRenderer::FrameFullscreen { page: 1, doc: 2, frame: 3, on: false },
         ToRenderer::FrameLoaded { page: 1, doc: 2, frame: 3 },
         ToRenderer::FrameMessage {
             page: 1,
@@ -229,7 +244,11 @@ fn samples_to_browser() -> Vec<ToBrowser> {
             referrer_policy: ReferrerPolicy::NoReferrer,
             replace: false,
             look: FrameLook { no_scrollbars: true, margin: (None, Some(7)) },
+            allow: "fullscreen; cross-origin-isolated".into(),
+            allowfullscreen: true,
         },
+        ToBrowser::Fullscreen { page: 1, doc: 2, request: 3, on: true },
+        ToBrowser::FrameFullscreen { page: 1, doc: 2, frame: 3, on: true },
         ToBrowser::FrameDetach { page: 1, doc: 2, frame: 3 },
         ToBrowser::FramePlacements {
             page: 1,
@@ -499,8 +518,11 @@ fn frame_messages_are_bounded() {
         referrer_policy: ReferrerPolicy::Default,
         replace: false,
         look: FrameLook::default(),
+        allow: if sandbox == 7 { "a".repeat(limits::MAX_FRAME_ALLOW + 1) } else { String::new() },
+        allowfullscreen: false,
     };
     assert!(nav("ok", 0).validate().is_ok());
+    assert!(nav("ok", 7).validate().is_err());
     assert!(nav(&"n".repeat(limits::MAX_FRAME_NAME + 1), 0).validate().is_err());
     assert!(nav("ok", sandbox::ALL + 1).validate().is_err());
     let margin = |m: Option<u32>| ToBrowser::FrameNavigate {
@@ -514,6 +536,8 @@ fn frame_messages_are_bounded() {
         referrer_policy: ReferrerPolicy::Default,
         replace: false,
         look: FrameLook { margin: (m, m), ..FrameLook::default() },
+        allow: String::new(),
+        allowfullscreen: false,
     };
     assert!(margin(Some(limits::MAX_FRAME_MARGIN)).validate().is_ok());
     assert!(margin(Some(limits::MAX_FRAME_MARGIN + 1)).validate().is_err());

@@ -195,10 +195,6 @@ pub(crate) fn paint(p: &mut Painter, n: NodeId, st: &ComputedStyle, r: LRect, fu
 impl Doc {
     /// Caja de contenido en la que se dibujan los controles de `n`.
     fn media_box(&self, n: NodeId) -> Option<LRect> {
-        if self.view.shared.media.borrow().full == Some(n) {
-            let (w, h) = self.view.env.css_size();
-            return Some(LRect::new(0.0, 0.0, w, h));
-        }
         controls::content_box(&self.view, n).map(|c| c.0)
     }
 
@@ -206,10 +202,10 @@ impl Doc {
     /// segun el layout.
     pub(crate) fn media_at(&self, hit: Option<NodeId>, x: f32, y: f32) -> Option<(NodeId, Part)> {
         let g = self.view.shared.media.borrow();
-        let n = g.full.or(hit)?;
+        let n = hit?;
         let m = g.get(n)?;
         let doc = self.dom.doc();
-        if !has_controls(doc, n, g.full == Some(n)) {
+        if !has_controls(doc, n, self.view.fullscreen_element() == Some(n)) {
             return None;
         }
         let video = doc.element(n)?.is_html("video");
@@ -224,7 +220,7 @@ impl Doc {
         let now = self.now();
         let woke = {
             let mut g = self.view.shared.media.borrow_mut();
-            g.full.or(hit).is_some_and(|n| g.touch(n, Some(now)))
+            hit.is_some_and(|n| g.touch(n, Some(now)))
         };
         if woke {
             self.view.canvas.stale = true;
@@ -258,11 +254,48 @@ impl Doc {
                 let v = if e.muted && e.volume == 0.0 { 0.5 } else { e.volume };
                 e.set_volume(v, !e.muted, true, clock);
             }),
-            Part::Full => {
-                let on = self.view.shared.media.borrow().full != Some(n);
-                self.set_full(host, on.then_some(n));
-            }
+            Part::Full => self.fullscreen_from_controls(host, n),
             Part::Track | Part::Volume | Part::Time => {}
+        }
+    }
+
+    /// El boton de pantalla completa (o la tecla F) de un video: entra o sale. Con scripts lo
+    /// hace la ventana, como `requestFullscreen`; sin ellos, el motor.
+    fn fullscreen_from_controls(&mut self, host: &mut dyn Host, n: NodeId) {
+        if self.dom.scripted() {
+            self.js(move |w| w.fullscreen_from_controls(n));
+            self.drain(host);
+        } else if self.view.fullscreen_element() == Some(n) {
+            self.view.set_fullscreen(self.dom.doc(), &[]);
+            host.fullscreen(0, false);
+        } else {
+            self.pending_full = Some(n);
+            host.fullscreen(1, true);
+        }
+    }
+
+    /// Respuesta del anfitrion a una peticion de pantalla completa o, con `id` cero, la salida
+    /// que decidio el.
+    pub(crate) fn fullscreen_reply(&mut self, host: &mut dyn Host, id: u32, on: bool) {
+        if self.dom.scripted() {
+            self.js(move |w| w.fullscreen_reply(id, on));
+            self.drain(host);
+        } else {
+            let pending = self.pending_full.take().filter(|_| id != 0 && on);
+            let stack: Vec<NodeId> = pending.into_iter().filter(|&n| self.dom.doc().is_connected(n)).collect();
+            self.view.set_fullscreen(self.dom.doc(), &stack);
+        }
+    }
+
+    /// El elemento del marco `key` entra o sale de pantalla completa porque su documento lo pide.
+    pub(crate) fn frame_fullscreen(&mut self, host: &mut dyn Host, key: u32, on: bool) {
+        let Some(n) = self.frames.node(key) else { return };
+        if self.dom.scripted() {
+            self.js(move |w| w.frame_fullscreen(n, on));
+            self.drain(host);
+        } else {
+            let stack: &[NodeId] = if on { &[n] } else { &[] };
+            self.view.set_fullscreen(self.dom.doc(), stack);
         }
     }
 
@@ -274,7 +307,7 @@ impl Doc {
 
     /// Tecla con el foco en un elemento con controles, o a pantalla completa. `true` si se uso.
     pub(crate) fn media_key(&mut self, host: &mut dyn Host, key: Key, vk: u16) -> bool {
-        let full = self.view.shared.media.borrow().full;
+        let full = self.view.fullscreen_element().filter(|n| self.view.shared.media.borrow().get(*n).is_some());
         let Some(n) = full.or(self.view.ui.focus) else { return false };
         if self.view.shared.media.borrow().get(n).is_none() || !has_controls(self.dom.doc(), n, full == Some(n)) {
             return false;
@@ -302,7 +335,6 @@ impl Doc {
                     e.seek(e.duration, clock);
                 }
             }),
-            Key::Escape if full.is_some() => self.set_full(host, None),
             Key::Other if vk == u16::from(b'M') => self.media_click(host, n, Part::Mute),
             Key::Other if vk == u16::from(b'F') && self.dom.doc().element(n).is_some_and(|e| e.is_html("video")) => self.media_click(host, n, Part::Full),
             _ => return false,

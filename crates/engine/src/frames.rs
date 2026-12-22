@@ -19,8 +19,8 @@
 //! proceso. Si el navegador no abre los PDF, el marco queda vacio.
 //!
 //! No soportado: `<object>` y `<embed>` con otros documentos (se muestra el contenido
-//! alternativo de `<object>`), `allowfullscreen` (no hay pantalla completa) y redimensionar los
-//! marcos de un `<frameset>` arrastrando sus bordes.
+//! alternativo de `<object>`) y redimensionar los marcos de un `<frameset>` arrastrando sus
+//! bordes.
 
 use crate::host::*;
 use crate::limits::*;
@@ -28,6 +28,26 @@ use crate::page::Doc;
 use crate::util::trim;
 use rsm_dom::{Element, NodeId};
 use std::collections::HashMap;
+
+/// Bytes del atributo `allow` que se pasan al anfitrion (el tope del protocolo con el navegador).
+const ALLOW_BYTES: usize = 4096;
+
+/// Las primeras directivas enteras de un `allow` que caben en `max` bytes: cortar una a medias
+/// cambiaria su significado (`x 'none'` cortado seria `x`, que vale `'src'`). Una directiva que
+/// se cae del todo no da nada a un marco de otro origen (la lista por defecto es `self`).
+fn whole_directives(s: &str, max: usize) -> String {
+    if s.len() <= max {
+        return s.to_string();
+    }
+    let mut end = 0;
+    for (i, _) in s.match_indices(';') {
+        if i > max {
+            break;
+        }
+        end = i;
+    }
+    s[..end].to_string()
+}
 
 /// El elemento aloja otro documento.
 pub(crate) fn is_frame(e: &Element) -> bool {
@@ -86,6 +106,10 @@ impl Frames {
     pub fn has_lazy(&self) -> bool {
         !self.lazy.is_empty()
     }
+    /// El elemento del marco que el anfitrion conoce como `key_`.
+    pub fn node(&self, key_: u32) -> Option<NodeId> {
+        self.live.keys().copied().find(|&n| key(n) == key_)
+    }
 }
 
 impl Doc {
@@ -140,6 +164,8 @@ impl Doc {
             replace: !scripted || !self.frames.live.contains_key(&n),
             no_scrollbars: e.attr("scrolling").is_some_and(|s| trim(s).eq_ignore_ascii_case("no")),
             margin: (margin(e.attr("marginwidth")), margin(e.attr("marginheight"))),
+            allow: e.attr("allow").filter(|_| e.is_html("iframe")).map(|s| whole_directives(s, ALLOW_BYTES)).unwrap_or_default(),
+            allowfullscreen: iframe && e.attr("allowfullscreen").is_some(),
         };
         let rendered = self.frames.live.get(&n).is_none_or(|l| l.rendered);
         self.frames.live.insert(n, Live { wanted, loading: true, rendered });
@@ -236,4 +262,17 @@ fn margin(v: Option<&str>) -> Option<u32> {
     let v = trim(v?).strip_prefix('+').unwrap_or(trim(v?));
     let digits = v.find(|c: char| !c.is_ascii_digit()).map_or(v, |i| &v[..i]);
     digits.parse::<u64>().ok().map(|m| m.min(10_000) as u32)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn allow_keeps_whole_directives() {
+        let w = super::whole_directives;
+        assert_eq!(w("a *; b 'none'", 100), "a *; b 'none'");
+        let long = format!("fullscreen; cross-origin-isolated 'none' {}", "https://x.test ".repeat(10));
+        assert_eq!(w(&long, 40), "fullscreen", "sin la directiva que no cabe entera");
+        assert_eq!(w(&format!("cross-origin-isolated 'none' {}", "x".repeat(50)), 40), "");
+        assert_eq!(w("a; b; c", 4), "a; b");
+    }
 }

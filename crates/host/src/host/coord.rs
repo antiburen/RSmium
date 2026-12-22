@@ -43,6 +43,7 @@ impl Processes {
     pub(crate) fn page_clients_gone(&mut self, page: PageId) {
         self.idb.gone(|c| c.page == page);
         self.cache.gone(|c| c.page == page);
+        self.forget_storage(|c| c.page == page);
         self.coord.gone(|c| c.page == page);
         self.deliver_coord();
     }
@@ -51,6 +52,8 @@ impl Processes {
     pub(crate) fn host_clients_gone(&mut self, host: u32) {
         self.idb.gone(|c| c.host == host);
         self.cache.gone(|c| c.host == host);
+        // Su cola se va con el; el motor de IndexedDB deja de contarla.
+        self.idb.set_backlog(host, 0);
         self.coord.gone(|c| c.host == host);
         self.deliver_coord();
     }
@@ -91,6 +94,8 @@ mod tests {
             top_origin: Url::parse("https://blog.example/").unwrap().origin(),
             url,
             address_space: rsm_net::AddressSpace::Public,
+            isolation: Default::default(),
+            policy: Default::default(),
         };
         let k = key(&c, &net);
         assert!(k.incognito);

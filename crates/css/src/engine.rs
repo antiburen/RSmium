@@ -40,6 +40,10 @@ pub struct RestyleStats {
 
 struct ElementData {
     style: Rc<ComputedStyle>,
+    /// Con valores animados propios o heredados, el estilo sin ellos (el "base computed style"
+    /// de Blink): lo que miran las animaciones y transiciones para empezar, y sobre lo que se
+    /// resuelven sus fotogramas clave. Se calcula en la misma pasada que `style`.
+    base: Option<Rc<ComputedStyle>>,
     /// Estilo con los enlaces visitados a la vista. Solo sirve para pintar colores.
     visited: Option<Rc<ComputedStyle>>,
     pseudos: Vec<(PseudoElement, Rc<ComputedStyle>)>,
@@ -275,6 +279,8 @@ struct Pass<'a> {
     /// profundidad de su arbol (contexto de encapsulado).
     matched: Vec<(Option<PseudoElement>, u32, &'a Stylist, u8)>,
     root_font: Option<Rc<Font>>,
+    /// La de la raiz sin sus animaciones, si es otra: la que valen los `rem` del estilo base.
+    root_base_font: Option<Rc<Font>>,
     stats: RestyleStats,
     names: Names,
 }
@@ -283,6 +289,8 @@ struct Pass<'a> {
 #[derive(Clone, Default)]
 struct ParentStyles {
     style: Option<Rc<ComputedStyle>>,
+    /// Su estilo sin valores animados, si tiene alguno propio o heredado.
+    base: Option<Rc<ComputedStyle>>,
     visited: Option<Rc<ComputedStyle>>,
 }
 
@@ -542,37 +550,64 @@ impl<'a> Pass<'a> {
             own.extend(author(b.clone(), true, 1));
         }
         let container = if self.containers.is_empty() { (None, None) } else { self.container(data, node, None).map_or((None, None), |c| (c.0, c.1)) };
-        let animated = self.animated.get(&node).cloned();
+        // Con una declaracion de mas (un fotograma clave que se resuelve), sin sus valores animados.
+        let animated = if extra_block.is_some() { None } else { self.animated.get(&node).cloned() };
         let root_font = self.root_font.clone();
         let is_root = parents.style.is_none();
 
         self.match_rules(data, node, e, false);
         self.stats.rules_matched += self.matched.len();
         let applied = self.applied(None, &own);
-        let input = ElementInput {
+        let mut input = ElementInput {
             parent: parents.style.as_ref(),
             root_font: root_font.as_ref().filter(|_| !is_root),
             container,
             animated: animated.as_deref(),
             pseudo: false,
         };
-        let mut style = self.style_from(&applied, &input, false);
         // Capa superior: su posicion pasa a absoluta si no es absoluta o fija.
         let flags = self.state.state(node);
         let popover = flags.contains(StateFlags::POPOVER_OPEN) && e.attr("popover").is_some();
-        if (flags.contains(StateFlags::MODAL) || flags.contains(StateFlags::FULLSCREEN) || popover) && style.layout.display != Display::None {
-            let s = Rc::make_mut(&mut style);
-            s.top_layer = true;
-            if !matches!(s.layout.position, Position::Absolute | Position::Fixed) {
-                Rc::make_mut(&mut s.layout).position = Position::Absolute;
+        let in_layer = flags.contains(StateFlags::MODAL) || flags.contains(StateFlags::FULLSCREEN) || popover;
+        // La raiz a pantalla completa ya es el lienzo: no cambia de sitio.
+        let order = if in_layer && !is_root { self.state.top_layer_order(node).saturating_add(1) } else { 0 };
+        let lift = |style: &mut Rc<ComputedStyle>| {
+            if order > 0 && style.layout.display != Display::None {
+                let s = Rc::make_mut(style);
+                s.top_layer = order;
+                // En la capa superior no hay `contents`: hace falta una caja.
+                if s.layout.display == Display::Contents {
+                    Rc::make_mut(&mut s.layout).display = Display::Block;
+                }
+                if !matches!(s.layout.position, Position::Absolute | Position::Fixed) {
+                    Rc::make_mut(&mut s.layout).position = Position::Absolute;
+                }
             }
-        }
+        };
+        let mut style = self.style_from(&applied, &input, false);
+        lift(&mut style);
         let parent_dep = self.scratch.parent_dep;
         let mut var_refs = self.scratch.var_refs.clone();
         let own_vars = self.scratch.own_vars.clone();
         let mut declared_indep = self.scratch.declared_indep;
+        // Con animaciones, propias o de un antepasado que le llegan por herencia, tambien el
+        // estilo sin ellas, en la misma pasada.
+        let skewed = parents.base.as_ref().filter(|b| parents.style.as_ref().is_some_and(|s| parent_dep || !same_heritable(b, s)));
+        // Con la fuente de la raiz animada, los `rem` de cualquiera cambian sin las animaciones.
+        let root_base = self.root_base_font.clone().filter(|_| !is_root);
+        let base = if animated.is_some() || skewed.is_some() || root_base.is_some() {
+            input.parent = skewed.or(parents.style.as_ref());
+            input.animated = None;
+            input.root_font = root_base.as_ref().or(input.root_font);
+            let mut base = self.style_from(&applied, &input, false);
+            lift(&mut base);
+            Some(base).filter(|b| animated.is_some() || **b != *style)
+        } else {
+            None
+        };
         if is_root {
             self.root_font = Some(style.font.clone());
+            self.root_base_font = base.as_ref().filter(|b| b.font != style.font).map(|b| b.font.clone());
         }
 
         let mut pseudos = Vec::new();
@@ -592,7 +627,11 @@ impl<'a> Pass<'a> {
                 let applied = self.applied(Some(pseudo), &[]);
                 let root_font = self.root_font.clone();
                 let input = ElementInput { parent: Some(&style), root_font: root_font.as_ref(), container, animated: None, pseudo: true };
-                let ps = self.style_from(&applied, &input, false);
+                let mut ps = self.style_from(&applied, &input, false);
+                // El telon se pinta justo debajo de su elemento, en la capa superior.
+                if pseudo == PseudoElement::Backdrop {
+                    lift(&mut ps);
+                }
                 var_refs = var_refs.union(&self.scratch.var_refs);
                 if self.scratch.own_vars.is_some() {
                     var_refs = crate::custom::VarRefs::All;
@@ -628,7 +667,7 @@ impl<'a> Pass<'a> {
         } else {
             None
         };
-        ElementData { style, visited, pseudos, stamp: 0, forced: false, parent_dep, var_refs, own_vars, declared_indep }
+        ElementData { style, base, visited, pseudos, stamp: 0, forced: false, parent_dep, var_refs, own_vars, declared_indep }
     }
 }
 
@@ -691,12 +730,29 @@ fn inherit_change(a: &ComputedStyle, b: &ComputedStyle) -> Option<InheritChange>
     Some((vars, indep, pure))
 }
 
+/// Fuente de la raiz `d` sin sus animaciones, si es otra.
+fn root_base_font(d: &ElementData) -> Option<Rc<Font>> {
+    d.base.as_ref().filter(|b| b.font != d.style.font).map(|b| b.font.clone())
+}
+
+/// Lo que sus hijos heredan sin las animaciones no es lo que heredan con ellas.
+fn skewed_base(d: &ElementData) -> bool {
+    d.base.as_ref().is_some_and(|b| !same_heritable(b, &d.style))
+}
+
 /// El hijo puede tomar del padre lo que cambio sin recalcularse: no usa esas variables, no
 /// declara esas propiedades, no tiene cambios propios pendientes ni toma nada mas del padre.
 fn takes_inherited(d: &ElementData, (vars, indep, pure): &InheritChange, stamp: u32, dirty: bool) -> bool {
     let indep = *indep;
     let parent_dep = d.parent_dep && !*pure;
-    !d.var_refs.intersects(vars) && d.declared_indep & indep == 0 && (indep == 0 || d.visited.is_none()) && !parent_dep && d.stamp != stamp && !dirty
+    // Con animaciones hay que rehacer tambien el estilo base.
+    d.base.is_none()
+        && !d.var_refs.intersects(vars)
+        && d.declared_indep & indep == 0
+        && (indep == 0 || d.visited.is_none())
+        && !parent_dep
+        && d.stamp != stamp
+        && !dirty
 }
 
 impl StyleEngine {
@@ -1402,13 +1458,24 @@ impl StyleEngine {
         self.mark(node, false);
     }
 
-    /// Valores impuestos por animaciones o transiciones en curso sobre un elemento.
-    pub fn set_animated(&mut self, node: NodeId, values: Option<Rc<[PropertyValue]>>) {
+    /// Valores impuestos por animaciones o transiciones en curso sobre un elemento. Si son los
+    /// que ya tenia no hay nada que recalcular: devuelve si cambiaron.
+    pub fn set_animated(&mut self, node: NodeId, values: Option<Rc<[PropertyValue]>>) -> bool {
+        let old = self.animated.get(&node);
+        let same = match (&values, old) {
+            (Some(a), Some(b)) => Rc::ptr_eq(a, b) || **a == **b,
+            (None, None) => true,
+            _ => false,
+        };
+        if same {
+            return false;
+        }
         match values {
             Some(v) => self.animated.insert(node, v),
             None => self.animated.remove(&node),
         };
         self.mark(node, false);
+        true
     }
 
     // --- Calculo ---
@@ -1513,6 +1580,7 @@ impl StyleEngine {
             candidates: Vec::new(),
             matched: Vec::new(),
             root_font: root.and_then(|r| self.data.get(&r)).map(|d| d.style.font.clone()),
+            root_base_font: root.and_then(|r| self.data.get(&r)).and_then(root_base_font),
             stats: RestyleStats::default(),
             names: Names::get(),
         };
@@ -1624,7 +1692,7 @@ impl StyleEngine {
                 };
                 let Some(e) = doc.element(node) else { continue };
                 let parents = match doc.flat_parent(node).and_then(|p| data.get(&p)) {
-                    Some(p) => ParentStyles { style: Some(p.style.clone()), visited: p.visited.clone() },
+                    Some(p) => ParentStyles { style: Some(p.style.clone()), base: p.base.clone(), visited: p.visited.clone() },
                     None => ParentStyles::default(),
                 };
                 let mut new = pass.compute(data, node, e, &parents, None);
@@ -1634,6 +1702,11 @@ impl StyleEngine {
                 if let Some(old) = old {
                     if *old.style == *new.style {
                         new.style = old.style.clone();
+                    }
+                    if let (Some(a), Some(b)) = (&old.base, &new.base)
+                        && (Rc::ptr_eq(a, b) || **a == **b)
+                    {
+                        new.base = Some(a.clone());
                     }
                     if let (Some(a), Some(b)) = (&old.visited, &new.visited)
                         && **a == **b
@@ -1646,19 +1719,24 @@ impl StyleEngine {
                     (Some(a), Some(b)) => Rc::ptr_eq(a, b),
                     _ => false,
                 };
-                let changed = old.is_none_or(|o| !Rc::ptr_eq(&o.style, &new.style) || !same(&o.visited, &new.visited));
+                let changed = old.is_none_or(|o| !Rc::ptr_eq(&o.style, &new.style) || !same(&o.visited, &new.visited) || !same(&o.base, &new.base));
                 // Las unidades `rem` de todo el documento dependen de la fuente de la raiz.
-                let force = force || (root == Some(node) && old.is_some_and(|o| o.style.font != new.style.font));
+                let base_font = |d: &ElementData| d.base.as_ref().unwrap_or(&d.style).font.clone();
+                let force = force || (root == Some(node) && old.is_some_and(|o| o.style.font != new.style.font || base_font(o) != base_font(&new)));
                 new.forced = force;
                 let was_shown = old.is_some_and(|o| o.style.layout.display != Display::None);
                 let shown = new.style.layout.display != Display::None;
                 // Si de lo que pueden tomar los hijos no cambio nada, solo se recalculan los
                 // que dependen de algo mas (un `inherit` de una propiedad no heredada).
-                let heritable = old.is_some_and(|o| same_heritable(&o.style, &new.style) && same(&o.visited, &new.visited));
+                let heritable = old.is_some_and(|o| {
+                    same_heritable(&o.style, &new.style)
+                        && same(&o.visited, &new.visited)
+                        && same_heritable(o.base.as_ref().unwrap_or(&o.style), new.base.as_ref().unwrap_or(&new.style))
+                });
                 // Solo cambiaron las variables que se heredan: cuales.
                 // Si solo cambiaron variables o propiedades independientes, cuales.
                 let inherited = match old {
-                    Some(o) if !heritable && same(&o.visited, &new.visited) => inherit_change(&o.style, &new.style),
+                    Some(o) if !heritable && same(&o.visited, &new.visited) && !skewed_base(o) && !skewed_base(&new) => inherit_change(&o.style, &new.style),
                     _ => None,
                 }
                 .filter(|c| !c.0.is_empty() || c.1 != 0);
@@ -1767,6 +1845,11 @@ impl StyleEngine {
         self.data.get(&node).map(|d| d.style.clone())
     }
 
+    /// Como [`StyleEngine::style`], sin los valores de animaciones y transiciones en curso.
+    pub fn base_style(&self, node: NodeId) -> Option<Rc<ComputedStyle>> {
+        self.data.get(&node).map(|d| d.base.as_ref().unwrap_or(&d.style).clone())
+    }
+
     /// Estilo de un pseudoelemento. `::before` y `::after` solo existen si generan contenido;
     /// `::marker` siempre que el elemento sea un elemento de lista.
     pub fn pseudo_style(&self, node: NodeId, pseudo: PseudoElement) -> Option<Rc<ComputedStyle>> {
@@ -1867,18 +1950,29 @@ impl StyleEngine {
             scratch: Scratch::default(),
             candidates: Vec::new(),
             matched: Vec::new(),
-            root_font: root.and_then(|r| self.data.get(&r)).map(|d| d.style.font.clone()),
+            root_font: root.and_then(|r| self.data.get(&r)).map(|d| match extra {
+                Some(_) => d.base.as_ref().unwrap_or(&d.style).font.clone(),
+                None => d.style.font.clone(),
+            }),
+            root_base_font: root.filter(|_| extra.is_none()).and_then(|r| self.data.get(&r)).and_then(root_base_font),
             stats: RestyleStats::default(),
             names: Names::get(),
         };
         let top = *chain.last()?;
-        let mut parents = ParentStyles { style: doc.flat_parent(top).and_then(|p| self.data.get(&p)).map(|d| d.style.clone()), visited: None };
+        // Una declaracion de mas (un fotograma clave) se resuelve sin animaciones, tampoco las
+        // heredadas.
+        let mut parents = match doc.flat_parent(top).and_then(|p| self.data.get(&p)) {
+            Some(d) if extra.is_some() => ParentStyles { style: Some(d.base.as_ref().unwrap_or(&d.style).clone()), ..ParentStyles::default() },
+            Some(d) => ParentStyles { style: Some(d.style.clone()), base: d.base.clone(), visited: None },
+            None => ParentStyles::default(),
+        };
         let mut result = None;
         for n in chain.into_iter().rev() {
             let e = doc.element(n)?;
             let block = extra.filter(|_| n == node);
             let d = pass.compute(&self.data, n, e, &parents, block);
             parents.style = Some(d.style.clone());
+            parents.base = d.base;
             result = Some(d.style);
         }
         for cx in [&pass.cx, &pass.cx_visited] {

@@ -383,3 +383,96 @@ fn incognito_leaves_no_site_settings_on_disk() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Un dialogo recien aparecido no se contesta: ni con clic, ni con Escape o Intro, ni con la tecla
+/// que se venia manteniendo pulsada. Ni el siguiente, aunque sea como el que se acaba de cerrar.
+#[test]
+fn a_page_dialog_just_shown_ignores_keys_and_clicks() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let port = server("<!doctype html><title>listo</title>".to_string());
+    let dir = std::env::temp_dir().join(format!("rsmium-dialogo-pagina-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // `informe` anota si el dialogo sigue abierto.
+    let script = format!(
+        "navegar http://127.0.0.1:{port}/\nesperar_carga\nesperar_titulo listo 120\nreloj 0\njs setTimeout(() => alert('uno'))\nesperar_dialogo\n\
+         tecla escape\ntecla enter\nclic_pregunta permitir\nreloj 499\ntecla enter\nclic_pregunta permitir\nreloj 1\ntecla enter repetida\n\
+         tecla escape repetida\ninforme informe.txt\ntecla enter\ninforme informe.txt\n\
+         js setTimeout(() => confirm('dos'))\nesperar_dialogo\ntecla enter\nclic_pregunta bloquear\ninforme informe.txt\nreloj 500\nclic_pregunta bloquear\ninforme informe.txt\nsalir\n"
+    );
+    let (_, log) = run_in(&dir, &script);
+    let report = std::fs::read_to_string(dir.join("informe.txt")).unwrap_or_default();
+    let open: Vec<bool> = report.lines().filter(|l| l.starts_with("pestana 0:")).map(|l| l.contains("dialogo=true")).collect();
+    assert_eq!(open, [true, false, true, false], "{report} {log}");
+    assert!(!log.contains("no aparecio") && !log.contains("no hay pregunta"), "{log}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Como Chrome: cerrar tres veces la pregunta sin contestarla bloquea el origen; las siguientes
+/// peticiones se deniegan sin preguntar, tambien en otro documento.
+#[test]
+fn closing_a_question_three_times_blocks_the_origin() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let a = server(ASKING.to_string());
+    let ask = "js pedir()\nesperar_permiso 120\nreloj 500\ntecla alt+shift+a\ntecla escape\nesperar_titulo respuesta 120\ntitulo titulos.txt\njs document.title = 'otra'\nesperar_titulo otra 120\n";
+    let script = format!(
+        "reloj 0\nnavegar http://127.0.0.1:{a}/1\nesperar_carga\nesperar_titulo listo/1 120\n{ask}{ask}{ask}\
+         js pedir()\nesperar_titulo respuesta 120\ntitulo titulos.txt\n\
+         navegar http://127.0.0.1:{a}/2\nesperar_carga\nesperar_titulo listo/2 120\ntitulo titulos.txt\nsalir\n"
+    );
+    let (titles, log) = run("embargo", &script);
+    let dismissed = "respuesta default default prompt";
+    let expected = [dismissed, dismissed, dismissed, "respuesta denied denied denied", "listo/2 denied denied"];
+    assert_eq!(titles, expected.map(String::from).to_vec(), "registro: {log}");
+}
+
+/// El globo con el enlace bajo el raton no sigue puesto en la pagina de error a la que lleva.
+#[test]
+fn an_error_page_shows_no_link_from_the_page_before() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    // El puerto 1 no tiene quien escuche.
+    let port = server("<!doctype html><title>listo</title><a href='http://127.0.0.1:1/' style='position:fixed;inset:0'>x</a>".to_string());
+    let dir = std::env::temp_dir().join(format!("rsmium-globo-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = format!(
+        "navegar http://127.0.0.1:{port}/\nesperar_carga\nesperar_titulo listo 120\nmover 450 300\nesperar_enlace 120\ninforme informe.txt\n\
+         clic 450 300\nesperar_titulo 127.0.0.1 120\ninforme informe.txt\nsalir\n"
+    );
+    let (_, log) = run_in(&dir, &script);
+    let report = std::fs::read_to_string(dir.join("informe.txt")).unwrap_or_default();
+    let link: Vec<bool> = report.lines().filter(|l| l.starts_with("pestana 0:")).map(|l| l.contains("enlace=Some")).collect();
+    assert_eq!(link, [true, false], "{report} {log}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Las preguntas se contestan con el teclado: Alt+Mayus+A o Tab desde el omnibox llevan a sus
+/// botones, Intro o Espacio contestan y Escape la cierra sin decidir (la pagina puede volver a
+/// pedir). Con el mismo plazo que el raton, y Escape sin el foco en la pregunta no la toca.
+#[test]
+fn a_question_is_answered_with_the_keyboard() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let (a, b) = (server(ASKING.to_string()), server(ASKING.to_string()));
+    let script = format!(
+        "reloj 0\nnavegar http://127.0.0.1:{a}/1\nesperar_carga\nesperar_titulo listo/1 120\njs pedir()\nesperar_permiso 120\nreloj 0\n\
+         tecla alt+shift+a\ntecla tab\ntecla enter\nreloj 500\ntecla enter repetida\ntecla space\n\
+         esperar_titulo respuesta 120\ntitulo titulos.txt\n\
+         navegar http://127.0.0.1:{b}/2\nesperar_carga\nesperar_titulo listo/2 120\njs pedir()\nesperar_permiso 120\nreloj 0\n\
+         tecla ctrl+l\ntecla tab\ntecla shift+tab\ntecla tab\ntecla escape\nreloj 500\ntecla escape\n\
+         esperar_titulo respuesta 120\ntitulo titulos.txt\n\
+         js document.title = 'otra'\nesperar_titulo otra 120\njs pedir()\nesperar_permiso 120\nreloj 500\ntecla escape\ntecla alt+shift+a\nreloj 0\ntecla enter\n\
+         esperar_titulo respuesta 120\ntitulo titulos.txt\nsalir\n"
+    );
+    let (titles, log) = run("teclado", &script);
+    let expected = ["respuesta granted granted granted", "respuesta default default prompt", "respuesta denied denied denied"];
+    assert_eq!(titles, expected.map(String::from).to_vec(), "registro: {log}");
+    assert!(!log.contains("no llego"), "{log}");
+}

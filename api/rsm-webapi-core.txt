@@ -67,6 +67,8 @@ EventData:: fn num(&self, k: &str) -> f64
 EventData:: fn set_num(&mut self, k: &'static str, v: f64)
 EventData:: fn set_str(&mut self, k: &'static str, v: Option<Rc<str>>)
 EventData:: fn str(&self, k: &str) -> Option<Rc<str>>
+FullscreenState:: fn contains(&self, n: NodeId) -> bool
+FullscreenState:: fn has_events(&self) -> bool
 HeadersData:: fn append(&mut self, name: &str, value: &str) -> Result<(), &'static str>
 HeadersData:: fn get(&self, name: &str) -> Option<String>
 HeadersData:: fn set(&mut self, name: &str, value: &str) -> Result<(), &'static str>
@@ -105,7 +107,7 @@ areas: Areas.uadata_register: Register
 areas: Areas.wasm_register: Register
 areas: Areas.webgl_context: fn(&Cx, &mut Runtime, Option<NodeId>, Value, Value, Value, Value, bool) -> HostResult
 areas: Areas.webgl_register: Register
-areas: Areas.webgl_snapshot: fn(&Cx, &mut Runtime, Value) -> Res<Option<crate::Bitmap>>, pub webgl_is_global: fn(&str) -> bool, pub lazy_is_global: fn(&str) -> bool, pub lazy_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub cache_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub cache_relay: fn(&Cx, u32, Vec<u8>), pub cache_relay_gone: fn(&Cx, u32), pub media_element: fn(Cls) -> Cls, pub media_video: fn(Cls) -> Cls, pub media_track_element: fn(Cls) -> Cls, pub media_audio_ctor: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult, pub is_media_source: fn(&ObjData) -> bool, pub cites_node: fn(&ObjData, &dyn Fn(&NodeId) -> bool) -> bool, pub worker_main: fn(crate::worker::Init), pub crypto_key_of: fn(&Cx, &Runtime, Value) -> Option<Arc<rsm_crypto::Key>>, pub crypto_wrap_key: fn(&Cx, &mut Runtime, Arc<rsm_crypto::Key>) -> Res<Value>, pub perf_register: Register, pub perf_register_observers: Register, pub perf_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub perf_request: fn(&Cx, &mut Runtime, crate::host::RequestId, &str, &'static str) -> Res<()>, pub csp_violation: fn(&Cx, &mut Runtime, &str, &str, &str, &str, bool) -> Res<()>, pub fonts_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub audio_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>,
+areas: Areas.webgl_snapshot: fn(&Cx, &mut Runtime, Value) -> Res<Option<crate::Bitmap>>, pub webgl_is_global: fn(&str) -> bool, pub lazy_is_global: fn(&str) -> bool, pub lazy_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub cache_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub cache_relay: fn(&Cx, u32, Vec<u8>), pub cache_relay_gone: fn(&Cx, u32), pub media_element: fn(Cls) -> Cls, pub media_video: fn(Cls) -> Cls, pub media_track_element: fn(Cls) -> Cls, pub media_audio_ctor: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult, pub is_media_source: fn(&ObjData) -> bool, pub cites_node: fn(&ObjData, &dyn Fn(&NodeId) -> bool) -> bool, pub worker_main: fn(crate::worker::Init), pub crypto_key_of: fn(&Cx, &Runtime, Value) -> Option<Arc<rsm_crypto::Key>>, pub crypto_wrap_key: fn(&Cx, &mut Runtime, Arc<rsm_crypto::Key>) -> Res<Value>, pub perf_register: Register, pub perf_register_observers: Register, pub perf_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub perf_request: fn(&Cx, &mut Runtime, crate::host::RequestId, &str, &'static str) -> Res<()>, pub csp_violation: fn(&Cx, &mut Runtime, &str, &str, &str, &str, bool) -> Res<()>, pub cssom_register: Register, pub cssom_install: fn(&mut Runtime) -> Result<(), rsm_js::JsError>, pub style_mixin: fn(Cls) -> Cls, pub sheet_owner_mixin: fn(Cls) -> Cls, pub style_sheets: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult, pub computed_style: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult, pub sheet_id: fn(&Cx, &Runtime, Value) -> Option<u64>, pub constructed_sheet: fn(&ObjData) -> Option<u64>, pub fonts_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub audio_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>,
 areas: IdbState.out: RefCell<Vec<u8>>, pub stream: RefCell<Stream>, pub inbox: RefCell<VecDeque<Item>>, pub queued: Cell<bool>, pub woken: Cell<bool>, pub cleanup: Cell<bool>, pub installed: Cell<bool>, pub busy: Cell<bool>, pub activity: Cell<bool>, pub broken: Cell<bool>,
 areas: Pending.next: u32
 areas: Pending.playing: HashMap<NodeId, Rooted>
@@ -216,15 +218,6 @@ csp: fn check_sample(cx: &Cx, directive: &'static str, blocked: &str, sample: &s
 csp: fn report_raw(cx: &Cx, directive: String, blocked: String, original: String, report_only: bool)
 csp: use rsm_webapi_host::csp::{CONNECT, SCRIPT}
 csp: use rsm_webapi_host::csp::{Disposition, Kind, Policy}
-cssom: SheetData.href: Option<String>
-cssom: SheetData.id: u64
-cssom: SheetData.media: String
-cssom: SheetData.title: Option<String>
-cssom: StyleData::Computed { node: NodeId, pseudo: Option<String> }
-cssom: StyleData::Inline(NodeId)
-cssom: StyleData::Rule { sheet: u64, path: Vec<usize> }
-cssom: enum StyleData
-cssom: struct SheetData
 custom: Arg::Node(NodeId)
 custom: Arg::Null
 custom: Arg::Str(String)
@@ -315,6 +308,7 @@ data: UrlData.url: Url
 data: enum FdValue
 data: fn blob_of(cx: &Cx, rt: &Runtime, v: Value) -> Option<BlobData>
 data: fn new_blob(cx: &Cx, rt: &mut Runtime, b: BlobData) -> HostResult
+data: fn reject_shared(cx: &Cx, rt: &mut Runtime, v: Value, what: &str) -> Res<()>
 data: fn resolve_blob_url(cx: &Cx, url: &str) -> Option<(String, Rc<[u8]>)>
 data: struct BlobData
 data: struct CodecData
@@ -374,6 +368,7 @@ eventloop: fn run_frames(cx: &Cx, rt: &mut Runtime, now: f64) -> Res<()>
 eventloop: fn run_idle(cx: &Cx, rt: &mut Runtime, deadline: f64) -> Res<()>
 eventloop: fn settle_decodes(cx: &Cx, rt: &mut Runtime, node: NodeId, ok: bool)
 eventloop: fn structured_clone(cx: &Cx, rt: &mut Runtime, v: Value, transfer: Value) -> HostResult
+eventloop: fn structured_clone_for_storage(cx: &Cx, rt: &mut Runtime, v: Value) -> HostResult
 eventloop: fn take_task(cx: &Cx, now: f64) -> Option<TaskFn>
 eventloop: struct AbortData
 eventloop: struct LoopState
@@ -437,6 +432,11 @@ frames: FrameState.remotes: Vec<(WindowRef, rsm_js::Rooted)>
 frames: fn frame_key(n: NodeId) -> u32
 frames: fn receive(cx: &Cx, rt: &mut Runtime, source: WindowRef, origin: &str, items: Option<Vec<crate::worker::Item>>) -> Res<()>
 frames: struct FrameState
+fullscreen: fn frame_element(cx: &Cx, rt: &mut Runtime, n: NodeId, on: bool) -> Res<()>
+fullscreen: fn from_controls(cx: &Cx, rt: &mut Runtime, n: NodeId) -> Res<()>
+fullscreen: fn reply(cx: &Cx, rt: &mut Runtime, id: u32, on: bool) -> Res<()>
+fullscreen: fn run_events(cx: &Cx, rt: &mut Runtime) -> Res<()>
+fullscreen: struct FullscreenState
 global: WindowOptions.base_url: Option<String>
 global: WindowOptions.budget: crate::PageBudget
 global: WindowOptions.budget_clock: Option<rsm_js::BudgetClock>
@@ -444,11 +444,13 @@ global: WindowOptions.canvas_noise: bool
 global: WindowOptions.charset: String
 global: WindowOptions.content_type: String
 global: WindowOptions.cookies_allowed: bool
+global: WindowOptions.cross_origin_isolated: bool
 global: WindowOptions.csp: Vec<String>
 global: WindowOptions.frame_depth: u8
 global: WindowOptions.frame_name: String
 global: WindowOptions.languages: Vec<String>
 global: WindowOptions.limits: Limits
+global: WindowOptions.navigation: crate::host::NavigationTiming
 global: WindowOptions.origin: Option<String>
 global: WindowOptions.pdf_viewer: bool
 global: WindowOptions.referrer: String
@@ -470,6 +472,7 @@ impl Drop for ExitGuard
 impl Drop for Surface
 impl EventData
 impl From<FetchRequest> for NetRequest
+impl FullscreenState
 impl HeadersData
 impl Host for WorkerHost
 impl Item
@@ -512,6 +515,7 @@ input: enum TrustedEvent
 input: fn dispatch_trusted(cx: &Cx, rt: &mut Runtime, target: Option<NodeId>, ev: &TrustedEvent) -> Res<bool>
 input: struct Modifiers
 input: struct MouseData
+limits: const ISOLATED_TIMER_RESOLUTION_MS: f64
 limits: const MAX_BLOB_BYTES: usize
 limits: const MAX_CACHED_SELECTORS: usize
 limits: const MAX_CACHED_SELECTOR_BYTES: usize
@@ -551,7 +555,6 @@ mod canvas_style
 mod classes
 mod collections
 mod csp
-mod cssom
 mod custom
 mod cx
 mod data
@@ -566,6 +569,7 @@ mod extras
 mod focus
 mod forms
 mod frames
+mod fullscreen
 mod geometry
 mod global
 mod input
@@ -642,6 +646,7 @@ net: Guard::Request
 net: Guard::Response
 net: HeadersData.guard: Guard
 net: HeadersData.list: Vec<(String, String)>
+net: Inflight.boxed: bool
 net: Inflight.clones: Vec<Rooted>
 net: Inflight.promise: Option<Rooted>
 net: Inflight.response: Option<Rooted>
@@ -688,18 +693,22 @@ net: XhrData.sync: bool
 net: XhrData.timeout: u32
 net: XhrData.url: String
 net: XhrData.with_credentials: bool
+net: const SLOT_MARKS: &str
 net: enum Body
 net: enum Guard
+net: fn fetch_boxed(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult
 net: fn on_blocked(cx: &Cx, rt: &mut Runtime, id: RequestId, blocked: &str) -> Res<()>
 net: fn on_data(cx: &Cx, rt: &mut Runtime, id: RequestId, bytes: &[u8]) -> Res<()>
 net: fn on_finished(cx: &Cx, rt: &mut Runtime, id: RequestId, ok: bool) -> Res<()>
 net: fn on_response(cx: &Cx, rt: &mut Runtime, id: RequestId, head: &ResponseHead) -> Res<()>
+net: fn read_boxed(cx: &Cx, rt: &mut Runtime, resp: Value) -> HostResult
 net: struct HeadersData
 net: struct Inflight
 net: struct NetState
 net: struct RequestData
 net: struct ResponseData
 net: struct XhrData
+node: fn this_node(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Res<NodeId>
 obj: AttrData.local: Atom
 obj: AttrData.namespace: Option<Atom>
 obj: AttrData.owner: Option<NodeId>
@@ -763,9 +772,7 @@ obj: ObjData::Remote(crate::host::WindowRef)
 obj: ObjData::Request(Box<crate::net::RequestData>)
 obj: ObjData::Response(Box<crate::net::ResponseData>)
 obj: ObjData::Selection
-obj: ObjData::Sheet(Box<crate::cssom::SheetData>)
 obj: ObjData::Storage(crate::host::StorageKind)
-obj: ObjData::Style(Box<crate::cssom::StyleData>)
 obj: ObjData::TextCodec(Box<crate::data::CodecData>)
 obj: ObjData::TokenList { el: NodeId, attr: &'static str }
 obj: ObjData::Url(Box<crate::data::UrlData>)
@@ -804,10 +811,12 @@ page: PageState.console_group: u32
 page: PageState.console_timers: std::collections::HashMap<String, f64>
 page: PageState.content_type: String
 page: PageState.cookies_allowed: bool
+page: PageState.cross_origin_isolated: bool
 page: PageState.ev: crate::eventloop::LoopState
 page: PageState.focus_visible: bool
 page: PageState.focused: Option<NodeId>
 page: PageState.frame: crate::frames::FrameState
+page: PageState.fullscreen: crate::fullscreen::FullscreenState
 page: PageState.has_been_active: bool
 page: PageState.hidden: bool
 page: PageState.history_len: u32
@@ -815,9 +824,11 @@ page: PageState.history_pos: u32
 page: PageState.languages: Vec<String>
 page: PageState.last_activation: Option<std::time::Instant>
 page: PageState.last_modified: String
+page: PageState.leaving: Option<&'static str>
 page: PageState.media: crate::areas::Pending
 page: PageState.media_sources: std::collections::HashMap<String, rsm_js::Rooted>
 page: PageState.mo: crate::mutation::MoState
+page: PageState.navigation: crate::host::NavigationTiming
 page: PageState.net: crate::net::NetState
 page: PageState.pdf_viewer: bool
 page: PageState.popovers: Vec<NodeId>
@@ -832,6 +843,7 @@ page: PageState.user_activation: bool
 page: PageState.window_name: String
 page: PageState.ws: crate::websocket::WsState
 page: const ACTIVATION_EXPIRY: std::time::Duration
+page: fn base_url(cx: &Cx) -> Url
 page: fn secure_context(cx: &Cx) -> bool
 page: struct PageState
 range: RangeData.end: (NodeId, u32)
@@ -884,8 +896,12 @@ scripts: fn try_finish_defer(cx: &Cx, rt: &mut Runtime) -> Res<()>
 scripts: fn wasm_allowed(cx: &Cx) -> bool
 scripts: struct Pending
 scripts: struct ScriptState
+shadow: const CONSTRUCTED: u64
 shadow: const MAX_ADOPTED: usize
 shadow: const MAX_CONSTRUCTED_SHEETS: usize
+shadow: fn add_constructed_sheet(cx: &Cx, rt: &mut Runtime, sheet: rsm_css::StyleSheet) -> Res<u64>
+shadow: fn modify_style_sheet(cx: &Cx, id: u64, f: &mut dyn FnMut(&mut rsm_css::StyleSheet)) -> bool
+shadow: fn style_sheet(cx: &Cx, id: u64) -> Option<Rc<rsm_css::StyleSheet>>
 shadow: struct ShadowState
 state: fn element_state(cx: &Cx, node: NodeId) -> StateFlags
 traversal: WalkerData.active: bool
@@ -930,6 +946,7 @@ window_api: const USER_AGENT: &str
 window_api: const WINDOW_CHROME_DEFAULT: bool
 window_api: fn approximated_device_memory(physical_mb: u64) -> f64
 window_api: fn base64_encode(bytes: &[u8]) -> String
+window_api: fn clamp_time(ms: f64, res: f64) -> f64
 window_api: fn coarse(ms: f64) -> f64
 window_api: fn coarse_now(cx: &Cx) -> f64
 window_api: fn evaluate_media(cx: &Cx, rt: &mut Runtime) -> Res<()>
@@ -966,8 +983,9 @@ worker: ExitGuard.pending: Arc<AtomicUsize>
 worker: ExitGuard.services: Arc<dyn ThreadServices>
 worker: ExitGuard.up: Sender<(u32, Up)>
 worker: HostItem::Blob { bytes: Vec<u8>, ty: String, file: Option<(String, f64)> }
-worker: HostItem::Port { id: u64, peer: u64, pending: Vec<Vec<Item>> }, ImageData { width: u32, height: u32, rgba: Vec<u8> }, Bitmap { image: Option<crate::canvas_api::Bitmap>, clean: bool }, Offscreen { backend: Option<Box<dyn crate::canvas_api::CanvasBackend>>, width: u32, height: u32, clean: bool, placeholder: Option<Arc<crate::canvas::Placeholder>> }, CryptoKey(Arc<rsm_crypto::Key>),
+worker: HostItem::Port { id: u64, peer: u64, pending: Vec<Vec<Item>> }, ImageData { width: u32, height: u32, rgba: Vec<u8> }, Bitmap { image: Option<crate::canvas_api::Bitmap>, clean: bool }, Offscreen { backend: Option<Box<dyn crate::canvas_api::CanvasBackend>>, width: u32, height: u32, clean: bool, placeholder: Option<Arc<crate::canvas::Placeholder>> }, CryptoKey(Arc<rsm_crypto::Key>), SharedBuffer(Arc<rsm_shmem::SharedMemory>), Wasm(WasmShared),
 worker: Init.credentials: String
+worker: Init.cross_origin_isolated: bool
 worker: Init.csp: Vec<crate::csp::Policy>
 worker: Init.id: u32
 worker: Init.languages: Vec<String>
@@ -1001,6 +1019,9 @@ worker: Up::WsAbort(u64)
 worker: Up::WsClose(u64, Option<u16>, String)
 worker: Up::WsOpen(u64, crate::host::WsOpen)
 worker: Up::WsSend(u64, crate::host::WsData)
+worker: WasmClone.export: fn(&Cx, &mut Runtime, Value) -> Res<Option<WasmShared>>, pub import: fn(&Cx, &mut Runtime, WasmShared) -> Res<Value>,
+worker: WasmShared.isolated_only: bool
+worker: WasmShared.object: Arc<dyn std::any::Any + Send + Sync>
 worker: WorkerHost.child: Rc<Child>
 worker: WorkerHost.start: Instant
 worker: const MAX_MESSAGE_BYTES: usize
@@ -1010,7 +1031,6 @@ worker: const MAX_WORKERS: usize
 worker: const WORKERS_TOTAL_HEAP_BYTES: usize
 worker: const WORKER_HEAP_BYTES: usize
 worker: const WORKER_STACK_BYTES: usize
-worker: const WORKER_TASK_TIME: Duration
 worker: enum Down
 worker: enum HostItem
 worker: enum Item
@@ -1038,6 +1058,7 @@ worker: fn route_head(cx: &Cx, id: RequestId, head: &ResponseHead) -> bool
 worker: fn route_timing(cx: &Cx, id: RequestId, t: &crate::host::ResourceTiming) -> bool
 worker: fn route_ws(cx: &Cx, id: crate::host::WsId, n: &crate::host::WsNotice) -> bool
 worker: fn serialize(cx: &Cx, rt: &mut Runtime, v: Value, transfer: Value) -> Res<Vec<Item>>
+worker: fn set_wasm_clone(h: WasmClone)
 worker: fn setup_scope(cx: &Cx, rt: &mut Runtime, before: &[String], link: Rc<Child>) -> Res<()>
 worker: fn thread_services(cx: &Cx) -> Option<Arc<dyn ThreadServices>>
 worker: struct Budget
@@ -1047,5 +1068,7 @@ worker: struct Init
 worker: struct NetRequest
 worker: struct PageBudget
 worker: struct Shared
+worker: struct WasmClone
+worker: struct WasmShared
 worker: struct WorkerHost
 worker: struct Workers

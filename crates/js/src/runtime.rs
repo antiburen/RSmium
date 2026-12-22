@@ -125,6 +125,8 @@ pub(crate) enum P {
     WeakSet,
     WeakRef,
     ArrayBuffer,
+    SharedArrayBuffer,
+    SharedArrayBufferCtor,
     DataView,
     TypedArray,
     TypedArrayCtor,
@@ -166,6 +168,9 @@ pub(crate) enum P {
     FinRegistry,
     /// El constructor `Error` (de el se lee `Error.stackTraceLimit`).
     ErrorCtor,
+    /// %IteratorHelperPrototype% y %WrapForValidIteratorPrototype%.
+    IteratorHelper,
+    WrapIterator,
     Count,
 }
 
@@ -322,6 +327,8 @@ pub struct Runtime {
     pub(crate) frames: Vec<Frame>,
     /// Datos de funcion de los marcos llamantes que `run_fast` ha entrado (ver alli).
     pub(crate) callers: Vec<Rc<FuncData>>,
+    /// Funciones de la biblioteca sin terminar, de fuera adentro: las lineas nativas de la pila.
+    pub(crate) natives: Vec<NativeAt>,
     /// Raices temporales: valores en uso por codigo nativo.
     pub(crate) tmp: Vec<Value>,
     /// Objetivos de `WeakRef` creados o leidos en el trabajo en curso (KeepDuringJob): raices
@@ -418,6 +425,12 @@ pub struct Runtime {
     pub(crate) detached: Vec<u16>,
     /// Generacion de cada hueco de `realms` (ver `RealmId`).
     pub(crate) realm_gens: Vec<u16>,
+
+    // ---- SharedArrayBuffer y Atomics ----
+    /// Si este hilo puede bloquearse en `Atomics.wait` (no el principal de una pagina).
+    pub(crate) can_block: bool,
+    /// Presupuesto (de todo el proceso) al que se cobran los `SharedArrayBuffer`.
+    pub(crate) shared_budget: Option<Arc<dyn rsm_shmem::Budget>>,
 }
 
 pub(crate) const TICKS: u32 = 2048;
@@ -451,6 +464,7 @@ impl Runtime {
             stack: Vec::new(),
             frames: Vec::new(),
             callers: Vec::new(),
+            natives: Vec::new(),
             tmp: Vec::new(),
             kept: Vec::new(),
             prof: None,
@@ -509,6 +523,9 @@ impl Runtime {
             realms: vec![RealmSlot::Active],
             detached: Vec::new(),
             realm_gens: vec![0],
+
+            can_block: true,
+            shared_budget: None,
         };
         crate::builtins::init(&mut rt);
         rt.tmp.clear();
@@ -1227,12 +1244,38 @@ impl Runtime {
     /// Como [`Self::trace`], sin las `skip` lineas de arriba y con `limit` como mucho. Como V8:
     /// `new F` para constructores y sin nombre (`at fuente:l:c`) para el codigo de nivel
     /// superior y las funciones anonimas.
+    /// Las funciones de la biblioteca en curso salen como `at Array.map (<anonymous>)` encima del
+    /// marco que las llamo; `skip` cuenta marcos del script (con las nativas que tengan encima).
     pub(crate) fn trace_from(&mut self, skip: usize, limit: usize) -> String {
         let mut out = String::new();
         let n = self.frames.len();
-        for i in (0..n).rev().skip(skip).take(limit) {
+        let natives: Vec<NativeAt> = self.natives.iter().filter(|a| a.f != u32::MAX).copied().collect();
+        let mut k = natives.len();
+        let mut lines = 0;
+        for i in (0..n).rev() {
+            // Las nativas que llamo este marco, de la mas reciente a la mas antigua.
+            while k > 0 && natives[k - 1].depth as usize > i {
+                k -= 1;
+                // Si otra nativa visible la llamo sin script por medio y es un metodo de protocolo
+                // (`String.replace` delega en `[Symbol.replace]`) no sale, como en V8.
+                let delegated = k > 0
+                    && natives[k - 1].depth == natives[k].depth
+                    && self.data_name(ObjId(natives[k].f)).is_some_and(|name| name.starts_with("[Symbol."))
+                    && self.native_line(natives[k - 1]).is_some();
+                if let Some(l) = self.native_line(natives[k]).filter(|_| !delegated && n - i > skip && lines < limit) {
+                    out.push_str(&l);
+                    lines += 1;
+                }
+            }
+            if n - i <= skip {
+                continue;
+            }
+            if lines >= limit {
+                break;
+            }
             let (func, pc, flags, this) = (self.frames[i].func, self.frames[i].pc, self.frames[i].flags, self.frames[i].this);
             let Some(code) = self.heap.func(func).map(|d| d.code.clone()) else { continue };
+            lines += 1;
             let src = &code.consts.source;
             let pos = crate::bytecode::find_pos(&code.pos, pc.saturating_sub(1));
             let (l, c) = src.line_col(pos.max(code.src.0));
@@ -1241,12 +1284,96 @@ impl Runtime {
                 out.push_str(&format!("    at {}:{l}:{c}\n", src.name));
             } else if flags & F_CONSTRUCT != 0 {
                 out.push_str(&format!("    at new {name} ({}:{l}:{c})\n", src.name));
+            } else if let Some(acc) = self.data_name(func).filter(|n| (n.starts_with("get ") || n.starts_with("set ")) && n[4..] == name) {
+                // Los accesores, como V8: `at get x`, sin el tipo del receptor.
+                out.push_str(&format!("    at {acc} ({}:{l}:{c})\n", src.name));
             } else {
                 let ty = self.receiver_type(this).map(|t| t + ".").unwrap_or_default();
-                out.push_str(&format!("    at {ty}{name} ({}:{l}:{c})\n", src.name));
+                let alias = self.method_alias(this, func, &name).map(|k| format!(" [as {k}]")).unwrap_or_default();
+                out.push_str(&format!("    at {ty}{name}{alias} ({}:{l}:{c})\n", src.name));
             }
         }
         out
+    }
+    /// Clave con la que se llamo a un metodo si no es su nombre, como el `[as toString]` de V8:
+    /// la propiedad de datos del receptor (o de sus prototipos) que guarda la funcion, si la que
+    /// tiene su nombre no la guarda. Sin ejecutar codigo.
+    fn method_alias(&mut self, this: Value, func: ObjId, name: &str) -> Option<String> {
+        let o = this.as_obj()?;
+        if o == self.global || matches!(self.heap.obj(o).kind, Kind::Proxy(..)) {
+            return None;
+        }
+        let f = Value::obj(func);
+        let own = self.key(name);
+        let mut found = None;
+        let mut cur = Some(o);
+        for _ in 0..32 {
+            let Some(p) = cur else { break };
+            if matches!(self.heap.obj(p).kind, Kind::Proxy(..)) {
+                break;
+            }
+            if self.own_data(p, own) == Some(f) {
+                return None;
+            }
+            if found.is_none() {
+                let keys = self.heap.own_shape_keys(p);
+                if keys.len() <= 256 {
+                    found = keys.into_iter().map(|(k, _)| k).find(|&k| matches!(k, PropKey::Str(_)) && self.own_data(p, k) == Some(f));
+                }
+            }
+            cur = self.heap.obj(p).proto.as_obj();
+        }
+        match found? {
+            PropKey::Str(s) => self.heap.str_flat(s).map(|s| s.to_string()),
+            _ => None,
+        }
+    }
+    /// Linea de una funcion de la biblioteca, como V8: `at Array.map (<anonymous>)`, `at new Map
+    /// (<anonymous>)`, `at JSON.parse (<anonymous>)`. Las que solo pasan la llamada (`call`,
+    /// `apply`, `Reflect.apply`...) no salen, como en V8.
+    fn native_line(&mut self, at: NativeAt) -> Option<String> {
+        let f = ObjId(at.f);
+        if !self.heap.objs.is_live(at.f) {
+            return None;
+        }
+        let name = self.data_name(f).unwrap_or_default();
+        if at.ctor {
+            return Some(format!("    at new {} (<anonymous>)\n", if name.is_empty() { "<anonymous>" } else { &name }));
+        }
+        let this = at.this;
+        let callable_this = this.as_obj().is_some_and(|o| self.heap.obj(o).flags & oflags::CALLABLE != 0);
+        let ty = match this.v() {
+            V::Str(_) => Some("String".to_string()),
+            V::Num(_) => Some("Number".to_string()),
+            V::Bool(_) => Some("Boolean".to_string()),
+            V::Sym(_) => Some("Symbol".to_string()),
+            V::Big(_) => Some("BigInt".to_string()),
+            // Un generador lleva el nombre de su funcion: `at g.next`.
+            V::Obj(o) if matches!(self.heap.obj(o).kind, Kind::Gen(_)) => {
+                let Kind::Gen(g) = &self.heap.obj(o).kind else { return None };
+                let (func, kind) = (g.func, g.kind);
+                let anon = if kind == CoKind::AsyncGen { "AsyncGenerator" } else { "Generator" };
+                Some(self.data_name(func).filter(|n| !n.is_empty()).unwrap_or_else(|| anon.into()))
+            }
+            V::Obj(o) => {
+                // `JSON`, `Math`, `Reflect`...: su etiqueta propia.
+                let tag = self.own_data(o, sym::TO_STRING_TAG);
+                match tag.and_then(|t| t.as_str()) {
+                    Some(t) if !callable_this => self.heap.str_flat(t).map(|s| s.to_string()),
+                    _ => self.receiver_type(this),
+                }
+            }
+            _ => None,
+        };
+        if (name == "call" || name == "apply") && callable_this || ty.as_deref() == Some("Reflect") && (name == "apply" || name == "construct") {
+            return None;
+        }
+        let name = if name.is_empty() { "<anonymous>" } else { &name };
+        // Los metodos de clave simbolo (`[Symbol.split]`) salen sin tipo, como en V8.
+        Some(match ty.filter(|_| !name.starts_with("[Symbol.")) {
+            Some(t) => format!("    at {t}.{name} (<anonymous>)\n"),
+            None => format!("    at {name} (<anonymous>)\n"),
+        })
     }
     /// Tipo del receptor de un metodo en una linea de la pila, como V8 (`Object.m`, `P.meth`):
     /// el nombre de la funcion si lo es, si no el de su `constructor` (`Object` si no tiene),
@@ -1356,6 +1483,22 @@ impl Runtime {
             Some(c) => self.type_err(&format!("{c} is not a function")),
             None => self.not_fn(v),
         }
+    }
+    /// "x is not a constructor" para un `new` del script, con el texto de lo construido como
+    /// V8 (`o.foo`, `a[0]`; `o['foo']` y `(o.foo)` como `o.foo`). Sin texto de referencia, el
+    /// valor si es primitivo y `(intermediate value)` si no.
+    pub(crate) fn new_site_not_ctor(&mut self, v: Value) -> Value {
+        let callee = self.frames.last().and_then(|f| {
+            let code = &self.heap.func(f.func)?.code;
+            let pos = crate::bytecode::find_pos(&code.pos, f.pc.saturating_sub(1)) as usize;
+            new_callee_text(&code.consts.source.text, pos)
+        });
+        let s = match callee {
+            Some(c) => c,
+            None if v.is_object() => "(intermediate value)".into(),
+            None => self.show(v),
+        };
+        self.type_err(&format!("{s} is not a constructor"))
     }
     pub(crate) fn not_fn(&mut self, v: Value) -> Value {
         let s = self.show(v);
@@ -1717,6 +1860,81 @@ impl Runtime {
         self.rng ^= self.rng >> 27;
         (self.rng.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 11) as f64 / (1u64 << 53) as f64
     }
+}
+
+/// Lo construido en `new <callee>(...)` a partir de la posicion del `new`: una cadena de
+/// identificadores, `.x`, `#x` y `[...]`, quizas entre parentesis. `['x']` pasa a `.x`.
+fn new_callee_text(text: &crate::heap::SrcText, pos: usize) -> Option<String> {
+    // Como los nombres en los demas mensajes: enteros hasta aqui.
+    const MAX: usize = 1024;
+    // Cabe `new `, el nombre mas largo y lo que lo sigue.
+    let end = (pos + 5 + MAX).min(text.len());
+    let u = String::from_utf16_lossy(&text.units(pos.min(end), end));
+    let rest = u.strip_prefix("new")?;
+    if !rest.starts_with(char::is_whitespace) && !rest.starts_with('(') {
+        return None;
+    }
+    let mut s = rest.trim_start();
+    let mut parens = 0;
+    while let Some(r) = s.strip_prefix('(') {
+        s = r.trim_start();
+        parens += 1;
+    }
+    let ident = |c: char| c == '$' || c == '_' || c.is_alphanumeric();
+    let first = s.chars().next()?;
+    if !(first.is_alphabetic() || first == '$' || first == '_') {
+        return None;
+    }
+    let mut out = String::new();
+    let mut chars = s.char_indices().peekable();
+    while let Some(&(i, c)) = chars.peek() {
+        if ident(c) || c == '.' || c == '#' {
+            out.push(c);
+            chars.next();
+        } else if c.is_whitespace() && (out.ends_with('.') || s[i..].trim_start().starts_with(['.', '['])) {
+            // `a . b`, o la cadena partida en lineas.
+            chars.next();
+        } else if c == '[' {
+            // Hasta el `]` que lo cierra.
+            let mut depth = 0;
+            let close = s[i..].find(|c| {
+                depth += match c {
+                    '[' => 1,
+                    ']' => -1,
+                    _ => 0,
+                };
+                depth == 0
+            })?;
+            let inner = s[i + 1..i + close].trim();
+            match ['\'', '"'].into_iter().find_map(|q| inner.strip_prefix(q)?.strip_suffix(q)) {
+                Some(name) if !name.contains(['\'', '"', '\\']) => {
+                    out.push('.');
+                    out.push_str(name);
+                }
+                _ if inner.contains(['(', '\'', '"', '`']) => return None,
+                _ => {
+                    out.push('[');
+                    out.push_str(inner);
+                    out.push(']');
+                }
+            }
+            for _ in 0..s[i..=i + close].chars().count() {
+                chars.next();
+            }
+        } else {
+            break;
+        }
+    }
+    // Lo que sigue: si estaba entre parentesis, tienen que cerrarse ya.
+    let tail = s[chars.peek().map_or(s.len(), |&(i, _)| i)..].trim_start();
+    if parens > 0 && !tail.starts_with(')') {
+        return None;
+    }
+    // Cortado por el limite de lectura: un principio no se da por el todo.
+    if tail.is_empty() && end < text.len() {
+        return None;
+    }
+    (out.len() <= MAX && !out.ends_with('.')).then_some(out)
 }
 
 /// Texto de lo que se llama en la llamada cuyo `(` esta en `pos`: hacia atras, nombres, puntos

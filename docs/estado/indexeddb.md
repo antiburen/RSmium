@@ -15,6 +15,8 @@ crece más del doble que los datos. Durabilidad relajada como en Chrome: lo conf
 incógnito nada toca el disco. Se borra desde «Borrar datos de navegación» (cookies y datos de sitios, por intervalo) y desde el
 panel del sitio. Cuotas: 512 MB por origen y 4 GB en total; valores de hasta 128 MB y claves de hasta 1 MB. Todo lo que llega
 del renderer se valida como hostil (identificadores, ámbitos, modos, tamaños); un error de forma expulsa al renderer.
+Las respuestas esperan en una cola por renderer hasta que caben en su canal; con 32 MB sin entregar, sus lecturas quedan en
+la cola de su transacción (en orden) y siguen cuando se vacía, así que un renderer que no lee no hace crecer al navegador.
 
 Conformidad con web-platform-tests (`IndexedDB`, en el arnés de `rsm-webapi`): 1328/1397 subpruebas (95,1 %). Casi todo lo
 que falla depende de lo que el arnés no tiene (marcos de otro origen, `RemoteContextHelper`, workers dentro del arnés,
@@ -28,6 +30,7 @@ No soportado o pendiente:
 - Los datos de un origen se cargan enteros en memoria del navegador mientras alguna página los usa (se sueltan al cerrarse).
 - No hay punto de control de microtareas tras cada oyente, sino tras cada evento: una promesa resuelta en un oyente se ve
   después de todos los oyentes de ese evento (la transacción sigue activa).
-- Un `Proxy` de un array se acepta como clave; `SharedArrayBuffer` y `Float16Array` no existen.
+- Un `Proxy` de un array se acepta como clave; `Float16Array` no existe (un `SharedArrayBuffer` da `DataCloneError`,
+  como en Chrome).
 - El documento inicial en blanco de un marco lanza `SecurityError` al usar IndexedDB.
 - Sin eventos de cuota del sistema ni `navigator.storage`; sin Storage Buckets.

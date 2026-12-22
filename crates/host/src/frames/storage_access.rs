@@ -234,7 +234,7 @@ impl Processes {
     pub(crate) fn on_storage_access_request(&mut self, page: PageId, request: RequestId, top: PageId, out: &mut Vec<PageEvent>) {
         let granted = self.storage_access_decision(page, request, top, out);
         if let Some(g) = granted {
-            self.send_page(page, ToRenderer::PermissionReply { page, request, granted: g });
+            self.send_page(page, ToRenderer::PermissionReply { page, request, granted: Some(g) });
         }
     }
 
@@ -292,7 +292,7 @@ impl Processes {
                 p.storage_access = Some(doc);
             }
         }
-        self.send_page(page, ToRenderer::PermissionReply { page, request, granted: decision == Some(true) });
+        self.send_page(page, ToRenderer::PermissionReply { page, request, granted: Some(decision == Some(true)) });
         decision.map(|_| pair)
     }
 }

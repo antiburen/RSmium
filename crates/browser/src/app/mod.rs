@@ -13,7 +13,7 @@ pub(crate) mod permissions;
 pub mod tab;
 pub mod window;
 
-pub use pages::{civil as pages_civil, local_civil};
+pub use crate::dates::{civil as pages_civil, local_civil};
 
 use crate::download_queue::{self, DownloadQueue, Held, Waiting};
 use crate::host::fonts::FontShare;
@@ -531,6 +531,7 @@ impl App {
             Event::Wake => self.pump(el),
             Event::Timer(_) => self.tick(el),
         }
+        self.settle_dialogs();
         if self.exiting {
             el.exit();
         }
@@ -585,7 +586,7 @@ impl App {
 
     /// Pantalla, area de trabajo y ventana reales para la pestana activa de la ventana `w` y sus
     /// marcos (`screen`, `outerWidth`, `screenX`...). El anfitrion solo los envia si cambian.
-    fn push_screen(&mut self, w: usize) {
+    pub(crate) fn push_screen(&mut self, w: usize) {
         if let Some(page) = self.windows[w].tab().page {
             self.push_screen_to(w, page);
         }
@@ -602,6 +603,7 @@ impl App {
 
     /// Ajusta el tamano de la pagina activa y pinta.
     fn paint(&mut self, w: usize) {
+        self.guard_fullscreen();
         let bm = self.s.profile.settings.show_bookmarks_bar;
         let home = self.s.profile.settings.show_home_button;
         let dl = self.s.has_downloads(self.windows[w].incognito);
@@ -671,6 +673,8 @@ impl App {
         self.pump(el);
         self.s.autofill.tick(self.s.clipboard);
         self.tick_permissions();
+        self.release_held_downloads();
+        self.tick_fullscreen();
         let loading = self.windows.iter().any(|w| w.tabs.iter().any(|t| t.loading));
         if loading && self.fast_timer.is_none() {
             self.fast_timer = el.set_timer(Duration::from_millis(60)).ok();
@@ -965,8 +969,7 @@ impl App {
         if win.tabs[i].is_internal() == Some(Internal::NewTab) {
             win.focus_omnibox(Some(String::new()));
         }
-        let title = format!("{} - {}", win.tabs[i].title(), s::APP_NAME);
-        win.win.set_title(&title);
+        win.win.set_title(&win.tabs[i].window_title());
         win.redraw();
         // Pestana descartada o restaurada: se carga al activarla el usuario.
         if matches!(self.windows[w].tabs[i].view, View::Unloaded) {
@@ -1146,6 +1149,7 @@ impl App {
             referrer,
             gesture,
             initiator,
+            held: None,
         });
         tab.loading = true;
         tab.progress = 0.05;
@@ -1168,6 +1172,8 @@ impl App {
         let title = if matches!(kind, ErrorKind::Crashed(_)) { crate::strings::CRASH_TITLE.to_string() } else { String::new() };
         tab.commit_entry(Entry { url, title, favicon: None, post: false, doc: None }, tr, false);
         tab.view = View::Error(kind);
+        // El enlace bajo el raton era de la pagina que se va.
+        tab.hover_url = None;
         tab.drop_permissions();
         tab.security = if dangerous { Security::Dangerous } else { Security::None };
         tab.loading = false;
@@ -1256,12 +1262,13 @@ impl App {
                     self.cancel_nav(w, t);
                 }
             }
-            AppMsg::NavDone { tab, nav } => {
+            AppMsg::NavDone { tab, nav, timing } => {
                 if let Some((w, t)) = self.find_tab(tab) {
                     let tb = &mut self.windows[w].tabs[t];
                     if tb.nav.as_ref().is_some_and(|n| n.id == nav) {
                         let n = tb.nav.take();
                         if let Some((page, doc)) = n.and_then(|n| n.doc) {
+                            self.s.procs.document_timing(page, doc, &timing);
                             self.s.procs.document_end(page, doc, None);
                         } else {
                             tb.loading = false;
@@ -1393,11 +1400,11 @@ impl App {
         if park {
             self.park_current(w, t);
         }
-        // Renderer del sitio de la URL final; un PDF, en el del visor.
+        // Renderer del sitio de la URL final; un PDF, en el del visor (sin scripts: nunca aislado).
         let key = if crate::host::broker::is_pdf_mime(head.headers.get("content-type").unwrap_or("")) {
             SiteKey::for_pdf(&head.url, &rsm_url::Site::from_url(&head.url), incog)
         } else {
-            SiteKey::for_url(&head.url, incog)
+            SiteKey::for_document(&head.url, &head.headers, incog)
         };
         let host = head.url.host_str().unwrap_or("").to_string();
         let zoom = self.s.profile.settings.zoom_for(&host);
@@ -1489,8 +1496,7 @@ impl App {
         let _ = decide.send(Decision::Render);
         if visible {
             win.close_find();
-            let title = format!("{} - {}", win.tabs[t].title(), s::APP_NAME);
-            win.win.set_title(&title);
+            win.win.set_title(&win.tabs[t].window_title());
         }
         win.redraw();
         self.session_dirty = true;
@@ -1569,7 +1575,7 @@ impl App {
     fn automatic_download(&mut self, w: usize, t: usize, head: rsm_net::ResponseHead, decide: std::sync::mpsc::Sender<Decision>) {
         let tb = &self.windows[w].tabs[t];
         let Some(n) = tb.nav.as_ref() else { return };
-        let (gesture, idempotent) = (n.gesture, n.idempotent);
+        let (id, gesture, idempotent) = (n.id, n.gesture, n.idempotent);
         let origin = tb
             .url()
             .filter(|u| matches!(u.scheme(), "http" | "https"))
@@ -1579,12 +1585,21 @@ impl App {
         let incog = self.windows[w].incognito;
         let kind = profile::PERMISSION_AUTO_DOWNLOADS;
         let saved = permissions::saved(&self.s.profile.settings, &self.s.incog_permissions, incog, &origin, kind);
-        let cancel = self.detach_nav(w, t);
-        let tb = &mut self.windows[w].tabs[t];
         // Con la lista llena, un origen nuevo ya no tiene descarga gratis: pregunta.
-        let list = &mut self.s.auto_downloads[incog as usize];
+        let list = &self.s.auto_downloads[incog as usize];
         // La que espera turno ya tiene apartada la gratis de su sitio.
         let first = !list.contains(&origin) && !self.waiting.reserves(incog, &origin) && list.len() < MAX_AUTO_DOWNLOAD_SITES;
+        let earlier = self.asked_before(incog, id, &origin, !gesture);
+        if earlier && !gesture && saved.is_none() && first {
+            // Antes, la que el usuario pidio antes: la gratis es suya si acaba en descarga.
+            if let Some(n) = &mut self.windows[w].tabs[t].nav {
+                n.held = Some((Box::new(head), origin));
+            }
+            return;
+        }
+        let first = first && !(earlier && gesture);
+        let cancel = self.detach_nav(w, t);
+        let tb = &mut self.windows[w].tabs[t];
         if gesture || saved == Some(true) || (saved.is_none() && first) {
             // Tambien con gesto: despues, el sitio necesita otro gesto (o permiso), como en Chrome.
             // Se gasta al empezar la descarga, no si solo espera turno.
@@ -1598,6 +1613,28 @@ impl App {
             tb.download_prompt = Some(held);
         }
         self.windows[w].redraw();
+    }
+
+    /// Ver `download_queue::asked_before`, entre las pestanas del perfil.
+    fn asked_before(&self, incog: bool, id: u64, site: &str, gesture: bool) -> bool {
+        let tabs = self.windows.iter().filter(|w| w.incognito == incog).flat_map(|w| &w.tabs);
+        download_queue::asked_before(tabs.filter_map(|t| t.nav.as_ref()), id, site, gesture)
+    }
+
+    /// Las respuestas retenidas cuya descarga anterior ya se decidio.
+    fn release_held_downloads(&mut self) {
+        let ready = |w: &BrowserWindow| {
+            w.tabs.iter().find_map(|t| {
+                let n = t.nav.as_ref()?;
+                let (_, site) = n.held.as_ref()?;
+                (!self.asked_before(w.incognito, n.id, site, true)).then_some((t.id, n.id))
+            })
+        };
+        let Some((tab, nav)) = self.windows.iter().find_map(ready) else { return };
+        let Some((w, t)) = self.find_tab(tab) else { return };
+        if let Some((head, _)) = self.windows[w].tabs[t].nav.as_mut().and_then(|n| n.held.take()) {
+            self.on_nav_head(tab, nav, *head);
+        }
     }
 
     /// Respuesta del usuario a la pregunta de descargas automaticas de la pestana activa.
@@ -1753,7 +1790,8 @@ impl App {
             | PageEvent::Reload { page }
             | PageEvent::Download { page, .. }
             | PageEvent::Audible { page, .. }
-            | PageEvent::Fullscreen { page, .. }
+            | PageEvent::FullscreenEnded { page }
+            | PageEvent::FullscreenRequest { page, .. }
             | PageEvent::VideoFrame { page }
             | PageEvent::GlFrame { page }
             | PageEvent::Frozen { page, .. }
@@ -1770,6 +1808,11 @@ impl App {
             // vuelta) se contesta, para que no espere para siempre.
             if let PageEvent::Permission { request, .. } = e {
                 self.s.procs.permission_reply(page, request, false);
+            } else if let PageEvent::Dialog { dialog, .. } = e {
+                self.s.procs.dialog_reply(page, dialog, false, None);
+            }
+            if let PageEvent::FullscreenRequest { .. } = e {
+                self.s.procs.fullscreen_reply(page, false);
             }
             return;
         };
@@ -1782,6 +1825,7 @@ impl App {
         if leaves && !std::mem::take(&mut self.leave_replay) && self.page_leave_asks(w, t, &e) {
             return;
         }
+        self.fullscreen_before(w, &e);
         let active = self.windows[w].active == t;
         let incog = self.windows[w].incognito;
         match e {
@@ -1833,8 +1877,7 @@ impl App {
                 }
                 let win = &mut self.windows[w];
                 if active {
-                    let tt = format!("{} - {}", win.tabs[t].title(), s::APP_NAME);
-                    win.win.set_title(&tt);
+                    win.win.set_title(&win.tabs[t].window_title());
                 }
                 win.damage_strip();
                 self.session_dirty = true;
@@ -1849,14 +1892,8 @@ impl App {
                 self.windows[w].tabs[t].audible = audible;
                 self.windows[w].damage_strip();
             }
-            PageEvent::Fullscreen { on, .. } => {
-                // En modo de prueba no se tapa la pantalla de quien usa el equipo.
-                let win = &mut self.windows[w];
-                if active && !self.s.test && win.win.is_fullscreen() != on {
-                    win.win.set_fullscreen(on);
-                    win.redraw();
-                }
-            }
+            PageEvent::FullscreenRequest { page, origin } => self.fullscreen_request(w, t, page, origin),
+            PageEvent::FullscreenEnded { page } => self.fullscreen_ended(w, page),
             PageEvent::Cursor { cursor, .. } => {
                 self.windows[w].tabs[t].cursor = cursor;
                 if active && self.windows[w].hover == Some(window::Hit::Content) {
@@ -1866,7 +1903,7 @@ impl App {
                 }
             }
             PageEvent::HoverLink { url, .. } => {
-                self.windows[w].tabs[t].hover_url = url.map(|u| omnibox::display_url(&u));
+                self.windows[w].tabs[t].hover_url = url;
                 let win = &mut self.windows[w];
                 let c = win.layout.content;
                 win.damage(rsm_gfx::Rect::new(c.x, c.bottom() - 30.0, c.w, 30.0));
@@ -1925,17 +1962,8 @@ impl App {
                 self.windows[w].tabs[t].opener_popup_blocked = Some(url);
                 self.windows[w].damage_strip();
             }
-            // Con el dialogo de salida delante, los de la pagina se descartan.
-            PageEvent::Dialog { dialog, .. } if self.windows[w].tabs[t].dialog.as_ref().is_some_and(|d| d.kind == rsm_protocol::DialogKind::BeforeUnload) => {
-                self.s.procs.dialog_reply(page, dialog, false, None)
-            }
-            PageEvent::Dialog { dialog, kind, message, default_text, origin, .. } => {
-                self.windows[w].tabs[t].dialog =
-                    Some(tab::PageDialog { page, id: dialog, kind, message, origin, edit: crate::ui::edit::TextEdit::new(&default_text) });
-                if active {
-                    self.windows[w].focus = Focus::Dialog;
-                }
-                self.windows[w].redraw();
+            PageEvent::Dialog { dialog, kind, message, default_text, origin, embedded, .. } => {
+                self.page_dialog(w, t, page, dialog, kind, &message, &default_text, (origin, embedded))
             }
             PageEvent::ContextMenu { info, .. } => {
                 if !active {
@@ -2223,12 +2251,8 @@ impl App {
                     win.redraw();
                 }
             }
-            Cmd::Fullscreen => {
-                let win = &mut self.windows[w];
-                let fs = !win.win.is_fullscreen();
-                win.win.set_fullscreen(fs);
-                win.redraw();
-            }
+            Cmd::Fullscreen => self.toggle_fullscreen(w),
+            Cmd::ExitPageFullscreen => self.leave_page_fullscreen(w),
             // Pasa antes por `leave_first`, que pregunta a las pestanas.
             Cmd::Exit => self.quit_now(),
             Cmd::CloseWindow => {
@@ -2318,20 +2342,14 @@ impl App {
                 self.windows[w].tab_mut().dialog = None;
                 self.leave_reply(el, w, active, accepted);
             }
-            Cmd::DialogReply { accepted, text } => {
-                if let Some(d) = self.windows[w].tab_mut().dialog.take() {
-                    let text = (d.kind == rsm_protocol::DialogKind::Prompt && accepted).then_some(text).flatten();
-                    self.s.procs.dialog_reply(d.page, d.id, accepted, text);
-                }
-                self.windows[w].focus = Focus::Content;
-                self.windows[w].redraw();
-            }
+            Cmd::DialogReply { accepted, text } => self.dialog_answered(w, accepted, text),
             // Sin otra pregunta de permiso en pantalla, la respuesta es para la de descargas.
             Cmd::PermissionReply(g) if self.windows[w].tab().permission.is_none() && self.windows[w].tab().download_prompt.is_some() => {
                 self.download_prompt_reply(w, g)
             }
             Cmd::PermissionReply(g) => self.answer_permission(w, g),
             Cmd::DownloadsReply(allow) => self.download_prompt_reply(w, allow),
+            Cmd::QuestionDismiss => self.dismiss_question(w),
             Cmd::KillHung => {
                 if let Some(p) = page {
                     let mut evs = Vec::new();

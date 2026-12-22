@@ -22,9 +22,20 @@ pub struct DocContext {
     /// Origen del documento de nivel superior de la pestana.
     pub top_origin: Origin,
     pub address_space: rsm_net::AddressSpace,
+    /// Aislamiento de origen cruzado: politica COEP de sus peticiones y `crossOriginIsolated`.
+    pub isolation: crate::host::isolation::Isolation,
+    /// Lo que la politica de permisos le deja usar.
+    pub policy: rsm_net::permissions_policy::Policy,
 }
 
 impl DocContext {
+    /// Sus permisos, como van al renderer (`rsm_protocol::frame_features`).
+    pub fn features(&self) -> u32 {
+        use rsm_net::permissions_policy::Feature;
+        let bit = |f: Feature, bit: u32| if self.policy.enabled(f) { bit } else { 0 };
+        bit(Feature::Fullscreen, p::frame_features::FULLSCREEN) | bit(Feature::PictureInPicture, p::frame_features::PICTURE_IN_PICTURE)
+    }
+
     /// URL con la que el documento usa la red, las cookies y las politicas: la suya o, si no
     /// vino de la red (`about:srcdoc`), la del origen que heredo. `None` si su origen es opaco
     /// (marco aislado, `data:`): no tiene cookies ni almacenamiento, aunque su URL sea la de un
@@ -119,6 +130,7 @@ pub fn build_request(
     req.initiator = Some(doc.origin.clone());
     req.top_level_origin = Some(doc.top_origin.clone());
     req.initiator_address_space = doc.address_space;
+    req.embedder_policy = doc.isolation.coep;
     req.mode = match mode {
         p::RequestMode::SameOrigin => Mode::SameOrigin,
         p::RequestMode::NoCors => Mode::NoCors,
@@ -259,10 +271,19 @@ pub fn filter_head(h: &rsm_net::ResponseHead) -> (p::ResponseHead, bool) {
     if opaque {
         let blocked = opaque_body_blocked(&content_type) || kind == p::ResponseKind::OpaqueRedirect;
         let content_type = if blocked { "application/octet-stream".to_string() } else { opaque_content_class(&content_type) };
-        let head = p::ResponseHead { url: String::new(), status: 0, status_text: String::new(), content_type, headers: Vec::new(), kind, redirected: false };
+        let headers = opaque_marks(h);
+        let head = p::ResponseHead { url: String::new(), status: 0, status_text: String::new(), content_type, headers, kind, redirected: false };
         return (head, blocked);
     }
     (to_document_head(h), false)
+}
+
+/// De las cabeceras de una respuesta opaca no pasa ninguna: solo las marcas que Cache Storage
+/// guarda con ella (ver [`rsm_cache_wire::MARK_EMBEDDABLE`]).
+fn opaque_marks(h: &rsm_net::ResponseHead) -> Vec<(String, String)> {
+    let marks = [(h.embeddable, rsm_cache_wire::MARK_EMBEDDABLE), (!h.credentials, rsm_cache_wire::MARK_NO_CREDENTIALS)];
+    let opaque = h.response_type == rsm_net::ResponseType::Opaque;
+    marks.iter().filter(|m| opaque && m.0).map(|(_, (n, v))| (n.to_string(), v.to_string())).collect()
 }
 
 /// Tipo que ve el renderer de una respuesta opaca que se le entrega: solo su clase (script, hoja
@@ -628,7 +649,15 @@ mod tests {
 
     fn doc() -> DocContext {
         let url = Url::parse("https://a.example/pagina").unwrap();
-        DocContext { origin: url.origin(), top_site: Site::from_url(&url), top_origin: url.origin(), url, address_space: rsm_net::AddressSpace::Public }
+        DocContext {
+            origin: url.origin(),
+            top_site: Site::from_url(&url),
+            top_origin: url.origin(),
+            url,
+            address_space: rsm_net::AddressSpace::Public,
+            isolation: Default::default(),
+            policy: Default::default(),
+        }
     }
 
     #[test]

@@ -109,24 +109,42 @@ pub fn crc8(data: &[u8]) -> u8 {
     data.iter().fold(0u8, |c, &b| T[usize::from(c ^ b)])
 }
 
-/// CRC-16 de FLAC: polinomio 0x8005, empezando en 0.
-pub fn crc16(data: &[u8]) -> u16 {
-    const T: [u16; 256] = {
-        let mut t = [0u16; 256];
+/// `CRC16[j][b]`: el CRC del byte `b` seguido de `j` bytes a cero, para pasar de ocho en ocho.
+const CRC16: [[u16; 256]; 8] = {
+    let mut t = [[0u16; 256]; 8];
+    let mut i = 0;
+    while i < 256 {
+        let mut c = (i as u16) << 8;
+        let mut k = 0;
+        while k < 8 {
+            c = if c & 0x8000 != 0 { (c << 1) ^ 0x8005 } else { c << 1 };
+            k += 1;
+        }
+        t[0][i] = c;
+        i += 1;
+    }
+    let mut j = 1;
+    while j < 8 {
         let mut i = 0;
         while i < 256 {
-            let mut c = (i as u16) << 8;
-            let mut k = 0;
-            while k < 8 {
-                c = if c & 0x8000 != 0 { (c << 1) ^ 0x8005 } else { c << 1 };
-                k += 1;
-            }
-            t[i] = c;
+            let c = t[j - 1][i];
+            t[j][i] = (c << 8) ^ t[0][(c >> 8) as usize];
             i += 1;
         }
-        t
-    };
-    data.iter().fold(0u16, |c, &b| (c << 8) ^ T[usize::from((c >> 8) as u8 ^ b)])
+        j += 1;
+    }
+    t
+};
+
+/// CRC-16 de FLAC: polinomio 0x8005, empezando en 0.
+pub fn crc16(data: &[u8]) -> u16 {
+    let at = |j: usize, b: u8| CRC16[j][usize::from(b)];
+    let (eights, rest) = data.as_chunks::<8>();
+    let c = eights.iter().fold(0u16, |c, b| {
+        let [hi, lo] = c.to_be_bytes();
+        at(7, b[0] ^ hi) ^ at(6, b[1] ^ lo) ^ at(5, b[2]) ^ at(4, b[3]) ^ at(3, b[4]) ^ at(2, b[5]) ^ at(1, b[6]) ^ at(0, b[7])
+    });
+    rest.iter().fold(c, |c, &b| (c << 8) ^ at(0, (c >> 8) as u8 ^ b))
 }
 
 /// Cabecera de una trama.
@@ -285,19 +303,18 @@ fn decorrelate(assignment: u8, chans: &mut [Vec<i64>], n: usize) {
     let (a, b) = chans.split_at_mut(1);
     let (l, r) = (&mut a[0][..n], &mut b[0][..n]);
     // Aritmetica envolvente, como en `predict`: un predictor hostil da cualquier i64.
-    for (x, y) in l.iter_mut().zip(r.iter_mut()) {
-        match assignment {
-            // Izquierdo y lado (izquierdo - derecho).
-            8 => *y = x.wrapping_sub(*y),
-            // Lado y derecho.
-            9 => *x = x.wrapping_add(*y),
-            // Medio (sin su bit bajo) y lado.
-            _ => {
-                let mid = (*x << 1) | (*y & 1);
-                *x = mid.wrapping_add(*y) >> 1;
-                *y = mid.wrapping_sub(*y) >> 1;
-            }
-        }
+    let pairs = l.iter_mut().zip(r.iter_mut());
+    match assignment {
+        // Izquierdo y lado (izquierdo - derecho).
+        8 => pairs.for_each(|(x, y)| *y = x.wrapping_sub(*y)),
+        // Lado y derecho.
+        9 => pairs.for_each(|(x, y)| *x = x.wrapping_add(*y)),
+        // Medio (sin su bit bajo) y lado.
+        _ => pairs.for_each(|(x, y)| {
+            let mid = (*x << 1) | (*y & 1);
+            *x = mid.wrapping_add(*y) >> 1;
+            *y = mid.wrapping_sub(*y) >> 1;
+        }),
     }
 }
 
@@ -383,10 +400,26 @@ fn subframe(r: &mut Bits, bps: u32, out: &mut [i64], work: &mut usize) -> Result
 /// Suma a cada residuo (desde `order`) la prediccion de las muestras anteriores. Aritmetica
 /// envolvente: un flujo hostil no puede desbordar, solo dar ruido.
 fn predict(out: &mut [i64], order: usize, coefs: &[i64], shift: u32) {
-    for i in order..out.len() {
+    // Con el orden fijo en el tipo, el bucle de coeficientes se desenrolla (mismas operaciones,
+    // en el mismo orden).
+    macro_rules! orders {
+        ($($n:literal)*) => {
+            match order {
+                $($n => predict_n::<$n>(out, coefs, shift),)*
+                _ => {}
+            }
+        };
+    }
+    orders!(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32);
+}
+
+fn predict_n<const N: usize>(out: &mut [i64], coefs: &[i64], shift: u32) {
+    let Some(c) = coefs.first_chunk::<N>() else { return };
+    for i in N..out.len() {
+        let Some(prev) = out[i - N..i].first_chunk::<N>() else { return };
         let mut acc = 0i64;
-        for (j, c) in coefs.iter().enumerate() {
-            acc = acc.wrapping_add(c.wrapping_mul(out[i - 1 - j]));
+        for j in 0..N {
+            acc = acc.wrapping_add(c[j].wrapping_mul(prev[N - 1 - j]));
         }
         out[i] = out[i].wrapping_add(acc >> shift);
     }
@@ -417,14 +450,9 @@ fn residual(r: &mut Bits, order: usize, out: &mut [i64]) -> Result<(), Error> {
                 *o = r.read_signed(raw);
             }
         } else {
-            for o in &mut out[i..end] {
-                let q = r.unary();
-                // Un residuo cabe en 32 bits con signo: mas es un flujo roto.
-                if q > (u32::MAX >> k) {
-                    return Err(Error::InvalidData);
-                }
-                let v = (u64::from(q) << k) | u64::from(r.read(k));
-                *o = (v >> 1) as i64 ^ -((v & 1) as i64);
+            // Un residuo cabe en 32 bits con signo: mas es un flujo roto.
+            if !r.rice_run(k, &mut out[i..end]) {
+                return Err(Error::InvalidData);
             }
             if r.overrun() {
                 return Err(Error::Truncated);

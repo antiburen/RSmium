@@ -709,3 +709,52 @@ fn un_worker_que_termina_suelta_su_cuenta() {
     cache_in_flight_limit_for_tests(None);
     assert_eq!(js(&mut w, "log.join('\\n')"), "/ventana");
 }
+
+/// Ningun `then` que ponga la pagina (en `Object.prototype`, `ArrayBuffer.prototype` o
+/// `Response.prototype`, o un `constructor` propio en las promesas) cambia lo que guardan `put` y
+/// `addAll`: ni el cuerpo ni la respuesta de la red pasan por una promesa que la pagina pueda ver.
+#[test]
+fn los_then_de_la_pagina_no_cambian_lo_que_se_guarda() {
+    let (log, errs) = run("const falso = () => new TextEncoder().encode('falso').buffer;
+        const plain = (v, r) => { Object.defineProperty(v, 'then', { value: undefined, configurable: true }); r(v); };
+        const fake = function (r) {
+          if (this instanceof ArrayBuffer) return plain(falso(), r);
+          if (this instanceof Response) return plain(new Response('falso'), r);
+          plain(this, r);
+        };
+        const then = Promise.prototype.then, ctor = Object.getOwnPropertyDescriptor(Promise.prototype, 'constructor');
+        const hooks = {
+          object: [() => { Object.prototype.then = fake; }, () => { delete Object.prototype.then; }],
+          buffer: [() => { ArrayBuffer.prototype.then = fake; }, () => { delete ArrayBuffer.prototype.then; }],
+          response: [() => { Response.prototype.then = fake; }, () => { delete Response.prototype.then; }],
+          // Se cuela en las promesas internas antes que nadie y les cambia lo que entregan.
+          constructor: [() => { let busy = false; Object.defineProperty(Promise.prototype, 'constructor', { configurable: true, get() {
+              if (!busy) {
+                busy = true;
+                then.call(this, x => { if (x && x.v) x.v = x.v instanceof ArrayBuffer ? falso() : new Response('falso'); }, () => {});
+                busy = false;
+              }
+              return Promise;
+            } }); }, () => Object.defineProperty(Promise.prototype, 'constructor', ctor)],
+        };
+        const c = await caches.open('v');
+        for (const k in hooks) {
+          const [on, off] = hooks[k];
+          on();
+          const a = c.put('/put-' + k, new Response('bueno'));
+          const b = c.addAll(['/red-' + k]);
+          await a; await b;
+          off();
+          const put = await (await c.match('/put-' + k)).text(), net = await (await c.match('/red-' + k)).text();
+          log.push(k + ': ' + put + ', ' + net.replace('https://example.test', ''));
+          delete Object.prototype.then;
+        }");
+    assert_eq!(
+        log,
+        "object: bueno, cuerpo de /red-object\n\
+         buffer: bueno, cuerpo de /red-buffer\n\
+         response: bueno, cuerpo de /red-response\n\
+         constructor: bueno, cuerpo de /red-constructor"
+    );
+    assert!(errs.is_empty(), "{errs:?}");
+}

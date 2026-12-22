@@ -46,6 +46,16 @@ struct Axis {
     align: AlignKind,
 }
 
+/// Barras del viewport `f` que la pasada siguiente puede poner desde el principio: la vertical
+/// si el contenido dobla su alto (y con ella la horizontal, si no cabe ni sin la otra). Con ese
+/// margen, lo que sin barra cabria no cambia por quitarle su ancho.
+pub(crate) fn bars_to_keep(f: &Frag, (vw, vh): (f32, f32)) -> (f32, f32) {
+    if f.gutter.0 == 0.0 || f.overflow.bottom() <= 2.0 * vh {
+        return (0.0, 0.0);
+    }
+    (f.gutter.0, if f.overflow.right() > vw + 0.05 { f.gutter.1 } else { 0.0 })
+}
+
 impl Axis {
     fn margins(&self) -> f32 {
         self.m_start.unwrap_or(0.0) + self.m_end.unwrap_or(0.0)
@@ -112,7 +122,7 @@ impl Engine<'_> {
     /// `b` es bloque contenedor de la clase que busca la caja fuera de flujo `bx`.
     pub fn contains_oof(&self, b: u32, bx: u32) -> bool {
         // Lo de la capa superior lo contiene siempre el bloque contenedor inicial.
-        if self.t.b(bx).style.top_layer {
+        if self.t.b(bx).style.top_layer > 0 {
             return false;
         }
         let fixed = self.t.b(bx).style.layout.position == Position::Fixed;
@@ -122,7 +132,7 @@ impl Engine<'_> {
     /// Caja en linea de `b` que contiene a `bx`, si la hay. Las cajas en linea nunca contienen
     /// a las fijas.
     fn inline_holder(&self, b: u32, bx: u32) -> Option<u32> {
-        if self.t.b(bx).style.layout.position == Position::Fixed || self.t.b(bx).style.top_layer {
+        if self.t.b(bx).style.layout.position == Position::Fixed || self.t.b(bx).style.top_layer > 0 {
             return None;
         }
         let mut p = self.t.b(bx).parent;
@@ -264,6 +274,14 @@ impl Engine<'_> {
         if root != NONE {
             gutter = Self::initial_gutter(&self.t.b(root).style.clone(), o, self.bar);
         }
+        // Como Blink, que conserva las barras entre pasadas: una pagina larga se coloca ya con las
+        // suyas. Empezar sin ellas colocaba dos veces, a dos anchos, todo lo que habia cambiado.
+        let fresh = gutter;
+        let mut kept = self.kept_bars.0 > 0.0 && o == (Overflow::Auto, Overflow::Auto) && gutter == (0.0, 0.0);
+        if kept {
+            // Con el ancho de barra de ahora, que el zoom cambia.
+            gutter = (self.bar, if self.kept_bars.1 > 0.0 { self.bar } else { 0.0 });
+        }
         loop {
             let mut f = Frag::new(root, self.vw, self.vh);
             f.flags = frag_flag::VIEWPORT;
@@ -271,6 +289,11 @@ impl Engine<'_> {
             f.overflow = f.padding_box();
             if root != NONE {
                 self.place_root(&mut f);
+            }
+            // Si ya no las pide de sobra se empieza de cero.
+            if std::mem::take(&mut kept) && bars_to_keep(&f, (self.vw, self.vh)) != gutter {
+                gutter = fresh;
+                continue;
             }
             let next = self.scrollbars(&f, o, self.bar, gutter);
             if next == gutter {

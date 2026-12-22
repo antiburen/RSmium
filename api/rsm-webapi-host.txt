@@ -333,6 +333,10 @@ host: Host: fn font_face_load(&mut self, doc: &Document, key: usize)
 host: Host: fn font_face_status(&mut self, key: usize) -> &'static str
 host: Host: fn font_faces(&mut self, doc: &Document) -> Vec<FontFaceEntry>
 host: Host: fn form_submitted(&mut self, form: NodeId)
+host: Host: fn frame_fullscreen_exit(&mut self, frame: u32)
+host: Host: fn fullscreen(&mut self, id: u32, on: bool)
+host: Host: fn fullscreen_allowed(&mut self) -> bool
+host: Host: fn fullscreen_stack(&mut self, doc: &Document, stack: &[NodeId])
 host: Host: fn gl_layers(&mut self) -> bool
 host: Host: fn has_focus(&mut self) -> bool
 host: Host: fn has_storage_access(&mut self) -> bool
@@ -472,6 +476,8 @@ host: NamedBase::Top
 host: NavigationRequest.body: Option<Vec<u8>>, pub content_type: Option<String>, pub target: String, pub user_gesture: bool, pub replace: bool, pub form: bool,
 host: NavigationRequest.method: String
 host: NavigationRequest.url: String
+host: NavigationTiming.body: BodyTiming
+host: NavigationTiming.response: ResourceTiming
 host: OffsetBox.height: f64
 host: OffsetBox.left: f64
 host: OffsetBox.parent: Option<NodeId>
@@ -588,6 +594,7 @@ host: struct MediaState
 host: struct MseSample
 host: struct MseTrackInfo
 host: struct NavigationRequest
+host: struct NavigationTiming
 host: struct OffsetBox
 host: struct Rect
 host: struct ResourceTiming

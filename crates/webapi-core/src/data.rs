@@ -38,8 +38,18 @@ pub fn new_blob(cx: &Cx, rt: &mut Runtime, b: BlobData) -> HostResult {
     cx.new_obj(rt, c, ObjData::Blob(Box::new(b)))
 }
 
-/// Bytes de un `BufferSource`, `Blob` o cadena (para cuerpos y partes).
+/// Un `BufferSource` sin `[AllowShared]`: `TypeError` si `v` es un SharedArrayBuffer o una vista sobre
+/// uno (en lugar de tratarlo como otra cosa: cadena, objeto o nada).
+pub fn reject_shared(cx: &Cx, rt: &mut Runtime, v: Value, what: &str) -> Res<()> {
+    if rt.is_shared_source(v) {
+        return Err(cx.type_error(rt, &format!("{what}: The provided value must not be shared.")));
+    }
+    Ok(())
+}
+
+/// Bytes de una parte de `Blob` que es un `BufferSource` o un `Blob` (lo demas es texto).
 pub(crate) fn bytes_of(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<Option<Vec<u8>>> {
+    reject_shared(cx, rt, v, "Failed to construct 'Blob'")?;
     if let Some(b) = rt.buffer_bytes(v) {
         return Ok(Some(b.to_vec()));
     }
@@ -1070,7 +1080,11 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         })
         .method("encodeInto", 2, |cx, rt, call| {
             let s = arg_str(cx, rt, call, 0)?;
-            let cap = rt.buffer_bytes(call.arg(1)).map_or(0, |b| b.len());
+            // `[AllowShared] Uint8Array destination`: puede ser una vista sobre un SharedArrayBuffer.
+            if rt.typed_array_type(call.arg(1)) != Some("Uint8Array") {
+                return Err(cx.type_error(rt, "Failed to execute 'encodeInto' on 'TextEncoder': parameter 2 is not of type 'Uint8Array'."));
+            }
+            let cap = rt.allow_shared_len(call.arg(1)).unwrap_or(0);
             let mut n = 0;
             let mut read = 0;
             for c in s.chars() {
@@ -1126,8 +1140,9 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             let input = if call.arg(0).is_undefined() {
                 Vec::new()
             } else {
-                match rt.buffer_bytes(call.arg(0)) {
-                    Some(b) => b.to_vec(),
+                // `AllowSharedBufferSource`: los de un SharedArrayBuffer se copian antes de decodificar.
+                match rt.allow_shared_bytes(call.arg(0)) {
+                    Some(b) => b.into_owned(),
                     None => {
                         return Err(cx.type_error(
                             rt,
@@ -1347,16 +1362,16 @@ pub(crate) fn install(cx: &Cx, rt: &mut Runtime) -> Res<()> {
                d(p, Symbol.iterator, p.entries); d(p, 'forEach', function (cb, thisArg) { const a = apply(pairs, this, []); for (let i = 0; i < a.length; i++) apply(cb, thisArg, [a[i][1], a[i][0], this]); }); }\
              const RS = ReadableStream.prototype; d(RS, Symbol.asyncIterator, async function* () { const r = this.getReader(); try { for (;;) { const x = await r.read(); if (x.done) return; yield x.value; } } finally { r.releaseLock(); } });\
              return { u8: b => new U8(b), copyBytesPrefix: (dst, src) => { const s = new U8(src); apply(set, new U8(apply(buf, dst, []), apply(off, dst, []), apply(len, dst, [])), [s]); },\
-               shift: a => apply(shift, a, []), hasIterator: o => typeof o[Symbol.iterator] === 'function' }; })()",
+               shift: a => apply(shift, a, []), hasIterator: o => typeof o[Symbol.iterator] === 'function', box: v => ({ __proto__: null, v }) }; })()",
             "rsm:data",
         )
         .map_err(|e| cx.jerr(e))?;
-    for name in ["u8", "copyBytesPrefix", "shift", "hasIterator"] {
+    for name in ["u8", "copyBytesPrefix", "shift", "hasIterator", "box"] {
         let v = rt.get_property(f, name).map_err(|e| cx.jerr(e))?;
         cx.set_misc(rt, name, v);
     }
     let h = rt.eval(include_str!("streams.js"), "rsm:streams").map_err(|e| cx.jerr(e))?;
-    for name in ["tee", "consumeStream"] {
+    for name in ["tee", "consumeStream", "boxStream"] {
         let v = rt.get_property(h, name).map_err(|e| cx.jerr(e))?;
         cx.set_misc(rt, name, v);
     }

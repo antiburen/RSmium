@@ -150,9 +150,30 @@ struct Services {
     history_length: u32,
     /// Lo que el usuario ya decidio sobre las notificaciones del origen del documento.
     notifications: Option<bool>,
+    /// Bits de [`rsm_protocol::frame_features`] que su politica de permisos concede al documento.
+    features: u32,
     out: VecDeque<Out>,
-    /// Pagina y documento en cuyo nombre se abren los contextos WebGL.
+    /// Pagina y documento en cuyo nombre se abren los contextos WebGL y los dialogos.
     gl: (p::PageId, p::DocumentId),
+}
+
+/// Tiempos del protocolo (decimas de milisegundo) a los de la linea de tiempo (milisegundos).
+fn web_timing(t: &p::ResourceTiming) -> rsm_webapi::ResourceTiming {
+    rsm_webapi::ResourceTiming {
+        marks: t.marks.iter().map(|m| f64::from(*m) / 10.0).collect(),
+        next_hop_protocol: t.next_hop_protocol.clone(),
+        from_cache: t.from_cache,
+        timing_allow_passed: t.timing_allow_passed,
+    }
+}
+
+fn web_body_timing(b: &p::BodyTiming) -> rsm_webapi::BodyTiming {
+    rsm_webapi::BodyTiming {
+        response_end: f64::from(b.response_end) / 10.0,
+        transfer_size: b.transfer_size,
+        encoded_body_size: b.encoded_body_size,
+        decoded_body_size: b.decoded_body_size,
+    }
 }
 
 impl Services {
@@ -240,6 +261,17 @@ impl e::ThreadWebGl for ThreadGl {
 }
 
 impl e::ScriptServices for Services {
+    fn fullscreen_allowed(&mut self) -> bool {
+        self.features & p::frame_features::FULLSCREEN != 0
+    }
+    fn dialog(&mut self, kind: e::ScriptDialog<'_>, message: &str) -> Option<String> {
+        let (kind, default) = match kind {
+            e::ScriptDialog::Alert => (p::DialogKind::Alert, ""),
+            e::ScriptDialog::Confirm => (p::DialogKind::Confirm, ""),
+            e::ScriptDialog::Prompt(default) => (p::DialogKind::Prompt, default),
+        };
+        super::dialogs::ask(self.gl.0, self.gl.1, kind, message, default)
+    }
     fn decided_media_formats(&mut self) -> Option<rsm_media::mime::Formats> {
         super::formats::wait_decided()
     }
@@ -567,11 +599,6 @@ impl e::Host for Bridge<'_> {
         let cut = |s: &str, max: usize| s.chars().take(max).collect::<String>();
         self.0.console(level, &cut(message, 4096), &cut(source, 1024), line);
     }
-    fn alert(&mut self, message: &str) {
-        // Sin respuesta que esperar: el script ya siguio.
-        let cut: String = message.chars().take(4096).collect();
-        self.0.dialog(p::DialogKind::Alert, &cut, "");
-    }
     fn ws_open(&mut self, socket: u32, url: &str, protocols: &[String]) {
         self.0.ws_open(socket, url, protocols.to_vec());
     }
@@ -663,8 +690,11 @@ impl e::Host for Bridge<'_> {
     fn media_close(&mut self, player: u32) {
         self.0.media_close(player);
     }
-    fn set_fullscreen(&mut self, on: bool) {
-        self.0.set_fullscreen(on);
+    fn fullscreen(&mut self, id: u32, on: bool) {
+        self.0.fullscreen(id, on);
+    }
+    fn frame_fullscreen_exit(&mut self, frame: u32) {
+        self.0.frame_fullscreen_exit(frame);
     }
     fn history_go(&mut self, delta: i32) {
         self.0.history_go(delta);
@@ -685,6 +715,8 @@ impl e::Host for Bridge<'_> {
                 referrer_policy: policy,
                 replace: r.replace,
                 look: p::FrameLook { no_scrollbars: r.no_scrollbars, margin: r.margin },
+                allow: r.allow,
+                allowfullscreen: r.allowfullscreen,
             },
         );
     }
@@ -1051,6 +1083,7 @@ impl PageEngine for Engine {
         let script = {
             let mut s = self.services.borrow_mut();
             s.gl = (host.page(), doc);
+            s.features = ctx.as_ref().map_or(0, |c| c.features);
             // Solo pruebas: sonda de aislamiento de los videos (ver `webgl::ENV_PROBE`). No se
             // compila en el binario normal.
             #[cfg(feature = "pruebas")]
@@ -1098,6 +1131,8 @@ impl PageEngine for Engine {
                         // Regla 9: el presupuesto de una tarea cuenta CPU del hilo, no reloj de pared.
                         budget_clock: Some(|| rsm_sys::process::current_thread_cpu_time().ok()),
                         time_origin_ms: c.time_origin_ms as f64,
+                        navigation: rsm_webapi::NavigationTiming { response: web_timing(&c.navigation), body: Default::default() },
+                        cross_origin_isolated: c.cross_origin_isolated,
                         time_zone: self.environment.time_zone.iter().map(|c| e::TimeChange { from_ms: c.0, offset_min: c.1 }).collect(),
                     })
                 }
@@ -1131,27 +1166,19 @@ impl PageEngine for Engine {
         // tambien por la pagina (una coincidencia solo pierde una observacion).
         let key = (self as *const Self as usize as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ u64::from(id);
         if let Some(t) = timing {
-            let mark = |i: usize| t.marks.get(i).map_or(0.0, |m| f64::from(*m) / 10.0);
+            let t = web_timing(t);
+            let mark = |i: usize| t.marks.get(i).copied().unwrap_or(0.0);
             rsm_webapi::netinfo::observe_head(key, mark(8), mark(10), t.from_cache);
-            let marks = t.marks.iter().map(|m| f64::from(*m) / 10.0).collect();
-            let t = rsm_webapi::ResourceTiming {
-                marks,
-                next_hop_protocol: t.next_hop_protocol.clone(),
-                from_cache: t.from_cache,
-                timing_allow_passed: t.timing_allow_passed,
-            };
             self.page.resource_timing(id, t);
         }
         if let Some(b) = body {
             rsm_webapi::netinfo::observe_body(key, f64::from(b.response_end) / 10.0, b.transfer_size);
-            let b = rsm_webapi::BodyTiming {
-                response_end: f64::from(b.response_end) / 10.0,
-                transfer_size: b.transfer_size,
-                encoded_body_size: b.encoded_body_size,
-                decoded_body_size: b.decoded_body_size,
-            };
-            self.page.body_timing(id, b);
+            self.page.body_timing(id, web_body_timing(b));
         }
+    }
+    fn document_timing(&mut self, host: &mut dyn EngineHost, body: &p::BodyTiming) {
+        self.page.document_timing(web_body_timing(body));
+        self.after(host);
     }
     fn ws_notice(&mut self, host: &mut dyn EngineHost, socket: u32, notice: e::WsNotice) {
         self.page.ws_notice(&mut Bridge(host), socket, notice);
@@ -1184,7 +1211,15 @@ impl PageEngine for Engine {
         }
         self.after(host);
     }
-    fn permission_reply(&mut self, host: &mut dyn EngineHost, id: p::RequestId, granted: bool) {
+    fn fullscreen_reply(&mut self, host: &mut dyn EngineHost, id: u32, on: bool) {
+        self.page.fullscreen_reply(&mut Bridge(host), id, on);
+        self.after(host);
+    }
+    fn frame_fullscreen(&mut self, host: &mut dyn EngineHost, frame: u32, on: bool) {
+        self.page.frame_fullscreen(&mut Bridge(host), frame, on);
+        self.after(host);
+    }
+    fn permission_reply(&mut self, host: &mut dyn EngineHost, id: p::RequestId, granted: Option<bool>) {
         if let Some(i) = self.permission_requests.iter().position(|r| r.0 == id) {
             let (_, pid) = self.permission_requests.remove(i);
             self.page.permission_reply(&mut Bridge(host), pid, granted);
@@ -1192,7 +1227,7 @@ impl PageEngine for Engine {
         }
         let Some(i) = self.access_requests.iter().position(|r| r.0 == id) else { return };
         let (_, sid) = self.access_requests.remove(i);
-        if !granted {
+        if granted != Some(true) {
             self.page.storage_access_reply(&mut Bridge(host), sid, false);
             return self.after(host);
         }

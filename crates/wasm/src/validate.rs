@@ -675,6 +675,47 @@ impl<'a> FuncValidator<'a> {
                 self.pop(t)?;
                 self.pop(it)?;
             }
+            Op::Atomic(sub, a) => {
+                use crate::ops::AtomicKind as K;
+                let (kind, n, t) = crate::ops::atomic_info(*sub);
+                let it = self.memarg(a, n.trailing_zeros())?;
+                if a.align != n.trailing_zeros() {
+                    return Err(self.err("atomic alignment must be natural"));
+                }
+                match kind {
+                    K::Notify => {
+                        self.pop(I32)?;
+                        self.pop(it)?;
+                        self.push(I32)?;
+                    }
+                    K::Wait => {
+                        self.pop(I64)?;
+                        self.pop(t)?;
+                        self.pop(it)?;
+                        self.push(I32)?;
+                    }
+                    K::Load => {
+                        self.pop(it)?;
+                        self.push(t)?;
+                    }
+                    K::Store => {
+                        self.pop(t)?;
+                        self.pop(it)?;
+                    }
+                    K::Rmw(_) => {
+                        self.pop(t)?;
+                        self.pop(it)?;
+                        self.push(t)?;
+                    }
+                    K::Cmpxchg => {
+                        self.pop(t)?;
+                        self.pop(t)?;
+                        self.pop(it)?;
+                        self.push(t)?;
+                    }
+                }
+            }
+            Op::AtomicFence => {}
             Op::MemorySize(m) => {
                 let it = self.mem_idx(*m)?;
                 self.push(it)?;

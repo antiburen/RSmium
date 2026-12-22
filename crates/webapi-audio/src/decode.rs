@@ -1,5 +1,5 @@
-//! `decodeAudioData` de audio comprimido, por pasos: contenedor (WebM/Matroska, Ogg, MP3 o FLAC)
-//! y codec (Opus, Vorbis, MP3 o FLAC), con decodificadores propios.
+//! `decodeAudioData` de audio comprimido, por pasos: contenedor (WebM/Matroska, Ogg, MP3, FLAC,
+//! MP4 o ADTS) y codec (Opus, Vorbis, MP3, FLAC o AAC-LC), con decodificadores propios.
 //!
 //! Como Chrome: se decodifica la primera pista de audio; se quitan las muestras de relleno del
 //! principio (`CodecDelay` de WebM, `pre-skip` de `OpusHead`, LAME o `iTunSMPB` en MP3) y del
@@ -17,11 +17,12 @@
 //! Lo decodificado va directamente a los bytes de los canales de la `AudioBuffer` (`f32` little
 //! endian), reservados de una vez con la longitud que diga el contenedor; con otra frecuencia, se
 //! remuestrea mientras llega y de la entrada solo se guarda lo que aun mira el nucleo.
+use rsm_codecs::aac;
 use rsm_codecs::flac::{self, StreamInfo};
 use rsm_codecs::mp3;
 use rsm_codecs::opus::{self, Head, MultiDecoder};
 use rsm_codecs::vorbis;
-use rsm_media::{mp3 as mp3_file, mp4, ogg, webm};
+use rsm_media::{adts, mp3 as mp3_file, mp4, ogg, webm};
 #[cfg(test)]
 use rsm_webaudio::AudioData;
 use rsm_webaudio::Resampler;
@@ -38,6 +39,13 @@ impl webm::Source for Mem<'_> {
     }
 }
 
+/// El decodificador propio de AAC-LC. Apagado, un AAC da `EncodingError`.
+pub const OWN_AAC: bool = true;
+/// Trabajo de cada muestra de cada canal de AAC (como en MP3).
+const AAC_SAMPLE_WORK: usize = 2;
+/// Muestras de retraso o relleno de `iTunSMPB` que se creen en AAC (Chrome ignora de 16 384 en
+/// adelante).
+const MAX_AAC_PRIMING: u64 = 16_384;
 /// Frecuencia de salida de Opus.
 pub const OPUS_RATE: f32 = 48_000.0;
 /// Tramas que se reservan de una vez al empezar (un segundo de Opus).
@@ -73,10 +81,9 @@ const MAX_FLAC_BLOCKS: usize = 1024;
 const MIN_SCAN: usize = 4096;
 /// Memoria del estado de un decodificador de FLAC aparte de sus muestras.
 const FLAC_STATE: usize = 1 << 10;
-/// Memoria de un decodificador de Vorbis aparte de sus bloques, su configuracion y `pcm`.
+/// Memoria de un decodificador de Vorbis aparte de sus bloques y su configuracion (sus muestras se
+/// pasan a la salida desde el decodificador, sin copia intermedia).
 const VORBIS_FIXED: usize = 4 << 10;
-/// Lo que se descuenta al crearlo: con las muestras de un paquete en `pcm`.
-const VORBIS_STATE: usize = VORBIS_FIXED + vorbis::MAX_PACKET_SAMPLES * vorbis::MAX_CHANNELS * 4;
 /// Bytes de configuracion de Vorbis que se crean por unidad de trabajo.
 const SETUP_BYTES_PER_UNIT: usize = 16;
 /// Productos del remuestreo por unidad de trabajo (los mismos que en un paso de `decodestep`).
@@ -84,6 +91,9 @@ const TAPS_PER_WORK: usize = crate::audio::DECODE_STEP_WORK / crate::audio::DECO
 /// Tramas que se creen del contenedor como mucho por byte del archivo (Opus a 6 kb/s da unas 64): una
 /// longitud mayor no se reserva entera.
 const MAX_HINT_FRAMES_PER_BYTE: u64 = 256;
+/// Lo mismo con AAC, en muestras (tramas por canales): 32 tramas en estereo. Un archivo real no
+/// llega a 10, y el silencio, que comprime mas, crece a pasos.
+const AAC_HINT_SAMPLES_PER_BYTE: u64 = 64;
 /// Bytes que se miran al final de un Ogg para ver su ultima posicion de granulo (una pagina).
 const OGG_TAIL: usize = 1 << 16;
 
@@ -154,17 +164,18 @@ impl Output {
             return true;
         }
         let cost = |c: usize| (c - cap).saturating_mul(4 * ch);
-        // Lo que diga el contenedor, de una vez; sin eso (o si no basta), se dobla, y si eso no
-        // cabe, lo justo.
+        if cost(need) > *room {
+            return false;
+        }
+        // Lo que diga el contenedor, de una vez; sin eso (o si no basta), se dobla. Si eso no
+        // cabe, la mitad del margen que quede (o lo justo, si es mas): crecer paquete a paquete
+        // copiaria la salida entera en cada uno.
         let grown = match self.hint {
             Some(h) if need <= h => h,
             Some(_) => need.max(cap + cap / 4),
             None => need.max(cap.saturating_mul(2)).max(FIRST_FRAMES),
         };
-        let target = if cost(grown) <= *room { grown } else { need };
-        if cost(target) > *room {
-            return false;
-        }
+        let target = if cost(grown) <= *room { grown } else { need.max(cap + *room / (4 * ch.max(1)) / 2) };
         *room -= cost(target);
         for c in &mut self.chans {
             c.reserve_exact(target * 4 - c.len());
@@ -172,36 +183,47 @@ impl Output {
         true
     }
 
-    /// Anade `n` tramas de entrada: `sample(c, i)` es la `i` del canal `c`. False si no caben.
-    fn push(&mut self, n: usize, sample: impl Fn(usize, usize) -> f32, room: &mut usize) -> bool {
-        let ch = self.chans.len();
+    /// Anade `n` tramas de entrada: `chan(c)` da las del canal `c` seguidas (al menos `n`). False
+    /// si no caben. Con iteradores y no con un indice, cada canal se copia de un tiron, sin
+    /// comprobar limites en cada muestra.
+    fn push<I: Iterator<Item = f32>>(&mut self, n: usize, chan: impl Fn(usize) -> I, room: &mut usize) -> bool {
+        if !self.make_room(n, room) {
+            return false;
+        }
         if let Some(s) = &mut self.rs {
-            let len = s.win.first().map_or(0, Vec::len);
-            let cap = s.win.first().map_or(0, Vec::capacity);
-            let need = len + n;
-            if need > cap {
-                let target = need.max(cap * 2).max(4096);
-                let cost = (target - cap).saturating_mul(4 * ch);
-                if cost > *room {
-                    return false;
-                }
-                *room -= cost;
-                for w in &mut s.win {
-                    w.reserve_exact(target - w.len());
-                }
-            }
             for (c, w) in s.win.iter_mut().enumerate() {
-                w.extend((0..n).map(|i| sample(c, i)));
+                w.extend(chan(c).take(n));
             }
             s.fed += n;
             return true;
         }
-        if !self.reserve(n, room) {
-            return false;
-        }
         for (c, o) in self.chans.iter_mut().enumerate() {
-            for i in 0..n {
-                o.extend_from_slice(&sample(c, i).to_le_bytes());
+            let start = o.len();
+            o.resize(start + n * 4, 0);
+            for (d, x) in o[start..].as_chunks_mut::<4>().0.iter_mut().zip(chan(c)) {
+                *d = x.to_le_bytes();
+            }
+        }
+        true
+    }
+
+    /// Sitio para `n` tramas de entrada mas (en la ventana del remuestreo o en la salida); false
+    /// si no cabe en `room`.
+    fn make_room(&mut self, n: usize, room: &mut usize) -> bool {
+        let ch = self.chans.len();
+        let Some(s) = &mut self.rs else { return self.reserve(n, room) };
+        let len = s.win.first().map_or(0, Vec::len);
+        let cap = s.win.first().map_or(0, Vec::capacity);
+        let need = len + n;
+        if need > cap {
+            let target = need.max(cap * 2).max(4096);
+            let cost = (target - cap).saturating_mul(4 * ch);
+            if cost > *room {
+                return false;
+            }
+            *room -= cost;
+            for w in &mut s.win {
+                w.reserve_exact(target - w.len());
             }
         }
         true
@@ -371,12 +393,25 @@ enum Container {
         keep: Option<u64>,
         expect: u64,
     },
+    /// AAC en MP4 o ADTS: `keep`, las muestras que se quedan tras las quitadas al principio, si
+    /// algo las limita.
+    Aac {
+        source: AacSource,
+        keep: Option<u64>,
+    },
+}
+
+/// De donde salen las tramas de AAC.
+enum AacSource {
+    Mp4(Box<mp4::Demuxer>),
+    Adts(adts::Demuxer),
 }
 
 enum Codec {
     Opus(MultiDecoder),
     Vorbis(Box<vorbis::Decoder>),
     Mp3(Box<mp3::Decoder>),
+    Aac(Box<aac::Decoder>),
     /// `scale`: de enteros a [-1, 1], para los negativos y para los positivos.
     Flac {
         dec: Box<flac::Decoder>,
@@ -391,6 +426,9 @@ enum Pending {
     /// Canales, frecuencia y muestras que quitar al principio.
     Mp3(usize, f32, u64),
     Flac(StreamInfo),
+    /// Configuracion y muestras que quitar al principio. En ADTS con la disposicion en un PCE, la
+    /// primera trama.
+    Aac(aac::Config, u64, Option<std::ops::Range<usize>>),
     /// Las tres cabeceras (de `CodecPrivate`) y `CodecDelay` y la escala de tiempo de WebM.
     Vorbis(Box<[Vec<u8>; 3]>, u64),
 }
@@ -550,6 +588,57 @@ fn to_48k(t: u64, scale: u32) -> Option<u64> {
     Some(u64::try_from(v).unwrap_or(u64::MAX))
 }
 
+/// `t` de una escala de `scale` a muestras a `rate` Hz (hacia abajo).
+fn to_rate(t: u64, scale: u32, rate: u32) -> u64 {
+    u64::try_from(u128::from(t) * u128::from(rate) / u128::from(scale.max(1))).unwrap_or(u64::MAX)
+}
+
+/// MP4 con AAC-LC. Como Chrome (medido con `decodeAudioData`): de lo decodificado queda lo que
+/// cubre la primera edicion con contenido de la lista de edicion; `iTunSMPB` quita al principio su
+/// retraso (si es mayor que el comienzo de la edicion) y al final su relleno (si su longitud no
+/// llega a la de la pista); y no se pasa de la duracion que suman las tablas.
+fn open_mp4_aac(demux: mp4::Demuxer) -> Option<(Container, Option<Pending>)> {
+    let t = &demux.track;
+    let mp4::Codec::Aac(asc) = &t.codec else { return None };
+    // HE-AAC y lo que no se admite: nada (lo tendra que decodificar otro).
+    let config = aac::Config::parse(asc).ok()?;
+    let rate = config.sample_rate();
+    let total = if t.duration > 0 { to_rate(t.duration, t.timescale, rate) } else { u64::MAX };
+    let (mut start, mut end) = (0u64, total);
+    if let Some(s) = demux.smpb {
+        if s.delay < MAX_AAC_PRIMING {
+            start = s.delay;
+        }
+        if s.padding > 0 && s.padding < MAX_AAC_PRIMING && s.length < total && total != u64::MAX {
+            end = end.min(total.saturating_sub(s.padding));
+        }
+    }
+    if let Some(e) = t.edit {
+        let from = to_rate(u64::try_from(e.media_time).unwrap_or(0), t.timescale, rate);
+        start = start.max(from);
+        // Duracion cero: hasta el final.
+        if e.duration > 0 && t.movie_timescale > 0 {
+            end = end.min(from.saturating_add(to_rate(e.duration, t.movie_timescale, rate)));
+        }
+    }
+    let keep = (end != u64::MAX).then(|| end.saturating_sub(start));
+    Some((Container::Aac { source: AacSource::Mp4(Box::new(demux)), keep }, Some(Pending::Aac(config, start, None))))
+}
+
+/// ADTS con AAC-LC: se decodifican todas las tramas, sin recortar (como Chrome).
+fn open_adts(bytes: &[u8]) -> Option<(Container, Option<Pending>)> {
+    let demux = adts::Demuxer::open(bytes)?;
+    let h = demux.first;
+    let config = aac::Config::from_adts(h.object, h.rate_index, h.channels).ok()?;
+    // La primera trama, para la disposicion de un PCE.
+    let mut peek = adts::Demuxer::open(bytes)?;
+    let first = match peek.next(bytes) {
+        adts::Event::Frame(r, _) => Some(r),
+        _ => None,
+    };
+    Some((Container::Aac { source: AacSource::Adts(demux), keep: None }, Some(Pending::Aac(config, 0, first))))
+}
+
 /// MP4 con Opus: el decodificador pendiente y el contenedor. Como Chrome, de lo decodificado
 /// queda la ventana de la lista de edicion (`media_time` y su duracion) y de ella se quita el
 /// pre-skip del principio; sin lista, todo menos el pre-skip. Las ediciones vacias no cuentan.
@@ -577,6 +666,11 @@ impl Compressed {
     /// Empieza a decodificar `bytes` si es un contenedor y un codec que se admiten: lee las
     /// cabeceras (acotadas por los demultiplexores).
     pub fn open(bytes: &[u8]) -> Option<Compressed> {
+        Self::open_with(bytes, OWN_AAC)
+    }
+
+    /// Como [`Self::open`], diciendo si se usa el decodificador propio de AAC.
+    fn open_with(bytes: &[u8], own_aac: bool) -> Option<Compressed> {
         let (container, pending) = if bytes.starts_with(b"OggS") {
             let reader = ogg::Reader::open(bytes, |p| p.starts_with(b"OpusHead") || p.starts_with(b"\x7fFLAC") || p.starts_with(b"\x01vorbis"))?;
             // La cabecera es el primer paquete: se lee en el primer paso.
@@ -604,8 +698,10 @@ impl Compressed {
             let track = t.number;
             (Container::WebM { demux, track }, Some(pending))
         } else if let Some(demux) = mp4::Demuxer::open(bytes) {
-            // Un MP4 con otro codec (AAC) no se toma por MP3.
-            open_mp4(demux)?
+            // Un MP4 con otro codec no se toma por MP3.
+            if own_aac && matches!(demux.track.codec, mp4::Codec::Aac(_)) { open_mp4_aac(demux)? } else { open_mp4(demux)? }
+        } else if own_aac && adts::Demuxer::open(bytes).is_some() {
+            open_adts(bytes)?
         } else if let Some((info, len)) = bytes.get(id3_len(bytes)..).and_then(flac_stream) {
             // Un archivo FLAC, quiza tras una etiqueta ID3v2 (otra basura delante no vale).
             (Container::Flac { pos: id3_len(bytes) + len }, Some(Pending::Flac(info)))
@@ -638,11 +734,12 @@ impl Compressed {
     }
 
     /// Crea el decodificador si su memoria cabe en `room` (y la descuenta).
-    fn start(&mut self, pending: Pending, room: &mut usize) -> bool {
+    fn start(&mut self, pending: Pending, bytes: &[u8], room: &mut usize) -> bool {
         match pending {
             Pending::Opus(head, skip) => self.start_opus(head, skip, room),
             Pending::Mp3(channels, rate, skip) => self.start_mp3(channels, rate, skip, room),
             Pending::Flac(info) => self.start_flac(info, room),
+            Pending::Aac(config, skip, first) => self.start_aac(config, skip, first.and_then(|r| bytes.get(r)), room),
             Pending::Vorbis(h, delay_ns) => {
                 let Some(ident) = vorbis::Ident::parse(&h[0]) else { return false };
                 if !vorbis::is_comment(&h[1]) || !self.start_vorbis(ident, &h[2], room) {
@@ -656,17 +753,18 @@ impl Compressed {
 
     /// Crea el decodificador de Vorbis si su configuracion y su estado caben en `room`.
     fn start_vorbis(&mut self, ident: vorbis::Ident, setup: &[u8], room: &mut usize) -> bool {
-        let state = vorbis::Decoder::bytes_for(&ident) + VORBIS_STATE;
+        let state = vorbis::Decoder::bytes_for(&ident) + VORBIS_FIXED;
         let Some(left) = room.checked_sub(state) else { return false };
-        let Ok(s) = vorbis::Setup::parse_within(&ident, setup, left) else { return false };
+        let Ok(mut s) = vorbis::Setup::parse_within(&ident, setup, left) else { return false };
         let Some(rest) = left.checked_sub(s.bytes()) else { return false };
-        *room = rest;
-        // `pcm` se cuenta aparte, por lo que ocupa.
+        // Las tablas de los libros solo aceleran: con poco de lo que sobre, o sin ellas.
+        *room = rest - s.precompute_vectors(rest / 64);
         self.dec_bytes = vorbis::Decoder::bytes_for(&ident) + VORBIS_FIXED + s.bytes();
         self.coded = 0;
         let n = ident.channels;
         self.order = ORDER[n].to_vec();
-        self.pcm = Vec::with_capacity(vorbis::MAX_PACKET_SAMPLES * n);
+        // Las muestras se toman del decodificador: `pcm` no hace falta.
+        self.pcm = Vec::new();
         self.skip = 0;
         self.rate = ident.sample_rate as f32;
         if !self.open_output(n, room) {
@@ -777,6 +875,76 @@ impl Compressed {
         true
     }
 
+    /// Crea el decodificador de AAC si cabe en `room`. Sus muestras quedan en el decodificador.
+    fn start_aac(&mut self, config: aac::Config, skip: u64, first: Option<&[u8]>, room: &mut usize) -> bool {
+        let rate = config.sample_rate();
+        let mut dec = aac::Decoder::new(config);
+        if first.is_some_and(|f| dec.learn_layout(f).is_err()) {
+            return false;
+        }
+        let channels = dec.channels();
+        let cost = aac::Decoder::bytes_for(channels);
+        if channels == 0 || cost > *room {
+            return false;
+        }
+        *room -= cost;
+        self.dec_bytes = cost;
+        self.coded = 0;
+        self.order = (0..channels).collect();
+        self.skip = usize::try_from(skip).unwrap_or(usize::MAX);
+        self.rate = rate as f32;
+        if !self.open_output(channels, room) {
+            return false;
+        }
+        let frames = match &self.container {
+            Container::Aac { keep: Some(k), source: AacSource::Mp4(d) } => Some((*k).min(u64::from(d.track.samples) * aac::FRAME as u64)),
+            // En ADTS, como si todas las tramas fueran como la primera.
+            Container::Aac { source: AacSource::Adts(d), .. } => Some(self.file_len / d.first.len.max(1) as u64 * aac::FRAME as u64),
+            _ => None,
+        };
+        if let Some(f) = frames {
+            // Las cuentas del contenedor pueden ser cualesquiera: se reserva poco por byte.
+            let cap = self.file_len.saturating_mul(AAC_HINT_SAMPLES_PER_BYTE) / self.out.channels().max(1) as u64;
+            self.out.set_hint(f, cap);
+        }
+        self.dec = Some(Codec::Aac(Box::new(dec)));
+        true
+    }
+
+    /// Decodifica una trama (o bloque) de AAC y anade sus muestras. `Ok`: los bytes que ocupa.
+    /// Como Chrome, una trama rota acaba con lo que haya; lo que no se admite (HE-AAC) hace fallar
+    /// toda la decodificacion.
+    fn push_aac(&mut self, block: &[u8], spent: &mut usize, room: &mut usize) -> Result<usize, Step> {
+        let Some(Codec::Aac(dec)) = &mut self.dec else { return Err(self.fail()) };
+        *spent += block.len() + 1;
+        let used = match dec.decode(block) {
+            Ok(used) => used,
+            Err(aac::Error::Invalid) => return Err(self.end_aac()),
+            Err(aac::Error::Unsupported | aac::Error::HighEfficiency) => return Err(self.fail()),
+        };
+        // Un PCE que cambie los canales a mitad no cambia la salida.
+        if dec.channels() != self.out.channels() {
+            return Err(self.end_aac());
+        }
+        let n = dec.samples();
+        *spent += n * dec.channels() * AAC_SAMPLE_WORK;
+        let from = self.skip.min(n);
+        self.skip -= from;
+        if from < n && !self.out.push(n - from, |c| dec.channel(c)[from..].iter().copied(), room) {
+            return Err(self.fail());
+        }
+        Ok(used)
+    }
+
+    /// Fin de un AAC: lo que dejan la lista de edicion y `iTunSMPB`.
+    fn end_aac(&mut self) -> Step {
+        if let Container::Aac { keep: Some(k), .. } = self.container {
+            let to = usize::try_from(k).unwrap_or(usize::MAX).min(self.out.frames_in());
+            self.out.truncate(to);
+        }
+        self.end()
+    }
+
     /// La salida, con los nucleos del remuestreo (si hace falta) descontados de `room`; false si
     /// no caben.
     fn open_output(&mut self, channels: usize, room: &mut usize) -> bool {
@@ -821,7 +989,7 @@ impl Compressed {
                 fed.saturating_sub(usize::try_from(*end_trim).unwrap_or(usize::MAX)).min(keep)
             }
             Container::Ogg { .. } if matches!(self.dec, Some(Codec::Vorbis(_))) && self.granule_offset.is_none() => 0,
-            Container::Mp4 { keep: Some(k), .. } => fed.min(usize::try_from(*k).unwrap_or(usize::MAX)),
+            Container::Mp4 { keep: Some(k), .. } | Container::Aac { keep: Some(k), .. } => fed.min(usize::try_from(*k).unwrap_or(usize::MAX)),
             _ => fed,
         }
     }
@@ -841,7 +1009,7 @@ impl Compressed {
         let mut spent = 0usize;
         if let Some(p) = self.pending.take() {
             let before = room;
-            if !self.start(p, &mut room) {
+            if !self.start(p, bytes, &mut room) {
                 return self.fail();
             }
             if matches!(self.dec, Some(Codec::Vorbis(_))) {
@@ -974,6 +1142,46 @@ impl Compressed {
                     }
                     continue;
                 }
+                Container::Aac { source, keep } => {
+                    // Lo que se va a quedar ya esta: no se decodifica el resto.
+                    if keep.is_some_and(|k| self.out.frames_in() as u64 >= k) {
+                        return self.end_aac();
+                    }
+                    let (range, blocks) = match source {
+                        AacSource::Mp4(demux) => {
+                            let before = demux.work();
+                            let r = demux.next(bytes);
+                            spent += (demux.work() - before).max(1);
+                            let Some(range) = r else { return self.end_aac() };
+                            (range, 1)
+                        }
+                        AacSource::Adts(demux) => match demux.next(bytes) {
+                            adts::Event::Frame(range, h) => {
+                                let first = demux.first;
+                                // Cambiar de formato a mitad, o varios bloques con CRC (cada uno
+                                // lleva el suyo), acaba ahi.
+                                let same = (h.object, h.rate_index, h.channels) == (first.object, first.rate_index, first.channels);
+                                if !same || (h.blocks > 1 && h.header_len > 7) {
+                                    return self.end_aac();
+                                }
+                                (range, h.blocks)
+                            }
+                            adts::Event::Progress => {
+                                spent += adts::MAX_RESYNC_STEP;
+                                continue;
+                            }
+                            adts::Event::End => return self.end_aac(),
+                        },
+                    };
+                    let mut block = &bytes[range];
+                    for _ in 0..blocks {
+                        match self.push_aac(block, &mut spent, &mut room) {
+                            Ok(used) => block = block.get(used..).unwrap_or_default(),
+                            Err(step) => return step,
+                        }
+                    }
+                    continue;
+                }
                 Container::Flac { pos } => {
                     let Some(Codec::Flac { dec, scale }) = &mut self.dec else { return self.fail() };
                     let rest = bytes.get(*pos..).unwrap_or_default();
@@ -1050,7 +1258,11 @@ impl Compressed {
     fn push(&mut self, from: usize, to: usize, room: &mut usize) -> bool {
         let ch = self.order.len();
         let (pcm, order) = (&self.pcm, &self.order);
-        self.out.push(to - from, |c, i| pcm[(from + i) * ch + order[c]], room)
+        let chan = |c: usize| {
+            let at = order[c];
+            pcm[from * ch..to * ch].chunks_exact(ch).map(move |frame| frame[at])
+        };
+        self.out.push(to - from, chan, room)
     }
 
     /// Decodifica un paquete de Vorbis y anade sus muestras: en Ogg con la posicion de granulo de
@@ -1063,12 +1275,6 @@ impl Compressed {
         let res = dec.decode(data);
         *spent += dec.work();
         let n = res.unwrap_or(0);
-        let ch = self.out.channels();
-        if n > 0 {
-            // Al orden de Chrome (el de Opus), entrelazado en `pcm`.
-            self.pcm.clear();
-            self.pcm.extend((0..n).flat_map(|i| (0..ch).map(move |c| (i, c))).map(|(i, c)| dec.channel(c)[i]));
-        }
         self.raw = self.raw.saturating_add(n as u64);
         let raw = i64::try_from(self.raw).unwrap_or(i64::MAX);
         let mut keep = n;
@@ -1092,7 +1298,12 @@ impl Compressed {
         keep = keep.saturating_sub(usize::try_from(padding).unwrap_or(usize::MAX));
         let from = self.skip.min(keep);
         self.skip -= self.skip.min(n);
-        from >= keep || self.push(from, keep, room)
+        if from >= keep {
+            return true;
+        }
+        // Del decodificador, al orden de Chrome (el de Opus).
+        let (Some(Codec::Vorbis(dec)), order) = (&self.dec, &self.order) else { return false };
+        self.out.push(keep - from, |c| dec.channel(order[c])[from..].iter().copied(), room)
     }
 
     /// Anade las `n` muestras de la ultima trama de FLAC; false si no caben en `room`.
@@ -1101,14 +1312,8 @@ impl Compressed {
             return true;
         }
         let Some(Codec::Flac { dec, .. }) = &self.dec else { return false };
-        self.out.push(
-            n,
-            |c, i| {
-                let v = dec.channel(c)[i];
-                (v as f64 * scale[usize::from(v >= 0)]) as f32
-            },
-            room,
-        )
+        let sample = move |&v: &i64| (v as f64 * scale[usize::from(v >= 0)]) as f32;
+        self.out.push(n, |c| dec.channel(c)[..n].iter().map(sample), room)
     }
 
     /// Fin de un MP3: se quitan las muestras del final que digan LAME o `iTunSMPB`.

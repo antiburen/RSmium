@@ -407,8 +407,24 @@ impl Fetcher {
         self.top_site(url).serialize()
     }
 
-    /// Envia credenciales (cookies) segun el modo (Fetch 4.5, paso 8).
+    /// Envia credenciales (cookies) segun el modo (Fetch 4.5, paso 8) y si COEP las permite.
     fn include_credentials(&self, url: &Url) -> bool {
+        self.mode_includes_credentials(url) && self.coep_allows_credentials(url)
+    }
+
+    /// "Cross-Origin-Embedder-Policy allows credentials": con `credentialless`, una peticion
+    /// `no-cors` a otro origen (o que ya paso por otro) va sin credenciales.
+    fn coep_allows_credentials(&self, url: &Url) -> bool {
+        if self.req.mode != Mode::NoCors || self.req.embedder_policy != crate::isolation::Coep::Credentialless {
+            return true;
+        }
+        match &self.req.initiator {
+            None => true,
+            Some(o) => !self.tainted && o.same_origin(&url.origin()),
+        }
+    }
+
+    fn mode_includes_credentials(&self, url: &Url) -> bool {
         match self.req.credentials {
             CredentialsMode::Include => true,
             CredentialsMode::Omit => false,
@@ -440,7 +456,9 @@ impl Fetcher {
     fn origin_header(&self, url: &Url) -> Option<String> {
         let init = self.req.initiator.as_ref()?;
         let cors = self.req.mode == Mode::Cors;
-        if !cors && matches!(self.method, Method::Get | Method::Head) {
+        // Fetch, «append a request Origin header»: un GET o HEAD solo la lleva si la respuesta es
+        // de tipo `cors`; al mismo origen no, aunque la peticion sea en modo `cors`.
+        if matches!(self.method, Method::Get | Method::Head) && self.response_tainting(url) != ResponseType::Cors {
             return None;
         }
         if self.tainted || init.is_opaque() {
@@ -542,7 +560,7 @@ impl Fetcher {
         self.preflight(url)?;
         let headers = self.build_headers(url);
         let partition = self.partition(url);
-        let key = cache::cache_key(&partition, url.without_fragment().as_str());
+        let key = cache::cache_key(&partition, url.without_fragment().as_str(), self.include_credentials(url));
         let mut mode = self.req.cache;
         // Con estas cabeceras la respuesta no es la normal: ni se toma de la cache ni se guarda.
         let conditional_author =
@@ -614,12 +632,11 @@ impl Fetcher {
             return Ok(r);
         }
         if !self.method.is_safe() && resp.status < 400 {
-            self.inner.cache.remove(&key);
-            for target in cache::invalidation_targets(&resp.headers) {
-                if let Ok(t) = url.join(&target)
-                    && t.origin().same_origin(&url.origin())
-                {
-                    self.inner.cache.remove(&cache::cache_key(&partition, t.without_fragment().as_str()));
+            let targets =
+                cache::invalidation_targets(&resp.headers).into_iter().filter_map(|t| url.join(&t).ok()).filter(|t| t.origin().same_origin(&url.origin()));
+            for t in std::iter::once(url.clone()).chain(targets) {
+                for credentials in [true, false] {
+                    self.inner.cache.remove(&cache::cache_key(&partition, t.without_fragment().as_str(), credentials));
                 }
             }
         }
@@ -885,6 +902,9 @@ impl Fetcher {
         let navigate_cross = self.req.mode == Mode::Navigate && self.req.initiator.as_ref().is_some_and(|o| !o.same_origin(&url.origin()));
         let basic = self.response_tainting(&url) == ResponseType::Basic;
         self.rec.check(origin.as_deref(), &resp.headers, navigate_cross, basic);
+        if self.req.mode == Mode::Navigate {
+            self.rec.for_document();
+        }
         if !resp.from_cache && matches!(url.scheme(), "http" | "https") {
             if self.include_credentials(&url) {
                 let top = self.top_site(&url);
@@ -915,6 +935,10 @@ impl Fetcher {
         if !is_redirect || !matches!(url.scheme(), "http" | "https") {
             return Ok(Some(resp));
         }
+        // CORP se comprueba en cada salto (Fetch 4.6, paso 4 de "HTTP fetch"), no solo en el ultimo.
+        let credentials = self.include_credentials(&url);
+        policy::check_corp(self.req.initiator.as_ref(), self.req.mode, &url, &resp.headers, self.req.embedder_policy, credentials)
+            .map_err(NetError::Blocked)?;
         match self.req.redirect {
             RedirectMode::Error => return Err(NetError::RedirectNotAllowed),
             RedirectMode::Manual => {
@@ -970,6 +994,11 @@ impl Fetcher {
         Ok(None)
     }
 
+    fn embeddable(&self, headers: &Headers) -> bool {
+        let require = crate::isolation::Coep::RequireCorp;
+        self.req.initiator.as_ref().is_some_and(|i| crate::isolation::corp_allows(i, &self.url, headers, require, true, false).is_ok())
+    }
+
     fn head(&self, resp: &Resp, response_type: ResponseType) -> ResponseHead {
         let mut security = self.security.clone();
         security.tls = resp.tls.clone();
@@ -982,6 +1011,8 @@ impl Fetcher {
             headers: resp.headers.clone(),
             version: resp.version,
             response_type,
+            embeddable: self.embeddable(&resp.headers),
+            credentials: self.include_credentials(&self.url),
             from_cache: resp.from_cache,
             remote_addr: resp.remote,
             address_space: resp.space(),
@@ -1013,7 +1044,14 @@ impl Fetcher {
             };
             policy::cors_check(&origin, self.req.credentials, &resp.headers).map_err(NetError::Blocked)?;
         }
-        policy::check_corp(self.req.initiator.as_ref(), self.req.mode, &url, &resp.headers).map_err(NetError::Blocked)?;
+        let credentials = self.include_credentials(&url);
+        policy::check_corp(self.req.initiator.as_ref(), self.req.mode, &url, &resp.headers, self.req.embedder_policy, credentials)
+            .map_err(NetError::Blocked)?;
+        // Solo el script principal (modo `same-origin`): los `import` estaticos de un worker de modulo
+        // llevan el mismo destino, van con CORS y no necesitan COEP.
+        if self.req.destination == crate::request::Destination::Worker && self.req.mode == Mode::SameOrigin {
+            crate::isolation::worker_allowed(self.req.embedder_policy, &url, &resp.headers).map_err(NetError::Blocked)?;
+        }
         policy::check_mime(self.req.destination, &resp.headers).map_err(NetError::Blocked)?;
         let head = self.head(&resp, tainting);
         let total = head.content_length;

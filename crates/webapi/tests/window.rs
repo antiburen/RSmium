@@ -99,6 +99,8 @@ fn pdf_viewer_plugins() {
         eq(Array.from(p, x => x.name).join('|'), 'PDF Viewer|Chrome PDF Viewer|Chromium PDF Viewer|Microsoft Edge PDF Viewer|WebKit built-in PDF');
         eq(p[0], p.item(0)); eq(p[4], p.namedItem('WebKit built-in PDF')); eq(p['Chrome PDF Viewer'], p[1]); eq(p[5], undefined); eq(p.item(5), null);
         eq(p.namedItem('Flash'), null); eq(p === navigator.plugins, true);
+        eq([...p].length, 5); eq([...m].map(x => x.type).join(), 'application/pdf,text/pdf'); eq([...p[0]].length, 2);
+        for (const C of [PluginArray, MimeTypeArray, Plugin]) eq(C.prototype[Symbol.iterator], Array.prototype.values);
         eq(p[0] instanceof Plugin, true); eq(m[0] instanceof MimeType, true); eq(p instanceof PluginArray, true);
         eq(p[2].description, 'Portable Document Format'); eq(p[2].filename, 'internal-pdf-viewer'); eq(p[2].length, 2);
         eq(p[3][0], m[0]); eq(p[3].namedItem('text/pdf'), m[1]); eq(p[3]['application/pdf'], m[0]);
@@ -299,7 +301,9 @@ fn css_supports_escape_y_report_error() {
         assert(CSS.supports('(display: flex)')); assert(CSS.supports('display: flex')); assert(!CSS.supports('(display: nada)'));
         assert(CSS.supports('(display: flex) and (color: red)')); assert(!CSS.supports('(display: flex) and (color: nada)'));
         assert(CSS.supports('(display: nada) or (color: red)')); assert(CSS.supports('not (display: nada)')); assert(CSS.supports('((display: flex))'));
-        assert(CSS.supports('--mi-variable', 'lo que sea')); assert(!CSS.supports('selector(:has(a))')); assert(!CSS.supports('(display: flex'));
+        assert(CSS.supports('--mi-variable', 'lo que sea'));
+        // Como en Chrome: `selector()`, y lo que queda sin cerrar al final se cierra solo.
+        assert(CSS.supports('selector(:has(a))')); assert(CSS.supports('(display: flex')); assert(!CSS.supports('selector(::nada)')); assert(!CSS.supports('display: flex)'));
         eq(CSS.escape('a.b#c'), 'a\\.b\\#c'); eq(CSS.escape('1a'), '\\31 a'); eq(CSS.escape('-'), '\\-'); eq(CSS.escape('ñ_-x'), 'ñ_-x');
         window.visto = 0; addEventListener('error', e => { visto++; e.preventDefault(); }); reportError(new Error('avisado')); eq(visto, 1);
         "#,
