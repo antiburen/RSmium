@@ -577,7 +577,7 @@ pub(crate) struct PageState {
     /// Documento que recibio entrada del usuario, y el que tiene oyentes de `beforeunload`.
     pub(crate) activated: Option<DocumentId>,
     pub(crate) before_unload: Option<DocumentId>,
-    pub(crate) pending_edit: Option<(u32, Instant)>,
+    pub(crate) pending_edits: VecDeque<(u32, Instant)>,
     pub(crate) clip: clipboard::PageClipboard,
     /// Dialogo por cuya respuesta espera su script (ver `dialogs`).
     pub(crate) dialog: Option<u32>,
@@ -929,7 +929,7 @@ impl Processes {
                 fullscreen_input: None,
                 activated: None,
                 before_unload: None,
-                pending_edit: None,
+                pending_edits: VecDeque::new(),
                 clip: Default::default(),
                 dialog: None,
                 storage_access: None,
@@ -1236,7 +1236,7 @@ impl Processes {
         self.sockets.close_page(page);
         p.retired = storage_access::retire(p, false, old_csp);
         p.doc = doc;
-        p.pending_edit = None;
+        p.pending_edits.clear();
         let decided = p.notification_permission.take();
         let paste_decided = p.clipboard_permission.take();
         let kind = std::mem::take(&mut p.navigation_kind);

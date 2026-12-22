@@ -504,3 +504,142 @@ fn un_campo_dentro_de_un_editable_tiene_su_teclado() {
     t.key(Key::Backspace);
     assert_eq!((t.value("i"), t.js("h.firstChild.data")), ("xd".into(), "ab".into()));
 }
+
+#[test]
+fn copiar_de_la_pagina_lleva_tambien_html() {
+    let mut t = page(
+        "<p id=p onclick=x()>uno <b>dos <a href='/ruta' onmouseover=x()>tres</a></b> <a href='javascript:alert(1)'>&lt;4&gt;</a>\
+         <span style='display:none'>oculto</span><script>var s = 1;</script> <img src='i.png' alt='\"f\"'> fin</p>\
+         <ul><li>cero</li><li>uno</li></ul><input id=i value=campo>",
+    );
+    t.js("getSelection().selectAllChildren(p)");
+    edit(&mut t, EditCommand::Copy);
+    let (text, html) = last_copy(&t);
+    assert_eq!(text, "uno dos tres <4> fin");
+    assert_eq!(
+        html,
+        "uno <b>dos <a href=\"https://example.test/ruta\">tres</a></b> <a>&lt;4&gt;</a> <img src=\"https://example.test/dir/i.png\" alt=\"&quot;f&quot;\"> fin"
+    );
+    // Parte de un texto lleva el formato que la rodea.
+    t.js("const x = p.querySelector('a').firstChild; getSelection().setBaseAndExtent(x, 1, x, 3)");
+    edit(&mut t, EditCommand::Copy);
+    assert_eq!(last_copy(&t), ("re".into(), "<b><a href=\"https://example.test/ruta\">re</a></b>".into()));
+    // Dos elementos de una lista llevan la lista.
+    t.js("const l = document.querySelectorAll('li'); getSelection().setBaseAndExtent(l[0].firstChild, 0, l[1].firstChild, 3)");
+    edit(&mut t, EditCommand::Copy);
+    assert_eq!(last_copy(&t).1, "<ul><li>cero</li><li>uno</li></ul>");
+    // De un campo sale solo texto.
+    t.click_on("i");
+    edit(&mut t, EditCommand::SelectAll);
+    edit(&mut t, EditCommand::Copy);
+    assert_eq!(last_copy(&t), ("campo".into(), String::new()));
+}
+
+fn last_copy(t: &Test) -> (String, String) {
+    let c = t.host.clipboard_writes.last().map(|w| w.2.clone()).unwrap_or_default();
+    (c.text.unwrap_or_default(), c.html.unwrap_or_default())
+}
+
+#[test]
+fn cancelar_la_tecla_deja_la_orden_sin_hacer() {
+    let mut t = editor("hola", "addEventListener('keydown', e => { L.push('k ' + e.key); e.preventDefault(); }); getSelection().collapse(h.firstChild, 1)");
+    ctrl(&mut t, b'A');
+    edit(&mut t, EditCommand::SelectAll);
+    assert_eq!((t.js("S()"), log(&mut t)), ("#0:1 #0:1".into(), "k a".into()));
+    // La misma orden sin tecla (un menu) si se hace.
+    edit(&mut t, EditCommand::SelectAll);
+    assert_eq!(t.js("String(getSelection())"), "hola");
+}
+
+/// Lo que Chrome 159 deja al borrar desde el principio de una linea.
+#[test]
+fn borrar_desde_el_principio_de_una_linea() {
+    for (to, want) in
+        [("h.lastChild.firstChild, 2", "<div>ndo</div>"), ("h.lastChild.firstChild, 0", "<div>mundo</div>"), ("h.lastChild.firstChild, 5", "<br>")]
+    {
+        let mut t = editor("hola<div>mundo</div>", &format!("getSelection().setBaseAndExtent(h.firstChild, 0, {to})"));
+        t.key(Key::Delete);
+        assert_eq!(html(&mut t), want, "{to}");
+    }
+}
+
+/// Donde se pintan las lineas de un pixel de ancho: el cursor.
+fn carets(t: &mut Test) -> Vec<(f32, f32)> {
+    let number = |s: &str, key: &str| s.split_once(key).and_then(|(_, r)| r.split([',', ' ']).next()?.parse::<f32>().ok());
+    t.paint()
+        .items
+        .iter()
+        .map(|i| format!("{i:?}"))
+        .filter(|s| s.starts_with("Rect {") && s.contains("w: 1.0,"))
+        .filter_map(|s| number(&s, "x: ").zip(number(&s, "y: ")))
+        .collect()
+}
+
+/// Un editor dentro de un componente con sombra, como lo usan los que miran `shadowRoot.getSelection`.
+fn shadow_editor(inner: &str) -> Test {
+    page(&format!(
+        "<div id=host></div><script>var sr = host.attachShadow({{mode: 'open'}}); sr.innerHTML = '<style>div{{font:16px/20px monospace;margin:0}}</style><div id=h contenteditable>{inner}</div>';\
+         var h = sr.getElementById('h'); var St = () => {{ const s = sr.getSelection(); return (s.anchorNode.data ?? s.anchorNode.localName) + ':' + s.anchorOffset + ' ' + String(s); }};</script>"
+    ))
+}
+
+#[test]
+fn escribir_dentro_de_una_sombra() {
+    let mut t = shadow_editor("abc<br>def");
+    t.click(400, 10);
+    assert_eq!(t.js("[St(), document.activeElement.id, sr.activeElement.id].join()"), "abc:3 ,host,h");
+    t.text("x");
+    t.key(Key::Down);
+    t.text("y");
+    t.key(Key::Enter);
+    t.key(Key::Backspace);
+    t.key(Key::Left);
+    t.text("w");
+    assert_eq!(t.js("h.innerHTML"), "abcx<br>defwy");
+    t.key_with(Key::Left, SHIFT);
+    ctrl(&mut t, b'B');
+    assert_eq!(t.js("h.innerHTML + ' ' + St()"), "abcx<br>def<b>w</b>y w:0 w");
+    edit(&mut t, EditCommand::SelectAll);
+    edit(&mut t, EditCommand::Copy);
+    assert_eq!(last_copy(&t).0, "abcx\ndefwy");
+    edit(&mut t, EditCommand::Cut);
+    assert_eq!(t.js("h.innerHTML"), "<br>");
+    edit(&mut t, EditCommand::Undo);
+    assert_eq!(t.js("h.textContent"), "abcxdefwy");
+}
+
+#[test]
+fn el_cursor_en_una_sombra_se_pinta_y_design_mode_no_entra() {
+    let mut t = shadow_editor("ab");
+    t.click(400, 10);
+    assert_eq!(carets(&mut t).len(), 1);
+    t.js("document.designMode = 'on'; const p = document.createElement('p'); p.textContent = 'sombra'; sr.append(p); window.q = p; ''");
+    assert_eq!(t.js("q.isContentEditable"), "false");
+}
+
+#[test]
+fn un_componente_sin_hijos_es_una_pieza_para_el_cursor() {
+    let mut t = editor(
+        "ab<x-chip></x-chip>cd",
+        "const c = h.querySelector('x-chip'); c.attachShadow({mode: 'open'}).innerHTML = '@ana'; getSelection().collapse(h.firstChild, 2)",
+    );
+    t.key(Key::Right);
+    assert_eq!(t.js("S()"), "#2:0 #2:0");
+    t.key(Key::Right);
+    assert_eq!(t.js("S()"), "#2:1 #2:1");
+}
+
+#[test]
+fn el_cursor_y_la_pulsacion_siguen_las_transformaciones() {
+    // `monospace` de 20 px: 12 px por letra antes de escalar.
+    let mut t = page(
+        "<style>body{margin:0}#c{transform:translate(100px,40px) scale(2);transform-origin:0 0;width:200px}#h{font:20px/20px monospace;width:200px}</style>\
+         <div id=c><div id=h contenteditable>abcdef</div></div><script>var h = document.getElementById('h'); h.focus();</script>",
+    );
+    // La frontera entre la `c` y la `d` queda en 100 + 3 * 12 * 2.
+    t.click(172, 60);
+    t.text("X");
+    assert_eq!(t.js("h.textContent"), "abcXdef");
+    let at = carets(&mut t);
+    assert!(at.len() == 1 && at[0].0 > 172.0 && at[0].1 > 30.0, "{at:?}");
+}

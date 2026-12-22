@@ -1066,7 +1066,7 @@ pub(crate) fn is_editable(d: &Document, n: NodeId) -> bool {
         }
         cur = d.get(x).and_then(|y| y.parent()).filter(|&p| d.element(p).is_some());
     }
-    d.design_mode && d.is_connected(n)
+    d.design_mode && d.is_connected(n) && !d.is_shadow_root(d.root_of(n))
 }
 
 /// La raiz de una zona editable por `contenteditable`: su padre no lo es.

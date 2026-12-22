@@ -675,7 +675,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         .method("hasFocus", 0, |cx, _, _| boolean(cx.host().has_focus()))
         .getter("activeElement", |cx, rt, call| {
             let doc = this_doc(cx, rt, call)?;
-            let r = crate::focus::active_element(cx, doc);
+            let r = crate::focus::active_element(cx, doc).map(|f| crate::shadow::retarget(&cx.doc(), f, doc));
             cx.wrap_opt(rt, r)
         })
         .getter("visibilityState", |cx, rt, _| {

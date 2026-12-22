@@ -58,6 +58,8 @@ fn atomic(doc: &Document, n: NodeId) -> bool {
         &*e.name.as_str(),
         "img" | "input" | "select" | "textarea" | "button" | "video" | "audio" | "canvas" | "iframe" | "svg" | "embed" | "object" | "hr"
     ) || e.attr("contenteditable").is_some_and(|v| v.eq_ignore_ascii_case("false"))
+        // Un componente que solo pinta su sombra (una mencion, una ficha) es una pieza.
+        || doc.shadow_root(n).is_some() && doc.get(n).is_some_and(|x| x.first_child().is_none())
 }
 
 struct Collect<'a> {

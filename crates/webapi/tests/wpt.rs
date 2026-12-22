@@ -2,7 +2,8 @@
 //!
 //! No incluye nada de WPT: lee una copia local de la ruta de la variable de
 //! entorno `RSM_WPT_DIR` (la raiz con `resources/`, `dom/`, `domparsing/`...).
-//! Sin la variable, la prueba no hace nada. Directorios a medir: `RSM_WPT_DIRS`
+//! Sin la variable, la prueba no hace nada. `RSM_WPT_INFORME=<archivo>` anade una linea por
+//! subprueba (archivo, estado y nombre), para comparar dos medidas. Directorios a medir: `RSM_WPT_DIRS`
 //! (separados por comas; por defecto `dom,domparsing,html/dom`).
 #![forbid(unsafe_code)]
 
@@ -10,6 +11,7 @@ mod common;
 use common::*;
 use rsm_webapi::*;
 use std::collections::BTreeMap;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
@@ -261,6 +263,11 @@ fn run_file(root: &Path, path: &Path) -> (usize, usize, String) {
     }
     if r.is_empty() {
         return (0, 0, "sin resultados".into());
+    }
+    if let Ok(path) = std::env::var("RSM_WPT_INFORME") {
+        let all = w.eval(r"__wpt.map(t => t[1] + '\t' + String(t[0]).replace(/[\t\r\n]/g, ' ')).join('\n')", "wpt").unwrap_or_default();
+        let lines: String = all.lines().map(|l| format!("{rel}\t{l}\n")).collect();
+        let _ = std::fs::OpenOptions::new().create(true).append(true).open(path).and_then(|mut f| f.write_all(lines.as_bytes()));
     }
     let mut parts = r.splitn(4, '|');
     let passed = parts.next().and_then(|x| x.parse().ok()).unwrap_or(0);

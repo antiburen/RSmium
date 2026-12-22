@@ -13,6 +13,8 @@ use std::time::Instant;
 const MAX_WRITES_PER_GESTURE: u32 = 16;
 /// Lecturas de una pestana esperando respuesta.
 const MAX_READS: usize = 16;
+/// Ordenes de Copiar y Cortar de una pagina esperando respuesta.
+const MAX_PENDING_EDITS: usize = 16;
 /// Los numeros de las preguntas de lectura no se cruzan con los que eligen las paginas.
 const READ_IDS: u32 = 1 << 31;
 
@@ -73,7 +75,7 @@ impl Processes {
 
     /// Un trozo de imagen: solo se guarda si la pagina podria escribirlo.
     pub(crate) fn on_clipboard_pixels(&mut self, page: PageId, data: &[u8]) {
-        let expected = self.pages.get(&page).is_some_and(|p| p.pending_edit.is_some()) || self.recent_input(page).is_some();
+        let expected = self.pages.get(&page).is_some_and(|p| !p.pending_edits.is_empty()) || self.recent_input(page).is_some();
         let Some(c) = self.page_clipboard(page) else { return };
         if expected && c.pixels.len() + data.len() <= limits::MAX_CLIPBOARD_PIXELS {
             c.pixels.extend_from_slice(data);
@@ -88,12 +90,12 @@ impl Processes {
         let bytes = std::mem::take(&mut c.pixels);
         let Some(doc) = self.pages.get(&page).map(|p| p.doc) else { return };
         let allowed = if command_id != 0 {
-            // La respuesta a la orden de Copiar o Cortar que mando el navegador, y solo una.
+            // La respuesta a una orden de Copiar o Cortar que mando el navegador, y solo una por
+            // orden. El renderer contesta en orden: las anteriores ya no tendran respuesta.
             let Some(p) = self.pages.get_mut(&page) else { return };
-            if p.pending_edit.take().is_some_and(|(id, t)| id == command_id && t.elapsed() < USER_ACTIVATION) {
-                Ok(())
-            } else {
-                Err(ClipboardStatus::NotAllowed)
+            match p.pending_edits.iter().position(|(id, _)| *id == command_id) {
+                Some(i) if p.pending_edits.drain(..=i).next_back().is_some_and(|(_, t)| t.elapsed() < USER_ACTIVATION) => Ok(()),
+                _ => Err(ClipboardStatus::NotAllowed),
             }
         } else if !self.clipboard_focus(page) {
             Err(ClipboardStatus::NotFocused)
@@ -191,7 +193,14 @@ impl Processes {
         let id = self.next_edit;
         self.next_edit += 1;
         if let Some(p) = self.pages.get_mut(&page) {
-            p.pending_edit = matches!(command, EditCommand::Copy | EditCommand::Cut).then(|| (id, Instant::now()));
+            // Cada Copiar o Cortar espera la suya: otra orden antes de la respuesta no la anula.
+            if matches!(command, EditCommand::Copy | EditCommand::Cut) {
+                p.pending_edits.retain(|(_, t)| t.elapsed() < USER_ACTIVATION);
+                if p.pending_edits.len() == MAX_PENDING_EDITS {
+                    p.pending_edits.pop_front();
+                }
+                p.pending_edits.push_back((id, Instant::now()));
+            }
             p.last_input = Some(Instant::now());
         }
         let data = self.send_pixels(page, contents.unwrap_or_default());

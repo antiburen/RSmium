@@ -10,9 +10,9 @@
   const own = (o, name) => { while (o !== null && gopd(o, name) === undefined) o = O.getPrototypeOf(o); return gopd(o, name); };
   const G = (C, name) => { const f = own(g[C].prototype, name).get; return o => apply(f, o, []); };
   const doc = g.document;
-  const getSelection = M('Document', 'getSelection'), activeElement = G('Document', 'activeElement');
+  const getSelection = M('Document', 'getSelection');
   const createElement = M('Document', 'createElement'), createText = M('Document', 'createTextNode'), createRange = M('Document', 'createRange');
-  const nodeType = G('Node', 'nodeType'), parentNode = G('Node', 'parentNode'), firstChild = G('Node', 'firstChild'), lastChild = G('Node', 'lastChild');
+  const isConnected = G('Node', 'isConnected'), nodeType = G('Node', 'nodeType'), parentNode = G('Node', 'parentNode'), firstChild = G('Node', 'firstChild'), lastChild = G('Node', 'lastChild');
   const nextSibling = G('Node', 'nextSibling'), previousSibling = G('Node', 'previousSibling'), childNodes = G('Node', 'childNodes');
   const insertBefore = M('Node', 'insertBefore'), appendChild = M('Node', 'appendChild'), removeChild = M('Node', 'removeChild');
   const cloneNode = M('Node', 'cloneNode'), contains = M('Node', 'contains');
@@ -100,7 +100,8 @@
     return el;
   };
   const textField = () => {
-    const a = activeElement(doc);
+    // El de verdad, tambien dentro de una sombra (`activeElement` daria su anfitrion).
+    const a = N.focused();
     if (a === null) return null;
     const name = nameOf(a);
     if (name === 'textarea') return { el: a, f: AREA, multi: true };
@@ -229,6 +230,25 @@
   };
 
   // ---- borrar e insertar ----
+  // Nada de la linea queda por delante del punto.
+  const nothingBefore = (node, offset, host) => {
+    let p = isText(node) ? parentNode(node) : node, x = null;
+    if (isText(node)) {
+      if (offset > 0) return false;
+      x = previousSibling(node);
+    } else if (offset > 0) {
+      x = childNodes(node)[offset - 1];
+    }
+    for (;;) {
+      for (; x !== null; x = previousSibling(x)) {
+        if (isBlock(x) || nameOf(x) === 'br') return true;
+        if (!isText(x) || textData(x) !== '') return false;
+      }
+      if (p === host || isBlock(p)) return true;
+      x = previousSibling(p);
+      p = parentNode(p);
+    }
+  };
   const deleteSelection = (range, host) => {
     if (collapsed(range)) return;
     const a = blockOf(startC(range), host), b = blockOf(endC(range), host);
@@ -241,6 +261,11 @@
       if (childNodes(b).length === 1 && nameOf(firstChild(b)) === 'br') remove(firstChild(b));
       moveChildren(b, a);
       remove(b);
+    } else if (a === null && b !== null && contains(host, b) && !isBlank(b) && nothingBefore(node, offset, host)) {
+      // Si de la linea de antes no queda nada y el bloque de detras aun tiene algo, se queda
+      // como esta.
+      node = b;
+      offset = 0;
     } else if (a === null && b !== null && contains(host, b)) {
       if (childNodes(b).length === 1 && nameOf(firstChild(b)) === 'br') remove(firstChild(b));
       if (node === b) { node = parentNode(b); offset = indexOf(b); }
@@ -627,11 +652,142 @@
     return true;
   };
 
+  // ---- sangria ----
+  const QUOTE_STYLE = 'margin: 0 0 0 40px; border: none; padding: 0px;';
+  const isList = n => { const name = nameOf(n); return name === 'ul' || name === 'ol'; };
+  // El elemento llamado `name` que rodea a `n` dentro de `host`.
+  const around = (n, host, name) => {
+    for (let x = n; x !== null && x !== host; x = parentNode(x)) if (nameOf(x) === name) return x;
+    return null;
+  };
+  // Los parrafos que toca la seleccion: un `li`, un bloque o una tanda de texto en linea.
+  const paragraphs = (range, host) => {
+    const points = [];
+    const walk = n => {
+      if (!intersects(range, n)) return;
+      if (isText(n) || ATOMIC[nameOf(n)]) { points[points.length] = n; return; }
+      for (const c of list(n)) walk(c);
+    };
+    if (collapsed(range)) {
+      let at = startC(range);
+      const o = startO(range);
+      // Un cursor entre dos bloques no esta en ningun parrafo.
+      if (!isText(at) && o > 0 && o < childNodes(at).length && isBlock(childNodes(at)[o - 1]) && isBlock(childNodes(at)[o])) return [];
+      if (!isText(at) && childNodes(at).length > 0) at = childNodes(at)[o < childNodes(at).length ? o : o - 1];
+      points[0] = at;
+    } else {
+      walk(host);
+    }
+    const out = [];
+    for (const p of points) {
+      if (p === host) continue;
+      const li = around(p, host, 'li'), b = blockOf(p, host);
+      let unit;
+      if (li !== null) unit = [li];
+      else if (b === null) unit = run(p, host);
+      else if (nameOf(b) === 'blockquote' && b !== p) unit = run(p, b);
+      else unit = [b];
+      if (!out.some(u => u[0] === unit[0])) out[out.length] = unit;
+    }
+    return out;
+  };
+  const indentItem = li => {
+    const holder = parentNode(li);
+    if (!isList(holder)) return;
+    const name = localName(holder);
+    let sub = previousSibling(li);
+    if (nameOf(sub) !== name) {
+      sub = make(name);
+      insertBefore(holder, sub, li);
+    }
+    appendChild(sub, li);
+    const after = nextSibling(sub);
+    if (nameOf(after) === name) { moveChildren(after, sub); remove(after); }
+  };
+  const indentBlocks = (range, host) => {
+    if (firstChild(host) === null) {
+      const quote = make('blockquote');
+      setAttr(quote, 'style', QUOTE_STYLE);
+      appendChild(quote, make('br'));
+      appendChild(host, quote);
+      select(quote, 0);
+      return;
+    }
+    let quote = null;
+    for (const unit of paragraphs(range, host)) {
+      if (nameOf(unit[0]) === 'li') { indentItem(unit[0]); continue; }
+      if (quote === null || previousSibling(unit[0]) !== quote) {
+        quote = make('blockquote');
+        setAttr(quote, 'style', QUOTE_STYLE);
+        insertBefore(parentNode(unit[0]), quote, unit[0]);
+      }
+      for (const n of unit) appendChild(quote, n);
+      // El `<br>` que cerraba la linea sobra dentro del bloque.
+      const br = lastChild(quote);
+      if (nameOf(br) === 'br' && previousSibling(br) !== null) remove(br);
+    }
+  };
+  // Saca `nodes` (hijos seguidos de `holder`) fuera de el; lo de detras queda en una copia.
+  const lifted = (holder, nodes) => {
+    const rest = [];
+    for (let x = nextSibling(nodes[nodes.length - 1]); x !== null; x = nextSibling(x)) rest[rest.length] = x;
+    let at = holder;
+    for (const n of nodes) { insertAfter(n, at); at = n; }
+    if (rest.length > 0) {
+      const more = cloneNode(holder, false);
+      for (const x of rest) appendChild(more, x);
+      insertAfter(more, at);
+    }
+    if (firstChild(holder) === null) remove(holder);
+  };
+  // El contenido de `el` pasa a su sitio, seguido de un `<br>` si detras hay algo en la linea.
+  const dissolve = (el, host) => {
+    const last = lastChild(el);
+    let follows = false;
+    for (let x = el; x !== host && !follows; x = parentNode(x)) follows = nextSibling(x) !== null;
+    if (follows && nameOf(last) !== 'br') appendChild(el, make('br'));
+    unwrap(el);
+  };
+  const outdentBlocks = (range, host) => {
+    for (const unit of paragraphs(range, host)) {
+      const first = unit[0];
+      if (nameOf(first) === 'li') {
+        const holder = parentNode(first);
+        if (!isList(holder)) continue;
+        const nested = isList(parentNode(holder));
+        lifted(holder, unit);
+        if (!nested) dissolve(first, host);
+        continue;
+      }
+      const quote = around(parentNode(first), host, 'blockquote');
+      if (quote === null) continue;
+      let top = first;
+      while (parentNode(top) !== quote) top = parentNode(top);
+      const nodes = top === first ? unit : [top];
+      lifted(quote, nodes);
+      if (nodes.length === 1 && (nameOf(top) === 'p' || nameOf(top) === 'div')) dissolve(top, host);
+      else if (!isBlock(nodes[nodes.length - 1])) {
+        const end = nodes[nodes.length - 1];
+        if (nameOf(end) !== 'br' && nextSibling(end) !== null) insertAfter(make('br'), end);
+      }
+    }
+  };
+  const indentation = (deeper, range, host) => {
+    const sn = startC(range), so = startO(range), en = endC(range), eo = endO(range);
+    if (deeper) indentBlocks(range, host);
+    else outdentBlocks(range, host);
+    if (sn !== host && contains(host, sn) && contains(host, en)) select(sn, Math.min(so, length(sn)), en, Math.min(eo, length(en)));
+    return true;
+  };
+
   // ---- ordenes ----
-  const SUPPORTED = set('backcolor bold copy createlink cut defaultparagraphseparator delete fontname fontsize forecolor formatblock forwarddelete hilitecolor inserthorizontalrule inserthtml insertimage insertlinebreak insertorderedlist insertparagraph inserttext insertunorderedlist italic justifycenter justifyfull justifyleft justifyright redo removeformat selectall strikethrough stylewithcss subscript superscript underline undo unlink unselect usecss');
+  const SUPPORTED = set('backcolor bold copy createlink cut defaultparagraphseparator delete fontname fontsize forecolor formatblock forwarddelete hilitecolor indent inserthorizontalrule inserthtml insertimage insertlinebreak insertorderedlist insertparagraph inserttext insertunorderedlist italic justifycenter justifyfull justifyleft justifyright outdent redo removeformat selectall strikethrough stylewithcss subscript superscript underline undo unlink unselect usecss');
   // Las que tambien actuan sobre un campo de texto.
   const IN_FIELDS = set('copy cut delete forwarddelete insertlinebreak insertparagraph inserttext selectall unselect');
   const ANYWHERE = set('copy cut selectall unselect stylewithcss usecss defaultparagraphseparator');
+
+  // Las de formato, que un editable `plaintext-only` no admite.
+  const RICH = set('backcolor bold createlink fontname fontsize forecolor formatblock hilitecolor indent insertorderedlist insertunorderedlist italic justifycenter justifyfull justifyleft justifyright outdent removeformat strikethrough subscript superscript underline unlink');
 
   const clipboard = cut => {
     if (!N.canCopy()) return false;
@@ -644,7 +800,7 @@
     } else {
       text = copyText();
       const r = current();
-      target = r === null ? activeElement(doc) : isElement(startC(r)) ? startC(r) : parentNode(startC(r));
+      target = r === null ? N.focused() : isElement(startC(r)) ? startC(r) : parentNode(startC(r));
     }
     const prevented = N.clipboard(cut ? 'cut' : 'copy', target, text);
     if (cut && !prevented && c.editable && text !== '') {
@@ -691,11 +847,10 @@
       return true;
     }
     if (command === 'unselect') { removeAllRanges(selection()); return true; }
-    if (host === null) return false;
+    if (host === null || (RICH[command] === 1 && plainOf(startC(range), host))) return false;
     let type, data, done = true;
     const spec = INLINE[command];
     if (spec !== undefined) {
-      if (plainOf(startC(range), host)) return false;
       if (collapsed(range)) { setPending(command, range, host); return true; }
       done = toggle(spec, range, host);
       type = spec.type;
@@ -767,6 +922,13 @@
           break;
         }
         case 'formatblock': done = formatBlock(value, range, host); type = ''; break;
+        case 'indent':
+        case 'outdent': {
+          const deeper = command === 'indent';
+          done = indentation(deeper, range, host);
+          type = deeper ? 'formatIndent' : 'formatOutdent';
+          break;
+        }
         case 'forecolor':
         case 'backcolor':
         case 'hilitecolor':
@@ -806,7 +968,7 @@
     const c = context();
     if (ANYWHERE[command] === 1) return true;
     if (c.field !== null) return c.editable && IN_FIELDS[command] === 1;
-    return c.editable;
+    return c.editable && !(RICH[command] === 1 && c.host !== null && plainOf(null, c.host));
   };
   // Los textos (o el del cursor) cuyo formato decide `state` y `value`.
   const probe = c => {
@@ -876,7 +1038,7 @@
   const MAX_STEPS = 100, MAX_CHANGES = 10000;
   const snapshot = () => { const r = current(); return r === null ? null : [startC(r), startO(r), endC(r), endO(r)]; };
   const samePoints = (a, b) => a !== null && b !== null && a[0] === b[0] && a[1] === b[1] && a[2] === b[2] && a[3] === b[3];
-  const restore = at => { if (at !== null && contains(doc, at[0]) && contains(doc, at[2])) select(at[0], Math.min(at[1], length(at[0])), at[2], Math.min(at[3], length(at[2]))); };
+  const restore = at => { if (at !== null && isConnected(at[0]) && isConnected(at[2])) select(at[0], Math.min(at[1], length(at[0])), at[2], Math.min(at[3], length(at[2]))); };
   const nodes = l => { const out = []; for (let i = 0; i < l.length; i++) out[out.length] = l[i]; return out; };
   const changesOf = records => {
     const out = [];
@@ -938,7 +1100,7 @@
   // `user`: lo pidio el usuario, con su `beforeinput`.
   const history = (undo, user) => {
     const from = undo ? undoStack : redoStack, to = undo ? redoStack : undoStack;
-    while (from.length > 0 && !contains(doc, from[from.length - 1].host)) from.length--;
+    while (from.length > 0 && !isConnected(from[from.length - 1].host)) from.length--;
     if (from.length === 0) return false;
     const step = from[from.length - 1], type = undo ? 'historyUndo' : 'historyRedo';
     if (user && !N.before(step.host, type, null, true, [], null)) return true;
@@ -953,13 +1115,11 @@
 
   // ---- lo que escribe el usuario ----
   const FORMATS = { __proto__: null, formatBold: 'bold', formatItalic: 'italic', formatUnderline: 'underline' };
+  // Como Chrome, manda el host: un `plaintext-only` dentro de un editable con formato lo admite,
+  // y en `designMode` (el host es el `<body>`) tambien.
   const plainOf = (node, host) => {
-    for (let el = isElement(node) ? node : parentNode(node); isElement(el); el = parentNode(el)) {
-      const v = getAttr(el, 'contenteditable');
-      if (v !== null) return v.toLowerCase() === 'plaintext-only';
-      if (el === host) break;
-    }
-    return false;
+    const v = getAttr(host, 'contenteditable');
+    return v !== null && v.toLowerCase() === 'plaintext-only';
   };
   const preserves = node => { const w = computed(isElement(node) ? node : parentNode(node)).whiteSpace; return w === 'pre' || w === 'pre-wrap' || w === 'break-spaces'; };
   // Nada visible en la linea a un lado de `node`, sin salir de su bloque.
@@ -1231,7 +1391,7 @@
   // ---- composicion con IME ----
   let composing = null, compositions = 0;
   const compose = (text, done) => {
-    if (composing !== null && composing.node !== null && !contains(doc, composing.node)) composing = null;
+    if (composing !== null && composing.node !== null && !isConnected(composing.node)) composing = null;
     let r = current();
     if (composing === null) {
       if (r === null || text === '') return;

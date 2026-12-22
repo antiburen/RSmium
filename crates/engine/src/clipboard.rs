@@ -8,8 +8,10 @@ use crate::host::{EditCommand, Host};
 use crate::limits::{MAX_CLIPBOARD_PIXELS, MAX_CLIPBOARD_SIDE, MAX_CLIPBOARD_TEXT, MAX_FIELD};
 use crate::page::Doc;
 use crate::util::truncate;
+use rsm_css::values::{Display, UserSelect};
 use rsm_dom::NodeId;
 use rsm_webapi as w;
+use std::collections::HashSet;
 
 /// Contenido del portapapeles.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -175,7 +177,10 @@ impl Doc {
         if text.is_empty() {
             return;
         }
-        host.clipboard_write(command_id, 0, Clipboard { text: Some(text), ..Clipboard::default() });
+        // De un campo de texto solo sale texto; de la pagina, tambien HTML, si cabe.
+        let field = self.view.ui.focus.is_some_and(|n| self.kind(n).is_some_and(Kind::is_text));
+        let html = if field { None } else { self.selected_html().filter(|h| fits(Some(&text), Some(h))) };
+        host.clipboard_write(command_id, 0, Clipboard { text: Some(text), html, image: None });
         if cut && let Some(n) = self.editing() {
             let changed = self.view.shared.forms.borrow_mut().get_mut(n).is_some_and(|c| c.edit.insert("", None));
             self.after_edit_as(n, changed, DomEvent::Input("deleteByCut"));
@@ -186,5 +191,143 @@ impl Doc {
             let target = s.ordered(self.dom.doc());
             self.user_edit("deleteByCut", None, None, Some(target));
         }
+    }
+}
+
+/// Elementos que envuelven lo copiado aunque queden por encima de la seleccion.
+const WRAPPERS: &str = " a b i u s em strong strike code pre kbd samp var cite q del ins sub sup mark small big font h1 h2 h3 h4 h5 h6 blockquote ul ol li table thead tbody tfoot tr ";
+/// Elementos que no se copian, con todo lo que llevan.
+const DROPPED: &str = " script style noscript template head title meta link base iframe frame object embed input select textarea ";
+const ATTRIBUTES: &str = " href src alt title style colspan rowspan start type dir lang width height color face size ";
+
+fn listed(list: &str, name: &str) -> bool {
+    !name.contains(' ') && list.split(' ').any(|w| w == name)
+}
+
+fn escape(s: &str, attr: bool, out: &mut String) {
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '\u{a0}' => out.push_str("&nbsp;"),
+            '"' if attr => out.push_str("&quot;"),
+            c => out.push(c),
+        }
+    }
+}
+
+impl Doc {
+    /// El nombre de un elemento HTML que se copia; `None` si se deja fuera (lo que se ejecuta, lo
+    /// que no se ve o no se puede seleccionar, y lo que no es HTML).
+    fn copied_name(&self, n: NodeId) -> Option<String> {
+        let e = self.dom.doc().element(n).filter(|e| e.namespace == rsm_dom::Namespace::Html)?;
+        let name = e.name.as_str().to_string();
+        let hidden = self.view.styles.style(n).is_some_and(|st| st.layout.display == Display::None || st.misc.user_select == UserSelect::None);
+        (!hidden && !listed(DROPPED, &name)).then_some(name)
+    }
+
+    /// `<nombre ...>` con los atributos que no ejecutan nada y las direcciones absolutas.
+    fn open_tag(&self, n: NodeId, name: &str, out: &mut String) {
+        out.push('<');
+        out.push_str(name);
+        let base = self.view.shared.base();
+        for a in self.dom.doc().element(n).into_iter().flat_map(|e| &e.attributes) {
+            let key = a.name.as_str().to_string();
+            if a.prefix.is_some() || !listed(ATTRIBUTES, &key) {
+                continue;
+            }
+            let value = if key == "href" || key == "src" {
+                let Ok(url) = base.join(&a.value) else { continue };
+                let url = url.to_string();
+                let safe =
+                    ["http:", "https:", "mailto:", "tel:", "ftp:"].iter().any(|p| url.starts_with(p)) || (key == "src" && url.starts_with("data:image/"));
+                if !safe {
+                    continue;
+                }
+                url
+            } else {
+                a.value.to_string()
+            };
+            out.push(' ');
+            out.push_str(&key);
+            out.push_str("=\"");
+            escape(&value, true, out);
+            out.push('"');
+        }
+        out.push('>');
+    }
+
+    /// Lo seleccionado de la pagina como HTML, para copiar.
+    pub(crate) fn selected_html(&self) -> Option<String> {
+        let doc = self.dom.doc();
+        let s = self.view.selection?;
+        let nodes = s.nodes(doc);
+        let (a, z) = s.ordered(doc);
+        // El antepasado comun de los dos extremos, y los nodos entre ellos con sus antepasados.
+        let ends: HashSet<NodeId> = std::iter::once(z.node).chain(doc.ancestors(z.node)).collect();
+        let root = std::iter::once(a.node).chain(doc.ancestors(a.node)).find(|n| ends.contains(n))?;
+        let mut keep = HashSet::new();
+        for n in nodes {
+            let mut x = Some(n);
+            while let Some(y) = x.filter(|y| keep.insert(*y)) {
+                x = if y == root { None } else { doc.get(y).and_then(|d| d.parent()) };
+            }
+        }
+        let mut out = String::new();
+        let mut closing = Vec::new();
+        let mut around: Vec<NodeId> = doc.ancestors(root).collect();
+        around.reverse();
+        for n in around {
+            if let Some(name) = self.copied_name(n).filter(|name| listed(WRAPPERS, name)) {
+                self.open_tag(n, &name, &mut out);
+                closing.push(name);
+            }
+        }
+        // Preorden con pila propia: `None` cierra el elemento que se abrio.
+        let mut todo = vec![(root, None::<String>)];
+        while let Some((n, close)) = todo.pop() {
+            if let Some(name) = close {
+                out.push_str("</");
+                out.push_str(&name);
+                out.push('>');
+                continue;
+            }
+            if out.len() > MAX_CLIPBOARD_TEXT {
+                return None;
+            }
+            if let Some(t) = doc.get(n).and_then(|d| d.as_text()) {
+                let selectable =
+                    doc.get(n).and_then(|d| d.parent()).and_then(|p| self.view.styles.style(p)).is_none_or(|st| st.misc.user_select != UserSelect::None);
+                let from = if n == a.node { a.position(doc).map_or(0, |p| p.offset) } else { 0 };
+                let to = if n == z.node { z.position(doc).map_or(t.len(), |p| p.offset) } else { t.len() };
+                if selectable && let Some(t) = t.get(from..to) {
+                    escape(t, false, &mut out);
+                }
+                continue;
+            }
+            if doc.element(n).is_some() {
+                let Some(name) = self.copied_name(n) else { continue };
+                if n != root || listed(WRAPPERS, &name) {
+                    self.open_tag(n, &name, &mut out);
+                    if !matches!(name.as_str(), "br" | "img" | "hr" | "wbr") {
+                        todo.push((n, Some(name)));
+                    }
+                }
+            }
+            let mut child = doc.get(n).and_then(|d| d.last_child());
+            while let Some(c) = child {
+                if keep.contains(&c) {
+                    todo.push((c, None));
+                }
+                child = doc.get(c).and_then(|d| d.prev_sibling());
+            }
+        }
+        for name in closing.iter().rev() {
+            out.push_str("</");
+            out.push_str(name);
+            out.push('>');
+        }
+        (!out.is_empty()).then_some(out)
     }
 }

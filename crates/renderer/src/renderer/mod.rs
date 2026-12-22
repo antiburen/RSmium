@@ -268,6 +268,8 @@ fn drain_done(n: usize, spent: Duration, input_waiting: impl FnOnce() -> bool) -
 /// pasa por delante de la red y de los avisos de los hilos del motor: con una pagina que carga
 /// muchos scripts, un clic no espera a que se ejecuten todos los que ya llegaron. No adelanta a
 /// lo que cambia a que se refiere (otro documento, otro tamano, otra pagina), ni a otra entrada.
+/// Las ordenes de edicion (Copiar, Pegar...) son entrada: llegan detras de la tecla que las pide y
+/// no se cruzan con las siguientes. Pegar una imagen espera antes a sus trozos.
 fn next(backlog: &mut VecDeque<Wake>) -> Option<Wake> {
     use ToRenderer as T;
     let input = is_input;
@@ -283,6 +285,9 @@ fn next(backlog: &mut VecDeque<Wake>) -> Option<Wake> {
                     | T::Zoom { .. }
                     | T::Shutdown {}
                     | T::RestoreSameDocument { .. }
+                    | T::ClipboardPixels { .. }
+                    // Solo del modo de prueba: lo que ejecuta vale para la entrada que venga detras.
+                    | T::TestEval { .. }
             )
         )
     };
@@ -294,7 +299,7 @@ fn next(backlog: &mut VecDeque<Wake>) -> Option<Wake> {
 }
 
 fn is_input(w: &Wake) -> bool {
-    matches!(w, Wake::Message(ToRenderer::Input { .. }) | Wake::Wheel(..) | Wake::Scrolled(_))
+    matches!(w, Wake::Message(ToRenderer::Input { .. } | ToRenderer::Edit { .. }) | Wake::Wheel(..) | Wake::Scrolled(_))
 }
 
 /// Mensajes en espera que se miran para adelantar la entrada.
@@ -1122,6 +1127,29 @@ mod tests {
         assert!(drain_done(257, Duration::ZERO, || false));
         assert!(!drain_done(257, DRAIN_BUDGET + ms, || true), "la entrada va antes que el fotograma");
         assert!(drain_done(2, INPUT_STARVATION + ms, || true), "hasta un limite");
+    }
+
+    #[test]
+    fn edit_commands_keep_their_place_among_input() {
+        use rsm_protocol::{Bytes, ClipboardData, EditCommand, InputEvent, Modifiers};
+        let msg = |m| Wake::Message(m);
+        let key =
+            |key| msg(ToRenderer::Input { page: 1, event: InputEvent::Key { key, scancode: 0, pressed: true, repeat: false, mods: Modifiers::default() } });
+        let edit = |command_id| msg(ToRenderer::Edit { page: 1, command: EditCommand::Copy, command_id, data: ClipboardData::default() });
+        let net = || msg(ToRenderer::NetData { page: 1, request: 1, data: Bytes(Vec::new()) });
+        let pixels = || msg(ToRenderer::ClipboardPixels { page: 1, data: Bytes(Vec::new()) });
+        let name = |w: &Wake| match w {
+            Wake::Message(ToRenderer::Input { event: InputEvent::Key { key, .. }, .. }) => format!("k{key}"),
+            Wake::Message(ToRenderer::Edit { command_id, .. }) => format!("e{command_id}"),
+            Wake::Message(ToRenderer::NetData { .. }) => "net".into(),
+            _ => "pixels".into(),
+        };
+        let order = |list: Vec<Wake>| {
+            let mut q: VecDeque<Wake> = list.into();
+            std::iter::from_fn(|| next(&mut q)).map(|w| name(&w)).collect::<Vec<_>>().join(" ")
+        };
+        assert_eq!(order(vec![net(), key(1), edit(1), key(2), edit(2)]), "k1 e1 k2 e2 net");
+        assert_eq!(order(vec![net(), pixels(), edit(1), key(1)]), "net pixels e1 k1");
     }
 
     /// Cortado el canal con el navegador, el hilo lector termina las esperas de WebGL en curso (no

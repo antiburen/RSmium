@@ -813,7 +813,7 @@ impl Processes {
         let old_csp = p.tree.csp.clone();
         p.retired = storage_access::retire(p, cross_before, old_csp);
         p.doc = doc;
-        p.pending_edit = None;
+        p.pending_edits.clear();
         p.tree.csp = csp;
         p.ctx = Some(ctx);
         let p = self.pages.get(&page)?;
