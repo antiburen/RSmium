@@ -201,6 +201,23 @@ fn callbacks_nativos_no_dejan_restos_en_la_pila() {
 
 /// `new` toma el `prototype` de cada constructor aunque se alternen constructores de formas
 /// distintas, de la misma forma con otro prototipo, de diccionario o con `prototype` accesor.
+/// Llamadas anidadas por todos los caminos (corriente, `new`, accesor, resto de argumentos,
+/// excepcion capturada a media pila): cada marco vuelve con su propio codigo y sus variables.
+#[test]
+fn cada_marco_vuelve_a_su_codigo() {
+    let src = "class P { constructor(n) { this.n = n; this.v = n > 0 ? hoja(n - 1) : 0 } get doble() { return medio(this.n) * 2 } }
+        function hoja(n) { const a = 'h' + n; return n % 4 == 0 ? new P(n).v + a.length : n % 4 == 1 ? { get g() { return medio(n) } }.g : n % 4 == 2 ? resto(n, 1, 2) : salta(n) }
+        function medio(n) { let m = n * 3; return n > 0 ? hoja(n - 1) + m : m }
+        function resto(n, ...xs) { const r = xs.length; return hoja(n - 1) + r }
+        function salta(n) { try { if (n > 2) throw n; return hoja(n - 1) } catch (e) { return hoja(e - 1) + 100 } }
+        let out = []; for (let i = 0; i < 12; i++) out.push(hoja(i) + new P(i % 3).doble); out.join()";
+    for stress in [false, true] {
+        let mut rt = common::runtime();
+        rt.set_gc_stress(stress);
+        assert_eq!(common::ev_in(&mut rt, src), "2,15,29,107,119,146,126,236,250,255,267,379", "estres: {stress}");
+    }
+}
+
 #[test]
 fn new_usa_el_prototype_de_cada_constructor() {
     let src = "function F() {} F.prototype = { k: 'f' };
@@ -210,10 +227,12 @@ fn new_usa_el_prototype_de_cada_constructor() {
         D.prototype = { k: 'd1' };
         // Sin `length` ni `name`: su `prototype` va en otra ranura.
         function K() {} delete K.name; delete K.length; K.prototype = { k: 'k' };
+        // Diccionario con objetos en otras ranuras ademas de la del `prototype`.
+        function Q() {} delete Q.name; delete Q.length; Q.prototype = { k: 'q' }; Q.a = 1; Q.b = { k: 'mal' };
         const B = function () {}.bind(); class C { get k() { return 'c'; } }
         let out = '';
         for (let i = 0; i < 3; i++) {
-            out += new F().k + new K().k + new G().k + new H().k + new D().k + new C().k + (new B() instanceof B ? '' : 'x');
+            out += new F().k + new Q().k + new K().k + new G().k + new H().k + new D().k + new C().k + (new B() instanceof B ? '' : 'x');
             // El diccionario cambia sin cambiar de forma: su `prototype` se mueve de ranura.
             if (i == 1) { delete D.length; delete D.name; }
             D.prototype = { k: 'd' + (i + 2) };
@@ -225,7 +244,7 @@ fn new_usa_el_prototype_de_cada_constructor() {
     for stress in [false, true] {
         let mut rt = common::runtime();
         rt.set_gc_stress(stress);
-        assert_eq!(common::ev_in(&mut rt, src), "fkghd1c|fkgh0d2cO|fkgundefinedd3c|", "estres: {stress}");
+        assert_eq!(common::ev_in(&mut rt, src), "fqkghd1c|fqkgh0d2cO|fqkgundefinedd3c|", "estres: {stress}");
     }
 }
 

@@ -291,6 +291,8 @@ pub struct Runtime {
     pub(crate) heap: Heap,
     pub(crate) stack: Vec<Value>,
     pub(crate) frames: Vec<Frame>,
+    /// Datos de funcion de los marcos llamantes que `run_fast` ha entrado (ver alli).
+    pub(crate) callers: Vec<Rc<FuncData>>,
     /// Raices temporales: valores en uso por codigo nativo.
     pub(crate) tmp: Vec<Value>,
     /// Objetivos de `WeakRef` creados o leidos en el trabajo en curso (KeepDuringJob): raices
@@ -413,6 +415,7 @@ impl Runtime {
             heap,
             stack: Vec::new(),
             frames: Vec::new(),
+            callers: Vec::new(),
             tmp: Vec::new(),
             kept: Vec::new(),
             prof: None,

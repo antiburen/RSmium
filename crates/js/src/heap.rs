@@ -3126,6 +3126,21 @@ mod tests {
         }
     }
 
+    /// Los datos de los marcos llamantes que guarda `run_fast` no se quedan atras: ni al volver
+    /// ni al salir a media pila por una excepcion o por el camino general, tambien desde
+    /// funciones llamadas por codigo nativo.
+    #[test]
+    fn run_fast_no_deja_datos_de_llamantes() {
+        let mut rt = Runtime::new(Limits::default());
+        let src = "function lanza(n) { throw n } function medio(n) { return n > 0 ? medio(n - 1) : lanza(7) }
+            function rest(...a) { return medio(3) } let r = 0;
+            for (let i = 0; i < 5; i++) { try { [1, 2].map(x => rest(x)) } catch (e) { r += e } try { medio(4) } catch (e) { r += e } }
+            function hondo(n) { return n > 0 ? hondo(n - 1) + 1 : 0 } r + hondo(50)";
+        let v = rt.eval(src, "t.js").unwrap();
+        assert_eq!(v.as_number(), Some(120.0));
+        assert!(rt.callers.is_empty(), "{}", rt.callers.len());
+    }
+
     /// Una menor descuenta lo que libera de cada objeto corriente muerto (sin slots, con el
     /// vector que se guarda y con otros mayores), tambien con la reserva llena, y los huecos
     /// liberados se reutilizan con su contenido limpio.
