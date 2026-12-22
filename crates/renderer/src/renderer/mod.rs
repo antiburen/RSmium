@@ -337,6 +337,11 @@ pub(crate) struct PageCtx {
 }
 
 impl PageCtx {
+    #[cfg(test)]
+    pub(crate) fn for_test(id: PageId, doc: DocumentId, fonts: Arc<FontDb>) -> PageCtx {
+        PageCtx { id, doc, fonts, out: Vec::new(), dirty: true, raf: false, next_id: 0, frame_acks: Vec::new(), pixels: Vec::new() }
+    }
+
     fn id(&mut self) -> u32 {
         self.next_id = self.next_id.wrapping_add(1).max(1);
         self.next_id
@@ -1278,7 +1283,7 @@ mod tests {
             waker: Arc::new(|| {}),
             environment: Arc::default(),
         });
-        (e, PageCtx { id: PAGE, doc: 0, fonts, out: Vec::new(), dirty: true, raf: false, next_id: 0, frame_acks: Vec::new(), pixels: Vec::new() })
+        (e, PageCtx::for_test(PAGE, 0, fonts))
     }
 
     /// Carga `html` como documento `doc` de `url`, con lo que el navegador concede antes.
