@@ -797,10 +797,11 @@ mod tests {
 
     #[test]
     fn single_symbol_trees_are_charged() {
-        // Cada codigo de prefijo cuesta su lectura (16 unidades) aunque no construya tabla.
+        // Cada codigo de prefijo cuesta su lectura (16 unidades) y, con un solo simbolo, las 256
+        // entradas de su raiz.
         let br = brotli_single_trees(100);
         assert_eq!(rsm_codec::brotli_decompress(&br, 1 << 20).unwrap(), b"A".repeat(100));
-        assert!(charged(&br, &[b"BrotliDecode"]) >= 100 * 256 * 16 / TABLE_WORK_PER_STEP);
+        assert!(charged(&br, &[b"BrotliDecode"]) >= 100 * 256 * (16 + 256) / TABLE_WORK_PER_STEP);
     }
 
     #[test]

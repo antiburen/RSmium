@@ -91,14 +91,33 @@ Cambios, ciclos de Rust antes → después (C apenas varía):
 
 Salida idéntica en 332 flujos (300 aleatorios con calidad y ventana al azar), con piezas y trozos de entrada variados.
 
-Lo que sigue: un camino rápido con todo el estado en variables locales y una sola comprobación de límites por orden. Lleva una tabla de órdenes, distancias por meta-bloque, raíz fija de 8 bits y copias con un primer trozo fijo de 16 bytes.
-
 Qué lo ha subido: bucle rápido de inflate como `inflate_fast` (sin puntos de control, varios literales por recarga, bits extra sin comprobar una vez garantizados: gzip un 10 %); copias de 16 bytes sin llamar a `memmove` (brotli un 3,5 %); todas las tablas de un meta-bloque de brotli en un solo búfer reutilizado (flujos pequeños un 2 %). Probado sin ganancia y deshecho: tabla de órdenes desglosada, tabla de distancias precalculada (la carga dependiente cuesta más que la aritmética), mapa y árboles fijados por racha de literales, una sola rama en la decodificación de Huffman, recargar solo con menos de 15 bits en brotli, y un anillo de 64 KiB para inflate (1,5 % a cambio de 32 KiB).
 
-Perfil de lo que queda (brotli q11, funciones sin inlinar): distancia 21 %, código de orden 15 %, literales 13 %, copias 11 %, bucle de órdenes 11 %, `memcpy` de volcar la salida 10 %, tablas 5 %. En inflate: decodificación de Huffman 27 %, bucle 34 %, copias 12 %, copias desde la vuelta anterior 7 %. El tiempo está repartido: son la latencia de las decodificaciones encadenadas y las comprobaciones de límites de Rust seguro.
+### Bucle de órdenes de brotli, segundo paso
+
+- Camino rápido (`fast_loop`): posición, lector de bits y estado del bloque en variables locales y el anillo prestado una vez; copias de uno o dos trozos fijos de 16 bytes. Cerca del final de la entrada es el mismo bucle con cada lectura comprobada (`CHECKED`), que deshace hasta el punto de control; ya no hay un camino aparte orden a orden.
+- Tabla de códigos de orden calculada al compilar (bases, bits extra y contexto de distancia) y raíz fija de 8 bits en todos los árboles, también los de un solo símbolo (cuestan sus 256 entradas en la cuenta de trabajo de tablas).
+- Cabeceras: los códigos de prefijo se construyen desde la lista de símbolos usados (sin recorrer el alfabeto), la raíz se llena doblando, los búferes de un meta-bloque (tablas, mapas, árboles, lista) pasan al siguiente y al siguiente flujo del hilo, y el anillo del último meta-bloque se pide justo (mínimo 1 KiB). Un flujo pequeño reserva memoria 2 veces (antes unas 10).
+- Recargar el acumulador de literales solo con menos de 15 bits (en este bucle sí gana; en el del primer paso no).
+- inflate: en su bucle rápido, el anillo prestado una vez y la posición en una variable local.
+
+Velocidad frente a Chrome (mismo arnés de flujos pequeños: HTML, CSS, JS y texto, ventanas pequeñas y grandes; mejor de 25 rondas alternas). La máquina estaba cargada al 100 % y cada cifra baila ±10 puntos:
+
+| | 600 B | 2 KB | 8 KB | 24 KB | 2 MB |
+|---|---|---|---|---|---|
+| brotli q11 | 85–98 % (antes 64–71) | 83–89 % (68–80) | 75–82 % (71–75) | 87–100 % (83–103) | 88 % (88) |
+| brotli q5 | 92–101 % (44–63) | 81–104 % (65–84) | 75–84 % (64–70) | 74–110 % (68–101) | 87 % (82) |
+
+"Antes" es el primer paso. gzip, frente al primer paso: entre un 2 y un 12 % menos ciclos (HTML de 24 KB, 1–3 % más).
+
+Probado sin ganancia y deshecho: tabla de distancias por meta-bloque (neutra, y peor en 2 MB q11).
+
+Lo que falta en 8–24 KB es el propio bucle, que se lleva del 65 % (HTML q11) al 84 % (JS q5) de las muestras: decodificar la distancia (25 % en JS q5), el código de orden (21 %) y los literales (14 %). Son cadenas de decodificaciones que dependen una de la anterior, más las comprobaciones de límites. Después van las palabras del diccionario (8 % en HTML q11), `memcpy`/`memset` (volcar la salida y estrenar el anillo), llenar las tablas y leer los códigos de prefijo (5 % cada uno).
+
+Comprobado: las pruebas de `brotli_fuzz.rs` comparan el camino rápido con uno orden a orden (solo en pruebas) sobre flujos generados, válidos y hostiles, partidos y cortados en cada byte y con la salida limitada. Además, 14 541 flujos válidos generados (12 000 al azar y 2541 de diccionario) dan la misma salida con brotli 1.2.1. Corregido de paso: una palabra del diccionario podía pasar del tope de salida, y un bloque sin comprimir que lo pasaba daba una salida parcial distinta según los trozos de entrada. Diferencia conocida: aceptamos bits de relleno distintos de cero tras el último meta-bloque y la referencia los rechaza.
 
 Memoria pico (decodificador y salida, entrada a trozos de 512 bytes como la red; medida antes del anillo que crece, que la baja en los flujos pequeños): gzip 100–107 KiB (antes 513–587; Chrome 41 KiB, el decodificador solo ocupa unos 53), brotli como Chrome (JS grande 4,7 MiB, antes 8,2; Chrome 4,6).
 
-Pendiente, cuando `rsm-arch` esté en main (instrucciones de CPU con `unsafe` aislado): copias con SIMD de 32 bytes, `prefetch` del origen de las copias lejanas y CRC-32 con PCLMULQDQ (plegado sin tablas, varias veces más rápido). Con Rust seguro solo, cada pieza está ya exprimida: los últimos cambios locales no se distinguen del ruido (±2 %).
+Pendiente, cuando `rsm-arch` esté en main (instrucciones de CPU con `unsafe` aislado): copias con SIMD de 32 bytes, `prefetch` del origen de las copias lejanas y CRC-32 con PCLMULQDQ (plegado sin tablas, varias veces más rápido).
 
 Corregido de paso en brotli: un cambio de bloque con códigos largos y 24 bits extra podía dejar el acumulador casi vacío y el símbolo siguiente daba `Truncated` con entrada de sobra (prueba `block_switch_leaves_bits_for_the_next_symbol`). Y con salida por piezas, un flujo cortado devuelve ahora los literales de la orden a medias antes del error, como la referencia.

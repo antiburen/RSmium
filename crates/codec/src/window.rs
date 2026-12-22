@@ -22,6 +22,8 @@ const FIRST: usize = 16 << 10;
 const LONG: usize = 512;
 /// Tamano inicial del anillo de una ventana pequena.
 const SMALL_FIRST: usize = 4 << 10;
+/// Anillo minimo cuando se sabe cuanto falta.
+const LAST_MIN: usize = 1 << 10;
 /// Hasta aqui el anillo empieza en `SMALL_FIRST` (si no, en `FIRST`).
 const SMALL_WINDOW: usize = (64 << 10) + CHUNK;
 /// Holgura tras un anillo de `size` bytes: la fija mas dos lineas (insercion y copia de brotli)
@@ -225,7 +227,7 @@ impl Window {
     pub fn wrap(&mut self, out: &mut Vec<u8>) {
         self.flush(out);
         if !self.wrapped && self.size < self.max_size {
-            self.grow((self.idx + 1).next_power_of_two().max(self.size * 2));
+            self.grow((self.idx + 1).next_power_of_two().max(self.size * 2), self.first());
             if self.idx < self.size {
                 return;
             }
@@ -250,9 +252,13 @@ impl Window {
     /// Salida que se espera en breve (brotli: el meta-bloque que empieza). Antes de dar la
     /// primera vuelta, el anillo crece de una vez hasta cubrirla, como el `ringbuffer` de la
     /// referencia: un flujo pequeno reserva una sola vez.
-    pub fn expect(&mut self, more: usize) {
+    pub fn expect(&mut self, more: usize, last: bool) {
         if !self.wrapped && self.size < self.max_size && self.idx + more > self.size {
-            self.grow((self.idx + more).next_power_of_two());
+            // Tras el ultimo meta-bloque no viene mas: el anillo justo (con uno de sobra, para no
+            // dar la vuelta al llegar al final), como la referencia. Reservar y poner a cero
+            // `FIRST` costaba mas que decodificar una respuesta de cientos de bytes.
+            let (want, least) = if last { (self.idx + more + 1, LAST_MIN) } else { (self.idx + more, self.first()) };
+            self.grow(want.next_power_of_two(), least);
         }
     }
 
@@ -260,10 +266,7 @@ impl Window {
     /// vuelta. Bufer nuevo a ceros (el sistema da las paginas grandes a cero sin tocarlas) y solo
     /// se copia lo escrito: `resize` rellenaba y tocaba entero el anillo nuevo.
     #[cold]
-    fn grow(&mut self, want: usize) {
-        // Una ventana pequena (inflate: 32 KiB) empieza en `SMALL_FIRST`: la mayoria de las
-        // respuestas caben y no pagan las paginas nuevas de un anillo entero en cada flujo.
-        let first = if self.max_size <= SMALL_WINDOW { SMALL_FIRST } else { FIRST };
+    fn grow(&mut self, want: usize, first: usize) {
         // Si doblar otra vez ya pasaria de la ventana, de una vez hasta ella (inflate: 32 KiB mas
         // un trozo; si no, otra reserva entera solo por esos 16 bytes).
         let want = want.max(first);
@@ -285,6 +288,13 @@ impl Window {
             self.data = d;
         }
         self.set_lim();
+    }
+
+    /// Tamano minimo del anillo. Una ventana pequena (inflate: 32 KiB) empieza en `SMALL_FIRST`:
+    /// la mayoria de las respuestas caben y no pagan las paginas nuevas de un anillo entero en
+    /// cada flujo.
+    fn first(&self) -> usize {
+        if self.max_size <= SMALL_WINDOW { SMALL_FIRST } else { FIRST }
     }
 
     /// Copia o insercion maxima de una vez desde antes de `lim`: caben dos en la holgura.
@@ -339,81 +349,99 @@ impl Window {
     #[inline(always)]
     pub fn copy(&mut self, dist: usize, len: usize) {
         let d = self.idx;
-        if dist <= d {
-            self.copy_line(d - dist, d, len);
-        } else {
-            self.copy_lap(dist, len);
-        }
+        copy_at(&mut self.data, self.size, d, dist, len);
         self.idx = d + len;
     }
 
-    /// Copia dentro de la vuelta actual, de `s` a `d` (`s < d`).
+    /// Tamano del anillo (sin la holgura).
     #[inline(always)]
-    fn copy_line(&mut self, s: usize, d: usize, len: usize) {
-        let dist = d - s;
-        if len > 4 * CHUNK && (dist < CHUNK || len > LONG) {
-            // Larga: copias sin solaparse que doblan el patron. Lo copiado mide siempre un
-            // multiplo de `dist`, asi que copiar desde `s` sigue el periodo.
-            let mut k = 0;
-            while k < len {
-                let n = (len - k).min(d + k - s);
-                let (a, b) = self.data.split_at_mut(d + k);
-                b[..n].copy_from_slice(&a[s..s + n]);
-                k += n;
-            }
-        } else if dist >= CHUNK {
-            // Cada trozo lee solo bytes ya definitivos: acaban antes de donde escribe.
-            let mut k = 0;
-            while k < len {
-                let (a, b) = self.data.split_at_mut(d + k);
-                b[..CHUNK].copy_from_slice(&a[s + k..s + k + CHUNK]);
-                k += CHUNK;
-            }
-        } else {
-            self.copy_short(s, d, len);
-        }
+    pub fn size(&self) -> usize {
+        self.size
     }
 
-    /// Distancia menor que un trozo: el patron de `dist` bytes se repite. Se escribe un trozo
-    /// con el patron y el resto se copia desde un multiplo de `dist` que no baja de 16.
+    /// Ya hay una vuelta anterior completa detras de `idx`.
     #[inline(always)]
-    fn copy_short(&mut self, s: usize, d: usize, len: usize) {
-        let dist = d - s;
-        let mut pat = [0u8; CHUNK];
-        pat[..dist].copy_from_slice(&self.data[s..d]);
-        let mut have = dist;
-        while have < CHUNK {
-            let n = have.min(CHUNK - have);
-            pat.copy_within(..n, have);
-            have += n;
-        }
-        self.data[d..d + CHUNK].copy_from_slice(&pat);
-        let step = CHUNK - CHUNK % dist;
-        let step = if step == CHUNK { CHUNK } else { step + dist };
-        let mut k = CHUNK;
-        while k < len {
-            chunk(&mut self.data, d + k - step, d + k);
-            k += CHUNK;
-        }
+    pub fn wrapped(&self) -> bool {
+        self.wrapped
     }
+}
 
-    /// El origen empieza en la vuelta anterior, en `data[idx + size - dist..]`.
-    #[cold]
-    fn copy_lap(&mut self, dist: usize, len: usize) {
-        let d = self.idx;
-        let s = d + self.size - dist;
-        let first = (self.size - s).min(len);
-        // El origen va por delante del destino (o coincide): copiar hacia delante a trozos solo
-        // lee bytes que aun no ha pisado. Lo que se pase de `size` es basura que se pisa luego.
+/// [`Window::copy`] sobre el anillo `data` de `size` bytes, escribiendo en `d` (para los bucles
+/// rapidos, que tienen el anillo prestado).
+#[inline(always)]
+pub(crate) fn copy_at(data: &mut [u8], size: usize, d: usize, dist: usize, len: usize) {
+    if dist <= d {
+        copy_line(data, d - dist, d, len);
+    } else {
+        copy_lap(data, size, d, dist, len);
+    }
+}
+
+/// Copia dentro de la vuelta actual, de `s` a `d` (`s < d`).
+#[inline(always)]
+fn copy_line(data: &mut [u8], s: usize, d: usize, len: usize) {
+    let dist = d - s;
+    if len > 4 * CHUNK && (dist < CHUNK || len > LONG) {
+        // Larga: copias sin solaparse que doblan el patron. Lo copiado mide siempre un
+        // multiplo de `dist`, asi que copiar desde `s` sigue el periodo.
         let mut k = 0;
-        while k < first {
-            chunk(&mut self.data, s + k, d + k);
+        while k < len {
+            let n = (len - k).min(d + k - s);
+            let (a, b) = data.split_at_mut(d + k);
+            b[..n].copy_from_slice(&a[s..s + n]);
+            k += n;
+        }
+    } else if dist >= CHUNK {
+        // Cada trozo lee solo bytes ya definitivos: acaban antes de donde escribe.
+        let mut k = 0;
+        while k < len {
+            let (a, b) = data.split_at_mut(d + k);
+            b[..CHUNK].copy_from_slice(&a[s + k..s + k + CHUNK]);
             k += CHUNK;
         }
-        if first < len {
-            // El resto sale del principio de la vuelta actual, ya a distancia `dist`.
-            self.copy_line(0, d + first, len - first);
-        }
+    } else {
+        copy_short(data, s, d, len);
+    }
+}
+
+/// Distancia menor que un trozo: el patron de `dist` bytes se repite. Se escribe un trozo
+/// con el patron y el resto se copia desde un multiplo de `dist` que no baja de 16.
+#[inline(always)]
+fn copy_short(data: &mut [u8], s: usize, d: usize, len: usize) {
+    let dist = d - s;
+    let mut pat = [0u8; CHUNK];
+    pat[..dist].copy_from_slice(&data[s..d]);
+    let mut have = dist;
+    while have < CHUNK {
+        let n = have.min(CHUNK - have);
+        pat.copy_within(..n, have);
+        have += n;
+    }
+    data[d..d + CHUNK].copy_from_slice(&pat);
+    let step = CHUNK - CHUNK % dist;
+    let step = if step == CHUNK { CHUNK } else { step + dist };
+    let mut k = CHUNK;
+    while k < len {
+        chunk(data, d + k - step, d + k);
+        k += CHUNK;
+    }
+}
+
+/// El origen empieza en la vuelta anterior, en `data[idx + size - dist..]`.
+#[cold]
+fn copy_lap(data: &mut [u8], size: usize, d: usize, dist: usize, len: usize) {
+    let s = d + size - dist;
+    let first = (size - s).min(len);
+    // El origen va por delante del destino (o coincide): copiar hacia delante a trozos solo
+    // lee bytes que aun no ha pisado. Lo que se pase de `size` es basura que se pisa luego.
+    let mut k = 0;
+    while k < first {
+        chunk(data, s + k, d + k);
+        k += CHUNK;
+    }
+    if first < len {
+        // El resto sale del principio de la vuelta actual, ya a distancia `dist`.
+        copy_line(data, 0, d + first, len - first);
     }
 }
 
@@ -421,7 +449,7 @@ impl Window {
 /// menos un trozo). Con un arreglo intermedio de tamano fijo queda en una carga y un
 /// almacenamiento; `copy_within` con un rango variable llamaba a `memmove` en cada trozo.
 #[inline(always)]
-fn chunk(data: &mut [u8], s: usize, d: usize) {
+pub(crate) fn chunk(data: &mut [u8], s: usize, d: usize) {
     let c: [u8; CHUNK] = data[s..s + CHUNK].try_into().expect("trozo");
     data[d..d + CHUNK].copy_from_slice(&c);
 }
