@@ -1261,6 +1261,9 @@ impl PageEngine for Engine {
     fn set_screen(&mut self, host: &mut dyn EngineHost, screen: rsm_webapi::ScreenInfo) {
         self.page.set_screen(&mut Bridge(host), screen);
     }
+    fn timer_due(&self) -> Option<Instant> {
+        self.page.timer_due()
+    }
     fn set_visible(&mut self, host: &mut dyn EngineHost, visible: bool) {
         self.page.set_visible(&mut Bridge(host), visible);
     }

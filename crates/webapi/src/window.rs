@@ -112,6 +112,7 @@ impl Window {
             }
             crate::idb::after_task(&cx2, rt);
             rsm_webapi_cache::after_task(&cx2);
+            crate::eventloop::task_ended();
         }));
         let t = self.cx.hp().trampoline.get(&self.rt);
         let r = self.rt.call_function(t, Value::UNDEFINED, &[]);
@@ -527,6 +528,10 @@ impl Window {
         let kids = crate::blank::descendants(&self.cx).into_iter().filter_map(|c| crate::eventloop::next_wakeup(&c.cx));
         crate::eventloop::next_wakeup(&self.cx).into_iter().chain(kids).reduce(f64::min)
     }
+    /// Encola una tarea (lo que llega al hilo de un worker).
+    pub(crate) fn queue_task(&mut self, f: Box<dyn FnOnce(&Cx, &mut Runtime) -> crate::cx::Res<()>>) {
+        crate::eventloop::queue_task(&self.cx, f);
+    }
     /// Ejecuta como mucho `max` tareas listas (cada una con su presupuesto de
     /// tiempo y su punto de control de microtareas). Devuelve cuantas corrio.
     pub fn run_tasks(&mut self, max: usize) -> usize {
@@ -537,24 +542,29 @@ impl Window {
         let mut n = 0;
         while n < max {
             let now = self.cx.now();
-            let Some(task) = crate::eventloop::take_task(&self.cx, now) else { break };
-            self.run(move |cx, rt| {
-                let _ = task(cx, rt);
-            });
-            n += 1;
-        }
-        for c in crate::blank::descendants(&self.cx) {
-            while n < max {
-                let now = self.cx.now();
-                let Some(task) = crate::eventloop::take_task(&c.cx, now) else { break };
-                let (ccx, realm) = (c.cx.clone(), c.realm);
-                self.run(move |_, rt| {
-                    crate::blank::in_realm(rt, realm, |rt| {
-                        let _ = task(&ccx, rt);
+            // Esta ventana y los documentos en blanco de sus marcos comparten bucle: la tarea
+            // que lleve mas tiempo lista, sea de quien sea.
+            let kids = crate::blank::descendants(&self.cx);
+            let mine = crate::eventloop::next_turn(&self.cx, now).map(|t| (t, None));
+            let theirs = kids.iter().enumerate().filter_map(|(i, c)| crate::eventloop::next_turn(&c.cx, now).map(|t| (t, Some(i))));
+            let Some((_, at)) = mine.into_iter().chain(theirs).min() else { break };
+            match at.map(|i| kids[i].clone()) {
+                None => {
+                    let Some(task) = crate::eventloop::take_task(&self.cx, now) else { break };
+                    self.run(move |cx, rt| {
+                        let _ = task(cx, rt);
                     });
-                });
-                n += 1;
+                }
+                Some(c) => {
+                    let Some(task) = crate::eventloop::take_task(&c.cx, now) else { break };
+                    self.run(move |_, rt| {
+                        crate::blank::in_realm(rt, c.realm, |rt| {
+                            let _ = task(&c.cx, rt);
+                        });
+                    });
+                }
             }
+            n += 1;
         }
         if n == 0 && pumped { 1 } else { n }
     }
@@ -618,6 +628,10 @@ impl Window {
         self.run(move |cx, rt| {
             let _ = crate::eventloop::run_idle(cx, rt, deadline);
         });
+    }
+    /// Si el documento esta a la vista: solo entonces sus workers afinan sus esperas.
+    pub fn set_on_screen(&self, on_screen: bool) {
+        self.cx.wk.on_screen.store(on_screen, std::sync::atomic::Ordering::Relaxed);
     }
     /// Cambio de visibilidad: `visibilitychange` y estrangulado de temporizadores.
     pub fn set_hidden(&mut self, hidden: bool) {

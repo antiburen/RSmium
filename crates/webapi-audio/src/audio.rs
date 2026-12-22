@@ -980,11 +980,9 @@ fn prims() -> Vec<(&'static str, u32, Prim)> {
                 let args = rt.array(&[])?;
                 let args = rt.root(args);
                 let ms = num(c.arg(1)).clamp(0.0, 60_000.0);
-                let due = cx.now() + if ms.is_finite() { ms } else { 0.0 };
-                let mut p = cx.page.borrow_mut();
-                p.ev.next_timer = p.ev.next_timer.wrapping_add(1).max(1);
-                let id = p.ev.next_timer;
-                p.ev.timers.insert(id, crate::eventloop::Timer { due, interval: None, nesting: 0, cb, args });
+                let now = cx.now();
+                let due = now + if ms.is_finite() { ms } else { 0.0 };
+                cx.page.borrow_mut().ev.add_timer(now, due, None, 0, cb, args);
                 Ok(Value::UNDEFINED)
             }),
         ),

@@ -25,6 +25,7 @@ use rsm_protocol::{
 };
 use rsm_sys::ipc::{Channel, IpcError, Limits};
 use rsm_sys::sandbox;
+use rsm_sys::wait;
 use rsm_text::FontDb;
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
@@ -40,6 +41,8 @@ pub const ENGINE: EngineFactory = page::create;
 const COMMIT_TIMEOUT: Duration = Duration::from_millis(500);
 /// Lo mas que se atienden mensajes seguidos antes de pasar por el motor y la pantalla.
 const DRAIN_BUDGET: Duration = Duration::from_millis(12);
+/// Lo mas que la entrada del usuario retrasa el fotograma y las tareas.
+const INPUT_STARVATION: Duration = Duration::from_millis(100);
 /// Presupuesto de fuentes cargadas en el renderer.
 const FONT_BUDGET: usize = 48 << 20;
 /// Espera maxima del mensaje `Init`.
@@ -113,7 +116,7 @@ pub fn child_main(factory: EngineFactory) -> ! {
 /// principal. Al cortarse el canal, las esperas de WebGL acaban y el proceso se cierra; `salida` queda
 /// entonces con el codigo que dice por que. Si llega algo que no se puede leer, devuelve el codigo
 /// con el que salir ya.
-fn read_browser(chan: &Channel, replies: &fonts::FontReplies, comp: &mpsc::Sender<Msg>, tx: &mpsc::Sender<Wake>, salida: &AtomicI32) -> Option<u32> {
+fn read_browser(chan: &Channel, replies: &fonts::FontReplies, comp: &mpsc::Sender<Msg>, tx: &wait::Sender<Wake>, salida: &AtomicI32) -> Option<u32> {
     let motivo = loop {
         let b = match chan.recv() {
             Ok(b) => b,
@@ -179,7 +182,7 @@ fn run(chan: Arc<Channel>, factory: EngineFactory) -> i32 {
         let _ = rsm_sys::process::lower_current_thread();
     }));
     let replies = Arc::new(fonts::FontReplies::default());
-    let (tx, rx) = mpsc::channel::<Wake>();
+    let (tx, rx) = wait::channel::<Wake>();
     // Aviso de los hilos del motor: como mucho uno en cola.
     let woken = Arc::new(AtomicBool::new(false));
     let waker: Arc<dyn Fn() + Send + Sync> = {
@@ -209,7 +212,7 @@ fn run(chan: Arc<Channel>, factory: EngineFactory) -> i32 {
     if reader.is_err() {
         return 5;
     }
-    let (index, files, scheme) = match rx.recv_timeout(INIT_TIMEOUT) {
+    let (index, files, scheme) = match rx.recv_timeout(INIT_TIMEOUT, false) {
         Ok(Wake::Message(ToRenderer::Init { version, font_index, font_files, scheme, .. })) if version == PROTOCOL_VERSION => (font_index, font_files, scheme),
         _ => return 6,
     };
@@ -222,7 +225,8 @@ fn run(chan: Arc<Channel>, factory: EngineFactory) -> i32 {
     loop {
         if backlog.is_empty() {
             let timeout = p.next_deadline().map_or(Duration::from_secs(5), |d| d.saturating_duration_since(Instant::now()));
-            match rx.recv_timeout(timeout) {
+            // Con un temporizador a punto de vencer, la espera se afina.
+            match rx.recv_timeout(timeout, p.timer_soon()) {
                 Ok(m) => backlog.push_back(m),
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -242,14 +246,20 @@ fn run(chan: Arc<Channel>, factory: EngineFactory) -> i32 {
                 return salida.load(Ordering::Acquire);
             }
             n += 1;
-            // La entrada que siga esperando no se deja para despues del fotograma: es barata.
-            if (n > 256 || began.elapsed() > DRAIN_BUDGET) && !backlog.iter().take(PRIORITY_SCAN).any(is_input) {
+            if drain_done(n, began.elapsed(), || backlog.iter().take(PRIORITY_SCAN).any(is_input)) {
                 break;
             }
         }
         p.tick_and_paint();
     }
     0
+}
+
+/// Si, con `n` mensajes atendidos en `spent`, toca ya pintar y ejecutar tareas. La entrada que
+/// siga esperando no se deja para despues del fotograma (es barata), pero con un limite: si no
+/// deja de llegar, ni el fotograma ni las tareas pueden esperar para siempre.
+fn drain_done(n: usize, spent: Duration, input_waiting: impl FnOnce() -> bool) -> bool {
+    (n > 256 || spent > DRAIN_BUDGET) && (spent > INPUT_STARVATION || !input_waiting())
 }
 
 /// Siguiente mensaje que atender. Como las tareas de entrada de Chrome, la entrada del usuario
@@ -955,6 +965,12 @@ impl Process {
         self.pages.values().filter(|p| !p.frozen).filter_map(each).min()
     }
 
+    /// Si a algun temporizador de una pagina a la vista le queda poco.
+    fn timer_soon(&self) -> bool {
+        let limit = Instant::now() + wait::SOON;
+        self.pages.values().any(|p| p.visible && !p.frozen && p.engine.timer_due().is_some_and(|t| t < limit))
+    }
+
     fn tick_and_paint(&mut self) {
         let now = Instant::now();
         for (id, p) in self.pages.iter_mut().filter(|(_, p)| !p.frozen) {
@@ -1050,6 +1066,17 @@ fn media_event(e: &mut dyn PageEngine, h: &mut PageCtx, doc: DocumentId, player:
 mod tests {
     use super::*;
 
+    /// La entrada que espera retrasa el fotograma y las tareas, pero no para siempre.
+    #[test]
+    fn input_that_never_stops_does_not_hold_back_the_frame_forever() {
+        let ms = Duration::from_millis(1);
+        assert!(!drain_done(1, Duration::ZERO, || false), "queda margen");
+        assert!(drain_done(1, DRAIN_BUDGET + ms, || false));
+        assert!(drain_done(257, Duration::ZERO, || false));
+        assert!(!drain_done(257, DRAIN_BUDGET + ms, || true), "la entrada va antes que el fotograma");
+        assert!(drain_done(2, INPUT_STARVATION + ms, || true), "hasta un limite");
+    }
+
     /// Cortado el canal con el navegador, el hilo lector termina las esperas de WebGL en curso (no
     /// tienen plazo de reloj: sin el aviso, el hilo que espera se quedaria colgado para siempre) y
     /// pide al hilo principal que cierre.
@@ -1059,7 +1086,7 @@ mod tests {
         let mine = Arc::new(mine);
         webgl::install(mine.clone());
         let (comp, _comp_rx) = mpsc::channel();
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = wait::channel();
         let reader = std::thread::spawn({
             let mine = mine.clone();
             move || read_browser(&mine, &fonts::FontReplies::default(), &comp, &tx, &AtomicI32::new(0))
@@ -1074,7 +1101,7 @@ mod tests {
         // El tope solo corta un cuelgue: con el aviso, acaba en el acto.
         assert_eq!(waited.recv_timeout(Duration::from_secs(60)), Ok(None), "la espera de WebGL acaba sin respuesta");
         reader.join().unwrap();
-        assert!(matches!(rx.recv_timeout(Duration::from_secs(60)), Ok(Wake::Message(ToRenderer::Shutdown {}))));
+        assert!(matches!(rx.recv_timeout(Duration::from_secs(60), false), Ok(Wake::Message(ToRenderer::Shutdown {}))));
     }
     /// Un mensaje que no se puede leer no es un cierre normal: el lector devuelve el codigo de
     /// salida, que dice de que clase era, y no pide cerrar (seria salir con 0).
@@ -1083,7 +1110,7 @@ mod tests {
         let read = |sent: Option<Vec<u8>>| {
             let (mine, browser) = Channel::pair().unwrap();
             let (comp, _comp_rx) = mpsc::channel();
-            let (tx, rx) = mpsc::channel();
+            let (tx, rx) = wait::channel();
             match sent {
                 Some(data) => browser.send(&data).unwrap(),
                 None => drop(browser),

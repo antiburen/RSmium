@@ -382,9 +382,10 @@ impl Doc {
             });
             self.drain(host);
         }
+        // Con tareas esperando no hay reposo, pero un `timeout` vencido corre igual (como Chrome).
         let idle = self.dom.script().is_some_and(|s| s.window.next_wakeup() != Some(0.0));
-        if idle {
-            let deadline = self.dom.script().map_or(0.0, |s| s.now_ms() + 10.0);
+        if idle || self.dom.script().is_some_and(|s| s.window.wants_idle()) {
+            let deadline = self.dom.script().map_or(0.0, |s| s.now_ms() + if idle { 10.0 } else { 0.0 });
             self.js(move |w| w.run_idle_callbacks(deadline));
             self.drain(host);
         }

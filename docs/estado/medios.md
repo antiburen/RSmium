@@ -60,6 +60,10 @@ tranquilo Chrome bajó a 33 %; el ruido entre tandas es de varios puntos. Lo que
   del vídeo (FFmpeg en Chrome gasta unos 10 para todo su renderer) y el resto demultiplexar, el audio y copiar cada fotograma
   a la memoria compartida.
 
+Ritmo de los fotogramas: con un vídeo a la vista, el hilo que lleva el reloj (navegador) y la espera del reproductor son
+de alta resolución. Medido con un vídeo de 30 fotogramas por segundo, el intervalo entre fotogramas publicados se desvía
+de media 2 ms del ideal (antes 10 ms; uno de cada dos se iba más de 8 ms).
+
 Con el proceso de GPU (activado por defecto), el H.264 se decodifica por DXVA en él y se compone debajo de la ventana
 sin pasar por la CPU: 14 % de un núcleo de mediana frente a 48 % por software y 16 % de Chrome con aceleración, en la
 misma sesión (`docs/GPU.md`, 2.7 y 4.4). Con el vídeo dentro de un giro, un sesgo o una capa, o en incógnito, sigue por

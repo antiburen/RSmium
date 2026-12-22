@@ -442,6 +442,7 @@ dependencies = [
  "rsm-js",
  "rsm-shmem",
  "rsm-strings",
+ "rsm-sys",
  "rsm-url",
  "rsm-webapi-host",
 ]

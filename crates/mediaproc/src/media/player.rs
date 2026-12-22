@@ -18,6 +18,7 @@ use rsm_protocol::media::FromMedia;
 use rsm_protocol::{MAX_MEDIA_TICKS, MAX_VIDEO_SIDE};
 use rsm_sys::ipc::Channel;
 use rsm_sys::media::{ColorMatrix, Container, Demuxed, Demuxer, Packet, PixelLayout, StreamKind, TICKS_PER_SECOND, VideoDecoder, VideoFormat, VideoFrame};
+use rsm_sys::wait;
 use std::collections::VecDeque;
 use std::io;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -85,7 +86,7 @@ pub struct Opened {
     pub control: Arc<Control<Arc<Shm>>>,
     pub audio: Shm,
     pub chan: Arc<Channel>,
-    pub rx: mpsc::Receiver<Cmd>,
+    pub rx: wait::Receiver<Cmd>,
     pub pulse: Arc<Pulse>,
     /// El navegador permite decodificar el video en el proceso de GPU; sus respuestas llegan aqui.
     pub gpu: Option<Arc<remote::Shared>>,
@@ -388,7 +389,7 @@ struct Shared {
     cache: Arc<Cache>,
     control: Arc<Control<Arc<Shm>>>,
     chan: Arc<Channel>,
-    rx: mpsc::Receiver<Cmd>,
+    rx: wait::Receiver<Cmd>,
     pulse: Arc<Pulse>,
 }
 
@@ -535,7 +536,9 @@ impl Player {
             if wait.is_zero() {
                 self.o.control.count(1);
             }
-            match self.o.rx.recv_timeout(wait) {
+            // Con video en marcha y a la vista, cada fotograma sale a su hora.
+            let precise = wait < wait::SOON && self.visible && self.o.control.running() && self.video.as_ref().is_some_and(|v| !v.ready.is_empty());
+            match self.o.rx.recv_timeout(wait, precise) {
                 Ok(c) => {
                     self.command(c)?;
                     while let Ok(c) = self.o.rx.try_recv() {
@@ -1643,7 +1646,7 @@ mod tests {
         control: Arc<Control<Arc<Shm>>>,
         cache: Arc<Cache>,
         shared: Arc<remote::Shared>,
-        tx: mpsc::Sender<Cmd>,
+        tx: wait::Sender<Cmd>,
         /// Lo que el reproductor cuenta al navegador, salvo lo de la GPU.
         told: mpsc::Receiver<FromMedia>,
         player: Option<std::thread::JoinHandle<()>>,
@@ -1674,7 +1677,7 @@ mod tests {
             cache.end(0, data.len() as u64, false);
             let shared = Arc::new(remote::Shared::default());
             shared.ready();
-            let (tx, rx) = mpsc::channel();
+            let (tx, rx) = wait::channel();
             let (tell, told) = mpsc::channel();
             let gpu = shared.clone();
             let fake = Arc::new(std::sync::Mutex::new(FakeGpu::default()));

@@ -40,6 +40,8 @@ pub const WAIT_OBJECT_0: u32 = 0;
 pub const WAIT_TIMEOUT: u32 = 258;
 pub const WAIT_FAILED: u32 = 0xFFFF_FFFF;
 pub const INFINITE: u32 = 0xFFFF_FFFF;
+pub const CREATE_WAITABLE_TIMER_HIGH_RESOLUTION: u32 = 0x0000_0002;
+pub const TIMER_MODIFY_STATE: u32 = 0x0002;
 
 pub const DUPLICATE_CLOSE_SOURCE: u32 = 1;
 pub const DUPLICATE_SAME_ACCESS: u32 = 2;
@@ -404,6 +406,9 @@ unsafe extern "system" {
     pub fn WriteFile(h: HANDLE, buf: *const u8, len: u32, written: *mut u32, ov: *mut OVERLAPPED) -> BOOL;
     pub fn GetOverlappedResult(h: HANDLE, ov: *mut OVERLAPPED, n: *mut u32, wait: BOOL) -> BOOL;
     pub fn CancelIoEx(h: HANDLE, ov: *mut OVERLAPPED) -> BOOL;
+    pub fn CreateWaitableTimerExW(sa: *const SECURITY_ATTRIBUTES, name: *const u16, flags: u32, access: u32) -> HANDLE;
+    pub fn SetWaitableTimer(timer: HANDLE, due: *const i64, period_ms: i32, routine: *const c_void, arg: *const c_void, resume: BOOL) -> BOOL;
+    pub fn CancelWaitableTimer(timer: HANDLE) -> BOOL;
     pub fn CreateEventW(sa: *const SECURITY_ATTRIBUTES, manual: BOOL, initial: BOOL, name: *const u16) -> HANDLE;
     pub fn SetEvent(h: HANDLE) -> BOOL;
     pub fn ResetEvent(h: HANDLE) -> BOOL;

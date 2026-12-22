@@ -91,6 +91,21 @@ al recogerlo el GC; los mensajes que esperaban en un puerto viajan con él al tr
 (a través del motor, sin los manejadores en Python del servidor de WPT): 519 de 963 subpruebas (53,9 %); lo que falta es
 sobre todo `SharedWorker`, workers anidados y pruebas que necesitan esos manejadores.
 
+Bucle de eventos (ventana y workers): como el planificador de Chrome, las tareas se sirven por el orden en que quedan
+listas, sea cual sea su origen, así que una cadena sin fin de mensajes (`MessageChannel`, el planificador de React) no
+deja sin turno a temporizadores, `postMessage`, workers ni marcos en blanco. Un temporizador con espera entra al verlo
+vencido entre dos tareas; un mensaje al puerto que se está atendiendo, al acabar esa tarea, y también los que ya
+esperaban para un puerto cuando se entrega el primero (salen seguidos, como en Chrome). El `timeout` de
+`requestIdleCallback` vence aunque no haya reposo, y la entrada del usuario no retrasa el fotograma más de 100 ms.
+Diferencias con Chrome: un temporizador que ya venció cede siempre ante lo que se encoló antes de verlo (Chrome además
+puede dejar pasar mensajes mandados después) y no hay prioridades entre fuentes (Chrome adelanta la entrada).
+
+Precisión de los temporizadores: si a uno de una página a la vista le faltan menos de 100 ms, la espera del renderer (y
+la de los workers de ese documento) es de alta resolución (`rsm_sys::wait`), y `setTimeout(f, 4)` encadenado corre
+cada 4-5 ms, como en Chrome. Sin temporizadores o en segundo plano se espera como siempre (saltos de unos 15,6 ms).
+`performance.now()` y `Date` no cambian. Con temporizadores activos, `requestAnimationFrame` va a unos 16 ms en lugar
+de 16,7. Los workers de un marco `about:blank` no afinan sus esperas.
+
 WebSocket (`WebSocket`, `CloseEvent`; ventana y workers): estados, `open`/`message`/`error`/`close`, `binaryType`
 (`blob` y `arraybuffer`), `bufferedAmount` (baja cuando el navegador confirma que salieron los bytes), `protocol`,
 `extensions`, `close(code, reason)` con sus excepciones y CSP `connect-src` (con `default-src`; `ws:` se compara como `http:`

@@ -74,6 +74,7 @@ impl Doc {
         });
         let dom = match window {
             Some(mut s) => {
+                s.window.set_on_screen(env.visible);
                 for h in &csp_report_only {
                     s.window.add_csp_report_only(h);
                 }
