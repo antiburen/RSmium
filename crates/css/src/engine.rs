@@ -169,6 +169,10 @@ pub struct StyleEngine {
     prev_generation: u64,
     /// Elementos recalculados o retirados en la ultima pasada; `None` si hay que mirar todos.
     restyled: Option<Vec<NodeId>>,
+    /// Las ultimas pasadas que recalcularon algo: la generacion anterior a cada una y sus elementos
+    /// (como `restyled`). Quien se salto alguna (el layout, tras una segunda pasada por las
+    /// animaciones) puede seguir mirando solo esos en vez de todos.
+    history: std::collections::VecDeque<(u64, Option<Rc<[NodeId]>>)>,
     /// Elementos retirados desde la ultima pasada; `None` si fueron demasiados.
     removed: Option<Vec<NodeId>>,
     /// Hojas de los arboles de sombra y las adoptadas por el documento.
@@ -187,6 +191,9 @@ pub struct StyleEngine {
 static NEXT_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 /// Anade `node` a una lista de elementos, o la anula si se llena.
+/// Pasadas que recuerda [`StyleEngine::restyled_after`].
+const RESTYLE_HISTORY: usize = 4;
+
 fn note(list: &mut Option<Vec<NodeId>>, node: NodeId) {
     if let Some(l) = list {
         if l.len() >= MAX_RESTYLED_LIST {
@@ -699,6 +706,7 @@ impl StyleEngine {
             generation: 0,
             prev_generation: 0,
             restyled: None,
+            history: Default::default(),
             removed: Some(Vec::new()),
             scoped: Default::default(),
             sheet_keys: None,
@@ -1633,6 +1641,10 @@ impl StyleEngine {
                 *self.sibling_parents.entry(p).or_insert(0) |= bits;
             }
         }
+        if self.history.len() == RESTYLE_HISTORY {
+            self.history.pop_front();
+        }
+        self.history.push_back((self.prev_generation, restyled.as_deref().map(Rc::from)));
         self.restyled = restyled;
         self.viewport_used |= viewport_used.get();
         if dirty.all {
@@ -1658,6 +1670,31 @@ impl StyleEngine {
             return None;
         }
         self.restyled.as_deref()
+    }
+
+    /// Como [`StyleEngine::restyled_since`], aunque desde `since` haya habido varias pasadas
+    /// (hasta unas pocas, con pocos elementos): todos los que pudieron cambiar, sin repetir.
+    pub fn restyled_after(&self, since: u64) -> Option<Vec<NodeId>> {
+        if self.generation == 0 {
+            return None;
+        }
+        if since == self.generation {
+            return Some(Vec::new());
+        }
+        // Cada pasada que cambia la generacion queda en la lista, seguidas.
+        let start = self.history.iter().rposition(|h| h.0 == since)?;
+        let mut out: Vec<NodeId> = Vec::new();
+        for (_, list) in self.history.iter().skip(start) {
+            out.extend_from_slice(list.as_deref()?);
+            if out.len() > MAX_RESTYLED_LIST {
+                return None;
+            }
+        }
+        if start + 1 < self.history.len() {
+            out.sort_unstable();
+            out.dedup();
+        }
+        Some(out)
     }
 
     /// Estilo computado de un elemento con caja. `None` para nodos que no son elementos, para

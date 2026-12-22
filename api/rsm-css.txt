@@ -19,6 +19,7 @@ StyleEngine:: fn referenced_images(&self) -> Vec<UrlRef>
 StyleEngine:: fn remove_sheet(&mut self, id: SheetId) -> Option<Rc<StyleSheet>>
 StyleEngine:: fn restyle(&mut self, doc: &Document, state: &dyn ElementState) -> RestyleStats
 StyleEngine:: fn restyle_generation(&self) -> u64
+StyleEngine:: fn restyled_after(&self, since: u64) -> Option<Vec<NodeId>>
 StyleEngine:: fn restyled_since(&self, since: u64) -> Option<&[NodeId]>
 StyleEngine:: fn set_adopted_sheets(&mut self, sheets: Vec<Rc<StyleSheet>>)
 StyleEngine:: fn set_animated(&mut self, node: NodeId, values: Option<Rc<[PropertyValue]>>)

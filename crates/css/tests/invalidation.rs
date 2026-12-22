@@ -1330,3 +1330,41 @@ fn adjacent_rules_only_walk_when_the_left_compound_can_match() {
     assert_eq!(value(&doc, &e, "sp", "right"), "auto");
     assert_matches_full_restyle(&doc, &e, css, &NoState);
 }
+
+#[test]
+fn restyled_after_joins_the_last_passes() {
+    let css = ".item { top: 1px } .x { left: 2px }";
+    let mut doc = dom(LIST);
+    let mut e = engine_with(&doc, css);
+    let (p1, p2, p3) = (by_id(&doc, "p1"), by_id(&doc, "p2"), by_id(&doc, "p3"));
+    let g0 = e.restyle_generation();
+    assert_eq!(e.restyled_after(g0), Some(Vec::new()));
+    set_attr(&mut doc, &mut e, p1, "class", "item x");
+    e.restyle(&doc, &NoState);
+    let g1 = e.restyle_generation();
+    set_attr(&mut doc, &mut e, p2, "class", "item x");
+    set_attr(&mut doc, &mut e, p1, "class", "item");
+    e.restyle(&doc, &NoState);
+    let mut both = e.restyled_after(g0).unwrap();
+    both.sort_unstable();
+    assert_eq!(both, {
+        let mut v = vec![p1, p2];
+        v.sort_unstable();
+        v
+    });
+    assert_eq!(e.restyled_after(g1).unwrap().len(), 2);
+    // Una generacion que no es de este motor, o ya olvidada.
+    assert_eq!(e.restyled_after(g0 + 1_000_000), None);
+    for _ in 0..4 {
+        set_attr(&mut doc, &mut e, p3, "class", "item x");
+        e.restyle(&doc, &NoState);
+        set_attr(&mut doc, &mut e, p3, "class", "item");
+        e.restyle(&doc, &NoState);
+    }
+    assert_eq!(e.restyled_after(g0), None);
+    // Tras una pasada completa no se sabe cuales cambiaron.
+    let g = e.restyle_generation();
+    e.invalidate_all();
+    e.restyle(&doc, &NoState);
+    assert_eq!(e.restyled_after(g), None);
+}

@@ -69,6 +69,7 @@ caret: TextPosition.node: NodeId
 caret: TextPosition.offset: usize
 caret: struct TextPosition
 engine: LayoutStats.boxes: usize
+engine: LayoutStats.compared: usize
 engine: LayoutStats.laid_out: usize
 engine: LayoutStats.line_steps: usize
 engine: LayoutStats.reused: usize
