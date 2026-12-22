@@ -1,9 +1,9 @@
 //! `chrome.loadTimes()`, `chrome.csi()` y `chrome.app` en el `window.chrome` que crea el nucleo
 //! (si no lo crea, no hay nada que hacer). Las formas y los valores fijos son los de Chrome; los
-//! instantes salen de la misma linea de tiempo que `performance.timing`, y lo que no se sabe se
-//! aproxima: la respuesta se da por recibida al empezar la navegacion, la primera pintura con
-//! `DOMContentLoaded`, el protocolo es HTTP/1.1 y el tipo de navegacion "Other" (Chrome dice lo
-//! mismo de una URL escrita en la barra).
+//! instantes y el protocolo salen de la misma linea de tiempo que `performance`; lo que no se
+//! sabe queda a 0 o como "unknown". De la clase de navegacion solo se distinguen la recarga y el
+//! historial; lo demas es "Other" (Chrome dice lo mismo de una URL escrita en la barra, pero
+//! "LinkClicked" de un enlace).
 
 use super::method;
 use rsm_js::{Runtime, Value};
@@ -25,27 +25,41 @@ fn put(cx: &Cx, rt: &mut Runtime, o: Value, k: &str, v: Value) -> Res<()> {
 
 fn load_times(cx: &Cx, rt: &mut Runtime) -> rsm_js::HostResult {
     let (start, dcl, load) = times(cx);
+    let paint = rsm_webapi_perf::kinds::first_paint(cx, rt)?;
+    let paint = if paint > 0.0 { start + paint } else { 0.0 };
+    let (commit, protocol, kind) = {
+        let page = cx.page.borrow();
+        let n = &page.navigation;
+        // La ultima marca es `responseStart`; 0 sin red.
+        let commit = n.response.marks.last().map_or(0.0, |m| *m);
+        (start + rsm_webapi_core::window_api::coarse(commit), n.response.next_hop_protocol.clone(), n.kind)
+    };
     let o = rt.object();
     let s = |ms: f64| Value::number(ms / 1000.0);
     for (k, v) in [
         ("requestTime", s(start)),
         ("startLoadTime", s(start)),
-        ("commitLoadTime", s(start)),
+        ("commitLoadTime", s(commit)),
         ("finishDocumentLoadTime", s(dcl)),
         ("finishLoadTime", s(load)),
-        ("firstPaintTime", s(dcl)),
+        ("firstPaintTime", s(paint)),
         ("firstPaintAfterLoadTime", Value::number(0.0)),
     ] {
         put(cx, rt, o, k, v)?;
     }
-    let other = rt.string("Other")?;
-    put(cx, rt, o, "navigationType", other)?;
-    put(cx, rt, o, "wasFetchedViaSpdy", Value::FALSE)?;
-    put(cx, rt, o, "wasNpnNegotiated", Value::FALSE)?;
-    let unknown = rt.string("unknown")?;
-    put(cx, rt, o, "npnNegotiatedProtocol", unknown)?;
+    let kind = rt.string(match kind {
+        1 => "Reload",
+        2 => "BackForward",
+        _ => "Other",
+    })?;
+    put(cx, rt, o, "navigationType", kind)?;
+    let h2 = protocol == "h2";
+    put(cx, rt, o, "wasFetchedViaSpdy", Value::boolean(h2))?;
+    put(cx, rt, o, "wasNpnNegotiated", Value::boolean(h2))?;
+    let negotiated = rt.string(if h2 { "h2" } else { "unknown" })?;
+    put(cx, rt, o, "npnNegotiatedProtocol", negotiated)?;
     put(cx, rt, o, "wasAlternateProtocolAvailable", Value::FALSE)?;
-    let info = rt.string("http/1.1")?;
+    let info = rt.string(if protocol.is_empty() { "unknown" } else { &protocol })?;
     put(cx, rt, o, "connectionInfo", info)?;
     Ok(o)
 }

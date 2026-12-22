@@ -41,9 +41,31 @@ Kind:: fn is_button(self) -> bool
 Kind:: fn is_text(self) -> bool
 Kind:: fn of(doc: &Document, n: NodeId) -> Option<Kind>
 Line:: fn x(&self, at: usize) -> f32
+Point:: fn after(doc: &Document, n: NodeId) -> Option<Self>
+Point:: fn before(doc: &Document, n: NodeId) -> Option<Self>
+Point:: fn from_position(doc: &Document, p: TextPosition) -> Self
+Point:: fn new(node: NodeId, offset: u32) -> Self
+Point:: fn position(self, doc: &Document) -> Option<TextPosition>
+Point:: fn text(doc: &Document, node: NodeId, byte: usize) -> Self
+Point:: fn valid(self, doc: &Document) -> bool
+Selection:: fn caret(p: Point) -> Self
 Selection:: fn is_empty(&self) -> bool
+Selection:: fn nodes(&self, doc: &Document) -> Vec<NodeId>
+Selection:: fn ordered(&self, doc: &Document) -> (Point, Point)
 Selection:: fn ranges(&self, doc: &Document) -> Ranges
 Selection:: fn text(&self, doc: &Document, styles: &StyleEngine) -> String
+Stops:: fn at(&self, i: usize) -> Point
+Stops:: fn ch(&self, i: usize) -> Option<char>
+Stops:: fn collect(doc: &Document, styles: &StyleEngine, layout: &Layout, root: NodeId) -> Stops
+Stops:: fn delete_range(&self, i: usize, back: bool) -> Option<(Point, Point)>
+Stops:: fn index_of(&self, doc: &Document, p: Point) -> usize
+Stops:: fn is_empty(&self) -> bool
+Stops:: fn len(&self) -> usize
+Stops:: fn line_edge(&self, doc: &Document, layout: &Layout, i: usize, end: bool) -> usize
+Stops:: fn nearest(&self, doc: &Document, layout: &Layout, x: f32, y: f32) -> Option<usize>
+Stops:: fn rect(&self, doc: &Document, layout: &Layout, i: usize) -> Option<Rect>
+Stops:: fn vertical(&self, doc: &Document, layout: &Layout, i: usize, x: f32, down: bool) -> Option<usize>
+Stops:: fn word(&self, i: usize, forward: bool) -> usize
 TextEdit:: fn backspace(&mut self, word: bool) -> bool
 TextEdit:: fn can_redo(&self) -> bool
 TextEdit:: fn can_undo(&self) -> bool
@@ -65,9 +87,23 @@ TextEdit:: fn set_preedit(&mut self, s: &str, cursor: Option<usize>)
 TextEdit:: fn text(&self) -> &str
 TextEdit:: fn undo(&mut self) -> bool
 TextEdit:: fn word_at(&self, at: usize) -> Range<usize>
+caret: Next::Block
+caret: Next::Break { start: Point, end: Point }
+caret: Next::End
+caret: Next::Unit { ch: char, start: Point, end: Point }
+caret: Stop.at: Point
+caret: Stop.next: Next
+caret: Stops.root: NodeId
+caret: enum Next
+caret: fn caret_rect(doc: &Document, layout: &Layout, p: Point) -> Option<Rect>
+caret: fn same_line(a: Rect, b: Rect) -> bool
+caret: struct Stop
+caret: struct Stops
 edit: TextEdit.anchor: usize
 edit: TextEdit.caret: usize
+edit: fn word_left(text: &str, at: usize) -> usize
 edit: fn word_range(text: &str, at: usize) -> Range<usize>
+edit: fn word_right(text: &str, at: usize) -> usize
 edit: struct TextEdit
 fieldtext: FieldText.baseline: f32
 fieldtext: FieldText.line_height: f32
@@ -121,24 +157,35 @@ impl Find
 impl Forms
 impl Kind
 impl Line
+impl Point
 impl Selection
+impl Stops
 impl TextEdit
+limits: const MAX_CARET_UNITS: usize
 limits: const MAX_COPY: usize
 limits: const MAX_FIELD: usize
 limits: const MAX_FORM_BODY: usize
 limits: const MAX_MATCHES: usize
 limits: const MAX_UNDO: usize
+mod caret
 mod edit
 mod fieldtext
 mod forms
 mod limits
+mod point
 mod selection
 mod util
+point: Point.node: NodeId
+point: Point.offset: u32
+point: fn byte_of(t: &str, units: u32) -> usize
+point: fn compare(doc: &Document, a: Point, b: Point) -> Ordering
+point: fn index_of(doc: &Document, n: NodeId) -> u32
+point: fn length(doc: &Document, n: NodeId) -> u32
+point: struct Point
 selection: Find.active: Option<usize>
-selection: Selection.anchor: TextPosition
-selection: Selection.focus: TextPosition
+selection: Selection.anchor: Point
+selection: Selection.focus: Point
 selection: fn edge(doc: &Document, styles: &StyleEngine, last: bool) -> Option<TextPosition>
-selection: fn neighbor(doc: &Document, styles: &StyleEngine, n: NodeId, forward: bool) -> Option<NodeId>
 selection: struct Find
 selection: struct Selection
 selection: type Ranges = Vec<(NodeId, Range<usize>)>

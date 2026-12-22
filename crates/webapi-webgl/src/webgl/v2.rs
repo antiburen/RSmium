@@ -52,34 +52,48 @@ fn v2need(cx: &Cx, rt: &mut Runtime, call: &CallInfo, n: usize, what: &str) -> R
     need(cx, rt, call, n, &format!("{what}' on 'WebGL2RenderingContext"))
 }
 
-/// `srcOffset` y `srcLength` (argumentos `i` e `i + 1`) de las variantes de WebGL 2.
-pub(super) fn src_range(cx: &Cx, rt: &mut Runtime, call: &CallInfo, i: usize, list: Vec<u32>, d: u64) -> Option<Vec<u32>> {
+/// `srcOffset` y `srcLength` (argumentos `i` e `i + 1`) de las variantes de WebGL 2 sobre una
+/// lista de `total` elementos: principio y cuantos. `None`: error ya anotado.
+pub(super) fn src_bounds(cx: &Cx, rt: &mut Runtime, call: &CallInfo, i: usize, total: usize, d: u64) -> Option<(usize, usize)> {
     let off = if call.args.len() > i { to_u32(cx, rt, call.arg(i)).ok()? as usize } else { 0 };
     let len = if call.args.len() > i + 1 { to_u32(cx, rt, call.arg(i + 1)).ok()? as usize } else { 0 };
-    if off > list.len() || (len > 0 && off + len > list.len()) {
+    if off > total || (len > 0 && off + len > total) {
         err(cx, d, GlError::InvalidValue).ok();
         return None;
     }
-    let end = if len == 0 { list.len() } else { off + len };
-    Some(list[off..end].to_vec())
+    Some((off, if len == 0 { total - off } else { len }))
 }
 
-/// `srcOffset` y `length` (argumentos `i` e `i + 1`, en elementos) de `bufferData` y
-/// `bufferSubData` de WebGL 2. En WebGL 1 (o sin ellos) los bytes enteros. `None`: error ya anotado.
-pub(super) fn view_range(cx: &Cx, rt: &mut Runtime, call: &CallInfo, i: usize, view: &str, bytes: Vec<u8>, d: u64) -> Res<Option<Vec<u8>>> {
-    let v2 = with(cx, d, |g| g.st.exts.webgl2).unwrap_or(false);
-    if !v2 || call.args.len() <= i || view == "ArrayBuffer" {
-        return Ok(Some(bytes));
-    }
-    let eb = elem_bytes(view);
-    let off = to_u32(cx, rt, call.arg(i))? as usize * eb;
-    let len = if call.args.len() > i + 1 { to_u32(cx, rt, call.arg(i + 1))? as usize * eb } else { 0 };
-    if off > bytes.len() || (len > 0 && off + len > bytes.len()) {
-        err(cx, d, GlError::InvalidValue)?;
+/// [`src_bounds`] aplicado a una lista ya convertida.
+pub(super) fn src_range(cx: &Cx, rt: &mut Runtime, call: &CallInfo, i: usize, list: Vec<u32>, d: u64) -> Option<Vec<u32>> {
+    let (off, len) = src_bounds(cx, rt, call, i, list.len(), d)?;
+    Some(list[off..off + len].to_vec())
+}
+
+/// Bytes del `BufferSource` `v` de `bufferData` y `bufferSubData`: en WebGL 2, los de `srcOffset`
+/// y `length` (argumentos `i` e `i + 1`, en elementos), y solo esos se copian (con la memoria de
+/// WebAssembly la vista es el monton entero). `None`: no es un buffer; `Some(None)`: error ya
+/// anotado.
+pub(super) fn view_range(cx: &Cx, rt: &mut Runtime, call: &CallInfo, i: usize, v: Value, d: u64) -> Res<Option<Option<Vec<u8>>>> {
+    if rt.allow_shared_len(v).is_none() {
         return Ok(None);
     }
-    let end = if len == 0 { bytes.len() } else { off + len };
-    Ok(Some(bytes[off..end].to_vec()))
+    let view = rt.typed_array_type(v).unwrap_or("ArrayBuffer");
+    let v2 = with(cx, d, |g| g.st.exts.webgl2).unwrap_or(false);
+    let (mut off, mut len) = (0, 0);
+    if v2 && call.args.len() > i && view != "ArrayBuffer" {
+        let eb = elem_bytes(view);
+        off = to_u32(cx, rt, call.arg(i))? as usize * eb;
+        len = if call.args.len() > i + 1 { to_u32(cx, rt, call.arg(i + 1))? as usize * eb } else { 0 };
+    }
+    // Despues de convertir los argumentos, que pueden ejecutar codigo de la pagina.
+    let total = rt.allow_shared_len(v).unwrap_or(0);
+    if off > total || (len > 0 && off + len > total) {
+        err(cx, d, GlError::InvalidValue)?;
+        return Ok(Some(None));
+    }
+    let len = if len == 0 { total - off } else { len };
+    Ok(Some(Some(rt.allow_shared_range(v, off, len).map(|b| b.into_owned()).unwrap_or_default())))
 }
 
 /// Constantes de 32 bits en el constructor y el prototipo.
@@ -257,13 +271,15 @@ fn tex_upload(cx: &Cx, rt: &mut Runtime, call: &CallInfo, three: bool, sub: bool
         if !unpack_fits(&u, w, h, three) {
             return err(cx, d, GlError::InvalidOperation);
         }
-        let bytes = rt.allow_shared_bytes(src).map(|b| b.into_owned()).unwrap_or_default();
         let off = if call.args.len() > src_i + 1 { to_u32(cx, rt, call.arg(src_i + 1))? as usize * elem_bytes(view) } else { 0 };
-        if off > bytes.len() {
+        if off > rt.allow_shared_len(src).unwrap_or(0) {
             return err(cx, d, GlError::InvalidValue);
         }
         let Some(tb) = formats2::texel_bytes(format, ty) else { return err(cx, d, GlError::InvalidOperation) };
-        match unpack_box(&bytes[off..], tb as usize, w as usize, h as usize, depth as usize, &u) {
+        // Solo lo que lee el rectangulo: la vista puede ser el monton entero de WebAssembly.
+        let need = box_len(tb as usize, w as usize, h as usize, depth as usize, &u).unwrap_or(usize::MAX);
+        let bytes = rt.allow_shared_range(src, off, need).unwrap_or_default();
+        match unpack_box(&bytes, tb as usize, w as usize, h as usize, depth as usize, &u) {
             Some(mut v) => {
                 if u.premul {
                     premultiply_packed(&mut v, ty);
@@ -1304,8 +1320,7 @@ fn attrib_i(cx: &Cx, rt: &mut Runtime, call: &CallInfo, signed: bool, vector: bo
     let index = a_u32(cx, rt, call, 0)?;
     let mut v = [0u32; 4];
     if vector {
-        let list = number_list(cx, rt, call.arg(1), false, what)?;
-        let Some(list) = src_range(cx, rt, call, 2, list, d) else { return UNDEF };
+        let Some(list) = number_window(cx, rt, call, 1, 2, false, what, d)? else { return UNDEF };
         if list.len() < 4 {
             return err(cx, d, GlError::InvalidValue);
         }
@@ -1325,8 +1340,7 @@ fn clear_buffer(cx: &Cx, rt: &mut Runtime, call: &CallInfo, kind: u8) -> HostRes
     v2need(cx, rt, call, 3, what)?;
     let buffer = a_u32(cx, rt, call, 0)?;
     let db = a_i32(cx, rt, call, 1)?;
-    let list = number_list(cx, rt, call.arg(2), kind == 0, what)?;
-    let Some(list) = src_range(cx, rt, call, 3, list, d) else { return UNDEF };
+    let Some(list) = number_window(cx, rt, call, 2, 3, kind == 0, what, d)? else { return UNDEF };
     let need_n = if buffer == COLOR { 4 } else { 1 };
     if list.len() < need_n {
         return err(cx, d, GlError::InvalidValue);

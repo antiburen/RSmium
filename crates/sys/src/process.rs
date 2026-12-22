@@ -130,6 +130,34 @@ pub fn raise_current_thread() -> io::Result<()> {
     w32::check(unsafe { k32::SetThreadPriority(k32::GetCurrentThread(), THREAD_PRIORITY_HIGHEST) })
 }
 
+/// Prepara el hilo actual para alimentar el audio: la prioridad mas alta dentro de su proceso,
+/// fuera de EcoQoS aunque el proceso pase a segundo plano y, si el sistema lo admite, en la tarea
+/// "Audio" de MMCSS (el planificador multimedia; se sale solo al acabar el hilo). Devuelve si
+/// entro en MMCSS; el error es el de la prioridad o el de EcoQoS.
+pub fn set_audio_thread() -> io::Result<bool> {
+    raise_current_thread()?;
+    let state = k32::THREAD_POWER_THROTTLING_STATE {
+        Version: k32::THREAD_POWER_THROTTLING_CURRENT_VERSION,
+        ControlMask: k32::THREAD_POWER_THROTTLING_EXECUTION_SPEED,
+        StateMask: 0,
+    };
+    // SAFETY: pseudo-handle del hilo actual y estructura valida con su tamano exacto.
+    w32::check(unsafe {
+        k32::SetThreadInformation(
+            k32::GetCurrentThread(),
+            k32::ThreadPowerThrottling,
+            (&raw const state).cast(),
+            size_of::<k32::THREAD_POWER_THROTTLING_STATE>() as u32,
+        )
+    })?;
+    let task: [u16; 6] = [b'A' as u16, b'u' as u16, b'd' as u16, b'i' as u16, b'o' as u16, 0];
+    let mut index = 0u32;
+    // SAFETY: cadena UTF-16 terminada en cero y salida escribible; el handle devuelto no se cierra
+    // (el registro dura lo que el hilo).
+    let registered = unsafe { k32::AvSetMmThreadCharacteristicsW(task.as_ptr(), &mut index) };
+    Ok(!registered.is_null())
+}
+
 /// Baja un nivel, dentro de su proceso, la prioridad del hilo actual: para trabajo de fondo que
 /// no debe quitarle tiempo al hilo principal.
 pub fn lower_current_thread() -> io::Result<()> {
@@ -220,11 +248,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn audio_thread_setup() {
+        std::thread::spawn(|| set_audio_thread().unwrap()).join().unwrap();
+    }
+
+    #[test]
     fn own_memory() {
         let m = current_memory_usage().unwrap();
         assert!(m.working_set > 0 && m.private_bytes > 0);
+        // Se gasta CPU hasta que el contador lo diga (avanza a saltos, y en un equipo cargado 30 ms
+        // de reloj pueden no dar ni uno); el plazo solo protege de un contador parado.
         let spin = std::time::Instant::now();
-        while spin.elapsed() < std::time::Duration::from_millis(30) {}
+        while current_cpu_time().unwrap().is_zero() && spin.elapsed() < std::time::Duration::from_secs(60) {}
         assert!(current_cpu_time().unwrap() > std::time::Duration::ZERO);
         let p = Process::open(current_pid(), ProcessAccess::QueryLimited).unwrap();
         assert!(p.memory_usage().unwrap().working_set > 0);

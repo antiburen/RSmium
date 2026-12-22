@@ -1,13 +1,14 @@
 //! Motor minimo: no interpreta HTML, CSS ni JavaScript.
 //!
-//! El ejecutable usa `rsm-engine` (ver [`super::page`]). Este se conserva para las pruebas de
+//! El ejecutable usa `rsm-engine` (ver [`crate::renderer::page`]). Este se conserva para las pruebas de
 //! orquestacion de procesos, que recorren el camino completo (red, IPC, superficies, entrada,
 //! busqueda, portapapeles, zoom) sin depender del motor de paginas. Muestra el tipo de la respuesta y su
 //! texto tal cual, en monoespaciada y con ajuste de linea; las imagenes se decodifican y se
 //! muestran. Lo indica en un aviso visible en la propia pagina.
 
-use super::engine::{EngineHost, EngineInit, PageEngine};
+use crate::renderer::engine::{EngineHost, EngineInit, PageEngine};
 use crate::strings as s;
+use rsm_engine::host::Clipboard;
 use rsm_engine::{Commit, compose::Frame};
 use rsm_gfx::{Builder, Color, ImageQuality, Point, Rect as GRect};
 use rsm_protocol::{
@@ -398,7 +399,7 @@ impl PageEngine for Provisional {
         host.invalidate(None);
     }
 
-    fn edit(&mut self, host: &mut dyn EngineHost, command: EditCommand, command_id: u32, _text: Option<&str>) {
+    fn edit(&mut self, host: &mut dyn EngineHost, command: EditCommand, command_id: u32, _data: Option<&Clipboard>) {
         match command {
             EditCommand::SelectAll => {
                 self.select_all = true;
@@ -410,7 +411,7 @@ impl PageEngine for Provisional {
             }
             EditCommand::Copy | EditCommand::Cut if self.select_all => {
                 if let Some(d) = &self.doc {
-                    host.clipboard_write(command_id, &d.text);
+                    host.clipboard_write(command_id, 0, Clipboard { text: Some(d.text.clone()), ..Clipboard::default() });
                 }
             }
             _ => {}

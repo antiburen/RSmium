@@ -9,7 +9,7 @@
 //! (Esc, otra pestana, un dialogo, una navegacion) no espera a ningun renderer: ninguno puede
 //! quedarsela.
 
-use crate::host::{PageEvent, Processes, USER_ACTIVATION};
+use crate::host::{PageEvent, Processes};
 use rsm_net::permissions_policy::Feature;
 use rsm_protocol::{DocumentId, PageId, ToRenderer, limits};
 use std::collections::VecDeque;
@@ -52,7 +52,7 @@ impl Processes {
         let busy = self.pages.get(&top).is_some_and(|t| t.tree.fullscreen.pending.is_some());
         let Some(p) = self.pages.get_mut(&page) else { return };
         // El gesto del usuario vale una sola vez, y deja de valer al salir (`exit_fullscreen`).
-        let gesture = p.last_input.filter(|t| t.elapsed() < USER_ACTIVATION && p.fullscreen_input.is_none_or(|used| *t > used));
+        let gesture = p.last_input.filter(|t| t.elapsed() < self.cfg.user_activation && p.fullscreen_input.is_none_or(|used| *t > used));
         let (Some(chain), Some(gesture), true, false, true) = (chain, gesture, p.visible, busy, request != 0) else {
             return self.answer(page, doc, request, false);
         };

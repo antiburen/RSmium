@@ -133,14 +133,17 @@ fn autoplay_waits_for_a_user_gesture() {
     assert_eq!(js(&mut w, "c.state + ':' + log.join()"), "running:running");
     assert_eq!(*sh.audio.borrow(), ["open:48000:2"]);
     // El reloj avanza con el del `Host` en cuantos de 128 tramas; lo calculado va a la salida (a
-    // golpe de tareas del reloj, como en una pagina que no se queda bloqueada).
+    // golpe de tareas del reloj, como en una pagina que no se queda bloqueada). `currentTime` es lo
+    // calculado, que va `LEAD` por delante; lo oido lo dice `getOutputTimestamp`, como en Chrome.
     let t0 = sh.now.get();
     for i in 1..=50 {
         sh.now.set(t0 + 20.0 * f64::from(i));
         w.run_tasks(100);
     }
     let t: f64 = js(&mut w, "c.currentTime").parse().unwrap();
-    assert!((0.99..=1.0).contains(&t) && (t * 48000.0 / 128.0).fract() == 0.0, "{t}");
+    assert!((1.0..=1.06).contains(&t) && (t * 48000.0 / 128.0).fract() == 0.0, "{t}");
+    let heard: f64 = js(&mut w, "c.getOutputTimestamp().contextTime").parse().unwrap();
+    assert!((0.99..=1.0).contains(&heard), "{heard}");
     let frames = sh.audio_samples.get() / 2;
     assert!((47_000..=48_000 + 3 * 2400).contains(&frames), "{frames}");
     assert!(sh.audio_peak.get() > 0.9 && sh.audio_peak.get() <= 1.0, "el oscilador suena: {}", sh.audio_peak.get());
@@ -156,6 +159,63 @@ fn autoplay_waits_for_a_user_gesture() {
     w.run_tasks(100);
     assert_eq!(js(&mut w, "c.state"), "closed");
     assert!(sh.audio.borrow().iter().any(|a| a == "pause:1:true") && sh.audio.borrow().iter().any(|a| a == "close:1"), "{:?}", sh.audio.borrow());
+}
+
+/// Con hilo de audio, como en Chrome: el reloj avanza dentro de una tarea, lo programado respecto
+/// a el llega al grafo que suena sin esperar a que la tarea acabe y un parametro puesto se lee al
+/// momento. Sin salida, el reloj es el del hilo: aqui solo se espera a que avance.
+#[test]
+fn a_threaded_context_advances_while_a_task_runs() {
+    let (mut w, sh) = window();
+    sh.audio_threaded.set(true);
+    click(&mut w);
+    let wait = |w: &mut Window, done: &str| {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while js(w, done) != "true" {
+            assert!(std::time::Instant::now() < end, "no se cumplio {done}");
+            sh.now.set(sh.now.get() + 20.0);
+            w.run_tasks(100);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
+    js(
+        &mut w,
+        "var c = new AudioContext(), o = c.createOscillator(), g = c.createGain(), a = c.createAnalyser(), ended = false;
+         g.gain.value = 0.25; o.connect(g).connect(a).connect(c.destination); o.start(); 0",
+    );
+    wait(&mut w, "c.currentTime > 0.05");
+    // En una sola tarea: el reloj avanza (la espera acaba), la posicion que se oye no lo pasa y una
+    // fuente programada para mas tarde suena y acaba con el hilo de los scripts ocupado.
+    let seen = js(
+        &mut w,
+        "const t = c.currentTime, s = c.getOutputTimestamp();
+         const e = c.createConstantSource(); e.connect(a); e.onended = () => { globalThis.done = true; };
+         e.start(t + 0.01); e.stop(t + 0.02);
+         let n = 0; while (c.currentTime < t + 0.1 && n < 5e7) n++;
+         const u = c.getOutputTimestamp(), now = c.currentTime;
+         [now >= t + 0.1, Number.isInteger(Math.round(now * c.sampleRate) / 128), u.contextTime > s.contextTime, u.contextTime <= now,
+          u.performanceTime >= s.performanceTime].join()",
+    );
+    assert_eq!(seen, "true,true,true,true,true");
+    wait(&mut w, "globalThis.done === true");
+    assert_eq!(js(&mut w, "const k = c.createGain(); g.gain.value = 0.75; k.gain.value + ' ' + g.gain.value"), "1 0.75");
+    assert_eq!(js(&mut w, "g.gain.value"), "0.75");
+    // El analizador recibe lo que calcula el hilo.
+    js(&mut w, "var d = new Float32Array(a.fftSize); 0");
+    wait(&mut w, "a.getFloatTimeDomainData(d); d.some(x => Math.abs(x) > 0.5)");
+    // Mas llamadas en una tarea de las que se guardan sin entregar.
+    js(&mut w, "for (let i = 0; i <= 70000; i++) g.gain.value = i / 1e5; 0");
+    assert_eq!(js(&mut w, "g.gain.value === Math.fround(0.7)"), "true");
+    js(&mut w, "o.onended = () => { ended = true; }; o.stop(c.currentTime + 0.05); 0");
+    wait(&mut w, "ended");
+    js(&mut w, "c.suspend(); 0");
+    let at = js(&mut w, "c.currentTime");
+    for _ in 0..5 {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        w.run_tasks(100);
+    }
+    assert_eq!(js(&mut w, "c.currentTime"), at);
+    js(&mut w, "c.close(); 0");
 }
 
 #[test]
@@ -219,6 +279,10 @@ fn realtime_work_per_task_is_bounded() {
     let frames = sh.audio_samples.get() / 2 - before;
     let cap = (rsm_webapi_audio::audio::MAX_PUMP * 48_000.0) as usize + 128;
     assert!(frames > 0 && frames <= cap, "{frames} tramas en una tarea (tope {cap})");
+    for _ in 0..20 {
+        w.run_tasks(100);
+        js(&mut w, "c.currentTime");
+    }
     let t: f64 = js(&mut w, "c.currentTime").parse().unwrap();
     assert!(t > 0.9, "un segundo de retraso se recupera: {t}");
     // Diez segundos: no se recuperan; el grafo sigue desde lo calculado.
@@ -373,8 +437,9 @@ fn not_in_workers_and_lazy() {
     assert_eq!(js(&mut w, "typeof AudioContext + typeof OfflineAudioContext"), "functionfunction");
 }
 
-/// Con dispositivo, el reloj del contexto es lo que este ya hizo sonar, no el del `Host`: si el
-/// dispositivo se atrasa, `currentTime` y `ended` esperan, y no se calcula mas de `LEAD` por delante.
+/// Con dispositivo, el reloj del contexto sigue a lo que este ya hizo sonar, no al del `Host`: no
+/// se calcula mas de `LEAD` por delante, asi que si el dispositivo se atrasa, `currentTime` y
+/// `ended` esperan.
 #[test]
 fn the_device_clock_drives_a_running_context() {
     let (mut w, sh) = window();
@@ -391,20 +456,26 @@ fn the_device_clock_drives_a_running_context() {
     sh.now.set(sh.now.get() + 1000.0);
     sh.audio_clock.set(Some(0.25));
     w.run_tasks(100);
+    for _ in 0..5 {
+        w.run_tasks(100);
+        js(&mut w, "c.currentTime");
+    }
     let t: f64 = js(&mut w, "c.currentTime").parse().unwrap();
-    assert!((0.24..=0.25).contains(&t), "{t}");
+    assert!((0.29..=0.31).contains(&t), "{t}");
+    let heard: f64 = js(&mut w, "c.getOutputTimestamp().contextTime").parse().unwrap();
+    assert!((0.24..=0.25).contains(&heard), "{heard}");
     let frames = sh.audio_samples.get() / 2;
     assert!(frames <= 48_000 * 3 / 10 + 2 * 128, "calculo por delante del dispositivo: {frames}");
     for _ in 0..10 {
         sh.now.set(sh.now.get() + 1000.0);
         w.run_tasks(100);
     }
-    assert_eq!(js(&mut w, "ended + ':' + (c.currentTime < 0.26)"), "false:true");
+    assert_eq!(js(&mut w, "ended + ':' + (c.currentTime < 0.31)"), "false:true");
     // El dispositivo llega al final.
     sh.audio_clock.set(Some(0.6));
     run_until(&mut w, &sh, "ended");
     let t: f64 = js(&mut w, "c.currentTime").parse().unwrap();
-    assert!((0.5..=0.6).contains(&t), "{t}");
+    assert!((0.5..=0.66).contains(&t), "{t}");
 }
 
 /// Un `OfflineAudioContext` terminado conserva lo del final del calculo, como Chrome 159 (que da

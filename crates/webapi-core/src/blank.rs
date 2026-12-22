@@ -50,6 +50,16 @@ pub fn is_blank_frame(cx: &Cx) -> bool {
     cx.blank.up.borrow().is_some()
 }
 
+/// Esta ventana era el documento en blanco de un marco que ya se retiro (ella o uno de los que
+/// la contienen): no esta activa, aunque alguien conserve sus objetos.
+#[doc(hidden)] // interno de rsm-webapi
+pub fn is_retired(cx: &Cx) -> bool {
+    let Some((up, n)) = cx.blank.up.borrow().clone() else { return false };
+    let Some(parent) = up.upgrade() else { return true };
+    let shown = parent.blank.kids.borrow().get(&n).is_some_and(|c| std::ptr::eq(Rc::as_ptr(&c.cx), cx));
+    !shown || is_retired(&parent)
+}
+
 /// Ejecuta `f` con `realm` activo. Si el realm ya no existe, en el activo.
 #[doc(hidden)] // interno de rsm-webapi
 pub fn in_realm<R>(rt: &mut Runtime, realm: RealmId, f: impl FnOnce(&mut Runtime) -> R) -> R {
@@ -239,6 +249,18 @@ pub(crate) fn as_owner(cx: &Rc<Cx>, rt: &mut Runtime, this: Value, f: impl FnOnc
     }
 }
 
+/// La ventana de este agente cuyo global es `v` (esta o un documento en blanco), si lo es.
+pub(crate) fn window_of(cx: &Rc<Cx>, rt: &Runtime, v: Value) -> Option<Rc<Cx>> {
+    let realm = rt.realm_of(v)?;
+    if rt.realm_global(realm) != Some(v) {
+        return None;
+    }
+    if Some(realm) == cx.realm.get() {
+        return Some(cx.clone());
+    }
+    owner_from(cx, rt, v, false).map(|x| x.0)
+}
+
 /// Quien contiene a esta ventana, si es un documento en blanco.
 fn up(cx: &Cx) -> Option<(Rc<Cx>, NodeId)> {
     let u = cx.blank.up.borrow();
@@ -314,6 +336,9 @@ impl Host for BlankHost {
     }
     fn storage_keys(&mut self, kind: StorageKind) -> Result<Vec<String>, StorageError> {
         self.with(Err(StorageError::Denied), |h| h.storage_keys(kind))
+    }
+    fn passkeys(&mut self) -> bool {
+        self.with(false, |h| h.passkeys())
     }
     fn cookie_get(&mut self) -> String {
         self.with(String::new(), |h| h.cookie_get())

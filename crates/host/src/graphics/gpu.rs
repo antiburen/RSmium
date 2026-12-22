@@ -14,6 +14,7 @@
 //! y solo se usan si el sistema los acepta como superficie de composicion.
 
 use crate::gpu as child;
+use crate::hang::{self, Silence};
 use crate::inbox::Waker;
 use rsm_protocol::gpu::{FromGpu, GPU_PROTOCOL_VERSION, GlLayer, MAX_SURFACE_SIDE, ToGpu, VideoLayer};
 use rsm_protocol::{Bytes, Rect};
@@ -31,7 +32,8 @@ use std::time::{Duration, Instant};
 /// Sin respuesta al latido durante este tiempo: colgado. Como el vigilante de Chrome, 10 s: con
 /// el equipo saturado un proceso sano puede tardar segundos en tener turno, y cada falsa caida
 /// acerca la GPU a quedar desactivada. La interfaz no lo nota: nunca espera mas que
-/// [`PRESENT_TIMEOUT`] por fotograma.
+/// [`PRESENT_TIMEOUT`] por fotograma. Es el plazo de [`Silence`]: no cuenta el tiempo dormido, y
+/// uno que gasta poca CPU sin estar parado tiene varios.
 pub const HANG_TIMEOUT: Duration = Duration::from_secs(10);
 const PING_INTERVAL: Duration = Duration::from_secs(1);
 /// Arranque (ver [`crate::startup`]): sin avanzar en [`START_STALL`], o gastados
@@ -312,7 +314,8 @@ pub(crate) struct Proc {
     dead: AtomicBool,
     /// No cupo una orden ni en la reserva de control: no lee.
     stuck: AtomicBool,
-    last_pong: Mutex<Instant>,
+    /// Respuestas recibidas (`Pong` y `Presented`): el latido mira si avanzan.
+    replies: AtomicU64,
     surfaces: Mutex<Surfaces>,
     presented: Mutex<HashMap<u32, u32>>,
     cv: Condvar,
@@ -766,7 +769,14 @@ impl Inner {
             .map_err(|e| fail(e.to_string(), true))?;
         let stall = cfg.start_stall.unwrap_or(START_STALL);
         let cpu_limit = cfg.start_cpu_limit.unwrap_or(START_CPU_LIMIT);
-        let (got, waited) = crate::startup::wait(&rx, &process, 2, crate::startup::Limits { stall, cpu_limit });
+        // Solo queda este hilo: se cerro el navegador (o incognito) mientras arrancaba. Sin
+        // dejarlo aqui, los arranques abandonados se acumulan y con el equipo cargado se ahogan.
+        let wanted = || Arc::strong_count(self) > 1;
+        let (got, waited) = crate::startup::wait(&rx, &process, 2, crate::startup::Limits { stall, cpu_limit }, &wanted);
+        if !wanted() {
+            let _ = process.kill();
+            return Err(fail("ya no hace falta".into(), false));
+        }
         let said_hello = matches!(got.first(), Some(FromGpu::Hello { .. }));
         let mut got = got.into_iter();
         let (hello, info) = (got.next().ok_or(()), got.next().ok_or(()));
@@ -805,7 +815,7 @@ impl Inner {
             chan,
             dead: AtomicBool::new(false),
             stuck: AtomicBool::new(false),
-            last_pong: Mutex::new(Instant::now()),
+            replies: AtomicU64::new(0),
             surfaces: Mutex::new(Surfaces::default()),
             presented: Mutex::new(HashMap::new()),
             cv: Condvar::new(),
@@ -821,6 +831,7 @@ impl Inner {
         let (me, p) = (Arc::downgrade(self), Arc::downgrade(p));
         let _ = std::thread::Builder::new().name("gpu-latido".into()).spawn(move || {
             let mut seq = 0u32;
+            let (mut seen, mut silence) = (0, Silence::new(Instant::now()));
             loop {
                 std::thread::sleep(PING_INTERVAL);
                 let (Some(me), Some(p)) = (me.upgrade(), p.upgrade()) else { return };
@@ -831,7 +842,13 @@ impl Inner {
                     me.unresponsive(&p);
                     return;
                 }
-                if lock(&p.last_pong).elapsed() > HANG_TIMEOUT {
+                let (replies, now) = (p.replies.load(Ordering::Acquire), Instant::now());
+                if replies != seen {
+                    (seen, silence) = (replies, Silence::new(now));
+                } else {
+                    silence.look(now, hang::cpu(&p.process));
+                }
+                if silence.hung(HANG_TIMEOUT) {
                     me.gone(&p, "no responde");
                     return;
                 }
@@ -844,7 +861,7 @@ impl Inner {
     fn on_message(self: &Arc<Self>, p: &Arc<Proc>, m: FromGpu) {
         match m {
             FromGpu::Pong { seq } => {
-                *lock(&p.last_pong) = Instant::now();
+                p.replies.fetch_add(1, Ordering::AcqRel);
                 let in_order = lock(&p.gl).pong(seq);
                 if !in_order {
                     self.gone(p, "deja sin respuesta a WebGL o al video");
@@ -854,7 +871,7 @@ impl Inner {
             FromGpu::SurfaceFailed { surface } => self.surface_answer(p, surface, None),
             FromGpu::Presented { surface, seq } => {
                 lock(&p.presented).insert(surface, seq);
-                *lock(&p.last_pong) = Instant::now();
+                p.replies.fetch_add(1, Ordering::AcqRel);
                 p.cv.notify_all();
             }
             FromGpu::DeviceLost { reason } => self.gone(p, &format!("dispositivo perdido: {reason}")),

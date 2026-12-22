@@ -524,6 +524,13 @@ impl Demuxer {
         Ok((info.codec, info.width, info.height, seq))
     }
 
+    /// Proporcion de los pixeles que declara el contenedor para el flujo de video `index`
+    /// (ancho, alto); 1:1 si no dice nada.
+    pub fn video_par(&self, index: u32) -> (u32, u32) {
+        let par = self.native_type(index).ok().and_then(|t| Attrs(&t).pair(&MF_MT_PIXEL_ASPECT_RATIO));
+        par.filter(|p| p.0 > 0 && p.1 > 0 && p.0 < 10_000 && p.1 < 10_000).unwrap_or((1, 1))
+    }
+
     /// Decodificador de video para el flujo `index`.
     pub fn video_decoder(&self, index: u32) -> io::Result<VideoDecoder> {
         let info = self.streams.iter().find(|s| s.index == index && s.kind == StreamKind::Video).ok_or_else(|| invalid("flujo de video inexistente"))?;

@@ -6,6 +6,7 @@ mod common;
 use common::*;
 use rsm_engine::host::*;
 use rsm_gfx::Color;
+use std::time::Duration;
 
 const GREEN: Color = Color::rgb(0, 128, 0);
 
@@ -735,6 +736,70 @@ fn runaway_scripts_are_stopped_and_heap_is_bounded() {
     assert!(t.host.console.len() - before <= 300, "{}", t.host.console.len() - before);
 }
 
+/// Varios fotogramas, como un anfitrion que sigue pintando.
+fn frames(t: &mut Test) {
+    for _ in 0..5 {
+        t.tick(50);
+    }
+}
+
+/// Los observadores se ponen al dia con cualquier cambio de geometria, tambien sin estilos
+/// recalculados (quitar o volver a poner un elemento, alargar un texto, desplazar una caja), y
+/// no trabajan en las vueltas en las que no cambia nada.
+#[test]
+fn geometry_changes_that_restyle_nothing_reach_the_observers() {
+    let mut t = Test::scripted();
+    t.page.set_manual_clock(t.now);
+    t.load("<!DOCTYPE html><body style='margin:0'><div id=a style='width:100px;height:100px'></div><p id=p style='white-space:pre;line-height:20px;margin:0'>x</p><div id=box style='height:50px;overflow:scroll'><div style='height:1000px'></div><div id=deep style='height:20px'></div></div>");
+    t.js("var el = id => document.getElementById(id), a = el('a'), p = el('p'), box = el('box');
+         var r = new ResizeObserver(l => l.forEach(e => console.log(e.target.id + ' ' + e.contentRect.height)));
+         var i = new IntersectionObserver(l => l.forEach(e => console.log(e.target.id + (e.isIntersecting ? ' se ve' : ' no se ve'))));
+         r.observe(a); r.observe(p); i.observe(a); i.observe(el('deep')); 0");
+    frames(&mut t);
+    assert_eq!(t.logs(), ["a 100", "p 20", "a se ve", "deep no se ve"]);
+    for (step, seen) in [
+        ("a.remove()", &["a 0", "a no se ve"][..]),
+        ("document.body.appendChild(a)", &["a 100", "a se ve"]),
+        ("p.firstChild.data = 'x\\ny\\nz'", &["p 60"]),
+        ("box.scrollTop = 5000", &["deep se ve"]),
+        ("box.scrollTop = 0", &["deep no se ve"]),
+    ] {
+        let before = t.logs().len();
+        t.js(&format!("{step}; 0"));
+        frames(&mut t);
+        assert_eq!(t.logs()[before..], *seen, "{step}");
+    }
+    let passes = (t.page.layout_passes(), t.page.observer_passes());
+    t.js("var n = 0; (function f() { if (++n < 5) requestAnimationFrame(f); })(); setTimeout(() => {}, 5); 0");
+    frames(&mut t);
+    assert_eq!(t.js("n"), "5");
+    assert_eq!((t.page.layout_passes(), t.page.observer_passes()), passes);
+}
+
+/// Un cambio llegado justo despues de un fotograma, sin rAF ni temporizadores, pide despertar
+/// para los observadores: si no, esperaban a la siguiente actividad de la pagina (una imagen
+/// que no cargaba hasta mover el raton).
+#[test]
+fn a_change_just_after_a_frame_wakes_the_page_for_its_observers() {
+    let mut t = Test::scripted();
+    t.page.set_manual_clock(t.now);
+    t.load("<!DOCTYPE html><body style='margin:0'><div id=spacer style='height:2000px'></div><div id=a style='height:10px'></div>");
+    t.js("var seen = []; new IntersectionObserver(l => seen.push(l[0].isIntersecting)).observe(document.getElementById('a')); 0");
+    frames(&mut t);
+    assert_eq!(t.js("seen.join()"), "false");
+    let soon = Duration::from_millis(100);
+    let idle = t.page.tick(&mut t.host, t.now);
+    assert!(idle.is_none_or(|at| at > t.now + soon), "sin cambios no pide fotogramas");
+    t.js("document.getElementById('spacer').remove(); 0");
+    // En el instante del ultimo fotograma aun no toca otro: pide despertar para cuando toque.
+    let wake = t.page.tick(&mut t.host, t.now).expect("pide despertar");
+    assert!(wake > t.now && wake < t.now + soon);
+    t.now = wake;
+    let next = t.page.tick(&mut t.host, t.now);
+    assert_eq!(t.js("seen.join()"), "false,true");
+    assert!(next.is_none_or(|at| at > t.now + soon), "visto el cambio, deja de pedirlos");
+}
+
 /// Lleva la pagina como el anfitrion: solo llama a `tick` cuando ella lo pide.
 fn run_on_demand(t: &mut Test, rounds: usize) {
     for _ in 0..rounds {
@@ -761,6 +826,19 @@ fn idle_callbacks_and_new_observations_wake_the_page() {
     t.js("ver()");
     run_on_demand(&mut t, 20);
     assert_eq!(&t.logs()[2..], ["ve atrue,bfalse", "ve atrue,bfalse"]);
+}
+
+#[test]
+fn an_idle_callback_timeout_runs_while_messages_never_stop() {
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><body>x");
+    run_on_demand(&mut t, 20);
+    t.js("const c = new MessageChannel(); c.port2.onmessage = () => c.port1.postMessage(0); c.port1.postMessage(0); requestIdleCallback(() => console.log('sin plazo')); requestIdleCallback(d => console.log('plazo ' + d.didTimeout), { timeout: 50 }); 0");
+    // Nunca hay reposo: el que no tiene plazo espera; el otro corre al vencer el suyo.
+    for _ in 0..8 {
+        t.tick(20);
+    }
+    assert_eq!(t.logs(), ["plazo true"]);
 }
 
 #[test]
@@ -877,8 +955,7 @@ fn svg_properties_from_insert_rule_apply() {
         const k = new CSSStyleSheet(); k.replaceSync('#r{fill:rgb(0, 128, 0)}'); document.adoptedStyleSheets = [k];
         console.log(v.cssRules[0].cssText + ' | ' + k.cssRules[0].cssText);</script>",
     );
-    // (Chrome escribe `currentcolor`; aqui el valor se guarda tal cual, sin normalizar.)
-    assert_eq!(t.logs(), ["#s { fill: currentColor; color: rgb(145, 71, 255); } | #r { fill: rgb(0, 128, 0); }"]);
+    assert_eq!(t.logs(), ["#s { fill: currentcolor; color: rgb(145, 71, 255); } | #r { fill: rgb(0, 128, 0); }"]);
     let fill = |t: &mut Test, id: &str| t.js(&format!("getComputedStyle(document.getElementById('{id}')).fill"));
     assert_eq!(fill(&mut t, "s"), "rgb(145, 71, 255)");
     assert_eq!(fill(&mut t, "r"), "rgb(0, 128, 0)");
@@ -948,6 +1025,17 @@ fn blocked_parser_preloads_what_follows() {
     assert_eq!(t.host.states.last(), Some(&LoadState::Complete));
 }
 
+/// Una pagina con mas de cien scripts seguidos: todos salen a la vez, no de uno en uno segun
+/// llega el parser.
+#[test]
+fn blocked_parser_preloads_a_long_run_of_scripts() {
+    let mut t = Test::scripted();
+    t.page.load_document(&mut t.host, &head("https://example.test/dir/page.html", "text/html; charset=utf-8"), t.script.clone());
+    let html: String = (0..150).map(|i| format!("<script src=s{i}.js></script>")).collect();
+    t.page.document_data(&mut t.host, format!("<!DOCTYPE html>{html}").as_bytes());
+    assert_eq!(t.urls().len(), 150);
+}
+
 /// Cache de ida y vuelta: `pagehide` y `pageshow` con `persisted`, y lo que la impide.
 #[test]
 fn freeze_and_thaw_fire_page_transition_events() {
@@ -989,7 +1077,7 @@ fn svg_paint_properties_through_the_cssom() {
     t.load("<!DOCTYPE html><body style='margin:0'><style>.b{fill:blue}</style><svg width=300 height=100><rect id=a width=80 height=80 /><rect id=b class=b x=100 width=80 height=80 /><rect id=c x=200 width=80 height=80 style='opacity:1' /></svg>");
     t.js("const a = document.getElementById('a'), c = document.getElementById('c'); a.style.fill = 'red'; c.style.setProperty('stroke', 'lime'); c.style.strokeWidth = '4px'; c.setAttribute('style', c.getAttribute('style') + ';fill:#008000'); c.style.opacity = '0.5'; 0");
     let r = t.js("const g = id => getComputedStyle(document.getElementById(id)); [g('a').fill, g('b').fill, g('c').fill, g('c').stroke, g('c').strokeWidth, g('a').stroke, a.style.fill, a.style.cssText, c.style.getPropertyValue('fill'), c.style.length].join(' | ')");
-    assert_eq!(r, "rgb(255, 0, 0) | rgb(0, 0, 255) | rgb(0, 128, 0) | rgb(0, 255, 0) | 4px | none | red | fill: red; | #008000 | 4");
+    assert_eq!(r, "rgb(255, 0, 0) | rgb(0, 0, 255) | rgb(0, 128, 0) | rgb(0, 255, 0) | 4px | none | red | fill: red; | rgb(0, 128, 0) | 4");
     let px = raster(&t.paint(), W, H);
     assert_eq!((pixel(&px, W, 40, 40), pixel(&px, W, 140, 40)), ((255, 0, 0), (0, 0, 255)), "el relleno puesto por script se pinta");
     t.js("a.style.removeProperty('fill'); 0");
@@ -1055,6 +1143,27 @@ fn open_popovers_show_in_the_top_layer() {
     t.js("document.getElementById('p').hidePopover(); 0");
     let px = raster(&t.paint(), W, H);
     assert_eq!(pixel(&px, W, 400, 300), (0, 255, 0));
+}
+
+/// En la capa superior queda encima el ultimo que entro, tambien si varios cambian en la misma
+/// tarea o uno se cierra y se vuelve a abrir en ella.
+#[test]
+fn the_last_one_to_enter_the_top_layer_is_painted_on_top() {
+    let mut t = Test::scripted();
+    t.load(
+        "<!DOCTYPE html><style>[popover],dialog{margin:0;inset:0;width:200px;height:100px;padding:0;border:0}#a{background:#f00}#b{background:#0f0}
+         #c{background:#00f}</style><body><div id=a popover=manual></div><div id=b popover=manual></div><dialog id=c></dialog>",
+    );
+    let mut top = |js: &str| {
+        t.js(&format!("{js}; 0"));
+        pixel(&raster(&t.paint(), W, H), W, 50, 50)
+    };
+    assert_eq!(top("b.showPopover(); a.showPopover()"), (255, 0, 0));
+    // El primero que cambia es `a`, pero el ultimo que entra es `b`.
+    assert_eq!(top("a.hidePopover(); b.hidePopover(); a.showPopover(); b.showPopover()"), (0, 255, 0));
+    assert_eq!(top("a.hidePopover(); a.showPopover()"), (255, 0, 0));
+    assert_eq!(top("c.showModal(); b.hidePopover(); b.showPopover()"), (0, 255, 0));
+    assert_eq!(top("c.close(); c.showModal()"), (0, 0, 255));
 }
 
 /// Una pagina que no se ve (pestana de fondo, marco oculto) con un `requestAnimationFrame`
@@ -1741,6 +1850,40 @@ fn long_pages_keep_the_viewport_scrollbar_between_layouts() {
     assert_eq!(t.js("b.style.height = '10px'; p.textContent = 'tres'; document.getElementById('a').offsetWidth"), "800");
 }
 
+/// Cada cambio de titulo se avisa una vez. Antes salia dos veces, y la copia podia llegar cuando
+/// quien escucha ya esperaba el titulo de otra pagina.
+#[test]
+fn each_title_change_is_told_once() {
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><title>espera</title><script>document.title = 'fin'</script>");
+    assert_eq!(t.host.titles, ["espera", "fin"]);
+    t.js("document.title = 'otra'");
+    t.settle();
+    t.js("document.querySelector('title').textContent = 'mas'");
+    t.settle();
+    assert_eq!(t.host.titles, ["espera", "fin", "otra", "mas"]);
+}
+
+/// Tras volver en el historial dentro del mismo documento se cuenta el titulo que ponga la pagina,
+/// aunque sea el ultimo contado: la entrada a la que se vuelve puede estar mostrando otro.
+#[test]
+fn a_title_set_after_a_history_traversal_is_told_again() {
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><title>a</title><script>onpopstate = () => { document.title = 'b' }</script>");
+    t.js("history.pushState(null, '', '?dos')");
+    t.settle();
+    t.js("document.title = 'b'");
+    t.settle();
+    assert_eq!(t.host.titles, ["a", "b"]);
+    t.page.restore_same_document(&mut t.host, "https://example.test/dir/page.html", 0);
+    t.settle();
+    assert_eq!(t.host.titles, ["a", "b", "b"]);
+    // Sin otro viaje, repetirlo no lo cuenta de nuevo.
+    t.js("document.title = 'b'");
+    t.settle();
+    assert_eq!(t.host.titles, ["a", "b", "b"]);
+}
+
 /// Con la fuente de la raiz animada, los `rem` del estilo base usan la de sin animar: lo que la
 /// animacion mueve no inicia transiciones, y lo que cambia la pagina si.
 #[test]
@@ -1829,4 +1972,145 @@ fn boxes_that_stop_scrolling_forget_their_offset() {
     assert_eq!(t.js("var d = document.getElementById('d'); d.scrollTop = 30; d.scrollTop"), "30");
     assert_eq!(t.js("d.className = ''; d.offsetTop; d.scrollTop"), "0");
     assert_eq!(t.js("d.className = 's'; d.offsetTop; d.scrollTop"), "0");
+}
+
+/// La opcion que un script elige con `option.selected` o `selectedIndex` es la que se pinta.
+#[test]
+fn a_select_shows_the_option_a_script_picks() {
+    let page = |first: &str, second: &str| {
+        format!(
+            "<!DOCTYPE html><body style='margin:0;font:16px sans-serif'>\
+             <select id=a style='display:block;width:200px'><option>uno uno</option><option {first}>dos dos</option></select>\
+             <select id=b style='display:block;width:200px'><option>tres</option><option {second}>cuatro</option></select>"
+        )
+    };
+    let shot = |t: &mut Test| raster(&t.paint(), W, H);
+    let mut t = Test::scripted();
+    t.load(&page("selected", "selected"));
+    let want = shot(&mut t);
+    t.load(&page("", ""));
+    let before = shot(&mut t);
+    assert_ne!(before, want, "las dos elecciones se ven distintas");
+    t.js("a.options[1].selected = true; b.selectedIndex = 1; 0");
+    assert_eq!(shot(&mut t), want);
+
+    // Tambien si las opciones se eligen antes de entrar en la lista, al quitar o poner otras y
+    // con el atributo cuando un script ya habia tocado la lista.
+    t.load(&page("", ""));
+    t.js("for (const [s, first, second] of [[a, 'uno uno', 'dos dos'], [b, 'tres', 'cuatro']]) {\n\
+            const o = document.createElement('option'); o.textContent = second; o.selected = true;\n\
+            s.textContent = ''; s.add(new Option(first)); s.add(o);\n\
+          } 0");
+    assert_eq!(shot(&mut t), want);
+    t.js("a.selectedIndex = 0; b.selectedIndex = 0; 0");
+    assert_eq!(shot(&mut t), before);
+    t.js("a.options[1].selected = true; a.options[0].remove(); a.add(new Option('uno uno'), 0); b.add(new Option('x'), 0); b.options[2].selected = true; 0");
+    assert_eq!(shot(&mut t), want);
+    t.load(&page("", ""));
+    t.js("for (const s of [a, b]) { s.add(new Option('z')); s.remove(2); } 0");
+    assert_eq!(shot(&mut t), before);
+    t.js("a.options[1].setAttribute('selected', ''); b.options[1].defaultSelected = true; 0");
+    assert_eq!(shot(&mut t), want);
+    // Y al reiniciar el formulario.
+    t.load("<!DOCTYPE html><body style='margin:0'><form id=f><input id=i value=antes style='width:200px'></form>");
+    let fresh = shot(&mut t);
+    t.js("i.value = 'despues'; 0");
+    assert_ne!(shot(&mut t), fresh);
+    t.js("f.reset(); 0");
+    assert_eq!(shot(&mut t), fresh);
+}
+
+/// `innerText` sigue los estilos: lo oculto no sale, los bloques y las celdas separan, y los
+/// espacios se colapsan como al pintar. Lo esperado es lo que da Chrome.
+#[test]
+fn inner_text_follows_the_rendering() {
+    let cases: &[(&str, &str)] = &[
+        (r#"a <span style="display:none">x</span> b"#, r"a b"),
+        (r#"a<span style="visibility:hidden">x<b style="visibility:visible">y</b>z</span>b"#, r"ayb"),
+        (r#"<p>one</p><p>two</p>"#, r"one\n\ntwo"),
+        (r#"  <div>a</div>  <div>b</div>  "#, r"a\nb"),
+        (r#"<table> <caption>cap</caption> <tr> <td>a</td> <td>b</td> </tr> <tr> <td>c</td> <td></td> </tr> </table>"#, r"cap\na\tb\nc\t"),
+        (r#"<span style="text-transform:uppercase">abc <span style="text-transform:capitalize">hello world</span></span>"#, r"ABC Hello World"),
+        (r#"<div style="white-space:pre">a  b&#10; c </div>"#, r"a  b\n c "),
+        (r#"<div style="white-space:pre-line">  a   b&#10;   c  </div>"#, r"a b\nc"),
+        (r#"<details><summary>s</summary>hidden</details>t"#, r"s\nt"),
+        (r#"a<br>b<br>"#, r"a\nb\n"),
+        (r#"q<select><option>a</option><optgroup label=g><option>b</option></optgroup></select>r"#, r"q\na\nb\nr"),
+        (
+            r#"a<img alt=x>b<input value=v>c<textarea>ta</textarea>d<canvas>cv</canvas>e<video>vd</video>f<iframe>if</iframe>g<object>ob</object>h<audio controls>au</audio>i"#,
+            r"abcdefgobhi",
+        ),
+        (r#"<span style="display:inline-block">a</span> <span style="display:inline-block"> b </span>"#, r"a b"),
+        (r#"<div style="display:flex"><span>a</span> <span>b</span></div>"#, r"a\nb"),
+        (r#"k<span style="float:left">f</span>l<span style="position:absolute">m</span>n"#, r"k\nf\nl\nm\nn"),
+        (r#"<ul><li>a</li><li>b</li></ul>"#, r"a\nb"),
+        (r#"a <span style="display:contents">b</span> c <div style="display:contents">d</div> e"#, r"a b c d e"),
+        (r#"<div style="content-visibility:hidden"><span>x</span></div>y"#, r"y"),
+        (r#"<span> a </span><span> b </span>"#, r"a b"),
+        (r#"<div hidden=until-found>u</div>v"#, r"v"),
+        (
+            r#"<table><tr style="display:none"><td>a</td></tr><tr><td>b</td><td style="display:none">c</td></tr><tr style="visibility:collapse"><td>d</td></tr></table>"#,
+            r"b\n",
+        ),
+        (r#"a<p></p>b"#, r"a\n\nb"),
+        (r#"<div style="width:0;height:0;overflow:hidden;opacity:0">x</div>"#, r"x"),
+        (r#"<span>a </span> <span> b</span><span style="display:block"> c </span> d "#, r"a b\nc\nd"),
+        (r#"<div></div><span></span>x<div> </div>"#, r"x"),
+        (r#"a <span></span> b <img> c <br> d "#, r"a b  c\nd"),
+        (r#"<div id=host></div>z"#, r"light\nz"),
+        (r#"<svg width=20 height=20><title>tt</title><text x=0 y=10>sv</text></svg>w"#, r"sv\nw"),
+        (r#"<span style="display:inline-table">it</span>a<span style="display:table-cell">tc</span><span style="display:table-cell">td</span>"#, r"itatc\ttd"),
+        (r#"<ruby>k<rp>(</rp><rt>r</rt><rp>)</rp></ruby>"#, r"kr"),
+        (r#"<div style="display:grid"><a>g1</a><a>g2</a></div>"#, r"g1\ng2"),
+        (r#"<fieldset><legend>lg</legend>fs</fieldset>"#, r"lg\nfs"),
+        (r#"a<noscript>ns</noscript><script></script><style></style><template>tp</template>b"#, r"ab"),
+        (r#"<dialog>dd</dialog><dialog open>op</dialog>"#, r"op"),
+        (r#"<div style="visibility:hidden">h<span style="visibility:visible">i</span></div>"#, r"i"),
+        (r#"<span style="white-space:pre">a </span> b "#, r"a  b"),
+    ];
+    let body: String = cases.iter().enumerate().map(|(i, c)| format!("<div id=c{i}>{}</div>", c.0)).collect();
+    let mut t = Test::scripted();
+    t.load(&format!(
+        "<!DOCTYPE html><body>{body}<div id=none style='display:none'>x <p>y</p></div>\
+         <script>host.attachShadow({{mode:'open'}}).innerHTML = '<span>sh </span><slot></slot>'; host.textContent = 'light';</script>"
+    ));
+    for (i, (html, want)) in cases.iter().enumerate() {
+        let got = t.js(&format!("JSON.stringify(c{i}.innerText).slice(1, -1)"));
+        assert_eq!(&got, want, "{html}");
+    }
+    // Lo que no se pinta, y lo que esta fuera del documento, da su `textContent`.
+    assert_eq!(t.js("none.innerText + '|' + none.lastChild.innerText"), "x y|y");
+    assert_eq!(t.js("let d = document.createElement('div'); d.innerHTML = 'a <p>b</p>'; d.innerText"), "a b");
+}
+
+/// La raiz implicita de `IntersectionObserver` es el viewport sin sus barras, como
+/// `clientWidth`, tambien para los porcentajes de `rootMargin`; en un marco sin barras, entero.
+#[test]
+fn the_implicit_intersection_root_is_the_viewport_without_its_scrollbars() {
+    for (no_scrollbars, height) in [(false, 3000), (false, 10), (true, 3000)] {
+        let mut t = Test::scripted();
+        t.page.set_frame(FrameOptions { depth: 1, origin: "https://padre.test".into(), no_scrollbars, ..Default::default() });
+        t.load(&format!("<!DOCTYPE html><body style='margin:0'><div id=a style='height:{height}px'></div>"));
+        t.js("var seen = []; for (const m of ['0px', '10px 10px 10px 10%']) new IntersectionObserver(e => seen.push(e[0].rootBounds), { rootMargin: m }).observe(document.getElementById('a')); 0");
+        run_on_demand(&mut t, 20);
+        let got = t.js("const w = document.documentElement.clientWidth, h = document.documentElement.clientHeight; JSON.stringify([seen[0].width - w, seen[0].height - h, seen[1].width - (w + w / 10 + 10), seen[1].height - (h + 20), innerWidth - w])");
+        let bar = if height > 1000 && !no_scrollbars { 15 } else { 0 };
+        assert_eq!(got, format!("[0,0,0,0,{bar}]"), "scrolling=no {no_scrollbars}, alto {height}");
+    }
+}
+
+/// `scrollbar-width` de la raiz es el de la barra del viewport: sin barra, `clientWidth` no
+/// resta nada, tambien al cambiarlo desde un script.
+#[test]
+fn the_root_scrollbar_width_applies_to_the_viewport() {
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><style>html { scrollbar-width: none }</style><body style='margin:0'><div style='height:2000px'></div>");
+    let width = "var d = document.documentElement; [innerWidth - d.clientWidth, document.body.getBoundingClientRect().width - innerWidth].join(' ')";
+    assert_eq!(t.js(width), "0 0");
+    assert_eq!(
+        t.js("d.style.scrollbarWidth = 'auto'; [innerWidth - d.clientWidth, document.body.getBoundingClientRect().width - innerWidth].join(' ')"),
+        "15 -15"
+    );
+    assert_eq!(t.js("d.style.scrollbarWidth = 'thin'; String(innerWidth - d.clientWidth)"), "11");
+    assert_eq!(t.js("d.style.scrollbarWidth = ''; String(innerWidth - d.clientWidth)"), "0");
 }

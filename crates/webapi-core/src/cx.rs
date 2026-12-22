@@ -196,11 +196,21 @@ pub struct State {
     /// Objetivo (dato del objeto, 0 para la ventana) -> oyentes.
     pub listeners: HashMap<u64, Vec<Listener>>,
     pub listener_serial: u64,
+    /// Entradas en la capa superior hasta ahora (dialogos modales y popovers).
+    pub layer_entries: u32,
     pub node_extra: HashMap<NodeId, crate::obj::NodeExtra>,
     /// Documentos secundarios (DOMParser, createHTMLDocument...): datos propios.
     pub docs: HashMap<NodeId, crate::obj::DocInfo>,
     /// Documento propietario de raices separadas que no son del principal.
     pub owner_doc: HashMap<NodeId, NodeId>,
+}
+
+impl State {
+    /// `n` entra en la capa superior: queda por encima de lo que ya este en ella.
+    pub fn enter_layer(&mut self, n: NodeId) {
+        self.layer_entries = self.layer_entries.saturating_add(1);
+        self.node_extra.entry(n).or_default().layer_entry = self.layer_entries;
+    }
 }
 
 /// Funciones JS internas y valores fijos.
@@ -240,8 +250,12 @@ pub struct Cx {
     pub crypto: RefCell<Option<Box<dyn std::any::Any>>>,
     /// Estado de Cache Storage; lo maneja `rsm-webapi-cache`.
     pub cache: std::cell::OnceCell<Box<dyn std::any::Any>>,
+    /// Estado de Web Audio; lo maneja `rsm-webapi-audio`.
+    pub audio: std::cell::OnceCell<Box<dyn std::any::Any>>,
     /// Estado de `BroadcastChannel` y Web Locks; lo maneja `rsm-webapi-coord`.
     pub coord: RefCell<Option<Box<dyn std::any::Any>>>,
+    /// Promesas de claves de acceso en espera; las maneja `rsm-webapi-credentials`.
+    pub credentials: RefCell<Option<Box<dyn std::any::Any>>>,
 }
 
 impl Cx {
@@ -261,6 +275,7 @@ impl Cx {
                 template_of: HashMap::new(),
                 listeners: HashMap::new(),
                 listener_serial: 0,
+                layer_entries: 0,
                 node_extra: HashMap::new(),
                 docs: HashMap::new(),
                 owner_doc: HashMap::new(),
@@ -283,7 +298,9 @@ impl Cx {
             idb: Default::default(),
             crypto: RefCell::new(None),
             cache: std::cell::OnceCell::new(),
+            audio: std::cell::OnceCell::new(),
             coord: RefCell::new(None),
+            credentials: RefCell::new(None),
         }
     }
 

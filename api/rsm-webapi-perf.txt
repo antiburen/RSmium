@@ -1,11 +1,37 @@
 # Interfaz publica de rsm-webapi-perf (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+fn install(cx: &Rc<cx::Cx>, rt: &mut Runtime) -> cx::Res<()>
+fn register_observers(cx: &Rc<cx::Cx>, rt: &mut Runtime, reg: &mut bind::Reg) -> cx::Res<()>
+input: fn dispatched(cx: &Cx, rt: &mut Runtime, entry: Value, target: Value, cancelable: bool) -> Res<()>
+input: fn dispatching(cx: &Cx, rt: &mut Runtime, ty: &str, queued: f64) -> Res<Option<Value>>
+input: fn presented(cx: &Cx, rt: &mut Runtime) -> Res<()>
+kinds: Content.element: Value
+kinds: Content.identifier: Option<String>
+kinds: Content.image: Option<(String, f64, f64)>
+kinds: Content.rect: Area
+kinds: Content.size: f64
+kinds: Moved.current: Area
+kinds: Moved.node: Value
+kinds: Moved.previous: Area
+kinds: const LONG_TASK_MS: f64
+kinds: const MAX_SHIFT_SOURCES: usize
+kinds: fn first_paint(cx: &Cx, rt: &mut Runtime) -> Res<f64>
+kinds: fn layout_shift(cx: &Cx, rt: &mut Runtime, value: f64, moved: &[Moved]) -> Res<()>
+kinds: fn loaded(cx: &Cx, rt: &mut Runtime, element: Value)
+kinds: fn long_task(cx: &Cx, rt: &mut Runtime, start: f64, duration: f64) -> Res<()>
+kinds: fn painted(cx: &Cx, rt: &mut Runtime, any: bool, content: &[Content], contentful: bool) -> Res<()>
+kinds: struct Content
+kinds: struct Moved
+kinds: type Area = [f64; 4]
+mod input
+mod kinds
+mod navigation
 mod observer
 mod resource
 mod timeline
+navigation: fn navigation_body(cx: &Cx, rt: &mut Runtime, body: &BodyTiming) -> Res<()>
+navigation: fn navigation_type(cx: &Cx) -> (&'static str, u32)
 observer: const MAX_PERF_OBSERVERS: usize
-observer: fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()>
-observer: fn navigation_body(cx: &Cx, rt: &mut Runtime, body: &BodyTiming) -> Res<()>
-observer: fn register_observers(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()>
+observer: fn for_worker(cx: &Cx, rt: &mut Runtime) -> Res<()>
 resource: const DEFAULT_BUFFER: u32
 resource: const MARK_NAMES: [&str; 11]
 resource: const MAX_BUFFER: u32
@@ -19,3 +45,4 @@ resource: fn set_buffer_size(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Host
 resource: fn status(cx: &Cx, rt: &mut Runtime, id: RequestId, status: u16, opaque: bool) -> Res<()>
 resource: fn timing(cx: &Cx, rt: &mut Runtime, id: RequestId, t: &ResourceTiming) -> Res<()>
 timeline: fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()>
+timeline: fn visibility_changed(cx: &Cx, rt: &mut Runtime) -> Res<()>

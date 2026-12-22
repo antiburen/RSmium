@@ -40,6 +40,17 @@ impl ComputedStyle {
     /// Como [`Self::property_value`], con `currentcolor` sustituido en las propiedades de
     /// color, que es lo que devuelve `getComputedStyle`. Los tamanos y margenes usados los
     /// conoce el layout, no este crate.
+    /// Bit de una propiedad de SVG en `svg_declared`; 0 para las demas.
+    pub fn svg_bit(id: LonghandId) -> u32 {
+        let n = (id as u32).wrapping_sub(LonghandId::fill as u32);
+        if n < 32 && id <= LonghandId::svg_y { 1 << n } else { 0 }
+    }
+
+    /// La cascada dio a este elemento la propiedad de SVG `id`.
+    pub fn declares(&self, id: LonghandId) -> bool {
+        self.svg_declared & Self::svg_bit(id) != 0
+    }
+
     pub fn resolved_value(&self, name: &str) -> String {
         use PropertyValue as V;
         self.serialize(name, &|v| {
@@ -54,6 +65,23 @@ impl ComputedStyle {
                 V::column_rule_color(x) => V::column_rule_color(c(x)),
                 V::text_decoration_color(x) => V::text_decoration_color(c(x)),
                 V::webkit_text_fill_color(x) => V::webkit_text_fill_color(c(x)),
+                V::webkit_text_stroke_color(x) => V::webkit_text_stroke_color(c(x)),
+                V::text_emphasis_color(x) => V::text_emphasis_color(c(x)),
+                V::stop_color(x) => V::stop_color(c(x)),
+                V::fill(x) => V::fill(x.map_color(c)),
+                V::stroke(x) => V::stroke(x.map_color(c)),
+                // Los numeros sin unidad ya son pixeles, y los trazados pasan a absolutos.
+                V::stroke_width(x) => V::stroke_width(x.computed()),
+                V::stroke_dashoffset(x) => V::stroke_dashoffset(x.computed()),
+                V::stroke_dasharray(x) => V::stroke_dasharray(x.computed()),
+                V::cx(x) => V::cx(x.computed()),
+                V::cy(x) => V::cy(x.computed()),
+                V::svg_r(v) => V::svg_r(v.computed()),
+                V::svg_x(v) => V::svg_x(v.computed()),
+                V::svg_y(v) => V::svg_y(v.computed()),
+                V::rx(SvgRadius::Length(x)) => V::rx(SvgRadius::Length(x.computed())),
+                V::ry(SvgRadius::Length(x)) => V::ry(SvgRadius::Length(x.computed())),
+                V::svg_d(v) => V::svg_d(v.absolute()),
                 _ => v,
             }
         })

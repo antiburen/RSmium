@@ -59,7 +59,7 @@ CookieJar:: fn third_party_exceptions(&self) -> Vec<String>
 Destination:: fn as_str(self) -> &'static str
 Destination:: fn is_navigation(self) -> bool
 Destination:: fn priority(self) -> &'static str
-Feature:: const ALL: [Feature; 3] = [Feature::CrossOriginIsolated, Feature::Fullscreen, Feature::PictureInPicture]
+Feature:: const ALL: [Feature; COUNT] = [Feature::CrossOriginIsolated, Feature::Fullscreen, Feature::PictureInPicture, Feature::ClipboardRead, Feature::ClipboardWrite, Feature::PublicKeyCredentialsCreate, Feature::PublicKeyCredentialsGet]
 Feature:: fn name(self) -> &'static str
 Fetch:: fn cancel(&self)
 Fetch:: fn canceller(&self) -> Canceller
@@ -350,14 +350,18 @@ orb: struct Orb
 permissions_policy: Allowlist.all: bool
 permissions_policy: Allowlist.opaque_src: bool
 permissions_policy: Allowlist.origins: Vec<Origin>
+permissions_policy: Feature::ClipboardRead
+permissions_policy: Feature::ClipboardWrite
 permissions_policy: Feature::CrossOriginIsolated
 permissions_policy: Feature::Fullscreen
 permissions_policy: Feature::PictureInPicture
+permissions_policy: Feature::PublicKeyCredentialsCreate
+permissions_policy: Feature::PublicKeyCredentialsGet
 permissions_policy: enum Feature
 permissions_policy: fn container_allowlist(allow: &str, feature: Feature, parent: &Origin, src: &Origin) -> Option<Allowlist>
 permissions_policy: fn declared_allowlist(headers: &Headers, feature: Feature, own: &Origin) -> Option<Allowlist>
 permissions_policy: struct Allowlist
-permissions_policy: struct Container([Option<Allowlist>; 3])
+permissions_policy: struct Container([Option<Allowlist>; COUNT])
 permissions_policy: struct Policy
 policy: fn compute_referrer(referrer: Option<&Url>, target: &Url, policy: Option<ReferrerPolicy>) -> Option<String>
 policy: fn default_user_agent() -> String
@@ -458,6 +462,7 @@ response: ResponseHead.credentials: bool
 response: ResponseHead.embeddable: bool
 response: ResponseHead.from_cache: bool
 response: ResponseHead.headers: Headers
+response: ResponseHead.referrer: Option<String>
 response: ResponseHead.referrer_policy: Option<crate::request::ReferrerPolicy>
 response: ResponseHead.remote_addr: Option<SocketAddr>
 response: ResponseHead.response_type: ResponseType

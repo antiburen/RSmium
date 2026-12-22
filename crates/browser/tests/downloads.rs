@@ -6,8 +6,8 @@ use rsm_sys::sandbox;
 use rsmium::app::{ChildLaunch, Options};
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 
 #[test]
 fn engine_child_entry() {
@@ -34,76 +34,56 @@ fn args(entry: &str) -> Vec<std::ffi::OsString> {
     [entry, "--exact", "--test-threads=1", "-q"].iter().map(Into::into).collect()
 }
 
-/// La pagina navega 50 veces, sin gesto del usuario, a archivos adjuntos. Cada navegacion
-/// empieza cuando la anterior ya se decidio: la primera cuando su conexion se cerro (descarga
-/// terminada o cancelada), las demas cuando su respuesta ya esta escrita.
+/// La pagina navega 50 veces, sin gesto del usuario, a archivos adjuntos. Cada navegacion empieza
+/// cuando el navegador ya ha decidido la anterior (que el servidor la haya escrito no basta: otra
+/// navegacion cancela la que aun no se ha decidido): en las dos primeras lo dice el guion (la
+/// primera descargada, la segunda preguntando); las demas (`/dlsin<i>`) no acaban nunca de
+/// llegar, y su conexion solo se corta cuando el navegador las rechaza.
 const PAGE: &str = r#"<!doctype html><title>lista</title><script>
 const n = async (q) => +(await (await fetch('/estado?' + q)).text());
 const pause = () => new Promise(r => setTimeout(r, 20));
 (async () => {
   for (let i = 0; i < 50; i++) {
-    location.href = '/dl' + i;
-    if (i === 0) { while (await n('cerradas') < 1) await pause(); }
-    else { while (await n('escritas') < i + 1) await pause(); }
+    location.href = (i < 2 ? '/dl' : '/dlsin') + i;
+    if (i < 2) await new Promise(r => window.sigue = r);
+    else while (await n('cortadas') < i - 1) await pause();
   }
   document.title = 'hecho';
 })();
 </script>"#;
 
-/// Con permiso para descargar varios archivos: tantas descargas seguidas como diga la busqueda
-/// (20 si no), alternando dos servidores (127.0.0.1 y localhost, para no topar con el limite de
-/// conexiones por servidor). Ninguna acaba hasta que se abre la compuerta (`/abrir`).
+/// Con permiso para descargar varios archivos: `pedir(i)` baja `/cola<i>`, alternando dos
+/// servidores (127.0.0.1 y localhost, para no topar con el limite de conexiones por servidor).
+/// Ninguna acaba hasta que se abre la compuerta (`/abrir`). La llama el guion (`pedir_cola`).
 const PAGE_QUEUE: &str = r#"<!doctype html><title>lista</title><script>
-const n = async (q) => +(await (await fetch('/estado?' + q)).text());
-const pause = () => new Promise(r => setTimeout(r, 20));
-(async () => {
-  const total = +location.search.slice(1) || 20;
-  for (let i = 0; i < total; i++) {
-    location.href = (i % 2 ? 'http://localhost:' + location.port : '') + '/cola' + i;
-    while (await n('cola') < i + 1) await pause();
-  }
-  document.title = 'pedidas';
-})();
+window.pedir = i => { location.href = (i % 2 ? 'http://localhost:' + location.port : '') + '/cola' + i; };
+document.title = 'preparada';
 </script>"#;
 
-/// Otro sitio (sin permiso ni gesto) que descarga un archivo nada mas cargar.
-/// Descarga un archivo nada mas cargar y, ya pedido, otro.
-const PAGE_AUTO: &str = r#"<!doctype html><title>auto</title><script>
-const n = async (q) => +(await (await fetch('/estado?' + q)).text());
-const pause = () => new Promise(r => setTimeout(r, 20));
-(async () => {
-  const base = await n('cola');
-  location.href = '/cola99';
-  while (await n('cola') < base + 1) await pause();
-  location.href = '/cola98';
-})();
+/// Otro sitio (sin permiso ni gesto): `pedir(i)` baja `/cola<i>`.
+const PAGE_AUTO: &str = r#"<!doctype html><title>cargando</title><script>
+window.pedir = i => { location.href = '/cola' + i; };
+document.title = 'auto';
 </script>"#;
 
-/// 8 descargas GET a los dos primeros servidores de la busqueda (`?p0,p1,...`) y despues 9
-/// formularios POST que acaban en descarga, cada uno a uno de los siguientes servidores.
+/// `pedir(i)` baja `/cola<i>` por GET de los dos primeros servidores de la busqueda
+/// (`?p0,p1,...`); `enviar(j)` manda un formulario POST que acaba en descarga a uno de los
+/// siguientes, cada uno al suyo.
 const PAGE_POST: &str = r#"<!doctype html><title>lista</title><script>
-const n = async (q) => +(await (await fetch('/estado?' + q)).text());
-const pause = () => new Promise(r => setTimeout(r, 20));
-(async () => {
-  const ports = location.search.slice(1).split(',');
-  for (let i = 0; i < 8; i++) {
-    location.href = 'http://127.0.0.1:' + ports[i % 2] + '/cola' + i;
-    while (await n('cola') < i + 1) await pause();
-  }
-  for (let j = 0; j < 9; j++) {
-    const f = document.createElement('form');
-    f.method = 'post';
-    f.action = 'http://127.0.0.1:' + ports[2 + j] + '/post' + j;
-    const v = document.createElement('input');
-    v.name = 'a';
-    v.value = String(j);
-    f.appendChild(v);
-    document.body.appendChild(f);
-    f.submit();
-    while (await n('posts') < j + 1) await pause();
-  }
-  document.title = 'pedidas';
-})();
+const ports = location.search.slice(1).split(',');
+window.pedir = i => { location.href = 'http://127.0.0.1:' + ports[i % 2] + '/cola' + i; };
+window.enviar = j => {
+  const f = document.createElement('form');
+  f.method = 'post';
+  f.action = 'http://127.0.0.1:' + ports[2 + j] + '/post' + j;
+  const v = document.createElement('input');
+  v.name = 'a';
+  v.value = String(j);
+  f.appendChild(v);
+  document.body.appendChild(f);
+  f.submit();
+};
+document.title = 'preparada';
 </script>"#;
 
 /// Contenido de la descarga `/cola<i>` o `/post<i>` (`file` es `cola<i>` o `post<i>`).
@@ -115,11 +95,15 @@ fn queue_body(file: &str) -> Vec<u8> {
 struct Counters {
     written: AtomicUsize,
     closed: AtomicUsize,
+    /// Respuestas `/dlsin<i>` que el cliente corto.
+    cut: AtomicUsize,
     /// Peticiones de `/cola<i>` (contando las que se piden de nuevo) y de `/post<i>`.
     queue: AtomicUsize,
     posts: AtomicUsize,
     gate: std::sync::atomic::AtomicBool,
     popups: AtomicUsize,
+    /// Si esta puesto, `/dl0` no contesta hasta que exista este archivo.
+    hold_dl0: OnceLock<std::path::PathBuf>,
 }
 
 fn read_head(s: &mut TcpStream) -> Option<String> {
@@ -164,6 +148,26 @@ fn serve(l: TcpListener, page: String, c2: Arc<Counters>) {
             std::thread::spawn(move || {
                 while let Some(head) = read_head(&mut s) {
                     let path = head.split(' ').nth(1).unwrap_or("/").to_string();
+                    if path == "/dl0"
+                        && let Some(f) = c.hold_dl0.get()
+                    {
+                        while !f.exists() {
+                            std::thread::sleep(std::time::Duration::from_millis(20));
+                        }
+                    }
+                    if path.starts_with("/dlsin") {
+                        // Anuncia un cuerpo que no acaba: un byte cada poco hasta que el cliente
+                        // corta.
+                        let head = "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"archivo.bin\"\r\nContent-Length: 1000000\r\nConnection: close\r\n\r\n";
+                        let mut ok = s.write_all(head.as_bytes()).is_ok();
+                        c.written.fetch_add(1, Ordering::SeqCst);
+                        while ok {
+                            std::thread::sleep(std::time::Duration::from_millis(20));
+                            ok = s.write_all(b"x").is_ok();
+                        }
+                        c.cut.fetch_add(1, Ordering::SeqCst);
+                        return;
+                    }
                     if path.starts_with("/dl") {
                         // La que llega tarde: no contesta hasta que se abre la compuerta.
                         if path == "/dltarde" {
@@ -224,10 +228,10 @@ fn serve(l: TcpListener, page: String, c2: Arc<Counters>) {
                         c.popups.fetch_add(1, Ordering::SeqCst);
                     }
                     let ok = match path.as_str() {
+                        "/estado?cortadas" => reply(&mut s, "text/plain", "", c.cut.load(Ordering::SeqCst).to_string().as_bytes()),
                         "/estado?cerradas" => reply(&mut s, "text/plain", "", c.closed.load(Ordering::SeqCst).to_string().as_bytes()),
                         "/estado?escritas" => reply(&mut s, "text/plain", "", c.written.load(Ordering::SeqCst).to_string().as_bytes()),
                         "/estado?cola" => reply(&mut s, "text/plain", "", c.queue.load(Ordering::SeqCst).to_string().as_bytes()),
-                        "/estado?posts" => reply(&mut s, "text/plain", "", c.posts.load(Ordering::SeqCst).to_string().as_bytes()),
                         "/abrir" => reply(&mut s, "text/plain", "", b"ok"),
                         "/auto" => reply(&mut s, "text/html; charset=utf-8", "", PAGE_AUTO.as_bytes()),
                         "/otra" => reply(&mut s, "text/html; charset=utf-8", "", b"<!doctype html><title>otra</title>"),
@@ -342,11 +346,12 @@ fn a_click_does_not_take_the_download_asked_before_it() {
     let (port, c) = server(PAGE_EARLIER);
     let script = format!(
         "navegar http://127.0.0.1:{port}/\nesperar_titulo cargada 120\nclic 450 400\nesperar_descargas 1 120\n\
-         js fetch('/abrir')\nesperar_descargas 2 120\nsalir\n"
+         js fetch('/abrir')\nesperar_descargas 2 120\ninforme informe.txt\nsalir\n"
     );
     let (dir, _) = run("antes", &script, |_| {});
-    assert_eq!(c.written.load(Ordering::SeqCst), 2);
-    assert_eq!(downloaded(&dir).len(), 2, "las dos se descargan");
+    let diag = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap_or_default();
+    assert_eq!(c.written.load(Ordering::SeqCst), 2, "{}{}", diag("prueba.log"), diag("informe.txt"));
+    assert_eq!(downloaded(&dir).len(), 2, "las dos se descargan: {}{}", diag("prueba.log"), diag("informe.txt"));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -402,12 +407,142 @@ fn a_click_is_one_gesture() {
     }
     let (port, _) = server(PAGE_CLICK);
     let script = format!(
-        "navegar http://127.0.0.1:{port}/\nesperar_carga\nesperar_titulo cargada 120\nclic 450 400\nesperar_titulo hecho 300\ntitulo titulos.txt\norden bloquear\nsalir\n"
+        "navegar http://127.0.0.1:{port}/\nesperar_carga\nesperar_titulo cargada 120\nclic 450 400\nesperar_titulo hecho 300\nesperar_descargas 1 120\nesperar_pregunta_descarga 120\ntitulo titulos.txt\norden bloquear\nsalir\n"
     );
     let (dir, titles) = run("clic", &script, |_| {});
     assert_eq!(titles, ["hecho"]);
     assert_eq!(downloaded(&dir), ["archivo.bin"], "un clic, una descarga");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Lo mismo con las respuestas en el orden contrario al pedido: la de `location.href` (sin gesto)
+/// llega antes que la de `window.open` (la del gesto) y espera a que se decida: la descarga es la
+/// del gesto, y despues la de la pagina pregunta.
+#[test]
+fn a_click_is_one_gesture_in_either_order() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let (port, c) = server(PAGE_CLICK);
+    // `/dl0` (la ventana nueva) no contesta hasta que la respuesta de `/dl1` esta retenida.
+    let held = std::env::temp_dir().join(format!("rsmium-descargas-contrario-{}", std::process::id())).join("retenida.txt");
+    c.hold_dl0.set(held).unwrap();
+    // Sin cambiar de pestana a mano: «hecho» solo se ve si la de la descarga se cerro y la de la
+    // pagina volvio a estar activa.
+    let script = format!(
+        "navegar http://127.0.0.1:{port}/\nesperar_carga\nesperar_titulo cargada 120\nclic 450 400\nesperar_retenida 120\n\
+         descargas retenida.txt\nesperar_descargas 1 120\nesperar_titulo hecho 120\nesperar_pregunta_descarga 120\n\
+         titulo titulos.txt\ninforme informe.txt\norden bloquear\nsalir\n"
+    );
+    let (dir, titles) = run("contrario", &script, |_| {});
+    let diag = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap_or_default();
+    assert!(diag("retenida.txt").starts_with("lista 0 "), "la de la pagina espera: {}", diag("retenida.txt"));
+    assert_eq!(downloaded(&dir), ["archivo.bin"], "un clic, una descarga: {titles:?} {}{}", diag("prueba.log"), diag("informe.txt"));
+    assert_eq!(titles, ["hecho"], "{}{}", diag("prueba.log"), diag("informe.txt"));
+    assert!(!diag("informe.txt").contains("pestana 1:"), "{}", diag("informe.txt"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Como `PAGE_CLICK`, pero la pagina pide su descarga antes de abrir la ventana: el gesto es de la
+/// suya, y la de la ventana nueva es la que tiene que preguntar.
+const PAGE_CLICK_REVERSED: &str = r#"<!doctype html><title>lista</title><body style="margin:0;height:100vh"><script>
+const n = async (q) => +(await (await fetch('/estado?' + q)).text());
+const pause = () => new Promise(r => setTimeout(r, 20));
+document.addEventListener('mousedown', async () => {
+  location.href = '/dl1';
+  window.open('/dl0');
+  while (await n('escritas') < 2) await pause();
+  while (await n('cerradas') < 1) await pause();
+  document.title = 'hecho';
+});
+document.title = 'cargada';
+</script>"#;
+
+/// La pregunta de la pestana que se cerro sin descargar sigue en la de la pagina: al permitirla,
+/// la descarga empieza.
+#[test]
+fn the_question_of_a_closed_popup_moves_to_its_opener() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let (port, c) = server(PAGE_CLICK_REVERSED);
+    let first = std::env::temp_dir().join(format!("rsmium-descargas-permitir-{}", std::process::id())).join("perfil").join("Descargas").join("archivo.bin");
+    c.hold_dl0.set(first).unwrap();
+    let script = format!(
+        "navegar http://127.0.0.1:{port}/\nesperar_carga\nesperar_titulo cargada 120\nclic 450 400\nesperar_descargas 1 120\n\
+         esperar_titulo hecho 120\nesperar_pregunta_descarga 120\norden permitir\nesperar_descargas 2 120\ntitulo titulos.txt\n\
+         informe informe.txt\nsalir\n"
+    );
+    let (dir, titles) = run("permitir", &script, |_| {});
+    let diag = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap_or_default();
+    assert_eq!(downloaded(&dir).len(), 2, "{titles:?} {}{}", diag("prueba.log"), diag("informe.txt"));
+    assert_eq!(titles, ["hecho"], "{}{}", diag("prueba.log"), diag("informe.txt"));
+    assert!(!diag("informe.txt").contains("pestana 1:"), "{}", diag("informe.txt"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Pagina cuya unica superficie es un marco de otro sitio (`MARCO`); cuando este le avisa, baja
+/// `PROPIA` sin haber recibido ella ningun gesto.
+const PAGE_WITH_FRAME: &str = r#"<!doctype html><title>lista</title><body style="margin:0;height:100vh">
+<iframe src="MARCO" style="position:fixed;left:0;top:0;width:100%;height:100%;border:0"></iframe><script>
+addEventListener('message', e => {
+  if (e.data === 'listo') document.title = 'cargada';
+  else location.href = 'PROPIA';
+});
+</script>"#;
+
+/// El marco: en el clic abre la ventana de su consulta (gasta el gesto) y avisa a la pagina. Se
+/// dice listo cuando ya ha pintado.
+const PAGE_FRAME: &str = r#"<!doctype html><title>marco</title><body style="margin:0;height:100vh;background:#eee"><script>
+addEventListener('mousedown', () => {
+  window.open(location.search.slice(1));
+  parent.postMessage('clic', '*');
+});
+requestAnimationFrame(() => requestAnimationFrame(() => parent.postMessage('listo', '*')));
+</script>"#;
+
+/// Una pagina (`127.0.0.1`) con un marco de otro sitio (`localhost`) en el que un clic baja
+/// `window` desde el marco y `own` desde la pagina. Devuelve el puerto de la pagina.
+fn frame_server(window: &str, own: &str) -> (u16, Arc<Counters>) {
+    let top = TcpListener::bind("127.0.0.1:0").unwrap();
+    let frame = TcpListener::bind("127.0.0.1:0").unwrap();
+    let (port, other) = (top.local_addr().unwrap().port(), frame.local_addr().unwrap().port());
+    let page = PAGE_WITH_FRAME.replace("MARCO", &format!("http://localhost:{other}/?{window}")).replace("PROPIA", own);
+    let c = server_on(top, page);
+    serve(frame, PAGE_FRAME.to_string(), c.clone());
+    (port, c)
+}
+
+/// Una pulsacion, una descarga, tambien si el gesto lo gasta un marco de otro sitio y la pagina
+/// baja lo suyo, que no comparte sitio con el marco ni su descarga gratis. En los dos ordenes de
+/// llegada.
+#[test]
+fn a_click_in_a_cross_site_frame_is_one_download() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    for (tag, window, own) in [("marco-antes", "/dl1", "/dl0"), ("marco-despues", "/dl0", "/dl1")] {
+        let (port, c) = frame_server(window, own);
+        let dir = std::env::temp_dir().join(format!("rsmium-descargas-{tag}-{}", std::process::id()));
+        // Con `/dl0` para la pagina, llega antes la del marco; si es la del marco, la de la pagina.
+        let (release, wait) = match own {
+            "/dl0" => (dir.join("perfil").join("Descargas").join("archivo.bin"), "esperar_descargas 1 120"),
+            _ => (dir.join("retenida.txt"), "esperar_retenida 120\ndescargas retenida.txt"),
+        };
+        c.hold_dl0.set(release).unwrap();
+        let script = format!(
+            "navegar http://127.0.0.1:{port}/\nesperar_titulo cargada 120\nclic 450 400\n{wait}\n\
+             esperar_pregunta_descarga 120\ndescargas estado.txt\norden bloquear\nsalir\n"
+        );
+        let (dir, _) = run(tag, &script, |_| {});
+        let diag = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap_or_default();
+        assert_eq!(downloaded(&dir), ["archivo.bin"], "{tag}: {}", diag("prueba.log"));
+        assert!(diag("estado.txt").starts_with("lista 1 "), "{tag}: {}{}", diag("estado.txt"), diag("prueba.log"));
+        if own == "/dl1" {
+            assert!(diag("retenida.txt").starts_with("lista 0 "), "la de la pagina espera: {}", diag("retenida.txt"));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 /// Con la lista de sitios de la pestana llena (64), un sitio nuevo ya no tiene descarga gratis:
@@ -447,10 +582,15 @@ const pause = () => new Promise(r => setTimeout(r, 20));
         }
     }
     // Tambien antes de salir: ninguna descarga a medias.
-    script.push_str("esperar_titulo hecho 600\nesperar_descargas 64 600\ntitulo titulos.txt\norden bloquear\nsalir\n");
+    script.push_str(
+        "esperar_titulo hecho 600\nesperar_pregunta_descarga 600\nesperar_descargas 64 600\ntitulo titulos.txt\ninforme informe.txt\norden bloquear\nsalir\n",
+    );
     let (dir, titles) = run("sitios", &script, |_| {});
-    assert_eq!(titles, ["hecho"]);
+    // Si falla, que diga que espera se agoto y en que estado quedo la pestana.
+    let diag = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap_or_default();
+    assert_eq!(titles, ["hecho"], "{}{}", diag("prueba.log"), diag("informe.txt"));
     assert_eq!(downloaded(&dir).len(), 64, "el sitio 65 pregunta");
+    assert!(!diag("prueba.log").contains("plazo agotado"), "{}", diag("prueba.log"));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -467,7 +607,7 @@ fn automatic_downloads_need_permission_after_the_first() {
     std::fs::create_dir_all(&dir).unwrap();
     // Los plazos solo son topes contra cuelgues de la prueba: se espera a lo que pone la pagina.
     let script = format!(
-        "navegar http://127.0.0.1:{port}/\nesperar_carga\nesperar_titulo hecho 300\ntitulo titulos.txt\nnavegar http://127.0.0.1:{port}/otra\nesperar_carga\nesperar_titulo otra 120\ntitulo titulos.txt\nsalir\n"
+        "navegar http://127.0.0.1:{port}/\nesperar_carga\nesperar_descargas 1 300\njs sigue()\nesperar_pregunta_descarga 300\njs sigue()\nesperar_titulo hecho 300\ntitulo titulos.txt\nnavegar http://127.0.0.1:{port}/otra\nesperar_carga\nesperar_titulo otra 120\ntitulo titulos.txt\nsalir\n"
     );
     std::fs::write(dir.join("guion.txt"), script).unwrap();
     let opts = Options {
@@ -485,6 +625,7 @@ fn automatic_downloads_need_permission_after_the_first() {
     let titles = std::fs::read_to_string(dir.join("titulos.txt")).unwrap_or_default();
     assert_eq!(titles.lines().collect::<Vec<_>>(), ["hecho", "otra"], "la pestana sigue viva");
     assert_eq!(counters.written.load(Ordering::SeqCst), 50, "las 50 navegaciones llegaron al servidor");
+    assert_eq!(counters.cut.load(Ordering::SeqCst), 48, "las 48 ultimas, rechazadas una a una");
     let files: Vec<String> = std::fs::read_dir(dir.join("perfil").join("Descargas"))
         .map(|r| r.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).collect())
         .unwrap_or_default();
@@ -503,6 +644,12 @@ fn queue_files(dir: &std::path::Path, files: impl Iterator<Item = String>) {
     }
 }
 
+/// Pide `/cola<i>` a `PAGE_QUEUE` o `PAGE_POST` de una en una: la siguiente solo cuando el
+/// navegador ya ha decidido la anterior (empezada o en cola, con 8 a la vez).
+fn pedir_cola(ids: std::ops::Range<usize>) -> String {
+    ids.map(|i| format!("js pedir({i})\nesperar_cola {} {}\n", (i + 1).min(8), (i + 1).saturating_sub(8))).collect()
+}
+
 fn cola(ids: impl Iterator<Item = usize>) -> impl Iterator<Item = String> {
     ids.map(|i| format!("cola{i}"))
 }
@@ -518,7 +665,8 @@ fn downloads_beyond_the_cap_wait_their_turn() {
     }
     let (port, counters) = server(PAGE_QUEUE);
     let script = format!(
-        "navegar http://127.0.0.1:{port}/\nesperar_carga\nesperar_titulo pedidas 300\nesperar_cola 8 12\ndescargas estado.txt\njs fetch('/abrir')\nesperar_descargas 20 600\ndescargas estado.txt\nsalir\n"
+        "navegar http://127.0.0.1:{port}/\nesperar_titulo preparada 300\n{}descargas estado.txt\njs fetch('/abrir')\nesperar_descargas 20 600\ndescargas estado.txt\nsalir\n",
+        pedir_cola(0..20)
     );
     let (dir, _) = run("cola", &script, |p| {
         p.settings.set_permission(&format!("http://127.0.0.1:{port}"), rsmium::profile::PERMISSION_AUTO_DOWNLOADS, Some(true));
@@ -527,7 +675,8 @@ fn downloads_beyond_the_cap_wait_their_turn() {
     assert_eq!(
         state.lines().collect::<Vec<_>>(),
         ["lista 8 en_curso 8 completas 0 fallidas 0 en_cola 12", "lista 20 en_curso 0 completas 20 fallidas 0 en_cola 0"],
-        "8 a la vez; las demas esperan sin salir en la lista y acaban todas"
+        "8 a la vez; las demas esperan sin salir en la lista y acaban todas: {}",
+        std::fs::read_to_string(dir.join("prueba.log")).unwrap_or_default()
     );
     queue_files(&dir, cola(0..20));
     assert_eq!(counters.queue.load(Ordering::SeqCst), 32, "las 12 que esperaron se pidieron de nuevo");
@@ -544,7 +693,9 @@ fn free_automatic_download_waits_its_turn() {
     }
     let (port, _) = server(PAGE_QUEUE);
     let script = format!(
-        "navegar http://127.0.0.1:{port}/?8\nesperar_carga\nesperar_titulo pedidas 300\nesperar_cola 8 0\nnavegar http://localhost:{port}/auto\nesperar_cola 8 1\nesperar_pregunta_descarga\nesperar_cola 8 1\ndescargas estado.txt\njs fetch('/abrir')\nesperar_descargas 9 600\ndescargas estado.txt\nsalir\n"
+        "navegar http://127.0.0.1:{port}/\nesperar_titulo preparada 300\n{}navegar http://localhost:{port}/auto\nesperar_titulo auto 300\n\
+         js pedir(99)\nesperar_cola 8 1\njs pedir(98)\nesperar_pregunta_descarga\nesperar_cola 8 1\ndescargas estado.txt\njs fetch('/abrir')\nesperar_descargas 9 600\ndescargas estado.txt\nsalir\n",
+        pedir_cola(0..8)
     );
     let (dir, _) = run("cola-gratis", &script, |p| {
         p.settings.set_permission(&format!("http://127.0.0.1:{port}"), rsmium::profile::PERMISSION_AUTO_DOWNLOADS, Some(true));
@@ -576,9 +727,12 @@ fn posted_downloads_wait_paused() {
             p.to_string()
         })
         .collect();
+    // Los 8 primeros formularios esperan en pausa; el noveno falla.
+    let forms: String = (0..8).map(|j| format!("js enviar({j})\nesperar_cola 8 {}\n", j + 1)).collect();
     let script = format!(
-        "navegar http://127.0.0.1:{port}/?{}\nesperar_carga\nesperar_titulo pedidas 300\nesperar_cola 8 8\ndescargas estado.txt\njs fetch('/abrir')\nesperar_descargas 17 600\ndescargas estado.txt\nsalir\n",
-        ports.join(",")
+        "navegar http://127.0.0.1:{port}/?{}\nesperar_titulo preparada 300\n{}{forms}js enviar(8)\nesperar_fallidas 1\nesperar_cola 8 8\ndescargas estado.txt\njs fetch('/abrir')\nesperar_descargas 17 600\ndescargas estado.txt\nsalir\n",
+        ports.join(","),
+        pedir_cola(0..8)
     );
     let (dir, _) = run("cola-post", &script, |p| {
         p.settings.set_permission(&format!("http://127.0.0.1:{port}"), rsmium::profile::PERMISSION_AUTO_DOWNLOADS, Some(true));
@@ -594,6 +748,45 @@ fn posted_downloads_wait_paused() {
     queue_files(&dir, cola(0..8).chain((0..8).map(|j| format!("post{j}"))));
     assert_eq!(counters.posts.load(Ordering::SeqCst), 9, "ningun POST se repite");
     assert_eq!(counters.queue.load(Ordering::SeqCst), 8);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Sin plaza libre, el clic sigue dando una sola descarga: la del gesto se queda con ella y espera
+/// turno, y la de la pagina, que habia llegado antes, ya no usa la suya gratis. El gesto lo gasta un
+/// marco de otro sitio: la que espera tiene apartada la gratis del marco, no la de la pagina.
+#[test]
+fn a_click_is_one_download_while_it_waits_its_turn() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let (port, counters) = server(PAGE_QUEUE);
+    let (top, frame) = (TcpListener::bind("127.0.0.1:0").unwrap(), TcpListener::bind("127.0.0.1:0").unwrap());
+    let (click, other) = (top.local_addr().unwrap().port(), frame.local_addr().unwrap().port());
+    serve(top, PAGE_WITH_FRAME.replace("MARCO", &format!("http://localhost:{other}/?/dl0")).replace("PROPIA", "/dl1"), counters.clone());
+    serve(frame, PAGE_FRAME.to_string(), counters.clone());
+    // `/dl0` (la del marco) no contesta hasta que la respuesta de `/dl1` esta retenida.
+    let held = std::env::temp_dir().join(format!("rsmium-descargas-turno-{}", std::process::id())).join("retenida.txt");
+    counters.hold_dl0.set(held).unwrap();
+    let script = format!(
+        "navegar http://127.0.0.1:{port}/\nesperar_titulo preparada 300\n{}\
+         navegar http://127.0.0.1:{click}/\nesperar_titulo cargada 120\nclic 450 400\nesperar_retenida 120\n\
+         descargas retenida.txt\nesperar_pregunta_descarga 120\ndescargas estado.txt\norden bloquear\njs fetch('/abrir')\n\
+         esperar_descargas 9 600\ndescargas estado.txt\nsalir\n",
+        pedir_cola(0..8)
+    );
+    let (dir, _) = run("turno", &script, |p| {
+        p.settings.set_permission(&format!("http://127.0.0.1:{port}"), rsmium::profile::PERMISSION_AUTO_DOWNLOADS, Some(true));
+    });
+    let state = std::fs::read_to_string(dir.join("estado.txt")).unwrap_or_default();
+    assert_eq!(
+        state.lines().collect::<Vec<_>>(),
+        ["lista 8 en_curso 8 completas 0 fallidas 0 en_cola 1", "lista 9 en_curso 0 completas 9 fallidas 0 en_cola 0"],
+        "{}",
+        std::fs::read_to_string(dir.join("prueba.log")).unwrap_or_default()
+    );
+    let mut want: Vec<String> = cola(0..8).map(|f| format!("{f}.bin")).chain(["archivo.bin".into()]).collect();
+    want.sort();
+    assert_eq!(downloaded(&dir), want);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -617,7 +810,7 @@ fn incognito_counts_automatic_downloads_apart() {
     }
     let (port, _) = server(PAGE_ONE);
     let script = format!(
-        "navegar http://127.0.0.1:{port}/\nesperar_carga\nesperar_titulo hecho 300\ntitulo titulos.txt\ntecla ctrl+shift+n\nventana 1\nnavegar http://127.0.0.1:{port}/\nesperar_carga\nesperar_titulo hecho 300\ntitulo titulos.txt\nsalir\n"
+        "navegar http://127.0.0.1:{port}/\nesperar_carga\nesperar_titulo hecho 300\nesperar_descargas 1 120\ntitulo titulos.txt\ntecla ctrl+shift+n\nventana 1\nnavegar http://127.0.0.1:{port}/\nesperar_carga\nesperar_titulo hecho 300\nesperar_descargas 2 120\ntitulo titulos.txt\nsalir\n"
     );
     let (dir, titles) = run("incognito", &script, |_| {});
     assert_eq!(titles, ["hecho", "hecho"]);
@@ -635,7 +828,7 @@ fn a_new_incognito_session_starts_its_automatic_downloads_over() {
     let (port, _) = server(PAGE_ONE);
     let visit = format!("tecla ctrl+shift+n\nventana 1\nnavegar http://127.0.0.1:{port}/\nesperar_carga\n");
     let script = format!(
-        "{visit}esperar_titulo hecho 300\ntitulo titulos.txt\ncerrar_ventana\nventana 0\n\
+        "{visit}esperar_titulo hecho 300\nesperar_descargas 1 120\ntitulo titulos.txt\ncerrar_ventana\nventana 0\n\
          {visit}esperar_titulo hecho 60\nesperar_descargas 1 60\ntitulo titulos.txt\nsalir\n"
     );
     let (dir, titles) = run("sesiones", &script, |_| {});
@@ -646,12 +839,10 @@ fn a_new_incognito_session_starts_its_automatic_downloads_over() {
 
 /// Una pagina que descarga dos archivos seguidos sin gesto: el segundo pregunta.
 const PAGE_TWO: &str = r#"<!doctype html><title>dos</title><script>
-const n = async (q) => +(await (await fetch('/estado?' + q)).text());
-const pause = () => new Promise(r => setTimeout(r, 20));
 (async () => {
-  const base = await n('cerradas');
   location.href = '/dl';
-  while (await n('cerradas') <= base) await pause();
+  // La segunda, cuando el guion ha visto la primera descargada.
+  await new Promise(r => window.sigue = r);
   location.href = '/dl';
 })();
 </script>"#;
@@ -666,7 +857,7 @@ fn a_downloads_prompt_just_shown_ignores_clicks() {
     }
     let (port, _) = server(PAGE_TWO);
     let script = format!(
-        "reloj 0\nnavegar http://127.0.0.1:{port}/\nesperar_pregunta_descarga 120\nesperar_descargas 1 60\n\
+        "reloj 0\nnavegar http://127.0.0.1:{port}/\nesperar_descargas 1 60\njs sigue()\nesperar_pregunta_descarga 120\n\
          clic_pregunta bloquear\nclic_pregunta bloquear\nreloj 500\nclic_pregunta permitir\nesperar_descargas 2 60\nsalir\n"
     );
     let (dir, _) = run("pregunta", &script, |_| {});

@@ -322,6 +322,14 @@ impl Store {
         Some((c.cfg.codec == rsm_protocol::MSE_CODEC_HEVC, c.cfg.a, c.cfg.b, header))
     }
 
+    /// Proporcion de los pixeles de una pista de video (la configuracion de las muestras que se
+    /// entregan ahora).
+    pub fn video_par(&self, id: u32) -> Option<(u32, u32)> {
+        let g = lock(&self.st);
+        let c = g.tracks.iter().find(|t| t.id == id && t.video)?.given()?;
+        Some((c.cfg.par_h, c.cfg.par_v))
+    }
+
     /// Tamano de una pista VP9 (la configuracion de las muestras que se entregan ahora); `None`
     /// si no es VP9.
     pub fn vp9_config(&self, id: u32) -> Option<(u32, u32)> {
@@ -363,7 +371,12 @@ impl Store {
     }
 
     /// Siguiente muestra del flujo `id`, esperando un poco si aun no hay.
-    pub fn read(&self, id: u32, control: &rsm_media::shared::Control<std::sync::Arc<super::Shm>>) -> io::Result<Demuxed> {
+    ///
+    /// No marca el reloj como bloqueado cuando no la hay: el reproductor pide por delante y puede
+    /// tener aun fotogramas sin mostrar (en la GPU llegan despues), que con el reloj parado no
+    /// tocarian nunca. El reloj para donde acaba la imagen ([`Self::video_limit`]) o al quedarse
+    /// sin nada que mostrar; el sonido, al vaciarse su anillo.
+    pub fn read(&self, id: u32) -> io::Result<Demuxed> {
         let mut g = lock(&self.st);
         let mut waited = false;
         loop {
@@ -373,12 +386,9 @@ impl Store {
             let ended = g.ended;
             let t = g.tracks.iter_mut().find(|t| t.id == id).ok_or_else(|| invalid("pista inexistente"))?;
             if let Some(next) = next(t, ended)? {
-                control.set_blocked(false);
                 return Ok(next);
             }
             if waited {
-                // Sin datos: el reloj espera (con audio, ya lo hace el anillo vacio).
-                control.set_blocked(!ended);
                 return Ok(Demuxed::Gap);
             }
             waited = true;
@@ -557,7 +567,8 @@ mod tests {
 
     /// Lo que entrega `Store::read` tras resolver un salto a `at` desde la primera muestra.
     fn deliver(frames: &[(i64, i64, u8, u8)], at: Option<i64>) -> Vec<i64> {
-        let cfg = MseTrack { id: 1, video: true, codec: rsm_protocol::MSE_CODEC_H264, a: 16, b: 16, config: rsm_protocol::Bytes(Vec::new()) };
+        let cfg =
+            MseTrack { id: 1, video: true, codec: rsm_protocol::MSE_CODEC_H264, a: 16, b: 16, config: rsm_protocol::Bytes(Vec::new()), par_h: 1, par_v: 1 };
         let frames = frames.iter().map(|&(pts, dts, r, k)| Stored { pts, dts, duration: 1, key: k == 5, discard: 0, config: 0, data: slice(r, k) }).collect();
         let configs = vec![Config { serial: 0, cfg, avc: Some((4, Vec::new())) }];
         let mut t = Track {
@@ -603,7 +614,7 @@ mod tests {
     /// avcC con un SPS y un PPS que llevan `tag` (para reconocerlos en lo que se entrega).
     fn quality(tag: u8, width: u32) -> MseTrack {
         let avcc = vec![1, 0x42, 0, 0x1e, 0xff, 0xe1, 0, 2, 0x67, tag, 1, 0, 2, 0x68, tag];
-        MseTrack { id: 1, video: true, codec: rsm_protocol::MSE_CODEC_H264, a: width, b: width / 2, config: rsm_protocol::Bytes(avcc) }
+        MseTrack { id: 1, video: true, codec: rsm_protocol::MSE_CODEC_H264, a: width, b: width / 2, config: rsm_protocol::Bytes(avcc), par_h: 1, par_v: 1 }
     }
 
     /// Anade muestras de un corte (IDR en `key`) en orden.
@@ -668,7 +679,7 @@ mod tests {
     /// configuracion del decodificador y uno imposible no se acepta.
     #[test]
     fn vp9_samples_pass_through() {
-        let vp9 = |a, b| MseTrack { id: 1, video: true, codec: rsm_protocol::MSE_CODEC_VP9, a, b, config: rsm_protocol::Bytes(Vec::new()) };
+        let vp9 = |a, b| MseTrack { id: 1, video: true, codec: rsm_protocol::MSE_CODEC_VP9, a, b, config: rsm_protocol::Bytes(Vec::new()), par_h: 1, par_v: 1 };
         let store = Store::default();
         for (a, b) in [(0, 360), (640, 0), (rsm_media::vp9::MAX_SIDE + 1, 360)] {
             assert!(store.apply(MseOp::Tracks { tracks: vec![vp9(a, b)] }).is_err(), "{a}x{b}");
@@ -717,7 +728,7 @@ mod tests {
     #[test]
     fn opus_seeks_start_80_ms_early_and_keep_their_discard_padding() {
         const MS20: i64 = 200_000;
-        let audio = |codec| MseTrack { id: 1, video: false, codec, a: 48000, b: 2, config: rsm_protocol::Bytes(Vec::new()) };
+        let audio = |codec| MseTrack { id: 1, video: false, codec, a: 48000, b: 2, config: rsm_protocol::Bytes(Vec::new()), par_h: 1, par_v: 1 };
         let add = |store: &Store, frames: std::ops::Range<i64>| {
             let list: Vec<MseFrame> = frames
                 .clone()
@@ -780,7 +791,7 @@ mod tests {
         for kind in [32u8, 33, 34] {
             c.extend_from_slice(&[0x80 | kind, 0, 1, 0, 3, kind << 1, 1, tag]);
         }
-        MseTrack { id: 1, video: true, codec: rsm_protocol::MSE_CODEC_HEVC, a: 640, b: 360, config: rsm_protocol::Bytes(c) }
+        MseTrack { id: 1, video: true, codec: rsm_protocol::MSE_CODEC_HEVC, a: 640, b: 360, config: rsm_protocol::Bytes(c), par_h: 1, par_v: 1 }
     }
 
     /// HEVC: sus VPS/SPS/PPS con codigos de inicio van al proceso de GPU y delante de cada

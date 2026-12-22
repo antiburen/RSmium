@@ -233,6 +233,45 @@ pub fn set_image(img: &Image) -> io::Result<()> {
     c.set(CF_DIBV5, &data)
 }
 
+/// Lo que se escribe o se lee de una vez.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Contents {
+    pub text: Option<String>,
+    pub html: Option<String>,
+    pub image: Option<Image>,
+}
+
+/// Lee texto, fragmento HTML y, si `image`, la imagen.
+pub fn get_contents(image: bool) -> io::Result<Contents> {
+    let fmt = html_format()?;
+    let c = Open::new(false)?;
+    let text = c.get(CF_UNICODETEXT).map(|b| text_from_bytes(&b));
+    let html = c.get(fmt).and_then(|b| parse_cf_html(&b));
+    let image = if image { c.get(CF_DIBV5).or_else(|| c.get(CF_DIB)).and_then(|d| dib_to_image(&d)) } else { None };
+    Ok(Contents { text, html, image })
+}
+
+/// Sustituye el contenido por `contents`, todos sus formatos a la vez.
+pub fn set_contents(contents: &Contents) -> io::Result<()> {
+    let fmt = html_format()?;
+    let dib = match &contents.image {
+        Some(img) => Some(image_to_dibv5(img).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "imagen invalida"))?),
+        None => None,
+    };
+    let c = Open::new(true)?;
+    c.empty()?;
+    if let Some(d) = dib {
+        c.set(CF_DIBV5, &d)?;
+    }
+    if let Some(h) = &contents.html {
+        c.set(fmt, &build_cf_html(h))?;
+    }
+    if let Some(t) = &contents.text {
+        c.set(CF_UNICODETEXT, &utf16_bytes(t))?;
+    }
+    Ok(())
+}
+
 /// Construye CF_HTML (UTF-8 con cabecera de desplazamientos).
 pub fn build_cf_html(fragment: &str) -> Vec<u8> {
     const HDR: &str = "Version:0.9\r\nStartHTML:0000000000\r\nEndHTML:0000000000\r\nStartFragment:0000000000\r\nEndFragment:0000000000\r\n";

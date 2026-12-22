@@ -19,6 +19,8 @@
 //! `silenciar <pestana>`, `medios <archivo>` (reloj, nivel de audio y procesos de medios),
 //! `consola <archivo>` (mensajes de consola de la pagina activa), `js <expresion>` (la evalua en el
 //! documento activo y escribe en su consola `[js] resultado` o la excepcion),
+//! `portapapeles <texto>` y `portapapeles_ver <archivo>` (el portapapeles en memoria que usan las
+//! paginas en este modo; nunca el del sistema),
 //! `memoria <archivo>`, `informe <archivo>`, `titulo <archivo>`, `gpu <archivo>` (estado del proceso de GPU y como
 //! presenta cada ventana), `gpu_matar` (lo termina como si fallara), `descartar <pestana>`, `cerrar_ventana`, `salir`.
 //! Gestor de contrasenas: `autorrelleno <fila>` y `contrasenas <orden>` (ver [`passwords`]); el
@@ -32,7 +34,7 @@
 //! `esperar_descargas <n> [s]` espera a que haya habido `n` descargas y ninguna siga en curso
 //! (escritas y con su nombre final, o ya fallidas o canceladas) ni espere turno;
 //! `esperar_cola <en_curso> <en_cola> [s]`, a que haya justo esas descargas en curso y esperando
-//! turno; `esperar_retenida [s]` (a que una respuesta espere turno para decidirse, o ya haya una
+//! turno; `esperar_fallidas <n> [s]`, a que haya `n` fallidas; `esperar_retenida [s]` (a que una respuesta espere turno para decidirse, o ya haya una
 //! descarga), `esperar_pregunta_descarga [s]`, a que la pestana activa pregunte si deja descargar
 //! varios archivos, y `descargas <archivo>` anota cuantas hay en la lista, en curso, completas,
 //! fallidas y esperando turno (y, en otra linea cada una, las que fallaron con motivo).
@@ -114,6 +116,7 @@ pub struct Runner {
     /// `esperar_descargas`: cuantas descargas tiene que haber habido, todas ya decididas.
     wait_downloads: Option<(usize, Instant)>,
     wait_queue: Option<(usize, usize, Instant)>,
+    wait_failed: Option<(usize, Instant)>,
     wait_prompt: Option<Instant>,
     wait_link: Option<Instant>,
     wait_dialog: Option<Instant>,
@@ -164,6 +167,7 @@ impl Runner {
             wait_cache: None,
             wait_downloads: None,
             wait_queue: None,
+            wait_failed: None,
             wait_prompt: None,
             wait_link: None,
             wait_dialog: None,
@@ -326,6 +330,11 @@ impl Runner {
             if !settled && now < limit {
                 return false;
             }
+            if !settled {
+                // Se sigue (la prueba comprueba el resultado), pero queda anotado para diagnosticarla.
+                let curso = d.iter().filter(|x| x.rec.state == crate::profile::DL_IN_PROGRESS).count();
+                log(&self.base, &format!("plazo agotado: esperar_descargas {n} (hay {}, {curso} en curso)", d.len()));
+            }
             self.wait_downloads = None;
         }
         if let Some(limit) = self.wait_link {
@@ -361,13 +370,30 @@ impl Runner {
                 return false;
             }
             self.wait_prompt = None;
+            if !asked {
+                log(&self.base, "plazo agotado: esperar_pregunta_descarga");
+            }
         }
         if let Some((active, queued, limit)) = self.wait_queue {
             let now_active = app.s.downloads.iter().filter(|x| x.rec.state == crate::profile::DL_IN_PROGRESS).count();
-            if (now_active != active || app.waiting.len() != queued) && now < limit {
+            let met = now_active == active && app.waiting.len() == queued;
+            if !met && now < limit {
                 return false;
             }
             self.wait_queue = None;
+            if !met {
+                log(&self.base, &format!("plazo agotado: esperar_cola {active} {queued} (hay {now_active} {})", app.waiting.len()));
+            }
+        }
+        if let Some((n, limit)) = self.wait_failed {
+            let failed = app.s.downloads.iter().filter(|x| x.rec.state == crate::profile::DL_FAILED).count();
+            if failed < n && now < limit {
+                return false;
+            }
+            self.wait_failed = None;
+            if failed < n {
+                log(&self.base, &format!("plazo agotado: esperar_fallidas {n} (hay {failed})"));
+            }
         }
         if let Some(limit) = self.wait_media_settled {
             if app.s.procs.media.seeking() && now < limit {
@@ -430,6 +456,9 @@ impl Runner {
             if !done && now < *limit {
                 return false;
             }
+            if !done {
+                log(&self.base, &format!("plazo agotado: esperar_titulo {prefix} (titulo {title:?})"));
+            }
             self.wait_title = None;
             self.title_progress = None;
             // Margen para que se pinte el fotograma que acompana al titulo.
@@ -489,6 +518,12 @@ impl Runner {
                     // prueba colgada.
                     let secs = args.get(2).and_then(|a| a.parse::<u64>().ok()).unwrap_or(300).clamp(1, 600);
                     self.wait_queue = Some((num(0) as usize, num(1) as usize, now + Duration::from_secs(secs)));
+                    return false;
+                }
+                "esperar_fallidas" => {
+                    let n = args.first().and_then(|a| a.parse::<usize>().ok()).unwrap_or(0);
+                    let secs = args.get(1).and_then(|a| a.parse::<u64>().ok()).unwrap_or(300).clamp(1, 600);
+                    self.wait_failed = Some((n, now + Duration::from_secs(secs)));
                     return false;
                 }
                 "esperar_enlace" => {
@@ -883,6 +918,17 @@ impl Runner {
                     return false;
                 }
                 "anotar_salidas" => self.leave_log = Some(self.path(rest)),
+                "portapapeles" => {
+                    let c = rsm_sys::window::clipboard::Contents { text: Some(rest.to_string()), ..Default::default() };
+                    app.s.page_clipboard.write(c);
+                }
+                "portapapeles_ver" => {
+                    let c = app.s.page_clipboard.read(true).unwrap_or_default();
+                    let image = c.image.map(|i| format!("{}x{}", i.width, i.height));
+                    let path = self.path(rest);
+                    let line = format!("{:?} {:?} {:?}", c.text, c.html, image);
+                    let _ = std::fs::OpenOptions::new().create(true).append(true).open(path).and_then(|mut f| writeln!(f, "{line}"));
+                }
                 "salidas" => {
                     let path = self.path(rest);
                     let _ = std::fs::OpenOptions::new().create(true).append(true).open(path).and_then(|mut f| writeln!(f, "{}", self.leave.1));

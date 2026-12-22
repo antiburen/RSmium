@@ -340,3 +340,36 @@ fn offscreen_canvas_loss_events() {
         std::thread::sleep(Duration::from_millis(5));
     }
 }
+
+/// Con la memoria de WebAssembly (compartida) la vista que se pasa es el monton entero: de ella
+/// solo se copia lo que cada llamada lee.
+#[test]
+fn calls_on_the_wasm_heap_copy_only_what_they_read() {
+    let mut t = gl2();
+    t.js(r#"
+        const heap = new WebAssembly.Memory({ initial: 64, maximum: 64, shared: true }).buffer;
+        window.u8 = new Uint8Array(heap); window.f32 = new Float32Array(heap); window.i32 = new Int32Array(heap);
+        u8.set([255, 0, 0, 255], 1000); f32.set([0, 1, 0, 1], 500); f32.set([-1, -1, 3, -1, -1, 3], 2000); i32[900] = 7;
+        prog('#version 300 es\nlayout(location = 0) in vec2 p;\nvoid main() { gl_Position = vec4(p, 0.0, 1.0); }',
+             '#version 300 es\nprecision highp float;\nuniform vec4 c;\nuniform sampler2D s;\nuniform int k;\nout vec4 o;\nvoid main() { o = k == 7 ? texture(s, vec2(0.5)) + c : vec4(1.0); }');
+        gl.getError()
+        "#);
+    let before = rsm_shmem::copied_bytes();
+    let r = t.js(r#"
+        const p = gl.getParameter(gl.CURRENT_PROGRAM);
+        const tex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, tex);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, u8, 1000);
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, u8, 1000);
+        gl.bufferData(gl.ARRAY_BUFFER, f32, gl.STATIC_DRAW, 2000, 6);
+        gl.bufferSubData(gl.ARRAY_BUFFER, 0, f32, 2000, 6);
+        gl.uniform4fv(gl.getUniformLocation(p, 'c'), f32, 500, 4);
+        gl.uniform1iv(gl.getUniformLocation(p, 'k'), i32, 900, 1);
+        gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        px(8, 8) + ' ' + gl.getError()
+        "#);
+    assert_eq!(r, "255,255,0,255 0");
+    let copied = rsm_shmem::copied_bytes() - before;
+    assert!(copied < 1024, "{copied} bytes copiados");
+}

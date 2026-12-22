@@ -476,3 +476,23 @@ fn a_question_is_answered_with_the_keyboard() {
     assert_eq!(titles, expected.map(String::from).to_vec(), "registro: {log}");
     assert!(!log.contains("no llego"), "{log}");
 }
+
+/// Tras volver atras dentro del mismo documento, el titulo que ponga la pagina se ve aunque sea el
+/// mismo que puso por ultima vez: la entrada a la que se vuelve muestra el suyo hasta entonces.
+#[test]
+fn a_title_set_after_going_back_in_the_document_is_shown() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let page = r#"<!doctype html><title>primera</title><body><script>
+onpopstate = () => { document.title = 'segunda' };
+onload = () => setTimeout(() => {
+  history.pushState(null, '', '/dos');
+  setTimeout(() => { document.title = 'segunda' }, 0);
+}, 0);
+</script>"#;
+    let port = server(page.to_string());
+    let script = format!("navegar http://127.0.0.1:{port}/\nesperar_titulo segunda 120\norden volver\nesperar_titulo segunda 120\ntitulo titulos.txt\nsalir\n");
+    let (titles, log) = run("atras", &script);
+    assert_eq!(titles, ["segunda"], "registro: {log}");
+}

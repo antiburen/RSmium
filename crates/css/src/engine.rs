@@ -185,6 +185,8 @@ pub struct StyleEngine {
     base: Rc<ComputedStyle>,
     stamp: u32,
     viewport_used: bool,
+    /// Lo que las unidades de viewport descuentan en cada eje por las barras de la raiz.
+    unit_inset: (f32, f32),
     needs_sweep: bool,
     /// Pasada actual y anterior de `restyle` (ver [`StyleEngine::restyle_generation`]).
     generation: u64,
@@ -680,6 +682,7 @@ fn same_heritable(a: &ComputedStyle, b: &ComputedStyle) -> bool {
     eq(&a.font, &b.font)
         && eq(&a.text, &b.text)
         && eq(&a.inherited, &b.inherited)
+        && eq(&a.rare, &b.rare)
         && eq(&a.custom, &b.custom)
         && a.explicit_font_size == b.explicit_font_size
         && a.layout.display.is_flex_or_grid() == b.layout.display.is_flex_or_grid()
@@ -691,12 +694,13 @@ fn same_heritable(a: &ComputedStyle, b: &ComputedStyle) -> bool {
 /// El tercer campo dice si no cambio nada mas (ni lo que no se hereda): entonces tambien pueden
 /// tomarlo los hijos que piden con `inherit` algo que no se hereda.
 type InheritChange = (Rc<[u32]>, u8, bool);
-fn inherit_change(a: &ComputedStyle, b: &ComputedStyle) -> Option<InheritChange> {
+fn inherit_change(a: &ComputedStyle, b: &ComputedStyle, seen: &mut crate::custom::VarDiffs) -> Option<InheritChange> {
     fn eq<T: PartialEq>(x: &Rc<T>, y: &Rc<T>) -> bool {
         Rc::ptr_eq(x, y) || x == y
     }
     let rest = eq(&a.font, &b.font)
         && eq(&a.text, &b.text)
+        && eq(&a.rare, &b.rare)
         && a.explicit_font_size == b.explicit_font_size
         && a.layout.display.is_flex_or_grid() == b.layout.display.is_flex_or_grid();
     if !rest {
@@ -715,7 +719,7 @@ fn inherit_change(a: &ComputedStyle, b: &ComputedStyle) -> Option<InheritChange>
             return None;
         }
     }
-    let vars: Rc<[u32]> = if eq(&a.custom, &b.custom) { Rc::from([]) } else { b.custom.changed_vars(&a.custom).into() };
+    let vars: Rc<[u32]> = if eq(&a.custom, &b.custom) { Rc::from([]) } else { b.custom.changed_vars(&a.custom, seen).into() };
     // Mismos valores con otra forma: los hijos que heredan el mapa tienen que tomar el nuevo, y
     // los que declaran variables propias, rehacer el suyo.
     if vars.is_empty() && !eq(&a.custom, &b.custom) {
@@ -780,6 +784,7 @@ impl StyleEngine {
             gate_sweep: false,
             stamp: 0,
             viewport_used: false,
+            unit_inset: (0.0, 0.0),
             needs_sweep: false,
             generation: 0,
             prev_generation: 0,
@@ -1511,6 +1516,42 @@ impl StyleEngine {
 
     /// Recalcula los estilos pendientes. Con el motor recien creado, los de todo el documento.
     pub fn restyle(&mut self, doc: &Document, state: &dyn ElementState) -> RestyleStats {
+        let stats = self.restyle_pass(doc, state);
+        // La raiz decide cuanto miden `vw` y `vh`, y eso solo se sabe tras calcular su estilo.
+        let inset = self.root_inset(doc);
+        if inset == self.unit_inset {
+            return stats;
+        }
+        self.unit_inset = inset;
+        if !self.viewport_used {
+            return stats;
+        }
+        self.invalidate_all();
+        self.restyle_pass(doc, state)
+    }
+
+    /// Como Chrome: con `overflow: scroll` o el hueco de la barra reservado en la raiz, las
+    /// unidades de viewport no la cuentan (`100vw` no desborda a lo ancho).
+    fn root_inset(&self, doc: &Document) -> (f32, f32) {
+        let Some(d) = doc.document_element().and_then(|r| self.data.get(&r)) else { return (0.0, 0.0) };
+        let (l, bar) = (&d.style.layout, self.device.scrollbar_width);
+        let x = match d.style.misc.scrollbar_gutter {
+            ScrollbarGutter::StableBothEdges => 2.0 * bar,
+            ScrollbarGutter::Stable => bar,
+            ScrollbarGutter::Auto if l.overflow_y == Overflow::Scroll => bar,
+            ScrollbarGutter::Auto => 0.0,
+        };
+        (x, if l.overflow_x == Overflow::Scroll { bar } else { 0.0 })
+    }
+
+    /// El dispositivo con el que se resuelven los valores: el real, sin lo que ocupan las barras
+    /// de la raiz. Las consultas de medios siguen viendo el viewport entero.
+    fn unit_device(&self) -> Device {
+        let (x, y) = self.unit_inset;
+        Device { width: (self.device.width - x).max(0.0), height: (self.device.height - y).max(0.0), ..self.device.clone() }
+    }
+
+    fn restyle_pass(&mut self, doc: &Document, state: &dyn ElementState) -> RestyleStats {
         let stylist = self.ensure_stylist(doc);
         self.scoped.ensure(doc, &self.device);
         let scoped = self.scoped.built.clone();
@@ -1552,6 +1593,7 @@ impl StyleEngine {
             self.cache.recent.clear();
             self.viewport_used = false;
         }
+        let device = self.unit_device();
         let initial = ComputedStyle::initial();
         let var_budget = Cell::new(MAX_PASS_VAR_BYTES);
         let viewport_used = Cell::new(false);
@@ -1566,7 +1608,7 @@ impl StyleEngine {
             state,
             cx: MatchContext::new(doc, state),
             cx_visited,
-            env: CascadeEnv { device: &self.device, initial: &initial, base: &self.base, var_budget: &var_budget, viewport_used: &viewport_used },
+            env: CascadeEnv { device: &device, initial: &initial, base: &self.base, var_budget: &var_budget, viewport_used: &viewport_used },
             quirks,
             cache: &mut self.cache,
             inline: &mut self.inline,
@@ -1593,6 +1635,7 @@ impl StyleEngine {
         }
 
         let mut stack: Vec<Work> = Vec::new();
+        let mut var_diffs = crate::custom::VarDiffs::default();
         for (_, start, subtree) in roots {
             // Ya recalculado en esta pasada al propagar un cambio de su padre.
             if data.get(&start).is_some_and(|d| d.stamp == stamp && (d.forced || !subtree)) {
@@ -1664,8 +1707,11 @@ impl StyleEngine {
                             d.visited = Some(Rc::new(take(v, &style, &old_custom, false)));
                         }
                         // Con variables propias, a sus hijos solo les llegan las que no tapa.
-                        let vars: Rc<[u32]> =
-                            if own_vars.is_some() && !change.0.is_empty() { style.custom.changed_vars(&old_custom).into() } else { change.0.clone() };
+                        let vars: Rc<[u32]> = if own_vars.is_some() && !change.0.is_empty() {
+                            style.custom.changed_vars(&old_custom, &mut var_diffs).into()
+                        } else {
+                            change.0.clone()
+                        };
                         d.style = style;
                         d.stamp = stamp;
                         d.forced = false;
@@ -1702,6 +1748,10 @@ impl StyleEngine {
                 if let Some(old) = old {
                     if *old.style == *new.style {
                         new.style = old.style.clone();
+                    } else if !Rc::ptr_eq(&old.style.custom, &new.style.custom) && old.style.custom == new.style.custom {
+                        // Las mismas variables: el mapa de antes, que es el que conocen los hijos,
+                        // y compararlo con el suyo sigue costando un puntero.
+                        Rc::make_mut(&mut new.style).custom = old.style.custom.clone();
                     }
                     if let (Some(a), Some(b)) = (&old.base, &new.base)
                         && (Rc::ptr_eq(a, b) || **a == **b)
@@ -1736,7 +1786,9 @@ impl StyleEngine {
                 // Solo cambiaron las variables que se heredan: cuales.
                 // Si solo cambiaron variables o propiedades independientes, cuales.
                 let inherited = match old {
-                    Some(o) if !heritable && same(&o.visited, &new.visited) && !skewed_base(o) && !skewed_base(&new) => inherit_change(&o.style, &new.style),
+                    Some(o) if !heritable && same(&o.visited, &new.visited) && !skewed_base(o) && !skewed_base(&new) => {
+                        inherit_change(&o.style, &new.style, &mut var_diffs)
+                    }
                     _ => None,
                 }
                 .filter(|c| !c.0.is_empty() || c.1 != 0);
@@ -1872,7 +1924,7 @@ impl StyleEngine {
         let (v, n) = (d.visited.as_ref()?, &d.style);
         let pick = |get: fn(&ComputedStyle) -> &crate::color::Color| {
             let visited = v.resolve_color(get(v));
-            AbsColor { alpha: n.resolve_color(get(n)).alpha, ..visited }
+            visited.with_alpha(n.resolve_color(get(n)).alpha)
         };
         let caret = |s: &ComputedStyle| match &s.inherited.caret_color {
             AutoColor::Auto => None,
@@ -1890,7 +1942,7 @@ impl StyleEngine {
             outline_color: pick(|s| &s.surround.outline_color),
             text_decoration_color: pick(|s| &s.misc.text_decoration_color),
             column_rule_color: pick(|s| &s.misc.column_rule_color),
-            caret_color: caret(v).map(|c| AbsColor { alpha: caret(n).map_or(c.alpha, |n| n.alpha), ..c }),
+            caret_color: caret(v).map(|c| c.with_alpha(caret(n).map_or(c.alpha, |n| n.alpha))),
         })
     }
 
@@ -1925,6 +1977,7 @@ impl StyleEngine {
             chain.push(a);
             cur = doc.flat_parent(a);
         }
+        let device = self.unit_device();
         let initial = ComputedStyle::initial();
         let var_budget = Cell::new(MAX_PASS_VAR_BYTES);
         let viewport_used = Cell::new(false);
@@ -1937,7 +1990,7 @@ impl StyleEngine {
             state,
             cx: MatchContext::new(doc, state),
             cx_visited: MatchContext::new(doc, state),
-            env: CascadeEnv { device: &self.device, initial: &initial, base: &self.base, var_budget: &var_budget, viewport_used: &viewport_used },
+            env: CascadeEnv { device: &device, initial: &initial, base: &self.base, var_budget: &var_budget, viewport_used: &viewport_used },
             quirks,
             cache: &mut self.cache,
             inline: &mut self.inline,

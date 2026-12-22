@@ -7,16 +7,18 @@
 
 use rsm_net::{Client, Config, Request};
 use rsm_protocol::{
-    CacheMode, ConsoleLevel, Credentials, Destination, InputEvent, LoadState, RedirectMode, ReferrerPolicy, RequestMode, ToBrowser, ToRenderer,
+    CacheMode, ConsoleLevel, Credentials, Destination, InputEvent, LoadState, NetErrorCode, RedirectMode, ReferrerPolicy, RequestMode, ToBrowser, ToRenderer,
 };
 use rsm_sys::sandbox;
 use rsm_url::Url;
+use rsmium::host::broker::{MAX_FETCH_THREADS_PER_PAGE, MAX_FETCH_THREADS_PER_RENDERER};
 use rsmium::host::fonts::FontShare;
 use rsmium::host::{GoneReason, HostConfig, NetContext, PageEvent, PageOptions, Processes, SiteKey};
 use rsmium::storage::LocalStorage;
 use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::net::TcpListener;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -315,8 +317,8 @@ fn end_to_end_local_server() {
     p.edit(page, rsm_protocol::EditCommand::Copy, None);
     let mut copied = String::new();
     pump_until(&mut p, Duration::from_secs(10), |e| {
-        if let PageEvent::Clipboard { text, .. } = e {
-            copied = text.clone();
+        if let PageEvent::Clipboard { data, .. } = e {
+            copied = data.text.clone().unwrap_or_default();
             return true;
         }
         false
@@ -422,6 +424,9 @@ fn fetch(page: u32, doc: u64, request: u32, url: &str, headers: Vec<(String, Str
         worker: 0,
     }
 }
+
+/// Peticiones que pide y cancela por pagina el escenario `pedir_y_cancelar`.
+const FLOOD: u32 = 1500;
 
 fn hostile_main() -> ! {
     if sandbox::verify_current().is_err() {
@@ -586,11 +591,47 @@ fn hostile_main() -> ! {
         // y tambien en nombre de un documento que no es el suyo.
         "salida" => {
             send(&ToBrowser::BeforeUnloadListeners { page, doc, any: true });
-            send(&report("listo".into()));
+            send(&report("oyentes de salida".into()));
             while let Ok(b) = chan.recv() {
                 if let Ok(ToRenderer::BeforeUnload { request, .. }) = ToRenderer::decode(&b) {
                     send(&ToBrowser::BeforeUnloadReply { page, doc: doc - 1, request, wants: true });
                     send(&ToBrowser::BeforeUnloadReply { page, doc, request, wants: true });
+                }
+            }
+        }
+        // Pide tres balizas y, tras el documento siguiente, repite los numeros de las dos primeras.
+        // Cuenta lo que aun le llegue de las del documento anterior.
+        "reuso" => {
+            let ask = |doc: u64, request: u32, path: &str, keepalive: bool| {
+                let mut m = fetch(page, doc, request, &format!("{url}{path}"), vec![]);
+                if let ToBrowser::Fetch { keepalive: k, .. } = &mut m {
+                    *k = keepalive;
+                }
+                send(&m);
+            };
+            for i in 1..=3 {
+                ask(doc, i, &format!("viejo{i}"), true);
+            }
+            let (mut next, mut late) = (0, Vec::new());
+            while let Ok(b) = chan.recv() {
+                let say =
+                    |doc: u64, message: String| send(&ToBrowser::Console { page, doc, level: ConsoleLevel::Log, message, source: String::new(), line: 0 });
+                match ToRenderer::decode(&b) {
+                    Ok(ToRenderer::LoadDocument { doc: d, .. }) => {
+                        next = d;
+                        ask(next, 1, "nuevo1", false);
+                        ask(next, 2, "nuevo2", false);
+                    }
+                    Ok(ToRenderer::NetData { request: 3, .. }) if next == 0 => {
+                        say(doc, "empezada".into());
+                    }
+                    Ok(ToRenderer::NetResponse { head, .. }) if next != 0 && head.url.contains("viejo") => late.push(head.url),
+                    Ok(ToRenderer::NetData { data, .. }) if next != 0 && data.0.starts_with(b"viejo") => late.push("cuerpo".into()),
+                    Ok(ToRenderer::NetEnd { request: 3, .. }) if next != 0 => late.push("fin de la 3".into()),
+                    Ok(ToRenderer::Zoom { .. }) => {
+                        say(next, format!("tarde: {late:?}"));
+                    }
+                    _ => {}
                 }
             }
         }
@@ -963,6 +1004,7 @@ fn hostile_main() -> ! {
                 user_gesture: false,
                 replace: false,
                 form,
+                referrer_policy: rsm_protocol::ReferrerPolicy::Default,
             };
             send(&nav(format!("{target}/directo"), true));
             send(&nav(format!("{base}redir?a={target}/salto"), true));
@@ -1047,7 +1089,8 @@ fn hostile_main() -> ! {
             send(&fetch(page, doc, 2, &format!("http://127.0.0.1:{port2}/secreto"), headers));
             send(&fetch(page, doc, 3, &format!("http://127.0.0.1:{port2}/dato.txt"), vec![]));
             // Escribir en el portapapeles sin orden del navegador.
-            send(&ToBrowser::ClipboardWrite { page, command_id: 1, text: "malicioso".into() });
+            let data = rsm_protocol::ClipboardData { text: Some("malicioso".into()), ..Default::default() };
+            send(&ToBrowser::ClipboardWrite { page, doc, command_id: 1, request: 0, data });
             let mut done = 0;
             while done < 3 {
                 let Ok(b) = chan.recv() else { break };
@@ -1066,6 +1109,53 @@ fn hostile_main() -> ! {
                 }
             }
             send(&report("terminado".into()));
+        }
+        // Tres paginas en este renderer. Cuatro peticiones que el servidor no contesta ocupan los
+        // hilos de red; despues, pedir y cancelar sin parar en dos paginas y una peticion en la
+        // tercera. Cuando el navegador lo pide, una mas en esta.
+        "pedir_y_cancelar" => {
+            let mut docs = vec![(page, doc)];
+            while docs.len() < 3 {
+                let Ok(b) = chan.recv() else { std::process::exit(7) };
+                if let Ok(ToRenderer::LoadDocument { page, doc, .. }) = ToRenderer::decode(&b) {
+                    docs.push((page, doc));
+                }
+            }
+            let held = format!("{url}colgada");
+            let get = |(page, doc): (u32, u64), request: u32| {
+                send(&fetch(page, doc, request, &held, vec![]));
+            };
+            (1..=4).for_each(|i| get(docs[0], i));
+            for &(page, doc) in &docs[..2] {
+                for request in 100..100 + FLOOD {
+                    get((page, doc), request);
+                    send(&ToBrowser::CancelFetch { page, request });
+                }
+            }
+            get(docs[2], 9);
+            // Las respuestas van en orden: la de la tercera pagina es la ultima.
+            let mut refused = [0u32; 3];
+            while refused[2] == 0 {
+                let Ok(b) = chan.recv() else { std::process::exit(7) };
+                if let Ok(ToRenderer::NetEnd { page, error: Some(NetErrorCode::TooManyRequests), .. }) = ToRenderer::decode(&b)
+                    && let Some(i) = docs.iter().position(|d| d.0 == page)
+                {
+                    refused[i] += 1;
+                }
+            }
+            send(&report(format!("rechazadas {refused:?}")));
+            while let Ok(b) = chan.recv() {
+                if matches!(ToRenderer::decode(&b), Ok(ToRenderer::TestEval { .. })) {
+                    break;
+                }
+            }
+            get(docs[2], 10);
+            while let Ok(b) = chan.recv() {
+                if let Ok(ToRenderer::NetEnd { request: 10, error, .. }) = ToRenderer::decode(&b) {
+                    send(&report(format!("despues {error:?}")));
+                    break;
+                }
+            }
         }
         _ => {}
     }
@@ -1465,6 +1555,9 @@ fn closed_page_sends_only_what_a_retired_document_may() {
     let net = net();
     let mut p = processes("hostile_child_entry", vec![("RSM_HOSTIL".into(), "cerrada".into())]);
     let (page, doc) = load(&mut p, &net, &format!("http://127.0.0.1:{port}/"));
+    // Arrancado ya: con el equipo cargado, un renderer aun arrancando no llegaba a ver el cierre
+    // antes de que acabe su plazo (el de un renderer colgado) y no mandaba nada.
+    wait_started(&mut p, page);
     p.close_page(page);
     assert_eq!(p.process_count(), 0);
     let asked = |path: &str| log.lock().unwrap().iter().any(|l| l.split_whitespace().nth(1) == Some(path));
@@ -1549,6 +1642,164 @@ fn clearing_data_forgets_what_closed_pages_could_send() {
     assert!(!net.client.cookies().all().iter().any(|c| c.name == "cerrada"));
 }
 
+/// Lo que un documento pidio con `keepalive` mientras vivia llega aunque el navegador pase al
+/// siguiente antes de atenderlo (la baliza de `beforeunload`, que se envia sin esperar a la
+/// pagina) o antes de que termine (una peticion ya en curso).
+#[test]
+fn keepalive_of_a_live_document_survives_the_next_one() {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let log = Arc::new(Mutex::new(Vec::<String>::new()));
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let held = Arc::new(Mutex::new(held));
+    let log2 = log.clone();
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let Ok(mut s) = s else { continue };
+            let (log, held) = (log2.clone(), held.clone());
+            std::thread::spawn(move || {
+                let mut buf = Vec::new();
+                let mut b = [0u8; 4096];
+                while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match s.read(&mut b) {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => buf.extend_from_slice(&b[..n]),
+                    }
+                }
+                let path = String::from_utf8_lossy(&buf).split_whitespace().nth(1).unwrap_or("/").to_string();
+                log.lock().unwrap().push(path.clone());
+                let (status, body) = match path.as_str() {
+                    // El titulo, en otra tarea: para entonces el navegador ya sabe de los oyentes.
+                    "/" => (
+                        "200 OK\r\nContent-Type: text/html",
+                        "<!DOCTYPE html><title>cargando</title><script>fetch('/retenida', { keepalive: true });
+                        addEventListener('beforeunload', () => navigator.sendBeacon('/salida', 'x'));
+                        setTimeout(() => document.title = 'lista', 0);</script>",
+                    ),
+                    // No contesta hasta que la prueba ha cambiado de documento; despues redirige:
+                    // si la peticion se corto, el destino no se pide nunca.
+                    "/retenida" => {
+                        let _ = held.lock().unwrap().recv();
+                        ("302 Found\r\nLocation: /seguida", "")
+                    }
+                    "/otra" => ("200 OK\r\nContent-Type: text/html", "<!DOCTYPE html><title>otra</title>"),
+                    _ => ("200 OK\r\nContent-Type: text/plain", ""),
+                };
+                let head = format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                let _ = s.write_all(head.as_bytes());
+            });
+        }
+    });
+    let net = net();
+    let mut p = processes("engine_child_entry", vec![]);
+    let base = format!("http://127.0.0.1:{port}");
+    let (page, _) = load(&mut p, &net, &format!("{base}/"));
+    let asked = |path: &str| log.lock().unwrap().iter().any(|l| l == path);
+    let wait = |p: &mut Processes, done: &dyn Fn() -> bool| {
+        // El plazo solo evita que la prueba cuelgue si algo se rompe.
+        let end = Instant::now() + Duration::from_secs(120);
+        while Instant::now() < end && !done() {
+            pump_until(p, Duration::from_millis(50), |_| false);
+        }
+        done()
+    };
+    let title = |e: &PageEvent| matches!(e, PageEvent::Title { title, .. } if title == "lista");
+    assert!(pump_until(&mut p, Duration::from_secs(120), title).iter().any(title));
+    assert!(wait(&mut p, &|| asked("/retenida")));
+    let (head, body, _) = net.client.fetch(Request::navigate(Url::parse(&format!("{base}/otra")).unwrap())).collect().unwrap();
+    // Sin activacion no se espera al renderer: el navegador pasa al documento nuevo sin haber
+    // leido nada de lo que sus oyentes envian.
+    assert!(!p.before_unload(page));
+    let doc = p.load_document(page, &head, String::new(), 1).unwrap();
+    assert!(p.document_data(page, doc, &body));
+    p.document_end(page, doc, None);
+    release.send(()).unwrap();
+    assert!(wait(&mut p, &|| asked("/salida") && asked("/seguida")), "{:?}", log.lock().unwrap());
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+}
+
+/// Un renderer hostil repite el numero de una peticion cuyo documento se fue: cada una sigue
+/// siendo la suya (ni los topes ni el cortarlas se confunden), y de las que siguen no le llega
+/// nada, ni la cabecera ni el resto de un cuerpo empezado.
+#[test]
+fn reused_request_numbers_do_not_mix_surviving_and_new_fetches() {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    // Lo pedido, y lo que la prueba ya deja contestar.
+    let gate = Arc::new(Mutex::new((Vec::<String>::new(), Vec::<String>::new())));
+    let gate2 = gate.clone();
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let Ok(mut s) = s else { continue };
+            let gate = gate2.clone();
+            std::thread::spawn(move || {
+                let mut buf = Vec::new();
+                let mut b = [0u8; 4096];
+                while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match s.read(&mut b) {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => buf.extend_from_slice(&b[..n]),
+                    }
+                }
+                let path = String::from_utf8_lossy(&buf).split_whitespace().nth(1).unwrap_or("/").trim_start_matches('/').to_string();
+                let body = match path.as_str() {
+                    "" => "",
+                    p if p.starts_with("viejo") => "viejo-a viejo-b",
+                    _ => "nuevo",
+                };
+                let head = format!("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                // `viejo3` manda la cabecera y la mitad del cuerpo sin esperar.
+                let early = if path == "viejo3" { head.len() + 8 } else { 0 };
+                let all = head + body;
+                let _ = s.write_all(&all.as_bytes()[..early]);
+                gate.lock().unwrap().0.push(path.clone());
+                while !path.is_empty() && !gate.lock().unwrap().1.contains(&path) {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                let _ = s.write_all(&all.as_bytes()[early..]);
+            });
+        }
+    });
+    let net = net();
+    let mut p = processes("hostile_child_entry", vec![("RSM_HOSTIL".into(), "reuso".into())]);
+    let url = format!("http://127.0.0.1:{port}/");
+    // El documento: sin cuerpo (la ruta vacia).
+    let (page, _) = load(&mut p, &net, &url);
+    // El plazo solo evita que la prueba cuelgue si algo se rompe.
+    let wait = |p: &mut Processes, what: &str, done: &dyn Fn(&Processes) -> bool| {
+        let end = Instant::now() + Duration::from_secs(120);
+        while Instant::now() < end && !done(p) {
+            pump_until(p, Duration::from_millis(20), |_| false);
+        }
+        assert!(done(p), "{what}: {} en vuelo, {} del documento, consola {:?}", p.keepalive_in_flight(), p.page_fetches(page), p.console(page));
+    };
+    let asked = |path: &str| gate.lock().unwrap().0.iter().any(|x| x == path);
+    let release = |path: &str| gate.lock().unwrap().1.push(path.into());
+    wait(&mut p, "empezada", &|p| p.console(page).iter().any(|l| l.contains("empezada")) && asked("viejo1") && asked("viejo2"));
+    let (head, body, _) = net.client.fetch(Request::navigate(Url::parse(&url).unwrap())).collect().unwrap();
+    let doc = p.load_document(page, &head, String::new(), 1).unwrap();
+    assert!(p.document_data(page, doc, &body));
+    let state = |p: &Processes| (p.keepalive_in_flight(), p.page_fetches(page));
+    wait(&mut p, "nuevas", &|p| state(p) == (3, 2) && asked("nuevo1") && asked("nuevo2"));
+    // Termina una nueva: la vieja de su mismo numero sigue ocupando su sitio.
+    release("nuevo1");
+    wait(&mut p, "fin de la nueva 1", &|p| p.page_fetches(page) == 1);
+    assert_eq!(state(&p), (3, 1));
+    // Termina una vieja: la nueva de su mismo numero sigue siendo del documento.
+    release("viejo2");
+    wait(&mut p, "fin de la vieja 2", &|p| p.keepalive_in_flight() == 2);
+    assert_eq!(state(&p), (2, 1));
+    for path in ["viejo1", "viejo3", "nuevo2"] {
+        release(path);
+    }
+    wait(&mut p, "todas", &|p| state(p) == (0, 0));
+    // Terminadas, todo lo que iban a enviar va delante de esto.
+    p.set_zoom(page, 1.5);
+    wait(&mut p, "consola", &|p| p.console(page).iter().any(|l| l.contains("tarde:")));
+    assert!(p.console(page).iter().any(|l| l.ends_with("tarde: []")), "{:?}", p.console(page));
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+}
+
 /// `beforeunload`: la activacion la decide el navegador. Un renderer que siempre pide confirmar
 /// no consigue la pregunta sin entrada del usuario en su documento; con ella si, una por cada
 /// intento, y lo que contesta en nombre de otro documento no cuenta.
@@ -1558,10 +1809,14 @@ fn before_unload_needs_activation_the_browser_saw() {
     let net = net();
     let mut p = processes("hostile_child_entry", vec![("RSM_HOSTIL".into(), "salida".into())]);
     let (page, _) = load(&mut p, &net, &format!("http://127.0.0.1:{port}/"));
-    let end = Instant::now() + Duration::from_secs(20);
-    while Instant::now() < end && !p.console(page).iter().any(|l| l.contains("listo")) {
+    // Hasta que el navegador sepa de sus oyentes (el aviso va detras). No vale el «hostil: listo»
+    // del arranque, que va antes: con el equipo cargado, la prueba seguia sin ellos.
+    let ready = |p: &Processes| p.console(page).iter().any(|l| l.contains("oyentes de salida"));
+    let end = Instant::now() + Duration::from_secs(300);
+    while Instant::now() < end && !ready(&p) {
         pump_until(&mut p, Duration::from_millis(100), |_| false);
     }
+    assert!(ready(&p), "{:?}", p.console(page));
     // Sin entrada: ni se espera.
     assert!(!p.before_unload(page));
     // Con entrada en su documento: se espera y se pregunta.
@@ -1719,6 +1974,53 @@ fn hanging_server() -> (u16, Arc<Mutex<Vec<std::net::TcpStream>>>) {
     (port, held)
 }
 
+/// Lo que un documento retirado pide con `keepalive` y no cabe en vuelo espera turno en el
+/// navegador: acaban saliendo todas, como en Chrome.
+#[test]
+fn retired_keepalive_that_does_not_fit_waits_its_turn() {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let hang = l.local_addr().unwrap().port();
+    // Guarda la ruta de cada peticion y la deja sin contestar hasta que la prueba la suelte.
+    let seen = Arc::new(Mutex::new((std::collections::BTreeSet::new(), Vec::new())));
+    let theirs = seen.clone();
+    std::thread::spawn(move || {
+        for s in l.incoming().flatten() {
+            let theirs = theirs.clone();
+            std::thread::spawn(move || {
+                let mut line = String::new();
+                let mut r = std::io::BufReader::new(s);
+                if std::io::BufRead::read_line(&mut r, &mut line).is_err() {
+                    return;
+                }
+                let Some(path) = line.split_whitespace().nth(1).map(str::to_string) else { return };
+                let mut g = theirs.lock().unwrap();
+                g.0.insert(path);
+                g.1.push(r.into_inner());
+            });
+        }
+    });
+    let (port, _) = server();
+    let net = net();
+    let mut p = processes("hostile_child_entry", vec![("RSM_HOSTIL".into(), "retenido".into()), ("RSM_PUERTO2".into(), hang.to_string().into())]);
+    let url = format!("http://127.0.0.1:{port}/");
+    let (page, _) = load(&mut p, &net, &url);
+    let (head, body, _) = net.client.fetch(Request::navigate(Url::parse(&url).unwrap())).collect().unwrap();
+    let doc = p.load_document(page, &head, String::new(), 1).unwrap();
+    assert!(p.document_data(page, doc, &body));
+    p.document_end(page, doc, None);
+    // El plazo solo evita que la prueba cuelgue si algo se rompe.
+    let end = Instant::now() + Duration::from_secs(120);
+    while seen.lock().unwrap().0.len() < 16 && Instant::now() < end {
+        pump_until(&mut p, Duration::from_millis(100), |_| false);
+        assert!(p.keepalive_in_flight() <= 8, "{}", p.keepalive_in_flight());
+        // Cortar las retenidas deja sitio a las que esperan.
+        seen.lock().unwrap().1.clear();
+    }
+    assert_eq!(seen.lock().unwrap().0.len(), 16, "{:?}", seen.lock().unwrap().0);
+    p.close_profile_requests(true);
+    assert_eq!(p.keepalive_in_flight(), 0);
+}
+
 /// Las peticiones con `keepalive` de documentos retirados no acaparan la red del perfil: aunque
 /// cada documento pida las suyas a un servidor que no contesta, en vuelo hay pocas, y la
 /// navegacion del mismo perfil sigue funcionando. Cerrar la pagina (y con ella su renderer) no
@@ -1738,6 +2040,12 @@ fn retired_keepalive_cannot_starve_the_profile() {
         p.document_end(page, doc, None);
         pump_until(&mut p, Duration::from_millis(300), |_| false);
     }
+    // Se espera a la primera (con el equipo cargado tarda en salir) y un rato mas, por si salieran
+    // mas de las que caben. El plazo solo protege de un cuelgue.
+    let end = Instant::now() + Duration::from_secs(60);
+    while p.keepalive_in_flight() == 0 && Instant::now() < end {
+        pump_until(&mut p, Duration::from_millis(100), |_| false);
+    }
     pump_until(&mut p, Duration::from_secs(1), |_| false);
     let in_flight = p.keepalive_in_flight();
     assert!((1..=8).contains(&in_flight), "en vuelo: {in_flight}");
@@ -1746,9 +2054,15 @@ fn retired_keepalive_cannot_starve_the_profile() {
     let t = Instant::now();
     let (head, _, _) = net.client.fetch(Request::navigate(Url::parse(&format!("{url}dato.txt")).unwrap())).collect().unwrap();
     assert_eq!(head.status, 200);
-    assert!(t.elapsed() < Duration::from_secs(10), "{:?}", t.elapsed());
+    // No ha esperado a que venzan las retenidas: siguen en vuelo. El tope solo protege de un
+    // cuelgue.
+    assert!(p.keepalive_in_flight() >= 1, "la navegacion espero a las retenidas ({:?})", t.elapsed());
+    assert!(t.elapsed() < Duration::from_secs(60), "{:?}", t.elapsed());
     p.close_page(page);
-    pump_until(&mut p, Duration::from_secs(2), |_| false);
+    let end = Instant::now() + Duration::from_secs(60);
+    while p.process_count() != 0 && Instant::now() < end {
+        pump_until(&mut p, Duration::from_millis(100), |_| false);
+    }
     assert_eq!(p.process_count(), 0);
     let left = p.keepalive_in_flight();
     assert!((1..=8).contains(&left), "en vuelo: {left}");
@@ -2089,4 +2403,140 @@ fn a_page_cannot_mix_profiles() {
     assert!(p.create_page(opts(false, &incognito_net)).is_err(), "proceso normal con la red de incognito");
     assert!(p.create_page(opts(true, &normal_net)).is_err(), "proceso de incognito con la red normal");
     assert!(p.create_page(opts(true, &incognito_net)).is_ok());
+}
+
+/// Pedir y cancelar sin parar no crea hilos sin limite: cada peticion cuenta en los de su pagina y
+/// en los de su renderer hasta que su hilo acaba, tambien cancelada; al acabar, se puede volver a
+/// pedir. Los 4 hilos de red de la prueba se quedan con peticiones que el servidor no contesta, asi
+/// que ninguna cancelada acaba hasta que las suelta (NORMAS, regla 9).
+#[test]
+fn cancelled_fetches_count_until_their_threads_end() {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let open = Arc::new(AtomicBool::new(false));
+    let release = open.clone();
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let Ok(mut s) = s else { continue };
+            let release = release.clone();
+            std::thread::spawn(move || {
+                let mut buf = Vec::new();
+                let mut b = [0u8; 4096];
+                while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match s.read(&mut b) {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => buf.extend_from_slice(&b[..n]),
+                    }
+                }
+                let path = String::from_utf8_lossy(&buf).split_whitespace().nth(1).unwrap_or("/").to_string();
+                while path == "/colgada" && !release.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                let page = "<!DOCTYPE html>";
+                let out = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}", page.len());
+                let _ = s.write_all(out.as_bytes());
+            });
+        }
+    });
+    // Sin plazos de red que suelten los hilos antes que la prueba.
+    let long = Duration::from_secs(600);
+    let client = Client::new(Config { incognito: true, max_workers: 4, response_timeout: long, read_timeout: long, ..Config::default() }).unwrap();
+    client.allow_http("127.0.0.1");
+    let net = NetContext { client, storage: Arc::new(LocalStorage::new()), incognito: true };
+    let env = vec![("RSM_HOSTIL".into(), "pedir_y_cancelar".into())];
+    let mut p = processes_with("hostile_child_entry", env, |c| {
+        // Lo que se mide son los hilos, no la inundacion de mensajes.
+        c.max_pending = 1 << 20;
+        c.message_burst = 1 << 24;
+        c.hang_timeout = Duration::from_secs(600);
+    });
+    let url = format!("http://127.0.0.1:{port}/");
+    let pages = [(); 3].map(|()| load(&mut p, &net, &url).0);
+    assert_eq!(p.memory_report().len(), 1, "las tres paginas en el mismo renderer");
+    // Los topes de tiempo solo evitan que la prueba cuelgue si algo se rompe.
+    let said = |p: &mut Processes, what: &str| {
+        let end = Instant::now() + Duration::from_secs(300);
+        loop {
+            if let Some(l) = p.console(pages[0]).iter().find(|l| l.contains(what)) {
+                return l.clone();
+            }
+            assert!(Instant::now() < end, "sin `{what}`: {:?} {:?}", p.violations, p.fetch_threads(pages[0]));
+            pump_until(p, Duration::from_millis(100), |_| false);
+        }
+    };
+    let (page, renderer) = (MAX_FETCH_THREADS_PER_PAGE as u32, MAX_FETCH_THREADS_PER_RENDERER as u32);
+    // La primera llega a su tope con las 4 colgadas; la segunda, al del renderer; la tercera ya no
+    // tiene sitio.
+    let want = [FLOOD - (page - 4), FLOOD - (renderer - page), 1];
+    let refused = said(&mut p, "rechazadas");
+    assert!(refused.contains(&format!("rechazadas {want:?}")), "{refused}");
+    let both = (MAX_FETCH_THREADS_PER_PAGE, MAX_FETCH_THREADS_PER_RENDERER);
+    assert_eq!(p.fetch_threads(pages[0]), both);
+    assert_eq!(p.fetch_threads(pages[2]), (0, MAX_FETCH_THREADS_PER_RENDERER));
+    assert_eq!(p.page_fetches(pages[0]), 4, "las canceladas ya no estan en curso");
+    open.store(true, Ordering::SeqCst);
+    let end = Instant::now() + Duration::from_secs(300);
+    while p.fetch_threads(pages[0]).1 > 0 {
+        assert!(Instant::now() < end, "quedan hilos: {:?}", p.fetch_threads(pages[0]));
+        pump_until(&mut p, Duration::from_millis(100), |_| false);
+    }
+    p.test_eval(pages[0], "otra");
+    let after = said(&mut p, "despues");
+    assert!(after.contains("despues None"), "{after}");
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+}
+
+/// Lo tecleado mientras se veia un documento no le llega al siguiente, que aun no se ha pintado.
+#[test]
+fn una_tecla_no_llega_a_un_documento_que_no_se_ha_visto() {
+    use rsm_protocol::{InputEvent, Modifiers};
+    let (port, _log) = server();
+    let net = net();
+    let mut p = processes("engine_child_entry", vec![]);
+    let (head, _, _) = net.client.fetch(Request::navigate(Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap())).collect().unwrap();
+    let page = p
+        .create_page(PageOptions { key: SiteKey::for_url(&head.url, true), net: net.clone(), width: 320, height: 200, scale: 1.0, zoom: 1.0, visible: true })
+        .unwrap();
+    let show = |p: &mut Processes, name: &str| {
+        let body = format!(
+            "<!DOCTYPE html><body>{name}<script>onkeydown = e => document.title = '{name} ' + e.key; onbeforeunload = () => 1; document.title = '{name}'</script>"
+        );
+        let doc = p.load_document(page, &head, String::new(), 1).unwrap();
+        assert!(p.document_data(page, doc, body.as_bytes()));
+        p.document_end(page, doc, None);
+        doc
+    };
+    let key = |key| InputEvent::Key { key, scancode: 0, pressed: true, repeat: false, mods: Modifiers::default() };
+    // El plazo solo protege de un cuelgue.
+    let seen = |p: &mut Processes, doc| {
+        let end = Instant::now() + Duration::from_secs(60);
+        let mut evs = Vec::new();
+        while p.painted_doc(page) != Some(doc) && Instant::now() < end {
+            evs.extend(pump_until(p, Duration::from_millis(100), |e| matches!(e, PageEvent::Frame { .. })));
+        }
+        assert_eq!(p.painted_doc(page), Some(doc), "sin fotograma del documento");
+        evs
+    };
+    let first = show(&mut p, "uno");
+    seen(&mut p, first);
+    // Oculta no pinta: «dos» carga y corre su script, pero lo ultimo que se vio es «uno».
+    p.set_visible(page, false);
+    let second = show(&mut p, "dos");
+    let is = |what: &'static str| move |e: &PageEvent| matches!(e, PageEvent::Title { title, .. } if title == what);
+    let evs = pump_until(&mut p, Duration::from_secs(30), is("dos"));
+    assert!(evs.iter().any(is("dos")), "{evs:?}");
+    p.set_visible(page, true);
+    // Aun no se ha leido ningun fotograma de «dos»: se teclea viendo «uno».
+    assert_eq!(p.painted_doc(page), Some(first));
+    p.input(page, key(0x41));
+    let mut evs = seen(&mut p, second);
+    // Ni es un gesto para «dos»: con solo eso, cerrar no le pregunta.
+    assert!(!p.before_unload(page));
+    p.input(page, key(0x42));
+    evs.extend(pump_until(&mut p, Duration::from_secs(30), is("dos b")));
+    assert!(evs.iter().any(is("dos b")), "{evs:?}");
+    assert!(!evs.iter().any(is("dos a")), "{evs:?}");
+    // La de despues si (y confirma que el navegador sabe de sus oyentes).
+    assert!(p.before_unload(page));
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
 }

@@ -8,12 +8,16 @@
 #![doc(test(attr(forbid(unsafe_code))))]
 
 #[doc(hidden)]
+pub mod caret;
+#[doc(hidden)]
 pub mod edit;
 #[doc(hidden)]
 pub mod fieldtext;
 #[doc(hidden)]
 pub mod forms;
 pub mod limits;
+#[doc(hidden)]
+pub mod point;
 #[doc(hidden)]
 pub mod selection;
 #[doc(hidden)]

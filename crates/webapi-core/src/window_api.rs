@@ -63,9 +63,16 @@ pub(crate) fn finish_realm(cx: &Cx, rt: &mut Runtime) -> Res<()> {
     if !rt.has_property(g, "Permissions").map_err(|e| cx.jerr(e))? {
         gone.push("permissions");
     }
+    // Solo en contextos seguros y si el integrador ofrece claves de acceso.
+    if !rt.has_property(g, "CredentialsContainer").map_err(|e| cx.jerr(e))? {
+        gone.push("credentials");
+    }
     // Lo registra el area de medios: sin ella, no existe.
     if !rt.has_property(g, "MediaCapabilities").map_err(|e| cx.jerr(e))? {
         gone.push("mediaCapabilities");
+    }
+    if !rt.has_property(g, "MediaSession").map_err(|e| cx.jerr(e))? {
+        gone.push("mediaSession");
     }
     for class in ["Navigator", "WorkerNavigator"] {
         let ctor = rt.get_property(g, class).map_err(|e| cx.jerr(e))?;
@@ -180,6 +187,11 @@ fn plain(cx: &Cx, rt: &mut Runtime, class: &str, key: &'static str) -> HostResul
 /// Navega (o cambia solo el fragmento en el mismo documento).
 #[doc(hidden)] // interno de rsm-webapi
 pub fn navigate_to(cx: &Cx, rt: &mut Runtime, url: Url, replace: bool, target: &str) -> Res<()> {
+    navigate_from(cx, rt, url, replace, target, None)
+}
+
+/// [`navigate_to`] pedida por `source`, un enlace.
+pub(crate) fn navigate_from(cx: &Cx, rt: &mut Runtime, url: Url, replace: bool, target: &str, source: Option<rsm_dom::NodeId>) -> Res<()> {
     if url.scheme() == "javascript" {
         // Las URL javascript: no se ejecutan desde navegaciones.
         cx.console(ConsoleLevel::Warn, "javascript: URL navigation is not supported");
@@ -226,12 +238,23 @@ pub fn navigate_to(cx: &Cx, rt: &mut Runtime, url: Url, replace: bool, target: &
         user_gesture,
         replace,
         form: false,
+        source,
     });
     Ok(())
 }
 
+/// Los metodos de este `Location` aplicados al de otra ventana (`location.toString.call(...)`)
+/// no responden con la direccion propia: se niegan como cualquier acceso entre origenes.
+fn own_location(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Res<()> {
+    if call.this.is_object() && crate::frames::is_proxy(cx, rt, call.this) {
+        return Err(dom_err(cx, rt, "SecurityError", "Blocked a frame from accessing a cross-origin frame."));
+    }
+    Ok(())
+}
+
 pub(crate) fn loc_part(which: &'static str) -> impl Fn(&Cx, &mut Runtime, &CallInfo) -> HostResult {
-    move |cx, rt, _| {
+    move |cx, rt, call| {
+        own_location(cx, rt, call)?;
         let u = crate::page::doc_url(cx);
         let v = match which {
             "href" => u.as_str().to_string(),
@@ -247,8 +270,9 @@ pub(crate) fn loc_part(which: &'static str) -> impl Fn(&Cx, &mut Runtime, &CallI
         sv(rt, &v)
     }
 }
-fn loc_set(which: &'static str) -> impl Fn(&Cx, &mut Runtime, &CallInfo) -> HostResult {
+pub(crate) fn loc_set(which: &'static str) -> impl Fn(&Cx, &mut Runtime, &CallInfo) -> HostResult {
     move |cx, rt, call| {
+        own_location(cx, rt, call)?;
         let v = arg_str(cx, rt, call, 0)?;
         let mut u = crate::page::doc_url(cx);
         if which == "href" {
@@ -606,18 +630,21 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
     loc.getter("origin", loc_part("origin"))
         .method("toString", 0, loc_part("href"))
         .method("assign", 1, |cx, rt, call| {
+            own_location(cx, rt, call)?;
             let v = arg_str(cx, rt, call, 0)?;
             let Some(u) = crate::page::resolve(cx, &v) else { return Err(dom_err(cx, rt, "SyntaxError", &format!("'{v}' is not a valid URL."))) };
             navigate_to(cx, rt, u, false, "")?;
             UNDEF
         })
         .method("replace", 1, |cx, rt, call| {
+            own_location(cx, rt, call)?;
             let v = arg_str(cx, rt, call, 0)?;
             let Some(u) = crate::page::resolve(cx, &v) else { return Err(dom_err(cx, rt, "SyntaxError", &format!("'{v}' is not a valid URL."))) };
             navigate_to(cx, rt, u, true, "")?;
             UNDEF
         })
-        .method("reload", 0, |cx, _, _| {
+        .method("reload", 0, |cx, rt, call| {
+            own_location(cx, rt, call)?;
             cx.host().reload();
             UNDEF
         })
@@ -672,7 +699,9 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         .getter("plugins", |cx, rt, _| plain(cx, rt, "PluginArray", "plugins"))
         .getter("mimeTypes", |cx, rt, _| plain(cx, rt, "MimeTypeArray", "mimeTypes"))
         .getter("permissions", |cx, rt, _| plain(cx, rt, "Permissions", "permissions"))
+        .getter("credentials", |cx, rt, _| plain(cx, rt, "CredentialsContainer", "credentials"))
         .method("javaEnabled", 0, |_, _, _| boolean(false))
+        .getter("mediaSession", |cx, rt, call| (crate::areas::areas().media_session)(cx, rt, call.this))
         .getter("userActivation", |cx, rt, _| plain(cx, rt, "UserActivation", "userActivation"))
         .obj(rt, reg);
     let connection = Cls::new(cx, "NetworkInformation")
@@ -842,11 +871,18 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             UNDEF
         })
         .method("clear", 0, |_, _, _| UNDEF);
-    con.obj(rt, reg);
+    let con = con.obj(rt, reg);
+    // `console` es un objeto, no la instancia de una interfaz que se vea: ni `Console` global ni
+    // `console.constructor` propio.
+    let (g, proto) = (rt.global_object(), rt.class_prototype(con));
+    for (on, name) in [(g, "Console"), (proto, "constructor")] {
+        rt.delete_property(on, name).map_err(|e| cx.jerr(e))?;
+    }
     (crate::areas::areas().crypto_register)(cx, rt, reg)?;
     (crate::areas::areas().wasm_register)(cx, rt, reg)?;
     (crate::areas::areas().uadata_register)(cx, rt, reg)?;
     (crate::areas::areas().permissions_register)(cx, rt, reg)?;
+    (crate::areas::areas().credentials_register)(cx, rt, reg)?;
     (crate::areas::areas().trusted_register)(cx, rt, reg)?;
     (crate::areas::areas().compat_register)(cx, rt, reg)?;
     Cls::new(cx, "Crypto")
@@ -981,10 +1017,10 @@ fn register_window(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
         .getter("frames", |_, rt, _| Ok(rt.global_object()))
         .getter("top", |cx, rt, _| crate::frames::top(cx, rt))
         .getter("parent", |cx, rt, _| crate::frames::parent(cx, rt))
-        .getter("opener", |_, _, _| Ok(Value::NULL))
+        .accessor("opener", |cx, rt, _| crate::windows::opener(cx, rt), crate::windows::set_opener)
         .getter("frameElement", |cx, rt, _| crate::blank::frame_element(cx, rt))
         .getter("length", |cx, _, _| num(f64::from(crate::frames::frame_count(cx))))
-        .getter("closed", |_, _, _| boolean(false))
+        .getter("closed", |cx, _, _| boolean(crate::windows::closing(cx)))
         .accessor(
             "name",
             |cx, rt, _| {
@@ -1001,7 +1037,8 @@ fn register_window(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
             let r = cx.doc().root();
             cx.wrap(rt, r)
         })
-        .getter("location", win_obj("Location", "location"))
+        // `location = url` es `location.href = url`.
+        .accessor("location", win_obj("Location", "location"), loc_set("href"))
         .getter("history", win_obj("History", "history"))
         .getter("navigator", win_obj("Navigator", "navigator"))
         .getter("clientInformation", win_obj("Navigator", "navigator"))
@@ -1046,19 +1083,12 @@ fn register_window(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
         .method("getComputedStyle", 1, |cx, rt, c| (crate::areas::areas().computed_style)(cx, rt, c))
         .method("focus", 0, |_, _, _| UNDEF)
         .method("blur", 0, |_, _, _| UNDEF)
-        .method("close", 0, |_, _, _| UNDEF)
-        .method("stop", 0, |_, _, _| UNDEF)
-        .method("open", 0, |cx, rt, call| {
-            let url = opt_str(cx, rt, call.arg(0))?.unwrap_or_default();
-            let target = opt_str(cx, rt, call.arg(1))?.filter(|s| !s.is_empty()).unwrap_or_else(|| "_blank".into());
-            let u = if url.is_empty() { Url::parse("about:blank").ok() } else { crate::page::resolve(cx, &url) };
-            let Some(u) = u else { return Err(dom_err(cx, rt, "SyntaxError", &format!("Unable to open a window with invalid URL '{url}'."))) };
-            navigate_to(cx, rt, u, false, &target)?;
-            // Abrir una ventana gasta la activacion: otra llamada ya no cuenta como gesto (Chrome).
-            crate::page::consume_activation(cx);
-            // Sin acceso a la otra ventana (como con `noopener`).
-            Ok(Value::NULL)
+        .method("close", 0, |cx, _, _| {
+            crate::windows::close(cx);
+            UNDEF
         })
+        .method("stop", 0, |_, _, _| UNDEF)
+        .method("open", 0, crate::windows::open)
         .method("reportError", 1, |cx, rt, call| {
             need(cx, rt, call, 1, "reportError")?;
             crate::events::report_exception(cx, rt, call.arg(0))?;

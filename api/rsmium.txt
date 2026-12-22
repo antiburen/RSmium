@@ -153,7 +153,7 @@ app: Options.window_chrome: Option<bool>
 app: Options.window_size: Option<(u32, u32)>
 app: Shared.custom_profile: bool
 app: Shared.fonts: Arc<FontShare>
-app: Shared.inbox: Arc<Inbox<AppMsg>>, pub in_flight: InFlight, pub downloads: Vec<Download>, pub closed: Vec<ClosedTab>, pub next_id: u64, pub scale_override: Option<f32>, pub gpu_decoders: GpuDecoders, pub clipboard: bool, pub test: bool, pub window_size: Option<(u32, u32)>, pub user_agent: Option<String>, pub client_hints: Option<rsm_net::ClientHints>, pub started: Instant, pub first_paint: Option<Duration>, pub waker: Waker, pub autofill: autofill::AutofillState, pub auto_downloads: [Vec<String>; 2], next_nav_gesture: Option<bool>, pub(crate) incog_permissions: profile::Settings, pub(crate) clock: crate::question_guard::Clock,
+app: Shared.inbox: Arc<Inbox<AppMsg>>, pub in_flight: InFlight, pub downloads: Vec<Download>, pub closed: Vec<ClosedTab>, pub next_id: u64, pub scale_override: Option<f32>, pub gpu_decoders: GpuDecoders, pub clipboard: bool, pub(crate) page_clipboard: crate::clipboard::PageClipboard, pub test: bool, pub window_size: Option<(u32, u32)>, pub user_agent: Option<String>, pub client_hints: Option<rsm_net::ClientHints>, pub started: Instant, pub first_paint: Option<Duration>, pub waker: Waker, pub autofill: autofill::AutofillState, pub auto_downloads: [Vec<String>; 2], next_nav_gesture: Option<bool>, pub(crate) incog_permissions: profile::Settings, pub(crate) clock: crate::question_guard::Clock, next_nav_click: Option<(u64, u64)>,
 app: Shared.incog: Option<NetContext>
 app: Shared.normal: NetContext
 app: Shared.procs: Processes
@@ -267,7 +267,7 @@ app::tab: Internal::NewTab
 app::tab: Internal::Passwords
 app::tab: Internal::Settings
 app::tab: NavInFlight.cancel: Option<Canceller>
-app::tab: NavInFlight.decide: Option<mpsc::Sender<Decision>>, pub doc: Option<(PageId, DocumentId)>, pub replace: bool, pub started: Instant, pub referrer: Option<(Url, Option<rsm_net::ReferrerPolicy>)>, pub gesture: bool, pub initiator: Option<String>, pub(crate) held: Option<(Box<rsm_net::ResponseHead>, String)>,
+app::tab: NavInFlight.decide: Option<mpsc::Sender<Decision>>, pub doc: Option<(PageId, DocumentId)>, pub replace: bool, pub started: Instant, pub gesture: bool, pub click: Option<(u64, u64)>, pub initiator: Option<String>, pub(crate) held: Option<(Box<rsm_net::ResponseHead>, String)>,
 app::tab: NavInFlight.id: u64
 app::tab: NavInFlight.transition: Transition
 app::tab: NavInFlight.url: Url
@@ -287,6 +287,7 @@ app::tab: Tab.bfcache: Vec<Cached>
 app::tab: Tab.cacheable: bool
 app::tab: Tab.cursor: Cursor
 app::tab: Tab.dialog: Option<PageDialog>
+app::tab: Tab.download_click: Option<u64>
 app::tab: Tab.download_gesture: Option<u64>
 app::tab: Tab.download_prompt: Option<DownloadPrompt>
 app::tab: Tab.entries: Vec<Entry>

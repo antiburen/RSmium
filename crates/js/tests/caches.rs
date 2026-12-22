@@ -214,22 +214,26 @@ fn recoleccion_entre_accesos() {
 
 #[test]
 fn objetos_del_anfitrion() {
-    let mut rt = runtime();
-    let class = rt.register_class(
-        ClassBuilder::new("Caja")
+    // Con los nombres por delante ([LegacyOverrideBuiltIns]) el getter manda sobre el
+    // prototipo; sin ello, lo que el prototipo gane despues pasa a tapar al nombre.
+    for (first, leidos) in [(false, "4,proto,proto,7,1"), (true, "4,4,proto,7,1")] {
+        let mut rt = runtime();
+        let class = ClassBuilder::new("Caja")
             .named_getter(|rt, data, name| Ok((name == "dato" && data % 2 == 0).then(|| Value::number(rt.memory_usage().min(1) as f64 * data as f64))))
-            .getter("fijo", |_, _| Ok(Value::number(7.0))),
-    );
-    let global = rt.global_object();
-    for (name, data) in [("par", 4), ("impar", 5)] {
-        let o = rt.new_host_object(class, data);
-        rt.set_property(global, name, o).unwrap();
+            .getter("fijo", |_, _| Ok(Value::number(7.0)));
+        let class = rt.register_class(if first { class.named_properties_first() } else { class });
+        let global = rt.global_object();
+        for (name, data) in [("par", 4), ("impar", 5)] {
+            let o = rt.new_host_object(class, data);
+            rt.set_property(global, name, o).unwrap();
+        }
+        rt.eval(PRE, "t.js").unwrap();
+        // El interceptor decide en cada lectura: no puede quedar fijado por el cache.
+        let src = "var f = o => o.dato, g = o => o.fijo; var a = calentar(f, par); Caja.prototype.dato = 'proto'; [a, f(par), f(impar), calentar(g, par), f({ dato: 1 })].join()";
+        assert_eq!(ev_in(&mut rt, src), leidos);
+        assert_eq!(ev_in(&mut rt, "delete Caja.prototype.dato; [f(par), f(impar)].join()"), "4,");
+        assert_eq!(ev_in(&mut rt, "Object.defineProperty(Caja.prototype, 'fijo', { value: 8 }); g(par) + g(impar)"), "16");
     }
-    rt.eval(PRE, "t.js").unwrap();
-    // El interceptor decide en cada lectura: no puede quedar fijado por el cache.
-    let src = "var f = o => o.dato, g = o => o.fijo; var a = calentar(f, par); Caja.prototype.dato = 'proto'; [a, f(par), f(impar), calentar(g, par), f({ dato: 1 })].join()";
-    assert_eq!(ev_in(&mut rt, src), "4,4,proto,7,1");
-    assert_eq!(ev_in(&mut rt, "Object.defineProperty(Caja.prototype, 'fijo', { value: 8 }); g(par) + g(impar)"), "16");
 }
 
 #[test]
@@ -358,6 +362,21 @@ fn operadores_en_el_camino_rapido() {
         (
             "class A {} class B extends A {} var b = new B, f = (x, C) => x instanceof C; var r = [calentar(f, b, A), calentar(f, {}, A), calentar(f, 1, A)]; Object.defineProperty(B, Symbol.hasInstance, { value: () => 'si' }); r.push(f({}, B)); class C extends B {} r.push(f(null, C)); r.join()",
             "true,false,false,true,true",
+        ),
+        // La ausencia de `Symbol.hasInstance` en la cadena del constructor se recuerda y
+        // caduca si aparece en un antecesor, si la cadena cambia o si esta en otro constructor
+        // con la misma forma.
+        (
+            "class A {} class B extends A {} class C extends B {} var c = new C, f = (x, K) => x instanceof K; var r = [calentar(f, c, C)]; Object.defineProperty(A, Symbol.hasInstance, { value: () => false, configurable: true }); r.push(f(c, C)); delete A[Symbol.hasInstance]; r.push(f(c, C)); r.join()",
+            "true,false,true",
+        ),
+        (
+            "class A {} class B extends A {} var b = new B, f = x => x instanceof B; var r = [calentar(f, b)]; Object.setPrototypeOf(B, { [Symbol.hasInstance]: () => 0 }); r.push(f(b)); Object.setPrototypeOf(B, null); r.push(f(b)); r.join()",
+            "true,false,true",
+        ),
+        (
+            "function F() {} function G() {} var o = new F, f = K => o instanceof K; var r = [calentar(f, F), calentar(f, G)]; Object.defineProperty(G, Symbol.hasInstance, { value: () => true }); r.push(f(F), f(G)); r.join()",
+            "true,false,true,true",
         ),
         (
             "function F() {} var o = new F, f = x => x instanceof F; var a = calentar(f, o); F.prototype = {}; var b = f(o); Object.setPrototypeOf(o, F.prototype); [a, b, f(o)].join()",

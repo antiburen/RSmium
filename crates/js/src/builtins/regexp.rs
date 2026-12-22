@@ -165,17 +165,7 @@ impl Runtime {
         let arr = self.new_array(items);
         self.heap.add_prop(arr, atom::INDEX, A_WEC, Value::number(caps[0] as f64));
         self.heap.add_prop(arr, atom::INPUT, A_WEC, Value::str(s));
-        let groups = if re.names.is_empty() {
-            Value::UNDEFINED
-        } else {
-            let g = self.new_obj_proto(Value::NULL, Kind::Plain);
-            for (name, idx) in &re.names {
-                let k = self.key_of_str(Str::from_u16(name));
-                let v = self.heap.obj(arr).elems()[*idx as usize];
-                self.def(g, k, v, A_WEC);
-            }
-            Value::obj(g)
-        };
+        let groups = if re.names.is_empty() { Value::UNDEFINED } else { self.named_groups(re, arr) };
         self.heap.add_prop(arr, atom::GROUPS, A_WEC, groups);
         if re.flags.indices {
             let mut pairs = Vec::with_capacity(n);
@@ -188,21 +178,30 @@ impl Runtime {
                 });
             }
             let ind = self.new_array(pairs);
-            let ig = if re.names.is_empty() {
-                Value::UNDEFINED
-            } else {
-                let g = self.new_obj_proto(Value::NULL, Kind::Plain);
-                for (name, idx) in &re.names {
-                    let k = self.key_of_str(Str::from_u16(name));
-                    let v = self.heap.obj(ind).elems()[*idx as usize];
-                    self.def(g, k, v, A_WEC);
-                }
-                Value::obj(g)
-            };
+            let ig = if re.names.is_empty() { Value::UNDEFINED } else { self.named_groups(re, ind) };
             self.heap.add_prop(ind, atom::GROUPS, A_WEC, ig);
             self.heap.add_prop(arr, atom::INDICES, A_WEC, Value::obj(ind));
         }
         Ok(Value::obj(arr))
+    }
+
+    /// El objeto `groups`: cada nombre con lo que hay en `from` en su grupo. Si el nombre se
+    /// repite, con el del grupo que participa.
+    fn named_groups(&mut self, re: &Regex, from: ObjId) -> Value {
+        let g = self.new_obj_proto(Value::NULL, Kind::Plain);
+        let mut done: Vec<PropKey> = Vec::new();
+        for (name, idx) in &re.names {
+            let k = self.key_of_str(Str::from_u16(name));
+            if done.contains(&k) {
+                continue;
+            }
+            let v = self.heap.obj(from).elems()[*idx as usize];
+            if !v.is_undefined() {
+                done.push(k);
+            }
+            self.def(g, k, v, A_WEC);
+        }
+        Value::obj(g)
     }
 
     /// RegExpExec: usa el `exec` del objeto si lo han sustituido.
