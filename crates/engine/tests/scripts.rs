@@ -6,6 +6,7 @@ mod common;
 use common::*;
 use rsm_engine::host::*;
 use rsm_gfx::Color;
+use std::time::Duration;
 
 const GREEN: Color = Color::rgb(0, 128, 0);
 
@@ -735,12 +736,78 @@ fn runaway_scripts_are_stopped_and_heap_is_bounded() {
     assert!(t.host.console.len() - before <= 300, "{}", t.host.console.len() - before);
 }
 
+/// Varios fotogramas, como un anfitrion que sigue pintando.
+fn frames(t: &mut Test) {
+    for _ in 0..5 {
+        t.tick(50);
+    }
+}
+
+/// Los observadores se ponen al dia con cualquier cambio de geometria, tambien sin estilos
+/// recalculados (quitar o volver a poner un elemento, alargar un texto, desplazar una caja), y
+/// no trabajan en las vueltas en las que no cambia nada.
+#[test]
+fn geometry_changes_that_restyle_nothing_reach_the_observers() {
+    let mut t = Test::scripted();
+    t.page.set_manual_clock(t.now);
+    t.load("<!DOCTYPE html><body style='margin:0'><div id=a style='width:100px;height:100px'></div><p id=p style='white-space:pre;line-height:20px;margin:0'>x</p><div id=box style='height:50px;overflow:scroll'><div style='height:1000px'></div><div id=deep style='height:20px'></div></div>");
+    t.js("var el = id => document.getElementById(id), a = el('a'), p = el('p'), box = el('box');
+         var r = new ResizeObserver(l => l.forEach(e => console.log(e.target.id + ' ' + e.contentRect.height)));
+         var i = new IntersectionObserver(l => l.forEach(e => console.log(e.target.id + (e.isIntersecting ? ' se ve' : ' no se ve'))));
+         r.observe(a); r.observe(p); i.observe(a); i.observe(el('deep')); 0");
+    frames(&mut t);
+    assert_eq!(t.logs(), ["a 100", "p 20", "a se ve", "deep no se ve"]);
+    for (step, seen) in [
+        ("a.remove()", &["a 0", "a no se ve"][..]),
+        ("document.body.appendChild(a)", &["a 100", "a se ve"]),
+        ("p.firstChild.data = 'x\\ny\\nz'", &["p 60"]),
+        ("box.scrollTop = 5000", &["deep se ve"]),
+        ("box.scrollTop = 0", &["deep no se ve"]),
+    ] {
+        let before = t.logs().len();
+        t.js(&format!("{step}; 0"));
+        frames(&mut t);
+        assert_eq!(t.logs()[before..], *seen, "{step}");
+    }
+    let passes = (t.page.layout_passes(), t.page.observer_passes());
+    t.js("var n = 0; (function f() { if (++n < 5) requestAnimationFrame(f); })(); setTimeout(() => {}, 5); 0");
+    frames(&mut t);
+    assert_eq!(t.js("n"), "5");
+    assert_eq!((t.page.layout_passes(), t.page.observer_passes()), passes);
+}
+
+/// Un cambio llegado justo despues de un fotograma, sin rAF ni temporizadores, pide despertar
+/// para los observadores: si no, esperaban a la siguiente actividad de la pagina (una imagen
+/// que no cargaba hasta mover el raton).
+#[test]
+fn a_change_just_after_a_frame_wakes_the_page_for_its_observers() {
+    let mut t = Test::scripted();
+    t.page.set_manual_clock(t.now);
+    t.load("<!DOCTYPE html><body style='margin:0'><div id=spacer style='height:2000px'></div><div id=a style='height:10px'></div>");
+    t.js("var seen = []; new IntersectionObserver(l => seen.push(l[0].isIntersecting)).observe(document.getElementById('a')); 0");
+    frames(&mut t);
+    assert_eq!(t.js("seen.join()"), "false");
+    let soon = Duration::from_millis(100);
+    let idle = t.page.tick(&mut t.host, t.now);
+    assert!(idle.is_none_or(|at| at > t.now + soon), "sin cambios no pide fotogramas");
+    t.js("document.getElementById('spacer').remove(); 0");
+    // En el instante del ultimo fotograma aun no toca otro: pide despertar para cuando toque.
+    let wake = t.page.tick(&mut t.host, t.now).expect("pide despertar");
+    assert!(wake > t.now && wake < t.now + soon);
+    t.now = wake;
+    let next = t.page.tick(&mut t.host, t.now);
+    assert_eq!(t.js("seen.join()"), "false,true");
+    assert!(next.is_none_or(|at| at > t.now + soon), "visto el cambio, deja de pedirlos");
+}
+
 /// Lleva la pagina como el anfitrion: solo llama a `tick` cuando ella lo pide.
 fn run_on_demand(t: &mut Test, rounds: usize) {
+    // Con el reloj manual de la prueba: se salta a cuando la pagina pide volver (como mucho 50 ms
+    // por vuelta) y `t.tick` sigue desde ahi. Mezclarlo con el reloj del sistema hacia retroceder
+    // el de la pagina en cuanto cargar tardaba mas que los plazos de la prueba.
     for _ in 0..rounds {
-        let now = std::time::Instant::now();
-        match t.page.tick(&mut t.host, now) {
-            Some(at) => std::thread::sleep(at.saturating_duration_since(now).min(std::time::Duration::from_millis(50))),
+        match t.page.tick(&mut t.host, t.now) {
+            Some(at) => t.now = at.clamp(t.now, t.now + Duration::from_millis(50)),
             None => return,
         }
     }
@@ -761,6 +828,19 @@ fn idle_callbacks_and_new_observations_wake_the_page() {
     t.js("ver()");
     run_on_demand(&mut t, 20);
     assert_eq!(&t.logs()[2..], ["ve atrue,bfalse", "ve atrue,bfalse"]);
+}
+
+#[test]
+fn an_idle_callback_timeout_runs_while_messages_never_stop() {
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><body>x");
+    run_on_demand(&mut t, 20);
+    t.js("const c = new MessageChannel(); c.port2.onmessage = () => c.port1.postMessage(0); c.port1.postMessage(0); requestIdleCallback(() => console.log('sin plazo')); requestIdleCallback(d => console.log('plazo ' + d.didTimeout), { timeout: 50 }); 0");
+    // Nunca hay reposo: el que no tiene plazo espera; el otro corre al vencer el suyo.
+    for _ in 0..8 {
+        t.tick(20);
+    }
+    assert_eq!(t.logs(), ["plazo true"]);
 }
 
 #[test]
@@ -877,8 +957,7 @@ fn svg_properties_from_insert_rule_apply() {
         const k = new CSSStyleSheet(); k.replaceSync('#r{fill:rgb(0, 128, 0)}'); document.adoptedStyleSheets = [k];
         console.log(v.cssRules[0].cssText + ' | ' + k.cssRules[0].cssText);</script>",
     );
-    // (Chrome escribe `currentcolor`; aqui el valor se guarda tal cual, sin normalizar.)
-    assert_eq!(t.logs(), ["#s { fill: currentColor; color: rgb(145, 71, 255); } | #r { fill: rgb(0, 128, 0); }"]);
+    assert_eq!(t.logs(), ["#s { fill: currentcolor; color: rgb(145, 71, 255); } | #r { fill: rgb(0, 128, 0); }"]);
     let fill = |t: &mut Test, id: &str| t.js(&format!("getComputedStyle(document.getElementById('{id}')).fill"));
     assert_eq!(fill(&mut t, "s"), "rgb(145, 71, 255)");
     assert_eq!(fill(&mut t, "r"), "rgb(0, 128, 0)");
@@ -1000,7 +1079,7 @@ fn svg_paint_properties_through_the_cssom() {
     t.load("<!DOCTYPE html><body style='margin:0'><style>.b{fill:blue}</style><svg width=300 height=100><rect id=a width=80 height=80 /><rect id=b class=b x=100 width=80 height=80 /><rect id=c x=200 width=80 height=80 style='opacity:1' /></svg>");
     t.js("const a = document.getElementById('a'), c = document.getElementById('c'); a.style.fill = 'red'; c.style.setProperty('stroke', 'lime'); c.style.strokeWidth = '4px'; c.setAttribute('style', c.getAttribute('style') + ';fill:#008000'); c.style.opacity = '0.5'; 0");
     let r = t.js("const g = id => getComputedStyle(document.getElementById(id)); [g('a').fill, g('b').fill, g('c').fill, g('c').stroke, g('c').strokeWidth, g('a').stroke, a.style.fill, a.style.cssText, c.style.getPropertyValue('fill'), c.style.length].join(' | ')");
-    assert_eq!(r, "rgb(255, 0, 0) | rgb(0, 0, 255) | rgb(0, 128, 0) | rgb(0, 255, 0) | 4px | none | red | fill: red; | #008000 | 4");
+    assert_eq!(r, "rgb(255, 0, 0) | rgb(0, 0, 255) | rgb(0, 128, 0) | rgb(0, 255, 0) | 4px | none | red | fill: red; | rgb(0, 128, 0) | 4");
     let px = raster(&t.paint(), W, H);
     assert_eq!((pixel(&px, W, 40, 40), pixel(&px, W, 140, 40)), ((255, 0, 0), (0, 0, 255)), "el relleno puesto por script se pinta");
     t.js("a.style.removeProperty('fill'); 0");
@@ -2004,4 +2083,36 @@ fn inner_text_follows_the_rendering() {
     // Lo que no se pinta, y lo que esta fuera del documento, da su `textContent`.
     assert_eq!(t.js("none.innerText + '|' + none.lastChild.innerText"), "x y|y");
     assert_eq!(t.js("let d = document.createElement('div'); d.innerHTML = 'a <p>b</p>'; d.innerText"), "a b");
+}
+
+/// La raiz implicita de `IntersectionObserver` es el viewport sin sus barras, como
+/// `clientWidth`, tambien para los porcentajes de `rootMargin`; en un marco sin barras, entero.
+#[test]
+fn the_implicit_intersection_root_is_the_viewport_without_its_scrollbars() {
+    for (no_scrollbars, height) in [(false, 3000), (false, 10), (true, 3000)] {
+        let mut t = Test::scripted();
+        t.page.set_frame(FrameOptions { depth: 1, origin: "https://padre.test".into(), no_scrollbars, ..Default::default() });
+        t.load(&format!("<!DOCTYPE html><body style='margin:0'><div id=a style='height:{height}px'></div>"));
+        t.js("var seen = []; for (const m of ['0px', '10px 10px 10px 10%']) new IntersectionObserver(e => seen.push(e[0].rootBounds), { rootMargin: m }).observe(document.getElementById('a')); 0");
+        run_on_demand(&mut t, 20);
+        let got = t.js("const w = document.documentElement.clientWidth, h = document.documentElement.clientHeight; JSON.stringify([seen[0].width - w, seen[0].height - h, seen[1].width - (w + w / 10 + 10), seen[1].height - (h + 20), innerWidth - w])");
+        let bar = if height > 1000 && !no_scrollbars { 15 } else { 0 };
+        assert_eq!(got, format!("[0,0,0,0,{bar}]"), "scrolling=no {no_scrollbars}, alto {height}");
+    }
+}
+
+/// `scrollbar-width` de la raiz es el de la barra del viewport: sin barra, `clientWidth` no
+/// resta nada, tambien al cambiarlo desde un script.
+#[test]
+fn the_root_scrollbar_width_applies_to_the_viewport() {
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><style>html { scrollbar-width: none }</style><body style='margin:0'><div style='height:2000px'></div>");
+    let width = "var d = document.documentElement; [innerWidth - d.clientWidth, document.body.getBoundingClientRect().width - innerWidth].join(' ')";
+    assert_eq!(t.js(width), "0 0");
+    assert_eq!(
+        t.js("d.style.scrollbarWidth = 'auto'; [innerWidth - d.clientWidth, document.body.getBoundingClientRect().width - innerWidth].join(' ')"),
+        "15 -15"
+    );
+    assert_eq!(t.js("d.style.scrollbarWidth = 'thin'; String(innerWidth - d.clientWidth)"), "11");
+    assert_eq!(t.js("d.style.scrollbarWidth = ''; String(innerWidth - d.clientWidth)"), "0");
 }

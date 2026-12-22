@@ -170,10 +170,10 @@ pub(crate) fn register_all(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<Classes> {
     crate::collections::register(cx, rt, &mut reg)?;
     crate::mutation::register(cx, rt, &mut reg)?;
     crate::range::register(cx, rt, &mut reg)?;
-    crate::traversal::register(cx, rt, &mut reg)?;
+    (crate::areas::areas().traversal_register)(cx, rt, &mut reg)?;
     crate::geometry::register(cx, rt, &mut reg)?;
     (crate::areas::areas().cssom_register)(cx, rt, &mut reg)?;
-    crate::markup::register(cx, rt, &mut reg)?;
+    (crate::areas::areas().markup_register)(cx, rt, &mut reg)?;
     crate::eventloop::register(cx, rt, &mut reg)?;
     crate::observers::register(cx, rt, &mut reg)?;
     crate::data::register(cx, rt, &mut reg)?;
@@ -186,7 +186,8 @@ pub(crate) fn register_all(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<Classes> {
     crate::custom::register(cx, rt, &mut reg)?;
     crate::shadow::register(cx, rt, &mut reg)?;
     crate::extras::register(cx, rt, &mut reg)?;
-    crate::frames::register(cx, rt, &mut reg)?;
+    crate::frames::register(cx, rt)?;
+    crate::origin_api::register(cx, rt, &mut reg)?;
     crate::animation::register(cx, rt, &mut reg)?;
     crate::window_api::finish_realm(cx, rt)?;
     Ok(Classes { keeper, by_name: reg.by_name, tags })

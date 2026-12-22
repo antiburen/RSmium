@@ -2,7 +2,8 @@
 //!
 //! No incluye nada de WPT: lee una copia local de la ruta de la variable de
 //! entorno `RSM_WPT_DIR` (la raiz con `resources/`, `dom/`, `domparsing/`...).
-//! Sin la variable, la prueba no hace nada. Directorios a medir: `RSM_WPT_DIRS`
+//! Sin la variable, la prueba no hace nada. `RSM_WPT_INFORME=<archivo>` anade una linea por
+//! subprueba (archivo, estado y nombre), para comparar dos medidas. Directorios a medir: `RSM_WPT_DIRS`
 //! (separados por comas; por defecto `dom,domparsing,html/dom`).
 #![forbid(unsafe_code)]
 
@@ -10,6 +11,7 @@ mod common;
 use common::*;
 use rsm_webapi::*;
 use std::collections::BTreeMap;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
@@ -159,6 +161,16 @@ fn serve_idb(w: &mut Window, sh: &Shared, b: &mut rsm_idb::Backend, streams: &mu
     any
 }
 
+/// Portapapeles: el falso en memoria de las pruebas. Devuelve si habia respuestas pendientes.
+fn serve_clipboard(w: &mut Window, sh: &Shared) -> bool {
+    let replies = std::mem::take(&mut *sh.clipboard_replies.borrow_mut());
+    let any = !replies.is_empty();
+    for (id, outcome) in replies {
+        w.clipboard_reply(id, outcome);
+    }
+    any
+}
+
 /// Ejecuta un archivo de prueba: (subpruebas superadas, totales, estado del arnes).
 fn run_file(root: &Path, path: &Path) -> (usize, usize, String) {
     let rel = path.strip_prefix(root).unwrap_or(path).to_string_lossy().replace('\\', "/");
@@ -210,7 +222,7 @@ fn run_file(root: &Path, path: &Path) -> (usize, usize, String) {
         serve(&mut w, &shared, root, &mut served);
         w.run_tasks(1000);
         let ops = std::mem::take(&mut *shared.coord.borrow_mut());
-        if serve_idb(&mut w, &shared, &mut idb, &mut streams) | coord.serve(&mut w, ops) {
+        if serve_idb(&mut w, &shared, &mut idb, &mut streams) | coord.serve(&mut w, ops) | serve_clipboard(&mut w, &shared) {
             w.run_tasks(1000);
             if start.elapsed() < Duration::from_secs(20) {
                 continue;
@@ -251,6 +263,11 @@ fn run_file(root: &Path, path: &Path) -> (usize, usize, String) {
     }
     if r.is_empty() {
         return (0, 0, "sin resultados".into());
+    }
+    if let Ok(path) = std::env::var("RSM_WPT_INFORME") {
+        let all = w.eval(r"__wpt.map(t => t[1] + '\t' + String(t[0]).replace(/[\t\r\n]/g, ' ')).join('\n')", "wpt").unwrap_or_default();
+        let lines: String = all.lines().map(|l| format!("{rel}\t{l}\n")).collect();
+        let _ = std::fs::OpenOptions::new().create(true).append(true).open(path).and_then(|mut f| f.write_all(lines.as_bytes()));
     }
     let mut parts = r.splitn(4, '|');
     let passed = parts.next().and_then(|x| x.parse().ok()).unwrap_or(0);

@@ -75,6 +75,7 @@ sections! {
     table 48 include_str!("cases/table.txt"), include_str!("cases/table.expected");
     grid 53 include_str!("cases/grid.txt"), include_str!("cases/grid.expected");
     multicol 5 include_str!("cases/multicol.txt"), include_str!("cases/multicol.expected");
+    wrap 15 include_str!("cases/wrap.txt"), include_str!("cases/wrap.expected");
     // Combinaciones generadas al azar con semilla fija.
     random 693 include_str!("cases/random.txt"), include_str!("cases/random.expected");
 }

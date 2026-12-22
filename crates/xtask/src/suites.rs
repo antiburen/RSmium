@@ -52,6 +52,14 @@ pub const SUITES: &[Suite] = &[
         leer: leer_wpt,
     },
     Suite {
+        nombre: "wpt-browser",
+        variable: "RSM_WPT_DIR",
+        descripcion: "web-platform-tests en los procesos del navegador, con los marcos cargados de verdad, por carpeta: subpruebas superadas en los archivos que terminan",
+        argumentos: &["test", "--locked", "-q", "-p", "rsmium", "--test", "wpt", "--", "web_platform_tests", "--exact", "--nocapture"],
+        carpetas_wpt: true,
+        leer: leer_wpt,
+    },
+    Suite {
         nombre: "html5lib",
         variable: "RSM_HTML5LIB_DIR",
         descripcion: "html5lib-tests: `tokenizador` y `arbol`",

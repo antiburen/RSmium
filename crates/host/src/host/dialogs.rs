@@ -26,7 +26,7 @@ impl Processes {
     }
 
     /// Los renderers que esperan al usuario: no contestan a los `Ping` y no estan colgados.
-    pub(super) fn hosts_in_dialog(&self) -> Vec<u32> {
+    pub(crate) fn hosts_in_dialog(&self) -> Vec<u32> {
         self.pages.values().filter(|p| p.dialog.is_some()).map(|p| p.host).collect()
     }
 

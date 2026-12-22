@@ -109,6 +109,81 @@ fn interceptores() {
     assert!(!data.borrow().contains_key("x"));
 }
 
+/// Coleccion de prueba: tiene `dato` elementos (el numero de su dato opaco) y un nombre,
+/// `propio`, que solo aparece si el dato es impar.
+fn coleccion(rt: &mut Runtime, name: &str, first: bool, asked: Rc<RefCell<Vec<String>>>) -> rsm_js::ClassId {
+    let b = ClassBuilder::new(name)
+        .named_getter(move |rt, d, k| {
+            asked.borrow_mut().push(k.to_string());
+            let found = matches!(k, "length" | "item" | "toString") || (k == "propio" && d % 2 == 1);
+            found.then(|| rt.string(&format!("nombre:{k}:{d}")).map_err(Value::from)).transpose()
+        })
+        .indexed_getter(|_, d, i| Ok((u64::from(i) < d).then(|| Value::from(i * 10))))
+        .getter("length", |rt, call| Ok(Value::from(rt.host_data(call.this).map_or(0, |x| x.1 as u32))))
+        .method("item", 1, |_, _| Ok(Value::from(7u32)));
+    rt.register_class(if first { b.named_properties_first() } else { b })
+}
+
+#[test]
+fn nombres_del_anfitrion_y_prototipo() {
+    let mut rt = runtime();
+    let asked: Rc<RefCell<Vec<String>>> = Rc::default();
+    let normal = coleccion(&mut rt, "Coleccion", false, asked.clone());
+    let delante = coleccion(&mut rt, "Formulario", true, asked.clone());
+    let global = rt.global_object();
+    for (name, class, data) in [("a", normal, 2), ("b", normal, 3), ("f", delante, 2)] {
+        let o = rt.new_host_object(class, data);
+        rt.set_property(global, name, o).unwrap();
+    }
+    // Lo heredado tapa al nombre, que ni se pregunta; repetido, para pasar por los caches.
+    let src = "var r; for (let i = 0; i < 50; i++) r = [a.length, b.length, a.item(), typeof a.toString, 'length' in a].join(); r";
+    assert_eq!(ev_in(&mut rt, src), "2,3,7,function,true");
+    assert!(asked.borrow().is_empty(), "{:?}", asked.borrow());
+    assert_eq!(ev_in(&mut rt, "Object.getOwnPropertyDescriptor(a, 'length') + ',' + a.hasOwnProperty('item')"), "undefined,false");
+    // Lo que no se hereda se sigue preguntando cada vez, con objetos de la misma forma.
+    let src = "var r; for (let i = 0; i < 50; i++) r = [a, b, a, b].map(o => o.propio).join(); r";
+    assert_eq!(ev_in(&mut rt, src), ",nombre:propio:3,,nombre:propio:3");
+    // Una propiedad nueva en el prototipo pasa a taparlo, y al borrarla vuelve.
+    let src = "var P = Object.getPrototypeOf(a), leer = o => o.propio, r = [];
+        for (let i = 0; i < 50; i++) leer(b);
+        P.propio = 'proto'; for (let i = 0; i < 50; i++) r[0] = leer(b) + leer(a);
+        delete P.propio; r[1] = leer(b) + leer(a); r.join()";
+    assert_eq!(ev_in(&mut rt, src), "protoproto,nombre:propio:3undefined");
+    // Con los nombres por delante manda el getter, aunque lo mismo ya se haya leido heredado
+    // en otro objeto con ese prototipo.
+    assert_eq!(ev_in(&mut rt, "var r; for (let i = 0; i < 50; i++) r = [f.length, f.item, f.propio].join(); r"), "nombre:length:2,nombre:item:2,");
+    let src = "Object.setPrototypeOf(f, P); var leer = o => o.length, r; for (let i = 0; i < 50; i++) r = leer(a) + ',' + leer(f) + ',' + leer(a); r";
+    assert_eq!(ev_in(&mut rt, src), "2,nombre:length:2,2");
+    // Un proxy en la cadena no ejecuta sus trampas al mirar si el nombre se hereda.
+    let src = "var vistas = []; Object.setPrototypeOf(b, new Proxy({}, { getOwnPropertyDescriptor(t, k) { vistas.push(k) } })); b.propio + '|' + vistas.join()";
+    assert_eq!(ev_in(&mut rt, src), "nombre:propio:3|");
+}
+
+#[test]
+fn iteracion_de_colecciones_del_anfitrion() {
+    let mut rt = runtime();
+    let class = coleccion(&mut rt, "Coleccion", false, Rc::default());
+    let global = rt.global_object();
+    let o = rt.new_host_object(class, 3);
+    rt.set_property(global, "c", o).unwrap();
+    assert_eq!(ev_in(&mut rt, "Coleccion.prototype[Symbol.iterator] = Array.prototype[Symbol.iterator]"), "function values() { [native code] }");
+    assert_eq!(ev_in(&mut rt, "var r = []; for (const x of c) r.push(x); r.join() + '|' + Array.from(c) + '|' + [...c]"), "0,10,20|0,10,20|0,10,20");
+    let src = "var it = Array.prototype.entries.call(c), r = []; for (const [i, x] of it) r.push(i + ':' + x); r.join() + '|' + it.next().done";
+    assert_eq!(ev_in(&mut rt, src), "0:0,1:10,2:20|true");
+    // La longitud se relee en cada paso.
+    let src = "var n = 3, o = { get length() { return n }, 0: 'a', 1: 'b', 2: 'c', [Symbol.iterator]: Array.prototype.values };
+        var r = []; for (const x of o) { r.push(x); n = 2 } r.join()";
+    assert_eq!(ev_in(&mut rt, src), "a,b");
+    // Lo que lanza un paso llega al que itera, y la pila nombra el `next` que no se llamo.
+    let src = "var o = { get length() { throw new Error('largo') }, [Symbol.iterator]: Array.prototype.values };
+        try { Array.from(o) } catch (e) { e.message + ':' + /at .*next/.test(e.stack) }";
+    assert_eq!(ev_in(&mut rt, src), "largo:true");
+    // Un `next` sustituido se sigue llamando.
+    let src = "var P = Object.getPrototypeOf([][Symbol.iterator]()), next = P.next, k = 0;
+        P.next = function () { k++; return next.call(this) }; var r = Array.from(c).join(); P.next = next; r + '|' + k";
+    assert_eq!(ev_in(&mut rt, src), "0,10,20|4");
+}
+
 #[test]
 fn errores_con_posicion() {
     let mut rt = runtime();
@@ -527,7 +602,7 @@ fn funciones_aplazadas_ligeras() {
     assert_eq!(b.0 - a.0, n);
     // Sin el texto fuente ni su tabla de lineas.
     let each = (b.1 - a.1 - src.len() - 4 * n) / n;
-    assert!(each < 270, "{each}");
+    assert!(each < 160, "{each}");
     ev_in(&mut rt, "globalThis.r = [f7(1), f499(2)]");
     rt.collect_garbage();
     assert_eq!(ev_in(&mut rt, "const s = r.map(([g, t]) => g() + t[0] + t.raw[0]).join(); s + (f7(0)[1] === r[0][1])"), "8p7p7,501p499p499true");
@@ -563,4 +638,31 @@ fn allow_shared_range_reads_only_what_it_is_asked() {
     assert_eq!(range(&rt, shared, 100, 32).map(|b| (b.len(), b[0])), Some((32, 9)));
     assert_eq!(rsm_shmem::copied_bytes() - before, 32);
     assert_eq!(range(&rt, shared, 1 << 30, 4), Some(vec![]));
+}
+
+/// Aplazar no se nota: `name`, `length`, `toString` y la pila son los mismos que al compilar al
+/// cargar, tambien en funciones cortas.
+#[test]
+fn aplazar_no_se_nota() {
+    let body = "function lanza(a, b = 2) { const o = null; return o.campo_que_no_existe + a + b }\n\
+        var flecha = (x, ...r) => { return lanza(x) + r.length /* relleno para pasar del minimo */ };\n\
+        var obj = { metodo(a) { return flecha(a, 1) + 'una cadena larga para que el metodo se aplace' },\n\
+          get g() { return obj.metodo(this) + 'otra cadena larga para aplazar tambien el accesor' } };\n\
+        async function asinc(x) { await x; return obj.g + 'cadena larga de relleno de la asincrona' }\n\
+        function* gen(x) { yield x; return obj.g + 'cadena larga de relleno para el generador' }\n";
+    let probe = "JSON.stringify([lanza, flecha, obj.metodo, asinc, gen].map(f => [f.name, f.length, String(f)]))\
+        + (() => { try { obj.g } catch (e) { return e.stack } })()";
+    let run = |src: &str| {
+        let mut rt = Runtime::new(Limits::default());
+        let before = rt.heap_stats().code.1;
+        ev_in(&mut rt, src);
+        rt.collect_garbage();
+        let bytes = rt.heap_stats().code.1 - before - src.len();
+        (ev_in(&mut rt, probe), bytes)
+    };
+    // Solo los fuentes grandes aplazan.
+    let (eager, lazy) = (run(body), run(&format!("{body}//{}", "x".repeat(5000))));
+    assert!(eager.0.contains("at lanza"), "{}", eager.0);
+    assert_eq!(eager.0, lazy.0);
+    assert!(lazy.1 < eager.1, "{} {}", lazy.1, eager.1);
 }

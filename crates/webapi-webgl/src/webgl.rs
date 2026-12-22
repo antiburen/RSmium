@@ -196,11 +196,18 @@ impl GlCtx {
     }
     /// Entrega lo pendiente. Falso si el contexto se perdio.
     fn send(&mut self) -> bool {
+        self.hand_over(false)
+    }
+    /// Como [`Self::send`] sin esperar a saber como fue (`flush`, `fenceSync`).
+    fn post(&mut self) -> bool {
+        self.hand_over(true)
+    }
+    fn hand_over(&mut self, no_wait: bool) -> bool {
         if self.pending.is_empty() || self.lost {
             return !self.lost;
         }
         let data = std::mem::take(&mut self.pending);
-        let ok = self.backend.as_mut().is_some_and(|b| b.submit(&data));
+        let ok = self.backend.as_mut().is_some_and(|b| if no_wait { b.post(&data) } else { b.submit(&data) });
         if !ok {
             self.lost = true;
         }
@@ -1462,6 +1469,9 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
         let p = if k == GlKind::VertexArray { reg.get("WebGLObject") } else { base };
         Cls::new(cx, k.class()).parent(p).obj(rt, reg);
     }
+    // La extension tiene sus objetos, pero su interfaz no se ve en el global (como en Chrome).
+    let g = rt.global_object();
+    rt.delete_property(g, "WebGLVertexArrayObjectOES").map_err(|e| cx.jerr(e))?;
     Cls::new(cx, "WebGLUniformLocation").obj(rt, reg);
     Cls::new(cx, "WebGLActiveInfo")
         .getter("name", |cx, rt, call| match info_of(cx, rt, call.this) {
@@ -1535,7 +1545,6 @@ const GLOBALS: &[&str] = &[
     "WebGLActiveInfo",
     "WebGLShaderPrecisionFormat",
     "WebGLContextEvent",
-    "WebGLVertexArrayObjectOES",
     "WebGL2RenderingContext",
     "WebGLQuery",
     "WebGLSampler",

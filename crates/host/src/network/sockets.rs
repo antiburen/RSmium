@@ -114,8 +114,8 @@ fn lock(s: &Mutex<State>) -> std::sync::MutexGuard<'_, State> {
 }
 
 fn notify(chan: &AsyncChannel, m: ToRenderer) -> bool {
-    let mut deadline = None;
-    broker::send(chan, &m, &mut deadline)
+    let mut patience = None;
+    broker::send(chan, &m, &mut patience)
 }
 
 /// Fallo antes de abrir: `WsFailed` y `WsClosed` (1006).

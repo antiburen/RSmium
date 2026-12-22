@@ -82,31 +82,37 @@ impl StorageOut {
         self.q.is_empty()
     }
 
-    /// Da trozos al canal mientras caben.
-    pub fn pump(&mut self, chan: &AsyncChannel) {
-        while let Some(r) = self.q.front_mut() {
-            if chan.queued_bytes() >= CHANNEL_SHARE {
-                return;
-            }
-            let end = r.data.len().min(r.at + r.chunk());
-            match chan.send(r.message(end).encode()) {
-                Ok(()) => r.at = end,
-                // El mismo trozo, cuando se vacie.
-                Err(IpcError::QueueFull) => return,
-                // Canal roto: el renderer se va a dar por perdido y no queda a quien escribir.
-                Err(_) => {
-                    self.q.clear();
-                    self.idb = 0;
-                    return;
-                }
-            }
-            if r.at == r.data.len() {
-                if matches!(r.kind, Kind::Idb) {
-                    self.idb -= r.data.len();
-                }
-                self.q.pop_front();
+    /// Da al canal un trozo, si cabe.
+    pub fn pump_one(&mut self, chan: &AsyncChannel) -> bool {
+        let Some(r) = self.q.front_mut() else { return false };
+        if chan.queued_bytes() >= CHANNEL_SHARE {
+            return false;
+        }
+        let end = r.data.len().min(r.at + r.chunk());
+        match chan.send(r.message(end).encode()) {
+            Ok(()) => r.at = end,
+            // El mismo trozo, cuando se vacie.
+            Err(IpcError::QueueFull) => return false,
+            // Canal roto: el renderer se va a dar por perdido y no queda a quien escribir.
+            Err(_) => {
+                self.q.clear();
+                self.idb = 0;
+                return false;
             }
         }
+        if r.at == r.data.len() {
+            if matches!(r.kind, Kind::Idb) {
+                self.idb -= r.data.len();
+            }
+            self.q.pop_front();
+        }
+        true
+    }
+
+    /// Da trozos al canal mientras caben.
+    #[cfg(test)]
+    pub fn pump(&mut self, chan: &AsyncChannel) {
+        while self.pump_one(chan) {}
     }
 
     /// Los clientes que cumplen `pred` ya no existen: lo suyo se descarta.

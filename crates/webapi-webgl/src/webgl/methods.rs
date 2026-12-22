@@ -345,7 +345,7 @@ pub(super) fn context_class(cx: &Rc<Cx>, name: &str) -> Cls {
         })
         .method("flush", 0, |cx, rt, call| {
             let d = this(cx, rt, call)?;
-            let lost_now = with(cx, d, |g| !g.lost && !g.send()).unwrap_or(false);
+            let lost_now = with(cx, d, |g| !g.lost && !g.post()).unwrap_or(false);
             if lost_now {
                 lose(cx, rt, d, false);
             }

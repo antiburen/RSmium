@@ -1,6 +1,7 @@
 //! Mensajes en ambos sentidos, con codificacion versionada y validacion semantica.
 
 use crate::autofill::{AutofillField, FieldRole, SubmittedForm};
+use crate::credentials::{CredentialsEvent, CredentialsOp};
 use crate::types::*;
 use crate::wire::{Bytes, DecodeError, Reader, Wire, Writer};
 use crate::wire_enum;
@@ -22,6 +23,7 @@ wire_enum! {
     // rango 300..=399: WebGL
     // rango 400..=499: Cache Storage (400..=409) y coordinacion entre pestanas, BroadcastChannel y
     // Web Locks (410..=419)
+    // rango 500..=599: claves de acceso (WebAuthn)
     /// Del navegador al renderer.
     pub enum ToRenderer {
         /// Primer mensaje tras `Hello`. `font_index` es el indice de caras de `rsm_text::db::encode_index`.
@@ -43,15 +45,22 @@ wire_enum! {
         /// La peticion `request` no siguio una redireccion porque la CSP (`connect-src`) no deja
         /// conectar con su destino. `blocked`: solo el origen de ese destino. Le sigue su `NetEnd`.
         NetBlocked = 35 { page: PageId, request: RequestId, blocked: String },
-        Input = 12 { page: PageId, event: InputEvent },
+        /// `doc` es el documento que el usuario veia: si el renderer ya tiene otro, lo que haria algo en
+        /// el se descarta ([`InputEvent::acts_on_document`]).
+        Input = 12 { page: PageId, doc: DocumentId, event: InputEvent },
         Resize = 13 { page: PageId, width: u32, height: u32, scale: f32 },
         Visibility = 14 { page: PageId, visible: bool },
         Find = 15 { page: PageId, find_id: u32, text: String, forward: bool, match_case: bool, find_next: bool },
         StopFind = 16 { page: PageId, action: StopFindAction },
         Zoom = 17 { page: PageId, factor: f32 },
         Stop = 18 { page: PageId },
-        /// `text`: contenido del portapapeles para `Paste`.
-        Edit = 19 { page: PageId, command: EditCommand, command_id: u32, text: Option<String> },
+        /// `data`: contenido del portapapeles para `Paste` (vacio en las demas ordenes).
+        Edit = 19 { page: PageId, command: EditCommand, command_id: u32, data: ClipboardData },
+        /// Trozo de los pixeles de la imagen que acompana al siguiente `Edit` o `ClipboardReply`.
+        ClipboardPixels = 420 { page: PageId, data: Bytes },
+        /// Respuesta a `ClipboardRead`, o a un `ClipboardWrite` con `request`. `doc` y `request` son
+        /// los de la peticion; `data`, lo leido.
+        ClipboardReply = 421 { page: PageId, doc: DocumentId, request: u32, status: ClipboardStatus, data: ClipboardData },
         /// Respuesta a `FontRequest`: `(handle, longitud)` de una seccion compartida de solo
         /// lectura con el archivo, valida en el renderer; `None` si no existe.
         FontData = 20 { file: u32, shared: Option<(u64, u64)> },
@@ -80,8 +89,14 @@ wire_enum! {
             /// Tiempos de la peticion del documento (Navigation Timing), contados desde
             /// `time_origin_ms`; opacos (todo a 0) si no hubo red o no se pueden saber.
             navigation: ResourceTiming,
+            /// Como se llego al documento: 0 una navegacion, 1 una recarga, 2 por el historial.
+            navigation_kind: u32,
+            /// Redirecciones de su peticion (0 si alguna fue a otro origen).
+            redirects: u32,
             /// Lo que el usuario ya decidio sobre las notificaciones del origen del documento.
             notifications: Option<bool>,
+            /// Lo ya decidido sobre leer el portapapeles en el sitio de la pestana.
+            clipboard_read: Option<bool>,
             /// `crossOriginIsolated` del documento (lo decide el navegador).
             cross_origin_isolated: bool,
             /// Funciones que la politica de permisos le concede (`frame_features`).
@@ -128,10 +143,21 @@ wire_enum! {
         /// `postMessage` de otra ventana. `origin` lo pone el navegador: es el del documento
         /// que lo envio de verdad.
         FrameMessage = 62 { page: PageId, doc: DocumentId, source: WindowRef, origin: String, data: Bytes, ports: Vec<(u64, u64)> },
+        /// Lo que el documento tiene que saber de su ventana y de las que conoce.
+        WindowState = 68 { page: PageId, doc: DocumentId, state: WindowState },
         /// Mensaje para el puerto `port` de este documento, enviado desde otra ventana.
         PortMessage = 63 { page: PageId, doc: DocumentId, port: u64, data: Bytes, ports: Vec<(u64, u64)> },
         /// El documento que contiene a este marco dejo de mostrarlo (o volvio a hacerlo).
         FrameRendered = 64 { page: PageId, rendered: bool },
+        /// Los marcos de las ventanas ajenas que el documento puede tocar: los nombres, en orden,
+        /// de los de la ventana superior, de los de su padre (entre los que el ocupa
+        /// `self_index`) y de los de cada marco suyo, por la clave de su elemento.
+        FrameTree = 67 {
+            page: PageId, doc: DocumentId, self_index: u32, top: Vec<String>, parent: Vec<String>, children: Vec<(u32, Vec<String>)>,
+            /// Ventanas cuyo documento es del mismo origen que el de este: la superior, la que lo
+            /// contiene y los marcos suyos (por clave).
+            same_top: bool, same_parent: bool, same_children: Vec<u32>,
+        },
         /// Trozo de la corriente de respuestas de IndexedDB para el documento (`ctx` 0) o uno
         /// de sus workers.
         /// Respuesta del contexto WebGL `ctx` (formato de `rsm_webgl::gl::remote`); `ctx` 0 dice si
@@ -150,6 +176,8 @@ wire_enum! {
         Broadcast = 410 { page: PageId, doc: DocumentId, ctx: u32, channels: Vec<u32>, data: Bytes },
         /// Novedad de una peticion de Web Locks del documento o de uno de sus workers.
         Locks = 411 { page: PageId, doc: DocumentId, ctx: u32, event: LockEvent },
+        /// Respuesta a una peticion de `navigator.credentials` del documento.
+        Credentials = 500 { page: PageId, doc: DocumentId, event: CredentialsEvent },
         /// Fin y tamanos del cuerpo del documento (Navigation Timing), antes de `DocumentEnd`.
         DocumentTiming = 412 { page: PageId, doc: DocumentId, body: BodyTiming },
         /// WebSocket `socket` de este documento: el apreton de manos termino. Estos mensajes
@@ -181,12 +209,14 @@ wire_enum! {
     // rango 300..=399: WebGL
     // rango 400..=499: Cache Storage (400..=409) y coordinacion entre pestanas, BroadcastChannel y
     // Web Locks (410..=419)
+    // rango 500..=599: claves de acceso (WebAuthn)
     /// Del renderer al navegador. Todo se valida como hostil.
     pub enum ToBrowser {
         Hello = 1 { version: u16 },
         Pong = 2 { seq: u32 },
         /// Fotograma listo en `buffer`; `damage` vacio = todo.
-        FrameReady = 3 { page: PageId, surface: u32, buffer: u8, seq: u32, damage: Vec<Rect> },
+        /// `doc` es el documento pintado.
+        FrameReady = 3 { page: PageId, doc: DocumentId, surface: u32, buffer: u8, seq: u32, damage: Vec<Rect> },
         TitleChanged = 4 { page: PageId, doc: DocumentId, title: String },
         /// Icono RGBA no premultiplicado.
         FaviconChanged = 5 { page: PageId, doc: DocumentId, width: u32, height: u32, rgba: Bytes },
@@ -195,6 +225,8 @@ wire_enum! {
         Navigate = 8 {
             page: PageId, doc: DocumentId, url: String, method: String, body: Option<Bytes>,
             content_type: Option<String>, disposition: Disposition, user_gesture: bool, replace: bool,
+            /// La del documento o la del enlace o formulario que la pide, para `Referer`.
+            referrer_policy: ReferrerPolicy,
             /// Envio de un formulario (lo rige `form-action`). Un renderer comprometido puede
             /// callarlo: es una segunda barrera; la primera la pone el renderer.
             form: bool,
@@ -225,8 +257,16 @@ wire_enum! {
         },
         CancelFetch = 19 { page: PageId, request: RequestId },
         FontRequest = 20 { file: u32 },
-        /// Solo se acepta como respuesta a un `Edit` de copiar o cortar con el mismo `command_id`.
-        ClipboardWrite = 21 { page: PageId, command_id: u32, text: String },
+        /// Escribir en el portapapeles. Con `command_id` distinto de 0, la respuesta a un `Edit` de
+        /// copiar o cortar (solo se acepta la de ese). Sin el, lo pide un script y hace falta una
+        /// pulsacion reciente del usuario: con `request` distinto de 0 es `navigator.clipboard` (se
+        /// contesta con `ClipboardReply`); con 0, `execCommand` o un evento `copy`.
+        ClipboardWrite = 21 { page: PageId, doc: DocumentId, command_id: u32, request: u32, data: ClipboardData },
+        /// Trozo de los pixeles de la imagen del siguiente `ClipboardWrite`.
+        ClipboardPixels = 420 { page: PageId, data: Bytes },
+        /// `navigator.clipboard.read` (`image`) y `readText`. El navegador decide, pregunta al usuario
+        /// si hace falta y contesta con `ClipboardReply`.
+        ClipboardRead = 421 { page: PageId, doc: DocumentId, request: u32, image: bool },
         SameDocumentNavigation = 22 { page: PageId, doc: DocumentId, url: String, replace: bool },
         TextInputState = 23 { page: PageId, editable: bool, caret: Rect },
         /// `history.go(delta)`.
@@ -271,11 +311,16 @@ wire_enum! {
         NavigateFrame = 64 {
             page: PageId, doc: DocumentId, window: Option<WindowRef>, name: String, url: String, method: String,
             body: Option<Bytes>, content_type: Option<String>, user_gesture: bool, replace: bool, form: bool,
+            /// La ventana nueva que abra tiene `opener`.
+            opener: bool,
+            referrer_policy: ReferrerPolicy,
         },
         /// Mensaje para un puerto que este documento entrego a otra ventana (o cuyo par recibio).
         PortMessage = 65 { page: PageId, doc: DocumentId, port: u64, data: Bytes, ports: Vec<(u64, u64)> },
         /// Nadie queda en este documento al otro lado del puerto `port`.
         PortClose = 66 { page: PageId, doc: DocumentId, port: u64 },
+        /// `window.open`, `close`, `focus` y `opener = null`.
+        Window = 69 { page: PageId, doc: DocumentId, op: WindowOp },
         /// El elemento del marco tiene caja en la pagina, o dejo de tenerla (`display: none`).
         FrameRendered = 67 { page: PageId, doc: DocumentId, frame: u32, rendered: bool },
         /// Videos y lienzos WebGL de la superficie `surface` a partir de su proximo `FrameReady`.
@@ -295,6 +340,8 @@ wire_enum! {
         Broadcast = 410 { page: PageId, doc: DocumentId, ctx: u32, op: BroadcastOp },
         /// Web Locks del documento o de uno de sus workers, con el mismo ambito.
         Locks = 411 { page: PageId, doc: DocumentId, ctx: u32, op: LockOp },
+        /// `navigator.credentials` de un documento (claves de acceso).
+        Credentials = 500 { page: PageId, doc: DocumentId, op: CredentialsOp },
         /// Termino el worker `ctx` (nunca 0) del documento: se van sus canales, locks y peticiones.
         CoordGone = 412 { page: PageId, doc: DocumentId, ctx: u32 },
         /// Abre el WebSocket `socket` (numero que elige el renderer, unico en la pagina). La
@@ -467,7 +514,9 @@ impl ToRenderer {
             Find { text, .. } => max_len(text, limits::MAX_FIND_TEXT, "busqueda"),
             TestEval { code, .. } => max_len(code, limits::MAX_TEST_CODE, "codigo de prueba"),
             Zoom { factor, .. } => check_zoom(*factor),
-            Edit { text, .. } => text.as_ref().map_or(Ok(()), |t| max_len(t, limits::MAX_CLIPBOARD_TEXT, "pegar")),
+            Edit { data, .. } => check(data.is_valid(), "pegar"),
+            ClipboardPixels { data, .. } => check(data.0.len() <= limits::MAX_CLIPBOARD_CHUNK, "portapapeles"),
+            ClipboardReply { data, .. } => check(data.is_valid(), "portapapeles"),
             DialogReply { text, .. } => text.as_ref().map_or(Ok(()), |t| max_len(t, limits::MAX_DIALOG_TEXT, "respuesta")),
             CookieReply { cookies, .. } => max_len(cookies, limits::MAX_COOKIE_STRING, "cookies"),
             RestoreSameDocument { url, .. } => check_url(url),
@@ -475,8 +524,9 @@ impl ToRenderer {
                 check(time_zone.len() <= limits::MAX_TIME_CHANGES && time_zone.iter().all(|c| c.1.abs() <= 24 * 60), "zona horaria")?;
                 check(languages.len() <= 32 && languages.iter().all(|l| l.len() <= 64), "idiomas")
             }
-            ScriptContext { cookies, local, visited, referrer, history_length, navigation, features, .. } => {
+            ScriptContext { cookies, local, visited, referrer, history_length, navigation, navigation_kind, redirects, features, .. } => {
                 check_timing(navigation)?;
+                check(*navigation_kind <= 2 && *redirects <= limits::MAX_REDIRECTS, "navegacion")?;
                 max_len(cookies, limits::MAX_COOKIE_STRING, "cookies")?;
                 max_len(referrer, limits::MAX_URL, "referrer")?;
                 check(local.iter().map(|i| i.0.len() + i.1.len()).sum::<usize>() <= limits::MAX_STORAGE_ITEM, "almacenamiento")?;
@@ -492,6 +542,24 @@ impl ToRenderer {
                 max_len(name, limits::MAX_FRAME_NAME, "nombre de marco")?;
                 check(u32::from(*depth) <= limits::MAX_FRAME_DEPTH && *sandbox <= crate::sandbox::ALL && look.is_valid(), "marco")
             }
+            FrameTree { top, parent, children, same_children, .. } => {
+                let ok = |n: &[String]| n.len() <= limits::MAX_FRAMES_PER_DOCUMENT && n.iter().all(|s| s.len() <= limits::MAX_FRAME_NAME);
+                check(
+                    ok(top)
+                        && ok(parent)
+                        && children.len() <= limits::MAX_FRAMES_PER_DOCUMENT
+                        && children.iter().all(|c| ok(&c.1))
+                        && same_children.len() <= children.len(),
+                    "arbol de marcos",
+                )
+            }
+            WindowState { state, .. } => check(
+                match state {
+                    crate::types::WindowState::Context { name, .. } => name.len() <= limits::MAX_FRAME_NAME,
+                    crate::types::WindowState::Closed { window } => window.is_valid(),
+                },
+                "ventana",
+            ),
             FrameMessage { origin, data, ports, source, .. } => {
                 check(source.is_valid(), "ventana")?;
                 max_len(origin, limits::MAX_ORIGIN, "origen")?;
@@ -504,6 +572,7 @@ impl ToRenderer {
                 check(!channels.is_empty() && channels.len() <= limits::MAX_CLIENT_CHANNELS && data.0.len() <= limits::MAX_MESSAGE, "BroadcastChannel")
             }
             Locks { event, .. } => check(event.is_valid(), "Web Locks"),
+            Credentials { event, .. } => check(event.is_valid(), "claves de acceso"),
             Cache { data, .. } => check(data.0.len() <= limits::MAX_CACHE_CHUNK && !data.0.is_empty(), "cache storage"),
             WsOpened { protocol, extensions, .. } => {
                 max_len(protocol, 1024, "subprotocolo")?;
@@ -629,6 +698,7 @@ impl ToBrowser {
                     "marco",
                 )
             }
+            Window { op, .. } => check(op.is_valid(), "ventana"),
             PostMessage { target_origin, data, ports, target, .. } => {
                 check(target.is_valid(), "ventana")?;
                 max_len(target_origin, limits::MAX_ORIGIN, "origen de destino")?;
@@ -640,6 +710,7 @@ impl ToBrowser {
             Idb { data, .. } => check(data.0.len() <= limits::MAX_IDB_CHUNK && !data.0.is_empty(), "indexeddb"),
             Broadcast { op, .. } => check(op.is_valid(), "BroadcastChannel"),
             Locks { op, .. } => check(op.is_valid(), "Web Locks"),
+            Credentials { op, .. } => check(op.is_valid(), "claves de acceso"),
             CoordGone { ctx, .. } => check(*ctx != 0, "worker"),
             Cache { data, .. } => check(data.0.len() <= limits::MAX_CACHE_CHUNK && !data.0.is_empty(), "cache storage"),
             NavigateFrame { name, url, method, body, content_type, window, .. } => {
@@ -683,7 +754,8 @@ impl ToBrowser {
                     "lienzos WebGL",
                 )
             }
-            ClipboardWrite { text, .. } => max_len(text, limits::MAX_CLIPBOARD_TEXT, "portapapeles"),
+            ClipboardWrite { data, .. } => check(data.is_valid(), "portapapeles"),
+            ClipboardPixels { data, .. } => check(data.0.len() <= limits::MAX_CLIPBOARD_CHUNK, "portapapeles"),
             SameDocumentNavigation { url, .. } => check_url(url),
             HistoryGo { delta, .. } => check(delta.abs() <= 1000, "historial"),
             TextInputState { caret, .. } => check(caret.is_sane(), "cursor de texto"),

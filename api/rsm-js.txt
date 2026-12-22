@@ -13,6 +13,7 @@ ClassBuilder:: fn movable(mut self) -> Self
 ClassBuilder:: fn named_deleter(mut self, f: impl Fn(&mut Runtime, u64, &str) -> Result<bool, Value> + 'static) -> Self
 ClassBuilder:: fn named_enumerator(mut self, f: impl Fn(&mut Runtime, u64) -> Vec<String> + 'static) -> Self
 ClassBuilder:: fn named_getter(mut self, f: impl Fn(&mut Runtime, u64, &str) -> Result<Option<Value>, Value> + 'static) -> Self
+ClassBuilder:: fn named_properties_first(mut self) -> Self
 ClassBuilder:: fn named_setter(mut self, f: impl Fn(&mut Runtime, u64, &str, Value) -> Result<bool, Value> + 'static) -> Self
 ClassBuilder:: fn new(name: &str) -> ClassBuilder
 ClassBuilder:: fn parent(mut self, parent: ClassId) -> Self
@@ -33,6 +34,7 @@ Runtime:: fn allow_shared_write(&mut self, v: Value, at: usize, src: &[u8]) -> b
 Runtime:: fn array(&mut self, items: &[Value]) -> Result<Value, JsError>
 Runtime:: fn array_buffer(&mut self, bytes: &[u8]) -> Result<Value, JsError>
 Runtime:: fn array_buffer_from_vec(&mut self, bytes: Vec<u8>) -> Result<Value, JsError>
+Runtime:: fn async_wait_timeout(&self) -> Option<Duration>
 Runtime:: fn budget_clock(&self) -> Option<BudgetClock>
 Runtime:: fn buffer_bytes(&self, v: Value) -> Option<&[u8]>
 Runtime:: fn buffer_bytes_mut(&mut self, v: Value) -> Option<&mut [u8]>
@@ -70,6 +72,7 @@ Runtime:: fn gc_count(&self) -> u64
 Runtime:: fn get_index(&mut self, obj: Value, index: u32) -> Result<Value, JsError>
 Runtime:: fn get_property(&mut self, obj: Value, name: &str) -> Result<Value, JsError>
 Runtime:: fn global_object(&self) -> Value
+Runtime:: fn has_async_waits(&self) -> bool
 Runtime:: fn has_pending_microtasks(&self) -> bool
 Runtime:: fn has_property(&mut self, obj: Value, name: &str) -> Result<bool, JsError>
 Runtime:: fn heap_stats(&self) -> HeapStats
@@ -112,6 +115,7 @@ Runtime:: fn remove_realm(&mut self, realm: RealmId) -> bool
 Runtime:: fn root(&mut self, v: Value) -> Rooted
 Runtime:: fn run_microtasks(&mut self) -> Result<(), JsError>
 Runtime:: fn run_prepared(&mut self, p: Prepared) -> Result<Value, crate::JsError>
+Runtime:: fn set_async_waker(&mut self, wake: Arc<dyn Fn() + Send + Sync>)
 Runtime:: fn set_budget_clock(&mut self, clock: BudgetClock)
 Runtime:: fn set_can_block(&mut self, can: bool)
 Runtime:: fn set_code_for_eval(&mut self, f: crate::runtime::CodeForEval)
@@ -131,8 +135,10 @@ Runtime:: fn set_shared_budget(&mut self, b: std::sync::Arc<dyn rsm_shmem::Budge
 Runtime:: fn set_time_budget(&mut self, budget: Option<Duration>)
 Runtime:: fn set_timezone(&mut self, changes: &[(i64, i32)])
 Runtime:: fn set_timezone_offset(&mut self, minutes_east: i32)
+Runtime:: fn settle_async_waits(&mut self) -> bool
 Runtime:: fn shared_array_buffer(&mut self, m: std::sync::Arc<rsm_shmem::SharedMemory>, wasm: bool) -> Value
 Runtime:: fn shared_memory_of(&self, v: Value) -> Option<std::sync::Arc<rsm_shmem::SharedMemory>>
+Runtime:: fn short_ascii<'a>(&mut self, v: Value, buf: &'a mut [u8]) -> Option<&'a str>
 Runtime:: fn show_wasm_loan<R>(&mut self, loan: &mut WasmLoan, f: impl FnOnce(&mut Runtime, Option<Value>) -> (R, Value)) -> R
 Runtime:: fn show_wasm_loans<R>(&mut self, loans: &mut [WasmLoan], f: impl FnOnce(&mut Runtime, &[Option<Value>]) -> (R, Vec<Value>)) -> R
 Runtime:: fn stack_trace(&mut self) -> String
@@ -148,6 +154,7 @@ Runtime:: fn typed_array_type(&self, v: Value) -> Option<&'static str>
 Runtime:: fn value_to_number(&mut self, v: Value) -> Result<f64, JsError>
 Runtime:: fn value_to_string(&mut self, v: Value) -> Result<String, JsError>
 Runtime:: fn value_to_utf16(&mut self, v: Value) -> Result<Vec<u16>, JsError>
+Runtime:: fn view_tracking(&self, v: Value) -> Option<bool>
 Runtime:: fn wasm_buffer_detach(&mut self, v: Value) -> Option<Vec<u8>>
 Runtime:: fn wasm_memory_buffer(&mut self, data: Vec<u8>) -> Result<Value, JsError>
 Runtime:: fn with_wasm_buffer_lent<R>(&mut self, v: Value, f: impl FnOnce(&mut Runtime, &mut WasmLoan) -> R) -> Option<(R, Result<(), Vec<u8>>)>

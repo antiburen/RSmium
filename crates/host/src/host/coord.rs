@@ -1,7 +1,7 @@
 //! `BroadcastChannel` y Web Locks de las paginas (ver [`crate::coord`]): el ambito lo pone el
 //! navegador con lo que sabe del documento, y aqui se reparte lo que sale.
 
-use super::{DocContext, NetContext, PageEvent, Processes};
+use super::{DocContext, NetContext, PageEvent, Processes, delivery};
 use crate::coord::{Client, Key, Out};
 use rsm_protocol::{BroadcastOp, DocumentId, LockOp, PageId, ToRenderer};
 
@@ -21,7 +21,7 @@ impl Processes {
         if let Err(e) = self.coord.broadcast(Client { host, page, doc, ctx }, &k, op) {
             return self.violation(host, e, out);
         }
-        self.deliver_coord();
+        self.deliver_coord_from(Some(host));
     }
 
     pub(super) fn on_locks(&mut self, host: u32, page: PageId, doc: DocumentId, ctx: u32, op: LockOp, out: &mut Vec<PageEvent>) {
@@ -38,13 +38,16 @@ impl Processes {
         self.deliver_coord();
     }
 
-    /// Se van los clientes de IndexedDB, Cache Storage, `BroadcastChannel` y Web Locks de la pagina (su
+    /// Se van los clientes de IndexedDB, Cache Storage, `BroadcastChannel` y Web Locks de la pagina y
+    /// su peticion de claves de acceso (su
     /// documento cambia o la pagina se cierra o se pierde).
     pub(crate) fn page_clients_gone(&mut self, page: PageId) {
         self.idb.gone(|c| c.page == page);
         self.cache.gone(|c| c.page == page);
         self.forget_storage(|c| c.page == page);
+        self.forget_queued(page);
         self.coord.gone(|c| c.page == page);
+        self.passkeys_page_gone(page);
         self.deliver_coord();
     }
 
@@ -55,11 +58,17 @@ impl Processes {
         // Su cola se va con el; el motor de IndexedDB deja de contarla.
         self.idb.set_backlog(host, 0);
         self.coord.gone(|c| c.host == host);
+        self.passkeys_host_gone(host);
         self.deliver_coord();
     }
 
     /// Envia lo pendiente a los clientes que siguen vivos.
     fn deliver_coord(&mut self) {
+        self.deliver_coord_from(None);
+    }
+
+    /// Con `sender`, los mensajes de `BroadcastChannel` son suyos (los paga el si esperan).
+    fn deliver_coord_from(&mut self, sender: Option<u32>) {
         for o in self.coord.take_out() {
             let (to, m) = match o {
                 Out::Message { to, channels, data } => {
@@ -69,7 +78,11 @@ impl Processes {
                 Out::Lock { to, event } => (to, ToRenderer::Locks { page: to.page, doc: to.doc, ctx: to.ctx, event }),
             };
             if self.pages.get(&to.page).is_some_and(|p| p.host == to.host && p.doc == to.doc) {
-                self.send(to.host, m);
+                let payer = match (&m, sender) {
+                    (ToRenderer::Broadcast { .. }, Some(s)) => delivery::Payer::Sender(s),
+                    _ => delivery::Payer::Receiver(to.host),
+                };
+                self.deliver(to.host, &m, payer);
             }
         }
     }

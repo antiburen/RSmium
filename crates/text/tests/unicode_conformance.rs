@@ -4,6 +4,13 @@
 
 use rsm_text::unicode::{bidi::BidiInfo, linebreak::line_breaks, segment};
 
+/// Dice que la prueba (o parte de ella) se omite. Por `stderr` directo: lo de `println!` y
+/// `eprintln!` lo retiene el arnes y una omitida pasaria por verde. `cargo x probar` las lista.
+fn omitida(motivo: impl std::fmt::Display) {
+    let prueba = std::thread::current().name().unwrap_or("?").to_string();
+    let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("OMITIDA {prueba}: {motivo}\n"));
+}
+
 fn load(name: &str) -> Option<String> {
     let dir = std::env::var("RSM_UCD_DIR").ok()?;
     std::fs::read_to_string(std::path::Path::new(&dir).join(name)).ok()
@@ -33,7 +40,7 @@ fn parse_break_line(line: &str) -> Option<(String, Vec<usize>)> {
 
 fn run_breaks(file: &str, f: &dyn Fn(&str) -> Vec<usize>) {
     let Some(data) = load(file) else {
-        eprintln!("omitido: {file}");
+        omitida(format_args!("falta {file} (RSM_UCD_DIR)"));
         return;
     };
     let (mut ok, mut bad) = (0, 0);
@@ -71,7 +78,7 @@ fn line_test() {
 #[test]
 fn bidi_character_test() {
     let Some(data) = load("BidiCharacterTest.txt") else {
-        eprintln!("omitido: BidiCharacterTest");
+        omitida("falta BidiCharacterTest (RSM_UCD_DIR)");
         return;
     };
     let (mut ok, mut bad) = (0, 0);

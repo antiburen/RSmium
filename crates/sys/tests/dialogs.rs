@@ -13,6 +13,13 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+/// Dice que la prueba (o parte de ella) se omite. Por `stderr` directo: lo de `println!` y
+/// `eprintln!` lo retiene el arnes y una omitida pasaria por verde. `cargo x probar` las lista.
+fn omitida(motivo: impl std::fmt::Display) {
+    let prueba = std::thread::current().name().unwrap_or("?").to_string();
+    let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("OMITIDA {prueba}: {motivo}\n"));
+}
+
 /// DLL de System32 que no firma Microsoft, de los fabricantes habituales.
 const CANDIDATES: &[&str] =
     &["nvspcap64.dll", "nvapi64.dll", "nvcuda.dll", "igdumdim64.dll", "igd10iumd64.dll", "atiadlxx.dll", "amdihk64.dll", "aticfx64.dll"];
@@ -85,7 +92,7 @@ fn sandboxed_child_never_shows_error_dialogs() {
     }
     let sysdir = rsm_sys::system::system_directory().unwrap();
     let Some(name) = CANDIDATES.iter().find(|n| sysdir.join(n).exists()) else {
-        println!("OMITIDA la carga: no hay ninguna DLL de controlador conocida en System32");
+        omitida("no hay ninguna DLL de controlador conocida en System32");
         return;
     };
     // Las tres configuraciones que se lanzan de verdad: renderer, medios y GPU.

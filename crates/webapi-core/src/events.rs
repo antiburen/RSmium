@@ -75,6 +75,7 @@ impl EventData {
 /// Clases de evento: (nombre, padre, miembros del diccionario de inicializacion).
 pub(crate) const EVENT_CLASSES: &[(&str, &str, &[(&str, F)])] = &[
     ("CustomEvent", "Event", &[("detail", F::J)]),
+    ("TrackEvent", "Event", &[("track", F::J)]),
     ("IDBVersionChangeEvent", "Event", &[("oldVersion", F::N), ("newVersion", F::J)]),
     ("UIEvent", "Event", &[("view", F::J), ("detail", F::N), ("which", F::N)]),
     (
@@ -134,6 +135,7 @@ pub(crate) const EVENT_CLASSES: &[(&str, &str, &[(&str, F)])] = &[
         ],
     ),
     ("InputEvent", "UIEvent", &[("data", F::Sn), ("isComposing", F::B), ("inputType", F::S), ("dataTransfer", F::J)]),
+    ("ClipboardEvent", "Event", &[("clipboardData", F::J)]),
     ("CompositionEvent", "UIEvent", &[("data", F::S)]),
     ("ErrorEvent", "Event", &[("message", F::S), ("filename", F::S), ("lineno", F::N), ("colno", F::N), ("error", F::Ju)]),
     ("CloseEvent", "Event", &[("wasClean", F::B), ("code", F::N), ("reason", F::S)]),

@@ -1,0 +1,30 @@
+# Pruebas que se pueden omitir en la CI y en la pasada nocturna (`cargo x probar`). Una omitida que no
+# este aqui es alli un fallo; en local solo se muestran. Cada linea:
+#
+#   <prueba> | <comienzo del motivo> | <donde y por que>
+#
+# La prueba puede acabar en `*`. Anadir una linea se revisa como quitar una prueba (`vigilar-pruebas`).
+
+# Ejecutores de GitHub: sin GPU (solo el adaptador de software), por tanto sin decodificacion de video
+# por hardware, sin controlador de NVIDIA y sin codificador HEVC.
+* | sin GPU de hardware | GitHub Actions: sin GPU
+* | sin GPU | GitHub Actions: sin GPU
+* | el unico adaptador es de software | GitHub Actions: sin GPU
+* | sin decodificador HEVC en la GPU | GitHub Actions: sin GPU
+* | sin decodificador H.264 por hardware | GitHub Actions: sin GPU
+* | sin codificador o decodificador HEVC de hardware | GitHub Actions: sin GPU
+* | sin codificador HEVC | GitHub Actions: sin GPU
+* | no hay codificador HEVC de hardware | GitHub Actions: sin GPU
+* | la GPU no decodifica | GitHub Actions: sin GPU
+* | sin VP9 por hardware | GitHub Actions: sin GPU
+* | no hay nvspcap64.dll | GitHub Actions: sin controlador de NVIDIA
+* | no hay ninguna DLL de controlador conocida | GitHub Actions: sin controlador de GPU
+* | sin dispositivo de audio | GitHub Actions: sin salida de audio
+
+# Vectores y corpus externos: `cargo x probar` quita sus variables y se miden con `cargo x suites`.
+* | sin RSM_VP9_VECTORES | en todas partes bajo `cargo x probar`
+* | sin RSM_PDFJS_DIR | en todas partes bajo `cargo x probar`
+* | falta GraphemeBreakTest.txt | sin RSM_UCD_DIR: la base de datos de Unicode no esta en el repositorio
+* | falta WordBreakTest.txt | sin RSM_UCD_DIR
+* | falta LineBreakTest.txt | sin RSM_UCD_DIR
+* | falta BidiCharacterTest | sin RSM_UCD_DIR

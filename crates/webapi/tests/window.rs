@@ -126,7 +126,7 @@ fn antihuellas() {
         eq(navigator.userAgent.indexOf('Windows NT 10.0') > 0, true); eq(navigator.hardwareConcurrency, 4); eq(navigator.platform, 'Win32');
         eq(navigator.plugins.length, 0); eq(navigator.mimeTypes.length, 0); eq(navigator.webdriver, false); eq(navigator.language, 'en-US');
         eq('deviceMemory' in navigator, false); eq('getBattery' in navigator, false); eq('connection' in navigator, true);
-        eq('mediaDevices' in navigator, false); eq('geolocation' in navigator, false); eq('clipboard' in navigator, false); eq('serviceWorker' in navigator, false);
+        eq('mediaDevices' in navigator, false); eq('geolocation' in navigator, false); eq('clipboard' in navigator, true); eq('serviceWorker' in navigator, false);
         eq('userAgentData' in navigator, false); eq('sendBeacon' in navigator, true);
         eq(screen.width % 100, 0); eq(screen.colorDepth, 24); eq(devicePixelRatio, 1);
         const t = performance.now(); eq(Math.round(t * 10) / 10, t, 'resolucion reducida');
@@ -211,7 +211,7 @@ fn estilos_y_geometria() {
         r#"
         document.body.innerHTML = '<div id=caja style="color: red; margin-top: 3px">x</div>';
         const d = document.getElementById('caja');
-        eq(d.style.color, 'rgb(255, 0, 0)'); eq(d.style.marginTop, '3px'); d.style.backgroundColor = 'blue';
+        eq(d.style.color, 'red'); eq(d.style.marginTop, '3px'); d.style.backgroundColor = 'blue';
         assert(d.getAttribute('style').indexOf('background-color') >= 0);
         d.style.setProperty('--var', '5'); eq(d.style.getPropertyValue('--var'), '5');
         d.style.removeProperty('color'); eq(d.style.color, '');
@@ -403,4 +403,14 @@ fn console_summarizes_large_values() {
     let logs: Vec<String> = sh.console.borrow().iter().map(|c| c.1.clone()).collect();
     assert!(logs[0].len() < 2000 && logs[0].starts_with("[{k0: 0, k1: 1, k2: 2, k3: 3, k4: 4, ...}"), "{}", &logs[0][..200.min(logs[0].len())]);
     assert_eq!(logs[1], "{uno: 1, dos: {a: 1, b: 2, c: 3, d: 4, e: 5, ...}}");
+}
+
+/// Asignar `location` navega, como `location.href`, por cualquiera de sus nombres.
+#[test]
+fn asignar_location_navega() {
+    let (mut w, sh) = window();
+    js(&mut w, "location = '/a'; window.location = '/b'; self.location = '/c'; document.location = '/d'; new Document().location = '/nada'");
+    let pedidas: Vec<String> = sh.navigations.borrow().iter().map(|n| n.url.rsplit('/').next().unwrap().to_string()).collect();
+    assert_eq!(pedidas, ["a", "b", "c", "d"]);
+    assert_eq!(js(&mut w, "[typeof location, typeof document.location, document.location === location].join()"), "object,object,true");
 }

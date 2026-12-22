@@ -184,8 +184,39 @@ impl Painter<'_> {
             }
         }
         lines(self, false, 0.0, 0.0, None);
+        let stroke = st.rare.webkit_text_stroke_width.0 * s;
+        let outline = (stroke > 0.0).then(|| util::color(st.resolve_color(&st.rare.webkit_text_stroke_color))).filter(|c| c.a > 0);
+        let traced = outline.map(|c| (glyph_outlines(run.font, &glyphs, size), c));
         self.rec.glyphs(font, size, synth, color, glyphs, ink);
+        // El trazo va encima del relleno, centrado en el contorno.
+        if let Some((path, c)) = traced {
+            self.rec.stroke_path(path, Stroke { width: stroke, ..Default::default() }, c);
+        }
+        if let Some(mark) = st.rare.text_emphasis_style.mark().filter(|_| is_text) {
+            let centers = self.v.layout.emphasis_centers(i);
+            self.emphasis(mark, st, &centers, (run.baseline, ascent, descent));
+        }
         lines(self, true, 0.0, 0.0, None);
+    }
+
+    /// Las marcas de `text-emphasis`, a media altura de la letra, sobre o bajo cada centro.
+    fn emphasis(&mut self, mark: char, st: &ComputedStyle, centers: &[f32], (baseline, ascent, descent): (f32, f32, f32)) {
+        let mut style = rsm_layout::text_style(&st.font, None);
+        style.size /= 2.0;
+        let shaper = self.v.shared.shaper();
+        let (_, runs) = shaper.shape_paragraph(mark.encode_utf8(&mut [0; 4]), &style, None);
+        let width: f32 = runs.iter().map(|r| r.width).sum();
+        let m = shaper.metrics(&style);
+        let under = st.rare.text_emphasis_position.under;
+        let at = if under { baseline + descent + m.ascent } else { baseline - ascent - m.descent };
+        let color = util::color(st.resolve_color(&st.rare.text_emphasis_color));
+        for c in centers.iter().take(4096) {
+            let mut x = c - width / 2.0;
+            for r in &runs {
+                draw_run(&mut self.rec, &r.font, r, x, at, self.s, color);
+                x += r.width;
+            }
+        }
     }
 
     fn decoration_line(&mut self, r: Rect, style: TextDecorationStyle, c: Color) {
@@ -246,6 +277,18 @@ impl Painter<'_> {
             f.outline(g.id, &mut PathSink { out, m });
         }
     }
+}
+
+/// Los contornos de unas letras ya colocadas en pixeles fisicos.
+fn glyph_outlines(font: &rsm_layout::FontRef, glyphs: &[GlyphInstance], size: f32) -> Path {
+    let mut out = Path::new();
+    let f = &font.font;
+    let k = size / f32::from(f.units_per_em().max(1));
+    let skew = if font.synthesis.italic { 0.2 } else { 0.0 };
+    for g in glyphs {
+        f.outline(g.id, &mut PathSink { out: &mut out, m: Transform::new(k, 0.0, skew * k, -k, g.x, g.y) });
+    }
+    out
 }
 
 const _: fn(Synthesis, Point) = |_, _| {};

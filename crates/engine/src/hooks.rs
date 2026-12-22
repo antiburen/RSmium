@@ -16,8 +16,10 @@ pub(crate) enum DomEvent {
     Key { kind: &'static str, key: crate::host::Key, vk: u16 },
     /// `keypress` de un caracter.
     KeyPress(char),
-    /// `beforeinput` con el texto que se va a insertar.
-    BeforeInput(String),
+    /// `beforeinput` con el texto que se va a insertar y su `inputType`.
+    BeforeInput(String, &'static str),
+    /// `input` de un cambio que no es teclear (pegar, cortar), con su `inputType`.
+    Input(&'static str),
     /// `animation*` o `transition*`: nombre de la animacion o propiedad y tiempo transcurrido en
     /// segundos.
     Anim { kind: &'static str, name: std::rc::Rc<str>, elapsed: f32 },

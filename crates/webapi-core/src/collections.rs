@@ -1,15 +1,16 @@
 //! `NodeList` y `HTMLCollection` (vivas o estaticas).
 //!
-//! Las colecciones vivas se recalculan cuando cambia la version del documento;
-//! entre cambios, `item(i)` y `length` cuestan O(1).
+//! `childNodes` y `children` no guardan lista: cuentan y avanzan sobre los hermanos con un
+//! cursor. Las demas guardan la suya y la recalculan solo cuando cambia aquello de lo que
+//! dependen (marcas por nodo de `rsm-dom`); entre cambios, `item(i)` y `length` cuestan O(1).
 
 use crate::bind::{Cls, Reg, arg_str, to_u32};
 use crate::cx::{Cx, Res};
 use crate::domcore::get_attr;
 use crate::obj::{NodeListData, ObjData};
-use rsm_dom::{Document, Namespace, NodeData, NodeId};
+use rsm_dom::{ChildCursor, DEP_CLASS, DEP_HREF, DEP_NAME, DEP_OWNER, Document, Namespace, NodeData, NodeId};
 use rsm_js::{CallInfo, HostResult, Runtime, Value};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 #[derive(Clone, PartialEq)]
@@ -36,13 +37,66 @@ pub enum CollKind {
     Areas,
     DatalistOptions,
     FieldsetElements,
+    /// `childNodes`.
+    ChildNodes,
+    /// `getElementsByName`.
+    Name(Rc<str>),
+    /// `control.labels`.
+    Labels,
 }
 
 #[doc(hidden)] // interno de rsm-webapi
 pub struct CollData {
     pub root: NodeId,
     pub kind: CollKind,
-    cache: RefCell<(u64, Vec<NodeId>)>,
+    /// Version y estado con que se calculo la lista, y la lista.
+    cache: RefCell<(u64, u64, Vec<NodeId>)>,
+    cursor: Cell<ChildCursor>,
+    /// Version y numero de hijos, para no leer el nodo en cada `length`.
+    count: Cell<(u64, u32)>,
+}
+
+impl CollData {
+    fn new(root: NodeId, kind: CollKind) -> Box<Self> {
+        Box::new(CollData { root, kind, cache: RefCell::default(), cursor: Cell::default(), count: Cell::default() })
+    }
+    /// Las que se leen de los hermanos: si cuentan solo elementos.
+    fn siblings(&self) -> Option<bool> {
+        match self.kind {
+            CollKind::Children => Some(true),
+            CollKind::ChildNodes => Some(false),
+            _ => None,
+        }
+    }
+    /// Donde pueden estar los controles de un formulario o las etiquetas de un control: en el
+    /// formulario, salvo que algo apunte desde fuera (`form=`, `for=`).
+    fn owned_scope(&self, d: &Document) -> NodeId {
+        if self.kind == CollKind::FormElements && !d.has_outside_form_owners() { self.root } else { crate::domcore::root_of(d, self.root) }
+    }
+    /// La lista calculada en la version `at` sigue valiendo.
+    fn valid(&self, d: &Document, at: u64, state: u64) -> bool {
+        use CollKind as K;
+        // La seleccion no esta en el arbol: cualquier cambio de uno u otra la recalcula.
+        if at == 0 || self.kind == K::SelectedOptions {
+            return at != 0 && at == d.version() && state == d.state_stamp();
+        }
+        let changed = |n| d.children_changed_since(n, at);
+        // Las filas y opciones estan en los hijos y en los de sus secciones o grupos.
+        let two_levels = |groups: &[&str]| {
+            !changed(self.root) && d.children(self.root).all(|c| !d.element(c).is_some_and(|e| groups.iter().any(|g| e.is_html(g))) || !changed(c))
+        };
+        let subtree = |top, deps| !d.subtree_changed_since(top, at) && !d.attrs_changed_since(deps, at);
+        match self.kind {
+            K::Cells | K::Bodies => !changed(self.root),
+            K::Rows => two_levels(&["thead", "tbody", "tfoot"]),
+            K::Options => two_levels(&["optgroup"]),
+            K::FormElements | K::Labels => subtree(self.owned_scope(d), DEP_OWNER),
+            K::Class(_) => subtree(self.root, DEP_CLASS),
+            K::Links => subtree(self.root, DEP_HREF),
+            K::Anchors | K::Name(_) => subtree(self.root, DEP_NAME),
+            _ => subtree(self.root, 0),
+        }
+    }
 }
 
 fn matches(cx: &Cx, d: &Document, root: NodeId, kind: &CollKind, n: NodeId) -> bool {
@@ -90,6 +144,8 @@ fn matches(cx: &Cx, d: &Document, root: NodeId, kind: &CollKind, n: NodeId) -> b
         CollKind::Areas => html && *name == *"area",
         CollKind::DatalistOptions => html && *name == *"option",
         CollKind::FieldsetElements => crate::forms::is_listed(d, n),
+        CollKind::Name(name) => html && e.attr("name") == Some(name),
+        CollKind::ChildNodes | CollKind::Labels => false,
     }
 }
 
@@ -99,23 +155,25 @@ fn cx_is_html_doc(cx: &Cx, d: &Document, n: NodeId) -> bool {
 
 fn compute(cx: &Cx, d: &Document, c: &CollData) -> Vec<NodeId> {
     let root = c.root;
-    match &c.kind {
-        CollKind::Children => d.children(root).filter(|&n| d.element(n).is_some()).collect(),
+    let walked = Cell::new(0u64);
+    let descendants = |top| d.descendants(top).inspect(|_| walked.set(walked.get() + 1)).filter(|&n| matches(cx, d, root, &c.kind, n));
+    let out: Vec<NodeId> = match &c.kind {
+        CollKind::ChildNodes => d.children(root).collect(),
+        CollKind::Children | CollKind::Cells | CollKind::Bodies => d.children(root).filter(|&n| matches(cx, d, root, &c.kind, n)).collect(),
         CollKind::Rows => crate::forms::table_rows(d, root),
-        CollKind::Cells => d.children(root).filter(|&n| matches(cx, d, root, &c.kind, n)).collect(),
-        CollKind::Bodies => d.children(root).filter(|&n| matches(cx, d, root, &c.kind, n)).collect(),
         CollKind::FormElements => {
-            // Los controles asociados con `form=` pueden estar fuera del formulario.
-            let top = crate::domcore::root_of(d, root);
-            let mut v: Vec<NodeId> = d.descendants(top).filter(|&n| matches(cx, d, root, &c.kind, n)).collect();
+            let mut v: Vec<NodeId> = descendants(c.owned_scope(d)).collect();
             v.retain(|&n| d.element(n).is_some_and(|e| !(e.is_html("input") && e.attr("type").is_some_and(|t| t.eq_ignore_ascii_case("image")))));
             v
         }
         CollKind::Options | CollKind::SelectedOptions => {
             crate::forms::select_options(d, root).into_iter().filter(|&n| c.kind == CollKind::Options || crate::forms::option_selected(cx, d, n)).collect()
         }
-        _ => d.descendants(root).filter(|&n| matches(cx, d, root, &c.kind, n)).collect(),
-    }
+        CollKind::Labels => crate::forms::labels_of(cx, d, root),
+        _ => descendants(root).collect(),
+    };
+    d.note_walk(walked.get().max(out.len() as u64));
+    out
 }
 
 fn with_items<R>(cx: &Cx, data: u64, f: impl FnOnce(&Document, &[NodeId]) -> R) -> Option<R> {
@@ -123,35 +181,25 @@ fn with_items<R>(cx: &Cx, data: u64, f: impl FnOnce(&Document, &[NodeId]) -> R) 
     let s = cx.s.borrow();
     match s.objs.get(data)? {
         ObjData::Collection(c) => {
-            let v = d.version();
-            {
+            // Las de hermanos solo se juntan para buscar por nombre o copiarlas enteras.
+            if c.siblings().is_some() {
+                return Some(f(&d, &compute(cx, &d, c)));
+            }
+            let stale = {
                 let cache = c.cache.borrow();
-                if cache.0 == v && v != 0 {
-                    return Some(f(&d, &cache.1));
-                }
+                !c.valid(&d, cache.0, cache.1)
+            };
+            if stale {
+                let (version, state) = (d.version(), d.state_stamp());
+                d.mark_read();
+                let items = compute(cx, &d, c);
+                *c.cache.borrow_mut() = (version, state, items);
             }
-            let items = compute(cx, &d, c);
-            *c.cache.borrow_mut() = (v, items);
             let cache = c.cache.borrow();
-            Some(f(&d, &cache.1))
+            Some(f(&d, &cache.2))
         }
-        ObjData::NodeList(l) => match l {
-            NodeListData::Static(items) => Some(f(&d, items)),
-            NodeListData::Children(p) => {
-                let v: Vec<NodeId> = d.children(*p).collect();
-                Some(f(&d, &v))
-            }
-            NodeListData::ByName(root, name) => {
-                let v: Vec<NodeId> =
-                    d.descendants(*root).filter(|&n| d.element(n).is_some_and(|e| e.namespace == Namespace::Html && e.attr("name") == Some(name))).collect();
-                Some(f(&d, &v))
-            }
-            NodeListData::Labels(ctrl) => {
-                let v = crate::forms::labels_of(cx, &d, *ctrl);
-                Some(f(&d, &v))
-            }
-            NodeListData::Empty => Some(f(&d, &[])),
-        },
+        ObjData::NodeList(NodeListData::Static(items)) => Some(f(&d, items)),
+        ObjData::NodeList(NodeListData::Empty) => Some(f(&d, &[])),
         _ => None,
     }
 }
@@ -163,22 +211,39 @@ pub(crate) fn items(cx: &Cx, rt: &Runtime, v: Value) -> Option<Vec<NodeId>> {
 }
 
 fn length(cx: &Cx, data: u64) -> u32 {
-    if let Some(ObjData::NodeList(NodeListData::Children(p))) = cx.s.borrow().objs.get(data) {
-        return cx.doc().children(*p).count() as u32;
+    if let Some(ObjData::Collection(c)) = cx.s.borrow().objs.get(data)
+        && let Some(elements) = c.siblings()
+    {
+        let d = cx.doc();
+        let (at, count) = c.count.get();
+        if at == d.version() {
+            return count;
+        }
+        let count = d.child_count(c.root, elements);
+        c.count.set((d.version(), count));
+        return count;
     }
     with_items(cx, data, |_, it| it.len() as u32).unwrap_or(0)
 }
 fn item(cx: &Cx, data: u64, i: u32) -> Option<NodeId> {
-    if let Some(ObjData::NodeList(NodeListData::Children(p))) = cx.s.borrow().objs.get(data) {
-        return cx.doc().children(*p).nth(i as usize);
+    if let Some(ObjData::Collection(c)) = cx.s.borrow().objs.get(data)
+        && let Some(elements) = c.siblings()
+    {
+        return cx.doc().child_at(c.root, elements, i, &c.cursor);
     }
     with_items(cx, data, |_, it| it.get(i as usize).copied()).flatten()
 }
 
+/// Longitud y elemento `i` de una coleccion creada con [`cached_collection`].
+pub(crate) fn len_of(cx: &Cx, rt: &Runtime, v: Value) -> u32 {
+    cx.obj_data(rt, v).map_or(0, |d| length(cx, d))
+}
+pub(crate) fn item_of(cx: &Cx, rt: &Runtime, v: Value, i: u32) -> Option<NodeId> {
+    cx.obj_data(rt, v).and_then(|d| item(cx, d, i))
+}
+
 fn named(cx: &Cx, data: u64, name: &str) -> Option<NodeId> {
-    // Los miembros de la interfaz no los tapa un elemento con ese `id` o `name`; ademas,
-    // `length` se lee en cada vuelta de cada bucle y buscarlo recorria la coleccion entera.
-    if matches!(name, "" | "length" | "item" | "namedItem" | "constructor") {
+    if name.is_empty() {
         return None;
     }
     with_items(cx, data, |d, it| {
@@ -234,10 +299,10 @@ pub(crate) fn static_list_pinned(cx: &Cx, rt: &mut Runtime, nodes: &[NodeId], pi
 pub(crate) fn static_list(cx: &Cx, rt: &mut Runtime, nodes: &[NodeId]) -> Res<Value> {
     static_list_pinned(cx, rt, nodes, None)
 }
-/// `NodeList` viva; `owner` es el nodo que la conserva.
-pub(crate) fn live_list(cx: &Cx, rt: &mut Runtime, owner: NodeId, data: NodeListData) -> Res<Value> {
+/// `NodeList` viva sobre `owner`, que la conserva.
+pub(crate) fn live_list(cx: &Cx, rt: &mut Runtime, owner: NodeId, kind: CollKind) -> Res<Value> {
     let c = cx.c().get("NodeList");
-    let v = cx.new_obj(rt, c, ObjData::NodeList(data))?;
+    let v = cx.new_obj(rt, c, ObjData::Collection(CollData::new(owner, kind)))?;
     let w = cx.wrap(rt, owner)?;
     cx.slot_set(rt, v, "owner", w)?;
     Ok(v)
@@ -250,7 +315,7 @@ pub(crate) fn collection(cx: &Cx, rt: &mut Runtime, root: NodeId, kind: CollKind
         _ => "HTMLCollection",
     };
     let c = cx.c().get(class);
-    let v = cx.new_obj(rt, c, ObjData::Collection(Box::new(CollData { root, kind, cache: RefCell::new((0, Vec::new())) })))?;
+    let v = cx.new_obj(rt, c, ObjData::Collection(CollData::new(root, kind)))?;
     let w = cx.wrap(rt, root)?;
     cx.slot_set(rt, v, "owner", w)?;
     Ok(v)
@@ -266,7 +331,7 @@ pub(crate) fn all_collection(cx: &Cx, rt: &mut Runtime, doc: NodeId) -> HostResu
         return Ok(v);
     }
     let c = cx.c().get("HTMLAllCollection");
-    let v = cx.new_obj(rt, c, ObjData::Collection(Box::new(CollData { root: doc, kind: CollKind::Tag("*".into()), cache: RefCell::new((0, Vec::new())) })))?;
+    let v = cx.new_obj(rt, c, ObjData::Collection(CollData::new(doc, CollKind::Tag("*".into()))))?;
     cx.slot_set(rt, v, "owner", w)?;
     rt.set_emulates_undefined(v);
     cx.slot_set(rt, w, "all", v)?;
