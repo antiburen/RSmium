@@ -95,6 +95,8 @@ pub enum Cmd {
     ZoomOut,
     ZoomReset,
     Fullscreen,
+    /// Escape con una pagina a pantalla completa.
+    ExitPageFullscreen,
     Exit,
     CloseWindow,
     Edit(EditCommand),

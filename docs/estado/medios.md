@@ -273,7 +273,7 @@ No soportado o pendiente:
 - `textTracks`, `addTextTrack` y `HTMLTrackElement.track` existen con su tipo, etiqueta, idioma, modo y eventos (`change`,
   `addtrack`), pero no se descarga ni se pinta ningún subtítulo: `cues` y `activeCues` están siempre vacías y no hay `VTTCue`
   ni `addCue`.
-- `requestFullscreen`, `requestVideoFrameCallback`, subtítulos, `captureStream`, imagen en imagen y `setSinkId`.
+- `requestVideoFrameCallback`, subtítulos, `captureStream`, imagen en imagen y `setSinkId`.
 - Abrir un archivo de vídeo o audio directamente en la pestaña: se trata como una descarga.
 - `playbackRate` cambia también el tono (`preservesPitch` no existe). Los giros de vídeo (`rotate` del MP4) se ignoran.
 - `buffered` es proporcional a los bytes, no al índice del archivo. La CSP `media-src` no se aplica.

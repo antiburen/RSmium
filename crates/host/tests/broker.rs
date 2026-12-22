@@ -44,6 +44,7 @@ fn local_doc(port: u16) -> DocContext {
         url,
         address_space: rsm_net::AddressSpace::Local,
         isolation: Default::default(),
+        policy: Default::default(),
     }
 }
 

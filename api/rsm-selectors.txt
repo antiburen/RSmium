@@ -22,6 +22,7 @@ SelectorList:: fn to_css(&self) -> String
 SelectorList:: fn write(&self, out: &mut String)
 SelectorParser:: fn new(parent: Option<&'a SelectorList>, nested: bool) -> Self
 SelectorParser:: fn parse_list(&mut self, p: &mut Parser) -> Option<SelectorList>
+SelectorParser:: fn supports(p: &mut Parser) -> bool
 StateFlags:: const ACTIVE: Self = Self(1 <<1)
 StateFlags:: const AUTOFILL: Self = Self(1 <<18)
 StateFlags:: const CHECKED: Self = Self(1 <<7)
@@ -56,6 +57,7 @@ impl std::ops::BitOr for StateFlags
 impl<'a> MatchContext<'a>
 impl<'a> SelectorParser<'a>
 matching: ElementState: fn state(&self, node: NodeId) -> StateFlags
+matching: ElementState: fn top_layer_order(&self, node: NodeId) -> u32
 matching: MatchContext.doc: &'a Document
 matching: MatchContext.quirks: bool
 matching: MatchContext.scope: Option<NodeId>

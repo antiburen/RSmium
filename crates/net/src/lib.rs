@@ -24,6 +24,7 @@ pub mod headers;
 pub mod hsts;
 pub mod isolation;
 pub mod orb;
+pub mod permissions_policy;
 mod policy;
 mod pool;
 mod request;

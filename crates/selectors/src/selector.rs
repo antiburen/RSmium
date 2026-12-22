@@ -583,11 +583,13 @@ pub struct SelectorParser<'a> {
     /// Anidamiento dentro de pseudoclases funcionales (ahi no valen `::slotted` ni `::part`).
     depth: u32,
     shadow_tail: Option<(Combinator, Vec<Simple>)>,
+    /// Para `@supports selector()`: sin listas tolerantes ni nombres de otros navegadores.
+    strict: bool,
 }
 
 impl<'a> SelectorParser<'a> {
     pub fn new(parent: Option<&'a SelectorList>, nested: bool) -> Self {
-        Self { parent, nested, namespaces: &[], parts: 0, depth: 0, shadow_tail: None }
+        Self { parent, nested, namespaces: &[], parts: 0, depth: 0, shadow_tail: None, strict: false }
     }
 
     /// Lista de selectores; un solo selector invalido invalida la lista entera.
@@ -601,8 +603,22 @@ impl<'a> SelectorParser<'a> {
         Some(SelectorList(list.into()))
     }
 
+    /// `selector()` de `@supports`: un solo selector complejo, sin nada que se descarte en
+    /// silencio y que aqui tenga el efecto que describe.
+    pub fn supports(p: &mut Parser) -> bool {
+        let mut parser = SelectorParser::new(None, false);
+        parser.strict = true;
+        let Some(selector) = parser.complex(p, false) else { return false };
+        p.skip_ws();
+        p.at_end() && has_effect(&selector)
+    }
+
     /// Lista tolerante (`:is()`, `:where()`): descarta los selectores invalidos.
-    fn forgiving_list(&mut self, p: &mut Parser) -> SelectorList {
+    fn forgiving_list(&mut self, p: &mut Parser) -> Option<SelectorList> {
+        if self.strict {
+            let list = p.comma_list(|p| self.complex(p, false))?;
+            return Some(SelectorList(list.into()));
+        }
         let mut list = Vec::new();
         while !p.at_end() {
             let mut item = p.until(|t| *t == Token::Comma);
@@ -611,7 +627,7 @@ impl<'a> SelectorParser<'a> {
             }
             p.comma();
         }
-        SelectorList(list.into())
+        Some(SelectorList(list.into()))
     }
 
     fn combinator(p: &mut Parser) -> Option<Combinator> {
@@ -775,7 +791,11 @@ impl<'a> SelectorParser<'a> {
                     if double {
                         p.next_raw();
                     }
-                    match p.next_raw()? {
+                    let next = p.next_raw()?;
+                    if self.strict && matches!(next, Token::Ident(n) if lower(n).starts_with("-moz-")) {
+                        return None;
+                    }
+                    match next {
                         Token::Ident(name) if !double && lower(name) == "host" => parts.push(Simple::Host(None)),
                         Token::Ident(name) => {
                             let class = PseudoClass::from_name(&lower(name)).filter(|_| !double);
@@ -878,8 +898,9 @@ impl<'a> SelectorParser<'a> {
                 let list = SelectorList(Rc::from(vec![sel]));
                 if name == "host" { Simple::Host(Some(list)) } else { Simple::HostContext(list) }
             }
-            "is" | "matches" | "-webkit-any" | "-moz-any" => Simple::Is(self.forgiving_list(p)),
-            "where" => Simple::Where(self.forgiving_list(p)),
+            "matches" | "-moz-any" if self.strict => return None,
+            "is" | "matches" | "-webkit-any" | "-moz-any" => Simple::Is(self.forgiving_list(p)?),
+            "where" => Simple::Where(self.forgiving_list(p)?),
             "not" => {
                 let list = p.comma_list(|p| self.complex(p, false))?;
                 Simple::Not(SelectorList(list.into()))
@@ -922,6 +943,22 @@ impl<'a> SelectorParser<'a> {
         p.finish()?;
         Some(simple)
     }
+}
+
+/// Que nada de `selector` se quede sin hacer lo que dice: los pseudoelementos que no se componen
+/// ni se pintan y los estados que nunca se marcan no cuentan como soportados.
+fn has_effect(selector: &Selector) -> bool {
+    use PseudoElement as E;
+    let element = matches!(selector.pseudo_element, None | Some(E::Before | E::After | E::Marker | E::Placeholder | E::Selection));
+    let plain = |l: &SelectorList| l.0.iter().all(|s| s.pseudo_element.is_none() && has_effect(s));
+    element
+        && selector.compounds.iter().flat_map(|c| c.parts.iter()).all(|part| match part {
+            Simple::Pseudo(p) => !matches!(p, PseudoClass::Playing | PseudoClass::Paused),
+            Simple::Is(l) | Simple::Where(l) | Simple::Not(l) | Simple::HostContext(l) | Simple::Host(Some(l)) => plain(l),
+            Simple::Has(relative) => relative.iter().all(|r| has_effect(&r.selector)),
+            Simple::Nth(n) => n.of.as_ref().is_none_or(plain),
+            _ => true,
+        })
 }
 
 fn reverse(mut compounds: Vec<Compound>) -> Vec<Compound> {

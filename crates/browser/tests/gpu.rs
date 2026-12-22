@@ -1089,6 +1089,73 @@ fn translucent_page_over_gpu_video_blends_with_the_current_frame() {
     assert!(bad.is_empty(), "la capa semitransparente no oscurece el fotograma de ahora: {bad:?} (capturas en {})", o.dir.display());
 }
 
+/// Para el video en un tramo de gris claro y conocido y, con un clic, lo pone a pantalla completa.
+const FULL_SCRIPT: &str = "
+const v = document.querySelector('video');
+v.onclick = () => v.requestFullscreen().then(() => document.title = 'dentro');
+const iv = setInterval(() => { if (v.currentTime > 2.2 && v.currentTime < 3.5) { clearInterval(iv); v.pause(); document.title = 'listo'; } }, 20);
+";
+
+/// El aviso de pantalla completa queda encima de un video que compone el proceso de GPU debajo
+/// de la ventana: la ventana solo se deja transparente donde no esta el aviso. La pantalla
+/// completa de una prueba no tapa la del equipo (la ventana no cambia de tamano).
+#[test]
+fn fullscreen_notice_stays_above_a_gpu_video() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    if hardware().is_none() {
+        println!("OMITIDA: sin GPU de hardware");
+        return;
+    }
+    let port = video_server_with(clip(), FULL_SCRIPT);
+    // El raton arriba vuelve a ensenar el aviso: la captura no depende de lo que tardara lo de antes.
+    let script = "esperar_gpu
+esperar_video_gpu 1
+esperar_titulo listo 180
+clic 300 200
+esperar_titulo dentro 180
+esperar_videos_quietos
+esperar_video_compuesto
+mover 450 1
+capturar a.png
+gpu gpu.txt
+pantalla pantalla.txt
+salir
+";
+    let url = format!("http://127.0.0.1:{port}/");
+    let o = run_app_with("aviso", script, None, None, false, |opts| opts.urls = vec![url]);
+    assert_not_hung(&o);
+    let r = o.reports();
+    assert!(r[0].contains("videos_gpu 1") && r[0].contains("ventana 0 normal gpu "), "el video se compone en la GPU: {}", r[0]);
+    let screen = std::fs::read_to_string(o.dir.join("pantalla.txt")).unwrap_or_default();
+    assert!(screen.starts_with("pagina http://127.0.0.1") && screen.contains(" con_aviso sin_barras"), "{screen}");
+    let limits = rsm_image::Limits { max_pixels: 1 << 26, max_bytes: 1 << 28, max_dimension: 1 << 14 };
+    let img = rsm_image::decode(&std::fs::read(o.dir.join("a.png")).unwrap(), &limits).unwrap();
+    let w = img.width as usize;
+    let px = |x: usize, y: usize| <[u8; 3]>::try_from(&img.rgba[(y * w + x) * 4..][..3]).unwrap();
+    // El fondo del aviso (opaco, #202124): filas de arriba con un buen tramo de ese color.
+    let box_color = |p: [u8; 3]| p[0].abs_diff(0x20) <= 3 && p[1].abs_diff(0x21) <= 3 && p[2].abs_diff(0x24) <= 3;
+    let rows: Vec<usize> = (0..140).filter(|&y| (0..w).filter(|&x| box_color(px(x, y))).count() > 150).collect();
+    assert!(rows.len() >= 10, "no se ve el aviso: filas {rows:?} ({})", o.dir.display());
+    let (first, last) = (rows[0], rows[rows.len() - 1]);
+    // Con su texto, en blanco.
+    assert!((first..=last).any(|y| (w / 4..w * 3 / 4).any(|x| px(x, y).iter().all(|&c| c > 220))), "aviso sin texto ({})", o.dir.display());
+    // Y el video, gris claro, a sus lados y debajo: el aviso esta encima de el. El video, con sus
+    // bandas negras, empieza por dentro de las filas del aviso.
+    let low = last - 4;
+    for (x, y) in [(20, low), (w - 20, low), (w / 2, last + 40)] {
+        let p = px(x, y);
+        assert!((120..=220).contains(&p[1]) && p[0].abs_diff(p[1]) <= 12, "no hay video en ({x}, {y}): {p:?} ({})", o.dir.display());
+    }
+    // Junto a la caja, el video tal cual: sin restos de otra cosa alrededor del aviso.
+    let left = (0..w).find(|&x| box_color(px(x, low))).unwrap();
+    for (near, far) in [((left - 6, low), (left - 40, low)), ((w / 2, last + 6), (w / 2, last + 40))] {
+        let (a, b) = (px(near.0, near.1), px(far.0, far.1));
+        assert!(a[1].abs_diff(b[1]) <= 8, "junto al aviso, en {near:?}, {a:?}; video {b:?} ({})", o.dir.display());
+    }
+}
+
 // ---------------------------------------------------------------------------------------
 // Media Source Extensions: cambio de calidad a mitad (como YouTube)
 // ---------------------------------------------------------------------------------------

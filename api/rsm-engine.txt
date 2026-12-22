@@ -38,9 +38,11 @@ Page:: fn fetch_end(&mut self, host: &mut dyn Host, id: RequestId, ok: bool)
 Page:: fn fetch_response(&mut self, host: &mut dyn Host, id: RequestId, head: &ResponseHead)
 Page:: fn find(&mut self, host: &mut dyn Host, find_id: u32, text: &str, forward: bool, match_case: bool, next: bool)
 Page:: fn frame_boxes(&self) -> Vec<(u32, IRect)>
+Page:: fn frame_fullscreen(&mut self, host: &mut dyn Host, key: u32, on: bool)
 Page:: fn frame_loaded(&mut self, host: &mut dyn Host, key: u32)
 Page:: fn frame_message(&mut self, host: &mut dyn Host, source: WindowRef, origin: &str, data: &[u8], ports: &[(u64, u64)])
 Page:: fn freeze(&mut self, host: &mut dyn Host) -> bool
+Page:: fn fullscreen_reply(&mut self, host: &mut dyn Host, id: u32, on: bool)
 Page:: fn has_before_unload_listeners(&self) -> bool
 Page:: fn idb_message(&mut self, host: &mut dyn Host, ctx: u32, data: &[u8])
 Page:: fn idle(&self) -> bool
@@ -243,6 +245,7 @@ host: FrameOptions.name: String
 host: FrameOptions.no_scrollbars: bool
 host: FrameOptions.origin: String
 host: FrameRequest.allow: String
+host: FrameRequest.allowfullscreen: bool
 host: FrameRequest.margin: (Option<u32>, Option<u32>)
 host: FrameRequest.name: String
 host: FrameRequest.no_scrollbars: bool
@@ -254,7 +257,6 @@ host: FrameRequest.url: String
 host: HashAlg::Sha256
 host: HashAlg::Sha384
 host: HashAlg::Sha512
-host: Host: fn alert(&mut self, message: &str)
 host: Host: fn audio_open(&mut self, player: u32, sample_rate: u32)
 host: Host: fn autofill_focus(&mut self, field: Option<crate::autofill::FocusedField>)
 host: Host: fn cache_send(&mut self, ctx: u32, data: Vec<u8>)
@@ -270,8 +272,10 @@ host: Host: fn fetch_keepalive(&mut self, req: FetchRequest, csp_src: Vec<Vec<St
 host: Host: fn find_result(&mut self, find_id: u32, matches: u32, active: u32)
 host: Host: fn form_submitted(&mut self, form: crate::autofill::Submitted)
 host: Host: fn frame_detach(&mut self, key: u32)
+host: Host: fn frame_fullscreen_exit(&mut self, frame: u32)
 host: Host: fn frame_navigate(&mut self, key: u32, req: FrameRequest)
 host: Host: fn frame_rendered(&mut self, key: u32, rendered: bool)
+host: Host: fn fullscreen(&mut self, id: u32, on: bool)
 host: Host: fn history_go(&mut self, delta: i32)
 host: Host: fn idb_send(&mut self, ctx: u32, data: Vec<u8>)
 host: Host: fn invalidate(&mut self, rect: Option<IRect>)
@@ -292,7 +296,6 @@ host: Host: fn request_frame(&mut self)
 host: Host: fn same_document_navigation(&mut self, url: &str, replace: bool)
 host: Host: fn set_cursor(&mut self, cursor: Cursor)
 host: Host: fn set_favicon(&mut self, width: u32, height: u32, rgba: Vec<u8>)
-host: Host: fn set_fullscreen(&mut self, on: bool)
 host: Host: fn set_hover_link(&mut self, url: Option<&str>)
 host: Host: fn set_title(&mut self, title: &str)
 host: Host: fn text_input_state(&mut self, editable: bool, caret: IRect)
@@ -381,10 +384,15 @@ host: ResponseHead.redirected: bool
 host: ResponseHead.status: u16
 host: ResponseHead.status_text: String
 host: ResponseHead.url: String
+host: ScriptDialog::Alert
+host: ScriptDialog::Confirm
+host: ScriptDialog::Prompt(&'a str)
 host: ScriptOptions.services: std::rc::Rc<std::cell::RefCell<dyn ScriptServices>>, pub referrer: String, pub languages: Vec<String>, pub cookies_allowed: bool, pub heap_bytes: usize, pub task_time: std::time::Duration, pub budget_clock: Option<rsm_js::BudgetClock>, pub time_origin_ms: f64, pub navigation: rsm_webapi::NavigationTiming, pub cross_origin_isolated: bool, pub time_zone: Vec<TimeChange>, pub budget: PageBudget, pub canvas_noise: bool, pub pdf_viewer: bool,
 host: ScriptServices: fn cookies(&mut self) -> String
 host: ScriptServices: fn decided_media_formats(&mut self) -> Option<rsm_media::mime::Formats>
+host: ScriptServices: fn dialog(&mut self, kind: ScriptDialog<'_>, message: &str) -> Option<String>
 host: ScriptServices: fn digest(&mut self, alg: DigestAlg, data: &[u8]) -> Option<Vec<u8>>
+host: ScriptServices: fn fullscreen_allowed(&mut self) -> bool
 host: ScriptServices: fn history_length(&mut self) -> u32
 host: ScriptServices: fn permission_state(&mut self, what: Permission) -> Option<bool>
 host: ScriptServices: fn random_bytes(&mut self, out: &mut [u8])
@@ -436,6 +444,7 @@ host: enum MouseButton
 host: enum RedirectMode
 host: enum ReferrerPolicy
 host: enum RequestMode
+host: enum ScriptDialog<'a>
 host: enum StopFind
 host: enum StorageError
 host: enum StorageOp<'a>

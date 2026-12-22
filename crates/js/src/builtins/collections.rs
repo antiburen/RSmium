@@ -4,7 +4,7 @@ use super::iter::{IT_MAP, IT_SET};
 use super::*;
 
 impl Runtime {
-    fn map_data(&mut self, m: ObjId) -> Option<&mut MapData> {
+    pub(crate) fn map_data(&mut self, m: ObjId) -> Option<&mut MapData> {
         match &mut self.heap.obj_mut(m).kind {
             Kind::Map(d) | Kind::Set(d) => Some(d),
             _ => None,
@@ -200,6 +200,60 @@ fn coll_op(rt: &mut Runtime, a: Args) -> Res<Value> {
         }
         _ => Value::number(rt.map_data(m).map_or(0, |d| d.live) as f64),
     })
+}
+/// `getOrInsert` (0) y `getOrInsertComputed` (1) de `Map`; 2 y 3 los de `WeakMap`.
+fn get_or_insert(rt: &mut Runtime, a: Args) -> Res<Value> {
+    let (which, _) = rt.fn_data(&a);
+    let (weak, computed) = (which & 2 != 0, which & 1 != 0);
+    let name = if computed { "getOrInsertComputed" } else { "getOrInsert" };
+    let m = if weak { weak_data(rt, a.this, false, name)? } else { this_coll(rt, a.this, false, name)? };
+    let k = rt.arg(&a, 0);
+    let arg = rt.arg(&a, 1);
+    let weak_key = if weak {
+        match can_be_held(rt, k) {
+            Some(x) => Some(x),
+            None => {
+                let s = rt.show(k);
+                return Err(rt.type_err(&format!("Invalid value used as weak map key: {s}")));
+            }
+        }
+    } else {
+        None
+    };
+    if computed && !rt.is_callable(arg) {
+        return Err(rt.not_fn(arg));
+    }
+    let found = |rt: &mut Runtime| match weak_key {
+        Some(w) => match &rt.heap.obj(m).kind {
+            Kind::WeakMap(d) => d.get(&w).copied(),
+            _ => None,
+        },
+        None => rt.map_get(m, k),
+    };
+    if let Some(v) = found(rt) {
+        return Ok(v);
+    }
+    let v = if computed {
+        // La clave que ve el callback es la normalizada (-0 es +0).
+        let key = if k.as_number() == Some(0.0) { Value::int(0) } else { k };
+        rt.call(arg, Value::UNDEFINED, &[key])?
+    } else {
+        arg
+    };
+    // Lo que el callback haya puesto entretanto se sobrescribe.
+    match weak_key {
+        Some(w) => {
+            let grows = found(rt).is_none();
+            if let Kind::WeakMap(d) = &mut rt.heap.obj_mut(m).kind {
+                d.insert(w, v);
+            }
+            if grows {
+                rt.charge(32)?;
+            }
+        }
+        None => rt.map_set(m, k, v)?,
+    }
+    Ok(v)
 }
 fn coll_for_each(rt: &mut Runtime, a: Args) -> Res<Value> {
     let (set, _) = rt.fn_data(&a);
@@ -455,6 +509,8 @@ pub(super) fn init(rt: &mut Runtime) {
         if set == 0 {
             rt.method_magic(proto, "get", 1, coll_op, 0);
             rt.method_magic(proto, "set", 2, coll_add, 0);
+            rt.method_magic(proto, "getOrInsert", 2, get_or_insert, 0);
+            rt.method_magic(proto, "getOrInsertComputed", 2, get_or_insert, 1);
             let gb = rt.native_data("groupBy", 2, super::object::group_by, 1, Value::UNDEFINED);
             let k = rt.key("groupBy");
             rt.def(c, k, Value::obj(gb), A_WC);
@@ -493,6 +549,8 @@ pub(super) fn init(rt: &mut Runtime) {
         if set == 0 {
             rt.method_magic(proto, "get", 1, weak_op, 0);
             rt.method_magic(proto, "set", 2, weak_op, 3);
+            rt.method_magic(proto, "getOrInsert", 2, get_or_insert, 2);
+            rt.method_magic(proto, "getOrInsertComputed", 2, get_or_insert, 3);
         } else {
             rt.method_magic(proto, "add", 1, weak_op, sb + 3);
         }

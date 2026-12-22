@@ -365,7 +365,7 @@ pub fn install(rt: &mut Runtime, host: Box<dyn Host>, o: &WindowOptions, doc: Do
     crate::eventloop::install(&cx, rt);
     crate::collections::install(rt).map_err(err)?;
     crate::attrs::install(rt).map_err(err)?;
-    crate::cssom::install(rt).map_err(err)?;
+    (crate::areas::areas().cssom_install)(rt).map_err(err)?;
     crate::data::install(&cx, rt).map_err(|v| rt.to_js_error(v).to_string())?;
     crate::net::install(&cx, rt).map_err(|v| rt.to_js_error(v).to_string())?;
     crate::custom::install(&cx, rt).map_err(|v| rt.to_js_error(v).to_string())?;

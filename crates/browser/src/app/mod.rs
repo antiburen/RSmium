@@ -531,6 +531,7 @@ impl App {
             Event::Wake => self.pump(el),
             Event::Timer(_) => self.tick(el),
         }
+        self.settle_dialogs();
         if self.exiting {
             el.exit();
         }
@@ -585,7 +586,7 @@ impl App {
 
     /// Pantalla, area de trabajo y ventana reales para la pestana activa de la ventana `w` y sus
     /// marcos (`screen`, `outerWidth`, `screenX`...). El anfitrion solo los envia si cambian.
-    fn push_screen(&mut self, w: usize) {
+    pub(crate) fn push_screen(&mut self, w: usize) {
         if let Some(page) = self.windows[w].tab().page {
             self.push_screen_to(w, page);
         }
@@ -602,6 +603,7 @@ impl App {
 
     /// Ajusta el tamano de la pagina activa y pinta.
     fn paint(&mut self, w: usize) {
+        self.guard_fullscreen();
         let bm = self.s.profile.settings.show_bookmarks_bar;
         let home = self.s.profile.settings.show_home_button;
         let dl = self.s.has_downloads(self.windows[w].incognito);
@@ -672,6 +674,7 @@ impl App {
         self.s.autofill.tick(self.s.clipboard);
         self.tick_permissions();
         self.release_held_downloads();
+        self.tick_fullscreen();
         let loading = self.windows.iter().any(|w| w.tabs.iter().any(|t| t.loading));
         if loading && self.fast_timer.is_none() {
             self.fast_timer = el.set_timer(Duration::from_millis(60)).ok();
@@ -1171,6 +1174,8 @@ impl App {
         let title = if matches!(kind, ErrorKind::Crashed(_)) { crate::strings::CRASH_TITLE.to_string() } else { String::new() };
         tab.commit_entry(Entry { url, title, favicon: None, post: false, doc: None }, tr, false);
         tab.view = View::Error(kind);
+        // El enlace bajo el raton era de la pagina que se va.
+        tab.hover_url = None;
         tab.drop_permissions();
         tab.security = if dangerous { Security::Dangerous } else { Security::None };
         tab.loading = false;
@@ -1496,7 +1501,8 @@ impl App {
             | PageEvent::Reload { page }
             | PageEvent::Download { page, .. }
             | PageEvent::Audible { page, .. }
-            | PageEvent::Fullscreen { page, .. }
+            | PageEvent::FullscreenEnded { page }
+            | PageEvent::FullscreenRequest { page, .. }
             | PageEvent::VideoFrame { page }
             | PageEvent::GlFrame { page }
             | PageEvent::Frozen { page, .. }
@@ -1513,6 +1519,11 @@ impl App {
             // vuelta) se contesta, para que no espere para siempre.
             if let PageEvent::Permission { request, .. } = e {
                 self.s.procs.permission_reply(page, request, false);
+            } else if let PageEvent::Dialog { dialog, .. } = e {
+                self.s.procs.dialog_reply(page, dialog, false, None);
+            }
+            if let PageEvent::FullscreenRequest { .. } = e {
+                self.s.procs.fullscreen_reply(page, false);
             }
             return;
         };
@@ -1525,6 +1536,7 @@ impl App {
         if leaves && !std::mem::take(&mut self.leave_replay) && self.page_leave_asks(w, t, &e) {
             return;
         }
+        self.fullscreen_before(w, &e);
         let active = self.windows[w].active == t;
         let incog = self.windows[w].incognito;
         match e {
@@ -1591,14 +1603,8 @@ impl App {
                 self.windows[w].tabs[t].audible = audible;
                 self.windows[w].damage_strip();
             }
-            PageEvent::Fullscreen { on, .. } => {
-                // En modo de prueba no se tapa la pantalla de quien usa el equipo.
-                let win = &mut self.windows[w];
-                if active && !self.s.test && win.win.is_fullscreen() != on {
-                    win.win.set_fullscreen(on);
-                    win.redraw();
-                }
-            }
+            PageEvent::FullscreenRequest { page, origin } => self.fullscreen_request(w, t, page, origin),
+            PageEvent::FullscreenEnded { page } => self.fullscreen_ended(w, page),
             PageEvent::Cursor { cursor, .. } => {
                 self.windows[w].tabs[t].cursor = cursor;
                 if active && self.windows[w].hover == Some(window::Hit::Content) {
@@ -1671,18 +1677,8 @@ impl App {
                 self.windows[w].tabs[t].opener_popup_blocked = Some(url);
                 self.windows[w].damage_strip();
             }
-            // Con el dialogo de salida delante, los de la pagina se descartan.
-            PageEvent::Dialog { dialog, .. } if self.windows[w].tabs[t].dialog.as_ref().is_some_and(|d| d.kind == rsm_protocol::DialogKind::BeforeUnload) => {
-                self.s.procs.dialog_reply(page, dialog, false, None)
-            }
-            PageEvent::Dialog { dialog, kind, message, default_text, origin, .. } => {
-                self.windows[w].tabs[t].dialog =
-                    Some(tab::PageDialog { page, id: dialog, kind, message, origin, edit: crate::ui::edit::TextEdit::new(&default_text) });
-                if active {
-                    self.windows[w].blur_omnibox();
-                    self.windows[w].focus = Focus::Dialog;
-                }
-                self.windows[w].redraw();
+            PageEvent::Dialog { dialog, kind, message, default_text, origin, embedded, .. } => {
+                self.page_dialog(w, t, page, dialog, kind, &message, &default_text, (origin, embedded))
             }
             PageEvent::ContextMenu { info, .. } => {
                 if !active {
@@ -1974,12 +1970,8 @@ impl App {
                     win.redraw();
                 }
             }
-            Cmd::Fullscreen => {
-                let win = &mut self.windows[w];
-                let fs = !win.win.is_fullscreen();
-                win.win.set_fullscreen(fs);
-                win.redraw();
-            }
+            Cmd::Fullscreen => self.toggle_fullscreen(w),
+            Cmd::ExitPageFullscreen => self.leave_page_fullscreen(w),
             // Pasa antes por `leave_first`, que pregunta a las pestanas.
             Cmd::Exit => self.quit_now(),
             Cmd::CloseWindow => {
@@ -2069,14 +2061,7 @@ impl App {
                 self.windows[w].tab_mut().dialog = None;
                 self.leave_reply(el, w, active, accepted);
             }
-            Cmd::DialogReply { accepted, text } => {
-                if let Some(d) = self.windows[w].tab_mut().dialog.take() {
-                    let text = (d.kind == rsm_protocol::DialogKind::Prompt && accepted).then_some(text).flatten();
-                    self.s.procs.dialog_reply(d.page, d.id, accepted, text);
-                }
-                self.windows[w].focus = Focus::Content;
-                self.windows[w].redraw();
-            }
+            Cmd::DialogReply { accepted, text } => self.dialog_answered(w, accepted, text),
             // Sin otra pregunta de permiso en pantalla, la respuesta es para la de descargas.
             Cmd::PermissionReply(g) if self.windows[w].tab().permission.is_none() && self.windows[w].tab().download_prompt.is_some() => {
                 self.download_prompt_reply(w, g)

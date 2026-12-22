@@ -36,6 +36,8 @@ pub enum Msg {
     Commit { page: PageId, doc: DocumentId, frame: Option<Arc<Frame>>, order: Option<ScrollOrder> },
     /// La pagina quiere un aviso en el proximo refresco.
     WantTick(PageId),
+    /// Mensaje al navegador que sale cuando lo grabado antes ya este pintado y colocado.
+    AfterFrame(PageId, ToBrowser),
 }
 
 /// Ultimo desplazamiento de cada pagina que el hilo principal aun no ha recogido.
@@ -71,6 +73,8 @@ struct View {
     gl: Vec<rsm_engine::GlPlace>,
     /// Posicion ya comunicada a la pagina.
     told: ((f32, f32), u32),
+    /// Mensajes que esperan a que lo grabado este pintado.
+    after: Vec<ToBrowser>,
     /// Donde estan los marcos del documento segun lo ultimo que se dijo al navegador.
     placed: Vec<rsm_engine::compose::PlacedFrame>,
     /// Fotogramas desde el ultimo resumen: duraciones, e inicio del ultimo para medir huecos.
@@ -154,6 +158,11 @@ impl Compositor {
                     v.wants_tick = true;
                 }
             }
+            Msg::AfterFrame(page, m) => {
+                if let Some(v) = self.views.get_mut(&page) {
+                    v.after.push(m);
+                }
+            }
         }
     }
 
@@ -177,6 +186,7 @@ impl Compositor {
                     unseen: false,
                     told: ((0.0, 0.0), 0),
                     placed: Vec::new(),
+                    after: Vec::new(),
                     videos: Vec::new(),
                     gl: Vec::new(),
                     times: Vec::new(),
@@ -333,6 +343,12 @@ impl Compositor {
                 if fresh {
                     let _ = self.main.send(Wake::Scrolled(page));
                 }
+            }
+        }
+        // Sin verse no hay fotogramas que esperar.
+        if !v.after.is_empty() && (!v.visible || !v.composer.dirty()) {
+            for m in v.after.drain(..) {
+                let _ = self.chan.send(&m.encode());
             }
         }
         if ask && v.asked.is_none() {

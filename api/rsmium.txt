@@ -271,12 +271,6 @@ app::tab: NavInFlight.decide: Option<mpsc::Sender<Decision>>, pub doc: Option<(P
 app::tab: NavInFlight.id: u64
 app::tab: NavInFlight.transition: Transition
 app::tab: NavInFlight.url: Url
-app::tab: PageDialog.edit: crate::ui::edit::TextEdit
-app::tab: PageDialog.id: u32
-app::tab: PageDialog.kind: DialogKind
-app::tab: PageDialog.message: String
-app::tab: PageDialog.origin: String
-app::tab: PageDialog.page: PageId
 app::tab: PermissionPrompt.kind: PermissionKind
 app::tab: PermissionPrompt.origin: Origin
 app::tab: PermissionPrompt.page: PageId
@@ -339,9 +333,9 @@ app::tab: struct Cached
 app::tab: struct DownloadPrompt
 app::tab: struct Entry
 app::tab: struct NavInFlight
-app::tab: struct PageDialog
 app::tab: struct PermissionPrompt
 app::tab: struct Tab
+app::tab: use crate::dialogs::PageDialog
 app::window: BrowserWindow.active: usize
 app::window: BrowserWindow.caption_hover: Option<HitArea>
 app::window: BrowserWindow.content_buttons: u8
@@ -374,6 +368,7 @@ app::window: BrowserWindow.overlays: Vec<SRect>
 app::window: BrowserWindow.page_actions: Vec<PageAction>
 app::window: BrowserWindow.page_damage: Vec<SRect>
 app::window: BrowserWindow.page_focus: Option<usize>
+app::window: BrowserWindow.page_fullscreen: Option<PageFullscreen>
 app::window: BrowserWindow.page_ui: PageUi
 app::window: BrowserWindow.pressed: Option<Hit>
 app::window: BrowserWindow.scale: f32
@@ -399,6 +394,7 @@ app::window: Hit::BubbleClose
 app::window: Hit::Content
 app::window: Hit::DialogCancel
 app::window: Hit::DialogField
+app::window: Hit::DialogMute
 app::window: Hit::DialogOk
 app::window: Hit::Downloads
 app::window: Hit::DownloadsAllow
@@ -520,6 +516,7 @@ commands: Cmd::DownloadsReply(bool)
 commands: Cmd::DuplicateTab(usize)
 commands: Cmd::Edit(EditCommand)
 commands: Cmd::Exit
+commands: Cmd::ExitPageFullscreen
 commands: Cmd::Find { text: String, forward: bool, next: bool }
 commands: Cmd::Forward
 commands: Cmd::Fullscreen
@@ -616,6 +613,13 @@ commands: fn tab_menu(i: usize, pinned: bool, muted: bool, count: usize, can_reo
 commands: struct MenuItem
 dates: fn civil(ts: i64) -> (i64, u32, u32, u32, u32)
 dates: fn local_civil(ts: i64) -> (i64, u32, u32, u32, u32)
+dialogs: PageDialog.edit: TextEdit
+dialogs: PageDialog.id: u32
+dialogs: PageDialog.kind: DialogKind
+dialogs: PageDialog.message: String
+dialogs: PageDialog.origin: String
+dialogs: PageDialog.page: PageId
+dialogs: struct PageDialog
 fn main_entry()
 identity: UaVariant::Chrome
 identity: UaVariant::Hybrid
@@ -635,6 +639,8 @@ impl Fonts
 impl Internal
 impl MenuItem
 impl Options
+impl PageDialog
+impl PageFullscreen
 impl PageUi
 impl Runner
 impl Shared
@@ -650,6 +656,7 @@ mod app::window
 mod commands
 mod identity
 mod omnibox
+mod page_fullscreen
 mod strings
 mod testmode
 mod ui
@@ -677,6 +684,11 @@ omnibox: fn inline_completion(typed: &str, sug: &Suggestion) -> Option<String>
 omnibox: fn suggest(text: &str, profile: &Profile, incognito: bool) -> Vec<Suggestion>
 omnibox: struct Omnibox
 omnibox: struct Suggestion
+page_fullscreen: PageFullscreen.origin: String
+page_fullscreen: PageFullscreen.page: PageId
+page_fullscreen: PageFullscreen.tab: u64
+page_fullscreen: PageFullscreen.was: bool
+page_fullscreen: struct PageFullscreen
 strings: fn cert_code(k: CertErrorKind) -> &'static str
 strings: fn cert_lines(c: &CertificateInfo) -> Vec<String>
 strings: fn crash_text(r: &GoneReason) -> String

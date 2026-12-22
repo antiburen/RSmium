@@ -84,6 +84,8 @@ wire_enum! {
             notifications: Option<bool>,
             /// `crossOriginIsolated` del documento (lo decide el navegador).
             cross_origin_isolated: bool,
+            /// Funciones que la politica de permisos le concede (`frame_features`).
+            features: u32,
         },
         /// Hubo un refresco del monitor despues de un `FrameRequest`.
         FrameTick = 31 { page: PageId },
@@ -114,6 +116,13 @@ wire_enum! {
         /// comparten proceso, para sus limites.
         /// `look`: lo que el elemento del marco dice de como se ve (`scrolling`, margenes).
         FrameContext = 60 { page: PageId, doc: DocumentId, tab: PageId, depth: u8, origin: String, base: String, sandbox: u32, name: String, cookies_blocked: bool, look: FrameLook },
+        /// Pantalla completa del documento `doc`. `request` distinto de cero contesta a su
+        /// peticion: concedida o negada (`on`), o hecha la salida. Cero: el navegador saca el
+        /// documento de la pantalla completa (Esc, otra pestana, un dialogo...).
+        Fullscreen = 65 { page: PageId, doc: DocumentId, request: u32, on: bool },
+        /// El elemento del marco `frame` pasa a pantalla completa, o sale de ella: lo pide el
+        /// documento del marco, y el navegador ya comprobo que puede.
+        FrameFullscreen = 66 { page: PageId, doc: DocumentId, frame: u32, on: bool },
         /// El marco `frame` del documento termino de cargar (bien o mal: no se dice cual).
         FrameLoaded = 61 { page: PageId, doc: DocumentId, frame: u32 },
         /// `postMessage` de otra ventana. `origin` lo pone el navegador: es el del documento
@@ -234,14 +243,19 @@ wire_enum! {
         MediaOpen = 27 { page: PageId, doc: DocumentId, player: PlayerId, url: String, cors: MediaCors, mime: String, csp_src: Vec<Vec<String>> },
         MediaCommand = 28 { page: PageId, player: PlayerId, command: MediaCommand },
         MediaClose = 29 { page: PageId, player: PlayerId },
-        /// Un video de la pagina pasa a ocupar toda la pantalla, o deja de hacerlo.
-        Fullscreen = 30 { page: PageId, on: bool },
+        /// `requestFullscreen` (`on`) o la salida del ultimo elemento a pantalla completa del
+        /// documento. `request` es un numero del documento, distinto de cero, que la respuesta
+        /// (`ToRenderer::Fullscreen`) repite.
+        Fullscreen = 30 { page: PageId, doc: DocumentId, request: u32, on: bool },
+        /// Sobre el elemento del marco `frame`: con `on`, ya esta a pantalla completa y pintado
+        /// (respuesta a `ToRenderer::FrameFullscreen`); sin el, este documento lo saco.
+        FrameFullscreen = 68 { page: PageId, doc: DocumentId, frame: u32, on: bool },
         /// Carga `url` (o `srcdoc`) en el marco `frame` del documento, creandolo si no existia.
         FrameNavigate = 60 {
             page: PageId, doc: DocumentId, frame: u32, url: String, srcdoc: Option<String>, name: String,
             sandbox: u32, referrer_policy: ReferrerPolicy, replace: bool, look: FrameLook,
-            /// Atributo `allow` (Permissions Policy del marco), tal cual.
-            allow: String,
+        allow: String,
+        allowfullscreen: bool,
         },
         /// El elemento del marco salio del documento.
         FrameDetach = 61 { page: PageId, doc: DocumentId, frame: u32 },
@@ -461,12 +475,13 @@ impl ToRenderer {
                 check(time_zone.len() <= limits::MAX_TIME_CHANGES && time_zone.iter().all(|c| c.1.abs() <= 24 * 60), "zona horaria")?;
                 check(languages.len() <= 32 && languages.iter().all(|l| l.len() <= 64), "idiomas")
             }
-            ScriptContext { cookies, local, visited, referrer, history_length, navigation, .. } => {
+            ScriptContext { cookies, local, visited, referrer, history_length, navigation, features, .. } => {
                 check_timing(navigation)?;
                 max_len(cookies, limits::MAX_COOKIE_STRING, "cookies")?;
                 max_len(referrer, limits::MAX_URL, "referrer")?;
                 check(local.iter().map(|i| i.0.len() + i.1.len()).sum::<usize>() <= limits::MAX_STORAGE_ITEM, "almacenamiento")?;
                 check(visited.iter().all(|u| u.len() <= limits::MAX_VISITED_URL), "visitados")?;
+                check(*features <= crate::frame_features::ALL, "permisos del documento")?;
                 check(*history_length >= 1, "historial")
             }
             MediaEvent { event, .. } => check(event.is_valid(), "evento de medios"),
@@ -553,7 +568,9 @@ impl ToBrowser {
                     no_controls(c, "tipo")
                 })
             }
-            Dialog { message, default_text, .. } => {
+            Dialog { kind, message, default_text, .. } => {
+                // El de salida lo abre el navegador, nunca un renderer.
+                check(*kind != DialogKind::BeforeUnload, "dialogo")?;
                 max_len(message, limits::MAX_DIALOG_TEXT, "dialogo")?;
                 max_len(default_text, limits::MAX_DIALOG_TEXT, "dialogo")
             }

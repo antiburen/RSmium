@@ -572,7 +572,8 @@ impl Window {
     }
     /// Hay callbacks de `requestAnimationFrame` pendientes.
     pub fn wants_animation_frame(&self) -> bool {
-        !self.cx.page.borrow().ev.frames.is_empty()
+        let p = self.cx.page.borrow();
+        !p.ev.frames.is_empty() || p.fullscreen.has_events()
     }
     /// Paso "update the rendering": callbacks de `requestAnimationFrame` con la
     /// marca de tiempo del fotograma.
@@ -626,16 +627,20 @@ impl Window {
     }
     /// `beforeunload`: devuelve verdadero si la pagina pide confirmar la salida.
     pub fn before_unload(&mut self) -> bool {
-        self.run(|cx, rt| {
-            let g = rt.global_object();
-            let (ev, d) = crate::events::new_event(cx, rt, "BeforeUnloadEvent", "beforeunload", false, true).ok()?;
-            crate::events::with_event(cx, d, |e| e.trusted = true);
-            let ok = crate::events::dispatch(cx, rt, crate::events::Tgt::Window, g, ev, d).ok()?;
-            let rv = crate::events::with_event(cx, d, |e| e.str("returnValue")).flatten();
-            Some(!ok || rv.is_some_and(|s| !s.is_empty()))
-        })
-        .flatten()
-        .unwrap_or(false)
+        self.cx.page.borrow_mut().leaving = Some("beforeunload");
+        let wants = self
+            .run(|cx, rt| {
+                let g = rt.global_object();
+                let (ev, d) = crate::events::new_event(cx, rt, "BeforeUnloadEvent", "beforeunload", false, true).ok()?;
+                crate::events::with_event(cx, d, |e| e.trusted = true);
+                let ok = crate::events::dispatch(cx, rt, crate::events::Tgt::Window, g, ev, d).ok()?;
+                let rv = crate::events::with_event(cx, d, |e| e.str("returnValue")).flatten();
+                Some(!ok || rv.is_some_and(|s| !s.is_empty()))
+            })
+            .flatten()
+            .unwrap_or(false);
+        self.cx.page.borrow_mut().leaving = None;
+        wants
     }
     /// `beforeunload` antes de que el navegador deje el documento, con `budget` para sus oyentes
     /// (despues las tareas vuelven a su plazo). Verdadero si piden confirmar la salida; si se
@@ -657,6 +662,7 @@ impl Window {
     /// `pagehide` (al guardarla en la cache de ida y vuelta, con `persisted`) o `pageshow` (al
     /// sacarla de ella).
     pub fn page_transition(&mut self, show: bool, persisted: bool) {
+        self.cx.page.borrow_mut().leaving = (!show).then_some("pagehide");
         self.run(move |cx, rt| {
             let g = rt.global_object();
             let ty = if show { "pageshow" } else { "pagehide" };
@@ -668,6 +674,7 @@ impl Window {
                 let _ = crate::events::dispatch(cx, rt, crate::events::Tgt::Window, g, ev, d);
             }
         });
+        self.cx.page.borrow_mut().leaving = None;
     }
     /// La pagina no puede entrar en la cache de ida y vuelta: escucha `unload` (como Chrome) o
     /// tiene workers vivos.
@@ -681,6 +688,7 @@ impl Window {
     /// Sin `pagehide` si ya lo recibio al intentar guardarla en la cache de ida y vuelta.
     pub fn unload(&mut self, budget: Duration, pagehide: bool) {
         self.set_budget(budget);
+        self.cx.page.borrow_mut().leaving = Some("unload");
         self.run(move |cx, rt| {
             let g = rt.global_object();
             if pagehide && let Ok((ev, d)) = crate::events::new_event(cx, rt, "PageTransitionEvent", "pagehide", false, false) {
@@ -844,6 +852,29 @@ impl Window {
         self.run(move |cx, _| crate::compat::permission_reply(cx, id, granted));
     }
 
+    /// El navegador respondio a una peticion de pantalla completa (`id`, el que paso por
+    /// [`crate::Host::fullscreen`]) o, con `id` cero, saco de ella al documento.
+    pub fn fullscreen_reply(&mut self, id: u32, on: bool) {
+        self.run(move |cx, rt| {
+            let _ = crate::fullscreen::reply(cx, rt, id, on);
+        });
+    }
+
+    /// El elemento del marco `node` entra o sale de pantalla completa porque su documento lo
+    /// pide, con el permiso del navegador.
+    pub fn frame_fullscreen(&mut self, node: NodeId, on: bool) {
+        self.run(move |cx, rt| {
+            let _ = crate::fullscreen::frame_element(cx, rt, node, on);
+        });
+    }
+
+    /// El usuario pulso el boton de pantalla completa de los controles del video `node`.
+    pub fn fullscreen_from_controls(&mut self, node: NodeId) {
+        self.run(move |cx, rt| {
+            let _ = crate::fullscreen::from_controls(cx, rt, node);
+        });
+    }
+
     pub fn media_notice(&mut self, node: NodeId, notice: crate::MediaNotice) {
         self.run(move |cx, rt| {
             let _ = crate::media::notice(cx, rt, node, notice);
@@ -977,7 +1008,15 @@ const AREAS: crate::areas::Areas = crate::areas::Areas {
     media_track_element: crate::media::track_element,
     media_audio_ctor: crate::media::audio_ctor,
     is_media_source: crate::mse::is_media_source,
-    cites_node: crate::media::cites_node,
+    cites_node: |o, cites| crate::media::cites_node(o, cites) || rsm_webapi_cssom::cites_node(o, cites),
+    cssom_register: rsm_webapi_cssom::register,
+    cssom_install: rsm_webapi_cssom::install,
+    style_mixin: rsm_webapi_cssom::style_mixin,
+    sheet_owner_mixin: rsm_webapi_cssom::sheet_owner_mixin,
+    style_sheets: rsm_webapi_cssom::style_sheets,
+    computed_style: rsm_webapi_cssom::get_computed_style,
+    sheet_id: rsm_webapi_cssom::sheet_id,
+    constructed_sheet: rsm_webapi_cssom::constructed_sheet,
     worker_main: crate::worker_thread::thread_main,
     crypto_key_of: crate::subtle::key_of,
     crypto_wrap_key: crate::subtle::wrap_key_object,

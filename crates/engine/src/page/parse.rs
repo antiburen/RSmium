@@ -150,6 +150,7 @@ impl Doc {
             scanner: (kind == DocKind::Html).then(crate::preload::Scanner::default),
             scan_base: None,
             preloads: Vec::new(),
+            pending_full: None,
             asked: std::collections::HashSet::new(),
         }
     }

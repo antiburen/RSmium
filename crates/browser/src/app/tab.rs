@@ -2,7 +2,7 @@
 
 use super::nav::{Decision, ErrorKind};
 use rsm_net::{Canceller, ConnectionInfo};
-use rsm_protocol::{Cursor, DialogKind, DocumentId, PageId, PermissionKind, RequestId};
+use rsm_protocol::{Cursor, DocumentId, PageId, PermissionKind, RequestId};
 use rsm_url::{Origin, Url};
 use std::collections::VecDeque;
 use std::sync::{Arc, mpsc};
@@ -159,15 +159,7 @@ impl DownloadPrompt {
     }
 }
 
-#[derive(Clone, Debug)]
-pub struct PageDialog {
-    pub page: PageId,
-    pub id: u32,
-    pub kind: DialogKind,
-    pub message: String,
-    pub origin: String,
-    pub edit: crate::ui::edit::TextEdit,
-}
+pub use crate::dialogs::PageDialog;
 
 #[derive(Clone, Debug)]
 pub struct PermissionPrompt {
@@ -215,6 +207,7 @@ pub struct Tab {
     pub hung: bool,
     pub last_active: Instant,
     pub dialog: Option<PageDialog>,
+    pub(crate) dialog_log: crate::dialogs::DialogLog,
     pub permission: Option<PermissionPrompt>,
     /// Preguntas que esperan a que se conteste `permission`, por orden de llegada.
     pub(crate) permission_queue: VecDeque<PermissionPrompt>,
@@ -273,6 +266,7 @@ impl Tab {
             hung: false,
             last_active: now,
             dialog: None,
+            dialog_log: Default::default(),
             permission: None,
             permission_queue: VecDeque::new(),
             quiet_denials: Vec::new(),

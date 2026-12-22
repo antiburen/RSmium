@@ -28,6 +28,13 @@ fn kind(d: &Document, n: NodeId) -> Option<Kind> {
     Some(if v.is_empty() || v.eq_ignore_ascii_case("auto") || v.eq_ignore_ascii_case("hint") { Kind::Auto } else { Kind::Manual })
 }
 
+/// Antes de poner `n` a pantalla completa se cierran los popovers `auto` que no lo contienen.
+pub(crate) fn hide_for_fullscreen(cx: &Cx, rt: &mut Runtime, n: NodeId) -> Res<()> {
+    let stack = auto_stack(cx);
+    let keep = open_ancestor(cx, n, &stack);
+    hide_until(cx, rt, keep, true)
+}
+
 pub(crate) fn is_open(cx: &Cx, n: NodeId) -> bool {
     cx.s.borrow().node_extra.get(&n).is_some_and(|x| x.popover_open)
 }

@@ -1046,7 +1046,7 @@ fn html_element_class(cx: &Rc<Cx>, reg: &Reg) -> Cls {
         .method("click", 0, crate::forms::click_method)
         .method("focus", 0, crate::focus::focus_method)
         .method("blur", 0, crate::focus::blur_method);
-    c = crate::cssom::style_mixin(c);
+    c = (crate::areas::areas().style_mixin)(c);
     c = crate::geometry::offset_mixin(c);
     c
 }
@@ -1221,7 +1221,7 @@ fn class_extras(cx: &Rc<Cx>, name: &str, c: Cls) -> Cls {
         ),
         "HTMLAreaElement" => hyperlink(c),
         "HTMLMediaElement" => (crate::areas::areas().media_element)(c),
-        "HTMLVideoElement" => (crate::areas::areas().media_video)(c),
+        "HTMLVideoElement" => crate::fullscreen::video_extras((crate::areas::areas().media_video)(c)),
         "HTMLTrackElement" => (crate::areas::areas().media_track_element)(c),
         "HTMLBaseElement" => c.accessor(
             "href",
@@ -1425,7 +1425,7 @@ fn class_extras(cx: &Rc<Cx>, name: &str, c: Cls) -> Cls {
             },
         ),
         "HTMLImageElement" => crate::forms::image_extras(c),
-        "HTMLLinkElement" | "HTMLStyleElement" => crate::cssom::sheet_owner_mixin(c),
+        "HTMLLinkElement" | "HTMLStyleElement" => (crate::areas::areas().sheet_owner_mixin)(c),
         "HTMLScriptElement" => crate::scripts::script_mixin(c),
         "HTMLDialogElement" | "HTMLDetailsElement" => crate::forms::dialog_details_extras(name, c),
         "HTMLButtonElement" | "HTMLInputElement" => crate::popover::invoker_members(crate::forms::form_extras(name, c)),
@@ -1553,7 +1553,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<Hash
         .getter("dataset", crate::attrs::dataset_get)
         .method("focus", 0, crate::focus::focus_method)
         .method("blur", 0, crate::focus::blur_method);
-    let svg = crate::cssom::style_mixin(svg);
+    let svg = (crate::areas::areas().style_mixin)(svg);
     let svg = svg
         .accessor(
             "tabIndex",
@@ -1633,7 +1633,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<Hash
         .getter("dataset", crate::attrs::dataset_get)
         .method("focus", 0, crate::focus::focus_method)
         .method("blur", 0, crate::focus::blur_method);
-    let math = crate::cssom::style_mixin(math);
+    let math = (crate::areas::areas().style_mixin)(math);
     crate::events::handler_props(math, crate::events::GLOBAL_HANDLERS).node(rt, reg);
     Ok(tags)
 }
