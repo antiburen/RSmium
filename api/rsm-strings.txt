@@ -78,6 +78,7 @@ const COPY_LINK: &Text
 const COPY_PATH: &Text
 const CRASH_TITLE: &Text
 const CUT: &Text
+const DIALOG_MUTE: &Text
 const DL_CANCELLED: &Text
 const DL_COMPLETE: &Text
 const DL_FAILED: &Text
@@ -256,6 +257,7 @@ const THEME_DARK: &Text
 const THEME_LIGHT: &Text
 const THEME_SYSTEM: &Text
 const THIRD_PARTY_COOKIES: &Text
+const THIS_PAGE_SAYS: &Text
 const TODAY: &Text
 const TP_ALLOWED_TEXT: &Text
 const TP_ALLOWED_TITLE: &Text

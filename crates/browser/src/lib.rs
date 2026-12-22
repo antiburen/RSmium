@@ -12,6 +12,7 @@
 pub mod app;
 pub mod commands;
 pub(crate) mod dates;
+pub(crate) mod dialogs;
 pub use rsm_gpuproc::gpu;
 pub use rsm_host::host;
 pub use rsm_profile::downloads;

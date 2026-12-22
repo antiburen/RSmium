@@ -7,6 +7,7 @@
 
 mod autofill;
 pub mod compositor;
+mod dialogs;
 pub mod engine;
 pub mod fonts;
 mod formats;
@@ -19,8 +20,8 @@ use compositor::{Msg, Positions};
 use engine::{EngineFactory, EngineHost, EngineInit, Environment, FetchRequest, NavigationRequest, PageEngine, ScriptContext};
 use rsm_engine::host::WsNotice;
 use rsm_protocol::{
-    Bytes, ColorScheme, ConsoleLevel, ContextMenuInfo, Cursor, DialogKind, DocumentId, InputEvent, LoadState, MediaCommand, MediaCors, PROTOCOL_VERSION,
-    PageId, PermissionKind, PlayerId, Rect, RequestId, StorageOp, ToBrowser, ToRenderer, limits,
+    Bytes, ColorScheme, ConsoleLevel, ContextMenuInfo, Cursor, DocumentId, InputEvent, LoadState, MediaCommand, MediaCors, PROTOCOL_VERSION, PageId,
+    PermissionKind, PlayerId, Rect, RequestId, StorageOp, ToBrowser, ToRenderer, limits,
 };
 use rsm_sys::ipc::{Channel, Limits};
 use rsm_sys::sandbox;
@@ -75,7 +76,10 @@ fn read_browser(chan: &Channel, replies: &fonts::FontReplies, comp: &mpsc::Sende
         match ToRenderer::decode(&b) {
             Ok(ToRenderer::FontData { file, shared }) => replies.deliver(file, shared),
             Ok(ToRenderer::Gl { ctx, data }) => webgl::deliver(ctx, data.0),
+            // El hilo principal esta esperandola.
+            Ok(m @ ToRenderer::DialogReply { .. }) => dialogs::on_message(&m),
             Ok(m) => {
+                dialogs::on_message(&m);
                 webgl::page_message(&m);
                 let m = match incoming(formats::gate(), m) {
                     Incoming::Reply(pong) => {
@@ -103,6 +107,7 @@ fn read_browser(chan: &Channel, replies: &fonts::FontReplies, comp: &mpsc::Sende
         }
     }
     webgl::disconnected();
+    dialogs::disconnected();
     let _ = tx.send(Wake::Message(ToRenderer::Shutdown {}));
 }
 
@@ -137,6 +142,7 @@ fn run(chan: Arc<Channel>, factory: EngineFactory) -> i32 {
     };
     let Ok((comp, positions)) = compositor::spawn(chan.clone(), tx.clone()) else { return 5 };
     webgl::install(chan.clone());
+    dialogs::install(chan.clone());
     let rcomp = comp.clone();
     let rchan = chan.clone();
     let rrep = replies.clone();
@@ -206,7 +212,6 @@ fn next(backlog: &mut VecDeque<Wake>) -> Option<Wake> {
                     | T::Zoom { .. }
                     | T::Shutdown {}
                     | T::RestoreSameDocument { .. }
-                    | T::DialogReply { .. }
             )
         )
     };
@@ -352,11 +357,6 @@ impl EngineHost for PageCtx {
             replace: req.replace,
             form: req.form,
         });
-    }
-    fn dialog(&mut self, kind: DialogKind, message: &str, default_text: &str) -> u32 {
-        let dialog = self.id();
-        self.out.push(ToBrowser::Dialog { page: self.id, doc: self.doc, dialog, kind, message: message.into(), default_text: default_text.into() });
-        dialog
     }
     fn context_menu(&mut self, info: ContextMenuInfo) {
         self.out.push(ToBrowser::ContextMenu { page: self.id, doc: self.doc, info });
@@ -779,7 +779,8 @@ impl Process {
             T::Stop { .. } => e.stop(h),
             T::TestEval { code, .. } => e.test_eval(h, &code),
             T::Edit { command, command_id, text, .. } => e.edit(h, command, command_id, text.as_deref()),
-            T::DialogReply { dialog, accepted, text, .. } => e.dialog_reply(h, dialog, accepted, text.as_deref()),
+            // La entrega el hilo lector a quien la espera (ver `dialogs`).
+            T::DialogReply { .. } => {}
             T::PermissionReply { request, granted, .. } => e.permission_reply(h, request, granted),
             T::CookieReply { request, cookies, .. } => e.cookies_reply(h, request, &cookies),
             T::StorageReply { request, result, .. } => e.storage_reply(h, request, &result),

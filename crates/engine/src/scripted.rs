@@ -189,16 +189,15 @@ impl Doc {
         let Some(q) = self.dom.script().map(|s| s.q.clone()) else { return false };
         let mark = {
             let q = q.borrow();
-            (q.alerts.len(), q.navigations.len(), q.window_navs.len(), q.go.len(), q.reload)
+            (q.navigations.len(), q.window_navs.len(), q.go.len(), q.reload)
         };
         let wants = self.js(|w| w.before_unload_within(UNLOAD_BUDGET)).unwrap_or(false);
         {
             let mut q = q.borrow_mut();
-            q.alerts.truncate(mark.0);
-            q.navigations.truncate(mark.1);
-            q.window_navs.truncate(mark.2);
-            q.go.truncate(mark.3);
-            q.reload = mark.4;
+            q.navigations.truncate(mark.0);
+            q.window_navs.truncate(mark.1);
+            q.go.truncate(mark.2);
+            q.reload = mark.3;
         }
         self.drain(host);
         wants
@@ -399,9 +398,6 @@ impl Doc {
 
     fn serve(&mut self, host: &mut dyn Host, q: Queue) {
         self.console(host, q.console, q.console_dropped);
-        for m in &q.alerts {
-            host.alert(m);
-        }
         if let Some(t) = &q.title {
             let t = collapse(t);
             host.set_title(&t);
@@ -679,7 +675,6 @@ impl Queue {
     pub(crate) fn is_idle(&self) -> bool {
         self.console.is_empty()
             && self.console_dropped == 0
-            && self.alerts.is_empty()
             && self.canvases.is_empty()
             && self.canvas_layers.is_empty()
             && self.fetches.is_empty()

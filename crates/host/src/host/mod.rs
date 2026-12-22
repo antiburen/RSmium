@@ -8,6 +8,7 @@
 
 mod autofill;
 mod coord;
+mod dialogs;
 pub use crate::embed;
 pub use crate::frames::storage_access;
 use crate::frames::{self, ports};
@@ -498,7 +499,8 @@ pub(crate) struct PageState {
     pub(crate) activated: Option<DocumentId>,
     pub(crate) before_unload: Option<DocumentId>,
     pub(crate) pending_edit: Option<(u32, Instant)>,
-    pub(crate) dialog_open: bool,
+    /// Dialogo por cuya respuesta espera su script (ver `dialogs`).
+    pub(crate) dialog: Option<u32>,
     /// Documento que obtuvo acceso a sus cookies sin particionar (Storage Access API).
     pub(crate) storage_access: Option<DocumentId>,
     /// Pregunta al usuario pendiente de `requestStorageAccess`: (peticion, documento).
@@ -813,7 +815,7 @@ impl Processes {
                 activated: None,
                 before_unload: None,
                 pending_edit: None,
-                dialog_open: false,
+                dialog: None,
                 storage_access: None,
                 saa_prompt: None,
                 notification_permission: None,
@@ -849,6 +851,7 @@ impl Processes {
     pub fn close_page(&mut self, page: PageId) {
         let cross = self.cross_site(page);
         self.page_closing(page);
+        self.cancel_dialog(page);
         let Some(mut p) = self.pages.remove(&page) else { return };
         self.forget_before_unload(page);
         self.closed.add(page, &mut p, cross);
@@ -1084,6 +1087,7 @@ impl Processes {
         let old_csp = self.pages.get(&page).map(|p| p.tree.csp.clone()).unwrap_or_default();
         self.set_csp(page, crate::csp::document_headers(head.headers.get_all("content-security-policy")));
         self.retire_gl(page);
+        self.cancel_dialog(page);
         let p = self.pages.get_mut(&page)?;
         p.frozen = Frozen::No;
         for c in p.fetches.values() {
@@ -1094,7 +1098,6 @@ impl Processes {
         self.sockets.close_page(page);
         p.retired = storage_access::retire(p, false, old_csp);
         p.doc = doc;
-        p.dialog_open = false;
         p.pending_edit = None;
         let decided = p.notification_permission.take();
         let url = head.url.clone();
@@ -1135,6 +1138,7 @@ impl Processes {
         // Una pagina en la cache no suena: sin indicador ni silencio de pestana que la alcance.
         // El motor no congela con medios abiertos, pero el renderer no es de fiar.
         self.media.close_page(page);
+        self.cancel_dialog(page);
         if let Some(p) = self.pages.get_mut(&page) {
             p.frozen = Frozen::Asked(Instant::now());
         }
@@ -1258,16 +1262,6 @@ impl Processes {
         }
         let text = text.map(|t| t.chars().take(limits::MAX_CLIPBOARD_TEXT / 4).collect());
         self.send_page(page, ToRenderer::Edit { page, command, command_id: id, text });
-    }
-
-    pub fn dialog_reply(&mut self, page: PageId, dialog: u32, accepted: bool, text: Option<String>) {
-        // El dialogo pudo abrirlo un marco de la pestana.
-        let page = self.set_dialog_owner(page, None).filter(|p| self.pages.contains_key(p)).unwrap_or(page);
-        if let Some(p) = self.pages.get_mut(&page) {
-            p.dialog_open = false;
-        }
-        let text = text.map(|t| t.chars().take(limits::MAX_DIALOG_TEXT / 4).collect());
-        self.send_page(page, ToRenderer::DialogReply { page, dialog, accepted, text });
     }
 
     pub fn permission_reply(&mut self, page: PageId, request: RequestId, granted: bool) {
@@ -1456,7 +1450,15 @@ impl Processes {
             self.shutdown_host(id);
         }
         let mut hung_change: Vec<(u32, bool)> = Vec::new();
+        let asking = self.hosts_in_dialog();
         for (&id, h) in self.hosts.iter_mut() {
+            // Esperando al usuario: no puede contestar; el plazo cuenta desde que conteste el.
+            if asking.contains(&id) {
+                if let Some((seq, _)) = h.ping {
+                    h.ping = Some((seq, now));
+                }
+                continue;
+            }
             // Sin Hello (arrancando) o sin respuesta al ultimo Ping dentro del plazo.
             let late = if h.hello {
                 h.ping.is_some_and(|(_, sent)| now.duration_since(sent) > self.cfg.hang_timeout)
@@ -1667,6 +1669,10 @@ impl Processes {
     /// Mensajes de pagina: la pagina debe ser de este renderer y el documento el actual.
     fn on_page_message(&mut self, host_id: u32, m: ToBrowser, out: &mut Vec<PageEvent>) {
         use ToBrowser as B;
+        // Aparte: su script esta esperando y todos se contestan.
+        if matches!(m, B::Dialog { .. }) {
+            return self.on_dialog(host_id, m, out);
+        }
         if let B::Gl { page, ctx, .. } = &m {
             self.gl_asked(host_id, *page, *ctx);
         }
@@ -1687,7 +1693,6 @@ impl Processes {
             | B::FaviconChanged { page, doc, .. }
             | B::HoverLink { page, doc, .. }
             | B::Navigate { page, doc, .. }
-            | B::Dialog { page, doc, .. }
             | B::ContextMenu { page, doc, .. }
             | B::LoadStateChanged { page, doc, .. }
             | B::GetCookies { page, doc, .. }
@@ -1726,7 +1731,8 @@ impl Processes {
             | B::AutofillFocus { page, doc, .. }
             | B::FormSubmitted { page, doc, .. } => (*page, Some(*doc)),
             B::FramePlacements { page, .. } => (*page, None),
-            B::Hello { .. } | B::Pong { .. } | B::FontRequest { .. } => return,
+            // Ya atendidos (los dialogos, al principio).
+            B::Hello { .. } | B::Pong { .. } | B::FontRequest { .. } | B::Dialog { .. } => return,
         };
         let Some(p) = self.pages.get(&page) else {
             let known = self.hosts.get(&host_id).is_some_and(|h| h.closed_pages.contains(&page));
@@ -1774,8 +1780,7 @@ impl Processes {
             p.retired = None;
         }
         let Some(p) = self.pages.get(&page) else { return };
-        if self.leave.waiting(page) && matches!(m, B::Dialog { .. } | B::PermissionRequest { .. } | B::Navigate { .. } | B::HistoryGo { .. } | B::Reload { .. })
-        {
+        if self.leave.waiting(page) && matches!(m, B::PermissionRequest { .. } | B::Navigate { .. } | B::HistoryGo { .. } | B::Reload { .. }) {
             return;
         }
         // Congelada, el motor no abre medios ni los pone a sonar (sonarian sin indicador ni
@@ -1957,23 +1962,6 @@ impl Processes {
                     form_check: check,
                 };
                 out.push(PageEvent::Navigate { page: top, nav: Box::new(nav) });
-            }
-            B::Dialog { dialog, kind, message, default_text, .. } => {
-                let Some(ctx) = &p.ctx else { return };
-                let origin = ctx.origin.serialize();
-                let refuse = ToRenderer::DialogReply { page, dialog, accepted: false, text: None };
-                // Uno a la vez por pestana, y ninguno desde un marco aislado sin `allow-modals`.
-                let busy = self.pages.iter().any(|(id, x)| x.dialog_open && self.top_of(*id) == top);
-                let modal = rsm_protocol::sandbox::allows(frame_flags, rsm_protocol::sandbox::MODALS);
-                if busy || !modal || self.pages.get(&page).is_none_or(|p| p.dialog_open) {
-                    let _ = self.send(host_id, refuse);
-                    return;
-                }
-                if let Some(p) = self.pages.get_mut(&page) {
-                    p.dialog_open = true;
-                }
-                self.set_dialog_owner(top, framed.then_some(page));
-                out.push(PageEvent::Dialog { page: top, dialog, kind, message, default_text, origin });
             }
             B::ContextMenu { mut info, .. } => {
                 let ok = |u: &Option<String>| {
@@ -2228,7 +2216,7 @@ impl Processes {
             }
             B::BeforeUnloadListeners { doc, any, .. } => p.before_unload = any.then_some(doc),
             B::BeforeUnloadReply { .. } => {}
-            B::Hello { .. } | B::Pong { .. } | B::FontRequest { .. } => {}
+            B::Hello { .. } | B::Pong { .. } | B::FontRequest { .. } | B::Dialog { .. } => {}
             B::FrameNavigate { .. } | B::FrameDetach { .. } | B::FramePlacements { .. } | B::PostMessage { .. } | B::NavigateFrame { .. } => {}
             B::PortMessage { .. } | B::PortClose { .. } | B::FrameRendered { .. } | B::Idb { .. } | B::Cache { .. } | B::Gl { .. } => {}
             B::Broadcast { .. } | B::Locks { .. } | B::CoordGone { .. } => {}

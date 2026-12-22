@@ -154,6 +154,7 @@ Processes:: fn console(&self, page: PageId) -> Vec<String>
 Processes:: fn content(&self, page: PageId) -> Option<&Arc<rsm_gfx::Image>>
 Processes:: fn create_page(&mut self, o: PageOptions) -> Result<PageId, String>
 Processes:: fn dialog_reply(&mut self, page: PageId, dialog: u32, accepted: bool, text: Option<String>)
+Processes:: fn dialog_waiting(&self, page: PageId, dialog: u32) -> bool
 Processes:: fn document_data(&mut self, page: PageId, doc: DocumentId, data: &[u8]) -> bool
 Processes:: fn document_end(&mut self, page: PageId, doc: DocumentId, error: Option<NetErrorCode>)
 Processes:: fn drawn(&self, page: PageId) -> bool

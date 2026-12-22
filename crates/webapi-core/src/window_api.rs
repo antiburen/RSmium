@@ -887,6 +887,17 @@ fn history_state(cx: &Cx, rt: &mut Runtime, call: &CallInfo, replace: bool) -> H
 fn dialog(kind: u8) -> impl Fn(&Cx, &mut Runtime, &CallInfo) -> HostResult {
     move |cx, rt, call| {
         let msg = if call.args.is_empty() { String::new() } else { arg_str(cx, rt, call, 0)? };
+        let leaving = cx.page.borrow().leaving;
+        if let Some(event) = leaving {
+            let name = ["alert", "confirm", "prompt"][usize::from(kind.min(2))];
+            let shown: String = msg.chars().take(200).collect();
+            cx.console(ConsoleLevel::Error, &format!("Blocked {name}('{shown}') during {event}."));
+            return match kind {
+                0 => UNDEF,
+                1 => boolean(false),
+                _ => Ok(Value::NULL),
+            };
+        }
         match kind {
             0 => {
                 cx.host().alert(&msg);

@@ -107,7 +107,7 @@ pub(crate) struct Node {
     capture: Option<PageId>,
     focus: Option<PageId>,
     /// Pagina del dialogo abierto.
-    dialog: Option<PageId>,
+    pub(crate) dialog: Option<PageId>,
     /// El usuario silencio la pestana.
     muted: bool,
     /// Pantalla, area de trabajo y ventana de la pestana (ver `ToRenderer::Screen`).
@@ -730,6 +730,8 @@ impl Processes {
         let enabled = scripts_allowed && !pdf && self.scripts.allows_in(&policy_url, incognito);
         self.media.close_page(page);
         self.retire_gl(page);
+        // El script del documento que se va puede estar esperando un dialogo.
+        self.cancel_dialog(page);
         self.ports.forget(page);
         self.page_clients_gone(page);
         let origin = ctx.origin.serialize();
@@ -745,7 +747,6 @@ impl Processes {
         let old_csp = p.tree.csp.clone();
         p.retired = storage_access::retire(p, cross_before, old_csp);
         p.doc = doc;
-        p.dialog_open = false;
         p.pending_edit = None;
         p.tree.csp = csp;
         p.ctx = Some(ctx);

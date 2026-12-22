@@ -10,8 +10,8 @@
 
 use rsm_engine::Commit;
 use rsm_protocol::{
-    CacheMode, ColorScheme, ConsoleLevel, ContextMenuInfo, Credentials, Cursor, Destination, DialogKind, Disposition, DocumentId, EditCommand, InputEvent,
-    LoadState, MediaCommand, MediaCors, MediaEvent, NetErrorCode, PageId, PermissionKind, PlayerId, Rect, RedirectMode, ReferrerPolicy, RequestId, RequestMode,
+    CacheMode, ColorScheme, ConsoleLevel, ContextMenuInfo, Credentials, Cursor, Destination, Disposition, DocumentId, EditCommand, InputEvent, LoadState,
+    MediaCommand, MediaCors, MediaEvent, NetErrorCode, PageId, PermissionKind, PlayerId, Rect, RedirectMode, ReferrerPolicy, RequestId, RequestMode,
     ResponseHead, StopFindAction, StorageOp, StorageResult,
 };
 use rsm_text::FontDb;
@@ -163,7 +163,6 @@ pub trait EngineHost {
     fn set_cursor(&mut self, cursor: Cursor);
     fn set_hover_link(&mut self, url: Option<&str>);
     fn navigate(&mut self, req: NavigationRequest);
-    fn dialog(&mut self, kind: DialogKind, message: &str, default_text: &str) -> u32;
     fn context_menu(&mut self, info: ContextMenuInfo);
     fn load_state(&mut self, state: LoadState, progress: f32);
     fn find_result(&mut self, find_id: u32, matches: u32, active: u32, final_update: bool);
@@ -305,7 +304,6 @@ pub trait PageEngine {
     fn stop(&mut self, host: &mut dyn EngineHost) {}
     /// Orden `js` del modo de prueba: evalua `code` y escribe el resultado en la consola.
     fn test_eval(&mut self, host: &mut dyn EngineHost, code: &str) {}
-    fn dialog_reply(&mut self, host: &mut dyn EngineHost, dialog: u32, accepted: bool, text: Option<&str>) {}
     fn permission_reply(&mut self, host: &mut dyn EngineHost, id: RequestId, granted: Option<bool>) {}
     fn cookies_reply(&mut self, host: &mut dyn EngineHost, id: RequestId, cookies: &str) {}
     fn storage_reply(&mut self, host: &mut dyn EngineHost, id: RequestId, result: &StorageResult) {}

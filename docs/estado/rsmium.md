@@ -9,7 +9,21 @@ JavaScript se puede desactivar en Configuración (general) y por sitio desde la 
 internas no pasan por el renderer y nunca ejecutan scripts. Lo que los scripts necesitan del navegador:
 - Cookies y `localStorage`: copia en el renderer, enviada con cada documento; las escrituras se aplican a la copia y las
   valida el navegador. Las cookies se vuelven a pedir tras cada escritura y cada petición de red.
-- Diálogos: `alert` se muestra sin bloquear; `confirm` devuelve `false` y `prompt` `null` al momento. `beforeunload` solo pregunta con activación del usuario y nunca retiene (ver abajo).
+- Diálogos: `alert`, `confirm` y `prompt` bloquean el script hasta que se contestan (la espera no gasta su presupuesto,
+  que es de CPU; el navegador no da el renderer por colgado y el compositor sigue desplazando). Como en Chrome: solo en
+  la pestaña activa de la última ventana usada y sin minimizar; desde otra, `confirm` y `prompt` salen cancelados y
+  `alert` deja seguir y se enseña al volver; cambiar de pestaña o de ventana, navegar, recargar o cerrar los cancela.
+  Ninguno en `beforeunload`, `pagehide` ni `unload`, ni en marcos aislados sin `allow-modals`. Desde el segundo de un
+  documento se puede no dejarle abrir más. A diferencia de Chrome:
+  - Los marcos de otro origen no los abren (Chrome 159 los permite: tiene la supresión desactivada por defecto).
+  - Las pestañas del mismo sitio comparten renderer: mientras una ventana tiene un diálogo delante, los scripts de las
+    demás pestañas de ese sitio también esperan.
+  - Sin aviso en la consola al suprimirlos ni marca en la pestaña de un `alert` pendiente.
+  - El vídeo que compone el renderer (sin proceso de GPU) se queda en el último fotograma mientras espera.
+  - `window.print()` no existe (llamarlo lanza `TypeError`).
+  `beforeunload` solo pregunta con activación del usuario y nunca retiene (ver abajo).
+- Permisos: cerrar tres veces la pregunta de un origen sin contestarla lo bloquea una semana (como Chrome), hasta que se
+  restablecen sus permisos.
 - Zona horaria: tabla de cambios de hora de 40 años antes y después del actual; fuera de ahí, el desplazamiento del extremo.
 - Enlaces visitados: cada sitio solo ve los que él mismo llevó a seguir (por sitio de nivel superior y origen, en memoria).
 - Aleatoriedad y resúmenes: CNG dentro del renderer, comprobado en el sandbox real.
