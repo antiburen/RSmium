@@ -22,7 +22,11 @@
 //! `esperar_cache <n> [s]` espera a que la pestana activa tenga `n` paginas
 //! congeladas en la cache de ida y vuelta (con la confirmacion de su renderer).
 //! `esperar_descargas <n> [s]` espera a que haya habido `n` descargas y ninguna siga en curso
-//! (escritas y con su nombre final, o ya fallidas o canceladas). `esperar_fotogramas_gpu <n> [s]`
+//! (escritas y con su nombre final, o ya fallidas o canceladas) ni espere turno;
+//! `esperar_cola <en_curso> <en_cola> [s]`, a que haya justo esas descargas en curso y esperando
+//! turno; `esperar_pregunta_descarga [s]`, a que la pestana activa pregunte si deja descargar
+//! varios archivos, y `descargas <archivo>` anota cuantas hay en la lista, en curso, completas,
+//! fallidas y esperando turno (y, en otra linea cada una, las que fallaron con motivo). `esperar_fotogramas_gpu <n> [s]`
 //! espera a que se hayan mostrado `n` fotogramas mas de videos decodificados en el proceso de GPU
 //! (contados desde la orden).
 
@@ -77,6 +81,8 @@ pub struct Runner {
     wait_cache: Option<(usize, Instant)>,
     /// `esperar_descargas`: cuantas descargas tiene que haber habido, todas ya decididas.
     wait_downloads: Option<(usize, Instant)>,
+    wait_queue: Option<(usize, usize, Instant)>,
+    wait_prompt: Option<Instant>,
     /// `esperar_fotogramas_gpu`: total de fotogramas de GPU mostrados que hay que alcanzar.
     wait_gpu_frames: Option<(u32, Instant)>,
     /// Archivo donde cada dialogo de salida anota el titulo de su pestana (`anotar_salidas`).
@@ -107,6 +113,8 @@ impl Runner {
             wait_leave: None,
             wait_cache: None,
             wait_downloads: None,
+            wait_queue: None,
+            wait_prompt: None,
             wait_gpu_frames: None,
             leave_log: None,
         })
@@ -206,11 +214,25 @@ impl Runner {
         }
         if let Some((n, limit)) = self.wait_downloads {
             let d = &app.s.downloads;
-            let settled = d.len() >= n && d.iter().all(|x| x.rec.state != crate::profile::DL_IN_PROGRESS);
+            let settled = d.len() >= n && d.iter().all(|x| x.rec.state != crate::profile::DL_IN_PROGRESS) && app.waiting.is_empty();
             if !settled && now < limit {
                 return false;
             }
             self.wait_downloads = None;
+        }
+        if let Some(limit) = self.wait_prompt {
+            let asked = app.windows.get(self.window).is_some_and(|x| x.tab().download_prompt.is_some());
+            if !asked && now < limit {
+                return false;
+            }
+            self.wait_prompt = None;
+        }
+        if let Some((active, queued, limit)) = self.wait_queue {
+            let now_active = app.s.downloads.iter().filter(|x| x.rec.state == crate::profile::DL_IN_PROGRESS).count();
+            if (now_active != active || app.waiting.len() != queued) && now < limit {
+                return false;
+            }
+            self.wait_queue = None;
         }
         if let Some((n, limit)) = self.wait_gpu_frames {
             if crate::host::media::gpu_stats()[2] < n && now < limit {
@@ -270,6 +292,37 @@ impl Runner {
                     let secs = args.get(1).and_then(|a| a.parse::<u64>().ok()).unwrap_or(300).clamp(1, 600);
                     self.wait_downloads = Some((n, now + Duration::from_secs(secs)));
                     return false;
+                }
+                "esperar_cola" => {
+                    // `esperar_cola <en_curso> <en_cola> [s]`: el tope (300 s) solo protege de una
+                    // prueba colgada.
+                    let secs = args.get(2).and_then(|a| a.parse::<u64>().ok()).unwrap_or(300).clamp(1, 600);
+                    self.wait_queue = Some((num(0) as usize, num(1) as usize, now + Duration::from_secs(secs)));
+                    return false;
+                }
+                "esperar_pregunta_descarga" => {
+                    // `esperar_pregunta_descarga [s]`: hasta que la pestana activa pregunte si deja
+                    // descargar varios archivos.
+                    let secs = args.first().and_then(|a| a.parse::<u64>().ok()).unwrap_or(300).clamp(1, 600);
+                    self.wait_prompt = Some(now + Duration::from_secs(secs));
+                    return false;
+                }
+                "descargas" => {
+                    let path = self.path(rest);
+                    let d = &app.s.downloads;
+                    let count = |st: u8| d.iter().filter(|x| x.rec.state == st).count();
+                    let mut line = format!(
+                        "lista {} en_curso {} completas {} fallidas {} en_cola {}",
+                        d.len(),
+                        count(crate::profile::DL_IN_PROGRESS),
+                        count(crate::profile::DL_COMPLETE),
+                        count(crate::profile::DL_FAILED),
+                        app.waiting.len()
+                    );
+                    for x in d.iter().filter(|x| x.reason.is_some()) {
+                        line += &format!("\n{}: {}", x.rec.name, x.reason.unwrap_or_default());
+                    }
+                    let _ = std::fs::OpenOptions::new().create(true).append(true).open(path).and_then(|mut f| writeln!(f, "{line}"));
                 }
                 "esperar_fotogramas_gpu" => {
                     // `esperar_fotogramas_gpu <n> [s]`: `n` fotogramas de GPU mas que al dar la orden

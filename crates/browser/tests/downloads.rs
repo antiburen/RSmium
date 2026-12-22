@@ -49,28 +49,75 @@ const pause = () => new Promise(r => setTimeout(r, 20));
 })();
 </script>"#;
 
-/// Con permiso para descargar varios archivos: 12 descargas lentas seguidas, alternando dos
-/// servidores (127.0.0.1 y localhost, para no topar con el limite de conexiones por servidor).
-/// Al final, cuantas siguen descargandose.
-const PAGE_MANY: &str = r#"<!doctype html><title>lista</title><script>
+/// Con permiso para descargar varios archivos: tantas descargas seguidas como diga la busqueda
+/// (20 si no), alternando dos servidores (127.0.0.1 y localhost, para no topar con el limite de
+/// conexiones por servidor). Ninguna acaba hasta que se abre la compuerta (`/abrir`).
+const PAGE_QUEUE: &str = r#"<!doctype html><title>lista</title><script>
 const n = async (q) => +(await (await fetch('/estado?' + q)).text());
 const pause = () => new Promise(r => setTimeout(r, 20));
 (async () => {
-  for (let i = 0; i < 12; i++) {
-    location.href = (i % 2 ? 'http://localhost:' + location.port : '') + '/lento' + i;
-    while (await n('lentas') < i + 1) await pause();
+  const total = +location.search.slice(1) || 20;
+  for (let i = 0; i < total; i++) {
+    location.href = (i % 2 ? 'http://localhost:' + location.port : '') + '/cola' + i;
+    while (await n('cola') < i + 1) await pause();
   }
-  while (await n('lentas_cerradas') < 4) await pause();
-  document.title = 'hecho ' + (await n('lentas') - await n('lentas_cerradas'));
+  document.title = 'pedidas';
 })();
 </script>"#;
+
+/// Otro sitio (sin permiso ni gesto) que descarga un archivo nada mas cargar.
+/// Descarga un archivo nada mas cargar y, ya pedido, otro.
+const PAGE_AUTO: &str = r#"<!doctype html><title>auto</title><script>
+const n = async (q) => +(await (await fetch('/estado?' + q)).text());
+const pause = () => new Promise(r => setTimeout(r, 20));
+(async () => {
+  const base = await n('cola');
+  location.href = '/cola99';
+  while (await n('cola') < base + 1) await pause();
+  location.href = '/cola98';
+})();
+</script>"#;
+
+/// 8 descargas GET a los dos primeros servidores de la busqueda (`?p0,p1,...`) y despues 9
+/// formularios POST que acaban en descarga, cada uno a uno de los siguientes servidores.
+const PAGE_POST: &str = r#"<!doctype html><title>lista</title><script>
+const n = async (q) => +(await (await fetch('/estado?' + q)).text());
+const pause = () => new Promise(r => setTimeout(r, 20));
+(async () => {
+  const ports = location.search.slice(1).split(',');
+  for (let i = 0; i < 8; i++) {
+    location.href = 'http://127.0.0.1:' + ports[i % 2] + '/cola' + i;
+    while (await n('cola') < i + 1) await pause();
+  }
+  for (let j = 0; j < 9; j++) {
+    const f = document.createElement('form');
+    f.method = 'post';
+    f.action = 'http://127.0.0.1:' + ports[2 + j] + '/post' + j;
+    const v = document.createElement('input');
+    v.name = 'a';
+    v.value = String(j);
+    f.appendChild(v);
+    document.body.appendChild(f);
+    f.submit();
+    while (await n('posts') < j + 1) await pause();
+  }
+  document.title = 'pedidas';
+})();
+</script>"#;
+
+/// Contenido de la descarga `/cola<i>` o `/post<i>` (`file` es `cola<i>` o `post<i>`).
+fn queue_body(file: &str) -> Vec<u8> {
+    format!("pieza {file}\n").repeat(1000).into_bytes()
+}
 
 #[derive(Default)]
 struct Counters {
     written: AtomicUsize,
     closed: AtomicUsize,
-    slow: AtomicUsize,
-    slow_closed: AtomicUsize,
+    /// Peticiones de `/cola<i>` (contando las que se piden de nuevo) y de `/post<i>`.
+    queue: AtomicUsize,
+    posts: AtomicUsize,
+    gate: std::sync::atomic::AtomicBool,
     popups: AtomicUsize,
 }
 
@@ -101,9 +148,14 @@ fn server(page: &'static str) -> (u16, Arc<Counters>) {
 }
 
 fn server_on(l: TcpListener, page: String) -> Arc<Counters> {
-    let page = Arc::new(page);
     let c = Arc::new(Counters::default());
-    let c2 = c.clone();
+    serve(l, page, c.clone());
+    c
+}
+
+/// Sirve en `l` con los contadores `c` (varios servidores pueden compartirlos).
+fn serve(l: TcpListener, page: String, c2: Arc<Counters>) {
+    let page = Arc::new(page);
     std::thread::spawn(move || {
         for s in l.incoming() {
             let Ok(mut s) = s else { continue };
@@ -128,18 +180,37 @@ fn server_on(l: TcpListener, page: String) -> Arc<Counters> {
                         c.closed.fetch_add(1, Ordering::SeqCst);
                         return;
                     }
-                    if path.starts_with("/lento") {
-                        // Descarga larga: sigue mientras el cliente la lea.
-                        let head = "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"lento.bin\"\r\nContent-Length: 1000000000\r\n\r\n";
-                        let mut ok = s.write_all(head.as_bytes()).is_ok();
-                        c.slow.fetch_add(1, Ordering::SeqCst);
-                        let chunk = [b'a'; 512];
-                        while ok {
-                            std::thread::sleep(std::time::Duration::from_millis(20));
-                            ok = s.write_all(&chunk).is_ok();
+                    if path.starts_with("/cola") || path.starts_with("/post") {
+                        // El cuerpo del formulario se lee entero (cerrar sin leerlo cortaria la respuesta).
+                        let len = head.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse().unwrap_or(0)));
+                        let mut form = vec![0u8; len.unwrap_or(0)];
+                        let _ = s.read_exact(&mut form);
+                        // Cabecera enseguida; el cuerpo, al abrirse la compuerta.
+                        let file = &path[1..];
+                        let body = queue_body(file);
+                        let head = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"{file}.bin\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let ok = s.write_all(head.as_bytes()).is_ok();
+                        let counter = if path.starts_with("/post") { &c.posts } else { &c.queue };
+                        counter.fetch_add(1, Ordering::SeqCst);
+                        // Mientras, un byte cada medio segundo: la conexion no pasa el plazo de lectura
+                        // del cliente aunque el equipo vaya lento.
+                        let (mut sent, mut ticks, mut ok) = (0, 0, ok);
+                        while ok && !c.gate.load(Ordering::SeqCst) {
+                            std::thread::sleep(std::time::Duration::from_millis(5));
+                            ticks += 1;
+                            if ticks % 100 == 0 && sent + 1 < body.len() {
+                                ok = s.write_all(&body[sent..sent + 1]).is_ok();
+                                sent += 1;
+                            }
                         }
-                        c.slow_closed.fetch_add(1, Ordering::SeqCst);
+                        let _ = s.write_all(&body[sent..]);
                         return;
+                    }
+                    if path == "/abrir" {
+                        c.gate.store(true, Ordering::SeqCst);
                     }
                     if path.starts_with("/emergente") {
                         c.popups.fetch_add(1, Ordering::SeqCst);
@@ -147,8 +218,10 @@ fn server_on(l: TcpListener, page: String) -> Arc<Counters> {
                     let ok = match path.as_str() {
                         "/estado?cerradas" => reply(&mut s, "text/plain", "", c.closed.load(Ordering::SeqCst).to_string().as_bytes()),
                         "/estado?escritas" => reply(&mut s, "text/plain", "", c.written.load(Ordering::SeqCst).to_string().as_bytes()),
-                        "/estado?lentas" => reply(&mut s, "text/plain", "", c.slow.load(Ordering::SeqCst).to_string().as_bytes()),
-                        "/estado?lentas_cerradas" => reply(&mut s, "text/plain", "", c.slow_closed.load(Ordering::SeqCst).to_string().as_bytes()),
+                        "/estado?cola" => reply(&mut s, "text/plain", "", c.queue.load(Ordering::SeqCst).to_string().as_bytes()),
+                        "/estado?posts" => reply(&mut s, "text/plain", "", c.posts.load(Ordering::SeqCst).to_string().as_bytes()),
+                        "/abrir" => reply(&mut s, "text/plain", "", b"ok"),
+                        "/auto" => reply(&mut s, "text/html; charset=utf-8", "", PAGE_AUTO.as_bytes()),
                         "/otra" => reply(&mut s, "text/html; charset=utf-8", "", b"<!doctype html><title>otra</title>"),
                         _ => reply(&mut s, "text/html; charset=utf-8", "", page.as_bytes()),
                     };
@@ -159,7 +232,6 @@ fn server_on(l: TcpListener, page: String) -> Arc<Counters> {
             });
         }
     });
-    c
 }
 
 /// Ejecuta el navegador con `script` y un perfil propio; devuelve su carpeta y los titulos.
@@ -356,39 +428,107 @@ fn automatic_downloads_need_permission_after_the_first() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Los archivos descargados (`cola<i>` o `post<i>`), cada uno con su contenido.
+fn queue_files(dir: &std::path::Path, files: impl Iterator<Item = String>) {
+    let mut want: Vec<String> = files.map(|f| format!("{f}.bin")).collect();
+    want.sort();
+    assert_eq!(downloaded(dir), want);
+    for f in &want {
+        assert_eq!(std::fs::read(dir.join("perfil").join("Descargas").join(f)).unwrap(), queue_body(&f[..f.len() - ".bin".len()]), "{f}");
+    }
+}
+
+fn cola(ids: impl Iterator<Item = usize>) -> impl Iterator<Item = String> {
+    ids.map(|i| format!("cola{i}"))
+}
+
 /// Aun con permiso, las descargas a la vez tienen tope (una fraccion de los hilos de red, 8 con
-/// los 32 por defecto): de 12 seguidas, 8 siguen descargandose y las otras 4 no empiezan.
+/// los 32 por defecto). Las que pasan de el esperan turno sin salir en la lista, como en Chrome,
+/// y empiezan al quedar plaza, pidiendose de nuevo. Sustituye a `simultaneous_downloads_are_capped`,
+/// que fijaba el fallo de antes: de 12 seguidas, las 4 ultimas se cancelaban sin avisar.
 #[test]
-fn simultaneous_downloads_are_capped() {
+fn downloads_beyond_the_cap_wait_their_turn() {
     if sandbox::is_sandboxed_child() {
         return;
     }
-    let (port, _) = server(PAGE_MANY);
-    let dir = std::env::temp_dir().join(format!("rsmium-descargas-tope-{}", std::process::id()));
+    let (port, counters) = server(PAGE_QUEUE);
+    let script = format!(
+        "navegar http://127.0.0.1:{port}/\nesperar_carga\nesperar_titulo pedidas 300\nesperar_cola 8 12\ndescargas estado.txt\njs fetch('/abrir')\nesperar_descargas 20 600\ndescargas estado.txt\nsalir\n"
+    );
+    let (dir, _) = run("cola", &script, |p| {
+        p.settings.set_permission(&format!("http://127.0.0.1:{port}"), rsmium::profile::PERMISSION_AUTO_DOWNLOADS, Some(true));
+    });
+    let state = std::fs::read_to_string(dir.join("estado.txt")).unwrap_or_default();
+    assert_eq!(
+        state.lines().collect::<Vec<_>>(),
+        ["lista 8 en_curso 8 completas 0 fallidas 0 en_cola 12", "lista 20 en_curso 0 completas 20 fallidas 0 en_cola 0"],
+        "8 a la vez; las demas esperan sin salir en la lista y acaban todas"
+    );
+    queue_files(&dir, cola(0..20));
+    assert_eq!(counters.queue.load(Ordering::SeqCst), 32, "las 12 que esperaron se pidieron de nuevo");
     let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    // El sitio ya tiene permiso para descargar varios archivos.
-    let mut profile = rsmium::profile::Profile::open(&dir.join("perfil"));
-    profile.settings.set_permission(&format!("http://127.0.0.1:{port}"), rsmium::profile::PERMISSION_AUTO_DOWNLOADS, Some(true));
-    profile.dirty_settings = true;
-    profile.save();
-    drop(profile);
-    let script = format!("navegar http://127.0.0.1:{port}/\nesperar_carga\nesperar_titulo hecho 300\ntitulo titulos.txt\nsalir\n");
-    std::fs::write(dir.join("guion.txt"), script).unwrap();
-    let opts = Options {
-        profile_dir: Some(dir.join("perfil")),
-        custom_profile: true,
-        test_script: Some(dir.join("guion.txt")),
-        window_size: Some((900, 600)),
-        child_launch: Some(ChildLaunch { renderer: args("engine_child_entry"), media: args("media_child_entry"), gpu: args("gpu_child_entry") }),
-        no_gpu: true,
-        urls: vec!["rsm://ajustes/".into()],
-        ..Options::default()
-    };
-    let code = rsmium::app::run(opts, std::time::Instant::now());
-    assert_eq!(code, 0);
-    let titles = std::fs::read_to_string(dir.join("titulos.txt")).unwrap_or_default();
-    assert_eq!(titles.trim(), "hecho 8", "8 descargas a la vez como mucho");
+}
+
+/// La descarga automatica gratis de un sitio que tiene que esperar turno no se pierde: empieza al
+/// quedar plaza, sin preguntar (antes se cancelaba y el sitio ya la habia gastado). Mientras
+/// espera la tiene apartada: otra del mismo sitio pregunta.
+#[test]
+fn free_automatic_download_waits_its_turn() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let (port, _) = server(PAGE_QUEUE);
+    let script = format!(
+        "navegar http://127.0.0.1:{port}/?8\nesperar_carga\nesperar_titulo pedidas 300\nesperar_cola 8 0\nnavegar http://localhost:{port}/auto\nesperar_cola 8 1\nesperar_pregunta_descarga\nesperar_cola 8 1\ndescargas estado.txt\njs fetch('/abrir')\nesperar_descargas 9 600\ndescargas estado.txt\nsalir\n"
+    );
+    let (dir, _) = run("cola-gratis", &script, |p| {
+        p.settings.set_permission(&format!("http://127.0.0.1:{port}"), rsmium::profile::PERMISSION_AUTO_DOWNLOADS, Some(true));
+    });
+    let state = std::fs::read_to_string(dir.join("estado.txt")).unwrap_or_default();
+    assert_eq!(
+        state.lines().collect::<Vec<_>>(),
+        ["lista 8 en_curso 8 completas 0 fallidas 0 en_cola 1", "lista 9 en_curso 0 completas 9 fallidas 0 en_cola 0"]
+    );
+    queue_files(&dir, cola((0..8).chain([99])));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Un formulario POST que acaba en descarga no se puede pedir de nuevo: si tiene que esperar
+/// turno, su respuesta queda en pausa y empieza despues sin repetir la peticion. Solo caben 8 en
+/// pausa; la novena falla a la vista, con su motivo, en vez de perderse.
+#[test]
+fn posted_downloads_wait_paused() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    // Cada formulario a su propio servidor: las respuestas en pausa tienen su conexion.
+    let (port, counters) = server(PAGE_POST);
+    let ports: Vec<String> = (0..11)
+        .map(|_| {
+            let l = TcpListener::bind("127.0.0.1:0").unwrap();
+            let p = l.local_addr().unwrap().port();
+            serve(l, PAGE_POST.to_string(), counters.clone());
+            p.to_string()
+        })
+        .collect();
+    let script = format!(
+        "navegar http://127.0.0.1:{port}/?{}\nesperar_carga\nesperar_titulo pedidas 300\nesperar_cola 8 8\ndescargas estado.txt\njs fetch('/abrir')\nesperar_descargas 17 600\ndescargas estado.txt\nsalir\n",
+        ports.join(",")
+    );
+    let (dir, _) = run("cola-post", &script, |p| {
+        p.settings.set_permission(&format!("http://127.0.0.1:{port}"), rsmium::profile::PERMISSION_AUTO_DOWNLOADS, Some(true));
+    });
+    let state = std::fs::read_to_string(dir.join("estado.txt")).unwrap_or_default();
+    let lines: Vec<&str> = state.lines().collect();
+    assert_eq!(lines.len(), 4, "{state}");
+    assert_eq!(lines[0], "lista 9 en_curso 8 completas 0 fallidas 1 en_cola 8");
+    assert_eq!(lines[2], "lista 17 en_curso 0 completas 16 fallidas 1 en_cola 0");
+    for l in [lines[1], lines[3]] {
+        assert!(l.strip_prefix("post8.bin: ").is_some_and(|r| r.len() > 20), "la novena falla con su motivo: {l}");
+    }
+    queue_files(&dir, cola(0..8).chain((0..8).map(|j| format!("post{j}"))));
+    assert_eq!(counters.posts.load(Ordering::SeqCst), 9, "ningun POST se repite");
+    assert_eq!(counters.queue.load(Ordering::SeqCst), 8);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

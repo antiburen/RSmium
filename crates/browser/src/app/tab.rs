@@ -117,6 +117,8 @@ pub struct NavInFlight {
     pub url: Url,
     pub transition: Transition,
     pub cancel: Option<Canceller>,
+    /// GET o HEAD sin cuerpo: si acaba en descarga y tiene que esperar turno, se puede pedir de nuevo.
+    pub(crate) idempotent: bool,
     pub decide: Option<mpsc::Sender<Decision>>,
     /// Navegacion con la respuesta aceptada: llegan los datos.
     pub doc: Option<(PageId, DocumentId)>,
@@ -138,6 +140,7 @@ pub struct DownloadPrompt {
     pub head: Box<rsm_net::ResponseHead>,
     pub decide: mpsc::Sender<Decision>,
     pub cancel: Option<Canceller>,
+    pub(crate) idempotent: bool,
 }
 
 impl DownloadPrompt {

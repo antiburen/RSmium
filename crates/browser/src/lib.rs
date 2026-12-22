@@ -11,6 +11,7 @@ pub mod app;
 pub use rsm_gpuproc::gpu;
 pub use rsm_host::host;
 pub use rsm_profile::downloads;
+pub(crate) mod download_queue;
 pub mod identity;
 pub use rsm_host::idb;
 pub use rsm_host::inbox;

@@ -91,11 +91,13 @@ No soportado o pendiente:
 - `localStorage` y los permisos se borran enteros, sin intervalo de tiempo. IndexedDB se borra por el último cambio de cada
   origen (entero el origen si cambió dentro del intervalo).
 - Las descargas interrumpidas solo se reanudan en la misma sesión: al salir se borran sus temporales.
-- Con 8 descargas en curso (el tope), la siguiente se cancela en silencio: no aparece en la lista ni avisa, y si era
-  una descarga automática ya gasta la que el sitio tiene sin preguntar. Pendiente, como Chrome: dejarla en cola,
-  visible en la lista como «en cola», y empezarla al quedar un hueco (pidiéndola de nuevo si ya se soltó la
-  respuesta); no gastar la descarga automática del sitio si no llegó a empezar. Habrá que cambiar
-  `simultaneous_downloads_are_capped`, que fija el comportamiento actual.
+- Con 8 descargas en curso (el tope), las siguientes esperan turno por orden de llegada y empiezan al quedar plaza;
+  como en Chrome, no salen en la lista hasta empezar. La descarga automática gratis del sitio se gasta al empezar, no
+  al esperar (mientras espera la tiene apartada: otra del mismo sitio pregunta). Diferencia con Chrome: una GET sin
+  cuerpo que espera suelta su respuesta (no ocupa conexión ni hilo de red) y se pide de nuevo al llegarle el turno,
+  así que el servidor recibe una petición más. Un POST (o cualquiera con cuerpo) no se repite: su respuesta queda en
+  pausa sin leerla, como cuando Chrome topa con el límite de conexiones por servidor; caben 8 así por perfil y la
+  siguiente aparece en la lista como fallida, con el motivo. «Reanudar» con las 8 plazas ocupadas aún no hace nada.
 - La interfaz está en español y en inglés, como Chrome: español si la interfaz de Windows lo está; si no, inglés (o
   `--lang=en|es`, o el ajuste Idioma, que se aplica al reiniciar). No hay más idiomas. `Accept-Language` y
   `navigator.languages` siguen al idioma elegido. Los avisos de la consola de desarrollo siguen solo en español.

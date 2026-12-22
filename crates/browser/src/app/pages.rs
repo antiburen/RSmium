@@ -387,7 +387,7 @@ fn download_status(d: &super::Download) -> String {
         profile::DL_COMPLETE => format!("{} \u{2013} {}", s::DL_COMPLETE, s::bytes(d.rec.received)),
         profile::DL_CANCELLED => s::DL_CANCELLED.into(),
         profile::DL_FAILED if d.resumable() => format!("{} \u{2013} {}", s::DL_INTERRUPTED, s::bytes(d.rec.received)),
-        profile::DL_FAILED => s::DL_FAILED.into(),
+        profile::DL_FAILED => d.reason.unwrap_or(s::DL_FAILED.get()).into(),
         _ if d.rec.total > 0 => s::dl_progress(d.rec.received, d.rec.total),
         _ => s::bytes(d.rec.received),
     }

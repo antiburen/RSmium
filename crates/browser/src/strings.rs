@@ -9,6 +9,14 @@ use crate::host::GoneReason;
 use rsm_net::{CertErrorKind, CertificateInfo};
 use rsm_protocol::PermissionKind;
 
+/// Por que falla una descarga que no puede esperar turno (ver `download_queue`).
+pub(crate) fn dl_too_many_waiting() -> &'static str {
+    pick(
+        "No se pudo descargar: hay demasiadas descargas esperando turno y esta no se puede volver a pedir",
+        "Couldn't download: too many downloads are waiting their turn and this one can't be requested again",
+    )
+}
+
 /// Una de las dos versiones segun el idioma actual.
 fn pick(es: &'static str, en: &'static str) -> &'static str {
     if lang() == Lang::En { en } else { es }
