@@ -655,3 +655,50 @@ fn ident_checks_block_sizes_and_rate() {
     assert_eq!(rate(MAX_RATE + 1), None);
     assert_eq!(rate(0), None);
 }
+
+/// `lookup1_values` con muchas dimensiones (hasta 65 535) no da una vuelta por dimension cuando
+/// `r` es 0 o 1: 256 libros de una entrada y 65 535 dimensiones costaban unos 100 ms con una
+/// configuracion de 4,8 KB. Los pasos quedan acotados por lo que se cobra (`bytes() / 16`).
+#[test]
+fn lookup1_values_with_many_dimensions_is_cheap() {
+    let mut w = W::default();
+    for &b in b"\x05vorbis" {
+        w.put(u64::from(b), 8);
+    }
+    w.put(255, 8);
+    for _ in 0..256 {
+        w.put(0x56_4342, 24);
+        w.put(65_535, 16);
+        w.put(1, 24);
+        w.put(0, 2);
+        w.put(0, 5);
+        // Tipo 1: minimo, delta, 1 bit por valor, sin secuencia y el unico valor.
+        w.put(1, 4);
+        w.put(0, 32);
+        w.put(0, 32);
+        w.put(0, 4);
+        w.put(0, 1);
+        w.put(0, 1);
+    }
+    let rest = class_setup(1, 1);
+    // Lo que va tras los libros en `class_setup` (desde la cuenta de tiempos), bit a bit.
+    let mut r = W::default();
+    let skip = 8 * 7 + 8 + 24 + 16 + 24 + 2 + 4 * 5 + 4;
+    for i in skip..rest.len() * 8 {
+        r.put(u64::from((rest[i / 8] >> (i % 8)) & 1), 1);
+    }
+    let total = r.bit;
+    for i in 0..total {
+        w.put(u64::from((r.out[i / 8] >> (i % 8)) & 1), 1);
+    }
+    let setup = w.out;
+    assert_eq!(lookup1_values(1, 65_535), 1);
+    assert_eq!(lookup1_values(4, 65_535), 1);
+    assert_eq!(lookup1_values(0, 3), 0);
+    let ident = Ident::parse(&mono_ident()).unwrap();
+    let before = STEPS.with(|s| s.get());
+    let parsed = Setup::parse(&ident, &setup);
+    let steps = STEPS.with(|s| s.get()) - before;
+    let s = parsed.unwrap();
+    assert!(steps <= 8 * (s.bytes() / 16), "{steps} pasos, {} bytes", s.bytes());
+}

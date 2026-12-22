@@ -39,11 +39,18 @@ pub(super) fn float32_unpack(x: u32) -> f32 {
     (m * 2f64.powi(exponent - 788)) as f32
 }
 
-/// `lookup1_values` (seccion 9.2.3): el mayor `r` con `r^dims <= entries`.
+/// `lookup1_values` (seccion 9.2.3): el mayor `r` con `r^dims <= entries`. Cuesta unos pasos por
+/// valor probado aunque `dims` llegue a 65 535: `0^dims` y `1^dims` no se multiplican, y con
+/// `r >= 2` se pasa de `entries` (menos de `2^24`) en 25 vueltas.
 pub(super) fn lookup1_values(entries: usize, dims: usize) -> usize {
     let fits = |r: usize| {
+        if r <= 1 || dims == 0 {
+            let pow = if dims == 0 { 1 } else { r };
+            return pow <= entries;
+        }
         let mut acc: u128 = 1;
         for _ in 0..dims {
+            super::tick(1);
             acc = acc.saturating_mul(r as u128);
             if acc > entries as u128 {
                 return false;
