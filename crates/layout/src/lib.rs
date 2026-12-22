@@ -12,6 +12,7 @@
 #![forbid(unsafe_code)]
 #![doc(test(attr(forbid(unsafe_code))))]
 
+mod backface;
 mod block;
 mod borders;
 mod caret;
@@ -30,6 +31,7 @@ mod multicol;
 mod paint;
 mod positioned;
 mod query;
+mod snap;
 mod table;
 mod text;
 mod tree;
@@ -142,6 +144,8 @@ pub struct Layout {
     root: u32,
     scroll: HashMap<NodeId, (f32, f32)>,
     root_scroll: (f32, f32),
+    /// Elementos a los que estan ajustados los contenedores con `scroll-snap`.
+    snapped: HashMap<NodeId, snap::Snapped>,
     geometry: OnceCell<Geometry>,
     painted: OnceCell<Vec<PaintItem>>,
     container_sizes: HashMap<NodeId, (f32, f32)>,
@@ -163,6 +167,7 @@ impl Layout {
             root: NONE,
             scroll: HashMap::new(),
             root_scroll: (0.0, 0.0),
+            snapped: HashMap::new(),
             geometry: OnceCell::new(),
             painted: OnceCell::new(),
             container_sizes: HashMap::new(),
@@ -280,6 +285,7 @@ impl Layout {
         self.root = self.store.add(f);
         self.store.collect(&self.tree, self.root);
         self.scroll.retain(|n, _| doc.get(*n).is_some());
+        self.snapped.retain(|n, _| doc.get(*n).is_some());
         self.clamp_scrolls();
         stats
     }

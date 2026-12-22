@@ -6,16 +6,18 @@ use common::*;
 use rsm_css::*;
 use rsm_dom::{Document, NodeId};
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-/// Tiempo maximo por caso. Holgado a proposito: las pruebas corren sin optimizar y lo que
-/// se vigila es que el coste no sea cuadratico o exponencial.
+/// CPU maxima por caso, del hilo de la prueba: con el reloj de pared fallaba solo por la carga del
+/// equipo. Holgada a proposito: las pruebas corren sin optimizar y lo que se vigila es que el coste
+/// no sea cuadratico o exponencial.
 const LIMIT: Duration = Duration::from_secs(120);
 
 fn timed<T>(what: &str, f: impl FnOnce() -> T) -> T {
-    let start = Instant::now();
+    let cpu = || rsm_sys::process::current_thread_cpu_time().unwrap();
+    let start = cpu();
     let out = f();
-    let took = start.elapsed();
+    let took = cpu() - start;
     assert!(took < LIMIT, "{what}: {took:?}");
     out
 }

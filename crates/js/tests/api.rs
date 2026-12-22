@@ -612,6 +612,34 @@ fn funciones_aplazadas_ligeras() {
     assert_eq!(ev_in(&mut rt, "w.has(f8(0)[1])"), "true");
 }
 
+/// Un tramo de una vista, sin copiar el resto: fuera de rango, separado y sumas que desbordarian.
+#[test]
+fn allow_shared_range_reads_only_what_it_is_asked() {
+    let mut rt = runtime();
+    rt.expose_shared_array_buffer();
+    let view = |rt: &mut Runtime, src: &str| rt.eval(src, "v.js").unwrap();
+    let range = |rt: &Runtime, v: Value, at: usize, len: usize| rt.allow_shared_range(v, at, len).map(|b| b.into_owned());
+    let plain = view(&mut rt, "globalThis.a = new Uint8Array([0, 1, 2, 3, 4, 5, 6, 7]).subarray(2, 7); a");
+    assert_eq!(range(&rt, plain, 1, 2), Some(vec![3, 4]));
+    assert_eq!(range(&rt, plain, 3, 99), Some(vec![5, 6]));
+    assert_eq!(range(&rt, plain, 5, 1), Some(vec![]));
+    assert_eq!(range(&rt, plain, 99, 1), Some(vec![]));
+    assert_eq!(range(&rt, plain, usize::MAX, usize::MAX), Some(vec![]));
+    assert_eq!(range(&rt, plain, 1, usize::MAX), Some(vec![3, 4, 5, 6]));
+
+    let gone = view(&mut rt, "globalThis.g = new ArrayBuffer(8); globalThis.gv = new Uint8Array(g); g");
+    let gone_view = view(&mut rt, "gv");
+    rt.detach_array_buffer(gone).unwrap();
+    assert_eq!(range(&rt, gone, 0, 1), None);
+    assert_eq!(range(&rt, gone_view, 0, 1), None);
+
+    let shared = view(&mut rt, "globalThis.s = new Uint8Array(new SharedArrayBuffer(1 << 20), 8); s[100] = 9; s");
+    let before = rsm_shmem::copied_bytes();
+    assert_eq!(range(&rt, shared, 100, 32).map(|b| (b.len(), b[0])), Some((32, 9)));
+    assert_eq!(rsm_shmem::copied_bytes() - before, 32);
+    assert_eq!(range(&rt, shared, 1 << 30, 4), Some(vec![]));
+}
+
 /// Aplazar no se nota: `name`, `length`, `toString` y la pila son los mismos que al compilar al
 /// cargar, tambien en funciones cortas.
 #[test]

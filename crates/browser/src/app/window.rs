@@ -11,6 +11,8 @@ use rsm_protocol::{InputEvent, Modifiers, MouseButton as PB};
 use rsm_sys::window::{Cursor, HitArea, HitTestConfig, KeyEvent, MouseButton, Rect as SRect, SizeState, Window, WindowEvent, vk};
 use std::time::Instant;
 
+use crate::page_fullscreen::PageFullscreen;
+
 pub const STRIP_H: f32 = 42.0;
 pub const TAB_TOP: f32 = 8.0;
 pub const TOOLBAR_H: f32 = 46.0;
@@ -62,6 +64,7 @@ pub enum Hit {
     DialogOk,
     DialogCancel,
     DialogField,
+    DialogMute,
     PermAllow,
     PermBlock,
     /// Pregunta de descargas automaticas: permitir o bloquear.
@@ -210,6 +213,8 @@ pub struct BrowserWindow {
     pub h: u32,
     pub scale: f32,
     pub focused: bool,
+    /// Turno en que fue la usada por ultima vez (ver `dialogs`).
+    pub(crate) focus_seq: u64,
     pub maximized: bool,
     pub damage: Vec<SRect>,
     pub full_damage: bool,
@@ -242,6 +247,10 @@ pub struct BrowserWindow {
     pub last_paint: Option<Instant>,
     /// Elemento de una pagina interna con el foco del teclado.
     pub page_focus: Option<usize>,
+    /// Una pagina ocupa toda la ventana (`requestFullscreen`).
+    pub page_fullscreen: Option<PageFullscreen>,
+    /// La pulsacion de Escape que la termino: su soltado tampoco llega a la pagina.
+    pub(crate) swallow_escape: bool,
 }
 
 pub fn px_rect(r: Rect, s: f32) -> SRect {
@@ -278,6 +287,7 @@ impl BrowserWindow {
             h,
             scale,
             focused: true,
+            focus_seq: crate::dialogs::next_focus(),
             maximized: false,
             page_damage: Vec::new(),
             overlays: Vec::new(),
@@ -310,6 +320,8 @@ impl BrowserWindow {
             gpu_video_dirty: false,
             gpu_video_boxes: Vec::new(),
             page_focus: None,
+            page_fullscreen: None,
+            swallow_escape: false,
         }
     }
 
@@ -377,7 +389,7 @@ impl BrowserWindow {
     pub fn compute_layout(&mut self, bookmarks_bar: bool, home_button: bool, has_downloads: bool) {
         let s = self.scale;
         let (w, h) = (self.w as f32 / s, self.h as f32 / s);
-        let fullscreen = self.win.is_fullscreen();
+        let fullscreen = self.win.is_fullscreen() || self.page_fullscreen.is_some();
         let mut l = Layout { w, h, fullscreen, ..Layout::default() };
         let tab_internal_ntp = self.tabs.get(self.active).is_some_and(|t| t.is_internal() == Some(Internal::NewTab));
         let show_bm = (bookmarks_bar || tab_internal_ntp) && !fullscreen;
@@ -575,6 +587,7 @@ impl BrowserWindow {
             WindowEvent::Focused(f) => {
                 self.focused = *f;
                 if *f {
+                    self.focus_seq = crate::dialogs::next_focus();
                     self.question.restart(s.clock.now());
                 }
                 if self.focus == Focus::Content && self.page_input_allowed() {
@@ -669,6 +682,7 @@ impl BrowserWindow {
     fn mouse_move(&mut self, s: &Shared, x: i32, y: i32, area: HitArea, m: rsm_sys::window::Modifiers, out: &mut Vec<Cmd>) {
         let (dx, dy) = (x as f32 / self.scale, y as f32 / self.scale);
         self.mouse = (dx, dy);
+        self.fullscreen_pointer(dy, s.clock.now());
         let cap = matches!(area, HitArea::Minimize | HitArea::Maximize | HitArea::Close).then_some(area);
         if cap != self.caption_hover {
             self.caption_hover = cap;
@@ -824,10 +838,7 @@ impl BrowserWindow {
                 self.find.edit.click(bpos, m.shift);
                 self.redraw();
             }
-            (MouseButton::Left, Some(Hit::DialogField)) => {
-                self.focus = Focus::Dialog;
-                self.redraw();
-            }
+            (MouseButton::Left, Some(Hit::DialogField)) => self.dialog_field(),
             (MouseButton::Left, Some(Hit::PageField)) => {
                 self.focus = Focus::PageField;
                 self.redraw();
@@ -989,6 +1000,7 @@ impl BrowserWindow {
                 out.push(Cmd::DialogReply { accepted: true, text });
             }
             Hit::DialogCancel => out.push(Cmd::DialogReply { accepted: false, text: None }),
+            Hit::DialogMute => self.toggle_mute(),
             Hit::PermAllow => out.push(Cmd::PermissionReply(true)),
             Hit::PermBlock => out.push(Cmd::PermissionReply(false)),
             Hit::DownloadsAllow => out.push(Cmd::DownloadsReply(true)),
@@ -1039,12 +1051,7 @@ impl BrowserWindow {
                 out.push(Cmd::Find { text: self.find.edit.text.clone(), forward: true, next: false });
                 self.redraw();
             }
-            Focus::Dialog => {
-                if let Some(d) = &mut self.tab_mut().dialog {
-                    d.edit.insert(t);
-                }
-                self.redraw();
-            }
+            Focus::Dialog => self.dialog_text(t),
             Focus::PageField => {
                 let searching = self.page_ui.form.is_empty();
                 self.page_ui.field().insert(t);
@@ -1059,7 +1066,7 @@ impl BrowserWindow {
     }
 
     /// Teclas de edicion comunes a los campos de texto. Devuelve si la consumio.
-    fn edit_key(edit: &mut TextEdit, k: &KeyEvent, clipboard: bool) -> (bool, bool) {
+    pub(crate) fn edit_key(edit: &mut TextEdit, k: &KeyEvent, clipboard: bool) -> (bool, bool) {
         let m = k.mods;
         let mut changed = false;
         let used = match k.key {
@@ -1121,6 +1128,9 @@ impl BrowserWindow {
     }
 
     fn key(&mut self, s: &Shared, k: &KeyEvent, out: &mut Vec<Cmd>) {
+        if self.fullscreen_key(k, out) {
+            return;
+        }
         if !k.pressed {
             if self.focus == Focus::Content && self.page_input_allowed() {
                 out.push(Cmd::PageInput(InputEvent::Key { key: k.key, scancode: k.scancode, pressed: false, repeat: false, mods: mods(k.mods) }));
@@ -1158,23 +1168,9 @@ impl BrowserWindow {
             self.close_overlay();
             return;
         }
-        // Dialogo de la pagina: modal.
-        if self.tab().dialog.is_some() {
-            match k.key {
-                vk::RETURN | vk::ESCAPE => {
-                    self.question.press_key(s.clock.now(), k.repeat);
-                    let answer = if k.key == vk::RETURN { Hit::DialogOk } else { Hit::DialogCancel };
-                    self.activate(s, answer, false, out);
-                }
-                _ => {
-                    let clip = s.clipboard;
-                    if let Some(d) = &mut self.tab_mut().dialog {
-                        Self::edit_key(&mut d.edit, k, clip);
-                    }
-                    self.redraw();
-                }
-            }
-            return;
+        // Dialogo de la pagina: modal, salvo para la barra de direcciones.
+        if self.tab().dialog.is_some() && self.focus != Focus::Omnibox {
+            return self.dialog_key(s, k, out);
         }
         // Alt+Mayus+A lleva a la pregunta a la vista, como en Chrome.
         if m.alt && m.shift && k.key == 0x41 && self.focus_question(0) {
@@ -1223,7 +1219,8 @@ impl BrowserWindow {
                         }
                         return;
                     }
-                    vk::TAB => {
+                    // Con Ctrl cambia de pestana, como en Chrome.
+                    vk::TAB if !m.ctrl => {
                         self.blur_omnibox();
                         if m.shift || !self.focus_question(0) {
                             self.focus = Focus::Toolbar(5);
@@ -1358,6 +1355,12 @@ impl BrowserWindow {
             if c == Cmd::Stop && !self.tab().loading {
                 // Esc sin carga: va a la pagina.
             } else {
+                // Las de edicion, como en Chrome, las ve antes la pagina y puede cancelarlas: va
+                // la tecla y detras la orden.
+                let edits = matches!(c, Cmd::Paste | Cmd::Edit(_));
+                if content && edits && self.page_input_allowed() {
+                    out.push(Cmd::PageInput(InputEvent::Key { key: k.key, scancode: k.scancode, pressed: true, repeat: k.repeat, mods: mods(k.mods) }));
+                }
                 out.push(c);
                 return;
             }

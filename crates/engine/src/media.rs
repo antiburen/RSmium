@@ -25,6 +25,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+mod extra;
+
 /// Elementos con estado a la vez; los que pasen de aqui no cargan nada.
 const MAX_MEDIA: usize = 256;
 /// Buferes de fotograma que se conservan por video.
@@ -39,7 +41,7 @@ type Mem = Box<dyn SharedBytes>;
 /// Novedad del reproductor `player` que abrio [`Host::media_open`].
 pub enum MediaUpdate {
     /// Bloque de control (ver [`rsm_media::shared::Control`]), de solo lectura.
-    Control(Box<dyn SharedBytes>),
+    Control(Box<dyn SharedBytes + Send>),
     /// Memoria de fotogramas para video de ese tamano, de solo lectura.
     Frames {
         memory: Box<dyn SharedBytes>,
@@ -58,7 +60,7 @@ pub enum MediaUpdate {
     },
     State(Update),
     /// Anillo de muestras de una salida de Web Audio (lectura y escritura).
-    AudioRing(Box<dyn SharedBytes>),
+    AudioRing(Box<dyn SharedBytes + Send>),
 }
 
 /// Orden pendiente para el anfitrion.
@@ -109,6 +111,13 @@ pub(crate) struct Media {
     clean: Option<bool>,
     /// Decodificado en el proceso de GPU (aviso del navegador).
     gpu: bool,
+    /// Un script cambio sus pistas de texto, o alguna esta activada: hay que repasarlas.
+    tracks_dirty: bool,
+    tracks_watch: bool,
+    /// Entradas de subtitulos que se ven ahora.
+    pub cues: Vec<w::ShownCue>,
+    /// Fotogramas que habia al pedir `requestVideoFrameCallback` (`None`: nadie espera).
+    frame_wait: Option<u32>,
 }
 
 impl Media {
@@ -135,8 +144,6 @@ pub(crate) struct Medias {
     notices: Vec<(NodeId, w::MediaNotice)>,
     /// Elementos cuyo tamano natural cambio.
     resized: Vec<NodeId>,
-    /// Video a pantalla completa.
-    pub full: Option<NodeId>,
     /// Salidas de los `AudioContext`, con numeros de reproductor de este mismo espacio.
     pub audio: crate::webaudio::Outputs,
 }
@@ -189,6 +196,13 @@ impl Medias {
     /// Tamano natural del video, si ya se conoce.
     pub fn size(&self, n: NodeId) -> Option<(u32, u32)> {
         self.map.get(&n).map(|m| (m.el.width, m.el.height)).filter(|s| s.0 > 0 && s.1 > 0)
+    }
+
+    /// Tamano en pixeles del fotograma actual de un video. Con pixeles que no son cuadrados no es
+    /// su tamano natural, que es el que se ve.
+    pub fn frame_size(&self, n: NodeId) -> Option<(u32, u32)> {
+        let shown = self.map.get(&n).and_then(|m| m.control.as_ref()).and_then(Control::frame_size);
+        shown.or_else(|| self.size(n))
     }
 
     /// Reproductor de `n` si ya ha mostrado algun fotograma (en el anillo o, si se decodifica en
@@ -265,6 +279,10 @@ impl Medias {
             mse_duration: -1,
             mse_seconds: f64::INFINITY,
             mse_meta: false,
+            tracks_dirty: false,
+            tracks_watch: false,
+            cues: Vec::new(),
+            frame_wait: None,
             clean: None,
             gpu: false,
         });
@@ -365,7 +383,7 @@ impl Medias {
                 // HAVE_METADATA en cuanto todos los `SourceBuffer` tienen pistas, sin esperar al
                 // reproductor: como en Chrome, la pagina ve la duracion al acabar de anadir.
                 let first = !std::mem::replace(&mut m.mse_meta, true);
-                let video = tracks.iter().find(|t| t.video).map(|t| (t.a, t.b));
+                let video = tracks.iter().find(|t| t.video).map(|t| rsm_media::natural_size(t.a, t.b, t.par));
                 let has_audio = tracks.iter().any(|t| !t.video);
                 let (duration, exact) = (m.mse_duration, m.mse_seconds);
                 self.orders.push(Order::Mse(player, w::MseRequest::Tracks(tracks)));
@@ -396,6 +414,7 @@ impl Medias {
                 w::MediaAction::DefaultRate(r) => return e.set_default_rate(r),
                 w::MediaAction::Volume(v) => e.set_volume(v, e.muted, activated, clock),
                 w::MediaAction::Muted(v) => e.set_volume(e.volume, v, activated, clock),
+                w::MediaAction::PreservesPitch(on) => e.set_preserves_pitch(on),
             }
             true
         })
@@ -428,6 +447,7 @@ impl Medias {
             volume: e.volume,
             rate: e.rate,
             default_rate: e.default_rate,
+            varies_pitch: e.varies_pitch,
             current_src: e.current_src.clone(),
             error: e.error.clone(),
             width: e.width,
@@ -542,7 +562,7 @@ impl Doc {
             MediaUpdate::AudioRing(_) => {}
             MediaUpdate::Control(mem) => {
                 if let Some(m) = g.map.get_mut(&n) {
-                    m.control = Some(Control(mem)).filter(Control::valid);
+                    m.control = Some(Control(mem as Mem)).filter(Control::valid);
                 }
             }
             MediaUpdate::Frames { memory, width, height } => {
@@ -601,11 +621,10 @@ impl Doc {
                 if let Some(p) = g.map.remove(&n).and_then(|m| m.player) {
                     g.orders.push(Order::Close(p, n));
                 }
-                g.full = g.full.filter(|f| *f != n);
                 continue;
             }
             let connected = doc.is_connected(n);
-            let full = g.full == Some(n);
+            let full = self.view.fullscreen_element() == Some(n);
             let near = full
                 || self
                     .view
@@ -617,10 +636,12 @@ impl Doc {
             let clock = m.clock();
             // Un `<audio>` no muestra la imagen aunque su archivo la tenga.
             let video = doc.element(n).is_some_and(|e| e.is_html("video"));
-            let watched = shown && connected && near && video;
+            // Quien pide cada fotograma (`requestVideoFrameCallback`) lo usa aunque no se vea.
+            let wanted = near || m.frame_wait.is_some();
+            let watched = shown && connected && wanted && video;
             if m.el.has_video {
                 // Fuera del documento no hay donde verlo, pero la pagina puede estar usandolo.
-                let idle = video && m.el.silent() && (!shown || (connected && !near));
+                let idle = video && m.el.silent() && (!shown || (connected && !wanted));
                 m.el.set_suspended(idle, clock);
                 if watched != m.watched && m.player.is_some() {
                     m.watched = watched;
@@ -657,6 +678,11 @@ impl Doc {
                     host.request_frame();
                 }
             }
+            if let Some(base) = m.frame_wait
+                && (m.el.advancing() || m.control.as_ref().map_or(0, Control::frame_seq) != base)
+            {
+                host.request_frame();
+            }
             if shown && near && crate::mediaui::has_controls(doc, n, full) {
                 // La barra de progreso y la ocultacion de los controles.
                 if m.el.advancing() {
@@ -675,10 +701,6 @@ impl Doc {
             }
             if gone {
                 g.with(doc, n, &base, |e, m, _, clock| e.pause(m, clock));
-                if full {
-                    g.full = None;
-                    host.set_fullscreen(false);
-                }
             } else {
                 g.collect(doc, n);
             }
@@ -686,7 +708,8 @@ impl Doc {
         if redraw {
             self.view.canvas.stale = true;
         }
-        next
+        let cue = self.text_tracks(now);
+        next.into_iter().chain(cue).min()
     }
 
     /// Entrega las ordenes al anfitrion y los avisos a los scripts. `true` si hubo avisos.
@@ -750,8 +773,10 @@ impl Doc {
                 self.view.content_resized(doc, n);
             }
         }
+        // Pistas de texto cambiadas desde un script: el siguiente paso las repasa.
+        let tracks = self.view.shared.media.borrow().map.values().any(|m| m.tracks_dirty);
         if notices.is_empty() || !self.dom.scripted() {
-            return false;
+            return tracks && self.dom.scripted();
         }
         for (n, x) in notices {
             if self.dom.doc().get(n).is_some() {
@@ -779,20 +804,8 @@ impl Doc {
         for p in g.audio.close_all() {
             host.media_close(p);
         }
-        if g.full.take().is_some() {
-            host.set_fullscreen(false);
-        }
         g.orders.clear();
         g.notices.clear();
-    }
-
-    /// Entra o sale de pantalla completa.
-    pub(crate) fn set_full(&mut self, host: &mut dyn Host, n: Option<NodeId>) {
-        let old = std::mem::replace(&mut self.view.shared.media.borrow_mut().full, n);
-        if old != n {
-            host.set_fullscreen(n.is_some());
-            self.view.canvas.forget();
-        }
     }
 }
 

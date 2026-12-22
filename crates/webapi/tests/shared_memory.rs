@@ -32,8 +32,10 @@ fn wait_log(w: &mut Window, sh: &Shared, n: usize) -> String {
     }
 }
 
+/// Como Chrome: sin aislamiento no esta el global `SharedArrayBuffer`, pero la memoria compartida de
+/// WebAssembly existe en el hilo; lo que no puede es salir de el.
 #[test]
-fn sin_aislamiento_no_hay_memoria_compartida() {
+fn sin_aislamiento_la_memoria_compartida_no_sale_del_hilo() {
     let (mut w, _sh) = window();
     check(
         &mut w,
@@ -43,12 +45,30 @@ fn sin_aislamiento_no_hay_memoria_compartida() {
         eq(crossOriginIsolated, false);
         eq(typeof Atomics, 'object');
         eq(Atomics.add(new Int32Array(2), 0, 5), 0);
-        // `shared` no se mira: la memoria es normal.
+        throws(() => new WebAssembly.Memory({{ initial: 1, shared: true }}), 'TypeError');
         const m = new WebAssembly.Memory({{ initial: 1, maximum: 2, shared: true }});
-        eq(Object.prototype.toString.call(m.buffer), '[object ArrayBuffer]');
+        eq(Object.prototype.toString.call(m.buffer), '[object SharedArrayBuffer]');
         const bytes = {ADD_MODULE};
-        eq(WebAssembly.validate(bytes), false);
-        throws(() => new WebAssembly.Module(bytes), 'CompileError');
+        eq(WebAssembly.validate(bytes), true);
+        const one = new WebAssembly.Memory({{ initial: 1, maximum: 1, shared: true }});
+        const inst = new WebAssembly.Instance(new WebAssembly.Module(bytes), {{ env: {{ mem: one }} }});
+        eq(inst.exports.add(4), 0); eq(inst.exports.add(4), 1);
+        eq(new Int32Array(one.buffer)[1], 2);
+        throws(() => Atomics.wait(new Int32Array(m.buffer), 0, 0, 0), 'TypeError');
+        eq(m.grow(1), 1);
+        eq(m.buffer.byteLength, 131072);
+        const refused = f => {{
+          try {{ f(); }} catch (e) {{ eq(e.name + ' ' + e.message, 'DataCloneError SharedArrayBuffer transfer requires self.crossOriginIsolated.'); return; }}
+          assert(false, 'sale del hilo: ' + f);
+        }};
+        for (const v of [m, m.buffer, new Uint8Array(m.buffer), {{ a: [m] }}]) {{
+          refused(() => structuredClone(v));
+          refused(() => postMessage(v, '*'));
+          refused(() => new MessageChannel().port1.postMessage(v));
+          refused(() => new BroadcastChannel('x').postMessage(v));
+          refused(() => new Worker(URL.createObjectURL(new Blob(['']))).postMessage(v));
+          throws(() => history.pushState(v, ''), 'DataCloneError');
+        }}
         "#
         ),
     );
@@ -237,34 +257,6 @@ fn sin_aislamiento_atomicas_propias_y_modulos_enviados() {
     assert_eq!(wait_log(&mut w, &sh, 2), "worker,0,1|vuelta:true");
     js(&mut w, "log.length = 0; onmessage = e => log.push('yo:' + (e.data instanceof WebAssembly.Module)); postMessage(mod, '*')");
     assert_eq!(wait_log(&mut w, &sh, 1), "yo:true");
-}
-
-/// Sin aislamiento `shared` se lee y exige `maximum` (como Chrome), pero no crea memoria compartida: ni
-/// la API la pide ni la nativa la da aunque se la pidan. Cada filtro por su lado.
-#[test]
-fn sin_aislamiento_shared_no_comparte_en_la_api_ni_en_la_nativa() {
-    rsm_webapi::wasm_keep_natives_for_tests();
-    let (mut w, _sh) = window();
-    let n = rsm_webapi::wasm_natives_for_tests(w.runtime()).expect("nativas");
-    let g = w.runtime().global_object();
-    w.runtime().set_property(g, "N", n).expect("N");
-    check(
-        &mut w,
-        r#"
-        throws(() => new WebAssembly.Memory({ initial: 1, shared: true }), 'TypeError');
-        // Lo que `wasm.js` pide a la nativa.
-        const real = N.memNew;
-        let asked;
-        N.memNew = (initial, maximum, shared) => { asked = shared; return real(initial, maximum, shared); };
-        const m = new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true });
-        eq(asked, false);
-        eq(Object.prototype.toString.call(m.buffer), '[object ArrayBuffer]');
-        N.memNew = real;
-        const h = N.memNew(1, 1, true);
-        eq(typeof h, 'number');
-        eq(Object.prototype.toString.call(N.memBuffer(h)), '[object ArrayBuffer]');
-        "#,
-    );
 }
 
 /// Las comprobaciones de quien recibe: ninguna pagina puede mandar estos objetos de un realm aislado a

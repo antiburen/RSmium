@@ -72,7 +72,8 @@ se puede leer no se pisa: esa particion no se usa en la sesion. Las particiones 
 MiB de indices en memoria, se descargan las que no tienen caches abiertas ni cambios pendientes; por encima del doble,
 tambien las abiertas que se pueden recargar sin perder nada. Cada entrada se busca por su URL (indices por cache, con y
 sin consulta), su `Vary` se lee una vez al guardarla (sin repetidos; mas de 64 nombres distintos se rechaza como `*`,
-con `TypeError`) y los lotes se deshacen con un registro, sin copiar la cache. Una cache borrada que sigue abierta
+con `TypeError`; limite propio: el `VaryMatches` de Chromium, rama principal, no muestra ninguno) y los lotes se
+deshacen con un registro, sin copiar la cache. Una cache borrada que sigue abierta
 conserva en disco los cuerpos que ya tenia hasta que se suelta. El borrado de datos del sitio (por sitio y por
 intervalo, con la fecha guardada de cada particion) llega tambien a lo que esta solo en disco; las caches que siguen
 abiertas pasan a vivir solo en memoria y la particion estrena clave de relleno. Los cuerpos nuevos de una cache borrada
@@ -91,6 +92,17 @@ abiertas, en vez de fallar a todos; un mismo sitio o un mismo renderer no puede 
 hora (se decide con lo que hace falta liberar, no con lo que ocupa la victima, para que no sirva de oraculo). Con disco, el total es el 60 % del espacio libre mas lo ya usado (al menos 1 GiB) y cada sitio, una quinta parte
 (al menos 512 MiB). Las respuestas opacas no guardan cuerpo, cabeceras ni estado: cuentan con un relleno de
 hasta 14.431 KiB fijo por URL y particion.
+
+`Cross-Origin-Embedder-Policy`: como Chrome, un documento (o worker) con `require-corp` o `credentialless` no puede
+recuperar con `match` ni `matchAll` una respuesta opaca que guardo otro documento del origen sin esa politica, salvo
+que su `Cross-Origin-Resource-Policy` la deje incrustar o, con `credentialless`, que se pidiera sin credenciales: la
+llamada entera falla con `TypeError` (`keys` no comprueba, ni hace falta: no entrega respuestas). Lo decide el hilo
+del motor con la politica que el navegador asigno al documento por sus cabeceras o, si el documento no la exige, a su
+worker de red; los workers `blob:` y `data:` heredan la del documento. Para ello la red dice de cada respuesta si se
+puede incrustar y si se pidio con credenciales, y de una opaca solo eso se guarda (dos cabeceras de marca que la
+pagina no ve). Las opacas guardadas por versiones anteriores no llevan marcas y no llegan a ninguna de las dos.
+Que worker hace una llamada lo dice el renderer: uno hostil puede saltarse la politica que solo tenga el worker, o
+poner marcas falsas al guardar, y en ambos casos solo consigue una opaca vacia.
 
 ## No soportado (por ahora)
 - `SharedWorker` y service workers no existen todavia; `navigator.storage.getDirectory()` (OPFS) y `storageBuckets`

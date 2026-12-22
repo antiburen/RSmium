@@ -32,7 +32,6 @@ pub mod collections;
 #[doc(hidden)]
 pub mod csp;
 #[doc(hidden)]
-#[doc(hidden)]
 pub mod custom;
 #[doc(hidden)]
 pub mod cx;
@@ -60,17 +59,18 @@ pub mod focus;
 pub mod forms;
 #[doc(hidden)]
 pub mod frames;
+#[doc(hidden)] // interno de rsm-webapi
+pub mod fullscreen;
 #[doc(hidden)]
 pub mod geometry;
 #[doc(hidden)]
 pub mod global;
+mod inner_text;
 #[doc(hidden)]
 pub mod input;
 #[doc(hidden)]
 pub mod insertion;
 pub mod limits;
-#[doc(hidden)]
-pub mod markup;
 #[doc(hidden)]
 pub mod matrix;
 #[doc(hidden)]
@@ -87,6 +87,7 @@ pub mod node;
 pub mod obj;
 #[doc(hidden)]
 pub mod observers;
+mod origin_api;
 #[doc(hidden)]
 pub mod page;
 #[doc(hidden)]
@@ -100,15 +101,13 @@ pub mod shadow;
 #[doc(hidden)]
 pub mod state;
 #[doc(hidden)]
-pub mod svgdom;
-#[doc(hidden)]
 pub mod transplant;
-#[doc(hidden)]
-pub mod traversal;
 #[doc(hidden)]
 pub mod websocket;
 #[doc(hidden)]
 pub mod window_api;
+#[doc(hidden)]
+pub mod windows;
 #[doc(hidden)]
 pub mod worker;
 

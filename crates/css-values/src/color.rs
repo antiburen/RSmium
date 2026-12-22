@@ -1,11 +1,12 @@
-//! Colores de CSS Color 4 y `color-mix()`.
+//! Colores de CSS Color 4, `color-mix()` y colores relativos (`rgb(from ...)`, CSS Color 5).
 
 use crate::calc::{Range, Unit, parse_number_or_percent, parse_numeric};
-use crate::context::Ctx;
+use crate::context::{Channels, Ctx};
 use crate::named_colors::NAMED;
 use crate::parser::Parser;
-use crate::token::Token;
+use crate::token::{Token, tokenize};
 use crate::util::{lower, write_number, write_unit};
+use std::cell::Cell;
 use std::fmt::Write;
 use std::rc::Rc;
 
@@ -89,12 +90,99 @@ impl ColorSpace {
     }
 }
 
+thread_local! {
+    static SPECIFIED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Mientras viva, los colores se escriben como se declararon (`red`, `rgb(from …)`): es el
+/// valor especificado del CSSOM. Sin el se escribe su valor.
+pub(crate) struct Specified(bool);
+
+impl Specified {
+    pub(crate) fn begin() -> Self {
+        Self(SPECIFIED.replace(true))
+    }
+}
+
+impl Drop for Specified {
+    fn drop(&mut self) {
+        SPECIFIED.set(self.0);
+    }
+}
+
+/// Los colores del sistema, por orden alfabetico.
+const SYSTEM: &[&str] = &[
+    "-webkit-activelink",
+    "-webkit-link",
+    "accentcolor",
+    "accentcolortext",
+    "activeborder",
+    "activecaption",
+    "activetext",
+    "appworkspace",
+    "background",
+    "buttonborder",
+    "buttonface",
+    "buttonhighlight",
+    "buttonshadow",
+    "buttontext",
+    "canvas",
+    "canvastext",
+    "captiontext",
+    "field",
+    "fieldtext",
+    "graytext",
+    "highlight",
+    "highlighttext",
+    "inactiveborder",
+    "inactivecaption",
+    "inactivecaptiontext",
+    "infobackground",
+    "infotext",
+    "linktext",
+    "mark",
+    "marktext",
+    "menu",
+    "menutext",
+    "scrollbar",
+    "selecteditem",
+    "selecteditemtext",
+    "threeddarkshadow",
+    "threedface",
+    "threedhighlight",
+    "threedlightshadow",
+    "threedshadow",
+    "visitedtext",
+    "window",
+    "windowframe",
+    "windowtext",
+];
+
+/// Valores de [`AbsColor::keyword`]: 0 ninguna, 1 `transparent`, despues los colores con
+/// nombre y despues los del sistema.
+const NAMED_KEYWORD: u8 = 2;
+const SYSTEM_KEYWORD: u8 = NAMED_KEYWORD + NAMED.len() as u8;
+
 /// Color absoluto. Las componentes `none` se guardan como NaN.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct AbsColor {
     pub space: ColorSpace,
     pub c: [f32; 3],
     pub alpha: f32,
+    /// La palabra clave con la que se escribio; no cuenta para comparar.
+    keyword: u8,
+}
+
+/// Sin la palabra clave, que no es parte del valor.
+impl std::fmt::Debug for AbsColor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AbsColor").field("space", &self.space).field("c", &self.c).field("alpha", &self.alpha).finish()
+    }
+}
+
+/// El color del sistema que es `text`, en su forma canonica.
+pub(crate) fn system_keyword(text: &str) -> Option<&'static str> {
+    SYSTEM.iter().find(|n| n.eq_ignore_ascii_case(text)).copied()
 }
 
 impl PartialEq for AbsColor {
@@ -110,6 +198,20 @@ pub enum Color {
     Abs(AbsColor),
     /// Mezcla que depende de `currentColor`.
     Mix(Rc<ColorMix>),
+    /// Color relativo a otro que depende de `currentColor`.
+    Relative(Rc<RelativeColor>),
+    /// Funcion ya resuelta (color relativo, `color-mix` o `light-dark` de colores fijos): su
+    /// valor y como se declaro.
+    Written(Rc<(AbsColor, Box<str>)>),
+}
+
+/// `funcion(from origen canales)` a la espera de saber el color de origen.
+#[derive(Debug, PartialEq)]
+pub struct RelativeColor {
+    function: &'static str,
+    origin: Color,
+    /// Lo que sigue al origen, como se escribio; ya comprobado.
+    channels: Box<str>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -133,12 +235,23 @@ pub enum HueMethod {
     Decreasing,
 }
 
+impl HueMethod {
+    fn suffix(self) -> &'static str {
+        match self {
+            Self::Shorter => "",
+            Self::Longer => " longer hue",
+            Self::Increasing => " increasing hue",
+            Self::Decreasing => " decreasing hue",
+        }
+    }
+}
+
 impl AbsColor {
-    pub const TRANSPARENT: Self = Self { space: ColorSpace::Legacy, c: [0.0; 3], alpha: 0.0 };
-    pub const BLACK: Self = Self { space: ColorSpace::Legacy, c: [0.0; 3], alpha: 1.0 };
+    pub const TRANSPARENT: Self = Self { space: ColorSpace::Legacy, c: [0.0; 3], alpha: 0.0, keyword: 0 };
+    pub const BLACK: Self = Self { space: ColorSpace::Legacy, c: [0.0; 3], alpha: 1.0, keyword: 0 };
 
     pub fn new(space: ColorSpace, c: [f32; 3], alpha: f32) -> Self {
-        Self { space, c, alpha }
+        Self { space, c, alpha, keyword: 0 }
     }
 
     pub fn rgb(hex: u32) -> Self {
@@ -159,7 +272,7 @@ impl AbsColor {
     pub fn convert(self, to: ColorSpace) -> Self {
         let srgb = |s| matches!(s, ColorSpace::Srgb | ColorSpace::Legacy);
         if self.space == to || (srgb(self.space) && srgb(to)) {
-            return Self { space: to, ..self };
+            return Self { space: to, keyword: 0, ..self };
         }
         let c = self.c.map(|v| f64::from(zero_nan(v)));
         let out = match (self.space, to) {
@@ -181,7 +294,7 @@ impl AbsColor {
         {
             c[h] = f32::NAN;
         }
-        Self { space: to, c, alpha: self.alpha }
+        Self { space: to, c, alpha: self.alpha, keyword: 0 }
     }
 
     /// Interpola en `space`; `t` va de `self` a `other`.
@@ -225,11 +338,31 @@ impl AbsColor {
                 lerp(a.c[i], b.c[i])
             };
         }
-        Self { space, c, alpha }
+        Self { space, c, alpha, keyword: 0 }
+    }
+
+    /// El mismo color con otro alfa.
+    #[must_use]
+    pub fn with_alpha(self, alpha: f32) -> Self {
+        Self { alpha, keyword: 0, ..self }
+    }
+
+    fn keyword_name(self) -> Option<&'static str> {
+        match self.keyword {
+            0 => None,
+            1 => Some("transparent"),
+            k if k < SYSTEM_KEYWORD => NAMED.get(usize::from(k - NAMED_KEYWORD)).map(|n| n.0),
+            k => SYSTEM.get(usize::from(k - SYSTEM_KEYWORD)).copied(),
+        }
     }
 
     pub fn write(&self, out: &mut String) {
         use ColorSpace as S;
+        if SPECIFIED.get()
+            && let Some(name) = self.keyword_name()
+        {
+            return out.push_str(name);
+        }
         let alpha = round_alpha(zero_nan(self.alpha));
         if self.space == S::Legacy {
             let [r, g, b, _] = self.to_rgba8();
@@ -286,25 +419,47 @@ impl Color {
             Self::Current => current,
             Self::Abs(c) => *c,
             Self::Mix(m) => m.resolve(current),
+            Self::Relative(r) => r.resolve(current),
+            Self::Written(w) => w.0,
         }
     }
 
+    /// El color, si no depende de `currentColor`.
+    pub fn as_abs(&self) -> Option<AbsColor> {
+        match self {
+            Self::Abs(c) => Some(*c),
+            Self::Written(w) => Some(w.0),
+            _ => None,
+        }
+    }
+
+    /// `value` con el texto de `declared`, escrito como se declaro.
+    fn written(value: AbsColor, declared: impl FnOnce(&mut String)) -> Self {
+        let _specified = Specified::begin();
+        let mut text = String::new();
+        declared(&mut text);
+        Self::Written(Rc::new((value, text.into())))
+    }
+
     pub fn is_transparent(&self) -> bool {
-        matches!(self, Self::Abs(c) if c.alpha == 0.0)
+        self.as_abs().is_some_and(|c| c.alpha == 0.0)
     }
 
     pub fn write(&self, out: &mut String) {
         match self {
             Self::Current => out.push_str("currentcolor"),
             Self::Abs(c) => c.write(out),
+            Self::Written(w) => {
+                if SPECIFIED.get() {
+                    out.push_str(&w.1);
+                } else {
+                    w.0.write(out);
+                }
+            }
+            Self::Relative(r) => write_relative(out, r.function, &r.origin, &r.channels),
             Self::Mix(m) => {
                 let _ = write!(out, "color-mix(in {}", m.space.name());
-                out.push_str(match m.hue {
-                    HueMethod::Shorter => "",
-                    HueMethod::Longer => " longer hue",
-                    HueMethod::Increasing => " increasing hue",
-                    HueMethod::Decreasing => " decreasing hue",
-                });
+                out.push_str(m.hue.suffix());
                 for (c, w) in [(&m.a, 1.0 - m.weight), (&m.b, m.weight)] {
                     out.push_str(", ");
                     c.write(out);
@@ -345,16 +500,17 @@ impl Color {
     fn depth(&self) -> usize {
         match self {
             Self::Mix(m) => 1 + m.a.depth().max(m.b.depth()),
+            Self::Relative(r) => 1 + r.origin.depth(),
             _ => 0,
         }
     }
 
     /// Interpolacion para animaciones.
     pub fn lerp(&self, other: &Self, t: f32) -> Self {
-        if let (Self::Abs(a), Self::Abs(b)) = (self, other) {
+        if let (Some(a), Some(b)) = (self.as_abs(), other.as_abs()) {
             let legacy = a.space == ColorSpace::Legacy && b.space == ColorSpace::Legacy;
             let space = if legacy { ColorSpace::Legacy } else { ColorSpace::Oklab };
-            return Self::Abs(a.mix(*b, t, space, HueMethod::Shorter));
+            return Self::Abs(a.mix(b, t, space, HueMethod::Shorter));
         }
         if self == other {
             return self.clone();
@@ -398,13 +554,13 @@ pub fn hex(s: &str) -> Option<AbsColor> {
 
 pub fn named_color(name: &str) -> Option<AbsColor> {
     let i = NAMED.binary_search_by(|(n, _)| (*n).cmp(name)).ok()?;
-    Some(AbsColor::rgb(NAMED[i].1))
+    Some(AbsColor { keyword: NAMED_KEYWORD + i as u8, ..AbsColor::rgb(NAMED[i].1) })
 }
 
 fn named(name: &str, cx: &Ctx) -> Option<Color> {
     match name {
         "currentcolor" => return Some(Color::Current),
-        "transparent" => return Some(Color::TRANSPARENT),
+        "transparent" => return Some(Color::Abs(AbsColor { keyword: 1, ..AbsColor::TRANSPARENT })),
         _ => {}
     }
     if let Some(c) = named_color(name) {
@@ -435,7 +591,8 @@ fn system_color(name: &str, dark: &dyn Fn() -> bool) -> Option<AbsColor> {
         "graytext" | "inactivecaptiontext" => (0x808080, 0x808080),
         _ => return None,
     };
-    Some(AbsColor::rgb(if dark() { d } else { l }))
+    let keyword = SYSTEM.binary_search(&name).map_or(0, |i| SYSTEM_KEYWORD + i as u8);
+    Some(AbsColor { keyword, ..AbsColor::rgb(if dark() { d } else { l }) })
 }
 
 /// Componente: numero, porcentaje (`100% = full`) o `none`.
@@ -475,8 +632,108 @@ fn clamp01(v: f32) -> f32 {
     if v.is_nan() { v } else { v.clamp(0.0, 1.0) }
 }
 
+/// Funciones que admiten `from`, con el nombre con que se escriben.
+fn relative_name(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "rgb" | "rgba" => "rgb",
+        "hsl" | "hsla" => "hsl",
+        "hwb" => "hwb",
+        "lab" => "lab",
+        "oklab" => "oklab",
+        "lch" => "lch",
+        "oklch" => "oklch",
+        "color" => "color",
+        _ => return None,
+    })
+}
+
+/// `funcion(from origen ...)`, con `p` detras de `from`.
+fn relative(function: &'static str, p: &mut Parser, cx: &Ctx) -> Option<Color> {
+    let origin = Color::parse(p, cx)?;
+    let channels = p.rest();
+    if let Some(fixed) = origin.as_abs() {
+        let value = relative_channels(function, p, fixed, cx)?;
+        return Some(Color::written(value, |out| write_relative(out, function, &origin, channels)));
+    }
+    // Se comprueba ya con un origen cualquiera: la sintaxis no depende de el.
+    relative_channels(function, p, AbsColor::BLACK, cx)?;
+    Some(Color::Relative(Rc::new(RelativeColor { function, origin, channels: channels.into() })))
+}
+
+/// `funcion(from origen canales)`, con los canales en minusculas y sin espacios de mas.
+fn write_relative(out: &mut String, function: &str, origin: &Color, channels: &str) {
+    let _ = write!(out, "{function}(from ");
+    origin.write(out);
+    for word in channels.split_whitespace() {
+        let _ = write!(out, " {}", word.to_ascii_lowercase());
+    }
+    out.push(')');
+}
+
+fn relative_channels(function: &str, p: &mut Parser, origin: AbsColor, cx: &Ctx) -> Option<AbsColor> {
+    use ColorSpace as S;
+    // Espacio, nombres de sus canales y lo que vale en cada uno el 100 %.
+    let (space, names, full): (S, [&'static str; 3], [f32; 3]) = match function {
+        "rgb" => (S::Srgb, ["r", "g", "b"], [255.0; 3]),
+        "hsl" => (S::Hsl, ["h", "s", "l"], [100.0; 3]),
+        "hwb" => (S::Hwb, ["h", "w", "b"], [100.0; 3]),
+        "lab" => (S::Lab, ["l", "a", "b"], [100.0, 125.0, 125.0]),
+        "oklab" => (S::Oklab, ["l", "a", "b"], [1.0, 0.4, 0.4]),
+        "lch" => (S::Lch, ["l", "c", "h"], [100.0, 150.0, 1.0]),
+        "oklch" => (S::Oklch, ["l", "c", "h"], [1.0, 0.4, 1.0]),
+        _ => {
+            let space = ColorSpace::from_name(p.ident()?).filter(|s| s.is_predefined())?;
+            let names = if matches!(space, S::XyzD50 | S::XyzD65) { ["x", "y", "z"] } else { ["r", "g", "b"] };
+            (space, names, [1.0; 3])
+        }
+    };
+    let from = origin.convert(space);
+    let scale = if function == "rgb" { 255.0 } else { 1.0 };
+    let [a, b, c] = from.c.map(|v| zero_nan(v) * scale);
+    let inner = cx.with_channels(Channels { names, values: [a, b, c, zero_nan(from.alpha)] });
+    let mut v = [0.0; 3];
+    for (i, slot) in v.iter_mut().enumerate() {
+        *slot = if space.hue() == Some(i) { hue(p, &inner)? } else { component(p, &inner, full[i])?.0 };
+    }
+    // Sin `/`, el alfa es el del origen.
+    let alpha = if !p.delim('/') {
+        from.alpha
+    } else if p.keyword("none") {
+        f32::NAN
+    } else {
+        parse_number_or_percent(p, &inner, Range::All)?.clamp(0.0, 1.0)
+    };
+    p.finish()?;
+    if inner.take_dependent() {
+        cx.depend();
+    }
+    let srgb = |rgb: [f64; 3]| AbsColor::new(S::Srgb, rgb.map(|v| v as f32), alpha);
+    let c = v.map(|v| f64::from(zero_nan(v)));
+    Some(match function {
+        "rgb" => AbsColor::new(S::Srgb, v.map(|v| v / 255.0), alpha),
+        "hsl" => srgb(hsl_to_rgb(c)),
+        "hwb" => srgb(hwb_to_rgb(c)),
+        _ => AbsColor::new(space, v, alpha),
+    })
+}
+
+impl RelativeColor {
+    fn resolve(&self, current: AbsColor) -> AbsColor {
+        let origin = self.origin.resolve(current);
+        let src = crate::token::preprocess(&self.channels);
+        let toks = tokenize(&src);
+        let mut p = Parser::new(&src, &toks);
+        relative_channels(self.function, &mut p, origin, &Ctx::parse_time(false, None)).unwrap_or(origin)
+    }
+}
+
 fn function(name: &str, mut p: Parser, cx: &Ctx) -> Option<Color> {
     let p = &mut p;
+    if let Some(function) = relative_name(name)
+        && p.keyword("from")
+    {
+        return relative(function, p, cx);
+    }
     let color = match name {
         "rgb" | "rgba" => {
             let (r, u) = component(p, cx, 255.0)?;
@@ -571,8 +828,8 @@ fn function(name: &str, mut p: Parser, cx: &Ctx) -> Option<Color> {
                 return None;
             }
             let mix = ColorMix { space, hue, weight: pb / total, alpha: (total / 100.0).min(1.0), a, b };
-            return Some(match (&mix.a, &mix.b) {
-                (Color::Abs(_), Color::Abs(_)) => Color::Abs(mix.resolve(AbsColor::BLACK)),
+            return Some(match (mix.a.as_abs(), mix.b.as_abs()) {
+                (Some(_), Some(_)) => Color::written(mix.resolve(AbsColor::BLACK), |out| write_mix(out, &mix)),
                 _ => Color::Mix(mix.into()),
             });
         }
@@ -583,7 +840,17 @@ fn function(name: &str, mut p: Parser, cx: &Ctx) -> Option<Color> {
             }
             let dark = Color::parse(p, cx)?;
             p.finish()?;
-            return Some(if cx.depend().is_some_and(|e| e.dark) { dark } else { light });
+            let used = if cx.depend().is_some_and(|e| e.dark) { &dark } else { &light };
+            return Some(match used.as_abs() {
+                Some(value) => Color::written(value, |out| {
+                    out.push_str("light-dark(");
+                    light.write(out);
+                    out.push_str(", ");
+                    dark.write(out);
+                    out.push(')');
+                }),
+                None => used.clone(),
+            });
         }
         _ => return None,
     };
@@ -615,6 +882,27 @@ pub fn interpolation_method(p: &mut Parser) -> Option<(ColorSpace, HueMethod)> {
         }
     }
     Some((space, method.unwrap_or_default()))
+}
+
+/// `color-mix()` de dos colores fijos como lo escribe Chrome: sin `in oklab` ni los
+/// porcentajes cuando son los de por defecto.
+fn write_mix(out: &mut String, m: &ColorMix) {
+    out.push_str("color-mix(");
+    if m.space != ColorSpace::Oklab || m.hue != HueMethod::Shorter {
+        let _ = write!(out, "in {}{}, ", m.space.name(), m.hue.suffix());
+    }
+    let even = m.weight == 0.5 && m.alpha == 1.0;
+    for (i, (c, w)) in [(&m.a, 1.0 - m.weight), (&m.b, m.weight)].into_iter().enumerate() {
+        if i > 0 {
+            out.push_str(", ");
+        }
+        c.write(out);
+        if !even {
+            out.push(' ');
+            write_unit(w * m.alpha * 100.0, "%", out);
+        }
+    }
+    out.push(')');
 }
 
 fn mix_item(p: &mut Parser, cx: &Ctx) -> Option<(Color, Option<f32>)> {

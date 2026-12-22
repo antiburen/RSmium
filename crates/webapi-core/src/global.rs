@@ -447,7 +447,10 @@ fn setup_global(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
         Ok(crate::exc::dom_err(&c1, rt, "DataCloneError", &m))
     });
     let c2 = cx.clone();
-    let is_host = rt.new_function("", 1, move |rt, call| Ok(Value::boolean(c2.obj_data(rt, call.arg(0)).is_some() || c2.node_of(rt, call.arg(0)).is_some())));
+    let is_host = rt.new_function("", 1, move |rt, call| {
+        let v = call.arg(0);
+        Ok(Value::boolean(c2.obj_data(rt, v).is_some() || c2.node_of(rt, v).is_some() || crate::frames::is_proxy(&c2, rt, v)))
+    });
     let det = rt.new_function("", 1, move |rt, call| {
         rt.detach_array_buffer(call.arg(0));
         Ok(Value::UNDEFINED)
@@ -463,6 +466,9 @@ fn setup_global(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
         if let Some(m) = rt.shared_memory_of(v) {
             if storage {
                 return Err(crate::exc::dom_err(&c3, rt, "DataCloneError", "#<SharedArrayBuffer> could not be cloned."));
+            }
+            if !c3.page.borrow().cross_origin_isolated {
+                return Err(crate::worker::not_isolated(&c3, rt));
             }
             return crate::worker::shared_buffer_import(&c3, rt, m);
         }
@@ -480,5 +486,6 @@ fn setup_global(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
     // Constructores con nombre propio.
     crate::forms::install_named_constructors(cx, rt)?;
     crate::matrix::install(cx, rt)?;
+    (crate::areas::areas().svg_install)(cx, rt)?;
     Ok(())
 }

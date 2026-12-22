@@ -90,6 +90,12 @@ pub enum PaintKind {
     Outline,
 }
 
+/// Pinta algo de una caja: no abre ni cierra un grupo.
+fn draws(kind: &PaintKind) -> bool {
+    use PaintKind::*;
+    !matches!(kind, PushTransform(_) | PopTransform | PushClip | PopClip | PushLayer | PopLayer | PushAnchor(_) | PopAnchor | Canvas)
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct PaintItem {
     pub kind: PaintKind,
@@ -112,7 +118,7 @@ enum Phase {
 /// Descendiente que se apila por separado: un fragmento o una caja en linea de sus lineas.
 #[derive(Clone, Copy)]
 struct Entry {
-    z: i32,
+    z: i64,
     /// Orden en el documento: un absoluto esta en el arbol de fragmentos bajo su contenedor.
     order: u32,
     placed: u32,
@@ -125,7 +131,7 @@ fn stacks(st: &ComputedStyle, flags: u32, kind: Kind) -> bool {
     let e = &st.effects;
     let z = st.layout.z_index != AutoInteger::Auto;
     let atomic = kind != Kind::Inline;
-    st.top_layer
+    st.top_layer > 0
         || (z && (st.layout.position != Position::Static || flags & ITEM != 0))
         || matches!(st.layout.position, Position::Fixed | Position::Sticky)
         || e.opacity.0 < 1.0
@@ -136,6 +142,7 @@ fn stacks(st: &ComputedStyle, flags: u32, kind: Kind) -> bool {
         || e.clip_path != ClipPath::None
         || masked(st)
         || (atomic && (has_transform(st) || e.perspective != AutoLength::Auto))
+        || (atomic && crate::engine::containment(st).any(Contain::LAYOUT | Contain::PAINT))
         || e.will_change.0.iter().any(|w| {
             matches!(
                 &*w.0,
@@ -274,7 +281,7 @@ impl<'a> Painter<'a> {
         for i in 1..g.placed.len() as u32 {
             // La capa superior se apila en el contexto raiz, que es el suyo en el arbol de
             // fragmentos (su bloque contenedor es el inicial).
-            if !self.detached(i) || self.l.tree.b(self.frag(i).bx).style.top_layer {
+            if !self.detached(i) || self.l.tree.b(self.frag(i).bx).style.top_layer > 0 {
                 continue;
             }
             // Contexto segun el arbol de fragmentos.
@@ -313,7 +320,7 @@ impl<'a> Painter<'a> {
         for &s in self.escaped.get(&bx).filter(|_| first).into_iter().flatten() {
             let b = self.l.tree.b(self.frag(s).bx);
             let z = match b.style.layout.z_index {
-                AutoInteger::Value(v) => v,
+                AutoInteger::Value(v) => i64::from(v),
                 AutoInteger::Auto => 0,
             };
             v.push(Entry { z, order: self.order[self.frag(s).bx as usize], placed: s, item: NONE });
@@ -327,10 +334,10 @@ impl<'a> Painter<'a> {
 
     fn gather(&self, top: u32, from_item: u32, v: &mut Vec<Entry>) {
         let g = self.l.geo();
-        // La capa superior va encima de todo, en el orden del documento.
+        // La capa superior va encima de cualquier `z-index`, en el orden en que se entro en ella.
         let z = |st: &ComputedStyle| match st.layout.z_index {
-            _ if st.top_layer => i32::MAX,
-            AutoInteger::Value(v) => v,
+            _ if st.top_layer > 0 => i64::from(i32::MAX) + i64::from(st.top_layer),
+            AutoInteger::Value(v) => i64::from(v),
             AutoInteger::Auto => 0,
         };
         let range = match from_item {
@@ -804,6 +811,11 @@ impl Layout {
             p.push(PaintKind::Canvas, r, source, NONE);
             p.layer(0, true);
         }
+        let turned = self.back_faces();
+        if !turned.is_empty() {
+            // Sin pintarse tampoco se le puede apuntar.
+            p.out.retain(|i| !draws(&i.kind) || !turned.get(i.placed as usize).copied().unwrap_or(false));
+        }
         p.out
     }
 
@@ -827,13 +839,16 @@ impl Layout {
             return (Overflow::Visible, Overflow::Visible);
         }
         let l = &x.style.layout;
-        if x.kind == Kind::Table {
+        let paint = crate::engine::containment(&x.style).any(Contain::PAINT);
+        if x.kind == Kind::Table && !paint {
             // Una tabla solo puede recortar, no desplazar su contenido.
             let cut = |o| matches!(o, Overflow::Hidden | Overflow::Clip);
             let o = if cut(l.overflow_x) && cut(l.overflow_y) { Overflow::Clip } else { Overflow::Visible };
             return (o, o);
         }
-        (l.overflow_x, l.overflow_y)
+        // La contencion de pintura recorta a la caja de relleno, aunque no desplace.
+        let cut = |o| if paint && o == Overflow::Visible { Overflow::Clip } else { o };
+        (cut(l.overflow_x), cut(l.overflow_y))
     }
 
     /// Nodo del que sale un elemento de pintura y que parte de el.
@@ -884,6 +899,34 @@ impl Layout {
         Some(GlyphRun { font: self.text.fonts.get(r.font as usize)?, glyphs, baseline })
     }
 
+    /// Centros horizontales de los caracteres de un tramo que llevan marca de `text-emphasis`:
+    /// todos menos los espacios y la puntuacion.
+    pub fn emphasis_centers(&self, i: &PaintItem) -> Vec<f32> {
+        let Some(run) = self.glyph_run(i) else { return Vec::new() };
+        let Some((c, r, start, end)) = self.frag_at(i.placed).and_then(|f| {
+            let it = f.lines.as_ref()?.items.get(i.item as usize)?;
+            let ItemKind::Text { run, start, end } = it.kind else { return None };
+            let c = self.tree.b(f.bx).inline.as_ref()?;
+            Some((c, c.runs.get(run as usize)?, start, end))
+        }) else {
+            return Vec::new();
+        };
+        // Los glifos de un mismo grupo de caracteres comparten marca.
+        let mut groups: Vec<(u16, f32, f32)> = Vec::new();
+        for (k, at) in (start..end).zip(&run.glyphs) {
+            let g = c.glyphs[k as usize];
+            match groups.last_mut() {
+                Some(last) if last.0 == g.cluster => last.2 += g.advance,
+                _ => groups.push((g.cluster, at.x, g.advance)),
+            }
+        }
+        let marked = |cluster: u16| {
+            let text = c.text.get((r.start + u32::from(cluster)) as usize..);
+            text.and_then(|t| t.chars().next()).is_some_and(takes_emphasis)
+        };
+        groups.into_iter().filter(|g| marked(g.0)).map(|g| g.1 + g.2 / 2.0).collect()
+    }
+
     /// Bordes colapsados de una tabla: rectangulo, estilo del que se toman color y trazo, y
     /// lado (0 arriba, 1 derecha, 2 abajo, 3 izquierda).
     pub fn collapsed_borders(&self, i: &PaintItem) -> Vec<(Rect, &ComputedStyle, u8)> {
@@ -909,4 +952,15 @@ impl Layout {
         let rules = f.extra.iter().flat_map(|e| &e.rules);
         rules.map(|(x, h)| Rect::new(x - w / 2.0, c.y, w, *h).shift(i.rect.x, i.rect.y)).collect()
     }
+}
+
+/// Ni los espacios, ni los controles, ni la puntuacion llevan marca de enfasis (CSS Text
+/// Decoration 3, 3.1); los signos que son letras de hecho (`#`, `%`, `&`, `@`) si.
+fn takes_emphasis(c: char) -> bool {
+    let punct = matches!(c, '\u{2010}'..='\u{2027}' | '\u{2030}'..='\u{205E}' | '\u{3001}'..='\u{3003}' | '\u{3008}'..='\u{3011}'
+        | '\u{FF01}'..='\u{FF0F}' | '\u{FF1A}'..='\u{FF1F}' | '\u{00A1}' | '\u{00BF}' | '\u{00AB}' | '\u{00BB}' | '\u{00B7}')
+        || (c.is_ascii_punctuation() && !matches!(c, '#' | '%' | '&' | '@'));
+    // Los no-caracteres no estan asignados (categoria Cn).
+    let unassigned = u32::from(c) & 0xFFFE == 0xFFFE || matches!(c, '\u{FDD0}'..='\u{FDEF}');
+    !(c.is_whitespace() || c.is_control() || punct || unassigned)
 }

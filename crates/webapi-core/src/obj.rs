@@ -25,7 +25,6 @@ pub enum ObjData {
     Event(Box<crate::events::EventData>),
     Range(Box<crate::range::RangeData>),
     Selection,
-    Walker(Box<crate::traversal::WalkerData>),
     MutationObserver(Box<crate::mutation::ObserverData>),
     MutationRecord(Box<crate::mutation::RecData>),
     /// Objeto sin estado propio mas alla de su clase y sus ranuras.
@@ -35,6 +34,7 @@ pub enum ObjData {
     Observer(Box<crate::observers::ObsData>),
     Blob(Box<crate::data::BlobData>),
     Url(Box<crate::data::UrlData>),
+    Origin(Box<rsm_url::Origin>),
     Params(Box<crate::data::ParamsData>),
     FormData(Box<crate::data::FormDataData>),
     Headers(Box<crate::net::HeadersData>),
@@ -45,8 +45,6 @@ pub enum ObjData {
     Reader(Box<crate::data::ReaderData>),
     TextCodec(Box<crate::data::CodecData>),
     Storage(crate::host::StorageKind),
-    /// Ventana de otro marco.
-    Remote(crate::host::WindowRef),
     Mql(Box<crate::window_api::MqlData>),
     Validity(NodeId),
     Rects(Vec<crate::host::Rect>),
@@ -123,11 +121,17 @@ pub struct NodeExtra {
     pub sel_start: u32,
     pub sel_end: u32,
     pub sel_backward: bool,
+    /// La seleccion del campo se fijo alguna vez.
+    pub sel_set: bool,
+    /// La cambio un script y el integrador aun no la ha leido.
+    pub sel_script: bool,
     pub script: ScriptFlags,
     pub dialog_modal: bool,
     /// Popover abierto, y el boton que lo abrio.
     pub popover_open: bool,
     pub popover_invoker: Option<NodeId>,
+    /// Numero de su ultima entrada en la capa superior (`showModal`, popover), creciente.
+    pub layer_entry: u32,
     /// `toggle` pendiente: numero del ultimo y estado de antes del primero.
     pub popover_toggle: (u32, Option<&'static str>),
     pub return_value: Option<String>,

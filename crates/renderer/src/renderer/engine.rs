@@ -9,9 +9,10 @@
 //! de la pagina lo aplica el motor).
 
 use rsm_engine::Commit;
+use rsm_engine::host::{Clipboard, ClipboardOutcome};
 use rsm_protocol::{
-    CacheMode, ColorScheme, ConsoleLevel, ContextMenuInfo, Credentials, Cursor, Destination, DialogKind, Disposition, DocumentId, EditCommand, InputEvent,
-    LoadState, MediaCommand, MediaCors, MediaEvent, NetErrorCode, PageId, PermissionKind, PlayerId, Rect, RedirectMode, ReferrerPolicy, RequestId, RequestMode,
+    CacheMode, ColorScheme, ConsoleLevel, ContextMenuInfo, Credentials, Cursor, Destination, Disposition, DocumentId, EditCommand, InputEvent, LoadState,
+    MediaCommand, MediaCors, MediaEvent, NetErrorCode, PageId, PermissionKind, PlayerId, Rect, RedirectMode, ReferrerPolicy, RequestId, RequestMode,
     ResponseHead, StopFindAction, StorageOp, StorageResult,
 };
 use rsm_text::FontDb;
@@ -59,10 +60,18 @@ pub struct ScriptContext {
     pub time_origin_ms: i64,
     /// Tiempos de la peticion del documento.
     pub navigation: rsm_protocol::ResourceTiming,
+    /// 0 una navegacion, 1 una recarga, 2 por el historial.
+    pub navigation_kind: u32,
+    /// Redirecciones de su peticion.
+    pub redirects: u32,
     /// Lo que el usuario ya decidio sobre las notificaciones de su origen.
     pub notifications: Option<bool>,
+    /// Y sobre leer el portapapeles.
+    pub clipboard_read: Option<bool>,
     /// `crossOriginIsolated`, como lo decidio el navegador.
     pub cross_origin_isolated: bool,
+    /// Bits de [`rsm_protocol::frame_features`] que su politica de permisos le concede.
+    pub features: u32,
 }
 
 /// Crea el motor de una pagina.
@@ -84,6 +93,8 @@ pub struct FetchRequest {
     pub referrer_policy: ReferrerPolicy,
     /// Fuentes de `connect-src` del documento para las redirecciones (ver `ToBrowser::Fetch`).
     pub csp_src: Vec<Vec<String>>,
+    /// Pedida por un script con `keepalive` (ver `ToBrowser::Fetch`).
+    pub keepalive: bool,
     /// Worker de la pagina que la pide (0: el documento; ver `ToBrowser::Fetch`).
     pub worker: u32,
 }
@@ -102,6 +113,7 @@ impl FetchRequest {
             redirect: RedirectMode::Follow,
             referrer_policy: ReferrerPolicy::Default,
             csp_src: Vec::new(),
+            keepalive: false,
             worker: 0,
         }
     }
@@ -120,6 +132,9 @@ pub struct NavigationRequest {
     pub replace: bool,
     /// Envio de un formulario (`form-action`).
     pub form: bool,
+    /// Ver `ToBrowser::NavigateFrame`.
+    pub opener: bool,
+    pub referrer_policy: ReferrerPolicy,
 }
 
 /// Servicios del proceso renderer para el motor. Todo es asincrono: las respuestas llegan
@@ -167,7 +182,6 @@ pub trait EngineHost {
     fn set_cursor(&mut self, cursor: Cursor);
     fn set_hover_link(&mut self, url: Option<&str>);
     fn navigate(&mut self, req: NavigationRequest);
-    fn dialog(&mut self, kind: DialogKind, message: &str, default_text: &str) -> u32;
     fn context_menu(&mut self, info: ContextMenuInfo);
     fn load_state(&mut self, state: LoadState, progress: f32);
     fn find_result(&mut self, find_id: u32, matches: u32, active: u32, final_update: bool);
@@ -176,8 +190,11 @@ pub trait EngineHost {
     fn storage(&mut self, op: StorageOp) -> RequestId;
     fn console(&mut self, level: ConsoleLevel, message: &str, source: &str, line: u32);
     fn request_permission(&mut self, kind: PermissionKind) -> RequestId;
-    /// Solo tiene efecto como respuesta a `edit` de copiar o cortar con ese `command_id`.
-    fn clipboard_write(&mut self, command_id: u32, text: &str);
+    /// Con `command_id`, la respuesta a `edit` de copiar o cortar; sin el, lo que escribe un
+    /// script. Con `request`, se contesta con `PageEngine::clipboard_reply`.
+    fn clipboard_write(&mut self, command_id: u32, request: u32, data: Clipboard);
+    /// `navigator.clipboard.read` (`image`) y `readText`.
+    fn clipboard_read(&mut self, request: u32, image: bool);
     fn same_document_navigation(&mut self, url: &str, replace: bool);
     fn text_input_state(&mut self, editable: bool, caret: Rect);
     /// Marca una zona para repintar (`None` = toda la pagina).
@@ -197,6 +214,7 @@ pub trait EngineHost {
     fn post_message(&mut self, target: rsm_protocol::WindowRef, target_origin: &str, data: Vec<u8>, ports: Vec<(u64, u64)>);
     /// Mensaje para un puerto que esta en otra ventana.
     fn port_message(&mut self, port: u64, data: Vec<u8>, ports: Vec<(u64, u64)>);
+    fn window_op(&mut self, op: rsm_protocol::WindowOp);
     fn port_close(&mut self, port: u64);
     /// Corriente de IndexedDB del documento (`ctx` 0) o de uno de sus workers.
     fn idb(&mut self, ctx: u32, data: Vec<u8>) {
@@ -210,6 +228,10 @@ pub trait EngineHost {
     /// validado.
     fn coord(&mut self, ctx: u32, m: CoordMsg) {
         let _ = (ctx, m);
+    }
+    /// Peticion de claves de acceso del documento.
+    fn credentials(&mut self, op: rsm_webapi::credentials::CredentialsOp) {
+        let _ = op;
     }
     /// El elemento del marco tiene caja, o dejo de tenerla.
     fn frame_rendered(&mut self, frame: u32, rendered: bool);
@@ -225,7 +247,10 @@ pub trait EngineHost {
     fn audio_open(&mut self, player: PlayerId, sample_rate: u32);
     fn media_mse(&mut self, player: PlayerId, op: rsm_protocol::MseOp);
     /// Un video pasa a ocupar toda la pantalla, o deja de hacerlo.
-    fn set_fullscreen(&mut self, on: bool);
+    /// El documento pide la pantalla completa (`on`; `id` espera respuesta) o la deja.
+    fn fullscreen(&mut self, id: u32, on: bool);
+    /// El documento saco de la pantalla completa el elemento de su marco `frame`.
+    fn frame_fullscreen_exit(&mut self, frame: u32);
     /// El foco paso a un campo rellenable (o salio, con `None`).
     fn autofill_focus(&mut self, field: Option<rsm_protocol::autofill::AutofillField>) {
         let _ = field;
@@ -247,8 +272,9 @@ pub struct FrameNavigation {
     pub referrer_policy: ReferrerPolicy,
     pub replace: bool,
     pub look: rsm_protocol::FrameLook,
-    /// Atributo `allow` del marco.
+    /// Atributos `allow` y `allowfullscreen` del elemento.
     pub allow: String,
+    pub allowfullscreen: bool,
 }
 
 /// Lo que el navegador decidio de una pagina que es un marco.
@@ -298,6 +324,10 @@ pub trait PageEngine {
     /// Pantalla y ventana del navegador (ver `ToRenderer::Screen`).
     fn set_screen(&mut self, host: &mut dyn EngineHost, screen: rsm_webapi::ScreenInfo) {}
     fn set_visible(&mut self, host: &mut dyn EngineHost, visible: bool) {}
+    /// Cuando vence el temporizador mas cercano de los scripts.
+    fn timer_due(&self) -> Option<Instant> {
+        None
+    }
     /// La ventana presenta por el proceso de GPU: los lienzos WebGL opacos pueden ir como capa
     /// (ver `ToRenderer::GlLayers`).
     fn set_gl_layers(&mut self, host: &mut dyn EngineHost, on: bool) {}
@@ -307,11 +337,18 @@ pub trait PageEngine {
         host.find_result(find_id, 0, 0, true);
     }
     fn stop_find(&mut self, host: &mut dyn EngineHost, action: StopFindAction) {}
-    fn edit(&mut self, host: &mut dyn EngineHost, command: EditCommand, command_id: u32, text: Option<&str>) {}
+    /// `data` es lo que hay en el portapapeles al pegar.
+    fn edit(&mut self, host: &mut dyn EngineHost, command: EditCommand, command_id: u32, data: Option<&Clipboard>) {}
+    fn clipboard_reply(&mut self, host: &mut dyn EngineHost, request: u32, outcome: ClipboardOutcome) {}
     fn stop(&mut self, host: &mut dyn EngineHost) {}
     /// Orden `js` del modo de prueba: evalua `code` y escribe el resultado en la consola.
     fn test_eval(&mut self, host: &mut dyn EngineHost, code: &str) {}
-    fn dialog_reply(&mut self, host: &mut dyn EngineHost, dialog: u32, accepted: bool, text: Option<&str>) {}
+    /// Respuesta a `EngineHost::fullscreen` (`id`), o con `id` cero salida que decidio el
+    /// navegador.
+    fn fullscreen_reply(&mut self, host: &mut dyn EngineHost, id: u32, on: bool) {}
+    /// El elemento del marco `frame` entra o sale de pantalla completa porque su documento lo
+    /// pide.
+    fn frame_fullscreen(&mut self, host: &mut dyn EngineHost, frame: u32, on: bool) {}
     fn permission_reply(&mut self, host: &mut dyn EngineHost, id: RequestId, granted: Option<bool>) {}
     fn cookies_reply(&mut self, host: &mut dyn EngineHost, id: RequestId, cookies: &str) {}
     fn storage_reply(&mut self, host: &mut dyn EngineHost, id: RequestId, result: &StorageResult) {}
@@ -330,16 +367,23 @@ pub trait PageEngine {
     fn frame_context(&mut self, host: &mut dyn EngineHost, ctx: FrameContext) {}
     /// El marco `frame` del documento termino de cargar.
     fn frame_loaded(&mut self, host: &mut dyn EngineHost, frame: u32) {}
+    /// Los marcos de las ventanas ajenas que el documento puede tocar; llega tras su
+    /// `load_document` y cada vez que cambian.
+    fn frame_tree(&mut self, host: &mut dyn EngineHost, tree: rsm_engine::host::FrameTree) {}
     /// `postMessage` de otra ventana; el origen lo puso el navegador.
     fn frame_message(&mut self, host: &mut dyn EngineHost, source: rsm_protocol::WindowRef, origin: &str, data: &[u8], ports: &[(u64, u64)]) {}
     /// Mensaje de otra ventana para un puerto de esta.
     fn port_message(&mut self, host: &mut dyn EngineHost, port: u64, data: &[u8], ports: &[(u64, u64)]) {}
+    /// Lo que el navegador dice de la ventana del documento `doc` (puede no haber llegado aun).
+    fn window_state(&mut self, host: &mut dyn EngineHost, doc: DocumentId, state: rsm_protocol::WindowState) {}
     /// Respuestas de IndexedDB para el documento (`ctx` 0) o uno de sus workers.
     fn idb_message(&mut self, host: &mut dyn EngineHost, ctx: u32, data: &[u8]) {}
     /// Respuestas de Cache Storage para el documento (`ctx` 0).
     fn cache_message(&mut self, host: &mut dyn EngineHost, ctx: u32, data: &[u8]) {}
     /// Novedad de `BroadcastChannel` o Web Locks para el documento (`ctx` 0) o uno de sus workers.
     fn coord_event(&mut self, host: &mut dyn EngineHost, ctx: u32, ev: rsm_webapi::CoordEvent) {}
+    /// Respuesta a una peticion de claves de acceso del documento.
+    fn credentials_event(&mut self, host: &mut dyn EngineHost, ev: rsm_webapi::credentials::CredentialsEvent) {}
     /// Quien contiene a este marco dejo de mostrarlo, o volvio a hacerlo.
     fn set_rendered(&mut self, host: &mut dyn EngineHost, rendered: bool) {}
     /// Llega antes del `load_document` del documento `ctx.doc`.

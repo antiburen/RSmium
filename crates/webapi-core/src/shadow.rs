@@ -387,6 +387,10 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             let h = cx.doc().shadow_host(r);
             cx.wrap_opt(rt, h)
         })
+        .getter("fullscreenElement", |cx, rt, c| {
+            let r = this_root(cx, rt, c)?;
+            crate::fullscreen::shadow_element(cx, rt, r)
+        })
         .getter("activeElement", |cx, rt, c| {
             let r = this_root(cx, rt, c)?;
             let focused = cx.page.borrow().focused;
@@ -402,7 +406,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             "innerHTML",
             |cx, rt, c| {
                 let r = this_root(cx, rt, c)?;
-                let s = crate::markup::serialize_children(cx, r);
+                let s = (crate::areas::areas().serialize_children)(cx, r);
                 sv(rt, &s)
             },
             |cx, rt, c| {

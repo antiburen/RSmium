@@ -5,7 +5,7 @@
 use crate::bind::*;
 use crate::cx::{Cx, Res, UNDEF};
 use crate::domcore::{self, get_attr, has_attr};
-use crate::element::this_element;
+use crate::element::{find_attr, this_element};
 use crate::exc::dom_err;
 use rsm_dom::{Document, Namespace, NodeData, NodeId};
 use rsm_js::{CallInfo, ClassId, HostResult, Runtime, Value};
@@ -794,9 +794,9 @@ const BLOCKISH: &[&str] = &[
     "caption",
 ];
 
-/// `innerText` aproximado sin layout: omite contenido no renderizado y pone
-/// saltos de linea en `<br>` y alrededor de bloques.
-pub(crate) fn inner_text(d: &Document, n: NodeId) -> String {
+/// `innerText` sin estilos: omite contenido no renderizado y pone saltos de linea en `<br>` y
+/// alrededor de bloques, segun las etiquetas. Con estilos manda [`crate::inner_text`].
+pub(crate) fn approximate_text(d: &Document, n: NodeId) -> String {
     let mut out = String::new();
     let mut stack: Vec<(NodeId, bool)> = d.children(n).collect::<Vec<_>>().into_iter().rev().map(|c| (c, false)).collect();
     while let Some((c, closing)) = stack.pop() {
@@ -1018,7 +1018,7 @@ fn html_element_class(cx: &Rc<Cx>, reg: &Reg) -> Cls {
             "innerText",
             |cx, rt, call| {
                 let n = this_element(cx, rt, call)?;
-                let t = inner_text(&cx.doc(), n);
+                let t = crate::inner_text::inner_text(cx, n);
                 sv(rt, &t)
             },
             inner_text_set,
@@ -1027,7 +1027,7 @@ fn html_element_class(cx: &Rc<Cx>, reg: &Reg) -> Cls {
             "outerText",
             |cx, rt, call| {
                 let n = this_element(cx, rt, call)?;
-                let t = inner_text(&cx.doc(), n);
+                let t = crate::inner_text::inner_text(cx, n);
                 sv(rt, &t)
             },
             |cx, rt, call| {
@@ -1066,7 +1066,19 @@ pub(crate) fn is_editable(d: &Document, n: NodeId) -> bool {
         }
         cur = d.get(x).and_then(|y| y.parent()).filter(|&p| d.element(p).is_some());
     }
-    false
+    d.design_mode && d.is_connected(n) && !d.is_shadow_root(d.root_of(n))
+}
+
+/// La raiz de una zona editable por `contenteditable`: su padre no lo es.
+pub(crate) fn is_editing_host(d: &Document, n: NodeId) -> bool {
+    let parent = d.get(n).and_then(|x| x.parent()).filter(|&p| d.element(p).is_some());
+    get_attr(d, n, "contenteditable").is_some() && is_editable(d, n) && !parent.is_some_and(|p| is_editable(d, p))
+}
+
+/// La raiz editable que contiene a `n`, sin contar `designMode`.
+pub(crate) fn editing_host_of(d: &Document, n: NodeId) -> Option<NodeId> {
+    let start = if d.element(n).is_some() { n } else { d.get(n)?.parent()? };
+    std::iter::once(start).chain(d.ancestors(start)).find(|&e| is_editing_host(d, e))
 }
 
 // ---- tablas ----
@@ -1221,7 +1233,7 @@ fn class_extras(cx: &Rc<Cx>, name: &str, c: Cls) -> Cls {
         ),
         "HTMLAreaElement" => hyperlink(c),
         "HTMLMediaElement" => (crate::areas::areas().media_element)(c),
-        "HTMLVideoElement" => (crate::areas::areas().media_video)(c),
+        "HTMLVideoElement" => crate::fullscreen::video_extras((crate::areas::areas().media_video)(c)),
         "HTMLTrackElement" => (crate::areas::areas().media_track_element)(c),
         "HTMLBaseElement" => c.accessor(
             "href",
@@ -1590,43 +1602,48 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<Hash
         });
     let svg = crate::events::handler_props(svg, crate::events::GLOBAL_HANDLERS);
     let svg_id = svg.node(rt, reg);
-    let gfx = crate::svgdom::graphics(Cls::new(cx, "SVGGraphicsElement").parent(svg_id)).node(rt, reg);
+    let gfx = (crate::areas::areas().svg_graphics)(Cls::new(cx, "SVGGraphicsElement").parent(svg_id)).node(rt, reg);
     Cls::new(cx, "SVGSVGElement").parent(gfx).node(rt, reg);
     // Interfaces de cada elemento de SVG (las bibliotecas preguntan `instanceof SVGPathElement`).
     // De sus miembros propios hay pocos: ver docs/estado/webapi.md.
     for (name, parent) in SVG_INTERFACES {
         let p = reg.get(parent);
         let c = Cls::new(cx, name).parent(p);
-        let c = if *name == "SVGGeometryElement" { crate::svgdom::geometry(c) } else { c };
+        let c = match *name {
+            "SVGGeometryElement" => (crate::areas::areas().svg_geometry)(c),
+            "SVGTextContentElement" => (crate::areas::areas().svg_text_content)(c),
+            _ => c,
+        };
         c.node(rt, reg);
     }
-    let anim_class = |cx: &Cx, rt: &mut Runtime, call: &CallInfo| -> Res<NodeId> {
+    // `SVGAnimatedString` refleja `class` o el atributo que diga su hueco `attr` (`href`).
+    let anim = |cx: &Cx, rt: &mut Runtime, call: &CallInfo| -> Res<(NodeId, String)> {
         let el = cx.slot_get(rt, call.this, "el")?;
-        match cx.node_of(rt, el) {
-            Some(n) => Ok(n),
-            None => Err(cx.type_error(rt, "Illegal invocation")),
-        }
+        let Some(n) = cx.node_of(rt, el) else { return Err(cx.type_error(rt, "Illegal invocation")) };
+        let attr = cx.slot_get(rt, call.this, "attr")?;
+        let attr = if attr == Value::UNDEFINED { "class".to_string() } else { crate::bind::to_str(cx, rt, attr)? };
+        Ok((n, attr))
+    };
+    // `href` sin prefijo manda sobre `xlink:href`, y se escribe donde estuviera.
+    let found = |cx: &Cx, n: NodeId, attr: &str| {
+        let d = cx.doc();
+        let xlink = || (attr == "href").then(|| find_attr(&d, n, "xlink:href")).flatten();
+        find_attr(&d, n, attr).or_else(xlink)
+    };
+    let read = move |cx: &Cx, rt: &mut Runtime, call: &CallInfo| {
+        let (n, attr) = anim(cx, rt, call)?;
+        sv(rt, &found(cx, n, &attr).map_or_else(String::new, |a| a.3))
     };
     Cls::new(cx, "SVGAnimatedString")
-        .accessor(
-            "baseVal",
-            move |cx, rt, call| {
-                let n = anim_class(cx, rt, call)?;
-                let v = get_attr(&cx.doc(), n, "class").unwrap_or_default();
-                sv(rt, &v)
-            },
-            move |cx, rt, call| {
-                let n = anim_class(cx, rt, call)?;
-                let v = arg_str(cx, rt, call, 0)?;
-                domcore::set_attribute(cx, rt, n, None, None, "class", &v)?;
-                UNDEF
-            },
-        )
-        .getter("animVal", move |cx, rt, call| {
-            let n = anim_class(cx, rt, call)?;
-            let v = get_attr(&cx.doc(), n, "class").unwrap_or_default();
-            sv(rt, &v)
+        .accessor("baseVal", read, move |cx, rt, call| {
+            let (n, attr) = anim(cx, rt, call)?;
+            let at = found(cx, n, &attr);
+            let v = arg_str(cx, rt, call, 0)?;
+            let (ns, prefix, local) = at.map_or((None, None, rsm_dom::Atom::new(&attr)), |a| (a.0, a.1, a.2));
+            domcore::set_attribute(cx, rt, n, ns, prefix, &local.as_str(), &v)?;
+            UNDEF
         })
+        .getter("animVal", read)
         .obj(rt, reg);
     let math = Cls::new(cx, "MathMLElement")
         .parent(reg.get("Element"))

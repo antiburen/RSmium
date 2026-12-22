@@ -44,7 +44,7 @@ fn doc_of_simple(d: &Document, s: &crate::cx::State, n: NodeId) -> NodeId {
 }
 
 /// El nodo pertenece a un documento HTML.
-pub(crate) fn is_html_document(cx: &Cx, d: &Document, n: NodeId) -> bool {
+pub fn is_html_document(cx: &Cx, d: &Document, n: NodeId) -> bool {
     let doc = doc_of(cx, d, n);
     if doc == d.root() {
         return cx.page.try_borrow().map_or(true, |p| !p.content_type.contains("xml"));
@@ -52,7 +52,32 @@ pub(crate) fn is_html_document(cx: &Cx, d: &Document, n: NodeId) -> bool {
     cx.s.try_borrow().ok().and_then(|s| s.docs.get(&doc).map(|i| i.html)).unwrap_or(true)
 }
 
-fn this_doc(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Res<NodeId> {
+/// `document.domain = v`. Los origenes van cada uno en su agente, como en Chrome: se comprueba
+/// que se pueda pedir y no se relaja nada.
+fn set_domain(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
+    let doc = this_doc(cx, rt, call)?;
+    let value = arg_str(cx, rt, call, 0)?;
+    let origin = cx.page.borrow().origin();
+    if doc == cx.doc().root() && domain_allows(&origin, &value) {
+        return UNDEF;
+    }
+    let value: String = value.chars().take(64).collect();
+    Err(dom_err(cx, rt, "SecurityError", &format!("Failed to set the 'domain' property on 'Document': '{value}' is not a suffix of the document's domain.")))
+}
+
+/// `value` es el host de `origin` o un sufijo suyo que aun tiene su dominio registrable
+/// (HTML, "is a registrable domain suffix of or is equal to").
+fn domain_allows(origin: &rsm_url::Origin, value: &str) -> bool {
+    let (Some(own), Ok(given)) = (origin.host(), rsm_url::Host::parse(value, false)) else { return false };
+    if *own == given {
+        return true;
+    }
+    let rsm_url::Host::Domain(domain) = &given else { return false };
+    let registrable = rsm_url::Url::parse(&format!("http://{domain}/")).ok().and_then(|u| u.origin().registrable_domain().map(str::to_string));
+    registrable.is_some() && registrable.as_deref() == origin.registrable_domain() && own.to_string().ends_with(&format!(".{domain}"))
+}
+
+pub(crate) fn this_doc(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Res<NodeId> {
     let n = this_node(cx, rt, call)?;
     if !is_document(&cx.doc(), n) {
         return Err(cx.type_error(rt, "Illegal invocation"));
@@ -61,7 +86,7 @@ fn this_doc(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Res<NodeId> {
 }
 
 /// Crea un documento secundario vacio.
-pub(crate) fn new_document(cx: &Cx, rt: &mut Runtime, info: DocInfo) -> Res<NodeId> {
+pub fn new_document(cx: &Cx, rt: &mut Runtime, info: DocInfo) -> Res<NodeId> {
     domcore::check_capacity(cx, rt, 1)?;
     let n = cx.doc_mut().create(NodeData::Document);
     cx.s.borrow_mut().docs.insert(n, info);
@@ -73,7 +98,8 @@ fn document_element(d: &Document, doc: NodeId) -> Option<NodeId> {
     d.children(doc).find(|&c| d.element(c).is_some())
 }
 /// `<body>` o `<frameset>` hijo del `<html>`.
-pub(crate) fn body_of(d: &Document, doc: NodeId) -> Option<NodeId> {
+#[doc(hidden)] // interno de rsm-webapi
+pub fn body_of(d: &Document, doc: NodeId) -> Option<NodeId> {
     let html = document_element(d, doc).filter(|&h| d.element(h).is_some_and(|e| e.is_html("html")))?;
     d.children(html).find(|&c| d.element(c).is_some_and(|e| e.is_html("body") || e.is_html("frameset")))
 }
@@ -599,10 +625,15 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             let r = cx.page.borrow().last_modified.clone();
             sv(rt, &r)
         })
-        .getter("domain", |cx, rt, _| {
-            let h = cx.page.borrow().url.host_str().unwrap_or("").to_string();
-            sv(rt, &h)
-        })
+        // El host del origen: el de quien lo escribio en un `about:`, "" en un origen opaco.
+        .accessor(
+            "domain",
+            |cx, rt, _| {
+                let h = cx.page.borrow().origin().host().map(ToString::to_string).unwrap_or_default();
+                sv(rt, &h)
+            },
+            set_domain,
+        )
         .accessor(
             "dir",
             |cx, rt, call| {
@@ -624,20 +655,27 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             let doc = this_doc(cx, rt, call)?;
             Ok(if doc == cx.doc().root() { rt.global_object() } else { Value::NULL })
         })
-        .getter("location", |cx, rt, call| {
-            let doc = this_doc(cx, rt, call)?;
-            if doc != cx.doc().root() {
-                return Ok(Value::NULL);
-            }
-            let g = rt.global_object();
-            get(cx, rt, g, "location")
-        })
+        .accessor(
+            "location",
+            |cx, rt, call| {
+                let doc = this_doc(cx, rt, call)?;
+                if doc != cx.doc().root() {
+                    return Ok(Value::NULL);
+                }
+                let g = rt.global_object();
+                get(cx, rt, g, "location")
+            },
+            |cx, rt, call| {
+                if this_doc(cx, rt, call)? != cx.doc().root() {
+                    return UNDEF;
+                }
+                crate::window_api::loc_set("href")(cx, rt, call)
+            },
+        )
         .method("hasFocus", 0, |cx, _, _| boolean(cx.host().has_focus()))
-        // `execCommand` no existe: ninguna orden se admite (Monaco y otros lo preguntan).
-        .method("queryCommandSupported", 1, |_, _, _| boolean(false))
         .getter("activeElement", |cx, rt, call| {
             let doc = this_doc(cx, rt, call)?;
-            let r = crate::focus::active_element(cx, doc);
+            let r = crate::focus::active_element(cx, doc).map(|f| crate::shadow::retarget(&cx.doc(), f, doc));
             cx.wrap_opt(rt, r)
         })
         .getter("visibilityState", |cx, rt, _| {
@@ -660,13 +698,14 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         .method("close", 0, crate::scripts::document_close)
         .method("createEvent", 1, crate::events::create_event)
         .method("createRange", 0, crate::range::create_range)
-        .method("createNodeIterator", 1, crate::traversal::create_node_iterator)
-        .method("createTreeWalker", 1, crate::traversal::create_tree_walker)
+        .method("createNodeIterator", 1, |cx, rt, c| (crate::areas::areas().create_node_iterator)(cx, rt, c))
+        .method("createTreeWalker", 1, |cx, rt, c| (crate::areas::areas().create_tree_walker)(cx, rt, c))
         .method("getSelection", 0, crate::range::get_selection)
         .method("elementFromPoint", 2, crate::geometry::element_from_point)
         .method("elementsFromPoint", 2, crate::geometry::elements_from_point)
         .getter("styleSheets", |cx, rt, c| (crate::areas::areas().style_sheets)(cx, rt, c));
     let c = crate::node::parent_node_mixin(c);
+    let c = crate::fullscreen::document_extras(c);
     let c = crate::events::handler_props(c, crate::events::GLOBAL_HANDLERS);
     let c = crate::events::handler_props(c, &["readystatechange", "visibilitychange", "DOMContentLoaded_"]);
     let doc_cls = c.node(rt, reg);

@@ -6,6 +6,7 @@ use crate::device::Device;
 use crate::limits::MAX_IMPORT_DEPTH;
 use crate::matching::{Names, StateFlags};
 use crate::media::ContainerCondition;
+use crate::registered::Registration;
 use crate::selector::*;
 use crate::stylesheet::{CssRule, FontFaceRule, KeyframesRule, StyleSheet};
 use crate::util::{FastMap, name_hash};
@@ -668,6 +669,8 @@ pub(crate) fn sheet_subject_keys(sheet: &StyleSheet) -> Option<SheetKeys> {
             CssRule::Style(s) => s.rules.is_empty() && s.selectors.0.iter().all(|sel| selector(sel, out)),
             CssRule::Media { rules, .. } | CssRule::Supports { rules, .. } => depth < 8 && walk(rules, out, depth + 1),
             CssRule::FontFace(_) => true,
+            // Cambia el valor inicial y la herencia en todo el documento: se rehace todo.
+            CssRule::Property(_) => false,
             CssRule::Keyframes(_) => {
                 out.root = true;
                 true
@@ -954,6 +957,8 @@ pub(crate) struct Stylist {
     pub containers: Vec<Vec<Rc<ContainerCondition>>>,
     pub keyframes: HashMap<Rc<str>, Rc<KeyframesRule>>,
     pub font_faces: Vec<Rc<FontFaceRule>>,
+    /// Reglas `@property`, de menor a mayor prioridad.
+    pub properties: Vec<Rc<Registration>>,
     pub deps: Deps,
     /// Resultado de cada consulta de medios evaluada, en orden.
     pub media_results: Vec<bool>,
@@ -971,13 +976,15 @@ struct Walk<'a> {
     layers: Layers,
     /// Capa (indice local) de cada regla anadida en este origen.
     rule_layers: Vec<(usize, Option<usize>)>,
+    /// Las `@property` de este origen con su capa.
+    properties: Vec<(Rc<Registration>, Option<usize>)>,
 }
 
 impl Stylist {
     pub fn build(sheets: &[(Rc<StyleSheet>, Origin)], device: &Device) -> Self {
         let mut st = Self { containers: vec![Vec::new()], ..Self::default() };
         for origin in [Origin::UserAgent, Origin::User, Origin::Author] {
-            let mut walk = Walk { device, origin, layers: Layers::default(), rule_layers: Vec::new() };
+            let mut walk = Walk { device, origin, layers: Layers::default(), rule_layers: Vec::new(), properties: Vec::new() };
             for (sheet, _) in sheets.iter().filter(|s| s.1 == origin) {
                 let active = !sheet.disabled && sheet.media.matches(device);
                 st.media_results.push(active);
@@ -989,6 +996,9 @@ impl Stylist {
             for (rule, layer) in walk.rule_layers {
                 st.rules[rule].layer = layer.map_or(UNLAYERED, |l| ranks[l]);
             }
+            // Gana la ultima: se ordenan por capa conservando el orden de las hojas.
+            walk.properties.sort_by_key(|p| p.1.map_or(UNLAYERED, |l| ranks[l]));
+            st.properties.extend(walk.properties.into_iter().map(|p| p.0));
         }
         st.index_from(0);
         st
@@ -1003,7 +1013,7 @@ impl Stylist {
             return false;
         }
         let start = self.rules.len();
-        let mut walk = Walk { device, origin: Origin::Author, layers: Layers::default(), rule_layers: Vec::new() };
+        let mut walk = Walk { device, origin: Origin::Author, layers: Layers::default(), rule_layers: Vec::new(), properties: Vec::new() };
         let active = !sheet.disabled && sheet.media.matches(device);
         self.media_results.push(active);
         if active {
@@ -1012,6 +1022,7 @@ impl Stylist {
         for (rule, _) in walk.rule_layers {
             self.rules[rule].layer = UNLAYERED;
         }
+        self.properties.extend(walk.properties.into_iter().map(|p| p.0));
         self.index_from(start);
         true
     }
@@ -1171,6 +1182,7 @@ impl Stylist {
                 CssRule::Keyframes(k) => {
                     self.keyframes.insert(k.name.clone(), k.clone());
                 }
+                CssRule::Property(p) => walk.properties.push((p.registration.clone(), layer)),
                 CssRule::Namespace { .. } | CssRule::Page { .. } | CssRule::Unknown { .. } => {}
             }
         }

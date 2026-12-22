@@ -56,6 +56,10 @@ jobs:
       # 127.0.0.1). Con --exigir falla si alguna suite con minimos no se pudo ejecutar (html5lib no se
       # descarga todavia: no tiene minimos).
       - name: Pruebas nocturnas
+        env:
+          # web-platform-tests da por colgado un archivo tras un rato sin avanzar. Con los 16 hilos por
+          # omision en 4 procesadores, parte de las pruebas lentas no llegaban a contar.
+          RSM_WPT_HILOS: "8"
         run: cargo x probar nocturno --exigir --sin-estres
 
   # El recolector en cada punto seguro multiplica el tiempo de las pruebas del motor: trabajo aparte

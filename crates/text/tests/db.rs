@@ -7,6 +7,13 @@ use rsm_text::raster::Rasterizer;
 use rsm_text::{TextShaper, TextStyle};
 use std::sync::{Arc, OnceLock};
 
+/// Dice que la prueba (o parte de ella) se omite. Por `stderr` directo: lo de `println!` y
+/// `eprintln!` lo retiene el arnes y una omitida pasaria por verde. `cargo x probar` las lista.
+fn omitida(motivo: impl std::fmt::Display) {
+    let prueba = std::thread::current().name().unwrap_or("?").to_string();
+    let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("OMITIDA {prueba}: {motivo}\n"));
+}
+
 fn db() -> Option<&'static Arc<FontDb>> {
     static DB: OnceLock<Option<Arc<FontDb>>> = OnceLock::new();
     DB.get_or_init(|| {
@@ -23,7 +30,7 @@ macro_rules! need {
         match $e {
             Some(v) => v,
             None => {
-                eprintln!("omitida: faltan fuentes del sistema");
+                omitida("faltan fuentes del sistema");
                 return;
             }
         }
@@ -220,7 +227,7 @@ fn generic_families_follow_the_language() {
     let q = FontQuery::default();
     let fam = |g: &str, lang: Option<&str>| db.match_families_for(&[FamilyName::parse(g)], &q, lang).map(|id| db.face(id).unwrap().family.clone());
     if db.match_family("Segoe UI", &q).is_none() || db.match_family("Courier New", &q).is_none() {
-        eprintln!("omitida: faltan Segoe UI o Courier New");
+        omitida("faltan Segoe UI o Courier New");
         return;
     }
     assert_eq!(fam("sans-serif", Some("ar")).as_deref(), Some("Segoe UI"));

@@ -6,28 +6,32 @@
 //! compartida sin depender del principal.
 
 mod autofill;
+mod clipboard;
 pub mod compositor;
+mod dialogs;
 pub mod engine;
 pub mod fonts;
 mod formats;
 pub mod page;
-pub mod pdf_view;
-pub mod provisional;
+mod passkeys;
+use crate::pdf_view;
+pub use crate::provisional;
 pub mod webgl;
 
 use compositor::{Msg, Positions};
 use engine::{EngineFactory, EngineHost, EngineInit, Environment, FetchRequest, NavigationRequest, PageEngine, ScriptContext};
-use rsm_engine::host::WsNotice;
+use rsm_engine::host::{Clipboard, WsNotice};
 use rsm_protocol::{
-    Bytes, ColorScheme, ConsoleLevel, ContextMenuInfo, Cursor, DialogKind, DocumentId, InputEvent, LoadState, MediaCommand, MediaCors, PROTOCOL_VERSION,
-    PageId, PermissionKind, PlayerId, Rect, RequestId, StorageOp, ToBrowser, ToRenderer, limits,
+    Bytes, ColorScheme, ConsoleLevel, ContextMenuInfo, Cursor, DocumentId, InputEvent, LoadState, MediaCommand, MediaCors, PROTOCOL_VERSION, PageId,
+    PermissionKind, PlayerId, Rect, RequestId, StorageOp, ToBrowser, ToRenderer, limits,
 };
 use rsm_sys::ipc::{Channel, IpcError, Limits};
 use rsm_sys::sandbox;
+use rsm_sys::wait;
 use rsm_text::FontDb;
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -39,6 +43,8 @@ pub const ENGINE: EngineFactory = page::create;
 const COMMIT_TIMEOUT: Duration = Duration::from_millis(500);
 /// Lo mas que se atienden mensajes seguidos antes de pasar por el motor y la pantalla.
 const DRAIN_BUDGET: Duration = Duration::from_millis(12);
+/// Lo mas que la entrada del usuario retrasa el fotograma y las tareas.
+const INPUT_STARVATION: Duration = Duration::from_millis(100);
 /// Presupuesto de fuentes cargadas en el renderer.
 const FONT_BUDGET: usize = 48 << 20;
 /// Espera maxima del mensaje `Init`.
@@ -54,10 +60,35 @@ pub fn channel_limits() -> Limits {
     }
 }
 
+/// Codigos de salida cuando el proceso no termina porque lo pida el navegador (`Shutdown`, 0): el
+/// navegador los ve en `GoneReason::Crashed` y dicen que paso con el canal. Los de un mensaje que no
+/// se puede leer son los de `ToRenderer::unreadable_exit`, que ademas dicen de que clase era.
+const SALIDA_CANAL: i32 = 20;
+const SALIDA_SIN_COMPOSITOR: i32 = 31;
+
+/// El codigo de salida por un error del canal: 20 + el tipo (cerrado por el otro extremo, cortado,
+/// roto por un envio que fallo antes, plazo agotado...).
+fn salida_por(e: &rsm_sys::ipc::IpcError) -> i32 {
+    use rsm_sys::ipc::IpcError as E;
+    SALIDA_CANAL
+        + match e {
+            E::Disconnected => 0,
+            E::Truncated => 1,
+            E::Broken => 2,
+            E::TimedOut => 3,
+            E::TooLarge { .. } => 4,
+            E::Closed => 5,
+            E::QueueFull => 6,
+            E::Io(_) => 7,
+            E::Unresponsive => 8,
+        }
+}
+
 /// Punto de entrada del proceso hijo. Comprueba el aislamiento antes de leer nada.
 ///
 /// Codigos de salida: 0, cerrado por el navegador; 2, sin aislamiento; 3, sin canal; 4, no se
-/// pudo saludar; 5, sin hilos; 6, sin `Init`; 7, sin numeros aleatorios del sistema;
+/// pudo saludar; 5, sin hilos; 6, sin `Init`; 7, sin numeros aleatorios del sistema; 20 a 28, el
+/// canal se corto (ver `salida_por`); 31, sin compositor;
 /// [`rsm_protocol::EXIT_UNREADABLE`] mas la etiqueta, llego un mensaje que no se puede leer.
 pub fn child_main(factory: EngineFactory) -> ! {
     // Como `main_entry`, para quien entre por aqui sin pasar por el (los binarios de prueba): el
@@ -71,25 +102,36 @@ pub fn child_main(factory: EngineFactory) -> ! {
         Ok(c) => Arc::new(c),
         Err(_) => std::process::exit(3),
     };
+    // Como en release (`panic = "abort"`), tambien en las pruebas: un panico en cualquier hilo
+    // termina el proceso como un fallo. Si no, el hilo moriria solo y el renderer saldria limpio.
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        previous(info);
+        std::process::abort()
+    }));
     let code = run(chan, factory);
     std::process::exit(code)
 }
 
 /// Hilo lector del canal con el navegador: las respuestas de fuentes y de WebGL se entregan sin
 /// pasar por el hilo principal (que puede estar esperandolas); el resto va al compositor o al hilo
-/// principal. Al cortarse el canal, las esperas de WebGL acaban y el proceso se cierra. Si llega
-/// algo que no se puede leer, devuelve el codigo con el que salir ya.
-fn read_browser(chan: &Channel, replies: &fonts::FontReplies, comp: &mpsc::Sender<Msg>, tx: &mpsc::Sender<Wake>) -> Option<u32> {
-    loop {
+/// principal. Al cortarse el canal, las esperas de WebGL acaban y el proceso se cierra; `salida` queda
+/// entonces con el codigo que dice por que. Si llega algo que no se puede leer, devuelve el codigo
+/// con el que salir ya.
+fn read_browser(chan: &Channel, replies: &fonts::FontReplies, comp: &mpsc::Sender<Msg>, tx: &wait::Sender<Wake>, salida: &AtomicI32) -> Option<u32> {
+    let motivo = loop {
         let b = match chan.recv() {
             Ok(b) => b,
             Err(IpcError::TooLarge { .. }) => return Some(ToRenderer::unreadable_exit(&[])),
-            Err(_) => break,
+            Err(e) => break salida_por(&e),
         };
         match ToRenderer::decode(&b) {
             Ok(ToRenderer::FontData { file, shared }) => replies.deliver(file, shared),
             Ok(ToRenderer::Gl { ctx, data }) => webgl::deliver(ctx, data.0),
+            // El hilo principal esta esperandola.
+            Ok(m @ ToRenderer::DialogReply { .. }) => dialogs::on_message(&m),
             Ok(m) => {
+                dialogs::on_message(&m);
                 webgl::page_message(&m);
                 let m = match incoming(formats::gate(), m) {
                     Incoming::Reply(pong) => {
@@ -102,22 +144,24 @@ fn read_browser(chan: &Channel, replies: &fonts::FontReplies, comp: &mpsc::Sende
                     }
                     Incoming::Both(m) => {
                         if comp.send(Msg::Browser(m.clone())).is_err() {
-                            break;
+                            break SALIDA_SIN_COMPOSITOR;
                         }
                         m
                     }
                     Incoming::Engine(m) => m,
                 };
                 if tx.send(Wake::Message(m)).is_err() {
-                    break;
+                    break 0;
                 }
             }
             // El navegador nunca envia mensajes invalidos: el canal no es fiable. No es un cierre
             // normal, y el codigo de salida lo dice.
             Err(_) => return Some(ToRenderer::unreadable_exit(&b)),
         }
-    }
+    };
+    salida.store(motivo, Ordering::Release);
     webgl::disconnected();
+    dialogs::disconnected();
     let _ = tx.send(Wake::Message(ToRenderer::Shutdown {}));
     None
 }
@@ -140,7 +184,7 @@ fn run(chan: Arc<Channel>, factory: EngineFactory) -> i32 {
         let _ = rsm_sys::process::lower_current_thread();
     }));
     let replies = Arc::new(fonts::FontReplies::default());
-    let (tx, rx) = mpsc::channel::<Wake>();
+    let (tx, rx) = wait::channel::<Wake>();
     // Aviso de los hilos del motor: como mucho uno en cola.
     let woken = Arc::new(AtomicBool::new(false));
     let waker: Arc<dyn Fn() + Send + Sync> = {
@@ -153,20 +197,24 @@ fn run(chan: Arc<Channel>, factory: EngineFactory) -> i32 {
     };
     let Ok((comp, positions)) = compositor::spawn(chan.clone(), tx.clone()) else { return 5 };
     webgl::install(chan.clone());
+    dialogs::install(chan.clone());
     let rcomp = comp.clone();
     let rchan = chan.clone();
     let rrep = replies.clone();
+    // Por que se acaba el proceso si no lo pidio el navegador: el codigo de salida lo dice (ver `salida_por`).
+    let salida = Arc::new(AtomicI32::new(0));
+    let rsal = salida.clone();
     let reader = std::thread::Builder::new().name("rsm-renderer-ipc".into()).spawn(move || {
         // Desde aqui mismo: el hilo principal puede estar ocupado, y con su salida normal
         // pareceria un cierre pedido.
-        if let Some(code) = read_browser(&rchan, &rrep, &rcomp, &tx) {
+        if let Some(code) = read_browser(&rchan, &rrep, &rcomp, &tx, &rsal) {
             std::process::exit(code as i32);
         }
     });
     if reader.is_err() {
         return 5;
     }
-    let (index, files, scheme) = match rx.recv_timeout(INIT_TIMEOUT) {
+    let (index, files, scheme) = match rx.recv_timeout(INIT_TIMEOUT, false) {
         Ok(Wake::Message(ToRenderer::Init { version, font_index, font_files, scheme, .. })) if version == PROTOCOL_VERSION => (font_index, font_files, scheme),
         _ => return 6,
     };
@@ -179,7 +227,8 @@ fn run(chan: Arc<Channel>, factory: EngineFactory) -> i32 {
     loop {
         if backlog.is_empty() {
             let timeout = p.next_deadline().map_or(Duration::from_secs(5), |d| d.saturating_duration_since(Instant::now()));
-            match rx.recv_timeout(timeout) {
+            // Con un temporizador a punto de vencer, la espera se afina.
+            match rx.recv_timeout(timeout, p.timer_soon()) {
                 Ok(m) => backlog.push_back(m),
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -196,11 +245,10 @@ fn run(chan: Arc<Channel>, factory: EngineFactory) -> i32 {
             next(&mut backlog)
         } {
             if !p.wake(m, &woken) {
-                return 0;
+                return salida.load(Ordering::Acquire);
             }
             n += 1;
-            // La entrada que siga esperando no se deja para despues del fotograma: es barata.
-            if (n > 256 || began.elapsed() > DRAIN_BUDGET) && !backlog.iter().take(PRIORITY_SCAN).any(is_input) {
+            if drain_done(n, began.elapsed(), || backlog.iter().take(PRIORITY_SCAN).any(is_input)) {
                 break;
             }
         }
@@ -209,10 +257,19 @@ fn run(chan: Arc<Channel>, factory: EngineFactory) -> i32 {
     0
 }
 
+/// Si, con `n` mensajes atendidos en `spent`, toca ya pintar y ejecutar tareas. La entrada que
+/// siga esperando no se deja para despues del fotograma (es barata), pero con un limite: si no
+/// deja de llegar, ni el fotograma ni las tareas pueden esperar para siempre.
+fn drain_done(n: usize, spent: Duration, input_waiting: impl FnOnce() -> bool) -> bool {
+    (n > 256 || spent > DRAIN_BUDGET) && (spent > INPUT_STARVATION || !input_waiting())
+}
+
 /// Siguiente mensaje que atender. Como las tareas de entrada de Chrome, la entrada del usuario
 /// pasa por delante de la red y de los avisos de los hilos del motor: con una pagina que carga
 /// muchos scripts, un clic no espera a que se ejecuten todos los que ya llegaron. No adelanta a
 /// lo que cambia a que se refiere (otro documento, otro tamano, otra pagina), ni a otra entrada.
+/// Las ordenes de edicion (Copiar, Pegar...) son entrada: llegan detras de la tecla que las pide y
+/// no se cruzan con las siguientes. Pegar una imagen espera antes a sus trozos.
 fn next(backlog: &mut VecDeque<Wake>) -> Option<Wake> {
     use ToRenderer as T;
     let input = is_input;
@@ -228,7 +285,9 @@ fn next(backlog: &mut VecDeque<Wake>) -> Option<Wake> {
                     | T::Zoom { .. }
                     | T::Shutdown {}
                     | T::RestoreSameDocument { .. }
-                    | T::DialogReply { .. }
+                    | T::ClipboardPixels { .. }
+                    // Solo del modo de prueba: lo que ejecuta vale para la entrada que venga detras.
+                    | T::TestEval { .. }
             )
         )
     };
@@ -240,7 +299,7 @@ fn next(backlog: &mut VecDeque<Wake>) -> Option<Wake> {
 }
 
 fn is_input(w: &Wake) -> bool {
-    matches!(w, Wake::Message(ToRenderer::Input { .. }) | Wake::Wheel(..) | Wake::Scrolled(_))
+    matches!(w, Wake::Message(ToRenderer::Input { .. } | ToRenderer::Edit { .. }) | Wake::Wheel(..) | Wake::Scrolled(_))
 }
 
 /// Mensajes en espera que se miran para adelantar la entrada.
@@ -262,24 +321,33 @@ pub enum Wake {
 }
 
 /// Estado del motor visible para el [`EngineHost`]: mensajes salientes y dano.
-struct PageCtx {
+pub(crate) struct PageCtx {
     id: PageId,
     doc: DocumentId,
     fonts: Arc<FontDb>,
-    out: Vec<ToBrowser>,
+    pub(crate) out: Vec<ToBrowser>,
     /// Hay algo nuevo que grabar.
     dirty: bool,
     raf: bool,
     next_id: u32,
+    /// Marcos que pasaron a pantalla completa: el navegador lo sabe cuando ya esten pintados.
+    frame_acks: Vec<u32>,
+    /// Pixeles de la imagen del portapapeles que esta llegando.
+    pixels: Vec<u8>,
 }
 
 impl PageCtx {
+    #[cfg(test)]
+    pub(crate) fn for_test(id: PageId, doc: DocumentId, fonts: Arc<FontDb>) -> PageCtx {
+        PageCtx { id, doc, fonts, out: Vec::new(), dirty: true, raf: false, next_id: 0, frame_acks: Vec::new(), pixels: Vec::new() }
+    }
+
     fn id(&mut self) -> u32 {
         self.next_id = self.next_id.wrapping_add(1).max(1);
         self.next_id
     }
 
-    fn send_fetch(&mut self, req: FetchRequest, keepalive: bool) -> RequestId {
+    fn send_fetch(&mut self, req: FetchRequest) -> RequestId {
         let request = self.id();
         self.out.push(ToBrowser::Fetch {
             page: self.id,
@@ -295,7 +363,7 @@ impl PageCtx {
             cache: req.cache,
             redirect: req.redirect,
             referrer_policy: req.referrer_policy,
-            keepalive,
+            keepalive: req.keepalive,
             // Dentro de los topes del mensaje: sin las fuentes que no caben (mas estricto); con mas
             // politicas de las que caben, una lista vacia, que lo niega todo.
             csp_src: csp_within_limits(req.csp_src),
@@ -316,10 +384,10 @@ impl EngineHost for PageCtx {
         &self.fonts
     }
     fn fetch(&mut self, req: FetchRequest) -> RequestId {
-        self.send_fetch(req, false)
+        self.send_fetch(req)
     }
     fn fetch_keepalive(&mut self, req: FetchRequest) {
-        self.send_fetch(req, true);
+        self.send_fetch(FetchRequest { keepalive: true, ..req });
     }
     fn before_unload_listeners(&mut self, any: bool) {
         self.out.push(ToBrowser::BeforeUnloadListeners { page: self.id, doc: self.doc, any });
@@ -373,12 +441,8 @@ impl EngineHost for PageCtx {
             user_gesture: req.user_gesture,
             replace: req.replace,
             form: req.form,
+            referrer_policy: req.referrer_policy,
         });
-    }
-    fn dialog(&mut self, kind: DialogKind, message: &str, default_text: &str) -> u32 {
-        let dialog = self.id();
-        self.out.push(ToBrowser::Dialog { page: self.id, doc: self.doc, dialog, kind, message: message.into(), default_text: default_text.into() });
-        dialog
     }
     fn context_menu(&mut self, info: ContextMenuInfo) {
         self.out.push(ToBrowser::ContextMenu { page: self.id, doc: self.doc, info });
@@ -410,8 +474,11 @@ impl EngineHost for PageCtx {
         self.out.push(ToBrowser::PermissionRequest { page: self.id, doc: self.doc, request, kind });
         request
     }
-    fn clipboard_write(&mut self, command_id: u32, text: &str) {
-        self.out.push(ToBrowser::ClipboardWrite { page: self.id, command_id, text: text.into() });
+    fn clipboard_write(&mut self, command_id: u32, request: u32, data: Clipboard) {
+        clipboard::send(&mut self.out, self.id, self.doc, command_id, request, data);
+    }
+    fn clipboard_read(&mut self, request: u32, image: bool) {
+        self.out.push(ToBrowser::ClipboardRead { page: self.id, doc: self.doc, request, image });
     }
     fn same_document_navigation(&mut self, url: &str, replace: bool) {
         self.out.push(ToBrowser::SameDocumentNavigation { page: self.id, doc: self.doc, url: url.into(), replace });
@@ -442,9 +509,9 @@ impl EngineHost for PageCtx {
         self.out.push(ToBrowser::Reload { page: self.id, doc: self.doc });
     }
     fn frame_navigate(&mut self, frame: u32, req: engine::FrameNavigation) {
-        let engine::FrameNavigation { url, srcdoc, name, sandbox, referrer_policy, replace, look, allow } = req;
-        let m = ToBrowser::FrameNavigate { page: self.id, doc: self.doc, frame, url, srcdoc, name, sandbox, referrer_policy, replace, look, allow };
-        self.out.push(m);
+        let engine::FrameNavigation { url, srcdoc, name, sandbox, referrer_policy, replace, look, allow, allowfullscreen } = req;
+        let (page, doc) = (self.id, self.doc);
+        self.out.push(ToBrowser::FrameNavigate { page, doc, frame, url, srcdoc, name, sandbox, referrer_policy, replace, look, allow, allowfullscreen });
     }
     fn frame_detach(&mut self, frame: u32) {
         self.out.push(ToBrowser::FrameDetach { page: self.id, doc: self.doc, frame });
@@ -470,6 +537,11 @@ impl EngineHost for PageCtx {
             self.out.push(ToBrowser::Cache { page: self.id, doc: self.doc, ctx, data: Bytes(c.to_vec()) });
         }
     }
+    fn credentials(&mut self, op: rsm_webapi::credentials::CredentialsOp) {
+        if let Some(op) = passkeys::to_browser(op) {
+            self.out.push(ToBrowser::Credentials { page: self.id, doc: self.doc, op });
+        }
+    }
     fn coord(&mut self, ctx: u32, m: engine::CoordMsg) {
         let (page, doc) = (self.id, self.doc);
         self.out.push(match m {
@@ -482,6 +554,9 @@ impl EngineHost for PageCtx {
         if data.len() <= limits::MAX_MESSAGE && !target_origin.is_empty() && target_origin.len() <= limits::MAX_ORIGIN {
             self.out.push(ToBrowser::PostMessage { page: self.id, doc: self.doc, target, target_origin: target_origin.into(), data: Bytes(data), ports });
         }
+    }
+    fn window_op(&mut self, op: rsm_protocol::WindowOp) {
+        self.out.push(ToBrowser::Window { page: self.id, doc: self.doc, op });
     }
     fn navigate_frame(&mut self, window: Option<rsm_protocol::WindowRef>, name: &str, req: NavigationRequest) {
         self.out.push(ToBrowser::NavigateFrame {
@@ -496,6 +571,8 @@ impl EngineHost for PageCtx {
             user_gesture: req.user_gesture,
             replace: req.replace,
             form: req.form,
+            opener: req.opener,
+            referrer_policy: req.referrer_policy,
         });
     }
     fn media_open(&mut self, player: PlayerId, url: &str, cors: MediaCors, mime: &str, csp_src: Vec<Vec<String>>) {
@@ -525,8 +602,11 @@ impl EngineHost for PageCtx {
             self.out.push(ToBrowser::MediaMse { page: self.id, player, op });
         }
     }
-    fn set_fullscreen(&mut self, on: bool) {
-        self.out.push(ToBrowser::Fullscreen { page: self.id, on });
+    fn fullscreen(&mut self, id: u32, on: bool) {
+        self.out.push(ToBrowser::Fullscreen { page: self.id, doc: self.doc, request: id, on });
+    }
+    fn frame_fullscreen_exit(&mut self, frame: u32) {
+        self.out.push(ToBrowser::FrameFullscreen { page: self.id, doc: self.doc, frame, on: false });
     }
 }
 
@@ -670,7 +750,17 @@ impl Process {
                 if !self.formats.is_empty() {
                     engine.set_media_formats(&self.formats);
                 }
-                let ctx = PageCtx { id: *page, doc: 0, fonts: self.fonts.clone(), out: Vec::new(), dirty: true, raf: false, next_id: 0 };
+                let ctx = PageCtx {
+                    id: *page,
+                    doc: 0,
+                    fonts: self.fonts.clone(),
+                    out: Vec::new(),
+                    dirty: true,
+                    raf: false,
+                    next_id: 0,
+                    frame_acks: Vec::new(),
+                    pixels: Vec::new(),
+                };
                 let geometry = (*width, *height, *scale, *zoom);
                 self.pages.insert(
                     *page,
@@ -710,6 +800,8 @@ impl Process {
             | T::Zoom { page, .. }
             | T::Stop { page }
             | T::Edit { page, .. }
+            | T::ClipboardPixels { page, .. }
+            | T::ClipboardReply { page, .. }
             | T::DialogReply { page, .. }
             | T::PermissionReply { page, .. }
             | T::CookieReply { page, .. }
@@ -723,12 +815,17 @@ impl Process {
             | T::FrameContext { page, .. }
             | T::FrameLoaded { page, .. }
             | T::FrameMessage { page, .. }
+            | T::WindowState { page, .. }
+            | T::FrameTree { page, .. }
             | T::PortMessage { page, .. }
             | T::Idb { page, .. }
             | T::Cache { page, .. }
             | T::Broadcast { page, .. }
             | T::Locks { page, .. }
+            | T::Credentials { page, .. }
             | T::FrameRendered { page, .. }
+            | T::Fullscreen { page, .. }
+            | T::FrameFullscreen { page, .. }
             | T::WsOpened { page, .. }
             | T::WsMessage { page, .. }
             | T::WsSent { page, .. }
@@ -764,7 +861,9 @@ impl Process {
         }
         let (e, h) = (&mut p.engine, &mut p.ctx);
         match m {
-            T::LoadDocument { doc, response, secure_context, .. } => start_document(e.as_mut(), h, doc, &response, secure_context),
+            T::LoadDocument { doc, response, secure_context, .. } => {
+                start_document(e.as_mut(), h, doc, &response, secure_context, |h| Self::flush(&self.chan, h));
+            }
             T::DocumentData { doc, data, .. } if doc == h.doc => e.document_data(h, &data.0),
             T::DocumentEnd { doc, error, .. } if doc == h.doc => e.document_end(h, error),
             T::DocumentTiming { doc, body, .. } if doc == h.doc => e.document_timing(h, &body),
@@ -778,7 +877,7 @@ impl Process {
                 e.fetch_end(h, request, error)
             }
             T::NetBlocked { request, blocked, .. } => e.fetch_blocked(h, request, &blocked),
-            T::Input { event, .. } => e.input(h, &event),
+            T::Input { doc, event, .. } if doc == h.doc || !event.acts_on_document() => e.input(h, &event),
             T::Resize { width, height, scale, .. } => {
                 (p.geometry.0, p.geometry.1, p.geometry.2) = (width, height, scale);
                 e.resize(h, width, height, scale);
@@ -803,8 +902,19 @@ impl Process {
             }
             T::Stop { .. } => e.stop(h),
             T::TestEval { code, .. } => e.test_eval(h, &code),
-            T::Edit { command, command_id, text, .. } => e.edit(h, command, command_id, text.as_deref()),
-            T::DialogReply { dialog, accepted, text, .. } => e.dialog_reply(h, dialog, accepted, text.as_deref()),
+            T::Edit { command, command_id, data, .. } => {
+                let data = clipboard::receive(&mut h.pixels, data);
+                e.edit(h, command, command_id, Some(&data))
+            }
+            T::ClipboardPixels { data, .. } => clipboard::chunk(&mut h.pixels, &data.0),
+            T::ClipboardReply { doc, request, status, data, .. } => {
+                let data = clipboard::receive(&mut h.pixels, data);
+                if doc == h.doc {
+                    e.clipboard_reply(h, request, clipboard::outcome(status, data));
+                }
+            }
+            // La entrega el hilo lector a quien la espera (ver `dialogs`).
+            T::DialogReply { .. } => {}
             T::PermissionReply { request, granted, .. } => e.permission_reply(h, request, granted),
             T::CookieReply { request, cookies, .. } => e.cookies_reply(h, request, &cookies),
             T::StorageReply { request, result, .. } => e.storage_reply(h, request, &result),
@@ -836,15 +946,28 @@ impl Process {
             T::FrameContext { doc, tab, depth, origin, base, sandbox, name, cookies_blocked, look, .. } => {
                 e.frame_context(h, engine::FrameContext { doc, tab, depth, origin, base, sandbox, name, cookies_blocked, look })
             }
+            T::Fullscreen { doc, request, on, .. } if doc == h.doc => e.fullscreen_reply(h, request, on),
+            T::FrameFullscreen { doc, frame, on, .. } if doc == h.doc => {
+                e.frame_fullscreen(h, frame, on);
+                if on && h.frame_acks.len() < limits::MAX_FRAMES_PER_DOCUMENT {
+                    h.frame_acks.push(frame);
+                    h.dirty = true;
+                }
+            }
             T::FrameLoaded { doc, frame, .. } if doc == h.doc => e.frame_loaded(h, frame),
             T::FrameMessage { doc, source, origin, data, ports, .. } if doc == h.doc => e.frame_message(h, source, &origin, &data.0, &ports),
+            T::FrameTree { doc, self_index, top, parent, children, same_top, same_parent, same_children, .. } if doc == h.doc => {
+                e.frame_tree(h, rsm_engine::host::FrameTree { self_index, top, parent, children, same_top, same_parent, same_children })
+            }
             T::PortMessage { doc, port, data, ports, .. } if doc == h.doc => e.port_message(h, port, &data.0, &ports),
+            T::WindowState { doc, state, .. } => e.window_state(h, doc, state),
             T::Idb { doc, ctx, data, .. } if doc == h.doc => e.idb_message(h, ctx, &data.0),
             T::Cache { doc, ctx, data, .. } if doc == h.doc => e.cache_message(h, ctx, &data.0),
             T::Broadcast { doc, ctx, channels, data, .. } if doc == h.doc => {
                 e.coord_event(h, ctx, rsm_webapi::CoordEvent::Message { channels, data: data.0 });
             }
             T::Locks { doc, ctx, event, .. } if doc == h.doc => e.coord_event(h, ctx, page::lock_event(event)),
+            T::Credentials { doc, event, .. } if doc == h.doc => e.credentials_event(h, passkeys::to_page(event)),
             T::FrameRendered { rendered, .. } => e.set_rendered(h, rendered),
             T::AutofillFill { doc, field, values, .. } if doc == h.doc => e.autofill(h, field, &values),
             T::ScriptContext {
@@ -858,8 +981,12 @@ impl Process {
                 history_length,
                 time_origin_ms,
                 navigation,
+                navigation_kind,
+                redirects,
                 notifications,
+                clipboard_read,
                 cross_origin_isolated,
+                features,
                 ..
             } => {
                 let c = ScriptContext {
@@ -873,8 +1000,12 @@ impl Process {
                     history_length,
                     time_origin_ms,
                     navigation,
+                    navigation_kind,
+                    redirects,
                     notifications,
+                    clipboard_read,
                     cross_origin_isolated,
+                    features,
                 };
                 e.script_context(h, c);
             }
@@ -891,6 +1022,12 @@ impl Process {
             [p.next_tick, frame.filter(|_| p.visible), commit].into_iter().flatten().min()
         };
         self.pages.values().filter(|p| !p.frozen).filter_map(each).min()
+    }
+
+    /// Si a algun temporizador de una pagina a la vista le queda poco.
+    fn timer_soon(&self) -> bool {
+        let limit = Instant::now() + wait::SOON;
+        self.pages.values().any(|p| p.visible && !p.frozen && p.engine.timer_due().is_some_and(|t| t < limit))
     }
 
     fn tick_and_paint(&mut self) {
@@ -915,6 +1052,14 @@ impl Process {
                 }
                 Self::flush(&self.chan, &mut p.ctx);
             }
+            // Despues del fotograma entregado: el compositor las manda cuando los marcos ya estan
+            // en su sitio.
+            if !p.ctx.frame_acks.is_empty() && (!p.ctx.dirty || !p.visible) {
+                for frame in p.ctx.frame_acks.drain(..) {
+                    let ack = ToBrowser::FrameFullscreen { page: *id, doc: p.ctx.doc, frame, on: true };
+                    let _ = self.comp.send(Msg::AfterFrame(*id, ack));
+                }
+            }
             if p.ctx.raf && p.visible && !std::mem::replace(&mut p.asked, true) {
                 let _ = self.comp.send(Msg::WantTick(*id));
             }
@@ -934,8 +1079,20 @@ fn csp_within_limits(lists: Vec<Vec<String>>) -> Vec<Vec<String>> {
     lists.into_iter().map(|l| l.into_iter().filter(|s| !s.is_empty() && s.len() <= limits::MAX_CSP_SOURCE).take(limits::MAX_CSP_SOURCES).collect()).collect()
 }
 
-fn start_document(e: &mut dyn PageEngine, h: &mut PageCtx, doc: DocumentId, response: &rsm_protocol::ResponseHead, secure_context: bool) {
+/// Cambia de documento. `send` envia lo pendiente: lo que el viejo dejo al irse (sus ultimas
+/// escrituras y balizas) sale antes de empezar el nuevo, que al cargar puede hablar con el
+/// navegador sin pasar por la cola (la consulta de WebGL); con el primer mensaje del nuevo, el
+/// navegador da por acabado el viejo y no le admite nada mas.
+fn start_document(
+    e: &mut dyn PageEngine,
+    h: &mut PageCtx,
+    doc: DocumentId,
+    response: &rsm_protocol::ResponseHead,
+    secure_context: bool,
+    send: impl FnOnce(&mut PageCtx),
+) {
     e.unload_document(h);
+    send(h);
     h.doc = doc;
     h.dirty = true;
     e.load_document(h, doc, response, secure_context);
@@ -980,6 +1137,41 @@ fn media_event(e: &mut dyn PageEngine, h: &mut PageCtx, doc: DocumentId, player:
 mod tests {
     use super::*;
 
+    /// La entrada que espera retrasa el fotograma y las tareas, pero no para siempre.
+    #[test]
+    fn input_that_never_stops_does_not_hold_back_the_frame_forever() {
+        let ms = Duration::from_millis(1);
+        assert!(!drain_done(1, Duration::ZERO, || false), "queda margen");
+        assert!(drain_done(1, DRAIN_BUDGET + ms, || false));
+        assert!(drain_done(257, Duration::ZERO, || false));
+        assert!(!drain_done(257, DRAIN_BUDGET + ms, || true), "la entrada va antes que el fotograma");
+        assert!(drain_done(2, INPUT_STARVATION + ms, || true), "hasta un limite");
+    }
+
+    #[test]
+    fn edit_commands_keep_their_place_among_input() {
+        use rsm_protocol::{Bytes, ClipboardData, EditCommand, InputEvent, Modifiers};
+        let msg = |m| Wake::Message(m);
+        let key = |key| {
+            msg(ToRenderer::Input { page: 1, doc: 1, event: InputEvent::Key { key, scancode: 0, pressed: true, repeat: false, mods: Modifiers::default() } })
+        };
+        let edit = |command_id| msg(ToRenderer::Edit { page: 1, command: EditCommand::Copy, command_id, data: ClipboardData::default() });
+        let net = || msg(ToRenderer::NetData { page: 1, request: 1, data: Bytes(Vec::new()) });
+        let pixels = || msg(ToRenderer::ClipboardPixels { page: 1, data: Bytes(Vec::new()) });
+        let name = |w: &Wake| match w {
+            Wake::Message(ToRenderer::Input { event: InputEvent::Key { key, .. }, .. }) => format!("k{key}"),
+            Wake::Message(ToRenderer::Edit { command_id, .. }) => format!("e{command_id}"),
+            Wake::Message(ToRenderer::NetData { .. }) => "net".into(),
+            _ => "pixels".into(),
+        };
+        let order = |list: Vec<Wake>| {
+            let mut q: VecDeque<Wake> = list.into();
+            std::iter::from_fn(|| next(&mut q)).map(|w| name(&w)).collect::<Vec<_>>().join(" ")
+        };
+        assert_eq!(order(vec![net(), key(1), edit(1), key(2), edit(2)]), "k1 e1 k2 e2 net");
+        assert_eq!(order(vec![net(), pixels(), edit(1), key(1)]), "net pixels e1 k1");
+    }
+
     /// Cortado el canal con el navegador, el hilo lector termina las esperas de WebGL en curso (no
     /// tienen plazo de reloj: sin el aviso, el hilo que espera se quedaria colgado para siempre) y
     /// pide al hilo principal que cierre.
@@ -989,10 +1181,10 @@ mod tests {
         let mine = Arc::new(mine);
         webgl::install(mine.clone());
         let (comp, _comp_rx) = mpsc::channel();
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = wait::channel();
         let reader = std::thread::spawn({
             let mine = mine.clone();
-            move || read_browser(&mine, &fonts::FontReplies::default(), &comp, &tx)
+            move || read_browser(&mine, &fonts::FontReplies::default(), &comp, &tx, &AtomicI32::new(0))
         });
         let (done, waited) = mpsc::channel();
         std::thread::spawn(move || {
@@ -1004,7 +1196,7 @@ mod tests {
         // El tope solo corta un cuelgue: con el aviso, acaba en el acto.
         assert_eq!(waited.recv_timeout(Duration::from_secs(60)), Ok(None), "la espera de WebGL acaba sin respuesta");
         reader.join().unwrap();
-        assert!(matches!(rx.recv_timeout(Duration::from_secs(60)), Ok(Wake::Message(ToRenderer::Shutdown {}))));
+        assert!(matches!(rx.recv_timeout(Duration::from_secs(60), false), Ok(Wake::Message(ToRenderer::Shutdown {}))));
     }
     /// Un mensaje que no se puede leer no es un cierre normal: el lector devuelve el codigo de
     /// salida, que dice de que clase era, y no pide cerrar (seria salir con 0).
@@ -1013,13 +1205,14 @@ mod tests {
         let read = |sent: Option<Vec<u8>>| {
             let (mine, browser) = Channel::pair().unwrap();
             let (comp, _comp_rx) = mpsc::channel();
-            let (tx, rx) = mpsc::channel();
+            let (tx, rx) = wait::channel();
             match sent {
                 Some(data) => browser.send(&data).unwrap(),
                 None => drop(browser),
             }
-            let code = read_browser(&mine, &fonts::FontReplies::default(), &comp, &tx);
-            (code, rx.try_recv().is_ok())
+            let salida = AtomicI32::new(0);
+            let code = read_browser(&mine, &fonts::FontReplies::default(), &comp, &tx, &salida);
+            (code, rx.try_recv().is_ok(), salida.into_inner())
         };
         // Tiempos desordenados: la conexion empieza antes de acabar la resolucion.
         let marks = vec![0, 0, 1, 2, 9, 3, 10, 0, 11, 0, 12];
@@ -1035,13 +1228,13 @@ mod tests {
         };
         let bad = ToRenderer::NetResponse { page: PAGE, request: 1, head, timing };
         assert!(ToRenderer::decode(&bad.encode()).is_err());
-        let (code, asked_to_close) = read(Some(bad.encode()));
+        let (code, asked_to_close, _) = read(Some(bad.encode()));
         assert_eq!((code.and_then(ToRenderer::unreadable_kind), asked_to_close), (Some("NetResponse"), false));
         // Ni siquiera un mensaje.
-        let (code, _) = read(Some(vec![1]));
+        let (code, _, _) = read(Some(vec![1]));
         assert_eq!(code.and_then(ToRenderer::unreadable_kind), Some("desconocido"));
-        // Cortar el canal si es un cierre normal.
-        assert_eq!(read(None), (None, true));
+        // Cortar el canal si es un cierre normal: se pide cerrar, y el codigo dice que fue el canal.
+        assert_eq!(read(None), (None, true, SALIDA_CANAL));
         assert_eq!(ToRenderer::unreadable_kind(0), None);
         assert_eq!(ToRenderer::unreadable_kind(0xC000_0005), None);
     }
@@ -1090,7 +1283,7 @@ mod tests {
             waker: Arc::new(|| {}),
             environment: Arc::default(),
         });
-        (e, PageCtx { id: PAGE, doc: 0, fonts, out: Vec::new(), dirty: true, raf: false, next_id: 0 })
+        (e, PageCtx::for_test(PAGE, 0, fonts))
     }
 
     /// Carga `html` como documento `doc` de `url`, con lo que el navegador concede antes.
@@ -1111,8 +1304,12 @@ mod tests {
                 history_length: 1,
                 time_origin_ms: 0,
                 navigation: rsm_protocol::ResourceTiming { marks: Vec::new(), next_hop_protocol: String::new(), from_cache: false, timing_allow_passed: false },
+                navigation_kind: 0,
+                redirects: 0,
                 notifications: None,
+                clipboard_read: None,
                 cross_origin_isolated: false,
+                features: rsm_protocol::frame_features::ALL,
             },
         );
         if framed {
@@ -1140,7 +1337,7 @@ mod tests {
             kind: ResponseKind::Basic,
             redirected: false,
         };
-        start_document(e, h, doc, &head, true);
+        start_document(e, h, doc, &head, true, |_| {});
         e.document_data(h, html.as_bytes());
         e.document_end(h, None);
     }
@@ -1267,13 +1464,16 @@ mod tests {
 
     /// Lo que el documento pide con `keepalive` al irse (`sendBeacon`, `fetch`) sale en su nombre,
     /// marcado, hasta 16 peticiones y 64 KiB de cuerpos; lo demas que pida entonces no sale. La
-    /// marca solo sale de lo que pidio el script: ni sus peticiones normales ni las del motor la
-    /// llevan, tampoco un `keepalive` mientras el documento sigue.
+    /// marca solo sale de lo que pidio el script, tambien mientras el documento sigue (en
+    /// `beforeunload` o antes): sin ella el navegador la tiraria al pasar al documento siguiente.
+    /// Ni sus peticiones normales ni las del motor la llevan.
     #[test]
     fn keepalive_requests_leave_with_the_old_document() {
         let (mut e, mut h) = engine();
         let old = r#"<!DOCTYPE html><script>
             fetch('/vivo', { keepalive: true });
+            fetch('/vivo-normal');
+            addEventListener('beforeunload', () => navigator.sendBeacon('/al-preguntar', 'x'));
             addEventListener('pagehide', () => {
                 navigator.sendBeacon('/baliza', 'x');
                 fetch('/ka', { method: 'POST', body: 'y', keepalive: true });
@@ -1285,6 +1485,8 @@ mod tests {
             });
         </script><img src="/al-cargar.png">"#;
         load(e.as_mut(), &mut h, 1, "https://a.ejemplo.test/", false, ("", &[]), old);
+        // El navegador pregunta antes de dejarlo: el documento aun vive.
+        e.before_unload(&mut h);
         let alive: Vec<(String, bool)> = h
             .out
             .iter()
@@ -1293,8 +1495,9 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert!(alive.iter().any(|(u, _)| u.ends_with("/vivo")), "{alive:?}");
-        assert!(alive.iter().all(|(_, k)| !k), "con el documento vivo nada sale marcado: {alive:?}");
+        let marked: Vec<&str> = alive.iter().filter(|(_, k)| *k).map(|(u, _)| u.rsplit('/').next().unwrap()).collect();
+        assert_eq!(marked, ["vivo", "al-preguntar"], "con el documento vivo, solo lo pedido con keepalive: {alive:?}");
+        assert!(alive.iter().any(|(u, k)| u.ends_with("/vivo-normal") && !k), "{alive:?}");
         h.out.clear();
         load(e.as_mut(), &mut h, 2, "https://a.ejemplo.test/otra", false, ("", &[]), "<!DOCTYPE html>");
         let gone: Vec<(String, u64, bool)> = h
@@ -1311,6 +1514,59 @@ mod tests {
         let many: Vec<String> = (0..14).map(|i| format!("muchas-{i}")).collect();
         want.extend(many.iter().map(String::as_str));
         assert_eq!(urls, want);
+    }
+
+    /// Lo que el documento deja al irse se envia antes de que el nuevo empiece a cargar: despues, el
+    /// navegador ya no se lo admite.
+    #[test]
+    fn the_old_document_is_sent_before_the_new_one_starts() {
+        let (mut e, mut h) = engine();
+        let old = r#"<!DOCTYPE html><script>
+            addEventListener('unload', () => { navigator.sendBeacon('/adios', 'x'); localStorage.setItem('k', 'v'); });
+        </script>"#;
+        load(e.as_mut(), &mut h, 1, "https://a.ejemplo.test/", false, ("", &[]), old);
+        h.out.clear();
+        let head = ResponseHead {
+            url: "https://a.ejemplo.test/otra".into(),
+            status: 200,
+            status_text: "OK".into(),
+            content_type: "text/html; charset=utf-8".into(),
+            headers: Vec::new(),
+            kind: ResponseKind::Basic,
+            redirected: false,
+        };
+        let mut sent = Vec::new();
+        start_document(e.as_mut(), &mut h, 2, &head, true, |h| {
+            assert_eq!(h.doc, 1, "aun habla en nombre del viejo");
+            sent = std::mem::take(&mut h.out);
+        });
+        assert!(sent.iter().any(|m| matches!(m, ToBrowser::Fetch { doc: 1, keepalive: true, url, .. } if url.ends_with("/adios"))), "{sent:?}");
+        assert!(sent.iter().any(|m| matches!(m, ToBrowser::Storage { doc: 1, op: StorageOp::Set { key, .. }, .. } if key == "k")), "{sent:?}");
+        assert!(!h.out.iter().any(|m| matches!(m, ToBrowser::Fetch { .. } | ToBrowser::Storage { .. })), "{:?}", h.out);
+    }
+
+    /// Una baliza que aun esperaba sitio (demasiadas peticiones en curso) sale al irse el
+    /// documento, en vez de perderse con la cola.
+    #[test]
+    fn a_queued_beacon_leaves_with_its_document() {
+        let (mut e, mut h) = engine();
+        let old = r#"<!DOCTYPE html><script>
+            for (let i = 0; i < 100; i++) fetch('/lenta-' + i);
+            navigator.sendBeacon('/en-cola', 'x');
+        </script>"#;
+        load(e.as_mut(), &mut h, 1, "https://a.ejemplo.test/", false, ("", &[]), old);
+        let sent = |out: &[ToBrowser]| {
+            out.iter()
+                .filter_map(|m| match m {
+                    ToBrowser::Fetch { url, doc: 1, keepalive: true, .. } if url.ends_with("/en-cola") => Some(()),
+                    _ => None,
+                })
+                .count()
+        };
+        assert_eq!(sent(&h.out), 0, "con la cola llena aun no ha salido");
+        h.out.clear();
+        load(e.as_mut(), &mut h, 2, "https://a.ejemplo.test/otra", false, ("", &[]), "<!DOCTYPE html>");
+        assert_eq!(sent(&h.out), 1);
     }
 
     #[test]

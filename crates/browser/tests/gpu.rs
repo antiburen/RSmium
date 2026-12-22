@@ -9,11 +9,19 @@
 //! GPU de hardware se omiten (y lo dicen) si no la hay.
 #![forbid(unsafe_code)]
 
+use rsm_host::host::gpu::{GpuConfig, GpuHost, GpuStatus};
 use rsm_sys::sandbox;
 use rsmium::app::{ChildLaunch, Options};
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
+
+/// Dice que la prueba (o parte de ella) se omite. Por `stderr` directo: lo de `println!` y
+/// `eprintln!` lo retiene el arnes y una omitida pasaria por verde. `cargo x probar` las lista.
+fn omitida(motivo: impl std::fmt::Display) {
+    let prueba = std::thread::current().name().unwrap_or("?").to_string();
+    let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("OMITIDA {prueba}: {motivo}\n"));
+}
 
 #[test]
 fn engine_child_entry() {
@@ -165,7 +173,7 @@ esperar 3000
 capturar f.png
 esperar 3000
 capturar g.png
-esperar_gpu_desactivada
+esperar_gpu_desactivada 600
 gpu gpu.txt
 capturar h.png
 salir
@@ -183,7 +191,7 @@ fn presents_by_gpu_and_falls_back_on_crash() {
         return;
     }
     let Some((_, name)) = hardware() else {
-        println!("OMITIDA: sin GPU de hardware");
+        omitida("sin GPU de hardware");
         return;
     };
     let script = "esperar_gpu
@@ -232,7 +240,7 @@ fn failing_gpu_process_never_leaves_the_window_unpainted() {
         return;
     }
     if hardware().is_none() {
-        println!("OMITIDA: sin GPU de hardware");
+        omitida("sin GPU de hardware");
         return;
     }
     for mode in ["colgado", "hostil", "caida", "perdida", "ajeno", "handle"] {
@@ -258,7 +266,7 @@ fn gpu_process_that_cannot_create_surfaces_is_not_killed() {
         return;
     }
     if hardware().is_none() {
-        println!("OMITIDA: sin GPU de hardware");
+        omitida("sin GPU de hardware");
         return;
     }
     // Dos tandas de 40: juntas pasan del tope, pero cada una se contesta antes de la siguiente.
@@ -288,7 +296,7 @@ fn unclaimed_surfaces_are_released_and_oversized_ones_never_asked() {
         return;
     }
     if hardware().is_none() {
-        println!("OMITIDA: sin GPU de hardware");
+        omitida("sin GPU de hardware");
         return;
     }
     let script = "esperar_gpu
@@ -316,7 +324,7 @@ fn gpu_process_cannot_write_window_pixels() {
         return;
     }
     if hardware().is_none() {
-        println!("OMITIDA: sin GPU de hardware");
+        omitida("sin GPU de hardware");
         return;
     }
     let script = "esperar_gpu
@@ -488,7 +496,7 @@ fn video_decodes_on_gpu_and_survives_its_crash() {
         return;
     }
     if hardware().is_none() {
-        println!("OMITIDA: sin GPU de hardware");
+        omitida("sin GPU de hardware");
         return;
     }
     let port = video_server_with(clip(), ADVANCE_SCRIPT);
@@ -628,7 +636,7 @@ fn paused_video_keeps_its_picture_when_the_gpu_dies() {
         return;
     }
     if hardware().is_none() {
-        println!("OMITIDA: sin GPU de hardware");
+        omitida("sin GPU de hardware");
         return;
     }
     let port = video_server_with(clip(), PAUSE_WHEN_ASKED_SCRIPT);
@@ -671,7 +679,7 @@ fn incognito_video_stays_on_its_gpu_and_the_process_closes_with_the_last_window(
         return;
     }
     if hardware().is_none() {
-        println!("OMITIDA: sin GPU de hardware");
+        omitida("sin GPU de hardware");
         return;
     }
     let port = video_server(clip());
@@ -741,7 +749,7 @@ fn hevc_plays_only_on_gpu() {
     })();
     let _ = std::fs::remove_dir_all(&dir);
     let (Ok(data), true) = (made, decodes) else {
-        println!("OMITIDA: sin codificador o decodificador HEVC de hardware");
+        omitida("sin codificador o decodificador HEVC de hardware");
         return;
     };
     // En la consola y en el titulo, para poder esperarlo.
@@ -883,7 +891,7 @@ fn video_box_never_shows_other_content() {
         return;
     }
     if hardware().is_none() {
-        println!("OMITIDA: sin GPU de hardware");
+        omitida("sin GPU de hardware");
         return;
     }
     let port = leak_server(clip());
@@ -965,16 +973,18 @@ fn slow_gpu_start_is_not_a_crash_but_a_stuck_one_is() {
         return;
     }
     if hardware().is_none() {
-        println!("OMITIDA: sin GPU de hardware");
+        omitida("sin GPU de hardware");
         return;
     }
-    let script = "esperar_gpu\ngpu gpu.txt\nsalir\n";
+    // Los topes de estas esperas solo protegen de un cuelgue: con el equipo saturado un arranque
+    // sano (o tres que fallan) pasa de los de por omision (180 y 280 s).
+    let script = "esperar_gpu 600\ngpu gpu.txt\nsalir\n";
     let o = run_app("lento", script, Some("lento"), None, false);
     assert_not_hung(&o);
     let r = o.reports();
     println!("{r:?}");
     assert!(r[0].contains("Running") && r[0].contains("caidas []"), "lento pero vivo: sin caidas: {}", r[0]);
-    let script = "esperar_gpu_desactivada\ngpu gpu.txt\nsalir\n";
+    let script = "esperar_gpu_desactivada 600\ngpu gpu.txt\nsalir\n";
     let o = run_app("dormido", script, Some("dormido"), None, false);
     assert_not_hung(&o);
     let r = o.reports();
@@ -990,7 +1000,7 @@ fn gpu_start_that_burns_cpu_without_finishing_is_a_crash() {
         return;
     }
     if hardware().is_none() {
-        println!("OMITIDA: sin GPU de hardware");
+        omitida("sin GPU de hardware");
         return;
     }
     let script = "esperar_gpu_desactivada\ngpu gpu.txt\nsalir\n";
@@ -1002,6 +1012,40 @@ fn gpu_start_that_burns_cpu_without_finishing_is_a_crash() {
     assert!(r.contains("Unavailable") && r.contains("no arranco"), "gastar CPU sin terminar cuenta como caida: {r}");
 }
 
+/// Si se cierra el navegador mientras arranca su proceso de GPU, el arranque se deja y el proceso
+/// se termina: esperarlo (`vueltas` no acaba nunca, y aqui sin tope de CPU) lo dejaba vivo, y con
+/// el equipo cargado se juntaban decenas ahogandose entre si.
+#[test]
+fn a_gpu_start_nobody_needs_is_abandoned() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let cfg = GpuConfig {
+        enabled: true,
+        launch_args: Some(["gpu_child_entry", "--exact", "--test-threads=1", "-q"].iter().map(Into::into).collect()),
+        launch_env: vec![(rsmium::gpu::ENV_TEST.into(), "vueltas".into())],
+        start_cpu_limit: Some(Duration::from_secs(36_000)),
+        ..GpuConfig::default()
+    };
+    // El aviso vive mientras viva el anfitrion, y a este solo lo sujeta ya el hilo que arranca.
+    let held = std::sync::Arc::new(());
+    let (alive, inside) = (std::sync::Arc::downgrade(&held), held);
+    let host = GpuHost::new(
+        cfg,
+        std::sync::Arc::new(move || {
+            let _ = &inside;
+        }),
+        true,
+    );
+    // Que haya proceso que abandonar (si no hubiera dado tiempo, se abandona antes de crearlo).
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(host.status(), GpuStatus::Starting);
+    drop(host);
+    while alive.upgrade().is_some() {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// Un proceso de GPU que muere al nacer, sin llegar a saludar (con el equipo saturado el sistema a
 /// veces no puede cargarlo: 0xC0000142), no dice nada de la GPU: se relanza sin contarlo como caida.
 /// Antes contaba, y tres en cinco minutos desactivaban la GPU toda la sesion.
@@ -1011,7 +1055,7 @@ fn gpu_process_that_dies_at_birth_is_relaunched_without_a_crash() {
         return;
     }
     if hardware().is_none() {
-        println!("OMITIDA: sin GPU de hardware");
+        omitida("sin GPU de hardware");
         return;
     }
     let o = run_app("nace-muerto", "esperar_gpu\ngpu gpu.txt\nsalir\n", Some("nace-muerto"), None, false);
@@ -1033,7 +1077,7 @@ fn translucent_page_over_gpu_video_blends_with_the_current_frame() {
         return;
     }
     if hardware().is_none() {
-        println!("OMITIDA: sin GPU de hardware");
+        omitida("sin GPU de hardware");
         return;
     }
     let port = leak_server(clip());
@@ -1087,6 +1131,80 @@ fn translucent_page_over_gpu_video_blends_with_the_current_frame() {
         }
     }
     assert!(bad.is_empty(), "la capa semitransparente no oscurece el fotograma de ahora: {bad:?} (capturas en {})", o.dir.display());
+}
+
+/// Cuando el guion pone `window.parar`, para el video en un tramo de gris claro y conocido; con
+/// un clic lo pone a pantalla completa. No antes: un video parado por software no pasa a la GPU
+/// hasta que vuelve a reproducirse, y arrancar su proceso puede tardar mas que ese tramo.
+const FULL_SCRIPT: &str = "
+const v = document.querySelector('video');
+v.onclick = () => v.requestFullscreen().then(() => document.title = 'dentro');
+const iv = setInterval(() => { if (window.parar && v.currentTime > 2.2 && v.currentTime < 3.5) { clearInterval(iv); v.pause(); document.title = 'listo'; } }, 20);
+";
+
+/// El aviso de pantalla completa queda encima de un video que compone el proceso de GPU debajo
+/// de la ventana: la ventana solo se deja transparente donde no esta el aviso. La pantalla
+/// completa de una prueba no tapa la del equipo (la ventana no cambia de tamano).
+#[test]
+fn fullscreen_notice_stays_above_a_gpu_video() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    if hardware().is_none() {
+        omitida("sin GPU de hardware");
+        return;
+    }
+    let port = video_server_with(clip(), FULL_SCRIPT);
+    // Se para con el video ya mostrado por la GPU. El reloj de los avisos se para antes de
+    // entrar: el aviso sigue a la vista hasta la captura, tarde lo que tarde.
+    let script = "esperar_gpu
+esperar_video_gpu 1
+esperar_video_compuesto
+esperar_fotogramas_gpu 3
+js window.parar = true
+esperar_titulo listo 180
+reloj 0
+clic 300 200
+esperar_titulo dentro 180
+esperar_videos_quietos
+esperar_video_gpu 1
+esperar_video_compuesto
+capturar a.png
+gpu gpu.txt
+pantalla pantalla.txt
+salir
+";
+    let url = format!("http://127.0.0.1:{port}/");
+    let o = run_app_with("aviso", script, None, None, false, |opts| opts.urls = vec![url]);
+    assert_not_hung(&o);
+    let r = o.reports();
+    assert!(r[0].contains("videos_gpu 1") && r[0].contains("ventana 0 normal gpu "), "el video se compone en la GPU: {}", r[0]);
+    let screen = std::fs::read_to_string(o.dir.join("pantalla.txt")).unwrap_or_default();
+    assert!(screen.starts_with("pagina http://127.0.0.1") && screen.contains(" con_aviso sin_barras"), "{screen}");
+    let limits = rsm_image::Limits { max_pixels: 1 << 26, max_bytes: 1 << 28, max_dimension: 1 << 14 };
+    let img = rsm_image::decode(&std::fs::read(o.dir.join("a.png")).unwrap(), &limits).unwrap();
+    let w = img.width as usize;
+    let px = |x: usize, y: usize| <[u8; 3]>::try_from(&img.rgba[(y * w + x) * 4..][..3]).unwrap();
+    // El fondo del aviso (opaco, #202124): filas de arriba con un buen tramo de ese color.
+    let box_color = |p: [u8; 3]| p[0].abs_diff(0x20) <= 3 && p[1].abs_diff(0x21) <= 3 && p[2].abs_diff(0x24) <= 3;
+    let rows: Vec<usize> = (0..140).filter(|&y| (0..w).filter(|&x| box_color(px(x, y))).count() > 150).collect();
+    assert!(rows.len() >= 10, "no se ve el aviso: filas {rows:?} ({})", o.dir.display());
+    let (first, last) = (rows[0], rows[rows.len() - 1]);
+    // Con su texto, en blanco.
+    assert!((first..=last).any(|y| (w / 4..w * 3 / 4).any(|x| px(x, y).iter().all(|&c| c > 220))), "aviso sin texto ({})", o.dir.display());
+    // Y el video, gris claro, a sus lados y debajo: el aviso esta encima de el. El video, con sus
+    // bandas negras, empieza por dentro de las filas del aviso.
+    let low = last - 4;
+    for (x, y) in [(20, low), (w - 20, low), (w / 2, last + 40)] {
+        let p = px(x, y);
+        assert!((120..=220).contains(&p[1]) && p[0].abs_diff(p[1]) <= 12, "no hay video en ({x}, {y}): {p:?} ({})", o.dir.display());
+    }
+    // Junto a la caja, el video tal cual: sin restos de otra cosa alrededor del aviso.
+    let left = (0..w).find(|&x| box_color(px(x, low))).unwrap();
+    for (near, far) in [((left - 6, low), (left - 40, low)), ((w / 2, last + 6), (w / 2, last + 40))] {
+        let (a, b) = (px(near.0, near.1), px(far.0, far.1));
+        assert!(a[1].abs_diff(b[1]) <= 8, "junto al aviso, en {near:?}, {a:?}; video {b:?} ({})", o.dir.display());
+    }
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1285,11 +1403,17 @@ const v = document.querySelector('video'), sleep = ms => new Promise(r => setTim
     const add = async (sb, u, off) => { sb.timestampOffset = off; sb.appendBuffer(await (await fetch(u)).arrayBuffer()); await new Promise(r => sb.addEventListener('updateend', r, { once: true })); };
     await add(sv, '/baja.mp4', 0); await add(sa, '/audio.mp4', 0);
     let waited = false; v.addEventListener('waiting', () => { if (v.currentTime > 1) waited = true; });
+    // Sin plazo propio: lo que avanza queda en el titulo y el guion solo corta si deja de cambiar.
+    // Un equipo sin GPU y cargado decodifica a pocos fotogramas por segundo, y el final llega mucho
+    // despues de que el reloj (que sigue al sonido) alcance la duracion.
+    const progress = () => 'avance ' + [v.currentTime.toFixed(2), v.readyState, v.getVideoPlaybackQuality().totalVideoFrames];
+    const until = async done => { while (!done() && !v.error) { document.title = progress(); await sleep(100); } };
     await v.play();
-    for (const end = performance.now() + 30000; !(waited && v.currentTime >= 1.9) && performance.now() < end; ) await sleep(20);
+    // Si el reloj pasa de la imagen que hay, ya no va a esperar: se sigue y el titulo lo cuenta.
+    await until(() => (waited && v.currentTime >= 1.9) || v.currentTime > 2.5);
     const at = v.currentTime; await sleep(1000); const later = v.currentTime;
     await add(sv, '/alta.mp4', 2); ms.endOfStream();
-    for (const end = performance.now() + 30000; !v.ended && performance.now() < end; ) await sleep(20);
+    await until(() => v.ended);
     const b = v.buffered, ranges = [...Array(b.length).keys()].map(i => b.start(i).toFixed(2) + '-' + b.end(i).toFixed(2)).join(' ');
     // Lo de detras de «fin» explica un fallo: tiempos, estado y lo almacenado.
     document.title = 'mse: espera ' + waited + ' ' + (at >= 1.9 && at <= 2.1) + ' ' + (later <= 2.1) + ' fin ' + v.ended + ' | ' + [at, later, v.currentTime].map(t => t.toFixed(2)) + ' rs ' + v.readyState + ' [' + ranges + '] ' + (v.error ? 'error ' + v.error.code : '');
@@ -1338,7 +1462,7 @@ fn mse_clock_waits_for_video_when_audio_runs_ahead() {
     // Lo que dejo una prueba fallida de otro proceso con el mismo numero no cuenta.
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::create_dir_all(&dir);
-    std::fs::write(dir.join("guion.txt"), format!("navegar http://127.0.0.1:{port}/\nesperar_titulo mse: 120\ntitulo titulos.txt\nsalir\n")).unwrap();
+    std::fs::write(dir.join("guion.txt"), format!("navegar http://127.0.0.1:{port}/\nesperar_titulo mse: 120 avance\ntitulo titulos.txt\nsalir\n")).unwrap();
     let opts = Options {
         profile_dir: Some(dir.join("perfil")),
         custom_profile: true,
@@ -1414,7 +1538,7 @@ fn gpu_to_software_without_a_keyframe_ahead_keeps_playing() {
         return;
     }
     if hardware().is_none() {
-        println!("OMITIDA: sin GPU de hardware");
+        omitida("sin GPU de hardware");
         return;
     }
     let clip = one_keyframe_clip();
@@ -1464,7 +1588,7 @@ fn gpu_that_leaves_a_drain_unanswered_is_expelled_and_the_video_ends() {
         return;
     }
     if hardware().is_none() {
-        println!("OMITIDA: sin GPU de hardware");
+        omitida("sin GPU de hardware");
         return;
     }
     let port = video_server(clip());
@@ -1491,7 +1615,7 @@ fn gpu_that_hangs_at_the_final_drain_lets_the_video_end() {
         return;
     }
     if hardware().is_none() {
-        println!("OMITIDA: sin GPU de hardware");
+        omitida("sin GPU de hardware");
         return;
     }
     let port = video_server(clip());
@@ -1517,7 +1641,7 @@ fn video_returns_to_the_gpu_after_falling_to_software() {
         return;
     }
     if hardware().is_none() {
-        println!("OMITIDA: sin GPU de hardware");
+        omitida("sin GPU de hardware");
         return;
     }
     let port = video_server(clip());
@@ -1611,11 +1735,11 @@ fn vp9_mse_plays_on_gpu_and_falls_back_to_software() {
         return;
     }
     let Ok(dir) = std::env::var("RSM_VP9_VECTORES") else {
-        println!("OMITIDA: sin RSM_VP9_VECTORES");
+        omitida("sin RSM_VP9_VECTORES");
         return;
     };
     if !rsm_sys::gpu::Device::create(rsm_sys::gpu::Driver::Hardware, true).is_ok_and(|d| d.hw_codec_max(rsm_sys::gpu::HwCodec::Vp9Profile0).is_some()) {
-        println!("OMITIDA: sin VP9 por hardware");
+        omitida("sin VP9 por hardware");
         return;
     }
     // `late`: el proceso de GPU arranca 3 s tarde y la pagina pregunta antes. Si no, la pagina
@@ -1679,4 +1803,72 @@ fn vp9_mse_plays_on_gpu_and_falls_back_to_software() {
     // GPU).
     let (title, r) = run("vp90-2-03-size-352x288.webm", false, true);
     assert_eq!(title, "fin 2 352x288", "{r}");
+}
+
+/// Variable con la que este binario hace de navegador (ver `fake_browser_entry`).
+const FAKE_BROWSER: &str = "RSM_NAVEGADOR_FALSO";
+
+/// Hace de navegador: lanza el proceso de GPU como lo hace el navegador, dice su pid y espera a
+/// que lo maten.
+#[test]
+fn fake_browser_entry() {
+    if std::env::var_os(FAKE_BROWSER).is_none() || sandbox::is_sandboxed_child() {
+        return;
+    }
+    let mut cfg = sandbox::gpu_config();
+    cfg.args = args("gpu_child_entry");
+    // `dormido`: duerme un minuto antes de saludar, sin leer el canal, asi que cerrarse este no lo
+    // termina: solo el job. No llega a tocar el controlador: vale en un equipo sin GPU.
+    cfg.env = vec![(rsmium::gpu::ENV.into(), "1".into()), (rsmium::gpu::ENV_TEST.into(), "dormido".into())];
+    cfg.limits = rsmium::gpu::channel_limits();
+    let (process, _channel) = sandbox::launch(&cfg).unwrap();
+    println!("GPU-PID {}", process.pid());
+    std::thread::sleep(Duration::from_secs(120));
+}
+
+/// Si el navegador muere de golpe, su proceso de GPU termina aunque no este leyendo el canal: lo
+/// termina el sistema al cerrarse el job, cuyo unico handle tenia el navegador.
+#[test]
+fn gpu_process_ends_with_an_abruptly_killed_browser() {
+    use rsm_sys::process::{Process, ProcessAccess};
+    use std::io::BufRead;
+    struct Browser(std::process::Child);
+    impl Drop for Browser {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    // La prueba se lanza a si misma para hacer de navegador. `sandbox::launch` no sirve: el navegador
+    // tiene que poder lanzar a su vez su proceso de GPU.
+    #[allow(clippy::disallowed_methods)]
+    let mut browser = Browser(
+        std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["fake_browser_entry", "--exact", "--nocapture", "--test-threads=1"])
+            .env(FAKE_BROWSER, "1")
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let out = std::io::BufReader::new(browser.0.stdout.take().unwrap());
+    let pid: u32 = out
+        .lines()
+        .map_while(Result::ok)
+        .find_map(|l| l.split_once("GPU-PID ").and_then(|(_, p)| p.trim().parse().ok()))
+        .expect("el navegador falso no lanzo el proceso de GPU");
+    // Un proceso terminado no deja abrirse o ya no tiene memoria.
+    let alive = || Process::open(pid, ProcessAccess::QueryLimited).and_then(|p| p.memory_usage()).is_ok_and(|m| m.working_set > 0);
+    assert!(alive(), "el proceso de GPU {pid} no estaba vivo antes de matar al navegador");
+    // `TerminateProcess`: el navegador no ejecuta nada mas.
+    browser.0.kill().unwrap();
+    browser.0.wait().unwrap();
+    // El plazo solo corta el fallo: dormido, el proceso acabaria solo pasado un minuto.
+    let end = Instant::now() + Duration::from_secs(30);
+    while alive() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!alive(), "el proceso de GPU {pid} sigue vivo sin su navegador");
 }

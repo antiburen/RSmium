@@ -60,6 +60,8 @@ pub(crate) struct Env {
     pub subframe: bool,
     /// Marco con `scrolling="no"`: el viewport no tiene barras.
     pub no_scrollbars: bool,
+    /// Reproducir sin gesto del usuario (ver [`crate::Page::allow_autoplay`]).
+    pub autoplay: bool,
     /// `marginwidth` y `marginheight` del elemento del marco (ver [`crate::FrameOptions`]).
     pub frame_margin: (Option<u32>, Option<u32>),
     /// Formatos de medios que el sistema decodifica, si ya se sabe.
@@ -227,9 +229,25 @@ pub(crate) struct Ui {
     pub target: Option<NodeId>,
     pub visited: HashSet<NodeId>,
     pub caret_on: bool,
+    /// Editable con el teclado (`contenteditable` o `designMode`), para pintar su cursor.
+    pub edit_host: Option<NodeId>,
     /// Dialogos modales y popovers abiertos (`:modal`, `:popover-open`; capa superior), segun
-    /// los scripts.
-    pub layer: HashMap<NodeId, StateFlags>,
+    /// los scripts, con el numero de su ultima entrada.
+    pub layer: HashMap<NodeId, (StateFlags, u32)>,
+    /// Elementos a pantalla completa, en orden de entrada.
+    pub fullscreen: Vec<NodeId>,
+    /// Cuando entro en la capa superior cada elemento que esta en ella (dialogo modal, popover
+    /// o pantalla completa): el ultimo se pinta encima.
+    pub layer_order: HashMap<NodeId, u32>,
+    pub layer_next: u32,
+}
+
+impl Ui {
+    /// `n` entra en la capa superior (o vuelve a quedar encima).
+    fn enter_layer(&mut self, n: NodeId) {
+        self.layer_next = self.layer_next.saturating_add(1);
+        self.layer_order.insert(n, self.layer_next);
+    }
 }
 
 struct State<'a> {
@@ -253,9 +271,10 @@ impl ElementState for State<'_> {
         on(ui.active.contains(&n), StateFlags::ACTIVE);
         on(ui.target == Some(n), StateFlags::TARGET);
         on(ui.visited.contains(&n), StateFlags::VISITED);
-        if let Some(&l) = ui.layer.get(&n) {
-            on(true, l);
+        if let Some(&(flags, _)) = ui.layer.get(&n) {
+            on(true, flags);
         }
+        on(ui.fullscreen.contains(&n), StateFlags::FULLSCREEN | StateFlags::MODAL);
         on(self.within.contains(&n), StateFlags::FOCUS_WITHIN);
         on(!self.doc.is_defined(n), StateFlags::UNDEFINED);
         if ui.focus == Some(n) {
@@ -263,6 +282,10 @@ impl ElementState for State<'_> {
             on(ui.focus_visible, StateFlags::FOCUS_VISIBLE);
         }
         f
+    }
+
+    fn top_layer_order(&self, n: NodeId) -> u32 {
+        self.ui.layer_order.get(&n).copied().unwrap_or(0)
     }
 }
 
@@ -292,6 +315,9 @@ pub(crate) struct SheetSlot {
     pub source: Option<u64>,
 }
 
+/// Lo que tarda el desplazamiento hasta una posicion de `scroll-snap`.
+const SNAP_GLIDE: Duration = Duration::from_millis(250);
+
 pub(crate) struct View {
     pub env: Env,
     /// Hojas del documento: las ven los scripts por su posicion.
@@ -309,6 +335,8 @@ pub(crate) struct View {
     /// en el acto obligaba a estilos y layout en cada llamada.
     pending_anims: Vec<(NodeId, u64, rsm_webapi::ScriptAnimation, Instant)>,
     pub selection: Option<Selection>,
+    /// Se quito porque sus nodos salieron del arbol: la de la ventana, si la hay, sigue valiendo.
+    pub selection_dropped: bool,
     pub find: Find,
     pub canvas: Canvas,
     /// Lista desplegada abierta.
@@ -328,6 +356,10 @@ pub(crate) struct View {
     style_pending: bool,
     /// Pasadas de layout hechas (para pruebas y diagnostico).
     pub layout_passes: u64,
+    /// Veces que se han puesto al dia los observadores de tamano e interseccion.
+    pub observer_passes: u64,
+    /// Desplazamientos de cajas que no son el documento: cambian lo que ven los observadores.
+    pub scroll_gen: u64,
     /// Cajas colocadas de nuevo por esas pasadas (para pruebas y diagnostico).
     pub boxes_laid_out: u64,
     /// Elementos recalculados por las pasadas de estilos (para pruebas y diagnostico).
@@ -393,6 +425,7 @@ fn device(env: &Env, shaper: &Rc<TextShaper>) -> Device {
         prefers_reduced_motion: env.reduced_motion,
         scripting: env.scripting,
         font_metrics: Some(Rc::new(ShaperMetrics(shaper.clone()))),
+        scrollbar_width: if env.no_scrollbars { 0.0 } else { 15.0 / env.zoom.max(0.1) },
         ..Device::default()
     }
 }
@@ -405,7 +438,11 @@ impl View {
             nodes: RefCell::default(),
             dirty_images: RefCell::default(),
             forms: RefCell::default(),
-            media: RefCell::new(crate::media::Medias::new(env.formats.clone())),
+            media: {
+                let mut media = crate::media::Medias::new(env.formats.clone());
+                media.activated = env.autoplay;
+                RefCell::new(media)
+            },
             sprites: RefCell::default(),
             canvases: RefCell::default(),
             gl_layers: RefCell::default(),
@@ -425,6 +462,7 @@ impl View {
             anims: Animations::default(),
             pending_anims: Vec::new(),
             selection: None,
+            selection_dropped: false,
             find: Find::default(),
             canvas: Canvas::default(),
             popup: None,
@@ -436,6 +474,8 @@ impl View {
             relayout: true,
             style_pending: false,
             layout_passes: 0,
+            observer_passes: 0,
+            scroll_gen: 0,
             boxes_laid_out: 0,
             restyled_elements: 0,
             style_installs: 0,
@@ -660,7 +700,9 @@ impl View {
             self.ui.focus = None;
         }
         if self.selection.as_ref().is_some_and(|s| gone(&s.anchor.node) || gone(&s.focus.node)) {
+            // Con scripts, la ventana ajusta su rango y la seleccion vuelve de ella.
             self.selection = None;
+            self.selection_dropped = true;
         }
         self.shared.forms.borrow_mut().prune(doc);
     }
@@ -777,12 +819,17 @@ impl View {
         }
         self.style_installs += 1;
         let base = self.shared.base.borrow().as_str().to_string();
-        let mut sheet = rsm_css::StyleSheet::parse(&crate::svg::preprocess(&text), Self::parse_options(doc, &base));
+        let mut sheet = rsm_css::StyleSheet::parse(&text, Self::parse_options(doc, &base));
         if !sheet.pending_imports().is_empty() || self.slots.iter().any(|s| s.owner == Some(n) && s.loading) {
             return;
         }
         if let Some(m) = &media {
             sheet.media = MediaList::parse_str(m);
+        }
+        // Un `<style>` de un arbol de sombra solo vale dentro de el, de lo que se ocupa
+        // `sync_shadow`: aqui queda para su `sheet`, sin efecto en el documento.
+        if !doc.ancestors(n).any(|a| a == doc.root()) {
+            sheet.media = MediaList::parse_str("not all");
         }
         for s in self.slots.iter_mut().filter(|s| s.owner == Some(n)) {
             s.owner = None;
@@ -867,18 +914,57 @@ impl View {
 
     /// Cambio el estado de un control: sus pseudoclases pueden ser otras.
     /// Los scripts abrieron o cerraron `n` como dialogo modal o popover: `flags` son los de
-    /// `:modal` y `:popover-open` que tiene ahora.
-    pub fn layer_changed(&mut self, doc: &Document, n: NodeId, flags: StateFlags) {
-        let old = self.ui.layer.get(&n).copied().unwrap_or(StateFlags::NONE);
-        if old == flags {
+    /// `:modal` y `:popover-open` que tiene ahora, y `entry` el numero de su ultima entrada:
+    /// cerrado y vuelto a abrir en la misma tarea queda encima, aunque los indicadores no cambien.
+    pub fn layer_changed(&mut self, doc: &Document, n: NodeId, flags: StateFlags, entry: u32) {
+        let old = self.ui.layer.get(&n).copied();
+        if old.map_or(flags == StateFlags::NONE, |o| o == (flags, entry)) {
             return;
         }
         if flags == StateFlags::NONE {
             self.ui.layer.remove(&n);
+            if !self.ui.fullscreen.contains(&n) {
+                self.ui.layer_order.remove(&n);
+            }
         } else {
-            self.ui.layer.insert(n, flags);
+            self.ui.layer.insert(n, (flags, entry));
+            if old.is_none_or(|o| o.1 != entry) {
+                self.ui.enter_layer(n);
+            }
         }
         self.styles.state_changed(doc, n, StateFlags::MODAL | StateFlags::POPOVER_OPEN);
+        self.dirty = true;
+        self.canvas.stale = true;
+    }
+
+    /// El elemento que ocupa la pantalla, si el documento esta a pantalla completa.
+    pub fn fullscreen_element(&self) -> Option<NodeId> {
+        self.ui.fullscreen.last().copied()
+    }
+
+    /// Los elementos a pantalla completa pasan a ser `stack`, en orden de entrada.
+    pub fn set_fullscreen(&mut self, doc: &Document, stack: &[NodeId]) {
+        if self.ui.fullscreen == stack {
+            return;
+        }
+        let old = std::mem::replace(&mut self.ui.fullscreen, stack.to_vec());
+        // Uno que ya estaba y pasa arriba tambien queda encima de lo demas.
+        let raised = stack.len() >= old.len() && stack.last() != old.last();
+        for (i, &n) in stack.iter().enumerate() {
+            if !old.contains(&n) || (raised && i + 1 == stack.len()) {
+                self.ui.enter_layer(n);
+            }
+        }
+        for &n in &old {
+            if !stack.contains(&n) && !self.ui.layer.contains_key(&n) {
+                self.ui.layer_order.remove(&n);
+            }
+        }
+        for &n in old.iter().chain(stack) {
+            if doc.get(n).is_some() {
+                self.styles.state_changed(doc, n, StateFlags::FULLSCREEN | StateFlags::MODAL);
+            }
+        }
         self.dirty = true;
         self.canvas.stale = true;
     }
@@ -906,6 +992,8 @@ impl View {
         if !self.laid_out || self.styles.uses_container_queries() {
             return self.flush(doc, now);
         }
+        // Un `<style>` recien puesto o cambiado cuenta ya para `getComputedStyle`.
+        self.install_pending_styles(doc);
         self.root = doc.document_element();
         self.sync_shadow(doc);
         if self.restyle_step(doc, now) != StyleChange::None {
@@ -994,8 +1082,17 @@ impl View {
         self.layout_passes += 1;
         self.relayout = false;
         self.laid_out = true;
+        let was = self.root_scroll(doc);
         let stats = self.layout.update(doc, &self.styles, if first { StyleChange::Unknown } else { change });
         self.boxes_laid_out += stats.laid_out as u64;
+        // `scroll-snap` pudo mover el documento: el compositor tiene que seguirlo.
+        let at = self.root_scroll(doc);
+        if at != was
+            && self.layout.root_snaps()
+            && let Some(root) = doc.document_element()
+        {
+            self.scroll_to(doc, root, at.0, at.1);
+        }
         self.containers(doc);
         self.canvas.stale = true;
         if !self.scrolled.is_empty() && first {
@@ -1057,6 +1154,16 @@ impl View {
             self.style_gen += 1;
             self.boxes_laid_out += self.layout.update(doc, &self.styles, StyleChange::Unknown).laid_out as u64;
         }
+    }
+
+    /// Queda por recalcular algo que puede cambiar la geometria.
+    pub fn geometry_pending(&self) -> bool {
+        self.dirty || self.relayout || self.style_pending
+    }
+
+    /// Lo que cambia con la geometria que ven los observadores de tamano e interseccion.
+    pub fn geometry_key(&self, doc: &Document) -> (u64, (f32, f32)) {
+        (self.layout_passes + self.scroll_gen, self.root_scroll(doc))
     }
 
     /// Queda algo por recalcular.
@@ -1230,6 +1337,7 @@ impl View {
             self.canvas.stale = true;
         }
         if moved && !root {
+            self.scroll_gen += 1;
             if at == (0.0, 0.0) {
                 self.scrolled.remove(&n);
             } else {
@@ -1265,14 +1373,16 @@ impl View {
         for n in self.shared.forms.borrow().scrollable() {
             add(n, (false, true));
         }
+        // El documento con `scroll-snap` lo desplaza la pagina, que sabe a donde ajustarlo.
+        let root_snaps = self.layout.root_snaps();
         // El documento con `overflow: hidden` no lo desplaza la rueda: decide la pagina.
         let (ox, oy) = self.layout.viewport_overflow();
         let fixed = |o: rsm_css::values::Overflow| matches!(o, rsm_css::values::Overflow::Hidden | rsm_css::values::Overflow::Clip);
-        if fixed(ox) || fixed(oy) {
+        if fixed(ox) || fixed(oy) || root_snaps {
             out.push(OwnWheel {
                 rect: rsm_gfx::IRect::new(0, 0, self.env.width as i32, self.env.height as i32),
                 space: Space::Fixed,
-                axes: (fixed(ox), fixed(oy)),
+                axes: (fixed(ox) || root_snaps, fixed(oy) || root_snaps),
             });
         }
         if self.popup.is_some() {
@@ -1281,11 +1391,37 @@ impl View {
         out
     }
 
-    /// Desplaza con una animacion corta, sumandose a la que hubiera.
-    pub fn glide_by(&mut self, doc: &Document, n: NodeId, dx: f32, dy: f32, now: Instant) -> bool {
+    /// A donde va el desplazamiento de `n`: el destino de su animacion o donde esta.
+    fn scroll_goal(&self, doc: &Document, n: NodeId, now: Instant) -> (f32, f32) {
         let m = self.layout.scroll_metrics(n);
         let goal = self.goal.filter(|g| g.1 > now && doc.document_element() == Some(n)).map(|g| g.0);
-        let base = self.glides.iter().find(|g| g.node == n).map(|g| g.to).or(goal).unwrap_or((m.left, m.top));
+        self.glides.iter().find(|g| g.node == n).map(|g| g.to).or(goal).unwrap_or((m.left, m.top))
+    }
+
+    /// Desplaza un contenedor con `scroll-snap` a la siguiente posicion de ajuste en el sentido
+    /// pedido. `false` (sin hacer nada) si `n` no ajusta.
+    pub fn glide_snapped(&mut self, doc: &Document, n: NodeId, dx: f32, dy: f32, now: Instant) -> bool {
+        if !self.layout.snaps(n) {
+            return false;
+        }
+        let base = self.scroll_goal(doc, n, now);
+        let to = self.layout.snap_scroll(n, Some(base), (base.0 + dx, base.1 + dy));
+        self.glide_to(doc, n, to.0, to.1, now, SNAP_GLIDE);
+        true
+    }
+
+    /// Al acabar un arrastre o un gesto que empezo en `from`, lleva `n` a su posicion de ajuste.
+    pub fn settle_snap(&mut self, doc: &Document, n: NodeId, from: Option<(f32, f32)>, now: Instant) {
+        if self.layout.snaps(n) {
+            let m = self.layout.scroll_metrics(n);
+            let to = self.layout.snap_scroll(n, from, (m.left, m.top));
+            self.glide_to(doc, n, to.0, to.1, now, SNAP_GLIDE);
+        }
+    }
+
+    /// Desplaza con una animacion corta, sumandose a la que hubiera.
+    pub fn glide_by(&mut self, doc: &Document, n: NodeId, dx: f32, dy: f32, now: Instant) -> bool {
+        let base = self.scroll_goal(doc, n, now);
         let before = self.canvas.order.take();
         let moved = self.glide_to(doc, n, base.0 + dx, base.1 + dy, now, Duration::from_millis(150));
         let mine = self.canvas.order.take();

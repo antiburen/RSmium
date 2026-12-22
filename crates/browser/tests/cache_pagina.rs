@@ -72,6 +72,35 @@ const MEASURE: &str = r#"<!DOCTYPE html><title>empezando</title><script>
 })();
 </script>"#;
 
+/// Un documento sin COEP guarda respuestas opacas de otro origen: sin CORP pedida con credenciales,
+/// sin ellas, y con `Cross-Origin-Resource-Policy: cross-origin`.
+const OPAQUE: &str = r#"<!DOCTYPE html><title>empezando</title><script>
+(async () => {
+  try {
+    const c = await caches.open('opacas');
+    const other = location.origin.replace('127.0.0.1', 'localhost');
+    for (const [key, path, credentials] of [['/con', '/r/sin', 'include'], ['/omitidas', '/r/sin', 'omit'], ['/corp', '/r/corp', 'include']]) {
+      const r = await fetch(other + path, { mode: 'no-cors', credentials });
+      // Las marcas sobreviven a `clone` y a volver a guardar lo que devuelve la cache.
+      await c.put(key, key === '/corp' ? r.clone() : r);
+      await c.put(key, await c.match(key));
+    }
+    document.title = 'guardadas ' + (await c.keys()).length;
+  } catch (e) { document.title = 'error ' + e.name + ' ' + e.message; }
+})();
+</script>"#;
+
+/// Lo que puede recuperar de ellas quien la sirve (documento o worker).
+const TRY: &str = r#"async () => {
+  const c = await caches.open('opacas');
+  const one = p => p.then(r => Array.isArray(r) ? r.length : r.type, e => e.name);
+  const got = [];
+  // Absolutas: en un worker de blob no hay URL base con la que resolver una relativa.
+  for (const k of ['/con', '/omitidas', '/corp'].map(k => self.origin + k)) got.push(await one(c.match(k)), await one(caches.match(k)));
+  got.push(await one(c.matchAll()), await one(c.keys()));
+  return got.join(' ');
+}"#;
+
 /// Cuota que se anuncia con el almacenamiento vacio.
 const QUOTA: &str = r#"<!DOCTYPE html><title>empezando</title><script>
 navigator.storage.estimate().then(e => { document.title = 'cuota ' + e.usage + ' ' + e.quota + ' ' + JSON.stringify(e.usageDetails); }, e => { document.title = 'error ' + e.name; });
@@ -142,7 +171,20 @@ fn server() -> u16 {
                 }
                 let req = String::from_utf8_lossy(&buf).to_string();
                 let path = req.split_whitespace().nth(1).unwrap_or("/").to_string();
+                let tried = format!("<!DOCTYPE html><title>empezando</title><script>({TRY})().then(r => document.title = 'todo ' + r)</script>");
+                let worker = format!("({TRY})().then(r => postMessage(r))");
+                let blob = format!(
+                    "<!DOCTYPE html><title>empezando</title><script>new Worker(URL.createObjectURL(new Blob([`({TRY})().then(r => postMessage(r))`]))).onmessage = e => document.title = 'todo ' + e.data</script>"
+                );
                 let (ct, body) = match path.as_str() {
+                    "/opacas" => ("text/html; charset=utf-8", OPAQUE),
+                    "/sin-coep" | "/require-corp" | "/credentialless" => ("text/html; charset=utf-8", tried.as_str()),
+                    "/worker" => (
+                        "text/html; charset=utf-8",
+                        "<!DOCTYPE html><title>empezando</title><script>new Worker('/worker.js').onmessage = e => document.title = 'todo ' + e.data</script>",
+                    ),
+                    "/worker.js" => ("text/javascript", worker.as_str()),
+                    "/worker-blob" => ("text/html; charset=utf-8", blob.as_str()),
                     "/escribir" => ("text/html; charset=utf-8", WRITE),
                     "/leer" => ("text/html; charset=utf-8", READ),
                     "/listar" => ("text/html; charset=utf-8", LIST),
@@ -153,7 +195,13 @@ fn server() -> u16 {
                     "/dato" => ("text/plain", "dato-del-servidor"),
                     _ => ("text/html; charset=utf-8", "<!DOCTYPE html><title>vacia</title>"),
                 };
-                let head = format!("HTTP/1.1 200 OK\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let extra = match path.as_str() {
+                    "/require-corp" | "/worker.js" | "/worker-blob" => "Cross-Origin-Embedder-Policy: require-corp\r\n",
+                    "/credentialless" => "Cross-Origin-Embedder-Policy: credentialless\r\n",
+                    "/r/corp" => "Cross-Origin-Resource-Policy: cross-origin\r\n",
+                    _ => "",
+                };
+                let head = format!("HTTP/1.1 200 OK\r\nContent-Type: {ct}\r\nContent-Length: {}\r\n{extra}Connection: close\r\n\r\n", body.len());
                 let _ = s.write_all(head.as_bytes());
                 let _ = s.write_all(body.as_bytes());
             });
@@ -308,4 +356,34 @@ fn una_respuesta_mayor_que_la_cola_del_canal() {
 #[test]
 fn muchas_respuestas_a_la_vez() {
     large_replies("/muchas", "muchas 40 1");
+}
+
+/// Las opacas que guarda un documento sin COEP solo llegan a otro del mismo origen si su politica
+/// las admite (la que asigno el navegador por sus cabeceras, tambien a un worker de red): si no,
+/// `TypeError`, como en Chrome. Vale tambien con lo leido de disco por otro navegador.
+#[test]
+fn coep_no_recupera_opacas_sin_permiso() {
+    let port = server();
+    let dir = std::env::temp_dir().join(format!("rsm-cache-coep-e2e-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let net = net(false);
+    let url = |path: &str| format!("http://127.0.0.1:{port}{path}");
+    let mut p = processes();
+    p.cache.open_profile(&dir, true);
+    let page = load(&mut p, &net, &url("/opacas"));
+    assert_eq!(title_of(&mut p, page), "guardadas 3");
+    p.close_page(page);
+    p.cache.flush_wait();
+    drop(p);
+    let mut p = processes();
+    p.cache.open_profile(&dir, true);
+    // `match` de la cache y de todas, por cada una; `matchAll` y `keys`.
+    let all = "todo opaque opaque opaque opaque opaque opaque 3 3";
+    let strict = "todo TypeError TypeError TypeError TypeError opaque opaque TypeError 3";
+    let omitted = "todo TypeError TypeError opaque opaque opaque opaque TypeError 3";
+    for (path, expected) in [("/sin-coep", all), ("/require-corp", strict), ("/credentialless", omitted), ("/worker", strict), ("/worker-blob", strict)] {
+        let page = load(&mut p, &net, &url(path));
+        assert_eq!(title_of(&mut p, page), expected, "{path}");
+    }
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
 }

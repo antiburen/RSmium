@@ -336,6 +336,23 @@ fn state_changed(cx: &Cx, _rt: &mut Runtime, n: NodeId) {
 
 // ---- select y option ----
 
+/// Tras entrar o salir `node` de `parent`, o cambiar su atributo `selected`: si es una opcion (o
+/// un grupo) de un `<select>`, la eleccion de este pudo cambiar y quien la pinta debe saberlo.
+pub(crate) fn options_changed(cx: &Cx, rt: &mut Runtime, parent: NodeId, node: NodeId) {
+    let select = {
+        let d = cx.doc();
+        let option = html_is(&d, node, "option") || html_is(&d, node, "optgroup");
+        match option {
+            true if html_is(&d, parent, "select") => Some(parent),
+            true if html_is(&d, parent, "optgroup") => d.get(parent).and_then(|x| x.parent()).filter(|&g| html_is(&d, g, "select")),
+            _ => None,
+        }
+    };
+    if let Some(select) = select {
+        state_changed(cx, rt, select);
+    }
+}
+
 pub(crate) fn select_options(d: &Document, sel: NodeId) -> Vec<NodeId> {
     let mut out = Vec::new();
     for c in d.children(sel) {
@@ -384,6 +401,16 @@ fn option_selected_in(d: &Document, s: &State, o: NodeId) -> bool {
         .or_else(|| if display_size(d, sel) == 1 { opts.iter().find(|&&x| !option_disabled(d, x)).copied() } else { None });
     chosen == Some(o)
 }
+/// Las opciones elegidas de un `<select>`, de una sola pasada (hay listas de miles).
+fn selected_options(d: &Document, s: &State, sel: NodeId) -> Vec<NodeId> {
+    let opts = select_options(d, sel);
+    let mut marked = opts.iter().copied().filter(|&o| explicit_selected(d, s, o));
+    if has_attr(d, sel, "multiple") {
+        return marked.collect();
+    }
+    let first = || opts.iter().copied().find(|&o| display_size(d, sel) == 1 && !option_disabled(d, o));
+    marked.next_back().or_else(first).into_iter().collect()
+}
 pub(crate) fn option_selected(cx: &Cx, d: &Document, o: NodeId) -> bool {
     let s = cx.s.borrow();
     option_selected_in(d, &s, o)
@@ -424,6 +451,11 @@ fn select_option(cx: &Cx, rt: &mut Runtime, o: NodeId, v: bool) {
         e.dirty_selected = true;
     }
     state_changed(cx, rt, o);
+    // Quien muestra la eleccion es el `<select>`: sin avisar de el seguiria la anterior.
+    let select = option_select(&cx.doc(), o);
+    if let Some(select) = select {
+        state_changed(cx, rt, select);
+    }
 }
 fn selected_index(cx: &Cx, sel: NodeId) -> i32 {
     let d = cx.doc();
@@ -1150,6 +1182,7 @@ fn submit_form(cx: &Cx, rt: &mut Runtime, form: NodeId, submitter: Option<NodeId
             user_gesture,
             replace: false,
             form: true,
+            source: Some(form),
         }
     } else {
         if scheme == "http" || scheme == "https" || scheme == "file" {
@@ -1164,6 +1197,7 @@ fn submit_form(cx: &Cx, rt: &mut Runtime, form: NodeId, submitter: Option<NodeId
             user_gesture,
             replace: false,
             form: true,
+            source: Some(form),
         }
     };
     // CSP `form-action` (sin respaldo de `default-src`): negada, no se envia.
@@ -1183,6 +1217,7 @@ fn reset_form(cx: &Cx, rt: &mut Runtime, form: NodeId) -> Res<()> {
     let controls = form_controls(cx, form);
     let mut s = cx.s.borrow_mut();
     let d = cx.doc();
+    let reset = controls.clone();
     d.note_state_change();
     for c in controls {
         if let Some(x) = s.node_extra.get_mut(&c) {
@@ -1200,6 +1235,12 @@ fn reset_form(cx: &Cx, rt: &mut Runtime, form: NodeId) -> Res<()> {
                 }
             }
         }
+    }
+    drop(d);
+    drop(s);
+    // Lo que se pinta vuelve tambien a sus valores de partida.
+    for c in reset {
+        state_changed(cx, rt, c);
     }
     Ok(())
 }
@@ -1267,7 +1308,8 @@ pub(crate) fn dispatch_click(cx: &Cx, rt: &mut Runtime, n: NodeId, w: Value, ev:
 
 fn has_activation(d: &Document, n: NodeId) -> bool {
     match local(d, n).as_str() {
-        "a" | "area" => has_attr(d, n, "href"),
+        // Un enlace en una zona editable no se sigue: ahi se escribe.
+        "a" | "area" => has_attr(d, n, "href") && !crate::elements::is_editable(d, n),
         "button" | "label" | "summary" => true,
         "input" => !matches!(
             input_type(d, n).as_str(),
@@ -1342,7 +1384,7 @@ fn activate(cx: &Cx, rt: &mut Runtime, a: NodeId, target: NodeId) -> Res<()> {
             let href = get_attr(&cx.doc(), a, "href").unwrap_or_default();
             if let Some(u) = crate::page::resolve(cx, &href) {
                 let tgt = get_attr(&cx.doc(), a, "target").unwrap_or_default();
-                crate::window_api::navigate_to(cx, rt, u, false, &tgt)?;
+                crate::window_api::navigate_from(cx, rt, u, false, &tgt, Some(a))?;
             }
         }
         "button" => {
@@ -1481,7 +1523,10 @@ pub(crate) fn dialog_details_extras(name: &str, c: Cls) -> Cls {
             return Err(dom_err(cx, rt, "InvalidStateError", "The element is not in a Document."));
         }
         domcore::set_attribute(cx, rt, n, None, None, "open", "")?;
-        cx.s.borrow_mut().node_extra.entry(n).or_default().dialog_modal = true;
+        let mut s = cx.s.borrow_mut();
+        s.enter_layer(n);
+        s.node_extra.entry(n).or_default().dialog_modal = true;
+        drop(s);
         state_changed(cx, rt, n);
         let target = {
             let d = cx.doc();
@@ -1722,6 +1767,9 @@ pub struct ControlState {
     pub checked: bool,
     /// `<option>` elegidas de un `<select>`, en orden de documento.
     pub selected: Vec<NodeId>,
+    /// Seleccion de un campo de texto (inicio, fin, hacia atras) si la acaba de cambiar un
+    /// script, en unidades UTF-16.
+    pub selection: Option<(u32, u32, bool)>,
 }
 
 /// El integrador cambia el valor por una accion del usuario (ya validada).
@@ -1734,8 +1782,33 @@ pub fn control_state(cx: &Cx, n: NodeId) -> Option<crate::ControlState> {
         return None;
     }
     let s = cx.s.borrow();
-    let selected = if name == "select" { select_options(&d, n).into_iter().filter(|&o| option_selected_in(&d, &s, o)).collect() } else { Vec::new() };
-    Some(crate::ControlState { value: control_value_in(&d, &s, n), checked: name == "input" && checked_in(&d, &s, n), selected })
+    let selected = if name == "select" { selected_options(&d, &s, n) } else { Vec::new() };
+    let value = control_value_in(&d, &s, n);
+    drop(s);
+    let selection =
+        cx.s.borrow_mut().node_extra.get_mut(&n).and_then(|x| std::mem::take(&mut x.sel_script).then_some((x.sel_start, x.sel_end, x.sel_backward)));
+    let s = cx.s.borrow();
+    Some(crate::ControlState { value, checked: name == "input" && checked_in(&d, &s, n), selected, selection })
+}
+
+/// El usuario movio el cursor o la seleccion de un campo de texto: lo ven `selectionStart` y
+/// compania, con sus eventos.
+#[doc(hidden)] // interno de rsm-webapi
+pub fn set_selection_from_user(cx: &Cx, rt: &mut Runtime, n: NodeId, start: u32, end: u32, backward: bool) -> Res<()> {
+    {
+        let mut s = cx.s.borrow_mut();
+        let x = s.node_extra.entry(n).or_default();
+        let same = x.sel_set && (x.sel_start, x.sel_end, x.sel_backward) == (start, end, backward);
+        (x.sel_start, x.sel_end, x.sel_backward, x.sel_set, x.sel_script) = (start, end, backward, true, false);
+        if same {
+            return Ok(());
+        }
+    }
+    crate::eventloop::queue_fire(cx, rt, Tgt::Node(n), "selectionchange", true, false)?;
+    if start != end {
+        crate::eventloop::queue_fire(cx, rt, Tgt::Node(n), "select", true, false)?;
+    }
+    Ok(())
 }
 
 #[doc(hidden)] // interno de rsm-webapi
@@ -1756,7 +1829,11 @@ fn selection_mixin(c: Cls) -> Cls {
         let s = cx.s.borrow();
         let x = s.node_extra.get(&n);
         let (a, b, back) = x.map_or((len, len, false), |x| {
-            if x.dirty_value || x.sel_start != 0 || x.sel_end != 0 { (x.sel_start.min(len), x.sel_end.min(len), x.sel_backward) } else { (len, len, false) }
+            if x.dirty_value || x.sel_set || x.sel_start != 0 || x.sel_end != 0 {
+                (x.sel_start.min(len), x.sel_end.min(len), x.sel_backward)
+            } else {
+                (len, len, false)
+            }
         });
         drop(s);
         match which {
@@ -1775,7 +1852,10 @@ fn selection_mixin(c: Cls) -> Cls {
             x.sel_start = a;
             x.sel_end = b;
             x.sel_backward = dir == Some("backward");
+            (x.sel_set, x.sel_script) = (true, true);
         }
+        state_changed(cx, rt, n);
+        crate::eventloop::queue_fire(cx, rt, Tgt::Node(n), "selectionchange", true, false)?;
         crate::eventloop::queue_fire(cx, rt, Tgt::Node(n), "select", true, false)?;
         Ok(())
     }
@@ -1822,6 +1902,8 @@ fn selection_mixin(c: Cls) -> Cls {
     .method("select", 0, |cx, rt, call| {
         let n = this_element(cx, rt, call)?;
         if applies(&cx.doc(), n) {
+            // Como Chrome, `select()` da el foco al control (`execCommand('copy')` copia de ahi).
+            crate::focus::focus_node(cx, rt, n)?;
             let len = crate::domcore::utf16_len(&control_value(cx, &cx.doc(), n));
             set_range(cx, rt, n, 0, len, None)?;
         }
@@ -1873,6 +1955,9 @@ fn selection_mixin(c: Cls) -> Cls {
         let x = st.node_extra.entry(n).or_default();
         x.sel_start = s2;
         x.sel_end = e2;
+        (x.sel_set, x.sel_script) = (true, true);
+        drop(st);
+        state_changed(cx, rt, n);
         UNDEF
     })
 }

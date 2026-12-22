@@ -9,7 +9,7 @@ use rsm_engine::host::*;
 use rsm_gfx::{Color, DisplayList, IRect, Item, Paint};
 use rsm_text::FontDb;
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -58,6 +58,9 @@ pub struct Fake {
     pub finds: Vec<(u32, u32, u32)>,
     pub warnings: Vec<String>,
     pub clipboard: Vec<String>,
+    /// Escrituras completas en el portapapeles (orden, peticion, contenido) y lecturas pedidas.
+    pub clipboard_writes: Vec<(u32, u32, Clipboard)>,
+    pub clipboard_reads: Vec<(u32, bool)>,
     pub same_document: Vec<String>,
     pub text_input: Vec<bool>,
     pub damage: Vec<Option<IRect>>,
@@ -65,7 +68,6 @@ pub struct Fake {
     pub console: Vec<(ConsoleLevel, String)>,
     /// Fuente y linea de cada mensaje de `console`.
     pub console_at: Vec<(String, u32)>,
-    pub alerts: Vec<String>,
     pub history: Vec<i32>,
     pub reloads: u32,
     /// Lo que el documento pide para sus marcos: (clave, peticion), claves retiradas,
@@ -102,6 +104,10 @@ pub struct Fake {
     pub audio_opens: Vec<(u32, u32)>,
     /// Reproductores cerrados, en orden (las llamadas de `media_calls` se consumen al servirlas).
     pub media_closed: Vec<u32>,
+    /// Pantalla completa pedida o dejada: (numero, entrar). La atiende quien use el anfitrion.
+    pub fullscreen: Vec<(u32, bool)>,
+    /// Peticiones de claves de acceso de la pagina.
+    pub credentials: Vec<rsm_webapi::credentials::CredentialsOp>,
 }
 
 impl Fake {
@@ -132,6 +138,12 @@ impl Fake {
 }
 
 impl Host for Fake {
+    fn credentials_send(&mut self, op: rsm_webapi::credentials::CredentialsOp) {
+        self.credentials.push(op);
+    }
+    fn fullscreen(&mut self, id: u32, on: bool) {
+        self.fullscreen.push((id, on));
+    }
     fn media_open(&mut self, player: u32, url: &str, cors: MediaCors, _mime: &str) {
         self.media_calls.push(player::Call::Open { player, url: url.into(), cors });
     }
@@ -212,8 +224,12 @@ impl Host for Fake {
     fn warn(&mut self, message: &str, _source: &str) {
         self.warnings.push(message.into());
     }
-    fn clipboard_write(&mut self, _command_id: u32, text: &str) {
-        self.clipboard.push(text.into());
+    fn clipboard_write(&mut self, command_id: u32, request: u32, data: Clipboard) {
+        self.clipboard.extend(data.text.clone());
+        self.clipboard_writes.push((command_id, request, data));
+    }
+    fn clipboard_read(&mut self, request: u32, image: bool) {
+        self.clipboard_reads.push((request, image));
     }
     fn same_document_navigation(&mut self, url: &str, _replace: bool) {
         self.same_document.push(url.into());
@@ -234,9 +250,6 @@ impl Host for Fake {
     fn console(&mut self, level: ConsoleLevel, message: &str, source: &str, line: u32) {
         self.console.push((level, message.into()));
         self.console_at.push((source.into(), line));
-    }
-    fn alert(&mut self, message: &str) {
-        self.alerts.push(message.into());
     }
     fn history_go(&mut self, delta: i32) {
         self.history.push(delta);
@@ -279,11 +292,17 @@ impl Host for Fake {
 /// Servicios sincronos de mentira para los scripts: almacenamiento y cookies en memoria.
 #[derive(Default)]
 pub struct Services {
+    /// Dialogos que abrieron los scripts y lo que se les contesta, en orden (sin respuesta, se
+    /// cancelan).
+    pub dialogs: Vec<String>,
+    pub answers: VecDeque<Option<String>>,
     pub local: BTreeMap<String, String>,
     pub session: BTreeMap<String, String>,
     pub cookies: Vec<String>,
     /// WebGL con un ejecutor WARP en el proceso (y WebGL 2 activado).
     pub webgl: bool,
+    /// Se ofrecen claves de acceso.
+    pub passkeys: bool,
 }
 
 /// Criptografia de mentira para los workers de las pruebas.
@@ -313,6 +332,22 @@ impl rsm_engine::host::ThreadCrypto for TestCrypto {
 }
 
 impl ScriptServices for Services {
+    fn passkeys(&mut self) -> bool {
+        self.passkeys
+    }
+    fn dialog(&mut self, kind: ScriptDialog<'_>, message: &str) -> Option<String> {
+        let default = match kind {
+            ScriptDialog::Prompt(d) => format!(" [{d}]"),
+            _ => String::new(),
+        };
+        let name = match kind {
+            ScriptDialog::Alert => "alert",
+            ScriptDialog::Confirm => "confirm",
+            ScriptDialog::Prompt(_) => "prompt",
+        };
+        self.dialogs.push(format!("{name} {message}{default}"));
+        self.answers.pop_front().flatten()
+    }
     fn webgl_supported(&mut self) -> bool {
         self.webgl
     }
@@ -397,8 +432,8 @@ impl Test {
         Self::sized(W, H, 1.0)
     }
 
-    pub fn sized(width: u32, height: u32, scale: f32) -> Test {
-        let o = PageOptions {
+    fn options(width: u32, height: u32, scale: f32) -> PageOptions {
+        PageOptions {
             fonts: fonts(),
             width,
             height,
@@ -409,7 +444,17 @@ impl Test {
             reduced_motion: false,
             composited: false,
             waker: Arc::new(|| {}),
-        };
+        }
+    }
+
+    /// Cambia la pagina por una con el reloj del sistema (antes de cargar el documento), para lo que
+    /// espera a que pase el tiempo sin salir de un script.
+    pub fn system_clock(&mut self) {
+        self.page = Page::new(Self::options(W, H, 1.0));
+    }
+
+    pub fn sized(width: u32, height: u32, scale: f32) -> Test {
+        let o = Self::options(width, height, scale);
         // Reloj manual: la pagina ve solo el tiempo que marca `tick` (regla 9), no lo que tarda la
         // maquina entre medias.
         let now = Instant::now();
@@ -458,6 +503,7 @@ impl Test {
             budget: Default::default(),
             canvas_noise: true,
             pdf_viewer: true,
+            audio_thread: None,
             time_zone: vec![
                 TimeChange { from_ms: 0, offset_min: 60 },
                 TimeChange { from_ms: 1_711_846_800_000, offset_min: 120 },
@@ -575,7 +621,7 @@ impl Test {
     }
 
     /// Lo que pidieron los medios de la pagina y el paso de sus relojes ([`player`]).
-    fn pump_media(&mut self) -> usize {
+    pub fn pump_media(&mut self) -> usize {
         let host = self.host.resources.clone();
         let disk = self.host.disk.clone();
         let doc = self.host.doc_url.clone();

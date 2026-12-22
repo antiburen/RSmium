@@ -185,6 +185,8 @@ struct Ready<'a> {
     ten_bit: bool,
     matrix: u8,
     full_range: bool,
+    /// Proporcion de los pixeles: el fotograma se anuncia con su ancho ya estirado.
+    par: (u32, u32),
     time: i64,
     duration: i64,
 }
@@ -467,6 +469,7 @@ fn mf_ready<'a>(f: &VideoFrame) -> Ready<'a> {
         ten_bit: false,
         matrix: m,
         full_range: fmt.full_range,
+        par: fmt.par,
         time: f.time,
         duration: f.duration,
     }
@@ -605,6 +608,10 @@ impl Stream {
         let tex = self.texture(dev, r.coded, r.ten_bit)?;
         (r.copy)(&tex)?;
         self.push_frame(stream, tex, r.coded, r.crop, r.matrix, r.full_range, r.time, r.duration, out);
+        if let Some(FromGpu::VideoFrame { width, .. }) = out.last_mut() {
+            let shown = u64::from(*width) * u64::from(r.par.0.max(1)) / u64::from(r.par.1.max(1));
+            *width = shown.clamp(1, u64::from(rsm_media::MAX_VIDEO_SIDE)) as u32;
+        }
         Ok(())
     }
 
@@ -651,6 +658,13 @@ impl Stream {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Dice que la prueba (o parte de ella) se omite. Por `stderr` directo: lo de `println!` y
+    /// `eprintln!` lo retiene el arnes y una omitida pasaria por verde. `cargo x probar` las lista.
+    fn omitida(motivo: impl std::fmt::Display) {
+        let prueba = std::thread::current().name().unwrap_or("?").to_string();
+        let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("OMITIDA {prueba}: {motivo}\n"));
+    }
 
     /// Lado, pixeles (nivel 6.2) y memoria de video: lo que un flujo hostil podria reservar.
     #[test]
@@ -742,7 +756,7 @@ mod tests {
     fn packets_and_drains_rebudget_their_stream() {
         const G: u64 = 1 << 30;
         let Ok(dev) = Device::create(rsm_sys::gpu::Driver::Warp, false) else {
-            println!("OMITIDA: sin WARP");
+            omitida("sin WARP");
             return;
         };
         let stream = |owner: u32, bytes: u64| {
@@ -783,7 +797,7 @@ mod tests {
     #[test]
     fn frames_the_player_may_still_show_are_kept() {
         let Ok(dev) = Device::create(rsm_sys::gpu::Driver::Warp, false) else {
-            println!("OMITIDA: sin WARP");
+            omitida("sin WARP");
             return;
         };
         let own = Own::new(Parser::Vp9(vp9::Decoder::new()), 0);

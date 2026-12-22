@@ -74,6 +74,7 @@ impl Doc {
         });
         let dom = match window {
             Some(mut s) => {
+                s.window.set_on_screen(env.visible);
                 for h in &csp_report_only {
                     s.window.add_csp_report_only(h);
                 }
@@ -95,6 +96,9 @@ impl Doc {
             frame_at: None,
             scroll_seen: (0.0, 0.0),
             observed: (u64::MAX, (0.0, 0.0)),
+            observers: false,
+            watch: Default::default(),
+            input_waiting: false,
             console_quota: (now, crate::scripted::CONSOLE_BURST),
             draining: false,
             visited: Rc::default(),
@@ -118,6 +122,7 @@ impl Doc {
             open_scripts: 0,
             base_set: false,
             title: None,
+            title_stale: false,
             policy: head.header("referrer-policy").and_then(ReferrerPolicy::parse),
             loading: HashMap::new(),
             next_load: 0,
@@ -149,6 +154,7 @@ impl Doc {
             scanner: (kind == DocKind::Html).then(crate::preload::Scanner::default),
             scan_base: None,
             preloads: Vec::new(),
+            pending_full: None,
             asked: std::collections::HashSet::new(),
         }
     }
@@ -316,8 +322,13 @@ impl Doc {
         self.pump(host);
     }
 
-    pub(crate) fn set_title(&mut self, title: String) {
-        self.title = Some(title);
+    /// Avisa al anfitrion del titulo, solo si cambia: `document.title = x` llega por el API y otra
+    /// vez como cambio del texto de `<title>`.
+    pub(crate) fn tell_title(&mut self, host: &mut dyn Host, title: String) {
+        if std::mem::take(&mut self.title_stale) || self.title.as_ref() != Some(&title) {
+            host.set_title(&title);
+            self.title = Some(title);
+        }
     }
 
     /// Avanza el analisis con lo recibido.
@@ -485,6 +496,11 @@ impl Doc {
                     self.picture(host, n, false);
                 }
             }
+            "track" => {
+                if let Some(p) = doc.get(n).and_then(|x| x.parent()) {
+                    self.view.shared.media.borrow_mut().tracks_changed(doc, p);
+                }
+            }
             "iframe" | "frame" | "embed" => self.frame_changed(host, n, scripted),
             "input" | "select" | "textarea" | "button" => {
                 // Un script pudo darle valor o marca antes de insertarlo: se conservan.
@@ -527,8 +543,7 @@ impl Doc {
                 let svg = doc.ancestors(n).any(|a| doc.element(a).is_some_and(|e| e.namespace == Namespace::Svg));
                 let t = collapse(&doc.text_content(n));
                 if !svg {
-                    host.set_title(&t);
-                    self.title = Some(t);
+                    self.tell_title(host, t);
                 }
             }
             "style" if doc.containing_shadow_root(n).is_none() => {

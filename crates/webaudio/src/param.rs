@@ -439,6 +439,12 @@ impl Param {
         self.block[if self.constant { 0 } else { i }]
     }
 
+    /// `prune` para un parametro que no se calcula.
+    pub(crate) fn forget_before(&mut self, t: f64) {
+        self.sync();
+        self.prune(t);
+    }
+
     /// Quita los eventos que ya no influyen a partir de `t` (conserva el ultimo iniciado).
     fn prune(&mut self, t: f64) {
         let mut drop = 0;

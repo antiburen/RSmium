@@ -19,6 +19,7 @@ mod grafo;
 mod historial;
 mod json;
 mod minimos;
+mod omitidas;
 mod presupuestos;
 mod probar;
 mod proceso;
@@ -64,11 +65,11 @@ cargo x <orden>
   minimos comparar <resultados>
       Compara un archivo de resultados (`suite clave valor`) con pruebas/minimos.txt.
 
-  vigilar-pruebas [archivo-diff]
-      Lee un diff unificado (de la entrada estandar si no se da archivo) y senala lo que puede
-      debilitar las pruebas. Sale con 1 si encuentra algo.
+  vigilar-pruebas <archivo-diff | ->
+      Lee un diff unificado (`-`: de la entrada estandar, `git diff | cargo x vigilar-pruebas -`) y
+      senala lo que puede debilitar las pruebas. Sale con 1 si encuentra algo.
 
-  vigilar-alcance [archivo-diff] [--declarados <lista>] [--maximo N]
+  vigilar-alcance <archivo-diff | -> [--declarados <lista>] [--maximo N]
       Senala lo que se sale del alcance (RULES, regla 10): formato en archivos de
       pruebas/formato-pendiente.txt, archivos no declarados, borrados, vaciados, reducidos o
       reescritos, y mas de N archivos (60). Sale con 1 si encuentra algo.
@@ -118,6 +119,9 @@ fn main() -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             };
+            // En la CI (GitHub pone `CI=true`) y con `--exigir`, una omitida que no se esperaba es un fallo.
+            let exigir = tiene("--exigir") || std::env::var("CI").is_ok_and(|v| !v.is_empty() && v != "false");
+            let v = if omitidas::informar(&raiz, exigir) { v } else { ejecucion::Veredicto::Falla };
             // 0 bien, 1 fallo que se reproduce, 3 solo fallos inestables (que tambien hay que arreglar).
             return match v {
                 ejecucion::Veredicto::Bien => ExitCode::SUCCESS,
@@ -149,10 +153,14 @@ fn main() -> ExitCode {
     if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }
 
+/// El archivo dado, o la entrada estandar solo si se pide con `-`. Sin argumento no se lee: quien
+/// lanza la orden con una entrada que nadie cierra la dejaba esperando para siempre, sin gastar CPU
+/// ni decir nada.
 fn leer_entrada(archivo: Option<&String>) -> Result<String, String> {
-    match archivo {
-        Some(f) if f != "-" => std::fs::read_to_string(f).map_err(|e| format!("{f}: {e}")),
-        _ => std::io::read_to_string(std::io::stdin()).map_err(|e| format!("entrada estandar: {e}")),
+    match archivo.map(String::as_str) {
+        Some("-") => std::io::read_to_string(std::io::stdin()).map_err(|e| format!("entrada estandar: {e}")),
+        Some(f) => std::fs::read_to_string(f).map_err(|e| format!("{f}: {e}")),
+        None => Err("falta el archivo; `-` lee de la entrada estandar (`git diff | cargo x vigilar-pruebas -`)".into()),
     }
 }
 
@@ -165,6 +173,10 @@ fn vigilar_pruebas(raiz: &std::path::Path, archivo: Option<&String>) -> bool {
         }
     };
     let archivos = diff::leer(&texto);
+    if archivos.is_empty() {
+        println!("vigilar-pruebas: el diff no trae ningun archivo; no se ha mirado nada.");
+        return true;
+    }
     let h = vigilar::vigilar(&archivos, &|r| std::fs::read_to_string(raiz.join(r)).ok());
     print!("{}", vigilar::informe(&h));
     h.is_empty()
@@ -231,6 +243,10 @@ fn vigilar_alcance(raiz: &std::path::Path, args: &[String]) -> bool {
         }
     };
     let archivos = diff::leer(&texto);
+    if archivos.is_empty() {
+        println!("vigilar-alcance: el diff no trae ningun archivo; no se ha mirado nada.");
+        return true;
+    }
     // La lista de pendientes de antes del cambio: la actual mas lo que el diff le quita.
     let mut pendientes = comprobar::leer_lista(&std::fs::read_to_string(raiz.join(comprobar::FORMATO_PENDIENTE)).unwrap_or_default());
     for a in archivos.iter().filter(|a| a.ruta() == comprobar::FORMATO_PENDIENTE) {
@@ -262,4 +278,13 @@ fn rustfmt_de_texto(raiz: &std::path::Path, t: &str) -> Option<String> {
     let salida = hijo.wait_with_output().ok()?;
     let _ = escritor.join();
     salida.status.success().then(|| String::from_utf8_lossy(&salida.stdout).replace("\r\n", "\n"))
+}
+
+#[cfg(test)]
+mod pruebas {
+    #[test]
+    fn sin_argumento_no_se_lee_la_entrada_estandar() {
+        let e = super::leer_entrada(None).expect_err("sin archivo ni `-`");
+        assert!(e.contains("`-`"), "{e}");
+    }
 }

@@ -19,8 +19,8 @@
 //! proceso. Si el navegador no abre los PDF, el marco queda vacio.
 //!
 //! No soportado: `<object>` y `<embed>` con otros documentos (se muestra el contenido
-//! alternativo de `<object>`), `allowfullscreen` (no hay pantalla completa) y redimensionar los
-//! marcos de un `<frameset>` arrastrando sus bordes.
+//! alternativo de `<object>`) y redimensionar los marcos de un `<frameset>` arrastrando sus
+//! bordes.
 
 use crate::host::*;
 use crate::limits::*;
@@ -85,6 +85,8 @@ pub(crate) fn key(n: NodeId) -> u32 {
 struct Live {
     /// Lo ultimo que se pidio: URL y `srcdoc`.
     wanted: (String, Option<String>),
+    /// Un script volvio a poner `src` o `srcdoc`: se navega aunque no haya cambiado.
+    again: bool,
     loading: bool,
     /// El elemento tiene caja, segun lo ultimo que se dijo al anfitrion.
     rendered: bool,
@@ -105,6 +107,10 @@ impl Frames {
     }
     pub fn has_lazy(&self) -> bool {
         !self.lazy.is_empty()
+    }
+    /// El elemento del marco que el anfitrion conoce como `key_`.
+    pub fn node(&self, key_: u32) -> Option<NodeId> {
+        self.live.keys().copied().find(|&n| key(n) == key_)
     }
 }
 
@@ -137,7 +143,7 @@ impl Doc {
         let wanted = (url, srcdoc);
         match self.frames.live.get(&n) {
             // Un cambio de otro atributo no vuelve a cargar el marco.
-            Some(l) if l.wanted == wanted => return,
+            Some(l) if l.wanted == wanted && !l.again => return,
             None if self.frames.live.len() >= MAX_FRAMES => return host.warn("demasiados marcos en el documento", ""),
             _ => {}
         }
@@ -157,14 +163,52 @@ impl Doc {
             // `sandbox` solo es de `<iframe>`: un `<frame>` (o un PDF) no lo tiene ni lo hereda.
             sandbox: e.attr("sandbox").filter(|_| iframe).map(|s| s.chars().take(1024).collect()),
             referrer_policy: e.attr("referrerpolicy").and_then(ReferrerPolicy::parse).or(self.policy),
-            replace: !scripted || !self.frames.live.contains_key(&n),
+            // La primera carga y volver a la misma direccion no anaden historial.
+            replace: !scripted || self.frames.live.get(&n).is_none_or(|l| l.wanted.0 == wanted.0),
             no_scrollbars: e.attr("scrolling").is_some_and(|s| trim(s).eq_ignore_ascii_case("no")),
             margin: (margin(e.attr("marginwidth")), margin(e.attr("marginheight"))),
             allow: e.attr("allow").filter(|_| e.is_html("iframe")).map(|s| whole_directives(s, ALLOW_BYTES)).unwrap_or_default(),
+            allowfullscreen: iframe && e.attr("allowfullscreen").is_some(),
         };
         let rendered = self.frames.live.get(&n).is_none_or(|l| l.rendered);
-        self.frames.live.insert(n, Live { wanted, loading: true, rendered });
+        self.frames.live.insert(n, Live { wanted, again: false, loading: true, rendered });
         host.frame_navigate(key(n), req);
+    }
+
+    /// Un script puso el atributo `name` (`src` o `srcdoc`) de un marco que ya habia: se vuelve a
+    /// cargar aunque el valor sea el mismo (`iframe.src = iframe.src`). Un `src` con `srcdoc` no.
+    pub(crate) fn frame_source_set(&mut self, host: &mut dyn Host, n: NodeId, name: &str) {
+        let doc = self.dom.doc();
+        let shadowed = name == "src" && doc.attr(n, "srcdoc").is_some();
+        match self.frames.live.get_mut(&n) {
+            Some(l) if !shadowed && doc.is_connected(n) => l.again = true,
+            _ => return,
+        }
+        self.frame_changed(host, n, true);
+    }
+
+    /// Si la ventana que abra `element` con ese destino tiene `opener`: con nombre, salvo
+    /// `rel=noopener` o `noreferrer`; `_blank`, solo con `rel=opener`.
+    pub(crate) fn keeps_opener(&self, element: Option<NodeId>, target: &str) -> bool {
+        let rel = element.and_then(|n| self.dom.doc().attr(n, "rel")).unwrap_or_default();
+        let has = |want: &str| rel.split_ascii_whitespace().any(|t| t.eq_ignore_ascii_case(want));
+        !has("noopener") && !has("noreferrer") && (has("opener") || !trim(target).eq_ignore_ascii_case("_blank"))
+    }
+
+    /// Politica de referente de una navegacion que pide `element` (un enlace o un formulario):
+    /// `rel=noreferrer`, su `referrerpolicy` o, si no dice nada, la del documento.
+    pub(crate) fn navigation_policy(&self, element: Option<NodeId>) -> Option<ReferrerPolicy> {
+        if let Some(e) = element.and_then(|n| self.dom.doc().element(n)) {
+            if e.attr("rel").is_some_and(|r| r.split_ascii_whitespace().any(|t| t.eq_ignore_ascii_case("noreferrer"))) {
+                return Some(ReferrerPolicy::NoReferrer);
+            }
+            if (e.is_html("a") || e.is_html("area"))
+                && let Some(p) = e.attr("referrerpolicy").and_then(ReferrerPolicy::parse)
+            {
+                return Some(p);
+            }
+        }
+        self.policy
     }
 
     /// Todos los marcos del documento dejan de existir (el documento se descarta o se rehace).
@@ -205,7 +249,7 @@ impl Doc {
 
     fn load_frame_now(&mut self, host: &mut dyn Host, n: NodeId) {
         // Marcado como vivo para que `frame_changed` no lo vuelva a aplazar.
-        self.frames.live.insert(n, Live { wanted: (String::new(), None), loading: false, rendered: true });
+        self.frames.live.insert(n, Live { wanted: (String::new(), None), loading: false, rendered: true, again: false });
         self.frame_changed(host, n, false);
     }
 
@@ -238,7 +282,12 @@ impl Doc {
     /// disposicion de una pestana nueva.
     pub(crate) fn go(&mut self, host: &mut dyn Host, target: Option<&str>, mut req: NavigationRequest) {
         let t = target.map(trim).unwrap_or("");
-        let named = !t.is_empty() && !t.eq_ignore_ascii_case("_self") && !t.eq_ignore_ascii_case("_blank");
+        let blank = t.eq_ignore_ascii_case("_blank");
+        let named = !t.is_empty() && !t.eq_ignore_ascii_case("_self") && !blank;
+        // `target=_blank rel=opener`: la abre el navegador como una ventana con nombre.
+        if blank && req.opener && req.disposition == Disposition::ForegroundTab {
+            return host.navigate_frame(None, "_blank", req);
+        }
         if named && req.disposition == Disposition::CurrentTab {
             // `_parent`, `_top` o el nombre de un marco: lo resuelve quien conoce el arbol. Si
             // nadie se llama asi, es una pestana nueva.

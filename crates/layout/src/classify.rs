@@ -13,7 +13,10 @@ fn paint_only(id: LonghandId) -> bool {
         || (L::background_color.index()..=L::background_blend_mode.index()).contains(&id.index())
         || (L::mask_image.index()..=L::mask_composite.index()).contains(&id.index())
         || (L::scroll_padding_top.index()..=L::scroll_margin_left.index()).contains(&id.index())
-        || (L::border_top_color.index()..=L::border_image_repeat.index()).contains(&id.index());
+        || (L::border_top_color.index()..=L::border_image_repeat.index()).contains(&id.index())
+        // Las de SVG no tocan la disposicion de las cajas.
+        || (L::fill.index()..=L::paint_order.index()).contains(&id.index())
+        || (L::stop_color.index()..=L::svg_y.index()).contains(&id.index());
     decoration
         || matches!(
             id,
@@ -29,6 +32,9 @@ fn paint_only(id: LonghandId) -> bool {
                 | L::text_decoration_color
                 | L::text_decoration_thickness
                 | L::webkit_text_fill_color
+                | L::webkit_text_stroke_color
+                | L::webkit_text_stroke_width
+                | L::text_emphasis_color
                 | L::visibility
                 | L::cursor
                 | L::pointer_events
@@ -56,7 +62,10 @@ fn paint_only(id: LonghandId) -> bool {
 
 pub(crate) fn only_paint_differs(a: &ComputedStyle, b: &ComputedStyle) -> bool {
     let collapse = |s: &ComputedStyle| s.inherited.visibility == Visibility::Collapse;
-    collapse(a) == collapse(b) && a.diff(b).into_iter().all(paint_only)
+    // Lo que decide la colocacion y no es ninguna propiedad (la posicion estatica y el bloque
+    // contenedor de la capa superior).
+    let placed = a.original_display == b.original_display && a.top_layer == b.top_layer;
+    collapse(a) == collapse(b) && placed && a.diff(b).into_iter().all(paint_only)
 }
 
 pub(crate) fn is_scroller(st: &ComputedStyle) -> bool {
@@ -184,10 +193,18 @@ pub(crate) fn classify(e: &Element, st: &ComputedStyle, replaced: bool, in_flex:
         flags = (flags | BFC | ITEM) & !FLOAT;
     }
     if replaced {
+        let field = e.namespace == Namespace::Html
+            && (e.name == "select" || e.name == "textarea" || e.name == "input" && !e.attr("type").is_some_and(|t| t.eq_ignore_ascii_case("image")));
+        if field {
+            flags |= CONTROL;
+        }
         return (Kind::Replaced, (flags | BFC) & !(CELL | CAPTION | CLAMP | MULTICOL));
     }
     if e.namespace != Namespace::Html {
         return (kind, flags);
+    }
+    if e.name == "button" || button_label(e).is_some() {
+        flags |= FIT;
     }
     match &*e.name.as_str() {
         "br" => return (Kind::Br, INLINE_LEVEL),
@@ -271,8 +288,14 @@ pub(crate) fn classify_display(st: &ComputedStyle, blockify: bool) -> (Kind, u32
     if l.position != Position::Static {
         f |= CB_ABS;
     }
-    if kind != Kind::Inline && contains_fixed(st) {
+    // La contencion de disposicion o de pintura aisla la caja: contexto de formato propio y
+    // bloque contenedor de todo lo posicionado.
+    let contains = crate::engine::containment(st).any(Contain::LAYOUT | Contain::PAINT);
+    if kind != Kind::Inline && (contains || contains_fixed(st)) {
         f |= CB_ABS | CB_FIXED;
+    }
+    if kind == Kind::Block && contains {
+        f |= BFC;
     }
     (kind, f)
 }

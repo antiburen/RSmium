@@ -4,7 +4,7 @@ use crate::engine::{Engine, Margins, margins, padding, ratio_of, rtl};
 use crate::fragment::*;
 use crate::geom::{Rect, snap};
 use crate::positioned::relative_offset;
-use crate::tree::{Kind, flag::*};
+use crate::tree::{Kind, NONE, flag::*};
 use rsm_css::ComputedStyle;
 use rsm_css::values::*;
 use std::rc::Rc;
@@ -202,7 +202,7 @@ impl Engine<'_> {
                 let g = main_gap * (r.len().max(1) - 1) as f32;
                 items[r.clone()].iter().map(|i| i.hypothetical() + i.mm).sum::<f32>() + g
             };
-            let content = lines.iter().map(total).fold(0.0, f32::max);
+            let content = self.contained_height(b).unwrap_or_else(|| lines.iter().map(total).fold(0.0, f32::max));
             let h = content + e.ver() + gutter.1;
             inner(self.clamp_height(b, h, cs.cb_w, cs.cb_h))
         });
@@ -250,14 +250,15 @@ impl Engine<'_> {
             sizes[0] = match cross {
                 Some(c) => c,
                 None => {
-                    let h = sizes[0] + e.ver() + gutter.1;
+                    let h = self.contained_height(b).filter(|_| ax.row).unwrap_or(sizes[0]) + e.ver() + gutter.1;
                     inner(self.clamp_height(b, h, cs.cb_w, cs.cb_h))
                 }
             };
         }
         let gap_sum = cross_gap * (lines.len().max(1) - 1) as f32;
         let used: f32 = sizes.iter().sum::<f32>() + gap_sum;
-        let cross_size = cross.unwrap_or_else(|| inner(self.clamp_height(b, used + e.ver() + gutter.1, cs.cb_w, cs.cb_h)));
+        let tall = self.contained_height(b).filter(|_| ax.row).unwrap_or(used);
+        let cross_size = cross.unwrap_or_else(|| inner(self.clamp_height(b, tall + e.ver() + gutter.1, cs.cb_w, cs.cb_h)));
         let mut free = cross_size - used;
         let content = st.flex.align_content;
         let (mut at, mut between) = (0.0, 0.0);
@@ -563,7 +564,10 @@ impl Engine<'_> {
         if free {
             return f.h;
         }
-        let bottom = f.kids.iter().map(|k| k.y + self.f.get(k.frag).h);
+        // Las cajas fuera de flujo no son contenido: una absoluta al 100 % lo doblaria.
+        let out = |bx: u32| bx != NONE && matches!(self.t.b(bx).style.layout.position, Position::Absolute | Position::Fixed);
+        let flowing = |k: &&Link| !out(self.f.get(k.frag).bx);
+        let bottom = f.kids.iter().filter(flowing).map(|k| k.y + self.f.get(k.frag).h);
         let lines = f.lines.iter().flat_map(|l| &l.lines).map(|l| l.rect.bottom());
         let e = self.edges(c, cb_w);
         bottom.chain(lines).fold(e.t, f32::max) + e.b

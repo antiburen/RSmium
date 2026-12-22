@@ -164,17 +164,18 @@ fn errores_y_carga_fallida() {
         a.onerror = e => { log.push('err:' + e.constructor.name + ':' + e.message + ':' + e.lineno); e.preventDefault(); };
         const b = new Worker('no-existe.js');
         b.onerror = e => log.push('carga:' + e.constructor.name);
-        const c = new Worker('data:text/javascript,self.onerror = () => true; throw 1');
+        const c = new Worker('data:text/javascript,self.onerror = () => true; setTimeout(() => postMessage("sigue"), 0); throw 1');
         c.onerror = () => log.push('no debe llegar');
+        // El error que `c` se quedo llegaria antes que este mensaje, que sale despues.
+        c.onmessage = e => log.push(e.data);
         "#,
     );
-    let r = wait_log(&mut w, &sh, &net, &mut served, 2);
+    let r = wait_log(&mut w, &sh, &net, &mut served, 3);
     let mut parts: Vec<&str> = r.split('|').collect();
     parts.sort();
-    assert_eq!(parts, ["carga:Event", "err:ErrorEvent:Uncaught RangeError: mal:1"]);
-    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(parts, ["carga:Event", "err:ErrorEvent:Uncaught RangeError: mal:1", "sigue"]);
     w.run_tasks(100);
-    assert_eq!(log_len(&mut w), 2);
+    assert_eq!(log_len(&mut w), 3);
     check(
         &mut w,
         r#"
@@ -483,4 +484,28 @@ fn worker_reserva_la_memoria_de_emscripten() {
     let mut served = 0;
     js(&mut w, "window.log = []; new Worker('e.js').onmessage = e => log.push(e.data);");
     assert_eq!(wait_log(&mut w, &sh, &net, &mut served, 1), "ok 33554432 RangeError");
+}
+
+/// Un intercambio de mensajes entre puertos que no acaba nunca, dentro del worker, no deja sin
+/// turno a sus temporizadores ni a lo que le manda la pagina.
+#[test]
+fn mensajes_sin_fin_en_un_worker_no_le_quitan_los_temporizadores() {
+    let (mut w, sh) = window();
+    let net = Net::new();
+    let mut served = 0;
+    js(
+        &mut w,
+        r#"
+        window.log = [];
+        const src = `
+          const c = new MessageChannel(); c.port2.onmessage = () => c.port1.postMessage(0); c.port1.postMessage(0);
+          setTimeout(() => postMessage('t0'), 0);
+          let n = 0; const id = setInterval(() => { postMessage('i' + ++n); if (n === 2) { clearInterval(id); onmessage = e => postMessage('eco:' + e.data); postMessage('listo'); } }, 1);
+        `;
+        window.w = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })));
+        w.onmessage = e => { log.push(e.data); if (e.data === 'listo') w.postMessage('hola'); };
+        "#,
+    );
+    assert_eq!(wait_log(&mut w, &sh, &net, &mut served, 5), "t0|i1|i2|listo|eco:hola");
+    js(&mut w, "window.w.terminate();");
 }

@@ -14,6 +14,7 @@ use rsm_engine::compose::{Composer, Frame, ScrollOrder};
 use rsm_gfx::{IRect, Part};
 use rsm_protocol::{ConsoleLevel, DocumentId, InputEvent, PageId, Rect, SurfaceLayout, ToBrowser, ToRenderer};
 use rsm_sys::ipc::{Channel, SharedAccess, SharedHandle, SharedMemory};
+use rsm_sys::wait;
 use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
@@ -36,6 +37,8 @@ pub enum Msg {
     Commit { page: PageId, doc: DocumentId, frame: Option<Arc<Frame>>, order: Option<ScrollOrder> },
     /// La pagina quiere un aviso en el proximo refresco.
     WantTick(PageId),
+    /// Mensaje al navegador que sale cuando lo grabado antes ya este pintado y colocado.
+    AfterFrame(PageId, ToBrowser),
 }
 
 /// Ultimo desplazamiento de cada pagina que el hilo principal aun no ha recogido.
@@ -71,6 +74,8 @@ struct View {
     gl: Vec<rsm_engine::GlPlace>,
     /// Posicion ya comunicada a la pagina.
     told: ((f32, f32), u32),
+    /// Mensajes que esperan a que lo grabado este pintado.
+    after: Vec<ToBrowser>,
     /// Donde estan los marcos del documento segun lo ultimo que se dijo al navegador.
     placed: Vec<rsm_engine::compose::PlacedFrame>,
     /// Fotogramas desde el ultimo resumen: duraciones, e inicio del ultimo para medir huecos.
@@ -82,14 +87,14 @@ struct View {
 
 pub struct Compositor {
     chan: Arc<Channel>,
-    main: Sender<Wake>,
+    main: wait::Sender<Wake>,
     positions: Positions,
     raster: rsm_gfx::Renderer,
     views: HashMap<PageId, View>,
 }
 
 /// Arranca el hilo. Devuelve por donde hablarle y el buzon de desplazamientos.
-pub fn spawn(chan: Arc<Channel>, main: Sender<Wake>) -> std::io::Result<(Sender<Msg>, Positions)> {
+pub fn spawn(chan: Arc<Channel>, main: wait::Sender<Wake>) -> std::io::Result<(Sender<Msg>, Positions)> {
     let (tx, rx) = channel();
     let positions = Positions::default();
     let threads = std::thread::available_parallelism().map_or(2, |n| n.get()).clamp(1, 4);
@@ -154,6 +159,11 @@ impl Compositor {
                     v.wants_tick = true;
                 }
             }
+            Msg::AfterFrame(page, m) => {
+                if let Some(v) = self.views.get_mut(&page) {
+                    v.after.push(m);
+                }
+            }
         }
     }
 
@@ -177,6 +187,7 @@ impl Compositor {
                     unseen: false,
                     told: ((0.0, 0.0), 0),
                     placed: Vec::new(),
+                    after: Vec::new(),
                     videos: Vec::new(),
                     gl: Vec::new(),
                     times: Vec::new(),
@@ -239,7 +250,11 @@ impl Compositor {
                     let _ = self.main.send(Wake::Tick(page));
                 }
             }
-            T::Input { page, event } => {
+            T::Input { page, doc, event } => {
+                // Para otro documento: ni se desplaza este ni se le entrega.
+                if event.acts_on_document() && self.views.get(&page).is_some_and(|v| v.doc != doc) {
+                    return;
+                }
                 let taken = match (&event, self.views.get_mut(&page)) {
                     (InputEvent::Wheel { x, y, dx, dy, precise, mods }, Some(v)) if !mods.ctrl && !mods.shift => {
                         let k = WHEEL_STEP * v.scale;
@@ -247,7 +262,7 @@ impl Compositor {
                     }
                     _ => false,
                 };
-                let _ = self.main.send(if taken { Wake::Wheel(page, event) } else { Wake::Message(T::Input { page, event }) });
+                let _ = self.main.send(if taken { Wake::Wheel(page, event) } else { Wake::Message(T::Input { page, doc, event }) });
             }
             _ => {}
         }
@@ -335,6 +350,12 @@ impl Compositor {
                 }
             }
         }
+        // Sin verse no hay fotogramas que esperar.
+        if !v.after.is_empty() && (!v.visible || !v.composer.dirty()) {
+            for m in v.after.drain(..) {
+                let _ = self.chan.send(&m.encode());
+            }
+        }
         if ask && v.asked.is_none() {
             v.asked = Some(now);
             self.send(&ToBrowser::FrameRequest { page });
@@ -414,7 +435,7 @@ fn paint(raster: &rsm_gfx::Renderer, page: PageId, v: &mut View) -> Painted {
     }
     s.busy[buffer] = true;
     v.seq = v.seq.wrapping_add(1);
-    Painted::Done(ToBrowser::FrameReady { page, surface: s.id, buffer: buffer as u8, seq: v.seq, damage: copy })
+    Painted::Done(ToBrowser::FrameReady { page, doc: v.doc, surface: s.id, buffer: buffer as u8, seq: v.seq, damage: copy })
 }
 
 /// Recorta las zonas, quita las contenidas en otras y las une si son demasiadas.
@@ -456,5 +477,25 @@ mod tests {
         assert_eq!(v, vec![Rect::new(0, 0, 100, 80), Rect::new(90, 70, 30, 30)]);
         let many: Vec<IRect> = (0..40).map(|i| IRect::new(i * 3, 0, 1, 1)).collect();
         assert_eq!(coalesce(many, 120, 100), vec![Rect::new(0, 0, 118, 1)]);
+    }
+
+    /// La rueda girada mientras se veia un documento no toca el siguiente: ni lo desplaza ni le llega.
+    #[test]
+    fn wheel_for_another_document_is_dropped() {
+        let (chan, _browser) = Channel::pair().unwrap();
+        let (main, woken) = wait::channel();
+        let raster = rsm_gfx::Renderer::new(rsm_gfx::RenderOptions::default(), 1 << 20, 1 << 20);
+        let mut c = Compositor { chan: Arc::new(chan), main, positions: Positions::default(), raster, views: HashMap::new() };
+        let (url, status_text, content_type) = ("https://a.example/".into(), "OK".into(), "text/html".into());
+        let kind = rsm_protocol::ResponseKind::Basic;
+        let head = rsm_protocol::ResponseHead { url, status: 200, status_text, content_type, headers: Vec::new(), kind, redirected: false };
+        c.handle(Msg::Browser(ToRenderer::CreatePage { page: 1, width: 10, height: 10, scale: 1.0, zoom: 1.0, visible: true }));
+        c.handle(Msg::Browser(ToRenderer::LoadDocument { page: 1, doc: 2, response: head, secure_context: true }));
+        let event = InputEvent::Wheel { x: 1, y: 1, dx: 0.0, dy: -1.0, precise: false, mods: Default::default() };
+        let wheel = |doc| Msg::Browser(ToRenderer::Input { page: 1, doc, event: event.clone() });
+        c.handle(wheel(1));
+        assert!(woken.try_recv().is_err());
+        c.handle(wheel(2));
+        assert!(woken.try_recv().is_ok());
     }
 }

@@ -9,11 +9,35 @@ JavaScript se puede desactivar en Configuración (general) y por sitio desde la 
 internas no pasan por el renderer y nunca ejecutan scripts. Lo que los scripts necesitan del navegador:
 - Cookies y `localStorage`: copia en el renderer, enviada con cada documento; las escrituras se aplican a la copia y las
   valida el navegador. Las cookies se vuelven a pedir tras cada escritura y cada petición de red.
-- Diálogos: `alert` se muestra sin bloquear; `confirm` devuelve `false` y `prompt` `null` al momento. `beforeunload` solo pregunta con activación del usuario y nunca retiene (ver abajo).
+- Diálogos: `alert`, `confirm` y `prompt` bloquean el script hasta que se contestan (la espera no gasta su presupuesto,
+  que es de CPU; el navegador no da el renderer por colgado y el compositor sigue desplazando). Como en Chrome: solo en
+  la pestaña activa de la última ventana usada y sin minimizar; desde otra, `confirm` y `prompt` salen cancelados y
+  `alert` deja seguir y se enseña al volver; cambiar de pestaña o de ventana, navegar, recargar o cerrar los cancela.
+  Ninguno en `beforeunload`, `pagehide` ni `unload`, ni en marcos aislados sin `allow-modals`. Los marcos de otro origen
+  también preguntan, como en Chrome 159 (guarda la negativa tras una marca apagada): el título dice que habla una página
+  incrustada, con la dirección de red de la que viene o sin ninguna (`data:`, `srcdoc` aislado), nunca como si hablase
+  el sitio de la pestaña. Hay uno a la vez por pestaña, y desde el segundo de un documento se puede no dejar abrir más
+  en toda ella, marcos incluidos. El audio y el vídeo de `<video>` y `<audio>` siguen mientras se espera, y Web Audio también. A diferencia de
+  Chrome:
+  - Las pestañas del mismo sitio comparten renderer: mientras una ventana tiene un diálogo delante, los scripts de las
+    demás pestañas de ese sitio también esperan (a Chrome le pasa solo cuando dos pestañas comparten proceso).
+  - Un vídeo que va pintado dentro de la página (girado, o bajo `opacity`, filtros o mezclas), y no compuesto aparte
+    por el navegador, se queda en el último fotograma.
+  - Sin aviso en la consola al suprimirlos ni marca en la pestaña de un `alert` pendiente.
+  - `window.print()` no existe (llamarlo lanza `TypeError`).
+  `beforeunload` solo pregunta con activación del usuario y nunca retiene (ver abajo).
+- Permisos: cerrar tres veces la pregunta de un origen sin contestarla lo bloquea una semana (como Chrome), hasta que se
+  restablecen sus permisos.
+- Portapapeles: que una página lo lea pregunta y la decisión se recuerda para su origen; las preguntas de lectura de
+  un marco salen con el origen de la pestaña. En modo de prueba las páginas usan un portapapeles en memoria.
 - Zona horaria: tabla de cambios de hora de 40 años antes y después del actual; fuera de ahí, el desplazamiento del extremo.
 - Enlaces visitados: cada sitio solo ve los que él mismo llevó a seguir (por sitio de nivel superior y origen, en memoria).
 - Aleatoriedad y resúmenes: CNG dentro del renderer, comprobado en el sandbox real.
-- Un script colgado se corta a los 20 s, y la consola dice dónde estaba; a los 8 s el navegador ya ofrece esperar o salir.
+- Un script colgado se corta a los 20 s, y la consola dice dónde estaba; a los 8 s el navegador ya ofrece esperar o salir
+  (y cierra sin preguntar el proceso que solo aloja marcos). Esos 8 s solo cuentan mientras corre el navegador (no el
+  tiempo dormido ni parado), y pasados se mira si el proceso tuvo CPU: se da por colgado si gastó 8 s sin contestar o
+  no gasta nada; uno sin turno en un equipo saturado tiene más, hasta seis plazos. Lo mismo al esperar que un renderer
+  sin páginas se cierre, que una página se congele o conteste a `beforeunload`, y con el proceso de GPU.
   Heap de 384 MB por página. Los errores sin capturar llegan a la consola con su traza, como en Chrome.
 
 Cookies de terceros (bloqueadas por defecto), como en Chrome:
@@ -49,16 +73,21 @@ Historial y cache de ida y vuelta:
 - Al dejar un documento (también al cerrar la pestaña o cuando su página va a otro proceso), él y sus marcos reciben,
   como en Chrome, `pagehide` sin `persisted`, `visibilitychange` a `hidden` y `unload`; al entrar en la cache de ida y
   vuelta, `pagehide` con `persisted` y `visibilitychange`. Los tres oyentes tienen 500 ms en total (lo que da Chrome a
-  `unload`); si se agotan, el documento ya no ejecuta nada más y la navegación sigue. Sus últimas escrituras de cookies y
-  almacenamiento se aplican con su origen, y lo que pida entonces con `keepalive` (`sendBeacon`, `fetch`) sale en su
+  `unload`); si se agotan, el documento ya no ejecuta nada más y la navegación sigue. Sus últimas escrituras de cookies
+  y almacenamiento se aplican con su origen, y lo que pida entonces con `keepalive` (`sendBeacon`, `fetch`) sale en su
   nombre y sin respuesta, hasta 16 peticiones y 64 KiB de cuerpos por documento; nada más (ni ventanas, ni navegación,
-  ni diálogos, ni permisos, ni lecturas). En vuelo, como mucho 4 (64 KiB) por renderer y 8 (256 KiB) por perfil, con
-  30 s de plazo: lo que no cabe se descarta, y se cortan si su renderer cae o se le expulsa o al cerrarse el perfil, no
-  al cerrarse en orden. Las que tenía en curso al irse se cancelan. El navegador recuerda 10 s las 32 últimas páginas
-  cerradas, cada una solo para su renderer. Un renderer sin páginas termina en cuanto contesta a un `Ping` enviado tras
-  la última (ya corrieron sus oyentes de salida y llegó lo que enviaron), o a los 8 s si no contesta. Al cerrar el perfil de incógnito
-  o borrar los datos se olvida lo que sus documentos retirados aún podían enviar, y los renderers de incógnito en
-  retirada terminan en el acto (una sesión nueva nunca reutiliza su proceso).
+  ni diálogos, ni permisos, ni lecturas). Una vez enviadas son del navegador, con la CSP, el CORS, el `Referer` y las
+  credenciales decididos al pedirlas. En vuelo, como mucho 8 (128 KiB) por sitio y 16 (256 KiB) por perfil, con 30 s de
+  plazo; las que no caben esperan turno en el navegador (32 por sitio, dentro de esos 128 KiB; 128 y 1 MiB entre todas,
+  contando URL y cabeceras) y solo se descartan si tampoco caben ahí. De las que tenía en curso al irse, las que pidió
+  con `keepalive` (antes o en `beforeunload`) siguen hasta 64 KiB por documento, 16 por sitio y 24 por perfil, con 30 s
+  desde entonces y sin respuesta; las demás se cancelan. Siguen también si su renderer cae; se cortan (y se olvidan las
+  que esperan) si se le expulsa o al cerrarse el perfil o el navegador. Chrome no tiene estos topes por sitio ni el plazo. El navegador
+  recuerda 10 s las 32 últimas páginas cerradas, cada una solo para su renderer. Un renderer sin páginas termina en
+  cuanto contesta a un `Ping` enviado tras la última (ya corrieron sus oyentes de salida y llegó lo que enviaron), o a
+  los 8 s si no contesta. Al cerrar el perfil de incógnito o borrar los datos se olvida lo que sus documentos retirados
+  aún podían enviar, y los renderers de incógnito en retirada terminan en el acto (una sesión nueva nunca reutiliza su
+  proceso).
 - Antes de dejar una página, por algo que hace el usuario (barra de direcciones, atrás y adelante, recargar, cerrar la
   pestaña o la ventana, salir del navegador) o que empieza ella misma (`location`, enlaces, formularios, `history`,
   `location.reload()`), como Chrome (medido): `beforeunload` en ella y en sus marcos, y si alguno pide confirmar y su documento
@@ -73,7 +102,7 @@ Historial y cache de ida y vuelta:
   el usuario, lo que pida la página sale sin preguntar hasta otra entrada suya: Chrome la deja preguntar otra vez en
   seguida (medido), y así una página no encadena diálogos.
 - Entrada: el renderer atiende la entrada del usuario antes que la red y los avisos de sus hilos (como las tareas de
-  entrada de Chrome). Un clic en Wikipedia tras cargar se atendía en 0,6-1,1 s; ahora en 16-60 ms.
+  entrada de Chrome); las órdenes de edición (Copiar, Pegar, Deshacer...) van con ella, en orden. Un clic en Wikipedia tras cargar se atendía en 0,6-1,1 s; ahora en 16-60 ms.
 
 No soportado o pendiente:
 - `document.referrer` sale de la navegación con su política (vacío al volver atrás o recargar); `history.length` es el
@@ -98,6 +127,10 @@ No soportado o pendiente:
   así que el servidor recibe una petición más. Un POST (o cualquiera con cuerpo) no se repite: su respuesta queda en
   pausa sin leerla, como cuando Chrome topa con el límite de conexiones por servidor; caben 8 así por perfil y la
   siguiente aparece en la lista como fallida, con el motivo. «Reanudar» con las 8 plazas ocupadas aún no hace nada.
+- Descargas automáticas, como mucho una por pulsación en toda la pestaña, la pidan la página, sus marcos (también de
+  otro sitio) o la ventana que abre: se deciden por el orden en que se pidieron, y las demás preguntan. Ir a otra página
+  desde la interfaz empieza de nuevo. Diferencia con Chrome: una página de la ventana abierta que baja algo ella misma,
+  sin pulsación propia, cuenta aparte.
 - La interfaz está en español y en inglés, como Chrome: español si la interfaz de Windows lo está; si no, inglés (o
   `--lang=en|es`, o el ajuste Idioma, que se aplica al reiniciar). No hay más idiomas. `Accept-Language` y
   `navigator.languages` siguen al idioma elegido. Los avisos de la consola de desarrollo siguen solo en español.

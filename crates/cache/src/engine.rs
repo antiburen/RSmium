@@ -7,7 +7,7 @@
 
 use crate::query::{Query, base_url, parse_vary};
 use crate::store::Store;
-use rsm_cache_wire::{BatchOp, Call, Failure, Mode, Options, Outcome, Reply, Request, Response, Target};
+use rsm_cache_wire::{BatchOp, Call, Failure, MARK_EMBEDDABLE, MARK_NO_CREDENTIALS, Mode, Options, Outcome, Reply, Request, Response, ResponseType, Target};
 use rsm_idb::engine::{Client, OriginKey};
 use rsm_idb::tlv::Item;
 use std::collections::hash_map::RandomState;
@@ -442,6 +442,39 @@ pub struct Engine {
     /// Tope de cuerpos en memoria de caches sin nombre (ver [`MAX_RAM_BODIES`]).
     ram_limit: u64,
     ram_site_limit: u64,
+    /// Los clientes cuyo documento exige `Cross-Origin-Embedder-Policy`.
+    embedders: HashMap<Client, Embedder>,
+}
+
+/// La `Cross-Origin-Embedder-Policy` de quien consulta, la que le asigno el navegador. Una
+/// respuesta opaca guardada por otro documento del origen (que no la tenga) solo se le entrega si
+/// su politica la admite (Service Workers, "Query Cache", y la comprobacion CORP de Fetch).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Embedder {
+    #[default]
+    UnsafeNone,
+    RequireCorp,
+    Credentialless,
+}
+
+impl Embedder {
+    fn allows(self, r: &Response) -> bool {
+        let has = |mark: (&str, &str)| r.headers.iter().any(|(n, v)| n == mark.0 && v == mark.1);
+        r.kind != ResponseType::Opaque
+            || match self {
+                Embedder::UnsafeNone => true,
+                Embedder::RequireCorp => has(MARK_EMBEDDABLE),
+                Embedder::Credentialless => has(MARK_EMBEDDABLE) || has(MARK_NO_CREDENTIALS),
+            }
+    }
+}
+
+/// Las cabeceras que se guardan con una respuesta opaca: de las marcas, las que traiga (cada una,
+/// una vez).
+fn opaque_marks(kind: ResponseType, headers: &[(String, String)]) -> Vec<(String, String)> {
+    let marks = [MARK_EMBEDDABLE, MARK_NO_CREDENTIALS].into_iter();
+    let there = marks.filter(|m| kind == ResponseType::Opaque && headers.iter().any(|(n, v)| n == m.0 && v == m.1));
+    there.map(|(n, v)| (n.to_string(), v.to_string())).collect()
 }
 
 impl Default for Engine {
@@ -515,6 +548,7 @@ struct QueryRun {
     /// Con todo encontrado: se leen los cuerpos.
     reading: Option<std::vec::IntoIter<Found>>,
     entries: Vec<(Request, Option<Response>)>,
+    embedder: Embedder,
 }
 
 struct BatchRun {
@@ -560,6 +594,7 @@ impl Engine {
             index_budget: INDEX_DECODE_BUDGET,
             ram_limit: MAX_RAM_BODIES,
             ram_site_limit: MAX_RAM_BODIES_SITE,
+            embedders: HashMap::new(),
         }
     }
 
@@ -587,6 +622,14 @@ impl Engine {
     pub fn set_ram_bodies_limit(&mut self, total: u64, per_site: u64) {
         self.ram_limit = total;
         self.ram_site_limit = per_site;
+    }
+
+    /// La COEP de `client`, hasta que se vaya. Antes de atender sus llamadas.
+    pub fn set_embedder(&mut self, client: Client, embedder: Embedder) {
+        match embedder {
+            Embedder::UnsafeNone => self.embedders.remove(&client),
+            _ => self.embedders.insert(client, embedder),
+        };
     }
 
     /// Pasos por turno (por omision [`TURN_STEPS`]).
@@ -978,6 +1021,7 @@ impl Engine {
         }
         self.next_handle.retain(|c, _| !pred(c));
         self.open_handles.retain(|c, _| !pred(c));
+        self.embedders.retain(|c, _| !pred(c));
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1013,6 +1057,7 @@ impl Engine {
             found: Vec::new(),
             reading: None,
             entries: Vec::new(),
+            embedder: self.embedders.get(&client).copied().unwrap_or_default(),
         })
     }
 
@@ -1042,6 +1087,10 @@ impl Engine {
                 q.seen += 1;
                 if q.seen <= q.skip {
                     continue;
+                }
+                // Una que no le puede llegar hace fallar la llamada entera (`keys` no la entrega).
+                if q.mode != Mode::Keys && !q.embedder.allows(&e.resp) {
+                    return Some(Outcome::Failed(Failure::Type));
                 }
                 let size = (e.meta_size() + e.body_len) as usize;
                 if q.found.len() >= rsm_cache_wire::MAX_RESULTS || (!q.found.is_empty() && q.bytes + size > MAX_REPLY_BYTES) {
@@ -1243,7 +1292,7 @@ impl Engine {
         let pad = if resp.kind.is_opaque() {
             // El cuerpo de una opaca no se guarda ni se devuelve: solo cuenta su relleno.
             resp.body = Vec::new();
-            resp.headers.clear();
+            resp.headers = opaque_marks(resp.kind, &resp.headers);
             resp.status = 0;
             resp.status_text.clear();
             resp.url_list.clear();

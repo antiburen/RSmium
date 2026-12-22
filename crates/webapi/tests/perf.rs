@@ -94,7 +94,7 @@ fn fetch_and_xhr_entries() {
     // Junto a las demas entradas, por su `startTime`.
     assert_eq!(
         js(&mut w, "performance.mark('m', { startTime: 125 }); performance.getEntries().map(e => e.entryType).join()"),
-        "navigation,resource,resource,resource,resource,mark"
+        "navigation,visibility-state,resource,resource,resource,resource,mark"
     );
 }
 
@@ -124,4 +124,64 @@ fn buffer_full_and_observers() {
     w.run_tasks(10);
     assert_eq!(js(&mut w, "full + ' ' + performance.getEntriesByType('resource').length + ' ' + seen.length"), "2 3 4");
     assert_eq!(js(&mut w, "performance.clearResourceTimings(); performance.getEntriesByType('resource').length"), "0");
+}
+
+#[test]
+fn long_tasks_and_observer_options() {
+    let (mut w, sh) = window();
+    js(
+        &mut w,
+        "window.seen = []; window.calls = [];
+         new PerformanceObserver((list, obs, options) => { calls.push(String(options.droppedEntriesCount)); seen.push(...list.getEntries()); }).observe({ type: 'longtask' });
+         window.marks = new PerformanceObserver(() => {}); marks.observe({ entryTypes: ['mark'] }); 'ok'",
+    );
+    // Cada lectura del reloj avanza 30 ms: una tarea que lo lee varias veces es larga.
+    sh.step.set(30.0);
+    js(&mut w, "performance.now(); performance.now(); performance.now(); 'ok'");
+    sh.step.set(0.0);
+    w.run_tasks(10);
+    check(
+        &mut w,
+        r#"
+        eq(seen.length, 1); eq(calls.join(), '0');
+        const t = seen[0];
+        eq(t.entryType + ' ' + t.name, 'longtask self'); assert(t.duration > 50 && Number.isInteger(t.duration));
+        const a = t.attribution;
+        assert(Object.isFrozen(a)); eq(a.length, 1);
+        eq(JSON.stringify([a[0].name, a[0].entryType, a[0].containerType, a[0].containerSrc, a[0].duration]), '["unknown","taskattribution","window","",0]');
+        eq(JSON.parse(JSON.stringify(t)).attribution.length, 1);
+        // Solo para observadores, no en la linea de tiempo.
+        eq(performance.getEntriesByType('longtask').length, 0);
+        eq(marks.takeRecords().length, 0);
+        const m = new PerformanceMark('sola', { startTime: 5, detail: { a: 1 } });
+        eq(m.name + ' ' + m.startTime + ' ' + m.detail.a, 'sola 5 1'); assert(m instanceof PerformanceMark);
+        eq(performance.getEntriesByName('sola').length, 0);
+        throws(() => PerformanceMark('x'), 'TypeError'); throws(() => new PerformanceMark(), 'TypeError');
+        throws(() => new PerformanceMark('x', 5), 'TypeError'); throws(() => performance.mark('x', 'y'), 'TypeError');
+        throws(() => performance.mark('navigationStart'), 'SyntaxError');
+        throws(() => new PerformanceObserver(), 'TypeError'); throws(() => new PerformanceObserver(1), 'TypeError');
+        assert(Object.isFrozen(PerformanceObserver.supportedEntryTypes));
+        eq(PerformanceObserver.supportedEntryTypes, PerformanceObserver.supportedEntryTypes);
+        eq(performance.eventCounts.size, 36); eq(performance.eventCounts.get('click'), 0); eq(performance.interactionCount, 0);
+        eq([...performance.eventCounts].length, 36);
+        "#,
+    );
+}
+
+/// Lo que dice `performance` de como llego el documento.
+#[test]
+fn navigation_kind_redirects_and_protocol() {
+    for (kind, name) in [(0, "navigate"), (1, "reload"), (2, "back_forward")] {
+        let mut navigation = NavigationTiming { kind, redirects: 2, ..Default::default() };
+        navigation.response.next_hop_protocol = "h2".into();
+        navigation.response.timing_allow_passed = true;
+        navigation.response.marks = vec![0.0; 11];
+        let (mut w, _) = window_with("<!DOCTYPE html>", WindowOptions { url: "https://example.test/".into(), navigation, ..Default::default() });
+        let got = js(
+            &mut w,
+            "const n = performance.getEntriesByType('navigation')[0];
+             [n.type, n.redirectCount, n.nextHopProtocol, performance.navigation.type, performance.navigation.redirectCount].join()",
+        );
+        assert_eq!(got, format!("{name},2,h2,{kind},2"));
+    }
 }

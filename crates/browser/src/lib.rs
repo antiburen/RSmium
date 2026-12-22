@@ -10,14 +10,18 @@
 #![doc(test(attr(forbid(unsafe_code))))]
 
 pub mod app;
+mod clipboard;
 pub mod commands;
 pub(crate) mod dates;
+pub(crate) mod dialogs;
 pub use rsm_gpuproc::gpu;
 pub use rsm_host::host;
 pub use rsm_profile::downloads;
+mod download_flow;
 pub(crate) mod download_queue;
 pub mod identity;
 pub mod omnibox;
+pub mod page_fullscreen;
 pub(crate) mod permission_policy;
 pub(crate) mod question_guard;
 mod question_keys;

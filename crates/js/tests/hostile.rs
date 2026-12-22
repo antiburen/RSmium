@@ -5,7 +5,13 @@
 mod common;
 use common::{ev, ev_in, runtime};
 use rsm_js::{ErrorKind, Limits, Runtime};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+/// CPU gastada por este hilo: los topes de estas pruebas miden lo que cuesta, no cuanto se espera
+/// turno en un equipo cargado (RULES, regla 9).
+fn cpu() -> Duration {
+    rsm_sys::process::current_thread_cpu_time().unwrap()
+}
 
 /// Para `src`: en estres, con cientos de miles de objetos vivos cada caso tardaria horas y no
 /// probaria nada que no prueben los demas; la recoleccion sobre esas estructuras se pide aparte.
@@ -126,10 +132,10 @@ fn expresiones_regulares_catastroficas() {
         "/(?:(?:(?:a{0,1000}){0,1000}){0,1000})b/.test('a'.repeat(500))",
         "/((a{1,9}){1,9}){1,9}$/.test('a'.repeat(300) + 'b')",
     ] {
-        let t = Instant::now();
+        let t = cpu();
         let r = ev(src);
         assert!(r == "false" || r.contains("too complex") || r == "true", "{src}: {r}");
-        assert!(t.elapsed() < Duration::from_secs(5), "{src}: {:?}", t.elapsed());
+        assert!(cpu() - t < Duration::from_secs(5), "{src}: {:?}", cpu() - t);
     }
     let deep = format!("new RegExp('{}a{}')", "(".repeat(50_000), ")".repeat(50_000));
     assert!(ev(&deep).starts_with("SyntaxError"));
@@ -159,10 +165,10 @@ fn interrupcion() {
         "[].includes.call({length: 2 ** 53 - 1}, 1)",
         "[].fill.call({length: 2 ** 53 - 1, set 0(v) {}}, 1)",
     ] {
-        let t = Instant::now();
+        let t = cpu();
         let e = rt.eval(src, "t.js").unwrap_err();
         assert!(e.kind == ErrorKind::Timeout || e.name == "RangeError" || e.message.contains("too complex"), "{src}: {e}");
-        assert!(t.elapsed() < Duration::from_secs(6), "{src}: {:?}", t.elapsed());
+        assert!(cpu() - t < Duration::from_secs(6), "{src}: {:?}", cpu() - t);
         rt.eval("a = b = undefined", "t.js").unwrap();
     }
     // Microtareas que se reencolan sin fin.
@@ -178,10 +184,10 @@ fn presupuesto_con_recolecciones_lentas() {
     rt.eval("var grande = new Array(4e6).fill(0)", "a.js").unwrap();
     rt.set_gc_stress(true);
     rt.set_time_budget(Some(Duration::from_millis(50)));
-    let t = Instant::now();
+    let t = cpu();
     let e = rt.eval("for (;;) { [].concat([1]) }", "b.js").unwrap_err();
     assert_eq!(e.kind, ErrorKind::Timeout);
-    assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
+    assert!(cpu() - t < Duration::from_secs(2), "{:?}", cpu() - t);
 }
 
 #[test]
@@ -190,10 +196,10 @@ fn presupuesto_en_array_from_async() {
     let mut rt = runtime();
     rt.set_time_budget(Some(Duration::from_millis(50)));
     rt.eval("Array.fromAsync({ length: 1e8 })", "a.js").unwrap();
-    let t = Instant::now();
+    let t = cpu();
     let e = rt.run_microtasks().unwrap_err();
     assert_eq!(e.kind, ErrorKind::Timeout);
-    assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
+    assert!(cpu() - t < Duration::from_secs(2), "{:?}", cpu() - t);
 }
 
 #[test]
@@ -393,11 +399,11 @@ fn fuzz_de_integrados() {
         rt.set_time_budget(Some(Duration::from_millis(60)));
         for _ in 0..6 {
             seed += 7919;
-            let t = Instant::now();
+            let t = cpu();
             let _ = rt.call_function(f.get(&rt), rsm_js::Value::UNDEFINED, &[seed.into()]);
             let _ = rt.run_microtasks();
             // El presupuesto se respeta tambien dentro del codigo nativo.
-            assert!(t.elapsed() < Duration::from_secs(3), "semilla {seed}: {:?}", t.elapsed());
+            assert!(cpu() - t < Duration::from_secs(3), "semilla {seed}: {:?}", cpu() - t);
         }
         rt.set_gc_stress(false);
         rt.collect_garbage();
@@ -434,4 +440,43 @@ fn presupuesto_con_reloj_cuenta_trabajo_y_no_espera() {
     rt.set_budget_clock(|| None);
     let e = rt.eval("for (;;) {}", "t.js").unwrap_err();
     assert_eq!(e.kind, ErrorKind::Timeout);
+}
+
+/// Agotado el presupuesto (o interrumpido) dentro de codigo que llamo un anfitrion, que este se
+/// trague el error no salva al script que lo llamo: se corta en su siguiente comprobacion. Antes,
+/// si cada comprobacion caia dentro, el de fuera seguia sin limite.
+#[test]
+fn presupuesto_agotado_no_se_salva_tragandose_el_error() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static CPU_MS: AtomicU64 = AtomicU64::new(0);
+    let mut rt = Runtime::new(Limits::default());
+    rt.set_time_budget(Some(Duration::from_millis(100)));
+    rt.set_budget_clock(|| Some(Duration::from_millis(CPU_MS.load(Ordering::Relaxed))));
+    // Como quien crea el documento de un marco: ejecuta codigo y sigue si falla.
+    rt.register_function("traga", 0, |rt, _| {
+        CPU_MS.fetch_add(1000, Ordering::Relaxed);
+        let _ = rt.eval("for (;;) {}", "dentro.js");
+        Ok(rsm_js::Value::UNDEFINED)
+    });
+    // Lo mismo llamando a una funcion del script sin convertir el error.
+    rt.register_function("tragaFuncion", 1, |rt, call| {
+        CPU_MS.fetch_add(1000, Ordering::Relaxed);
+        let _ = rt.call_raw(call.arg(0), rsm_js::Value::UNDEFINED, &[]);
+        Ok(rsm_js::Value::UNDEFINED)
+    });
+    for call in ["traga()", "tragaFuncion(() => { for (;;) {} })"] {
+        let src = format!("var fin = false; for (let i = 0; i < 500; i++) {call}; fin = true");
+        let e = rt.eval(&src, "t.js").expect_err(call);
+        assert_eq!(e.kind, ErrorKind::Timeout, "{call}");
+        let fin = rt.eval("String(fin)", "t.js").unwrap();
+        assert_eq!(rt.value_to_string(fin).unwrap(), "false", "{call}");
+    }
+    let stop = rt.interrupt_handle();
+    rt.register_function("corta", 0, move |rt, _| {
+        stop.interrupt();
+        let _ = rt.eval("for (;;) {}", "dentro.js");
+        Ok(rsm_js::Value::UNDEFINED)
+    });
+    let e = rt.eval("for (let i = 0; i < 500; i++) corta()", "t.js").unwrap_err();
+    assert_eq!(e.kind, ErrorKind::Interrupted);
 }

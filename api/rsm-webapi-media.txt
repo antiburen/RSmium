@@ -1,16 +1,38 @@
 # Interfaz publica de rsm-webapi-media (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
 capabilities: fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()>
+media: VideoFrame.height: u32
+media: VideoFrame.media_time: f64
+media: VideoFrame.presented: u32
+media: VideoFrame.width: u32
 media: fn audio_ctor(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult
 media: fn cites_node(o: &ObjData, cites: &dyn Fn(&NodeId) -> bool) -> bool
 media: fn element(c: Cls) -> Cls
 media: fn notice(cx: &Cx, rt: &mut Runtime, node: NodeId, what: MediaNotice) -> Res<()>
 media: fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()>
-media: fn track_element(c: Cls) -> Cls
+media: fn run_video_callbacks(cx: &Cx, rt: &mut Runtime, node: NodeId, now: f64, frame: VideoFrame) -> Res<()>
 media: fn video(c: Cls) -> Cls
+media: struct VideoFrame
 mod capabilities
 mod media
 mod mse
+mod session
+mod texttracks
 mse: fn attach(cx: &Cx, rt: &mut Runtime, url: &str, node: NodeId) -> bool
 mse: fn detach(cx: &Cx, rt: &mut Runtime, node: NodeId)
 mse: fn is_media_source(o: &ObjData) -> bool
 mse: fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()>
+session: fn navigator_session(cx: &Cx, rt: &mut Runtime, navigator: Value) -> HostResult
+session: fn run_action(cx: &Cx, rt: &mut Runtime, action: &str) -> bool
+texttracks: CueState.next: Option<f64>
+texttracks: CueState.shown: Vec<ShownCue>
+texttracks: CueState.watch: bool
+texttracks: ShownCue.settings: vtt::Settings
+texttracks: ShownCue.text: String
+texttracks: fn fetch_data(cx: &Cx, id: RequestId, bytes: &[u8]) -> bool
+texttracks: fn fetch_done(cx: &Cx, rt: &mut Runtime, id: RequestId, ok: bool) -> Res<bool>
+texttracks: fn fetch_head(cx: &Cx, id: RequestId, head: &ResponseHead) -> bool
+texttracks: fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()>
+texttracks: fn track_element(c: Cls) -> Cls
+texttracks: fn update(cx: &Cx, rt: &mut Runtime, media: NodeId, now: Option<f64>, playing: bool) -> Res<CueState>
+texttracks: struct CueState
+texttracks: struct ShownCue

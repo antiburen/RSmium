@@ -18,7 +18,9 @@ pub const MAX_IMPORT_DEPTH: usize = 8;
 /// Subrecursos en curso a la vez; los demas esperan su turno.
 pub const MAX_FETCHES: usize = 64;
 /// Peticiones adelantadas por el analisis especulativo, y bytes que pueden guardar entre todas.
-pub const MAX_PRELOADS: usize = 64;
+/// Hay paginas con mas de cien scripts seguidos: los que no se adelanten se piden despues de uno
+/// en uno. La red los pone en cola (6 conexiones por host, o las corrientes que admita HTTP/2).
+pub const MAX_PRELOADS: usize = 256;
 pub const MAX_PRELOAD_BYTES: usize = 32 << 20;
 /// Imagenes distintas por documento.
 pub const MAX_IMAGES: usize = 8192;
@@ -47,7 +49,14 @@ pub const MAX_FONT_BYTES: usize = 16 << 20;
 /// Bytes de todas las fuentes web de la pagina, ya descomprimidas.
 pub const FONT_BUDGET: usize = 64 << 20;
 /// Campos de texto, formularios, busqueda y copia (en `rsm-editing`).
-pub use rsm_editing::limits::{MAX_COPY, MAX_FIELD, MAX_FORM_BODY, MAX_MATCHES, MAX_UNDO};
+pub use rsm_editing::limits::{MAX_CARET_UNITS, MAX_COPY, MAX_FIELD, MAX_FORM_BODY, MAX_MATCHES, MAX_UNDO};
+/// Bytes de texto mas HTML de una escritura o lectura del portapapeles (el del protocolo).
+pub const MAX_CLIPBOARD_TEXT: usize = 4 << 20;
+/// Bytes BGRA de una imagen del portapapeles (16 millones de pixeles) y lado maximo.
+pub const MAX_CLIPBOARD_PIXELS: usize = 64 << 20;
+pub const MAX_CLIPBOARD_SIDE: u32 = 16_384;
+/// Escrituras y lecturas del portapapeles sin entregar al anfitrion.
+pub const MAX_CLIPBOARD_OPS: usize = 128;
 /// Capas de fondo por caja.
 pub const MAX_LAYERS: usize = 32;
 /// Copias de una imagen de fondo que se dibujan una a una.

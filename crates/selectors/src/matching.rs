@@ -56,6 +56,13 @@ impl std::ops::BitOr for StateFlags {
 /// Lo implementa el integrador para responder a las pseudoclases de estado.
 pub trait ElementState {
     fn state(&self, node: NodeId) -> StateFlags;
+
+    /// Orden de entrada en la capa superior de un elemento que esta en ella: el que entro
+    /// despues se pinta encima.
+    fn top_layer_order(&self, node: NodeId) -> u32 {
+        let _ = node;
+        0
+    }
 }
 
 /// Ningun elemento tiene estado dinamico.
@@ -643,7 +650,7 @@ impl<'a> MatchContext<'a> {
         }
         match self.inherited_attr(node, "contenteditable") {
             Some(v) => !v.eq_ignore_ascii_case("false"),
-            None => false,
+            None => self.doc.design_mode,
         }
     }
 

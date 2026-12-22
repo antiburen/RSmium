@@ -1,7 +1,7 @@
 //! Aislamiento de origen cruzado (HTML 7.1.3 y 7.1.4; Fetch 3.5 y 4.6): las cabeceras
 //! `Cross-Origin-Opener-Policy` y `Cross-Origin-Embedder-Policy`, la capacidad
-//! `crossOriginIsolated` que dan juntas y la directiva `cross-origin-isolated` de Permissions
-//! Policy (cabecera `Permissions-Policy` y atributo `allow` de los marcos).
+//! `crossOriginIsolated` que dan juntas con el rasgo `cross-origin-isolated` de Permissions Policy
+//! ([`crate::permissions_policy`]).
 //!
 //! Las dos cabeceras son elementos de "structured fields" (RFC 8941): un token, que distingue
 //! mayusculas, con parametros que no se usan (`report-to`). Repetidas, con otra cosa detras, mal
@@ -16,11 +16,12 @@
 //!   que lleguen); la respuesta no necesita CORP.
 //! - El guion de un worker dedicado de un documento con COEP tiene que traer COEP.
 //!
-//! No soportado: las variantes `-Report-Only` y los informes (`report-to`), los marcos
-//! `credentialless` y `Permissions-Policy` fuera de `cross-origin-isolated`.
+//! No soportado: las variantes `-Report-Only` y los informes (`report-to`) y los marcos
+//! `credentialless`.
 
 use crate::error::BlockReason;
 use crate::headers::Headers;
+use crate::permissions_policy::{Feature, Policy};
 use rsm_url::{Origin, Site, Url};
 
 /// `Cross-Origin-Opener-Policy`.
@@ -88,13 +89,13 @@ fn item<'a>(headers: &'a Headers, name: &'a str) -> Option<&'a str> {
 
 /// Analizador minimo de structured fields (RFC 8941): tokens, cadenas, numeros, booleanos,
 /// listas internas, parametros y diccionarios.
-struct Sf<'a> {
+pub(crate) struct Sf<'a> {
     s: &'a str,
     i: usize,
 }
 
 impl<'a> Sf<'a> {
-    fn new(s: &'a str) -> Sf<'a> {
+    pub(crate) fn new(s: &'a str) -> Sf<'a> {
         Sf { s: s.trim_matches([' ', '\t']), i: 0 }
     }
     fn peek(&self) -> Option<u8> {
@@ -216,7 +217,7 @@ impl<'a> Sf<'a> {
     }
     /// El valor de `want` en un diccionario (el ultimo si se repite); `Some(None)` si no esta y
     /// `None` si el diccionario no es valido. Una pasada: cada byte se mira un numero fijo de veces.
-    fn dictionary_member(&mut self, want: &str) -> Option<Option<Vec<Bare<'a>>>> {
+    pub(crate) fn dictionary_member(&mut self, want: &str) -> Option<Option<Vec<Bare<'a>>>> {
         let mut out = None;
         while !self.end() {
             let k = self.key()?;
@@ -247,121 +248,25 @@ impl<'a> Sf<'a> {
     }
 }
 
-enum Bare<'a> {
+pub(crate) enum Bare<'a> {
     Token(&'a str),
     Str(String),
     Other,
 }
 
-/// Origenes a los que una directiva de Permissions Policy concede un rasgo.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Allowlist {
-    /// `*`: cualquiera.
-    pub all: bool,
-    pub origins: Vec<Origin>,
-}
-
-impl Allowlist {
-    pub fn matches(&self, origin: &Origin) -> bool {
-        self.all || self.origins.iter().any(|o| o.same_origin(origin))
-    }
-}
-
-/// Lista que la cabecera `Permissions-Policy` de un documento de origen `own` declara para
-/// `feature`; `None` si no la declara (o la cabecera no se puede analizar: se ignora entera).
-pub fn declared_allowlist(headers: &Headers, feature: &str, own: &Origin) -> Option<Allowlist> {
-    // Sin tope propio, como Chrome: el analisis es lineal y las cabeceras ya vienen acotadas
-    // (`h1::MAX_HEADER_BYTES`). Un tope que la ignorase devolveria la lista por defecto (`self`) y
-    // perderia un `cross-origin-isolated=()` del sitio.
-    let v = headers.get_combined("permissions-policy")?;
-    let items = Sf::new(&v).dictionary_member(feature)??;
-    let mut out = Allowlist::default();
-    for it in items {
-        match it {
-            Bare::Token("*") => out.all = true,
-            Bare::Token("self") if !own.is_opaque() => out.origins.push(own.clone()),
-            Bare::Str(s) => {
-                if let Some(o) = Url::parse(&s).ok().map(|u| u.origin()).filter(|o| !o.is_opaque()) {
-                    out.origins.push(o);
-                }
-            }
-            _ => {}
-        }
-    }
-    Some(out)
-}
-
-/// Lista que el atributo `allow` de un marco concede a `feature` ("process permissions policy
-/// attributes"): `'self'` es el origen de quien lo contiene; `'src'` (lo que vale sin lista), el de
-/// la URL de su atributo `src`. `None` si el atributo no lo nombra.
-pub fn container_allowlist(allow: &str, feature: &str, parent: &Origin, src: Option<&Origin>) -> Option<Allowlist> {
-    for directive in allow.split(';') {
-        let mut tokens = directive.split_ascii_whitespace();
-        if tokens.next() != Some(feature) {
-            continue;
-        }
-        let mut out = Allowlist::default();
-        let mut any = false;
-        for t in tokens {
-            any = true;
-            if t == "*" {
-                out.all = true;
-            } else if t.eq_ignore_ascii_case("'self'") {
-                out.origins.push(parent.clone());
-            } else if t.eq_ignore_ascii_case("'src'") {
-                out.origins.extend(src.cloned());
-            } else if t.eq_ignore_ascii_case("'none'") {
-            } else if let Some(o) = Url::parse(t).ok().map(|u| u.origin()).filter(|o| !o.is_opaque()) {
-                out.origins.push(o);
-            }
-        }
-        if !any {
-            out.origins.extend(src.cloned());
-        }
-        return Some(out);
-    }
-    None
-}
-
-/// Si un rasgo de lista por defecto `self` (como `cross-origin-isolated`) llega al documento de un
-/// marco de origen `origin` ("define an inherited policy for feature in container at origin").
-pub fn inherited_in_frame(parent_enabled: bool, parent_declared: Option<&Allowlist>, container: Option<&Allowlist>, parent: &Origin, origin: &Origin) -> bool {
-    if !parent_enabled || parent_declared.is_some_and(|d| !d.matches(origin)) {
-        return false;
-    }
-    match container {
-        Some(c) => c.matches(origin),
-        None => origin.same_origin(parent),
-    }
-}
-
-/// Si el rasgo esta habilitado en un documento de origen `origin` con la politica heredada y la que
-/// declara su cabecera ("is feature enabled in document for origin").
-pub fn feature_enabled(inherited: bool, declared: Option<&Allowlist>, origin: &Origin) -> bool {
-    inherited && declared.is_none_or(|d| d.matches(origin))
-}
-
-/// Rasgo de Permissions Policy que da la capacidad.
-pub const FEATURE: &str = "cross-origin-isolated";
-
 /// Lo que el navegador sabe del aislamiento de un documento.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Isolation {
     /// Politica COEP con la que salen sus peticiones.
     pub coep: Coep,
     /// Esta en un grupo de contextos aislado (el de su pestana lo es).
     pub cluster: bool,
-    /// `cross-origin-isolated` habilitado en el documento (Permissions Policy); solo se calcula
-    /// dentro de un grupo aislado.
-    pub feature: bool,
-    /// Lista que su cabecera `Permissions-Policy` declara para el rasgo.
-    pub declared: Option<Allowlist>,
 }
 
 impl Isolation {
     /// `crossOriginIsolated`: grupo aislado y rasgo habilitado.
-    pub fn capability(&self) -> bool {
-        self.cluster && self.feature
+    pub fn capability(&self, policy: &Policy) -> bool {
+        self.cluster && policy.enabled(Feature::CrossOriginIsolated)
     }
 
     /// Si un documento de nivel superior con esta respuesta abre un grupo aislado (sin mirar
@@ -371,28 +276,17 @@ impl Isolation {
         isolated(coop(headers, secure), coep(headers, secure))
     }
 
-    /// Documento de nivel superior con la URL y las cabeceras de su respuesta. Fuera de un grupo
-    /// aislado el rasgo no da nada, asi que `Permissions-Policy` ni se analiza (`feature` falso).
+    /// Documento de nivel superior con la URL y las cabeceras de su respuesta.
     pub fn top(url: &Url, headers: &Headers) -> Isolation {
-        let coep = coep(headers, url.is_potentially_trustworthy());
-        let cluster = Isolation::opens_cluster(url, headers);
-        let origin = url.origin();
-        let declared = if cluster { declared_allowlist(headers, FEATURE, &origin) } else { None };
-        let feature = cluster && feature_enabled(true, declared.as_ref(), &origin);
-        Isolation { coep, cluster, feature, declared }
+        Isolation { coep: coep(headers, url.is_potentially_trustworthy()), cluster: Isolation::opens_cluster(url, headers) }
     }
 
-    /// Documento de un marco, de origen `origin` y URL `url`, dentro de un documento `parent` de
-    /// origen `parent_origin`; `container`, lo que concede su atributo `allow`. Los documentos sin
-    /// red (`about:srcdoc`, `data:`) heredan la COEP de quien los crea.
-    pub fn frame(parent: &Isolation, parent_origin: &Origin, container: Option<&Allowlist>, origin: &Origin, url: &Url, headers: &Headers) -> Isolation {
+    /// Documento de un marco, de URL `url`, dentro de un documento `parent`. Los documentos sin red
+    /// (`about:srcdoc`, `data:`) heredan la COEP de quien los crea.
+    pub fn frame(parent: &Isolation, url: &Url, headers: &Headers) -> Isolation {
         let network = matches!(url.scheme(), "http" | "https");
         let coep = if network { coep(headers, url.is_potentially_trustworthy()) } else { parent.coep };
-        // Solo cuenta dentro de un grupo aislado: fuera, ni se analiza.
-        let declared = if network && parent.cluster { declared_allowlist(headers, FEATURE, origin) } else { None };
-        let inherited = inherited_in_frame(parent.feature, parent.declared.as_ref(), container, parent_origin, origin);
-        let feature = parent.cluster && feature_enabled(inherited, declared.as_ref(), origin);
-        Isolation { coep, cluster: parent.cluster, feature, declared }
+        Isolation { coep, cluster: parent.cluster }
     }
 }
 
@@ -470,6 +364,8 @@ pub(crate) fn worker_allowed(owner: Coep, url: &Url, headers: &Headers) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::permissions_policy::{Allowlist, Container, declared_allowlist};
+    use rsm_url::Origin;
 
     fn h(pairs: &[(&str, &str)]) -> Headers {
         let mut h = Headers::new();
@@ -517,25 +413,6 @@ mod tests {
         assert!(!isolated(Coop::SameOrigin, Coep::UnsafeNone));
     }
 
-    #[test]
-    fn permissions_policy_header() {
-        let me = o("https://a.com");
-        let d = |v: &str| declared_allowlist(&h(&[("permissions-policy", v)]), "cross-origin-isolated", &me);
-        assert_eq!(d("cross-origin-isolated=()"), Some(Allowlist::default()));
-        assert_eq!(d("cross-origin-isolated=*"), Some(Allowlist { all: true, origins: vec![] }));
-        assert_eq!(
-            d("geolocation=(), cross-origin-isolated=(self \"https://b.com\")"),
-            Some(Allowlist { all: false, origins: vec![me.clone(), o("https://b.com")] })
-        );
-        assert_eq!(d("cross-origin-isolated=self"), Some(Allowlist { all: false, origins: vec![me.clone()] }));
-        // La ultima gana; sin el rasgo, nada; mal formada, se ignora entera.
-        assert_eq!(d("cross-origin-isolated=(), cross-origin-isolated=*"), Some(Allowlist { all: true, origins: vec![] }));
-        assert_eq!(d("geolocation=()"), None);
-        assert_eq!(d("cross-origin-isolated=(), ,"), None);
-        assert_eq!(d("cross-origin-isolated=(self"), None);
-        assert_eq!(d("Cross-Origin-Isolated=()"), None);
-    }
-
     thread_local! {
         /// Pasos del analizador de structured fields (cada byte mirado y cada clave comparada).
         pub(super) static WORK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -548,12 +425,13 @@ mod tests {
     }
 
     /// Una cabecera enorme con miles de claves cuesta lo que mide, no su cuadrado, y sigue valiendo
-    /// (sin tope que la convierta en "no declarada"); fuera de un grupo aislado ni se mira.
+    /// (sin tope que la convierta en "no declarada").
     #[test]
     fn permissions_policy_work_is_linear_and_bounded() {
         let me = o("https://a.com");
         let dict = |n: usize| (0..n).map(|i| format!("k{i}=()")).collect::<Vec<_>>().join(", ") + ", cross-origin-isolated=()";
-        let steps = |v: &str| work(|| assert_eq!(declared_allowlist(&h(&[("permissions-policy", v)]), FEATURE, &me), Some(Allowlist::default())));
+        let declared = |v: &str| declared_allowlist(&h(&[("permissions-policy", v)]), Feature::CrossOriginIsolated, &me);
+        let steps = |v: &str| work(|| assert_eq!(declared(v), Some(Allowlist::default())));
         let (small, big) = (dict(100), dict(1500));
         let (s, b) = (steps(&small), steps(&big));
         assert!(b <= 4 * big.len() && b * small.len() <= 2 * s * big.len(), "{s} pasos para {} bytes, {b} para {}", small.len(), big.len());
@@ -564,37 +442,9 @@ mod tests {
         assert!(steps(&k17) <= 4 * k17.len());
         let huge = dict(40_000);
         assert!(steps(&huge) <= 4 * huge.len());
-        let (url, plain) = page("https://a.com/", &[("permissions-policy", &big)]);
-        assert!(work(|| assert!(!Isolation::top(&url, &plain).cluster)) < 100);
-        let parent = Isolation::default();
-        assert!(work(|| assert!(!Isolation::frame(&parent, &me, None, &me, &url, &plain).feature)) < 100);
-    }
-
-    #[test]
-    fn allow_attribute_and_inheritance() {
-        let (a, b) = (o("https://a.com"), o("https://b.com"));
-        let f = "cross-origin-isolated";
-        assert_eq!(container_allowlist("cross-origin-isolated", f, &a, Some(&b)), Some(Allowlist { all: false, origins: vec![b.clone()] }));
-        assert_eq!(container_allowlist("fullscreen; cross-origin-isolated *", f, &a, Some(&b)), Some(Allowlist { all: true, origins: vec![] }));
-        assert_eq!(container_allowlist("cross-origin-isolated 'none'", f, &a, Some(&b)), Some(Allowlist::default()));
-        assert_eq!(container_allowlist("cross-origin-isolated 'SELF'", f, &a, Some(&b)), Some(Allowlist { all: false, origins: vec![a.clone()] }));
-        assert_eq!(
-            container_allowlist("cross-origin-isolated https://c.com/x", f, &a, Some(&b)),
-            Some(Allowlist { all: false, origins: vec![o("https://c.com")] })
-        );
-        assert_eq!(container_allowlist("camera", f, &a, Some(&b)), None);
-        // Sin atributo: solo el mismo origen; con el, el que diga; nunca si el padre no lo tiene
-        // o su cabecera no incluye a ese origen.
-        assert!(inherited_in_frame(true, None, None, &a, &a));
-        assert!(!inherited_in_frame(true, None, None, &a, &b));
-        let src = container_allowlist("cross-origin-isolated", f, &a, Some(&b));
-        assert!(inherited_in_frame(true, None, src.as_ref(), &a, &b));
-        assert!(!inherited_in_frame(false, None, src.as_ref(), &a, &b));
-        let only_self = Allowlist { all: false, origins: vec![a.clone()] };
-        assert!(!inherited_in_frame(true, Some(&only_self), src.as_ref(), &a, &b));
-        assert!(feature_enabled(true, None, &b));
-        assert!(!feature_enabled(true, Some(&Allowlist::default()), &b));
-        assert!(!feature_enabled(false, None, &b));
+        // La politica de un documento la mira una vez por rasgo, haya o no grupo aislado.
+        let (hs, rasgos) = (h(&[("permissions-policy", &huge)]), Feature::ALL.len());
+        assert!(work(|| assert!(!Policy::top(&hs, &me).enabled(Feature::CrossOriginIsolated))) <= 4 * rasgos * huge.len());
     }
 
     #[test]
@@ -642,44 +492,47 @@ mod tests {
 
     #[test]
     fn top_level_documents() {
-        let i = top(page("https://a.example/", COI));
-        assert!(i.capability() && i.coep == Coep::RequireCorp);
+        // Con la politica de sus propias cabeceras.
+        let capable = |url: &str, headers: &[(&str, &str)]| {
+            let (url, hs) = page(url, headers);
+            Isolation::top(&url, &hs).capability(&Policy::top(&hs, &url.origin()))
+        };
+        assert!(capable("https://a.example/", COI) && top(page("https://a.example/", COI)).coep == Coep::RequireCorp);
         // COEP sin COOP: politica de peticiones, pero sin grupo aislado.
         let i = top(page("https://a.example/", &COI[1..]));
-        assert!(!i.capability() && i.coep == Coep::RequireCorp);
+        assert!(!capable("https://a.example/", &COI[1..]) && !i.cluster && i.coep == Coep::RequireCorp);
         // Contexto no seguro: nada, ni COOP ni COEP por separado.
         let i = top(page("http://a.example/", COI));
-        assert!(!i.capability() && !i.cluster && i.coep == Coep::UnsafeNone);
+        assert!(!capable("http://a.example/", COI) && !i.cluster && i.coep == Coep::UnsafeNone);
         let (_, hs) = page("http://a.example/", COI);
         assert_eq!((coop(&hs, false), coep(&hs, false)), (Coop::UnsafeNone, Coep::UnsafeNone));
         assert_eq!((coop(&hs, true), coep(&hs, true)), (Coop::SameOrigin, Coep::RequireCorp));
         assert!(!Isolation::opens_cluster(&u("http://a.example/"), &hs) && Isolation::opens_cluster(&u("https://a.example/"), &hs));
         // Loopback es seguro.
-        assert!(top(page("http://127.0.0.1:8000/", COI)).capability());
+        assert!(capable("http://127.0.0.1:8000/", COI));
         // La cabecera `Permissions-Policy` puede quitar la capacidad.
         let mut h = COI.to_vec();
         h.push(("permissions-policy", "cross-origin-isolated=()"));
-        let i = top(page("https://a.example/", &h));
-        assert!(i.cluster && !i.capability());
+        assert!(top(page("https://a.example/", &h)).cluster && !capable("https://a.example/", &h));
     }
 
     #[test]
     fn frames_follow_permissions_policy() {
         let t = top(page("https://a.example/", COI));
-        let (a, b) = (Url::parse("https://a.example/").unwrap().origin(), Url::parse("https://b.example/f").unwrap().origin());
+        let (a, b) = (o("https://a.example/"), o("https://b.example/f"));
         let doc = Headers::new();
-        let same = Isolation::frame(&t, &a, None, &a, &Url::parse("https://a.example/f").unwrap(), &doc);
-        assert!(same.capability());
-        let cross = Isolation::frame(&t, &a, None, &b, &Url::parse("https://b.example/f").unwrap(), &doc);
-        assert!(cross.cluster && !cross.capability());
-        let allow = container_allowlist(FEATURE, FEATURE, &a, Some(&b));
-        let allowed = Isolation::frame(&t, &a, allow.as_ref(), &b, &Url::parse("https://b.example/f").unwrap(), &doc);
-        assert!(allowed.capability());
+        let policy = Policy::top(&doc, &a);
+        let frame = |parent: &Isolation, url: &str, origin: &Origin, allow: &str| {
+            let container = Container::new(allow, false, &a, &o(url));
+            Isolation::frame(parent, &u(url), &doc).capability(&policy.frame(&a, &container, origin, &doc))
+        };
+        assert!(frame(&t, "https://a.example/f", &a, ""));
+        assert!(!frame(&t, "https://b.example/f", &b, ""));
+        assert!(frame(&t, "https://b.example/f", &b, "cross-origin-isolated"));
         // Un documento sin red hereda COEP.
-        let data = Isolation::frame(&t, &a, None, &Origin::new_opaque(), &Url::parse("data:text/html,x").unwrap(), &doc);
-        assert_eq!(data.coep, Coep::RequireCorp);
+        assert_eq!(Isolation::frame(&t, &u("data:text/html,x"), &doc).coep, Coep::RequireCorp);
         // Sin grupo aislado arriba, nada abajo.
         let plain = top(page("https://a.example/", &[]));
-        assert!(!Isolation::frame(&plain, &a, None, &a, &Url::parse("https://a.example/f").unwrap(), &doc).capability());
+        assert!(!frame(&plain, "https://a.example/f", &a, ""));
     }
 }

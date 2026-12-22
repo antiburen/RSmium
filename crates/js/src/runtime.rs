@@ -1525,6 +1525,8 @@ impl Runtime {
         }
         if self.interrupt.load(Ordering::Relaxed) {
             self.stop = Some(Stop::Interrupted);
+            // Ver abajo.
+            self.ticks = 1;
             return Err(Value::TERMINATE);
         }
         if let Some(d) = self.deadline
@@ -1544,6 +1546,9 @@ impl Runtime {
             }
             self.stop = Some(Stop::Timeout);
             self.stop_trace = self.trace();
+            // Cortado, hasta la siguiente entrada cada comprobacion corta otra vez: un anfitrion que
+            // llamo a codigo y se traga este error no salva al script que lo llamo a el.
+            self.ticks = 1;
             return Err(Value::TERMINATE);
         }
         Ok(())

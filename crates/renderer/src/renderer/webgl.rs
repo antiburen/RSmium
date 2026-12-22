@@ -2,7 +2,9 @@
 //!
 //! Cada llamada de WebGL que necesita respuesta (entregar ordenes, leer pixeles, el fotograma)
 //! envia `ToBrowser::Gl` y espera el `ToRenderer::Gl` de su contexto, que el hilo lector entrega
-//! aqui sin pasar por el hilo principal (como las fuentes). El navegador contesta siempre (si el
+//! aqui sin pasar por el hilo principal (como las fuentes). Las ordenes de `flush` y `fenceSync` no
+//! esperan la suya (ver [`GlLink::post`]): con el proceso de GPU arrancando dejaban la pagina
+//! parada. El navegador contesta siempre (si el
 //! proceso de GPU no esta, muere o la pagina ya no existe, con contexto perdido, y la pagina
 //! recibe `webglcontextlost`), asi que la espera no tiene plazo de reloj: con el equipo cargado
 //! arrancar el proceso de GPU puede llevar mas que cualquier plazo, y un contexto sano se
@@ -28,8 +30,12 @@ pub struct GlLink {
     chan: Arc<Channel>,
     slots: Mutex<HashMap<u32, Vec<u8>>>,
     cv: Condvar,
-    /// Una peticion a la vez por proceso.
-    busy: Mutex<()>,
+    /// Una peticion a la vez por proceso. Guarda el lote de ordenes enviado cuya respuesta no se
+    /// ha recogido, si lo hay: (pagina, documento, contexto).
+    busy: Mutex<Option<(PageId, DocumentId, u32)>>,
+    /// Veces que alguien se ha parado a esperar una respuesta.
+    #[cfg(test)]
+    waits: std::sync::atomic::AtomicUsize,
     next: AtomicU32,
     probe: Mutex<Option<(Instant, bool)>>,
     /// Se corto el canal con el navegador: ya no llegara ninguna respuesta.
@@ -93,7 +99,9 @@ impl GlLink {
             chan,
             slots: Mutex::default(),
             cv: Condvar::new(),
-            busy: Mutex::new(()),
+            busy: Mutex::new(None),
+            #[cfg(test)]
+            waits: Default::default(),
             next: AtomicU32::new(0),
             probe: Mutex::new(None),
             pages: Mutex::default(),
@@ -134,22 +142,55 @@ impl GlLink {
 
     /// Envia y espera la respuesta del contexto `ctx` (`None` si se corto el canal).
     fn ask(&self, page: PageId, doc: DocumentId, ctx: u32, data: Vec<u8>) -> Option<Vec<u8>> {
-        let _g = lock(&self.busy);
+        let owed = self.hand_over(page, doc, ctx, data)?;
+        let mut g = lock(&self.slots);
+        let reply = loop {
+            if let Some(v) = g.remove(&ctx) {
+                break Some(v);
+            }
+            if self.closed.load(Ordering::Acquire) || self.stops_waiting(page, doc, ctx) {
+                break None;
+            }
+            g = self.wait(g);
+        };
+        drop(owed);
+        reply
+    }
+
+    /// Envia un lote de ordenes sin esperar su respuesta: solo diria que el contexto sigue vivo, y
+    /// si se ha perdido el navegador lo recuerda y lo dice en la siguiente. La respuesta queda
+    /// debida; como mucho hay una, y lo siguiente que se envie la recoge antes de salir (asi el
+    /// navegador nunca tiene dos peticiones del proceso y una pagina no puede amontonarlas).
+    fn post(&self, page: PageId, doc: DocumentId, ctx: u32, data: Vec<u8>) -> bool {
+        self.hand_over(page, doc, ctx, data).map(|mut owed| *owed = Some((page, doc, ctx))).is_some()
+    }
+
+    /// Recoge la respuesta debida, si la hay, y envia `data`. Devuelve el turno tomado.
+    fn hand_over(&self, page: PageId, doc: DocumentId, ctx: u32, data: Vec<u8>) -> Option<std::sync::MutexGuard<'_, Option<(PageId, DocumentId, u32)>>> {
+        let mut owed = lock(&self.busy);
         if self.abandoned(page, doc) {
             return None;
         }
+        if let Some((p, d, c)) = *owed {
+            let mut g = lock(&self.slots);
+            // De una pagina que ya no esta no se espera: nadie la va a usar.
+            while g.remove(&c).is_none() && !self.abandoned(p, d) {
+                if self.closed.load(Ordering::Acquire) || self.abandoned(page, doc) {
+                    return None;
+                }
+                g = self.wait(g);
+            }
+            *owed = None;
+        }
         lock(&self.slots).remove(&ctx);
         self.chan.send(&ToBrowser::Gl { page, doc, ctx, data: Bytes(data) }.encode()).ok()?;
-        let mut g = lock(&self.slots);
-        loop {
-            if let Some(v) = g.remove(&ctx) {
-                return Some(v);
-            }
-            if self.closed.load(Ordering::Acquire) || self.stops_waiting(page, doc, ctx) {
-                return None;
-            }
-            g = self.cv.wait(g).unwrap_or_else(|p| p.into_inner());
-        }
+        Some(owed)
+    }
+
+    fn wait<'a>(&self, g: std::sync::MutexGuard<'a, HashMap<u32, Vec<u8>>>) -> std::sync::MutexGuard<'a, HashMap<u32, Vec<u8>>> {
+        #[cfg(test)]
+        self.waits.fetch_add(1, Ordering::AcqRel);
+        self.cv.wait(g).unwrap_or_else(|p| p.into_inner())
     }
 
     /// Una peticion ya enviada se deja de esperar si nadie va a usar la respuesta, salvo una
@@ -268,8 +309,10 @@ impl GlLink {
     /// Contexto nuevo para un documento.
     pub fn backend(self: &Arc<Self>, page: PageId, doc: DocumentId) -> Box<dyn rsm_webapi::WebGlBackend> {
         let ctx = self.next.fetch_add(1, Ordering::Relaxed).wrapping_add(1).max(1);
-        let me = self.clone();
-        Box::new(rsm_webapi::RemoteGl::new(Box::new(move |m| me.ask(page, doc, ctx, m.to_vec()))).with_layer(ctx))
+        let (me, poster) = (self.clone(), self.clone());
+        let gl = rsm_webapi::RemoteGl::new(Box::new(move |m| me.ask(page, doc, ctx, m.to_vec())))
+            .with_post(Box::new(move |m| poster.post(page, doc, ctx, m.to_vec())));
+        Box::new(gl.with_layer(ctx))
     }
 }
 
@@ -358,6 +401,51 @@ mod tests {
         let rx = ask_in_thread(&link, &browser, 1, 13, 14);
         link.deliver(14, vec![7]);
         assert_eq!(rx.recv_timeout(CAP), Ok(Some(vec![7])));
+    }
+
+    /// Lo que mandan `flush` y `fenceSync` no espera respuesta: con un
+    /// navegador que no contesta nunca (el proceso de GPU sin arrancar) la llamada vuelve, y solo
+    /// se para quien necesita un dato. Lo siguiente no sale hasta que esa respuesta llega.
+    #[test]
+    fn command_batches_do_not_wait_for_an_answer() {
+        use rsm_webgl::gl::remote::{Reply, Request};
+        let (ours, browser) = Channel::pair().unwrap();
+        let link = Arc::new(GlLink::new(Arc::new(ours)));
+        let commands = Request::Commands(vec![1, 2]).encode();
+        let query = vec![1, 2, 3];
+        let (tx, rx) = mpsc::channel();
+        let (l, c, q) = (link.clone(), commands.clone(), query.clone());
+        let page = std::thread::spawn(move || {
+            tx.send(l.post(1, 1, 7, c).then(Vec::new)).unwrap();
+            tx.send(l.ask(1, 1, 7, q)).unwrap();
+        });
+        let waits = || link.waits.load(Ordering::Acquire);
+        // La primera espera es la de la consulta, no la del lote: su resultado ya esta aqui.
+        while waits() == 0 {
+            std::thread::yield_now();
+        }
+        let first = rx.try_recv();
+        let sent = |m: Vec<u8>| match ToBrowser::decode(&m).unwrap() {
+            ToBrowser::Gl { data, .. } => data.0,
+            other => panic!("{other:?}"),
+        };
+        if first.is_err() {
+            link.disconnect();
+        }
+        assert_eq!(first, Ok(Some(Vec::new())), "el lote se paro a esperar");
+        assert_eq!(sent(browser.recv().unwrap()), commands);
+        // Con la respuesta del lote pendiente, la consulta no ha salido: al llegar, sale.
+        link.deliver(7, Reply::Ok.encode());
+        assert_eq!(sent(browser.recv().unwrap()), query);
+        link.deliver(7, vec![9]);
+        assert_eq!(rx.recv_timeout(CAP), Ok(Some(vec![9])), "la consulta toma su respuesta, no la del lote");
+        page.join().unwrap();
+        // Y un lote de una pagina que se cierra no deja a las demas esperando su respuesta.
+        assert!(link.post(2, 1, 8, commands.clone()));
+        link.page_message(&ToRenderer::ClosePage { page: 2 });
+        assert!(link.post(3, 1, 9, commands.clone()));
+        assert_eq!(sent(browser.recv().unwrap()), commands);
+        assert_eq!(sent(browser.recv().unwrap()), commands);
     }
 
     /// Una lectura de video ya enviada espera su respuesta aunque la pagina se cierre: el contexto

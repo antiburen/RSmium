@@ -1002,6 +1002,15 @@ pub(crate) mod tests {
         addr
     }
 
+    /// Tras contestar, el servidor de prueba no cierra hasta que lo haga el cliente: cerrando a
+    /// destiempo (con un RST, si queda algo sin leer) le quitaria lo que aun no ha leido. El
+    /// plazo solo evita que el hilo quede para siempre.
+    fn hasta_que_cierre(s: &mut TcpStream) {
+        let _ = s.set_read_timeout(Some(Duration::from_secs(60)));
+        let mut b = [0u8; 4096];
+        while matches!(s.read(&mut b), Ok(n) if n > 0) {}
+    }
+
     pub(crate) struct ServerReader {
         buf: Vec<u8>,
         pub dec: hpack::Decoder,
@@ -1092,7 +1101,7 @@ pub(crate) mod tests {
             frame::write_frame(&mut out, frame::HEADERS, frame::FLAG_END_HEADERS | frame::FLAG_END_STREAM, b, &resp_headers_trailer());
             s.write_all(&out).unwrap();
             let _ = r.frame(s);
-            std::thread::sleep(Duration::from_millis(300));
+            hasta_que_cierre(s);
         });
         let c = client(addr);
         let mut s1 = c.open(req(), Arc::from(&b""[..])).unwrap();
@@ -1133,7 +1142,11 @@ pub(crate) mod tests {
         let mut st = c.open(req(), Arc::from(&b""[..])).unwrap();
         let r = st.wait_head(&ctx(), Duration::from_secs(5));
         assert!(r.is_err());
-        std::thread::sleep(Duration::from_millis(100));
+        // Se espera a que la conexion quede marcada; el plazo solo evita que la prueba cuelgue.
+        let end = Instant::now() + Duration::from_secs(60);
+        while c.is_usable() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(5));
+        }
         assert!(!c.is_usable());
     }
 
@@ -1211,7 +1224,8 @@ pub(crate) mod tests {
 
     #[test]
     fn flow_control_violation_resets_stream() {
-        let addr = h2_server(|s, r| {
+        let (reset, wait_reset) = mpsc::channel();
+        let addr = h2_server(move |s, r| {
             let id = r.request(s).unwrap();
             let mut out = Vec::new();
             frame::write_frame(&mut out, frame::HEADERS, frame::FLAG_END_HEADERS, id, &resp_headers("200", &[]));
@@ -1221,13 +1235,22 @@ pub(crate) mod tests {
                 frame::write_frame(&mut out, frame::DATA, 0, id, &chunk);
             }
             let _ = s.write_all(&out);
-            std::thread::sleep(Duration::from_millis(500));
+            // El cliente corta el flujo en cuanto recibe de mas, sin que nadie lo lea.
+            while let Some((h, _)) = r.frame(s) {
+                if h.kind == frame::RST_STREAM {
+                    let _ = reset.send(());
+                    break;
+                }
+            }
+            hasta_que_cierre(s);
         });
         let c = client(addr);
         let mut st = c.open(req(), Arc::from(&b""[..])).unwrap();
         let ctx = ctx();
         assert!(st.wait_head(&ctx, Duration::from_secs(5)).is_ok());
-        std::thread::sleep(Duration::from_millis(300));
+        // Antes de consumir nada: consumir amplia la ventana, y lo que aun no hubiera llegado
+        // dejaria de estar de mas.
+        assert!(wait_reset.recv_timeout(Duration::from_secs(60)).is_ok(), "sin RST_STREAM");
         let mut got_err = false;
         for _ in 0..200 {
             match st.next_chunk(&ctx) {
@@ -1269,7 +1292,7 @@ pub(crate) mod tests {
             frame::write_frame(&mut out, frame::HEADERS, frame::FLAG_END_HEADERS, id, &resp_headers("200", &[]));
             frame::write_frame(&mut out, frame::DATA, frame::FLAG_END_STREAM, id, len.as_bytes());
             let _ = s.write_all(&out);
-            std::thread::sleep(Duration::from_millis(300));
+            hasta_que_cierre(s);
         });
         let c = client(addr);
         let body: Arc<[u8]> = vec![7u8; 200_000].into();

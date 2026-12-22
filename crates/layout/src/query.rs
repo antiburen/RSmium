@@ -330,6 +330,19 @@ impl Layout {
         self.local_rects(node).into_iter().map(|(i, r)| self.to_viewport(i).bounds(r)).collect()
     }
 
+    /// El nodo genero una caja.
+    pub fn has_box(&self, node: NodeId) -> bool {
+        self.tree.box_of(node).is_some()
+    }
+
+    /// Transformacion de las coordenadas de la caja de borde de un nodo a las del viewport, como
+    /// [a, b, c, d, e, f].
+    pub fn client_transform(&self, node: NodeId) -> Option<[f32; 6]> {
+        let (i, r) = *self.local_rects(node).first()?;
+        let m = Affine::translate(r.x, r.y).then_outer(self.to_viewport(i));
+        Some([m.a, m.b, m.c, m.d, m.e, m.f])
+    }
+
     /// `getBoundingClientRect()`. `None` si el nodo no tiene caja.
     pub fn bounding_client_rect(&self, node: NodeId) -> Option<Rect> {
         let v = self.client_rects(node);
@@ -499,11 +512,15 @@ impl Layout {
         if self.is_root(node) {
             self.root_scroll = at;
         } else {
-            let scrolls = self.block_frag(node).is_some_and(|f| {
+            let scrolls = self.block_frag(node).map(|f| {
                 let b = self.tree.b(f.bx);
                 is_scroller(&b.style) && !b.is(OVERFLOW_TO_VIEWPORT)
             });
-            if !scrolls {
+            if scrolls != Some(true) {
+                // Con caja y sin desplazar pierde el que tuviera, como en Chrome.
+                if scrolls == Some(false) && self.scroll.remove(&node).is_some() {
+                    self.painted.take();
+                }
                 return (0.0, 0.0);
             }
             if at == (0.0, 0.0) {
@@ -528,6 +545,7 @@ impl Layout {
         for (n, s) in all {
             self.set_scroll(n, s.0, s.1);
         }
+        self.resnap();
     }
 
     // --- Punteria ---

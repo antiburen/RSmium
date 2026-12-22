@@ -1,6 +1,6 @@
 # sys
 
-**Resumen:** Ventanas con marco propio, IPC, memoria compartida, sandbox del renderer y de medios, TLS (Schannel), CNG, DPAPI, Media Foundation y WASAPI; prototipo de Direct3D 11, DirectComposition y DXVA.
+**Resumen:** Ventanas con marco propio, IPC, memoria compartida, sandbox del renderer y de medios, TLS (Schannel), CNG, DPAPI, Media Foundation y WASAPI; esperas de alta resolución; prototipo de Direct3D 11, DirectComposition y DXVA.
 
 El sandbox se comprueba con un proceso hijo real: sin red (tampoco loopback), sin acceso a la carpeta
 del usuario, sin crear ni abrir procesos y sin portapapeles; solo IPC y memoria compartida.

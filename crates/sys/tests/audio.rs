@@ -5,6 +5,13 @@
 use rsm_sys::media::audio::AudioOutput;
 use std::time::{Duration, Instant};
 
+/// Dice que la prueba (o parte de ella) se omite. Por `stderr` directo: lo de `println!` y
+/// `eprintln!` lo retiene el arnes y una omitida pasaria por verde. `cargo x probar` las lista.
+fn omitida(motivo: impl std::fmt::Display) {
+    let prueba = std::thread::current().name().unwrap_or("?").to_string();
+    let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("OMITIDA {prueba}: {motivo}\n"));
+}
+
 /// Sesion de audio exclusiva de esta prueba: su volumen no afecta a ninguna otra.
 const TEST_SESSION: [u8; 16] = *b"rsm-prueba-audio";
 
@@ -14,7 +21,7 @@ fn plays_silently_and_the_clock_advances() {
         Ok(o) => o,
         Err(e) => {
             // Equipo sin dispositivo de salida: no hay nada que probar.
-            println!("sin dispositivo de audio: {e}");
+            omitida(format_args!("sin dispositivo de audio: {e}"));
             return;
         }
     };

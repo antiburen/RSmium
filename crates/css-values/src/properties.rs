@@ -50,7 +50,10 @@ macro_rules! properties {
             pub explicit_font_size: bool,
             /// Esta en la capa superior (dialogo modal, popover abierto, pantalla completa): se
             /// coloca contra el bloque contenedor inicial y se pinta encima de todo.
-            pub top_layer: bool,
+            pub top_layer: u32,
+            /// Propiedades de SVG que la cascada dio a este elemento (un bit por cada una desde
+            /// `fill`): quien dibuja un `<use>` hereda las demas de el, no del padre del original.
+            pub svg_declared: u32,
         }
 
         #[repr(u16)]
@@ -131,7 +134,8 @@ macro_rules! properties {
                     custom: Rc::default(),
                     original_display: Display::Inline,
                     explicit_font_size: false,
-                    top_layer: false,
+                    top_layer: 0,
+                    svg_declared: 0,
                 }
             }
 
@@ -140,10 +144,11 @@ macro_rules! properties {
             pub fn inheriting(parent: &Self, initial: &Self) -> Self {
                 Self {
                     $( $gfield: if $inherited { parent.$gfield.clone() } else { initial.$gfield.clone() }, )*
-                    custom: parent.custom.clone(),
+                    custom: CustomMap::heritable(&parent.custom),
                     original_display: initial.original_display,
                     explicit_font_size: parent.explicit_font_size,
-                    top_layer: false,
+                    top_layer: 0,
+                    svg_declared: 0,
                 }
             }
 
@@ -257,6 +262,7 @@ properties! {
         container_type "container-type": ContainerType = ContainerType::Normal;
         container_name "container-name": NameList = NameList(Rc::new([]));
         content_visibility "content-visibility": ContentVisibility = ContentVisibility::Visible;
+        contain "contain": Contain = Contain::NONE;
     }
     group Surround surround false {
         margin_top "margin-top": AutoLength = AutoLength::ZERO;
@@ -494,6 +500,9 @@ properties! {
         scroll_margin_right "scroll-margin-right": Length = Length(0.0);
         scroll_margin_bottom "scroll-margin-bottom": Length = Length(0.0);
         scroll_margin_left "scroll-margin-left": Length = Length(0.0);
+        scroll_snap_type "scroll-snap-type": ScrollSnapType = ScrollSnapType::NONE;
+        scroll_snap_align "scroll-snap-align": ScrollSnapAlign = ScrollSnapAlign::NONE;
+        scroll_snap_stop "scroll-snap-stop": ScrollSnapStop = ScrollSnapStop::Normal;
         overscroll_behavior_x "overscroll-behavior-x": OverscrollBehavior =
             OverscrollBehavior::Auto;
         overscroll_behavior_y "overscroll-behavior-y": OverscrollBehavior =
@@ -513,6 +522,46 @@ properties! {
         column_rule_color "column-rule-color": Color = Color::Current;
         line_clamp "-webkit-line-clamp": AutoInteger = AutoInteger::Auto, ps::line_clamp;
         box_orient "-webkit-box-orient": BoxOrient = BoxOrient::Horizontal;
+    }
+    // Las de SVG de los dos grupos van seguidas: `ComputedStyle::svg_declared` las numera desde `fill`.
+    // Lo que casi nadie usa va aparte, para no engordar los grupos que si se copian.
+    group Rare rare true {
+        fill "fill": SvgPaint = SvgPaint::Color(Color::BLACK);
+        fill_opacity "fill-opacity": Number = Number(1.0), ps::alpha;
+        fill_rule "fill-rule": SvgFillRule = SvgFillRule::NonZero;
+        stroke "stroke": SvgPaint = SvgPaint::None;
+        stroke_width "stroke-width": SvgLength = SvgLength::px(1.0), SvgLength::non_negative;
+        stroke_opacity "stroke-opacity": Number = Number(1.0), ps::alpha;
+        stroke_linecap "stroke-linecap": StrokeLinecap = StrokeLinecap::Butt;
+        stroke_linejoin "stroke-linejoin": StrokeLinejoin = StrokeLinejoin::Miter;
+        stroke_miterlimit "stroke-miterlimit": Number = Number(4.0), ps::non_negative_number;
+        stroke_dasharray "stroke-dasharray": DashArray = DashArray::none();
+        stroke_dashoffset "stroke-dashoffset": SvgLength = SvgLength::ZERO;
+        clip_rule "clip-rule": SvgFillRule = SvgFillRule::NonZero;
+        text_anchor "text-anchor": TextAnchor = TextAnchor::Start;
+        dominant_baseline "dominant-baseline": DominantBaseline = DominantBaseline::Auto;
+        paint_order "paint-order": PaintOrder = PaintOrder::NORMAL;
+        webkit_text_stroke_color "-webkit-text-stroke-color": Color = Color::Current;
+        webkit_text_stroke_width "-webkit-text-stroke-width": Length = Length(0.0), text_stroke_width;
+        webkit_text_security "-webkit-text-security": TextSecurity = TextSecurity::None;
+        text_emphasis_style "text-emphasis-style": EmphasisStyle = EmphasisStyle::None;
+        text_emphasis_color "text-emphasis-color": Color = Color::Current;
+        text_emphasis_position "text-emphasis-position": EmphasisPosition =
+            EmphasisPosition { under: false, left: false };
+    }
+    group RareBox rare_box false {
+        stop_color "stop-color": Color = Color::BLACK;
+        stop_opacity "stop-opacity": Number = Number(1.0), ps::alpha;
+        svg_d "d": PathData = PathData::None;
+        cx "cx": SvgLength = SvgLength::ZERO;
+        cy "cy": SvgLength = SvgLength::ZERO;
+        svg_r "r": SvgLength = SvgLength::ZERO, SvgLength::non_negative;
+        rx "rx": SvgRadius = SvgRadius::Auto;
+        ry "ry": SvgRadius = SvgRadius::Auto;
+        svg_x "x": SvgLength = SvgLength::ZERO;
+        svg_y "y": SvgLength = SvgLength::ZERO;
+        contain_intrinsic_width "contain-intrinsic-width": ContainIntrinsic = ContainIntrinsic::NONE;
+        contain_intrinsic_height "contain-intrinsic-height": ContainIntrinsic = ContainIntrinsic::NONE;
     }
     logical {
         margin_block_start "margin-block-start" => margin_top, Side(0);
@@ -549,6 +598,10 @@ properties! {
         scroll_margin_inline_end "scroll-margin-inline-end" => scroll_margin_top, Side(3);
         inline_size "inline-size" => width, Axis(false);
         block_size "block-size" => width, Axis(true);
+        contain_intrinsic_inline_size "contain-intrinsic-inline-size" => contain_intrinsic_width,
+            Axis(false);
+        contain_intrinsic_block_size "contain-intrinsic-block-size" => contain_intrinsic_width,
+            Axis(true);
         min_inline_size "min-inline-size" => min_width, Axis(false);
         min_block_size "min-block-size" => min_width, Axis(true);
         max_inline_size "max-inline-size" => max_width, Axis(false);
@@ -612,6 +665,7 @@ families! {
     [border_top_color border_right_color border_bottom_color border_left_color]
     [width height min_width min_height max_width max_height]
     [overflow_x overflow_y]
+    [contain_intrinsic_width contain_intrinsic_height]
     [overscroll_behavior_x overscroll_behavior_y]
     [border_top_left_radius border_top_right_radius border_bottom_right_radius
         border_bottom_left_radius]

@@ -23,6 +23,9 @@ pub struct PageState {
     pub referrer: String,
     pub ready_state: &'static str,
     pub hidden: bool,
+    /// Los sucesos de salida que se estan atendiendo (`beforeunload`, `pagehide`, `unload`):
+    /// mientras, como en Chrome, no se abre ningun dialogo.
+    pub leaving: Option<&'static str>,
     pub last_modified: String,
     pub content_type: String,
     pub charset: String,
@@ -59,6 +62,8 @@ pub struct PageState {
     pub frame: crate::frames::FrameState,
     /// Promesas de `document.requestStorageAccess()` que esperan al navegador, y el ultimo numero.
     pub storage_access: (u32, std::collections::HashMap<u32, rsm_js::Rooted>),
+    /// Pantalla completa: la capa superior y lo que espera al navegador.
+    pub fullscreen: crate::fullscreen::FullscreenState,
 }
 
 impl PageState {
@@ -75,6 +80,7 @@ impl PageState {
             referrer: String::new(),
             ready_state: "loading",
             hidden: false,
+            leaving: None,
             last_modified: String::new(),
             content_type: "text/html".into(),
             charset: "UTF-8".into(),
@@ -101,6 +107,7 @@ impl PageState {
             media_sources: Default::default(),
             frame: Default::default(),
             storage_access: Default::default(),
+            fullscreen: Default::default(),
         }
     }
 
@@ -113,7 +120,8 @@ impl PageState {
 /// Activacion transitoria del HTML, como Chrome: durante un gesto del usuario y hasta
 /// [`ACTIVATION_EXPIRY`] despues, mientras nada la consuma. La miran `isActive` y lo que exige un
 /// gesto (abrir ventanas, navegar a otra ventana, enviar formularios a otra).
-pub(crate) fn transient_activation(cx: &Cx) -> bool {
+#[doc(hidden)] // interno de rsm-webapi
+pub fn transient_activation(cx: &Cx) -> bool {
     let pg = cx.page.borrow();
     pg.user_activation || pg.last_activation.is_some_and(|t| t.elapsed() < ACTIVATION_EXPIRY)
 }
@@ -193,7 +201,8 @@ pub(crate) fn doc_encoding(cx: &Cx) -> Encoding {
 
 /// Resuelve una URL contra la base del documento, con la consulta en la codificacion del
 /// documento ("encoding-parse a URL").
-pub(crate) fn resolve(cx: &Cx, s: &str) -> Option<Url> {
+#[doc(hidden)] // interno de rsm-webapi
+pub fn resolve(cx: &Cx, s: &str) -> Option<Url> {
     let b = base_url(cx);
     let s = s.trim_matches(|c: char| c.is_ascii_whitespace());
     match doc_encoding(cx).output_encoding() {

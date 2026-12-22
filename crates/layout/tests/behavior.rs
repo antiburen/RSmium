@@ -433,3 +433,91 @@ fn stable_scrollbar_gutter_is_reserved_without_overflow() {
     assert_eq!(p.rect("c").w, 200.0, "con overflow visible no hay canal");
     assert_eq!(p.rect("f").w, 115.0);
 }
+
+/// Un boton con `width: auto` mide lo que su contenido aunque sea una caja de bloque, flex o
+/// rejilla; con las dos posiciones de un absoluto o estirado en una columna flex, ocupa el hueco.
+#[test]
+fn buttons_shrink_to_their_content() {
+    let inner = "<div style=\"width:40px;height:10px\"></div>";
+    let kinds = ["display:block", "display:flex", "display:grid"];
+    let buttons: String =
+        kinds.iter().enumerate().map(|(i, d)| format!("<button id=b{i} style=\"{d};margin:0 auto;padding:0;border:0\">{inner}</button>")).collect();
+    let p = page(&format!(
+        "<div style=\"width:300px\">{buttons}<input id=i type=button value=\"\" style=\"display:block;padding:0;border:0;width:auto\">\
+         <div style=\"position:relative;height:20px\"><button id=abs style=\"position:absolute;left:10px;right:10px;padding:0;border:0\">{inner}</button></div>\
+         <div style=\"display:flex;flex-direction:column\"><button id=col style=\"padding:0;border:0\">{inner}</button></div></div>"
+    ));
+    for (i, kind) in kinds.iter().enumerate() {
+        let r = p.rect(&format!("b{i}"));
+        assert_eq!((r.x, r.w), (130.0, 40.0), "{kind}");
+    }
+    assert!(p.rect("i").w < 300.0);
+    assert_eq!(p.rect("abs").w, 280.0);
+    assert_eq!(p.rect("col").w, 300.0);
+}
+
+/// Una caja posicionada o descendiente sin ancho o sin alto no amplia el desplazamiento, ni
+/// aunque una transformacion la mande lejos; un hijo en flujo vacio de la propia caja, si.
+#[test]
+fn empty_boxes_do_not_make_scrollbars() {
+    let scroller = |id: &str, inner: &str| format!("<div id={id} style=\"overflow:auto;position:relative;width:200px;height:100px\">{inner}</div>");
+    let p = page(
+        &[
+            scroller("abs", "<div style=\"position:absolute;left:500px;width:10px;height:0\"></div>"),
+            scroller("turned", "<div style=\"transform:rotate(180deg);width:20px;height:20px\"><span style=\"position:absolute;left:-100000px\"></span></div>"),
+            scroller("nested", "<div><div style=\"width:500px;height:0\"></div></div>"),
+            scroller("child", "<div style=\"width:500px;height:0\"></div>"),
+            scroller("full", "<div style=\"position:absolute;left:500px;width:10px;height:1px\"></div>"),
+        ]
+        .concat(),
+    );
+    let width = |id: &str| p.layout.scroll_metrics(p.id(id)).width;
+    assert_eq!((width("abs"), width("turned"), width("nested")), (200.0, 200.0, 200.0));
+    assert_eq!((width("child"), width("full")), (500.0, 510.0));
+}
+
+#[test]
+fn changing_text_wrap_style_relays_out_like_a_fresh_page() {
+    let body =
+        |style: &str| format!("<div id=b style=\"width:200px;font-size:16px;{style}\">uno dos tres cuatro cinco seis siete ocho nueve diez once doce</div>");
+    let mut p = page(&body(""));
+    let plain = p.dump();
+    let b = p.id("b");
+    for style in ["text-wrap:balance", "text-wrap:pretty", "text-wrap:stable", ""] {
+        let old = p.doc.attr(b, "style").map(str::to_string);
+        p.doc.set_attr(b, "style", &format!("width:200px;font-size:16px;{style}"));
+        p.styles.attribute_changed(&p.doc, b, "style", old.as_deref());
+        p.update();
+        assert_eq!(p.dump(), page(&body(style)).dump(), "{style}");
+    }
+    assert_eq!(p.dump(), plain);
+    assert_ne!(page(&body("text-wrap:balance")).dump(), plain);
+}
+
+/// Un hijo en flujo sin ancho alarga el desplazamiento de una caja que lo tiene, pero no el de
+/// una sin area propia: ahi `overflow` no cambia lo que miden `scrollWidth` y `scrollHeight`.
+/// Las medidas son las de Chrome.
+#[test]
+fn an_empty_child_of_a_box_without_area_scrolls_nothing() {
+    let child = "<div style=\"height:2000px;width:0\"></div>";
+    let cases = [
+        ("flat", "overflow:hidden;width:0;height:0"),
+        ("flex", "overflow:hidden;width:0;height:0;display:flex"),
+        ("grid", "overflow:auto;width:0;height:0;display:grid"),
+        ("root", "overflow:scroll;width:0;height:0;display:flow-root;scrollbar-width:none"),
+        ("seen", "width:0;height:0"),
+        ("sized", "overflow:hidden;width:50px;height:10px"),
+        ("padded", "overflow:hidden;width:0;height:0;padding:2px"),
+    ];
+    let p = page(&cases.iter().map(|(id, style)| format!("<div id={id} style=\"{style}\">{child}</div>")).collect::<String>());
+    let area = |id: &str| {
+        let m = p.layout.scroll_metrics(p.id(id));
+        (m.width, m.height)
+    };
+    for id in ["flat", "flex", "grid", "root"] {
+        assert_eq!(area(id), (0.0, 0.0), "{id}");
+    }
+    assert_eq!(area("seen"), (0.0, 0.0));
+    assert_eq!(area("sized"), (50.0, 2000.0));
+    assert_eq!(area("padded"), (4.0, 2004.0));
+}

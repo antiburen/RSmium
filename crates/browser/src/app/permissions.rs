@@ -3,9 +3,11 @@
 
 use super::App;
 use super::tab::{PermissionPrompt, Tab};
-use crate::permission_policy::{Ask, VisibleDelay, decide, quiet_delay};
+use super::window::Focus;
+use crate::permission_policy::{Ask, VisibleDelay, decide, dismissed, quiet_delay, today};
 use crate::question_guard::Question;
-use rsm_protocol::PermissionKind;
+use rsm_protocol::{ClipboardStatus, PageId, PermissionKind};
+use rsm_sys::window::clipboard::Contents;
 
 pub(crate) use crate::permission_policy::{listed, remember, saved};
 
@@ -89,9 +91,48 @@ impl App {
         self.s.profile.dirty_settings |= !incognito;
     }
 
+    /// La pregunta de una pagina que no esta en ninguna pestana a la vista se deniega.
+    pub(super) fn reply_unseen_permission(&mut self, page: PageId, request: u32, kind: PermissionKind) {
+        if kind == PermissionKind::ClipboardRead {
+            self.s.procs.clipboard_read_reply(page, request, Err(ClipboardStatus::NotAllowed));
+        } else {
+            self.s.procs.permission_reply(page, request, false);
+        }
+    }
+
+    /// La pagina de `page` esta a la vista en una ventana con el foco.
+    fn page_has_focus(&self, page: PageId) -> bool {
+        self.find_page(page).is_some_and(|(w, t)| self.windows[w].focused && self.windows[w].active == t)
+    }
+
+    /// Una pagina (o su script) escribe en el portapapeles. Solo la pestana activa de una ventana
+    /// con el foco; un script, ademas, con el foco en el contenido.
+    pub(super) fn page_copies(&mut self, w: usize, t: usize, data: Contents, reply: Option<(PageId, u64, u32)>) {
+        let win = &self.windows[w];
+        let status = if !win.focused || win.active != t || (reply.is_some() && win.focus != Focus::Content) {
+            ClipboardStatus::NotFocused
+        } else if self.s.page_clipboard.write(data) {
+            ClipboardStatus::Ok
+        } else {
+            ClipboardStatus::Failed
+        };
+        if let Some(reply) = reply {
+            self.s.procs.clipboard_write_reply(reply, status);
+        }
+    }
+
     /// Contesta sin que el usuario haya decidido ahora.
     fn reply_permission(&mut self, p: &PermissionPrompt, granted: bool) {
-        if p.kind == PermissionKind::StorageAccess {
+        if p.kind == PermissionKind::ClipboardRead {
+            let result = if !granted {
+                Err(ClipboardStatus::Blocked)
+            } else if !self.page_has_focus(p.page) {
+                Err(ClipboardStatus::NotFocused)
+            } else {
+                self.s.page_clipboard.read(true).ok_or(ClipboardStatus::Failed)
+            };
+            self.s.procs.clipboard_read_reply(p.page, p.request, result);
+        } else if p.kind == PermissionKind::StorageAccess {
             // Una denegacion asi no se recuerda para el par de sitios.
             let _ = self.s.procs.storage_access_reply(p.page, p.request, granted.then_some(true));
         } else {
@@ -131,13 +172,20 @@ impl App {
     /// El usuario cierra con Escape la pregunta a la vista sin contestarla: la pagina la ve sin
     /// decidir y no se recuerda nada.
     pub(super) fn dismiss_question(&mut self, w: usize) {
-        let t = self.windows[w].active;
+        let (t, incognito) = (self.windows[w].active, self.windows[w].incognito);
         let tb = &mut self.windows[w].tabs[t];
         if let Some(first) = tb.permission.take() {
             let same = tb.take_same(&first);
+            // Cuenta para bloquear el origen (ver `permission_policy`).
+            if first.kind != PermissionKind::StorageAccess {
+                let (normal, private) = (&mut self.s.profile.settings, &mut self.s.incog_permissions);
+                self.s.profile.dirty_settings |= dismissed(normal, private, incognito, &first.origin.serialize(), first.kind as u32, today());
+            }
             for p in std::iter::once(first).chain(same) {
                 if p.kind == PermissionKind::StorageAccess {
                     let _ = self.s.procs.storage_access_reply(p.page, p.request, None);
+                } else if p.kind == PermissionKind::ClipboardRead {
+                    self.s.procs.clipboard_read_reply(p.page, p.request, Err(ClipboardStatus::NotAllowed));
                 } else {
                     self.s.procs.permission_dismiss(p.page, p.request);
                 }
