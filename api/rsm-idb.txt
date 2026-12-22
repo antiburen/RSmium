@@ -9,8 +9,12 @@ Backend:: fn known_usage(&self, ok: &OriginKey) -> u64
 Backend:: fn live(&self) -> (usize, usize)
 Backend:: fn memory(&self) -> u64
 Backend:: fn new(extract: Extractor) -> Backend
+Backend:: fn resumable(&self) -> bool
+Backend:: fn resume(&mut self) -> Vec<(Client, Violation)>
+Backend:: fn set_backlog(&mut self, host: u32, bytes: usize)
 Backend:: fn set_injector(&mut self, f: Injector)
 Backend:: fn set_other_usage(&mut self, f: OtherUsage)
+Backend:: fn set_output_limit(&mut self, bytes: usize)
 Backend:: fn set_quota(&mut self, q: Quota)
 Backend:: fn take_out(&mut self) -> Vec<(Client, Vec<u8>)>
 Backend:: fn usage(&mut self, ok: &OriginKey) -> u64

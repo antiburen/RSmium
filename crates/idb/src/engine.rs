@@ -417,6 +417,14 @@ pub struct Backend {
     clients: HashMap<Client, ClientInfo>,
     next_id: u64,
     out: HashMap<Client, Vec<u8>>,
+    /// Bytes de `out` por renderer.
+    pending_out: HashMap<u32, usize>,
+    /// Bytes ya recogidos que el navegador aun no ha entregado a cada renderer.
+    backlog: HashMap<u32, usize>,
+    /// Con esta salida sin entregar no se ejecutan mas lecturas de un renderer.
+    output_limit: usize,
+    /// Transacciones en marcha con operaciones retenidas en su cola por la salida de su renderer.
+    stalled: BTreeSet<u64>,
     pub(crate) extract: Extractor,
     inject: Option<Injector>,
     pub(crate) disk: Option<Disk>,
@@ -426,6 +434,11 @@ pub struct Backend {
 
 /// Lo que otras APIs (Cache Storage) usan del sitio de un origen: cuenta en la misma cuota.
 pub type OtherUsage = Box<dyn Fn(&OriginKey) -> u64 + Send>;
+
+/// La operacion de una transaccion devuelve datos (y su resultado puede ser grande).
+fn is_read(l: &[Item]) -> bool {
+    matches!(l.first().and_then(Item::u32), Some(op::GET | op::GET_ALL | op::CURSOR))
+}
 
 fn str_item(it: Option<&Item>) -> Option<Vec<u16>> {
     let s = it?.as_str()?;
@@ -442,6 +455,10 @@ impl Backend {
             clients: HashMap::new(),
             next_id: 1,
             out: HashMap::new(),
+            pending_out: HashMap::new(),
+            backlog: HashMap::new(),
+            output_limit: usize::MAX,
+            stalled: BTreeSet::new(),
             extract,
             inject: None,
             disk: None,
@@ -492,7 +509,88 @@ impl Backend {
 
     fn send(&mut self, c: Client, it: Item) {
         let buf = self.out.entry(c).or_default();
+        let before = buf.len();
         frame(&it, buf);
+        *self.pending_out.entry(c.host).or_default() += buf.len() - before;
+    }
+
+    /// Salida sin entregar de un renderer (lo de `take_out` pendiente y lo que dice
+    /// [`Backend::set_backlog`]) a partir de la cual no se ejecutan mas lecturas suyas: esperan en
+    /// la cola de su transaccion hasta que [`Backend::resume`] vea que bajo. Sin llamarla, no hay
+    /// limite.
+    pub fn set_output_limit(&mut self, bytes: usize) {
+        self.output_limit = bytes;
+    }
+
+    /// Bytes recogidos con [`Backend::take_out`] que aun no se han entregado al renderer `host`.
+    pub fn set_backlog(&mut self, host: u32, bytes: usize) {
+        if bytes == 0 {
+            self.backlog.remove(&host);
+        } else {
+            self.backlog.insert(host, bytes);
+        }
+    }
+
+    fn over(&self, host: u32) -> bool {
+        let of = |m: &HashMap<u32, usize>| m.get(&host).copied().unwrap_or(0);
+        of(&self.pending_out).saturating_add(of(&self.backlog)) >= self.output_limit
+    }
+
+    /// Hay operaciones retenidas que [`Backend::resume`] ya puede ejecutar.
+    pub fn resumable(&self) -> bool {
+        self.stalled.iter().any(|t| self.txns.get(t).is_some_and(|t| !self.over(t.client.host)))
+    }
+
+    /// Sigue con las operaciones retenidas de los renderers que ya tienen margen. Devuelve los
+    /// clientes cuyas operaciones resultan ser una violacion.
+    pub fn resume(&mut self) -> Vec<(Client, Violation)> {
+        let mut bad = Vec::new();
+        let ids: Vec<u64> = self.stalled.iter().copied().collect();
+        for tid in ids {
+            let Some(client) = self.txns.get(&tid).map(|t| t.client) else {
+                self.stalled.remove(&tid);
+                continue;
+            };
+            if !self.over(client.host)
+                && let Err(v) = self.run_queue(tid)
+            {
+                self.stalled.remove(&tid);
+                bad.push((client, v));
+            }
+        }
+        bad
+    }
+
+    /// Ejecuta en orden la cola de una transaccion en marcha mientras su renderer tenga margen de
+    /// salida y, vaciada, la confirma si ya se pidio.
+    fn run_queue(&mut self, tid: u64) -> Result<(), Violation> {
+        loop {
+            let Some(t) = self.txns.get(&tid) else {
+                self.stalled.remove(&tid);
+                return Ok(());
+            };
+            let Some(front) = t.queue.front() else { break };
+            if is_read(front.list().unwrap_or_default()) && self.over(t.client.host) {
+                self.stalled.insert(tid);
+                return Ok(());
+            }
+            let Some(t) = self.txns.get_mut(&tid) else { break };
+            let Some(opi) = t.queue.pop_front() else { break };
+            let size = opi.size();
+            let client = t.client;
+            t.queued = t.queued.saturating_sub(size);
+            if let Some(i) = self.clients.get_mut(&client) {
+                i.queued = i.queued.saturating_sub(size);
+            }
+            if let Some(l) = opi.into_list() {
+                self.exec(tid, l)?;
+            }
+        }
+        self.stalled.remove(&tid);
+        if self.txns.get(&tid).is_some_and(|t| t.commit) {
+            self.commit(tid);
+        }
+        Ok(())
     }
 
     fn reply(&mut self, c: Client, code: u32, mut rest: Vec<Item>) {
@@ -503,6 +601,7 @@ impl Backend {
     /// Lo que hay que enviar a cada cliente: corrientes de elementos (ver [`crate::tlv::frame`]).
     pub fn take_out(&mut self) -> Vec<(Client, Vec<u8>)> {
         let mut v: Vec<(Client, Vec<u8>)> = self.out.drain().collect();
+        self.pending_out.clear();
         v.sort_by_key(|x| x.0);
         v
     }
@@ -648,13 +747,18 @@ impl Backend {
                 let trid = l.get(1).and_then(Item::u32).ok_or("transaccion")?;
                 let Some(tid) = self.known_txn(client, trid)? else { return Ok(()) };
                 let size = Item::List(Vec::new()).size() + l.iter().map(Item::size).sum::<usize>();
+                // Lo que va detras de algo retenido espera su turno, para no cambiar el orden.
+                let hold = is_read(&l) && self.over(client.host);
                 let t = self.txns.get_mut(&tid).expect("transaccion");
                 if t.commit {
                     return Err("operacion tras confirmar la transaccion");
                 }
-                if t.running {
+                if t.running && t.queue.is_empty() && !hold {
                     self.exec(tid, l)?;
                 } else {
+                    if t.running {
+                        self.stalled.insert(tid);
+                    }
                     t.queue.push_back(Item::List(l));
                     t.queued += size;
                     let info = self.clients.get_mut(&client).expect("cliente");
@@ -982,31 +1086,15 @@ impl Backend {
                 }
             }
             let Some(tid) = start else { return Ok(()) };
-            let (queue, client, queued) = {
-                let t = self.txns.get_mut(&tid).expect("transaccion");
-                t.running = true;
-                (std::mem::take(&mut t.queue), t.client, std::mem::take(&mut t.queued))
-            };
-            if let Some(i) = self.clients.get_mut(&client) {
-                i.queued = i.queued.saturating_sub(queued);
-            }
-            for opi in queue {
-                if !self.txns.contains_key(&tid) {
-                    break;
-                }
-                if let Some(l) = opi.into_list() {
-                    self.exec(tid, l)?;
-                }
-            }
-            if self.txns.get(&tid).is_some_and(|t| t.commit) {
-                self.commit(tid);
-            }
+            self.txns.get_mut(&tid).expect("transaccion").running = true;
+            self.run_queue(tid)?;
         }
     }
 
     /// Quita la transaccion de todas partes.
     fn finish(&mut self, tid: u64) -> Option<Txn> {
         let t = self.txns.remove(&tid)?;
+        self.stalled.remove(&tid);
         if let Some(i) = self.clients.get_mut(&t.client) {
             i.txns.remove(&t.rid);
             i.queued = i.queued.saturating_sub(t.queued);
@@ -1523,7 +1611,7 @@ impl Backend {
             return;
         }
         for c in &gone {
-            self.out.remove(c);
+            self.drop_out(c);
         }
         // Peticiones de apertura en cola.
         let mut touched = Vec::new();
@@ -1554,10 +1642,19 @@ impl Backend {
         }
         for c in &gone {
             self.clients.remove(c);
-            self.out.remove(c);
+            self.drop_out(c);
         }
         for (ok, name) in touched {
             self.pump_queue(&ok, &name);
+        }
+    }
+
+    /// Lo pendiente para un cliente que ya no existe.
+    fn drop_out(&mut self, c: &Client) {
+        if let Some(b) = self.out.remove(c)
+            && let Some(n) = self.pending_out.get_mut(&c.host)
+        {
+            *n = n.saturating_sub(b.len());
         }
     }
 

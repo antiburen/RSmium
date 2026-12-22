@@ -6,11 +6,11 @@ CacheHub:: fn forget_incognito(&mut self)
 CacheHub:: fn gone(&mut self, pred: impl Fn(&Client) -> bool)
 CacheHub:: fn has_out(&mut self) -> bool
 CacheHub:: fn memory(&self) -> u64
-CacheHub:: fn messages(&mut self) -> Vec<(Client, Result<rsm_protocol::ToRenderer, String>)>
 CacheHub:: fn new() -> CacheHub
 CacheHub:: fn open_profile(&mut self, dir: &Path, encrypt: bool)
 CacheHub:: fn open_store(&mut self, store: Box<dyn Store>)
 CacheHub:: fn receive(&mut self, incognito: bool, client: Client, part: &OriginKey, data: &[u8]) -> Result<(), String>
+CacheHub:: fn replies(&mut self) -> Vec<(Client, Delivery)>
 CacheHub:: fn set_waker(&mut self, w: Wake)
 CacheHub:: fn tick(&mut self)
 CacheHub:: fn usage(&self, incognito: bool) -> SharedUsage
@@ -75,6 +75,9 @@ IdbHub:: fn memory(&self) -> u64
 IdbHub:: fn new() -> IdbHub
 IdbHub:: fn open_profile(&mut self, dir: &Path, encrypt: bool)
 IdbHub:: fn receive(&mut self, incognito: bool, client: Client, origin: &OriginKey, data: &[u8]) -> Result<(), String>
+IdbHub:: fn resumable(&self) -> bool
+IdbHub:: fn resume(&mut self) -> Vec<(u32, String)>
+IdbHub:: fn set_backlog(&mut self, host: u32, bytes: usize)
 IdbHub:: fn take_out(&mut self) -> Vec<(Client, Vec<u8>)>
 IdbHub:: fn tick(&mut self)
 IdbHub:: fn with_usage(normal: SharedUsage, incognito: SharedUsage) -> IdbHub
@@ -227,9 +230,12 @@ SiteKey:: fn for_url(url: &Url, incognito: bool) -> SiteKey
 SiteKey:: fn is_pdf(&self) -> bool
 cache: const INCOGNITO_QUOTA: Quota
 cache: const MAX_DRAIN: usize
+cache: const MAX_HOST_OUT: usize
 cache: const MAX_OUT: usize
 cache: struct CacheHub
+cache: struct Credit
 cache: struct SharedUsage(Arc<Mutex<Usage>>)
+cache: type Delivery = Result<(Vec<u8>, Credit), String>
 cache: type Wake = Arc<dyn Fn() + Send + Sync>
 coord: Client.ctx: u32
 coord: Client.doc: DocumentId
@@ -391,6 +397,7 @@ impl Default for HostConfig
 impl Default for IdbHub
 impl Default for ScriptPolicy
 impl DocContext
+impl Drop for Credit
 impl Drop for GpuPending
 impl Drop for GpuWindow
 impl Drop for MediaHub

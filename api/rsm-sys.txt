@@ -6,6 +6,7 @@ AsyncChannel:: fn close(&self)
 AsyncChannel:: fn is_alive(&self) -> bool
 AsyncChannel:: fn queued_bytes(&self) -> usize
 AsyncChannel:: fn send(&self, msg: Vec<u8>) -> Result<(), IpcError>
+AsyncChannel:: fn when_below(&self, low: usize, f: impl FnOnce() + Send + 'static)
 AudioDecoder:: fn aac(rate: u32, channels: u32, config: &[u8]) -> io::Result<AudioDecoder>
 AudioDecoder:: fn channels(&self) -> u32
 AudioDecoder:: fn drain(&mut self)
