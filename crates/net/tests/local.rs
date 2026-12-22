@@ -1032,6 +1032,19 @@ fn timed(c: &Client, r: Request) -> (ResponseHead, BodyTiming) {
     panic!("sin fin")
 }
 
+/// Con un nombre que hay que resolver (un literal IP no se resuelve), la conexion empieza cuando
+/// acaba la resolucion: con los tiempos desordenados el renderer rechaza la respuesta y se cierra.
+#[test]
+fn resource_timing_orders_name_resolution_before_connect() {
+    let srv = serve(|s, _, _| respond(s, "200 OK", &[], b"x"));
+    let url = Url::parse(&format!("http://localhost:{}/", srv.addr.port())).unwrap();
+    let (h, _) = timed(&http_client(), Request::get(url));
+    let t = h.timing;
+    assert!(t.timing_allow_passed);
+    let seq = [t.fetch_start, t.domain_lookup_start, t.domain_lookup_end, t.connect_start, t.connect_end, t.request_start, t.response_start];
+    assert!(seq.windows(2).all(|w| w[0] <= w[1]), "{t:?}");
+}
+
 /// Resource Timing desde la red: tiempos en orden y tamanos del estandar en el mismo origen;
 /// de otro origen, solo con `Timing-Allow-Origin` (tambien en cada salto de una redireccion); si
 /// no, opacos y con los tamanos a 0. La cache da `transferSize` 0.
