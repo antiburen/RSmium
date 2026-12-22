@@ -129,6 +129,14 @@ pub struct Areas {
     pub window_closing: fn(&Cx) -> bool,
     pub window_close: fn(&Cx),
     pub window_open: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult,
+    /// Pantalla completa: los metodos de `Element`, `HTMLVideoElement` y `Document`, lo que sale
+    /// del documento, los eventos pendientes y `ShadowRoot.fullscreenElement`.
+    pub fullscreen_element: fn(Cls) -> Cls,
+    pub fullscreen_video: fn(Cls) -> Cls,
+    pub fullscreen_document: fn(Cls) -> Cls,
+    pub fullscreen_after_remove: fn(&Cx),
+    pub fullscreen_run_events: fn(&Cx, &mut Runtime) -> Res<()>,
+    pub fullscreen_shadow_element: fn(&Cx, &mut Runtime, NodeId) -> HostResult,
 }
 
 static AREAS: OnceLock<Areas> = OnceLock::new();
@@ -206,6 +214,12 @@ static SIN_AREAS: Areas = Areas {
     window_closing: |_| false,
     window_close: |_| {},
     window_open: |_, _, _| Ok(Value::NULL),
+    fullscreen_element: |c| c,
+    fullscreen_video: |c| c,
+    fullscreen_document: |c| c,
+    fullscreen_after_remove: |_| {},
+    fullscreen_run_events: |_, _| Ok(()),
+    fullscreen_shadow_element: |_, _, _| Ok(Value::NULL),
     cssom_register: |_, _, _| Ok(()),
     cssom_install: |_| Ok(()),
     style_mixin: |c| c,

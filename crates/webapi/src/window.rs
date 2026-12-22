@@ -934,7 +934,7 @@ impl Window {
     /// [`crate::Host::fullscreen`]) o, con `id` cero, saco de ella al documento.
     pub fn fullscreen_reply(&mut self, id: u32, on: bool) {
         self.run(move |cx, rt| {
-            let _ = crate::fullscreen::reply(cx, rt, id, on);
+            let _ = rsm_webapi_fullscreen::reply(cx, rt, id, on);
         });
     }
 
@@ -942,14 +942,14 @@ impl Window {
     /// pide, con el permiso del navegador.
     pub fn frame_fullscreen(&mut self, node: NodeId, on: bool) {
         self.run(move |cx, rt| {
-            let _ = crate::fullscreen::frame_element(cx, rt, node, on);
+            let _ = rsm_webapi_fullscreen::frame_element(cx, rt, node, on);
         });
     }
 
     /// El usuario pulso el boton de pantalla completa de los controles del video `node`.
     pub fn fullscreen_from_controls(&mut self, node: NodeId) {
         self.run(move |cx, rt| {
-            let _ = crate::fullscreen::from_controls(cx, rt, node);
+            let _ = rsm_webapi_fullscreen::from_controls(cx, rt, node);
         });
     }
 
@@ -1236,6 +1236,12 @@ const AREAS: crate::areas::Areas = crate::areas::Areas {
     window_closing: rsm_webapi_frames::windows::closing,
     window_close: rsm_webapi_frames::windows::close,
     window_open: rsm_webapi_frames::windows::open,
+    fullscreen_element: rsm_webapi_fullscreen::element_extras,
+    fullscreen_video: rsm_webapi_fullscreen::video_extras,
+    fullscreen_document: rsm_webapi_fullscreen::document_extras,
+    fullscreen_after_remove: rsm_webapi_fullscreen::after_remove,
+    fullscreen_run_events: rsm_webapi_fullscreen::run_events,
+    fullscreen_shadow_element: rsm_webapi_fullscreen::shadow_element,
 };
 
 /// El tipo (y si es cancelable) de un evento del usuario que cuenta para Event Timing.

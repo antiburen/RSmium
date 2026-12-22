@@ -14,7 +14,8 @@ pub const SVG_NS: &str = "http://www.w3.org/2000/svg";
 pub const MATHML_NS: &str = "http://www.w3.org/1998/Math/MathML";
 
 /// Espacio de nombres del elemento (`None` = nulo).
-pub(crate) fn namespace_uri(cx: &Cx, d: &Document, n: NodeId) -> Option<String> {
+#[doc(hidden)] // para rsm-webapi-fullscreen
+pub fn namespace_uri(cx: &Cx, d: &Document, n: NodeId) -> Option<String> {
     let e = d.element(n)?;
     if let Ok(s) = cx.s.try_borrow()
         && let Some(x) = s.node_extra.get(&n)
@@ -574,7 +575,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
     let c = crate::geometry::element_mixin(c);
     let c = crate::node::parent_node_mixin(c);
     let c = crate::node::child_node_mixin(c, true);
-    let c = crate::fullscreen::element_extras(c);
+    let c = (crate::areas::areas().fullscreen_element)(c);
     let c = crate::events::handler_props(c, crate::events::GLOBAL_HANDLERS);
     c.node(rt, reg);
     Ok(())

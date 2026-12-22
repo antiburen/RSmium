@@ -171,7 +171,8 @@ fn shadow_including_inclusive_ancestor(d: &Document, a: NodeId, b: NodeId) -> bo
 }
 
 /// "retarget": `a` visto desde `b`.
-pub(crate) fn retarget(d: &Document, mut a: NodeId, b: NodeId) -> NodeId {
+#[doc(hidden)] // para rsm-webapi-fullscreen
+pub fn retarget(d: &Document, mut a: NodeId, b: NodeId) -> NodeId {
     for _ in 0..1024 {
         let r = d.root_of(a);
         if !d.is_shadow_root(r) || shadow_including_inclusive_ancestor(d, r, b) {
@@ -389,7 +390,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         })
         .getter("fullscreenElement", |cx, rt, c| {
             let r = this_root(cx, rt, c)?;
-            crate::fullscreen::shadow_element(cx, rt, r)
+            (crate::areas::areas().fullscreen_shadow_element)(cx, rt, r)
         })
         .getter("activeElement", |cx, rt, c| {
             let r = this_root(cx, rt, c)?;

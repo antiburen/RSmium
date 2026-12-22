@@ -1,0 +1,10 @@
+# Interfaz publica de rsm-webapi-fullscreen (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+fn after_remove(cx: &Cx)
+fn document_extras(c: Cls) -> Cls
+fn element_extras(c: Cls) -> Cls
+fn frame_element(cx: &Cx, rt: &mut Runtime, n: NodeId, on: bool) -> Res<()>
+fn from_controls(cx: &Cx, rt: &mut Runtime, n: NodeId) -> Res<()>
+fn reply(cx: &Cx, rt: &mut Runtime, id: u32, on: bool) -> Res<()>
+fn run_events(cx: &Cx, rt: &mut Runtime) -> Res<()>
+fn shadow_element(cx: &Cx, rt: &mut Runtime, root: NodeId) -> HostResult
+fn video_extras(c: Cls) -> Cls
