@@ -7,6 +7,12 @@ incluidas las de módulos, `import()`, `import.meta`, `await` de nivel superior 
 Contando como fallo las 8 650 omitidas por características no soportadas, 82,17 %. Sin compilación JIT, por seguridad:
 el renderer prohíbe el código dinámico, así que el cálculo intensivo será bastante más lento que en Chrome.
 
+La pila de los errores (`stack`) lista las funciones de la biblioteca como V8 (`at Array.map (<anonymous>)`,
+`at g.next (<anonymous>)`), sin las del anfitrión ni las que solo pasan la llamada. Difiere de Chrome: el código de
+`eval` y `Function` se nombra de otra forma, `'' + array` muestra `join` y `toString` cuando V8 no los muestra, y
+`x is not a constructor` nombra por su valor lo que no es una cadena de nombres e índices simples (el `super` sin
+constructor dice otra cosa que V8).
+
 Compilación fuera del hilo que ejecuta (`Prepared`): el análisis y la compilación no dependen del heap, así que un
 script o módulo se prepara en otro hilo y el runtime solo lo carga y lo ejecuta, con el mismo resultado y los mismos
 errores. El motor lo usa con los scripts y módulos externos de 4 KiB o más: hasta que se compilan no están listos y la
@@ -40,6 +46,11 @@ el modo de prueba la orden `js %heap` lo escribe en la consola de la pagina tras
 cargar (diciembre de 2026): YouTube 8,9 MiB, Google (busqueda) 10,4 MiB, react.dev 22 MiB. El bytecode con sus fuentes es lo
 mayor (30-49 %), luego cadenas (9-19 %), funciones (8-17 %), formas (8-13 %) y vectores de ranuras (7-15 %); los objetos
 corrientes, 3-11 %.
+
+Memoria del codigo (un guion grande de 3 MB cargado sin interaccion): el texto fuente es un tercio; las funciones
+compiladas que no se ejecutan, la mitad (las de menos de 160 caracteres y los constructores de clase se compilan al
+cargar); las aplazadas sin compilar, un 11 % (unos 260 bytes cada una). El analisis completo, que se hace siempre para
+dar los errores al cargar, es la mayor parte del tiempo de compilacion.
 
 Probado y descartado por ahora: ranuras dentro del objeto (hasta 2, sin vector; el objeto sigue en 64 bytes). Ahorra
 memoria donde hay muchos objetos pequenos (pico del caso `objects` -17 %, `json` -13 %), pero la lectura de cada ranura

@@ -507,3 +507,32 @@ fn reparto_del_heap() {
     assert!(c.small_plain.0 < a.small_plain.0 + 10 && c.arrays.0 < a.arrays.0 + 10 && c.buffers.1 < a.buffers.1 + 1000, "{c}");
     assert!(c.to_string().starts_with("heap JS: "));
 }
+
+/// Una funcion aplazada guarda poco mas que su cabecera, y al compilarse conserva sus hijas,
+/// `try` y plantillas (tambien tras recolectar).
+#[test]
+fn funciones_aplazadas_ligeras() {
+    let mut rt = Runtime::new(Limits { heap_bytes: 64 << 20, ..Limits::default() });
+    let fill = "x".repeat(150);
+    let n = 500;
+    let mut src = String::new();
+    for i in 0..n {
+        src.push_str(&format!("function f{i}(a) {{ /*{fill}*/ const t = s => s; try {{ null.x }} catch {{ return [() => a + {i}, t`p{i}`] }} }}\n"));
+    }
+    rt.collect_garbage();
+    let a = rt.heap_stats().code;
+    ev_in(&mut rt, &src);
+    rt.collect_garbage();
+    let b = rt.heap_stats().code;
+    assert_eq!(b.0 - a.0, n);
+    // Sin el texto fuente ni su tabla de lineas.
+    let each = (b.1 - a.1 - src.len() - 4 * n) / n;
+    assert!(each < 270, "{each}");
+    ev_in(&mut rt, "globalThis.r = [f7(1), f499(2)]");
+    rt.collect_garbage();
+    assert_eq!(ev_in(&mut rt, "const s = r.map(([g, t]) => g() + t[0] + t.raw[0]).join(); s + (f7(0)[1] === r[0][1])"), "8p7p7,501p499p499true");
+    // La plantilla ya creada se conserva aunque nada mas la retenga.
+    ev_in(&mut rt, "globalThis.w = new WeakSet([f8(0)[1]])");
+    rt.collect_garbage();
+    assert_eq!(ev_in(&mut rt, "w.has(f8(0)[1])"), "true");
+}

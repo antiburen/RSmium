@@ -742,3 +742,253 @@ fn errores_con_textos_enormes_acotados() {
         assert_eq!(&got, want, "{src}");
     }
 }
+
+/// Lineas de las funciones de la biblioteca en la pila (`at Array.map (<anonymous>)`), comparadas
+/// con Chrome 159: las que solo pasan la llamada (`call`, `apply`, `Reflect.apply`), las del
+/// anfitrion y los metodos de protocolo que llama otra nativa (`[Symbol.replace]`) no salen; los
+/// accesores salen como `get x` y los metodos llamados con otra clave con `[as clave]`.
+#[test]
+fn pila_con_funciones_nativas() {
+    let src = r#"var out = [];
+function st(f) { try { f(); } catch (e) { out.push(e.stack.split('\n').slice(1).map(l => l.replace(/\(test\.js[^)]*\)|test\.js\S*/, 'F').trim()).join(' | ')); } }
+function thr() { throw new Error('x'); }
+st(() => [1].map(thr));
+st(() => [1].forEach(function g() { thr(); }));
+st(() => [3, 1, 2].sort((a, b) => thr()));
+st(() => JSON.parse('{"a":1}', thr));
+st(() => JSON.parse('{'));
+st(() => [].reduce((a, b) => a));
+st(() => { var e; new Promise(function ex() { e = new Error('p'); }); throw e; });
+st(() => thr.call(null));
+st(() => thr.apply(null, []));
+st(() => Reflect.apply(thr, null, []));
+st(() => Array.from([1], thr));
+st(() => 'ab'.replace(/a/, thr));
+st(() => new Map([[1, 2]]).forEach(thr));
+st(() => ({ get x() { thr(); } }).x);
+st(() => String({ toString: thr }));
+st(() => Object.defineProperty(1, 'x', {}));
+st(() => [1].map(x => [2].map(thr)));
+st(() => { class A { constructor() { [1].map(thr); } } new A(); });
+st(() => Array.prototype.map.call({ length: 1, 0: 1 }, thr));
+st(() => Math.max({ valueOf: thr }));
+st(() => new Set([1]).forEach(thr));
+st(() => Function.prototype.call.call(thr));
+st(() => [1].map.call('a', thr));
+st(() => new Uint8Array([1]).map(thr));
+st(() => Object.keys(null));
+st(() => { function* g() { [1].map(thr); } g().next(); });
+st(() => { function* g() { [1].map(thr); } for (const x of g()) {} });
+st(() => { function* g() { yield 1; thr(); } Array.from(g()); });
+st(() => { var o = { *m() { thr(); } }; o.m().next(); });
+st(() => { (function* () { thr(); })().next(); });
+st(() => { function* g() { yield* h(); } function* h() { [1].map(thr); } g().next(); });
+st(() => ['{'].map(JSON.parse));
+st(() => Array.from([null], Object.keys));
+out.join('\n')"#;
+    let want = r#"at thr F | at Array.map (<anonymous>) | at F | at st F | at F
+at thr F | at g F | at Array.forEach (<anonymous>) | at F | at st F | at F
+at thr F | at F | at Array.sort (<anonymous>) | at F | at st F | at F
+at Object.thr F | at JSON.parse (<anonymous>) | at F | at st F | at F
+at JSON.parse (<anonymous>) | at F | at st F | at F
+at Array.reduce (<anonymous>) | at F | at st F | at F
+at ex F | at new Promise (<anonymous>) | at F | at st F | at F
+at thr F | at F | at st F | at F
+at thr F | at F | at st F | at F
+at thr F | at F | at st F | at F
+at thr F | at Array.from (<anonymous>) | at F | at st F | at F
+at thr F | at String.replace (<anonymous>) | at F | at st F | at F
+at thr F | at Map.forEach (<anonymous>) | at F | at st F | at F
+at thr F | at get x F | at F | at st F | at F
+at Object.thr [as toString] F | at String (<anonymous>) | at F | at st F | at F
+at Object.defineProperty (<anonymous>) | at F | at st F | at F
+at thr F | at Array.map (<anonymous>) | at F | at Array.map (<anonymous>) | at F | at st F | at F
+at thr F | at Array.map (<anonymous>) | at new A F | at F | at st F | at F
+at thr F | at Object.map (<anonymous>) | at F | at st F | at F
+at Object.thr [as valueOf] F | at Math.max (<anonymous>) | at F | at st F | at F
+at thr F | at Set.forEach (<anonymous>) | at F | at st F | at F
+at thr F | at F | at st F | at F
+at thr F | at String.map (<anonymous>) | at F | at st F | at F
+at thr F | at Uint8Array.map (<anonymous>) | at F | at st F | at F
+at Object.keys (<anonymous>) | at F | at st F | at F
+at thr F | at Array.map (<anonymous>) | at g F | at g.next (<anonymous>) | at F | at st F | at F
+at thr F | at Array.map (<anonymous>) | at g F | at g.next (<anonymous>) | at F | at st F | at F
+at thr F | at g F | at g.next (<anonymous>) | at Array.from (<anonymous>) | at F | at st F | at F
+at thr F | at Object.m F | at m.next (<anonymous>) | at F | at st F | at F
+at thr F | at F | at Generator.next (<anonymous>) | at F | at st F | at F
+at thr F | at Array.map (<anonymous>) | at h F | at h.next (<anonymous>) | at g F | at g.next (<anonymous>) | at F | at st F | at F
+at parse (<anonymous>) | at Array.map (<anonymous>) | at F | at st F | at F
+at keys (<anonymous>) | at Array.from (<anonymous>) | at F | at st F | at F"#;
+    assert_eq!(common::ev(src), want);
+}
+
+/// Un generador asincrono: su `next` sale en la pila mientras lo que corre viene de esa
+/// llamada, no tras un `await` (como Chrome 159).
+#[test]
+fn pila_de_generador_asincrono() {
+    let mut rt = common::runtime();
+    let src = r#"var out = [];
+function f(e) { out.push(e.stack.split('\n').slice(1).map(l => l.replace(/\(test\.js[^)]*\)|test\.js\S*/, 'F').trim()).join(' | ')); }
+function thr() { throw new Error('x'); }
+async function* ag() { thr(); }
+ag().next().catch(f);
+(async function* () { thr(); })().next().catch(f);
+async function* later() { await 1; [1].map(thr); }
+later().next().catch(f);"#;
+    rt.eval(src, "test.js").unwrap();
+    rt.run_microtasks().unwrap();
+    let want = r#"at thr F | at ag F | at ag.next (<anonymous>) | at F
+at thr F | at F | at AsyncGenerator.next (<anonymous>) | at F
+at thr F | at Array.map (<anonymous>) | at later F"#;
+    assert_eq!(common::ev_in(&mut rt, r"out.join('\n')"), want);
+}
+
+/// Mas lineas nativas comparadas con Chrome 159: el resto de constructores de error, `new` de una
+/// nativa, receptores primitivos, `[as clave]` solo si hace falta, la etiqueta de una funcion,
+/// `captureStackTrace` y `stackTraceLimit` contando tambien las nativas y los metodos de clave
+/// simbolo.
+#[test]
+fn pila_nativas_receptores_y_limites() {
+    let src = r#"var out = [];
+function st(f) { try { f(); out.push('ok'); } catch (e) { out.push(e.stack.split('\n').slice(1).map(l => l.replace(/\(test\.js[^)]*\)|test\.js\S*/, 'F').trim()).join(' | ')); } }
+function thr() { throw new Error('x'); }
+st(() => { [1].map(() => { throw new AggregateError([], 'y'); }); });
+st(() => { [1].map(function h() { var o = {}; Error.captureStackTrace(o); throw o; }); });
+st(() => new Map([1]));
+st(() => (1).toFixed(200));
+st(() => 1n.toString(99));
+st(() => true.valueOf.call(1));
+st(() => Symbol.prototype.toString.call(1));
+var al = function al2() { thr(); };
+st(() => al());
+var o = { m() { thr(); } }; o.n = o.m;
+st(() => o.m());
+st(() => o.n());
+function F() {} F[Symbol.toStringTag] = 'zz'; F.from = Array.from;
+st(() => F.from([1], thr));
+st(() => { function marca() { var o = {}; Error.captureStackTrace(o, marca); throw o; } [1].map(function uno() { [2].forEach(function dos() { marca(); }); }); });
+st(() => { function marca() { var o = {}; Error.captureStackTrace(o, dos); throw o; } function dos() { marca(); } [1].map(function uno() { dos(); }); });
+st(() => { Error.stackTraceLimit = 2; try { [1].map(x => [2].map(thr)); } finally { Error.stackTraceLimit = 10; } });
+st(() => { Error.stackTraceLimit = 1; try { JSON.parse('{'); } finally { Error.stackTraceLimit = 10; } });
+st(() => { Error.stackTraceLimit = 1; try { [1].map(thr); } finally { Error.stackTraceLimit = 10; } });
+st(() => { function marca() { [1].map(() => { var o = {}; Error.captureStackTrace(o, marca); throw o; }); } marca(); });
+st(() => globalThis.al());
+st(() => al.call(globalThis));
+st(() => { Boolean.prototype.length = 1; Boolean.prototype[0] = 0; try { [].forEach.call(true, thr); } finally { delete Boolean.prototype.length; delete Boolean.prototype[0]; } });
+st(() => { var s = Symbol(); Symbol.prototype.length = 1; Symbol.prototype[0] = 0; try { [].forEach.call(s, thr); } finally { delete Symbol.prototype.length; delete Symbol.prototype[0]; } });
+st(() => [1].map(() => /a/[Symbol.replace]('a', thr)));
+st(() => /a/[Symbol.split]({ toString: thr }));
+st(() => Date.prototype[Symbol.toPrimitive].call({ toString: thr }, 'string'));
+st(() => Function.prototype[Symbol.hasInstance].call(new Proxy(function () {}, { get: thr }), {}));
+st(() => { throw [1].map(Error)[0]; });
+out.join('\n')"#;
+    let want = r#"at F | at Array.map (<anonymous>) | at F | at st F | at F
+at h F | at Array.map (<anonymous>) | at F | at st F | at F
+at new Map (<anonymous>) | at F | at st F | at F
+at Number.toFixed (<anonymous>) | at F | at st F | at F
+at BigInt.toString (<anonymous>) | at F | at st F | at F
+at Number.valueOf (<anonymous>) | at F | at st F | at F
+at Number.toString (<anonymous>) | at F | at st F | at F
+at thr F | at al2 F | at F | at st F | at F
+at thr F | at Object.m F | at F | at st F | at F
+at thr F | at Object.m F | at F | at st F | at F
+at thr F | at F.from (<anonymous>) | at F | at st F | at F
+at dos F | at Array.forEach (<anonymous>) | at uno F | at Array.map (<anonymous>) | at F | at st F | at F
+at uno F | at Array.map (<anonymous>) | at F | at st F | at F
+at thr F | at Array.map (<anonymous>)
+at JSON.parse (<anonymous>)
+at thr F
+at F | at st F | at F
+at thr F | at al2 F | at F | at st F | at F
+at thr F | at al2 F | at F | at st F | at F
+at thr F | at Boolean.forEach (<anonymous>) | at F | at st F | at F
+at thr F | at Symbol.forEach (<anonymous>) | at F | at st F | at F
+at thr F | at [Symbol.replace] (<anonymous>) | at F | at Array.map (<anonymous>) | at F | at st F | at F
+at Object.thr [as toString] F | at [Symbol.split] (<anonymous>) | at F | at st F | at F
+at Object.thr [as toString] F | at [Symbol.toPrimitive] (<anonymous>) | at F | at st F | at F
+at Object.thr [as get] F | at [Symbol.hasInstance] (<anonymous>) | at F | at st F | at F
+at Array.map (<anonymous>) | at F | at st F | at F"#;
+    assert_eq!(common::ev(src), want);
+}
+
+/// "x is not a constructor" con el texto de lo construido, comparado con Chrome 159. Difieren dos:
+/// una expresion que no es una cadena de nombres se nombra por su valor, y la de `super` sigue
+/// con el mensaje de siempre.
+#[test]
+fn no_es_un_constructor_como_v8() {
+    let src = r#"var out = [];
+function m(f) { try { f(); out.push('ok'); } catch (e) { out.push(e.message); } }
+var o = { foo: 1, bar: {} }, u, a = [1];
+m(() => new o.foo());
+m(() => new o.bar());
+m(() => new o.nope());
+m(() => new u());
+m(() => new o.bar.baz());
+m(() => new a[0]());
+m(() => new (o.foo)());
+m(() => new o.foo);
+m(() => new Math.max());
+m(() => new (() => 1)());
+m(() => new 5());
+m(() => new 'x'());
+m(() => new o['foo']());
+m(() => { const q = Symbol; new q(); });
+m(() => new o.foo(1, 2));
+m(() => Reflect.construct(o.foo, []));
+m(() => new o.bar.baz);
+m(() => new u);
+m(() => new o.foo(...[1]));
+m(() => new (o.foo || 2)());
+m(() => new o . bar . baz());
+m(() => new o
+    .bar
+    .baz());
+m(() => new a [0]());
+m(() => new o[u]());
+m(() => Reflect.construct(Object, [], 1));
+m(() => new o['0']());
+m(() => new o['a b']());
+m(() => new a[a[0]]());
+m(() => new a[o['x y']]());
+m(() => { class A extends Object {} Object.setPrototypeOf(A, Math.max); class C extends A { constructor() { super(); } } new C(); });
+m(() => { class D extends Object { constructor() { super(); } } Object.setPrototypeOf(D, Math.max); new D(); });
+m(() => new o['a' + 'b']());
+m(() => { class A extends Object {} Object.setPrototypeOf(A, Math.max); new A(); });
+m(() => { class A extends Object {} Object.setPrototypeOf(A, Math.max); class B extends A { constructor(...x) { super(...x); } } new B(); });
+out.join('\n')"#;
+    let want = r#"o.foo is not a constructor
+o.bar is not a constructor
+o.nope is not a constructor
+u is not a constructor
+o.bar.baz is not a constructor
+a[0] is not a constructor
+o.foo is not a constructor
+o.foo is not a constructor
+Math.max is not a constructor
+(intermediate value) is not a constructor
+5 is not a constructor
+"x" is not a constructor
+o.foo is not a constructor
+Symbol is not a constructor
+o.foo is not a constructor
+1 is not a constructor
+o.bar.baz is not a constructor
+u is not a constructor
+o.foo is not a constructor
+1 is not a constructor
+o.bar.baz is not a constructor
+o.bar.baz is not a constructor
+a[0] is not a constructor
+o[u] is not a constructor
+1 is not a constructor
+o.0 is not a constructor
+o.a b is not a constructor
+a[a[0]] is not a constructor
+undefined is not a constructor
+function max is not a constructor
+function max is not a constructor
+undefined is not a constructor
+function max is not a constructor
+function max is not a constructor"#;
+    assert_eq!(common::ev(src), want);
+}
