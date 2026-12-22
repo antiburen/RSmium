@@ -105,6 +105,12 @@ pub struct Areas {
     pub fonts_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>,
     /// Web Audio (`AudioContext` y los suyos), solo en ventanas.
     pub audio_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>,
+    /// DOM de SVG: los miembros de `SVGGraphicsElement`, `SVGGeometryElement` y
+    /// `SVGTextContentElement`, y los valores animables de cada elemento.
+    pub svg_graphics: fn(Cls) -> Cls,
+    pub svg_geometry: fn(Cls) -> Cls,
+    pub svg_text_content: fn(Cls) -> Cls,
+    pub svg_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>,
 }
 
 static AREAS: OnceLock<Areas> = OnceLock::new();
@@ -166,6 +172,10 @@ static SIN_AREAS: Areas = Areas {
     csp_violation: |_, _, _, _, _, _, _| Ok(()),
     fonts_install: |_, _| Ok(()),
     audio_install: |_, _| Ok(()),
+    svg_graphics: |c| c,
+    svg_geometry: |c| c,
+    svg_text_content: |c| c,
+    svg_install: |_, _| Ok(()),
     cssom_register: |_, _, _| Ok(()),
     cssom_install: |_| Ok(()),
     style_mixin: |c| c,

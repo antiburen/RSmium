@@ -1113,4 +1113,8 @@ const AREAS: crate::areas::Areas = crate::areas::Areas {
     csp_violation: crate::violation::fire,
     fonts_install: rsm_webapi_fonts::install,
     audio_install: rsm_webapi_audio::install,
+    svg_graphics: rsm_webapi_svg::graphics,
+    svg_geometry: rsm_webapi_svg::geometry,
+    svg_text_content: rsm_webapi_svg::text_content,
+    svg_install: rsm_webapi_svg::install,
 };

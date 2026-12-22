@@ -98,6 +98,24 @@ pub struct SvgGeometry {
     pub point: Option<(f64, f64)>,
 }
 
+/// Un caracter (una unidad UTF-16) de un texto de SVG, en unidades de usuario del `<text>`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SvgChar {
+    /// Donde empieza y acaba su avance sobre la linea base.
+    pub start: (f64, f64),
+    pub end: (f64, f64),
+    /// Caja de su celda, ya girada.
+    pub extent: Rect,
+    /// Grados.
+    pub rotate: f64,
+    pub advance: f64,
+    /// Segunda unidad de un par sustituto: repite la anterior.
+    pub trailing: bool,
+}
+
+/// Una transformacion 2D como [a, b, c, d, e, f].
+pub type Matrix2d = [f64; 6];
+
 /// Tamanos que observa `ResizeObserver`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct BoxSizes {
@@ -729,6 +747,11 @@ pub trait Host {
     fn scroll_to(&mut self, doc: &Document, node: Option<NodeId>, x: f64, y: f64, behavior: ScrollBehavior) {
         let _ = (doc, node, x, y, behavior);
     }
+    /// `scrollBy`: como [`Host::scroll_to`], pero con direccion (`scroll-snap` pasa a la
+    /// siguiente posicion en ese sentido).
+    fn scroll_relative(&mut self, doc: &Document, node: Option<NodeId>, x: f64, y: f64, behavior: ScrollBehavior) {
+        self.scroll_to(doc, node, x, y, behavior);
+    }
     /// `scrollIntoView`: `block` e `inline` son `start`, `center`, `end` o `nearest`.
     fn scroll_into_view(&mut self, doc: &Document, node: NodeId, block: &str, inline: &str, behavior: ScrollBehavior) {
         let _ = (doc, node, block, inline, behavior);
@@ -764,6 +787,22 @@ pub trait Host {
     fn svg_geometry(&mut self, doc: &Document, node: NodeId, at: Option<f64>) -> Option<SvgGeometry> {
         let _ = (doc, node, at);
         None
+    }
+    /// Caracteres de un `<text>` o `<tspan>` ya colocados; vacio si no se dibuja.
+    fn svg_text(&mut self, doc: &Document, node: NodeId) -> Vec<SvgChar> {
+        let _ = (doc, node);
+        Vec::new()
+    }
+    /// `getCTM()` y `getScreenCTM()`. `None` si no se dibuja.
+    fn svg_ctm(&mut self, doc: &Document, node: NodeId) -> Option<(Matrix2d, Matrix2d)> {
+        let _ = (doc, node);
+        None
+    }
+    /// Ancho y alto del viewport de SVG de `node` y su tamano de letra, para las longitudes
+    /// relativas.
+    fn svg_viewport(&mut self, doc: &Document, node: NodeId) -> (f64, f64, f64) {
+        let _ = (doc, node);
+        (0.0, 0.0, 16.0)
     }
     /// `root` es `None` para el viewport. `margin` son los margenes ya en px
     /// (arriba, derecha, abajo, izquierda).

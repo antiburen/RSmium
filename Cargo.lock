@@ -385,6 +385,7 @@ dependencies = [
  "rsm-webapi-idb",
  "rsm-webapi-media",
  "rsm-webapi-perf",
+ "rsm-webapi-svg",
  "rsm-webapi-wasm",
  "rsm-webapi-webgl",
  "rsm-webgl",
@@ -524,6 +525,16 @@ dependencies = [
 name = "rsm-webapi-perf"
 version = "0.1.0"
 dependencies = [
+ "rsm-js",
+ "rsm-webapi-core",
+ "rsm-webapi-host",
+]
+
+[[package]]
+name = "rsm-webapi-svg"
+version = "0.1.0"
+dependencies = [
+ "rsm-dom",
  "rsm-js",
  "rsm-webapi-core",
  "rsm-webapi-host",

@@ -15,7 +15,7 @@ fn opts() -> ParseOptions {
 #[test]
 fn style_attribute_parsing() {
     let b = block("color: red; ; margin: 1px 2px;; bogus; width: 10px !important; height");
-    assert_eq!(b.css_text(), "color: rgb(255, 0, 0); margin: 1px 2px; width: 10px !important;");
+    assert_eq!(b.css_text(), "color: red; margin: 1px 2px; width: 10px !important;");
     assert_eq!(b.len(), 6);
     assert_eq!(b.item(0).as_deref(), Some("color"));
     assert_eq!(b.item(1).as_deref(), Some("margin-top"));
@@ -33,7 +33,7 @@ fn reading_properties() {
     assert_eq!(b.property_value("margin"), "1px 2px 3px");
     assert_eq!(b.property_value("margin-left"), "2px");
     assert_eq!(b.property_value("MARGIN-TOP"), "1px");
-    assert_eq!(b.property_value("color"), "rgb(255, 0, 0)");
+    assert_eq!(b.property_value("color"), "red");
     assert_eq!(b.property_value("--x"), "a  b");
     assert_eq!(b.property_value("--X"), "");
     assert_eq!(b.property_value("border"), "1px solid");
@@ -64,7 +64,7 @@ fn priorities() {
     assert_eq!(b.property_value("margin-left"), "1px");
     assert!(b.property_is_important("margin"));
     assert!(b.property_is_important("color"));
-    assert_eq!(b.css_text(), "margin: 1px !important; color: rgb(255, 0, 0) !important;");
+    assert_eq!(b.css_text(), "margin: 1px !important; color: red !important;");
     let b = block("margin: 1px; margin-left: 2px !important");
     assert!(!b.property_is_important("margin"));
     assert_eq!(b.property_value("margin"), "");
@@ -79,7 +79,7 @@ fn writing_properties() {
     assert!(b.set_property("--theme", " dark ", false, &opts()));
     assert!(b.set_property("COLOR", "blue", false, &opts()));
     // Lo que ya estaba cambia en su sitio, como en Chrome.
-    assert_eq!(b.css_text(), "color: rgb(0, 0, 255); width: 10px; margin: 1px 2px !important; --theme: dark;");
+    assert_eq!(b.css_text(), "color: blue; width: 10px; margin: 1px 2px !important; --theme: dark;");
     // Valores invalidos o con `!important` dentro no cambian nada.
     assert!(!b.set_property("width", "banana", false, &opts()));
     assert!(!b.set_property("width", "5px !important", false, &opts()));
@@ -116,13 +116,13 @@ fn changing_every_declaration_by_index_reaches_them_all() {
 fn a_changed_property_moves_past_its_logical_rival() {
     let mut b = block("margin-left: 1px; color: red; margin-inline-start: 2px; top: 1px");
     assert!(b.set_property("margin-left", "3px", false, &opts()));
-    assert_eq!(b.css_text(), "color: rgb(255, 0, 0); margin-inline-start: 2px; top: 1px; margin-left: 3px;");
+    assert_eq!(b.css_text(), "color: red; margin-inline-start: 2px; top: 1px; margin-left: 3px;");
     assert!(b.set_property("margin-inline-start", "4px", false, &opts()));
-    assert_eq!(b.css_text(), "color: rgb(255, 0, 0); top: 1px; margin-left: 3px; margin-inline-start: 4px;");
+    assert_eq!(b.css_text(), "color: red; top: 1px; margin-left: 3px; margin-inline-start: 4px;");
     // Una logica de otro grupo no compite.
     assert!(b.set_property("top", "5px", false, &opts()));
     assert!(b.set_property("color", "blue", false, &opts()));
-    assert_eq!(b.css_text(), "color: rgb(0, 0, 255); top: 5px; margin-left: 3px; margin-inline-start: 4px;");
+    assert_eq!(b.css_text(), "color: blue; top: 5px; margin-left: 3px; margin-inline-start: 4px;");
 }
 
 #[test]
@@ -136,18 +136,15 @@ fn removing_properties() {
     assert_eq!(b.remove_property("--x").as_deref(), Some("1"));
     assert_eq!(b.remove_property("border-top").as_deref(), Some("1px solid"));
     assert_eq!(b.remove_property("unknown"), None);
-    assert_eq!(b.css_text(), "color: rgb(255, 0, 0);");
+    assert_eq!(b.css_text(), "color: red;");
 }
 
 #[test]
 fn css_text_groups_shorthands() {
     for (input, expected) in [
         ("margin-top: 1px; margin-right: 2px; margin-bottom: 1px; margin-left: 2px", "margin: 1px 2px;"),
-        ("border: 1px solid red", "border: 1px solid rgb(255, 0, 0);"),
-        (
-            "border: 1px solid red; border-left-width: 2px",
-            "border-width: 1px 1px 1px 2px; border-style: solid; border-color: rgb(255, 0, 0); border-image: none;",
-        ),
+        ("border: 1px solid red", "border: 1px solid red;"),
+        ("border: 1px solid red; border-left-width: 2px", "border-width: 1px 1px 1px 2px; border-style: solid; border-color: red; border-image: none;"),
         ("overflow: hidden auto", "overflow: hidden auto;"),
         ("flex: 1", "flex: 1 1 0%;"),
         ("background: url(a.png) no-repeat", "background: url(\"a.png\") no-repeat;"),
@@ -246,7 +243,7 @@ fn rule_serialization() {
   }
 }
 @layer base {
-  c { color: rgb(255, 0, 0); }
+  c { color: red; }
 }
 @font-face { font-family: \"X Y\"; src: url(x.woff2) format(\"woff2\"); font-weight: 400 700; }
 @container sidebar (min-width: 400px) {
@@ -254,10 +251,10 @@ fn rule_serialization() {
 }
 @page :first { margin: 96px; }
 @property --x { syntax: '<length>'; inherits: false; initial-value: 0px }
-.p { color: rgb(0, 0, 255);
-  &:hover { color: rgb(255, 0, 0); }
+.p { color: blue;
+  &:hover { color: red; }
   @media print {
-    color: rgb(0, 0, 0);
+    color: black;
   }
   .q & { top: 0px; }
 }

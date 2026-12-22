@@ -263,10 +263,13 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
   transformaciones CSS. El deshacer propio es uno por documento y guarda 100 pasos.
 - Documento y globales de otras ventanas (ver Marcos, en rsmium); `document.write` fuera del análisis.
 - Interfaces de SVG: existen las de cada elemento (`SVGPathElement`, `SVGRectElement`, `SVGTextElement`...), con su
-  herencia. De sus miembros propios están `getBBox` (sin el texto, que da caja vacía, ni `use` o `<image>`),
-  `getTotalLength` y `getPointAtLength` (las curvas se miden sobre una poligonal: diferencias por debajo de la milésima) y
-  `viewBox` (`animVal` igual a `baseVal`, no hay animaciones de SVG). `getPointAtLength` devuelve un `DOMPoint`. Faltan los
-  demás (`x.baseVal`, `getCTM`, `getScreenCTM`, `isPointInFill`...).
+  herencia. Están `getBBox` (con el texto; sin `use` ni `<image>`, y sin las opciones de relleno, trazo o recorte),
+  `getCTM` y `getScreenCTM`, `getTotalLength` y `getPointAtLength` (las curvas se miden sobre una poligonal: diferencias
+  por debajo de la milésima), las medidas de `SVGTextContentElement` (`getNumberOfChars`, `getComputedTextLength`,
+  `getSubStringLength`, posiciones, caja y giro de cada carácter, `getCharNumAtPosition`) y los valores animables:
+  longitudes, números, enumeraciones, sus listas, transformaciones y `href`, con `animVal` igual a `baseVal` (no hay
+  animaciones de SVG). Las matrices y puntos son `DOMMatrix`, `DOMPoint` y `DOMRect`. Faltan `selectSubString`,
+  `preserveAspectRatio`, `points`, `isPointInFill`, `isPointInStroke` y las medidas de `textPath`.
 - `DataTransfer` para los objetos que crea un script (`new DataTransfer()`) y los de los eventos del portapapeles: no hay
   arrastrar y soltar, y `setDragImage` no hace nada.
 - XHR síncrono en la ventana (lanza `InvalidAccessError`: bloquearía la página). En los workers sí: bloquea solo su hilo,

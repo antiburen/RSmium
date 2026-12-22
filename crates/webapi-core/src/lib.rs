@@ -104,7 +104,6 @@ pub mod shadow;
 #[doc(hidden)]
 pub mod state;
 #[doc(hidden)]
-pub mod svgdom;
 #[doc(hidden)]
 pub mod transplant;
 #[doc(hidden)]

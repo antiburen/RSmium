@@ -26,7 +26,7 @@ use rsm_editing::point::Point;
 use rsm_gfx::IRect;
 use rsm_layout::{Rect, TextPosition};
 use rsm_url::Url;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Desplazamiento de una muesca de rueda o de una flecha, en px CSS.
 const WHEEL_STEP: f32 = 100.0;
@@ -53,12 +53,17 @@ enum Drag {
     Frameset(crate::frameset::Gap),
 }
 
+/// Sin mas pasos de un gesto preciso durante este tiempo, se ajusta (`scroll-snap`).
+const SNAP_IDLE: Duration = Duration::from_millis(150);
+
 #[derive(Default)]
 pub(crate) struct InputState {
     /// Posicion del raton en px CSS.
     mouse: Option<(f32, f32)>,
     /// Elemento sobre el que se pulso el boton izquierdo.
     pressed: Option<NodeId>,
+    /// Ajuste pendiente de un gesto preciso: cuando, el contenedor y donde empezo.
+    pub snap_after: Option<(Instant, NodeId, (f32, f32))>,
     /// Parte de los controles de un medio sobre la que se pulso.
     media: Option<(NodeId, Part)>,
     drag: Drag,
@@ -216,11 +221,18 @@ impl Doc {
         let now = self.now();
         let doc = self.dom.doc();
         if smooth {
-            self.view.glide_by(doc, n, dx, dy, now);
+            if !self.view.glide_snapped(doc, n, dx, dy, now) {
+                self.view.glide_by(doc, n, dx, dy, now);
+            }
         } else {
             let m = self.view.layout.scroll_metrics(n);
             self.view.stop_glide(n);
             self.view.scroll_to(doc, n, m.left + dx, m.top + dy);
+            // Un gesto preciso (panel tactil) se ajusta al parar.
+            if self.view.layout.snaps(n) {
+                let from = self.input.snap_after.filter(|s| s.1 == n).map_or((m.left, m.top), |s| s.2);
+                self.input.snap_after = Some((now + SNAP_IDLE, n, from));
+            }
         }
     }
 
@@ -262,7 +274,8 @@ impl Doc {
             let (dx, dy) = (axis(r.x, r.w, port.x, port.w, Align::Nearest), axis(r.y, r.h, port.y, port.h, block));
             if dx != 0.0 || dy != 0.0 {
                 let m = self.view.layout.scroll_metrics(a);
-                self.view.scroll_to(doc, a, m.left + dx, m.top + dy);
+                let to = self.view.layout.snap_scroll(a, None, (m.left + dx, m.top + dy));
+                self.view.scroll_to(doc, a, to.0, to.1);
             }
         }
     }
@@ -600,7 +613,9 @@ impl Doc {
                 let client = self.view.layout.client_rect(n);
                 let page = if vertical { client.h } else { client.w } * 0.875 * if at < lo { -1.0 } else { 1.0 };
                 let (dx, dy) = if vertical { (0.0, page) } else { (page, 0.0) };
-                self.view.glide_by(doc, n, dx, dy, now);
+                if !self.view.glide_snapped(doc, n, dx, dy, now) {
+                    self.view.glide_by(doc, n, dx, dy, now);
+                }
             }
         }
     }
@@ -706,6 +721,10 @@ impl Doc {
                 };
                 let was_range = range.is_some();
                 let media = self.input.media.take().filter(|m| self.media_at(hit, x, y) == Some(*m));
+                if let Drag::Bar(n, ..) = self.input.drag {
+                    let now = self.now();
+                    self.view.settle_snap(self.dom.doc(), n, None, now);
+                }
                 self.input.drag = Drag::None;
                 let pressed = self.input.pressed.take();
                 let selected = self.input.dragged && self.view.selection.is_some_and(|s| !s.is_empty());

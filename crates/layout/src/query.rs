@@ -335,6 +335,14 @@ impl Layout {
         self.tree.box_of(node).is_some()
     }
 
+    /// Transformacion de las coordenadas de la caja de borde de un nodo a las del viewport, como
+    /// [a, b, c, d, e, f].
+    pub fn client_transform(&self, node: NodeId) -> Option<[f32; 6]> {
+        let (i, r) = *self.local_rects(node).first()?;
+        let m = Affine::translate(r.x, r.y).then_outer(self.to_viewport(i));
+        Some([m.a, m.b, m.c, m.d, m.e, m.f])
+    }
+
     /// `getBoundingClientRect()`. `None` si el nodo no tiene caja.
     pub fn bounding_client_rect(&self, node: NodeId) -> Option<Rect> {
         let v = self.client_rects(node);
@@ -537,6 +545,7 @@ impl Layout {
         for (n, s) in all {
             self.set_scroll(n, s.0, s.1);
         }
+        self.resnap();
     }
 
     // --- Punteria ---

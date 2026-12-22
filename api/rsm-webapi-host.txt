@@ -475,6 +475,7 @@ host: Host: fn screen_info(&mut self) -> Option<ScreenInfo>
 host: Host: fn script_animation(&mut self, doc: &Document, node: NodeId, id: u64, animation: Option<&ScriptAnimation>)
 host: Host: fn scroll_into_view(&mut self, doc: &Document, node: NodeId, block: &str, inline: &str, behavior: ScrollBehavior)
 host: Host: fn scroll_metrics(&mut self, doc: &Document, node: Option<NodeId>) -> ScrollMetrics
+host: Host: fn scroll_relative(&mut self, doc: &Document, node: Option<NodeId>, x: f64, y: f64, behavior: ScrollBehavior)
 host: Host: fn scroll_to(&mut self, doc: &Document, node: Option<NodeId>, x: f64, y: f64, behavior: ScrollBehavior)
 host: Host: fn selection_changed(&mut self, doc: &Document)
 host: Host: fn storage_clear(&mut self, kind: StorageKind) -> Result<(), StorageError>
@@ -485,7 +486,10 @@ host: Host: fn storage_set(&mut self, kind: StorageKind, key: &str, value: &str)
 host: Host: fn style_attr_applied(&mut self, doc: &Document, node: NodeId) -> bool
 host: Host: fn style_sheet(&mut self, id: u64) -> Option<Rc<rsm_css::StyleSheet>>
 host: Host: fn style_sheets(&mut self, doc: &Document) -> Vec<SheetInfo>
+host: Host: fn svg_ctm(&mut self, doc: &Document, node: NodeId) -> Option<(Matrix2d, Matrix2d)>
 host: Host: fn svg_geometry(&mut self, doc: &Document, node: NodeId, at: Option<f64>) -> Option<SvgGeometry>
+host: Host: fn svg_text(&mut self, doc: &Document, node: NodeId) -> Vec<SvgChar>
+host: Host: fn svg_viewport(&mut self, doc: &Document, node: NodeId) -> (f64, f64, f64)
 host: Host: fn text_changed(&mut self, doc: &Document, parent: NodeId)
 host: Host: fn thread_services(&mut self) -> Option<Arc<dyn ThreadServices>>
 host: Host: fn title_changed(&mut self, title: &str)
@@ -630,6 +634,12 @@ host: StorageError::Denied
 host: StorageError::Quota
 host: StorageKind::Local
 host: StorageKind::Session
+host: SvgChar.advance: f64
+host: SvgChar.end: (f64, f64)
+host: SvgChar.extent: Rect
+host: SvgChar.rotate: f64
+host: SvgChar.start: (f64, f64)
+host: SvgChar.trailing: bool
 host: SvgGeometry.bbox: Option<Rect>
 host: SvgGeometry.length: f64
 host: SvgGeometry.point: Option<(f64, f64)>
@@ -704,12 +714,14 @@ host: struct ScreenInfo
 host: struct ScriptAnimation
 host: struct ScrollMetrics
 host: struct SheetInfo
+host: struct SvgChar
 host: struct SvgGeometry
 host: struct Viewport
 host: struct WsOpen
 host: trait AudioStream: Send
 host: trait Host
 host: trait ThreadServices: Send + Sync
+host: type Matrix2d = [f64; 6]
 host: type RequestId = u64
 host: type WsId = u64
 impl Bitmap
