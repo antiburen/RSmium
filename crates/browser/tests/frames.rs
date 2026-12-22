@@ -891,11 +891,20 @@ fn cross_origin_isolation_follows_coop_and_coep() {
     // La misma pagina sin COOP ni COEP: nada de lo anterior.
     let mut seen = Seen::default();
     let plain = load(&mut p, &net, &a.url("/normal"));
-    wait_title(&mut p, &mut seen, "fin ");
+    // El titulo de esta pagina: la aislada puede volver a contar el suyo despues.
+    let title_of = |s: &Seen| {
+        let mut own = s.events.iter().rev().filter_map(|e| match e {
+            PageEvent::Title { page, title } if *page == plain => Some(title.clone()),
+            _ => None,
+        });
+        own.next().unwrap_or_default()
+    };
+    let done = pump(&mut p, &mut seen, Duration::from_secs(40), |_, s| title_of(s).starts_with("fin "));
+    assert!(done, "titulos: {:?}; consola: {:#?}", seen.titles, p.console(plain));
     let want = format!(
         "fin {{\"coi\":false,\"fino\":false,\"s\":\"carga\",\"sCorp\":\"carga\",\"w\":\"coi=false\",\"wCoep\":\"coi=false\",\"marcos\":\"{ha}/mismo=false {ha}/sin-coep=false {hb}/otro-sin-corp=false {hb}/otro=false {hb}/otro=false\"}}"
     );
-    assert_eq!(seen.title(), want);
+    assert_eq!(title_of(&seen), want);
     assert!(!p.page_key(plain).unwrap().isolated);
     assert_ne!(p.page_pid(page), p.page_pid(plain), "aislada y sin aislar nunca comparten proceso");
     assert!(p.violations.is_empty(), "{:?}", p.violations);
@@ -1446,5 +1455,36 @@ addEventListener('mousedown', async () => {
     assert!(pump(&mut p, &mut seen, Duration::from_secs(40), wrote(third)), "{:?} {:#?}", seen.titles, p.console(third));
     let first = said(&p, third).into_iter().find(|t| t.starts_with("inicio")).unwrap_or_default();
     assert!(first.contains("sid=1") && first.ends_with("acceso=true ls=v"), "{first}");
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+}
+
+/// El script principal de un worker, clasico o de modulo, se pide en modo same-origin: una URL del mismo
+/// origen que redirige a otro no se ejecuta aunque el otro lo permita con CORS. Una redireccion dentro
+/// del origen si.
+#[test]
+fn worker_main_script_redirected_to_another_origin_does_not_run() {
+    let (a, b) = (Site::start("127.0.0.1"), Site::start("127.0.0.2"));
+    const JS: &str = "Content-Type: text/javascript\r\n";
+    b.page_with("/ajeno.js", &format!("{JS}Access-Control-Allow-Origin: *\r\n"), "postMessage('ajeno')");
+    a.page_with("/propio.js", JS, "postMessage('propio')");
+    a.page_with("/fuera.js", &format!("Location: {}\r\n", b.url("/ajeno.js")), "");
+    a.page_with("/dentro.js", "Location: /propio.js\r\n", "");
+    a.page(
+        "/",
+        "<!DOCTYPE html><title>espera</title><script>
+        const run = (src, type) => new Promise(ok => { const w = new Worker(src, { type }); w.onmessage = e => ok(e.data); w.onerror = () => ok('error'); });
+        (async () => {
+          const r = [];
+          for (const type of ['classic', 'module']) r.push(await run('/fuera.js', type), await run('/dentro.js', type));
+          document.title = 'fin ' + r.join(' ');
+        })();
+        </script>",
+    );
+    let net = net();
+    let mut p = processes("engine_child_entry", vec![]);
+    let mut seen = Seen::default();
+    load(&mut p, &net, &a.url("/"));
+    wait_title(&mut p, &mut seen, "fin ");
+    assert_eq!(seen.title(), "fin error propio error propio");
     assert!(p.violations.is_empty(), "{:?}", p.violations);
 }

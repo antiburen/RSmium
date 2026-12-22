@@ -316,7 +316,7 @@ fn chunks_are_charged_while_alive() {
     m.grow_to(2 * CHUNK + 1).unwrap();
     let three = used(3);
     assert_eq!(three - one, 2 * CHUNK as u64);
-    assert_eq!(m.grow_to(4 * CHUNK + 1), Err(Error::Budget));
+    assert_eq!(m.grow_to(3 * CHUNK + 1), Err(Error::Budget));
     assert_eq!(m.len(), 2 * CHUNK + 1);
     assert_eq!(b.used.load(Ordering::SeqCst), three);
     assert_eq!(SharedMemory::with_budget(CHUNK, CHUNK, Some(b.clone())).unwrap_err(), Error::Budget);

@@ -178,6 +178,9 @@
 - Clonado y mensajes (el grupo de agentes aqui es la ventana y sus workers dedicados): un `Module` sin
   memoria compartida va a `structuredClone`, a la propia ventana y a los workers este o no aislada; una
   `Memory` compartida, un `SharedArrayBuffer` y un `Module` que usa memoria compartida, solo aislada.
+- Un worker `data:` nunca esta aislado (HTML, "run a worker"): sin `SharedArrayBuffer`, y lo compartido que
+  le llega da `messageerror`. Chrome 159 y la norma se lo entregan (al recibir solo exigen el mismo grupo
+  de agentes); aqui somos mas estrictos.
 - Vistas sobre un `SharedArrayBuffer` en las API, segun su Web IDL. Con `[AllowShared]` se copian o escriben
   sus bytes: `TextDecoder`, `TextDecoderStream`, `TextEncoder.encodeInto`, todo WebGL y las claves de
   IndexedDB. Sin el, `TypeError`: `Blob`/`File`, cuerpos de `fetch`/`Request`/`Response`/XHR,
@@ -211,8 +214,6 @@
   (con `crossOriginIsolated` el grupo de agentes es por origen), pero la norma entrega `messageerror` a quien
   recibe en vez de fallar al enviar. Un `Module` a una ventana de otro origen del mismo sitio sin aislar
   tampoco viaja.
-- Los `SharedArrayBuffer` que ya nadie alcanza no cuentan en el monton de JS y no adelantan la recoleccion:
-  un bucle que crea y suelta muchos grandes puede acabar en `RangeError` antes de que se recojan.
 - Compilacion asincrona en otro hilo (ahora en una microtarea del hilo que la pide) y limite de 8 MB de la
   compilacion sincrona en el hilo principal.
 - Realms distintos del mismo proceso (iframes del mismo sitio) tienen almacenes separados: un objeto de

@@ -1192,8 +1192,29 @@ fn exn_info(cx: &Cx, st: &S, rt: &mut Runtime, call: &CallInfo) -> HostResult {
 
 /// Lo que viaja en un mensaje (dentro del grupo de agentes).
 enum Shared {
-    Module(Arc<CompiledModule>),
+    Module(InFlight),
     Memory(Arc<rsm_wasm::SharedMemory>, bool),
+}
+
+/// Un `Module` en un mensaje: su codigo se cobra mientras el mensaje exista, tambien si el realm que lo
+/// envio (un worker) muere antes de que llegue.
+struct InFlight {
+    module: Arc<CompiledModule>,
+    cost: u64,
+}
+
+impl InFlight {
+    /// `None` si no cabe en el presupuesto.
+    fn new(module: Arc<CompiledModule>) -> Option<InFlight> {
+        let cost = module.memory_estimate() as u64;
+        budget().try_charge(cost).then(|| InFlight { module, cost })
+    }
+}
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        budget().release(self.cost);
+    }
 }
 
 /// Clave del estado de un realm: la direccion de su `Cx`, unica mientras viva el estado (sus nativas
@@ -1224,13 +1245,19 @@ fn share_export(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<Option<rsm_webapi_co
     let Some(st) = realm_state(cx) else { return Ok(None) };
     let Some((k, h)) = share_info(&st, rt, v)? else { return Ok(None) };
     let shared = match k.as_str() {
-        "M" => st.borrow().modules.get(h as usize).cloned().map(Shared::Module),
+        "M" => match st.borrow().modules.get(h as usize).cloned() {
+            Some(m) => match InFlight::new(m) {
+                Some(m) => Some(Shared::Module(m)),
+                None => return Err(rsm_webapi_core::exc::dom_err(cx, rt, "DataCloneError", "WebAssembly.Module could not be cloned: out of memory.")),
+            },
+            None => None,
+        },
         _ => with_store(&st, |s| s.shared_memory(h).cloned().zip(s.memory_info(h).map(|i| i.2))).flatten().map(|(m, m64)| Shared::Memory(m, m64)),
     };
     match shared {
         Some(x) => {
             let isolated_only = match &x {
-                Shared::Module(m) => m.uses_shared_memory(),
+                Shared::Module(m) => m.module.uses_shared_memory(),
                 Shared::Memory(..) => true,
             };
             Ok(Some(rsm_webapi_core::worker::WasmShared { isolated_only, object: Arc::new(x) }))
@@ -1244,13 +1271,8 @@ fn share_export(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<Option<rsm_webapi_co
 fn share_import(cx: &Cx, rt: &mut Runtime, w: rsm_webapi_core::worker::WasmShared) -> Res<Value> {
     let bad = |cx: &Cx, rt: &mut Runtime| rsm_webapi_core::exc::dom_err(cx, rt, "DataCloneError", "The WebAssembly object could not be deserialized.");
     let Some(st) = realm_state(cx) else { return Err(bad(cx, rt)) };
-    let x = match w.object.downcast_ref::<Shared>() {
-        Some(Shared::Module(m)) => Some(Shared::Module(m.clone())),
-        Some(Shared::Memory(m, b)) => Some(Shared::Memory(m.clone(), *b)),
-        None => None,
-    };
-    let (kind, h) = match x {
-        Some(Shared::Module(m)) => {
+    let (kind, h) = match w.object.downcast_ref::<Shared>() {
+        Some(Shared::Module(InFlight { module: m, .. })) => {
             // Un modulo viaja por el grupo de agentes este o no aislado, salvo que use memoria compartida.
             if m.uses_shared_memory() && !st.borrow().threads {
                 return Err(bad(cx, rt));
@@ -1261,10 +1283,11 @@ fn share_import(cx: &Cx, rt: &mut Runtime, w: rsm_webapi_core::worker::WasmShare
             }
             let mut s = st.borrow_mut();
             s.module_bytes += cost;
-            s.modules.push(m);
+            s.modules.push(m.clone());
             ("M", s.modules.len() as u32 - 1)
         }
         Some(Shared::Memory(m, m64)) => {
+            let (m, m64) = (m.clone(), *m64);
             if !st.borrow().threads {
                 return Err(bad(cx, rt));
             }

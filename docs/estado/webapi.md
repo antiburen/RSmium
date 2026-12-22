@@ -36,7 +36,8 @@ los que fallan por la red se pueden reintentar. Límites por página: 10 000 mó
 128 MiB en total. No admiten CSS (`type: "css"`) y la CSP no se vuelve a comprobar tras una redirección.
 
 Workers dedicados (`new Worker(url, {type, name, credentials})`, clásicos y de módulo, desde URL del mismo origen,
-`blob:` y `data:`): cada uno con su `Runtime`, su hilo (4 MiB de pila, comprobado en el sandbox real), su bucle de eventos,
+`blob:` y `data:`; el script principal se pide en modo `same-origin`, asi que no sigue una redirección a otro origen,
+y un worker `data:` nunca está aislado): cada uno con su `Runtime`, su hilo (4 MiB de pila, comprobado en el sandbox real), su bucle de eventos,
 64 MiB de heap y sin tope de tiempo por tarea, como Chrome (no bloquea la página; lo paran `terminate()`, el GC y que
 la página se cierre o navegue, también en un bucle de WebAssembly). Chrome tampoco lo pone a los `SharedWorker`; a los
 service workers sí (los para tras unos minutos con un evento sin acabar): aquí ninguno de los dos existe. Dentro hay `self`, `WorkerGlobalScope`, `WorkerNavigator` (los mismos valores genéricos

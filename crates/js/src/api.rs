@@ -1014,6 +1014,10 @@ impl Runtime {
     /// SharedArrayBuffer sobre `m` (la misma memoria, no una copia): de otro hilo o de una memoria
     /// compartida de WebAssembly (`wasm`).
     pub fn shared_array_buffer(&mut self, m: std::sync::Arc<rsm_shmem::SharedMemory>, wasm: bool) -> Value {
+        // El que llega en un mensaje mantiene viva su memoria hasta que se recoja: tambien cuenta.
+        if !wasm {
+            self.press_gc(m.len());
+        }
         let proto = Value::obj(self.proto(P::SharedArrayBuffer));
         Value::obj(self.new_shared_obj(m, wasm, proto))
     }

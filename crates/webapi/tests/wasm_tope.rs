@@ -98,4 +98,55 @@ fn el_presupuesto_cubre_tablas_y_modulos() {
     assert!(rsm_webapi::wasm_memory_in_use() >= 48 * MB);
     drop(w);
     assert_eq!(rsm_webapi::wasm_memory_in_use(), 0, "se devuelven al soltar el realm");
+
+    un_modulo_en_vuelo_sigue_cobrado();
+}
+
+/// Un `Module` en un mensaje se cobra por su cuenta: muerto quien lo envio (un worker), sigue cobrado
+/// hasta que llega o el mensaje se descarta; si no cabe, `DataCloneError`.
+fn un_modulo_en_vuelo_sigue_cobrado() {
+    let used = rsm_webapi::wasm_memory_in_use;
+    let sender = || {
+        let mut w = window().0;
+        check(
+            &mut w,
+            r#"
+            // Un modulo con una seccion personalizada de 1 MiB.
+            const u = new Uint8Array(8 + 4 + 1048576);
+            u.set([0, 97, 115, 109, 1, 0, 0, 0, 0, 128, 128, 64]);
+            globalThis.m = new WebAssembly.Module(u);
+            "#,
+        );
+        w
+    };
+    let mut a = sender();
+    let one = used();
+    assert!(one > MB, "{one}");
+    let message = a.serialize_for_tests("m").expect("modulo");
+    assert_eq!(used(), 2 * one, "el mensaje cobra el suyo");
+    drop(a);
+    assert_eq!(used(), one, "muerto el emisor, sigue cobrado");
+    let mut b = window().0;
+    b.deliver_for_tests(message, None).expect("llega");
+    assert_eq!(used(), one, "lo cobra quien lo recibe y el mensaje lo devuelve");
+    check(&mut b, "eq(got instanceof WebAssembly.Module, true)");
+    drop(b);
+    assert_eq!(used(), 0);
+
+    // Descartado sin llegar a nadie.
+    let mut a = sender();
+    let message = a.serialize_for_tests("m").expect("modulo");
+    drop(a);
+    assert_eq!(used(), one);
+    drop(message);
+    assert_eq!(used(), 0);
+
+    // Sin sitio para la copia en vuelo.
+    let mut a = sender();
+    rsm_webapi::set_wasm_memory_cap(one + one / 2);
+    let e = a.serialize_for_tests("m").err().expect("no cabe");
+    assert!(e.starts_with("DataCloneError"), "{e}");
+    assert_eq!(used(), one);
+    drop(a);
+    assert_eq!(used(), 0);
 }

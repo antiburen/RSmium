@@ -22,15 +22,34 @@ impl Runtime {
         d.shared = Some(m);
         self.new_obj_proto(proto, Kind::Buffer(Box::new(d)))
     }
+    /// Los bytes de un SharedArrayBuffer viven fuera del montón, pero adelantan la recoleccion como los de
+    /// un ArrayBuffer: se suman a la cuenta hasta la proxima completa (que no los cuenta), sin llevarla
+    /// nunca a un punto en que falle otra reserva. Sin esto, los muertos se quedan con el presupuesto.
+    pub(crate) fn press_gc(&mut self, len: usize) {
+        let room = (self.heap.limit / 4 * 3).saturating_sub(self.heap.bytes);
+        self.heap.charge(len.min(room));
+    }
     /// SharedArrayBuffer nuevo de `len` bytes a cero, cobrado al presupuesto compartido.
     pub(crate) fn new_shared_buffer(&mut self, len: usize, proto: Value) -> Res<ObjId> {
         if len > MAX_SHARED {
             return Err(self.range_err("Array buffer allocation failed"));
         }
-        let m = match SharedMemory::with_budget(len, len, self.shared_budget.clone()) {
+        let budget = self.shared_budget.clone();
+        let new = || SharedMemory::with_budget(len, len, budget.clone());
+        let m = match new() {
             Ok(m) => m,
-            Err(_) => return Err(self.range_err("Array buffer allocation failed")),
+            Err(_) => {
+                // Los que ya nadie alcanza devuelven su parte al recogerlos: una completa y otra vez.
+                self.keep(proto);
+                self.heap.want_full = true;
+                self.gc();
+                match new() {
+                    Ok(m) => m,
+                    Err(_) => return Err(self.range_err("Array buffer allocation failed")),
+                }
+            }
         };
+        self.press_gc(len);
         Ok(self.new_shared_obj(Arc::new(m), false, proto))
     }
     /// La memoria de `o` si es un SharedArrayBuffer.

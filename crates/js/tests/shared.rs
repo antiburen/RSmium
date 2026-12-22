@@ -144,3 +144,35 @@ fn se_cobran_al_presupuesto_y_se_devuelven() {
     rt.collect_garbage();
     assert_eq!(tope.used.load(Ordering::SeqCst), 0);
 }
+
+/// Los `SharedArrayBuffer` que ya nadie alcanza adelantan la recoleccion como los `ArrayBuffer`: crear y
+/// soltar muchos no acumula memoria, sean nuevos o recibidos de otro hilo.
+#[test]
+fn los_muertos_adelantan_la_recoleccion() {
+    let tope = Arc::new(Tope { used: AtomicU64::new(0), cap: 1 << 40 });
+    let mut rt = shared_rt();
+    rt.set_shared_budget(tope.clone());
+    assert_eq!(run(&mut rt, "let n = 0; for (; n < 1500; n++) new SharedArrayBuffer(1 << 20); n"), "1500");
+    let used = tope.used.load(Ordering::SeqCst);
+    assert!(used < 500 << 20, "{used}");
+    // Recibidos: cada uno es la unica referencia a su memoria.
+    rt.collect_garbage();
+    for _ in 0..1500 {
+        let m = rsm_shmem::SharedMemory::with_budget(1 << 20, 1 << 20, Some(tope.clone())).unwrap();
+        rt.shared_array_buffer(Arc::new(m), false);
+        run(&mut rt, "1");
+    }
+    let used = tope.used.load(Ordering::SeqCst);
+    assert!(used < 500 << 20, "{used}");
+}
+
+/// Antes del `RangeError` se recoge: con poco presupuesto, los muertos dejan sitio; los vivos no.
+#[test]
+fn antes_del_range_error_se_recoge() {
+    let tope = Arc::new(Tope { used: AtomicU64::new(0), cap: 7 << 19 });
+    let mut rt = shared_rt();
+    rt.set_shared_budget(tope.clone());
+    assert_eq!(run(&mut rt, "let n = 0; for (; n < 100; n++) new SharedArrayBuffer(1 << 20); n"), "100");
+    let r = run(&mut rt, "const keep = []; try { for (;;) keep.push(new SharedArrayBuffer(1 << 20)) } catch (e) { e.name + ' ' + keep.length }");
+    assert_eq!(r, "RangeError 3");
+}

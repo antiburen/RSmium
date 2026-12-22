@@ -32,7 +32,8 @@ es interno de rsm-webapi.
   `default-src` si no hay; `script-src-elem` no cuenta), tambien en los workers. Memoria compartida solo con
   `crossOriginIsolated`: su `buffer` es un `SharedArrayBuffer` (el mismo hasta que crece) y se envia a los
   workers; `memory.atomic.wait` en el hilo principal es trampa. Un `Module` sin memoria compartida (con
-  atomicas o sin ellas) no necesita aislamiento. Lo comprueban quien crea y, por separado, quien recibe (el
+  atomicas o sin ellas) no necesita aislamiento; mientras va en un mensaje se cobra aparte, aunque muera
+  quien lo envio, y si no cabe es `DataCloneError`. Lo comprueban quien crea y, por separado, quien recibe (el
   nucleo y el area).
 - Las trampas son `RuntimeError`; las interrupciones y el presupuesto de tiempo de JS cortan WebAssembly como
   a un script; las excepciones de JS cruzan WebAssembly y vuelven a JS intactas.

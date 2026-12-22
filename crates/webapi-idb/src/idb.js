@@ -67,17 +67,18 @@
   // Forma interna (la de los mensajes): numero, cadena, ArrayBuffer, { d: ms } (fecha) o array.
   const INVALID = Sym('invalid');
   const isDateObj = v => { try { apply(dateTime, v, []); return true; } catch (e) { return false; } };
-  // Tambien un SharedArrayBuffer (solo publicado con `crossOriginIsolated`) es una clave binaria.
-  const sabLenG = typeof SharedArrayBuffer === 'function' ? gopd(SharedArrayBuffer.prototype, 'byteLength').get : null;
-  const isBufferOf = (get, v) => { try { apply(get, v, []); return true; } catch (e) { return false; } };
-  const isAB = v => isBufferOf(abLenG, v) || (sabLenG !== null && isBufferOf(sabLenG, v));
+  const isAB = v => { try { apply(abLenG, v, []); return true; } catch (e) { return false; } };
   function toKey(v, seen) {
     const t = typeof v;
     if (t === 'number') return v !== v ? INVALID : (v === 0 ? 0 : v);
     if (t === 'string') return v;
     if (t !== 'object' || v === null) return INVALID;
     if (isDateObj(v)) { const ms = apply(dateTime, v, []); return ms !== ms ? INVALID : { d: ms }; }
-    if (isAB(v) || isView(v)) { const b = N.binary(v); return b === null ? INVALID : b; }
+    // Decide la nativa que es binario (tambien un SharedArrayBuffer): este archivo se evalua al primer uso
+    // y la pagina puede haber cambiado antes cualquier global. `null` en un buffer: esta separado.
+    const b = N.binary(v);
+    if (b !== null) return b;
+    if (isAB(v) || isView(v)) return INVALID;
     if (isArray(v)) {
       if (seen === undefined) seen = nil();
       // Mas anidada no cabe en un mensaje (`rsm_idb::tlv::MAX_DEPTH`).
@@ -682,7 +683,7 @@
     if (v === null || typeof v !== 'object') return false;
     const x = apply(wmGet, D, [v]);
     if (x !== undefined && x.kind === 'range') return false;
-    return !(isArray(v) || isDateObj(v) || isAB(v) || isView(v));
+    return !(isArray(v) || isDateObj(v) || isAB(v) || isView(v) || N.binary(v) !== null);
   }
   // kind: 0 valores, 1 claves primarias, 3 registros.
   function getAllReq(H, X, source, query, count, kind, forceOptions) {

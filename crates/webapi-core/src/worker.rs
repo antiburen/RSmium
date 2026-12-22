@@ -1148,7 +1148,8 @@ fn worker_ctor(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         credentials,
         languages: page.languages.clone(),
         time_origin: page.time_origin,
-        cross_origin_isolated: page.cross_origin_isolated,
+        // Un worker `data:` (origen opaco) nunca esta aislado (HTML, "run a worker").
+        cross_origin_isolated: page.cross_origin_isolated && url.scheme() != "data",
         time_zone: cx.wk.time_zone.borrow().clone(),
         origin: page.frame.origin.as_ref().map(|o| o.serialize()),
         csp: page.scripts.policies.clone(),

@@ -408,3 +408,26 @@ fn cada_ventana_del_hilo_clona_sus_propios_objetos() {
     check(&mut b, "eq(structuredClone(mem).buffer.byteLength, 131072); eq(WebAssembly.Module.exports(structuredClone(mod)).length, 0);");
     check(&mut c, "eq(WebAssembly.Module.exports(structuredClone(mod)).length, 2);");
 }
+
+/// Un worker `data:` no esta aislado aunque su pagina lo este: sin `SharedArrayBuffer`, y lo compartido
+/// que le llega se rechaza con `messageerror`; un `Module` sin memoria compartida si llega.
+#[test]
+fn un_worker_data_no_esta_aislado() {
+    let (mut w, sh) = isolated();
+    js(
+        &mut w,
+        &format!(
+            r#"
+        window.log = [];
+        const src = 'postMessage(String([crossOriginIsolated, typeof SharedArrayBuffer]));'
+          + 'onmessage = e => postMessage(Object.prototype.toString.call(e.data)); onmessageerror = () => postMessage("messageerror")';
+        const a = new Worker('data:text/javascript,' + encodeURIComponent(src));
+        a.onmessage = e => log.push(e.data);
+        a.postMessage(new SharedArrayBuffer(8));
+        a.postMessage(new WebAssembly.Memory({{ initial: 1, maximum: 1, shared: true }}));
+        a.postMessage(new WebAssembly.Module({EMPTY_MODULE}));
+        "#
+        ),
+    );
+    assert_eq!(wait_log(&mut w, &sh, 4), "false,undefined|messageerror|messageerror|[object WebAssembly.Module]");
+}

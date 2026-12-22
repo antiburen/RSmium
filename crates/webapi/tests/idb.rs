@@ -402,3 +402,38 @@ fn lectura_sin_memoria_rechaza_la_peticion() {
     );
     assert_eq!(log, "rechazada UnknownError");
 }
+
+/// `idb.js` se evalua al primer uso de IndexedDB: un `SharedArrayBuffer` que la pagina haya puesto antes
+/// (un polyfill) no cambia que es una clave, ni aislada ni sin aislar.
+#[test]
+fn claves_con_un_shared_array_buffer_puesto_por_la_pagina() {
+    let own = ["function () {}", "class {}", "() => {}", "{}", "null", "undefined", "class { get byteLength() { return 1; } }"];
+    for isolated in [false, true] {
+        for own in own {
+            let opts = WindowOptions { url: format!("{ORIGIN}/a.html"), cross_origin_isolated: isolated, ..Default::default() };
+            let (log, errs) = run_with(
+                &format!(
+                    "{P}
+                    const Real = globalThis.SharedArrayBuffer;
+                    globalThis.SharedArrayBuffer = {own};
+                    log.push(indexedDB.cmp(1, 2), indexedDB.cmp(new Uint8Array([1]), new Uint8Array([2]).buffer));
+                    try {{ indexedDB.cmp({{}}, 1); }} catch (e) {{ log.push(e.name); }}
+                    const gone = new ArrayBuffer(1); structuredClone(gone, {{ transfer: [gone] }});
+                    try {{ indexedDB.cmp(gone, 1); }} catch (e) {{ log.push(e.name); }}
+                    if (Real) {{
+                      const sab = new Real(1); new Uint8Array(sab)[0] = 1;
+                      log.push(indexedDB.cmp(sab, new Uint8Array([1])), indexedDB.cmp(new Uint8Array(sab), new Uint8Array([1])));
+                      const req = indexedDB.open('sab');
+                      req.onupgradeneeded = () => {{ const s = req.result.createObjectStore('s'); s.put('v', new Uint8Array([1])); s.put('w', new Uint8Array([2])); }};
+                      const db = await p(req);
+                      log.push(JSON.stringify(await p(db.transaction('s').objectStore('s').getAll(sab))));
+                    }}"
+                ),
+                opts,
+            );
+            let want = if isolated { "-1\n-1\nDataError\nDataError\n0\n0\n[\"v\"]" } else { "-1\n-1\nDataError\nDataError" };
+            assert_eq!(log, want, "{own} aislada={isolated}");
+            assert!(errs.is_empty(), "{errs:?}");
+        }
+    }
+}

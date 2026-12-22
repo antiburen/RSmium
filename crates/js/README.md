@@ -29,7 +29,8 @@ reexporta `Value`.
 - Un ArrayBuffer de memoria de WebAssembly no lo separa JS (transferencia); mientras sus bytes estan
   prestados a WebAssembly se ve separado (longitud 0) por todos los caminos, y no cuenta en el montón de JS.
 - Un `SharedArrayBuffer` no se separa ni crece; sus bytes viven en `rsm-shmem` (nunca en el `Vec` del buffer, asi
-  que los caminos rapidos de los arrays tipados no lo ven) y se cobran al presupuesto que de el anfitrion.
+  que los caminos rapidos de los arrays tipados no lo ven) y se cobran al presupuesto que de el anfitrion. Sus
+  bytes adelantan la recoleccion como los de un ArrayBuffer, y antes del `RangeError` por presupuesto se recoge.
   `Atomics.wait` se interrumpe con `InterruptHandle` y el presupuesto de tiempo.
 
 ## Como probarlo

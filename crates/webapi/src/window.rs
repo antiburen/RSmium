@@ -12,6 +12,17 @@ use rsm_url::Url;
 use std::cell::{Ref, RefCell, RefMut};
 use std::rc::Rc;
 
+/// Pruebas: un mensaje serializado que aun no ha llegado a nadie ([`Window::serialize_for_tests`]).
+#[doc(hidden)]
+pub struct HeldMessage(Vec<crate::worker::Item>);
+
+/// `nombre: mensaje` de un error de JS.
+fn error_text(rt: &mut Runtime, e: Value) -> String {
+    let name = rt.get_property(e, "name").and_then(|n| rt.value_to_string(n)).unwrap_or_default();
+    let message = rt.get_property(e, "message").and_then(|m| rt.value_to_string(m)).unwrap_or_default();
+    format!("{name}: {message}")
+}
+
 /// Contexto de una pagina: `Runtime`, documento y objetos del DOM.
 pub struct Window {
     rt: Runtime,
@@ -155,29 +166,37 @@ impl Window {
         std::mem::swap(&mut *self.cx.doc.borrow_mut(), tree);
     }
     /// Pruebas: clona el valor de `expr` de esta ventana como un mensaje y lo reconstruye en el global
-    /// `got` de `to`, como si llegara a otro realm (lo que ninguna pagina puede provocar entre un realm
+    /// `got` de `to` ([`Window::serialize_for_tests`] y [`Window::deliver_for_tests`] seguidas), como si
+    /// llegara a otro realm (lo que ninguna pagina puede provocar entre un realm
     /// aislado y otro que no). `claim_isolated` cambia solo lo que ve el nucleo del receptor mientras lo
     /// reconstruye, para probar por separado sus comprobaciones y las de cada area.
     #[doc(hidden)]
     pub fn clone_to_for_tests(&mut self, to: &mut Window, expr: &str, claim_isolated: Option<bool>) -> Result<(), String> {
+        let message = self.serialize_for_tests(expr)?;
+        to.deliver_for_tests(message, claim_isolated)
+    }
+    /// Pruebas: serializa el valor de `expr` como un mensaje que aun no ha llegado a nadie.
+    #[doc(hidden)]
+    pub fn serialize_for_tests(&mut self, expr: &str) -> Result<HeldMessage, String> {
         let expr = expr.to_string();
-        fn text(rt: &mut Runtime, e: Value) -> String {
-            let name = rt.get_property(e, "name").and_then(|n| rt.value_to_string(n)).unwrap_or_default();
-            let message = rt.get_property(e, "message").and_then(|m| rt.value_to_string(m)).unwrap_or_default();
-            format!("{name}: {message}")
-        }
         let items = self
             .run(move |cx, rt| {
                 let v = rt.eval(&expr, "prueba").map_err(|e| e.to_string())?;
-                crate::worker::serialize(cx, rt, v, Value::UNDEFINED).map_err(|e| text(rt, e))
+                crate::worker::serialize(cx, rt, v, Value::UNDEFINED).map_err(|e| error_text(rt, e))
             })
             .ok_or("sin ejecutar")??;
-        to.run(move |cx, rt| {
+        Ok(HeldMessage(items))
+    }
+    /// Pruebas: reconstruye en el global `got` lo que guardo [`Window::serialize_for_tests`].
+    #[doc(hidden)]
+    pub fn deliver_for_tests(&mut self, message: HeldMessage, claim_isolated: Option<bool>) -> Result<(), String> {
+        let items = message.0;
+        self.run(move |cx, rt| {
             let real = cx.page.borrow().cross_origin_isolated;
             cx.page.borrow_mut().cross_origin_isolated = claim_isolated.unwrap_or(real);
             let r = crate::worker::deserialize_ports(cx, rt, items);
             cx.page.borrow_mut().cross_origin_isolated = real;
-            let (v, _) = r.map_err(|e| text(rt, e))?;
+            let (v, _) = r.map_err(|e| error_text(rt, e))?;
             let g = rt.global_object();
             rt.set_property(g, "got", v).map_err(|e| e.to_string())
         })
