@@ -436,6 +436,7 @@ frames: FrameState.base: Option<rsm_url::Url>
 frames: FrameState.depth: u8
 frames: FrameState.origin: Option<rsm_url::Origin>
 frames: FrameState.remotes: Vec<(WindowRef, rsm_js::Rooted)>
+frames: FrameState.tree: Option<FrameTree>
 frames: fn frame_key(n: NodeId) -> u32
 frames: fn receive(cx: &Cx, rt: &mut Runtime, source: WindowRef, origin: &str, items: Option<Vec<crate::worker::Item>>) -> Res<()>
 frames: struct FrameState
@@ -760,6 +761,7 @@ obj: ObjData::MutationRecord(Box<crate::mutation::RecData>)
 obj: ObjData::NodeList(NodeListData)
 obj: ObjData::Observer(Box<crate::observers::ObsData>)
 obj: ObjData::Offscreen(Box<crate::canvas::Offscreen>)
+obj: ObjData::Origin(Box<rsm_url::Origin>)
 obj: ObjData::Params(Box<crate::data::ParamsData>)
 obj: ObjData::Path2D(Box<crate::canvas_path::Builder>)
 obj: ObjData::Plain
@@ -767,7 +769,6 @@ obj: ObjData::Port(Box<crate::eventloop::PortData>)
 obj: ObjData::Range(Box<crate::range::RangeData>)
 obj: ObjData::Reader(Box<crate::data::ReaderData>)
 obj: ObjData::Rects(Vec<crate::host::Rect>)
-obj: ObjData::Remote(crate::host::WindowRef)
 obj: ObjData::Request(Box<crate::net::RequestData>)
 obj: ObjData::Response(Box<crate::net::ResponseData>)
 obj: ObjData::Selection

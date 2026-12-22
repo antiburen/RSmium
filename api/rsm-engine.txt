@@ -40,6 +40,7 @@ Page:: fn find(&mut self, host: &mut dyn Host, find_id: u32, text: &str, forward
 Page:: fn frame_boxes(&self) -> Vec<(u32, IRect)>
 Page:: fn frame_loaded(&mut self, host: &mut dyn Host, key: u32)
 Page:: fn frame_message(&mut self, host: &mut dyn Host, source: WindowRef, origin: &str, data: &[u8], ports: &[(u64, u64)])
+Page:: fn frame_tree(&mut self, tree: FrameTree)
 Page:: fn freeze(&mut self, host: &mut dyn Host) -> bool
 Page:: fn has_before_unload_listeners(&self) -> bool
 Page:: fn idb_message(&mut self, host: &mut dyn Host, ctx: u32, data: &[u8])
@@ -458,7 +459,7 @@ host: trait ThreadCrypto: Send + Sync
 host: trait ThreadWebGl: Send + Sync
 host: type RequestId = u32
 host: type Waker = Arc<dyn Fn() + Send + Sync>
-host: use rsm_webapi::{FrameSel, NamedBase, PageBudget, Permission, WindowRef, WsNotice, validate_message}
+host: use rsm_webapi::{FrameSel, FrameTree, NamedBase, PageBudget, Permission, WindowRef, WsNotice, validate_message}
 host: use rsm_webapi::{MseCodec, MseRequest}
 impl Composer
 impl Composition

@@ -978,6 +978,9 @@ impl PageEngine for Engine {
         self.page.frame_loaded(&mut Bridge(host), frame);
         self.after(host);
     }
+    fn frame_tree(&mut self, _host: &mut dyn EngineHost, tree: e::FrameTree) {
+        self.page.frame_tree(tree);
+    }
     fn frame_message(&mut self, host: &mut dyn EngineHost, source: p::WindowRef, origin: &str, data: &[u8], ports: &[(u64, u64)]) {
         let source = match source {
             p::WindowRef::Top {} => e::WindowRef::Top,

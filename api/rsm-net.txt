@@ -444,6 +444,7 @@ response: ResponseHead.address_space: AddressSpace
 response: ResponseHead.content_length: Option<u64>
 response: ResponseHead.from_cache: bool
 response: ResponseHead.headers: Headers
+response: ResponseHead.referrer: Option<String>
 response: ResponseHead.referrer_policy: Option<crate::request::ReferrerPolicy>
 response: ResponseHead.remote_addr: Option<SocketAddr>
 response: ResponseHead.response_type: ResponseType

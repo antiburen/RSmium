@@ -123,6 +123,10 @@ wire_enum! {
         PortMessage = 63 { page: PageId, doc: DocumentId, port: u64, data: Bytes, ports: Vec<(u64, u64)> },
         /// El documento que contiene a este marco dejo de mostrarlo (o volvio a hacerlo).
         FrameRendered = 64 { page: PageId, rendered: bool },
+        /// Los marcos de las ventanas ajenas que el documento puede tocar: los nombres, en orden,
+        /// de los de la ventana superior, de los de su padre (entre los que el ocupa
+        /// `self_index`) y de los de cada marco suyo, por la clave de su elemento.
+        FrameTree = 65 { page: PageId, doc: DocumentId, self_index: u32, top: Vec<String>, parent: Vec<String>, children: Vec<(u32, Vec<String>)> },
         /// Trozo de la corriente de respuestas de IndexedDB para el documento (`ctx` 0) o uno
         /// de sus workers.
         /// Respuesta del contexto WebGL `ctx` (formato de `rsm_webgl::gl::remote`); `ctx` 0 dice si
@@ -475,6 +479,10 @@ impl ToRenderer {
                 max_len(base, limits::MAX_URL, "url base")?;
                 max_len(name, limits::MAX_FRAME_NAME, "nombre de marco")?;
                 check(u32::from(*depth) <= limits::MAX_FRAME_DEPTH && *sandbox <= crate::sandbox::ALL && look.is_valid(), "marco")
+            }
+            FrameTree { top, parent, children, .. } => {
+                let ok = |n: &[String]| n.len() <= limits::MAX_FRAMES_PER_DOCUMENT && n.iter().all(|s| s.len() <= limits::MAX_FRAME_NAME);
+                check(ok(top) && ok(parent) && children.len() <= limits::MAX_FRAMES_PER_DOCUMENT && children.iter().all(|c| ok(&c.1)), "arbol de marcos")
             }
             FrameMessage { origin, data, ports, source, .. } => {
                 check(source.is_valid(), "ventana")?;

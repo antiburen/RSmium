@@ -191,7 +191,7 @@ pub struct NavigationRequest {
     pub form: bool,
 }
 
-pub use rsm_webapi::{FrameSel, NamedBase, PageBudget, Permission, WindowRef, WsNotice, validate_message};
+pub use rsm_webapi::{FrameSel, FrameTree, NamedBase, PageBudget, Permission, WindowRef, WsNotice, validate_message};
 
 /// Lo que un documento pide cargar en uno de sus marcos.
 #[derive(Debug, Clone)]

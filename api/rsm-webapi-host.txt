@@ -299,6 +299,10 @@ host: FontFaceEntry.unicode_range: String
 host: FontFaceEntry.weight: String
 host: FrameSel::Index(u32)
 host: FrameSel::Name(std::rc::Rc<str>)
+host: FrameTree.children: Vec<(u32, Vec<String>)>
+host: FrameTree.parent: Vec<String>
+host: FrameTree.self_index: u32
+host: FrameTree.top: Vec<String>
 host: Host: fn abort_fetch(&mut self, id: RequestId)
 host: Host: fn alert(&mut self, message: &str)
 host: Host: fn attribute_changed(&mut self, doc: &Document, node: NodeId, name: &str, old: Option<&str>)
@@ -583,6 +587,7 @@ host: struct BodyTiming
 host: struct BoxSizes
 host: struct FetchRequest
 host: struct FontFaceEntry
+host: struct FrameTree
 host: struct ImageState
 host: struct Intersection
 host: struct LockEntry

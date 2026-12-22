@@ -314,6 +314,7 @@ msg: ToRenderer::FrameLoaded = 61 { page: PageId, doc: DocumentId, frame: u32 }
 msg: ToRenderer::FrameMessage = 62 { page: PageId, doc: DocumentId, source: WindowRef, origin: String, data: Bytes, ports: Vec<(u64, u64)> }
 msg: ToRenderer::FrameRendered = 64 { page: PageId, rendered: bool }
 msg: ToRenderer::FrameTick = 31 { page: PageId }
+msg: ToRenderer::FrameTree = 65 { page: PageId, doc: DocumentId, self_index: u32, top: Vec<String>, parent: Vec<String>, children: Vec<(u32, Vec<String>)> }
 msg: ToRenderer::Freeze = 48 { page: PageId }
 msg: ToRenderer::Gl = 300 { ctx: u32, data: Bytes }
 msg: ToRenderer::GlLayers = 301 { page: PageId, on: bool }

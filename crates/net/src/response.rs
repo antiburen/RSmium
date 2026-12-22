@@ -63,6 +63,9 @@ pub struct ResponseHead {
     pub content_length: Option<u64>,
     /// `Referrer-Policy` de la respuesta, si la hay.
     pub referrer_policy: Option<crate::request::ReferrerPolicy>,
+    /// `Referer` de la ultima peticion, tras la politica de cada salto: lo que un documento
+    /// cargado con esta respuesta ve en `document.referrer`.
+    pub referrer: Option<String>,
     /// Tiempos para Resource Timing (opacos si no pasa `Timing-Allow-Origin`).
     pub timing: crate::timing::Timing,
 }

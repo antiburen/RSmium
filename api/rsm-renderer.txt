@@ -168,6 +168,7 @@ renderer::engine: PageEngine: fn find(&mut self, host: &mut dyn EngineHost, find
 renderer::engine: PageEngine: fn frame_context(&mut self, host: &mut dyn EngineHost, ctx: FrameContext)
 renderer::engine: PageEngine: fn frame_loaded(&mut self, host: &mut dyn EngineHost, frame: u32)
 renderer::engine: PageEngine: fn frame_message(&mut self, host: &mut dyn EngineHost, source: rsm_protocol::WindowRef, origin: &str, data: &[u8], ports: &[(u64, u64)])
+renderer::engine: PageEngine: fn frame_tree(&mut self, host: &mut dyn EngineHost, tree: rsm_engine::host::FrameTree)
 renderer::engine: PageEngine: fn freeze(&mut self, host: &mut dyn EngineHost) -> bool
 renderer::engine: PageEngine: fn idb_message(&mut self, host: &mut dyn EngineHost, ctx: u32, data: &[u8])
 renderer::engine: PageEngine: fn input(&mut self, host: &mut dyn EngineHost, event: &InputEvent)

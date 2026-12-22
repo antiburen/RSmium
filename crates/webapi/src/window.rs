@@ -772,6 +772,10 @@ impl Window {
             }
         });
     }
+    /// Los marcos de las ventanas ajenas que la pagina puede tocar, segun el navegador.
+    pub fn set_frame_tree(&mut self, tree: crate::FrameTree) {
+        self.cx.page.borrow_mut().frame.tree = Some(tree);
+    }
     /// Mensaje de otra ventana (`postMessage`). `origin` es el del remitente segun el
     /// navegador y `data`, lo que serializo [`Host::post_message`] en su ventana.
     /// `ports`, los puertos que lleva, con los identificadores que valen aqui.

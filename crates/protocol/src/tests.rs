@@ -657,3 +657,22 @@ fn mse_frames_are_validated() {
     assert!(op(200_000, 0).is_valid() && op(200_000, 65_000).is_valid() && op(0, MAX_MEDIA_TICKS).is_valid());
     assert!(!op(200_000, -1).is_valid() && !op(200_000, MAX_MEDIA_TICKS + 1).is_valid() && !op(-1, 0).is_valid());
 }
+
+/// Los marcos de las ventanas ajenas: acotados en numero y en nombre.
+#[test]
+fn frame_trees_are_bounded() {
+    let tree = |names: Vec<String>, kids: usize| ToRenderer::FrameTree {
+        page: 1,
+        doc: 1,
+        self_index: 0,
+        top: names.clone(),
+        parent: names,
+        children: (0..kids).map(|i| (i as u32, vec!["a".to_string()])).collect(),
+    };
+    let ok = tree(vec![String::new(), "uno".into()], 2);
+    assert!(ok.validate().is_ok());
+    assert_eq!(ToRenderer::decode(&ok.encode()).unwrap(), ok);
+    assert!(tree(vec![String::new(); limits::MAX_FRAMES_PER_DOCUMENT + 1], 0).validate().is_err());
+    assert!(tree(vec!["n".repeat(limits::MAX_FRAME_NAME + 1)], 0).validate().is_err());
+    assert!(tree(Vec::new(), limits::MAX_FRAMES_PER_DOCUMENT + 1).validate().is_err());
+}
