@@ -42,6 +42,9 @@ pub(crate) fn is_open(cx: &Cx, n: NodeId) -> bool {
 fn set_open(cx: &Cx, rt: &mut Runtime, n: NodeId, open: bool, invoker: Option<NodeId>) {
     {
         let mut s = cx.s.borrow_mut();
+        if open {
+            s.enter_layer(n);
+        }
         let x = s.node_extra.entry(n).or_default();
         x.popover_open = open;
         x.popover_invoker = if open { invoker } else { None };

@@ -67,18 +67,20 @@ impl Doc {
             let changed: Vec<NodeId> = changed.into_iter().filter(|n| seen.insert(*n)).collect();
             // Dialogos modales y popovers: el estado que cuenta lo lleva la ventana.
             let layer = rsm_css::StateFlags::MODAL.0 | rsm_css::StateFlags::POPOVER_OPEN.0;
-            let modal: Vec<(NodeId, rsm_css::StateFlags)> = changed
+            let mut modal: Vec<(u32, NodeId, rsm_css::StateFlags)> = changed
                 .iter()
                 .filter(|&&n| s.window.document().element(n).is_some_and(|e| e.is_html("dialog") || e.attr("popover").is_some()))
-                .map(|&n| (n, rsm_css::StateFlags(s.window.element_state(n).0 & layer)))
+                .map(|&n| (s.window.layer_entry(n), n, rsm_css::StateFlags(s.window.element_state(n).0 & layer)))
                 .collect();
+            // En el orden en que entraron, que es el de pintado, no en el del primer cambio.
+            modal.sort_by_key(|m| m.0);
             let states: Vec<(NodeId, w::ControlState)> = changed.into_iter().filter_map(|n| Some((n, s.window.control_state(n)?))).collect();
             (r, (states, modal))
         })?;
         let (controls, modal) = controls;
         let doc = self.dom.doc();
-        for (n, flags) in modal {
-            self.view.layer_changed(doc, n, flags);
+        for (entry, n, flags) in modal {
+            self.view.layer_changed(doc, n, flags, entry);
         }
         for (n, st) in controls {
             let changed = self.view.shared.forms.borrow_mut().mirror(doc, n, &st.value, st.checked, &st.selected);

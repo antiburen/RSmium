@@ -1057,6 +1057,27 @@ fn open_popovers_show_in_the_top_layer() {
     assert_eq!(pixel(&px, W, 400, 300), (0, 255, 0));
 }
 
+/// En la capa superior queda encima el ultimo que entro, tambien si varios cambian en la misma
+/// tarea o uno se cierra y se vuelve a abrir en ella.
+#[test]
+fn the_last_one_to_enter_the_top_layer_is_painted_on_top() {
+    let mut t = Test::scripted();
+    t.load(
+        "<!DOCTYPE html><style>[popover],dialog{margin:0;inset:0;width:200px;height:100px;padding:0;border:0}#a{background:#f00}#b{background:#0f0}
+         #c{background:#00f}</style><body><div id=a popover=manual></div><div id=b popover=manual></div><dialog id=c></dialog>",
+    );
+    let mut top = |js: &str| {
+        t.js(&format!("{js}; 0"));
+        pixel(&raster(&t.paint(), W, H), W, 50, 50)
+    };
+    assert_eq!(top("b.showPopover(); a.showPopover()"), (255, 0, 0));
+    // El primero que cambia es `a`, pero el ultimo que entra es `b`.
+    assert_eq!(top("a.hidePopover(); b.hidePopover(); a.showPopover(); b.showPopover()"), (0, 255, 0));
+    assert_eq!(top("a.hidePopover(); a.showPopover()"), (255, 0, 0));
+    assert_eq!(top("c.showModal(); b.hidePopover(); b.showPopover()"), (0, 255, 0));
+    assert_eq!(top("c.close(); c.showModal()"), (0, 0, 255));
+}
+
 /// Una pagina que no se ve (pestana de fondo, marco oculto) con un `requestAnimationFrame`
 /// pendiente no pide que la despierten enseguida una y otra vez: no tiene fotogramas.
 #[test]

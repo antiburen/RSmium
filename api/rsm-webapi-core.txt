@@ -89,6 +89,7 @@ Slab:: fn get_mut(&mut self, data: u64) -> Option<&mut ObjData>
 Slab:: fn insert(&mut self, d: ObjData) -> u64
 Slab:: fn len(&self) -> usize
 Slab:: fn remove(&mut self, data: u64) -> Option<ObjData>
+State:: fn enter_layer(&mut self, n: NodeId)
 Surface:: fn new(budget: Arc<AtomicUsize>, node: Option<NodeId>) -> Surface
 Surface:: fn resize(&mut self, cx: &Cx, w: u32, h: u32)
 Surface:: fn snapshot(&self) -> Option<Bitmap>
@@ -268,7 +269,7 @@ cx: Listener.ty: Rc<str>
 cx: Slab.items: Vec<Option<(u32, ObjData)>>, free: Vec<u32>, serial: u32,
 cx: State.keeper_root: HashMap<u64, NodeId>
 cx: State.keeper_serial: u32
-cx: State.listeners: HashMap<u64, Vec<Listener>>, pub listener_serial: u64, pub node_extra: HashMap<NodeId, crate::obj::NodeExtra>, pub docs: HashMap<NodeId, crate::obj::DocInfo>, pub owner_doc: HashMap<NodeId, NodeId>,
+cx: State.listeners: HashMap<u64, Vec<Listener>>, pub listener_serial: u64, pub layer_entries: u32, pub node_extra: HashMap<NodeId, crate::obj::NodeExtra>, pub docs: HashMap<NodeId, crate::obj::DocInfo>, pub owner_doc: HashMap<NodeId, NodeId>,
 cx: State.objs: Slab
 cx: State.pending_free: Vec<NodeId>
 cx: State.pins: HashMap<NodeId, u32>
@@ -485,6 +486,7 @@ impl ScriptState
 impl ShadowState
 impl Shared
 impl Slab
+impl State
 impl Surface
 impl crate::obj::ScriptFlags
 impl crate::page::PageState
@@ -725,6 +727,7 @@ obj: NodeExtra.dirty_checked: bool
 obj: NodeExtra.dirty_selected: bool
 obj: NodeExtra.dirty_value: bool
 obj: NodeExtra.indeterminate: bool
+obj: NodeExtra.layer_entry: u32
 obj: NodeExtra.other_ns: Option<Rc<str>>, pub prefix: Option<Rc<str>>, pub flag: u32,
 obj: NodeExtra.popover_invoker: Option<NodeId>
 obj: NodeExtra.popover_open: bool
