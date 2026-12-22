@@ -326,7 +326,8 @@ impl Compressed {
         let state = vorbis::Decoder::bytes_for(&ident) + VORBIS_STATE;
         let Some(left) = room.checked_sub(state) else { return false };
         let Ok(s) = vorbis::Setup::parse_within(&ident, setup, left) else { return false };
-        *room = left - s.bytes();
+        let Some(rest) = left.checked_sub(s.bytes()) else { return false };
+        *room = rest;
         self.dec_bytes = state + s.bytes();
         self.coded = 0;
         let n = ident.channels;
@@ -439,7 +440,8 @@ impl Compressed {
             }
             if matches!(self.dec, Some(Codec::Vorbis(_))) {
                 // Crear la configuracion de Vorbis cuesta como lo que ocupa.
-                spent = (before - room) / SETUP_BYTES_PER_UNIT;
+                let Some(used) = before.checked_sub(room) else { return self.fail() };
+                spent = used / SETUP_BYTES_PER_UNIT;
             }
         }
         while spent < work {
@@ -474,7 +476,8 @@ impl Compressed {
                                     return self.fail();
                                 }
                                 // Crear la configuracion de Vorbis cuesta como lo que ocupa.
-                                spent += (before - room) / SETUP_BYTES_PER_UNIT;
+                                let Some(used) = before.checked_sub(room) else { return self.fail() };
+                                spent += used / SETUP_BYTES_PER_UNIT;
                                 continue;
                             }
                             if matches!(self.dec, Some(Codec::Vorbis(_))) {
@@ -1906,5 +1909,43 @@ mod tests {
         let id = vorbis::Ident::parse(&h[0]).unwrap();
         let setup = vorbis::Setup::parse(&id, &h[2]).unwrap().bytes();
         assert!(c.bytes() >= vorbis::Decoder::bytes_for(&id) + setup + vorbis::MAX_PACKET_SAMPLES * 8 * 4);
+        // En WebM tambien: la configuracion va en `CodecPrivate` y se crea en el primer paso.
+        let w = webm("A_VORBIS", &xiph(&h), 0, 8, &packets, 0);
+        let mut c = Compressed::open(&w).unwrap();
+        assert_eq!(c.step(&w, 1000, usize::MAX), Step::More);
+        assert!(c.bytes() > 0);
+        assert!(c.out[0].is_empty());
+    }
+
+    #[test]
+    fn vorbis_needs_exactly_the_room_it_counts() {
+        let mut r = Rng(53);
+        let h = vorbis_headers(2, 44_100);
+        let packets = vorbis_packets(&mut r, 2, 4);
+        for f in [vorbis_ogg(&h, &packets, 0, 0), webm("A_VORBIS", &xiph(&h), 0, 2, &packets, 0)] {
+            // Con `room`, si el decodificador cabe o no (sin desbordar nunca la resta).
+            let starts = |room: usize| {
+                let mut c = Compressed::open(&f).unwrap();
+                while c.bytes() == 0 {
+                    if c.step(&f, 1, room) != Step::More || c.bytes() > 0 {
+                        break;
+                    }
+                }
+                c.bytes()
+            };
+            assert!(starts(usize::MAX) > 0);
+            // El menor sitio con el que empieza; alrededor, ni un byte de mas ni restas que se pasen.
+            let (mut lo, mut hi) = (0, 64 << 20);
+            while hi - lo > 1 {
+                let mid = (lo + hi) / 2;
+                if starts(mid) > 0 { hi = mid } else { lo = mid }
+            }
+            let id = vorbis::Ident::parse(&h[0]).unwrap();
+            let setup = vorbis::Setup::parse(&id, &h[2]).unwrap().bytes();
+            assert_eq!(hi, vorbis::Decoder::bytes_for(&id) + VORBIS_STATE + setup);
+            for room in hi - 3000..hi + 3000 {
+                assert_eq!(starts(room) > 0, room >= hi, "{room}");
+            }
+        }
     }
 }

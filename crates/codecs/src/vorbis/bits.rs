@@ -53,6 +53,15 @@ impl<'a> Bits<'a> {
         v
     }
 
+    /// `n` bits sin signo, hasta 64 (los 32 primeros abajo).
+    pub(super) fn read_long(&mut self, n: u32) -> u64 {
+        if n <= 32 {
+            return u64::from(self.read(n));
+        }
+        let low = u64::from(self.read(32));
+        low | u64::from(self.read(n - 32)) << 32
+    }
+
     #[inline]
     pub(super) fn bit(&mut self) -> bool {
         self.read(1) == 1

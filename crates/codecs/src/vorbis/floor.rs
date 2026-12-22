@@ -61,7 +61,7 @@ struct Class {
 /// Lo que da la decodificacion de un suelo para un canal.
 pub(super) enum Decoded {
     Unused,
-    Zero { amplitude: u32, coefficients: Vec<f32> },
+    Zero { amplitude: u64, coefficients: Vec<f32> },
     One(Vec<i32>),
 }
 
@@ -141,11 +141,12 @@ impl Floor {
     }
 
     /// Decodifica el suelo de un canal (seccion 6.2.2 y 7.2.3). El fin de paquete deja el canal
-    /// sin usar; un libro que no existe hace el paquete indecodificable.
-    pub(super) fn decode(&self, r: &mut Bits, books: &[Codebook]) -> Result<Decoded, Error> {
+    /// sin usar; un libro que no existe hace el paquete indecodificable. Cada palabra leida es una
+    /// unidad de `work`.
+    pub(super) fn decode(&self, r: &mut Bits, books: &[Codebook], work: &mut usize) -> Result<Decoded, Error> {
         match self {
             Floor::Zero(f) => {
-                let amplitude = r.read(f.amplitude_bits);
+                let amplitude = r.read_long(f.amplitude_bits);
                 if amplitude == 0 || r.eop() {
                     return Ok(Decoded::Unused);
                 }
@@ -154,20 +155,23 @@ impl Floor {
                     return Ok(Decoded::Unused);
                 }
                 let book = &books[*f.books.get(n).ok_or(Error::InvalidPacket)?];
-                let mut coefficients = vec![0.0f32; f.order.min(MAX_FLOOR0_ORDER) + book.dims];
+                // Los vectores se cortan en `order`: un libro de muchas dimensiones no cuesta mas.
+                let order = f.order.min(MAX_FLOOR0_ORDER);
+                let mut coefficients = vec![0.0f32; order];
                 let mut filled = 0;
                 let mut last = 0.0;
-                while filled < f.order {
+                while filled < order {
                     let Some(e) = book.decode(r) else { return Ok(Decoded::Unused) };
-                    let v = &mut coefficients[filled..filled + book.dims];
+                    let v = &mut coefficients[filled..(filled + book.dims).min(order)];
+                    *work += 1 + v.len() / FLOOR0_ORDER_PER_UNIT;
                     book.vector(e, v);
                     for x in v.iter_mut() {
                         *x += last;
                     }
-                    last = v[book.dims - 1];
+                    // Solo hace falta si el vector entra entero (si no, era el ultimo).
+                    last = v[v.len() - 1];
                     filled += book.dims;
                 }
-                coefficients.truncate(f.order);
                 Ok(Decoded::Zero { amplitude, coefficients })
             }
             Floor::One(f) => {
@@ -182,6 +186,7 @@ impl Floor {
                 let mut at = 2;
                 for &p in &f.partitions {
                     let c = &f.classes[p as usize];
+                    *work += 1 + c.dims;
                     let mut cval = if c.subclass_bits > 0 {
                         match books[c.master].decode(r) {
                             Some(v) => v,
@@ -229,17 +234,18 @@ const FLOOR0_LINE_WORK: usize = 2;
 const FLOOR0_ORDER_PER_UNIT: usize = 8;
 
 impl Floor0 {
-    fn curve(&self, amplitude: u32, coefficients: &[f32], out: &mut [f32], work: &mut usize) {
+    fn curve(&self, amplitude: u64, coefficients: &[f32], out: &mut [f32], work: &mut usize) {
         let n = out.len();
         // La escala de Bark de cada linea, y un producto de `order` factores por cada valor.
         *work += n * FLOOR0_LINE_WORK;
+        super::tick(n);
         let bark = |x: f64| 13.1 * (0.00074 * x).atan() + 2.24 * (0.0000000185 * x * x).atan() + 0.0001 * x;
         let rate = f64::from(self.rate);
         let size = f64::from(self.bark_map_size);
         let top = bark(0.5 * rate);
         let map = |i: usize| -> i64 { ((bark(rate * i as f64 / (2.0 * n as f64)) * size / top).floor() as i64).min(i64::from(self.bark_map_size) - 1) };
         let cos: Vec<f32> = coefficients.iter().map(|c| c.cos()).collect();
-        let max = (1u64 << self.amplitude_bits) - 1;
+        let max = (1u128 << self.amplitude_bits) - 1;
         let mut i = 0;
         while i < n {
             let m = map(i);
@@ -264,8 +270,9 @@ impl Floor0 {
                 }
             }
             *work += self.order / FLOOR0_ORDER_PER_UNIT + 1;
+            super::tick(self.order + 1);
             let value = (0.11512925f64
-                * (f64::from(amplitude) * f64::from(self.amplitude_offset) / (max as f64 * f64::from(p + q).sqrt()) - f64::from(self.amplitude_offset)))
+                * (amplitude as f64 * f64::from(self.amplitude_offset) / (max as f64 * f64::from(p + q).sqrt()) - f64::from(self.amplitude_offset)))
             .exp() as f32;
             loop {
                 out[i] = value;
@@ -281,6 +288,7 @@ impl Floor0 {
 impl Floor1 {
     fn curve(&self, ys: &[i32], out: &mut [f32]) {
         let n = out.len();
+        super::tick(n + self.xs.len());
         let range = [256, 128, 86, 64][self.multiplier as usize - 1];
         let count = self.xs.len();
         let mut fy = [0i32; MAX_FLOOR1_VALUES];

@@ -13,7 +13,7 @@ mod mdct;
 mod residue;
 
 use bits::{Bits, ilog};
-use codebook::Codebook;
+use codebook::{Codebook, take};
 use floor::{Decoded, Floor};
 use mdct::Mdct;
 use residue::Residue;
@@ -26,6 +26,23 @@ pub const MAX_BLOCK: usize = 8192;
 pub const MAX_PACKET_SAMPLES: usize = MAX_BLOCK / 2;
 /// Memoria de una configuracion como mucho (libros, suelos, residuos).
 pub const MAX_SETUP_BYTES: usize = 32 << 20;
+/// Frecuencia mas alta, como FLAC y Chrome.
+pub const MAX_RATE: u32 = 655_350;
+
+#[cfg(test)]
+thread_local! {
+    /// Pasos de los bucles internos (palabras, cifras, valores), para comprobar en las pruebas que
+    /// el trabajo contado los acota.
+    pub(crate) static STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Anota `n` pasos internos (solo en pruebas).
+#[inline]
+fn tick(n: usize) {
+    #[cfg(test)]
+    STEPS.with(|s| s.set(s.get() + n));
+    let _ = n;
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
@@ -59,7 +76,12 @@ impl Ident {
         let channels = usize::from(b[4]);
         let sample_rate = u32::from_le_bytes(b[5..9].try_into().ok()?);
         let (b0, b1) = (b[21] & 15, b[21] >> 4);
-        let ok = (1..=MAX_CHANNELS).contains(&channels) && sample_rate > 0 && (6..=13).contains(&b0) && (6..=13).contains(&b1) && b0 <= b1 && b[22] & 1 == 1;
+        let ok = (1..=MAX_CHANNELS).contains(&channels)
+            && (1..=MAX_RATE).contains(&sample_rate)
+            && (6..=13).contains(&b0)
+            && (6..=13).contains(&b1)
+            && b0 <= b1
+            && b[22] & 1 == 1;
         ok.then_some(Ident { channels, sample_rate, blocksize: [1 << b0, 1 << b1] })
     }
 }
@@ -90,8 +112,14 @@ pub struct Setup {
     residues: Vec<Residue>,
     mappings: Vec<Mapping>,
     modes: Vec<Mode>,
+    max_dims: usize,
     bytes: usize,
 }
+
+/// Memoria de un suelo, un residuo y un mapeo (sin los pasos de acoplamiento) como mucho.
+const FLOOR_BYTES: usize = 1024;
+const RESIDUE_BYTES: usize = 1024;
+const MAPPING_BYTES: usize = 256;
 
 impl Setup {
     pub fn parse(ident: &Ident, p: &[u8]) -> Result<Setup, Error> {
@@ -116,19 +144,32 @@ impl Setup {
                 return Err(Error::InvalidSetup);
             }
         }
-        let floors = (0..r.read(6) + 1).map(|_| Floor::parse(&mut r, &books)).collect::<Result<Vec<_>, _>>()?;
-        let residues = (0..r.read(6) + 1).map(|_| Residue::parse(&mut r, &books)).collect::<Result<Vec<_>, _>>()?;
+        // Suelos (65 puntos como mucho) y residuos (64 clases): poco y acotado, pero se descuenta
+        // antes de crearlos, como lo demas.
+        let mut floors = Vec::new();
+        for _ in 0..r.read(6) + 1 {
+            take(&mut budget, FLOOR_BYTES)?;
+            floors.push(Floor::parse(&mut r, &books)?);
+        }
+        let mut residues = Vec::new();
+        for _ in 0..r.read(6) + 1 {
+            take(&mut budget, RESIDUE_BYTES)?;
+            residues.push(Residue::parse(&mut r, &books)?);
+        }
         let ch = ident.channels;
         let mut mappings = Vec::new();
         for _ in 0..r.read(6) + 1 {
             if r.read(16) != 0 {
                 return Err(Error::InvalidSetup);
             }
+            take(&mut budget, MAPPING_BYTES)?;
             let submaps = if r.bit() { r.read(4) as usize + 1 } else { 1 };
             let mut coupling = Vec::new();
             if r.bit() {
                 let bits = ilog(ch as u32 - 1);
-                for _ in 0..r.read(8) + 1 {
+                let steps = r.read(8) as usize + 1;
+                take(&mut budget, steps * std::mem::size_of::<(usize, usize)>())?;
+                for _ in 0..steps {
                     let (m, a) = (r.read(bits) as usize, r.read(bits) as usize);
                     if m == a || m >= ch || a >= ch {
                         return Err(Error::InvalidSetup);
@@ -156,6 +197,7 @@ impl Setup {
         }
         let mut modes = Vec::new();
         for _ in 0..r.read(6) + 1 {
+            take(&mut budget, std::mem::size_of::<Mode>())?;
             let long = r.bit();
             let (window, transform, mapping) = (r.read(16), r.read(16), r.read(8) as usize);
             if window != 0 || transform != 0 || mapping >= mappings.len() {
@@ -166,12 +208,13 @@ impl Setup {
         if !r.bit() || r.eop() {
             return Err(Error::InvalidSetup);
         }
-        // Suelos (65 puntos como mucho), residuos (64 clases), mapeos y modos: poco y acotado.
-        let bytes = max - budget + floors.len() * 1024 + residues.len() * 1024 + mappings.len() * 256 + modes.len() * 16;
-        Ok(Setup { books, floors, residues, mappings, modes, bytes })
+        // El vector mas largo de los libros con valores, que el decodificador reserva una vez.
+        let max_dims = books.iter().filter(|b| b.has_values()).map(|b| b.dims).max().unwrap_or(0);
+        take(&mut budget, max_dims * 4)?;
+        Ok(Setup { books, floors, residues, mappings, modes, max_dims, bytes: max - budget })
     }
 
-    /// Memoria que ocupa.
+    /// Memoria que ocupa: todo lo que se ha descontado del presupuesto.
     pub fn bytes(&self) -> usize {
         self.bytes
     }
@@ -190,6 +233,8 @@ pub struct Decoder {
     cur: Vec<Vec<f32>>,
     out: Vec<Vec<f32>>,
     scratch: Vec<f32>,
+    /// El vector de un libro (contado en la configuracion).
+    tmp: Vec<f32>,
     work: usize,
 }
 
@@ -219,6 +264,7 @@ impl Decoder {
             cur: vec![vec![0.0; ident.blocksize[1]]; ch],
             out: vec![vec![0.0; ident.blocksize[1] / 2]; ch],
             scratch: Vec::new(),
+            tmp: vec![0.0; setup.max_dims],
             work: 0,
             ident,
             setup,
@@ -276,7 +322,7 @@ impl Decoder {
         let mut floors = Vec::with_capacity(ch);
         for c in 0..ch {
             let f = map.submaps[map.mux[c] as usize].0;
-            floors.push(s.floors[f].decode(&mut r, &s.books)?);
+            floors.push(s.floors[f].decode(&mut r, &s.books, &mut self.work)?);
         }
         let mut used: Vec<bool> = floors.iter().map(|f| !matches!(f, Decoded::Unused)).collect();
         for &(m, a) in &map.coupling {
@@ -305,9 +351,9 @@ impl Decoder {
                 rest = tail;
                 base = c + 1;
             }
-            s.residues[res].decode(&mut r, &s.books, &mut vs, &skip, &mut self.scratch, &mut self.work)?;
+            s.residues[res].decode(&mut r, &s.books, &mut vs, &skip, &mut self.scratch, &mut self.tmp, &mut self.work)?;
         }
-        decouple(&map.coupling, &mut self.cur, half);
+        self.work += decouple(&map.coupling, &mut self.cur, half, &used);
         // Suelo por residuo, transformada y ventana.
         let mut curve = vec![0.0f32; half];
         let mdct = &self.mdct[usize::from(long)];
@@ -328,6 +374,7 @@ impl Decoder {
             } else {
                 v[..half].fill(0.0);
             }
+            tick(n);
             mdct.inverse(v, n, &mut self.scratch);
             v[..left_start].fill(0.0);
             for (x, w) in v[left_start..left_start + left].iter_mut().zip(rise_l.iter()) {
@@ -361,9 +408,17 @@ impl Decoder {
 
 /// Deshace el acoplamiento de los `half` primeros valores (seccion 4.3.5). Como Chrome, del primer
 /// paso al ultimo: la norma dice del ultimo al primero, y solo cambia algo si dos pasos comparten
-/// canal (libvorbis no lo hace).
-fn decouple(coupling: &[(usize, usize)], cur: &mut [Vec<f32>], half: usize) {
+/// canal (libvorbis no lo hace). Los pasos con los dos canales sin usar (a cero) se saltan: darian
+/// cero. Da el trabajo: un paso es como un canal del bloque.
+fn decouple(coupling: &[(usize, usize)], cur: &mut [Vec<f32>], half: usize, used: &[bool]) -> usize {
+    let mut work = 0;
     for &(m, a) in coupling {
+        work += 1;
+        if !used[m] && !used[a] {
+            continue;
+        }
+        work += half;
+        tick(half);
         for j in 0..half {
             let (mv, av) = (cur[m][j], cur[a][j]);
             let (nm, na) = if mv > 0.0 {
@@ -377,6 +432,7 @@ fn decouple(coupling: &[(usize, usize)], cur: &mut [Vec<f32>], half: usize) {
             cur[a][j] = na;
         }
     }
+    work
 }
 
 #[cfg(test)]

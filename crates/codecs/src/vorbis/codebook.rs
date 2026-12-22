@@ -9,11 +9,12 @@ const FAST: u32 = 10;
 
 pub(super) struct Codebook {
     pub(super) dims: usize,
+    pub(super) entries: usize,
     /// Por indice `peek & (2^FAST - 1)`: `entrada << 6 | longitud`, o `u32::MAX` si la palabra
     /// es mas larga (o no existe).
     fast: Vec<u32>,
-    /// Palabras de mas de `FAST` bits: (palabra con el primer bit en el bit 0, longitud, entrada),
-    /// por longitud.
+    /// Palabras de mas de `FAST` bits: (palabra alineada a la izquierda con el primer bit en el
+    /// bit 31, longitud, entrada), en orden creciente de palabra: se buscan por biseccion.
     long: Vec<(u32, u8, u32)>,
     /// Un libro de una sola entrada usada: siempre da esa y consume un bit (seccion 3.2.1).
     single: Option<u32>,
@@ -123,7 +124,7 @@ impl Codebook {
         if r.eop() {
             return Err(Error::InvalidSetup);
         }
-        let mut book = Codebook { dims, fast: Vec::new(), long: Vec::new(), single: None, lookup };
+        let mut book = Codebook { dims, entries, fast: Vec::new(), long: Vec::new(), single: None, lookup };
         book.build(&lengths, budget)?;
         Ok(book)
     }
@@ -131,29 +132,41 @@ impl Codebook {
     /// Asigna las palabras (seccion 3.2.1): cada entrada toma la palabra libre mas baja de su
     /// longitud. Como Chrome, el arbol tiene que quedar completo, salvo un libro de una sola
     /// entrada usada, que tiene que ser de longitud 1 (la norma admite arboles incompletos).
+    /// Dos pasadas por las longitudes (contar y asignar): no se reserva nada por entrada antes de
+    /// descontarlo.
     fn build(&mut self, lengths: &[u8], budget: &mut usize) -> Result<(), Error> {
-        let used: Vec<(usize, u8)> = lengths.iter().enumerate().filter(|(_, l)| **l > 0).map(|(i, &l)| (i, l)).collect();
-        match used.len() {
+        let used = || lengths.iter().enumerate().filter(|(_, l)| **l > 0).map(|(i, &l)| (i, l));
+        let (mut count, mut kraft, mut max_len, mut first) = (0usize, 0u64, 0u32, (0usize, 0u8));
+        for (i, l) in used() {
+            if count == 0 {
+                first = (i, l);
+            }
+            count += 1;
+            kraft += 1u64 << (32 - u32::from(l));
+            max_len = max_len.max(u32::from(l));
+        }
+        match count {
             0 => return Ok(()),
             // Una sola entrada: como Chrome, solo con longitud 1 (la norma admite cualquiera).
-            1 if used[0].1 == 1 => {
-                self.single = Some(used[0].0 as u32);
+            1 if first.1 == 1 => {
+                self.single = Some(first.0 as u32);
                 return Ok(());
             }
             1 => return Err(Error::InvalidSetup),
             _ => {}
         }
         // Como Chrome, el arbol tiene que estar completo (la norma admite que sobren palabras).
-        if used.iter().map(|u| 1u64 << (32 - u32::from(u.1))).sum::<u64>() != 1 << 32 {
+        if kraft != 1 << 32 {
             return Err(Error::InvalidSetup);
         }
-        let max_len = used.iter().map(|u| u32::from(u.1)).max().unwrap_or(0);
         let fast_bits = max_len.min(FAST);
-        take(budget, (4usize << fast_bits) + used.len() * 12)?;
+        let long = used().filter(|u| u32::from(u.1) > fast_bits).count();
+        take(budget, (4usize << fast_bits) + long * 12)?;
         self.fast = vec![u32::MAX; 1 << fast_bits];
+        self.long = Vec::with_capacity(long);
         // Siguiente palabra libre de cada longitud, alineada al bit 31 (0: ninguna).
         let mut available = [0u32; 33];
-        for (n, &(entry, len)) in used.iter().enumerate() {
+        for (n, (entry, len)) in used().enumerate() {
             let len = u32::from(len);
             let code = if n == 0 {
                 for (i, a) in available.iter_mut().enumerate().take(len as usize + 1).skip(1) {
@@ -181,10 +194,10 @@ impl Codebook {
                     self.fast[(rev | (j << len)) as usize] = (entry as u32) << 6 | len;
                 }
             } else {
-                self.long.push((rev, len as u8, entry as u32));
+                self.long.push((code, len as u8, entry as u32));
             }
         }
-        self.long.sort_by_key(|l| l.1);
+        self.long.sort_unstable_by_key(|l| l.0);
         Ok(())
     }
 
@@ -192,6 +205,7 @@ impl Codebook {
     /// como fin de paquete).
     #[inline]
     pub(super) fn decode(&self, r: &mut Bits) -> Option<usize> {
+        super::tick(1);
         if let Some(e) = self.single {
             r.read(1);
             return (!r.eop()).then_some(e as usize);
@@ -212,12 +226,23 @@ impl Codebook {
             r.skip(len);
             return Some((f >> 6) as usize);
         }
-        for &(code, len, entry) in &self.long {
-            let mask = if len == 32 { u32::MAX } else { (1u32 << len) - 1 };
-            if (peek as u32) & mask == code {
-                if len as usize > left {
-                    break;
-                }
+        // La palabra es la mayor de la lista que no pasa de los bits siguientes leidos de izquierda
+        // a derecha, si es prefijo de ellos (con el arbol completo siempre lo es).
+        let p = (peek as u32).reverse_bits();
+        let (mut lo, mut hi) = (0, self.long.len());
+        while hi - lo > 1 {
+            super::tick(1);
+            let mid = lo + (hi - lo) / 2;
+            if self.long[mid].0 <= p {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        if let Some(&(code, len, entry)) = self.long.get(lo) {
+            let len = u32::from(len);
+            let prefix = if len == 32 { p == code } else { (p ^ code) >> (32 - len) == 0 };
+            if prefix && len as usize <= left {
                 r.skip(len as usize);
                 return Some(entry as usize);
             }
@@ -238,6 +263,7 @@ impl Codebook {
             out.fill(0.0);
             return;
         };
+        super::tick(out.len());
         let mut last = 0.0f32;
         let mut divisor = 1u64;
         for (i, o) in out.iter_mut().enumerate() {

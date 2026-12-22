@@ -53,11 +53,24 @@ impl Residue {
         if r.eop() || classbook >= books.len() {
             return Err(Error::InvalidSetup);
         }
+        // Como libvorbis: cada palabra del libro de clases tiene que caber en sus entradas
+        // (`classifications^dims <= entries`); asi una palabra no da mas de 24 clases que leer.
+        if classifications > 1 {
+            let mut acc = 1usize;
+            for _ in 0..books[classbook].dims {
+                acc = acc.saturating_mul(classifications);
+                if acc > books[classbook].entries {
+                    return Err(Error::InvalidSetup);
+                }
+            }
+        }
         Ok(Residue { kind, begin, end, partition_size, classifications, classbook, books: list })
     }
 
     /// Decodifica los vectores de residuo de `vs` (`n/2` valores cada uno, a cero), los de
-    /// `skip[i]` no se leen. El fin de paquete deja lo leido hasta ahi (seccion 8.6.2).
+    /// `skip[i]` no se leen. El fin de paquete deja lo leido hasta ahi (seccion 8.6.2). `tmp`
+    /// tiene sitio para el vector mas largo de los libros.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn decode(
         &self,
         r: &mut Bits,
@@ -65,6 +78,7 @@ impl Residue {
         vs: &mut [&mut [f32]],
         skip: &[bool],
         scratch: &mut Vec<f32>,
+        tmp: &mut [f32],
         work: &mut usize,
     ) -> Result<(), Error> {
         let half = vs.first().map_or(0, |v| v.len());
@@ -76,16 +90,26 @@ impl Residue {
             scratch.clear();
             scratch.resize(half * ch, 0.0);
             *work += scratch.len() / RESIDUE_VALUES_PER_UNIT;
-            self.decode_one(r, books, &mut [&mut scratch[..]], &[false], 1, work)?;
+            self.decode_one(r, books, &mut [&mut scratch[..]], &[false], 1, tmp, work)?;
             for (i, x) in scratch.iter().enumerate() {
                 vs[i % ch][i / ch] = *x;
             }
             return Ok(());
         }
-        self.decode_one(r, books, vs, skip, self.kind, work)
+        self.decode_one(r, books, vs, skip, self.kind, tmp, work)
     }
 
-    fn decode_one(&self, r: &mut Bits, books: &[Codebook], vs: &mut [&mut [f32]], skip: &[bool], format: u16, work: &mut usize) -> Result<(), Error> {
+    #[allow(clippy::too_many_arguments)]
+    fn decode_one(
+        &self,
+        r: &mut Bits,
+        books: &[Codebook],
+        vs: &mut [&mut [f32]],
+        skip: &[bool],
+        format: u16,
+        tmp: &mut [f32],
+        work: &mut usize,
+    ) -> Result<(), Error> {
         let size = vs.first().map_or(0, |v| v.len());
         let begin = self.begin.min(size);
         let end = self.end.min(size);
@@ -100,7 +124,6 @@ impl Residue {
         let per_word = cb.dims;
         let ch = vs.len();
         let mut classes = vec![0u8; ch * parts];
-        let mut tmp = vec![0.0f32; books.iter().map(|b| if b.has_values() { b.dims } else { 0 }).max().unwrap_or(0)];
         for pass in 0..8 {
             let mut p = 0;
             while p < parts {
@@ -110,7 +133,13 @@ impl Residue {
                             continue;
                         }
                         let Some(mut word) = cb.decode(r) else { return Ok(()) };
-                        for i in (0..per_word).rev() {
+                        *work += 1;
+                        // Las cifras de la palabra, de la ultima a la primera; las que quedan a
+                        // cero ya lo estan (con una sola clasificacion, todas).
+                        let mut i = per_word;
+                        while word != 0 && i > 0 && self.classifications > 1 {
+                            super::tick(1);
+                            i -= 1;
                             if p + i < parts {
                                 classes[j * parts + p + i] = (word % self.classifications) as u8;
                             }
@@ -134,8 +163,8 @@ impl Residue {
                         let at = begin + p * self.partition_size;
                         let v = &mut vs[j][at..at + self.partition_size];
                         let t = &mut tmp[..book.dims];
-                        // Cada pasada suma la particion entera (como mucho).
-                        *work += self.partition_size / RESIDUE_VALUES_PER_UNIT + 1;
+                        // Cada pasada suma la particion entera (como mucho), con una palabra por vector.
+                        *work += self.partition_size / RESIDUE_VALUES_PER_UNIT + 1 + self.partition_size / book.dims;
                         if !partition(r, book, v, t, format) {
                             return Ok(());
                         }

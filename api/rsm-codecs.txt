@@ -178,6 +178,7 @@ vorbis: Ident.sample_rate: u32
 vorbis: const MAX_BLOCK: usize
 vorbis: const MAX_CHANNELS: usize
 vorbis: const MAX_PACKET_SAMPLES: usize
+vorbis: const MAX_RATE: u32
 vorbis: const MAX_SETUP_BYTES: usize
 vorbis: enum Error
 vorbis: fn is_comment(p: &[u8]) -> bool

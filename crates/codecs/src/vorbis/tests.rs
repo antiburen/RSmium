@@ -337,10 +337,25 @@ fn broken_headers_and_packets_never_panic() {
 #[test]
 fn coupling_runs_from_the_first_step_like_chrome() {
     let mut cur = vec![vec![3.0f32, -2.0], vec![1.0, 5.0]];
-    decouple(&[(0, 1), (1, 0)], &mut cur, 2);
+    decouple(&[(0, 1), (1, 0)], &mut cur, 2, &[true, true]);
     // (0, 1): [3, -2] y [2, 3]; luego (1, 0): [-1, 3] y [2, 1]. Del ultimo al primero, como dice
     // la norma, saldria [-2, ...] y [1, ...].
     assert_eq!(cur, [vec![-1.0, 3.0], vec![2.0, 1.0]]);
+}
+
+#[test]
+fn coupling_counts_its_steps_and_skips_unused_channels() {
+    let steps = [(0, 1); 256];
+    let mut cur = vec![vec![1.0f32; 4], vec![2.0; 4]];
+    let before = STEPS.with(|s| s.get());
+    assert_eq!(decouple(&steps, &mut cur, 4, &[true, true]), 256 * 5);
+    assert_eq!(STEPS.with(|s| s.get()) - before, 256 * 4);
+    // Sin usar (a cero), no se toca nada y solo cuenta cada paso.
+    let mut zero = vec![vec![0.0f32; 4]; 2];
+    let before = STEPS.with(|s| s.get());
+    assert_eq!(decouple(&steps, &mut zero, 4, &[false, false]), 256);
+    assert_eq!(STEPS.with(|s| s.get()), before);
+    assert_eq!(zero, vec![vec![0.0f32; 4]; 2]);
 }
 
 #[test]
@@ -380,4 +395,263 @@ fn partitions_take_whole_vectors_like_chrome() {
     assert!(partition(&mut r, &book, &mut v, &mut tmp, 0));
     assert_eq!(v, [1.0, 3.0, 2.0, 0.0, 0.0]);
     assert_eq!(r.left(), 6);
+}
+
+fn hex(s: &str) -> Vec<u8> {
+    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
+}
+
+/// Cabecera de identificacion de un canal con bloques de 64.
+fn mono_ident() -> Vec<u8> {
+    let mut id = b"\x01vorbis\0\0\0\0\x01".to_vec();
+    id.extend(44_100u32.to_le_bytes());
+    id.extend([0; 12]);
+    id.extend([0x66, 1]);
+    id
+}
+
+/// Configuracion con un libro de `2^len` palabras de `len` bits (todas largas) que usa un suelo 1
+/// de ocho puntos, y paquetes que leen siempre la ultima palabra.
+fn long_codeword_stream(len: u32, packets: usize) -> (Vec<u8>, Vec<u8>, Vec<Vec<u8>>) {
+    let mut w = W::default();
+    for &b in b"\x05vorbis" {
+        w.put(u64::from(b), 8);
+    }
+    w.put(0, 8);
+    w.put(0x56_4342, 24);
+    w.put(1, 16);
+    w.put(1 << len, 24);
+    w.put(1, 1);
+    w.put(u64::from(len - 1), 5);
+    w.put(1 << len, len + 1);
+    w.put(0, 4);
+    w.put(0, 6);
+    w.put(0, 16);
+    // Suelo 1: una particion de la clase 0, de 8 puntos con el libro 0.
+    w.put(0, 6);
+    w.put(1, 16);
+    w.put(1, 5);
+    w.put(0, 4);
+    w.put(7, 3);
+    w.put(0, 2);
+    w.put(1, 8);
+    w.put(0, 2);
+    w.put(6, 4);
+    for x in 2..10 {
+        w.put(x, 6);
+    }
+    // Residuo vacio, un mapeo y un modo corto.
+    w.put(0, 6);
+    w.put(0, 16);
+    w.put(0, 24);
+    w.put(0, 24);
+    w.put(0, 24);
+    w.put(0, 6);
+    w.put(0, 8);
+    w.put(0, 4);
+    w.put(0, 6);
+    w.put(0, 16);
+    w.put(0, 4);
+    w.put(0, 24);
+    w.put(0, 6);
+    w.put(0, 33);
+    w.put(0, 8);
+    w.put(1, 1);
+    let packet = {
+        let mut p = W::default();
+        p.put(0, 1);
+        p.put(1, 1);
+        p.put(100, 8);
+        p.put(100, 8);
+        for _ in 0..8 {
+            p.put(u64::MAX, len);
+        }
+        p.out
+    };
+    (mono_ident(), w.out, vec![packet; packets])
+}
+
+/// Decodifica los paquetes comprobando que los pasos internos de cada uno no pasan de 8 por
+/// unidad de trabajo contada. Da las muestras.
+fn decode_within_work(ident: &[u8], setup: &[u8], packets: &[Vec<u8>]) -> Result<usize, Error> {
+    let id = Ident::parse(ident).ok_or(Error::InvalidHeader)?;
+    let mut d = Decoder::new(id, Setup::parse(&id, setup)?);
+    let mut total = 0;
+    for p in packets {
+        let before = STEPS.with(|s| s.get());
+        let n = d.decode(p).unwrap_or(0);
+        let steps = STEPS.with(|s| s.get()) - before;
+        // Medido: como mucho unos 4 pasos por unidad.
+        assert!(steps <= 8 * d.work(), "{steps} pasos con {} de trabajo", d.work());
+        total += n;
+    }
+    Ok(total)
+}
+
+#[test]
+fn long_codewords_are_found_by_bisection() {
+    // Con 2^14 palabras largas, recorrer la lista cuesta miles de pasos por palabra.
+    let (id, setup, packets) = long_codeword_stream(14, 50);
+    assert_eq!(decode_within_work(&id, &setup, &packets), Ok(49 * 32));
+    // Cada palabra del suelo cuenta: el paquete, el bloque y las 8 palabras como poco.
+    let ident = Ident::parse(&id).unwrap();
+    let mut d = Decoder::new(ident, Setup::parse(&ident, &setup).unwrap());
+    d.decode(&packets[0]).unwrap();
+    assert!(d.work() >= packets[0].len() + 32 + 8, "{}", d.work());
+    // Y cada palabra se encuentra: la ultima de 14 unos y otras al azar de un libro mas corto.
+    let (_, setup, _) = long_codeword_stream(12, 0);
+    let ident = Ident::parse(&id).unwrap();
+    let s = Setup::parse(&ident, &setup).unwrap();
+    let mut r = Rng(5);
+    for _ in 0..2000 {
+        let e = r.below(1 << 12) as u64;
+        let mut w = W::default();
+        // La palabra de la entrada `e` es `e` en binario, del bit alto al bajo.
+        w.put(u64::from((e as u32).reverse_bits() >> 20), 12);
+        w.put(0, 40);
+        assert_eq!(s.books[0].decode(&mut Bits::new(&w.out)), Some(e as usize));
+    }
+}
+
+#[test]
+fn class_words_take_only_their_digits() {
+    // De la revision: libro de clases de 65 535 dimensiones con una sola clasificacion.
+    let id = hex("01766f72626973000000000244ac00000000000000000000000000006601");
+    let setup =
+        hex("05766f7262697301424356ffff0200000000424356ffff0200000010000000000000000000000000040000100800000000f8ffffff000000002200000000000000000000000040");
+    let packet = hex("9291252303");
+    let ident = Ident::parse(&id).unwrap();
+    assert!(Setup::parse(&ident, &setup).is_ok());
+    assert!(decode_within_work(&id, &setup, &vec![packet; 20]).is_ok());
+    // Con mas de una clasificacion, `classifications^dims` tiene que caber en las entradas del
+    // libro de clases (4): con 2 clasificaciones, 2 dimensiones si y 3 no.
+    let id = mono_ident();
+    let ident = Ident::parse(&id).unwrap();
+    assert!(Setup::parse(&ident, &class_setup(2, 2)).is_ok());
+    assert_eq!(Setup::parse(&ident, &class_setup(3, 2)).err(), Some(Error::InvalidSetup));
+    assert!(Setup::parse(&ident, &class_setup(40, 1)).is_ok());
+}
+
+/// Configuracion con un libro de 4 entradas de `dims` dimensiones como libro de clases de un
+/// residuo con `classes` clasificaciones (sin libros por pasada) y un suelo 1 sin particiones.
+fn class_setup(dims: u64, classes: u64) -> Vec<u8> {
+    class_setup_with(dims, classes, 1)
+}
+
+/// Como [`class_setup`], con `floors` suelos iguales.
+fn class_setup_with(dims: u64, classes: u64, floors: u64) -> Vec<u8> {
+    let mut w = W::default();
+    for &b in b"\x05vorbis" {
+        w.put(u64::from(b), 8);
+    }
+    w.put(0, 8);
+    w.put(0x56_4342, 24);
+    w.put(dims, 16);
+    w.put(4, 24);
+    w.put(0, 2);
+    for _ in 0..4 {
+        w.put(1, 5);
+    }
+    w.put(0, 4);
+    w.put(0, 6);
+    w.put(0, 16);
+    w.put(floors - 1, 6);
+    for _ in 0..floors {
+        w.put(1, 16);
+        w.put(0, 5);
+        w.put(0, 2);
+        w.put(6, 4);
+    }
+    w.put(0, 6);
+    w.put(0, 16);
+    w.put(0, 24);
+    w.put(32, 24);
+    w.put(0, 24);
+    w.put(classes - 1, 6);
+    w.put(0, 8);
+    for _ in 0..classes {
+        w.put(0, 4);
+    }
+    w.put(0, 6);
+    w.put(0, 16);
+    w.put(0, 4);
+    w.put(0, 24);
+    w.put(0, 6);
+    w.put(0, 33);
+    w.put(0, 8);
+    w.put(1, 1);
+    w.out
+}
+
+#[test]
+fn synthetic_and_broken_streams_stay_within_their_work() {
+    for (k, (_, o)) in CASES.iter().enumerate() {
+        for s_ in 0..6u64 {
+            let s = stream(&mut seed(k, s_), *o, 16);
+            decode_within_work(&s.headers[0], &s.headers[2], &s.packets).unwrap();
+            let mut r = Rng(s_ + 99);
+            for _ in 0..10 {
+                let mut setup = s.headers[2].clone();
+                let i = r.below(setup.len() as u32) as usize;
+                setup[i] ^= 1 << r.below(8);
+                let packets: Vec<Vec<u8>> = s
+                    .packets
+                    .iter()
+                    .map(|p| {
+                        let mut p = p.clone();
+                        if !p.is_empty() {
+                            let i = r.below(p.len() as u32) as usize;
+                            p[i] ^= 1 << r.below(8);
+                        }
+                        p
+                    })
+                    .collect();
+                let _ = decode_within_work(&s.headers[0], &setup, &packets);
+            }
+        }
+    }
+}
+
+#[test]
+fn setups_beyond_the_budget_are_too_large() {
+    let s = stream(&mut seed(6, 3), CASES[6].1, 2);
+    let id = Ident::parse(&s.headers[0]).unwrap();
+    let full = Setup::parse(&id, &s.headers[2]).unwrap();
+    // Cuenta los suelos, residuos y mapeos que crea, no solo los libros.
+    let parts = full.floors.len() * FLOOR_BYTES + full.residues.len() * RESIDUE_BYTES + full.mappings.len() * MAPPING_BYTES;
+    assert!(full.bytes() > parts, "{} {parts}", full.bytes());
+    // Todo lo que ocupa se ha descontado: con eso justo cabe y con un byte menos no.
+    assert_eq!(Setup::parse_within(&id, &s.headers[2], full.bytes()).map(|x| x.bytes()), Ok(full.bytes()));
+    assert_eq!(Setup::parse_within(&id, &s.headers[2], full.bytes() - 1).err(), Some(Error::TooLarge));
+    assert_eq!(Setup::parse_within(&id, &s.headers[2], 100).err(), Some(Error::TooLarge));
+    // Cada suelo cuenta lo suyo.
+    let ident = Ident::parse(&mono_ident()).unwrap();
+    let bytes = |floors| Setup::parse(&ident, &class_setup_with(1, 1, floors)).unwrap().bytes();
+    assert_eq!(bytes(3) - bytes(1), 2 * FLOOR_BYTES);
+}
+
+#[test]
+fn ident_checks_block_sizes_and_rate() {
+    let id = mono_ident();
+    assert!(Ident::parse(&id).is_some());
+    let with = |at: usize, v: u8| {
+        let mut x = id.clone();
+        x[at] = v;
+        Ident::parse(&x)
+    };
+    // Bloque corto mayor que el largo, fuera de 64..8192, o sin el bit final.
+    assert!(with(28, 0x67).is_none());
+    assert!(with(28, 0x76).is_some());
+    assert!(with(28, 0x55).is_none());
+    assert!(with(28, 0xEE).is_none());
+    assert!(with(29, 0).is_none());
+    // Frecuencia: de 1 a 655 350 Hz.
+    let rate = |r: u32| {
+        let mut x = id.clone();
+        x[12..16].copy_from_slice(&r.to_le_bytes());
+        Ident::parse(&x).map(|i| i.sample_rate)
+    };
+    assert_eq!(rate(MAX_RATE), Some(MAX_RATE));
+    assert_eq!(rate(MAX_RATE + 1), None);
+    assert_eq!(rate(0), None);
 }

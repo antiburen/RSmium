@@ -92,7 +92,8 @@
   archivos hechos a mano) y contra Media Foundation. Diferencia con Chrome: una trama con otros bits
   por muestra que `STREAMINFO` se salta (Chrome la decodifica).
 - `decodeAudioData` de Vorbis (`rsm-codecs::vorbis`, especificacion de Xiph): en Ogg y en
-  WebM/Matroska (`A_VORBIS`, cabeceras con el encaje de Xiph en `CodecPrivate`), hasta 8 canales,
+  WebM/Matroska (`A_VORBIS`, cabeceras con el encaje de Xiph en `CodecPrivate`), hasta 8 canales
+  y 655 350 Hz (como FLAC),
   a la frecuencia y con los canales de la cabecera (no los de la pista), en el orden de Chrome (el de
   Opus). Como Chrome: en Ogg, si la primera posicion de granulo es menor que lo decodificado hasta
   ella se quita del principio la diferencia (una mayor no cambia nada), y la ultima quita del final
@@ -103,8 +104,9 @@
   la sintaxis. Donde Chrome se aparta de la norma, se hace como Chrome: los libros de codigos tienen
   que formar un arbol completo (una sola entrada usada, solo de longitud 1); el desacoplamiento va
   del primer paso al ultimo; y en los residuos solo se leen vectores enteros (si la particion no es
-  multiplo de las dimensiones del libro, lo que sobra queda a cero). Diferencias con Chrome: un
-  paquete vacio se salta (Chrome acaba la decodificacion en el segundo); el suelo 0 con curvas casi
+  multiplo de las dimensiones del libro, lo que sobra queda a cero). Diferencias con Chrome: como libvorbis, un
+  residuo cuyo libro de clases no cabe (`clasificaciones^dimensiones` mayor que sus entradas) hace
+  la configuracion no valida (no se ha medido que hace Chrome); un paquete vacio se salta (Chrome acaba la decodificacion en el segundo); el suelo 0 con curvas casi
   singulares (valores de mas de 1e7, que ningun codificador da) difiere hasta un 1 % relativo; con
   un desbordamiento los dos dan valores no finitos; y en WebM Chrome rechaza algunas
   configuraciones validas que aqui se decodifican (las de libvorbis las acepta). Con dos de los
@@ -143,9 +145,10 @@
   estereo, 6 ms de ocho flujos acoplados; en MP3, dos unidades por muestra y canal, y 64 KiB por
   cada busqueda de trama tras basura; en FLAC, `1 + orden / 16` por muestra de cada subtrama
   empezada, salga bien o no (un LPC de orden 32 cuesta unas cuatro veces una literal), y los bytes
-  recorridos al buscar la siguiente; en Vorbis, una por muestra de cada canal del bloque, una por
-  cada cuatro valores de residuo de cada particion leida, dos por linea y una por cada ocho
-  coeficientes en el suelo 0, y una por cada 16 bytes de configuracion al crearla) y remuestrea por pasos de 2^20 muestras de entrada
+  recorridos al buscar la siguiente; en Vorbis, una por muestra de cada canal del bloque y por paso
+  de acoplamiento con canales en uso, una por palabra de codigo leida (las largas se buscan por
+  biseccion), una por cada cuatro valores de residuo de cada particion leida, dos por linea y una
+  por cada ocho coeficientes en el suelo 0, y una por cada 16 bytes de configuracion al crearla) y remuestrea por pasos de 2^20 muestras de entrada
   (con el nucleo en tabla), cada uno en su tarea. Lo decodificado crece (doblando, o lo justo si no
   cabe) solo dentro de la memoria propia de la pagina, con el estado de los decodificadores. Pendiente: calcular fuera del
   hilo de la pagina (con el anillo del mezclador).
