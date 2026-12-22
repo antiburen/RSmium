@@ -12,6 +12,9 @@ pub const GENERIC_READ: u32 = 0x8000_0000;
 pub const GENERIC_WRITE: u32 = 0x4000_0000;
 pub const GENERIC_ALL: u32 = 0x1000_0000;
 pub const SYNCHRONIZE: u32 = 0x0010_0000;
+pub const READ_CONTROL: u32 = 0x0002_0000;
+pub const WRITE_DAC: u32 = 0x0004_0000;
+pub const WRITE_OWNER: u32 = 0x0008_0000;
 pub const OPEN_EXISTING: u32 = 3;
 pub const FILE_FLAG_OVERLAPPED: u32 = 0x4000_0000;
 pub const FILE_FLAG_FIRST_PIPE_INSTANCE: u32 = 0x0008_0000;
@@ -107,6 +110,7 @@ pub const DISABLE_MAX_PRIVILEGE: u32 = 0x1;
 pub const WinWorldSid: i32 = 1;
 pub const WinRestrictedCodeSid: i32 = 18;
 pub const WinLocalSystemSid: i32 = 22;
+pub const WinCreatorOwnerRightsSid: i32 = 71;
 pub const WinBuiltinUsersSid: i32 = 27;
 pub const SECURITY_MAX_SID_SIZE: usize = 68;
 pub const ACL_REVISION: u32 = 2;
@@ -521,6 +525,7 @@ unsafe extern "system" {
     pub fn AddMandatoryAce(acl: *mut ACL, revision: u32, flags: u32, policy: u32, sid: PSID) -> BOOL;
     pub fn InitializeSecurityDescriptor(sd: *mut c_void, revision: u32) -> BOOL;
     pub fn SetSecurityDescriptorDacl(sd: *mut c_void, present: BOOL, dacl: *const ACL, defaulted: BOOL) -> BOOL;
+    pub fn SetSecurityDescriptorOwner(sd: *mut c_void, owner: PSID, defaulted: BOOL) -> BOOL;
     pub fn SetSecurityDescriptorSacl(sd: *mut c_void, present: BOOL, sacl: *const ACL, defaulted: BOOL) -> BOOL;
     pub fn RegGetValueW(key: isize, subkey: *const u16, value: *const u16, flags: u32, kind: *mut u32, data: *mut c_void, len: *mut u32) -> i32;
 }

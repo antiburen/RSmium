@@ -218,7 +218,8 @@ pub fn ejecutar_capturando(mut c: Command) -> (bool, String) {
 /// Paquetes con pruebas de integracion que lanzan procesos (renderers, procesos de medios, ejecutables).
 /// Se detectan leyendo `tests/`, sin listas a mano.
 pub fn paquetes_con_procesos(raiz: &Path, g: &Grafo) -> BTreeSet<String> {
-    const MARCAS: &[&str] = &["CARGO_BIN_EXE_", "sandbox::launch", "Command::new", ".spawn("];
+    // Sin `.spawn(`: es tambien la de los hilos, y un proceso siempre pasa por `Command::new`.
+    const MARCAS: &[&str] = &["CARGO_BIN_EXE_", "sandbox::launch", "Command::new"];
     let mut out = BTreeSet::new();
     for c in g.crates.values() {
         let mut pendientes = vec![raiz.join(&c.dir).join("tests")];

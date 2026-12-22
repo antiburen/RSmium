@@ -431,7 +431,7 @@ struct Counters {
 pub(crate) struct RendererHost {
     key: SiteKey,
     process: Arc<SandboxedProcess>,
-    chan: Arc<AsyncChannel>,
+    pub(crate) chan: Arc<AsyncChannel>,
     counters: Arc<Counters>,
     hello: bool,
     pub(crate) pages: Vec<PageId>,
@@ -1644,6 +1644,9 @@ impl Processes {
     /// Mensajes de pagina: la pagina debe ser de este renderer y el documento el actual.
     fn on_page_message(&mut self, host_id: u32, m: ToBrowser, out: &mut Vec<PageEvent>) {
         use ToBrowser as B;
+        if let B::Gl { ctx, .. } = &m {
+            self.gl_asked(host_id, *ctx);
+        }
         let (page, doc) = match &m {
             B::FrameReady { page, .. }
             | B::FrameRequest { page }

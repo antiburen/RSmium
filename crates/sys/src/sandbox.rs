@@ -180,7 +180,7 @@ pub fn verify_current_gpu() -> io::Result<SandboxStatus> {
 
 /// Derechos que intenta [`open_probe`], uno a uno: (nombre, derecho de proceso, el de hilo
 /// equivalente: leer o escribir la memoria de un hilo es leer o cambiar su contexto).
-const PROBE_RIGHTS: [(&str, u32, u32); 12] = [
+const PROBE_RIGHTS: [(&str, u32, u32); 15] = [
     ("todo", 0x001F_FFFF, 0x001F_FFFF),
     ("terminar", k32::PROCESS_TERMINATE, 0x0001),
     ("crear_hilo", 0x0002, 0x0002),
@@ -193,6 +193,9 @@ const PROBE_RIGHTS: [(&str, u32, u32); 12] = [
     ("consultar_poco", k32::PROCESS_QUERY_LIMITED_INFORMATION, 0x0800),
     ("suspender", 0x0800, 0x0002),
     ("esperar_y_leer_permisos", k32::SYNCHRONIZE | 0x0002_0000, k32::SYNCHRONIZE | 0x0002_0000),
+    ("leer_permisos", k32::READ_CONTROL, k32::READ_CONTROL),
+    ("cambiar_permisos", k32::WRITE_DAC, k32::WRITE_DAC),
+    ("cambiar_dueno", k32::WRITE_OWNER, k32::WRITE_OWNER),
 ];
 
 /// Que derechos consigue este proceso sobre otro proceso (`thread == false`, por PID) o hilo
@@ -297,7 +300,13 @@ impl NamedProbe {
     /// Si la DACL del evento (la que hereda de su directorio) tiene alguna entrada para el usuario
     /// de este proceso.
     pub fn names_user(&self) -> io::Result<bool> {
-        let user = current_user()?;
+        Ok(self.mask_of(&current_user()?)?.is_some())
+    }
+    /// La mascara que esa DACL da a `OWNER RIGHTS`, si lo nombra.
+    pub fn owner_rights(&self) -> io::Result<Option<u32>> {
+        self.mask_of(&SidBuf::well_known(k32::WinCreatorOwnerRightsSid)?)
+    }
+    fn mask_of(&self, sid: &SidBuf) -> io::Result<Option<u32>> {
         let mut dacl: *mut k32::ACL = std::ptr::null_mut();
         let mut sd: *mut c_void = std::ptr::null_mut();
         // SAFETY: handle propio con READ_CONTROL (lo creo este proceso); `dacl` apunta dentro de
@@ -317,15 +326,16 @@ impl NamedProbe {
         if r != 0 {
             return Err(io::Error::from_raw_os_error(r as i32));
         }
-        let mut found = false;
+        let mut found = None;
         // SAFETY: `dacl` es la DACL valida que devolvio GetSecurityInfo (o nula: sin DACL).
         let count = if dacl.is_null() { 0 } else { unsafe { (*dacl).AceCount } };
         for i in 0..u32::from(count) {
             let mut ace: *mut c_void = std::ptr::null_mut();
             // SAFETY: indice dentro de la ACL; `ace` apunta dentro de ella. Las ACE de permiso y
             // de denegacion llevan el SID tras la cabecera (4 bytes) y la mascara (4).
-            if unsafe { k32::GetAce(dacl, i, &mut ace) } != 0 && unsafe { k32::EqualSid(ace.cast::<u8>().add(8).cast(), user.ptr()) } != 0 {
-                found = true;
+            if unsafe { k32::GetAce(dacl, i, &mut ace) } != 0 && unsafe { k32::EqualSid(ace.cast::<u8>().add(8).cast(), sid.ptr()) } != 0 {
+                // SAFETY: la mascara esta tras la cabecera, alineada a 4.
+                found = Some(unsafe { ace.cast::<u32>().add(1).read() });
             }
         }
         // SAFETY: bloque reservado por GetSecurityInfo.
@@ -784,9 +794,10 @@ fn token_u32(token: HANDLE, class: i32) -> io::Result<u32> {
 /// salvo Everyone/Users/logon, y SIDs restrictivos Everyone, Users, RESTRICTED, logon y uno
 /// aleatorio propio de este proceso.
 ///
-/// Devuelve tambien la DACL con la que se cierra el hijo ([`LockdownDacl::lock_child`]): la de su
-/// proceso, sus hilos y lo que cree, como `SetLockdownDefaultDacl` + `AddRestrictingRandomSid`
-/// de Chromium: SYSTEM, el usuario completo (el navegador) y el SID aleatorio. Ni RESTRICTED, ni
+/// Devuelve tambien las DACL con las que se cierra el hijo ([`LockdownDacl::lock_child`]), como
+/// `SetLockdownDefaultDacl` + `AddRestrictingRandomSid` de Chromium: la de su proceso y su hilo
+/// inicial (SYSTEM, el usuario completo, que es el navegador, y el SID aleatorio) y la de lo que
+/// cree despues (la misma sin el usuario: el navegador no abre nada de eso). Ni RESTRICTED, ni
 /// logon (los comparten todos los procesos del sandbox), ni el SID del paquete (aunque ya es
 /// propio de cada proceso): cuando los procesos de un perfil compartian AppContainer, con ellos
 /// un renderer podia abrir otro renderer (o una GPU la otra) y leer su memoria. Otro proceso del
@@ -798,7 +809,7 @@ fn token_u32(token: HANDLE, class: i32) -> io::Result<u32> {
 /// tiene que dejar al hijo leer su propio token (`current_status`), y con la de arriba no podria.
 /// Esa si nombra lo compartido, pero para abrir el token de otro proceso hace falta antes abrir
 /// el proceso, que la DACL de arriba impide.
-fn restricted_token(app_sid: PSID, with_lists: bool) -> io::Result<(OwnedHandle, LockdownDacl)> {
+fn restricted_token(app_sid: PSID, with_lists: bool) -> io::Result<(OwnedHandle, LockdownDacl, LockdownDacl)> {
     let mut raw: HANDLE = std::ptr::null_mut();
     // SAFETY: pseudo-handle del proceso actual; `raw` recibe un handle nuevo.
     w32::check(unsafe {
@@ -874,9 +885,10 @@ fn restricted_token(app_sid: PSID, with_lists: bool) -> io::Result<(OwnedHandle,
         token_sids.push(l);
     }
     LockdownDacl::new(&token_sids)?.set_default(new_token.as_raw_handle())?;
-    // Se aplica al hijo ya creado (ver `LockdownDacl::lock_child`).
+    // Se aplican al hijo ya creado (ver `LockdownDacl::lock_child`).
     let lock = LockdownDacl::new(&[system.ptr(), user.Sid, own.ptr()])?;
-    Ok((new_token, lock))
+    let default = LockdownDacl::new(&[system.ptr(), own.ptr()])?;
+    Ok((new_token, lock, default))
 }
 
 /// La DACL de [`restricted_token`]: copia los SID, asi que vive sola.
@@ -887,13 +899,23 @@ impl LockdownDacl {
         Self::with_aces(&sids.iter().map(|&s| (s, k32::GENERIC_ALL, 0)).collect::<Vec<_>>())
     }
     /// ACE de permiso: SID, mascara y banderas de herencia.
+    ///
+    /// A las pedidas se anade siempre una para `OWNER RIGHTS` (S-1-3-4) sin ningun derecho. El dueno
+    /// de lo que crean el navegador y sus hijos es el usuario, y sin esa entrada Windows le concede
+    /// `READ_CONTROL` y `WRITE_DAC` aunque la DACL no lo nombre: un proceso suyo de integridad baja
+    /// los pedia sobre un hijo recien nacido y el handle le seguia valiendo. Cambiar despues el dueno a
+    /// SYSTEM pide un privilegio que un usuario normal no tiene (`ERROR_INVALID_OWNER`). La entrada
+    /// se hereda: tambien la llevan los objetos que se creen dentro de un directorio.
     fn with_aces(aces: &[(PSID, u32, u32)]) -> io::Result<LockdownDacl> {
+        let owner = SidBuf::well_known(k32::WinCreatorOwnerRightsSid)?;
+        let mut aces = aces.to_vec();
+        aces.push((owner.ptr(), 0, k32::OBJECT_INHERIT_ACE | k32::CONTAINER_INHERIT_ACE));
         let acl_len: u32 = 8 + aces.iter().map(|&(s, _, _)| 8 + sid_len(s)).sum::<u32>();
         let mut acl = vec![0u32; (acl_len as usize).div_ceil(4)];
         let acl_ptr = acl.as_mut_ptr().cast::<k32::ACL>();
         // SAFETY: `acl` tiene `acl_len` bytes alineados a 4.
         w32::check(unsafe { k32::InitializeAcl(acl_ptr, acl_len, k32::ACL_REVISION) })?;
-        for &(s, mask, flags) in aces {
+        for &(s, mask, flags) in &aces {
             // SAFETY: ACL inicializada con espacio para cada ACE; `s` es un SID valido.
             w32::check(unsafe { k32::AddAccessAllowedAceEx(acl_ptr, k32::ACL_REVISION, flags, mask, s) })?;
         }
@@ -923,12 +945,15 @@ impl LockdownDacl {
     /// aqui reciben primero la etiqueta media y despues esta DACL, que deja entrar al usuario: en
     /// ese orden ningun proceso del usuario de integridad baja tiene un instante en que la DACL
     /// le deje pasar y la etiqueta aun no le cierre el paso.
-    fn lock_child(&self, process: HANDLE, thread: HANDLE) -> io::Result<()> {
+    ///
+    /// `default` pasa a ser la DACL por defecto del token del hijo, la de los hilos y objetos sin
+    /// nombre que cree. Esos no llevan la etiqueta media, asi que no puede nombrar al usuario.
+    fn lock_child(&self, default: &LockdownDacl, process: HANDLE, thread: HANDLE) -> io::Result<()> {
         let mut raw: HANDLE = std::ptr::null_mut();
         // SAFETY: handle de proceso con acceso completo; `raw` recibe un handle nuevo.
         w32::check(unsafe { k32::OpenProcessToken(process, k32::TOKEN_ADJUST_DEFAULT | k32::TOKEN_QUERY, &mut raw) })?;
         let tok = w32::owned_or_null(raw)?;
-        self.set_default(tok.as_raw_handle())?;
+        default.set_default(tok.as_raw_handle())?;
         let label = medium_label()?;
         set_label(process, &label)?;
         set_label(thread, &label)?;
@@ -938,27 +963,38 @@ impl LockdownDacl {
 }
 
 /// Descriptor con el que nacen el proceso hijo y su hilo inicial (`psa` y `tsa` de
-/// `CreateProcessAsUserW`): una DACL que solo nombra a SYSTEM. Si el proceso naciera con la DACL
+/// `CreateProcessAsUserW`): una DACL que solo nombra a SYSTEM (y `OWNER RIGHTS` sin derechos, ver
+/// [`LockdownDacl::with_aces`]). Si el proceso naciera con la DACL
 /// por defecto y se cerrara despues, un vecino que barriera PIDs podria abrirlo en ese hueco y el
 /// handle le seguiria valiendo (se midio: la memoria de 39 de 300 renderers). Tampoco puede nacer
 /// con la DACL final, que deja entrar al usuario: la etiqueta de integridad no puede ir aqui (una
 /// SACL al crear pide `SeSecurityPrivilege`), y hasta que la pone [`LockdownDacl::lock_child`] un
 /// proceso del usuario de integridad baja lo abria (206 de 600 en la revision). El navegador no
 /// necesita la DACL: `CreateProcessAsUserW` le devuelve handles con todo el acceso.
+///
+/// Salvo en un caso: si el token del hijo tiene al usuario habilitado (sin SID restrictivos ni
+/// grupos de solo denegacion: medios con extensiones) el hijo tambien es dueno de lo suyo, y con
+/// la entrada de `OWNER RIGHTS` Windows quita `WRITE_DAC` y `WRITE_OWNER` a esos handles (se
+/// midio: 0x13FFFF), de modo que `lock_child` no podria cerrarlo. Ese hijo nace con `owner` como
+/// dueno. Cambiarlo despues pide un privilegio, pero al crear el proceso Windows lo acepta; si
+/// algun dia no, `launch` falla y el hijo no corre.
 struct ChildDescriptor {
     sd: [u64; k32::SECURITY_DESCRIPTOR_LEN / 8],
 }
 
 impl ChildDescriptor {
-    /// `dacl` tiene que vivir mientras se use el descriptor.
-    fn new(dacl: &LockdownDacl) -> io::Result<Box<ChildDescriptor>> {
+    /// `dacl` y el SID de `owner` tienen que vivir mientras se use el descriptor.
+    fn new(dacl: &LockdownDacl, owner: Option<PSID>) -> io::Result<Box<ChildDescriptor>> {
         let mut d = Box::new(ChildDescriptor { sd: [0; k32::SECURITY_DESCRIPTOR_LEN / 8] });
         let sd = d.sd.as_mut_ptr().cast::<c_void>();
-        // SAFETY: bufer de SECURITY_DESCRIPTOR_LEN bytes alineado a 8; la ACL la conserva el
-        // llamador.
+        // SAFETY: bufer de SECURITY_DESCRIPTOR_LEN bytes alineado a 8; la ACL y el SID los
+        // conserva el llamador.
         unsafe {
             w32::check(k32::InitializeSecurityDescriptor(sd, k32::SECURITY_DESCRIPTOR_REVISION))?;
             w32::check(k32::SetSecurityDescriptorDacl(sd, 1, dacl.ptr(), 0))?;
+            if let Some(owner) = owner {
+                w32::check(k32::SetSecurityDescriptorOwner(sd, owner, 0))?;
+            }
         }
         Ok(d)
     }
@@ -1212,9 +1248,16 @@ fn transient(text: &str) -> bool {
 /// Reintenta solo los fallos pasajeros ([`transient`]); cada intento pasa por todas las
 /// comprobaciones, de modo que sigue fallando cerrado.
 pub fn launch(cfg: &SandboxConfig) -> io::Result<(SandboxedProcess, Channel)> {
+    launch_probed(cfg, &mut |_, _| {})
+}
+
+/// Como [`launch`], y llama a `before_lock(pid, tid)` en cada intento con el hijo recien creado,
+/// suspendido y todavia con la DACL de nacimiento. Diagnostico para las pruebas de aislamiento:
+/// lo que se comprueba en ese punto no depende de acertar una carrera.
+pub fn launch_probed(cfg: &SandboxConfig, before_lock: &mut dyn FnMut(u32, u32)) -> io::Result<(SandboxedProcess, Channel)> {
     let mut tries = 0u32;
     loop {
-        match launch_once(cfg) {
+        match launch_once(cfg, before_lock) {
             Err(e) if tries < 8 && transient(&e.to_string()) => {
                 tries += 1;
                 // Espera creciente y distinta en cada proceso, para no volver a coincidir.
@@ -1229,7 +1272,7 @@ fn valid_kind(name: &str) -> bool {
     !name.is_empty() && name.len() <= 64 && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
 }
 
-fn launch_once(cfg: &SandboxConfig) -> io::Result<(SandboxedProcess, Channel)> {
+fn launch_once(cfg: &SandboxConfig, before_lock: &mut dyn FnMut(u32, u32)) -> io::Result<(SandboxedProcess, Channel)> {
     let exe = std::env::current_exe()?;
     let sysdir = crate::system::system_directory()?;
     if !valid_kind(&cfg.app_container) {
@@ -1238,7 +1281,7 @@ fn launch_once(cfg: &SandboxConfig) -> io::Result<(SandboxedProcess, Channel)> {
     // Cada proceso su AppContainer: SID de paquete aleatorio y espacio de nombres propio.
     let package = SidBuf::random_package().map_err(|e| ctx("AppContainer", e))?;
     let namespace = PrivateNamespace::create(&package).map_err(|e| ctx("espacio de nombres", e))?;
-    let (restricted, lock) = restricted_token(package.ptr(), !cfg.relax.unrestricted_token).map_err(|e| ctx("token restringido", e))?;
+    let (restricted, lock, default_dacl) = restricted_token(package.ptr(), !cfg.relax.unrestricted_token).map_err(|e| ctx("token restringido", e))?;
     let cap_sids = CapabilitySids::derive(&cfg.relax.capabilities).map_err(|e| ctx("capacidades", e))?;
     let token = lowbox_token(&restricted, &package, &cap_sids, &namespace).map_err(|e| ctx("token de AppContainer", e))?;
     drop(restricted);
@@ -1319,7 +1362,8 @@ fn launch_once(cfg: &SandboxConfig) -> io::Result<(SandboxedProcess, Channel)> {
     // instruccion abra un dialogo.
     let system = SidBuf::well_known(k32::WinLocalSystemSid).map_err(|e| ctx("SID de SYSTEM", e))?;
     let birth = LockdownDacl::new(&[system.ptr()]).map_err(|e| ctx("DACL de nacimiento", e))?;
-    let mut descriptor = ChildDescriptor::new(&birth).map_err(|e| ctx("descriptor del hijo", e))?;
+    let owner = cfg.relax.unrestricted_token.then_some(system.ptr());
+    let mut descriptor = ChildDescriptor::new(&birth, owner).map_err(|e| ctx("descriptor del hijo", e))?;
     let child_sa = descriptor.attributes();
     let parent_mode = k32::SetErrorMode(k32::GetErrorMode() | QUIET_ERROR_MODE);
     // SAFETY: todos los punteros (lineas de comando, entorno, atributos y lo que estos
@@ -1351,9 +1395,10 @@ fn launch_once(cfg: &SandboxConfig) -> io::Result<(SandboxedProcess, Channel)> {
     let (process, thread) = unsafe { (OwnedHandle::from_raw_handle(pi.hProcess), OwnedHandle::from_raw_handle(pi.hThread)) };
     let child = SandboxedProcess { process, job, pid: pi.dwProcessId, main_tid: pi.dwThreadId };
 
+    before_lock(child.pid, child.main_tid);
     // Falla cerrado: comprobar desde fuera antes de dejar correr al hijo. Si algo no cuadra,
     // `child` se suelta y el proceso suspendido se termina.
-    lock.lock_child(child.process.as_raw_handle(), thread.as_raw_handle()).map_err(|e| ctx("DACL del hijo", e))?;
+    lock.lock_child(&default_dacl, child.process.as_raw_handle(), thread.as_raw_handle()).map_err(|e| ctx("DACL del hijo", e))?;
     verify_child(&child, !cfg.relax.unrestricted_token, cfg.less_privileged)?;
     // SAFETY: hilo principal suspendido del hijo.
     if unsafe { k32::ResumeThread(thread.as_raw_handle()) } == u32::MAX {

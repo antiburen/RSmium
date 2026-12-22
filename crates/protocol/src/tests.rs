@@ -126,6 +126,7 @@ fn samples_to_renderer() -> Vec<ToRenderer> {
         ToRenderer::PortMessage { page: 1, doc: 2, port: 1 << 63, data: Bytes(vec![0]), ports: vec![] },
         ToRenderer::FrameRendered { page: 1, rendered: false },
         ToRenderer::Idb { page: 1, doc: 2, ctx: 3, data: Bytes(vec![1, 0, 0, 0, 1]) },
+        ToRenderer::Gl { ctx: 1, data: Bytes(vec![1, 2, 3]) },
         ToRenderer::WsOpened { page: 1, doc: 2, socket: 3, protocol: "chat".into(), extensions: "permessage-deflate".into() },
         ToRenderer::WsMessage { page: 1, doc: 2, socket: 3, binary: true, data: Bytes(vec![1, 2, 3]) },
         ToRenderer::WsSent { page: 1, doc: 2, socket: 3, bytes: 99 },
@@ -269,6 +270,7 @@ fn samples_to_browser() -> Vec<ToBrowser> {
         ToBrowser::Locks { page: 1, doc: 2, ctx: 0, op: LockOp::SnapshotRead {} },
         ToBrowser::CoordGone { page: 1, doc: 2, ctx: 3 },
         ToBrowser::AudioOpen { page: 1, doc: 2, player: 3, sample_rate: 48_000 },
+        ToBrowser::Gl { page: 1, doc: 2, ctx: 1, data: Bytes(vec![1, 2, 3]) },
     ]
 }
 

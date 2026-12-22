@@ -11,6 +11,7 @@
 use crate::graphics::gpu::GpuStatus;
 use crate::host::{HostMsg, PageEvent, Processes};
 use rsm_protocol::{PageId, ToRenderer};
+use rsm_sys::ipc::{AsyncChannel, IpcError};
 use rsm_webgl::gl::remote::{Reply, Request, VIDEO_PIXELS_CTX};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -34,6 +35,45 @@ struct Client {
     video_pending: bool,
 }
 
+/// Por renderer, el contexto de su ultimo mensaje de WebGL y, si no cupo en la cola hacia el, su
+/// respuesta. El renderer manda una peticion a la vez y la espera sin plazo de reloj: esa
+/// respuesta no se puede perder, y se reenvia en cada `poll` hasta que quepa o el renderer ya no
+/// este. Como mucho una por renderer: preguntar de nuevo deja de esperar lo anterior, y las de
+/// otros contextos (avisos de contexto perdido) no las espera nadie.
+#[derive(Default)]
+struct GlWaits(HashMap<u32, (u32, Option<ToRenderer>)>);
+
+impl GlWaits {
+    fn asked(&mut self, host: u32, ctx: u32) {
+        self.0.insert(host, (ctx, None));
+    }
+
+    /// Envia `msg`, una respuesta para `ctx`, sin bloquear.
+    fn send(&mut self, host: u32, ctx: u32, msg: ToRenderer, chan: &AsyncChannel) {
+        let full = matches!(chan.send(msg.encode()), Err(IpcError::QueueFull));
+        if let Some((awaited, kept)) = self.0.get_mut(&host)
+            && *awaited == ctx
+        {
+            if full {
+                kept.get_or_insert(msg);
+            } else {
+                *kept = None;
+            }
+        }
+    }
+
+    /// Reenvia lo guardado y olvida a los renderers que ya no estan (`chan` no los conoce).
+    fn resend<'a>(&mut self, chan: impl Fn(u32) -> Option<&'a AsyncChannel>) {
+        self.0.retain(|&host, (_, kept)| {
+            let Some(chan) = chan(host) else { return false };
+            if kept.as_ref().is_some_and(|m| !matches!(chan.send(m.encode()), Err(IpcError::QueueFull))) {
+                *kept = None;
+            }
+            true
+        });
+    }
+}
+
 /// Correspondencia entre los contextos de los renderers y los del proceso de GPU.
 #[derive(Default)]
 pub(crate) struct GlRoutes {
@@ -44,6 +84,8 @@ pub(crate) struct GlRoutes {
     /// datos). Esperan lo que dure el arranque, sin plazo propio: un plazo de reloj perderia
     /// contextos sanos con el equipo cargado, y el arranque ya tiene quien lo vigile.
     waiting: Vec<(u32, PageId, u32, Vec<u8>)>,
+    /// La respuesta que espera cada renderer (ver [`GlWaits`]).
+    waits: GlWaits,
     /// Contextos que se perdieron (el proceso de GPU murio o los dio por perdidos). El renderer
     /// puede no saberlo aun (no tenia nada en vuelo): hasta que pida uno nuevo (`Reset`), sus
     /// ordenes se contestan con contexto perdido. Si llegaran al proceso de GPU como las de un
@@ -88,10 +130,21 @@ pub(crate) fn unavailable(ctx: u32) -> Vec<u8> {
 }
 
 impl Processes {
+    /// El renderer `host` mando un mensaje de WebGL por `ctx` y espera su respuesta.
+    pub(crate) fn gl_asked(&mut self, host: u32, ctx: u32) {
+        self.gl.waits.asked(host, ctx);
+    }
+
+    /// Toda respuesta de WebGL sale por aqui: la que se espera no se pierde con la cola llena.
+    fn gl_reply(&mut self, host: u32, ctx: u32, data: Vec<u8>) {
+        let Some(h) = self.hosts.get(&host) else { return };
+        self.gl.waits.send(host, ctx, ToRenderer::Gl { ctx, data: rsm_protocol::Bytes(data) }, &h.chan);
+    }
+
     /// Contesta que no hay a un mensaje de WebGL que no llegara a ningun sitio (la pagina o su
     /// documento ya no estan): el renderer espera la respuesta.
-    pub(crate) fn gl_unanswerable(&self, host: u32, ctx: u32) {
-        self.send(host, ToRenderer::Gl { ctx, data: rsm_protocol::Bytes(unavailable(ctx)) });
+    pub(crate) fn gl_unanswerable(&mut self, host: u32, ctx: u32) {
+        self.gl_reply(host, ctx, unavailable(ctx));
     }
 
     pub(crate) fn on_gl(&mut self, host: u32, page: PageId, ctx: u32, data: Vec<u8>, out: &mut Vec<PageEvent>) {
@@ -114,14 +167,14 @@ impl Processes {
                 gpu.ensure_started();
             }
             let ok = gpu.webgl_available();
-            self.send(host, ToRenderer::Gl { ctx: 0, data: rsm_protocol::Bytes(vec![ok as u8]) });
+            self.gl_reply(host, 0, vec![ok as u8]);
             return;
         }
         self.sweep_gl();
         let key = (host, page, ctx);
         if self.gl.lost.contains(&key) {
             if !matches!(Request::decode(&data), Ok(Request::Reset)) {
-                self.send(host, ToRenderer::Gl { ctx, data: rsm_protocol::Bytes(Reply::Lost.encode()) });
+                self.gl_reply(host, ctx, Reply::Lost.encode());
                 return;
             }
             self.gl.lost.remove(&key);
@@ -129,9 +182,12 @@ impl Processes {
         // Proceso de GPU arrancando (incognito, o relanzandose): el mensaje espera.
         if gpu.webgl_available() && !gpu.running() {
             if self.gl.waiting_full(host) {
-                self.send(host, ToRenderer::Gl { ctx, data: rsm_protocol::Bytes(Reply::Lost.encode()) });
+                self.gl_reply(host, ctx, Reply::Lost.encode());
                 return;
             }
+            // Sin sondeo previo el de incognito puede no estar lanzado. Se lanza aqui: para
+            // `retry_gl`, uno en reposo es uno que se cerro.
+            gpu.ensure_started();
             // Se guarda sin resolver: el video se resuelve al reintentar (con el proceso nuevo).
             self.gl.waiting.push((host, page, ctx, data));
             return;
@@ -156,7 +212,7 @@ impl Processes {
             match resolved {
                 Some(r) if !r.from_renderer() => data = r.encode(),
                 _ => {
-                    self.send(host, ToRenderer::Gl { ctx, data: rsm_protocol::Bytes(Reply::NoPixels.encode()) });
+                    self.gl_reply(host, ctx, Reply::NoPixels.encode());
                     return;
                 }
             }
@@ -172,7 +228,7 @@ impl Processes {
             self.gl.by_client.remove(&key);
             self.gl.by_gid.remove(&gid);
             if !matches!(Request::decode(&data), Ok(Request::Reset)) {
-                self.send(host, ToRenderer::Gl { ctx, data: rsm_protocol::Bytes(Reply::Lost.encode()) });
+                self.gl_reply(host, ctx, Reply::Lost.encode());
                 return;
             }
         }
@@ -181,7 +237,7 @@ impl Processes {
             None => {
                 let open = self.gl.by_gid.values().filter(|c| c.page == page && c.host == host).count();
                 if open >= MAX_GL_PER_PAGE {
-                    self.send(host, ToRenderer::Gl { ctx, data: rsm_protocol::Bytes(Reply::Lost.encode()) });
+                    self.gl_reply(host, ctx, Reply::Lost.encode());
                     return;
                 }
                 self.gl.next = self.gl.next.wrapping_add(1).max(1);
@@ -205,7 +261,7 @@ impl Processes {
         if !gpu.gl_send(gid, data, sink) {
             self.gl.by_client.remove(&key);
             self.gl.by_gid.remove(&gid);
-            self.send(host, ToRenderer::Gl { ctx, data: rsm_protocol::Bytes(Reply::Lost.encode()) });
+            self.gl_reply(host, ctx, Reply::Lost.encode());
         } else if snapshot {
             out.push(PageEvent::GlFrame { page });
         }
@@ -254,13 +310,13 @@ impl Processes {
             // El proceso de GPU contesto basura: el contexto se da por perdido.
             Err(_) => {
                 self.close_gl(gid);
-                self.send(host, ToRenderer::Gl { ctx, data: rsm_protocol::Bytes(Reply::Lost.encode()) });
+                self.gl_reply(host, ctx, Reply::Lost.encode());
                 return;
             }
         }
         // Tambien si la pagina ya no existe: su renderer (si sigue vivo) espera esta respuesta
         // con el hilo principal parado, y sin ella esperaria a su plazo.
-        self.send(host, ToRenderer::Gl { ctx, data: rsm_protocol::Bytes(data) });
+        self.gl_reply(host, ctx, data);
     }
 
     fn close_gl(&mut self, gid: u32) {
@@ -271,9 +327,12 @@ impl Processes {
         }
     }
 
-    /// Reintenta lo que esperaba al proceso de GPU (en cada `poll`). Mientras arranca, se sigue
-    /// esperando; si el arranque falla del todo (queda no disponible), contexto perdido.
+    /// Reintenta (en cada `poll`) las respuestas que no cupieron y lo que esperaba al proceso de
+    /// GPU. Mientras arranca, se sigue esperando; si el arranque falla del todo (queda no
+    /// disponible), contexto perdido.
     pub(crate) fn retry_gl(&mut self, out: &mut Vec<PageEvent>) {
+        let hosts = &self.hosts;
+        self.gl.waits.resend(|host| hosts.get(&host).map(|h| &*h.chan));
         if self.gl.waiting.is_empty() {
             return;
         }
@@ -290,7 +349,7 @@ impl Processes {
                 // Mientras arranca (o se relanza) se espera lo que tarde, sin plazo propio: con el
                 // equipo cargado puede llevar decenas de segundos, y un arranque atascado ya lo da
                 // por caido `GpuHost`. En reposo es que se cerro (la ultima ventana de incognito).
-                self.send(host, ToRenderer::Gl { ctx, data: rsm_protocol::Bytes(Reply::Lost.encode()) });
+                self.gl_reply(host, ctx, Reply::Lost.encode());
             } else {
                 // Arrancando o relanzandose; si no hubiera lanzamiento en curso, se lanza.
                 gpu.ensure_started();
@@ -335,6 +394,7 @@ impl Processes {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rsm_sys::ipc::{Channel, Limits};
 
     /// Los contextos de una pagina son solo los suyos, de cualquier renderer.
     #[test]
@@ -410,5 +470,40 @@ mod tests {
             r.waiting.push((h, page, 1, vec![0]));
         }
         assert!(r.waiting_full(99), "la cola total sigue acotada");
+    }
+
+    /// La respuesta que un renderer espera no se pierde con la cola hacia el llena: se guarda (solo
+    /// esa) y se reenvia hasta que quepa.
+    #[test]
+    fn the_awaited_reply_survives_a_full_queue() {
+        // La cola admite el mensaje que la atasca y nada mas; no cabe en la tuberia, asi que sigue
+        // en ella hasta que el otro extremo lea.
+        const BLOCKER: usize = 1 << 20;
+        let limits = Limits { max_queued_bytes: BLOCKER, write_timeout: None, ..Limits::default() };
+        let (ours, theirs) = Channel::pair_with(limits).unwrap();
+        let chan = ours.spawn(|_| {}).unwrap();
+        chan.send(vec![0; BLOCKER]).unwrap();
+        let reply = |ctx| ToRenderer::Gl { ctx, data: rsm_protocol::Bytes(Reply::Lost.encode()) };
+        let mut w = GlWaits::default();
+        w.asked(1, 7);
+        w.send(1, 7, reply(7), &chan);
+        // Un aviso para otro contexto no ocupa su sitio.
+        w.send(1, 8, reply(8), &chan);
+        w.resend(|_| Some(&chan));
+        assert_eq!(w.0[&1], (7, Some(reply(7))), "guardada mientras no quepa");
+
+        assert_eq!(theirs.recv().unwrap().len(), BLOCKER);
+        while chan.queued_bytes() > 0 {
+            std::thread::yield_now();
+        }
+        w.resend(|_| Some(&chan));
+        assert_eq!(w.0[&1], (7, None));
+        assert_eq!(theirs.recv().unwrap(), reply(7).encode());
+
+        // Preguntar de nuevo deja de esperar lo anterior, y un renderer que ya no esta se olvida.
+        w.asked(1, 9);
+        assert_eq!(w.0[&1], (9, None));
+        w.resend(|_| None);
+        assert!(w.0.is_empty());
     }
 }

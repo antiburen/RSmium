@@ -584,11 +584,16 @@ impl Inner {
         }
         {
             let mut g = lock(&self.state);
-            if g.launching || g.proc.as_ref().is_some_and(|p| p.alive()) || matches!(g.status, GpuStatus::Unavailable(_)) {
+            if g.proc.as_ref().is_some_and(|p| p.alive()) || matches!(g.status, GpuStatus::Unavailable(_)) {
+                return;
+            }
+            // Tambien con un lanzamiento ya en curso: si se pidio cerrar mientras arrancaba
+            // ([`GpuHost::shutdown`]) y se vuelve a pedir, ya no esta en reposo.
+            g.status = GpuStatus::Starting;
+            if g.launching {
                 return;
             }
             g.launching = true;
-            g.status = GpuStatus::Starting;
         }
         let me = Arc::downgrade(self);
         let r = std::thread::Builder::new().name("gpu-arranque".into()).spawn(move || {
@@ -1265,5 +1270,24 @@ mod tests {
         t.video_reply(&opened(4, true));
         t.ping(6);
         assert!(!t.pong(6));
+    }
+
+    /// Se cierra mientras arranca (la ultima ventana de incognito) y se vuelve a pedir antes de que
+    /// acabe: `ensure_started` deja el estado en `Starting`. En `Idle`, lo que espera al proceso se
+    /// daria por perdido (`retry_gl`).
+    #[test]
+    fn asking_again_while_the_closed_one_still_launches_says_starting() {
+        let host = GpuHost::new(GpuConfig { enabled: true, ..GpuConfig::default() }, Arc::new(|| {}), false);
+        {
+            // Un lanzamiento en curso, sin hilo ni proceso.
+            let mut g = lock(&host.inner.state);
+            g.launching = true;
+            g.status = GpuStatus::Starting;
+        }
+        host.shutdown();
+        assert_eq!(host.status(), GpuStatus::Idle);
+        host.ensure_started();
+        assert_eq!(host.status(), GpuStatus::Starting);
+        assert!(!lock(&host.inner.state).shut_pending);
     }
 }
