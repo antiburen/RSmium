@@ -1,0 +1,16 @@
+[package]
+name = "rsm-webapi-dom"
+description = "DOM suelto para scripts: recorrido del arbol, serializacion y analisis de marcado"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+rsm-dom.workspace = true
+rsm-html.workspace = true
+rsm-js.workspace = true
+rsm-webapi-core.workspace = true
+
+[lints]
+workspace = true

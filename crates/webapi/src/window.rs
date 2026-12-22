@@ -1202,7 +1202,7 @@ const AREAS: crate::areas::Areas = crate::areas::Areas {
     media_session: rsm_webapi_media::session::navigator_session,
     media_audio_ctor: crate::media::audio_ctor,
     is_media_source: crate::mse::is_media_source,
-    cites_node: |o, cites| crate::media::cites_node(o, cites) || rsm_webapi_cssom::cites_node(o, cites),
+    cites_node: |o, cites| crate::media::cites_node(o, cites) || rsm_webapi_cssom::cites_node(o, cites) || rsm_webapi_dom::traversal::cites_node(o, cites),
     cssom_register: rsm_webapi_cssom::register,
     cssom_install: rsm_webapi_cssom::install,
     style_mixin: rsm_webapi_cssom::style_mixin,
@@ -1225,6 +1225,14 @@ const AREAS: crate::areas::Areas = crate::areas::Areas {
     svg_geometry: rsm_webapi_svg::geometry,
     svg_text_content: rsm_webapi_svg::text_content,
     svg_install: rsm_webapi_svg::install,
+    traversal_register: rsm_webapi_dom::traversal::register,
+    create_tree_walker: rsm_webapi_dom::traversal::create_tree_walker,
+    create_node_iterator: rsm_webapi_dom::traversal::create_node_iterator,
+    traversal_on_remove: rsm_webapi_dom::traversal::on_remove,
+    markup_register: rsm_webapi_dom::markup::register,
+    serialize_children: rsm_webapi_dom::markup::serialize_children,
+    serialize_outer: rsm_webapi_dom::markup::serialize_outer,
+    parse_xml_fragment: rsm_webapi_dom::markup::parse_xml_fragment,
 };
 
 /// El tipo (y si es cancelable) de un evento del usuario que cuenta para Event Timing.

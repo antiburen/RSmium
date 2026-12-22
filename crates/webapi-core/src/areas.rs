@@ -114,6 +114,17 @@ pub struct Areas {
     pub svg_geometry: fn(Cls) -> Cls,
     pub svg_text_content: fn(Cls) -> Cls,
     pub svg_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>,
+    /// DOM suelto. Recorrido del arbol: sus clases, los metodos de `document` y el ajuste de los
+    /// iteradores al quitar un nodo.
+    pub traversal_register: Register,
+    pub create_tree_walker: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult,
+    pub create_node_iterator: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult,
+    pub traversal_on_remove: fn(&Cx, &mut Runtime, NodeId) -> Res<()>,
+    /// Marcado: `DOMParser` y `XMLSerializer`, los getters `innerHTML` y `outerHTML` y el fragmento XML.
+    pub markup_register: Register,
+    pub serialize_children: fn(&Cx, NodeId) -> String,
+    pub serialize_outer: fn(&Cx, NodeId) -> String,
+    pub parse_xml_fragment: fn(&Cx, &mut Runtime, NodeId, &str) -> Res<NodeId>,
 }
 
 static AREAS: OnceLock<Areas> = OnceLock::new();
@@ -180,6 +191,14 @@ static SIN_AREAS: Areas = Areas {
     svg_geometry: |c| c,
     svg_text_content: |c| c,
     svg_install: |_, _| Ok(()),
+    traversal_register: |_, _, _| Ok(()),
+    create_tree_walker: |cx, rt, _| Err(cx.type_error(rt, "Illegal invocation")),
+    create_node_iterator: |cx, rt, _| Err(cx.type_error(rt, "Illegal invocation")),
+    traversal_on_remove: |_, _, _| Ok(()),
+    markup_register: |_, _, _| Ok(()),
+    serialize_children: |_, _| String::new(),
+    serialize_outer: |_, _| String::new(),
+    parse_xml_fragment: |cx, rt, _, _| Err(cx.type_error(rt, "Illegal invocation")),
     cssom_register: |_, _, _| Ok(()),
     cssom_install: |_| Ok(()),
     style_mixin: |c| c,
