@@ -56,6 +56,7 @@ Page:: fn media_event(&mut self, host: &mut dyn Host, player: u32, update: crate
 Page:: fn memory_bytes(&self) -> usize
 Page:: fn new(o: PageOptions) -> Page
 Page:: fn node_rect(&mut self, node: NodeId) -> Option<[f32; 4]>
+Page:: fn observer_passes(&self) -> u64
 Page:: fn paint(&mut self, host: &mut dyn Host) -> Painted
 Page:: fn permission_reply(&mut self, host: &mut dyn Host, id: u32, granted: Option<bool>)
 Page:: fn port_message(&mut self, host: &mut dyn Host, port: u64, data: &[u8], ports: &[(u64, u64)])

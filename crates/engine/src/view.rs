@@ -343,6 +343,10 @@ pub(crate) struct View {
     style_pending: bool,
     /// Pasadas de layout hechas (para pruebas y diagnostico).
     pub layout_passes: u64,
+    /// Veces que se han puesto al dia los observadores de tamano e interseccion.
+    pub observer_passes: u64,
+    /// Desplazamientos de cajas que no son el documento: cambian lo que ven los observadores.
+    pub scroll_gen: u64,
     /// Cajas colocadas de nuevo por esas pasadas (para pruebas y diagnostico).
     pub boxes_laid_out: u64,
     /// Elementos recalculados por las pasadas de estilos (para pruebas y diagnostico).
@@ -455,6 +459,8 @@ impl View {
             relayout: true,
             style_pending: false,
             layout_passes: 0,
+            observer_passes: 0,
+            scroll_gen: 0,
             boxes_laid_out: 0,
             restyled_elements: 0,
             style_installs: 0,
@@ -1284,6 +1290,7 @@ impl View {
             self.canvas.stale = true;
         }
         if moved && !root {
+            self.scroll_gen += 1;
             if at == (0.0, 0.0) {
                 self.scrolled.remove(&n);
             } else {

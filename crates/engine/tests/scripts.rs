@@ -735,6 +735,45 @@ fn runaway_scripts_are_stopped_and_heap_is_bounded() {
     assert!(t.host.console.len() - before <= 300, "{}", t.host.console.len() - before);
 }
 
+/// Varios fotogramas, como un anfitrion que sigue pintando.
+fn frames(t: &mut Test) {
+    for _ in 0..5 {
+        t.tick(50);
+    }
+}
+
+/// Los observadores se ponen al dia con cualquier cambio de geometria, tambien sin estilos
+/// recalculados (quitar o volver a poner un elemento, alargar un texto, desplazar una caja), y
+/// no trabajan en las vueltas en las que no cambia nada.
+#[test]
+fn geometry_changes_that_restyle_nothing_reach_the_observers() {
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><body style='margin:0'><div id=a style='width:100px;height:100px'></div><p id=p style='white-space:pre;line-height:20px;margin:0'>x</p><div id=box style='height:50px;overflow:scroll'><div style='height:1000px'></div><div id=deep style='height:20px'></div></div>");
+    t.js("var el = id => document.getElementById(id), a = el('a'), p = el('p'), box = el('box');
+         var r = new ResizeObserver(l => l.forEach(e => console.log(e.target.id + ' ' + e.contentRect.height)));
+         var i = new IntersectionObserver(l => l.forEach(e => console.log(e.target.id + (e.isIntersecting ? ' se ve' : ' no se ve'))));
+         r.observe(a); r.observe(p); i.observe(a); i.observe(el('deep')); 0");
+    frames(&mut t);
+    assert_eq!(t.logs(), ["a 100", "p 20", "a se ve", "deep no se ve"]);
+    for (step, seen) in [
+        ("a.remove()", &["a 0", "a no se ve"][..]),
+        ("document.body.appendChild(a)", &["a 100", "a se ve"]),
+        ("p.firstChild.data = 'x\\ny\\nz'", &["p 60"]),
+        ("box.scrollTop = 5000", &["deep se ve"]),
+        ("box.scrollTop = 0", &["deep no se ve"]),
+    ] {
+        let before = t.logs().len();
+        t.js(&format!("{step}; 0"));
+        frames(&mut t);
+        assert_eq!(t.logs()[before..], *seen, "{step}");
+    }
+    let passes = (t.page.layout_passes(), t.page.observer_passes());
+    t.js("var n = 0; (function f() { if (++n < 5) requestAnimationFrame(f); })(); setTimeout(() => {}, 5); 0");
+    frames(&mut t);
+    assert_eq!(t.js("n"), "5");
+    assert_eq!((t.page.layout_passes(), t.page.observer_passes()), passes);
+}
+
 /// Lleva la pagina como el anfitrion: solo llama a `tick` cuando ella lo pide.
 fn run_on_demand(t: &mut Test, rounds: usize) {
     for _ in 0..rounds {

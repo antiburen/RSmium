@@ -976,6 +976,12 @@ impl Page {
         self.doc.as_ref().map_or(0, |d| d.view.layout_passes)
     }
 
+    /// Veces que se han puesto al dia los observadores de tamano e interseccion (para medir
+    /// trabajo).
+    pub fn observer_passes(&self) -> u64 {
+        self.doc.as_ref().map_or(0, |d| d.view.observer_passes)
+    }
+
     /// Cajas que colocaron de nuevo las pasadas de layout del documento actual.
     pub fn boxes_laid_out(&self) -> u64 {
         self.doc.as_ref().map_or(0, |d| d.view.boxes_laid_out)

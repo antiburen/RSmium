@@ -361,14 +361,16 @@ impl Doc {
             self.js(move |w| w.run_animation_frame(ms));
             self.drain(host);
         }
-        // Los observadores solo pueden tener novedades si cambio el layout o el
-        // desplazamiento, o si hay objetivos nuevos.
+        // Los observadores solo pueden tener novedades si hubo una pasada de layout (tambien sin
+        // estilos recalculados: un nodo quitado, un texto mas largo) o un desplazamiento, o si hay
+        // objetivos nuevos.
         let at = self.now();
         self.view.flush(self.dom.doc(), at);
-        let seen = (self.view.style_gen, self.view.root_scroll(self.dom.doc()));
+        let seen = (self.view.layout_passes + self.view.scroll_gen, self.view.root_scroll(self.dom.doc()));
         let fresh = self.dom.script().is_some_and(|s| s.window.has_new_observations());
         if seen != self.observed || fresh {
             self.observed = seen;
+            self.view.observer_passes += 1;
             self.js(|w| {
                 w.run_resize_observers();
                 w.run_intersection_observers();
