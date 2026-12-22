@@ -1144,6 +1144,15 @@ impl Run {
         let width = self.p.content(self.page).map_or(0, |c| c.width as usize);
         self.p.snapshot(self.page).map_or(0, |d| d[(y * width + x) * 4 + 1])
     }
+
+    /// La luz minima y maxima de una zona, de una sola copia de la pagina: [`Self::light`] copia la
+    /// pagina entera cada vez, y pixel a pixel `wait_for` apenas llegaba a atender mensajes.
+    fn light_ends(&self, xs: std::ops::Range<usize>, ys: std::ops::Range<usize>) -> (u8, u8) {
+        let width = self.p.content(self.page).map_or(0, |c| c.width as usize);
+        let Some(d) = self.p.snapshot(self.page) else { return (0, 0) };
+        let lights = ys.flat_map(|y| xs.clone().map(move |x| (y * width + x) * 4 + 1)).map(|at| d[at]);
+        lights.fold((255, 0), |e, l| (e.0.min(l), e.1.max(l)))
+    }
 }
 
 impl Drop for Run {
@@ -1316,23 +1325,20 @@ fn an_active_cue_is_drawn_over_the_video() {
     let mut r = open("/pintada");
     r.until("ACTIVA dos");
     // Los extremos de luz en la franja donde va la entrada.
-    let range = |r: &Run| {
-        let mut ends = (255u8, 0u8);
-        for y in 140..178 {
-            for x in 100..220 {
-                let l = r.light(x, y);
-                ends = (ends.0.min(l), ends.1.max(l));
-            }
-        }
-        ends
-    };
+    let range = |r: &Run| r.light_ends(100..220, 140..178);
     let gray = shown(luma(1));
-    r.wait_for(|r| i32::from(range(r).0) < gray / 2 && range(r).1 > 220);
-    let (low, high) = range(&r);
-    assert!(i32::from(low) < gray / 2 && high > 220, "fondo y letras: {low} {high} sobre {gray}");
+    let cue = |r: &Run| {
+        let (low, high) = range(r);
+        i32::from(low) < gray / 2 && high > 220
+    };
+    r.wait_for(cue);
+    assert!(cue(&r), "fondo y letras: {:?} sobre {gray}", range(&r));
     r.click(10, 300);
     r.until("QUITADA");
-    let smooth = |r: &Run| near(range(r).0, gray) && near(range(r).1, gray);
+    let smooth = |r: &Run| {
+        let (low, high) = range(r);
+        near(low, gray) && near(high, gray)
+    };
     r.wait_for(smooth);
     assert!(smooth(&r), "{:?} sobre {gray}", range(&r));
     assert!(r.p.violations.is_empty(), "{:?}", r.p.violations);
