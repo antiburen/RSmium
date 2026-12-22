@@ -688,6 +688,11 @@ fn nodes_beyond_memory_throw() {
 /// 20 ms con contenido al azar (el decodificador acepta cualquier byte), con la ultima pagina
 /// marcando el final. Se pasa a la pagina en hexadecimal.
 fn ogg_opus_hex(packets: usize, seed: u32) -> String {
+    ogg_opus_hex_with(packets, seed, |i, _| (i as i64 + 1) * 960)
+}
+
+/// Como [`ogg_opus_hex`], con la posicion de granulo de cada pagina de audio (`granule(i, last)`).
+fn ogg_opus_hex_with(packets: usize, seed: u32, granule: impl Fn(usize, bool) -> i64) -> String {
     fn crc(d: &[u8]) -> u32 {
         let mut c = 0u32;
         for &b in d {
@@ -729,7 +734,7 @@ fn ogg_opus_hex(packets: usize, seed: u32) -> String {
             p.push(s as u8);
         }
         let last = i + 1 == packets;
-        page(&mut f, i as u32 + 2, if last { 4 } else { 0 }, (i as i64 + 1) * 960, &p);
+        page(&mut f, i as u32 + 2, if last { 4 } else { 0 }, granule(i, last), &p);
     }
     f.iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -809,7 +814,9 @@ fn compressed_decodes_are_limited() {
 }
 
 /// Si la memoria de la pagina se llena con una decodificacion a medias, la decodificacion falla
-/// al no caber lo siguiente (el margen se mira en cada paso, no solo al empezar).
+/// al no caber lo siguiente (el margen se mira en cada paso, no solo al empezar). El archivo no
+/// dice su longitud (ninguna pagina tiene posicion de granulo), asi que lo decodificado crece
+/// paso a paso.
 #[test]
 fn compressed_decoding_fails_when_the_cap_fills_midway() {
     let (mut w, sh) = window();
@@ -818,7 +825,7 @@ fn compressed_decoding_fails_when_the_cap_fills_midway() {
         &format!(
             "{HEX_JS} var c = new OfflineAudioContext(1, 128, 48000), r = null;
              c.decodeAudioData(hex('{}')).then(b => {{ r = 'ok ' + b.length; }}, e => {{ r = e.name; }}); 0",
-            ogg_opus_hex(2000, 7)
+            ogg_opus_hex_with(2000, 7, |_, _| -1)
         ),
     );
     for _ in 0..4 {
@@ -832,6 +839,49 @@ fn compressed_decoding_fails_when_the_cap_fills_midway() {
     js(&mut w, "try { for (;;) c.createDelay(0.1); } catch (e) {} 0");
     run_until(&mut w, &sh, "r !== null");
     assert_eq!(js(&mut w, "r"), "EncodingError");
+}
+
+/// Decodifica `hex` (Opus en Ogg) en un contexto a 48 kHz, dando unos pasos y llenando despues la
+/// memoria de la pagina con lineas de retardo. Lo que da (`ok` y la longitud, o el error) y
+/// cuantas lineas cupieron.
+fn decode_and_fill(hex: &str) -> (String, usize) {
+    let (mut w, sh) = window();
+    js(&mut w, &format!("{HEX_JS} var c = new OfflineAudioContext(1, 128, 48000), r = null, k = 0; 0"));
+    js(&mut w, &format!("c.decodeAudioData(hex('{hex}')).then(b => {{ r = 'ok ' + b.length; }}, e => {{ r = e.name; }}); 0"));
+    // Unos pasos (uno corto puede acabar antes).
+    for _ in 0..4 {
+        if w.run_tasks(1) == 0 {
+            let Some(t) = w.next_wakeup() else { break };
+            sh.now.set(t.max(sh.now.get()));
+        }
+    }
+    let k = js(&mut w, "try { for (;;) { c.createDelay(0.1); k++; } } catch (e) {} k").parse::<usize>().unwrap();
+    run_until(&mut w, &sh, "r !== null");
+    (js(&mut w, "r"), k)
+}
+
+/// Con la longitud que dice el archivo (la ultima posicion de granulo), lo decodificado se reserva
+/// de una vez en el primer paso: llenar despues la memoria de la pagina ya no lo rompe.
+#[test]
+fn compressed_decoding_reserves_the_declared_length_at_once() {
+    let (r, _) = decode_and_fill(&ogg_opus_hex(2000, 7));
+    assert_eq!(r, format!("ok {}", 2000 * 960 - 312));
+}
+
+/// Una longitud que dice mucho mas de lo que hay no reserva mas que 256 tramas por byte del
+/// archivo (que no pase del margen lo comprueba `decode.rs`).
+#[test]
+fn compressed_decoding_caps_an_overstated_length() {
+    let packets = 2000;
+    let hex = ogg_opus_hex_with(packets, 8, |i, last| if last { i64::MAX / 2 } else { (i as i64 + 1) * 960 });
+    let file = hex.len() / 2;
+    let delay = rsm_webapi_audio::audio::delay_bytes(0.1, 48_000.0);
+    // Sin decodificar caben `free` lineas; con la decodificacion empezada, `busy`.
+    let free = decode_and_fill(&ogg_opus_hex(1, 9)).1;
+    let (r, busy) = decode_and_fill(&hex);
+    assert_eq!(r, format!("ok {}", packets * 960 - 312));
+    let taken = (free - busy) * delay;
+    assert!(taken <= file * 256 * 4 + (1 << 20), "{taken} bytes con un archivo de {file}");
 }
 
 /// Lo que va decodificado de audio comprimido cuenta en la memoria propia de la pagina mientras

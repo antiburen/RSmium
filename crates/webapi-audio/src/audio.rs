@@ -165,6 +165,8 @@ struct State {
     jobs: HashMap<u32, Job>,
     /// Y audio comprimido que se esta decodificando (despues pasa a `jobs`).
     decoding: HashMap<u32, crate::decode::Compressed>,
+    /// Y audio comprimido ya decodificado, cuyos canales pasan uno a uno a JS (`decodetake`).
+    ready: HashMap<u32, crate::decode::Decoded>,
     next_job: u32,
 }
 
@@ -187,7 +189,10 @@ impl State {
         }
         // Cada grafo lleva su cuenta al dia: esto cuesta lo que hayan cambiado.
         let graphs: usize = self.ctxs.values_mut().chain(self.closed.iter_mut().map(|(_, c)| c)).map(|c| c.graph.native_bytes()).sum();
-        graphs + self.jobs.values().map(|j| j.data.bytes()).sum::<usize>() + self.decoding.values().map(|d| d.bytes()).sum::<usize>()
+        graphs
+            + self.jobs.values().map(|j| j.data.bytes()).sum::<usize>()
+            + self.decoding.values().map(|d| d.bytes()).sum::<usize>()
+            + self.ready.values().map(|d| d.bytes()).sum::<usize>()
     }
 
     /// Error si `more` bytes no caben en `MAX_NATIVE_BYTES`.
@@ -314,6 +319,12 @@ fn prepare(st: &RefCell<State>, id: u32, d: rsm_webaudio::AudioData, rate: f32) 
     let out_rate = if resampler.is_some() { rate } else { d.sample_rate };
     st.borrow_mut().jobs.insert(id, Job { data: d, resampler, frames, pos: 0 });
     Some([f64::from(id), f64::from(out_rate), frames as f64, nch as f64])
+}
+
+/// ArrayBuffer con los bytes de `v`. Hasta que `rsm-js` de uno que se quede con el `Vec` sin
+/// copiarlo, se copian (y `v` se suelta al volver: como mucho un canal de mas a la vez).
+fn array_buffer_from_vec(rt: &mut Runtime, v: Vec<u8>) -> Result<Value, rsm_js::JsError> {
+    rt.array_buffer(&v)
 }
 
 /// Si cabe una decodificacion de `frames` tramas y `nch` canales cuya copia decodificada ocupa
@@ -986,7 +997,7 @@ fn prims() -> Vec<(&'static str, u32, Prim)> {
                 // no se puede decodificar.
                 {
                     let s = st.borrow();
-                    if s.jobs.len() + s.decoding.len() >= MAX_DECODE_JOBS {
+                    if s.jobs.len() + s.decoding.len() + s.ready.len() >= MAX_DECODE_JOBS {
                         return Ok(Value::number(-1.0));
                     }
                 }
@@ -994,19 +1005,21 @@ fn prims() -> Vec<(&'static str, u32, Prim)> {
                     return Ok(Value::NULL);
                 };
                 let wav = decode_input(bytes);
-                let compressed = if wav.is_none() { crate::decode::Compressed::open(bytes) } else { None };
+                let rate = num(c.arg(1)) as f32;
+                let compressed = if wav.is_none() { crate::decode::Compressed::open(bytes).map(|d| d.resample_to(rate)) } else { None };
                 let id = {
                     let mut s = st.borrow_mut();
                     // Un numero que no use otra decodificacion (el contador da la vuelta).
                     loop {
                         s.next_job = s.next_job.wrapping_add(1).max(1);
-                        if !s.jobs.contains_key(&s.next_job) && !s.decoding.contains_key(&s.next_job) {
+                        let n = s.next_job;
+                        if !s.jobs.contains_key(&n) && !s.decoding.contains_key(&n) && !s.ready.contains_key(&n) {
                             break s.next_job;
                         }
                     }
                 };
                 let v: Vec<Value> = match (wav, compressed) {
-                    (Some(d), _) => match prepare(st, id, d, num(c.arg(1)) as f32) {
+                    (Some(d), _) => match prepare(st, id, d, rate) {
                         Some(v) => v.map(Value::number).to_vec(),
                         None => return Ok(Value::NULL),
                     },
@@ -1025,7 +1038,8 @@ fn prims() -> Vec<(&'static str, u32, Prim)> {
             3,
             Box::new(|_, rt, c, st| {
                 // Un paso de la decodificacion de audio comprimido `id` (con sus mismos bytes):
-                // false si queda, null si no se puede, o al acabar lo que daria `decode`.
+                // false si queda, null si no se puede, o al acabar [numero, frecuencia, tramas,
+                // canales], ya remuestreado: los canales se piden con `decodetake`.
                 let id = u(c.arg(0));
                 let room = MAX_NATIVE_BYTES.saturating_sub(st.borrow_mut().native());
                 let step = {
@@ -1043,11 +1057,18 @@ fn prims() -> Vec<(&'static str, u32, Prim)> {
                         Ok(Value::NULL)
                     }
                     crate::decode::Step::Done => {
-                        let Some(job) = st.borrow_mut().decoding.remove(&id) else { return Ok(Value::NULL) };
-                        match prepare(st, id, job.finish(), num(c.arg(2)) as f32) {
-                            Some(v) => Ok(rt.array(&v.map(Value::number))?),
-                            None => Ok(Value::NULL),
+                        let mut s = st.borrow_mut();
+                        let Some(job) = s.decoding.remove(&id) else { return Ok(Value::NULL) };
+                        let d = job.into_decoded();
+                        let nch = d.channels.len();
+                        // La salida no pasa de lo que admite una `AudioBuffer`.
+                        if d.frames == 0 || !buffer_fits(d.frames.saturating_mul(nch)) {
+                            return Ok(Value::NULL);
                         }
+                        let v = [f64::from(id), f64::from(d.rate), d.frames as f64, nch as f64];
+                        s.ready.insert(id, d);
+                        drop(s);
+                        Ok(rt.array(&v.map(Value::number))?)
                     }
                 }
             }),
@@ -1092,12 +1113,35 @@ fn prims() -> Vec<(&'static str, u32, Prim)> {
             }),
         ),
         (
+            "decodetake",
+            1,
+            Box::new(|_, rt, c, st| {
+                // El siguiente canal de la decodificacion `id` ya acabada, como ArrayBuffer (su
+                // memoria pasa a JS), o null si no hay.
+                let id = u(c.arg(0));
+                let ch = {
+                    let mut s = st.borrow_mut();
+                    let Some(d) = s.ready.get_mut(&id) else { return Ok(Value::NULL) };
+                    let ch = (!d.channels.is_empty()).then(|| d.channels.remove(0));
+                    if d.channels.is_empty() {
+                        s.ready.remove(&id);
+                    }
+                    ch
+                };
+                match ch {
+                    Some(v) => Ok(array_buffer_from_vec(rt, v)?),
+                    None => Ok(Value::NULL),
+                }
+            }),
+        ),
+        (
             "decodedrop",
             1,
             Box::new(|_, _, c, st| {
                 let mut s = st.borrow_mut();
                 s.jobs.remove(&u(c.arg(0)));
                 s.decoding.remove(&u(c.arg(0)));
+                s.ready.remove(&u(c.arg(0)));
                 Ok(Value::UNDEFINED)
             }),
         ),

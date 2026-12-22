@@ -150,9 +150,21 @@
   de acoplamiento con canales en uso, una por palabra de codigo leida (las largas se buscan por
   biseccion), una por cada cuatro valores de residuo de cada particion leida, dos por linea y una
   por cada ocho coeficientes en el suelo 0, y una por cada 16 bytes de configuracion al crearla) y remuestrea por pasos de 2^20 muestras de entrada
-  (con el nucleo en tabla), cada uno en su tarea. Lo decodificado crece (doblando, o lo justo si no
-  cabe) solo dentro de la memoria propia de la pagina, con el estado de los decodificadores. Pendiente: calcular fuera del
-  hilo de la pagina (con el anillo del mezclador).
+  (con el nucleo en tabla), cada uno en su tarea. El audio comprimido va directamente a los bytes de
+  los canales de la `AudioBuffer`, reservados de una vez con la longitud que diga el archivo
+  (`STREAMINFO` de FLAC, la duracion de WebM, la ultima posicion de granulo de Ogg, LAME o Xing, o
+  en un MP3 sin ellos la primera trama por el numero de tramas que caben), como mucho 256 tramas
+  por byte del archivo y nunca mas que el margen; sin longitud, o si no basta, crece (doblando, o
+  un cuarto mas pasada la longitud, o lo justo si no cabe) solo dentro de la memoria propia de la
+  pagina, con el estado de los decodificadores. A otra frecuencia se remuestrea mientras se
+  decodifica (de la entrada solo queda la ventana del nucleo; lo que el final de un MP3 o la primera
+  posicion de granulo de Vorbis aun pueden quitar no se remuestrea antes de saberse), con el mismo
+  resultado bit a bit. Lo mas que ocupa es la salida (tres minutos de estereo: 61 MB, como la
+  `AudioBuffer`; Chrome, unos 130). Al acabar, los canales pasan a JS uno a uno (hoy con una copia
+  de cada uno: hasta un canal de mas). Pendiente: calcular fuera del hilo de la pagina (con el
+  anillo del mezclador); el WAV sigue con su copia decodificada y la de la `AudioBuffer`; el
+  remuestreo cuesta unas diez veces la decodificacion (3,4 s de CPU para tres minutos de 44,1 a
+  48 kHz).
 - `ConvolverNode`: particiones crecientes (de un cuanto a 2^15 tramas), sin latencia; espectros en
   `f32`. El trabajo de cada bloque (FFT y productos) se reparte entre los cuantos de ese bloque: sin
   picos cada 2^15 tramas.

@@ -107,9 +107,13 @@ PannerSettings.ref_distance: f64
 PannerSettings.rolloff: f64
 PanningModel::EqualPower
 PanningModel::Hrtf
+Resampler:: fn ended(&self, len: usize) -> Resampler
 Resampler:: fn fill(&self, ch: &[f32], first: usize, out: &mut [f32])
+Resampler:: fn fill_from(&self, ch: &[f32], start: usize, first: usize, out: &mut [f32])
 Resampler:: fn new(from: f32, to: f32, len: usize) -> Option<Resampler>
 Resampler:: fn out_len(&self) -> usize
+Resampler:: fn span(&self, j: usize) -> (usize, usize)
+Resampler:: fn streaming(from: f32, to: f32) -> Option<Resampler>
 Resampler:: fn taps(&self) -> usize
 analyser: const MAX_FFT_SIZE: usize
 const MAX_CHANNELS: u32

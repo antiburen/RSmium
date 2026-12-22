@@ -1078,18 +1078,38 @@
           const r = N.decode(bytes, C.rate);
           if (r === -1) { later(start, 10); return; }
           if (r === null) { fail(); return; }
-          // Audio comprimido: se decodifica por pasos y luego se remuestrea como un WAV.
+          // Audio comprimido: se decodifica (y remuestrea) por pasos y sus canales pasan tal cual.
           if (r.length === 1) {
             const more = () => {
               const m = N.decodemore(r[0], bytes, C.rate);
               if (m === null) { fail(); return; }
               if (m === false) { later(more); return; }
-              ready(m);
+              take(m);
             };
             more();
             return;
           }
           ready(r);
+        };
+        const deliver = (buf) => {
+          if (ok) apply(ok, undefined, [buf]);
+          resolve(buf);
+        };
+        const take = (m) => {
+          const id = m[0], chans = [];
+          try {
+            for (let i = 0; i < m[3]; i++) {
+              const ab = N.decodetake(id);
+              if (ab === null) { fail(); return; }
+              chans[i] = new F32(ab);
+            }
+          } catch (e) {
+            // Sin memoria para el resultado: como un archivo que no se puede decodificar.
+            N.decodedrop(id);
+            fail();
+            return;
+          }
+          deliver(bufferFrom(m[1], chans));
         };
         const ready = (r) => {
           const id = r[0], chans = [];
@@ -1105,9 +1125,7 @@
             const done = N.decodestep(id, chans);
             if (done === null) { fail(); return; }
             if (!done) { later(step); return; }
-            const buf = bufferFrom(r[1], chans);
-            if (ok) apply(ok, undefined, [buf]);
-            resolve(buf);
+            deliver(bufferFrom(r[1], chans));
           };
           step();
         };

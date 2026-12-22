@@ -93,6 +93,49 @@ impl Resampler {
     }
 }
 
+impl Resampler {
+    /// Con la entrada por llegar: la longitud se da al acabar, con [`Resampler::ended`]. Mientras,
+    /// [`Resampler::span`] dice que entrada necesita cada trama de salida y
+    /// [`Resampler::fill_from`] la calcula desde un trozo de la entrada.
+    pub fn streaming(from: f32, to: f32) -> Option<Resampler> {
+        Resampler::new(from, to, usize::MAX)
+    }
+
+    /// El mismo remuestreo con la entrada ya entera, de `len` tramas.
+    pub fn ended(&self, len: usize) -> Resampler {
+        let out_len = (len as f64 * self.ratio).ceil();
+        let out_len = if out_len < usize::MAX as f64 { out_len as usize } else { usize::MAX };
+        Resampler { len, out_len, ..*self }
+    }
+
+    /// Tramas de entrada que mira la trama de salida `j`: de la primera a la ultima, ambas
+    /// incluidas (sin recortar al final de la entrada).
+    pub fn span(&self, j: usize) -> (usize, usize) {
+        let t = j as f64 / self.ratio;
+        ((t - self.half).ceil().max(0.0) as usize, (t + self.half).floor() as usize)
+    }
+
+    /// Como [`Resampler::fill`], con un trozo de la entrada que empieza en la trama `start`: el
+    /// mismo resultado, bit a bit, si el trozo tiene lo que dice [`Resampler::span`] de cada
+    /// trama (o hasta el final de la entrada). Lo que no tenga cuenta como cero.
+    pub fn fill_from(&self, ch: &[f32], start: usize, first: usize, out: &mut [f32]) {
+        let end = self.len.min(start.saturating_add(ch.len()));
+        let tab = table();
+        for (j, o) in (first..).zip(out.iter_mut()) {
+            let t = j as f64 / self.ratio;
+            let lo = ((t - self.half).ceil().max(0.0) as usize).max(start);
+            let hi = ((t + self.half).floor() as usize).min(end.saturating_sub(1));
+            let mut acc = 0.0;
+            if end > 0 {
+                for k in lo..=hi {
+                    acc += ch[k - start] as f64 * kernel(tab, t - k as f64, self.cutoff, self.half);
+                }
+            }
+            *o = if acc.is_finite() { acc as f32 } else { 0.0 };
+        }
+    }
+}
+
 /// Remuestrea `data` a `sample_rate`. Con la misma frecuencia devuelve una copia. Si la salida pasaria
 /// de `MAX_RESAMPLED_SAMPLES` se trunca.
 pub fn resample(data: &AudioData, sample_rate: f32) -> AudioData {
@@ -155,6 +198,56 @@ mod tests {
         let r = Resampler::new(3000.0, 768_000.0, 10).unwrap();
         assert_eq!(r.out_len(), 2560);
         assert!(Resampler::new(0.0, 48000.0, 10).is_none() && Resampler::new(48000.0, f32::NAN, 10).is_none());
+    }
+
+    /// Por trozos, mientras llega la entrada, da lo mismo bit a bit que con la entrada entera.
+    #[test]
+    fn streaming_matches_fill_bit_for_bit() {
+        let mut x = 7u64;
+        let mut noise = || {
+            x = x.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            ((x >> 40) as f32 / (1u64 << 23) as f32) - 1.0
+        };
+        for (from, to, len) in [
+            (44_100.0, 48_000.0, 5000),
+            (48_000.0, 44_100.0, 4321),
+            (8000.0, 96_000.0, 700),
+            (96_000.0, 8000.0, 9000),
+            (22_050.0, 22_051.0, 3),
+            (3000.0, 768_000.0, 40),
+        ] {
+            let input: Vec<f32> = (0..len).map(|_| noise()).collect();
+            let whole = Resampler::new(from, to, len).unwrap();
+            let mut want = vec![0.0; whole.out_len()];
+            whole.fill(&input, 0, &mut want);
+            for chunk in [1usize, 7, 64, 1000] {
+                // La entrada llega de `chunk` en `chunk`; se calcula lo que ya se puede y se
+                // olvida la entrada que ya no hace falta.
+                let s = Resampler::streaming(from, to).unwrap();
+                let (mut win, mut start, mut fed, mut got) = (Vec::new(), 0usize, 0usize, Vec::new());
+                while fed < len {
+                    let n = chunk.min(len - fed);
+                    win.extend_from_slice(&input[fed..fed + n]);
+                    fed += n;
+                    let mut j = got.len();
+                    while s.span(j).1 < fed {
+                        j += 1;
+                    }
+                    let mut part = vec![0.0; j - got.len()];
+                    s.fill_from(&win, start, got.len(), &mut part);
+                    got.extend(part);
+                    let keep_from = s.span(got.len()).0.min(fed);
+                    win.drain(..keep_from - start);
+                    start = keep_from;
+                }
+                let e = s.ended(len);
+                let mut part = vec![0.0; e.out_len() - got.len()];
+                e.fill_from(&win, start, got.len(), &mut part);
+                got.extend(part);
+                assert_eq!(got.len(), want.len());
+                assert!(got.iter().zip(&want).all(|(a, b)| a.to_bits() == b.to_bits()), "{from} {to} {len} {chunk}");
+            }
+        }
     }
 
     #[test]
