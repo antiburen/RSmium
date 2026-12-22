@@ -433,6 +433,42 @@ fn hostile_main() -> ! {
                 }
             }
         }
+        // Pide tres balizas y, tras el documento siguiente, repite los numeros de las dos primeras.
+        // Cuenta lo que aun le llegue de las del documento anterior.
+        "reuso" => {
+            let ask = |doc: u64, request: u32, path: &str, keepalive: bool| {
+                let mut m = fetch(page, doc, request, &format!("{url}{path}"), vec![]);
+                if let ToBrowser::Fetch { keepalive: k, .. } = &mut m {
+                    *k = keepalive;
+                }
+                send(&m);
+            };
+            for i in 1..=3 {
+                ask(doc, i, &format!("viejo{i}"), true);
+            }
+            let (mut next, mut late) = (0, Vec::new());
+            while let Ok(b) = chan.recv() {
+                let say =
+                    |doc: u64, message: String| send(&ToBrowser::Console { page, doc, level: ConsoleLevel::Log, message, source: String::new(), line: 0 });
+                match ToRenderer::decode(&b) {
+                    Ok(ToRenderer::LoadDocument { doc: d, .. }) => {
+                        next = d;
+                        ask(next, 1, "nuevo1", false);
+                        ask(next, 2, "nuevo2", false);
+                    }
+                    Ok(ToRenderer::NetData { request: 3, .. }) if next == 0 => {
+                        say(doc, "empezada".into());
+                    }
+                    Ok(ToRenderer::NetResponse { head, .. }) if next != 0 && head.url.contains("viejo") => late.push(head.url),
+                    Ok(ToRenderer::NetData { data, .. }) if next != 0 && data.0.starts_with(b"viejo") => late.push("cuerpo".into()),
+                    Ok(ToRenderer::NetEnd { request: 3, .. }) if next != 0 => late.push("fin de la 3".into()),
+                    Ok(ToRenderer::Zoom { .. }) => {
+                        say(next, format!("tarde: {late:?}"));
+                    }
+                    _ => {}
+                }
+            }
+        }
         // Oyentes de salida de una pagina cerrada: tras `ClosePage` manda lo que podria mandar su
         // documento retirado y lo que no. Con `?pagina=P&doc=D` en la URL hace de otro renderer
         // que escribe en nombre de la pagina cerrada P.
@@ -1197,6 +1233,88 @@ fn keepalive_of_a_live_document_survives_the_next_one() {
     p.document_end(page, doc, None);
     release.send(()).unwrap();
     assert!(wait(&mut p, &|| asked("/salida") && asked("/seguida")), "{:?}", log.lock().unwrap());
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+}
+
+/// Un renderer hostil repite el numero de una peticion cuyo documento se fue: cada una sigue
+/// siendo la suya (ni los topes ni el cortarlas se confunden), y de las que siguen no le llega
+/// nada, ni la cabecera ni el resto de un cuerpo empezado.
+#[test]
+fn reused_request_numbers_do_not_mix_surviving_and_new_fetches() {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    // Lo pedido, y lo que la prueba ya deja contestar.
+    let gate = Arc::new(Mutex::new((Vec::<String>::new(), Vec::<String>::new())));
+    let gate2 = gate.clone();
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let Ok(mut s) = s else { continue };
+            let gate = gate2.clone();
+            std::thread::spawn(move || {
+                let mut buf = Vec::new();
+                let mut b = [0u8; 4096];
+                while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match s.read(&mut b) {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => buf.extend_from_slice(&b[..n]),
+                    }
+                }
+                let path = String::from_utf8_lossy(&buf).split_whitespace().nth(1).unwrap_or("/").trim_start_matches('/').to_string();
+                let body = match path.as_str() {
+                    "" => "",
+                    p if p.starts_with("viejo") => "viejo-a viejo-b",
+                    _ => "nuevo",
+                };
+                let head = format!("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                // `viejo3` manda la cabecera y la mitad del cuerpo sin esperar.
+                let early = if path == "viejo3" { head.len() + 8 } else { 0 };
+                let all = head + body;
+                let _ = s.write_all(&all.as_bytes()[..early]);
+                gate.lock().unwrap().0.push(path.clone());
+                while !path.is_empty() && !gate.lock().unwrap().1.contains(&path) {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                let _ = s.write_all(&all.as_bytes()[early..]);
+            });
+        }
+    });
+    let net = net();
+    let mut p = processes("hostile_child_entry", vec![("RSM_HOSTIL".into(), "reuso".into())]);
+    let url = format!("http://127.0.0.1:{port}/");
+    // El documento: sin cuerpo (la ruta vacia).
+    let (page, _) = load(&mut p, &net, &url);
+    // El plazo solo evita que la prueba cuelgue si algo se rompe.
+    let wait = |p: &mut Processes, what: &str, done: &dyn Fn(&Processes) -> bool| {
+        let end = Instant::now() + Duration::from_secs(120);
+        while Instant::now() < end && !done(p) {
+            pump_until(p, Duration::from_millis(20), |_| false);
+        }
+        assert!(done(p), "{what}: {} en vuelo, {} del documento, consola {:?}", p.keepalive_in_flight(), p.page_fetches(page), p.console(page));
+    };
+    let asked = |path: &str| gate.lock().unwrap().0.iter().any(|x| x == path);
+    let release = |path: &str| gate.lock().unwrap().1.push(path.into());
+    wait(&mut p, "empezada", &|p| p.console(page).iter().any(|l| l.contains("empezada")) && asked("viejo1") && asked("viejo2"));
+    let (head, body, _) = net.client.fetch(Request::navigate(Url::parse(&url).unwrap())).collect().unwrap();
+    let doc = p.load_document(page, &head, String::new(), 1).unwrap();
+    assert!(p.document_data(page, doc, &body));
+    let state = |p: &Processes| (p.keepalive_in_flight(), p.page_fetches(page));
+    wait(&mut p, "nuevas", &|p| state(p) == (3, 2) && asked("nuevo1") && asked("nuevo2"));
+    // Termina una nueva: la vieja de su mismo numero sigue ocupando su sitio.
+    release("nuevo1");
+    wait(&mut p, "fin de la nueva 1", &|p| p.page_fetches(page) == 1);
+    assert_eq!(state(&p), (3, 1));
+    // Termina una vieja: la nueva de su mismo numero sigue siendo del documento.
+    release("viejo2");
+    wait(&mut p, "fin de la vieja 2", &|p| p.keepalive_in_flight() == 2);
+    assert_eq!(state(&p), (2, 1));
+    for path in ["viejo1", "viejo3", "nuevo2"] {
+        release(path);
+    }
+    wait(&mut p, "todas", &|p| state(p) == (0, 0));
+    // Terminadas, todo lo que iban a enviar va delante de esto.
+    p.set_zoom(page, 1.5);
+    wait(&mut p, "consola", &|p| p.console(page).iter().any(|l| l.contains("tarde:")));
+    assert!(p.console(page).iter().any(|l| l.ends_with("tarde: []")), "{:?}", p.console(page));
     assert!(p.violations.is_empty(), "{:?}", p.violations);
 }
 

@@ -23,7 +23,7 @@ pub use crate::playback::{media, mixer};
 use crate::inbox::{Inbox, Waker};
 use crate::storage::LocalStorage;
 pub(crate) use broker::DocContext;
-use rsm_net::{Canceller, Client};
+use rsm_net::Client;
 use rsm_protocol::{
     ContextMenuInfo, Cursor, DialogKind, Disposition, DocumentId, EditCommand, InputEvent, LoadState, NetErrorCode, PROTOCOL_VERSION, PageId, PermissionKind,
     Rect, RequestId, StopFindAction, SurfaceLayout, ToBrowser, ToRenderer, limits,
@@ -396,6 +396,8 @@ pub(crate) enum HostMsg {
         host: u32,
         page: PageId,
         request: RequestId,
+        /// Numero propio de la peticion (ver [`keepalive::PageFetch::id`]).
+        id: u64,
     },
     /// Termino una peticion con `keepalive` (ver [`keepalive`]).
     KeepaliveDone(u64),
@@ -470,10 +472,7 @@ pub(crate) struct PageState {
     /// Videos que se componen por debajo de `content`, y los de la superficie que viene.
     videos: Vec<rsm_protocol::VideoRect>,
     next_videos: Option<(u32, Vec<rsm_protocol::VideoRect>)>,
-    pub(crate) fetches: HashMap<RequestId, Canceller>,
-    /// Las de `fetches` que se pidieron con `keepalive`, con el tamano de su cuerpo (ver
-    /// [`keepalive`]).
-    pub(crate) beacons: HashMap<RequestId, usize>,
+    pub(crate) fetches: HashMap<RequestId, keepalive::PageFetch>,
     pub(crate) last_input: Option<Instant>,
     /// Pulsacion (su `last_input`) que ya abrio una ventana emergente: cada una abre como mucho
     /// una, como el bloqueador de Chrome.
@@ -763,7 +762,6 @@ impl Processes {
                 videos: Vec::new(),
                 next_videos: None,
                 fetches: HashMap::new(),
-                beacons: HashMap::new(),
                 last_input: None,
                 popup_input: None,
                 activated: None,
@@ -799,7 +797,7 @@ impl Processes {
         let Some(mut p) = self.pages.remove(&page) else { return };
         self.forget_before_unload(page);
         self.closed.add(page, &mut p, cross);
-        self.keepalive.release(p.host, p.net.incognito, page, &mut p.fetches, &mut p.beacons);
+        self.keepalive.release(p.host, p.net.incognito, &mut p.fetches);
         self.sockets.close_page(page);
         self.media.forget_page(page);
         let _ = self.send(p.host, ToRenderer::ClosePage { page });
@@ -863,8 +861,8 @@ impl Processes {
             self.media.forget_page(page);
             self.sockets.close_page(page);
             if let Some(p) = self.pages.remove(&page) {
-                for c in p.fetches.values() {
-                    c.cancel();
+                for f in p.fetches.values() {
+                    f.cancel.cancel();
                 }
             }
             if !frame {
@@ -1014,7 +1012,7 @@ impl Processes {
         let old_csp = self.pages.get(&page).map(|p| p.tree.csp.clone()).unwrap_or_default();
         self.set_csp(page, crate::csp::document_headers(head.headers.get_all("content-security-policy")));
         let p = self.pages.get_mut(&page)?;
-        self.keepalive.release(p.host, p.net.incognito, page, &mut p.fetches, &mut p.beacons);
+        self.keepalive.release(p.host, p.net.incognito, &mut p.fetches);
         self.media.close_page(page);
         self.sockets.close_page(page);
         p.retired = storage_access::retire(p, false, old_csp);
@@ -1251,6 +1249,11 @@ impl Processes {
         }
     }
 
+    /// Peticiones en curso del documento de `page` (diagnostico y pruebas).
+    pub fn page_fetches(&self, page: PageId) -> usize {
+        self.pages.get(&page).map_or(0, |p| p.fetches.len())
+    }
+
     /// Peticiones con `keepalive` en vuelo (diagnostico y pruebas).
     pub fn keepalive_in_flight(&self) -> usize {
         self.keepalive.in_flight()
@@ -1315,12 +1318,14 @@ impl Processes {
                     }
                 }
                 HostMsg::KeepaliveDone(id) => self.keepalive.done(id),
-                HostMsg::FetchDone { host, page, request } => {
-                    if let Some(p) = self.pages.get_mut(&page) {
+                HostMsg::FetchDone { host, page, request, id } => {
+                    if let Some(p) = self.pages.get_mut(&page)
+                        && p.fetches.get(&request).is_some_and(|f| f.id == id)
+                    {
                         p.fetches.remove(&request);
-                        p.beacons.remove(&request);
                     }
-                    self.keepalive.done_live(page, request);
+                    // Si su documento se fue y seguia, libera su sitio.
+                    self.keepalive.done(id);
                     if let Some(h) = self.hosts.get_mut(&host) {
                         h.fetches = h.fetches.saturating_sub(1);
                     }
@@ -1964,17 +1969,16 @@ impl Processes {
                 }
                 let size = req.body.len();
                 let fetch = p.net.client.fetch(req);
-                p.fetches.insert(request, fetch.canceller());
-                if keepalive {
-                    p.beacons.insert(request, size);
-                }
+                let (id, gone) = (self.keepalive.number(), Arc::new(Mutex::new(false)));
+                let beacon = keepalive.then_some(size);
+                p.fetches.insert(request, keepalive::PageFetch { id, cancel: fetch.canceller(), beacon, gone: gone.clone() });
                 let Some(h) = self.hosts.get_mut(&host_id) else { return };
                 h.fetches += 1;
                 let chan = h.chan.clone();
                 let inbox = self.inbox.clone();
                 let spawned = std::thread::Builder::new().name("rsm-fetch".into()).stack_size(256 << 10).spawn(move || {
-                    broker::pump(fetch, chan, page, request, csp, slot, log);
-                    inbox.push(HostMsg::FetchDone { host: host_id, page, request });
+                    broker::pump(fetch, chan, (page, request), csp, slot, log, &gone);
+                    inbox.push(HostMsg::FetchDone { host: host_id, page, request, id });
                 });
                 if spawned.is_err() {
                     let _ = self.send(host_id, reply_err(NetErrorCode::Failed));
@@ -2042,9 +2046,8 @@ impl Processes {
                 }
             }
             B::CancelFetch { request, .. } => {
-                p.beacons.remove(&request);
-                if let Some(c) = p.fetches.remove(&request) {
-                    c.cancel();
+                if let Some(f) = p.fetches.remove(&request) {
+                    f.cancel.cancel();
                 }
             }
             B::ClipboardWrite { command_id, text, .. } => {

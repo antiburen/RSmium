@@ -1178,3 +1178,17 @@ fn before_unload_for_the_browser() {
     assert!(t.logs().contains(&"sigue"));
     assert!(t.errors().iter().any(|e| e.starts_with("A script exceeded its time budget (2000 ms)")), "{:?}", t.errors());
 }
+
+/// Cada cambio de titulo se avisa una vez. Antes salia dos veces, y la copia podia llegar cuando
+/// quien escucha ya esperaba el titulo de otra pagina.
+#[test]
+fn each_title_change_is_told_once() {
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><title>espera</title><script>document.title = 'fin'</script>");
+    assert_eq!(t.host.titles, ["espera", "fin"]);
+    t.js("document.title = 'otra'");
+    t.settle();
+    t.js("document.querySelector('title').textContent = 'mas'");
+    t.settle();
+    assert_eq!(t.host.titles, ["espera", "fin", "otra", "mas"]);
+}

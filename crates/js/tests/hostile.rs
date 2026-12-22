@@ -398,3 +398,42 @@ fn presupuesto_con_reloj_cuenta_trabajo_y_no_espera() {
     let e = rt.eval("for (;;) {}", "t.js").unwrap_err();
     assert_eq!(e.kind, ErrorKind::Timeout);
 }
+
+/// Agotado el presupuesto (o interrumpido) dentro de codigo que llamo un anfitrion, que este se
+/// trague el error no salva al script que lo llamo: se corta en su siguiente comprobacion. Antes,
+/// si cada comprobacion caia dentro, el de fuera seguia sin limite.
+#[test]
+fn presupuesto_agotado_no_se_salva_tragandose_el_error() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static CPU_MS: AtomicU64 = AtomicU64::new(0);
+    let mut rt = Runtime::new(Limits::default());
+    rt.set_time_budget(Some(Duration::from_millis(100)));
+    rt.set_budget_clock(|| Some(Duration::from_millis(CPU_MS.load(Ordering::Relaxed))));
+    // Como quien crea el documento de un marco: ejecuta codigo y sigue si falla.
+    rt.register_function("traga", 0, |rt, _| {
+        CPU_MS.fetch_add(1000, Ordering::Relaxed);
+        let _ = rt.eval("for (;;) {}", "dentro.js");
+        Ok(rsm_js::Value::UNDEFINED)
+    });
+    // Lo mismo llamando a una funcion del script sin convertir el error.
+    rt.register_function("tragaFuncion", 1, |rt, call| {
+        CPU_MS.fetch_add(1000, Ordering::Relaxed);
+        let _ = rt.call_raw(call.arg(0), rsm_js::Value::UNDEFINED, &[]);
+        Ok(rsm_js::Value::UNDEFINED)
+    });
+    for call in ["traga()", "tragaFuncion(() => { for (;;) {} })"] {
+        let src = format!("var fin = false; for (let i = 0; i < 500; i++) {call}; fin = true");
+        let e = rt.eval(&src, "t.js").expect_err(call);
+        assert_eq!(e.kind, ErrorKind::Timeout, "{call}");
+        let fin = rt.eval("String(fin)", "t.js").unwrap();
+        assert_eq!(rt.value_to_string(fin).unwrap(), "false", "{call}");
+    }
+    let stop = rt.interrupt_handle();
+    rt.register_function("corta", 0, move |rt, _| {
+        stop.interrupt();
+        let _ = rt.eval("for (;;) {}", "dentro.js");
+        Ok(rsm_js::Value::UNDEFINED)
+    });
+    let e = rt.eval("for (let i = 0; i < 500; i++) corta()", "t.js").unwrap_err();
+    assert_eq!(e.kind, ErrorKind::Interrupted);
+}

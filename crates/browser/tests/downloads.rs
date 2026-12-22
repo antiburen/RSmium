@@ -294,14 +294,37 @@ fn a_click_is_one_gesture_in_either_order() {
     // `/dl0` (la ventana nueva) no contesta hasta que la descarga de `/dl1` esta en disco.
     let first = std::env::temp_dir().join(format!("rsmium-descargas-orden-{}", std::process::id())).join("perfil").join("Descargas").join("archivo.bin");
     c.hold_dl0.set(first).unwrap();
+    // Sin cambiar de pestana a mano: «hecho» solo se ve si la de la descarga se cerro y la de la
+    // pagina volvio a estar activa.
     let script = format!(
         "navegar http://127.0.0.1:{port}/\nesperar_carga\nesperar_titulo cargada 120\nclic 450 400\nesperar_descargas 1 120\n\
-         esperar_carga\nesperar_descargas 1 120\ntecla ctrl+1\nesperar_titulo hecho 120\ntitulo titulos.txt\ninforme informe.txt\n\
-         orden bloquear\nsalir\n"
+         esperar_titulo hecho 120\ntitulo titulos.txt\ninforme informe.txt\norden bloquear\nsalir\n"
     );
     let (dir, titles) = run("orden", &script, |_| {});
     let diag = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap_or_default();
     assert_eq!(downloaded(&dir), ["archivo.bin"], "un clic, una descarga: {titles:?} {}{}", diag("prueba.log"), diag("informe.txt"));
+    assert_eq!(titles, ["hecho"], "{}{}", diag("prueba.log"), diag("informe.txt"));
+    assert!(!diag("informe.txt").contains("pestana 1:"), "{}", diag("informe.txt"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// La pregunta de la pestana que se cerro sin descargar sigue en la de la pagina: al permitirla,
+/// la descarga empieza.
+#[test]
+fn the_question_of_a_closed_popup_moves_to_its_opener() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let (port, c) = server(PAGE_CLICK);
+    let first = std::env::temp_dir().join(format!("rsmium-descargas-permitir-{}", std::process::id())).join("perfil").join("Descargas").join("archivo.bin");
+    c.hold_dl0.set(first).unwrap();
+    let script = format!(
+        "navegar http://127.0.0.1:{port}/\nesperar_carga\nesperar_titulo cargada 120\nclic 450 400\nesperar_descargas 1 120\n\
+         esperar_titulo hecho 120\norden permitir\nesperar_descargas 2 120\ntitulo titulos.txt\ninforme informe.txt\nsalir\n"
+    );
+    let (dir, titles) = run("permitir", &script, |_| {});
+    let diag = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap_or_default();
+    assert_eq!(downloaded(&dir).len(), 2, "{titles:?} {}{}", diag("prueba.log"), diag("informe.txt"));
     assert_eq!(titles, ["hecho"], "{}{}", diag("prueba.log"), diag("informe.txt"));
     let _ = std::fs::remove_dir_all(&dir);
 }

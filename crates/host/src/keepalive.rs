@@ -10,8 +10,9 @@
 //! Chrome, que tambien las limita en vuelo).
 
 use rsm_net::Canceller;
-use rsm_protocol::{PageId, RequestId};
+use rsm_protocol::RequestId;
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 /// En vuelo por renderer, y sus cuerpos en total.
@@ -29,9 +30,21 @@ struct Flight {
     incognito: bool,
     size: usize,
     cancel: Canceller,
-    /// La pidio un documento vivo: quien es, para saber cuando termina, y su plazo desde que
-    /// este se fue (las demas lo llevan en la propia peticion).
-    live: Option<(PageId, RequestId, Instant)>,
+    /// La pidio un documento vivo: su plazo desde que este se fue (las demas lo llevan en la
+    /// propia peticion).
+    until: Option<Instant>,
+}
+
+/// Una peticion en curso de un documento vivo (ver `PageState::fetches`).
+pub(crate) struct PageFetch {
+    /// Numero que le da el navegador ([`Keepalive::number`]). El del renderer no la identifica:
+    /// puede repetirlo en cuanto su documento se va.
+    pub id: u64,
+    pub cancel: Canceller,
+    /// Pedida con `keepalive`: el tamano de su cuerpo.
+    pub beacon: Option<usize>,
+    /// Puesto cuando su documento se va: desde entonces nada de ella sale hacia el renderer.
+    pub gone: Arc<Mutex<bool>>,
 }
 
 #[derive(Default)]
@@ -57,52 +70,43 @@ impl Keepalive {
         n_host < PER_HOST && b_host + size <= BYTES_PER_HOST && n_prof < PER_PROFILE && b_prof + size <= BYTES_PER_PROFILE
     }
 
-    /// Anota una en vuelo; el numero es para [`Keepalive::done`].
-    pub(crate) fn start(&mut self, host: u32, incognito: bool, size: usize, cancel: Canceller) -> u64 {
+    /// Un numero de peticion que no se repite.
+    pub(crate) fn number(&mut self) -> u64 {
         self.next += 1;
-        self.live.insert(self.next, Flight { host, incognito, size, cancel, live: None });
         self.next
     }
 
-    /// El documento de `page` que las pidio se va (otro documento, o la pagina se cierra): corta
-    /// sus peticiones en curso (`fetches`), salvo las de `keepalive` (`sizes`: sus cuerpos),
-    /// que siguen mientras quepan en los topes. Vacia las dos.
-    pub(crate) fn release(
-        &mut self,
-        host: u32,
-        incognito: bool,
-        page: PageId,
-        fetches: &mut HashMap<RequestId, Canceller>,
-        sizes: &mut HashMap<RequestId, usize>,
-    ) {
-        let now = Instant::now();
-        self.expire(now);
-        let mut all: Vec<_> = fetches.drain().collect();
-        // En el orden en que se pidieron: si no caben todas, siguen las primeras.
-        all.sort_unstable_by_key(|f| f.0);
-        for (request, cancel) in all {
-            match sizes.get(&request) {
-                Some(&size) if self.fits(host, incognito, size) => {
-                    let id = self.start(host, incognito, size, cancel);
-                    if let Some(f) = self.live.get_mut(&id) {
-                        f.live = Some((page, request, now + TIMEOUT));
-                    }
-                }
-                _ => cancel.cancel(),
-            }
-        }
-        sizes.clear();
+    /// Anota una en vuelo; el numero es para [`Keepalive::done`].
+    pub(crate) fn start(&mut self, host: u32, incognito: bool, size: usize, cancel: Canceller) -> u64 {
+        let id = self.number();
+        self.live.insert(id, Flight { host, incognito, size, cancel, until: None });
+        id
     }
 
-    /// Termino la peticion `request` que pidio un documento de `page`.
-    pub(crate) fn done_live(&mut self, page: PageId, request: RequestId) {
-        self.live.retain(|_, f| !f.live.is_some_and(|l| (l.0, l.1) == (page, request)));
+    /// El documento que las pidio se va (otro documento, o la pagina se cierra): corta sus
+    /// peticiones en curso, salvo las de `keepalive`, que siguen mientras quepan en los topes.
+    /// Ninguna envia ya nada al renderer. Vacia `fetches`.
+    pub(crate) fn release(&mut self, host: u32, incognito: bool, fetches: &mut HashMap<RequestId, PageFetch>) {
+        let now = Instant::now();
+        self.expire(now);
+        let mut all: Vec<PageFetch> = fetches.drain().map(|(_, f)| f).collect();
+        // En el orden en que se pidieron: si no caben todas, siguen las primeras.
+        all.sort_unstable_by_key(|f| f.id);
+        for f in all {
+            *f.gone.lock().unwrap_or_else(PoisonError::into_inner) = true;
+            match f.beacon {
+                Some(size) if self.fits(host, incognito, size) => {
+                    self.live.insert(f.id, Flight { host, incognito, size, cancel: f.cancel, until: Some(now + TIMEOUT) });
+                }
+                _ => f.cancel.cancel(),
+            }
+        }
     }
 
     /// Corta las de documentos que vivian que pasaron su plazo.
     pub(crate) fn expire(&mut self, now: Instant) {
         self.live.retain(|_, f| {
-            let late = f.live.is_some_and(|l| now >= l.2);
+            let late = f.until.is_some_and(|u| now >= u);
             if late {
                 f.cancel.cancel();
             }
@@ -177,15 +181,15 @@ mod tests {
         let mut k = Keepalive::default();
         // Una normal (1) y mas de `keepalive` de las que caben por renderer.
         let n = PER_HOST as u32 + 2;
-        let mut fetches: HashMap<RequestId, Canceller> = (1..=n + 1).map(|i| (i, cancel())).collect();
-        let mut sizes: HashMap<RequestId, usize> = (2..=n + 1).map(|i| (i, 10)).collect();
-        k.release(1, false, 7, &mut fetches, &mut sizes);
-        assert!(fetches.is_empty() && sizes.is_empty());
+        let mut fetches: HashMap<RequestId, PageFetch> =
+            (1..=n + 1).map(|i| (i, PageFetch { id: k.number(), cancel: cancel(), beacon: (i > 1).then_some(10), gone: Arc::default() })).collect();
+        let gone: Vec<Arc<Mutex<bool>>> = fetches.values().map(|f| f.gone.clone()).collect();
+        let second = fetches[&2].id;
+        k.release(1, false, &mut fetches);
+        assert!(fetches.is_empty() && gone.iter().all(|g| *g.lock().unwrap()));
         assert_eq!(k.in_flight(), PER_HOST);
-        // Al terminar una se libera su sitio; la de otra pagina con el mismo numero no.
-        k.done_live(8, 2);
-        assert_eq!(k.in_flight(), PER_HOST);
-        k.done_live(7, 2);
+        // Al terminar una se libera su sitio.
+        k.done(second);
         assert_eq!(k.in_flight(), PER_HOST - 1);
         // Pasado su plazo se cortan; las que ya salieron sin documento llevan el suyo aparte.
         k.start(2, false, 10, cancel());

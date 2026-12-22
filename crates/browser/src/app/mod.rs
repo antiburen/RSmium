@@ -1514,9 +1514,30 @@ impl App {
         // Bloqueado, o ya hay una pregunta (o un permiso) en pantalla: se descarta.
         if saved == Some(false) || tb.download_prompt.is_some() || tb.permission.is_some() {
             held.reject();
-        } else {
-            tb.download_prompt = Some(held);
+            self.windows[w].redraw();
+            return;
         }
+        // Una pestana abierta solo para la descarga se cierra, como en Chrome, tambien si aun hay
+        // que preguntar: la pregunta pasa a la pestana de la pulsacion que la abrio, si esta libre.
+        let opener = click.and_then(|(id, _)| self.find_tab(id).map(|x| (id, x))).filter(|&(_, (cw, ct))| {
+            let o = &self.windows[cw].tabs[ct];
+            (cw, ct) != (w, t) && o.download_prompt.is_none() && o.permission.is_none()
+        });
+        let (mut w, mut t) = (w, t);
+        if let Some((id, _)) = opener
+            && self.windows[w].tabs[t].entries.is_empty()
+            && self.windows[w].tabs.len() > 1
+        {
+            let was_active = self.windows[w].active == t;
+            self.close_tab(w, t);
+            // Cerrar movio los indices.
+            let Some(at) = self.find_tab(id) else { return held.reject() };
+            (w, t) = at;
+            if was_active {
+                self.activate_tab(w, t);
+            }
+        }
+        self.windows[w].tabs[t].download_prompt = Some(held);
         self.windows[w].redraw();
     }
 
