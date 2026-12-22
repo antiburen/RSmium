@@ -37,7 +37,13 @@ pub const MAX_PLAYERS_PER_PAGE: usize = 48;
 const MEMORY_LIMIT: usize = 2 << 30;
 /// Un proceso de medios sin reproductores se conserva este tiempo por si llega otro.
 const LINGER: Duration = Duration::from_secs(10);
-const HELLO_TIMEOUT: Duration = Duration::from_secs(20);
+/// Arranque (ver [`crate::startup`]): sin avanzar en [`START_STALL`], o gastados
+/// [`START_CPU_LIMIT`] de CPU propia sin saludar, es un fallo. Con el equipo saturado un
+/// arranque sano puede tardar mucho mas de reloj; un tope de reloj (20 s) lo daba por fallido.
+const START_STALL: Duration = Duration::from_secs(15);
+const START_CPU_LIMIT: Duration = Duration::from_secs(60);
+/// Lo que se espera a la lista de formatos tras pedirla a un proceso que ya saludo.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// Contadores del video por GPU (diagnostico: pagina de estado y pruebas): paquetes enviados,
 /// fotogramas decodificados, fotogramas mostrados y perdidas.
@@ -86,6 +92,10 @@ pub struct MediaConfig {
     /// Permite el perfil de aislamiento menor que necesitan WebM, VP8 y VP9 (ver
     /// [`MediaProfile::Extensions`]). Apagado por defecto: lo decide el usuario en Configuracion.
     pub extensions: bool,
+    /// Pruebas: cuanto puede pasar el arranque sin avanzar (por omision [`START_STALL`]).
+    pub start_stall: Option<Duration>,
+    /// Pruebas: CPU que puede gastar el arranque (por omision [`START_CPU_LIMIT`]).
+    pub start_cpu_limit: Option<Duration>,
 }
 
 pub(crate) struct Process {
@@ -381,9 +391,15 @@ impl Inner {
             })
             .map_err(|e| e.to_string())?;
         let p = Arc::new(Process { process, chan, idle: Mutex::new(None), dead: AtomicBool::new(false) });
-        match rx.recv_timeout(HELLO_TIMEOUT) {
-            Ok(FromMedia::Hello { version }) if version == rsm_protocol::media::MEDIA_PROTOCOL_VERSION => Ok((p, rx)),
-            _ => Err("el proceso de medios no arranco".into()),
+        let limits =
+            crate::startup::Limits { stall: self.cfg.start_stall.unwrap_or(START_STALL), cpu_limit: self.cfg.start_cpu_limit.unwrap_or(START_CPU_LIMIT) };
+        let (got, waited) = crate::startup::wait(&rx, &p.process, 1, limits);
+        match got.first() {
+            Some(FromMedia::Hello { version }) if *version == rsm_protocol::media::MEDIA_PROTOCOL_VERSION => Ok((p, rx)),
+            _ => {
+                let _ = p.process.kill();
+                Err(format!("el proceso de medios no arranco ({waited})"))
+            }
         }
     }
 
@@ -803,7 +819,7 @@ impl MediaHub {
                     }
                 };
                 let _ = p.chan.send(ToMedia::Probe {}.encode());
-                let names = match rx.recv_timeout(HELLO_TIMEOUT) {
+                let names = match rx.recv_timeout(PROBE_TIMEOUT) {
                     Ok(FromMedia::Formats { formats }) => formats,
                     _ => Vec::new(),
                 };
@@ -820,6 +836,17 @@ impl MediaHub {
 
     pub fn formats(&self) -> Option<Formats> {
         self.inner.current_formats()
+    }
+
+    /// Pruebas: lanza un proceso de medios del perfil estricto, espera su saludo como siempre y
+    /// lo cierra. El error dice por que no arranco.
+    #[doc(hidden)]
+    pub fn check_start(&self) -> Result<(), String> {
+        let (p, _) = self.inner.launch(None, MediaProfile::Strict)?;
+        let _ = p.chan.send(ToMedia::Shutdown {}.encode());
+        let _ = p.process.wait(Some(Duration::from_millis(500)));
+        let _ = p.process.kill();
+        Ok(())
     }
 
     /// Formatos para un renderer de ese perfil: HEVC, que solo se decodifica por hardware, si

@@ -54,6 +54,70 @@ fn media_child_entry() {
     }
 }
 
+/// Arranque lento pero trabajando (como con el equipo saturado): 6 s de reloj gastando CPU antes
+/// de ser un proceso de medios.
+#[test]
+fn media_child_slow() {
+    if sandbox::is_sandboxed_child() {
+        burn(Some(Duration::from_secs(6)));
+        rsmium::media::child_entry();
+    }
+}
+
+/// Arranque dormido (como uno colgado): no avanza.
+#[test]
+fn media_child_asleep() {
+    if sandbox::is_sandboxed_child() {
+        std::thread::sleep(Duration::from_secs(120));
+        rsmium::media::child_entry();
+    }
+}
+
+/// Arranque perdido en un bucle: trabaja sin terminar nunca.
+#[test]
+fn media_child_spinning() {
+    if sandbox::is_sandboxed_child() {
+        burn(None);
+    }
+}
+
+fn burn(time: Option<Duration>) {
+    let t = Instant::now();
+    let mut x = 0u64;
+    while time.is_none_or(|d| t.elapsed() < d) {
+        x = std::hint::black_box(x.wrapping_mul(6364136223846793005).wrapping_add(1));
+    }
+}
+
+/// El arranque del proceso de medios no tiene tope de reloj: uno lento que avanza (gasta CPU)
+/// arranca aunque pase de sobra el plazo sin avanzar; uno dormido no avanza y falla por eso; uno
+/// que trabaja sin terminar falla al gastar su tope de CPU (aqui 1 s en vez de 60 s).
+#[test]
+fn media_start_is_limited_by_progress_and_cpu_not_wall_clock() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let hub = |entry: &str, stall: u64, cpu: u64| {
+        let args = [entry, "--exact", "--test-threads=1", "-q"].iter().map(Into::into).collect();
+        let cfg = MediaConfig {
+            null_audio: true,
+            launch_args: Some(args),
+            start_stall: Some(Duration::from_secs(stall)),
+            start_cpu_limit: Some(Duration::from_secs(cpu)),
+            ..MediaConfig::default()
+        };
+        rsmium::host::media::MediaHub::new(cfg, Arc::new(|_| {}))
+    };
+    let t = Instant::now();
+    let slow = hub("media_child_slow", 3, 3600).check_start();
+    assert!(slow.is_ok(), "lento pero avanzando: {slow:?}");
+    assert!(t.elapsed() >= Duration::from_secs(6), "saludo antes de acabar de trabajar: {:?}", t.elapsed());
+    let asleep = hub("media_child_asleep", 2, 3600).check_start().unwrap_err();
+    assert!(asleep.contains("no arranco") && asleep.ends_with("sin avanzar)"), "{asleep}");
+    let spinning = hub("media_child_spinning", 3600, 1).check_start().unwrap_err();
+    assert!(spinning.contains("no arranco") && spinning.ends_with("tope de CPU)"), "{spinning}");
+}
+
 /// Video gris: oscuro el primer segundo, medio el segundo y claro el tercero. Con un tono.
 fn clip() -> &'static [u8] {
     static V: OnceLock<Vec<u8>> = OnceLock::new();
@@ -431,7 +495,7 @@ fn open_with(path: &str, extensions: bool) -> Run {
     let args = |entry: &str| [entry, "--exact", "--test-threads=1", "-q"].iter().map(Into::into).collect::<Vec<_>>();
     let cfg = HostConfig {
         launch_args: args("engine_child_entry"),
-        media: MediaConfig { null_audio: true, launch_args: Some(args("media_child_entry")), extensions },
+        media: MediaConfig { null_audio: true, launch_args: Some(args("media_child_entry")), extensions, ..MediaConfig::default() },
         gpu: gpu_on(),
         ..HostConfig::default()
     };

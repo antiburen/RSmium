@@ -321,6 +321,7 @@ pub fn run(opts: Options, started: Instant) -> i32 {
             null_audio: opts.test_script.is_some(),
             launch_args: opts.child_launch.as_ref().map(|l| l.media.clone()),
             extensions: crate::host::scripts::webm_allowed(&profile.settings.permissions),
+            ..Default::default()
         },
         launch_args: opts.child_launch.as_ref().map_or_else(|| HostConfig::default().launch_args, |l| l.renderer.clone()),
         // El formulario local de las pruebas va por http://127.0.0.1.

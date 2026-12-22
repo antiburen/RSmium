@@ -34,12 +34,9 @@ use std::time::{Duration, Instant};
 /// [`PRESENT_TIMEOUT`] por fotograma.
 pub const HANG_TIMEOUT: Duration = Duration::from_secs(10);
 const PING_INTERVAL: Duration = Duration::from_secs(1);
-/// Arranque: mientras avance (mensajes o tiempo de CPU) no es una caida, aunque tarde (equipo
-/// saturado, antivirus). Sin avanzar en [`START_STALL`], o gastados [`START_CPU_LIMIT`] de CPU
-/// propia sin terminar, si lo es. El tope es de CPU y no de reloj: con el equipo saturado (otros
-/// procesos usando la CPU y la GPU) el arranque llego a pasar de 3 minutos con solo unos 5 s
-/// de CPU, y un tope de reloj lo contaba como caida; uno que se pierde dando vueltas si
-/// gasta CPU. Normalmente el arranque gasta menos de 1 s.
+/// Arranque (ver [`crate::startup`]): sin avanzar en [`START_STALL`], o gastados
+/// [`START_CPU_LIMIT`] de CPU propia sin terminar, es una caida. Normalmente el arranque gasta
+/// menos de 1 s.
 const START_STALL: Duration = Duration::from_secs(15);
 const START_CPU_LIMIT: Duration = Duration::from_secs(60);
 /// Intentos de lanzar un proceso que muere al nacer (sin saludar) antes de contarlo como caida:
@@ -48,8 +45,6 @@ const START_CPU_LIMIT: Duration = Duration::from_secs(60);
 const BIRTH_ATTEMPTS: u32 = 3;
 /// Espera antes de cada reintento, por intento.
 const BIRTH_RETRY: Duration = Duration::from_millis(500);
-/// Tiempo de CPU que cuenta como avance.
-const START_PROGRESS: Duration = Duration::from_millis(20);
 /// Lo que se espera a una superficie antes de dejar de esperarla (sin bloquear la interfaz).
 const REPLY_TIMEOUT: Duration = Duration::from_secs(2);
 /// Superficies pedidas que se dejaron de esperar y cuya respuesta aun no llego.
@@ -628,38 +623,7 @@ impl Inner {
             .map_err(|e| fail(e.to_string(), true))?;
         let stall = cfg.start_stall.unwrap_or(START_STALL);
         let cpu_limit = cfg.start_cpu_limit.unwrap_or(START_CPU_LIMIT);
-        let (start, mut last) = (Instant::now(), Instant::now());
-        let mut cpu = rsm_sys::process::cpu_time(process.as_handle()).unwrap_or_default();
-        let mut got = Vec::new();
-        while got.len() < 2 {
-            match rx.recv_timeout(Duration::from_millis(250)) {
-                Ok(m) => {
-                    got.push(m);
-                    last = Instant::now();
-                }
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                    if process.wait(Some(Duration::ZERO)).ok().flatten().is_some() {
-                        break;
-                    }
-                    let now = rsm_sys::process::cpu_time(process.as_handle()).unwrap_or_default();
-                    if now >= cpu + START_PROGRESS {
-                        (cpu, last) = (now, Instant::now());
-                    }
-                    if last.elapsed() >= stall || now >= cpu_limit {
-                        break;
-                    }
-                }
-            }
-        }
-        // Por que se dejo de esperar, para el registro de caidas.
-        let waited = format!(
-            "{} de 2 mensajes, {} ms de CPU, {} ms sin avanzar, {} ms en total",
-            got.len(),
-            cpu.as_millis(),
-            last.elapsed().as_millis(),
-            start.elapsed().as_millis()
-        );
+        let (got, waited) = crate::startup::wait(&rx, &process, 2, crate::startup::Limits { stall, cpu_limit });
         let said_hello = matches!(got.first(), Some(FromGpu::Hello { .. }));
         let mut got = got.into_iter();
         let (hello, info) = (got.next().ok_or(()), got.next().ok_or(()));
