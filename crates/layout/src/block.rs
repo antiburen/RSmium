@@ -330,7 +330,11 @@ impl Engine<'_> {
         if any {
             r.w += pd.r;
             r.h += pd.b;
-            f.overflow = f.overflow.union(r);
+            // Si junto al area de relleno sigue sin ancho o sin alto, no cuenta, como en Chrome.
+            let all = f.overflow.union(r);
+            if all.w > 0.0 && all.h > 0.0 {
+                f.overflow = all;
+            }
         }
     }
 
