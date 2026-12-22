@@ -27,7 +27,7 @@ use rsm_sys::sandbox::{self, MediaProfile, SandboxedProcess};
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::os::windows::io::AsHandle;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
@@ -99,6 +99,8 @@ pub struct MediaConfig {
 }
 
 pub(crate) struct Process {
+    /// Unico entre todos los procesos de medios del navegador.
+    id: u64,
     pub process: SandboxedProcess,
     pub chan: AsyncChannel,
     /// Desde cuando no tiene reproductores.
@@ -231,6 +233,22 @@ impl Player {
             let _ = p.chan.send(m.encode());
         }
     }
+}
+
+/// Numero del proximo proceso de medios: cada uno tiene el suyo, nunca repetido.
+static NEXT_PROCESS: AtomicU64 = AtomicU64::new(1);
+
+/// Lo que ocupa `key` en `map` es el proceso `id`.
+fn is_current<K: Eq + std::hash::Hash, T>(map: &HashMap<K, T>, key: &K, id: u64, id_of: impl Fn(&T) -> u64) -> bool {
+    map.get(key).is_some_and(|p| id_of(p) == id)
+}
+
+/// Quita de `map` lo que hay en `key` si es el proceso `id` (o, sin `id`, lo que haya).
+fn take_same<K: Eq + std::hash::Hash, T>(map: &mut HashMap<K, T>, key: &K, id: Option<u64>, id_of: impl Fn(&T) -> u64) -> Option<T> {
+    if id.is_some_and(|id| !is_current(map, key, id, &id_of)) {
+        return None;
+    }
+    map.remove(key)
 }
 
 /// Un lanzamiento en curso. Quien llega mientras tanto espera su resultado en vez de lanzar otro.
@@ -384,6 +402,9 @@ impl Inner {
         let (tx, rx) = std::sync::mpsc::channel();
         let weak = Arc::downgrade(self);
         let mut greeted = false;
+        // Su hilo lector solo habla por el: no da por muerto ni manda mensajes a otro que ya
+        // ocupe su clave (el renderer se cerro y se lanzo otro antes de que este notara su fin).
+        let id = NEXT_PROCESS.fetch_add(1, Ordering::Relaxed);
         let chan = chan
             .spawn(move |r| {
                 let Some(inner) = weak.upgrade() else { return };
@@ -396,14 +417,14 @@ impl Inner {
                     (Some(m @ FromMedia::Formats { .. }), None) if greeted => {
                         let _ = tx.send(m);
                     }
-                    (Some(m), Some(o)) if greeted => inner.on_message(o, m),
+                    (Some(m), Some(o)) if greeted => inner.on_message(o, id, m),
                     // Canal roto o mensaje invalido: el proceso deja de ser de fiar.
-                    (_, Some(o)) => inner.process_gone(o),
+                    (_, Some(o)) => inner.process_gone(o, Some(id)),
                     (_, None) => {}
                 }
             })
             .map_err(|e| e.to_string())?;
-        let p = Arc::new(Process { process, chan, idle: Mutex::new(None), dead: AtomicBool::new(false) });
+        let p = Arc::new(Process { id, process, chan, idle: Mutex::new(None), dead: AtomicBool::new(false) });
         let limits =
             crate::startup::Limits { stall: self.cfg.start_stall.unwrap_or(START_STALL), cpu_limit: self.cfg.start_cpu_limit.unwrap_or(START_CPU_LIMIT) };
         let (got, waited) = crate::startup::wait(&rx, &p.process, 1, limits);
@@ -482,8 +503,10 @@ impl Inner {
         }
     }
 
-    fn process_gone(self: &Arc<Self>, key: (u32, MediaProfile)) {
-        let Some(p) = lock(&self.processes).remove(&key) else { return };
+    /// El proceso de `key` dejo de ser de fiar: se termina y sus reproductores reciben un error.
+    /// Con `id`, solo si es ese proceso (`None`: el que haya).
+    fn process_gone(self: &Arc<Self>, key: (u32, MediaProfile), id: Option<u64>) {
+        let Some(p) = take_same(&mut lock(&self.processes), &key, id, |p| p.id) else { return };
         p.dead.store(true, Ordering::Release);
         let _ = p.process.kill();
         let players: Vec<Arc<Player>> = lock(&self.players).values().cloned().collect();
@@ -508,7 +531,11 @@ impl Inner {
     }
 
     /// Mensaje de un proceso de medios. Se valida contra lo que el navegador sabe.
-    fn on_message(self: &Arc<Self>, owner: (u32, MediaProfile), m: FromMedia) {
+    fn on_message(self: &Arc<Self>, owner: (u32, MediaProfile), id: u64, m: FromMedia) {
+        // Solo cuenta el proceso que ocupa su clave: uno viejo que aun no noto su fin, no.
+        if !is_current(&lock(&self.processes), &owner, id, |p| p.id) {
+            return;
+        }
         use FromMedia as F;
         let key = match &m {
             F::Hello { .. } | F::Formats { .. } => return,
@@ -531,7 +558,7 @@ impl Inner {
         };
         let Some(p) = self.player(key) else { return };
         if p.host != owner.0 {
-            return self.process_gone(owner);
+            return self.process_gone(owner, Some(id));
         }
         let mixer = self.mixer();
         match m {
@@ -965,7 +992,7 @@ impl MediaHub {
         self.inner.cancel_launches(|k| k.1 == MediaProfile::Extensions);
         let keys: Vec<(u32, MediaProfile)> = lock(&self.inner.processes).keys().filter(|k| k.1 == MediaProfile::Extensions).copied().collect();
         for k in keys {
-            self.inner.process_gone(k);
+            self.inner.process_gone(k, None);
         }
         if let Some(f) = self.inner.current_formats() {
             (self.inner.listener)(HubEvent::Formats(f));
@@ -1360,6 +1387,26 @@ impl Drop for MediaHub {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Un proceso que acaba solo se quita a si mismo: si su clave ya es de otro (el renderer se
+    /// cerro y se lanzo uno nuevo), ese sigue. Sin decir cual, se quita el que haya.
+    #[test]
+    fn a_dying_process_only_removes_itself() {
+        // Proceso 1, el viejo, ya fuera; el 2 ocupa su clave. Se mira por su numero, como en
+        // `processes`.
+        let id = |p: &u64| *p;
+        let mut map = HashMap::from([(7u32, 2u64)]);
+        assert!(!is_current(&map, &7, 1, id), "los mensajes del viejo no cuentan");
+        assert!(is_current(&map, &7, 2, id));
+        assert_eq!(take_same(&mut map, &7, Some(1), id), None);
+        assert_eq!(map.get(&7), Some(&2), "quito al nuevo");
+        assert_eq!(take_same(&mut map, &8, Some(1), id), None);
+        assert_eq!(take_same(&mut map, &7, Some(2), id), Some(2));
+        assert!(map.is_empty());
+        map.insert(7, 1);
+        assert_eq!(take_same(&mut map, &7, None, id), Some(1));
+        assert!(map.is_empty());
+    }
 
     /// Solo un video que se sabe no opaco va a una textura WebGL: ni uno opaco ni uno del que aun
     /// no se sabe (la respuesta no ha llegado).
