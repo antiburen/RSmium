@@ -515,6 +515,7 @@ impl e::Host for Bridge<'_> {
             user_gesture: r.user_gesture,
             replace: r.replace,
             form: r.form,
+            referrer_policy: referrer(r.referrer_policy),
         });
     }
     fn context_menu(&mut self, m: e::ContextMenu) {
@@ -757,6 +758,7 @@ impl e::Host for Bridge<'_> {
             user_gesture: r.user_gesture,
             replace: r.replace,
             form: r.form,
+            referrer_policy: referrer(r.referrer_policy),
         };
         self.0.navigate_frame(window.map(window_ref), name, req);
     }
@@ -990,6 +992,9 @@ impl PageEngine for Engine {
     fn frame_loaded(&mut self, host: &mut dyn EngineHost, frame: u32) {
         self.page.frame_loaded(&mut Bridge(host), frame);
         self.after(host);
+    }
+    fn frame_tree(&mut self, _host: &mut dyn EngineHost, tree: e::FrameTree) {
+        self.page.frame_tree(tree);
     }
     fn frame_message(&mut self, host: &mut dyn EngineHost, source: p::WindowRef, origin: &str, data: &[u8], ports: &[(u64, u64)]) {
         let source = match source {

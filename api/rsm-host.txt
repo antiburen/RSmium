@@ -364,6 +364,7 @@ host: PageNavigation.body: Option<Vec<u8>>, pub content_type: Option<String>, pu
 host: PageNavigation.initiator: Origin
 host: PageNavigation.method: String
 host: PageNavigation.referrer: Url
+host: PageNavigation.referrer_policy: Option<rsm_net::ReferrerPolicy>
 host: PageNavigation.url: Url
 host: PageOptions.height: u32
 host: PageOptions.key: SiteKey

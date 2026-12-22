@@ -177,6 +177,7 @@ impl Doc {
                     user_gesture: false,
                     replace: true,
                     form: false,
+                    referrer_policy: self.policy,
                 });
             } else {
                 wake(Some(*at));

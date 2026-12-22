@@ -404,3 +404,13 @@ fn console_summarizes_large_values() {
     assert!(logs[0].len() < 2000 && logs[0].starts_with("[{k0: 0, k1: 1, k2: 2, k3: 3, k4: 4, ...}"), "{}", &logs[0][..200.min(logs[0].len())]);
     assert_eq!(logs[1], "{uno: 1, dos: {a: 1, b: 2, c: 3, d: 4, e: 5, ...}}");
 }
+
+/// Asignar `location` navega, como `location.href`, por cualquiera de sus nombres.
+#[test]
+fn asignar_location_navega() {
+    let (mut w, sh) = window();
+    js(&mut w, "location = '/a'; window.location = '/b'; self.location = '/c'; document.location = '/d'; new Document().location = '/nada'");
+    let pedidas: Vec<String> = sh.navigations.borrow().iter().map(|n| n.url.rsplit('/').next().unwrap().to_string()).collect();
+    assert_eq!(pedidas, ["a", "b", "c", "d"]);
+    assert_eq!(js(&mut w, "[typeof location, typeof document.location, document.location === location].join()"), "object,object,true");
+}

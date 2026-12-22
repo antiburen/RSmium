@@ -400,6 +400,11 @@ pub fn deliver_message_ports(cx: &Cx, rt: &mut Runtime, target: Value, data: Val
     });
     cx.slot_set(rt, ev, "data", data)?;
     cx.slot_set(rt, ev, "source", source)?;
+    // De un puerto no se sabe quien escribe; de una ventana, su origen (ver `Origin.from`).
+    if !origin.is_empty() {
+        let sender = sv(rt, origin)?;
+        cx.slot_set(rt, ev, crate::origin_api::SENDER, sender)?;
+    }
     let ports = array(rt, ports)?;
     let f = cx.misc(rt, "freeze");
     let ports = call_fn(cx, rt, f, &[ports])?;

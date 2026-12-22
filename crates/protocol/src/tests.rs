@@ -179,6 +179,7 @@ fn samples_to_browser() -> Vec<ToBrowser> {
             user_gesture: true,
             replace: false,
             form: true,
+            referrer_policy: ReferrerPolicy::Default,
         },
         ToBrowser::Dialog { page: 1, doc: 2, dialog: 1, kind: DialogKind::Prompt, message: "?".into(), default_text: "x".into() },
         ToBrowser::ContextMenu {
@@ -276,6 +277,7 @@ fn samples_to_browser() -> Vec<ToBrowser> {
             user_gesture: true,
             replace: false,
             form: true,
+            referrer_policy: ReferrerPolicy::Origin,
         },
         ToBrowser::WsOpen { page: 1, doc: 2, socket: 3, url: "wss://a.example/s".into(), protocols: vec!["a".into(), "b".into()] },
         ToBrowser::WsSend { page: 1, doc: 2, socket: 3, binary: false, data: Bytes(b"hola".to_vec()) },
@@ -371,6 +373,7 @@ fn semantic_validation() {
             user_gesture: false,
             replace: false,
             form: false,
+            referrer_policy: ReferrerPolicy::Default,
         },
     ];
     for m in bad {
@@ -664,4 +667,26 @@ fn mse_frames_are_validated() {
     let op = |duration: i64, discard: i64| MseOp::Frames { track: 1, frames: vec![MseFrame { pts: 0, dts: 0, duration, size: 1, key: true, discard }] };
     assert!(op(200_000, 0).is_valid() && op(200_000, 65_000).is_valid() && op(0, MAX_MEDIA_TICKS).is_valid());
     assert!(!op(200_000, -1).is_valid() && !op(200_000, MAX_MEDIA_TICKS + 1).is_valid() && !op(-1, 0).is_valid());
+}
+
+/// Los marcos de las ventanas ajenas: acotados en numero y en nombre.
+#[test]
+fn frame_trees_are_bounded() {
+    let tree = |names: Vec<String>, kids: usize| ToRenderer::FrameTree {
+        page: 1,
+        doc: 1,
+        self_index: 0,
+        top: names.clone(),
+        parent: names,
+        children: (0..kids).map(|i| (i as u32, vec!["a".to_string()])).collect(),
+        same_top: true,
+        same_parent: false,
+        same_children: (0..kids.min(1)).map(|i| i as u32).collect(),
+    };
+    let ok = tree(vec![String::new(), "uno".into()], 2);
+    assert!(ok.validate().is_ok());
+    assert_eq!(ToRenderer::decode(&ok.encode()).unwrap(), ok);
+    assert!(tree(vec![String::new(); limits::MAX_FRAMES_PER_DOCUMENT + 1], 0).validate().is_err());
+    assert!(tree(vec!["n".repeat(limits::MAX_FRAME_NAME + 1)], 0).validate().is_err());
+    assert!(tree(Vec::new(), limits::MAX_FRAMES_PER_DOCUMENT + 1).validate().is_err());
 }

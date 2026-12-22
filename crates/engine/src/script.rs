@@ -82,6 +82,8 @@ pub(crate) struct Queue {
     pub frame_exits: Vec<u32>,
     /// Elementos insertados, o cuyo recurso cambio.
     pub resources: Vec<NodeId>,
+    /// Elementos a los que un script puso `src` o `srcdoc` (ver `Doc::frame_source_set`).
+    pub sources_set: Vec<(NodeId, bool)>,
     /// `<img>` cuya imagen puede ser otra, y si la cambiaron sus atributos.
     pub images: Vec<(NodeId, bool)>,
     /// Contenido nuevo de `<canvas>` (el ultimo de cada uno).
@@ -1140,6 +1142,13 @@ impl w::Host for Bridge {
                 q.controls.push(node);
             }
             return;
+        }
+        if name == "src" || name == "srcdoc" {
+            let mut q = self.q.borrow_mut();
+            let e = (node, name == "srcdoc");
+            if q.sources_set.len() < MAX_QUEUED && q.sources_set.last() != Some(&e) && doc.element(node).is_some_and(crate::frames::is_frame) {
+                q.sources_set.push(e);
+            }
         }
         if name == "style" {
             let mut q = self.q.borrow_mut();

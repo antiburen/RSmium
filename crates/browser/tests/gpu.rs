@@ -9,6 +9,7 @@
 //! GPU de hardware se omiten (y lo dicen) si no la hay.
 #![forbid(unsafe_code)]
 
+use rsm_host::host::gpu::{GpuConfig, GpuHost, GpuStatus};
 use rsm_sys::sandbox;
 use rsmium::app::{ChildLaunch, Options};
 use std::path::PathBuf;
@@ -1000,6 +1001,40 @@ fn gpu_start_that_burns_cpu_without_finishing_is_a_crash() {
     println!("{r:?}");
     let r = r.first().cloned().unwrap_or_default();
     assert!(r.contains("Unavailable") && r.contains("no arranco"), "gastar CPU sin terminar cuenta como caida: {r}");
+}
+
+/// Si se cierra el navegador mientras arranca su proceso de GPU, el arranque se deja y el proceso
+/// se termina: esperarlo (`vueltas` no acaba nunca, y aqui sin tope de CPU) lo dejaba vivo, y con
+/// el equipo cargado se juntaban decenas ahogandose entre si.
+#[test]
+fn a_gpu_start_nobody_needs_is_abandoned() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let cfg = GpuConfig {
+        enabled: true,
+        launch_args: Some(["gpu_child_entry", "--exact", "--test-threads=1", "-q"].iter().map(Into::into).collect()),
+        launch_env: vec![(rsmium::gpu::ENV_TEST.into(), "vueltas".into())],
+        start_cpu_limit: Some(Duration::from_secs(36_000)),
+        ..GpuConfig::default()
+    };
+    // El aviso vive mientras viva el anfitrion, y a este solo lo sujeta ya el hilo que arranca.
+    let held = std::sync::Arc::new(());
+    let (alive, inside) = (std::sync::Arc::downgrade(&held), held);
+    let host = GpuHost::new(
+        cfg,
+        std::sync::Arc::new(move || {
+            let _ = &inside;
+        }),
+        true,
+    );
+    // Que haya proceso que abandonar (si no hubiera dado tiempo, se abandona antes de crearlo).
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(host.status(), GpuStatus::Starting);
+    drop(host);
+    while alive.upgrade().is_some() {
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 /// Un proceso de GPU que muere al nacer, sin llegar a saludar (con el equipo saturado el sistema a
