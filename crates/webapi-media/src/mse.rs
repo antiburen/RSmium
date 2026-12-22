@@ -109,6 +109,19 @@ struct TrackState {
     frames: Vec<Meta>,
     /// Hace falta un fotograma clave antes de aceptar mas (tras descartar alguno).
     need_key: bool,
+    /// Del grupo de muestras en curso (las seguidas en tiempo de decodificacion): la ultima
+    /// decodificacion, la duracion mayor y hasta donde llega lo que presenta. `None` al empezar
+    /// uno.
+    last_dts: Option<f64>,
+    max_duration: f64,
+    highest_end: Option<f64>,
+}
+
+impl TrackState {
+    fn new_group(&mut self) {
+        (self.last_dts, self.max_duration, self.highest_end) = (None, 0.0, None);
+        self.need_key = true;
+    }
 }
 
 pub(crate) struct SbData {
@@ -124,14 +137,28 @@ pub(crate) struct SbData {
     parser: StreamParser,
     init: Option<InitDesc>,
     tracks: Vec<TrackState>,
-    /// Fin del ultimo grupo en modo `sequence`.
-    group_end: Option<f64>,
+    /// Modo `sequence`: donde empieza el grupo que viene (`timestampOffset` se ajusta con su
+    /// primera muestra).
+    group_start: Option<f64>,
+    /// Fin de lo anadido por el grupo en curso.
+    group_end: f64,
     bytes: usize,
     /// Datos de `appendBuffer` aun sin procesar.
     queued: Vec<u8>,
     removing: bool,
     /// Ya tuvo segmento de inicializacion: esta en `activeSourceBuffers`.
     active: bool,
+}
+
+impl SbData {
+    /// Lo que sigue no continua lo anadido: otro grupo, desde un fotograma clave.
+    fn reset_parser(&mut self) {
+        self.parser.reset();
+        self.tracks.iter_mut().for_each(TrackState::new_group);
+        if self.sequence {
+            self.group_start = Some(self.group_end);
+        }
+    }
 }
 
 fn ms_data<R>(cx: &Cx, d: u64, f: impl FnOnce(&mut MsData) -> R) -> Option<R> {
@@ -360,7 +387,17 @@ fn take_init(cx: &Cx, d: u64, b: u64, init: InitDesc) -> Result<bool, &'static s
             }
         } else {
             for t in &init.tracks {
-                x.tracks.push(TrackState { file: t.id, id: next, info: info_of(next, t), timescale: t.timescale, frames: Vec::new(), need_key: true });
+                x.tracks.push(TrackState {
+                    file: t.id,
+                    id: next,
+                    info: info_of(next, t),
+                    timescale: t.timescale,
+                    frames: Vec::new(),
+                    need_key: true,
+                    last_dts: None,
+                    max_duration: 0.0,
+                    highest_end: None,
+                });
                 next += 1;
             }
         }
@@ -392,73 +429,120 @@ fn ticks(s: f64) -> i64 {
     rsm_media::to_ticks(s.max(0.0))
 }
 
-/// Procesa las muestras de un segmento de medios: marcas de tiempo, ventana de anadido y
-/// sustitucion de lo que habia en ese tramo. Devuelve el fin de lo anadido.
+/// Muestras de una pista aun sin mandar al reproductor.
+#[derive(Default)]
+struct Batch {
+    /// Tramos de lo que habia que las nuevas sustituyen.
+    spans: Vec<(f64, f64)>,
+    meta: Vec<Meta>,
+    samples: Vec<MseSample>,
+    data: Vec<u8>,
+}
+
+impl Batch {
+    /// Sustituye en la pista y en el reproductor. Devuelve los bytes que se liberan.
+    fn flush(&mut self, t: &mut TrackState, out: &mut Vec<MseRequest>) -> usize {
+        if self.samples.is_empty() {
+            return 0;
+        }
+        let mut freed = 0;
+        for (start, end) in self.spans.drain(..) {
+            freed += remove_meta(t, start, end);
+            out.push(MseRequest::Remove { track: t.id, start: ticks(start), end: ticks(end) });
+        }
+        for m in self.meta.drain(..) {
+            let at = t.frames.partition_point(|g| g.pts <= m.pts);
+            if t.frames.len() < MAX_FRAMES {
+                t.frames.insert(at, m);
+            }
+        }
+        out.push(MseRequest::Samples { track: t.id, samples: std::mem::take(&mut self.samples), data: std::mem::take(&mut self.data) });
+        freed
+    }
+}
+
+/// Procesa las muestras de un segmento de medios como el algoritmo de la especificacion: marcas
+/// de tiempo, grupos de muestras seguidas, ventana de anadido y sustitucion de lo que habia.
+/// Devuelve el fin de lo anadido.
 fn take_media(cx: &Cx, d: u64, b: u64, frames: Vec<Frame>, data: &[u8]) -> Result<f64, &'static str> {
     let media = ms_data(cx, d, |m| m.media).flatten();
     let mut out: Vec<MseRequest> = Vec::new();
     let mut highest = 0.0f64;
     sb_data(cx, b, |x| {
-        // Modo `sequence`: el grupo empieza donde acabo el anterior.
-        if x.sequence
-            && let Some(first) =
-                frames.iter().filter_map(|f| x.tracks.iter().find(|t| t.file == f.track).map(|t| f.pts as f64 / f64::from(t.timescale))).reduce(f64::min)
-        {
-            x.timestamp_offset = x.group_end.unwrap_or(0.0) - first;
-        }
-        let offset = x.timestamp_offset;
-        let (ws, we) = (x.window_start, x.window_end);
-        for t in &mut x.tracks {
-            let scale = f64::from(t.timescale);
-            let mut kept: Vec<(Meta, &Frame, f64)> = Vec::new();
-            for f in frames.iter().filter(|f| f.track == t.file) {
-                let pts = f.pts as f64 / scale + offset;
-                let dts = f.dts as f64 / scale + offset;
-                let end = pts + f.duration as f64 / scale;
-                if pts < ws || end > we || pts < 0.0 {
-                    t.need_key = true;
-                    continue;
+        let mut batches: Vec<Batch> = x.tracks.iter().map(|_| Batch::default()).collect();
+        for (n, f) in frames.iter().enumerate() {
+            let Some(i) = x.tracks.iter().position(|t| t.file == f.track) else { continue };
+            let scale = f64::from(x.tracks[i].timescale);
+            let (raw_pts, raw_dts) = (f.pts as f64 / scale, f.dts as f64 / scale);
+            let duration = f.duration as f64 / scale;
+            let (pts, dts) = loop {
+                if x.sequence
+                    && let Some(start) = x.group_start.take()
+                {
+                    // El principio del grupo es para lo primero que se presente, de cualquier
+                    // pista: el analizador las da una detras de otra, no entrelazadas.
+                    let first = frames[n..].iter().filter_map(|g| x.tracks.iter().find(|t| t.file == g.track).map(|t| g.pts as f64 / f64::from(t.timescale)));
+                    (x.timestamp_offset, x.group_end) = (start - first.fold(raw_pts, f64::min), start);
+                    x.tracks.iter_mut().for_each(|t| t.need_key = true);
                 }
-                if t.need_key && !f.key {
-                    continue;
+                let (pts, dts) = (raw_pts + x.timestamp_offset, raw_dts + x.timestamp_offset);
+                let t = &x.tracks[i];
+                // Atras o con un hueco de mas de dos muestras (como Chrome, de las mayores del
+                // grupo): empieza otro grupo, en todas las pistas.
+                if t.last_dts.is_none_or(|l| dts >= l && dts - l <= 2.0 * t.max_duration.max(duration) + 1e-6) {
+                    break (pts, dts);
                 }
-                t.need_key = false;
-                kept.push((Meta { pts, end, key: f.key, size: f.size }, f, dts));
-            }
-            if kept.is_empty() {
+                if x.sequence {
+                    x.group_start = Some(x.group_end);
+                } else {
+                    x.group_end = pts;
+                }
+                for (t, batch) in x.tracks.iter_mut().zip(&mut batches) {
+                    x.bytes = x.bytes.saturating_sub(batch.flush(t, &mut out));
+                    t.new_group();
+                }
+            };
+            let (end, ws, we) = (pts + duration, x.window_start, x.window_end);
+            let (t, batch) = (&mut x.tracks[i], &mut batches[i]);
+            if pts < ws || end > we || pts < 0.0 {
+                t.need_key = true;
                 continue;
             }
-            let start = kept.iter().map(|k| k.0.pts).fold(f64::INFINITY, f64::min);
-            let stop = kept.iter().map(|k| k.0.end).fold(0.0f64, f64::max);
-            highest = highest.max(stop);
-            // Lo que habia en ese tramo se sustituye, con lo que dependia de ello.
-            remove_meta(t, start, stop);
-            out.push(MseRequest::Remove { track: t.id, start: ticks(start), end: ticks(stop) });
-            let mut bytes = Vec::with_capacity(kept.iter().map(|k| k.1.size).sum());
-            let mut samples = Vec::with_capacity(kept.len());
-            // Al reproductor, en orden de decodificacion (el del segmento).
-            for (m, f, dts) in &kept {
-                bytes.extend_from_slice(&data[f.offset..f.offset + f.size]);
-                samples.push(MseSample {
-                    pts: ticks(m.pts),
-                    dts: rsm_media::to_ticks(*dts),
-                    duration: ticks(m.end) - ticks(m.pts),
-                    size: f.size as u32,
-                    key: m.key,
-                    discard: rsm_media::to_ticks(f.discard as f64 / f64::from(t.timescale)),
-                });
-                x.bytes += f.size;
+            if t.need_key && !f.key {
+                continue;
             }
-            for (m, _, _) in kept {
-                let at = t.frames.partition_point(|g| g.pts <= m.pts);
-                if t.frames.len() < MAX_FRAMES {
-                    t.frames.insert(at, m);
+            t.need_key = false;
+            // Sustituye lo que habia desde donde llegaba el grupo. Una muestra que se presenta
+            // antes de eso (un fotograma B tras el P del que depende) no quita nada.
+            let from = match t.highest_end {
+                None => Some(pts),
+                Some(h) => (h <= pts).then_some(h),
+            };
+            if let Some(from) = from.filter(|from| end > *from) {
+                match batch.spans.last_mut() {
+                    Some(span) if from <= span.1 => span.1 = span.1.max(end),
+                    _ => batch.spans.push((from, end)),
                 }
             }
-            out.push(MseRequest::Samples { track: t.id, samples, data: bytes });
+            batch.meta.push(Meta { pts, end, key: f.key, size: f.size });
+            batch.data.extend_from_slice(&data[f.offset..f.offset + f.size]);
+            // Al reproductor, en orden de decodificacion (el del segmento).
+            batch.samples.push(MseSample {
+                pts: ticks(pts),
+                dts: rsm_media::to_ticks(dts),
+                duration: ticks(end) - ticks(pts),
+                size: f.size as u32,
+                key: f.key,
+                discard: rsm_media::to_ticks(f.discard as f64 / scale),
+            });
+            x.bytes += f.size;
+            (t.last_dts, t.max_duration) = (Some(dts), t.max_duration.max(duration));
+            t.highest_end = Some(t.highest_end.map_or(end, |h| h.max(end)));
+            x.group_end = x.group_end.max(end);
+            highest = highest.max(end);
         }
-        if x.sequence {
-            x.group_end = Some(highest);
+        for (t, batch) in x.tracks.iter_mut().zip(&mut batches) {
+            x.bytes = x.bytes.saturating_sub(batch.flush(t, &mut out));
         }
     })
     .ok_or("SourceBuffer desaparecido")?;
@@ -595,7 +679,7 @@ fn run_append(cx: &Cx, rt: &mut Runtime, sb: Value, b: u64, generation: u32) -> 
     if let Some(why) = failure {
         // Error de anadido: se descarta lo pendiente y el medio termina con error de decodificacion.
         cx.console(crate::host::ConsoleLevel::Warn, &format!("MediaSource: no se pudo usar lo anadido al SourceBuffer: {why}"));
-        sb_data(cx, b, |x| x.parser.reset());
+        sb_data(cx, b, |x| x.reset_parser());
         crate::events::fire_at(cx, rt, sb, "error", false, false)?;
         crate::events::fire_at(cx, rt, sb, "updateend", false, false)?;
         let ms = ms_value_of(cx, rt, sb)?;
@@ -874,7 +958,8 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
                 parser: StreamParser::new(Kind::of(&t)),
                 init: None,
                 tracks: Vec::new(),
-                group_end: None,
+                group_start: None,
+                group_end: 0.0,
                 bytes: 0,
                 queued: Vec::new(),
                 active: false,
@@ -989,7 +1074,7 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
                 reopen_of(cx, rt, call.this, d)?;
                 sb_data(cx, b, |x| {
                     x.sequence = sequence;
-                    x.group_end = None;
+                    x.group_start = sequence.then_some(x.group_end);
                 });
                 UNDEF
             },
@@ -1034,7 +1119,7 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
                 sb_data(cx, b, |x| {
                     x.timestamp_offset = v;
                     if x.sequence {
-                        x.group_end = Some(v);
+                        x.group_start = Some(v);
                     }
                 });
                 UNDEF
@@ -1116,12 +1201,9 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
             }
             let was = sb_data(cx, b, |x| {
                 x.generation += 1;
-                x.parser.reset();
+                x.reset_parser();
                 x.queued.clear();
                 (x.window_start, x.window_end) = (0.0, f64::INFINITY);
-                for t in &mut x.tracks {
-                    t.need_key = true;
-                }
                 std::mem::replace(&mut x.updating, false)
             })
             .unwrap_or(false);
@@ -1189,9 +1271,8 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
                 // segmento de inicializacion.
                 if x.parser.kind() != Kind::of(&t) {
                     x.parser = StreamParser::new(Kind::of(&t));
-                } else {
-                    x.parser.reset();
                 }
+                x.reset_parser();
             });
             UNDEF
         });

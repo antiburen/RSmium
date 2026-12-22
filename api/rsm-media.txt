@@ -244,6 +244,7 @@ element: Update::Error { code: u8, message: String }
 element: Update::Looped
 element: Update::Metadata { duration: i64, width: u32, height: u32, has_audio: bool, has_video: bool, seekable: bool }
 element: Update::Ready(u8)
+element: Update::Resize { width: u32, height: u32 }
 element: Update::Seeked { seq: u32, ticks: i64 }
 element: const MAX_SOURCES: usize
 element: const RATES: std::ops::RangeInclusive<f64>

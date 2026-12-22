@@ -884,6 +884,7 @@ fn media_update(ev: p::MediaEvent) -> Option<rsm_engine::MediaUpdate> {
             U::State(S::Metadata { duration, width, height, has_audio, has_video, seekable })
         }
         E::Ready { state } => U::State(S::Ready(state)),
+        E::Resize { width, height } => U::State(S::Resize { width, height }),
         E::Buffered { ranges, done } => U::State(S::Buffered { ranges, done }),
         E::Seeked { seq, ticks } => U::State(S::Seeked { seq, ticks }),
         E::Ended {} => U::State(S::Ended),

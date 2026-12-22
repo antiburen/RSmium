@@ -139,6 +139,7 @@ LowMemoryMonitor:: fn new() -> io::Result<LowMemoryMonitor>
 LowMemoryMonitor:: fn wait(&self, timeout: Option<Duration>) -> io::Result<bool>
 MediaWriter:: fn add_aac(&mut self, rate: u32, channels: u32) -> io::Result<u32>
 MediaWriter:: fn add_h264(&mut self, width: u32, height: u32, fps: u32, bitrate: u32) -> io::Result<u32>
+MediaWriter:: fn add_h264_high(&mut self, width: u32, height: u32, fps: u32, bitrate: u32) -> io::Result<u32>
 MediaWriter:: fn add_hevc(&mut self, width: u32, height: u32, fps: u32, bitrate: u32) -> io::Result<u32>
 MediaWriter:: fn add_mp3(&mut self, rate: u32, channels: u32) -> io::Result<u32>
 MediaWriter:: fn create(path: &Path) -> io::Result<MediaWriter>

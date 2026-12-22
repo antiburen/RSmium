@@ -117,6 +117,10 @@ avisos propios de YouTube (`Polymer::Attributes: couldn't decode Array as JSON`)
   configuración y el decodificador se vacía y se recrea (en la GPU si estaba allí) justo antes de la primera muestra de la
   nueva, también tras un salto. Hay como mucho 32 configuraciones vivas por pista. `changeType` solo admite MP4. Añadir un
   `SourceBuffer` después de que todos tengan pistas no se admite (`QuotaExceededError`).
+- Con un cambio de tamaño (otra calidad, con otro segmento de inicialización o con los SPS/PPS dentro del flujo),
+  `videoWidth`/`videoHeight` cambian y sale `resize` al mostrarse el primer fotograma del tamaño nuevo (también al
+  volver atrás a la calidad anterior), como en Chrome. Lo añadido solo sustituye lo que hay desde el fin de lo anterior
+  (algoritmo de fotogramas codificados de MSE): un fragmento que empieza con fotogramas B no quita los que necesitan.
 - Una URL `blob:` de un `Blob` (no de un `MediaSource`) como fuente de un medio no se reproduce.
 
 Reproducción sin gesto, saltos y estadísticas, comparados con Chrome sin ventana en las mismas páginas de loopback:

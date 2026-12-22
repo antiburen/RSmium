@@ -363,7 +363,12 @@ impl Store {
     }
 
     /// Siguiente muestra del flujo `id`, esperando un poco si aun no hay.
-    pub fn read(&self, id: u32, control: &rsm_media::shared::Control<std::sync::Arc<super::Shm>>) -> io::Result<Demuxed> {
+    ///
+    /// No marca el reloj como bloqueado cuando no la hay: el reproductor pide por delante y puede
+    /// tener aun fotogramas sin mostrar (en la GPU llegan despues), que con el reloj parado no
+    /// tocarian nunca. El reloj para donde acaba la imagen ([`Self::video_limit`]) o al quedarse
+    /// sin nada que mostrar; el sonido, al vaciarse su anillo.
+    pub fn read(&self, id: u32) -> io::Result<Demuxed> {
         let mut g = lock(&self.st);
         let mut waited = false;
         loop {
@@ -373,12 +378,9 @@ impl Store {
             let ended = g.ended;
             let t = g.tracks.iter_mut().find(|t| t.id == id).ok_or_else(|| invalid("pista inexistente"))?;
             if let Some(next) = next(t, ended)? {
-                control.set_blocked(false);
                 return Ok(next);
             }
             if waited {
-                // Sin datos: el reloj espera (con audio, ya lo hace el anillo vacio).
-                control.set_blocked(!ended);
                 return Ok(Demuxed::Gap);
             }
             waited = true;

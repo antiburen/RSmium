@@ -31,6 +31,11 @@ fn trak(id: u32, handler: &[u8; 4], language: &[u8; 3], entry: Vec<u8>) -> Vec<u
 
 /// `ftyp` + `moov` con una pista de video H.264 y una de audio AAC, las dos en ingles.
 fn init_segment() -> Vec<u8> {
+    init_of(true)
+}
+
+/// Como [`init_segment`], con la pista de audio o sin ella.
+fn init_of(audio: bool) -> Vec<u8> {
     let avcc = bx(b"avcC", &[1, 0x64, 0, 0x28, 0xFF, 0xE1, 0, 3, 0x67, 1, 2, 1, 0, 2, 0x68, 3]);
     let avc1 = bx(b"avc1", &[&[0; 24][..], &320u16.to_be_bytes(), &180u16.to_be_bytes(), &[0; 50], &avcc].concat());
     let dsi = [0x05, 2, 0x11, 0x90];
@@ -40,8 +45,9 @@ fn init_segment() -> Vec<u8> {
     let mvhd = bx(b"mvhd", &full(&[&[0; 8][..], &1000u32.to_be_bytes(), &0u32.to_be_bytes(), &[0; 80]].concat()));
     let trex =
         |id: u32| bx(b"trex", &full(&[id.to_be_bytes(), 1u32.to_be_bytes(), 1000u32.to_be_bytes(), 0u32.to_be_bytes(), 0x0001_0000u32.to_be_bytes()].concat()));
-    let mvex = bx(b"mvex", &[trex(1), trex(2)].concat());
-    let moov = bx(b"moov", &[mvhd, trak(1, b"vide", b"eng", avc1), trak(2, b"soun", b"eng", mp4a), mvex].concat());
+    let mvex = bx(b"mvex", &if audio { [trex(1), trex(2)].concat() } else { trex(1) });
+    let sound = if audio { trak(2, b"soun", b"eng", mp4a) } else { Vec::new() };
+    let moov = bx(b"moov", &[mvhd, trak(1, b"vide", b"eng", avc1), sound, mvex].concat());
     [bx(b"ftyp", b"iso6\0\0\0\0"), moov].concat()
 }
 
@@ -521,4 +527,114 @@ fn a_page_plays_with_sound_without_a_gesture_only_when_allowed() {
         t.load("<!DOCTYPE html><video></video><script>document.querySelector('video').play().catch(e => console.log(e.name))</script>");
         assert_eq!(t.logs().contains(&"NotAllowedError"), !allowed, "permitido: {allowed}");
     }
+}
+
+/// Las muestras de una pista en un fragmento: (pista, `dts` de la primera y, por muestra, lo que
+/// tarda en mostrarse, en muestras, y si es clave). Cada muestra dura 100 ms.
+type Run<'a> = (u32, u32, &'a [(u32, bool)]);
+
+/// Un fragmento (`moof` y `mdat`) con las muestras de una o varias pistas, en orden de
+/// decodificacion.
+fn fragment(runs: &[Run]) -> Vec<u8> {
+    let word = |v: u32| v.to_be_bytes();
+    let moof = |mut data_at: u32| {
+        let trafs: Vec<u8> = runs
+            .iter()
+            .flat_map(|(track, dts, samples)| {
+                let tfhd = bx(b"tfhd", &[word(0x02_0000), word(*track)].concat());
+                let tfdt = bx(b"tfdt", &full(&word(*dts)));
+                // Posicion de los datos, y por muestra: duracion, tamano, marcas y composicion.
+                let mut body = [word(0x0f01), word(samples.len() as u32), word(data_at)].concat();
+                for (shift, key) in *samples {
+                    let flags = if *key { 0x0200_0000 } else { 0x0101_0000 };
+                    body.extend([word(100), word(4), word(flags), word(shift * 100)].concat());
+                }
+                data_at += samples.len() as u32 * 4;
+                bx(b"traf", &[tfhd, tfdt, bx(b"trun", &body)].concat())
+            })
+            .collect();
+        bx(b"moof", &trafs)
+    };
+    let at = moof(0).len() as u32 + 8;
+    let samples: usize = runs.iter().map(|r| r.2.len()).sum();
+    [moof(at), bx(b"mdat", &vec![1; samples * 4])].concat()
+}
+
+/// Un fragmento puede empezar con fotogramas B que se ven antes que el ultimo del anterior, del
+/// que dependen: al anadirlo, ese no se quita (como en el algoritmo de fotogramas codificados de
+/// Media Source Extensions, que solo quita lo que hay desde el fin de lo ya anadido).
+#[test]
+fn a_fragment_that_begins_with_b_frames_keeps_the_frame_they_need() {
+    let mut t = Test::scripted();
+    // Lo que se ve: I0 B1 B2 P3 B4 B5 P6. Lo que llega: I0 P3 | B1 B2 P6 B4 B5.
+    let first: &[(u32, bool)] = &[(1, true), (3, false)];
+    let second: &[(u32, bool)] = &[(0, false), (0, false), (3, false), (0, false), (0, false)];
+    let parts = [init_of(false), fragment(&[(1, 0, first)]), fragment(&[(1, 200, second)])];
+    for (name, data) in ["init", "one", "two"].into_iter().zip(parts) {
+        t.resource(&format!("https://example.test/dir/{name}.mp4"), "video/mp4", data);
+    }
+    t.load(
+        "<!DOCTYPE html><body><video></video><script>
+        const v = document.querySelector('video'), ms = new MediaSource();
+        ms.addEventListener('sourceopen', async () => {
+          const sb = ms.addSourceBuffer('video/mp4; codecs=\"avc1.640028\"'), log = [];
+          for (const name of ['init', 'one', 'two']) {
+            sb.appendBuffer(await (await fetch(name + '.mp4')).arrayBuffer());
+            await new Promise(r => sb.addEventListener('updateend', r, { once: true }));
+            const b = sb.buffered;
+            log.push(Array.from({ length: b.length }, (_, i) => b.start(i).toFixed(1) + '-' + b.end(i).toFixed(1)).join());
+          }
+          document.title = log.join('|');
+        });
+        v.src = URL.createObjectURL(ms);
+        </script>",
+    );
+    for _ in 0..200 {
+        if t.host.titles.last().is_some_and(|s| s.contains('|')) {
+            break;
+        }
+        t.serve();
+        t.tick(10);
+    }
+    assert_eq!(t.host.titles.last().map(String::as_str), Some("|0.1-0.2,0.4-0.5|0.1-0.8"));
+    t.tick(50);
+    t.serve();
+    // El reproductor sigue teniendo el fotograma de 0,4 s (P3) tras recibir lo que dependia de el.
+    let held = t.host.players.samples(1);
+    assert!(held.contains(&(4_000_000, 5_000_000)), "{held:?}");
+    assert_eq!(held.len(), 7, "{held:?}");
+}
+
+/// En modo `sequence` el grupo empieza en lo primero que se presenta de cualquier pista: aqui el
+/// audio, aunque el segmento traiga antes el video.
+#[test]
+fn sequence_mode_places_the_earliest_track_at_the_start() {
+    let mut t = Test::scripted();
+    let media = fragment(&[(1, 200, &[(1, true), (1, false)]), (2, 200, &[(0, true), (0, true), (0, true)])]);
+    for (name, data) in [("init", init_segment()), ("one", media)] {
+        t.resource(&format!("https://example.test/dir/{name}.mp4"), "video/mp4", data);
+    }
+    t.load(
+        "<!DOCTYPE html><body><video></video><script>
+        const v = document.querySelector('video'), ms = new MediaSource();
+        ms.addEventListener('sourceopen', async () => {
+          const sb = ms.addSourceBuffer('video/mp4; codecs=\"avc1.640028, mp4a.40.2\"');
+          sb.mode = 'sequence';
+          for (const name of ['init', 'one']) {
+            sb.appendBuffer(await (await fetch(name + '.mp4')).arrayBuffer());
+            await new Promise(r => sb.addEventListener('updateend', r, { once: true }));
+          }
+          document.title = sb.timestampOffset.toFixed(1) + '|' + sb.buffered.start(0).toFixed(1) + '-' + sb.buffered.end(0).toFixed(1);
+        });
+        v.src = URL.createObjectURL(ms);
+        </script>",
+    );
+    for _ in 0..200 {
+        if t.host.titles.last().is_some_and(|s| s.contains('|')) {
+            break;
+        }
+        t.serve();
+        t.tick(10);
+    }
+    assert_eq!(t.host.titles.last().map(String::as_str), Some("-0.2|0.1-0.3"));
 }

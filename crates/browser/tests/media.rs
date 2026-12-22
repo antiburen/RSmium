@@ -459,6 +459,47 @@ fn html(path: &str) -> Option<String> {
         // La posicion de partida se toma antes de `play()`: con el equipo cargado la pagina puede
         // ir segundos por detras del reloj del reproductor, y tomada despues el video podia estar
         // ya al final, sin 0,5 s por delante (fallaba asi en la CI).
+        // Cambio de calidad con Media Source Extensions, como una retransmision: 4 s a 360p y 4 s a
+        // 720p, con otro segmento de inicializacion o (`-banda`) solo con los SPS/PPS de dentro.
+        // Lo nuevo se anade cuando ya se ha visto lo anterior (una retransmision que llega justa):
+        // el reloj tiene que llegar al final de lo que hay y seguir al llegar mas. Despues, en pausa, se mira la imagen de varios instantes pixel a pixel: la franja de
+        // arriba dice que fotograma es (ver `scene`).
+        "/cambio" | "/cambio-banda" => page(
+            "<video muted width=640 height=360></video>",
+            "say('LISTO'); await new Promise(r => document.addEventListener('click', r, { once: true }));
+             const ms = new MediaSource(); v.src = URL.createObjectURL(ms);
+             await new Promise(r => ms.addEventListener('sourceopen', r, { once: true }));
+             const sb = ms.addSourceBuffer('video/mp4; codecs=\"avc1.64001f\"');
+             const get = async u => new Uint8Array(await (await fetch(u)).arrayBuffer());
+             const add = async d => { sb.appendBuffer(d); await new Promise(r => sb.addEventListener('updateend', r, { once: true })); };
+             const sizes = []; v.addEventListener('resize', () => sizes.push(v.videoWidth + 'x' + v.videoHeight));
+             const inBand = location.pathname.endsWith('-banda');
+             await add(await get('/seg/360-init'));
+             for (const k of [0, 1]) await add(await get('/seg/360-' + k));
+             v.playbackRate = 2; await v.play();
+             while (v.currentTime < v.buffered.end(0) - 0.05) await new Promise(r => setTimeout(r, 20));
+             if (!inBand) await add(await get('/seg/720-init'));
+             for (const k of [2, 3]) await add(await get((inBand ? '/seg/banda-' : '/seg/720-') + k));
+             const buffered = v.buffered.length + ' ' + v.buffered.end(0).toFixed(2);
+             ms.endOfStream(); await when('ended');
+             say('TAMANOS ' + sizes.join() + ' ' + v.videoWidth + 'x' + v.videoHeight + ' ' + buffered);
+             const c = document.createElement('canvas'); c.width = 640; c.height = 360; const x2 = c.getContext('2d', { willReadFrequently: true });
+             const scene = (x, y, n) => y < 40 ? (n >> Math.min(Math.floor(x / 80), 7) & 1 ? 220 : 30) : (Math.floor((x + y + n * 6) / 48) % 2 ? 190 : 60);
+             const look = () => {
+               x2.drawImage(v, 0, 0, 640, 360); const d = x2.getImageData(0, 0, 640, 360).data;
+               let n = 0; for (let i = 0; i < 8; i++) if (d[(20 * 640 + i * 80 + 40) * 4 + 1] > 128) n |= 1 << i;
+               let bad = 0;
+               for (let y = 60; y < 340; y += 20) for (let x = 10; x < 630; x += 20) {
+                 const want = scene(x, y, n);
+                 if ([[-6, 0], [6, 0], [0, -6], [0, 6]].some(o => scene(x + o[0], y + o[1], n) !== want)) continue;
+                 if (Math.abs(d[(y * 640 + x) * 4 + 1] - ((want - 16) * 298 + 128 >> 8)) > 40) bad++;
+               }
+               return n + ':' + bad;
+             };
+             const out = [];
+             for (const at of [1.95, 3.51, 4.11, 5.51, 7.91]) { v.pause(); v.currentTime = at; await when('seeked'); out.push(look()); }
+             say('FOTOS ' + out.join(' ') + ' / ' + sizes.join());",
+        ),
         "/mse" => page(
             "<video muted width=320 height=180></video>",
             "const types = ['video/mp4; codecs=\"avc1.42E01E, mp4a.40.2\"', 'video/mp4; codecs=\"avc1.640028\"', 'audio/mp4; codecs=\"mp4a.40.2\"', 'video/webm; codecs=\"vp9\"', 'video/mp4; codecs=\"hev1.1.6.L93.B0\"', 'video/mp4; codecs=\"av01.0.05M.08\"', 'audio/mp4; codecs=\"ec-3\"'];
@@ -778,6 +819,15 @@ fn server() -> Server {
                     drop(open);
                     let _ = s.write_all(&c[first..]);
                     return;
+                } else if let Some(name) = path.strip_prefix("/seg/") {
+                    let (quality, k) = name.split_once('-').unwrap_or(("360", "init"));
+                    let all = segments(quality != "360");
+                    let body = match (quality, k.parse::<usize>()) {
+                        (_, Err(_)) => all[0].0.clone(),
+                        ("banda", Ok(k)) => in_band(&all[k].1, &parameter_sets(&all[0].0)),
+                        (_, Ok(k)) => all[k].1.clone(),
+                    };
+                    ("video/mp4", body, false)
                 } else if path == "/sinrango.mp4" {
                     ("video/mp4", clip().to_vec(), false)
                 } else if let Some(n) = path.strip_prefix("/malo-corte-").and_then(|n| n.parse::<usize>().ok()) {
@@ -1708,4 +1758,219 @@ fn a_video_keeps_playing_while_a_dialog_is_open() {
     assert!(!r.said().iter().any(|l| l == "SIGUE"), "el script no esperaba: {:?}", r.said());
     r.p.dialog_reply(r.page, r.dialog.unwrap(), true, None);
     r.until("SIGUE");
+}
+
+/// La escena de 640x360 del cambio de calidad en el fotograma `n`: barras diagonales que avanzan
+/// y, arriba, el numero en 8 cuadros. La pagina `/cambio` la calcula igual.
+fn scene(x: u32, y: u32, n: u32) -> u8 {
+    if y < 40 {
+        if n >> (x / 80).min(7) & 1 == 1 { 220 } else { 30 }
+    } else if ((x + y + n * 6) / 48).is_multiple_of(2) {
+        60
+    } else {
+        190
+    }
+}
+
+/// Las cajas de `d`: (tipo, caja entera).
+fn boxes(d: &[u8]) -> Vec<(&[u8], &[u8])> {
+    let (mut out, mut at) = (Vec::new(), 0);
+    while at + 8 <= d.len() {
+        let size = (u32::from_be_bytes(d[at..at + 4].try_into().unwrap()) as usize).clamp(8, d.len() - at);
+        out.push((&d[at + 4..at + 8], &d[at..at + size]));
+        at += size;
+    }
+    out
+}
+
+fn boxed(kind: &[u8], body: &[u8]) -> Vec<u8> {
+    [&(body.len() as u32 + 8).to_be_bytes()[..], kind, body].concat()
+}
+
+fn word(d: &[u8], at: usize) -> u32 {
+    u32::from_be_bytes(d[at..at + 4].try_into().unwrap())
+}
+
+/// Un segmento de 2 s de la escena desde el fotograma `first`, a `w`x`h` con perfil alto (con
+/// fotogramas B), como los de Media Source Extensions: la inicializacion y los fragmentos, con
+/// posiciones desde su `moof` (el escritor del sistema las da desde el principio del archivo) y
+/// `tfdt`.
+fn segment(w: u32, h: u32, first: u32) -> (Vec<u8>, Vec<u8>) {
+    let dir = std::env::temp_dir().join(format!("rsmium-medios-{}-seg-{w}-{first}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("s.mp4");
+    let mut writer = MediaWriter::create_fragmented(&path).unwrap();
+    let v = writer.add_h264_high(w, h, FPS, w * h * 4).unwrap();
+    let dur = TICKS_PER_SECOND / i64::from(FPS);
+    for f in 0..FPS * 2 {
+        let mut frame: Vec<u8> = (0..h).flat_map(|y| (0..w).map(move |x| scene(x * 640 / w, y * 360 / h, first + f))).collect();
+        frame.resize((w * h * 3 / 2) as usize, 128);
+        writer.write(v, &frame, i64::from(f) * dur, dur).unwrap();
+    }
+    writer.finish().unwrap();
+    let d = std::fs::read(&path).unwrap();
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_dir(&dir);
+
+    let (mut init, mut media, mut moof) = (Vec::new(), Vec::new(), None);
+    let mut shifts = std::collections::HashSet::new();
+    let (mut time, mut scale) = (0u64, 0);
+    for (kind, b) in boxes(&d) {
+        match kind {
+            b"moof" => moof = Some(b),
+            b"mdat" => {
+                let parts = boxes(&moof.take().expect("moof antes de mdat")[8..]);
+                let find = |from: &[(&[u8], &[u8])], k: &[u8]| from.iter().find(|p| p.0 == k).expect("caja").1.to_vec();
+                let (mfhd, traf) = (find(&parts, b"mfhd"), find(&parts, b"traf"));
+                let inner = boxes(&traf[8..]);
+                let (tfhd, mut trun) = (find(&inner, b"tfhd"), find(&inner, b"trun"));
+                // `base-data-offset` fuera: posiciones desde el `moof` (`default-base-is-moof`).
+                let flags = word(&tfhd, 8) & 0xFF_FFFF;
+                assert_eq!(flags & 1, 1);
+                let tfhd = boxed(b"tfhd", &[&(0x02_0000 | (flags & !1)).to_be_bytes()[..], &tfhd[12..16], &tfhd[24..]].concat());
+                // `trun`: duracion, tamano, marcas y composicion de cada muestra.
+                assert_eq!(word(&trun, 8) & 0xFF_FFFF, 0x0f01);
+                let start = *scale_of(&mut scale, &init);
+                if time == 0 {
+                    time = u64::from(first) * u64::from(start / FPS);
+                }
+                let tfdt = boxed(b"tfdt", &[&0x0100_0000u32.to_be_bytes()[..], &time.to_be_bytes()].concat());
+                for i in 0..word(&trun, 12) as usize {
+                    time += u64::from(word(&trun, 20 + i * 16));
+                    shifts.insert(word(&trun, 32 + i * 16));
+                }
+                let len = 8 + mfhd.len() + 8 + tfhd.len() + tfdt.len() + trun.len();
+                trun[16..20].copy_from_slice(&(len as u32 + 8).to_be_bytes());
+                media.extend(boxed(b"moof", &[mfhd, boxed(b"traf", &[tfhd, tfdt, trun].concat())].concat()));
+                media.extend_from_slice(b);
+            }
+            b"mfra" => {}
+            _ => init.extend_from_slice(b),
+        }
+    }
+    // Sin fotogramas B la prueba no cubriria lo que dice.
+    assert!(shifts.len() > 1, "el codificador no reordena: {shifts:?}");
+    (init, media)
+}
+
+/// Escala de tiempo de la pista, del `mdhd` de `init` (version 0).
+fn scale_of<'a>(scale: &'a mut u32, init: &[u8]) -> &'a u32 {
+    let at = init.windows(4).position(|w| w == b"mdhd").expect("mdhd");
+    *scale = word(init, at + 16);
+    scale
+}
+
+/// Los dos segmentos a 360p del principio o los dos a 720p que les siguen (en sus sitios 2 y 3).
+fn segments(large: bool) -> &'static [(Vec<u8>, Vec<u8>)] {
+    static SMALL: OnceLock<Vec<(Vec<u8>, Vec<u8>)>> = OnceLock::new();
+    static LARGE: OnceLock<Vec<(Vec<u8>, Vec<u8>)>> = OnceLock::new();
+    if large {
+        LARGE.get_or_init(|| {
+            let one = segment(1280, 720, 2 * FPS * 2);
+            vec![one.clone(), one, segment(1280, 720, 2 * FPS * 2), segment(1280, 720, 3 * FPS * 2)]
+        })
+    } else {
+        SMALL.get_or_init(|| (0..2).map(|k| segment(640, 360, k * FPS * 2)).collect())
+    }
+}
+
+/// Los conjuntos de parametros del `avcC` de `init`, como NAL con longitud de 4 bytes.
+fn parameter_sets(init: &[u8]) -> Vec<u8> {
+    let mut p = init.windows(4).position(|w| w == b"avcC").unwrap() + 4 + 5;
+    let mut out = Vec::new();
+    for mask in [31u8, 255] {
+        let count = init[p] & mask;
+        p += 1;
+        for _ in 0..count {
+            let len = usize::from(u16::from_be_bytes(init[p..p + 2].try_into().unwrap()));
+            out.extend((len as u32).to_be_bytes());
+            out.extend_from_slice(&init[p + 2..p + 2 + len]);
+            p += 2 + len;
+        }
+    }
+    out
+}
+
+/// Mete `sets` en cada muestra con un corte IDR, tras el delimitador, como deja un repaquetado de
+/// MPEG-TS un flujo que cambia de SPS por dentro.
+fn in_band(media: &[u8], sets: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for pair in boxes(media).as_chunks::<2>().0 {
+        let (mut moof, mdat) = (pair[0].1.to_vec(), &pair[1].1[8..]);
+        let trun = moof.windows(4).position(|w| w == b"trun").unwrap() - 4;
+        let (mut data, mut at) = (Vec::new(), 0);
+        for i in 0..word(&moof, trun + 12) as usize {
+            let entry = trun + 24 + i * 16;
+            let size = word(&moof, entry) as usize;
+            let mut sample = mdat[at..at + size].to_vec();
+            at += size;
+            let (mut p, mut idr) = (0, false);
+            while p + 5 <= sample.len() {
+                idr |= sample[p + 4] & 31 == 5;
+                p += 4 + word(&sample, p) as usize;
+            }
+            if idr {
+                let after = if sample[4] & 31 == 9 { 4 + word(&sample, 0) as usize } else { 0 };
+                sample.splice(after..after, sets.iter().copied());
+                moof[entry..entry + 4].copy_from_slice(&(sample.len() as u32).to_be_bytes());
+            }
+            data.extend(sample);
+        }
+        out.extend(moof);
+        out.extend(boxed(b"mdat", &data));
+    }
+    out
+}
+
+/// Cambia de calidad en `path` y comprueba los tamanos y la imagen. `gpu`: con H.264 en el
+/// proceso de GPU (se omite, y lo dice, si no lo hay).
+fn quality_switch(path: &str, gpu: bool) {
+    let mut r = open(path);
+    r.until("LISTO");
+    if gpu {
+        let end = Instant::now() + Duration::from_secs(120);
+        while !r.p.gpu_incognito.running() && !(r.p.gpu_incognito.decided() && Instant::now() > end) && Instant::now() < end {
+            r.pump(Duration::from_millis(20));
+        }
+        if !r.p.gpu_incognito.running() {
+            eprintln!("omitida: sin proceso de GPU ({:?})", r.p.gpu_incognito.status());
+            return;
+        }
+        r.p.media.set_gpu_compositing(true, true);
+    }
+    r.click(500, 380);
+    let said = r.until("TAMANOS");
+    let sizes = said.iter().find_map(|l| l.strip_prefix("TAMANOS ")).unwrap();
+    assert_eq!(sizes, "640x360,1280x720 1280x720 1 8.03", "{said:?}");
+    if gpu && r.p.media.gpu_frame(r.page, 1).is_none() {
+        eprintln!("omitida: el proceso de GPU no decodifica este H.264");
+        return;
+    }
+    let said = r.until("FOTOS");
+    let got = said.iter().find_map(|l| l.strip_prefix("FOTOS ")).unwrap();
+    // El fotograma `k` se presenta en `(k + 1) / 30` (el primero sale tras uno de reordenacion).
+    let want: Vec<String> = [1.95, 3.51, 4.11, 5.51, 7.91].iter().map(|at: &f64| format!("{}:0", (at * f64::from(FPS)) as u32 - 1)).collect();
+    // Volver a lo de 360p devuelve su tamano, y otra vez al seguir (como en Chrome).
+    assert_eq!(got, format!("{} / 640x360,1280x720,640x360,1280x720", want.join(" ")), "{said:?}");
+    assert!(r.p.violations.is_empty(), "{:?}", r.p.violations);
+}
+
+#[test]
+fn a_new_quality_brings_its_size_and_a_clean_picture() {
+    quality_switch("/cambio", false);
+}
+
+#[test]
+fn a_quality_change_inside_the_stream_brings_its_size_and_a_clean_picture() {
+    quality_switch("/cambio-banda", false);
+}
+
+#[test]
+fn a_new_quality_on_the_gpu() {
+    quality_switch("/cambio", true);
+}
+
+#[test]
+fn a_quality_change_inside_the_stream_on_the_gpu() {
+    quality_switch("/cambio-banda", true);
 }

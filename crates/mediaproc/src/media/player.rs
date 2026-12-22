@@ -280,6 +280,13 @@ impl Ready {
             Decoded::Soft(f) => f.size(),
         }
     }
+    /// El tamano natural (con la proporcion de sus pixeles).
+    fn natural(&self) -> (u32, u32) {
+        match &self.frame {
+            Decoded::Local(f) => display_size(&f.format),
+            _ => self.size(),
+        }
+    }
     fn gpu_id(&self) -> Option<u32> {
         match &self.frame {
             Decoded::Gpu(f) => Some(f.frame),
@@ -317,6 +324,22 @@ struct Video {
     next_gpu: Option<Remote>,
     /// Muy atrasados seguidos sin mostrar.
     late_run: u8,
+    /// El tamano al abrir y el del ultimo fotograma mostrado: la pagina sabe cuando cambia.
+    opened: (u32, u32),
+    shown: Option<(u32, u32)>,
+    /// Hubo un cambio de configuracion: el primero que se muestre puede ser ya de otro tamano.
+    reconfigured: bool,
+}
+
+/// Si el fotograma que se va a mostrar, de tamano natural `size`, cambia el del video, se dice.
+fn show_size(v: &mut Video, size: (u32, u32), o: &Shared) {
+    let changed = match v.shown.replace(size) {
+        Some(before) => before != size,
+        None => v.reconfigured && size != v.opened,
+    };
+    if changed && size.0.max(size.1) <= MAX_VIDEO_SIDE {
+        let _ = o.chan.send(&FromMedia::Resize { player: o.player, width: size.0, height: size.1 }.encode());
+    }
 }
 
 struct Audio {
@@ -408,6 +431,9 @@ impl Player {
                                 no_data: false,
                                 next_gpu: None,
                                 late_run: 0,
+                                opened: (0, 0),
+                                shown: None,
+                                reconfigured: false,
                             })
                         }
                         Err(e) => failed = Some(e),
@@ -453,6 +479,9 @@ impl Player {
             None => (0, 0),
         };
         let duration = demux.duration().map_or(-1, |d| d.min(MAX_MEDIA_TICKS));
+        if let Some(v) = &mut video {
+            v.opened = (w, h);
+        }
         let meta = FromMedia::Metadata { player, duration, width: w, height: h, has_audio: audio.is_some(), has_video: video.is_some() };
         let _ = chan.send(&meta.encode());
         let open_streams = usize::from(video.is_some()) + usize::from(audio.is_some());
@@ -710,6 +739,7 @@ impl Player {
                 return;
             }
             self.preview = false;
+            show_size(v, f.natural(), &self.o);
             if let (Some(id), VDec::Gpu(r)) = (f.gpu_id(), &v.dec) {
                 r.show(id);
                 // Que la pagina sepa que ya hay imagen y abra el hueco donde la GPU la pone.
@@ -731,6 +761,8 @@ impl Player {
             return;
         }
         self.preview = false;
+        show_size(v, f.natural(), &self.o);
+        let Some(v) = &mut self.video else { return };
         match (&mut v.writer, &f.frame) {
             (Some(w), Decoded::Local(frame)) => publish(w, &self.o.control, frame),
             (Some(w), Decoded::Soft(s)) => {
@@ -952,7 +984,7 @@ impl Player {
                 }
                 let mut got = Demuxed::Gap;
                 for s in [audio, video].into_iter().flatten() {
-                    got = store.read(s, &self.o.control).map_err(decode_error)?;
+                    got = store.read(s).map_err(decode_error)?;
                     if !matches!(got, Demuxed::Gap) {
                         break;
                     }
@@ -1002,10 +1034,11 @@ impl Player {
                 if let Some(v) = self.video.as_mut().filter(|v| v.stream == i) {
                     // Lo aparcado aun es de la configuracion anterior: se cambia tras decodificarlo.
                     match &self.demux {
-                        Source::Mse(_) => v.switch = Some(v.parked.len()),
+                        Source::Mse(_) => (v.switch, v.reconfigured) = (Some(v.parked.len()), true),
                         // El demultiplexador del sistema avisa cuando ya toca: por software.
                         Source::File(_) => {
                             forget_next_gpu(v, &self.o);
+                            v.reconfigured = true;
                             v.dec = VDec::Local(self.demux.video_decoder(i).map_err(decode_error)?);
                         }
                     }
