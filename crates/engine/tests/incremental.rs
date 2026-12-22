@@ -2,7 +2,6 @@
 //! atributos, fuente de la raiz, tamano de la ventana, zoom y desplazamiento): tras cada paso,
 //! las cajas y el pintado de la pagina que se ha ido poniendo al dia deben ser los de una que
 //! recibe los mismos cambios antes de colocar nada.
-#![forbid(unsafe_code)]
 
 #![forbid(unsafe_code)]
 
