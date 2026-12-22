@@ -711,7 +711,10 @@ impl Window {
     /// tiene workers vivos.
     pub fn blocks_back_forward_cache(&self) -> bool {
         let unload = self.cx.s.borrow().listeners.get(&0).is_some_and(|v| v.iter().any(|l| &*l.ty == "unload"));
-        let areas = rsm_webapi_cache::busy(&self.cx) || rsm_webapi_coord::busy(&self.cx) || rsm_webapi_audio::running(&self.cx) || rsm_webapi_credentials::busy(&self.cx);
+        let areas = rsm_webapi_cache::busy(&self.cx)
+            || rsm_webapi_coord::busy(&self.cx)
+            || rsm_webapi_audio::running(&self.cx)
+            || rsm_webapi_credentials::busy(&self.cx);
         unload || self.worker_threads() > 0 || self.cx.idb.busy.get() || areas
     }
     /// Antes de descartar la pagina, como Chrome: `pagehide` (sin `persisted`), `visibilitychange`
