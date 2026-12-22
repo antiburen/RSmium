@@ -131,7 +131,12 @@ unsafe extern "system" fn loaded_notice(reason: u32, data: *const Loaded, _conte
     // apuntando a una `UNICODE_STRING` de `length` bytes.
     let (name, base, size) = unsafe {
         let d = &*data;
-        let n = &*d.base_name;
+        // El cargador no pasa nulos, pero un trozo sobre un puntero nulo seria comportamiento
+        // indefinido incluso con longitud cero.
+        let Some(n) = d.base_name.as_ref() else { return };
+        if n.buffer.is_null() {
+            return;
+        }
         (std::slice::from_raw_parts(n.buffer, usize::from(n.length) / 2), d.base, d.size as usize)
     };
     if name.len() == rule.importer.len() && name.iter().zip(rule.importer.bytes()).all(|(&c, w)| c < 128 && (c as u8).eq_ignore_ascii_case(&w)) {
@@ -183,7 +188,8 @@ fn patch(base: *mut u8, size: usize) {
     }
     // SAFETY: `base` es una imagen cargada de `size` bytes, con todas sus paginas reservadas y
     // legibles (comprobado arriba), que nadie descarga mientras se le avisa de su carga o la
-    // tiene cargada quien llama a `refuse_library_load`.
+    // tiene cargada quien llama a `refuse_library_load`. La vista compartida de la imagen acaba
+    // antes de la primera escritura: `import_slots` devuelve desplazamientos, sin prestamos de ella.
     let image = unsafe { std::slice::from_raw_parts(base, size) };
     let slots = match import_slots(image) {
         Ok(s) if s.is_empty() => return log("el modulo no importa LoadLibrary"),
