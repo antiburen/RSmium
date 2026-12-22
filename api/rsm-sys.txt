@@ -141,6 +141,7 @@ MediaWriter:: fn create_with_hardware(path: &Path) -> io::Result<MediaWriter>
 MediaWriter:: fn finish(mut self) -> io::Result<()>
 MediaWriter:: fn write(&mut self, stream: u32, data: &[u8], time: i64, duration: i64) -> io::Result<()>
 NamedProbe:: fn create(tag: &str) -> io::Result<NamedProbe>
+NamedProbe:: fn names_user(&self) -> io::Result<bool>
 NamedProbe:: fn open(tag: &str) -> (bool, bool)
 Packet:: fn duration(&self) -> i64
 Packet:: fn new(stream: u32, data: &[u8], time: i64, duration: i64, keyframe: bool) -> io::Result<Packet>
@@ -870,6 +871,7 @@ sandbox: const LEGACY_PROFILES: [&str; 5]
 sandbox: const LPAC_APP_EXPERIENCE: &str
 sandbox: const QUIET_ERROR_MODE: u32
 sandbox: enum MediaProfile
+sandbox: fn as_low_integrity<R>(f: impl FnOnce() -> R) -> io::Result<R>
 sandbox: fn can_read_registry(user_hive: bool) -> bool
 sandbox: fn child_channel(limits: Limits) -> io::Result<Channel>
 sandbox: fn current_status() -> io::Result<SandboxStatus>

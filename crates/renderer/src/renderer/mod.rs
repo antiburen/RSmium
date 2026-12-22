@@ -103,6 +103,7 @@ fn run(chan: Arc<Channel>, factory: EngineFactory) -> i32 {
                 Ok(ToRenderer::FontData { file, shared }) => rrep.deliver(file, shared),
                 Ok(ToRenderer::Gl { ctx, data }) => webgl::deliver(ctx, data.0),
                 Ok(m) => {
+                    webgl::page_message(&m);
                     let mine = match compositor::route(&m) {
                         Some(true) => {
                             let _ = rcomp.send(Msg::Browser(m));

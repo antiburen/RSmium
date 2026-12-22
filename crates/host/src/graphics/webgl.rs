@@ -190,15 +190,13 @@ impl Processes {
             // El proceso de GPU contesto basura: el contexto se da por perdido.
             Err(_) => {
                 self.close_gl(gid);
-                if alive {
-                    self.send(host, ToRenderer::Gl { ctx, data: rsm_protocol::Bytes(Reply::Lost.encode()) });
-                }
+                self.send(host, ToRenderer::Gl { ctx, data: rsm_protocol::Bytes(Reply::Lost.encode()) });
                 return;
             }
         }
-        if alive {
-            self.send(host, ToRenderer::Gl { ctx, data: rsm_protocol::Bytes(data) });
-        }
+        // Tambien si la pagina ya no existe: su renderer (si sigue vivo) espera esta respuesta
+        // con el hilo principal parado, y sin ella esperaria a su plazo.
+        self.send(host, ToRenderer::Gl { ctx, data: rsm_protocol::Bytes(data) });
     }
 
     fn close_gl(&mut self, gid: u32) {
@@ -216,7 +214,12 @@ impl Processes {
         }
         let list = std::mem::take(&mut self.gl.waiting);
         for (host, page, ctx, data, since) in list {
-            let Some(p) = self.pages.get(&page).filter(|p| p.host == host) else { continue };
+            // La pagina ya no existe: su renderer, si sigue vivo, espera esta respuesta con el hilo
+            // principal parado (todas sus paginas). Antes se descartaba en silencio.
+            let Some(p) = self.pages.get(&page).filter(|p| p.host == host) else {
+                self.send(host, ToRenderer::Gl { ctx, data: rsm_protocol::Bytes(Reply::Lost.encode()) });
+                continue;
+            };
             let gpu = if p.net.incognito { self.gpu_incognito.clone() } else { self.gpu.clone() };
             if gpu.running() {
                 self.on_gl(host, page, ctx, data, out);

@@ -418,8 +418,11 @@ proceso de GPU: rsm_webgl_gpu::Server por contexto, sobre el mismo dispositivo y
   pregunta si hay WebGL: con la GPU desactivada, sin dispositivo o tras tres caídas, la respuesta es no y las
   interfaces de WebGL no existen en la página.
 - Nunca hay espera sin fin: sin proceso de GPU (o si muere con contextos abiertos) el navegador contesta `Lost` y la
-  página recibe `webglcontextlost`; mientras el proceso arranca (incógnito, relanzamiento) los mensajes esperan como
-  mucho 15 s; el renderer espera cada respuesta como mucho 20 s.
+  página recibe `webglcontextlost`; mientras el proceso arranca (incógnito, relanzamiento) los mensajes esperan lo que
+  tarde, hasta que arranca o se da por caído (sin avanzar en 15 s, o pasados 180 s). El renderer espera cada respuesta
+  como mucho 600 s, pero deja de esperar en cuanto su página se cierra o carga otro documento (lo ve el hilo lector,
+  no el principal, que es el que espera), y el navegador contesta `Lost` a lo que esperaba una página ya cerrada:
+  como las peticiones de un renderer van de una en una, una espera así dejaba sin WebGL a todas sus páginas.
 - `Rejected` (órdenes mal formadas o que no pasan la validación del estado de GL): el renderer miente y el navegador lo
   expulsa. Una respuesta de un contexto que no se abrió hace que el navegador dé por roto el proceso de GPU.
 - Incógnito usa su propio proceso de GPU. Un contexto del proceso anterior a una caída no se reutiliza: la página lo

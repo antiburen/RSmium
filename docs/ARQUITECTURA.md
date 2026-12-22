@@ -24,9 +24,13 @@ lanza (`sys/src/sandbox.rs`, `launch`). Cuesta unos 30 µs por proceso (un perfi
 y no deja nada si el navegador se cae: los directorios son objetos temporales del nucleo. Ningun ACL puede
 nombrar un SID de paquete fijo.
 
-El proceso, su hilo inicial y lo que crea nacen con una DACL que solo admite a SYSTEM, al navegador y a ese
-hijo, con etiqueta de integridad media (`NO_READ_UP | NO_WRITE_UP | NO_EXECUTE_UP`). Ni otro hijo del mismo
-tipo ni otro proceso de integridad baja del usuario pueden abrirlos (`sys/tests/sandbox_vecinos.rs`).
+El proceso y su hilo inicial nacen con una DACL que solo admite a SYSTEM; antes de dejarlos correr reciben
+primero la etiqueta de integridad media (`NO_READ_UP | NO_WRITE_UP | NO_EXECUTE_UP`) y despues la DACL que admite
+a SYSTEM, al navegador y a ese hijo (la que tambien llevan sus hilos y objetos nuevos). Lo que el hijo crea con
+nombre solo nombra a SYSTEM, a su SID de logon y a su SID de paquete, no al usuario. Ni otro hijo del mismo tipo
+ni otro proceso de integridad baja del usuario pueden abrirlos, tampoco mientras nacen
+(`sys/tests/sandbox_vecinos.rs`). El renderer, y el navegador antes de dejar correr a cualquier hijo que lo pida,
+exigen LPAC (`WIN://NOALLAPPPKG` en el token).
 
 ## Marcos
 El árbol de marcos de cada pestaña solo existe en el navegador (`rsm-host`, `frames.rs`). El documento de un marco es una página más del

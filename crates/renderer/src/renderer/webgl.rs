@@ -3,7 +3,10 @@
 //! Cada llamada de WebGL que necesita respuesta (entregar ordenes, leer pixeles, el fotograma)
 //! envia `ToBrowser::Gl` y espera el `ToRenderer::Gl` de su contexto, que el hilo lector entrega
 //! aqui sin pasar por el hilo principal (como las fuentes). La espera tiene plazo: si no hay
-//! respuesta, el contexto se da por perdido y la pagina recibe `webglcontextlost`.
+//! respuesta, el contexto se da por perdido y la pagina recibe `webglcontextlost`. Tampoco se
+//! espera por una pagina que el navegador cerro o que ya carga otro documento: lo ve el hilo
+//! lector ([`page_message`]) y la espera termina (si no, el hilo principal, con todas las paginas
+//! del proceso, quedaria parado hasta el plazo).
 
 use rsm_protocol::{Bytes, DocumentId, PageId, ToBrowser};
 use rsm_sys::ipc::Channel;
@@ -32,6 +35,9 @@ pub struct GlLink {
     busy: Mutex<()>,
     next: AtomicU32,
     probe: Mutex<Option<(Instant, bool)>>,
+    /// Lo que el hilo lector sabe ya de cada pagina: `None` cerrada, `Some(doc)` su documento
+    /// mas reciente. Una pagina que vuelve a crearse sale de aqui.
+    pages: Mutex<HashMap<PageId, Option<DocumentId>>>,
 }
 
 static LINK: OnceLock<Arc<GlLink>> = OnceLock::new();
@@ -42,21 +48,22 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 /// Lo llama el proceso al arrancar con su canal.
 pub fn install(chan: Arc<Channel>) {
-    let _ = LINK.set(Arc::new(GlLink {
-        chan,
-        slots: Mutex::default(),
-        cv: Condvar::new(),
-        busy: Mutex::new(()),
-        next: AtomicU32::new(0),
-        probe: Mutex::new(None),
-    }));
+    let _ = LINK.set(Arc::new(GlLink::new(chan)));
+}
+
+/// Lo llama el hilo lector con cada mensaje que no es de WebGL, antes de pasarlo al hilo
+/// principal (que puede estar parado esperando a WebGL): una pagina cerrada o con otro documento
+/// deja de esperar.
+pub fn page_message(m: &rsm_protocol::ToRenderer) {
+    if let Some(l) = LINK.get() {
+        l.page_message(m);
+    }
 }
 
 /// Lo llama el hilo lector con cada `ToRenderer::Gl`.
 pub fn deliver(ctx: u32, data: Vec<u8>) {
     if let Some(l) = LINK.get() {
-        lock(&l.slots).insert(ctx, data);
-        l.cv.notify_all();
+        l.deliver(ctx, data);
     }
 }
 
@@ -75,9 +82,48 @@ pub fn link() -> Option<Arc<GlLink>> {
 }
 
 impl GlLink {
+    fn new(chan: Arc<Channel>) -> GlLink {
+        GlLink {
+            chan,
+            slots: Mutex::default(),
+            cv: Condvar::new(),
+            busy: Mutex::new(()),
+            next: AtomicU32::new(0),
+            probe: Mutex::new(None),
+            pages: Mutex::default(),
+        }
+    }
+
+    fn deliver(&self, ctx: u32, data: Vec<u8>) {
+        lock(&self.slots).insert(ctx, data);
+        self.cv.notify_all();
+    }
+
+    /// Ver [`page_message`].
+    fn page_message(&self, m: &rsm_protocol::ToRenderer) {
+        use rsm_protocol::ToRenderer as T;
+        let changed = {
+            let mut pages = lock(&self.pages);
+            match *m {
+                T::ClosePage { page } => pages.insert(page, None) != Some(None),
+                T::LoadDocument { page, doc, .. } => pages.insert(page, Some(doc)) != Some(Some(doc)),
+                T::CreatePage { page, .. } => pages.remove(&page).is_some(),
+                _ => false,
+            }
+        };
+        if changed {
+            // Con el cerrojo de las respuestas: quien espera lo comprueba con el tomado.
+            let _g = lock(&self.slots);
+            self.cv.notify_all();
+        }
+    }
+
     /// Envia y espera la respuesta del contexto `ctx`.
     fn ask(&self, page: PageId, doc: DocumentId, ctx: u32, data: Vec<u8>) -> Option<Vec<u8>> {
         let _g = lock(&self.busy);
+        if self.abandoned(page, doc) {
+            return None;
+        }
         lock(&self.slots).remove(&ctx);
         self.chan.send(&ToBrowser::Gl { page, doc, ctx, data: Bytes(data) }.encode()).ok()?;
         let deadline = Instant::now() + REPLY_TIMEOUT;
@@ -87,11 +133,16 @@ impl GlLink {
                 return Some(v);
             }
             let now = Instant::now();
-            if now >= deadline {
+            if now >= deadline || self.abandoned(page, doc) {
                 return None;
             }
             g = self.cv.wait_timeout(g, deadline - now).map(|r| r.0).unwrap_or_else(|p| p.into_inner().0);
         }
+    }
+
+    /// La pagina se cerro o carga otro documento: nadie va a usar la respuesta.
+    fn abandoned(&self, page: PageId, doc: DocumentId) -> bool {
+        lock(&self.pages).get(&page).is_some_and(|d| *d != Some(doc))
     }
 
     /// Hay WebGL en este perfil ahora (con cache de unos segundos).
@@ -160,5 +211,75 @@ impl GlLink {
         let ctx = self.next.fetch_add(1, Ordering::Relaxed).wrapping_add(1).max(1);
         let me = self.clone();
         Box::new(rsm_webapi::RemoteGl::new(Box::new(move |m| me.ask(page, doc, ctx, m.to_vec()))))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rsm_protocol::ToRenderer;
+    use std::sync::mpsc;
+
+    /// `ask` en otro hilo; devuelve por donde llega su resultado, despues de que el mensaje
+    /// llegue al "navegador" (asi se sabe que ya espera).
+    fn ask_in_thread(link: &Arc<GlLink>, browser: &Channel, page: PageId, doc: DocumentId, ctx: u32) -> mpsc::Receiver<Option<Vec<u8>>> {
+        let (tx, rx) = mpsc::channel();
+        let l = link.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(l.ask(page, doc, ctx, vec![1, 2, 3]));
+        });
+        let sent = ToBrowser::decode(&browser.recv().unwrap()).unwrap();
+        assert!(matches!(sent, ToBrowser::Gl { page: p, doc: d, ctx: c, .. } if p == page && d == doc && c == ctx), "{sent:?}");
+        rx
+    }
+
+    fn head() -> rsm_protocol::ResponseHead {
+        rsm_protocol::ResponseHead {
+            url: "https://example.test/".into(),
+            status: 200,
+            status_text: "OK".into(),
+            content_type: "text/html".into(),
+            headers: Vec::new(),
+            kind: rsm_protocol::ResponseKind::Basic,
+            redirected: false,
+        }
+    }
+
+    /// Tope contra cuelgues de la prueba: sin la comprobacion, la espera duraria `REPLY_TIMEOUT`.
+    const CAP: Duration = Duration::from_secs(60);
+
+    /// Una espera por una pagina que el navegador cierra, o que pasa a otro documento, termina en
+    /// el acto (contexto perdido), y el proceso sigue contestando a sus otras paginas. Antes el
+    /// hilo principal, con todas las paginas del proceso, quedaba parado hasta el plazo.
+    #[test]
+    fn a_closed_page_stops_waiting_and_the_others_still_get_answers() {
+        let (ours, browser) = Channel::pair().unwrap();
+        let link = Arc::new(GlLink::new(Arc::new(ours)));
+        link.page_message(&ToRenderer::LoadDocument { page: 1, doc: 5, response: head(), secure_context: true });
+
+        let rx = ask_in_thread(&link, &browser, 1, 5, 7);
+        link.page_message(&ToRenderer::ClosePage { page: 1 });
+        assert_eq!(rx.recv_timeout(CAP), Ok(None), "la pagina cerrada deja de esperar");
+        // Lo siguiente de esa pagina ni se envia.
+        assert_eq!(link.ask(1, 5, 7, Vec::new()), None);
+
+        // Otro documento en la misma pagina: el anterior deja de esperar.
+        let rx = ask_in_thread(&link, &browser, 2, 8, 9);
+        link.page_message(&ToRenderer::LoadDocument { page: 2, doc: 8, response: head(), secure_context: true });
+        link.deliver(9, vec![4]);
+        assert_eq!(rx.recv_timeout(CAP), Ok(Some(vec![4])), "el mismo documento sigue esperando su respuesta");
+        let rx = ask_in_thread(&link, &browser, 2, 8, 9);
+        link.page_message(&ToRenderer::LoadDocument { page: 2, doc: 10, response: head(), secure_context: true });
+        assert_eq!(rx.recv_timeout(CAP), Ok(None), "el documento sustituido deja de esperar");
+
+        // Otra pagina del mismo proceso sigue contestando.
+        let rx = ask_in_thread(&link, &browser, 3, 11, 12);
+        link.deliver(12, vec![6]);
+        assert_eq!(rx.recv_timeout(CAP), Ok(Some(vec![6])));
+        // Una pagina que se vuelve a crear con el mismo numero empieza de cero.
+        link.page_message(&ToRenderer::CreatePage { page: 1, width: 1, height: 1, scale: 1.0, zoom: 1.0, visible: true });
+        let rx = ask_in_thread(&link, &browser, 1, 13, 14);
+        link.deliver(14, vec![7]);
+        assert_eq!(rx.recv_timeout(CAP), Ok(Some(vec![7])));
     }
 }

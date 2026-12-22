@@ -209,10 +209,17 @@ pub fn open_probe(id: u32, thread: bool) -> Vec<(&'static str, bool)> {
         .collect()
 }
 
-/// Como [`open_probe`], pero desde un proceso cualquiera del usuario de integridad baja: el hilo
-/// actual se hace pasar por una copia del token del proceso con la etiqueta baja (el usuario
-/// completo, sin AppContainer ni SID restrictivos) mientras prueba, y vuelve a si mismo al acabar.
+/// Como [`open_probe`], pero desde un proceso cualquiera del usuario de integridad baja (ver
+/// [`as_low_integrity`]).
 pub fn open_probe_low_integrity(id: u32, thread: bool) -> io::Result<Vec<(&'static str, bool)>> {
+    as_low_integrity(|| open_probe(id, thread))
+}
+
+/// Ejecuta `f` como lo haria un proceso cualquiera del usuario de integridad baja: el hilo actual
+/// se hace pasar por una copia del token del proceso con la etiqueta baja (el usuario completo,
+/// sin AppContainer ni SID restrictivos) y vuelve a si mismo al acabar. Diagnostico para las
+/// pruebas de aislamiento.
+pub fn as_low_integrity<R>(f: impl FnOnce() -> R) -> io::Result<R> {
     let mut raw: HANDLE = std::ptr::null_mut();
     // SAFETY: pseudo-handle del proceso actual; `raw` recibe un handle nuevo.
     w32::check(unsafe { k32::OpenProcessToken(k32::GetCurrentProcess(), k32::TOKEN_DUPLICATE | k32::TOKEN_QUERY, &mut raw) })?;
@@ -231,7 +238,7 @@ pub fn open_probe_low_integrity(id: u32, thread: bool) -> io::Result<Vec<(&'stat
     })?;
     // SAFETY: token de suplantacion valido para el hilo actual (NULL = este hilo).
     w32::check(unsafe { k32::SetThreadToken(std::ptr::null(), dup.as_raw_handle()) })?;
-    let r = open_probe(id, thread);
+    let r = f();
     // SAFETY: deja de suplantar; no falla para un hilo que suplantaba.
     w32::check(unsafe { k32::RevertToSelf() })?;
     Ok(r)
@@ -270,7 +277,7 @@ pub fn scan_read_probe(address: usize, want: &[u8], first: u32, stride: u32, max
 /// Un evento y una seccion con nombre (`Local\rsm-vecino-<tag>-...`) creados sin descriptor,
 /// como los crearia cualquier biblioteca del hijo. Diagnostico de las pruebas de aislamiento.
 pub struct NamedProbe {
-    _event: OwnedHandle,
+    event: OwnedHandle,
     _section: OwnedHandle,
 }
 
@@ -285,7 +292,45 @@ impl NamedProbe {
         let event = w32::owned_or_null(unsafe { k32::CreateEventW(std::ptr::null(), 1, 0, e.as_ptr()) })?;
         // SAFETY: seccion respaldada por el archivo de paginacion (-1), de 4 KiB.
         let section = w32::owned_or_null(unsafe { k32::CreateFileMappingW(-1isize as HANDLE, std::ptr::null(), k32::PAGE_READWRITE, 0, 4096, s.as_ptr()) })?;
-        Ok(NamedProbe { _event: event, _section: section })
+        Ok(NamedProbe { event, _section: section })
+    }
+    /// Si la DACL del evento (la que hereda de su directorio) tiene alguna entrada para el usuario
+    /// de este proceso.
+    pub fn names_user(&self) -> io::Result<bool> {
+        let user = current_user()?;
+        let mut dacl: *mut k32::ACL = std::ptr::null_mut();
+        let mut sd: *mut c_void = std::ptr::null_mut();
+        // SAFETY: handle propio con READ_CONTROL (lo creo este proceso); `dacl` apunta dentro de
+        // `sd`, que se libera al final.
+        let r = unsafe {
+            k32::GetSecurityInfo(
+                self.event.as_raw_handle(),
+                k32::SE_KERNEL_OBJECT,
+                k32::DACL_SECURITY_INFORMATION,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut dacl,
+                std::ptr::null_mut(),
+                &mut sd,
+            )
+        };
+        if r != 0 {
+            return Err(io::Error::from_raw_os_error(r as i32));
+        }
+        let mut found = false;
+        // SAFETY: `dacl` es la DACL valida que devolvio GetSecurityInfo (o nula: sin DACL).
+        let count = if dacl.is_null() { 0 } else { unsafe { (*dacl).AceCount } };
+        for i in 0..u32::from(count) {
+            let mut ace: *mut c_void = std::ptr::null_mut();
+            // SAFETY: indice dentro de la ACL; `ace` apunta dentro de ella. Las ACE de permiso y
+            // de denegacion llevan el SID tras la cabecera (4 bytes) y la mascara (4).
+            if unsafe { k32::GetAce(dacl, i, &mut ace) } != 0 && unsafe { k32::EqualSid(ace.cast::<u8>().add(8).cast(), user.ptr()) } != 0 {
+                found = true;
+            }
+        }
+        // SAFETY: bloque reservado por GetSecurityInfo.
+        unsafe { k32::LocalFree(sd) };
+        Ok(found)
     }
     /// Si este proceso abre el evento y la seccion de otro que hizo `create(tag)`.
     pub fn open(tag: &str) -> (bool, bool) {
@@ -544,11 +589,12 @@ impl PrivateNamespace {
         // Se crean con la DACL por defecto del navegador (que si puede crear dentro) y despues se
         // cierran como Windows cierra el de un perfil, pero sin nada compartido: SYSTEM y el
         // navegador del todo; el hijo solo recorre, consulta y crea. Lo que cree hereda acceso
-        // completo para SYSTEM, el navegador, el SID de logon (para las comprobaciones normal y
-        // restringida del token del hijo, que lo lleva en las dos) y su SID de paquete (para la
-        // de AppContainer): asi el hijo vuelve a abrir sus propios objetos, y ningun vecino pasa
-        // la de AppContainer, porque su SID de paquete es otro. Sin SID de logon (no deberia
-        // faltar en una sesion interactiva) se usa `Everyone`, con el mismo limite.
+        // completo para SYSTEM, el SID de logon (para las comprobaciones normal y restringida del
+        // token del hijo, que lo lleva en las dos) y su SID de paquete (para la de AppContainer):
+        // asi el hijo vuelve a abrir sus propios objetos, y ningun vecino pasa la de AppContainer,
+        // porque su SID de paquete es otro. El usuario no: con el SID de logon basta, y sin el un
+        // proceso del mismo usuario en otra sesion de logon tampoco los abre. Sin SID de logon (no
+        // deberia faltar en una sesion interactiva) se usa `Everyone`, con el mismo limite.
         let system = SidBuf::well_known(k32::WinLocalSystemSid)?;
         let everyone = SidBuf::well_known(k32::WinWorldSid)?;
         let user = current_user()?;
@@ -563,7 +609,6 @@ impl PrivateNamespace {
             (shared.ptr(), child, 0),
             (package.ptr(), child, 0),
             (system.ptr(), all, inherit),
-            (user.ptr(), all, inherit),
             (shared.ptr(), all, inherit),
             (package.ptr(), all, inherit),
         ])?;
@@ -872,28 +917,34 @@ impl LockdownDacl {
     }
     /// Al crear un proceso de AppContainer, Windows anade el SID del paquete a su DACL por defecto;
     /// en un perfil sin SID restrictivos (medios con extensiones) eso basta para que otro proceso
-    /// del mismo AppContainer abra lo que cree. Se quita antes de dejarlo correr, y se vuelve a
-    /// poner la DACL del proceso y de su hilo (ya nacen con ella: ver [`ChildDescriptor`]).
+    /// del mismo AppContainer abra lo que cree. Se quita antes de dejarlo correr.
+    ///
+    /// El proceso y su hilo nacen con una DACL que solo nombra a SYSTEM ([`ChildDescriptor`]);
+    /// aqui reciben primero la etiqueta media y despues esta DACL, que deja entrar al usuario: en
+    /// ese orden ningun proceso del usuario de integridad baja tiene un instante en que la DACL
+    /// le deje pasar y la etiqueta aun no le cierre el paso.
     fn lock_child(&self, process: HANDLE, thread: HANDLE) -> io::Result<()> {
         let mut raw: HANDLE = std::ptr::null_mut();
         // SAFETY: handle de proceso con acceso completo; `raw` recibe un handle nuevo.
         w32::check(unsafe { k32::OpenProcessToken(process, k32::TOKEN_ADJUST_DEFAULT | k32::TOKEN_QUERY, &mut raw) })?;
         let tok = w32::owned_or_null(raw)?;
         self.set_default(tok.as_raw_handle())?;
-        self.apply(process)?;
-        self.apply(thread)?;
         let label = medium_label()?;
         set_label(process, &label)?;
-        set_label(thread, &label)
+        set_label(thread, &label)?;
+        self.apply(process)?;
+        self.apply(thread)
     }
 }
 
 /// Descriptor con el que nacen el proceso hijo y su hilo inicial (`psa` y `tsa` de
-/// `CreateProcessAsUserW`): la DACL de [`LockdownDacl`] desde el primer instante. Si el proceso
-/// naciera con la DACL por defecto y se cerrara despues, un vecino que barriera PIDs podria
-/// abrirlo en ese hueco y el handle le seguiria valiendo (se midio: la memoria de 39 de 300
-/// renderers). La etiqueta de integridad no puede ir aqui (una SACL al crear pide
-/// `SeSecurityPrivilege`): la pone [`LockdownDacl::lock_child`] con el hijo aun suspendido.
+/// `CreateProcessAsUserW`): una DACL que solo nombra a SYSTEM. Si el proceso naciera con la DACL
+/// por defecto y se cerrara despues, un vecino que barriera PIDs podria abrirlo en ese hueco y el
+/// handle le seguiria valiendo (se midio: la memoria de 39 de 300 renderers). Tampoco puede nacer
+/// con la DACL final, que deja entrar al usuario: la etiqueta de integridad no puede ir aqui (una
+/// SACL al crear pide `SeSecurityPrivilege`), y hasta que la pone [`LockdownDacl::lock_child`] un
+/// proceso del usuario de integridad baja lo abria (206 de 600 en la revision). El navegador no
+/// necesita la DACL: `CreateProcessAsUserW` le devuelve handles con todo el acceso.
 struct ChildDescriptor {
     sd: [u64; k32::SECURITY_DESCRIPTOR_LEN / 8],
 }
@@ -1266,7 +1317,9 @@ fn launch_once(cfg: &SandboxConfig) -> io::Result<(SandboxedProcess, Channel)> {
     // El hijo hereda el modo de error del padre al crearse: se pone el silencioso solo durante
     // la creacion (bajo SPAWN_LOCK), para que ningun fallo de carga anterior a su primera
     // instruccion abra un dialogo.
-    let mut descriptor = ChildDescriptor::new(&lock).map_err(|e| ctx("descriptor del hijo", e))?;
+    let system = SidBuf::well_known(k32::WinLocalSystemSid).map_err(|e| ctx("SID de SYSTEM", e))?;
+    let birth = LockdownDacl::new(&[system.ptr()]).map_err(|e| ctx("DACL de nacimiento", e))?;
+    let mut descriptor = ChildDescriptor::new(&birth).map_err(|e| ctx("descriptor del hijo", e))?;
     let child_sa = descriptor.attributes();
     let parent_mode = k32::SetErrorMode(k32::GetErrorMode() | QUIET_ERROR_MODE);
     // SAFETY: todos los punteros (lineas de comando, entorno, atributos y lo que estos
@@ -1301,7 +1354,7 @@ fn launch_once(cfg: &SandboxConfig) -> io::Result<(SandboxedProcess, Channel)> {
     // Falla cerrado: comprobar desde fuera antes de dejar correr al hijo. Si algo no cuadra,
     // `child` se suelta y el proceso suspendido se termina.
     lock.lock_child(child.process.as_raw_handle(), thread.as_raw_handle()).map_err(|e| ctx("DACL del hijo", e))?;
-    verify_child(&child, !cfg.relax.unrestricted_token)?;
+    verify_child(&child, !cfg.relax.unrestricted_token, cfg.less_privileged)?;
     // SAFETY: hilo principal suspendido del hijo.
     if unsafe { k32::ResumeThread(thread.as_raw_handle()) } == u32::MAX {
         return Err(io::Error::last_os_error());
@@ -1310,7 +1363,25 @@ fn launch_once(cfg: &SandboxConfig) -> io::Result<(SandboxedProcess, Channel)> {
     Ok((child, channel))
 }
 
-fn verify_child(child: &SandboxedProcess, want_restricted: bool) -> io::Result<()> {
+/// Lo que se comprueba del hijo antes de dejarlo correr; `want_lpac`: se pidio LPAC
+/// (`less_privileged`), y sin el atributo en el token el hijo veria lo de "ALL APPLICATION
+/// PACKAGES" (antes solo lo notaban las pruebas de medios).
+#[derive(Clone, Copy)]
+struct ChildCheck {
+    app: bool,
+    restricted: bool,
+    lpac: bool,
+    il: u32,
+    in_job: bool,
+}
+
+impl ChildCheck {
+    fn ok(&self, want_restricted: bool, want_lpac: bool) -> bool {
+        self.app && (!want_restricted || self.restricted) && (!want_lpac || self.lpac) && self.il <= 0x1000 && self.in_job
+    }
+}
+
+fn verify_child(child: &SandboxedProcess, want_restricted: bool, want_lpac: bool) -> io::Result<()> {
     let mut raw: HANDLE = std::ptr::null_mut();
     // SAFETY: handle de proceso con acceso completo; `raw` recibe un handle nuevo.
     w32::check(unsafe { k32::OpenProcessToken(child.process.as_raw_handle(), k32::TOKEN_QUERY, &mut raw) })?;
@@ -1323,10 +1394,11 @@ fn verify_child(child: &SandboxedProcess, want_restricted: bool) -> io::Result<(
     let mut in_job = 0;
     // SAFETY: handles validos.
     w32::check(unsafe { k32::IsProcessInJob(child.process.as_raw_handle(), child.job.as_raw_handle(), &mut in_job) })?;
-    if !app || (want_restricted && !restricted) || il > 0x1000 || in_job == 0 {
+    let check = ChildCheck { app, restricted, lpac: has_lpac_attribute(th)?, il, in_job: in_job != 0 };
+    if !check.ok(want_restricted, want_lpac) {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            format!("sandbox incompleto (appcontainer={app}, restringido={restricted}, integridad=0x{il:x}, job={})", in_job != 0),
+            format!("sandbox incompleto (appcontainer={app}, restringido={restricted}, lpac={}, integridad=0x{il:x}, job={})", check.lpac, check.in_job),
         ));
     }
     Ok(())
@@ -1473,7 +1545,13 @@ pub fn current_status() -> io::Result<SandboxStatus> {
 /// antes de procesar ninguna entrada.
 pub fn verify_current() -> io::Result<SandboxStatus> {
     let s = current_status()?;
-    let ok = s.app_container
+    if renderer_isolated(&s) { Ok(s) } else { Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("proceso no aislado: {s:?}"))) }
+}
+
+/// Lo que exige [`verify_current`]: tambien LPAC, que el renderer siempre pide.
+fn renderer_isolated(s: &SandboxStatus) -> bool {
+    s.app_container
+        && s.less_privileged
         && s.restricted_token
         && s.integrity_rid <= 0x1000
         && s.in_job
@@ -1483,8 +1561,7 @@ pub fn verify_current() -> io::Result<SandboxStatus> {
         && s.extension_points_disabled
         && s.quiet_errors
         && s.no_remote_images
-        && s.child_processes_blocked;
-    if ok { Ok(s) } else { Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("proceso no aislado: {s:?}"))) }
+        && s.child_processes_blocked
 }
 
 #[cfg(test)]
@@ -1541,6 +1618,34 @@ mod tests {
         let all = Relax { win32k: true, dynamic_code: true, non_microsoft_binaries: true, ..Relax::default() }.mitigations();
         assert_eq!(MITIGATIONS_1 & !all[0], (1 << 28) | (1 << 36) | (1 << 44));
         assert_eq!(all[1], MITIGATIONS_2);
+    }
+
+    /// Sin el atributo de LPAC, un hijo que lo pidio no arranca, y un renderer sin el no se da
+    /// por aislado (antes solo lo notaban las pruebas de medios).
+    #[test]
+    fn lpac_is_required_where_it_was_asked() {
+        let good = ChildCheck { app: true, restricted: true, lpac: true, il: 0x1000, in_job: true };
+        assert!(good.ok(true, true));
+        let no_lpac = ChildCheck { lpac: false, ..good };
+        assert!(!no_lpac.ok(true, true));
+        assert!(no_lpac.ok(true, false), "medios con extensiones no piden LPAC");
+        let full = SandboxStatus {
+            app_container: true,
+            less_privileged: true,
+            restricted_token: true,
+            integrity_rid: 0x1000,
+            in_job: true,
+            win32k_disabled: true,
+            dynamic_code_prohibited: true,
+            strict_handle_checks: true,
+            extension_points_disabled: true,
+            quiet_errors: true,
+            no_remote_images: true,
+            child_processes_blocked: true,
+            ..SandboxStatus::default()
+        };
+        assert!(renderer_isolated(&full));
+        assert!(!renderer_isolated(&SandboxStatus { less_privileged: false, ..full }));
     }
 
     #[test]

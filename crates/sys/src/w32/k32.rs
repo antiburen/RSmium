@@ -470,6 +470,17 @@ unsafe extern "system" {
     pub fn SetThreadToken(thread: *const HANDLE, token: HANDLE) -> BOOL;
     pub fn RevertToSelf() -> BOOL;
     pub fn SetSecurityInfo(handle: HANDLE, kind: i32, info: u32, owner: PSID, group: PSID, dacl: *const ACL, sacl: *const ACL) -> u32;
+    pub fn GetSecurityInfo(
+        handle: HANDLE,
+        kind: i32,
+        info: u32,
+        owner: *mut PSID,
+        group: *mut PSID,
+        dacl: *mut *mut ACL,
+        sacl: *mut *mut ACL,
+        sd: *mut *mut c_void,
+    ) -> u32;
+    pub fn GetAce(acl: *const ACL, index: u32, ace: *mut *mut c_void) -> BOOL;
     pub fn CreateRestrictedToken(
         token: HANDLE,
         flags: u32,

@@ -59,6 +59,13 @@ fn child_main() -> ! {
             let _ = chan.send(format!("leidos {} {hits:?}", hits.len()).as_bytes());
             continue;
         }
+        if verb == Some("usuario") {
+            // Si lo que crea sin descriptor nombra a su usuario.
+            let tag = it.next().unwrap_or("");
+            let r = sandbox::NamedProbe::create(tag).and_then(|p| p.names_user());
+            let _ = chan.send(format!("{r:?}").as_bytes());
+            continue;
+        }
         if verb == Some("crea") {
             let tag = it.next().unwrap_or("");
             let r = sandbox::NamedProbe::create(tag);
@@ -212,6 +219,37 @@ fn ningun_proceso_de_medios_se_abre_mientras_nace() {
     no_hits_while_launching("medios estricto", || sandbox::media_config(MediaProfile::Strict));
 }
 
+/// Otro proceso del usuario de integridad baja que barre PID mientras el navegador lanza hijos
+/// tampoco abre ninguno al nacer. Antes nacian con la DACL final, que deja entrar al usuario, y
+/// la etiqueta media que lo frena solo llegaba despues: en ese hueco leia la memoria de 206 de
+/// cada 600. Ahora nacen con una DACL que solo nombra a SYSTEM y reciben la etiqueta antes que
+/// la DACL final. (`un_proceso_de_integridad_baja_no_abre_los_hijos` abre despues de lanzar.)
+#[test]
+fn ningun_hijo_se_abre_mientras_nace_desde_integridad_baja() {
+    const VICTIMS: usize = 300;
+    for (label, cfg) in [("renderer", SandboxConfig::default as fn() -> SandboxConfig), ("gpu", sandbox::gpu_config)] {
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let address = std::hint::black_box(&SECRETO).as_ptr() as usize;
+        let scanners: Vec<_> = (0..SCANNERS)
+            .map(|i| {
+                let stop = stop.clone();
+                std::thread::spawn(move || {
+                    sandbox::as_low_integrity(|| sandbox::scan_read_probe(address, &SECRETO, i, SCANNERS, MAX_PID, &stop))
+                        .expect("suplantacion de integridad baja")
+                })
+            })
+            .collect();
+        for _ in 0..VICTIMS {
+            // Se termina en el acto: lo que cuenta es el momento de nacer.
+            drop(launch(cfg()));
+        }
+        stop.store(true, std::sync::atomic::Ordering::Release);
+        let hits: Vec<u32> = scanners.into_iter().flat_map(|t| t.join().unwrap()).collect();
+        println!("{label}: leidos {} de {VICTIMS} desde integridad baja", hits.len());
+        assert!(hits.is_empty(), "{label}: un proceso de integridad baja leyo la memoria de hijos recien nacidos: {hits:?}");
+    }
+}
+
 type Profile = (&'static str, fn() -> SandboxConfig);
 
 /// Los objetos con nombre que un proceso crea sin descriptor no los abre ningun otro, ni de su
@@ -244,6 +282,28 @@ fn los_objetos_con_nombre_no_los_abre_otro_proceso() {
             assert_eq!(r, "evento=no seccion=no", "{al} abre los objetos con nombre de {vl}");
         }
         let _ = victim.chan.send(b"fin");
+    }
+}
+
+/// Lo que un hijo crea sin descriptor no nombra al usuario: solo SYSTEM, el SID de logon y su SID
+/// de paquete (`los_objetos_con_nombre_no_los_abre_otro_proceso` comprueba que, aun asi, el
+/// propio hijo lo vuelve a abrir por su nombre). Antes el directorio tambien hacia heredar una
+/// entrada para el usuario, que dejaba entrar a un proceso suyo de otra sesion de logon.
+#[test]
+fn lo_que_crea_un_hijo_no_nombra_al_usuario() {
+    let profiles: [Profile; 5] = [
+        ("renderer", SandboxConfig::default),
+        ("medios estricto", || sandbox::media_config(MediaProfile::Strict)),
+        ("medios con extensiones", || sandbox::media_config(MediaProfile::Extensions)),
+        ("gpu", sandbox::gpu_config),
+        ("gpu de incognito", sandbox::gpu_incognito_config),
+    ];
+    for (i, (label, cfg)) in profiles.iter().enumerate() {
+        let c = launch(cfg());
+        c.chan.send(format!("usuario {}-u{i}", std::process::id()).as_bytes()).unwrap();
+        let r = String::from_utf8(c.chan.recv().unwrap()).unwrap();
+        let _ = c.chan.send(b"fin");
+        assert_eq!(r, "Ok(false)", "{label}: lo que crea el hijo nombra al usuario");
     }
 }
 
