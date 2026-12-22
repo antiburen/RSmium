@@ -6,8 +6,8 @@ use rsm_sys::sandbox;
 use rsmium::app::{ChildLaunch, Options};
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 
 #[test]
 fn engine_child_entry() {
@@ -120,6 +120,8 @@ struct Counters {
     posts: AtomicUsize,
     gate: std::sync::atomic::AtomicBool,
     popups: AtomicUsize,
+    /// Si esta puesto, `/dl0` no contesta hasta que exista este archivo.
+    hold_dl0: OnceLock<std::path::PathBuf>,
 }
 
 fn read_head(s: &mut TcpStream) -> Option<String> {
@@ -164,6 +166,13 @@ fn serve(l: TcpListener, page: String, c2: Arc<Counters>) {
             std::thread::spawn(move || {
                 while let Some(head) = read_head(&mut s) {
                     let path = head.split(' ').nth(1).unwrap_or("/").to_string();
+                    if path == "/dl0"
+                        && let Some(f) = c.hold_dl0.get()
+                    {
+                        while !f.exists() {
+                            std::thread::sleep(std::time::Duration::from_millis(20));
+                        }
+                    }
                     if path.starts_with("/dl") {
                         // La que llega tarde: no contesta hasta que se abre la compuerta.
                         if path == "/dltarde" {
@@ -410,6 +419,136 @@ fn a_click_is_one_gesture() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Lo mismo con las respuestas en el orden contrario al pedido: la de `location.href` (sin gesto)
+/// llega antes que la de `window.open` (la del gesto) y espera a que se decida: la descarga es la
+/// del gesto, y despues la de la pagina pregunta.
+#[test]
+fn a_click_is_one_gesture_in_either_order() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let (port, c) = server(PAGE_CLICK);
+    // `/dl0` (la ventana nueva) no contesta hasta que la respuesta de `/dl1` esta retenida.
+    let held = std::env::temp_dir().join(format!("rsmium-descargas-contrario-{}", std::process::id())).join("retenida.txt");
+    c.hold_dl0.set(held).unwrap();
+    // Sin cambiar de pestana a mano: «hecho» solo se ve si la de la descarga se cerro y la de la
+    // pagina volvio a estar activa.
+    let script = format!(
+        "navegar http://127.0.0.1:{port}/\nesperar_carga\nesperar_titulo cargada 120\nclic 450 400\nesperar_retenida 120\n\
+         descargas retenida.txt\nesperar_descargas 1 120\nesperar_titulo hecho 120\nesperar_pregunta_descarga 120\n\
+         titulo titulos.txt\ninforme informe.txt\norden bloquear\nsalir\n"
+    );
+    let (dir, titles) = run("contrario", &script, |_| {});
+    let diag = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap_or_default();
+    assert!(diag("retenida.txt").starts_with("lista 0 "), "la de la pagina espera: {}", diag("retenida.txt"));
+    assert_eq!(downloaded(&dir), ["archivo.bin"], "un clic, una descarga: {titles:?} {}{}", diag("prueba.log"), diag("informe.txt"));
+    assert_eq!(titles, ["hecho"], "{}{}", diag("prueba.log"), diag("informe.txt"));
+    assert!(!diag("informe.txt").contains("pestana 1:"), "{}", diag("informe.txt"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Como `PAGE_CLICK`, pero la pagina pide su descarga antes de abrir la ventana: el gesto es de la
+/// suya, y la de la ventana nueva es la que tiene que preguntar.
+const PAGE_CLICK_REVERSED: &str = r#"<!doctype html><title>lista</title><body style="margin:0;height:100vh"><script>
+const n = async (q) => +(await (await fetch('/estado?' + q)).text());
+const pause = () => new Promise(r => setTimeout(r, 20));
+document.addEventListener('mousedown', async () => {
+  location.href = '/dl1';
+  window.open('/dl0');
+  while (await n('escritas') < 2) await pause();
+  while (await n('cerradas') < 1) await pause();
+  document.title = 'hecho';
+});
+document.title = 'cargada';
+</script>"#;
+
+/// La pregunta de la pestana que se cerro sin descargar sigue en la de la pagina: al permitirla,
+/// la descarga empieza.
+#[test]
+fn the_question_of_a_closed_popup_moves_to_its_opener() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let (port, c) = server(PAGE_CLICK_REVERSED);
+    let first = std::env::temp_dir().join(format!("rsmium-descargas-permitir-{}", std::process::id())).join("perfil").join("Descargas").join("archivo.bin");
+    c.hold_dl0.set(first).unwrap();
+    let script = format!(
+        "navegar http://127.0.0.1:{port}/\nesperar_carga\nesperar_titulo cargada 120\nclic 450 400\nesperar_descargas 1 120\n\
+         esperar_titulo hecho 120\nesperar_pregunta_descarga 120\norden permitir\nesperar_descargas 2 120\ntitulo titulos.txt\n\
+         informe informe.txt\nsalir\n"
+    );
+    let (dir, titles) = run("permitir", &script, |_| {});
+    let diag = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap_or_default();
+    assert_eq!(downloaded(&dir).len(), 2, "{titles:?} {}{}", diag("prueba.log"), diag("informe.txt"));
+    assert_eq!(titles, ["hecho"], "{}{}", diag("prueba.log"), diag("informe.txt"));
+    assert!(!diag("informe.txt").contains("pestana 1:"), "{}", diag("informe.txt"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Pagina cuya unica superficie es un marco de otro sitio (`MARCO`); cuando este le avisa, baja
+/// `PROPIA` sin haber recibido ella ningun gesto.
+const PAGE_WITH_FRAME: &str = r#"<!doctype html><title>lista</title><body style="margin:0;height:100vh">
+<iframe src="MARCO" style="position:fixed;left:0;top:0;width:100%;height:100%;border:0"></iframe><script>
+addEventListener('message', e => {
+  if (e.data === 'listo') document.title = 'cargada';
+  else location.href = 'PROPIA';
+});
+</script>"#;
+
+/// El marco: en el clic abre la ventana de su consulta (gasta el gesto) y avisa a la pagina. Se
+/// dice listo cuando ya ha pintado.
+const PAGE_FRAME: &str = r#"<!doctype html><title>marco</title><body style="margin:0;height:100vh;background:#eee"><script>
+addEventListener('mousedown', () => {
+  window.open(location.search.slice(1));
+  parent.postMessage('clic', '*');
+});
+requestAnimationFrame(() => requestAnimationFrame(() => parent.postMessage('listo', '*')));
+</script>"#;
+
+/// Una pagina (`127.0.0.1`) con un marco de otro sitio (`localhost`) en el que un clic baja
+/// `window` desde el marco y `own` desde la pagina. Devuelve el puerto de la pagina.
+fn frame_server(window: &str, own: &str) -> (u16, Arc<Counters>) {
+    let top = TcpListener::bind("127.0.0.1:0").unwrap();
+    let frame = TcpListener::bind("127.0.0.1:0").unwrap();
+    let (port, other) = (top.local_addr().unwrap().port(), frame.local_addr().unwrap().port());
+    let page = PAGE_WITH_FRAME.replace("MARCO", &format!("http://localhost:{other}/?{window}")).replace("PROPIA", own);
+    let c = server_on(top, page);
+    serve(frame, PAGE_FRAME.to_string(), c.clone());
+    (port, c)
+}
+
+/// Una pulsacion, una descarga, tambien si el gesto lo gasta un marco de otro sitio y la pagina
+/// baja lo suyo, que no comparte sitio con el marco ni su descarga gratis. En los dos ordenes de
+/// llegada.
+#[test]
+fn a_click_in_a_cross_site_frame_is_one_download() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    for (tag, window, own) in [("marco-antes", "/dl1", "/dl0"), ("marco-despues", "/dl0", "/dl1")] {
+        let (port, c) = frame_server(window, own);
+        let dir = std::env::temp_dir().join(format!("rsmium-descargas-{tag}-{}", std::process::id()));
+        // Con `/dl0` para la pagina, llega antes la del marco; si es la del marco, la de la pagina.
+        let (release, wait) = match own {
+            "/dl0" => (dir.join("perfil").join("Descargas").join("archivo.bin"), "esperar_descargas 1 120"),
+            _ => (dir.join("retenida.txt"), "esperar_retenida 120\ndescargas retenida.txt"),
+        };
+        c.hold_dl0.set(release).unwrap();
+        let script = format!(
+            "navegar http://127.0.0.1:{port}/\nesperar_titulo cargada 120\nclic 450 400\n{wait}\n\
+             esperar_pregunta_descarga 120\ndescargas estado.txt\norden bloquear\nsalir\n"
+        );
+        let (dir, _) = run(tag, &script, |_| {});
+        let diag = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap_or_default();
+        assert_eq!(downloaded(&dir), ["archivo.bin"], "{tag}: {}", diag("prueba.log"));
+        assert!(diag("estado.txt").starts_with("lista 1 "), "{tag}: {}{}", diag("estado.txt"), diag("prueba.log"));
+        if own == "/dl1" {
+            assert!(diag("retenida.txt").starts_with("lista 0 "), "la de la pagina espera: {}", diag("retenida.txt"));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 /// Con la lista de sitios de la pestana llena (64), un sitio nuevo ya no tiene descarga gratis:
 /// pregunta. La pestana pasa por 65 sitios (un servidor por puerto) y cada uno hace una
 /// descarga automatica: solo se guardan las 64 primeras.
@@ -447,9 +586,11 @@ const pause = () => new Promise(r => setTimeout(r, 20));
         }
     }
     // Tambien antes de salir: ninguna descarga a medias.
-    script.push_str("esperar_titulo hecho 600\nesperar_descargas 64 600\ntitulo titulos.txt\norden bloquear\nsalir\n");
+    script.push_str("esperar_titulo hecho 600\nesperar_descargas 64 600\ntitulo titulos.txt\ninforme informe.txt\norden bloquear\nsalir\n");
     let (dir, titles) = run("sitios", &script, |_| {});
-    assert_eq!(titles, ["hecho"]);
+    // Si falla, que diga que espera se agoto y en que estado quedo la pestana.
+    let diag = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap_or_default();
+    assert_eq!(titles, ["hecho"], "{}{}", diag("prueba.log"), diag("informe.txt"));
     assert_eq!(downloaded(&dir).len(), 64, "el sitio 65 pregunta");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -594,6 +735,44 @@ fn posted_downloads_wait_paused() {
     queue_files(&dir, cola(0..8).chain((0..8).map(|j| format!("post{j}"))));
     assert_eq!(counters.posts.load(Ordering::SeqCst), 9, "ningun POST se repite");
     assert_eq!(counters.queue.load(Ordering::SeqCst), 8);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Sin plaza libre, el clic sigue dando una sola descarga: la del gesto se queda con ella y espera
+/// turno, y la de la pagina, que habia llegado antes, ya no usa la suya gratis. El gesto lo gasta un
+/// marco de otro sitio: la que espera tiene apartada la gratis del marco, no la de la pagina.
+#[test]
+fn a_click_is_one_download_while_it_waits_its_turn() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let (port, counters) = server(PAGE_QUEUE);
+    let (top, frame) = (TcpListener::bind("127.0.0.1:0").unwrap(), TcpListener::bind("127.0.0.1:0").unwrap());
+    let (click, other) = (top.local_addr().unwrap().port(), frame.local_addr().unwrap().port());
+    serve(top, PAGE_WITH_FRAME.replace("MARCO", &format!("http://localhost:{other}/?/dl0")).replace("PROPIA", "/dl1"), counters.clone());
+    serve(frame, PAGE_FRAME.to_string(), counters.clone());
+    // `/dl0` (la del marco) no contesta hasta que la respuesta de `/dl1` esta retenida.
+    let held = std::env::temp_dir().join(format!("rsmium-descargas-turno-{}", std::process::id())).join("retenida.txt");
+    counters.hold_dl0.set(held).unwrap();
+    let script = format!(
+        "navegar http://127.0.0.1:{port}/?8\nesperar_carga\nesperar_titulo pedidas 300\nesperar_cola 8 0\n\
+         navegar http://127.0.0.1:{click}/\nesperar_titulo cargada 120\nclic 450 400\nesperar_retenida 120\n\
+         descargas retenida.txt\nesperar_pregunta_descarga 120\ndescargas estado.txt\norden bloquear\njs fetch('/abrir')\n\
+         esperar_descargas 9 600\ndescargas estado.txt\nsalir\n"
+    );
+    let (dir, _) = run("turno", &script, |p| {
+        p.settings.set_permission(&format!("http://127.0.0.1:{port}"), rsmium::profile::PERMISSION_AUTO_DOWNLOADS, Some(true));
+    });
+    let state = std::fs::read_to_string(dir.join("estado.txt")).unwrap_or_default();
+    assert_eq!(
+        state.lines().collect::<Vec<_>>(),
+        ["lista 8 en_curso 8 completas 0 fallidas 0 en_cola 1", "lista 9 en_curso 0 completas 9 fallidas 0 en_cola 0"],
+        "{}",
+        std::fs::read_to_string(dir.join("prueba.log")).unwrap_or_default()
+    );
+    let mut want: Vec<String> = cola(0..8).map(|f| format!("{f}.bin")).chain(["archivo.bin".into()]).collect();
+    want.sort();
+    assert_eq!(downloaded(&dir), want);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

@@ -86,6 +86,8 @@ pub struct FetchRequest {
     pub referrer_policy: ReferrerPolicy,
     /// Fuentes de `connect-src` del documento para las redirecciones (ver `ToBrowser::Fetch`).
     pub csp_src: Vec<Vec<String>>,
+    /// Pedida por un script con `keepalive` (ver `ToBrowser::Fetch`).
+    pub keepalive: bool,
     /// Worker de la pagina que la pide (0: el documento; ver `ToBrowser::Fetch`).
     pub worker: u32,
 }
@@ -104,6 +106,7 @@ impl FetchRequest {
             redirect: RedirectMode::Follow,
             referrer_policy: ReferrerPolicy::Default,
             csp_src: Vec::new(),
+            keepalive: false,
             worker: 0,
         }
     }

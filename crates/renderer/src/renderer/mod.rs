@@ -13,7 +13,7 @@ pub mod fonts;
 mod formats;
 pub mod page;
 pub mod pdf_view;
-pub mod provisional;
+pub use crate::provisional;
 pub mod webgl;
 
 use compositor::{Msg, Positions};
@@ -28,7 +28,7 @@ use rsm_sys::sandbox;
 use rsm_text::FontDb;
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -55,10 +55,35 @@ pub fn channel_limits() -> Limits {
     }
 }
 
+/// Codigos de salida cuando el proceso no termina porque lo pida el navegador (`Shutdown`, 0): el
+/// navegador los ve en `GoneReason::Crashed` y dicen que paso con el canal. Los de un mensaje que no
+/// se puede leer son los de `ToRenderer::unreadable_exit`, que ademas dicen de que clase era.
+const SALIDA_CANAL: i32 = 20;
+const SALIDA_SIN_COMPOSITOR: i32 = 31;
+
+/// El codigo de salida por un error del canal: 20 + el tipo (cerrado por el otro extremo, cortado,
+/// roto por un envio que fallo antes, plazo agotado...).
+fn salida_por(e: &rsm_sys::ipc::IpcError) -> i32 {
+    use rsm_sys::ipc::IpcError as E;
+    SALIDA_CANAL
+        + match e {
+            E::Disconnected => 0,
+            E::Truncated => 1,
+            E::Broken => 2,
+            E::TimedOut => 3,
+            E::TooLarge { .. } => 4,
+            E::Closed => 5,
+            E::QueueFull => 6,
+            E::Io(_) => 7,
+            E::Unresponsive => 8,
+        }
+}
+
 /// Punto de entrada del proceso hijo. Comprueba el aislamiento antes de leer nada.
 ///
 /// Codigos de salida: 0, cerrado por el navegador; 2, sin aislamiento; 3, sin canal; 4, no se
-/// pudo saludar; 5, sin hilos; 6, sin `Init`; 7, sin numeros aleatorios del sistema;
+/// pudo saludar; 5, sin hilos; 6, sin `Init`; 7, sin numeros aleatorios del sistema; 20 a 28, el
+/// canal se corto (ver `salida_por`); 31, sin compositor;
 /// [`rsm_protocol::EXIT_UNREADABLE`] mas la etiqueta, llego un mensaje que no se puede leer.
 pub fn child_main(factory: EngineFactory) -> ! {
     // Como `main_entry`, para quien entre por aqui sin pasar por el (los binarios de prueba): el
@@ -72,20 +97,28 @@ pub fn child_main(factory: EngineFactory) -> ! {
         Ok(c) => Arc::new(c),
         Err(_) => std::process::exit(3),
     };
+    // Como en release (`panic = "abort"`), tambien en las pruebas: un panico en cualquier hilo
+    // termina el proceso como un fallo. Si no, el hilo moriria solo y el renderer saldria limpio.
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        previous(info);
+        std::process::abort()
+    }));
     let code = run(chan, factory);
     std::process::exit(code)
 }
 
 /// Hilo lector del canal con el navegador: las respuestas de fuentes y de WebGL se entregan sin
 /// pasar por el hilo principal (que puede estar esperandolas); el resto va al compositor o al hilo
-/// principal. Al cortarse el canal, las esperas de WebGL acaban y el proceso se cierra. Si llega
-/// algo que no se puede leer, devuelve el codigo con el que salir ya.
-fn read_browser(chan: &Channel, replies: &fonts::FontReplies, comp: &mpsc::Sender<Msg>, tx: &mpsc::Sender<Wake>) -> Option<u32> {
-    loop {
+/// principal. Al cortarse el canal, las esperas de WebGL acaban y el proceso se cierra; `salida` queda
+/// entonces con el codigo que dice por que. Si llega algo que no se puede leer, devuelve el codigo
+/// con el que salir ya.
+fn read_browser(chan: &Channel, replies: &fonts::FontReplies, comp: &mpsc::Sender<Msg>, tx: &mpsc::Sender<Wake>, salida: &AtomicI32) -> Option<u32> {
+    let motivo = loop {
         let b = match chan.recv() {
             Ok(b) => b,
             Err(IpcError::TooLarge { .. }) => return Some(ToRenderer::unreadable_exit(&[])),
-            Err(_) => break,
+            Err(e) => break salida_por(&e),
         };
         match ToRenderer::decode(&b) {
             Ok(ToRenderer::FontData { file, shared }) => replies.deliver(file, shared),
@@ -106,21 +139,22 @@ fn read_browser(chan: &Channel, replies: &fonts::FontReplies, comp: &mpsc::Sende
                     }
                     Incoming::Both(m) => {
                         if comp.send(Msg::Browser(m.clone())).is_err() {
-                            break;
+                            break SALIDA_SIN_COMPOSITOR;
                         }
                         m
                     }
                     Incoming::Engine(m) => m,
                 };
                 if tx.send(Wake::Message(m)).is_err() {
-                    break;
+                    break 0;
                 }
             }
             // El navegador nunca envia mensajes invalidos: el canal no es fiable. No es un cierre
             // normal, y el codigo de salida lo dice.
             Err(_) => return Some(ToRenderer::unreadable_exit(&b)),
         }
-    }
+    };
+    salida.store(motivo, Ordering::Release);
     webgl::disconnected();
     dialogs::disconnected();
     let _ = tx.send(Wake::Message(ToRenderer::Shutdown {}));
@@ -162,10 +196,13 @@ fn run(chan: Arc<Channel>, factory: EngineFactory) -> i32 {
     let rcomp = comp.clone();
     let rchan = chan.clone();
     let rrep = replies.clone();
+    // Por que se acaba el proceso si no lo pidio el navegador: el codigo de salida lo dice (ver `salida_por`).
+    let salida = Arc::new(AtomicI32::new(0));
+    let rsal = salida.clone();
     let reader = std::thread::Builder::new().name("rsm-renderer-ipc".into()).spawn(move || {
         // Desde aqui mismo: el hilo principal puede estar ocupado, y con su salida normal
         // pareceria un cierre pedido.
-        if let Some(code) = read_browser(&rchan, &rrep, &rcomp, &tx) {
+        if let Some(code) = read_browser(&rchan, &rrep, &rcomp, &tx, &rsal) {
             std::process::exit(code as i32);
         }
     });
@@ -202,7 +239,7 @@ fn run(chan: Arc<Channel>, factory: EngineFactory) -> i32 {
             next(&mut backlog)
         } {
             if !p.wake(m, &woken) {
-                return 0;
+                return salida.load(Ordering::Acquire);
             }
             n += 1;
             // La entrada que siga esperando no se deja para despues del fotograma: es barata.
@@ -286,7 +323,7 @@ impl PageCtx {
         self.next_id
     }
 
-    fn send_fetch(&mut self, req: FetchRequest, keepalive: bool) -> RequestId {
+    fn send_fetch(&mut self, req: FetchRequest) -> RequestId {
         let request = self.id();
         self.out.push(ToBrowser::Fetch {
             page: self.id,
@@ -302,7 +339,7 @@ impl PageCtx {
             cache: req.cache,
             redirect: req.redirect,
             referrer_policy: req.referrer_policy,
-            keepalive,
+            keepalive: req.keepalive,
             // Dentro de los topes del mensaje: sin las fuentes que no caben (mas estricto); con mas
             // politicas de las que caben, una lista vacia, que lo niega todo.
             csp_src: csp_within_limits(req.csp_src),
@@ -323,10 +360,10 @@ impl EngineHost for PageCtx {
         &self.fonts
     }
     fn fetch(&mut self, req: FetchRequest) -> RequestId {
-        self.send_fetch(req, false)
+        self.send_fetch(req)
     }
     fn fetch_keepalive(&mut self, req: FetchRequest) {
-        self.send_fetch(req, true);
+        self.send_fetch(FetchRequest { keepalive: true, ..req });
     }
     fn before_unload_listeners(&mut self, any: bool) {
         self.out.push(ToBrowser::BeforeUnloadListeners { page: self.id, doc: self.doc, any });
@@ -1019,7 +1056,7 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         let reader = std::thread::spawn({
             let mine = mine.clone();
-            move || read_browser(&mine, &fonts::FontReplies::default(), &comp, &tx)
+            move || read_browser(&mine, &fonts::FontReplies::default(), &comp, &tx, &AtomicI32::new(0))
         });
         let (done, waited) = mpsc::channel();
         std::thread::spawn(move || {
@@ -1045,8 +1082,9 @@ mod tests {
                 Some(data) => browser.send(&data).unwrap(),
                 None => drop(browser),
             }
-            let code = read_browser(&mine, &fonts::FontReplies::default(), &comp, &tx);
-            (code, rx.try_recv().is_ok())
+            let salida = AtomicI32::new(0);
+            let code = read_browser(&mine, &fonts::FontReplies::default(), &comp, &tx, &salida);
+            (code, rx.try_recv().is_ok(), salida.into_inner())
         };
         // Tiempos desordenados: la conexion empieza antes de acabar la resolucion.
         let marks = vec![0, 0, 1, 2, 9, 3, 10, 0, 11, 0, 12];
@@ -1062,13 +1100,13 @@ mod tests {
         };
         let bad = ToRenderer::NetResponse { page: PAGE, request: 1, head, timing };
         assert!(ToRenderer::decode(&bad.encode()).is_err());
-        let (code, asked_to_close) = read(Some(bad.encode()));
+        let (code, asked_to_close, _) = read(Some(bad.encode()));
         assert_eq!((code.and_then(ToRenderer::unreadable_kind), asked_to_close), (Some("NetResponse"), false));
         // Ni siquiera un mensaje.
-        let (code, _) = read(Some(vec![1]));
+        let (code, _, _) = read(Some(vec![1]));
         assert_eq!(code.and_then(ToRenderer::unreadable_kind), Some("desconocido"));
-        // Cortar el canal si es un cierre normal.
-        assert_eq!(read(None), (None, true));
+        // Cortar el canal si es un cierre normal: se pide cerrar, y el codigo dice que fue el canal.
+        assert_eq!(read(None), (None, true, SALIDA_CANAL));
         assert_eq!(ToRenderer::unreadable_kind(0), None);
         assert_eq!(ToRenderer::unreadable_kind(0xC000_0005), None);
     }
@@ -1295,13 +1333,16 @@ mod tests {
 
     /// Lo que el documento pide con `keepalive` al irse (`sendBeacon`, `fetch`) sale en su nombre,
     /// marcado, hasta 16 peticiones y 64 KiB de cuerpos; lo demas que pida entonces no sale. La
-    /// marca solo sale de lo que pidio el script: ni sus peticiones normales ni las del motor la
-    /// llevan, tampoco un `keepalive` mientras el documento sigue.
+    /// marca solo sale de lo que pidio el script, tambien mientras el documento sigue (en
+    /// `beforeunload` o antes): sin ella el navegador la tiraria al pasar al documento siguiente.
+    /// Ni sus peticiones normales ni las del motor la llevan.
     #[test]
     fn keepalive_requests_leave_with_the_old_document() {
         let (mut e, mut h) = engine();
         let old = r#"<!DOCTYPE html><script>
             fetch('/vivo', { keepalive: true });
+            fetch('/vivo-normal');
+            addEventListener('beforeunload', () => navigator.sendBeacon('/al-preguntar', 'x'));
             addEventListener('pagehide', () => {
                 navigator.sendBeacon('/baliza', 'x');
                 fetch('/ka', { method: 'POST', body: 'y', keepalive: true });
@@ -1313,6 +1354,8 @@ mod tests {
             });
         </script><img src="/al-cargar.png">"#;
         load(e.as_mut(), &mut h, 1, "https://a.ejemplo.test/", false, ("", &[]), old);
+        // El navegador pregunta antes de dejarlo: el documento aun vive.
+        e.before_unload(&mut h);
         let alive: Vec<(String, bool)> = h
             .out
             .iter()
@@ -1321,8 +1364,9 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert!(alive.iter().any(|(u, _)| u.ends_with("/vivo")), "{alive:?}");
-        assert!(alive.iter().all(|(_, k)| !k), "con el documento vivo nada sale marcado: {alive:?}");
+        let marked: Vec<&str> = alive.iter().filter(|(_, k)| *k).map(|(u, _)| u.rsplit('/').next().unwrap()).collect();
+        assert_eq!(marked, ["vivo", "al-preguntar"], "con el documento vivo, solo lo pedido con keepalive: {alive:?}");
+        assert!(alive.iter().any(|(u, k)| u.ends_with("/vivo-normal") && !k), "{alive:?}");
         h.out.clear();
         load(e.as_mut(), &mut h, 2, "https://a.ejemplo.test/otra", false, ("", &[]), "<!DOCTYPE html>");
         let gone: Vec<(String, u64, bool)> = h
@@ -1339,6 +1383,30 @@ mod tests {
         let many: Vec<String> = (0..14).map(|i| format!("muchas-{i}")).collect();
         want.extend(many.iter().map(String::as_str));
         assert_eq!(urls, want);
+    }
+
+    /// Una baliza que aun esperaba sitio (demasiadas peticiones en curso) sale al irse el
+    /// documento, en vez de perderse con la cola.
+    #[test]
+    fn a_queued_beacon_leaves_with_its_document() {
+        let (mut e, mut h) = engine();
+        let old = r#"<!DOCTYPE html><script>
+            for (let i = 0; i < 100; i++) fetch('/lenta-' + i);
+            navigator.sendBeacon('/en-cola', 'x');
+        </script>"#;
+        load(e.as_mut(), &mut h, 1, "https://a.ejemplo.test/", false, ("", &[]), old);
+        let sent = |out: &[ToBrowser]| {
+            out.iter()
+                .filter_map(|m| match m {
+                    ToBrowser::Fetch { url, doc: 1, keepalive: true, .. } if url.ends_with("/en-cola") => Some(()),
+                    _ => None,
+                })
+                .count()
+        };
+        assert_eq!(sent(&h.out), 0, "con la cola llena aun no ha salido");
+        h.out.clear();
+        load(e.as_mut(), &mut h, 2, "https://a.ejemplo.test/otra", false, ("", &[]), "<!DOCTYPE html>");
+        assert_eq!(sent(&h.out), 1);
     }
 
     #[test]

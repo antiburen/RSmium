@@ -166,6 +166,7 @@ Processes:: fn document_timing(&mut self, page: PageId, doc: DocumentId, body: &
 Processes:: fn drawn(&self, page: PageId) -> bool
 Processes:: fn edit(&mut self, page: PageId, command: EditCommand, text: Option<String>)
 Processes:: fn exit_fullscreen(&mut self, top: PageId) -> bool
+Processes:: fn fetch_threads(&self, page: PageId) -> (usize, usize)
 Processes:: fn find(&mut self, page: PageId, find_id: u32, text: &str, forward: bool, match_case: bool, find_next: bool)
 Processes:: fn forget_retired(&mut self, incognito: bool)
 Processes:: fn frame_leave_answer(&mut self, top: PageId, go: bool)
@@ -183,6 +184,7 @@ Processes:: fn memory_report(&self) -> Vec<ProcessInfo>
 Processes:: fn new(cfg: HostConfig, fonts: Arc<fonts::FontShare>, waker: Waker) -> Processes
 Processes:: fn page_at(&self, top: PageId, x: i32, y: i32) -> (PageId, (i32, i32))
 Processes:: fn page_doc(&self, page: PageId) -> Option<DocumentId>
+Processes:: fn page_fetches(&self, page: PageId) -> usize
 Processes:: fn page_in_background(&self, page: PageId) -> Option<bool>
 Processes:: fn page_key(&self, page: PageId) -> Option<&SiteKey>
 Processes:: fn page_pid(&self, page: PageId) -> Option<u32>
@@ -454,6 +456,8 @@ network::broker: DocContext.top_site: Site
 network::broker: DocContext.url: Url
 network::broker: Reject::Policy(&'static str)
 network::broker: const MAX_FETCHES_PER_PAGE: usize
+network::broker: const MAX_FETCH_THREADS_PER_PAGE: usize
+network::broker: const MAX_FETCH_THREADS_PER_RENDERER: usize
 network::broker: enum Reject
 network::broker: fn build_request(doc: &DocContext, url: &str, method: &str, headers: &[(String, String)], body: Option<Vec<u8>>, dest: p::Destination, mode: p::RequestMode, credentials: p::Credentials, cache: p::CacheMode, redirect: p::RedirectMode, referrer: p::ReferrerPolicy) -> Result<Request, Reject>
 network::broker: fn destination(d: p::Destination) -> Destination
@@ -463,7 +467,7 @@ network::broker: fn form_navigation(method: &str, content_type: Option<&str>, bo
 network::broker: fn is_pdf_mime(content_type: &str) -> bool
 network::broker: fn mime_essence(content_type: &str) -> String
 network::broker: fn opaque_content_class(content_type: &str) -> String
-network::broker: fn pump(fetch: Fetch, chan: Arc<AsyncChannel>, page: p::PageId, request: p::RequestId, csp: Option<Arc<std::sync::Mutex<Option<String>>>>, worker: Option<crate::csp::WorkerSlot>, mut log: Option<crate::netlog::Entry>)
+network::broker: fn pump(fetch: Fetch, chan: Arc<AsyncChannel>, (page, request): (p::PageId, p::RequestId), csp: Option<Arc<std::sync::Mutex<Option<String>>>>, worker: Option<crate::csp::WorkerSlot>, mut log: Option<crate::netlog::Entry>, gone: &Mutex<bool>)
 network::broker: fn to_document_head(h: &rsm_net::ResponseHead) -> p::ResponseHead
 network::broker: struct DocContext
 network::scripts: ScriptPolicy.enabled: bool

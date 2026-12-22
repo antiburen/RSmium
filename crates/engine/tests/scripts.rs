@@ -1057,6 +1057,27 @@ fn open_popovers_show_in_the_top_layer() {
     assert_eq!(pixel(&px, W, 400, 300), (0, 255, 0));
 }
 
+/// En la capa superior queda encima el ultimo que entro, tambien si varios cambian en la misma
+/// tarea o uno se cierra y se vuelve a abrir en ella.
+#[test]
+fn the_last_one_to_enter_the_top_layer_is_painted_on_top() {
+    let mut t = Test::scripted();
+    t.load(
+        "<!DOCTYPE html><style>[popover],dialog{margin:0;inset:0;width:200px;height:100px;padding:0;border:0}#a{background:#f00}#b{background:#0f0}
+         #c{background:#00f}</style><body><div id=a popover=manual></div><div id=b popover=manual></div><dialog id=c></dialog>",
+    );
+    let mut top = |js: &str| {
+        t.js(&format!("{js}; 0"));
+        pixel(&raster(&t.paint(), W, H), W, 50, 50)
+    };
+    assert_eq!(top("b.showPopover(); a.showPopover()"), (255, 0, 0));
+    // El primero que cambia es `a`, pero el ultimo que entra es `b`.
+    assert_eq!(top("a.hidePopover(); b.hidePopover(); a.showPopover(); b.showPopover()"), (0, 255, 0));
+    assert_eq!(top("a.hidePopover(); a.showPopover()"), (255, 0, 0));
+    assert_eq!(top("c.showModal(); b.hidePopover(); b.showPopover()"), (0, 255, 0));
+    assert_eq!(top("c.close(); c.showModal()"), (0, 0, 255));
+}
+
 /// Una pagina que no se ve (pestana de fondo, marco oculto) con un `requestAnimationFrame`
 /// pendiente no pide que la despierten enseguida una y otra vez: no tiene fotogramas.
 #[test]
@@ -1739,6 +1760,40 @@ fn long_pages_keep_the_viewport_scrollbar_between_layouts() {
     assert_eq!(t.js("b.style.height = '10px'; document.getElementById('a').offsetWidth"), "800");
     assert_eq!(t.js("b.style.height = '700px'; document.getElementById('a').offsetWidth"), "785");
     assert_eq!(t.js("b.style.height = '10px'; p.textContent = 'tres'; document.getElementById('a').offsetWidth"), "800");
+}
+
+/// Cada cambio de titulo se avisa una vez. Antes salia dos veces, y la copia podia llegar cuando
+/// quien escucha ya esperaba el titulo de otra pagina.
+#[test]
+fn each_title_change_is_told_once() {
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><title>espera</title><script>document.title = 'fin'</script>");
+    assert_eq!(t.host.titles, ["espera", "fin"]);
+    t.js("document.title = 'otra'");
+    t.settle();
+    t.js("document.querySelector('title').textContent = 'mas'");
+    t.settle();
+    assert_eq!(t.host.titles, ["espera", "fin", "otra", "mas"]);
+}
+
+/// Tras volver en el historial dentro del mismo documento se cuenta el titulo que ponga la pagina,
+/// aunque sea el ultimo contado: la entrada a la que se vuelve puede estar mostrando otro.
+#[test]
+fn a_title_set_after_a_history_traversal_is_told_again() {
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><title>a</title><script>onpopstate = () => { document.title = 'b' }</script>");
+    t.js("history.pushState(null, '', '?dos')");
+    t.settle();
+    t.js("document.title = 'b'");
+    t.settle();
+    assert_eq!(t.host.titles, ["a", "b"]);
+    t.page.restore_same_document(&mut t.host, "https://example.test/dir/page.html", 0);
+    t.settle();
+    assert_eq!(t.host.titles, ["a", "b", "b"]);
+    // Sin otro viaje, repetirlo no lo cuenta de nuevo.
+    t.js("document.title = 'b'");
+    t.settle();
+    assert_eq!(t.host.titles, ["a", "b", "b"]);
 }
 
 /// Con la fuente de la raiz animada, los `rem` del estilo base usan la de sin animar: lo que la

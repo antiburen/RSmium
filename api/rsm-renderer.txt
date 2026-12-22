@@ -31,14 +31,15 @@ impl SharedBytes for Shm
 media: struct Shm(pub SharedMemory)
 mod identity
 mod media
+mod provisional
 mod renderer
 mod renderer::compositor
 mod renderer::engine
 mod renderer::fonts
 mod renderer::page
 mod renderer::pdf_view
-mod renderer::provisional
 mod renderer::webgl
+provisional: fn create(init: EngineInit) -> Box<dyn PageEngine>
 renderer: Wake::Engine
 renderer: Wake::Message(ToRenderer)
 renderer: Wake::Scrolled(PageId)
@@ -49,6 +50,7 @@ renderer: const ENGINE: EngineFactory
 renderer: enum Wake
 renderer: fn channel_limits() -> Limits
 renderer: fn child_main(factory: EngineFactory) -> !
+renderer: use crate::provisional
 renderer::compositor: Msg::Browser(ToRenderer)
 renderer::compositor: Msg::Commit { page: PageId, doc: DocumentId, frame: Option<Arc<Frame>>, order: Option<ScrollOrder> }, WantTick(PageId), AfterFrame(PageId, ToBrowser),
 renderer::compositor: enum Msg
@@ -125,7 +127,7 @@ renderer::engine: Environment.languages: Vec<String>
 renderer::engine: Environment.pdf_viewer: bool
 renderer::engine: Environment.reduced_motion: bool
 renderer::engine: Environment.time_zone: Vec<(i64, i32)>
-renderer::engine: FetchRequest.body: Option<Vec<u8>>, pub destination: Destination, pub mode: RequestMode, pub credentials: Credentials, pub cache: CacheMode, pub redirect: RedirectMode, pub referrer_policy: ReferrerPolicy, pub csp_src: Vec<Vec<String>>, pub worker: u32,
+renderer::engine: FetchRequest.body: Option<Vec<u8>>, pub destination: Destination, pub mode: RequestMode, pub credentials: Credentials, pub cache: CacheMode, pub redirect: RedirectMode, pub referrer_policy: ReferrerPolicy, pub csp_src: Vec<Vec<String>>, pub keepalive: bool, pub worker: u32,
 renderer::engine: FetchRequest.headers: Vec<(String, String)>
 renderer::engine: FetchRequest.method: String
 renderer::engine: FetchRequest.url: String
@@ -233,7 +235,6 @@ renderer::pdf_view: const MAX_PDF_BYTES: usize
 renderer::pdf_view: fn create(init: EngineInit) -> Box<dyn PageEngine>
 renderer::pdf_view: fn is_pdf(content_type: &str) -> bool
 renderer::pdf_view: struct PdfView
-renderer::provisional: fn create(init: EngineInit) -> Box<dyn PageEngine>
 renderer::webgl: const ENV_NO_WEBGL2: &str
 renderer::webgl: const ENV_PROBE: &str
 renderer::webgl: fn deliver(ctx: u32, data: Vec<u8>)

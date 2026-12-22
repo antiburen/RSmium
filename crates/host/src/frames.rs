@@ -782,10 +782,7 @@ impl Processes {
         let base = if ctx.url.scheme() == "about" { parent_url.as_str().to_string() } else { String::new() };
         let cross_before = self.cross_site(page);
         let p = self.pages.get_mut(&page)?;
-        for c in p.fetches.values() {
-            c.cancel();
-        }
-        p.fetches.clear();
+        self.keepalive.release(p.host, p.net.incognito, &mut p.fetches);
         let old_csp = p.tree.csp.clone();
         p.retired = storage_access::retire(p, cross_before, old_csp);
         p.doc = doc;
