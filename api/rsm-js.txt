@@ -13,6 +13,7 @@ ClassBuilder:: fn movable(mut self) -> Self
 ClassBuilder:: fn named_deleter(mut self, f: impl Fn(&mut Runtime, u64, &str) -> Result<bool, Value> + 'static) -> Self
 ClassBuilder:: fn named_enumerator(mut self, f: impl Fn(&mut Runtime, u64) -> Vec<String> + 'static) -> Self
 ClassBuilder:: fn named_getter(mut self, f: impl Fn(&mut Runtime, u64, &str) -> Result<Option<Value>, Value> + 'static) -> Self
+ClassBuilder:: fn named_properties_first(mut self) -> Self
 ClassBuilder:: fn named_setter(mut self, f: impl Fn(&mut Runtime, u64, &str, Value) -> Result<bool, Value> + 'static) -> Self
 ClassBuilder:: fn new(name: &str) -> ClassBuilder
 ClassBuilder:: fn parent(mut self, parent: ClassId) -> Self
@@ -136,6 +137,7 @@ Runtime:: fn set_timezone_offset(&mut self, minutes_east: i32)
 Runtime:: fn settle_async_waits(&mut self) -> bool
 Runtime:: fn shared_array_buffer(&mut self, m: std::sync::Arc<rsm_shmem::SharedMemory>, wasm: bool) -> Value
 Runtime:: fn shared_memory_of(&self, v: Value) -> Option<std::sync::Arc<rsm_shmem::SharedMemory>>
+Runtime:: fn short_ascii<'a>(&mut self, v: Value, buf: &'a mut [u8]) -> Option<&'a str>
 Runtime:: fn show_wasm_loan<R>(&mut self, loan: &mut WasmLoan, f: impl FnOnce(&mut Runtime, Option<Value>) -> (R, Value)) -> R
 Runtime:: fn show_wasm_loans<R>(&mut self, loans: &mut [WasmLoan], f: impl FnOnce(&mut Runtime, &[Option<Value>]) -> (R, Vec<Value>)) -> R
 Runtime:: fn stack_trace(&mut self) -> String

@@ -2301,9 +2301,13 @@ impl Runtime {
     pub(crate) fn iter_step(&mut self, it: Value, next: Value) -> Res<Option<Value>> {
         if let Some(io) = it.as_obj()
             && next == Value::obj(self.proto(P::ArrayIterNext))
-            && let Some(r) = self.array_iter_fast(io)
         {
-            return Ok(r);
+            if let Some(r) = self.array_iter_fast(io) {
+                return Ok(r);
+            }
+            if self.is_array_iter(io) {
+                return self.array_iter_step_general(io, self.proto(P::ArrayIterNext));
+            }
         }
         let mut raw = Value::EMPTY;
         if let (Some(io), Some(no)) = (it.as_obj(), next.as_obj()) {

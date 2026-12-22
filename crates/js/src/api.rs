@@ -109,6 +109,7 @@ pub struct ClassBuilder {
     finalizer: Option<Box<dyn FnMut(u64)>>,
     movable: bool,
     error_data: bool,
+    named_first: bool,
 }
 
 impl ClassBuilder {
@@ -158,9 +159,16 @@ impl ClassBuilder {
         self
     }
     /// Interceptor de lectura de propiedades con nombre que el objeto no tiene
-    /// como propias. `Ok(None)` deja seguir la busqueda por el prototipo.
+    /// como propias ni hereda de su prototipo (salvo con [`ClassBuilder::named_properties_first`]).
+    /// `Ok(None)` deja seguir la busqueda por el prototipo.
     pub fn named_getter(mut self, f: impl Fn(&mut Runtime, u64, &str) -> Result<Option<Value>, Value> + 'static) -> Self {
         self.named_get = Some(Rc::new(f));
+        self
+    }
+    /// El getter con nombre se consulta antes que el prototipo, como en las interfaces de
+    /// WebIDL con `[LegacyOverrideBuiltIns]` (`<form>`, `dataset`).
+    pub fn named_properties_first(mut self) -> Self {
+        self.named_first = true;
         self
     }
     /// Interceptor de escritura; `Ok(false)` deja seguir la asignacion ordinaria.
@@ -223,6 +231,7 @@ pub(crate) struct HostClass {
     pub realm: u16,
     pub movable: bool,
     pub error_data: bool,
+    named_first: bool,
     /// Generacion del hueco (ver [`ClassId`]).
     pub generation: u32,
 }
@@ -888,6 +897,15 @@ impl Runtime {
         let r = self.to_rust_string(v);
         self.leave(r)
     }
+    /// El texto de una cadena primitiva ASCII que quepa en `buf`, sin reservar memoria; None
+    /// para cualquier otro valor (usar [`Runtime::value_to_string`]).
+    pub fn short_ascii<'a>(&mut self, v: Value, buf: &'a mut [u8]) -> Option<&'a str> {
+        let s = self.heap.str(v.as_str()?);
+        let crate::strings::View::L1(b) = s.view() else { return None };
+        let out = buf.get_mut(..b.len())?;
+        out.copy_from_slice(b);
+        std::str::from_utf8(out).ok().filter(|s| s.is_ascii())
+    }
     /// ToString en unidades UTF-16, sin perdida.
     pub fn value_to_utf16(&mut self, v: Value) -> Result<Vec<u16>, JsError> {
         self.enter();
@@ -1495,6 +1513,7 @@ impl Runtime {
             finalizer: b.finalizer,
             realm: self.heap.realm,
             movable: b.movable,
+            named_first: b.named_first,
             error_data: b.error_data,
             generation,
         };
@@ -1537,7 +1556,7 @@ impl Runtime {
         let proto = self.class_ref(class.0).map_or(Value::NULL, |c| Value::obj(c.proto));
         let o = self.new_obj_proto(proto, Kind::Host(class.0, data, 0));
         if self.host_hooks(class.0) {
-            self.heap.obj_mut(o).shape = EXOTIC_SHAPE;
+            self.heap.obj_mut(o).shape = if self.named_first(class.0) { NAMED_FIRST_SHAPE } else { EXOTIC_SHAPE };
         }
         // El objeto es del realm de su clase, este activo o no: asi su ventana lo reconoce y
         // el realm de la clase vive mientras viva el objeto.
@@ -1549,6 +1568,10 @@ impl Runtime {
     /// La clase intercepta lecturas o escrituras de propiedades.
     pub(crate) fn host_hooks(&self, class: u32) -> bool {
         self.class_ref(class).is_some_and(|c| c.named_get.is_some() || c.index_get.is_some() || c.named_set.is_some() || c.index_set.is_some())
+    }
+    /// El getter con nombre de la clase se consulta antes que el prototipo.
+    pub(crate) fn named_first(&self, class: u32) -> bool {
+        self.class_ref(class).is_some_and(|c| c.named_first)
     }
     /// Como [`Runtime::new_host_object`], tomando el prototipo de `new.target`
     /// para admitir subclases declaradas en el script.
@@ -1604,7 +1627,8 @@ impl Runtime {
         let Kind::Host(old, _, extra) = self.heap.obj(o).kind else { return false };
         let movable = |c: u32| self.class_ref(c).is_some_and(|c| c.movable && c.realm != crate::runtime::DEAD_REALM);
         let to_realm = self.class_ref(class.0).is_some_and(|c| c.realm == realm.0);
-        if !self.realm_is_alive(realm) || !to_realm || !movable(old) || !movable(class.0) || self.host_hooks(old) != self.host_hooks(class.0) {
+        let same_hooks = self.host_hooks(old) == self.host_hooks(class.0) && self.named_first(old) == self.named_first(class.0);
+        if !self.realm_is_alive(realm) || !to_realm || !movable(old) || !movable(class.0) || !same_hooks {
             return false;
         }
         let ob = self.heap.obj_mut(o);
@@ -1658,6 +1682,12 @@ impl Runtime {
         if !matches!(self.own(o, key), Own::None) {
             return Ok(None);
         }
+        // Algoritmo de visibilidad de nombres de WebIDL: sin [LegacyOverrideBuiltIns], lo que
+        // tenga la cadena de prototipos tapa a la propiedad con nombre, que ni se consulta.
+        let inherited_first = matches!(key, PropKey::Str(_)) && self.class_ref(class).is_some_and(|c| c.named_get.is_some() && !c.named_first);
+        if inherited_first && self.inherits_key(o, key) {
+            return Ok(None);
+        }
         let Some(c) = self.class_ref(class) else { return Ok(None) };
         let r = match key {
             PropKey::Index(i) => match c.index_get.clone() {
@@ -1674,6 +1704,21 @@ impl Runtime {
             PropKey::Sym(_) => None,
         };
         Ok(r.map(|v| self.keep(v)))
+    }
+    /// Algun prototipo de `o` tiene `key` como propiedad propia (un proxy corta la busqueda,
+    /// para no ejecutar sus trampas).
+    fn inherits_key(&mut self, o: ObjId, key: PropKey) -> bool {
+        let mut cur = self.heap.obj(o).proto.as_obj();
+        while let Some(p) = cur {
+            if matches!(self.heap.obj(p).kind, Kind::Proxy(..)) {
+                return false;
+            }
+            if !matches!(self.own(p, key), Own::None) {
+                return true;
+            }
+            cur = self.heap.obj(p).proto.as_obj();
+        }
+        false
     }
     pub(crate) fn host_set(&mut self, class: u32, data: u64, o: ObjId, key: PropKey, v: Value) -> Res<bool> {
         let prev = self.enter_class_realm(class);

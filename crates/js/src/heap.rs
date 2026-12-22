@@ -259,7 +259,11 @@ pub(crate) const ROOT_SHAPE: ShapeId = ShapeId(0);
 pub(crate) const EXOTIC_SHAPE: ShapeId = ShapeId(1);
 /// Raiz de los typed arrays, con sus cadenas numericas canonicas.
 pub(crate) const TYPED_SHAPE: ShapeId = ShapeId(2);
-const FIXED_SHAPES: u32 = 3;
+/// Raiz de los objetos del anfitrion cuyas propiedades con nombre tapan las de su prototipo:
+/// ni siquiera lo heredado depende de su forma, asi que no la comparten con ninguno otro.
+pub(crate) const NAMED_FIRST_SHAPE: ShapeId = ShapeId(3);
+const FIXED_SHAPES: u32 = 4;
+const NAMES: usize = 64;
 // Formas ficticias de las entradas de cache que no describen un objeto.
 pub(crate) const NUMBER_SHAPE: ShapeId = ShapeId(u32::MAX - 4);
 pub(crate) const STRING_SHAPE: ShapeId = ShapeId(u32::MAX - 3);
@@ -1120,6 +1124,9 @@ pub(crate) struct Heap {
     pub shapes: Arena<Shape>,
     pub codes: Arena<Option<Rc<Code>>>,
     intern: SeedMap<StrKey, StrId>,
+    /// Ultimos atomos pedidos por las ligaduras, por la direccion de su literal; se vacia en
+    /// cuanto se recoge alguna cadena.
+    names: [Option<(usize, StrId)>; NAMES],
     cache: Vec<(ShapeId, PropKey, u32, u8)>,
     /// Cache comun de lecturas por forma y clave; vacio hasta el primer uso.
     mega: Vec<Mega>,
@@ -1563,6 +1570,7 @@ impl Heap {
             shapes: Arena::new(),
             codes: Arena::new(),
             intern: SeedMap::default(),
+            names: [None; NAMES],
             cache: vec![NO_CACHE; CACHE_SIZE],
             mega: Vec::new(),
             bytes: 0,
@@ -1637,6 +1645,27 @@ impl Heap {
         self.str_flags[id.0 as usize] = 2 | is_key as u8;
         self.intern.insert(key, id);
         id
+    }
+    /// La clave de propiedad de un nombre de las ligaduras. Los pedidos hace poco se reconocen
+    /// sin construir la cadena ni buscarla en la tabla.
+    pub fn name_key(&mut self, s: &str) -> PropKey {
+        let at = s.as_ptr() as usize;
+        let slot = (at ^ (at >> 7) ^ s.len()) % NAMES;
+        if let Some((from, id)) = self.names[slot]
+            && from == at
+            && matches!(self.str_flat(id).map(Str::view), Some(View::L1(b)) if b == s.as_bytes())
+        {
+            return PropKey::Str(id);
+        }
+        let st = Str::from_utf8(s);
+        match index_of(st.view()) {
+            Some(i) => PropKey::Index(i),
+            None => {
+                let id = self.intern(st);
+                self.names[slot] = Some((at, id));
+                PropKey::Str(id)
+            }
+        }
     }
     pub fn intern_str(&mut self, s: &str) -> StrId {
         self.intern(Str::from_utf8(s))
@@ -2734,6 +2763,7 @@ impl Heap {
                 dead_keys.push(std::mem::take(s));
             }
         });
+        self.names = [None; NAMES];
         for s in dead_keys {
             freed += 48;
             self.intern.remove(&StrKey(s));
@@ -2877,6 +2907,7 @@ impl Heap {
         // Barrido.
         let mut bytes = 0usize;
         let strs = &self.strs;
+        self.names = [None; NAMES];
         self.intern.retain(|_, id| strs.is_marked(id.0));
         self.strs.sweep(|_, _| {});
         // Las cadenas y los objetos marcados se contaron al marcarlos; las fijas y las de un

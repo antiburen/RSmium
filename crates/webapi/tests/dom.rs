@@ -101,6 +101,50 @@ fn html_y_selectores() {
 }
 
 #[test]
+fn acceso_por_nombre_y_prototipo() {
+    let (mut w, _) = window();
+    check(
+        &mut w,
+        r#"
+        const b = document.body;
+        // Lo que tiene el prototipo tapa a un elemento con ese id o nombre en una coleccion.
+        b.innerHTML = '<div id=c><i id=length></i><i id=item></i><i id=namedItem name=toString></i><i id=otro></i></div>';
+        const c = document.getElementById('c').children;
+        for (let k = 0; k < 40; k++) {
+            eq(c.length, 4); eq(typeof c.item, 'function'); eq(typeof c.namedItem, 'function'); eq(typeof c.toString, 'function');
+            eq(c.otro, b.querySelector('#otro'));
+        }
+        eq(c.namedItem('length'), b.querySelector('#length'), 'por namedItem si se alcanza');
+        eq(Object.getOwnPropertyDescriptor(c, 'length'), undefined);
+        // Una propiedad que el prototipo gana despues tambien lo tapa.
+        HTMLCollection.prototype.otro = 'proto'; eq(c.otro, 'proto'); delete HTMLCollection.prototype.otro; eq(c.otro.id, 'otro');
+        // En formularios y en `dataset` manda el nombre ([LegacyOverrideBuiltIns]).
+        b.innerHTML = '<form id=f><input name=action><input name=submit></form><p data-constructor=x data-to-string=y></p>';
+        const f = document.getElementById('f');
+        for (let k = 0; k < 40; k++) { eq(f.action.name, 'action'); eq(f.submit.name, 'submit'); }
+        const d = b.querySelector('p').dataset;
+        for (let k = 0; k < 40; k++) { eq(d.constructor, 'x'); eq(d.toString, 'y'); }
+        // Selectores largos o no ASCII: el mismo resultado que los cortos.
+        b.innerHTML = '<p class="\u00f1 \u4e00"></p>';
+        const p = b.firstChild, largo = 'p' + ':not(.no)'.repeat(40);
+        for (let k = 0; k < 3; k++) {
+            assert(p.matches('.\u00f1') && p.matches('.\u4e00') && p.matches(largo) && p.matches({ toString: () => 'p' }));
+            eq(p.closest(largo), p); eq(b.querySelector('.\u00f1'), p); eq(b.querySelectorAll(largo).length, 1);
+            assert(!p.matches('.no'));
+        }
+        throws(() => p.matches(''), 'SyntaxError');
+        throws(() => p.matches(Symbol()), 'TypeError');
+        // Los pasos de una coleccion viva ven los cambios hechos durante el recorrido.
+        b.innerHTML = '<i></i><i></i>';
+        const vivos = b.children, vistos = [];
+        for (const e of vivos) { vistos.push(e.tagName); if (vistos.length < 4) b.appendChild(document.createElement('b')); }
+        eq(vistos.join(), 'I,I,B,B,B');
+        eq(Array.from(vivos).length, 5); eq([...document.querySelectorAll('b')].length, 3);
+        "#,
+    );
+}
+
+#[test]
 fn parser_y_serializador() {
     let (mut w, _) = window();
     check(

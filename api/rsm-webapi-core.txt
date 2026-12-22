@@ -16,6 +16,7 @@ Cls:: fn method(mut self, name: &str, arity: u32, f: impl Hf) -> Self
 Cls:: fn named_deleter(mut self, f: impl Fn(&Cx, &mut Runtime, u64, &str) -> Result<bool, Value> + 'static) -> Self
 Cls:: fn named_enum(mut self, f: impl Fn(&Cx, &mut Runtime, u64) -> Vec<String> + 'static) -> Self
 Cls:: fn named_getter(mut self, f: impl Fn(&Cx, &mut Runtime, u64, &str) -> Result<Option<Value>, Value> + 'static) -> Self
+Cls:: fn named_properties_first(mut self) -> Self
 Cls:: fn named_setter(mut self, f: impl Fn(&Cx, &mut Runtime, u64, &str, Value) -> Result<bool, Value> + 'static) -> Self
 Cls:: fn new(cx: &Rc<Cx>, name: &str) -> Cls
 Cls:: fn node(self, rt: &mut Runtime, reg: &mut Reg) -> ClassId
@@ -410,7 +411,7 @@ events: fn unhandled_rejection(cx: &Cx, rt: &mut Runtime, promise: Value) -> Res
 events: fn with_event<R>(cx: &Cx, d: u64, f: impl FnOnce(&mut EventData) -> R) -> Option<R>
 events: struct EventData
 exc: fn dom_err(cx: &Cx, rt: &mut Runtime, name: &str, msg: &str) -> Value
-extras: Extras.selectors: RefCell<HashMap<Box<str>, Option<rsm_css::SelectorList>>>, named: RefCell<Named>, pub interactive: Cell<f64>, pub complete: Cell<f64>, pub observer_task: Cell<bool>,
+extras: Extras.selectors: RefCell<HashMap<Box<str>, Option<Rc<rsm_css::SelectorList>>>>, named: RefCell<Named>, pub interactive: Cell<f64>, pub complete: Cell<f64>, pub observer_task: Cell<bool>,
 extras: const MAX_BEACON_BYTES: usize
 extras: fn on_interactive(cx: &Cx)
 extras: fn on_load(cx: &Cx, rt: &mut Runtime) -> Res<()>

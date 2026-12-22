@@ -25,7 +25,7 @@ pub const MAX_BEACON_BYTES: usize = 64 << 10;
 pub struct Extras {
     /// Selectores ya analizados por `matches`, `closest` y `querySelector*` (las bibliotecas
     /// repiten los mismos miles de veces). Se vacia entera al llenarse.
-    pub selectors: RefCell<HashMap<Box<str>, Option<rsm_css::SelectorList>>>,
+    pub selectors: RefCell<HashMap<Box<str>, Option<Rc<rsm_css::SelectorList>>>>,
     /// Acceso por nombre en la ventana, valido para una version del documento.
     named: RefCell<Named>,
     /// Instantes (ms desde el origen) en que el documento paso a `interactive` y a `complete`.

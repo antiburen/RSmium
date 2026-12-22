@@ -1097,15 +1097,11 @@ impl Runtime {
     }
     /// Clave de propiedad para un nombre.
     pub(crate) fn key(&mut self, s: &str) -> PropKey {
-        let st = Str::from_utf8(s);
-        match index_of(st.view()) {
-            Some(i) => PropKey::Index(i),
-            None => {
-                let id = self.heap.intern(st);
-                self.tmp.push(Value::str(id));
-                PropKey::Str(id)
-            }
+        let k = self.heap.name_key(s);
+        if let PropKey::Str(id) = k {
+            self.tmp.push(Value::str(id));
         }
+        k
     }
     pub(crate) fn key_of_str(&mut self, s: Str) -> PropKey {
         match index_of(s.view()) {
@@ -1722,7 +1718,8 @@ impl Runtime {
     }
     /// Texto UTF-8 (con perdida para surrogates sueltos).
     pub(crate) fn to_rust_string(&mut self, v: Value) -> Res<String> {
-        Ok(self.to_str(v)?.to_string())
+        // Directo: `to_string` formatearia la conversion en una segunda cadena.
+        Ok(self.to_str(v)?.view().to_utf8())
     }
 
     pub(crate) fn to_object(&mut self, v: Value) -> Res<ObjId> {

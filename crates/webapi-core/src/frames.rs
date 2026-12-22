@@ -209,6 +209,8 @@ fn navigate(cx: &Cx, target: WindowRef, url: &str, replace: bool) {
 pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
     let me = |_: &Cx, _: &mut Runtime, call: &CallInfo| -> HostResult { Ok(call.this) };
     Cls::new(cx, "RsmWindowProxy")
+        // De otro origen ni lo heredado se puede leer: el getter se consulta siempre.
+        .named_properties_first()
         // De una ventana de otro origen se leen sus marcos por nombre o posicion; lo demas que
         // no este en la lista no se puede leer. Un nombre que tambien es de la API de `Window`
         // lanza siempre, para que nadie confunda otra ventana con una del mismo origen.

@@ -709,7 +709,20 @@ fn replace_children(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     UNDEF
 }
 
-pub(crate) fn parse_selectors(cx: &Cx, rt: &mut Runtime, text: &str) -> Res<rsm_css::SelectorList> {
+/// El argumento `i`, ya compilado como lista de selectores. Las cadenas cortas, lo habitual,
+/// se buscan en el cache sin copiarlas a una `String`.
+pub(crate) fn selector_arg(cx: &Cx, rt: &mut Runtime, call: &CallInfo, i: usize) -> Res<Rc<rsm_css::SelectorList>> {
+    let mut buf = [0u8; 128];
+    match rt.short_ascii(call.arg(i), &mut buf) {
+        Some(s) => parse_selectors(cx, rt, s),
+        None => {
+            let s = arg_str(cx, rt, call, i)?;
+            parse_selectors(cx, rt, &s)
+        }
+    }
+}
+
+pub(crate) fn parse_selectors(cx: &Cx, rt: &mut Runtime, text: &str) -> Res<Rc<rsm_css::SelectorList>> {
     if text.len() > crate::limits::MAX_SELECTOR_BYTES {
         return Err(dom_err(cx, rt, "SyntaxError", "Selector too long."));
     }
@@ -717,7 +730,7 @@ pub(crate) fn parse_selectors(cx: &Cx, rt: &mut Runtime, text: &str) -> Res<rsm_
     let parsed = match cached {
         Some(p) => p,
         None => {
-            let p = rsm_css::parse_selector_list(text);
+            let p = rsm_css::parse_selector_list(text).map(Rc::new);
             if text.len() <= crate::limits::MAX_CACHED_SELECTOR_BYTES {
                 let mut c = cx.ex.selectors.borrow_mut();
                 if c.len() >= crate::limits::MAX_CACHED_SELECTORS {
@@ -737,8 +750,7 @@ pub(crate) fn parse_selectors(cx: &Cx, rt: &mut Runtime, text: &str) -> Res<rsm_
 fn query_selector(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let n = this_node(cx, rt, call)?;
     need(cx, rt, call, 1, "querySelector")?;
-    let sel = arg_str(cx, rt, call, 0)?;
-    let list = parse_selectors(cx, rt, &sel)?;
+    let list = selector_arg(cx, rt, call, 0)?;
     let r = {
         let d = cx.doc();
         let st = crate::state::StateView::new(cx);
@@ -749,8 +761,7 @@ fn query_selector(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
 fn query_selector_all(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let n = this_node(cx, rt, call)?;
     need(cx, rt, call, 1, "querySelectorAll")?;
-    let sel = arg_str(cx, rt, call, 0)?;
-    let list = parse_selectors(cx, rt, &sel)?;
+    let list = selector_arg(cx, rt, call, 0)?;
     let r = {
         let d = cx.doc();
         let st = crate::state::StateView::new(cx);
