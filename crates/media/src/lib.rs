@@ -12,17 +12,22 @@
 //! - [`webm`]: demultiplexor WebM propio, para los decodificadores propios.
 //! - [`ogg`]: demultiplexor Ogg propio (paginas y paquetes de un flujo).
 //! - [`mp3`]: formato y duracion de un MP3 (para quien no tiene el demultiplexor del sistema).
+//! - [`mp4`]: MP4/M4A no fragmentado: la pista de audio y sus muestras, para los decodificadores
+//!   propios.
+//! - [`adts`]: tramas ADTS de AAC (`.aac`).
 //! - [`yuv`]: conversion de 4:2:0 a BGRA.
 //! - [`scale`]: coloca un fotograma en su rectangulo de destino, fila a fila.
 //! - [`shared`]: formato de la memoria compartida (reloj, fotogramas y audio).
 //! - [`audio`]: mezcla a estereo y cambio de velocidad.
 
+pub mod adts;
 pub mod audio;
 pub mod element;
 pub mod fmp4;
 pub mod hevc;
 pub mod mime;
 pub mod mp3;
+pub mod mp4;
 pub mod ogg;
 pub mod ranges;
 pub mod scale;

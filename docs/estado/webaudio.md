@@ -60,6 +60,24 @@
   `EncodingError`). En Ogg, las paginas con CRC mal se saltan y un paquete que pierde un trozo se
   descarta; no se recorta el principio por la posicion de granulo de la primera pagina (flujos que
   no empiezan en 0) y los flujos encadenados acaban en el primero.
+- `decodeAudioData` de Opus en MP4 no fragmentado (`rsm-media::mp4`: la primera pista de audio,
+  sus tablas leidas del archivo sin copiarlas). Como Chrome, de lo decodificado queda la ventana de
+  la primera edicion con contenido de la lista de edicion (`media_time` y su duracion) y de ella se
+  quita el `pre-skip` de `dOps`; sin lista, todo menos el `pre-skip`. Medido con Chrome 159 sobre
+  MP4 propios de 200 paquetes de 960 muestras (la misma longitud y las mismas muestras, a -100 dB):
+
+  | `pre-skip` | Lista de edicion | Chrome | RSmium |
+  |---|---|---|---|
+  | 312 | ninguna | 191 688 | 191 688 |
+  | 312 | `media_time` 312, 191 688 | 191 376 | 191 376 |
+  | 312 | `media_time` 312, 190 688 | 190 376 | 190 376 |
+  | 312 | `media_time` 0, 192 000 | 191 688 | 191 688 |
+  | 0 | `media_time` 500, 191 500 | 191 500 | 191 500 |
+  | 0 | ninguna | 192 000 | 192 000 |
+
+  Las ediciones vacias del principio no cuentan, una duracion de cero llega hasta el final y los
+  tiempos pasan a 48 kHz hacia abajo. No se admiten aun AAC (Chrome si) ni MP3 en MP4, ni el
+  MP4 fragmentado en `decodeAudioData`; `rsm-media::adts` lee ya las tramas ADTS de AAC.
 - `decodeAudioData` de MP3 (capa III: MPEG-1, MPEG-2 y MPEG-2.5, `rsm-codecs::mp3` con
   `rsm-media::mp3`), a la frecuencia del archivo: la etiqueta ID3v2 del principio y la ID3v1 del
   final se saltan, hacen falta dos tramas seguidas que cuadren para reconocerlo, y se quitan las
@@ -198,8 +216,8 @@
   pagina cambie despues en los globales no le afecta.
 
 ## Pendiente
-- `decodeAudioData` de AAC (MP4 y ADTS) y Opus en MP4: con decodificadores
-  propios, en ese orden; hoy rechaza con `EncodingError`.
+- `decodeAudioData` de AAC (MP4 y ADTS) y de MP3 en MP4: con decodificadores propios; hoy
+  rechaza con `EncodingError`.
 - `MediaElementAudioSourceNode` existe pero no lleva el sonido del elemento al grafo: el elemento sigue
   sonando por su cuenta y el nodo da silencio.
 - `ScriptProcessorNode` existe (y `createScriptProcessor` valida como Chrome) pero no dispara

@@ -886,6 +886,7 @@ fn hostile_files_never_panic_and_always_end() {
         flac_file(&flac_frames(&mut r, 4, 300, 2), 0),
         flac_ogg(&flac_frames(&mut r, 4, 300, 1).iter().enumerate().map(|(i, f)| flac_frame(i as u8, f)).collect::<Vec<_>>(), 1, true, 0),
         [lame_frame(false, 100, 900), (0..10).map(|i| mp3_frame(i % 4 == 3, i, i % 5 == 4)).collect::<Vec<_>>().concat()].concat(),
+        opus_mp4(2, 100, &packets, Some((11_000, 200))),
         vorbis_ogg(&vorbis_headers(2, 44_100), &vorbis_packets(&mut r, 2, 12), 0, 0),
         webm("A_VORBIS", &xiph(&vorbis_headers(3, 22_050)), 1_000_000, 3, &vorbis_packets(&mut r, 3, 8), 300_000),
     ];
@@ -1348,4 +1349,94 @@ fn resampling_while_decoding_matches_resampling_after() {
             }
         }
     }
+}
+
+/// Una caja de MP4.
+fn mp4_box(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
+    let mut b = ((8 + body.len()) as u32).to_be_bytes().to_vec();
+    b.extend_from_slice(kind);
+    b.extend_from_slice(body);
+    b
+}
+
+/// Una caja completa (version y banderas delante).
+fn mp4_full(kind: &[u8; 4], version: u8, body: &[u8]) -> Vec<u8> {
+    let mut v = vec![version, 0, 0, 0];
+    v.extend_from_slice(body);
+    mp4_box(kind, &v)
+}
+
+/// MP4 con una pista Opus de `packets` (de 960 muestras cada uno) en un solo bloque, como los
+/// que se le dieron a Chrome (escalas de 48 kHz): `dOps` con `pre_skip` y, si hay, una lista de
+/// edicion con su duracion y su `media_time`.
+fn opus_mp4(channels: u8, pre_skip: u16, packets: &[Vec<u8>], edit: Option<(u32, i32)>) -> Vec<u8> {
+    let be = |v: u32| v.to_be_bytes();
+    let n = packets.len() as u32;
+    let mut dops = vec![0, channels];
+    dops.extend_from_slice(&pre_skip.to_be_bytes());
+    dops.extend_from_slice(&be(48_000));
+    dops.extend_from_slice(&[0, 0, 0]);
+    let mut entry = vec![0; 6];
+    entry.extend_from_slice(&[0, 1]);
+    entry.extend_from_slice(&[0; 8]);
+    entry.extend_from_slice(&[0, channels, 0, 16, 0, 0, 0, 0]);
+    entry.extend_from_slice(&be(48_000 << 16));
+    entry.extend(mp4_box(b"dOps", &dops));
+    let stsd = mp4_full(b"stsd", 0, &[be(1).as_slice(), &mp4_box(b"Opus", &entry)].concat());
+    let stts = mp4_full(b"stts", 0, &[be(1), be(n), be(960)].concat());
+    let stsc = mp4_full(b"stsc", 0, &[be(1), be(1), be(n), be(1)].concat());
+    let mut sizes = [be(0), be(n)].concat();
+    for p in packets {
+        sizes.extend_from_slice(&be(p.len() as u32));
+    }
+    let stsz = mp4_full(b"stsz", 0, &sizes);
+    let moov = |off: u32| {
+        let stco = mp4_full(b"stco", 0, &[be(1), be(off)].concat());
+        let stbl = mp4_box(b"stbl", &[stsd.clone(), stts.clone(), stsc.clone(), stsz.clone(), stco].concat());
+        let minf = mp4_box(b"minf", &[mp4_full(b"smhd", 0, &[0; 4]), stbl].concat());
+        let hdlr = mp4_full(b"hdlr", 0, &[&[0; 4], b"soun".as_slice(), &[0; 13]].concat());
+        let mdhd = mp4_full(b"mdhd", 0, &[be(0), be(0), be(48_000), be(n * 960), be(0)].concat());
+        let mdia = mp4_box(b"mdia", &[mdhd, hdlr, minf].concat());
+        let edts = edit.map_or(Vec::new(), |(dur, mt)| mp4_box(b"edts", &mp4_full(b"elst", 0, &[be(1), be(dur), mt.to_be_bytes(), be(0x10000)].concat())));
+        let trak = mp4_box(b"trak", &[edts, mdia].concat());
+        let mvhd = mp4_full(b"mvhd", 0, &[[be(0), be(0), be(48_000), be(n * 960)].concat(), vec![0; 80]].concat());
+        mp4_box(b"moov", &[mvhd, trak].concat())
+    };
+    let ftyp = mp4_box(b"ftyp", b"isom\0\0\x02\0isomopus");
+    let off = (ftyp.len() + moov(0).len() + 8) as u32;
+    let mut f = [ftyp, moov(off)].concat();
+    f.extend(mp4_box(b"mdat", &packets.concat()));
+    f
+}
+
+/// Opus en MP4 recorta como Chrome (Chrome 159 con estos mismos archivos, de 200 paquetes y
+/// pre-skip 312): la ventana de la lista de edicion de lo decodificado, y de ella el pre-skip.
+#[test]
+fn opus_in_mp4_trims_the_edit_list_and_pre_skip_like_chrome() {
+    let mut r = Rng(29);
+    let packets: Vec<Vec<u8>> = (0..200).map(|_| frame(&mut r, true)).collect();
+    let all = direct(&opus_head(2, 0, 0, 1, 1, &[]), &packets);
+    let n = 200 * 960;
+    // (pre-skip, lista de edicion, longitud de Chrome, primera muestra que queda).
+    for (pre, edit, len, first) in [
+        (312, None, 191_688, 312),
+        (312, Some((n - 312, 312)), 191_376, 624),
+        (312, Some((n - 1312, 312)), 190_376, 624),
+        (312, Some((n, 0)), 191_688, 312),
+        (0, Some((n - 500, 500)), 191_500, 500),
+        (0, None, 192_000, 0),
+    ] {
+        let f = opus_mp4(2, pre, &packets, edit);
+        let (d, _) = decode_all(&f, 1 << 12).unwrap_or_else(|| panic!("{pre} {edit:?}"));
+        assert_eq!(d.sample_rate, 48_000.0);
+        for c in 0..2 {
+            assert_eq!(d.channels[c].len(), len, "{pre} {edit:?}");
+            assert!(d.channels[c] == all[c][first..first + len], "{pre} {edit:?}");
+        }
+    }
+    // Un MP4 con otro codec no vale (ni se toma por MP3).
+    let mut f = opus_mp4(2, 0, &packets, None);
+    let at = f.windows(4).position(|w| w == b"Opus").unwrap();
+    f[at..at + 4].copy_from_slice(b"Opux");
+    assert!(decode_all(&f, usize::MAX).is_none());
 }

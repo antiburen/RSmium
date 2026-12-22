@@ -21,7 +21,7 @@ use rsm_codecs::flac::{self, StreamInfo};
 use rsm_codecs::mp3;
 use rsm_codecs::opus::{self, Head, MultiDecoder};
 use rsm_codecs::vorbis;
-use rsm_media::{mp3 as mp3_file, ogg, webm};
+use rsm_media::{mp3 as mp3_file, mp4, ogg, webm};
 #[cfg(test)]
 use rsm_webaudio::AudioData;
 use rsm_webaudio::Resampler;
@@ -362,6 +362,13 @@ enum Container {
     Flac {
         pos: usize,
     },
+    /// MP4 con Opus: `keep`, las muestras que deja la lista de edicion (tras el pre-skip);
+    /// `expect`, las que se esperan (para reservar).
+    Mp4 {
+        demux: mp4::Demuxer,
+        keep: Option<u64>,
+        expect: u64,
+    },
 }
 
 enum Codec {
@@ -521,6 +528,49 @@ fn xiph_headers(b: &[u8]) -> Option<[Vec<u8>; 3]> {
     Some([first, second, b[at..].to_vec()])
 }
 
+/// `OpusHead` (de Ogg) a partir de un `dOps` de MP4 (los mismos campos, en big endian).
+fn dops_head(d: &[u8]) -> Option<Head> {
+    if d.len() < 11 || d[0] != 0 {
+        return None;
+    }
+    let mut h = b"OpusHead".to_vec();
+    h.extend_from_slice(&[1, d[1], d[3], d[2], d[7], d[6], d[5], d[4], d[9], d[8], d[10]]);
+    h.extend_from_slice(&d[11..]);
+    Head::parse(&h)
+}
+
+/// `t` de una escala de `scale` a 48 kHz (hacia abajo); `None` con la escala a cero.
+fn to_48k(t: u64, scale: u32) -> Option<u64> {
+    if scale == 0 {
+        return None;
+    }
+    let v = u128::from(t) * 48_000 / u128::from(scale);
+    Some(u64::try_from(v).unwrap_or(u64::MAX))
+}
+
+/// MP4 con Opus: el decodificador pendiente y el contenedor. Como Chrome, de lo decodificado
+/// queda la ventana de la lista de edicion (`media_time` y su duracion) y de ella se quita el
+/// pre-skip del principio; sin lista, todo menos el pre-skip. Las ediciones vacias no cuentan.
+fn open_mp4(demux: mp4::Demuxer) -> Option<(Container, Option<Pending>)> {
+    let t = &demux.track;
+    let mp4::Codec::Opus(dops) = &t.codec else { return None };
+    let head = dops_head(dops)?;
+    let pre = head.pre_skip as u64;
+    let total = to_48k(t.duration, t.timescale)?;
+    let (start, keep) = match t.edit {
+        Some(e) => {
+            let start = to_48k(u64::try_from(e.media_time).unwrap_or(0), t.timescale)?;
+            // Duracion cero: hasta el final.
+            let len = (e.duration > 0).then(|| to_48k(e.duration, t.movie_timescale)).flatten();
+            (start, len.map(|l| l.saturating_sub(pre)))
+        }
+        None => (0, None),
+    };
+    let skip = start.saturating_add(pre);
+    let expect = keep.unwrap_or(u64::MAX).min(total.saturating_sub(skip));
+    Some((Container::Mp4 { demux, keep, expect }, Some(Pending::Opus(head, skip))))
+}
+
 impl Compressed {
     /// Empieza a decodificar `bytes` si es un contenedor y un codec que se admiten: lee las
     /// cabeceras (acotadas por los demultiplexores).
@@ -551,6 +601,9 @@ impl Compressed {
             };
             let track = t.number;
             (Container::WebM { demux, track }, Some(pending))
+        } else if let Some(demux) = mp4::Demuxer::open(bytes) {
+            // Un MP4 con otro codec (AAC) no se toma por MP3.
+            open_mp4(demux)?
         } else if let Some((info, len)) = bytes.get(id3_len(bytes)..).and_then(flac_stream) {
             // Un archivo FLAC, quiza tras una etiqueta ID3v2 (otra basura delante no vale).
             (Container::Flac { pos: id3_len(bytes) + len }, Some(Pending::Flac(info)))
@@ -641,7 +694,9 @@ impl Compressed {
         self.skip = usize::try_from(pre_skip).unwrap_or(usize::MAX);
         self.rate = OPUS_RATE;
         self.out = Output::new(n, self.rate, self.target);
-        if let Some(f) = self.container_frames(48_000) {
+        if let Container::Mp4 { expect, .. } = self.container {
+            self.hint(expect);
+        } else if let Some(f) = self.container_frames(48_000) {
             self.hint(f.saturating_sub(pre_skip));
         }
         self.dec = Some(Codec::Opus(MultiDecoder::new(head)));
@@ -745,6 +800,7 @@ impl Compressed {
                 fed.saturating_sub(usize::try_from(*end_trim).unwrap_or(usize::MAX)).min(keep)
             }
             Container::Ogg { .. } if matches!(self.dec, Some(Codec::Vorbis(_))) && self.granule_offset.is_none() => 0,
+            Container::Mp4 { keep: Some(k), .. } => fed.min(usize::try_from(*k).unwrap_or(usize::MAX)),
             _ => fed,
         }
     }
@@ -876,6 +932,27 @@ impl Compressed {
                     }
                     mp3_file::Event::End => return self.end_mp3(),
                 },
+                Container::Mp4 { demux, keep, .. } => {
+                    // Lo que deja la lista de edicion ya esta: no se decodifica el resto.
+                    if keep.is_some_and(|k| self.out.frames_in() as u64 >= k) {
+                        return self.end_mp4();
+                    }
+                    let before = demux.work();
+                    let r = demux.next(bytes);
+                    spent += (demux.work() - before).max(1);
+                    let Some(range) = r else { return self.end_mp4() };
+                    let data = &bytes[range];
+                    let ch = self.order.len();
+                    let Some(Codec::Opus(dec)) = &mut self.dec else { return self.fail() };
+                    let Ok(n) = dec.decode(data, &mut self.pcm) else { return self.end_mp4() };
+                    spent += n * (ch + self.coded) + data.len();
+                    let from = self.skip.min(n);
+                    self.skip -= from;
+                    if from < n && !self.push(from, n, &mut room) {
+                        return self.fail();
+                    }
+                    continue;
+                }
                 Container::Flac { pos } => {
                     let Some(Codec::Flac { dec, scale }) = &mut self.dec else { return self.fail() };
                     let rest = bytes.get(*pos..).unwrap_or_default();
@@ -1022,6 +1099,15 @@ impl Compressed {
                 to = to.min(*k);
             }
             self.out.truncate(to as usize);
+        }
+        self.end()
+    }
+
+    /// Fin de un MP4: lo que deja la lista de edicion.
+    fn end_mp4(&mut self) -> Step {
+        if let Container::Mp4 { keep: Some(k), .. } = self.container {
+            let to = usize::try_from(k).unwrap_or(usize::MAX).min(self.out.frames_in());
+            self.out.truncate(to);
         }
         self.end()
     }
