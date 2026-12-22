@@ -72,7 +72,8 @@ se puede leer no se pisa: esa particion no se usa en la sesion. Las particiones 
 MiB de indices en memoria, se descargan las que no tienen caches abiertas ni cambios pendientes; por encima del doble,
 tambien las abiertas que se pueden recargar sin perder nada. Cada entrada se busca por su URL (indices por cache, con y
 sin consulta), su `Vary` se lee una vez al guardarla (sin repetidos; mas de 64 nombres distintos se rechaza como `*`,
-con `TypeError`) y los lotes se deshacen con un registro, sin copiar la cache. Una cache borrada que sigue abierta
+con `TypeError`; limite propio: el `VaryMatches` de Chromium, rama principal, no muestra ninguno) y los lotes se
+deshacen con un registro, sin copiar la cache. Una cache borrada que sigue abierta
 conserva en disco los cuerpos que ya tenia hasta que se suelta. El borrado de datos del sitio (por sitio y por
 intervalo, con la fecha guardada de cada particion) llega tambien a lo que esta solo en disco; las caches que siguen
 abiertas pasan a vivir solo en memoria y la particion estrena clave de relleno. Los cuerpos nuevos de una cache borrada
