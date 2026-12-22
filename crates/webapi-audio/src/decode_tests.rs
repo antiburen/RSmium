@@ -1487,7 +1487,7 @@ fn output_that_outgrows_the_room_does_not_copy_per_packet() {
     let total = 1usize << 20;
     let mut room = total;
     let (mut grows, mut cap, mut packets) = (0, 0, 0);
-    while o.push(960, |_, _| 0.5, &mut room) {
+    while o.push(960, |_| std::iter::repeat(0.5), &mut room) {
         packets += 1;
         let c = o.chans[0].capacity();
         grows += usize::from(c != cap);

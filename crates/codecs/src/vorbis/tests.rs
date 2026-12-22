@@ -1,7 +1,7 @@
 use super::bits::Bits;
 use super::codebook::{Codebook, float32_unpack, lookup1_values};
 use super::floor::inverse_db as floor1_inverse_db;
-use super::mdct::Mdct;
+use super::mdct::{Block, Mdct};
 use super::*;
 
 #[test]
@@ -701,4 +701,113 @@ fn lookup1_values_with_many_dimensions_is_cheap() {
     let steps = STEPS.with(|s| s.get()) - before;
     let s = parsed.unwrap();
     assert!(steps <= 8 * (s.bytes() / 16), "{steps} pasos, {} bytes", s.bytes());
+}
+
+/// Valores entre -0,5 y 0,5 al azar.
+fn noise(r: &mut Rng, n: usize) -> Vec<f32> {
+    (0..n).map(|_| (r.next() >> 8) as f32 / (1u32 << 24) as f32 - 0.5).collect()
+}
+
+fn bits_of(v: &[f32]) -> Vec<u32> {
+    v.iter().map(|x| x.to_bits()).collect()
+}
+
+/// Suelo, transformada y ventana dan las mismas muestras, bit a bit, con AVX2 y sin el, en todos
+/// los tamanos de bloque (sin AVX2 en la CPU se compara la version escalar consigo misma).
+#[test]
+fn the_vectorized_synthesis_matches_the_scalar_one() {
+    let mut r = Rng(0x5eed);
+    let mut scratch = Vec::new();
+    for n in [64usize, 128, 256, 512, 1024, 2048, 4096, 8192] {
+        let m = Mdct::new(n);
+        let (curve, rise, fall) = (noise(&mut r, n / 2), noise(&mut r, n / 4), noise(&mut r, n / 8));
+        for used in [true, false] {
+            let block = Block { curve: used.then_some(&curve[..]), rise: (n / 8, &rise), fall: (n / 2 + n / 16, &fall) };
+            let input = noise(&mut r, n);
+            let (mut scalar, mut wide) = (input.clone(), input);
+            m.synthesize(&mut scalar, &block, &mut scratch, None);
+            m.synthesize(&mut wide, &block, &mut scratch, Avx2::detect());
+            assert_eq!(bits_of(&scalar), bits_of(&wide), "n={n} used={used}");
+        }
+    }
+}
+
+/// Los vectores calculados al leer la configuracion son los que se calcularian al leer cada
+/// palabra, bit a bit, y los tienen los libros de residuo que caben.
+#[test]
+fn precomputed_vectors_match_the_computed_ones() {
+    let mut rows = 0usize;
+    for seed in 1..60u64 {
+        let mut r = Rng(seed);
+        let o = Opts { channels: 2, floor0: false, floor1: true, residues: 7, cut: false };
+        let s = stream(&mut r, o, 0);
+        let ident = Ident::parse(&s.headers[0]).unwrap();
+        let mut setup = Setup::parse(&ident, &s.headers[2]).unwrap();
+        let before = setup.bytes();
+        assert_eq!(setup.precompute_vectors(0), 0);
+        let used = setup.precompute_vectors(usize::MAX);
+        assert_eq!(setup.bytes(), before + used);
+        // Otra vez no calcula ni cuenta nada.
+        assert_eq!(setup.precompute_vectors(usize::MAX), 0);
+        for book in setup.books.iter().filter(|b| b.has_table()) {
+            let mut want = vec![0.0f32; book.dims];
+            for e in 0..book.entries {
+                book.vector(e, &mut want);
+                assert_eq!(bits_of(book.row(e).unwrap()), bits_of(&want), "semilla {seed} entrada {e}");
+                rows += 1;
+            }
+            assert!(book.row(book.entries).is_none());
+        }
+    }
+    assert!(rows > 0);
+}
+
+/// `render_line` (seccion 9.2.7) da los mismos puntos que el algoritmo de la norma, tambien cuando
+/// la linea se sale de la curva o de la tabla.
+#[test]
+fn floor_lines_follow_the_specification() {
+    let mut r = Rng(0x11e5);
+    for _ in 0..4000 {
+        let n = 1 + r.below(200) as usize;
+        let (x0, x1) = (r.below(220) as i32, r.below(260) as i32);
+        let (y0, y1) = (r.below(600) as i32 - 100, r.below(600) as i32 - 100);
+        let mut got = vec![-1.0f32; n];
+        super::floor::render_line(x0, y0, x1, y1, &mut got);
+        let mut want = vec![-1.0f32; n];
+        let (dy, adx) = (y1 - y0, x1 - x0);
+        if adx > 0 {
+            let base = dy / adx;
+            let sy = if dy < 0 { base - 1 } else { base + 1 };
+            let ady = dy.abs() - base.abs() * adx;
+            let (mut y, mut err) = (y0, 0);
+            for x in x0..x1.min(n as i32) {
+                if x > x0 {
+                    err += ady;
+                    if err >= adx {
+                        err -= adx;
+                        y += sy;
+                    } else {
+                        y += base;
+                    }
+                }
+                want[x as usize] = floor1_inverse_db(y.clamp(0, 255) as usize);
+            }
+        }
+        assert_eq!(bits_of(&got), bits_of(&want), "{x0},{y0} a {x1},{y1} en {n}");
+    }
+}
+
+/// El residuo de tipo 2 se reparte como dice la norma, con cualquier numero de canales.
+#[test]
+fn type_2_residue_is_deinterleaved_by_channel() {
+    for ch in [1usize, 2, 3, 6] {
+        let half = 37;
+        let v: Vec<f32> = (0..half * ch).map(|i| i as f32).collect();
+        let mut out = vec![vec![0.0f32; half]; ch];
+        let mut vs: Vec<&mut [f32]> = out.iter_mut().map(Vec::as_mut_slice).collect();
+        super::residue::deinterleave(&v, &mut vs);
+        for (i, &x) in v.iter().enumerate() {
+            assert_eq!(out[i % ch][i / ch], x, "{ch} canales, valor {i}");
+        }
+    }
 }

@@ -67,6 +67,11 @@ impl Residue {
         Ok(Residue { kind, begin, end, partition_size, classifications, classbook, books: list })
     }
 
+    /// Los libros de vectores que usa.
+    pub(super) fn books(&self) -> impl Iterator<Item = usize> {
+        self.books.iter().flatten().filter_map(|&b| usize::try_from(b).ok())
+    }
+
     /// Decodifica los vectores de residuo de `vs` (`n/2` valores cada uno, a cero), los de
     /// `skip[i]` no se leen. El fin de paquete deja lo leido hasta ahi (seccion 8.6.2). `tmp`
     /// tiene sitio para el vector mas largo de los libros.
@@ -91,9 +96,7 @@ impl Residue {
             scratch.resize(half * ch, 0.0);
             *work += scratch.len() / RESIDUE_VALUES_PER_UNIT;
             self.decode_one(r, books, &mut [&mut scratch[..]], &[false], 1, tmp, work)?;
-            for (i, x) in scratch.iter().enumerate() {
-                vs[i % ch][i / ch] = *x;
-            }
+            deinterleave(scratch, vs);
             return Ok(());
         }
         self.decode_one(r, books, vs, skip, self.kind, tmp, work)
@@ -177,6 +180,37 @@ impl Residue {
     }
 }
 
+/// Reparte el vector intercalado del tipo 2: `vs[c][i] = v[i * canales + c]`. Sin dividir por
+/// valor, que era una decima parte de la decodificacion.
+pub(super) fn deinterleave(v: &[f32], vs: &mut [&mut [f32]]) {
+    if let [l, r] = vs {
+        for ((l, r), p) in l.iter_mut().zip(r.iter_mut()).zip(v.as_chunks::<2>().0) {
+            [*l, *r] = *p;
+        }
+        return;
+    }
+    let ch = vs.len();
+    for (c, out) in vs.iter_mut().enumerate() {
+        for (x, frame) in out.iter_mut().zip(v.chunks_exact(ch)) {
+            *x = frame[c];
+        }
+    }
+}
+
+/// Suma a cada tramo de `D` valores de `v` el vector de una palabra, ya calculado en la tabla del
+/// libro (`D` sus dimensiones): lo mismo que [`partition`], sin copiarlo ni recorrerlo con un
+/// contador que solo se sabe al ejecutar.
+fn add_rows<const D: usize>(r: &mut Bits, book: &Codebook, v: &mut [f32]) -> bool {
+    for chunk in v.as_chunks_mut::<D>().0 {
+        let Some(row) = book.decode(r).and_then(|e| book.row(e)).and_then(|row| row.first_chunk::<D>()) else { return false };
+        super::tick(D);
+        for j in 0..D {
+            chunk[j] += row[j];
+        }
+    }
+    true
+}
+
 /// Una particion (seccion 8.6.3 y 8.6.4); false en fin de paquete.
 pub(super) fn partition(r: &mut Bits, book: &Codebook, v: &mut [f32], tmp: &mut [f32], format: u16) -> bool {
     let dims = book.dims;
@@ -189,6 +223,13 @@ pub(super) fn partition(r: &mut Bits, book: &Codebook, v: &mut [f32], tmp: &mut 
                 v[j + k * step] += t;
             }
         }
+    } else if book.has_table() && matches!(dims, 1 | 2 | 4 | 8) {
+        return match dims {
+            1 => add_rows::<1>(r, book, v),
+            2 => add_rows::<2>(r, book, v),
+            4 => add_rows::<4>(r, book, v),
+            _ => add_rows::<8>(r, book, v),
+        };
     } else {
         // Como Chrome, solo vectores enteros: si la particion no es multiplo de las dimensiones,
         // lo que sobra queda a cero (la norma lee uno mas y descarta lo que no cabe).

@@ -70,6 +70,7 @@ RangeDecoder:: fn update(&mut self, fl: u32, fh: u32, ft: u32)
 Setup:: fn bytes(&self) -> usize
 Setup:: fn parse(ident: &Ident, p: &[u8]) -> Result<Setup, Error>
 Setup:: fn parse_within(ident: &Ident, p: &[u8], max_bytes: usize) -> Result<Setup, Error>
+Setup:: fn precompute_vectors(&mut self, max_bytes: usize) -> usize
 SideInfo:: fn parse(h: &Header, b: &[u8]) -> Result<SideInfo, Error>
 StreamInfo:: fn parse(b: &[u8]) -> Option<StreamInfo>
 aac: Error::HighEfficiency

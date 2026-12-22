@@ -19,6 +19,9 @@ pub(super) struct Codebook {
     /// Un libro de una sola entrada usada: siempre da esa y consume un bit (seccion 3.2.1).
     single: Option<u32>,
     lookup: Option<Lookup>,
+    /// Los vectores de todas las entradas, seguidos, si caben ([`Codebook::build_table`]): se
+    /// calculan una vez en lugar de en cada palabra leida. Vacia si no.
+    table: Vec<f32>,
 }
 
 struct Lookup {
@@ -131,7 +134,7 @@ impl Codebook {
         if r.eop() {
             return Err(Error::InvalidSetup);
         }
-        let mut book = Codebook { dims, entries, fast: Vec::new(), long: Vec::new(), single: None, lookup };
+        let mut book = Codebook { dims, entries, fast: Vec::new(), long: Vec::new(), single: None, lookup, table: Vec::new() };
         book.build(&lengths, budget)?;
         Ok(book)
     }
@@ -261,6 +264,31 @@ impl Codebook {
     /// Si tiene valores (sirve para cuantizacion vectorial).
     pub(super) fn has_values(&self) -> bool {
         self.lookup.is_some()
+    }
+
+    /// Calcula los vectores de todas las entradas si el libro tiene valores y la tabla cabe en
+    /// `room` bytes, que descuenta.
+    pub(super) fn build_table(&mut self, room: &mut usize) {
+        if self.lookup.is_none() || !self.table.is_empty() {
+            return;
+        }
+        let Some(len) = self.entries.checked_mul(self.dims).filter(|&n| n <= *room / 4) else { return };
+        *room -= len * 4;
+        let mut table = vec![0.0; len];
+        for (e, row) in table.chunks_exact_mut(self.dims).enumerate() {
+            self.vector(e, row);
+        }
+        self.table = table;
+    }
+
+    pub(super) fn has_table(&self) -> bool {
+        !self.table.is_empty()
+    }
+
+    /// El vector de `entry` en la tabla; `None` sin tabla.
+    #[inline]
+    pub(super) fn row(&self, entry: usize) -> Option<&[f32]> {
+        self.table.get(entry * self.dims..(entry + 1) * self.dims)
     }
 
     /// El vector de la entrada `entry` (seccion 3.2.1), en `out` (`dims` valores).

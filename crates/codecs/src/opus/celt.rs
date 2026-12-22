@@ -174,9 +174,12 @@ struct Scratch {
 }
 
 struct MdctScratch {
-    f: [Cpx; 480],
-    f2: [Cpx; 480],
+    /// Los puntos de la FFT: partes reales e imaginarias.
+    re: [f32; 480],
+    im: [f32; 480],
     g: [f32; 960],
+    /// Con que se hace la FFT: AVX2 si la CPU lo tiene.
+    simd: Option<rsm_arch::simd::Avx2>,
 }
 
 impl Scratch {
@@ -190,7 +193,7 @@ impl Scratch {
             lb_out: [0.0; MAX_BAND],
             iy: [0; MAX_BAND],
             tmp: [0.0; MAX_BAND],
-            mdct: MdctScratch { f: [Cpx::default(); 480], f2: [Cpx::default(); 480], g: [0.0; 960] },
+            mdct: MdctScratch { re: [0.0; 480], im: [0.0; 480], g: [0.0; 960], simd: rsm_arch::simd::Avx2::detect() },
             imdct_out: [0.0; N_MAX + OVERLAP + 512],
         })
     }
@@ -1684,5 +1687,118 @@ mod tests {
                 assert!((r - f64::from(out[k].r)).abs() < 1e-2 && (i - f64::from(out[k].i)).abs() < 1e-2, "n={n} k={k}: {r},{i} vs {},{}", out[k].r, out[k].i);
             }
         }
+    }
+
+    /// La FFT y la MDCT inversa dan las mismas muestras, bit a bit, con AVX2 y sin el, en todos
+    /// los tamanos y con bloques intercalados (sin AVX2 en la CPU se compara la version escalar
+    /// consigo misma).
+    #[test]
+    fn the_vectorized_mdct_matches_the_scalar_one() {
+        let mut s = 0x9e37u32;
+        let mut noise = |n: usize| -> Vec<f32> {
+            (0..n)
+                .map(|_| {
+                    s = s.wrapping_mul(1_103_515_245).wrapping_add(12345);
+                    (s >> 8) as f32 / (1u32 << 24) as f32 - 0.5
+                })
+                .collect()
+        };
+        let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        let token = rsm_arch::simd::Avx2::detect();
+        let mut ms = Scratch::new().mdct;
+        for (shift, plan) in mdct_plans().iter().enumerate() {
+            let (re, im) = (noise(plan.n4), noise(plan.n4));
+            let (mut sr, mut si, mut wr, mut wi) = (re.clone(), im.clone(), re, im);
+            plan.fft(&mut sr, &mut si, None);
+            plan.fft(&mut wr, &mut wi, token);
+            assert_eq!((bits(&sr), bits(&si)), (bits(&wr), bits(&wi)), "n4={}", plan.n4);
+            for stride in [1usize, 8] {
+                let input = noise((960 >> shift) * stride);
+                let before = noise(3000);
+                let (mut scalar, mut wide) = (before.clone(), before);
+                ms.simd = None;
+                mdct_backward(&input, &mut scalar, 512, shift, stride, &mut ms);
+                ms.simd = token;
+                mdct_backward(&input, &mut wide, 512, shift, stride, &mut ms);
+                assert_eq!(bits(&scalar), bits(&wide), "shift={shift} paso={stride}");
+            }
+        }
+    }
+
+    /// El giro de paso 1, que lleva el valor anterior en un registro, da lo mismo que el general.
+    #[test]
+    fn rotations_with_stride_one_match_the_general_loop() {
+        let (c, s) = (0.8f32, 0.6f32);
+        for len in 2..180usize {
+            let input: Vec<f32> = (0..len).map(|i| ((i * 37 % 101) as f32 - 50.0) / 7.0).collect();
+            let mut want = input.clone();
+            for i in 0..len - 1 {
+                let (x1, x2) = (want[i], want[i + 1]);
+                want[i + 1] = c * x2 + s * x1;
+                want[i] = c * x1 - s * x2;
+            }
+            for i in (0..len.saturating_sub(2)).rev() {
+                let (x1, x2) = (want[i], want[i + 1]);
+                want[i + 1] = c * x2 + s * x1;
+                want[i] = c * x1 - s * x2;
+            }
+            let mut got = input;
+            exp_rotation1(&mut got, len, 1, c, s);
+            assert!(got.iter().zip(&want).all(|(a, b)| a.to_bits() == b.to_bits()), "longitud {len}");
+        }
+    }
+
+    /// `pvq_decode`, que deja de buscar al quedarse sin pulsos, da el mismo vector y lee lo mismo
+    /// que la busqueda posicion a posicion de la seccion 4.3.4.1.
+    #[test]
+    fn pvq_vectors_match_the_position_by_position_search() {
+        // V(N, K), con la recurrencia de la norma.
+        let mut v = vec![[0u64; PVQ_K + 1]; MAX_BAND + 1];
+        v[0][0] = 1;
+        for n in 1..=MAX_BAND {
+            v[n][0] = 1;
+            for k in 1..=PVQ_K {
+                v[n][k] = v[n - 1][k].saturating_add(v[n][k - 1]).saturating_add(v[n - 1][k - 1]);
+            }
+        }
+        let data: Vec<u8> = (0..4000u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 11) as u8).collect();
+        let mut tried = 0;
+        for n in 2..=MAX_BAND {
+            for k in [1usize, 2, 3, 5, 8, 16, 40, PVQ_K] {
+                // Como en la asignacion real, solo lo que cabe en 32 bits.
+                if v[n][k] > u64::from(u32::MAX) {
+                    continue;
+                }
+                let (mut got_rd, mut want_rd) = (RangeDecoder::new(&data), RangeDecoder::new(&data));
+                for round in 0..6 {
+                    let mut got = vec![9i32; n];
+                    pvq_decode(&mut got, k, &mut got_rd);
+                    let mut i = u64::from(want_rd.uint(v[n][k] as u32));
+                    let mut left = k;
+                    let want: Vec<i32> = (0..n)
+                        .map(|j| {
+                            let a = v[n - j - 1][left];
+                            let mut p = (a + v[n - j][left]) / 2;
+                            let neg = i >= p;
+                            i -= if neg { p } else { 0 };
+                            let k0 = left;
+                            p -= a;
+                            while p > i && left > 0 {
+                                left -= 1;
+                                p -= v[n - j - 1][left];
+                            }
+                            i -= p;
+                            let mag = (k0 - left) as i32;
+                            if neg { -mag } else { mag }
+                        })
+                        .collect();
+                    assert_eq!(got, want, "n={n} k={k} vuelta {round}");
+                    assert_eq!(got.iter().map(|x| x.unsigned_abs() as usize).sum::<usize>(), k);
+                    assert_eq!(got_rd.tell_frac(), want_rd.tell_frac());
+                    tried += 1;
+                }
+            }
+        }
+        assert!(tried > 1000);
     }
 }
