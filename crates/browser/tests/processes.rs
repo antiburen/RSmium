@@ -310,8 +310,8 @@ fn end_to_end_local_server() {
     p.edit(page, rsm_protocol::EditCommand::Copy, None);
     let mut copied = String::new();
     pump_until(&mut p, Duration::from_secs(10), |e| {
-        if let PageEvent::Clipboard { text, .. } = e {
-            copied = text.clone();
+        if let PageEvent::Clipboard { data, .. } = e {
+            copied = data.text.clone().unwrap_or_default();
             return true;
         }
         false
@@ -1081,7 +1081,8 @@ fn hostile_main() -> ! {
             send(&fetch(page, doc, 2, &format!("http://127.0.0.1:{port2}/secreto"), headers));
             send(&fetch(page, doc, 3, &format!("http://127.0.0.1:{port2}/dato.txt"), vec![]));
             // Escribir en el portapapeles sin orden del navegador.
-            send(&ToBrowser::ClipboardWrite { page, command_id: 1, text: "malicioso".into() });
+            let data = rsm_protocol::ClipboardData { text: Some("malicioso".into()), ..Default::default() };
+            send(&ToBrowser::ClipboardWrite { page, doc, command_id: 1, request: 0, data });
             let mut done = 0;
             while done < 3 {
                 let Ok(b) = chan.recv() else { break };

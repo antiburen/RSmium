@@ -317,6 +317,7 @@ data: struct FormDataData
 data: struct ParamsData
 data: struct ReaderData
 data: struct UrlData
+document: fn body_of(d: &Document, doc: NodeId) -> Option<NodeId>
 document: fn storage_access_reply(cx: &Cx, id: u32, granted: bool)
 domcore: const MAX_DEPTH: usize
 domcore: const MAX_NODES: usize
@@ -848,6 +849,7 @@ page: PageState.ws: crate::websocket::WsState
 page: const ACTIVATION_EXPIRY: std::time::Duration
 page: fn base_url(cx: &Cx) -> Url
 page: fn secure_context(cx: &Cx) -> bool
+page: fn transient_activation(cx: &Cx) -> bool
 page: struct PageState
 range: RangeData.end: (NodeId, u32)
 range: RangeData.start: (NodeId, u32)

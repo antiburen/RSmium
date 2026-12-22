@@ -1825,6 +1825,8 @@ fn selection_mixin(c: Cls) -> Cls {
     .method("select", 0, |cx, rt, call| {
         let n = this_element(cx, rt, call)?;
         if applies(&cx.doc(), n) {
+            // Como Chrome, `select()` da el foco al control (`execCommand('copy')` copia de ahi).
+            crate::focus::focus_node(cx, rt, n)?;
             let len = crate::domcore::utf16_len(&control_value(cx, &cx.doc(), n));
             set_range(cx, rt, n, 0, len, None)?;
         }

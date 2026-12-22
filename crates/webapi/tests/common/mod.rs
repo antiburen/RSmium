@@ -72,6 +72,31 @@ pub struct Shared {
     pub permission_answer: Cell<Option<bool>>,
     /// Lo que el usuario ya habia decidido (`permission_state`).
     pub permission_saved: Cell<Option<bool>>,
+    /// Portapapeles de mentira: lo que hay en el y lo que se pidio escribir (peticion, contenido).
+    pub clipboard: RefCell<ClipboardData>,
+    pub clipboard_writes: RefCell<Vec<(u32, ClipboardData)>>,
+    /// Peticiones de `navigator.clipboard` por contestar (ver [`answer_clipboard`]).
+    pub clipboard_replies: RefCell<Vec<(u32, ClipboardOutcome)>>,
+    /// Lo que contesta el "navegador" en vez de hacer lo pedido.
+    pub clipboard_refusal: RefCell<Option<ClipboardOutcome>>,
+    /// La politica de permisos no concede el portapapeles.
+    pub clipboard_forbidden: Cell<bool>,
+    /// El documento no tiene el foco.
+    pub unfocused: Cell<bool>,
+}
+
+/// Contesta las peticiones del portapapeles hasta que no quede ninguna.
+pub fn answer_clipboard(w: &mut Window, sh: &Shared) {
+    for _ in 0..100 {
+        w.run_tasks(100);
+        let replies = std::mem::take(&mut *sh.clipboard_replies.borrow_mut());
+        if replies.is_empty() {
+            return;
+        }
+        for (id, outcome) in replies {
+            w.clipboard_reply(id, outcome);
+        }
+    }
 }
 
 pub struct TestHost(pub Rc<Shared>);
@@ -285,6 +310,35 @@ impl Host for TestHost {
         c.retain(|x| x.split('=').next().unwrap_or("").trim() != name);
         c.push(cookie.to_string());
     }
+    fn has_focus(&mut self) -> bool {
+        !self.0.unfocused.get()
+    }
+    fn clipboard_allowed(&mut self, _write: bool) -> bool {
+        !self.0.clipboard_forbidden.get()
+    }
+    fn clipboard_write(&mut self, request: u32, data: ClipboardData) -> bool {
+        if data.png.as_ref().is_some_and(|p| !p.starts_with(b"\x89PNG")) {
+            return false;
+        }
+        self.0.clipboard_writes.borrow_mut().push((request, data.clone()));
+        let refusal = self.0.clipboard_refusal.borrow().clone();
+        if refusal.is_none() {
+            *self.0.clipboard.borrow_mut() = data;
+        }
+        if request != 0 {
+            self.0.clipboard_replies.borrow_mut().push((request, refusal.unwrap_or_else(|| ClipboardOutcome::Ok(ClipboardData::default()))));
+        }
+        true
+    }
+    fn clipboard_read(&mut self, request: u32, image: bool) -> bool {
+        let mut data = self.0.clipboard.borrow().clone();
+        if !image {
+            data.png = None;
+        }
+        let refusal = self.0.clipboard_refusal.borrow().clone();
+        self.0.clipboard_replies.borrow_mut().push((request, refusal.unwrap_or(ClipboardOutcome::Ok(data))));
+        true
+    }
     fn focus_changed(&mut self, _doc: &Document, node: Option<NodeId>) {
         *self.0.focus.borrow_mut() = node;
     }
@@ -378,6 +432,10 @@ pub fn window_with(html: &str, opts: WindowOptions) -> (Window, Rc<Shared>) {
 
 /// Como [`window_with`], con el estado del `Host` ya preparado.
 pub fn window_with_shared(html: &str, mut opts: WindowOptions, shared: Rc<Shared>) -> (Window, Rc<Shared>) {
+    // Un marco de las pruebas es de otro origen sin `allow`: la politica no le da el portapapeles.
+    if opts.frame_depth > 0 {
+        shared.clipboard_forbidden.set(true);
+    }
     // Como en el renderer: el presupuesto de cada tarea cuenta CPU del hilo (regla 9), no lo que
     // la prueba pasa sin turno con el equipo cargado.
     opts.budget_clock.get_or_insert(|| rsm_sys::process::current_thread_cpu_time().ok());

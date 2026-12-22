@@ -123,7 +123,7 @@ impl Doc {
         self.view.flush(self.dom.doc(), now);
     }
 
-    fn kind(&self, n: NodeId) -> Option<Kind> {
+    pub(crate) fn kind(&self, n: NodeId) -> Option<Kind> {
         self.view.shared.forms.borrow().kind(n)
     }
 
@@ -1344,7 +1344,12 @@ impl Doc {
     }
 
     fn insert(&mut self, n: NodeId, text: &str) {
-        if !self.dispatch(n, DomEvent::BeforeInput(text.to_string())) {
+        self.insert_as(n, text, "insertText");
+    }
+
+    /// Como [`Doc::insert`], con el `inputType` de los eventos.
+    pub(crate) fn insert_as(&mut self, n: NodeId, text: &str, input_type: &'static str) {
+        if !self.dispatch(n, DomEvent::BeforeInput(text.to_string(), input_type)) {
             return;
         }
         let doc = self.dom.doc();
@@ -1352,11 +1357,17 @@ impl Doc {
         let text = if single { text.replace(['\r', '\n'], " ") } else { text.replace("\r\n", "\n").replace('\r', "\n") };
         let max = forms::max_length(doc, n);
         let changed = self.view.shared.forms.borrow_mut().get_mut(n).is_some_and(|c| c.edit.insert(&text, max));
-        self.after_edit(n, changed);
+        let event = if input_type == "insertText" { DomEvent::Simple("input") } else { DomEvent::Input(input_type) };
+        self.after_edit_as(n, changed, event);
     }
 
     /// Tras mover el cursor o cambiar el texto de un campo.
     fn after_edit(&mut self, n: NodeId, changed: bool) {
+        self.after_edit_as(n, changed, DomEvent::Simple("input"));
+    }
+
+    /// Como [`Doc::after_edit`], avisando del cambio con `event`.
+    pub(crate) fn after_edit_as(&mut self, n: NodeId, changed: bool, event: DomEvent) {
         let doc = self.dom.doc();
         if changed {
             self.view.shared.forms.borrow_mut().edited(doc, n);
@@ -1372,7 +1383,7 @@ impl Doc {
         }
         self.show_caret();
         if changed {
-            self.dispatch(n, DomEvent::Simple("input"));
+            self.dispatch(n, event);
         }
     }
 
@@ -1386,27 +1397,11 @@ impl Doc {
         self.view.selection.map_or(String::new(), |s| s.text(doc, &self.view.styles))
     }
 
-    pub(crate) fn edit(&mut self, host: &mut dyn Host, command: EditCommand, command_id: u32, text: Option<&str>) {
+    pub(crate) fn edit(&mut self, host: &mut dyn Host, command: EditCommand, command_id: u32, data: Option<&Clipboard>) {
         let field = self.view.ui.focus.filter(|n| self.kind(*n).is_some_and(Kind::is_text));
         let writable = self.editing();
         match command {
-            EditCommand::Copy | EditCommand::Cut => {
-                let t = self.selected_text();
-                if !t.is_empty() {
-                    host.clipboard_write(command_id, &t);
-                    if command == EditCommand::Cut
-                        && let Some(n) = writable
-                    {
-                        let changed = self.view.shared.forms.borrow_mut().get_mut(n).is_some_and(|c| c.edit.insert("", None));
-                        self.after_edit(n, changed);
-                    }
-                }
-            }
-            EditCommand::Paste => {
-                if let (Some(n), Some(t)) = (writable, text) {
-                    self.insert(n, truncate(t, crate::limits::MAX_FIELD));
-                }
-            }
+            EditCommand::Copy | EditCommand::Cut | EditCommand::Paste => self.clipboard_command(host, command, command_id, data),
             EditCommand::Delete => {
                 if let Some(n) = writable {
                     let changed = self.view.shared.forms.borrow_mut().get_mut(n).is_some_and(|c| !c.edit.selection().is_empty() && c.edit.delete(false));

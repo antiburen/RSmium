@@ -8,6 +8,8 @@ Window:: fn blocking_script_ready(&self) -> bool
 Window:: fn blocks_back_forward_cache(&self) -> bool
 Window:: fn body_timing(&mut self, id: crate::RequestId, body: &crate::BodyTiming)
 Window:: fn cache_message(&mut self, ctx: u32, data: &[u8])
+Window:: fn clipboard_event(&mut self, target: Option<NodeId>, kind: &str, data: &ClipboardData) -> (bool, ClipboardData)
+Window:: fn clipboard_reply(&mut self, id: u32, outcome: ClipboardOutcome)
 Window:: fn clone_to_for_tests(&mut self, to: &mut Window, expr: &str, claim_isolated: Option<bool>) -> Result<(), String>
 Window:: fn collect_garbage(&mut self)
 Window:: fn control_state(&self, node: NodeId) -> Option<ControlState>

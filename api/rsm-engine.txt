@@ -20,6 +20,7 @@ Page:: fn before_unload(&mut self, host: &mut dyn Host) -> bool
 Page:: fn body_timing(&mut self, id: RequestId, b: rsm_webapi::BodyTiming)
 Page:: fn boxes_laid_out(&self) -> u64
 Page:: fn cache_message(&mut self, host: &mut dyn Host, ctx: u32, data: &[u8])
+Page:: fn clipboard_reply(&mut self, host: &mut dyn Host, request: u32, outcome: &ClipboardOutcome)
 Page:: fn collect_garbage(&mut self)
 Page:: fn commit(&mut self, host: &mut dyn Host) -> Option<Commit>
 Page:: fn computed(&mut self, node: NodeId, property: &str) -> Option<String>
@@ -30,7 +31,7 @@ Page:: fn document(&self) -> Option<&Document>
 Page:: fn document_data(&mut self, host: &mut dyn Host, data: &[u8])
 Page:: fn document_end(&mut self, host: &mut dyn Host, failed: bool)
 Page:: fn document_timing(&mut self, b: rsm_webapi::BodyTiming)
-Page:: fn edit(&mut self, host: &mut dyn Host, command: EditCommand, command_id: u32, text: Option<&str>)
+Page:: fn edit(&mut self, host: &mut dyn Host, command: EditCommand, command_id: u32, data: Option<&Clipboard>)
 Page:: fn eval(&mut self, host: &mut dyn Host, source: &str) -> Option<Result<String, String>>
 Page:: fn fetch_blocked(&mut self, host: &mut dyn Host, id: RequestId, blocked: &str)
 Page:: fn fetch_data(&mut self, _host: &mut dyn Host, id: RequestId, data: &[u8])
@@ -131,6 +132,20 @@ autofill: fn submitted(fields: &[FieldInfo]) -> Option<Submitted>
 autofill: struct FieldInfo
 autofill: struct FocusedField
 autofill: struct Submitted
+clipboard: Clipboard.html: Option<String>
+clipboard: Clipboard.image: Option<ClipboardImage>
+clipboard: Clipboard.text: Option<String>
+clipboard: ClipboardImage.bgra: Vec<u8>
+clipboard: ClipboardImage.height: u32
+clipboard: ClipboardImage.width: u32
+clipboard: ClipboardOutcome::Blocked
+clipboard: ClipboardOutcome::Failed
+clipboard: ClipboardOutcome::NotAllowed
+clipboard: ClipboardOutcome::NotFocused
+clipboard: ClipboardOutcome::Ok(Clipboard)
+clipboard: enum ClipboardOutcome
+clipboard: struct Clipboard
+clipboard: struct ClipboardImage
 compose: Composition.damage: Vec<IRect>
 compose: Composition.frame: Arc<Frame>
 compose: Composition.moves: Vec<(u32, Point)>
@@ -261,7 +276,8 @@ host: Host: fn audio_open(&mut self, player: u32, sample_rate: u32)
 host: Host: fn autofill_focus(&mut self, field: Option<crate::autofill::FocusedField>)
 host: Host: fn cache_send(&mut self, ctx: u32, data: Vec<u8>)
 host: Host: fn cancel_fetch(&mut self, id: RequestId)
-host: Host: fn clipboard_write(&mut self, command_id: u32, text: &str)
+host: Host: fn clipboard_read(&mut self, request: u32, image: bool)
+host: Host: fn clipboard_write(&mut self, command_id: u32, request: u32, data: Clipboard)
 host: Host: fn console(&mut self, level: ConsoleLevel, message: &str, source: &str, line: u32)
 host: Host: fn context_menu(&mut self, menu: ContextMenu)
 host: Host: fn coord_send(&mut self, ctx: u32, op: rsm_webapi::CoordOp)
@@ -388,6 +404,7 @@ host: ScriptDialog::Alert
 host: ScriptDialog::Confirm
 host: ScriptDialog::Prompt(&'a str)
 host: ScriptOptions.services: std::rc::Rc<std::cell::RefCell<dyn ScriptServices>>, pub referrer: String, pub languages: Vec<String>, pub cookies_allowed: bool, pub heap_bytes: usize, pub task_time: std::time::Duration, pub budget_clock: Option<rsm_js::BudgetClock>, pub time_origin_ms: f64, pub navigation: rsm_webapi::NavigationTiming, pub cross_origin_isolated: bool, pub time_zone: Vec<TimeChange>, pub budget: PageBudget, pub canvas_noise: bool, pub pdf_viewer: bool,
+host: ScriptServices: fn clipboard_allowed(&mut self, write: bool) -> bool
 host: ScriptServices: fn cookies(&mut self) -> String
 host: ScriptServices: fn decided_media_formats(&mut self) -> Option<rsm_media::mime::Formats>
 host: ScriptServices: fn dialog(&mut self, kind: ScriptDialog<'_>, message: &str) -> Option<String>
@@ -467,6 +484,7 @@ host: trait ThreadCrypto: Send + Sync
 host: trait ThreadWebGl: Send + Sync
 host: type RequestId = u32
 host: type Waker = Arc<dyn Fn() + Send + Sync>
+host: use crate::clipboard::{Clipboard, ClipboardImage, ClipboardOutcome}
 host: use rsm_webapi::{FrameSel, NamedBase, PageBudget, Permission, WindowRef, WsNotice, validate_message}
 host: use rsm_webapi::{MseCodec, MseRequest}
 impl Composer
@@ -482,6 +500,10 @@ limits: const IMAGE_DATA_BUDGET: usize
 limits: const IMAGE_IDLE_BUDGET: usize
 limits: const IMAGE_PIXEL_BUDGET: usize
 limits: const LIST_BUDGET: usize
+limits: const MAX_CLIPBOARD_OPS: usize
+limits: const MAX_CLIPBOARD_PIXELS: usize
+limits: const MAX_CLIPBOARD_SIDE: u32
+limits: const MAX_CLIPBOARD_TEXT: usize
 limits: const MAX_DOCUMENT: usize
 limits: const MAX_FETCHES: usize
 limits: const MAX_FONT_BYTES: usize

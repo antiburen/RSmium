@@ -35,6 +35,8 @@ pub(crate) fn install(cx: &Rc<Cx>, rt: &mut Runtime, worker: bool) -> Res<()> {
     memory::install(cx, rt, def)?;
     chrome::install(cx, rt)?;
     crate::plugins::install(cx, rt)?;
+    crate::clipboard::install(cx, rt)?;
+    crate::editing::install(cx, rt)?;
     drop(keep);
     Ok(())
 }

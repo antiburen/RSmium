@@ -29,6 +29,8 @@ internas no pasan por el renderer y nunca ejecutan scripts. Lo que los scripts n
   `beforeunload` solo pregunta con activación del usuario y nunca retiene (ver abajo).
 - Permisos: cerrar tres veces la pregunta de un origen sin contestarla lo bloquea una semana (como Chrome), hasta que se
   restablecen sus permisos.
+- Portapapeles: que una página lo lea pregunta y la decisión se recuerda para su origen; las preguntas de lectura de
+  un marco salen con el origen de la pestaña. En modo de prueba las páginas usan un portapapeles en memoria.
 - Zona horaria: tabla de cambios de hora de 40 años antes y después del actual; fuera de ahí, el desplazamiento del extremo.
 - Enlaces visitados: cada sitio solo ve los que él mismo llevó a seguir (por sitio de nivel superior y origen, en memoria).
 - Aleatoriedad y resúmenes: CNG dentro del renderer, comprobado en el sandbox real.

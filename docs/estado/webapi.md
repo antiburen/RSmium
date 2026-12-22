@@ -220,15 +220,30 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
   workers o varias ventanas, que ese arnes no tiene. El reparto entre pestanas se prueba con procesos reales en
   `crates/browser/tests/coord.rs`.
 - `SharedWorker`, service workers y la Cache API (`caches`, `Cache`: faltan de verdad). IndexedDB tiene su propia sección.
-- WebGL, WebRTC, notificaciones, geolocalización y portapapeles asíncrono.
+- WebGL, WebRTC, notificaciones y geolocalización.
+- Portapapeles: `navigator.clipboard` (`readText`, `writeText`, `read`, `write`) y `ClipboardItem` con `text/plain`,
+  `text/html` e `image/png`, y los eventos `copy`, `cut` y `paste` de Copiar, Cortar y Pegar y de `execCommand`. Leer
+  pregunta al usuario; escribir pide una pulsación de los últimos 5 s. Faltan: formatos `web ` (se rechazan), más de un
+  `ClipboardItem` por escritura, `read({unsanitized})`, `onclipboardchange` y SVG. Copiar una selección de la página con el
+  teclado escribe solo texto, no HTML. Una escritura cuyos datos tardan más de 5 s en resolverse falla.
+- `execCommand` y `queryCommand*`: `copy`, `cut`, `selectAll`, `unselect`, `delete`, `forwardDelete`, `insertText`,
+  `insertHTML`, `insertImage`, `insertLineBreak`, `insertParagraph`, `insertHorizontalRule`, `insertOrderedList`,
+  `insertUnorderedList`, `formatBlock`, `bold`, `italic`, `underline`, `strikeThrough`, `superscript`, `subscript`,
+  `createLink`, `unlink`, `removeFormat`, `foreColor`, `backColor`, `hiliteColor`, `fontName`, `fontSize`, `justify*`,
+  `styleWithCSS`, `useCSS` y `defaultParagraphSeparator`. Los resultados siguen a Chrome en los casos corrientes, no en
+  todos los del conjunto `editing` de web-platform-tests. No están `paste` (devuelve `false`), `undo` y `redo` (lo que
+  insertan los scripts no entra en el deshacer), `indent`, `outdent`, `heading`, `increaseFontSize`, `decreaseFontSize`,
+  `insertBrOnReturn`, `insertButton` y demás controles; el formato con el cursor sin selección no se recuerda para lo que
+  se escriba después (devuelve `false`). El usuario todavía no puede escribir en un `contenteditable`, y la selección de
+  `getSelection()` y la que se ve con el ratón son independientes.
 - Documento y globales de otras ventanas (ver Marcos, en rsmium); `document.write` fuera del análisis.
 - Interfaces de SVG: existen las de cada elemento (`SVGPathElement`, `SVGRectElement`, `SVGTextElement`...), con su
   herencia. De sus miembros propios están `getBBox` (sin el texto, que da caja vacía, ni `use` o `<image>`),
   `getTotalLength` y `getPointAtLength` (las curvas se miden sobre una poligonal: diferencias por debajo de la milésima) y
   `viewBox` (`animVal` igual a `baseVal`, no hay animaciones de SVG). `getPointAtLength` devuelve un `DOMPoint`. Faltan los
   demás (`x.baseVal`, `getCTM`, `getScreenCTM`, `isPointInFill`...).
-- `DataTransfer` solo para los objetos que crea un script (`new DataTransfer()`): no hay arrastrar y soltar ni portapapeles
-  que los llenen, y `setDragImage` no hace nada.
+- `DataTransfer` para los objetos que crea un script (`new DataTransfer()`) y los de los eventos del portapapeles: no hay
+  arrastrar y soltar, y `setDragImage` no hace nada.
 - XHR síncrono en la ventana (lanza `InvalidAccessError`: bloquearía la página). En los workers sí: bloquea solo su hilo,
   como mucho 60 s o su `timeout`, sin `loadstart` ni `progress`; un fallo de red lanza `NetworkError`.
 - La CSP no restringe `eval`. `innerText` es una aproximación sin layout.

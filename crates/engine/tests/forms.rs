@@ -29,7 +29,8 @@ fn typing_editing_and_undo() {
     t.page.edit(&mut t.host, EditCommand::SelectAll, 3, None);
     t.page.edit(&mut t.host, EditCommand::Cut, 4, None);
     assert_eq!((t.value("i").as_str(), t.host.clipboard.last().map(String::as_str)), ("", Some("HOla ")));
-    t.page.edit(&mut t.host, EditCommand::Paste, 5, Some("pega\ndo"));
+    let pasted = Clipboard { text: Some("pega\ndo".into()), ..Clipboard::default() };
+    t.page.edit(&mut t.host, EditCommand::Paste, 5, Some(&pasted));
     assert_eq!(t.value("i"), "pega do");
     // Al salir del campo, el anfitrion deja de ofrecer el IME.
     t.click(700, 500);

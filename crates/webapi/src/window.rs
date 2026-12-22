@@ -4,7 +4,7 @@
 use crate::cx::{Cx, DocSlot};
 use crate::forms::ControlState;
 use crate::global::WindowOptions;
-use crate::host::Host;
+use crate::host::{ClipboardData, ClipboardOutcome, Host};
 use rsm_dom::{Document, NodeId};
 use rsm_html::Parser;
 use rsm_js::{Runtime, Value};
@@ -912,6 +912,18 @@ impl Window {
     /// scripts. Los cambios se avisan con [`Host::attribute_changed`] de nombre vacio.
     pub fn control_state(&self, node: NodeId) -> Option<ControlState> {
         crate::forms::control_state(&self.cx, node)
+    }
+    /// Contesta una peticion de `navigator.clipboard` (ver [`Host::clipboard_read`]).
+    pub fn clipboard_reply(&mut self, id: u32, outcome: ClipboardOutcome) {
+        self.run(move |cx, rt| {
+            let _ = crate::clipboard::reply(cx, rt, id, outcome);
+        });
+    }
+    /// Un `copy`, `cut` o `paste` del usuario en `target` (ver `clipboard::event`): si lo
+    /// cancelaron y, al copiar o cortar, lo que pusieron en `clipboardData`.
+    pub fn clipboard_event(&mut self, target: Option<NodeId>, kind: &str, data: &ClipboardData) -> (bool, ClipboardData) {
+        let (kind, data) = (kind.to_string(), data.clone());
+        self.run(move |cx, rt| crate::clipboard::event(cx, rt, target, &kind, &data).unwrap_or_default()).unwrap_or_default()
     }
     /// Elemento con el foco.
     pub fn focused(&self) -> Option<NodeId> {

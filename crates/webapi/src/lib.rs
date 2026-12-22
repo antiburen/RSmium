@@ -20,7 +20,7 @@
 //!
 //! Estas API faltan de verdad (`'x' in window` es falso): `WebSocket`,
 //! `EventSource`, `SharedWorker`, Cache API, service workers,
-//! `navigator.clipboard`, `FontFace`, geolocalizacion,
+//! `FontFace`, geolocalizacion,
 //! dispositivos, notificaciones, WebRTC, WebGL (`getContext('webgl')` devuelve null;
 //! el contexto 2D esta en el modulo `canvas`), Media Source Extensions, pistas de texto,
 //! Web Animations, `FileList`, fullscreen, popover, `moveBefore`,
@@ -64,7 +64,9 @@ use rsm_webapi_wasm::wasm;
 use rsm_webapi_webgl::webgl;
 
 pub use rsm_webapi_core::limits;
+mod clipboard;
 mod compat;
+mod editing;
 mod permissions;
 mod plugins;
 pub use rsm_webapi_host::netinfo;

@@ -567,6 +567,32 @@ pub struct ImageState {
 pub enum Permission {
     /// `Notification.requestPermission()`.
     Notifications,
+    /// `navigator.clipboard.read()` y `readText()` (solo se consulta: se pide al leer).
+    ClipboardRead,
+}
+
+/// Contenido del portapapeles tal como lo ven los scripts.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ClipboardData {
+    pub text: Option<String>,
+    pub html: Option<String>,
+    /// Imagen como archivo PNG.
+    pub png: Option<Vec<u8>>,
+}
+
+/// Como acaba una peticion de `navigator.clipboard`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ClipboardOutcome {
+    /// Escrito, o leido lo que va dentro.
+    Ok(ClipboardData),
+    /// El usuario no lo permite.
+    Blocked,
+    /// No se admite (politica de permisos, contexto, falta de una pulsacion).
+    NotAllowed,
+    /// El documento no tiene el foco.
+    NotFocused,
+    /// El portapapeles del sistema fallo.
+    Failed,
 }
 
 /// Animacion de `Element.animate()`, tal como la describe el script en este instante.
@@ -966,6 +992,26 @@ pub trait Host {
     }
     fn cookie_set(&mut self, cookie: &str) {
         let _ = cookie;
+    }
+
+    // ---- portapapeles ----
+    /// La politica de permisos concede `clipboard-write` (`write`) o `clipboard-read` al documento.
+    fn clipboard_allowed(&mut self, write: bool) -> bool {
+        let _ = write;
+        true
+    }
+    /// Escribe en el portapapeles. Con `request` distinto de 0 (`navigator.clipboard`) la respuesta
+    /// llega con `Window::clipboard_reply`; con 0 (`execCommand`, evento `copy`) no hay respuesta.
+    /// `false`: la imagen no es un PNG valido o el contenido no cabe.
+    fn clipboard_write(&mut self, request: u32, data: ClipboardData) -> bool {
+        let _ = (request, data);
+        false
+    }
+    /// Lee el portapapeles (con la imagen solo si `image`): la respuesta, con el permiso del
+    /// usuario, llega con `Window::clipboard_reply(request, ..)`. `false`: no hay quien conteste.
+    fn clipboard_read(&mut self, request: u32, image: bool) -> bool {
+        let _ = (request, image);
+        false
     }
 
     // ---- pagina ----

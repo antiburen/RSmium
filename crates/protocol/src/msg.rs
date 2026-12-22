@@ -50,8 +50,13 @@ wire_enum! {
         StopFind = 16 { page: PageId, action: StopFindAction },
         Zoom = 17 { page: PageId, factor: f32 },
         Stop = 18 { page: PageId },
-        /// `text`: contenido del portapapeles para `Paste`.
-        Edit = 19 { page: PageId, command: EditCommand, command_id: u32, text: Option<String> },
+        /// `data`: contenido del portapapeles para `Paste` (vacio en las demas ordenes).
+        Edit = 19 { page: PageId, command: EditCommand, command_id: u32, data: ClipboardData },
+        /// Trozo de los pixeles de la imagen que acompana al siguiente `Edit` o `ClipboardReply`.
+        ClipboardPixels = 420 { page: PageId, data: Bytes },
+        /// Respuesta a `ClipboardRead`, o a un `ClipboardWrite` con `request`. `doc` y `request` son
+        /// los de la peticion; `data`, lo leido.
+        ClipboardReply = 421 { page: PageId, doc: DocumentId, request: u32, status: ClipboardStatus, data: ClipboardData },
         /// Respuesta a `FontRequest`: `(handle, longitud)` de una seccion compartida de solo
         /// lectura con el archivo, valida en el renderer; `None` si no existe.
         FontData = 20 { file: u32, shared: Option<(u64, u64)> },
@@ -82,6 +87,8 @@ wire_enum! {
             navigation: ResourceTiming,
             /// Lo que el usuario ya decidio sobre las notificaciones del origen del documento.
             notifications: Option<bool>,
+            /// Lo ya decidido sobre leer el portapapeles en el sitio de la pestana.
+            clipboard_read: Option<bool>,
             /// `crossOriginIsolated` del documento (lo decide el navegador).
             cross_origin_isolated: bool,
             /// Funciones que la politica de permisos le concede (`frame_features`).
@@ -225,8 +232,16 @@ wire_enum! {
         },
         CancelFetch = 19 { page: PageId, request: RequestId },
         FontRequest = 20 { file: u32 },
-        /// Solo se acepta como respuesta a un `Edit` de copiar o cortar con el mismo `command_id`.
-        ClipboardWrite = 21 { page: PageId, command_id: u32, text: String },
+        /// Escribir en el portapapeles. Con `command_id` distinto de 0, la respuesta a un `Edit` de
+        /// copiar o cortar (solo se acepta la de ese). Sin el, lo pide un script y hace falta una
+        /// pulsacion reciente del usuario: con `request` distinto de 0 es `navigator.clipboard` (se
+        /// contesta con `ClipboardReply`); con 0, `execCommand` o un evento `copy`.
+        ClipboardWrite = 21 { page: PageId, doc: DocumentId, command_id: u32, request: u32, data: ClipboardData },
+        /// Trozo de los pixeles de la imagen del siguiente `ClipboardWrite`.
+        ClipboardPixels = 420 { page: PageId, data: Bytes },
+        /// `navigator.clipboard.read` (`image`) y `readText`. El navegador decide, pregunta al usuario
+        /// si hace falta y contesta con `ClipboardReply`.
+        ClipboardRead = 421 { page: PageId, doc: DocumentId, request: u32, image: bool },
         SameDocumentNavigation = 22 { page: PageId, doc: DocumentId, url: String, replace: bool },
         TextInputState = 23 { page: PageId, editable: bool, caret: Rect },
         /// `history.go(delta)`.
@@ -467,7 +482,9 @@ impl ToRenderer {
             Find { text, .. } => max_len(text, limits::MAX_FIND_TEXT, "busqueda"),
             TestEval { code, .. } => max_len(code, limits::MAX_TEST_CODE, "codigo de prueba"),
             Zoom { factor, .. } => check_zoom(*factor),
-            Edit { text, .. } => text.as_ref().map_or(Ok(()), |t| max_len(t, limits::MAX_CLIPBOARD_TEXT, "pegar")),
+            Edit { data, .. } => check(data.is_valid(), "pegar"),
+            ClipboardPixels { data, .. } => check(data.0.len() <= limits::MAX_CLIPBOARD_CHUNK, "portapapeles"),
+            ClipboardReply { data, .. } => check(data.is_valid(), "portapapeles"),
             DialogReply { text, .. } => text.as_ref().map_or(Ok(()), |t| max_len(t, limits::MAX_DIALOG_TEXT, "respuesta")),
             CookieReply { cookies, .. } => max_len(cookies, limits::MAX_COOKIE_STRING, "cookies"),
             RestoreSameDocument { url, .. } => check_url(url),
@@ -683,7 +700,8 @@ impl ToBrowser {
                     "lienzos WebGL",
                 )
             }
-            ClipboardWrite { text, .. } => max_len(text, limits::MAX_CLIPBOARD_TEXT, "portapapeles"),
+            ClipboardWrite { data, .. } => check(data.is_valid(), "portapapeles"),
+            ClipboardPixels { data, .. } => check(data.0.len() <= limits::MAX_CLIPBOARD_CHUNK, "portapapeles"),
             SameDocumentNavigation { url, .. } => check_url(url),
             HistoryGo { delta, .. } => check(delta.abs() <= 1000, "historial"),
             TextInputState { caret, .. } => check(caret.is_sane(), "cursor de texto"),

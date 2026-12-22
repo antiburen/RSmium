@@ -19,6 +19,8 @@
 //! `silenciar <pestana>`, `medios <archivo>` (reloj, nivel de audio y procesos de medios),
 //! `consola <archivo>` (mensajes de consola de la pagina activa), `js <expresion>` (la evalua en el
 //! documento activo y escribe en su consola `[js] resultado` o la excepcion),
+//! `portapapeles <texto>` y `portapapeles_ver <archivo>` (el portapapeles en memoria que usan las
+//! paginas en este modo; nunca el del sistema),
 //! `memoria <archivo>`, `informe <archivo>`, `titulo <archivo>`, `gpu <archivo>` (estado del proceso de GPU y como
 //! presenta cada ventana), `gpu_matar` (lo termina como si fallara), `descartar <pestana>`, `cerrar_ventana`, `salir`.
 //! Gestor de contrasenas: `autorrelleno <fila>` y `contrasenas <orden>` (ver [`passwords`]); el
@@ -891,6 +893,17 @@ impl Runner {
                     return false;
                 }
                 "anotar_salidas" => self.leave_log = Some(self.path(rest)),
+                "portapapeles" => {
+                    let c = rsm_sys::window::clipboard::Contents { text: Some(rest.to_string()), ..Default::default() };
+                    app.s.page_clipboard.write(c);
+                }
+                "portapapeles_ver" => {
+                    let c = app.s.page_clipboard.read(true).unwrap_or_default();
+                    let image = c.image.map(|i| format!("{}x{}", i.width, i.height));
+                    let path = self.path(rest);
+                    let line = format!("{:?} {:?} {:?}", c.text, c.html, image);
+                    let _ = std::fs::OpenOptions::new().create(true).append(true).open(path).and_then(|mut f| writeln!(f, "{line}"));
+                }
                 "salidas" => {
                     let path = self.path(rest);
                     let _ = std::fs::OpenOptions::new().create(true).append(true).open(path).and_then(|mut f| writeln!(f, "{}", self.leave.1));

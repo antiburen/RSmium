@@ -21,6 +21,7 @@
 //! avisa para el documento, no para cajas con desplazamiento propio; el aviso de validacion nativo no se muestra cuando el
 //! envio lo inicia un clic (si el evento `invalid`).
 
+use crate::clipboard::ClipboardOp;
 use crate::hooks::DomEvent;
 use crate::host::*;
 use crate::limits::*;
@@ -116,7 +117,7 @@ impl Doc {
         }
         let (mods, left) = (self.input.mods, self.input.left);
         // Lo que el usuario escribio o eligio tiene que estar en la ventana antes del aviso.
-        if matches!(event, DomEvent::Simple("input"))
+        if matches!(event, DomEvent::Simple("input") | DomEvent::Input(_))
             && let Some(v) = self.user_value(target)
         {
             self.js(move |w| w.set_control_value(target, &v));
@@ -413,6 +414,12 @@ impl Doc {
         for (id, on) in q.fullscreen {
             host.fullscreen(id, on);
         }
+        for op in q.clipboard {
+            match op {
+                ClipboardOp::Write(request, data) => host.clipboard_write(0, request, data),
+                ClipboardOp::Read(request, image) => host.clipboard_read(request, image),
+            }
+        }
         if q.focus.is_some() {
             self.view.popup = None;
             self.show_caret();
@@ -682,6 +689,7 @@ impl Queue {
     pub(crate) fn is_idle(&self) -> bool {
         self.console.is_empty()
             && self.fullscreen.is_empty()
+            && self.clipboard.is_empty()
             && self.frame_exits.is_empty()
             && self.console_dropped == 0
             && self.canvases.is_empty()

@@ -195,6 +195,39 @@ wire_unit_enum! {
     pub enum EditCommand { Undo = 0, Redo = 1, Cut = 2, Copy = 3, Paste = 4, Delete = 5, SelectAll = 6, Unselect = 7 }
 }
 
+wire_struct! {
+    /// Contenido del portapapeles en un mensaje. Si lleva imagen (`width > 0`), sus pixeles (BGRA sin
+    /// premultiplicar, `width * height * 4` bytes) llegan antes en trozos `ClipboardPixels`.
+    #[derive(Default)]
+    pub struct ClipboardData {
+        pub text: Option<String>,
+        pub html: Option<String>,
+        pub width: u32,
+        pub height: u32,
+    }
+}
+
+impl ClipboardData {
+    /// Bytes de pixeles que le corresponden; `None` si el tamano de la imagen no es admisible.
+    pub fn pixel_bytes(&self) -> Option<usize> {
+        if (self.width == 0) != (self.height == 0) || self.width.max(self.height) > crate::limits::MAX_CLIPBOARD_SIDE {
+            return None;
+        }
+        (self.width as usize).checked_mul(self.height as usize)?.checked_mul(4).filter(|n| *n <= crate::limits::MAX_CLIPBOARD_PIXELS)
+    }
+
+    /// Cumple los limites del protocolo.
+    pub fn is_valid(&self) -> bool {
+        let len = self.text.as_ref().map_or(0, String::len) + self.html.as_ref().map_or(0, String::len);
+        len <= crate::limits::MAX_CLIPBOARD_TEXT && self.pixel_bytes().is_some()
+    }
+}
+
+wire_unit_enum! {
+    /// Como acaba una peticion del portapapeles de la pagina. `Blocked`: el usuario no lo permite.
+    pub enum ClipboardStatus { Ok = 0, Blocked = 1, NotAllowed = 2, NotFocused = 3, Failed = 4 }
+}
+
 wire_unit_enum! {
     pub enum MediaKind { None = 0, Image = 1, Video = 2, Audio = 3, Canvas = 4 }
 }
@@ -299,7 +332,9 @@ impl WindowRef {
 pub mod frame_features {
     pub const FULLSCREEN: u32 = 1;
     pub const PICTURE_IN_PICTURE: u32 = 1 << 1;
-    pub const ALL: u32 = 3;
+    pub const CLIPBOARD_READ: u32 = 1 << 2;
+    pub const CLIPBOARD_WRITE: u32 = 1 << 3;
+    pub const ALL: u32 = 15;
 }
 
 /// Bits del atributo `sandbox` de un marco. Sin [`sandbox::ON`] el marco no esta aislado y

@@ -7,6 +7,7 @@
 //! malformado o imposible expulsa al renderer.
 
 mod autofill;
+mod clipboard;
 mod coord;
 mod dialogs;
 pub use crate::embed;
@@ -28,8 +29,8 @@ use crate::storage::LocalStorage;
 pub(crate) use broker::DocContext;
 use rsm_net::Client;
 use rsm_protocol::{
-    ContextMenuInfo, Cursor, DialogKind, Disposition, DocumentId, EditCommand, InputEvent, LoadState, NetErrorCode, PROTOCOL_VERSION, PageId, PermissionKind,
-    Rect, RequestId, StopFindAction, SurfaceLayout, ToBrowser, ToRenderer, limits,
+    ContextMenuInfo, Cursor, DialogKind, Disposition, DocumentId, InputEvent, LoadState, NetErrorCode, PROTOCOL_VERSION, PageId, PermissionKind, Rect,
+    RequestId, StopFindAction, SurfaceLayout, ToBrowser, ToRenderer, limits,
 };
 use rsm_sys::ipc::{AsyncChannel, IpcError, Limits, SharedAccess, SharedMemory};
 use rsm_sys::sandbox::{self, SandboxConfig, SandboxedProcess};
@@ -305,9 +306,13 @@ pub enum PageEvent {
         request: RequestId,
         origin: Origin,
     },
+    /// El documento de la pestana `page` (o uno de sus marcos) escribe en el portapapeles:
+    /// Copiar, Cortar o un script. Con `reply` se contesta con
+    /// [`Processes::clipboard_write_reply`].
     Clipboard {
         page: PageId,
-        text: String,
+        data: rsm_sys::window::clipboard::Contents,
+        reply: Option<(PageId, DocumentId, u32)>,
     },
     SameDocument {
         page: PageId,
@@ -518,6 +523,7 @@ pub(crate) struct PageState {
     pub(crate) activated: Option<DocumentId>,
     pub(crate) before_unload: Option<DocumentId>,
     pub(crate) pending_edit: Option<(u32, Instant)>,
+    pub(crate) clip: clipboard::PageClipboard,
     /// Dialogo por cuya respuesta espera su script (ver `dialogs`).
     pub(crate) dialog: Option<u32>,
     /// Documento que obtuvo acceso a sus cookies sin particionar (Storage Access API).
@@ -526,6 +532,8 @@ pub(crate) struct PageState {
     pub(crate) saa_prompt: Option<(RequestId, DocumentId)>,
     /// Lo decidido sobre las notificaciones del origen del documento que esta por cargarse.
     notification_permission: Option<bool>,
+    /// Y sobre leer el portapapeles.
+    clipboard_permission: Option<bool>,
     console: VecDeque<String>,
     /// Lugar de la pagina en el arbol de marcos de su pestana.
     pub(crate) tree: frames::Node,
@@ -837,10 +845,12 @@ impl Processes {
                 activated: None,
                 before_unload: None,
                 pending_edit: None,
+                clip: Default::default(),
                 dialog: None,
                 storage_access: None,
                 saa_prompt: None,
                 notification_permission: None,
+                clipboard_permission: None,
                 console: VecDeque::new(),
                 tree: frames::Node::default(),
                 retired: None,
@@ -1093,6 +1103,14 @@ impl Processes {
         }
     }
 
+    /// Como [`Processes::set_notification_permission`], con la decision sobre leer el
+    /// portapapeles (`permissions.query({name: 'clipboard-read'})`).
+    pub fn set_clipboard_permission(&mut self, page: PageId, decided: Option<bool>) {
+        if let Some(p) = self.pages.get_mut(&page) {
+            p.clipboard_permission = decided;
+        }
+    }
+
     /// Empieza un documento: fija lo que el navegador sabe de el y cancela lo anterior.
     pub fn load_document(&mut self, page: PageId, head: &rsm_net::ResponseHead, referrer: String, history_length: u32) -> Option<DocumentId> {
         let pdf = broker::is_pdf_mime(head.headers.get("content-type").unwrap_or(""));
@@ -1119,6 +1137,7 @@ impl Processes {
         p.doc = doc;
         p.pending_edit = None;
         let decided = p.notification_permission.take();
+        let paste_decided = p.clipboard_permission.take();
         let url = head.url.clone();
         let origin = if pdf { Origin::new_opaque() } else { url.origin() };
         let secure = url.origin().is_potentially_trustworthy();
@@ -1139,7 +1158,8 @@ impl Processes {
             local.clear();
             visited.clear();
         }
-        if !pdf && let ToRenderer::ScriptContext { notifications, .. } = &mut context {
+        if !pdf && let ToRenderer::ScriptContext { notifications, clipboard_read, .. } = &mut context {
+            *clipboard_read = paste_decided;
             *notifications = decided;
         }
         if !pdf && let ToRenderer::ScriptContext { time_origin_ms, navigation, .. } = &mut context {
@@ -1282,20 +1302,6 @@ impl Processes {
         if code.len() <= rsm_protocol::limits::MAX_TEST_CODE {
             self.send_page(page, ToRenderer::TestEval { page, code: code.to_string() });
         }
-    }
-
-    /// Ejecuta una orden de edicion; `text` es el portapapeles al pegar.
-    pub fn edit(&mut self, page: PageId, command: EditCommand, text: Option<String>) {
-        // Las ordenes de edicion van al marco que tiene el teclado.
-        let page = self.focus_page(page);
-        let id = self.next_edit;
-        self.next_edit += 1;
-        if let Some(p) = self.pages.get_mut(&page) {
-            p.pending_edit = matches!(command, EditCommand::Copy | EditCommand::Cut).then(|| (id, Instant::now()));
-            p.last_input = Some(Instant::now());
-        }
-        let text = text.map(|t| t.chars().take(limits::MAX_CLIPBOARD_TEXT / 4).collect());
-        self.send_page(page, ToRenderer::Edit { page, command, command_id: id, text });
     }
 
     pub fn permission_reply(&mut self, page: PageId, request: RequestId, granted: bool) {
@@ -1730,7 +1736,7 @@ impl Processes {
             | B::CursorChanged { page, .. }
             | B::FindResult { page, .. }
             | B::CancelFetch { page, .. }
-            | B::ClipboardWrite { page, .. }
+            | B::ClipboardPixels { page, .. }
             | B::MediaCommand { page, .. }
             | B::MediaClose { page, .. }
             | B::MediaMse { page, .. }
@@ -1747,6 +1753,8 @@ impl Processes {
             | B::Storage { page, doc, .. }
             | B::Console { page, doc, .. }
             | B::PermissionRequest { page, doc, .. }
+            | B::ClipboardWrite { page, doc, .. }
+            | B::ClipboardRead { page, doc, .. }
             | B::Fetch { page, doc, .. }
             | B::MediaOpen { page, doc, .. }
             | B::MediaOpenMse { page, doc, .. }
@@ -1829,7 +1837,9 @@ impl Processes {
             p.retired = None;
         }
         let Some(p) = self.pages.get(&page) else { return };
-        if self.leave.waiting(page) && matches!(m, B::PermissionRequest { .. } | B::Navigate { .. } | B::HistoryGo { .. } | B::Reload { .. }) {
+        if self.leave.waiting(page)
+            && matches!(m, B::PermissionRequest { .. } | B::ClipboardRead { .. } | B::Navigate { .. } | B::HistoryGo { .. } | B::Reload { .. })
+        {
             return;
         }
         // Congelada, el motor no abre medios ni los pone a sonar (sonarian sin indicador ni
@@ -2064,6 +2074,10 @@ impl Processes {
             B::PermissionRequest { request, kind: PermissionKind::StorageAccess, .. } => {
                 let _ = self.send(host_id, ToRenderer::PermissionReply { page, request, granted: Some(true) });
             }
+            // Leer el portapapeles solo se pide con `ClipboardRead`, que comprueba sus condiciones.
+            B::PermissionRequest { request, kind: PermissionKind::ClipboardRead, .. } => {
+                let _ = self.send(host_id, ToRenderer::PermissionReply { page, request, granted: Some(false) });
+            }
             B::PermissionRequest { request, kind, .. } => {
                 let Some(c) = &p.ctx else { return };
                 out.push(PageEvent::Permission { page, request, kind, origin: c.origin.clone() });
@@ -2228,11 +2242,9 @@ impl Processes {
                     f.cancel.cancel();
                 }
             }
-            B::ClipboardWrite { command_id, text, .. } => {
-                if p.pending_edit.take().is_some_and(|(id, t)| id == command_id && t.elapsed() < USER_ACTIVATION) {
-                    out.push(PageEvent::Clipboard { page: top, text });
-                }
-            }
+            B::ClipboardWrite { command_id, request, data, .. } => self.on_clipboard_write(page, command_id, request, data, out),
+            B::ClipboardPixels { data, .. } => self.on_clipboard_pixels(page, &data.0),
+            B::ClipboardRead { request, image, .. } => self.on_clipboard_read(page, request, image, out),
             B::SameDocumentNavigation { url, replace, .. } => {
                 let Some(ctx) = p.ctx.as_mut() else { return };
                 let Ok(url) = Url::parse(&url) else { return };

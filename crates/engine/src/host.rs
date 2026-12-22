@@ -194,6 +194,7 @@ pub struct NavigationRequest {
     pub form: bool,
 }
 
+pub use crate::clipboard::{Clipboard, ClipboardImage, ClipboardOutcome};
 pub use rsm_webapi::{FrameSel, NamedBase, PageBudget, Permission, WindowRef, WsNotice, validate_message};
 
 /// Lo que un documento pide cargar en uno de sus marcos.
@@ -451,7 +452,12 @@ pub trait Host {
     fn load_state(&mut self, state: LoadState, progress: f32);
     fn find_result(&mut self, find_id: u32, matches: u32, active: u32);
     fn warn(&mut self, message: &str, source: &str);
-    fn clipboard_write(&mut self, command_id: u32, text: &str);
+    /// Escribe en el portapapeles: la respuesta a Copiar o Cortar (`command_id`) o lo que pide
+    /// un script (`command_id` 0). Con `request` distinto de 0 se contesta con
+    /// [`crate::Page::clipboard_reply`].
+    fn clipboard_write(&mut self, command_id: u32, request: u32, data: Clipboard);
+    /// Un script quiere leer el portapapeles (con la imagen si `image`).
+    fn clipboard_read(&mut self, request: u32, image: bool);
     fn same_document_navigation(&mut self, url: &str, replace: bool);
     /// El foco esta en un campo editable, con el cursor en `caret`.
     fn text_input_state(&mut self, editable: bool, caret: IRect);
@@ -671,6 +677,11 @@ pub trait ScriptServices {
     fn request_storage_access(&mut self, id: u32) -> Option<bool> {
         let _ = id;
         Some(self.storage_access())
+    }
+    /// La politica de permisos deja al documento usar `navigator.clipboard` (escribir o leer).
+    fn clipboard_allowed(&mut self, write: bool) -> bool {
+        let _ = write;
+        true
     }
     /// El documento puede pedir la pantalla completa: en un marco, si todos los que lo
     /// contienen se la delegan.
