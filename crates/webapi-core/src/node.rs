@@ -19,7 +19,7 @@ pub fn this_node(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Res<NodeId> {
     }
 }
 /// Argumento que debe ser un `Node`.
-pub(crate) fn arg_node(cx: &Cx, rt: &mut Runtime, call: &CallInfo, i: usize, what: &str) -> Res<NodeId> {
+pub fn arg_node(cx: &Cx, rt: &mut Runtime, call: &CallInfo, i: usize, what: &str) -> Res<NodeId> {
     match cx.node_of(rt, call.arg(i)) {
         Some(n) if cx.doc().get(n).is_some() => Ok(n),
         _ => Err(cx.type_error(rt, &format!("Failed to execute '{what}' on 'Node': parameter {} is not of type 'Node'.", i + 1))),

@@ -32,7 +32,6 @@ pub mod collections;
 #[doc(hidden)]
 pub mod csp;
 #[doc(hidden)]
-#[doc(hidden)]
 pub mod custom;
 #[doc(hidden)]
 pub mod cx;
@@ -73,8 +72,6 @@ pub mod input;
 pub mod insertion;
 pub mod limits;
 #[doc(hidden)]
-pub mod markup;
-#[doc(hidden)]
 pub mod matrix;
 #[doc(hidden)]
 pub mod message;
@@ -104,10 +101,7 @@ pub mod shadow;
 #[doc(hidden)]
 pub mod state;
 #[doc(hidden)]
-#[doc(hidden)]
 pub mod transplant;
-#[doc(hidden)]
-pub mod traversal;
 #[doc(hidden)]
 pub mod websocket;
 #[doc(hidden)]

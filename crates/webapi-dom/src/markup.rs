@@ -1,25 +1,25 @@
 //! Serializacion HTML y XML, analizador XML propio, `DOMParser` y
 //! `XMLSerializer`.
 
-use crate::bind::*;
-use crate::cx::{Cx, Res};
-use crate::domcore;
-use crate::element::{HTML_NS, MATHML_NS, SVG_NS};
-use crate::exc::dom_err;
-use crate::obj::{DocInfo, ObjData};
 use rsm_dom::{Atom, Attribute, Document, Element, Namespace, NodeData, NodeId};
 use rsm_js::{Runtime, Value};
+use rsm_webapi_core::bind::*;
+use rsm_webapi_core::cx::{Cx, Res};
+use rsm_webapi_core::domcore;
+use rsm_webapi_core::element::{HTML_NS, MATHML_NS, SVG_NS};
+use rsm_webapi_core::exc::dom_err;
+use rsm_webapi_core::obj::{DocInfo, ObjData};
 use std::rc::Rc;
 
 /// Profundidad maxima del analizador XML.
 pub const MAX_XML_DEPTH: usize = 512;
 
 fn is_html_doc(cx: &Cx, n: NodeId) -> bool {
-    crate::document::is_html_document(cx, &cx.doc(), n)
+    rsm_webapi_core::document::is_html_document(cx, &cx.doc(), n)
 }
 
 /// `innerHTML` (getter).
-pub(crate) fn serialize_children(cx: &Cx, n: NodeId) -> String {
+pub fn serialize_children(cx: &Cx, n: NodeId) -> String {
     if is_html_doc(cx, n) {
         return rsm_html::serialize(&cx.doc(), n);
     }
@@ -32,7 +32,7 @@ pub(crate) fn serialize_children(cx: &Cx, n: NodeId) -> String {
     out
 }
 /// `outerHTML` (getter).
-pub(crate) fn serialize_outer(cx: &Cx, n: NodeId) -> String {
+pub fn serialize_outer(cx: &Cx, n: NodeId) -> String {
     if is_html_doc(cx, n) {
         return rsm_html::serialize_outer(&cx.doc(), n);
     }
@@ -61,7 +61,7 @@ const VOID: &[&str] =
     &["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr", "basefont", "bgsound", "frame", "keygen", "param"];
 
 /// Serializacion XML iterativa con declaraciones de espacio de nombres por defecto.
-pub(crate) fn xml_serialize(cx: &Cx, d: &Document, top: NodeId, out: &mut String) {
+fn xml_serialize(cx: &Cx, d: &Document, top: NodeId, out: &mut String) {
     enum Step {
         Open(NodeId, Option<String>),
         Close(String),
@@ -72,8 +72,8 @@ pub(crate) fn xml_serialize(cx: &Cx, d: &Document, top: NodeId, out: &mut String
             Step::Close(s) => out.push_str(&s),
             Step::Open(n, inherited) => match d.get(n).map(|x| &x.data) {
                 Some(NodeData::Element(e)) => {
-                    let ns = crate::element::namespace_uri(cx, d, n);
-                    let prefix = crate::element::prefix_of(cx, d, n);
+                    let ns = rsm_webapi_core::element::namespace_uri(cx, d, n);
+                    let prefix = rsm_webapi_core::element::prefix_of(cx, d, n);
                     let q = match &prefix {
                         Some(p) => format!("{p}:{}", e.name),
                         None => e.name.as_str().to_string(),
@@ -413,9 +413,9 @@ fn apply_extras(cx: &Cx, extras: Vec<(NodeId, Option<Rc<str>>, Option<Rc<str>>)>
 }
 
 /// Fragmento XML para `innerHTML` en documentos XML.
-pub(crate) fn parse_xml_fragment(cx: &Cx, rt: &mut Runtime, context: NodeId, markup: &str) -> Res<NodeId> {
+pub fn parse_xml_fragment(cx: &Cx, rt: &mut Runtime, context: NodeId, markup: &str) -> Res<NodeId> {
     let mut scope = Vec::new();
-    if let Some(ns) = crate::element::namespace_uri(cx, &cx.doc(), context) {
+    if let Some(ns) = rsm_webapi_core::element::namespace_uri(cx, &cx.doc(), context) {
         scope.push((String::new(), ns));
     }
     let frag = cx.doc_mut().create(NodeData::DocumentFragment);
@@ -470,7 +470,7 @@ fn import_document(cx: &Cx, src: &Document, info: DocInfo) -> NodeId {
 }
 
 fn parse_from_string(cx: &Cx, rt: &mut Runtime, text: &str, ty: &str) -> Res<NodeId> {
-    if text.len() > crate::limits::MAX_MARKUP_BYTES {
+    if text.len() > rsm_webapi_core::limits::MAX_MARKUP_BYTES {
         return Err(dom_err(cx, rt, "QuotaExceededError", "Markup too large."));
     }
     domcore::check_capacity(cx, rt, text.len() / 2 + 8)?;
@@ -481,11 +481,11 @@ fn parse_from_string(cx: &Cx, rt: &mut Runtime, text: &str, ty: &str) -> Res<Nod
             let quirks = src.quirks_mode == rsm_dom::QuirksMode::Quirks;
             let doc = import_document(cx, &src, DocInfo { html: true, content_type: "text/html".into(), url: url.into(), quirks });
             // Los scripts de un documento de DOMParser nunca se ejecutan.
-            crate::element::mark_scripts_started(cx, doc);
+            rsm_webapi_core::element::mark_scripts_started(cx, doc);
             Ok(doc)
         }
         "text/xml" | "application/xml" | "application/xhtml+xml" | "image/svg+xml" => {
-            let doc = crate::document::new_document(cx, rt, DocInfo { html: false, content_type: ty.into(), url: url.into(), quirks: false })?;
+            let doc = rsm_webapi_core::document::new_document(cx, rt, DocInfo { html: false, content_type: ty.into(), url: url.into(), quirks: false })?;
             let r = {
                 let mut d = cx.doc_mut();
                 parse_xml_into(cx, &mut d, doc, text, Vec::new(), true)
@@ -514,7 +514,7 @@ fn parse_from_string(cx: &Cx, rt: &mut Runtime, text: &str, ty: &str) -> Res<Nod
     }
 }
 
-pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
+pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
     Cls::new(cx, "DOMParser")
         .ctor(|cx, rt, call| {
             let c = cx.c().get("DOMParser");
@@ -534,13 +534,13 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             cx.new_obj_for(rt, call, c, ObjData::Plain)
         })
         .method("serializeToString", 1, |cx, rt, call| {
-            if let Some(a) = crate::attrs::attr_of(cx, rt, call.arg(0)) {
-                let v = crate::attrs::attr_value(cx, a);
+            if let Some(a) = rsm_webapi_core::attrs::attr_of(cx, rt, call.arg(0)) {
+                let v = rsm_webapi_core::attrs::attr_value(cx, a);
                 let mut out = String::new();
                 esc(&v, false, &mut out);
                 return sv(rt, &out);
             }
-            let n = crate::node::arg_node(cx, rt, call, 0, "serializeToString")?;
+            let n = rsm_webapi_core::node::arg_node(cx, rt, call, 0, "serializeToString")?;
             let d = cx.doc();
             let mut out = String::new();
             // En documentos HTML los elementos HTML heredan el espacio XHTML.
