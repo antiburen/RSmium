@@ -1994,3 +1994,19 @@ fn inner_text_follows_the_rendering() {
     assert_eq!(t.js("none.innerText + '|' + none.lastChild.innerText"), "x y|y");
     assert_eq!(t.js("let d = document.createElement('div'); d.innerHTML = 'a <p>b</p>'; d.innerText"), "a b");
 }
+
+/// La raiz implicita de `IntersectionObserver` es el viewport sin sus barras, como
+/// `clientWidth`, tambien para los porcentajes de `rootMargin`; en un marco sin barras, entero.
+#[test]
+fn the_implicit_intersection_root_is_the_viewport_without_its_scrollbars() {
+    for (no_scrollbars, height) in [(false, 3000), (false, 10), (true, 3000)] {
+        let mut t = Test::scripted();
+        t.page.set_frame(FrameOptions { depth: 1, origin: "https://padre.test".into(), no_scrollbars, ..Default::default() });
+        t.load(&format!("<!DOCTYPE html><body style='margin:0'><div id=a style='height:{height}px'></div>"));
+        t.js("var seen = []; for (const m of ['0px', '10px 10px 10px 10%']) new IntersectionObserver(e => seen.push(e[0].rootBounds), { rootMargin: m }).observe(document.getElementById('a')); 0");
+        run_on_demand(&mut t, 20);
+        let got = t.js("const w = document.documentElement.clientWidth, h = document.documentElement.clientHeight; JSON.stringify([seen[0].width - w, seen[0].height - h, seen[1].width - (w + w / 10 + 10), seen[1].height - (h + 20), innerWidth - w])");
+        let bar = if height > 1000 && !no_scrollbars { 15 } else { 0 };
+        assert_eq!(got, format!("[0,0,0,0,{bar}]"), "scrolling=no {no_scrollbars}, alto {height}");
+    }
+}

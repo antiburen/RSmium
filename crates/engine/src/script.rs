@@ -650,12 +650,13 @@ impl w::Host for Bridge {
         })
     }
     fn intersection(&mut self, doc: &Document, target: NodeId, root: Option<NodeId>, margin: [f64; 4]) -> Option<w::Intersection> {
+        // La raiz implicita es el viewport sin sus barras: lo que mide `clientWidth` en la raiz.
+        let page = root.is_none().then(|| self.scroll_metrics(doc, None));
         self.fresh(doc, None, |v| {
             let b = v.layout.bounding_client_rect(target)?;
-            let (vw, vh) = v.env.css_size();
             let r = match root {
                 Some(r) => v.layout.bounding_client_rect(r)?,
-                None => rsm_layout::Rect::new(0.0, 0.0, vw, vh),
+                None => rsm_layout::Rect::new(0.0, 0.0, page?.client_width as f32, page?.client_height as f32),
             };
             let m = margin.map(|x| if x.is_finite() { x as f32 } else { 0.0 });
             let r = rsm_layout::Rect::new(r.x - m[3], r.y - m[0], (r.w + m[1] + m[3]).max(0.0), (r.h + m[0] + m[2]).max(0.0));
