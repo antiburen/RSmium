@@ -128,7 +128,8 @@ impl Painter<'_> {
     /// Sombras, fondo y bordes. `ends` indica si la caja tiene sus bordes izquierdo y derecho.
     pub(super) fn decorate(&mut self, st: &ComputedStyle, rect: LRect, node: Option<NodeId>, ends: (bool, bool), on_canvas: bool, letters: Option<Path>) {
         let r = self.snap(rect);
-        if r.w <= 0.0 && r.h <= 0.0 {
+        // Una caja sin tamano aun puede tener imagen de borde, con `outset`.
+        if r.w <= 0.0 && r.h <= 0.0 && st.surround.border_image_source == Image::None {
             return;
         }
         let mut radii = outer_radii(st, rect, self.s);
@@ -172,7 +173,8 @@ impl Painter<'_> {
                     | Display::TableColumn
                     | Display::TableColumnGroup
             );
-        if fused || w.iter().all(|w| *w <= 0.0) {
+        // La imagen de borde, si la hay y ha llegado, sustituye a los bordes.
+        if fused || self.border_image(st, rect) || w.iter().all(|w| *w <= 0.0) {
             return;
         }
         let q = &st.surround;
@@ -421,7 +423,7 @@ impl Painter<'_> {
 }
 
 /// Tamano de una copia de la imagen de fondo, en px CSS.
-fn tile_size(size: &BgSize, n: svg::SvgSize, area: LRect) -> (f32, f32) {
+pub(super) fn tile_size(size: &BgSize, n: svg::SvgSize, area: LRect) -> (f32, f32) {
     let ratio = n.ratio.or(match (n.width, n.height) {
         (Some(w), Some(h)) if h > 0.0 => Some(w / h),
         _ => None,

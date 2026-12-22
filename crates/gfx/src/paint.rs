@@ -257,9 +257,12 @@ fn fetch(data: &[u8], w: u32, h: u32, x: i32, y: i32) -> [u32; 4] {
 
 /// Fila de una imagen sin giro, con la misma interpolacion bilineal que el caso general.
 /// `at` es (u inicial, paso, v) en pixeles de la imagen sin reducir.
-fn upright_row(data: &[u8], (w, h): (u32, u32), at: (f32, f32, f32), f: f32, (sl, sr): (f32, f32), op: u32, out: &mut [u32]) {
+/// `within` son el primer y el ultimo pixel que se pueden leer en cada eje.
+#[allow(clippy::too_many_arguments)]
+fn upright_row(data: &[u8], (w, h): (u32, u32), within: ((i32, i32), (i32, i32)), at: (f32, f32, f32), f: f32, (sl, sr): (f32, f32), op: u32, out: &mut [u32]) {
     let ((mut u, du, v), wide) = (at, w as usize * 4);
-    let row = |y: i64| data.get(y.clamp(0, i64::from(h) - 1) as usize * wide..).and_then(|d| d.get(..wide));
+    let (across, down) = within;
+    let row = |y: i64| data.get(y.clamp(down.0.into(), down.1.into()).min(i64::from(h) - 1) as usize * wide..).and_then(|d| d.get(..wide));
     let fixed = |x: f32| (f64::from(x) * 65536.0).floor() as i64;
     let fv = fixed(v * f - 0.5);
     let (Some(top), Some(bottom)) = (row(fv >> 16), row((fv >> 16) + 1)) else { return out.fill(0) };
@@ -277,9 +280,8 @@ fn upright_row(data: &[u8], (w, h): (u32, u32), at: (f32, f32, f32), f: f32, (sl
             return;
         }
     }
-    let last = i64::from(w) - 1;
     let pixel = |r: &[u8], x: i64| {
-        let o = x.clamp(0, last) as usize * 4;
+        let o = x.clamp(across.0.into(), across.1.into()) as usize * 4;
         r.get(o..o + 4).map_or(0, |p| u32::from_le_bytes([p[0], p[1], p[2], p[3]]))
     };
     // Dos canales por palabra: cada producto cabe en 16 bits.
@@ -314,8 +316,10 @@ impl PImage {
         // Factor de reduccion (pixeles de imagen por pixel de dispositivo).
         let sx = (self.inv.a * self.inv.a + self.inv.b * self.inv.b).sqrt();
         let sy = (self.inv.c * self.inv.c + self.inv.d * self.inv.d).sqrt();
-        let scale = sx.max(sy);
         let (sl, st, sr, sb) = self.src;
+        // Los niveles reducidos mezclan pixeles vecinos: en un recorte, solo si se reducen los dos ejes.
+        let partial = sl > 0.0 || st > 0.0 || sr < img.width as f32 || sb < img.height as f32;
+        let scale = if partial { sx.min(sy) } else { sx.max(sy) };
         let (mut data, mut w, mut h, mut f) = (&img.data[..], img.width, img.height, 1.0f32);
         if self.quality == ImageQuality::High && scale > 1.5 {
             let level = (scale.log2().floor() as usize).max(1);
@@ -327,13 +331,21 @@ impl PImage {
                 f = w as f32 / img.width as f32;
             }
         }
+        // El filtrado no sale del recorte pedido: los pixeles de fuera no se mezclan.
+        let within = |a: f32, b: f32, len: u32| {
+            let last = (len as i32 - 1).max(0);
+            // Al pixel mas cercano: un recorte que se sale menos de medio no toma el vecino.
+            let first = ((a * f).round() as i32).clamp(0, last);
+            (first, ((b * f).round() as i32 - 1).clamp(first, last))
+        };
+        let (across, down) = (within(sl, sr, w), within(st, sb, h));
         let op = self.opacity;
         if dv == 0.0 && self.inv.c == 0.0 && self.quality != ImageQuality::Pixelated {
             // Sin giro: toda la fila sale de las mismas dos filas de la imagen.
             if v < st || v >= sb {
                 return out.fill(0);
             }
-            return upright_row(data, (w, h), (u, du, v), f, (sl, sr), op, out);
+            return upright_row(data, (w, h), (across, down), (u, du, v), f, (sl, sr), op, out);
         }
         for o in out.iter_mut() {
             if u < sl || v < st || u >= sr || v >= sb {
@@ -349,10 +361,12 @@ impl PImage {
                         let ax = ((fu - x0) * 256.0) as u32;
                         let ay = ((fv - y0) * 256.0) as u32;
                         let (x0, y0) = (x0 as i32, y0 as i32);
-                        let p00 = fetch(data, w, h, x0, y0);
-                        let p10 = fetch(data, w, h, x0 + 1, y0);
-                        let p01 = fetch(data, w, h, x0, y0 + 1);
-                        let p11 = fetch(data, w, h, x0 + 1, y0 + 1);
+                        let (xa, xb) = (x0.clamp(across.0, across.1), x0.saturating_add(1).clamp(across.0, across.1));
+                        let (ya, yb) = (y0.clamp(down.0, down.1), y0.saturating_add(1).clamp(down.0, down.1));
+                        let p00 = fetch(data, w, h, xa, ya);
+                        let p10 = fetch(data, w, h, xb, ya);
+                        let p01 = fetch(data, w, h, xa, yb);
+                        let p11 = fetch(data, w, h, xb, yb);
                         let mut c = [0u32; 4];
                         for k in 0..4 {
                             let top = p00[k] * (256 - ax) + p10[k] * ax;
@@ -400,6 +414,29 @@ impl PPaint {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Ampliar un trozo de una imagen no mezcla los pixeles de fuera del trozo.
+    #[test]
+    fn filtering_stays_inside_the_source_rect() {
+        // Verde en las dos columnas y filas del medio, rojo alrededor.
+        let data: Vec<u8> =
+            (0..16u32).flat_map(|i| if (1..3).contains(&(i % 4)) && (1..3).contains(&(i / 4)) { [0, 255, 0, 255] } else { [255, 0, 0, 255] }).collect();
+        let image = Image::new(4, 4, data).unwrap();
+        for c in [0.0f32, 1e-12] {
+            let part = PImage {
+                image: image.clone(),
+                inv: Transform { a: 0.125, b: 0.0, c, d: 0.125, e: 1.0, f: 1.0 },
+                quality: ImageQuality::Low,
+                src: (1.0, 1.0, 3.0, 3.0),
+                opacity: 255,
+            };
+            for y in 0..16 {
+                let mut out = [0u32; 16];
+                part.shade(0, y, &mut out);
+                assert!(out.iter().all(|p| *p == 0xFF00_FF00), "fila {y}: {out:x?}");
+            }
+        }
+    }
 
     /// La via rapida de las imagenes sin giro da lo mismo que la general.
     #[test]

@@ -419,6 +419,7 @@ meter, progress {
   height: 1em;
   vertical-align: -0.2em;
 }
+meter { width: 5em; }
 output { display: inline; }
 
 /* --- Elementos interactivos --- */

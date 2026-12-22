@@ -6,6 +6,7 @@
 //! No soportado: filtros SVG por URL, mascaras por
 //! luminancia, `background-blend-mode` y lineas `dashed`/`dotted` ajustadas a las esquinas.
 
+mod border_image;
 mod boxes;
 mod gradient;
 mod text;
@@ -578,7 +579,8 @@ impl<'a> Painter<'a> {
 
     /// Lo que ocupa una caja con sus sombras.
     fn reach(&self, st: &ComputedStyle, r: Rect) -> Rect {
-        let mut out = r;
+        let o = border_image::outsets(st).map(|v| v * self.s);
+        let mut out = r.union(&Rect::new(r.x - o[3], r.y - o[0], r.w + o[1] + o[3], r.h + o[0] + o[2]));
         for s in st.effects.box_shadow.iter().filter(|s| !s.inset) {
             let e = (s.blur * 1.5 + s.spread.max(0.0) + 1.0) * self.s;
             out = out.union(&r.translate(s.x * self.s, s.y * self.s).inflate(e, e));

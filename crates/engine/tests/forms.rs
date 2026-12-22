@@ -182,3 +182,33 @@ fn reset_and_details() {
     t.key(Key::Enter);
     assert!(t.page.node_rect(t.id("p")).is_none());
 }
+
+/// Como Chrome: en una cuadricula los campos ocupan su celda (no su tamano propio, que se
+/// saldria de ella); una imagen lo conserva.
+#[test]
+fn fields_fill_their_grid_area() {
+    let mut t = Test::new();
+    t.load(
+        "<!DOCTYPE html><style>body{margin:0}.g{display:grid;width:300px;grid-template-rows:100px}input{min-width:50px}</style>\
+         <div class=g><input id=a></div><div class=g><select id=b><option>x</option></select></div>\
+         <div class=g><textarea id=c></textarea></div><div class=g><input id=d type=number></div>\
+         <div class=g><input id=e type=image width=20 height=20></div><div class=g><input id=f style='justify-self:start'></div>\
+         <div style='display:grid;width:264px;grid-template-columns:1fr 1fr;gap:4px'><input id=g><input id=h type=number></div>",
+    );
+    let size = |t: &mut Test, id: &str| (t.rect(id)[2], t.rect(id)[3]);
+    for id in ["a", "b", "c", "d"] {
+        assert_eq!(size(&mut t, id), (300.0, 100.0), "{id}");
+    }
+    assert_eq!(size(&mut t, "e"), (50.0, 20.0), "con su min-width");
+    assert!(t.rect("f")[2] < 300.0, "con justify-self: start, su tamano");
+    assert_eq!((size(&mut t, "g").0, size(&mut t, "h").0, t.rect("h")[0]), (130.0, 130.0, 134.0));
+}
+
+/// Como Chrome: el ancho propio de `meter` es la mitad que el de `progress`.
+#[test]
+fn meter_and_progress_natural_sizes() {
+    let mut t = Test::new();
+    t.load("<!DOCTYPE html><style>body{font-size:16px}meter,progress{font-size:20px}</style><meter id=m></meter><progress id=p></progress>");
+    let (m, p) = (t.rect("m"), t.rect("p"));
+    assert_eq!(([m[2], m[3]], [p[2], p[3]]), ([100.0, 20.0], [200.0, 20.0]));
+}

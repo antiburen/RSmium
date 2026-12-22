@@ -254,6 +254,8 @@ impl Engine<'_> {
         let auto_h = flow.y.max(area.y) + e.b + gutter.1;
         let h = match (cs.h, spec, by_ratio) {
             (Some(h), _, _) => h.max(e.ver()),
+            // En una celda `height` es un minimo: el contenido no la desborda (CSS 2.1, 17.5.3).
+            (_, Some(h), _) if flags & CELL != 0 => h.max(auto_h),
             (_, Some(h), _) => h,
             (_, _, Some(r)) => {
                 let free = st.layout.min_height == Size::Auto && !self.scrolls(b);
