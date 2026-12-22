@@ -446,7 +446,11 @@ fn opaque_canvas_is_a_gpu_layer() {
     // Cada presentacion del lienzo, aunque la pagina no cambie, vuelve a presentar la ventana.
     let frames = gpu.lines().find_map(|l| l.strip_prefix("presentaciones_lienzo ")).and_then(|n| n.parse::<u64>().ok());
     assert!(frames.is_some_and(|n| n >= 1), "{gpu}");
-    assert_eq!(o.titles(), vec!["capa:copia-255-0-0".to_string()], "drawImage del lienzo entre fotogramas: lo presentado");
+    // Rojo, con la perturbacion de huella de +-1 de `getImageData`.
+    let titles = o.titles();
+    let copied: Vec<i32> = titles[0].strip_prefix("capa:copia-").into_iter().flat_map(|t| t.split('-')).filter_map(|n| n.parse().ok()).collect();
+    let red = copied.len() == 3 && copied.iter().zip([255, 0, 0]).all(|(a, b)| (a - b).abs() <= 1);
+    assert!(titles.len() == 1 && red, "drawImage del lienzo entre fotogramas: lo presentado: {titles:?}");
     let (a, b, c) = (o.red_pixels("a.png"), o.red_pixels("b.png"), o.red_pixels("c.png"));
     // 200x200 CSS, luego 500x300 (con la escala de la pantalla, por lo menos eso).
     assert!(a >= 30_000, "a.png: {a} pixeles rojos");
