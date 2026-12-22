@@ -1,5 +1,6 @@
 //! Integrados recientes: ayudantes de iterador, metodos de `Set`, `getOrInsert`,
 //! `Math.sumPrecise`, `RegExp.escape`, `JSON.rawJSON` y compania.
+#![forbid(unsafe_code)]
 
 mod common;
 use common::{check, ev_in, runtime};
