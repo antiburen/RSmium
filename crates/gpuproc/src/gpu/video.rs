@@ -652,6 +652,13 @@ impl Stream {
 mod tests {
     use super::*;
 
+    /// Dice que la prueba (o parte de ella) se omite. Por `stderr` directo: lo de `println!` y
+    /// `eprintln!` lo retiene el arnes y una omitida pasaria por verde. `cargo x probar` las lista.
+    fn omitida(motivo: impl std::fmt::Display) {
+        let prueba = std::thread::current().name().unwrap_or("?").to_string();
+        let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("OMITIDA {prueba}: {motivo}\n"));
+    }
+
     /// Lado, pixeles (nivel 6.2) y memoria de video: lo que un flujo hostil podria reservar.
     #[test]
     fn decoder_size_and_memory_are_bounded() {
@@ -742,7 +749,7 @@ mod tests {
     fn packets_and_drains_rebudget_their_stream() {
         const G: u64 = 1 << 30;
         let Ok(dev) = Device::create(rsm_sys::gpu::Driver::Warp, false) else {
-            println!("OMITIDA: sin WARP");
+            omitida("sin WARP");
             return;
         };
         let stream = |owner: u32, bytes: u64| {
@@ -783,7 +790,7 @@ mod tests {
     #[test]
     fn frames_the_player_may_still_show_are_kept() {
         let Ok(dev) = Device::create(rsm_sys::gpu::Driver::Warp, false) else {
-            println!("OMITIDA: sin WARP");
+            omitida("sin WARP");
             return;
         };
         let own = Own::new(Parser::Vp9(vp9::Decoder::new()), 0);

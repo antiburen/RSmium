@@ -11,6 +11,13 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+/// Dice que la prueba (o parte de ella) se omite. Por `stderr` directo: lo de `println!` y
+/// `eprintln!` lo retiene el arnes y una omitida pasaria por verde. `cargo x probar` las lista.
+fn omitida(motivo: impl std::fmt::Display) {
+    let prueba = std::thread::current().name().unwrap_or("?").to_string();
+    let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("OMITIDA {prueba}: {motivo}\n"));
+}
+
 #[test]
 fn engine_child_entry() {
     if sandbox::is_sandboxed_child() {
@@ -287,7 +294,7 @@ fn a_context_waits_for_a_slow_gpu_start() {
         return;
     }
     if !hardware() {
-        println!("OMITIDA: sin GPU de hardware");
+        omitida("sin GPU de hardware");
         return;
     }
     let port = server();
@@ -350,7 +357,7 @@ fn closing_a_waiting_page_frees_its_renderer() {
         return;
     }
     if !hardware() {
-        println!("OMITIDA: sin GPU de hardware");
+        omitida("sin GPU de hardware");
         return;
     }
     let port = waiting_server();
@@ -372,7 +379,7 @@ fn draws_through_the_gpu_process_in_both_profiles() {
         return;
     }
     if !hardware() {
-        println!("OMITIDA: sin GPU de hardware");
+        omitida("sin GPU de hardware");
         return;
     }
     let port = server();
@@ -400,7 +407,7 @@ fn late_replies_of_closed_contexts_do_not_kill_the_gpu() {
         return;
     }
     if !hardware() {
-        println!("OMITIDA: sin GPU de hardware");
+        omitida("sin GPU de hardware");
         return;
     }
     let port = server();
@@ -428,7 +435,7 @@ fn opaque_canvas_is_a_gpu_layer() {
         return;
     }
     if !hardware() {
-        println!("OMITIDA: sin GPU de hardware");
+        omitida("sin GPU de hardware");
         return;
     }
     let port = server();
@@ -468,7 +475,7 @@ fn contexts_of_previous_documents_are_closed() {
         return;
     }
     if !hardware() {
-        println!("OMITIDA: sin GPU de hardware");
+        omitida("sin GPU de hardware");
         return;
     }
     let port = server();
@@ -495,7 +502,7 @@ fn alpha_canvas_is_a_gpu_layer_over_a_solid_backdrop() {
         return;
     }
     if !hardware() {
-        println!("OMITIDA: sin GPU de hardware");
+        omitida("sin GPU de hardware");
         return;
     }
     let port = server();
@@ -551,7 +558,7 @@ fn webgl2_is_on_by_default_and_can_be_disabled() {
         return;
     }
     if !hardware() {
-        println!("OMITIDA: sin GPU de hardware");
+        omitida("sin GPU de hardware");
         return;
     }
     let port = server();
@@ -570,7 +577,7 @@ fn gpu_crash_in_the_middle_of_a_draw_loses_the_context() {
         return;
     }
     if !hardware() {
-        println!("OMITIDA: sin GPU de hardware");
+        omitida("sin GPU de hardware");
         return;
     }
     let port = server();
@@ -679,7 +686,7 @@ fn three_js_scene_matches_reference() {
         std::fs::write(p, THREE_PAGE).unwrap();
     }
     if !hardware() {
-        println!("OMITIDA: sin GPU de hardware");
+        omitida("sin GPU de hardware");
         return;
     }
     let port = three_server(std::fs::read(lib).unwrap());
@@ -891,7 +898,7 @@ fn video_upload(tag: &str, mode: Option<&str>, hash: &str) {
         return;
     }
     if !hardware() {
-        println!("OMITIDA: sin GPU de hardware");
+        omitida("sin GPU de hardware");
         return;
     }
     let port = video_page_server(quadrants_clip(tag));
@@ -930,7 +937,7 @@ fn video_reads_survive_a_gpu_relaunch() {
         return;
     }
     if !hardware() {
-        println!("OMITIDA: sin GPU de hardware");
+        omitida("sin GPU de hardware");
         return;
     }
     let port = video_page_server(quadrants_clip("video-relanzar"));
@@ -1106,7 +1113,7 @@ fn origin_rules(tag: &str, mode: Option<&str>) {
         return;
     }
     if !hardware() {
-        println!("OMITIDA: sin GPU de hardware");
+        omitida("sin GPU de hardware");
         return;
     }
     let (a, b) = origin_servers(quadrants_clip(tag));
@@ -1157,7 +1164,7 @@ fn cross_origin_gpu_video_draws_and_taints() {
         return;
     }
     if !hardware() {
-        println!("OMITIDA: sin GPU de hardware");
+        omitida("sin GPU de hardware");
         return;
     }
     let (a, b) = origin_servers(quadrants_clip("pinta"));
@@ -1196,7 +1203,7 @@ fn other_pages_cannot_read_a_gpu_video() {
         return;
     }
     if !hardware() {
-        println!("OMITIDA: sin GPU de hardware");
+        omitida("sin GPU de hardware");
         return;
     }
     let victim = video_page_server(quadrants_clip("victima"));
@@ -1237,7 +1244,7 @@ fn cross_origin_gpu_video_cannot_be_read() {
         return;
     }
     if !hardware() {
-        println!("OMITIDA: sin GPU de hardware");
+        omitida("sin GPU de hardware");
         return;
     }
     let page = video_page_server(quadrants_clip("propio"));

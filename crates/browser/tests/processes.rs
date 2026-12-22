@@ -20,6 +20,13 @@ use std::net::TcpListener;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+/// Dice que la prueba (o parte de ella) se omite. Por `stderr` directo: lo de `println!` y
+/// `eprintln!` lo retiene el arnes y una omitida pasaria por verde. `cargo x probar` las lista.
+fn omitida(motivo: impl std::fmt::Display) {
+    let prueba = std::thread::current().name().unwrap_or("?").to_string();
+    let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("OMITIDA {prueba}: {motivo}\n"));
+}
+
 /// Proceso de GPU real en estas pruebas: el navegador lo lleva activado por defecto.
 #[test]
 fn gpu_child_entry() {
@@ -1226,7 +1233,7 @@ fn empty_gl_orders_do_not_kill_the_gpu() {
     let joined = p.console(page).join("\n");
     println!("{joined} {:?}", p.gpu_incognito.crash_log());
     if !p.gpu_incognito.webgl_available() {
-        println!("OMITIDA: sin GPU");
+        omitida("sin GPU");
         return;
     }
     // Si el proceso debiera la respuesta de la orden vacia, la del contexto 2 (que llega detras)
