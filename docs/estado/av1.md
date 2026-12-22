@@ -34,17 +34,28 @@ No soportado o pendiente:
   - Prediccion intra en un bufer reutilizado (antes se vaciaban 16 KB por bloque) y escrita por filas, y la
     suma del residuo tambien por filas.
   - Hilos (`Limits::threads`, 1 por defecto; rsm-image pide los nucleos hasta 4 con `set_decode_threads`):
-    desbloqueo y CDEF por franjas. Los bordes de un paso del desbloqueo no se pisan (cada filtro es como
-    mucho tan largo como las transformadas de sus dos lados), asi que el vertical va por grupos de franjas
-    de 64 filas y el horizontal por franjas con 8 filas de margen encima, pares e impares por separado;
-    CDEF por grupos de filas de superbloques, con las dos filas sin filtrar de encima y de debajo de cada
-    grupo copiadas antes. Hilos con el ambito de la llamada; si no se puede crear uno, los demas hacen su
-    parte. Las tramas de menos de 128 Kpx usan uno, y cada hilo de mas cuenta unas 70 filas en
-    `max_bytes`. Con 4 hilos, tiempo de pared de 0,74 a 0,92 veces el de uno (maquina compartida); en un
-    hilo, los ciclos como antes (1,01 a 1,02). Las teselas siguen en un hilo.
+    - Teselas: una por hilo, cada una con su propio decodificador del tamano de la tesela (planos y
+      datos por bloque solo de su rectangulo), que al acabar se copia a la trama. Las teselas no leen
+      fuera de si mismas (la disponibilidad de los vecinos se corta en el borde de la tesela); con
+      intrabc, que puede apuntar a cualquier parte, van en un hilo. Si una falla, sale el error de la
+      primera que fallo, como en un hilo. En las AVIF reales, 216 de 824 tramas tienen varias teselas
+      y suman el 72 % de los pixeles.
+    - Desbloqueo y CDEF por franjas. Los bordes de un paso del desbloqueo no se pisan (cada filtro es
+      como mucho tan largo como las transformadas de sus dos lados), asi que el vertical va por grupos
+      de franjas de 64 filas y el horizontal por franjas con 8 filas de margen encima, pares e impares
+      por separado; CDEF por grupos de filas de superbloques, con las dos filas sin filtrar de encima
+      y de debajo de cada grupo copiadas antes.
+    - Hilos con el ambito de la llamada; si no se puede crear uno, los demas hacen su parte. Las
+      tramas de menos de 128 Kpx usan uno. La memoria de cada hilo (el decodificador de la tesela mas
+      grande; unas 70 filas para los filtros) cuenta en `max_bytes`, y una prueba comprueba que lo
+      reservado cabe en lo contado.
+    - Medido en tiempo de pared con 4 hilos (maquina compartida): los filtros solos, de 0,74 a 0,92
+      veces el tiempo de un hilo (99 AVIF reales); las teselas ademas, de 0,81 a 0,86 veces el de los
+      filtros solos (las 596). En un hilo, los ciclos como antes (1,004 a 1,006).
+    - La restauracion sigue en un hilo: solo 14 de las 824 tramas reales la usan, y es el 0,5 % del
+      tiempo total (el 24 % en esas 14). No compensa todavia (regla 11).
   - Probado y descartado, por no ganar: saltar las mariposas con entradas cero (1,06 veces los ciclos) y
     columnas constantes cuando solo la primera fila de coeficientes tiene datos (neutro, +-1 %).
   dav1d 1.5.1 (con su ensamblador, un hilo), medido igual sobre los mismos 99 flujos, va a unos 23 ciclos por
-  pixel: seguimos unas 6 o 7 veces por detras. Pendiente: hilos por tesela (con varias), la restauracion
-  por franjas en hilos, y despues SIMD (con deteccion en tiempo de
+  pixel: seguimos unas 6 o 7 veces por detras. Pendiente: SIMD (con deteccion en tiempo de
   ejecucion, que necesita `unsafe` fuera de este crate).

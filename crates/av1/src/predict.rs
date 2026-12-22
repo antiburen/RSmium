@@ -267,7 +267,7 @@ impl Decoder<'_> {
         }
         let p = &mut self.cur[plane];
         for (i, row) in pred.chunks(64).take(h).enumerate() {
-            let at = (y + i) * p.stride + x;
+            let at = p.at(x, y + i);
             for (d, &v) in p.data[at..at + w].iter_mut().zip(row) {
                 *d = v as u16;
             }

@@ -85,12 +85,12 @@ impl Decoder<'_> {
         let prev_row = row - (dy << sy);
         let prev_col = col - (dx << sx);
         let mi_size = usize::from(self.mi_sizes[self.mi(row, col)]);
-        let tx = usize::from(self.lf_tx_sizes[plane][self.mi(row >> sy, col >> sx)]);
+        let tx = usize::from(self.lf_tx_sizes[plane][self.lf_index(plane, row >> sy, col >> sx)]);
         let plane_size = usize::from(SUBSAMPLED_SIZE[mi_size][sx][sy]);
         if plane_size == BLOCK_INVALID {
             return;
         }
-        let prev_tx = usize::from(self.lf_tx_sizes[plane][self.mi(prev_row >> sy, prev_col >> sx)]);
+        let prev_tx = usize::from(self.lf_tx_sizes[plane][self.lf_index(plane, prev_row >> sy, prev_col >> sx)]);
         let is_tx_edge = if pass == 0 { xp.is_multiple_of(usize::from(TX_WIDTH[tx])) } else { yp.is_multiple_of(usize::from(TX_HEIGHT[tx])) };
         // Todos los bloques son intra: basta con que sea borde de transformada.
         if !is_tx_edge {

@@ -9,27 +9,54 @@ use crate::obu::{FrameHeader, SequenceHeader};
 use crate::symbol::SymbolDecoder;
 use crate::tables::*;
 
-/// Un plano de muestras, con margen hasta el superbloque.
+/// Un plano de muestras, con margen hasta el superbloque. El de una tesela decodificada aparte
+/// cubre solo su rectangulo, que empieza en `(x0, y0)`; el de la trama empieza en (0, 0).
 pub(crate) struct Plane {
     pub(crate) stride: usize,
     pub(crate) rows: usize,
     pub(crate) data: Vec<u16>,
+    pub(crate) x0: usize,
+    pub(crate) y0: usize,
+    /// `y0 * stride + x0`.
+    off: usize,
 }
 
 impl Plane {
     fn new(stride: usize, rows: usize, fill: u16) -> Plane {
-        Plane { stride, rows, data: vec![fill; stride * rows] }
+        Plane { stride, rows, data: vec![fill; stride * rows], x0: 0, y0: 0, off: 0 }
+    }
+
+    /// Posicion en `data` de la muestra (x, y) de la trama.
+    #[inline]
+    pub(crate) fn at(&self, x: usize, y: usize) -> usize {
+        // Sin restar por separado: (y - y0) * stride + (x - x0), con una resta.
+        (y * self.stride + x).wrapping_sub(self.off)
     }
 
     #[inline]
     pub(crate) fn get(&self, x: usize, y: usize) -> i32 {
-        i32::from(self.data[y * self.stride + x])
+        i32::from(self.data[self.at(x, y)])
     }
 
     #[inline]
     pub(crate) fn set(&mut self, x: usize, y: usize, v: i32) {
-        self.data[y * self.stride + x] = v as u16;
+        let at = self.at(x, y);
+        self.data[at] = v as u16;
     }
+}
+
+/// Rectangulo de bloques de 4x4 que cubren los datos por bloque de un decodificador: la trama
+/// entera, o una tesela decodificada aparte.
+#[derive(Clone, Copy)]
+pub(crate) struct Area {
+    pub(crate) row: usize,
+    pub(crate) col: usize,
+    pub(crate) rows: usize,
+    pub(crate) cols: usize,
+    /// `row * cols + col`.
+    pub(crate) off: usize,
+    /// Lo mismo en las coordenadas de cada plano, para `lf_tx_sizes`.
+    pub(crate) lf_off: [usize; 3],
 }
 
 /// Parametros de restauracion de una unidad.
@@ -88,7 +115,12 @@ pub(crate) struct Decoder<'a> {
     pub(crate) num_planes: usize,
     pub(crate) mi_rows: usize,
     pub(crate) mi_cols: usize,
+    /// Lo que cubren los datos por bloque (y `cur`). En croma, `lf_tx_sizes` va en coordenadas
+    /// de croma: empieza en `(area.row >> ssy, area.col >> ssx)`, con el mismo ancho.
+    pub(crate) area: Area,
     pub(crate) cur: Vec<Plane>,
+    /// Unidades de restauracion leidas, `(plano, indice)`: lo que una tesela aparte devuelve.
+    pub(crate) lr_read: Vec<(u8, u32)>,
     // Informacion por bloque de 4x4 luma (MiRows x MiCols).
     pub(crate) y_modes: Vec<u8>,
     pub(crate) uv_modes: Vec<u8>,
@@ -161,6 +193,17 @@ fn is_directional(mode: usize) -> bool {
 
 impl<'a> Decoder<'a> {
     pub(crate) fn new(seq: &'a SequenceHeader, h: &'a FrameHeader) -> Decoder<'a> {
+        Decoder::with_area(seq, h, None)
+    }
+
+    /// Decodificador para la tesela `(tile_row, tile_col)` sola: planos y datos por bloque solo de
+    /// su rectangulo (se copian a la trama con [`Decoder::merge_tile`]). Sin intrabc: sus
+    /// vectores pueden apuntar fuera.
+    pub(crate) fn for_tile(seq: &'a SequenceHeader, h: &'a FrameHeader, tile_row: usize, tile_col: usize) -> Decoder<'a> {
+        Decoder::with_area(seq, h, Some((tile_row, tile_col)))
+    }
+
+    fn with_area(seq: &'a SequenceHeader, h: &'a FrameHeader, tile: Option<(usize, usize)>) -> Decoder<'a> {
         let mi_rows = h.mi_rows;
         let mi_cols = h.mi_cols;
         let num_planes = seq.num_planes();
@@ -172,11 +215,29 @@ impl<'a> Decoder<'a> {
         let luma_w = (mi_cols * 4).div_ceil(align) * align;
         let luma_h = (mi_rows * 4).div_ceil(align) * align;
         let mid = 1u16 << (seq.bit_depth - 1);
-        let mut cur = vec![Plane::new(luma_w, luma_h, mid)];
-        for _ in 1..num_planes {
-            cur.push(Plane::new(luma_w >> ssx, luma_h >> ssy, mid));
+        // Una tesela suelta: su rectangulo; la ultima de su fila o columna llega al margen.
+        let (area, px) = match tile {
+            None => (Area { row: 0, col: 0, rows: mi_rows, cols: mi_cols, off: 0, lf_off: [0; 3] }, (0, 0, luma_w, luma_h)),
+            Some((tr, tc)) => {
+                let (r0, r1) = (h.mi_row_starts[tr], h.mi_row_starts[tr + 1]);
+                let (c0, c1) = (h.mi_col_starts[tc], h.mi_col_starts[tc + 1]);
+                let x1 = if tc + 1 == h.tile_cols { luma_w } else { c1 * MI_SIZE };
+                let y1 = if tr + 1 == h.tile_rows { luma_h } else { r1 * MI_SIZE };
+                let cols = c1 - c0;
+                let lf = (r0 >> ssy) * cols + (c0 >> ssx);
+                (Area { row: r0, col: c0, rows: r1 - r0, cols, off: r0 * cols + c0, lf_off: [r0 * cols + c0, lf, lf] }, (c0 * MI_SIZE, r0 * MI_SIZE, x1, y1))
+            }
+        };
+        let (x0, y0, x1, y1) = px;
+        let mut cur = Vec::with_capacity(num_planes);
+        for plane in 0..num_planes {
+            let (sx, sy) = if plane == 0 { (0, 0) } else { (ssx, ssy) };
+            let mut p = Plane::new((x1 - x0) >> sx, (y1 - y0) >> sy, mid);
+            (p.x0, p.y0) = (x0 >> sx, y0 >> sy);
+            p.off = p.y0 * p.stride + p.x0;
+            cur.push(p);
         }
-        let n = mi_rows * mi_cols;
+        let n = area.rows * area.cols;
         let cdef_stride = mi_cols.div_ceil(16);
         let mut d = Decoder {
             seq,
@@ -187,7 +248,9 @@ impl<'a> Decoder<'a> {
             num_planes,
             mi_rows,
             mi_cols,
+            area,
             cur,
+            lr_read: Vec::new(),
             y_modes: vec![0; n],
             uv_modes: vec![0; n],
             skips: vec![false; n],
@@ -247,7 +310,94 @@ impl<'a> Decoder<'a> {
 
     #[inline]
     pub(crate) fn mi(&self, row: usize, col: usize) -> usize {
-        row * self.mi_cols + col
+        (row * self.area.cols + col).wrapping_sub(self.area.off)
+    }
+
+    /// Bytes que reservan sus buferes (para comprobar `tile_bytes`). `lr_read` crece al leer: una
+    /// entrada de 8 bytes por unidad, que `tile_bytes` cuenta con las unidades.
+    #[cfg(test)]
+    pub(crate) fn heap_bytes(&self) -> u64 {
+        fn b<T>(v: &[Vec<T>]) -> usize {
+            v.iter().map(|v| v.capacity() * size_of::<T>()).sum()
+        }
+        let planes: usize = self.cur.iter().map(|p| p.data.capacity() * 2).sum();
+        let mi = b(std::slice::from_ref(&self.y_modes))
+            + b(std::slice::from_ref(&self.uv_modes))
+            + b(std::slice::from_ref(&self.skips))
+            + b(std::slice::from_ref(&self.mi_sizes))
+            + b(std::slice::from_ref(&self.segment_ids))
+            + b(&self.palette_sizes)
+            + b(std::slice::from_ref(&self.inter_tx_sizes))
+            + b(std::slice::from_ref(&self.tx_types))
+            + b(&self.lf_tx_sizes)
+            + b(std::slice::from_ref(&self.delta_lfs))
+            + b(std::slice::from_ref(&self.mvs));
+        let ctx = b(std::slice::from_ref(&self.cdef_idx))
+            + b(&self.lr)
+            + b(&self.above_level)
+            + b(&self.above_dc)
+            + b(&self.left_level)
+            + b(&self.left_dc)
+            + b(&self.above_palette)
+            + b(&self.left_palette)
+            + b(&self.block_decoded)
+            + b(std::slice::from_ref(&self.color_map_y))
+            + b(std::slice::from_ref(&self.color_map_uv))
+            + b(std::slice::from_ref(&self.quant))
+            + b(std::slice::from_ref(&self.coefs))
+            + b(std::slice::from_ref(&self.pred))
+            + b(std::slice::from_ref(&self.intra))
+            + size_of::<Cdfs>();
+        (planes + mi + ctx) as u64
+    }
+
+    /// Indice de `lf_tx_sizes[plane]` del bloque (row, col) en coordenadas de ese plano.
+    #[inline]
+    pub(crate) fn lf_index(&self, plane: usize, row: usize, col: usize) -> usize {
+        (row * self.area.cols + col).wrapping_sub(self.area.lf_off[plane])
+    }
+
+    /// Copia a esta trama lo que los filtros necesitan de una tesela decodificada aparte con
+    /// [`Decoder::for_tile`]: sus muestras y sus datos por bloque.
+    pub(crate) fn merge_tile(&mut self, t: &Decoder) {
+        for (dst, src) in self.cur.iter_mut().zip(&t.cur) {
+            let w = src.stride;
+            for y in 0..src.rows {
+                let at = dst.at(src.x0, src.y0 + y);
+                dst.data[at..at + w].copy_from_slice(&src.data[y * w..(y + 1) * w]);
+            }
+        }
+        let a = t.area;
+        let rows = a.rows.min(self.mi_rows - a.row);
+        let cols = a.cols.min(self.mi_cols - a.col);
+        for y in 0..rows {
+            let (s, d) = (y * a.cols, self.mi(a.row + y, a.col));
+            self.skips[d..d + cols].copy_from_slice(&t.skips[s..s + cols]);
+            self.mi_sizes[d..d + cols].copy_from_slice(&t.mi_sizes[s..s + cols]);
+            self.segment_ids[d..d + cols].copy_from_slice(&t.segment_ids[s..s + cols]);
+            self.lf_tx_sizes[0][d..d + cols].copy_from_slice(&t.lf_tx_sizes[0][s..s + cols]);
+            if !self.delta_lfs.is_empty() {
+                self.delta_lfs[d..d + cols].copy_from_slice(&t.delta_lfs[s..s + cols]);
+            }
+        }
+        // Croma: lo que la tesela escribio de `lf_tx_sizes` en coordenadas de croma.
+        for plane in 1..self.num_planes {
+            let (r0, c0) = (a.row >> self.ssy, a.col >> self.ssx);
+            let rows = a.rows.div_ceil(1 << self.ssy).min(((self.mi_rows + self.ssy) >> self.ssy) - r0);
+            let cols = a.cols.div_ceil(1 << self.ssx).min(((self.mi_cols + self.ssx) >> self.ssx) - c0);
+            for y in 0..rows {
+                let (s, d) = (y * a.cols, self.lf_index(plane, r0 + y, c0));
+                self.lf_tx_sizes[plane][d..d + cols].copy_from_slice(&t.lf_tx_sizes[plane][s..s + cols]);
+            }
+        }
+        for r in (a.row >> 4)..(a.row + a.rows).div_ceil(16) {
+            let k = r * self.cdef_stride;
+            let (c0, c1) = (a.col >> 4, (a.col + a.cols).div_ceil(16));
+            self.cdef_idx[k + c0..k + c1].copy_from_slice(&t.cdef_idx[k + c0..k + c1]);
+        }
+        for &(plane, k) in &t.lr_read {
+            self.lr[usize::from(plane)][k as usize] = t.lr[usize::from(plane)][k as usize];
+        }
     }
 
     pub(crate) fn is_inside(&self, r: isize, c: isize) -> bool {
@@ -517,7 +667,7 @@ impl<'a> Decoder<'a> {
         let b = &self.b;
         for y in 0..rows {
             for x in 0..cols {
-                let i = (r + y) * self.mi_cols + c + x;
+                let i = self.mi(r + y, c + x);
                 self.y_modes[i] = b.y_mode as u8;
                 if has_chroma {
                     self.uv_modes[i] = b.uv_mode as u8;
@@ -1225,6 +1375,7 @@ impl<'a> Decoder<'a> {
         }
         let cols = self.lr_cols[plane];
         self.lr[plane][row * cols + col] = u;
+        self.lr_read.push((plane as u8, (row * cols + col) as u32));
     }
 
     fn signed_subexp_bool(&mut self, low: i32, high: i32, k: u32, r: i32) -> i32 {

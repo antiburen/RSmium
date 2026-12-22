@@ -238,8 +238,10 @@ impl Decoder<'_> {
         for i in 0..step_y {
             for j in 0..step_x {
                 let (rr, cc) = ((row >> sy) + i, (col >> sx) + j);
-                if rr < self.mi_rows && cc < self.mi_cols {
-                    let k = self.mi(rr, cc);
+                // Solo lo que lee el desbloqueo: los bloques de la trama, en las coordenadas del
+                // plano (asi una tesela aparte no escribe fuera de su rectangulo).
+                if rr < (self.mi_rows + sy) >> sy && cc < (self.mi_cols + sx) >> sx {
+                    let k = self.lf_index(plane, rr, cc);
                     self.lf_tx_sizes[plane][k] = tx as u8;
                 }
                 self.set_block_decoded(plane, (sub_row >> sy) + i as isize, (sub_col >> sx) + j as isize);
@@ -685,7 +687,7 @@ impl Decoder<'_> {
         let p = &mut self.cur[plane];
         for (i, res) in coefs[..w * h].chunks_exact(w).enumerate() {
             let yy = if flip_ud { h - i - 1 } else { i };
-            let at = (y + yy) * p.stride + x;
+            let at = p.at(x, y + yy);
             let row = &mut p.data[at..at + w];
             let add = |(d, &r): (&mut u16, &i32)| *d = (i32::from(*d) + r).clamp(0, max) as u16;
             if flip_lr {

@@ -78,7 +78,8 @@ fn raw(f: &Frame) -> Vec<u8> {
 }
 
 /// Vectores de AV1 (los de libaom, con su `.md5` por trama) en el directorio de
-/// `RSM_AV1_VECTORES`. Se decodifica la primera trama de cada uno y se compara su suma.
+/// `RSM_AV1_VECTORES`. Se decodifica la primera trama de cada uno, con un hilo y con cuatro, y se
+/// compara su suma.
 #[test]
 fn external_vectors() {
     let Some(dir) = std::env::var_os("RSM_AV1_VECTORES") else {
@@ -107,10 +108,14 @@ fn external_vectors() {
         match decode_still(&[], tu, &Limits::default()) {
             Ok(f) => {
                 let got = hex(&md5(&raw(&f)));
-                if got == want {
-                    ok += 1;
-                } else {
+                // Y con cuatro hilos (teselas y filtros), aunque la trama sea pequena.
+                let four = crate::decode_with(&[], tu, &Limits::default(), Some(4)).map(|f| hex(&md5(&raw(&f))));
+                if got != want {
                     failed.push(format!("{name}: md5 {got}, se esperaba {want}"));
+                } else if four.as_ref() != Ok(&want) {
+                    failed.push(format!("{name}: con 4 hilos {four:?}, se esperaba {want}"));
+                } else {
+                    ok += 1;
                 }
             }
             Err(Error::Unsupported(m)) => {
@@ -1030,6 +1035,35 @@ fn threaded_filters_on_smooth_planes() {
     assert!(changed > 10, "{changed}");
 }
 
+/// Teselas decodificadas en hilos, cada una con su propio rectangulo: la misma salida (o el mismo
+/// error) que una tras otra, con todas las herramientas menos intrabc (que va en un hilo), en
+/// tramas de varias filas y columnas de teselas.
+#[test]
+fn threaded_tiles_match_one_thread() {
+    let mut r = Rng(0x7e5e_1a5e);
+    let (mut multi, mut ok) = (0, 0);
+    for i in 0..600 {
+        let mut s = Synth::random(&mut r);
+        s.intrabc = false;
+        s.width = 60 + r.below(300) as u32;
+        s.height = 60 + r.below(200) as u32;
+        s.tiles_log2 = (1 + r.below(2) as u32, r.below(3) as u32);
+        let data = s.stream(&mut r);
+        let Ok((_, h, _)) = crate::parse(&[], &data, None) else { continue };
+        if h.tile_cols * h.tile_rows < 2 {
+            continue;
+        }
+        multi += 1;
+        let one = crate::decode_with(&[], &data, &Limits::default(), Some(1)).map(|f| [f.y, f.u, f.v]);
+        ok += usize::from(one.is_ok());
+        for n in [2, 3, 5] {
+            let many = crate::decode_with(&[], &data, &Limits::default(), Some(n)).map(|f| [f.y, f.u, f.v]);
+            assert!(one == many, "flujo {i}, {n} hilos");
+        }
+    }
+    assert!(multi > 150 && ok > 100, "{multi} con varias teselas, {ok} decodificadas");
+}
+
 /// Los hilos de mas cuentan en `max_bytes`: sin sitio, se usa uno; y una trama pequena no reparte.
 #[test]
 fn threads_fit_the_memory_budget() {
@@ -1047,6 +1081,41 @@ fn threads_fit_the_memory_budget() {
     assert_eq!(crate::threads(&seq, &big, &lim(base_big + 2 * each_big, 4)), 3);
     assert_eq!(crate::threads(&seq, &big, &lim(base_big + each_big - 1, 4)), 1);
     assert_eq!(crate::threads(&seq, &big, &lim(1 << 30, 0)), 1);
+    // Teselas: cada hilo tiene el decodificador de una; tantos como teselas como mucho.
+    (big.mi_rows, big.mi_cols, big.tile_rows, big.tile_cols) = (512, 512, 1, 4);
+    (big.mi_row_starts, big.mi_col_starts) = (vec![0, 512], vec![0, 128, 256, 384, 512]);
+    let tile = crate::tile_bytes(&big, q);
+    assert_eq!(crate::tile_threads(&seq, &big, &lim(1 << 30, 8)), 4);
+    assert_eq!(crate::tile_threads(&seq, &big, &lim(base_big + 2 * tile, 8)), 2);
+    assert_eq!(crate::tile_threads(&seq, &big, &lim(base_big + tile - 1, 8)), 1);
+    assert_eq!(crate::tile_threads(&seq, &h, &lim(1 << 30, 8)), 1);
+}
+
+/// Lo que reserva el decodificador de una tesela cabe en lo que cuenta `tile_bytes`.
+#[test]
+fn tile_decoder_fits_its_estimate() {
+    let mut r = Rng(0x7e5e_b17e);
+    let mut checked = 0;
+    for _ in 0..200 {
+        let mut s = Synth::random(&mut r);
+        s.intrabc = false;
+        s.width = 60 + r.below(2000) as u32;
+        s.height = 60 + r.below(2000) as u32;
+        s.tiles_log2 = (r.below(3) as u32, r.below(3) as u32);
+        let data = s.stream(&mut r);
+        let Ok((seq, h, _)) = crate::parse(&[], &data, None) else { continue };
+        let q = crate::quarters(seq.mono_chrome, seq.subsampling_x, seq.subsampling_y);
+        let want = crate::tile_bytes(&h, q);
+        for tr in 0..h.tile_rows {
+            for tc in 0..h.tile_cols {
+                let d = decode::Decoder::for_tile(&seq, &h, tr, tc);
+                let got = d.heap_bytes();
+                assert!(got <= want, "{}x{} tesela {tr},{tc}: {got} > {want}", h.frame_width, h.frame_height);
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked > 200, "{checked}");
 }
 
 #[test]

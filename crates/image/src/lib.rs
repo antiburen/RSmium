@@ -118,8 +118,8 @@ static DECODE_THREADS: std::sync::atomic::AtomicUsize = std::sync::atomic::Atomi
 /// Por defecto: los nucleos de la maquina, hasta este tope.
 pub const DEFAULT_MAX_DECODE_THREADS: usize = 4;
 
-/// Hilos que puede usar cada decodificacion (de momento, los filtros de AV1 en AVIF), ella
-/// incluida; `0` vuelve al valor por defecto, los nucleos de la maquina hasta
+/// Hilos que puede usar cada decodificacion, ella incluida (de momento, las teselas y los filtros
+/// de AV1 en AVIF); `0` vuelve al valor por defecto, los nucleos de la maquina hasta
 /// [`DEFAULT_MAX_DECODE_THREADS`]. Cada hilo de mas cuenta su memoria en `Limits::max_bytes`, y
 /// las imagenes pequenas usan uno solo.
 pub fn set_decode_threads(threads: usize) {
