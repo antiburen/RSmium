@@ -399,6 +399,37 @@ pub fn parse(data: &[u8], p: &mut Persist) -> Result<Header, HeaderError> {
     Ok(h)
 }
 
+/// Si el decodificador ([`super::Decoder::feed`]) devolvera una imagen de este paquete.
+/// `need_key` es el suyo: `true` al abrir y tras un salto, hasta el primer fotograma clave o solo
+/// intra; mientras, no decodifica ni muestra nada. Solo mira los primeros bits de cada fotograma.
+pub fn returns_picture(packet: &[u8], need_key: &mut bool) -> bool {
+    let mut picture = false;
+    for r in superframe(packet) {
+        let mut br = BitReader::new(&packet[r]);
+        if br.f(2) != 2 {
+            continue;
+        }
+        let profile = br.bit() | (br.bit() << 1);
+        if profile == 3 {
+            br.bit();
+        }
+        if br.bit() == 1 {
+            // show_existing_frame
+            picture |= !*need_key;
+            continue;
+        }
+        let key = br.bit() == u32::from(KEY_FRAME);
+        let show = br.bit() == 1;
+        br.bit(); // error_resilient_mode
+        if key || (!show && br.bit() == 1) {
+            // fotograma clave o intra_only
+            *need_key = false;
+        }
+        picture |= show && !*need_key;
+    }
+    picture
+}
+
 /// Fotogramas de un paquete: los del indice de supertrama si lo hay y es coherente; si no, el
 /// paquete entero (anexo B). Como mucho 8.
 pub fn superframe(data: &[u8]) -> Vec<std::ops::Range<usize>> {

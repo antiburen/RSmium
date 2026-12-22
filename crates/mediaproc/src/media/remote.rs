@@ -23,6 +23,14 @@ const MAX_IN_FLIGHT: usize = 24;
 // no si no hay proceso de GPU, avisa si el proceso muere o se cuelga (latido) y lo mata si deja
 // sin respuesta una apertura o un vaciado mientras contesta a lo demas; y si el reproductor se
 // cierra, tambien acaba la espera ([`Shared::close`], desde `Handle`, en `super`).
+/// Un decodificador que no reordena (VP9) devuelve cada fotograma en cuanto lo decodifica: basta
+/// con lo que el reproductor tiene por delante y dos de margen, uno decodificandose y otro en
+/// camino. Cada fotograma retenido de mas es una textura en la GPU (12 MB a 2160p).
+const IN_ORDER_HELD: usize = super::player::VIDEO_AHEAD + 2;
+/// Fotogramas ocultos sueltos seguidos como mucho (VP9): no cuentan en el cupo, y sin tope un
+/// flujo hecho solo de ellos llenaria la cola hacia el proceso de GPU. En WebM y MP4 van en una
+/// supertrama con uno que se muestra.
+const MAX_HIDDEN_RUN: usize = 24;
 /// Con el cupo lleno y sin fotogramas durante este tiempo, el proceso de GPU no decodifica este
 /// video: se sigue por software. Solo si hay software al que pasar: con HEVC (solo por hardware)
 /// rendirse es romper el video, y un proceso de GPU lento por un equipo cargado no es uno que no
@@ -141,6 +149,23 @@ fn has_software(codec: u8, width: u32, height: u32) -> bool {
     }
 }
 
+/// Los codecs cuyo decodificador entrega en orden de decodificacion: hoy solo VP9 (H.264 y HEVC
+/// reordenan).
+fn in_order(codec: u8) -> bool {
+    codec == rsm_protocol::gpu::VIDEO_CODEC_VP9
+}
+
+/// Si hay que esperar a que vuelvan fotogramas antes de mandar otra muestra. `in_flight`: muestras
+/// cuyo fotograma no ha vuelto; `queued`: fotogramas que ya tiene el reproductor sin mostrar.
+fn full(in_order: bool, in_flight: usize, queued: usize) -> bool {
+    if in_order {
+        // Sin nada en camino no hay que esperar a nada (y esperar seria no volver a decodificar).
+        in_flight > 0 && in_flight + queued >= IN_ORDER_HELD
+    } else {
+        in_flight >= MAX_IN_FLIGHT
+    }
+}
+
 fn lost_error() -> io::Error {
     io::Error::new(io::ErrorKind::BrokenPipe, "proceso de GPU perdido")
 }
@@ -151,8 +176,14 @@ pub struct Remote {
     shared: Arc<Shared>,
     generation: u32,
     in_flight: usize,
+    /// VP9: no reordena, y no todos los paquetes devuelven fotograma.
+    vp9: bool,
+    /// VP9: el decodificador aun espera un fotograma clave (al abrir y tras un salto).
+    need_key: bool,
+    /// VP9: paquetes seguidos que se decodifican sin mostrar nada.
+    hidden: usize,
     draining: bool,
-    /// Ultima vez que volvio un fotograma (o que se abrio).
+    /// Ultima vez que volvio un fotograma, o que se mando una muestra sin ninguno pendiente.
     progress: Instant,
     /// Ya se aviso del cierre ([`Self::close`]).
     closed: bool,
@@ -190,7 +221,22 @@ impl Remote {
         }
         drop(g);
         let fallback = has_software(codec, width, height);
-        Ok(Remote { player, chan, shared, generation: 0, in_flight: 0, draining: false, progress: Instant::now(), closed: false, fallback, width, height })
+        Ok(Remote {
+            player,
+            chan,
+            shared,
+            generation: 0,
+            in_flight: 0,
+            vp9: in_order(codec),
+            need_key: true,
+            hidden: 0,
+            draining: false,
+            progress: Instant::now(),
+            closed: false,
+            fallback,
+            width,
+            height,
+        })
     }
 
     /// Sin fotogramas de vuelta desde hace [`STALL_TIMEOUT`], y con otro decodificador al que pasar.
@@ -202,14 +248,16 @@ impl Remote {
         self.chan.send(&m.encode()).map_err(|_| lost_error())
     }
 
-    /// Entrega una muestra. `false`: hay que recoger fotogramas antes de repetirla.
-    pub fn push(&mut self, p: &Packet) -> io::Result<bool> {
+    /// Entrega una muestra. `false`: hay que recoger fotogramas antes de repetirla. `queued`:
+    /// fotogramas de este decodificador que el reproductor tiene sin mostrar.
+    pub fn push(&mut self, p: &Packet, queued: usize) -> io::Result<bool> {
         {
             let mut g = lock(&self.shared.st);
             if g.lost || g.closed {
                 return Err(lost_error());
             }
-            if self.in_flight >= MAX_IN_FLIGHT && g.frames.is_empty() {
+            let full = full(self.vp9, self.in_flight, queued);
+            if full && g.frames.is_empty() {
                 // Espera breve a que vuelva algo: sin ella el reproductor giraria en vacio.
                 g = self.shared.cv.wait_timeout(g, Duration::from_millis(20)).unwrap_or_else(|e| e.into_inner()).0;
                 if g.frames.is_empty() {
@@ -219,7 +267,7 @@ impl Remote {
                     return Ok(false);
                 }
             }
-            if self.in_flight >= MAX_IN_FLIGHT {
+            if full {
                 if g.frames.is_empty() && self.stalled() {
                     return Err(io::Error::new(io::ErrorKind::TimedOut, "el proceso de GPU no entrega fotogramas"));
                 }
@@ -233,6 +281,17 @@ impl Remote {
         if data.len() > rsm_protocol::gpu::MAX_GPU_PACKET {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "muestra de video demasiado grande"));
         }
+        // Un fotograma oculto suelto, o lo anterior al primer fotograma clave, no devuelve nada:
+        // contarlo llenaria el cupo para siempre.
+        let returns_frame = !self.vp9 || rsm_media::vp9::header::returns_picture(&data, &mut self.need_key);
+        if returns_frame {
+            self.hidden = 0;
+        } else if !self.need_key {
+            self.hidden += 1;
+            if self.hidden > MAX_HIDDEN_RUN {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "demasiados fotogramas ocultos seguidos"));
+            }
+        }
         self.send(FromMedia::GpuPacket {
             player: self.player,
             generation: self.generation,
@@ -241,7 +300,14 @@ impl Remote {
             key: p.keyframe,
             data: Bytes(data),
         })?;
-        self.in_flight += 1;
+        if returns_frame {
+            if self.in_flight == 0 {
+                // El atasco se cuenta desde que se espera algo: tras una pausa o sin datos, lo
+                // anterior es viejo y se daria por atascado al llenar el cupo.
+                self.progress = Instant::now();
+            }
+            self.in_flight += 1;
+        }
         Ok(true)
     }
 
@@ -276,6 +342,7 @@ impl Remote {
     pub fn flush(&mut self) {
         self.generation = self.generation.wrapping_add(1);
         (self.in_flight, self.draining, self.progress) = (0, false, Instant::now());
+        (self.need_key, self.hidden) = (true, 0);
         lock(&self.shared.st).frames.clear();
         let _ = self.send(FromMedia::GpuFlush { player: self.player, generation: self.generation });
     }
@@ -308,6 +375,113 @@ impl Drop for Remote {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// VP9 no reordena: la GPU retiene como mucho lo que el reproductor tiene por delante y dos
+    /// mas (cada uno, 12 MB a 2160p), no un bufer de imagenes de H.264 entero. Sin nada en camino
+    /// nunca se espera, que no volveria nada.
+    #[test]
+    fn videos_in_order_hold_only_what_the_player_uses() {
+        use rsm_protocol::gpu::{VIDEO_CODEC_H264, VIDEO_CODEC_HEVC, VIDEO_CODEC_VP9};
+        assert!(in_order(VIDEO_CODEC_VP9) && !in_order(VIDEO_CODEC_H264) && !in_order(VIDEO_CODEC_HEVC));
+        let ahead = super::super::player::VIDEO_AHEAD;
+        assert_eq!(IN_ORDER_HELD, ahead + 2);
+        assert!(!full(true, 2, 0));
+        assert!(!full(true, 2, ahead - 1 - 1));
+        assert!(full(true, 3, ahead - 1));
+        assert!(!full(true, 2, ahead - 1));
+        assert!(full(true, ahead + 2, 0));
+        assert!(!full(true, 0, ahead + 5));
+        assert!(full(true, 1, ahead + 1));
+        assert!(!full(true, 1, ahead));
+        // Los que reordenan siguen con margen para un bufer entero, tenga lo que tenga el reproductor.
+        assert!(!full(false, MAX_IN_FLIGHT - 1, ahead));
+        assert!(full(false, MAX_IN_FLIGHT, 0));
+    }
+
+    /// Un reproductor de VP9 sin proceso de GPU: lo que manda se queda en el canal.
+    fn vp9_remote() -> (Remote, Channel) {
+        let (chan, peer) = Channel::pair().unwrap();
+        let r = Remote {
+            player: 1,
+            chan: Arc::new(chan),
+            shared: Arc::new(Shared::default()),
+            generation: 0,
+            in_flight: 0,
+            vp9: true,
+            need_key: true,
+            hidden: 0,
+            draining: false,
+            progress: Instant::now(),
+            closed: true,
+            fallback: false,
+            width: 64,
+            height: 64,
+        };
+        (r, peer)
+    }
+
+    /// Marca de fotograma y perfil 0: 0x82 clave, 0x84 inter oculto, 0x86 inter visible.
+    fn packet(b: u8) -> Packet {
+        Packet::new(0, &[b, 0, 0, 0], 0, 1, false).unwrap()
+    }
+
+    /// Los paquetes de VP9 que no devuelven imagen (lo anterior al primer fotograma clave, un
+    /// oculto suelto) no cuentan en el cupo, que si no se llenaria y el video se pararia. Los
+    /// demas si, junto con lo que tiene el reproductor.
+    #[test]
+    fn vp9_packets_without_a_picture_do_not_fill_the_quota() {
+        let (mut r, _peer) = vp9_remote();
+        for _ in 0..MAX_HIDDEN_RUN + 1 {
+            assert!(r.push(&packet(0x86), 0).unwrap(), "antes del fotograma clave");
+        }
+        assert_eq!(r.in_flight, 0);
+        let queued = 2;
+        assert!(r.push(&packet(0x82), queued).unwrap());
+        for _ in 0..IN_ORDER_HELD * 2 {
+            assert!(r.push(&packet(0x84), queued).unwrap());
+        }
+        assert_eq!(r.in_flight, 1);
+        for _ in 1..IN_ORDER_HELD - queued {
+            assert!(r.push(&packet(0x86), queued).unwrap());
+        }
+        assert!(!r.push(&packet(0x86), queued).unwrap());
+        assert_eq!(r.in_flight, IN_ORDER_HELD - queued);
+    }
+
+    /// Un flujo de solo fotogramas ocultos no se manda sin fin a la GPU; uno que se muestra
+    /// entre medias, o un salto, empiezan otra cuenta.
+    #[test]
+    fn endless_hidden_vp9_frames_are_refused() {
+        let (mut r, _peer) = vp9_remote();
+        assert!(r.push(&packet(0x82), 0).unwrap());
+        for shown in [true, false] {
+            for _ in 0..MAX_HIDDEN_RUN {
+                assert!(r.push(&packet(0x84), 0).unwrap());
+            }
+            if shown {
+                assert!(r.push(&packet(0x86), 0).unwrap());
+            }
+        }
+        assert_eq!(r.push(&packet(0x84), 0).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        r.flush();
+        assert!(r.push(&packet(0x82), 0).unwrap() && r.push(&packet(0x84), 0).unwrap());
+    }
+
+    /// El plazo de atasco empieza al esperar algo, no en el ultimo fotograma de antes de una
+    /// pausa o de quedarse sin datos.
+    #[test]
+    fn the_stall_clock_starts_with_the_first_pending_frame() {
+        let (mut r, _peer) = vp9_remote();
+        let old = Instant::now().checked_sub(STALL_TIMEOUT * 2).expect("equipo recien arrancado");
+        r.progress = old;
+        assert!(r.push(&packet(0x82), 0).unwrap());
+        let started = r.progress;
+        assert!(started > old);
+        // Con algo ya pendiente no se reinicia: asi se ve el atasco.
+        r.progress = old;
+        assert!(r.push(&packet(0x86), 0).unwrap());
+        assert_eq!(r.progress, old);
+    }
 
     /// Un proceso de GPU que tarda (equipo cargado) solo hace pasar a software lo que tiene
     /// software: HEVC sigue esperando, que rendirse era romper el video.

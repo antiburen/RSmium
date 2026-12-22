@@ -141,6 +141,11 @@ VP9 por DXVA:
   máximo de 32 en total), y reserva el hueco bajo el mismo cerrojo con el que cuenta. La parte es por renderer, no por
   sitio de la pestaña: una página con iframes de dos dominios suyos (dos renderers) tiene dos partes, dentro siempre de
   los 2 GiB del total. La página de pruebas `gpu` da también los fotogramas decodificados por cada proceso de GPU (pid).
+- VP9 no reordena: el proceso de medios tiene en camino como mucho lo que el reproductor tiene por delante (4) más dos,
+  sumando los que ya tiene sin mostrar; H.264 y HEVC siguen con 24, lo que un búfer de imágenes entero necesita. Los
+  paquetes que no devuelven imagen (un fotograma oculto suelto, lo anterior al primer fotograma clave) no cuentan; más
+  de 24 ocultos sueltos seguidos se toman como un fallo del flujo (se sigue por software, o con error por encima de
+  1080p). En la página local de 4K a 30 fps la memoria privada del proceso de GPU baja de unos 580 MB a unos 390 MB, sin más fotogramas perdidos.
 
 VP9 en Media Source Extensions:
 - El proceso de GPU dice al arrancar hasta qué tamaño decodifica VP9 de 8 y de 10 bits (prueba 8192x8192, 8192x4352,

@@ -2,7 +2,7 @@
 //! estado entre fotogramas y entradas hostiles. La conformidad con el hardware la prueban los
 //! vectores oficiales en `crates/browser/tests/vp9.rs`.
 
-use super::header::{Header, Persist, superframe};
+use super::header::{Header, Persist, returns_picture, superframe};
 use super::*;
 
 /// Escritor de bits del mas significativo al menos.
@@ -297,6 +297,54 @@ fn superframe_of(frames: &[&[u8]]) -> Vec<u8> {
     }
     v.push(marker);
     v
+}
+
+/// El proceso de medios cuenta fotogramas por llegar solo por los paquetes que devuelven imagen:
+/// contado otro (un oculto suelto, o lo anterior al primer fotograma clave) llenaria el cupo para
+/// siempre. Se compara con lo que hace el decodificador, tambien tras un salto.
+#[test]
+fn which_packets_return_a_picture() {
+    let (hidden, shown, key) = (inter_frame(0b10, false), inter_frame(0, true), key_frame());
+    let before_key = [shown.clone(), show_existing(0), hidden.clone(), superframe_of(&[&hidden, &shown])];
+    let after_key = [
+        key.clone(),
+        shown.clone(),
+        hidden.clone(),
+        show_existing(1),
+        superframe_of(&[&hidden, &shown]),
+        superframe_of(&[&hidden, &show_existing(1)]),
+        superframe_of(&[&hidden, &hidden]),
+    ];
+    let (mut d, mut need_key) = (Decoder::new(), true);
+    let check = |d: &mut Decoder, need_key: &mut bool, packets: &[Vec<u8>]| -> Vec<bool> {
+        packets
+            .iter()
+            .map(|p| {
+                let out = d.feed(p, 0, 1).unwrap().iter().any(|e| matches!(e, Event::Output { .. }));
+                assert_eq!(returns_picture(p, need_key), out, "{:02x?}", &p[..p.len().min(4)]);
+                out
+            })
+            .collect()
+    };
+    assert_eq!(check(&mut d, &mut need_key, &before_key), [false; 4]);
+    assert_eq!(check(&mut d, &mut need_key, &after_key), [true, true, false, true, true, true, false]);
+    // Tras un salto, otra vez nada hasta el fotograma clave.
+    d.flush();
+    need_key = true;
+    assert_eq!(check(&mut d, &mut need_key, &before_key), [false; 4]);
+    assert_eq!(check(&mut d, &mut need_key, &[superframe_of(&[&key, &shown])]), [true]);
+    // Un solo intra (oculto, perfil 0) tambien arranca.
+    let intra = Bits::default().put(2, 2).put(0, 2).put(0, 1).put(1, 1).put(0, 1).put(0, 1).put(1, 1).out.clone();
+    let mut need_key = true;
+    assert!(!returns_picture(&intra, &mut need_key) && !need_key);
+    // Perfil 3: un bit reservado antes de show_existing_frame.
+    let p3 = Bits::default().put(2, 2).put(1, 1).put(1, 1).put(0, 1).put(1, 1).put(0, 3).out.clone();
+    assert!(returns_picture(&p3, &mut false));
+    let p3_hidden = Bits::default().put(2, 2).put(1, 1).put(1, 1).put(0, 1).put(0, 1).put(1, 1).put(0, 1).out.clone();
+    assert!(!returns_picture(&p3_hidden, &mut false));
+    // Sin marca de fotograma o truncado: nada, sin panico.
+    assert!(!returns_picture(&[0x00], &mut false));
+    assert!(!returns_picture(&[], &mut false));
 }
 
 #[test]

@@ -25,7 +25,7 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 /// Fotogramas decodificados por delante del reloj.
-const VIDEO_AHEAD: usize = 4;
+pub(super) const VIDEO_AHEAD: usize = 4;
 /// Espera cuando un decodificador no admite mas entrada y aun no tiene salida: sus hilos estan
 /// trabajando, y volver a preguntar sin parar les quita la CPU que necesitan.
 const DECODER_WAIT: Duration = Duration::from_millis(2);
@@ -191,10 +191,11 @@ enum VDec {
 }
 
 impl VDec {
-    fn push(&mut self, p: &Packet) -> io::Result<bool> {
+    /// `queued`: fotogramas suyos que el reproductor tiene sin mostrar.
+    fn push(&mut self, p: &Packet, queued: usize) -> io::Result<bool> {
         match self {
             VDec::Local(d) => d.push(p),
-            VDec::Gpu(r) => r.push(p),
+            VDec::Gpu(r) => r.push(p, queued),
             VDec::Soft(d) => d.push(p),
         }
     }
@@ -769,7 +770,7 @@ impl Player {
                         }
                     } else if let Some(p) = v.parked.front() {
                         let t = Instant::now();
-                        let pushed = v.dec.push(p);
+                        let pushed = v.dec.push(p, v.ready.len());
                         self.o.control.add(5, t.elapsed().as_micros() as u32);
                         let pushed = match pushed {
                             Err(e) if v.dec.is_gpu() => return self.fall_back(e),
