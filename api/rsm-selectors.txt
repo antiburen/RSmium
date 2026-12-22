@@ -22,6 +22,7 @@ SelectorList:: fn to_css(&self) -> String
 SelectorList:: fn write(&self, out: &mut String)
 SelectorParser:: fn new(parent: Option<&'a SelectorList>, nested: bool) -> Self
 SelectorParser:: fn parse_list(&mut self, p: &mut Parser) -> Option<SelectorList>
+SelectorParser:: fn supports(p: &mut Parser) -> bool
 StateFlags:: const ACTIVE: Self = Self(1 <<1)
 StateFlags:: const AUTOFILL: Self = Self(1 <<18)
 StateFlags:: const CHECKED: Self = Self(1 <<7)

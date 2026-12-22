@@ -142,7 +142,8 @@ pub(crate) fn policy_url(cx: &Cx) -> Url {
 }
 
 /// URL base del documento: el primer `<base href>` o la URL del documento.
-pub(crate) fn base_url(cx: &Cx) -> Url {
+#[doc(hidden)] // interno de rsm-webapi
+pub fn base_url(cx: &Cx) -> Url {
     let version = cx.doc().version();
     if let Some((v, u)) = &cx.page.borrow().base_cache
         && *v == version

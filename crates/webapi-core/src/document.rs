@@ -665,7 +665,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         .method("getSelection", 0, crate::range::get_selection)
         .method("elementFromPoint", 2, crate::geometry::element_from_point)
         .method("elementsFromPoint", 2, crate::geometry::elements_from_point)
-        .getter("styleSheets", crate::cssom::style_sheets);
+        .getter("styleSheets", |cx, rt, c| (crate::areas::areas().style_sheets)(cx, rt, c));
     let c = crate::node::parent_node_mixin(c);
     let c = crate::events::handler_props(c, crate::events::GLOBAL_HANDLERS);
     let c = crate::events::handler_props(c, &["readystatechange", "visibilitychange", "DOMContentLoaded_"]);

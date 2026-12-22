@@ -1165,7 +1165,9 @@ impl Stylist {
                     };
                     self.walk(&sheet.rules, walk, None, l, container, import_depth + 1);
                 }
-                CssRule::FontFace(f) => self.font_faces.push(f.clone()),
+                // Sin familia o sin fuentes, la regla se ve en el CSSOM pero no define nada.
+                CssRule::FontFace(f) if !f.family.is_empty() && !f.sources.is_empty() => self.font_faces.push(f.clone()),
+                CssRule::FontFace(_) => {}
                 CssRule::Keyframes(k) => {
                     self.keyframes.insert(k.name.clone(), k.clone());
                 }
