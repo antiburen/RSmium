@@ -55,6 +55,32 @@ nobody gave to a page does not exist for it.
 Each frame paints into its own surface. The renderer that contains it says where it goes, how it is clipped and what covers it; the browser composites
 and dispatches the mouse with that same data, so whatever the user sees is what receives the click.
 
+## Permissions policy
+`rsm_net::permissions_policy` holds the one policy of the platform: for each document the browser computes which features it
+may use from the parent's policy, the frame element's `allow` and `allowfullscreen` attributes and the `Permissions-Policy`
+header of every document on the way down. Features: `fullscreen`, `picture-in-picture`, `cross-origin-isolated`. The result
+travels in the `DocContext` of the page; the browser checks it before granting anything and the renderer only receives the
+bits (`ScriptContext::features`) to answer its scripts.
+
+## Cross-origin isolation
+COOP `same-origin` and COEP (`require-corp` or `credentialless`) on a top-level document of a secure context open an
+isolated group (`rsm_net::isolation`). The browser decides it with the headers it received itself; the renderer only gets
+`crossOriginIsolated` in `ScriptContext` and picks the resolution of its clocks with it (5 us; 100 us outside), always with a
+random jump per interval like Chrome. An isolated document goes in a process per origin marked as isolated
+(`SiteKey::isolated`, `host/isolation.rs`), never shared with a non-isolated one; a frame of another origin goes in its own,
+with the origin at the top.
+
+- Requests: they carry the document's COEP (`Request::embedder_policy`). `require-corp` blocks `no-cors` responses from
+  another origin without `Cross-Origin-Resource-Policy`; `credentialless` lets them through without cookies. `rsm-net` does it
+  before handing over a single byte.
+- Frames: inside a document with COEP, a frame's document has to carry it (and CORP if it is from another origin); otherwise the
+  frame stays empty. The capability reaches a frame according to the permissions policy (`cross-origin-isolated`, by default only
+  to the same origin). The PDF viewer runs no scripts and is never isolated.
+- Dedicated workers: their script is requested with destination `worker` in `same-origin` mode and, if whoever creates it has
+  COEP, it has to carry it (the static imports of a module worker do not); they inherit `crossOriginIsolated` from their creator.
+- Windows: `window.open` gives no access to the new window nor is there an `opener` (always like `noopener`), so there are no
+  browsing context groups for COOP to separate.
+
 ## IndexedDB
 The data lives in the browser (`rsm-idb`), with one engine per profile: the normal one writes a log per partition and origin,
 encrypted with DPAPI like the rest of the profile; the incognito one lives only in memory. The renderer has the API (`rsm-webapi-idb/idb.js`,
@@ -139,6 +165,7 @@ page --WebGLRenderingContext (webapi)--> State::apply (webgl) --valid commands--
 | arch | - | CPU instructions (one of the `unsafe` crates, no operating system): prefetch hints (`prefetch_read`) and safe SIMD (`simd`) |
 | codec | - | inflate, gzip, zlib, brotli, zstd, checksums, base64 |
 | url | - | URL Standard, origins, registrable domain |
+| shmem | - | memory shared between threads in safe Rust: the store of `SharedArrayBuffer` and of shared WebAssembly memories |
 | encoding | - | Encoding Standard: encodings, BOM, prescan and detection |
 | net | sys, codec, url, tls | HTTP/1.1 and HTTP/2, cookies, cache, HSTS; Schannel TLS, or our own TLS 1.3 behind an off switch |
 | dom | - | arena tree |
@@ -150,8 +177,8 @@ page --WebGLRenderingContext (webapi)--> State::apply (webgl) --valid commands--
 | js-base | - | JS engine base: 8-byte value, strings, number-text conversion, BigInt, Unicode tables |
 | js-syntax | js-base | JS engine front end: lexer, AST, parser with early errors, regular expressions |
 | js-compiler | js-base, js-syntax | JS engine compiler: AST to bytecode, scopes and captures |
-| js | js-base, js-syntax, js-compiler | VM, GC, builtins, `Intl` and modules, without knowing about the DOM; re-exports `Value` from js-base |
-| wasm | - | WebAssembly: decoder, validator and interpreter (no JIT), store and instantiation |
+| js | js-base, js-syntax, js-compiler, shmem | VM, GC, builtins, `Intl` and modules, without knowing about the DOM; re-exports `Value` from js-base |
+| wasm | shmem | WebAssembly: decoder, validator and interpreter (no JIT), store and instantiation |
 | webapi-wasm | wasm, js, webapi-core | WebAssembly JS API (web API area) |
 | image | codec | PNG, JPEG, GIF, WebP, BMP, ICO |
 | idb | codec | IndexedDB: keys, message format and the browser's storage engine |
@@ -166,7 +193,7 @@ page --WebGLRenderingContext (webapi)--> State::apply (webgl) --valid commands--
 | layout | dom, css, text | box and fragment tree |
 | codecs | arch (sys and media in tests) | our own decoders (Opus, Vorbis, MP3, FLAC and VP9; VP8 pending): media process and, for `decodeAudioData`, renderer |
 | webapi-host | dom, css, webgl | web API contracts with the embedder: `Host` trait, 2D canvas (`CanvasBackend`, paths), WebGL (`WebGlBackend`) |
-| webapi-core | url, dom, html, css, js, idb, crypto, webapi-host | web API core: DOM, events, CSSOM, forms, network, canvas surfaces, workers, global setup; calls the areas through hooks (`areas.rs`) |
+| webapi-core | url, dom, html, css, js, idb, crypto, shmem, webapi-host | web API core: DOM, events, CSSOM, forms, network, canvas surfaces, workers, global setup; calls the areas through hooks (`areas.rs`) |
 | webapi-webgl | dom, js, webgl, webapi-host, webapi-core | WebGL 1 and 2 for scripts |
 | webapi-canvas | css, js, webapi-host, webapi-core | 2D canvas for scripts: 2D context, `Path2D`, gradients, patterns, `OffscreenCanvas`, `createImageBitmap` |
 | webapi-idb | idb, js, webapi-host, webapi-core | IndexedDB for scripts (`idb.js`) |

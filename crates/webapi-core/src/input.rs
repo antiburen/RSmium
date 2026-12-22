@@ -132,7 +132,8 @@ pub fn dispatch_trusted(cx: &Cx, rt: &mut Runtime, target: Option<NodeId>, ev: &
         Some(_) => return Ok(true),
         None => (rt.global_object(), Tgt::Window),
     };
-    let user = matches!(ev, TrustedEvent::Keyboard { kind, .. } if kind == "keydown")
+    // Escape no activa: es la tecla con la que el usuario se libra de la pagina.
+    let user = matches!(ev, TrustedEvent::Keyboard { kind, key, .. } if kind == "keydown" && key != "Escape")
         || matches!(ev, TrustedEvent::Mouse { kind, .. } | TrustedEvent::Pointer { kind, .. } if matches!(kind.as_str(), "mousedown" | "pointerdown" | "click" | "pointerup" | "mouseup"));
     let prev = cx.page.borrow().user_activation;
     if user {

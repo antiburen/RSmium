@@ -47,7 +47,8 @@ No soportado o pendiente:
 - `text-emphasis`: en escritura vertical las marcas no cambian de lado.
 - SVG: no hay `marker-*`, `vector-effect`, `baseline-shift`, `alignment-baseline`, `flood-*`, `lighting-color`,
   `color-interpolation*`, `shape-rendering` ni `mask-type`; `width` y `height` de CSS no dan tamaño a las formas.
-- Colores relativos, `attr()` fuera de `content`, `path()` en `clip-path`, `dir=auto`.
+- `attr()` fuera de `content`, `path()` en `clip-path`, `dir=auto`. Los colores relativos (`rgb(from ...)`) dan el
+  valor de Chrome, pero `element.style` devuelve el ya resuelto y no el texto escrito.
 - Estilos encapsulados: hojas por árbol de sombra (`<style>` y `adoptedStyleSheets`), `:host`, `:host()`,
   `:host-context()`, `::slotted()`, `::part()` y orden de los contextos de encapsulado; la herencia sigue el árbol
   aplanado. Sin `exportparts`. Las dependencias de las hojas de sombra no se registran: un cambio en un elemento de un

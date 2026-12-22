@@ -13,6 +13,17 @@ use std::cell::{Ref, RefCell, RefMut};
 use std::rc::Rc;
 use std::time::Duration;
 
+/// Pruebas: un mensaje serializado que aun no ha llegado a nadie ([`Window::serialize_for_tests`]).
+#[doc(hidden)]
+pub struct HeldMessage(Vec<crate::worker::Item>);
+
+/// `nombre: mensaje` de un error de JS.
+fn error_text(rt: &mut Runtime, e: Value) -> String {
+    let name = rt.get_property(e, "name").and_then(|n| rt.value_to_string(n)).unwrap_or_default();
+    let message = rt.get_property(e, "message").and_then(|m| rt.value_to_string(m)).unwrap_or_default();
+    format!("{name}: {message}")
+}
+
 /// Contexto de una pagina: `Runtime`, documento y objetos del DOM.
 pub struct Window {
     rt: Runtime,
@@ -49,7 +60,10 @@ impl Window {
     fn build(host: Box<dyn Host>, o: WindowOptions, doc: DocSlot, worker: Option<Rc<crate::worker::Child>>) -> Result<Window, String> {
         crate::areas::install(AREAS);
         let mut rt = Runtime::new(o.limits.clone());
-        rt.set_time_budget(Some(o.task_time_limit));
+        // Un worker dedicado no tiene tope por tarea, como en Chrome: no bloquea la pagina y puede
+        // calcular minutos (un AVIF grande). Lo paran `terminate()`, que la pagina se cierre o
+        // navegue y que lo recoja el GC, con la interrupcion de su runtime.
+        rt.set_time_budget(if worker.is_some() { None } else { Some(o.task_time_limit) });
         if let Some(clock) = o.budget_clock {
             rt.set_budget_clock(clock);
         }
@@ -165,6 +179,43 @@ impl Window {
     pub fn swap_tree(&mut self, tree: &mut crate::Tree) {
         std::mem::swap(&mut *self.cx.doc.borrow_mut(), tree);
     }
+    /// Pruebas: clona el valor de `expr` de esta ventana como un mensaje y lo reconstruye en el global
+    /// `got` de `to` ([`Window::serialize_for_tests`] y [`Window::deliver_for_tests`] seguidas), como si
+    /// llegara a otro realm (lo que ninguna pagina puede provocar entre un realm
+    /// aislado y otro que no). `claim_isolated` cambia solo lo que ve el nucleo del receptor mientras lo
+    /// reconstruye, para probar por separado sus comprobaciones y las de cada area.
+    #[doc(hidden)]
+    pub fn clone_to_for_tests(&mut self, to: &mut Window, expr: &str, claim_isolated: Option<bool>) -> Result<(), String> {
+        let message = self.serialize_for_tests(expr)?;
+        to.deliver_for_tests(message, claim_isolated)
+    }
+    /// Pruebas: serializa el valor de `expr` como un mensaje que aun no ha llegado a nadie.
+    #[doc(hidden)]
+    pub fn serialize_for_tests(&mut self, expr: &str) -> Result<HeldMessage, String> {
+        let expr = expr.to_string();
+        let items = self
+            .run(move |cx, rt| {
+                let v = rt.eval(&expr, "prueba").map_err(|e| e.to_string())?;
+                crate::worker::serialize(cx, rt, v, Value::UNDEFINED).map_err(|e| error_text(rt, e))
+            })
+            .ok_or("sin ejecutar")??;
+        Ok(HeldMessage(items))
+    }
+    /// Pruebas: reconstruye en el global `got` lo que guardo [`Window::serialize_for_tests`].
+    #[doc(hidden)]
+    pub fn deliver_for_tests(&mut self, message: HeldMessage, claim_isolated: Option<bool>) -> Result<(), String> {
+        let items = message.0;
+        self.run(move |cx, rt| {
+            let real = cx.page.borrow().cross_origin_isolated;
+            cx.page.borrow_mut().cross_origin_isolated = claim_isolated.unwrap_or(real);
+            let r = crate::worker::deserialize_ports(cx, rt, items);
+            cx.page.borrow_mut().cross_origin_isolated = real;
+            let (v, _) = r.map_err(|e| error_text(rt, e))?;
+            let g = rt.global_object();
+            rt.set_property(g, "got", v).map_err(|e| e.to_string())
+        })
+        .ok_or("sin ejecutar")?
+    }
     /// El `Runtime` de la pagina.
     pub fn runtime(&mut self) -> &mut Runtime {
         &mut self.rt
@@ -173,6 +224,11 @@ impl Window {
     /// dialogos modales), ya combinado con [`Host::interaction_state`].
     pub fn element_state(&self, node: NodeId) -> rsm_css::StateFlags {
         crate::state::element_state(&self.cx, node)
+    }
+    /// Numero de la ultima entrada de `node` en la capa superior como dialogo modal o popover:
+    /// la mas reciente tiene el mayor. Cero si nunca entro.
+    pub fn layer_entry(&self, node: NodeId) -> u32 {
+        self.cx.s.borrow().node_extra.get(&node).map_or(0, |x| x.layer_entry)
     }
 
     // ---- scripts ----
@@ -521,7 +577,8 @@ impl Window {
     }
     /// Hay callbacks de `requestAnimationFrame` pendientes.
     pub fn wants_animation_frame(&self) -> bool {
-        !self.cx.page.borrow().ev.frames.is_empty()
+        let p = self.cx.page.borrow();
+        !p.ev.frames.is_empty() || p.fullscreen.has_events()
     }
     /// Paso "update the rendering": callbacks de `requestAnimationFrame` con la
     /// marca de tiempo del fotograma.
@@ -575,16 +632,20 @@ impl Window {
     }
     /// `beforeunload`: devuelve verdadero si la pagina pide confirmar la salida.
     pub fn before_unload(&mut self) -> bool {
-        self.run(|cx, rt| {
-            let g = rt.global_object();
-            let (ev, d) = crate::events::new_event(cx, rt, "BeforeUnloadEvent", "beforeunload", false, true).ok()?;
-            crate::events::with_event(cx, d, |e| e.trusted = true);
-            let ok = crate::events::dispatch(cx, rt, crate::events::Tgt::Window, g, ev, d).ok()?;
-            let rv = crate::events::with_event(cx, d, |e| e.str("returnValue")).flatten();
-            Some(!ok || rv.is_some_and(|s| !s.is_empty()))
-        })
-        .flatten()
-        .unwrap_or(false)
+        self.cx.page.borrow_mut().leaving = Some("beforeunload");
+        let wants = self
+            .run(|cx, rt| {
+                let g = rt.global_object();
+                let (ev, d) = crate::events::new_event(cx, rt, "BeforeUnloadEvent", "beforeunload", false, true).ok()?;
+                crate::events::with_event(cx, d, |e| e.trusted = true);
+                let ok = crate::events::dispatch(cx, rt, crate::events::Tgt::Window, g, ev, d).ok()?;
+                let rv = crate::events::with_event(cx, d, |e| e.str("returnValue")).flatten();
+                Some(!ok || rv.is_some_and(|s| !s.is_empty()))
+            })
+            .flatten()
+            .unwrap_or(false);
+        self.cx.page.borrow_mut().leaving = None;
+        wants
     }
     /// `beforeunload` antes de que el navegador deje el documento, con `budget` para sus oyentes
     /// (despues las tareas vuelven a su plazo). Verdadero si piden confirmar la salida; si se
@@ -606,6 +667,7 @@ impl Window {
     /// `pagehide` (al guardarla en la cache de ida y vuelta, con `persisted`) o `pageshow` (al
     /// sacarla de ella).
     pub fn page_transition(&mut self, show: bool, persisted: bool) {
+        self.cx.page.borrow_mut().leaving = (!show).then_some("pagehide");
         self.run(move |cx, rt| {
             let g = rt.global_object();
             let ty = if show { "pageshow" } else { "pagehide" };
@@ -617,6 +679,7 @@ impl Window {
                 let _ = crate::events::dispatch(cx, rt, crate::events::Tgt::Window, g, ev, d);
             }
         });
+        self.cx.page.borrow_mut().leaving = None;
     }
     /// La pagina no puede entrar en la cache de ida y vuelta: escucha `unload` (como Chrome) o
     /// tiene workers vivos.
@@ -630,6 +693,7 @@ impl Window {
     /// Sin `pagehide` si ya lo recibio al intentar guardarla en la cache de ida y vuelta.
     pub fn unload(&mut self, budget: Duration, pagehide: bool) {
         self.set_budget(budget);
+        self.cx.page.borrow_mut().leaving = Some("unload");
         self.run(move |cx, rt| {
             let g = rt.global_object();
             if pagehide && let Ok((ev, d)) = crate::events::new_event(cx, rt, "PageTransitionEvent", "pagehide", false, false) {
@@ -791,6 +855,29 @@ impl Window {
     /// contestarla.
     pub fn permission_reply(&mut self, id: u32, granted: Option<bool>) {
         self.run(move |cx, _| crate::compat::permission_reply(cx, id, granted));
+    }
+
+    /// El navegador respondio a una peticion de pantalla completa (`id`, el que paso por
+    /// [`crate::Host::fullscreen`]) o, con `id` cero, saco de ella al documento.
+    pub fn fullscreen_reply(&mut self, id: u32, on: bool) {
+        self.run(move |cx, rt| {
+            let _ = crate::fullscreen::reply(cx, rt, id, on);
+        });
+    }
+
+    /// El elemento del marco `node` entra o sale de pantalla completa porque su documento lo
+    /// pide, con el permiso del navegador.
+    pub fn frame_fullscreen(&mut self, node: NodeId, on: bool) {
+        self.run(move |cx, rt| {
+            let _ = crate::fullscreen::frame_element(cx, rt, node, on);
+        });
+    }
+
+    /// El usuario pulso el boton de pantalla completa de los controles del video `node`.
+    pub fn fullscreen_from_controls(&mut self, node: NodeId) {
+        self.run(move |cx, rt| {
+            let _ = crate::fullscreen::from_controls(cx, rt, node);
+        });
     }
 
     pub fn media_notice(&mut self, node: NodeId, notice: crate::MediaNotice) {

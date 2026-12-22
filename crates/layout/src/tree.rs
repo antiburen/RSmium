@@ -46,6 +46,8 @@ pub enum Part {
     Before,
     After,
     Marker,
+    /// `::backdrop`: hermano anterior de su elemento, que esta en la capa superior.
+    Backdrop,
     Anonymous,
 }
 
@@ -88,6 +90,8 @@ pub(crate) mod flag {
     pub const LEGEND: u32 = 1 << 22;
     /// Texto solo de espacios en blanco, aunque `white-space` los conserve.
     pub const BLANK: u32 = 1 << 23;
+    /// Boton: su `width: auto` es el de su contenido tambien como caja de bloque.
+    pub const FIT: u32 = 1 << 24;
 }
 use flag::*;
 
@@ -227,6 +231,8 @@ pub(crate) struct Tree {
     /// `display: contents`, sin caja propia, y los que no llegan a dejar caja), para saber si
     /// cambian.
     loose: HashMap<NodeId, [Option<Rc<ComputedStyle>>; 2]>,
+    /// Caja `::backdrop` de cada elemento de la capa superior.
+    backdrops: HashMap<NodeId, u32>,
     all_dirty: bool,
     any_dirty: bool,
     anon_style: Option<(Rc<ComputedStyle>, Rc<ComputedStyle>)>,
@@ -245,6 +251,14 @@ fn shown_pseudo(styles: &StyleEngine, node: NodeId, p: PseudoElement) -> Option<
     styles.pseudo_style(node, p).filter(|s| s.layout.display != Display::None)
 }
 
+/// Estilo del `::backdrop` de un elemento de estilo `own`, si tiene que verse.
+fn shown_backdrop(styles: &StyleEngine, node: NodeId, own: &ComputedStyle) -> Option<Rc<ComputedStyle>> {
+    if own.top_layer == 0 {
+        return None;
+    }
+    shown_pseudo(styles, node, PseudoElement::Backdrop)
+}
+
 impl Tree {
     pub fn new() -> Self {
         Self {
@@ -259,6 +273,7 @@ impl Tree {
             containers: HashSet::new(),
             lang: None,
             loose: HashMap::new(),
+            backdrops: HashMap::new(),
             all_dirty: true,
             any_dirty: true,
             anon_style: None,
@@ -419,7 +434,14 @@ impl Tree {
                 .pseudo_style(node, PseudoElement::Marker)
                 .is_none_or(|b| a.font != b.font || a.text.color != b.text.color || a.misc.content != b.misc.content)
         });
+        let backdrop = self.backdrops.get(&node).map(|&b| &self.b(b).style);
+        let wanted = styles.style(node).and_then(|s| shown_backdrop(styles, node, &s));
         marker
+            || match (backdrop, wanted) {
+                (None, None) => false,
+                (Some(a), Some(b)) => !Rc::ptr_eq(a, &b) && **a != *b,
+                _ => true,
+            }
             || [(Part::Before, PseudoElement::Before), (Part::After, PseudoElement::After)].into_iter().any(
                 // Uno con `display: none` no tiene caja: no cuenta.
                 |(part, p)| match (old(part), shown_pseudo(styles, node, p)) {
@@ -471,6 +493,7 @@ impl Tree {
             self.generated = Generated::default();
             self.containers.clear();
             self.loose.clear();
+            self.backdrops.clear();
             self.root = NONE;
         }
         self.stamp += 1;
@@ -596,6 +619,12 @@ impl Tree {
             self.borders.remove(&i);
             self.containers.remove(&i);
             self.generated.forget(i);
+            if part == Part::Backdrop
+                && let Some(n) = node
+                && self.backdrops.get(&n) == Some(&i)
+            {
+                self.backdrops.remove(&n);
+            }
             if matches!(part, Part::Element | Part::Text)
                 && let Some(s) = node.and_then(|n| self.slot_mut(n))
                 && s.bx == i
@@ -729,6 +758,11 @@ impl Tree {
         };
         let same_parent = old != NONE && self.b(old).parent == up_box;
         if clean && same_parent && !self.b(old).is(SPILLED) {
+            // El telon, si lo habia, se queda con su elemento.
+            if let Some(&b) = self.backdrops.get(&node) {
+                self.bm(b).seen = stamp;
+                frames[sink].out.push(b);
+            }
             self.bm(old).seen = stamp;
             frames[sink].out.push(old);
             return;
@@ -767,6 +801,12 @@ impl Tree {
             self.containers.insert(b);
         } else {
             self.containers.remove(&b);
+        }
+        self.backdrops.remove(&node);
+        if let Some(st) = shown_backdrop(styles, node, &style) {
+            let backdrop = self.pseudo_box(src, node, Part::Backdrop, st);
+            self.backdrops.insert(node, backdrop);
+            frames[sink].out.push(backdrop);
         }
         frames[sink].out.push(b);
         let mut f = Frame {

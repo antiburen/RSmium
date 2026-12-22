@@ -2,6 +2,8 @@
 //! particion y el origen que fijo el navegador, y las respuestas vuelven troceadas.
 
 use super::{DocContext, NetContext, PageEvent, Processes, storage_out};
+use rsm_cache::Embedder;
+use rsm_net::isolation::Coep;
 use rsm_protocol::{DocumentId, PageId};
 
 /// Particion y origen de IndexedDB de un documento: la misma particion que `localStorage`
@@ -34,7 +36,15 @@ impl Processes {
             return self.violation(host, "Cache Storage desde un origen opaco".into(), out);
         }
         let (part, incognito) = (origin_key(c, &p.net), p.net.incognito);
-        if let Err(e) = self.cache.receive(incognito, rsm_idb::Client { host, page, doc, ctx }, &part, data) {
+        // La COEP que el navegador asigno: la del documento o, si la exige solo el, la del worker
+        // (quien manda la llamada lo dice el renderer: nunca rebaja la del documento).
+        let own = p.tree.workers.coep(doc, ctx).filter(|_| ctx != 0 && !c.isolation.coep.isolates());
+        let embedder = match own.unwrap_or(c.isolation.coep) {
+            Coep::UnsafeNone => Embedder::UnsafeNone,
+            Coep::RequireCorp => Embedder::RequireCorp,
+            Coep::Credentialless => Embedder::Credentialless,
+        };
+        if let Err(e) = self.cache.receive(incognito, rsm_idb::Client { host, page, doc, ctx }, &part, data, embedder) {
             return self.violation(host, e, out);
         }
         self.deliver_cache(out);
@@ -151,6 +161,8 @@ mod tests {
             top_origin: Url::parse("https://blog.example/").unwrap().origin(),
             url,
             address_space: rsm_net::AddressSpace::Public,
+            isolation: Default::default(),
+            policy: Default::default(),
         };
         // Marco de otro sitio: particionado por el sitio de nivel superior.
         assert_eq!(origin_key(&c, &net), ("https://blog.example".to_string(), "https://widget.example".to_string()));

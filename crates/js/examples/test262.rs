@@ -18,48 +18,32 @@ use std::time::Duration;
 
 /// Caracteristicas declaradas como no soportadas por el motor.
 const UNSUPPORTED: &[&str] = &[
-    "Atomics",
-    "SharedArrayBuffer",
     "Temporal",
     "ShadowRealm",
-    "iterator-helpers",
-    "set-methods",
     "resizable-arraybuffer",
     "arraybuffer-transfer",
     "decorators",
     "explicit-resource-management",
     "Float16Array",
-    "json-parse-with-source",
-    "RegExp.escape",
     "regexp-modifiers",
     "regexp-duplicate-named-groups",
-    "promise-try",
-    "Math.sumPrecise",
     "uint8array-base64",
     "source-phase-imports",
     "import-defer",
-    "Error.isError",
-    "iterator-sequencing",
-    "upsert",
     "tail-call-optimization",
     "cross-realm",
     "host-gc-required",
-    "legacy-regexp",
     "IsHTMLDDA",
     "import-bytes",
     "import-text",
     "Atomics.waitAsync",
-    "Atomics.pause",
     "canonical-tz",
     "immutable-arraybuffer",
     "nonextensible-applies-to-private",
     "await-dictionary",
-    "joint-iteration",
     "iterator-chunking",
     "error-stack-accessor",
     "export-defer",
-    "Iterator.prototype.join",
-    "iterator-includes",
     "regexp-buffer-boundaries",
     // Intl: lo que el motor declara como no soportado.
     "Intl.DurationFormat",
@@ -164,6 +148,155 @@ fn install_host(rt: &mut Runtime) {
         let _ = rt.define_property(g, "__print", v, false);
         Ok(Value::UNDEFINED)
     });
+}
+
+/// `$262.agent`: agentes concurrentes (hilos con su propio runtime) que comparten un
+/// SharedArrayBuffer con el principal, para las pruebas de `Atomics.wait`/`notify`.
+/// Memoria y numero de una difusion (el de un BigInt, en texto).
+type Broadcast = (Arc<rsm_shmem::SharedMemory>, Result<f64, String>);
+
+#[derive(Default)]
+struct Hub {
+    /// Mensaje difundido: memoria, numero (o texto de un BigInt) y generacion.
+    msg: Mutex<(Option<Broadcast>, u64, usize)>,
+    cv: std::sync::Condvar,
+    reports: Mutex<std::collections::VecDeque<String>>,
+    started: AtomicUsize,
+    stops: Mutex<Vec<rsm_js::InterruptHandle>>,
+    threads: Mutex<Vec<std::thread::JoinHandle<()>>>,
+}
+
+fn clock() -> f64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed().as_secs_f64() * 1000.0
+}
+
+fn sleep_ms(rt: &mut Runtime, v: Value) {
+    let ms = rt.value_to_string(v).ok().and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0);
+    std::thread::sleep(Duration::from_secs_f64(ms.clamp(0.0, 10_000.0) / 1000.0));
+}
+
+fn install_agent(rt: &mut Runtime, h: Value, hub: &Arc<Hub>) {
+    let a = rt.object();
+    let root = rt.root(a);
+    let hb = hub.clone();
+    let start = rt.new_function("start", 1, move |rt, c| {
+        let src = rt.value_to_string(c.arg(0)).map_err(|e| e.value)?;
+        let hub = hb.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let t = std::thread::spawn(move || agent_main(&src, &hub, tx));
+        hb.threads.lock().unwrap().push(t);
+        // Espera a que el agente este en marcha.
+        if let Ok(s) = rx.recv_timeout(Duration::from_secs(10)) {
+            hb.stops.lock().unwrap().push(s);
+            hb.started.fetch_add(1, Ordering::SeqCst);
+        }
+        Ok(Value::UNDEFINED)
+    });
+    let _ = rt.set_property(root.get(rt), "start", start);
+    let hb = hub.clone();
+    let broadcast = rt.new_function("broadcast", 2, move |rt, c| {
+        let Some(m) = rt.shared_memory_of(c.arg(0)) else { return Err(rt.string("broadcast sin SharedArrayBuffer").map_err(|e| e.value)?) };
+        let id = match c.arg(1).as_number() {
+            Some(n) => Ok(n),
+            None => Err(rt.value_to_string(c.arg(1)).map_err(|e| e.value)?),
+        };
+        let n = hb.started.load(Ordering::SeqCst);
+        let mut g = hb.msg.lock().unwrap();
+        *g = (Some((m, id)), g.1 + 1, 0);
+        hb.cv.notify_all();
+        // Hasta que todos lo hayan recogido.
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while g.2 < n && std::time::Instant::now() < deadline {
+            g = hb.cv.wait_timeout(g, Duration::from_millis(10)).unwrap().0;
+        }
+        Ok(Value::UNDEFINED)
+    });
+    let _ = rt.set_property(root.get(rt), "broadcast", broadcast);
+    let hb = hub.clone();
+    let get_report = rt.new_function("getReport", 0, move |rt, _| match hb.reports.lock().unwrap().pop_front() {
+        Some(s) => rt.string(&s).map_err(|e| e.value),
+        None => Ok(Value::NULL),
+    });
+    let _ = rt.set_property(root.get(rt), "getReport", get_report);
+    install_agent_common(rt, root.get(rt));
+    let _ = rt.set_property(h, "agent", root.get(rt));
+}
+
+fn install_agent_common(rt: &mut Runtime, a: Value) {
+    let sleep = rt.new_function("sleep", 1, |rt, c| {
+        sleep_ms(rt, c.arg(0));
+        Ok(Value::UNDEFINED)
+    });
+    let _ = rt.set_property(a, "sleep", sleep);
+    let now = rt.new_function("monotonicNow", 0, |_, _| Ok(Value::from(clock())));
+    let _ = rt.set_property(a, "monotonicNow", now);
+}
+
+/// Un agente: su runtime, que si puede bloquearse; recibe la difusion y llama a su funcion.
+fn agent_main(src: &str, hub: &Arc<Hub>, ready: std::sync::mpsc::Sender<rsm_js::InterruptHandle>) {
+    let mut rt = Runtime::new(Limits::default());
+    rt.expose_shared_array_buffer();
+    let h = rt.object();
+    let root = rt.root(h);
+    let a = rt.object();
+    let ar = rt.root(a);
+    let cb: Rc<RefCell<Option<Rooted>>> = Rc::default();
+    let cb2 = cb.clone();
+    let recv = rt.new_function("receiveBroadcast", 1, move |rt, c| {
+        *cb2.borrow_mut() = Some(rt.root(c.arg(0)));
+        Ok(Value::UNDEFINED)
+    });
+    let _ = rt.set_property(ar.get(&rt), "receiveBroadcast", recv);
+    let hb = hub.clone();
+    let report = rt.new_function("report", 1, move |rt, c| {
+        let s = rt.value_to_string(c.arg(0)).unwrap_or_default();
+        hb.reports.lock().unwrap().push_back(s);
+        Ok(Value::UNDEFINED)
+    });
+    let _ = rt.set_property(ar.get(&rt), "report", report);
+    let leaving = rt.new_function("leaving", 0, |_, _| Ok(Value::UNDEFINED));
+    let _ = rt.set_property(ar.get(&rt), "leaving", leaving);
+    let av = ar.get(&rt);
+    install_agent_common(&mut rt, av);
+    let _ = rt.set_property(root.get(&rt), "agent", ar.get(&rt));
+    let g = rt.global_object();
+    let _ = rt.define_property(g, "$262", root.get(&rt), false);
+    let _ = ready.send(rt.interrupt_handle());
+    if rt.eval(src, "agent").is_err() {
+        return;
+    }
+    let _ = rt.run_microtasks();
+    let Some(f) = cb.borrow_mut().take() else { return };
+    // Espera la difusion (o el final de la prueba).
+    let seen = hub.msg.lock().unwrap().1;
+    let mut g = hub.msg.lock().unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while g.1 == seen && g.0.is_none() && std::time::Instant::now() < deadline {
+        g = hub.cv.wait_timeout(g, Duration::from_millis(10)).unwrap().0;
+    }
+    let Some((m, id)) = g.0.clone() else { return };
+    g.2 += 1;
+    hub.cv.notify_all();
+    drop(g);
+    let sab = rt.shared_array_buffer(m, false);
+    let idv = match id {
+        Ok(n) => Value::from(n),
+        Err(s) => rt.eval(&format!("{s}n"), "id").unwrap_or(Value::UNDEFINED),
+    };
+    let fv = f.get(&rt);
+    let _ = rt.call_function(fv, Value::UNDEFINED, &[sab, idv]);
+    let _ = rt.run_microtasks();
+}
+
+/// Para y espera a los agentes de una prueba.
+fn stop_agents(hub: &Hub) {
+    for s in hub.stops.lock().unwrap().drain(..) {
+        s.interrupt();
+    }
+    for t in hub.threads.lock().unwrap().drain(..) {
+        let _ = t.join();
+    }
 }
 
 type Pending = Rc<RefCell<Vec<(DynamicImport, Rooted)>>>;
@@ -283,9 +416,29 @@ fn resolve(from: &Path, spec: &str) -> PathBuf {
 
 /// Ejecuta un caso en un modo; Err describe el fallo.
 fn run_case(path: &Path, src: &str, meta: &Meta, harness: &HashMap<String, String>, strict: bool, stress: bool) -> Result<(), String> {
+    let hub = Arc::new(Hub::default());
+    let r = run_case_in(path, src, meta, harness, strict, stress, &hub);
+    stop_agents(&hub);
+    r
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_case_in(path: &Path, src: &str, meta: &Meta, harness: &HashMap<String, String>, strict: bool, stress: bool, hub: &Arc<Hub>) -> Result<(), String> {
     let mut rt = Runtime::new(Limits::default());
     rt.set_time_budget(Some(Duration::from_secs(if stress { 60 } else { 10 })));
+    // El presupuesto se mide en CPU de este hilo: en un equipo cargado o lento, lo que pasa esperando
+    // turno no convierte en fallo una prueba larga (RULES, regla 9).
+    rt.set_budget_clock(|| rsm_sys::process::current_thread_cpu_time().ok());
+    // Con `SharedArrayBuffer`, como un contexto aislado. El hilo principal puede bloquearse (lo
+    // supone el arnes de los agentes, como d8), salvo en las pruebas `CanBlockIsFalse`, que son el
+    // caso del hilo principal de una pagina.
+    rt.expose_shared_array_buffer();
+    rt.set_can_block(!meta.flags.iter().any(|f| f == "CanBlockIsFalse"));
     install_host(&mut rt);
+    let g = rt.global_object();
+    if let Ok(h) = rt.get_property(g, "$262") {
+        install_agent(&mut rt, h, hub);
+    }
     let raw = meta.flags.iter().any(|f| f == "raw");
     let is_async = meta.flags.iter().any(|f| f == "async");
     if !raw {
@@ -390,9 +543,7 @@ fn main() {
                 let meta = parse_meta(&src);
                 let is = |x: &str| meta.flags.iter().any(|f| f == x);
                 let cross = meta.features.iter().any(|x| x == "cross-realm");
-                let skip = meta.features.iter().any(|x| UNSUPPORTED.contains(&x.as_str()) && !(realms && x == "cross-realm"))
-                    || is("CanBlockIsTrue")
-                    || (realms && !cross);
+                let skip = meta.features.iter().any(|x| UNSUPPORTED.contains(&x.as_str()) && !(realms && x == "cross-realm")) || (realms && !cross);
                 if skip {
                     stats.lock().unwrap().entry(dir).or_default()[2] += 1;
                     continue;

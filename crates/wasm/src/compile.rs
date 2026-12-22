@@ -9,7 +9,7 @@
 
 use crate::Error;
 use crate::gc::GcOp;
-use crate::ins::{self, CmpOp, Cold, Ins, M};
+use crate::ins::{self, ATOMIC_K, CmpOp, Cold, Ins, M};
 use crate::module::{FuncBody, Module};
 use crate::numsig::{SIMD, num_sig};
 use crate::ops::{self, BlockType, Catch, Op};
@@ -693,10 +693,84 @@ impl<'a> Tr<'a> {
         }
     }
 
+    /// Funde `a + b` o `a - b` (`f32` o `f64`) con el producto que calcula uno de los dos operandos, o
+    /// los dos. Cada operacion sigue redondeando por separado (no es `fma`), asi que el valor es el
+    /// mismo; solo se ahorran despachos. La carga util de un NaN puede cambiar (la suma se compila en
+    /// cualquier orden de operandos, aqui y sin fundir), como permite la especificacion: solo pide un
+    /// NaN aritmetico, y canonico si lo eran las entradas. Si funde, quita los productos ya emitidos.
+    fn fuse_mul_add(&mut self, code: u16, a: Entry, b: Entry) -> Option<Ins> {
+        let wide = code >= 0xa0;
+        let sub = code == 0x93 || code == 0xa1;
+        let mul = |i: Ins| match (i, wide) {
+            (Ins::F32Mul(x), false) | (Ins::F64Mul(x), true) => Some(x),
+            _ => None,
+        };
+        let d = a.slot as u16;
+        let n16 = |x: u32| x as u16;
+        if let Some(y) = self.last_producer(&b).and_then(mul) {
+            // Los dos operandos son productos: el de `a`, justo antes del de `b`. Sin el de `b` nadie
+            // pisa ya lo que lee el de `a`; el de `b` no puede leer lo que escribe el de `a` (es el
+            // operando de debajo), pero se comprueba.
+            // Solo en `f32` (en `f64` no queda sitio en el enum de instrucciones y es raro).
+            let n = self.code.ins.len();
+            if !wide
+                && matches!(a.src, Src::Temp)
+                && n >= 2
+                && n - 2 >= self.fence
+                && let Some(x) = mul(self.code.ins[n - 2])
+                && x.d == a.slot
+                && y.a != x.d
+                && y.b != x.d
+            {
+                self.code.ins.truncate(n - 2);
+                self.patch = None;
+                let (a, b, c, e) = (n16(x.a), n16(x.b), n16(y.a), n16(y.b));
+                return Some(if sub { Ins::F32Mul2Sub { d, a, b, c, e } } else { Ins::F32Mul2Add { d, a, b, c, e } });
+            }
+            // Una constante en `a` se carga en su ranura, que el producto no lee (esta por debajo).
+            self.code.ins.pop();
+            self.patch = None;
+            let c = n16(self.src(a));
+            let (a, b) = (n16(y.a), n16(y.b));
+            return Some(match (wide, sub) {
+                (false, false) => Ins::F32MulAdd { d, a, b, c },
+                (false, true) => Ins::F32SubMul { d, a, b, c },
+                (true, false) => Ins::F64MulAdd { d, a, b, c },
+                (true, true) => Ins::F64SubMul { d, a, b, c },
+            });
+        }
+        let x = self.last_producer(&a).and_then(mul)?;
+        // Una constante en `b` se carga en la ranura de encima de `a`, que el producto puede leer.
+        if matches!(b.src, Src::Const(_)) && (x.a == b.slot || x.b == b.slot) {
+            return None;
+        }
+        self.code.ins.pop();
+        self.patch = None;
+        let c = n16(self.src(b));
+        let (a, b) = (n16(x.a), n16(x.b));
+        Some(match (wide, sub) {
+            (false, false) => Ins::F32MulAdd { d, a, b, c },
+            (false, true) => Ins::F32MulSub { d, a, b, c },
+            (true, false) => Ins::F64MulAdd { d, a, b, c },
+            (true, true) => Ins::F64MulSub { d, a, b, c },
+        })
+    }
+
     fn binop(&mut self, code: u16) {
         let b = self.pop();
         let a = self.pop();
         let d = a.slot;
+        // `(x - y) << k`: la resta (que solo lee este desplazamiento) y el desplazamiento en una.
+        if code == 0x74
+            && let Src::Const(k) = b.src
+            && let Some(Ins::I32Sub(x)) = self.last_producer(&a)
+        {
+            self.code.ins.pop();
+            self.patch = None;
+            self.emit_val(Ins::I32SubShlI { d, a: x.a, b: x.b, sh: (k & 31) as u8 }, d);
+            self.push_temp(false);
+            return;
+        }
         // `x + (y << k)`: indexado de arrays en una instruccion.
         if code == 0x6a {
             for (sh_e, other) in [(b, a), (a, b)] {
@@ -769,6 +843,15 @@ impl<'a> Tr<'a> {
                     return;
                 }
             }
+        }
+        // `x * y +- z` y `x * y +- z * w` en coma flotante: los productos (que solo lee esta) y la
+        // suma o resta en una instruccion.
+        if matches!(code, 0x92 | 0x93 | 0xa0 | 0xa1)
+            && let Some(i) = self.fuse_mul_add(code, a, b)
+        {
+            self.emit_val(i, d);
+            self.push_temp(false);
+            return;
         }
         // Constante a la izquierda: se cambia de lado (o resta al reves) para usarla como inmediato.
         if let (Src::Const(v), false) = (a.src, matches!(b.src, Src::Const(_))) {
@@ -885,6 +968,7 @@ impl<'a> Tr<'a> {
 
     fn mem_access(&mut self, code: u8, a: &ops::MemArg, is_load: bool) {
         let mt = self.m.memories[a.mem as usize];
+        // Las compartidas no se prestan como porcion al bucle (otros hilos las escriben): por `MemOp`.
         let fast = a.mem == 0 && !mt.memory64 && a.offset <= u32::MAX as u64;
         let (_, t) = if is_load { crate::validate::load_info(code) } else { crate::validate::store_info(code) };
         if is_load {
@@ -1001,6 +1085,23 @@ impl<'a> Tr<'a> {
                     0x3b | 0x3d => Ins::StoreI16 { a, off, imm },
                     _ => Ins::StoreI8 { a, off, imm },
                 });
+                return;
+            }
+            // El valor lo acaba de cargar la instruccion anterior (y solo lo lee este almacenamiento):
+            // una copia de memoria a memoria. La direccion de destino, si es constante, va a su
+            // ranura, que la carga no lee (esta por debajo del valor).
+            if fast
+                && let Some(l) = self.last_producer(&val)
+                && let Some(m) = match (l, code) {
+                    (Ins::I32Load(m), 0x36) | (Ins::F32Load(m), 0x38) | (Ins::I64Load(m), 0x37) | (Ins::F64Load(m), 0x39) => Some(m),
+                    _ => None,
+                }
+            {
+                self.code.ins.pop();
+                self.patch = None;
+                let sa = self.src(addr);
+                let (a, b, oa, ob) = (m.a as u16, sa as u16, m.off, a.offset as u32);
+                self.emit(if matches!(code, 0x36 | 0x38) { Ins::MemCopy4 { a, b, oa, ob } } else { Ins::MemCopy8 { a, b, oa, ob } });
                 return;
             }
             let sv = self.src(val);
@@ -1387,7 +1488,30 @@ impl<'a> Tr<'a> {
                         _ => {
                             let sa = self.src(a);
                             let sb = self.src(b);
-                            Ins::SelectR { d: d16, a: n16(sa), b: n16(sb), c: c16 }
+                            // La comparacion i32 de justo antes escribe la condicion (en una temporal o
+                            // en una local): las dos en una, que sigue escribiendo la condicion.
+                            let n = self.code.ins.len();
+                            let cmp = match n.checked_sub(1).filter(|&k| k >= self.fence).map(|k| self.code.ins[k]) {
+                                Some(Ins::I32Eq(x)) => Some((CmpOp::Eq, x)),
+                                Some(Ins::I32Ne(x)) => Some((CmpOp::Ne, x)),
+                                Some(Ins::I32LtS(x)) => Some((CmpOp::LtS, x)),
+                                Some(Ins::I32LtU(x)) => Some((CmpOp::LtU, x)),
+                                Some(Ins::I32GtS(x)) => Some((CmpOp::GtS, x)),
+                                Some(Ins::I32GtU(x)) => Some((CmpOp::GtU, x)),
+                                Some(Ins::I32LeS(x)) => Some((CmpOp::LeS, x)),
+                                Some(Ins::I32LeU(x)) => Some((CmpOp::LeU, x)),
+                                Some(Ins::I32GeS(x)) => Some((CmpOp::GeS, x)),
+                                Some(Ins::I32GeU(x)) => Some((CmpOp::GeU, x)),
+                                _ => None,
+                            };
+                            match cmp {
+                                Some((op, x)) if x.d == sc => {
+                                    self.code.ins.pop();
+                                    self.patch = None;
+                                    Ins::CmpSelR { op, c: c16, p: n16(x.a), q: n16(x.b), d: d16, a: n16(sa), b: n16(sb) }
+                                }
+                                _ => Ins::SelectR { d: d16, a: n16(sa), b: n16(sb), c: c16 },
+                            }
                         }
                     };
                     self.emit_val(i, d);
@@ -1499,6 +1623,23 @@ impl<'a> Tr<'a> {
             Op::MemoryCopy { dst, src } => self.cold(Cold::MemoryCopy, 3, 0, *dst, *src),
             Op::MemoryInit { data, mem } => self.cold(Cold::MemoryInit, 3, 0, *data, *mem),
             Op::DataDrop(d) => self.cold(Cold::DataDrop, 0, 0, *d, 0),
+            Op::Atomic(sub, a) => {
+                use crate::ops::AtomicKind as K;
+                let (kind, _, _) = crate::ops::atomic_info(*sub);
+                let (n_in, out) = match kind {
+                    K::Load => (1, true),
+                    K::Store => (2, false),
+                    K::Notify | K::Rmw(_) => (2, true),
+                    K::Wait | K::Cmpxchg => (3, true),
+                };
+                let side = self.side(Side::Mem { mem: a.mem, off: a.offset, lane: 0 });
+                let base = self.pop_materialized(n_in);
+                self.emit(Ins::MemOp { k: ATOMIC_K + *sub as u16, v: base, a: base, side });
+                if out {
+                    self.push_temp(false);
+                }
+            }
+            Op::AtomicFence => self.cold(Cold::AtomicFence, 0, 0, 0, 0),
             Op::I32Const(v) => {
                 self.push(Src::Const(*v as u32 as u64), false);
             }
@@ -1807,6 +1948,17 @@ fn fuse_branches(ins: &mut [Ins]) {
         };
         if let Ins::I32AddI(x) = ins[i - 1] {
             ins[i - 1] = Ins::I32AddIBr { d: n16(x.d), a: n16(x.a), cost, imm: x.imm, t };
+        }
+    }
+    // Almacenamiento por el puntero de un contador de bucle justo antes de su `I32AddIBrCmp`.
+    for i in 1..ins.len() {
+        if let (Ins::I32Store(m), Ins::I32AddIBrCmp { op, d, imm, c, cost, t }) = (ins[i - 1], ins[i])
+            && m.a == d as u32
+            && m.off == 0
+            && let Ok(v) = u16::try_from(m.v)
+            && let Ok(imm) = i8::try_from(imm)
+        {
+            ins[i - 1] = Ins::I32StoreAddIBrCmp { op, v, d, imm, c, cost, t };
         }
     }
     // Un `I32AddIBr` que salta a otro (sin cobrar el primero; los dos sobre su propia ranura): uno

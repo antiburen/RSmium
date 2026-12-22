@@ -245,7 +245,7 @@ impl View {
             range: [(m.min_left * s, (m.max_left * s).floor()), (0.0, (m.max_top * s).floor())],
             area: IRect::new(0, 0, ((client.w * s).round() as i32).min(w as i32), ((client.h * s).round() as i32).min(h as i32)),
             cover: view.round_out(),
-            rigid: rigid || self.shared.media.borrow().full.is_some(),
+            rigid: rigid || !self.ui.fullscreen.is_empty(),
             own_wheel: if self.env.composited { self.own_wheel() } else { Vec::new() },
             scale: s,
             reduced_motion: self.env.reduced_motion,
@@ -325,10 +325,6 @@ impl<'a> Painter<'a> {
 
     fn run(&mut self) {
         let v = self.v;
-        let full = v.shared.media.borrow().full;
-        if let Some(n) = full {
-            return self.fullscreen(n);
-        }
         // Los grupos abiertos que no se emitieron por quedar fuera.
         let mut skipped = 0usize;
         // Grupos abiertos que son de un elemento con mascara.
@@ -735,40 +731,18 @@ impl<'a> Painter<'a> {
             }
             done = true;
         }
-        if mediaui::has_controls(self.doc, n, false) {
+        let full = self.v.fullscreen_element() == Some(n);
+        if mediaui::has_controls(self.doc, n, full) {
             if !done
                 && has_poster
                 && let Some((image, _, size)) = shared.node_image(n)
             {
                 self.object(&image.key, size, i, st);
             }
-            mediaui::paint(self, n, st, i.rect, false);
+            mediaui::paint(self, n, st, i.rect, full);
             done = true;
         }
         done
-    }
-
-    /// El video a pantalla completa, con sus controles, en vez de la pagina.
-    fn fullscreen(&mut self, n: NodeId) {
-        let Some(st) = self.v.styles.style(n) else { return };
-        let (w, h) = self.v.env.css_size();
-        let port = rsm_layout::Rect::new(0.0, 0.0, w, h);
-        let all = self.snap(port);
-        self.rec.rect(all, Color::BLACK);
-        let size = self.v.shared.media.borrow().size(n);
-        if let Some((vw, vh)) = size {
-            let k = (w / vw as f32).min(h / vh as f32);
-            let (iw, ih) = (vw as f32 * k, vh as f32 * k);
-            let dest = self.snap(rsm_layout::Rect::new((w - iw) / 2.0, (h - ih) / 2.0, iw, ih));
-            let player = self.v.shared.media.borrow().overlay_player(n).filter(|_| self.v.env.video_overlay);
-            let holed = player.is_some_and(|p| self.rec.hole(p, dest, all, Radii::default()));
-            self.v.shared.media.borrow_mut().set_overlay(n, holed);
-            let picture = if holed { None } else { self.v.shared.media.borrow_mut().picture(n, dest.w) };
-            if let Some(b) = picture {
-                self.rec.image(&b, whole(&b), dest, ImageQuality::Low);
-            }
-        }
-        mediaui::paint(self, n, &st, port, true);
     }
 
     /// Imagen con `object-fit` y `object-position`, recortada al hueco.

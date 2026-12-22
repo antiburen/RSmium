@@ -62,7 +62,10 @@ fn paint_only(id: LonghandId) -> bool {
 
 pub(crate) fn only_paint_differs(a: &ComputedStyle, b: &ComputedStyle) -> bool {
     let collapse = |s: &ComputedStyle| s.inherited.visibility == Visibility::Collapse;
-    collapse(a) == collapse(b) && a.diff(b).into_iter().all(paint_only)
+    // Lo que decide la colocacion y no es ninguna propiedad (la posicion estatica y el bloque
+    // contenedor de la capa superior).
+    let placed = a.original_display == b.original_display && a.top_layer == b.top_layer;
+    collapse(a) == collapse(b) && placed && a.diff(b).into_iter().all(paint_only)
 }
 
 pub(crate) fn is_scroller(st: &ComputedStyle) -> bool {
@@ -194,6 +197,9 @@ pub(crate) fn classify(e: &Element, st: &ComputedStyle, replaced: bool, in_flex:
     }
     if e.namespace != Namespace::Html {
         return (kind, flags);
+    }
+    if e.name == "button" || button_label(e).is_some() {
+        flags |= FIT;
     }
     match &*e.name.as_str() {
         "br" => return (Kind::Br, INLINE_LEVEL),

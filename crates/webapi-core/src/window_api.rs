@@ -11,7 +11,7 @@ use crate::cx::{Cx, Res, UNDEF};
 use crate::events::{self, Tgt};
 use crate::exc::dom_err;
 use crate::host::{ConsoleLevel, NavigationRequest};
-use crate::limits::TIMER_RESOLUTION_MS;
+use crate::limits::{ISOLATED_TIMER_RESOLUTION_MS, TIMER_RESOLUTION_MS};
 use crate::obj::ObjData;
 use rsm_js::{CallInfo, HostResult, Runtime, Value, ValueType};
 use rsm_url::Url;
@@ -114,12 +114,38 @@ fn window_chrome() -> bool {
     }
 }
 
-/// Reduce la resolucion de un instante (ms).
+/// Reduce la resolucion de un instante (ms) a [`TIMER_RESOLUTION_MS`], con salto aleatorio
+/// ([`clamp_time`]).
 pub fn coarse(ms: f64) -> f64 {
-    (ms / TIMER_RESOLUTION_MS).floor() * TIMER_RESOLUTION_MS
+    clamp_time(ms, TIMER_RESOLUTION_MS)
 }
+
+/// El instante actual con la resolucion del documento: la de un contexto aislado si lo es.
 pub fn coarse_now(cx: &Cx) -> f64 {
-    coarse(cx.now())
+    let res = if cx.page.borrow().cross_origin_isolated { ISOLATED_TIMER_RESOLUTION_MS } else { TIMER_RESOLUTION_MS };
+    clamp_time(cx.now(), res)
+}
+
+/// Resolucion `res` con salto aleatorio, como Chrome: dentro de cada intervalo de `res` el valor
+/// pasa al siguiente multiplo en un punto secreto, distinto en cada intervalo y fijo en todo el
+/// proceso. Sin el, un script que espera al cambio de valor sabe que esta justo en el borde y mide
+/// con mas precision que `res`; con el, no sabe donde esta el borde. El valor sigue siendo
+/// monotono: dentro de un intervalo solo sube y nunca pasa del inicio del siguiente.
+pub fn clamp_time(ms: f64, res: f64) -> f64 {
+    if !ms.is_finite() {
+        return ms;
+    }
+    let k = (ms / res).floor();
+    let at = ms / res - k;
+    if at >= threshold(k, res) { (k + 1.0) * res } else { k * res }
+}
+
+/// Punto de salto (fraccion en [0, 1)) del intervalo `k`.
+fn threshold(k: f64, res: f64) -> f64 {
+    use std::hash::BuildHasher;
+    static KEY: std::sync::OnceLock<std::collections::hash_map::RandomState> = std::sync::OnceLock::new();
+    let h = KEY.get_or_init(std::collections::hash_map::RandomState::new).hash_one((k.to_bits(), res.to_bits()));
+    (h >> 11) as f64 / (1u64 << 53) as f64
 }
 /// Numero como lo escribe JS (`ToString`) para los casos habituales.
 #[doc(hidden)] // interno de rsm-webapi
@@ -396,6 +422,7 @@ pub(crate) fn base64_decode(s: &str) -> Option<Vec<u8>> {
 
 fn get_random_values(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let v = call.arg(0);
+    crate::data::reject_shared(cx, rt, v, "Failed to execute 'getRandomValues' on 'Crypto'")?;
     let f = cx.misc(rt, "intArrayKind");
     let ok = crate::bind::call(cx, rt, f, Value::UNDEFINED, &[v])?;
     if ok != Value::TRUE {
@@ -863,7 +890,7 @@ pub(crate) fn history_entry(cx: &Cx, rt: &mut Runtime, push: bool, state: Value)
 
 fn history_state(cx: &Cx, rt: &mut Runtime, call: &CallInfo, replace: bool) -> HostResult {
     need(cx, rt, call, 2, if replace { "replaceState" } else { "pushState" })?;
-    let state = crate::eventloop::structured_clone(cx, rt, call.arg(0), Value::UNDEFINED)?;
+    let state = crate::eventloop::structured_clone_for_storage(cx, rt, call.arg(0))?;
     let cur = crate::page::doc_url(cx);
     let url = match opt_str(cx, rt, call.arg(2))?.filter(|_| !call.arg(2).is_null()) {
         Some(s) => match crate::page::resolve(cx, &s) {
@@ -887,6 +914,17 @@ fn history_state(cx: &Cx, rt: &mut Runtime, call: &CallInfo, replace: bool) -> H
 fn dialog(kind: u8) -> impl Fn(&Cx, &mut Runtime, &CallInfo) -> HostResult {
     move |cx, rt, call| {
         let msg = if call.args.is_empty() { String::new() } else { arg_str(cx, rt, call, 0)? };
+        let leaving = cx.page.borrow().leaving;
+        if let Some(event) = leaving {
+            let name = ["alert", "confirm", "prompt"][usize::from(kind.min(2))];
+            let shown: String = msg.chars().take(200).collect();
+            cx.console(ConsoleLevel::Error, &format!("Blocked {name}('{shown}') during {event}."));
+            return match kind {
+                0 => UNDEF,
+                1 => boolean(false),
+                _ => Ok(Value::NULL),
+            };
+        }
         match kind {
             0 => {
                 cx.host().alert(&msg);
@@ -979,7 +1017,7 @@ fn register_window(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
         .getter("statusbar", win_obj("BarProp", "statusbar"))
         .getter("toolbar", win_obj("BarProp", "toolbar"))
         .getter("isSecureContext", |cx, _, _| boolean(crate::page::secure_context(cx)))
-        .getter("crossOriginIsolated", |_, _, _| boolean(false))
+        .getter("crossOriginIsolated", |cx, _, _| boolean(cx.page.borrow().cross_origin_isolated))
         .getter("origin", |cx, rt, _| {
             let o = cx.page.borrow().origin().serialize();
             sv(rt, &o)
@@ -1042,4 +1080,36 @@ fn register_window(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
     }
     let _ = ValueType::Undefined;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Los instantes son multiplos de la resolucion, monotonos, nunca mas de una resolucion por
+    /// delante, y el punto de salto cambia de un intervalo a otro.
+    #[test]
+    fn clamped_time_is_jittered_and_monotonic() {
+        for res in [TIMER_RESOLUTION_MS, ISOLATED_TIMER_RESOLUTION_MS] {
+            let mut last = 0.0;
+            let mut jumps = Vec::new();
+            let step = res / 64.0;
+            for i in 0..64 * 200 {
+                let t = i as f64 * step;
+                let c = clamp_time(t, res);
+                assert!(c >= last, "monotono");
+                assert!(c >= t - res && c <= t + res + 1e-9);
+                let k = (c / res).round();
+                assert!((c - k * res).abs() < 1e-9, "multiplo de la resolucion");
+                if c > last && i > 0 {
+                    jumps.push(((t / res) - (t / res).floor() * 1.0).min(1.0));
+                }
+                last = c;
+            }
+            // Saltos repartidos dentro del intervalo, no siempre en el mismo punto.
+            let (lo, hi) = jumps.iter().fold((1.0f64, 0.0f64), |(a, b), &x| (a.min(x), b.max(x)));
+            assert!(jumps.len() > 150 && hi - lo > 0.5, "{} saltos entre {lo} y {hi}", jumps.len());
+        }
+        assert!(clamp_time(f64::NAN, 0.1).is_nan());
+    }
 }

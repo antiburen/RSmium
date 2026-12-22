@@ -38,6 +38,9 @@ pub struct WindowOptions {
     pub time_origin: f64,
     /// Tiempos de la peticion del documento, contados desde `time_origin`.
     pub navigation: crate::host::NavigationTiming,
+    /// `crossOriginIsolated`, como lo decidio el navegador; tambien da la resolucion de los
+    /// relojes ([`crate::limits::ISOLATED_TIMER_RESOLUTION_MS`]).
+    pub cross_origin_isolated: bool,
     /// Profundidad en el arbol de marcos: 0 en la ventana de nivel superior.
     pub frame_depth: u8,
     /// `window.name` inicial (el atributo `name` del marco).
@@ -69,6 +72,7 @@ impl Default for WindowOptions {
             cookies_allowed: true,
             time_origin: 0.0,
             navigation: Default::default(),
+            cross_origin_isolated: false,
             frame_depth: 0,
             frame_name: String::new(),
             origin: None,
@@ -106,7 +110,7 @@ class S extends B { #s; constructor(o, s) { super(o); this.#s = s; } static g(o)
 function push(a, v) { defProp(a, a.length, { __proto__: null, value: v, writable: true, enumerable: true, configurable: true }); }
 let cloneError = null;
 function dce(msg) { return cloneError ? cloneError(msg) : new TypeError(msg); }
-function clone(v, transfer) {
+function clone(v, transfer, storage) {
   const memo = new MapC();
   let count = 0;
   const transferred = [];
@@ -163,7 +167,7 @@ function clone(v, transfer) {
         return out;
       }
       default:
-        if (cloneHost) { const h = cloneHost(x); if (h !== undefined) { out = h; break; } }
+        if (cloneHost) { const h = cloneHost(x, !!storage); if (h !== undefined) { out = h; break; } }
         if (k in typedTags) {
           const b = go(apply(taBuf, x, []), depth + 1);
           out = new ctors[apply(taTag, x, [])](b, apply(taOff, x, []), apply(taLength, x, []));
@@ -288,6 +292,7 @@ pub fn install(rt: &mut Runtime, host: Box<dyn Host>, o: &WindowOptions, doc: Do
     page.pdf_viewer = o.pdf_viewer;
     page.time_origin = o.time_origin;
     page.navigation = o.navigation.clone();
+    page.cross_origin_isolated = o.cross_origin_isolated;
     page.cookies_allowed = o.cookies_allowed;
     page.frame.depth = o.frame_depth;
     page.window_name = o.frame_name.clone();
@@ -372,6 +377,13 @@ pub fn install(rt: &mut Runtime, host: Box<dyn Host>, o: &WindowOptions, doc: Do
     if !blank {
         crate::modules::install(&cx, rt);
     }
+    // `SharedArrayBuffer` solo con `crossOriginIsolated`, como Chrome; `Atomics.wait` solo en workers.
+    if o.cross_origin_isolated {
+        rt.expose_shared_array_buffer();
+    }
+    if !worker {
+        rt.set_can_block(false);
+    }
     crate::worker::install(&cx, rt, worker).map_err(|v| rt.to_js_error(v).to_string())?;
     (crate::areas::areas().canvas_install)(&cx, rt).map_err(|v| rt.to_js_error(v).to_string())?;
     setup_global(&cx, rt).map_err(|v| rt.to_js_error(v).to_string())?;
@@ -419,11 +431,25 @@ fn setup_global(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
         rt.detach_array_buffer(call.arg(0));
         Ok(Value::UNDEFINED)
     });
-    // Objetos del anfitrion que se pueden clonar dentro del mismo realm (`CryptoKey`).
+    // Objetos del anfitrion que se pueden clonar dentro del mismo realm (`CryptoKey`; y, salvo para
+    // guardar, como en `history.pushState`, `SharedArrayBuffer` y los objetos de WebAssembly).
     let c3 = cx.clone();
-    let copy = rt.new_function("", 1, move |rt, call| match (crate::areas::areas().crypto_key_of)(&c3, rt, call.arg(0)) {
-        Some(k) => (crate::areas::areas().crypto_wrap_key)(&c3, rt, k),
-        None => Ok(Value::UNDEFINED),
+    let copy = rt.new_function("", 2, move |rt, call| {
+        let (v, storage) = (call.arg(0), call.arg(1) == Value::TRUE);
+        if let Some(k) = (crate::areas::areas().crypto_key_of)(&c3, rt, v) {
+            return (crate::areas::areas().crypto_wrap_key)(&c3, rt, k);
+        }
+        if let Some(m) = rt.shared_memory_of(v) {
+            if storage {
+                return Err(crate::exc::dom_err(&c3, rt, "DataCloneError", "#<SharedArrayBuffer> could not be cloned."));
+            }
+            return crate::worker::shared_buffer_import(&c3, rt, m);
+        }
+        match crate::worker::wasm_export(&c3, rt, v)? {
+            Some(_) if storage => Err(crate::exc::dom_err(&c3, rt, "DataCloneError", "A WebAssembly object could not be cloned.")),
+            Some(w) => crate::worker::wasm_import(&c3, rt, w),
+            None => Ok(Value::UNDEFINED),
+        }
     });
     // La memoria de WebAssembly no es separable: no se puede transferir.
     let nodet = rt.new_function("", 1, move |rt, call| Ok(Value::boolean(rt.is_wasm_memory_buffer(call.arg(0)))));

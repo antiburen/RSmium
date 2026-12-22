@@ -1,12 +1,12 @@
 //! Motor minimo: no interpreta HTML, CSS ni JavaScript.
 //!
-//! El ejecutable usa `rsm-engine` (ver [`super::page`]). Este se conserva para las pruebas de
+//! El ejecutable usa `rsm-engine` (ver [`crate::renderer::page`]). Este se conserva para las pruebas de
 //! orquestacion de procesos, que recorren el camino completo (red, IPC, superficies, entrada,
 //! busqueda, portapapeles, zoom) sin depender del motor de paginas. Muestra el tipo de la respuesta y su
 //! texto tal cual, en monoespaciada y con ajuste de linea; las imagenes se decodifican y se
 //! muestran. Lo indica en un aviso visible en la propia pagina.
 
-use super::engine::{EngineHost, EngineInit, PageEngine};
+use crate::renderer::engine::{EngineHost, EngineInit, PageEngine};
 use crate::strings as s;
 use rsm_engine::{Commit, compose::Frame};
 use rsm_gfx::{Builder, Color, ImageQuality, Point, Rect as GRect};

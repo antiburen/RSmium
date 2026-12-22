@@ -28,6 +28,7 @@ impl Doc {
             body: None,
             cache: CacheMode::Default,
             redirect: RedirectMode::Follow,
+            keepalive: false,
             worker: 0,
         }
     }
@@ -85,11 +86,7 @@ impl Doc {
             if self.preloads.len() >= MAX_PRELOADS || self.asked.contains(url.as_str()) || self.preloads.iter().any(|p| p.req.url == url.as_str()) {
                 continue;
             }
-            let mut req = self.request(url.as_str(), dest, cors.as_deref(), None);
-            if dest == Destination::Script && cors.is_none() {
-                // Como los pide la ventana (ver `rsm_webapi`).
-                req.credentials = Credentials::SameOrigin;
-            }
+            let req = self.request(url.as_str(), dest, cors.as_deref(), None);
             // Sale con las listas de la CSP que llevaria su elemento, para las redirecciones; lo
             // que la CSP negaria al elemento no se adelanta.
             let Some(lists) = self.preload_lists(dest, &url, &nonce_of) else { continue };
@@ -261,7 +258,10 @@ impl Doc {
             self.js(move |w| w.fetch_finished(sid, false));
         }
         self.counts.1 = self.counts.0;
-        self.queue.clear();
+        // Las de `keepalive` que aun esperaban sitio salen ya: si no, se perderian con la cola.
+        for (req, _, csp) in self.queue.drain(..).filter(|q| q.0.keepalive) {
+            host.fetch_keepalive(req, csp.unwrap_or_default());
+        }
         self.buffers.clear();
         self.loading.clear();
         self.view.slots.iter_mut().for_each(|s| s.loading = false);

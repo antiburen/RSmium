@@ -349,7 +349,9 @@ pub enum Destination {
     Script,
     /// Modulo ES (o JSON): como `Script`, pero no retrasa por si mismo el evento `load`.
     Module,
-    /// Script principal de un worker clasico (`worker-src`).
+    /// Script principal de un worker (clasico o de modulo) y los `import` estaticos de un worker de
+    /// modulo (`worker-src`). Al principal, que va en modo `same-origin`, el navegador le exige la
+    /// COEP de quien lo crea.
     Worker,
     Style,
     Image,
@@ -678,6 +680,24 @@ pub trait Host {
     /// `scrollIntoView`: `block` e `inline` son `start`, `center`, `end` o `nearest`.
     fn scroll_into_view(&mut self, doc: &Document, node: NodeId, block: &str, inline: &str, behavior: ScrollBehavior) {
         let _ = (doc, node, block, inline, behavior);
+    }
+    /// `document.fullscreenEnabled`: el documento puede pedir la pantalla completa. Sin
+    /// navegador que tenga una ventana, no.
+    fn fullscreen_allowed(&mut self) -> bool {
+        false
+    }
+    /// La pagina pide la pantalla completa (`on`) o la deja. `id` distinto de cero espera
+    /// respuesta con `Window::fullscreen_reply(id, ..)`; cero solo avisa de que la deja.
+    fn fullscreen(&mut self, id: u32, on: bool) {
+        let _ = (id, on);
+    }
+    /// Los elementos a pantalla completa son ahora estos, en orden de entrada.
+    fn fullscreen_stack(&mut self, doc: &Document, stack: &[NodeId]) {
+        let _ = (doc, stack);
+    }
+    /// El documento saco de la pantalla completa el elemento del marco `frame`.
+    fn frame_fullscreen_exit(&mut self, frame: u32) {
+        let _ = frame;
     }
     fn element_from_point(&mut self, doc: &Document, x: f64, y: f64) -> Option<NodeId> {
         let _ = (doc, x, y);

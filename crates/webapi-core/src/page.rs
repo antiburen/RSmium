@@ -23,6 +23,9 @@ pub struct PageState {
     pub referrer: String,
     pub ready_state: &'static str,
     pub hidden: bool,
+    /// Los sucesos de salida que se estan atendiendo (`beforeunload`, `pagehide`, `unload`):
+    /// mientras, como en Chrome, no se abre ningun dialogo.
+    pub leaving: Option<&'static str>,
     pub last_modified: String,
     pub content_type: String,
     pub charset: String,
@@ -38,6 +41,8 @@ pub struct PageState {
     pub pdf_viewer: bool,
     pub time_origin: f64,
     pub navigation: crate::host::NavigationTiming,
+    /// `crossOriginIsolated` (lo decide el navegador).
+    pub cross_origin_isolated: bool,
     pub cookies_allowed: bool,
     pub window_name: String,
     pub console_group: u32,
@@ -57,6 +62,8 @@ pub struct PageState {
     pub frame: crate::frames::FrameState,
     /// Promesas de `document.requestStorageAccess()` que esperan al navegador, y el ultimo numero.
     pub storage_access: (u32, std::collections::HashMap<u32, rsm_js::Rooted>),
+    /// Pantalla completa: la capa superior y lo que espera al navegador.
+    pub fullscreen: crate::fullscreen::FullscreenState,
 }
 
 impl PageState {
@@ -73,6 +80,7 @@ impl PageState {
             referrer: String::new(),
             ready_state: "loading",
             hidden: false,
+            leaving: None,
             last_modified: String::new(),
             content_type: "text/html".into(),
             charset: "UTF-8".into(),
@@ -83,6 +91,7 @@ impl PageState {
             pdf_viewer: false,
             time_origin: 0.0,
             navigation: Default::default(),
+            cross_origin_isolated: false,
             cookies_allowed: true,
             window_name: String::new(),
             console_group: 0,
@@ -98,6 +107,7 @@ impl PageState {
             media_sources: Default::default(),
             frame: Default::default(),
             storage_access: Default::default(),
+            fullscreen: Default::default(),
         }
     }
 

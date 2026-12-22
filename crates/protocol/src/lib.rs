@@ -21,7 +21,7 @@ pub use types::*;
 pub use wire::{Bytes, DecodeError};
 
 /// Version del protocolo; ambos extremos deben coincidir.
-pub const PROTOCOL_VERSION: u16 = 32;
+pub const PROTOCOL_VERSION: u16 = 35;
 
 /// Codigo de salida de un renderer al que llego del navegador un mensaje que no puede leer: esta
 /// base mas la etiqueta del mensaje (0 si no se llega a leer). Ver
@@ -82,6 +82,8 @@ pub mod limits {
     pub const MAX_FRAME_NAME: usize = 1024;
     /// `marginwidth` y `marginheight` de un marco, en px CSS.
     pub const MAX_FRAME_MARGIN: u32 = 10_000;
+    /// Bytes del atributo `allow` de un marco.
+    pub const MAX_FRAME_ALLOW: usize = 4096;
     /// Origen serializado.
     pub const MAX_ORIGIN: usize = 2048;
     /// Bytes del atributo `srcdoc`.

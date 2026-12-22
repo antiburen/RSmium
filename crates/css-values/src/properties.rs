@@ -50,7 +50,7 @@ macro_rules! properties {
             pub explicit_font_size: bool,
             /// Esta en la capa superior (dialogo modal, popover abierto, pantalla completa): se
             /// coloca contra el bloque contenedor inicial y se pinta encima de todo.
-            pub top_layer: bool,
+            pub top_layer: u32,
             /// Propiedades de SVG que la cascada dio a este elemento (un bit por cada una desde
             /// `fill`): quien dibuja un `<use>` hereda las demas de el, no del padre del original.
             pub svg_declared: u32,
@@ -134,7 +134,7 @@ macro_rules! properties {
                     custom: Rc::default(),
                     original_display: Display::Inline,
                     explicit_font_size: false,
-                    top_layer: false,
+                    top_layer: 0,
                     svg_declared: 0,
                 }
             }
@@ -147,7 +147,7 @@ macro_rules! properties {
                     custom: parent.custom.clone(),
                     original_display: initial.original_display,
                     explicit_font_size: parent.explicit_font_size,
-                    top_layer: false,
+                    top_layer: 0,
                     svg_declared: 0,
                 }
             }

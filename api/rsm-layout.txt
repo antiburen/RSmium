@@ -228,6 +228,7 @@ text: struct ShaperMetrics(pub Rc<TextShaper>)
 trait ReplacedContent
 tree: Part::After
 tree: Part::Anonymous
+tree: Part::Backdrop
 tree: Part::Before
 tree: Part::Element
 tree: Part::Marker

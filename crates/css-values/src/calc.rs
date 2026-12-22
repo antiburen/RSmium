@@ -387,6 +387,7 @@ pub fn parse_numeric(p: &mut Parser, cx: &Ctx) -> Option<Numeric> {
         Token::Number { value, int, .. } => Some(Numeric { int: *int, ..Numeric::new(Unit::Number, *value) }),
         Token::Percentage(v) => Some(Numeric::new(Unit::Percent, *v)),
         Token::Dimension { value, unit } => dimension(*value, unit, cx),
+        Token::Ident(name) => cx.channel(name).map(|v| Numeric::new(Unit::Number, v)),
         Token::Function(name) => {
             let inner = p.nested();
             math_function(name, inner, cx)
@@ -454,6 +455,9 @@ fn operand(p: &mut Parser, cx: &Ctx) -> Option<Numeric> {
         return Some(v);
     }
     if let Some(id) = p.ident() {
+        if let Some(v) = cx.channel(id) {
+            return Some(Numeric::new(Unit::Number, v));
+        }
         let v = match &*crate::util::lower(id) {
             "pi" => std::f64::consts::PI,
             "e" => std::f64::consts::E,

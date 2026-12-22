@@ -441,10 +441,12 @@ fn storage_cookies_history_and_dialogs() {
     assert_eq!(t.services.borrow().local.get("a").map(String::as_str), Some("1"));
     assert_eq!(t.js("try { localStorage.setItem('g', 'x'.repeat(2000)); 'cabe' } catch (e) { e.name }"), "QuotaExceededError");
     assert_eq!(t.js("document.cookie = 'k=v; path=/'; document.cookie"), "k=v");
-    // Los dialogos no bloquean: alert se muestra, confirm y prompt responden como suprimidos.
-    assert_eq!(t.js("alert('hola'); confirm('seguro?') + '|' + prompt('nombre')"), "false|null");
-    assert_eq!(t.host.alerts, ["hola"]);
-    assert!(t.errors().iter().any(|e| e.contains("does not block")));
+    // Los dialogos esperan la respuesta y el script sigue con ella: aceptados, confirm da true y
+    // prompt lo escrito; cancelados, false y null.
+    t.services.borrow_mut().answers = [None, Some(String::new()), Some("Ana".into()), None, None].into();
+    assert_eq!(t.js("alert('hola'); confirm('seguro?') + '|' + prompt('nombre', 'yo')"), "true|Ana");
+    assert_eq!(t.js("confirm() + '|' + prompt()"), "false|null");
+    assert_eq!(t.services.borrow().dialogs, ["alert hola", "confirm seguro?", "prompt nombre [yo]", "confirm ", "prompt  []"]);
     // Historial: pushState cambia la URL sin navegar; go y reload llegan al anfitrion.
     t.js("history.pushState({}, '', '/dir/otra?x=1'); location.hash = 'p'; history.go(-1); location.reload();");
     assert_eq!(t.host.same_document, ["https://example.test/dir/otra?x=1", "https://example.test/dir/otra?x=1#p"]);
@@ -1058,6 +1060,27 @@ fn open_popovers_show_in_the_top_layer() {
     assert_eq!(pixel(&px, W, 400, 300), (0, 255, 0));
 }
 
+/// En la capa superior queda encima el ultimo que entro, tambien si varios cambian en la misma
+/// tarea o uno se cierra y se vuelve a abrir en ella.
+#[test]
+fn the_last_one_to_enter_the_top_layer_is_painted_on_top() {
+    let mut t = Test::scripted();
+    t.load(
+        "<!DOCTYPE html><style>[popover],dialog{margin:0;inset:0;width:200px;height:100px;padding:0;border:0}#a{background:#f00}#b{background:#0f0}
+         #c{background:#00f}</style><body><div id=a popover=manual></div><div id=b popover=manual></div><dialog id=c></dialog>",
+    );
+    let mut top = |js: &str| {
+        t.js(&format!("{js}; 0"));
+        pixel(&raster(&t.paint(), W, H), W, 50, 50)
+    };
+    assert_eq!(top("b.showPopover(); a.showPopover()"), (255, 0, 0));
+    // El primero que cambia es `a`, pero el ultimo que entra es `b`.
+    assert_eq!(top("a.hidePopover(); b.hidePopover(); a.showPopover(); b.showPopover()"), (0, 255, 0));
+    assert_eq!(top("a.hidePopover(); a.showPopover()"), (255, 0, 0));
+    assert_eq!(top("c.showModal(); b.hidePopover(); b.showPopover()"), (0, 255, 0));
+    assert_eq!(top("c.close(); c.showModal()"), (0, 0, 255));
+}
+
 /// Una pagina que no se ve (pestana de fondo, marco oculto) con un `requestAnimationFrame`
 /// pendiente no pide que la despierten enseguida una y otra vez: no tiene fotogramas.
 #[test]
@@ -1243,7 +1266,7 @@ fn before_unload_for_the_browser() {
     assert!(t.page.before_unload(&mut t.host));
     t.tick(10);
     assert_eq!(t.urls().len(), before, "{:?}", t.urls());
-    assert!(t.host.alerts.is_empty() && t.host.navigations.is_empty(), "{:?}", t.host.navigations);
+    assert!(t.services.borrow().dialogs.is_empty() && t.host.navigations.is_empty(), "{:?}", t.host.navigations);
     let mut t = Test::scripted();
     // Un plazo general propio, distinto del de salida, para ver que vuelve tras el evento.
     if let Some(o) = &mut t.script {
@@ -1740,4 +1763,237 @@ fn long_pages_keep_the_viewport_scrollbar_between_layouts() {
     assert_eq!(t.js("b.style.height = '10px'; document.getElementById('a').offsetWidth"), "800");
     assert_eq!(t.js("b.style.height = '700px'; document.getElementById('a').offsetWidth"), "785");
     assert_eq!(t.js("b.style.height = '10px'; p.textContent = 'tres'; document.getElementById('a').offsetWidth"), "800");
+}
+
+/// Cada cambio de titulo se avisa una vez. Antes salia dos veces, y la copia podia llegar cuando
+/// quien escucha ya esperaba el titulo de otra pagina.
+#[test]
+fn each_title_change_is_told_once() {
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><title>espera</title><script>document.title = 'fin'</script>");
+    assert_eq!(t.host.titles, ["espera", "fin"]);
+    t.js("document.title = 'otra'");
+    t.settle();
+    t.js("document.querySelector('title').textContent = 'mas'");
+    t.settle();
+    assert_eq!(t.host.titles, ["espera", "fin", "otra", "mas"]);
+}
+
+/// Tras volver en el historial dentro del mismo documento se cuenta el titulo que ponga la pagina,
+/// aunque sea el ultimo contado: la entrada a la que se vuelve puede estar mostrando otro.
+#[test]
+fn a_title_set_after_a_history_traversal_is_told_again() {
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><title>a</title><script>onpopstate = () => { document.title = 'b' }</script>");
+    t.js("history.pushState(null, '', '?dos')");
+    t.settle();
+    t.js("document.title = 'b'");
+    t.settle();
+    assert_eq!(t.host.titles, ["a", "b"]);
+    t.page.restore_same_document(&mut t.host, "https://example.test/dir/page.html", 0);
+    t.settle();
+    assert_eq!(t.host.titles, ["a", "b", "b"]);
+    // Sin otro viaje, repetirlo no lo cuenta de nuevo.
+    t.js("document.title = 'b'");
+    t.settle();
+    assert_eq!(t.host.titles, ["a", "b", "b"]);
+}
+
+/// Con la fuente de la raiz animada, los `rem` del estilo base usan la de sin animar: lo que la
+/// animacion mueve no inicia transiciones, y lo que cambia la pagina si.
+#[test]
+fn animated_root_font_does_not_start_rem_transitions() {
+    let mut t = Test::scripted();
+    t.load(
+        "<!DOCTYPE html><style>@keyframes f{from{font-size:20px} to{font-size:40px}} html{font-size:10px;animation:f 200s linear}
+         html.quieta{animation:none} #d{width:10rem;height:1rem;transition:width 200s,height 200s} p{font-size:16px;margin:0}
+         #e{width:2rem;height:5px;transition:width 200s}</style><body style='margin:0'><div id=d></div><p><span id=s><b id=e style='display:block'></b></span></p>
+         <script>var log = []; addEventListener('transitionrun', e => log.push(e.target.id + ' ' + e.propertyName), true);</script>",
+    );
+    t.paint();
+    for _ in 0..4 {
+        t.tick(1000);
+        t.paint();
+    }
+    assert_eq!(t.js("log.join()"), "");
+    // La animacion si llega a los descendientes, tambien bajo quien fija su fuente.
+    assert!(t.rect("d")[2] >= 200.0, "{:?}", t.rect("d"));
+    assert!(t.rect("e")[2] >= 40.0, "{:?}", t.rect("e"));
+    // La fuente de debajo cambia con la animacion puesta: los descendientes se enteran, y un
+    // cambio posterior de ellos no parte de una base vieja.
+    t.js("document.documentElement.style.fontSize = '12px'");
+    t.tick(100);
+    t.paint();
+    t.js("log.length = 0; document.getElementById('e').setAttribute('data-x', '1'); document.getElementById('e').style.color = 'red'");
+    t.tick(100);
+    t.paint();
+    assert_eq!(t.js("log.join()"), "");
+    t.js("document.getElementById('d').style.width = '30rem'");
+    t.tick(100);
+    t.paint();
+    assert_eq!(t.js("log.join()"), "d width");
+}
+
+/// Las barras conservadas entre pasadas siguen al zoom de la pagina, que cambia su ancho.
+#[test]
+fn kept_scrollbars_follow_the_zoom() {
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><body style='margin:0'><div id=a><p>uno</p></div><div id=b style='height:3000px'></div>");
+    t.paint();
+    let width = |t: &mut Test| t.js("document.getElementById('a').offsetWidth");
+    assert_eq!(width(&mut t), "785");
+    for (zoom, expected) in [(2.0, "393"), (0.5, "1570"), (1.0, "785")] {
+        t.page.set_zoom(&mut t.host, zoom);
+        assert_eq!(width(&mut t), expected, "zoom {zoom}");
+        t.js("document.querySelector('p').textContent = 'dos'");
+        assert_eq!(width(&mut t), expected, "zoom {zoom}, tras otra pasada");
+    }
+    // Y se sueltan tambien con zoom.
+    t.page.set_zoom(&mut t.host, 2.0);
+    assert_eq!(width(&mut t), "393");
+    t.js("document.getElementById('b').style.height = '10px'");
+    assert_eq!(width(&mut t), "400");
+}
+
+/// Lo que cambia la colocacion sin cambiar ninguna propiedad calculada: el `display` especificado
+/// de una caja fuera de flujo (su posicion estatica) y entrar en la capa superior (su bloque
+/// contenedor).
+#[test]
+fn static_position_and_top_layer_changes_lay_out() {
+    let mut t = Test::scripted();
+    t.load(
+        "<!DOCTYPE html><style>#a,#p{position:absolute;margin:0;border:0;padding:0;width:10px;height:10px;inset:auto}
+         #p{display:block;top:5px;left:5px}</style><body style='margin:0;line-height:0'><div style='position:relative'>
+         <div style='width:100px;height:50px;display:inline-block'></div><div id=a style='display:inline'></div></div>
+         <div style='position:relative;margin:40px'><div id=p popover=manual></div></div>",
+    );
+    t.paint();
+    assert_eq!(t.rect("a")[..2], [100.0, 0.0]);
+    t.js("document.getElementById('a').style.display = 'block'");
+    t.paint();
+    assert_eq!(t.rect("a")[..2], [0.0, 50.0]);
+    assert_eq!(t.rect("p")[..2], [45.0, 95.0]);
+    t.js("document.getElementById('p').showPopover()");
+    t.paint();
+    assert_eq!(t.rect("p")[..2], [5.0, 5.0]);
+}
+
+/// Como en Chrome, una caja que deja de desplazar pierde su desplazamiento.
+#[test]
+fn boxes_that_stop_scrolling_forget_their_offset() {
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><style>.s{overflow:auto;height:20px}</style><div id=d class=s><div style='height:100px'></div></div>");
+    t.paint();
+    assert_eq!(t.js("var d = document.getElementById('d'); d.scrollTop = 30; d.scrollTop"), "30");
+    assert_eq!(t.js("d.className = ''; d.offsetTop; d.scrollTop"), "0");
+    assert_eq!(t.js("d.className = 's'; d.offsetTop; d.scrollTop"), "0");
+}
+
+/// La opcion que un script elige con `option.selected` o `selectedIndex` es la que se pinta.
+#[test]
+fn a_select_shows_the_option_a_script_picks() {
+    let page = |first: &str, second: &str| {
+        format!(
+            "<!DOCTYPE html><body style='margin:0;font:16px sans-serif'>\
+             <select id=a style='display:block;width:200px'><option>uno uno</option><option {first}>dos dos</option></select>\
+             <select id=b style='display:block;width:200px'><option>tres</option><option {second}>cuatro</option></select>"
+        )
+    };
+    let shot = |t: &mut Test| raster(&t.paint(), W, H);
+    let mut t = Test::scripted();
+    t.load(&page("selected", "selected"));
+    let want = shot(&mut t);
+    t.load(&page("", ""));
+    let before = shot(&mut t);
+    assert_ne!(before, want, "las dos elecciones se ven distintas");
+    t.js("a.options[1].selected = true; b.selectedIndex = 1; 0");
+    assert_eq!(shot(&mut t), want);
+
+    // Tambien si las opciones se eligen antes de entrar en la lista, al quitar o poner otras y
+    // con el atributo cuando un script ya habia tocado la lista.
+    t.load(&page("", ""));
+    t.js("for (const [s, first, second] of [[a, 'uno uno', 'dos dos'], [b, 'tres', 'cuatro']]) {\n\
+            const o = document.createElement('option'); o.textContent = second; o.selected = true;\n\
+            s.textContent = ''; s.add(new Option(first)); s.add(o);\n\
+          } 0");
+    assert_eq!(shot(&mut t), want);
+    t.js("a.selectedIndex = 0; b.selectedIndex = 0; 0");
+    assert_eq!(shot(&mut t), before);
+    t.js("a.options[1].selected = true; a.options[0].remove(); a.add(new Option('uno uno'), 0); b.add(new Option('x'), 0); b.options[2].selected = true; 0");
+    assert_eq!(shot(&mut t), want);
+    t.load(&page("", ""));
+    t.js("for (const s of [a, b]) { s.add(new Option('z')); s.remove(2); } 0");
+    assert_eq!(shot(&mut t), before);
+    t.js("a.options[1].setAttribute('selected', ''); b.options[1].defaultSelected = true; 0");
+    assert_eq!(shot(&mut t), want);
+    // Y al reiniciar el formulario.
+    t.load("<!DOCTYPE html><body style='margin:0'><form id=f><input id=i value=antes style='width:200px'></form>");
+    let fresh = shot(&mut t);
+    t.js("i.value = 'despues'; 0");
+    assert_ne!(shot(&mut t), fresh);
+    t.js("f.reset(); 0");
+    assert_eq!(shot(&mut t), fresh);
+}
+
+/// `innerText` sigue los estilos: lo oculto no sale, los bloques y las celdas separan, y los
+/// espacios se colapsan como al pintar. Lo esperado es lo que da Chrome.
+#[test]
+fn inner_text_follows_the_rendering() {
+    let cases: &[(&str, &str)] = &[
+        (r#"a <span style="display:none">x</span> b"#, r"a b"),
+        (r#"a<span style="visibility:hidden">x<b style="visibility:visible">y</b>z</span>b"#, r"ayb"),
+        (r#"<p>one</p><p>two</p>"#, r"one\n\ntwo"),
+        (r#"  <div>a</div>  <div>b</div>  "#, r"a\nb"),
+        (r#"<table> <caption>cap</caption> <tr> <td>a</td> <td>b</td> </tr> <tr> <td>c</td> <td></td> </tr> </table>"#, r"cap\na\tb\nc\t"),
+        (r#"<span style="text-transform:uppercase">abc <span style="text-transform:capitalize">hello world</span></span>"#, r"ABC Hello World"),
+        (r#"<div style="white-space:pre">a  b&#10; c </div>"#, r"a  b\n c "),
+        (r#"<div style="white-space:pre-line">  a   b&#10;   c  </div>"#, r"a b\nc"),
+        (r#"<details><summary>s</summary>hidden</details>t"#, r"s\nt"),
+        (r#"a<br>b<br>"#, r"a\nb\n"),
+        (r#"q<select><option>a</option><optgroup label=g><option>b</option></optgroup></select>r"#, r"q\na\nb\nr"),
+        (
+            r#"a<img alt=x>b<input value=v>c<textarea>ta</textarea>d<canvas>cv</canvas>e<video>vd</video>f<iframe>if</iframe>g<object>ob</object>h<audio controls>au</audio>i"#,
+            r"abcdefgobhi",
+        ),
+        (r#"<span style="display:inline-block">a</span> <span style="display:inline-block"> b </span>"#, r"a b"),
+        (r#"<div style="display:flex"><span>a</span> <span>b</span></div>"#, r"a\nb"),
+        (r#"k<span style="float:left">f</span>l<span style="position:absolute">m</span>n"#, r"k\nf\nl\nm\nn"),
+        (r#"<ul><li>a</li><li>b</li></ul>"#, r"a\nb"),
+        (r#"a <span style="display:contents">b</span> c <div style="display:contents">d</div> e"#, r"a b c d e"),
+        (r#"<div style="content-visibility:hidden"><span>x</span></div>y"#, r"y"),
+        (r#"<span> a </span><span> b </span>"#, r"a b"),
+        (r#"<div hidden=until-found>u</div>v"#, r"v"),
+        (
+            r#"<table><tr style="display:none"><td>a</td></tr><tr><td>b</td><td style="display:none">c</td></tr><tr style="visibility:collapse"><td>d</td></tr></table>"#,
+            r"b\n",
+        ),
+        (r#"a<p></p>b"#, r"a\n\nb"),
+        (r#"<div style="width:0;height:0;overflow:hidden;opacity:0">x</div>"#, r"x"),
+        (r#"<span>a </span> <span> b</span><span style="display:block"> c </span> d "#, r"a b\nc\nd"),
+        (r#"<div></div><span></span>x<div> </div>"#, r"x"),
+        (r#"a <span></span> b <img> c <br> d "#, r"a b  c\nd"),
+        (r#"<div id=host></div>z"#, r"light\nz"),
+        (r#"<svg width=20 height=20><title>tt</title><text x=0 y=10>sv</text></svg>w"#, r"sv\nw"),
+        (r#"<span style="display:inline-table">it</span>a<span style="display:table-cell">tc</span><span style="display:table-cell">td</span>"#, r"itatc\ttd"),
+        (r#"<ruby>k<rp>(</rp><rt>r</rt><rp>)</rp></ruby>"#, r"kr"),
+        (r#"<div style="display:grid"><a>g1</a><a>g2</a></div>"#, r"g1\ng2"),
+        (r#"<fieldset><legend>lg</legend>fs</fieldset>"#, r"lg\nfs"),
+        (r#"a<noscript>ns</noscript><script></script><style></style><template>tp</template>b"#, r"ab"),
+        (r#"<dialog>dd</dialog><dialog open>op</dialog>"#, r"op"),
+        (r#"<div style="visibility:hidden">h<span style="visibility:visible">i</span></div>"#, r"i"),
+        (r#"<span style="white-space:pre">a </span> b "#, r"a  b"),
+    ];
+    let body: String = cases.iter().enumerate().map(|(i, c)| format!("<div id=c{i}>{}</div>", c.0)).collect();
+    let mut t = Test::scripted();
+    t.load(&format!(
+        "<!DOCTYPE html><body>{body}<div id=none style='display:none'>x <p>y</p></div>\
+         <script>host.attachShadow({{mode:'open'}}).innerHTML = '<span>sh </span><slot></slot>'; host.textContent = 'light';</script>"
+    ));
+    for (i, (html, want)) in cases.iter().enumerate() {
+        let got = t.js(&format!("JSON.stringify(c{i}.innerText).slice(1, -1)"));
+        assert_eq!(&got, want, "{html}");
+    }
+    // Lo que no se pinta, y lo que esta fuera del documento, da su `textContent`.
+    assert_eq!(t.js("none.innerText + '|' + none.lastChild.innerText"), "x y|y");
+    assert_eq!(t.js("let d = document.createElement('div'); d.innerHTML = 'a <p>b</p>'; d.innerText"), "a b");
 }

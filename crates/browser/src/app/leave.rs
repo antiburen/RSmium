@@ -61,6 +61,9 @@ impl App {
 
     /// Pregunta a la pestana `t` antes de `l`; `true` si hay que esperar.
     fn leave_asks(&mut self, w: usize, t: usize, l: Leave) -> bool {
+        // Lo que el script de la pagina estuviera preguntando se cancela ya: no puede contestar a
+        // `beforeunload` mientras espera.
+        self.drop_dialog(w, t);
         let tab = &mut self.windows[w].tabs[t];
         if tab.dialog.as_ref().is_some_and(|d| d.kind == DialogKind::BeforeUnload) {
             return true;
@@ -206,18 +209,10 @@ impl App {
             }
             win.show(true);
         }
+        self.drop_dialog(w, t);
         let tb = &mut self.windows[w].tabs[t];
-        if let Some(d) = tb.dialog.take() {
-            self.s.procs.dialog_reply(d.page, d.id, false, None);
-        }
-        tb.dialog = Some(tab::PageDialog {
-            page: top,
-            id: 0,
-            kind: DialogKind::BeforeUnload,
-            message: s::LEAVE_TEXT.to_string(),
-            origin: if l.reloads() { s::LEAVE_RELOAD_TITLE } else { s::LEAVE_TITLE }.to_string(),
-            edit: crate::ui::edit::TextEdit::new(""),
-        });
+        let title = if l.reloads() { s::LEAVE_RELOAD_TITLE } else { s::LEAVE_TITLE };
+        tb.dialog = Some(tab::PageDialog::new(top, 0, DialogKind::BeforeUnload, s::LEAVE_TEXT, title.to_string(), ""));
         self.windows[w].focus = Focus::Dialog;
         self.windows[w].redraw();
     }

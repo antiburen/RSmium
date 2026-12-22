@@ -98,6 +98,8 @@ fn composed() -> Vec<String> {
         tp_access("a.example", "b.example", false),
         storage_access_prompt("a.example"),
         page_says("https://a.example"),
+        fullscreen_by("https://a.example"),
+        embedded_page_says("https://a.example"),
         wants("https://a.example"),
         dl_progress(1500, 3_000_000),
         about("0.1.0"),

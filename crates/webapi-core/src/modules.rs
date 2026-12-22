@@ -28,7 +28,8 @@ pub struct Options {
     pub include: bool,
     pub referrer_policy: String,
     pub parser_inserted: bool,
-    /// Grafo de un worker de modulo (el principal y sus `import` estaticos): `worker-src`.
+    /// Grafo de un worker de modulo (el principal y sus `import` estaticos): se piden como `worker`
+    /// y los rige `worker-src`. Solo la raiz va en modo `same-origin`.
     pub worker: bool,
 }
 
@@ -366,7 +367,9 @@ fn fetch_entry(cx: &Cx, url: &Url, json: bool, options: Rc<Options>, integrity: 
         method: "GET".into(),
         headers: Vec::new(),
         body: None,
-        mode: "cors".into(),
+        // El script principal de un worker es `same-origin` (HTML): una redireccion a otro origen no se
+        // ejecuta aunque lo permita CORS. Sus importaciones si van con CORS.
+        mode: if options.worker && depth == 0 { "same-origin" } else { "cors" }.into(),
         credentials: if options.include { "include" } else { "same-origin" }.into(),
         cache: "default".into(),
         redirect: "follow".into(),

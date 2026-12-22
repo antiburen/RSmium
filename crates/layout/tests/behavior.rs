@@ -433,3 +433,45 @@ fn stable_scrollbar_gutter_is_reserved_without_overflow() {
     assert_eq!(p.rect("c").w, 200.0, "con overflow visible no hay canal");
     assert_eq!(p.rect("f").w, 115.0);
 }
+
+/// Un boton con `width: auto` mide lo que su contenido aunque sea una caja de bloque, flex o
+/// rejilla; con las dos posiciones de un absoluto o estirado en una columna flex, ocupa el hueco.
+#[test]
+fn buttons_shrink_to_their_content() {
+    let inner = "<div style=\"width:40px;height:10px\"></div>";
+    let kinds = ["display:block", "display:flex", "display:grid"];
+    let buttons: String =
+        kinds.iter().enumerate().map(|(i, d)| format!("<button id=b{i} style=\"{d};margin:0 auto;padding:0;border:0\">{inner}</button>")).collect();
+    let p = page(&format!(
+        "<div style=\"width:300px\">{buttons}<input id=i type=button value=\"\" style=\"display:block;padding:0;border:0;width:auto\">\
+         <div style=\"position:relative;height:20px\"><button id=abs style=\"position:absolute;left:10px;right:10px;padding:0;border:0\">{inner}</button></div>\
+         <div style=\"display:flex;flex-direction:column\"><button id=col style=\"padding:0;border:0\">{inner}</button></div></div>"
+    ));
+    for (i, kind) in kinds.iter().enumerate() {
+        let r = p.rect(&format!("b{i}"));
+        assert_eq!((r.x, r.w), (130.0, 40.0), "{kind}");
+    }
+    assert!(p.rect("i").w < 300.0);
+    assert_eq!(p.rect("abs").w, 280.0);
+    assert_eq!(p.rect("col").w, 300.0);
+}
+
+/// Una caja posicionada o descendiente sin ancho o sin alto no amplia el desplazamiento, ni
+/// aunque una transformacion la mande lejos; un hijo en flujo vacio de la propia caja, si.
+#[test]
+fn empty_boxes_do_not_make_scrollbars() {
+    let scroller = |id: &str, inner: &str| format!("<div id={id} style=\"overflow:auto;position:relative;width:200px;height:100px\">{inner}</div>");
+    let p = page(
+        &[
+            scroller("abs", "<div style=\"position:absolute;left:500px;width:10px;height:0\"></div>"),
+            scroller("turned", "<div style=\"transform:rotate(180deg);width:20px;height:20px\"><span style=\"position:absolute;left:-100000px\"></span></div>"),
+            scroller("nested", "<div><div style=\"width:500px;height:0\"></div></div>"),
+            scroller("child", "<div style=\"width:500px;height:0\"></div>"),
+            scroller("full", "<div style=\"position:absolute;left:500px;width:10px;height:1px\"></div>"),
+        ]
+        .concat(),
+    );
+    let width = |id: &str| p.layout.scroll_metrics(p.id(id)).width;
+    assert_eq!((width("abs"), width("turned"), width("nested")), (200.0, 200.0, 200.0));
+    assert_eq!((width("child"), width("full")), (500.0, 510.0));
+}

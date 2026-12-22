@@ -708,7 +708,7 @@ impl Engine<'_> {
     pub fn finish_overflow(&self, f: &mut Frag) {
         let mut r = f.padding_box();
         for k in &f.kids {
-            r = r.union(self.visible_overflow(k));
+            r = self.with_child_overflow(r, k);
         }
         if let Some(l) = &f.lines {
             for i in &l.items {
@@ -718,6 +718,15 @@ impl Engine<'_> {
             }
         }
         f.overflow = r;
+    }
+
+    /// `r` ampliado con lo que aporta un hijo. Un area sin ancho o sin alto no aporta nada,
+    /// como en Chrome (la caja vacia de un texto oculto a un millon de pixeles no crea barra de
+    /// desplazamiento); los hijos en flujo de una caja con desplazamiento cuentan aparte, aunque
+    /// esten vacios ([`Self::scroll_padding`]).
+    pub fn with_child_overflow(&self, r: Rect, k: &Link) -> Rect {
+        let child = self.visible_overflow(k);
+        if child.w > 0.0 && child.h > 0.0 { r.union(child) } else { r }
     }
 
     /// Area que un hijo aporta al desbordamiento de su padre, en coordenadas de este.

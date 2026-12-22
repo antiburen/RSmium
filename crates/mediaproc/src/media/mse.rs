@@ -354,6 +354,14 @@ impl Store {
         }
     }
 
+    /// Como [`Self::seek`], solo para la pista `id`.
+    pub fn seek_track(&self, id: u32, ticks: i64) {
+        let mut g = lock(&self.st);
+        if let Some(t) = g.tracks.iter_mut().find(|t| t.id == id) {
+            (t.seek, t.skip, t.end_sent) = (Some(ticks), None, false);
+        }
+    }
+
     /// Siguiente muestra del flujo `id`, esperando un poco si aun no hay.
     pub fn read(&self, id: u32, control: &rsm_media::shared::Control<std::sync::Arc<super::Shm>>) -> io::Result<Demuxed> {
         let mut g = lock(&self.st);

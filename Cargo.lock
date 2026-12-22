@@ -209,6 +209,7 @@ dependencies = [
  "rsm-js-base",
  "rsm-js-compiler",
  "rsm-js-syntax",
+ "rsm-shmem",
  "rsm-sys",
 ]
 
@@ -316,6 +317,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "rsm-shmem"
+version = "0.1.0"
+
+[[package]]
 name = "rsm-strings"
 version = "0.1.0"
 
@@ -345,6 +350,9 @@ version = "0.1.0"
 [[package]]
 name = "rsm-wasm"
 version = "0.1.0"
+dependencies = [
+ "rsm-shmem",
+]
 
 [[package]]
 name = "rsm-webapi"
@@ -430,6 +438,7 @@ dependencies = [
  "rsm-html",
  "rsm-idb",
  "rsm-js",
+ "rsm-shmem",
  "rsm-strings",
  "rsm-url",
  "rsm-webapi-host",

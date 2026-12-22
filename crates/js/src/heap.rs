@@ -899,6 +899,53 @@ pub(crate) struct BufData {
     pub lent: bool,
     /// Longitud al prestarlo (si vuelve con otra, la memoria crecio).
     pub lent_len: usize,
+    /// `SharedArrayBuffer`: los bytes viven aqui, compartidos con otros hilos, y `data` esta vacio
+    /// (los caminos rapidos fallan solos y pasan al lento, que mira esto). Su longitud es la de
+    /// `lent_len`, fija al crearlo: si la memoria de WebAssembly crece, el buffer viejo no cambia.
+    pub shared: Option<std::sync::Arc<rsm_shmem::SharedMemory>>,
+}
+
+impl BufData {
+    /// Buffer propio con estos bytes.
+    pub(crate) fn plain(data: Vec<u8>, wasm: bool) -> BufData {
+        BufData { data, detached: false, wasm, lent: false, lent_len: 0, shared: None }
+    }
+
+    /// Longitud en bytes (la de la memoria compartida si lo es).
+    pub(crate) fn len(&self) -> usize {
+        match &self.shared {
+            Some(m) => self.lent_len.min(m.len()),
+            None => self.data.len(),
+        }
+    }
+
+    /// Copia `out.len()` bytes desde `off`; `false` fuera de rango.
+    pub(crate) fn read(&self, off: usize, out: &mut [u8]) -> bool {
+        match &self.shared {
+            Some(m) => off.checked_add(out.len()).is_some_and(|e| e <= self.lent_len) && m.read_into(off, out).is_some(),
+            None => match off.checked_add(out.len()).and_then(|e| self.data.get(off..e)) {
+                Some(s) => {
+                    out.copy_from_slice(s);
+                    true
+                }
+                None => false,
+            },
+        }
+    }
+
+    /// Escribe `src` desde `off`; `false` fuera de rango.
+    pub(crate) fn write(&mut self, off: usize, src: &[u8]) -> bool {
+        match &self.shared {
+            Some(m) => off.checked_add(src.len()).is_some_and(|e| e <= self.lent_len) && m.write_from(off, src).is_some(),
+            None => match off.checked_add(src.len()).and_then(|e| self.data.get_mut(off..e)) {
+                Some(d) => {
+                    d.copy_from_slice(src);
+                    true
+                }
+                None => false,
+            },
+        }
+    }
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum TKind {
@@ -945,6 +992,17 @@ pub(crate) struct IterData {
     pub index: usize,
     pub extra: Value,
 }
+/// Estado de un ayudante de iteradores (`map`, `concat`, `zip`...) o del envoltorio de
+/// `Iterator.from`: el significado de `values` y `count` depende de `op` (ver `builtins/iterator.rs`).
+pub(crate) struct HelperData {
+    pub op: u8,
+    /// Modo de `zip`.
+    pub mode: u8,
+    /// Estado de generador.
+    pub state: u8,
+    pub count: f64,
+    pub values: Vec<Value>,
+}
 pub(crate) struct ForInData {
     pub obj: Value,
     pub keys: Vec<PropKey>,
@@ -975,6 +1033,8 @@ pub(crate) enum Kind {
     /// destino, this, argumentos
     Bound(Box<(Value, Value, Vec<Value>)>),
     Error,
+    /// Lo que devuelve `JSON.rawJSON`: `JSON.stringify` copia tal cual su texto.
+    RawJson,
     /// Envoltorio de primitivo.
     Prim(Value),
     Date(f64),
@@ -996,6 +1056,7 @@ pub(crate) enum Kind {
     DataView(Box<TypedData>),
     Arguments(Box<ArgsData>),
     Iter(Box<IterData>),
+    Helper(Box<HelperData>),
     ForIn(Box<ForInData>),
     /// clase, dato opaco y bytes que el anfitrion guarda fuera del heap por este objeto (cuentan
     /// en el heap y en su limite; cabe en el hueco de la variante, sin coste por objeto).
@@ -1299,7 +1360,7 @@ impl Marks<'_> {
             self.value(v);
         }
         match &ob.kind {
-            Kind::Plain | Kind::Native(..) | Kind::Error | Kind::Date(_) | Kind::Buffer(_) | Kind::Host(..) | Kind::HostFn(_) => {}
+            Kind::Plain | Kind::Native(..) | Kind::Error | Kind::RawJson | Kind::Date(_) | Kind::Buffer(_) | Kind::Host(..) | Kind::HostFn(_) => {}
             // Las colecciones debiles se resuelven al final del marcado.
             Kind::WeakMap(_) | Kind::WeakSet(_) | Kind::WeakRef(_) => {}
             // Del registro solo se alcanzan la limpieza y los valores; objetivos y testigos no.
@@ -1390,6 +1451,11 @@ impl Marks<'_> {
             Kind::Iter(i) => {
                 self.value(i.target);
                 self.value(i.extra);
+            }
+            Kind::Helper(h) => {
+                for &v in &h.values {
+                    self.value(v);
+                }
             }
             Kind::ForIn(f) => {
                 self.value(f.obj);
@@ -3005,6 +3071,7 @@ fn obj_bytes(o: &Object) -> usize {
             Kind::WeakMap(m) | Kind::WeakSet(m) => m.capacity() * 24,
             Kind::Promise(p) => p.reactions.capacity() * 40 + 48,
             Kind::ForIn(f) => f.keys.capacity() * 8,
+            Kind::Helper(h) => h.values.capacity() * 8 + 40,
             Kind::Bound(b) => b.2.capacity() * 8 + 40,
             Kind::Host(_, _, extra) => *extra as usize,
             // Compartido entre objetos: se reparte.

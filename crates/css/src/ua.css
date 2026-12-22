@@ -65,7 +65,31 @@ dialog:modal {
   max-width: calc(100% - 6px - 2em);
   max-height: calc(100% - 6px - 2em);
 }
-::backdrop { background: rgba(0, 0, 0, 0.1); }
+::backdrop { position: fixed; inset: 0; }
+/* El telon de un popover no recibe el raton (como en HTML): se ve a traves de el. */
+[popover]:popover-open:not(dialog:modal):not(:fullscreen)::backdrop { pointer-events: none !important; }
+dialog:modal::backdrop { background: rgba(0, 0, 0, 0.1); }
+
+/* Pantalla completa: el elemento llena la ventana sobre un fondo negro. */
+:not(:root):fullscreen {
+  object-fit: contain;
+  position: fixed !important;
+  inset: 0 !important;
+  margin: 0 !important;
+  box-sizing: border-box !important;
+  min-width: 0 !important;
+  max-width: none !important;
+  min-height: 0 !important;
+  max-height: none !important;
+  width: 100% !important;
+  height: 100% !important;
+  transform: none !important;
+}
+:not(:root):fullscreen::backdrop { background: black; }
+iframe:fullscreen {
+  border: none !important;
+  padding: 0 !important;
+}
 
 [popover]:not(:popover-open):not(dialog[open]) { display: none; }
 dialog:popover-open { display: block; }

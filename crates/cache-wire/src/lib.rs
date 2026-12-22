@@ -54,6 +54,14 @@ mod op {
     pub const ESTIMATE: u32 = 9;
 }
 
+/// Lo unico que lleva una respuesta opaca en sus cabeceras: dos marcas que el navegador pone al
+/// entregarla y el renderer guarda con la entrada (la pagina no las ve), para decidir si un
+/// documento con `Cross-Origin-Embedder-Policy` puede recuperarla. Aqui, la de que su
+/// `Cross-Origin-Resource-Policy` deja incrustarla a quien la pidio: nombre y valor.
+pub const MARK_EMBEDDABLE: (&str, &str) = ("cross-origin-resource-policy", "cross-origin");
+/// La de que se pidio sin credenciales.
+pub const MARK_NO_CREDENTIALS: (&str, &str) = ("rsm-no-credentials", "1");
+
 /// Tipo de una respuesta guardada.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ResponseType {

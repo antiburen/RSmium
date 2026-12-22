@@ -499,11 +499,15 @@ impl Layout {
         if self.is_root(node) {
             self.root_scroll = at;
         } else {
-            let scrolls = self.block_frag(node).is_some_and(|f| {
+            let scrolls = self.block_frag(node).map(|f| {
                 let b = self.tree.b(f.bx);
                 is_scroller(&b.style) && !b.is(OVERFLOW_TO_VIEWPORT)
             });
-            if !scrolls {
+            if scrolls != Some(true) {
+                // Con caja y sin desplazar pierde el que tuviera, como en Chrome.
+                if scrolls == Some(false) && self.scroll.remove(&node).is_some() {
+                    self.painted.take();
+                }
                 return (0.0, 0.0);
             }
             if at == (0.0, 0.0) {
