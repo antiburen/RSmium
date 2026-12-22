@@ -99,10 +99,10 @@ enum Codec {
     Opus(MultiDecoder),
     Vorbis(Box<vorbis::Decoder>),
     Mp3(Box<mp3::Decoder>),
-    /// `scale`: de enteros a [-1, 1).
+    /// `scale`: de enteros a [-1, 1], para los negativos y para los positivos.
     Flac {
         dec: Box<flac::Decoder>,
-        scale: f32,
+        scale: [f64; 2],
     },
 }
 
@@ -118,6 +118,21 @@ enum Pending {
 }
 
 /// Memoria de un decodificador de FLAC recien empezado.
+/// De muestras de FLAC a `[-1, 1]` como Chrome: hasta 16 bits se llevan a 16 y, como en un WAV,
+/// los negativos van entre 32 768 y los positivos entre 32 767 (el mayor da 1 exacto); con mas, entre
+/// `2^(bits - 1)` los dos (en `f32` no se distingue de hacerlo como en 32 bits). Multiplicar por el
+/// inverso en `f64` da el mismo `f32` que dividir: el cociente no puede caer tan cerca de un punto
+/// medio entre dos `f32`.
+fn flac_scale(bits: u32) -> [f64; 2] {
+    if bits <= 16 {
+        let up = f64::from(1u32 << (16 - bits));
+        [up / 32_768.0, up / 32_767.0]
+    } else {
+        let s = 1.0 / (1u64 << (bits - 1)) as f64;
+        [s, s]
+    }
+}
+
 fn flac_cost(info: &StreamInfo) -> usize {
     flac::Decoder::bytes_for(info) + FLAC_STATE
 }
@@ -361,8 +376,7 @@ impl Compressed {
         self.out = vec![Vec::new(); info.channels];
         self.skip = 0;
         self.rate = info.sample_rate as f32;
-        let scale = 1.0 / (1u64 << (info.bits_per_sample - 1)) as f32;
-        self.dec = Some(Codec::Flac { dec: Box::new(flac::Decoder::new(info)), scale });
+        self.dec = Some(Codec::Flac { dec: Box::new(flac::Decoder::new(info)), scale: flac_scale(info.bits_per_sample) });
         true
     }
 
@@ -666,7 +680,7 @@ impl Compressed {
     }
 
     /// Anade las `n` muestras de la ultima trama de FLAC; false si no caben en `room`.
-    fn push_flac(&mut self, n: usize, scale: f32, room: &mut usize) -> bool {
+    fn push_flac(&mut self, n: usize, scale: [f64; 2], room: &mut usize) -> bool {
         if n == 0 {
             return true;
         }
@@ -675,7 +689,7 @@ impl Compressed {
         }
         let Some(Codec::Flac { dec, .. }) = &self.dec else { return false };
         for (c, o) in self.out.iter_mut().enumerate() {
-            o.extend(dec.channel(c)[..n].iter().map(|&v| v as f32 * scale));
+            o.extend(dec.channel(c)[..n].iter().map(|&v| (v as f64 * scale[usize::from(v >= 0)]) as f32));
         }
         true
     }
@@ -1346,7 +1360,30 @@ mod tests {
 
     /// Lo que deberia salir de unas tramas FLAC de 16 bits.
     fn flac_want(frames: &[Vec<Vec<i16>>]) -> Vec<Vec<f32>> {
-        (0..frames[0].len()).map(|c| frames.iter().flat_map(|f| f[c].iter().map(|&v| f32::from(v) / 32768.0)).collect()).collect()
+        (0..frames[0].len())
+            .map(|c| frames.iter().flat_map(|f| f[c].iter().map(|&v| (f64::from(v) / if v < 0 { 32_768.0 } else { 32_767.0 }) as f32)).collect())
+            .collect()
+    }
+
+    #[test]
+    fn flac_samples_scale_like_chrome() {
+        // Medido en Chrome (`getChannelData` de archivos de 8, 12, 16 y 20 bits): hasta 16 bits,
+        // positivos entre 32 767 y negativos entre 32 768 tras llevarlos a 16; con mas, simetrico.
+        let f = |v: i64, bits| (v as f64 * flac_scale(bits)[usize::from(v >= 0)]) as f32;
+        assert_eq!(f(3, 8), 0.023_438_215_3_f64 as f32);
+        assert_eq!(f(-50, 8), -0.390_625);
+        assert_eq!(f(51, 12), 0.024_903_103_7_f64 as f32);
+        assert_eq!(f(7795, 16), 0.237_891_778_f64 as f32);
+        assert_eq!((f(32_767, 16), f(-32_768, 16), f(0, 16)), (1.0, -1.0, 0.0));
+        assert_eq!(f(13_138, 20), 0.025_058_746_3_f64 as f32);
+        // Igual que el WAV de 16 bits con todos los valores.
+        let all: Vec<u8> = (i16::MIN..=i16::MAX).flat_map(|v| v.to_le_bytes()).collect();
+        let mut w = b"RIFF\0\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x44\xac\0\0\x88\x58\x01\0\x02\0\x10\0data".to_vec();
+        w.extend((all.len() as u32).to_le_bytes());
+        w.extend(&all);
+        let wav = rsm_webaudio::wav::decode(&w).unwrap();
+        let ours: Vec<f32> = (i16::MIN..=i16::MAX).map(|v| f(i64::from(v), 16)).collect();
+        assert_eq!(wav.channels[0], ours);
     }
 
     #[test]

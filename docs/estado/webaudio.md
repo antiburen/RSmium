@@ -82,7 +82,8 @@
   sintesis).
 - `decodeAudioData` de FLAC (`rsm-codecs::flac`, RFC 9639): archivo `.flac` (tambien tras una
   etiqueta ID3v2), en Ogg y en WebM/Matroska (`A_FLAC`), de 4 a 32 bits y hasta 8 canales, a la
-  frecuencia del archivo. Como Chrome: no se recorta nada (ni con el total de `STREAMINFO` ni con la
+  frecuencia del archivo. Como Chrome: hasta 16 bits las muestras se llevan a 16 y pasan a `[-1, 1]`
+  como en un WAV (los positivos entre 32 767, los negativos entre 32 768); no se recorta nada (ni con el total de `STREAMINFO` ni con la
   posicion de granulo de Ogg); en un `.flac` una trama rota (CRC-8 o CRC-16 mal, o que no cuadra
   con `STREAMINFO` en canales, frecuencia o tamano de bloque) se salta buscando la siguiente
   cabecera; en Ogg y WebM un CRC-16 mal no impide usar la trama, y una trama que no se puede leer
