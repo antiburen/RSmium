@@ -677,7 +677,7 @@ pub(super) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
                 err(cx, d, GlError::InvalidValue)?;
                 return Ok(Value::NULL);
             }
-            with(cx, d, |g| g.send());
+            with(cx, d, |g| g.post());
             create_local(cx, rt, call, GlKind::Sync)
         })
         .method("isSync", 1, |cx, rt, call| is_obj(cx, rt, call, GlKind::Sync, "isSync"))
