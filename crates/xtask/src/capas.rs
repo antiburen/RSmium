@@ -318,7 +318,7 @@ mod pruebas {
             let normales: BTreeSet<String> = normales.iter().map(|s| s.to_string()).collect();
             let mut deps = normales.clone();
             deps.extend(dev.iter().map(|s| s.to_string()));
-            g.crates.insert(n.to_string(), Crate { nombre: n.to_string(), dir: format!("crates/{n}"), deps, normales });
+            g.crates.insert(n.to_string(), Crate { nombre: n.to_string(), dir: format!("crates/{n}"), deps, normales, lib: true });
         }
         g
     }

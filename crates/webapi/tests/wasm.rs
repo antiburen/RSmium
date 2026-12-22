@@ -1,7 +1,7 @@
 //! API JS de WebAssembly por la fachada: modulos, instancias, valores, memoria visible desde las
 //! importaciones, trampas e interrupciones sin dejar el runtime a medias, excepciones que cruzan,
 //! CSP, el tope de memoria y la memoria de WebAssembly no transferible.
-
+#![forbid(unsafe_code)]
 #![allow(dead_code)]
 
 mod common;

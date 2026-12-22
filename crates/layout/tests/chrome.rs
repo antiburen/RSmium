@@ -2,6 +2,7 @@
 //! valores esperados se generan con `tools/expected.py`.
 //!
 //! Con `LAYOUT_VERBOSE=1` muestra las diferencias; con `LAYOUT_CASE=texto`, solo esos casos.
+#![forbid(unsafe_code)]
 
 mod common;
 use common::*;

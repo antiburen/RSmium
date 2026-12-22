@@ -1,5 +1,6 @@
 //! Scripts: orden de ejecucion, DOM hacia estilo y layout, eventos, temporizadores, red,
 //! formularios, animaciones y lo que piden al anfitrion.
+#![forbid(unsafe_code)]
 
 mod common;
 use common::*;

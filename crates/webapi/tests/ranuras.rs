@@ -1,5 +1,6 @@
 //! Almacen oculto del anfitrion en los objetos (nombre privado por ventana): invisible y no
 //! falsificable desde la pagina, por ninguna via.
+#![forbid(unsafe_code)]
 
 mod common;
 use common::*;

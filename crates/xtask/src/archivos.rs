@@ -114,7 +114,15 @@ pub struct Entrada {
 }
 
 /// Recorre `raiz` una vez y devuelve los archivos no ignorados, ordenados.
+#[cfg(test)]
 pub fn recorrer(raiz: &Path) -> Vec<Entrada> {
+    recorrer_todo(raiz).0
+}
+
+/// Como [`recorrer`], y ademas lo que no se miro (sin `.git`): enlaces simbolicos, carpetas de compilacion y lo que
+/// ignora `.gitignore`, para que nada se salte en silencio.
+pub fn recorrer_todo(raiz: &Path) -> (Vec<Entrada>, Vec<String>) {
+    let mut omitidos = Vec::new();
     let mut ign = Ignorados::default();
     if let Some(t) = exclude_del_repositorio(raiz) {
         ign.anadir(&t, "");
@@ -129,22 +137,30 @@ pub fn recorrer(raiz: &Path) -> Vec<Entrada> {
         for e in rd.flatten() {
             let nombre = e.file_name().to_string_lossy().to_string();
             let Ok(tipo) = e.file_type() else { continue };
-            if tipo.is_symlink() || nombre == ".git" {
+            if nombre == ".git" {
                 continue;
             }
             let r = format!("{rel}{nombre}");
+            if tipo.is_symlink() {
+                omitidos.push(r);
+                continue;
+            }
             if tipo.is_dir() {
-                if nombre == ".git" || nombre == "target" || nombre.starts_with("target-") || ign.ignorado(&r, true) {
+                if nombre == "target" || nombre.starts_with("target-") || ign.ignorado(&r, true) {
+                    omitidos.push(r);
                     continue;
                 }
                 pendientes.push((e.path(), format!("{r}/")));
             } else if !ign.ignorado(&r, false) {
                 out.push(Entrada { rel: r, ruta: e.path() });
+            } else {
+                omitidos.push(r);
             }
         }
     }
     out.sort_by(|a, b| a.rel.cmp(&b.rel));
-    out
+    omitidos.sort();
+    (out, omitidos)
 }
 
 /// Reparte `trabajo` entre hilos y junta los resultados en orden.

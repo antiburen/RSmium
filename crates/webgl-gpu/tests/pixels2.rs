@@ -1,6 +1,7 @@
 //! Pixeles de WebGL 2 en WARP: GLSL ES 3.00, bloques de uniformes, atributos enteros, texturas
 //! 3D y matrices con `texStorage`, muestreadores, `clearBuffer*`, formatos enteros y
 //! `blitFramebuffer` con multimuestreo.
+#![forbid(unsafe_code)]
 
 use rsm_sys::gpu::gl::Driver;
 use rsm_webgl::gl::consts::*;

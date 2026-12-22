@@ -8,7 +8,7 @@
 //! Todo modulo es hostil: el decodificador no hace panico, no recursa y aplica los limites de la API
 //! JS de WebAssembly (`limits`). Ninguna reserva depende de una cuenta declarada en la entrada sin
 //! haber comprobado antes que caben esos bytes.
-
+#![doc(test(attr(forbid(unsafe_code))))]
 #![forbid(unsafe_code)]
 
 mod compile;

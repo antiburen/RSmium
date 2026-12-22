@@ -12,6 +12,8 @@
 //! worker; las novedades bajan por el mismo camino.
 //!
 //! Interno de rsm-webapi: la fachada lo engancha y lo registra.
+#![forbid(unsafe_code)]
+#![doc(test(attr(forbid(unsafe_code))))]
 
 use rsm_js::{Runtime, Value};
 use rsm_webapi_core::bind::{array, call, get, sv};

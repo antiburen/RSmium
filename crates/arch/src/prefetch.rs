@@ -57,7 +57,7 @@ mod tests {
 
     #[test]
     fn nunca_entra_en_panico() {
-        let v: Vec<u8> = (0..=255).collect();
+        let v: [u8; 256] = core::array::from_fn(|i| i as u8);
         for i in [0, 1, 63, 64, 255, 256, 1 << 20, usize::MAX] {
             prefetch_read(&v, i);
         }
@@ -72,7 +72,7 @@ mod tests {
 
     #[test]
     fn no_cambia_los_datos() {
-        let mut v: Vec<u32> = (0..10_000).collect();
+        let mut v: [u32; 10_000] = core::array::from_fn(|i| i as u32);
         let suma_antes: u64 = v.iter().map(|&x| x as u64).sum();
         let mut suma = 0u64;
         for i in 0..v.len() {

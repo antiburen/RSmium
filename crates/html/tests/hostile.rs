@@ -5,6 +5,7 @@
 //! caracteres consumidos, los elementos recorridos de las pilas y las iteraciones de los bucles
 //! del parser y del serializador. Cada entrada se analiza con dos tamanos, `n` y `2n`: con un
 //! coste lineal el trabajo se duplica; uno cuadratico lo multiplicaria por cuatro.
+#![forbid(unsafe_code)]
 
 use rsm_dom::{Document, NodeId};
 use rsm_html::{MAX_DEPTH, ParserOptions, parse_document, parse_fragment, serialize, work_taken};

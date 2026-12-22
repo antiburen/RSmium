@@ -1,5 +1,6 @@
 //! Tiempo de convertir un fotograma 1080p de NV12 a BGRA, y de componerlo por debajo de una
 //! pagina casi transparente a escala 1 y reducido. `cargo run --release -p rsm-media --example medir_yuv`.
+#![forbid(unsafe_code)]
 
 use rsm_media::scale::{Cover, Placement, compose};
 use rsm_media::shared::{CONTROL_LEN, Control, FrameLayout, FrameReader, FrameWriter, LocalBytes, SharedBytes};

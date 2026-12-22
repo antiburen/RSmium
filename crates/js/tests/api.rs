@@ -1,5 +1,6 @@
 //! API del integrador: funciones, clases e interceptores del anfitrion, errores,
 //! promesas, limites y datos binarios.
+#![forbid(unsafe_code)]
 
 mod common;
 use common::{ev_in, runtime, show};

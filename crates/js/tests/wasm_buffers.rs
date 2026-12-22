@@ -1,5 +1,6 @@
 //! Buffers de memoria de WebAssembly: sin copia, prestados mientras corre WebAssembly (JS los ve
 //! separados), siempre devueltos, no separables por JS y fuera del montón de JS; y `poll_interrupt`.
+#![forbid(unsafe_code)]
 
 mod common;
 use common::{ev_in, runtime};

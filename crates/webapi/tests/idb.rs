@@ -1,5 +1,6 @@
 //! IndexedDB de extremo a extremo sin procesos: la ventana habla con un `rsm_idb::Backend` en
 //! el mismo hilo, como lo haria con el navegador.
+#![forbid(unsafe_code)]
 
 mod common;
 use common::*;

@@ -2,6 +2,7 @@
 //! sandbox. Una pagina "publica" (un servidor de 127.0.0.1 que `rsm_net::test_public_port` hace
 //! pasar por publico) no alcanza un "router" de la red local (otro servidor de 127.0.0.1), ni al
 //! cargarse de la cache ni desde un marco `data:` que crea ella.
+#![forbid(unsafe_code)]
 
 use rsm_sys::sandbox;
 use rsmium::app::{ChildLaunch, Options};

@@ -5,6 +5,7 @@
 //! Con `--realms` solo se pasan las pruebas de varios realms (`cross-realm`), que por defecto se
 //! omiten para que la cifra principal sea comparable.
 //! Conviene el perfil de desarrollo: el de release aborta ante un panico.
+#![forbid(unsafe_code)]
 
 use rsm_js::{DynamicImport, ErrorKind, ErrorType, JsError, Limits, ModuleId, Rooted, Runtime, Value};
 use std::cell::RefCell;

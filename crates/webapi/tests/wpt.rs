@@ -4,6 +4,7 @@
 //! entorno `RSM_WPT_DIR` (la raiz con `resources/`, `dom/`, `domparsing/`...).
 //! Sin la variable, la prueba no hace nada. Directorios a medir: `RSM_WPT_DIRS`
 //! (separados por comas; por defecto `dom,domparsing,html/dom`).
+#![forbid(unsafe_code)]
 
 mod common;
 use common::*;

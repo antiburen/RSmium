@@ -267,6 +267,7 @@ mod pruebas {
             dir: d.into(),
             deps: deps.iter().map(|s| s.to_string()).collect(),
             normales: Default::default(),
+            lib: true,
         };
         for x in [c("rsm-a", "crates/a", &[]), c("rsm-b", "crates/b", &["rsm-a"]), c("rsm-c", "crates/c", &["rsm-b"]), c("rsm-d", "crates/d", &[])] {
             g.crates.insert(x.nombre.clone(), x);

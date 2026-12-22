@@ -3,6 +3,7 @@
 //! `sdk/tests` de la ruta de `WEBGL_CTS_DIR`. Sin la variable no hace nada. `WEBGL_CTS_FILTER`
 //! limita a las rutas que contienen ese texto; `WEBGL_CTS_VERBOSE` muestra cada archivo y
 //! `WEBGL_CTS_FAILS` los que fallan. Imprime las lineas `SUITE` de `cargo x suites`.
+#![forbid(unsafe_code)]
 
 mod common;
 #[path = "../../webapi/tests/cts_comun/mod.rs"]

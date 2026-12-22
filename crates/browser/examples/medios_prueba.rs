@@ -2,6 +2,7 @@
 //! Uso: `cargo run --release -p rsmium --example medios_prueba -- <archivo.mp4> <puerto>
 //! [ancho alto fps segundos [hevc]]`. Escucha solo en 127.0.0.1 y admite peticiones de rango.
 //! Rutas: `/` (video en bucle y en silencio a su tamano), `/controles`, `/v.mp4` y `/salir`.
+#![forbid(unsafe_code)]
 
 use rsm_sys::media::{MediaWriter, TICKS_PER_SECOND};
 use std::io::{Read, Seek, SeekFrom, Write};

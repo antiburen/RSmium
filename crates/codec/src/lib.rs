@@ -8,7 +8,8 @@
 //! Toda entrada se trata como hostil: la salida nunca supera `max_output`, no hay
 //! recursion y ninguna reserva depende de tamanos declarados en la entrada
 //! (salvo la ventana de brotli, acotada a 16 MiB por el propio formato).
-
+#![forbid(unsafe_code)]
+#![doc(test(attr(forbid(unsafe_code))))]
 #![allow(
     clippy::needless_range_loop,
     clippy::collapsible_if,

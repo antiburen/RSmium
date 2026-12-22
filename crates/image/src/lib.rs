@@ -13,7 +13,8 @@
 //!   nativo en JPEG (IDCT reducida) y por promedio en el resto.
 //! * [`Animation`]: fotogramas bajo demanda sobre un unico lienzo.
 //! * [`encode_png`]: codificador PNG para capturas.
-
+#![forbid(unsafe_code)]
+#![doc(test(attr(forbid(unsafe_code))))]
 #![allow(
     clippy::needless_range_loop,
     clippy::collapsible_if,

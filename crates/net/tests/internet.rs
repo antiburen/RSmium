@@ -1,5 +1,6 @@
 //! Pruebas contra Internet. Van con `#[ignore]`: `cargo test -p rsm-net --test internet -- --ignored --nocapture`.
 //! Solo se envian las cabeceras genericas del cliente; ningun dato personal.
+#![forbid(unsafe_code)]
 
 use rsm_net::*;
 use rsm_url::Url;

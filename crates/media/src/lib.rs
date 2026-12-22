@@ -15,6 +15,8 @@
 //! - [`scale`]: coloca un fotograma en su rectangulo de destino, fila a fila.
 //! - [`shared`]: formato de la memoria compartida (reloj, fotogramas y audio).
 //! - [`audio`]: mezcla a estereo y cambio de velocidad.
+#![forbid(unsafe_code)]
+#![doc(test(attr(forbid(unsafe_code))))]
 
 pub mod audio;
 pub mod element;

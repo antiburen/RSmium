@@ -11,6 +11,8 @@
 //! Los valores son bytes del clonado estructurado de `rsm-webapi`: este crate no los entiende,
 //! y para los indices y las claves en linea recibe una funcion que evalua rutas de claves
 //! sobre ellos ([`engine::Extractor`]). Todo lo que llega del renderer se trata como hostil.
+#![forbid(unsafe_code)]
+#![doc(test(attr(forbid(unsafe_code))))]
 
 pub mod disk;
 pub mod engine;

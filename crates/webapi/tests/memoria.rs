@@ -1,4 +1,5 @@
 //! Memoria agotada en operaciones del anfitrion: nunca quedan a medias.
+#![forbid(unsafe_code)]
 
 mod common;
 use common::*;

@@ -175,21 +175,33 @@ own and the rest of the code is safe Rust by construction:
 | jit-mem (future) | executable memory for a JIT | never writable and executable at the same time (W^X); created only when a JIT is approved (rule 11) |
 
 The list is `CRATES_UNSAFE` in `crates/xtask/src/confinamiento.rs`. `cargo x comprobar` checks:
-- the compiler side: the workspace lints say `unsafe_code = "forbid"`, every other crate inherits them
-  (`[lints] workspace = true`), and `.cargo/config.toml` holds only aliases (no `rustflags` or `--cap-lints` that
-  would lower the lints);
-- the text: `unsafe`, `allow(unsafe_code)` (even split across lines) and `proc_macro` only in files that belong exactly
-  to a listed package (not to a package nested inside it); each listed crate also has its own banned constructs (for
-  `rsm-arch`: FFI, `link`, `no_mangle`, `export_name`, `global_asm`, `std::fs`, `std::process`, `std::net`...), and
-  none of them may pull code from outside its folder (`include!`, `#[path]` to another folder, `[lib] path`, `build`);
+- the compiler side: the workspace lints say `unsafe_code = "forbid"` and every other crate inherits them
+  (`[lints] workspace = true`); as a second layer, every target root outside the list (`lib.rs`, `main.rs`, `tests/*.rs`,
+  examples, benches, `build.rs`) starts with `#![forbid(unsafe_code)]`, and every `lib.rs` with
+  `#![doc(test(attr(forbid(unsafe_code))))]` for its doc tests. Every manifest uses `edition.workspace = true` and the
+  workspace edition is 2024 (where `#[no_mangle]`, `#[link_section]` and `extern` blocks need `unsafe`). Nothing may
+  lower the lints: `.cargo/config.toml` holds exactly the `x` alias, and the CI workflows use no `--cap-lints` and no
+  `-A` in `RUSTFLAGS`; in a PR, CI also runs the base branch's xtask against the PR tree;
+- the manifests fail closed: anything the TOML reader does not understand (`"""`, `'''`, `\u` escapes, unknown values)
+  is an error, since it could hide a `[lints]` table;
+- the text: `unsafe`, `allow(unsafe_code)` (even split across lines), `proc_macro` and `unsafe` in documentation
+  examples (`///`, `//!`, `#[doc]`, Markdown) only in files that belong exactly to a listed package (not to a package
+  nested inside it). File extensions are compared case-insensitively (`a.RS` is `a.rs` on NTFS). FFI (`#[link]`,
+  `link_name`, `link_ordinal`, `extern` followed by a block or an ABI string) only in `rsm-sys`. Each listed crate also
+  has its own banned constructs: `rsm-arch` is `#![no_std]` (`extern crate std;` only in `simd.rs`, for CPU detection),
+  without `no_mangle`, `export_name`, `link_section`, `global_asm`, `std::fs`, `std::process`, `std::net`...; none of
+  them pulls code from outside its folder (`include` in any form, `path` in any attribute, `[lib] path`, `build`);
+- the disk, without `.gitignore` or shortcuts: no versioned linkable or executable binaries (`.lib`, `.a`, `.o`, `.obj`,
+  `.dll`, `.so`, `.res`, `.exe`... or an `ar` archive under any name; a static library with a `.CRT$XCU` initializer
+  runs native code without one line of `unsafe`), no `.rs` hidden by `.gitignore`, no symbolic link and no build folder
+  inside `crates/`; what the walk skips elsewhere is reported, never silently ignored;
 - the workspace: everything Cargo can build is a reviewed member. No path dependency to a folder that is not a member
   (Cargo would build it even inside `target-*` or an ignored folder), no `[package]` outside the members, no member in
   a folder that is not reviewed, no local package in `Cargo.lock` missing from the graph, and no procedural macros
-  (`proc-macro = true`): their expansions carry `unsafe` that the lint does not see.
-- build scripts: only the crates in `SCRIPTS_DE_COMPILACION` (same file; today `crates/browser`, to embed the Windows
-  manifest) may have a `build.rs`, and only with the Cargo directives listed for them (`rustc-link-arg`, `rustc-flags`,
-  `rustc-cfg` and `rustc-env` change linking and compilation without going through the lints); no `build =` key.
-
+  (`proc-macro = true`): their expansions carry `unsafe` that the lint does not see;
+- build scripts: found on disk the way Cargo finds them (`build.rs` in each package folder, any case), and only for the
+  crates in `SCRIPTS_DE_COMPILACION` (same file; today `crates/browser`, to embed the Windows manifest), whose script
+  must equal, word for word, the approved copy kept there; no `build =` key.
 The allowed crates declare their own lints instead:
 `rsm-arch` adds `unsafe_op_in_unsafe_fn` and clippy's `undocumented_unsafe_blocks` and `missing_safety_doc` as errors.
 Each one exposes a small safe API, documents every block with `// SAFETY:`, has its own tests and gets a security

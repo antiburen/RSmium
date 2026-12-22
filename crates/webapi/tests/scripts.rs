@@ -1,4 +1,5 @@
 //! Scripts clasicos: orden, currentScript, document.write y CSP.
+#![forbid(unsafe_code)]
 
 mod common;
 use common::*;

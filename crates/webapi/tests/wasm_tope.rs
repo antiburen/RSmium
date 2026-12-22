@@ -1,6 +1,6 @@
 //! Topes de WebAssembly que agotan el presupuesto del proceso: en su propio binario y en una sola prueba,
 //! en orden, para que nada mas cobre del presupuesto a la vez.
-
+#![forbid(unsafe_code)]
 #![allow(dead_code)]
 
 mod common;

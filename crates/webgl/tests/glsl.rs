@@ -1,4 +1,5 @@
 //! Compilador de GLSL ES: casos que deben compilar y casos que deben fallar.
+#![forbid(unsafe_code)]
 
 use rsm_webgl::glsl::{Options, Stage, compile};
 

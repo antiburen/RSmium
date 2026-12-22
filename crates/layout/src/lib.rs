@@ -9,6 +9,8 @@
 //!
 //! El desplazamiento no exige volver a colocar nada: se guarda aparte
 //! ([`Layout::set_scroll`]) y lo aplican las consultas y la pintura.
+#![forbid(unsafe_code)]
+#![doc(test(attr(forbid(unsafe_code))))]
 
 mod block;
 mod borders;

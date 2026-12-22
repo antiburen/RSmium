@@ -1,4 +1,5 @@
 //! CSSOM basico: leer, escribir y borrar declaraciones y reglas, y serializarlas.
+#![forbid(unsafe_code)]
 
 mod common;
 use rsm_css::*;

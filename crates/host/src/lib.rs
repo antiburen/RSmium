@@ -3,6 +3,8 @@
 //!
 //! Nunca enlaza el renderer ni el motor de paginas (`prohibido rsm-host` en `pruebas/capas.txt`).
 //! `rsmium` lo reexporta como `rsmium::host`, `rsmium::idb` y `rsmium::inbox`.
+#![forbid(unsafe_code)]
+#![doc(test(attr(forbid(unsafe_code))))]
 
 // Modulos de otros crates con sus rutas de siempre (`crate::media`...).
 use rsm_gpuproc::gpu;

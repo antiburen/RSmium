@@ -3,6 +3,7 @@
 //! se ve desde otro origen ni desde incognito y se va al borrar los datos del sitio.
 //!
 //! El mismo binario de prueba hace de renderer (`engine_child_entry`).
+#![forbid(unsafe_code)]
 
 use rsm_net::{Client, Config, Request};
 use rsm_sys::sandbox;

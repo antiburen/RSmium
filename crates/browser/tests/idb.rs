@@ -2,6 +2,7 @@
 //! los datos sobreviven a un reinicio y un renderer hostil no puede salirse de lo suyo.
 //!
 //! El mismo binario de prueba hace de renderer (`engine_child_entry`, `hostile_idb_entry`).
+#![forbid(unsafe_code)]
 
 use rsm_idb::tlv::{Item, Stream, frame};
 use rsm_net::{Client, Config, Request};

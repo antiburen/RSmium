@@ -1,4 +1,5 @@
 //! Shadow DOM: arboles de sombra, slots, eventos y Shadow DOM declarativo.
+#![forbid(unsafe_code)]
 
 mod common;
 use common::*;

@@ -1,5 +1,6 @@
 //! Estilos encapsulados: hojas de sombra, `:host`, `::slotted()`, `::part()`, herencia por el
 //! arbol aplanado y orden de los contextos de encapsulado.
+#![forbid(unsafe_code)]
 
 mod common;
 use common::*;

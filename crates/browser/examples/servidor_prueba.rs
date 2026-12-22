@@ -2,6 +2,7 @@
 //! Uso: `cargo run -p rsmium --example servidor_prueba -- <puerto> [ip...]` (por defecto 127.0.0.1;
 //! varias IP de bucle local, como 127.0.0.2, sirven como sitios distintos).
 //! Rutas: `/`, `/texto.txt`, `/imagen.png`, `/descarga.zip`, `/largo.txt`, `/lento`.
+#![forbid(unsafe_code)]
 
 use std::io::{Read, Write};
 use std::net::TcpListener;

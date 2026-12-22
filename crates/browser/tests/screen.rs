@@ -5,6 +5,7 @@
 //!
 //! El mismo binario de prueba hace de renderer (`engine_child_entry`). Servidores solo en
 //! 127.0.0.1 y 127.0.0.2.
+#![forbid(unsafe_code)]
 
 use rsm_net::{Client, Config, Request};
 use rsm_protocol::Rect;

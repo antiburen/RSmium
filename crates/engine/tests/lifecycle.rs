@@ -1,4 +1,5 @@
 //! Ciclo de vida: analisis incremental, hojas de estilo, recursos y estado de carga.
+#![forbid(unsafe_code)]
 
 mod common;
 use common::*;

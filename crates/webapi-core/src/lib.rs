@@ -4,6 +4,8 @@
 //!
 //! Interno de rsm-webapi: los integradores usan la fachada `rsm-webapi`, que reexporta lo publico.
 // Los de rsm-webapi, mas `len_without_is_empty`: salta porque lo interno ya no es `pub(crate)`.
+#![forbid(unsafe_code)]
+#![doc(test(attr(forbid(unsafe_code))))]
 #![allow(clippy::type_complexity, clippy::too_many_arguments, clippy::len_without_is_empty)]
 
 // Modulos de rsm-webapi-host con sus rutas de siempre (`crate::host`...).

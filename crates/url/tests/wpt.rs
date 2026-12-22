@@ -2,6 +2,7 @@
 //!
 //! Los datos no van en el repositorio: se indican con `RSM_WPT_URL_DIR=<carpeta con los .json>`.
 //! Sin esa variable las pruebas no hacen nada.
+#![forbid(unsafe_code)]
 
 use rsm_url::Url;
 

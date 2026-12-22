@@ -1,5 +1,6 @@
 //! Marcos: lo que un documento pide para los suyos, el hueco que les deja al pintar y los
 //! mensajes con otras ventanas.
+#![forbid(unsafe_code)]
 
 mod common;
 use common::*;

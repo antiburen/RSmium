@@ -4,6 +4,7 @@
 //! `resources/`). Sin la variable no hace nada. Directorios: `RSM_WPT_DIRS` (separados por
 //! comas; por defecto `html/canvas/element,workers`). Los `.any.js` se ejecutan en ventana y en
 //! worker dedicado, como el servidor de WPT.
+#![forbid(unsafe_code)]
 
 mod common;
 mod wptserve;

@@ -115,6 +115,19 @@ pub fn leer_cuenta(salida: &str) -> Option<Cuenta> {
     Some(c)
 }
 
+/// Todos los resumenes de la salida, esten donde esten en la linea (el del binario y los de sus hijos).
+pub fn leer_cuentas(salida: &str) -> Vec<Cuenta> {
+    let mut out = Vec::new();
+    let mut resto = salida;
+    while let Some(i) = resto.find("test result: ") {
+        resto = &resto[i + "test result: ".len()..];
+        if let Some(c) = leer_cuenta(&format!("test result: {}", resto.lines().next().unwrap_or(""))) {
+            out.push(c);
+        }
+    }
+    out
+}
+
 /// Pruebas que declara un binario (`--list --format terse`: una linea `nombre: test` por prueba).
 pub fn leer_lista(salida: &str) -> u32 {
     salida.lines().filter(|l| l.ends_with(": test")).count() as u32
@@ -135,13 +148,18 @@ pub fn leer_resultado(salida: &str, ok: bool) -> (u32, Vec<String>) {
     (pruebas, fallos.into_iter().collect())
 }
 
-/// Si el binario entero (sin filtro) ejecuto todas las pruebas que declara: `None` si cuadra, o el motivo.
-pub fn faltan_pruebas(listadas: u32, c: Option<Cuenta>) -> Option<String> {
-    let Some(c) = c else { return Some(format!("el binario declara {listadas} pruebas y no dio resumen")) };
+/// Si el binario entero (sin filtro) ejecuto todas las pruebas que declara: `None` si alguno de los resumenes (el del
+/// binario esta entre ellos, aunque una linea de un hijo se le pegue delante) no filtra nada y cuenta todas las
+/// declaradas; si no, el motivo.
+pub fn faltan_pruebas(listadas: u32, cuentas: &[Cuenta]) -> Option<String> {
+    if cuentas.iter().any(|c| c.filtradas == 0 && c.pasan + c.fallan + c.ignoradas == listadas) {
+        return None;
+    }
+    let Some(c) = cuentas.last() else { return Some(format!("el binario declara {listadas} pruebas y no dio resumen")) };
     let vistas = c.pasan + c.fallan + c.ignoradas;
-    (vistas != listadas || c.filtradas != 0)
-        .then(|| format!("el binario declara {listadas} pruebas y el resumen cuenta {vistas} ({} filtradas): no se ejecutaron todas", c.filtradas))
+    Some(format!("el binario declara {listadas} pruebas y el resumen cuenta {vistas} ({} filtradas): no se ejecutaron todas", c.filtradas))
 }
+
 fn ejecutar_binario(t: &Tarea, extra: &[String], hilos: Option<usize>) -> Resultado {
     let mut c = proceso::programa(&t.exe.to_string_lossy());
     c.current_dir(&t.dir).env("CARGO_MANIFEST_DIR", &t.dir).env("CARGO_PKG_NAME", &t.paquete).args(extra);
@@ -159,7 +177,7 @@ fn ejecutar_binario(t: &Tarea, extra: &[String], hilos: Option<usize>) -> Result
         let mut l = proceso::programa(&t.exe.to_string_lossy());
         l.current_dir(&t.dir).env("CARGO_MANIFEST_DIR", &t.dir).env("CARGO_PKG_NAME", &t.paquete).args(["--list", "--format", "terse"]);
         let (lista_ok, lista) = capturar_combinado(l);
-        let motivo = if lista_ok { faltan_pruebas(leer_lista(&lista), leer_cuenta(&salida)) } else { Some("no se pudo listar".into()) };
+        let motivo = if lista_ok { faltan_pruebas(leer_lista(&lista), &leer_cuentas(&salida)) } else { Some("no se pudo listar".into()) };
         if let Some(m) = motivo {
             ok = false;
             salida.push_str(&format!("\nrsm-xtask: {m}\n"));
@@ -305,11 +323,10 @@ pub fn probar(raiz: &Path, nombre: &str, seleccion: &[String], tocados: &BTreeSe
         }
     }
     historial::anadir(raiz, &registros);
-    // Pruebas de documentacion: solo cargo sabe ejecutarlas, y solo en paquetes con biblioteca (`cargo test --doc`
-    // falla con "no library targets" si se le pide solo un binario, como rsm-xtask).
-    let sel_doc = seleccion_doc(seleccion, |n| {
-        Grafo::leer(raiz).ok().and_then(|g| g.crates.get(n).map(|c| raiz.join(&c.dir).join("src/lib.rs").is_file())).unwrap_or(true)
-    });
+    // Pruebas de documentacion: solo cargo sabe ejecutarlas, y solo en paquetes con biblioteca (segun el grafo;
+    // `cargo test --doc` falla con "no library targets" si se le pide solo un binario, como rsm-xtask).
+    let sel_doc = seleccion_doc(seleccion, |n| g.crates.get(n).is_none_or(|c| c.lib));
+
     if !sel_doc.is_empty() {
         let mut doc = vec!["--doc".to_string()];
         doc.extend(sel_doc);
@@ -363,7 +380,10 @@ mod pruebas {
     fn artefactos_de_cargo() {
         let raiz = PathBuf::from("C:/r");
         let mut g = Grafo::default();
-        g.crates.insert("rsm-js".into(), Crate { nombre: "rsm-js".into(), dir: "crates/js".into(), deps: Default::default(), normales: Default::default() });
+        g.crates.insert(
+            "rsm-js".into(),
+            Crate { nombre: "rsm-js".into(), dir: "crates/js".into(), deps: Default::default(), normales: Default::default(), lib: true },
+        );
         let salida = [
             r#"{"reason":"compiler-artifact","manifest_path":"C:\\r\\crates\\js\\Cargo.toml","target":{"kind":["lib"],"name":"rsm_js"},"profile":{"test":true},"executable":"C:\\t\\rsm_js-1.exe"}"#,
             r#"{"reason":"compiler-artifact","manifest_path":"C:\\r\\crates\\js\\Cargo.toml","target":{"kind":["test"],"name":"lang"},"profile":{"test":true},"executable":"C:\\t\\lang-2.exe"}"#,
@@ -410,10 +430,15 @@ mod pruebas {
     fn todas_las_pruebas_declaradas_se_ejecutan() {
         let lista = "a: test\nb::c: test\nd: test\n\n3 tests, 0 benchmarks\n";
         assert_eq!(leer_lista(lista), 3);
-        let c = |p, f, i, x| Some(Cuenta { pasan: p, fallan: f, ignoradas: i, filtradas: x });
-        assert_eq!(faltan_pruebas(3, c(2, 0, 1, 0)), None);
-        assert!(faltan_pruebas(3, c(2, 0, 0, 0)).is_some());
-        assert!(faltan_pruebas(3, c(3, 0, 0, 1)).is_some());
-        assert!(faltan_pruebas(3, None).is_some());
+        let c = |p, f, i, x| Cuenta { pasan: p, fallan: f, ignoradas: i, filtradas: x };
+        assert_eq!(faltan_pruebas(3, &[c(2, 0, 1, 0)]), None);
+        assert!(faltan_pruebas(3, &[c(2, 0, 0, 0)]).is_some());
+        assert!(faltan_pruebas(3, &[c(3, 0, 0, 1)]).is_some());
+        assert!(faltan_pruebas(3, &[]).is_some());
+        // El resumen del padre cuadra aunque detras quede el de un hijo (o la linea del padre lleve algo delante).
+        assert_eq!(faltan_pruebas(3, &[c(3, 0, 0, 0), c(1, 0, 0, 2)]), None);
+        let s = "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out\nxtest result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n";
+        assert_eq!(faltan_pruebas(3, &leer_cuentas(s)), None);
+        assert_eq!(leer_cuentas(s).len(), 2);
     }
 }

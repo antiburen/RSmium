@@ -1,4 +1,5 @@
 //! Recursos: imagenes, `srcset`, carga diferida, fuentes web y entradas hostiles.
+#![forbid(unsafe_code)]
 
 mod common;
 use common::*;

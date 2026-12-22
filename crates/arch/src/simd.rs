@@ -27,7 +27,10 @@
 // exigen que quien llama tenga la caracteristica, y eso lo comprueba el compilador.
 #![allow(clippy::missing_safety_doc)]
 
-use std::arch::x86_64::*;
+// La deteccion de la CPU (`is_x86_feature_detected!`) es de `std`: el unico sitio del crate que la usa.
+extern crate std;
+
+use core::arch::x86_64::*;
 
 macro_rules! token {
     ($(#[$m:meta])* $name:ident, $($feat:tt),+) => {
@@ -363,10 +366,10 @@ mod tests {
         }
         if let Some(v) = Avx2::detect() {
             assert!(Sse41::detect().is_some() && v.sse41().ssse3() == t);
-            let src: Vec<u8> = (0..64u8).collect();
+            let src: [u8; 64] = core::array::from_fn(|i| i as u8);
             let mut out = [0u16; 16];
             sum_rows::<4>(v, &src, &mut out);
-            let want: [u16; 16] = std::array::from_fn(|i| (0..4).map(|r| (r * 16 + i) as u16).sum());
+            let want: [u16; 16] = core::array::from_fn(|i| (0..4).map(|r| (r * 16 + i) as u16).sum());
             assert_eq!(out, want);
             // Filas que no caben: se paran, sin panico.
             sum_rows::<9>(v, &src, &mut out);

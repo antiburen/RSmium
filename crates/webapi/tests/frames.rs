@@ -1,5 +1,6 @@
 //! Documento inicial `about:blank` de los marcos: acceso sincrono desde quien lo contiene y
 //! desde dentro, ciclo de vida y aislamiento entre las ventanas de un mismo runtime.
+#![forbid(unsafe_code)]
 
 mod common;
 use common::*;

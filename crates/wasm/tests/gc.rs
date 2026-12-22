@@ -1,6 +1,6 @@
 //! Recolector de GC: libera lo inalcanzable (tambien ciclos), conserva lo que alcanzan la pila, las
 //! globales, las tablas y las raices del anfitrion, y acota la memoria.
-
+#![forbid(unsafe_code)]
 #![allow(dead_code)]
 
 #[path = "../examples/wast/instr.rs"]

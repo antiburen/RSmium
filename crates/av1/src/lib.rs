@@ -14,7 +14,7 @@
 //! [`Error::Unsupported`]); el grano de pelicula se lee y no se sintetiza. CDEF y la restauracion
 //! filtran la trama en su sitio, por franjas, asi que la memoria de trabajo es la de los planos y
 //! poco mas ([`work_bytes`]).
-
+#![doc(test(attr(forbid(unsafe_code))))]
 #![forbid(unsafe_code)]
 #![allow(clippy::needless_range_loop, clippy::too_many_lines, clippy::collapsible_if, clippy::collapsible_else_if, clippy::manual_range_contains)]
 

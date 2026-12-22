@@ -4,6 +4,7 @@
 //! ni reservas dictadas por la entrada, y la aritmetica de punto fijo se hace con operaciones
 //! envolventes explicitas donde la especificacion admite desbordamiento. SIMD solo por
 //! `rsm_arch::simd`.
+#![doc(test(attr(forbid(unsafe_code))))]
 #![forbid(unsafe_code)]
 
 mod dsp;

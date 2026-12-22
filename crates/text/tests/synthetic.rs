@@ -1,5 +1,6 @@
 //! Fuentes sinteticas construidas en la prueba (CFF, CFF2, WOFF2) y mutaciones aleatorias
 //! con semilla fija sobre fuentes reales (sin panics ni bucles).
+#![forbid(unsafe_code)]
 
 use rsm_text::font::colr::color_glyph_bounds;
 use rsm_text::font::{BBoxSink, Font, Tag, face_count};

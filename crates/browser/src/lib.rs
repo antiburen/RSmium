@@ -6,6 +6,8 @@
 //! - [`host`]: orquestacion de renderers e intermediario de red.
 //! - [`storage`]: `localStorage` particionado.
 //! - [`strings`]: textos de la interfaz.
+#![forbid(unsafe_code)]
+#![doc(test(attr(forbid(unsafe_code))))]
 
 pub mod app;
 pub use rsm_gpuproc::gpu;

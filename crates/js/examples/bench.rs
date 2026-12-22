@@ -1,6 +1,7 @@
 //! Microbenchmark del motor: `cargo run --release -p rsm-js --example bench [filtro]`.
 //! Cada caso se repite y se informa del mejor tiempo, de las recolecciones y del heap
 //! estimado al terminar.
+#![forbid(unsafe_code)]
 
 use rsm_js::{Limits, Runtime};
 use std::time::{Duration, Instant};

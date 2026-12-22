@@ -15,6 +15,8 @@
 //!   variaciones de COLRv1 (se usan los valores por defecto), `seac` de CFF.
 //! - Colecciones dentro de WOFF2.
 //! - Cursiva/negrita sinteticas: inclinacion fija y engorde por dilatacion horizontal.
+#![forbid(unsafe_code)]
+#![doc(test(attr(forbid(unsafe_code))))]
 
 pub mod db;
 pub mod font;

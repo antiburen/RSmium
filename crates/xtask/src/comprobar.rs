@@ -38,7 +38,7 @@ pub(crate) fn error(ruta: &str, linea: usize, regla: &'static str, mensaje: Stri
     Problema { gravedad: Gravedad::Error, ruta: ruta.to_string(), linea, regla, mensaje }
 }
 
-fn aviso(ruta: &str, linea: usize, regla: &'static str, mensaje: String) -> Problema {
+pub(crate) fn aviso(ruta: &str, linea: usize, regla: &'static str, mensaje: String) -> Problema {
     Problema { gravedad: Gravedad::Aviso, ruta: ruta.to_string(), linea, regla, mensaje }
 }
 
@@ -155,7 +155,9 @@ pub fn comprobar_archivo(rel: &str, bytes: &[u8], vetadas: &[String], paquetes: 
             }
         }
     }
-    let ext = rel.rsplit('.').next().unwrap_or("");
+    // Sin distinguir mayusculas: en NTFS `a.RS` es el `a.rs` de `mod a;`.
+    let ext = confinamiento::extension(rel);
+    let ext = ext.as_str();
     if matches!(ext, "rs" | "js" | "md" | "toml" | "yml" | "py") && !es_dato(rel) {
         let n = texto.lines().count();
         if n > LINEAS_MAXIMAS && !es_generado(&texto) {
@@ -169,10 +171,15 @@ pub fn comprobar_archivo(rel: &str, bytes: &[u8], vetadas: &[String], paquetes: 
             out.push(error(rel, i + 1, "licencia", format!("licencia distinta de la del proyecto: {}", r.trim())));
         }
     }
+    if ext == "md" {
+        out.extend(confinamiento::comprobar_md(rel, &texto, paquetes));
+    }
+    if rel.starts_with(".github/") && matches!(ext, "yml" | "yaml" | "ps1" | "sh" | "cmd" | "bat") {
+        out.extend(confinamiento::comprobar_ci(rel, &texto));
+    }
     if ext == "rs" {
         let codigo = rust::solo_codigo(&texto);
         out.extend(confinamiento::comprobar_rs(rel, &texto, &codigo, paquetes));
-        out.extend(confinamiento::comprobar_script(rel, &texto, &codigo, paquetes));
         if codigo.contains("wire_enum!") || codigo.contains("wire_unit_enum!") {
             for (l, m) in protocolo::comprobar(&texto) {
                 out.push(error(rel, l, "protocolo", m));
@@ -202,7 +209,7 @@ pub fn comprobar_manifiesto(rel: &str, texto: &str) -> Vec<Problema> {
             out.push(error(rel, x.linea, "dependencias", "tablas [patch] o [replace]: solo se admiten dependencias internas".into()));
         }
     }
-    out.extend(confinamiento::comprobar_manifiesto(rel, &e));
+    out.extend(confinamiento::comprobar_manifiesto(rel, texto, &e));
     out
 }
 
@@ -300,7 +307,7 @@ pub fn ejecutar(raiz: &Path, op: &Opciones) -> bool {
     let mut ok_cargo = true;
 
     let t = Instant::now();
-    let lista = archivos::recorrer(raiz);
+    let (lista, omitidos) = archivos::recorrer_todo(raiz);
     let vetadas = palabras_vetadas();
     let paquetes = confinamiento::paquetes(&lista);
     let por_archivo = archivos::en_paralelo(&lista, |e: &Entrada| match std::fs::read(&e.ruta) {
@@ -308,7 +315,7 @@ pub fn ejecutar(raiz: &Path, op: &Opciones) -> bool {
         Err(err) => vec![error(&e.rel, 0, "lectura", err.to_string())],
     });
     problemas.extend(por_archivo.into_iter().flatten());
-    for e in lista.iter().filter(|e| e.rel == "Cargo.toml" || e.rel.ends_with("/Cargo.toml")) {
+    for e in lista.iter().filter(|e| e.rel.rsplit('/').next().is_some_and(|n| n.eq_ignore_ascii_case("Cargo.toml"))) {
         if let Ok(t) = std::fs::read_to_string(&e.ruta) {
             problemas.extend(comprobar_manifiesto(&e.rel, &t));
         }
@@ -333,6 +340,7 @@ pub fn ejecutar(raiz: &Path, op: &Opciones) -> bool {
         }
     };
     problemas.extend(confinamiento::comprobar_workspace(raiz, &g, &lista, &paquetes));
+    problemas.extend(confinamiento::comprobar_disco(raiz, &g, &lista, &omitidos));
     let t_api = Instant::now();
     for (ruta, m) in api::comprobar(raiz, &g) {
         problemas.push(error(&ruta, 0, "api", m));
@@ -584,18 +592,21 @@ mod pruebas {
 
     #[test]
     fn manifiestos() {
-        let bueno = "[package]\nname = \"a\"\n[dependencies]\nrsm-b.workspace = true\nrsm-c = { path = \"../c\" }\n[lints]\nworkspace = true\n";
+        let bueno = "[package]\nname = \"a\"\nedition.workspace = true\n[dependencies]\nrsm-b.workspace = true\nrsm-c = { path = \"../c\" }\n[lints]\nworkspace = true\n";
         assert!(comprobar_manifiesto("crates/a/Cargo.toml", bueno).is_empty());
         let malo = "[package]\nname = \"a\"\n[dependencies]\nserde = \"1\"\nx = { git = \"https://example.test/x\" }\n[dependencies.y]\nversion = \"2\"\n[patch.crates-io]\nz = { path = \"z\" }\n";
         let p = comprobar_manifiesto("crates/a/Cargo.toml", malo);
         let reglas: Vec<_> = p.iter().map(|p| (p.regla, p.linea)).collect();
-        assert_eq!(reglas, [("dependencias", 4), ("dependencias", 5), ("dependencias", 7), ("dependencias", 9), ("lints", 1)]);
+        assert_eq!(reglas, [("dependencias", 4), ("dependencias", 5), ("dependencias", 7), ("dependencias", 9), ("edicion", 1), ("lints", 1)]);
         // El crate de unsafe tiene sus propios lints.
-        assert!(comprobar_manifiesto("crates/sys/Cargo.toml", "[package]\nname = \"rsm-sys\"\n").is_empty());
-        assert!(comprobar_manifiesto("crates/arch/Cargo.toml", "[package]\nname = \"rsm-arch\"\n").is_empty());
-        assert_eq!(comprobar_manifiesto("crates/jit-mem/Cargo.toml", "[package]\nname = \"rsm-jit-mem\"\n")[0].regla, "lints");
+        let e = "\nedition.workspace = true\n";
+        assert!(comprobar_manifiesto("crates/sys/Cargo.toml", &format!("[package]\nname = \"rsm-sys\"{e}")).is_empty());
+        assert!(comprobar_manifiesto("crates/arch/Cargo.toml", &format!("[package]\nname = \"rsm-arch\"{e}")).is_empty());
+        assert_eq!(comprobar_manifiesto("crates/jit-mem/Cargo.toml", &format!("[package]\nname = \"rsm-jit-mem\"{e}"))[0].regla, "lints");
         // El workspace prohibe `unsafe` con `forbid` (un `deny` se podria levantar con `allow`).
-        let ws = |v: &str| format!("[workspace]\nmembers = [\"crates/*\"]\n[workspace.lints.rust]\nunsafe_code = \"{v}\"\n");
+        let ws = |v: &str| {
+            format!("[workspace]\nmembers = [\"crates/*\"]\n[workspace.package]\nedition = \"2024\"\n[workspace.lints.rust]\nunsafe_code = \"{v}\"\n")
+        };
         assert!(comprobar_manifiesto("Cargo.toml", &ws("forbid")).is_empty());
         assert_eq!(comprobar_manifiesto("Cargo.toml", &ws("deny"))[0].regla, "lints");
         assert_eq!(comprobar_manifiesto("Cargo.toml", "[workspace]\nmembers = []\n")[0].regla, "lints");

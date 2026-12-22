@@ -6,6 +6,7 @@
 //! AES-KW sobre AES, HKDF sobre HMAC, etiquetas cortas de GCM) y Ed25519, que CNG no tiene. Los
 //! formatos llegan de la pagina: se leen sin panicos, sin recursion sin limite y con tamanos acotados.
 //! El material secreto se sobrescribe al soltarse.
+#![doc(test(attr(forbid(unsafe_code))))]
 #![forbid(unsafe_code)]
 
 mod aes;

@@ -1,4 +1,5 @@
 //! Pruebas con servidores locales propios sobre `std::net`, incluidas respuestas hostiles.
+#![forbid(unsafe_code)]
 
 use rsm_net::*;
 use rsm_url::{Site, Url};

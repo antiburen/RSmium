@@ -4,6 +4,7 @@
 //!
 //! El renderer es este mismo binario (`hostile_cache_entry`), que habla el protocolo a mano: la API
 //! de la pagina llega en el paso siguiente.
+#![forbid(unsafe_code)]
 
 use rsm_cache_wire::{BatchOp, Call, Mode, Options, Outcome, Reply, Request, Response, ResponseType, Target};
 use rsm_idb::tlv::{Item, Stream, frame};

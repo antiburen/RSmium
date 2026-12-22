@@ -176,7 +176,8 @@
 //! el valor por defecto basta 1 MiB de pila. Los fuentes grandes o muy anidados se
 //! analizan en un hilo auxiliar temporal: si el proceso no puede crear hilos, solo
 //! se admite anidamiento moderado.
-
+#![forbid(unsafe_code)]
+#![doc(test(attr(forbid(unsafe_code))))]
 // Los metodos `to_*` siguen los nombres de las operaciones abstractas de ECMAScript y
 // mutan el runtime; `Box<Vec>` y `Box<HashMap>` mantienen pequeno el tipo de objeto.
 #![allow(clippy::wrong_self_convention, clippy::box_collection)]

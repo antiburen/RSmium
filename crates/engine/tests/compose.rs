@@ -1,4 +1,5 @@
 //! Compositor: desplazar sin la pagina da los mismos pixeles que pintarla ya desplazada.
+#![forbid(unsafe_code)]
 
 mod common;
 use common::*;

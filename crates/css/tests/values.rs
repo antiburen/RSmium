@@ -1,4 +1,5 @@
 //! Valores computados por area: caja, flex, grid, texto, colores, fondos, efectos y shorthands.
+#![forbid(unsafe_code)]
 
 mod common;
 use common::*;

@@ -1,4 +1,5 @@
 //! `EventSource`: analisis del flujo, eventos con nombre, identificadores, `retry` y reconexion.
+#![forbid(unsafe_code)]
 
 mod common;
 use common::*;

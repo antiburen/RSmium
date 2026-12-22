@@ -1,4 +1,5 @@
 //! Fase 6: red y datos.
+#![forbid(unsafe_code)]
 
 mod common;
 use common::*;

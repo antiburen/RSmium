@@ -1,5 +1,6 @@
 //! Descargas automaticas de extremo a extremo: el navegador entero, con el renderer real en su
 //! sandbox, y un servidor propio en 127.0.0.1.
+#![forbid(unsafe_code)]
 
 use rsm_sys::sandbox;
 use rsmium::app::{ChildLaunch, Options};

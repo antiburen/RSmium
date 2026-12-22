@@ -4,6 +4,8 @@
 //! nada del sistema operativo (eso es `rsm-sys`), para que funcione igual en Windows y en Linux. Cada bloque
 //! `unsafe` lleva `// SAFETY:` (clippy lo exige) y queda detras de una funcion segura: ningun llamador puede
 //! causar comportamiento indefinido con argumentos validos de Rust.
+//! Sin `std` (`#![no_std]`): ni sistema de archivos, ni red, ni procesos; solo `simd.rs` lo trae para detectar la CPU.
+#![no_std]
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 

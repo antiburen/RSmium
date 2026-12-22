@@ -16,6 +16,7 @@
 //!
 //! La cuota es por sitio (dominio registrable, como Chrome) y se comparte con IndexedDB; al llegar a
 //! la total se desalojan las particiones menos usadas que no esten abiertas.
+#![doc(test(attr(forbid(unsafe_code))))]
 #![forbid(unsafe_code)]
 
 mod engine;

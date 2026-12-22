@@ -2,6 +2,7 @@
 //! fotogramas de un archivo, de golpe o al ritmo de su reloj, y dice cuanto tardo; la CPU se
 //! mide desde fuera. Uso: `cargo run --release -p rsmium --example medir_decodificacion --
 //! <archivo.mp4> <hilos> [ritmo [por delante [rellenar por debajo de]]]`.
+#![forbid(unsafe_code)]
 
 use rsm_sys::media::{ByteSource, Container, Demuxed, Demuxer, StreamKind, TICKS_PER_SECOND, VideoFrame};
 use std::collections::VecDeque;

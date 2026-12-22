@@ -1,4 +1,5 @@
 //! Invalidacion incremental y uso compartido de estilos.
+#![forbid(unsafe_code)]
 
 mod common;
 use common::*;

@@ -7,6 +7,8 @@
 //!    con `Rc` entre elementos.
 //! 4. Tras cada cambio del DOM, el aviso correspondiente (`attribute_changed`,
 //!    `state_changed`, `node_inserted`, `node_removed`...) y de nuevo `restyle`.
+#![forbid(unsafe_code)]
+#![doc(test(attr(forbid(unsafe_code))))]
 
 // Modulos de los crates de debajo con sus rutas de siempre (`crate::calc`...): la fachada
 // reexporta su interfaz publica tal como era antes de la division.

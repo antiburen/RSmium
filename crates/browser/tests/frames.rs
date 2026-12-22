@@ -3,6 +3,7 @@
 //! hostil que intenta saltarse el arbol de marcos.
 //!
 //! El mismo binario de prueba hace de renderer (ver `processes.rs`).
+#![forbid(unsafe_code)]
 
 use rsm_net::{Client, Config, Request};
 use rsm_protocol::{Bytes, FramePlacement, InputEvent, Modifiers, MouseButton, Rect, ReferrerPolicy, ToBrowser, ToRenderer, WindowRef};

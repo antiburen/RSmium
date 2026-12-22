@@ -3,6 +3,7 @@
 //! titulo. Casos: GPU normal (y en incognito, con su propio proceso de GPU), GPU desactivada
 //! (WebGL no existe) y proceso de GPU que cae en mitad del dibujo (contexto perdido, nada se
 //! cuelga). Las pruebas que necesitan una GPU de hardware se omiten (y lo dicen) si no la hay.
+#![forbid(unsafe_code)]
 
 use rsm_sys::sandbox;
 use rsmium::app::{ChildLaunch, Options};

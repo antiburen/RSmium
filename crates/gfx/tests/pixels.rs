@@ -1,5 +1,6 @@
 //! Pixeles esperados en formas basicas, recortes, capas, imagenes, sombras, desplazamiento,
 //! codec y mutaciones aleatorias de display lists.
+#![forbid(unsafe_code)]
 
 use rsm_gfx::list::{Gradient, ImageId};
 use rsm_gfx::*;

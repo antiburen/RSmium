@@ -19,6 +19,8 @@ None (only `std`). Layer 0: any crate may depend on it.
   `chunk`/`chunk_mut` to take them from a slice without panicking).
 
 ## Security invariants
+- `#![no_std]`: no file system, network, processes or environment; only `simd.rs` brings in `std` (`extern crate std;`)
+  for CPU feature detection. No FFI, no `#[path]`, no `include` of any kind (checked by `cargo x comprobar`).
 - `#![deny(unsafe_op_in_unsafe_fn)]`, and clippy denies `undocumented_unsafe_blocks` and `missing_safety_doc`:
   every `unsafe` block carries `// SAFETY:` and sits behind a safe function, so no caller can cause undefined
   behavior with valid Rust arguments.

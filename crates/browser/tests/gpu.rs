@@ -7,6 +7,7 @@
 //! La aplicacion corre en el hilo de cada prueba con su propio binario como renderer, proceso de
 //! medios y proceso de GPU; las ventanas se muestran sin activarse. Las pruebas que necesitan una
 //! GPU de hardware se omiten (y lo dicen) si no la hay.
+#![forbid(unsafe_code)]
 
 use rsm_sys::sandbox;
 use rsmium::app::{ChildLaunch, Options};

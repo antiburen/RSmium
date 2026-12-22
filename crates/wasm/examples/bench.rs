@@ -1,5 +1,6 @@
 //! Medida del interprete: `cargo run --release -p rsm-wasm --example bench -- <modulo.wasm> <export> [args i32...]`.
 //! Las importaciones de funciones se cubren con funciones que devuelven ceros.
+#![forbid(unsafe_code)]
 
 use rsm_wasm::module::ImportDesc;
 use rsm_wasm::types::ValType;

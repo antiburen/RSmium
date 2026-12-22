@@ -1,5 +1,6 @@
 //! Cascada: origenes, importancia, especificidad, capas, condiciones, herencia, palabras clave
 //! globales, propiedades personalizadas y funciones matematicas.
+#![forbid(unsafe_code)]
 
 mod common;
 use common::*;

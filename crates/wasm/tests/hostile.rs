@@ -1,5 +1,6 @@
 //! Entradas hostiles para el decodificador y el validador: ni panicos, ni recursion, ni reservas
 //! dictadas por cuentas declaradas. `RSM_FUZZ_ITERS` sube las iteraciones.
+#![forbid(unsafe_code)]
 
 use rsm_wasm::{ErrorKind, decode};
 

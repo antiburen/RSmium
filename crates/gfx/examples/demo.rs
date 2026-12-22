@@ -1,5 +1,6 @@
 //! Genera escenas de prueba en PNG y mide un fotograma de texto denso.
 //! Uso: cargo run --release -p rsm-gfx --example demo -- <directorio_salida>
+#![forbid(unsafe_code)]
 
 #[path = "common/png_util.rs"]
 mod png_util;

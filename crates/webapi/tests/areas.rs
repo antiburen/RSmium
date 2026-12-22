@@ -2,6 +2,7 @@
 //! tipo propio que el nucleo no conoce. Un metodo de un area llamado con `this` (o con un
 //! argumento) de otra area, de un objeto corriente o de otro realm da el mismo error que siempre,
 //! nunca acepta el objeto ni entra en panico.
+#![forbid(unsafe_code)]
 
 mod common;
 use common::*;

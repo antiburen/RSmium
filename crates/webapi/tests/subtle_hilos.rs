@@ -1,5 +1,6 @@
 //! Hilos de WebCrypto: cada operacion tiene su trabajo acotado y al soltar la ventana los hilos
 //! terminan. En su propio binario de pruebas, porque mira los hilos de todo el proceso.
+#![forbid(unsafe_code)]
 
 mod common;
 use common::*;

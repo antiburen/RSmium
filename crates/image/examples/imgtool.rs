@@ -6,6 +6,7 @@
 //!   imgtool benchdir <directorio> [repeticiones]           (todas las imagenes: MP/s y errores)
 //!   imgtool compare <a> <b>                                (PSNR en dB entre dos imagenes del mismo tamano)
 //!   imgtool png <ancho> <alto> <entrada.rgba> <salida.png>
+#![forbid(unsafe_code)]
 use rsm_image::*;
 use std::time::Instant;
 

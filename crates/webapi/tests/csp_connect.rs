@@ -1,6 +1,7 @@
 //! CSP `connect-src` en todos los caminos de red de los scripts: `fetch`, XHR, `EventSource`,
 //! `sendBeacon`, `WebSocket` y los modulos JSON, tambien tras una redireccion. Lo negado no
 //! llega al integrador y se avisa con `securitypolicyviolation`.
+#![forbid(unsafe_code)]
 
 mod common;
 use common::*;

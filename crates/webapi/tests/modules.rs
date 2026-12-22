@@ -1,5 +1,6 @@
 //! Modulos ES en la ventana: orden frente a los clasicos, grafos, mapas de importacion,
 //! `import()`, `import.meta`, CSP y precarga.
+#![forbid(unsafe_code)]
 
 mod common;
 use common::*;

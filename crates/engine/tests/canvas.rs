@@ -1,5 +1,6 @@
 //! Contexto 2D de `canvas` sobre `rsm-gfx`: dibujo, lectura, pintado en la pagina,
 //! contaminacion, workers y casos hostiles.
+#![forbid(unsafe_code)]
 
 mod common;
 use common::*;

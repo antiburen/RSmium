@@ -4,6 +4,7 @@
 //! Rutas: `/login` (usuario y contrasena), `/entrar` (respuesta del envio: el titulo dice que
 //! llego, sin mostrar la contrasena), `/registro` (contrasena nueva con confirmacion), `/cambio`,
 //! `/direccion` y `/marco` (el formulario de `/login` dentro de un marco de otro origen).
+#![forbid(unsafe_code)]
 
 use std::io::{Read, Write};
 use std::net::TcpListener;

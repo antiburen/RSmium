@@ -1,5 +1,6 @@
 //! Scripts hostiles: ni panicos, ni desbordes de la pila nativa, ni bucles sin fin.
 //! Los hilos de prueba tienen 2 MiB de pila.
+#![forbid(unsafe_code)]
 
 mod common;
 use common::{ev, ev_in, runtime};

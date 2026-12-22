@@ -8,6 +8,8 @@
 //! listas con indices; los indices de 8 bits a 16; los atributos que Direct3D no lee tal cual
 //! (enteros sin normalizar, tres componentes de 8 o 16 bits) se convierten a reales; `clear` con
 //! tijera o mascara dibuja un rectangulo; el lienzo sin alfa mantiene el alfa a 1.
+#![forbid(unsafe_code)]
+#![doc(test(attr(forbid(unsafe_code))))]
 
 mod exec;
 mod server;

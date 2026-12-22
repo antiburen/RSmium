@@ -1,5 +1,6 @@
 //! Shadow DOM y elementos personalizados en la pagina: arbol aplanado en estilo y layout,
 //! hojas encapsuladas, `:defined` y cambios desde scripts.
+#![forbid(unsafe_code)]
 
 mod common;
 use common::*;

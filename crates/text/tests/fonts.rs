@@ -1,4 +1,5 @@
 //! Pruebas sobre fuentes reales del sistema. Cada prueba se omite si falta la fuente.
+#![forbid(unsafe_code)]
 
 use rsm_text::font::{BBoxSink, Font, Tag, face_count};
 use rsm_text::shape::{ShapeParams, shape};

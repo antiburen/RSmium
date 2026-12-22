@@ -2,7 +2,8 @@
 //! tempranos y expresiones regulares (analisis y motor de busqueda con presupuesto de pasos).
 //!
 //! Interno de rsm-js: los integradores usan `rsm-js`.
-
+#![forbid(unsafe_code)]
+#![doc(test(attr(forbid(unsafe_code))))]
 // `to_*` como en rsm-js; `next` y `new` siguen el analizador, no los rasgos de `std` (el aviso
 // solo salta porque lo interno de rsm-js ya no es `pub(crate)`).
 #![allow(clippy::wrong_self_convention, clippy::should_implement_trait, clippy::new_without_default)]

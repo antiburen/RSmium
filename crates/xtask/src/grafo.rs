@@ -13,6 +13,8 @@ pub struct Crate {
     pub deps: BTreeSet<String>,
     /// Solo las de `dependencies` y `build-dependencies` (sin las de pruebas).
     pub normales: BTreeSet<String>,
+    /// Si tiene objetivo de biblioteca (`src/lib.rs` o `[lib] path`): solo entonces hay pruebas de documentacion.
+    pub lib: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -139,7 +141,8 @@ impl Grafo {
                     }
                 }
             }
-            g.crates.insert(nombre.clone(), Crate { nombre, dir, deps, normales });
+            let lib = raiz.join(&dir).join("src/lib.rs").is_file() || e.iter().any(|x| x.tabla == ["lib"] && x.clave == ["path"]);
+            g.crates.insert(nombre.clone(), Crate { nombre, dir, deps, normales, lib });
         }
         Ok(g)
     }
@@ -251,6 +254,7 @@ mod pruebas {
         assert_eq!(g.crates["rsm-d"].deps.iter().cloned().collect::<Vec<_>>(), ["rsm-a"]);
         assert_eq!(g.crates["herr"].deps.iter().cloned().collect::<Vec<_>>(), ["rsm-c"]);
         assert_eq!(g.crate_de("crates/b/src/lib.rs").map(|c| c.nombre.as_str()), Some("rsm-b"));
+        assert!(!g.crates["rsm-b"].lib, "sin src/lib.rs ni [lib] no hay biblioteca");
         assert_eq!(g.crate_de("crates/bb/src/lib.rs").map(|c| c.nombre.as_str()), None);
         let todos = g.dependientes(&BTreeSet::from(["rsm-a".to_string()]));
         assert_eq!(todos.into_iter().collect::<Vec<_>>(), ["herr", "rsm-a", "rsm-b", "rsm-c", "rsm-d"]);
