@@ -473,6 +473,7 @@ host: MseTrackInfo.b: u32
 host: MseTrackInfo.codec: MseCodec
 host: MseTrackInfo.config: Vec<u8>
 host: MseTrackInfo.id: u32
+host: MseTrackInfo.par: (u32, u32)
 host: MseTrackInfo.video: bool
 host: NamedBase::Child(u32)
 host: NamedBase::Frame(u32)

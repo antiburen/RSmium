@@ -111,6 +111,11 @@ pub enum Update {
         seekable: bool,
     },
     Ready(u8),
+    /// El fotograma que se muestra es de otro tamano: el tamano natural cambia.
+    Resize {
+        width: u32,
+        height: u32,
+    },
     /// Solo cambia la duracion (`MediaSource.duration`), en segundos y exacta (la pagina ve el
     /// mismo `double`); infinita o NaN: desconocida.
     Duration(f64),
@@ -729,6 +734,12 @@ impl Element {
                 }
             }
             Update::Ready(state) => self.ready_state(state.min(4), m, activated, clock),
+            Update::Resize { width, height } => {
+                if self.ready > 0 && (width, height) != (self.width, self.height) {
+                    (self.width, self.height) = (width, height);
+                    self.fire("resize");
+                }
+            }
             Update::Duration(duration) => {
                 let d = if duration.is_finite() && duration >= 0.0 { duration } else { f64::INFINITY };
                 if self.ready > 0 && d != self.duration {

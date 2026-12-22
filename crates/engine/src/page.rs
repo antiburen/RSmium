@@ -662,6 +662,9 @@ impl Page {
             if let crate::media::MediaUpdate::State(rsm_media::element::Update::Error { code, message }) = &update {
                 host.warn(&format!("No se puede reproducir el medio (error {code}): {message}"), d.url.as_str());
             }
+            if matches!(update, crate::media::MediaUpdate::State(_)) {
+                d.deliver_media_events(host);
+            }
             d.media_event(player, update);
             let now = d.now();
             d.media_tick(host, now);

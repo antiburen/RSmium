@@ -421,6 +421,20 @@ fn add_color_stop(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     UNDEF
 }
 
+/// La imagen de origen tal como se ve. Un video se dibuja con su tamano natural (`videoWidth`),
+/// que con pixeles que no son cuadrados no es el de su fotograma. WebGL, en cambio, sube el
+/// fotograma sin estirar (como Chrome).
+fn shown_source(cx: &Cx, rt: &mut Runtime, v: Value, what: &str) -> Res<Source> {
+    let src = image_source(cx, rt, v, what)?;
+    let Source::Image(frame, clean) = src else { return Ok(src) };
+    let video = cx.node_of(rt, v).filter(|n| cx.doc().element(*n).is_some_and(|e| e.is_html("video")));
+    let size = video.and_then(|n| cx.with_host(|h, d| h.media_state(d, n))).map(|s| (s.width, s.height));
+    let shown = size
+        .filter(|&(w, h)| w > 0 && h > 0 && (w, h) != (frame.width, frame.height))
+        .and_then(|(w, h)| crop_scale(&frame, 0, 0, frame.width, frame.height, w, h, true, false));
+    Ok(Source::Image(shown.unwrap_or(frame), clean))
+}
+
 fn draw_image(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let d = this_ctx(cx, rt, call)?;
     let n = call.args.len();
@@ -430,7 +444,7 @@ fn draw_image(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
             &format!("Failed to execute 'drawImage' on 'CanvasRenderingContext2D': Valid arities are: [3, 5, 9], but {n} arguments provided."),
         ));
     }
-    let src = image_source(cx, rt, call.arg(0), "drawImage")?;
+    let src = shown_source(cx, rt, call.arg(0), "drawImage")?;
     let mut a = Vec::with_capacity(8);
     for i in 1..n {
         a.push(to_num(cx, rt, call.arg(i))?);
@@ -510,7 +524,7 @@ fn draw_image(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
 fn create_pattern(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     this_ctx(cx, rt, call)?;
     need(cx, rt, call, 2, "createPattern")?;
-    let src = image_source(cx, rt, call.arg(0), "createPattern")?;
+    let src = shown_source(cx, rt, call.arg(0), "createPattern")?;
     let rep = if call.arg(1).is_null() { String::new() } else { arg_str(cx, rt, call, 1)? };
     let (rx, ry) = match rep.as_str() {
         "" | "repeat" => (true, true),
@@ -1471,7 +1485,7 @@ fn create_image_bitmap_inner(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Res<
     } else {
         // De otro `ImageBitmap`: sus pixeles sin premultiplicar, si los tiene.
         straight_src = bitmap_premul(cx, rt, src).and_then(|b| b.1).map(|v| v.as_ref().clone());
-        match image_source(cx, rt, src, "createImageBitmap")? {
+        match shown_source(cx, rt, src, "createImageBitmap")? {
             Source::Image(b, c) => (b, c),
             Source::NotReady | Source::Tainted => return Ok(None),
         }

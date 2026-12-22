@@ -502,6 +502,8 @@ wire_enum! {
         /// Anillo de muestras de una salida de `AudioOpen` (lectura y escritura en el renderer: lo
         /// escribe el y lo lee el navegador, que no se fia de lo que encuentra).
         AudioRing = 12 { handle: u64, len: u64 },
+        /// El tamano natural del video cambio (otra calidad del mismo flujo).
+        Resize = 13 { width: u32, height: u32 },
     }
 }
 
@@ -561,7 +563,8 @@ pub const MSE_CODEC_HEVC: u8 = 5;
 wire_struct! {
     /// Pista de Media Source Extensions: `a` y `b` son ancho y alto (video) o frecuencia y
     /// canales (audio); `config` el `avcC`, el `hvcC`, el AudioSpecificConfig o el `CodecPrivate` de WebM.
-    pub struct MseTrack { pub id: u32, pub video: bool, pub codec: u8, pub a: u32, pub b: u32, pub config: Bytes }
+    /// `par_h`:`par_v`, la proporcion de los pixeles de un video segun su contenedor.
+    pub struct MseTrack { pub id: u32, pub video: bool, pub codec: u8, pub a: u32, pub b: u32, pub config: Bytes, pub par_h: u32, pub par_v: u32 }
 }
 
 wire_struct! {
@@ -634,6 +637,7 @@ impl MediaEvent {
     pub fn is_valid(&self) -> bool {
         match self {
             MediaEvent::Metadata { duration, width, height, .. } => *duration <= MAX_MEDIA_TICKS && *width <= MAX_VIDEO_SIDE && *height <= MAX_VIDEO_SIDE,
+            MediaEvent::Resize { width, height } => (1..=MAX_VIDEO_SIDE).contains(width) && (1..=MAX_VIDEO_SIDE).contains(height),
             MediaEvent::Frames { len, width, height, .. } => (1..=MAX_VIDEO_SIDE).contains(width) && (1..=MAX_VIDEO_SIDE).contains(height) && *len <= 1 << 30,
             MediaEvent::Ready { state } => (1..=4).contains(state),
             MediaEvent::Buffered { ranges, .. } => ranges.len() <= 64 && ranges.iter().all(|r| 0 <= r.0 && r.0 <= r.1 && r.1 <= MAX_MEDIA_TICKS),

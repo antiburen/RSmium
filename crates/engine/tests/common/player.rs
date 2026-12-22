@@ -162,6 +162,13 @@ pub struct Players {
 impl Players {
     /// Atiende lo que pidio la pagina y avanza los relojes hasta `now`. Devuelve las novedades
     /// para el motor. `fetch` da los bytes de una URL (y si la respuesta es opaca).
+    /// Las muestras (inicio y fin) que tiene la pista `track` del `MediaSource`, ordenadas.
+    pub fn samples(&self, track: u32) -> Vec<(i64, i64)> {
+        let mut out: Vec<(i64, i64)> = self.players.values().filter_map(|p| p.tracks.get(&track)).flatten().copied().collect();
+        out.sort_unstable();
+        out
+    }
+
     pub fn pump(&mut self, calls: Vec<Call>, now: Instant, fetch: &mut Fetch<'_>) -> Vec<(u32, MediaUpdate)> {
         let mut out = Vec::new();
         let mut now_calls = std::mem::take(&mut self.later);

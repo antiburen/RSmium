@@ -281,6 +281,27 @@ impl Doc {
         [at, frame].into_iter().flatten().min()
     }
 
+    /// Como en Chrome, donde cada novedad de un reproductor es una tarea mas de la cola: los
+    /// eventos que los elementos ya tenian pendientes se entregan antes de que su estado vuelva a
+    /// cambiar, para que `readyState` sea en cada uno el de cuando se lanzo.
+    pub(crate) fn deliver_media_events(&mut self, host: &mut dyn Host) {
+        if !self.dom.scripted() {
+            return;
+        }
+        self.media_flush(host);
+        // Sin limite de tiempo: en un equipo cargado cambiaria lo que ve la pagina. Solo lo que
+        // ya estaba en cola: una pagina que en `pause` reproduce y en `play` pausa encola siempre
+        // otro, y esos esperan a la siguiente vuelta.
+        let undelivered = |d: &Self| d.dom.script().map_or(0, |s| s.window.media_undelivered());
+        for _ in 0..undelivered(self) {
+            if undelivered(self) == 0 || self.js(|w| w.run_tasks(1)).unwrap_or(0) == 0 {
+                break;
+            }
+            self.drain(host);
+            self.resume(host);
+        }
+    }
+
     /// Tareas, temporizadores y, si toca, el fotograma de los scripts.
     pub(crate) fn run_scripts(&mut self, host: &mut dyn Host, now: Instant) {
         if !self.dom.scripted() {

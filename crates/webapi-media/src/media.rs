@@ -12,7 +12,7 @@ use crate::bind::*;
 use crate::cx::{Cx, Res, UNDEF};
 use crate::domcore;
 use crate::element::this_element;
-use crate::events::Tgt;
+use crate::events::{self, Tgt};
 use crate::exc::dom_err;
 use crate::host::{MediaAction, MediaNotice, MediaRanges, MediaState};
 use crate::obj::ObjData;
@@ -434,7 +434,29 @@ pub fn notice(cx: &Cx, rt: &mut Runtime, node: NodeId, what: MediaNotice) -> Res
                 }
                 _ => {}
             }
-            crate::eventloop::queue_fire(cx, rt, Tgt::Node(node), name, false, false)
+            let w = cx.wrap(rt, node)?;
+            let target = rt.root(w);
+            let before = cx.page.borrow().ev.tasks.len();
+            crate::eventloop::queue_task(
+                cx,
+                Box::new(move |cx, rt| {
+                    {
+                        let mut p = cx.page.borrow_mut();
+                        p.media.undelivered = p.media.undelivered.saturating_sub(1);
+                    }
+                    let w = target.get(rt);
+                    if let Some(node) = cx.node_of(rt, w) {
+                        events::fire(cx, rt, Tgt::Node(node), name, false, false, true)?;
+                    }
+                    Ok(())
+                }),
+            );
+            // Solo cuenta si cupo en la cola.
+            let mut page = cx.page.borrow_mut();
+            if page.ev.tasks.len() > before {
+                page.media.undelivered += 1;
+            }
+            Ok(())
         }
         MediaNotice::Resolve(ids) => {
             settle(cx, ids, None);

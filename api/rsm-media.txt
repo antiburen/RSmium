@@ -35,12 +35,14 @@ Control:: fn clock_serial(&self) -> u32
 Control:: fn count(&self, which: usize)
 Control:: fn frame_decoded(&self)
 Control:: fn frame_seq(&self) -> u32
+Control:: fn frame_size(&self) -> Option<(u32, u32)>
 Control:: fn frames_dropped(&self, n: u32)
 Control:: fn level(&self) -> f32
 Control:: fn media_flags(&self) -> u32
 Control:: fn running(&self) -> bool
 Control:: fn set_blocked(&self, on: bool)
 Control:: fn set_clock(&self, ticks: i64, running: bool)
+Control:: fn set_frame_size(&self, w: u32, h: u32)
 Control:: fn set_level(&self, v: f32)
 Control:: fn set_media_flags(&self, flags: u32)
 Control:: fn set_video_limit(&self, limit: Option<i64>)
@@ -254,6 +256,7 @@ element: Update::Error { code: u8, message: String }
 element: Update::Looped
 element: Update::Metadata { duration: i64, width: u32, height: u32, has_audio: bool, has_video: bool, seekable: bool }
 element: Update::Ready(u8)
+element: Update::Resize { width: u32, height: u32 }
 element: Update::Seeked { seq: u32, ticks: i64 }
 element: const MAX_SOURCES: usize
 element: const RATES: std::ops::RangeInclusive<f64>
@@ -266,8 +269,8 @@ element: struct Element
 element: struct Markup
 element: struct Source
 fmp4: Codec::Aac { config: Vec<u8>, channels: u32, rate: u32 }
-fmp4: Codec::Avc { config: Vec<u8>, width: u32, height: u32 }
-fmp4: Codec::Hevc { config: Vec<u8>, width: u32, height: u32 }
+fmp4: Codec::Avc { config: Vec<u8>, width: u32, height: u32, par: (u32, u32) }
+fmp4: Codec::Hevc { config: Vec<u8>, width: u32, height: u32, par: (u32, u32) }
 fmp4: Error::Malformed(&'static str)
 fmp4: Error::Unsupported(&'static str)
 fmp4: Frame.discard: i64
@@ -301,6 +304,8 @@ fmp4: struct Frame
 fmp4: struct Init
 fmp4: struct Parser
 fmp4: struct Track
+fn natural_size(w: u32, h: u32, (n, d): (u32, u32)) -> (u32, u32)
+fn pixel_aspect_for_display(w: u32, h: u32, dw: u32, dh: u32) -> (u32, u32)
 fn to_seconds(ticks: i64) -> f64
 fn to_ticks(seconds: f64) -> i64
 hevc: Error::Unsupported(&'static str)

@@ -4,6 +4,8 @@
 
 mod common;
 use common::*;
+use rsm_engine::MediaUpdate;
+use rsm_media::element::{Command, Update};
 
 fn bx(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
     let mut v = ((body.len() + 8) as u32).to_be_bytes().to_vec();
@@ -29,6 +31,11 @@ fn trak(id: u32, handler: &[u8; 4], language: &[u8; 3], entry: Vec<u8>) -> Vec<u
 
 /// `ftyp` + `moov` con una pista de video H.264 y una de audio AAC, las dos en ingles.
 fn init_segment() -> Vec<u8> {
+    init_of(true)
+}
+
+/// Como [`init_segment`], con la pista de audio o sin ella.
+fn init_of(audio: bool) -> Vec<u8> {
     let avcc = bx(b"avcC", &[1, 0x64, 0, 0x28, 0xFF, 0xE1, 0, 3, 0x67, 1, 2, 1, 0, 2, 0x68, 3]);
     let avc1 = bx(b"avc1", &[&[0; 24][..], &320u16.to_be_bytes(), &180u16.to_be_bytes(), &[0; 50], &avcc].concat());
     let dsi = [0x05, 2, 0x11, 0x90];
@@ -38,8 +45,9 @@ fn init_segment() -> Vec<u8> {
     let mvhd = bx(b"mvhd", &full(&[&[0; 8][..], &1000u32.to_be_bytes(), &0u32.to_be_bytes(), &[0; 80]].concat()));
     let trex =
         |id: u32| bx(b"trex", &full(&[id.to_be_bytes(), 1u32.to_be_bytes(), 1000u32.to_be_bytes(), 0u32.to_be_bytes(), 0x0001_0000u32.to_be_bytes()].concat()));
-    let mvex = bx(b"mvex", &[trex(1), trex(2)].concat());
-    let moov = bx(b"moov", &[mvhd, trak(1, b"vide", b"eng", avc1), trak(2, b"soun", b"eng", mp4a), mvex].concat());
+    let mvex = bx(b"mvex", &if audio { [trex(1), trex(2)].concat() } else { trex(1) });
+    let sound = if audio { trak(2, b"soun", b"eng", mp4a) } else { Vec::new() };
+    let moov = bx(b"moov", &[mvhd, trak(1, b"vide", b"eng", avc1), sound, mvex].concat());
     [bx(b"ftyp", b"iso6\0\0\0\0"), moov].concat()
 }
 
@@ -431,4 +439,169 @@ fn decode_audio_data_takes_aac_lc_and_refuses_he_aac() {
             "resampled 2 44100 36691 true",
         ]
     );
+}
+
+/// Pagina con un `<video>` cuyo reproductor hace la propia prueba, y el numero de este.
+fn driven(script: &str) -> (Test, u32) {
+    let mut t = Test::scripted();
+    t.load(&format!("<!DOCTYPE html><body><video muted></video><script>const v = document.querySelector('video'), log = [];{script}</script>"));
+    t.js("v.src = 'v.mp4'; 0");
+    t.tick(50);
+    let player = t.host.media_calls.iter().find_map(|c| if let player::Call::Open { player, .. } = c { Some(*player) } else { None }).expect("abierto");
+    say(&mut t, player, Update::Metadata { duration: 100_000_000, width: 64, height: 36, has_audio: false, has_video: true, seekable: true });
+    say(&mut t, player, Update::Ready(4));
+    t.tick(50);
+    (t, player)
+}
+
+fn say(t: &mut Test, player: u32, u: Update) {
+    t.page.media_event(&mut t.host, player, MediaUpdate::State(u));
+}
+
+/// Cada novedad del reproductor es una tarea mas, como en Chrome: aunque lleguen seguidas, sin un
+/// `tick` entre ellas, los eventos de una se entregan con su `readyState` antes de aplicar la
+/// siguiente.
+#[test]
+fn events_are_delivered_before_the_next_player_update() {
+    let (mut t, player) = driven(
+        "for (const n of ['loadedmetadata', 'loadeddata', 'canplay', 'canplaythrough', 'playing', 'seeking', 'seeked', 'waiting'])
+          v.addEventListener(n, () => log.push(n + ':' + v.readyState));",
+    );
+    assert_eq!(t.js("log.splice(0).join()"), "loadedmetadata:1,loadeddata:4,canplay:4,canplaythrough:4");
+    t.js("v.play(); 0");
+    t.tick(50);
+    assert_eq!(t.js("log.splice(0).join()"), "playing:4");
+    t.host.media_calls.clear();
+    t.js("v.currentTime = 2; 0");
+    let seek = |c: &player::Call| if let player::Call::Command { command: Command::Seek { seq, .. }, .. } = c { Some(*seq) } else { None };
+    let seq = t.host.media_calls.iter().find_map(seek).expect("salto pedido");
+    say(&mut t, player, Update::Ready(4));
+    say(&mut t, player, Update::Seeked { seq, ticks: 20_000_000 });
+    // Justo despues se queda sin datos: lo de antes ya se conto con los que tenia.
+    say(&mut t, player, Update::Ready(2));
+    t.tick(50);
+    assert_eq!(t.js("log.join()"), "seeking:1,waiting:1,seeked:4,canplay:4,playing:4,canplaythrough:4,waiting:2");
+}
+
+/// Una pagina que en cada evento provoca otro no retiene al motor: con cada novedad se entregan
+/// los que ya estaban en cola.
+#[test]
+fn a_page_that_answers_every_event_with_another_does_not_hold_the_engine() {
+    let (mut t, player) =
+        driven("v.addEventListener('play', () => { log.push(1); v.pause(); }); v.addEventListener('pause', () => { log.push(2); v.play(); });");
+    t.js("v.play(); 0");
+    say(&mut t, player, Update::Ready(4));
+    say(&mut t, player, Update::Ready(4));
+    let n: usize = t.js("log.length").parse().unwrap();
+    assert!((1..100).contains(&n), "{n} eventos");
+}
+
+/// Las muestras de una pista en un fragmento: (pista, `dts` de la primera y, por muestra, lo que
+/// tarda en mostrarse, en muestras, y si es clave). Cada muestra dura 100 ms.
+type Run<'a> = (u32, u32, &'a [(u32, bool)]);
+
+/// Un fragmento (`moof` y `mdat`) con las muestras de una o varias pistas, en orden de
+/// decodificacion.
+fn fragment(runs: &[Run]) -> Vec<u8> {
+    let word = |v: u32| v.to_be_bytes();
+    let moof = |mut data_at: u32| {
+        let trafs: Vec<u8> = runs
+            .iter()
+            .flat_map(|(track, dts, samples)| {
+                let tfhd = bx(b"tfhd", &[word(0x02_0000), word(*track)].concat());
+                let tfdt = bx(b"tfdt", &full(&word(*dts)));
+                // Posicion de los datos, y por muestra: duracion, tamano, marcas y composicion.
+                let mut body = [word(0x0f01), word(samples.len() as u32), word(data_at)].concat();
+                for (shift, key) in *samples {
+                    let flags = if *key { 0x0200_0000 } else { 0x0101_0000 };
+                    body.extend([word(100), word(4), word(flags), word(shift * 100)].concat());
+                }
+                data_at += samples.len() as u32 * 4;
+                bx(b"traf", &[tfhd, tfdt, bx(b"trun", &body)].concat())
+            })
+            .collect();
+        bx(b"moof", &trafs)
+    };
+    let at = moof(0).len() as u32 + 8;
+    let samples: usize = runs.iter().map(|r| r.2.len()).sum();
+    [moof(at), bx(b"mdat", &vec![1; samples * 4])].concat()
+}
+
+/// Un fragmento puede empezar con fotogramas B que se ven antes que el ultimo del anterior, del
+/// que dependen: al anadirlo, ese no se quita (como en el algoritmo de fotogramas codificados de
+/// Media Source Extensions, que solo quita lo que hay desde el fin de lo ya anadido).
+#[test]
+fn a_fragment_that_begins_with_b_frames_keeps_the_frame_they_need() {
+    let mut t = Test::scripted();
+    // Lo que se ve: I0 B1 B2 P3 B4 B5 P6. Lo que llega: I0 P3 | B1 B2 P6 B4 B5.
+    let first: &[(u32, bool)] = &[(1, true), (3, false)];
+    let second: &[(u32, bool)] = &[(0, false), (0, false), (3, false), (0, false), (0, false)];
+    let parts = [init_of(false), fragment(&[(1, 0, first)]), fragment(&[(1, 200, second)])];
+    for (name, data) in ["init", "one", "two"].into_iter().zip(parts) {
+        t.resource(&format!("https://example.test/dir/{name}.mp4"), "video/mp4", data);
+    }
+    t.load(
+        "<!DOCTYPE html><body><video></video><script>
+        const v = document.querySelector('video'), ms = new MediaSource();
+        ms.addEventListener('sourceopen', async () => {
+          const sb = ms.addSourceBuffer('video/mp4; codecs=\"avc1.640028\"'), log = [];
+          for (const name of ['init', 'one', 'two']) {
+            sb.appendBuffer(await (await fetch(name + '.mp4')).arrayBuffer());
+            await new Promise(r => sb.addEventListener('updateend', r, { once: true }));
+            const b = sb.buffered;
+            log.push(Array.from({ length: b.length }, (_, i) => b.start(i).toFixed(1) + '-' + b.end(i).toFixed(1)).join());
+          }
+          document.title = log.join('|');
+        });
+        v.src = URL.createObjectURL(ms);
+        </script>",
+    );
+    for _ in 0..200 {
+        if t.host.titles.last().is_some_and(|s| s.contains('|')) {
+            break;
+        }
+        t.serve();
+        t.tick(10);
+    }
+    assert_eq!(t.host.titles.last().map(String::as_str), Some("|0.1-0.2,0.4-0.5|0.1-0.8"));
+    t.tick(50);
+    t.serve();
+    // El reproductor sigue teniendo el fotograma de 0,4 s (P3) tras recibir lo que dependia de el.
+    let held = t.host.players.samples(1);
+    assert!(held.contains(&(4_000_000, 5_000_000)), "{held:?}");
+    assert_eq!(held.len(), 7, "{held:?}");
+}
+
+/// En modo `sequence` el grupo empieza en lo primero que se presenta de cualquier pista: aqui el
+/// audio, aunque el segmento traiga antes el video.
+#[test]
+fn sequence_mode_places_the_earliest_track_at_the_start() {
+    let mut t = Test::scripted();
+    let media = fragment(&[(1, 200, &[(1, true), (1, false)]), (2, 200, &[(0, true), (0, true), (0, true)])]);
+    for (name, data) in [("init", init_segment()), ("one", media)] {
+        t.resource(&format!("https://example.test/dir/{name}.mp4"), "video/mp4", data);
+    }
+    t.load(
+        "<!DOCTYPE html><body><video></video><script>
+        const v = document.querySelector('video'), ms = new MediaSource();
+        ms.addEventListener('sourceopen', async () => {
+          const sb = ms.addSourceBuffer('video/mp4; codecs=\"avc1.640028, mp4a.40.2\"');
+          sb.mode = 'sequence';
+          for (const name of ['init', 'one']) {
+            sb.appendBuffer(await (await fetch(name + '.mp4')).arrayBuffer());
+            await new Promise(r => sb.addEventListener('updateend', r, { once: true }));
+          }
+          document.title = sb.timestampOffset.toFixed(1) + '|' + sb.buffered.start(0).toFixed(1) + '-' + sb.buffered.end(0).toFixed(1);
+        });
+        v.src = URL.createObjectURL(ms);
+        </script>",
+    );
+    for _ in 0..200 {
+        if t.host.titles.last().is_some_and(|s| s.contains('|')) {
+            break;
+        }
+        t.serve();
+        t.tick(10);
+    }
+    assert_eq!(t.host.titles.last().map(String::as_str), Some("-0.2|0.1-0.3"));
 }

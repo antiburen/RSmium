@@ -758,6 +758,7 @@ impl Inner {
             F::Hello { .. } | F::Formats { .. } => return,
             F::Want { player, .. }
             | F::VideoConfig { player, .. }
+            | F::Resize { player, .. }
             | F::Metadata { player, .. }
             | F::Ready { player, .. }
             | F::Buffered { player, .. }
@@ -808,6 +809,7 @@ impl Inner {
                 p.tell(MediaEvent::Metadata { duration, width, height, has_audio, has_video, seekable: lock(&p.length).is_some() });
             }
             F::Ready { state, .. } => p.tell(MediaEvent::Ready { state }),
+            F::Resize { width, height, .. } => p.tell(MediaEvent::Resize { width, height }),
             F::Buffered { ranges, .. } => {
                 let (Some(total), duration) = (*lock(&p.length), *lock(&p.duration)) else { return };
                 if total == 0 || duration <= 0 {

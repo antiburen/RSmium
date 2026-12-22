@@ -240,6 +240,7 @@ media: FromMedia::GpuShow = 17 { player: PlayerId, frame: u32 }
 media: FromMedia::Hello = 1 { version: u16 }
 media: FromMedia::Metadata = 5 { player: PlayerId, duration: i64, width: u32, height: u32, has_audio: bool, has_video: bool }
 media: FromMedia::Ready = 6 { player: PlayerId, state: u8 }
+media: FromMedia::Resize = 19 { player: PlayerId, width: u32, height: u32 }
 media: FromMedia::Seeked = 8 { player: PlayerId, seq: u32, ticks: i64 }
 media: FromMedia::VideoConfig = 4 { player: PlayerId, width: u32, height: u32 }
 media: FromMedia::Want = 3 { player: PlayerId, stream: u32, offset: u64, upto: u64 }
@@ -489,6 +490,7 @@ types: MediaEvent::Looped = 9 {}
 types: MediaEvent::Metadata = 2 { duration: i64, width: u32, height: u32, has_audio: bool, has_video: bool, seekable: bool }
 types: MediaEvent::Origin = 10 { opaque: bool }
 types: MediaEvent::Ready = 4 { state: u8 }
+types: MediaEvent::Resize = 13 { width: u32, height: u32 }
 types: MediaEvent::Seeked = 6 { seq: u32, ticks: i64 }
 types: MediaKind::Audio = 3
 types: MediaKind::Canvas = 4
@@ -520,6 +522,8 @@ types: MseTrack.b: u32
 types: MseTrack.codec: u8
 types: MseTrack.config: Bytes
 types: MseTrack.id: u32
+types: MseTrack.par_h: u32
+types: MseTrack.par_v: u32
 types: MseTrack.video: bool
 types: NetErrorCode::Aborted = 1
 types: NetErrorCode::Blocked = 2

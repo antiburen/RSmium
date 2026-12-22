@@ -991,11 +991,12 @@ impl w::Host for Bridge {
                 return None;
             }
             let m = v.shared.media.borrow();
-            let st = m.state(node)?;
             if !m.origin_clean(node) {
                 return None;
             }
-            Some((m.gpu_player(node)?, st.width, st.height))
+            // La textura lleva los pixeles del fotograma tal cual.
+            let (width, height) = m.frame_size(node).unwrap_or_default();
+            Some((m.gpu_player(node)?, width, height))
         })
     }
     fn image_bitmap(&mut self, doc: &Document, node: NodeId) -> Option<w::ImageSource> {

@@ -198,6 +198,13 @@ impl Medias {
         self.map.get(&n).map(|m| (m.el.width, m.el.height)).filter(|s| s.0 > 0 && s.1 > 0)
     }
 
+    /// Tamano en pixeles del fotograma actual de un video. Con pixeles que no son cuadrados no es
+    /// su tamano natural, que es el que se ve.
+    pub fn frame_size(&self, n: NodeId) -> Option<(u32, u32)> {
+        let shown = self.map.get(&n).and_then(|m| m.control.as_ref()).and_then(Control::frame_size);
+        shown.or_else(|| self.size(n))
+    }
+
     /// Reproductor de `n` si ya ha mostrado algun fotograma (en el anillo o, si se decodifica en
     /// la GPU, solo contado): se puede componer fuera. Antes no se abre hueco, que el anfitrion
     /// llenaria de negro: un video sin `poster` que aun no tiene imagen (o que fallo antes de
@@ -376,7 +383,7 @@ impl Medias {
                 // HAVE_METADATA en cuanto todos los `SourceBuffer` tienen pistas, sin esperar al
                 // reproductor: como en Chrome, la pagina ve la duracion al acabar de anadir.
                 let first = !std::mem::replace(&mut m.mse_meta, true);
-                let video = tracks.iter().find(|t| t.video).map(|t| (t.a, t.b));
+                let video = tracks.iter().find(|t| t.video).map(|t| rsm_media::natural_size(t.a, t.b, t.par));
                 let has_audio = tracks.iter().any(|t| !t.video);
                 let (duration, exact) = (m.mse_duration, m.mse_seconds);
                 self.orders.push(Order::Mse(player, w::MseRequest::Tracks(tracks)));

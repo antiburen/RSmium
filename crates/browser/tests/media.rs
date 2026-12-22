@@ -360,9 +360,9 @@ fn html(path: &str) -> Option<String> {
             "<video width=2 height=2></video>",
             "const w = document.createElement('video'); w.preload = 'metadata'; w.muted = true; const ev = [];
              for (const n of ['loadedmetadata', 'loadeddata', 'canplay', 'canplaythrough', 'seeking', 'seeked', 'waiting']) w.addEventListener(n, () => ev.push(n + ':' + w.readyState));
-             w.src = '/clip.mp4';
+             w.src = '/miniatura.mp4';
              await new Promise(r => w.addEventListener('loadedmetadata', r, { once: true }));
-             w.currentTime = 1.5; await new Promise(r => w.addEventListener('seeked', r, { once: true }));
+             w.currentTime = 1.5; fetch('/miniatura.suelta'); await new Promise(r => w.addEventListener('seeked', r, { once: true }));
              const c = document.createElement('canvas'); c.width = 320; c.height = 180; const x = c.getContext('2d'); x.drawImage(w, 0, 0);
              const light = x.getImageData(160, 90, 1, 1).data[1];
              if (!ev.some(e => e.startsWith('canplaythrough'))) await new Promise(r => w.addEventListener('canplaythrough', r, { once: true }));
@@ -387,9 +387,9 @@ fn html(path: &str) -> Option<String> {
                const ev = [];
                for (const n of ['canplay', 'canplaythrough', 'playing', 'waiting', 'seeking', 'seeked', 'pause', 'ended']) v.addEventListener(n, () => ev.push(n + ':' + v.readyState));
                const done = new Promise(r => v.addEventListener('seeked', () => v.addEventListener('canplaythrough', r, { once: true }), { once: true }));
-               v.currentTime = 2.2; ev.push('set:' + v.readyState);
+               v.currentTime = 2.2; const from = performance.now(); ev.push('set:' + v.readyState);
                if (!inside) { await sleep(500); ev.push('antes:' + v.readyState); await add(); }
-               await done; say('SALTO ' + name + ' ' + ev.join() + ' ' + v.currentTime.toFixed(1)); v.remove();
+               await done; const at = v.currentTime; say('SALTO ' + name + ' ' + ev.join() + ' ' + at + ' ' + (performance.now() - from) / 1000); v.remove();
              };
              await caso('play-dentro', true, true); await caso('pausa-dentro', false, true);
              await caso('play-fuera', true, false); await caso('pausa-fuera', false, false);
@@ -489,6 +489,83 @@ fn html(path: &str) -> Option<String> {
         // La posicion de partida se toma antes de `play()`: con el equipo cargado la pagina puede
         // ir segundos por detras del reloj del reproductor, y tomada despues el video podia estar
         // ya al final, sin 0,5 s por delante (fallaba asi en la CI).
+        // Cambio de calidad con Media Source Extensions, como una retransmision: 4 s a 360p y 4 s a
+        // 720p, con otro segmento de inicializacion o (`-banda`) solo con los SPS/PPS de dentro.
+        // Lo nuevo se anade cuando ya se ha visto lo anterior (una retransmision que llega justa):
+        // el reloj tiene que llegar al final de lo que hay y seguir al llegar mas. Despues, en pausa, se mira la imagen de varios instantes pixel a pixel: la franja de
+        // arriba dice que fotograma es (ver `scene`).
+        "/cambio" | "/cambio-banda" => page(
+            "<video muted width=640 height=360></video>",
+            "say('LISTO'); await new Promise(r => document.addEventListener('click', r, { once: true }));
+             const ms = new MediaSource(); v.src = URL.createObjectURL(ms);
+             await new Promise(r => ms.addEventListener('sourceopen', r, { once: true }));
+             const sb = ms.addSourceBuffer('video/mp4; codecs=\"avc1.64001f\"');
+             const get = async u => new Uint8Array(await (await fetch(u)).arrayBuffer());
+             const add = async d => { sb.appendBuffer(d); await new Promise(r => sb.addEventListener('updateend', r, { once: true })); };
+             const sizes = []; v.addEventListener('resize', () => sizes.push(v.videoWidth + 'x' + v.videoHeight));
+             const inBand = location.pathname.endsWith('-banda');
+             await add(await get('/seg/360-init'));
+             for (const k of [0, 1]) await add(await get('/seg/360-' + k));
+             v.playbackRate = 2; await v.play();
+             while (v.currentTime < v.buffered.end(0) - 0.05) await new Promise(r => setTimeout(r, 20));
+             if (!inBand) await add(await get('/seg/720-init'));
+             for (const k of [2, 3]) await add(await get((inBand ? '/seg/banda-' : '/seg/720-') + k));
+             const buffered = v.buffered.length + ' ' + v.buffered.end(0).toFixed(2);
+             ms.endOfStream(); await when('ended');
+             say('TAMANOS ' + sizes.join() + ' ' + v.videoWidth + 'x' + v.videoHeight + ' ' + buffered);
+             const c = document.createElement('canvas'); c.width = 640; c.height = 360; const x2 = c.getContext('2d', { willReadFrequently: true });
+             const scene = (x, y, n) => y < 40 ? (n >> Math.min(Math.floor(x / 80), 7) & 1 ? 220 : 30) : (Math.floor((x + y + n * 6) / 48) % 2 ? 190 : 60);
+             const look = () => {
+               x2.drawImage(v, 0, 0, 640, 360); const d = x2.getImageData(0, 0, 640, 360).data;
+               let n = 0; for (let i = 0; i < 8; i++) if (d[(20 * 640 + i * 80 + 40) * 4 + 1] > 128) n |= 1 << i;
+               let bad = 0;
+               for (let y = 60; y < 340; y += 20) for (let x = 10; x < 630; x += 20) {
+                 const want = scene(x, y, n);
+                 if ([[-6, 0], [6, 0], [0, -6], [0, 6]].some(o => scene(x + o[0], y + o[1], n) !== want)) continue;
+                 if (Math.abs(d[(y * 640 + x) * 4 + 1] - ((want - 16) * 298 + 128 >> 8)) > 40) bad++;
+               }
+               return n + ':' + bad;
+             };
+             const out = [];
+             for (const at of [1.95, 3.51, 4.11, 5.51, 7.91]) { v.pause(); v.currentTime = at; await when('seeked'); out.push(look()); }
+             say('FOTOS ' + out.join(' ') + ' / ' + sizes.join());",
+        ),
+        // Video de 480x360 con pixeles de 4:3 de ancho, de un archivo o (`-mse`) con Media Source
+        // Extensions, sin tamano en el elemento. `ancho` lo dice en su contenedor (`pasp`): se ve
+        // a 640x360. `vui` solo en el flujo, que no cuenta (como en Chrome): se ve a 480x360.
+        "/ancho" | "/ancho-mse" | "/vui-mse" => page(
+            "<video muted></video>",
+            "say('LISTO'); await new Promise(r => document.addEventListener('click', r, { once: true }));
+             if (location.pathname === '/ancho') v.src = '/ancho.mp4';
+             else {
+               const ms = new MediaSource(); v.src = URL.createObjectURL(ms);
+               await new Promise(r => ms.addEventListener('sourceopen', r, { once: true }));
+               const sb = ms.addSourceBuffer('video/mp4; codecs=\"avc1.64001f\"');
+               (async () => {
+                 for (const n of ['init', '0']) { sb.appendBuffer(await (await fetch('/seg/' + location.pathname.slice(1, -4) + '-' + n)).arrayBuffer()); await new Promise(r => sb.addEventListener('updateend', r, { once: true })); }
+                 ms.endOfStream();
+               })();
+             }
+             const size = () => v.videoWidth + 'x' + v.videoHeight + ' ' + v.offsetWidth + 'x' + v.offsetHeight;
+             await when('loadedmetadata'); say('META ' + size());
+             const frame = new Promise(r => v.requestVideoFrameCallback((t, m) => r(m.width + 'x' + m.height)));
+             v.play(); say('CUADRO ' + await frame);
+             await when('ended'); v.currentTime = 1; await when('seeked');
+             const b = await createImageBitmap(v);
+             const c = document.createElement('canvas'); c.width = 640; c.height = 360; const x2 = c.getContext('2d', { willReadFrequently: true });
+             x2.drawImage(v, 0, 0); const d = x2.getImageData(0, 0, 640, 360).data;
+             say('COPIA ' + b.width + 'x' + b.height + ' ' + d[(100 * 640 + 400) * 4 + 3] + '/' + d[(100 * 640 + 560) * 4 + 3]);
+             x2.drawImage(v, 0, 0, 640, 360); const e = x2.getImageData(0, 0, 640, 360).data;
+             const scene = (x, y, n) => y < 40 ? (n >> Math.min(Math.floor(x / 80), 7) & 1 ? 220 : 30) : (Math.floor((x + y + n * 6) / 48) % 2 ? 190 : 60);
+             let n = 0; for (let i = 0; i < 8; i++) if (e[(20 * 640 + i * 80 + 40) * 4 + 1] > 128) n |= 1 << i;
+             let bad = 0;
+             for (let y = 60; y < 340; y += 20) for (let x = 10; x < 630; x += 20) {
+               const want = scene(x, y, n);
+               if ([[-6, 0], [6, 0], [0, -6], [0, 6]].some(o => scene(x + o[0], y + o[1], n) !== want)) continue;
+               if (Math.abs(e[(y * 640 + x) * 4 + 1] - ((want - 16) * 298 + 128 >> 8)) > 40) bad++;
+             }
+             say('FIN ' + size() + ' ' + n + ':' + bad);",
+        ),
         "/mse" => page(
             "<video muted width=320 height=180></video>",
             "const types = ['video/mp4; codecs=\"avc1.42E01E, mp4a.40.2\"', 'video/mp4; codecs=\"avc1.640028\"', 'audio/mp4; codecs=\"mp4a.40.2\"', 'video/webm; codecs=\"vp9\"', 'video/mp4; codecs=\"hev1.1.6.L93.B0\"', 'video/mp4; codecs=\"av01.0.05M.08\"', 'audio/mp4; codecs=\"ec-3\"'];
@@ -607,15 +684,83 @@ struct Server {
 /// Compuerta de `/retenido.mp4`: el servidor no contesta hasta que vale `true`.
 static RETENIDO: (Mutex<bool>, std::sync::Condvar) = (Mutex::new(false), std::sync::Condvar::new());
 
+/// Caja de un MP4 que empieza en `at`: bytes de su cabecera y de la caja entera.
+fn mp4_box(mp4: &[u8], at: usize) -> (usize, usize) {
+    let (head, size) = match u32::from_be_bytes(mp4[at..at + 4].try_into().unwrap()) {
+        1 => (16, u64::from_be_bytes(mp4[at + 8..at + 16].try_into().unwrap()) as usize),
+        n => (8, n as usize),
+    };
+    assert!(size >= head && size <= mp4.len() - at, "caja mal formada");
+    (head, size)
+}
+
+/// Suma `by` a las posiciones de las muestras (`stco` y `co64`) de las cajas de `boxes`.
+fn move_samples(boxes: &mut [u8], by: u64) {
+    let mut at = 0;
+    while at < boxes.len() {
+        let (head, size) = mp4_box(boxes, at);
+        let kind: [u8; 4] = boxes[at + 4..at + 8].try_into().unwrap();
+        let body = &mut boxes[at + head..at + size];
+        match &kind {
+            b"moov" | b"trak" | b"mdia" | b"minf" | b"stbl" => move_samples(body, by),
+            b"stco" => {
+                for e in body[8..].as_chunks_mut::<4>().0 {
+                    let moved = u32::from_be_bytes(*e) + u32::try_from(by).unwrap();
+                    *e = moved.to_be_bytes();
+                }
+            }
+            b"co64" => {
+                for e in body[8..].as_chunks_mut::<8>().0 {
+                    let moved = u64::from_be_bytes(*e) + by;
+                    *e = moved.to_be_bytes();
+                }
+            }
+            _ => {}
+        }
+        at += size;
+    }
+}
+
+/// `clip` con los metadatos (`moov`) delante de las muestras (`mdat`), y donde empiezan estas.
+///
+/// Entre ambos va una caja `free` de relleno: Media Foundation lee por bloques grandes y no toma
+/// una lectura corta, asi que lo que se sirve antes de las muestras tiene que llenar uno.
+fn metadata_first() -> (Vec<u8>, usize) {
+    const PADDING: usize = 1 << 20;
+    let c = clip();
+    let find = |kind: &[u8]| {
+        let mut at = 0;
+        loop {
+            let (head, size) = mp4_box(c, at);
+            if &c[at + 4..at + 8] == kind {
+                return (at, head, size);
+            }
+            at += size;
+        }
+    };
+    let ((mdat, head, data), (moov, _, meta)) = (find(b"mdat"), find(b"moov"));
+    assert_eq!(moov, mdat + data, "el escritor deja `moov` justo detras de `mdat`");
+    let mut header = c[moov..moov + meta].to_vec();
+    move_samples(&mut header, (meta + PADDING) as u64);
+    let mut free = (PADDING as u32).to_be_bytes().to_vec();
+    free.extend_from_slice(b"free");
+    free.resize(PADDING, 0);
+    let out = [&c[..mdat], &header, &free, &c[mdat..moov], &c[moov + meta..]].concat();
+    (out, mdat + meta + PADDING + head)
+}
+
 fn server() -> Server {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = l.local_addr().unwrap().port();
     let log: Arc<Mutex<Vec<String>>> = Arc::default();
     let log2 = log.clone();
+    // Compuerta de las muestras de `/miniatura.mp4`: la abre `/miniatura.suelta`.
+    let thumbnail: Arc<(Mutex<bool>, std::sync::Condvar)> = Arc::default();
     std::thread::spawn(move || {
         for s in l.incoming() {
             let Ok(mut s) = s else { continue };
             let log = log2.clone();
+            let thumbnail = thumbnail.clone();
             std::thread::spawn(move || {
                 let mut buf = Vec::new();
                 let mut b = [0u8; 4096];
@@ -716,6 +861,50 @@ fn server() -> Server {
                         open = cv.wait(open).unwrap();
                     }
                     ("video/mp4", clip().to_vec(), true)
+                } else if path == "/miniatura.suelta" {
+                    *thumbnail.0.lock().unwrap() = true;
+                    thumbnail.1.notify_all();
+                    ("text/plain", Vec::new(), false)
+                } else if path == "/miniatura.mp4" {
+                    // Entrega al momento los metadatos, que van delante, y las muestras solo
+                    // cuando la pagina ya ha asignado `currentTime`.
+                    let (c, samples) = metadata_first();
+                    let from = range.unwrap_or(0).min(c.len());
+                    let head = format!(
+                        "HTTP/1.1 206 Partial Content\r\nContent-Type: video/mp4\r\nContent-Range: bytes {from}-{}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        c.len() - 1,
+                        c.len(),
+                        c.len() - from
+                    );
+                    let first = from.max(samples);
+                    if s.write_all(head.as_bytes()).and_then(|_| s.write_all(&c[from..first])).is_err() {
+                        return;
+                    }
+                    let (m, cv) = &*thumbnail;
+                    let mut open = m.lock().unwrap();
+                    while !*open {
+                        open = cv.wait(open).unwrap();
+                    }
+                    drop(open);
+                    let _ = s.write_all(&c[first..]);
+                    return;
+                } else if let Some(name) = path.strip_prefix("/seg/ancho-") {
+                    let (init, media) = anamorphic_segment(true);
+                    ("video/mp4", if name == "init" { init.clone() } else { media.clone() }, false)
+                } else if let Some(name) = path.strip_prefix("/seg/vui-") {
+                    let (init, media) = anamorphic_segment(false);
+                    ("video/mp4", if name == "init" { init.clone() } else { media.clone() }, false)
+                } else if path == "/ancho.mp4" {
+                    ("video/mp4", anamorphic_file().to_vec(), true)
+                } else if let Some(name) = path.strip_prefix("/seg/") {
+                    let (quality, k) = name.split_once('-').unwrap_or(("360", "init"));
+                    let all = segments(quality != "360");
+                    let body = match (quality, k.parse::<usize>()) {
+                        (_, Err(_)) => all[0].0.clone(),
+                        ("banda", Ok(k)) => in_band(&all[k].1, &parameter_sets(&all[0].0)),
+                        (_, Ok(k)) => all[k].1.clone(),
+                    };
+                    ("video/mp4", body, false)
                 } else if path == "/sinrango.mp4" {
                     ("video/mp4", clip().to_vec(), false)
                 } else if let Some(n) = path.strip_prefix("/malo-corte-").and_then(|n| n.parse::<usize>().ok()) {
@@ -856,10 +1045,17 @@ impl Run {
             let m = r.p.media.meters(r.page);
             (r.said().len(), r.p.media.audio_outputs(r.page), m.iter().map(|m| m.clock).sum::<f64>().to_bits())
         };
+        let clocks = |r: &Run| r.p.media.meters(r.page).iter().map(|m| m.clock).sum::<f64>();
+        // Con un video en bucle el reloj no deja de moverse: tampoco se espera mas de cuatro
+        // minutos de video reproducido.
+        let (mut played, mut clock) = (0.0, clocks(self));
         let (mut seen, mut end) = (state(self), Instant::now() + Duration::from_secs(60));
         while !f(self) {
-            assert!(Instant::now() < end, "no llego: {what}: {:?}", self.p.media.meters(self.page));
+            let m = self.p.media.meters(self.page);
+            assert!(Instant::now() < end && played < 240.0, "no llego: {what}: {m:?}; videos en pantalla: {:?}", self.p.videos(self.page));
             self.pump(Duration::from_millis(20));
+            played += (clocks(self) - clock).max(0.0);
+            clock = clocks(self);
             let now = state(self);
             if now != seen {
                 (seen, end) = (now, Instant::now() + Duration::from_secs(60));
@@ -973,7 +1169,8 @@ fn stalls_must_be_complete() {
 }
 
 /// Primer salto sin datos (la miniatura de WhatsApp): en `seeked` hay imagen y `readyState` 4 (como
-/// en Chrome), y despues llegan `loadeddata`, `canplay` y `canplaythrough`, como en Chrome.
+/// en Chrome), y despues llegan `loadeddata`, `canplay` y `canplaythrough`, como en Chrome. Las
+/// muestras no salen del servidor hasta que la pagina ha asignado `currentTime`.
 #[test]
 fn seek_of_a_detached_video_has_data_at_seeked() {
     let mut r = open("/miniatura");
@@ -1017,7 +1214,12 @@ fn media_source_seeks_like_chrome() {
             })
             .collect();
         assert_eq!(seeked, Some(4), "{l}");
-        assert!(l.ends_with(" 2.2"), "{l}");
+        // En pausa la posicion es la pedida. Reproduciendo sigue avanzando mientras la pagina la
+        // lee: como mucho, lo que haya pasado desde la asignacion.
+        let mut end = l.rsplit(' ').map(|n| n.parse::<f64>().unwrap());
+        let (elapsed, at) = (end.next().unwrap(), end.next().unwrap());
+        let played = if l.starts_with("pausa") { 0.0 } else { elapsed };
+        assert!((2.15..2.25 + played).contains(&at), "{l}");
         cases.push(format!("{} {}", l.split(' ').next().unwrap(), norm.join(",")));
     }
     assert_eq!(
@@ -1724,4 +1926,345 @@ fn a_video_keeps_playing_while_a_dialog_is_open() {
     assert!(!r.said().iter().any(|l| l == "SIGUE"), "el script no esperaba: {:?}", r.said());
     r.p.dialog_reply(r.page, r.dialog.unwrap(), true, None);
     r.until("SIGUE");
+}
+
+/// La escena de 640x360 del cambio de calidad en el fotograma `n`: barras diagonales que avanzan
+/// y, arriba, el numero en 8 cuadros. La pagina `/cambio` la calcula igual.
+fn scene(x: u32, y: u32, n: u32) -> u8 {
+    if y < 40 {
+        if n >> (x / 80).min(7) & 1 == 1 { 220 } else { 30 }
+    } else if ((x + y + n * 6) / 48).is_multiple_of(2) {
+        60
+    } else {
+        190
+    }
+}
+
+/// Las cajas de `d`: (tipo, caja entera).
+fn boxes(d: &[u8]) -> Vec<(&[u8], &[u8])> {
+    let (mut out, mut at) = (Vec::new(), 0);
+    while at + 8 <= d.len() {
+        let size = (u32::from_be_bytes(d[at..at + 4].try_into().unwrap()) as usize).clamp(8, d.len() - at);
+        out.push((&d[at + 4..at + 8], &d[at..at + size]));
+        at += size;
+    }
+    out
+}
+
+fn boxed(kind: &[u8], body: &[u8]) -> Vec<u8> {
+    [&(body.len() as u32 + 8).to_be_bytes()[..], kind, body].concat()
+}
+
+fn word(d: &[u8], at: usize) -> u32 {
+    u32::from_be_bytes(d[at..at + 4].try_into().unwrap())
+}
+
+/// Un segmento de 2 s de la escena desde el fotograma `first`, a `w`x`h` con perfil alto (con
+/// fotogramas B), como los de Media Source Extensions: la inicializacion y los fragmentos, con
+/// posiciones desde su `moof` (el escritor del sistema las da desde el principio del archivo) y
+/// `tfdt`.
+fn segment(w: u32, h: u32, first: u32) -> (Vec<u8>, Vec<u8>) {
+    split_segment(&record(w, h, first, (1, 1), true), first)
+}
+
+/// 2 s de la escena desde el fotograma `first`, a `w`x`h` con pixeles de proporcion `par` y perfil
+/// alto, en un MP4 (`fragmented`: por fragmentos).
+fn record(w: u32, h: u32, first: u32, par: (u32, u32), fragmented: bool) -> Vec<u8> {
+    let dir = std::env::temp_dir().join(format!("rsmium-medios-{}-seg-{w}-{first}-{}-{fragmented}", std::process::id(), par.0));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("s.mp4");
+    let mut writer = if fragmented { MediaWriter::create_fragmented(&path).unwrap() } else { MediaWriter::create(&path).unwrap() };
+    let v = writer.add_h264_anamorphic(w, h, FPS, w * h * 4, par).unwrap();
+    let dur = TICKS_PER_SECOND / i64::from(FPS);
+    for f in 0..FPS * 2 {
+        let mut frame: Vec<u8> = (0..h).flat_map(|y| (0..w).map(move |x| scene(x * 640 / w, y * 360 / h, first + f))).collect();
+        frame.resize((w * h * 3 / 2) as usize, 128);
+        writer.write(v, &frame, i64::from(f) * dur, dur).unwrap();
+    }
+    writer.finish().unwrap();
+    let d = std::fs::read(&path).unwrap();
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_dir(&dir);
+    d
+}
+
+/// 480x360 con pixeles de 4:3 de ancho (lo dice el flujo), y si `boxed` tambien el contenedor.
+fn anamorphic_segment(boxed: bool) -> &'static (Vec<u8>, Vec<u8>) {
+    static RECORDED: OnceLock<Vec<u8>> = OnceLock::new();
+    static SEGMENTS: [OnceLock<(Vec<u8>, Vec<u8>)>; 2] = [OnceLock::new(), OnceLock::new()];
+    SEGMENTS[usize::from(boxed)].get_or_init(|| {
+        let d = RECORDED.get_or_init(|| record(480, 360, 0, (4, 3), true)).clone();
+        split_segment(&if boxed { with_pasp(d, 4, 3) } else { d }, 0)
+    })
+}
+
+fn anamorphic_file() -> &'static [u8] {
+    static FILE: OnceLock<Vec<u8>> = OnceLock::new();
+    FILE.get_or_init(|| with_pasp(record(480, 360, 0, (4, 3), false), 4, 3))
+}
+
+/// El MP4 `d` con un `pasp` en su pista de video (el escritor del sistema no lo pone).
+fn with_pasp(mut d: Vec<u8>, h: u32, v: u32) -> Vec<u8> {
+    // Cajas desde `moov` hasta la descripcion de la muestra, y lo que ocupa lo propio de cada una.
+    let path = [(b"moov", 8), (b"trak", 8), (b"mdia", 8), (b"minf", 8), (b"stbl", 8), (b"stsd", 16), (b"avc1", 86)];
+    let size = |d: &[u8], at: usize| u32::from_be_bytes(d[at..at + 4].try_into().unwrap()) as usize;
+    let (mut at, mut end, mut around) = (0, d.len(), Vec::new());
+    for (kind, inside) in path {
+        while &d[at + 4..at + 8] != kind {
+            at += size(&d, at);
+            assert!(at < end, "sin {kind:?}");
+        }
+        around.push(at);
+        end = at + size(&d, at);
+        at += inside;
+    }
+    // En un MP4 entero las muestras se cuentan desde el principio: tienen que ir delante (en uno
+    // por fragmentos, desde su `moof`).
+    let has = |kind: &[u8]| d.windows(4).position(|w| w == kind);
+    assert!(has(b"moof").is_some() || has(b"mdat").is_some_and(|m| m < around[0]), "habria que mover las muestras");
+    let pasp = [&16u32.to_be_bytes()[..], b"pasp", &h.to_be_bytes(), &v.to_be_bytes()].concat();
+    for &a in &around {
+        let grown = (size(&d, a) + pasp.len()) as u32;
+        d[a..a + 4].copy_from_slice(&grown.to_be_bytes());
+    }
+    d.splice(end..end, pasp);
+    d
+}
+
+/// La inicializacion y los fragmentos de `d`, como los quiere Media Source Extensions.
+fn split_segment(d: &[u8], first: u32) -> (Vec<u8>, Vec<u8>) {
+    let (mut init, mut media, mut moof) = (Vec::new(), Vec::new(), None);
+    let mut shifts = std::collections::HashSet::new();
+    let (mut time, mut scale) = (0u64, 0);
+    for (kind, b) in boxes(d) {
+        match kind {
+            b"moof" => moof = Some(b),
+            b"mdat" => {
+                let parts = boxes(&moof.take().expect("moof antes de mdat")[8..]);
+                let find = |from: &[(&[u8], &[u8])], k: &[u8]| from.iter().find(|p| p.0 == k).expect("caja").1.to_vec();
+                let (mfhd, traf) = (find(&parts, b"mfhd"), find(&parts, b"traf"));
+                let inner = boxes(&traf[8..]);
+                let (tfhd, mut trun) = (find(&inner, b"tfhd"), find(&inner, b"trun"));
+                // `base-data-offset` fuera: posiciones desde el `moof` (`default-base-is-moof`).
+                let flags = word(&tfhd, 8) & 0xFF_FFFF;
+                assert_eq!(flags & 1, 1);
+                let tfhd = boxed(b"tfhd", &[&(0x02_0000 | (flags & !1)).to_be_bytes()[..], &tfhd[12..16], &tfhd[24..]].concat());
+                // `trun`: duracion, tamano, marcas y composicion de cada muestra.
+                assert_eq!(word(&trun, 8) & 0xFF_FFFF, 0x0f01);
+                let start = *scale_of(&mut scale, &init);
+                if time == 0 {
+                    time = u64::from(first) * u64::from(start / FPS);
+                }
+                let tfdt = boxed(b"tfdt", &[&0x0100_0000u32.to_be_bytes()[..], &time.to_be_bytes()].concat());
+                for i in 0..word(&trun, 12) as usize {
+                    time += u64::from(word(&trun, 20 + i * 16));
+                    shifts.insert(word(&trun, 32 + i * 16));
+                }
+                let len = 8 + mfhd.len() + 8 + tfhd.len() + tfdt.len() + trun.len();
+                trun[16..20].copy_from_slice(&(len as u32 + 8).to_be_bytes());
+                media.extend(boxed(b"moof", &[mfhd, boxed(b"traf", &[tfhd, tfdt, trun].concat())].concat()));
+                media.extend_from_slice(b);
+            }
+            b"mfra" => {}
+            _ => init.extend_from_slice(b),
+        }
+    }
+    // Sin fotogramas B la prueba no cubriria lo que dice.
+    assert!(shifts.len() > 1, "el codificador no reordena: {shifts:?}");
+    (init, media)
+}
+
+/// Escala de tiempo de la pista, del `mdhd` de `init` (version 0).
+fn scale_of<'a>(scale: &'a mut u32, init: &[u8]) -> &'a u32 {
+    let at = init.windows(4).position(|w| w == b"mdhd").expect("mdhd");
+    *scale = word(init, at + 16);
+    scale
+}
+
+/// Los dos segmentos a 360p del principio o los dos a 720p que les siguen (en sus sitios 2 y 3).
+fn segments(large: bool) -> &'static [(Vec<u8>, Vec<u8>)] {
+    static SMALL: OnceLock<Vec<(Vec<u8>, Vec<u8>)>> = OnceLock::new();
+    static LARGE: OnceLock<Vec<(Vec<u8>, Vec<u8>)>> = OnceLock::new();
+    if large {
+        LARGE.get_or_init(|| {
+            let one = segment(1280, 720, 2 * FPS * 2);
+            vec![one.clone(), one, segment(1280, 720, 2 * FPS * 2), segment(1280, 720, 3 * FPS * 2)]
+        })
+    } else {
+        SMALL.get_or_init(|| (0..2).map(|k| segment(640, 360, k * FPS * 2)).collect())
+    }
+}
+
+/// Los conjuntos de parametros del `avcC` de `init`, como NAL con longitud de 4 bytes.
+fn parameter_sets(init: &[u8]) -> Vec<u8> {
+    let mut p = init.windows(4).position(|w| w == b"avcC").unwrap() + 4 + 5;
+    let mut out = Vec::new();
+    for mask in [31u8, 255] {
+        let count = init[p] & mask;
+        p += 1;
+        for _ in 0..count {
+            let len = usize::from(u16::from_be_bytes(init[p..p + 2].try_into().unwrap()));
+            out.extend((len as u32).to_be_bytes());
+            out.extend_from_slice(&init[p + 2..p + 2 + len]);
+            p += 2 + len;
+        }
+    }
+    out
+}
+
+/// Mete `sets` en cada muestra con un corte IDR, tras el delimitador, como deja un repaquetado de
+/// MPEG-TS un flujo que cambia de SPS por dentro.
+fn in_band(media: &[u8], sets: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for pair in boxes(media).as_chunks::<2>().0 {
+        let (mut moof, mdat) = (pair[0].1.to_vec(), &pair[1].1[8..]);
+        let trun = moof.windows(4).position(|w| w == b"trun").unwrap() - 4;
+        let (mut data, mut at) = (Vec::new(), 0);
+        for i in 0..word(&moof, trun + 12) as usize {
+            let entry = trun + 24 + i * 16;
+            let size = word(&moof, entry) as usize;
+            let mut sample = mdat[at..at + size].to_vec();
+            at += size;
+            let (mut p, mut idr) = (0, false);
+            while p + 5 <= sample.len() {
+                idr |= sample[p + 4] & 31 == 5;
+                p += 4 + word(&sample, p) as usize;
+            }
+            if idr {
+                let after = if sample[4] & 31 == 9 { 4 + word(&sample, 0) as usize } else { 0 };
+                sample.splice(after..after, sets.iter().copied());
+                moof[entry..entry + 4].copy_from_slice(&(sample.len() as u32).to_be_bytes());
+            }
+            data.extend(sample);
+        }
+        out.extend(moof);
+        out.extend(boxed(b"mdat", &data));
+    }
+    out
+}
+
+/// Cambia de calidad en `path` y comprueba los tamanos y la imagen. `gpu`: con H.264 en el
+/// proceso de GPU (se omite, y lo dice, si no lo hay).
+fn quality_switch(path: &str, gpu: bool) {
+    let mut r = open(path);
+    r.until("LISTO");
+    if gpu {
+        let end = Instant::now() + Duration::from_secs(120);
+        while !r.p.gpu_incognito.running() && !(r.p.gpu_incognito.decided() && Instant::now() > end) && Instant::now() < end {
+            r.pump(Duration::from_millis(20));
+        }
+        if !r.p.gpu_incognito.running() {
+            eprintln!("omitida: sin proceso de GPU ({:?})", r.p.gpu_incognito.status());
+            return;
+        }
+        r.p.media.set_gpu_compositing(true, true);
+    }
+    r.click(500, 380);
+    let said = r.until("TAMANOS");
+    let sizes = said.iter().find_map(|l| l.strip_prefix("TAMANOS ")).unwrap();
+    assert_eq!(sizes, "640x360,1280x720 1280x720 1 8.03", "{said:?}");
+    if gpu && r.p.media.gpu_frame(r.page, 1).is_none() {
+        eprintln!("omitida: el proceso de GPU no decodifica este H.264");
+        return;
+    }
+    let said = r.until("FOTOS");
+    let got = said.iter().find_map(|l| l.strip_prefix("FOTOS ")).unwrap();
+    // El fotograma `k` se presenta en `(k + 1) / 30` (el primero sale tras uno de reordenacion).
+    let want: Vec<String> = [1.95, 3.51, 4.11, 5.51, 7.91].iter().map(|at: &f64| format!("{}:0", (at * f64::from(FPS)) as u32 - 1)).collect();
+    // Volver a lo de 360p devuelve su tamano, y otra vez al seguir (como en Chrome).
+    assert_eq!(got, format!("{} / 640x360,1280x720,640x360,1280x720", want.join(" ")), "{said:?}");
+    assert!(r.p.violations.is_empty(), "{:?}", r.p.violations);
+}
+
+#[test]
+fn a_new_quality_brings_its_size_and_a_clean_picture() {
+    quality_switch("/cambio", false);
+}
+
+#[test]
+fn a_quality_change_inside_the_stream_brings_its_size_and_a_clean_picture() {
+    quality_switch("/cambio-banda", false);
+}
+
+#[test]
+fn a_new_quality_on_the_gpu() {
+    quality_switch("/cambio", true);
+}
+
+#[test]
+fn a_quality_change_inside_the_stream_on_the_gpu() {
+    quality_switch("/cambio-banda", true);
+}
+
+/// Un video anamorfico se ve con la forma que dice su contenedor y dice su tamano tal como se
+/// ve, de un archivo y con Media Source Extensions, decodificado aqui o en la GPU. Lo que solo
+/// dice el flujo no cuenta. Como en Chrome.
+fn anamorphic(path: &str, gpu: bool) {
+    let mut r = open(path);
+    r.until("LISTO");
+    if gpu {
+        let end = Instant::now() + Duration::from_secs(120);
+        while !r.p.gpu_incognito.running() && Instant::now() < end {
+            r.pump(Duration::from_millis(20));
+        }
+        if !r.p.gpu_incognito.running() {
+            eprintln!("omitida: sin proceso de GPU ({:?})", r.p.gpu_incognito.status());
+            return;
+        }
+        r.p.media.set_gpu_compositing(true, true);
+    }
+    r.click(100, 100);
+    let said = r.until("FIN");
+    let line = |prefix: &str| said.iter().find_map(|l| l.strip_prefix(prefix)).unwrap_or("").to_string();
+    let wide = if path.starts_with("/vui") { 480 } else { 640 };
+    let size = format!("{wide}x360 {wide}x360");
+    let drawn = format!("{wide}x360 255/{}", if wide == 640 { 255 } else { 0 });
+    let got = (line("META "), line("CUADRO "), line("COPIA "), line("FIN "));
+    // En el segundo 1 se ve el fotograma 29, tambien en Chrome.
+    assert_eq!(got, (size.clone(), "480x360".to_string(), drawn, format!("{size} 29:0")), "{said:?}");
+    if gpu {
+        // En la GPU la imagen la pone el navegador debajo de la pagina, que solo deja su hueco: lo
+        // dibujado en el lienzo ya salio de alli.
+        if r.p.media.gpu_frame(r.page, 1).is_none() {
+            eprintln!("omitida: el proceso de GPU no decodifica este H.264");
+        }
+    } else {
+        // Lo mismo en pantalla, con las barras de la escena donde toca (lejos de sus bordes).
+        let points = [(30, 100), (93, 100), (273, 100), (129, 150), (126, 200), (270, 250)];
+        let want = |x: usize, y: usize| shown(scene(x as u32 * 640 / wide, y as u32, 29));
+        let seen = |r: &Run| points.iter().all(|&(x, y)| near(r.light(x, y), want(x, y)));
+        r.wait_for(seen);
+        assert!(seen(&r), "{:?}", points.map(|(x, y)| (r.light(x, y), want(x, y))));
+    }
+    assert!(r.p.violations.is_empty(), "{:?}", r.p.violations);
+}
+
+#[test]
+fn an_anamorphic_file_has_the_shape_it_is_seen_with() {
+    anamorphic("/ancho", false);
+}
+
+#[test]
+fn an_anamorphic_file_on_the_gpu() {
+    anamorphic("/ancho", true);
+}
+
+#[test]
+fn an_anamorphic_stream_has_the_shape_it_is_seen_with() {
+    anamorphic("/ancho-mse", false);
+}
+
+#[test]
+fn an_anamorphic_stream_on_the_gpu() {
+    anamorphic("/ancho-mse", true);
+}
+
+#[test]
+fn an_aspect_only_in_the_bitstream_does_not_count() {
+    anamorphic("/vui-mse", false);
+}
+
+#[test]
+fn an_aspect_only_in_the_bitstream_does_not_count_on_the_gpu() {
+    anamorphic("/vui-mse", true);
 }

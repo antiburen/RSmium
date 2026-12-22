@@ -186,6 +186,8 @@ pub struct Pending {
     pub next: u32,
     /// Elementos en reproduccion: no se recogen aunque ningun script los recuerde.
     pub playing: HashMap<NodeId, Rooted>,
+    /// Eventos de elementos en cola, aun sin entregar a los scripts.
+    pub undelivered: u32,
     /// Entradas de subtitulos metidas en alguna pista (para su orden).
     pub cue_serial: u64,
     /// Posicion de cada elemento en el ultimo repaso de sus pistas de texto.

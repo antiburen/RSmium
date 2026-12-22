@@ -173,6 +173,8 @@ pub struct MseTrackInfo {
     pub a: u32,
     pub b: u32,
     pub config: Vec<u8>,
+    /// Proporcion de los pixeles (video) segun el contenedor: ancho, alto.
+    pub par: (u32, u32),
 }
 
 /// Muestra codificada de un `MediaSource`, en unidades de 100 ns.

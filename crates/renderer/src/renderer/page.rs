@@ -660,6 +660,8 @@ impl e::Host for Bridge<'_> {
                         a: t.a.min(1 << 20),
                         b: t.b.min(1 << 20),
                         config: p::Bytes(t.config),
+                        par_h: t.par.0,
+                        par_v: t.par.1,
                     })
                     .collect();
                 self.0.media_mse(player, p::MseOp::Tracks { tracks });
@@ -883,6 +885,7 @@ fn media_update(ev: p::MediaEvent) -> Option<rsm_engine::MediaUpdate> {
             U::State(S::Metadata { duration, width, height, has_audio, has_video, seekable })
         }
         E::Ready { state } => U::State(S::Ready(state)),
+        E::Resize { width, height } => U::State(S::Resize { width, height }),
         E::Buffered { ranges, done } => U::State(S::Buffered { ranges, done }),
         E::Seeked { seq, ticks } => U::State(S::Seeked { seq, ticks }),
         E::Ended {} => U::State(S::Ended),
@@ -977,6 +980,8 @@ impl PageEngine for Engine {
     fn media_event(&mut self, host: &mut dyn EngineHost, player: p::PlayerId, event: p::MediaEvent) {
         if let Some(u) = media_update(event) {
             self.page.media_event(&mut Bridge(host), player, u);
+            // Pudo ejecutar scripts: que salga lo que pidieron y se miren sus temporizadores.
+            self.after(host);
         }
     }
     fn set_media_formats(&mut self, formats: &[String]) {

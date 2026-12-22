@@ -94,7 +94,9 @@ impl Doc {
                         return None;
                     }
                     m.frame_wait = None;
-                    Some((*n, w::VideoFrame { width: m.el.width, height: m.el.height, media_time: m.time(), presented: seq }))
+                    // Los pixeles del fotograma, no el tamano natural (como en Chrome).
+                    let (width, height) = m.control.as_ref().and_then(Control::frame_size).unwrap_or((m.el.width, m.el.height));
+                    Some((*n, w::VideoFrame { width, height, media_time: m.time(), presented: seq }))
                 })
                 .collect()
         };
