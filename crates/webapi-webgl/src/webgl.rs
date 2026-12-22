@@ -196,11 +196,18 @@ impl GlCtx {
     }
     /// Entrega lo pendiente. Falso si el contexto se perdio.
     fn send(&mut self) -> bool {
+        self.hand_over(false)
+    }
+    /// Como [`Self::send`] sin esperar a saber como fue (`flush`, `fenceSync`).
+    fn post(&mut self) -> bool {
+        self.hand_over(true)
+    }
+    fn hand_over(&mut self, no_wait: bool) -> bool {
         if self.pending.is_empty() || self.lost {
             return !self.lost;
         }
         let data = std::mem::take(&mut self.pending);
-        let ok = self.backend.as_mut().is_some_and(|b| b.submit(&data));
+        let ok = self.backend.as_mut().is_some_and(|b| if no_wait { b.post(&data) } else { b.submit(&data) });
         if !ok {
             self.lost = true;
         }

@@ -129,7 +129,13 @@ fn child_main(test: Option<String>) -> ! {
     // con la GPU ocupada por otros procesos eso podia tardar minutos).
     let device = match test {
         Some("sin-gpu") => Err("sin GPU (prueba)".to_string()),
-        _ => Device::create(Driver::Hardware, true).map_err(|e| e.to_string()),
+        _ => {
+            // El controlador de NVIDIA pide, dos veces por dispositivo, su gancho de captura, que
+            // no es de Microsoft: el sistema lo rechaza pero puede tardar minutos en hacerlo
+            // (docs/GPU.md). Se contesta antes que no esta. Si no se puede, sigue como antes.
+            let _ = rsm_sys::gpu::refuse_library_load("nvwgf2umx.dll", "nvspcap64.dll");
+            Device::create(Driver::Hardware, true).map_err(|e| e.to_string())
+        }
     };
     let device = match device {
         Ok(d) => d,
