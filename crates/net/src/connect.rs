@@ -206,10 +206,11 @@ pub(crate) fn connect(addrs: Vec<SocketAddr>, timeout: Duration, cancel: &Atomic
     }
 }
 
-/// Transporte: TCP sin cifrar o TLS de Schannel.
+/// Transporte: TCP sin cifrar, TLS de Schannel o TLS 1.3 propio (`crate::tls`).
 pub(crate) enum Stream {
     Plain(TcpStream),
     Tls(Box<rsm_sys::tls::TlsStream<TcpStream>>),
+    Own(Box<crate::tls::OwnStream>),
 }
 
 impl Stream {
@@ -217,6 +218,16 @@ impl Stream {
         match self {
             Stream::Plain(s) => s,
             Stream::Tls(t) => t.get_ref(),
+            Stream::Own(t) => t.stream.get_ref(),
+        }
+    }
+
+    /// Datos de seguridad de la conexion (`None` sin TLS).
+    pub(crate) fn tls_info(&self) -> Option<&rsm_sys::tls::ConnectionInfo> {
+        match self {
+            Stream::Plain(_) => None,
+            Stream::Tls(t) => Some(t.info()),
+            Stream::Own(t) => Some(&t.info),
         }
     }
 
@@ -236,8 +247,14 @@ impl Stream {
     }
 
     pub(crate) fn shutdown(&mut self) {
-        if let Stream::Tls(t) = self {
-            let _ = t.shutdown();
+        match self {
+            Stream::Tls(t) => {
+                let _ = t.shutdown();
+            }
+            Stream::Own(t) => {
+                let _ = t.stream.shutdown();
+            }
+            Stream::Plain(_) => {}
         }
         let _ = self.tcp().shutdown(std::net::Shutdown::Both);
     }
@@ -248,6 +265,7 @@ impl Read for Stream {
         match self {
             Stream::Plain(s) => s.read(buf),
             Stream::Tls(t) => t.read(buf),
+            Stream::Own(t) => t.stream.read(buf),
         }
     }
 }
@@ -257,12 +275,14 @@ impl Write for Stream {
         match self {
             Stream::Plain(s) => s.write(buf),
             Stream::Tls(t) => t.write(buf),
+            Stream::Own(t) => t.stream.write(buf),
         }
     }
     fn flush(&mut self) -> std::io::Result<()> {
         match self {
             Stream::Plain(s) => s.flush(),
             Stream::Tls(t) => t.flush(),
+            Stream::Own(t) => t.stream.flush(),
         }
     }
 }

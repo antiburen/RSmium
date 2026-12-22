@@ -1,0 +1,144 @@
+# Interfaz publica de rsm-tls (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+Alert:: const BAD_CERTIFICATE: Alert = Alert(42)
+Alert:: const BAD_RECORD_MAC: Alert = Alert(20)
+Alert:: const CERTIFICATE_EXPIRED: Alert = Alert(45)
+Alert:: const CERTIFICATE_REVOKED: Alert = Alert(44)
+Alert:: const CERTIFICATE_UNKNOWN: Alert = Alert(46)
+Alert:: const CLOSE_NOTIFY: Alert = Alert(0)
+Alert:: const DECODE_ERROR: Alert = Alert(50)
+Alert:: const DECRYPT_ERROR: Alert = Alert(51)
+Alert:: const HANDSHAKE_FAILURE: Alert = Alert(40)
+Alert:: const ILLEGAL_PARAMETER: Alert = Alert(47)
+Alert:: const INSUFFICIENT_SECURITY: Alert = Alert(71)
+Alert:: const INTERNAL_ERROR: Alert = Alert(80)
+Alert:: const MISSING_EXTENSION: Alert = Alert(109)
+Alert:: const NO_APPLICATION_PROTOCOL: Alert = Alert(120)
+Alert:: const PROTOCOL_VERSION: Alert = Alert(70)
+Alert:: const RECORD_OVERFLOW: Alert = Alert(22)
+Alert:: const UNEXPECTED_MESSAGE: Alert = Alert(10)
+Alert:: const UNKNOWN_CA: Alert = Alert(48)
+Alert:: const UNRECOGNIZED_NAME: Alert = Alert(112)
+Alert:: const UNSUPPORTED_CERTIFICATE: Alert = Alert(43)
+Alert:: const UNSUPPORTED_EXTENSION: Alert = Alert(110)
+Alert:: const USER_CANCELED: Alert = Alert(90)
+Alert:: fn name(self) -> &'static str
+Ca:: fn issue(&self, leaf: &EcPrivate, dns: &[&str], from: i64, to: i64) -> Vec<u8>
+Ca:: fn new() -> Ca
+Ca:: fn public(&self) -> PublicKey
+CertError:: fn alert(self) -> Alert
+CipherSuite:: const AES_128_GCM_SHA256: CipherSuite = CipherSuite(0x1301)
+CipherSuite:: const AES_256_GCM_SHA384: CipherSuite = CipherSuite(0x1302)
+CipherSuite:: const CHACHA20_POLY1305_SHA256: CipherSuite = CipherSuite(0x1303)
+CipherSuite:: fn name(self) -> &'static str
+CipherSuite:: fn params(self) -> Option<(AeadAlg, HashKind)>
+Client:: fn at_record_boundary(&self) -> bool
+Client:: fn close(&mut self)
+Client:: fn has_output(&self) -> bool
+Client:: fn info(&self) -> Option<ConnectionInfo>
+Client:: fn is_failed(&self) -> bool
+Client:: fn is_handshaking(&self) -> bool
+Client:: fn new(config: Arc<ClientConfig>, server_name: &str) -> Result<Client, Error>
+Client:: fn peer_closed(&self) -> bool
+Client:: fn read(&mut self, buf: &mut [u8]) -> usize
+Client:: fn receive(&mut self, data: &[u8]) -> Result<(), Error>
+Client:: fn take_output(&mut self) -> Vec<u8>
+Client:: fn wants_read(&self) -> bool
+Client:: fn write(&mut self, data: &[u8]) -> Result<(), Error>
+ClientConfig:: fn new(verifier: Arc<dyn CertVerifier>) -> ClientConfig
+Error:: fn alert_to_send(&self) -> Option<Alert>
+NamedGroup:: const SECP256R1: NamedGroup = NamedGroup(0x0017)
+NamedGroup:: const SECP384R1: NamedGroup = NamedGroup(0x0018)
+NamedGroup:: const X25519: NamedGroup = NamedGroup(0x001d)
+NamedGroup:: fn name(self) -> &'static str
+TlsStream:: fn closed_without_notify(&self) -> bool
+TlsStream:: fn connect(io: S, config: Arc<ClientConfig>, server_name: &str) -> Result<TlsStream<S>, Error>
+TlsStream:: fn get_mut(&mut self) -> &mut S
+TlsStream:: fn get_ref(&self) -> &S
+TlsStream:: fn info(&self) -> Option<&ConnectionInfo>
+TlsStream:: fn shutdown(&mut self) -> io::Result<()>
+client: ClientConfig.alpn: Vec<Vec<u8>>, pub verifier: Arc<dyn CertVerifier>, pub cipher_suites: Vec<CipherSuite>, pub groups: Vec<NamedGroup>, pub compat_mode: bool, pub now: Option<i64>,
+client: ConnectionInfo.alpn: Option<Vec<u8>>, pub peer_chain: Vec<Vec<u8>>, pub verified: VerifiedChain,
+client: ConnectionInfo.cipher_suite: CipherSuite
+client: ConnectionInfo.group: NamedGroup
+client: ConnectionInfo.signature_scheme: u16
+client: const KEY_UPDATE_AFTER: u64
+client: const MAX_CHAIN: usize
+client: const MAX_COOKIE: usize
+client: const MAX_EMPTY_RECORDS: u32
+client: const MAX_HANDSHAKE: usize
+client: const MAX_MESSAGE: usize
+client: const MAX_NOISE: u32
+client: struct Client
+client: struct ClientConfig
+client: struct ConnectionInfo
+error: CertError::Expired
+error: CertError::Invalid(&'static str)
+error: CertError::NameMismatch
+error: CertError::NotYetValid
+error: CertError::Revoked
+error: CertError::System(u32)
+error: CertError::UntrustedRoot
+error: Error::Certificate(CertError)
+error: Error::Crypto
+error: Error::Downgrade
+error: Error::Io(std::io::Error)
+error: Error::PeerAlert(Alert)
+error: Error::Protocol { alert: Alert, why: &'static str }
+error: Error::Tls12Only
+error: Error::UnexpectedEof
+error: Error::VersionRefused
+error: enum CertError
+error: enum Error
+error: struct Alert(pub u8)
+hello: const SIGNATURE_SCHEMES: &[u16]
+hello: struct NamedGroup(pub u16)
+impl Alert
+impl Ca
+impl CertError
+impl CertVerifier for CaVerifier
+impl CipherSuite
+impl Client
+impl ClientConfig
+impl Default for Ca
+impl Error
+impl From<Error> for std::io::Error
+impl NamedGroup
+impl fmt::Display for Error
+impl std::error::Error for Error
+impl<S: Read + Write> Read for TlsStream<S>
+impl<S: Read + Write> TlsStream<S>
+impl<S: Read + Write> Write for TlsStream<S>
+mod server
+record: const MAX_CIPHERTEXT: usize
+record: const MAX_PLAINTEXT: usize
+schedule: struct CipherSuite(pub u16)
+server: Faults.alpn_override: Option<Vec<u8>>, pub tls12: Option<bool>, pub byte_by_byte: bool, pub tickets: u32, pub key_updates: u32, pub oversize_record: bool, pub late_ccs: bool, pub close_after_hello: bool, pub alert_instead_of_hello: Option<u8>, pub hello_suite: Option<u16>, pub tls12_after_retry: bool, pub alert_after_retry: Option<u8>, pub alert_after_certificate: Option<u8>, pub bad_session_id: bool, pub double_ccs: bool, pub trailing_after_hello: bool, pub trailing_after_finished: bool, pub ee_extra: Option<(u16, Vec<u8>)>, pub empty_handshake_record: bool, pub empty_records: u32, pub cv_scheme: Option<u16>, pub certificate_len: Option<usize>, pub certificate_verify_len: Option<usize>, pub close_after_reply: Option<bool>, pub split_ticket_then_close: bool,
+server: Faults.bad_finished: bool
+server: Faults.bad_signature: bool
+server: Faults.request_cert: bool
+server: Faults.retry_group: Option<u16>
+server: Faults.second_retry: bool
+server: Faults.unoffered_extension: bool
+server: Setup.chain: Vec<Vec<u8>>, pub key: EcPrivate, pub suite: CipherSuite, pub alpn: Vec<Vec<u8>>, pub faults: Faults, pub http_reply: Option<Vec<u8>>,
+server: const SAFETY_TIMEOUT: Duration
+server: fn connect(addr: SocketAddr) -> TcpStream
+server: fn serve(s: TcpStream, setup: &Setup) -> Outcome
+server: fn spawn(setup: Setup) -> (SocketAddr, JoinHandle<Outcome>)
+server: struct Ca
+server: struct CaVerifier(pub PublicKey)
+server: struct Faults
+server: struct Setup
+server: type Outcome = Result<Vec<u8>, String>
+stream: struct TlsStream<S>
+use client::{Client, ClientConfig, ConnectionInfo, KEY_UPDATE_AFTER, MAX_CHAIN, MAX_COOKIE, MAX_EMPTY_RECORDS, MAX_HANDSHAKE, MAX_MESSAGE, MAX_NOISE}
+use error::{Alert, CertError, Error}
+use hello::{NamedGroup, SIGNATURE_SCHEMES}
+use record::{MAX_CIPHERTEXT, MAX_PLAINTEXT}
+use schedule::CipherSuite
+use stream::TlsStream
+use verify::{CertVerifier, VerifiedChain, check_leaf}
+verify: CertVerifier: fn verify(&self, server_name: &str, chain: &[Vec<u8>], now: i64) -> Result<VerifiedChain, CertError>
+verify: VerifiedChain.chain: Vec<Vec<u8>>, pub revocation_checked: bool,
+verify: fn check_leaf(server_name: &str, leaf: &[u8], now: i64) -> Result<(), CertError>
+verify: struct VerifiedChain
+verify: trait CertVerifier: Send + Sync

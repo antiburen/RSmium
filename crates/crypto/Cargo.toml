@@ -1,6 +1,6 @@
 [package]
 name = "rsm-crypto"
-description = "WebCrypto: algoritmos, formatos de claves (DER, JWK) y operaciones sobre las primitivas de CNG"
+description = "WebCrypto y base criptografica de TLS: primitivas, formatos de claves (DER, JWK) y certificados X.509"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
@@ -8,6 +8,7 @@ license.workspace = true
 
 [dependencies]
 rsm-sys.workspace = true
+rsm-url.workspace = true
 
 [lints]
 workspace = true

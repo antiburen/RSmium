@@ -5,9 +5,10 @@
 //! (version fija en `pruebas/suites.txt`). Sin la variable no hace nada. Cada caso `valid` debe
 //! funcionar y dar lo esperado, cada `invalid` debe fallar o dar otra cosa; `acceptable` vale de las
 //! dos formas. Imprime `SUITE crypto-vectores <familia> <casos conformes>` para `cargo x suites`.
+//! Las familias `tls-*` pasan por `rsm_crypto::prim`, la interfaz de TLS.
 #![forbid(unsafe_code)]
 
-use rsm_crypto::{Format, Hash, Jwk, KeyData, Normalized, Op, Usage, Usages, Value};
+use rsm_crypto::{Format, Hash, Jwk, KeyData, Normalized, Op, Usage, Usages, Value, prim};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -464,6 +465,8 @@ fn wycheproof() {
         Some(ok == Some(true))
     });
 
+    prim_families(&dir, &mut out);
+
     let mut total_fail = 0;
     for (family, t) in &out {
         println!("SUITE crypto-vectores {family} {}", t.pass);
@@ -474,4 +477,119 @@ fn wycheproof() {
         total_fail += t.fail.len();
     }
     eprintln!("TOTAL {} conformes, {total_fail} no", out.values().map(|t| t.pass).sum::<u64>());
+}
+
+fn prim_kind(s: &str) -> Option<prim::HashKind> {
+    match s {
+        "SHA-256" => Some(prim::HashKind::Sha256),
+        "SHA-384" => Some(prim::HashKind::Sha384),
+        "SHA-512" => Some(prim::HashKind::Sha512),
+        _ => None,
+    }
+}
+
+/// Familias por `rsm_crypto::prim` (lo que usa TLS): solo los parametros de TLS 1.3 (nonce de 96 bits,
+/// etiqueta de 128, sal de PSS del tamano del resumen); los demas grupos no aplican.
+fn prim_families<'a>(dir: &Path, out: &mut BTreeMap<&'a str, Tally>) {
+    let aead = |alg: prim::AeadAlg| {
+        move |g: &J, t: &J| -> Option<bool> {
+            if g.n("ivSize") != 96 || g.n("tagSize") != 128 || g.n("keySize") as usize != alg.key_len() * 8 {
+                return None;
+            }
+            let ok = (|| {
+                let k = prim::Aead::new(alg, &t.hex("key")).ok()?;
+                let nonce: [u8; 12] = t.hex("iv").try_into().ok()?;
+                let tag: [u8; 16] = t.hex("tag").try_into().ok()?;
+                let mut d = t.hex("ct");
+                Some(k.open(&nonce, &t.hex("aad"), &mut d, &tag).ok()? && d == t.hex("msg"))
+            })();
+            Some(ok == Some(true))
+        }
+    };
+    run_family(dir, &["chacha20_poly1305_test.json"], out.entry("tls-chacha20-poly1305").or_default(), &mut aead(prim::AeadAlg::ChaCha20Poly1305));
+    run_family(dir, &["aes_gcm_test.json"], out.entry("tls-aes-gcm").or_default(), &mut aead(prim::AeadAlg::Aes128Gcm));
+    run_family(dir, &["aes_gcm_test.json"], out.entry("tls-aes-gcm").or_default(), &mut aead(prim::AeadAlg::Aes256Gcm));
+
+    // ECDSA con firma DER, como en TLS y X.509.
+    run_family(
+        dir,
+        &[
+            "ecdsa_secp256r1_sha256_test.json",
+            "ecdsa_secp256r1_sha512_test.json",
+            "ecdsa_secp384r1_sha256_test.json",
+            "ecdsa_secp384r1_sha384_test.json",
+            "ecdsa_secp384r1_sha512_test.json",
+        ],
+        out.entry("tls-ecdsa").or_default(),
+        &mut |g, t| {
+            let key = prim::PublicKey::from_spki(&g.hex("publicKeyDer"));
+            let h = prim_kind(g.s("sha"))?;
+            Some(key.is_some_and(|k| prim::verify(&k, prim::SigAlg::Ecdsa(h), &t.hex("msg"), &t.hex("sig"))))
+        },
+    );
+
+    let mut rsa = |files: &[&str], family: &'a str, pss: bool| {
+        run_family(dir, files, out.entry(family).or_default(), &mut |g, t| {
+            let h = prim_kind(g.s("sha"))?;
+            if pss && (g.s("mgfSha") != g.s("sha") || g.n("sLen") as usize != h.output_len()) {
+                return None;
+            }
+            let key = prim::PublicKey::from_spki(&g.hex("publicKeyDer"));
+            let alg = if pss { prim::SigAlg::RsaPss(h) } else { prim::SigAlg::RsaPkcs1(h) };
+            Some(key.is_some_and(|k| prim::verify(&k, alg, &t.hex("msg"), &t.hex("sig"))))
+        });
+    };
+    rsa(
+        &[
+            "rsa_signature_2048_sha256_test.json",
+            "rsa_signature_2048_sha384_test.json",
+            "rsa_signature_2048_sha512_test.json",
+            "rsa_signature_3072_sha256_test.json",
+            "rsa_signature_3072_sha384_test.json",
+            "rsa_signature_3072_sha512_test.json",
+            "rsa_signature_4096_sha256_test.json",
+            "rsa_signature_4096_sha384_test.json",
+            "rsa_signature_4096_sha512_test.json",
+        ],
+        "tls-rsa-pkcs1",
+        false,
+    );
+    rsa(
+        &[
+            "rsa_pss_2048_sha256_mgf1_32_test.json",
+            "rsa_pss_2048_sha384_mgf1_48_test.json",
+            "rsa_pss_3072_sha256_mgf1_32_test.json",
+            "rsa_pss_4096_sha256_mgf1_32_test.json",
+            "rsa_pss_4096_sha384_mgf1_48_test.json",
+            "rsa_pss_4096_sha512_mgf1_64_test.json",
+        ],
+        "tls-rsa-pss",
+        true,
+    );
+
+    for (file, h) in [("hkdf_sha256_test.json", "SHA-256"), ("hkdf_sha384_test.json", "SHA-384"), ("hkdf_sha512_test.json", "SHA-512")] {
+        run_family(dir, &[file], out.entry("tls-hkdf").or_default(), &mut |_, t| {
+            let k = prim_kind(h)?;
+            let prk = prim::hkdf_extract(k, &t.hex("salt"), &t.hex("ikm"));
+            Some(prim::hkdf_expand(k, &prk, &t.hex("info"), t.n("size") as usize).is_some_and(|o| o == t.hex("okm")))
+        });
+    }
+
+    // HMAC con etiquetas completas o truncadas (se compara el prefijo).
+    for (file, h) in [("hmac_sha256_test.json", "SHA-256"), ("hmac_sha384_test.json", "SHA-384"), ("hmac_sha512_test.json", "SHA-512")] {
+        run_family(dir, &[file], out.entry("tls-hmac").or_default(), &mut |g, t| {
+            let k = prim_kind(h)?;
+            let bytes = g.n("tagSize") as usize / 8;
+            let tag = prim::hmac(k, &t.hex("key"), &t.hex("msg"));
+            Some(tag.get(..bytes) == Some(&t.hex("tag")[..]))
+        });
+    }
+
+    // X25519 con el rechazo de TLS: un secreto todo ceros no se acepta.
+    run_family(dir, &["x25519_test.json"], out.entry("tls-x25519").or_default(), &mut |_, t| {
+        let private: [u8; 32] = t.hex("private").try_into().ok()?;
+        let Ok(public) = <[u8; 32]>::try_from(t.hex("public")) else { return Some(false) };
+        let shared = prim::X25519Key::from_secret(private).agree(&public);
+        Some(shared.is_some_and(|s| s.to_vec() == t.hex("shared")))
+    });
 }

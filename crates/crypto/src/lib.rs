@@ -2,10 +2,12 @@
 //! sus usos y su `extractable`, formatos (raw, SPKI, PKCS #8 y JWK) y las operaciones de la
 //! especificacion de W3C con sus errores exactos.
 //!
-//! Las primitivas son las de CNG (`rsm_sys::crypto`); aqui solo hay composicion de modos (CTR y
-//! AES-KW sobre AES, HKDF sobre HMAC, etiquetas cortas de GCM) y Ed25519, que CNG no tiene. Los
-//! formatos llegan de la pagina: se leen sin panicos, sin recursion sin limite y con tamanos acotados.
-//! El material secreto se sobrescribe al soltarse.
+//! WebCrypto usa las primitivas de CNG (`rsm_sys::crypto`) con composicion de modos propia (CTR y
+//! AES-KW sobre AES, HKDF sobre HMAC, etiquetas cortas de GCM), Ed25519 y X25519 propios. `prim` y
+//! `x509` son la base de TLS: primitivas propias o, mientras no lo sean, de CNG detras de una interfaz
+//! que no depende del sistema, y certificados X.509 con las comprobaciones de la hoja de Chrome. Los
+//! formatos llegan de la pagina o del servidor: se leen sin panicos, sin recursion sin limite y con
+//! tamanos acotados. El material secreto se sobrescribe al soltarse.
 #![doc(test(attr(forbid(unsafe_code))))]
 #![forbid(unsafe_code)]
 
@@ -21,8 +23,10 @@ mod key;
 mod okp;
 mod ops;
 mod pkix;
+pub mod prim;
 mod rsa;
 mod store;
+pub mod x509;
 
 pub use alg::{Alg, Member, Normalized, Op, Ty, Value, dictionary};
 pub use hmac::{MAX_HMAC_BITS, MAX_PBKDF2_BYTES, MAX_PBKDF2_WORK};
@@ -135,7 +139,7 @@ impl Drop for Secret {
 }
 
 /// Compara en tiempo constante (respecto al contenido) dos cadenas de la misma longitud.
-pub(crate) fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }

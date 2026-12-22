@@ -116,7 +116,7 @@ page --WebGLRenderingContext (webapi)--> State::apply (webgl) --valid commands--
 | codec | - | inflate, gzip, zlib, brotli, zstd, checksums, base64 |
 | url | - | URL Standard, origins, registrable domain |
 | encoding | - | Encoding Standard: encodings, BOM, prescan and detection |
-| net | sys, codec, url | HTTP/1.1 and HTTP/2, cookies, cache, HSTS |
+| net | sys, codec, url, tls | HTTP/1.1 and HTTP/2, cookies, cache, HSTS; Schannel TLS, or our own TLS 1.3 behind an off switch |
 | dom | - | arena tree |
 | html | dom, encoding | tokenizer and tree construction |
 | css-syntax | - | CSS tokenizer and cursor, serialization utilities, limits against hostile stylesheets |
@@ -131,7 +131,8 @@ page --WebGLRenderingContext (webapi)--> State::apply (webgl) --valid commands--
 | webapi-wasm | wasm, js, webapi-core | WebAssembly JS API (web API area) |
 | image | codec | PNG, JPEG, GIF, WebP, BMP, ICO |
 | idb | codec | IndexedDB: keys, message format and the browser's storage engine |
-| crypto | sys | WebCrypto: algorithms, key formats (DER, JWK) and operations on top of the CNG primitives |
+| crypto | sys, url | WebCrypto: algorithms, key formats (DER, JWK) and operations; TLS crypto base (`prim`: own SHA-2, HMAC/HKDF, ChaCha20-Poly1305, AES and AES-GCM, X25519, CNG behind the same interface for the rest; `x509`) |
+| tls | crypto | own TLS 1.3 client without I/O plus a blocking stream: records, handshake, key schedule, verifier interface (used by net only behind `own_tls13`, off) |
 | cache-wire | idb | Cache Storage: format of the messages between renderer and browser (the receiver validates) |
 | cache | sys, idb, cache-wire | the browser's Cache Storage: caches per partition, queries, batches, quotas and filling |
 | text | codec | TrueType/CFF, shaping, glyph rasterization |

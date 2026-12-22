@@ -69,6 +69,14 @@ crypto-vectores pbkdf2 240
 crypto-vectores rsa-oaep 140
 crypto-vectores rsa-pkcs1 776
 crypto-vectores rsa-pss 440
+crypto-vectores tls-aes-gcm 133
+crypto-vectores tls-chacha20-poly1305 316
+crypto-vectores tls-ecdsa 2556
+crypto-vectores tls-hkdf 252
+crypto-vectores tls-hmac 522
+crypto-vectores tls-rsa-pkcs1 2330
+crypto-vectores tls-rsa-pss 785
+crypto-vectores tls-x25519 518
 crypto-vectores x25519 518
 codec-vp9 vectores 303
 

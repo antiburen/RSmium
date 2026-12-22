@@ -345,20 +345,30 @@ def write_psl(src, crate):
     lines = read_lines(os.path.join(src, "public_suffix_list.dat"))
     version = header_value(lines[:20], "VERSION:").lstrip("/ ")
     commit = header_value(lines[:20], "COMMIT:").lstrip("/ ")
-    rules = set()
+    rules = {}
     max_labels = 0
+    private = None
     for line in lines:
         line = line.strip()
+        if line == "// ===BEGIN ICANN DOMAINS===":
+            private = False
+        elif line == "// ===BEGIN PRIVATE DOMAINS===":
+            private = True
         if not line or line.startswith("//"):
             continue
+        if private is None:
+            raise SystemExit("PSL: regla fuera de las secciones ICANN y PRIVATE")
         rule = line.split()[0].lower()
         prefix = ""
         if rule.startswith("!"):
             prefix, rule = "!", rule[1:]
         labels = [punycode_label(l) for l in rule.split(".")]
         max_labels = max(max_labels, len(labels))
-        rules.add(prefix + ".".join(labels))
-    rules = sorted(rules, key=lambda s: s.encode("ascii"))
+        key = prefix + ".".join(labels)
+        # Una regla repetida en las dos secciones cuenta como ICANN.
+        rules[key] = rules.get(key, True) and private
+    order = sorted(rules, key=lambda s: s.encode("ascii"))
+    rules = [r + (" p" if rules[r] else "") for r in order]
     out = [
         "// This Source Code Form is subject to the terms of the Mozilla Public",
         "// License, v. 2.0. If a copy of the MPL was not distributed with this",
@@ -370,8 +380,9 @@ def write_psl(src, crate):
         "//",
         "// Same rules as the original file (ICANN and PRIVATE sections), converted by",
         "// tools/gen_tables.py: comments removed, IDN labels in punycode, one rule",
-        "// per line sorted by bytes. The original Source Code Form is available at",
-        "// the address above. MAX_LABELS %d" % max_labels,
+        "// per line sorted by bytes, rules of the PRIVATE section followed by \" p\".",
+        "// The original Source Code Form is available at the address above.",
+        "// MAX_LABELS %d" % max_labels,
     ]
     with open(os.path.join(crate, "data", "public_suffix_list.txt"), "w", encoding="ascii", newline="\n") as f:
         f.write("\n".join(out + rules) + "\n")

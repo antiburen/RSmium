@@ -15,7 +15,6 @@ use crate::policy;
 use crate::request::AddressSpace;
 use crate::wsframe::{self as fr, Assembler, Frame, FrameReader, Message, Violation};
 use rsm_sys::crypto::{HashAlg, hash, random_bytes};
-use rsm_sys::tls::TlsStream;
 use rsm_url::{Origin, Site, Url};
 use std::io::{Read, Write};
 use std::sync::Arc;
@@ -388,17 +387,23 @@ fn open(inner: &Arc<Inner>, req: &WsRequest, sh: &Shared) -> Result<Opened, NetE
         let Some(init) = &req.initiator else { return true };
         proxied || req.allow_local_network || connect::socket_space(addr) >= req.initiator_address_space || inner.is_local_allowed(&init.serialize())
     };
-    let addrs = connect::resolve(&chost, cport, cfg.dns_timeout, &sh.cancel)?;
-    let mut tcp = connect::connect(addrs, cfg.connect_timeout, &sh.cancel, &ip_ok)?;
-    let _ = tcp.set_read_timeout(Some(cfg.connect_timeout));
-    let _ = tcp.set_write_timeout(Some(cfg.connect_timeout));
-    if proxied {
-        crate::fetch::proxy_connect(&mut tcp, &url.host_port())?;
-    }
+    let open = || -> Result<std::net::TcpStream, NetError> {
+        let addrs = connect::resolve(&chost, cport, cfg.dns_timeout, &sh.cancel)?;
+        let mut tcp = connect::connect(addrs, cfg.connect_timeout, &sh.cancel, &ip_ok)?;
+        let _ = tcp.set_read_timeout(Some(cfg.connect_timeout));
+        let _ = tcp.set_write_timeout(Some(cfg.connect_timeout));
+        if proxied {
+            crate::fetch::proxy_connect(&mut tcp, &url.host_port())?;
+        }
+        Ok(tcp)
+    };
+    let tcp = open()?;
     check_cancel(sh)?;
     let mut stream = if https {
-        let tls = TlsStream::connect(tcp, &bare, &[b"http/1.1"]).map_err(NetError::from_tls)?;
-        Stream::Tls(Box::new(tls))
+        crate::tls::handshake(tcp, &bare, &[b"http/1.1"], cfg.own_tls13, || {
+            check_cancel(sh)?;
+            open()
+        })?
     } else {
         Stream::Plain(tcp)
     };

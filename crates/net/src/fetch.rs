@@ -15,7 +15,7 @@ use crate::pool::{Acquired, Lease, PoolKey};
 use crate::request::{AddressSpace, Body, CacheMode, CredentialsMode, Destination, Method, Mode, RedirectMode, ReferrerPolicy, Request};
 use crate::response::{Event, HttpVersion, ResponseHead, ResponseType, SecurityInfo};
 use crate::time;
-use rsm_sys::tls::{ConnectionInfo, TlsStream};
+use rsm_sys::tls::ConnectionInfo;
 use rsm_url::{Site, Url};
 use std::io::{Read, Write};
 use std::net::{IpAddr, SocketAddr};
@@ -31,7 +31,7 @@ const FILE_CHUNK: usize = 64 * 1024;
 /// Bytes maximos de la respuesta de un proxy a CONNECT.
 const MAX_PROXY_RESPONSE: usize = 16 * 1024;
 /// ALPN que se ofrece.
-const ALPN: &[&[u8]] = &[b"h2", b"http/1.1"];
+pub(crate) const ALPN: &[&[u8]] = &[b"h2", b"http/1.1"];
 
 /// Canal hacia el integrador con contrapresion y cancelacion.
 struct Sink {
@@ -720,7 +720,7 @@ impl Fetcher {
                 Acquired::H1(lease) => self.send_h1(lease, url, method, headers, body),
                 Acquired::Connect(permit) => {
                     let stream = self.open_stream(url)?;
-                    let is_h2 = matches!(&stream, Stream::Tls(t) if t.info().alpn.as_deref() == Some(b"h2"));
+                    let is_h2 = stream.tls_info().is_some_and(|t| t.alpn.as_deref() == Some(b"h2"));
                     if is_h2 {
                         let conn = H2Conn::start(stream, self.inner.config.idle_timeout)?;
                         self.inner.pool.add_h2(&key, conn.clone());
@@ -746,18 +746,40 @@ impl Fetcher {
         let cfg = &self.inner.config;
         let host = url.host_str().ok_or(NetError::InvalidUrl)?;
         let bare = host.trim_start_matches('[').trim_end_matches(']').to_string();
+        let https = url.scheme() == "https";
+        let connect_start = self.rec.connect_start();
+        let tcp = self.open_tcp(url, &bare)?;
+        if !https {
+            self.rec.connected(connect_start);
+            return Ok(Stream::Plain(tcp));
+        }
+        self.ctx.check()?;
+        self.rec.tls_start();
+        let tls = crate::tls::handshake(tcp, &bare, ALPN, cfg.own_tls13, || {
+            self.ctx.check()?;
+            self.open_tcp(url, &bare)
+        })?;
+        self.rec.connected(connect_start);
+        // La conexion puede reutilizarse despues: recupera los plazos normales.
+        let _ = tls.tcp().set_read_timeout(Some(cfg.connect_timeout));
+        let _ = tls.tcp().set_write_timeout(Some(cfg.read_timeout));
+        Ok(tls)
+    }
+
+    /// Conexion TCP (y tunel del proxy para `https`) con los plazos de la negociacion.
+    fn open_tcp(&self, url: &Url, bare: &str) -> Result<std::net::TcpStream, NetError> {
+        let cfg = &self.inner.config;
         let port = url.port_or_default().ok_or(NetError::InvalidUrl)?;
         let https = url.scheme() == "https";
         let proxy = cfg.proxy.clone();
         let (chost, cport) = match &proxy {
             Some(p) => (p.host.clone(), p.port),
-            None => (bare.clone(), port),
+            None => (bare.to_string(), port),
         };
         let dns_start = Instant::now();
         let addrs = connect::resolve(&chost, cport, cfg.dns_timeout, &self.ctx.cancel)?;
         self.rec.dns(dns_start);
         let ip_ok = |addr: SocketAddr| proxy.is_some() || self.ip_allowed(addr);
-        let connect_start = self.rec.connect_start();
         let tcp = connect::connect(addrs, self.limit(cfg.connect_timeout), &self.ctx.cancel, &ip_ok)?;
         let handshake = self.limit(cfg.connect_timeout);
         let _ = tcp.set_read_timeout(Some(handshake));
@@ -766,18 +788,7 @@ impl Fetcher {
         if proxy.is_some() && https {
             proxy_connect(&mut tcp, &url.host_port())?;
         }
-        if !https {
-            self.rec.connected(connect_start);
-            return Ok(Stream::Plain(tcp));
-        }
-        self.ctx.check()?;
-        self.rec.tls_start();
-        let tls = TlsStream::connect(tcp, &bare, ALPN).map_err(NetError::from_tls)?;
-        self.rec.connected(connect_start);
-        // La conexion puede reutilizarse despues: recupera los plazos normales.
-        let _ = tls.get_ref().set_read_timeout(Some(cfg.connect_timeout));
-        let _ = tls.get_ref().set_write_timeout(Some(cfg.read_timeout));
-        Ok(Stream::Tls(Box::new(tls)))
+        Ok(tcp)
     }
 
     fn send_h1(&self, mut lease: Lease, url: &Url, method: &Method, headers: &Headers, body: &Body) -> Result<Resp, (NetError, bool)> {
@@ -803,10 +814,7 @@ impl Fetcher {
         self.rec.response_start();
         let (framing, reusable) = h1::framing(&head, *method == Method::Head).map_err(|e| (e, false))?;
         let remote = conn.stream.tcp().peer_addr().ok();
-        let tls = match &conn.stream {
-            Stream::Tls(t) => Some(t.info().clone()),
-            Stream::Plain(_) => None,
-        };
+        let tls = conn.stream.tls_info().cloned();
         let reader = BodyReader::new(conn, framing, reusable);
         Ok(Resp {
             status: head.status,

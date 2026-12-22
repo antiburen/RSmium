@@ -33,6 +33,43 @@ Conformidad con web-platform-tests (`WebCryptoAPI`, por el motor; minimo en `pru
 falla depende sobre todo del arnes y del motor de JavaScript: `ArrayBuffer.prototype.transfer` no existe aun, el arnes no
 aplica las variantes `?1-1000` (`pbkdf2`, `hkdf`) y los workers del arnes agotan su plazo en los archivos largos.
 
+## Base criptografica de TLS (`prim` y `x509`)
+Fase 1 del TLS 1.3 propio (sustituto de Schannel). `rsm_crypto::prim` ofrece lo que necesita TLS con una interfaz que no
+depende del sistema. Propio, en Rust seguro y en tiempo constante: SHA-256/384/512 (estado clonable, para el resumen del
+transcript), HMAC, HKDF con `HKDF-Expand-Label` y `Derive-Secret`, ChaCha20-Poly1305, el contador y GHASH de AES-GCM, y
+X25519 (rechaza el secreto todo ceros). Aun de CNG detras de la misma interfaz: el cifrado de bloque AES, ECDH en P-256 y
+P-384, la operacion de clave publica de ECDSA (firmas DER) y de RSA (PKCS #1 v1.5 y PSS con sal del tamano del resumen), y
+el generador aleatorio. Lo siguiente sera tener P-256, P-384, RSA y AES propios.
+
+AES propio (paso B1 de la fase 3 de TLS): `prim::Aes` bitsliced y en tiempo constante; AES-GCM de `prim` ya no usa el
+cifrado de bloque de CNG. Pruebas, mutaciones y medidas en [tls](tls.md). Los modos AES de WebCrypto (`aes.rs`: CBC con relleno PKCS #7,
+CTR, GCM con IV de cualquier longitud y etiquetas cortas, AES-KW) van tambien sobre el AES propio, con descifrado bitsliced
+(S-box inversa con el mismo circuito y dos capas lineales); el relleno de CBC se comprueba sin ramas. Pruebas: S-box inversa
+completa, FIPS 197 apendice C y SP 800-38A F.1 al reves, contraste con CNG (ECB en los dos sentidos, CBC con relleno alterado,
+GCM con IV de 1 a 60 bytes y etiquetas de 4 a 16), y Wycheproof por WebCrypto: aes-cbc 216, aes-gcm 316 y aes-kw 165
+conformes, 0 no. Mutaciones detectadas: plano de la constante de la S-box inversa, InvMixColumns, InvShiftRows, `J0` sin la
+longitud del IV, relleno sin comprobar sus bytes o admitiendo mas de 16, etiqueta corta comparada a medias. El cifrado CBC va
+bloque a bloque (cada bloque depende del anterior), asi que aprovecha uno de los cuatro carriles del bitslicing. Ya no queda
+AES de CNG en `rsm-crypto`; el resto de WebCrypto (curvas, RSA, HMAC, PBKDF2, resumenes) sigue sobre CNG.
+
+`rsm_crypto::x509` lee certificados con DER estricto (version 1 o 3, mismo algoritmo de firma dentro y fuera, extensiones
+sin duplicados, fechas `UTCTime`/`GeneralizedTime` validas) y comprueba su firma (ECDSA con SHA-2, RSA PKCS #1 v1.5 con SHA-2
+y RSA-PSS con los parametros de TLS; nunca SHA-1). `x509::policy::check_leaf` aplica a la hoja lo que hace Chrome: nombre solo
+contra `subjectAltName` (el `CN` no cuenta), comodin solo como etiqueta izquierda completa con al menos dos etiquetas
+detras que no sean un sufijo publico de la seccion ICANN ni un TLD desconocido (`*.co.uk` no, `*.github.io` si), IP literales contra `iPAddress`; `serverAuth` si hay uso extendido (`anyExtendedKeyUsage` sola no basta);
+`digitalSignature` si hay `KeyUsage`; RSA de al menos 2048 bits; ninguna extension critica desconocida; y fechas. `validity_too_long` da los cortes de
+`ERR_CERT_VALIDITY_TOO_LONG` (398 dias desde 2020-09-01, 825 desde 2018-03-01, 39 meses desde 2015-04-01, 120 antes), solo
+para cadenas con raiz publica. La usa el TLS propio de `rsm-net` (fase 3, apagado por defecto). La expansion de la clave
+AES va en un arreglo fijo, sin realojar (no deja copias de la clave en memoria liberada).
+
+Pruebas: vectores de RFC 6234/FIPS 180-4, 4231, 5869, 7748, 8439, la especificacion de GCM y los primeros secretos de RFC 8448;
+comparacion con CNG (SHA-2, HMAC y AES-GCM en muchas longitudes); certificados construidos en la propia prueba; DER al azar
+sin panicos. Wycheproof por `prim` (familias `tls-*` de `crypto-vectores`): 7412 casos, todos conformes.
+
+Pendiente o no soportado en esta base: comodines sobre un sufijo publico (Chrome los rechaza con la lista de sufijos; aqui
+solo se exigen dos etiquetas detras del comodin), Certificate Transparency y CRLSets (la revocacion la sigue comprobando el
+sistema), Ed25519 y P-521 en certificados, y PSS con parametros distintos de los de TLS.
+
 ## No soportado
 - `generateKey` de RSA con exponente distinto de 65537 (CNG no genera otros) y modulos que no son multiplo de 64 bits entre
   512 y 8192: `OperationError`. Importar claves con otros exponentes, y de hasta 16384 bits, si funciona.

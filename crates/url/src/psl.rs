@@ -1,7 +1,9 @@
 //! Public Suffix List: sufijo publico y dominio registrable (eTLD+1).
 //!
 //! Los datos (`data/public_suffix_list.txt`) son la lista de publicsuffix.org,
-//! sujeta a la Mozilla Public License 2.0; ver la cabecera de ese archivo.
+//! sujeta a la Mozilla Public License 2.0; ver la cabecera de ese archivo. Las reglas de la
+//! seccion PRIVATE llevan detras ` p`: cuentan para el dominio registrable (cookies, sitio), pero
+//! no para [`is_icann_suffix`] (comodines de los certificados, como Chrome).
 //! Se buscan por busqueda binaria directamente sobre el texto ordenado, sin indices
 //! ni reservas de memoria.
 
@@ -24,11 +26,23 @@ fn body() -> &'static [u8] {
     &bytes[i..]
 }
 
-fn cmp_line(line: &[u8], prefix: &[u8], key: &[u8]) -> Ordering {
-    line.iter().cmp(prefix.iter().chain(key.iter()))
+/// Marca de las reglas de la seccion PRIVATE.
+const PRIVATE_MARK: &[u8] = b" p";
+
+/// Regla de una linea (sin la marca) y si es de la seccion PRIVATE.
+fn split_line(line: &[u8]) -> (&[u8], bool) {
+    match line.strip_suffix(PRIVATE_MARK) {
+        Some(rule) => (rule, true),
+        None => (line, false),
+    }
 }
 
-fn contains(prefix: &str, key: &str) -> bool {
+fn cmp_line(line: &[u8], prefix: &[u8], key: &[u8]) -> Ordering {
+    split_line(line).0.iter().cmp(prefix.iter().chain(key.iter()))
+}
+
+/// La regla `prefix` + `key` esta en la lista (con `private`, tambien las de la seccion PRIVATE).
+fn contains(prefix: &str, key: &str, private: bool) -> bool {
     let data = body();
     let (prefix, key) = (prefix.as_bytes(), key.as_bytes());
     let (mut lo, mut hi) = (0usize, data.len());
@@ -40,7 +54,7 @@ fn contains(prefix: &str, key: &str) -> bool {
         }
         let end = data[start..].iter().position(|&b| b == b'\n').map_or(data.len(), |p| start + p);
         match cmp_line(&data[start..end], prefix, key) {
-            Ordering::Equal => return true,
+            Ordering::Equal => return private || !split_line(&data[start..end]).1,
             Ordering::Less => lo = end + 1,
             Ordering::Greater => hi = start,
         }
@@ -49,7 +63,7 @@ fn contains(prefix: &str, key: &str) -> bool {
 }
 
 /// Inicio del sufijo publico dentro de `d` (sin punto final) y si lo dicta una regla listada.
-fn suffix_start(d: &str) -> Option<(usize, bool)> {
+fn suffix_start(d: &str, private: bool) -> Option<(usize, bool)> {
     if d.is_empty() || d.starts_with('[') || d.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
         return None;
     }
@@ -72,17 +86,17 @@ fn suffix_start(d: &str) -> Option<(usize, bool)> {
     // Las reglas de excepcion tienen prioridad sobre todas las demas.
     for &s in &starts {
         let cand = &d[s..];
-        if contains("!", cand) {
+        if contains("!", cand, private) {
             return cand.find('.').map(|p| (s + p + 1, true));
         }
     }
     for &s in &starts {
         let cand = &d[s..];
-        if contains("", cand) {
+        if contains("", cand, private) {
             return Some((s, true));
         }
         if let Some(p) = cand.find('.')
-            && contains("*.", &cand[p + 1..])
+            && contains("*.", &cand[p + 1..], private)
         {
             return Some((s, true));
         }
@@ -99,13 +113,13 @@ fn split_trailing_dot(domain: &str) -> &str {
 /// Incluye la regla implicita `*`. Conserva un punto final si lo hay.
 pub fn public_suffix(domain: &str) -> Option<&str> {
     let d = split_trailing_dot(domain);
-    suffix_start(d).map(|(s, _)| &domain[s..])
+    suffix_start(d, true).map(|(s, _)| &domain[s..])
 }
 
 /// Como [`public_suffix`] pero solo si lo dicta una regla de la lista (no la implicita `*`).
 pub fn listed_public_suffix(domain: &str) -> Option<&str> {
     let d = split_trailing_dot(domain);
-    match suffix_start(d) {
+    match suffix_start(d, true) {
         Some((s, true)) => Some(&domain[s..]),
         _ => None,
     }
@@ -114,7 +128,7 @@ pub fn listed_public_suffix(domain: &str) -> Option<&str> {
 /// Dominio registrable (eTLD+1). `None` si `domain` es un sufijo publico o una IP.
 pub fn registrable_domain(domain: &str) -> Option<&str> {
     let d = split_trailing_dot(domain);
-    let (s, _) = suffix_start(d)?;
+    let (s, _) = suffix_start(d, true)?;
     if s == 0 {
         return None;
     }
@@ -132,6 +146,14 @@ pub fn is_public_suffix(domain: &str) -> bool {
     public_suffix(domain).is_some_and(|s| s.len() == domain.len())
 }
 
+/// Indica si `domain` (ASCII en minusculas) es en si mismo un sufijo publico contando solo las reglas
+/// de la seccion ICANN y la implicita `*` (un TLD desconocido tambien lo es). Es lo que mira Chrome
+/// para un comodin de certificado (`*.co.uk` no vale; `*.github.io`, de la seccion PRIVATE, si).
+pub fn is_icann_suffix(domain: &str) -> bool {
+    let d = split_trailing_dot(domain);
+    suffix_start(d, false).is_some_and(|(s, _)| s == 0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -141,8 +163,12 @@ mod tests {
         let body = std::str::from_utf8(body()).unwrap();
         let lines: Vec<&str> = body.lines().collect();
         assert!(lines.len() > 5000);
-        assert!(lines.windows(2).all(|w| w[0].as_bytes() < w[1].as_bytes()));
-        let max = lines.iter().map(|l| l.trim_start_matches('!').split('.').count()).max().unwrap();
+        let rules: Vec<&[u8]> = lines.iter().map(|l| split_line(l.as_bytes()).0).collect();
+        assert!(rules.windows(2).all(|w| w[0] < w[1]));
+        assert!(rules.iter().all(|r| !r.contains(&b' ')));
+        let private = lines.iter().filter(|l| l.ends_with(" p")).count();
+        assert!(private > 1000 && private < lines.len() / 2, "{private}");
+        let max = rules.iter().map(|l| std::str::from_utf8(l).unwrap().trim_start_matches('!').split('.').count()).max().unwrap();
         assert!(max <= MAX_RULE_LABELS);
         assert!(DATA.contains("MAX_LABELS 7"));
         assert!(DATA.starts_with("// This Source Code Form is subject to the terms of the Mozilla Public"));
@@ -183,6 +209,27 @@ mod tests {
         assert_eq!(public_suffix(""), None);
         assert_eq!(registrable_domain(".com"), None);
         assert_eq!(registrable_domain("a..com"), None);
+    }
+
+    #[test]
+    fn icann() {
+        // Solo la seccion ICANN y la regla implicita.
+        assert!(is_icann_suffix("co.uk"));
+        assert!(is_icann_suffix("com"));
+        assert!(is_icann_suffix("com."));
+        assert!(is_icann_suffix("unknowntld"));
+        assert!(!is_icann_suffix("example.co.uk"));
+        assert!(!is_icann_suffix("github.io"));
+        assert!(!is_icann_suffix("appspot.com"));
+        assert!(is_icann_suffix("io"));
+        // Comodin y excepcion de la seccion ICANN.
+        assert!(is_icann_suffix("b.ck"));
+        assert!(!is_icann_suffix("www.ck"));
+        assert!(is_icann_suffix("x.kobe.jp") && !is_icann_suffix("city.kobe.jp") && !is_icann_suffix("kobe.jp"));
+        // Una regla privada mas larga no tapa a la ICANN mas corta: para *.blogspot.com cuenta `com`.
+        assert!(is_public_suffix("blogspot.com") && !is_icann_suffix("blogspot.com"));
+        assert!(!is_icann_suffix(""));
+        assert!(!is_icann_suffix("192.168.0.1"));
     }
 
     #[test]

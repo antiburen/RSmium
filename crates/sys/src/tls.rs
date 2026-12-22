@@ -429,6 +429,79 @@ fn validate(ctx: &mut SecHandle, server_name: &str) -> Result<(Vec<CertificateIn
         return Err(TlsError::Protocol("el servidor no presento certificado"));
     }
     let cert = CertGuard(raw);
+    validate_cert(&cert, server_name)
+}
+
+/// Almacen de certificados en memoria; se cierra al soltarse.
+struct StoreGuard(*mut c_void);
+
+impl Drop for StoreGuard {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: almacen abierto con CertOpenStore; se cierra una vez. Los contextos que
+            // siguen vivos mantienen el almacen hasta liberarse.
+            unsafe {
+                ffi::CertCloseStore(self.0, 0);
+            }
+        }
+    }
+}
+
+/// Mayor numero de certificados que acepta [`verify_chain`].
+pub const MAX_CHAIN: usize = 16;
+/// Mayor tamano de un certificado para [`verify_chain`].
+pub const MAX_CERT_DER: usize = 64 * 1024;
+
+/// Valida con la cadena de certificados de Windows una cadena DER recibida por otro cliente TLS (la
+/// hoja primero, los demas como intermedios posibles), con las mismas reglas que [`TlsStream`]:
+/// uso `serverAuth`, nombre `server_name`, revocacion con fallo suave. Devuelve la cadena construida
+/// (hoja primero) y si la revocacion quedo comprobada.
+pub fn verify_chain(server_name: &str, chain: &[Vec<u8>]) -> Result<(Vec<CertificateInfo>, bool), TlsError> {
+    if chain.is_empty() || chain.len() > MAX_CHAIN || chain.iter().any(|c| c.is_empty() || c.len() > MAX_CERT_DER) {
+        return Err(TlsError::Protocol("cadena de certificados no valida"));
+    }
+    if server_name.is_empty() || server_name.len() > MAX_SERVER_NAME || server_name.contains('\0') {
+        return Err(TlsError::Protocol("nombre de servidor no valido"));
+    }
+    // SAFETY: almacen en memoria sin parametros; se cierra con la guarda.
+    let store = StoreGuard(unsafe { ffi::CertOpenStore(ffi::CERT_STORE_PROV_MEMORY, 0, 0, 0, ptr::null()) });
+    if store.0.is_null() {
+        return Err(TlsError::InvalidCertificate { code: last_error(), cert: None });
+    }
+    let mut leaf: *const ffi::CERT_CONTEXT = ptr::null();
+    for (i, der) in chain.iter().enumerate() {
+        let out: *mut *const ffi::CERT_CONTEXT = if i == 0 { &mut leaf } else { ptr::null_mut() };
+        // SAFETY: `der` vive durante la llamada (CryptoAPI copia los bytes); la salida, solo para la
+        // hoja, es un contexto que pasa a ser nuestro y se libera con la guarda.
+        let ok = unsafe {
+            ffi::CertAddEncodedCertificateToStore(
+                store.0,
+                ffi::X509_ASN_ENCODING | ffi::PKCS_7_ASN_ENCODING,
+                der.as_ptr(),
+                der.len() as u32,
+                ffi::CERT_STORE_ADD_ALWAYS,
+                out,
+            )
+        };
+        if ok == 0 {
+            if !leaf.is_null() {
+                drop(CertGuard(leaf));
+            }
+            return Err(TlsError::InvalidCertificate { code: last_error(), cert: None });
+        }
+    }
+    if leaf.is_null() {
+        return Err(TlsError::Protocol("el servidor no presento certificado"));
+    }
+    let cert = CertGuard(leaf);
+    let r = validate_cert(&cert, server_name);
+    drop(cert);
+    drop(store);
+    r
+}
+
+/// Construye y comprueba la cadena de `cert` (con los intermedios de su almacen) para `server_name`.
+fn validate_cert(cert: &CertGuard, server_name: &str) -> Result<(Vec<CertificateInfo>, bool), TlsError> {
     let leaf = certificate_info(cert.0).map(Box::new);
 
     let server_auth = b"1.3.6.1.5.5.7.3.1\0";

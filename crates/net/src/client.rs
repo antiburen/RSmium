@@ -70,6 +70,9 @@ pub struct Config {
     pub disk_cache_bytes: u64,
     pub block_third_party_cookies: bool,
     pub proxy: Option<Proxy>,
+    /// Experimental, apagado: TLS 1.3 con el cliente propio (`rsm-tls`) en lugar de Schannel, que
+    /// queda solo para los servidores de TLS 1.2. No lo activa nada del navegador todavia.
+    pub own_tls13: bool,
 }
 
 impl Default for Config {
@@ -96,6 +99,7 @@ impl Default for Config {
             disk_cache_bytes: 256 << 20,
             block_third_party_cookies: true,
             proxy: None,
+            own_tls13: false,
         }
     }
 }

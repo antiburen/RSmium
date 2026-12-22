@@ -80,10 +80,7 @@ impl H2Conn {
     /// Envia el prefacio y arranca el hilo de la conexion.
     pub(crate) fn start(stream: Stream, idle_timeout: Duration) -> Result<Arc<H2Conn>, NetError> {
         let remote = stream.tcp().peer_addr().ok();
-        let tls = match &stream {
-            Stream::Tls(t) => Some(t.info().clone()),
-            Stream::Plain(_) => None,
-        };
+        let tls = stream.tls_info().cloned();
         let (tx, rx) = mpsc::channel();
         let shared = Arc::new(Shared { usable: AtomicBool::new(true), active: AtomicUsize::new(0) });
         let mut worker = Worker::new(stream, rx, shared.clone(), idle_timeout);

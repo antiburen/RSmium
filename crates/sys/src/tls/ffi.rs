@@ -371,10 +371,24 @@ pub const CERT_NAME_DNS_TYPE: u32 = 6;
 pub const CERT_NAME_ISSUER_FLAG: u32 = 0x1;
 pub const CERT_NAME_SEARCH_ALL_NAMES_FLAG: u32 = 0x2;
 pub const CERT_X500_NAME_STR: u32 = 3;
+pub const CERT_STORE_PROV_MEMORY: usize = 2;
+pub const X509_ASN_ENCODING: u32 = 0x1;
+pub const PKCS_7_ASN_ENCODING: u32 = 0x10000;
+pub const CERT_STORE_ADD_ALWAYS: u32 = 4;
 
 #[link(name = "crypt32")]
 unsafe extern "system" {
     pub fn CertFreeCertificateContext(pCertContext: *const CERT_CONTEXT) -> i32;
+    pub fn CertOpenStore(lpszStoreProvider: usize, dwEncodingType: u32, hCryptProv: usize, dwFlags: u32, pvPara: *const c_void) -> *mut c_void;
+    pub fn CertCloseStore(hCertStore: *mut c_void, dwFlags: u32) -> i32;
+    pub fn CertAddEncodedCertificateToStore(
+        hCertStore: *mut c_void,
+        dwCertEncodingType: u32,
+        pbCertEncoded: *const u8,
+        cbCertEncoded: u32,
+        dwAddDisposition: u32,
+        ppCertContext: *mut *const CERT_CONTEXT,
+    ) -> i32;
     pub fn CertGetCertificateChain(
         hChainEngine: *mut c_void,
         pCertContext: *const CERT_CONTEXT,

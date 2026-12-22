@@ -65,6 +65,7 @@ name = "rsm-crypto"
 version = "0.1.0"
 dependencies = [
  "rsm-sys",
+ "rsm-url",
 ]
 
 [[package]]
@@ -259,6 +260,7 @@ dependencies = [
  "rsm-codec",
  "rsm-net",
  "rsm-sys",
+ "rsm-tls",
  "rsm-url",
 ]
 
@@ -325,6 +327,14 @@ name = "rsm-text"
 version = "0.1.0"
 dependencies = [
  "rsm-codec",
+]
+
+[[package]]
+name = "rsm-tls"
+version = "0.1.0"
+dependencies = [
+ "rsm-crypto",
+ "rsm-sys",
 ]
 
 [[package]]
