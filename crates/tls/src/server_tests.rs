@@ -361,4 +361,9 @@ fn local_cierre_sin_close_notify() {
     let (got, r, _) = read_all(e.config(), st, b"GET / HTTP/1.1\r\n\r\n");
     assert_eq!(got, reply);
     assert_eq!(r.unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
+    // Entre registros pero con un mensaje de handshake a medias (un ticket partido en dos): un corte.
+    let (got, r, unclean) = read_all(e.config(), e.setup(Faults { split_ticket_then_close: true, ..Faults::default() }), b"x");
+    assert!(got.is_empty());
+    assert_eq!(r.unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
+    assert!(!unclean);
 }

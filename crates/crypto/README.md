@@ -9,7 +9,8 @@ system, and X.509 certificates with Chrome's checks for a server leaf. RULES, ru
 `rsm-tls`; CNG is a temporary backend until each primitive has its own version.
 
 ## Allowed dependencies
-`rsm-sys` (the CNG primitives that do not have their own version yet, and randomness).
+`rsm-sys` (the CNG primitives that do not have their own version yet, and randomness) and `rsm-url` (the Public Suffix
+List, for certificate wildcards in `x509::policy`).
 
 ## Public interface
 - `dictionary(op, nombre)`: registered algorithm and the members of its dictionary in WebIDL order; `Normalized`.

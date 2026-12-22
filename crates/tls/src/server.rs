@@ -212,6 +212,9 @@ pub struct Faults {
     /// Con `http_reply`: tras la respuesta cierra el socket sin `close_notify`; con `true`, ademas
     /// deja un registro a medias.
     pub close_after_reply: Option<bool>,
+    /// Tras recibir el primer registro de datos, el principio de un NewSessionTicket (que seguiria
+    /// en otro registro) y el cierre del socket sin `close_notify`.
+    pub split_ticket_then_close: bool,
 }
 
 pub struct Setup {
@@ -583,6 +586,11 @@ impl Conn {
             let mut out = Vec::new();
             record::plaintext(record::CHANGE_CIPHER_SPEC, 3, &[1], &mut out);
             self.send(&out)?;
+        }
+        if f.split_ticket_then_close {
+            self.record()?;
+            self.seal(record::HANDSHAKE, &[4, 0, 0, 20, 0, 0])?;
+            return Ok(Vec::new());
         }
         for _ in 0..f.empty_records {
             self.seal(record::APPLICATION_DATA, &[])?;
