@@ -26,13 +26,19 @@ pub const SAFETY_TIMEOUT: Duration = Duration::from_secs(60);
 
 const OID_EC_KEY: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01];
 const OID_P256: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07];
+const OID_P384: &[u8] = &[0x2b, 0x81, 0x04, 0x00, 0x22];
 const OID_ECDSA_SHA256: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02];
 const OID_CN: &[u8] = &[0x55, 0x04, 0x03];
 const OID_SAN: &[u8] = &[0x55, 0x1d, 0x11];
 
+/// Curva de una clave de prueba (P-256 o P-384, por su tamano).
+fn curve_of(k: &EcPrivate) -> Curve {
+    if k.x.len() == 48 { Curve::P384 } else { Curve::P256 }
+}
+
 fn spki(k: &EcPrivate) -> Vec<u8> {
     let mut alg = wrap(der::OID, OID_EC_KEY);
-    alg.extend_from_slice(&wrap(der::OID, OID_P256));
+    alg.extend_from_slice(&wrap(der::OID, if curve_of(k) == Curve::P384 { OID_P384 } else { OID_P256 }));
     let mut point = vec![4];
     point.extend_from_slice(&k.x);
     point.extend_from_slice(&k.y);
@@ -65,11 +71,13 @@ fn time(t: i64) -> Vec<u8> {
     wrap(0x18, s.as_bytes())
 }
 
+/// Firma ECDSA con SHA-256 (con la curva de la clave).
 fn ecdsa_der(key: &EcPrivate, msg: &[u8]) -> Vec<u8> {
-    let raw = sys::ecdsa_sign(Curve::P256, key, &Sha256::digest(msg)).unwrap();
+    let raw = sys::ecdsa_sign(curve_of(key), key, &Sha256::digest(msg)).unwrap();
+    let half = raw.len() / 2;
     let mut b = Vec::new();
-    der::uint(&raw[..32], &mut b);
-    der::uint(&raw[32..], &mut b);
+    der::uint(&raw[..half], &mut b);
+    der::uint(&raw[half..], &mut b);
     wrap(der::SEQUENCE, &b)
 }
 
@@ -87,7 +95,8 @@ impl Ca {
         PublicKey::from_spki(&spki(&self.key)).unwrap()
     }
 
-    /// Hoja para `dns` firmada por la CA, valida entre `from` y `to` (segundos Unix).
+    /// Hoja para `dns` firmada por la CA, valida entre `from` y `to` (segundos Unix). Con `dns`
+    /// vacio, sin `subjectAltName` y con el nombre solo en el CN (`x`).
     pub fn issue(&self, leaf: &EcPrivate, dns: &[&str], from: i64, to: i64) -> Vec<u8> {
         let mut t = Vec::new();
         tlv(der::CTX0, &wrap(der::INTEGER, &[2]), &mut t);
@@ -108,9 +117,12 @@ impl Ca {
                 Err(_) => tlv(0x82, d.as_bytes(), &mut names),
             }
         }
-        let mut e = wrap(der::OID, OID_SAN);
-        tlv(der::OCTET_STRING, &wrap(der::SEQUENCE, &names), &mut e);
-        tlv(0xA3, &wrap(der::SEQUENCE, &wrap(der::SEQUENCE, &e)), &mut t);
+        // Sin nombres, sin subjectAltName: solo el CN ("x").
+        if !names.is_empty() {
+            let mut e = wrap(der::OID, OID_SAN);
+            tlv(der::OCTET_STRING, &wrap(der::SEQUENCE, &names), &mut e);
+            tlv(0xA3, &wrap(der::SEQUENCE, &wrap(der::SEQUENCE, &e)), &mut t);
+        }
         let tbs = wrap(der::SEQUENCE, &t);
         let mut c = tbs.clone();
         c.extend_from_slice(&wrap(der::SEQUENCE, &wrap(der::OID, OID_ECDSA_SHA256)));
@@ -130,11 +142,12 @@ pub struct CaVerifier(pub PublicKey);
 
 impl CertVerifier for CaVerifier {
     fn verify(&self, server_name: &str, chain: &[Vec<u8>], now: i64) -> Result<VerifiedChain, CertError> {
-        let leaf = Certificate::parse(&chain[0]).map_err(|m| CertError::Invalid(m.0))?;
+        let der = chain.first().ok_or(CertError::Invalid("empty certificate chain"))?;
+        let leaf = Certificate::parse(der).map_err(|m| CertError::Invalid(m.0))?;
         if !leaf.signed_by(&self.0) {
             return Err(CertError::UntrustedRoot);
         }
-        check_leaf(server_name, &chain[0], now)?;
+        check_leaf(server_name, der, now)?;
         Ok(VerifiedChain { chain: chain.to_vec(), revocation_checked: true })
     }
 }
@@ -170,6 +183,35 @@ pub struct Faults {
     pub alert_instead_of_hello: Option<u8>,
     /// Suite que anuncia el ServerHello de TLS 1.3 (otra que la de `Setup::suite`, p. ej. una de TLS 1.2).
     pub hello_suite: Option<u16>,
+    /// Tras el HelloRetryRequest de `retry_group`, un ServerHello de TLS 1.2 sin marca de rebaja.
+    pub tls12_after_retry: bool,
+    /// Tras el HelloRetryRequest de `retry_group`, esta alerta sin cifrar.
+    pub alert_after_retry: Option<u8>,
+    /// Tras EncryptedExtensions y Certificate, esta alerta cifrada.
+    pub alert_after_certificate: Option<u8>,
+    /// ServerHello con un `legacy_session_id` distinto del del cliente.
+    pub bad_session_id: bool,
+    /// Un segundo CCS justo despues del primero.
+    pub double_ccs: bool,
+    /// Bytes de handshake detras del ServerHello en el mismo registro (cruzan el cambio de claves).
+    pub trailing_after_hello: bool,
+    /// Un mensaje mas detras del Finished en el mismo registro.
+    pub trailing_after_finished: bool,
+    /// Extension mas en EncryptedExtensions.
+    pub ee_extra: Option<(u16, Vec<u8>)>,
+    /// Registro de handshake cifrado y vacio antes de EncryptedExtensions.
+    pub empty_handshake_record: bool,
+    /// Tras el handshake, tantos registros de datos vacios seguidos.
+    pub empty_records: u32,
+    /// Esquema que anuncia el CertificateVerify (la firma es siempre ECDSA con SHA-256).
+    pub cv_scheme: Option<u16>,
+    /// Certificate relleno con certificados de mentira hasta este tamano de cuerpo.
+    pub certificate_len: Option<usize>,
+    /// CertificateVerify de este tamano de cuerpo (basura: no se llega a leer).
+    pub certificate_verify_len: Option<usize>,
+    /// Con `http_reply`: tras la respuesta cierra el socket sin `close_notify`; con `true`, ademas
+    /// deja un registro a medias.
+    pub close_after_reply: Option<bool>,
 }
 
 pub struct Setup {
@@ -267,9 +309,33 @@ impl Conn {
         }
     }
 
+    /// Cifra `msg` en registros de como mucho 2^14 (vacio: un registro vacio).
     fn seal(&mut self, ty: u8, msg: &[u8]) -> Result<(), String> {
         let mut out = Vec::new();
-        self.write.as_mut().unwrap().seal(ty, msg, &mut out).map_err(e)?;
+        let w = self.write.as_mut().unwrap();
+        if msg.is_empty() {
+            w.seal(ty, msg, &mut out).map_err(e)?;
+        }
+        for c in msg.chunks(record::MAX_PLAINTEXT) {
+            w.seal(ty, c, &mut out).map_err(e)?;
+        }
+        self.send(&out)
+    }
+
+    /// ServerHello de TLS 1.2 (sin `supported_versions`), con o sin marca de rebaja.
+    fn send_tls12_hello(&mut self, offer: &Offer, downgrade: bool) -> Result<(), String> {
+        let mut random = [7u8; 32];
+        if downgrade {
+            random[24..].copy_from_slice(b"DOWNGRD\x01");
+        }
+        let mut b = vec![3, 3];
+        b.extend_from_slice(&random);
+        put_vec(&mut b, 1, |v| v.extend_from_slice(&offer.session_id));
+        b.extend_from_slice(&[0xc0, 0x2f, 0]);
+        let mut m = vec![hello::HANDSHAKE_SERVER_HELLO];
+        put_vec(&mut m, 3, |x| x.extend_from_slice(&b));
+        let mut out = Vec::new();
+        record::plaintext(record::HANDSHAKE, 3, &m, &mut out);
         self.send(&out)
     }
 
@@ -286,19 +352,7 @@ impl Conn {
             return Ok(Vec::new());
         }
         if let Some(downgrade) = f.tls12 {
-            let mut random = [7u8; 32];
-            if downgrade {
-                random[24..].copy_from_slice(b"DOWNGRD\x01");
-            }
-            let mut b = vec![3, 3];
-            b.extend_from_slice(&random);
-            put_vec(&mut b, 1, |v| v.extend_from_slice(&offer.session_id));
-            b.extend_from_slice(&[0xc0, 0x2f, 0]);
-            let mut m = vec![hello::HANDSHAKE_SERVER_HELLO];
-            put_vec(&mut m, 3, |x| x.extend_from_slice(&b));
-            let mut out = Vec::new();
-            record::plaintext(record::HANDSHAKE, 3, &m, &mut out);
-            self.send(&out)?;
+            self.send_tls12_hello(&offer, downgrade)?;
             return Ok(Vec::new());
         }
         if let Some(g) = f.retry_group {
@@ -327,6 +381,16 @@ impl Conn {
                 ch = self.handshake()?;
                 offer = Offer::parse(&ch).ok_or("ClientHello 2")?;
             }
+            if let Some(a) = f.alert_after_retry {
+                let mut out = Vec::new();
+                record::plaintext(record::ALERT, 3, &[2, a], &mut out);
+                self.send(&out)?;
+                return Ok(Vec::new());
+            }
+            if f.tls12_after_retry {
+                self.send_tls12_hello(&offer, false)?;
+                return Ok(Vec::new());
+            }
         }
         transcript.add(&ch);
         let (group, peer) = offer.shares.first().cloned().ok_or("no key share")?;
@@ -343,7 +407,11 @@ impl Conn {
         };
         let mut b = vec![3, 3];
         b.extend_from_slice(&[9u8; 32]);
-        put_vec(&mut b, 1, |v| v.extend_from_slice(&offer.session_id));
+        let mut session_id = offer.session_id.clone();
+        if f.bad_session_id {
+            session_id = vec![0x5a; 32];
+        }
+        put_vec(&mut b, 1, |v| v.extend_from_slice(&session_id));
         put_u16(&mut b, f.hello_suite.unwrap_or(st.suite.0));
         b.push(0);
         put_vec(&mut b, 2, |x| {
@@ -361,9 +429,17 @@ impl Conn {
         transcript.add(&sh);
         let secrets = HandshakeSecrets::new(hash, &shared, &transcript.current()).map_err(e)?;
         let mut out = Vec::new();
-        record::plaintext(record::HANDSHAKE, 3, &sh, &mut out);
+        let mut first = sh.clone();
+        if f.trailing_after_hello {
+            // El principio de EncryptedExtensions, aun sin cifrar.
+            first.extend_from_slice(&[8, 0, 0, 2]);
+        }
+        record::plaintext(record::HANDSHAKE, 3, &first, &mut out);
         if !offer.session_id.is_empty() {
             record::plaintext(record::CHANGE_CIPHER_SPEC, 3, &[1], &mut out);
+            if f.double_ccs {
+                record::plaintext(record::CHANGE_CIPHER_SPEC, 3, &[1], &mut out);
+            }
         }
         self.send(&out)?;
         if f.close_after_hello {
@@ -371,6 +447,11 @@ impl Conn {
         }
         self.write = Some(schedule::protection(aead, hash, &secrets.server.0).map_err(e)?);
         self.read = Some(schedule::protection(aead, hash, &secrets.client.0).map_err(e)?);
+        if f.empty_handshake_record {
+            let mut out = Vec::new();
+            self.write.as_mut().unwrap().seal(record::HANDSHAKE, &[], &mut out).map_err(e)?;
+            self.send(&out)?;
+        }
 
         // EncryptedExtensions.
         let alpn = f.alpn_override.clone().or_else(|| st.alpn.iter().find(|a| offer.alpn.contains(a)).cloned());
@@ -384,6 +465,10 @@ impl Conn {
                 if f.unoffered_extension {
                     put_u16(l, 0x1234);
                     put_vec(l, 2, |_| {});
+                }
+                if let Some((t, d)) = &f.ee_extra {
+                    put_u16(l, *t);
+                    put_vec(l, 2, |v| v.extend_from_slice(d));
                 }
             })
         });
@@ -399,17 +484,30 @@ impl Conn {
             });
             flight.push(cr);
         }
+        let mut chain = st.chain.clone();
+        if let Some(len) = f.certificate_len {
+            // Cuerpo: contexto (1) y lista (3); cada entrada, 3 + certificado + 2. Relleno con un
+            // certificado de mentira (el verificador de prueba solo mira la hoja).
+            let used: usize = 4 + chain.iter().map(|c| c.len() + 5).sum::<usize>();
+            chain.push(vec![0x30; len - used - 5]);
+        }
         let mut cert = vec![11];
         put_vec(&mut cert, 3, |x| {
             x.push(0);
             put_vec(x, 3, |l| {
-                for c in &st.chain {
+                for c in &chain {
                     put_vec(l, 3, |d| d.extend_from_slice(c));
                     put_vec(l, 2, |_| {});
                 }
             })
         });
         flight.push(cert);
+        if let Some(a) = f.alert_after_certificate {
+            let all: Vec<u8> = flight.concat();
+            self.seal(record::HANDSHAKE, &all)?;
+            self.seal(record::ALERT, &[2, a])?;
+            return Ok(Vec::new());
+        }
         for m in &flight {
             transcript.add(m);
         }
@@ -423,9 +521,13 @@ impl Conn {
         }
         let mut cv = vec![15];
         put_vec(&mut cv, 3, |x| {
-            put_u16(x, 0x0403);
+            put_u16(x, f.cv_scheme.unwrap_or(0x0403));
             put_vec(x, 2, |s| s.extend_from_slice(&sig));
         });
+        if let Some(len) = f.certificate_verify_len {
+            cv = vec![15];
+            put_vec(&mut cv, 3, |x| x.extend(std::iter::repeat_n(0, len)));
+        }
         transcript.add(&cv);
         flight.push(cv);
         let mut vd = schedule::finished(hash, &secrets.server.0, &transcript.current()).map_err(e)?.0.clone();
@@ -436,6 +538,9 @@ impl Conn {
         put_vec(&mut fin, 3, |x| x.extend_from_slice(&vd));
         transcript.add(&fin);
         flight.push(fin);
+        if f.trailing_after_finished {
+            flight.push(vec![4, 0, 0, 0]);
+        }
         let all: Vec<u8> = flight.concat();
         self.seal(record::HANDSHAKE, &all)?;
         let (c_ap, s_ap, _) = secrets.application(&transcript.current()).map_err(e)?;
@@ -479,6 +584,9 @@ impl Conn {
             record::plaintext(record::CHANGE_CIPHER_SPEC, 3, &[1], &mut out);
             self.send(&out)?;
         }
+        for _ in 0..f.empty_records {
+            self.seal(record::APPLICATION_DATA, &[])?;
+        }
         if f.oversize_record {
             let mut out = vec![23, 3, 3, 0x42, 0x00];
             out.resize(5 + 0x4200, 0);
@@ -500,8 +608,15 @@ impl Conn {
                         Some(r) => r.clone(),
                         None => [&b"eco:"[..], &body].concat(),
                     };
-                    for c in reply.chunks(record::MAX_PLAINTEXT) {
-                        self.seal(record::APPLICATION_DATA, c)?;
+                    self.seal(record::APPLICATION_DATA, &reply)?;
+                    if let Some(partial) = f.close_after_reply {
+                        if partial {
+                            let mut out = Vec::new();
+                            self.write.as_mut().unwrap().seal(record::APPLICATION_DATA, b"cortado", &mut out).map_err(e)?;
+                            out.truncate(out.len() - 3);
+                            self.send(&out)?;
+                        }
+                        return Ok(got);
                     }
                 }
                 record::HANDSHAKE if body.first() == Some(&24) => {

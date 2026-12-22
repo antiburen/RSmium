@@ -55,6 +55,10 @@ impl Deframer {
         }
     }
 
+    pub(crate) fn is_empty(&self) -> bool {
+        self.buf.is_empty()
+    }
+
     #[cfg(test)]
     pub(crate) fn buffered(&self) -> usize {
         self.buf.len()
@@ -146,6 +150,10 @@ impl Protection {
         if rec.body.len() < TAG_LEN + 1 {
             return Err(Error::decode("record too short"));
         }
+        // RFC 8446, 5.4: TLSInnerPlaintext entero (contenido, tipo y relleno) de como mucho 2^14 + 1.
+        if rec.body.len() - TAG_LEN > MAX_PLAINTEXT + 1 {
+            return Err(Error::proto(Alert::RECORD_OVERFLOW, "inner plaintext too long"));
+        }
         let split = rec.body.len() - TAG_LEN;
         let mut tag = [0u8; TAG_LEN];
         tag.copy_from_slice(&rec.body[split..]);
@@ -174,11 +182,14 @@ impl Drop for Protection {
     }
 }
 
-/// Registro sin cifrar (ClientHello, ServerHello, el CCS de compatibilidad y alertas antes de las
-/// claves).
+/// Registros sin cifrar (ClientHello, ServerHello, el CCS de compatibilidad y alertas antes de las
+/// claves): `payload` troceado en registros de como mucho [`MAX_PLAINTEXT`] (un ClientHello con una
+/// `cookie` larga no cabe en uno).
 pub(crate) fn plaintext(ty: u8, version_minor: u8, payload: &[u8], out: &mut Vec<u8>) {
-    out.extend_from_slice(&[ty, 3, version_minor, (payload.len() >> 8) as u8, payload.len() as u8]);
-    out.extend_from_slice(payload);
+    for chunk in payload.chunks(MAX_PLAINTEXT) {
+        out.extend_from_slice(&[ty, 3, version_minor, (chunk.len() >> 8) as u8, chunk.len() as u8]);
+        out.extend_from_slice(chunk);
+    }
 }
 
 #[cfg(test)]
@@ -205,6 +216,61 @@ mod tests {
         let mut d = Deframer::default();
         d.push(&[22, 2, 0, 0, 0]);
         assert!(d.next().is_err());
+    }
+
+    #[test]
+    fn registros_sin_cifrar_troceados() {
+        let msg: Vec<u8> = (0..2 * MAX_PLAINTEXT + 10).map(|i| i as u8).collect();
+        let mut out = Vec::new();
+        plaintext(HANDSHAKE, 3, &msg, &mut out);
+        let mut d = Deframer::default();
+        d.push(&out);
+        let mut lens = Vec::new();
+        let mut got = Vec::new();
+        while let Some(r) = d.next().unwrap() {
+            assert_eq!(r.content_type(), HANDSHAKE);
+            lens.push(r.body.len());
+            got.extend_from_slice(&r.body);
+        }
+        assert_eq!(lens, [MAX_PLAINTEXT, MAX_PLAINTEXT, 10]);
+        assert_eq!(got, msg);
+    }
+
+    /// Registro cifrado con `inner` (TLSInnerPlaintext ya montado) tal cual, sin el limite de `seal`.
+    fn seal_inner(p: &mut Protection, inner: &[u8]) -> Vec<u8> {
+        let len = inner.len() + TAG_LEN;
+        let header = [APPLICATION_DATA, 3, 3, (len >> 8) as u8, len as u8];
+        let mut out = header.to_vec();
+        out.extend_from_slice(inner);
+        let nonce = p.nonce();
+        let tag = p.aead.seal(&nonce, &header, &mut out[HEADER_LEN..]).unwrap();
+        out.extend_from_slice(&tag);
+        p.advance().unwrap();
+        out
+    }
+
+    #[test]
+    fn relleno_hasta_el_limite() {
+        let key = [3u8; 16];
+        // TLSInnerPlaintext: contenido, tipo y relleno; como mucho 2^14 + 1 en total.
+        let cases = [(MAX_PLAINTEXT, 0, true), (MAX_PLAINTEXT, 1, false), (100, MAX_PLAINTEXT - 100, true), (100, MAX_PLAINTEXT - 99, false), (0, 200, true)];
+        for (content, pad, ok) in cases {
+            let mut inner = vec![b'a'; content];
+            inner.push(APPLICATION_DATA);
+            inner.resize(content + 1 + pad, 0);
+            let mut tx = Protection::new(AeadAlg::Aes128Gcm, &key, &[0; 12]).unwrap();
+            let mut rx = Protection::new(AeadAlg::Aes128Gcm, &key, &[0; 12]).unwrap();
+            let mut d = Deframer::default();
+            d.push(&seal_inner(&mut tx, &inner));
+            let mut r = d.next().unwrap().unwrap();
+            let res = rx.open(&mut r);
+            if ok {
+                assert_eq!(res.unwrap(), APPLICATION_DATA, "{content} {pad}");
+                assert_eq!(r.body.len(), content);
+            } else {
+                assert!(matches!(res, Err(Error::Protocol { alert: Alert::RECORD_OVERFLOW, .. })), "{content} {pad}");
+            }
+        }
     }
 
     #[test]

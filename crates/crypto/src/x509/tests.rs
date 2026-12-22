@@ -56,6 +56,8 @@ struct Spec {
     not_after: Vec<u8>,
     exts: Vec<Vec<u8>>,
     inner_alg: Vec<u8>,
+    /// Otra clave del sujeto (SubjectPublicKeyInfo DER) en lugar de la ECDSA generada.
+    spki: Option<Vec<u8>>,
 }
 
 impl Default for Spec {
@@ -65,6 +67,7 @@ impl Default for Spec {
             not_after: utc("240401000000Z"),
             exts: vec![san(&["www.example.com", "*.example.org"], &[&[127, 0, 0, 1]])],
             inner_alg: ecdsa_sha256_alg(),
+            spki: None,
         }
     }
 }
@@ -86,7 +89,7 @@ fn tbs(spec: &Spec, subject: &EcPrivate) -> Vec<u8> {
     v.extend_from_slice(&spec.not_after);
     tlv(der::SEQUENCE, &v, &mut t);
     t.extend_from_slice(&name("www.example.com"));
-    t.extend_from_slice(&spki_of(subject));
+    t.extend_from_slice(spec.spki.as_deref().unwrap_or(&spki_of(subject)));
     if !spec.exts.is_empty() {
         tlv(CTX3, &wrap(der::SEQUENCE, &spec.exts.concat()), &mut t);
     }
@@ -156,6 +159,59 @@ fn nombres_como_chrome() {
     assert_eq!(c.version, 3);
     assert!(!matches_host(&c, "www.example.com"));
     assert_eq!(check_leaf(&c, "www.example.com", c.not_before), Err(LeafError::NameMismatch));
+}
+
+/// SubjectPublicKeyInfo RSA con un modulo de `bits` bits (impar, sin que tenga que ser una clave
+/// real: `check_leaf` solo mira su tamano) y exponente 65537.
+fn rsa_spki(bits: usize) -> Vec<u8> {
+    let mut n = vec![0xA5u8; bits.div_ceil(8)];
+    let top = bits - (n.len() - 1) * 8;
+    n[0] = (1u8 << (top - 1)) | 1;
+    *n.last_mut().unwrap() |= 1;
+    let mut key = Vec::new();
+    der::uint(&n, &mut key);
+    der::uint(&[1, 0, 1], &mut key);
+    crate::pkix::spki(crate::pkix::OID_RSA, Some((der::NULL, &[])), &wrap(der::SEQUENCE, &key))
+}
+
+#[test]
+fn comodines_y_sufijos_publicos_como_chrome() {
+    // Seccion ICANN (*.co.uk) o un TLD desconocido: el comodin no vale. Seccion PRIVATE (*.github.io,
+    // *.appspot.com) o un dominio registrable: si.
+    let spec =
+        Spec { exts: vec![san(&["*.co.uk", "*.github.io", "*.appspot.com", "*.example.co.uk", "*.Example.ORG", "*.x.intranet"], &[])], ..Spec::default() };
+    let (der, _) = build(&spec);
+    let c = Certificate::parse(&der).unwrap();
+    for ok in ["usuario.github.io", "app.appspot.com", "www.example.co.uk", "a.example.org", "b.x.intranet"] {
+        assert!(matches_host(&c, ok), "{ok}");
+    }
+    for bad in ["example.co.uk", "github.io", "co.uk"] {
+        assert!(!matches_host(&c, bad), "{bad}");
+    }
+    let spec = Spec { exts: vec![san(&["*.jp", "*.kobe.jp", "*.intranet"], &[])], ..Spec::default() };
+    let (der, _) = build(&spec);
+    let c = Certificate::parse(&der).unwrap();
+    for bad in ["a.jp", "a.intranet"] {
+        assert!(!matches_host(&c, bad), "{bad}");
+    }
+    // La regla `*.kobe.jp` hace sufijos a los hijos de kobe.jp, no a kobe.jp: `*.kobe.jp` vale.
+    assert!(matches_host(&c, "x.kobe.jp"));
+    // En mayusculas tampoco.
+    let (der, _) = build(&Spec { exts: vec![san(&["*.CO.UK"], &[])], ..Spec::default() });
+    assert!(!matches_host(&Certificate::parse(&der).unwrap(), "example.co.uk"));
+    let spec = Spec { exts: vec![san(&["*.city.kobe.jp"], &[])], ..Spec::default() };
+    let (der, _) = build(&spec);
+    assert!(matches_host(&Certificate::parse(&der).unwrap(), "www.city.kobe.jp"));
+}
+
+#[test]
+fn claves_rsa_cortas() {
+    for (bits, want) in [(1024, Err(LeafError::WeakKey)), (2047, Err(LeafError::WeakKey)), (2048, Ok(())), (3072, Ok(()))] {
+        let (der, _) = build(&Spec { spki: Some(rsa_spki(bits)), ..Spec::default() });
+        let c = Certificate::parse(&der).unwrap();
+        assert_eq!(c.public_key().map(|k| k.bits()), Some(bits));
+        assert_eq!(check_leaf(&c, "www.example.com", c.not_before), want, "{bits}");
+    }
 }
 
 #[test]

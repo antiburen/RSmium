@@ -31,6 +31,7 @@ CipherSuite:: const AES_256_GCM_SHA384: CipherSuite = CipherSuite(0x1302)
 CipherSuite:: const CHACHA20_POLY1305_SHA256: CipherSuite = CipherSuite(0x1303)
 CipherSuite:: fn name(self) -> &'static str
 CipherSuite:: fn params(self) -> Option<(AeadAlg, HashKind)>
+Client:: fn at_record_boundary(&self) -> bool
 Client:: fn close(&mut self)
 Client:: fn has_output(&self) -> bool
 Client:: fn info(&self) -> Option<ConnectionInfo>
@@ -49,6 +50,7 @@ NamedGroup:: const SECP256R1: NamedGroup = NamedGroup(0x0017)
 NamedGroup:: const SECP384R1: NamedGroup = NamedGroup(0x0018)
 NamedGroup:: const X25519: NamedGroup = NamedGroup(0x001d)
 NamedGroup:: fn name(self) -> &'static str
+TlsStream:: fn closed_without_notify(&self) -> bool
 TlsStream:: fn connect(io: S, config: Arc<ClientConfig>, server_name: &str) -> Result<TlsStream<S>, Error>
 TlsStream:: fn get_mut(&mut self) -> &mut S
 TlsStream:: fn get_ref(&self) -> &S
@@ -61,6 +63,7 @@ client: ConnectionInfo.group: NamedGroup
 client: ConnectionInfo.signature_scheme: u16
 client: const KEY_UPDATE_AFTER: u64
 client: const MAX_CHAIN: usize
+client: const MAX_COOKIE: usize
 client: const MAX_EMPTY_RECORDS: u32
 client: const MAX_HANDSHAKE: usize
 client: const MAX_MESSAGE: usize
@@ -83,6 +86,7 @@ error: Error::PeerAlert(Alert)
 error: Error::Protocol { alert: Alert, why: &'static str }
 error: Error::Tls12Only
 error: Error::UnexpectedEof
+error: Error::VersionRefused
 error: enum CertError
 error: enum Error
 error: struct Alert(pub u8)
@@ -108,7 +112,7 @@ mod server
 record: const MAX_CIPHERTEXT: usize
 record: const MAX_PLAINTEXT: usize
 schedule: struct CipherSuite(pub u16)
-server: Faults.alpn_override: Option<Vec<u8>>, pub tls12: Option<bool>, pub byte_by_byte: bool, pub tickets: u32, pub key_updates: u32, pub oversize_record: bool, pub late_ccs: bool, pub close_after_hello: bool, pub alert_instead_of_hello: Option<u8>,
+server: Faults.alpn_override: Option<Vec<u8>>, pub tls12: Option<bool>, pub byte_by_byte: bool, pub tickets: u32, pub key_updates: u32, pub oversize_record: bool, pub late_ccs: bool, pub close_after_hello: bool, pub alert_instead_of_hello: Option<u8>, pub hello_suite: Option<u16>, pub tls12_after_retry: bool, pub alert_after_retry: Option<u8>, pub alert_after_certificate: Option<u8>, pub bad_session_id: bool, pub double_ccs: bool, pub trailing_after_hello: bool, pub trailing_after_finished: bool, pub ee_extra: Option<(u16, Vec<u8>)>, pub empty_handshake_record: bool, pub empty_records: u32, pub cv_scheme: Option<u16>, pub certificate_len: Option<usize>, pub certificate_verify_len: Option<usize>, pub close_after_reply: Option<bool>,
 server: Faults.bad_finished: bool
 server: Faults.bad_signature: bool
 server: Faults.request_cert: bool
@@ -126,7 +130,7 @@ server: struct Faults
 server: struct Setup
 server: type Outcome = Result<Vec<u8>, String>
 stream: struct TlsStream<S>
-use client::{Client, ClientConfig, ConnectionInfo, KEY_UPDATE_AFTER, MAX_CHAIN, MAX_EMPTY_RECORDS, MAX_HANDSHAKE, MAX_MESSAGE, MAX_NOISE}
+use client::{Client, ClientConfig, ConnectionInfo, KEY_UPDATE_AFTER, MAX_CHAIN, MAX_COOKIE, MAX_EMPTY_RECORDS, MAX_HANDSHAKE, MAX_MESSAGE, MAX_NOISE}
 use error::{Alert, CertError, Error}
 use hello::{NamedGroup, SIGNATURE_SCHEMES}
 use record::{MAX_CIPHERTEXT, MAX_PLAINTEXT}

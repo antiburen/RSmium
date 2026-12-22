@@ -1,10 +1,12 @@
 //! Comprobaciones de la hoja de un servidor TLS, como Chrome: nombre del servidor solo contra
-//! `subjectAltName` (nunca el `CN`), comodin solo como etiqueta izquierda completa, IP literales
-//! contra `iPAddress`; fechas de validez y validez maxima de los certificados publicos; uso
+//! `subjectAltName` (nunca el `CN`), comodin solo como etiqueta izquierda completa y nunca sobre un
+//! sufijo publico de la seccion ICANN (`*.co.uk`), IP literales contra `iPAddress`; claves RSA de al
+//! menos 2048 bits; fechas de validez y validez maxima de los certificados publicos; uso
 //! extendido `serverAuth`; `digitalSignature` si hay `KeyUsage`; y ninguna extension critica
 //! desconocida. La cadena hasta una raiz de confianza la valida otra pieza (de momento, el sistema).
 
 use super::{Certificate, KU_DIGITAL_SIGNATURE, OID_KP_SERVER_AUTH, days_from_civil};
+use crate::prim::PublicKey;
 use std::net::IpAddr;
 
 /// Motivo por el que la hoja no sirve para el servidor.
@@ -20,7 +22,12 @@ pub enum LeafError {
     /// Hay `KeyUsage` y no incluye `digitalSignature` (la necesita la firma de TLS 1.3).
     KeyUsage,
     UnknownCriticalExtension,
+    /// Clave RSA de menos de [`MIN_RSA_BITS`] bits (`ERR_CERT_WEAK_KEY`).
+    WeakKey,
 }
+
+/// Menor modulo RSA que se acepta en la hoja.
+pub const MIN_RSA_BITS: usize = 2048;
 
 /// Mayor nombre de servidor (RFC 1035).
 const MAX_HOST: usize = 253;
@@ -39,7 +46,9 @@ fn normalize_host(host: &str) -> Option<String> {
 }
 
 /// Un `dNSName` casa con el nombre ya normalizado. El comodin solo vale como etiqueta izquierda
-/// entera (`*.ejemplo.com`), cubre exactamente una etiqueta y deja al menos dos detras.
+/// entera (`*.ejemplo.com`), cubre exactamente una etiqueta y deja al menos dos detras, que no
+/// pueden ser un sufijo publico de la seccion ICANN ni un TLD desconocido (como Chrome:
+/// `*.co.uk` no vale; `*.github.io`, de la seccion PRIVATE, si).
 fn dns_matches(pattern: &[u8], host: &str) -> bool {
     let Ok(p) = std::str::from_utf8(pattern) else { return false };
     let p = p.strip_suffix('.').unwrap_or(p);
@@ -49,6 +58,9 @@ fn dns_matches(pattern: &[u8], host: &str) -> bool {
     if let Some(rest) = p.strip_prefix("*.") {
         let labels = rest.split('.').count();
         if rest.contains('*') || labels < 2 || rest.split('.').any(|l| l.is_empty()) {
+            return false;
+        }
+        if rsm_url::psl::is_icann_suffix(&rest.to_ascii_lowercase()) {
             return false;
         }
         let Some((first, tail)) = host.split_once('.') else { return false };
@@ -136,7 +148,7 @@ pub fn check_dates(cert: &Certificate<'_>, now: i64) -> Result<(), LeafError> {
 }
 
 /// Todo lo que la hoja debe cumplir para `host` en `now`, salvo la validez maxima (que depende de
-/// la raiz: ver [`validity_too_long`]). Orden: extensiones, usos, nombre y fechas.
+/// la raiz: ver [`validity_too_long`]). Orden: extensiones, usos, clave, nombre y fechas.
 pub fn check_leaf(cert: &Certificate<'_>, host: &str, now: i64) -> Result<(), LeafError> {
     let ext = &cert.extensions;
     if ext.unknown_critical {
@@ -151,6 +163,11 @@ pub fn check_leaf(cert: &Certificate<'_>, host: &str, now: i64) -> Result<(), Le
         && ku & KU_DIGITAL_SIGNATURE == 0
     {
         return Err(LeafError::KeyUsage);
+    }
+    if let Some(k @ PublicKey::Rsa { .. }) = cert.public_key()
+        && k.bits() < MIN_RSA_BITS
+    {
+        return Err(LeafError::WeakKey);
     }
     if !matches_host(cert, host) {
         return Err(LeafError::NameMismatch);

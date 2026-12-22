@@ -8,6 +8,7 @@ license.workspace = true
 
 [dependencies]
 rsm-sys.workspace = true
+rsm-url.workspace = true
 
 [lints]
 workspace = true

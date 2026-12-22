@@ -154,6 +154,7 @@ percent: fn percent_encode(input: &[u8], set: &AsciiSet) -> String
 percent: fn percent_encode_into(input: &[u8], set: &AsciiSet, out: &mut String)
 percent: fn utf8_percent_encode(input: &str, set: &AsciiSet) -> String
 percent: struct AsciiSet
+psl: fn is_icann_suffix(domain: &str) -> bool
 psl: fn is_public_suffix(domain: &str) -> bool
 psl: fn listed_public_suffix(domain: &str) -> Option<&str>
 psl: fn public_suffix(domain: &str) -> Option<&str>

@@ -18,10 +18,10 @@ system, and X.509 certificates with Chrome's checks for a server leaf. RULES, ru
 - `Key` (`serialize`/`deserialize` for structured cloning), `KeyAlgorithm`, `Usages`, `Format`, `KeyData`, `Jwk`.
 - `der`, `jwk`: DER and JWK readers and writers.
 - `prim`: `HashKind`/`Hasher`/`Sha256`/`Sha512` (cloneable), `Hmac`, `hkdf_extract`, `hkdf_expand`, `hkdf_expand_label`,
-  `derive_secret`, `Aes` (block cipher, encryption only), `Aead` (`AeadAlg`: AES-128/256-GCM, ChaCha20-Poly1305; in place, tag apart), `X25519Key`, `EcdhKey`
+  `derive_secret`, `Aes` (block cipher), `Aead` (`AeadAlg`: AES-128/256-GCM, ChaCha20-Poly1305; in place, tag apart), `X25519Key`, `EcdhKey`
   (P-256, P-384), `PublicKey::from_spki`, `verify` (`SigAlg`: ECDSA with DER signatures, RSA PKCS #1 v1.5 and PSS), `random`.
-- `x509`: `Certificate::parse` (strict DER, `signed_by`), `policy::check_leaf` (name, dates, EKU, key usage, critical
-  extensions), `policy::matches_host`, `policy::validity_too_long`.
+- `x509`: `Certificate::parse` (strict DER, `signed_by`), `policy::check_leaf` (name, wildcards
+  never over an ICANN public suffix, dates, EKU, key usage, RSA of 2048 bits or more, critical extensions), `policy::matches_host`, `policy::validity_too_long`.
 
 ## Security invariants
 - `#![forbid(unsafe_code)]`. WebCrypto's AES (CBC with PKCS #7, CTR, GCM with any IV length and short tags, AES-KW) runs on

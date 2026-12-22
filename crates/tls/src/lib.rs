@@ -30,7 +30,7 @@ pub mod server;
 #[cfg(test)]
 mod tests;
 
-pub use client::{Client, ClientConfig, ConnectionInfo, KEY_UPDATE_AFTER, MAX_CHAIN, MAX_EMPTY_RECORDS, MAX_HANDSHAKE, MAX_MESSAGE, MAX_NOISE};
+pub use client::{Client, ClientConfig, ConnectionInfo, KEY_UPDATE_AFTER, MAX_CHAIN, MAX_COOKIE, MAX_EMPTY_RECORDS, MAX_HANDSHAKE, MAX_MESSAGE, MAX_NOISE};
 pub use error::{Alert, CertError, Error};
 pub use hello::{NamedGroup, SIGNATURE_SCHEMES};
 pub use record::{MAX_CIPHERTEXT, MAX_PLAINTEXT};

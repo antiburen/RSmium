@@ -6,9 +6,11 @@
 //! servidor se contrasta con ello: versiones, suite, grupo, firma, ALPN y cada extension.
 //!
 //! Limites frente a un servidor hostil: un mensaje de handshake de como mucho [`MAX_MESSAGE`],
-//! [`MAX_HANDSHAKE`] en total, [`MAX_CHAIN`] certificados, un solo HelloRetryRequest y un solo CCS,
-//! [`MAX_EMPTY_RECORDS`] registros vacios seguidos y [`MAX_NOISE`] mensajes de despues del
-//! handshake (tickets, KeyUpdate) sin datos de aplicacion por medio.
+//! [`MAX_HANDSHAKE`] en total, [`MAX_CHAIN`] certificados, un solo HelloRetryRequest (con una
+//! `cookie` de como mucho [`MAX_COOKIE`]) y un solo CCS, [`MAX_EMPTY_RECORDS`] registros vacios
+//! seguidos y [`MAX_NOISE`] mensajes de despues del handshake (tickets, KeyUpdate) sin datos de
+//! aplicacion por medio. Un `close_notify` en el handshake es un corte, y despues de el no se
+//! guarda nada mas de lo recibido.
 
 use std::sync::Arc;
 
@@ -27,6 +29,9 @@ pub const MAX_MESSAGE: usize = 128 * 1024;
 pub const MAX_HANDSHAKE: usize = 256 * 1024;
 /// Mayor numero de certificados en la cadena del servidor.
 pub const MAX_CHAIN: usize = 16;
+/// Mayor `cookie` de un HelloRetryRequest que se devuelve (el ClientHello que lo lleva se trocea
+/// en registros de 2^14 en cualquier caso).
+pub const MAX_COOKIE: usize = 16 * 1024;
 /// Registros vacios seguidos que se toleran.
 pub const MAX_EMPTY_RECORDS: u32 = 32;
 /// Mensajes de despues del handshake seguidos sin datos de aplicacion.
@@ -102,7 +107,13 @@ impl Share {
 
     fn agree(&self, peer: &[u8]) -> Option<Secret> {
         match self {
-            Share::X25519(k) => k.agree(peer.try_into().ok()?).map(|s| Secret(s.to_vec())),
+            Share::X25519(k) => {
+                let mut s = k.agree(peer.try_into().ok()?)?;
+                let v = s.to_vec();
+                // La copia temporal en la pila tampoco se deja.
+                rsm_crypto::wipe(&mut s);
+                Some(Secret(v))
+            }
             Share::Ec(k) => k.agree(peer).map(Secret),
         }
     }
@@ -335,6 +346,17 @@ impl Client {
         self.plain_pos >= self.plain.len() && !self.peer_closed && self.state != State::Failed && self.deframer.wants_more()
     }
 
+    /// Conectado y sin nada a medias: ni un registro ni un mensaje de handshake partido.
+    pub fn at_record_boundary(&self) -> bool {
+        self.state == State::Connected && self.deframer.is_empty() && self.hs_buf.is_empty()
+    }
+
+    /// Bytes recibidos aun sin trocear en registros.
+    #[cfg(test)]
+    pub(crate) fn buffered(&self) -> usize {
+        self.deframer.buffered()
+    }
+
     /// El servidor envio `close_notify`: no llegaran mas datos.
     pub fn peer_closed(&self) -> bool {
         self.peer_closed
@@ -359,6 +381,12 @@ impl Client {
     pub fn receive(&mut self, data: &[u8]) -> Result<(), Error> {
         if self.state == State::Failed {
             return Err(Error::proto(Alert::INTERNAL_ERROR, "connection already failed"));
+        }
+        // Tras el `close_notify` no se guarda nada mas (ni se lee: no hay limite que lo acote).
+        if self.peer_closed {
+            let e = Error::unexpected("data after close_notify");
+            self.fail(&e);
+            return Err(e);
         }
         self.deframer.push(data);
         let r = self.process();
@@ -461,10 +489,16 @@ impl Client {
         }
         let a = Alert(body[1]);
         match a {
+            // En el handshake (donde puede ir sin cifrar y cualquiera lo inyecta) es un corte.
+            Alert::CLOSE_NOTIFY if self.is_handshaking() => Err(Error::UnexpectedEof),
             Alert::CLOSE_NOTIFY => {
                 self.peer_closed = true;
                 Ok(())
             }
+            // Respuesta sin cifrar al primer ClientHello: el servidor no habla TLS 1.3. Solo aqui se
+            // puede volver a otra implementacion; mas tarde (cifrada o tras un HelloRetryRequest) es
+            // una alerta fatal mas.
+            Alert::PROTOCOL_VERSION if self.state == State::ServerHello && !self.retried && self.read.is_none() => Err(Error::VersionRefused),
             // Aviso que precede a un cierre: se tolera como un registro mas.
             Alert::USER_CANCELED => {
                 self.noise += 1;
@@ -526,11 +560,11 @@ impl Client {
         match sh.negotiated().ok_or(Error::decode("malformed supported_versions"))? {
             Negotiated::Version(hello::TLS13) => {}
             Negotiated::Version(v) if v < hello::TLS13 && self.offer.versions.contains(&v) => {
-                return Err(if sh.random[24..] == *b"DOWNGRD\x01" || sh.random[24..] == *b"DOWNGRD\x00" { Error::Downgrade } else { Error::Tls12Only });
+                let downgrade = sh.random[24..] == *b"DOWNGRD\x01" || sh.random[24..] == *b"DOWNGRD\x00";
+                return Err(self.legacy_hello(downgrade));
             }
             Negotiated::Version(_) => return Err(Error::illegal("version not offered")),
-            Negotiated::Legacy { downgrade: true } => return Err(Error::Downgrade),
-            Negotiated::Legacy { downgrade: false } => return Err(Error::Tls12Only),
+            Negotiated::Legacy { downgrade } => return Err(self.legacy_hello(downgrade)),
         }
         if sh.session_id != self.offer.session_id {
             return Err(Error::illegal("session id not echoed"));
@@ -582,6 +616,18 @@ impl Client {
         Ok(true)
     }
 
+    /// Error de un ServerHello de TLS 1.2 o anterior. Tras un HelloRetryRequest (que ya era de TLS
+    /// 1.3) cambiar de version es ilegal y no se vuelve a otra implementacion.
+    fn legacy_hello(&self, downgrade: bool) -> Error {
+        if downgrade {
+            Error::Downgrade
+        } else if self.retried {
+            Error::illegal("TLS 1.2 after HelloRetryRequest")
+        } else {
+            Error::Tls12Only
+        }
+    }
+
     fn on_retry(&mut self, sh: &ServerHello<'_>, msg: &[u8], hash: HashKind) -> Result<(), Error> {
         if self.retried {
             return Err(Error::unexpected("second HelloRetryRequest"));
@@ -596,6 +642,9 @@ impl Client {
             Some(c) => {
                 let mut r = Reader::new(c);
                 let v = r.vec16().filter(|v| !v.is_empty() && r.is_empty()).ok_or(Error::decode("malformed cookie"))?;
+                if v.len() > MAX_COOKIE {
+                    return Err(Error::illegal("cookie too long"));
+                }
                 Some(v.to_vec())
             }
             None => None,

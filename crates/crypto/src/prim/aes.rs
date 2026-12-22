@@ -317,7 +317,10 @@ impl Aes {
         };
         let rounds = nk + 6;
         let total = 4 * (rounds + 1);
-        let mut w: Vec<[u8; 4]> = key.as_chunks::<4>().0.to_vec();
+        // En la pila y de tamano fijo (60 palabras para AES-256): sin realojar, que dejaria copias
+        // de la clave en memoria liberada.
+        let mut w = [[0u8; 4]; 60];
+        w[..nk].copy_from_slice(key.as_chunks::<4>().0);
         for i in nk..total {
             let mut t = w[i - 1];
             if i % nk == 0 {
@@ -327,7 +330,7 @@ impl Aes {
                 t = sub_word(t);
             }
             let p = w[i - nk];
-            w.push([p[0] ^ t[0], p[1] ^ t[1], p[2] ^ t[2], p[3] ^ t[3]]);
+            w[i] = [p[0] ^ t[0], p[1] ^ t[1], p[2] ^ t[2], p[3] ^ t[3]];
         }
         let mut round_keys = Vec::with_capacity(rounds + 1);
         let mut rk = [0u8; 64];

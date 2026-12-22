@@ -15,7 +15,8 @@ which `rsm-net` uses in its tests; never in the binary).
 - `TlsStream<S: Read + Write>`: handshake in `connect`, `Read`/`Write`, `shutdown` (`close_notify`), `info`.
 - `CertVerifier` / `VerifiedChain`: who validates the server chain; `check_leaf`: Chrome's checks on the leaf, the same
   for every verifier.
-- `Error` (`Tls12Only` and `Downgrade` apart, so the caller can fall back only in the first case), `Alert`, `CertError`,
+- `Error` (`Tls12Only` and `VersionRefused` apart from `Downgrade` and every other error, so the caller can fall back
+  only in those two cases), `Alert`, `CertError`,
   `CipherSuite`, `NamedGroup`, `ConnectionInfo`, and the limits (`MAX_MESSAGE`, `MAX_HANDSHAKE`, `MAX_CHAIN`, ...).
 
 ## Security invariants
@@ -28,7 +29,11 @@ which `rsm-net` uses in its tests; never in the binary).
   The downgrade sentinel gives `Error::Downgrade`, which is never retried with another implementation.
 - The server is hostile: records up to 2^14 + 256 bytes, plaintext up to 2^14; a handshake message up to 128 KiB and 256 KiB
   in total; 16 certificates; one CCS, only during the handshake; no message across a key change; 32 empty records in a row;
-  32 post-handshake messages (tickets, KeyUpdate) without application data in between. No panics on any input.
+  32 post-handshake messages (tickets, KeyUpdate) without application data in between; a HelloRetryRequest cookie up to
+  16 KiB, and plaintext records split at 2^14; TLSInnerPlaintext up to 2^14 + 1. A `close_notify` during the handshake
+  is a cut, and nothing received after a `close_notify` is buffered. No panics on any input.
+- A TCP close without `close_notify` after the handshake and between records ends the data (`Ok(0)`, as Chrome and
+  Schannel do; `TlsStream::closed_without_notify` tells it); in the middle of a record it is an error.
 - Finished is compared in constant time; secrets and IVs are wiped on drop; the record sequence number never wraps, and the
   write key is renewed with KeyUpdate before 2^24 records.
 - A read timeout (`TimedOut`/`WouldBlock`) does not break the connection: what was read stays buffered.

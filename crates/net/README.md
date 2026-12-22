@@ -16,8 +16,9 @@ own TLS 1.3 client, behind `Config::own_tls13`, off by default).
 - It only makes the requests the embedder asks for; HTTPS first, HSTS, mixed content blocked.
 - Third-party cookies blocked; local network protection based on the resolved IP, not on the name.
 - `Config::own_tls13` (experimental, off): TLS 1.3 with `rsm-tls`, certificates checked with the Windows chain plus
-  Chrome's leaf checks; falls back to Schannel only when the server speaks TLS 1.2 (`Tls12Only` or a `protocol_version`
-  alert), never after a certificate error or a downgrade sentinel.
+  Chrome's leaf checks; falls back to Schannel only when the server speaks TLS 1.2 (`Tls12Only`: a TLS 1.2 ServerHello
+  without a HelloRetryRequest before; or `VersionRefused`: an unencrypted `protocol_version` alert to the first
+  ClientHello), never after a certificate error, a downgrade sentinel or that alert later.
 - Certificate validation is never disabled. Responses and frames are hostile: limits on
   headers, bodies, HTTP/2 windows and WebSocket messages.
 

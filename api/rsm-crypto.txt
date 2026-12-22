@@ -401,6 +401,8 @@ x509::policy: LeafError::NotForServerAuth
 x509::policy: LeafError::NotYetValid
 x509::policy: LeafError::UnknownCriticalExtension
 x509::policy: LeafError::ValidityTooLong
+x509::policy: LeafError::WeakKey
+x509::policy: const MIN_RSA_BITS: usize
 x509::policy: enum LeafError
 x509::policy: fn check_dates(cert: &Certificate<'_>, now: i64) -> Result<(), LeafError>
 x509::policy: fn check_leaf(cert: &Certificate<'_>, host: &str, now: i64) -> Result<(), LeafError>

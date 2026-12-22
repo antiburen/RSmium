@@ -56,10 +56,11 @@ AES de CNG en `rsm-crypto`; el resto de WebCrypto (curvas, RSA, HMAC, PBKDF2, re
 sin duplicados, fechas `UTCTime`/`GeneralizedTime` validas) y comprueba su firma (ECDSA con SHA-2, RSA PKCS #1 v1.5 con SHA-2
 y RSA-PSS con los parametros de TLS; nunca SHA-1). `x509::policy::check_leaf` aplica a la hoja lo que hace Chrome: nombre solo
 contra `subjectAltName` (el `CN` no cuenta), comodin solo como etiqueta izquierda completa con al menos dos etiquetas
-detras, IP literales contra `iPAddress`; `serverAuth` si hay uso extendido (`anyExtendedKeyUsage` sola no basta);
-`digitalSignature` si hay `KeyUsage`; ninguna extension critica desconocida; y fechas. `validity_too_long` da los cortes de
+detras que no sean un sufijo publico de la seccion ICANN ni un TLD desconocido (`*.co.uk` no, `*.github.io` si), IP literales contra `iPAddress`; `serverAuth` si hay uso extendido (`anyExtendedKeyUsage` sola no basta);
+`digitalSignature` si hay `KeyUsage`; RSA de al menos 2048 bits; ninguna extension critica desconocida; y fechas. `validity_too_long` da los cortes de
 `ERR_CERT_VALIDITY_TOO_LONG` (398 dias desde 2020-09-01, 825 desde 2018-03-01, 39 meses desde 2015-04-01, 120 antes), solo
-para cadenas con raiz publica. Aun no se usa en la red: la integracion es la fase 3.
+para cadenas con raiz publica. La usa el TLS propio de `rsm-net` (fase 3, apagado por defecto). La expansion de la clave
+AES va en un arreglo fijo, sin realojar (no deja copias de la clave en memoria liberada).
 
 Pruebas: vectores de RFC 6234/FIPS 180-4, 4231, 5869, 7748, 8439, la especificacion de GCM y los primeros secretos de RFC 8448;
 comparacion con CNG (SHA-2, HMAC y AES-GCM en muchas longitudes); certificados construidos en la propia prueba; DER al azar

@@ -3,6 +3,11 @@
 //! Un plazo de lectura que vence (`TimedOut` o `WouldBlock`) se devuelve tal cual y no rompe la
 //! conexion: lo leido a medias se queda en el buffer y la siguiente lectura sigue donde iba (el
 //! bucle de HTTP/2 lee con plazos cortos).
+//!
+//! Un cierre de TCP sin `close_notify` tras el handshake y entre registros es el fin de los datos
+//! (`Ok(0)`), como en Chrome y Schannel: muchos servidores no envian `close_notify`. Quien lee decide
+//! con su propio formato si falto algo (HTTP/1: `Content-Length` o el ultimo trozo); lo dice
+//! [`TlsStream::closed_without_notify`]. A mitad de un registro, o en el handshake, es un error.
 
 use std::io::{self, Read, Write};
 use std::sync::Arc;
@@ -20,6 +25,7 @@ pub struct TlsStream<S> {
     pub(crate) buf: Vec<u8>,
     pub(crate) info: Option<ConnectionInfo>,
     pub(crate) write_broken: bool,
+    pub(crate) unclean_eof: bool,
 }
 
 impl<S: Read + Write> TlsStream<S> {
@@ -30,7 +36,7 @@ impl<S: Read + Write> TlsStream<S> {
     }
 
     pub(crate) fn handshake(io: S, conn: Client) -> Result<TlsStream<S>, Error> {
-        let mut s = TlsStream { conn, io, buf: vec![0; READ_CHUNK], info: None, write_broken: false };
+        let mut s = TlsStream { conn, io, buf: vec![0; READ_CHUNK], info: None, write_broken: false, unclean_eof: false };
         while s.conn.is_handshaking() {
             s.flush_out().map_err(Error::Io)?;
             let n = loop {
@@ -51,6 +57,11 @@ impl<S: Read + Write> TlsStream<S> {
         s.flush_out().map_err(Error::Io)?;
         s.info = s.conn.info();
         Ok(s)
+    }
+
+    /// El servidor cerro la conexion sin `close_notify` (ver el comentario del modulo).
+    pub fn closed_without_notify(&self) -> bool {
+        self.unclean_eof
     }
 
     pub fn info(&self) -> Option<&ConnectionInfo> {
@@ -99,10 +110,14 @@ impl<S: Read + Write> Read for TlsStream<S> {
                 let _ = self.flush_out();
                 return Err(io::Error::new(io::ErrorKind::InvalidData, "TLS: conexion fallida"));
             }
-            if self.conn.peer_closed() {
+            if self.conn.peer_closed() || self.unclean_eof {
                 return Ok(0);
             }
             let got = match self.io.read(&mut self.buf) {
+                Ok(0) if self.conn.at_record_boundary() => {
+                    self.unclean_eof = true;
+                    return Ok(0);
+                }
                 Ok(0) => return Err(Error::UnexpectedEof.into()),
                 Ok(n) => n,
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,

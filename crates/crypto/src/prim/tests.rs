@@ -294,6 +294,51 @@ fn aes_gcm_igual_que_cng() {
 }
 
 #[test]
+fn aes_gcm_etiqueta_entera_y_prefijos() {
+    // Cada byte (y cada bit de cada byte) de la etiqueta cuenta, con la completa y con un prefijo.
+    for klen in [16, 24, 32] {
+        let k = AesGcm::with_any_key(&datos(klen as u64, klen)).unwrap();
+        for iv in [datos(5, 12), datos(6, 1), datos(7, 60)] {
+            let msg = datos(9, 37);
+            let mut ct = msg.clone();
+            let tag = k.seal_iv(&iv, b"aad", &mut ct).unwrap();
+            for len in [16, 12, 8, 4, 1] {
+                let mut d = ct.clone();
+                assert!(k.open_iv(&iv, b"aad", &mut d, &tag[..len]).unwrap(), "{klen} {len}");
+                assert_eq!(d, msg);
+                for i in 0..len {
+                    for bit in 0..8 {
+                        let mut t = tag;
+                        t[i] ^= 1 << bit;
+                        let mut d = ct.clone();
+                        assert!(!k.open_iv(&iv, b"aad", &mut d, &t[..len]).unwrap(), "{klen} {len} {i} {bit}");
+                        assert_eq!(d, ct, "datos tocados");
+                    }
+                }
+            }
+            // Una etiqueta vacia o de mas de 16 bytes nunca vale.
+            let mut d = ct.clone();
+            assert!(!k.open_iv(&iv, b"aad", &mut d, &[]).unwrap());
+            let mut long = tag.to_vec();
+            long.push(0);
+            assert!(!k.open_iv(&iv, b"aad", &mut d, &long).unwrap());
+        }
+    }
+}
+
+#[test]
+fn claves_aes_sin_realojar() {
+    // La expansion de la clave va en un arreglo fijo: un Vec que crece dejaria copias de la clave
+    // en la memoria que suelta al realojar.
+    let b = body(include_str!("aes.rs"), "pub fn new(key: &[u8]) -> Option<Aes>");
+    assert!(b.contains("[[0u8; 4]; 60]"), "{b}");
+    for bad in [".to_vec()", "Vec<[u8; 4]>", "w.push(", "Vec::new()"] {
+        assert!(!b.contains(bad), "{bad}");
+    }
+    assert!(b.contains("Vec::with_capacity(rounds + 1)"));
+}
+
+#[test]
 fn aead_comun() {
     for alg in [AeadAlg::Aes128Gcm, AeadAlg::Aes256Gcm, AeadAlg::ChaCha20Poly1305] {
         let key = datos(1, alg.key_len());

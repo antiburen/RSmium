@@ -60,3 +60,28 @@ revision de seguridad).
   de 92). Mediana 112 ms el propio y 109 ms Schannel (p90: 281 y 245 ms). Los subdominios de badssl.com dan con el TLS propio
   los mismos errores de certificado que con Schannel, por la vuelta; desde esta red cortan a veces la conexion TCP (tambien
   con Schannel solo), asi que `tls_propio_badssl_vuelve_a_schannel` puede fallar por la red.
+
+## Revision de seguridad de la fase 3 (2026-12-22)
+Sin hallazgos altos: autenticacion, transcript, AEAD y AES aguantan. Arreglado, con una prueba de regresion cada uno:
+- M1: un `close_notify` en el handshake (sin cifrar, inyectable) es un corte (`UnexpectedEof`); tras un `close_notify`
+  `receive` rechaza lo que llegue sin guardarlo (antes el handshake podia acumular 64 MiB de basura).
+- B1: la vuelta a Schannel solo con un ServerHello de TLS 1.2 sin marca de rebaja y sin HelloRetryRequest previo
+  (`Tls12Only`), o con la alerta `protocol_version` sin cifrar en respuesta al primer ClientHello (`VersionRefused`). La
+  misma alerta cifrada o tras un HelloRetryRequest es un error definitivo; TLS 1.2 tras un HelloRetryRequest es
+  `illegal_parameter`.
+- B2: `cookie` de como mucho 16 KiB (`MAX_COOKIE`) y los registros sin cifrar troceados en 2^14 (el ClientHello con cookie
+  larga ya no da un registro mayor ni una longitud que da la vuelta).
+- B3: la expansion de la clave AES en un arreglo fijo (sin realojar) y la copia en la pila del secreto X25519 borrada.
+- B4, politica de Chrome: RSA de menos de 2048 bits rechazada en `check_leaf` (`WeakKey`); el comodin no vale sobre un
+  sufijo publico de la seccion ICANN ni un TLD desconocido (`*.co.uk` no, `*.github.io` si: `rsm_url::psl::is_icann_suffix`,
+  la PSL marca ahora las reglas PRIVATE; cookies y sitio siguen con la lista entera); TLSInnerPlaintext de como mucho
+  2^14 + 1; un cierre TCP sin `close_notify` tras el handshake y entre registros es el fin de los datos, como en Chrome
+  (`SSLClientSocketImpl` convierte `ERR_CONNECTION_CLOSED` en 0) y Schannel; a mitad de un registro sigue siendo un corte.
+  `TlsStream::closed_without_notify` lo dice.
+- `CaVerifier` y `WindowsVerifier` con una cadena vacia: error, no un panico.
+- Pruebas que faltaban (mutantes que sobrevivian): eco del `session_id`, esquema 0x0403 con una hoja P-384, datos que cruzan
+  un cambio de claves (tras el ServerHello y tras el Finished), suite cambiada tras el HelloRetryRequest, un solo CCS, CCS
+  tardio sin modo de compatibilidad, CCS mal formado, extension no ofrecida (`record_size_limit`), 16 y 17 certificados,
+  32 y 33 registros vacios, registro de handshake vacio, 256 KiB de handshake, registro sin cifrar de 2^14 + 1, cada bit de
+  la etiqueta de GCM (completa y prefijos) y que `WindowsVerifier` aplica `check_leaf` (hoja solo con CN y caducada con un
+  sistema que acepta todo).

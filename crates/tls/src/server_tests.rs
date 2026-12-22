@@ -157,6 +157,26 @@ fn local_servidor_hostil_en_el_handshake() {
         (Faults { tls12: Some(false), ..Faults::default() }, |e| matches!(e, Error::Tls12Only)),
         (Faults { tls12: Some(true), ..Faults::default() }, |e| matches!(e, Error::Downgrade)),
         (Faults { close_after_hello: true, ..Faults::default() }, |e| matches!(e, Error::UnexpectedEof)),
+        // Vuelta a Schannel solo con la alerta sin cifrar al primer ClientHello o un ServerHello de
+        // TLS 1.2 sin HelloRetryRequest; en cualquier otro momento es un error definitivo.
+        (Faults { alert_instead_of_hello: Some(70), ..Faults::default() }, |e| matches!(e, Error::VersionRefused)),
+        (Faults { alert_instead_of_hello: Some(0), ..Faults::default() }, |e| matches!(e, Error::UnexpectedEof)),
+        (Faults { retry_group: Some(0x17), alert_after_retry: Some(70), ..Faults::default() }, |e| matches!(e, Error::PeerAlert(Alert::PROTOCOL_VERSION))),
+        (Faults { retry_group: Some(0x17), tls12_after_retry: true, ..Faults::default() }, |e| e.alert_to_send() == Some(Alert::ILLEGAL_PARAMETER)),
+        (Faults { alert_after_certificate: Some(70), ..Faults::default() }, |e| matches!(e, Error::PeerAlert(Alert::PROTOCOL_VERSION))),
+        (Faults { bad_session_id: true, ..Faults::default() }, |e| e.alert_to_send() == Some(Alert::ILLEGAL_PARAMETER)),
+        (Faults { double_ccs: true, ..Faults::default() }, |e| e.alert_to_send() == Some(Alert::UNEXPECTED_MESSAGE)),
+        (Faults { trailing_after_hello: true, ..Faults::default() }, |e| e.alert_to_send() == Some(Alert::UNEXPECTED_MESSAGE)),
+        (Faults { trailing_after_finished: true, ..Faults::default() }, |e| e.alert_to_send() == Some(Alert::UNEXPECTED_MESSAGE)),
+        (Faults { empty_handshake_record: true, ..Faults::default() }, |e| e.alert_to_send() == Some(Alert::UNEXPECTED_MESSAGE)),
+        // record_size_limit no se ofrece: aunque el cliente la sepa leer, no se admite.
+        (Faults { ee_extra: Some((28, vec![0x40, 0])), ..Faults::default() }, |e| e.alert_to_send() == Some(Alert::UNSUPPORTED_EXTENSION)),
+        // La suite del ServerHello tiene que ser la del HelloRetryRequest.
+        (Faults { retry_group: Some(0x17), hello_suite: Some(0x1302), ..Faults::default() }, |e| e.alert_to_send() == Some(Alert::ILLEGAL_PARAMETER)),
+        // Dos mensajes de 128 KiB pasan de los 256 KiB del handshake (antes de leer el segundo).
+        (Faults { certificate_len: Some(crate::MAX_MESSAGE), certificate_verify_len: Some(crate::MAX_MESSAGE), ..Faults::default() }, |e| {
+            e.alert_to_send() == Some(Alert::ILLEGAL_PARAMETER)
+        }),
     ];
     for (i, (f, ok)) in cases.into_iter().enumerate() {
         let err = failing(e.config(), e.setup(f));
@@ -225,8 +245,8 @@ fn local_lecturas_reanudables_tras_plazo() {
     // En el handshake el plazo es un error; aqui se hace con el socket normal y luego se trocea.
     let tcp = connect(addr);
     let s = TlsStream::handshake(tcp, conn).unwrap();
-    let TlsStream { conn, io, buf, info, write_broken } = s;
-    let mut s = TlsStream { conn, io: Choppy { inner: io, tick: 0 }, buf, info, write_broken };
+    let TlsStream { conn, io, buf, info, write_broken, unclean_eof } = s;
+    let mut s = TlsStream { conn, io: Choppy { inner: io, tick: 0 }, buf, info, write_broken, unclean_eof };
     let msg = vec![b'z'; 5000];
     s.write_all(&msg).unwrap();
     let mut got = Vec::new();
@@ -261,4 +281,84 @@ fn sni_e_ip_literal() {
     let o = crate::hello::Offer::parse(&out[5..]).unwrap();
     assert!(!o.ext_types.contains(&crate::hello::EXT_SERVER_NAME));
     assert!(Client::new(cfg, "con espacio").is_err());
+}
+
+#[test]
+fn local_esquema_de_firma_atado_a_la_curva() {
+    // 0x0403 es ECDSA con P-256: con una hoja P-384 no vale aunque la firma (SHA-256) sea correcta.
+    let e = env();
+    let mut st = e.setup(Faults { cv_scheme: Some(0x0403), ..Faults::default() });
+    let key = sys::ec_generate(Curve::P384).unwrap();
+    st.chain = vec![e.ca.issue(&key, &["prueba.test"], NOW - 86_400, NOW + 86_400)];
+    st.key = key;
+    assert_eq!(failing(e.config(), st).alert_to_send(), Some(Alert::ILLEGAL_PARAMETER));
+}
+
+#[test]
+fn local_cadena_maxima() {
+    let e = env();
+    // La hoja y relleno (el verificador de prueba solo mira la hoja): 16 valen, 17 no.
+    let mut st = e.setup(Faults::default());
+    st.chain.resize(crate::MAX_CHAIN, vec![0x30, 0]);
+    let info = round_trip(e.config(), st, b"x");
+    assert_eq!(info.peer_chain.len(), crate::MAX_CHAIN);
+    let mut st = e.setup(Faults::default());
+    st.chain.resize(crate::MAX_CHAIN + 1, vec![0x30, 0]);
+    assert_eq!(failing(e.config(), st).alert_to_send(), Some(Alert::BAD_CERTIFICATE));
+    // Un Certificate de 128 KiB justos se acepta.
+    round_trip(e.config(), e.setup(Faults { certificate_len: Some(crate::MAX_MESSAGE), ..Faults::default() }), b"y");
+}
+
+#[test]
+fn verificador_de_prueba_con_cadena_vacia() {
+    use crate::verify::CertVerifier;
+    let e = env();
+    assert!(matches!(CaVerifier(e.ca.public()).verify("prueba.test", &[], NOW), Err(CertError::Invalid(_))));
+}
+
+/// Conecta y lee hasta un error o el final; devuelve lo leido y el resultado.
+fn read_all(cfg: ClientConfig, setup: Setup, send: &[u8]) -> (Vec<u8>, io::Result<()>, bool) {
+    let (addr, h) = spawn(setup);
+    let mut s = TlsStream::connect(connect(addr), Arc::new(cfg), "prueba.test").unwrap();
+    s.write_all(send).unwrap();
+    let mut got = Vec::new();
+    let mut b = [0u8; 4096];
+    let r = loop {
+        match s.read(&mut b) {
+            Ok(0) => break Ok(()),
+            Ok(n) => got.extend_from_slice(&b[..n]),
+            Err(e) => break Err(e),
+        }
+    };
+    let unclean = s.closed_without_notify();
+    drop(s);
+    let _ = h.join();
+    (got, r, unclean)
+}
+
+#[test]
+fn local_registros_vacios() {
+    let e = env();
+    round_trip(e.config(), e.setup(Faults { empty_records: crate::MAX_EMPTY_RECORDS, ..Faults::default() }), b"x");
+    let (_, r, _) = read_all(e.config(), e.setup(Faults { empty_records: crate::MAX_EMPTY_RECORDS + 1, ..Faults::default() }), b"x");
+    assert_eq!(r.unwrap_err().kind(), io::ErrorKind::InvalidData);
+}
+
+#[test]
+fn local_cierre_sin_close_notify() {
+    let e = env();
+    let reply = b"HTTP/1.1 200 OK\r\n\r\ncuerpo hasta el cierre".to_vec();
+    // Entre registros: el final de los datos, como en Chrome y Schannel.
+    let mut st = e.setup(Faults { close_after_reply: Some(false), ..Faults::default() });
+    st.http_reply = Some(reply.clone());
+    let (got, r, unclean) = read_all(e.config(), st, b"GET / HTTP/1.1\r\n\r\n");
+    r.unwrap();
+    assert_eq!(got, reply);
+    assert!(unclean);
+    // A mitad de un registro: un corte.
+    let mut st = e.setup(Faults { close_after_reply: Some(true), ..Faults::default() });
+    st.http_reply = Some(reply.clone());
+    let (got, r, _) = read_all(e.config(), st, b"GET / HTTP/1.1\r\n\r\n");
+    assert_eq!(got, reply);
+    assert_eq!(r.unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
 }

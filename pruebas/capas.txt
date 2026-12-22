@@ -30,7 +30,7 @@ crate rsm-image      1  rsm-codec rsm-av1
 crate rsm-idb        1  rsm-codec dev:rsm-sys
 crate rsm-text       1  rsm-codec
 crate rsm-webgl-gpu  1  rsm-sys rsm-webgl
-crate rsm-crypto     1  rsm-sys
+crate rsm-crypto     1  rsm-sys rsm-url
 crate rsm-cache-wire 2  rsm-idb
 crate rsm-cache      3  rsm-sys rsm-url rsm-idb rsm-cache-wire
 crate rsm-mediaproc  1  rsm-sys rsm-media rsm-protocol

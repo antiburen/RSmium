@@ -8,7 +8,8 @@ None.
 
 ## Public interface
 - `Url`: parsing with every state, URL interface setters, relative resolution, serialization.
-- `Host`, `Origin`, `Site`, `psl`.
+- `Host`, `Origin`, `Site`, `psl` (`registrable_domain` and `is_public_suffix` with the whole list, as Chrome's sites
+  and cookies; `is_icann_suffix` with the ICANN section only, as Chrome's certificate wildcards).
 - `UrlSearchParams`, `form_urlencoded`, `percent`.
 - `ua`: user agent and Chrome version announced by the network stack and `navigator` (a single source).
 
@@ -23,4 +24,5 @@ are run as well. Not part of the smoke level.
 
 ## Key files
 `src/parser.rs`, `src/url.rs`, `src/host.rs`, `src/origin.rs`, `src/psl.rs`. Generated tables:
-`src/idna/tables.rs` (by `tools/gen_tables.py`) and `data/public_suffix_list.txt` (third-party data).
+`src/idna/tables.rs` (by `tools/gen_tables.py`) and `data/public_suffix_list.txt` (third-party data, also by
+`tools/gen_tables.py`; rules of the PRIVATE section end in ` p`).

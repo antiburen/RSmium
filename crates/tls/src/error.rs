@@ -100,6 +100,10 @@ pub enum Error {
     /// El servidor solo habla TLS 1.2 o anterior (sin senal de rebaja): se puede reintentar con
     /// otra implementacion que lo admita.
     Tls12Only,
+    /// El servidor contesto al primer ClientHello con la alerta `protocol_version` sin cifrar: no
+    /// habla TLS 1.3 y, como con [`Error::Tls12Only`], se puede reintentar con otra implementacion.
+    /// La misma alerta en cualquier otro momento es un [`Error::PeerAlert`].
+    VersionRefused,
     /// El servidor eligio TLS 1.2 marcando en su `random` que admite TLS 1.3: alguien en medio
     /// rebajo la version. Nunca se reintenta.
     Downgrade,
@@ -138,7 +142,7 @@ impl Error {
             Error::Crypto => Some(Alert::INTERNAL_ERROR),
             Error::Downgrade => Some(Alert::ILLEGAL_PARAMETER),
             Error::Tls12Only => Some(Alert::PROTOCOL_VERSION),
-            Error::PeerAlert(_) | Error::UnexpectedEof | Error::Io(_) => None,
+            Error::PeerAlert(_) | Error::VersionRefused | Error::UnexpectedEof | Error::Io(_) => None,
         }
     }
 }
@@ -149,6 +153,7 @@ impl fmt::Display for Error {
             Error::Protocol { alert, why } => write!(f, "TLS: {why} ({})", alert.name()),
             Error::PeerAlert(a) => write!(f, "TLS: el servidor envio la alerta {}", a.name()),
             Error::Tls12Only => f.write_str("TLS: el servidor no admite TLS 1.3"),
+            Error::VersionRefused => f.write_str("TLS: el servidor rechazo la version (protocol_version)"),
             Error::Downgrade => f.write_str("TLS: intento de rebajar la version"),
             Error::Certificate(c) => write!(f, "TLS: certificado rechazado ({c:?})"),
             Error::Crypto => f.write_str("TLS: fallo criptografico"),

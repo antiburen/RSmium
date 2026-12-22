@@ -35,5 +35,6 @@ pub fn check_leaf(server_name: &str, leaf: &[u8], now: i64) -> Result<(), CertEr
         LeafError::NotForServerAuth => CertError::Invalid("not valid for server authentication"),
         LeafError::KeyUsage => CertError::Invalid("key usage does not allow signatures"),
         LeafError::UnknownCriticalExtension => CertError::Invalid("unknown critical extension"),
+        LeafError::WeakKey => CertError::Invalid("RSA key shorter than 2048 bits"),
     })
 }
