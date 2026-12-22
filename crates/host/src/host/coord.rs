@@ -95,6 +95,7 @@ mod tests {
             url,
             address_space: rsm_net::AddressSpace::Public,
             isolation: Default::default(),
+            policy: Default::default(),
         };
         let k = key(&c, &net);
         assert!(k.incognito);

@@ -299,6 +299,13 @@ host: FontFaceEntry.unicode_range: String
 host: FontFaceEntry.weight: String
 host: FrameSel::Index(u32)
 host: FrameSel::Name(std::rc::Rc<str>)
+host: FrameTree.children: Vec<(u32, Vec<String>)>
+host: FrameTree.parent: Vec<String>
+host: FrameTree.same_children: Vec<u32>
+host: FrameTree.same_parent: bool
+host: FrameTree.same_top: bool
+host: FrameTree.self_index: u32
+host: FrameTree.top: Vec<String>
 host: Host: fn abort_fetch(&mut self, id: RequestId)
 host: Host: fn alert(&mut self, message: &str)
 host: Host: fn attribute_changed(&mut self, doc: &Document, node: NodeId, name: &str, old: Option<&str>)
@@ -333,6 +340,10 @@ host: Host: fn font_face_load(&mut self, doc: &Document, key: usize)
 host: Host: fn font_face_status(&mut self, key: usize) -> &'static str
 host: Host: fn font_faces(&mut self, doc: &Document) -> Vec<FontFaceEntry>
 host: Host: fn form_submitted(&mut self, form: NodeId)
+host: Host: fn frame_fullscreen_exit(&mut self, frame: u32)
+host: Host: fn fullscreen(&mut self, id: u32, on: bool)
+host: Host: fn fullscreen_allowed(&mut self) -> bool
+host: Host: fn fullscreen_stack(&mut self, doc: &Document, stack: &[NodeId])
 host: Host: fn gl_layers(&mut self) -> bool
 host: Host: fn has_focus(&mut self) -> bool
 host: Host: fn has_storage_access(&mut self) -> bool
@@ -469,7 +480,7 @@ host: NamedBase::Child(u32)
 host: NamedBase::Frame(u32)
 host: NamedBase::Parent
 host: NamedBase::Top
-host: NavigationRequest.body: Option<Vec<u8>>, pub content_type: Option<String>, pub target: String, pub user_gesture: bool, pub replace: bool, pub form: bool,
+host: NavigationRequest.body: Option<Vec<u8>>, pub content_type: Option<String>, pub target: String, pub user_gesture: bool, pub replace: bool, pub form: bool, pub source: Option<NodeId>,
 host: NavigationRequest.method: String
 host: NavigationRequest.url: String
 host: NavigationTiming.body: BodyTiming
@@ -583,6 +594,7 @@ host: struct BodyTiming
 host: struct BoxSizes
 host: struct FetchRequest
 host: struct FontFaceEntry
+host: struct FrameTree
 host: struct ImageState
 host: struct Intersection
 host: struct LockEntry

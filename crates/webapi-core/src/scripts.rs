@@ -649,7 +649,7 @@ fn run_pending(cx: &Cx, rt: &mut Runtime, p: Pending) -> Res<()> {
 }
 
 /// Punto de control de microtareas entre dos scripts de una misma tarea.
-fn checkpoint(cx: &Cx, rt: &mut Runtime) -> Res<()> {
+pub(crate) fn checkpoint(cx: &Cx, rt: &mut Runtime) -> Res<()> {
     match rt.run_microtasks() {
         Ok(()) => Ok(()),
         Err(e) => {

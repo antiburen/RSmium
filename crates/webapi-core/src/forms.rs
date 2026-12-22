@@ -335,6 +335,23 @@ fn state_changed(cx: &Cx, _rt: &mut Runtime, n: NodeId) {
 
 // ---- select y option ----
 
+/// Tras entrar o salir `node` de `parent`, o cambiar su atributo `selected`: si es una opcion (o
+/// un grupo) de un `<select>`, la eleccion de este pudo cambiar y quien la pinta debe saberlo.
+pub(crate) fn options_changed(cx: &Cx, rt: &mut Runtime, parent: NodeId, node: NodeId) {
+    let select = {
+        let d = cx.doc();
+        let option = html_is(&d, node, "option") || html_is(&d, node, "optgroup");
+        match option {
+            true if html_is(&d, parent, "select") => Some(parent),
+            true if html_is(&d, parent, "optgroup") => d.get(parent).and_then(|x| x.parent()).filter(|&g| html_is(&d, g, "select")),
+            _ => None,
+        }
+    };
+    if let Some(select) = select {
+        state_changed(cx, rt, select);
+    }
+}
+
 pub(crate) fn select_options(d: &Document, sel: NodeId) -> Vec<NodeId> {
     let mut out = Vec::new();
     for c in d.children(sel) {
@@ -383,6 +400,16 @@ fn option_selected_in(d: &Document, s: &State, o: NodeId) -> bool {
         .or_else(|| if display_size(d, sel) == 1 { opts.iter().find(|&&x| !option_disabled(d, x)).copied() } else { None });
     chosen == Some(o)
 }
+/// Las opciones elegidas de un `<select>`, de una sola pasada (hay listas de miles).
+fn selected_options(d: &Document, s: &State, sel: NodeId) -> Vec<NodeId> {
+    let opts = select_options(d, sel);
+    let mut marked = opts.iter().copied().filter(|&o| explicit_selected(d, s, o));
+    if has_attr(d, sel, "multiple") {
+        return marked.collect();
+    }
+    let first = || opts.iter().copied().find(|&o| display_size(d, sel) == 1 && !option_disabled(d, o));
+    marked.next_back().or_else(first).into_iter().collect()
+}
 pub(crate) fn option_selected(cx: &Cx, d: &Document, o: NodeId) -> bool {
     let s = cx.s.borrow();
     option_selected_in(d, &s, o)
@@ -423,6 +450,11 @@ fn select_option(cx: &Cx, rt: &mut Runtime, o: NodeId, v: bool) {
         e.dirty_selected = true;
     }
     state_changed(cx, rt, o);
+    // Quien muestra la eleccion es el `<select>`: sin avisar de el seguiria la anterior.
+    let select = option_select(&cx.doc(), o);
+    if let Some(select) = select {
+        state_changed(cx, rt, select);
+    }
 }
 fn selected_index(cx: &Cx, sel: NodeId) -> i32 {
     let d = cx.doc();
@@ -1151,6 +1183,7 @@ fn submit_form(cx: &Cx, rt: &mut Runtime, form: NodeId, submitter: Option<NodeId
             user_gesture,
             replace: false,
             form: true,
+            source: Some(form),
         }
     } else {
         if scheme == "http" || scheme == "https" || scheme == "file" {
@@ -1165,6 +1198,7 @@ fn submit_form(cx: &Cx, rt: &mut Runtime, form: NodeId, submitter: Option<NodeId
             user_gesture,
             replace: false,
             form: true,
+            source: Some(form),
         }
     };
     // CSP `form-action` (sin respaldo de `default-src`): negada, no se envia.
@@ -1184,6 +1218,7 @@ fn reset_form(cx: &Cx, rt: &mut Runtime, form: NodeId) -> Res<()> {
     let controls = form_controls(cx, form);
     let mut s = cx.s.borrow_mut();
     let d = cx.doc();
+    let reset = controls.clone();
     for c in controls {
         if let Some(x) = s.node_extra.get_mut(&c) {
             x.value = None;
@@ -1200,6 +1235,12 @@ fn reset_form(cx: &Cx, rt: &mut Runtime, form: NodeId) -> Res<()> {
                 }
             }
         }
+    }
+    drop(d);
+    drop(s);
+    // Lo que se pinta vuelve tambien a sus valores de partida.
+    for c in reset {
+        state_changed(cx, rt, c);
     }
     Ok(())
 }
@@ -1342,7 +1383,7 @@ fn activate(cx: &Cx, rt: &mut Runtime, a: NodeId, target: NodeId) -> Res<()> {
             let href = get_attr(&cx.doc(), a, "href").unwrap_or_default();
             if let Some(u) = crate::page::resolve(cx, &href) {
                 let tgt = get_attr(&cx.doc(), a, "target").unwrap_or_default();
-                crate::window_api::navigate_to(cx, rt, u, false, &tgt)?;
+                crate::window_api::navigate_from(cx, rt, u, false, &tgt, Some(a))?;
             }
         }
         "button" => {
@@ -1481,7 +1522,10 @@ pub(crate) fn dialog_details_extras(name: &str, c: Cls) -> Cls {
             return Err(dom_err(cx, rt, "InvalidStateError", "The element is not in a Document."));
         }
         domcore::set_attribute(cx, rt, n, None, None, "open", "")?;
-        cx.s.borrow_mut().node_extra.entry(n).or_default().dialog_modal = true;
+        let mut s = cx.s.borrow_mut();
+        s.enter_layer(n);
+        s.node_extra.entry(n).or_default().dialog_modal = true;
+        drop(s);
         state_changed(cx, rt, n);
         let target = {
             let d = cx.doc();
@@ -1734,7 +1778,7 @@ pub fn control_state(cx: &Cx, n: NodeId) -> Option<crate::ControlState> {
         return None;
     }
     let s = cx.s.borrow();
-    let selected = if name == "select" { select_options(&d, n).into_iter().filter(|&o| option_selected_in(&d, &s, o)).collect() } else { Vec::new() };
+    let selected = if name == "select" { selected_options(&d, &s, n) } else { Vec::new() };
     Some(crate::ControlState { value: control_value_in(&d, &s, n), checked: name == "input" && checked_in(&d, &s, n), selected })
 }
 

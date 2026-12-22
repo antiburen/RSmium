@@ -365,7 +365,7 @@ pub fn install(rt: &mut Runtime, host: Box<dyn Host>, o: &WindowOptions, doc: Do
     crate::eventloop::install(&cx, rt);
     crate::collections::install(rt).map_err(err)?;
     crate::attrs::install(rt).map_err(err)?;
-    crate::cssom::install(rt).map_err(err)?;
+    (crate::areas::areas().cssom_install)(rt).map_err(err)?;
     crate::data::install(&cx, rt).map_err(|v| rt.to_js_error(v).to_string())?;
     crate::net::install(&cx, rt).map_err(|v| rt.to_js_error(v).to_string())?;
     crate::custom::install(&cx, rt).map_err(|v| rt.to_js_error(v).to_string())?;
@@ -426,7 +426,10 @@ fn setup_global(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
         Ok(crate::exc::dom_err(&c1, rt, "DataCloneError", &m))
     });
     let c2 = cx.clone();
-    let is_host = rt.new_function("", 1, move |rt, call| Ok(Value::boolean(c2.obj_data(rt, call.arg(0)).is_some() || c2.node_of(rt, call.arg(0)).is_some())));
+    let is_host = rt.new_function("", 1, move |rt, call| {
+        let v = call.arg(0);
+        Ok(Value::boolean(c2.obj_data(rt, v).is_some() || c2.node_of(rt, v).is_some() || crate::frames::is_proxy(&c2, rt, v)))
+    });
     let det = rt.new_function("", 1, move |rt, call| {
         rt.detach_array_buffer(call.arg(0));
         Ok(Value::UNDEFINED)

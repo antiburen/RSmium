@@ -301,7 +301,9 @@ fn css_supports_escape_y_report_error() {
         assert(CSS.supports('(display: flex)')); assert(CSS.supports('display: flex')); assert(!CSS.supports('(display: nada)'));
         assert(CSS.supports('(display: flex) and (color: red)')); assert(!CSS.supports('(display: flex) and (color: nada)'));
         assert(CSS.supports('(display: nada) or (color: red)')); assert(CSS.supports('not (display: nada)')); assert(CSS.supports('((display: flex))'));
-        assert(CSS.supports('--mi-variable', 'lo que sea')); assert(!CSS.supports('selector(:has(a))')); assert(!CSS.supports('(display: flex'));
+        assert(CSS.supports('--mi-variable', 'lo que sea'));
+        // Como en Chrome: `selector()`, y lo que queda sin cerrar al final se cierra solo.
+        assert(CSS.supports('selector(:has(a))')); assert(CSS.supports('(display: flex')); assert(!CSS.supports('selector(::nada)')); assert(!CSS.supports('display: flex)'));
         eq(CSS.escape('a.b#c'), 'a\\.b\\#c'); eq(CSS.escape('1a'), '\\31 a'); eq(CSS.escape('-'), '\\-'); eq(CSS.escape('ñ_-x'), 'ñ_-x');
         window.visto = 0; addEventListener('error', e => { visto++; e.preventDefault(); }); reportError(new Error('avisado')); eq(visto, 1);
         "#,
@@ -401,4 +403,14 @@ fn console_summarizes_large_values() {
     let logs: Vec<String> = sh.console.borrow().iter().map(|c| c.1.clone()).collect();
     assert!(logs[0].len() < 2000 && logs[0].starts_with("[{k0: 0, k1: 1, k2: 2, k3: 3, k4: 4, ...}"), "{}", &logs[0][..200.min(logs[0].len())]);
     assert_eq!(logs[1], "{uno: 1, dos: {a: 1, b: 2, c: 3, d: 4, e: 5, ...}}");
+}
+
+/// Asignar `location` navega, como `location.href`, por cualquiera de sus nombres.
+#[test]
+fn asignar_location_navega() {
+    let (mut w, sh) = window();
+    js(&mut w, "location = '/a'; window.location = '/b'; self.location = '/c'; document.location = '/d'; new Document().location = '/nada'");
+    let pedidas: Vec<String> = sh.navigations.borrow().iter().map(|n| n.url.rsplit('/').next().unwrap().to_string()).collect();
+    assert_eq!(pedidas, ["a", "b", "c", "d"]);
+    assert_eq!(js(&mut w, "[typeof location, typeof document.location, document.location === location].join()"), "object,object,true");
 }

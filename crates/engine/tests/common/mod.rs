@@ -9,7 +9,7 @@ use rsm_engine::host::*;
 use rsm_gfx::{Color, DisplayList, IRect, Item, Paint};
 use rsm_text::FontDb;
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -65,7 +65,6 @@ pub struct Fake {
     pub console: Vec<(ConsoleLevel, String)>,
     /// Fuente y linea de cada mensaje de `console`.
     pub console_at: Vec<(String, u32)>,
-    pub alerts: Vec<String>,
     pub history: Vec<i32>,
     pub reloads: u32,
     /// Lo que el documento pide para sus marcos: (clave, peticion), claves retiradas,
@@ -102,6 +101,8 @@ pub struct Fake {
     pub audio_opens: Vec<(u32, u32)>,
     /// Reproductores cerrados, en orden (las llamadas de `media_calls` se consumen al servirlas).
     pub media_closed: Vec<u32>,
+    /// Pantalla completa pedida o dejada: (numero, entrar). La atiende quien use el anfitrion.
+    pub fullscreen: Vec<(u32, bool)>,
 }
 
 impl Fake {
@@ -132,6 +133,9 @@ impl Fake {
 }
 
 impl Host for Fake {
+    fn fullscreen(&mut self, id: u32, on: bool) {
+        self.fullscreen.push((id, on));
+    }
     fn media_open(&mut self, player: u32, url: &str, cors: MediaCors, _mime: &str) {
         self.media_calls.push(player::Call::Open { player, url: url.into(), cors });
     }
@@ -235,9 +239,6 @@ impl Host for Fake {
         self.console.push((level, message.into()));
         self.console_at.push((source.into(), line));
     }
-    fn alert(&mut self, message: &str) {
-        self.alerts.push(message.into());
-    }
     fn history_go(&mut self, delta: i32) {
         self.history.push(delta);
     }
@@ -279,6 +280,10 @@ impl Host for Fake {
 /// Servicios sincronos de mentira para los scripts: almacenamiento y cookies en memoria.
 #[derive(Default)]
 pub struct Services {
+    /// Dialogos que abrieron los scripts y lo que se les contesta, en orden (sin respuesta, se
+    /// cancelan).
+    pub dialogs: Vec<String>,
+    pub answers: VecDeque<Option<String>>,
     pub local: BTreeMap<String, String>,
     pub session: BTreeMap<String, String>,
     pub cookies: Vec<String>,
@@ -313,6 +318,19 @@ impl rsm_engine::host::ThreadCrypto for TestCrypto {
 }
 
 impl ScriptServices for Services {
+    fn dialog(&mut self, kind: ScriptDialog<'_>, message: &str) -> Option<String> {
+        let default = match kind {
+            ScriptDialog::Prompt(d) => format!(" [{d}]"),
+            _ => String::new(),
+        };
+        let name = match kind {
+            ScriptDialog::Alert => "alert",
+            ScriptDialog::Confirm => "confirm",
+            ScriptDialog::Prompt(_) => "prompt",
+        };
+        self.dialogs.push(format!("{name} {message}{default}"));
+        self.answers.pop_front().flatten()
+    }
     fn webgl_supported(&mut self) -> bool {
         self.webgl
     }

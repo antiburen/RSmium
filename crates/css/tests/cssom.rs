@@ -78,7 +78,8 @@ fn writing_properties() {
     assert!(b.set_property("margin", "1px 2px", true, &opts()));
     assert!(b.set_property("--theme", " dark ", false, &opts()));
     assert!(b.set_property("COLOR", "blue", false, &opts()));
-    assert_eq!(b.css_text(), "width: 10px; margin: 1px 2px !important; --theme: dark; color: rgb(0, 0, 255);");
+    // Lo que ya estaba cambia en su sitio, como en Chrome.
+    assert_eq!(b.css_text(), "color: rgb(0, 0, 255); width: 10px; margin: 1px 2px !important; --theme: dark;");
     // Valores invalidos o con `!important` dentro no cambian nada.
     assert!(!b.set_property("width", "banana", false, &opts()));
     assert!(!b.set_property("width", "5px !important", false, &opts()));
@@ -94,6 +95,34 @@ fn writing_properties() {
     assert!(b.set_property("width", "", false, &opts()));
     assert!(!b.set_property("width", "  ", false, &opts()));
     assert_eq!(b.property_value("width"), "");
+}
+
+/// Recorrer el bloque por indice poniendo cada declaracion como importante las alcanza todas:
+/// cambiar una no la mueve.
+#[test]
+fn changing_every_declaration_by_index_reaches_them_all() {
+    let mut b = block("display: flex; flex-direction: column; justify-content: center; width: 100%");
+    for i in 0..b.len() {
+        let name = b.item(i).unwrap();
+        let value = b.property_value(&name);
+        assert!(b.set_property(&name, &value, true, &opts()));
+    }
+    assert_eq!(b.css_text(), "display: flex !important; flex-direction: column !important; justify-content: center !important; width: 100% !important;");
+}
+
+/// Si detras de la propiedad cambiada hay una logica de su grupo (o al reves), pasa al final:
+/// en su sitio no ganaria.
+#[test]
+fn a_changed_property_moves_past_its_logical_rival() {
+    let mut b = block("margin-left: 1px; color: red; margin-inline-start: 2px; top: 1px");
+    assert!(b.set_property("margin-left", "3px", false, &opts()));
+    assert_eq!(b.css_text(), "color: rgb(255, 0, 0); margin-inline-start: 2px; top: 1px; margin-left: 3px;");
+    assert!(b.set_property("margin-inline-start", "4px", false, &opts()));
+    assert_eq!(b.css_text(), "color: rgb(255, 0, 0); top: 1px; margin-left: 3px; margin-inline-start: 4px;");
+    // Una logica de otro grupo no compite.
+    assert!(b.set_property("top", "5px", false, &opts()));
+    assert!(b.set_property("color", "blue", false, &opts()));
+    assert_eq!(b.css_text(), "color: rgb(0, 0, 255); top: 5px; margin-left: 3px; margin-inline-start: 4px;");
 }
 
 #[test]
@@ -178,8 +207,11 @@ fn rules_api() {
     assert_eq!(s.insert_rule("x! { }", 1), Err(CssError::Syntax));
     assert_eq!(s.insert_rule("g {} h {}", 1), Err(CssError::Syntax));
     // Nada puede ir antes de un `@import`, y un `@import` no puede ir tras otras reglas.
-    assert_eq!(s.insert_rule("z { top: 0 }", 0), Err(CssError::Syntax));
-    assert_eq!(s.insert_rule("@import 'b.css';", 3), Err(CssError::Syntax));
+    assert_eq!(s.insert_rule("z { top: 0 }", 0), Err(CssError::Hierarchy));
+    assert_eq!(s.insert_rule("@import 'b.css';", 3), Err(CssError::Hierarchy));
+    // `@namespace` va tras los `@import`, y solo si aun no hay otras reglas.
+    assert_eq!(s.insert_rule("@namespace x url(y);", 1), Err(CssError::State));
+    assert_eq!(s.insert_rule("@namespace x url(y);", 0), Err(CssError::Hierarchy));
     assert_eq!(s.insert_rule("@import 'b.css';", 1), Ok(1));
     assert_eq!(s.delete_rule(2), Ok(()));
     assert_eq!(s.delete_rule(99), Err(CssError::IndexSize));

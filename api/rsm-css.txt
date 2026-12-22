@@ -1,6 +1,11 @@
 # Interfaz publica de rsm-css (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
 CssRule:: fn child_rules(&self) -> &[CssRule]
+CssRule:: fn child_rules_mut(&mut self) -> Option<&mut Vec<CssRule>>
 CssRule:: fn css_text(&self) -> String
+FontFaceRule:: fn parse_descriptors(text: &str, options: &ParseOptions) -> Self
+Keyframe:: fn css_text(&self) -> String
+Keyframe:: fn key_text(&self) -> String
+Keyframe:: fn parse(text: &str, options: &ParseOptions) -> Option<Keyframe>
 StyleEngine:: fn add_sheet(&mut self, sheet: Rc<StyleSheet>, origin: Origin) -> SheetId
 StyleEngine:: fn admit_style_attr(&mut self, node: NodeId, text: Option<&str>)
 StyleEngine:: fn attribute_changed(&mut self, doc: &Document, node: NodeId, name: &str, old: Option<&str>)
@@ -42,10 +47,14 @@ StyleEngine:: fn uses_container_queries(&self) -> bool
 StyleEngine:: fn visited_colors(&self, node: NodeId) -> Option<VisitedColors>
 StyleRule:: fn block_mut(&mut self) -> &mut DeclarationBlock
 StyleRule:: fn set_selector_text(&mut self, text: &str) -> bool
+StyleRule:: fn set_selector_text_in(&mut self, text: &str, outer: Option<&SelectorList>) -> bool
+StyleSheet:: fn check_delete(&self, index: usize) -> Result<(), CssError>
 StyleSheet:: fn css_text(&self) -> String
 StyleSheet:: fn delete_rule(&mut self, index: usize) -> Result<(), CssError>
+StyleSheet:: fn insert(&mut self, rule: CssRule, index: usize) -> Result<usize, CssError>
 StyleSheet:: fn insert_rule(&mut self, text: &str, index: usize) -> Result<usize, CssError>
 StyleSheet:: fn parse(text: &str, options: ParseOptions) -> Self
+StyleSheet:: fn parse_rule(&self, text: &str, context: Option<Option<&SelectorList>>, depth: usize) -> Result<CssRule, CssError>
 StyleSheet:: fn pending_imports(&self) -> Vec<(usize, &ImportRule)>
 StyleSheet:: fn resolve_import(&mut self, index: usize, sheet: Rc<StyleSheet>) -> bool
 engine: RestyleStats.elements: usize
@@ -72,11 +81,15 @@ hints: enum FrameTrack
 hints: fn frameset_template(tracks: &[FrameTrack], gap: u32) -> String
 hints: fn frameset_tracks(list: &str) -> Vec<FrameTrack>
 impl CssRule
+impl FontFaceRule
+impl Keyframe
 impl StyleEngine
 impl StyleRule
 impl StyleSheet
 mod svg
+stylesheet: CssError::Hierarchy
 stylesheet: CssError::IndexSize
+stylesheet: CssError::State
 stylesheet: CssError::Syntax
 stylesheet: CssRule::Container { condition: Rc<ContainerCondition>, rules: Vec<CssRule> }
 stylesheet: CssRule::FontFace(Rc<FontFaceRule>)
@@ -105,7 +118,7 @@ stylesheet: FontFaceRule.style: FontStyle
 stylesheet: FontFaceRule.unicode_range: Vec<(u32, u32)>
 stylesheet: FontFaceRule.weight: (f32, f32)
 stylesheet: FontSource::Url { url: UrlRef, format: Option<Box<str>> }, Local(Rc<str>),
-stylesheet: ImportRule.layer: Option<Option<LayerName>>, pub supports: Option<bool>, pub media: MediaList, pub sheet: Option<Rc<StyleSheet>>,
+stylesheet: ImportRule.layer: Option<Option<LayerName>>, pub supports: Option<bool>, pub supports_text: Option<Box<str>>, pub media: MediaList, pub sheet: Option<Rc<StyleSheet>>,
 stylesheet: ImportRule.url: UrlRef
 stylesheet: Keyframe.block: Rc<DeclarationBlock>
 stylesheet: Keyframe.offsets: Vec<f32>
@@ -122,6 +135,7 @@ stylesheet: enum CssError
 stylesheet: enum CssRule
 stylesheet: enum FontDisplay
 stylesheet: enum FontSource
+stylesheet: fn parse_keyframe_selector(text: &str) -> Option<Vec<f32>>
 stylesheet: struct FontFaceRule
 stylesheet: struct ImportRule
 stylesheet: struct Keyframe
@@ -133,6 +147,8 @@ stylist: Origin::Author
 stylist: Origin::User
 stylist: Origin::UserAgent
 stylist: enum Origin
+supports: fn supports_condition(text: &str) -> bool
+supports: fn supports_declaration(name: &str, value: &str) -> bool
 svg: const PREFIX: &str
 svg: const PROPS: &[&str]
 svg: fn preprocess(css: &str) -> Cow<'_, str>
@@ -153,5 +169,6 @@ use rsm_css_syntax::limits
 use rsm_css_values::values
 use selector::{ AttrOp, AttrSelector, Combinator, Compound, Nth, NthKind, PseudoClass, PseudoElement, RelativeSelector, Selector, SelectorList, Simple, parse_selector_list }
 use shorthand::ShorthandId
-use stylesheet::{CssError, CssRule, FontDisplay, FontFaceRule, FontSource, ImportRule, Keyframe, KeyframesRule, LayerName, StyleRule, StyleSheet}
+use stylesheet::{ CssError, CssRule, FontDisplay, FontFaceRule, FontSource, ImportRule, Keyframe, KeyframesRule, LayerName, StyleRule, StyleSheet, parse_keyframe_selector }
 use stylist::Origin
+use supports::{supports_condition, supports_declaration}

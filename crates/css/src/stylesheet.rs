@@ -3,9 +3,10 @@
 use crate::context::Ctx;
 use crate::declaration::{Declaration, DeclarationBlock, ParseOptions, descriptors, parse_declaration, parse_declarations_only};
 use crate::limits::*;
-use crate::media::{Condition, ContainerCondition, MediaList};
+use crate::media::{ContainerCondition, MediaList};
 use crate::parser::Parser;
 use crate::selector::{SelectorList, SelectorParser};
+use crate::supports::condition;
 use crate::token::{Token, close_open_constructs, preprocess, tokenize};
 use crate::util::{lower, write_ident, write_string};
 use crate::values::{CssValue, FontStretch, FontStyle, FontWeight, UrlRef};
@@ -75,6 +76,8 @@ pub struct ImportRule {
     pub layer: Option<Option<LayerName>>,
     /// Resultado de `supports()`, si lo hay.
     pub supports: Option<bool>,
+    /// Lo escrito dentro de `supports()`.
+    pub supports_text: Option<Box<str>>,
     pub media: MediaList,
     /// Hoja importada. La carga el integrador y la entrega con
     /// [`StyleSheet::resolve_import`].
@@ -137,9 +140,13 @@ pub struct StyleSheet {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CssError {
-    /// El texto no es una regla valida, o no puede ir en esa posicion.
+    /// El texto no es una sola regla valida.
     Syntax,
     IndexSize,
+    /// La regla no puede ir ahi.
+    Hierarchy,
+    /// `@namespace` en una hoja que ya tiene otras reglas.
+    State,
 }
 
 struct SheetParser<'a> {
@@ -172,34 +179,6 @@ fn layer_name(p: &mut Parser) -> Option<LayerName> {
     }
     let reserved = |s: &str| ["initial", "inherit", "unset", "revert", "revert-layer", "default"].iter().any(|k| s.eq_ignore_ascii_case(k));
     (!name.iter().any(|s| reserved(s))).then_some(name)
-}
-
-/// Evalua una condicion de `@supports`.
-fn supports(p: &mut Parser, opts: &ParseOptions) -> Option<bool> {
-    let mut leaf = |p: &mut Parser| -> Option<bool> {
-        let name = p.ident()?;
-        p.colon().then_some(())?;
-        let ok = parse_declaration(name, p, opts, &mut Vec::new());
-        p.exhaust();
-        Some(ok)
-    };
-    let mut function = |name: &str, p: &mut Parser| -> Option<bool> {
-        match name {
-            "selector" => {
-                let ok = SelectorParser::new(None, false).parse_list(p).is_some();
-                Some(ok)
-            }
-            "font-format" => {
-                let f = lower(p.ident()?);
-                Some(matches!(&*f, "truetype" | "opentype" | "woff" | "woff2"))
-            }
-            "font-tech" => Some(false),
-            _ => None,
-        }
-    };
-    let c = Condition::parse(p, &mut leaf, &mut function)?;
-    p.finish()?;
-    Some(c.eval(&|v| Some(*v)).unwrap_or(false))
 }
 
 impl SheetParser<'_> {
@@ -364,17 +343,18 @@ impl SheetParser<'_> {
                 } else {
                     None
                 };
-                let supports = match pre.function("supports") {
+                let (supports, supports_text) = match pre.function("supports") {
                     Some(mut f) => {
+                        let text: Box<str> = f.rest().trim().into();
                         // Admite una condicion o una declaracion suelta.
                         let mut decl = f.clone();
                         let direct = decl.ident().filter(|_| decl.colon()).map(|n| parse_declaration(n, &decl, self.opts, &mut Vec::new()));
-                        Some(direct.or_else(|| supports(&mut f, self.opts)).unwrap_or(false))
+                        (Some(direct.or_else(|| condition(&mut f, self.opts)).unwrap_or(false)), Some(text))
                     }
-                    None => None,
+                    None => (None, None),
                 };
                 let media = MediaList::parse(pre);
-                Some(CssRule::Import(ImportRule { url, layer, supports, media, sheet: None }))
+                Some(CssRule::Import(ImportRule { url, layer, supports, supports_text, media, sheet: None }))
             }
             ("namespace", None) if namespaces && !in_style => {
                 let prefix: Box<str> = pre.ident().unwrap_or("").into();
@@ -396,7 +376,7 @@ impl SheetParser<'_> {
                 Some(CssRule::Media { media, rules: self.group(b, parent, in_style) })
             }
             ("supports", Some(b)) => {
-                let enabled = supports(pre, self.opts).unwrap_or(false);
+                let enabled = condition(pre, self.opts).unwrap_or(false);
                 let rules = self.group(b, parent, in_style);
                 Some(CssRule::Supports { condition: prelude_text, enabled, rules })
             }
@@ -414,7 +394,7 @@ impl SheetParser<'_> {
                 pre.finish()?;
                 Some(CssRule::LayerStatement(names))
             }
-            ("font-face", Some(b)) if !in_style => font_face(b, self.opts).map(|f| CssRule::FontFace(f.into())),
+            ("font-face", Some(b)) if !in_style => Some(CssRule::FontFace(font_face(b, self.opts).into())),
             ("keyframes" | "-webkit-keyframes" | "-moz-keyframes", Some(b)) if !in_style => {
                 let name: Rc<str> = match pre.next()? {
                     Token::Ident(i) if !i.eq_ignore_ascii_case("none") => (&**i).into(),
@@ -444,13 +424,7 @@ impl SheetParser<'_> {
                 break;
             }
             let mut block = p.nested();
-            let offsets = prelude.comma_list(|p| match p.next()? {
-                Token::Ident(i) if i.eq_ignore_ascii_case("from") => Some(0.0),
-                Token::Ident(i) if i.eq_ignore_ascii_case("to") => Some(1.0),
-                Token::Percentage(v) if (0.0..=100.0).contains(v) => Some(v / 100.0),
-                _ => None,
-            });
-            let Some(offsets) = offsets.filter(|_| prelude.at_end()) else { continue };
+            let Some(offsets) = keyframe_offsets(&mut prelude) else { continue };
             let mut decls = Vec::new();
             parse_declarations_only(&mut block, self.opts, &mut decls);
             // `!important` no vale dentro de un fotograma.
@@ -460,6 +434,24 @@ impl SheetParser<'_> {
         }
         frames
     }
+}
+
+/// Posiciones de un fotograma: `from`, `to` o porcentajes, separados por comas.
+fn keyframe_offsets(p: &mut Parser) -> Option<Vec<f32>> {
+    let offsets = p.comma_list(|p| match p.next()? {
+        Token::Ident(i) if i.eq_ignore_ascii_case("from") => Some(0.0),
+        Token::Ident(i) if i.eq_ignore_ascii_case("to") => Some(1.0),
+        Token::Percentage(v) if (0.0..=100.0).contains(v) => Some(v / 100.0),
+        _ => None,
+    });
+    offsets.filter(|_| p.at_end())
+}
+
+/// `keyText`, `findRule()` y `deleteRule()` de `@keyframes`.
+pub fn parse_keyframe_selector(text: &str) -> Option<Vec<f32>> {
+    let src = preprocess(text);
+    let toks = tokenize(&src);
+    keyframe_offsets(&mut Parser::new(&src, &toks))
 }
 
 fn unicode_range(text: &str) -> Option<Vec<(u32, u32)>> {
@@ -478,7 +470,7 @@ fn unicode_range(text: &str) -> Option<Vec<(u32, u32)>> {
         .collect()
 }
 
-fn font_face(p: &mut Parser, opts: &ParseOptions) -> Option<FontFaceRule> {
+fn font_face(p: &mut Parser, opts: &ParseOptions) -> FontFaceRule {
     let cx = Ctx::parse_time(false, opts.base.as_ref());
     let mut face = FontFaceRule {
         family: "".into(),
@@ -617,8 +609,42 @@ fn font_face(p: &mut Parser, opts: &ParseOptions) -> Option<FontFaceRule> {
             face.descriptors.push(((&*name).into(), text));
         }
     }
-    // Sin familia o sin fuentes, la regla no define nada.
-    (!face.family.is_empty() && !face.sources.is_empty()).then_some(face)
+    face
+}
+
+impl FontFaceRule {
+    /// La regla que definen los descriptores escritos en `text` (`style` de `CSSFontFaceRule`).
+    pub fn parse_descriptors(text: &str, options: &ParseOptions) -> Self {
+        let src = preprocess(text);
+        let toks = tokenize(&src);
+        font_face(&mut Parser::new(&src, &toks), options)
+    }
+}
+
+impl Keyframe {
+    /// Un fotograma suelto (`appendRule` de `@keyframes`).
+    pub fn parse(text: &str, options: &ParseOptions) -> Option<Keyframe> {
+        let src = preprocess(text);
+        let toks = tokenize(&src);
+        let mut parser = SheetParser { opts: options, namespaces: Vec::new(), depth: 0, imports_allowed: false, namespaces_allowed: false };
+        let mut frames = parser.keyframes(&mut Parser::new(&src, &toks));
+        (frames.len() == 1).then(|| frames.remove(0))
+    }
+
+    pub fn key_text(&self) -> String {
+        let mut out = String::new();
+        for (i, o) in self.offsets.iter().enumerate() {
+            out.push_str(if i > 0 { ", " } else { "" });
+            crate::util::write_unit(o * 100.0, "%", &mut out);
+        }
+        out
+    }
+
+    pub fn css_text(&self) -> String {
+        let block = self.block.css_text();
+        let space = if block.is_empty() { "" } else { " " };
+        format!("{} {{ {block}{space}}}", self.key_text())
+    }
 }
 
 impl StyleSheet {
@@ -662,17 +688,74 @@ impl StyleSheet {
         if index > self.rules.len() {
             return Err(CssError::IndexSize);
         }
-        let mut parsed = Self::parse(text, self.options.clone()).rules;
-        if parsed.len() != 1 {
-            return Err(CssError::Syntax);
+        let rule = self.parse_rule(text, None, 0)?;
+        self.insert(rule, index)
+    }
+
+    /// La regla que escribe `text` para insertarla en esta hoja. `context`: `None`, en la propia
+    /// hoja; `Some(None)`, en un grupo; `Some(Some(selectores))`, anidada en la regla de estilo
+    /// que los tiene (o en un grupo dentro de ella). `depth` son las reglas que la contendran.
+    pub fn parse_rule(&self, text: &str, context: Option<Option<&SelectorList>>, depth: usize) -> Result<CssRule, CssError> {
+        let mut end = text.len().min(MAX_SHEET_BYTES);
+        while !text.is_char_boundary(end) {
+            end -= 1;
         }
-        let rule = parsed.remove(0);
-        // Los `@import` van antes que todo lo demas, y nada puede colarse entre ellos.
-        let is_import = |r: &CssRule| matches!(r, CssRule::Import(_));
-        let before_ok = self.rules[..index].iter().all(|r| is_import(r) || matches!(r, CssRule::LayerStatement(_)));
-        let after_import = self.rules[index..].iter().any(is_import);
-        if (is_import(&rule) && !before_ok) || (!is_import(&rule) && after_import) {
-            return Err(CssError::Syntax);
+        let src = preprocess(&text[..end]);
+        let toks = tokenize(&src);
+        let namespaces = self.rules.iter().filter_map(|r| match r {
+            CssRule::Namespace { prefix, url } => Some((prefix.clone(), namespace_of(url))),
+            _ => None,
+        });
+        let mut parser = SheetParser { opts: &self.options, namespaces: namespaces.collect(), depth, imports_allowed: true, namespaces_allowed: true };
+        let mut p = Parser::new(&src, &toks);
+        if context.is_some()
+            && let Some(Token::AtKeyword(name)) = p.peek()
+        {
+            let name = lower(name);
+            let nested = context.flatten().is_some();
+            if matches!(&*name, "import" | "namespace") || nested && matches!(&*name, "font-face" | "keyframes" | "-webkit-keyframes" | "page" | "property") {
+                return Err(CssError::Hierarchy);
+            }
+        }
+        let mut rules = match context {
+            None => parser.rule_list(&mut p, true),
+            Some(None) => parser.rule_list(&mut p, false),
+            Some(Some(parent)) => {
+                let (leading, mut rules) = parser.block_contents(&mut p, Some(parent));
+                if !leading.is_empty() {
+                    rules.insert(0, CssRule::NestedDeclarations(DeclarationBlock::from_declarations(leading).into()));
+                }
+                rules
+            }
+        };
+        match rules.pop() {
+            Some(rule) if rules.is_empty() && !matches!(rule, CssRule::Unknown { .. }) => Ok(rule),
+            _ => Err(CssError::Syntax),
+        }
+    }
+
+    /// Pone una regla ya analizada en `index`, si el orden de la hoja lo permite.
+    pub fn insert(&mut self, rule: CssRule, index: usize) -> Result<usize, CssError> {
+        if index > self.rules.len() {
+            return Err(CssError::IndexSize);
+        }
+        // Primero los `@import`, luego los `@namespace` y despues lo demas; `@layer a;` puede
+        // ir delante de todos.
+        let order = |r: &CssRule| match r {
+            CssRule::LayerStatement(_) => None,
+            CssRule::Import(_) => Some(0),
+            CssRule::Namespace { .. } => Some(1),
+            _ => Some(2),
+        };
+        if let Some(rank) = order(&rule) {
+            let fits = self.rules[..index].iter().all(|r| order(r).is_none_or(|o| o <= rank))
+                && self.rules[index..].iter().all(|r| order(r).is_none_or(|o| o >= rank));
+            if !fits {
+                return Err(CssError::Hierarchy);
+            }
+            if rank == 1 && self.rules.iter().any(|r| order(r) == Some(2)) {
+                return Err(CssError::State);
+            }
         }
         self.rules.insert(index, rule);
         Ok(index)
@@ -680,10 +763,18 @@ impl StyleSheet {
 
     /// `deleteRule()`.
     pub fn delete_rule(&mut self, index: usize) -> Result<(), CssError> {
-        if index >= self.rules.len() {
-            return Err(CssError::IndexSize);
-        }
+        self.check_delete(index)?;
         self.rules.remove(index);
+        Ok(())
+    }
+
+    /// Si la regla de `index` se puede borrar.
+    pub fn check_delete(&self, index: usize) -> Result<(), CssError> {
+        let Some(rule) = self.rules.get(index) else { return Err(CssError::IndexSize) };
+        let preamble = |r: &CssRule| matches!(r, CssRule::Import(_) | CssRule::Namespace { .. } | CssRule::LayerStatement(_));
+        if matches!(rule, CssRule::Namespace { .. }) && !self.rules.iter().all(preamble) {
+            return Err(CssError::State);
+        }
         Ok(())
     }
 
@@ -697,13 +788,23 @@ impl StyleSheet {
 impl StyleRule {
     /// Cambia `selectorText`. `false` si el texto no es una lista de selectores valida.
     pub fn set_selector_text(&mut self, text: &str) -> bool {
-        match crate::selector::parse_selector_list(text) {
-            Some(list) => {
-                self.selectors = list;
-                true
+        self.set_selector_text_in(text, None)
+    }
+
+    /// Como [`Self::set_selector_text`] en una regla anidada en la de selectores `outer`.
+    pub fn set_selector_text_in(&mut self, text: &str, outer: Option<&SelectorList>) -> bool {
+        let list = match outer {
+            Some(outer) => {
+                let src = preprocess(text);
+                let toks = tokenize(&src);
+                SelectorParser::new(Some(outer), true).parse_list(&mut Parser::new(&src, &toks))
             }
-            None => false,
-        }
+            None => crate::selector::parse_selector_list(text),
+        };
+        let Some(list) = list else { return false };
+        self.selectors = list;
+        reparent(&mut self.rules, &self.selectors);
+        true
     }
 
     /// Declaraciones de la regla, para modificarlas.
@@ -728,6 +829,36 @@ impl CssRule {
             | Self::Layer { rules, .. }
             | Self::Container { rules, .. } => rules,
             _ => &[],
+        }
+    }
+
+    /// Reglas hijas de un grupo, para modificarlas.
+    pub fn child_rules_mut(&mut self) -> Option<&mut Vec<CssRule>> {
+        match self {
+            Self::Style(StyleRule { rules, .. })
+            | Self::Media { rules, .. }
+            | Self::Supports { rules, .. }
+            | Self::Layer { rules, .. }
+            | Self::Container { rules, .. } => Some(rules),
+            _ => None,
+        }
+    }
+}
+
+/// Las reglas anidadas guardan los selectores de la que las contiene (para `&`): al cambiar esos,
+/// hay que dárselos de nuevo. La profundidad esta acotada al leerlas.
+fn reparent(rules: &mut [CssRule], parent: &SelectorList) {
+    for rule in rules {
+        match rule {
+            CssRule::Style(s) => {
+                let text = s.selectors.to_css();
+                s.set_selector_text_in(&text, Some(parent));
+            }
+            other => {
+                if let Some(children) = other.child_rules_mut() {
+                    reparent(children, parent);
+                }
+            }
         }
     }
 }
@@ -807,6 +938,9 @@ fn write_rule(rule: &CssRule, indent: usize, out: &mut String) {
                 Some(None) => out.push_str(" layer"),
                 None => {}
             }
+            if let Some(supports) = &imp.supports_text {
+                out.push_str(&format!(" supports({})", close_open_constructs(supports)));
+            }
             if !imp.media.text.is_empty() {
                 out.push(' ');
                 out.push_str(&imp.media.text);
@@ -837,11 +971,8 @@ fn write_rule(rule: &CssRule, indent: usize, out: &mut String) {
             for f in &k.frames {
                 out.push_str(&pad);
                 out.push_str("  ");
-                for (i, o) in f.offsets.iter().enumerate() {
-                    out.push_str(if i > 0 { ", " } else { "" });
-                    crate::util::write_unit(o * 100.0, "%", out);
-                }
-                out.push_str(&format!(" {{ {} }}\n", f.block.css_text()));
+                out.push_str(&f.css_text());
+                out.push('\n');
             }
             out.push_str(&pad);
             out.push('}');

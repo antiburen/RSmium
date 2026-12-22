@@ -139,6 +139,9 @@ pub(crate) struct Doc {
     pub(crate) open_scripts: u32,
     pub(crate) base_set: bool,
     title: Option<String>,
+    /// El historial o la cache de ida y vuelta pueden haber dejado a la vista otro titulo que
+    /// `title`: el siguiente se cuenta aunque sea el mismo.
+    title_stale: bool,
     pub(crate) policy: Option<ReferrerPolicy>,
     loading: HashMap<u32, Loading>,
     next_load: u32,
@@ -183,6 +186,8 @@ pub(crate) struct Doc {
     /// Base que fijaria un `<base>` visto por el escaner.
     scan_base: Option<Url>,
     preloads: Vec<Preload>,
+    /// Sin scripts: el video cuyo boton pidio la pantalla completa y espera respuesta.
+    pub(crate) pending_full: Option<NodeId>,
     /// URL ya pedidas por el documento, para no adelantarlas otra vez.
     asked: std::collections::HashSet<Rc<str>>,
 }
@@ -235,6 +240,8 @@ pub struct Page {
     visited: Rc<std::collections::HashSet<String>>,
     /// La pagina es un marco dentro de otra.
     frame: Option<FrameOptions>,
+    /// Lo ultimo que el navegador dijo de los marcos de otras ventanas para el documento actual.
+    frame_tree: Option<FrameTree>,
     pub(crate) doc: Option<Doc>,
     /// Cuando acabo el ultimo calculo de estilos y layout, y lo que costo.
     laid: Option<(Instant, Duration)>,
@@ -288,7 +295,7 @@ impl Page {
             gl_overlay: false,
             screen: None,
         };
-        Page { env, clock: DocTime::default(), manual: false, visited: Rc::default(), frame: None, doc: None, laid: None }
+        Page { env, clock: DocTime::default(), manual: false, visited: Rc::default(), frame: None, frame_tree: None, doc: None, laid: None }
     }
 
     /// La pagina es un marco dentro de otra: vale para los documentos que se carguen a partir
@@ -298,6 +305,18 @@ impl Page {
         self.env.no_scrollbars = frame.no_scrollbars;
         self.env.frame_margin = frame.margin;
         self.frame = Some(frame);
+    }
+
+    /// Los marcos de las ventanas ajenas que el documento puede tocar (ver [`FrameTree`]).
+    pub fn frame_tree(&mut self, tree: FrameTree) {
+        self.frame_tree = Some(tree);
+        self.apply_frame_tree();
+    }
+
+    fn apply_frame_tree(&mut self) {
+        if let (Some(s), Some(tree)) = (self.doc.as_mut().and_then(|d| d.dom.script_mut()), &self.frame_tree) {
+            s.window.set_frame_tree(tree.clone());
+        }
     }
 
     /// El marco `key` del documento termino de cargar.
@@ -341,6 +360,25 @@ impl Page {
     pub fn coord_event(&mut self, host: &mut dyn Host, ctx: u32, ev: rsm_webapi::CoordEvent) {
         if let Some(d) = &mut self.doc {
             d.js(|w| w.coord_event(ctx, ev));
+        }
+        self.sync(host);
+    }
+
+    /// Respuesta del anfitrion a [`Host::fullscreen`] (la peticion `id`) o, con `id` cero,
+    /// salida de la pantalla completa que decidio el. El tamano nuevo de la ventana debe llegar
+    /// antes.
+    pub fn fullscreen_reply(&mut self, host: &mut dyn Host, id: u32, on: bool) {
+        if let Some(d) = &mut self.doc {
+            d.fullscreen_reply(host, id, on);
+        }
+        self.sync(host);
+    }
+
+    /// El elemento del marco `key` entra (`on`) o sale de pantalla completa porque su documento
+    /// lo pide y el anfitrion lo permite.
+    pub fn frame_fullscreen(&mut self, host: &mut dyn Host, key: u32, on: bool) {
+        if let Some(d) = &mut self.doc {
+            d.frame_fullscreen(host, key, on);
         }
         self.sync(host);
     }
@@ -415,6 +453,7 @@ impl Page {
         let mut d = Doc::new(self.env.clone(), head, script, None, self.clock, self.frame.clone());
         d.visited = self.visited.clone();
         self.doc = Some(d);
+        self.frame_tree = None;
         let d = self.doc.as_mut().expect("recien creado");
         d.begin(host, head);
         d.report(host);
@@ -441,6 +480,7 @@ impl Page {
         n.begin(host, &head);
         n.data(host, &raw);
         self.doc = Some(n);
+        self.apply_frame_tree();
     }
 
     /// Fin del documento; `failed` si la descarga se corto.
@@ -647,6 +687,9 @@ impl Page {
             if let crate::media::MediaUpdate::State(rsm_media::element::Update::Error { code, message }) = &update {
                 host.warn(&format!("No se puede reproducir el medio (error {code}): {message}"), d.url.as_str());
             }
+            if matches!(update, crate::media::MediaUpdate::State(_)) {
+                d.deliver_media_events(host);
+            }
             d.media_event(player, update);
             let now = d.now();
             d.media_tick(host, now);
@@ -736,6 +779,7 @@ impl Page {
     pub fn thaw(&mut self, host: &mut dyn Host) {
         if let Some(d) = &mut self.doc {
             d.hid = false;
+            d.title_stale = true;
             d.js(|w| w.page_transition(true, true));
         }
         host.invalidate(None);
@@ -754,6 +798,7 @@ impl Page {
                 d.entry_scroll.insert(d.entry, d.view.root_scroll(doc));
             }
             d.entry = index;
+            d.title_stale = true;
             // Como Chrome: la entrada vuelve donde se dejo; si no se conoce, a su fragmento.
             match (d.entry_scroll.get(&index).copied(), doc.document_element()) {
                 (Some((x, y)), Some(root)) => {

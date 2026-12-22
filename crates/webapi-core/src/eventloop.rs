@@ -445,6 +445,8 @@ fn cancel_frame(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
 /// Ejecuta los callbacks de `requestAnimationFrame` pendientes.
 #[doc(hidden)] // interno de rsm-webapi
 pub fn run_frames(cx: &Cx, rt: &mut Runtime, now: f64) -> Res<()> {
+    // Los eventos de pantalla completa van antes que los callbacks, que incluyen los que pidan.
+    let _ = crate::fullscreen::run_events(cx, rt);
     let list = std::mem::take(&mut cx.page.borrow_mut().ev.frames);
     let ms = crate::window_api::coarse(now);
     let t = Value::number(ms);
@@ -584,6 +586,11 @@ pub fn deliver_message_ports(cx: &Cx, rt: &mut Runtime, target: Value, data: Val
     });
     cx.slot_set(rt, ev, "data", data)?;
     cx.slot_set(rt, ev, "source", source)?;
+    // De un puerto no se sabe quien escribe; de una ventana, su origen (ver `Origin.from`).
+    if !origin.is_empty() {
+        let sender = sv(rt, origin)?;
+        cx.slot_set(rt, ev, crate::origin_api::SENDER, sender)?;
+    }
     let ports = array(rt, ports)?;
     let f = cx.misc(rt, "freeze");
     let ports = call_fn(cx, rt, f, &[ports])?;

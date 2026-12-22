@@ -302,6 +302,9 @@ pub const BOOKMARKS_EMPTY_BAR: &Text = &Text::new(
 // Dialogos
 pub const OK: &Text = &Text::new("Aceptar", "OK");
 pub const CANCEL: &Text = &Text::new("Cancelar", "Cancel");
+pub const THIS_PAGE_SAYS: &Text = &Text::new("Esta página dice", "This page says");
+pub const EMBEDDED_PAGE_SAYS: &Text = &Text::new("Una página incrustada sin dirección dice", "An embedded page with no address says");
+pub const DIALOG_MUTE: &Text = &Text::new("No dejar que esta página abra más diálogos", "Don't let this page create more dialogs");
 pub const HANG_TITLE: &Text = &Text::new("La página no responde", "Page unresponsive");
 pub const HANG_TEXT: &Text = &Text::new("Puedes esperar a que responda o salir de la página.", "You can wait for it to become responsive or exit the page.");
 pub const HANG_KILL: &Text = &Text::new("Salir de la página", "Exit page");
@@ -621,6 +624,9 @@ pub const ALL: &[(&str, &Text)] = &[
     ("BOOKMARKS_EMPTY_BAR", BOOKMARKS_EMPTY_BAR),
     ("OK", OK),
     ("CANCEL", CANCEL),
+    ("THIS_PAGE_SAYS", THIS_PAGE_SAYS),
+    ("EMBEDDED_PAGE_SAYS", EMBEDDED_PAGE_SAYS),
+    ("DIALOG_MUTE", DIALOG_MUTE),
     ("HANG_TITLE", HANG_TITLE),
     ("HANG_TEXT", HANG_TEXT),
     ("HANG_KILL", HANG_KILL),
@@ -771,6 +777,7 @@ pub const ALL: &[(&str, &Text)] = &[
     ("FORM_PATTERN", FORM_PATTERN),
     ("FILE_BUTTON", FILE_BUTTON),
     ("FILE_NONE", FILE_NONE),
+    ("FULLSCREEN_EXIT", FULLSCREEN_EXIT),
 ];
 
 /// Intervalos de "Borrar datos", del mas corto al mas largo.
@@ -843,8 +850,17 @@ pub fn storage_access_prompt(top: &str) -> String {
     tr(format!("Usar sus cookies e información mientras navegas por {top}"), format!("Use its cookies and site data while you browse {top}"))
 }
 
+pub fn fullscreen_by(origin: &str) -> String {
+    tr(format!("{origin} está a pantalla completa"), format!("{origin} is full screen"))
+}
+pub const FULLSCREEN_EXIT: &Text = &Text::new("Pulsa Esc para salir", "Press Esc to exit full screen");
+
 pub fn page_says(origin: &str) -> String {
     tr(format!("{origin} dice"), format!("{origin} says"))
+}
+
+pub fn embedded_page_says(origin: &str) -> String {
+    tr(format!("Una página incrustada de {origin} dice"), format!("An embedded page at {origin} says"))
 }
 
 pub fn wants(origin: &str) -> String {

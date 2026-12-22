@@ -17,11 +17,23 @@ Sus métodos y accesores actúan sobre la ventana dueña de su `this`, como en C
 blanco al `history` de la página para navegar.
 
 `frames[i]`, `frames[nombre]` y `window[nombre]` dan las ventanas de los marcos del documento (el nombre de un marco va antes que
-el `id` de un elemento), y en una ventana de otro origen dan sus marcos por posición o nombre: el navegador los resuelve contra
-el árbol al usarlos. Un hermano con nombre único es el mismo objeto como `parent.frames[nombre]` y como `e.source`, y
-`parent.frames[mi nombre]` es la propia ventana. De una ventana de otro origen solo se leen además `postMessage`, `location`,
-`parent`, `top`, `frames`, `closed`, `focus`, `blur`, `close`, `length`, `opener`, `window` y `self`, y solo se escribe
-`location`: lo demás lanza `SecurityError`. `scrolling="no"` quita las barras al documento del marco y el desplazamiento con la
+el `id` de un elemento). Una ventana ajena (cualquier marco que no sea un documento inicial en blanco, también uno del mismo
+origen) y su `location` son los objetos de origen cruzado de la norma: sin prototipo, con los marcos por posición o nombre,
+`postMessage`, `location`, `parent`, `top`, `frames`, `closed`, `focus`, `blur`, `close`, `length`, `opener`, `window`, `self`
+y `then`; en `location`, solo escribir `href` y llamar a `replace`; leer, escribir, definir o borrar cualquier otra cosa lanza
+`SecurityError`, y clonarlos, `DataCloneError`. El navegador dice a cada documento cómo se llaman y cuántos son los marcos de
+la ventana superior, de la que lo contiene y de sus propios marcos (`FrameTree`), así que `length`, los accesos por nombre
+(el patrón de buscar un marco `__tcfapiLocator` subiendo por `parent`) y por posición responden como en la norma, y un hermano
+es la misma referencia por posición, por nombre y como `e.source`. El nombre es el del atributo del elemento. De las ventanas
+de hermanos y nietos ajenos no se sabe: su `length` es 0 y lo que se les pida por nombre se resuelve al usarlo.
+
+`document.referrer` de un marco es el `Referer` que salió hacia él, con la política del elemento o del documento que lo
+contiene y recortado en cada redirección; en un `srcdoc`, el origen de quien lo contiene (según la política), y en el
+documento inicial en blanco, su URL. `document.domain` se puede asignar (a su dominio o a un sufijo registrable; si no,
+`SecurityError`) y no relaja nada: cada origen va en su agente. `Origin` (`Origin.from`, `opaque`, `isSameOrigin`,
+`isSameSite`) está en ventanas y workers.
+
+`scrolling="no"` quita las barras al documento del marco y el desplazamiento con la
 rueda (no el de los scripts), igual que `overflow: hidden` en la raíz, que ahora también impide el de la rueda.
 
 `<frameset>` reparte la ventana entre sus `<frame>` con una rejilla de CSS: `rows` y `cols` en píxeles, porcentajes (de lo
@@ -54,8 +66,12 @@ No soportado o pendiente:
   cambian de tamaño); si el elemento vuelve después a un documento con layout, no avisa. `IntersectionObserver` no los acepta.
   Los métodos y atributos de la plataforma sí aceptan como `this` objetos de su interfaz de la otra ventana (los atiende la
   ventana dueña del objeto), como en el estándar; sus argumentos tienen que ser de esa misma ventana.
-- `length` de una ventana de otro origen es 0 y sus marcos no se enumeran. El mismo marco visto por posición (`frames[0]`) y
-  por nombre, o por su identificador como `e.source` si su nombre se repite, son objetos distintos.
+- Un marco sin nombre, o con el nombre repetido, visto como `e.source` de su mensaje es otro objeto que el mismo visto por
+  posición. `parent.parent` desde tres niveles o más da la ventana superior. Los marcos `loading=lazy` sin cargar no cuentan en
+  las ventanas ajenas, ni cambian cómo se encuentra un marco los `window.name` que ponga su documento. `Origin.from` de una
+  ventana ajena del mismo origen lanza `TypeError`. `document.domain` no lanza en un marco con `sandbox` que conserva su origen.
+  Las peticiones de un documento `about:srcdoc` salen sin `Referer`, y la navegación de la pestaña no aplica la política de
+  referrer del documento.
 - `window.open` con `opener`, `OffscreenCanvas` transferido a otra ventana.
 - Los límites de workers y lienzos son comunes a la página y a sus marcos del mismo proceso; los marcos de otro sitio tienen los suyos.
 - Historial: navegar un marco no añade entradas. `<object>` y `<embed>` con documentos.
@@ -63,10 +79,13 @@ No soportado o pendiente:
 - El marco se compone recto y opaco: no se aplican transformaciones, opacidad ni esquinas redondeadas de su elemento. Lo que la
   página pinta encima de un marco se respeta por rectángulos.
 - La rueda no pasa a la página al llegar al final de un marco; el tabulador no cruza de un marco a otro; la búsqueda no entra en
-  los marcos; sin pantalla completa.
-- `allow`, `credentialless`, la directiva `sandbox` de CSP y `frame-src` en un `<meta>`. Los permisos que pide un marco se deniegan, salvo el acceso al almacenamiento.
+  los marcos.
+- Política de permisos (`allow`, `allowfullscreen` y la cabecera `Permissions-Policy`, con la de cada documento de arriba):
+  solo `fullscreen`, `picture-in-picture` y `cross-origin-isolated`. Se analizan 4 KiB de `allow`, en directivas enteras.
+  Sin `-Report-Only`, informes ni `document.featurePolicy`.
+- `credentialless`, la directiva `sandbox` de CSP y `frame-src` en un `<meta>`. Los permisos que pide un marco se deniegan, salvo el acceso al almacenamiento.
 - Storage Access API: sin `requestStorageAccessFor`, sin `requestStorageAccess({...})` para otros almacenamientos ni la
   cabecera `Sec-Fetch-Storage-Access`; el acceso no pasa a la siguiente carga del marco (se vuelve a pedir, sin
   preguntar). El marco aislado necesita `allow-storage-access-by-user-activation`.
 - Descargas iniciadas en un marco. Un marco aislado solo abre pestañas con `allow-popups-to-escape-sandbox`.
-- Sin medir con web-platform-tests.
+- web-platform-tests de marcos, con los procesos de verdad: `cargo x suites --solo wpt-browser` (mínimos en `pruebas/minimos.txt`).

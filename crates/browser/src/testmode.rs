@@ -10,10 +10,11 @@
 //! (a que algun video deje la GPU por la ultima `gpu_matar`), `esperar_permiso [s] [n]` (a que la pestana pregunte un
 //! permiso, o a que tenga `n` preguntas entre la visible y la cola; se contesta con `orden permitir|bloquear`), `tecla <combinacion>` (p. ej. `ctrl+shift+n`, `alt+left`,
 //! `f5`, `enter`), `teclear <texto>`, `clic <x> <y> [derecho|central|doble]`, `mover <x> <y>`,
-//! `clic_pregunta permitir|bloquear` (pulsa ese
+//! `clic_pregunta permitir|bloquear|silenciar` (pulsa ese
 //! boton de la pregunta o del dialogo a la vista, que como con el usuario no vale recien
-//! aparecido; `tecla <combinacion> repetida` es una tecla mantenida), `esperar_dialogo [s]` (a que
-//! la pagina abra un dialogo), `reloj <ms>`
+//! aparecido; `tecla <combinacion> repetida` es una tecla mantenida), `esperar_enlace [s]` (a que la
+//! pestana activa ensene el enlace bajo el raton), `esperar_dialogo [s] [pestana]` (a que
+//! la pagina abra un dialogo, en esa pestana o en la activa), `reloj <ms>`
 //! (pinta, para el reloj de las preguntas y denegaciones, y lo adelanta), `rueda <x> <y> <muescas>`, `navegar <texto>`, `ventana <n>`, `capturar <archivo.png>`,
 //! `silenciar <pestana>`, `medios <archivo>` (reloj, nivel de audio y procesos de medios),
 //! `consola <archivo>` (mensajes de consola de la pagina activa), `js <expresion>` (la evalua en el
@@ -37,6 +38,7 @@
 //! fallidas y esperando turno (y, en otra linea cada una, las que fallaron con motivo).
 //! `ajustes_cookies <archivo>` anota las excepciones y accesos que la pagina de ajustes de la
 //! pestana activa deja quitar, y `quitar_ajuste_cookies <clave>` quita uno como su boton.
+//! `pantalla <archivo>` anota si una pagina ocupa la ventana, su origen y si se ve el aviso.
 
 use crate::app::App;
 use crate::app::cmd::{Cmd, PageAction, SettingChange};
@@ -113,7 +115,10 @@ pub struct Runner {
     wait_downloads: Option<(usize, Instant)>,
     wait_queue: Option<(usize, usize, Instant)>,
     wait_prompt: Option<Instant>,
+    wait_link: Option<Instant>,
     wait_dialog: Option<Instant>,
+    /// Pestana en la que se espera ese dialogo (la activa si no se dijo).
+    dialog_tab: Option<usize>,
     wait_held: Option<Instant>,
     /// Archivo donde cada dialogo de salida anota el titulo de su pestana (`anotar_salidas`).
     leave_log: Option<PathBuf>,
@@ -160,7 +165,9 @@ impl Runner {
             wait_downloads: None,
             wait_queue: None,
             wait_prompt: None,
+            wait_link: None,
             wait_dialog: None,
+            dialog_tab: None,
             wait_held: None,
             leave_log: None,
             wait_permission: None,
@@ -319,10 +326,25 @@ impl Runner {
             if !settled && now < limit {
                 return false;
             }
+            if !settled {
+                // Se sigue (la prueba comprueba el resultado), pero queda anotado para diagnosticarla.
+                let curso = d.iter().filter(|x| x.rec.state == crate::profile::DL_IN_PROGRESS).count();
+                log(&self.base, &format!("plazo agotado: esperar_descargas {n} (hay {}, {curso} en curso)", d.len()));
+            }
             self.wait_downloads = None;
         }
+        if let Some(limit) = self.wait_link {
+            let shown = app.windows.get(self.window).is_some_and(|x| x.tab().hover_url.is_some());
+            if !shown && now < limit {
+                return false;
+            }
+            self.wait_link = None;
+            if !shown {
+                log(&self.base, "esperar_enlace: no aparecio ningun enlace");
+            }
+        }
         if let Some(limit) = self.wait_dialog {
-            let shown = app.windows.get(self.window).is_some_and(|x| x.tab().dialog.is_some());
+            let shown = app.windows.get(self.window).is_some_and(|x| x.tabs.get(self.dialog_tab.unwrap_or(x.active)).is_some_and(|t| t.dialog.is_some()));
             if !shown && now < limit {
                 return false;
             }
@@ -413,6 +435,9 @@ impl Runner {
             if !done && now < *limit {
                 return false;
             }
+            if !done {
+                log(&self.base, &format!("plazo agotado: esperar_titulo {prefix} (titulo {title:?})"));
+            }
             self.wait_title = None;
             self.title_progress = None;
             // Margen para que se pinte el fotograma que acompana al titulo.
@@ -441,6 +466,8 @@ impl Runner {
             if app.windows.is_empty() {
                 return true;
             }
+            // Como tras cada tanda de sucesos: la orden anterior pudo cambiar de pestana o de ventana.
+            app.settle_dialogs();
             let w = self.window.min(app.windows.len() - 1);
             let scale = app.windows[w].scale;
             let px = |v: f32| (v * scale).round() as i32;
@@ -472,9 +499,15 @@ impl Runner {
                     self.wait_queue = Some((num(0) as usize, num(1) as usize, now + Duration::from_secs(secs)));
                     return false;
                 }
+                "esperar_enlace" => {
+                    let secs = args.first().and_then(|a| a.parse::<u64>().ok()).unwrap_or(120).clamp(1, 600);
+                    self.wait_link = Some(now + Duration::from_secs(secs));
+                    return false;
+                }
                 "esperar_dialogo" => {
                     let secs = args.first().and_then(|a| a.parse::<u64>().ok()).unwrap_or(120).clamp(1, 600);
                     self.wait_dialog = Some(now + Duration::from_secs(secs));
+                    self.dialog_tab = args.get(1).and_then(|a| a.parse().ok());
                     return false;
                 }
                 "esperar_retenida" => {
@@ -651,6 +684,7 @@ impl Runner {
                         let win = &app.windows[w];
                         let wanted = |h: &Hit| match args.first().copied() {
                             Some("permitir") => matches!(h, Hit::PermAllow | Hit::DownloadsAllow | Hit::DialogOk),
+                            Some("silenciar") => matches!(h, Hit::DialogMute),
                             _ => matches!(h, Hit::PermBlock | Hit::DownloadsBlock | Hit::DialogCancel),
                         };
                         let Some((r, _)) = win.hits.iter().find(|(_, h)| wanted(h)) else {
@@ -739,6 +773,21 @@ impl Runner {
                     let _ = std::fs::OpenOptions::new().create(true).append(true).open(path).and_then(|mut f| f.write_all(report.as_bytes()));
                 }
                 "silenciar" => app.exec(el, w, Cmd::MuteTab(num(0) as usize)),
+                // Anota si una pagina tiene la pantalla, de quien es y si el aviso esta a la
+                // vista; y el alto del contenido, que dice si se ven las barras del navegador.
+                "pantalla" => {
+                    let path = self.path(rest);
+                    let win = &app.windows[w];
+                    let chrome = if win.layout.content_px.1 == 0 { "sin_barras" } else { "con_barras" };
+                    let line = match &win.page_fullscreen {
+                        Some(f) => {
+                            let notice = if f.noticed(app.s.clock.now()) { "con_aviso" } else { "sin_aviso" };
+                            format!("pagina {} {notice} {chrome}\n", f.origin)
+                        }
+                        None => format!("normal {chrome}\n"),
+                    };
+                    let _ = std::fs::OpenOptions::new().create(true).append(true).open(path).and_then(|mut f| f.write_all(line.as_bytes()));
+                }
                 "medios" => {
                     let path = self.path(rest);
                     let report = media_report(app, w);
@@ -763,13 +812,15 @@ impl Runner {
                     let mut out = format!("primer fotograma: {t:.1} ms desde el inicio del proceso\n");
                     for (i, tb) in app.windows[w].tabs.iter().enumerate() {
                         out += &format!(
-                            "pestana {i}: vista={:?} cargando={} colgada={} pagina={:?} navegando={} dialogo={} permiso={} progreso={:.2} desde_carga={:?} titulo={:?}\n",
+                            "pestana {i}: vista={:?} cargando={} colgada={} pagina={:?} navegando={} dialogo={} frase={:?} enlace={:?} permiso={} progreso={:.2} desde_carga={:?} titulo={:?}\n",
                             tb.view,
                             tb.loading,
                             tb.hung,
                             tb.page,
                             tb.nav.is_some(),
                             tb.dialog.is_some(),
+                            tb.dialog.as_ref().map(|d| d.title(|_| true).join(" ")).unwrap_or_default(),
+                            tb.hover_url.as_ref().map(|u| u.as_str()),
                             tb.permission.is_some(),
                             tb.progress,
                             tb.load_start.elapsed(),
@@ -882,8 +933,8 @@ fn simulate(app: &mut App, w: usize, what: &str) {
     if let Some(kind) = kind {
         let message =
             "Mensaje de la página: ¿quieres continuar con la operación? Este texto es largo para comprobar que el diálogo ajusta las líneas.".to_string();
-        win.tab_mut().dialog =
-            Some(crate::app::tab::PageDialog { page, id: 1, kind, message, origin: origin.serialize(), edit: crate::ui::edit::TextEdit::new("respuesta") });
+        let dialog = crate::app::tab::PageDialog::new(page, 1, kind, &message, origin.serialize(), "respuesta");
+        win.tab_mut().dialog = Some(dialog.without_script(app.s.procs.page_doc(page)));
         win.focus = crate::app::window::Focus::Dialog;
     } else if what == "permiso" {
         win.tab_mut().permission = Some(crate::app::tab::PermissionPrompt { page, request: 1, kind: PermissionKind::Geolocation, origin });

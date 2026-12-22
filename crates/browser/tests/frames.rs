@@ -1130,6 +1130,7 @@ fn hostile_main() -> ! {
         user_gesture,
         replace: false,
         form: true,
+        referrer_policy: ReferrerPolicy::Default,
     };
     let post = |page: u32, target: WindowRef, origin: &str, text: &str| ToBrowser::PostMessage {
         page,
@@ -1152,6 +1153,7 @@ fn hostile_main() -> ! {
             replace: true,
             look: Default::default(),
             allow: String::new(),
+            allowfullscreen: false,
         });
         // "hambre...", "parpadeo": el marco no se ve (como el de inicio de sesion de YouTube) y va
         // en segundo plano.
@@ -1179,6 +1181,7 @@ fn hostile_main() -> ! {
                     user_gesture: true,
                     replace: false,
                     form: false,
+                    referrer_policy: ReferrerPolicy::Default,
                 });
                 send(&ToBrowser::NavigateFrame {
                     page,
@@ -1192,6 +1195,7 @@ fn hostile_main() -> ! {
                     user_gesture: true,
                     replace: false,
                     form: false,
+                    referrer_policy: ReferrerPolicy::Default,
                 });
             }
             // Mensajes en nombre de la pagina que lo contiene, que es de otro renderer.
@@ -1217,7 +1221,13 @@ fn hostile_main() -> ! {
                     replace: true,
                     look: Default::default(),
                     allow: String::new(),
+                    allowfullscreen: false,
                 });
+            }
+            // Pide la pantalla sin gesto ni permiso del marco, y dice haber puesto un marco suyo.
+            "pantalla" => {
+                send(&ToBrowser::Fullscreen { page, doc, request: 1, on: true });
+                send(&ToBrowser::FrameFullscreen { page, doc, frame: 7, on: true });
             }
             // Cookies sin permiso: leer, escribir (sin particion y particionada), pedir acceso
             // sin gesto y mandar una cabecera `Cookie` propia.
@@ -1260,6 +1270,7 @@ fn hostile_main() -> ! {
                     user_gesture: false,
                     replace: false,
                     form: true,
+                    referrer_policy: rsm_protocol::ReferrerPolicy::Default,
                 });
             }
             "csp_form_nombre" => {
@@ -1373,6 +1384,16 @@ fn hostile_main() -> ! {
             Ok(ToRenderer::Input { event: InputEvent::MouseDown { .. }, .. }) if framed && scenario == "acceso" => {
                 send(&ToBrowser::PermissionRequest { page, doc, request: 5, kind: rsm_protocol::PermissionKind::StorageAccess });
             }
+            Ok(ToRenderer::Input { event: InputEvent::MouseDown { .. }, .. }) if scenario == "pantalla" => {
+                send(&ToBrowser::Fullscreen { page, doc, request: if framed { 2 } else { 3 }, on: true });
+            }
+            // En cuanto se la dan o se la quitan, la vuelve a pedir sin gesto nuevo.
+            Ok(ToRenderer::Fullscreen { request, on, .. }) => {
+                say(format!("pantalla {request}={on}"));
+                if request == 3 && on || request == 0 {
+                    send(&ToBrowser::Fullscreen { page, doc, request: request + 4, on: true });
+                }
+            }
             Ok(ToRenderer::Input { event: InputEvent::MouseDown { .. }, .. }) if framed && scenario == "csp_form_top" => {
                 send(&form_to("_top", target.replace("/marco", "/redir"), true));
             }
@@ -1403,6 +1424,37 @@ fn hostile_in(scenario: &str, net: &NetContext, setup: impl FnOnce(&Site)) -> (P
 
 fn console_has(p: &mut Processes, seen: &mut Seen, page: u32, what: &str) -> bool {
     pump_progress(p, seen, page, Duration::from_secs(30), |p, _| p.console(page).iter().any(|l| l.contains(what)))
+}
+
+/// La pantalla completa solo se concede con un gesto del usuario, una vez por gesto, y a un
+/// marco solo si se la delegan; el navegador la quita sin contar con el renderer.
+#[test]
+fn hostile_renderers_cannot_take_or_keep_the_screen() {
+    let (mut p, page, _a, b) = hostile("pantalla");
+    let mut seen = Seen::default();
+    let asked = |seen: &Seen| seen.events.iter().filter(|e| matches!(e, PageEvent::FullscreenRequest { .. })).count();
+    assert!(console_has(&mut p, &mut seen, page, "pantalla 1=false"), "{:#?}", p.console(page));
+    // Fuera del marco: el gesto es de la pagina de arriba.
+    click(&mut p, page, 300, 300);
+    assert!(pump_progress(&mut p, &mut seen, page, Duration::from_secs(30), |_, s| asked(s) == 1), "{:?}", seen.events);
+    p.fullscreen_reply(page, true);
+    assert!(console_has(&mut p, &mut seen, page, "pantalla 3=true"), "{:#?}", p.console(page));
+    assert!(console_has(&mut p, &mut seen, page, "pantalla 7=false"), "{:#?}", p.console(page));
+    assert!(p.exit_fullscreen(page));
+    assert!(console_has(&mut p, &mut seen, page, "pantalla 0=false"), "{:#?}", p.console(page));
+    assert!(console_has(&mut p, &mut seen, page, "pantalla 4=false"), "{:#?}", p.console(page));
+    assert!(!p.exit_fullscreen(page));
+    // Un clic de verdad dentro del marco, que no tiene `allow`: tampoco.
+    click(&mut p, page, 50, 50);
+    assert!(console_has(&mut p, &mut seen, page, "pantalla 2=false"), "{:#?}", p.console(page));
+    assert_eq!(asked(&seen), 1, "{:?}", seen.events);
+    let origin = seen.events.iter().find_map(|e| match e {
+        PageEvent::FullscreenRequest { origin, .. } => Some(origin.clone()),
+        _ => None,
+    });
+    // El origen que se ensena lo sabe el navegador.
+    assert_ne!(origin.as_deref(), Some(b.base.as_str()));
+    assert!(origin.is_some_and(|o| o.starts_with("http://127.0.0.1:")));
 }
 
 /// Un renderer no elige el origen con el que llegan sus mensajes, no escribe a ventanas que
@@ -2033,5 +2085,63 @@ fn worker_main_script_redirected_to_another_origin_does_not_run() {
     load(&mut p, &net, &a.url("/"));
     wait_title(&mut p, &mut seen, "fin ");
     assert_eq!(seen.title(), "fin error propio error propio");
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+}
+
+/// Lo que un documento de un marco ve en `document.referrer` (la politica de quien lo pone, el
+/// recorte de cada redireccion, `srcdoc` y `about:blank`), y lo que se cuenta de las ventanas
+/// ajenas: cuantos marcos tienen y como se llaman.
+#[test]
+fn frames_see_their_referrer_and_the_frames_of_other_windows() {
+    let (a, b) = (Site::start("127.0.0.1"), Site::start("127.0.0.2"));
+    let say = |who: &str| format!("<!DOCTYPE html><script>parent.postMessage('{who}|' + document.referrer, '*')</script>");
+    b.page(
+        "/mira",
+        "<!DOCTYPE html><iframe name=nieto></iframe><script>
+        parent.postMessage('mira|' + document.referrer, '*');
+        const r = f => { try { return String(f()); } catch (e) { return e.name; } };
+        onmessage = () => parent.postMessage('ve|' + [r(() => parent.length), r(() => parent.frames[0] === window),
+            r(() => parent.frames.otro === parent[1]), r(() => parent.otro !== window), r(() => parent.nada),
+            r(() => parent[9]), r(() => parent.document), r(() => parent.location.href), r(() => parent.parent === parent)].join(), '*');
+        </script>",
+    );
+    b.page("/sin", &say("sin"));
+    b.page_with("/salto", &format!("Location: {}\r\n", a.url("/llega")), "");
+    a.page_with("/salta", &format!("Location: {}\r\n", b.url("/salto")), "");
+    a.page("/llega", &say("redirigido"));
+    a.page("/propio", &say("propio"));
+    a.page(
+        "/dir/pagina",
+        &format!(
+            "<!DOCTYPE html><title>espera</title><script>
+            const vistos = [];
+            onmessage = e => {{
+                vistos.push(e.data);
+                if (e.data.startsWith('ve|')) {{
+                    const w = frames.caja, suyos = [w.length, typeof w.nieto, w.frames.nieto === w[0]].join();
+                    let ajeno; try {{ w.nada; ajeno = 'visto'; }} catch (x) {{ ajeno = x.name; }}
+                    const blanco = frames[5].document.referrer === location.href;
+                    document.title = JSON.stringify([vistos.sort(), suyos, ajeno, blanco]);
+                }}
+            }};
+            onload = () => frames.caja.postMessage('mira', '*');
+            </script>
+            <iframe name=caja src='{}'></iframe><iframe name=otro src='/propio'></iframe>
+            <iframe srcdoc=\"<script>parent.postMessage('srcdoc|' + document.referrer, '*')</script>\"></iframe>
+            <iframe referrerpolicy=no-referrer src='{}'></iframe><iframe src='/salta'></iframe><iframe></iframe>",
+            b.url("/mira"),
+            b.url("/sin"),
+        ),
+    );
+    let mut p = processes("engine_child_entry", vec![]);
+    let mut seen = Seen::default();
+    let page = load(&mut p, &net(), &a.url("/dir/pagina"));
+    pump_progress(&mut p, &mut seen, page, Duration::from_secs(30), |_, s| s.title().starts_with('['));
+    let origin = a.url("/");
+    let expected = format!(
+        "[[\"mira|{origin}\",\"propio|{}\",\"redirigido|{origin}\",\"sin|\",\"srcdoc|{origin}\",\"ve|6,true,true,true,SecurityError,SecurityError,SecurityError,SecurityError,true\"],\"1,object,true\",\"SecurityError\",true]",
+        a.url("/dir/pagina"),
+    );
+    assert_eq!(seen.title(), expected, "{:#?}", p.console(page));
     assert!(p.violations.is_empty(), "{:?}", p.violations);
 }

@@ -12,4 +12,5 @@ use rsm_strings as strings;
 
 pub mod identity;
 pub mod media;
+pub mod provisional;
 pub mod renderer;

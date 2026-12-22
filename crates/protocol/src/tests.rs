@@ -114,6 +114,7 @@ fn samples_to_renderer() -> Vec<ToRenderer> {
             },
             notifications: Some(true),
             cross_origin_isolated: true,
+            features: frame_features::FULLSCREEN,
         },
         ToRenderer::FrameContext {
             page: 4,
@@ -127,6 +128,8 @@ fn samples_to_renderer() -> Vec<ToRenderer> {
             cookies_blocked: true,
             look: FrameLook { no_scrollbars: true, margin: (Some(0), None) },
         },
+        ToRenderer::Fullscreen { page: 1, doc: 2, request: 3, on: true },
+        ToRenderer::FrameFullscreen { page: 1, doc: 2, frame: 3, on: false },
         ToRenderer::FrameLoaded { page: 1, doc: 2, frame: 3 },
         ToRenderer::FrameMessage {
             page: 1,
@@ -176,6 +179,7 @@ fn samples_to_browser() -> Vec<ToBrowser> {
             user_gesture: true,
             replace: false,
             form: true,
+            referrer_policy: ReferrerPolicy::Default,
         },
         ToBrowser::Dialog { page: 1, doc: 2, dialog: 1, kind: DialogKind::Prompt, message: "?".into(), default_text: "x".into() },
         ToBrowser::ContextMenu {
@@ -241,8 +245,11 @@ fn samples_to_browser() -> Vec<ToBrowser> {
             referrer_policy: ReferrerPolicy::NoReferrer,
             replace: false,
             look: FrameLook { no_scrollbars: true, margin: (None, Some(7)) },
-            allow: "cross-origin-isolated".into(),
+            allow: "fullscreen; cross-origin-isolated".into(),
+            allowfullscreen: true,
         },
+        ToBrowser::Fullscreen { page: 1, doc: 2, request: 3, on: true },
+        ToBrowser::FrameFullscreen { page: 1, doc: 2, frame: 3, on: true },
         ToBrowser::FrameDetach { page: 1, doc: 2, frame: 3 },
         ToBrowser::FramePlacements {
             page: 1,
@@ -270,6 +277,7 @@ fn samples_to_browser() -> Vec<ToBrowser> {
             user_gesture: true,
             replace: false,
             form: true,
+            referrer_policy: ReferrerPolicy::Origin,
         },
         ToBrowser::WsOpen { page: 1, doc: 2, socket: 3, url: "wss://a.example/s".into(), protocols: vec!["a".into(), "b".into()] },
         ToBrowser::WsSend { page: 1, doc: 2, socket: 3, binary: false, data: Bytes(b"hola".to_vec()) },
@@ -365,6 +373,7 @@ fn semantic_validation() {
             user_gesture: false,
             replace: false,
             form: false,
+            referrer_policy: ReferrerPolicy::Default,
         },
     ];
     for m in bad {
@@ -513,6 +522,7 @@ fn frame_messages_are_bounded() {
         replace: false,
         look: FrameLook::default(),
         allow: if sandbox == 7 { "a".repeat(limits::MAX_FRAME_ALLOW + 1) } else { String::new() },
+        allowfullscreen: false,
     };
     assert!(nav("ok", 0).validate().is_ok());
     assert!(nav("ok", 7).validate().is_err());
@@ -530,6 +540,7 @@ fn frame_messages_are_bounded() {
         replace: false,
         look: FrameLook { margin: (m, m), ..FrameLook::default() },
         allow: String::new(),
+        allowfullscreen: false,
     };
     assert!(margin(Some(limits::MAX_FRAME_MARGIN)).validate().is_ok());
     assert!(margin(Some(limits::MAX_FRAME_MARGIN + 1)).validate().is_err());
@@ -656,4 +667,26 @@ fn mse_frames_are_validated() {
     let op = |duration: i64, discard: i64| MseOp::Frames { track: 1, frames: vec![MseFrame { pts: 0, dts: 0, duration, size: 1, key: true, discard }] };
     assert!(op(200_000, 0).is_valid() && op(200_000, 65_000).is_valid() && op(0, MAX_MEDIA_TICKS).is_valid());
     assert!(!op(200_000, -1).is_valid() && !op(200_000, MAX_MEDIA_TICKS + 1).is_valid() && !op(-1, 0).is_valid());
+}
+
+/// Los marcos de las ventanas ajenas: acotados en numero y en nombre.
+#[test]
+fn frame_trees_are_bounded() {
+    let tree = |names: Vec<String>, kids: usize| ToRenderer::FrameTree {
+        page: 1,
+        doc: 1,
+        self_index: 0,
+        top: names.clone(),
+        parent: names,
+        children: (0..kids).map(|i| (i as u32, vec!["a".to_string()])).collect(),
+        same_top: true,
+        same_parent: false,
+        same_children: (0..kids.min(1)).map(|i| i as u32).collect(),
+    };
+    let ok = tree(vec![String::new(), "uno".into()], 2);
+    assert!(ok.validate().is_ok());
+    assert_eq!(ToRenderer::decode(&ok.encode()).unwrap(), ok);
+    assert!(tree(vec![String::new(); limits::MAX_FRAMES_PER_DOCUMENT + 1], 0).validate().is_err());
+    assert!(tree(vec!["n".repeat(limits::MAX_FRAME_NAME + 1)], 0).validate().is_err());
+    assert!(tree(Vec::new(), limits::MAX_FRAMES_PER_DOCUMENT + 1).validate().is_err());
 }

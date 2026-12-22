@@ -360,9 +360,9 @@ fn html(path: &str) -> Option<String> {
             "<video width=2 height=2></video>",
             "const w = document.createElement('video'); w.preload = 'metadata'; w.muted = true; const ev = [];
              for (const n of ['loadedmetadata', 'loadeddata', 'canplay', 'canplaythrough', 'seeking', 'seeked', 'waiting']) w.addEventListener(n, () => ev.push(n + ':' + w.readyState));
-             w.src = '/clip.mp4';
+             w.src = '/miniatura.mp4';
              await new Promise(r => w.addEventListener('loadedmetadata', r, { once: true }));
-             w.currentTime = 1.5; await new Promise(r => w.addEventListener('seeked', r, { once: true }));
+             w.currentTime = 1.5; fetch('/miniatura.suelta'); await new Promise(r => w.addEventListener('seeked', r, { once: true }));
              const c = document.createElement('canvas'); c.width = 320; c.height = 180; const x = c.getContext('2d'); x.drawImage(w, 0, 0);
              const light = x.getImageData(160, 90, 1, 1).data[1];
              if (!ev.some(e => e.startsWith('canplaythrough'))) await new Promise(r => w.addEventListener('canplaythrough', r, { once: true }));
@@ -387,9 +387,9 @@ fn html(path: &str) -> Option<String> {
                const ev = [];
                for (const n of ['canplay', 'canplaythrough', 'playing', 'waiting', 'seeking', 'seeked', 'pause', 'ended']) v.addEventListener(n, () => ev.push(n + ':' + v.readyState));
                const done = new Promise(r => v.addEventListener('seeked', () => v.addEventListener('canplaythrough', r, { once: true }), { once: true }));
-               v.currentTime = 2.2; ev.push('set:' + v.readyState);
+               v.currentTime = 2.2; const from = performance.now(); ev.push('set:' + v.readyState);
                if (!inside) { await sleep(500); ev.push('antes:' + v.readyState); await add(); }
-               await done; say('SALTO ' + name + ' ' + ev.join() + ' ' + v.currentTime.toFixed(1)); v.remove();
+               await done; const at = v.currentTime; say('SALTO ' + name + ' ' + ev.join() + ' ' + at + ' ' + (performance.now() - from) / 1000); v.remove();
              };
              await caso('play-dentro', true, true); await caso('pausa-dentro', false, true);
              await caso('play-fuera', true, false); await caso('pausa-fuera', false, false);
@@ -438,6 +438,12 @@ fn html(path: &str) -> Option<String> {
                else if (x < 400) { await c.close(); say('CERRADO ' + c.state); }
              }); say('LISTO');",
         ),
+        "/dialogo" => page(
+            "<video muted loop src=/clip.mp4 width=320 height=180></video>",
+            // Dos fotogramas antes del aviso: el primero ya pinto la caja del video. Sin ellos, con el
+            // equipo cargado el script se paraba antes de que la pagina dijera donde va el video.
+            "await when('canplaythrough'); await v.play(); for (let i = 0; i < 2; i++) await new Promise(requestAnimationFrame); alert('x'); say('SIGUE');",
+        ),
         "/webm" => page(
             "<video muted src=/falso.webm width=320 height=180></video>",
             "say('tipos ' + ['video/webm', 'video/webm; codecs=\"vp9, opus\"', 'audio/webm; codecs=opus', 'video/mp4'].map(t => v.canPlayType(t)).join('|'));
@@ -446,7 +452,9 @@ fn html(path: &str) -> Option<String> {
         "/sinrango" => page("<video muted src=/sinrango.mp4 width=320 height=180></video>", "await when('canplaythrough'); v.currentTime = 2.5; await when('seeked'); say('FIN ' + v.currentTime.toFixed(1));"),
         "/ocupado" => page(
             "<video muted autoplay loop src=/mudo.mp4 width=320 height=180></video>",
-            "await when('playing'); say('LISTO'); document.addEventListener('click', () => setTimeout(() => { const t = Date.now(); while (Date.now() - t < 8000); say('OCUPADA ' + t + ' ' + Date.now()); say('FIN'); }, 0), { once: true });",
+            // El bucle no tiene fin propio: no se mide con el reloj de pared (RULES, regla 9). Lo corta
+            // el motor a los 10 s de CPU por tarea, y la prueba solo mira antes.
+            "await when('playing'); say('LISTO'); document.addEventListener('click', () => setTimeout(() => { for (;;) v.currentTime; }, 0), { once: true });",
         ),
         // La posicion de partida se toma antes de `play()`: con el equipo cargado la pagina puede
         // ir segundos por detras del reloj del reproductor, y tomada despues el video podia estar
@@ -569,15 +577,83 @@ struct Server {
 /// Compuerta de `/retenido.mp4`: el servidor no contesta hasta que vale `true`.
 static RETENIDO: (Mutex<bool>, std::sync::Condvar) = (Mutex::new(false), std::sync::Condvar::new());
 
+/// Caja de un MP4 que empieza en `at`: bytes de su cabecera y de la caja entera.
+fn mp4_box(mp4: &[u8], at: usize) -> (usize, usize) {
+    let (head, size) = match u32::from_be_bytes(mp4[at..at + 4].try_into().unwrap()) {
+        1 => (16, u64::from_be_bytes(mp4[at + 8..at + 16].try_into().unwrap()) as usize),
+        n => (8, n as usize),
+    };
+    assert!(size >= head && size <= mp4.len() - at, "caja mal formada");
+    (head, size)
+}
+
+/// Suma `by` a las posiciones de las muestras (`stco` y `co64`) de las cajas de `boxes`.
+fn move_samples(boxes: &mut [u8], by: u64) {
+    let mut at = 0;
+    while at < boxes.len() {
+        let (head, size) = mp4_box(boxes, at);
+        let kind: [u8; 4] = boxes[at + 4..at + 8].try_into().unwrap();
+        let body = &mut boxes[at + head..at + size];
+        match &kind {
+            b"moov" | b"trak" | b"mdia" | b"minf" | b"stbl" => move_samples(body, by),
+            b"stco" => {
+                for e in body[8..].as_chunks_mut::<4>().0 {
+                    let moved = u32::from_be_bytes(*e) + u32::try_from(by).unwrap();
+                    *e = moved.to_be_bytes();
+                }
+            }
+            b"co64" => {
+                for e in body[8..].as_chunks_mut::<8>().0 {
+                    let moved = u64::from_be_bytes(*e) + by;
+                    *e = moved.to_be_bytes();
+                }
+            }
+            _ => {}
+        }
+        at += size;
+    }
+}
+
+/// `clip` con los metadatos (`moov`) delante de las muestras (`mdat`), y donde empiezan estas.
+///
+/// Entre ambos va una caja `free` de relleno: Media Foundation lee por bloques grandes y no toma
+/// una lectura corta, asi que lo que se sirve antes de las muestras tiene que llenar uno.
+fn metadata_first() -> (Vec<u8>, usize) {
+    const PADDING: usize = 1 << 20;
+    let c = clip();
+    let find = |kind: &[u8]| {
+        let mut at = 0;
+        loop {
+            let (head, size) = mp4_box(c, at);
+            if &c[at + 4..at + 8] == kind {
+                return (at, head, size);
+            }
+            at += size;
+        }
+    };
+    let ((mdat, head, data), (moov, _, meta)) = (find(b"mdat"), find(b"moov"));
+    assert_eq!(moov, mdat + data, "el escritor deja `moov` justo detras de `mdat`");
+    let mut header = c[moov..moov + meta].to_vec();
+    move_samples(&mut header, (meta + PADDING) as u64);
+    let mut free = (PADDING as u32).to_be_bytes().to_vec();
+    free.extend_from_slice(b"free");
+    free.resize(PADDING, 0);
+    let out = [&c[..mdat], &header, &free, &c[mdat..moov], &c[moov + meta..]].concat();
+    (out, mdat + meta + PADDING + head)
+}
+
 fn server() -> Server {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = l.local_addr().unwrap().port();
     let log: Arc<Mutex<Vec<String>>> = Arc::default();
     let log2 = log.clone();
+    // Compuerta de las muestras de `/miniatura.mp4`: la abre `/miniatura.suelta`.
+    let thumbnail: Arc<(Mutex<bool>, std::sync::Condvar)> = Arc::default();
     std::thread::spawn(move || {
         for s in l.incoming() {
             let Ok(mut s) = s else { continue };
             let log = log2.clone();
+            let thumbnail = thumbnail.clone();
             std::thread::spawn(move || {
                 let mut buf = Vec::new();
                 let mut b = [0u8; 4096];
@@ -675,6 +751,33 @@ fn server() -> Server {
                         open = cv.wait(open).unwrap();
                     }
                     ("video/mp4", clip().to_vec(), true)
+                } else if path == "/miniatura.suelta" {
+                    *thumbnail.0.lock().unwrap() = true;
+                    thumbnail.1.notify_all();
+                    ("text/plain", Vec::new(), false)
+                } else if path == "/miniatura.mp4" {
+                    // Entrega al momento los metadatos, que van delante, y las muestras solo
+                    // cuando la pagina ya ha asignado `currentTime`.
+                    let (c, samples) = metadata_first();
+                    let from = range.unwrap_or(0).min(c.len());
+                    let head = format!(
+                        "HTTP/1.1 206 Partial Content\r\nContent-Type: video/mp4\r\nContent-Range: bytes {from}-{}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        c.len() - 1,
+                        c.len(),
+                        c.len() - from
+                    );
+                    let first = from.max(samples);
+                    if s.write_all(head.as_bytes()).and_then(|_| s.write_all(&c[from..first])).is_err() {
+                        return;
+                    }
+                    let (m, cv) = &*thumbnail;
+                    let mut open = m.lock().unwrap();
+                    while !*open {
+                        open = cv.wait(open).unwrap();
+                    }
+                    drop(open);
+                    let _ = s.write_all(&c[first..]);
+                    return;
                 } else if path == "/sinrango.mp4" {
                     ("video/mp4", clip().to_vec(), false)
                 } else if let Some(n) = path.strip_prefix("/malo-corte-").and_then(|n| n.parse::<usize>().ok()) {
@@ -707,6 +810,8 @@ struct Run {
     page: u32,
     server: Server,
     audible: Vec<bool>,
+    /// El dialogo que pidio la pagina y aun no se ha contestado.
+    dialog: Option<u32>,
 }
 
 fn open(path: &str) -> Run {
@@ -744,7 +849,7 @@ fn open_site(path: &str, extensions: bool, incognito: bool) -> Run {
     let doc = p.load_document(page, &head, String::new(), 1).unwrap();
     p.document_data(page, doc, &body);
     p.document_end(page, doc, None);
-    Run { p, page, server, audible: Vec::new() }
+    Run { p, page, server, audible: Vec::new(), dialog: None }
 }
 
 impl Run {
@@ -755,6 +860,7 @@ impl Run {
         for e in &out {
             match e {
                 PageEvent::Audible { audible, .. } => self.audible.push(*audible),
+                PageEvent::Dialog { dialog, .. } => self.dialog = Some(*dialog),
                 PageEvent::Gone { reason, .. } => panic!("el renderer murio: {reason:?}"),
                 _ => {}
             }
@@ -812,10 +918,17 @@ impl Run {
             let m = r.p.media.meters(r.page);
             (r.said().len(), r.p.media.audio_outputs(r.page), m.iter().map(|m| m.clock).sum::<f64>().to_bits())
         };
+        let clocks = |r: &Run| r.p.media.meters(r.page).iter().map(|m| m.clock).sum::<f64>();
+        // Con un video en bucle el reloj no deja de moverse: tampoco se espera mas de cuatro
+        // minutos de video reproducido.
+        let (mut played, mut clock) = (0.0, clocks(self));
         let (mut seen, mut end) = (state(self), Instant::now() + Duration::from_secs(60));
         while !f(self) {
-            assert!(Instant::now() < end, "no llego: {what}: {:?}", self.p.media.meters(self.page));
+            let m = self.p.media.meters(self.page);
+            assert!(Instant::now() < end && played < 240.0, "no llego: {what}: {m:?}; videos en pantalla: {:?}", self.p.videos(self.page));
             self.pump(Duration::from_millis(20));
+            played += (clocks(self) - clock).max(0.0);
+            clock = clocks(self);
             let now = state(self);
             if now != seen {
                 (seen, end) = (now, Instant::now() + Duration::from_secs(60));
@@ -929,7 +1042,8 @@ fn stalls_must_be_complete() {
 }
 
 /// Primer salto sin datos (la miniatura de WhatsApp): en `seeked` hay imagen y `readyState` 4 (como
-/// en Chrome), y despues llegan `loadeddata`, `canplay` y `canplaythrough`, como en Chrome.
+/// en Chrome), y despues llegan `loadeddata`, `canplay` y `canplaythrough`, como en Chrome. Las
+/// muestras no salen del servidor hasta que la pagina ha asignado `currentTime`.
 #[test]
 fn seek_of_a_detached_video_has_data_at_seeked() {
     let mut r = open("/miniatura");
@@ -973,7 +1087,12 @@ fn media_source_seeks_like_chrome() {
             })
             .collect();
         assert_eq!(seeked, Some(4), "{l}");
-        assert!(l.ends_with(" 2.2"), "{l}");
+        // En pausa la posicion es la pedida. Reproduciendo sigue avanzando mientras la pagina la
+        // lee: como mucho, lo que haya pasado desde la asignacion.
+        let mut end = l.rsplit(' ').map(|n| n.parse::<f64>().unwrap());
+        let (elapsed, at) = (end.next().unwrap(), end.next().unwrap());
+        let played = if l.starts_with("pausa") { 0.0 } else { elapsed };
+        assert!((2.15..2.25 + played).contains(&at), "{l}");
         cases.push(format!("{} {}", l.split(' ').next().unwrap(), norm.join(",")));
     }
     assert_eq!(
@@ -1443,38 +1562,43 @@ fn a_busy_page_does_not_freeze_the_video() {
     let late = |r: &Run| r.p.media.meters(page).first().is_some_and(|m| m.clock >= 2.0);
     r.wait_for(late);
     assert!(late(&r), "el reloj del video no llego a 2 s");
-    // Ocupa la pagina: el clic arranca un bucle de 8 s en la siguiente tarea, y lo que diga la
-    // pagina mientras tanto no sale hasta que acaba. Al acabar dice cuando empezo y cuando acabo
-    // (`Date.now`, la hora del sistema), y solo cuentan las miradas de dentro: asi da igual cuantos
-    // turnos tenga este hilo o cuanto tarde el renderer en empezar (en la CI llego a 5,5 s con el
-    // equipo saturado, y con cotas calculadas desde el clic apenas quedaba 1,5 s para mirar).
+    // Ocupa la pagina: el clic arranca, en la siguiente tarea, un bucle que no suelta la pagina.
+    // No se mira durante un tiempo fijo: con el equipo cargado esta prueba tiene pocos turnos y el
+    // decodificador da pocos fotogramas (en la CI, 46 en 8 s, y 11 miradas), asi que se mira hasta
+    // haber visto cambiar la imagen.
     let cpu = cpu_times(&r);
     let stats = |r: &Run| r.p.media.meters(page).first().map_or([0; rsm_media::shared::STATS], |m| m.stats);
     let stats_before = stats(&r);
     let clicked = Instant::now();
     r.click(160, 90);
-    let epoch_ms = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
-    // Cada mirada: hora antes y despues de leer la imagen, y su luz.
-    let mut looks: Vec<(u64, u64, u8)> = Vec::new();
-    let give_up = clicked + Duration::from_secs(60);
-    while !r.said().iter().any(|l| l == "FIN") {
-        assert!(Instant::now() < give_up, "el script no acabo en 60 s: {:?}", r.said());
-        let before = epoch_ms();
-        let l = r.light(160, 90);
-        looks.push((before, epoch_ms(), l));
+    let mut seen = Vec::new();
+    let mut looks = 0usize;
+    // Solo cuenta lo visto mientras el renderer ha gastado entre 1 y 9 s de CPU desde el clic: antes
+    // el bucle puede no haber empezado (parado no gasta nada) y despues el motor puede haberlo
+    // cortado. El otro tope solo evita que la prueba se cuelgue si el bucle no llega a empezar.
+    let give_up = clicked + Duration::from_secs(120);
+    let mut busy = Duration::ZERO;
+    while seen.len() < 3 && busy < Duration::from_secs(9) && Instant::now() < give_up {
         r.pump(Duration::from_millis(20));
+        busy = cpu_used(&cpu, &cpu_times(&r), "renderer");
+        if busy < Duration::from_secs(1) {
+            continue;
+        }
+        looks += 1;
+        let l = r.light(160, 90);
+        if let Some(level) = (0..3).find(|s| near(l, shown(luma(*s))))
+            && seen.last() != Some(&level)
+        {
+            seen.push(level);
+        }
     }
     let wall = clicked.elapsed();
-    let busy = r.said().iter().find_map(|l| l.strip_prefix("OCUPADA ").map(str::to_string)).unwrap_or_default();
-    let (from, to) = busy.split_once(' ').and_then(|(a, b)| Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?))).unwrap_or_else(|| panic!("{:?}", r.said()));
     let after = cpu_times(&r);
     // Contadores del bucle del reproductor (ver `rsm_media::shared::STATS`).
     let loops: Vec<u32> = stats(&r).iter().zip(stats_before).map(|(a, b)| a.wrapping_sub(b)).collect();
     let report = format!(
-        "{} miradas, ocupada {} ms desde {} ms tras el clic; CPU en nucleos: {}; reproductor (vueltas, sin esperar, lecturas, fotogramas, y us en leer, entregar, recoger y publicar): {loops:?}",
-        looks.len(),
-        to - from,
-        from.saturating_sub(looks.first().map_or(from, |l| l.0)),
+        "{looks} miradas en {} ms; CPU en nucleos: {}; reproductor (vueltas, sin esperar, lecturas, fotogramas, y us en leer, entregar, recoger y publicar): {loops:?}",
+        wall.as_millis(),
         cpu_report(&cpu, &after, wall)
     );
     // El bucle del reproductor no gira en vacio: cada vuelta sin esperar hace algo (leer una
@@ -1486,16 +1610,7 @@ fn a_busy_page_does_not_freeze_the_video() {
     let media = cpu_used(&cpu, &after, "medios");
     let (eager, work) = (loops[1], loops[2] + loops[3]);
     assert!(eager <= 4 * work + 100, "{eager} vueltas sin esperar para {work} lecturas y fotogramas (CPU de medios {media:?}): {report}");
-    let mut seen = Vec::new();
-    for (_, _, l) in looks.iter().filter(|(before, after, _)| *before >= from && *after <= to) {
-        if let Some(level) = (0..3).find(|s| near(*l, shown(luma(*s))))
-            && seen.last() != Some(&level)
-        {
-            seen.push(level);
-        }
-    }
-    // En 8 s de pagina ocupada, un video de 3 s en bucle con un gris por segundo cambia de gris al
-    // menos dos veces.
+    // Un video de 3 s en bucle con un gris por segundo: la imagen cambia de gris dos veces.
     assert!(seen.len() >= 3, "la imagen no avanzo mientras el script ocupaba la pagina: {seen:?}; {report}");
 }
 
@@ -1578,4 +1693,19 @@ fn closed_media_sources_leave_no_threads() {
     r.wait_for(|r| r.p.media.mse_threads() <= 1);
     let most = r.p.media.mse_threads();
     assert!(most <= 1, "{most} hilos de MSE vivos");
+}
+
+/// Con un `alert` abierto y el script parado, el video sigue: lo reproduce el proceso de medios y
+/// lo compone el navegador.
+#[test]
+fn a_video_keeps_playing_while_a_dialog_is_open() {
+    let mut r = open("/dialogo");
+    r.settle("el dialogo", |r| r.dialog.is_some());
+    r.settle("el reloj avanza", |r| r.p.media.meters(r.page).first().is_some_and(|m| m.clock > 1.0));
+    assert!(!r.p.videos(r.page).is_empty(), "la pagina pinto antes del aviso");
+    // Y la imagen con el: llega al tercer segundo, el claro.
+    r.settle("la imagen avanza", |r| near(r.light(160, 90), shown(luma(2))));
+    assert!(!r.said().iter().any(|l| l == "SIGUE"), "el script no esperaba: {:?}", r.said());
+    r.p.dialog_reply(r.page, r.dialog.unwrap(), true, None);
+    r.until("SIGUE");
 }

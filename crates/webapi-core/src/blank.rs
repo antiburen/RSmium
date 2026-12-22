@@ -239,6 +239,18 @@ pub(crate) fn as_owner(cx: &Rc<Cx>, rt: &mut Runtime, this: Value, f: impl FnOnc
     }
 }
 
+/// La ventana de este agente cuyo global es `v` (esta o un documento en blanco), si lo es.
+pub(crate) fn window_of(cx: &Rc<Cx>, rt: &Runtime, v: Value) -> Option<Rc<Cx>> {
+    let realm = rt.realm_of(v)?;
+    if rt.realm_global(realm) != Some(v) {
+        return None;
+    }
+    if Some(realm) == cx.realm.get() {
+        return Some(cx.clone());
+    }
+    owner_from(cx, rt, v, false).map(|x| x.0)
+}
+
 /// Quien contiene a esta ventana, si es un documento en blanco.
 fn up(cx: &Cx) -> Option<(Rc<Cx>, NodeId)> {
     let u = cx.blank.up.borrow();

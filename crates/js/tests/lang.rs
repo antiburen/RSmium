@@ -459,3 +459,19 @@ fn generadores_y_async() {
         ("function* g() { var f = (x = yield) => x }", "SyntaxError: Yield or await expression not allowed in formal parameter"),
     ]);
 }
+
+/// El texto de lo construido se da entero o no se da: nunca un principio de el.
+#[test]
+fn new_de_un_nombre_muy_largo() {
+    let msg = |path: String| {
+        let mut rt = common::runtime();
+        common::ev_in(&mut rt, &format!("var o = {{}}; try {{ new o.{path}() }} catch (e) {{ e.message }}"))
+    };
+    for n in [200, 1022] {
+        let name = "a".repeat(n);
+        assert_eq!(msg(name.clone()), format!("o.{name} is not a constructor"));
+    }
+    for n in [1023, 1025, 100_000] {
+        assert_eq!(msg("a".repeat(n)), "undefined is not a constructor", "{n}");
+    }
+}

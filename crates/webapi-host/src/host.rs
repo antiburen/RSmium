@@ -442,6 +442,24 @@ pub enum WindowRef {
     Named(NamedBase, FrameSel),
 }
 
+/// Nombres de los marcos que hay en las ventanas ajenas que este documento puede tocar, en el
+/// orden de `w.frames[i]`; "" el que no tiene nombre. Lo dice el navegador, que es quien conoce
+/// el arbol: con ello `length` y los accesos por nombre o posicion responden como en la norma.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FrameTree {
+    /// Posicion de este documento entre los marcos de su padre.
+    pub self_index: u32,
+    pub top: Vec<String>,
+    pub parent: Vec<String>,
+    /// Los marcos de cada marco de este documento, por la clave de su elemento.
+    pub children: Vec<(u32, Vec<String>)>,
+    /// Ventanas con documento cargado del mismo origen que este: la superior, la que lo contiene
+    /// y marcos suyos, por clave.
+    pub same_top: bool,
+    pub same_parent: bool,
+    pub same_children: Vec<u32>,
+}
+
 /// Orden de `BroadcastChannel` o de Web Locks de la ventana o de un worker para el navegador
 /// ([`Host::coord_send`]). Los numeros de canal y de peticion los elige la pagina, unicos en su
 /// ventana o worker; el ambito (origen y particion) lo pone el navegador.
@@ -545,6 +563,8 @@ pub struct NavigationRequest {
     pub replace: bool,
     /// Envio de un formulario (`form-action`).
     pub form: bool,
+    /// Enlace o formulario que la pide: su `rel` y su `referrerpolicy` la rigen.
+    pub source: Option<NodeId>,
 }
 /// El integrador. Lo implementa `rsm-engine`; en las pruebas, un `Host` de mentira.
 ///
@@ -675,6 +695,24 @@ pub trait Host {
     /// `scrollIntoView`: `block` e `inline` son `start`, `center`, `end` o `nearest`.
     fn scroll_into_view(&mut self, doc: &Document, node: NodeId, block: &str, inline: &str, behavior: ScrollBehavior) {
         let _ = (doc, node, block, inline, behavior);
+    }
+    /// `document.fullscreenEnabled`: el documento puede pedir la pantalla completa. Sin
+    /// navegador que tenga una ventana, no.
+    fn fullscreen_allowed(&mut self) -> bool {
+        false
+    }
+    /// La pagina pide la pantalla completa (`on`) o la deja. `id` distinto de cero espera
+    /// respuesta con `Window::fullscreen_reply(id, ..)`; cero solo avisa de que la deja.
+    fn fullscreen(&mut self, id: u32, on: bool) {
+        let _ = (id, on);
+    }
+    /// Los elementos a pantalla completa son ahora estos, en orden de entrada.
+    fn fullscreen_stack(&mut self, doc: &Document, stack: &[NodeId]) {
+        let _ = (doc, stack);
+    }
+    /// El documento saco de la pantalla completa el elemento del marco `frame`.
+    fn frame_fullscreen_exit(&mut self, frame: u32) {
+        let _ = frame;
     }
     fn element_from_point(&mut self, doc: &Document, x: f64, y: f64) -> Option<NodeId> {
         let _ = (doc, x, y);

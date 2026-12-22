@@ -67,18 +67,20 @@ impl Doc {
             let changed: Vec<NodeId> = changed.into_iter().filter(|n| seen.insert(*n)).collect();
             // Dialogos modales y popovers: el estado que cuenta lo lleva la ventana.
             let layer = rsm_css::StateFlags::MODAL.0 | rsm_css::StateFlags::POPOVER_OPEN.0;
-            let modal: Vec<(NodeId, rsm_css::StateFlags)> = changed
+            let mut modal: Vec<(u32, NodeId, rsm_css::StateFlags)> = changed
                 .iter()
                 .filter(|&&n| s.window.document().element(n).is_some_and(|e| e.is_html("dialog") || e.attr("popover").is_some()))
-                .map(|&n| (n, rsm_css::StateFlags(s.window.element_state(n).0 & layer)))
+                .map(|&n| (s.window.layer_entry(n), n, rsm_css::StateFlags(s.window.element_state(n).0 & layer)))
                 .collect();
+            // En el orden en que entraron, que es el de pintado, no en el del primer cambio.
+            modal.sort_by_key(|m| m.0);
             let states: Vec<(NodeId, w::ControlState)> = changed.into_iter().filter_map(|n| Some((n, s.window.control_state(n)?))).collect();
             (r, (states, modal))
         })?;
         let (controls, modal) = controls;
         let doc = self.dom.doc();
-        for (n, flags) in modal {
-            self.view.layer_changed(doc, n, flags);
+        for (entry, n, flags) in modal {
+            self.view.layer_changed(doc, n, flags, entry);
         }
         for (n, st) in controls {
             let changed = self.view.shared.forms.borrow_mut().mirror(doc, n, &st.value, st.checked, &st.selected);
@@ -189,16 +191,15 @@ impl Doc {
         let Some(q) = self.dom.script().map(|s| s.q.clone()) else { return false };
         let mark = {
             let q = q.borrow();
-            (q.alerts.len(), q.navigations.len(), q.window_navs.len(), q.go.len(), q.reload)
+            (q.navigations.len(), q.window_navs.len(), q.go.len(), q.reload)
         };
         let wants = self.js(|w| w.before_unload_within(UNLOAD_BUDGET)).unwrap_or(false);
         {
             let mut q = q.borrow_mut();
-            q.alerts.truncate(mark.0);
-            q.navigations.truncate(mark.1);
-            q.window_navs.truncate(mark.2);
-            q.go.truncate(mark.3);
-            q.reload = mark.4;
+            q.navigations.truncate(mark.0);
+            q.window_navs.truncate(mark.1);
+            q.go.truncate(mark.2);
+            q.reload = mark.3;
         }
         self.drain(host);
         wants
@@ -278,6 +279,27 @@ impl Doc {
         let wants = s.window.wants_animation_frame() || s.window.wants_idle() || s.window.has_new_observations();
         let frame = (wants && self.view.env.visible).then(|| self.frame_at.map_or(now, |f| (f + FRAME).max(now)));
         [at, frame].into_iter().flatten().min()
+    }
+
+    /// Como en Chrome, donde cada novedad de un reproductor es una tarea mas de la cola: los
+    /// eventos que los elementos ya tenian pendientes se entregan antes de que su estado vuelva a
+    /// cambiar, para que `readyState` sea en cada uno el de cuando se lanzo.
+    pub(crate) fn deliver_media_events(&mut self, host: &mut dyn Host) {
+        if !self.dom.scripted() {
+            return;
+        }
+        self.media_flush(host);
+        // Sin limite de tiempo: en un equipo cargado cambiaria lo que ve la pagina. Solo lo que
+        // ya estaba en cola: una pagina que en `pause` reproduce y en `play` pausa encola siempre
+        // otro, y esos esperan a la siguiente vuelta.
+        let undelivered = |d: &Self| d.dom.script().map_or(0, |s| s.window.media_undelivered());
+        for _ in 0..undelivered(self) {
+            if undelivered(self) == 0 || self.js(|w| w.run_tasks(1)).unwrap_or(0) == 0 {
+                break;
+            }
+            self.drain(host);
+            self.resume(host);
+        }
     }
 
     /// Tareas, temporizadores y, si toca, el fotograma de los scripts.
@@ -400,16 +422,18 @@ impl Doc {
 
     fn serve(&mut self, host: &mut dyn Host, q: Queue) {
         self.console(host, q.console, q.console_dropped);
-        for m in &q.alerts {
-            host.alert(m);
-        }
         if let Some(t) = &q.title {
-            let t = collapse(t);
-            host.set_title(&t);
-            self.set_title(t);
+            self.tell_title(host, collapse(t));
         }
         if q.frame {
             host.request_frame();
+        }
+        // Antes que los marcos: quien salio de la pantalla completa la deja antes de irse.
+        for frame in q.frame_exits {
+            host.frame_fullscreen_exit(frame);
+        }
+        for (id, on) in q.fullscreen {
+            host.fullscreen(id, on);
         }
         if q.focus.is_some() {
             self.view.popup = None;
@@ -448,6 +472,10 @@ impl Doc {
             }
         }
         self.style_attrs(host, q.style_attrs);
+        // Antes que los recursos: asi un `src` nuevo navega una sola vez.
+        for (n, srcdoc) in q.sources_set {
+            self.frame_source_set(host, n, if srcdoc { "srcdoc" } else { "src" });
+        }
         self.resources(host, &q.resources);
         self.texts(host, &q.texts);
         if q.removed {
@@ -533,6 +561,7 @@ impl Doc {
                 user_gesture,
                 replace,
                 form: false,
+                referrer_policy: self.policy,
             };
             host.navigate_frame(Some(target), "", req);
         }
@@ -568,6 +597,7 @@ impl Doc {
                 continue;
             }
             let req = NavigationRequest {
+                referrer_policy: self.navigation_policy(n.source),
                 url: n.url,
                 method,
                 body,
@@ -679,8 +709,9 @@ impl Queue {
     /// No queda nada que atender.
     pub(crate) fn is_idle(&self) -> bool {
         self.console.is_empty()
+            && self.fullscreen.is_empty()
+            && self.frame_exits.is_empty()
             && self.console_dropped == 0
-            && self.alerts.is_empty()
             && self.canvases.is_empty()
             && self.canvas_layers.is_empty()
             && self.fetches.is_empty()
@@ -698,6 +729,7 @@ impl Queue {
             && self.title.is_none()
             && !self.frame
             && self.resources.is_empty()
+            && self.sources_set.is_empty()
             && self.images.is_empty()
             && !self.removed
             && self.texts.is_empty()

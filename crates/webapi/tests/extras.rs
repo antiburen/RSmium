@@ -421,3 +421,17 @@ fn notificaciones_igual_en_permissions_query() {
     w.run_tasks(20);
     assert_eq!(js(&mut w, SEEN), "granted granted,granted");
 }
+
+/// `DOMException` tiene [[ErrorData]]: `Error.isError` la reconoce, creada por el script o
+/// lanzada por la plataforma, y no reconoce otros objetos del anfitrion.
+#[test]
+fn dom_exception_es_un_error() {
+    let (mut w, _) = window();
+    assert_eq!(
+        js(
+            &mut w,
+            "var thrown; try { document.body.appendChild(document) } catch (e) { thrown = e } [Error.isError(new DOMException()), thrown.name, Error.isError(thrown), Error.isError(document.body)].join()"
+        ),
+        "true,HierarchyRequestError,true,false"
+    );
+}

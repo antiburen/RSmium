@@ -2045,6 +2045,7 @@ const WORKER_GLOBALS: &[&str] = &[
     "FileReader",
     "URL",
     "URLSearchParams",
+    "Origin",
     "FormData",
     "TextEncoder",
     "TextDecoder",

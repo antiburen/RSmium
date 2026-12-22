@@ -130,6 +130,9 @@ pub struct FetchRequest {
     pub body: Option<Vec<u8>>,
     pub cache: CacheMode,
     pub redirect: RedirectMode,
+    /// El script la pidio con `keepalive` (`sendBeacon`, `fetch`): sigue aunque su documento se
+    /// vaya antes de que termine. Las del motor nunca.
+    pub keepalive: bool,
     /// Worker de la pagina que la pide (0: el documento; ver `ToBrowser::Fetch`).
     pub worker: u32,
 }
@@ -189,9 +192,11 @@ pub struct NavigationRequest {
     pub replace: bool,
     /// Envio de un formulario (lo rige `form-action`).
     pub form: bool,
+    /// La del documento, o la del enlace o formulario que la pide. `None`: la de por defecto.
+    pub referrer_policy: Option<ReferrerPolicy>,
 }
 
-pub use rsm_webapi::{FrameSel, NamedBase, PageBudget, Permission, WindowRef, WsNotice, validate_message};
+pub use rsm_webapi::{FrameSel, FrameTree, NamedBase, PageBudget, Permission, WindowRef, WsNotice, validate_message};
 
 /// Lo que un documento pide cargar en uno de sus marcos.
 #[derive(Debug, Clone)]
@@ -209,8 +214,10 @@ pub struct FrameRequest {
     pub no_scrollbars: bool,
     /// `marginwidth` y `marginheight`: margenes del `body` del documento del marco, en px CSS.
     pub margin: (Option<u32>, Option<u32>),
-    /// Atributo `allow` de un `<iframe>` (Permissions Policy), recortado a 4096 bytes.
+    /// Atributo `allow` de un `<iframe>` (Permissions Policy), recortado a 4096 bytes por
+    /// directivas enteras, y si lleva `allowfullscreen`: que permisos delega.
     pub allow: String,
+    pub allowfullscreen: bool,
 }
 
 /// Lo que el anfitrion decidio de la pagina cuando es un marco dentro de otra.
@@ -460,10 +467,6 @@ pub trait Host {
     fn console(&mut self, level: ConsoleLevel, message: &str, source: &str, line: u32) {
         let _ = (level, message, source, line);
     }
-    /// `alert()`: se muestra sin esperar respuesta.
-    fn alert(&mut self, message: &str) {
-        let _ = message;
-    }
     /// `history.go(delta)`.
     fn history_go(&mut self, delta: i32) {
         let _ = delta;
@@ -549,9 +552,14 @@ pub trait Host {
     fn media_close(&mut self, player: u32) {
         let _ = player;
     }
-    /// Un video pasa a ocupar toda la pantalla, o deja de hacerlo.
-    fn set_fullscreen(&mut self, on: bool) {
-        let _ = on;
+    /// El documento pide la pantalla completa (`on`) o la deja. Con `id` distinto de cero se
+    /// responde con [`crate::Page::fullscreen_reply`]; cero solo avisa de que la deja.
+    fn fullscreen(&mut self, id: u32, on: bool) {
+        let _ = (id, on);
+    }
+    /// El documento saco de la pantalla completa el elemento del marco `frame`.
+    fn frame_fullscreen_exit(&mut self, frame: u32) {
+        let _ = frame;
     }
     /// El foco paso a un campo que se puede autorrellenar (o salio de el, con `None`).
     fn autofill_focus(&mut self, field: Option<crate::autofill::FocusedField>) {
@@ -627,10 +635,26 @@ pub trait ThreadWebGl: Send + Sync {
     fn webgl2_enabled(&self) -> bool;
 }
 
+/// Que dialogo abre un script.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScriptDialog<'a> {
+    Alert,
+    Confirm,
+    /// `prompt`, con el texto que trae el campo.
+    Prompt(&'a str),
+}
+
 /// Servicios que los scripts necesitan con respuesta inmediata. El motor los llama mientras
 /// corre un script, asi que no pueden esperar al proceso navegador: quien los implementa
-/// responde con lo que ya tiene (una cache que el navegador valida y corrige despues).
+/// responde con lo que ya tiene (una cache que el navegador valida y corrige despues). Salvo
+/// [`ScriptServices::dialog`], que espera al usuario como manda HTML.
 pub trait ScriptServices {
+    /// `alert`, `confirm` o `prompt`: no vuelve hasta que el usuario (o el navegador) contesta.
+    /// `Some` si se acepto (con lo escrito, en `prompt`); `None` si se cancelo o no se muestra.
+    fn dialog(&mut self, kind: ScriptDialog<'_>, message: &str) -> Option<String> {
+        let _ = (kind, message);
+        None
+    }
     fn random_bytes(&mut self, out: &mut [u8]);
     fn digest(&mut self, alg: DigestAlg, data: &[u8]) -> Option<Vec<u8>>;
     /// `document.cookie`: las cookies visibles para los scripts.
@@ -649,6 +673,11 @@ pub trait ScriptServices {
     fn request_storage_access(&mut self, id: u32) -> Option<bool> {
         let _ = id;
         Some(self.storage_access())
+    }
+    /// El documento puede pedir la pantalla completa: en un marco, si todos los que lo
+    /// contienen se la delegan.
+    fn fullscreen_allowed(&mut self) -> bool {
+        true
     }
     /// Lo que el usuario ya decidio sobre `what` para el origen del documento; `None`, nada.
     fn permission_state(&mut self, what: Permission) -> Option<bool> {

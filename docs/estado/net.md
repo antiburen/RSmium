@@ -62,8 +62,8 @@ del documento, `require-corp` exige CORP a lo `no-cors` de otro origen (`BlockRe
 cookies a esas peticiones (ni las envia ni guarda las que lleguen) y el guion de un worker dedicado tiene que traer COEP
 (`BlockReason::Coep`). CORP se comprueba en cada salto de una redireccion. La cache HTTP separa lo pedido sin credenciales
 (como `SplitCacheByIncludeCredentials` de Chrome): una respuesta personalizada con cookies no llega a un documento
-`credentialless`. Permissions Policy solo para `cross-origin-isolated` (cabecera y atributo `allow`), y solo se analiza
-dentro de un grupo aislado: una pasada lineal y sin tope propio, como Chrome (lo acota el de las cabeceras, 256 KiB); el renderer
+`credentialless`. Permissions Policy (`rsm_net::permissions_policy`: cabecera y atributos `allow` y
+`allowfullscreen`) para `cross-origin-isolated`, `fullscreen` y `picture-in-picture`; la cabecera se analiza, por rasgo, en una pasada lineal y sin tope propio, como Chrome (lo acota el de las cabeceras, 256 KiB); el renderer
 pasa del atributo `allow` solo directivas enteras hasta 4 KiB. Comparado con
 Chrome con paginas propias en 127.0.0.1 (COOP+COEP, COOP+`credentialless`, con `Permissions-Policy` que lo quita, solo COOP,
 solo COEP, sin nada): mismo `crossOriginIsolated`, misma resolucion de `performance.now()` (5 us y 100 us), mismos scripts

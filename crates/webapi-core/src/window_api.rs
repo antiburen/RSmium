@@ -180,6 +180,11 @@ fn plain(cx: &Cx, rt: &mut Runtime, class: &str, key: &'static str) -> HostResul
 /// Navega (o cambia solo el fragmento en el mismo documento).
 #[doc(hidden)] // interno de rsm-webapi
 pub fn navigate_to(cx: &Cx, rt: &mut Runtime, url: Url, replace: bool, target: &str) -> Res<()> {
+    navigate_from(cx, rt, url, replace, target, None)
+}
+
+/// [`navigate_to`] pedida por `source`, un enlace.
+pub(crate) fn navigate_from(cx: &Cx, rt: &mut Runtime, url: Url, replace: bool, target: &str, source: Option<rsm_dom::NodeId>) -> Res<()> {
     if url.scheme() == "javascript" {
         // Las URL javascript: no se ejecutan desde navegaciones.
         cx.console(ConsoleLevel::Warn, "javascript: URL navigation is not supported");
@@ -226,12 +231,23 @@ pub fn navigate_to(cx: &Cx, rt: &mut Runtime, url: Url, replace: bool, target: &
         user_gesture,
         replace,
         form: false,
+        source,
     });
     Ok(())
 }
 
+/// Los metodos de este `Location` aplicados al de otra ventana (`location.toString.call(...)`)
+/// no responden con la direccion propia: se niegan como cualquier acceso entre origenes.
+fn own_location(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Res<()> {
+    if call.this.is_object() && crate::frames::is_proxy(cx, rt, call.this) {
+        return Err(dom_err(cx, rt, "SecurityError", "Blocked a frame from accessing a cross-origin frame."));
+    }
+    Ok(())
+}
+
 pub(crate) fn loc_part(which: &'static str) -> impl Fn(&Cx, &mut Runtime, &CallInfo) -> HostResult {
-    move |cx, rt, _| {
+    move |cx, rt, call| {
+        own_location(cx, rt, call)?;
         let u = crate::page::doc_url(cx);
         let v = match which {
             "href" => u.as_str().to_string(),
@@ -247,8 +263,9 @@ pub(crate) fn loc_part(which: &'static str) -> impl Fn(&Cx, &mut Runtime, &CallI
         sv(rt, &v)
     }
 }
-fn loc_set(which: &'static str) -> impl Fn(&Cx, &mut Runtime, &CallInfo) -> HostResult {
+pub(crate) fn loc_set(which: &'static str) -> impl Fn(&Cx, &mut Runtime, &CallInfo) -> HostResult {
     move |cx, rt, call| {
+        own_location(cx, rt, call)?;
         let v = arg_str(cx, rt, call, 0)?;
         let mut u = crate::page::doc_url(cx);
         if which == "href" {
@@ -606,18 +623,21 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
     loc.getter("origin", loc_part("origin"))
         .method("toString", 0, loc_part("href"))
         .method("assign", 1, |cx, rt, call| {
+            own_location(cx, rt, call)?;
             let v = arg_str(cx, rt, call, 0)?;
             let Some(u) = crate::page::resolve(cx, &v) else { return Err(dom_err(cx, rt, "SyntaxError", &format!("'{v}' is not a valid URL."))) };
             navigate_to(cx, rt, u, false, "")?;
             UNDEF
         })
         .method("replace", 1, |cx, rt, call| {
+            own_location(cx, rt, call)?;
             let v = arg_str(cx, rt, call, 0)?;
             let Some(u) = crate::page::resolve(cx, &v) else { return Err(dom_err(cx, rt, "SyntaxError", &format!("'{v}' is not a valid URL."))) };
             navigate_to(cx, rt, u, true, "")?;
             UNDEF
         })
-        .method("reload", 0, |cx, _, _| {
+        .method("reload", 0, |cx, rt, call| {
+            own_location(cx, rt, call)?;
             cx.host().reload();
             UNDEF
         })
@@ -914,6 +934,17 @@ fn history_state(cx: &Cx, rt: &mut Runtime, call: &CallInfo, replace: bool) -> H
 fn dialog(kind: u8) -> impl Fn(&Cx, &mut Runtime, &CallInfo) -> HostResult {
     move |cx, rt, call| {
         let msg = if call.args.is_empty() { String::new() } else { arg_str(cx, rt, call, 0)? };
+        let leaving = cx.page.borrow().leaving;
+        if let Some(event) = leaving {
+            let name = ["alert", "confirm", "prompt"][usize::from(kind.min(2))];
+            let shown: String = msg.chars().take(200).collect();
+            cx.console(ConsoleLevel::Error, &format!("Blocked {name}('{shown}') during {event}."));
+            return match kind {
+                0 => UNDEF,
+                1 => boolean(false),
+                _ => Ok(Value::NULL),
+            };
+        }
         match kind {
             0 => {
                 cx.host().alert(&msg);
@@ -990,7 +1021,8 @@ fn register_window(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
             let r = cx.doc().root();
             cx.wrap(rt, r)
         })
-        .getter("location", win_obj("Location", "location"))
+        // `location = url` es `location.href = url`.
+        .accessor("location", win_obj("Location", "location"), loc_set("href"))
         .getter("history", win_obj("History", "history"))
         .getter("navigator", win_obj("Navigator", "navigator"))
         .getter("clientInformation", win_obj("Navigator", "navigator"))
@@ -1032,7 +1064,7 @@ fn register_window(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
         .method("prompt", 0, dialog(2))
         .method("matchMedia", 1, match_media)
         .method("getSelection", 0, crate::range::get_selection)
-        .method("getComputedStyle", 1, crate::cssom::get_computed_style)
+        .method("getComputedStyle", 1, |cx, rt, c| (crate::areas::areas().computed_style)(cx, rt, c))
         .method("focus", 0, |_, _, _| UNDEF)
         .method("blur", 0, |_, _, _| UNDEF)
         .method("close", 0, |_, _, _| UNDEF)
