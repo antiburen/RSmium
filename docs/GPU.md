@@ -367,20 +367,51 @@ With the GPU, ~28-29 video frames per second were decoded, all of them in the GP
 each compressed sample to the channel. Headless Chrome does not present on screen, so the comparison favors it
 somewhat.
 
-### 4.5 Many GPU processes starting at once
+### 4.5 Slow device creation: a driver DLL that the sandbox rejects
 
-Each GPU process creates a D3D11 device. Measured on an RTX 2060, mostly with the machine busy with other builds and
-tests:
+Measured on an RTX 2060 (driver 32.0.16.2147, Windows 11 with memory integrity on). A normal process creates the
+device in well under a second to a few seconds; the sandboxed GPU process sometimes took **40 to 400 s**, also with the
+machine nearly idle. A page stayed blank (or blocked in its first WebGL query) all that time.
 
-- One start: the device takes 0.3 to 1.8 s.
-- 80 at once: usually 4 to 9 s. In some runs `D3D11CreateDevice` stalled for 25 to 70 s and all the waiting calls
-  returned together. **What holds that global block is unknown**: the waiting thread is in a kernel wait inside the
-  call, and nothing of ours (channel, handshake, sandbox) is involved.
-- Ending 80 processes that have a device: 1.5 s at 85 % load, 22 s with 32 more spinning threads (0.24 s for processes
-  without one).
+**Cause.** While creating the device, the NVIDIA user mode driver (`nvwgf2umx.dll`) calls `LoadLibraryExW` with the
+full path `System32\nvspcap64.dll` (its screen capture hook), twice per device. That file is signed by NVIDIA only, so
+the "Microsoft signed binaries only" mitigation rejects it, and **the rejection itself is what takes long**: it is not
+cached, and each attempt costs 0.3 to 0.5 s typically, 2 to 3 s under load and sometimes minutes. Code Integrity
+logs event 3033 for each attempt. Measured with interleaved runs (same moment, same load):
 
-The end-to-end media tests open one browser per test, so they start the GPU process only in the tests that check which
-route a video takes.
+| 21 triples, device creation | median | p90 | max |
+|---|---|---|---|
+| normal process (the DLL loads) | 4.4 s | 5.6 s | 5.9 s |
+| sandboxed | 5.9 s | 90 s | 174 s |
+| sandboxed, that one load answered "not found" | 3.5 s | 4.1 s | 4.4 s |
+
+With the final code, on a machine loaded by other builds:
+
+| 20 triples, device creation | median | p90 | max | rejected loads |
+|---|---|---|---|---|
+| normal process | 6.9 s | 17 s | 20 s | 0 |
+| sandboxed, without the rule | 14 s | 291 s | 407 s | 40 |
+| sandboxed, with the rule | 5.2 s | 14 s | 18 s | 0 |
+
+Removing one restriction at a time (LPAC, restricted token, AppContainer, capabilities, job, dynamic code, each other
+mitigation), only removing the signature mitigation changes anything. The low integrity level was not removed on its own.
+
+**Fix.** Before creating the device, the GPU process calls `rsm_sys::gpu::refuse_library_load`: the `LoadLibrary*`
+entries of `nvwgf2umx.dll`'s import table are redirected, and for that exact full path only the answer is "module not
+found". The outcome is the same as before (the DLL never enters) and nothing of the isolation is relaxed. If the driver
+stops matching (another name, imports that are not there), nothing is changed and the behaviour is the old, slow one;
+`crates/sys/tests/refuse_load.rs` fails on a machine with an NVIDIA driver if a load is rejected during device creation.
+
+**Not done on purpose.** Chrome applies that mitigation after the GPU process has started, so injected DLLs load. We do
+not: they would run inside the process that sees what every page draws, incognito included.
+
+**Unknown.** Why the rejection sometimes takes minutes (catalog lock, disk, antivirus): it would need a system trace
+with administrator rights. Other vendors' drivers may ask for DLLs of their own; only NVIDIA was measured. To check a
+machine, look for event 3033 naming the browser in `Microsoft-Windows-CodeIntegrity/Operational`.
+
+Ending 80 processes that have a device takes 1.5 s at 85 % load and 22 s with 32 more spinning threads (0.24 s for
+processes without one). The end-to-end media tests open one browser per test, so they start the GPU process only in the
+tests that check which route a video takes.
 
 ## 5. WebGL
 
