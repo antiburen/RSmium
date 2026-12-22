@@ -125,13 +125,21 @@ impl Recorder {
         }
     }
 
+    /// Cuenta la primera resolucion del salto: la de una conexion que se repite (un reintento de
+    /// TLS en otra conexion) cae dentro de la conexion.
     pub(crate) fn dns(&self, start: Instant) {
-        self.dns.set(Some((start, Instant::now())));
+        if self.dns.get().is_none() {
+            self.dns.set(Some((start, Instant::now())));
+        }
     }
     pub(crate) fn connect_start(&self) -> Instant {
         Instant::now()
     }
+    /// `start` es anterior a abrir el socket, y el nombre se resuelve al abrirlo: la conexion
+    /// empieza cuando acaba la resolucion. Con los tiempos desordenados el renderer rechaza la
+    /// respuesta.
     pub(crate) fn connected(&self, start: Instant) {
+        let start = self.dns.get().map_or(start, |(_, end)| start.max(end));
         self.connect.set(Some((start, Instant::now())));
     }
     pub(crate) fn tls_start(&self) {
