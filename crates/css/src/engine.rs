@@ -260,6 +260,8 @@ struct Pass<'a> {
     /// profundidad de su arbol (contexto de encapsulado).
     matched: Vec<(Option<PseudoElement>, u32, &'a Stylist, u8)>,
     root_font: Option<Rc<Font>>,
+    /// La de la raiz sin sus animaciones, si es otra: la que valen los `rem` del estilo base.
+    root_base_font: Option<Rc<Font>>,
     stats: RestyleStats,
     names: Names,
 }
@@ -565,9 +567,12 @@ impl<'a> Pass<'a> {
         // Con animaciones, propias o de un antepasado que le llegan por herencia, tambien el
         // estilo sin ellas, en la misma pasada.
         let skewed = parents.base.as_ref().filter(|b| parents.style.as_ref().is_some_and(|s| parent_dep || !same_heritable(b, s)));
-        let base = if animated.is_some() || skewed.is_some() {
+        // Con la fuente de la raiz animada, los `rem` de cualquiera cambian sin las animaciones.
+        let root_base = self.root_base_font.clone().filter(|_| !is_root);
+        let base = if animated.is_some() || skewed.is_some() || root_base.is_some() {
             input.parent = skewed.or(parents.style.as_ref());
             input.animated = None;
+            input.root_font = root_base.as_ref().or(input.root_font);
             let mut base = self.style_from(&applied, &input, false);
             lift(&mut base);
             Some(base).filter(|b| animated.is_some() || **b != *style)
@@ -576,6 +581,7 @@ impl<'a> Pass<'a> {
         };
         if is_root {
             self.root_font = Some(style.font.clone());
+            self.root_base_font = base.as_ref().filter(|b| b.font != style.font).map(|b| b.font.clone());
         }
 
         let mut pseudos = Vec::new();
@@ -692,6 +698,11 @@ fn inherit_change(a: &ComputedStyle, b: &ComputedStyle) -> Option<InheritChange>
     }
     let pure = c == *a;
     Some((vars, indep, pure))
+}
+
+/// Fuente de la raiz `d` sin sus animaciones, si es otra.
+fn root_base_font(d: &ElementData) -> Option<Rc<Font>> {
+    d.base.as_ref().filter(|b| b.font != d.style.font).map(|b| b.font.clone())
 }
 
 /// Lo que sus hijos heredan sin las animaciones no es lo que heredan con ellas.
@@ -1495,6 +1506,7 @@ impl StyleEngine {
             candidates: Vec::new(),
             matched: Vec::new(),
             root_font: root.and_then(|r| self.data.get(&r)).map(|d| d.style.font.clone()),
+            root_base_font: root.and_then(|r| self.data.get(&r)).and_then(root_base_font),
             stats: RestyleStats::default(),
             names: Names::get(),
         };
@@ -1635,7 +1647,8 @@ impl StyleEngine {
                 };
                 let changed = old.is_none_or(|o| !Rc::ptr_eq(&o.style, &new.style) || !same(&o.visited, &new.visited) || !same(&o.base, &new.base));
                 // Las unidades `rem` de todo el documento dependen de la fuente de la raiz.
-                let force = force || (root == Some(node) && old.is_some_and(|o| o.style.font != new.style.font));
+                let base_font = |d: &ElementData| d.base.as_ref().unwrap_or(&d.style).font.clone();
+                let force = force || (root == Some(node) && old.is_some_and(|o| o.style.font != new.style.font || base_font(o) != base_font(&new)));
                 new.forced = force;
                 let was_shown = old.is_some_and(|o| o.style.layout.display != Display::None);
                 let shown = new.style.layout.display != Display::None;
@@ -1862,7 +1875,11 @@ impl StyleEngine {
             scratch: Scratch::default(),
             candidates: Vec::new(),
             matched: Vec::new(),
-            root_font: root.and_then(|r| self.data.get(&r)).map(|d| d.style.font.clone()),
+            root_font: root.and_then(|r| self.data.get(&r)).map(|d| match extra {
+                Some(_) => d.base.as_ref().unwrap_or(&d.style).font.clone(),
+                None => d.style.font.clone(),
+            }),
+            root_base_font: root.filter(|_| extra.is_none()).and_then(|r| self.data.get(&r)).and_then(root_base_font),
             stats: RestyleStats::default(),
             names: Names::get(),
         };

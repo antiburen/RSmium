@@ -1427,3 +1427,93 @@ fn long_pages_keep_the_viewport_scrollbar_between_layouts() {
     assert_eq!(t.js("b.style.height = '700px'; document.getElementById('a').offsetWidth"), "785");
     assert_eq!(t.js("b.style.height = '10px'; p.textContent = 'tres'; document.getElementById('a').offsetWidth"), "800");
 }
+
+/// Con la fuente de la raiz animada, los `rem` del estilo base usan la de sin animar: lo que la
+/// animacion mueve no inicia transiciones, y lo que cambia la pagina si.
+#[test]
+fn animated_root_font_does_not_start_rem_transitions() {
+    let mut t = Test::scripted();
+    t.load(
+        "<!DOCTYPE html><style>@keyframes f{from{font-size:20px} to{font-size:40px}} html{font-size:10px;animation:f 200s linear}
+         html.quieta{animation:none} #d{width:10rem;height:1rem;transition:width 200s,height 200s} p{font-size:16px;margin:0}
+         #e{width:2rem;height:5px;transition:width 200s}</style><body style='margin:0'><div id=d></div><p><span id=s><b id=e style='display:block'></b></span></p>
+         <script>var log = []; addEventListener('transitionrun', e => log.push(e.target.id + ' ' + e.propertyName), true);</script>",
+    );
+    t.paint();
+    for _ in 0..4 {
+        t.tick(1000);
+        t.paint();
+    }
+    assert_eq!(t.js("log.join()"), "");
+    // La animacion si llega a los descendientes, tambien bajo quien fija su fuente.
+    assert!(t.rect("d")[2] >= 200.0, "{:?}", t.rect("d"));
+    assert!(t.rect("e")[2] >= 40.0, "{:?}", t.rect("e"));
+    // La fuente de debajo cambia con la animacion puesta: los descendientes se enteran, y un
+    // cambio posterior de ellos no parte de una base vieja.
+    t.js("document.documentElement.style.fontSize = '12px'");
+    t.tick(100);
+    t.paint();
+    t.js("log.length = 0; document.getElementById('e').setAttribute('data-x', '1'); document.getElementById('e').style.color = 'red'");
+    t.tick(100);
+    t.paint();
+    assert_eq!(t.js("log.join()"), "");
+    t.js("document.getElementById('d').style.width = '30rem'");
+    t.tick(100);
+    t.paint();
+    assert_eq!(t.js("log.join()"), "d width");
+}
+
+/// Las barras conservadas entre pasadas siguen al zoom de la pagina, que cambia su ancho.
+#[test]
+fn kept_scrollbars_follow_the_zoom() {
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><body style='margin:0'><div id=a><p>uno</p></div><div id=b style='height:3000px'></div>");
+    t.paint();
+    let width = |t: &mut Test| t.js("document.getElementById('a').offsetWidth");
+    assert_eq!(width(&mut t), "785");
+    for (zoom, expected) in [(2.0, "393"), (0.5, "1570"), (1.0, "785")] {
+        t.page.set_zoom(&mut t.host, zoom);
+        assert_eq!(width(&mut t), expected, "zoom {zoom}");
+        t.js("document.querySelector('p').textContent = 'dos'");
+        assert_eq!(width(&mut t), expected, "zoom {zoom}, tras otra pasada");
+    }
+    // Y se sueltan tambien con zoom.
+    t.page.set_zoom(&mut t.host, 2.0);
+    assert_eq!(width(&mut t), "393");
+    t.js("document.getElementById('b').style.height = '10px'");
+    assert_eq!(width(&mut t), "400");
+}
+
+/// Lo que cambia la colocacion sin cambiar ninguna propiedad calculada: el `display` especificado
+/// de una caja fuera de flujo (su posicion estatica) y entrar en la capa superior (su bloque
+/// contenedor).
+#[test]
+fn static_position_and_top_layer_changes_lay_out() {
+    let mut t = Test::scripted();
+    t.load(
+        "<!DOCTYPE html><style>#a,#p{position:absolute;margin:0;border:0;padding:0;width:10px;height:10px;inset:auto}
+         #p{display:block;top:5px;left:5px}</style><body style='margin:0;line-height:0'><div style='position:relative'>
+         <div style='width:100px;height:50px;display:inline-block'></div><div id=a style='display:inline'></div></div>
+         <div style='position:relative;margin:40px'><div id=p popover=manual></div></div>",
+    );
+    t.paint();
+    assert_eq!(t.rect("a")[..2], [100.0, 0.0]);
+    t.js("document.getElementById('a').style.display = 'block'");
+    t.paint();
+    assert_eq!(t.rect("a")[..2], [0.0, 50.0]);
+    assert_eq!(t.rect("p")[..2], [45.0, 95.0]);
+    t.js("document.getElementById('p').showPopover()");
+    t.paint();
+    assert_eq!(t.rect("p")[..2], [5.0, 5.0]);
+}
+
+/// Como en Chrome, una caja que deja de desplazar pierde su desplazamiento.
+#[test]
+fn boxes_that_stop_scrolling_forget_their_offset() {
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><style>.s{overflow:auto;height:20px}</style><div id=d class=s><div style='height:100px'></div></div>");
+    t.paint();
+    assert_eq!(t.js("var d = document.getElementById('d'); d.scrollTop = 30; d.scrollTop"), "30");
+    assert_eq!(t.js("d.className = ''; d.offsetTop; d.scrollTop"), "0");
+    assert_eq!(t.js("d.className = 's'; d.offsetTop; d.scrollTop"), "0");
+}
