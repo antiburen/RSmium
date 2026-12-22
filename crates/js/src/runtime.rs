@@ -1260,14 +1260,14 @@ impl Runtime {
         self.heap.str_flat(s).map(|s| s.to_string()).filter(|s| !s.is_empty())
     }
     /// La clave de una propiedad como la nombran los errores de V8 (`(reading 'x')`): su texto como
-    /// clave, entre comillas simples (`'0'`, `'Symbol(s)'`, `'[object Object]'`...). No llama a
-    /// codigo del script: un objeto se nombra sin convertirlo.
+    /// clave completo (como V8, sin recortar), entre comillas simples (`'0'`, `'Symbol(s)'`,
+    /// `'[object Object]'`...). No llama a codigo del script: un objeto se nombra sin convertirlo.
     pub(crate) fn show_key(&mut self, v: Value) -> String {
         let t: String = match v.v() {
-            V::Str(s) => self.s(s).view().to_utf8().chars().take(40).collect(),
+            V::Str(s) => self.s(s).view().to_utf8(),
             V::Sym(s) => {
                 let d = self.heap.syms.items[s.0 as usize].desc;
-                let d: String = d.map(|d| self.s(d).view().to_utf8().chars().take(40).collect()).unwrap_or_default();
+                let d: String = d.map(|d| self.s(d).view().to_utf8()).unwrap_or_default();
                 format!("Symbol({d})")
             }
             V::Big(b) => self.big(b).to_string_radix(10),
