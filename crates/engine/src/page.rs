@@ -356,7 +356,7 @@ impl Page {
 
     /// Respuesta del anfitrion a un permiso que pidio la pagina (la peticion `id` de
     /// [`ScriptServices::request_permission`](crate::host::ScriptServices::request_permission)).
-    pub fn permission_reply(&mut self, host: &mut dyn Host, id: u32, granted: bool) {
+    pub fn permission_reply(&mut self, host: &mut dyn Host, id: u32, granted: Option<bool>) {
         if let Some(d) = &mut self.doc {
             d.js(|w| w.permission_reply(id, granted));
         }
@@ -469,6 +469,17 @@ impl Page {
     pub fn resource_timing(&mut self, id: RequestId, t: rsm_webapi::ResourceTiming) {
         if let Some(d) = &mut self.doc {
             d.resource_timing(id, t);
+        }
+    }
+
+    /// Fin y tamanos del cuerpo del documento (Navigation Timing).
+    pub fn document_timing(&mut self, b: rsm_webapi::BodyTiming) {
+        if let Some(d) = &mut self.doc {
+            // Si el documento se vuelve a empezar (otra codificacion), la ventana nueva lo conserva.
+            if let Some(o) = &mut d.script_options {
+                o.navigation.body = b.clone();
+            }
+            d.js(move |w| w.navigation_body(&b));
         }
     }
 
@@ -910,6 +921,16 @@ impl Page {
     /// Pasadas de layout del documento actual.
     pub fn layout_passes(&self) -> u64 {
         self.doc.as_ref().map_or(0, |d| d.view.layout_passes)
+    }
+
+    /// Cajas que colocaron de nuevo las pasadas de layout del documento actual.
+    pub fn boxes_laid_out(&self) -> u64 {
+        self.doc.as_ref().map_or(0, |d| d.view.boxes_laid_out)
+    }
+
+    /// Elementos que recalcularon las pasadas de estilos del documento actual.
+    pub fn restyled_elements(&self) -> u64 {
+        self.doc.as_ref().map_or(0, |d| d.view.restyled_elements)
     }
 
     /// Elementos que miraron, tras la ultima pasada de estilos que los busco, la busqueda de

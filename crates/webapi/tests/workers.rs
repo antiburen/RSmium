@@ -5,6 +5,7 @@ mod common;
 use common::*;
 use rsm_webapi::*;
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// Recursos que sirve la red de mentira: URL -> (tipo, cuerpo).
@@ -92,10 +93,11 @@ fn spy_clock() -> Option<Duration> {
     rsm_sys::process::current_thread_cpu_time().ok()
 }
 
-/// El presupuesto de tiempo de un worker se mide con el reloj que da el anfitrion a la pagina (en
-/// el renderer, el de CPU de cada hilo), no con el de pared: lo lee tambien el hilo del worker.
+/// El presupuesto de tiempo de la pagina se mide con el reloj que le da el anfitrion (en el
+/// renderer, el de CPU de cada hilo), no con el de pared. Un worker dedicado no tiene presupuesto por
+/// tarea, como en Chrome: su hilo no llega a leerlo.
 #[test]
-fn el_worker_mide_su_presupuesto_con_el_reloj_de_la_pagina() {
+fn la_pagina_mide_su_presupuesto_con_su_reloj_y_el_worker_no_tiene_presupuesto() {
     let opts = WindowOptions { url: "https://example.test/dir/page.html".into(), budget_clock: Some(spy_clock), ..Default::default() };
     let (mut w, sh) = window_with("<!DOCTYPE html><html><body></body></html>", opts);
     let net = Net::new();
@@ -113,7 +115,7 @@ fn el_worker_mide_su_presupuesto_con_el_reloj_de_la_pagina() {
     let me = std::thread::current().id();
     let seen = SPY_THREADS.lock().unwrap_or_else(|p| p.into_inner()).clone();
     assert!(seen.contains(&me), "la pagina lo usa");
-    assert!(seen.iter().any(|t| *t != me), "y el worker, en su hilo");
+    assert!(seen.iter().all(|t| *t == me), "el worker no mide ninguno");
 }
 
 fn check_names(w: &mut Window) -> String {
@@ -248,6 +250,47 @@ fn terminate_corta_un_bucle_infinito_y_una_peticion() {
     // `close()` desde dentro.
     js(&mut w, "window.c = new Worker('data:text/javascript,close(); postMessage(\"tras close\")');");
     pump(&mut w, &sh, &net, &mut served, |w| w.worker_threads() == 0);
+}
+
+/// Modulo con `f`, un bucle infinito de WebAssembly.
+const WASM_LOOP: &str = "new WebAssembly.Instance(new WebAssembly.Module(new Uint8Array([0,97,115,109,1,0,0,0,1,4,1,96,0,0,3,2,1,0,7,5,1,1,102,0,0,10,9,1,7,0,3,64,12,0,11,11]))).exports.f()";
+
+/// Un worker dedicado no tiene tope por tarea (como Chrome): calcula mas de lo que la pagina
+/// puede en una tarea. Y uno colgado, en JS o en WebAssembly, se para al momento con
+/// `terminate()` y al cerrarse la pagina.
+#[test]
+fn worker_sin_tope_por_tarea_y_aun_asi_se_para() {
+    let opts = WindowOptions { url: "https://example.test/".into(), task_time_limit: Duration::from_millis(100), ..Default::default() };
+    let (mut w, sh) = window_with("<!DOCTYPE html><body></body>", opts);
+    let net = Net::new();
+    let mut served = 0;
+    js(
+        &mut w,
+        "window.log = []; window.a = new Worker('data:text/javascript,const t = Date.now(); while (Date.now() - t < 1500); postMessage(\"hecho\")'); a.onmessage = e => log.push(e.data); a.onerror = () => log.push('error');",
+    );
+    assert_eq!(wait_log(&mut w, &sh, &net, &mut served, 1), "hecho");
+    js(&mut w, "a.terminate()");
+    pump(&mut w, &sh, &net, &mut served, |w| w.worker_threads() == 0);
+    // Colgados: terminate() en JS y en WebAssembly.
+    let wasm = format!("data:text/javascript,postMessage(1); {}", WASM_LOOP.replace('"', "\\\""));
+    js(&mut w, "window.log = []; window.b = new Worker('data:text/javascript,postMessage(1); for (;;) {}'); b.onmessage = e => log.push(e.data);");
+    js(&mut w, &format!("window.c = new Worker(\"{wasm}\"); c.onmessage = e => log.push(e.data);"));
+    wait_log(&mut w, &sh, &net, &mut served, 2);
+    let t = Instant::now();
+    js(&mut w, "b.terminate(); c.terminate()");
+    pump(&mut w, &sh, &net, &mut served, |w| w.worker_threads() == 0);
+    assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+    // Al cerrarse la pagina (o navegar, que la descarta) tambien: sus hilos sueltan los servicios.
+    js(&mut w, "window.log = []; window.d = new Worker('data:text/javascript,postMessage(1); for (;;) {}'); d.onmessage = e => log.push(e.data);");
+    js(&mut w, &format!("window.e = new Worker(\"{wasm}\"); e.onmessage = e => log.push(e.data);"));
+    wait_log(&mut w, &sh, &net, &mut served, 2);
+    assert!(Arc::strong_count(&sh.threads) > 1);
+    let t = Instant::now();
+    drop(w);
+    while Arc::strong_count(&sh.threads) > 1 {
+        assert!(t.elapsed() < Duration::from_secs(5), "los hilos siguen vivos");
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 #[test]

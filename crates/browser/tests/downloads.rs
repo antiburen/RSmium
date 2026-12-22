@@ -165,6 +165,13 @@ fn serve(l: TcpListener, page: String, c2: Arc<Counters>) {
                 while let Some(head) = read_head(&mut s) {
                     let path = head.split(' ').nth(1).unwrap_or("/").to_string();
                     if path.starts_with("/dl") {
+                        // La que llega tarde: no contesta hasta que se abre la compuerta.
+                        if path == "/dltarde" {
+                            c.queue.fetch_add(1, Ordering::SeqCst);
+                            while !c.gate.load(Ordering::SeqCst) {
+                                std::thread::sleep(std::time::Duration::from_millis(5));
+                            }
+                        }
                         let ok = reply(
                             &mut s,
                             "application/octet-stream",
@@ -285,6 +292,63 @@ document.addEventListener('mousedown', async () => {
 });
 document.title = 'cargada';
 </script>"#;
+
+/// Las dos descargas de un clic, con la del usuario (pedida primero) llegando la ultima.
+const PAGE_LATE_CLICK: &str = r#"<!doctype html><title>lista</title><body style="margin:0;height:100vh"><script>
+document.addEventListener('mousedown', () => {
+  window.open('/dltarde');
+  location.href = '/dl1';
+});
+document.title = 'cargada';
+</script>"#;
+
+/// Se decide por el orden en que se pidieron: la de la pagina llega antes, pero espera a la del
+/// clic, que se pidio primero y se lleva la gratis; despues pregunta.
+#[test]
+fn downloads_are_decided_in_the_order_they_were_asked() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let (port, _) = server(PAGE_LATE_CLICK);
+    let script = format!(
+        "navegar http://127.0.0.1:{port}/\nesperar_carga\nesperar_titulo cargada 120\nclic 450 400\nesperar_retenida 120\n\
+         tecla ctrl+1\njs fetch('/abrir')\nesperar_pregunta_descarga 120\nreloj 0\nreloj 500\nclic_pregunta bloquear\nesperar_descargas 1 120\nsalir\n"
+    );
+    let (dir, _) = run("orden", &script, |_| {});
+    let log = std::fs::read_to_string(dir.join("prueba.log")).unwrap_or_default();
+    assert!(!log.contains("no hay pregunta"), "la de la pagina pregunta: {log}");
+    assert_eq!(downloaded(&dir), ["archivo.bin"], "un clic, una descarga");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Al reves: la pagina pide su descarga antes del clic y su respuesta llega despues. La del clic
+/// no le quita la gratis, que era suya por orden.
+const PAGE_EARLIER: &str = r#"<!doctype html><title>lista</title><body style="margin:0;height:100vh"><script>
+const n = async (q) => +(await (await fetch('/estado?' + q)).text());
+const pause = () => new Promise(r => setTimeout(r, 20));
+document.addEventListener('mousedown', () => window.open('/dl0'));
+(async () => {
+  location.href = '/dltarde';
+  while (await n('cola') < 1) await pause();
+  document.title = 'cargada';
+})();
+</script>"#;
+
+#[test]
+fn a_click_does_not_take_the_download_asked_before_it() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let (port, c) = server(PAGE_EARLIER);
+    let script = format!(
+        "navegar http://127.0.0.1:{port}/\nesperar_titulo cargada 120\nclic 450 400\nesperar_descargas 1 120\n\
+         js fetch('/abrir')\nesperar_descargas 2 120\nsalir\n"
+    );
+    let (dir, _) = run("antes", &script, |_| {});
+    assert_eq!(c.written.load(Ordering::SeqCst), 2);
+    assert_eq!(downloaded(&dir).len(), 2, "las dos se descargan");
+    let _ = std::fs::remove_dir_all(&dir);
+}
 
 /// Una pulsacion abre como mucho una ventana emergente (como el bloqueador de Chrome): de tres
 /// `window.open` en un clic solo llega la primera.
@@ -558,5 +622,54 @@ fn incognito_counts_automatic_downloads_apart() {
     let (dir, titles) = run("incognito", &script, |_| {});
     assert_eq!(titles, ["hecho", "hecho"]);
     assert_eq!(downloaded(&dir).len(), 2, "una en cada perfil");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Cerrar la ultima ventana de incognito olvida que sitios hicieron ya su descarga automatica: en
+/// la sesion siguiente, la primera vuelve a ir sin preguntar.
+#[test]
+fn a_new_incognito_session_starts_its_automatic_downloads_over() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let (port, _) = server(PAGE_ONE);
+    let visit = format!("tecla ctrl+shift+n\nventana 1\nnavegar http://127.0.0.1:{port}/\nesperar_carga\n");
+    let script = format!(
+        "{visit}esperar_titulo hecho 300\ntitulo titulos.txt\ncerrar_ventana\nventana 0\n\
+         {visit}esperar_titulo hecho 60\nesperar_descargas 1 60\ntitulo titulos.txt\nsalir\n"
+    );
+    let (dir, titles) = run("sesiones", &script, |_| {});
+    assert_eq!(titles, ["hecho", "hecho"]);
+    assert_eq!(downloaded(&dir).len(), 2, "una en cada sesion de incognito");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Una pagina que descarga dos archivos seguidos sin gesto: el segundo pregunta.
+const PAGE_TWO: &str = r#"<!doctype html><title>dos</title><script>
+const n = async (q) => +(await (await fetch('/estado?' + q)).text());
+const pause = () => new Promise(r => setTimeout(r, 20));
+(async () => {
+  const base = await n('cerradas');
+  location.href = '/dl';
+  while (await n('cerradas') <= base) await pause();
+  location.href = '/dl';
+})();
+</script>"#;
+
+/// La pregunta de descargar varios archivos tampoco se contesta con el raton recien aparecida. Con
+/// la primera descarga ya escrita, la primera pulsacion cierra su burbuja si esta abierta y la
+/// segunda ya cae en el boton.
+#[test]
+fn a_downloads_prompt_just_shown_ignores_clicks() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let (port, _) = server(PAGE_TWO);
+    let script = format!(
+        "reloj 0\nnavegar http://127.0.0.1:{port}/\nesperar_pregunta_descarga 120\nesperar_descargas 1 60\n\
+         clic_pregunta bloquear\nclic_pregunta bloquear\nreloj 500\nclic_pregunta permitir\nesperar_descargas 2 60\nsalir\n"
+    );
+    let (dir, _) = run("pregunta", &script, |_| {});
+    assert_eq!(downloaded(&dir).len(), 2, "el clic temprano no la bloqueo");
     let _ = std::fs::remove_dir_all(&dir);
 }

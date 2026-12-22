@@ -85,11 +85,7 @@ impl Doc {
             if self.preloads.len() >= MAX_PRELOADS || self.asked.contains(url.as_str()) || self.preloads.iter().any(|p| p.req.url == url.as_str()) {
                 continue;
             }
-            let mut req = self.request(url.as_str(), dest, cors.as_deref(), None);
-            if dest == Destination::Script && cors.is_none() {
-                // Como los pide la ventana (ver `rsm_webapi`).
-                req.credentials = Credentials::SameOrigin;
-            }
+            let req = self.request(url.as_str(), dest, cors.as_deref(), None);
             // Sale con las listas de la CSP que llevaria su elemento, para las redirecciones; lo
             // que la CSP negaria al elemento no se adelanta.
             let Some(lists) = self.preload_lists(dest, &url, &nonce_of) else { continue };

@@ -9,7 +9,9 @@ transactions, cursors and versions, and an encrypted on-disk log with compaction
 ## Public interface
 - `tlv`: stream of lists between renderer and browser (and the log format).
 - `key`: `Key`, `KeyPath`, `Range` and the standard's comparison.
-- `engine`: `Backend`, `Client`, `Extractor`/`Injector` (provided by `rsm-webapi`), `OriginKey`, `Quota`.
+- `engine`: `Backend`, `Client`, `Extractor`/`Injector` (provided by `rsm-webapi`), `OriginKey`, `Quota`. The
+  browser bounds undelivered output with `set_output_limit`, `set_backlog`, `resumable` and `resume`: over the
+  limit a renderer's reads wait in their transaction's queue.
 - `disk`: per-origin log with atomic writes.
 
 ## Security invariants

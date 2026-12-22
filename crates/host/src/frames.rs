@@ -38,6 +38,7 @@ pub(crate) mod before_unload;
 pub(crate) mod ports;
 pub mod storage_access;
 
+use crate::host::isolation::Isolation;
 use crate::host::{GoneReason, HostMsg, PageEvent, PageNavigation, PageOptions, Processes, SiteKey, USER_ACTIVATION, embed, image_bytes_mut, push_console};
 use crate::network::broker::{self, DocContext};
 use rsm_net::{Canceller, Event, Fetch, Request};
@@ -83,6 +84,8 @@ pub(crate) struct Frame {
     pending_load: bool,
     /// Lo que su elemento dice de como se ve (`scrolling`, margenes).
     look: rsm_protocol::FrameLook,
+    /// Lo que su `allow` concede a `cross-origin-isolated` (`'src'`: su URL; con `srcdoc`, quien lo contiene).
+    allow: Option<rsm_net::isolation::Allowlist>,
 }
 
 /// Lo que una pagina sabe del arbol: su lugar y sus marcos.
@@ -120,7 +123,7 @@ pub(crate) struct Node {
 pub(crate) enum FrameEv {
     Head(Box<rsm_net::ResponseHead>),
     Data(Vec<u8>),
-    Done,
+    Done(rsm_net::BodyTiming),
     Error(rsm_net::NetError),
 }
 
@@ -217,7 +220,7 @@ fn pump_events(fetch: &mut Fetch, inbox: &crate::inbox::Inbox<HostMsg>, frame: F
                     if let Some(e) = log.as_mut() {
                         e.error("documento demasiado grande");
                     }
-                    inbox.push(HostMsg::Frame { frame, nav, ev: FrameEv::Done });
+                    inbox.push(HostMsg::Frame { frame, nav, ev: FrameEv::Done(Default::default()) });
                     return;
                 }
                 // La interfaz no debe acumular un documento entero si va mas lenta que la red.
@@ -227,11 +230,11 @@ fn pump_events(fetch: &mut Fetch, inbox: &crate::inbox::Inbox<HostMsg>, frame: F
                 FrameEv::Data(d)
             }
             Some(Event::Progress { .. }) => continue,
-            Some(Event::Done { .. }) => FrameEv::Done,
+            Some(Event::Done { timing, .. }) => FrameEv::Done(timing),
             Some(Event::Error(e)) => FrameEv::Error(e),
             None => return,
         };
-        let last = matches!(ev, FrameEv::Done | FrameEv::Error(_));
+        let last = matches!(ev, FrameEv::Done(_) | FrameEv::Error(_));
         inbox.push(HostMsg::Frame { frame, nav, ev });
         if last {
             return;
@@ -453,15 +456,15 @@ impl Processes {
         key: u32,
         url: &str,
         srcdoc: Option<String>,
-        name: (String, rsm_protocol::FrameLook),
+        name: (String, rsm_protocol::FrameLook, String),
         flags: u32,
         policy: ReferrerPolicy,
     ) {
-        let (name, look) = name;
+        let (name, look, allow) = name;
         let Some(p) = self.pages.get(&page) else { return };
-        if p.ctx.is_none() {
-            return;
-        }
+        let Some(pctx) = p.ctx.as_ref() else { return };
+        let src = if srcdoc.is_some() { Some(pctx.origin.clone()) } else { Url::parse(url).ok().map(|u| u.origin()) };
+        let allow = rsm_net::isolation::container_allowlist(&allow, rsm_net::isolation::FEATURE, &pctx.origin, src.as_ref());
         let doc = p.doc;
         let (top, depth, parent_flags) = match self.frame_of(page) {
             Some((_, f)) => (f.top, f.depth, f.sandbox),
@@ -496,6 +499,7 @@ impl Processes {
                         received: 0,
                         pending_load: false,
                         look,
+                        allow: None,
                     },
                 );
                 if let Some(p) = self.pages.get_mut(&page) {
@@ -510,6 +514,7 @@ impl Processes {
             f.sandbox = sandbox::inherit(parent_flags, flags);
             f.referrer_policy = policy;
             f.pending_load = true;
+            f.allow = allow;
         }
         let source = match (srcdoc, Url::parse(url)) {
             (Some(s), _) => Source::Srcdoc(s),
@@ -586,14 +591,18 @@ impl Processes {
                     kind: rsm_protocol::ResponseKind::Basic,
                     redirected: false,
                 };
+                let url = Url::parse("about:srcdoc").expect("valida");
+                let allow = self.frames.get(&id).and_then(|f| f.allow.as_ref());
+                let isolation = Isolation::frame(&pctx.isolation, &pctx.origin, allow, &pctx.origin, &url, &rsm_net::Headers::new());
                 let ctx = DocContext {
-                    url: Url::parse("about:srcdoc").expect("valida"),
+                    url,
                     origin: pctx.origin.clone(),
                     top_site: pctx.top_site.clone(),
                     top_origin: pctx.top_origin.clone(),
                     address_space: pctx.address_space,
+                    isolation,
                 };
-                let Some((page, doc)) = self.commit_frame(id, ctx, head, csp, true) else { return self.notify_loaded(id) };
+                let Some((page, doc)) = self.commit_frame(id, ctx, head, crate::timing::no_timing(), csp, true) else { return self.notify_loaded(id) };
                 self.document_data(page, doc, text.as_bytes());
                 self.document_end(page, doc, None);
             }
@@ -669,6 +678,7 @@ impl Processes {
         id: FrameId,
         mut ctx: DocContext,
         response: rsm_protocol::ResponseHead,
+        navigation: rsm_protocol::ResourceTiming,
         csp: Vec<String>,
         inherits_process: bool,
     ) -> Option<(PageId, DocumentId)> {
@@ -683,13 +693,17 @@ impl Processes {
         let pp = self.pages.get(&parent)?;
         let parent_url = pp.ctx.as_ref()?.url.clone();
         let (net, scale, zoom) = (pp.net.clone(), pp.scale, pp.zoom);
-        let key = if pdf {
+        let mut key = if pdf {
             SiteKey::for_pdf(&ctx.url, &ctx.top_site, net.incognito)
         } else if inherits_process {
             self.page_key(parent)?.clone()
         } else {
             SiteKey::for_frame(&ctx.url, &ctx.top_site, net.incognito)
         };
+        // El visor de PDF no ejecuta scripts: su proceso no entra en los grupos aislados.
+        if ctx.isolation.cluster && !inherits_process && !pdf {
+            key = key.isolate(&ctx.url.origin(), Some(&ctx.top_origin));
+        }
         if !self.by_key.contains_key(&key) {
             let hosts: std::collections::HashSet<u32> =
                 self.frames.values().filter(|f| f.top == top).filter_map(|f| Some(self.pages.get(&f.page?)?.host)).collect();
@@ -726,7 +740,8 @@ impl Processes {
         // Lo que decide el usuario sobre scripts sigue al documento de la red; los que no
         // vienen de ella siguen al que los contiene.
         let policy_url = if matches!(ctx.url.scheme(), "http" | "https") { ctx.url.clone() } else { parent_url.clone() };
-        let enabled = scripts_allowed && !pdf && self.scripts.allows(&policy_url);
+        let incognito = self.pages.get(&page)?.net.incognito;
+        let enabled = scripts_allowed && !pdf && self.scripts.allows_in(&policy_url, incognito);
         self.media.close_page(page);
         self.retire_gl(page);
         self.ports.forget(page);
@@ -760,7 +775,9 @@ impl Processes {
             seen = Some(p.net.client.cookies().cookie_header(&cc).unwrap_or_default()).filter(|c| c.len() <= limits::MAX_COOKIE_STRING);
         }
         let opaque = p.ctx.as_ref().is_some_and(|c| c.origin.is_opaque());
-        if let ToRenderer::ScriptContext { enabled: e, cookies_allowed, cookies, .. } = &mut context {
+        if let ToRenderer::ScriptContext { enabled: e, cookies_allowed, cookies, time_origin_ms, navigation: timing, .. } = &mut context {
+            *time_origin_ms -= navigation.marks.last().map_or(0, |m| i64::from(*m / 10));
+            *timing = navigation;
             *cookies_allowed = enabled && !opaque;
             *e = enabled;
             *cookies = seen.filter(|_| *cookies_allowed).unwrap_or_default();
@@ -822,11 +839,20 @@ impl Processes {
                 if !shown || attachment {
                     return self.block_frame(id, url.as_str(), "no se puede mostrar en un marco");
                 }
-                let Some((top_site, top_origin)) = self.pages.get(&parent).and_then(|p| p.ctx.as_ref()).map(|c| (c.top_site.clone(), c.top_origin.clone()))
-                else {
-                    return;
+                let Some(pctx) = self.pages.get(&parent).and_then(|p| p.ctx.as_ref()) else { return };
+                if let Err(e) = rsm_net::isolation::frame_response_allowed(pctx.isolation.coep, &pctx.origin, &url, &head.headers) {
+                    return self.block_frame(id, url.as_str(), if e == rsm_net::BlockReason::Coep { "COEP" } else { "CORP" });
+                }
+                let allow = self.frames.get(&id).and_then(|f| f.allow.as_ref());
+                let isolation = Isolation::frame(&pctx.isolation, &pctx.origin, allow, &url.origin(), &url, &head.headers);
+                let ctx = DocContext {
+                    origin: url.origin(),
+                    top_site: pctx.top_site.clone(),
+                    top_origin: pctx.top_origin.clone(),
+                    address_space: head.address_space,
+                    url: url.clone(),
+                    isolation,
                 };
-                let ctx = DocContext { origin: url.origin(), top_site, top_origin, address_space: head.address_space, url: url.clone() };
                 let mut csp: Vec<String> = head.headers.get_all("content-security-policy").map(str::to_string).take(16).collect();
                 let mut doc_head = broker::to_document_head(&head);
                 // Los documentos `data:` van en el proceso de quien los escribio, con su politica.
@@ -836,7 +862,8 @@ impl Processes {
                     doc_head.headers.truncate(limits::MAX_HEADERS);
                     csp = parent_csp;
                 }
-                if self.commit_frame(id, ctx, doc_head, csp, inherits).is_none() {
+                let timing = crate::timing::navigation_timing(&head);
+                if self.commit_frame(id, ctx, doc_head, timing, csp, inherits).is_none() {
                     self.block_frame(id, url.as_str(), "sin proceso");
                 }
                 self.recompose_all(self.frames.get(&id).map_or(parent, |f| f.top), out);
@@ -848,11 +875,12 @@ impl Processes {
                 }
                 self.document_data(page, doc, &data);
             }
-            FrameEv::Done => {
+            FrameEv::Done(timing) => {
                 if let Some(f) = self.frames.get_mut(&id) {
                     f.nav = None;
                 }
                 if let Some((page, doc)) = page.and_then(|p| Some((p, self.pages.get(&p)?.doc))) {
+                    self.document_timing(page, doc, &timing);
                     self.document_end(page, doc, None);
                 }
             }

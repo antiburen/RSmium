@@ -284,13 +284,25 @@ pub struct NamedProbe {
     _section: OwnedHandle,
 }
 
-fn probe_names(tag: &str) -> io::Result<(Vec<u16>, Vec<u16>)> {
-    Ok((w32::wide(format!("Local\\rsm-vecino-{tag}-evento"))?, w32::wide(format!("Local\\rsm-vecino-{tag}-seccion"))?))
+fn probe_names(dir: &str, tag: &str) -> io::Result<(Vec<u16>, Vec<u16>)> {
+    Ok((w32::wide(format!("Local\\{dir}rsm-vecino-{tag}-evento"))?, w32::wide(format!("Local\\{dir}rsm-vecino-{tag}-seccion"))?))
+}
+
+/// Directorio de objetos con nombre del AppContainer de este proceso, relativo al de la sesion
+/// (`AppContainerNamedObjects\<SID de paquete>`): con el se nombran desde fuera sus objetos.
+/// Diagnostico de las pruebas de aislamiento.
+pub fn app_container_object_path() -> io::Result<String> {
+    let mut buf = [0u16; 512];
+    let mut needed = 0u32;
+    // SAFETY: token y SID nulos son los de este proceso; `buf` tiene los elementos que se dicen.
+    w32::check(unsafe { k32::GetAppContainerNamedObjectPath(std::ptr::null_mut(), std::ptr::null_mut(), buf.len() as u32, buf.as_mut_ptr(), &mut needed) })?;
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    Ok(String::from_utf16_lossy(&buf[..len]))
 }
 
 impl NamedProbe {
     pub fn create(tag: &str) -> io::Result<NamedProbe> {
-        let (e, s) = probe_names(tag)?;
+        let (e, s) = probe_names("", tag)?;
         // SAFETY: nombres terminados en NUL; sin descriptor (el por defecto).
         let event = w32::owned_or_null(unsafe { k32::CreateEventW(std::ptr::null(), 1, 0, e.as_ptr()) })?;
         // SAFETY: seccion respaldada por el archivo de paginacion (-1), de 4 KiB.
@@ -342,13 +354,20 @@ impl NamedProbe {
         unsafe { k32::LocalFree(sd) };
         Ok(found)
     }
-    /// Si este proceso abre el evento y la seccion de otro que hizo `create(tag)`.
+    /// Si este proceso abre el evento y la seccion de otro que hizo `create(tag)`, aunque solo sea
+    /// para esperar el uno y leer la otra.
     pub fn open(tag: &str) -> (bool, bool) {
-        let Ok((e, s)) = probe_names(tag) else { return (false, false) };
+        NamedProbe::open_in("", tag)
+    }
+    /// Como [`open`](Self::open), desde fuera del AppContainer de quien los creo: `dir` es su
+    /// [`app_container_object_path`].
+    pub fn open_in(dir: &str, tag: &str) -> (bool, bool) {
+        let dir = if dir.is_empty() { String::new() } else { format!("{dir}\\") };
+        let Ok((e, s)) = probe_names(&dir, tag) else { return (false, false) };
         // SAFETY: nombres terminados en NUL; sin herencia.
-        let event = unsafe { k32::OpenEventW(k32::EVENT_ALL_ACCESS, 0, e.as_ptr()) };
+        let event = unsafe { k32::OpenEventW(k32::SYNCHRONIZE, 0, e.as_ptr()) };
         // SAFETY: igual.
-        let section = unsafe { k32::OpenFileMappingW(k32::FILE_MAP_ALL_ACCESS, 0, s.as_ptr()) };
+        let section = unsafe { k32::OpenFileMappingW(k32::FILE_MAP_READ, 0, s.as_ptr()) };
         (w32::owned_or_null(event).is_ok(), w32::owned_or_null(section).is_ok())
     }
 }

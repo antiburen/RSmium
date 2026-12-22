@@ -24,17 +24,18 @@ Tested on Windows 11 (10.0.26300). If that call or any other step fails, the chi
 nothing behind if the browser crashes: the directories are temporary kernel objects. No ACL can name a fixed
 package SID.
 
-The process and its initial thread are born with a DACL that only admits SYSTEM; before they are allowed to run
-they first get the medium integrity label (`NO_READ_UP | NO_WRITE_UP | NO_EXECUTE_UP`) and then the DACL that
-admits SYSTEM, the browser and that child. The threads and unnamed objects the child creates carry no label, so their
-DACL (the token's default one) does not admit the user. Every one of these DACLs, and the object directory, has an
-entry for `OWNER RIGHTS` with no rights: otherwise the owner (the user) would implicitly get `READ_CONTROL` and
-`WRITE_DAC`. With that entry, a child whose token has the user enabled (media with extensions) would leave the
-browser without `WRITE_DAC` on the handles it gets at creation, so that child is born owned by SYSTEM. What the child
-creates with a name only names SYSTEM, its logon SID and its package SID, not the user. Neither another child of the same
-type nor another low integrity process of the user can open them, not even while they are being born
-(`sys/tests/sandbox_vecinos.rs`). The renderer, and the browser before letting any child that asks for it run,
-require LPAC (`WIN://NOALLAPPPKG` in the token).
+The process and its initial thread are born with a DACL that only admits SYSTEM; before they are allowed to run they
+first get the medium integrity label (`NO_READ_UP | NO_WRITE_UP | NO_EXECUTE_UP`) and then the DACL that admits SYSTEM,
+the browser and that child. The threads and unnamed objects the child creates carry no label, so their DACL (the token's
+default one) does not admit the user. So a thread the child creates later can't be opened even from medium integrity,
+and external dump tools fail on it; this is deliberate. Every one of these DACLs, and the object directory, has an entry
+for `OWNER RIGHTS` with no rights: otherwise the owner (the user) would implicitly get `READ_CONTROL` and `WRITE_DAC`.
+With that entry, a child whose token has the user enabled (media with extensions) would leave the browser without
+`WRITE_DAC` on the handles it gets at creation, so that child is born owned by SYSTEM. What the child creates with a
+name only names SYSTEM, its logon SID and its package SID, not the user. Neither another child of the same type nor
+another low integrity process of the user can open them, not even while they are being born
+(`sys/tests/sandbox_vecinos.rs`). The renderer, and the browser before letting any child that asks for it run, require
+LPAC (`WIN://NOALLAPPPKG` in the token).
 
 ## Frames
 The frame tree of each tab exists only in the browser (`rsm-host`, `frames.rs`). A frame's document is just another page of the
@@ -53,6 +54,25 @@ nobody gave to a page does not exist for it.
 
 Each frame paints into its own surface. The renderer that contains it says where it goes, how it is clipped and what covers it; the browser composites
 and dispatches the mouse with that same data, so whatever the user sees is what receives the click.
+
+## Cross-origin isolation
+COOP `same-origin` and COEP (`require-corp` or `credentialless`) on a top-level document of a secure context open an
+isolated group (`rsm_net::isolation`). The browser decides it with the headers it received itself; the renderer only gets
+`crossOriginIsolated` in `ScriptContext` and picks the resolution of its clocks with it (5 us; 100 us outside), always with a
+random jump per interval like Chrome. An isolated document goes in a process per origin marked as isolated
+(`SiteKey::isolated`, `host/isolation.rs`), never shared with a non-isolated one; a frame of another origin goes in its own,
+with the origin at the top.
+
+- Requests: they carry the document's COEP (`Request::embedder_policy`). `require-corp` blocks `no-cors` responses from
+  another origin without `Cross-Origin-Resource-Policy`; `credentialless` lets them through without cookies. `rsm-net` does it
+  before handing over a single byte.
+- Frames: inside a document with COEP, a frame's document has to carry it (and CORP if it is from another origin); otherwise the
+  frame stays empty. The capability reaches a frame according to Permissions Policy `cross-origin-isolated` (by default only to
+  the same origin; `allow` attribute and `Permissions-Policy` header). The PDF viewer runs no scripts and is never isolated.
+- Dedicated workers: their script is requested with destination `worker` in `same-origin` mode and, if whoever creates it has
+  COEP, it has to carry it (the static imports of a module worker do not); they inherit `crossOriginIsolated` from their creator.
+- Windows: `window.open` gives no access to the new window nor is there an `opener` (always like `noopener`), so there are no
+  browsing context groups for COOP to separate.
 
 ## IndexedDB
 The data lives in the browser (`rsm-idb`), with one engine per profile: the normal one writes a log per partition and origin,
@@ -138,6 +158,7 @@ page --WebGLRenderingContext (webapi)--> State::apply (webgl) --valid commands--
 | arch | - | CPU instructions (one of the `unsafe` crates, no operating system): prefetch hints (`prefetch_read`) and safe SIMD (`simd`) |
 | codec | - | inflate, gzip, zlib, brotli, zstd, checksums, base64 |
 | url | - | URL Standard, origins, registrable domain |
+| shmem | - | memory shared between threads in safe Rust: the store of `SharedArrayBuffer` and of shared WebAssembly memories |
 | encoding | - | Encoding Standard: encodings, BOM, prescan and detection |
 | net | sys, codec, url, tls | HTTP/1.1 and HTTP/2, cookies, cache, HSTS; Schannel TLS, or our own TLS 1.3 behind an off switch |
 | dom | - | arena tree |
@@ -149,8 +170,8 @@ page --WebGLRenderingContext (webapi)--> State::apply (webgl) --valid commands--
 | js-base | - | JS engine base: 8-byte value, strings, number-text conversion, BigInt, Unicode tables |
 | js-syntax | js-base | JS engine front end: lexer, AST, parser with early errors, regular expressions |
 | js-compiler | js-base, js-syntax | JS engine compiler: AST to bytecode, scopes and captures |
-| js | js-base, js-syntax, js-compiler | VM, GC, builtins, `Intl` and modules, without knowing about the DOM; re-exports `Value` from js-base |
-| wasm | - | WebAssembly: decoder, validator and interpreter (no JIT), store and instantiation |
+| js | js-base, js-syntax, js-compiler, shmem | VM, GC, builtins, `Intl` and modules, without knowing about the DOM; re-exports `Value` from js-base |
+| wasm | shmem | WebAssembly: decoder, validator and interpreter (no JIT), store and instantiation |
 | webapi-wasm | wasm, js, webapi-core | WebAssembly JS API (web API area) |
 | image | codec | PNG, JPEG, GIF, WebP, BMP, ICO |
 | idb | codec | IndexedDB: keys, message format and the browser's storage engine |
@@ -165,7 +186,7 @@ page --WebGLRenderingContext (webapi)--> State::apply (webgl) --valid commands--
 | layout | dom, css, text | box and fragment tree |
 | codecs | arch (sys and media in tests) | our own decoders (Opus, Vorbis, MP3, FLAC and VP9; VP8 pending): media process and, for `decodeAudioData`, renderer |
 | webapi-host | dom, css, webgl | web API contracts with the embedder: `Host` trait, 2D canvas (`CanvasBackend`, paths), WebGL (`WebGlBackend`) |
-| webapi-core | url, dom, html, css, js, idb, crypto, webapi-host | web API core: DOM, events, CSSOM, forms, network, canvas surfaces, workers, global setup; calls the areas through hooks (`areas.rs`) |
+| webapi-core | url, dom, html, css, js, idb, crypto, shmem, webapi-host | web API core: DOM, events, CSSOM, forms, network, canvas surfaces, workers, global setup; calls the areas through hooks (`areas.rs`) |
 | webapi-webgl | dom, js, webgl, webapi-host, webapi-core | WebGL 1 and 2 for scripts |
 | webapi-canvas | css, js, webapi-host, webapi-core | 2D canvas for scripts: 2D context, `Path2D`, gradients, patterns, `OffscreenCanvas`, `createImageBitmap` |
 | webapi-idb | idb, js, webapi-host, webapi-core | IndexedDB for scripts (`idb.js`) |

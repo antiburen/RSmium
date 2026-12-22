@@ -2,6 +2,7 @@
 //! cuerpo). Se lee con los mismos limites que un mensaje del renderer.
 
 use crate::engine::{CacheData, Entry, MAX_CACHES, MAX_ENTRIES, Part};
+use crate::query::parse_vary;
 use rsm_cache_wire::{MAX_NAME, Request, Response};
 use rsm_idb::engine::OriginKey;
 use rsm_idb::tlv::Item;
@@ -76,9 +77,11 @@ pub fn decode(part: &OriginKey, it: &Item) -> Option<Part> {
         let mut data = CacheData::named();
         for e in entries {
             let [rq, rs, pad, body_id, body_len] = e.list()? else { return None };
+            let resp = Response::from_item(rs)?;
             let entry = Entry {
                 req: Request::from_item(rq)?,
-                resp: Response::from_item(rs)?,
+                vary: parse_vary(&resp.headers),
+                resp,
                 padding: pad.uint()?.min(crate::PADDING_RANGE),
                 body_id: body_id.uint()?,
                 body_len: body_len.uint()?.min(rsm_cache_wire::MAX_BODY as u64),
@@ -90,7 +93,7 @@ pub fn decode(part: &OriginKey, it: &Item) -> Option<Part> {
             data.insert(entry);
         }
         p.names.push((name, id));
-        p.caches.insert(id, data);
+        p.add(id, data);
     }
     Some(p)
 }

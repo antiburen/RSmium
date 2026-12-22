@@ -277,6 +277,9 @@ pub struct Request {
     /// Comprobacion de cada redireccion antes de abrir la conexion a su destino (CSP
     /// `connect-src`): si niega, la peticion falla con [`crate::BlockReason::Csp`].
     pub redirect_check: Option<RedirectCheck>,
+    /// `Cross-Origin-Embedder-Policy` del documento que pide (ver [`crate::isolation`]). Lo pone
+    /// el navegador.
+    pub embedder_policy: crate::isolation::Coep,
 }
 
 /// Decide si se sigue una redireccion a una URL.
@@ -313,6 +316,7 @@ impl Request {
             allow_local_network: false,
             timeout: None,
             storage_access: None,
+            embedder_policy: crate::isolation::Coep::UnsafeNone,
             redirect_check: None,
         }
     }

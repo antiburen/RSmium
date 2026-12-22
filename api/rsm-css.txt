@@ -4,6 +4,7 @@ CssRule:: fn css_text(&self) -> String
 StyleEngine:: fn add_sheet(&mut self, sheet: Rc<StyleSheet>, origin: Origin) -> SheetId
 StyleEngine:: fn admit_style_attr(&mut self, node: NodeId, text: Option<&str>)
 StyleEngine:: fn attribute_changed(&mut self, doc: &Document, node: NodeId, name: &str, old: Option<&str>)
+StyleEngine:: fn base_style(&self, node: NodeId) -> Option<Rc<ComputedStyle>>
 StyleEngine:: fn computed_style(&mut self, doc: &Document, state: &dyn ElementState, node: NodeId, extra: Option<&Rc<DeclarationBlock>>) -> Option<Rc<ComputedStyle>>
 StyleEngine:: fn device(&self) -> &Device
 StyleEngine:: fn font_faces(&self) -> Vec<Rc<FontFaceRule>>
@@ -23,7 +24,7 @@ StyleEngine:: fn restyle_generation(&self) -> u64
 StyleEngine:: fn restyled_after(&self, since: u64) -> Option<Vec<NodeId>>
 StyleEngine:: fn restyled_since(&self, since: u64) -> Option<&[NodeId]>
 StyleEngine:: fn set_adopted_sheets(&mut self, sheets: Vec<Rc<StyleSheet>>)
-StyleEngine:: fn set_animated(&mut self, node: NodeId, values: Option<Rc<[PropertyValue]>>)
+StyleEngine:: fn set_animated(&mut self, node: NodeId, values: Option<Rc<[PropertyValue]>>) -> bool
 StyleEngine:: fn set_container_size(&mut self, node: NodeId, size: Option<(f32, f32)>)
 StyleEngine:: fn set_device(&mut self, device: Device)
 StyleEngine:: fn set_extra_hint(&mut self, node: NodeId, prop: &'static str, value: Option<String>)

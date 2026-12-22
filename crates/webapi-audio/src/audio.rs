@@ -1191,6 +1191,7 @@ fn prims() -> Vec<(&'static str, u32, Prim)> {
             }),
         ),
         ("int", 1, Box::new(|_, _, c, _| Ok(n32(c.arg(0))))),
+        ("shared", 1, Box::new(|_, rt, c, _| Ok(Value::boolean(rt.is_shared_source(c.arg(0)))))),
         (
             "bufkey",
             0,

@@ -99,6 +99,8 @@ fn pdf_viewer_plugins() {
         eq(Array.from(p, x => x.name).join('|'), 'PDF Viewer|Chrome PDF Viewer|Chromium PDF Viewer|Microsoft Edge PDF Viewer|WebKit built-in PDF');
         eq(p[0], p.item(0)); eq(p[4], p.namedItem('WebKit built-in PDF')); eq(p['Chrome PDF Viewer'], p[1]); eq(p[5], undefined); eq(p.item(5), null);
         eq(p.namedItem('Flash'), null); eq(p === navigator.plugins, true);
+        eq([...p].length, 5); eq([...m].map(x => x.type).join(), 'application/pdf,text/pdf'); eq([...p[0]].length, 2);
+        for (const C of [PluginArray, MimeTypeArray, Plugin]) eq(C.prototype[Symbol.iterator], Array.prototype.values);
         eq(p[0] instanceof Plugin, true); eq(m[0] instanceof MimeType, true); eq(p instanceof PluginArray, true);
         eq(p[2].description, 'Portable Document Format'); eq(p[2].filename, 'internal-pdf-viewer'); eq(p[2].length, 2);
         eq(p[3][0], m[0]); eq(p[3].namedItem('text/pdf'), m[1]); eq(p[3]['application/pdf'], m[0]);

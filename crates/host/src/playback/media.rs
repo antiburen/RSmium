@@ -16,13 +16,13 @@ use crate::graphics::gpu::GpuHost;
 use crate::media;
 use rsm_media::mime::Formats;
 use rsm_media::scale::{Cover, Placement, compose};
-use rsm_media::shared::{FrameLayout, FrameReader};
+use rsm_media::shared::{FrameLayout, FrameReader, SharedBytes};
 use rsm_net::{Client, Request};
 use rsm_protocol::VideoRect;
 use rsm_protocol::gpu::{FromGpu, ToGpu};
 use rsm_protocol::media::{FromMedia, ToMedia};
 use rsm_protocol::{DocumentId, MediaCommand, MediaEvent, PageId, PlayerId, ToRenderer};
-use rsm_sys::ipc::{AsyncChannel, SharedAccess, SharedMemory};
+use rsm_sys::ipc::{AsyncChannel, IpcError, SharedAccess, SharedMemory};
 use rsm_sys::sandbox::{self, MediaProfile, SandboxedProcess};
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -198,6 +198,12 @@ fn redo_target(at: i64, duration: i64, playing: bool, unbroken: bool) -> Option<
     Some(at.min(last))
 }
 
+/// Si al perder la GPU no se salta: lo saco el navegador con ella sana, la pagina no se ve, o
+/// esta sonando (saltar cortaria el sonido; la imagen la recupera el reproductor).
+fn keeps_sound(chosen: bool, hidden: bool, sounding: bool) -> bool {
+    chosen || hidden || sounding
+}
+
 pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
@@ -239,6 +245,20 @@ pub(crate) struct Process {
     /// Desde cuando no tiene reproductores.
     idle: Mutex<Option<Instant>>,
     dead: AtomicBool,
+}
+
+impl Process {
+    /// Envia un mensaje que no se puede perder ([`AsyncChannel::send_control`]): esperas sin plazo
+    /// (abrir y vaciar en la GPU, el `seeked` de la pagina), lo que las acaba (`GpuLost`,
+    /// `Close`), la cuenta de fotogramas en camino y avisos que nadie repite (`Frames`,
+    /// `GpuReady`, `Visible`). Si ni asi cabe, el proceso no lee lo que se le manda: se termina, y
+    /// sus reproductores acaban con error al notarlo su canal.
+    pub(crate) fn control(&self, m: &ToMedia) {
+        if let Err(IpcError::Unresponsive) = self.chan.send_control(m.encode()) {
+            eprintln!("rsmium: el proceso de medios no lee lo que se le manda; se termina");
+            let _ = self.process.kill();
+        }
+    }
 }
 
 /// Lo que el proceso de medios pide: numero de descarga, desde donde y hasta donde.
@@ -356,8 +376,7 @@ impl Player {
     /// solo pide el fotograma al proceso de GPU cuando esta alli). Al dejarla se olvida el
     /// fotograma. Devuelve si estaba activo o tenia fotograma.
     fn set_gpu(&self, on: bool) -> bool {
-        let had_frame = if on { false } else { lock(&self.gpu_frame).take().is_some() };
-        let was = self.gpu_active.swap(on, Ordering::AcqRel);
+        let (was, had_frame) = switch_gpu(&self.gpu_active, &self.gpu_frame, on);
         if was != on {
             self.tell(MediaEvent::Decoder { gpu: on });
         }
@@ -377,19 +396,44 @@ impl Player {
     pub fn close(&self) {
         self.stop();
         if let Some(p) = lock(&self.process).take() {
-            let _ = p.chan.send(ToMedia::Close { player: self.key }.encode());
+            p.control(&ToMedia::Close { player: self.key });
         }
     }
 
     fn to_media(&self, m: &ToMedia) {
         if let Some(p) = &*lock(&self.process) {
-            let _ = p.chan.send(m.encode());
+            p.control(m);
         }
     }
 }
 
 /// Numero del proximo proceso de medios: cada uno tiene el suyo, nunca repetido.
 static NEXT_PROCESS: AtomicU64 = AtomicU64::new(1);
+
+/// Si el reproductor ya tiene (o tiene en camino) la memoria de fotogramas de `layout`.
+fn has_frames<M: SharedBytes>(current: &Mutex<Option<Arc<Mutex<FrameReader<M>>>>>, layout: FrameLayout) -> bool {
+    lock(current).as_ref().is_some_and(|r| lock(r).layout() == layout)
+}
+
+/// Marca si el video se decodifica en la GPU (al dejarla se olvida el fotograma). Devuelve si
+/// estaba y si tenia fotograma. Con el candado del fotograma: [`show_on_gpu`] no lo fija a medias.
+fn switch_gpu(active: &AtomicBool, shown: &Mutex<Option<u32>>, on: bool) -> (bool, bool) {
+    let mut frame = lock(shown);
+    let had = !on && frame.take().is_some();
+    (active.swap(on, Ordering::AcqRel), had)
+}
+
+/// Fotograma que el reproductor dice que toca. Falso si el video ya no esta en la GPU: es uno que
+/// venia en camino, su flujo se cerro, y componerlo dejaria un hueco donde va la imagen por
+/// software.
+fn show_on_gpu(active: &AtomicBool, shown: &Mutex<Option<u32>>, frame: u32) -> bool {
+    let mut slot = lock(shown);
+    let on = active.load(Ordering::Acquire);
+    if on {
+        *slot = Some(frame);
+    }
+    on
+}
 
 /// Lo que ocupa `key` en `map` es el proceso `id`.
 fn is_current<K: Eq + std::hash::Hash, T>(map: &HashMap<K, T>, key: &K, id: u64, id_of: impl Fn(&T) -> u64) -> bool {
@@ -740,6 +784,11 @@ impl Inner {
             }
             F::VideoConfig { width, height, .. } => {
                 let Some(layout) = FrameLayout::new(width, height) else { return };
+                // Una peticion repetida del mismo tamano no crea otra memoria ni manda otro mensaje:
+                // el anterior va de camino y no se pierde.
+                if has_frames(&p.frames, layout) {
+                    return;
+                }
                 let len = layout.total_len();
                 let Ok(shm) = SharedMemory::create(len) else { return p.fail(3, "memoria de video") };
                 let Some(proc) = lock(&p.process).clone() else { return };
@@ -750,7 +799,7 @@ impl Inner {
                 };
                 *lock(&p.frames) = FrameReader::new(media::Shm(shm), layout).map(|r| Arc::new(Mutex::new(r)));
                 p.tell(MediaEvent::Frames { handle: a.0, len: len as u64, width, height });
-                let _ = proc.chan.send(ToMedia::Frames { player: key, handle: b.0, len: len as u64, width, height }.encode());
+                proc.control(&ToMedia::Frames { player: key, handle: b.0, len: len as u64, width, height });
             }
             F::Metadata { duration, width, height, has_audio, has_video, .. } => {
                 *lock(&p.duration) = duration;
@@ -811,13 +860,15 @@ impl Inner {
                 self.to_gpu(&p, ToGpu::VideoClose { stream: key });
             }
             F::GpuShow { frame, .. } => {
+                if !show_on_gpu(&p.gpu_active, &p.gpu_frame, frame) {
+                    return;
+                }
                 count(2);
                 // El anterior sigue en pantalla hasta la proxima presentacion: el proceso de GPU
                 // conserva el que se muestra aunque se suelte.
                 if frame > 1 {
                     self.to_gpu(&p, ToGpu::VideoRelease { stream: key, frame: frame - 1 });
                 }
-                *lock(&p.gpu_frame) = Some(frame);
                 (self.listener)(HubEvent::Frame { page: p.page });
             }
             F::Hello { .. } | F::Formats { .. } => {}
@@ -840,7 +891,7 @@ impl Inner {
     fn gpu_open(self: &Arc<Self>, p: &Arc<Player>, codec: u8, width: u32, height: u32, config: Vec<u8>) {
         let tell = |p: &Player, m: ToMedia| {
             if let Some(proc) = &*lock(&p.process) {
-                let _ = proc.chan.send(m.encode());
+                proc.control(&m);
             }
         };
         // Sin otra via (HEVC, VP9 por encima de lo que va por software): se decodifica aunque ahora
@@ -909,7 +960,7 @@ impl Inner {
                 }
             };
             if let Some(proc) = &*lock(&p.process) {
-                let _ = proc.chan.send(to.encode());
+                proc.control(&to);
             }
         });
         if !gpu.open_video(p.key, p.host, codec, width, height, config, sink) {
@@ -934,16 +985,17 @@ impl Inner {
                 && p.gpu_only_waiting.swap(0, Ordering::AcqRel) != 0
                 && let Some(proc) = &*lock(&p.process)
             {
-                let _ = proc.chan.send(ToMedia::GpuReady { player: p.key }.encode());
+                proc.control(&ToMedia::GpuReady { player: p.key });
             }
         }
     }
 
     fn to_gpu(&self, p: &Arc<Player>, m: ToGpu) {
         let sent = self.gpu(p.incognito).is_some_and(|g| g.video(m));
-        if !sent {
-            let was = p.set_gpu(false);
-            self.left_gpu(p, was, false);
+        // Solo la primera vez: lo que el reproductor mando antes de enterarse no repite el aviso,
+        // que llegaria despues de haber vuelto a pedir el decodificador y lo daria por perdido.
+        if !sent && p.set_gpu(false) {
+            self.left_gpu(p, true, false);
         }
     }
 
@@ -953,14 +1005,15 @@ impl Inner {
     /// que la pagina no ve. El reloj espera a que la imagen este, tambien en pausa, y hasta
     /// entonces el video cuenta como en mitad de un salto. `chosen`: lo saca el navegador con la
     /// GPU sana (no se ve o va en una capa): sonando no se toca, sigue en el siguiente fotograma
-    /// clave sin cortar el sonido, como en una pestana de fondo.
+    /// clave sin cortar el sonido, como en una pestana de fondo. Sonando con sonido tampoco se toca
+    /// si se perdio: el reproductor vuelve atras solo la imagen y el sonido sigue.
     fn left_gpu(&self, p: &Player, was: bool, chosen: bool) {
         p.to_media(&ToMedia::GpuLost { player: p.key });
         if !was || p.gpu_only.load(Ordering::Acquire) {
             return;
         }
         let Some(mixer) = lock(&self.mixer).clone() else { return };
-        let unbroken = chosen || lock(&self.hidden).contains(&p.page);
+        let hidden = lock(&self.hidden).contains(&p.page);
         // Con el candado de las ordenes: un salto de la pagina no se cruza con este.
         let early = lock(&p.early);
         // Con un salto suyo en curso, ese ya trae la imagen; sin saltos posibles, no hay este.
@@ -969,7 +1022,9 @@ impl Inner {
             return;
         }
         let Some(at) = mixer.clock(p.key) else { return };
-        let Some(ticks) = redo_target(at, *lock(&p.duration), mixer.playing(p.key), unbroken) else { return };
+        let playing = mixer.playing(p.key);
+        let unbroken = keeps_sound(chosen, hidden, playing && mixer.has_audio(p.key));
+        let Some(ticks) = redo_target(at, *lock(&p.duration), playing, unbroken) else { return };
         p.seek.store(LOOP_SEQ, Ordering::Release);
         mixer.seek(p.key, at);
         p.to_media(&ToMedia::Seek { player: p.key, ticks, seq: LOOP_SEQ });
@@ -1088,7 +1143,7 @@ impl MediaHub {
             if self.inner.gpu_h264(incognito) {
                 for p in players.iter().filter(|p| !p.gpu_active.load(Ordering::Acquire)) {
                     if let Some(proc) = &*lock(&p.process) {
-                        let _ = proc.chan.send(ToMedia::GpuReady { player: p.key }.encode());
+                        proc.control(&ToMedia::GpuReady { player: p.key });
                     }
                 }
             }
@@ -1139,7 +1194,7 @@ impl MediaHub {
             let Some(proc) = lock(&p.process).clone() else { continue };
             if want {
                 if self.inner.gpu_h264(p.incognito) {
-                    let _ = proc.chan.send(ToMedia::GpuReady { player: p.key }.encode());
+                    proc.control(&ToMedia::GpuReady { player: p.key });
                 }
             } else {
                 let was = p.set_gpu(false);
@@ -1808,8 +1863,47 @@ mod tests {
         assert_eq!(redo_target(10 * s, 10 * s, true, false), None, "acabando: que termine solo");
     }
 
+    /// Perder la GPU sonando con sonido no salta (cortaria el audio); parado, o sin sonido, si.
+    #[test]
+    fn losing_the_gpu_while_sounding_does_not_seek() {
+        let s = rsm_media::TICKS;
+        let lost = |playing: bool, audio: bool| redo_target(2 * s, 10 * s, playing, keeps_sound(false, false, playing && audio));
+        assert_eq!(lost(true, true), None);
+        assert_eq!(lost(true, false), Some(2 * s), "sin sonido, la imagen se rehace con un salto");
+        assert_eq!(lost(false, true), Some(2 * s), "parado: hay que pintar la imagen");
+    }
+
     /// Solo un video que se sabe no opaco va a una textura WebGL: ni uno opaco ni uno del que aun
     /// no se sabe (la respuesta no ha llegado).
+    /// El proceso de medios aun no se entero de que el video dejo la GPU y manda otro `GpuShow`:
+    /// no vuelve a dejar un fotograma que componer (se veia negro donde iba el video).
+    #[test]
+    fn a_late_gpu_show_is_ignored() {
+        let (active, shown) = (AtomicBool::new(false), Mutex::new(None));
+        assert_eq!(switch_gpu(&active, &shown, true), (false, false));
+        assert!(show_on_gpu(&active, &shown, 1));
+        assert_eq!(switch_gpu(&active, &shown, false), (true, true));
+        assert!(!show_on_gpu(&active, &shown, 2));
+        assert_eq!(*lock(&shown), None);
+        // De vuelta en la GPU, los de despues si cuentan.
+        switch_gpu(&active, &shown, true);
+        assert!(show_on_gpu(&active, &shown, 1));
+        assert_eq!(*lock(&shown), Some(1));
+    }
+
+    /// Pedir otra vez la memoria de fotogramas del mismo tamano no manda otra respuesta: un
+    /// proceso de medios no llena el canal repitiendo la peticion.
+    #[test]
+    fn a_repeated_frame_request_is_not_answered_twice() {
+        let (small, big) = (FrameLayout::new(64, 64).unwrap(), FrameLayout::new(128, 72).unwrap());
+        let current = Mutex::new(None);
+        assert!(!has_frames::<media::Shm>(&current, small));
+        let shm = SharedMemory::create(small.total_len()).unwrap();
+        *lock(&current) = FrameReader::new(media::Shm(shm), small).map(|r| Arc::new(Mutex::new(r)));
+        assert!(has_frames(&current, small));
+        assert!(!has_frames(&current, big));
+    }
+
     #[test]
     fn only_known_non_opaque_videos_are_texturable() {
         assert!(texturable(Some(false)));

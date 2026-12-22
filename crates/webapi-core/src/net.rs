@@ -222,6 +222,7 @@ fn extract_body(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<(Vec<u8>, Option<Str
     if let Some(b) = data::blob_of(cx, rt, v) {
         return Ok((b.bytes.to_vec(), if b.ty.is_empty() { None } else { Some(b.ty) }));
     }
+    data::reject_shared(cx, rt, v, "Failed to read the body")?;
     if let Some(b) = rt.buffer_bytes(v) {
         return Ok((b.to_vec(), None));
     }
@@ -291,6 +292,8 @@ pub struct Inflight {
     pub clones: Vec<Rooted>,
     /// URL pedida (para el aviso de una redireccion negada por la CSP).
     pub url: String,
+    /// La promesa se cumple con la respuesta en una caja ([`fetch_boxed`]).
+    pub boxed: bool,
 }
 
 #[derive(Default)]
@@ -335,6 +338,10 @@ fn body_value(cx: &Cx, rt: &mut Runtime, this: Value, bytes: &[u8], how: u8) -> 
     match how {
         0 => Ok(rt.string(&data::utf8_decode(bytes))?),
         1 => rt.array_buffer(bytes).map_err(|e| cx.jerr(e)),
+        BOXED => {
+            let b = rt.array_buffer(bytes).map_err(|e| cx.jerr(e))?;
+            boxed(cx, rt, b)
+        }
         2 => {
             let s = rt.string(&data::utf8_decode(bytes))?;
             let f = cx.misc(rt, "jsonParse");
@@ -382,10 +389,27 @@ fn net_stream(cx: &Cx, rt: &mut Runtime, resp: Value) -> Res<Value> {
     cx.slot_get(rt, resp, "netStream")
 }
 
-fn consume(cx: &Cx, rt: &mut Runtime, call: &CallInfo, how: u8) -> HostResult {
-    let Some(d) = cx.obj_data(rt, call.this).filter(|&d| body_of(cx, d).is_some()) else { return Err(cx.type_error(rt, "Illegal invocation")) };
+/// `how` de [`consume`] para [`read_boxed`]: un `ArrayBuffer` en una caja.
+const BOXED: u8 = 6;
+
+/// Caja sin prototipo `{ v }`: una promesa que se cumple con ella no consulta ningun `then` que la
+/// pagina haya podido poner (ni en `Object.prototype` ni en el prototipo de lo que lleva dentro).
+fn boxed(cx: &Cx, rt: &mut Runtime, v: Value) -> HostResult {
+    let f = cx.misc(rt, "box");
+    crate::bind::call(cx, rt, f, Value::UNDEFINED, &[v])
+}
+
+/// Para Cache Storage: el cuerpo entero de `resp` (que queda usada), como `arrayBuffer()` pero la
+/// promesa se cumple con `{ v: ArrayBuffer }` sin prototipo. La pagina no debe ver la promesa.
+#[doc(hidden)] // interno de rsm-webapi
+pub fn read_boxed(cx: &Cx, rt: &mut Runtime, resp: Value) -> HostResult {
+    consume(cx, rt, resp, BOXED)
+}
+
+fn consume(cx: &Cx, rt: &mut Runtime, this: Value, how: u8) -> HostResult {
+    let Some(d) = cx.obj_data(rt, this).filter(|&d| body_of(cx, d).is_some()) else { return Err(cx.type_error(rt, "Illegal invocation")) };
     let (body, used) = body_of(cx, d).unwrap_or((Body::None, false));
-    let taken = taken_stream(cx, rt, call.this)?;
+    let taken = taken_stream(cx, rt, this)?;
     if used || taken.is_some_and(|t| t.1) {
         let e = cx.type_error(rt, "Failed to execute: body stream already read");
         return data::resolved(cx, rt, Err(e));
@@ -393,18 +417,22 @@ fn consume(cx: &Cx, rt: &mut Runtime, call: &CallInfo, how: u8) -> HostResult {
     mark_used(cx, d);
     if let Some((s, _)) = taken {
         // Se lee el flujo entero; el resultado sale como el de una respuesta con esos bytes.
+        if how == BOXED {
+            let f = cx.misc(rt, "boxStream");
+            return crate::bind::call(cx, rt, f, Value::UNDEFINED, &[s]);
+        }
         let f = cx.misc(rt, "consumeStream");
         let m = rt.string(["text", "arrayBuffer", "json", "blob", "bytes", "formData"][usize::from(how.min(5))])?;
-        let h = cx.slot_get(rt, call.this, "headers")?;
+        let h = cx.slot_get(rt, this, "headers")?;
         return crate::bind::call(cx, rt, f, Value::UNDEFINED, &[s, m, h]);
     }
     match body {
         Body::None => {
-            let r = body_value(cx, rt, call.this, &[], how);
+            let r = body_value(cx, rt, this, &[], how);
             data::resolved(cx, rt, r)
         }
         Body::Bytes(b) => {
-            let r = body_value(cx, rt, call.this, &b, how);
+            let r = body_value(cx, rt, this, &b, how);
             data::resolved(cx, rt, r)
         }
         Body::Failed => {
@@ -413,7 +441,7 @@ fn consume(cx: &Cx, rt: &mut Runtime, call: &CallInfo, how: u8) -> HostResult {
         }
         Body::Pending => {
             let p = rt.create_promise();
-            let me = rt.root(call.this);
+            let me = rt.root(this);
             let pr = rt.root(p);
             cx.page.borrow_mut().net.waiters.push((me, pr, how));
             Ok(p)
@@ -422,12 +450,12 @@ fn consume(cx: &Cx, rt: &mut Runtime, call: &CallInfo, how: u8) -> HostResult {
 }
 
 fn body_mixin(c: Cls) -> Cls {
-    c.method("text", 0, |cx, rt, call| consume(cx, rt, call, 0))
-        .method("arrayBuffer", 0, |cx, rt, call| consume(cx, rt, call, 1))
-        .method("json", 0, |cx, rt, call| consume(cx, rt, call, 2))
-        .method("blob", 0, |cx, rt, call| consume(cx, rt, call, 3))
-        .method("bytes", 0, |cx, rt, call| consume(cx, rt, call, 4))
-        .method("formData", 0, |cx, rt, call| consume(cx, rt, call, 5))
+    c.method("text", 0, |cx, rt, call| consume(cx, rt, call.this, 0))
+        .method("arrayBuffer", 0, |cx, rt, call| consume(cx, rt, call.this, 1))
+        .method("json", 0, |cx, rt, call| consume(cx, rt, call.this, 2))
+        .method("blob", 0, |cx, rt, call| consume(cx, rt, call.this, 3))
+        .method("bytes", 0, |cx, rt, call| consume(cx, rt, call.this, 4))
+        .method("formData", 0, |cx, rt, call| consume(cx, rt, call.this, 5))
         .getter("bodyUsed", |cx, rt, call| {
             let d = cx.obj_data(rt, call.this).and_then(|d| body_of(cx, d));
             let s = cx.slot_get(rt, call.this, "stream")?;
@@ -764,6 +792,18 @@ pub(crate) fn local_response(cx: &Cx, rt: &mut Runtime, url: &Url) -> Res<Option
 }
 
 pub(crate) fn fetch(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
+    start_fetch(cx, rt, call, false)
+}
+
+/// Para Cache Storage (`add`, `addAll`): `fetch()` cuya promesa se cumple con `{ v: Response }`
+/// sin prototipo, para que un `then` de la pagina no cambie la respuesta que se guarda. La pagina
+/// no debe ver la promesa.
+#[doc(hidden)] // interno de rsm-webapi
+pub fn fetch_boxed(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
+    start_fetch(cx, rt, call, true)
+}
+
+fn start_fetch(cx: &Cx, rt: &mut Runtime, call: &CallInfo, in_box: bool) -> HostResult {
     let p = rt.create_promise();
     let req = match build_request(cx, rt, call.arg(0), call.arg(1), None) {
         Ok(r) => r,
@@ -843,7 +883,10 @@ pub(crate) fn fetch(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
                 crate::eventloop::queue_task(
                     cx,
                     Box::new(move |cx, rt| {
-                        let (p, r) = (pr.get(rt), rr.get(rt));
+                        let (p, mut r) = (pr.get(rt), rr.get(rt));
+                        if in_box {
+                            r = boxed(cx, rt, r)?;
+                        }
                         rt.fulfill_promise(p, r).map_err(|e| cx.jerr(e))
                     }),
                 );
@@ -887,11 +930,10 @@ pub(crate) fn fetch(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     (crate::areas::areas().perf_request)(cx, rt, id, u.as_str(), "fetch")?;
     let sr = rt.root(signal);
     let pr = rt.root(p);
-    cx.page
-        .borrow_mut()
-        .net
-        .inflight
-        .insert(id, Inflight { promise: Some(pr), response: None, xhr: None, signal: Some(sr), clones: Vec::new(), url: u.as_str().to_string() });
+    cx.page.borrow_mut().net.inflight.insert(
+        id,
+        Inflight { promise: Some(pr), response: None, xhr: None, signal: Some(sr), clones: Vec::new(), url: u.as_str().to_string(), boxed: in_box },
+    );
     let cx2 = cx.self_rc();
     let _ = cx2;
     crate::eventloop::add_algo(
@@ -957,10 +999,10 @@ pub fn on_response(cx: &Cx, rt: &mut Runtime, id: RequestId, head: &ResponseHead
         cx.host().abort_fetch(id);
         return fail_by_csp(cx, rt, id);
     }
-    let (promise, xhr) = {
+    let (promise, xhr, in_box) = {
         let mut p = cx.page.borrow_mut();
         let Some(inf) = p.net.inflight.get_mut(&id) else { return Ok(()) };
-        (inf.promise.take(), inf.xhr.as_ref().map(|x| x.get(rt)))
+        (inf.promise.take(), inf.xhr.as_ref().map(|x| x.get(rt)), inf.boxed)
     };
     if let Some(x) = xhr {
         return xhr_response(cx, rt, x, head);
@@ -994,7 +1036,8 @@ pub fn on_response(cx: &Cx, rt: &mut Runtime, id: RequestId, head: &ResponseHead
     } else if let Some(inf) = cx.page.borrow_mut().net.inflight.get_mut(&id) {
         inf.response = Some(rt.root(resp));
     }
-    rt.fulfill_promise(p, resp).map_err(|e| cx.jerr(e))
+    let value = if in_box { boxed(cx, rt, resp)? } else { resp };
+    rt.fulfill_promise(p, value).map_err(|e| cx.jerr(e))
 }
 
 /// La peticion `id` falla por la CSP: error de red (con el mensaje que distingue `EventSource`).
@@ -1513,6 +1556,7 @@ fn xhr_send(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
             signal: None,
             clones: Vec::new(),
             url: u.as_ref().map(|u| u.as_str().to_string()).unwrap_or_default(),
+            boxed: false,
         },
     );
     if timeout > 0 {

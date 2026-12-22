@@ -138,6 +138,7 @@ renderer::engine: FrameContext.name: String
 renderer::engine: FrameContext.origin: String
 renderer::engine: FrameContext.sandbox: u32
 renderer::engine: FrameContext.tab: PageId
+renderer::engine: FrameNavigation.allow: String
 renderer::engine: FrameNavigation.look: rsm_protocol::FrameLook
 renderer::engine: FrameNavigation.name: String
 renderer::engine: FrameNavigation.referrer_policy: ReferrerPolicy
@@ -157,6 +158,7 @@ renderer::engine: PageEngine: fn coord_event(&mut self, host: &mut dyn EngineHos
 renderer::engine: PageEngine: fn dialog_reply(&mut self, host: &mut dyn EngineHost, dialog: u32, accepted: bool, text: Option<&str>)
 renderer::engine: PageEngine: fn document_data(&mut self, host: &mut dyn EngineHost, data: &[u8])
 renderer::engine: PageEngine: fn document_end(&mut self, host: &mut dyn EngineHost, error: Option<NetErrorCode>)
+renderer::engine: PageEngine: fn document_timing(&mut self, host: &mut dyn EngineHost, body: &rsm_protocol::BodyTiming)
 renderer::engine: PageEngine: fn edit(&mut self, host: &mut dyn EngineHost, command: EditCommand, command_id: u32, text: Option<&str>)
 renderer::engine: PageEngine: fn fetch_blocked(&mut self, host: &mut dyn EngineHost, id: RequestId, blocked: &str)
 renderer::engine: PageEngine: fn fetch_data(&mut self, host: &mut dyn EngineHost, id: RequestId, data: &[u8])
@@ -172,7 +174,7 @@ renderer::engine: PageEngine: fn input(&mut self, host: &mut dyn EngineHost, eve
 renderer::engine: PageEngine: fn load_document(&mut self, host: &mut dyn EngineHost, doc: DocumentId, response: &ResponseHead, secure_context: bool)
 renderer::engine: PageEngine: fn media_event(&mut self, host: &mut dyn EngineHost, player: PlayerId, event: MediaEvent)
 renderer::engine: PageEngine: fn memory_bytes(&self) -> usize
-renderer::engine: PageEngine: fn permission_reply(&mut self, host: &mut dyn EngineHost, id: RequestId, granted: bool)
+renderer::engine: PageEngine: fn permission_reply(&mut self, host: &mut dyn EngineHost, id: RequestId, granted: Option<bool>)
 renderer::engine: PageEngine: fn port_message(&mut self, host: &mut dyn EngineHost, port: u64, data: &[u8], ports: &[(u64, u64)])
 renderer::engine: PageEngine: fn resize(&mut self, host: &mut dyn EngineHost, width: u32, height: u32, scale: f32)
 renderer::engine: PageEngine: fn resource_timing(&mut self, host: &mut dyn EngineHost, id: RequestId, timing: Option<&rsm_protocol::ResourceTiming>, body: Option<&rsm_protocol::BodyTiming>)
@@ -198,10 +200,12 @@ renderer::engine: PageEngine: fn wheel_seen(&mut self, host: &mut dyn EngineHost
 renderer::engine: PageEngine: fn ws_notice(&mut self, host: &mut dyn EngineHost, socket: u32, notice: rsm_engine::host::WsNotice)
 renderer::engine: ScriptContext.cookies: String
 renderer::engine: ScriptContext.cookies_allowed: bool
+renderer::engine: ScriptContext.cross_origin_isolated: bool
 renderer::engine: ScriptContext.doc: DocumentId
 renderer::engine: ScriptContext.enabled: bool
 renderer::engine: ScriptContext.history_length: u32
 renderer::engine: ScriptContext.local: Vec<(String, String)>
+renderer::engine: ScriptContext.navigation: rsm_protocol::ResourceTiming
 renderer::engine: ScriptContext.notifications: Option<bool>
 renderer::engine: ScriptContext.referrer: String
 renderer::engine: ScriptContext.time_origin_ms: i64

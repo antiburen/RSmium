@@ -19,8 +19,12 @@ fn apply(rt: &mut Runtime, a: Args) -> Res<Value> {
 fn construct(rt: &mut Runtime, a: Args) -> Res<Value> {
     let f = rt.arg(&a, 0);
     let nt = if a.argc > 2 { rt.arg(&a, 2) } else { f };
-    if !rt.is_ctor(f) || !rt.is_ctor(nt) {
-        return Err(rt.type_err("Reflect.construct requires a constructor"));
+    // Como V8: el valor que no lo es.
+    for v in [f, nt] {
+        if !rt.is_ctor(v) {
+            let s = rt.show(v);
+            return Err(rt.type_err(&format!("{s} is not a constructor")));
+        }
     }
     let args = rt.list_from(rt.arg(&a, 1))?;
     rt.construct(f, &args, nt)

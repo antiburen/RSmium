@@ -70,6 +70,10 @@ fn child_main(test: Option<String>) -> ! {
     if test.as_deref() == Some("nace-muerto") && std::env::var(ENV_ATTEMPT).ok().as_deref() == Some("0") {
         std::process::exit(0xC000_0142_u32 as i32);
     }
+    // Como `main_entry`, para quien entre por aqui sin pasar por el (los binarios de prueba): el
+    // modo de error heredado es global en el padre, y otro hilo suyo puede cambiarlo mientras crea
+    // este proceso, que entonces no pasaria la comprobacion.
+    sandbox::quiet_errors();
     // Antes de nada: sin el aislamiento previsto no se carga el controlador.
     if sandbox::verify_current_gpu().is_err() {
         std::process::exit(2);

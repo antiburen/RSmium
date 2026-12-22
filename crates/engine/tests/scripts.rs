@@ -363,6 +363,52 @@ fn a_small_restyle_does_not_rescan_the_document() {
     assert!(o > 0.5 && o < 1.0, "a mitad de la transicion: {o}");
 }
 
+/// AliExpress: con animaciones en marcha, cada cambio del DOM seguido de una consulta de layout
+/// recalculaba dos veces todos los elementos animados (se retiraban sus valores, se recalculaba y
+/// se volvian a poner). Como en Blink, entran en la misma pasada y solo si cambian.
+#[test]
+fn dom_changes_do_not_restyle_running_animations_twice() {
+    let mut t = Test::scripted();
+    let mut html = String::from(
+        "<!DOCTYPE html><style>@keyframes k{from{opacity:.2}to{opacity:.8}} .a{animation:k 1s linear infinite} p{transition:color 1s}</style><body>",
+    );
+    for i in 0..30 {
+        html.push_str(&format!("<div class=a id=a{i}>x</div>"));
+    }
+    html.push_str("<p id=p>y</p>");
+    t.load(&html);
+    t.paint();
+    let before = t.page.restyled_elements();
+    assert_eq!(t.js("var w = 0; for (var i = 0; i < 20; i++) { p.title = String(i); w += p.offsetWidth; } w > 0"), "true");
+    let n = t.page.restyled_elements() - before;
+    // Solo `<p>` en cada vuelta (y alguna de las animadas si avanza su tiempo).
+    assert!(n <= 20 + 2 * 30, "{n} elementos recalculados");
+    // Las animaciones siguen en marcha y la transicion sigue empezando con el estilo base.
+    let o: f32 = t.style("a3", "opacity").parse().unwrap_or(0.0);
+    assert!((0.19..=0.81).contains(&o), "{o}");
+    t.js("p.style.color = 'red'");
+    t.paint();
+    let c = t.style("p", "color");
+    assert_ne!(c, "rgb(255, 0, 0)", "la transicion empieza: {c}");
+}
+
+/// Un `<use>` que inserta un script hacia un sprite oculto (`display: none`, como los iconos de
+/// muchas webs) toma los estilos de las hojas: la vista lleva la lista de `<use>` en vez de
+/// recorrer el documento tras cada cambio.
+#[test]
+fn inserted_use_elements_find_hidden_sprites() {
+    let red = |t: &mut Test| pixel(&raster(&t.paint(), 100, 100), 100, 20, 20) == (255, 0, 0);
+    let sprite = "<!DOCTYPE html><style>.r{fill:rgb(255,0,0)}</style><body style='margin:0'><svg style='display:none'><symbol id=i viewBox='0 0 10 10'><rect class=r width=10 height=10 /></symbol></svg>";
+    let mut t = Test::scripted();
+    t.load(&format!("{sprite}<div id=d></div>"));
+    assert!(!red(&mut t));
+    t.js("d.innerHTML = \"<svg width=40 height=40 style='display:block'><use href='#i' /></svg>\"");
+    assert!(red(&mut t), "insertado por un script");
+    let mut u = Test::scripted();
+    u.load(&format!("{sprite}<svg width=40 height=40 style='display:block'><use href='#i' /></svg>"));
+    assert!(red(&mut u), "desde el principio");
+}
+
 /// apple.com lee `getComputedStyle(...).getPropertyValue(...)` tras cambiar estilos en cada
 /// fotograma: leer un valor computado recalcula los estilos pero no fuerza el layout.
 #[test]
@@ -1532,4 +1578,176 @@ fn parser_records_arrive_per_chunk_and_only_once_observed() {
     t.settle();
     assert_eq!(t.js("vistos.join()"), "uno:SCRIPT:-,script,dos:SCRIPT:-");
     assert!(t.errors().is_empty(), "{:?}", t.errors());
+}
+
+/// Lo que un descendiente hereda de una animacion (o de una transicion) no le inicia
+/// transiciones: el estilo base se calcula sin las animaciones de sus antepasados.
+#[test]
+fn inherited_animated_values_do_not_start_transitions() {
+    let mut t = Test::scripted();
+    t.load(
+        "<!DOCTYPE html><style>@keyframes k{from{color:rgb(0,0,0)}to{color:rgb(250,250,250)}} #p{animation:k 10s linear infinite}
+         #c, #n, #i{transition:color 100s} #o{opacity:.5;animation:none} #i{opacity:inherit;transition:opacity 100s}</style>
+         <div id=p><div id=m><div id=c>c</div></div></div><div id=o><div id=i>i</div></div>
+         <script>var runs = []; addEventListener('transitionrun', e => runs.push(e.target.id + ':' + e.propertyName));</script>",
+    );
+    t.paint();
+    for i in 0..4 {
+        t.tick(1000);
+        t.js(&format!("p.title = '{i}'; c.title = '{i}'; getComputedStyle(c).color"));
+        t.paint();
+    }
+    t.tick(20);
+    // El nieto sigue a la animacion, sin retrasarse por una transicion propia.
+    assert_eq!(t.js("getComputedStyle(c).color === getComputedStyle(p).color"), "true");
+    assert_eq!(t.js("getComputedStyle(c).color !== 'rgb(0, 0, 0)'"), "true");
+    // Lo mismo con `inherit` de algo que no se hereda, animado en el padre.
+    t.js("o.style.animation = 'f 10s linear infinite'; var s = document.createElement('style'); s.textContent = '@keyframes f{from{opacity:.1}to{opacity:.9}}'; document.head.appendChild(s)");
+    t.paint();
+    for i in 0..3 {
+        t.tick(1000);
+        t.js(&format!("o.title = '{i}'; getComputedStyle(i).opacity"));
+        t.paint();
+    }
+    assert_eq!(t.js("runs.filter(r => r === 'c:color' || r === 'n:color').length"), "0", "{}", t.js("runs.join()"));
+    // Un cambio de verdad del descendiente si la inicia, desde lo que mostraba.
+    t.js("c.style.color = 'rgb(1, 2, 3)'; getComputedStyle(c).color");
+    t.tick(20);
+    assert_eq!(t.js("runs.filter(r => r === 'c:color').length"), "1", "{}", t.js("runs.join()"));
+}
+
+/// Un cambio de `@keyframes` no recalcula a quien las usa: aun asi las animaciones detenidas
+/// toman los fotogramas nuevos y las que esperaban su regla empiezan.
+#[test]
+fn keyframes_changes_reach_paused_and_waiting_animations() {
+    let mut t = Test::scripted();
+    t.load(
+        "<!DOCTYPE html><style id=k>@keyframes k{from,to{opacity:.2}}</style><style>#a{animation:k 10s linear infinite paused} #b{animation:j 10s linear infinite}</style>
+         <div id=a>a</div><div id=b>b</div>",
+    );
+    t.paint();
+    assert_eq!((t.style("a", "opacity"), t.style("b", "opacity")), ("0.2".into(), "1".into()));
+    t.js("k.textContent = '@keyframes k{from,to{opacity:.6}}'");
+    t.paint();
+    t.tick(20);
+    assert_eq!(t.style("a", "opacity"), "0.6");
+    t.js("var s = document.createElement('style'); s.textContent = '@keyframes j{from,to{opacity:.4}}'; document.head.appendChild(s)");
+    t.paint();
+    t.tick(20);
+    assert_eq!(t.style("b", "opacity"), "0.4");
+}
+
+/// Quitar un elemento animado puede no recalcular ningun estilo: aun asi su animacion se
+/// cancela y la pagina deja de pedir fotogramas por ella.
+#[test]
+fn removing_animated_elements_stops_the_frames() {
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><style>@keyframes k{from{opacity:.2}to{opacity:.8}} #a{animation:k 1s linear infinite}</style><div id=a>a</div><p id=p>p</p>");
+    let frames = |t: &mut Test| {
+        let before = t.host.frames;
+        for _ in 0..5 {
+            t.tick(100);
+            t.paint();
+        }
+        t.host.frames - before
+    };
+    t.paint();
+    assert!(frames(&mut t) > 0, "la animacion pide fotogramas");
+    t.js("document.getElementById('a').remove()");
+    t.paint();
+    t.tick(20);
+    assert_eq!(frames(&mut t), 0, "no se piden mas fotogramas");
+}
+
+/// La lista de `<use>` sigue a los que se mueven, salen y vuelven, a los de arboles de sombra
+/// y a los ids que tambien tiene un elemento de HTML.
+#[test]
+fn moved_and_removed_use_elements_stay_tracked() {
+    let red = |t: &mut Test| pixel(&raster(&t.paint(), 100, 100), 100, 20, 20) == (255, 0, 0);
+    let mut t = Test::scripted();
+    t.load(
+        "<!DOCTYPE html><style>.r{fill:rgb(255,0,0)}</style><body style='margin:0'><div id=d><svg width=40 height=40 style='display:block'><use id=u href='#i' /></svg></div>
+         <i id=i></i><svg style='display:none'><symbol id=i viewBox='0 0 10 10'><rect class=r width=10 height=10 /></symbol></svg><div id=h></div>",
+    );
+    assert!(red(&mut t), "el id lo tiene antes un elemento de HTML");
+    t.js("var d = document.getElementById('d'), h = document.getElementById('h'), s = d.firstChild; s.remove()");
+    assert!(!red(&mut t));
+    t.js("d.appendChild(s)");
+    assert!(red(&mut t), "vuelve al documento");
+    t.js("document.body.insertBefore(s, d)");
+    assert!(red(&mut t), "movido");
+    // Dentro de un arbol de sombra no hay sprite que resolver: ni falla ni quita el del documento.
+    t.js("var r = h.attachShadow({mode: 'open'}); r.innerHTML = \"<svg width=4 height=4><use href='#i'/></svg>\"; var x = r.firstChild");
+    assert!(red(&mut t));
+    t.js("x.remove(); r.appendChild(x); r.appendChild(x.firstChild)");
+    assert!(red(&mut t));
+    t.js("h.remove(); document.body.appendChild(h)");
+    assert!(red(&mut t));
+}
+
+/// Como en Blink, un cambio de clase, de un `style` que solo pinta o de un atributo que solo mira
+/// el estilo no coloca ninguna caja; lo que si la cambia, o se ve como contenido generado, si.
+#[test]
+fn style_only_attribute_changes_do_not_lay_out() {
+    let mut t = Test::scripted();
+    let cards: String = (0..40).map(|i| format!("<div id=c{i}><span>t</span></div>")).collect();
+    t.load(&format!(
+        "<!DOCTYPE html><style>.g{{display:grid;grid-template-columns:repeat(4,1fr)}} .w{{height:80px}} .x{{display:inline-block}}
+         #x::after,.oculto::after{{content:attr(data-x)}} .sin::after{{content:none}} #c0{{width:100px;height:20px}}</style><body style='margin:0;font:16px/20px monospace'>
+         <div class=g>{cards}</div><span id=x data-x=a></span><table><tr><td id=td>a</td><td>b</td></tr><tr><td>c</td><td>d</td></tr></table>
+         <div style='height:3000px'></div>"
+    ));
+    t.paint();
+    t.js("var c = document.getElementById('c0'), x = document.getElementById('x'), td = document.getElementById('td'); c.offsetWidth");
+    let laid = t.page.boxes_laid_out();
+    for change in [
+        "c.title = 'q'",
+        "c.className = 'otra'",
+        "c.setAttribute('data-n', '1')",
+        "c.setAttribute('aria-label', 'n')",
+        "c.style.color = 'red'",
+        "c.style.backgroundColor = 'rgb(0, 128, 0)'",
+        "c.id = 'c0'",
+    ] {
+        t.js(&format!("{change}; c.offsetWidth"));
+        assert_eq!(t.page.boxes_laid_out(), laid, "{change}");
+    }
+    // Lo que solo pinta se ve igualmente.
+    assert!(fills(&t.paint(), GREEN).iter().any(|r| r.w == 100.0));
+    // Lo que cambia la caja la coloca, y una sola vez por pasada en una pagina con barra: no todo.
+    assert_eq!(t.js("c.className = 'w'; c.style.height = ''; c.style.width = '120px'; c.offsetWidth"), "120");
+    assert!(t.page.boxes_laid_out() > laid);
+    let before: f64 = t.js("x.offsetWidth").parse().unwrap();
+    let wide: f64 = t.js("x.setAttribute('data-x', 'abcdefghij'); x.offsetWidth").parse().unwrap();
+    assert!(wide > before * 5.0, "{before} {wide}");
+    // Un texto generado que se quito y vuelve, con los estilos leidos entre medias y el layout sin
+    // ver ninguno de los pasos, no se queda con el valor viejo.
+    let wide: f64 = t.js("x.id = ''; x.className = 'oculto'; getComputedStyle(x, '::after').content; x.offsetWidth").parse().unwrap();
+    let narrow_again: f64 = t
+        .js("x.className = 'sin'; getComputedStyle(x, '::after').content; x.setAttribute('data-x', 'a'); x.className = 'oculto'; x.offsetWidth")
+        .parse()
+        .unwrap();
+    assert!(narrow_again * 5.0 < wide, "{wide} {narrow_again}");
+    let narrow: f64 = t.js("td.offsetWidth").parse().unwrap();
+    let span: f64 = t.js("td.setAttribute('colspan', '2'); td.offsetWidth").parse().unwrap();
+    assert!(span > narrow, "{narrow} {span}");
+}
+
+/// Una pagina larga conserva la barra del viewport entre pasadas (no coloca dos veces lo que
+/// cambia) y la suelta cuando deja de hacer falta.
+#[test]
+fn long_pages_keep_the_viewport_scrollbar_between_layouts() {
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><body style='margin:0'><div id=a><p id=p>uno</p></div><div id=b style='height:3000px'></div>");
+    t.paint();
+    let width = "var p = document.getElementById('p'), b = document.getElementById('b'); document.getElementById('a').offsetWidth";
+    assert_eq!(t.js(width), "785");
+    let laid = t.page.boxes_laid_out();
+    assert_eq!(t.js("p.textContent = 'dos'; document.getElementById('a').offsetWidth"), "785");
+    let once = t.page.boxes_laid_out() - laid;
+    // Cada caja cambiada se coloca una vez: raiz, body, #a, <p> y lo que este contenga.
+    assert!(once <= 5, "{once} cajas");
+    assert_eq!(t.js("b.style.height = '10px'; document.getElementById('a').offsetWidth"), "800");
+    assert_eq!(t.js("b.style.height = '700px'; document.getElementById('a').offsetWidth"), "785");
+    assert_eq!(t.js("b.style.height = '10px'; p.textContent = 'tres'; document.getElementById('a').offsetWidth"), "800");
 }

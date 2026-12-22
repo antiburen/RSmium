@@ -12,6 +12,8 @@
 
 use rsm_sys::sandbox;
 use rsmium::app::{ChildLaunch, Options};
+use rsmium::host::scripts::ScriptPolicy;
+use rsmium::profile::Profile;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 
@@ -126,6 +128,13 @@ fn run(tag: &str, script: &str) -> (Vec<String>, String) {
     let dir = std::env::temp_dir().join(format!("rsmium-permisos-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
+    let out = run_in(&dir, script);
+    let _ = std::fs::remove_dir_all(&dir);
+    out
+}
+
+/// Como [`run`] en `dir` (cuyo perfil puede estar ya preparado), sin borrarlo.
+fn run_in(dir: &std::path::Path, script: &str) -> (Vec<String>, String) {
     std::fs::write(dir.join("guion.txt"), script).unwrap();
     let opts = Options {
         profile_dir: Some(dir.join("perfil")),
@@ -140,7 +149,6 @@ fn run(tag: &str, script: &str) -> (Vec<String>, String) {
     assert_eq!(rsmium::app::run(opts, std::time::Instant::now()), 0);
     let titles = std::fs::read_to_string(dir.join("titulos.txt")).unwrap_or_default().lines().map(str::to_string).collect();
     let log = std::fs::read_to_string(dir.join("prueba.log")).unwrap_or_default();
-    let _ = std::fs::remove_dir_all(&dir);
     (titles, log)
 }
 
@@ -199,6 +207,44 @@ fn incognito_does_not_inherit_granted_notifications() {
     assert_eq!(titles, want.map(String::from).to_vec(), "registro: {log}");
 }
 
+/// Una pregunta recien aparecida no se contesta con el raton (un doble clic, o un clic que iba a
+/// otra cosa): hasta que no lleva medio segundo a la vista. El reloj lo mueve el guion.
+#[test]
+fn a_prompt_just_shown_ignores_clicks() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let port = server(ASKING.to_string());
+    let script = format!(
+        "navegar http://127.0.0.1:{port}/1\nesperar_carga\nesperar_titulo listo/1 120\nreloj 0\n\
+         js pedir()\nesperar_permiso 120\n\
+         clic_pregunta bloquear\nreloj 499\nclic_pregunta bloquear\nreloj 1\nclic_pregunta permitir\n\
+         esperar_titulo respuesta 120\ntitulo titulos.txt\nsalir\n"
+    );
+    let (titles, log) = run("recien", &script);
+    assert_eq!(titles, ["respuesta granted granted granted"].map(String::from).to_vec(), "registro: {log}");
+    assert!(!log.contains("no hay pregunta"), "{log}");
+}
+
+/// La denegacion sin preguntar de incognito solo cuenta el tiempo con la pestana a la vista: con
+/// otra delante no llega, por mucho que pase.
+#[test]
+fn an_incognito_denial_waits_for_the_tab_to_be_seen() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let port = server(ASKING.to_string());
+    let script = format!(
+        "reloj 0\ntecla ctrl+shift+n\nventana 1\nnavegar http://127.0.0.1:{port}/1\nesperar_carga\nesperar_titulo listo/1 120\n\
+         js pedir(), document.title = 'pedido'\nesperar_titulo pedido 120\n\
+         tecla ctrl+t\nreloj 10000\ntecla ctrl+w\nreloj 0\n\
+         js document.title = 'pendiente ' + Notification.permission\nesperar_titulo pendiente 120\ntitulo titulos.txt\n\
+         reloj 2000\nesperar_titulo respuesta 120\ntitulo titulos.txt\nsalir\n"
+    );
+    let (titles, log) = run("oculta", &script);
+    assert_eq!(titles, ["pendiente default", "respuesta denied denied denied"].map(String::from).to_vec(), "registro: {log}");
+}
+
 /// Irse de la pagina con una pregunta abierta: su documento no va a la cache de ida y vuelta con
 /// la promesa sin contestar, y al volver se puede pedir de nuevo.
 #[test]
@@ -251,5 +297,141 @@ if (location.hostname === 'localhost') {
     );
     let (titles, log) = run("cola", &script);
     assert_eq!(titles, ["fin si denied"].map(String::from).to_vec(), "registro: {log}");
+    assert!(!log.contains("no llego"), "{log}");
+}
+
+/// Lo que se cambia en incognito (scripts de un sitio, excepciones de cookies, zoom) no llega al
+/// perfil ni a las ventanas normales y se olvida al cerrar la ultima; lo del perfil se hereda.
+#[test]
+fn incognito_leaves_no_site_settings_on_disk() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let port = server("<!doctype html><title>sin js</title><script>document.title = 'js ' + innerWidth</script>".to_string());
+    let dir = std::env::temp_dir().join(format!("rsmium-permisos-disco-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // El perfil trae una excepcion de cookies y los scripts de `localhost` bloqueados.
+    let mut profile = Profile::open(&dir.join("perfil"));
+    let example = rsm_url::Site::from_url(&rsm_url::Url::parse("http://example.com/").unwrap());
+    rsmium::host::storage_access::remember_exception(&mut profile.settings.permissions, &example, true);
+    let exception = profile.settings.permissions[0].0.clone();
+    ScriptPolicy::default().set_site(&mut profile.settings.permissions, "localhost", false);
+    let before = profile.settings.permissions.clone();
+    profile.dirty_settings = true;
+    profile.save();
+    drop(profile);
+
+    let normal = format!("http://127.0.0.1:{port}/normal");
+    let inherited = format!("http://localhost:{port}/privado-heredado");
+    let own = format!("http://127.0.0.1:{port}/privado");
+    let go = |url: &str| format!("navegar {url}\nesperar_carga\nesperar 300\ntitulo titulos.txt\n");
+    let toggle = "orden scripts_sitio\nesperar 300\nesperar_carga\nesperar 300\ntitulo titulos.txt\n";
+    let listed = "navegar rsm://ajustes/\nesperar_carga\najustes_cookies lista.txt\n";
+    let script = [
+        go(&normal),
+        listed.to_string(),
+        go(&normal),
+        // Incognito: hereda el bloqueo; lo que cambia vale solo ahi.
+        "tecla ctrl+shift+n\nventana 1\nesperar 300\n".to_string(),
+        go(&inherited),
+        toggle.to_string(),
+        go(&own),
+        "tecla ctrl+plus\nesperar 500\njs document.title = 'js ' + innerWidth\nesperar 300\ntitulo titulos.txt\n".to_string(),
+        toggle.to_string(),
+        listed.to_string(),
+        format!("quitar_ajuste_cookies {exception}\n"),
+        go(&own),
+        "orden cookies_terceros\nesperar 300\nesperar_carga\n".to_string(),
+        listed.to_string(),
+        "quitar_ajuste_cookies 3pc:http://127.0.0.1\najustes_cookies lista.txt\n".to_string(),
+        // La ventana normal sigue igual.
+        "ventana 0\nesperar 300\njs document.title = 'js ' + innerWidth\nesperar 300\ntitulo titulos.txt\n".to_string(),
+        go(&normal),
+        // Cerrado incognito, el siguiente empieza de cero.
+        "ventana 1\ncerrar_ventana\nventana 0\nesperar 300\ntecla ctrl+shift+n\nventana 1\nesperar 300\n".to_string(),
+        go(&inherited),
+        go(&own),
+        "salir\n".to_string(),
+    ]
+    .concat();
+    let (titles, log) = run_in(&dir, &script);
+    let lists = std::fs::read_to_string(dir.join("lista.txt")).unwrap_or_default();
+    let full = titles.first().cloned().unwrap_or_default();
+    let zoomed = titles.get(5).cloned().unwrap_or_default();
+    assert!(full.starts_with("js ") && zoomed.starts_with("js ") && zoomed != full, "{titles:?} {log}");
+    let (full, zoomed, off) = (full.as_str(), zoomed.as_str(), "sin js");
+    // normal, normal, heredado, heredado cambiado, propio, con zoom, propio sin js, propio (sigue
+    // sin js), la normal (dos veces), heredado olvidado y propio olvidado.
+    assert_eq!(titles, [full, full, off, full, full, zoomed, off, off, full, full, off, full], "{log}");
+    let tp = "3pc:http://127.0.0.1";
+    assert_eq!(lists.lines().collect::<Vec<_>>(), [exception.as_str(), "", tp, ""], "{log}");
+
+    let profile = Profile::open(&dir.join("perfil"));
+    assert_eq!(profile.settings.permissions, before);
+    assert_eq!(profile.settings.zoom_for("127.0.0.1"), 1.0);
+    drop(profile);
+    let mut files = vec![dir.join("perfil")];
+    while let Some(p) = files.pop() {
+        match std::fs::read_dir(&p) {
+            Ok(entries) => files.extend(entries.map(|e| e.unwrap().path())),
+            Err(_) => {
+                let data = std::fs::read(&p).unwrap();
+                assert!(!data.windows(7).any(|w| w == b"privado"), "{} guarda algo de incognito", p.display());
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Un dialogo recien aparecido no se contesta: ni con clic, ni con Escape o Intro, ni con la tecla
+/// que se venia manteniendo pulsada. Ni el siguiente, aunque sea como el que se acaba de cerrar.
+#[test]
+fn a_page_dialog_just_shown_ignores_keys_and_clicks() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let port = server("<!doctype html><title>listo</title>".to_string());
+    let dir = std::env::temp_dir().join(format!("rsmium-dialogo-pagina-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // `informe` anota si el dialogo sigue abierto. El de `alert` es de la pagina; `confirm` aun no
+    // abre ninguno, asi que ese se simula.
+    let script = format!(
+        "navegar http://127.0.0.1:{port}/\nesperar_carga\nesperar_titulo listo 120\nreloj 0\njs setTimeout(() => alert('uno'))\nesperar_dialogo\n\
+         tecla escape\ntecla enter\nclic_pregunta permitir\nreloj 499\ntecla enter\nclic_pregunta permitir\nreloj 1\ntecla enter repetida\n\
+         tecla escape repetida\ninforme informe.txt\ntecla enter\ninforme informe.txt\n\
+         simular confirmar\ntecla enter\nclic_pregunta bloquear\ninforme informe.txt\nreloj 500\nclic_pregunta bloquear\ninforme informe.txt\nsalir\n"
+    );
+    let (_, log) = run_in(&dir, &script);
+    let report = std::fs::read_to_string(dir.join("informe.txt")).unwrap_or_default();
+    let open: Vec<bool> = report.lines().filter(|l| l.starts_with("pestana 0:")).map(|l| l.contains("dialogo=true")).collect();
+    assert_eq!(open, [true, false, true, false], "{report} {log}");
+    assert!(!log.contains("no aparecio") && !log.contains("no hay pregunta"), "{log}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Las preguntas se contestan con el teclado: Alt+Mayus+A o Tab desde el omnibox llevan a sus
+/// botones, Intro o Espacio contestan y Escape la cierra sin decidir (la pagina puede volver a
+/// pedir). Con el mismo plazo que el raton, y Escape sin el foco en la pregunta no la toca.
+#[test]
+fn a_question_is_answered_with_the_keyboard() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let (a, b) = (server(ASKING.to_string()), server(ASKING.to_string()));
+    let script = format!(
+        "reloj 0\nnavegar http://127.0.0.1:{a}/1\nesperar_carga\nesperar_titulo listo/1 120\njs pedir()\nesperar_permiso 120\nreloj 0\n\
+         tecla alt+shift+a\ntecla tab\ntecla enter\nreloj 500\ntecla enter repetida\ntecla space\n\
+         esperar_titulo respuesta 120\ntitulo titulos.txt\n\
+         navegar http://127.0.0.1:{b}/2\nesperar_carga\nesperar_titulo listo/2 120\njs pedir()\nesperar_permiso 120\nreloj 0\n\
+         tecla ctrl+l\ntecla tab\ntecla shift+tab\ntecla tab\ntecla escape\nreloj 500\ntecla escape\n\
+         esperar_titulo respuesta 120\ntitulo titulos.txt\n\
+         js document.title = 'otra'\nesperar_titulo otra 120\njs pedir()\nesperar_permiso 120\nreloj 500\ntecla escape\ntecla alt+shift+a\nreloj 0\ntecla enter\n\
+         esperar_titulo respuesta 120\ntitulo titulos.txt\nsalir\n"
+    );
+    let (titles, log) = run("teclado", &script);
+    let expected = ["respuesta granted granted granted", "respuesta default default prompt", "respuesta denied denied denied"];
+    assert_eq!(titles, expected.map(String::from).to_vec(), "registro: {log}");
     assert!(!log.contains("no llego"), "{log}");
 }

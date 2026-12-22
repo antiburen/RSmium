@@ -23,6 +23,7 @@ None. `#![forbid(unsafe_code)]`.
     per crate and per module (`pruebas/capas.txt`),
     with the largest crates and their growth since the previous measurement;
   - public interfaces identical to `api/<crate>.txt`;
+  - every third-party data file named in the exceptions of rule 1 appears in `THIRD-PARTY-NOTICES.txt`;
   - private data, protocol tags, licenses, crate sheets and files over 2,000 lines.
 - `cargo x api`: regenerates `api/<crate>.txt` (an in-house, tolerant parser: `pub` items reachable from
   the root, fields, variants, trait items, `impl`s of exported types, re-exports and exported

@@ -88,6 +88,8 @@ pub enum Focus {
     Omnibox,
     Find,
     Toolbar(usize),
+    /// Un boton de la pregunta de permiso o de descargas: 0 bloquear, 1 permitir.
+    Question(u8),
     Dialog,
     PageField,
 }
@@ -219,6 +221,8 @@ pub struct BrowserWindow {
     pub hover: Option<Hit>,
     pub caption_hover: Option<HitArea>,
     pub pressed: Option<Hit>,
+    /// La pregunta pintada: solo se contesta la que ya se ha podido leer.
+    pub(crate) question: crate::question_guard::QuestionGuard,
     pub mouse: (f32, f32),
     pub focus: Focus,
     pub omni: Omnibox,
@@ -283,6 +287,7 @@ impl BrowserWindow {
             hover: None,
             caption_hover: None,
             pressed: None,
+            question: Default::default(),
             mouse: (-1.0, -1.0),
             focus: Focus::Content,
             omni: Omnibox::default(),
@@ -485,7 +490,7 @@ impl BrowserWindow {
     pub fn focus_omnibox(&mut self, text: Option<String>) {
         self.close_overlay();
         let t = text.unwrap_or_else(|| {
-            self.tab().display_url().filter(|u| Internal::from_url(u) != Some(Internal::NewTab)).map(|u| u.as_str().to_string()).unwrap_or_default()
+            self.tab().display_url().filter(|u| Internal::from_url(u) != Some(Internal::NewTab)).map(crate::ui::url_view::editable).unwrap_or_default()
         });
         self.omni.edit.set(&t);
         self.omni.typed = t;
@@ -557,6 +562,9 @@ impl BrowserWindow {
         match ev {
             WindowEvent::Resized { width, height, state } => {
                 self.maximized = *state == SizeState::Maximized;
+                if *state == SizeState::Minimized {
+                    self.question = Default::default();
+                }
                 if *width > 0 && *height > 0 && (*width != self.w || *height != self.h) {
                     self.w = *width;
                     self.h = *height;
@@ -566,6 +574,9 @@ impl BrowserWindow {
             WindowEvent::ThemeChanged { .. } | WindowEvent::RedrawRequested => {}
             WindowEvent::Focused(f) => {
                 self.focused = *f;
+                if *f {
+                    self.question.restart(s.clock.now());
+                }
                 if self.focus == Focus::Content && self.page_input_allowed() {
                     out.push(Cmd::PageInput(InputEvent::Focus { focused: *f }));
                 }
@@ -773,6 +784,7 @@ impl BrowserWindow {
             self.blur_omnibox();
         }
         self.pressed = hit;
+        self.question.press(s.clock.now());
         match (b, hit) {
             (MouseButton::Left, Some(Hit::Tab(i))) => {
                 out.push(Cmd::SelectTab(i));
@@ -892,6 +904,9 @@ impl BrowserWindow {
     /// Activa un elemento (clic o Intro con el foco del teclado).
     pub fn activate(&mut self, s: &Shared, h: Hit, new_tab: bool, out: &mut Vec<Cmd>) {
         match h {
+            // Ni recien aparecida ni otra que la que habia bajo el boton (tampoco con teclado).
+            Hit::PermAllow | Hit::PermBlock | Hit::DownloadsAllow | Hit::DownloadsBlock | Hit::DialogOk | Hit::DialogCancel
+                if !self.question.release(self.tab().question()) => {}
             Hit::TabClose(i) => {
                 self.frozen_tab_w = self.layout.tabs.get(i).map(|r| r.w);
                 out.push(Cmd::CloseTab(Some(i)));
@@ -1146,8 +1161,11 @@ impl BrowserWindow {
         // Dialogo de la pagina: modal.
         if self.tab().dialog.is_some() {
             match k.key {
-                vk::RETURN => self.activate(s, Hit::DialogOk, false, out),
-                vk::ESCAPE => self.activate(s, Hit::DialogCancel, false, out),
+                vk::RETURN | vk::ESCAPE => {
+                    self.question.press_key(s.clock.now(), k.repeat);
+                    let answer = if k.key == vk::RETURN { Hit::DialogOk } else { Hit::DialogCancel };
+                    self.activate(s, answer, false, out);
+                }
                 _ => {
                     let clip = s.clipboard;
                     if let Some(d) = &mut self.tab_mut().dialog {
@@ -1156,6 +1174,16 @@ impl BrowserWindow {
                     self.redraw();
                 }
             }
+            return;
+        }
+        // Alt+Mayus+A lleva a la pregunta a la vista, como en Chrome.
+        if m.alt && m.shift && k.key == 0x41 && self.focus_question(0) {
+            return;
+        }
+        self.keep_question_focus();
+        if let Focus::Question(i) = self.focus
+            && self.question_key(s, k, i, out)
+        {
             return;
         }
         match self.focus {
@@ -1197,7 +1225,9 @@ impl BrowserWindow {
                     }
                     vk::TAB => {
                         self.blur_omnibox();
-                        self.focus = Focus::Toolbar(5);
+                        if m.shift || !self.focus_question(0) {
+                            self.focus = Focus::Toolbar(5);
+                        }
                         self.redraw();
                         return;
                     }
@@ -1246,6 +1276,8 @@ impl BrowserWindow {
                 }
             }
             Focus::Toolbar(i) => match k.key {
+                // Los botones de la pregunta van entre la informacion del sitio y el marcador.
+                vk::TAB if i == if m.shift { 5 } else { 4 } && self.focus_question(u8::from(m.shift)) => return,
                 vk::TAB => {
                     let n = TOOLBAR_ORDER.len();
                     let mut j = i;

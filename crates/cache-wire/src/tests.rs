@@ -161,3 +161,26 @@ fn bytes_al_azar_sin_panico() {
         }
     }
 }
+
+/// El tope de las cabeceras es del total, no de cada una.
+#[test]
+fn tope_de_todas_las_cabeceras() {
+    let with = |second: usize| {
+        let mut r = req("https://a.example/x");
+        r.headers = vec![("a".into(), "v".repeat(MAX_HEADER_BYTES / 2)), ("b".into(), "v".repeat(second))];
+        Request::from_item(&r.to_item())
+    };
+    // Los nombres tambien cuentan: dos bytes.
+    assert!(with(MAX_HEADER_BYTES / 2 - 2).is_some());
+    assert!(with(MAX_HEADER_BYTES / 2 - 1).is_none());
+}
+
+/// Un cuerpo mayor que [`MAX_BODY`] no se lee del mensaje.
+#[test]
+fn tope_del_cuerpo() {
+    let mut r = resp();
+    r.body = vec![0; MAX_BODY];
+    assert!(Response::from_item(&r.to_item()).is_some());
+    r.body.push(0);
+    assert!(Response::from_item(&r.to_item()).is_none());
+}

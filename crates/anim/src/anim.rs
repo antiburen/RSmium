@@ -110,8 +110,12 @@ pub struct Animations {
     applied: HashSet<NodeId>,
     /// Elementos con transiciones o animaciones declaradas en su estilo.
     animated: HashSet<NodeId>,
+    /// Nombres de `animation-name` sin `@keyframes`, por elemento: empiezan cuando lleguen.
+    waiting: HashMap<NodeId, Vec<Rc<str>>>,
     /// Elementos que miro la ultima deteccion (para las pruebas).
     pub checked: usize,
+    /// Veces que se resolvieron los fotogramas clave de una animacion de CSS (para las pruebas).
+    pub resolved: usize,
     pub events: Vec<Event>,
     /// Animaciones de scripts, en orden de creacion.
     scripted: Vec<Scripted>,
@@ -122,13 +126,6 @@ impl Animations {
     pub fn running(&self) -> bool {
         self.targets.values().any(|t| !t.transitions.is_empty() || t.animations.iter().any(|a| !a.over && a.paused.is_none()))
             || self.scripted.iter().any(|s| s.anim.paused.is_none() && !s.anim.over)
-    }
-
-    /// Retira los valores impuestos, para que el proximo calculo de los estilos verdaderos.
-    pub fn release(&mut self, styles: &mut StyleEngine) {
-        for n in self.applied.drain() {
-            styles.set_animated(n, None);
-        }
     }
 
     /// Los estilos son los verdaderos, recien calculados: inicia y retira lo que proceda.
@@ -144,12 +141,19 @@ impl Animations {
         let initial = ComputedStyle::initial();
         let (nodes, mut old) = match changed {
             Some(mut v) => {
+                // Un cambio de `@keyframes` no recalcula a quien las usa: se miran los que tienen
+                // una regla que ya no es la suya o esperaban una que ha llegado.
+                let replaced = |a: &Animation| a.source.as_ref().is_some_and(|(r, _)| !styles.keyframes(&a.name).is_some_and(|k| Rc::ptr_eq(&k, r)));
+                v.extend(self.targets.iter().filter(|(_, t)| t.animations.iter().any(replaced)).map(|(n, _)| *n));
+                let arrived = |names: &[Rc<str>]| names.iter().any(|x| styles.keyframes(x).is_some());
+                v.extend(self.waiting.iter().filter(|(_, names)| arrived(names)).map(|(n, _)| *n));
                 v.sort_unstable();
                 v.dedup();
                 (v, None)
             }
             None => {
                 self.animated.clear();
+                self.waiting.clear();
                 (doc.descendants(doc.root()).collect::<Vec<_>>(), Some(std::mem::take(&mut self.before)))
             }
         };
@@ -160,7 +164,10 @@ impl Animations {
                 None => self.before.remove(&n),
             };
             self.animated.remove(&n);
-            let Some(st) = styles.style(n) else { continue };
+            self.waiting.remove(&n);
+            // Como en Blink, empezar y cambiar animaciones y transiciones se decide con el estilo
+            // sin sus valores animados.
+            let Some(st) = styles.base_style(n) else { continue };
             // El estilo anterior se guarda de todos: una transicion puede declararse en el
             // mismo cambio que la provoca (`.abierto{height:300px;transition:height .3s}`).
             self.before.insert(n, st.clone());
@@ -196,6 +203,12 @@ impl Animations {
         });
     }
 
+    /// Elementos animados que ya no estan en el documento. Quitarlos puede no recalcular ningun
+    /// estilo: hay que pasarlos a [`Self::detect_in`] para que sus animaciones se cancelen.
+    pub fn disconnected(&self, doc: &Document) -> Vec<NodeId> {
+        self.targets.keys().copied().filter(|n| !doc.is_connected(*n)).collect()
+    }
+
     fn total(&self) -> usize {
         self.targets.values().map(|t| t.transitions.len() + t.animations.len()).sum::<usize>() + self.scripted.len()
     }
@@ -222,10 +235,7 @@ impl Animations {
             return;
         }
         // Los fotogramas se resuelven sin los valores animados que tenga ahora.
-        if self.applied.remove(&n) {
-            styles.set_animated(n, None);
-        }
-        let Some(base) = styles.style(n) else { return };
+        let Some(base) = styles.base_style(n) else { return };
         let opts = ParseOptions::default();
         let block = |css: &str| Rc::new(DeclarationBlock::parse(css, &opts));
         let rule = KeyframesRule {
@@ -341,7 +351,12 @@ impl Animations {
         let mut list = Vec::new();
         for (i, name) in a.animation_name.iter().enumerate().take(room.min(64)) {
             let AnimationName::Name(name) = name else { continue };
-            let Some(rule) = styles.keyframes(&name.0) else { continue };
+            let Some(rule) = styles.keyframes(&name.0) else {
+                if self.waiting.len() < MAX_ANIMATIONS || self.waiting.contains_key(&n) {
+                    self.waiting.entry(n).or_default().push(name.0.clone());
+                }
+                continue;
+            };
             let mut kept = old.iter().position(|o| o.name == name.0).map(|k| old.remove(k));
             let same = |o: &Animation| o.source.as_ref().is_some_and(|(r, b)| Rc::ptr_eq(r, &rule) && (Rc::ptr_eq(b, st) || **b == **st));
             let reuse = kept.as_mut().filter(|o| same(o)).map(|o| std::mem::take(&mut o.frames));
@@ -356,7 +371,13 @@ impl Animations {
                 }
                 _ => {}
             }
-            let frames = reuse.unwrap_or_else(|| frames(doc, styles, state, n, st, &rule));
+            let frames = match reuse {
+                Some(f) => f,
+                None => {
+                    self.resolved += 1;
+                    frames(doc, styles, state, n, st, &rule)
+                }
+            };
             list.push(Animation {
                 name: name.0.clone(),
                 start,
@@ -390,7 +411,8 @@ impl Animations {
         }
     }
 
-    /// Impone los valores de este instante. Devuelve `true` si hay que recalcular estilos.
+    /// Impone los valores de este instante. Devuelve `true` si hay que recalcular estilos: no si
+    /// son los que ya tenian (otra pasada en el mismo instante, o una animacion detenida).
     pub fn apply(&mut self, styles: &mut StyleEngine, now: Instant) -> bool {
         let mut changed = false;
         // Las de scripts van por encima de las de CSS.
@@ -447,8 +469,7 @@ impl Animations {
         let gone: Vec<NodeId> = self.applied.iter().copied().filter(|n| !self.targets.contains_key(n) && !live.contains(n)).collect();
         for n in gone {
             self.applied.remove(&n);
-            styles.set_animated(n, None);
-            changed = true;
+            changed |= styles.set_animated(n, None);
         }
         // Sin scripts nadie recoge los avisos.
         if self.events.len() > MAX_ANIMATIONS {
@@ -470,17 +491,12 @@ impl Animations {
 /// Impone a `n` los valores de este instante, o le retira los que tuviera si no hay ninguno.
 fn impose(styles: &mut StyleEngine, applied: &mut HashSet<NodeId>, n: NodeId, values: HashMap<LonghandId, PropertyValue>) -> bool {
     if values.is_empty() {
-        if applied.remove(&n) {
-            styles.set_animated(n, None);
-            return true;
-        }
-        return false;
+        return applied.remove(&n) && styles.set_animated(n, None);
     }
     let mut v: Vec<PropertyValue> = values.into_values().collect();
     v.sort_unstable_by_key(|p| p.id());
-    styles.set_animated(n, Some(v.into()));
     applied.insert(n);
-    true
+    styles.set_animated(n, Some(v.into()))
 }
 
 impl Transition {
@@ -678,18 +694,36 @@ mod tests {
         let (mut doc, mut s, n, mut a) = setup("@keyframes k{from{opacity:.2} to{opacity:.8}} #a{animation:k 1s linear infinite} #a.y{font-size:30px}");
         let t0 = Instant::now();
         a.detect(&doc, &mut s, &NoState, t0);
-        let frames = |a: &Animations| a.targets[&n].animations[0].frames.as_ptr();
-        let first = frames(&a);
+        assert_eq!(a.resolved, 1);
         doc.set_attr(n, "title", "t");
         s.attribute_changed(&doc, n, "title", None);
         s.restyle(&doc, &NoState);
         a.detect_in(&doc, &mut s, &NoState, t0, Some(vec![n]));
-        assert_eq!(frames(&a), first, "mismo estilo: mismos fotogramas");
+        assert_eq!(a.resolved, 1, "mismo estilo: mismos fotogramas");
         doc.set_attr(n, "class", "y");
         s.attribute_changed(&doc, n, "class", None);
         s.restyle(&doc, &NoState);
         a.detect_in(&doc, &mut s, &NoState, t0, Some(vec![n]));
-        assert_ne!(frames(&a), first, "otro estilo: se resuelven de nuevo");
+        assert_eq!(a.resolved, 2, "otro estilo: se resuelven de nuevo");
+    }
+
+    /// Como en Blink, lo que mueve una animacion no inicia transiciones (`transition: all`): se
+    /// decide con el estilo base. Y repetir el mismo instante no pide otra pasada.
+    #[test]
+    fn animated_values_do_not_start_transitions() {
+        let (doc, mut s, n, mut a) = setup("@keyframes k{from{opacity:.2} to{opacity:.8}} #a{animation:k 1s linear infinite;transition:all 1s}");
+        let t0 = Instant::now();
+        a.detect(&doc, &mut s, &NoState, t0);
+        for ms in [100, 200, 300] {
+            let t = t0 + Duration::from_millis(ms);
+            assert!(a.apply(&mut s, t));
+            s.restyle(&doc, &NoState);
+            a.detect_in(&doc, &mut s, &NoState, t, Some(vec![n]));
+            assert!(!a.apply(&mut s, t), "mismo instante, mismos valores");
+        }
+        assert!(a.targets[&n].transitions.is_empty());
+        assert!((s.style(n).unwrap().effects.opacity.0 - 0.38).abs() < 0.01);
+        assert_eq!(s.base_style(n).unwrap().effects.opacity.0, 1.0);
     }
 
     #[test]
@@ -747,7 +781,6 @@ mod tests {
         assert_eq!(opacity(&doc, &mut s, n), 0.5);
         doc.set_attr(n, "class", "x");
         s.attribute_changed(&doc, n, "class", None);
-        a.release(&mut s);
         s.restyle(&doc, &NoState);
         a.detect(&doc, &mut s, &NoState, t0);
         a.apply(&mut s, t0);

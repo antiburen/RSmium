@@ -433,6 +433,7 @@ unsafe extern "system" {
     pub fn ReadProcessMemory(process: HANDLE, address: *const c_void, buf: *mut c_void, len: usize, read: *mut usize) -> BOOL;
     pub fn OpenEventW(access: u32, inherit: BOOL, name: *const u16) -> HANDLE;
     pub fn OpenFileMappingW(access: u32, inherit: BOOL, name: *const u16) -> HANDLE;
+    pub fn GetAppContainerNamedObjectPath(token: HANDLE, sid: PSID, len: u32, path: *mut u16, needed: *mut u32) -> BOOL;
     pub fn K32GetProcessMemoryInfo(h: HANDLE, counters: *mut PROCESS_MEMORY_COUNTERS_EX, cb: u32) -> BOOL;
     pub fn GlobalMemoryStatusEx(status: *mut MEMORYSTATUSEX) -> BOOL;
     pub fn GetDiskFreeSpaceExW(dir: *const u16, free_to_caller: *mut u64, total: *mut u64, total_free: *mut u64) -> BOOL;

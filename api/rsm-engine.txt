@@ -18,6 +18,7 @@ Frame:: fn still(list: Arc<DisplayList>, width: u32, height: u32) -> Frame
 Page:: fn autofill(&mut self, host: &mut dyn Host, field: u32, values: &[(crate::autofill::Role, String)]) -> usize
 Page:: fn before_unload(&mut self, host: &mut dyn Host) -> bool
 Page:: fn body_timing(&mut self, id: RequestId, b: rsm_webapi::BodyTiming)
+Page:: fn boxes_laid_out(&self) -> u64
 Page:: fn cache_message(&mut self, host: &mut dyn Host, ctx: u32, data: &[u8])
 Page:: fn collect_garbage(&mut self)
 Page:: fn commit(&mut self, host: &mut dyn Host) -> Option<Commit>
@@ -28,6 +29,7 @@ Page:: fn csp_allows(&mut self, host: &mut dyn Host, directive: &'static str, na
 Page:: fn document(&self) -> Option<&Document>
 Page:: fn document_data(&mut self, host: &mut dyn Host, data: &[u8])
 Page:: fn document_end(&mut self, host: &mut dyn Host, failed: bool)
+Page:: fn document_timing(&mut self, b: rsm_webapi::BodyTiming)
 Page:: fn edit(&mut self, host: &mut dyn Host, command: EditCommand, command_id: u32, text: Option<&str>)
 Page:: fn eval(&mut self, host: &mut dyn Host, source: &str) -> Option<Result<String, String>>
 Page:: fn fetch_blocked(&mut self, host: &mut dyn Host, id: RequestId, blocked: &str)
@@ -51,11 +53,12 @@ Page:: fn memory_bytes(&self) -> usize
 Page:: fn new(o: PageOptions) -> Page
 Page:: fn node_rect(&mut self, node: NodeId) -> Option<[f32; 4]>
 Page:: fn paint(&mut self, host: &mut dyn Host) -> Painted
-Page:: fn permission_reply(&mut self, host: &mut dyn Host, id: u32, granted: bool)
+Page:: fn permission_reply(&mut self, host: &mut dyn Host, id: u32, granted: Option<bool>)
 Page:: fn port_message(&mut self, host: &mut dyn Host, port: u64, data: &[u8], ports: &[(u64, u64)])
 Page:: fn resize(&mut self, host: &mut dyn Host, width: u32, height: u32, scale: f32)
 Page:: fn resource_timing(&mut self, id: RequestId, t: rsm_webapi::ResourceTiming)
 Page:: fn restore_same_document(&mut self, host: &mut dyn Host, url: &str, index: u32)
+Page:: fn restyled_elements(&self) -> u64
 Page:: fn scripted(&self) -> bool
 Page:: fn scroll_position(&self) -> (f32, f32)
 Page:: fn scrolled(&mut self, host: &mut dyn Host, to: (f32, f32), serial: u32)
@@ -239,6 +242,7 @@ host: FrameOptions.margin: (Option<u32>, Option<u32>)
 host: FrameOptions.name: String
 host: FrameOptions.no_scrollbars: bool
 host: FrameOptions.origin: String
+host: FrameRequest.allow: String
 host: FrameRequest.margin: (Option<u32>, Option<u32>)
 host: FrameRequest.name: String
 host: FrameRequest.no_scrollbars: bool
@@ -377,7 +381,7 @@ host: ResponseHead.redirected: bool
 host: ResponseHead.status: u16
 host: ResponseHead.status_text: String
 host: ResponseHead.url: String
-host: ScriptOptions.services: std::rc::Rc<std::cell::RefCell<dyn ScriptServices>>, pub referrer: String, pub languages: Vec<String>, pub cookies_allowed: bool, pub heap_bytes: usize, pub task_time: std::time::Duration, pub budget_clock: Option<rsm_js::BudgetClock>, pub time_origin_ms: f64, pub time_zone: Vec<TimeChange>, pub budget: PageBudget, pub canvas_noise: bool, pub pdf_viewer: bool,
+host: ScriptOptions.services: std::rc::Rc<std::cell::RefCell<dyn ScriptServices>>, pub referrer: String, pub languages: Vec<String>, pub cookies_allowed: bool, pub heap_bytes: usize, pub task_time: std::time::Duration, pub budget_clock: Option<rsm_js::BudgetClock>, pub time_origin_ms: f64, pub navigation: rsm_webapi::NavigationTiming, pub cross_origin_isolated: bool, pub time_zone: Vec<TimeChange>, pub budget: PageBudget, pub canvas_noise: bool, pub pdf_viewer: bool,
 host: ScriptServices: fn cookies(&mut self) -> String
 host: ScriptServices: fn decided_media_formats(&mut self) -> Option<rsm_media::mime::Formats>
 host: ScriptServices: fn digest(&mut self, alg: DigestAlg, data: &[u8]) -> Option<Vec<u8>>

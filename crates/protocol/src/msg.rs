@@ -4,7 +4,7 @@ use crate::autofill::{AutofillField, FieldRole, SubmittedForm};
 use crate::types::*;
 use crate::wire::{Bytes, DecodeError, Reader, Wire, Writer};
 use crate::wire_enum;
-use crate::{PROTOCOL_VERSION, limits};
+use crate::{EXIT_UNREADABLE, PROTOCOL_VERSION, limits};
 
 wire_enum! {
     // Etiquetas reservadas por area, iguales en los dos sentidos: un mensaje nuevo toma la
@@ -56,7 +56,7 @@ wire_enum! {
         /// lectura con el archivo, valida en el renderer; `None` si no existe.
         FontData = 20 { file: u32, shared: Option<(u64, u64)> },
         DialogReply = 21 { page: PageId, dialog: u32, accepted: bool, text: Option<String> },
-        PermissionReply = 22 { page: PageId, request: RequestId, granted: bool },
+        PermissionReply = 22 { page: PageId, request: RequestId, granted: Option<bool> },
         CookieReply = 23 { page: PageId, request: RequestId, cookies: String },
         StorageReply = 24 { page: PageId, request: RequestId, result: StorageResult },
         /// Recorrido del historial dentro del mismo documento (fragmentos, `pushState`). `index`:
@@ -77,8 +77,13 @@ wire_enum! {
             page: PageId, doc: DocumentId, enabled: bool, cookies_allowed: bool, cookies: String,
             local: Vec<(String, String)>, visited: Vec<String>, referrer: String, history_length: u32,
             time_origin_ms: i64,
+            /// Tiempos de la peticion del documento (Navigation Timing), contados desde
+            /// `time_origin_ms`; opacos (todo a 0) si no hubo red o no se pueden saber.
+            navigation: ResourceTiming,
             /// Lo que el usuario ya decidio sobre las notificaciones del origen del documento.
             notifications: Option<bool>,
+            /// `crossOriginIsolated` del documento (lo decide el navegador).
+            cross_origin_isolated: bool,
         },
         /// Hubo un refresco del monitor despues de un `FrameRequest`.
         FrameTick = 31 { page: PageId },
@@ -136,6 +141,8 @@ wire_enum! {
         Broadcast = 410 { page: PageId, doc: DocumentId, ctx: u32, channels: Vec<u32>, data: Bytes },
         /// Novedad de una peticion de Web Locks del documento o de uno de sus workers.
         Locks = 411 { page: PageId, doc: DocumentId, ctx: u32, event: LockEvent },
+        /// Fin y tamanos del cuerpo del documento (Navigation Timing), antes de `DocumentEnd`.
+        DocumentTiming = 412 { page: PageId, doc: DocumentId, body: BodyTiming },
         /// WebSocket `socket` de este documento: el apreton de manos termino. Estos mensajes
         /// llevan el documento para que el renderer ignore lo que llegue tras una navegacion.
         WsOpened = 100 { page: PageId, doc: DocumentId, socket: u32, protocol: String, extensions: String },
@@ -232,6 +239,8 @@ wire_enum! {
         FrameNavigate = 60 {
             page: PageId, doc: DocumentId, frame: u32, url: String, srcdoc: Option<String>, name: String,
             sandbox: u32, referrer_policy: ReferrerPolicy, replace: bool, look: FrameLook,
+            /// Atributo `allow` (Permissions Policy del marco), tal cual.
+            allow: String,
         },
         /// El elemento del marco salio del documento.
         FrameDetach = 61 { page: PageId, doc: DocumentId, frame: u32 },
@@ -382,6 +391,20 @@ fn check_input(e: &InputEvent) -> Result<(), DecodeError> {
 }
 
 impl ToRenderer {
+    /// Codigo de salida del renderer que no puede leer `data`: dice de que mensaje se trataba sin
+    /// nada de su contenido.
+    pub fn unreadable_exit(data: &[u8]) -> u32 {
+        let mut r = Reader::new(data);
+        let tag = r.u16().and_then(|_| r.u16()).unwrap_or(0);
+        EXIT_UNREADABLE | u32::from(tag)
+    }
+
+    /// Si `code` es el de [`unreadable_exit`](Self::unreadable_exit), la clase del mensaje.
+    pub fn unreadable_kind(code: u32) -> Option<&'static str> {
+        let tag = u16::try_from(code.checked_sub(EXIT_UNREADABLE)?).ok()?;
+        Some(ToRenderer::name_of(tag).unwrap_or("desconocido"))
+    }
+
     pub fn encode(&self) -> Vec<u8> {
         let mut w = Writer::new();
         w.u16(PROTOCOL_VERSION);
@@ -437,7 +460,8 @@ impl ToRenderer {
                 check(time_zone.len() <= limits::MAX_TIME_CHANGES && time_zone.iter().all(|c| c.1.abs() <= 24 * 60), "zona horaria")?;
                 check(languages.len() <= 32 && languages.iter().all(|l| l.len() <= 64), "idiomas")
             }
-            ScriptContext { cookies, local, visited, referrer, history_length, .. } => {
+            ScriptContext { cookies, local, visited, referrer, history_length, navigation, .. } => {
+                check_timing(navigation)?;
                 max_len(cookies, limits::MAX_COOKIE_STRING, "cookies")?;
                 max_len(referrer, limits::MAX_URL, "referrer")?;
                 check(local.iter().map(|i| i.0.len() + i.1.len()).sum::<usize>() <= limits::MAX_STORAGE_ITEM, "almacenamiento")?;
@@ -571,10 +595,11 @@ impl ToBrowser {
             MediaCommand { command, .. } => check(command.is_valid(), "orden de medios"),
             MediaMse { op, .. } => check(op.is_valid(), "MediaSource"),
             AudioOpen { sample_rate, .. } => check((MIN_AUDIO_RATE..=MAX_AUDIO_RATE).contains(sample_rate), "frecuencia de audio"),
-            FrameNavigate { url, srcdoc, name, sandbox, look, .. } => {
+            FrameNavigate { url, srcdoc, name, sandbox, look, allow, .. } => {
                 check_url(url)?;
                 check(srcdoc.as_ref().is_none_or(|s| s.len() <= limits::MAX_SRCDOC), "srcdoc")?;
                 max_len(name, limits::MAX_FRAME_NAME, "nombre de marco")?;
+                max_len(allow, limits::MAX_FRAME_ALLOW, "allow")?;
                 check(*sandbox <= crate::sandbox::ALL && look.is_valid(), "sandbox o margenes")
             }
             FramePlacements { frames, .. } => {

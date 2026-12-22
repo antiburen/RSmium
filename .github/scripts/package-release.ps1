@@ -1,4 +1,5 @@
-﻿# Empaqueta RSmium para Releases: zip con rsmium.exe, LICENSE y un LEEME corto, mas su SHA-256.
+﻿# Empaqueta RSmium para Releases: zip con rsmium.exe, LICENSE, THIRD-PARTY-NOTICES.txt y un LEEME
+# corto, mas su SHA-256.
 # Lo llama .github/workflows/release.yml y se puede ejecutar a mano sobre cualquier build release:
 #   pwsh .github/scripts/package-release.ps1 -Exe <ruta\rsmium.exe> -Tag v0.1.0 -OutDir <carpeta>
 # No toca nada fuera de -OutDir (y de su carpeta temporal, que borra).
@@ -12,8 +13,11 @@ $ErrorActionPreference = 'Stop'
 
 $repo = Resolve-Path (Join-Path $PSScriptRoot '..\..')
 $license = Join-Path $repo 'LICENSE'
+# Avisos que las licencias de los datos y bibliotecas de terceros exigen junto al binario.
+$notices = Join-Path $repo 'THIRD-PARTY-NOTICES.txt'
 if (-not (Test-Path -LiteralPath $Exe)) { throw "No existe el ejecutable: $Exe" }
 if (-not (Test-Path -LiteralPath $license)) { throw "No existe LICENSE en $repo" }
+if (-not (Test-Path -LiteralPath $notices -PathType Leaf)) { throw "No existe THIRD-PARTY-NOTICES.txt en $repo" }
 if ($Tag -notmatch '^[A-Za-z0-9._-]+$') { throw "Etiqueta no valida para un nombre de archivo: $Tag" }
 
 # Privacidad: el exe no debe llevar rutas de usuario de la maquina que compila (ni el usuario ni el
@@ -42,6 +46,7 @@ $OutDir = (Resolve-Path -LiteralPath $OutDir).Path
 try {
     Copy-Item -LiteralPath $Exe -Destination (Join-Path $stage 'rsmium.exe')
     Copy-Item -LiteralPath $license -Destination (Join-Path $stage 'LICENSE')
+    Copy-Item -LiteralPath $notices -Destination (Join-Path $stage 'THIRD-PARTY-NOTICES.txt')
 
     $readme = @"
 RSmium $Tag (Windows x64)
@@ -72,6 +77,7 @@ RSmium has no telemetry. To try it without touching your normal profile, run fro
 To remove RSmium, delete the extracted folder (and the profile folder, if you used one).
 
 License: GPL-3.0-only (see LICENSE). No warranty.
+Third-party data and runtime libraries keep their own licenses (see THIRD-PARTY-NOTICES.txt).
 "@
     # CRLF y sin BOM: se abre bien en el Bloc de notas.
     [System.IO.File]::WriteAllText((Join-Path $stage 'README.txt'), ($readme -replace "`r?`n", "`r`n"), (New-Object System.Text.UTF8Encoding($false)))

@@ -14,6 +14,11 @@ const CHUNK: usize = 64 * 1024;
 const PIPE_BUFFER: u32 = 64 * 1024;
 const HEADER: usize = 4;
 
+/// Tamano maximo de un mensaje de control (`AsyncChannel::send_control`).
+const MAX_CONTROL_MESSAGE: usize = 4 << 10;
+/// Sitio de la cola por encima de `max_queued_bytes`, solo para mensajes de control.
+const CONTROL_RESERVE: usize = 1 << 20;
+
 /// Limites de un canal. Todos son explicitos y aplican a cada extremo por separado.
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
@@ -50,6 +55,8 @@ pub enum IpcError {
     Broken,
     /// La cola de escritura asincrona esta llena.
     QueueFull,
+    /// El otro extremo no lee: un mensaje de control ya no cabe ni en su reserva.
+    Unresponsive,
     /// Se agoto un tiempo limite; el canal queda roto.
     TimedOut,
     /// Este extremo se cerro.
@@ -65,6 +72,7 @@ impl fmt::Display for IpcError {
             IpcError::Disconnected => f.write_str("el otro extremo se desconecto"),
             IpcError::Broken => f.write_str("canal roto"),
             IpcError::QueueFull => f.write_str("cola de escritura llena"),
+            IpcError::Unresponsive => f.write_str("el otro extremo no lee"),
             IpcError::TimedOut => f.write_str("tiempo agotado"),
             IpcError::Closed => f.write_str("canal cerrado"),
             IpcError::Io(e) => write!(f, "E/S: {e}"),
@@ -393,7 +401,14 @@ impl Channel {
                     st.failed = true;
                     st.msgs.clear();
                     st.bytes = 0;
+                    st.drained = None;
                     return;
+                }
+                let low = st.bytes;
+                if let Some((_, f)) = st.drained.take_if(|d| low <= d.0) {
+                    // Fuera del cerrojo: el aviso puede volver a mirar la cola.
+                    drop(st);
+                    f();
                 }
             }
         });
@@ -421,7 +436,12 @@ struct QueueState {
     bytes: usize,
     closed: bool,
     failed: bool,
+    /// Aviso pendiente de que la cola bajo (ver [`AsyncChannel::when_below`]).
+    drained: Option<(usize, Drained)>,
 }
+
+/// Aviso de que la cola de escritura bajo.
+type Drained = Box<dyn FnOnce() + Send>;
 
 struct WriteQueue {
     state: Mutex<QueueState>,
@@ -459,9 +479,53 @@ impl AsyncChannel {
         Ok(())
     }
 
+    /// Encola, sin bloquear, un mensaje pequeno que el otro extremo no puede perder (hay quien
+    /// espera sin plazo su efecto, o nadie lo volvera a mandar). Va en la misma cola y orden que
+    /// [`Self::send`], pero tiene ademas una reserva de 1 MiB para cuando los demas ya no caben.
+    /// `Ok`: encolado. [`IpcError::Unresponsive`]: tampoco cabe en la reserva; el otro extremo no
+    /// lee y quien llama tiene que darlo por perdido. Mas de 4 KiB se rechaza:
+    /// la reserva no es una forma de saltarse el tope.
+    pub fn send_control(&self, msg: Vec<u8>) -> Result<(), IpcError> {
+        let limits = self.chan.limits();
+        let max = MAX_CONTROL_MESSAGE.min(limits.max_message);
+        if msg.len() > max {
+            return Err(IpcError::TooLarge { len: msg.len(), max });
+        }
+        let mut st = lock(&self.queue.state);
+        if st.failed {
+            return Err(self.chan.inner.broken_error());
+        }
+        if st.closed {
+            return Err(IpcError::Closed);
+        }
+        if st.bytes.saturating_add(msg.len()) > limits.max_queued_bytes.saturating_add(CONTROL_RESERVE) {
+            return Err(IpcError::Unresponsive);
+        }
+        st.bytes += msg.len();
+        st.msgs.push_back(msg);
+        self.queue.cv.notify_one();
+        Ok(())
+    }
+
     /// Bytes pendientes de escribir (incluido el mensaje en curso).
     pub fn queued_bytes(&self) -> usize {
         lock(&self.queue.state).bytes
+    }
+
+    /// Llama a `f` una vez, cuando los bytes pendientes de escribir sean `low` o menos: ahora mismo
+    /// (en este hilo) si ya lo son, y si no en el hilo escritor. Solo hay un aviso pendiente (el
+    /// ultimo pedido sustituye al anterior) y no llega si el canal se rompe o se cierra antes.
+    pub fn when_below(&self, low: usize, f: impl FnOnce() + Send + 'static) {
+        let mut st = lock(&self.queue.state);
+        if st.closed || st.failed {
+            return;
+        }
+        if st.bytes <= low {
+            drop(st);
+            f();
+        } else {
+            st.drained = Some((low, Box::new(f)));
+        }
     }
 
     pub fn is_alive(&self) -> bool {
@@ -473,6 +537,7 @@ impl AsyncChannel {
             let mut st = lock(&self.queue.state);
             st.closed = true;
             st.msgs.clear();
+            st.drained = None;
         }
         self.queue.cv.notify_all();
         self.chan.close();
@@ -532,6 +597,64 @@ mod tests {
             r => panic!("esperaba TooLarge, {r:?}"),
         }
         assert!(matches!(b.recv(), Err(IpcError::Broken)));
+    }
+
+    /// El aviso de cola baja llega cuando el otro extremo lee, no antes; y en el acto si ya esta baja.
+    #[test]
+    fn avisa_cuando_la_cola_baja() {
+        let limits = Limits { max_queued_bytes: 8 << 20, write_timeout: None, ..Limits::default() };
+        let (a, b) = Channel::pair_with(limits).unwrap();
+        let a = a.spawn(|_| {}).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let t = tx.clone();
+        a.when_below(0, move || t.send(0).unwrap());
+        assert_eq!(rx.try_recv(), Ok(0), "la cola vacia avisa en el acto");
+        // Mucho mas que lo que cabe en la tuberia: sin leer, la cola no baja.
+        a.send(vec![1; 1 << 20]).unwrap();
+        a.send(vec![2; 1 << 20]).unwrap();
+        a.when_below(0, move || tx.send(1).unwrap());
+        assert_eq!(rx.try_recv(), Err(mpsc::TryRecvError::Empty));
+        assert_eq!(b.recv().unwrap().len(), 1 << 20);
+        assert_eq!(rx.try_recv(), Err(mpsc::TryRecvError::Empty), "aun queda un mensaje");
+        assert_eq!(b.recv().unwrap().len(), 1 << 20);
+        assert_eq!(rx.recv_timeout(Duration::from_secs(60)), Ok(1));
+    }
+
+    /// Los mensajes de control entran con la cola llena, en su sitio entre los demas; solo si son
+    /// pequenos, y hasta que se llena la reserva.
+    #[test]
+    fn control_messages_use_a_bounded_reserve() {
+        let limits = Limits { max_message: 8 << 20, max_queued_bytes: 1 << 20, write_timeout: None, ..Limits::default() };
+        let (a, b) = Channel::pair_with(limits).unwrap();
+        let a = a.spawn(|_| {}).unwrap();
+        // No cabe en la tuberia: sin leer, sigue en la cola y la llena.
+        a.send(vec![1; 1 << 20]).unwrap();
+        assert!(matches!(a.send(vec![2]), Err(IpcError::QueueFull)));
+        a.send_control(vec![3; 10]).unwrap();
+        assert!(matches!(a.send_control(vec![0; MAX_CONTROL_MESSAGE + 1]), Err(IpcError::TooLarge { .. })));
+        let mut queued = 0;
+        let full = loop {
+            match a.send_control(vec![4; MAX_CONTROL_MESSAGE]) {
+                Ok(()) => queued += 1,
+                Err(e) => break e,
+            }
+        };
+        assert!(matches!(full, IpcError::Unresponsive), "{full}");
+        assert_eq!(queued, (CONTROL_RESERVE - 10) / MAX_CONTROL_MESSAGE);
+        assert_eq!(b.recv().unwrap().len(), 1 << 20);
+        assert_eq!(b.recv().unwrap(), vec![3; 10]);
+        for _ in 0..queued {
+            assert_eq!(b.recv().unwrap(), vec![4; MAX_CONTROL_MESSAGE]);
+        }
+        // Con sitio otra vez, los dos tipos siguen en el orden en que se pidieron.
+        a.send(vec![5]).unwrap();
+        a.send_control(vec![6]).unwrap();
+        a.send(vec![7]).unwrap();
+        for n in [5, 6, 7] {
+            assert_eq!(b.recv().unwrap(), vec![n]);
+        }
+        a.close();
+        assert!(matches!(a.send_control(vec![8]), Err(IpcError::Closed)));
     }
 
     #[test]

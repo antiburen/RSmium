@@ -111,6 +111,8 @@ pub enum Cmd {
         text: Option<String>,
     },
     PermissionReply(bool),
+    /// Cerrar sin contestar la pregunta de permiso o de descargas a la vista.
+    QuestionDismiss,
     /// Respuesta a la pregunta de descargas automaticas de la pestana activa.
     DownloadsReply(bool),
     KillHung,

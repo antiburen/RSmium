@@ -7,9 +7,10 @@ use super::cmd::{PageAction, SettingChange};
 use super::nav::ErrorKind;
 use super::tab::{Internal, Security, View};
 use super::window::*;
+use crate::dates::{date_label, local_civil, local_day};
 use crate::profile::{self, SEARCH_ENGINES};
 use crate::strings as s;
-use crate::ui::{Align, Icon, Painter, theme::Theme};
+use crate::ui::{Align, Icon, Painter, origin, theme::Theme, url_view};
 use rsm_gfx::{Color, Rect};
 
 mod passwords;
@@ -125,62 +126,6 @@ impl Pg<'_, '_, '_> {
     }
 }
 
-/// Fecha civil (UTC) de un instante Unix: (ano, mes, dia, hora, minuto).
-pub fn civil(ts: i64) -> (i64, u32, u32, u32, u32) {
-    let days = ts.div_euclid(86_400);
-    let secs = ts.rem_euclid(86_400);
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    let y = yoe + era * 400 + i64::from(m <= 2);
-    (y, m, d, (secs / 3600) as u32, ((secs % 3600) / 60) as u32)
-}
-
-/// Segundos que se suman a un instante UTC para tener la hora local, con el horario de
-/// verano que corresponda a ese instante. Se recuerdan por cuartos de hora durante un minuto:
-/// una pagina consulta muchos instantes seguidos.
-pub fn local_offset(ts: i64) -> i64 {
-    use std::cell::RefCell;
-    use std::collections::HashMap;
-    thread_local! {
-        static CACHE: RefCell<(Option<std::time::Instant>, HashMap<i64, i64>)> = RefCell::new((None, HashMap::new()));
-    }
-    let key = ts.div_euclid(900);
-    CACHE.with(|c| {
-        let mut c = c.borrow_mut();
-        if c.0.is_none_or(|t| t.elapsed().as_secs() >= 60) || c.1.len() >= 4096 {
-            *c = (Some(std::time::Instant::now()), HashMap::new());
-        }
-        *c.1.entry(key).or_insert_with(|| rsm_sys::time::offsets_at(ts.saturating_mul(1000)).map_or(0, |o| i64::from(o.total_minutes) * 60))
-    })
-}
-
-/// Fecha civil en la hora local de Windows: (ano, mes, dia, hora, minuto).
-pub fn local_civil(ts: i64) -> (i64, u32, u32, u32, u32) {
-    civil(ts.saturating_add(local_offset(ts)))
-}
-
-/// Dia local de un instante, contado desde 1970-01-01.
-pub fn local_day(ts: i64) -> i64 {
-    ts.saturating_add(local_offset(ts)).div_euclid(86_400)
-}
-
-pub fn date_label(ts: i64) -> String {
-    let today = local_day(profile::now());
-    let day = local_day(ts);
-    let (y, m, d, _, _) = local_civil(ts);
-    match today - day {
-        0 => s::TODAY.into(),
-        1 => s::YESTERDAY.into(),
-        _ => format!("{d:02}/{m:02}/{y}"),
-    }
-}
-
 fn host_of(u: &str) -> String {
     rsm_url::Url::parse(u).ok().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_else(|| u.to_string())
 }
@@ -196,7 +141,7 @@ pub fn paint(p: &mut P, w: &BrowserWindow, sh: &Shared, t: &Theme, c: Rect, acti
         View::Internal(Internal::History) => history(&mut g, w, sh),
         View::Internal(Internal::Bookmarks) => bookmarks(&mut g, sh),
         View::Internal(Internal::Downloads) => downloads(&mut g, w, sh),
-        View::Internal(Internal::Settings) => settings(&mut g, sh),
+        View::Internal(Internal::Settings) => settings(&mut g, w, sh),
         View::Internal(Internal::ClearData) => clear_data(&mut g, w),
         View::Internal(Internal::Passwords) => passwords::passwords(&mut g, w, sh),
         View::Internal(Internal::Addresses) => passwords::addresses(&mut g, w, sh),
@@ -272,6 +217,8 @@ fn new_tab(g: &mut Pg, w: &BrowserWindow, sh: &Shared) {
         let cx = r.x + r.w / 2.0;
         g.p.circle(cx, r.y + 34.0, 24.0, t.omnibox);
         g.p.text_in(&letter, Rect::new(cx - 24.0, r.y + 10.0, 48.0, 48.0), 18.0, t.text, true, Align::Center);
+        let fonts = g.p.fonts;
+        let host = origin::elide_line(&host, |h| fonts.measure(h, 12.0, false) <= r.w - 12.0);
         let label = if e.title.is_empty() || e.title == e.url { host } else { e.title.clone() };
         g.p.text_in(&label, Rect::new(r.x + 6.0, r.y + 66.0, r.w - 12.0, 24.0), 12.0, t.text, false, Align::Center);
     }
@@ -340,10 +287,11 @@ fn history(g: &mut Pg, w: &BrowserWindow, sh: &Shared) {
         let (_, _, _, hh, mm) = local_civil(e.last_visit);
         g.p.text_in(&format!("{hh:02}:{mm:02}"), Rect::new(row.x + 8.0, row.y, 50.0, row.h), 12.0, t.text_dim, false, Align::Left);
         g.p.icon(Icon::Globe, Rect::new(row.x + 64.0, row.y + 10.0, 16.0, 16.0), t.icon);
-        let title = if e.title.is_empty() { e.url.clone() } else { e.title.clone() };
-        let host = host_of(&e.url);
-        let hw = g.p.fonts.measure(&host, 12.0, false).min(220.0);
+        let fonts = g.p.fonts;
+        let host = origin::elide_line(&host_of(&e.url), |h| fonts.measure(h, 12.0, false) <= 220.0);
+        let hw = fonts.measure(&host, 12.0, false);
         let tw = row.w - 96.0 - hw - 60.0;
+        let title = if e.title.is_empty() || e.title == e.url { url_view::fit_str(&e.url, g.p, 13.0, tw) } else { e.title.clone() };
         let used = g.p.text_in(&title, Rect::new(row.x + 90.0, row.y, tw, row.h), 13.0, t.text, false, Align::Left);
         g.p.text_in(&host, Rect::new(row.x + 90.0 + used + 10.0, row.y, hw + 4.0, row.h), 12.0, t.text_dim, false, Align::Left);
         let xr = Rect::new(row.right() - 38.0, row.y + 4.0, 28.0, 28.0);
@@ -373,7 +321,7 @@ fn bookmarks(g: &mut Pg, sh: &Shared) {
         }
         g.p.icon(Icon::Star, Rect::new(row.x + 10.0, row.y + 11.0, 18.0, 18.0), t.accent);
         let used = g.p.text_in(&b.title, Rect::new(row.x + 40.0, row.y, row.w * 0.5, row.h), 13.0, t.text, false, Align::Left);
-        g.p.text_in(&b.url, Rect::new(row.x + 52.0 + used, row.y, row.w - used - 110.0, row.h), 12.0, t.text_dim, false, Align::Left);
+        url_view::text_in(g.p, &b.url, Rect::new(row.x + 52.0 + used, row.y, row.w - used - 110.0, row.h), 12.0, t.text_dim);
         let xr = Rect::new(row.right() - 38.0, row.y + 6.0, 28.0, 28.0);
         if g.act(xr, PageAction::RemoveBookmark(b.url.clone())) {
             g.p.rrect(xr, 14.0, t.button_hover);
@@ -413,7 +361,7 @@ fn downloads(g: &mut Pg, w: &BrowserWindow, sh: &Shared) {
         g.card(card);
         g.p.icon(Icon::Document, Rect::new(card.x + 18.0, card.y + 22.0, 32.0, 32.0), t.icon);
         g.p.text_in(&d.rec.name, Rect::new(card.x + 70.0, card.y + 10.0, card.w - 90.0, 24.0), 14.0, t.text, true, Align::Left);
-        g.p.text_in(&d.rec.url, Rect::new(card.x + 70.0, card.y + 34.0, card.w - 90.0, 20.0), 12.0, t.text_dim, false, Align::Left);
+        url_view::text_in(g.p, &d.rec.url, Rect::new(card.x + 70.0, card.y + 34.0, card.w - 90.0, 20.0), 12.0, t.text_dim);
         g.p.text_in(&download_status(d), Rect::new(card.x + 70.0, card.y + 56.0, card.w - 300.0, 24.0), 12.0, t.text_dim, false, Align::Left);
         if d.rec.state == profile::DL_IN_PROGRESS {
             let b = Rect::new(card.right() - 130.0, card.y + 50.0, 110.0, 30.0);
@@ -441,7 +389,7 @@ fn section(g: &mut Pg, x: f32, y: &mut f32, cw: f32, title: &str, rows: usize) -
     card
 }
 
-fn settings(g: &mut Pg, sh: &Shared) {
+fn settings(g: &mut Pg, w: &BrowserWindow, sh: &Shared) {
     let t = g.t;
     let st = &sh.profile.settings;
     let (x, cw) = column(g.c, 720.0);
@@ -526,14 +474,22 @@ fn settings(g: &mut Pg, sh: &Shared) {
     let webm = sh.procs.media.extensions();
     g.toggle(Rect::new(card.x, card.y + 4.0 + 176.0, cw, 44.0), s::SET_WEBM, webm, PageAction::Setting(SettingChange::Webm(!webm)));
     g.p.paragraph(s::SET_WEBM_TEXT, card.x + 16.0, card.y + 4.0 + 216.0, cw - 32.0, 12.0, t.text_dim, 19.0);
-    // Cookies de terceros: excepciones y accesos recordados del perfil.
+    // Cookies de terceros: excepciones y accesos recordados del perfil de la ventana.
     use crate::host::storage_access as sa;
-    let jar = sh.normal.client.cookies();
-    let mut items: Vec<(String, String)> =
-        jar.third_party_exceptions().iter().map(|e| (s::tp_exception(site_host(e)), format!("{}{e}", sa::EXCEPTION_PREFIX))).collect();
-    items.extend(
-        jar.storage_access_decisions().iter().map(|(e, top, g)| (s::tp_access(site_host(e), site_host(top), *g), format!("{}{e} {top}", sa::ACCESS_PREFIX))),
-    );
+    let jar = sh.ctx(w.incognito).client.cookies();
+    // Cada host, recortado por la izquierda a lo que le toca de la linea.
+    let (fonts, room) = (g.p.fonts, cw - 150.0);
+    let width = |t: &str| fonts.measure(t, 13.0, false);
+    let mut items: Vec<(String, String)> = jar
+        .third_party_exceptions()
+        .iter()
+        .take(MAX_COOKIE_SETTINGS_SHOWN)
+        .map(|e| (s::tp_exception(&origin::elide_line(site_host(e), |h| width(&s::tp_exception(h)) <= room)), format!("{}{e}", sa::EXCEPTION_PREFIX)))
+        .collect();
+    items.extend(jar.storage_access_decisions().iter().take(MAX_COOKIE_SETTINGS_SHOWN).map(|(e, top, g)| {
+        let [a, b] = origin::share([site_host(e), site_host(top)], room - width(&s::tp_access("", "", *g)), width);
+        (s::tp_access(&a, &b, *g), format!("{}{e} {top}", sa::ACCESS_PREFIX))
+    }));
     items.truncate(MAX_COOKIE_SETTINGS_SHOWN);
     let card = section(g, x, &mut y, cw, s::THIRD_PARTY_COOKIES, 1 + items.len().max(1));
     g.p.paragraph(s::SET_THIRD_PARTY_TEXT, card.x + 16.0, card.y + 8.0, cw - 32.0, 12.0, t.text_dim, 19.0);
@@ -600,6 +556,9 @@ fn error(g: &mut Pg, w: &BrowserWindow, e: &ErrorKind) {
     let (x, cw) = column(g.c, 600.0);
     let top = (g.c.h * 0.14).clamp(30.0, 120.0);
     let host = w.tab().url().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_default();
+    // El host de los textos que piden decidir, sin perder su dominio registrable.
+    let fonts = g.p.fonts;
+    let host = origin::elide(&host, |h| fonts.measure(h, 14.0, false) <= cw);
     let (icon, col, title, text, code): (Icon, Color, String, String, String) = match e {
         ErrorKind::Net { code, message } => (Icon::SadPage, t.text_dim, s::ERR_TITLE.into(), message.clone(), (*code).into()),
         ErrorKind::Cert { kind, .. } => (Icon::Warning, t.danger, s::CERT_TITLE.into(), s::cert_text(&host), s::cert_code(*kind).into()),
@@ -664,6 +623,12 @@ pub fn paint_site_info(p: &mut P, w: &BrowserWindow, sh: &Shared, t: &Theme, l: 
         (Security::File, _) => (Icon::Document, s::CONN_FILE, "", t.text),
         _ => (Icon::Info, s::CONN_INTERNAL, "", t.text),
     };
+    let fonts = p.fonts;
+    let title = match host.is_empty() {
+        true => vec![s::APP_NAME.to_string()],
+        false => origin::lines(&host, str::to_string, |l| fonts.measure(l, 15.0, true) <= wdt - 70.0),
+    };
+    let extra = 22.0 * (title.len() - 1) as f32;
     if let Security::Secure(info) = &tab.security {
         lines.push((s::CERTIFICATE.into(), true, t.text));
         lines.push((format!("{} {} \u{00B7} {}", s::PROTOCOL, s::tls_version(&format!("{:?}", info.version)), info.cipher_suite), false, t.text_dim));
@@ -679,7 +644,7 @@ pub fn paint_site_info(p: &mut P, w: &BrowserWindow, sh: &Shared, t: &Theme, l: 
     let perms: Vec<(String, bool)> = listed.into_iter().map(|(k, granted)| (s::permission_short(k), granted)).collect();
     let body_lines = if body.is_empty() { Vec::new() } else { crate::ui::wrap(p.fonts, body, 12.0, wdt - 70.0) };
     // JavaScript solo se decide para paginas de la red.
-    let scripts = tab.url().filter(|u| matches!(u.scheme(), "http" | "https") && !host.is_empty()).map(|u| sh.procs.scripts.allows(u));
+    let scripts = tab.url().filter(|u| matches!(u.scheme(), "http" | "https") && !host.is_empty()).map(|u| sh.procs.scripts.allows_in(u, w.incognito));
     let third_party = tab
         .url()
         .filter(|u| matches!(u.scheme(), "http" | "https") && !host.is_empty())
@@ -694,20 +659,22 @@ pub fn paint_site_info(p: &mut P, w: &BrowserWindow, sh: &Shared, t: &Theme, l: 
         + if perms.is_empty() { 0.0 } else { 40.0 }
         + if (tab.zoom - 1.0).abs() > 0.001 { 40.0 } else { 0.0 }
         + if scripts.is_some() { 40.0 } else { 0.0 }
+        + extra
         + 50.0;
     let r = Rect::new(x, y, wdt, h);
     p.shadow(r, 10.0, 18.0, t.shadow);
     p.rrect(r, 10.0, t.menu);
     p.hit(r, Hit::Overlay);
-    let title = if host.is_empty() { s::APP_NAME.to_string() } else { host.clone() };
-    p.text_in(&title, Rect::new(x + 20.0, y + 12.0, wdt - 70.0, 26.0), 15.0, t.text, true, Align::Left);
+    for (i, line) in title.iter().enumerate() {
+        p.text_in(line, Rect::new(x + 20.0, y + 12.0 + i as f32 * 22.0, wdt - 70.0, 26.0), 15.0, t.text, true, Align::Left);
+    }
     let cr = Rect::new(r.right() - 40.0, y + 10.0, 28.0, 28.0);
     if w.hover == Some(Hit::BubbleClose) {
         p.rrect(cr, 14.0, t.button_hover);
     }
     p.icon(Icon::Close, cr.inflate(-6.0, -6.0), t.icon);
     p.hit(cr, Hit::BubbleClose);
-    let mut yy = y + 46.0;
+    let mut yy = y + 46.0 + extra;
     p.icon(icon, Rect::new(x + 20.0, yy, 20.0, 20.0), col);
     p.text_in(head, Rect::new(x + 50.0, yy - 2.0, wdt - 70.0, 24.0), 13.0, col, true, Align::Left);
     yy += 24.0;
@@ -797,7 +764,8 @@ pub fn third_party_state(w: &BrowserWindow, sh: &Shared) -> Option<bool> {
 pub fn paint_third_party(p: &mut P, w: &BrowserWindow, sh: &Shared, t: &Theme, l: &Layout) {
     let (Some(anchor), Some(allowed)) = (l.third_party, w.third_party) else { return };
     let Some(site) = w.tab().url().map(rsm_url::Site::from_url) else { return };
-    let hosts: Vec<String> = sh.ctx(w.incognito).client.cookies().blocked_third_parties(&site).iter().map(|h| site_host(h).to_string()).collect();
+    let fits = |h: &str| p.fonts.measure(h, 12.0, false) <= 260.0;
+    let hosts: Vec<String> = sh.ctx(w.incognito).client.cookies().blocked_third_parties(&site).iter().map(|h| origin::elide_line(site_host(h), fits)).collect();
     let wdt = 340.0;
     let lines = crate::ui::wrap(p.fonts, if allowed { s::TP_ALLOWED_TEXT } else { s::TP_BLOCKED_TEXT }, 12.0, wdt - 40.0);
     let list = (!allowed && !hosts.is_empty()).then(|| s::tp_sites(&hosts));
@@ -872,25 +840,4 @@ pub fn paint_downloads_bubble(p: &mut P, w: &BrowserWindow, sh: &Shared, t: &The
     }
     p.text_in(s::SHOW_ALL_DOWNLOADS, Rect::new(r.x + 20.0, row.y, wdt - 40.0, row.h), 13.0, t.text, false, Align::Left);
     p.hit(row, Hit::BubbleAction(0));
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn civil_dates() {
-        assert_eq!(super::civil(0), (1970, 1, 1, 0, 0));
-        assert_eq!(super::civil(1_797_379_200 + 3600 * 13 + 60 * 5), (2026, 12, 16, 13, 5));
-        assert_eq!(super::civil(951_782_400), (2000, 2, 29, 0, 0));
-    }
-
-    #[test]
-    fn local_dates_follow_windows() {
-        for ts in [0, 951_782_400, 1_797_379_200, 1_782_900_000] {
-            let o = rsm_sys::time::offsets_at(ts * 1000).unwrap();
-            let off = i64::from(o.total_minutes) * 60;
-            assert_eq!(super::local_offset(ts), off);
-            assert_eq!(super::local_civil(ts), super::civil(ts + off));
-            assert_eq!(super::local_day(ts), (ts + off).div_euclid(86_400));
-        }
-    }
 }

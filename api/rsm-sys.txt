@@ -6,6 +6,8 @@ AsyncChannel:: fn close(&self)
 AsyncChannel:: fn is_alive(&self) -> bool
 AsyncChannel:: fn queued_bytes(&self) -> usize
 AsyncChannel:: fn send(&self, msg: Vec<u8>) -> Result<(), IpcError>
+AsyncChannel:: fn send_control(&self, msg: Vec<u8>) -> Result<(), IpcError>
+AsyncChannel:: fn when_below(&self, low: usize, f: impl FnOnce() + Send + 'static)
 AudioDecoder:: fn aac(rate: u32, channels: u32, config: &[u8]) -> io::Result<AudioDecoder>
 AudioDecoder:: fn channels(&self) -> u32
 AudioDecoder:: fn drain(&mut self)
@@ -148,6 +150,7 @@ MediaWriter:: fn write(&mut self, stream: u32, data: &[u8], time: i64, duration:
 NamedProbe:: fn create(tag: &str) -> io::Result<NamedProbe>
 NamedProbe:: fn names_user(&self) -> io::Result<bool>
 NamedProbe:: fn open(tag: &str) -> (bool, bool)
+NamedProbe:: fn open_in(dir: &str, tag: &str) -> (bool, bool)
 NamedProbe:: fn owner_rights(&self) -> io::Result<Option<u32>>
 Packet:: fn duration(&self) -> i64
 Packet:: fn new(stream: u32, data: &[u8], time: i64, duration: i64, keyframe: bool) -> io::Result<Packet>
@@ -705,6 +708,7 @@ ipc::channel: IpcError::QueueFull
 ipc::channel: IpcError::TimedOut
 ipc::channel: IpcError::TooLarge { len: usize, max: usize }
 ipc::channel: IpcError::Truncated
+ipc::channel: IpcError::Unresponsive
 ipc::channel: Limits.max_message: usize
 ipc::channel: Limits.max_queued_bytes: usize
 ipc::channel: Limits.read_timeout: Option<Duration>
@@ -891,6 +895,7 @@ sandbox: const LEGACY_PROFILES: [&str; 5]
 sandbox: const LPAC_APP_EXPERIENCE: &str
 sandbox: const QUIET_ERROR_MODE: u32
 sandbox: enum MediaProfile
+sandbox: fn app_container_object_path() -> io::Result<String>
 sandbox: fn as_low_integrity<R>(f: impl FnOnce() -> R) -> io::Result<R>
 sandbox: fn can_read_registry(user_hive: bool) -> bool
 sandbox: fn child_channel(limits: Limits) -> io::Result<Channel>

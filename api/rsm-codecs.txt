@@ -1,9 +1,16 @@
 # Interfaz publica de rsm-codecs (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+Config:: fn channels(&self) -> Option<usize>
+Config:: fn from_adts(object: u8, rate_index: u8, configuration: u8) -> Result<Config, Error>
+Config:: fn parse(asc: &[u8]) -> Result<Config, Error>
+Config:: fn sample_rate(&self) -> u32
 Decoder:: fn bytes(&self) -> usize
+Decoder:: fn bytes_for(channels: usize) -> usize
 Decoder:: fn bytes_for(ident: &Ident) -> usize
 Decoder:: fn bytes_for(info: &StreamInfo) -> usize
 Decoder:: fn channel(&self, c: usize) -> &[f32]
 Decoder:: fn channel(&self, c: usize) -> &[i64]
+Decoder:: fn channels(&self) -> usize
+Decoder:: fn decode(&mut self, block: &[u8]) -> Result<usize, Error>
 Decoder:: fn decode(&mut self, data: &[u8]) -> Result<Option<Arc<Frame>>, Error>
 Decoder:: fn decode(&mut self, data: &[u8], check_crc: bool) -> Result<(usize, usize), Error>
 Decoder:: fn decode(&mut self, frame: &[u8], pcm: &mut [f32]) -> Result<usize, Error>
@@ -11,10 +18,14 @@ Decoder:: fn decode(&mut self, packet: &[u8]) -> Result<usize, Error>
 Decoder:: fn forget_reservoir(&mut self)
 Decoder:: fn ident(&self) -> &Ident
 Decoder:: fn info(&self) -> &StreamInfo
+Decoder:: fn learn_layout(&mut self, block: &[u8]) -> Result<(), Error>
 Decoder:: fn new() -> Decoder
+Decoder:: fn new(config: Config) -> Decoder
 Decoder:: fn new(ident: Ident, setup: Setup) -> Decoder
 Decoder:: fn new(info: StreamInfo) -> Decoder
 Decoder:: fn reset(&mut self)
+Decoder:: fn sample_rate(&self) -> u32
+Decoder:: fn samples(&self) -> usize
 Decoder:: fn set_max_size(&mut self, big: usize, small: usize)
 Decoder:: fn set_threads(&mut self, n: usize)
 Decoder:: fn work(&self) -> usize
@@ -59,8 +70,19 @@ RangeDecoder:: fn update(&mut self, fl: u32, fh: u32, ft: u32)
 Setup:: fn bytes(&self) -> usize
 Setup:: fn parse(ident: &Ident, p: &[u8]) -> Result<Setup, Error>
 Setup:: fn parse_within(ident: &Ident, p: &[u8], max_bytes: usize) -> Result<Setup, Error>
+Setup:: fn precompute_vectors(&mut self, max_bytes: usize) -> usize
 SideInfo:: fn parse(h: &Header, b: &[u8]) -> Result<SideInfo, Error>
 StreamInfo:: fn parse(b: &[u8]) -> Option<StreamInfo>
+aac: Error::HighEfficiency
+aac: Error::Invalid
+aac: Error::Unsupported
+aac: const FRAME: usize
+aac: const MAX_CHANNELS: usize
+aac: enum Error
+aac: struct Decoder
+aac: use config::{Config, RATES}
+aac::config: const RATES: [u32; 13]
+aac::config: struct Config
 flac: Error::BadCrc
 flac: Error::InvalidData
 flac: Error::InvalidHeader
@@ -87,6 +109,7 @@ flac: fn parse_metadata(b: &[u8], max_blocks: usize) -> Option<(StreamInfo, usiz
 flac: struct Decoder
 flac: struct FrameHeader
 flac: struct StreamInfo
+impl Config
 impl Decoder
 impl Default for Decoder
 impl Frame
@@ -100,6 +123,7 @@ impl Setup
 impl SideInfo
 impl StreamInfo
 impl<'a> RangeDecoder<'a>
+mod aac
 mod flac
 mod mp3
 mod opus

@@ -1,82 +1,16 @@
-//! Permisos de sitio: que decision vale en cada perfil y las preguntas de cada pestana.
-//!
-//! Como Chrome, una ventana de incognito no hereda lo que se concedio en el perfil normal (vuelve
-//! a preguntar) pero si lo que se bloqueo, y lo que se decide en ella vive solo en memoria hasta
-//! que se cierra la ultima. Las notificaciones, ademas, se deniegan alli sin preguntar.
+//! Las preguntas de permiso de cada pestana: la que se ve, las que esperan y las que se deniegan
+//! solas. Que decision vale en cada perfil esta en `permission_policy`.
 
 use super::App;
 use super::tab::{PermissionPrompt, Tab};
-use crate::profile::Settings;
+use crate::permission_policy::{Ask, VisibleDelay, decide, quiet_delay};
+use crate::question_guard::Question;
 use rsm_protocol::PermissionKind;
-use rsm_url::Origin;
-use std::time::{Duration, Instant};
+
+pub(crate) use crate::permission_policy::{listed, remember, saved};
 
 /// Preguntas de una pestana que esperan detras de la que se ve; las demas se deniegan.
 pub const MAX_QUEUED: usize = 4;
-/// Decisiones que recuerda la sesion de incognito; con mas, se olvida la mas antigua.
-const MAX_INCOGNITO: usize = 1024;
-
-/// Que se hace con lo que pide una pagina.
-#[derive(Debug, PartialEq, Eq)]
-enum Ask {
-    Reply(bool),
-    Prompt,
-    /// Denegar pasado un rato y sin preguntar (ver [`quiet_delay`]).
-    QuietDeny,
-}
-
-/// La decision que vale para `origin` en una ventana normal o de incognito. `private`: lo decidido
-/// en incognito.
-pub fn saved(normal: &Settings, private: &Settings, incognito: bool, origin: &str, kind: u32) -> Option<bool> {
-    if !incognito {
-        return normal.permission(origin, kind);
-    }
-    private.permission(origin, kind).or_else(|| normal.permission(origin, kind).filter(|granted| !granted))
-}
-
-/// Recuerda una decision del usuario donde toca. `true` si cambio el perfil (hay que guardarlo).
-pub fn remember(normal: &mut Settings, private: &mut Settings, incognito: bool, origin: &str, kind: u32, granted: bool) -> bool {
-    if !incognito {
-        normal.set_permission(origin, kind, Some(granted));
-        return true;
-    }
-    private.set_permission(origin, kind, Some(granted));
-    if private.permissions.len() > MAX_INCOGNITO {
-        private.permissions.remove(0);
-    }
-    false
-}
-
-/// Las decisiones que valen para `origin` en la ventana: (tipo, concedido).
-pub fn listed(normal: &Settings, private: &Settings, incognito: bool, origin: &str) -> Vec<(u32, bool)> {
-    let own = incognito.then_some(&private.permissions);
-    let mut kinds: Vec<u32> = Vec::new();
-    for (o, k) in normal.permissions.iter().chain(own.into_iter().flatten()) {
-        if o == origin && !kinds.contains(&(k >> 1)) {
-            kinds.push(k >> 1);
-        }
-    }
-    kinds.into_iter().filter_map(|k| saved(normal, private, incognito, origin, k).map(|g| (k, g))).collect()
-}
-
-fn decide(normal: &Settings, private: &Settings, incognito: bool, origin: &Origin, kind: PermissionKind) -> Ask {
-    // Todos los origenes opacos se escriben igual (`null`): ni se pregunta ni se recuerda.
-    if origin.is_opaque() {
-        return Ask::Reply(false);
-    }
-    match saved(normal, private, incognito, &origin.serialize(), kind as u32) {
-        Some(granted) => Ask::Reply(granted),
-        None if incognito && kind == PermissionKind::Notifications => Ask::QuietDeny,
-        None => Ask::Prompt,
-    }
-}
-
-/// Lo que tarda en llegar la denegacion sin preguntar de incognito: como Chrome, entre uno y dos
-/// segundos al azar, como si el usuario hubiera contestado; una respuesta inmediata delataria el
-/// modo incognito a la pagina.
-fn quiet_delay(random: u64) -> Duration {
-    Duration::from_millis(1000 + random % 1000)
-}
 
 impl Tab {
     /// Pone la pregunta a la vista o, si hay otra, a la cola. Si no cabe, la devuelve.
@@ -101,6 +35,20 @@ impl Tab {
         self.permission = None;
         self.permission_queue.clear();
         self.quiet_denials.clear();
+    }
+
+    /// La pregunta que se contestaria ahora: el dialogo de la pagina o, sin el, la de la barra.
+    pub(crate) fn question(&self) -> Option<Question> {
+        if let Some(d) = &self.dialog {
+            return Some(Question::Dialog(self.id, d.page, d.id, d.kind == rsm_protocol::DialogKind::BeforeUnload));
+        }
+        if self.hung {
+            return None;
+        }
+        match (&self.permission, &self.download_prompt) {
+            (Some(p), _) => Some(Question::Permission(self.id, p.page, p.request)),
+            (None, d) => d.as_ref().map(|d| Question::Downloads(self.id, d.origin.clone())),
+        }
     }
 
     /// Saca de la cola las que piden lo mismo que `p`: se contestan a la vez.
@@ -128,7 +76,7 @@ impl App {
                     return self.reply_permission(&p, false);
                 }
                 let delay = quiet_delay(rsm_sys::crypto::random_u64().unwrap_or(500));
-                tb.quiet_denials.push((Instant::now() + delay, p));
+                tb.quiet_denials.push((VisibleDelay::new(delay), p));
             }
         }
     }
@@ -180,17 +128,48 @@ impl App {
         self.windows[w].redraw();
     }
 
-    /// Las denegaciones sin preguntar de incognito a las que les llego la hora. Como en Chrome,
-    /// solo con la pestana a la vista.
-    pub(super) fn tick_permissions(&mut self) {
-        let now = Instant::now();
+    /// El usuario cierra con Escape la pregunta a la vista sin contestarla: la pagina la ve sin
+    /// decidir y no se recuerda nada.
+    pub(super) fn dismiss_question(&mut self, w: usize) {
+        let t = self.windows[w].active;
+        let tb = &mut self.windows[w].tabs[t];
+        if let Some(first) = tb.permission.take() {
+            let same = tb.take_same(&first);
+            for p in std::iter::once(first).chain(same) {
+                if p.kind == PermissionKind::StorageAccess {
+                    let _ = self.s.procs.storage_access_reply(p.page, p.request, None);
+                } else {
+                    self.s.procs.permission_dismiss(p.page, p.request);
+                }
+            }
+            while self.windows[w].tabs[t].permission.is_none() {
+                let Some(next) = self.windows[w].tabs[t].permission_queue.pop_front() else { break };
+                self.permission_request(w, t, next);
+            }
+        } else if let Some(p) = tb.download_prompt.take() {
+            p.reject();
+        }
+        self.windows[w].redraw();
+    }
+
+    /// Las denegaciones sin preguntar de incognito que ya cumplieron su plazo. Como en Chrome,
+    /// solo cuenta el tiempo con la pestana a la vista.
+    pub(crate) fn tick_permissions(&mut self) {
+        let now = self.s.clock.now();
         for w in 0..self.windows.len() {
-            let incognito = self.windows[w].incognito;
-            let t = self.windows[w].active;
-            let Some(tb) = self.windows[w].tabs.get_mut(t) else { continue };
-            let (due, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut tb.quiet_denials).into_iter().partition(|d| d.0 <= now);
-            tb.quiet_denials = rest;
-            for (_, p) in due {
+            let win = &mut self.windows[w];
+            let (incognito, active, shown) = (win.incognito, win.active, !win.win.is_minimized());
+            let mut due = Vec::new();
+            for (t, tb) in win.tabs.iter_mut().enumerate() {
+                tb.quiet_denials.retain_mut(|(delay, p)| {
+                    let done = delay.tick(now, shown && t == active);
+                    if done {
+                        due.push(p.clone());
+                    }
+                    !done
+                });
+            }
+            for p in due {
                 self.reply_permission(&p, false);
                 let (normal, private) = (&mut self.s.profile.settings, &mut self.s.incog_permissions);
                 self.s.profile.dirty_settings |= remember(normal, private, incognito, &p.origin.serialize(), p.kind as u32, false);
@@ -204,59 +183,8 @@ mod tests {
     use super::*;
     use rsm_url::Url;
 
-    const NOTIF: u32 = PermissionKind::Notifications as u32;
-
-    fn origin(s: &str) -> Origin {
-        Url::parse(s).unwrap().origin()
-    }
-
     fn prompt(request: u32, kind: PermissionKind, url: &str) -> PermissionPrompt {
-        PermissionPrompt { page: 1, request, kind, origin: origin(url) }
-    }
-
-    /// Como Chrome: en incognito lo concedido en el perfil normal no vale, lo bloqueado si, y lo
-    /// decidido alli no toca el perfil.
-    #[test]
-    fn incognito_inherits_blocks_but_not_grants() {
-        let (mut normal, mut private) = (Settings::default(), Settings::default());
-        let (yes, no) = ("https://si.example", "https://no.example");
-        assert!(remember(&mut normal, &mut private, false, yes, NOTIF, true));
-        assert!(remember(&mut normal, &mut private, false, no, NOTIF, false));
-        assert_eq!(saved(&normal, &private, false, yes, NOTIF), Some(true));
-        assert_eq!(saved(&normal, &private, true, yes, NOTIF), None);
-        assert_eq!(saved(&normal, &private, true, no, NOTIF), Some(false));
-        assert_eq!(listed(&normal, &private, true, yes), vec![]);
-        assert_eq!(listed(&normal, &private, true, no), vec![(NOTIF, false)]);
-        let before = normal.permissions.clone();
-        assert!(!remember(&mut normal, &mut private, true, yes, 0, true));
-        assert_eq!(normal.permissions, before);
-        assert_eq!(saved(&normal, &private, true, yes, 0), Some(true));
-        assert_eq!(saved(&normal, &private, false, yes, 0), None);
-        assert_eq!(listed(&normal, &private, true, yes), vec![(0, true)]);
-        assert_eq!(listed(&normal, &private, false, yes), vec![(NOTIF, true)]);
-        for i in 0..MAX_INCOGNITO + 10 {
-            remember(&mut normal, &mut private, true, &format!("https://{i}.example"), NOTIF, false);
-        }
-        assert_eq!(private.permissions.len(), MAX_INCOGNITO);
-    }
-
-    #[test]
-    fn what_is_asked_in_each_profile() {
-        let (mut normal, private) = (Settings::default(), Settings::default());
-        let site = origin("https://a.example/");
-        let notif = PermissionKind::Notifications;
-        assert_eq!(decide(&normal, &private, false, &site, notif), Ask::Prompt);
-        assert_eq!(decide(&normal, &private, true, &site, notif), Ask::QuietDeny);
-        assert_eq!(decide(&normal, &private, true, &site, PermissionKind::Geolocation), Ask::Prompt);
-        normal.set_permission(&site.serialize(), NOTIF, Some(true));
-        assert_eq!(decide(&normal, &private, false, &site, notif), Ask::Reply(true));
-        assert_eq!(decide(&normal, &private, true, &site, notif), Ask::QuietDeny);
-        // Un `null` guardado no vale para ningun origen opaco.
-        normal.set_permission("null", NOTIF, Some(true));
-        assert_eq!(decide(&normal, &private, false, &Origin::new_opaque(), notif), Ask::Reply(false));
-        for r in [0, 999, 1000, u64::MAX] {
-            assert!((Duration::from_secs(1)..Duration::from_secs(2)).contains(&quiet_delay(r)));
-        }
+        PermissionPrompt { page: 1, request, kind, origin: Url::parse(url).unwrap().origin() }
     }
 
     /// Una segunda pregunta no pisa la primera: esperan por orden, con un tope.

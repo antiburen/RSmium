@@ -4,7 +4,7 @@
 use crate::Error;
 use crate::bits::Bits;
 use crate::huff::Huff;
-use crate::window::Window;
+use crate::window::{Window, copy_at};
 
 pub(crate) const WINDOW: usize = 32768;
 
@@ -236,55 +236,100 @@ const FAST_IN: usize = 8;
 
 /// Bucle rapido, como `inflate_fast` de zlib: mientras sobren entrada (`FAST_IN`) y sitio en el
 /// anillo, sin puntos de control (no puede faltar entrada a medias) y con varios literales por
-/// recarga. Devuelve `true` al fin de bloque; `false` si hay que volver al bucle con comprobaciones.
+/// recarga. El anillo, prestado una vez, y la posicion, en una variable local. Devuelve `true` al
+/// fin de bloque; `false` si hay que volver al bucle con comprobaciones.
 #[inline(always)]
 fn fast(lit: &Huff, dist: &Huff, br: &mut Bits, win: &mut Window, max: u64) -> Result<bool, Error> {
-    let lim = win.idx + win.free();
-    // Literales hasta aqui sin mirar el limite de salida.
-    let lit_stop = lim.min(win.idx.saturating_add(usize::try_from(max.saturating_sub(win.total())).unwrap_or(usize::MAX)));
-    while win.idx < lim && br.bytes_left() >= FAST_IN {
+    let mut idx = win.idx;
+    let lim = idx + win.free();
+    let total = win.total();
+    let ring = Ring {
+        lap: total - idx as u64,
+        lim,
+        // Literales hasta aqui sin mirar el limite de salida.
+        lit_stop: lim.min(idx.saturating_add(usize::try_from(max.saturating_sub(total)).unwrap_or(usize::MAX))),
+        size: win.size(),
+        // Con una vuelta anterior, el historial es toda la ventana; si no, lo escrito.
+        full: if win.wrapped() { win.hist() } else { 0 },
+    };
+    let mut b = *br;
+    let r = fast_loop(lit, dist, &mut b, &mut win.data, &mut idx, ring, max);
+    *br = b;
+    win.idx = idx;
+    r
+}
+
+/// Lo que el bucle rapido necesita del anillo, leido una vez.
+#[derive(Clone, Copy)]
+struct Ring {
+    lap: u64,
+    lim: usize,
+    lit_stop: usize,
+    size: usize,
+    full: usize,
+}
+
+#[inline(never)]
+fn fast_loop(lit: &Huff, dist: &Huff, b: &mut Bits, data: &mut [u8], at: &mut usize, ring: Ring, max: u64) -> Result<bool, Error> {
+    let mut br = *b;
+    let mut idx = *at;
+    let r = 'run: loop {
+        if idx >= ring.lim || br.bytes_left() < FAST_IN {
+            break Ok(false);
+        }
         br.refill();
-        let mut sym = lit.decode_filled(br)?;
+        let mut sym = match lit.decode_filled(&mut br) {
+            Ok(s) => s,
+            Err(e) => break Err(e),
+        };
         // Literales seguidos mientras quede un codigo entero en el acumulador.
         while sym < 256 {
-            if win.idx >= lit_stop {
-                return Err(Error::OutputLimit);
+            if idx >= ring.lit_stop {
+                break 'run Err(Error::OutputLimit);
             }
-            win.data[win.idx] = sym as u8;
-            win.idx += 1;
-            if br.avail() < 15 || win.idx >= lim {
+            data[idx] = sym as u8;
+            idx += 1;
+            if br.avail() < 15 || idx >= ring.lim {
                 break;
             }
-            sym = lit.decode_filled(br)?;
+            sym = match lit.decode_filled(&mut br) {
+                Ok(s) => s,
+                Err(e) => break 'run Err(e),
+            };
         }
         if sym < 256 {
             continue;
         }
         if sym == 256 {
-            return Ok(true);
+            break Ok(true);
         }
         if br.avail() < 33 {
             br.refill();
         }
         let li = (sym - 257) as usize;
         if li >= 29 {
-            return Err(Error::Corrupt("simbolo de longitud"));
+            break Err(Error::Corrupt("simbolo de longitud"));
         }
         let len = LBASE[li] as usize + br.take_unchecked(LEXTRA[li] as u32) as usize;
-        let ds = dist.decode_filled(br)? as usize;
+        let ds = match dist.decode_filled(&mut br) {
+            Ok(s) => s as usize,
+            Err(e) => break Err(e),
+        };
         if ds >= 30 {
-            return Err(Error::Corrupt("simbolo de distancia"));
+            break Err(Error::Corrupt("simbolo de distancia"));
         }
         let d = DBASE[ds] as usize + br.take_unchecked(DEXTRA[ds] as u32) as usize;
-        if d > win.hist() {
-            return Err(Error::Corrupt("distancia fuera de ventana"));
+        if d > if ring.full != 0 { ring.full } else { idx } {
+            break Err(Error::Corrupt("distancia fuera de ventana"));
         }
-        if win.total() + len as u64 > max {
-            return Err(Error::OutputLimit);
+        if ring.lap + (idx + len) as u64 > max {
+            break Err(Error::OutputLimit);
         }
-        win.copy(d, len);
-    }
-    Ok(false)
+        copy_at(data, ring.size, idx, d, len);
+        idx += len;
+    };
+    (*b, *at) = (br, idx);
+    r
 }
 
 /// Construye la tabla del bloque sobre la del anterior (sin reservar si cabe).

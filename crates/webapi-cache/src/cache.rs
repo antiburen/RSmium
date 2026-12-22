@@ -190,6 +190,9 @@ fn ensure(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
             }),
         ),
         ("respInfo", 1, Box::new(resp_info)),
+        // El cuerpo y la peticion de `put`/`addAll`, sin pasar por promesas que la pagina pueda tocar.
+        ("readBody", 1, Box::new(|cx, rt, call| crate::net::read_boxed(cx, rt, call.arg(0)))),
+        ("fetch", 1, Box::new(|cx, rt, call| crate::net::fetch_boxed(cx, rt, call))),
         ("open", 2, Box::new(|cx, rt, call| storage_call(cx, rt, call, 0))),
         ("has", 2, Box::new(|cx, rt, call| storage_call(cx, rt, call, 1))),
         ("del", 2, Box::new(|cx, rt, call| storage_call(cx, rt, call, 2))),

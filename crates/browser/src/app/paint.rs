@@ -2,11 +2,11 @@
 //! marcadores, contenido, buscador, globo de estado, dialogos, menus y burbujas.
 
 use super::Shared;
-use super::omnibox::{SugKind, display_url};
+use super::omnibox::SugKind;
 use super::tab::{Internal, Security, View};
 use super::window::*;
 use crate::strings as s;
-use crate::ui::{Align, Icon, Painter, theme::Theme};
+use crate::ui::{Align, Icon, Painter, origin, theme::Theme, url_view};
 use rsm_gfx::{Color, ImageQuality, Rect, Transform};
 use rsm_sys::window::{HitArea, Rect as SRect};
 use std::time::Instant;
@@ -276,10 +276,16 @@ impl BrowserWindow {
         let mut p: P = Painter::new(&sh.ui, t.frame);
         p.b.push_transform(Transform::scale(self.scale, self.scale));
         let mut actions = Vec::new();
+        self.keep_question_focus();
         let above = self.paint_all(&mut p, sh, &t, &mut actions);
         p.b.pop_transform();
         self.page_actions = actions;
         self.hits = std::mem::take(&mut p.hits);
+        // Tapada (algo encima de sus botones, o las sugerencias del omnibox), no cuenta como vista.
+        let answer = |h: &Hit| matches!(h, Hit::PermAllow | Hit::PermBlock | Hit::DownloadsAllow | Hit::DownloadsBlock | Hit::DialogOk | Hit::DialogCancel);
+        let on_top = |(r, h): &(Rect, Hit)| self.hit_at(r.x + r.w / 2.0, r.y + r.h / 2.0) == Some(*h);
+        let covered = self.omni.focused && self.omni.popup || !self.hits.iter().filter(|x| answer(&x.1)).all(on_top);
+        self.question.painted(self.tab().question().filter(|_| !covered), sh.clock.now());
         let list = p.b.finish();
         let s = self.scale;
         let outer = |r: Rect| {
@@ -433,7 +439,7 @@ impl BrowserWindow {
                     right -= 24.0;
                 }
                 let tr = Rect::new(tx, r.y, (right - tx).max(0.0), r.h);
-                let title = tab.title();
+                let title = tab.url_title().map_or_else(|| tab.title(), |u| url_view::fit(u, p, 12.0, tr.w));
                 p.text_in(&title, tr, 12.0, if is_active { t.tab_text } else { t.tab_text_inactive }, false, Align::Left);
             }
             if show_close {
@@ -544,6 +550,11 @@ impl BrowserWindow {
             (Security::Internal, _) => (Icon::Info, None, t.icon),
             (Security::None, _) => (Icon::Search, None, t.icon),
         };
+        let right = l.popup.or(l.zoom).map_or(l.star.x, |r| r.x) - 6.0;
+        let url = tab.display_url().filter(|u| Internal::from_url(u) != Some(Internal::NewTab)).map(url_view::Shown::of);
+        // Con la ventana estrecha, el texto del aviso cede su sitio al dominio.
+        let needed = url.as_ref().map_or(0.0, |u| sh.ui.measure(&u.essential(), 14.0, false));
+        let label = label.filter(|lbl| l.site.x + 44.0 + sh.ui.measure(lbl, 13.0, false) + needed <= right);
         let mut chip = l.site;
         if let Some(lbl) = label.filter(|_| !focused) {
             chip.w = 34.0 + sh.ui.measure(lbl, 13.0, false);
@@ -562,7 +573,6 @@ impl BrowserWindow {
         }
         p.hit(chip, Hit::SiteInfo);
         let tx = if label.is_some() && !focused { chip.right() + 10.0 } else { o.x + 38.0 };
-        let right = l.popup.or(l.zoom).map_or(l.star.x, |r| r.x) - 6.0;
         let text_r = Rect::new(tx, o.y, (right - tx).max(10.0), o.h);
         p.b.push_clip_rect(text_r);
         let size = 14.0;
@@ -589,18 +599,8 @@ impl BrowserWindow {
                 p.rect(Rect::new(tx + caret_x - scroll, o.y + 9.0, 1.0, o.h - 18.0), t.text);
             }
         } else {
-            let url = tab.display_url().filter(|u| Internal::from_url(u) != Some(Internal::NewTab));
-            match url {
-                Some(u) if u.scheme() == "http" || u.scheme() == "https" => {
-                    let d = display_url(u);
-                    let host = u.host_str().unwrap_or("");
-                    let (h, rest) = if let Some(i) = d.find(host) { d.split_at((i + host.len()).min(d.len())) } else { (d.as_str(), "") };
-                    let w = p.text(h, tx, base, size, t.text, false);
-                    p.text(rest, tx + w, base, size, t.text_dim, false);
-                }
-                Some(u) => {
-                    p.text(&display_url(u), tx, base, size, t.text, false);
-                }
+            match &url {
+                Some(u) => u.fit(|x| sh.ui.measure(x, size, false) <= text_r.w).paint(p, tx, base, size, t.text, t.text_dim),
                 None => {
                     let (engine, _) = sh.profile.settings.engine();
                     p.text(&s::omnibox_placeholder(&engine), tx, base, size, t.text_dim, false);
@@ -706,10 +706,12 @@ impl BrowserWindow {
 
     fn paint_status(&self, p: &mut P, t: &Theme, c: Rect) {
         let tab = self.tab();
+        let room = c.w * 0.6 - 16.0;
         let text = if let Some(u) = &tab.hover_url {
-            u.clone()
+            url_view::fit(u, p, 12.0, room)
         } else if let Some(n) = tab.nav.as_ref().filter(|n| n.doc.is_none() && n.started.elapsed().as_millis() > 300) {
-            s::waiting_for(n.url.host_str().unwrap_or(""))
+            let fonts = p.fonts;
+            s::waiting_for(&origin::elide_line(n.url.host_str().unwrap_or(""), |h| fonts.measure(&s::waiting_for(h), 12.0, false) <= room))
         } else {
             return;
         };
@@ -746,18 +748,25 @@ impl BrowserWindow {
         if let Some(d) = &tab.dialog {
             p.rect(c, Color::rgba(0, 0, 0, 0x30));
             p.hit(c, Hit::Overlay);
-            let lines = crate::ui::wrap(p.fonts, &d.message, 13.0, w - 48.0);
+            let fonts = p.fonts;
+            let lines = crate::ui::wrap(fonts, &d.message, 13.0, w - 48.0);
+            // El de salida es del navegador: su titulo va en `origin` (ver `leave`).
+            let leave = d.kind == rsm_protocol::DialogKind::BeforeUnload;
+            let title = match leave {
+                true => vec![d.origin.clone()],
+                false => origin::lines(&d.origin, s::page_says, |l| fonts.measure(l, 15.0, true) <= w - 48.0),
+            };
+            let extra = 22.0 * (title.len() - 1) as f32;
             let prompt = d.kind == rsm_protocol::DialogKind::Prompt;
-            let h = 110.0 + lines.len().min(12) as f32 * 19.0 + if prompt { 44.0 } else { 0.0 };
+            let h = 110.0 + extra + lines.len().min(12) as f32 * 19.0 + if prompt { 44.0 } else { 0.0 };
             let r = Rect::new(x, c.y + 12.0, w, h);
             p.shadow(r, 10.0, 18.0, t.shadow);
             p.rrect(r, 10.0, t.menu);
             p.hit(r, Hit::Overlay);
-            // El de salida es del navegador: su titulo va en `origin` (ver `leave`).
-            let leave = d.kind == rsm_protocol::DialogKind::BeforeUnload;
-            let title = if leave { d.origin.clone() } else { s::page_says(&d.origin) };
-            p.text_in(&title, Rect::new(r.x + 24.0, r.y + 16.0, w - 48.0, 24.0), 15.0, t.text, true, Align::Left);
-            let mut y = r.y + 50.0;
+            for (i, line) in title.iter().enumerate() {
+                p.text_in(line, Rect::new(r.x + 24.0, r.y + 16.0 + i as f32 * 22.0, w - 48.0, 24.0), 15.0, t.text, true, Align::Left);
+            }
+            let mut y = r.y + 50.0 + extra;
             for line in lines.iter().take(12) {
                 p.text_in(line, Rect::new(r.x + 24.0, y, w - 48.0, 19.0), 13.0, t.text, false, Align::Left);
                 y += 19.0;
@@ -798,35 +807,45 @@ impl BrowserWindow {
             self.button(p, t, Rect::new(r.right() - 24.0 - 150.0, r.bottom() - 50.0, 150.0, 34.0), s::HANG_KILL, Hit::HangKill, true);
             self.button(p, t, Rect::new(r.right() - 24.0 - 250.0, r.bottom() - 50.0, 92.0, 34.0), s::HANG_WAIT, Hit::HangWait, false);
         } else if let Some(pp) = &tab.permission {
-            let o = self.layout.omnibox;
-            let r = Rect::new(o.x, o.bottom() + 6.0, 340.0, 140.0);
-            p.shadow(r, 10.0, 18.0, t.shadow);
-            p.rrect(r, 10.0, t.menu);
-            p.hit(r, Hit::Overlay);
-            p.text_in(&s::wants(&pp.origin.serialize()), Rect::new(r.x + 20.0, r.y + 14.0, r.w - 40.0, 22.0), 13.0, t.text, true, Align::Left);
-            p.icon(Icon::Info, Rect::new(r.x + 20.0, r.y + 48.0, 18.0, 18.0), t.icon);
             // Acceso al almacenamiento: lo pide un marco y vale solo dentro de este sitio.
             let what = match (pp.kind, tab.url().and_then(|u| u.host_str())) {
-                (rsm_protocol::PermissionKind::StorageAccess, Some(top)) => s::storage_access_prompt(top),
+                (rsm_protocol::PermissionKind::StorageAccess, Some(top)) => {
+                    let fonts = p.fonts;
+                    s::storage_access_prompt(&origin::elide(top, |h| fonts.measure(h, 13.0, false) <= 274.0))
+                }
                 (k, _) => s::permission_name(k).to_string(),
             };
-            let lines = crate::ui::wrap(p.fonts, &what, 13.0, r.w - 66.0);
-            for (i, line) in lines.iter().take(2).enumerate() {
-                p.text_in(line, Rect::new(r.x + 46.0, r.y + 46.0 + i as f32 * 20.0, r.w - 66.0, 22.0), 13.0, t.text, false, Align::Left);
-            }
-            self.button(p, t, Rect::new(r.right() - 20.0 - 96.0, r.bottom() - 48.0, 96.0, 34.0), s::ALLOW, Hit::PermAllow, false);
-            self.button(p, t, Rect::new(r.right() - 20.0 - 200.0, r.bottom() - 48.0, 96.0, 34.0), s::BLOCK, Hit::PermBlock, false);
+            self.paint_question(p, t, &pp.origin.serialize(), &what, [Hit::PermAllow, Hit::PermBlock]);
         } else if let Some(dp) = &tab.download_prompt {
-            let o = self.layout.omnibox;
-            let r = Rect::new(o.x, o.bottom() + 6.0, 340.0, 140.0);
-            p.shadow(r, 10.0, 18.0, t.shadow);
-            p.rrect(r, 10.0, t.menu);
-            p.hit(r, Hit::Overlay);
-            p.text_in(&s::wants(&dp.origin), Rect::new(r.x + 20.0, r.y + 14.0, r.w - 40.0, 22.0), 13.0, t.text, true, Align::Left);
-            p.icon(Icon::Info, Rect::new(r.x + 20.0, r.y + 48.0, 18.0, 18.0), t.icon);
-            p.text_in(s::MULTIPLE_DOWNLOADS, Rect::new(r.x + 46.0, r.y + 46.0, r.w - 66.0, 22.0), 13.0, t.text, false, Align::Left);
-            self.button(p, t, Rect::new(r.right() - 20.0 - 96.0, r.bottom() - 48.0, 96.0, 34.0), s::ALLOW, Hit::DownloadsAllow, false);
-            self.button(p, t, Rect::new(r.right() - 20.0 - 200.0, r.bottom() - 48.0, 96.0, 34.0), s::BLOCK, Hit::DownloadsBlock, false);
+            self.paint_question(p, t, &dp.origin, s::MULTIPLE_DOWNLOADS, [Hit::DownloadsAllow, Hit::DownloadsBlock]);
+        }
+    }
+
+    /// La barra de una pregunta: quien pide, que pide y las respuestas (permitir y bloquear).
+    fn paint_question(&self, p: &mut P, t: &Theme, origin: &str, what: &str, [allow, block]: [Hit; 2]) {
+        let o = self.layout.omnibox;
+        let fonts = p.fonts;
+        let title = origin::lines(origin, s::wants, |l| fonts.measure(l, 13.0, true) <= 300.0);
+        let fits = |l: &str| fonts.measure(l, 13.0, false) <= 274.0;
+        let what: Vec<String> = crate::ui::wrap(fonts, what, 13.0, 274.0).iter().flat_map(|l| origin::break_line(l, fits)).collect();
+        let above = 20.0 * (title.len() - 1) as f32;
+        let r = Rect::new(o.x, o.bottom() + 6.0, 340.0, 140.0 + above + 20.0 * what.len().saturating_sub(2) as f32);
+        p.shadow(r, 10.0, 18.0, t.shadow);
+        p.rrect(r, 10.0, t.menu);
+        p.hit(r, Hit::Overlay);
+        for (i, line) in title.iter().enumerate() {
+            p.text_in(line, Rect::new(r.x + 20.0, r.y + 14.0 + i as f32 * 20.0, 300.0, 22.0), 13.0, t.text, true, Align::Left);
+        }
+        p.icon(Icon::Info, Rect::new(r.x + 20.0, r.y + 48.0 + above, 18.0, 18.0), t.icon);
+        for (i, line) in what.iter().enumerate() {
+            p.text_in(line, Rect::new(r.x + 46.0, r.y + 46.0 + above + i as f32 * 20.0, 274.0, 22.0), 13.0, t.text, false, Align::Left);
+        }
+        for (i, label, hit, x) in [(1, s::ALLOW, allow, 96.0), (0, s::BLOCK, block, 200.0)] {
+            let b = Rect::new(r.right() - 20.0 - x, r.bottom() - 48.0, 96.0, 34.0);
+            self.button(p, t, b, label, hit, false);
+            if self.focus == Focus::Question(i) {
+                ring(p, b, b.h / 2.0, t);
+            }
         }
     }
 
@@ -852,8 +871,12 @@ impl BrowserWindow {
                 SugKind::Url => Icon::Globe,
             };
             p.icon(ic, Rect::new(row.x + 14.0, row.y + 9.0, 18.0, 18.0), t.icon);
-            let tw = sh.ui.measure(&sg.text, 14.0, false).min(row.w * 0.55);
-            p.text_in(&sg.text, Rect::new(row.x + 44.0, row.y, tw + 2.0, rh), 14.0, t.text, false, Align::Left);
+            let text = match sg.kind {
+                SugKind::Search => sg.text.clone(),
+                _ => url_view::fit_str(&sg.url, p, 14.0, row.w * 0.55),
+            };
+            let tw = sh.ui.measure(&text, 14.0, false).min(row.w * 0.55);
+            p.text_in(&text, Rect::new(row.x + 44.0, row.y, tw + 2.0, rh), 14.0, t.text, false, Align::Left);
             if !sg.detail.is_empty() {
                 let dx = row.x + 44.0 + tw + 8.0;
                 let det = format!("\u{2013} {}", sg.detail);

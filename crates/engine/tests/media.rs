@@ -326,3 +326,129 @@ fn audio_outputs_close_with_their_document() {
     assert_eq!(t.host.media_closed, [player]);
     assert_eq!(t.host.audio_opens.len(), 1, "lo que se abre al irse no llega al navegador");
 }
+
+/// Un bloque AAC-LC estereo (un CPE) con un tono por canal: una sola linea, puesta con un pulso
+/// sobre una tupla de ceros del libro 1, distinta amplitud en cada canal.
+fn aac_block() -> Vec<u8> {
+    let mut bits: Vec<bool> = Vec::new();
+    let mut put = |v: u32, n: u32| (0..n).rev().for_each(|i| bits.push((v >> i) & 1 == 1));
+    // CPE sin ventana comun.
+    put(1, 3);
+    put(0, 5);
+    for amplitude in [5, 11] {
+        // Ganancia; ventana larga de una banda; una seccion del libro 1 y su factor de escala.
+        put(160, 8);
+        put(0, 4);
+        put(1, 6);
+        put(0, 1);
+        put(1, 4);
+        put(1, 5);
+        put(0, 1);
+        // Un pulso en la linea 2; sin TNS ni control de ganancia; la tupla de ceros.
+        put(1, 1);
+        put(0, 8);
+        put(2, 5);
+        put(amplitude, 4);
+        put(0, 3);
+    }
+    put(7, 3);
+    bits.chunks(8).map(|c| c.iter().enumerate().fold(0, |a, (i, &b)| a | (u8::from(b) << (7 - i)))).collect()
+}
+
+/// Los bloques en ADTS (AAC-LC, 48 kHz, estereo, sin CRC).
+fn adts(blocks: &[Vec<u8>]) -> Vec<u8> {
+    let mut file = Vec::new();
+    for b in blocks {
+        let len = b.len() + 7;
+        file.extend([0xFF, 0xF1, 0x4C, 0x80 | (len >> 11) as u8, (len >> 3) as u8, ((len & 7) << 5) as u8 | 0x1F, 0xFC]);
+        file.extend(b);
+    }
+    file
+}
+
+/// Los bloques en un M4A con la configuracion `asc` y una lista de edicion que quita la primera
+/// trama (el retraso del codificador).
+fn m4a(asc: &[u8], blocks: &[Vec<u8>]) -> Vec<u8> {
+    let words = |v: &[u32]| v.iter().flat_map(|x| x.to_be_bytes()).collect::<Vec<u8>>();
+    let n = blocks.len() as u32;
+    let dsi = [&[0x05, asc.len() as u8][..], asc].concat();
+    let dcd = [&[0x04, (13 + dsi.len()) as u8, 0x40, 0x15][..], &[0; 11], &dsi].concat();
+    let es = [&[0x03, (3 + dcd.len()) as u8, 0, 1, 0][..], &dcd].concat();
+    let mp4a = bx(b"mp4a", &[&[0; 16][..], &2u16.to_be_bytes(), &[0; 6], &(48_000u32 << 16).to_be_bytes(), &bx(b"esds", &full(&es))].concat());
+    let moov = |offset: u32| {
+        let sizes: Vec<u32> = blocks.iter().map(|b| b.len() as u32).collect();
+        let stbl = [
+            bx(b"stsd", &full(&[&words(&[1])[..], &mp4a].concat())),
+            bx(b"stts", &full(&words(&[1, n, 1024]))),
+            bx(b"stsc", &full(&words(&[1, 1, n, 1]))),
+            bx(b"stsz", &full(&[words(&[0, n]), words(&sizes)].concat())),
+            bx(b"stco", &full(&words(&[1, offset]))),
+        ]
+        .concat();
+        let mdhd = bx(b"mdhd", &full(&words(&[0, 0, 48_000, n * 1024, 0])));
+        let hdlr = bx(b"hdlr", &full(&[&[0; 4][..], b"soun", &[0; 13]].concat()));
+        let mdia = bx(b"mdia", &[mdhd, hdlr, bx(b"minf", &bx(b"stbl", &stbl))].concat());
+        let edts = bx(b"edts", &bx(b"elst", &full(&words(&[1, (n - 1) * 1024, 1024, 0x1_0000]))));
+        let mvhd = bx(b"mvhd", &full(&[&words(&[0, 0, 48_000, 0])[..], &[0; 80]].concat()));
+        bx(b"moov", &[mvhd, bx(b"trak", &[edts, mdia].concat())].concat())
+    };
+    let ftyp = bx(b"ftyp", b"M4A \0\0\0\0M4A mp42");
+    let offset = (ftyp.len() + moov(0).len() + 8) as u32;
+    [ftyp, moov(offset), bx(b"mdat", &blocks.concat())].concat()
+}
+
+/// `decodeAudioData` de AAC-LC en ADTS y en M4A, con lo pedido por la pagina de principio a fin;
+/// HE-AAC (declarado en la configuracion, o SBR en una trama cualquiera) sigue dando
+/// `EncodingError`.
+#[test]
+fn decode_audio_data_takes_aac_lc_and_refuses_he_aac() {
+    let blocks = vec![aac_block(); 40];
+    // Un `FIL` con `EXT_SBR_DATA` delante de la trama.
+    let mut hidden = blocks.clone();
+    hidden[20] = [&[0b1100_0101, 0b1010_0000, 0x00][..], &blocks[20]].concat();
+    let lc: &[u8] = &[0x11, 0x90];
+    let files = [
+        ("adts", adts(&blocks)),
+        ("m4a", m4a(lc, &blocks)),
+        ("resampled", m4a(lc, &blocks)),
+        ("he-declared", m4a(&[0x2B, 0x11, 0x88, 0x00], &blocks)),
+        ("he-adts", adts(&hidden)),
+        ("he-m4a", m4a(lc, &hidden)),
+    ];
+    let mut t = Test::scripted();
+    for (name, file) in &files {
+        t.resource(&format!("https://example.test/dir/{name}"), "application/octet-stream", file);
+    }
+    t.load(
+        "<!DOCTYPE html><script>
+         for (const name of ['adts', 'm4a', 'resampled', 'he-declared', 'he-adts', 'he-m4a']) {
+           const c = new OfflineAudioContext(2, 128, name === 'resampled' ? 44100 : 48000);
+           fetch(name).then(r => r.arrayBuffer()).then(data => c.decodeAudioData(data)).then(b => {
+             const peak = d => d.reduce((a, v) => Math.max(a, Math.abs(v)), 0);
+             const l = peak(b.getChannelData(0)), r = peak(b.getChannelData(1));
+             console.log([name, b.numberOfChannels, b.sampleRate, b.length, l > 0.001 && r > l].join(' '));
+           }, e => console.log(name + ' ' + e.name));
+         }
+         </script>",
+    );
+    for _ in 0..1000 {
+        if t.logs().len() == files.len() {
+            break;
+        }
+        t.serve();
+        t.tick(10);
+    }
+    let mut got = t.logs();
+    got.sort_unstable();
+    assert_eq!(
+        got,
+        [
+            "adts 2 48000 40960 true",
+            "he-adts EncodingError",
+            "he-declared EncodingError",
+            "he-m4a EncodingError",
+            "m4a 2 48000 39936 true",
+            "resampled 2 44100 36691 true",
+        ]
+    );
+}

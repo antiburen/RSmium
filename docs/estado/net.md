@@ -56,8 +56,30 @@ Riesgo aceptado, igual que Chrome (ORB v0.1): un HTML que empieza por texto, JSO
 pasan. Pendiente: sustituir el olfateo final por el analisis de JavaScript que pide ORB, en un proceso aislado aparte
 (no en el navegador) y con limite de tamano.
 
+COOP, COEP y `crossOriginIsolated` (`rsm_net::isolation`; reparto en `docs/ARCHITECTURE.md`): cabeceras como elementos de
+structured fields (distinguen mayusculas; repetidas, con basura o fuera de un contexto seguro valen `unsafe-none`). Con la COEP
+del documento, `require-corp` exige CORP a lo `no-cors` de otro origen (`BlockReason::Corp`), `credentialless` quita las
+cookies a esas peticiones (ni las envia ni guarda las que lleguen) y el guion de un worker dedicado tiene que traer COEP
+(`BlockReason::Coep`). CORP se comprueba en cada salto de una redireccion. La cache HTTP separa lo pedido sin credenciales
+(como `SplitCacheByIncludeCredentials` de Chrome): una respuesta personalizada con cookies no llega a un documento
+`credentialless`. Permissions Policy solo para `cross-origin-isolated` (cabecera y atributo `allow`), y solo se analiza
+dentro de un grupo aislado: una pasada lineal y sin tope propio, como Chrome (lo acota el de las cabeceras, 256 KiB); el renderer
+pasa del atributo `allow` solo directivas enteras hasta 4 KiB. Comparado con
+Chrome con paginas propias en 127.0.0.1 (COOP+COEP, COOP+`credentialless`, con `Permissions-Policy` que lo quita, solo COOP,
+solo COEP, sin nada): mismo `crossOriginIsolated`, misma resolucion de `performance.now()` (5 us y 100 us), mismos scripts
+bloqueados o cargados, mismas cookies, mismos workers y mismos marcos cargados y aislados, y `SharedArrayBuffer` solo con `crossOriginIsolated`.
+
+Credenciales de cada subrecurso, comparadas con Chrome con un servidor del mismo sitio y otro origen que apunta la cookie
+de cada peticion (22 casos): sin `crossorigin`, los scripts clasicos (del parser, adelantados por el analisis especulativo,
+creados desde JS), `importScripts`, imagenes, hojas de estilo con su `@import` y sus `url()`, marcos, audio, `sendBeacon` y
+`<link rel=preload>` llevan cookies; las fuentes, los modulos, `fetch` y XHR por defecto y todo con `crossorigin=anonymous`,
+no. Igual que Chrome en los 22 (las cookies de terceros siguen su propia politica). Desviacion de la norma, a proposito:
+`importScripts` pide con credenciales `include`; la norma deja el valor por defecto de una peticion (`same-origin`), pero
+Chrome envia las cookies (medido en esa misma comparacion) y se sigue a Chrome.
+Pendiente: informes (`report-to`, `-Report-Only`, Reporting API) y marcos `credentialless`.
+
 Cabeceras de petición en el orden de Chrome (pseudo-campos de HTTP/2 incluidos: `:method`, `:authority`, `:scheme`,
-`:path`). Client Hints de agente de usuario: las de baja entropía (`Sec-CH-UA`, `-Mobile`, `-Platform`) en toda petición a
+`:path`). Client Hints de agente de usuario (apagadas por defecto, ver webapi.md): las de baja entropía (`Sec-CH-UA`, `-Mobile`, `-Platform`) en toda petición a
 un origen confiable; las de alta entropía, las que pidió con `Accept-CH` el origen de nivel superior (en la respuesta a una
 navegación de nivel superior), y solo a ese mismo origen: sin delegación por Permissions-Policy, ningún otro las recibe. Lo
 pedido se borra con las cookies (por sitio o por fecha) y, con más de 1024 orígenes, se olvida el menos usado.

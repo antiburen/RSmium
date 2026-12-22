@@ -3,7 +3,8 @@
 //! Uso: `cargo run --release -p rsm-wasm --example wast -- <carpeta o archivo> [--detalle]`.
 //! Lee los `.wast` con un lector propio (expresiones S y WAT a binario), decodifica y valida cada
 //! modulo y comprueba los `assert_*`. Imprime por archivo `superadas/total` y, al final, lineas
-//! `SUITE wasm-spec <clave> <valor>` que recoge `cargo x suites`.
+//! `SUITE wasm-spec <clave> <valor>` (o `SUITE wasm-threads threads <valor>` con WebAssembly/threads) que
+//! recoge `cargo x suites`.
 #![forbid(unsafe_code)]
 
 mod instr;
@@ -16,6 +17,7 @@ mod wat;
 use rsm_wasm::{InstantiateError, TrapKind};
 use sexp::Sexp;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 #[derive(Default, Clone, Copy)]
 struct Counts {
@@ -119,7 +121,51 @@ impl Runner {
             }
         };
         let mut st = script::State::new();
-        for cmd in &cmds {
+        self.run_cmds(&mut st, &cmds, &mut c);
+        c
+    }
+
+    /// `(thread $T (shared (module $M))* comandos...)`: los comandos en otro hilo con su propio
+    /// almacen, que ve las memorias compartidas que exportan los modulos `$M` (la misma memoria).
+    fn spawn_thread(&self, st: &script::State, l: &[Sexp]) -> Option<(String, std::thread::JoinHandle<Counts>)> {
+        let name = l.get(1).filter(|x| x.is_id())?.atom()?.to_string();
+        let mut shared = Vec::new();
+        let mut i = 2;
+        while let Some(x) = l.get(i).filter(|x| x.is_list("shared")) {
+            let id = x.list()?.get(1)?.list()?.get(1)?.atom()?.to_string();
+            // De un modulo de este hilo o, en un hilo anidado, de uno que llego compartido.
+            let exports: Vec<(String, rsm_wasm::Extern)> = match st.named.get(&id) {
+                Some(&inst) => st.store.exports(inst).to_vec(),
+                None => st.foreign.get(&id)?.clone(),
+            };
+            let mems: Vec<(String, Arc<rsm_wasm::SharedMemory>)> = exports
+                .iter()
+                .filter_map(|(n, e)| match e {
+                    rsm_wasm::Extern::Memory(m) => st.store.shared_memory(*m).map(|sm| (n.clone(), sm.clone())),
+                    _ => None,
+                })
+                .collect();
+            shared.push((id, mems));
+            i += 1;
+        }
+        let body: Vec<Sexp> = l[i..].to_vec();
+        let mut runner = Runner { detail: self.detail, file: self.file.clone() };
+        let h = std::thread::spawn(move || {
+            let mut st = script::State::new();
+            for (id, mems) in shared {
+                let ex = mems.into_iter().map(|(n, m)| (n, rsm_wasm::Extern::Memory(st.store.adopt_shared_memory(m, false)))).collect();
+                st.foreign.insert(id, ex);
+            }
+            let mut c = Counts::default();
+            runner.run_cmds(&mut st, &body, &mut c);
+            c
+        });
+        Some((name, h))
+    }
+
+    fn run_cmds(&mut self, st: &mut script::State, cmds: &[Sexp], c: &mut Counts) {
+        let mut threads: std::collections::HashMap<String, std::thread::JoinHandle<Counts>> = std::collections::HashMap::new();
+        for cmd in cmds {
             let line = cmd.line();
             let Some(l) = cmd.list() else { continue };
             let head = cmd.head().unwrap_or("");
@@ -129,7 +175,7 @@ impl Runner {
                         let inst = l.get(2).and_then(|x| x.atom()).map(|s| s.to_string());
                         let def = l.get(3).and_then(|x| x.atom()).unwrap_or("");
                         let Some(cm) = st.defs.get(def).cloned() else {
-                            self.report(false, line, "definicion desconocida", &mut c);
+                            self.report(false, line, "definicion desconocida", c);
                             continue;
                         };
                         match st.instantiate(&cm) {
@@ -140,7 +186,7 @@ impl Runner {
                                 }
                                 c.pass += 1;
                             }
-                            Err(e) => self.report(false, line, &format!("instanciacion: {e:?}"), &mut c),
+                            Err(e) => self.report(false, line, &format!("instanciacion: {e:?}"), c),
                         }
                         continue;
                     }
@@ -169,22 +215,39 @@ impl Runner {
                                         }
                                         c.pass += 1;
                                     }
-                                    Err(e) => self.report(false, line, &format!("instanciacion: {e:?}"), &mut c),
+                                    Err(e) => self.report(false, line, &format!("instanciacion: {e:?}"), c),
                                 }
                             }
                             Err(e) => {
                                 if let Some(d) = std::env::var_os("RSM_WAST_VOLCAR") {
                                     let _ = std::fs::write(PathBuf::from(d).join(format!("{}-{line}.wasm", self.file.replace('/', "_"))), &b);
                                 }
-                                self.report(false, line, &format!("modulo valido rechazado: {e}"), &mut c)
+                                self.report(false, line, &format!("modulo valido rechazado: {e}"), c)
                             }
                         },
                         ModSrc::Quote | ModSrc::QuoteBytes(_) => c.skip += 1,
-                        ModSrc::Error(e) => self.report(false, line, &format!("WAT: {e}"), &mut c),
+                        ModSrc::Error(e) => self.report(false, line, &format!("WAT: {e}"), c),
                     }
                 }
+                "thread" => match self.spawn_thread(st, l) {
+                    Some((name, h)) => {
+                        threads.insert(name, h);
+                    }
+                    None => self.report(false, line, "thread mal formado", c),
+                },
+                "wait" => match l.get(1).and_then(|x| x.atom()).and_then(|n| threads.remove(n)) {
+                    Some(h) => match h.join() {
+                        Ok(tc) => *c += tc,
+                        Err(_) => self.report(false, line, "el hilo hizo panico", c),
+                    },
+                    None => self.report(false, line, "hilo desconocido", c),
+                },
                 "register" => {
                     let name = l.get(1).and_then(|x| x.string()).map(|s| String::from_utf8_lossy(s).into_owned()).unwrap_or_default();
+                    if let Some(ex) = l.get(2).and_then(|x| x.atom()).and_then(|n| st.foreign.get(n)) {
+                        st.registered_foreign.insert(name, ex.clone());
+                        continue;
+                    }
                     let inst = match l.get(2).and_then(|x| x.atom()) {
                         Some(n) => st.named.get(n).copied(),
                         None => st.current,
@@ -195,8 +258,8 @@ impl Runner {
                 }
                 "invoke" | "get" => match st.action(cmd) {
                     Ok(Ok(_)) => c.pass += 1,
-                    Ok(Err(t)) => self.report(false, line, &format!("trampa inesperada: {t}"), &mut c),
-                    Err(e) => self.report(false, line, &e, &mut c),
+                    Ok(Err(t)) => self.report(false, line, &format!("trampa inesperada: {t}"), c),
+                    Err(e) => self.report(false, line, &e, c),
                 },
                 "assert_return" => {
                     let Some(act) = l.get(1) else { continue };
@@ -204,10 +267,10 @@ impl Runner {
                     match (st.action(act), expects) {
                         (Ok(Ok(vals)), Ok(ex)) => {
                             let ok = vals.len() == ex.len() && vals.iter().zip(&ex).all(|(v, e)| script::matches(&st.store, v, e));
-                            self.report(ok, line, &format!("assert_return: {vals:?} frente a {ex:?}"), &mut c);
+                            self.report(ok, line, &format!("assert_return: {vals:?} frente a {ex:?}"), c);
                         }
-                        (Ok(Err(t)), _) => self.report(false, line, &format!("assert_return: trampa {t}"), &mut c),
-                        (Err(e), _) | (_, Err(e)) => self.report(false, line, &format!("assert_return: {e}"), &mut c),
+                        (Ok(Err(t)), _) => self.report(false, line, &format!("assert_return: trampa {t}"), c),
+                        (Err(e), _) | (_, Err(e)) => self.report(false, line, &format!("assert_return: {e}"), c),
                     }
                 }
                 "assert_trap" | "assert_exhaustion" | "assert_exception" => {
@@ -218,9 +281,9 @@ impl Runner {
                         match module_bytes(act) {
                             ModSrc::Bytes(b) => match rsm_wasm::compile(&b).map_err(|e| e.to_string()).map(|cm| st.instantiate(&cm)) {
                                 Ok(Err(InstantiateError::Trap(t))) => {
-                                    self.report(script::trap_matches(&t, &msg), line, &format!("trampa {t} frente a {msg}"), &mut c)
+                                    self.report(script::trap_matches(&t, &msg), line, &format!("trampa {t} frente a {msg}"), c)
                                 }
-                                other => self.report(false, line, &format!("{head}: {other:?}"), &mut c),
+                                other => self.report(false, line, &format!("{head}: {other:?}"), c),
                             },
                             _ => c.skip += 1,
                         }
@@ -233,10 +296,10 @@ impl Runner {
                                 "assert_exhaustion" => t.kind == TrapKind::StackExhausted,
                                 _ => script::trap_matches(&t, &msg),
                             };
-                            self.report(ok, line, &format!("{head}: {t} frente a {msg}"), &mut c);
+                            self.report(ok, line, &format!("{head}: {t} frente a {msg}"), c);
                         }
-                        Ok(Ok(v)) => self.report(false, line, &format!("{head}: sin trampa ({v:?})"), &mut c),
-                        Err(e) => self.report(false, line, &format!("{head}: {e}"), &mut c),
+                        Ok(Ok(v)) => self.report(false, line, &format!("{head}: sin trampa ({v:?})"), c),
+                        Err(e) => self.report(false, line, &format!("{head}: {e}"), c),
                     }
                 }
                 "assert_unlinkable" | "assert_uninstantiable" => match l.get(1).map(module_bytes) {
@@ -244,9 +307,9 @@ impl Runner {
                         Ok(cm) => match st.instantiate(&cm) {
                             Err(InstantiateError::Link(_)) if head == "assert_unlinkable" => c.pass += 1,
                             Err(InstantiateError::Trap(_)) if head == "assert_uninstantiable" => c.pass += 1,
-                            other => self.report(false, line, &format!("{head}: {other:?}"), &mut c),
+                            other => self.report(false, line, &format!("{head}: {other:?}"), c),
                         },
-                        Err(e) => self.report(false, line, &format!("{head}: no compila: {e}"), &mut c),
+                        Err(e) => self.report(false, line, &format!("{head}: no compila: {e}"), c),
                     },
                     _ => c.skip += 1,
                 },
@@ -261,7 +324,7 @@ impl Runner {
                                     "{kind}: aceptado ({})",
                                     l.get(2).and_then(|x| x.string()).map(|s| String::from_utf8_lossy(s).into_owned()).unwrap_or_default()
                                 ),
-                                &mut c,
+                                c,
                             ),
                             Err(_) => c.pass += 1,
                         },
@@ -271,7 +334,7 @@ impl Runner {
                             if kind == "assert_malformed" {
                                 c.pass += 1;
                             } else {
-                                self.report(false, line, &format!("WAT en assert_invalid: {e}"), &mut c);
+                                self.report(false, line, &format!("WAT en assert_invalid: {e}"), c);
                             }
                         }
                         None => c.skip += 1,
@@ -280,7 +343,12 @@ impl Runner {
                 _ => c.skip += 1,
             }
         }
-        c
+        for (_, h) in threads {
+            match h.join() {
+                Ok(tc) => *c += tc,
+                Err(_) => c.fail += 1,
+            }
+        }
     }
 }
 
@@ -323,7 +391,12 @@ fn main() {
         std::process::exit(2);
     };
     // Con la raiz del repositorio `WebAssembly/spec`: `test/core` y `test/legacy` por separado.
-    let sets: Vec<(&str, PathBuf)> = if root.join("test/core").is_dir() {
+    // Con la de `WebAssembly/threads` (solo `test/core/threads`): la suite `wasm-threads`.
+    let mut suite = "wasm-spec";
+    let sets: Vec<(&str, PathBuf)> = if root.join("test/core/threads").is_dir() && !root.join("test/core/i32.wast").exists() {
+        suite = "wasm-threads";
+        vec![("threads", root.join("test/core/threads"))]
+    } else if root.join("test/core").is_dir() {
         vec![("core", root.join("test/core")), ("legacy", root.join("test/legacy"))]
     } else {
         vec![("total", root.clone())]
@@ -332,7 +405,7 @@ fn main() {
     for (key, dir) in sets {
         let t = run_dir(&dir, detail);
         println!("TOTAL {key} {}/{} (omitidas {})", t.pass, t.pass + t.fail, t.skip);
-        lines.push(format!("SUITE wasm-spec {key} {}", t.pass));
+        lines.push(format!("SUITE {suite} {key} {}", t.pass));
     }
     for l in lines {
         println!("{l}");

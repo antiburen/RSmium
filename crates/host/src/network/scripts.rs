@@ -37,6 +37,8 @@ pub struct ScriptPolicy {
     /// «Abrir los PDF en RSmium»: si no, se descargan y las paginas no ven el visor.
     pub pdf_viewer: bool,
     time_zone: Vec<(i64, i32)>,
+    /// Lo que el usuario cambio en incognito, encima de `sites`. Solo en memoria.
+    incognito_sites: HashMap<String, bool>,
     visited: HashMap<(String, String), VecDeque<String>>,
 }
 
@@ -51,6 +53,7 @@ impl Default for ScriptPolicy {
             reduced_motion: rsm_sys::window::prefers_reduced_motion(),
             pdf_viewer: true,
             time_zone: zone_table(now - span, now + span, &|t| rsm_sys::time::offsets_at(t).map(|o| o.total_minutes).unwrap_or(0)),
+            incognito_sites: HashMap::new(),
             visited: HashMap::new(),
         }
     }
@@ -124,6 +127,26 @@ impl ScriptPolicy {
         }
     }
 
+    /// El usuario cambia si el sitio de `url` puede ejecutar scripts. En incognito se recuerda
+    /// solo en memoria; si no, en `permissions`, y devuelve `true` (hay que guardar el perfil).
+    pub fn toggle_site(&mut self, permissions: &mut Vec<(String, u32)>, url: &Url, incognito: bool) -> bool {
+        let allow = !self.allows_in(url, incognito);
+        let host = url.host_str().unwrap_or("");
+        if !incognito {
+            self.set_site(permissions, host, allow);
+            return true;
+        }
+        if !host.is_empty() {
+            self.incognito_sites.insert(host.to_string(), allow);
+        }
+        false
+    }
+
+    /// Se cerro la ultima ventana de incognito.
+    pub fn forget_incognito(&mut self) {
+        self.incognito_sites.clear();
+    }
+
     /// Es una preferencia de JavaScript: sobrevive a "restablecer permisos".
     pub fn is_preference(key: &str) -> bool {
         key.starts_with(PREFIX) || key == WEBM_KEY || key == GPU_OFF_KEY || key == rsm_profile::locale::UI_LANGUAGE_KEY || key == PDF_DOWNLOAD_KEY
@@ -134,12 +157,19 @@ impl ScriptPolicy {
         permissions.retain(|(k, _)| Self::is_preference(k));
     }
 
-    /// Si los documentos de `url` pueden ejecutar scripts.
+    /// Si los documentos de `url` pueden ejecutar scripts en el perfil normal.
     pub fn allows(&self, url: &Url) -> bool {
+        self.allows_in(url, false)
+    }
+
+    /// Como [`Self::allows`] en el perfil que sea: incognito hereda lo del normal (como Chrome
+    /// con JavaScript) y pone encima lo elegido en el.
+    pub fn allows_in(&self, url: &Url, incognito: bool) -> bool {
         if !matches!(url.scheme(), "http" | "https") {
             return false;
         }
-        url.host_str().and_then(|h| self.sites.get(h).copied()).unwrap_or(self.enabled)
+        let own = |h: &str| self.incognito_sites.get(h).filter(|_| incognito);
+        url.host_str().and_then(|h| own(h).or_else(|| self.sites.get(h)).copied()).unwrap_or(self.enabled)
     }
 
     pub fn environment(&self) -> ToRenderer {
@@ -176,7 +206,8 @@ impl ScriptPolicy {
 
     /// Mensaje que precede al documento `doc` de `page`.
     pub fn context(&self, page: PageId, doc: DocumentId, ctx: &DocContext, net: &NetContext, referrer: String, history_length: u32) -> ToRenderer {
-        let enabled = self.allows(&ctx.url) || ctx.url.scheme() == "about" && ctx.network_url().is_some_and(|u| self.allows(&u));
+        let allows = |u: &Url| self.allows_in(u, net.incognito);
+        let enabled = allows(&ctx.url) || ctx.url.scheme() == "about" && ctx.network_url().is_some_and(|u| allows(&u));
         let opaque = ctx.origin.is_opaque();
         let (mut cookies, mut local, mut visited) = (String::new(), Vec::new(), Vec::new());
         if let Some(url) = ctx.network_url().filter(|_| enabled) {
@@ -216,8 +247,10 @@ impl ScriptPolicy {
             referrer,
             history_length: history_length.max(1),
             time_origin_ms: unix_ms(),
+            navigation: crate::timing::no_timing(),
             // Lo pone quien carga el documento de una pestana; en un marco no hay notificaciones.
             notifications: None,
+            cross_origin_isolated: ctx.isolation.capability(),
         }
     }
 }
@@ -354,6 +387,7 @@ mod tests {
                 origin: url.origin(),
                 address_space: rsm_net::AddressSpace::Public,
                 url,
+                isolation: Default::default(),
             }
         };
         let (a, b) = (ctx("https://a.example/"), ctx("https://b.example/"));

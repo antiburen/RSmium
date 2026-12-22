@@ -24,6 +24,9 @@ pub struct State {
     pub named: HashMap<String, u32>,
     pub defs: HashMap<String, Arc<CompiledModule>>,
     pub current: Option<u32>,
+    /// Modulos de otro hilo (`thread ... (shared (module $M))`): sus memorias compartidas.
+    pub foreign: HashMap<String, Vec<(String, Extern)>>,
+    pub registered_foreign: HashMap<String, Vec<(String, Extern)>>,
 }
 
 /// Resultado esperado.
@@ -78,7 +81,17 @@ impl State {
         if let Ok(m) = store.alloc_memory(1, Some(2), false, true) {
             spectest.insert("shared_memory", Extern::Memory(m));
         }
-        State { store, host: SpecHost, spectest, registered: HashMap::new(), named: HashMap::new(), defs: HashMap::new(), current: None }
+        State {
+            store,
+            host: SpecHost,
+            spectest,
+            registered: HashMap::new(),
+            named: HashMap::new(),
+            defs: HashMap::new(),
+            current: None,
+            foreign: HashMap::new(),
+            registered_foreign: HashMap::new(),
+        }
     }
 
     pub fn instantiate(&mut self, cm: &Arc<CompiledModule>) -> Result<u32, InstantiateError> {
@@ -87,7 +100,10 @@ impl State {
             let e = if imp.module == "spectest" {
                 self.spectest.get(imp.name.as_str()).copied()
             } else {
-                self.registered.get(&imp.module).and_then(|&i| self.store.export(i, &imp.name))
+                match self.registered.get(&imp.module) {
+                    Some(&i) => self.store.export(i, &imp.name),
+                    None => self.registered_foreign.get(&imp.module).and_then(|ex| ex.iter().find(|(n, _)| *n == imp.name).map(|(_, e)| *e)),
+                }
             };
             match e {
                 Some(e) => imports.push(e),

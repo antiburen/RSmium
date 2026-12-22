@@ -33,6 +33,8 @@ fn error_ctor(rt: &mut Runtime, a: Args) -> Res<Value> {
         rt.def(o, atom::MESSAGE, m, A_WC);
     }
     install_cause(rt, o, rt.arg(&a, 1))?;
+    // Como en V8, el propio constructor no sale en la pila.
+    rt.hide_native();
     rt.capture_stack(o);
     Ok(Value::obj(o))
 }
@@ -50,6 +52,8 @@ fn aggregate_ctor(rt: &mut Runtime, a: Args) -> Res<Value> {
     let list = rt.iterate(rt.arg(&a, 0))?;
     let arr = rt.new_array(list);
     rt.def(o, atom::ERRORS, Value::obj(arr), A_WC);
+    // Como en V8, el propio constructor no sale en la pila.
+    rt.hide_native();
     rt.capture_stack(o);
     Ok(Value::obj(o))
 }
@@ -64,6 +68,7 @@ fn capture_stack_trace(rt: &mut Runtime, a: Args) -> Res<Value> {
         Some(f) => rt.frames.iter().rev().position(|fr| fr.func == f).map_or(usize::MAX, |i| i + 1),
         None => 0,
     };
+    rt.hide_native();
     let s = rt.stack_text(o, skip);
     if !rt.define(o, atom::STACK, Desc::data(s, A_WC))? {
         return Err(rt.type_err("Cannot define property stack, object is not extensible"));

@@ -242,6 +242,22 @@ impl Runtime {
         Ok(self.keep(r))
     }
 
+    /// Ejecuta una funcion de la biblioteca anotandola en `natives` (para la pila). Llamar de una
+    /// nativa al script no cuesta nada: la suya sigue apilada.
+    #[inline(always)]
+    pub(crate) fn run_native(&mut self, nf: NativeFn, a: Args) -> Res<Value> {
+        self.natives.push(NativeAt { f: a.callee.0, depth: self.frames.len() as u32, this: a.this, ctor: !a.new_target.is_empty() });
+        let r = nf(self, a);
+        self.natives.pop();
+        r
+    }
+    /// La nativa en curso no sale en la pila (`new Error`, `captureStackTrace`).
+    pub(crate) fn hide_native(&mut self) {
+        if let Some(n) = self.natives.last_mut() {
+            n.f = u32::MAX;
+        }
+    }
+
     /// Llama a una funcion cualquiera desde codigo nativo.
     pub(crate) fn call(&mut self, f: Value, this: Value, args: &[Value]) -> Res<Value> {
         let Some(fo) = f.as_obj() else { return Err(self.not_fn(f)) };
@@ -300,7 +316,7 @@ impl Runtime {
             }
             &Kind::Native(f, _) | &Kind::NativeData(f, _) => {
                 let prev = self.enter_fn_realm(fo)?;
-                let r = f(self, Args { this, base: args as u32, argc: argc as u32, new_target, callee: fo });
+                let r = self.run_native(f, Args { this, base: args as u32, argc: argc as u32, new_target, callee: fo });
                 if let Some(p) = prev {
                     self.restore_realm(p);
                 }
@@ -1248,7 +1264,7 @@ impl Runtime {
                     }
                     Op::Closure(d, i) => {
                         safepoint!();
-                        let id = code.children[i as usize];
+                        let id = code.children()[i as usize];
                         let Some(child) = self.code(id) else { throw!(self.type_err("bad bytecode")) };
                         let captured: Upvals =
                             child.upvals.iter().map(|u| if u.from_reg { self.stack[base + u.idx as usize] } else { ups[u.idx as usize] }).collect();
@@ -1259,7 +1275,7 @@ impl Runtime {
                         sync!();
                         let i = target!();
                         pc += 1;
-                        let id = code.children[i as usize];
+                        let id = code.children()[i as usize];
                         let Some(child) = self.code(id) else { throw!(self.type_err("bad bytecode")) };
                         let captured: Box<[Value]> =
                             child.upvals.iter().map(|u| if u.from_reg { self.stack[base + u.idx as usize] } else { ups[u.idx as usize] }).collect();
@@ -1324,7 +1340,7 @@ impl Runtime {
                                 Kind::Native(nf, _) | Kind::NativeData(nf, _) if self.heap.obj(fo).realm == self.heap.realm => {
                                     sync!();
                                     let a = Args { this: reg!(b + 1), base: args as u32, argc: argc as u32, new_target: Value::EMPTY, callee: fo };
-                                    let r = tri!(nf(self, a));
+                                    let r = tri!(self.run_native(nf, a));
                                     reg!(d) = r;
                                     self.tmp.truncate(tmp_base);
                                     continue;
@@ -1367,7 +1383,7 @@ impl Runtime {
                                 reg!(d) = x;
                                 continue;
                             };
-                            let Some(es) = code.rare.as_ref().and_then(|r| r.evals.get(site)) else { throw!(self.type_err("bad bytecode")) };
+                            let Some(es) = code.extra().and_then(|x| x.evals.get(site)) else { throw!(self.type_err("bad bytecode")) };
                             let captured: Box<[Value]> =
                                 es.cells.iter().map(|u| if u.from_reg { self.stack[base + u.idx as usize] } else { ups[u.idx as usize] }).collect();
                             let fo = tri!(self.compile_eval(src, Some(es.env.clone()), captured));
@@ -1383,6 +1399,9 @@ impl Runtime {
                         let is_super = matches!(op, Op::SuperCall(..));
                         let f = reg!(b);
                         let (nt, args) = if is_super { (reg!(b + 1), base + b as usize + 2) } else { (f, base + b as usize + 1) };
+                        if !is_super && !self.is_ctor(f) {
+                            throw!(self.new_site_not_ctor(f));
+                        }
                         if let Some(fo) = f.as_obj()
                             && self.heap.obj(fo).flags & oflags::CTOR != 0
                             && let Kind::Func(fd) = &self.heap.obj(fo).kind
@@ -1405,6 +1424,9 @@ impl Runtime {
                         let is_super = matches!(op, Op::SuperArr(..));
                         let f = reg!(b);
                         let (nt, arr) = if is_super { (reg!(b + 1), reg!(b + 2)) } else { (f, reg!(b + 1)) };
+                        if !is_super && !self.is_ctor(f) {
+                            throw!(self.new_site_not_ctor(f));
+                        }
                         let list = match arr.as_obj() {
                             Some(a) => self.heap.obj(a).elems().to_vec(),
                             None => Vec::new(),
@@ -2184,25 +2206,21 @@ impl Runtime {
     }
 
     fn template_object(&mut self, code: &Rc<Code>, i: usize) -> Res<Value> {
-        let Some(rare) = &code.rare else { return Ok(Value::UNDEFINED) };
-        if let Some(&v) = rare.tpl_cache.borrow().get(i)
+        let Some(x) = code.extra() else { return Ok(Value::UNDEFINED) };
+        if let Some(&v) = x.tpl_cache.borrow().get(i)
             && v.is_object()
         {
             return Ok(v);
         }
-        let parts = &rare.templates[i];
+        let parts = &x.templates[i];
         let cooked: Vec<Value> = parts.iter().map(|p| p.0.map_or(Value::UNDEFINED, Value::str)).collect();
         let raw: Vec<Value> = parts.iter().map(|p| Value::str(p.1)).collect();
         let (c, r) = (self.new_array(cooked), self.new_array(raw));
         self.freeze(r)?;
         self.def(c, atom::RAW, Value::obj(r), 0);
         self.freeze(c)?;
-        let mut cache = rare.tpl_cache.borrow_mut();
-        if cache.len() <= i {
-            cache.resize(rare.templates.len(), Value::UNDEFINED);
-        }
-        cache[i] = Value::obj(c);
-        drop(cache);
+        // Un hueco por plantilla, y `i` ya es una.
+        x.tpl_cache.borrow_mut()[i] = Value::obj(c);
         self.heap.remember(Value::obj(c));
         Ok(Value::obj(c))
     }
@@ -2261,7 +2279,11 @@ impl Runtime {
             }
             if no == self.proto(P::GeneratorNext) && matches!(&self.heap.obj(io).kind, Kind::Gen(d) if d.kind == CoKind::Generator) {
                 self.tick()?;
-                match self.generator_step(io, 0, Value::UNDEFINED)? {
+                // Sin pasar por `next`, pero la pila lo muestra como si se llamara (`at g.next`).
+                self.natives.push(NativeAt { f: no.0, depth: self.frames.len() as u32, this: it, ctor: false });
+                let step = self.generator_step(io, 0, Value::UNDEFINED);
+                self.natives.pop();
+                match step? {
                     GenStep::Yield(v) => return Ok(Some(v)),
                     GenStep::Return(_) => return Ok(None),
                     GenStep::Raw(v) => raw = v,

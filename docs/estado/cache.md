@@ -50,19 +50,30 @@ particion) con un indice (caches, entradas sin cuerpo, relleno y la clave del re
 sellado con DPAPI con su propia entropia (`rsmium-cache-storage-v1`) y con la particion dentro, que se comprueba al leer.
 Cada perfil tiene su motor en su propio hilo (sellar, escribir, buscar o borrar nunca detiene al broker, que es el hilo
 de la interfaz). Las llamadas de cada cliente se atienden en orden y por turnos entre renderers y, dentro de cada uno,
-entre sus documentos y workers, asi que las lecturas grandes de una pestana no dejan sin servicio a las demas; un
-borrado de datos va detras de todo lo encolado antes y, si se cierra antes de llegar a el, se aplica al cerrar. Las violaciones vuelven al broker y expulsan al renderer. Contrapresion: con mas de 128 MiB de
-respuestas sin recoger el hilo deja de atender llamadas (no de guardar, borrar ni soltar clientes), y el broker recoge
-como mucho 64 MiB por vuelta. El guardado periodico de la interfaz solo lo pide; solo el cierre espera a que este en
-disco, sin esperar a la cola. Por renderer (no por documento ni worker): 4096 corrientes, una llamada a medias de
-como mucho `MAX_CALL` (cabe el mayor `put`) y `MAX_IN_FLIGHT` bytes de llamadas sin respuesta; pasarse expulsa, y la API
-de la pagina tendra que respetarlo (rechazar antes un lote mayor y esperar respuestas). Escritura atomica; los cuerpos
-van a disco al guardarse y los indices como mucho cada segundo, con tope (100.000 entradas, 64 MiB de indice y 192 MiB
+entre sus documentos y workers, asi que las lecturas grandes de una pestana no dejan sin servicio a las demas. Una
+consulta o un lote largos ceden el hilo cada 20.000 pasos (mirar una entrada es un paso; escribir un cuerpo, mil) y se
+siguen despues, con su particion ocupada hasta que terminan y como mucho uno a medias por renderer. Las llamadas esperan
+en la cola tal como llegaron y el hilo las decodifica al atenderlas; las de una pagina que se cierra salen de la cola en
+el acto. Un borrado de datos va detras de todo lo encolado antes y, si se cierra antes de llegar a el, se aplica al
+cerrar. Las violaciones vuelven al broker y expulsan al renderer. Las respuestas van a una cola por renderer que le da trozos a
+su canal mientras caben (hasta 16 MiB en el canal) y sigue cuando se vacia: ningun trozo se tira. Contrapresion: con 32
+MiB de respuestas sin entregar a un renderer el hilo deja de atenderle (no de guardar, borrar ni soltar clientes), y con
+128 MiB entre todos solo atiende a los que no tienen nada pendiente; el broker recoge como mucho 64 MiB por vuelta. El guardado periodico de la interfaz solo lo pide; solo el cierre espera a que este en
+disco, sin esperar a la cola ni a que termine un lote a medias: se guarda lo confirmado antes de el, y al cerrar lo
+que esta a medias se abandona. Por renderer (no por documento ni worker): 4096 corrientes, una llamada a medias de
+como mucho `MAX_CALL` (cabe el mayor `put`), `MAX_IN_FLIGHT` bytes de llamadas sin respuesta y 1.048.576 llamadas;
+pasarse expulsa (la API de la pagina lo respeta: rechaza antes un lote mayor y espera respuestas). Entre todos los
+renderers de un perfil, 512 MiB de llamadas: por encima, a cada uno le queda su parte a partes iguales, y una llamada de
+mas de 64 KiB que no cabe en ella se descarta segun llega y se contesta, en su orden, con `QuotaExceededError`.
+Escritura atomica; los cuerpos van a disco al guardarse y los indices cada segundo, tambien con llamadas sin parar, con
+tope (100.000 entradas, 64 MiB de indice y 192 MiB
 de memoria al leerlo por particion, la misma con la que se lee: por encima, `QuotaExceededError`); los cuerpos que ningun indice cita se borran al cargar. Un indice que no
 se puede leer no se pisa: esa particion no se usa en la sesion. Las particiones se cargan al usarse y, por encima de 64
 MiB de indices en memoria, se descargan las que no tienen caches abiertas ni cambios pendientes; por encima del doble,
-tambien las abiertas que se pueden recargar sin perder nada. Cada entrada se busca por su URL sin consulta (indice por
-cache) y los lotes se deshacen con un registro, sin copiar la cache. El borrado de datos del sitio (por sitio y por
+tambien las abiertas que se pueden recargar sin perder nada. Cada entrada se busca por su URL (indices por cache, con y
+sin consulta), su `Vary` se lee una vez al guardarla (sin repetidos; mas de 64 nombres distintos se rechaza como `*`,
+con `TypeError`) y los lotes se deshacen con un registro, sin copiar la cache. Una cache borrada que sigue abierta
+conserva en disco los cuerpos que ya tenia hasta que se suelta. El borrado de datos del sitio (por sitio y por
 intervalo, con la fecha guardada de cada particion) llega tambien a lo que esta solo en disco; las caches que siguen
 abiertas pasan a vivir solo en memoria y la particion estrena clave de relleno. Los cuerpos nuevos de una cache borrada
 que sigue abierta no van a disco: cuentan en la memoria, con un tope de 256 MiB (64 MiB por sitio), y se sueltan con su
@@ -97,7 +108,10 @@ hasta 14.431 KiB fijo por URL y particion.
 - El indice de una particion se guarda entero en cada cambio (con el tope de arriba), no por partes.
 - Un mismo renderer con muchos sitios registrables distintos (`*.github.io`) puede ocupar varias cuotas de sitio; el
   tope de desalojo por renderer y hora lo limita, pero no hay cuota por renderer.
-- Un solo hilo por perfil: los turnos reparten entre pestanas, pero una lectura enorme ocupa el hilo mientras dura.
+- Un solo hilo por perfil: las consultas y los lotes largos ceden por turnos, pero cada turno (hasta 20 escrituras de
+  cuerpos, o 100 lecturas), una operacion suelta de un lote y guardar un indice grande no se interrumpen.
+- `put` de una respuesta cuyo flujo la pagina ya tomo (`response.body`, o un flujo suyo) la lee como `reader.read()`:
+  un `then` que la pagina ponga en `Object.prototype` puede cambiar lo que se lee.
 - El cuerpo de las respuestas opacas no se guarda (el renderer tampoco lo recibe nunca): sin service workers, la pagina no
   puede usarlo. `match` devuelve una respuesta opaca vacia.
 - `navigator.storage.persist()` da siempre `false` (no hay permiso de almacenamiento persistente).

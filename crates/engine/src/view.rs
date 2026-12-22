@@ -16,7 +16,7 @@ use crate::paint::Canvas;
 use crate::selection::{Find, Selection};
 use crate::svg;
 use crate::util::{self, trim};
-use rsm_css::values::UrlRef;
+use rsm_css::values::{Content, ContentItem, UrlRef};
 use rsm_css::{ComputedStyle, Device, ElementState, MediaList, ParseOptions, StateFlags, StyleEngine};
 use rsm_dom::{Document, Namespace, NodeId};
 use rsm_layout::{Anchor, Layout, NaturalSize, ReplacedContent, ShaperMetrics, StyleChange};
@@ -322,6 +322,10 @@ pub(crate) struct View {
     style_pending: bool,
     /// Pasadas de layout hechas (para pruebas y diagnostico).
     pub layout_passes: u64,
+    /// Cajas colocadas de nuevo por esas pasadas (para pruebas y diagnostico).
+    pub boxes_laid_out: u64,
+    /// Elementos recalculados por las pasadas de estilos (para pruebas y diagnostico).
+    pub restyled_elements: u64,
     /// Veces que se leyo de nuevo la hoja de un `<style>` que cambio un script.
     pub style_installs: u64,
     /// Ya hubo una pasada completa: los avisos del DOM sirven de algo.
@@ -347,6 +351,10 @@ pub(crate) struct View {
     /// Estilos de lo que muestran los `<use>` sin tener caja, con la pasada y la version del
     /// documento con que se calcularon.
     pub svg_hidden: ((u64, u64), crate::svg::Hidden),
+    /// `<use>` de SVG del documento, al dia con las inserciones; `None` hasta buscarlos una vez.
+    svg_uses: Option<Vec<NodeId>>,
+    /// Salieron nodos desde la ultima pasada: alguno podia estar animado.
+    nodes_removed: bool,
     /// Desplazamientos que no son cero, para conservarlos al cambiar de fuentes.
     scrolled: HashMap<NodeId, (f32, f32)>,
     glides: Vec<Glide>,
@@ -421,6 +429,8 @@ impl View {
             relayout: true,
             style_pending: false,
             layout_passes: 0,
+            boxes_laid_out: 0,
+            restyled_elements: 0,
             style_installs: 0,
             laid_out: false,
             check_fonts: true,
@@ -433,6 +443,8 @@ impl View {
             images_due: None,
             images_checked: 0,
             svg_hidden: ((u64::MAX, 0), Default::default()),
+            svg_uses: None,
+            nodes_removed: false,
             scrolled: HashMap::new(),
             glides: Vec::new(),
             hidden_since: (!env.visible).then(Instant::now),
@@ -608,6 +620,13 @@ impl View {
     // --- Avisos del DOM ---
 
     pub fn node_inserted(&mut self, doc: &Document, n: NodeId) {
+        if let Some(uses) = &mut self.svg_uses {
+            uses.extend(std::iter::once(n).chain(doc.descendants(n)).filter(|d| crate::svg::is_use(doc, *d)));
+            // Un script que los pone y quita sin consultar nada no hace crecer la lista.
+            if uses.len() > crate::svg::MAX_TRACKED_USES {
+                self.svg_uses = None;
+            }
+        }
         if !self.laid_out {
             return;
         }
@@ -626,6 +645,7 @@ impl View {
         self.layout.children_changed(doc, parent);
         self.dirty = true;
         self.relayout = true;
+        self.nodes_removed = true;
         let gone = |n: &NodeId| !doc.is_connected(*n);
         self.ui.hover.retain(|n| !gone(n));
         self.ui.active.retain(|n| !gone(n));
@@ -640,12 +660,26 @@ impl View {
 
     pub fn attribute_changed(&mut self, doc: &Document, n: NodeId, name: &str, old: Option<&str>) {
         self.styles.attribute_changed(doc, n, name, old);
-        self.layout.node_changed(doc, n);
+        // Como en Blink, lo que solo importa al estilo no toca las cajas: si cambia algo de ellas
+        // lo ve el layout al comparar estilos, y lo que es solo de pintura no recoloca nada.
+        if !style_only_attribute(name) || self.style_pending || self.shown_by_content(n, name) {
+            self.layout.node_changed(doc, n);
+        }
         let tag = doc.element(n).map(|e| e.name.as_str());
         if matches!(tag.as_deref(), Some("input" | "textarea" | "select" | "button")) {
             self.shared.forms.borrow_mut().refresh(doc, n);
         }
         self.dirty = true;
+    }
+
+    /// El atributo se ve como texto generado (`content: attr(...)`) del elemento o de sus
+    /// pseudoelementos.
+    fn shown_by_content(&self, n: NodeId, name: &str) -> bool {
+        use rsm_css::PseudoElement as P;
+        let shows =
+            |st: &Rc<ComputedStyle>| matches!(&st.misc.content, Content::Items(i) if i.iter().any(|i| matches!(i, ContentItem::Attr(a) if **a == *name)));
+        let pseudos = [P::Before, P::After, P::Marker].into_iter().filter_map(|p| self.styles.pseudo_style(n, p));
+        self.styles.style(n).into_iter().chain(pseudos).any(|st| shows(&st))
     }
 
     /// Cambio el texto contenido directamente en `parent`.
@@ -878,19 +912,32 @@ impl View {
         if self.dirty {
             self.dirty = false;
             self.animate = false;
-            self.anims.release(&mut self.styles);
+            // Como en Blink, los valores animados de este instante entran en la misma pasada que
+            // los cambios del DOM; el motor de estilos guarda aparte el estilo sin ellos para las
+            // animaciones. Antes se retiraban, se recalculaba y se volvian a poner: dos pasadas
+            // por cada elemento animado tras cada cambio (AliExpress, en cada consulta de layout).
+            self.anims.apply(&mut self.styles, now);
             let st = state(&self.ui, &self.shared, doc);
             let before = self.styles.restyle_generation();
             let s = self.styles.restyle(doc, &st);
+            self.restyled_elements += s.elements as u64;
             note_restyled(&self.styles, before, &mut self.images_due);
+            let passed = self.styles.restyle_generation() != before;
             if s.elements > 0 {
                 change = StyleChange::Unknown;
-                let changed = self.styles.restyled_since(before).map(<[NodeId]>::to_vec);
+            }
+            let gone = if std::mem::take(&mut self.nodes_removed) { self.anims.disconnected(doc) } else { Vec::new() };
+            if passed || !gone.is_empty() {
+                let changed = match passed {
+                    true => self.styles.restyled_since(before).map(|c| c.iter().copied().chain(gone).collect()),
+                    false => Some(gone),
+                };
                 self.anims.detect_in(doc, &mut self.styles, &st, now, changed);
             }
+            // Solo las que empiezan, cambian o acaban con esta pasada.
             if self.anims.apply(&mut self.styles, now) {
                 let before = self.styles.restyle_generation();
-                self.styles.restyle(doc, &st);
+                self.restyled_elements += self.styles.restyle(doc, &st).elements as u64;
                 note_restyled(&self.styles, before, &mut self.images_due);
                 change = StyleChange::Unknown;
             }
@@ -899,7 +946,7 @@ impl View {
             if self.anims.apply(&mut self.styles, now) {
                 let st = state(&self.ui, &self.shared, doc);
                 let before = self.styles.restyle_generation();
-                self.styles.restyle(doc, &st);
+                self.restyled_elements += self.styles.restyle(doc, &st).elements as u64;
                 note_restyled(&self.styles, before, &mut self.images_due);
                 change = StyleChange::Unknown;
             }
@@ -908,7 +955,7 @@ impl View {
         if key != self.svg_hidden.0 {
             self.svg_hidden.0 = key;
             let st = state(&self.ui, &self.shared, doc);
-            crate::svg::page_hidden_styles(doc, &mut self.styles, &st, &mut self.svg_hidden.1);
+            crate::svg::page_hidden_styles(doc, &mut self.styles, &st, &mut self.svg_uses, &mut self.svg_hidden.1);
         }
         change
     }
@@ -936,7 +983,8 @@ impl View {
         self.layout_passes += 1;
         self.relayout = false;
         self.laid_out = true;
-        self.layout.update(doc, &self.styles, if first { StyleChange::Unknown } else { change });
+        let stats = self.layout.update(doc, &self.styles, if first { StyleChange::Unknown } else { change });
+        self.boxes_laid_out += stats.laid_out as u64;
         self.containers(doc);
         self.canvas.stale = true;
         if !self.scrolled.is_empty() && first {
@@ -990,12 +1038,13 @@ impl View {
             let st = state(&self.ui, &self.shared, doc);
             let before = self.styles.restyle_generation();
             let s = self.styles.restyle(doc, &st);
+            self.restyled_elements += s.elements as u64;
             note_restyled(&self.styles, before, &mut self.images_due);
             if s.elements == 0 {
                 return;
             }
             self.style_gen += 1;
-            self.layout.update(doc, &self.styles, StyleChange::Unknown);
+            self.boxes_laid_out += self.layout.update(doc, &self.styles, StyleChange::Unknown).laid_out as u64;
         }
     }
 
@@ -1311,6 +1360,11 @@ impl View {
             + self.shared.shaper().cache_bytes()
             + self.canvas.memory()
     }
+}
+
+/// Atributos que nada del layout lee del documento: solo cuentan a traves del estilo.
+fn style_only_attribute(name: &str) -> bool {
+    matches!(name, "class" | "style" | "id" | "title" | "role" | "tabindex") || name.starts_with("data-") || name.starts_with("aria-")
 }
 
 // --- `srcset`, `sizes` y `<picture>` ---

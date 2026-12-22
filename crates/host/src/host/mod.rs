@@ -15,6 +15,8 @@ pub use crate::graphics::gpu;
 use crate::graphics::{vsync, webgl};
 pub mod fonts;
 mod idb;
+pub mod isolation;
+mod storage_out;
 use crate::keepalive;
 use crate::network::sockets;
 pub use crate::network::{broker, scripts};
@@ -148,6 +150,8 @@ pub struct SiteKey {
     /// no comparte proceso con sus propias pestanas ni con el mismo incrustado en otra parte:
     /// su almacenamiento esta particionado y su memoria tambien debe estarlo.
     pub within: Option<String>,
+    /// Documento de un grupo aislado ([`isolation`]): por origen y aparte de los que no lo son.
+    pub isolated: bool,
 }
 
 impl SiteKey {
@@ -160,7 +164,7 @@ impl SiteKey {
         } else {
             site.serialize()
         };
-        SiteKey { site: s, incognito, within: None }
+        SiteKey { site: s, incognito, within: None, isolated: false }
     }
 
     /// Proceso del visor de PDF: uno por sitio del PDF, sitio de nivel superior y perfil, aparte
@@ -168,7 +172,7 @@ impl SiteKey {
     /// incruste la misma pagina: un PDF hostil no debe convivir con el extracto del banco.
     pub fn for_pdf(pdf: &Url, top: &Site, incognito: bool) -> SiteKey {
         let k = SiteKey::for_url(pdf, incognito);
-        SiteKey { site: format!("{PDF_SITE}{}", k.site), incognito, within: Some(top.serialize()) }
+        SiteKey { site: format!("{PDF_SITE}{}", k.site), within: Some(top.serialize()), ..k }
     }
 
     /// Si es la clave de un proceso del visor de PDF.
@@ -458,6 +462,8 @@ pub(crate) struct RendererHost {
     /// lo que enviaron), o en este momento si no contesta (colgado).
     retiring: Option<Instant>,
     retire_seq: Option<u32>,
+    /// Respuestas de IndexedDB y Cache Storage que esperan sitio en su canal.
+    storage: storage_out::StorageOut,
 }
 
 struct Surface {
@@ -768,6 +774,7 @@ impl Processes {
                 fetches: 0,
                 retiring: None,
                 retire_seq: None,
+                storage: Default::default(),
             },
         );
         self.by_key.insert(key.clone(), id);
@@ -879,6 +886,7 @@ impl Processes {
     /// Cierre ordenado: sus peticiones con `keepalive` siguen hasta su plazo.
     fn shutdown_host(&mut self, id: u32) {
         if let Some(h) = self.hosts.remove(&id) {
+            self.idb.set_backlog(id, 0);
             let _ = h.chan.send(ToRenderer::Shutdown {}.encode());
             if self.by_key.get(&h.key) == Some(&id) {
                 self.by_key.remove(&h.key);
@@ -1100,7 +1108,9 @@ impl Processes {
         let url = head.url.clone();
         let origin = if pdf { Origin::new_opaque() } else { url.origin() };
         let secure = url.origin().is_potentially_trustworthy();
-        p.ctx = Some(DocContext { top_site: Site::from_url(&url), top_origin: url.origin(), origin, address_space: head.address_space, url });
+        // El visor de PDF no ejecuta scripts: nunca aislado.
+        let isolation = if pdf { Default::default() } else { isolation::Isolation::top(&head.url, &head.headers) };
+        p.ctx = Some(DocContext { top_site: Site::from_url(&url), top_origin: url.origin(), origin, address_space: head.address_space, url, isolation });
         let response = broker::to_document_head(head);
         // Antes del documento, lo que sus scripts pueden usar con respuesta inmediata.
         let p = self.pages.get(&page)?;
@@ -1115,6 +1125,11 @@ impl Processes {
         }
         if !pdf && let ToRenderer::ScriptContext { notifications, .. } = &mut context {
             *notifications = decided;
+        }
+        if !pdf && let ToRenderer::ScriptContext { time_origin_ms, navigation, .. } = &mut context {
+            *navigation = crate::timing::navigation_timing(head);
+            // El origen de tiempo del documento es el principio de su peticion.
+            *time_origin_ms -= navigation.marks.last().map_or(0, |m| i64::from(*m / 10));
         }
         let _ = self.send_page(page, context);
         self.send_page(page, ToRenderer::LoadDocument { page, doc, response, secure_context: secure }).then_some(doc)
@@ -1157,6 +1172,12 @@ impl Processes {
             c.url = url.clone();
         }
         self.send_page(page, ToRenderer::RestoreSameDocument { page, doc, url: url.as_str().into(), index })
+    }
+
+    /// Fin y tamanos del cuerpo del documento (Navigation Timing), antes de `document_end`.
+    pub fn document_timing(&mut self, page: PageId, doc: DocumentId, body: &rsm_net::BodyTiming) {
+        let body = crate::timing::body_timing(body, false);
+        self.send_page(page, ToRenderer::DocumentTiming { page, doc, body });
     }
 
     pub fn document_end(&mut self, page: PageId, doc: DocumentId, error: Option<NetErrorCode>) {
@@ -1271,7 +1292,12 @@ impl Processes {
     }
 
     pub fn permission_reply(&mut self, page: PageId, request: RequestId, granted: bool) {
-        self.send_page(page, ToRenderer::PermissionReply { page, request, granted });
+        self.send_page(page, ToRenderer::PermissionReply { page, request, granted: Some(granted) });
+    }
+
+    /// El usuario cerro la pregunta sin contestarla: la pagina la ve sin decidir.
+    pub fn permission_dismiss(&mut self, page: PageId, request: RequestId) {
+        self.send_page(page, ToRenderer::PermissionReply { page, request, granted: None });
     }
 
     /// Memoria de cada renderer.
@@ -1326,10 +1352,13 @@ impl Processes {
     /// Se cierra el perfil (la ultima ventana de incognito): corta sus peticiones con
     /// `keepalive` en vuelo, olvida lo que aun podian enviar sus documentos retirados (ver
     /// [`Self::forget_retired`]) y termina ya sus renderers en retirada, que ninguna pagina de una
-    /// sesion nueva debe reutilizar.
+    /// sesion nueva debe reutilizar. De incognito olvida ademas lo elegido sobre scripts.
     pub fn close_profile_requests(&mut self, incognito: bool) {
         self.keepalive.close_profile(incognito);
         self.forget_retired(incognito);
+        if incognito {
+            self.scripts.forget_incognito();
+        }
         let ids: Vec<u32> = self.hosts.iter().filter(|(_, h)| h.key.incognito == incognito && h.retiring.is_some()).map(|(&id, _)| id).collect();
         for id in ids {
             self.shutdown_host(id);
@@ -1370,12 +1399,7 @@ impl Processes {
     pub fn poll(&mut self, out: &mut Vec<PageEvent>) {
         out.append(&mut self.deferred);
         self.idb.tick();
-        if self.idb.has_out() {
-            self.deliver_idb();
-        }
-        if self.cache.has_out() {
-            self.deliver_cache(out);
-        }
+        self.pump_storage(out);
         self.retry_gl(out);
         let msgs = self.inbox.drain(MAX_MESSAGES_PER_POLL);
         for m in msgs {
@@ -1436,6 +1460,10 @@ impl Processes {
             return self.violation(host, e, out);
         }
         let code = h.process.wait(Some(Duration::from_millis(500))).ok().flatten();
+        // Solo la clase del mensaje: nada de lo que llevaba.
+        if let Some(kind) = code.and_then(ToRenderer::unreadable_kind) {
+            eprintln!("rsmium: renderer {host}: no pudo leer un mensaje del navegador ({kind})");
+        }
         let reason = if code == Some(rsm_sys_job_memory_code()) { GoneReason::OutOfMemory } else { GoneReason::Crashed(code) };
         self.kill_host(host, reason, out);
     }
@@ -1659,8 +1687,8 @@ impl Processes {
     /// Mensajes de pagina: la pagina debe ser de este renderer y el documento el actual.
     fn on_page_message(&mut self, host_id: u32, m: ToBrowser, out: &mut Vec<PageEvent>) {
         use ToBrowser as B;
-        if let B::Gl { ctx, .. } = &m {
-            self.gl_asked(host_id, *ctx);
+        if let B::Gl { page, ctx, .. } = &m {
+            self.gl_asked(host_id, *page, *ctx);
         }
         let (page, doc) = match &m {
             B::FrameReady { page, .. }
@@ -1726,7 +1754,7 @@ impl Processes {
                 self.violation(host_id, format!("pagina {page} ajena"), out);
             } else if let B::Gl { ctx, .. } = &m {
                 // WebGL espera la respuesta: de una pagina cerrada, que no hay.
-                self.gl_unanswerable(host_id, *ctx);
+                self.gl_unanswerable(host_id, page, *ctx);
             } else if let Some(d) = doc {
                 // Lo que su documento retirado aun puede enviar (oyentes de salida al cerrarla).
                 if matches!(m, B::Fetch { keepalive: true, .. }) {
@@ -1750,7 +1778,7 @@ impl Processes {
                     return self.retired_keepalive(host_id, page, d, m);
                 }
                 if let B::Gl { ctx, .. } = &m {
-                    return self.gl_unanswerable(host_id, *ctx);
+                    return self.gl_unanswerable(host_id, page, *ctx);
                 }
                 if let Some(p) = self.pages.get_mut(&page) {
                     storage_access::retired_write(p, host_id, d, &m);
@@ -1798,7 +1826,7 @@ impl Processes {
                 B::LoadStateChanged { state, .. } => return self.frame_load_state(page, *state),
                 B::PermissionRequest { request, kind: PermissionKind::StorageAccess, .. } => return self.on_storage_access_request(page, *request, top, out),
                 B::PermissionRequest { request, .. } => {
-                    let _ = self.send(host_id, ToRenderer::PermissionReply { page, request: *request, granted: false });
+                    let _ = self.send(host_id, ToRenderer::PermissionReply { page, request: *request, granted: Some(false) });
                     return;
                 }
                 B::Reload { .. } => return self.reload_frame(page),
@@ -1806,8 +1834,8 @@ impl Processes {
             }
         }
         match m {
-            B::FrameNavigate { frame, url, srcdoc, name, sandbox, referrer_policy, look, .. } => {
-                return self.on_frame_navigate(page, frame, &url, srcdoc, (name, look), sandbox, referrer_policy);
+            B::FrameNavigate { frame, url, srcdoc, name, sandbox, referrer_policy, look, allow, .. } => {
+                return self.on_frame_navigate(page, frame, &url, srcdoc, (name, look, allow), sandbox, referrer_policy);
             }
             B::FrameDetach { frame, .. } => return self.on_frame_detach(page, frame, out),
             B::FramePlacements { frames, .. } => return self.on_placements(page, frames, out),
@@ -2017,7 +2045,7 @@ impl Processes {
             }
             // El documento de nivel superior ya tiene acceso a lo suyo.
             B::PermissionRequest { request, kind: PermissionKind::StorageAccess, .. } => {
-                let _ = self.send(host_id, ToRenderer::PermissionReply { page, request, granted: true });
+                let _ = self.send(host_id, ToRenderer::PermissionReply { page, request, granted: Some(true) });
             }
             B::PermissionRequest { request, kind, .. } => {
                 let Some(c) = &p.ctx else { return };

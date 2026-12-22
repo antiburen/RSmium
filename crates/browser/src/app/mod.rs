@@ -13,7 +13,7 @@ pub(crate) mod permissions;
 pub mod tab;
 pub mod window;
 
-pub use pages::{civil as pages_civil, local_civil};
+pub use crate::dates::{civil as pages_civil, local_civil};
 
 use crate::download_queue::{self, DownloadQueue, Held, Waiting};
 use crate::host::fonts::FontShare;
@@ -228,6 +228,8 @@ pub struct Shared {
     /// Decisiones de permisos tomadas en incognito (solo `permissions`): en memoria hasta que se
     /// cierra la ultima ventana de incognito.
     pub(crate) incog_permissions: profile::Settings,
+    /// Reloj de los plazos de las preguntas y denegaciones.
+    pub(crate) clock: crate::question_guard::Clock,
 }
 
 impl Shared {
@@ -444,6 +446,7 @@ pub fn run(opts: Options, started: Instant) -> i32 {
         auto_downloads: [Vec::new(), Vec::new()],
         next_nav_gesture: None,
         incog_permissions: profile::Settings::default(),
+        clock: Default::default(),
         closed: Vec::new(),
         next_id: 0,
         scale_override: opts.scale,
@@ -668,6 +671,7 @@ impl App {
         self.pump(el);
         self.s.autofill.tick(self.s.clipboard);
         self.tick_permissions();
+        self.release_held_downloads();
         let loading = self.windows.iter().any(|w| w.tabs.iter().any(|t| t.loading));
         if loading && self.fast_timer.is_none() {
             self.fast_timer = el.set_timer(Duration::from_millis(60)).ok();
@@ -886,6 +890,7 @@ impl App {
             self.waiting.forget(true);
             self.s.closed.retain(|c| !c.incognito);
             self.s.incog_permissions = Default::default();
+            self.s.auto_downloads[1].clear();
             // Su proceso de GPU tambien: la proxima sesion de incognito empieza con uno nuevo.
             self.s.procs.gpu_incognito.shutdown();
         }
@@ -961,8 +966,7 @@ impl App {
         if win.tabs[i].is_internal() == Some(Internal::NewTab) {
             win.focus_omnibox(Some(String::new()));
         }
-        let title = format!("{} - {}", win.tabs[i].title(), s::APP_NAME);
-        win.win.set_title(&title);
+        win.win.set_title(&win.tabs[i].window_title());
         win.redraw();
         // Pestana descartada o restaurada: se carga al activarla el usuario.
         if matches!(self.windows[w].tabs[i].view, View::Unloaded) {
@@ -1142,6 +1146,7 @@ impl App {
             referrer,
             gesture,
             initiator,
+            held: None,
         });
         tab.loading = true;
         tab.progress = 0.05;
@@ -1252,12 +1257,13 @@ impl App {
                     self.cancel_nav(w, t);
                 }
             }
-            AppMsg::NavDone { tab, nav } => {
+            AppMsg::NavDone { tab, nav, timing } => {
                 if let Some((w, t)) = self.find_tab(tab) {
                     let tb = &mut self.windows[w].tabs[t];
                     if tb.nav.as_ref().is_some_and(|n| n.id == nav) {
                         let n = tb.nav.take();
                         if let Some((page, doc)) = n.and_then(|n| n.doc) {
+                            self.s.procs.document_timing(page, doc, &timing);
                             self.s.procs.document_end(page, doc, None);
                         } else {
                             tb.loading = false;
@@ -1389,11 +1395,11 @@ impl App {
         if park {
             self.park_current(w, t);
         }
-        // Renderer del sitio de la URL final; un PDF, en el del visor.
+        // Renderer del sitio de la URL final; un PDF, en el del visor (sin scripts: nunca aislado).
         let key = if crate::host::broker::is_pdf_mime(head.headers.get("content-type").unwrap_or("")) {
             SiteKey::for_pdf(&head.url, &rsm_url::Site::from_url(&head.url), incog)
         } else {
-            SiteKey::for_url(&head.url, incog)
+            SiteKey::for_document(&head.url, &head.headers, incog)
         };
         let host = head.url.host_str().unwrap_or("").to_string();
         let zoom = self.s.profile.settings.zoom_for(&host);
@@ -1485,8 +1491,7 @@ impl App {
         let _ = decide.send(Decision::Render);
         if visible {
             win.close_find();
-            let title = format!("{} - {}", win.tabs[t].title(), s::APP_NAME);
-            win.win.set_title(&title);
+            win.win.set_title(&win.tabs[t].window_title());
         }
         win.redraw();
         self.session_dirty = true;
@@ -1565,7 +1570,7 @@ impl App {
     fn automatic_download(&mut self, w: usize, t: usize, head: rsm_net::ResponseHead, decide: std::sync::mpsc::Sender<Decision>) {
         let tb = &self.windows[w].tabs[t];
         let Some(n) = tb.nav.as_ref() else { return };
-        let (gesture, idempotent) = (n.gesture, n.idempotent);
+        let (id, gesture, idempotent) = (n.id, n.gesture, n.idempotent);
         let origin = tb
             .url()
             .filter(|u| matches!(u.scheme(), "http" | "https"))
@@ -1575,12 +1580,21 @@ impl App {
         let incog = self.windows[w].incognito;
         let kind = profile::PERMISSION_AUTO_DOWNLOADS;
         let saved = permissions::saved(&self.s.profile.settings, &self.s.incog_permissions, incog, &origin, kind);
-        let cancel = self.detach_nav(w, t);
-        let tb = &mut self.windows[w].tabs[t];
         // Con la lista llena, un origen nuevo ya no tiene descarga gratis: pregunta.
-        let list = &mut self.s.auto_downloads[incog as usize];
+        let list = &self.s.auto_downloads[incog as usize];
         // La que espera turno ya tiene apartada la gratis de su sitio.
         let first = !list.contains(&origin) && !self.waiting.reserves(incog, &origin) && list.len() < MAX_AUTO_DOWNLOAD_SITES;
+        let earlier = self.asked_before(incog, id, &origin, !gesture);
+        if earlier && !gesture && saved.is_none() && first {
+            // Antes, la que el usuario pidio antes: la gratis es suya si acaba en descarga.
+            if let Some(n) = &mut self.windows[w].tabs[t].nav {
+                n.held = Some((Box::new(head), origin));
+            }
+            return;
+        }
+        let first = first && !(earlier && gesture);
+        let cancel = self.detach_nav(w, t);
+        let tb = &mut self.windows[w].tabs[t];
         if gesture || saved == Some(true) || (saved.is_none() && first) {
             // Tambien con gesto: despues, el sitio necesita otro gesto (o permiso), como en Chrome.
             // Se gasta al empezar la descarga, no si solo espera turno.
@@ -1594,6 +1608,28 @@ impl App {
             tb.download_prompt = Some(held);
         }
         self.windows[w].redraw();
+    }
+
+    /// Ver `download_queue::asked_before`, entre las pestanas del perfil.
+    fn asked_before(&self, incog: bool, id: u64, site: &str, gesture: bool) -> bool {
+        let tabs = self.windows.iter().filter(|w| w.incognito == incog).flat_map(|w| &w.tabs);
+        download_queue::asked_before(tabs.filter_map(|t| t.nav.as_ref()), id, site, gesture)
+    }
+
+    /// Las respuestas retenidas cuya descarga anterior ya se decidio.
+    fn release_held_downloads(&mut self) {
+        let ready = |w: &BrowserWindow| {
+            w.tabs.iter().find_map(|t| {
+                let n = t.nav.as_ref()?;
+                let (_, site) = n.held.as_ref()?;
+                (!self.asked_before(w.incognito, n.id, site, true)).then_some((t.id, n.id))
+            })
+        };
+        let Some((tab, nav)) = self.windows.iter().find_map(ready) else { return };
+        let Some((w, t)) = self.find_tab(tab) else { return };
+        if let Some((head, _)) = self.windows[w].tabs[t].nav.as_mut().and_then(|n| n.held.take()) {
+            self.on_nav_head(tab, nav, *head);
+        }
     }
 
     /// Respuesta del usuario a la pregunta de descargas automaticas de la pestana activa.
@@ -1829,8 +1865,7 @@ impl App {
                 }
                 let win = &mut self.windows[w];
                 if active {
-                    let tt = format!("{} - {}", win.tabs[t].title(), s::APP_NAME);
-                    win.win.set_title(&tt);
+                    win.win.set_title(&win.tabs[t].window_title());
                 }
                 win.damage_strip();
                 self.session_dirty = true;
@@ -1862,7 +1897,7 @@ impl App {
                 }
             }
             PageEvent::HoverLink { url, .. } => {
-                self.windows[w].tabs[t].hover_url = url.map(|u| omnibox::display_url(&u));
+                self.windows[w].tabs[t].hover_url = url;
                 let win = &mut self.windows[w];
                 let c = win.layout.content;
                 win.damage(rsm_gfx::Rect::new(c.x, c.bottom() - 30.0, c.w, 30.0));
@@ -1929,6 +1964,7 @@ impl App {
                 self.windows[w].tabs[t].dialog =
                     Some(tab::PageDialog { page, id: dialog, kind, message, origin, edit: crate::ui::edit::TextEdit::new(&default_text) });
                 if active {
+                    self.windows[w].blur_omnibox();
                     self.windows[w].focus = Focus::Dialog;
                 }
                 self.windows[w].redraw();
@@ -2206,8 +2242,8 @@ impl App {
                     self.s.profile.settings.set_zoom(&host, nz);
                     self.s.profile.dirty_settings = true;
                 }
-                // Mismo servidor en otras pestanas.
-                for win in &mut self.windows {
+                // Mismo servidor en otras pestanas. Lo de incognito no pasa a las normales.
+                for win in self.windows.iter_mut().filter(|o| !incog || o.incognito) {
                     for tb in &mut win.tabs {
                         if tb.url().and_then(|u| u.host_str()) == Some(host.as_str()) && !host.is_empty() {
                             tb.zoom = nz;
@@ -2328,6 +2364,7 @@ impl App {
             }
             Cmd::PermissionReply(g) => self.answer_permission(w, g),
             Cmd::DownloadsReply(allow) => self.download_prompt_reply(w, allow),
+            Cmd::QuestionDismiss => self.dismiss_question(w),
             Cmd::KillHung => {
                 if let Some(p) = page {
                     let mut evs = Vec::new();
@@ -2372,10 +2409,7 @@ impl App {
             Cmd::ToggleSiteScripts => {
                 let active = self.windows[w].active;
                 if let Some(u) = self.windows[w].tab().url().filter(|u| matches!(u.scheme(), "http" | "https")) {
-                    let allow = !self.s.procs.scripts.allows(u);
-                    let host = u.host_str().unwrap_or("").to_string();
-                    self.s.procs.scripts.set_site(&mut self.s.profile.settings.permissions, &host, allow);
-                    self.s.profile.dirty_settings = true;
+                    self.s.profile.dirty_settings |= self.s.procs.scripts.toggle_site(&mut self.s.profile.settings.permissions, u, incog);
                     // El cambio vale para el documento siguiente: se recarga este.
                     self.reload(w, active, false);
                 }
@@ -2536,7 +2570,7 @@ impl App {
             PageAction::CopyText(t) => self.exec(el, w, Cmd::CopyText(t)),
             PageAction::RemoveCookieSetting(key) => {
                 use crate::host::storage_access as sa;
-                let jar = self.s.normal.client.cookies();
+                let jar = self.s.ctx(incog).client.cookies();
                 if let Some(site) = key.strip_prefix(sa::EXCEPTION_PREFIX).and_then(sa::parse_site) {
                     jar.allow_third_party(&site, false);
                 } else if let Some((e, t)) =
@@ -2544,8 +2578,8 @@ impl App {
                 {
                     jar.set_storage_access(&e, &t, None);
                 }
-                self.s.profile.settings.permissions.retain(|(k, _)| *k != key);
-                self.s.profile.dirty_settings = true;
+                self.s.profile.settings.permissions.retain(|(k, _)| incog || *k != key);
+                self.s.profile.dirty_settings |= !incog;
                 for win in &mut self.windows {
                     win.redraw();
                 }
@@ -2657,7 +2691,8 @@ mod tests {
             let o = parse_args(&args.iter().map(|a| a.to_string()).collect::<Vec<_>>());
             renderer_launch_env(&o).into_iter().find(|(k, _)| k == crate::identity::ENV_CLIENT_HINTS).map(|(_, v)| v)
         };
-        assert_eq!(hints(&[]), Some("rsmium-chromium".into()));
+        assert_eq!(hints(&[]), None);
+        assert_eq!(hints(&["--ua=hibrido"]), Some("rsmium-chromium".into()));
         assert_eq!(hints(&["--client-hints=rsmium"]), Some("rsmium".into()));
         assert_eq!(hints(&["--client-hints=no"]), None);
     }
