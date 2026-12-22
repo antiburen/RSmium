@@ -168,6 +168,9 @@ pub(crate) enum P {
     FinRegistry,
     /// El constructor `Error` (de el se lee `Error.stackTraceLimit`).
     ErrorCtor,
+    /// %IteratorHelperPrototype% y %WrapForValidIteratorPrototype%.
+    IteratorHelper,
+    WrapIterator,
     Count,
 }
 

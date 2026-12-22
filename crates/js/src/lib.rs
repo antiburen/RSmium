@@ -202,6 +202,7 @@ mod object;
 mod ops;
 mod perfil;
 mod runtime;
+mod stdlib;
 
 pub use api::{
     BudgetClock, CallInfo, ClassBuilder, ClassId, ErrorKind, ErrorType, HeapStats, HostArgs, HostResult, InterruptHandle, JsError, RealmId, Rooted, ValueType,
