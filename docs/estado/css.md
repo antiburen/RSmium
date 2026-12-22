@@ -36,7 +36,8 @@ No soportado o pendiente:
   como propiedades personalizadas internas que heredan (`rsm_css::svg`). Las hojas, el atributo `style` y el CSSOM de los
   scripts (`style.fill`, `setProperty`, `getComputedStyle`) las ven con su nombre; `stop-color` y `stop-opacity` heredan
   aunque no deberían.
-- Colores relativos, `attr()` fuera de `content`, `path()` en `clip-path`, `dir=auto`.
+- `attr()` fuera de `content`, `path()` en `clip-path`, `dir=auto`. Los colores relativos (`rgb(from ...)`) dan el
+  valor de Chrome, pero `element.style` devuelve el ya resuelto y no el texto escrito.
 - Estilos encapsulados: hojas por árbol de sombra (`<style>` y `adoptedStyleSheets`), `:host`, `:host()`,
   `:host-context()`, `::slotted()`, `::part()` y orden de los contextos de encapsulado; la herencia sigue el árbol
   aplanado. Sin `exportparts`. Las dependencias de las hojas de sombra no se registran: un cambio en un elemento de un

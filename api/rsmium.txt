@@ -267,7 +267,7 @@ app::tab: Internal::NewTab
 app::tab: Internal::Passwords
 app::tab: Internal::Settings
 app::tab: NavInFlight.cancel: Option<Canceller>
-app::tab: NavInFlight.decide: Option<mpsc::Sender<Decision>>, pub doc: Option<(PageId, DocumentId)>, pub replace: bool, pub started: Instant, pub referrer: Option<(Url, Option<rsm_net::ReferrerPolicy>)>, pub gesture: bool, pub click: Option<(u64, u64)>, pub initiator: Option<String>, pub(crate) held: Option<(Box<rsm_net::ResponseHead>, String)>,
+app::tab: NavInFlight.decide: Option<mpsc::Sender<Decision>>, pub doc: Option<(PageId, DocumentId)>, pub replace: bool, pub started: Instant, pub gesture: bool, pub click: Option<(u64, u64)>, pub initiator: Option<String>, pub(crate) held: Option<(Box<rsm_net::ResponseHead>, String)>,
 app::tab: NavInFlight.id: u64
 app::tab: NavInFlight.transition: Transition
 app::tab: NavInFlight.url: Url

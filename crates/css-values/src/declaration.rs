@@ -3,7 +3,7 @@
 use crate::context::Ctx;
 use crate::custom::references;
 use crate::parser::Parser;
-use crate::properties::{LonghandId, PropertyValue, parse_value};
+use crate::properties::{Logical, LonghandId, PropertyValue, parse_value};
 use crate::shorthand::{self, ShorthandId};
 use crate::token::{Token, tokenize};
 use crate::util::{lower, write_ident};
@@ -428,6 +428,8 @@ impl DeclarationBlock {
     }
 
     /// `setProperty()`: un valor vacio elimina la propiedad. Devuelve si el bloque cambio.
+    /// Una declaracion que ya estaba se cambia en su sitio: los scripts recorren `style[i]`
+    /// cambiando cada una (por ejemplo, para hacerlas todas importantes).
     pub fn set_property(&mut self, name: &str, value: &str, important: bool, opts: &ParseOptions) -> bool {
         if value.trim().is_empty() {
             return self.remove_property(name).is_some();
@@ -446,8 +448,18 @@ impl DeclarationBlock {
         for d in &mut new {
             d.important = important;
         }
-        self.decls.retain(|d| !new.iter().any(|n| n.id == d.id));
-        self.decls.append(&mut new);
+        for d in new {
+            match self.decls.iter().position(|old| old.id == d.id) {
+                Some(i) if !self.decls[i + 1..].iter().any(|later| rivals(&later.id, &d.id)) => self.decls[i] = d,
+                // Detras hay una logica que compite con esta fisica (o al reves): para que
+                // gane la recien puesta tiene que ir al final, como en Chrome.
+                Some(i) => {
+                    self.decls.remove(i);
+                    self.decls.push(d);
+                }
+                None => self.decls.push(d),
+            }
+        }
         true
     }
 
@@ -546,6 +558,19 @@ impl DeclarationBlock {
         }
         out
     }
+}
+
+/// Si una es logica, la otra fisica y pueden referirse a lo mismo segun el modo de escritura.
+fn rivals(a: &DeclId, b: &DeclId) -> bool {
+    let (DeclId::Longhand(a), DeclId::Longhand(b)) = (a, b) else { return false };
+    let (logical, physical) = match (a.logical(), b.logical()) {
+        (Some(l), None) => (l, *b),
+        (None, Some(l)) => (l, *a),
+        _ => return false,
+    };
+    let (base, kind) = logical;
+    let group = if matches!(kind, Logical::Axis(_)) { 2 } else { 4 };
+    (base.index()..base.index() + group).contains(&physical.index())
 }
 
 /// Lee solo declaraciones, saltando cualquier otra cosa hasta el siguiente `;`.

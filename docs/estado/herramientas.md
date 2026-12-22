@@ -24,5 +24,14 @@ No soportado o pendiente:
   sitios: `web-platform.test` y `not-web-platform.test` (`{{hosts[alt][...]}}`), con sus subdominios; todos sirven
   la misma copia. Los demas manejadores responden 404, no hay cookies ni compresion, y los reftests y las pruebas
   manuales no se ejecutan.
+- WPT en el navegador (`crates/browser/tests/wpt.rs`, suite `wpt-browser`): los procesos de verdad, con los marcos cargados
+  desde un proxy en 127.0.0.1 (ningun nombre se resuelve y ningun puerto de WPT se abre), sin ventanas ni sonido. Un
+  archivo que no acaba sale como fallo con nombre tras 15 s sin novedad (90 s si no para de moverse). No cubre: los
+  `.https.` (no hay TLS: no se ejecutan), `window.open` y `target=_blank`, `history.go`, `testdriver` (ratón, teclado y
+  permisos), reftests y pruebas de caida, WebSocket, los manejadores `.py` que no reescribio `wptserve` salvo
+  `dispatcher`, `echo`, `slow` y los dos de `the-iframe-element`, ni `?pipe=` salvo `status`, `header`, `sub` y la espera
+  de `trickle`. Tampoco se ejecuta el archivo que compara pixeles exactos de un lienzo, porque el navegador los perturba
+  al azar en cada sesion (`SESSION_RANDOM`). `RSM_WPT_CHROME` pasa los mismos archivos por Chrome sin ventana para
+  comparar.
 - `vigilar-pruebas` mira el diff linea a linea: no ve un debilitamiento repartido entre trozos lejanos ni el que
   se hace en codigo de producto que solo usan las pruebas.

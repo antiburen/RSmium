@@ -66,6 +66,7 @@ pub mod fullscreen;
 pub mod geometry;
 #[doc(hidden)]
 pub mod global;
+mod inner_text;
 #[doc(hidden)]
 pub mod input;
 #[doc(hidden)]
@@ -89,6 +90,7 @@ pub mod node;
 pub mod obj;
 #[doc(hidden)]
 pub mod observers;
+mod origin_api;
 #[doc(hidden)]
 pub mod page;
 #[doc(hidden)]

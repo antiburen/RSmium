@@ -406,6 +406,7 @@ fn device(env: &Env, shaper: &Rc<TextShaper>) -> Device {
         prefers_reduced_motion: env.reduced_motion,
         scripting: env.scripting,
         font_metrics: Some(Rc::new(ShaperMetrics(shaper.clone()))),
+        scrollbar_width: if env.no_scrollbars { 0.0 } else { 15.0 / env.zoom.max(0.1) },
         ..Device::default()
     }
 }

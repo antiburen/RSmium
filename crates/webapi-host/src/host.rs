@@ -442,6 +442,24 @@ pub enum WindowRef {
     Named(NamedBase, FrameSel),
 }
 
+/// Nombres de los marcos que hay en las ventanas ajenas que este documento puede tocar, en el
+/// orden de `w.frames[i]`; "" el que no tiene nombre. Lo dice el navegador, que es quien conoce
+/// el arbol: con ello `length` y los accesos por nombre o posicion responden como en la norma.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FrameTree {
+    /// Posicion de este documento entre los marcos de su padre.
+    pub self_index: u32,
+    pub top: Vec<String>,
+    pub parent: Vec<String>,
+    /// Los marcos de cada marco de este documento, por la clave de su elemento.
+    pub children: Vec<(u32, Vec<String>)>,
+    /// Ventanas con documento cargado del mismo origen que este: la superior, la que lo contiene
+    /// y marcos suyos, por clave.
+    pub same_top: bool,
+    pub same_parent: bool,
+    pub same_children: Vec<u32>,
+}
+
 /// Orden de `BroadcastChannel` o de Web Locks de la ventana o de un worker para el navegador
 /// ([`Host::coord_send`]). Los numeros de canal y de peticion los elige la pagina, unicos en su
 /// ventana o worker; el ambito (origen y particion) lo pone el navegador.
@@ -545,6 +563,8 @@ pub struct NavigationRequest {
     pub replace: bool,
     /// Envio de un formulario (`form-action`).
     pub form: bool,
+    /// Enlace o formulario que la pide: su `rel` y su `referrerpolicy` la rigen.
+    pub source: Option<NodeId>,
 }
 /// El integrador. Lo implementa `rsm-engine`; en las pruebas, un `Host` de mentira.
 ///

@@ -167,6 +167,7 @@ color: AbsColor.space: ColorSpace
 color: Color::Abs(AbsColor)
 color: Color::Current
 color: Color::Mix(Rc<ColorMix>)
+color: Color::Relative(Rc<RelativeColor>)
 color: ColorMix.a: Color
 color: ColorMix.alpha: f32
 color: ColorMix.b: Color
@@ -200,7 +201,8 @@ color: fn interpolation_method(p: &mut Parser) -> Option<(ColorSpace, HueMethod)
 color: fn named_color(name: &str) -> Option<AbsColor>
 color: struct AbsColor
 color: struct ColorMix
-context: Ctx.element: Option<&'a ElementCx<'a>>, pub quirks: bool, pub base: Option<&'a Rc<str>>, dependent: Cell<bool>,
+color: struct RelativeColor
+context: Ctx.element: Option<&'a ElementCx<'a>>, pub quirks: bool, pub base: Option<&'a Rc<str>>, dependent: Cell<bool>, channels: Option<Channels>,
 context: ElementCx.container: (Option<f32>, Option<f32>)
 context: ElementCx.dark: bool
 context: ElementCx.device: &'a Device
@@ -270,7 +272,7 @@ device: Device.default_font_size: f32
 device: Device.default_monospace_size: f32
 device: Device.dppx: f32
 device: Device.fine_pointer: bool
-device: Device.font_metrics: Option<Rc<dyn FontMetricsProvider>>,
+device: Device.font_metrics: Option<Rc<dyn FontMetricsProvider>>, pub scrollbar_width: f32,
 device: Device.forced_colors: bool
 device: Device.height: f32
 device: Device.hover: bool
@@ -390,6 +392,7 @@ impl PartialEq for CustomMap
 impl Point
 impl PropertyId
 impl Range
+impl RelativeColor
 impl Repeat
 impl RepeatStyle
 impl Shadow

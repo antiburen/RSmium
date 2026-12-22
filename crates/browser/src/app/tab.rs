@@ -125,8 +125,6 @@ pub struct NavInFlight {
     pub doc: Option<(PageId, DocumentId)>,
     pub replace: bool,
     pub started: Instant,
-    /// Documento que la pidio y su politica, para `document.referrer`.
-    pub referrer: Option<(Url, Option<rsm_net::ReferrerPolicy>)>,
     /// La pidio el usuario (interfaz, o la pagina con una pulsacion suya aun sin gastar): si acaba
     /// en descarga, no cuenta como descarga automatica.
     pub gesture: bool,
