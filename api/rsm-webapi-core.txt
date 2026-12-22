@@ -152,6 +152,7 @@ blank: Child.realm: RealmId
 blank: fn descendants(cx: &Cx) -> Vec<Child>
 blank: fn in_realm<R>(rt: &mut Runtime, realm: RealmId, f: impl FnOnce(&mut Runtime) -> R) -> R
 blank: fn is_blank_frame(cx: &Cx) -> bool
+blank: fn is_retired(cx: &Cx) -> bool
 blank: fn owner_of(cx: &Cx, rt: &Runtime, this: Value) -> Option<(Rc<Cx>, RealmId)>
 blank: fn prune(cx: &Cx, rt: &mut Runtime)
 blank: struct Blank

@@ -118,6 +118,7 @@ dependencies = [
  "rsm-anim",
  "rsm-cache",
  "rsm-canvas",
+ "rsm-codec",
  "rsm-css",
  "rsm-dom",
  "rsm-editing",

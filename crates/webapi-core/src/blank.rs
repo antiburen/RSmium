@@ -50,6 +50,16 @@ pub fn is_blank_frame(cx: &Cx) -> bool {
     cx.blank.up.borrow().is_some()
 }
 
+/// Esta ventana era el documento en blanco de un marco que ya se retiro (ella o uno de los que
+/// la contienen): no esta activa, aunque alguien conserve sus objetos.
+#[doc(hidden)] // interno de rsm-webapi
+pub fn is_retired(cx: &Cx) -> bool {
+    let Some((up, n)) = cx.blank.up.borrow().clone() else { return false };
+    let Some(parent) = up.upgrade() else { return true };
+    let shown = parent.blank.kids.borrow().get(&n).is_some_and(|c| std::ptr::eq(Rc::as_ptr(&c.cx), cx));
+    !shown || is_retired(&parent)
+}
+
 /// Ejecuta `f` con `realm` activo. Si el realm ya no existe, en el activo.
 #[doc(hidden)] // interno de rsm-webapi
 pub fn in_realm<R>(rt: &mut Runtime, realm: RealmId, f: impl FnOnce(&mut Runtime) -> R) -> R {

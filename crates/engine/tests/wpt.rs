@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 
 mod common;
+mod wpt_credentials;
 mod wptserve;
 use common::*;
 use std::collections::BTreeMap;
@@ -39,20 +40,6 @@ fn serve_fullscreen(t: &mut Test) -> usize {
         }
     }
     asked.len()
-}
-
-/// Contesta las peticiones de claves de acceso como un navegador sin usuario ni autenticador: se
-/// cancelan y no hay autenticador del equipo.
-fn serve_credentials(t: &mut Test) {
-    use rsm_webapi::credentials::{CredentialsError, CredentialsEvent, CredentialsOp};
-    for op in std::mem::take(&mut t.host.credentials) {
-        let ev = match op {
-            CredentialsOp::Create { id, .. } | CredentialsOp::Get { id, .. } => CredentialsEvent::Failed { id, error: CredentialsError::NotAllowed },
-            CredentialsOp::Available { id } => CredentialsEvent::Available { id, available: false },
-            CredentialsOp::Abort { .. } => continue,
-        };
-        t.page.credentials_event(&mut t.host, ev);
-    }
 }
 
 /// Da los clics que pidio `test_driver`, uno por vuelta.
@@ -212,7 +199,8 @@ fn run_one(root: &Path, url_path: &str, html: Option<&str>, extra: &[(String, St
         s.canvas_noise = false;
     }
     t.resource(&format!("{origin}/resources/testharnessreport.js"), "text/javascript", REPORT);
-    t.resource(&format!("{origin}/resources/testdriver-vendor.js"), "text/javascript", TESTDRIVER);
+    let testdriver = [TESTDRIVER, wpt_credentials::TESTDRIVER].concat();
+    t.resource(&format!("{origin}/resources/testdriver-vendor.js"), "text/javascript", &testdriver);
     for (p, body) in extra {
         t.resource(&format!("{origin}{p}"), "text/javascript", body.as_bytes());
     }
@@ -249,6 +237,7 @@ fn run_one(root: &Path, url_path: &str, html: Option<&str>, extra: &[(String, St
     let (mut last, mut since) = (String::new(), Instant::now());
     let mut i = 0usize;
     let mut stop_at = None;
+    let mut passkeys = wpt_credentials::Browser::default();
     while !done(&mut t) {
         if stop_at.is_some_and(|s| i >= s) {
             break;
@@ -256,7 +245,7 @@ fn run_one(root: &Path, url_path: &str, html: Option<&str>, extra: &[(String, St
         serve(&mut t, &server, &mut served);
         serve_clicks(&mut t);
         serve_fullscreen(&mut t);
-        serve_credentials(&mut t);
+        passkeys.serve(&mut t);
         t.tick(if i < 100 { 10 } else { 100 });
         if i.is_multiple_of(10) {
             t.paint();

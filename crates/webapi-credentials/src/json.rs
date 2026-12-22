@@ -2,7 +2,7 @@
 //! `parseRequestOptionsFromJSON()` y los objetos sueltos que se devuelven a la pagina.
 
 use crate::convert::{dictionary, reading};
-use crate::{Response, attachment_value, stored, transport_names, with_credential, with_response};
+use crate::{Response, Results, attachment_value, stored, transport_names, with_credential, with_response};
 use rsm_js::{CallInfo, HostResult, Runtime, Value};
 use rsm_webapi_core::bind::{array, dict_get, list_from, sv, to_i32, to_str, to_u32};
 use rsm_webapi_core::cx::{Cx, Res};
@@ -55,14 +55,48 @@ pub(crate) fn capabilities(cx: &Cx, rt: &mut Runtime, platform: bool) -> HostRes
     Ok(o)
 }
 
-/// `getClientExtensionResults()`: un objeto nuevo cada vez.
-pub(crate) fn extension_results(cx: &Cx, rt: &mut Runtime, cred_props: Option<Option<bool>>) -> HostResult {
+/// `getClientExtensionResults()`: un objeto nuevo cada vez, con lo que Chrome devuelve de un
+/// autenticador que solo sabe `credProps`. `text`: los bufferes van en base64url (`toJSON()`).
+pub(crate) fn extension_results(cx: &Cx, rt: &mut Runtime, r: Results, text: bool) -> HostResult {
     let o = rt.object();
-    if let Some(resident) = cred_props {
+    let asked = r.asked;
+    if asked.appid && !r.creating {
+        set(cx, rt, o, "appid", Value::FALSE)?;
+    }
+    if asked.cred_blob && r.creating {
+        set(cx, rt, o, "credBlob", Value::FALSE)?;
+    }
+    if asked.cred_props && r.creating {
         let props = rt.object();
         set(cx, rt, o, "credProps", props)?;
-        if let Some(rk) = resident {
+        if let Some(rk) = r.resident_key {
             set(cx, rt, props, "rk", Value::boolean(rk))?;
+        }
+    }
+    if asked.get_cred_blob && !r.creating {
+        let empty = match text {
+            true => sv(rt, "")?,
+            false => rt.array_buffer(&[]).map_err(|e| cx.jerr(e))?,
+        };
+        set(cx, rt, o, "getCredBlob", empty)?;
+    }
+    if asked.hmac_create_secret && r.creating {
+        set(cx, rt, o, "hmacCreateSecret", Value::FALSE)?;
+    }
+    if let Some(write) = asked.large_blob {
+        let blob = rt.object();
+        set(cx, rt, o, "largeBlob", blob)?;
+        if r.creating {
+            set(cx, rt, blob, "supported", Value::FALSE)?;
+        } else if write {
+            set(cx, rt, blob, "written", Value::FALSE)?;
+        }
+    }
+    if asked.prf {
+        let prf = rt.object();
+        set(cx, rt, o, "prf", prf)?;
+        if r.creating {
+            set(cx, rt, prf, "enabled", Value::FALSE)?;
         }
     }
     Ok(o)
@@ -93,7 +127,7 @@ fn copy(cx: &Cx, rt: &mut Runtime, from: Value, to: Value, keys: &[&str]) -> Res
 
 /// `PublicKeyCredential.toJSON()`.
 pub(crate) fn credential(cx: &Cx, rt: &mut Runtime, this: Value) -> HostResult {
-    let (id, attachment, cred_props) = with_credential(cx, rt, this, |c| (c.id.clone(), c.attachment, c.cred_props))?;
+    let (id, attachment, results) = with_credential(cx, rt, this, |c| (c.id.clone(), c.attachment, c.results))?;
     let response = stored(cx, rt, this, "response")?;
     let kind = with_response(cx, rt, response, |r| match r {
         Response::Attestation { transports, key } => Some(Some((*transports, key.clone()))),
@@ -129,7 +163,7 @@ pub(crate) fn credential(cx: &Cx, rt: &mut Runtime, this: Value) -> HostResult {
             set(cx, rt, out, "authenticatorAttachment", a)?;
         }
     }
-    let results = extension_results(cx, rt, cred_props)?;
+    let results = extension_results(cx, rt, results, true)?;
     set(cx, rt, out, "clientExtensionResults", results)?;
     set_str(cx, rt, out, "type", "public-key")?;
     Ok(out)

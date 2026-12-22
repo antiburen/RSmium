@@ -14,7 +14,7 @@ pub(super) fn provider(test: bool) -> Option<Arc<dyn Authenticator>> {
         return rsm_sys::webauthn::system();
     }
     #[cfg(feature = "pruebas")]
-    return Some(Arc::new(crate::host::passkeys::fake::Fake));
+    return Some(Arc::new(crate::host::passkeys::fake::Fake::default()));
     #[cfg(not(feature = "pruebas"))]
     None
 }

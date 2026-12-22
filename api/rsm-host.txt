@@ -409,6 +409,7 @@ host::isolation: use rsm_net::isolation::Isolation
 host::passkeys::fake: const CANCEL: u8
 host::passkeys::fake: const HANG: u8
 host::passkeys::fake: const REGISTERED: [u8; 4]
+host::passkeys::fake: const WAIT: u8
 host::passkeys::fake: struct Fake
 idb: fn host_of(origin: &str) -> &str
 idb: struct IdbHub
@@ -427,6 +428,7 @@ impl Drop for MediaHub
 impl Drop for Mixer
 impl Drop for Processes
 impl Entry
+impl Fake
 impl FontServer
 impl FontShare
 impl GpuHost

@@ -362,7 +362,13 @@ impl Processes {
     pub(super) fn on_passkey_done(&mut self, token: u64, result: Result<Outcome, Failure>) {
         // Cancelada o de un documento que ya no esta: no hay a quien contestar.
         let Some(p) = self.passkeys.pending.take_if(|p| p.token == token) else { return };
-        let event = response::event(&p, result);
+        // Como Chrome: un alta que acaba con la pestana oculta no se entrega (aunque la clave
+        // ya exista en el autenticador); una firma si. El dialogo no se cierra al cambiar.
+        let hidden = p.creating && !self.pages.get(&self.top_of(p.page)).is_some_and(|t| t.visible);
+        let event = match hidden {
+            true => CredentialsEvent::Failed { id: p.id, error: CredentialsError::NotFocused },
+            false => response::event(&p, result),
+        };
         self.passkey_answer(p.host, p.page, p.doc, event);
     }
 

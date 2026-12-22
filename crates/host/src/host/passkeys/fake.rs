@@ -1,13 +1,17 @@
 //! Un autenticador de mentira para las pruebas: nunca muestra nada ni guarda nada. Su
-//! conducta la decide el primer byte del reto ([`CANCEL`], [`HANG`]).
+//! conducta la decide el primer byte del reto ([`CANCEL`], [`HANG`], [`WAIT`]).
 
 use rsm_sys::webauthn::{Asserted, Attested, Authenticator, Cancel, Failure, GetRequest, MakeRequest, Owner, Requirement, TRANSPORT_INTERNAL};
-use std::sync::mpsc::channel;
+use std::sync::mpsc::{Sender, channel};
+use std::sync::{Mutex, PoisonError};
 
 /// Como si el usuario cerrase el dialogo.
 pub const CANCEL: u8 = 0xCA;
 /// No contesta hasta que se cancele.
 pub const HANG: u8 = 0xCB;
+/// No contesta hasta que alguien pregunte por el autenticador integrado (una prueba decide asi
+/// cuando «responde el usuario»).
+pub const WAIT: u8 = 0xCC;
 /// Identificador de credencial que «ya esta» en el autenticador.
 pub const REGISTERED: [u8; 4] = *b"ya!!";
 
@@ -22,7 +26,10 @@ const Y: [u8; 32] = [
 ];
 
 #[derive(Debug, Default)]
-pub struct Fake;
+pub struct Fake {
+    /// Las operaciones con [`WAIT`] en marcha: cada navegador de prueba suelta solo las suyas.
+    waiting: Mutex<Vec<Sender<()>>>,
+}
 
 /// Datos del autenticador: resumen (aqui fijo), marcas, contador y, al registrar, la
 /// credencial con su clave COSE ES256.
@@ -42,34 +49,45 @@ fn authenticator_data(flags: u8, credential: Option<&[u8]>) -> Vec<u8> {
     out
 }
 
-/// Obedece lo que dice el reto (lo lee del `clientDataJSON`, que lo lleva en base64url).
-fn obey(client_data_json: &[u8], cancel: &Cancel) -> Result<(), Failure> {
-    let text = String::from_utf8_lossy(client_data_json);
-    let challenge = text.split("\"challenge\":\"").nth(1).and_then(|t| t.split('"').next()).unwrap_or("");
-    let first = rsm_codec::base64::decode_url(challenge.as_bytes()).and_then(|c| c.first().copied());
-    match first {
-        Some(CANCEL) => Err(Failure::NotAllowed),
-        Some(HANG) => {
-            let (wake, woken) = channel::<()>();
-            let armed = cancel.arm(move || {
-                let _ = wake.send(());
-            });
-            if armed.is_some() {
-                let _ = woken.recv();
+impl Fake {
+    /// Obedece lo que dice el reto (lo lee del `clientDataJSON`, que lo lleva en base64url).
+    fn obey(&self, client_data_json: &[u8], cancel: &Cancel) -> Result<(), Failure> {
+        let text = String::from_utf8_lossy(client_data_json);
+        let challenge = text.split("\"challenge\":\"").nth(1).and_then(|t| t.split('"').next()).unwrap_or("");
+        let first = rsm_codec::base64::decode_url(challenge.as_bytes()).and_then(|c| c.first().copied());
+        match first {
+            Some(CANCEL) => Err(Failure::NotAllowed),
+            Some(HANG) => {
+                let (wake, woken) = channel::<()>();
+                let armed = cancel.arm(move || {
+                    let _ = wake.send(());
+                });
+                if armed.is_some() {
+                    let _ = woken.recv();
+                }
+                Err(Failure::NotAllowed)
             }
-            Err(Failure::NotAllowed)
+            Some(WAIT) => {
+                let (wake, woken) = channel::<()>();
+                self.waiting.lock().unwrap_or_else(PoisonError::into_inner).push(wake);
+                let _ = woken.recv();
+                Ok(())
+            }
+            _ => Ok(()),
         }
-        _ => Ok(()),
     }
 }
 
 impl Authenticator for Fake {
     fn platform_available(&self, _private_mode: bool) -> bool {
+        for waiting in self.waiting.lock().unwrap_or_else(PoisonError::into_inner).drain(..) {
+            let _ = waiting.send(());
+        }
         true
     }
 
     fn make_credential(&self, _owner: Owner, req: &MakeRequest, cancel: &Cancel) -> Result<Attested, Failure> {
-        obey(&req.client_data_json, cancel)?;
+        self.obey(&req.client_data_json, cancel)?;
         if req.exclude.iter().any(|c| c.id == REGISTERED) {
             return Err(Failure::InvalidState);
         }
@@ -90,7 +108,7 @@ impl Authenticator for Fake {
     }
 
     fn get_assertion(&self, _owner: Owner, req: &GetRequest, cancel: &Cancel) -> Result<Asserted, Failure> {
-        obey(&req.client_data_json, cancel)?;
+        self.obey(&req.client_data_json, cancel)?;
         Ok(Asserted {
             credential_id: req.allow.first().map_or_else(|| b"cred-u1".to_vec(), |c| c.id.clone()),
             authenticator_data: authenticator_data(0x05, None),
