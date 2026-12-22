@@ -53,6 +53,9 @@ Ctx:: fn px_per_unit(&self, unit: &str) -> Option<f32>
 CustomMap:: fn changed_vars(&self, o: &CustomMap, seen: &mut VarDiffs) -> Vec<u32>
 CustomMap:: fn child(parent: &Rc<CustomMap>, own: HashMap<Rc<str>, Option<Rc<str>>>) -> Self
 CustomMap:: fn get(&self, name: &str) -> Option<&Rc<str>>
+CustomMap:: fn heritable(map: &Rc<CustomMap>) -> Rc<CustomMap>
+CustomMap:: fn layer(parent: &Rc<CustomMap>, own: HashMap<Rc<str>, Option<Rc<str>>>) -> Self
+CustomMap:: fn locals(&self) -> Option<&HashMap<Rc<str>, Option<Rc<str>>>>
 CustomMap:: fn names(&self) -> Vec<Rc<str>>
 DashArray:: fn computed(&self) -> Self
 DashArray:: fn none() -> Self
@@ -113,6 +116,13 @@ Point:: fn parse_origin(p: &mut Parser, cx: &Ctx) -> Option<Self>
 PropertyId:: fn longhands(&self) -> Vec<LonghandId>
 PropertyId:: fn name(&self) -> Rc<str>
 PropertyId:: fn parse(name: &str) -> Option<Self>
+Registration:: fn new(name: &str, syntax: &str, inherits: bool, initial: Option<&str>, base: Option<&Rc<str>>) -> Result<Self, RegisterError>
+Registry:: fn base(&self) -> &Rc<CustomMap>
+Registry:: fn get(&self, name: &str) -> Option<&Rc<Registration>>
+Registry:: fn is_empty(&self) -> bool
+Registry:: fn mix(&self, name: &str, a: &Option<Rc<str>>, b: &Option<Rc<str>>, t: f32) -> (Option<Rc<str>>, bool)
+Registry:: fn names(&self) -> impl Iterator<Item = &Rc<str>>
+Registry:: fn new(registrations: impl IntoIterator<Item = Rc<Registration>>) -> Self
 RepeatStyle:: fn parse_border(p: &mut Parser, _: &Ctx) -> Option<Self>
 ScrollSnapAlign:: const NONE: Self = Self
 ScrollSnapType:: const NONE: Self = Self
@@ -127,6 +137,11 @@ SvgLength:: const fn px(v: f32) -> Self
 SvgLength:: fn computed(&self) -> Self
 SvgLength:: fn non_negative(p: &mut Parser, cx: &Ctx) -> Option<Self>
 SvgPaint:: fn map_color(&self, f: impl Fn(&Color) -> Color) -> Self
+Syntax:: fn compute(&self, text: &str, cx: &Ctx) -> Option<Rc<str>>
+Syntax:: fn compute_for(&self, text: &str, base: Option<&Rc<str>>, element: &ElementCx) -> (Option<Rc<str>>, bool)
+Syntax:: fn interpolate(&self, a: &str, b: &str, t: f32) -> Option<Rc<str>>
+Syntax:: fn is_universal(&self) -> bool
+Syntax:: fn parse(text: &str) -> Option<Self>
 TouchAction:: const AUTO: Self = Self
 TouchAction:: const NONE: Self = Self
 TrackSize:: const AUTO: Self = Self::Breadth(TrackBreadth::Auto)
@@ -434,10 +449,13 @@ impl PaintOrder
 impl Pair
 impl PartialEq for AbsColor
 impl PartialEq for CustomMap
+impl PartialEq for Registry
 impl PathData
 impl Point
 impl PropertyId
 impl Range
+impl Registration
+impl Registry
 impl RelativeColor
 impl Repeat
 impl RepeatStyle
@@ -452,6 +470,7 @@ impl Spacing
 impl Substitution<'_>
 impl SvgLength
 impl SvgPaint
+impl Syntax
 impl Time
 impl TouchAction
 impl TrackBreadth
@@ -503,12 +522,25 @@ mod declaration
 mod device
 mod media
 mod properties
+mod registered
 mod shorthand
 mod values
 properties: Logical::Axis(bool)
 properties: Logical::Corner(bool, bool)
 properties: Logical::Side(u8)
 properties: enum Logical
+registered: RegisterError::Initial
+registered: RegisterError::Name
+registered: RegisterError::Syntax
+registered: Registration.inherits: bool
+registered: Registration.initial: Option<Rc<str>>, pub computed_initial: Option<Rc<str>>,
+registered: Registration.name: Rc<str>
+registered: Registration.syntax: Syntax
+registered: enum RegisterError
+registered: fn uses_font_units(text: &str) -> bool
+registered: struct Registration
+registered: struct Registry
+registered: struct Syntax(Vec<Component>)
 shorthand: fn parse(sh: ShorthandId, p: &mut Parser, cx: &Ctx) -> Option<Expanded>
 shorthand: type Expanded = Vec<(LonghandId, PropertyValue)>
 values: AutoColor::Auto

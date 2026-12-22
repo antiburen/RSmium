@@ -250,7 +250,7 @@ fn rule_serialization() {
   d { right: 3px; }
 }
 @page :first { margin: 96px; }
-@property --x { syntax: '<length>'; inherits: false; initial-value: 0px }
+@property --x { syntax: \"<length>\"; inherits: false; initial-value: 0px; }
 .p { color: blue;
   &:hover { color: red; }
   @media print {

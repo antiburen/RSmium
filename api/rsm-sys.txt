@@ -151,7 +151,6 @@ MediaWriter:: fn add_hevc(&mut self, width: u32, height: u32, fps: u32, bitrate:
 MediaWriter:: fn add_mp3(&mut self, rate: u32, channels: u32) -> io::Result<u32>
 MediaWriter:: fn create(path: &Path) -> io::Result<MediaWriter>
 MediaWriter:: fn create_fragmented(path: &Path) -> io::Result<MediaWriter>
-MediaWriter:: fn create_fragmented_with_hardware(path: &Path) -> io::Result<MediaWriter>
 MediaWriter:: fn create_with_hardware(path: &Path) -> io::Result<MediaWriter>
 MediaWriter:: fn finish(mut self) -> io::Result<()>
 MediaWriter:: fn write(&mut self, stream: u32, data: &[u8], time: i64, duration: i64) -> io::Result<()>

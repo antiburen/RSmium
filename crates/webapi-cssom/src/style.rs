@@ -573,6 +573,41 @@ pub(crate) fn escape_ident(s: &str) -> String {
     out
 }
 
+/// `CSS.registerProperty(definition)`: los miembros se leen en orden alfabetico, como en WebIDL.
+fn register_property(cx: &Cx, rt: &mut Runtime, definition: Value) -> Res<Value> {
+    const WHERE: &str = "Failed to execute 'registerProperty' on 'CSS'";
+    if !definition.is_object() {
+        return Err(cx.type_error(rt, &format!("{WHERE}: The provided value is not of type 'PropertyDefinition'.")));
+    }
+    let inherits = dict_get(cx, rt, definition, "inherits")?;
+    if inherits.is_undefined() {
+        return Err(cx.type_error(rt, &format!("{WHERE}: Failed to read the 'inherits' property from 'PropertyDefinition': Required member is undefined.")));
+    }
+    let inherits = to_bool(rt, inherits);
+    let initial = dict_str(cx, rt, definition, "initialValue")?;
+    let Some(name) = dict_str(cx, rt, definition, "name")? else {
+        return Err(cx.type_error(rt, &format!("{WHERE}: Failed to read the 'name' property from 'PropertyDefinition': Required member is undefined.")));
+    };
+    let syntax = dict_str(cx, rt, definition, "syntax")?.unwrap_or_else(|| "*".into());
+    let base: Rc<str> = crate::page::base_url(cx).as_str().into();
+    let registration = rsm_css::Registration::new(&name, &syntax, inherits, initial.as_deref(), Some(&base));
+    let registration = match registration {
+        Ok(r) => r,
+        Err(e) => {
+            let what = match e {
+                rsm_css::RegisterError::Name => "Custom property names must start with '--'.",
+                rsm_css::RegisterError::Syntax => "The syntax provided is invalid.",
+                rsm_css::RegisterError::Initial => "The initial value provided does not parse for the syntax, or is not computationally independent.",
+            };
+            return Err(dom_err(cx, rt, "SyntaxError", &format!("{WHERE}: {what}")));
+        }
+    };
+    if !cx.with_host(|h, _| h.register_property(registration)) {
+        return Err(dom_err(cx, rt, "InvalidModificationError", &format!("{WHERE}: The name provided has already been registered.")));
+    }
+    UNDEF
+}
+
 pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
     // `install` la convierte en un espacio de nombres.
     Cls::new(cx, "CSS")
@@ -584,6 +619,10 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
                 return boolean(rsm_css::supports_declaration(&a, &v));
             }
             boolean(rsm_css::supports_condition(&a))
+        })
+        .static_method("registerProperty", 1, |cx, rt, call| {
+            need(cx, rt, call, 1, "CSS.registerProperty")?;
+            register_property(cx, rt, call.arg(0))
         })
         .static_method("escape", 1, |cx, rt, call| {
             need(cx, rt, call, 1, "CSS.escape")?;
@@ -718,7 +757,7 @@ pub fn install(rt: &mut Runtime) -> Result<(), rsm_js::JsError> {
          for (const C of [StyleSheetList, CSSRuleList, MediaList]) d(C.prototype, Symbol.iterator, function* () { for (let i = 0; i < this.length; i++) yield this.item(i); });\
          d(CSSStyleDeclaration.prototype, Symbol.iterator, Array.prototype.values);\
          const natives = CSS, ns = {};\
-         for (const k of ['escape', 'supports']) Object.defineProperty(ns, k, { value: natives[k], writable: true, enumerable: true, configurable: true });\
+         for (const k of ['escape', 'registerProperty', 'supports']) Object.defineProperty(ns, k, { value: natives[k], writable: true, enumerable: true, configurable: true });\
          Object.defineProperty(ns, Symbol.toStringTag, { value: 'CSS', configurable: true });\
          d(globalThis, 'CSS', ns); })()",
         "cssom",

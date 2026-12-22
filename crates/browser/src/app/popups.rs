@@ -85,7 +85,10 @@ impl App {
             PageEvent::Window { window, nav, features, .. } => self.script_window(el, from, window, nav, features),
             PageEvent::CloseWindow { window, .. } => {
                 if let Some((w, t)) = self.s.procs.window_tab(window).and_then(|id| self.find_tab(id)) {
-                    self.close_tab(w, t);
+                    let asker = self.windows[from.0].tabs[from.1].id;
+                    if !self.window_leave_asks(w, t, asker, None) {
+                        self.close_tab(w, t);
+                    }
                 }
             }
             // Con una pregunta nuestra a la vista ninguna pagina trae otra ventana delante.
@@ -112,7 +115,10 @@ impl App {
             if let (Some(mut nav), Some(into)) = (nav, self.find_tab(tab)) {
                 // Lo primero que carga sustituye al `about:blank` inicial.
                 nav.replace |= self.windows[into.0].tabs[into.1].page.is_none();
-                self.page_navigate(el, from, *nav, Some(into));
+                let asker = self.windows[from.0].tabs[from.1].id;
+                if !self.window_leave_asks(into.0, into.1, asker, Some(&nav)) {
+                    self.page_navigate(el, from, *nav, Some(into));
+                }
             }
             return;
         }

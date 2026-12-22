@@ -11,7 +11,7 @@ mod response;
 #[cfg(any(test, feature = "pruebas"))]
 pub mod fake;
 
-use super::{HostMsg, PageEvent, Processes, USER_ACTIVATION};
+use super::{HostMsg, PageEvent, Processes};
 use rsm_net::permissions_policy::Feature;
 use rsm_protocol::credentials::{self as wire, CredentialsError, CredentialsEvent, CredentialsOp};
 use rsm_protocol::{DocumentId, PageId, ToRenderer};
@@ -283,7 +283,7 @@ impl Processes {
         }
         // Registrar desde un marco de otro origen gasta un gesto del usuario en el.
         if creating && cross {
-            let gesture = p.last_input.filter(|t| t.elapsed() < USER_ACTIVATION && p.passkey_input.is_none_or(|used| *t > used));
+            let gesture = p.last_input.filter(|t| t.elapsed() < self.cfg.user_activation && p.passkey_input.is_none_or(|used| *t > used));
             let Some(gesture) = gesture else { return Err(CredentialsError::ActivationRequired) };
             p.passkey_input = Some(gesture);
         }

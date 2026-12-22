@@ -232,7 +232,7 @@ pub fn to_i32(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<i32> {
 pub fn to_u32(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<u32> {
     Ok(modulo_int(to_num(cx, rt, v)?, 32, false) as u32)
 }
-pub(crate) fn to_u16(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<u16> {
+pub fn to_u16(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<u16> {
     Ok(modulo_int(to_num(cx, rt, v)?, 16, false) as u16)
 }
 #[doc(hidden)] // interno de rsm-webapi

@@ -1,17 +1,16 @@
 //! `TreeWalker`, `NodeIterator` y `NodeFilter`.
 
-use crate::bind::*;
-use crate::cx::{Cx, Res, UNDEF};
-use crate::domcore::is_inclusive_ancestor;
-use crate::exc::dom_err;
-use crate::node::{arg_node, this_node};
-use crate::obj::ObjData;
 use rsm_dom::{Document, NodeId};
 use rsm_js::{CallInfo, HostResult, Runtime, Value, ValueType};
+use rsm_webapi_core::bind::*;
+use rsm_webapi_core::cx::{Cx, Res, UNDEF};
+use rsm_webapi_core::domcore::is_inclusive_ancestor;
+use rsm_webapi_core::exc::dom_err;
+use rsm_webapi_core::node::{arg_node, this_node};
+use rsm_webapi_core::obj::ObjData;
 use std::rc::Rc;
 
-#[doc(hidden)] // interno de rsm-webapi
-pub struct WalkerData {
+struct WalkerData {
     pub root: NodeId,
     pub show: u32,
     /// `currentNode` (TreeWalker) o nodo de referencia (NodeIterator).
@@ -27,16 +26,13 @@ const SKIP: u16 = 3;
 
 fn data_of(cx: &Cx, rt: &Runtime, v: Value, iterator: bool) -> Option<u64> {
     let d = cx.obj_data(rt, v)?;
-    matches!(cx.s.borrow().objs.get(d), Some(ObjData::Walker(w)) if w.iterator == iterator).then_some(d)
+    cx.s.borrow().objs.get(d).and_then(ObjData::area::<WalkerData>).is_some_and(|w| w.iterator == iterator).then_some(d)
 }
 fn get_w(cx: &Cx, d: u64) -> Option<(NodeId, u32, NodeId, bool)> {
-    match cx.s.borrow().objs.get(d) {
-        Some(ObjData::Walker(w)) => Some((w.root, w.show, w.current, w.before)),
-        _ => None,
-    }
+    cx.s.borrow().objs.get(d).and_then(ObjData::area::<WalkerData>).map(|w| (w.root, w.show, w.current, w.before))
 }
 fn set_current(cx: &Cx, rt: &mut Runtime, v: Value, d: u64, n: NodeId, before: Option<bool>) -> Res<()> {
-    if let Some(ObjData::Walker(w)) = cx.s.borrow_mut().objs.get_mut(d) {
+    if let Some(w) = cx.s.borrow_mut().objs.get_mut(d).and_then(ObjData::area_mut::<WalkerData>) {
         w.current = n;
         if let Some(b) = before {
             w.before = b;
@@ -47,7 +43,7 @@ fn set_current(cx: &Cx, rt: &mut Runtime, v: Value, d: u64, n: NodeId, before: O
 }
 
 fn node_type_bit(d: &Document, n: NodeId) -> u32 {
-    let t = crate::cx::node_type(d, n);
+    let t = rsm_webapi_core::cx::node_type(d, n);
     if t == 0 { 0 } else { 1 << (t - 1) }
 }
 
@@ -61,15 +57,12 @@ fn filter(cx: &Cx, rt: &mut Runtime, v: Value, d: u64, n: NodeId) -> Res<u16> {
     if f.is_nullish() {
         return Ok(ACCEPT);
     }
-    let active = match cx.s.borrow().objs.get(d) {
-        Some(ObjData::Walker(w)) => w.active,
-        _ => false,
-    };
+    let active = cx.s.borrow().objs.get(d).and_then(ObjData::area::<WalkerData>).is_some_and(|w| w.active);
     if active {
         return Err(dom_err(cx, rt, "InvalidStateError", "The filter is already running."));
     }
     let set_active = |a: bool| {
-        if let Some(ObjData::Walker(w)) = cx.s.borrow_mut().objs.get_mut(d) {
+        if let Some(w) = cx.s.borrow_mut().objs.get_mut(d).and_then(ObjData::area_mut::<WalkerData>) {
             w.active = a;
         }
     };
@@ -337,11 +330,11 @@ fn iter_traverse(cx: &Cx, rt: &mut Runtime, call: &CallInfo, next: bool) -> Host
 }
 
 /// "NodeIterator pre-removing steps".
-pub(crate) fn on_remove(cx: &Cx, rt: &mut Runtime, removed: NodeId) -> Res<()> {
+pub fn on_remove(cx: &Cx, rt: &mut Runtime, removed: NodeId) -> Res<()> {
     let list: Vec<u64> = {
         let mut p = cx.page.borrow_mut();
         let s = cx.s.borrow();
-        p.ev.iterators.retain(|&d| matches!(s.objs.get(d), Some(ObjData::Walker(_))));
+        p.ev.iterators.retain(|&d| s.objs.get(d).and_then(ObjData::area::<WalkerData>).is_some());
         p.ev.iterators.clone()
     };
     for d in list {
@@ -397,7 +390,7 @@ pub(crate) fn on_remove(cx: &Cx, rt: &mut Runtime, removed: NodeId) -> Res<()> {
             }
         };
         // El objeto se busca por su ranura en la lista de iteradores de la ventana.
-        if let Some(ObjData::Walker(w)) = cx.s.borrow_mut().objs.get_mut(d) {
+        if let Some(w) = cx.s.borrow_mut().objs.get_mut(d).and_then(ObjData::area_mut::<WalkerData>) {
             w.current = new_ref;
             w.before = new_before;
         }
@@ -421,7 +414,7 @@ fn create(cx: &Cx, rt: &mut Runtime, call: &CallInfo, iterator: bool) -> HostRes
     let show = if call.arg(1).is_undefined() { 0xFFFF_FFFF } else { to_u32(cx, rt, call.arg(1))? };
     let f = call.arg(2);
     let class = cx.c().get(if iterator { "NodeIterator" } else { "TreeWalker" });
-    let v = cx.new_obj(rt, class, ObjData::Walker(Box::new(WalkerData { root, show, current: root, before: true, active: false, iterator })))?;
+    let v = cx.new_obj(rt, class, ObjData::area_new(WalkerData { root, show, current: root, before: true, active: false, iterator }))?;
     let rw = cx.wrap(rt, root)?;
     cx.slot_set(rt, v, "root", rw)?;
     cx.slot_set(rt, v, "cur", rw)?;
@@ -441,10 +434,10 @@ fn create(cx: &Cx, rt: &mut Runtime, call: &CallInfo, iterator: bool) -> HostRes
 fn call_fn(cx: &Cx, rt: &mut Runtime, f: Value, args: &[Value]) -> HostResult {
     call(cx, rt, f, Value::UNDEFINED, args)
 }
-pub(crate) fn create_tree_walker(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
+pub fn create_tree_walker(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     create(cx, rt, call, false)
 }
-pub(crate) fn create_node_iterator(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
+pub fn create_node_iterator(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     create(cx, rt, call, true)
 }
 
@@ -467,7 +460,7 @@ fn common(c: Cls, iterator: bool) -> Cls {
     })
 }
 
-pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
+pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
     let tw = Cls::new(cx, "TreeWalker")
         .accessor(
             "currentNode",
@@ -518,7 +511,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         .method("detach", 0, |_, _, _| UNDEF);
     common(ni, true).obj(rt, reg);
     let nf = Cls::new(cx, "NodeFilter").plain(rt, reg);
-    crate::classes::constants(
+    rsm_webapi_core::classes::constants(
         rt,
         nf,
         &[
@@ -542,4 +535,9 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
     let ctor = rt.class_constructor(nf);
     rt.define_property(ctor, "SHOW_ALL", Value::number(0xFFFF_FFFFu32 as f64), true).map_err(|e| e.value)?;
     Ok(())
+}
+
+/// El estado de un recorrido cita el nodo (para `transplant`).
+pub fn cites_node(o: &ObjData, cites: &dyn Fn(&NodeId) -> bool) -> bool {
+    o.area::<WalkerData>().is_some_and(|w| cites(&w.root) || cites(&w.current))
 }

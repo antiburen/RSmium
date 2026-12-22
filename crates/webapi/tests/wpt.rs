@@ -130,10 +130,10 @@ fn serve(w: &mut Window, sh: &Shared, root: &Path, served: &mut usize) {
 /// Como el motor: el script bloqueante solo se ejecuta cuando tiene su codigo. Uno grande
 /// (`testharness.js`) se compila en otro hilo y llega con [`Window::run_tasks`].
 fn wait_blocking(w: &mut Window, sh: &Shared, root: &Path, served: &mut usize) {
-    let start = std::time::Instant::now();
-    loop {
+    // Vueltas y no reloj: cada una sin respuesta duerme 1 ms, y con la maquina cargada duran mas.
+    for _ in 0..20_000 {
         serve(w, sh, root, served);
-        if w.blocking_script_ready() || start.elapsed() > Duration::from_secs(20) {
+        if w.blocking_script_ready() {
             return;
         }
         w.run_tasks(0);
@@ -171,6 +171,18 @@ fn serve_clipboard(w: &mut Window, sh: &Shared) -> bool {
     any
 }
 
+/// Los plazos son CPU del hilo y no reloj, para que el resultado no dependa de la carga: por tarea
+/// de script, y por archivo mientras sigue habiendo trafico que servir.
+const TASK_CPU: Duration = Duration::from_secs(30);
+const FILE_CPU: Duration = Duration::from_secs(20);
+/// Lo que avanza el reloj de prueba en cada lectura: sin avance, lo que espera a que pase el
+/// tiempo en un bucle no acaba nunca.
+const CLOCK_STEP_MS: f64 = 0.02;
+
+fn thread_cpu() -> Option<Duration> {
+    rsm_sys::process::current_thread_cpu_time().ok()
+}
+
 /// Ejecuta un archivo de prueba: (subpruebas superadas, totales, estado del arnes).
 fn run_file(root: &Path, path: &Path) -> (usize, usize, String) {
     let rel = path.strip_prefix(root).unwrap_or(path).to_string_lossy().replace('\\', "/");
@@ -178,11 +190,12 @@ fn run_file(root: &Path, path: &Path) -> (usize, usize, String) {
     let url_path = if is_js { format!("/{}", rel.trim_end_matches(".js")) + ".html" } else { format!("/{rel}") };
     let html = if is_js { wrapper(path, &url_path) } else { String::from_utf8_lossy(&std::fs::read(path).unwrap_or_default()).into_owned() };
     let shared = Rc::new(Shared::default());
+    shared.step.set(CLOCK_STEP_MS);
     let mut parser = rsm_html::Parser::new(rsm_html::ParserOptions::default());
     parser.feed_str(&html);
     parser.finish();
     let origin = if rel.contains(".https.") { SECURE_ORIGIN } else { ORIGIN };
-    let opts = WindowOptions { url: format!("{origin}{url_path}"), task_time_limit: Duration::from_secs(5), ..Default::default() };
+    let opts = WindowOptions { url: format!("{origin}{url_path}"), task_time_limit: TASK_CPU, budget_clock: Some(thread_cpu), ..Default::default() };
     let Ok(mut w) = Window::with_parser(Box::new(TestHost(shared.clone())), opts, parser) else { return (0, 0, "ventana".into()) };
     let mut served = 0;
     let mut steps = 0;
@@ -217,14 +230,14 @@ fn run_file(root: &Path, path: &Path) -> (usize, usize, String) {
     let mut streams = std::collections::HashMap::new();
     let mut coord = coord_hub::CoordHub::default();
     let mut idle = 0;
-    let start = std::time::Instant::now();
+    let start = thread_cpu().unwrap_or_default();
     for _ in 0..200_000 {
         serve(&mut w, &shared, root, &mut served);
         w.run_tasks(1000);
         let ops = std::mem::take(&mut *shared.coord.borrow_mut());
         if serve_idb(&mut w, &shared, &mut idb, &mut streams) | coord.serve(&mut w, ops) | serve_clipboard(&mut w, &shared) {
             w.run_tasks(1000);
-            if start.elapsed() < Duration::from_secs(20) {
+            if thread_cpu().unwrap_or_default().saturating_sub(start) < FILE_CPU {
                 continue;
             }
         }

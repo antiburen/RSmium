@@ -84,6 +84,10 @@ pub struct HostConfig {
     /// Sin bloqueador de ventanas emergentes: abrir no pide una pulsacion. Para las pruebas
     /// que no pueden pulsar (como `--disable-popup-blocking` en Chrome).
     pub popups_without_gesture: bool,
+    /// Cuanto vale como gesto lo que el usuario hizo en la pagina (abrir ventanas, navegar,
+    /// pantalla completa...). La aplicacion lo alarga en modo de prueba: cuenta desde que el
+    /// navegador entrega la entrada, y en un equipo cargado el renderer puede tardar mas.
+    pub user_activation: Duration,
     /// Proceso de GPU (apagado por defecto aqui; la aplicacion lo enciende segun el ajuste).
     pub gpu: gpu::GpuConfig,
     /// Pruebas (caracteristica `pruebas`): cuantos lanzamientos de renderer fallan a proposito,
@@ -119,6 +123,7 @@ impl Default for HostConfig {
             media: media::MediaConfig::default(),
             autofill_loopback_http: false,
             popups_without_gesture: false,
+            user_activation: USER_ACTIVATION,
             gpu: gpu::GpuConfig::default(),
             launch_failures: 0,
             net_log: None,
@@ -2176,7 +2181,7 @@ impl Processes {
                     return;
                 }
                 let Ok(check) = crate::csp::form_action(form, &p.tree.csp, &url, ctx) else { return push_console(p, "CSP form-action".into()) };
-                let gesture = user_gesture && p.last_input.is_some_and(|t| t.elapsed() < USER_ACTIVATION);
+                let gesture = user_gesture && p.last_input.is_some_and(|t| t.elapsed() < self.cfg.user_activation);
                 if framed {
                     if disposition == Disposition::CurrentTab {
                         // Un marco que navega se navega a si mismo: la pestana no se entera.
@@ -2465,7 +2470,7 @@ impl Processes {
             B::Reload { .. } => out.push(PageEvent::Reload { page }),
             B::SaveDocument { .. } => {
                 // Solo el visor lo pide, y solo tras una pulsacion real del usuario.
-                let gesture = p.last_input.is_some_and(|t| t.elapsed() < USER_ACTIVATION);
+                let gesture = p.last_input.is_some_and(|t| t.elapsed() < self.cfg.user_activation);
                 let pdf = self.hosts.get(&host_id).is_some_and(|h| h.key.is_pdf());
                 if let Some(url) = p.ctx.as_ref().map(|c| c.url.clone()).filter(|u| gesture && pdf && matches!(u.scheme(), "http" | "https" | "file" | "data"))
                 {

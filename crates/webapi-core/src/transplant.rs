@@ -170,7 +170,6 @@ fn movable(owner: &Cx, rt: &mut Runtime, root: NodeId, nodes: &[NodeId]) -> bool
         for (_, o) in s.objs.items.iter().flatten() {
             let hit = match o {
                 ObjData::Range(r) => cites(&r.start.0) || cites(&r.end.0),
-                ObjData::Walker(w) => cites(&w.root) || cites(&w.current),
                 ObjData::TokenList { el, .. } => cites(el),
                 ObjData::Dataset(n) | ObjData::Attributes(n) | ObjData::Validity(n) => cites(n),
                 ObjData::Attr(a) => a.owner.as_ref().is_some_and(cites),

@@ -73,8 +73,10 @@ pub(crate) fn broken_size(shaper: &TextShaper, st: &ComputedStyle, alt: Option<&
 /// Tamano natural del contenido de un control.
 pub(crate) fn natural_size(doc: &Document, n: NodeId, st: &ComputedStyle, shaper: &TextShaper, forms: &Forms) -> Option<NaturalSize> {
     let e = doc.element(n)?;
+    // Como Chrome, en `em`: `meter` es la mitad de ancho que `progress`.
     if e.is_html("meter") || e.is_html("progress") {
-        return Some(NaturalSize::control(st.font.font_size.0 * 10.0, st.font.font_size.0, None));
+        let em = st.font.font_size.0;
+        return Some(NaturalSize::control(em * if e.is_html("meter") { 5.0 } else { 10.0 }, em, None));
     }
     let kind = forms.kind(n).or_else(|| Kind::of(doc, n))?;
     let (lh, base) = line(shaper, st);

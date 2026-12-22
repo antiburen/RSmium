@@ -7,6 +7,7 @@ use crate::declaration::{CssWide, DeclId, DeclarationBlock, RawValue, Value};
 use crate::device::Device;
 use crate::parser::Parser;
 use crate::properties::{ComputedStyle, Font, LonghandId, PropertyValue, parse_value};
+use crate::registered::{Registry, uses_font_units};
 use crate::shorthand;
 use crate::stylist::Origin;
 use crate::token::{Token, tokenize};
@@ -104,6 +105,8 @@ pub(crate) struct CascadeEnv<'a> {
     /// Presupuesto de bytes para expansiones grandes de `var()`.
     pub var_budget: &'a Cell<usize>,
     pub viewport_used: &'a Cell<bool>,
+    /// Las propiedades registradas del documento.
+    pub registry: &'a Registry,
 }
 
 pub(crate) struct ElementInput<'a> {
@@ -112,9 +115,14 @@ pub(crate) struct ElementInput<'a> {
     pub root_font: Option<&'a Rc<Font>>,
     pub container: (Option<f32>, Option<f32>),
     pub animated: Option<&'a [PropertyValue]>,
+    /// Valores que imponen animaciones y transiciones a propiedades personalizadas.
+    pub animated_custom: Option<&'a [AnimatedCustom]>,
     /// Es un pseudoelemento: no se le aplican los ajustes propios de elementos.
     pub pseudo: bool,
 }
+
+/// Nombre y valor computado de una propiedad personalizada animada.
+pub type AnimatedCustom = (Rc<str>, Option<Rc<str>>);
 
 /// Memoria de trabajo que se reutiliza entre elementos.
 pub(crate) struct Scratch {
@@ -241,31 +249,99 @@ fn font_size_kind(text: &str) -> SizeKind {
 /// Variables propias de un elemento ya calculadas, antes de unirlas a las heredadas.
 pub(crate) type OwnVars = Rc<HashMap<Rc<str>, Option<Rc<str>>>>;
 
-/// Mapa de un elemento con sus variables propias sobre las de su padre.
-pub(crate) fn custom_over(parent: &Rc<CustomMap>, own: &OwnVars) -> Rc<CustomMap> {
-    if own.is_empty() {
-        return parent.clone();
-    }
+/// Mapa de un elemento con sus variables propias sobre las que hereda de su padre.
+pub(crate) fn custom_over(parent: &Rc<CustomMap>, own: &OwnVars, registry: &Registry) -> Rc<CustomMap> {
+    let inherited = CustomMap::heritable(parent);
     // Sin cambios respecto al padre, se comparte su mapa.
-    if own.iter().all(|(k, v)| parent.get(k) == v.as_ref()) {
-        return parent.clone();
+    if own.iter().all(|(k, v)| inherited.get(k) == v.as_ref()) {
+        return inherited;
     }
-    Rc::new(CustomMap::child(parent, (**own).clone()))
+    if registry.is_empty() {
+        return Rc::new(CustomMap::child(&inherited, (**own).clone()));
+    }
+    // Las registradas con `inherits: false` van aparte, donde los hijos no las ven.
+    let (alone, shared): (HashMap<_, _>, HashMap<_, _>) = own
+        .iter()
+        .filter(|(k, v)| inherited.get(k) != v.as_ref())
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .partition(|(k, _)| registry.get(k).is_some_and(|r| !r.inherits));
+    let base = if shared.is_empty() { inherited } else { Rc::new(CustomMap::child(&inherited, shared)) };
+    if alone.is_empty() { base } else { Rc::new(CustomMap::layer(&base, alone)) }
+}
+
+/// Resultado de calcular las propiedades personalizadas de un elemento.
+struct CustomValues {
+    map: Rc<CustomMap>,
+    own: OwnVars,
+    /// El valor de alguna registrada salio de los datos del elemento.
+    dependent: bool,
+    /// Alguna pidio con `inherit` un valor que no se hereda.
+    parent_dep: bool,
+    /// `font-size` y una registrada forman un ciclo: `font-size` queda como sin declarar.
+    font_cycle: bool,
+}
+
+/// Con que se calculan las propiedades personalizadas.
+#[derive(Clone, Copy)]
+struct CustomInput<'a> {
+    parent: &'a Rc<CustomMap>,
+    registry: &'a Registry,
+    /// Datos del elemento para computar las registradas; solo hacen falta si las hay.
+    element: Option<&'a ElementCx<'a>>,
+    /// Lo que usa `font-size`: si ademas usa la fuente, forman un ciclo y toman su inicial.
+    font_size_uses: &'a [Box<str>],
+    /// Valores animados que ganan a la declaracion.
+    animated: &'a [AnimatedCustom],
+    budget: &'a Cell<usize>,
 }
 
 /// Calcula las propiedades personalizadas del elemento, con deteccion de ciclos.
-fn compute_custom(winners: Vec<(&Rc<str>, &Value)>, parent: &Rc<CustomMap>, budget: &Cell<usize>) -> (Rc<CustomMap>, OwnVars) {
+fn compute_custom(winners: &[(&Rc<str>, &Value)], input: &CustomInput) -> CustomValues {
+    let CustomInput { parent, registry, element, font_size_uses, animated, budget } = *input;
+    let inherited = CustomMap::heritable(parent);
     let mut own: HashMap<Rc<str>, Option<Rc<str>>> = HashMap::new();
     let mut pending: Vec<(&Rc<str>, &RawValue)> = Vec::new();
-    for (name, value) in winners {
+    let mut dependent = false;
+    let mut parent_dep = false;
+    let mut font_cycle = false;
+    // Guarda el valor de una declaracion ya sustituida.
+    let mut store = |own: &mut HashMap<Rc<str>, Option<Rc<str>>>, name: &Rc<str>, value: Option<Rc<str>>, base: Option<&Rc<str>>| {
+        let Some(registration) = registry.get(name) else {
+            own.insert(name.clone(), value);
+            return;
+        };
+        let computed = value.and_then(|v| {
+            if font_size_uses.iter().any(|u| **u == **name) && uses_font_units(&v) {
+                font_cycle = true;
+                return registration.computed_initial.clone();
+            }
+            let Some(element) = element else { return Some(v) };
+            let (v, used) = registration.syntax.compute_for(&v, base, element);
+            dependent |= used;
+            v
+        });
+        // Invalido al computarlo: como `unset`, no se declara.
+        if let Some(v) = computed {
+            own.insert(name.clone(), Some(v));
+        }
+    };
+    own.extend(animated.iter().cloned());
+    for &(name, value) in winners {
+        if animated.iter().any(|a| a.0 == *name) {
+            continue;
+        }
+        let registration = registry.get(name);
+        let initial = || registration.and_then(|r| r.computed_initial.clone());
         match value {
             Value::Wide(CssWide::Initial) => {
-                own.insert(name.clone(), None);
+                own.insert(name.clone(), initial());
+            }
+            Value::Wide(CssWide::Inherit) if registration.is_some_and(|r| !r.inherits) => {
+                own.insert(name.clone(), parent.get(name).cloned());
+                parent_dep = true;
             }
             Value::Raw(r) if r.has_vars => pending.push((name, r)),
-            Value::Raw(r) => {
-                own.insert(name.clone(), Some(r.text.clone()));
-            }
+            Value::Raw(r) => store(&mut own, name, Some(r.text.clone()), r.base.as_ref()),
             _ => {}
         }
     }
@@ -292,21 +368,24 @@ fn compute_custom(winners: Vec<(&Rc<str>, &Value)>, parent: &Rc<CustomMap>, budg
                         stack.push((dep, 0));
                     }
                     Some((_, dep)) => {
-                        // Ciclo: todas las propiedades que lo forman quedan invalidas.
+                        // Ciclo: todas las propiedades que lo forman quedan invalidas (las
+                        // registradas, como `unset`).
                         let from = stack.iter().position(|s| s.0 == dep).unwrap_or(0);
                         for (i, _) in &stack[from..] {
                             state[*i] = 2;
-                            own.insert(pending[*i].0.clone(), None);
+                            if registry.get(pending[*i].0).is_none() {
+                                own.insert(pending[*i].0.clone(), None);
+                            }
                         }
                     }
                     None => {
                         let lookup = |name: &str| match own.get(name) {
                             Some(v) => v.clone(),
-                            None => parent.get(name).cloned(),
+                            None => inherited.get(name).cloned(),
                         };
                         let sub = Substitution { lookup: &lookup, budget };
                         let value = sub.run(&raw.text).map(|s| Rc::from(s.trim()));
-                        own.insert(pending[cur].0.clone(), value);
+                        store(&mut own, pending[cur].0, value, raw.base.as_ref());
                         state[cur] = 2;
                         stack.pop();
                     }
@@ -315,7 +394,7 @@ fn compute_custom(winners: Vec<(&Rc<str>, &Value)>, parent: &Rc<CustomMap>, budg
         }
     }
     let own = Rc::new(own);
-    (custom_over(parent, &own), own)
+    CustomValues { map: custom_over(parent, &own, registry), own, dependent, parent_dep, font_cycle }
 }
 
 struct Computer<'a> {
@@ -524,6 +603,7 @@ pub(crate) fn cascade(applied: &[Applied], input: &ElementInput, env: &CascadeEn
     let mut winners = Winners { list: Vec::with_capacity(32), slots: &mut scratch.slots };
     let mut custom: HashMap<&Rc<str>, Option<&Value>> = HashMap::new();
     let mut custom_floors: HashMap<&Rc<str>, Floor> = HashMap::new();
+    let mut important_custom: Vec<&Rc<str>> = Vec::new();
     let mut rank = 0;
     let (mut var_list, mut var_all) = (Vec::new(), false);
     scratch.touched.clear();
@@ -570,6 +650,9 @@ pub(crate) fn cascade(applied: &[Applied], input: &ElementInput, env: &CascadeEn
                         continue;
                     }
                     custom.insert(name, Some(&d.value));
+                    if a.important && input.animated_custom.is_some() {
+                        important_custom.push(name);
+                    }
                 }
             }
         }
@@ -606,21 +689,59 @@ pub(crate) fn cascade(applied: &[Applied], input: &ElementInput, env: &CascadeEn
     scratch.declared_indep = scratch.touched.iter().fold(0, |m, id| m | independent_bit(*id));
     let mut style = ComputedStyle::inheriting(parent, env.initial);
     scratch.own_vars = None;
-    if !custom.is_empty() {
-        let list = custom.into_iter().filter_map(|(k, v)| Some((k, v?))).collect();
-        let (map, own) = compute_custom(list, &parent.custom, env.var_budget);
-        style.custom = map;
-        scratch.own_vars = Some(own);
+    let declared: Vec<(&Rc<str>, &Value)> = custom.into_iter().filter_map(|(k, v)| Some((k, v?))).collect();
+    let animated: Vec<AnimatedCustom> = input.animated_custom.unwrap_or(&[]).iter().filter(|a| !important_custom.contains(&&a.0)).cloned().collect();
+    let registered = !env.registry.is_empty() && (!declared.is_empty() || !animated.is_empty());
+    // Las registradas se computan primero con la fuente del padre, como `font-size`, y si
+    // alguna la uso, otra vez con la propia.
+    let font_size_uses: Vec<Box<str>> = match winners.get(LonghandId::font_size).map(|w| w.source) {
+        Some(Source::Decl(Value::Raw(r))) if registered => r.deps.to_vec(),
+        _ => Vec::new(),
+    };
+    let custom_input = CustomInput {
+        parent: &parent.custom,
+        registry: env.registry,
+        element: None,
+        font_size_uses: &font_size_uses,
+        animated: &animated,
+        budget: env.var_budget,
+    };
+    let mut dependent = false;
+    let mut parent_dep = false;
+    let mut font_cycle = false;
+    if !declared.is_empty() || !animated.is_empty() {
+        let cx = registered.then(|| element_cx(env, parent, &style, &parent.font, input));
+        let values = compute_custom(&declared, &CustomInput { element: cx.as_ref(), ..custom_input });
+        env.viewport_used.set(env.viewport_used.get() || cx.as_ref().is_some_and(|cx| cx.viewport_used.get()));
+        style.custom = values.map;
+        scratch.own_vars = Some(values.own);
+        dependent = values.dependent;
+        parent_dep = values.parent_dep;
+        font_cycle = values.font_cycle;
     }
-    let mut c = Computer { env, parent, style, parent_dep: false, expanded: FastMap::default() };
+    let mut c = Computer { env, parent, style, parent_dep, expanded: FastMap::default() };
 
     // Fase 1: propiedades de las que dependen las demas. Los `em` se refieren al padre.
     let parent_font = parent.font.clone();
     for (n, id) in EARLY.iter().enumerate() {
         if *id == LonghandId::line_height {
-            c.scale_monospace(winners.get(LonghandId::font_size).as_ref());
+            c.scale_monospace(winners.get(LonghandId::font_size).filter(|_| !font_cycle).as_ref());
+            if dependent {
+                // Ya se conoce la fuente propia.
+                let own_font = c.style.font.clone();
+                let cx = element_cx(env, parent, &c.style, &own_font, input);
+                let values = compute_custom(&declared, &CustomInput { element: Some(&cx), ..custom_input });
+                env.viewport_used.set(env.viewport_used.get() || cx.viewport_used.get());
+                c.style.custom = values.map;
+                scratch.own_vars = Some(values.own);
+                // Pueden venir de la fuente del padre: cambian con ella.
+                c.parent_dep = true;
+            }
         }
         let Some(w) = winners.get(*id) else { continue };
+        if font_cycle && *id == LonghandId::font_size {
+            continue;
+        }
         let own_font;
         let font: &Font = if n + 1 == EARLY.len() {
             own_font = c.style.font.clone();

@@ -24,6 +24,12 @@ const PATIENCE: Duration = Duration::from_secs(10);
 /// Lo que puede crecer la memoria del hilo que corre un archivo: el limite blando del renderer.
 /// Pasado, el script se corta y el archivo cuenta como fallido.
 const MEMORY_CAP: isize = 1536 << 20;
+/// CPU del hilo que puede gastar un archivo: pasada, es un cuelgue; se corta, cuenta como fallido
+/// y la carpeta sigue. Es CPU y no reloj para que no dependa de la carga.
+const FILE_CPU_LIMIT: Duration = Duration::from_secs(300);
+/// Cuanto avanza el reloj manual en cada lectura: sin avance, lo que espera a que pase el tiempo
+/// en un bucle no acaba nunca.
+const CLOCK_STEP: Duration = Duration::from_micros(20);
 /// Archivos que esperan, sin salir del script, a que el reloj avance: con el manual no acaban nunca.
 const SYSTEM_CLOCK: &[&str] = &["/dom/events/Event-timestamp-safe-resolution.html"];
 
@@ -36,16 +42,29 @@ thread_local! {
     static BASE: Cell<isize> = const { Cell::new(0) };
     /// Veces que se ha visto pasado el tope.
     static CAPPED: Cell<u32> = const { Cell::new(0) };
+    static FILE_CPU: Cell<Duration> = const { Cell::new(FILE_CPU_LIMIT) };
+    /// Veces que se ha visto pasado el tope de CPU.
+    static OVER: Cell<u32> = const { Cell::new(0) };
+    /// La CPU que el hilo llevaba gastada al empezar el archivo.
+    static STARTED: Cell<Duration> = const { Cell::new(Duration::ZERO) };
 }
 
-/// El reloj del presupuesto de los scripts: la CPU del hilo; pasado el tope de memoria salta una
-/// hora en cada lectura, y el script en marcha se corta.
+/// Si el archivo en marcha gasto mas CPU de la que puede.
+fn over_cpu() -> bool {
+    rsm_sys::process::current_thread_cpu_time().is_ok_and(|cpu| cpu.saturating_sub(STARTED.get()) > FILE_CPU.get())
+}
+
+/// El reloj del presupuesto de los scripts: la CPU del hilo; pasado el tope de memoria o el de CPU
+/// del archivo salta una hora en cada lectura, y el script en marcha se corta.
 fn budget_clock() -> Option<Duration> {
     let cpu = rsm_sys::process::current_thread_cpu_time().ok()?;
     if rsm_sys::alloc::thread_bytes() - BASE.get() > CAP.get() {
         CAPPED.set(CAPPED.get() + 1);
     }
-    Some(cpu + Duration::from_secs(3600) * CAPPED.get())
+    if cpu.saturating_sub(STARTED.get()) > FILE_CPU.get() {
+        OVER.set(OVER.get() + 1);
+    }
+    Some(cpu + Duration::from_secs(3600) * (CAPPED.get() + OVER.get()))
 }
 
 fn out_of_memory() -> (usize, usize, String) {
@@ -219,12 +238,17 @@ fn serve(t: &mut Test, server: &wptserve::Server, served: &mut Served) -> usize 
 fn run_one(root: &Path, url_path: &str, html: Option<&str>, extra: &[(String, String)]) -> (usize, usize, String) {
     BASE.set(rsm_sys::alloc::thread_bytes());
     CAPPED.set(0);
+    STARTED.set(rsm_sys::process::current_thread_cpu_time().unwrap_or_default());
     let mut t = Test::scripted();
     if SYSTEM_CLOCK.contains(&url_path) {
         t.system_clock();
     }
+    t.page.set_manual_clock_step(CLOCK_STEP);
     if let Some(s) = t.script.as_mut() {
         s.budget_clock = Some(budget_clock);
+        // El reloj del presupuesto solo se mira al vencer el plazo de la tarea: ninguno pasa del
+        // tope del archivo entero.
+        s.task_time = s.task_time.min(FILE_CPU.get());
     }
     // Un video que avanza cuenta fotogramas nuevos (`requestVideoFrameCallback`).
     t.host.players.frames = true;
@@ -281,7 +305,7 @@ fn run_one(root: &Path, url_path: &str, html: Option<&str>, extra: &[(String, St
     let mut i = 0usize;
     let mut stop_at = None;
     let mut passkeys = wpt_credentials::Browser::default();
-    while CAPPED.get() == 0 && !done(&mut t) {
+    while CAPPED.get() == 0 && !over_cpu() && !done(&mut t) {
         if stop_at.is_some_and(|s| i >= s) {
             break;
         }
@@ -306,6 +330,9 @@ fn run_one(root: &Path, url_path: &str, html: Option<&str>, extra: &[(String, St
     }
     if CAPPED.get() > 0 {
         return out_of_memory();
+    }
+    if over_cpu() {
+        return (0, 0, format!("cpu: el archivo gasto mas de {:?}", FILE_CPU.get()));
     }
     let q = "typeof __wpt === 'undefined' ? '' : __wpt.filter(t => t[1] === 0).length + '|' + __wpt.length + '|' + __wptStatus + '|' + __wpt.filter(t => t[1] !== 0).slice(0, 3).map(t => t[0].slice(0, 60) + ' => ' + String(t[2]).slice(0, 160)).join(' ;; ')";
     let r = t.page.eval(&mut t.host, q).and_then(|r| r.ok()).unwrap_or_default();
@@ -431,4 +458,16 @@ fn un_archivo_que_no_para_de_asignar_memoria_se_corta_y_cuenta_como_fallido() {
     let page = "<script>const a = []; for (;;) a.push({});</script>";
     let (_, _, status) = run_one(Path::new("sin-wpt"), "/memoria.html", Some(page), &[]);
     assert!(status.starts_with("memoria"), "{status}");
+}
+
+#[test]
+fn un_archivo_que_no_suelta_la_cpu_se_corta_y_cuenta_como_fallido() {
+    FILE_CPU.set(Duration::from_millis(200));
+    let page = "<script>for (;;) {}</script>";
+    let cpu = || rsm_sys::process::current_thread_cpu_time().unwrap_or_default();
+    let before = cpu();
+    let (_, _, status) = run_one(Path::new("sin-wpt"), "/cpu.html", Some(page), &[]);
+    assert!(status.starts_with("cpu"), "{status}");
+    // Se corto al pasar el tope, no al vencer el plazo de una tarea (120 s).
+    assert!(cpu() - before < Duration::from_secs(30));
 }

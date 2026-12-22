@@ -486,17 +486,15 @@ pub(crate) struct Args {
     pub callee: ObjId,
 }
 
-pub(crate) struct Code {
-    pub ops: Box<[Op]>,
-    pub keys: Box<[PropKey]>,
+/// Una funcion: lo que hace falta para crear closures y, detras y en la misma reserva, lo
+/// compilado. Una funcion aplazada no lleva esto ultimo (`body` vacio) y ocupa solo la cabecera.
+/// Lo compilado se lee con `Deref` en lo que se ejecuta; quien recorre todo el monton usa
+/// [`Code::compiled`].
+pub(crate) struct Code<T: ?Sized = [Body]> {
     pub consts: Rc<UnitData>,
-    pub pos: Box<[u8]>,
     pub upvals: Box<[UpDesc]>,
-    /// Lo que la mayoria de las funciones no tiene.
-    pub rare: Option<Box<RareCode>>,
-    /// Caches por indice de `keys`; se crean cuando la funcion se calienta.
-    pub ics: OnceCell<Box<[IcPair]>>,
-    pub heat: Cell<u32>,
+    /// La funcion aun no esta compilada.
+    pub lazy: Option<crate::bytecode::LazyOut>,
     pub name: StrId,
     pub src: (u32, u32),
     pub nparams: u16,
@@ -505,14 +503,31 @@ pub(crate) struct Code {
     pub flags: u16,
     pub args_reg: u16,
     pub rest_reg: u16,
+    /// Uno si esta compilada y ninguno si esta aplazada.
+    pub body: T,
 }
-/// Las funciones anidadas, la fuente aplazada y, aparte, lo demas: una funcion aplazada o que
-/// solo tiene hijas no paga los huecos de lo que no usa.
-#[derive(Default)]
+pub(crate) struct Body {
+    pub ops: Box<[Op]>,
+    pub keys: Box<[PropKey]>,
+    pub pos: Box<[u8]>,
+    /// Lo que la mayoria de las funciones no tiene.
+    pub rare: Option<Box<RareCode>>,
+    /// Caches por indice de `keys`; se crean cuando la funcion se calienta.
+    pub ics: OnceCell<Box<[IcPair]>>,
+    pub heat: Cell<u32>,
+}
+impl std::ops::Deref for Code {
+    type Target = Body;
+    /// Solo para funciones compiladas: las aplazadas se compilan antes de ejecutarse.
+    #[inline]
+    fn deref(&self) -> &Body {
+        &self.body[0]
+    }
+}
+/// Las funciones anidadas y, aparte, lo demas: una funcion que solo tiene hijas no paga los
+/// huecos de lo que no usa.
 pub(crate) struct RareCode {
     pub children: Box<[CodeId]>,
-    /// La funcion aun no esta compilada.
-    pub lazy: Option<Box<crate::bytecode::LazyOut>>,
     pub extra: Option<Box<ExtraCode>>,
 }
 /// Trozos de una plantilla etiquetada: (cocinado, crudo).
@@ -526,30 +541,42 @@ pub(crate) struct ExtraCode {
     pub tpl_cache: RefCell<Box<[Value]>>,
 }
 impl Code {
+    /// Lo compilado, si la funcion no esta aplazada.
+    #[inline]
+    pub fn compiled(&self) -> Option<&Body> {
+        self.body.first()
+    }
+    fn rare(&self) -> Option<&RareCode> {
+        self.compiled()?.rare.as_deref()
+    }
     #[inline]
     pub fn children(&self) -> &[CodeId] {
-        self.rare.as_ref().map_or(&[], |r| &r.children)
+        self.rare().map_or(&[], |r| &r.children)
     }
     pub fn extra(&self) -> Option<&ExtraCode> {
-        self.rare.as_ref()?.extra.as_deref()
+        self.rare()?.extra.as_deref()
     }
     pub fn handlers(&self) -> &[Handler] {
         self.extra().map_or(&[], |x| &x.handlers)
     }
     /// Bytes estimados.
     pub fn bytes(&self) -> usize {
-        let rare = self.rare.as_ref().map_or(0, |r| {
-            let lazy = r.lazy.as_ref().map_or(0, |l| size_of_val(&**l) + size_of_val(&*l.vars));
+        let rare = self.rare().map_or(0, |r| {
             let extra = r.extra.as_ref().map_or(0, |x| {
                 let templates = x.templates.iter().map(|t| 24 + size_of_val(&**t)).sum::<usize>();
                 size_of::<ExtraCode>() + size_of_val(&*x.handlers) + size_of_val(&*x.evals) + templates
             });
-            size_of::<RareCode>() + size_of_val(&*r.children) + lazy + extra
+            size_of::<RareCode>() + size_of_val(&*r.children) + extra
         });
-        let tables = size_of_val(&*self.ops) + size_of_val(&*self.keys) + self.pos.len() + size_of_val(&*self.upvals);
-        size_of::<Code>() + 24 + tables + rare + self.ics.get().map_or(0, |v| v.len() * size_of::<IcPair>())
+        let tables = self
+            .compiled()
+            .map_or(0, |b| size_of_val(&*b.ops) + size_of_val(&*b.keys) + b.pos.len() + b.ics.get().map_or(0, |v| v.len() * size_of::<IcPair>()));
+        let lazy = self.lazy.as_ref().map_or(0, |l| size_of_val(&*l.vars));
+        size_of_val(self) + 24 + size_of_val(&*self.upvals) + lazy + tables + rare
     }
 }
+/// Una funcion aplazada es pequena: en un script grande son la mayoria.
+const _: () = assert!(size_of::<Code<[Body; 0]>>() <= 88);
 
 /// Datos compartidos por las funciones de una misma unidad de compilacion.
 pub(crate) struct UnitData {
@@ -1508,7 +1535,7 @@ impl Marks<'_> {
     }
     fn code_body(&mut self, code: &Code, epoch: u32) {
         self.mark_str(code.name.0);
-        for &k in code.keys.iter() {
+        for &k in code.compiled().map_or(&[][..], |b| &b.keys) {
             self.key(k);
         }
         for &ch in code.children() {
@@ -2987,7 +3014,7 @@ impl Heap {
         let shape_ok = |s: ShapeId| s == STRING_SHAPE || s == NUMBER_SHAPE || s == GLOBAL_SHAPE || shapes.is_live(s.0);
         let proto_ok = |p: ProtoRef| p.as_obj().is_none_or(|o| objs.is_live(o.0));
         for c in self.codes.items.iter().flatten() {
-            for p in c.ics.get().into_iter().flatten() {
+            for p in c.compiled().and_then(|b| b.ics.get()).into_iter().flatten() {
                 for cell in [&p.0, &p.1] {
                     let ic = cell.get();
                     let keep = match ic.kind {

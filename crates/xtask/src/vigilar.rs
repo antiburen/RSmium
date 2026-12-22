@@ -22,6 +22,7 @@ pub struct Hallazgo {
 const MINIMOS: &str = "pruebas/minimos.txt";
 const HUMO: &str = "pruebas/humo.txt";
 const FORMATO_PENDIENTE: &str = "pruebas/formato-pendiente.txt";
+const OMITIDAS: &str = crate::omitidas::ARCHIVO;
 
 /// Palabras que indican plazos, limites o tolerancias en una linea de prueba.
 const MAGNITUDES: &[&str] = &[
@@ -297,6 +298,14 @@ pub fn vigilar(archivos: &[Archivo], leer: &dyn Fn(&str) -> Option<String>) -> V
             for l in a.lineas.iter().filter(|l| l.tipo == Tipo::Anadida && !l.texto.trim().is_empty() && !l.texto.trim_start().starts_with('#')) {
                 if !a.lineas.iter().any(|q| q.tipo == Tipo::Quitada && q.texto.trim() == l.texto.trim()) {
                     out.push(h(l.num, "formato-pendiente", "se anade un archivo a la lista de pendientes de formato (solo debe encoger)".into(), &l.texto));
+                }
+            }
+            continue;
+        }
+        if ruta.ends_with(OMITIDAS) {
+            for l in a.lineas.iter().filter(|l| l.tipo == Tipo::Anadida && !l.texto.trim().is_empty() && !l.texto.trim_start().starts_with('#')) {
+                if !a.lineas.iter().any(|q| q.tipo == Tipo::Quitada && q.texto.trim() == l.texto.trim()) {
+                    out.push(h(l.num, "omision-esperada", "se admite una prueba omitida mas".into(), &l.texto));
                 }
             }
             continue;
@@ -701,6 +710,8 @@ mod pruebas {
         assert_eq!(codigos(&x), ["formato-pendiente"]);
         let y = d("pruebas/humo.txt", "-rsm-js --test lang");
         assert_eq!(codigos(&y), ["humo-reducido"]);
+        let z = d("pruebas/omitidas.txt", "+a | sin GPU | CI\n+# comentario\n-b | x | y");
+        assert_eq!(codigos(&z), ["omision-esperada"]);
     }
 
     #[test]

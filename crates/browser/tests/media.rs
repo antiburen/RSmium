@@ -20,6 +20,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+/// Dice que la prueba (o parte de ella) se omite. Por `stderr` directo: lo de `println!` y
+/// `eprintln!` lo retiene el arnes y una omitida pasaria por verde. `cargo x probar` las lista.
+fn omitida(motivo: impl std::fmt::Display) {
+    let prueba = std::thread::current().name().unwrap_or("?").to_string();
+    let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("OMITIDA {prueba}: {motivo}\n"));
+}
+
 /// Los tipos que se preguntan a `MediaSource.isTypeSupported`, sin GPU y con ella.
 macro_rules! mse_types {
     () => {
@@ -1144,6 +1151,15 @@ impl Run {
         let width = self.p.content(self.page).map_or(0, |c| c.width as usize);
         self.p.snapshot(self.page).map_or(0, |d| d[(y * width + x) * 4 + 1])
     }
+
+    /// La luz minima y maxima de una zona, de una sola copia de la pagina: [`Self::light`] copia la
+    /// pagina entera cada vez, y pixel a pixel `wait_for` apenas llegaba a atender mensajes.
+    fn light_ends(&self, xs: std::ops::Range<usize>, ys: std::ops::Range<usize>) -> (u8, u8) {
+        let width = self.p.content(self.page).map_or(0, |c| c.width as usize);
+        let Some(d) = self.p.snapshot(self.page) else { return (0, 0) };
+        let lights = ys.flat_map(|y| xs.clone().map(move |x| (y * width + x) * 4 + 1)).map(|at| d[at]);
+        lights.fold((255, 0), |e, l| (e.0.min(l), e.1.max(l)))
+    }
 }
 
 impl Drop for Run {
@@ -1316,23 +1332,20 @@ fn an_active_cue_is_drawn_over_the_video() {
     let mut r = open("/pintada");
     r.until("ACTIVA dos");
     // Los extremos de luz en la franja donde va la entrada.
-    let range = |r: &Run| {
-        let mut ends = (255u8, 0u8);
-        for y in 140..178 {
-            for x in 100..220 {
-                let l = r.light(x, y);
-                ends = (ends.0.min(l), ends.1.max(l));
-            }
-        }
-        ends
-    };
+    let range = |r: &Run| r.light_ends(100..220, 140..178);
     let gray = shown(luma(1));
-    r.wait_for(|r| i32::from(range(r).0) < gray / 2 && range(r).1 > 220);
-    let (low, high) = range(&r);
-    assert!(i32::from(low) < gray / 2 && high > 220, "fondo y letras: {low} {high} sobre {gray}");
+    let cue = |r: &Run| {
+        let (low, high) = range(r);
+        i32::from(low) < gray / 2 && high > 220
+    };
+    r.wait_for(cue);
+    assert!(cue(&r), "fondo y letras: {:?} sobre {gray}", range(&r));
     r.click(10, 300);
     r.until("QUITADA");
-    let smooth = |r: &Run| near(range(r).0, gray) && near(range(r).1, gray);
+    let smooth = |r: &Run| {
+        let (low, high) = range(r);
+        near(low, gray) && near(high, gray)
+    };
     r.wait_for(smooth);
     assert!(smooth(&r), "{:?} sobre {gray}", range(&r));
     assert!(r.p.violations.is_empty(), "{:?}", r.p.violations);
@@ -1469,9 +1482,7 @@ fn hevc_through_media_source(incognito: bool) {
     assert_eq!(bytes, FRAGMENTED_HEVC.len().to_string(), "{said:?}");
     assert_eq!(kinds, if decodes { "true,true" } else { "false,false" }, "{said:?}");
     if !decodes {
-        // Por `stderr` directamente: `eprintln!` lo retiene el arnes y una omitida pasaria por verde.
-        let who = if incognito { "hevc_through_media_source_in_incognito_too" } else { "hevc_through_media_source_when_the_gpu_decodes_it" };
-        let _ = writeln!(std::io::stderr(), "OMITIDA {who}: sin decodificador HEVC en la GPU ({kinds})");
+        omitida(format_args!("sin decodificador HEVC en la GPU ({kinds})"));
         return;
     }
     let said = r.until("LUZ");
@@ -1544,7 +1555,7 @@ fn h264_through_media_source_decodes_on_the_gpu_when_the_page_is_composed_there(
 fn h264_on_the_gpu(path: &str, seek: &str, expected: &str) {
     let mut r = open_gpu(path, true);
     if !r.p.gpu_incognito.dxva_h264() {
-        eprintln!("omitida: sin decodificador H.264 por hardware: {:?}", r.p.gpu_incognito.status());
+        omitida(format_args!("sin decodificador H.264 por hardware: {:?}", r.p.gpu_incognito.status()));
         return;
     }
     let on_gpu = |r: &Run| r.p.videos(r.page).first().is_some_and(|v| r.p.media.gpu_layer(r.page, v.player).is_some());
@@ -1873,8 +1884,7 @@ fn media_source_extensions() {
     wait_for_gpu_formats(&mut r);
     let (vp9, hevc) = (r.p.gpu.dxva_vp9(false).is_some(), r.p.gpu.dxva_hevc());
     if !vp9 || !hevc {
-        let _ =
-            writeln!(std::io::stderr(), "OMITIDA media_source_extensions: la GPU no decodifica todo (VP9 {vp9}, HEVC {hevc}); lo que no, se comprueba negado");
+        omitida(format_args!("la GPU no decodifica todo (VP9 {vp9}, HEVC {hevc}); lo que no, se comprueba negado"));
     }
     r.click(500, 300);
     let said = r.until("tipos");

@@ -935,7 +935,7 @@ pub(crate) fn keeper_finalizer(fin: Rc<RefCell<Finalized>>) -> impl FnMut(u64) +
 pub const UNDEF: HostResult = Ok(Value::UNDEFINED);
 
 /// Tipo de nodo DOM (`nodeType`).
-pub(crate) fn node_type(doc: &Document, n: NodeId) -> u16 {
+pub fn node_type(doc: &Document, n: NodeId) -> u16 {
     match doc.get(n).map(|x| &x.data) {
         Some(NodeData::Element(_)) => 1,
         Some(NodeData::Text(_)) => 3,

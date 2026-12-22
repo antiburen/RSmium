@@ -90,6 +90,12 @@ pub enum PaintKind {
     Outline,
 }
 
+/// Pinta algo de una caja: no abre ni cierra un grupo.
+fn draws(kind: &PaintKind) -> bool {
+    use PaintKind::*;
+    !matches!(kind, PushTransform(_) | PopTransform | PushClip | PopClip | PushLayer | PopLayer | PushAnchor(_) | PopAnchor | Canvas)
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct PaintItem {
     pub kind: PaintKind,
@@ -804,6 +810,11 @@ impl Layout {
             let source = if p.canvas == NONE { self.tree.root } else { p.canvas };
             p.push(PaintKind::Canvas, r, source, NONE);
             p.layer(0, true);
+        }
+        let turned = self.back_faces();
+        if !turned.is_empty() {
+            // Sin pintarse tampoco se le puede apuntar.
+            p.out.retain(|i| !draws(&i.kind) || !turned.get(i.placed as usize).copied().unwrap_or(false));
         }
         p.out
     }

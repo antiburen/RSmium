@@ -407,7 +407,7 @@ pub fn run(opts: Options, started: Instant) -> i32 {
     let client_hints = hints.map(crate::identity::net_client_hints);
     let normal = net_context(&profile, false, user_agent.as_deref(), client_hints.as_ref());
     crate::host::storage_access::load(&profile.settings.permissions, normal.client.cookies());
-    let cfg = HostConfig {
+    let mut cfg = HostConfig {
         log_console: opts.log_console,
         // En modo de prueba nunca suena nada: el audio va a un sumidero que solo lo mide.
         media: crate::host::media::MediaConfig {
@@ -430,6 +430,11 @@ pub fn run(opts: Options, started: Instant) -> i32 {
         },
         ..HostConfig::default()
     };
+    // Las pruebas comprueban a que accion vale cada pulsacion, no cuanto dura: que la carga del
+    // equipo no decida el resultado.
+    if opts.test_script.is_some() {
+        cfg.user_activation = std::time::Duration::from_secs(600);
+    }
     let mut procs = Processes::new(cfg, fonts.clone(), waker.clone());
     if let Some(d) = &profile.dir {
         procs.idb.open_profile(&d.join("IndexedDB"), true);
