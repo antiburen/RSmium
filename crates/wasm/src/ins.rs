@@ -187,6 +187,19 @@ pub(crate) enum Ins {
         cost: u16,
         t: u32,
     },
+    /// Almacenamiento de 32 bits de `v` en `d` (sin desplazamiento) y el `I32AddIBrCmp` siguiente
+    /// sobre `d`: el bucle de `memset` y de rellenos por palabras. Si no salta, sigue detras de las
+    /// dos instrucciones que sustituye (que se quedan para los saltos que llegan a ellas). El paso
+    /// cabe en 8 bits para que la instruccion quepa en 16 bytes.
+    I32StoreAddIBrCmp {
+        op: CmpOp,
+        v: u16,
+        d: u16,
+        imm: i8,
+        c: u16,
+        cost: u16,
+        t: u32,
+    },
     /// Como `I32AddIBrCmp` comparando con la constante `k`.
     I32AddIBrCmpI {
         op: CmpOp,
@@ -286,7 +299,7 @@ pub(crate) enum Ins {
         c: u16,
         e: u16,
     },
-    /// Las mismas seis en `f64`.
+    /// Las tres de un producto en `f64` (las de dos productos, solo en `f32`).
     F64MulAdd {
         d: u16,
         a: u16,
@@ -304,20 +317,6 @@ pub(crate) enum Ins {
         a: u16,
         b: u16,
         c: u16,
-    },
-    F64Mul2Add {
-        d: u16,
-        a: u16,
-        b: u16,
-        c: u16,
-        e: u16,
-    },
-    F64Mul2Sub {
-        d: u16,
-        a: u16,
-        b: u16,
-        c: u16,
-        e: u16,
     },
     /// `c = a` y `d = a + imm` (copia y post-incremento).
     I32CopyAddI {
@@ -449,6 +448,24 @@ pub(crate) enum Ins {
     I32Load8UAddI(LA),
     I32Load16SAddI(LA),
     I32Load16UAddI(LA),
+    /// `d = (a - b) << sh` (la resta solo la lee el desplazamiento).
+    I32SubShlI {
+        d: u32,
+        a: u32,
+        b: u32,
+        sh: u8,
+    },
+    /// `c = p op q` y `d = c != 0 ? a : b`: una comparacion i32 y el `select` que lee su resultado
+    /// justo despues (en una temporal o en una local, que tambien se escribe).
+    CmpSelR {
+        op: CmpOp,
+        c: u16,
+        p: u16,
+        q: u16,
+        d: u16,
+        a: u16,
+        b: u16,
+    },
     /// `d = b + (a << sh)` (indexado de arrays fundido).
     I32ShlAdd {
         d: u32,
@@ -866,6 +883,7 @@ impl Ins {
         | Ins::I32Load16SIdx { v, .. }
         | Ins::I32Load16UIdx { v, .. }
         | Ins::I32Add3 { d: v, .. }
+        | Ins::CmpSelR { d: v, .. }
         | Ins::F32MulAdd { d: v, .. }
         | Ins::F32MulSub { d: v, .. }
         | Ins::F32SubMul { d: v, .. }
@@ -874,8 +892,6 @@ impl Ins {
         | Ins::F64MulAdd { d: v, .. }
         | Ins::F64MulSub { d: v, .. }
         | Ins::F64SubMul { d: v, .. }
-        | Ins::F64Mul2Add { d: v, .. }
-        | Ins::F64Mul2Sub { d: v, .. }
         | Ins::I32AbsSign { d: v, .. }
         | Ins::I32CopyAddI { d: v, .. }
         | Ins::V { d: v, .. } = self
@@ -900,7 +916,7 @@ impl Ins {
     /// Escribe alguna ranura ademas de su destino (no se puede mover detras de las copias que leen
     /// la local antes de un `local.set`).
     pub(crate) fn writes_more(&self) -> bool {
-        matches!(self, Ins::I32AbsSign { .. } | Ins::I32CopyAddI { .. })
+        matches!(self, Ins::I32AbsSign { .. } | Ins::I32CopyAddI { .. } | Ins::CmpSelR { .. })
     }
 
     /// Ranura de destino que se puede redirigir (para fundir el `local.set` siguiente).
@@ -912,7 +928,7 @@ impl Ins {
                 let _ = x;
                 None
             }
-            I32ShlAdd { d, .. } | I32ShlAddI { d, .. } => Some(d),
+            I32ShlAdd { d, .. } | I32ShlAddI { d, .. } | I32SubShlI { d, .. } => Some(d),
             I32Load(m) | I64Load(m) | F32Load(m) | F64Load(m) | I32Load8S(m) | I32Load8U(m) | I32Load16S(m) | I32Load16U(m) | I64Load8S(m) | I64Load8U(m)
             | I64Load16S(m) | I64Load16U(m) | I64Load32S(m) | I64Load32U(m) | V128Load(m) => Some(&mut m.v),
             I32Eqz(u) | I64Eqz(u) | I32Clz(u) | I32Ctz(u) | I32Popcnt(u) | I64Clz(u) | I64Ctz(u) | I64Popcnt(u) | F32Abs(u) | F32Neg(u) | F64Abs(u)

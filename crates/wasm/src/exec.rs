@@ -770,6 +770,17 @@ impl Store {
                             pc += 1;
                         }
                     }
+                    Ins::I32StoreAddIBrCmp { op, v, d, imm, c, cost, t } => {
+                        store!(r, heap, crate::ins::M { v: 0, a: d as u32, off: 0 }, (r[ix(v as u32)] as u32).to_le_bytes());
+                        let x = (r[ix(d as u32)] as u32).wrapping_add(imm as i32 as u32);
+                        r[ix(d as u32)] = x as u64;
+                        if op.eval(x, r[ix(c as u32)] as u32) {
+                            fuel!(cost);
+                            pc = t as usize;
+                        } else {
+                            pc += 2;
+                        }
+                    }
                     Ins::I32AddIBrCmpI { op, d, imm, cost, k, t } => {
                         let v = (r[ix(d as u32)] as u32).wrapping_add(imm as i32 as u32);
                         r[ix(d as u32)] = v as u64;
@@ -843,16 +854,6 @@ impl Store {
                     Ins::F64SubMul { d, a, b, c } => {
                         let (x, y, z) = (<f64 as Get>::get(r[ix(a as u32)]), <f64 as Get>::get(r[ix(b as u32)]), <f64 as Get>::get(r[ix(c as u32)]));
                         r[ix(d as u32)] = Put::put(z - x * y);
-                    }
-                    Ins::F64Mul2Add { d, a, b, c, e } => {
-                        let (x, y) = (<f64 as Get>::get(r[ix(a as u32)]), <f64 as Get>::get(r[ix(b as u32)]));
-                        let (z, w) = (<f64 as Get>::get(r[ix(c as u32)]), <f64 as Get>::get(r[ix(e as u32)]));
-                        r[ix(d as u32)] = Put::put(x * y + z * w);
-                    }
-                    Ins::F64Mul2Sub { d, a, b, c, e } => {
-                        let (x, y) = (<f64 as Get>::get(r[ix(a as u32)]), <f64 as Get>::get(r[ix(b as u32)]));
-                        let (z, w) = (<f64 as Get>::get(r[ix(c as u32)]), <f64 as Get>::get(r[ix(e as u32)]));
-                        r[ix(d as u32)] = Put::put(x * y - z * w);
                     }
                     Ins::I32Add3 { d, a, b, c } => {
                         r[ix(d as u32)] = (r[ix(a as u32)] as u32).wrapping_add(r[ix(b as u32)] as u32).wrapping_add(r[ix(c as u32)] as u32) as u64;
@@ -1110,6 +1111,14 @@ impl Store {
                     Ins::LoadShl16U { sh, v, a, imm, off } => {
                         let b = mload!(2, heap, shl_imm_ea(r[ix(a as u32)], sh, imm, off));
                         r[ix(v as u32)] = u16::from_le_bytes(b) as u64;
+                    }
+                    Ins::I32SubShlI { d, a, b, sh } => {
+                        r[ix(d)] = ((r[ix(a)] as u32).wrapping_sub(r[ix(b)] as u32).wrapping_shl(sh as u32)) as u64;
+                    }
+                    Ins::CmpSelR { op, c, p, q, d, a, b } => {
+                        let k = op.eval(r[ix(p as u32)] as u32, r[ix(q as u32)] as u32);
+                        r[ix(c as u32)] = k as u64;
+                        r[ix(d as u32)] = if k { r[ix(a as u32)] } else { r[ix(b as u32)] };
                     }
                     Ins::I32ShlAdd { d, a, b, sh } => {
                         r[ix(d)] = (r[ix(b)] as u32).wrapping_add((r[ix(a)] as u32).wrapping_shl(sh as u32)) as u64;

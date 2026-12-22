@@ -711,8 +711,10 @@ impl<'a> Tr<'a> {
             // Los dos operandos son productos: el de `a`, justo antes del de `b`. Sin el de `b` nadie
             // pisa ya lo que lee el de `a`; el de `b` no puede leer lo que escribe el de `a` (es el
             // operando de debajo), pero se comprueba.
+            // Solo en `f32` (en `f64` no queda sitio en el enum de instrucciones y es raro).
             let n = self.code.ins.len();
-            if matches!(a.src, Src::Temp)
+            if !wide
+                && matches!(a.src, Src::Temp)
                 && n >= 2
                 && n - 2 >= self.fence
                 && let Some(x) = mul(self.code.ins[n - 2])
@@ -723,12 +725,7 @@ impl<'a> Tr<'a> {
                 self.code.ins.truncate(n - 2);
                 self.patch = None;
                 let (a, b, c, e) = (n16(x.a), n16(x.b), n16(y.a), n16(y.b));
-                return Some(match (wide, sub) {
-                    (false, false) => Ins::F32Mul2Add { d, a, b, c, e },
-                    (false, true) => Ins::F32Mul2Sub { d, a, b, c, e },
-                    (true, false) => Ins::F64Mul2Add { d, a, b, c, e },
-                    (true, true) => Ins::F64Mul2Sub { d, a, b, c, e },
-                });
+                return Some(if sub { Ins::F32Mul2Sub { d, a, b, c, e } } else { Ins::F32Mul2Add { d, a, b, c, e } });
             }
             // Una constante en `a` se carga en su ranura, que el producto no lee (esta por debajo).
             self.code.ins.pop();
@@ -763,6 +760,17 @@ impl<'a> Tr<'a> {
         let b = self.pop();
         let a = self.pop();
         let d = a.slot;
+        // `(x - y) << k`: la resta (que solo lee este desplazamiento) y el desplazamiento en una.
+        if code == 0x74
+            && let Src::Const(k) = b.src
+            && let Some(Ins::I32Sub(x)) = self.last_producer(&a)
+        {
+            self.code.ins.pop();
+            self.patch = None;
+            self.emit_val(Ins::I32SubShlI { d, a: x.a, b: x.b, sh: (k & 31) as u8 }, d);
+            self.push_temp(false);
+            return;
+        }
         // `x + (y << k)`: indexado de arrays en una instruccion.
         if code == 0x6a {
             for (sh_e, other) in [(b, a), (a, b)] {
@@ -1479,7 +1487,30 @@ impl<'a> Tr<'a> {
                         _ => {
                             let sa = self.src(a);
                             let sb = self.src(b);
-                            Ins::SelectR { d: d16, a: n16(sa), b: n16(sb), c: c16 }
+                            // La comparacion i32 de justo antes escribe la condicion (en una temporal o
+                            // en una local): las dos en una, que sigue escribiendo la condicion.
+                            let n = self.code.ins.len();
+                            let cmp = match n.checked_sub(1).filter(|&k| k >= self.fence).map(|k| self.code.ins[k]) {
+                                Some(Ins::I32Eq(x)) => Some((CmpOp::Eq, x)),
+                                Some(Ins::I32Ne(x)) => Some((CmpOp::Ne, x)),
+                                Some(Ins::I32LtS(x)) => Some((CmpOp::LtS, x)),
+                                Some(Ins::I32LtU(x)) => Some((CmpOp::LtU, x)),
+                                Some(Ins::I32GtS(x)) => Some((CmpOp::GtS, x)),
+                                Some(Ins::I32GtU(x)) => Some((CmpOp::GtU, x)),
+                                Some(Ins::I32LeS(x)) => Some((CmpOp::LeS, x)),
+                                Some(Ins::I32LeU(x)) => Some((CmpOp::LeU, x)),
+                                Some(Ins::I32GeS(x)) => Some((CmpOp::GeS, x)),
+                                Some(Ins::I32GeU(x)) => Some((CmpOp::GeU, x)),
+                                _ => None,
+                            };
+                            match cmp {
+                                Some((op, x)) if x.d == sc => {
+                                    self.code.ins.pop();
+                                    self.patch = None;
+                                    Ins::CmpSelR { op, c: c16, p: n16(x.a), q: n16(x.b), d: d16, a: n16(sa), b: n16(sb) }
+                                }
+                                _ => Ins::SelectR { d: d16, a: n16(sa), b: n16(sb), c: c16 },
+                            }
                         }
                     };
                     self.emit_val(i, d);
@@ -1899,6 +1930,17 @@ fn fuse_branches(ins: &mut [Ins]) {
         };
         if let Ins::I32AddI(x) = ins[i - 1] {
             ins[i - 1] = Ins::I32AddIBr { d: n16(x.d), a: n16(x.a), cost, imm: x.imm, t };
+        }
+    }
+    // Almacenamiento por el puntero de un contador de bucle justo antes de su `I32AddIBrCmp`.
+    for i in 1..ins.len() {
+        if let (Ins::I32Store(m), Ins::I32AddIBrCmp { op, d, imm, c, cost, t }) = (ins[i - 1], ins[i])
+            && m.a == d as u32
+            && m.off == 0
+            && let Ok(v) = u16::try_from(m.v)
+            && let Ok(imm) = i8::try_from(imm)
+        {
+            ins[i - 1] = Ins::I32StoreAddIBrCmp { op, v, d, imm, c, cost, t };
         }
     }
     // Un `I32AddIBr` que salta a otro (sin cobrar el primero; los dos sobre su propia ranura): uno

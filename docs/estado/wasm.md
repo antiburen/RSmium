@@ -140,16 +140,21 @@
     codigo; WebP baja pero sigue lejos (sobre todo escalar y `shuffle` sin `pshufb`); AVIF y OxiPNG comparan un hilo
     contra los varios de Chrome, que en squoosh.app usa la version con hilos (`SharedArrayBuffer`, fase 2 del
     aislamiento). Un AVIF de mas de 60 s lo mataba el tope por tarea de los workers, que ya no existe (Chrome no lo pone).
-  - Rapier, fusiones de coma flotante y de copias (2026-12-22). El perfil de los 200 pasos (en tareas
-    sueltas para no chocar con el tope por tarea de la pagina) es casi todo coma flotante: productos seguidos
-    de una suma o resta. El traductor funde `x * y +- z`, `z - x * y` y `x * y +- z * w` (`f32` y `f64`) en
-    una instruccion que redondea cada paso como sin fundir, y una carga de 4 u 8 bytes cuyo valor solo lee el
-    almacenamiento siguiente en una copia de memoria a memoria (el `memcpy` por palabras de compiler-builtins
-    y las copias de campos). Instrucciones internas de los 200 pasos: 6,09 G a 5,31 G (-12,8 %), mismo
-    resultado. Tiempo, 5 pares alternados con la maquina cargada: minimo 12,8 a 11,9 s, mediana 18,9 a
-    13,7 s (la proporcion por pares, mediana 0,79; el ruido es grande). Lo siguiente por tamano: un `sqrtf`
-    por software de `libm` (raiz bit a bit, unas 265 instrucciones internas por llamada) es el 30 % de lo
-    ejecutado; Chrome ejecuta el mismo codigo. Despues, `memset` por palabras (1,6 %).
+  - Rapier, fusiones de coma flotante, de copias y de bucles enteros (2026-12-22). El perfil de los 200 pasos
+    (en tareas sueltas para no chocar con el tope por tarea de la pagina) es casi todo coma flotante:
+    productos seguidos de una suma o resta. El traductor funde `x * y +- z` y `z - x * y` (`f32` y `f64`) y
+    `x * y +- z * w` (`f32`) en una instruccion que redondea cada paso como sin fundir, y una carga de 4 u 8
+    bytes cuyo valor solo lee el almacenamiento siguiente en una copia de memoria a memoria (el `memcpy` por
+    palabras de compiler-builtins y las copias de campos). Con eso, el 30 % de lo ejecutado resulto ser un
+    `sqrtf` por software de `libm` (raiz bit a bit, unas 265 instrucciones internas por llamada; Chrome
+    ejecuta el mismo codigo). No se reconoce la funcion: se funden las formas genericas de su bucle,
+    `(a - b) << k` y una comparacion i32 con el `select` que lee su resultado (que sigue escribiendo la
+    condicion si va a una local), y el bucle de relleno por palabras (`memset`: almacenamiento por el
+    puntero, `p += 4` y comparacion en una instruccion). Instrucciones internas de los 200 pasos: 6,09 G a
+    4,99 G (-18 %), mismo resultado. Tiempo, 5 pares alternados: minimo 8,6 a 6,2 s, mediana 8,7 a 6,8 s
+    (-25 %; con la maquina menos cargada que en la tabla de arriba). Lo que queda: cargas `f32` con su
+    direccion (`base + k` en una local y la carga, 5,6 % de los pares), pares de cargas de la misma base
+    (3,1 %) y el resto repartido en fusiones de un 2-3 % cada una.
   - Squoosh elige la version: WebP con SIMD si `WebAssembly.validate` acepta SIMD (aqui si); AVIF y OxiPNG
     no tienen version SIMD, sino una con hilos que Chrome usa en squoosh.app (aislamiento de origen cruzado,
     `SharedArrayBuffer`) y RSmium todavia no (`crossOriginIsolated` es `false`, no hay `SharedArrayBuffer`).

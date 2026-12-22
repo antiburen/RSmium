@@ -152,6 +152,116 @@ fn load_then_store_copies_and_traps_like_the_pair() {
     }
 }
 
+/// `(a - b) << k` fundido da la vuelta en 32 bits y toma `k` modulo 32; una comparacion i32 con el
+/// `select` que la lee justo despues sigue escribiendo la condicion cuando va a una local (la lee la
+/// vuelta siguiente), como en una raiz cuadrada entera bit a bit.
+#[test]
+fn sub_shift_and_compare_select() {
+    let mut s = Store::new();
+    let mut h = TestHost::default();
+    let mut text = String::from("(module\n");
+    for k in [0u32, 1, 5, 31, 32, 33] {
+        text += &format!("(func (export \"sh{k}\") (param i32 i32) (result i32) (i32.shl (i32.sub (local.get 0) (local.get 1)) (i32.const {k})))\n");
+    }
+    // Raiz entera de `n`: `t = r + bit; c = (t <= n); n = c ? n - t : n; r = c ? (r >> 1) + bit : r >> 1`,
+    // con la condicion en una local que se lee dos veces.
+    text += "(func (export \"isqrt\") (param $n i32) (result i32) (local $r i32) (local $b i32) (local $t i32) (local $c i32)
+        (local.set $b (i32.const 0x40000000))
+        (block $fin (loop $l
+          (br_if $fin (i32.eqz (local.get $b)))
+          (local.set $t (i32.add (local.get $r) (local.get $b)))
+          (local.set $c (i32.le_u (local.get $t) (local.get $n)))
+          (local.set $n (select (i32.sub (local.get $n) (local.get $t)) (local.get $n) (local.get $c)))
+          (local.set $r (i32.shr_u (local.get $r) (i32.const 1)))
+          (local.set $r (select (i32.add (local.get $r) (local.get $b)) (local.get $r) (local.get $c)))
+          (local.set $b (i32.shr_u (local.get $b) (i32.const 2)))
+          (br $l)))
+        (local.get $r))\n";
+    // La condicion en una temporal, con cada comparacion.
+    for op in ["eq", "ne", "lt_s", "lt_u", "gt_s", "gt_u", "le_s", "le_u", "ge_s", "ge_u"] {
+        text += &format!(
+            "(func (export \"{op}\") (param i32 i32 i32 i32) (result i32) (select (local.get 2) (local.get 3) (i32.{op} (local.get 0) (local.get 1))))\n"
+        );
+    }
+    text += ")";
+    let i = instance(&mut s, &mut h, &text, &[]);
+    let call = |s: &mut Store, h: &mut TestHost, f: &str, a: &[i32]| match s.call(func(s, i, f), &a.iter().map(|&x| Val::I32(x)).collect::<Vec<_>>(), h) {
+        Ok(v) => v[0],
+        Err(e) => panic!("{f}: {e:?}"),
+    };
+    for (a, b) in [(5, 3), (3, 5), (i32::MIN, 1), (i32::MAX, -1), (0, 0), (0x1234_5678, 0x0f0f_0f0f)] {
+        for k in [0u32, 1, 5, 31, 32, 33] {
+            let want = (a as u32).wrapping_sub(b as u32).wrapping_shl(k) as i32;
+            assert_eq!(call(&mut s, &mut h, &format!("sh{k}"), &[a, b]), Val::I32(want), "({a} - {b}) << {k}");
+        }
+    }
+    for n in [0u32, 1, 2, 3, 4, 15, 16, 17, 99, 100, 65535, 65536, 1 << 30, u32::MAX - 1, u32::MAX] {
+        let want = (n as f64).sqrt().floor() as u32;
+        assert_eq!(call(&mut s, &mut h, "isqrt", &[n as i32]), Val::I32(want as i32), "isqrt({n})");
+    }
+    type Cmp = fn(i32, i32) -> bool;
+    let ops: [(&str, Cmp); 10] = [
+        ("eq", |a, b| a == b),
+        ("ne", |a, b| a != b),
+        ("lt_s", |a, b| a < b),
+        ("lt_u", |a, b| (a as u32) < b as u32),
+        ("gt_s", |a, b| a > b),
+        ("gt_u", |a, b| a as u32 > b as u32),
+        ("le_s", |a, b| a <= b),
+        ("le_u", |a, b| a as u32 <= b as u32),
+        ("ge_s", |a, b| a >= b),
+        ("ge_u", |a, b| a as u32 >= b as u32),
+    ];
+    for (op, f) in ops {
+        for (a, b) in [(1, 2), (2, 1), (-1, 1), (1, -1), (7, 7)] {
+            let want = if f(a, b) { 10 } else { 20 };
+            assert_eq!(call(&mut s, &mut h, op, &[a, b, 10, 20]), Val::I32(want), "{op} {a} {b}");
+        }
+    }
+}
+
+/// El bucle de relleno por palabras (almacenamiento por el puntero, `p += 4` y comparacion) en una
+/// instruccion: rellena lo mismo, sale por el mismo sitio, atrapa a mitad dejando escrito lo anterior y
+/// se puede interrumpir si no acaba.
+#[test]
+fn word_fill_loop_fills_traps_and_is_interruptible() {
+    let mut s = Store::new();
+    let mut h = TestHost::default();
+    let text = r#"(module (memory 1)
+        (func (export "fill") (param $p i32) (param $e i32) (param $v i32) (result i32)
+          (loop $l
+            (i32.store (local.get $p) (local.get $v))
+            (br_if $l (i32.lt_u (local.tee $p (i32.add (local.get $p) (i32.const 4))) (local.get $e))))
+          (local.get $p))
+        (func (export "get") (param i32) (result i32) (i32.load (local.get 0))))"#;
+    let i = instance(&mut s, &mut h, text, &[]);
+    let call = |s: &mut Store, h: &mut TestHost, f: &str, a: &[i32]| s.call(func(s, i, f), &a.iter().map(|&x| Val::I32(x)).collect::<Vec<_>>(), h);
+    assert_eq!(call(&mut s, &mut h, "fill", &[100, 140, 7]), Ok(vec![Val::I32(140)]));
+    for a in (100..140).step_by(4) {
+        assert_eq!(call(&mut s, &mut h, "get", &[a]), Ok(vec![Val::I32(7)]), "{a}");
+    }
+    assert_eq!(call(&mut s, &mut h, "get", &[96]), Ok(vec![Val::I32(0)]));
+    assert_eq!(call(&mut s, &mut h, "get", &[140]), Ok(vec![Val::I32(0)]));
+    // Una sola vuelta si ya esta al final.
+    assert_eq!(call(&mut s, &mut h, "fill", &[200, 0, 9]), Ok(vec![Val::I32(204)]));
+    assert_eq!(call(&mut s, &mut h, "get", &[200]), Ok(vec![Val::I32(9)]));
+    assert_eq!(call(&mut s, &mut h, "get", &[204]), Ok(vec![Val::I32(0)]));
+    // Hasta salirse de la memoria: atrapa y lo anterior queda escrito.
+    let r = call(&mut s, &mut h, "fill", &[65536 - 8, 65536 + 8, 5]);
+    assert_eq!(r.unwrap_err().kind, TrapKind::MemoryOutOfBounds);
+    assert_eq!(call(&mut s, &mut h, "get", &[65536 - 4]), Ok(vec![Val::I32(5)]));
+    // Sin fin (el puntero no avanza): lo para la interrupcion del anfitrion.
+    let text2 = r#"(module (memory 1)
+        (func (export "spin") (param $p i32) (param $e i32)
+          (loop $l
+            (i32.store (local.get $p) (local.get $e))
+            (br_if $l (i32.ne (local.tee $p (i32.add (local.get $p) (i32.const 0))) (local.get $e))))))"#;
+    let j = instance(&mut s, &mut h, text2, &[]);
+    let mut h3 = TestHost { limit: Some(3), ..TestHost::default() };
+    let r = s.call(func(&s, j, "spin"), &[Val::I32(0), Val::I32(4)], &mut h3);
+    assert_eq!(r.unwrap_err().kind, TrapKind::Interrupted);
+}
+
 /// Generador de funciones al azar para comparar la traduccion con fusiones contra la misma funcion
 /// con un `block end` vacio entre cada dos instrucciones: cada fin de bloque es una etiqueta, asi que
 /// ninguna fusion del traductor que mire instrucciones anteriores puede aplicarse.
