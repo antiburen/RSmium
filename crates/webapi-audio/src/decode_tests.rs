@@ -1144,8 +1144,11 @@ fn vorbis_headers_and_broken_packets() {
     bad[2].truncate(20);
     assert!(decode_all(&vorbis_ogg(&bad, &packets, 0, 0), usize::MAX).is_none());
     let f = vorbis_ogg(&h, &packets, 0, 0);
+    // Un byte menos de lo que ocupan bloques, estado y configuracion.
+    let id = vorbis::Ident::parse(&h[0]).unwrap();
+    let need = vorbis::Decoder::bytes_for(&id) + VORBIS_FIXED + vorbis::Setup::parse(&id, &h[2]).unwrap().bytes();
     let mut c = Compressed::open(&f).unwrap();
-    while c.step(&f, usize::MAX, 64 << 10) == Step::More {}
+    while c.step(&f, usize::MAX, need - 1) == Step::More {}
     assert!(c.finish().channels.is_empty());
     let mut x = xiph(&h);
     x[1] = 200;
@@ -1164,8 +1167,9 @@ fn vorbis_work_counts_blocks_and_setup() {
     let (d, steps) = decode_all(&f, 1000).unwrap();
     assert_eq!(d.channels[0].len(), 39 * 32);
     assert!(steps >= 10, "{steps} pasos");
-    // Su memoria se cuenta al crearlo: bloques, configuracion y las muestras de un paquete; y
-    // crearlo es trabajo (el paso acaba ahi, sin decodificar).
+    // Su memoria se cuenta al crearlo: bloques y configuracion (las muestras pasan del
+    // decodificador a la salida sin copia); y crearlo es trabajo (el paso acaba ahi, sin
+    // decodificar).
     let mut c = Compressed::open(&f).unwrap();
     while c.bytes() == 0 {
         assert_eq!(c.step(&f, 1000, usize::MAX), Step::More);
@@ -1173,7 +1177,8 @@ fn vorbis_work_counts_blocks_and_setup() {
     assert_eq!(c.out.frames_in(), 0);
     let id = vorbis::Ident::parse(&h[0]).unwrap();
     let setup = vorbis::Setup::parse(&id, &h[2]).unwrap().bytes();
-    assert!(c.bytes() >= vorbis::Decoder::bytes_for(&id) + setup + vorbis::MAX_PACKET_SAMPLES * 8 * 4);
+    assert!(c.bytes() >= vorbis::Decoder::bytes_for(&id) + setup);
+    assert_eq!(c.pcm.capacity(), 0);
     // En WebM tambien: la configuracion va en `CodecPrivate` y se crea en el primer paso.
     let w = webm("A_VORBIS", &xiph(&h), 0, 8, &packets, 0);
     let mut c = Compressed::open(&w).unwrap();
@@ -1207,7 +1212,7 @@ fn vorbis_needs_exactly_the_room_it_counts() {
         }
         let id = vorbis::Ident::parse(&h[0]).unwrap();
         let setup = vorbis::Setup::parse(&id, &h[2]).unwrap().bytes();
-        assert_eq!(hi, vorbis::Decoder::bytes_for(&id) + VORBIS_STATE + setup);
+        assert_eq!(hi, vorbis::Decoder::bytes_for(&id) + VORBIS_FIXED + setup);
         for room in hi - 3000..hi + 3000 {
             assert_eq!(starts(room) > 0, room >= hi, "{room}");
         }
@@ -1471,4 +1476,24 @@ fn resampler_kernels_count_against_the_room() {
     // Y cuenta los nucleos: sin remuestreo ocupa menos.
     let (_, plain, _) = decode_peak(&f, None, 1 << 12, usize::MAX).unwrap();
     assert!(need > plain + Resampler::streaming(44_100.0, 48_000.0).unwrap().bytes() / 2);
+}
+
+/// Si lo que dice el contenedor no cabe, la salida crece por tramos y no paquete a paquete (cada
+/// vez se copia entera), sigue admitiendo todo lo que cabe y su memoria se cuenta al byte.
+#[test]
+fn output_that_outgrows_the_room_does_not_copy_per_packet() {
+    let mut o = Output::new(2, 48_000.0, None);
+    o.set_hint(10_000_000, u64::MAX);
+    let total = 1usize << 20;
+    let mut room = total;
+    let (mut grows, mut cap, mut packets) = (0, 0, 0);
+    while o.push(960, |_, _| 0.5, &mut room) {
+        packets += 1;
+        let c = o.chans[0].capacity();
+        grows += usize::from(c != cap);
+        cap = c;
+        assert_eq!(total - room, o.chans.iter().map(Vec::capacity).sum::<usize>());
+    }
+    assert_eq!(packets, total / 8 / 960);
+    assert!(grows <= 20, "{grows} reservas");
 }

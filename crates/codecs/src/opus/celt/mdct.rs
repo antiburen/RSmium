@@ -276,8 +276,27 @@ pub(super) fn comb_filter(buf: &mut [f32], off: usize, t0: usize, t1: usize, n: 
             + f * g12 * buf[k - t1 - 2]
             + f * g12 * buf[k - t1 + 2];
     }
-    for i in overlap..n {
+    // Cada muestra lee como mucho la de `t1 - 2` atras: en tramos de `t1 - 2` (o menos), lo que
+    // lee ya esta calculado y el tramo se hace de una vez (las mismas operaciones).
+    if t1 < 3 {
+        // Sin periodo (`t1` es al menos 15 con el filtro activo): muestra a muestra.
+        for i in overlap..n {
+            let k = off + i;
+            buf[k] = buf[k] + g10 * buf[k - t1] + g11 * buf[k - t1 - 1] + g11 * buf[k - t1 + 1] + g12 * buf[k - t1 - 2] + g12 * buf[k - t1 + 2];
+        }
+        return;
+    }
+    let step = t1 - 2;
+    let mut i = overlap.min(n);
+    while i < n {
+        let len = step.min(n - i);
         let k = off + i;
-        buf[k] = buf[k] + g10 * buf[k - t1] + g11 * buf[k - t1 - 1] + g11 * buf[k - t1 + 1] + g12 * buf[k - t1 - 2] + g12 * buf[k - t1 + 2];
+        let (past, cur) = buf.split_at_mut(k);
+        let src = &past[k - t1 - 2..];
+        for (j, x) in cur[..len].iter_mut().enumerate() {
+            let s = &src[j..j + 5];
+            *x = *x + g10 * s[2] + g11 * s[1] + g11 * s[3] + g12 * s[0] + g12 * s[4];
+        }
+        i += len;
     }
 }

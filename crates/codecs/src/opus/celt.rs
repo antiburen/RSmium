@@ -219,7 +219,6 @@ pub struct CeltDecoder {
     old_log_e: [f32; 2 * NB_EBANDS],
     old_log_e2: [f32; 2 * NB_EBANDS],
     background_log_e: [f32; 2 * NB_EBANDS],
-    pvq: Pvq,
     sc: Option<Box<Scratch>>,
 }
 
@@ -246,7 +245,6 @@ impl CeltDecoder {
             old_log_e: [-28.0; 2 * NB_EBANDS],
             old_log_e2: [-28.0; 2 * NB_EBANDS],
             background_log_e: [0.0; 2 * NB_EBANDS],
-            pvq: Pvq { table: Vec::with_capacity((MAX_BAND + 1) * 129), k1: 1 },
             sc: Some(Scratch::new()),
         };
         d.reset();
@@ -277,9 +275,24 @@ impl CeltDecoder {
 
     fn deemphasis(&mut self, pcm: &mut [f32], n: usize) {
         let cc = self.channels;
+        let base = DECODE_BUFFER_SIZE - n;
+        if cc == 2 && pcm.len() >= 2 * n {
+            // Los dos canales a la vez: dos cadenas independientes (cada muestra depende de la
+            // anterior), con las mismas operaciones que de uno en uno.
+            let [m0, m1] = &mut self.preemph_mem;
+            let [d0, d1] = &self.decode_mem;
+            for ((o, &x0), &x1) in pcm[..2 * n].as_chunks_mut::<2>().0.iter_mut().zip(&d0[base..base + n]).zip(&d1[base..base + n]) {
+                let t0 = x0 + *m0;
+                let t1 = x1 + *m1;
+                *m0 = PREEMPH * t0;
+                *m1 = PREEMPH * t1;
+                o[0] = t0 * (1.0 / 32768.0);
+                o[1] = t1 * (1.0 / 32768.0);
+            }
+            return;
+        }
         for c in 0..cc {
             let mut m = self.preemph_mem[c];
-            let base = DECODE_BUFFER_SIZE - n;
             for j in 0..n {
                 let x = self.decode_mem[c][base + j];
                 let tmp = x + m;
@@ -514,7 +527,6 @@ impl CeltDecoder {
                 lm as i32,
                 coded_bands,
                 &mut seed,
-                &mut self.pvq,
                 bufs,
             );
         }
@@ -1464,7 +1476,6 @@ fn quant_all_bands(
     lm: i32,
     coded_bands: usize,
     seed: &mut u32,
-    pvq: &mut Pvq,
     bufs: BandBufs,
 ) {
     let m = 1usize << lm;
@@ -1473,7 +1484,7 @@ fn quant_all_bands(
     let BandBufs { norm, norm2, lb, lb_out, iy, tmp } = bufs;
     let mut lowband_offset = 0usize;
     let mut update_lowband = true;
-    let mut cx = BandCtx { rd, pvq, remaining_bits: 0, seed: *seed, spread, intensity, tf_change: 0, band: 0, iy, tmp };
+    let mut cx = BandCtx { rd, remaining_bits: 0, seed: *seed, spread, intensity, tf_change: 0, band: 0, iy, tmp };
     for i in start..end {
         let bs = m * ebands(i) as usize;
         let n = m * ebands(i + 1) as usize - bs;
@@ -1600,6 +1611,55 @@ mod tests {
         mdct_backward(&freq2, &mut out2, 512, 3, 1, &mut ms);
         let max2 = out2[572..632].iter().fold(0f32, |a, v| a.max(v.abs()));
         println!("amplitud con bloque corto: {max2}");
+    }
+
+    /// El filtro en tramos da lo mismo, bit a bit, que muestra a muestra (cada una sobre las ya
+    /// filtradas), con periodos cortos y largos, tramos que no caben enteros y sin solapamiento.
+    #[test]
+    fn comb_filter_in_runs_matches_sample_by_sample() {
+        let mut s = 0x9e37u32;
+        let mut noise = || {
+            s = s.wrapping_mul(1_103_515_245).wrapping_add(12345);
+            (s >> 8) as f32 / (1u32 << 24) as f32 - 0.5
+        };
+        let base: Vec<f32> = (0..3000).map(|_| noise()).collect();
+        for (t1, n, overlap) in
+            [(15usize, 960usize, 120usize), (16, 960, 120), (17, 100, 0), (60, 480, 120), (333, 960, 0), (1024, 960, 120), (1, 50, 0), (2, 50, 10)]
+        {
+            let (t0, g0, g1, tap0, tap1) = (40usize, 0.3f32, 0.6f32, 1usize, 2usize);
+            let off = 1030;
+            let mut got = base.clone();
+            comb_filter(&mut got, off, t0, t1, n, g0, g1, tap0, tap1, overlap);
+            let mut want = base.clone();
+            let (g10, g11, g12) = (g1 * COMB_GAINS[tap1][0], g1 * COMB_GAINS[tap1][1], g1 * COMB_GAINS[tap1][2]);
+            let mut first = want.clone();
+            comb_filter(&mut first, off, t0, t1, overlap.min(n), g0, g1, tap0, tap1, overlap);
+            want[..off + overlap.min(n)].copy_from_slice(&first[..off + overlap.min(n)]);
+            for k in off + overlap.min(n)..off + n {
+                want[k] = want[k] + g10 * want[k - t1] + g11 * want[k - t1 - 1] + g11 * want[k - t1 + 1] + g12 * want[k - t1 - 2] + g12 * want[k - t1 + 2];
+            }
+            let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+            assert_eq!(bits(&got), bits(&want), "t1={t1} n={n} overlap={overlap}");
+            assert_ne!(bits(&got), bits(&base), "t1={t1}");
+        }
+    }
+
+    /// La tabla V(N, K) de `pvq_decode` cubre todo lo que un flujo puede pedir: N es como mucho la
+    /// banda mas ancha con tramas de 20 ms (`LM` = 3, el mayor) y K, los pulsos de la
+    /// pseudo-asignacion mayor de cada banda y `LM` (`bits2pulses` no pasa de `cache[0]`). Ninguno
+    /// de los dos sale del flujo.
+    #[test]
+    fn pvq_table_covers_every_band_and_pulse_count() {
+        for i in 0..NB_EBANDS {
+            assert!(((ebands(i + 1) - ebands(i)) << 3) as usize <= MAX_BAND, "banda {i}");
+        }
+        let mut most = 0;
+        for lm in -1..=3 {
+            for band in 0..NB_EBANDS {
+                most = most.max(get_pulses(i32::from(cache_for(band, lm)[0])) as usize);
+            }
+        }
+        assert_eq!(most, PVQ_K);
     }
 
     #[test]

@@ -76,6 +76,23 @@ impl<'a> Bits<'a> {
         }
     }
 
+    /// Un valor de Rice con parametro `k` (hasta 30): `(q << k) | bajos`, con `q` ceros antes de
+    /// un 1; `None` si `q` no cabe en 32 bits con `k` (un flujo roto). Con todo dentro de los 57
+    /// bits que carga una lectura, de una vez; si no, como `unary` y `read`.
+    #[inline]
+    pub(super) fn rice(&mut self, k: u32) -> Option<u64> {
+        let w = self.peek();
+        let z = w.leading_zeros();
+        let (q, low) = if z + 1 + k <= 57 {
+            self.pos += (z + 1 + k) as usize;
+            (z, if k == 0 { 0 } else { (w << (z + 1)) >> (64 - k) })
+        } else {
+            let q = self.unary();
+            (q, u64::from(self.read(k)))
+        };
+        (q <= (u32::MAX >> k)).then_some((u64::from(q) << k) | low)
+    }
+
     /// Hasta el siguiente byte.
     pub(super) fn align(&mut self) {
         self.pos = (self.pos + 7) & !7;

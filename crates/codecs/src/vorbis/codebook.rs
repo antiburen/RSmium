@@ -272,20 +272,28 @@ impl Codebook {
         };
         super::tick(out.len());
         let mut last = 0.0f32;
-        let mut divisor = 1u64;
-        for (i, o) in out.iter_mut().enumerate() {
-            let at = if l.kind == 1 {
-                let at = ((entry as u64 / divisor) % l.values as u64) as usize;
-                divisor = divisor.saturating_mul(l.values as u64);
-                at
-            } else {
-                entry * self.dims + i
-            };
-            let v = f32::from(l.multiplicands[at]) * l.delta + l.minimum + last;
+        let mut put = |o: &mut f32, m: u16| {
+            let v = f32::from(m) * l.delta + l.minimum + last;
             if l.sequence {
                 last = v;
             }
             *o = v;
+        };
+        if l.kind == 1 {
+            // La cifra `i` de `entry` en base `values`: `(entry / values^i) % values`, dividiendo
+            // una vez por dimension (con `values^i` mayor que `entry` sale 0, como con la potencia).
+            let mut e = entry;
+            for o in out.iter_mut() {
+                let q = e / l.values;
+                put(o, l.multiplicands[e - q * l.values]);
+                e = q;
+            }
+        } else {
+            let at = entry * self.dims;
+            let len = out.len();
+            for (o, &m) in out.iter_mut().zip(&l.multiplicands[at..at + len]) {
+                put(o, m);
+            }
         }
     }
 }
