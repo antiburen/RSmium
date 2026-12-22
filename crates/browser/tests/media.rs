@@ -207,7 +207,7 @@ fn fragmented_audio() -> &'static [u8] {
 }
 
 fn make_audio(name: &str) -> Vec<u8> {
-    let dir = std::env::temp_dir().join(format!("rsmium-medios-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rsmium-medios-{}-{name}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join(name);
     let mut w = MediaWriter::create_fragmented(&path).unwrap();
@@ -239,7 +239,7 @@ fn make(name: &str, sound: bool) -> Vec<u8> {
 }
 
 fn make_with(name: &str, sound: bool, fragmented: bool) -> Vec<u8> {
-    let dir = std::env::temp_dir().join(format!("rsmium-medios-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rsmium-medios-{}-{name}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join(name);
     let mut w = if fragmented { MediaWriter::create_fragmented(&path).unwrap() } else { MediaWriter::create(&path).unwrap() };
