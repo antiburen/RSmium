@@ -832,7 +832,7 @@ impl Engine<'_> {
             if placed {
                 let mut k = self.place_oof(&o, pbox, rtl(st));
                 (k.x, k.y) = (k.x + pbox.x, k.y + pbox.y);
-                f.overflow = f.overflow.union(self.visible_overflow(&k));
+                f.overflow = self.with_child_overflow(f.overflow, &k);
                 kids.push(k);
             } else {
                 oofs.push(o);

@@ -66,6 +66,7 @@ pub mod fullscreen;
 pub mod geometry;
 #[doc(hidden)]
 pub mod global;
+mod inner_text;
 #[doc(hidden)]
 pub mod input;
 #[doc(hidden)]

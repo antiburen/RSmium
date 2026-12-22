@@ -555,6 +555,46 @@ fn color_scheme_drives_system_colors_and_light_dark() {
     assert_eq!(run(true), [dark.clone(), light, dark.clone(), dark]);
 }
 
+/// `rgb(from origen ...)` y compania: los valores que da Chrome.
+#[test]
+fn relative_colors() {
+    check(&[
+        ("color: hsl(from white h s l)", "color", "color(srgb 1 1 1)"),
+        ("color: rgb(from red r g b)", "color", "color(srgb 1 0 0)"),
+        ("color: rgb(from #336699 r g b / 50%)", "color", "color(srgb 0.2 0.4 0.6 / 0.5)"),
+        // Sin `/`, el alfa del origen.
+        ("color: rgba(from rgb(10 20 30 / 0.4) b g r)", "color", "color(srgb 0.117647 0.078431 0.039216 / 0.4)"),
+        ("color: rgb(from red calc(r * 2) g b)", "color", "color(srgb 2 0 0)"),
+        ("color: rgb(from red 50% g none)", "color", "color(srgb 0.5 0 none)"),
+        ("color: hsl(from #336699 calc(h + 180) s calc(l * 1.2))", "color", "color(srgb 0.72 0.48 0.24)"),
+        ("color: hsl(from red h 50 50)", "color", "color(srgb 0.75 0.25 0.25)"),
+        ("color: hwb(from red h w b)", "color", "color(srgb 1 0 0)"),
+        ("color: color(from red srgb r g b)", "color", "color(srgb 1 0 0)"),
+        ("color: rgb(from rgb(from red g r b) r g b)", "color", "color(srgb 0 1 0)"),
+        ("color: rgb(from red r, g, b)", "color", "rgb(0, 0, 0)"),
+        ("color: rgb(from red r g)", "color", "rgb(0, 0, 0)"),
+        ("color: rgb(from red x y z)", "color", "rgb(0, 0, 0)"),
+        ("color: rgb(red r g b)", "color", "rgb(0, 0, 0)"),
+    ]);
+    let rgba = |d: &str| {
+        let s = style_of(&format!("border-top: 1px solid; border-top-{d}"));
+        s.resolve_color(&s.surround.border_top_color).to_rgba8()
+    };
+    // Los canales de `oklch` y `lab` van en su escala: devolver los mismos da el mismo color.
+    assert_eq!(rgba("color: oklch(from #336699 l c h)"), [51, 102, 153, 255]);
+    assert_eq!(rgba("color: lab(from #336699 l a b)"), [51, 102, 153, 255]);
+    assert_eq!(rgba("color: lch(from #336699 l c h / alpha)"), [51, 102, 153, 255]);
+    assert_eq!(rgba("color: color(from #336699 display-p3 r g b)"), [51, 102, 153, 255]);
+    assert_eq!(rgba("color: color(from #336699 xyz x y z)"), [51, 102, 153, 255]);
+}
+
+#[test]
+fn a_relative_color_from_currentcolor_stays_symbolic() {
+    let s = style_of("color: rgb(0, 0, 255); border: 1px solid rgb(from currentcolor b g r / 50%)");
+    assert_eq!(s.property_value("border-top-color"), "rgb(from currentcolor b g r / 50%)");
+    assert_eq!(s.resolve_color(&s.surround.border_top_color).to_rgba8(), [255, 0, 0, 128]);
+}
+
 #[test]
 fn currentcolor_in_color_mix_stays_symbolic() {
     let s = style_of("color: rgb(0, 0, 255); border: 1px solid color-mix(in srgb, currentcolor 50%, red)");
