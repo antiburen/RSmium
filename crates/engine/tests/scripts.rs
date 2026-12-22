@@ -802,10 +802,12 @@ fn a_change_just_after_a_frame_wakes_the_page_for_its_observers() {
 
 /// Lleva la pagina como el anfitrion: solo llama a `tick` cuando ella lo pide.
 fn run_on_demand(t: &mut Test, rounds: usize) {
+    // Con el reloj manual de la prueba: se salta a cuando la pagina pide volver (como mucho 50 ms
+    // por vuelta) y `t.tick` sigue desde ahi. Mezclarlo con el reloj del sistema hacia retroceder
+    // el de la pagina en cuanto cargar tardaba mas que los plazos de la prueba.
     for _ in 0..rounds {
-        let now = std::time::Instant::now();
-        match t.page.tick(&mut t.host, now) {
-            Some(at) => std::thread::sleep(at.saturating_duration_since(now).min(std::time::Duration::from_millis(50))),
+        match t.page.tick(&mut t.host, t.now) {
+            Some(at) => t.now = at.clamp(t.now, t.now + Duration::from_millis(50)),
             None => return,
         }
     }
