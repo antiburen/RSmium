@@ -60,11 +60,10 @@ callada). Si el servidor sigue vivo y no contesta, esperar la cabecera o bytes d
 apertura de un WebSocket, a los 240 s; una escritura atascada, a los 60 s. Una petición en espera ocupa su hilo: hasta 256, y como mucho 8 descargas a la vez.
 
 Quien no lee una respuesta deja de recibirla: el socket (HTTP/1.1) o la ventana de su flujo (HTTP/2) se llenan.
-En HTTP/2 la ventana de la conexión se devuelve al recibir, así que unos cuerpos sin leer no paran a los demás. Lo
-guardado por conexión queda en unos 15 MiB (la sesión de Chrome): cada flujo se anuncia con 64 KiB y sube hasta 1 MiB
-mientras quede sitio, reservada la base de 100 flujos (no se abren más a la vez). El coste: con unos 9 cuerpos parados a
-la vez, los demás de esa conexión van con 64 KiB de ventana (lento con mucha latencia) hasta que se lean o se cierren.
-Los flujos ya acabados y sin leer cuentan también; en el peor caso se pasa del tope en 64 KiB por cada uno.
+En HTTP/2 cada flujo se anuncia con 1 MiB y la conexión abre 15 MiB: como en Chrome, las ventanas de los flujos suman
+más que la de la conexión. La de la conexión se devuelve mientras ella más lo sin leer quepan en 32 MiB, así que hasta
+17 MiB de cuerpos parados no quitan nada a los demás, y lo guardado por conexión no pasa de 32 MiB. El coste: con unos
+32 cuerpos de más de 1 MiB parados a la vez en una conexión, los demás esperan hasta que se lean o se cierren.
 
 ORB (Opaque Response Blocking, `rsm_net::orb`, aplicado por el intermediario de `rsm-host` en la ruta de los renderers):
 una respuesta opaca solo llega a un renderer si puede ser un script, una hoja de estilo o una imagen. Se decide con la
