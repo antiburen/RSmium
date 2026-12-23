@@ -753,6 +753,39 @@ fn redirects_follow_fetch_rules() {
     assert!(matches!(c.fetch(er).collect(), Err(NetError::RedirectNotAllowed)));
 }
 
+/// Fetch, "HTTP-redirect fetch": con la respuesta ya contaminada por CORS no se sigue a una URL
+/// con usuario, tampoco si vuelve al origen de la pagina.
+#[test]
+fn a_cors_tainted_redirect_to_a_url_with_credentials_is_refused_even_back_home() {
+    let back: Arc<Mutex<String>> = Arc::default();
+    let to = back.clone();
+    let other = serve(move |s, _, _| respond(s, "302 Found", &[("Location", to.lock().unwrap().as_str()), ("Access-Control-Allow-Origin", "*")], b""));
+    let hop = other.url("/salto");
+    let home = serve(move |s, req, _| {
+        if req.line().contains("/inicio") {
+            respond(s, "302 Found", &[("Location", hop.as_str())], b"")
+        } else {
+            respond(s, "200 OK", &[("Access-Control-Allow-Origin", "*")], b"llego")
+        }
+    });
+    let c = http_client();
+    let page = Url::parse(home.url("/").as_str()).unwrap();
+    let get = || {
+        let mut r = Request::subresource(home.url("/inicio"), &page, Destination::Empty, Site::from_url(&page));
+        r.initiator_address_space = AddressSpace::Local;
+        r.mode = Mode::Cors;
+        c.fetch(r).collect()
+    };
+    // Sin usuario, la vuelta a casa se sigue.
+    *back.lock().unwrap() = home.url("/final").as_str().to_string();
+    assert_eq!(get().unwrap().1, b"llego");
+    let before = home.count();
+    *back.lock().unwrap() = home.url("/final").as_str().replace("http://", "http://u:p@");
+    let e = get().map(|(_, b, _)| b).unwrap_err();
+    assert!(matches!(e, NetError::Blocked(BlockReason::UrlCredentials)), "{e:?}");
+    assert_eq!(home.count(), before + 1, "no se pide la URL con usuario");
+}
+
 /// `redirect_check` decide antes de conectar con el destino de cada salto: el destino negado no
 /// recibe ni una conexion; uno permitido, si.
 #[test]

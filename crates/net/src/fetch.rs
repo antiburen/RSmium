@@ -1052,7 +1052,9 @@ impl Fetcher {
         }
         if let Some(init) = &self.req.initiator {
             let tainting = self.response_tainting(&url);
-            if (self.req.mode == Mode::Cors || tainting == ResponseType::Cors) && next.has_credentials() && !init.same_origin(&next.origin()) {
+            // Con la respuesta ya contaminada, ni de vuelta al origen de partida.
+            let away = self.req.mode == Mode::Cors && !init.same_origin(&next.origin());
+            if next.has_credentials() && (tainting == ResponseType::Cors || away) {
                 return Err(NetError::Blocked(BlockReason::UrlCredentials));
             }
             if tainting == ResponseType::Cors {
