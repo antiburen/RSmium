@@ -193,10 +193,21 @@ go.onclick = () => {{
 }};
 </script>"#
         ),
-        // Un marco aislado que no puede salir del aislamiento no abre ventanas.
-        "/aislado" => r#"<!doctype html><title>cargando</title><script>onmessage = () => document.title = 'hecho';</script><iframe sandbox="allow-scripts allow-same-origin allow-popups" src="/dentro"></iframe>"#.into(),
+        // Un marco aislado sin `allow-popups` no abre ventanas.
+        "/aislado" => r#"<!doctype html><title>cargando</title><script>onmessage = () => document.title = 'hecho';</script><iframe sandbox="allow-scripts allow-same-origin" src="/dentro"></iframe>"#.into(),
         "/dentro" => format!(
             "<!doctype html><script>{DIO} dio('aislado', window.open('/nada?aislado')).then(() => parent.postMessage('hecho', '*'));</script>"
+        ),
+        // Con `allow-popups` y sin escapar, las ventanas que abre heredan su aislamiento.
+        "/hereda" => r#"<!doctype html><title>listo</title><style>iframe{position:fixed;left:0;top:0;width:100%;height:100%;border:0}</style><iframe sandbox="allow-scripts allow-popups" src="/botones"></iframe>"#.into(),
+        "/botones" => format!(
+            r#"<!doctype html>{BIG}<a id=go target=_blank href="/quien?enlace">abrir</a><script>
+let n = 0;
+onclick = e => {{ if (++n === 1) {{ e.preventDefault(); window.open('/quien?script'); }} }};
+</script>"#
+        ),
+        "/quien" => format!(
+            r#"<!doctype html><script>{DIO} const q = location.search.slice(1); dio('quien', q, origin).finally(() => document.title = q);</script>"#
         ),
         // Un marco aislado sin `allow-top-navigation` no cierra la ventana por la de verdad de su
         // padre (comparten agente); uno sin aislar, si.
@@ -440,8 +451,8 @@ fn popups_need_a_gesture_and_names_reuse_the_window() {
     assert!(s.requests("/nada?sin_gesto").is_empty() && s.requests("/nada?doble").is_empty(), "{log}");
 }
 
-/// Cerrada a mano, quien la abrio la ve cerrada; un marco aislado sin
-/// `allow-popups-to-escape-sandbox` recibe `null` y un aviso, sin que se abra nada.
+/// Cerrada a mano, quien la abrio la ve cerrada; un marco aislado sin `allow-popups` recibe `null`
+/// y un aviso, sin que se abra nada.
 #[test]
 fn closed_by_hand_and_refused_to_a_sandboxed_frame() {
     if sandbox::is_sandboxed_child() {
@@ -462,6 +473,23 @@ fn closed_by_hand_and_refused_to_a_sandboxed_frame() {
     assert!(s.requests("/nada?aislado").is_empty(), "{log}");
     assert!(log.contains("allow-popups"), "{log}");
     assert_eq!(log.lines().filter(|l| l.starts_with("pestana ")).count(), 1, "{log}");
+}
+
+/// La ventana que abre un marco aislado sin `allow-popups-to-escape-sandbox`, con `window.open` o
+/// con un enlace, tiene su mismo `sandbox`.
+#[test]
+fn a_popup_of_a_sandboxed_frame_inherits_its_sandbox() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let s = sites();
+    let script =
+        [open(s.port, "/hereda", "listo"), "clic 200 300\nesperar_titulo script 120\ntecla ctrl+1\nclic 200 300\nesperar_titulo enlace 120\nsalir\n".into()]
+            .concat();
+    let log = run("hereda", &script);
+    let mut answers = s.answers();
+    answers.sort();
+    assert_eq!(answers, ["quien/enlace/null", "quien/script/null"], "{log}");
 }
 
 /// `top.close()` desde un marco del mismo agente lo decide el `sandbox` del marco.

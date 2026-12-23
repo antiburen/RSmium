@@ -773,6 +773,218 @@ fn sandbox_and_srcdoc_origins() {
     assert!(p.violations.is_empty(), "{:?}", p.violations);
 }
 
+/// Entrega el documento de `url` a una pagina nueva como la pestana `tab` del navegador.
+fn load_in_tab(p: &mut Processes, net: &NetContext, url: &str, tab: u64) -> u32 {
+    let (head, body, _) = net.client.fetch(Request::navigate(Url::parse(url).unwrap())).collect().unwrap();
+    let key = SiteKey::for_document(&head.url, &head.headers, true);
+    let page = p.create_page(PageOptions { key, net: net.clone(), width: 640, height: 400, scale: 1.0, zoom: 1.0, visible: true }).unwrap();
+    p.tab_page(tab, page);
+    let doc = p.load_document(page, &head, String::new(), 1).unwrap();
+    assert!(p.document_data(page, doc, &body));
+    p.document_end(page, doc, None);
+    page
+}
+
+/// Guion que cuenta de que origen se ve el documento y que alcanza de su sitio.
+const WHO: &str = "const t = f => { try { return f(); } catch (e) { return e.name; } };
+    const who = () => 'origen=' + origin + ' cookie=' + t(() => document.cookie) + ' almacen=' + t(() => localStorage.getItem('k'));";
+
+/// Un documento con `Content-Security-Policy: sandbox` sin `allow-same-origin` no es de su sitio:
+/// ni lee sus cookies ni su almacenamiento, ni las manda al pedirle algo. `<meta>` y
+/// `-Report-Only` no aislan.
+#[test]
+fn a_document_sandboxed_by_csp_cannot_reach_its_site() {
+    let a = Site::start("127.0.0.1");
+    a.page_with(
+        "/sembrar",
+        "Set-Cookie: k=secreto; Path=/\r\n",
+        "<title>espera</title><script>localStorage.setItem('k', 'secreto'); document.title = 'sembrado';</script>",
+    );
+    let tell = |name: &str, head: &str| {
+        format!(
+            "<!DOCTYPE html><title>espera</title>{head}<body><script>{WHO} document.title = '{name} ' + who(); new Image().src = '/imagen-{name}';</script>"
+        )
+    };
+    a.page_with("/aislada", "Content-Security-Policy: sandbox allow-scripts\r\n", &tell("aislada", ""));
+    a.page("/meta", &tell("meta", "<meta http-equiv=Content-Security-Policy content='sandbox allow-scripts'>"));
+    a.page_with("/aviso", "Content-Security-Policy-Report-Only: sandbox allow-scripts\r\n", &tell("aviso", ""));
+    let net = net();
+    let mut p = processes("engine_child_entry", vec![]);
+    let mut seen = Seen::default();
+    load(&mut p, &net, &a.url("/sembrar"));
+    wait_title(&mut p, &mut seen, "sembrado");
+    load(&mut p, &net, &a.url("/aislada"));
+    wait_title(&mut p, &mut seen, "aislada ");
+    assert_eq!(seen.title(), "aislada origen=null cookie=SecurityError almacen=SecurityError");
+    assert!(pump(&mut p, &mut seen, Duration::from_secs(40), |_, _| !a.requests("/imagen-aislada").is_empty()));
+    let sent = a.requests("/imagen-aislada")[0].to_ascii_lowercase();
+    assert!(!sent.contains("\ncookie:"), "{sent}");
+    for name in ["meta", "aviso"] {
+        load(&mut p, &net, &a.url(&format!("/{name}")));
+        wait_title(&mut p, &mut seen, &format!("{name} "));
+        assert_eq!(seen.title(), format!("{name} origen={} cookie=k=secreto almacen=secreto", a.base));
+    }
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+}
+
+/// En un marco, la directiva se une al atributo y a lo heredado: queda lo mas restrictivo. Lo
+/// que escribe un documento aislado tambien lo esta, y no navega a sus hermanos.
+#[test]
+fn csp_sandbox_joins_the_frame_attribute_and_is_inherited() {
+    let a = Site::start("127.0.0.1");
+    let tell = |name: &str| format!("<!DOCTYPE html><body><script>{WHO} parent.postMessage('{name} ' + who(), '*');</script>");
+    let csp = |v: &str| format!("Content-Security-Policy: {v}\r\n");
+    a.page_with("/csp", &csp("sandbox allow-scripts"), &tell("csp"));
+    a.page_with("/mismo", &csp("default-src * 'unsafe-inline'; SANDBOX allow-scripts allow-same-origin"), &tell("mismo"));
+    a.page_with("/mas-atributo", &csp("sandbox allow-scripts allow-same-origin"), &tell("atributo"));
+    a.page_with("/dos", &(csp("sandbox allow-scripts allow-same-origin") + &csp("sandbox allow-scripts allow-forms")), &tell("dos"));
+    a.page_with("/lista", &csp("sandbox allow-scripts allow-same-origin, sandbox allow-scripts"), &tell("lista"));
+    a.page_with(
+        "/hijos",
+        &csp("sandbox allow-scripts"),
+        "<!DOCTYPE html><body><script>
+            const f = document.createElement('iframe'); document.body.append(f);
+            let d; try { d = f.contentDocument ? 'accesible' : 'nulo'; } catch (e) { d = e.name; }
+            parent.postMessage('blanco ' + d, '*');
+            const s = document.createElement('iframe');
+            s.srcdoc = \"<script>parent.parent.postMessage('srcdoc origen=' + origin, '*')</scr\" + \"ipt>\";
+            document.body.append(s);
+            </script>",
+    );
+    a.page("/quieto", "<!DOCTYPE html><body>quieto");
+    a.page("/otro", "<!DOCTYPE html><body><script>parent.postMessage('navegado', '*')</script>");
+    a.page_with(
+        "/hermano",
+        &csp("sandbox allow-scripts allow-same-origin allow-popups"),
+        "<!DOCTYPE html><body><script>window.open('/otro', 'quieto'); parent.postMessage('intentado', '*');</script>",
+    );
+    let frames: String = ["/csp", "/mismo", "/dos", "/lista", "/hijos"].iter().map(|u| format!("<iframe src='{u}'></iframe>")).collect();
+    a.page(
+        "/",
+        &format!(
+            "<!DOCTYPE html><title>espera</title><body><script>
+            let dichos = [];
+            addEventListener('message', e => {{ dichos.push(e.data); document.title = dichos.length + ' | ' + dichos.sort().join(' | '); }});
+            </script><iframe name=quieto src=/quieto></iframe>{frames}<iframe sandbox='allow-scripts' src='/mas-atributo'></iframe>
+            <iframe src='/hermano'></iframe>"
+        ),
+    );
+    let net = net();
+    let mut p = processes("engine_child_entry", vec![]);
+    let mut seen = Seen::default();
+    let page = load(&mut p, &net, &a.url("/"));
+    let done = |s: &Seen| s.title().starts_with("8 | ");
+    pump_progress(&mut p, &mut seen, page, Duration::from_secs(40), |_, s| done(s));
+    let t = seen.title().to_string();
+    let closed = "origen=null cookie=SecurityError almacen=SecurityError";
+    for name in ["csp", "atributo", "dos", "lista"] {
+        assert!(t.contains(&format!("{name} {closed}")), "{name}: {t}");
+    }
+    assert!(t.contains(&format!("mismo origen={} ", a.base)), "{t}");
+    assert!(t.contains("srcdoc origen=null"), "{t}");
+    assert!(t.contains("blanco SecurityError") || t.contains("blanco nulo"), "{t}");
+    assert!(t.contains("intentado"), "{t}");
+    let why = "no es de quien lo quiere navegar";
+    assert!(pump(&mut p, &mut seen, Duration::from_secs(40), |p, _| p.console(page).iter().any(|l| l.contains(why))), "{:#?}", p.console(page));
+    assert!(a.requests("/otro").is_empty() && !seen.title().contains("navegado"), "{}", seen.title());
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+}
+
+/// Cada permiso que la directiva no da, tambien en el documento de la pestana: dialogos,
+/// formularios, ventanas y scripts. Las ventanas que abre los heredan, salvo con
+/// `allow-popups-to-escape-sandbox`.
+#[test]
+fn csp_sandbox_rules_the_tab_document_and_its_popups() {
+    use rsm_protocol::sandbox as flags;
+    let a = Site::start("127.0.0.1");
+    a.page_with("/sembrar", "Set-Cookie: k=1; Path=/\r\n", "<title>sembrado</title>");
+    a.page("/emergente", &format!("<!DOCTYPE html><title>espera</title><script>{WHO} document.title = 'emergente ' + who();</script>"));
+    let body = "<!DOCTYPE html><title>espera</title><body><form action=/enviado><input name=x></form><script>
+        alert('hola');
+        const w = window.open('/emergente');
+        document.querySelector('form').submit();
+        document.title = 'hecho ' + (w === null ? 'sin-ventana' : 'ventana');
+        </script>";
+    let csp = |v: &str| format!("Content-Security-Policy: sandbox {v}\r\n");
+    let some = "allow-scripts allow-modals allow-forms allow-popups";
+    a.page_with("/nada", &csp("allow-scripts"), body);
+    a.page_with("/algo", &csp(some), body);
+    a.page_with("/sale", &csp(&format!("{some} allow-popups-to-escape-sandbox")), body);
+    a.page_with("/sin-script", &csp("allow-same-origin"), "<title>sin script</title><script>document.title = 'con script';</script>");
+    let svg = format!("<svg xmlns='http://www.w3.org/2000/svg'><script>{WHO} document.title = 'dibujo ' + who();</script></svg>");
+    a.page_with(
+        "/dibujo",
+        &(csp("allow-scripts") + "Content-Type: image/svg+xml\r\n"),
+        &svg.replace("<script>", "<script><![CDATA[").replace("</script>", "]]></script>"),
+    );
+    let net = net();
+    let cfg = HostConfig {
+        launch_args: ["engine_child_entry", "--exact", "--test-threads=1", "-q"].iter().map(Into::into).collect(),
+        popups_without_gesture: true,
+        log_console: true,
+        gpu: gpu_on(),
+        ..HostConfig::default()
+    };
+    let mut p = Processes::new(cfg, fonts(), Arc::new(|| {}));
+    let mut seen = Seen::default();
+    load(&mut p, &net, &a.url("/sembrar"));
+    wait_title(&mut p, &mut seen, "sembrado");
+
+    load_in_tab(&mut p, &net, &a.url("/nada"), 1);
+    wait_title(&mut p, &mut seen, "hecho sin-ventana");
+    assert!(!seen.events.iter().any(|e| matches!(e, PageEvent::Dialog { .. } | PageEvent::Window { .. } | PageEvent::Navigate { .. })), "{:?}", seen.events);
+
+    for (tab, path, escapes) in [(2u64, "/algo", false), (4, "/sale", true)] {
+        seen.events.clear();
+        seen.titles.clear();
+        let page = load_in_tab(&mut p, &net, &a.url(path), tab);
+        let dialog = |e: &PageEvent| match e {
+            PageEvent::Dialog { dialog, .. } => Some(*dialog),
+            _ => None,
+        };
+        assert!(pump(&mut p, &mut seen, Duration::from_secs(40), |_, s| s.events.iter().any(|e| dialog(e).is_some())), "{:#?}", p.console(page));
+        let id = seen.events.iter().find_map(dialog).unwrap();
+        p.dialog_reply(page, id, true, None);
+        let both = |_: &Processes, s: &Seen| {
+            s.title().starts_with("hecho ventana")
+                && s.events.iter().any(|e| matches!(e, PageEvent::Window { .. }))
+                && s.events.iter().any(|e| matches!(e, PageEvent::Navigate { .. }))
+        };
+        assert!(pump(&mut p, &mut seen, Duration::from_secs(40), both), "{:?} {:#?}", seen.events, p.console(page));
+        let (window, nav) = seen
+            .events
+            .iter()
+            .find_map(|e| match e {
+                PageEvent::Window { window, nav, .. } => Some((*window, nav.clone().unwrap())),
+                _ => None,
+            })
+            .unwrap();
+        // Lo que la aplicacion no le dejaria descargar.
+        assert!(!flags::allows(nav.sandbox, flags::DOWNLOADS));
+        p.bind_window(window, tab + 1);
+        load_in_tab(&mut p, &net, nav.url.as_str(), tab + 1);
+        wait_title(&mut p, &mut seen, "emergente ");
+        let want = if escapes {
+            format!("emergente origen={} cookie=k=1 almacen=null", a.base)
+        } else {
+            "emergente origen=null cookie=SecurityError almacen=SecurityError".to_string()
+        };
+        assert_eq!(seen.title(), want, "{path}");
+    }
+
+    // Un SVG suelto es un documento mas.
+    load_in_tab(&mut p, &net, &a.url("/dibujo"), 7);
+    wait_title(&mut p, &mut seen, "dibujo ");
+    assert_eq!(seen.title(), "dibujo origen=null cookie=SecurityError almacen=SecurityError");
+
+    seen.titles.clear();
+    let page = load_in_tab(&mut p, &net, &a.url("/sin-script"), 6);
+    let complete = |e: &PageEvent| matches!(e, PageEvent::LoadState { page: q, state: LoadState::Complete, .. } if *q == page);
+    assert!(pump(&mut p, &mut seen, Duration::from_secs(40), |_, s| s.events.iter().any(complete)));
+    assert!(seen.titles.iter().any(|t| t == "sin script") && !seen.titles.iter().any(|t| t == "con script"), "{:?}", seen.titles);
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+}
+
 /// Marcos del mismo sitio en el mismo proceso; navegar dentro de un marco, por nombre y
 /// quitarlo del documento.
 #[test]

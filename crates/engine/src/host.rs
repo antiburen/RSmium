@@ -235,8 +235,6 @@ pub struct FrameOptions {
     /// URL base de un documento `about:`; vacia en los demas.
     pub base: String,
     pub name: String,
-    /// El atributo `sandbox` del marco impide enviar formularios.
-    pub forms_blocked: bool,
     /// `scrolling="no"` en el elemento del marco: sin barras en el viewport.
     pub no_scrollbars: bool,
     /// `marginwidth` y `marginheight` del elemento del marco: margenes de `body`, en px CSS.

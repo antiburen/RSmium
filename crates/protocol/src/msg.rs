@@ -120,6 +120,9 @@ wire_enum! {
             /// compartir entorno JavaScript (mismo origen y aislamiento, en el mismo proceso). Lo
             /// decide solo el navegador; el renderer no tiene como proponerlo.
             agent: u64,
+            /// Banderas `sandbox` del documento (atributo de su marco, lo heredado y la
+            /// directiva de CSP de su respuesta), ya unidas por el navegador.
+            sandbox: u32,
         },
         /// Hubo un refresco del monitor despues de un `FrameRequest`.
         FrameTick = 31 { page: PageId },
@@ -150,7 +153,7 @@ wire_enum! {
         /// decide el navegador). `tab` agrupa los documentos de una pestana que
         /// comparten proceso, para sus limites.
         /// `look`: lo que el elemento del marco dice de como se ve (`scrolling`, margenes).
-        FrameContext = 60 { page: PageId, doc: DocumentId, tab: PageId, depth: u8, origin: String, base: String, sandbox: u32, name: String, cookies_blocked: bool, look: FrameLook },
+        FrameContext = 60 { page: PageId, doc: DocumentId, tab: PageId, depth: u8, origin: String, base: String, name: String, cookies_blocked: bool, look: FrameLook },
         /// Pantalla completa del documento `doc`. `request` distinto de cero contesta a su
         /// peticion: concedida o negada (`on`), o hecha la salida. Cero: el navegador saca el
         /// documento de la pantalla completa (Esc, otra pestana, un dialogo...).
@@ -617,7 +620,7 @@ impl ToRenderer {
                 check(time_zone.len() <= limits::MAX_TIME_CHANGES && time_zone.iter().all(|c| c.1.abs() <= 24 * 60), "zona horaria")?;
                 check(languages.len() <= 32 && languages.iter().all(|l| l.len() <= 64), "idiomas")
             }
-            ScriptContext { cookies, local, session, visited, referrer, history_length, history, navigation, navigation_kind, redirects, features, .. } => {
+            ScriptContext { cookies, local, session, visited, referrer, history_length, history, navigation, navigation_kind, redirects, features, sandbox, .. } => {
                 let session = session.items.iter().map(|i| i.0.len() + i.1.len()).sum::<usize>();
                 check(session <= limits::MAX_STORAGE_ITEM, "almacenamiento de sesion")?;
                 check(history.is_valid(), "historial")?;
@@ -627,7 +630,7 @@ impl ToRenderer {
                 max_len(referrer, limits::MAX_URL, "referrer")?;
                 check(local.iter().map(|i| i.0.len() + i.1.len()).sum::<usize>() <= limits::MAX_STORAGE_ITEM, "almacenamiento")?;
                 check(visited.iter().all(|u| u.len() <= limits::MAX_VISITED_URL), "visitados")?;
-                check(*features <= crate::frame_features::ALL, "permisos del documento")?;
+                check(*features <= crate::frame_features::ALL && *sandbox <= crate::sandbox::ALL, "permisos del documento")?;
                 check(*history_length >= 1, "historial")
             }
             Thaw { session, .. } => {
@@ -636,11 +639,11 @@ impl ToRenderer {
             }
             MediaEvent { event, .. } => check(event.is_valid(), "evento de medios"),
             MediaFormats { formats } => check(formats.len() <= 64 && formats.iter().all(|f| f.len() <= 64), "formatos de medios"),
-            FrameContext { origin, base, name, depth, sandbox, look, .. } => {
+            FrameContext { origin, base, name, depth, look, .. } => {
                 max_len(origin, limits::MAX_ORIGIN, "origen")?;
                 max_len(base, limits::MAX_URL, "url base")?;
                 max_len(name, limits::MAX_WINDOW_NAME, "nombre de marco")?;
-                check(u32::from(*depth) <= limits::MAX_FRAME_DEPTH && *sandbox <= crate::sandbox::ALL && look.is_valid(), "marco")
+                check(u32::from(*depth) <= limits::MAX_FRAME_DEPTH && look.is_valid(), "marco")
             }
             FrameTree { top, parent, children, same_siblings, same_children, same_grandchildren, .. } => {
                 let ok = |n: &[String]| n.len() <= limits::MAX_FRAMES_PER_DOCUMENT && n.iter().all(|s| s.len() <= limits::MAX_FRAME_NAME);

@@ -239,9 +239,10 @@ impl Script {
         csp: Vec<String>,
         clock: (Instant, DocTime),
         frame: Option<&host::FrameOptions>,
-        env: (host::Waker, std::sync::Arc<rsm_text::FontDb>, Option<(&mut w::Agent, u32)>),
+        env: (host::Waker, std::sync::Arc<rsm_text::FontDb>, Option<(&mut w::Agent, u32)>, bool),
     ) -> Result<Script, String> {
-        let ((url, content_type, charset), (start, time), (waker, fonts, agent)) = (doc, clock, env);
+        // El ultimo de `env`: el `sandbox` deja al documento con origen opaco.
+        let ((url, content_type, charset), (start, time), (waker, fonts, agent, opaque)) = (doc, clock, env);
         let loan: Loan<View> = Rc::default();
         let q: Rc<RefCell<Queue>> = Rc::default();
         // El reloj de la pagina cuenta desde que se pidio el documento: lo que tardo la respuesta ya
@@ -277,7 +278,7 @@ impl Script {
             cross_origin_isolated: o.cross_origin_isolated,
             frame_depth: frame.map_or(0, |f| f.depth.max(1)),
             frame_name: frame.map(|f| f.name.clone()).unwrap_or_default(),
-            origin: frame.map(|f| f.origin.clone()),
+            origin: if opaque { Some("null".to_string()) } else { frame.map(|f| f.origin.clone()) },
             base_url: frame.filter(|f| !f.base.is_empty() && url.scheme() == "about").map(|f| f.base.clone()),
             budget: o.budget.clone(),
             canvas_noise: o.canvas_noise,

@@ -79,9 +79,12 @@ impl Processes {
         if self.pages.iter().any(|(id, x)| x.dialog.is_some() && self.top_of(*id) == top) {
             return None;
         }
-        // Como Chrome, un marco de otro origen tambien pregunta; aislado, solo con `allow-modals`.
+        // Como Chrome, un marco de otro origen tambien pregunta; un documento aislado, solo con
+        // `allow-modals`.
+        if !sandbox::allows(self.frame_sandbox(page), sandbox::MODALS) {
+            return None;
+        }
         let above = match p.tree.link {
-            Some(_) if !sandbox::allows(self.frame_sandbox(page), sandbox::MODALS) => return None,
             Some(_) => Some(&self.pages.get(&top)?.ctx.as_ref()?.origin),
             None => None,
         };

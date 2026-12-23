@@ -163,6 +163,7 @@ mod tests {
             address_space: rsm_net::AddressSpace::Public,
             isolation: Default::default(),
             policy: Default::default(),
+            sandbox: 0,
         };
         let k = key(&c, &net);
         assert!(k.incognito);

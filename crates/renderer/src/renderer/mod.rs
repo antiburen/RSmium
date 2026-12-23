@@ -1144,9 +1144,9 @@ impl Process {
                 h.dirty = true;
                 p.next_tick = Some(Instant::now());
             }
-            T::FrameContext { doc, tab, depth, origin, base, sandbox, name, cookies_blocked, look, .. } => {
+            T::FrameContext { doc, tab, depth, origin, base, name, cookies_blocked, look, .. } => {
                 p.claim.frame = Some((doc, origin.clone()));
-                e.frame_context(h, engine::FrameContext { doc, tab, depth, origin, base, sandbox, name, cookies_blocked, look })
+                e.frame_context(h, engine::FrameContext { doc, tab, depth, origin, base, name, cookies_blocked, look })
             }
             T::Fullscreen { doc, request, on, .. } if doc == h.doc => e.fullscreen_reply(h, request, on),
             T::PointerLock { doc, request, result, .. } if doc == h.doc => e.pointer_lock_reply(h, request, result as u8),
@@ -1208,6 +1208,7 @@ impl Process {
                 cross_origin_isolated,
                 features,
                 agent,
+                sandbox,
                 ..
             } => {
                 p.claim.script = Some((doc, agent, cross_origin_isolated));
@@ -1231,6 +1232,7 @@ impl Process {
                     clipboard_read,
                     cross_origin_isolated,
                     features,
+                    sandbox,
                 };
                 e.script_context(h, c);
             }
@@ -1547,6 +1549,7 @@ mod tests {
                 clipboard_read: None,
                 cross_origin_isolated: false,
                 features: rsm_protocol::frame_features::ALL,
+                sandbox: 0,
             },
         );
         if framed {
@@ -1558,7 +1561,6 @@ mod tests {
                     depth: 1,
                     origin,
                     base: String::new(),
-                    sandbox: 0,
                     name: String::new(),
                     cookies_blocked: false,
                     look: Default::default(),
@@ -1887,6 +1889,7 @@ mod tests {
             cross_origin_isolated: isolated,
             features: rsm_protocol::frame_features::ALL,
             agent,
+            sandbox: 0,
         });
         if let Some((tab, origin)) = frame {
             p.handle(ToRenderer::FrameContext {
@@ -1896,7 +1899,6 @@ mod tests {
                 depth: 1,
                 origin: origin.into(),
                 base: String::new(),
-                sandbox: 0,
                 name: String::new(),
                 cookies_blocked: false,
                 look: Default::default(),

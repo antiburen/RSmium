@@ -304,7 +304,7 @@ app::tab: Tab.load_start: Instant
 app::tab: Tab.loading: bool
 app::tab: Tab.muted: bool
 app::tab: Tab.nav: Option<NavInFlight>
-app::tab: Tab.opener_popup_blocked: Option<Url>
+app::tab: Tab.opener_popup_blocked: Option<(Url, u32)>
 app::tab: Tab.page: Option<PageId>
 app::tab: Tab.permission: Option<PermissionPrompt>
 app::tab: Tab.pinned: bool

@@ -222,6 +222,8 @@ impl ScriptPolicy {
     pub fn context(&self, page: PageId, doc: DocumentId, ctx: &DocContext, net: &NetContext, referrer: String, history_length: u32) -> ToRenderer {
         let allows = |u: &Url| self.allows_in(u, net.incognito);
         let enabled = allows(&ctx.url) || ctx.url.scheme() == "about" && ctx.network_url().is_some_and(|u| allows(&u));
+        // Aislado sin `allow-scripts`: el documento no ejecuta ninguno.
+        let enabled = enabled && rsm_protocol::sandbox::allows(ctx.sandbox, rsm_protocol::sandbox::SCRIPTS);
         let opaque = ctx.origin.is_opaque();
         let (mut cookies, mut local, mut visited) = (String::new(), Vec::new(), Vec::new());
         // El usuario bloqueo las cookies y datos de este origen: el documento no ve ninguno.
@@ -277,6 +279,7 @@ impl ScriptPolicy {
             features: ctx.features() | if self.passkeys { rsm_protocol::frame_features::CREDENTIALS } else { 0 },
             // Lo pone quien conoce el arbol de la pestana (`Processes::set_agent`).
             agent: 0,
+            sandbox: ctx.sandbox,
         }
     }
 }
@@ -415,6 +418,7 @@ mod tests {
                 url,
                 isolation: Default::default(),
                 policy: Default::default(),
+                sandbox: 0,
             }
         };
         let (a, b) = (ctx("https://a.example/"), ctx("https://b.example/"));

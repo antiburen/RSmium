@@ -137,6 +137,8 @@ pub struct NavInFlight {
     /// Respuesta ya llegada que espera a que se decida una descarga pedida antes, con el sitio
     /// de su descarga (ver `download_queue::asked_before`).
     pub(crate) held: Option<(Box<rsm_net::ResponseHead>, String)>,
+    /// Banderas `sandbox` del documento que la pidio: sin `allow-downloads` no descarga nada.
+    pub(crate) sandbox: u32,
 }
 
 /// Un sitio ya hizo su descarga automatica en esta pestana y pide otra sin gesto del usuario:
@@ -228,7 +230,7 @@ pub struct Tab {
     pub download_click: Option<u64>,
     /// Desplazamiento de las paginas internas.
     pub scroll: f32,
-    pub opener_popup_blocked: Option<Url>,
+    pub opener_popup_blocked: Option<(Url, u32)>,
     /// Cache de ida y vuelta: paginas anteriores de esta pestana, vivas y congeladas.
     pub bfcache: Vec<Cached>,
     /// El documento actual podria entrar en ella (HTTP(S), sin `Cache-Control: no-store`).

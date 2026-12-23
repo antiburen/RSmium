@@ -544,10 +544,12 @@ impl Processes {
         let Some(pctx) = p.ctx.as_ref() else { return };
         let parent_origin = pctx.origin.clone();
         let doc = p.doc;
-        let (top, depth, parent_flags) = match self.frame_of(page) {
-            Some((_, f)) => (f.top, f.depth, f.sandbox),
-            None => (page, 0, 0),
+        let (top, depth) = match self.frame_of(page) {
+            Some((_, f)) => (f.top, f.depth),
+            None => (page, 0),
         };
+        // Las efectivas del documento: las de su marco y las de su CSP.
+        let parent_flags = self.frame_sandbox(page);
         let known = self.child_frame(page, key);
         let created = known.is_none();
         let id = match known {
@@ -664,6 +666,7 @@ impl Processes {
             address_space: pctx.address_space,
             isolation,
             policy: Default::default(),
+            sandbox: 0,
         };
         let headers = rsm_net::Headers::new();
         // Ve de quien lo escribio lo que veria otra direccion: su origen, salvo otra politica.
@@ -809,8 +812,11 @@ impl Processes {
         inherits_process: bool,
     ) -> Option<(PageId, DocumentId)> {
         let f = self.frames.get(&id)?;
-        let (parent, top, depth, flags, name, old, look) = (f.parent, f.top, f.depth, f.sandbox, f.name.clone(), f.page, f.look);
-        let isolated = flags & sandbox::ON != 0 && flags & sandbox::SAME_ORIGIN == 0;
+        let (parent, top, depth, name, old, look) = (f.parent, f.top, f.depth, f.name.clone(), f.page, f.look);
+        // Las del marco y las de la directiva de CSP de este documento.
+        let flags = sandbox::inherit(f.sandbox, sandbox::from_csp(csp.iter().map(String::as_str)));
+        ctx.sandbox = flags;
+        let isolated = !sandbox::allows(flags, sandbox::SAME_ORIGIN);
         // Un PDF va en el proceso del visor de la pestana, con origen opaco y sin scripts.
         let pdf = broker::is_pdf_mime(&response.content_type);
         if isolated || pdf {
@@ -931,7 +937,7 @@ impl Processes {
         }
         self.note_data_blocked(page, &context);
         self.send_page(page, context);
-        self.send_page(page, ToRenderer::FrameContext { page, doc, tab: top, depth, origin, base, sandbox: flags, name, cookies_blocked: third_party, look });
+        self.send_page(page, ToRenderer::FrameContext { page, doc, tab: top, depth, origin, base, name, cookies_blocked: third_party, look });
         self.window_frame_document(page, doc, flags);
         let sent = self.send_page(page, ToRenderer::LoadDocument { page, doc, response, secure_context: secure });
         self.sync_frame_trees(top);
@@ -1107,8 +1113,9 @@ impl Processes {
                     url: url.clone(),
                     isolation,
                     policy: Default::default(),
+                    sandbox: 0,
                 };
-                let mut csp: Vec<String> = head.headers.get_all("content-security-policy").map(str::to_string).take(16).collect();
+                let mut csp = crate::csp::document_headers(head.headers.get_all("content-security-policy"));
                 let mut doc_head = broker::to_document_head(&head);
                 // Los documentos `data:` van en el proceso de quien los escribio, con su politica.
                 let inherits = url.scheme() == "data" && !pdf;
@@ -1443,9 +1450,9 @@ impl Processes {
         let form_check = crate::csp::form_action(form, &p.tree.csp, &url, ctx);
         let gesture = user_gesture && p.last_input.is_some_and(|t| t.elapsed() < self.cfg.user_activation);
         let (initiator, referrer) = (ctx.origin.clone(), self.referrer_source(page).unwrap_or_else(|| ctx.url.clone()));
-        let own = self.frame_of(page).map(|f| (f.0, f.1.sandbox));
+        let own = self.frame_of(page).map(|f| f.0);
         let top = self.top_of(page);
-        let flags = own.map_or(0, |o| o.1);
+        let flags = self.frame_sandbox(page);
         let method = method.to_ascii_uppercase();
         if !matches!(method.as_str(), "GET" | "POST") {
             return;
@@ -1474,7 +1481,7 @@ impl Processes {
                 None => return,
             },
             None if name.eq_ignore_ascii_case("_top") => To::Tab,
-            None if name.eq_ignore_ascii_case("_parent") => match own.and_then(|o| self.frames.get(&o.0)).and_then(|f| self.frame_of(f.parent)) {
+            None if name.eq_ignore_ascii_case("_parent") => match own.and_then(|o| self.frames.get(&o)).and_then(|f| self.frame_of(f.parent)) {
                 Some((f, _)) => To::Frame(f),
                 None => To::Tab,
             },
@@ -1489,6 +1496,9 @@ impl Processes {
             }
         };
         let Ok(check) = form_check else { return blocked(self, "CSP form-action") };
+        if form && !sandbox::allows(flags, sandbox::FORMS) {
+            return blocked(self, "sandbox sin allow-forms");
+        }
         match to {
             To::Tab | To::NewTab => {
                 if !matches!(url.scheme(), "http" | "https") {
@@ -1497,16 +1507,14 @@ impl Processes {
                 let new_tab = matches!(to, To::NewTab);
                 let named = (new_tab && opener).then(|| self.named_window(page, name)).flatten().filter(|w| self.may_navigate(page, *w));
                 if new_tab && named.is_none() {
-                    // Una ventana nueva desde un marco aislado heredaria su aislamiento, que no
-                    // existe para pestanas: solo se abre si puede salir de el.
-                    if !sandbox::allows(flags, sandbox::POPUPS) || !sandbox::allows(flags, sandbox::POPUPS_ESCAPE) {
+                    if !sandbox::allows(flags, sandbox::POPUPS) {
                         return blocked(self, "sandbox sin allow-popups");
                     }
                     let unblocked = self.cfg.popups_without_gesture;
                     if !unblocked
                         && self.pages.get_mut(&page).filter(|p| gesture && p.popup_input != p.last_input).map(|p| p.popup_input = p.last_input).is_none()
                     {
-                        out.push(PageEvent::PopupBlocked { page: top, url });
+                        out.push(PageEvent::PopupBlocked { page: top, url, sandbox: sandbox::inherited_by_popup(flags) });
                         return;
                     }
                 } else if !new_tab && own.is_some() {
@@ -1533,6 +1541,7 @@ impl Processes {
                     user_gesture: gesture,
                     replace,
                     form_check: check,
+                    sandbox: flags,
                 };
                 if let Some(window) = named {
                     let nav = Box::new(PageNavigation { disposition: Disposition::CurrentTab, ..nav });
@@ -1562,17 +1571,20 @@ impl Processes {
                     user_gesture: gesture,
                     replace,
                     form_check: check,
+                    sandbox: flags,
                 };
                 out.push(PageEvent::Window { page: top, window, nav: Some(Box::new(nav)), features: None });
             }
             To::Frame(id) => {
                 let Some(f) = self.frames.get(&id) else { return };
                 // Puede navegarlo quien lo contiene (a cualquier nivel), el mismo, o un
-                // documento del mismo origen que el que muestra o que quien lo contiene.
+                // documento del mismo origen que el que muestra o que quien lo contiene. Uno
+                // aislado, solo a si mismo y a los que contiene.
                 let target_origin = f.page.and_then(|p| self.pages.get(&p)).and_then(|p| p.ctx.as_ref()).map(|c| c.origin.clone());
                 let parent_origin = self.pages.get(&f.parent).and_then(|p| p.ctx.as_ref()).map(|c| c.origin.clone());
                 let same = |o: &Option<Origin>| o.as_ref().is_some_and(|o| o.same_origin(&initiator));
-                let allowed = self.page_within(f.parent, page) || f.page == Some(page) || same(&target_origin) || same(&parent_origin);
+                let beside = flags & sandbox::ON == 0 && (same(&target_origin) || same(&parent_origin));
+                let allowed = self.page_within(f.parent, page) || f.page == Some(page) || beside;
                 if !allowed {
                     return blocked(self, "el marco no es de quien lo quiere navegar");
                 }
@@ -1940,8 +1952,9 @@ impl Processes {
         std::mem::replace(&mut t.tree.dialog, page)
     }
 
+    /// Banderas `sandbox` efectivas del documento de `page`, sea o no un marco.
     pub(crate) fn frame_sandbox(&self, page: PageId) -> u32 {
-        self.frame_of(page).map_or(0, |f| f.1.sandbox)
+        self.pages.get(&page).and_then(|p| p.ctx.as_ref()).map_or(0, |c| c.sandbox)
     }
 
     pub(crate) fn set_csp(&mut self, page: PageId, csp: Vec<String>) {

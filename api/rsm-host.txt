@@ -237,6 +237,7 @@ Processes:: fn resize(&mut self, page: PageId, width: u32, height: u32, scale: f
 Processes:: fn restore_canceled(&mut self, page: PageId, url: &Url)
 Processes:: fn restore_same_document(&mut self, page: PageId, doc: DocumentId, url: &Url, index: u32, history: rsm_protocol::HistoryView, by: Traversal) -> bool
 Processes:: fn retiring_count(&self) -> usize
+Processes:: fn sandbox_tab(&mut self, tab: u64, flags: u32)
 Processes:: fn set_clipboard_permission(&mut self, page: PageId, decided: Option<bool>)
 Processes:: fn set_color_scheme(&mut self, dark: bool)
 Processes:: fn set_delivery(&mut self, page: PageId, test: TestDelivery)
@@ -452,7 +453,7 @@ host: PageEvent::Permission { page: PageId, request: RequestId, kind: Permission
 host: PageEvent::PictureInPictureRequest { page: PageId }
 host: PageEvent::PointerLockEnded { page: PageId, by_page: bool }
 host: PageEvent::PointerLockRequest { page: PageId, origin: String, unadjusted: bool }
-host: PageEvent::PopupBlocked { page: PageId, url: Url }
+host: PageEvent::PopupBlocked { page: PageId, url: Url, sandbox: u32 }
 host: PageEvent::Reload { page: PageId }
 host: PageEvent::SameDocument { page: PageId, url: Url, replace: bool, key: String, id: String, state: Vec<u8>, history_state: Vec<u8> }
 host: PageEvent::StorageAccess { page: PageId, frame: PageId, request: RequestId, origin: Origin }
@@ -471,6 +472,7 @@ host: PageNavigation.method: String
 host: PageNavigation.referrer: Url
 host: PageNavigation.referrer_policy: Option<rsm_net::ReferrerPolicy>
 host: PageNavigation.replace: bool
+host: PageNavigation.sandbox: u32
 host: PageNavigation.url: Url
 host: PageNavigation.user_gesture: bool
 host: PageOptions.height: u32
@@ -591,6 +593,7 @@ network::broker: DocContext.address_space: rsm_net::AddressSpace
 network::broker: DocContext.isolation: crate::host::isolation::Isolation
 network::broker: DocContext.origin: Origin
 network::broker: DocContext.policy: rsm_net::permissions_policy::Policy
+network::broker: DocContext.sandbox: u32
 network::broker: DocContext.top_origin: Origin
 network::broker: DocContext.top_site: Site
 network::broker: DocContext.url: Url

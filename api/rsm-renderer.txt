@@ -169,7 +169,6 @@ renderer::engine: FrameContext.doc: DocumentId
 renderer::engine: FrameContext.look: rsm_protocol::FrameLook
 renderer::engine: FrameContext.name: String
 renderer::engine: FrameContext.origin: String
-renderer::engine: FrameContext.sandbox: u32
 renderer::engine: FrameContext.tab: PageId
 renderer::engine: FrameNavigation.allow: String
 renderer::engine: FrameNavigation.allowfullscreen: bool
@@ -273,6 +272,7 @@ renderer::engine: ScriptContext.navigation_kind: u32
 renderer::engine: ScriptContext.notifications: Option<bool>
 renderer::engine: ScriptContext.redirects: u32
 renderer::engine: ScriptContext.referrer: String
+renderer::engine: ScriptContext.sandbox: u32
 renderer::engine: ScriptContext.time_origin_ms: i64
 renderer::engine: ScriptContext.visited: Vec<String>
 renderer::engine: enum CoordMsg

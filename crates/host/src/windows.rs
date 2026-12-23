@@ -37,6 +37,8 @@ struct Win {
     /// La abrio un script o un enlace: ese documento puede cerrarse.
     script_opened: bool,
     coop: Coop,
+    /// Banderas `sandbox` que impone a sus documentos (heredadas de quien la abrio).
+    sandbox: u32,
     /// Origen de su documento (el inicial hereda el de quien la abre).
     origin: Option<Origin>,
     /// Aun no ha cargado ningun documento.
@@ -55,6 +57,9 @@ pub(crate) struct Windows {
     keys: HashMap<(PageId, DocumentId, u32), Target>,
     /// Documentos que tienen una referencia a una ventana: se enteran de que se cierra.
     watchers: Vec<(PageId, DocumentId, WindowRef, u32)>,
+    /// Banderas `sandbox` de las pestanas que abrio un documento aislado sin
+    /// `allow-popups-to-escape-sandbox`: valen para todo lo que carguen.
+    sandboxed: HashMap<u64, u32>,
 }
 
 impl Windows {
@@ -113,11 +118,29 @@ impl Processes {
         if let Some(w) = self.windows.all.get_mut(&window) {
             w.tab = Some(tab);
             self.windows.tabs.insert(tab, window);
+            let flags = w.sandbox;
+            self.sandbox_tab(tab, flags);
         }
+    }
+
+    /// La pestana `tab` la abrio un documento con las banderas `sandbox` `flags` (ver
+    /// [`crate::PageNavigation::sandbox`]): sus documentos las heredan, salvo que ese pudiera
+    /// salir de ellas.
+    pub fn sandbox_tab(&mut self, tab: u64, flags: u32) {
+        let flags = sandbox::inherited_by_popup(flags);
+        if flags != 0 {
+            self.windows.sandboxed.insert(tab, flags);
+        }
+    }
+
+    /// Las banderas `sandbox` que impone la pestana de `page` a sus documentos.
+    pub(crate) fn tab_sandbox(&self, page: PageId) -> u32 {
+        self.windows.pages.get(&page).and_then(|t| self.windows.sandboxed.get(t)).copied().unwrap_or(0)
     }
 
     /// Se cerro la pestana (o no llego a crearse la de la ventana).
     pub fn tab_closed(&mut self, tab: u64) {
+        self.windows.sandboxed.remove(&tab);
         self.windows.pages.retain(|_, t| *t != tab);
         if let Some(w) = self.windows.tabs.get(&tab).copied() {
             self.window_closed(w);
@@ -165,7 +188,7 @@ impl Processes {
 
     /// Un marco cuyo `sandbox` no deja abrir ventanas: su script lo sabe antes de pedirlo.
     pub(crate) fn window_frame_document(&mut self, page: PageId, doc: DocumentId, flags: u32) {
-        let blocked = !sandbox::allows(flags, sandbox::POPUPS) || !sandbox::allows(flags, sandbox::POPUPS_ESCAPE);
+        let blocked = !sandbox::allows(flags, sandbox::POPUPS);
         if blocked || self.cfg.popups_without_gesture {
             let unblocked = self.cfg.popups_without_gesture;
             let state = WindowState::Context { opener: false, script_opened: false, name: String::new(), popups_blocked: blocked, unblocked };
@@ -202,7 +225,8 @@ impl Processes {
         let id = self.windows.id();
         let coop = self.windows.coop.get(&top).copied().unwrap_or_default();
         let origin = self.page_origin(top);
-        let w = Win { tab: Some(tab), page: Some(top), group: id, opener: None, name: String::new(), script_opened: false, coop, origin, blank: false };
+        let w =
+            Win { tab: Some(tab), page: Some(top), group: id, opener: None, name: String::new(), script_opened: false, coop, sandbox: 0, origin, blank: false };
         self.windows.all.insert(id, w);
         self.windows.tabs.insert(tab, id);
         Some(id)
@@ -213,9 +237,10 @@ impl Processes {
         let new = coop(headers, secure);
         self.windows.coop.insert(page, new);
         let unblocked = self.cfg.popups_without_gesture;
+        let popups_blocked = !sandbox::allows(self.frame_sandbox(page), sandbox::POPUPS);
         let Some(id) = self.window_of(page) else {
-            if unblocked {
-                let state = WindowState::Context { opener: false, script_opened: false, name: String::new(), popups_blocked: false, unblocked };
+            if unblocked || popups_blocked {
+                let state = WindowState::Context { opener: false, script_opened: false, name: String::new(), popups_blocked, unblocked };
                 self.send_page(page, ToRenderer::WindowState { page, doc, state });
             }
             return;
@@ -231,7 +256,7 @@ impl Processes {
         }
         let Some(w) = self.windows.all.get_mut(&id) else { return };
         (w.coop, w.origin, w.blank, w.page) = (new, Some(origin.clone()), false, Some(page));
-        let state = WindowState::Context { opener: w.opener.is_some(), script_opened: w.script_opened, name: w.name.clone(), popups_blocked: false, unblocked };
+        let state = WindowState::Context { opener: w.opener.is_some(), script_opened: w.script_opened, name: w.name.clone(), popups_blocked, unblocked };
         // Antes del documento: sus scripts lo ven desde el principio.
         self.send_page(page, ToRenderer::WindowState { page, doc, state });
     }
@@ -349,6 +374,10 @@ impl Processes {
         // Un marco cualquiera de la ventana no hereda lo que puede ella: solo quien la abrio,
         // el documento superior que lo contiene, o quien es de su origen.
         let top = self.top_of(page) == page;
+        // Uno aislado, solo su propia ventana y las que abrio el.
+        if self.frame_sandbox(page) & sandbox::ON != 0 {
+            return own == target && top || b.opener == Some((own, self.frame_id(page)));
+        }
         own == target && top
             || b.opener.is_some_and(|o| o.0 == own && (top || o.1 == self.frame_id(page)))
             || top && a.opener.is_some_and(|o| o.0 == target)
@@ -384,7 +413,7 @@ impl Processes {
         let referrer = self.referrer_source(page);
         let p = self.pages.get_mut(&page)?;
         let ctx = p.ctx.as_ref()?;
-        if !sandbox::allows(flags, sandbox::POPUPS) || !sandbox::allows(flags, sandbox::POPUPS_ESCAPE) {
+        if !sandbox::allows(flags, sandbox::POPUPS) {
             push_console(p, format!("{}: sandbox sin allow-popups", crate::strings::NAV_BLOCKED_FRAME));
             return None;
         }
@@ -404,6 +433,7 @@ impl Processes {
             user_gesture: gesture,
             replace: false,
             form_check: check,
+            sandbox: flags,
         });
         // Un nombre que ya existe: se navega lo que lo lleva, sin abrir nada.
         if !noopener && !name.is_empty() && !name.eq_ignore_ascii_case("_blank") {
@@ -423,7 +453,7 @@ impl Processes {
         let p = self.pages.get_mut(&page)?;
         if !unblocked && (!gesture || p.popup_input == p.last_input) {
             if !blank {
-                out.push(PageEvent::PopupBlocked { page: top, url });
+                out.push(PageEvent::PopupBlocked { page: top, url, sandbox: sandbox::inherited_by_popup(flags) });
             }
             return None;
         }
@@ -465,6 +495,7 @@ impl Processes {
             name: if name.eq_ignore_ascii_case("_blank") { String::new() } else { name.to_string() },
             script_opened: true,
             coop,
+            sandbox: sandbox::inherited_by_popup(self.frame_sandbox(page)),
             origin: self.page_origin(page),
             blank: true,
         };

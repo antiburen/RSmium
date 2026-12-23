@@ -59,12 +59,12 @@ impl App {
             (None, D::CurrentTab) => self.navigate_replacing(w, t, &nav, r),
             (None, D::NewForegroundTab | D::NewBackgroundTab) => {
                 let nt = self.new_tab(w, t + 1, nav.disposition == D::NewForegroundTab);
-                self.navigate(w, nt, nav.url.clone(), Transition::Link, Some(r));
+                self.open_in(w, nt, &nav, r);
             }
             (None, D::NewWindow | D::NewPopup) => {
                 if let Some(nw) = self.create_window(el, incog) {
                     let nt = self.new_tab(nw, 0, true);
-                    self.navigate(nw, nt, nav.url.clone(), Transition::Link, Some(r));
+                    self.open_in(nw, nt, &nav, r);
                 }
             }
         }
@@ -75,7 +75,16 @@ impl App {
     fn navigate_replacing(&mut self, w: usize, t: usize, nav: &PageNavigation, r: Request) {
         self.navigate(w, t, nav.url.clone(), Transition::Link, Some(r));
         if let Some(n) = self.windows[w].tabs[t].nav.as_mut() {
-            n.replace = nav.replace;
+            (n.replace, n.sandbox) = (nav.replace, nav.sandbox);
+        }
+    }
+
+    /// Carga en la pestana recien creada `t` lo que pide un documento: hereda su `sandbox`.
+    fn open_in(&mut self, w: usize, t: usize, nav: &PageNavigation, r: Request) {
+        self.s.procs.sandbox_tab(self.windows[w].tabs[t].id, nav.sandbox);
+        self.navigate(w, t, nav.url.clone(), Transition::Link, Some(r));
+        if let Some(n) = self.windows[w].tabs[t].nav.as_mut() {
+            n.sandbox = nav.sandbox;
         }
     }
 

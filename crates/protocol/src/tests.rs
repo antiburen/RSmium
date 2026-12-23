@@ -218,6 +218,7 @@ fn samples_to_renderer() -> Vec<ToRenderer> {
             data_blocked: true,
             features: frame_features::FULLSCREEN,
             agent: 7,
+            sandbox: sandbox::ON | sandbox::SCRIPTS,
         },
         ToRenderer::FrameContext {
             page: 4,
@@ -226,7 +227,6 @@ fn samples_to_renderer() -> Vec<ToRenderer> {
             depth: 1,
             origin: "https://b.example".into(),
             base: String::new(),
-            sandbox: sandbox::ON | sandbox::SCRIPTS,
             name: "mapa".into(),
             cookies_blocked: true,
             look: FrameLook { no_scrollbars: true, margin: (Some(0), None) },
@@ -893,4 +893,16 @@ fn frame_trees_are_bounded() {
         *same_siblings = vec![(0, 2), (1, 3)];
     }
     assert!(extra.validate().is_err());
+}
+
+/// La directiva `sandbox` de CSP: la primera de cada politica; las de varias se unen.
+#[test]
+fn csp_sandbox_policies_are_joined() {
+    use crate::sandbox::{FORMS, ON, SCRIPTS, from_csp};
+    assert_eq!(from_csp(["default-src 'self'", "script-src x; sandbox-x", "x sandbox"]), 0);
+    assert_eq!(from_csp(["sandbox"]), ON);
+    assert_eq!(from_csp([" SandBox\tallow-scripts ;default-src x"]), ON | SCRIPTS);
+    assert_eq!(from_csp(["sandbox allow-scripts; sandbox allow-forms"]), ON | SCRIPTS);
+    assert_eq!(from_csp(["sandbox allow-scripts allow-forms", "sandbox allow-scripts allow-modals"]), ON | SCRIPTS);
+    assert_eq!(from_csp(["img-src *, sandbox allow-forms"]), ON | FORMS);
 }

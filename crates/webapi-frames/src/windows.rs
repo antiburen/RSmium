@@ -235,7 +235,7 @@ pub fn open(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         }
     };
     if with(cx, |s| s.windows.popups_blocked) {
-        cx.console(ConsoleLevel::Warn, "Blocked opening a window: the frame is sandboxed without 'allow-popups' and 'allow-popups-to-escape-sandbox'.");
+        cx.console(ConsoleLevel::Warn, "Blocked opening a window: the document is sandboxed without 'allow-popups'.");
         return Ok(Value::NULL);
     }
     let (noopener, noreferrer, features) = parse_features(&features);

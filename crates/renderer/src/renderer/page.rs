@@ -1219,11 +1219,17 @@ impl PageEngine for Engine {
                 origin: f.origin,
                 base: f.base,
                 name: f.name,
-                forms_blocked: !p::sandbox::allows(f.sandbox, p::sandbox::FORMS),
                 no_scrollbars: f.look.no_scrollbars,
                 margin: f.look.margin,
             });
         }
+        // El `sandbox` del documento lo dice el navegador; tambien el de nivel superior.
+        let flags = ctx.as_ref().map_or(0, |c| c.sandbox);
+        let opaque = !p::sandbox::allows(flags, p::sandbox::SAME_ORIGIN);
+        if opaque {
+            origin = Some(rsm_url::Origin::new_opaque());
+        }
+        self.page.set_sandbox(opaque, !p::sandbox::allows(flags, p::sandbox::FORMS));
         self.doc = doc;
         self.page.set_window_context(self.opened.take().filter(|w| w.0 == doc).map(|w| w.1));
         let script = {

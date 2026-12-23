@@ -102,8 +102,6 @@ pub(crate) struct Doc {
     pub(crate) peer: Option<Option<std::time::Instant>>,
     /// Marcos (`<iframe>`) del documento.
     pub(crate) frames: crate::frames::Frames,
-    /// La pagina es un marco: lo que decidio el anfitrion.
-    pub(crate) frame: Option<FrameOptions>,
     /// Cabeceras `Content-Security-Policy` de la respuesta.
     csp: Vec<String>,
     /// Cabeceras `Content-Security-Policy-Report-Only` de la respuesta.
@@ -313,6 +311,8 @@ impl Page {
             no_scrollbars: false,
             autoplay: false,
             frame_margin: (None, None),
+            opaque_origin: false,
+            forms_blocked: false,
             formats: None,
             video_overlay: false,
             gl_overlay: false,
@@ -341,6 +341,13 @@ impl Page {
         self.env.no_scrollbars = frame.no_scrollbars;
         self.env.frame_margin = frame.margin;
         self.frame = Some(frame);
+    }
+
+    /// El `sandbox` de los documentos que se carguen a partir de ahora (marco o no), decidido por
+    /// el anfitrion: sin `allow-same-origin`, origen opaco; sin `allow-forms`, sin envios.
+    pub fn set_sandbox(&mut self, opaque_origin: bool, forms_blocked: bool) {
+        self.env.opaque_origin = opaque_origin;
+        self.env.forms_blocked = forms_blocked;
     }
 
     /// Los documentos que se carguen a partir de ahora pueden reproducir con sonido sin gesto

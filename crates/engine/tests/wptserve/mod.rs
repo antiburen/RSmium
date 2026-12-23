@@ -196,6 +196,10 @@ fn content_type(path: &str) -> &'static str {
 /// Lineas `Nombre: valor` de un archivo `.headers`.
 fn header_file(path: &Path, out: &mut Vec<(String, String)>) {
     let Ok(t) = std::fs::read_to_string(path) else { return };
+    header_lines(&t, out);
+}
+
+fn header_lines(t: &str, out: &mut Vec<(String, String)>) {
     out.extend(t.lines().filter_map(|l| l.split_once(':')).map(|(n, v)| (n.trim().to_string(), v.trim().to_string())));
 }
 
@@ -355,7 +359,11 @@ impl Server {
         if let Some(dir) = file.parent() {
             header_file(&dir.join("__dir__.headers"), &mut extra);
         }
-        header_file(&file.with_file_name(format!("{name}.headers")), &mut extra);
+        // Como wptserve: `.sub.headers`, con sus sustituciones, en vez de `.headers`.
+        match std::fs::read_to_string(file.with_file_name(format!("{name}.sub.headers"))) {
+            Ok(t) => header_lines(&self.substitute(&t, req), &mut extra),
+            Err(_) => header_file(&file.with_file_name(format!("{name}.headers")), &mut extra),
+        }
         for (n, v) in extra {
             if n.eq_ignore_ascii_case("content-type") {
                 r.set(&n, v);

@@ -1070,8 +1070,8 @@ impl Doc {
         if !Url::parse(&s.url).is_ok_and(|u| matches!(u.scheme(), "http" | "https")) {
             return;
         }
-        if self.frame.as_ref().is_some_and(|f| f.forms_blocked) {
-            return host.warn("envio de formulario bloqueado: el marco esta aislado sin allow-forms", "");
+        if self.view.env.forms_blocked {
+            return host.warn("envio de formulario bloqueado: documento aislado sin allow-forms", "");
         }
         // CSP `form-action` (sin respaldo de `default-src`), tambien sin JS: negada, no se envia.
         if Url::parse(&s.url).is_ok_and(|u| !self.csp_allows(host, "form-action", crate::page::FORM_ACTION, &u, "")) {

@@ -78,6 +78,8 @@ pub struct ScriptContext {
     pub cross_origin_isolated: bool,
     /// Bits de [`rsm_protocol::frame_features`] que su politica de permisos le concede.
     pub features: u32,
+    /// Banderas [`rsm_protocol::sandbox`] del documento (atributo, herencia y CSP).
+    pub sandbox: u32,
 }
 
 /// Crea el motor de una pagina.
@@ -314,7 +316,6 @@ pub struct FrameContext {
     pub depth: u8,
     pub origin: String,
     pub base: String,
-    pub sandbox: u32,
     pub name: String,
     pub cookies_blocked: bool,
     pub look: rsm_protocol::FrameLook,
