@@ -35,6 +35,36 @@ const LIME: [u8; 3] = [0, 255, 0];
 const WHITE: [u8; 3] = [255, 255, 255];
 
 #[test]
+fn references_inside_a_shadow_tree_are_looked_up_there() {
+    // Como los iconos de los componentes web: una mascara y un `<use>` dentro de su sombra, y un
+    // id igual fuera que no les toca.
+    let p = Picture::of(
+        "<svg width=40 height=20><defs><mask id=m><rect width=40 height=20 fill=white /></mask><rect id=r width=40 height=20 /></defs></svg>\
+         <div><template shadowrootmode=open><style>svg { display: block }</style>\
+           <svg width=40 height=20><mask id=m><rect width=20 height=20 fill=white /></mask><rect width=40 height=20 fill=red mask='url(#m' /></svg>\
+           <svg width=40 height=20><defs><rect id=r width=10 height=20 fill=blue /></defs><use href='#r' /></svg>\
+         </template></div>",
+    );
+    assert_eq!(p.at(10, 30), RED);
+    assert_eq!(p.at(30, 30), WHITE);
+    assert_eq!(p.at(5, 50), BLUE);
+    assert_eq!(p.at(15, 50), WHITE);
+}
+
+#[test]
+fn sheet_rules_on_a_hidden_target_reach_the_use() {
+    // Un sprite oculto cuyo simbolo, o `<svg>`, lleva el color en una clase.
+    let p = Picture::of(
+        "<style>.h { display: none } .a { fill: red } .b { fill: blue }</style>\
+         <div class=h><svg id=i class=a width=40 height=20><path d='M0 0h40v20H0z'/></svg>\
+           <svg><symbol id=j class=b viewBox='0 0 40 20'><path d='M0 0h40v20H0z'/></symbol></svg></div>\
+         <svg width=40 height=20><use href='#i'/></svg><svg width=40 height=20><use href='#j'/></svg>",
+    );
+    assert_eq!(p.at(10, 10), RED);
+    assert_eq!(p.at(10, 30), BLUE);
+}
+
+#[test]
 fn markers_go_at_the_vertices() {
     let p = Picture::of(
         "<svg width=200 height=100>
