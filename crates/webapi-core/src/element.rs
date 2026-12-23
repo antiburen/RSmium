@@ -27,6 +27,7 @@ pub fn namespace_uri(cx: &Cx, d: &Document, n: NodeId) -> Option<String> {
             Namespace::Html => HTML_NS,
             Namespace::Svg => SVG_NS,
             Namespace::MathMl => MATHML_NS,
+            Namespace::Other => return None,
         }
         .to_string(),
     )
@@ -354,7 +355,7 @@ pub fn mark_scripts_started(cx: &Cx, root: NodeId) {
     while let Some(root) = roots.pop() {
         for n in d.descendants(root) {
             roots.extend(d.shadow_root(n));
-            if d.element(n).is_some_and(|e| e.namespace != Namespace::MathMl && *e.name.as_str() == *"script") {
+            if d.element(n).is_some_and(|e| e.is_script()) {
                 s.node_extra.entry(n).or_default().script.already_started = true;
             }
         }

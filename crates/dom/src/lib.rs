@@ -45,6 +45,9 @@ pub enum Namespace {
     Html,
     Svg,
     MathMl,
+    /// Cualquier otro, o ninguno (documentos XML, `createElementNS`): sin lo propio de HTML ni de
+    /// SVG, sea cual sea su nombre. El URI lo guarda quien lo necesita.
+    Other,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -89,6 +92,16 @@ impl Element {
 
     pub fn is_html(&self, name: &str) -> bool {
         self.namespace == Namespace::Html && self.name == *name
+    }
+
+    /// Un `<style>`, de HTML o de SVG: los dos traen una hoja para todo el documento.
+    pub fn is_style(&self) -> bool {
+        matches!(self.namespace, Namespace::Html | Namespace::Svg) && self.name == *"style"
+    }
+
+    /// Un `<script>` que puede ejecutarse: de HTML o de SVG.
+    pub fn is_script(&self) -> bool {
+        matches!(self.namespace, Namespace::Html | Namespace::Svg) && self.name == *"script"
     }
 
     /// Valor de un atributo sin prefijo.

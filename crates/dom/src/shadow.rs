@@ -572,7 +572,7 @@ impl Document {
 
     /// Un `<style>` o un `<link>`: lo que puede traer una hoja.
     pub(crate) fn brings_sheet(&self, n: NodeId) -> bool {
-        self.element(n).is_some_and(|e| e.namespace == Namespace::Html && (e.is_html("style") || e.is_html("link")))
+        self.element(n).is_some_and(|e| e.is_style() || e.is_html("link"))
     }
 
     /// Cambia cada vez que cambian las hojas adoptadas de alguna raiz.

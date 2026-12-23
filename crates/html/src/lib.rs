@@ -17,6 +17,7 @@ mod tags;
 pub mod tokenizer;
 mod tree_builder;
 mod work;
+mod xml;
 
 /// Contador de trabajo para las pruebas de coste (ver la caracteristica `contador`).
 #[cfg(feature = "contador")]
@@ -31,6 +32,7 @@ pub use rsm_encoding as encoding;
 pub use rsm_encoding::Encoding;
 pub use serialize::{serialize, serialize_outer, serialize_shadows, serialize_with};
 pub use tree_builder::{Insertion, MAX_ACTIVE_FORMATTING, MAX_DEPTH, Notification};
+pub use xml::{MAX_XML_DEPTH, XmlError, XmlExtra, XmlParser, XmlStep, parse_xml_into};
 
 use input::Input;
 use tokenizer::{Run, Tokenizer};

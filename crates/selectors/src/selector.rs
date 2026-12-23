@@ -299,6 +299,8 @@ impl Simple {
                 Namespace::Html => "html|",
                 Namespace::Svg => "svg|",
                 Namespace::MathMl => "math|",
+                // No sale de ninguna `@namespace`.
+                Namespace::Other => "",
             }),
             Self::Id(i) => {
                 out.push('#');

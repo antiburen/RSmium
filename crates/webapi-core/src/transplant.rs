@@ -27,7 +27,7 @@ use crate::bind::{define, get};
 use crate::cx::{Cx, Listener, Res, slot};
 use crate::exc::dom_err;
 use crate::obj::{NodeListData, ObjData};
-use rsm_dom::{Namespace, NodeId};
+use rsm_dom::NodeId;
 use rsm_js::{RealmId, Rooted, Runtime, Value};
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -329,7 +329,7 @@ fn movable(owner: &Cx, rt: &mut Runtime, root: NodeId, nodes: &[NodeId]) -> bool
             if let Some(e) = d.element(x) {
                 let name = e.name.as_str();
                 // Los scripts, de cualquier espacio de nombres salvo MathML (como al insertarlos).
-                let script = e.namespace != Namespace::MathMl && *name == *"script";
+                let script = e.is_script();
                 let custom = e.attr("is").is_some() || name.contains('-');
                 if script || custom || KEEPS_STATE.iter().any(|t| e.is_html(t)) {
                     return false;

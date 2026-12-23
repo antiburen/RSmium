@@ -814,7 +814,7 @@ impl View {
     /// Texto de un `<style>` de CSS, su `media` y un resumen de ambos.
     fn style_source(doc: &Document, n: NodeId) -> Option<(String, Option<String>, u64)> {
         use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
-        let e = doc.element(n).filter(|e| e.is_html("style") && doc.is_connected(n))?;
+        let e = doc.element(n).filter(|e| e.is_style() && doc.is_connected(n))?;
         if !e.attr("type").is_none_or(|t| matches!(&*crate::util::trim(t).to_ascii_lowercase(), "" | "text/css")) {
             return None;
         }

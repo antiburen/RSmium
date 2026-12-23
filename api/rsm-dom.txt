@@ -102,9 +102,12 @@ Element:: fn attr(&self, name: &str) -> Option<&str>
 Element:: fn classes(&self) -> impl Iterator<Item = &str>
 Element:: fn id(&self) -> Option<&str>
 Element:: fn is_html(&self, name: &str) -> bool
+Element:: fn is_script(&self) -> bool
+Element:: fn is_style(&self) -> bool
 Element:: fn new(namespace: Namespace, name: impl Into<Atom>) -> Self
 Namespace::Html
 Namespace::MathMl
+Namespace::Other
 Namespace::Svg
 Node.data: NodeData
 Node:: fn as_element(&self) -> Option<&Element>

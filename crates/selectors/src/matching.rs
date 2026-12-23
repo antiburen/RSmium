@@ -124,7 +124,7 @@ impl Names {
         let tag = match e.namespace {
             Namespace::Html => e.name == self.a || e.name == self.area,
             Namespace::Svg => e.name == self.a,
-            Namespace::MathMl => false,
+            Namespace::MathMl | Namespace::Other => false,
         };
         tag && e.attributes.iter().any(|a| a.name == self.href)
     }

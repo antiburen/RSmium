@@ -9,7 +9,7 @@ use crate::limits::*;
 use crate::script::{DocTime, Script};
 use crate::util::{collapse, trim};
 use crate::view::{Env, View};
-use rsm_dom::{Namespace, NodeId};
+use rsm_dom::{Namespace, NodeData, NodeId};
 use rsm_html::encoding::{Bom, Decoder, Detection};
 use rsm_html::{Encoding, Notification, ParseEvent, Parser, ParserOptions};
 use rsm_url::Url;
@@ -17,6 +17,15 @@ use rsm_webapi as w;
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
+
+/// La respuesta pide `sandbox` en alguna de sus politicas que se aplican.
+fn csp_sandboxed(headers: &[(String, String)]) -> bool {
+    headers
+        .iter()
+        .filter(|h| h.0.eq_ignore_ascii_case("content-security-policy"))
+        .flat_map(|h| h.1.split([',', ';']))
+        .any(|d| d.split_ascii_whitespace().next().is_some_and(|name| name.eq_ignore_ascii_case("sandbox")))
+}
 
 impl Doc {
     pub(crate) fn new(
@@ -32,12 +41,15 @@ impl Doc {
         let mime = head.mime();
         let kind = match &*mime {
             "" | "text/html" | "application/xhtml+xml" => DocKind::Html,
+            // Sin la directiva `sandbox` de CSP (no la aplicamos), un SVG servido con ella se
+            // queda como imagen: sin script, formularios ni marcos.
+            "image/svg+xml" if !csp_sandboxed(&head.headers) => DocKind::Svg,
             m if m.starts_with("image/") => DocKind::Image,
             _ => DocKind::Text,
         };
-        // Solo los documentos HTML de la red ejecutan scripts; en un marco, tambien los que
+        // Solo los documentos HTML y SVG de la red ejecutan scripts; en un marco, tambien los que
         // el anfitrion sirvio sin red (`about:srcdoc`, `data:`), que ya decidio si pueden.
-        let script = script.filter(|_| kind == DocKind::Html && (frame.is_some() || matches!(url.scheme(), "http" | "https")));
+        let script = script.filter(|_| matches!(kind, DocKind::Html | DocKind::Svg) && (frame.is_some() || matches!(url.scheme(), "http" | "https")));
         // Un documento `about:` resuelve sus URL contra el que lo contiene.
         let about_base = frame.as_ref().filter(|_| url.scheme() == "about").and_then(|f| Url::parse(&f.base).ok());
         let charset = forced.map(|e| e.name().to_string()).or_else(|| head.charset());
@@ -48,6 +60,7 @@ impl Doc {
             match (kind, forced) {
                 (DocKind::Html, Some(e)) => Parser::with_encoding(e, opts),
                 (DocKind::Html, None) => Parser::for_bytes(charset.as_deref(), opts),
+                (DocKind::Svg, _) => Parser::xml(charset.as_deref(), opts),
                 _ => Parser::new(opts),
             }
         };
@@ -186,7 +199,7 @@ impl Doc {
         }
         let name = self.url.path().rsplit('/').next().unwrap_or("").to_string();
         match self.kind {
-            DocKind::Html => {}
+            DocKind::Html | DocKind::Svg => {}
             DocKind::Text => {
                 let enc = self.charset.as_deref().and_then(|c| Encoding::for_label(c.as_bytes())).unwrap_or(Encoding::Utf8);
                 self.decoder = Some(Decoder::with_options(enc, false, Bom::Sniff));
@@ -252,6 +265,11 @@ impl Doc {
                 let enc = self.pump(host);
                 self.speculate(host, data);
                 return enc;
+            }
+            // Se analiza entero al acabar.
+            DocKind::Svg => {
+                self.dom.feed(data);
+                return None;
             }
             DocKind::Text => {
                 if self.received <= MAX_PLAIN_TEXT
@@ -346,6 +364,13 @@ impl Doc {
             let observed = self.dom.script().is_some_and(|s| s.window.has_mutation_observers());
             self.dom.record_insertions(observed);
             let ev = self.dom.run();
+            // Lo que de un elemento XML no cabe en el arbol, antes de que ningun script lo mire.
+            if self.kind == DocKind::Svg {
+                let extras = self.dom.take_xml_extras();
+                if !extras.is_empty() {
+                    self.js(move |w| w.set_xml_extras(extras));
+                }
+            }
             for n in self.dom.take_notifications() {
                 match n {
                     Notification::ElementInserted(n) => self.inserted(host, n),
@@ -426,6 +451,29 @@ impl Doc {
         }
         self.view.node_inserted(self.dom.doc(), n);
         self.element_added(host, n, false);
+        if self.kind == DocKind::Svg && self.dom.doc().document_element() == Some(n) {
+            self.xml_stylesheets(host);
+        }
+    }
+
+    /// Las hojas de `<?xml-stylesheet href="..."?>`, que van delante del elemento raiz.
+    fn xml_stylesheets(&mut self, host: &mut dyn Host) {
+        let doc = self.dom.doc();
+        let links: Vec<(NodeId, String, Option<String>)> = doc
+            .children(doc.root())
+            .filter_map(|n| match &doc.get(n)?.data {
+                NodeData::ProcessingInstruction { target, data } if &**target == "xml-stylesheet" => {
+                    let kind = pseudo_attribute(data, "type").unwrap_or_default();
+                    let alternate = pseudo_attribute(data, "alternate").is_some_and(|a| a == "yes");
+                    let css = !alternate && matches!(&*kind.to_ascii_lowercase(), "" | "text/css");
+                    Some((n, pseudo_attribute(data, "href").filter(|_| css)?, pseudo_attribute(data, "media")))
+                }
+                _ => None,
+            })
+            .collect();
+        for (n, href, media) in links {
+            self.xml_stylesheet(host, n, &href, media);
+        }
     }
 
     /// Un elemento entro en el documento: lo que carga o registra segun su etiqueta.
@@ -536,10 +584,16 @@ impl Doc {
     pub(crate) fn element_closed(&mut self, host: &mut dyn Host, n: NodeId, scripted: bool) {
         let doc = self.dom.doc();
         let Some(e) = doc.element(n) else { return };
-        if e.namespace != Namespace::Html {
+        if e.namespace != Namespace::Html && !e.is_style() {
+            // El titulo de un `.svg` es el `<title>` de su raiz.
+            if self.kind == DocKind::Svg && e.namespace == Namespace::Svg && e.name == *"title" && doc.get(n).and_then(|x| x.parent()) == doc.document_element()
+            {
+                let t = collapse(&doc.text_content(n));
+                self.tell_title(host, t);
+            }
             return;
         }
-        if scripted && e.is_html("style") {
+        if scripted && e.is_style() {
             if self.view.style_is_current(doc, n) {
                 return;
             }
@@ -600,4 +654,20 @@ impl Doc {
             self.refresh = Some((self.now() + Duration::from_secs(secs.min(86_400)), u.into_string()));
         }
     }
+}
+
+/// Un `nombre="valor"` de los datos de una instruccion de proceso.
+fn pseudo_attribute(data: &str, name: &str) -> Option<String> {
+    let mut rest = data.trim_start();
+    while let Some((key, after)) = rest.split_once('=') {
+        let after = after.trim_start();
+        let quote = after.chars().next().filter(|q| matches!(q, '"' | '\''))?;
+        let (value, next) = after[1..].split_once(quote)?;
+        if key.trim_end() == name {
+            let value = value.replace("&quot;", "\"").replace("&apos;", "'").replace("&lt;", "<").replace("&gt;", ">");
+            return Some(value.replace("&amp;", "&"));
+        }
+        rest = next.trim_start();
+    }
+    None
 }

@@ -518,6 +518,15 @@ impl Window {
         crate::scripts::mark_parser_inserted(&self.cx, node);
         self.run(move |cx, rt| crate::scripts::prepare(cx, rt, node, true).unwrap_or(crate::ScriptOutcome::Continue)).unwrap_or(crate::ScriptOutcome::Continue)
     }
+    /// Espacios de nombres y prefijos de los elementos que creo el analizador XML.
+    pub fn set_xml_extras(&mut self, list: Vec<rsm_html::XmlExtra>) {
+        let mut s = self.cx.s.borrow_mut();
+        for e in list {
+            let x = s.node_extra.entry(e.node).or_default();
+            x.other_ns = e.namespace;
+            x.prefix = e.prefix;
+        }
+    }
     /// Hay algun `MutationObserver` registrado: solo entonces anota el parser sus inserciones.
     pub fn has_mutation_observers(&self) -> bool {
         rsm_webapi_core::mutation::any_observer(&self.cx)
@@ -609,6 +618,13 @@ impl Window {
         }
         self.set_ready_state("complete", Vec::new());
         self.run(|cx, rt| {
+            // Un `.svg` suelto: su `<svg>` raiz recibe `load` antes que la ventana.
+            if cx.page.borrow().content_type == "image/svg+xml" {
+                let root = cx.doc().document_element();
+                if let Some(r) = root {
+                    crate::events::fire(cx, rt, crate::events::Tgt::Node(r), "load", false, false, true)?;
+                }
+            }
             let g = rt.global_object();
             let doc = cx.doc().root();
             let dv = cx.wrap(rt, doc)?;

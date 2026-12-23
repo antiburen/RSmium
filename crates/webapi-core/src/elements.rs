@@ -858,7 +858,7 @@ pub(crate) fn approximate_text(d: &Document, n: NodeId) -> String {
                     Namespace::Html => BLOCKISH.contains(&&*name),
                     // Chrome separa el texto de SVG en su propia linea.
                     Namespace::Svg => &*name == "text",
-                    Namespace::MathMl => false,
+                    Namespace::MathMl | Namespace::Other => false,
                 };
                 if block {
                     while out.ends_with(' ') {
@@ -1623,6 +1623,10 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<Hash
         let p = reg.get(parent);
         let c = Cls::new(cx, name).parent(p);
         let c = match *name {
+            "SVGStyleElement" => {
+                let c = reflect(reflect(reflect(c, "type", R::S("type")), "media", R::S("media")), "title", R::S("title"));
+                (crate::areas::areas().sheet_owner_mixin)(c)
+            }
             "SVGGeometryElement" => (crate::areas::areas().svg_geometry)(c),
             "SVGTextContentElement" => (crate::areas::areas().svg_text_content)(c),
             "SVGImageElement" => c.method("decode", 0, crate::eventloop::image_decode),

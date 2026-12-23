@@ -119,6 +119,7 @@ pub(crate) fn class_for_node(cx: &Cx, d: &Document, n: NodeId) -> ClassId {
             }
             let name = e.name.as_str();
             match e.namespace {
+                Namespace::Other => c.get("Element"),
                 Namespace::Html => {
                     if let Some(id) = c.tags.get(&*name) {
                         return *id;

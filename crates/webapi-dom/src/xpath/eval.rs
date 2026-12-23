@@ -592,6 +592,7 @@ impl<'a> Eval<'a> {
                     Namespace::Html => HTML_NS,
                     Namespace::Svg => SVG_NS,
                     Namespace::MathMl => MATHML_NS,
+                    Namespace::Other => return Some((None, None, local)),
                 };
                 Some((Some(Cow::Borrowed(ns)), None, local))
             }

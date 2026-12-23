@@ -17,13 +17,19 @@ Parser:: fn script_finished(&mut self)
 Parser:: fn set_record_insertions(&mut self, on: bool)
 Parser:: fn take_insertions(&mut self) -> Vec<Insertion>
 Parser:: fn take_notifications(&mut self) -> Vec<Notification>
+Parser:: fn take_xml_extras(&mut self) -> Vec<XmlExtra>
 Parser:: fn with_encoding(encoding: Encoding, opts: ParserOptions) -> Self
 Parser:: fn write(&mut self, text: &str) -> bool
+Parser:: fn xml(transport_charset: Option<&str>, opts: ParserOptions) -> Self
 Tag:: fn attr(&self, name: &str) -> Option<&str>
 Tokenizer:: fn new() -> Self
 Tokenizer:: fn set_last_start_tag(&mut self, name: Option<&str>)
 Tokenizer:: fn set_state(&mut self, s: State)
 Tokenizer:: fn state(&self) -> State
+XmlParser:: fn document(src: &str, parent: NodeId) -> Self
+XmlParser:: fn fragment(src: &str, parent: NodeId, inherited: &[(&str, &str)]) -> Self
+XmlParser:: fn step(&mut self, doc: &mut Document) -> Result<Option<XmlStep>, XmlError>
+XmlParser:: fn take_extras(&mut self) -> Vec<XmlExtra>
 fn parse_bytes(bytes: &[u8], transport_charset: Option<&str>, opts: ParserOptions) -> Document
 fn parse_document(html: &str, opts: ParserOptions) -> Document
 fn parse_fragment(doc: &mut Document, context: NodeId, html: &str, scripting: bool) -> NodeId
@@ -33,6 +39,7 @@ impl Default for Tokenizer
 impl Parser
 impl Tag
 impl Tokenizer
+impl XmlParser
 mod tokenizer
 parser: ParseEvent::Done
 parser: ParseEvent::EncodingChange(Encoding)
@@ -180,4 +187,20 @@ use rsm_encoding::Encoding
 use serialize::{serialize, serialize_outer, serialize_shadows, serialize_with}
 use tree_builder::{Insertion, MAX_ACTIVE_FORMATTING, MAX_DEPTH, Notification}
 use work::take as work_taken
+use xml::{MAX_XML_DEPTH, XmlError, XmlExtra, XmlParser, XmlStep, parse_xml_into}
 work: fn take() -> u64
+xml: XmlError.column: usize
+xml: XmlError.line: usize
+xml: XmlError.message: &'static str
+xml: XmlExtra.namespace: Option<Rc<str>>
+xml: XmlExtra.node: NodeId
+xml: XmlExtra.prefix: Option<Rc<str>>
+xml: XmlStep::Close(NodeId)
+xml: XmlStep::Node(NodeId)
+xml: XmlStep::Open(NodeId)
+xml: const MAX_XML_DEPTH: usize
+xml: enum XmlStep
+xml: fn parse_xml_into(doc: &mut Document, mut parser: XmlParser) -> Result<Vec<XmlExtra>, XmlError>
+xml: struct XmlError
+xml: struct XmlExtra
+xml: struct XmlParser

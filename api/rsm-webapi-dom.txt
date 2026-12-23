@@ -3,7 +3,6 @@ aria: fn internals_members(mut c: Cls) -> Cls
 fn dom_members(class: &str, c: Cls) -> Cls
 fn element_members(c: Cls) -> Cls
 fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()>
-markup: const MAX_XML_DEPTH: usize
 markup: fn parse_xml_fragment(cx: &Cx, rt: &mut Runtime, context: NodeId, markup: &str) -> Res<NodeId>
 markup: fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()>
 markup: fn serialize_children(cx: &Cx, n: NodeId) -> String

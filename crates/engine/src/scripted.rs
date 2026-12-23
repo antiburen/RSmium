@@ -937,7 +937,7 @@ impl Doc {
                 if !doc.is_connected(n) {
                     continue;
                 }
-                let tag = doc.element(n).filter(|e| e.namespace == rsm_dom::Namespace::Html).map(|e| e.name.as_str().to_string());
+                let tag = doc.element(n).filter(|e| e.namespace == rsm_dom::Namespace::Html || e.is_style()).map(|e| e.name.as_str().to_string());
                 let is = |x: NodeId, names: &[&str]| doc.element(x).is_some_and(|e| names.iter().any(|t| e.is_html(t)));
                 (tag, std::iter::once(n).chain(doc.ancestors(n)).take(3).find(|a| is(*a, &["select", "textarea"])))
             };
