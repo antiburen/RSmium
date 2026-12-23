@@ -109,6 +109,7 @@ impl App {
         tab.loading = false;
         tab.progress = 1.0;
         tab.index = Some(j);
+        tab.activated = false;
         tab.cacheable = true;
         tab.hover_url = None;
         tab.find_result = (0, 0);

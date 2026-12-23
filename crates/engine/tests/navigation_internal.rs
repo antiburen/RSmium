@@ -169,3 +169,58 @@ fn intercepted_navigations_fire_popstate_but_not_hashchange() {
         assert_eq!(t.js("log"), want, "traversal, intercept = {intercept}");
     }
 }
+
+/// Con `precommitHandler` nada cambia hasta que cumple; puede cambiar el destino, y `history.state`
+/// es el de `pushState`.
+#[test]
+fn a_precommit_handler_holds_the_change_until_it_settles() {
+    let mut t = page();
+    t.js("var log = [], go;
+        const at = () => (location.hash || '-') + ' ' + navigation.currentEntry.index;
+        navigation.onnavigate = e => e.intercept({
+            precommitHandler(c) {
+                log.push('antes ' + e.navigationType + ' ' + at() + ' ' + (this === e));
+                return new Promise(r => go = () => { c.redirect('#r', { history: 'replace' }); r(); });
+            },
+            handler() { log.push('manejo ' + at() + ' ' + e.navigationType); },
+        });
+        navigation.onnavigatesuccess = () => log.push('bien');
+        history.pushState(7, '', '#p');
+        log.push('pedido ' + at()); ''");
+    t.settle();
+    assert_eq!(t.js("log.join()"), "antes push - 0 true,pedido - 0");
+    t.js("log = []; go(); ''");
+    t.settle();
+    assert_eq!(t.js("log.join() + ' ' + history.state"), "manejo #r 0 replace,bien 7");
+}
+
+/// `navigateerror` dice donde fallo, como Chrome: un `Error`, donde se creo; el abandono, la
+/// linea en marcha; un `DOMException` o un valor, el documento sin linea y el primero sin texto.
+#[test]
+fn navigate_errors_say_where_they_happened() {
+    let mut t = Test::scripted();
+    t.load(
+        "<!DOCTYPE html><meta charset=utf-8><body><script>
+        var log = [], value;
+        navigation.onnavigateerror = e => log.push(e.message + '|' + (e.filename === location.href.split('#')[0]) + '|' + (e.lineno > 0 && e.colno > 0));
+        const no = () => {};
+        const rechaza = v => {
+            navigation.onnavigate = e => e.intercept({ precommitHandler() { return Promise.reject(v()); } });
+            navigation.navigate('#x').finished.catch(no);
+        };
+        const error = () => new TypeError('a message');
+        const cancela = () => {
+            navigation.onnavigate = e => e.preventDefault();
+            navigation.navigate('#y').finished.catch(no);
+        };
+        </script>",
+    );
+    for call in ["rechaza(error)", "rechaza(() => new DOMException('m', 'NetworkError'))", "rechaza(() => 5)", "rechaza(() => ({}))", "cancela()"] {
+        t.js(&format!("{call}; ''"));
+        t.settle();
+    }
+    assert_eq!(
+        t.js("log.join() + ' ' + (location.hash || '-')"),
+        "Uncaught TypeError: a message|true|true,Uncaught |true|false,Uncaught 5|true|false,Uncaught #<Object>|true|false,Uncaught |true|true -"
+    );
+}

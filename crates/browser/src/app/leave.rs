@@ -55,6 +55,11 @@ impl App {
     /// devuelve `true`. Cerrar la ventana y salir tambien se resuelven aqui.
     pub(super) fn leave_first(&mut self, el: &EventLoop, w: usize, c: &Cmd) -> bool {
         let active = self.windows[w].active;
+        // Atras o adelante sin donde ir no deja nada.
+        let tab = &self.windows[w].tabs[active];
+        if (matches!(c, Cmd::Back) && !tab.can_back()) || (matches!(c, Cmd::Forward) && !tab.can_forward()) {
+            return false;
+        }
         let t = match c {
             Cmd::Go(_, false) | Cmd::OpenUrl(_) | Cmd::Home | Cmd::Back | Cmd::Forward | Cmd::Reload | Cmd::HardReload | Cmd::CloseTab(None) => active,
             Cmd::CloseTab(Some(i)) if *i < self.windows[w].tabs.len() => *i,

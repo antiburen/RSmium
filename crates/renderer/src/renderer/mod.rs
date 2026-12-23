@@ -545,8 +545,8 @@ impl EngineHost for PageCtx {
             C::Traverse { key } => ToBrowser::HistoryTraverse { page, doc, key },
             C::CancelTraverse { key } => ToBrowser::HistoryTraverseCanceled { page, doc, key },
             C::NavigationState { state } => ToBrowser::HistoryNavigationState { page, doc, state: rsm_protocol::Bytes(state) },
-            // La vista la mueve el motor.
-            C::Scroll(_) => return,
+            // La vista la mueve el motor, y el recorrido aplazado ya lo sabe el navegador.
+            C::Scroll(_) | C::Traversed { .. } => return,
         });
     }
     fn text_input_state(&mut self, editable: bool, caret: Rect) {
@@ -952,6 +952,7 @@ impl Process {
             | T::ScriptContext { page, .. }
             | T::RestoreSameDocument { page, .. }
             | T::HistoryList { page, .. }
+            | T::TraversalLeaving { page, .. }
             | T::Freeze { page }
             | T::Thaw { page, .. }
             | T::BeforeUnload { page, .. }
@@ -1131,6 +1132,7 @@ impl Process {
                 e.restore_same_document(h, &url, index, history, user, cancelable)
             }
             T::HistoryList { doc, history, .. } if doc == h.doc => e.history_listed(h, history),
+            T::TraversalLeaving { doc, key, .. } if doc == h.doc => e.traversal_leaving(h, &key),
             T::BeforeUnload { page, request } => {
                 let wants = !p.frozen && e.before_unload(h);
                 // Lo que pidieron sus oyentes sale antes que la respuesta.

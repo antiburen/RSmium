@@ -97,6 +97,7 @@ fn is_control(m: &ToRenderer) -> bool {
         | R::DocumentEnd { .. }
         | R::RestoreSameDocument { .. }
         | R::HistoryList { .. }
+        | R::TraversalLeaving { .. }
         // No pueden adelantar al documento que congelan o descongelan.
         | R::Freeze { .. }
         | R::Thaw { .. }
@@ -185,6 +186,7 @@ fn page_of(m: &ToRenderer) -> Option<PageId> {
         | R::DocumentEnd { page, .. }
         | R::RestoreSameDocument { page, .. }
         | R::HistoryList { page, .. }
+        | R::TraversalLeaving { page, .. }
         | R::Stop { page }
         | R::Find { page, .. }
         | R::StopFind { page, .. }

@@ -624,11 +624,19 @@ impl Doc {
     }
 
     fn serve(&mut self, host: &mut dyn Host, q: Queue) {
-        // La cancelacion de un recorrido sale antes que nada: el titulo y lo que la pagina cambie
-        // despues son de la entrada en la que se queda.
-        let (cancels, commands): (Vec<_>, Vec<_>) = q.history_commands.into_iter().partition(|c| matches!(c, w::HistoryCommand::CancelTraverse { .. }));
-        for command in cancels {
-            host.history_command(command);
+        // La cancelacion de un recorrido, o el que se aplazo y ya se hizo, salen antes que nada: el
+        // titulo y lo que la pagina cambie despues son de la entrada en la que queda.
+        let first = |c: &w::HistoryCommand| matches!(c, w::HistoryCommand::CancelTraverse { .. } | w::HistoryCommand::Traversed { .. });
+        let (moves, commands): (Vec<_>, Vec<_>) = q.history_commands.into_iter().partition(first);
+        for command in moves {
+            match command {
+                w::HistoryCommand::Traversed { url, index } => {
+                    if let Ok(u) = Url::parse(&url) {
+                        self.enter_entry(index, u);
+                    }
+                }
+                command => host.history_command(command),
+            }
         }
         // Cada titulo es de la entrada en la que se puso: el de antes de una entrada nueva sale
         // delante de ella, y el de despues, detras de todas (el navegador lo copia a la nueva).

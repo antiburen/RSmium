@@ -275,13 +275,17 @@ class NavigateEvent extends W.Event {
     const handler = i.handler;
     if (handler !== undefined && typeof handler !== 'function') throw new TE(`${what}Failed to read the 'handler' property from 'NavigationInterceptOptions': The given value is not a function.`);
     const focus = i.focusReset === undefined ? undefined : enumeration(i.focusReset, BEHAVIORS, 'NavigationFocusReset', what);
+    const precommit = i.precommitHandler;
+    if (precommit !== undefined && typeof precommit !== 'function') throw new TE(`${what}Failed to read the 'precommitHandler' property from 'NavigationInterceptOptions': The given value is not a function.`);
     const scroll = i.scroll === undefined ? undefined : enumeration(i.scroll, BEHAVIORS, 'NavigationScrollBehavior', what);
     const o = d.o;
     if (o === null) throw domError(`${what}May not be called on an untrusted event.`, 'SecurityError');
     if (apply(W.defaultPrevented, this, [])) throw domError(`${what}May not be called if the event has been canceled.`, 'InvalidStateError');
     if (!d.canIntercept) throw domError(`${what}A navigation with URL '${d.destination.url}' cannot be intercepted by in a window with origin '${N.origin()}' and URL '${N.url()}'.`, 'SecurityError');
     if (!o.dispatching) throw domError(`${what}intercept() may only be called while the navigate event is being dispatched.`, 'InvalidStateError');
+    if (precommit !== undefined && !o.cancelable) throw domError(`${what}intercept() may only be called with a precommitHandler when the navigate event is cancelable.`, 'InvalidStateError');
     o.intercepted = true;
+    if (precommit !== undefined) o.precommit[o.precommit.length] = precommit;
     if (handler !== undefined) o.handlers[o.handlers.length] = handler;
     if (focus !== undefined) o.focusReset = focus;
     if (scroll !== undefined) o.scroll = scroll;
@@ -290,6 +294,7 @@ class NavigateEvent extends W.Event {
     const what = "Failed to execute 'scroll' on 'NavigateEvent': ";
     const o = data(this, 'navigate').o;
     if (o === null) throw domError(`${what}May not be called on an untrusted event.`, 'SecurityError');
+    if (o.intercepted && !o.committed && ongoing === o) throw domError(`${what}scroll() may not be called before commit.`, 'InvalidStateError');
     if (!o.intercepted || !o.committed || ongoing !== o) throw domError(`${what}scroll() may only be called after transition has committed.`, 'InvalidStateError');
     if (o.scrolled) throw domError(`${what}already called.`, 'InvalidStateError');
     o.scrolled = true;
@@ -297,6 +302,51 @@ class NavigateEvent extends W.Event {
   }
 }
 idl(NavigateEvent, 'NavigateEvent');
+
+// Lo que recibe un `precommitHandler`: cambiar el destino o anadir manejadores antes del cambio.
+class NavigationPrecommitController {
+  #o;
+  constructor(...args) { if (args[0] !== token) throw new TE('Illegal constructor'); this.#o = args[1]; }
+  redirect(url, options = undefined) {
+    const o = this.#o;
+    const what = "Failed to execute 'redirect' on 'NavigationPrecommitController': ";
+    needs(arguments.length, 1, what);
+    const given = `${url}`;
+    const d = dictionary(options, what);
+    const history = d.history === undefined ? 'auto' : enumeration(d.history, ['auto', 'push', 'replace'], 'NavigationHistoryBehavior', what);
+    const info = d.info, state = d.state;
+    uncommitted(o, what);
+    if (o.kind !== PUSH && o.kind !== REPLACE) throw domError(`${what}redirect() may only be used on push and replace navigations.`, 'InvalidStateError');
+    const target = N.resolve(given);
+    if (target === null) throw domError(`${what}Invalid URL '${given}'.`, 'SyntaxError');
+    if (!N.rewritable(target)) throw domError(`${what}Cannot redirect to '${target}' in a document with origin '${N.origin()}' and URL '${N.url()}'.`, 'SecurityError');
+    const to = destinationData(o.destination);
+    if (state !== undefined) {
+      to.state = N.serialize(state, what);
+      // Solo lo pedido por la Navigation API guarda estado en la entrada.
+      if (o.api !== null) o.state = to.state;
+    }
+    to.url = target;
+    if (info !== undefined) o.data.info = info;
+    if (history !== 'auto') {
+      o.kind = history === 'push' ? PUSH : REPLACE;
+      o.data.navigationType = history;
+      o.transition.data.navigationType = history;
+    }
+  }
+  addHandler(handler) {
+    const o = this.#o;
+    const what = "Failed to execute 'addHandler' on 'NavigationPrecommitController': ";
+    needs(arguments.length, 1, what);
+    if (typeof handler !== 'function') throw new TE(`${what}parameter 1 is not of type 'Function'.`);
+    uncommitted(o, what);
+    o.handlers[o.handlers.length] = handler;
+  }
+}
+idl(NavigationPrecommitController, 'NavigationPrecommitController');
+function uncommitted(o, what) {
+  if (o.committed || ongoing !== o) throw domError(`${what}navigation has already committed.`, 'InvalidStateError');
+}
 
 class NavigationCurrentEntryChangeEvent extends W.Event {
   constructor(type, init) {
@@ -324,10 +374,10 @@ function send(target, event) {
   return N.dispatch(target, event);
 }
 
-function fireError(error) {
-  const named = error && typeof error.message === 'string' && typeof error.name === 'string';
-  const message = named ? `Uncaught ${error.name}: ${error.message}` : `Uncaught ${error}`;
-  send(navigation, new W.ErrorEvent('navigateerror', { __proto__: null, error, message }));
+// `own`: el error lo pone el navegador (la navegacion se abandona), no la pagina.
+function fireError(error, own) {
+  const at = N.describe(error, own);
+  send(navigation, new W.ErrorEvent('navigateerror', { __proto__: null, error, message: at[0], filename: at[1], lineno: at[2], colno: at[3] }));
 }
 
 function endTransition(o, error) {
@@ -342,11 +392,14 @@ function endTransition(o, error) {
 }
 
 // La navegacion en curso se abandona (otra la sustituye, `preventDefault` o un fallo).
-function abort(o, error) {
+// `replaced`: lo abandona otro recorrido, que ya movio la pestana.
+function abort(o, error, own, replaced) {
   if (ongoing === o) ongoing = null;
   o.dispatching = false;
   apply(W.abort, o.controller, [error]);
-  fireError(error);
+  // Un recorrido sin hacer: la pestana vuelve donde estaba.
+  if (!replaced && o.kind === TRAVERSE && !o.committed && o.precommit.length > 0) N.cancelTraverse(destinationData(o.destination).key);
+  fireError(error, own);
   if (o.api !== null) {
     if (!o.committed) o.api.committed.reject(error);
     o.api.finished.reject(error);
@@ -368,34 +421,47 @@ function success(o) {
   endTransition(o);
 }
 
-// Los manejadores de `intercept()`, ya hecho el cambio.
-function run(o) {
+// Llama a los manejadores y sigue con `done` cuando todos cumplen; el primero que falla
+// abandona la navegacion.
+function settle(o, functions, self, args, done) {
   const results = list_();
-  for (let i = 0; i < o.handlers.length; i++) {
+  for (let i = 0; i < functions.length; i++) {
     let r;
     try {
-      r = apply(o.handlers[i], navigation, []);
+      r = apply(functions[i], self, args);
       // Una promesa ya terminada se usa tal cual: envolverla gasta dos vueltas y el fallo llega tarde.
       if (!N.settled(r)) r = resolved(r);
     } catch (e) { r = rejected(e); }
     results[i] = r;
   }
-  if (results.length === 0) { microtask(() => success(o)); return; }
+  if (results.length === 0) { microtask(done); return; }
   let left = results.length, failed = false;
   for (let i = 0; i < results.length; i++) {
-    then(results[i], () => { if (--left === 0 && !failed) success(o); }, e => {
+    then(results[i], () => { if (--left === 0 && !failed) done(); }, e => {
       if (failed || ongoing !== o) return;
       failed = true;
-      abort(o, e);
+      abort(o, e, false);
     });
   }
+}
+
+// Los manejadores de `intercept()`, ya hecho el cambio.
+const run = o => settle(o, o.handlers, navigation, [], () => success(o));
+
+// El cambio que esperaba a los `precommitHandler`.
+function release(o) {
+  if (ongoing !== o) return;
+  const to = destinationData(o.destination);
+  const h = o.held;
+  if (o.kind === TRAVERSE) N.traversed(to.url, h.index);
+  else N.commit(o.kind, to.url, o.state, false, h !== null && h.popstate, h === null ? undefined : h.value, h === null ? undefined : h.bytes);
 }
 
 // `navigate`: devuelve 0 (sigue), 1 (cancelada) o 2 (interceptada).
 function announce(p) {
   if (disabled()) return 0;
   sync();
-  if (ongoing !== null) abort(ongoing, aborted());
+  if (ongoing !== null) abort(ongoing, aborted(), true, p.kind === TRAVERSE);
   let api = p.api || null;
   if (p.kind === TRAVERSE && api === null && p.key !== '') {
     api = apply(W.mapGet, pending, [p.key]) || null;
@@ -440,6 +506,12 @@ function announce(p) {
   const o = {
     __proto__: null,
     api, controller, event, destination,
+    data: eventData,
+    cancelable: p.cancelable,
+    precommit: list_(),
+    // Con `precommitHandler`: el estado de la entrada nueva y lo que falta para hacer el cambio.
+    state: p.state,
+    held: p.held,
     kind: p.kind,
     from: currentEntry(),
     entry: null,
@@ -460,24 +532,28 @@ function announce(p) {
   // Otra navegacion pedida por un oyente: esta ya se abandono.
   if (ongoing !== o) return 1;
   if (!allowed) {
-    abort(o, aborted());
+    abort(o, aborted(), true);
     return 1;
   }
   if (o.intercepted) {
     const committed = deferred(), finished = deferred();
     silence(committed.promise);
     silence(finished.promise);
-    const object = new NavigationTransition(token, {
+    const data = {
       __proto__: null,
       navigationType: KINDS[o.kind],
       from: o.from,
       to: destination,
       committed: committed.promise,
       finished: finished.promise,
-    });
-    o.transition = { __proto__: null, object, committed, finished };
+    };
+    const object = new NavigationTransition(token, data);
+    o.transition = { __proto__: null, object, data, committed, finished };
     transition = object;
-    return 2;
+    if (o.precommit.length === 0) return 2;
+    // Nada cambia hasta que cumplan.
+    settle(o, o.precommit, event, [new NavigationPrecommitController(token, o)], () => release(o));
+    return ongoing === o ? 3 : 1;
   }
   // A otro documento: este no vera como acaba.
   if (!p.sameDocument) ongoing = null;
@@ -559,7 +635,7 @@ class Navigation extends W.EventTarget {
     const decided = announce({
       __proto__: null, api, kind, url: target, key: '', state,
       sameDocument: fragment, hashChange: fragment && target !== here, userInitiated: false, cancelable: true,
-      canIntercept: N.rewritable(target), source: null, form: null,
+      canIntercept: N.rewritable(target), source: null, form: null, held: null,
     });
     if (decided === 2) N.commit(kind, target, state, false);
     else if (decided === 0) {
@@ -583,7 +659,7 @@ class Navigation extends W.EventTarget {
     const decided = announce({
       __proto__: null, api, kind: RELOAD, url: here, key: '', state: kept,
       sameDocument: false, hashChange: false, userInitiated: false, cancelable: true,
-      canIntercept: N.rewritable(here), source: null, form: null,
+      canIntercept: N.rewritable(here), source: null, form: null, held: null,
     });
     if (decided === 2) N.commit(RELOAD, here, kept, false);
     else if (decided === 0) N.reload(state);
@@ -630,7 +706,7 @@ function traverse(key, info, what) {
     announce({
       __proto__: null, api: null, kind: TRAVERSE, url: d.url, key, state: d.state,
       sameDocument: false, hashChange: false, userInitiated: false, cancelable: false,
-      canIntercept: false, source: null, form: null,
+      canIntercept: false, source: null, form: null, held: null,
     });
     apply(W.mapSet, pending, [key, api]);
   }
@@ -645,11 +721,12 @@ return {
   navigation,
   classes: {
     __proto__: null, Navigation, NavigationActivation, NavigationCurrentEntryChangeEvent,
-    NavigationDestination, NavigationHistoryEntry, NavigationTransition, NavigateEvent,
+    NavigationDestination, NavigationHistoryEntry, NavigationPrecommitController, NavigationTransition, NavigateEvent,
   },
   // El recorrido que la pagina cancelo ya no se espera.
-  announce(kind, url, sameDocument, hashChange, userInitiated, cancelable, canIntercept, key, state, source, form) {
-    return announce({ __proto__: null, api: null, kind, url, key, state, sameDocument, hashChange, userInitiated, cancelable, canIntercept, source, form });
+  announce(kind, url, sameDocument, hashChange, userInitiated, cancelable, canIntercept, key, state, source, form, index, popstate, value, bytes) {
+    const held = { __proto__: null, index, popstate, value, bytes };
+    return announce({ __proto__: null, api: null, kind, url, key, state, sameDocument, hashChange, userInitiated, cancelable, canIntercept, source, form, held });
   },
   changed,
 };

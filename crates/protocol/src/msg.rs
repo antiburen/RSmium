@@ -78,6 +78,9 @@ wire_enum! {
         },
         /// Las entradas cambiaron sin recorrerlas (el documento vuelve de la cache de ida y vuelta).
         HistoryList = 75 { page: PageId, doc: DocumentId, history: HistoryView },
+        /// El usuario deja `doc` desde la interfaz hacia la entrada `key` de su historial, que es
+        /// de otro documento: `navigate` no cancelable antes de irse.
+        TraversalLeaving = 76 { page: PageId, doc: DocumentId, key: String },
         SetColorScheme = 26 { scheme: ColorScheme },
         Ping = 27 { seq: u32 },
         Shutdown = 28 {},
@@ -627,6 +630,7 @@ impl ToRenderer {
                 check_url(url)
             }
             HistoryList { history, .. } => check(history.is_valid(), "historial"),
+            TraversalLeaving { key, .. } => max_len(key, limits::MAX_HISTORY_KEY, "clave de historial"),
             Environment { time_zone, languages, .. } => {
                 check(time_zone.len() <= limits::MAX_TIME_CHANGES && time_zone.iter().all(|c| c.1.abs() <= 24 * 60), "zona horaria")?;
                 check(languages.len() <= 32 && languages.iter().all(|l| l.len() <= 64), "idiomas")

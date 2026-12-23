@@ -295,6 +295,19 @@ fn escape(s: &str, out: &mut String) {
     }
 }
 
+impl Doc {
+    /// El documento pasa a la entrada `index` de las suyas, con `url`.
+    pub(crate) fn enter_entry(&mut self, index: u32, url: Url) {
+        if self.entry_scroll.len() < MAX_ENTRY_SCROLLS {
+            let doc = self.dom.doc();
+            self.entry_scroll.insert(self.entry, self.view.root_scroll(doc));
+        }
+        self.entry = index;
+        self.title_stale = true;
+        self.url = url;
+    }
+}
+
 impl Page {
     pub fn new(o: PageOptions) -> Page {
         let env = Env {
@@ -1051,14 +1064,9 @@ impl Page {
         {
             // `navigate` antes de moverse: la pagina puede cancelarlo o interceptarlo.
             let outcome = d.js(|w| w.history_traverse_announce(url, index, list.as_ref(), user, cancelable)).unwrap_or(rsm_webapi::NavigateOutcome::Proceed);
-            if outcome != rsm_webapi::NavigateOutcome::Cancel {
-                let doc = d.dom.doc();
-                if d.entry_scroll.len() < MAX_ENTRY_SCROLLS {
-                    d.entry_scroll.insert(d.entry, d.view.root_scroll(doc));
-                }
-                d.entry = index;
-                d.title_stale = true;
-                d.url = u;
+            // Aplazado (`precommitHandler`), lo hace `HistoryCommand::Traversed` cuando cumpla.
+            if !matches!(outcome, rsm_webapi::NavigateOutcome::Cancel | rsm_webapi::NavigateOutcome::Deferred) {
+                d.enter_entry(index, u);
                 // Interceptado, la vista se mueve al acabar sus manejadores.
                 if outcome == rsm_webapi::NavigateOutcome::Proceed {
                     d.history_scroll(rsm_webapi::HistoryScroll::Restore);
@@ -1066,6 +1074,15 @@ impl Page {
                 let url = url.to_string();
                 d.js(move |w| w.history_traversed(&url, index, list));
             }
+        }
+        self.sync(host);
+    }
+
+    /// El usuario deja el documento desde la interfaz hacia la entrada `key` de su historial:
+    /// `navigate`, sin poder impedirlo.
+    pub fn leaving(&mut self, host: &mut dyn Host, key: &str) {
+        if let Some(d) = &mut self.doc {
+            d.js(|w| w.history_leaving(key));
         }
         self.sync(host);
     }
