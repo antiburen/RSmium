@@ -679,8 +679,9 @@ impl Engine {
     }
 
     /// Hay cambios sin guardar.
+    /// Hay algo que hacer en disco: indices por guardar o borrados por reintentar.
     pub fn dirty(&self) -> bool {
-        !self.dirty.is_empty()
+        !self.dirty.is_empty() || self.store.as_ref().is_some_and(|s| s.pending())
     }
 
     /// Lee la lista de particiones del disco una vez (en el hilo de E/S, al primer uso).
@@ -790,10 +791,11 @@ impl Engine {
     /// Guarda los indices cambiados y borra los cuerpos que ya no se usan. De un lote a medias no
     /// se guarda nada: se guarda lo confirmado antes de el.
     pub fn flush(&mut self) {
-        if self.store.is_none() {
+        let Some(store) = self.store.as_mut() else {
             self.dirty.clear();
             return;
-        }
+        };
+        store.retry();
         for k in std::mem::take(&mut self.dirty) {
             self.revert_pending(&k, true);
             self.save(&k);

@@ -445,3 +445,66 @@ fn lo_retenido_tiene_un_tope_por_renderer() {
     assert!(t.recv(A).is_empty());
     assert!(!t.b.resumable());
 }
+
+/// Como lo tiene un programa que no deja borrarlo: se comparte leer y escribir, no borrar.
+#[cfg(windows)]
+fn hold(path: &std::path::Path) -> std::fs::File {
+    use std::os::windows::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new().read(true).share_mode(1 | 2).open(path).unwrap()
+}
+
+#[cfg(windows)]
+fn saved_dir(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+    let dir = std::env::temp_dir().join(format!("rsm-idb-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut t = T::with(Backend::with_disk(extractor(), Disk::open(&dir, Some(Arc::new(Xor)))));
+    open_with_store(&mut t, A, 1, 1);
+    t.b.flush();
+    let file = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|x| x == "idb")).unwrap();
+    (dir, file)
+}
+
+/// Un borrado que el sistema no deja hacer no vuelve al arrancar, siga o no tomado el archivo.
+#[cfg(windows)]
+#[test]
+fn lo_borrado_no_vuelve_aunque_no_se_deje_borrar() {
+    let (dir, file) = saved_dir("tomado");
+    let held = hold(&file);
+    let mut t = T::with(Backend::with_disk(extractor(), Disk::open(&dir, Some(Arc::new(Xor)))));
+    t.b.clear(|_, _, _| true);
+    assert!(file.exists(), "no se ha podido borrar");
+    drop(t);
+    let disk = Disk::open(&dir, Some(Arc::new(Xor)));
+    assert!(disk.listing().is_empty(), "vuelve al arrancar: {:?}", disk.listing());
+    drop(disk);
+    drop(held);
+    // Sin quien lo tome, el arranque lo borra y no queda ni la lista.
+    let disk = Disk::open(&dir, Some(Arc::new(Xor)));
+    assert!(disk.listing().is_empty());
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "queda algo en disco");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Se reintenta al guardar, sin reiniciar; lo que la web escriba mientras no se pierde.
+#[cfg(windows)]
+#[test]
+fn el_borrado_pendiente_se_reintenta_al_guardar() {
+    let (dir, file) = saved_dir("reintento");
+    let held = hold(&file);
+    let mut t = T::with(Backend::with_disk(extractor(), Disk::open(&dir, Some(Arc::new(Xor)))));
+    t.b.clear(|_, _, _| true);
+    // La misma web vuelve a crear una base mientras tanto.
+    open_named(&mut t, B, "nueva", 1, 1);
+    t.b.flush();
+    assert!(file.exists() && t.b.dirty(), "queda algo por hacer");
+    drop(held);
+    t.b.flush();
+    assert!(!file.exists(), "no se reintento");
+    assert!(!t.b.dirty());
+    drop(t);
+    let mut t = T::with(Backend::with_disk(extractor(), Disk::open(&dir, Some(Arc::new(Xor)))));
+    t.send(A, vec![n(DATABASES as f64), n(1.0)]);
+    assert_eq!(t.recv(A)[0][2], Item::List(vec![Item::List(vec![Item::str("nueva"), n(1.0)])]));
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}

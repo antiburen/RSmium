@@ -12,6 +12,7 @@
 
 use rsm_idb::disk::Cipher;
 use rsm_idb::engine::OriginKey;
+use rsm_idb::erase::Erase;
 use rsm_idb::tlv::Item;
 use std::collections::HashSet;
 use std::io::Write;
@@ -71,6 +72,12 @@ pub trait Store: Send {
     }
     /// Borra una de las de [`Store::unreadable`].
     fn remove_unreadable(&mut self, _name: &str) {}
+    /// Reintenta los borrados que el sistema no dejo hacer.
+    fn retry(&mut self) {}
+    /// Queda alguno.
+    fn pending(&self) -> bool {
+        false
+    }
 }
 
 /// Disco sellado.
@@ -79,6 +86,8 @@ pub struct DiskStore {
     cipher: Option<Arc<dyn Cipher>>,
     /// Memoria de estructura al leer un indice: lo que el motor deja escribir.
     index_budget: usize,
+    /// Los borrados que no se han podido hacer.
+    erase: Erase,
 }
 
 fn dir_size(dir: &Path) -> u64 {
@@ -89,6 +98,7 @@ impl DiskStore {
     /// Abre (creando) la carpeta. Sin `cipher`, sin sellar (solo para pruebas).
     pub fn open(root: &Path, cipher: Option<Arc<dyn Cipher>>) -> DiskStore {
         let _ = std::fs::create_dir_all(root);
+        let erase = Erase::open(root, cipher.clone());
         // Temporales de una escritura interrumpida.
         if let Ok(rd) = std::fs::read_dir(root) {
             for d in rd.flatten() {
@@ -101,14 +111,36 @@ impl DiskStore {
                 }
             }
         }
-        DiskStore { root: root.to_path_buf(), cipher, index_budget: INDEX_BUDGET }
+        DiskStore { root: root.to_path_buf(), cipher, index_budget: INDEX_BUDGET, erase }
+    }
+
+    /// Nombre de la carpeta de la particion.
+    fn folder(part: &OriginKey) -> String {
+        let key = format!("{}\n{}", part.0, part.1);
+        let h = rsm_sys::crypto::sha256(key.as_bytes()).unwrap_or([0; 32]);
+        h[..16].iter().map(|b| format!("{b:02x}")).collect()
     }
 
     fn dir(&self, part: &OriginKey) -> PathBuf {
-        let key = format!("{}\n{}", part.0, part.1);
-        let h = rsm_sys::crypto::sha256(key.as_bytes()).unwrap_or([0; 32]);
-        let name: String = h[..16].iter().map(|b| format!("{b:02x}")).collect();
-        self.root.join(name)
+        self.root.join(DiskStore::folder(part))
+    }
+
+    /// Si el archivo `file` de la carpeta `folder` esta borrado y sigue en disco.
+    fn erased(&self, folder: &str, file: &str) -> bool {
+        self.erase.hides(&format!("{folder}/{file}"))
+    }
+
+    /// Sella `plain` y lo deja en el archivo `file` de la particion.
+    fn put(&mut self, part: &OriginKey, file: &str, plain: &[u8]) -> bool {
+        let folder = DiskStore::folder(part);
+        let d = self.root.join(&folder);
+        let _ = std::fs::create_dir_all(&d);
+        let Some(sealed) = self.seal(plain) else { return false };
+        let done = DiskStore::write_atomic(&d.join(file), &sealed);
+        if done {
+            self.erase.written(&format!("{folder}/{file}"));
+        }
+        done
     }
 
     fn seal(&self, plain: &[u8]) -> Option<Vec<u8>> {
@@ -172,31 +204,31 @@ fn bytes(i: &Item) -> Option<&[u8]> {
 
 impl Store for DiskStore {
     fn load(&mut self, part: &OriginKey) -> Option<Item> {
+        if self.erased(&DiskStore::folder(part), INDEX) {
+            return None;
+        }
         let it = self.read_sealed(&self.dir(part).join(INDEX), MAX_INDEX, self.index_budget)?;
         (crate::persist::partition_of(&it).as_ref() == Some(part)).then_some(it)
     }
 
     fn save(&mut self, part: &OriginKey, index: &Item) -> bool {
-        let d = self.dir(part);
-        let _ = std::fs::create_dir_all(&d);
-        let Some(sealed) = self.seal(&index.to_bytes()) else { return false };
-        DiskStore::write_atomic(&d.join(INDEX), &sealed)
+        self.put(part, INDEX, &index.to_bytes())
     }
 
     fn put_body(&mut self, part: &OriginKey, id: u64, body: &[u8]) -> bool {
-        let d = self.dir(part);
-        let _ = std::fs::create_dir_all(&d);
         let item = Item::List(vec![
             Item::Bytes(part.0.as_bytes().to_vec()),
             Item::Bytes(part.1.as_bytes().to_vec()),
             Item::Num(id as f64),
             Item::Bytes(body.to_vec()),
         ]);
-        let Some(sealed) = self.seal(&item.to_bytes()) else { return false };
-        DiskStore::write_atomic(&d.join(format!("b{id}")), &sealed)
+        self.put(part, &format!("b{id}"), &item.to_bytes())
     }
 
     fn get_body(&mut self, part: &OriginKey, id: u64) -> Option<Vec<u8>> {
+        if self.erased(&DiskStore::folder(part), &format!("b{id}")) {
+            return None;
+        }
         let it = self.read_sealed(&self.dir(part).join(format!("b{id}")), MAX_BODY_FILE, rsm_idb::tlv::MAX_DECODED)?;
         let l = it.into_list()?;
         let [t, o, n, b] = l.as_slice() else { return None };
@@ -205,40 +237,49 @@ impl Store for DiskStore {
     }
 
     fn remove_body(&mut self, part: &OriginKey, id: u64) {
-        let _ = std::fs::remove_file(self.dir(part).join(format!("b{id}")));
+        self.erase.remove(&format!("{}/b{id}", DiskStore::folder(part)));
     }
 
     fn sweep(&mut self, part: &OriginKey, keep: &HashSet<u64>) {
-        let Ok(rd) = std::fs::read_dir(self.dir(part)) else { return };
+        let folder = DiskStore::folder(part);
+        let Ok(rd) = std::fs::read_dir(self.root.join(&folder)) else { return };
         for f in rd.flatten() {
             let name = f.file_name().to_string_lossy().to_string();
             if let Some(id) = name.strip_prefix('b').and_then(|n| n.parse::<u64>().ok())
                 && !keep.contains(&id)
             {
-                let _ = std::fs::remove_file(f.path());
+                self.erase.remove(&format!("{folder}/{name}"));
             }
         }
     }
 
     fn remove(&mut self, part: &OriginKey) {
-        let _ = std::fs::remove_dir_all(self.dir(part));
+        self.erase.remove(&DiskStore::folder(part));
     }
 
     fn exists(&self, part: &OriginKey) -> bool {
-        self.dir(part).join(INDEX).exists()
+        !self.erased(&DiskStore::folder(part), INDEX) && self.dir(part).join(INDEX).exists()
     }
 
     fn modified(&self, part: &OriginKey) -> Option<i64> {
-        file_time(&self.dir(part).join(INDEX))
+        (!self.erased(&DiskStore::folder(part), INDEX)).then(|| file_time(&self.dir(part).join(INDEX))).flatten()
     }
 
     fn used(&self, part: &OriginKey) -> Option<i64> {
-        file_time(&self.dir(part).join(USED))
+        (!self.erased(&DiskStore::folder(part), USED)).then(|| file_time(&self.dir(part).join(USED))).flatten()
     }
 
     fn touch_used(&mut self, part: &OriginKey) {
+        let folder = DiskStore::folder(part);
+        let d = self.root.join(&folder);
+        // En una carpeta a medio borrar no se escribe nada.
+        if self.erased(&folder, INDEX) && d.join(INDEX).exists() {
+            return;
+        }
         // Un archivo vacio: solo cuenta su fecha.
-        let _ = std::fs::write(self.dir(part).join(USED), b"");
+        if std::fs::write(d.join(USED), b"").is_ok() {
+            self.erase.written(&format!("{folder}/{USED}"));
+        }
     }
 
     fn set_index_budget(&mut self, bytes: u64) {
@@ -258,6 +299,9 @@ impl Store for DiskStore {
                 continue;
             }
             let Some(modified) = file_time(&p.join(INDEX)) else { continue };
+            if self.erased(&d.file_name().to_string_lossy(), INDEX) {
+                continue;
+            }
             // Solo las carpetas cuyo indice se lee y corresponde a su nombre (una que no se puede
             // abrir se deja: quiza el sellado falla ahora y no despues).
             if let Some(k) = self.index_part(&p)
@@ -274,7 +318,8 @@ impl Store for DiskStore {
         let mut out = Vec::new();
         for d in rd.flatten() {
             let p = d.path();
-            if !p.is_dir() {
+            // Las que se estan borrando ya se reintentan solas.
+            if !p.is_dir() || self.erase.lists(&format!("{}/{INDEX}", d.file_name().to_string_lossy())) {
                 continue;
             }
             let ok = self.index_part(&p).is_some_and(|k| self.dir(&k) == p);
@@ -288,8 +333,18 @@ impl Store for DiskStore {
     fn remove_unreadable(&mut self, name: &str) {
         // Solo un nombre de carpeta de particion (hexadecimal), nunca una ruta.
         if !name.is_empty() && name.bytes().all(|b| b.is_ascii_hexdigit()) {
-            let _ = std::fs::remove_dir_all(self.root.join(name));
+            self.erase.remove(name);
         }
+    }
+
+    fn retry(&mut self) {
+        if self.erase.pending() {
+            self.erase.retry();
+        }
+    }
+
+    fn pending(&self) -> bool {
+        self.erase.pending()
     }
 
     fn size(&self, part: Option<&OriginKey>) -> u64 {

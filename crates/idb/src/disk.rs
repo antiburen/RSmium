@@ -10,6 +10,7 @@
 //! renombrarlo encima del anterior: el archivo siempre es el viejo o el nuevo entero.
 
 use crate::engine::{Origin, OriginKey, snapshot};
+use crate::erase::Erase;
 use crate::tlv::Item;
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
@@ -43,6 +44,8 @@ pub struct Disk {
     dir: PathBuf,
     cipher: Option<Arc<dyn Cipher>>,
     files: HashMap<OriginKey, FileInfo>,
+    /// Los borrados que no se han podido hacer.
+    erase: Erase,
 }
 
 fn fnv(s: &str) -> u64 {
@@ -62,7 +65,8 @@ impl Disk {
     /// Abre la carpeta (creandola) y lee la cabecera de cada archivo.
     pub fn open(dir: &Path, cipher: Option<Arc<dyn Cipher>>) -> Disk {
         let _ = std::fs::create_dir_all(dir);
-        let mut d = Disk { dir: dir.to_path_buf(), cipher, files: HashMap::new() };
+        let erase = Erase::open(dir, cipher.clone());
+        let mut d = Disk { dir: dir.to_path_buf(), cipher, files: HashMap::new(), erase };
         let Ok(rd) = std::fs::read_dir(dir) else { return d };
         for e in rd.flatten() {
             let p = e.path();
@@ -72,7 +76,7 @@ impl Disk {
                 let _ = std::fs::remove_file(&p);
                 continue;
             }
-            if !name.ends_with(".idb") {
+            if !name.ends_with(".idb") || d.erase.hides(name) {
                 continue;
             }
             let Ok(meta) = e.metadata() else { continue };
@@ -195,8 +199,8 @@ impl Disk {
         let mut n = 0;
         loop {
             let name = if n == 0 { format!("{base}.idb") } else { format!("{base}-{n}.idb") };
-            let p = self.dir.join(name);
-            if !p.exists() && !self.files.values().any(|f| f.path == p) {
+            let p = self.dir.join(&name);
+            if !p.exists() && !self.erase.lists(&name) && !self.files.values().any(|f| f.path == p) {
                 return p;
             }
             n += 1;
@@ -273,15 +277,32 @@ impl Disk {
             return;
         }
         if write_atomic(&path, &buf).is_ok() {
+            if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                self.erase.written(name);
+            }
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
             self.files.insert(ok.clone(), FileInfo { path, size: buf.len() as u64, modified: now });
         }
     }
 
     pub fn remove(&mut self, ok: &OriginKey) {
-        if let Some(f) = self.files.remove(ok) {
-            let _ = std::fs::remove_file(&f.path);
+        if let Some(f) = self.files.remove(ok)
+            && let Some(name) = f.path.file_name().and_then(|n| n.to_str())
+        {
+            self.erase.remove(name);
         }
+    }
+
+    /// Reintenta los borrados que faltan.
+    pub(crate) fn retry(&mut self) {
+        if self.erase.pending() {
+            self.erase.retry();
+        }
+    }
+
+    /// Queda algun borrado por hacer.
+    pub(crate) fn erasing(&self) -> bool {
+        self.erase.pending()
     }
 }
 

@@ -1747,6 +1747,7 @@ impl Backend {
     /// Escribe en disco lo confirmado y suelta de la memoria los origenes sin uso.
     pub fn flush(&mut self) {
         let Some(disk) = self.disk.as_mut() else { return };
+        disk.retry();
         for (ok, org) in self.origins.iter_mut() {
             if org.redo.is_empty() {
                 continue;
@@ -1765,7 +1766,7 @@ impl Backend {
     }
 
     pub fn dirty(&self) -> bool {
-        self.origins.values().any(|o| !o.redo.is_empty())
+        self.disk.as_ref().is_some_and(Disk::erasing) || self.origins.values().any(|o| !o.redo.is_empty())
     }
 
     /// Conexiones y transacciones vivas (diagnostico y pruebas).
