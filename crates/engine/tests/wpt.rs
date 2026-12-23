@@ -356,7 +356,16 @@ fn run_one(root: &Path, url_path: &str, html: Option<&str>, extra: &[(String, St
         serve_fullscreen(&mut t);
         serve_picture_in_picture(&mut t);
         passkeys.serve(&mut t);
-        t.tick(if i < 100 { 10 } else { 100 });
+        // Con un worker trabajando, el reloj de la pagina no corre mas que el real (1 ms por vuelta):
+        // sus plazos (`step_timeout`) vencian antes de que el hilo arrancara.
+        let step = if t.page.workers_busy() {
+            1
+        } else if i < 100 {
+            10
+        } else {
+            100
+        };
+        t.tick(step);
         if i.is_multiple_of(10) {
             t.paint();
             let now = finished(&mut t);

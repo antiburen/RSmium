@@ -2206,3 +2206,45 @@ fn commit_styles_writes_the_style_attribute_once() {
     );
     assert_eq!(t.js("[writes, e.style.opacity, e.style.visibility, e.style.marginTop].join(' ')"), "1 0.5 hidden 1px");
 }
+
+#[test]
+fn the_document_timeline_keeps_its_time_until_the_next_frame() {
+    let mut t = Test::scripted();
+    t.page.set_manual_clock_step(std::time::Duration::from_micros(20));
+    t.load("<!DOCTYPE html><p>x");
+    t.js("window.r = []; const tl = document.timeline, a = tl.currentTime, t0 = performance.now();
+      Promise.resolve().then(() => { while (performance.now() - t0 < 5) {} r.push(tl.currentTime === a);
+        setTimeout(() => { r.push(tl.currentTime === a); setTimeout(() => r.push(tl.currentTime > a), 50); }, 0); }); 0");
+    // De milisegundo en milisegundo: la tarea siguiente llega antes de que pase un fotograma.
+    for _ in 0..80 {
+        t.tick(1);
+    }
+    // En la microtarea y en la tarea siguiente, el mismo; pasado un fotograma, otro.
+    assert_eq!(t.js("r.join(' ')"), "true true true");
+}
+
+#[test]
+fn workers_busy_tells_whether_a_worker_still_has_work() {
+    let mut t = Test::scripted();
+    t.load(
+        "<!DOCTYPE html><script>window.w = new Worker(URL.createObjectURL(new Blob(['onmessage = () => { for (;;) {} }'], { type: 'text/javascript' })));</script>",
+    );
+    // Se espera el hecho, no un tiempo (regla 9).
+    let wait = |t: &mut Test, busy: bool| {
+        for _ in 0..20_000 {
+            if t.page.workers_busy() == busy {
+                return true;
+            }
+            t.tick(1);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        false
+    };
+    assert!(wait(&mut t, false), "arrancado y sin nada que hacer");
+    t.js("w.postMessage(1); 0");
+    assert!(wait(&mut t, true), "ejecutando");
+    t.tick(10);
+    assert!(t.page.workers_busy());
+    t.js("w.terminate(); 0");
+    assert!(wait(&mut t, false), "terminado");
+}

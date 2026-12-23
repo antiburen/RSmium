@@ -704,6 +704,12 @@ impl Page {
         host.invalidate(None);
     }
 
+    /// Algun worker del documento aun tiene trabajo: arrancando, ejecutando o con un temporizador
+    /// cercano. Con el reloj manual, quien lo adelanta no debe dejarlo atras.
+    pub fn workers_busy(&self) -> bool {
+        self.doc.as_ref().and_then(|d| d.dom.script()).is_some_and(|s| s.window.workers_busy())
+    }
+
     /// Cuando vence el temporizador mas cercano de los scripts.
     pub fn timer_due(&self) -> Option<Instant> {
         let s = self.doc.as_ref()?.dom.script()?;

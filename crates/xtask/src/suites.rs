@@ -255,10 +255,11 @@ pub fn medir(raiz: &Path, s: &Suite, dir: &Path, claves: &[String], hilos: Optio
     (ok, r, salida)
 }
 
-/// Las claves de `minimos` de una suite que se pueden medir en `dir`; el resto va a `omitidas`.
+/// Las claves de `minimos` de una suite que se pueden medir en `dir` (carpetas de la suite o, para
+/// las cifras propias de un archivo, el archivo); el resto va a `omitidas`.
 pub fn claves(minimos: &Tabla, s: &Suite, dir: Option<&Path>, omitidas: &mut BTreeSet<(String, String)>) -> Vec<String> {
     let todas = minimos.keys().filter(|(su, _)| su == s.nombre).map(|(_, k)| k.clone());
-    let (medibles, fuera): (Vec<String>, Vec<String>) = todas.partition(|k| dir.is_some_and(|d| !s.carpetas_wpt || d.join(k).is_dir()));
+    let (medibles, fuera): (Vec<String>, Vec<String>) = todas.partition(|k| dir.is_some_and(|d| !s.carpetas_wpt || d.join(k).exists()));
     omitidas.extend(fuera.into_iter().map(|k| (s.nombre.to_string(), k)));
     medibles
 }

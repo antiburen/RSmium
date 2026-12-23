@@ -156,8 +156,8 @@ NetLog:: fn create(path: &Path) -> std::io::Result<Arc<NetLog>>
 Processes:: fn autofill_fill(&mut self, page: PageId, doc: DocumentId, field: u32, origin: &Origin, values: Vec<(FieldRole, String)>) -> bool
 Processes:: fn background_at_create(&self, page: PageId) -> Option<bool>
 Processes:: fn before_unload(&mut self, top: PageId) -> bool
-Processes:: fn broadcast_pending(&self, page: PageId) -> u64
 Processes:: fn bind_window(&mut self, window: u32, tab: u64)
+Processes:: fn broadcast_pending(&self, page: PageId) -> u64
 Processes:: fn clipboard_read_reply(&mut self, top: PageId, id: RequestId, result: Result<Contents, ClipboardStatus>)
 Processes:: fn clipboard_write_reply(&mut self, (page, doc, request): (PageId, DocumentId, u32), status: ClipboardStatus)
 Processes:: fn close_page(&mut self, page: PageId)
@@ -377,9 +377,7 @@ host: HostConfig.media: media::MediaConfig
 host: HostConfig.memory_limit: usize
 host: HostConfig.message_burst: u32
 host: HostConfig.message_rate: u32
-host: HostConfig.net_log: Option<Arc<crate::netlog::NetLog>>, pub first_paint_hold: Duration,
-host: HostConfig.net_log: Option<Arc<crate::netlog::NetLog>>,
-host: HostConfig.net_log: Option<Arc<crate::netlog::NetLog>>, pub passkeys: Option<Arc<dyn rsm_sys::webauthn::Authenticator>>,
+host: HostConfig.net_log: Option<Arc<crate::netlog::NetLog>>, pub first_paint_hold: Duration, pub passkeys: Option<Arc<dyn rsm_sys::webauthn::Authenticator>>,
 host: HostConfig.ping_interval: Duration
 host: HostConfig.popups_without_gesture: bool
 host: HostConfig.soft_memory_limit: u64
@@ -431,8 +429,6 @@ host: use crate::frames::storage_access
 host: use crate::graphics::gpu
 host: use crate::network::{broker, scripts}
 host: use crate::playback::{gpu_memory, media, mixer}
-host: use crate::playback::{media, mixer}
-host: use crate::playback::{media, mixer}
 host: use delivery::TestDelivery
 host::delivery: TestDelivery::NoFrameTrees
 host::delivery: TestDelivery::Normal

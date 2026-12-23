@@ -1,6 +1,5 @@
 //! Aplicacion: ventanas, pestanas, navegacion, descargas, perfil y bucle de eventos.
 
-pub mod autofill;
 mod bfcache;
 pub use crate::commands as cmd;
 mod leave;
@@ -227,7 +226,7 @@ pub struct Shared {
     pub first_paint: Option<Duration>,
     pub waker: Waker,
     /// Gestor de contrasenas y direcciones.
-    pub autofill: autofill::AutofillState,
+    pub autofill: crate::autofill_ui::AutofillState,
     /// Origenes que ya hicieron su descarga automatica (sin gesto) desde el ultimo gesto del
     /// usuario hacia ellos, del perfil normal y del de incognito (por separado). Para todas las
     /// pestanas: las que abre una pagina no le dan descargas gratis de nuevo.
@@ -497,7 +496,7 @@ pub fn run(opts: Options, started: Instant) -> i32 {
         started,
         first_paint: None,
         waker,
-        autofill: autofill::AutofillState::open(profile_dir.as_deref(), test),
+        autofill: crate::autofill_ui::AutofillState::open(profile_dir.as_deref(), test),
     };
     let mut app = App {
         leave_replay: false,

@@ -6,6 +6,12 @@ Conformidad medida con web-platform-tests (`dom`, `html/dom` y `domparsing`): 64
 La cifra la domina `html/dom`, casi todo reflexión de atributos (95,6 %); sin ese directorio es el 49,7 %.
 El arnés solo termina en 722 de 1 302 archivos, sobre todo por la falta de iframes.
 
+Archivos que no informan al arnés y no por un fallo nuestro:
+
+- `html/dom/reflection-original.html` no usa `testharness.js`: tiene su propio arnés, que escribe los contadores en
+  la página (acaba en unos 6 s; 170 790 comprobaciones superadas y 857 no). Cuenta aparte, como
+  `wpt-webapi html/dom/reflection-original.html`.
+
 Custom elements y Shadow DOM, medidos con web-platform-tests (`custom-elements`, `shadow-dom` y `dom`), antes y después
 de incorporarlos: `custom-elements` del 0,4 % al 70,2 % (3 169 de 4 514 subpruebas), `shadow-dom` del 2,7 % al 34 % (366 de 1 078) y `dom`
 del 61,4 % al 62,1 %. Lo que falta en `shadow-dom` es sobre todo foco, `relatedTarget` y propuestas aún en borrador.

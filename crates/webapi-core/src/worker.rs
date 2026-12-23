@@ -940,6 +940,8 @@ pub struct Shared {
     pub(crate) up_count: AtomicUsize,
     pub down_bytes: AtomicUsize,
     pub down_count: AtomicUsize,
+    /// El hilo esta arrancando, ejecutando o esperando un temporizador cercano.
+    pub busy: AtomicBool,
 }
 impl Shared {
     fn terminate(&self) {
@@ -1042,6 +1044,13 @@ pub struct Child {
     /// CSP de la respuesta del ultimo [`fetch_sync`] (la del script principal rige el worker).
     pub csp: RefCell<Vec<crate::csp::Policy>>,
 }
+impl Drop for Child {
+    fn drop(&mut self) {
+        // El hilo acaba: ya no le queda nada.
+        self.shared.busy.store(false, Ordering::SeqCst);
+    }
+}
+
 impl Child {
     #[doc(hidden)] // interno de rsm-webapi
     pub fn send(&self, m: Up) {
@@ -1241,6 +1250,7 @@ fn worker_ctor(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         up_count: AtomicUsize::new(0),
         down_bytes: AtomicUsize::new(0),
         down_count: AtomicUsize::new(0),
+        busy: AtomicBool::new(true),
     });
     let page = cx.page.borrow();
     let init = Init {
@@ -1411,6 +1421,12 @@ pub fn live_threads(cx: &Cx) -> usize {
 #[doc(hidden)] // interno de rsm-webapi
 pub fn has_pending(cx: &Cx) -> bool {
     cx.wk.parent.borrow().as_ref().is_some_and(|p| p.pending.load(Ordering::SeqCst) > 0)
+}
+
+/// Algun worker suyo aun tiene trabajo, o mandado algo sin atender.
+#[doc(hidden)] // interno de rsm-webapi
+pub fn busy(cx: &Cx) -> bool {
+    has_pending(cx) || cx.wk.parent.borrow().as_ref().is_some_and(|p| p.workers.values().any(|h| h.shared.busy.load(Ordering::SeqCst)))
 }
 
 /// Atiende lo que mandaron los workers: peticiones de red al momento; mensajes, errores y

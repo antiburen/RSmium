@@ -13,6 +13,8 @@ wpt-webapi IndexedDB 1330
 wpt-webapi dom 5654
 wpt-webapi domparsing 483
 wpt-webapi html/dom 59906
+# `reflection-original.html`, que no usa testharness.js: comprobaciones superadas segun su propio arnes.
+wpt-webapi html/dom/reflection-original.html 170790
 
 # web-platform-tests a traves del motor (crates/engine/tests/wpt.rs): subpruebas superadas por carpeta en los
 # archivos que terminan (los que se cuelgan no cuentan: lo que suman antes depende de la maquina), con el servidor

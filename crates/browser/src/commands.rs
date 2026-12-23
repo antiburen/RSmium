@@ -51,7 +51,7 @@ pub enum PageAction {
     FocusSearch,
     CopyText(String),
     /// Gestor de contrasenas y direcciones.
-    Pw(crate::app::autofill::PwAction),
+    Pw(crate::autofill_ui::PwAction),
     /// Quita una excepcion de cookies de terceros o una decision de acceso al almacenamiento
     /// (su clave entre los permisos del perfil).
     RemoveCookieSetting(String),

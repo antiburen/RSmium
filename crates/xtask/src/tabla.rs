@@ -26,7 +26,7 @@ const PARTES: &[(&str, bool, &[&str])] = &[
         true,
         &["css/cssom", "css/cssom-view", "intersection-observer", "resize-observer", "media-source", "html/semantics/embedded-content/media-elements"],
     ),
-    ("wpt-webapi", false, &["html/dom"]),
+    ("wpt-webapi", false, &["html/dom", "html/dom/reflection-original.html"]),
     ("wpt-webapi", false, &["IndexedDB", "dom", "domparsing"]),
 ];
 

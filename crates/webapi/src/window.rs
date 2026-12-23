@@ -567,6 +567,11 @@ impl Window {
 
     // ---- bucle de eventos ----
 
+    /// Algun worker del documento (o de sus documentos en blanco) aun tiene trabajo.
+    pub fn workers_busy(&self) -> bool {
+        crate::worker::busy(&self.cx) || crate::blank::descendants(&self.cx).iter().any(|c| crate::worker::busy(&c.cx))
+    }
+
     /// Proximo instante (reloj de [`Host::now`]) en el que hay trabajo: 0 si hay
     /// tareas ya listas, `None` si no hay nada pendiente.
     pub fn next_wakeup(&self) -> Option<f64> {
