@@ -11,6 +11,8 @@ pub enum ObjData {
     DomException {
         name: Rc<str>,
         message: String,
+        /// `quota` y `requested` de un `QuotaExceededError`; `None` en los demas `DOMException`.
+        quota: Option<Box<[Option<f64>; 2]>>,
     },
     /// Lista estatica (querySelectorAll) o viva (childNodes, getElementsByName).
     NodeList(NodeListData),

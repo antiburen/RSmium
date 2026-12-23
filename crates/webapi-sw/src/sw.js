@@ -8,7 +8,7 @@
   'use strict';
   const g = globalThis, dp = (o, k, d) => W['Object.defineProperty'](o, k, W['Object.setPrototypeOf'](d, null));
   const apply = W['Reflect.apply'];
-  const TE = W.TypeError, DOMEx = W.DOMException, PromiseC = W.Promise, StringC = W.String;
+  const TE = W.TypeError, DOMEx = W.DOMException, QuotaEx = W.QuotaExceededError, PromiseC = W.Promise, StringC = W.String;
   const resolveF = W['Promise.resolve'];
   const MapC = W.Map, mGet = W['Map.get'], mSet = W['Map.set'], mDel = W['Map.delete'];
   const WM = W.WeakMap, wmGet = W['WeakMap.get'], wmSet = W['WeakMap.set'];
@@ -41,7 +41,7 @@
   };
   const bind = (o, x) => { W['Object.setPrototypeOf'](x, null); apply(wmSet, D, [o, x]); return x; };
   const illegal = t => { if (t !== KEY) throw new TE('Illegal constructor'); };
-  const ex = (name, msg) => (name === 'TypeError' ? new TE(msg) : new DOMEx(msg, name));
+  const ex = (name, msg) => (name === 'TypeError' ? new TE(msg) : name === 'QuotaExceededError' ? new QuotaEx(msg) : new DOMEx(msg, name));
   const need = (got, where, iface) => {
     if (got < 1) throw new TE(`Failed to execute '${where}' on '${iface}': 1 argument required, but only 0 present.`);
   };

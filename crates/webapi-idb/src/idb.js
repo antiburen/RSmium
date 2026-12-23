@@ -7,7 +7,7 @@
   const g = globalThis, O = W.Object, dp = (o, k, d) => W['Object.defineProperty'](o, k, W['Object.setPrototypeOf'](d, null)), gopd = W['Object.getOwnPropertyDescriptor'], apply = W['Reflect.apply'], ownKeys = W['Reflect.ownKeys'];
   const hasOwnF = W['Object.hasOwnProperty'], hasOwn = (o, k) => apply(hasOwnF, o, [k]);
   const isArray = W['Array.isArray'], ArrayC = W.Array, StringC = W.String, NumberC = W.Number, MathTrunc = W['Math.trunc'], MathMin = W['Math.min'];
-  const TE = W.TypeError, DOMEx = W.DOMException, PromiseC = W.Promise, Sym = W.Symbol;
+  const TE = W.TypeError, DOMEx = W.DOMException, QuotaEx = W.QuotaExceededError, PromiseC = W.Promise, Sym = W.Symbol;
   const MapC = W.Map, mGet = W['Map.get'], mSet = W['Map.set'], mHas = W['Map.has'], mDel = W['Map.delete'], mForEach = W['Map.forEach'];
   const WM = W.WeakMap, wmGet = W['WeakMap.get'], wmSet = W['WeakMap.set'];
   const sortF = W['Array.sort'], spliceF = W['Array.splice'], indexOfF = W['Array.indexOf'], splitF = W['String.split'];
@@ -37,7 +37,7 @@
     if (i >= 0) apply(spliceF, q.a, [i, 1]);
   }
   function pTake(q) { const out = nil(); for (let i = q.h; i < q.a.length; i++) out[out.length] = q.a[i]; q.a.length = 0; q.h = 0; return out; }
-  const ex = (name, msg) => new DOMEx(msg, name);
+  const ex = (name, msg) => (name === 'QuotaExceededError' ? new QuotaEx(msg) : new DOMEx(msg, name));
 
   // Codigos de `rsm_idb::engine::op`.
   const OPEN = 1, DELETE_DB = 2, DATABASES = 3, CLOSE = 4, BEGIN = 5, COMMIT = 6, ABORT = 7, VC_ACK = 8;

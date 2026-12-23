@@ -33,6 +33,7 @@ const WANTED: &[(&str, &str)] = &[
     ("TypeError", ""),
     ("Uint8Array", ""),
     ("DOMException", ""),
+    ("QuotaExceededError", ""),
     ("Event", "preventDefault"),
     ("EventTarget", "addEventListener removeEventListener"),
     ("Request", "url"),

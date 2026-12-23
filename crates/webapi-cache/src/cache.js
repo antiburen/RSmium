@@ -5,7 +5,7 @@
 (function (N, W) {
   'use strict';
   const g = globalThis, O = W.Object, dp = (o, k, d) => W['Object.defineProperty'](o, k, W['Object.setPrototypeOf'](d, null)), gopd = W['Object.getOwnPropertyDescriptor'], apply = W['Reflect.apply'], ownKeys = W['Reflect.ownKeys'], freeze = W['Object.freeze'];
-  const TE = W.TypeError, DOMEx = W.DOMException, PromiseC = W.Promise, StringC = W.String;
+  const TE = W.TypeError, DOMEx = W.DOMException, QuotaEx = W.QuotaExceededError, PromiseC = W.Promise, StringC = W.String;
   const thenF = W['Promise.then'];
   const MapC = W.Map, mGet = W['Map.get'], mSet = W['Map.set'], mDel = W['Map.delete'], mHas = W['Map.has'], mForEach = W['Map.forEach'], mClear = W['Map.clear'];
   const WM = W.WeakMap, wmGet = W['WeakMap.get'], wmSet = W['WeakMap.set'];
@@ -21,7 +21,7 @@
     for (let i = 0; i < a.length; i++) dp(out, i, { value: a[i], writable: true, enumerable: true, configurable: true });
     return frozen ? freeze(out) : out;
   }
-  const ex = (name, msg) => new DOMEx(msg, name);
+  const ex = (name, msg) => (name === 'QuotaExceededError' ? new QuotaEx(msg) : new DOMEx(msg, name));
   // Las promesas internas (nunca salen a la pagina) llevan `then` y `constructor` propios: ni al
   // escucharlas ni al cumplir otra con ellas se consulta nada que la pagina pueda cambiar.
   const NONE = { __proto__: null, value: undefined }, THEN = { __proto__: null, value: thenF };

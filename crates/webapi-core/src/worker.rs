@@ -212,7 +212,7 @@ const DateC = Date, dateValue = Date.prototype.valueOf, RegExpC = RegExp, reSour
 const reFlag = ['hasIndices', 'global', 'ignoreCase', 'multiline', 'dotAll', 'unicode', 'unicodeSets', 'sticky'].map(n => gopd(RegExp.prototype, n).get), LETTERS = 'dgimsuvy';
 const flagsOf = x => { let f = ''; for (let i = 0; i < 8; i++) if (apply(reFlag[i], x, [])) f += LETTERS[i]; return f; };
 const BooleanC = Boolean, NumberC = Number, StringC = String, BigIntC = BigInt, ErrorC = Error;
-const DomError = DOMException, boolValue = Boolean.prototype.valueOf, numValue = Number.prototype.valueOf, strValue = String.prototype.valueOf, bigValue = BigInt.prototype.valueOf;
+const DomError = DOMException, QuotaError = QuotaExceededError, boolValue = Boolean.prototype.valueOf, numValue = Number.prototype.valueOf, strValue = String.prototype.valueOf, bigValue = BigInt.prototype.valueOf;
 const TA = O.getPrototypeOf(Uint8Array), taBuf = gopd(TA.prototype, 'buffer').get, taOff = gopd(TA.prototype, 'byteOffset').get, taLength = gopd(TA.prototype, 'length').get, taTag = gopd(TA.prototype, Symbol.toStringTag).get;
 const DV = DataView, dvBuf = gopd(DataView.prototype, 'buffer').get, dvOff = gopd(DataView.prototype, 'byteOffset').get, dvLen = gopd(DataView.prototype, 'byteLength').get;
 const AB = ArrayBuffer, abLen = gopd(AB.prototype, 'byteLength').get, abResizable = gopd(AB.prototype, 'resizable').get, abMax = gopd(AB.prototype, 'maxByteLength').get, U8 = Uint8Array, taSet = TA.prototype.set, isRaw = JSON.isRawJSON;
@@ -265,6 +265,7 @@ function ser(v, transfer, streams) {
     const hk = kindOf(x);
     // Un `DOMException` es un objeto del anfitrion que se serializa como sus datos.
     if (hk < 0 && tag(x) === '[object DOMException]') { push(out, 32); push(out, x.name); push(out, x.message); return; }
+    if (hk < 0 && tag(x) === '[object QuotaExceededError]') { push(out, 34); push(out, x.message); push(out, x.quota); push(out, x.requested); return; }
     if (hk > 0) {
       const tr = apply(mapHas, tset, [x]);
       if ((hk === 2 || hk === 5) && !tr) throw fail('An object could not be cloned because it was not transferred.');
@@ -364,6 +365,7 @@ function deser(a, streams) {
         return reg(b);
       }
       case 32: { const name = rd(), msg = rd(); return reg(new DomError(msg, name)); }
+      case 34: { const msg = rd(), q = rd(), r = rd(); return reg(new QuotaError(msg, { __proto__: null, quota: q === null ? undefined : q, requested: r === null ? undefined : r })); }
       case 33: {
         const slot = objs.length; push(objs, null); const kind = rd(), ports = [];
         for (let j = kind === 3 ? 2 : 1; j > 0; j--) { rd(); push(ports, rd()); }
@@ -2285,6 +2287,7 @@ const WORKER_GLOBALS: &[&str] = &[
     "ProgressEvent",
     "DOMException",
     "DOMStringList",
+    "QuotaExceededError",
     "AbortController",
     "AbortSignal",
     "MessageChannel",

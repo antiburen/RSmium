@@ -130,7 +130,7 @@ const tag = v => apply(toStr, v, []);
 class B { constructor(o) { return o; } }
 class S extends B { #s; constructor(o, s) { super(o); this.#s = s; } static g(o) { return #s in o ? o.#s : undefined; } }
 function push(a, v) { defProp(a, a.length, { __proto__: null, value: v, writable: true, enumerable: true, configurable: true }); }
-let cloneError = null, DomError = null;
+let cloneError = null, DomError = null, QuotaError = null;
 function dce(msg) { return cloneError ? cloneError(msg) : new TypeError(msg); }
 function clone(v, transfer, storage) {
   const memo = new MapC();
@@ -177,6 +177,10 @@ function clone(v, transfer, storage) {
       case '[object Map]': out = new MapC(); apply(mapSet, memo, [x, out]); apply(mapForEach, x, [(val, key) => apply(mapSet, out, [go(key, depth + 1), go(val, depth + 1)])]); return out;
       case '[object Set]': out = new SetC(); apply(mapSet, memo, [x, out]); apply(setForEach, x, [val => apply(setAdd, out, [go(val, depth + 1)])]); return out;
       case '[object DOMException]': out = new DomError(x.message, x.name); break;
+      case '[object QuotaExceededError]': {
+        const q = x.quota, r = x.requested;
+        out = new QuotaError(x.message, { __proto__: null, quota: q === null ? undefined : q, requested: r === null ? undefined : r }); break;
+      }
       case '[object Error]': {
         const name = StringC(x.name);
         const C = errors[name] || ErrorC;
@@ -234,7 +238,7 @@ function inspect(v, depth) {
   if (v === null || t !== 'object') return StringC(v);
   try {
     const k = tag(v);
-    if (k === '[object Error]' || k === '[object DOMException]') { const d = gopd(v, 'stack'); return d && 'value' in d ? StringC(d.value) : StringC(v); }
+    if (k === '[object Error]' || k === '[object DOMException]' || k === '[object QuotaExceededError]') { const d = gopd(v, 'stack'); return d && 'value' in d ? StringC(d.value) : StringC(v); }
     if (depth > 2 || inspectLeft <= 0) return k === '[object Array]' ? '[Array]' : '[Object]';
     if (k === '[object Array]') {
       const parts = []; const n = v.length > 100 ? 100 : v.length;
@@ -286,7 +290,7 @@ return {
   copyBytes: (dst, src) => { apply(taSet, new U8(apply(taBuf, dst, []), apply(taOff, dst, []), apply(taLen, dst, [])), [new U8(src)]); },
   inspect: v => inspect(v, 0),
   clone,
-  setCloneHooks: (err, host, det, copy, nodet, track) => { cloneError = err; isHost = host; detach = det; cloneHost = copy; noDetach = nodet; tracking = track; DomError = DOMException; },
+  setCloneHooks: (err, host, det, copy, nodet, track) => { cloneError = err; isHost = host; detach = det; cloneHost = copy; noDetach = nodet; tracking = track; DomError = DOMException; QuotaError = QuotaExceededError; },
   bufferLen: b => apply(abLen, b, []),
 };
 })"#;
