@@ -36,6 +36,9 @@ const SYSTEM_CLOCK: &[&str] = &[
     // Espera 50 ms mirando el reloj en una recursion que acumula cadenas: con el reloj a pasos se
     // queda sin memoria antes.
     "/longtask-timing/supported-longtask-types.window.html",
+    // Compara el `performance.now()` de un worker, que va con el reloj del sistema, con el de la
+    // pagina: con el manual el resultado dependia de la carga.
+    "/workers/WorkerPerformanceNow.html",
 ];
 
 #[global_allocator]

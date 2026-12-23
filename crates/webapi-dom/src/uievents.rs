@@ -45,7 +45,7 @@ fn which(e: &mut EventData) -> f64 {
 /// El elemento que hace de capa para `layerX`: el objetivo o el primero de sus antepasados
 /// posicionado o transformado.
 fn layer_of(cx: &Cx, rt: &mut Runtime, this: Value) -> Res<Option<NodeId>> {
-    let target = cx.slot_get(rt, this, "target")?;
+    let target = rsm_webapi_core::events::target_of_event(cx, rt, this);
     let Some(target) = cx.node_of(rt, target) else { return Ok(None) };
     let chain: Vec<NodeId> = {
         let d = cx.doc();
@@ -80,8 +80,7 @@ fn element_of(to: bool) -> impl Fn(&Cx, &mut Runtime, &CallInfo) -> HostResult {
         if pointer {
             return Ok(Value::NULL);
         }
-        let key = if to == leaving { "relatedTarget" } else { "target" };
-        let v = cx.slot_get(rt, call.this, key)?;
+        let v = if to == leaving { cx.slot_get(rt, call.this, "relatedTarget")? } else { rsm_webapi_core::events::target_of_event(cx, rt, call.this) };
         Ok(if cx.node_of(rt, v).is_some() { v } else { Value::NULL })
     }
 }

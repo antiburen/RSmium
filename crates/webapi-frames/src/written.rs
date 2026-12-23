@@ -206,7 +206,7 @@ fn finish(cx: &Cx, rt: &mut Runtime) -> Res<()> {
     let document: Value = cx.wrap(rt, root)?;
     let (ev, d) = events::new_event(cx, rt, "Event", "load", false, false)?;
     events::with_event(cx, d, |e| e.trusted = true);
-    cx.slot_set(rt, ev, "target", document)?;
+    events::set_event_target(cx, rt, ev, document);
     events::dispatch(cx, rt, Tgt::Window, g, ev, d)?;
     if element_load
         && let Some((parent, n)) = up(cx)

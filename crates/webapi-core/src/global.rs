@@ -384,6 +384,10 @@ fn install_held(rt: &mut Runtime, host: Box<dyn Host>, o: &WindowOptions, doc: D
     };
     let slots = rt.new_host_slot_key();
     let slots = rt.root(slots);
+    let target = rt.new_host_slot_key();
+    let target = rt.root(target);
+    let current_target = rt.new_host_slot_key();
+    let current_target = rt.root(current_target);
     let c2 = cx.clone();
     let tramp = rt.new_function("", 0, move |rt, _| {
         let job = c2.job.borrow_mut().take();
@@ -393,7 +397,8 @@ fn install_held(rt: &mut Runtime, host: Box<dyn Host>, o: &WindowOptions, doc: D
         Ok(Value::UNDEFINED)
     });
     let tramp = rt.root(tramp);
-    cx.h.set(Helpers { slots, terminate, trampoline: tramp, misc: RefCell::new(Default::default()) }).map_err(|_| "helpers".to_string())?;
+    cx.h.set(Helpers { slots, target, current_target, terminate, trampoline: tramp, misc: RefCell::new(Default::default()) })
+        .map_err(|_| "helpers".to_string())?;
     for name in HELPER_NAMES {
         let v = get(rt, name)?;
         cx.set_misc(rt, name, v);
