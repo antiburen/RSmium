@@ -1299,9 +1299,9 @@ fn a_click_on_a_painted_blank_frame_reaches_its_document() {
     // En el relleno y el borde del `<iframe>` es de la pagina.
     t.click(13, 13);
     assert_eq!(heard(&mut t), "page pointerdown f 13,13; page mousedown f 13,13; page pointerup f 13,13; page mouseup f 13,13; page click f 13,13");
-    // Fuera de su contenido, del documento del marco.
+    // Fuera de su contenido, del `<body>`: un `about:blank` esta en modo quirks y lo llena.
     t.click(100, 50);
-    assert!(heard(&mut t).ends_with("frame click html 84,34"));
+    assert!(heard(&mut t).ends_with("frame click body 84,34"));
 }
 
 /// Al cruzar el borde cada documento ve entrar y salir lo suyo; dentro, la pagina no ve moverse.

@@ -76,10 +76,12 @@ store: Store: fn get_body(&mut self, part: &OriginKey, id: u64) -> Option<Vec<u8
 store: Store: fn list(&mut self) -> Vec<(OriginKey, i64)>
 store: Store: fn load(&mut self, part: &OriginKey) -> Option<Item>
 store: Store: fn modified(&self, _part: &OriginKey) -> Option<i64>
+store: Store: fn pending(&self) -> bool
 store: Store: fn put_body(&mut self, part: &OriginKey, id: u64, body: &[u8]) -> bool
 store: Store: fn remove(&mut self, part: &OriginKey)
 store: Store: fn remove_body(&mut self, part: &OriginKey, id: u64)
 store: Store: fn remove_unreadable(&mut self, _name: &str)
+store: Store: fn retry(&mut self)
 store: Store: fn save(&mut self, part: &OriginKey, index: &Item) -> bool
 store: Store: fn set_index_budget(&mut self, _bytes: u64)
 store: Store: fn size(&self, part: Option<&OriginKey>) -> u64
