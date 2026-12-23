@@ -116,11 +116,15 @@ No soportado o pendiente:
   de referencia es la de borde del elemento, como dice la norma (Chrome le suma sus descendientes posicionados o
   transformados); en un elemento en línea partido, cada trozo lleva la suya, y un
   elemento con `visibility: hidden` no pinta su filtro.
+- `filter` en un contenedor no afecta a los `<iframe>` que tiene dentro (se componen aparte), a diferencia de Chrome.
+  Sí llega a imágenes de otro origen y a vídeos y WebGL dentro de la capa.
 - SVG: `foreignObject`, `textPath`, animaciones y patrones en el relleno de texto. Un `<image>` dentro de
   un archivo de símbolos ajeno solo se ve si es una URL `data:`. Los marcadores no dan puntería. Un patrón o degradado heredado con `context-fill` o `context-stroke` usa la caja de cada forma, no la del
   elemento que da el contexto. Un archivo `.svg` abierto directamente se muestra como una imagen: sin DOM ni scripts.
 - Formularios: `pattern`, selectores de archivo, fecha y color, `datalist`; texto de los campos sin bidi.
 - Arrastrar y soltar, `accesskey` y desplazamiento automático al seleccionar; en `contenteditable` hace falta
   JavaScript (la edición la hace la ventana de scripts; ver `webapi.md`).
-- `:visited` marca los enlaces seguidos en el propio documento y los que indique el anfitrión.
+- `:visited` marca los enlaces seguidos en el propio documento y los que indique el anfitrión. Dentro de un elemento
+  con `filter` o `backdrop-filter` los enlaces se pintan como no visitados, para que el tiempo del filtro no lo delate
+  (Chrome sí los pinta). Las mezclas (`mix-blend-mode`) no llevan esa condición.
 - La página no pide `/favicon.ico` si no lo declara.

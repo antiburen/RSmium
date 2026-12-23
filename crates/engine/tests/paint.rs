@@ -122,6 +122,34 @@ fn visited_links_only_change_paint() {
 }
 
 #[test]
+fn a_visited_link_under_a_filter_is_painted_as_unvisited() {
+    let mut t = Test::sized(300, 300, 1.0);
+    // Cada franja de 50 px con un enlace al mismo sitio: la primera sin filtro, las demas con uno
+    // en el enlace o en un antecesor.
+    t.load(
+        "<!DOCTYPE html><style>a{font:40px Arial;text-decoration:none} a:link{color:blue} a:visited{color:red}
+         div,svg{display:block;height:50px}</style><body style='margin:0'>
+         <svg width=0 height=0 style='position:absolute'><filter id=f color-interpolation-filters=sRGB><feOffset /></filter></svg>
+         <div><a id=a href='#x'>MMMM</a></div>
+         <div style='filter:opacity(1)'><a href='#x'>MMMM</a></div>
+         <div style='filter:url(#f)'><p style='margin:0'><a href='#x' style='position:relative'>MMMM</a></p></div>
+         <div style='backdrop-filter:opacity(1)'><a href='#x'>MMMM</a></div>
+         <div><a href='#x' style='filter:opacity(1)'>MMMM</a></div>
+         <svg width=300 height=50 style='filter:opacity(1)'><a href='#x'><text y=40 fill=currentColor style='font:40px Arial'>MMMM</text></a></svg>",
+    );
+    t.click_on("a");
+    let p = raster(&t.paint(), 300, 300);
+    let count = |band: u32, color| (band * 50 * 300..(band + 1) * 50 * 300).filter(|i| near(pixel(&p, 300, i % 300, i / 300), color)).count();
+    assert!(count(0, RED) > 500, "{}", count(0, RED));
+    for band in 1..6 {
+        assert_eq!(count(band, RED), 0, "franja {band}");
+    }
+    for band in 1..5 {
+        assert!(count(band, BLUE) > 500, "franja {band}: {}", count(band, BLUE));
+    }
+}
+
+#[test]
 fn inline_svg_and_svg_images() {
     let mut t = Test::sized(300, 200, 1.0);
     t.resource(

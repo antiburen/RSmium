@@ -756,6 +756,11 @@ impl View {
         if !style_only_attribute(name) || self.style_pending || self.shown_by_content(n, name) {
             self.layout.node_changed(doc, n);
         }
+        // Lo que dicen las primitivas de un filtro, o dibuja una mascara, no tiene caja ni estilo
+        // que comparar: sin esto, quien lo cita no se volveria a pintar.
+        if doc.element(n).is_some_and(|e| e.namespace == rsm_dom::Namespace::Svg) && self.styles.style(n).is_none() {
+            self.canvas.stale = true;
+        }
         let tag = doc.element(n).map(|e| e.name.as_str());
         if matches!(tag.as_deref(), Some("input" | "textarea" | "select" | "button")) {
             self.shared.forms.borrow_mut().refresh(doc, n);

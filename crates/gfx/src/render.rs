@@ -1,7 +1,7 @@
 //! Rasterizador por software: prepara la display list a espacio de dispositivo y pinta por
 //! tiles (en bandas de filas repartidas entre hilos) solo las zonas danadas.
 
-use crate::blend::{self, blend_row, blend_solid, blend_solid_mask, composite_row, fill_row, mul_mask};
+use crate::blend::{self, blend_row, blend_solid, blend_solid_mask, composite_row, composite_row_steady, fill_row, mul_mask};
 use crate::colrpaint::{ColorBitmap, ColorGlyphCache};
 use crate::filter::Graph;
 use crate::geom::{Color, IRect, Point, Rect, Transform};
@@ -945,6 +945,8 @@ struct Layer {
     filters: Vec<Filter>,
     graph: Option<Arc<Graph>>,
     clip_base: usize,
+    /// Dentro lleva lo que salio de un filtro: se compone tambien sin atajos.
+    steady: bool,
 }
 
 /// Superficie actual: (bytes, stride, origen x, origen y).
@@ -1213,7 +1215,7 @@ fn render_tile(ops: &[Op], base: &mut [u8], origin: (usize, i32, i32), tile: IRe
                     }
                     let from = (((y - region.y) * region.w + (area.x - region.x)) * 4) as usize;
                     if let Some(dst) = s.row(area.x, y, len) {
-                        composite_row(dst, &under[from..from + len * 4], Some(&sc.cov), 255, BlendMode::Normal);
+                        composite_row_steady(dst, &under[from..from + len * 4], Some(&sc.cov), 255, BlendMode::Normal);
                     }
                 }
                 sc.m1 = m;
@@ -1305,7 +1307,7 @@ fn render_tile(ops: &[Op], base: &mut [u8], origin: (usize, i32, i32), tile: IRe
                 }
                 let clip_base = clips.len();
                 clips.push(Clip { scissor: region, mask: None, mregion: region });
-                layers.push(Layer { buf, region, opacity: *opacity, blend: *bm, filters: filters.clone(), graph: graph.cloned(), clip_base });
+                layers.push(Layer { buf, region, opacity: *opacity, blend: *bm, filters: filters.clone(), graph: graph.cloned(), clip_base, steady: false });
             }
             Op::PopLayer => {
                 let Some(mut l) = layers.pop() else { continue };
@@ -1337,18 +1339,25 @@ fn render_tile(ops: &[Op], base: &mut [u8], origin: (usize, i32, i32), tile: IRe
                                 }
                             }
                             for (orow, srow) in out.chunks_exact_mut(w * 4).zip(l.buf.chunks_exact(w * 4)) {
-                                composite_row(orow, srow, None, 255, BlendMode::Normal);
+                                composite_row_steady(orow, srow, None, 255, BlendMode::Normal);
                             }
                             l.buf = out;
                         }
                         ref cf => blend::apply_color_filter(&mut l.buf, cf),
                     }
                 }
+                // Lo que sale de un filtro, y las capas que lo contienen, se componen sin saltarse
+                // lo transparente: su alfa puede decir lo que habia dentro.
+                let steady = l.steady || l.graph.is_some() || !l.filters.is_empty();
+                if let Some(below) = layers.last_mut() {
+                    below.steady |= steady;
+                }
                 let Some(parent) = clips.last() else { break };
                 let area = parent.scissor.intersect(&l.region);
                 if area.is_empty() || l.opacity == 0 {
                     continue;
                 }
+                let row = if steady { composite_row_steady } else { composite_row };
                 let mut s = surf!();
                 for y in area.y..area.bottom() {
                     let o = (((y - l.region.y) * l.region.w + (area.x - l.region.x)) * 4) as usize;
@@ -1358,7 +1367,7 @@ fn render_tile(ops: &[Op], base: &mut [u8], origin: (usize, i32, i32), tile: IRe
                         cm.get(o..o + area.w as usize)
                     });
                     if let Some(dst) = s.row(area.x, y, area.w as usize) {
-                        composite_row(dst, src, cov, l.opacity, l.blend);
+                        row(dst, src, cov, l.opacity, l.blend);
                     }
                 }
             }
