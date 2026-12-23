@@ -228,14 +228,13 @@ fn options(dir: &Path, script: &str) -> Options {
     }
 }
 
-/// La prueba se lanza a si misma para hacer de otro navegador. `sandbox::launch` no sirve: el
-/// navegador tiene que poder lanzar a su vez sus renderers.
-#[allow(clippy::disallowed_methods)]
-
 /// Las pruebas que lanzan otro navegador, de una en una: un arranque busca ventanas de su mismo
 /// ejecutable, y la del que lanzo otra prueba le pareceria una version anterior con el perfil.
 static OTHER_BROWSERS: Mutex<()> = Mutex::new(());
 
+/// La prueba se lanza a si misma para hacer de otro navegador. `sandbox::launch` no sirve: el
+/// navegador tiene que poder lanzar a su vez sus renderers.
+#[allow(clippy::disallowed_methods)]
 fn another_process(entry: &str, env: &[(&str, &std::ffi::OsStr)]) -> std::process::Child {
     let mut command = std::process::Command::new(std::env::current_exe().unwrap());
     command.args(args(entry)).envs(env.iter().copied()).stdout(std::process::Stdio::null()).spawn().unwrap()
