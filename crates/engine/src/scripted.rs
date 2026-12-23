@@ -624,11 +624,24 @@ impl Doc {
     }
 
     fn serve(&mut self, host: &mut dyn Host, q: Queue) {
-        // La cancelacion de un recorrido sale antes que nada: el titulo y lo que la pagina cambie
-        // despues son de la entrada en la que se queda.
-        let (cancels, commands): (Vec<_>, Vec<_>) = q.history_commands.into_iter().partition(|c| matches!(c, w::HistoryCommand::CancelTraverse { .. }));
-        for command in cancels {
-            host.history_command(command);
+        // Antes que nada: la politica de un `<meta>` rige tambien lo que se pidio en este turno
+        // (en Chrome las cargas salen despues de que el script acabe).
+        if !q.csp.is_empty() {
+            self.add_meta_csp(&q.csp);
+        }
+        // La cancelacion de un recorrido, o el que se aplazo y ya se hizo, salen antes que nada: el
+        // titulo y lo que la pagina cambie despues son de la entrada en la que queda.
+        let first = |c: &w::HistoryCommand| matches!(c, w::HistoryCommand::CancelTraverse { .. } | w::HistoryCommand::Traversed { .. });
+        let (moves, commands): (Vec<_>, Vec<_>) = q.history_commands.into_iter().partition(first);
+        for command in moves {
+            match command {
+                w::HistoryCommand::Traversed { url, index } => {
+                    if let Ok(u) = Url::parse(&url) {
+                        self.enter_entry(index, u);
+                    }
+                }
+                command => host.history_command(command),
+            }
         }
         // Cada titulo es de la entrada en la que se puso: el de antes de una entrada nueva sale
         // delante de ella, y el de despues, detras de todas (el navegador lo copia a la nueva).
@@ -721,6 +734,11 @@ impl Doc {
                 self.reveal(n, to);
             }
         }
+        if q.blank {
+            for load in self.js(|w| w.blank_loads()).unwrap_or_default() {
+                self.blank_load(host, load);
+            }
+        }
         // Red.
         for (sid, r, worker) in q.fetches {
             self.script_fetch(host, sid, r, worker);
@@ -803,6 +821,9 @@ impl Doc {
         }
         for (ctx, data) in q.cache {
             host.cache_send(ctx, data);
+        }
+        for (ctx, data) in q.sw {
+            host.sw_send(ctx, data);
         }
         for (ctx, op) in q.coord {
             host.coord_send(ctx, op);
@@ -978,6 +999,7 @@ impl Queue {
     /// No queda nada que atender.
     pub(crate) fn is_idle(&self) -> bool {
         self.console.is_empty()
+            && !self.blank
             && self.fullscreen.is_empty()
             && self.clipboard.is_empty()
             && self.frame_exits.is_empty()
@@ -998,6 +1020,7 @@ impl Queue {
             && self.messages.is_empty()
             && self.idb.is_empty()
             && self.cache.is_empty()
+            && self.sw.is_empty()
             && self.coord.is_empty()
             && self.credentials.is_empty()
             && self.window_navs.is_empty()
@@ -1009,6 +1032,7 @@ impl Queue {
             && !self.removed
             && self.texts.is_empty()
             && self.style_attrs.is_empty()
+            && self.csp.is_empty()
             && self.focus.is_none()
             && self.reveal.is_empty()
             && !self.scrolled

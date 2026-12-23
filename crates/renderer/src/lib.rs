@@ -11,9 +11,11 @@
 use rsm_strings as strings;
 
 pub mod fonts;
+mod history;
 pub mod identity;
 pub mod media;
 mod outbox;
 pub mod pdf_view;
 pub mod provisional;
 pub mod renderer;
+mod translate;

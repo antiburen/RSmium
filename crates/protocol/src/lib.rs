@@ -22,7 +22,7 @@ pub use types::*;
 pub use wire::{Bytes, DecodeError};
 
 /// Version del protocolo; ambos extremos deben coincidir.
-pub const PROTOCOL_VERSION: u16 = 48;
+pub const PROTOCOL_VERSION: u16 = 51;
 
 /// Codigo de salida de un renderer al que llego del navegador un mensaje que no puede leer: esta
 /// base mas la etiqueta del mensaje (0 si no se llega a leer). Ver
@@ -81,7 +81,9 @@ pub mod limits {
     pub const MAX_FIND_TEXT: usize = 1024;
     /// Codigo de una orden `js` del modo de prueba.
     pub const MAX_TEST_CODE: usize = 64 << 10;
-    pub const MAX_INPUT_TEXT: usize = 4096;
+    /// Texto de una entrada. Una composicion de Windows llega a 8192 unidades UTF-16 (dictado), que
+    /// son hasta 24576 bytes.
+    pub const MAX_INPUT_TEXT: usize = 32 << 10;
     pub const MAX_FONT_FILES: u32 = 8192;
     /// Cambios de hora de la zona del usuario que se envian al renderer.
     pub const MAX_TIME_CHANGES: usize = 1024;
@@ -125,6 +127,8 @@ pub mod limits {
     pub const MAX_IDB_CHUNK: usize = 4 << 20;
     /// Trozo maximo de la corriente de Cache Storage.
     pub const MAX_CACHE_CHUNK: usize = 4 << 20;
+    /// Trozo de la corriente de los service workers (igual que el de Cache Storage).
+    pub const MAX_SW_CHUNK: usize = 4 << 20;
     /// Bytes de un mensaje de WebSocket que recibe la pagina; entre el navegador y el renderer va
     /// en trozos de [`MAX_MESSAGE`] (`WsPart`).
     pub const MAX_WS_MESSAGE: usize = 128 << 20;

@@ -525,9 +525,6 @@ fn disposable_h264(data: &[u8], length: usize) -> bool {
     slices > 0
 }
 
-/// Muestra por la que empezar tras saltar a `at`: el ultimo fotograma clave que no pasa de
-/// `at` (o la ultima muestra, en audio); si no lo hay, una que empiece poco despues. `None`:
-/// aun no hay datos alli.
 /// Primera muestra que entregar tras resolver un salto a `at` en `i`: en Opus, Vorbis (cada paquete
 /// se solapa con el anterior) y MP3 (que toma bits de las tramas anteriores), la que contiene el
 /// punto 80 ms antes, sin pasar del principio de lo guardado ni de un cambio de configuracion.
@@ -549,6 +546,9 @@ fn preroll(t: &Track, i: usize, at: i64) -> usize {
     j
 }
 
+/// Muestra por la que empezar tras saltar a `at`: el ultimo fotograma clave que no pasa de
+/// `at` (o la ultima muestra, en audio); si no lo hay, una que empiece poco despues. `None`:
+/// aun no hay datos alli.
 fn resolve(t: &Track, at: i64, ended: bool) -> Option<usize> {
     let before = t.frames.iter().enumerate().filter(|(_, f)| f.key && f.pts <= at).max_by_key(|(_, f)| f.pts);
     if let Some((i, f)) = before {

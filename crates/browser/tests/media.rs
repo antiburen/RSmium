@@ -298,6 +298,30 @@ const say = t => console.log('R:' + t);
 const when = n => new Promise(r => v.addEventListener(n, r, { once: true }));
 </script>";
 
+/// Un `MediaSource` en un worker con el audio de [`opus_webm`]. `entero` termina el flujo,
+/// `abierto` no, y `bucle` quita y vuelve a anadir sin parar.
+const TRABAJADOR: &str = "onmessage = m => {
+  const modo = m.data;
+  if (modo === 'cierra') return close();
+  const ms = new MediaSource();
+  ms.addEventListener('sourceclose', () => postMessage('sourceclose ' + ms.sourceBuffers.length));
+  ms.addEventListener('sourceopen', async () => {
+    const datos = await (await fetch('/opus.webm')).arrayBuffer();
+    const sb = ms.addSourceBuffer('audio/webm; codecs=\"opus\"');
+    const op = f => new Promise(r => { sb.addEventListener('updateend', r, { once: true }); f(); });
+    await op(() => sb.appendBuffer(datos));
+    if (modo === 'entero') ms.endOfStream();
+    while (modo === 'bucle') {
+      await op(() => sb.remove(0, 10)); await op(() => sb.appendBuffer(datos));
+      await new Promise(r => setTimeout(r, 20));
+    }
+  }, { once: true });
+  const h = ms.handle;
+  if (modo === 'entero') { try { postMessage({ handle: h }); } catch (x) { postMessage('sin-transferir ' + x.name); } }
+  postMessage({ handle: h }, [h]);
+  if (modo === 'entero') { try { postMessage(1, [h]); } catch (x) { postMessage('otra-vez ' + x.name); } }
+};";
+
 /// WebM de 2 s con una pista Opus estereo: 100 paquetes CELT de 20 ms con bytes cualesquiera
 /// (se decodifican a ruido; no hay codificador), sin `BlockDuration`, en clusters de 1 s, y un
 /// `pre_skip` de 312 muestras como el de YouTube.
@@ -689,6 +713,50 @@ fn html(path: &str) -> Option<String> {
              say('LISTO');",
         ),
         // Opus en WebM por Media Source Extensions (el itag 251 de YouTube), sin proceso de GPU.
+        // `MediaSource` en un worker (`TRABAJADOR`): el handle, su unico uso y el final del worker.
+        "/trabajador" => page(
+            "<video muted></video>",
+            "say('hay ' + [MediaSource.canConstructInDedicatedWorker, 'handle' in MediaSource.prototype, typeof MediaSourceHandle].join(' '));
+             const sleep = ms => new Promise(r => setTimeout(r, ms));
+             const oido = [];
+             const nuevo = modo => new Promise(r => { const w = new Worker('/trabajador.js'); w.onmessage = e => { if (e.data.handle) r([w, e.data.handle]); else { oido.push(e.data); say('worker ' + e.data); } }; w.postMessage(modo); });
+             const tramos = t => t.length ? t.start(0).toFixed(1) + '-' + t.end(t.length - 1).toFixed(1) : 'nada';
+             let [w, h] = await nuevo('entero');
+             v.srcObject = h;
+             say('objeto ' + [v.srcObject === h, v.src === '', v.currentSrc === ''].join(' '));
+             await when('loadedmetadata'); say('meta ' + v.duration.toFixed(1));
+             v.play(); await when('ended');
+             say('fin ' + [v.currentTime.toFixed(1), tramos(v.buffered), tramos(v.seekable), v.currentSrc === ''].join(' '));
+             const b = document.createElement('audio'); b.muted = true; b.srcObject = h; await new Promise(r => b.onerror = r);
+             say('otro ' + b.error.code + ' ' + v.error);
+             v.load(); await when('error'); say('recarga ' + v.error.code);
+             while (!oido.includes('sourceclose 0') || !oido.includes('otra-vez DataCloneError')) await sleep(10);
+             w.terminate();
+             [w, h] = await nuevo('abierto');
+             v.srcObject = h; await when('canplay'); v.play(); while (v.currentTime < 0.3) await sleep(20);
+             say('SONANDO');
+             await new Promise(r => addEventListener('mousedown', r, { once: true }));
+             log.length = 0;
+             w.terminate(); await sleep(300);
+             const t = v.currentTime;
+             say('muerto ' + [v.readyState >= 3, v.networkState, String(v.error), v.paused, tramos(v.buffered), tramos(v.seekable)].join(' '));
+             v.currentTime = 0.1; await sleep(500);
+             say('quieto ' + [v.currentTime === t, v.seeking].join(' '));
+             say('eventos ' + log.join());
+             [w, h] = await nuevo('abierto'); v.srcObject = h; await when('canplay'); v.play();
+             w.postMessage('cierra'); while (v.buffered.length) await sleep(20);
+             say('cerrado ' + [v.readyState >= 3, String(v.error), v.paused, tramos(v.seekable)].join(' '));
+             [w, h] = await nuevo('abierto'); w.terminate();
+             v.srcObject = h; await when('error'); say('tarde ' + v.error.code);
+             say('FIN');",
+        ),
+        // La pagina se va con el worker anadiendo sin parar a un elemento que suena.
+        "/trabajador-bucle" => page(
+            "<video muted></video>",
+            "const w = new Worker('/trabajador.js');
+             w.onmessage = async e => { if (e.data.handle) { v.srcObject = e.data.handle; await when('loadedmetadata'); v.play(); say('LISTO'); } };
+             w.postMessage('bucle');",
+        ),
         "/mse-opus" => page(
             "<audio></audio>",
             "say('tipos ' + ['audio/webm; codecs=\"opus\"', 'video/webm; codecs=\"opus\"', 'audio/webm; codecs=\"vorbis\"', 'audio/webm'].map(t => MediaSource.isTypeSupported(t)).join());
@@ -851,6 +919,8 @@ fn server() -> Server {
                     ("video/mp4", mute_clip().to_vec(), true)
                 } else if path == "/opus.webm" {
                     ("audio/webm", opus_webm(), true)
+                } else if path == "/trabajador.js" {
+                    ("text/javascript", TRABAJADOR.as_bytes().to_vec(), false)
                 } else if path == "/falso.webm" {
                     // Cabecera EBML y relleno: basta para que el navegador lo tome por WebM.
                     let mut d = vec![0x1A, 0x45, 0xDF, 0xA3];
@@ -2030,6 +2100,56 @@ fn media_source_opus() {
     assert!(m.samples > 90_000 && m.mean_energy > 1e-4, "el audio no sono: {m:?}");
     // Tras un salto se decodifica desde 80 ms antes y se descarta hasta el punto pedido.
     assert_eq!(r.until("OTRA").last().unwrap(), "OTRA 2.0");
+    assert!(r.p.violations.is_empty(), "{:?}", r.p.violations);
+}
+
+/// `MediaSource` en un worker dedicado, como en Chrome: el handle se transfiere y se adjunta una
+/// sola vez, `src` y `currentSrc` siguen vacios y suena hasta el final. Si el worker termina, el
+/// elemento se queda donde esta, sin datos, sin eventos ni error, y su reproductor se cierra.
+#[test]
+fn media_source_in_a_worker() {
+    let mut r = open("/trabajador");
+    r.until("SONANDO");
+    r.settle("con reproductor", |r| !r.p.media.meters(r.page).is_empty());
+    r.click(500, 300);
+    let said = r.until("FIN");
+    println!("{said:#?}");
+    assert_eq!(said[0], "hay true false function");
+    for line in [
+        "worker sin-transferir DataCloneError",
+        "worker otra-vez DataCloneError",
+        "objeto true true true",
+        "meta 2.0",
+        "fin 2.0 0.0-2.0 0.0-2.0 true",
+        "otro 4 null",
+        "recarga 4",
+        "worker sourceclose 0",
+        "muerto true 2 null false nada nada",
+        "quieto true false",
+        "eventos ",
+        "cerrado true null false nada",
+        "tarde 4",
+    ] {
+        assert!(said.iter().any(|s| s == line), "falta «{line}»: {said:?}");
+    }
+    r.settle("sin reproductores", |r| r.p.media.meters(r.page).is_empty());
+    assert!(r.p.violations.is_empty(), "{:?}", r.p.violations);
+}
+
+/// El orden contrario: la pagina se va mientras su worker anade. No queda nada esperando: el
+/// documento siguiente carga y repite todo lo anterior con workers nuevos.
+#[test]
+fn leaving_a_page_whose_worker_is_appending_leaves_nothing_behind() {
+    let mut r = open("/trabajador-bucle");
+    r.until("LISTO");
+    let client = Client::new(Config { incognito: true, ..Config::default() }).unwrap();
+    let url = format!("http://127.0.0.1:{}/mse-opus", r.server.port);
+    let (head, body, _) = client.fetch(Request::navigate(Url::parse(&url).unwrap())).collect().unwrap();
+    let doc = r.p.load_document(r.page, &head, String::new(), 2).unwrap();
+    assert!(r.p.media.meters(r.page).is_empty());
+    r.p.document_data(r.page, doc, &body);
+    r.p.document_end(r.page, doc, None);
+    r.until("anadido");
     assert!(r.p.violations.is_empty(), "{:?}", r.p.violations);
 }
 

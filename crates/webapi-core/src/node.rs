@@ -201,8 +201,8 @@ fn node_value_get(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
 }
 fn node_value_set(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     if let Some(a) = crate::attrs::attr_of(cx, rt, call.this) {
-        let v = if call.arg(0).is_null() { String::new() } else { arg_str(cx, rt, call, 0)? };
-        crate::attrs::set_attr_value(cx, rt, a, &v)?;
+        let v = if call.arg(0).is_null() { rt.string("")? } else { call.arg(0) };
+        crate::attrs::set_attr_value(cx, rt, a, v)?;
         return UNDEF;
     }
     let n = this_node(cx, rt, call)?;
@@ -211,7 +211,7 @@ fn node_value_set(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     }
     UNDEF
 }
-fn text_content_get(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
+pub(crate) fn text_content_get(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     if let Some(a) = crate::attrs::attr_of(cx, rt, call.this) {
         let v = crate::attrs::attr_value(cx, a);
         return sv(rt, &v);
@@ -225,8 +225,8 @@ fn text_content_get(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
 }
 fn text_content_set(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     if let Some(a) = crate::attrs::attr_of(cx, rt, call.this) {
-        let v = if call.arg(0).is_null() { String::new() } else { arg_str(cx, rt, call, 0)? };
-        crate::attrs::set_attr_value(cx, rt, a, &v)?;
+        let v = if call.arg(0).is_null() { rt.string("")? } else { call.arg(0) };
+        crate::attrs::set_attr_value(cx, rt, a, v)?;
         return UNDEF;
     }
     let n = this_node(cx, rt, call)?;

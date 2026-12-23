@@ -52,6 +52,11 @@ fn server() -> (u16, Asked) {
     const FIXED: &str = "<!doctype html><title>fijo</title><script>sessionStorage.setItem('k', 'fijo'); document.title = 'lista'</script>";
     const STORED: &str = "<!doctype html><title>almacen</title><script>function ver() { document.title = 's_' + (sessionStorage.getItem('k') || 'nada') } \
         addEventListener('pageshow', ver); ver()</script>";
+    // Alta. Va poniendo en el titulo `history.state.n`, el desplazamiento, las entradas que ve, el
+    // estado de la actual y si su clave es la que la pagina apunto.
+    const TALL: &str = "<!doctype html><title>alta</title><body style='height:5000px'><script>setInterval(function () { \
+        var e = navigation.currentEntry, s = history.state; document.title = [s ? s.n : 'nada', Math.round(scrollY), \
+        navigation.entries().length, e.getState() || '-', s && s.k === e.key ? 'k' : '-'].join('_') }, 20)</script>";
     // Pone en el titulo las cookies que ve.
     const COOKIE: &str = "<!doctype html><title>galleta</title><script>document.title = 'c_' + (document.cookie || 'ninguna')</script>";
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -88,6 +93,8 @@ fn server() -> (u16, Asked) {
                         FIXED
                     } else if asks("/almacen/ver") {
                         STORED
+                    } else if asks("/alta") || asks("/alta/dos") {
+                        TALL
                     } else {
                         PAGE
                     };
@@ -639,6 +646,51 @@ fn session_storage_leaves_the_disk_with_the_data_and_with_the_setting() {
     b.run(&["esperar_titulo s_nada 180\n".into(), note(), "salir\n".into()].concat());
     assert!(file.exists());
     b.run("esperar_titulo s_fijo 180\norden inicio_nueva\nsalir\n");
+    assert!(!file.exists());
+    b.remove();
+}
+
+/// El atras y adelante de cada pestana vuelve con ella: `history.state`, lo de la Navigation API
+/// y el desplazamiento. El estado no queda en disco para los sitios que se borran al salir, ni
+/// nada de ello tras borrar los datos o sin «continuar».
+#[test]
+fn restoring_brings_back_the_history_of_each_tab() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let b = Browser::new("historial");
+    let file = b.dir.join("perfil").join("sesion-historial.bin");
+    let first = [
+        "orden inicio_continuar\n".to_string(),
+        format!("navegar http://127.0.0.1:{}/alta\nesperar_carga\nesperar_titulo nada_0_1_-_- 180\n", b.port),
+        "js scrollTo(0, 100)\nesperar_desplazamiento 100 180\n".into(),
+        // Con un gesto: sin el, atras de la interfaz se saltaria la entrada que deja atras.
+        "clic 200 300\njs navigation.updateCurrentEntry({ state: 'a' }); history.pushState({ n: 1 }, '', '/alta/dos'); history.replaceState({ n: 1, k: navigation.currentEntry.key }, ''); navigation.updateCurrentEntry({ state: 'b' }); scrollTo(0, 300)\n".into(),
+        "esperar_titulo 1_300_2_b_k 180\nesperar_desplazamiento 300 180\nsalir\n".into(),
+    ];
+    b.run(&first.concat());
+    assert!(file.exists());
+    // La pestana vuelve como estaba; atras, la entrada anterior donde se dejo, y otra vez adelante.
+    let second = [
+        "esperar_titulo 1_300_2_b_k 180\n",
+        "tecla alt+left\nesperar_titulo nada_100_2_a_- 180\n",
+        "tecla alt+right\nesperar_titulo 1_300_2_b_k 180\n",
+        "orden borrar_al_salir_sitio\nsalir\n",
+    ];
+    b.run(&second.concat());
+    // De un sitio que se borra al salir quedan las entradas y el desplazamiento, sin su estado.
+    let third = [
+        "esperar_titulo nada_300_2_-_- 180\n",
+        "tecla alt+left\nesperar_titulo nada_100_2_-_- 180\n",
+        "orden borrar_al_salir_sitio\n",
+        "tecla alt+right\nesperar_titulo nada_300_2_-_- 180\n",
+        "js history.replaceState({ n: 2 }, '')\nesperar_titulo 2_300_2_-_- 180\n",
+        // Se borran los datos desde otra pestana.
+        "tecla ctrl+t\nesperar_titulo Nueva 180\norden borrar_datos\ntecla ctrl+1\nsalir\n",
+    ];
+    b.run(&third.concat());
+    b.run("esperar_titulo nada_300_1_-_- 180\norden inicio_nueva\nsalir\n");
+    // Sin «continuar», el atras y adelante no se deja en disco.
     assert!(!file.exists());
     b.remove();
 }

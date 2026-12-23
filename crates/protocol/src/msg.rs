@@ -24,6 +24,7 @@ wire_enum! {
     // rango 400..=499: Cache Storage (400..=409) y coordinacion entre pestanas, BroadcastChannel y
     // Web Locks (410..=419)
     // rango 500..=599: claves de acceso (WebAuthn)
+    // rango 600..=609: service workers
     /// Del navegador al renderer.
     pub enum ToRenderer {
         /// Primer mensaje tras `Hello`. `font_index` es el indice de caras de `rsm_text::db::encode_index`.
@@ -77,6 +78,9 @@ wire_enum! {
         },
         /// Las entradas cambiaron sin recorrerlas (el documento vuelve de la cache de ida y vuelta).
         HistoryList = 75 { page: PageId, doc: DocumentId, history: HistoryView },
+        /// El usuario deja `doc` desde la interfaz hacia la entrada `key` de su historial, que es
+        /// de otro documento: `navigate` no cancelable antes de irse.
+        TraversalLeaving = 76 { page: PageId, doc: DocumentId, key: String },
         SetColorScheme = 26 { scheme: ColorScheme },
         Ping = 27 { seq: u32 },
         Shutdown = 28 {},
@@ -213,6 +217,12 @@ wire_enum! {
         /// Trozo de la corriente de respuestas de Cache Storage (formato de `rsm_cache_wire`) para
         /// el documento (`ctx` 0) o uno de sus workers.
         Cache = 400 { page: PageId, doc: DocumentId, ctx: u32, data: Bytes },
+        /// Trozo de la corriente de mensajes de los service workers (`rsm_sw::op`) para el documento
+        /// (`ctx` 0) o el hilo de su service worker.
+        ServiceWorker = 600 { page: PageId, doc: DocumentId, ctx: u32, data: Bytes },
+        /// El documento (la pagina oculta de un service worker) arranca su hilo con el script `url`;
+        /// `start` es el primer mensaje que recibe (`rsm_sw::op::START`).
+        StartServiceWorker = 601 { page: PageId, doc: DocumentId, url: String, module: bool, start: Bytes },
         /// Mensaje de un `BroadcastChannel` del mismo origen y particion para los canales
         /// `channels` del documento (`ctx` 0) o de uno de sus workers (structured clone).
         Broadcast = 410 { page: PageId, doc: DocumentId, ctx: u32, channels: Vec<u32>, data: Bytes },
@@ -255,6 +265,7 @@ wire_enum! {
     // rango 400..=499: Cache Storage (400..=409) y coordinacion entre pestanas, BroadcastChannel y
     // Web Locks (410..=419)
     // rango 500..=599: claves de acceso (WebAuthn)
+    // rango 600..=609: service workers
     /// Del renderer al navegador. Todo se valida como hostil.
     pub enum ToBrowser {
         Hello = 1 { version: u16 },
@@ -286,6 +297,8 @@ wire_enum! {
         GetCookies = 13 { page: PageId, doc: DocumentId, request: RequestId },
         SetCookie = 14 { page: PageId, doc: DocumentId, line: String },
         Storage = 15 { page: PageId, doc: DocumentId, request: RequestId, op: StorageOp },
+        /// Desplazamiento del documento, para volver a el desde el historial o al restaurar la sesion.
+        ScrollPosition = 38 { page: PageId, doc: DocumentId, x: f32, y: f32 },
         /// Escritura en el `sessionStorage` del documento superior (solo si su `ScriptContext` lo
         /// traia), sin respuesta.
         SessionStorage = 39 { page: PageId, doc: DocumentId, op: StorageOp },
@@ -432,6 +445,9 @@ wire_enum! {
         Credentials = 500 { page: PageId, doc: DocumentId, op: CredentialsOp },
         /// Termino el worker `ctx` (nunca 0) del documento: se van sus canales, locks y peticiones.
         CoordGone = 412 { page: PageId, doc: DocumentId, ctx: u32 },
+        /// Trozo de la corriente de mensajes de los service workers (`rsm_sw::op`) del documento
+        /// (`ctx` 0) o del hilo de su service worker.
+        ServiceWorker = 600 { page: PageId, doc: DocumentId, ctx: u32, data: Bytes },
         /// Abre el WebSocket `socket` (numero que elige el renderer, unico en la pagina). La
         /// conexion la hace el navegador, que comprueba origen, contenido mixto y red local.
         WsOpen = 100 { page: PageId, doc: DocumentId, socket: u32, url: String, protocols: Vec<String> },
@@ -530,6 +546,22 @@ fn check_timing(t: &ResourceTiming) -> Result<(), DecodeError> {
     max_len(&t.next_hop_protocol, 16, "protocolo")
 }
 
+impl InputEvent {
+    /// Deja el texto y el cursor de una composicion como los admite el renderer: el sistema puede dar
+    /// uno mas largo, o un cursor en medio de un caracter.
+    pub fn fit(&mut self) {
+        let cut = |text: &mut String| text.truncate(text.floor_char_boundary(limits::MAX_INPUT_TEXT));
+        match self {
+            InputEvent::Text { text } | InputEvent::ImeCommit { text } => cut(text),
+            InputEvent::ImePreedit { text, cursor } => {
+                cut(text);
+                *cursor = cursor.map(|c| text.floor_char_boundary(c as usize) as u32);
+            }
+            _ => {}
+        }
+    }
+}
+
 fn check_input(e: &InputEvent) -> Result<(), DecodeError> {
     match e {
         InputEvent::Text { text } | InputEvent::ImeCommit { text } => max_len(text, limits::MAX_INPUT_TEXT, "texto"),
@@ -616,11 +648,26 @@ impl ToRenderer {
                 check_url(url)
             }
             HistoryList { history, .. } => check(history.is_valid(), "historial"),
+            TraversalLeaving { key, .. } => max_len(key, limits::MAX_HISTORY_KEY, "clave de historial"),
             Environment { time_zone, languages, .. } => {
                 check(time_zone.len() <= limits::MAX_TIME_CHANGES && time_zone.iter().all(|c| c.1.abs() <= 24 * 60), "zona horaria")?;
                 check(languages.len() <= 32 && languages.iter().all(|l| l.len() <= 64), "idiomas")
             }
-            ScriptContext { cookies, local, session, visited, referrer, history_length, history, navigation, navigation_kind, redirects, features, sandbox, .. } => {
+            ScriptContext {
+                cookies,
+                local,
+                session,
+                visited,
+                referrer,
+                history_length,
+                history,
+                navigation,
+                navigation_kind,
+                redirects,
+                features,
+                sandbox,
+                ..
+            } => {
                 let session = session.items.iter().map(|i| i.0.len() + i.1.len()).sum::<usize>();
                 check(session <= limits::MAX_STORAGE_ITEM, "almacenamiento de sesion")?;
                 check(history.is_valid(), "historial")?;
@@ -680,6 +727,11 @@ impl ToRenderer {
             Locks { event, .. } => check(event.is_valid(), "Web Locks"),
             Credentials { event, .. } => check(event.is_valid(), "claves de acceso"),
             Cache { data, .. } => check(data.0.len() <= limits::MAX_CACHE_CHUNK && !data.0.is_empty(), "cache storage"),
+            ServiceWorker { data, .. } => check(data.0.len() <= limits::MAX_SW_CHUNK && !data.0.is_empty(), "service worker"),
+            StartServiceWorker { url, start, .. } => {
+                max_len(url, limits::MAX_URL, "url")?;
+                check(start.0.len() <= limits::MAX_SW_CHUNK && !start.0.is_empty(), "service worker")
+            }
             WsOpened { protocol, extensions, .. } => {
                 max_len(protocol, 1024, "subprotocolo")?;
                 max_len(extensions, 1024, "extensiones")
@@ -827,6 +879,7 @@ impl ToBrowser {
             Credentials { op, .. } => check(op.is_valid(), "claves de acceso"),
             CoordGone { ctx, .. } => check(*ctx != 0, "worker"),
             Cache { data, .. } => check(data.0.len() <= limits::MAX_CACHE_CHUNK && !data.0.is_empty(), "cache storage"),
+            ServiceWorker { data, .. } => check(data.0.len() <= limits::MAX_SW_CHUNK && !data.0.is_empty(), "service worker"),
             NavigateFrame { name, url, method, body, content_type, window, .. } => {
                 check(window.as_ref().is_none_or(WindowRef::is_valid), "ventana")?;
                 check_url(url)?;
@@ -877,6 +930,7 @@ impl ToBrowser {
             }
             HistoryTraverse { key, .. } | HistoryTraverseCanceled { key, .. } => max_len(key, limits::MAX_HISTORY_KEY, "historial"),
             HistoryNavigationState { state, .. } => check(state.0.len() <= limits::MAX_HISTORY_STATE, "historial"),
+            ScrollPosition { x, y, .. } => check(x.is_finite() && y.is_finite(), "desplazamiento"),
             HistoryGo { delta, .. } => check(delta.abs() <= 1000, "historial"),
             TextInputState { caret, .. } => check(caret.is_sane(), "cursor de texto"),
             AutofillFocus { field, .. } => check(field.as_ref().is_none_or(|f| f.rect.is_sane()), "campo de autorrelleno"),

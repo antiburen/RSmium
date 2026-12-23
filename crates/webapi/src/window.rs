@@ -5,7 +5,7 @@ use crate::cx::{Cx, DocSlot};
 use crate::editing::UserEdit;
 use crate::forms::ControlState;
 use crate::global::WindowOptions;
-use crate::host::{ClipboardData, ClipboardOutcome, Host};
+use crate::host::{BlankLoad, ClipboardData, ClipboardOutcome, Host};
 use rsm_dom::{Document, NodeId};
 use rsm_html::Parser;
 use rsm_js::{Runtime, Value};
@@ -177,6 +177,9 @@ impl Window {
         let cx = &self.cx;
         self.rt
             .hold_values(|rt| {
+                if !crate::worker::is_worker(cx) {
+                    rsm_webapi_media::remote::hide_in_window(cx, rt);
+                }
                 crate::canvas::hide_if_unsupported(cx, rt)?;
                 crate::webgl::hide_disabled(cx, rt)?;
                 crate::subtle::hide_if_insecure(cx, rt)
@@ -629,6 +632,10 @@ impl Window {
     /// Ya se disparo `DOMContentLoaded`.
     pub fn dom_content_loaded(&self) -> bool {
         self.cx.page.borrow().scripts.dcl_fired
+    }
+    /// `history.scrollRestoration` es `manual`: la pagina pone ella el desplazamiento.
+    pub fn scroll_restoration_manual(&self) -> bool {
+        self.cx.page.borrow().scroll_restoration_manual
     }
     /// Todos los recursos cargaron: `readyState` `complete`, `load` y `pageshow`. Solo la
     /// primera vez: lo que un script cargue despues no repite los avisos.
@@ -1127,6 +1134,14 @@ impl Window {
             .and_then(Result::ok)
             .unwrap_or(Outcome::Proceed)
     }
+    /// El usuario deja el documento desde la interfaz hacia la entrada `key` (ver
+    /// [`history::leaving`]).
+    pub fn history_leaving(&mut self, key: &str) {
+        let key = key.to_string();
+        self.run(move |cx, rt| {
+            let _ = history::leaving(cx, rt, &key);
+        });
+    }
     /// El historial volvio a la entrada `index` de este documento (0, la que lo cargo), con `url`.
     pub fn history_traversed(&mut self, url: &str, index: u32, list: Option<HistoryList>) {
         let url = url.to_string();
@@ -1167,6 +1182,14 @@ impl Window {
             let _ = crate::extras::on_resize(cx, rt);
             let _ = crate::window_api::evaluate_media(cx, rt);
         });
+    }
+    /// Lo que piden los documentos en blanco de los marcos (ver [`Host::blank_changed`]).
+    pub fn blank_loads(&mut self) -> Vec<BlankLoad> {
+        self.run(rsm_webapi_frames::loads::take).unwrap_or_default()
+    }
+    /// Termino la peticion `id` de un documento en blanco; `natural`: el tamano de la imagen.
+    pub fn blank_done(&mut self, id: u32, ok: bool, natural: Option<(u32, u32)>) {
+        self.run(move |cx, rt| rsm_webapi_frames::loads::done(cx, rt, id, ok, natural));
     }
     /// Un elemento termino de cargar su recurso (`img`, `link`, `style`, `iframe`...):
     /// dispara `load` o `error` y resuelve `img.decode()`.
@@ -1226,6 +1249,24 @@ impl Window {
             crate::worker::cache_to_worker(&self.cx, ctx, data);
         }
     }
+    /// Corriente de los service workers del navegador (ver [`Host::sw_send`]): `ctx` 0 es esta
+    /// ventana; otro, el hilo de su service worker.
+    pub fn sw_message(&mut self, ctx: u32, data: &[u8]) {
+        if ctx == 0 {
+            let data = data.to_vec();
+            self.run(move |cx, rt| {
+                let _ = rsm_webapi_sw::receive(cx, rt, &data);
+            });
+        } else {
+            crate::worker::sw_to_worker(&self.cx, ctx, data);
+        }
+    }
+    /// La pagina oculta de un service worker arranca su hilo con el script `url`; `start` es el
+    /// primer mensaje que le manda el navegador.
+    pub fn start_service_worker(&mut self, url: &str, module: bool, start: Vec<u8>) {
+        let url = url.to_string();
+        self.run(move |cx, rt| crate::worker::start_service_worker(cx, rt, &url, module, start));
+    }
     /// Novedad de `BroadcastChannel` o Web Locks del navegador (ver [`Host::coord_send`]): `ctx`
     /// 0 es esta ventana; otro, el worker con ese numero.
     pub fn coord_event(&mut self, ctx: u32, ev: crate::host::CoordEvent) {
@@ -1256,9 +1297,23 @@ impl Window {
         self.run(move |cx, rt| crate::mse::attach(cx, rt, &url, node)).unwrap_or(false)
     }
 
+    /// Adjunta a `node` el `MediaSource` de worker de su `srcObject` (el `MediaSourceHandle` con
+    /// ese numero). `false` si ya se uso o su worker no esta.
+    pub fn media_object_attach(&mut self, object: u64, node: NodeId) -> bool {
+        self.run(move |cx, rt| rsm_webapi_media::remote::attach(cx, rt, object, node)).unwrap_or(false)
+    }
+
     /// `node` deja de usar su `MediaSource`, si tenia.
     pub fn media_source_detach(&mut self, node: NodeId) {
-        self.run(move |cx, rt| crate::mse::detach(cx, rt, node));
+        self.run(move |cx, rt| {
+            crate::mse::detach(cx, rt, node);
+            rsm_webapi_media::remote::detach(cx, rt, node);
+        });
+    }
+
+    /// En un worker: lo que dice la ventana sobre el `MediaSource` de un handle.
+    pub(crate) fn media_down(&mut self, m: crate::worker::MediaDown) {
+        self.queue_task(Box::new(move |cx, rt| rsm_webapi_media::remote::down(cx, rt, m)));
     }
 
     /// El navegador respondio a `document.requestStorageAccess()` (la peticion `id` que paso
@@ -1361,6 +1416,9 @@ impl Window {
 
     pub fn media_notice(&mut self, node: NodeId, notice: crate::MediaNotice) {
         self.run(move |cx, rt| {
+            if matches!(notice, crate::MediaNotice::Fire("timeupdate" | "seeking")) {
+                rsm_webapi_media::remote::tick(cx, rt, node);
+            }
             let _ = crate::media::notice(cx, rt, node, notice);
         });
     }
@@ -1573,7 +1631,13 @@ impl Window {
 const AREAS: crate::areas::Areas = crate::areas::Areas {
     media_register: crate::media::register,
     mse_register: crate::mse::register,
+    media_handle_is: rsm_webapi_media::remote::is_handle,
+    media_handle_export: rsm_webapi_media::remote::export,
+    media_handle_import: rsm_webapi_media::remote::import,
+    media_up: rsm_webapi_media::remote::up,
+    media_gone: rsm_webapi_media::remote::gone,
     webgl_register: crate::webgl::register,
+    inner_frame: rsm_webapi_frames::written::inner_frame,
     canvas_register: rsm_webapi_canvas::canvas2d::register,
     canvas_install: rsm_webapi_canvas::canvas2d::install,
     crypto_register: crate::subtle::register,
@@ -1583,6 +1647,7 @@ const AREAS: crate::areas::Areas = crate::areas::Areas {
     permissions_register: crate::permissions::register,
     credentials_register: rsm_webapi_credentials::register,
     trusted_register: crate::trusted::register,
+    trusted_value: crate::trusted::value,
     trusted_types: crate::trusted::trusted_types,
     compat_register: crate::compat::register,
     compat_install: crate::compat::install,
@@ -1599,6 +1664,11 @@ const AREAS: crate::areas::Areas = crate::areas::Areas {
     cache_install: rsm_webapi_cache::install,
     cache_relay: rsm_webapi_cache::relay_up,
     cache_relay_gone: rsm_webapi_cache::relay_gone,
+    service_install: rsm_webapi_sw::install,
+    service_scope: rsm_webapi_sw::scope,
+    service_receive: rsm_webapi_sw::receive,
+    service_evaluated: rsm_webapi_sw::evaluated,
+    service_exited: rsm_webapi_sw::exited,
     media_element: crate::media::element,
     media_video: |c| rsm_webapi_media::pip::video(crate::media::video(c)),
     media_document: rsm_webapi_media::pip::document,

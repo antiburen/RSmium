@@ -556,6 +556,10 @@ pub trait Host {
     fn console(&mut self, level: ConsoleLevel, message: &str, source: &str, line: u32) {
         let _ = (level, message, source, line);
     }
+    /// Desplazamiento del documento que se va a dejar por otra entrada suya.
+    fn scroll_position(&mut self, x: f32, y: f32) {
+        let _ = (x, y);
+    }
     /// `history.go(delta)`.
     fn history_go(&mut self, delta: i32) {
         let _ = delta;
@@ -596,6 +600,11 @@ pub trait Host {
     /// Mensajes de Cache Storage del documento (`ctx` 0) para el navegador; las respuestas llegan
     /// con [`crate::Page::cache_message`].
     fn cache_send(&mut self, ctx: u32, data: Vec<u8>) {
+        let _ = (ctx, data);
+    }
+    /// Mensajes de los service workers del documento (`ctx` 0) o de su hilo; las respuestas
+    /// llegan con `Page::sw_message`.
+    fn sw_send(&mut self, ctx: u32, data: Vec<u8>) {
         let _ = (ctx, data);
     }
     /// `BroadcastChannel` y Web Locks del documento (`ctx` 0) o de un worker suyo; las
@@ -874,6 +883,10 @@ pub trait ScriptServices {
     }
     /// WebGL 2 activado (oculto por defecto mientras no este completo).
     fn webgl2_enabled(&mut self) -> bool {
+        false
+    }
+    /// El navegador ofrece service workers a este documento.
+    fn service_workers(&mut self) -> bool {
         false
     }
 }

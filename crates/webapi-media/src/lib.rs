@@ -7,7 +7,7 @@
 #![allow(clippy::type_complexity, clippy::too_many_arguments)]
 
 // Modulos del nucleo con sus rutas de siempre (`crate::cx`...).
-use rsm_webapi_core::{areas, bind, csp, cx, domcore, element, eventloop, events, exc, obj, page};
+use rsm_webapi_core::{areas, bind, csp, cx, domcore, element, eventloop, events, exc, obj, page, worker};
 use rsm_webapi_host::host;
 
 #[doc(hidden)]
@@ -19,6 +19,8 @@ pub mod mse;
 mod mse_parse;
 #[doc(hidden)]
 pub mod pip;
+#[doc(hidden)]
+pub mod remote;
 #[doc(hidden)]
 pub mod session;
 #[doc(hidden)]

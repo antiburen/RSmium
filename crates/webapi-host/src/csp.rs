@@ -138,10 +138,16 @@ impl Policy {
         }
     }
 
+    /// `require-trusted-types-for 'script'`: los sumideros piden valores de Trusted Types.
+    pub fn requires_trusted_types(&self) -> bool {
+        self.effective(&["require-trusted-types-for"]).is_some_and(|l| Self::has(l, "'script'"))
+    }
+
     /// Si niega compilar una cadena: la directiva que lo hace (nombre y fuentes) y si pide una
-    /// muestra del codigo en el aviso (`'report-sample'`).
-    pub fn eval_violation(&self) -> Option<(String, bool)> {
-        if self.allows_eval() {
+    /// muestra del codigo en el aviso (`'report-sample'`). `trusted`: alguna politica que bloquea
+    /// exige Trusted Types, y entonces `'trusted-types-eval'` lo permite.
+    pub fn eval_violation(&self, trusted: bool) -> Option<(String, bool)> {
+        if self.allows_eval() || trusted && self.list(Kind::Eval).is_some_and(|l| Self::has(l, "'trusted-types-eval'")) {
             return None;
         }
         let (name, list) = ["script-src", "default-src"].iter().find_map(|d| self.directives.iter().find(|(n, _)| n == d))?;

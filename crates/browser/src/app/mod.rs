@@ -41,6 +41,8 @@ use window::{BrowserWindow, Focus, Overlay};
 /// Presentaciones de lienzos WebGL compuestos por la GPU que pidieron volver a presentar la ventana
 /// (diagnostico: modo de prueba).
 pub(crate) static GL_FRAMES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// Pinturas de ventana presentadas por GDI, sin el proceso de GPU (diagnostico: modo de prueba).
+pub(crate) static GDI_FRAMES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Veces que una pagina se dio por colgada (diagnostico: modo de prueba).
 pub(crate) static HANGS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -703,6 +705,10 @@ impl App {
     /// corra ningun script: si no, `screenX` y compania valdrian 0 hasta el primer repintado).
     fn push_screen_to(&mut self, w: usize, page: rsm_protocol::PageId) {
         let win = &self.windows[w];
+        // Minimizada no esta en ningun sitio: sus paginas siguen viendo el ultimo.
+        if win.win.is_minimized() {
+            return;
+        }
         let r = |r: rsm_sys::window::Rect| rsm_protocol::Rect::new(r.x, r.y, r.width, r.height);
         let (screen, avail, window) = (r(win.win.monitor_rect()), r(win.win.monitor_work_area()), r(win.win.frame_rect()));
         self.s.procs.set_tab_screen(page, screen, avail, window);
@@ -853,7 +859,7 @@ impl App {
             if sess != self.s.profile.session {
                 self.s.profile.save_session(sess);
             }
-            self.save_tab_storage();
+            self.save_tab_data();
         }
     }
 
@@ -973,7 +979,7 @@ impl App {
             && self.s.profile.settings.startup == profile::STARTUP_CONTINUE
             && !self.s.profile.session.is_empty();
         if restore {
-            let saved = self.s.profile.session_storage.clone();
+            let saved = self.saved_tab_data();
             for (k, sw) in self.s.profile.session.clone().iter().enumerate() {
                 self.restore_window(el, sw, k, &saved);
             }
@@ -1014,19 +1020,14 @@ impl App {
     }
 
     /// `k`: su posicion en la sesion, para lo que `saved` tiene de cada pestana.
-    fn restore_window(&mut self, el: &EventLoop, sw: &SessionWindow, k: usize, saved: &[profile::SessionArea]) {
+    fn restore_window(&mut self, el: &EventLoop, sw: &SessionWindow, k: usize, saved: &crate::session_store::SavedTabs) {
         let Some(w) = self.create_window(el, false) else { return };
         for (i, st) in sw.tabs.iter().enumerate() {
             let Ok(url) = Url::parse(&st.url) else { continue };
             let t = self.new_tab(w, i, false);
             let tab = &mut self.windows[w].tabs[t];
             tab.pinned = st.pinned;
-            crate::session_store::restore(tab, saved, k, i, &st.url);
-            tab.commit_entry(
-                Entry { url: url.clone(), title: st.title.clone(), favicon: None, post: false, doc: None, state: Default::default() },
-                Transition::Generated,
-                false,
-            );
+            saved.restore(tab, k, i, st, &url);
             // Sin cargar: las delanteras las carga `load_restored` y las demas, al activarlas.
             tab.view = match Internal::from_url(&url) {
                 Some(i) => View::Internal(i),
@@ -1308,6 +1309,7 @@ impl App {
         let incog = self.windows[w].incognito;
         // Sin peticion de la pagina: la pide la interfaz (el usuario).
         let ui = req.is_none();
+        let from_page = !ui && !matches!(tr, Transition::Reload | Transition::BackForward(_));
         let mut r = req.unwrap_or_else(|| Request::navigate(url.clone()));
         let initiator = r.initiator.as_ref().map(|o| o.serialize());
         let idempotent = matches!(r.method, rsm_net::Method::Get | rsm_net::Method::Head) && r.body.is_empty();
@@ -1346,6 +1348,7 @@ impl App {
             replace: false,
             started: Instant::now(),
             gesture,
+            from_page,
             click,
             initiator,
             held: None,
@@ -1400,13 +1403,28 @@ impl App {
 
     /// `user`: desde la interfaz (no lo pide la pagina).
     fn go_history(&mut self, w: usize, t: usize, delta: i32, user: bool) {
-        let tab = &self.windows[w].tabs[t];
+        let tab = &mut self.windows[w].tabs[t];
         let Some(i) = tab.index else { return };
-        let j = i as i64 + delta as i64;
-        if j < 0 || j as usize >= tab.entries.len() {
-            return;
+        let j = if user {
+            // La interfaz se salta lo que la pagina anadio sin gesto, y sus gestos anteriores
+            // dejan de valer para anadir mas.
+            let Some(j) = tab.interface_target(delta) else { return };
+            tab.activated = false;
+            j
+        } else {
+            let j = i as i64 + i64::from(delta);
+            if j < 0 || j as usize >= tab.entries.len() {
+                return;
+            }
+            j as usize
+        };
+        // A otro documento: el que se deja ve `navigate` (`history.back()` ya lo aviso el).
+        if user && tab.same_document_index(j).is_none() {
+            let key = tab.entries[j].state.key.clone();
+            if let Some((page, (_, doc))) = tab.page.zip(tab.index.and_then(|i| tab.entries.get(i)?.doc)) {
+                self.s.procs.traversal_leaving(page, doc, key);
+            }
         }
-        let j = j as usize;
         if self.restore_cached(w, t, j, user) {
             return;
         }
@@ -1640,7 +1658,7 @@ impl App {
             (!origin.is_opaque()).then(|| permissions::saved(&self.s.profile.settings, &self.s.incog_permissions, incog, &origin.serialize(), kind)).flatten();
         self.s.procs.set_clipboard_permission(page, decided);
         self.s.procs.tab_page(self.windows[w].tabs[t].id, page);
-        self.s.procs.set_session_storage(page, self.windows[w].tabs[t].storage.clone());
+        self.s.procs.set_session_storage(page, self.windows[w].tabs[t].storage_for_page());
         let kind = self.windows[w].tabs[t].nav.as_ref().map_or(0, |n| match n.transition {
             Transition::Reload => 1,
             Transition::BackForward(_) => 2,
@@ -1682,6 +1700,11 @@ impl App {
         }
         let url = head.url.clone();
         entry.doc = Some((page, doc));
+        // Una navegacion de la propia pagina que anade entrada, sin gesto en ella, deja fuera
+        // de atras las que se abandonan. El documento que llega empieza sin gestos.
+        if tb.nav.as_ref().is_some_and(|n| n.from_page) && tr == Transition::Link && !replace {
+            tb.page_adds_entry();
+        }
         tb.commit_entry(entry, tr, replace);
         tb.cacheable =
             matches!(url.scheme(), "http" | "https") && !head.headers.get_list("cache-control").iter().any(|d| d.trim().eq_ignore_ascii_case("no-store"));
@@ -1740,6 +1763,7 @@ impl App {
             | PageEvent::HistoryTraverse { page, .. }
             | PageEvent::HistoryTraverseCanceled { page, .. }
             | PageEvent::NavigationState { page, .. }
+            | PageEvent::Scrolled { page, .. }
             | PageEvent::Reload { page }
             | PageEvent::Download { page, .. }
             | PageEvent::Audible { page, .. }
@@ -1947,7 +1971,11 @@ impl App {
             PageEvent::Clipboard { data, reply, .. } => self.page_copies(w, t, data, reply),
             PageEvent::SameDocument { url, replace, key, id, state, history_state, .. } => {
                 let tb = &mut self.windows[w].tabs[t];
-                let entry = tb.same_document_entry(url, replace, crate::history::EntryState { key, id, origin: None, state, history_state });
+                if !replace {
+                    tb.page_adds_entry();
+                }
+                let state = crate::history::EntryState { key, id, state, history_state, ..Default::default() };
+                let entry = tb.same_document_entry(url, replace, state);
                 tb.commit_entry(entry, Transition::Link, replace);
                 self.windows[w].damage_strip();
             }
@@ -1964,6 +1992,7 @@ impl App {
                 }
             }
             PageEvent::NavigationState { state, .. } => self.windows[w].tabs[t].hold_navigation_state(state),
+            PageEvent::Scrolled { x, y, .. } => self.windows[w].tabs[t].note_scroll(page, (x, y)),
             PageEvent::TextInput { editable, caret, .. } => {
                 if active {
                     let win = &self.windows[w];
@@ -2243,6 +2272,14 @@ impl App {
                     ) {
                         let tb = self.windows[w].tab_mut();
                         tb.input_seq = tb.input_seq.wrapping_add(1);
+                        // Con el gesto pueden volver a contar entradas: atras deja de estar apagado.
+                        if activates(&ev) {
+                            let before = (tb.can_back(), tb.can_forward());
+                            tb.user_activates();
+                            if before != (tb.can_back(), tb.can_forward()) {
+                                self.windows[w].damage_strip();
+                            }
+                        }
                     }
                     // Que atienda solo se vigila en la ventana que esta en primer plano.
                     self.s.procs.set_window_focused(p, self.windows[w].focused);
@@ -2269,6 +2306,7 @@ impl App {
             Cmd::DuplicateTab(i) => {
                 if let Some(u) = self.windows[w].tabs.get(i).and_then(|t| t.url().cloned()) {
                     let t = self.new_tab(w, i + 1, true);
+                    self.windows[w].tabs[t].storage.copy_from(&self.windows[w].tabs[i].storage);
                     match Internal::from_url(&u) {
                         Some(int) => self.navigate_internal(w, t, int, Transition::Typed),
                         None => self.navigate(w, t, u, Transition::Typed, None),
@@ -2332,6 +2370,7 @@ impl App {
             Cmd::Page(a) => self.page_action(el, w, a),
             Cmd::RemoveHistory(u) => {
                 self.s.profile.history.remove(&u);
+                self.forget_tab_url(&u);
                 self.s.profile.dirty_history = true;
                 self.windows[w].redraw();
             }
@@ -2345,12 +2384,11 @@ impl App {
                     clear_cookies(&ctx.client, &site);
                     ctx.client.cache().clear_matching(&site);
                     ctx.storage.clear_host(&host);
-                    for t in self.windows.iter().filter(|w| w.incognito == incog).flat_map(|w| &w.tabs) {
-                        t.storage.clear_host(&host);
-                    }
+                    self.forget_tab_data(incog, &host);
                     self.s.procs.idb.clear(incog, |p, o, _| crate::idb::host_of(p) == host || crate::idb::host_of(o) == host);
                     let h = host.clone();
                     self.s.procs.cache.clear(incog, move |p, o, _| crate::idb::host_of(p) == h || crate::idb::host_of(o) == h);
+                    self.s.procs.clear_service_workers(incog, |p, o| crate::idb::host_of(p) == host || crate::idb::host_of(o) == host);
                     self.forget_site_permissions(incog, &origin);
                 }
             }
@@ -2427,7 +2465,7 @@ impl App {
                 client.cookies().set_keep_session(v == crate::profile::STARTUP_CONTINUE);
                 let _ = client.flush();
                 if self.windows.iter().any(|w| !w.incognito) {
-                    self.save_tab_storage();
+                    self.save_tab_data();
                 }
             }
             SettingChange::AskDownload(v) => st.ask_download_location = v,
@@ -2588,6 +2626,7 @@ impl App {
             self.s.profile.history.clear_since(since);
             self.s.profile.dirty_history = true;
             self.s.closed.retain(|c| c.incognito);
+            self.forget_tab_history(since);
         }
         let ctx = self.s.ctx(incognito).clone();
         let filter = rsm_net::ClearFilter::since(since);
@@ -2599,9 +2638,11 @@ impl App {
             // `localStorage` no guarda fechas: se borra entero. IndexedDB, por el ultimo cambio de
             // cada origen.
             ctx.storage.clear();
-            self.windows.iter().filter(|w| w.incognito == incognito).flat_map(|w| &w.tabs).for_each(|t| t.storage.clear());
+            self.clear_tab_data(incognito);
             self.s.procs.idb.clear(incognito, |_, _, modified| modified >= since);
             self.s.procs.cache.clear(incognito, move |_, _, modified| modified >= since);
+            // Sin fechas, como `localStorage`: se van todos.
+            self.s.procs.clear_service_workers(incognito, |_, _| true);
             self.s.procs.forget_retired(incognito);
             if !incognito {
                 self.s.procs.scripts.clear_visited();
@@ -2664,9 +2705,24 @@ mod language_tests {
     }
 }
 
+/// Si una pulsacion vale como gesto para las entradas del historial. Como en Chrome, no las de
+/// sistema (Alt, o algo con Alt: con Alt pulsada se va atras, y eso no puede devolver a una
+/// pagina lo que se le quito) ni Escape.
+fn activates(ev: &rsm_protocol::InputEvent) -> bool {
+    !matches!(ev, rsm_protocol::InputEvent::Key { key, mods, .. } if mods.alt || matches!(*key, 0x12 | 0x1B | 0xA4 | 0xA5))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn alt_and_escape_do_not_count_as_a_gesture_for_history() {
+        use rsm_protocol::{InputEvent, Modifiers};
+        let key = |key, alt| InputEvent::Key { key, scancode: 0, pressed: true, repeat: false, mods: Modifiers { alt, ..Default::default() } };
+        assert!(activates(&key(0x41, false)) && activates(&InputEvent::Text { text: "a".into() }));
+        assert!(!activates(&key(0x1B, false)) && !activates(&key(0x12, true)) && !activates(&key(0xA4, false)) && !activates(&key(0x25, true)));
+    }
 
     /// Los renderers reciben las Client Hints que se usan de verdad (las del agente si no se
     /// pidieron otras), no solo las de la opcion.

@@ -1,7 +1,14 @@
 # Service workers
 
-**Resumen:** hecho el lado del navegador sin E/S (`rsm-sw`): registro, trabajos, ciclo de vida, clientes y mensajes.
-Todavia no esta conectado: para las webs no existen (`'serviceWorker' in navigator` es `false`).
+**Resumen:** conectados el registro y el ciclo de vida (etapas 1 y 2), en memoria y detras de la opcion
+`HostConfig::service_workers`, apagada por defecto: para las webs no existen (`'serviceWorker' in navigator` es
+`false`).
+
+## Como esta hecho
+
+`rsm-sw` (registro, sin E/S) en el navegador, unido en `rsm-host` (`host/service_workers.rs`); la API para scripts
+en `rsm-webapi-sw`; el hilo, en `rsm-webapi-core` (`worker/service.rs`). Mensaje `ServiceWorker` (600) en los dos
+sentidos y `StartServiceWorker` (601). Pruebas: `cargo test -p rsmium --test service_worker`.
 
 ## Decisiones
 
@@ -14,6 +21,11 @@ Todavia no esta conectado: para las webs no existen (`'serviceWorker' in navigat
 - Las paginas en la cache de atras/adelante no retienen versiones ni salen en `matchAll`; si una activacion o un
   `claim` les cambiaria el controlador, se expulsan, como Chrome.
 - Marcos de terceros: la misma decision de particion o bloqueo que IndexedDB.
+- Borrar los datos de un sitio, bloquearlo despues de registrar y «borrar al cerrar» olvidan sus registros y paran sus
+  hilos, por el mismo camino que IndexedDB y Cache Storage.
+- En la pagina se sueltan los registros sin ninguna version y las versiones `redundant`: queda solo lo que el script
+  conserve. En el navegador, sin nada en marcha ni pendiente el reloj no reserva ni hace nada, y no hay temporizador propio:
+  los plazos se miran en el que la aplicacion ya tiene (250 ms).
 - La CSP de las cabeceras del script se aplica a las peticiones del service worker.
 - Todo detras de una opcion del integrador, apagada, hasta que se intercepten peticiones: una web que ve la API y
   espera `controller` se quedaria esperando.
@@ -25,22 +37,25 @@ Todavia no esta conectado: para las webs no existen (`'serviceWorker' in navigat
 | Parada sin eventos | 30 s | 30 s |
 | Plazo de un evento (con `waitUntil`) | 5 min | 5 min |
 | Arranque de una version nueva / instalada | 5 min / 60 s | 5 min / 60 s |
-| Registros por particion y origen | 32 | sin tope propio conocido (cuota de disco) |
+| Registros por particion y origen | 32 | sin tope propio (cuota de disco) |
 | Eventos `message` en vuelo por hilo | 16 (los demas esperan) | sin tope propio conocido |
 | Mensajes pendientes por particion y origen | 1024 y 64 MiB (lo de mas se descarta) | sin tope propio conocido |
 | Un mensaje | 64 MiB | |
 | Scripts: cada uno / por version / por origen | 32 / 128 / 256 MiB | sin tope propio conocido (cuota de disco) |
 | Scripts por version | 1024 | |
 | Trabajos en cola por ambito, promesas pendientes por cliente | 64, 256 | |
+| Hilos en marcha / descargas de scripts a la vez (todo el navegador) | 32 / 16 | sin tope propio conocido |
 
 Los plazos se pueden cambiar en las pruebas.
+
+El tope de 32 registros por origen y particion es una decision nuestra, no de Chrome: si una web real llega ahi, se sube.
 
 ## Etapas
 
 1. `rsm-sw` (hecho).
-2. Protocolo, navegador, renderer y API: `register`/`update`/`unregister`, `install`/`activate`/`waitUntil`,
-   `skipWaiting`, con todas las negativas (contexto no seguro, otro origen, ambito, sitio o terceros bloqueados,
-   `sandbox`, `worker-src`). En memoria.
+2. Protocolo, navegador, renderer y API (hecho): `register`/`update`/`unregister`, `install`/`activate`/`waitUntil`,
+   `skipWaiting`, con todas las negativas (contexto no seguro, otro origen, ambito, sitio bloqueado, `sandbox`,
+   `worker-src`; los marcos de terceros, en su particion). En memoria.
 3. Clientes: `controller`, `claim`, `matchAll`, `postMessage`, plazos y un service worker colgado.
 4. Disco cifrado por particion, cuota comun con IndexedDB, incognito y borrado de datos.
 5. Puertos transferidos en `postMessage`.

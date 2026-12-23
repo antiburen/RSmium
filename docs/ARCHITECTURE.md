@@ -206,7 +206,7 @@ page --WebGLRenderingContext (webapi)--> State::apply (webgl) --valid commands--
 | crypto | sys, url | WebCrypto: algorithms, key formats (DER, JWK) and operations; TLS crypto base (`prim`: own SHA-2, HMAC/HKDF, ChaCha20-Poly1305, AES and AES-GCM, X25519, CNG behind the same interface for the rest; `x509`) |
 | tls | crypto | own TLS 1.3 client without I/O plus a blocking stream: records, handshake, key schedule, verifier interface (used by net only behind `own_tls13`, off) |
 | cache-wire | idb | Cache Storage: format of the messages between renderer and browser (the receiver validates) |
-| sw | idb, url | service workers, browser side, without I/O: registrations, job queues, life cycle, clients and messages (not wired up yet) |
+| sw | idb, url | service workers, browser side, without I/O: registrations, job queues, life cycle, clients and messages |
 | cache | sys, idb, cache-wire | the browser's Cache Storage: caches per partition, queries, batches, quotas and filling |
 | text | codec | TrueType/CFF, shaping, glyph rasterization |
 | gfx | text | display list and rasterizer |
@@ -219,6 +219,7 @@ page --WebGLRenderingContext (webapi)--> State::apply (webgl) --valid commands--
 | webapi-webgl | dom, js, webgl, webapi-host, webapi-core | WebGL 1 and 2 for scripts |
 | webapi-canvas | css, js, webapi-host, webapi-core | 2D canvas for scripts: 2D context, `Path2D`, gradients, patterns, `OffscreenCanvas`, `createImageBitmap` |
 | webapi-idb | idb, js, webapi-host, webapi-core | IndexedDB for scripts (`idb.js`) |
+| webapi-sw | idb, sw, js, webapi-host, webapi-core | service workers for scripts: `navigator.serviceWorker` and `ServiceWorkerGlobalScope` (`sw.js`); off unless the integrator asks for it |
 | webapi-media | dom, js, media, webapi-host, webapi-core | `HTMLMediaElement`, text tracks and Media Source Extensions |
 | webapi-crypto | crypto, js, webapi-core | WebCrypto (`crypto.subtle`, `CryptoKey`) |
 | webapi-streams | codec, js, webapi-core | Streams (byte streams and BYOB, pipes, transfer), `TextEncoder`/`DecoderStream`, `CompressionStream` (`streams.js`) |
@@ -240,6 +241,7 @@ page --WebGLRenderingContext (webapi)--> State::apply (webgl) --valid commands--
 | editing | css, dom, url, text, layout | text editing: fields, forms (state and submission), selection, caret movement, find and copy (no JavaScript) |
 | anim | css, dom, webapi-host | CSS transitions and animations and `Element.animate()` (no JavaScript) |
 | canvas | gfx, image, text, webapi-host | 2D canvas rasterizer (no JavaScript; tainting is decided by webapi) |
+| svg | url, dom, html, css, image, text, gfx, layout | SVG to drawing commands, its geometry and hit testing (no JavaScript) |
 | engine | the renderer ones | page lifecycle, style, layout and painting |
 | protocol | - | browser-renderer messages, with decoding that validates everything |
 | host | sys, url, net, protocol, media, idb, gfx, text, webgl, webapi, strings, profile, mediaproc, gpuproc | broker: orchestration of renderers and of the media and GPU processes, network broker, frames, ports, sockets, the browser's IndexedDB; never the renderer or the engine (`prohibido`) |

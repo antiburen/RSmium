@@ -1327,6 +1327,42 @@ pub(crate) const GLOBAL_HANDLERS: &[&str] = &[
     "webkitTransitionEnd",
 ];
 
+/// Manejadores que Chrome conoce como atributo y no estan en las listas de arriba.
+const OTHER_HANDLERS: &[&str] = &[
+    "beforecopy",
+    "beforecut",
+    "beforepaste",
+    "beforexrselect",
+    "begin",
+    "command",
+    "contentvisibilityautostatechange",
+    "devicemotion",
+    "deviceorientation",
+    "deviceorientationabsolute",
+    "encrypted",
+    "end",
+    "enterpictureinpicture",
+    "focusin",
+    "focusout",
+    "fullscreenchange",
+    "fullscreenerror",
+    "leavepictureinpicture",
+    "orientationchange",
+    "pointerrawupdate",
+    "repeat",
+    "search",
+    "waitingforkey",
+    "webkitfullscreenchange",
+    "webkitfullscreenerror",
+    "zoom",
+];
+/// Si `on<suffix>` es un atributo de manejador de los que Chrome conoce. Con Trusted Types solo
+/// esos son un sumidero, y solo esos se ejecutan.
+#[doc(hidden)] // para rsm-webapi
+pub fn known_handler(suffix: &str) -> bool {
+    [GLOBAL_HANDLERS, WINDOW_HANDLERS, BODY_FORWARDED, OTHER_HANDLERS].iter().any(|l| l.iter().any(|t| t.eq_ignore_ascii_case(suffix)))
+        && !suffix.bytes().any(|b| b.is_ascii_uppercase())
+}
 /// El tipo de evento del manejador `on<suffix>`: los antiguos con prefijo llevan mayusculas.
 pub(crate) fn handler_type(suffix: &str) -> &str {
     GLOBAL_HANDLERS.iter().copied().find(|t| t.starts_with("webkit") && t.eq_ignore_ascii_case(suffix)).unwrap_or(suffix)
@@ -1488,6 +1524,10 @@ fn ensure_attribute_handler(cx: &Cx, rt: &mut Runtime, t: Tgt, tv: Value, key: u
         Tgt::Obj(_) => None,
     };
     let Some(src) = src else { return Ok(()) };
+    // Un `on*` que Chrome no conoce no paso por ningun sumidero: con Trusted Types no corre.
+    if !known_handler(&ty.to_ascii_lowercase()) && crate::csp::requires_trusted(cx) {
+        return Ok(());
+    }
     // Solo una vez por objetivo y tipo: si el script lo quito, no se resucita.
     let marker = format!("seen:{ty}");
     let store = handler_store(cx, rt, tv)?;
@@ -1664,6 +1704,7 @@ pub fn report_exception(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<()> {
         return Err(v);
     }
     REPORTED.with(|x| x.set(x.get() + 1));
+    crate::worker::note_uncaught(cx);
     let (mut message, source, line, col, stack) = describe_full(cx, rt, v);
     if !message.starts_with("Uncaught") {
         message = format!("Uncaught {message}");

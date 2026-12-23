@@ -28,11 +28,14 @@ mod media_panel;
 pub use media_panel::{MediaPanelSource, clean_shown};
 pub mod isolation;
 pub mod passkeys;
+/// Plazos de los service workers ([`HostConfig::service_workers`]).
+pub use rsm_sw::Timeouts as ServiceWorkerTimeouts;
 pub(crate) mod storage_out;
 use crate::keepalive;
 use crate::network::sockets;
 pub use crate::network::{broker, scripts};
 pub use crate::playback::{gpu_memory, media, mixer};
+use crate::service_workers::{ServiceWorkers, SwResponse};
 
 use crate::inbox::{Inbox, Waker};
 use crate::storage::LocalStorage;
@@ -119,6 +122,9 @@ pub struct HostConfig {
     /// Quien crea y usa las claves de acceso. Sin el, las paginas no ven
     /// `navigator.credentials`; la aplicacion pone el del sistema.
     pub passkeys: Option<Arc<dyn rsm_sys::webauthn::Authenticator>>,
+    /// Service workers, con sus plazos (las pruebas los acortan). Sin ellos (por defecto), las
+    /// paginas no ven `navigator.serviceWorker`: aun no interceptan peticiones.
+    pub service_workers: Option<rsm_sw::Timeouts>,
 }
 
 const IGNORES_WINDOW: &str = "el renderer no respeta el control de flujo de sus mensajes";
@@ -153,6 +159,7 @@ impl Default for HostConfig {
             net_log: None,
             first_paint_hold: Duration::from_secs(4),
             passkeys: None,
+            service_workers: None,
         }
     }
 }
@@ -406,6 +413,12 @@ pub enum PageEvent {
         data: rsm_sys::window::clipboard::Contents,
         reply: Option<(PageId, DocumentId, u32)>,
     },
+    /// Desplazamiento del documento (ver `ToBrowser::ScrollPosition`).
+    Scrolled {
+        page: PageId,
+        x: f32,
+        y: f32,
+    },
     SameDocument {
         page: PageId,
         url: Url,
@@ -558,6 +571,11 @@ pub(crate) enum HostMsg {
     },
     /// Termino una peticion con `keepalive` (ver [`keepalive`]).
     KeepaliveDone(u64),
+    /// Termino la descarga de un script de service worker.
+    SwFetched {
+        token: u64,
+        result: SwResponse,
+    },
     /// Novedad de la descarga del documento de un marco.
     Frame {
         frame: rsm_protocol::FrameId,
@@ -780,6 +798,8 @@ pub struct Processes {
     next_host: u32,
     next_page: PageId,
     pub(crate) next_doc: DocumentId,
+    /// Ver [`crate::service_workers`].
+    pub(crate) sw: ServiceWorkers,
     /// `window.open`, `opener` y lo que cada ventana puede hacer con las demas.
     pub(crate) windows: crate::windows::Windows,
     next_surface: u32,
@@ -862,7 +882,8 @@ pub(crate) fn image_bytes_mut(img: &mut Arc<rsm_gfx::Image>) -> &mut [u8] {
 impl Processes {
     pub fn new(cfg: HostConfig, fonts: Arc<fonts::FontShare>, waker: Waker) -> Processes {
         let font_server = fonts::FontServer::new(fonts.source.clone(), fonts.files);
-        let script_policy = scripts::ScriptPolicy::offering_passkeys(cfg.passkeys.is_some());
+        let mut script_policy = scripts::ScriptPolicy::offering_passkeys(cfg.passkeys.is_some());
+        script_policy.service_workers = cfg.service_workers.is_some();
         let inbox = Inbox::new(waker.clone());
         let mut cache = crate::cache::CacheHub::new();
         let woken = inbox.clone();
@@ -887,6 +908,7 @@ impl Processes {
             next_host: 1,
             next_page: 1,
             next_doc: 1,
+            sw: Default::default(),
             windows: Default::default(),
             next_surface: 1,
             next_edit: 1,
@@ -1244,7 +1266,7 @@ impl Processes {
     /// Un renderer pasa a segundo plano cuando no tiene ninguna pagina a la vista ni, como en
     /// Chrome, ninguna que este sonando.
     pub(crate) fn update_priority(&mut self, host: u32) {
-        let wanted = self.pages.values().any(|p| p.host == host && (p.visible || p.tree.audible));
+        let wanted = self.pages.iter().any(|(&id, p)| p.host == host && (p.visible || p.tree.audible || self.sw.is_hidden(id)));
         if let Some(h) = self.hosts.get_mut(&host)
             && !h.boosted
             && h.background != Some(!wanted)
@@ -1374,6 +1396,13 @@ impl Processes {
     pub fn set_history(&mut self, page: PageId, history: rsm_protocol::HistoryView) {
         if let Some(p) = self.pages.get_mut(&page) {
             p.history = history;
+        }
+    }
+
+    /// El usuario deja el documento `doc` desde la interfaz hacia la entrada `key`, de otro.
+    pub fn traversal_leaving(&mut self, page: PageId, doc: DocumentId, key: String) {
+        if self.pages.get(&page).is_some_and(|p| p.doc == doc) {
+            self.send_page(page, ToRenderer::TraversalLeaving { page, doc, key });
         }
     }
 
@@ -1575,6 +1604,7 @@ impl Processes {
     }
 
     pub fn input(&mut self, page: PageId, mut event: InputEvent) {
+        event.fit();
         if let InputEvent::Key { key, pressed: true, mods, .. } = event
             && self.system_media_keys
             && (0xB0..=0xB3).contains(&key)
@@ -1849,6 +1879,7 @@ impl Processes {
         self.forget_retired(incognito);
         if incognito {
             self.scripts.forget_incognito();
+            self.sw_close_incognito();
         }
         let ids: Vec<u32> = self.hosts.iter().filter(|(_, h)| h.key.incognito == incognito && h.retiring.is_some()).map(|(&id, _)| id).collect();
         for id in ids {
@@ -1899,6 +1930,7 @@ impl Processes {
             self.shutdown_host(id);
         }
         self.pages.clear();
+        self.sw = Default::default();
     }
 
     /// Espera mensajes sin bucle de ventanas (pruebas).
@@ -1964,6 +1996,7 @@ impl Processes {
                     self.start_queued();
                 }
                 HostMsg::Frame { frame, nav, ev } => self.on_frame_event(frame, nav, ev, out),
+                HostMsg::SwFetched { token, result } => self.sw_fetched(token, result),
             }
         }
         if !self.inbox.is_empty() {
@@ -1971,6 +2004,7 @@ impl Processes {
             self.inbox.wake();
         }
         self.housekeeping(out);
+        self.sw_tick();
         self.return_credits();
     }
 
@@ -2173,7 +2207,7 @@ impl Processes {
 
     fn emit_hung(&mut self, host: u32, hung: bool, out: &mut Vec<PageEvent>) {
         if let Some(h) = self.hosts.get(&host) {
-            for &page in h.pages.iter().filter(|p| !self.is_frame_page(**p)) {
+            for &page in h.pages.iter().filter(|p| !self.is_frame_page(**p) && !self.sw.is_hidden(**p)) {
                 out.push(PageEvent::Unresponsive { page, hung });
             }
         }
@@ -2487,6 +2521,11 @@ impl Processes {
     fn on_page_message(&mut self, host_id: u32, m: ToBrowser, credit: Option<delivery::Credit>, out: &mut Vec<PageEvent>) {
         use ToBrowser as B;
         // Aparte: su script esta esperando y todos se contestan.
+        if let B::Dialog { page, .. } = &m
+            && self.sw.is_hidden(*page)
+        {
+            return self.violation(host_id, "dialogo desde un service worker".into(), out);
+        }
         if matches!(m, B::Dialog { .. }) {
             return self.on_dialog(host_id, m, out);
         }
@@ -2530,6 +2569,7 @@ impl Processes {
             | B::SaveDocument { page, doc }
             | B::Reload { page, doc, .. }
             | B::SameDocumentNavigation { page, doc, .. }
+            | B::ScrollPosition { page, doc, .. }
             | B::HistoryTraverse { page, doc, .. }
             | B::HistoryTraverseCanceled { page, doc, .. }
             | B::HistoryNavigationState { page, doc, .. }
@@ -2548,6 +2588,7 @@ impl Processes {
             | B::Credentials { page, doc, .. }
             | B::CoordGone { page, doc, .. }
             | B::Cache { page, doc, .. }
+            | B::ServiceWorker { page, doc, .. }
             | B::Gl { page, doc, .. }
             | B::FrameRendered { page, doc, .. }
             | B::Fullscreen { page, doc, .. }
@@ -2618,6 +2659,7 @@ impl Processes {
         {
             p.retired = None;
         }
+        let Some(m) = self.sw_hidden_message(page, m) else { return };
         let Some(p) = self.pages.get(&page) else { return };
         if self.leave.waiting(page)
             && matches!(
@@ -2687,6 +2729,7 @@ impl Processes {
             B::Credentials { doc, op, .. } => return self.on_credentials(host_id, page, doc, op, out),
             B::CoordGone { doc, ctx, .. } => return self.on_coord_gone(host_id, page, doc, ctx),
             B::Cache { doc, ctx, data, .. } => return self.on_cache(host_id, page, doc, ctx, &data.0, out),
+            B::ServiceWorker { doc, ctx, data, .. } => return self.on_service_worker(host_id, page, doc, ctx, &data.0, out),
             B::Gl { ctx, data, .. } => return self.on_gl(host_id, page, ctx, data.0, out),
             B::FrameRendered { frame, rendered, .. } => return self.on_frame_rendered(page, frame, rendered),
             B::Fullscreen { doc, request, on, .. } => return self.on_fullscreen(page, doc, request, on, out),
@@ -3144,6 +3187,11 @@ impl Processes {
                     out.push(PageEvent::HistoryTraverseCanceled { page, key });
                 }
             }
+            B::ScrollPosition { x, y, .. } => {
+                if !framed {
+                    out.push(PageEvent::Scrolled { page, x, y });
+                }
+            }
             B::HistoryNavigationState { state, .. } => {
                 if !framed {
                     out.push(PageEvent::NavigationState { page, state: state.0 });
@@ -3177,7 +3225,14 @@ impl Processes {
             B::Hello { .. } | B::Pong { .. } | B::Waited { .. } | B::FontRequest { .. } | B::Dialog { .. } => {}
             B::FrameNavigate { .. } | B::FrameDetach { .. } | B::FramePlacements { .. } | B::PostMessage { .. } | B::NavigateFrame { .. } => {}
             B::Window { .. } => {}
-            B::PortMessage { .. } | B::MessagePart { .. } | B::PortClose { .. } | B::FrameRendered { .. } | B::Idb { .. } | B::Cache { .. } | B::Gl { .. } => {}
+            B::PortMessage { .. }
+            | B::MessagePart { .. }
+            | B::PortClose { .. }
+            | B::FrameRendered { .. }
+            | B::Idb { .. }
+            | B::Cache { .. }
+            | B::ServiceWorker { .. }
+            | B::Gl { .. } => {}
             B::Broadcast { .. }
             | B::Locks { .. }
             | B::CoordGone { .. }

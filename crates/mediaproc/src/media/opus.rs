@@ -406,8 +406,6 @@ mod tests {
         assert!(energy / (50.0 * 1920.0) > 1e-4, "{energy}");
     }
 
-    /// El `DiscardPadding` quita muestras del final del paquete (redondeadas a la mas cercana);
-    /// si pasa del paquete, lo deja vacio. Junto al retardo inicial, se suman.
     /// Una trama de FLAC de 192 muestras estereo de 16 bits a 48 kHz, con subtramas constantes.
     fn flac_frame(left: i16, right: i16) -> Vec<u8> {
         let mut f = vec![0xFF, 0xF8, 0x1A, 0x18, 0];
@@ -476,6 +474,8 @@ mod tests {
         assert!(SoftVorbis::new(&[2, 1, 1, 0, 0, 0]).is_err());
     }
 
+    /// El `DiscardPadding` quita muestras del final del paquete (redondeadas a la mas cercana);
+    /// si pasa del paquete, lo deja vacio. Junto al retardo inicial, se suman.
     #[test]
     fn discard_padding_trims_the_end() {
         let mut d = SoftOpus::new(&head(1, 0)).unwrap();

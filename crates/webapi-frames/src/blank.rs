@@ -11,17 +11,19 @@
 //! Sus tareas (temporizadores, mensajes) corren desde el bucle de la ventana que la contiene.
 //! Hereda el origen, la URL base, la CSP y el presupuesto de workers y lienzos de esa ventana.
 //!
+//! Sus imagenes y hojas se piden con su CSP (ver `loads.rs`).
+//!
 //! No soportado: este documento no se pinta (el que se ve es el `about:blank` que carga el
-//! integrador, siempre vacio), no tiene layout (la geometria da ceros), no descarga mas que scripts ni crea
+//! integrador, siempre vacio), no tiene layout (la geometria da ceros), no descarga fuentes ni medios ni crea
 //! workers, y `requestAnimationFrame` no avanza. Los nodos que pasan de una ventana a otra:
 //! ver `transplant.rs`.
 
-use rsm_dom::NodeId;
+use rsm_dom::{Document, NodeId};
 use rsm_js::{RealmId, Runtime, Value};
 use rsm_webapi_core::blank::{Child, adopt, children, close, forward, in_realm, is_blank_frame, is_retired, kid, kid_nodes, up};
 use rsm_webapi_core::cx::{Cx, DocSlot, Res};
 use rsm_webapi_core::global::Install;
-use rsm_webapi_host::host::{ConsoleLevel, Destination, FetchRequest, Host, NavigationRequest, RequestId, StorageError, StorageKind, WindowRef};
+use rsm_webapi_host::host::{ConsoleLevel, Destination, FetchRequest, Host, ImageState, NavigationRequest, RequestId, StorageError, StorageKind, WindowRef};
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 
@@ -220,6 +222,12 @@ struct BlankHost {
 }
 
 impl BlankHost {
+    fn want(&mut self, node: NodeId, forced: bool) {
+        let Some(cx) = self.me.borrow().upgrade().filter(|cx| !is_retired(cx)) else { return };
+        rsm_webapi_core::blank::want_resource(&cx, node, forced);
+        self.with((), |h| h.blank_changed());
+    }
+
     fn with<R>(&self, d: R, f: impl FnOnce(&mut dyn Host) -> R) -> R {
         let Some(p) = self.up.upgrade() else { return d };
         let Ok(mut h) = p.host.try_borrow_mut() else { return d };
@@ -261,6 +269,21 @@ impl Host for BlankHost {
     }
     fn storage_keys(&mut self, kind: StorageKind) -> Result<Vec<String>, StorageError> {
         self.with(Err(StorageError::Denied), |h| h.storage_keys(kind))
+    }
+    /// Imagenes y hojas: se apuntan en su documento y las pide quien tiene red.
+    fn resource_element_changed(&mut self, doc: &Document, node: NodeId) {
+        if doc.element(node).is_some_and(|e| e.is_html("img") || e.is_html("link")) {
+            self.want(node, false);
+        }
+    }
+    fn image_changed(&mut self, _doc: &Document, node: NodeId, forced: bool) {
+        self.want(node, forced);
+    }
+    fn image_state(&mut self, _doc: &Document, node: NodeId) -> ImageState {
+        self.me.borrow().upgrade().and_then(|cx| rsm_webapi_core::blank::resource(&cx, node)).unwrap_or_default()
+    }
+    fn blank_changed(&mut self) {
+        self.with((), |h| h.blank_changed());
     }
     /// Solo scripts (los que escribe `document.write` o inserta la pagina): los pide quien lo
     /// contiene, y la respuesta le llega a el. Una ventana ya retirada no pide nada.

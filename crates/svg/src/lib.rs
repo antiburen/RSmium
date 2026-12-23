@@ -5,26 +5,35 @@
 //! atributos de presentacion entran en la cascada con especificidad cero.
 //!
 //! No soportado: filtros, `<foreignObject>`, `textPath` y animaciones.
+//!
+//! No conoce el motor: lo que un `<svg>` en linea toma de su pagina lo da [`Resources`].
+#![forbid(unsafe_code)]
+#![doc(test(attr(forbid(unsafe_code))))]
 
 mod geometry;
-pub(crate) mod hit;
+mod hit;
 mod image;
+pub mod limits;
 mod marker;
 mod mask;
 mod path;
+pub mod pixels;
 mod props;
+mod resources;
 mod server;
-pub(crate) mod sprites;
+pub mod sprites;
 mod text;
+mod util;
 
-pub(crate) use geometry::{ctm, geometry, text_chars, viewport_of};
-pub(crate) use image::Pictures;
-pub(crate) use props::parse_color;
+pub use geometry::{Geometry, ctm, geometry, text_chars, viewport_of};
+pub use hit::hit_test;
+pub use image::Pictures;
+pub use props::parse_color;
 use props::parse_color_in;
+pub use resources::Resources;
+pub use text::CharBox;
 
 use crate::limits::{MAX_SVG_BYTES, MAX_SVG_ITEMS};
-use crate::util;
-use crate::view::Shared;
 use path::{Numbers, parse_path, parse_transform, transformed};
 use props::{inline_value, length, opacity, reference_id};
 use rsm_css::values::{Display, DominantBaseline, PathData, PointerEvents, TransformBox, Visibility};
@@ -40,14 +49,14 @@ const MAX_DEPTH: usize = 48;
 /// Elementos sin caja a los que se calcula estilo para que un `use` los muestre.
 const MAX_HIDDEN: usize = 4096;
 /// Con mas `<use>` apuntados que estos, se vuelven a buscar en el documento.
-pub(crate) const MAX_TRACKED_USES: usize = 65_536;
+pub const MAX_TRACKED_USES: usize = 65_536;
 
 /// Estilos de elementos sin caja (dentro de `<symbol>`, `<defs>` o un `<svg>` oculto) que un
 /// `<use>` muestra: los demas navegadores aplican las hojas a la copia.
-pub(crate) type Hidden = HashMap<NodeId, Rc<ComputedStyle>>;
+pub type Hidden = HashMap<NodeId, Rc<ComputedStyle>>;
 
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
-pub(crate) struct SvgSize {
+pub struct SvgSize {
     pub width: Option<f32>,
     pub height: Option<f32>,
     pub ratio: Option<f32>,
@@ -80,7 +89,7 @@ fn empty_view_box(doc: &Document, n: NodeId) -> bool {
 }
 
 /// Tamano natural de un elemento `<svg>`.
-pub(crate) fn natural_size(doc: &Document, n: NodeId) -> SvgSize {
+pub fn natural_size(doc: &Document, n: NodeId) -> SvgSize {
     let dim = |a: &str| doc.attr(n, a).filter(|v| !v.trim_end().ends_with('%')).and_then(|v| length(v, 0.0, 16.0)).filter(|v| *v > 0.0);
     let (width, height) = (dim("width"), dim("height"));
     let own = match (width, height) {
@@ -225,20 +234,20 @@ struct Renderer<'a> {
     /// Tamano del viewport mas cercano, para los porcentajes.
     view: (f32, f32),
     /// Pagina a la que pedir los archivos que se citen. `None` dentro de un archivo.
-    shared: Option<&'a Shared>,
+    shared: Option<&'a dyn Resources>,
     /// Dentro de un archivo que cita la pagina: ella y la URL del archivo, para sus `<image>`.
-    file: Option<(&'a Shared, Rc<str>)>,
+    file: Option<(&'a dyn Resources, Rc<str>)>,
     pics: Pictures,
 }
 
 /// Dibuja el elemento `<svg>` `node` en una caja de `size` px con el origen en (0, 0).
-pub(crate) fn render(
+pub fn render(
     doc: &Document,
     styles: Option<(&StyleEngine, &Hidden)>,
     shaper: &TextShaper,
     node: NodeId,
     (w, h): (f32, f32),
-    shared: Option<&Shared>,
+    shared: Option<&dyn Resources>,
     pics: &mut Pictures,
 ) -> DisplayList {
     let (styles, hidden) = (styles.map(|s| s.0), styles.map(|s| s.1));
@@ -259,7 +268,7 @@ pub(crate) fn render(
 }
 
 /// SVG suelto ya analizado y convertido.
-pub(crate) struct Standalone {
+pub struct Standalone {
     pub size: SvgSize,
     pub list: DisplayList,
 }
@@ -316,7 +325,7 @@ pub(crate) fn hidden_styles(doc: &Document, styles: &mut StyleEngine, state: &dy
 /// Lo que muestran los `<use>` del documento que apuntan a algo sin caja, y el contenido de sus
 /// marcadores y mascaras. `uses` son esos elementos, los que lleva la vista (los que salieron se descartan aqui); `None` si no se sabe y
 /// hay que buscarlos. Antes se recorria el documento entero tras cada cambio del DOM.
-pub(crate) fn page_hidden_styles(doc: &Document, styles: &mut StyleEngine, state: &dyn ElementState, uses: &mut Option<Vec<NodeId>>, out: &mut Hidden) {
+pub fn page_hidden_styles(doc: &Document, styles: &mut StyleEngine, state: &dyn ElementState, uses: &mut Option<Vec<NodeId>>, out: &mut Hidden) {
     out.clear();
     let list = uses.get_or_insert_with(|| doc.descendants(doc.root()).filter(|n| needs_hidden_styles(doc, *n)).collect());
     list.retain(|n| needs_hidden_styles(doc, *n) && doc.is_connected(*n));
@@ -355,12 +364,12 @@ fn is_svg(doc: &Document, n: NodeId) -> bool {
 }
 
 /// Un `<use>`, `<marker>` o `<mask>` de SVG: lo que dibujan no tiene caja y necesita estilo.
-pub(crate) fn needs_hidden_styles(doc: &Document, n: NodeId) -> bool {
+pub fn needs_hidden_styles(doc: &Document, n: NodeId) -> bool {
     doc.element(n).is_some_and(|e| e.namespace == Namespace::Svg && matches!(&*e.name.as_str(), "use" | "marker" | "mask"))
 }
 
 /// Analiza y convierte un archivo SVG.
-pub(crate) fn load(bytes: &[u8], shaper: &TextShaper) -> Option<Standalone> {
+pub fn load(bytes: &[u8], shaper: &TextShaper) -> Option<Standalone> {
     load_nested(bytes, shaper, 0)
 }
 
@@ -808,7 +817,7 @@ impl<'a> Renderer<'a> {
         let (shared, href) = (self.shared?, self.href_text(n)?);
         let (file, id) = href.split_once('#').filter(|(f, i)| !f.is_empty() && !i.is_empty())?;
         let url = shared.base().join(file).ok()?;
-        Some((shared.sprites.borrow_mut().get(url.as_str())?, id))
+        Some((shared.sprites().borrow_mut().get(url.as_str())?, id))
     }
 
     fn instance(&mut self, target: NodeId, st: &State, size: (Option<f32>, Option<f32>), depth: usize) {

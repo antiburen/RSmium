@@ -135,20 +135,31 @@ Historial y cache de ida y vuelta:
 
 No soportado o pendiente:
 - `document.referrer` sale de la navegación con su política (vacío al volver atrás o recargar); `history.length` es el
-  de la pestaña, con un máximo de 50. `sessionStorage` se pierde si la pestaña cambia de sitio.
+  de la pestaña, con un máximo de 50.
 - `beforeunload` de lo que empieza la propia página llega cuando termina el script que navega; en Chrome, dentro de
   la misma llamada (antes de que vuelva `location.href = ...`).
 - Otra pestaña no ve los cambios de `localStorage` hasta recargar (no hay evento `storage`).
 - Los enlaces visitados no se guardan entre sesiones.
-- «Continuar donde lo dejaste» vuelve con las ventanas y sus pestañas (URL, título, fijadas, orden y activa), no con su
-  historial, scroll ni formularios. Las cookies de sesión sí vuelven con esa opción, cifradas como las demás; nunca las de
-  incógnito ni las de sitios que se borran al salir, y al quitar la opción salen del disco (Chrome las guarda siempre y
-  decide al arrancar si las recupera, también tras un cierre brusco; aquí solo llegan al disco con la opción). El `sessionStorage` de cada pestaña lo guarda el navegador
-  (sigue al cambiar de sitio) y vuelve igual, en `sesion-almacen.bin`, cifrado, con 5 MiB por pestaña y 16 MiB en total;
-  no el de los marcos, ni lo que una página escriba mientras el navegador se cierra. Lo escrito en `pagehide` o `unload` puede no
-  verlo aún la página siguiente del mismo origen al cargar (Chrome sí). Las direcciones de la línea de órdenes se abren en pestañas
-  nuevas tras restaurar; con `--incognito` no se restaura ni se toca la sesión. Se carga sola la pestaña delantera de
-  cada ventana y las demás al seleccionarlas; si la vez anterior el navegador cayó mientras cargaba, no carga ninguna.
+- «Continuar donde lo dejaste» vuelve con las ventanas y sus pestañas (URL, título, fijadas, orden y activa) y, de cada
+  una, su atrás y adelante (6 entradas a cada lado, como Chrome) con `history.state`, el estado de la Navigation API y el
+  desplazamiento, en `sesion-historial.bin`, cifrado, con 16 MiB en total; no con el texto de los formularios. El
+  desplazamiento vuelve también al recargar y al recorrer el historial, salvo con `history.scrollRestoration = "manual"`.
+  Tras restaurar, atrás y adelante entre entradas de un mismo documento lo vuelven a cargar (Chrome no). De los sitios que
+  se borran al salir quedan las direcciones sin su estado; borrar el historial de un periodo quita las entradas
+  visitadas en él, sea cual sea su dirección (menos la actual), borrar una dirección quita las suyas y borrar datos, el
+  estado. Las cookies de sesión también vuelven con esa opción, cifradas como las demás; nunca las de incógnito ni las de
+  sitios que se borran al salir, y al quitar la opción salen del disco (Chrome las guarda siempre y decide al arrancar si
+  las recupera, también tras un cierre brusco; aquí solo llegan al disco con la opción). El `sessionStorage` de cada
+  pestaña lo guarda el navegador (sigue al cambiar de sitio) y vuelve igual, en `sesion-almacen.bin`, cifrado, con 5 MiB
+  por pestaña y 16 MiB en total; no el de los marcos, ni lo que una página escriba mientras el navegador se cierra. Lo
+  escrito en `pagehide` o `unload` puede no verlo aún la página siguiente del mismo origen al cargar (Chrome sí). Las
+  direcciones de la línea de órdenes se abren en pestañas nuevas tras restaurar; con `--incognito` no se restaura ni se
+  toca la sesión. Se carga sola la pestaña delantera de cada ventana y las demás al seleccionarlas; si la vez anterior el
+  navegador cayó mientras cargaba, no carga ninguna.
+- `sessionStorage` en ventanas nuevas: la que conoce a quien la abrió (`window.open`, `rel=opener`) estrena una copia, y
+  con `noopener`, `noreferrer` o un enlace `_blank` sin `rel` empieza vacía, como en Chrome (medido en la 159). La copia se
+  hace al cargar, así que también lleva lo que la primera escriba justo después de abrirla (Chrome no). Duplicar pestaña
+  la copia; eso en Chrome no está medido.
 - Un navegador por perfil: otro arranque le pasa sus direcciones (o pide una ventana nueva) y termina, como en Chrome.
   Si el abierto no contesta en 20 s se pregunta si cerrarlo y abrir de nuevo (solo entonces se termina, y solo si es
   el mismo ejecutable); si no se le puede cerrar (más privilegios, otro ejecutable) se avisa. Las versiones anteriores

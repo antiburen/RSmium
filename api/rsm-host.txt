@@ -167,6 +167,7 @@ Processes:: fn before_unload(&mut self, top: PageId) -> bool
 Processes:: fn bind_window(&mut self, window: u32, tab: u64)
 Processes:: fn broadcast_pending(&self, page: PageId) -> u64
 Processes:: fn clear_on_exit(&mut self, net: &NetContext)
+Processes:: fn clear_service_workers(&mut self, incognito: bool, pred: impl Fn(&str, &str) -> bool)
 Processes:: fn clipboard_read_reply(&mut self, top: PageId, id: RequestId, result: Result<Contents, ClipboardStatus>)
 Processes:: fn clipboard_write_reply(&mut self, (page, doc, request): (PageId, DocumentId, u32), status: ClipboardStatus)
 Processes:: fn close_page(&mut self, page: PageId)
@@ -238,6 +239,8 @@ Processes:: fn restore_canceled(&mut self, page: PageId, url: &Url)
 Processes:: fn restore_same_document(&mut self, page: PageId, doc: DocumentId, url: &Url, index: u32, history: rsm_protocol::HistoryView, by: Traversal) -> bool
 Processes:: fn retiring_count(&self) -> usize
 Processes:: fn sandbox_tab(&mut self, tab: u64, flags: u32)
+Processes:: fn service_worker_registrations(&self, incognito: bool) -> usize
+Processes:: fn service_worker_threads(&self) -> usize
 Processes:: fn set_clipboard_permission(&mut self, page: PageId, decided: Option<bool>)
 Processes:: fn set_color_scheme(&mut self, dark: bool)
 Processes:: fn set_delivery(&mut self, page: PageId, test: TestDelivery)
@@ -247,6 +250,7 @@ Processes:: fn set_navigation_kind(&mut self, page: PageId, kind: u32)
 Processes:: fn set_notification_permission(&mut self, page: PageId, decided: Option<bool>)
 Processes:: fn set_pdf_viewer(&mut self, permissions: &mut Vec<(String, u32)>, on: bool)
 Processes:: fn set_queue_limits(&mut self, limit: usize, total_limit: usize)
+Processes:: fn set_session_storage(&mut self, page: PageId, store: Arc<LocalStorage>)
 Processes:: fn set_system_media_keys(&mut self, on: bool)
 Processes:: fn set_tab_muted(&mut self, top: PageId, muted: bool)
 Processes:: fn set_tab_screen(&mut self, top: PageId, screen: Rect, avail: Rect, window: Rect)
@@ -263,10 +267,12 @@ Processes:: fn tab_page(&mut self, tab: u64, page: PageId)
 Processes:: fn test_eval(&mut self, page: PageId, code: &str)
 Processes:: fn thaw(&mut self, page: PageId)
 Processes:: fn top_of(&self, page: PageId) -> PageId
+Processes:: fn traversal_leaving(&mut self, page: PageId, doc: DocumentId, key: String)
 Processes:: fn videos(&self, page: PageId) -> &[rsm_protocol::VideoRect]
 Processes:: fn wait(&self, timeout: Duration)
 Processes:: fn waited_notices(&self) -> u64
 Processes:: fn window_closed(&mut self, window: u32)
+Processes:: fn window_has_opener(&self, window: u32) -> bool
 Processes:: fn window_tab(&self, window: u32) -> Option<u64>
 ScriptPolicy:: fn allows(&self, url: &Url) -> bool
 ScriptPolicy:: fn allows_in(&self, url: &Url, incognito: bool) -> bool
@@ -417,6 +423,7 @@ host: HostConfig.net_log: Option<Arc<crate::netlog::NetLog>>
 host: HostConfig.passkeys: Option<Arc<dyn rsm_sys::webauthn::Authenticator>>
 host: HostConfig.ping_interval: Duration
 host: HostConfig.popups_without_gesture: bool
+host: HostConfig.service_workers: Option<rsm_sw::Timeouts>
 host: HostConfig.soft_memory_limit: u64
 host: HostConfig.user_activation: Duration
 host: NetContext.client: Client
@@ -456,6 +463,7 @@ host: PageEvent::PointerLockRequest { page: PageId, origin: String, unadjusted: 
 host: PageEvent::PopupBlocked { page: PageId, url: Url, sandbox: u32 }
 host: PageEvent::Reload { page: PageId }
 host: PageEvent::SameDocument { page: PageId, url: Url, replace: bool, key: String, id: String, state: Vec<u8>, history_state: Vec<u8> }
+host: PageEvent::Scrolled { page: PageId, x: f32, y: f32 }
 host: PageEvent::StorageAccess { page: PageId, frame: PageId, request: RequestId, origin: Origin }
 host: PageEvent::TextInput { page: PageId, editable: bool, caret: Rect }
 host: PageEvent::Title { page: PageId, title: String }
@@ -519,6 +527,7 @@ host: use crate::graphics::gpu
 host: use crate::network::{broker, scripts}
 host: use crate::playback::{gpu_memory, media, mixer}
 host: use media_panel::{MediaPanelSource, clean_shown}
+host: use rsm_sw::Timeouts as ServiceWorkerTimeouts
 host::fonts: FontShare.db: Arc<FontDb>
 host::fonts: FontShare.files: u32
 host::fonts: FontShare.index: Arc<Vec<u8>>

@@ -438,10 +438,13 @@ fn install_held(rt: &mut Runtime, host: Box<dyn Host>, o: &WindowOptions, doc: D
     if !worker {
         (crate::areas::areas().cache_install)(&cx, rt).map_err(|v| rt.to_js_error(v).to_string())?;
         (crate::areas::areas().audio_install)(&cx, rt).map_err(|v| rt.to_js_error(v).to_string())?;
+        (crate::areas::areas().service_install)(&cx, rt).map_err(|v| rt.to_js_error(v).to_string())?;
     }
     (crate::areas::areas().compat_install)(&cx, rt, worker).map_err(|v| rt.to_js_error(v).to_string())?;
     if !worker {
         own_window_members(&cx, rt).map_err(|v| rt.to_js_error(v).to_string())?;
+        // Ya con su prototipo definitivo.
+        rt.pin_window(rt.global_object());
     }
     if !worker {
         (crate::areas::areas().animation_bind_globals)(&cx, rt).map_err(|v| rt.to_js_error(v).to_string())?;

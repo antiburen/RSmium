@@ -87,6 +87,15 @@ impl Site {
                     let req = String::from_utf8_lossy(&buf).to_string();
                     log.lock().unwrap().push(req.clone());
                     let path = req.split_whitespace().nth(1).unwrap_or("/").to_string();
+                    // Cargas que fallan por la red: sin respuesta, o con una que no es HTTP.
+                    match path.as_str() {
+                        "/cortada" => return,
+                        "/basura" => {
+                            let _ = s.write_all(b"esto no es HTTP\r\n\r\n");
+                            return;
+                        }
+                        _ => {}
+                    }
                     let found = routes.lock().unwrap().get(path.split('?').next().unwrap_or("/")).cloned();
                     let (status, extra, body) = match found {
                         Some((extra, body)) if extra.starts_with("Location:") => ("302 Found", extra, body),
@@ -3380,6 +3389,33 @@ fn what_is_kept_from_a_frame_does_not_reach_a_cross_origin_successor() {
     assert!(p.violations.is_empty(), "{:?}", p.violations);
 }
 
+/// Con `require-trusted-types-for`, una URL `javascript:` pasa por la politica `default` de quien
+/// navega: sin ella no corre, y con ella corre lo que devuelva.
+#[test]
+fn trusted_types_checks_javascript_urls() {
+    let a = Site::start("127.0.0.1");
+    a.page_with(
+        "/",
+        "Content-Security-Policy: require-trusted-types-for 'script'\r\n",
+        "<!DOCTYPE html><title>espera</title><body><script>
+         window.ran = 'no';
+         const go = () => { const f = document.createElement('iframe'); f.src = 'javascript:parent.ran=1;parent.done()'; document.body.append(f); };
+         document.addEventListener('securitypolicyviolation', e => {
+           const before = ran;
+           trustedTypes.createPolicy('default', { createScript: s => s.replace('ran=1', 'ran=2') });
+           window.done = () => document.title = [e.sample, before, ran].join();
+           go();
+         }, { once: true });
+         go();
+         </script>",
+    );
+    let mut p = processes("engine_child_entry", vec![]);
+    let mut seen = Seen::default();
+    let page = load(&mut p, &net(), &a.url("/"));
+    assert!(pump_progress(&mut p, &mut seen, page, Duration::from_secs(30), |_, s| s.title().contains(',')), "{:#?}", p.console(page));
+    assert_eq!(seen.title(), "Location href|javascript:parent.ran=1;parent.done(),no,2");
+}
+
 /// Un marco `srcdoc` o en blanco hereda la politica de quien lo escribe: sin 'unsafe-eval' tampoco
 /// compila cadenas, ni desde dentro ni llamado desde fuera.
 #[test]
@@ -3448,5 +3484,40 @@ onload = async () => {
     pump_progress(&mut p, &mut seen, page, Duration::from_secs(40), |_, s| s.title().starts_with("fin "));
     // El marco aislado con documento propio no se alcanza (Chrome si, y tampoco corre nada en el).
     assert_eq!(seen.title(), "fin libre=true csp=true caja=TypeError blanco=true | libre-escrito libre-atributo libre-insertado", "{:#?}", p.console(page));
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+}
+
+/// Un marco del mismo origen cuya carga falla por la red se queda sin documento, como en Chrome
+/// (su pagina de error es de otro origen): ni el inicial en blanco ni uno del mismo agente.
+#[test]
+fn a_frame_that_fails_to_load_has_no_document() {
+    let a = Site::start("127.0.0.1");
+    // Un puerto en el que ya no escucha nadie.
+    let closed = TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port();
+    a.page(
+        "/",
+        &format!(
+            "<!DOCTYPE html><title>espera</title><body><script>
+            const r = [], antes = [];
+            const t = g => {{ try {{ return String(g()); }} catch (e) {{ return e.name; }} }};
+            for (const [id, src] of [['cortada', '/cortada'], ['basura', '/basura'], ['cerrado', 'http://127.0.0.1:{closed}/']]) {{
+              const f = document.createElement('iframe');
+              f.onload = () => {{
+                r.push(id + '=' + t(() => f.contentDocument) + ',' + t(() => f.contentWindow.document));
+                if (r.length === 3) document.title = 'fin ' + r.sort().join(' ') + ' antes=' + antes.join();
+              }};
+              f.src = src;
+              document.body.append(f);
+              antes.push(t(() => f.contentDocument !== null));
+            }}
+            </script>"
+        ),
+    );
+    let mut p = processes("engine_child_entry", vec![]);
+    let mut seen = Seen::default();
+    let page = load(&mut p, &net(), &a.url("/"));
+    pump_progress(&mut p, &mut seen, page, Duration::from_secs(40), |_, s| s.title().starts_with("fin "));
+    let expected = "fin basura=null,SecurityError cerrado=null,SecurityError cortada=null,SecurityError antes=true,true,false";
+    assert_eq!(seen.title(), expected, "{:#?}", p.console(page));
     assert!(p.violations.is_empty(), "{:?}", p.violations);
 }

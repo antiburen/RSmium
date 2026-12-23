@@ -49,7 +49,8 @@ fn text_only_changes_are_laid_out() {
 
 /// Carga un documento sin esperar a que termine: con marcos sin resolver no termina.
 fn open(t: &mut Test, html: &str) {
-    let h = head("https://example.test/dir/page.html", "text/html; charset=utf-8");
+    let mut h = head("https://example.test/dir/page.html", "text/html; charset=utf-8");
+    h.headers = t.headers.clone();
     t.page.load_document(&mut t.host, &h, t.script.clone());
     t.page.document_data(&mut t.host, html.as_bytes());
     t.page.document_end(&mut t.host, false);
@@ -494,4 +495,188 @@ fn an_iframe_name_reaches_the_host_whole() {
     let long = "n".repeat(3000);
     open(&mut t, &format!("<!DOCTYPE html><iframe src='/a' name='{long}'></iframe>"));
     assert_eq!(t.host.frame_loads[0].1.name, long);
+}
+
+/// Carga una pagina y da por cargados sus marcos, como el anfitrion: sin el aviso la pagina
+/// no termina y cada espera se agota.
+fn open_with_frames(t: &mut Test, html: &str) {
+    open(t, html);
+    for k in t.host.frame_loads.iter().map(|f| f.0).collect::<Vec<_>>() {
+        t.page.frame_loaded(&mut t.host, k);
+    }
+    t.settle();
+}
+
+/// Las imagenes y hojas del documento en blanco de un marco se piden y avisan en el.
+#[test]
+fn a_blank_frame_loads_its_images_and_sheets() {
+    let mut t = Test::scripted();
+    t.resource("https://example.test/dir/a.png", "image/png", png(3, 2, [255, 0, 0, 255]));
+    t.resource("https://example.test/dir/s.css", "text/css", "p {}");
+    t.resource("https://example.test/dir/texto.css", "text/plain", "p {}");
+    open_with_frames(
+        &mut t,
+        r#"<!DOCTYPE html><title>padre</title><body><iframe id=f></iframe><script>
+        window.log = [];
+        const d = document.getElementById('f').contentDocument;
+        window.add = (tag, attrs, name) => {
+          const e = d.createElement(tag);
+          for (const k in attrs) e.setAttribute(k, attrs[k]);
+          e.onload = () => log.push(name + ' load');
+          e.onerror = () => log.push(name + ' error');
+          return d.body.appendChild(e);
+        };
+        window.img = add('img', { src: 'a.png' }, 'img');
+        log.push('antes ' + img.complete + ' ' + img.naturalWidth);
+        add('img', { src: 'no.png' }, 'falta');
+        add('img', { src: '' }, 'vacia');
+        add('link', { rel: 'stylesheet', href: 's.css' }, 'hoja');
+        add('link', { rel: 'stylesheet', href: 'texto.css' }, 'texto');
+        d.title = 'hijo';
+        </script>"#,
+    );
+    let sorted = "[...log].sort().join()";
+    assert_eq!(t.js(sorted), "antes false 0,falta error,hoja load,img load,texto error,vacia error");
+    assert_eq!(t.js("[img.complete, img.naturalWidth, img.naturalHeight, img.currentSrc].join()"), "true,3,2,https://example.test/dir/a.png");
+    assert_eq!(t.js("document.title"), "padre");
+    assert_eq!(t.host.titles.last().map(String::as_str), Some("padre"));
+    // Cambiar `src` pide otra vez; el mismo elemento en una imagen suelta de la ventana tambien.
+    t.js("log = []; img.src = 'no2.png'; const s = new (document.getElementById('f').contentWindow.Image)(); s.onload = () => log.push('suelta load'); s.src = 'a.png'");
+    t.settle();
+    assert_eq!(t.js(sorted), "img error,suelta load");
+}
+
+/// El hijo pide con la politica que heredo al crearse, tambien aislado sin scripts, y quitar
+/// despues el atributo no la cambia.
+#[test]
+fn a_blank_frame_obeys_the_inherited_policy() {
+    for sandbox in ["", "allow-same-origin"] {
+        let mut t = Test::scripted();
+        t.headers.push(("content-security-policy".into(), "img-src https://example.test/dir/si/; style-src-elem 'none'; script-src 'unsafe-inline'".into()));
+        for url in ["https://example.test/dir/si/a.png", "https://example.test/dir/b.png"] {
+            t.resource(url, "image/png", png(1, 1, [0, 0, 0, 255]));
+        }
+        t.resource("https://example.test/dir/s.css", "text/css", "p {}");
+        t.resource("https://example.test/dir/s.js", "text/javascript", "");
+        let attr = if sandbox.is_empty() { String::new() } else { format!("sandbox='{sandbox}'") };
+        open_with_frames(
+            &mut t,
+            &format!(
+                r#"<!DOCTYPE html><body><iframe id=f {attr}></iframe><script>
+            window.log = [];
+            const f = document.getElementById('f'), d = f.contentDocument;
+            d.addEventListener('securitypolicyviolation', e => log.push(e.effectiveDirective + ' ' + e.blockedURI.split('/').pop()));
+            f.removeAttribute('sandbox');
+            const add = (tag, attrs, name) => {{
+              const e = d.createElement(tag);
+              for (const k in attrs) e.setAttribute(k, attrs[k]);
+              e.onload = () => log.push(name + ' load');
+              e.onerror = () => log.push(name + ' error');
+              d.body.appendChild(e);
+            }};
+            add('img', {{ src: 'si/a.png' }}, 'si');
+            add('img', {{ src: 'b.png' }}, 'no');
+            add('link', {{ rel: 'stylesheet', href: 's.css' }}, 'hoja');
+            if ('{sandbox}' === '') add('script', {{ src: 's.js' }}, 'guion');
+            </script>"#
+            ),
+        );
+        // Sin aislamiento, ademas, un script externo del hijo: tambien lo para la CSP heredada.
+        let script = if sandbox.is_empty() { ("guion error,", "script-src-elem s.js,") } else { ("", "") };
+        let heard = format!("{}hoja error,img-src b.png,no error,{}si load,style-src-elem s.css", script.0, script.1);
+        assert_eq!(t.js("[...log].sort().join()"), heard, "{sandbox}");
+        let asked: Vec<&str> = t.host.requests.iter().map(|r| r.1.url.as_str()).collect();
+        assert_eq!(asked, ["https://example.test/dir/si/a.png"], "{sandbox}");
+    }
+}
+
+/// Lo pedido por un marco que se quita antes de la respuesta no avisa a nadie.
+#[test]
+fn a_removed_blank_frame_hears_nothing() {
+    let mut t = Test::scripted();
+    t.resource("https://example.test/dir/a.png", "image/png", png(1, 1, [0, 0, 0, 255]));
+    open_with_frames(&mut t, "<!DOCTYPE html><body><iframe id=f></iframe>");
+    t.js(r#"window.log = [];
+        const d = document.getElementById('f').contentDocument;
+        const img = d.body.appendChild(d.createElement('img'));
+        img.onload = img.onerror = () => log.push('aviso');
+        img.src = 'a.png';"#);
+    assert_eq!(t.host.requests.len(), 1);
+    t.js("document.getElementById('f').remove()");
+    t.settle();
+    assert_eq!(t.js("log.length"), "0");
+}
+
+/// Lo que pide un documento en blanco, ya cargado, no retrasa el `load` de la pagina, como en
+/// Chrome.
+#[test]
+fn a_blank_frame_request_does_not_delay_the_page() {
+    let mut t = Test::scripted();
+    let h = head("https://example.test/dir/page.html", "text/html; charset=utf-8");
+    t.page.load_document(&mut t.host, &h, t.script.clone());
+    let html = "<!DOCTYPE html><body><iframe id=f></iframe><script>
+        const d = document.getElementById('f').contentDocument;
+        d.body.appendChild(d.createElement('img')).src = 'lenta.png';
+        </script>";
+    t.page.document_data(&mut t.host, html.as_bytes());
+    t.page.document_end(&mut t.host, false);
+    for k in t.host.frame_loads.iter().map(|f| f.0).collect::<Vec<_>>() {
+        t.page.frame_loaded(&mut t.host, k);
+    }
+    for _ in 0..3 {
+        t.tick(0);
+    }
+    // Sin respuesta a la imagen.
+    assert_eq!(t.host.requests.len(), 1);
+    assert_eq!(t.host.states.last(), Some(&LoadState::Complete));
+}
+
+/// Un marco dentro del documento en blanco de otro no tiene quien lo cargue, pero su `load`
+/// llega igual: quien lo espera no se queda parado.
+#[test]
+fn frames_inside_a_blank_frame_still_fire_load() {
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><body><iframe id=f></iframe>");
+    t.settle();
+    t.js(r#"
+        window.log = [];
+        const d = document.getElementById('f').contentDocument;
+        const watch = (e, name) => e.addEventListener('load', () => log.push(name));
+        // Sin `src`, creado fuera y metido dentro.
+        window.a = document.createElement('iframe'); watch(a, 'a'); d.body.appendChild(a);
+        // Con `src`, creado dentro.
+        window.b = d.createElement('iframe'); watch(b, 'b'); b.src = '/x.html'; d.body.appendChild(b);
+        // Con `innerHTML`.
+        const div = d.body.appendChild(d.createElement('div'));
+        div.innerHTML = '<iframe id=c></iframe>'; watch(d.getElementById('c'), 'c');
+        // Quitado antes de que llegue: no hay `load`.
+        const gone = d.createElement('iframe'); watch(gone, 'gone'); d.body.appendChild(gone); gone.remove();
+        // Ninguno llega en el acto a un oyente puesto despues de insertarlo sin mas.
+        log.push('fin');
+    "#);
+    t.settle();
+    assert_eq!(t.js("log.join()"), "fin,a,b,c");
+    // El vacio tiene su documento, con la ventana de arriba como `top`; el de `src` no se carga.
+    assert_eq!(t.js("[a.contentWindow.top === window, a.contentDocument !== null, b.contentDocument].join()"), "true,true,");
+    // Cambiar `src` avisa otra vez.
+    t.js("log = []; b.src = '/y.html'");
+    t.settle();
+    assert_eq!(t.js("log.join()"), "b");
+
+    // Lo que escribe `document.write`, con o sin `close()`, y una sola vez.
+    t.js(r#"
+        log = [];
+        const g = document.body.appendChild(document.createElement('iframe'));
+        const w = g.contentDocument;
+        w.open();
+        w.write('<iframe id=e></iframe>');
+        w.getElementById('e').addEventListener('load', () => log.push('e'));
+        w.write('<p>mas</p>');
+        window.w = w;
+    "#);
+    t.settle();
+    assert_eq!(t.js("log.join()"), "e");
+    t.js("w.write('<iframe id=h></iframe>'); w.getElementById('h').addEventListener('load', () => log.push('h')); w.close()");
+    t.settle();
+    assert_eq!(t.js("log.join()"), "e,h");
 }

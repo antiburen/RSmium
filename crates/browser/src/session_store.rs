@@ -1,12 +1,22 @@
-//! El `sessionStorage` de las pestanas. Lo guarda el navegador, una copia por pestana, para que
-//! cambiar de sitio (y de proceso) no lo pierda; con «continuar donde lo dejaste» pasa a la
-//! siguiente sesion, cifrado, menos el de los sitios cuyos datos se borran al salir.
+//! Lo que la sesion guarda de cada pestana ademas de su direccion: su atras y adelante (con
+//! `history.state` y el desplazamiento) y su `sessionStorage`. El segundo lo guarda el
+//! navegador mientras la pestana vive, para que cambiar de sitio (y de proceso) no lo pierda.
+//! A disco solo van con «continuar donde lo dejaste», cifrados, nunca los de incognito ni lo
+//! que las paginas guardaron de sitios cuyos datos se borran al salir.
 
 use crate::app::App;
-use crate::app::tab::Tab;
+use crate::app::tab::{Entry, Tab, Transition};
 use crate::app::window::BrowserWindow;
-use crate::profile::{self, SessionArea};
-use rsm_url::Url;
+use crate::profile::{self, SessionArea, SessionBack, SessionEntry, SessionTab};
+use crate::storage::LocalStorage;
+use rsm_protocol::{Bytes, limits};
+use rsm_url::{Origin, Url};
+use std::sync::Arc;
+
+/// Entradas del historial que se guardan a cada lado de la actual (como Chrome).
+const SAVED_AROUND: usize = 6;
+/// Bytes que se guardan como mucho del historial de todas las pestanas.
+const MAX_SAVED_HISTORY: usize = 16 << 20;
 
 /// Bytes que se guardan como mucho de una pestana y de todas. Un origen que no quepa entero no se
 /// guarda.
@@ -24,7 +34,183 @@ pub(crate) struct Stamp {
     origins: Vec<String>,
 }
 
+/// Lo guardado de las pestanas, mientras se restauran.
+pub(crate) struct SavedTabs {
+    storage: Vec<SessionArea>,
+    history: Vec<SessionBack>,
+}
+
+impl SavedTabs {
+    /// Devuelve a `tab`, la `index` de la ventana `window` de la sesion guardada, su historial y su
+    /// `sessionStorage`. Lo de otra direccion no es suyo (una version anterior puede haber
+    /// cambiado la sesion sin tocar lo demas).
+    pub(crate) fn restore(&self, tab: &mut Tab, window: usize, index: usize, saved: &SessionTab, url: &Url) {
+        let same = |w: u32, t: u32, u: &str| w as usize == window && t as usize == index && u == saved.url;
+        if let Some(a) = self.storage.iter().find(|a| same(a.window, a.tab, &a.url)) {
+            tab.storage.load(a.items.iter().map(|(o, (k, v))| (String::new(), o.clone(), k.clone(), v.clone())).collect());
+        }
+        let back = self.history.iter().find(|b| same(b.window, b.tab, &b.url));
+        let back = back.filter(|b| b.current as usize <= 2 * SAVED_AROUND);
+        let back = back.filter(|b| b.entries.get(b.current as usize).is_some_and(|e| e.url == saved.url));
+        let Some(b) = back else {
+            let entry = Entry { url: url.clone(), title: saved.title.clone(), favicon: None, post: false, doc: None, state: Default::default() };
+            return tab.commit_entry(entry, Transition::Generated, false);
+        };
+        let mut current = 0;
+        for (k, e) in b.entries.iter().enumerate().take(2 * SAVED_AROUND + 1) {
+            let Ok(url) = Url::parse(&e.url) else { continue };
+            if k == b.current as usize {
+                current = tab.entries.len();
+            }
+            tab.commit_entry(entry_from(e, url), Transition::Generated, false);
+            // Restaurar no es volver a visitarla.
+            if let Some(restored) = tab.entries.last_mut() {
+                restored.state.visited = e.visited;
+            }
+        }
+        tab.index = Some(current);
+    }
+}
+
+/// La entrada guardada. Lo que no quepa en los topes de ahora se deja fuera.
+fn entry_from(e: &SessionEntry, url: Url) -> Entry {
+    // Uno que no se entiende ("null") es opaco: no comparte nada con nadie.
+    let origin = e.origin.as_deref().map(|o| Url::parse(o).map_or_else(|_| Origin::new_opaque(), |u| u.origin()));
+    let opaque = origin.as_ref().is_some_and(Origin::is_opaque);
+    let name = |n: &String| if n.len() <= limits::MAX_HISTORY_KEY { n.clone() } else { String::new() };
+    let state = |s: &Bytes| if !opaque && s.0.len() <= limits::MAX_HISTORY_STATE { s.0.clone() } else { Vec::new() };
+    let finite = |v: f32| if v.is_finite() { v } else { 0.0 };
+    let state = crate::history::EntryState {
+        key: name(&e.key),
+        id: name(&e.id),
+        origin,
+        state: state(&e.state),
+        history_state: state(&e.history_state),
+        scroll: (finite(e.scroll.0), finite(e.scroll.1)),
+        skip: e.skip,
+        visited: e.visited,
+    };
+    Entry { url, title: e.title.clone(), favicon: None, post: false, doc: None, state }
+}
+
+/// Las entradas de alrededor de la actual. `room`: lo que queda del tope; `forgotten`: los
+/// sitios cuyo estado no se guarda. `None` si no cabe ni la actual.
+fn back_of(tab: &Tab, room: &mut usize, forgotten: impl Fn(&str) -> bool) -> Option<(Vec<SessionEntry>, u32)> {
+    let at = tab.index?;
+    let first = at.saturating_sub(SAVED_AROUND);
+    let (mut entries, mut current) = (Vec::new(), None);
+    for (k, e) in tab.entries.iter().enumerate().skip(first).take(at - first + 1 + SAVED_AROUND) {
+        let origin = e.state.origin.as_ref().map(Origin::serialize);
+        let base = e.url.as_str().len() + e.title.len();
+        if base > *room {
+            continue;
+        }
+        *room -= base;
+        let opaque = e.state.origin.clone().unwrap_or_else(|| e.url.origin()).is_opaque();
+        let size = e.state.state.len() + e.state.history_state.len();
+        let keep = !opaque && !e.url.host_str().is_some_and(&forgotten) && size <= *room;
+        let state = |s: &Vec<u8>| Bytes(if keep { s.clone() } else { Vec::new() });
+        if keep {
+            *room -= size;
+        }
+        if k == at {
+            current = Some(entries.len() as u32);
+        }
+        entries.push(SessionEntry {
+            url: e.url.as_str().into(),
+            title: e.title.clone(),
+            key: e.state.key.clone(),
+            id: e.state.id.clone(),
+            origin,
+            state: state(&e.state.state),
+            history_state: state(&e.state.history_state),
+            scroll: e.state.scroll,
+            skip: e.state.skip,
+            visited: e.state.visited,
+        });
+    }
+    current.map(|c| (entries, c))
+}
+
+impl Tab {
+    /// Su `sessionStorage`, para una pagina nueva. La primera de una ventana abierta por otra
+    /// pagina lo estrena con una copia del de ella.
+    pub(crate) fn storage_for_page(&mut self) -> Arc<LocalStorage> {
+        if let Some(from) = self.opener_storage.take() {
+            self.storage.copy_from(&from);
+        }
+        self.storage.clone()
+    }
+}
+
 impl App {
+    /// Lo guardado en disco: se lee solo para restaurar y no se queda en memoria.
+    pub(crate) fn saved_tab_data(&self) -> SavedTabs {
+        SavedTabs { storage: self.s.profile.read_session_storage(), history: self.s.profile.read_session_back() }
+    }
+
+    /// Pone al dia lo que hay en disco de las pestanas.
+    pub(crate) fn save_tab_data(&mut self) {
+        self.save_tab_storage();
+        self.save_tab_history();
+    }
+
+    fn save_tab_history(&mut self) {
+        let mut all = Vec::new();
+        if self.s.profile.settings.startup == profile::STARTUP_CONTINUE {
+            let cookies = self.s.normal.client.cookies();
+            let mut room = MAX_SAVED_HISTORY;
+            for (w, (_, tabs)) in self.kept_tabs().into_iter().enumerate() {
+                for (i, tab) in tabs.into_iter().enumerate() {
+                    let Some(url) = tab.url() else { continue };
+                    if let Some((entries, current)) = back_of(tab, &mut room, |h| cookies.clears_on_exit(h)) {
+                        all.push(SessionBack { window: w as u32, tab: i as u32, url: url.as_str().into(), entries, current });
+                    }
+                }
+            }
+        }
+        self.s.profile.save_session_back(&all);
+    }
+
+    /// Tras borrar el historial desde `since`: lo de ese periodo tampoco queda en el atras y
+    /// adelante de las pestanas abiertas, ni en el disco.
+    pub(crate) fn forget_tab_history(&mut self, since: i64) {
+        for tab in self.normal_tabs_mut() {
+            tab.forget_since(since);
+        }
+    }
+
+    /// Tras quitar una direccion del historial: tampoco queda en el atras y adelante.
+    pub(crate) fn forget_tab_url(&mut self, url: &str) {
+        for tab in self.normal_tabs_mut() {
+            tab.forget_entries(|e| e.url.as_str() == url);
+        }
+    }
+
+    fn normal_tabs_mut(&mut self) -> impl Iterator<Item = &mut Tab> {
+        self.windows.iter_mut().filter(|w| !w.incognito).flat_map(|w| &mut w.tabs)
+    }
+
+    /// Tras borrar los datos de `host`: ni su `sessionStorage` ni el estado de sus entradas.
+    pub(crate) fn forget_tab_data(&mut self, incognito: bool, host: &str) {
+        for tab in self.windows.iter_mut().filter(|w| w.incognito == incognito).flat_map(|w| &mut w.tabs) {
+            tab.storage.clear_host(host);
+            for e in tab.entries.iter_mut().filter(|e| e.url.host_str() == Some(host)) {
+                (e.state.state, e.state.history_state) = (Vec::new(), Vec::new());
+            }
+        }
+    }
+
+    /// Tras borrar los datos de todos los sitios.
+    pub(crate) fn clear_tab_data(&mut self, incognito: bool) {
+        for tab in self.windows.iter_mut().filter(|w| w.incognito == incognito).flat_map(|w| &mut w.tabs) {
+            tab.storage.clear();
+            for e in &mut tab.entries {
+                (e.state.state, e.state.history_state) = (Vec::new(), Vec::new());
+            }
+        }
+    }
+
     /// Las ventanas normales en el orden en que se guardan y, de cada una, las pestanas que
     /// vuelven: las que tienen direccion.
     pub(crate) fn kept_tabs(&self) -> Vec<(&BrowserWindow, Vec<&Tab>)> {
@@ -36,7 +222,7 @@ impl App {
         kept.filter(|w| !w.1.is_empty()).collect()
     }
 
-    pub(crate) fn save_tab_storage(&mut self) {
+    fn save_tab_storage(&mut self) {
         let mut stamps = Vec::new();
         let mut stores = Vec::new();
         if self.s.profile.settings.startup == profile::STARTUP_CONTINUE {
@@ -53,7 +239,7 @@ impl App {
             }
         }
         // Al arrancar no hay marcas: un archivo que ya no toca tener tambien se borra.
-        if stamps == self.storage_stamps && !(stamps.is_empty() && !self.s.profile.session_storage.is_empty()) {
+        if stamps == self.storage_stamps && !(stamps.is_empty() && self.s.profile.has_session_storage()) {
             return;
         }
         let mut room = MAX_SAVED;
@@ -71,17 +257,52 @@ impl App {
             }
             (!items.is_empty()).then(|| SessionArea { window: stamp.window, tab: stamp.tab, url: stamp.url.clone(), items })
         });
-        let areas = areas.collect();
-        self.s.profile.save_session_storage(areas);
+        let areas: Vec<SessionArea> = areas.collect();
+        self.s.profile.save_session_storage(&areas);
         self.storage_stamps = stamps;
     }
 }
 
-/// Devuelve a la pestana restaurada lo que tenia: es la `tab` de la ventana `window` de la sesion
-/// guardada, en `url`.
-pub(crate) fn restore(tab: &Tab, saved: &[SessionArea], window: usize, index: usize, url: &str) {
-    let found = saved.iter().find(|a| a.window as usize == window && a.tab as usize == index && a.url == url);
-    if let Some(a) = found {
-        tab.storage.load(a.items.iter().map(|(o, (k, v))| (String::new(), o.clone(), k.clone(), v.clone())).collect());
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn saved(url: &str, visited: i64) -> SessionEntry {
+        SessionEntry {
+            url: url.into(),
+            title: String::new(),
+            key: String::new(),
+            id: String::new(),
+            origin: None,
+            state: Bytes(Vec::new()),
+            history_state: Bytes(Vec::new()),
+            scroll: (0.0, 0.0),
+            skip: false,
+            visited,
+        }
+    }
+
+    #[test]
+    fn deleting_a_period_of_history_keeps_the_older_entries_of_a_restored_tab() {
+        let mut entries = vec![saved("data:text/plain,vieja", 100), saved("https://a.test/reciente", 200), saved("https://a.test/actual", 300)];
+        entries[1].skip = true;
+        let back = SessionBack { window: 0, tab: 0, url: "https://a.test/actual".into(), entries, current: 2 };
+        let data = SavedTabs { storage: Vec::new(), history: vec![back] };
+        let session = SessionTab { url: "https://a.test/actual".into(), title: String::new(), pinned: false };
+        let mut tab = Tab::new(1);
+        data.restore(&mut tab, 0, 0, &session, &Url::parse(&session.url).unwrap());
+        let urls = |t: &Tab| t.entries.iter().map(|e| e.url.as_str().to_string()).collect::<Vec<_>>();
+        assert_eq!(tab.entries.iter().map(|e| e.state.visited).collect::<Vec<_>>(), [100, 200, 300]);
+        assert_eq!(tab.interface_target(-1), Some(0), "lo que se saltaba se sigue saltando");
+        tab.forget_since(150);
+        assert_eq!(urls(&tab), ["data:text/plain,vieja", "https://a.test/actual"]);
+        assert_eq!(tab.index, Some(1));
+        // Una nueva queda con la hora de ahora, y borrarlo todo no quita la actual.
+        let entry =
+            Entry { url: Url::parse("https://a.test/nueva").unwrap(), title: String::new(), favicon: None, post: false, doc: None, state: Default::default() };
+        tab.commit_entry(entry, Transition::Typed, false);
+        assert!(tab.entry().is_some_and(|e| e.state.visited > 300));
+        tab.forget_since(i64::MIN);
+        assert_eq!(urls(&tab), ["https://a.test/nueva"]);
     }
 }

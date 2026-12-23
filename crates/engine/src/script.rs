@@ -52,6 +52,8 @@ pub(crate) enum Outgoing {
 /// Lo que los scripts pidieron y aun no se ha atendido.
 #[derive(Default)]
 pub(crate) struct Queue {
+    /// Algun documento en blanco de un marco tiene recursos por pedir.
+    pub blank: bool,
     pub console: Vec<(ConsoleLevel, String, String, u32)>,
     pub console_dropped: u32,
     /// Con el worker que la pidio (0: el documento).
@@ -79,6 +81,8 @@ pub(crate) struct Queue {
     pub idb: Vec<(u32, Vec<u8>)>,
     /// Cache Storage: (contexto, bytes). Tampoco se descartan: la pagina ya conto con ellos.
     pub cache: Vec<(u32, Vec<u8>)>,
+    /// Service workers: (contexto, bytes). Tampoco.
+    pub sw: Vec<(u32, Vec<u8>)>,
     /// `BroadcastChannel` y Web Locks: (contexto, orden). Tampoco se descartan (un lock sin
     /// soltar bloquea a otras pestanas).
     pub coord: Vec<(u32, w::CoordOp)>,
@@ -115,6 +119,8 @@ pub(crate) struct Queue {
     /// Elementos cuyo atributo `style` cambio un script (lo juzga la CSP; el que pone el CSSOM ya
     /// queda admitido).
     pub style_attrs: Vec<NodeId>,
+    /// Politicas CSP de `<meta>` puestos por scripts: se atienden antes que todo lo demas.
+    pub csp: Vec<String>,
     /// Controles cuyo valor o marca cambiaron los scripts.
     pub controls: Vec<NodeId>,
     pub focus: Option<Option<NodeId>>,
@@ -420,6 +426,9 @@ impl w::ThreadServices for Threads {
     fn can_play_type(&self, mime: &str) -> &'static str {
         self.formats.can_play_type(mime)
     }
+    fn mse_webm(&self, mime: &str) -> bool {
+        self.formats.mse_webm(mime)
+    }
 }
 
 impl Bridge {
@@ -552,7 +561,7 @@ impl Bridge {
         let o = Bridge::svg_outer(v, doc, node)?;
         let shaper = v.shared.shaper();
         // Sin nada que dibujar (un `<g>` vacio), un punto en el origen.
-        let b = crate::svg::geometry(doc, Some((&v.styles, &v.svg_hidden.1)), &shaper, node, o.size, None, Some(&v.shared))?.bbox.unwrap_or_default();
+        let b = crate::svg::geometry(doc, Some((&v.styles, &v.svg_hidden.1)), &shaper, node, o.size, None, Some(&*v.shared))?.bbox.unwrap_or_default();
         let screen = Bridge::svg_transforms(v, doc, node)?.1;
         let corners = [(b.x, b.y), (b.x + b.w, b.y), (b.x, b.y + b.h), (b.x + b.w, b.y + b.h)].map(|(x, y)| screen.apply(rsm_gfx::Point::new(x, y)));
         let (xs, ys) = (corners.map(|p| p.x), corners.map(|p| p.y));
@@ -791,7 +800,7 @@ impl w::Host for Bridge {
         self.fresh(doc, None, |v| {
             let vp = Bridge::svg_outer(v, doc, node).map_or((0.0, 0.0), |o| o.size);
             let shaper = v.shared.shaper();
-            let g = crate::svg::geometry(doc, Some((&v.styles, &v.svg_hidden.1)), &shaper, node, vp, at.map(|a| a as f32), Some(&v.shared))?;
+            let g = crate::svg::geometry(doc, Some((&v.styles, &v.svg_hidden.1)), &shaper, node, vp, at.map(|a| a as f32), Some(&*v.shared))?;
             let r = |b: rsm_gfx::Rect| w::Rect { x: f64::from(b.x), y: f64::from(b.y), width: f64::from(b.w), height: f64::from(b.h) };
             Some(w::SvgGeometry { bbox: g.bbox.map(r), length: f64::from(g.length), point: g.point.map(|p| (f64::from(p.x), f64::from(p.y))) })
         })
@@ -1082,6 +1091,9 @@ impl w::Host for Bridge {
     fn coord_send(&mut self, ctx: u32, op: w::CoordOp) {
         self.q.borrow_mut().coord.push((ctx, op));
     }
+    fn sw_send(&mut self, ctx: u32, data: Vec<u8>) {
+        self.q.borrow_mut().sw.push((ctx, data));
+    }
     fn navigate_window(&mut self, target: w::WindowRef, url: &str, replace: bool, user_gesture: bool) {
         let mut q = self.q.borrow_mut();
         if q.window_navs.len() < 16 {
@@ -1278,6 +1290,9 @@ impl w::Host for Bridge {
     fn webgl2_enabled(&mut self) -> bool {
         self.services(false, |s| s.webgl2_enabled())
     }
+    fn service_workers(&mut self) -> bool {
+        self.services(false, |s| s.service_workers())
+    }
     fn video_player(&mut self, doc: &Document, node: NodeId) -> Option<(u32, u32, u32)> {
         self.view(None, |v, _| {
             if !doc.element(node).is_some_and(|e| e.is_html("video")) {
@@ -1451,6 +1466,16 @@ impl w::Host for Bridge {
         if q.texts.last() != Some(&parent) {
             q.texts.push(parent);
         }
+    }
+    fn csp_added(&mut self, doc: &Document, header: &str) {
+        // Los estilos se calculan tambien a mitad del script: la vista la sabe ya; el resto, al
+        // atender la cola.
+        let policies = rsm_webapi::CspPolicy::parse_list(header);
+        self.view((), |v, _| v.add_style_csp(doc, &policies));
+        self.q.borrow_mut().csp.push(header.to_string());
+    }
+    fn blank_changed(&mut self) {
+        self.q.borrow_mut().blank = true;
     }
     fn resource_element_changed(&mut self, doc: &Document, node: NodeId) {
         if doc.element(node).is_some_and(|e| e.is_style()) {

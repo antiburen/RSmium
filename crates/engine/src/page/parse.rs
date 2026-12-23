@@ -153,6 +153,8 @@ impl Doc {
             styles_seen: u64::MAX,
             last: None,
             fragment_pending: false,
+            restore_scroll: None,
+            restored_at: None,
             moved: false,
             caret_at: now + CARET_BLINK,
             scanner: (kind == DocKind::Html).then(crate::preload::Scanner::default),
@@ -331,6 +333,11 @@ impl Doc {
 
     /// Anota en el historial una navegacion dentro del documento.
     pub(crate) fn note_same_document(&mut self, host: &mut dyn Host, update: &rsm_webapi::HistoryUpdate) {
+        if !update.replace && self.restore_scroll.is_none() {
+            // Antes de que la entrada deje de ser la actual.
+            let (x, y) = self.view.root_scroll(self.dom.doc());
+            host.scroll_position(x, y);
+        }
         host.same_document_navigation(update);
         self.record_same_document(update);
     }

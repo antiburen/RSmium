@@ -187,6 +187,9 @@ wire_struct! {
         pub length: u32,
         /// `history.state` de la actual.
         pub history_state: Bytes,
+        /// Desplazamiento al que volver al cargar la actual: al recorrer el historial, recargar o
+        /// restaurar la sesion.
+        pub scroll: Option<(f32, f32)>,
         /// `navigation.activation`: de donde se venia y como (0 `push`, 1 `replace`, 2 `reload`,
         /// 3 `traverse`).
         pub from: Option<HistoryItem>,
@@ -532,7 +535,9 @@ pub mod frame_features {
     pub const CREDENTIALS: u32 = 1 << 4;
     pub const PUBLICKEY_CREATE: u32 = 1 << 5;
     pub const PUBLICKEY_GET: u32 = 1 << 6;
-    pub const ALL: u32 = 127;
+    /// El integrador ofrece service workers (opcion apagada): `navigator.serviceWorker` existe.
+    pub const SERVICE_WORKERS: u32 = 1 << 7;
+    pub const ALL: u32 = 255;
 }
 
 /// Bits del atributo `sandbox` de un marco y de la directiva `sandbox` de CSP. Sin

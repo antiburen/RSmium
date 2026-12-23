@@ -525,6 +525,9 @@ impl EngineHost for PageCtx {
     fn clipboard_read(&mut self, request: u32, image: bool) {
         self.out.push(ToBrowser::ClipboardRead { page: self.id, doc: self.doc, request, image });
     }
+    fn scroll_position(&mut self, x: f32, y: f32) {
+        self.out.push(ToBrowser::ScrollPosition { page: self.id, doc: self.doc, x, y });
+    }
     fn same_document_navigation(&mut self, update: &rsm_webapi::HistoryUpdate) {
         let state = |b: &[u8]| rsm_protocol::Bytes(b.to_vec());
         self.out.push(ToBrowser::SameDocumentNavigation {
@@ -545,8 +548,8 @@ impl EngineHost for PageCtx {
             C::Traverse { key } => ToBrowser::HistoryTraverse { page, doc, key },
             C::CancelTraverse { key } => ToBrowser::HistoryTraverseCanceled { page, doc, key },
             C::NavigationState { state } => ToBrowser::HistoryNavigationState { page, doc, state: rsm_protocol::Bytes(state) },
-            // La vista la mueve el motor.
-            C::Scroll(_) => return,
+            // La vista la mueve el motor, y el recorrido aplazado ya lo sabe el navegador.
+            C::Scroll(_) | C::Traversed { .. } => return,
         });
     }
     fn text_input_state(&mut self, editable: bool, caret: Rect) {
@@ -599,6 +602,11 @@ impl EngineHost for PageCtx {
     fn cache(&mut self, ctx: u32, data: Vec<u8>) {
         for c in data.chunks(limits::MAX_CACHE_CHUNK) {
             self.out.push(ToBrowser::Cache { page: self.id, doc: self.doc, ctx, data: Bytes(c.to_vec()) });
+        }
+    }
+    fn service_worker(&mut self, ctx: u32, data: Vec<u8>) {
+        for c in data.chunks(limits::MAX_SW_CHUNK) {
+            self.out.push(ToBrowser::ServiceWorker { page: self.id, doc: self.doc, ctx, data: Bytes(c.to_vec()) });
         }
     }
     fn credentials(&mut self, op: rsm_webapi::credentials::CredentialsOp) {
@@ -947,6 +955,7 @@ impl Process {
             | T::ScriptContext { page, .. }
             | T::RestoreSameDocument { page, .. }
             | T::HistoryList { page, .. }
+            | T::TraversalLeaving { page, .. }
             | T::Freeze { page }
             | T::Thaw { page, .. }
             | T::BeforeUnload { page, .. }
@@ -958,6 +967,8 @@ impl Process {
             | T::PortMessage { page, .. }
             | T::Idb { page, .. }
             | T::Cache { page, .. }
+            | T::ServiceWorker { page, .. }
+            | T::StartServiceWorker { page, .. }
             | T::Broadcast { page, .. }
             | T::Locks { page, .. }
             | T::Credentials { page, .. }
@@ -1124,6 +1135,7 @@ impl Process {
                 e.restore_same_document(h, &url, index, history, user, cancelable)
             }
             T::HistoryList { doc, history, .. } if doc == h.doc => e.history_listed(h, history),
+            T::TraversalLeaving { doc, key, .. } if doc == h.doc => e.traversal_leaving(h, &key),
             T::BeforeUnload { page, request } => {
                 let wants = !p.frozen && e.before_unload(h);
                 // Lo que pidieron sus oyentes sale antes que la respuesta.
@@ -1179,6 +1191,8 @@ impl Process {
             T::WindowState { doc, state, .. } => e.window_state(h, doc, state),
             T::Idb { doc, ctx, data, .. } if doc == h.doc => e.idb_message(h, ctx, &data.0),
             T::Cache { doc, ctx, data, .. } if doc == h.doc => e.cache_message(h, ctx, &data.0),
+            T::ServiceWorker { doc, ctx, data, .. } if doc == h.doc => e.sw_message(h, ctx, &data.0),
+            T::StartServiceWorker { doc, url, module, start, .. } if doc == h.doc => e.start_service_worker(h, &url, module, &start.0),
             T::Broadcast { doc, ctx, channels, data, .. } if doc == h.doc => {
                 let data = joined(&mut p.parts, data);
                 e.coord_event(h, ctx, rsm_webapi::CoordEvent::Message { channels, data: data.0 });

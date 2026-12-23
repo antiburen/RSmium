@@ -4,7 +4,7 @@
 //! que se guarda lleva direcciones y titulos, como `history.state`.
 
 use crate::app::tab::{Entry, Tab, Transition};
-use rsm_protocol::{Bytes, HistoryItem, HistoryView};
+use rsm_protocol::{Bytes, HistoryItem, HistoryView, PageId};
 use rsm_url::{Origin, Url};
 
 /// Entradas de una pestaña.
@@ -28,6 +28,14 @@ pub struct EntryState {
     /// Estado de la Navigation API y `history.state`, serializados.
     pub state: Vec<u8>,
     pub history_state: Vec<u8>,
+    /// Atras y adelante de la interfaz no se paran en ella: la pagina anadio otra entrada sin que
+    /// el usuario hubiera hecho nada en su documento (como Chrome, contra quien atrapa el boton).
+    pub skip: bool,
+    /// Desplazamiento del documento, para volver a el.
+    pub scroll: (f32, f32),
+    /// Cuando se confirmo por ultima vez (segundos Unix): al borrar historial de un periodo se
+    /// van las de ese periodo.
+    pub visited: i64,
 }
 
 /// El recorrido que se le ha pedido a un documento y aun puede cancelar.
@@ -74,6 +82,10 @@ impl Tab {
             _ => None,
         };
         let reload = matches!(transition, Transition::Reload | Transition::BackForward(_));
+        // Volver a la misma direccion devuelve donde se estaba, tenga o no origen.
+        if let Some(old) = old.filter(|old| reload && old.url == e.url) {
+            e.state.scroll = old.state.scroll;
+        }
         if let Some(old) = old.filter(|old| same_origin(old, e))
             && e.state.key.is_empty()
         {
@@ -108,6 +120,8 @@ impl Tab {
         let current = self.entry();
         let title = current.map(|e| e.title.clone()).unwrap_or_default();
         state.origin = current.and_then(|e| e.state.origin.clone());
+        // Sigue donde estaba.
+        state.scroll = current.map_or((0.0, 0.0), |e| e.state.scroll);
         match current {
             // Al sustituir, la clave es la de la entrada; una nueva no repite la de otra.
             Some(e) if replace => state.key.clone_from(&e.state.key),
@@ -172,6 +186,32 @@ impl Tab {
         view
     }
 
+    /// El documento de `page` esta desplazado hasta `at`: es lo de la entrada actual.
+    pub(crate) fn note_scroll(&mut self, page: PageId, at: (f32, f32)) {
+        if let Some(e) = self.index.and_then(|i| self.entries.get_mut(i)).filter(|e| e.doc.is_some_and(|d| d.0 == page)) {
+            e.state.scroll = at;
+        }
+    }
+
+    /// Quita del atras y adelante las entradas que no son la actual y cumplen `gone`.
+    pub(crate) fn forget_entries(&mut self, gone: impl Fn(&Entry) -> bool) {
+        let Some(at) = self.index else { return };
+        let (mut i, mut before) = (0, 0);
+        self.entries.retain(|e| {
+            let keep = i == at || !gone(e);
+            before += usize::from(keep && i < at);
+            i += 1;
+            keep
+        });
+        self.index = Some(before);
+    }
+
+    /// Borrar el historial desde `since` (segundos Unix) quita las entradas confirmadas desde
+    /// entonces, sea cual sea su direccion, y deja las anteriores (como Chrome).
+    pub(crate) fn forget_since(&mut self, since: i64) {
+        self.forget_entries(|e| e.state.visited >= since);
+    }
+
     /// El historial tal como lo ve el documento actual.
     pub(crate) fn history_view(&self) -> HistoryView {
         self.index.map_or_else(HistoryView::default, |i| Tab::view_of(&self.entries, i))
@@ -193,6 +233,7 @@ impl Tab {
         for (i, item) in view.entries.iter_mut().enumerate() {
             item.same_document = i == view.current as usize;
         }
+        view.scroll = matches!(transition, Transition::Reload | Transition::BackForward(_)).then_some(e.state.scroll);
         view.kind = match transition {
             Transition::BackForward(_) => 3,
             Transition::Reload => 2,
@@ -215,6 +256,43 @@ impl Tab {
         let at = self.index?;
         let found = view.entries.iter().position(|e| e.key == key)?;
         (at + found).checked_sub(view.current as usize)
+    }
+
+    /// El usuario hizo algo en la pagina: sus entradas vuelven a contar para atras y adelante.
+    pub(crate) fn user_activates(&mut self) {
+        self.activated = true;
+        self.set_skip(false);
+    }
+
+    /// La pagina va a anadir una entrada (no a sustituir la actual). Si el usuario no ha hecho
+    /// nada en su documento, las que deja en el quedan fuera de atras y adelante.
+    pub(crate) fn page_adds_entry(&mut self) {
+        if !self.activated {
+            self.set_skip(true);
+        }
+    }
+
+    /// La entrada actual y las de su mismo documento.
+    fn set_skip(&mut self, skip: bool) {
+        let Some(at) = self.index else { return };
+        let doc = self.entries.get(at).and_then(|e| e.doc);
+        for (i, e) in self.entries.iter_mut().enumerate() {
+            if i == at || doc.is_some() && e.doc == doc {
+                e.state.skip = skip;
+            }
+        }
+    }
+
+    /// A donde van atras (`-1`) y adelante (`1`) desde la interfaz: la primera entrada de ese
+    /// lado que no se salte. `history.back()` y compania no miran esto.
+    pub(crate) fn interface_target(&self, delta: i32) -> Option<usize> {
+        let mut at = self.index?;
+        loop {
+            at = at.checked_add_signed(delta.signum() as isize)?;
+            if !self.entries.get(at)?.state.skip {
+                return Some(at);
+            }
+        }
     }
 
     /// El usuario (o la pagina) pide ir de la entrada actual a `to`, del mismo documento:
@@ -247,7 +325,10 @@ pub(crate) fn place(entries: &mut Vec<Entry>, index: &mut Option<usize>, e: Entr
     let current = index.filter(|&i| i < entries.len());
     match (transition, current) {
         (Transition::BackForward(i), _) if i < entries.len() => {
+            // Volver a una entrada no cambia si se salta.
+            let skip = entries[i].state.skip;
             entries[i] = e;
+            entries[i].state.skip = skip;
             *index = Some(i);
         }
         (Transition::Reload, Some(at)) => {
@@ -255,9 +336,16 @@ pub(crate) fn place(entries: &mut Vec<Entry>, index: &mut Option<usize>, e: Entr
             cur.url = e.url;
             cur.post = e.post;
             cur.doc = e.doc;
+            let skip = cur.state.skip;
             cur.state = e.state;
+            cur.state.skip = skip;
         }
-        (_, Some(at)) if replace => entries[at] = e,
+        (_, Some(at)) if replace => {
+            // Sustituida dentro de su documento, sigue como estaba.
+            let skip = entries[at].state.skip && e.doc.is_some() && entries[at].doc == e.doc;
+            entries[at] = e;
+            entries[at].state.skip = skip;
+        }
         _ => {
             let at = current.map_or(0, |i| i + 1);
             entries.truncate(at);
@@ -334,6 +422,64 @@ mod tests {
         assert_eq!(seen(&t.history_view_at(0)), ["https://a.test/1"]);
     }
 
+    /// Las direcciones que quedan al ir atras desde la interfaz, desde donde esta.
+    fn back_path(t: &mut Tab) -> Vec<String> {
+        let at = t.index;
+        let mut path = Vec::new();
+        while let Some(j) = t.interface_target(-1) {
+            t.index = Some(j);
+            path.push(t.entries[j].url.path().to_string() + t.entries[j].url.fragment().unwrap_or(""));
+        }
+        t.index = at;
+        path
+    }
+
+    /// La pagina anade una entrada en su documento, como con `pushState`.
+    fn push(t: &mut Tab, url: &str, doc: u64) {
+        t.page_adds_entry();
+        t.commit_entry(entry(url, doc), Transition::Link, false);
+    }
+
+    #[test]
+    fn entries_a_page_adds_without_a_gesture_are_skipped() {
+        let mut t = Tab::new(1);
+        t.commit_entry(entry("https://a.test/start", 1), Transition::Typed, false);
+        t.commit_entry(entry("https://b.test/in", 2), Transition::Typed, false);
+        push(&mut t, "https://b.test/in#1", 2);
+        push(&mut t, "https://b.test/in#2", 2);
+        // La ultima no la ha dejado todavia: atras salta las dos del mismo documento.
+        assert_eq!(back_path(&mut t), ["/start"]);
+        // Un gesto las devuelve, y con el la pagina puede anadir las que quiera.
+        t.user_activates();
+        assert_eq!(back_path(&mut t), ["/in1", "/in", "/start"]);
+        push(&mut t, "https://b.test/in#3", 2);
+        assert_eq!(back_path(&mut t), ["/in2", "/in1", "/in", "/start"]);
+        // Otro documento empieza sin gestos.
+        t.commit_entry(entry("https://c.test/trap", 3), Transition::Link, false);
+        push(&mut t, "https://c.test/trap#x", 3);
+        assert_eq!(back_path(&mut t), ["/in3", "/in2", "/in1", "/in", "/start"]);
+    }
+
+    #[test]
+    fn the_interface_skips_both_ways_and_stops_when_nothing_is_left() {
+        let mut t = Tab::new(1);
+        t.commit_entry(entry("https://a.test/in", 1), Transition::Typed, false);
+        t.page_adds_entry();
+        t.commit_entry(entry("https://b.test/out", 2), Transition::Link, false);
+        assert_eq!((t.interface_target(-1), t.interface_target(1)), (None, None));
+        t.commit_entry(entry("https://c.test/end", 3), Transition::Typed, false);
+        assert_eq!(t.interface_target(-1), Some(1));
+        t.index = Some(1);
+        assert_eq!((t.interface_target(-1), t.interface_target(1)), (None, Some(2)));
+        // Volver a ella (con `history.back()`) no cambia que se salte, ni sustituirla.
+        t.commit_entry(entry("https://a.test/in", 4), Transition::BackForward(0), false);
+        assert!(t.entries[0].state.skip);
+        t.commit_entry(entry("https://a.test/in#r", 4), Transition::Link, true);
+        assert!(t.entries[0].state.skip);
+        t.commit_entry(entry("https://a.test/other", 5), Transition::Link, true);
+        assert!(!t.entries[0].state.skip, "otro documento en su sitio es otra entrada");
+    }
+
     #[test]
     fn a_page_cancels_at_most_one_traversal_per_user_gesture() {
         let mut t = tab(&["https://a.test/1", "https://a.test/2", "https://a.test/3"]);
@@ -364,6 +510,30 @@ mod tests {
         assert_eq!(t.cancel_traversal(&key(&t, 2)), None);
         assert_eq!(t.cancel_traversal(&key(&t, 1)), None);
         assert_eq!(t.index, Some(1));
+    }
+
+    #[test]
+    fn scroll_returns_only_to_the_same_address_and_forgetting_keeps_the_current_entry() {
+        let mut t = tab(&["https://a.test/1", "https://a.test/2", "https://a.test/3"]);
+        t.note_scroll(1, (0.0, 30.0));
+        assert_eq!(t.entries[2].state.scroll, (0.0, 30.0));
+        // Lo que diga otra pagina no es de la entrada actual.
+        t.note_scroll(7, (0.0, 99.0));
+        assert_eq!(t.entries[2].state.scroll, (0.0, 30.0));
+        let back = t.history_view_after(&entry("https://a.test/3", 4), Transition::Reload, false);
+        assert_eq!(back.scroll, Some((0.0, 0.0)), "sin preparar no hereda nada");
+        let mut same = entry("https://a.test/3", 4);
+        t.prepare_entry(&mut same, Transition::Reload, false);
+        assert_eq!(t.history_view_after(&same, Transition::Reload, false).scroll, Some((0.0, 30.0)));
+        assert_eq!(t.history_view_after(&same, Transition::Link, false).scroll, None);
+        // Redirigida a otra direccion, empieza arriba.
+        let mut other = entry("https://a.test/4", 5);
+        t.prepare_entry(&mut other, Transition::Reload, false);
+        assert_eq!(other.state.scroll, (0.0, 0.0));
+        t.index = Some(1);
+        t.forget_entries(|_| true);
+        assert_eq!((t.entries.len(), t.index), (1, Some(0)));
+        assert_eq!(t.entries[0].url.as_str(), "https://a.test/2");
     }
 
     #[test]

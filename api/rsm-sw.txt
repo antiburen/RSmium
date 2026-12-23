@@ -21,6 +21,7 @@ Registry:: fn script(&self, v: VerId, url: &str) -> ScriptAnswer
 Registry:: fn script_bytes(&self, key: &Key) -> usize
 Registry:: fn set_timeouts(&mut self, t: Timeouts)
 Registry:: fn set_wall_clock(&mut self, f: fn() -> f64)
+Registry:: fn start_refused(&mut self, v: VerId)
 Registry:: fn store_script(&mut self, v: VerId, s: Script) -> bool
 Registry:: fn take_actions(&mut self) -> Vec<Action>
 Registry:: fn take_dirty(&mut self) -> Vec<(Key, Vec<Item>)>

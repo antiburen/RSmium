@@ -209,6 +209,8 @@ pub struct Element {
     /// La reproduccion esta detenida porque nadie la ve ni la oye.
     suspended: bool,
     running: bool,
+    /// Los datos desaparecieron (ver [`Self::abandon`]): el reloj se queda quieto.
+    abandoned: bool,
     first_frame: bool,
     /// Lo ultimo que conto el reproductor durante un salto: la pagina lo ve con `seeked`.
     seek_ready: u8,
@@ -259,6 +261,7 @@ impl Default for Element {
             by_itself: false,
             suspended: false,
             running: false,
+            abandoned: false,
             first_frame: false,
             seek_ready: 0,
             position: 0.0,
@@ -363,7 +366,7 @@ impl Element {
 
     /// Como [`Self::sync`]; `at`, la posicion fijada por una pausa de la pagina.
     fn sync_at(&mut self, at: Option<i64>) {
-        let run = self.open && !self.paused && !self.ended && !self.suspended && self.error.is_none() && self.rate > 0.0;
+        let run = self.open && !self.paused && !self.ended && !self.suspended && !self.abandoned && self.error.is_none() && self.rate > 0.0;
         if run != self.running {
             self.running = run;
             self.command(if run { Command::Play } else { Command::Pause { at } });
@@ -605,9 +608,18 @@ impl Element {
         self.segment = now;
     }
 
+    /// Los datos desaparecieron sin error (termino el worker de su `MediaSource`). Como Chrome,
+    /// el elemento se queda donde esta, sin eventos, sin nada almacenado y sin poder saltar.
+    pub fn abandon(&mut self, clock: Option<i64>) {
+        self.leave(clock);
+        self.abandoned = true;
+        self.buffered = TimeRanges::default();
+        self.sync();
+    }
+
     /// Asignacion a `currentTime`.
     pub fn seek(&mut self, to: f64, clock: Option<i64>) {
-        if to.is_nan() {
+        if to.is_nan() || self.abandoned {
             return;
         }
         if self.ready == 0 {

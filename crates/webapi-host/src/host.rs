@@ -244,6 +244,8 @@ pub enum MseRequest {
     Buffered(Vec<(f64, f64)>),
     /// `endOfStream("network")` (2) o `"decode"` (3), o un segmento que no se pudo usar.
     Error(u8, String),
+    /// Termino el worker dueno del `MediaSource`: no llegara nada mas y lo guardado se suelta.
+    Gone,
 }
 
 /// Estado de un elemento `<audio>` o `<video>`, tal como lo ven los scripts.
@@ -323,6 +325,9 @@ pub enum MediaAction {
     Volume(f64),
     Muted(bool),
     PreservesPitch(bool),
+    /// `srcObject` pasa a ser el `MediaSourceHandle` con ese numero (o deja de tener objeto): el
+    /// elemento vuelve a cargar.
+    Object(Option<u64>),
 }
 
 /// Lo que el integrador cuenta a los scripts de un elemento multimedia (ver
@@ -717,6 +722,9 @@ pub enum HistoryCommand {
     Traverse { key: String },
     /// `preventDefault()` de un recorrido: la pestaña se queda donde estaba.
     CancelTraverse { key: String },
+    /// Un recorrido que esperaba a `precommitHandler` ya se hizo en el documento: la entrada
+    /// `index` de las suyas.
+    Traversed { url: String, index: u32 },
     /// Estado de la Navigation API de la navegacion entre documentos que se pide a continuacion.
     NavigationState { state: Vec<u8> },
     /// Desplazamiento pendiente de un recorrido o una navegacion interceptada.
@@ -762,6 +770,21 @@ pub struct ImageState {
     pub current_src: String,
     /// No queda nada por cargar, haya salido bien o mal.
     pub complete: bool,
+}
+
+/// Un recurso que pide el documento en blanco de un marco, ya juzgado por su CSP.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BlankLoad {
+    /// Con el que se avisa al terminar (`Window::blank_done`).
+    pub id: u32,
+    pub url: String,
+    /// Hoja de estilo; si no, imagen.
+    pub style: bool,
+    /// Atributos `crossorigin` y `referrerpolicy` del elemento.
+    pub cors: Option<String>,
+    pub referrer_policy: Option<String>,
+    /// Listas de fuentes de la CSP con las que se juzga cada redireccion.
+    pub csp: Vec<Vec<String>>,
 }
 
 /// Permiso que una pagina pide al usuario (ver [`Host::request_permission`]).
@@ -1295,6 +1318,16 @@ pub trait Host {
     fn cache_send(&mut self, ctx: u32, data: Vec<u8>) {
         let _ = (ctx, data);
     }
+    /// Mensajes de los service workers para el navegador (corriente de `rsm_idb::tlv` con los
+    /// codigos de `rsm_sw::op`), como [`Host::idb_send`]. Las respuestas llegan con
+    /// `Window::sw_message`.
+    fn sw_send(&mut self, ctx: u32, data: Vec<u8>) {
+        let _ = (ctx, data);
+    }
+    /// El integrador ofrece service workers a este documento: existe `navigator.serviceWorker`.
+    fn service_workers(&mut self) -> bool {
+        false
+    }
     /// `BroadcastChannel` y Web Locks: orden para el navegador. `ctx` como en
     /// [`Host::idb_send`]; las novedades llegan con [`crate::Window::coord_event`].
     fn coord_send(&mut self, ctx: u32, op: CoordOp) {
@@ -1491,6 +1524,14 @@ pub trait Host {
     fn resource_element_changed(&mut self, doc: &Document, node: NodeId) {
         let _ = (doc, node);
     }
+    /// Un `<meta>` puesto por un script anadio la `Content-Security-Policy` `header` al
+    /// documento: el integrador la aplica a lo que pida y pinte desde ahora.
+    fn csp_added(&mut self, doc: &Document, header: &str) {
+        let _ = (doc, header);
+    }
+    /// El documento en blanco de un marco (o de uno de dentro) tiene recursos por pedir: el
+    /// integrador los recoge con `Window::blank_loads`.
+    fn blank_changed(&mut self) {}
     /// La seleccion cambio.
     fn selection_changed(&mut self, doc: &Document) {
         let _ = doc;
@@ -1521,6 +1562,11 @@ pub trait ThreadServices: Send + Sync {
     /// Un worker dejo algo para la pagina: el integrador debe volver a consultar
     /// [`crate::Window::next_wakeup`] (y ejecutar sus tareas) cuanto antes.
     fn wake(&self);
+    /// `MediaSource.isTypeSupported` para WebM (como [`Host::mse_webm`]).
+    fn mse_webm(&self, mime: &str) -> bool {
+        let _ = mime;
+        false
+    }
     /// Lienzo para un `OffscreenCanvas` del worker.
     fn canvas_backend(&self) -> Option<Box<dyn crate::CanvasBackend>> {
         None

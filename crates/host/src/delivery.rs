@@ -97,6 +97,7 @@ fn is_control(m: &ToRenderer) -> bool {
         | R::DocumentEnd { .. }
         | R::RestoreSameDocument { .. }
         | R::HistoryList { .. }
+        | R::TraversalLeaving { .. }
         // No pueden adelantar al documento que congelan o descongelan.
         | R::Freeze { .. }
         | R::Thaw { .. }
@@ -124,6 +125,9 @@ fn is_control(m: &ToRenderer) -> bool {
         | R::StorageReply { .. }
         | R::Idb { .. }
         | R::Cache { .. }
+        // El arranque del hilo va detras de su documento, y sus mensajes en orden.
+        | R::ServiceWorker { .. }
+        | R::StartServiceWorker { .. }
         | R::NetResponse { .. }
         | R::NetData { .. }
         | R::NetBlocked { .. }
@@ -182,6 +186,7 @@ fn page_of(m: &ToRenderer) -> Option<PageId> {
         | R::DocumentEnd { page, .. }
         | R::RestoreSameDocument { page, .. }
         | R::HistoryList { page, .. }
+        | R::TraversalLeaving { page, .. }
         | R::Stop { page }
         | R::Find { page, .. }
         | R::StopFind { page, .. }
@@ -203,6 +208,8 @@ fn page_of(m: &ToRenderer) -> Option<PageId> {
         | R::StorageReply { page, .. }
         | R::Idb { page, .. }
         | R::Cache { page, .. }
+        | R::ServiceWorker { page, .. }
+        | R::StartServiceWorker { page, .. }
         | R::MediaEvent { page, .. }
         | R::NetResponse { page, .. }
         | R::NetData { page, .. }

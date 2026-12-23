@@ -5,6 +5,8 @@ Window:: fn add_csp_report_only(&mut self, header: &str)
 Window:: fn age_user_activation(&mut self, ago: std::time::Duration)
 Window:: fn before_unload(&mut self) -> bool
 Window:: fn before_unload_within(&mut self, budget: Duration) -> bool
+Window:: fn blank_done(&mut self, id: u32, ok: bool, natural: Option<(u32, u32)>)
+Window:: fn blank_loads(&mut self) -> Vec<BlankLoad>
 Window:: fn blocking_script_ready(&self) -> bool
 Window:: fn blocks_back_forward_cache(&self) -> bool
 Window:: fn body_timing(&mut self, id: crate::RequestId, body: &crate::BodyTiming)
@@ -48,6 +50,7 @@ Window:: fn has_before_unload_listeners(&self) -> bool
 Window:: fn has_blocking_script(&self) -> bool
 Window:: fn has_mutation_observers(&self) -> bool
 Window:: fn has_new_observations(&self) -> bool
+Window:: fn history_leaving(&mut self, key: &str)
 Window:: fn history_listed(&mut self, list: HistoryList)
 Window:: fn history_traverse_announce(&mut self, url: &str, index: u32, list: Option<&HistoryList>, user: bool, cancelable: bool) -> Outcome
 Window:: fn history_traversed(&mut self, url: &str, index: u32, list: Option<HistoryList>)
@@ -65,6 +68,7 @@ Window:: fn lent_runtime(&mut self) -> Option<&mut Runtime>
 Window:: fn listens_to(&self, types: &[&str]) -> bool
 Window:: fn media_changed(&mut self)
 Window:: fn media_notice(&mut self, node: NodeId, notice: crate::MediaNotice)
+Window:: fn media_object_attach(&mut self, object: u64, node: NodeId) -> bool
 Window:: fn media_session_action(&mut self, action: &'static str, seek_time: Option<f64>) -> bool
 Window:: fn media_session_info(&mut self) -> Option<crate::SessionInfo>
 Window:: fn media_source_attach(&mut self, url: &str, node: NodeId) -> bool
@@ -112,6 +116,7 @@ Window:: fn run_resize_observers(&mut self)
 Window:: fn run_tasks(&mut self, max: usize) -> usize
 Window:: fn run_video_frame_callbacks(&mut self, node: NodeId, now: f64, frame: crate::VideoFrame)
 Window:: fn runtime(&mut self) -> &mut Runtime
+Window:: fn scroll_restoration_manual(&self) -> bool
 Window:: fn selection(&mut self) -> Option<((NodeId, u32), (NodeId, u32))>
 Window:: fn serialize_for_tests(&mut self, expr: &str) -> Result<HeldMessage, String>
 Window:: fn set_control_value(&mut self, node: NodeId, value: &str)
@@ -124,7 +129,9 @@ Window:: fn set_selection(&mut self, anchor: (NodeId, u32), focus: (NodeId, u32)
 Window:: fn set_timezone(&mut self, changes: &[(i64, i32)])
 Window:: fn set_xml_extras(&mut self, list: Vec<rsm_html::XmlExtra>)
 Window:: fn share(&mut self, page: u32) -> Option<Agent>
+Window:: fn start_service_worker(&mut self, url: &str, module: bool, start: Vec<u8>)
 Window:: fn storage_access_reply(&mut self, id: u32, granted: bool)
+Window:: fn sw_message(&mut self, ctx: u32, data: &[u8])
 Window:: fn swap_tree(&mut self, tree: &mut crate::Tree)
 Window:: fn unlend(&mut self, agent: &mut Agent)
 Window:: fn unload(&mut self, budget: Duration, pagehide: bool)

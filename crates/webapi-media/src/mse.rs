@@ -63,6 +63,18 @@ pub(crate) struct SbListData {
     source: u64,
 }
 
+/// A quien van las ordenes de un `MediaSource`: a un elemento de esta ventana o, en un worker, al
+/// de su ventana por el numero del handle.
+#[derive(Clone, Copy)]
+pub(crate) enum Sink {
+    Element(NodeId),
+    Handle(u64),
+}
+
+fn sink_of(m: &mut MsData) -> Option<Sink> {
+    m.media.map(Sink::Element).or_else(|| m.attached.then_some(Sink::Handle(m.handle)))
+}
+
 pub(crate) struct MsData {
     state: State,
     duration: f64,
@@ -74,6 +86,11 @@ pub(crate) struct MsData {
     sent_tracks: bool,
     next_track: u32,
     live: Option<(f64, f64)>,
+    /// En un worker: el numero de su `MediaSourceHandle` (0 si no se ha pedido), si la ventana
+    /// lo tiene adjunto y el instante del elemento que dijo por ultima vez.
+    pub(crate) handle: u64,
+    attached: bool,
+    pub(crate) time: f64,
 }
 
 /// Tiempo, duracion y tamano de una muestra guardada, en segundos.
@@ -323,15 +340,24 @@ fn ms_ranges(cx: &Cx, d: u64) -> Vec<(f64, f64)> {
     out.unwrap_or_default()
 }
 
-fn send(cx: &Cx, media: Option<NodeId>, r: MseRequest) {
-    if let Some(n) = media {
-        cx.with_host(|h, d| h.media_source(d, n, r));
+fn send(cx: &Cx, to: Option<Sink>, r: MseRequest) {
+    match to {
+        Some(Sink::Element(n)) => cx.with_host(|h, d| h.media_source(d, n, r)),
+        Some(Sink::Handle(h)) => crate::remote::send(cx, h, r),
+        None => {}
+    }
+}
+
+/// El tramo vivo de un `MediaSource` de un worker lo tiene que saber su ventana.
+fn report_live(cx: &Cx, d: u64) {
+    if let Some(Some((Some(Sink::Handle(h)), live))) = ms_data(cx, d, |m| Some((sink_of(m), m.live))) {
+        crate::remote::send_live(cx, h, live);
     }
 }
 
 /// Avisa al elemento de lo que hay ahora.
 fn report_buffered(cx: &Cx, d: u64) {
-    let media = ms_data(cx, d, |m| m.media).flatten();
+    let media = ms_data(cx, d, sink_of).flatten();
     send(cx, media, MseRequest::Buffered(ms_ranges(cx, d)));
 }
 
@@ -370,7 +396,7 @@ fn maybe_send_tracks(cx: &Cx, d: u64, changed: bool) {
     if all.is_empty() {
         return;
     }
-    let (media, first) = ms_data(cx, d, |m| (m.media, !std::mem::replace(&mut m.sent_tracks, true))).unwrap_or((None, false));
+    let (media, first) = ms_data(cx, d, |m| (sink_of(m), !std::mem::replace(&mut m.sent_tracks, true))).unwrap_or((None, false));
     if first {
         // La duracion antes que las pistas: con ellas el elemento pasa a tener metadatos.
         let duration = ms_data(cx, d, |m| m.duration).unwrap_or(f64::NAN);
@@ -481,7 +507,7 @@ impl Batch {
 /// de tiempo, grupos de muestras seguidas, ventana de anadido y sustitucion de lo que habia.
 /// Devuelve el fin de lo anadido.
 fn take_media(cx: &Cx, d: u64, b: u64, frames: Vec<Frame>, data: &[u8]) -> Result<f64, &'static str> {
-    let media = ms_data(cx, d, |m| m.media).flatten();
+    let media = ms_data(cx, d, sink_of).flatten();
     let mut out: Vec<MseRequest> = Vec::new();
     let mut highest = 0.0f64;
     sb_data(cx, b, |x| {
@@ -605,8 +631,12 @@ fn remove_meta(t: &mut TrackState, start: f64, end: f64) -> usize {
 /// Expulsa por cuota lo mas antiguo (por detras del instante actual) hasta que quepan `need`
 /// bytes. `false` si no cabe.
 fn evict(cx: &Cx, d: u64, b: u64, need: usize) -> bool {
-    let media = ms_data(cx, d, |m| m.media).flatten();
-    let now = media.and_then(|n| cx.with_host(|h, doc| h.media_state(doc, n))).map_or(0.0, |s| s.current_time);
+    let media = ms_data(cx, d, sink_of).flatten();
+    let now = match media {
+        Some(Sink::Element(n)) => cx.with_host(|h, doc| h.media_state(doc, n)).map_or(0.0, |s| s.current_time),
+        Some(Sink::Handle(_)) => ms_data(cx, d, |m| m.time).unwrap_or(0.0),
+        None => 0.0,
+    };
     let mut out = Vec::new();
     let ok = sb_data(cx, b, |x| {
         let quota = if x.tracks.iter().any(|t| t.info.video) { VIDEO_QUOTA } else { AUDIO_QUOTA };
@@ -723,7 +753,7 @@ fn run_append(cx: &Cx, rt: &mut Runtime, sb: Value, b: u64, generation: u32) -> 
     })
     .unwrap_or(false);
     if grew {
-        let media = ms_data(cx, d, |m| m.media).flatten();
+        let media = ms_data(cx, d, sink_of).flatten();
         send(cx, media, MseRequest::Duration(highest));
     }
     report_buffered(cx, d);
@@ -733,7 +763,7 @@ fn run_append(cx: &Cx, rt: &mut Runtime, sb: Value, b: u64, generation: u32) -> 
 }
 
 fn end_of_stream(cx: &Cx, rt: &mut Runtime, ms: Value, d: u64, error: Option<(u8, String)>) -> Res<()> {
-    let (media, changed) = ms_data(cx, d, |m| (m.media, std::mem::replace(&mut m.state, State::Ended) != State::Ended)).unwrap_or((None, false));
+    let (media, changed) = ms_data(cx, d, |m| (sink_of(m), std::mem::replace(&mut m.state, State::Ended) != State::Ended)).unwrap_or((None, false));
     match error {
         Some((code, why)) => send(cx, media, MseRequest::Error(code, why)),
         None => {
@@ -760,7 +790,7 @@ fn end_of_stream(cx: &Cx, rt: &mut Runtime, ms: Value, d: u64, error: Option<(u8
 
 /// Un `appendBuffer` o `remove` en un `MediaSource` terminado lo vuelve a abrir.
 fn reopen(cx: &Cx, rt: &mut Runtime, ms: Value, d: u64) {
-    let (was, media) = ms_data(cx, d, |m| (std::mem::replace(&mut m.state, State::Open), m.media)).unwrap_or((State::Closed, None));
+    let (was, media) = ms_data(cx, d, |m| (std::mem::replace(&mut m.state, State::Open), sink_of(m))).unwrap_or((State::Closed, None));
     if was == State::Ended {
         send(cx, media, MseRequest::Ended(false));
         queue_fire(cx, rt, ms, &["sourceopen"]);
@@ -818,27 +848,53 @@ fn not_mid_segment(cx: &Cx, rt: &mut Runtime, b: u64, what: &str) -> Res<()> {
     Ok(())
 }
 
+pub(crate) fn set_handle(cx: &Cx, d: u64, id: u64) {
+    ms_data(cx, d, |m| m.handle = id);
+}
+
+pub(crate) fn set_time(cx: &Cx, d: u64, time: f64) {
+    ms_data(cx, d, |m| m.time = time);
+}
+
 /// Un `MediaSource` de esta URL se adjunta a `node`. `false` si la URL no es de uno cerrado.
 #[doc(hidden)] // interno de rsm-webapi
 pub fn attach(cx: &Cx, rt: &mut Runtime, url: &str, node: NodeId) -> bool {
     let Some(ms) = cx.page.borrow().media_sources.get(url).map(|r| r.get(rt)) else { return false };
     let Some(d) = cx.obj_data(rt, ms) else { return false };
-    let ok = ms_data(cx, d, |m| {
-        if m.state != State::Closed {
-            return false;
-        }
-        (m.state, m.media, m.sent_tracks) = (State::Open, Some(node), false);
-        true
-    })
-    .unwrap_or(false);
-    if !ok {
+    if !open(cx, rt, ms, d, |m| m.media = Some(node)) {
         return false;
     }
     if let Ok(w) = cx.wrap(rt, node) {
         let _ = cx.slot_set(rt, w, "mediaSource", ms);
     }
-    queue_fire(cx, rt, ms, &["sourceopen"]);
     true
+}
+
+/// Abre un `MediaSource` cerrado (`to` anota a quien queda adjunto).
+fn open(cx: &Cx, rt: &mut Runtime, ms: Value, d: u64, to: impl FnOnce(&mut MsData)) -> bool {
+    let ok = ms_data(cx, d, |m| {
+        if m.state != State::Closed {
+            return false;
+        }
+        (m.state, m.sent_tracks) = (State::Open, false);
+        to(m);
+        true
+    })
+    .unwrap_or(false);
+    if ok {
+        queue_fire(cx, rt, ms, &["sourceopen"]);
+    }
+    ok
+}
+
+/// En un worker: la ventana adjunto o solto el handle de este `MediaSource`.
+pub(crate) fn attach_handle(cx: &Cx, rt: &mut Runtime, ms: Value, attached: bool) {
+    let Some(d) = cx.obj_data(rt, ms) else { return };
+    if attached {
+        open(cx, rt, ms, d, |m| m.attached = true);
+    } else if ms_data(cx, d, |m| m.attached).unwrap_or(false) {
+        close(cx, rt, ms, d);
+    }
 }
 
 /// El elemento deja de usar su `MediaSource` (otra fuente, o se vacio).
@@ -851,8 +907,13 @@ pub fn detach(cx: &Cx, rt: &mut Runtime, node: NodeId) {
     }
     let _ = cx.slot_set(rt, w, "mediaSource", Value::UNDEFINED);
     let Some(d) = cx.obj_data(rt, ms) else { return };
+    close(cx, rt, ms, d);
+}
+
+/// El `MediaSource` deja de estar adjunto: se cierra y se vacia.
+fn close(cx: &Cx, rt: &mut Runtime, ms: Value, d: u64) {
     let buffers = ms_data(cx, d, |m| {
-        (m.state, m.media, m.duration, m.sent_tracks, m.live) = (State::Closed, None, f64::NAN, false, None);
+        (m.state, m.media, m.duration, m.sent_tracks, m.live, m.attached) = (State::Closed, None, f64::NAN, false, None, false);
         std::mem::take(&mut m.buffers)
     })
     .unwrap_or_default();
@@ -887,14 +948,19 @@ pub(crate) fn element_ranges(cx: &Cx, rt: &mut Runtime, node: NodeId, kind: crat
     }
     let (duration, live) = ms_data(cx, d, |m| (m.duration, m.live))?;
     let buffered = if duration.is_infinite() { ms_ranges(cx, d) } else { Vec::new() };
-    Some(match (live, buffered.first(), buffered.last()) {
+    Some(seekable(duration, live, &buffered))
+}
+
+/// `seekable` de un elemento con `MediaSource`.
+pub(crate) fn seekable(duration: f64, live: Option<(f64, f64)>, buffered: &[(f64, f64)]) -> Vec<(f64, f64)> {
+    match (live, buffered.first(), buffered.last()) {
         _ if duration.is_nan() => Vec::new(),
         _ if duration.is_finite() => vec![(0.0, duration)],
         (Some((s, e)), Some(first), Some(last)) => vec![(s.min(first.0), e.max(last.1))],
         (Some(l), _, _) => vec![l],
         (None, Some(_), Some(last)) => vec![(0.0, last.1)],
         _ => Vec::new(),
-    })
+    }
 }
 
 #[doc(hidden)] // interno de rsm-webapi
@@ -903,7 +969,7 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
         .parent(reg.get("EventTarget"))
         .ctor(|cx, rt, call| {
             let c = cx.c().get("MediaSource");
-            let v = cx.new_obj_for(rt, call, c, ObjData::area_new(MsData { state: State::Closed, duration: f64::NAN, media: None, buffers: Vec::new(), sent_tracks: false, next_track: 1, live: None }))?;
+            let v = cx.new_obj_for(rt, call, c, ObjData::area_new(MsData { state: State::Closed, duration: f64::NAN, media: None, buffers: Vec::new(), sent_tracks: false, next_track: 1, live: None, handle: 0, attached: false, time: 0.0 }))?;
             // Las dos listas, siempre las mismas.
             let lc = cx.c().get("SourceBufferList");
             for slot in ["list", "active"] {
@@ -936,7 +1002,7 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
                 if v.is_nan() || v < 0.0 {
                     return Err(cx.type_error(rt, &format!("Failed to set the 'duration' property on 'MediaSource': The value provided ({v}) is negative or NaN.")));
                 }
-                let (state, media) = ms_data(cx, d, |m| (m.state, m.media)).unwrap_or((State::Closed, None));
+                let (state, media) = ms_data(cx, d, |m| (m.state, sink_of(m))).unwrap_or((State::Closed, None));
                 if state != State::Open {
                     return Err(dom_err(cx, rt, "InvalidStateError", "Failed to set the 'duration' property on 'MediaSource': The MediaSource's readyState is not 'open'."));
                 }
@@ -954,6 +1020,11 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
                 UNDEF
             },
         )
+        // Solo en un worker dedicado: en la ventana se quita (ver `remote::hide_in_window`).
+        .getter("handle", |cx, rt, call| {
+            let d = this_ms(cx, rt, call)?;
+            crate::remote::handle_of_source(cx, rt, call.this, d)
+        })
         .getter("sourceBuffers", |cx, rt, call| {
             this_ms(cx, rt, call)?;
             cx.slot_get(rt, call.this, "list")
@@ -1064,17 +1135,21 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
                 return Err(cx.type_error(rt, "Failed to execute 'setLiveSeekableRange' on 'MediaSource': The start provided is negative or greater than the end provided."));
             }
             ms_data(cx, d, |m| m.live = Some((start, end)));
+            report_live(cx, d);
             UNDEF
         })
         .method("clearLiveSeekableRange", 0, |cx, rt, call| {
             let d = this_ms(cx, rt, call)?;
             need_open(cx, rt, d, "clearLiveSeekableRange")?;
             ms_data(cx, d, |m| m.live = None);
+            report_live(cx, d);
             UNDEF
         });
+    // El handle no tiene miembros: solo se transfiere y se pone en `srcObject`.
+    Cls::new(cx, "MediaSourceHandle").obj(rt, reg);
     let ms_id = crate::events::handler_props(ms, &["sourceopen", "sourceended", "sourceclose"]).obj(rt, reg);
     let ctor = rt.class_constructor(ms_id);
-    rt.define_getter(ctor, "canConstructInDedicatedWorker", |_, _| Ok(Value::FALSE)).map_err(|e| e.value)?;
+    rt.define_getter(ctor, "canConstructInDedicatedWorker", |_, _| Ok(Value::TRUE)).map_err(|e| e.value)?;
 
     let list = Cls::new(cx, "SourceBufferList").parent(reg.get("EventTarget")).getter("length", |cx, rt, call| {
         let source = match cx.obj_data(rt, call.this).and_then(|d| cx.s.borrow().objs.get(d).map(|o| o.area::<SbListData>().map(|l| l.source))) {
@@ -1264,7 +1339,7 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
                     }
                     sb_data(cx, b, |x| x.started = true);
                     crate::events::fire_at(cx, rt, sb, "updatestart", false, false)?;
-                    let media = ms_data(cx, d, |m| m.media).flatten();
+                    let media = ms_data(cx, d, sink_of).flatten();
                     let mut out = Vec::new();
                     sb_data(cx, b, |x| {
                         for t in &mut x.tracks {

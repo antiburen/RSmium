@@ -30,11 +30,12 @@ Policy:: fn allows_worker(&self, url: &Url, doc: &Url) -> bool
 Policy:: fn connect_list(&self) -> Option<&[String]>
 Policy:: fn disposition(&self) -> Disposition
 Policy:: fn effective(&self, names: &[&str]) -> Option<&[String]>
-Policy:: fn eval_violation(&self) -> Option<(String, bool)>
+Policy:: fn eval_violation(&self, trusted: bool) -> Option<(String, bool)>
 Policy:: fn parse(header: &str) -> Policy
 Policy:: fn parse_list(header: &str) -> Vec<Policy>
 Policy:: fn parse_report_only(header: &str) -> Policy
 Policy:: fn parse_report_only_list(header: &str) -> Vec<Policy>
+Policy:: fn requires_trusted_types(&self) -> bool
 Policy:: fn script_url_list(&self, nonce: &str) -> Option<&[String]>
 Policy:: fn text(&self) -> &str
 Policy:: fn url_list(&self, names: &[&str], nonce: &str) -> Option<&[String]>
@@ -367,6 +368,12 @@ history: struct SessionHistory
 host: AudioStream: fn closed(&self) -> bool
 host: AudioStream: fn position(&mut self) -> Option<f64>
 host: AudioStream: fn write(&mut self, samples: &[f32]) -> usize
+host: BlankLoad.cors: Option<String>
+host: BlankLoad.csp: Vec<Vec<String>>
+host: BlankLoad.id: u32
+host: BlankLoad.referrer_policy: Option<String>
+host: BlankLoad.style: bool
+host: BlankLoad.url: String
 host: BodyTiming.decoded_body_size: u64
 host: BodyTiming.encoded_body_size: u64
 host: BodyTiming.response_end: f64
@@ -461,6 +468,7 @@ host: HistoryCommand::CancelTraverse { key: String }
 host: HistoryCommand::NavigationState { state: Vec<u8> }
 host: HistoryCommand::Scroll(HistoryScroll)
 host: HistoryCommand::Traverse { key: String }
+host: HistoryCommand::Traversed { url: String, index: u32 }
 host: HistoryScroll::Fragment
 host: HistoryScroll::Restore
 host: HistoryUpdate.history_state: Vec<u8>
@@ -480,6 +488,7 @@ host: Host: fn audio_position(&mut self, id: u32) -> Option<f64>
 host: Host: fn audio_stream(&mut self, id: u32) -> Option<Box<dyn AudioStream>>
 host: Host: fn audio_thread(&mut self) -> Option<fn()>
 host: Host: fn audio_write(&mut self, id: u32, samples: &[f32]) -> usize
+host: Host: fn blank_changed(&mut self)
 host: Host: fn box_sizes(&mut self, doc: &Document, node: NodeId) -> Option<BoxSizes>
 host: Host: fn cache_send(&mut self, ctx: u32, data: Vec<u8>)
 host: Host: fn can_play_type(&mut self, mime: &str) -> &'static str
@@ -498,6 +507,7 @@ host: Host: fn cookie_get(&mut self) -> String
 host: Host: fn cookie_set(&mut self, cookie: &str)
 host: Host: fn coord_send(&mut self, ctx: u32, op: CoordOp)
 host: Host: fn credentials_send(&mut self, op: crate::credentials::CredentialsOp)
+host: Host: fn csp_added(&mut self, doc: &Document, header: &str)
 host: Host: fn cssom_style(&mut self, node: NodeId, text: &str)
 host: Host: fn decode_image(&mut self, bytes: &[u8]) -> Option<crate::Bitmap>
 host: Host: fn digest(&mut self, algorithm: DigestAlgorithm, data: &[u8]) -> Option<Vec<u8>>
@@ -572,6 +582,7 @@ host: Host: fn scroll_metrics(&mut self, doc: &Document, node: Option<NodeId>) -
 host: Host: fn scroll_relative(&mut self, doc: &Document, node: Option<NodeId>, x: f64, y: f64, behavior: ScrollBehavior)
 host: Host: fn scroll_to(&mut self, doc: &Document, node: Option<NodeId>, x: f64, y: f64, behavior: ScrollBehavior)
 host: Host: fn selection_changed(&mut self, doc: &Document)
+host: Host: fn service_workers(&mut self) -> bool
 host: Host: fn storage_clear(&mut self, kind: StorageKind) -> Result<(), StorageError>
 host: Host: fn storage_get(&mut self, kind: StorageKind, key: &str) -> Result<Option<String>, StorageError>
 host: Host: fn storage_keys(&mut self, kind: StorageKind) -> Result<Vec<String>, StorageError>
@@ -584,6 +595,7 @@ host: Host: fn svg_ctm(&mut self, doc: &Document, node: NodeId) -> Option<(Matri
 host: Host: fn svg_geometry(&mut self, doc: &Document, node: NodeId, at: Option<f64>) -> Option<SvgGeometry>
 host: Host: fn svg_text(&mut self, doc: &Document, node: NodeId) -> Vec<SvgChar>
 host: Host: fn svg_viewport(&mut self, doc: &Document, node: NodeId) -> (f64, f64, f64)
+host: Host: fn sw_send(&mut self, ctx: u32, data: Vec<u8>)
 host: Host: fn text_changed(&mut self, doc: &Document, parent: NodeId)
 host: Host: fn text_tracks_changed(&mut self, doc: &Document, node: NodeId)
 host: Host: fn thread_services(&mut self) -> Option<Arc<dyn ThreadServices>>
@@ -613,6 +625,7 @@ host: LockEntry.name: String
 host: MediaAction::DefaultRate(f64)
 host: MediaAction::Load
 host: MediaAction::Muted(bool)
+host: MediaAction::Object(Option<u64>)
 host: MediaAction::Pause
 host: MediaAction::Play { promise: u32 }
 host: MediaAction::PreservesPitch(bool)
@@ -645,14 +658,18 @@ host: MediaState.varies_pitch: bool
 host: MediaState.volume: f64
 host: MediaState.width: u32
 host: MseCodec::Aac
+host: MseCodec::Flac
 host: MseCodec::H264
 host: MseCodec::Hevc
+host: MseCodec::Mp3
 host: MseCodec::Opus
+host: MseCodec::Vorbis
 host: MseCodec::Vp9
 host: MseRequest::Buffered(Vec<(f64, f64)>)
 host: MseRequest::Duration(f64)
 host: MseRequest::Ended(bool)
 host: MseRequest::Error(u8, String)
+host: MseRequest::Gone
 host: MseRequest::Remove { track: u32, start: i64, end: i64 }
 host: MseRequest::Samples { track: u32, samples: Vec<MseSample>, data: Vec<u8> }
 host: MseRequest::Tracks(Vec<MseTrackInfo>)
@@ -772,6 +789,7 @@ host: ThreadServices: fn can_play_type(&self, mime: &str) -> &'static str
 host: ThreadServices: fn canvas_backend(&self) -> Option<Box<dyn crate::CanvasBackend>>
 host: ThreadServices: fn decode_image(&self, bytes: &[u8]) -> Option<crate::Bitmap>
 host: ThreadServices: fn digest(&self, algorithm: DigestAlgorithm, data: &[u8]) -> Option<Vec<u8>>
+host: ThreadServices: fn mse_webm(&self, mime: &str) -> bool
 host: ThreadServices: fn random_bytes(&self, out: &mut [u8])
 host: ThreadServices: fn wake(&self)
 host: ThreadServices: fn webgl2_enabled(&self) -> bool
@@ -832,6 +850,7 @@ host: enum WindowRef
 host: enum WindowState
 host: enum WsData
 host: enum WsNotice
+host: struct BlankLoad
 host: struct BodyTiming
 host: struct BoxSizes
 host: struct ClipboardData

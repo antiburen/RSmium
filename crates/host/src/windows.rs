@@ -113,6 +113,11 @@ impl Processes {
         self.windows.all.get(&window)?.tab
     }
 
+    /// La ventana conoce a quien la abrio (no es de `noopener`).
+    pub fn window_has_opener(&self, window: u32) -> bool {
+        self.windows.all.get(&window).is_some_and(|w| w.opener.is_some())
+    }
+
     /// La aplicacion creo la pestana `tab` para la ventana `window`.
     pub fn bind_window(&mut self, window: u32, tab: u64) {
         if let Some(w) = self.windows.all.get_mut(&window) {

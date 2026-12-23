@@ -51,7 +51,7 @@ fn finite(cx: &Cx, rt: &mut Runtime, v: Value, what: &str) -> Res<f64> {
 fn ranges(kind: MediaRanges) -> impl Fn(&Cx, &mut Runtime, &CallInfo) -> HostResult {
     move |cx, rt, call| {
         let n = this_media(cx, rt, call)?;
-        let mse = crate::mse::element_ranges(cx, rt, n, kind);
+        let mse = crate::mse::element_ranges(cx, rt, n, kind).or_else(|| crate::remote::element_ranges(cx, rt, n, kind));
         let r = match mse {
             Some(r) => r,
             None => cx.with_host(|h, d| h.media_ranges(d, n, kind)),
@@ -147,28 +147,36 @@ pub fn element(c: Cls) -> Cls {
     .getter("paused", b(|s| s.paused))
     .getter("ended", b(|s| s.ended))
     .getter("seeking", b(|s| s.seeking))
-    // Como Chrome: solo admite un `MediaStream` o un `MediaSourceHandle`, que no existen aqui,
-    // asi que solo se le puede poner `null` (que vuelve a cargar el elemento).
+    // Como Chrome: admite un `MediaSourceHandle` (no hay `MediaStream`) o `null`, y al ponerlo
+    // el elemento vuelve a cargar.
     .accessor(
         "srcObject",
         |cx, rt, call| {
             this_media(cx, rt, call)?;
-            Ok(Value::NULL)
+            let v = cx.slot_get(rt, call.this, "srcObject")?;
+            Ok(if v.is_object() { v } else { Value::NULL })
         },
         |cx, rt, call| {
             let n = this_media(cx, rt, call)?;
             let v = call.arg(0);
-            if !v.is_null() && !v.is_undefined() {
+            let object = if v.is_null() || v.is_undefined() {
+                None
+            } else if let Some(id) = crate::remote::handle_id(cx, rt, v) {
+                Some(id)
+            } else {
                 let m = "Failed to set the 'srcObject' property on 'HTMLMediaElement': The provided value is not of type '(MediaSourceHandle or MediaStream)'.";
                 return Err(cx.type_error(rt, m));
-            }
-            act(cx, n, MediaAction::Load);
+            };
+            cx.slot_set(rt, call.this, "srcObject", if object.is_some() { v } else { Value::UNDEFINED })?;
+            act(cx, n, MediaAction::Object(object));
             UNDEF
         },
     )
     .getter("currentSrc", |cx, rt, call| {
         let s = state(cx, rt, call)?;
-        sv(rt, &s.current_src)
+        // La fuente de un objeto no tiene direccion.
+        let object = cx.slot_get(rt, call.this, "srcObject")?.is_object();
+        sv(rt, if object { "" } else { &s.current_src })
     })
     .getter("textTracks", |cx, rt, call| {
         let n = this_media(cx, rt, call)?;

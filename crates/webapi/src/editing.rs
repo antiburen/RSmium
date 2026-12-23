@@ -9,6 +9,7 @@ use rsm_dom::NodeId;
 use rsm_js::{CallInfo, Runtime, Value};
 use rsm_webapi_core::bind::*;
 use rsm_webapi_core::blank::in_realm;
+use rsm_webapi_core::csp::{Trusted, trusted_text};
 use rsm_webapi_core::cx::{Cx, Res};
 use rsm_webapi_core::events::{self, Tgt};
 use rsm_webapi_host::host::ClipboardData;
@@ -158,8 +159,24 @@ fn run(cx: &Rc<Cx>, rt: &mut Runtime, call_: &CallInfo, name: &str, function: &s
         return Err(cx.type_error(rt, &format!("Failed to execute '{name}' on 'Document': Illegal invocation")));
     };
     need(cx, rt, call_, 1, name)?;
-    let command = arg_str(cx, rt, call_, 0)?;
-    let command = rt.string(&command).map_err(|e| cx.jerr(e))?;
+    let command_name = arg_str(cx, rt, call_, 0)?;
+    let command = rt.string(&command_name).map_err(|e| cx.jerr(e))?;
+    // El valor se lee (y pasa por Trusted Types) antes de mirar de que documento es.
+    let value = if function == "exec" {
+        // El segundo argumento (`showUI`) no tiene efecto, como en Chrome.
+        let given = call_.arg(2);
+        if command_name.eq_ignore_ascii_case("inserthtml") {
+            // `insertHTML` es un sumidero de Trusted Types.
+            let given = if given.is_undefined() { rt.string("")? } else { given };
+            Some(trusted_text(cx, rt, given, Trusted::Html, "Document execCommand")?)
+        } else if given.is_undefined() {
+            Some(String::new())
+        } else {
+            Some(arg_str(cx, rt, call_, 2)?)
+        }
+    } else {
+        None
+    };
     // Un documento sin ventana (`createHTMLDocument`) no admite ordenes.
     if node != cx.doc().root() {
         return if function == "value" { sv(rt, "") } else { boolean(false) };
@@ -170,9 +187,7 @@ fn run(cx: &Rc<Cx>, rt: &mut Runtime, call_: &CallInfo, name: &str, function: &s
     }
     let mut args = [command, Value::UNDEFINED];
     let keep = rt.root(command);
-    if function == "exec" {
-        // El segundo argumento (`showUI`) no tiene efecto, como en Chrome.
-        let value = if call_.arg(2).is_undefined() { String::new() } else { arg_str(cx, rt, call_, 2)? };
+    if let Some(value) = value {
         args[1] = rt.string(&value).map_err(|e| cx.jerr(e))?;
     }
     let keep_value = rt.root(args[1]);

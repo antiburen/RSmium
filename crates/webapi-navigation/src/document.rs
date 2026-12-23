@@ -69,7 +69,7 @@ pub fn navigate_own(cx: &Cx, rt: &mut Runtime, url: &Url, replace: bool, source:
     a.can_intercept = history::rewritable(&cur, url);
     a.source = source;
     Ok(match history::announce(cx, rt, &a)? {
-        Outcome::Cancel => false,
+        Outcome::Cancel | Outcome::Deferred => false,
         Outcome::Proceed => true,
         Outcome::Intercept => {
             intercepted(cx, rt, kind, url.clone())?;
@@ -98,8 +98,9 @@ pub fn fragment(cx: &Cx, rt: &mut Runtime, url: Url, replace: bool, user: bool, 
     a.can_intercept = history::rewritable(&cur, &url);
     a.source = source;
     a.state = &state;
+    a.held.popstate = true;
     match history::announce(cx, rt, &a)? {
-        Outcome::Cancel => return Ok(()),
+        Outcome::Cancel | Outcome::Deferred => return Ok(()),
         // Como Chrome: a un fragmento, interceptada, `popstate` si y `hashchange` no.
         Outcome::Intercept => {
             intercepted(cx, rt, kind, url)?;
@@ -134,7 +135,7 @@ fn other_document(cx: &Cx, rt: &mut Runtime, url: Url, source: Option<NodeId>, f
     a.source = source;
     a.form = form;
     Ok(match history::announce(cx, rt, &a)? {
-        Outcome::Cancel => false,
+        Outcome::Cancel | Outcome::Deferred => false,
         Outcome::Proceed => true,
         Outcome::Intercept => {
             intercepted(cx, rt, kind, url)?;
@@ -171,7 +172,9 @@ fn history_state(cx: &Cx, rt: &mut Runtime, call: &CallInfo, replace: bool) -> H
     let mut a = Announce::new(kind, url.as_str());
     a.same_document = true;
     a.can_intercept = history::rewritable(&cur, &url);
-    if history::announce(cx, rt, &a)? == Outcome::Cancel {
+    a.held.value = state;
+    a.held.bytes = &bytes;
+    if matches!(history::announce(cx, rt, &a)?, Outcome::Cancel | Outcome::Deferred) {
         return UNDEF;
     }
     history::commit(cx, rt, Commit { kind, url, state: Vec::new(), history_state: bytes, history_value: state, scroll: false })?;
@@ -191,7 +194,7 @@ pub fn reload(cx: &Cx, rt: &mut Runtime) -> Res<()> {
     a.can_intercept = history::rewritable(&cur, &cur);
     a.state = &state;
     match history::announce(cx, rt, &a)? {
-        Outcome::Cancel => {}
+        Outcome::Cancel | Outcome::Deferred => {}
         Outcome::Proceed => cx.host().reload(),
         Outcome::Intercept => {
             let value = history::state_value(cx, rt)?;

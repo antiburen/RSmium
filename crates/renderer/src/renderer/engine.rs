@@ -219,6 +219,10 @@ pub trait EngineHost {
     /// `navigator.clipboard.read` (`image`) y `readText`.
     fn clipboard_read(&mut self, request: u32, image: bool);
     fn same_document_navigation(&mut self, update: &rsm_webapi::HistoryUpdate);
+    /// Desplazamiento del documento que conviene recordar.
+    fn scroll_position(&mut self, x: f32, y: f32) {
+        let _ = (x, y);
+    }
     /// Lo que la Navigation API pide al historial.
     fn history_command(&mut self, command: rsm_webapi::HistoryCommand);
     fn text_input_state(&mut self, editable: bool, caret: Rect);
@@ -247,6 +251,10 @@ pub trait EngineHost {
     }
     /// Corriente de Cache Storage del documento (`ctx` 0).
     fn cache(&mut self, ctx: u32, data: Vec<u8>) {
+        let _ = (ctx, data);
+    }
+    /// Corriente de los service workers del documento (`ctx` 0) o de su hilo.
+    fn service_worker(&mut self, ctx: u32, data: Vec<u8>) {
         let _ = (ctx, data);
     }
     /// `BroadcastChannel` y Web Locks del documento (`ctx` 0) o de uno de sus workers, ya
@@ -402,6 +410,8 @@ pub trait PageEngine {
     fn cookies_reply(&mut self, host: &mut dyn EngineHost, id: RequestId, cookies: &str) {}
     fn storage_reply(&mut self, host: &mut dyn EngineHost, id: RequestId, result: &StorageResult) {}
     fn restore_same_document(&mut self, host: &mut dyn EngineHost, url: &str, index: u32, history: rsm_protocol::HistoryView, user: bool, cancelable: bool) {}
+    /// El usuario deja el documento desde la interfaz hacia la entrada `key` de su historial.
+    fn traversal_leaving(&mut self, host: &mut dyn EngineHost, key: &str) {}
     /// Las entradas del historial cambiaron sin recorrerlas.
     fn history_listed(&mut self, host: &mut dyn EngineHost, history: rsm_protocol::HistoryView) {}
     /// Cache de ida y vuelta: `true` si el documento admite quedarse congelado.
@@ -433,6 +443,10 @@ pub trait PageEngine {
     fn idb_message(&mut self, host: &mut dyn EngineHost, ctx: u32, data: &[u8]) {}
     /// Respuestas de Cache Storage para el documento (`ctx` 0).
     fn cache_message(&mut self, host: &mut dyn EngineHost, ctx: u32, data: &[u8]) {}
+    /// Mensajes de los service workers para el documento (`ctx` 0) o su hilo.
+    fn sw_message(&mut self, host: &mut dyn EngineHost, ctx: u32, data: &[u8]) {}
+    /// Arranca el hilo de un service worker en el documento (su pagina oculta).
+    fn start_service_worker(&mut self, host: &mut dyn EngineHost, url: &str, module: bool, start: &[u8]) {}
     /// Novedad de `BroadcastChannel` o Web Locks para el documento (`ctx` 0) o uno de sus workers.
     fn coord_event(&mut self, host: &mut dyn EngineHost, ctx: u32, ev: rsm_webapi::CoordEvent) {}
     /// Respuesta a una peticion de claves de acceso del documento.

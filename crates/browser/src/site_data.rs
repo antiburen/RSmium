@@ -14,6 +14,11 @@ impl App {
             sa::remember_rule(&mut self.s.profile.settings.permissions, host, rule);
             self.s.profile.dirty_settings = true;
         }
+        if rule == Some(SiteRule::Block) {
+            // Bloqueado despues de registrar: sus service workers se olvidan.
+            let client = self.s.ctx(incognito).client.clone();
+            self.s.procs.clear_service_workers(incognito, |_, origin| client.cookies().site_rule(crate::idb::host_of(origin)) == Some(SiteRule::Block));
+        }
         // Las paginas congeladas guardan copias de cookies y almacenamiento.
         self.evict_all_bfcache();
         for win in &mut self.windows {

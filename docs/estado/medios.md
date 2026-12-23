@@ -8,11 +8,11 @@ medios consigue crear de verdad al arrancar. En un Windows 11 con las extensione
 
 | | Se reproduce |
 |---|---|
-| MP4 | H.264, AAC, MP3 |
+| MP4 | H.264, AAC, MP3; VP9 (8 bits; 10 solo con GPU), Opus y FLAC con los decodificadores propios |
 | WebM | VP8, VP9, Opus: solo si el usuario activa «Permitir vídeo WebM/VP9 con un aislamiento menor» (apagado por defecto) |
 | Sueltos | MP3, AAC (ADTS), WAV, FLAC |
 | Solo con GPU | HEVC (`hvc1`/`hev1`, Main; Main 10 sin probar con un vídeo real) en MP4: decodificado por DXVA en el proceso de GPU con un analizador propio (`rsm-media::hevc`); nunca por software. `canPlayType` y `MediaSource.isTypeSupported` lo anuncian solo si el proceso de GPU lo decodifica. En incógnito, igual, con su propio proceso de GPU |
-| No | AV1, Vorbis, Ogg, HLS, DASH |
+| No | AV1, Ogg, HLS, DASH; Vorbis solo por Media Source Extensions (y Web Audio) |
 
 Aislamiento del proceso que decodifica, comprobado con un hijo real tras decodificar un vídeo: sin red (tampoco loopback), sin
 leer ni listar archivos del usuario, sin crear procesos, sin win32k, sin código dinámico y solo con binarios de Microsoft.
@@ -92,8 +92,9 @@ tramo, `remove`, expulsión por cuota de 150 MB con vídeo y 12 MB solo audio, `
 proceso de medios solo le pasa las muestras, que este guarda y entrega a los mismos decodificadores de Windows creados a partir
 de `avcC` y AudioSpecificConfig; HEVC (`hvcC`) va siempre al proceso de GPU, con sus VPS/SPS/PPS. `MediaSource.isTypeSupported`
 responde según eso: `true` para MP4 con H.264 y AAC si el sistema los decodifica, y con HEVC (`hvc1`/`hev1`) solo si lo
-decodifica el proceso de GPU (lo mismo que `canPlayType`); WebM con VP9 según el hardware y con Opus siempre (ver «VP9 en
-Media Source Extensions»); `false` para AV1, Vorbis o E-AC-3, y `false` sin `codecs`
+decodifica el proceso de GPU (lo mismo que `canPlayType`); WebM con VP9 según el hardware y con Opus y Vorbis siempre (ver
+«VP9 en Media Source Extensions»); en MP4, además, VP9 (con la misma regla), Opus y FLAC; `audio/mpeg` siempre y `audio/aac`
+(ADTS) si el sistema lo decodifica; `false` para AV1 o E-AC-3, y `false` sin `codecs`
 (`video/mp4` a secas, como Chrome). `navigator.mediaCapabilities` (`decodingInfo`, `encodingInfo`; también en los workers,
 con los formatos que tenía la página al crear el primero; **pendiente**: un worker ya creado no se entera si después cambian
 los formatos, p. ej. al arrancar o caerse el proceso de GPU o al activar WebM, y sigue respondiendo con los
@@ -106,8 +107,15 @@ extremo a extremo (vídeo y audio juntos y en dos `SourceBuffer`, a trozos que p
 añadir, `endOfStream`, la imagen en pantalla y el audio en el sumidero) y en www.youtube.com: tras rechazar las cookies, «Big
 Buck Bunny 60fps 4K» se reproduce con imagen y sonido (al sumidero nulo) y avanza al ritmo del reloj; en la consola solo hay
 avisos propios de YouTube (`Polymer::Attributes: couldn't decode Array as JSON`). Limitaciones:
-- Solo MP4 fragmentado con H.264 (`avc1`/`avc3`), HEVC (`hvc1`/`hev1`, solo con el proceso de GPU) y AAC. Nada de WebM en MSE, ni contenido cifrado (EME), ni `ManagedMediaSource`
-  ni `MediaSource` en workers (`canConstructInDedicatedWorker` es `false`).
+- MP4 fragmentado (H.264, HEVC solo con GPU, VP9, AAC, Opus, FLAC), WebM (VP9, Opus, Vorbis) y MP3 o AAC (ADTS) sueltos.
+  Nada de contenido cifrado (EME), `ManagedMediaSource`, VP8, AV1 ni MPEG-2 TS.
+- `MediaSource` en un worker dedicado, con `MediaSourceHandle` y `video.srcObject`, como Chrome: el `MediaSource` y sus
+  `SourceBuffer` viven enteros en el worker; la ventana entrega al reproductor las mismas órdenes y guarda duración y tramos.
+  El handle se transfiere una vez, solo a la ventana que creó el worker, y se adjunta una vez (reutilizarlo, o `load()` con
+  él puesto, da error 4). Lo que va del worker a la ventana cuenta en la misma cola que sus mensajes. Si el worker termina,
+  el elemento se queda donde está, sin datos, sin eventos ni error, y el reproductor se cierra con lo que guardaba.
+  Diferencias: la ventana no puede reenviar el handle a otra ventana ni a otro worker; la expulsión por cuota usa el
+  instante del último `timeupdate` o `seeking`.
 - Si el audio añadido va por delante del vídeo, el reloj se para al acabarse la imagen (`waiting`), como en Chrome, y
   sigue cuando llega el resto.
 - Los eventos de cada `appendBuffer` y `remove` salen en una sola tarea. El audio que cruza la ventana de añadido se descarta
@@ -115,7 +123,7 @@ avisos propios de YouTube (`Polymer::Attributes: couldn't decode Array as JSON`)
   `activeSourceBuffers` con su segmento de inicialización; como en Chrome, no hay `audioTracks`/`videoTracks` (ni en el
   `SourceBuffer` ni en el elemento), así que no se puede elegir entre las pistas de un archivo. Se aplica la lista de
   edición (`elst`).
-  MSE con `audio/mpeg` y `audio/aac` (ADTS), que generan sus tiempos, no se admite.
+  `audio/mpeg` y `audio/aac` (ADTS) generan sus tiempos: modo `sequence`, y ponerles `segments` da `TypeError`.
 - La expulsión por cuota solo quita lo que queda más de 10 s por detrás del instante actual. `setLiveSeekableRange` no cambia
   `seekable`.
 - Un segmento de inicialización nuevo (cambio de calidad o de codec) no afecta a lo ya añadido: cada muestra guarda su
@@ -324,8 +332,8 @@ No soportado o pendiente:
 - DRM (EME): queda fuera.
 - Decodificación por hardware: exige abrir el dispositivo gráfico dentro del sandbox (ver arriba).
 - `captureStream` y `setSinkId`.
-- `srcObject` solo admite `null`: como en Chrome, ponerle un `MediaSource` da `TypeError`. `MediaSourceHandle` no existe
-  (no hay MSE en workers) y no hay `MediaStream` en el elemento.
+- `srcObject` admite `null` o un `MediaSourceHandle`; como en Chrome, un `MediaSource` da `TypeError`. No hay `MediaStream`
+  en el elemento.
 - Abrir un archivo de vídeo o audio directamente en la pestaña: se trata como una descarga.
 - Los giros de vídeo (`rotate` del MP4) se ignoran.
 - `buffered` es proporcional a los bytes, no al índice del archivo.

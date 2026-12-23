@@ -208,8 +208,8 @@ fn each_document_sees_only_its_contiguous_origin() {
     );
 }
 
-/// Atras contra una pagina que cancela todo: sin gesto suyo no puede, con uno solo una vez, y la
-/// siguiente pulsacion de atras la saca de alli.
+/// Atras contra una pagina que cancela todo: con un gesto suyo solo una vez, y la siguiente
+/// pulsacion la saca de alli. Sin gesto, sus entradas ni se pisan: atras y adelante las saltan.
 #[test]
 fn a_page_cannot_trap_the_back_button() {
     if sandbox::is_sandboxed_child() {
@@ -219,25 +219,78 @@ fn a_page_cannot_trap_the_back_button() {
     let mut s = Script::default();
     s.go(&format!("{a}/p?inicio"), "listo_/p?inicio").go(&format!("{a}/trampa"), "listo_trampa");
     s.line("esperar_cache 1");
-    // Sin gesto: la pagina ya puso una entrada, pero atras no se puede cancelar.
-    s.js("history.pushState(null, '', '#solo'); document.title = 'puesta'", "puesta");
-    s.line("orden volver").wait("visto_false_true_1").line("titulo res.txt");
-    s.js("document.title = 'ahora_' + (location.hash || '-') + ' ' + navigation.currentEntry.index", "ahora").line("titulo res.txt");
     // Con un clic suyo, cancela una vez y se queda; la segunda pulsacion ya no.
-    s.line("clic 450 200").wait("clic_2");
-    s.line("orden volver").wait("visto_true_true_3").line("titulo res.txt");
+    s.line("clic 450 200").wait("clic_1");
+    s.line("orden volver").wait("visto_true_true_2").line("titulo res.txt");
     s.js("document.title = 'sigue_' + location.hash + ' ' + n", "sigue").line("titulo res.txt");
-    s.line("orden volver").wait("visto_false_true_4").line("titulo res.txt");
+    s.line("orden volver").wait("visto_false_true_3").line("titulo res.txt");
     s.js("document.title = 'fuera_' + (location.hash || '-')", "fuera").line("titulo res.txt");
     // Otro gesto, otra oportunidad; y de ahi a otro documento no hay quien lo pare.
-    s.line("clic 450 200").wait("clic_5");
-    s.line("orden volver").wait("visto_true_true_6");
-    s.line("orden volver").wait("visto_false_true_7");
+    s.line("clic 450 200").wait("clic_4");
+    s.line("orden volver").wait("visto_true_true_5");
+    s.line("orden volver").wait("visto_false_true_6");
     s.line("orden volver").wait("vuelta_/p?inicio").line("titulo res.txt");
+    // Sin gesto, atras salta todo lo que la pagina anadio y el documento entero.
+    s.go(&format!("{a}/trampa?sola"), "listo_trampa");
+    s.line("esperar_cache 1");
+    s.js("history.pushState(null, '', '#solo'); history.pushState(null, '', '#mas'); document.title = 'puestas'", "puestas");
+    s.line("orden volver").wait("vuelta_/p?inicio").line("titulo res.txt");
+    // Y adelante tampoco se para en lo saltado: va a la ultima, que no se dejo con otra entrada.
+    s.line("esperar_cache 1");
+    s.line("orden avanzar").js("document.title = 'en_' + location.search + location.hash", "en_").line("titulo res.txt");
     s.line("salir");
     assert_eq!(
         run("trampa", &s.0),
-        ["visto_false_true_1", "ahora_- 1", "visto_true_true_3", "sigue_#one 3", "visto_false_true_4", "fuera_-", "vuelta_/p?inicio",]
+        ["visto_true_true_2", "sigue_#one 2", "visto_false_true_3", "fuera_-", "vuelta_/p?inicio", "vuelta_/p?inicio", "en_?sola#mas"]
+    );
+}
+
+/// `precommitHandler` en un recorrido: el documento no cambia hasta que cumple y, si falla, la
+/// pestana vuelve donde estaba. Y al irse a otro documento desde la interfaz, `navigate` sin
+/// poder impedirlo, con la entrada de destino.
+#[test]
+fn deferred_traversals_and_leaving_for_another_document() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let (a, _) = sites();
+    let mut s = Script::default();
+    // Ninguna de las dos se cachea: asi la que vuelve usa la misma pagina, con su `sessionStorage`.
+    s.go(&format!("{a}/p?antes&nostore"), "listo_/p?antes");
+    s.js("navigation.updateCurrentEntry({state: 'dato'}); document.title = 'puesto'", "puesto");
+    s.go(&format!("{a}/p?pre&nostore"), "listo_/p?pre");
+    s.js(
+        "let n = 0; onclick = () => { if (!location.hash) history.pushState(null, '', '#uno'); document.title = 'clic_' + ++n; }; document.title = 'armado'",
+        "armado",
+    );
+    s.line("clic 450 200").wait("clic_1");
+    s.js(
+        "navigation.onnavigate = e => e.intercept({precommitHandler: () => new Promise((ok, no) => { window.ok = ok; window.no = no; document.title = 'antes_' + location.hash; })}); navigation.onnavigateerror = () => document.title = 'rechazado_' + location.hash; document.title = 'listos'",
+        "listos",
+    );
+    s.line("orden volver").wait("antes_#uno").line("titulo res.txt");
+    s.js("no(new Error('no'))", "rechazado_").line("titulo res.txt");
+    // La pestana volvio a `#uno`: con otro gesto, atras pide lo mismo otra vez.
+    s.line("clic 450 200").wait("clic_2");
+    s.line("orden volver").wait("antes_#uno").line("titulo res.txt");
+    s.js("ok()", "pop_").report("hecho");
+    // A otro documento.
+    s.js(
+        "navigation.onnavigate = e => sessionStorage.n = [e.navigationType, e.cancelable, e.canIntercept, e.userInitiated, e.destination.sameDocument, path(e.destination.url), e.destination.index, e.destination.getState()].join(); document.title = 'oye'",
+        "oye",
+    );
+    s.line("orden volver").wait("listo_/p?antes");
+    s.js("document.title = 'dato_' + sessionStorage.n", "dato_").line("titulo res.txt");
+    s.line("salir");
+    assert_eq!(
+        run("aplazado", &s.0),
+        [
+            "antes_#uno",
+            "rechazado_#uno",
+            "antes_#uno",
+            "hecho_/p?antes&nostore,/p?pre&nostore,/p?pre&nostore#uno @1 n4",
+            "dato_traverse,false,false,true,false,/p?antes&nostore,0,dato",
+        ]
     );
 }
 
@@ -252,6 +305,8 @@ fn state_survives_a_reload_of_the_entry_and_traversals_from_the_page_work() {
     let (a, _) = sites();
     let mut s = Script::default();
     s.go(&format!("{a}/p?s&nostore"), "listo_/p?s");
+    // Con un gesto, para que atras no se salte la entrada que la pagina va a dejar.
+    s.line("clic 450 200");
     // `replaceState` borra el estado de la Navigation API: se pone despues.
     s.js("history.replaceState('dos', ''); navigation.updateCurrentEntry({state: 'uno'}); document.title = 'puesto'", "puesto");
     s.js("navigation.navigate('/p?t&nostore', {state: 'viaja'})", "listo_/p?t");
@@ -293,6 +348,8 @@ fn first_load_hash_changes_and_intercepted_traversals() {
     s.go(&format!("{a}/p?1"), "listo_/p?1");
     s.js("const v = navigation.activation; document.title = 'act_' + (v && v.navigationType) + '_' + (v && v.from) + '_' + (v && v.entry === navigation.currentEntry)", "act_")
         .line("titulo res.txt");
+    // Cada entrada que anade la pagina, con un gesto en ella: sin el, atras la saltaria.
+    s.line("clic 450 200");
     s.js("location.hash = 'h'", "pop_/p?1#h").line("titulo res.txt");
     s.js(
         "window.seen = []; navigation.onnavigate = e => e.intercept({handler() { seen.push('manejo_' + e.navigationType); }}); onhashchange = () => seen.push('hc'); onpopstate = () => { seen.push('pop'); document.title = 'vino' + navigation.currentEntry.index + '_' + seen.sort().join('_') + '_' + here(); seen = []; }; document.title = 'puesto'",
@@ -300,6 +357,7 @@ fn first_load_hash_changes_and_intercepted_traversals() {
     );
     s.line("orden volver").wait("vino0_").line("titulo res.txt");
     s.line("orden avanzar").wait("vino1_").line("titulo res.txt");
+    s.line("clic 450 200");
     s.js("navigation.onnavigate = onpopstate = onhashchange = null; document.title = 'uno'; history.pushState(null, '', '#2'); document.title = 'dos'", "dos");
     s.line("orden volver").wait("uno").line("titulo res.txt");
     s.line("salir");

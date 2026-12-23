@@ -38,6 +38,10 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+mod service;
+pub(crate) use service::note_uncaught;
+pub use service::{SERVICE_WORKER_ID, start_service_worker, sw_to_worker};
+
 /// Workers vivos por pagina como maximo.
 pub const MAX_WORKERS: usize = 16;
 /// Heap de JavaScript de cada worker. Los programas de Emscripten sin WebAssembly reservan de
@@ -56,6 +60,8 @@ pub const MAX_MESSAGE_BYTES: usize = 128 << 20;
 pub const MAX_QUEUED_BYTES: usize = 64 << 20;
 /// Y mensajes.
 pub const MAX_QUEUED_MESSAGES: usize = 1 << 16;
+/// Con tantos mensajes en cola hacia un worker ya no se le mandan mas instantes de un elemento.
+const MAX_QUEUED_TIMES: usize = 1024;
 /// Mensajes del worker que la ventana atiende por tarea.
 const PUMP_BATCH: usize = 64;
 
@@ -111,6 +117,9 @@ pub enum HostItem {
     SharedBuffer(Arc<rsm_shmem::SharedMemory>),
     /// `WebAssembly.Module` o `WebAssembly.Memory` compartida (el area de WebAssembly lo entiende).
     Wasm(WasmShared),
+    /// `MediaSourceHandle` transferido: su numero, con el worker de su `MediaSource` en la mitad
+    /// alta. Solo vale entre ese worker y su ventana.
+    MediaHandle(u64),
 }
 
 /// Objeto de WebAssembly que viaja en un mensaje dentro del grupo de agentes.
@@ -179,6 +188,7 @@ impl Item {
             Item::Host(HostItem::Blob { bytes, ty, file }) => bytes.len() + ty.len() + file.as_ref().map_or(0, |f| f.0.len()),
             Item::Host(HostItem::ImageData { rgba, .. }) => rgba.len(),
             Item::Host(HostItem::Port { pending, .. }) => pending.iter().map(|m| message_size(m)).sum(),
+            Item::Host(HostItem::MediaHandle(_)) => 8,
             _ => 0,
         }
     }
@@ -407,6 +417,10 @@ fn kind_of(cx: &Cx, rt: &Runtime, v: Value) -> i32 {
     if kind == -1 && (crate::areas::areas().crypto_key_of)(cx, rt, v).is_some() {
         return 1;
     }
+    // `MediaSourceHandle` (area multimedia): solo se transfiere.
+    if kind == -1 && (crate::areas::areas().media_handle_is)(cx, rt, v) {
+        return 5;
+    }
     kind
 }
 
@@ -521,6 +535,9 @@ fn host_item(cx: &Cx, rt: &mut Runtime, v: Value, transferred: bool) -> Res<Host
     if let Some(k) = (crate::areas::areas().crypto_key_of)(cx, rt, v) {
         return Ok(HostItem::CryptoKey(k));
     }
+    if (crate::areas::areas().media_handle_is)(cx, rt, v) {
+        return (crate::areas::areas().media_handle_export)(cx, rt, v).map(HostItem::MediaHandle);
+    }
     Err(dom_err(cx, rt, "DataCloneError", "The object could not be cloned."))
 }
 
@@ -617,6 +634,7 @@ pub fn deserialize_ports(cx: &Cx, rt: &mut Runtime, items: Vec<Item>) -> Res<(Va
                 Item::Host(HostItem::CryptoKey(k)) => (crate::areas::areas().crypto_wrap_key)(cx, rt, k)?,
                 Item::Host(HostItem::SharedBuffer(m)) => shared_buffer_import(cx, rt, m)?,
                 Item::Host(HostItem::Wasm(w)) => wasm_import(cx, rt, w)?,
+                Item::Host(HostItem::MediaHandle(h)) => (crate::areas::areas().media_handle_import)(cx, rt, h)?,
                 Item::Host(HostItem::Offscreen { backend, width, height, clean, placeholder }) => {
                     crate::canvas::adopt_offscreen(cx, rt, backend, width, height, clean, placeholder)?
                 }
@@ -909,9 +927,31 @@ pub enum Up {
     Idb(Vec<u8>),
     /// Llamadas de Cache Storage: la ventana las reenvia contandolas con las suyas.
     Cache(Vec<u8>),
+    /// Mensajes de los service workers para el navegador.
+    Sw(Vec<u8>),
     /// `BroadcastChannel` y Web Locks.
     Coord(crate::host::CoordOp),
+    /// Del `MediaSource` del worker a su elemento, con los bytes que cuentan en la cola.
+    Media(Box<MediaUp>, usize),
     Exited,
+}
+
+/// Lo que un `MediaSource` de un worker manda al elemento de la ventana (por su numero de
+/// `MediaSourceHandle`).
+#[doc(hidden)] // interno de rsm-webapi
+pub enum MediaUp {
+    Request(u64, crate::host::MseRequest),
+    /// `setLiveSeekableRange` y `clearLiveSeekableRange`.
+    Live(u64, Option<(f64, f64)>),
+}
+
+/// Lo que la ventana manda al `MediaSource` de un worker.
+#[doc(hidden)] // interno de rsm-webapi
+pub enum MediaDown {
+    Attach(u64),
+    Detach(u64),
+    /// Instante del elemento (para la expulsion por cuota).
+    Time(u64, f64),
 }
 
 /// De la ventana al worker.
@@ -928,11 +968,50 @@ pub enum Down {
     /// Respuestas de IndexedDB.
     Idb(Vec<u8>),
     Cache(Vec<u8>),
+    /// Corriente de los service workers.
+    Sw(Vec<u8>),
     Coord(crate::host::CoordEvent),
     Ws(u64, crate::host::WsNotice),
     /// Una espera de `Atomics.waitAsync` del worker tiene respuesta.
     Wake,
+    Media(MediaDown),
     Terminate,
+}
+
+/// Manda `m` a la ventana. Los bytes que lleva cuentan en la misma cola que sus mensajes: si la
+/// ventana no lee, el worker espera. Un anadido mayor que toda la cola pasa cuando esta vacia.
+#[doc(hidden)] // interno de rsm-webapi
+pub fn media_up(cx: &Cx, m: MediaUp, bytes: usize) {
+    let Some(c) = child(cx) else { return };
+    let size = bytes.min(MAX_QUEUED_BYTES);
+    if wait_room(cx, &c, size).is_err() {
+        return;
+    }
+    c.shared.up_bytes.fetch_add(size, Ordering::SeqCst);
+    c.shared.up_count.fetch_add(1, Ordering::SeqCst);
+    c.send(Up::Media(Box::new(m), size));
+}
+
+/// Manda `m` al worker dueno del `MediaSourceHandle` `handle`. `false` si ya no esta.
+#[doc(hidden)] // interno de rsm-webapi
+pub fn media_down(cx: &Cx, handle: u64, m: MediaDown) -> bool {
+    let worker = (handle >> 32) as u32;
+    let parent = cx.wk.parent.borrow();
+    let live = parent.as_ref().and_then(|p| p.workers.get(&worker)).filter(|h| !h.shared.closing.load(Ordering::SeqCst));
+    live.is_some_and(|h| {
+        // Un worker que no lee no acumula instantes: basta con los ultimos que ya tiene en cola.
+        if matches!(m, MediaDown::Time(..)) && h.shared.media_times.fetch_add(1, Ordering::SeqCst) >= MAX_QUEUED_TIMES {
+            h.shared.media_times.fetch_sub(1, Ordering::SeqCst);
+            return true;
+        }
+        h.down.send(Down::Media(m)).is_ok()
+    })
+}
+
+/// Numero de este worker (0 en la ventana).
+#[doc(hidden)] // interno de rsm-webapi
+pub fn own_worker_id(cx: &Cx) -> u32 {
+    cx.wk.child.borrow().as_ref().map_or(0, |c| c.id)
 }
 
 /// Estado de un worker compartido entre su hilo y la ventana.
@@ -943,6 +1022,8 @@ pub struct Shared {
     /// Bytes de mensajes en cola hacia la ventana.
     pub(crate) up_bytes: AtomicUsize,
     pub(crate) up_count: AtomicUsize,
+    /// Instantes de medios en cola hacia el worker (ver [`media_down`]).
+    pub media_times: AtomicUsize,
     /// El hilo esta arrancando, ejecutando o esperando un temporizador cercano.
     pub busy: AtomicBool,
 }
@@ -1012,6 +1093,8 @@ struct Parent {
     idb_users: HashSet<u32>,
     /// Workers que usaron `BroadcastChannel` o Web Locks (lo mismo).
     coord_users: HashSet<u32>,
+    /// El hilo del service worker de esta pagina (si es la oculta de uno).
+    service: Option<u32>,
 }
 impl Drop for Parent {
     fn drop(&mut self) {
@@ -1026,6 +1109,8 @@ impl Drop for Parent {
 #[doc(hidden)] // interno de rsm-webapi
 pub struct Child {
     pub id: u32,
+    /// Es el hilo de un service worker.
+    pub service: bool,
     pub up: Sender<(u32, Up)>,
     pub down: wait::Receiver<Down>,
     pub shared: Arc<Shared>,
@@ -1042,6 +1127,8 @@ pub struct Child {
     pub closing: Cell<bool>,
     /// Ya corrio el script principal: los mensajes pueden entregarse.
     pub started: Cell<bool>,
+    /// El script principal de un service worker tiro una excepcion sin capturar.
+    pub failed: Cell<bool>,
     /// Presupuesto de lienzos de la pagina.
     pub canvas_budget: Arc<AtomicUsize>,
     /// CSP de la respuesta del ultimo [`fetch_sync`] (la del script principal rige el worker).
@@ -1152,6 +1239,8 @@ pub struct Init {
     pub csp: Vec<crate::csp::Policy>,
     /// Fuente ya obtenido (`blob:` y `data:`).
     pub source: Option<Vec<u8>>,
+    /// Es el hilo de un service worker, con su mensaje `START`.
+    pub service: Option<Vec<u8>>,
     pub heap: usize,
     pub up: Sender<(u32, Up)>,
     pub down: wait::Receiver<Down>,
@@ -1169,9 +1258,28 @@ pub struct Init {
     pub budget_clock: Option<rsm_js::BudgetClock>,
 }
 
+fn new_parent(cx: &Cx, services: Arc<dyn ThreadServices>) -> Parent {
+    let (tx, rx) = mpsc::channel();
+    Parent {
+        tx,
+        rx,
+        budget: cx.wk.budget.borrow().workers.clone(),
+        pending: Arc::default(),
+        services,
+        workers: HashMap::new(),
+        next: 0,
+        routes: HashMap::new(),
+        ws_routes: HashMap::new(),
+        owners: HashMap::new(),
+        idb_users: HashSet::new(),
+        coord_users: HashSet::new(),
+        service: None,
+    }
+}
+
 fn worker_ctor(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     need(cx, rt, call, 1, "Worker")?;
-    let spec = arg_str(cx, rt, call, 0)?;
+    let spec = crate::csp::trusted_text(cx, rt, call.arg(0), crate::csp::Trusted::ScriptUrl, "Worker constructor")?;
     let (module, name, credentials) = parse_options(cx, rt, call.arg(1))?;
     let Some(url) = crate::page::resolve(cx, &spec) else {
         return Err(dom_err(cx, rt, "SyntaxError", &format!("Failed to construct 'Worker': The URL '{spec}' is invalid.")));
@@ -1217,23 +1325,7 @@ fn worker_ctor(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         None
     };
     let mut slot = cx.wk.parent.borrow_mut();
-    let p = slot.get_or_insert_with(|| {
-        let (tx, rx) = mpsc::channel();
-        Parent {
-            tx,
-            rx,
-            budget: cx.wk.budget.borrow().workers.clone(),
-            pending: Arc::default(),
-            services: services.clone(),
-            workers: HashMap::new(),
-            next: 0,
-            routes: HashMap::new(),
-            ws_routes: HashMap::new(),
-            owners: HashMap::new(),
-            idb_users: HashSet::new(),
-            coord_users: HashSet::new(),
-        }
-    });
+    let p = slot.get_or_insert_with(|| new_parent(cx, services.clone()));
     // Limites de la pagina.
     let used = p.budget.heap.load(Ordering::SeqCst);
     let heap = WORKER_HEAP_BYTES.min(WORKERS_TOTAL_HEAP_BYTES.saturating_sub(used));
@@ -1251,6 +1343,7 @@ fn worker_ctor(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         interrupt: Mutex::new(None),
         up_bytes: AtomicUsize::new(0),
         up_count: AtomicUsize::new(0),
+        media_times: AtomicUsize::new(0),
         busy: AtomicBool::new(true),
     });
     let page = cx.page.borrow();
@@ -1269,6 +1362,7 @@ fn worker_ctor(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         origin: page.frame.origin.as_ref().map(|o| o.serialize()),
         csp: page.scripts.policies.clone(),
         source,
+        service: None,
         heap,
         up: p.tx.clone(),
         down: drx,
@@ -1399,6 +1493,7 @@ fn terminate(cx: &Cx, id: u32) {
         cx.host().ws_abort(s);
     }
     drop(obj);
+    (crate::areas::areas().media_gone)(cx, id);
 }
 
 /// Termina todos los workers de un documento que se retira.
@@ -1546,6 +1641,12 @@ pub fn pump(cx: &Cx) -> bool {
                     cx.host().idb_send(id, data);
                 }
             }
+            Up::Sw(data) => {
+                let alive = cx.wk.parent.borrow().as_ref().and_then(|p| p.workers.get(&id)).is_some_and(|h| !h.shared.closing.load(Ordering::SeqCst));
+                if alive {
+                    cx.host().sw_send(id, data);
+                }
+            }
             Up::Cache(data) => {
                 let alive = cx.wk.parent.borrow().as_ref().and_then(|p| p.workers.get(&id)).is_some_and(|h| !h.shared.closing.load(Ordering::SeqCst));
                 if alive {
@@ -1630,7 +1731,15 @@ pub fn pump(cx: &Cx) -> bool {
                     }),
                 );
             }
+            Up::Media(m, size) => {
+                if let Some(h) = cx.wk.parent.borrow().as_ref().and_then(|p| p.workers.get(&id)) {
+                    h.shared.up_bytes.fetch_sub(size, Ordering::SeqCst);
+                    h.shared.up_count.fetch_sub(1, Ordering::SeqCst);
+                }
+                (crate::areas::areas().media_up)(cx, id, *m);
+            }
             Up::Exited => {
+                (crate::areas::areas().media_gone)(cx, id);
                 let mut gone = None;
                 let coord_gone;
                 let aborts = {
@@ -1657,6 +1766,9 @@ pub fn pump(cx: &Cx) -> bool {
                     cx.host().idb_send(id, b);
                 }
                 (crate::areas::areas().cache_relay_gone)(cx, id);
+                if cx.wk.parent.borrow().as_ref().is_some_and(|p| p.service == Some(id)) {
+                    (crate::areas::areas().service_exited)(cx, id);
+                }
                 if coord_gone {
                     cx.host().coord_send(id, crate::host::CoordOp::Gone);
                 }
@@ -1719,6 +1831,9 @@ pub(crate) fn finalized(cx: &Cx, data: &[u64]) {
         Some(p) => p.workers.iter().filter(|(_, h)| h.obj.is_none() && data.contains(&h.data)).map(|(k, _)| *k).collect(),
         None => return,
     };
+    // El que alimenta a un elemento sigue: el video no se queda sin datos porque nadie lo mire.
+    let feeds = |id: u32| cx.page.borrow().media_handles.iter().any(|(h, m)| m.node.is_some() && (*h >> 32) as u32 == id);
+    let ids: Vec<u32> = ids.into_iter().filter(|id| !feeds(*id)).collect();
     for id in ids {
         terminate(cx, id);
     }
@@ -1818,6 +1933,9 @@ impl Host for WorkerHost {
     fn can_play_type(&mut self, mime: &str) -> &'static str {
         self.child.services.can_play_type(mime)
     }
+    fn mse_webm(&mut self, mime: &str) -> bool {
+        self.child.services.mse_webm(mime)
+    }
     fn now(&mut self) -> f64 {
         self.start.elapsed().as_secs_f64() * 1000.0
     }
@@ -1846,6 +1964,11 @@ impl Host for WorkerHost {
     fn cache_send(&mut self, _ctx: u32, data: Vec<u8>) {
         if !self.child.closing() {
             self.child.send(Up::Cache(data));
+        }
+    }
+    fn sw_send(&mut self, _ctx: u32, data: Vec<u8>) {
+        if !self.child.closing() {
+            self.child.send(Up::Sw(data));
         }
     }
     fn coord_send(&mut self, ctx: u32, op: crate::host::CoordOp) {
@@ -2063,7 +2186,7 @@ fn import_scripts(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     }
     let mut urls = Vec::new();
     for i in 0..call.args.len() {
-        let s = arg_str(cx, rt, call, i)?;
+        let s = crate::csp::trusted_text(cx, rt, call.arg(i), crate::csp::Trusted::ScriptUrl, "WorkerGlobalScope importScripts")?;
         match crate::page::resolve(cx, &s) {
             Some(u) => urls.push(u),
             None => {
@@ -2153,6 +2276,11 @@ const WORKER_GLOBALS: &[&str] = &[
     "Blob",
     "File",
     "FileReader",
+    "MediaSource",
+    "MediaSourceHandle",
+    "SourceBuffer",
+    "SourceBufferList",
+    "TimeRanges",
     "URL",
     "URLSearchParams",
     "Origin",
@@ -2226,6 +2354,9 @@ const WORKER_GLOBALS: &[&str] = &[
     "CloseEvent",
     "EventSource",
 ];
+/// Lo que un worker tiene y un service worker no (como en Chrome).
+const NOT_IN_SERVICE_WORKERS: &[&str] = &["DedicatedWorkerGlobalScope", "Worker", "XMLHttpRequest", "XMLHttpRequestEventTarget", "XMLHttpRequestUpload"];
+
 /// Interfaces que solo existen en los workers.
 const WORKER_ONLY: &[&str] = &["WorkerGlobalScope", "DedicatedWorkerGlobalScope", "WorkerNavigator", "WorkerLocation", "OffscreenCanvasRenderingContext2D"];
 
@@ -2254,6 +2385,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             sv(rt, &o)
         })
         .method("importScripts", 0, import_scripts)
+        .getter("trustedTypes", |cx, rt, call| (crate::areas::areas().trusted_types)(cx, rt, call))
         .method("btoa", 1, crate::window_api::btoa)
         .method("atob", 1, crate::window_api::atob)
         .method("reportError", 1, |cx, rt, call| {
@@ -2326,7 +2458,10 @@ pub fn global_names(rt: &mut Runtime) -> Result<Vec<String>, rsm_js::JsError> {
 #[doc(hidden)] // interno de rsm-webapi
 pub fn setup_scope(cx: &Cx, rt: &mut Runtime, before: &[String], link: Rc<Child>) -> Res<()> {
     let g = rt.global_object();
-    let proto = rt.class_prototype(cx.c().get("DedicatedWorkerGlobalScope"));
+    // El de un service worker es `ServiceWorkerGlobalScope`, que pone su area sobre
+    // `WorkerGlobalScope`.
+    let scope = if link.service { "WorkerGlobalScope" } else { "DedicatedWorkerGlobalScope" };
+    let proto = rt.class_prototype(cx.c().get(scope));
     let f = cx.misc(rt, "setProto");
     call(cx, rt, f, Value::UNDEFINED, &[g, proto])?;
     let now = global_names(rt).map_err(|e| cx.jerr(e))?;
@@ -2339,6 +2474,11 @@ pub fn setup_scope(cx: &Cx, rt: &mut Runtime, before: &[String], link: Rc<Child>
             continue;
         }
         rt.delete_property(g, &name).map_err(|e| cx.jerr(e))?;
+    }
+    if link.service {
+        for name in NOT_IN_SERVICE_WORKERS {
+            rt.delete_property(g, name).map_err(|e| cx.jerr(e))?;
+        }
     }
     // IndexedDB y las demas perezosas, y Cache Storage, se instalan en el prototipo del global, que acaba de cambiar.
     (crate::areas::areas().lazy_install)(&cx.self_rc(), rt)?;

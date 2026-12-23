@@ -34,6 +34,8 @@ pub struct ScriptPolicy {
     pub languages: Vec<String>,
     /// Hay proveedor de claves de acceso: los documentos ven `navigator.credentials`.
     pub passkeys: bool,
+    /// El navegador ofrece service workers: los documentos ven `navigator.serviceWorker`.
+    pub(crate) service_workers: bool,
     /// Preferencia del sistema; las paginas la ven y el desplazamiento la respeta.
     pub reduced_motion: bool,
     /// «Abrir los PDF en RSmium»: si no, se descargan y las paginas no ven el visor.
@@ -55,6 +57,7 @@ impl Default for ScriptPolicy {
             reduced_motion: rsm_sys::window::prefers_reduced_motion(),
             pdf_viewer: true,
             passkeys: false,
+            service_workers: false,
             time_zone: zone_table(now - span, now + span, &|t| rsm_sys::time::offsets_at(t).map(|o| o.total_minutes).unwrap_or(0)),
             incognito_sites: HashMap::new(),
             visited: HashMap::new(),
@@ -276,7 +279,9 @@ impl ScriptPolicy {
             notifications: None,
             clipboard_read: None,
             cross_origin_isolated: ctx.isolation.capability(&ctx.policy),
-            features: ctx.features() | if self.passkeys { rsm_protocol::frame_features::CREDENTIALS } else { 0 },
+            features: ctx.features()
+                | if self.passkeys { rsm_protocol::frame_features::CREDENTIALS } else { 0 }
+                | if self.service_workers { rsm_protocol::frame_features::SERVICE_WORKERS } else { 0 },
             // Lo pone quien conoce el arbol de la pestana (`Processes::set_agent`).
             agent: 0,
             sandbox: ctx.sandbox,

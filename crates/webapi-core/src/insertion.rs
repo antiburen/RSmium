@@ -61,13 +61,57 @@ pub(crate) fn after_insert(cx: &Cx, rt: &mut Runtime, parent: NodeId, nodes: &[N
         }
     }
     for r in resources {
+        // Antes que los scripts del mismo lote: su politica ya los rige.
+        meta_policy(cx, r);
         cx.with_host(|h, d| h.resource_element_changed(d, r));
+        (crate::areas::areas().inner_frame)(cx, rt, Some(r))?;
     }
     for s in scripts {
         crate::scripts::on_connected(cx, rt, s)?;
     }
     crate::custom::after_insert(cx, rt, nodes);
     Ok(())
+}
+
+/// Politicas de `<meta>` que puede acumular un documento antes de negarlo todo.
+const MAX_META_POLICIES: usize = 64;
+
+/// Un `<meta http-equiv=content-security-policy>` que un script pone, cambia o escribe bajo un `<head>`
+/// del arbol del documento: su politica rige desde ya, tambien lo que pida el integrador, y
+/// quitarlo o cambiarlo despues no la retira, como en Chrome. En un arbol de sombra no cuenta.
+/// (Los del parser de la red los pone el integrador.)
+#[doc(hidden)] // para rsm-webapi-frames
+pub fn meta_policy(cx: &Cx, el: NodeId) {
+    let content = {
+        let d = cx.doc();
+        let Some(e) = d.element(el).filter(|e| e.is_html("meta")) else { return };
+        if !e.attr("http-equiv").is_some_and(|h| h.trim_ascii().eq_ignore_ascii_case("content-security-policy")) {
+            return;
+        }
+        let in_head = d.ancestors(el).any(|a| d.element(a).is_some_and(|e| e.is_html("head")));
+        if !in_head || d.ancestors(el).last() != Some(d.root()) {
+            return;
+        }
+        let Some(c) = e.attr("content") else { return };
+        c.to_string()
+    };
+    let added = {
+        let mut page = cx.page.borrow_mut();
+        let policies = &mut page.scripts.policies;
+        let full = policies.len() >= MAX_META_POLICIES;
+        let text = if full { "default-src 'none'" } else { &content };
+        let before = policies.len();
+        // Repetir la misma no restringe mas.
+        for p in crate::csp::Policy::parse_list(text) {
+            if !policies.iter().any(|q| q.text() == p.text() && q.disposition() == p.disposition()) {
+                policies.push(p);
+            }
+        }
+        (policies.len() > before).then(|| text.to_string())
+    };
+    if let Some(text) = added {
+        cx.with_host(|h, d| h.csp_added(d, &text));
+    }
 }
 
 /// Tras quitar `node` de `parent`.
@@ -165,6 +209,7 @@ pub(crate) fn attribute_steps(cx: &Cx, rt: &mut Runtime, el: NodeId, local: &str
                 cx.with_host(|h, d| h.text_tracks_changed(d, p));
             }
         }
+        ("meta", "content" | "http-equiv") => meta_policy(cx, el),
         ("script", "src") if connected() && old.is_none() && present => crate::scripts::on_connected(cx, rt, el)?,
         ("img", "src" | "srcset" | "sizes" | "crossorigin" | "referrerpolicy") => image_changed(cx, rt, el, true)?,
         ("source", "srcset" | "sizes" | "media" | "type") => {
@@ -176,6 +221,7 @@ pub(crate) fn attribute_steps(cx: &Cx, rt: &mut Runtime, el: NodeId, local: &str
         // Un `<link>` al que se le pone el valor que ya tenia no se vuelve a pedir ni avisa otra vez,
         // como en Chrome: `onload="this.rel='stylesheet'"` entraria en bucle y `load` no llegaria.
         ("link", _) if old == crate::domcore::get_attr(&cx.doc(), el, local).as_deref() => {}
+        ("iframe" | "frame", "src" | "srcdoc") if connected() && crate::blank::is_blank_frame(cx) => (crate::areas::areas().inner_frame)(cx, rt, Some(el))?,
         (n, "src" | "href" | "srcset" | "rel" | "media" | "type" | "disabled" | "data") if is_resource(n) && connected() => {
             cx.with_host(|h, d| h.resource_element_changed(d, el));
         }
