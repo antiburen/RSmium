@@ -12,13 +12,14 @@ const PVQ_ROWS: usize = MAX_BAND + 1;
 const PVQ_COLS: usize = PVQ_K + 1;
 
 /// V(N, K) para N <= `MAX_BAND` y K <= `PVQ_K`: numero de vectores de N enteros con suma de
-/// valores absolutos K, `V(N, K) = V(N-1, K) + V(N, K-1) + V(N-1, K-1)` (saturando). Se calcula al
+/// valores absolutos K, `V(N, K) = V(N-1, K) + V(N, K-1) + V(N-1, K-1)` (saturando en `u32::MAX`:
+/// el codificador no pide bandas cuyo V no quepa en 32 bits, y asi la tabla ocupa la mitad). Se calcula al
 /// compilar: no depende del flujo. Por columnas de K: al decodificar, N baja de uno en uno con K
 /// casi siempre igual, y las entradas que se leen quedan seguidas.
-static PVQ_V: [u64; PVQ_ROWS * PVQ_COLS] = pvq_table();
+static PVQ_V: [u32; PVQ_ROWS * PVQ_COLS] = pvq_table();
 
-const fn pvq_table() -> [u64; PVQ_ROWS * PVQ_COLS] {
-    let mut t = [0u64; PVQ_ROWS * PVQ_COLS];
+const fn pvq_table() -> [u32; PVQ_ROWS * PVQ_COLS] {
+    let mut t = [0u32; PVQ_ROWS * PVQ_COLS];
     t[0] = 1;
     let mut nn = 1;
     while nn < PVQ_ROWS {
@@ -38,7 +39,7 @@ const fn pvq_table() -> [u64; PVQ_ROWS * PVQ_COLS] {
 
 /// V(n, k) de la tabla.
 #[inline]
-fn pvq_v(n: usize, k: usize) -> u64 {
+fn pvq_v(n: usize, k: usize) -> u32 {
     PVQ_V[k * PVQ_ROWS + n]
 }
 
@@ -51,8 +52,7 @@ pub(super) fn pvq_decode(y: &mut [i32], k: usize, rd: &mut RangeDecoder) {
         y.fill(0);
         return;
     }
-    let total = pvq_v(n, k).min(u64::from(u32::MAX));
-    let mut i = u64::from(rd.uint(total as u32));
+    let mut i = u64::from(rd.uint(pvq_v(n, k)));
     let mut k = k;
     // La columna de la tabla con los pulsos que quedan: `column[n]` es V(n, k).
     let columns = PVQ_V.as_chunks::<PVQ_ROWS>().0;
@@ -60,9 +60,9 @@ pub(super) fn pvq_decode(y: &mut [i32], k: usize, rd: &mut RangeDecoder) {
     let mut j = 0;
     // Sin pulsos, lo que queda es cero (y `i`, 0): en las bandas con pocos, casi todo el vector.
     while j < n && k > 0 {
-        let a = column[n - j - 1];
-        let b = column[n - j];
-        let mut p = a.saturating_add(b) / 2;
+        let a = u64::from(column[n - j - 1]);
+        let b = u64::from(column[n - j]);
+        let mut p = (a + b) / 2;
         // El signo sin salto (no se puede predecir).
         let neg = i >= p;
         i -= if neg { p } else { 0 };
@@ -71,7 +71,7 @@ pub(super) fn pvq_decode(y: &mut [i32], k: usize, rd: &mut RangeDecoder) {
         while p > i && k > 0 {
             k -= 1;
             column = &columns[k];
-            p = p.saturating_sub(column[n - j - 1]);
+            p = p.saturating_sub(u64::from(column[n - j - 1]));
         }
         let mag = (k0 - k) as i32;
         y[j] = if neg { -mag } else { mag };
