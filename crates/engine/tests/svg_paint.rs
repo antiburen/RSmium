@@ -165,3 +165,18 @@ fn gray_in_a_mask_is_half_transparent() {
     let [r, g, b] = p.at(50, 50);
     assert!((125..=129).contains(&r) && r == g && g == b, "{r} {g} {b}");
 }
+
+#[test]
+fn an_unclosed_url_reaches_the_end_of_the_value() {
+    let p = Picture::of(
+        "<svg width=100 height=100>
+           <mask id='cut-a:b'><rect width=50 height=100 fill=white /></mask>
+           <clipPath id=half><rect width=100 height=50 /></clipPath>
+           <linearGradient id=g><stop stop-color=red /></linearGradient>
+           <g clip-path='url(#half'><rect width=100 height=100 fill='url(#g' mask='url(#cut-a:b' /></g>
+         </svg>",
+    );
+    assert_eq!(p.at(10, 10), RED);
+    assert_eq!(p.at(70, 10), WHITE);
+    assert_eq!(p.at(10, 70), WHITE);
+}

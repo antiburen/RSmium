@@ -151,6 +151,9 @@ fn svg_hints(e: &Element, css: &mut String) {
         if (SVG_PRESENTATION.contains(&&*n) || geometry.contains(&&*n)) && !v.is_empty() && !v.contains([';', '{', '}', '!']) {
             // En los atributos, las longitudes del texto admiten un numero suelto, en px.
             let px = matches!(&*n, "font-size" | "letter-spacing" | "word-spacing") && v.parse::<f32>().is_ok();
+            // Un parentesis o unas comillas sin cerrar valen hasta el final del atributo: no se
+            // tragan las declaraciones siguientes.
+            let v = crate::token::close_open_constructs(v);
             let _ = write!(css, "{}:{v}{};", &*n, if px { "px" } else { "" });
         }
     }
