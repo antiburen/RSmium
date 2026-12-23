@@ -12,7 +12,7 @@
   desarrollo; casi todo el tiempo es esperar a las que se cuelgan). Minimo por carpeta: el menor de dos ejecuciones.
 - `cargo x probar` repite a solas lo que falla y distingue `FALLA SIEMPRE` de `INESTABLE`; `--procesos N` limita
   las pruebas que lanzan procesos y las reparte entre copias con ranuras de la maquina.
-- Una prueba que no puede hacer su trabajo lo dice con `OMITIDA <prueba>: <motivo>` escrito por `stderr` directo
+- Una prueba que no puede hacer su trabajo lo dice con `OMITIDA <prueba>: <motivo>` escrito por `stderr` directo y de una sola vez
   (`println!` y `eprintln!` los retiene el arnes). `cargo x probar` las lista al acabar; en la CI y con `--exigir`,
   una que no este en `pruebas/omitidas.txt` es un fallo. No se ve asi la prueba que vuelve sin decir nada: las de
   vectores y suites externas cuando falta su variable.
