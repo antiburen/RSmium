@@ -308,6 +308,59 @@ fn use_takes_symbols_from_same_origin_svg_files() {
 }
 
 #[test]
+fn images_inside_a_sprite_are_relative_to_the_file() {
+    let mut t = Test::sized(100, 60, 1.0);
+    t.resource(
+        "https://example.test/dir/iconos/s.svg",
+        "image/svg+xml",
+        "<svg xmlns='http://www.w3.org/2000/svg' xmlns:xlink='http://www.w3.org/1999/xlink'>\
+         <symbol id=v viewBox='0 0 10 10'><image href='verde.png' width='10' height='10'/></symbol>\
+         <symbol id=r><image xlink:href='../rojo.png'/></symbol></svg>",
+    );
+    t.resource("https://example.test/dir/iconos/verde.png", "image/png", png(10, 10, [0, 128, 0, 255]));
+    t.resource("https://example.test/dir/rojo.png", "image/png", png(8, 8, [255, 0, 0, 255]));
+    t.load(
+        "<!DOCTYPE html><style>body{margin:0}svg{display:block}</style>\
+         <svg width=20 height=20><use href='iconos/s.svg#v'/></svg>\
+         <svg width=20 height=20><use href='iconos/s.svg#r'/></svg>",
+    );
+    // Las imagenes se piden al pintar el simbolo.
+    t.paint();
+    t.settle();
+    let px = raster(&t.paint(), 100, 60);
+    assert_eq!(pixel(&px, 100, 10, 10), (0, 128, 0));
+    // Sin `width` ni `height`, su tamano natural.
+    assert_eq!(pixel(&px, 100, 4, 24), (255, 0, 0));
+    assert_eq!(pixel(&px, 100, 14, 34), (255, 255, 255));
+}
+
+#[test]
+fn stylesheets_size_svg_rects_and_images() {
+    let mut t = Test::sized(100, 80, 1.0);
+    t.resource("https://example.test/dir/v.png", "image/png", png(10, 10, [0, 128, 0, 255]));
+    t.load(
+        "<!DOCTYPE html><style>body{margin:0}svg{display:block}.c{width:10px;height:50%}image{width:16px;height:16px}.a{height:auto}</style>\
+         <svg width=40 height=20><rect class=c fill=blue width=30 height=20 /></svg>\
+         <svg width=40 height=20><image href='v.png' width=4 height=4 /></svg>\
+         <svg width=40 height=20><rect class=a fill=blue width=30 height=20 /></svg>\
+         <svg width=40 height=20><rect fill=blue width='1.5e1' height='+1E+1' /></svg>",
+    );
+    let px = raster(&t.paint(), 100, 80);
+    let (blue, white) = ((0, 0, 255), (255, 255, 255));
+    // La hoja gana a los atributos.
+    assert_eq!(pixel(&px, 100, 5, 5), blue);
+    assert_eq!(pixel(&px, 100, 15, 5), white);
+    assert_eq!(pixel(&px, 100, 5, 15), white);
+    assert_eq!(pixel(&px, 100, 13, 33), (0, 128, 0));
+    // `height: auto` en un rectangulo es cero.
+    assert_eq!(pixel(&px, 100, 5, 45), white);
+    // Sin hoja mandan los atributos, tambien con exponente.
+    assert_eq!(pixel(&px, 100, 14, 69), blue);
+    assert_eq!(pixel(&px, 100, 16, 69), white);
+    assert_eq!(pixel(&px, 100, 14, 71), white);
+}
+
+#[test]
 fn use_applies_page_rules_to_hidden_symbols() {
     let mut t = Test::sized(100, 60, 1.0);
     t.load("<!DOCTYPE html><style>body{margin:0}svg{display:block}.b{fill:rgb(0,0,255)}</style><svg style='display:none'><symbol id=a viewBox='0 0 10 10'><rect class=b width=10 height=10 /></symbol></svg><svg width=20 height=20><use href='#a'/></svg>");
