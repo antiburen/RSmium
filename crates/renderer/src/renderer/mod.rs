@@ -11,18 +11,16 @@ mod clipboard;
 pub mod compositor;
 mod dialogs;
 pub mod engine;
-pub mod fonts;
 mod formats;
-mod outbox;
 pub mod page;
 mod passkeys;
-use crate::pdf_view;
 pub use crate::provisional;
+use crate::{fonts, pdf_view};
 pub mod webgl;
 
+use crate::outbox::Outbox;
 use compositor::{Msg, Positions};
 use engine::{EngineFactory, EngineHost, EngineInit, Environment, FetchRequest, NavigationRequest, PageEngine, ScriptContext};
-use outbox::Outbox;
 use rsm_engine::host::{Clipboard, WsNotice};
 use rsm_protocol::{
     Bytes, ColorScheme, ConsoleLevel, ContextMenuInfo, Cursor, DocumentId, InputEvent, LoadState, MediaCommand, MediaCors, PROTOCOL_VERSION, PageId,
@@ -54,11 +52,11 @@ const FONT_BUDGET: usize = 48 << 20;
 const INIT_TIMEOUT: Duration = Duration::from_secs(30);
 /// Cada cuanto dice el hilo del motor al navegador que sigue parado en algo que este tiene que
 /// darle (ver [`still_waiting`]).
-const WAIT_NOTICE: Duration = Duration::from_millis(500);
+pub(crate) const WAIT_NOTICE: Duration = Duration::from_millis(500);
 
 /// El hilo del motor sigue esperando una fuente, los formatos de medios o la GPU: el navegador no
 /// lo cuenta como que la pagina no responde.
-fn still_waiting(chan: &Channel) {
+pub(crate) fn still_waiting(chan: &Channel) {
     let _ = chan.send(&ToBrowser::Waited {}.encode());
 }
 

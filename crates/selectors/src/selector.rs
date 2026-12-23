@@ -644,7 +644,19 @@ pub struct SelectorParser<'a> {
 
 impl<'a> SelectorParser<'a> {
     pub fn new(parent: Option<&'a SelectorList>, nested: bool) -> Self {
-        Self { parent, nested, namespaces: &[], parts: 0, depth: 0, shadow_tail: None, cue_arg: None, in_cue: false, strict: false, scoped: false, scope_refs: 0 }
+        Self {
+            parent,
+            nested,
+            namespaces: &[],
+            parts: 0,
+            depth: 0,
+            shadow_tail: None,
+            cue_arg: None,
+            in_cue: false,
+            strict: false,
+            scoped: false,
+            scope_refs: 0,
+        }
     }
 
     /// Lista de selectores; un solo selector invalido invalida la lista entera.

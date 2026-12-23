@@ -41,7 +41,7 @@ pub(crate) mod pointerlock;
 pub(crate) mod ports;
 pub mod storage_access;
 
-use crate::host::delivery::Credit;
+use crate::delivery::Credit;
 use crate::host::isolation::Isolation;
 use crate::host::{GoneReason, HostMsg, PageEvent, PageNavigation, PageOptions, Processes, SiteKey, embed, image_bytes_mut, push_console};
 use crate::network::broker::{self, DocContext};

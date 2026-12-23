@@ -14,10 +14,10 @@
 //! Un control puede adelantar a lo que espera en orden, nunca al reves: lo que no deba adelantar a
 //! un documento o a sus datos no es un control.
 //!
-//! [`broker::send`]: super::broker::send
+//! [`broker::send`]: crate::host::broker::send
 
-use super::{PageEvent, Processes, storage_out};
 use crate::coord::Client;
+use crate::host::{PageEvent, Processes, storage_out};
 use rsm_protocol::{DocumentId, PageId, ToRenderer, limits};
 use rsm_sys::ipc::{AsyncChannel, IpcError};
 use std::collections::{HashMap, VecDeque};
@@ -265,7 +265,7 @@ impl Accounts {
 
     /// Llega de `host` un trozo (`messages` 0) o un mensaje de ventana o puerto. `None`: no
     /// respeta la ventana, que un renderer honrado nunca pasa.
-    pub(super) fn receive(&self, host: u32, bytes: usize, messages: usize) -> Option<Credit> {
+    pub(crate) fn receive(&self, host: u32, bytes: usize, messages: usize) -> Option<Credit> {
         let mut l = self.ledger();
         let (b, n) = l.unacked.entry(host).or_default();
         *b += bytes;
@@ -359,7 +359,7 @@ pub(crate) struct Credit {
 
 impl Credit {
     /// Junta a este lo que ocupa `other`, del mismo renderer.
-    pub(super) fn absorb(&mut self, mut other: Credit) {
+    pub(crate) fn absorb(&mut self, mut other: Credit) {
         self.bytes += std::mem::take(&mut other.bytes);
         self.messages += std::mem::take(&mut other.messages);
     }
@@ -529,13 +529,13 @@ pub(crate) fn post(chan: &AsyncChannel, m: &ToRenderer) -> Result<(), IpcError> 
 
 impl Processes {
     /// Manda `m` a `host`, pagado por `payer` si tiene que esperar (ver [`Ordered::deliver`]).
-    pub(super) fn deliver(&mut self, host: u32, m: &ToRenderer, payer: Payer) -> bool {
+    pub(crate) fn deliver(&mut self, host: u32, m: &ToRenderer, payer: Payer) -> bool {
         self.deliver_credited(host, m, payer, None)
     }
 
     /// Como [`Self::deliver`]; si `m` se queda esperando, retiene `credit` hasta que salga, y si
     /// no, se devuelve ya.
-    pub(super) fn deliver_credited(&mut self, host: u32, m: &ToRenderer, payer: Payer, credit: Option<crate::coord::Held>) -> bool {
+    pub(crate) fn deliver_credited(&mut self, host: u32, m: &ToRenderer, payer: Payer, credit: Option<crate::coord::Held>) -> bool {
         let Some(h) = self.hosts.get_mut(&host) else { return false };
         let was_empty = h.ordered.is_empty();
         let waiting = h.ordered.q.len();
@@ -553,7 +553,7 @@ impl Processes {
 
     /// El ultimo que espera para `host` es un envio de `BroadcastChannel` partido en trozos: cuenta
     /// con sus datos enteros.
-    pub(super) fn queued_broadcast_bytes(&mut self, host: u32, bytes: u64) {
+    pub(crate) fn queued_broadcast_bytes(&mut self, host: u32, bytes: u64) {
         if let Some((_, _, n)) = self.hosts.get_mut(&host).and_then(|h| h.ordered.q.back_mut()).and_then(|w| w.broadcast.as_mut()) {
             *n = bytes;
         }
@@ -561,7 +561,7 @@ impl Processes {
 
     /// Da al canal de `host` lo que quepa de sus colas; si queda algo, pide aviso para seguir cuando
     /// se vacie.
-    pub(super) fn flush_queues(&mut self, host: u32) {
+    pub(crate) fn flush_queues(&mut self, host: u32) {
         let Some(h) = self.hosts.get_mut(&host) else { return };
         pump(&mut h.ordered, &mut h.storage, &h.chan);
         if (!h.ordered.is_empty() && !h.ordered.stalled()) || !h.storage.is_empty() {
@@ -577,7 +577,7 @@ impl Processes {
     }
 
     /// Lo que espera para la pagina es de un documento que ya no esta.
-    pub(super) fn forget_queued(&mut self, page: PageId) {
+    pub(crate) fn forget_queued(&mut self, page: PageId) {
         for h in self.hosts.values_mut() {
             h.ordered.forget_page(page);
         }
@@ -586,7 +586,7 @@ impl Processes {
     }
 
     /// Dice a cada renderer lo que ya salio de lo que mando a otros.
-    pub(super) fn return_credits(&mut self) {
+    pub(crate) fn return_credits(&mut self) {
         for (host, bytes, messages) in self.accounts.take_credits() {
             if let Some(h) = self.hosts.get(&host) {
                 let _ = post(&h.chan, &ToRenderer::MessageCredit { bytes: bytes as u64, messages: messages as u32 });
@@ -596,7 +596,7 @@ impl Processes {
 
     /// Expulsa a los renderers que dejaron de recoger sus mensajes y a los que hacen esperar
     /// demasiados.
-    pub(super) fn evict_unread(&mut self, out: &mut Vec<PageEvent>) {
+    pub(crate) fn evict_unread(&mut self, out: &mut Vec<PageEvent>) {
         let unread: Vec<u32> = self.hosts.iter().filter(|(_, h)| h.chan.stalled()).map(|(&id, _)| id).collect();
         for id in unread {
             self.violation(id, NOT_READING.into(), out);
@@ -652,8 +652,8 @@ fn pump(ordered: &mut Ordered, storage: &mut storage_out::StorageOut, chan: &Asy
 
 #[cfg(test)]
 mod tests {
-    use super::super::broker;
     use super::*;
+    use crate::host::broker;
     use rsm_protocol::{Bytes, ColorScheme, InputEvent, NetErrorCode};
     use rsm_sys::ipc::{Channel, Limits, Patience};
     use std::time::{Duration, Instant};

@@ -363,7 +363,7 @@ impl Player {
         // Lleva el documento que abrio el reproductor: el renderer descarta lo que llegue tarde
         // de uno anterior. (`closed` no sirve aqui: un reproductor parado aun avisa de su error.)
         if event.is_valid() {
-            let _ = crate::host::delivery::post(&self.chan, &ToRenderer::MediaEvent { page: self.page, doc: self.doc, player: self.id, event });
+            let _ = crate::delivery::post(&self.chan, &ToRenderer::MediaEvent { page: self.page, doc: self.doc, player: self.id, event });
         }
     }
 
@@ -1395,7 +1395,7 @@ impl MediaHub {
         let inner = &self.inner;
         if inner.players_full(page) {
             let event = MediaEvent::Error { code: 4, message: "demasiados reproductores en la pagina".into() };
-            let _ = crate::host::delivery::post(&chan, &ToRenderer::MediaEvent { page, doc, player: id, event });
+            let _ = crate::delivery::post(&chan, &ToRenderer::MediaEvent { page, doc, player: id, event });
             return;
         }
         let key = inner.new_key();
@@ -1456,7 +1456,7 @@ impl MediaHub {
         let inner = &self.inner;
         if inner.players_full(page) {
             let event = MediaEvent::Error { code: 4, message: "demasiados reproductores en la pagina".into() };
-            let _ = crate::host::delivery::post(&chan, &ToRenderer::MediaEvent { page, doc, player: id, event });
+            let _ = crate::delivery::post(&chan, &ToRenderer::MediaEvent { page, doc, player: id, event });
             return;
         }
         let key = inner.new_key();
@@ -1552,7 +1552,7 @@ impl MediaHub {
             mixer.set_tab_muted(key, true);
         }
         let tell = |event: MediaEvent| {
-            let _ = crate::host::delivery::post(chan, &ToRenderer::MediaEvent { page, doc, player: id, event });
+            let _ = crate::delivery::post(chan, &ToRenderer::MediaEvent { page, doc, player: id, event });
         };
         tell(MediaEvent::Control { handle: c.0 });
         tell(MediaEvent::AudioRing { handle: r.0, len });

@@ -426,7 +426,7 @@ fn send_unless(chan: &AsyncChannel, m: &p::ToRenderer, patience: &mut Option<Pat
         if held.as_ref().is_some_and(|g| **g) {
             return false;
         }
-        let sent = chan.send_below(bytes.clone(), crate::host::delivery::BULK_CEILING);
+        let sent = chan.send_below(bytes.clone(), crate::delivery::BULK_CEILING);
         drop(held);
         match sent {
             Ok(()) => {

@@ -11,6 +11,8 @@ GlLink:: fn probe_foreign_videos(&self, page: PageId, doc: DocumentId, until_fou
 GlLink:: fn supported(&self, page: PageId, doc: DocumentId) -> bool
 GlLink:: fn video_pixels(&self, page: PageId, doc: DocumentId, player: u32) -> Option<(u32, u32, Vec<u8>)>
 IpcFontSource:: fn new(count: u32, chan: Arc<Channel>, replies: Arc<FontReplies>) -> IpcFontSource
+fonts: struct FontReplies
+fonts: struct IpcFontSource
 identity: ClientHints::Own
 identity: ClientHints::WithChromium
 identity: const ENV_CLIENT_HINTS: &str
@@ -30,6 +32,7 @@ impl PageEngine for PdfView
 impl PdfView
 impl SharedBytes for Shm
 media: struct Shm(pub SharedMemory)
+mod fonts
 mod identity
 mod media
 mod pdf_view
@@ -37,7 +40,6 @@ mod provisional
 mod renderer
 mod renderer::compositor
 mod renderer::engine
-mod renderer::fonts
 mod renderer::page
 mod renderer::webgl
 pdf_view: const MAX_CACHE_BYTES: usize
@@ -280,8 +282,6 @@ renderer::engine: struct ScriptContext
 renderer::engine: trait EngineHost
 renderer::engine: trait PageEngine
 renderer::engine: type EngineFactory = fn(EngineInit) -> Box<dyn PageEngine>
-renderer::fonts: struct FontReplies
-renderer::fonts: struct IpcFontSource
 renderer::page: fn create(init: EngineInit) -> Box<dyn PageEngine>
 renderer::webgl: const ENV_NO_WEBGL2: &str
 renderer::webgl: const ENV_PROBE: &str

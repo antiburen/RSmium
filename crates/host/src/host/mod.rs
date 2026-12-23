@@ -10,8 +10,10 @@ mod autofill;
 mod clear_on_exit;
 mod clipboard;
 mod coord;
-pub(crate) mod delivery;
 mod dialogs;
+use crate::delivery;
+#[cfg(feature = "pruebas")]
+pub use crate::delivery::TestDelivery;
 pub use crate::embed;
 pub use crate::frames::pip::PipVideo;
 pub use crate::frames::storage_access;
@@ -19,8 +21,6 @@ use crate::frames::{self, ports};
 pub use crate::graphics::gpu;
 use crate::graphics::{vsync, webgl};
 use crate::hang::{self, Silence, Unacked, Verdict};
-#[cfg(feature = "pruebas")]
-pub use delivery::TestDelivery;
 pub mod fonts;
 mod hints;
 mod idb;
@@ -28,7 +28,7 @@ mod media_panel;
 pub use media_panel::{MediaPanelSource, clean_shown};
 pub mod isolation;
 pub mod passkeys;
-mod storage_out;
+pub(crate) mod storage_out;
 use crate::keepalive;
 use crate::network::sockets;
 pub use crate::network::{broker, scripts};
@@ -603,9 +603,9 @@ pub(crate) struct RendererHost {
     /// donde van.
     routes: VecDeque<((PageId, DocumentId), frames::Route)>,
     /// Respuestas de IndexedDB y Cache Storage que esperan sitio en su canal.
-    storage: storage_out::StorageOut,
+    pub(crate) storage: storage_out::StorageOut,
     /// Documentos, respuestas y mensajes en orden que esperan sitio en su canal.
-    ordered: delivery::Ordered,
+    pub(crate) ordered: delivery::Ordered,
 }
 
 struct Surface {
@@ -782,7 +782,7 @@ pub struct Processes {
     /// WebSocket de las paginas (ver [`sockets`]).
     sockets: sockets::Sockets,
     /// Lo que se apunta a cada renderer por lo que espera en orden.
-    accounts: delivery::Accounts,
+    pub(crate) accounts: delivery::Accounts,
     /// Contextos WebGL de las paginas (ver [`webgl`]).
     pub(crate) gl: webgl::GlRoutes,
 }

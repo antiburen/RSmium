@@ -553,7 +553,6 @@ fn setup_global(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
     rt.call_raw(hooks, Value::UNDEFINED, &[dce, is_host, det, copy, nodet, track])?;
     // Constructores con nombre propio.
     crate::forms::install_named_constructors(cx, rt)?;
-    crate::matrix::install(cx, rt)?;
     (crate::areas::areas().svg_install)(cx, rt)?;
     Ok(())
 }

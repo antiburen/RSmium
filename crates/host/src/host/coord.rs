@@ -1,8 +1,9 @@
 //! `BroadcastChannel` y Web Locks de las paginas (ver [`crate::coord`]): el ambito lo pone el
 //! navegador con lo que sabe del documento, y aqui se reparte lo que sale.
 
-use super::{DocContext, NetContext, PageEvent, Processes, delivery};
+use super::{DocContext, NetContext, PageEvent, Processes};
 use crate::coord::{Client, Held, Key, Out};
+use crate::delivery;
 use rsm_protocol::{BroadcastOp, Bytes, DocumentId, LockOp, PageId, ToRenderer, limits};
 use std::sync::Arc;
 

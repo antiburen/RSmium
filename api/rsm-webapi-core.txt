@@ -834,7 +834,6 @@ mod global
 mod input
 mod insertion
 mod limits
-mod matrix
 mod message
 mod modules
 mod mutation

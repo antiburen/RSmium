@@ -5,8 +5,8 @@
 //! `matrix3d()`, `translate*()`, `scale*()`, `rotate()`, `rotateZ()` y `skew*()` con px, grados o
 //! radianes; `rotateAxisAngle` y `skew*Self` no existen.
 
-use crate::cx::{Cx, Res};
 use rsm_js::{Runtime, Value};
+use rsm_webapi_core::cx::{Cx, Res};
 
 const SOURCE: &str = r#"(function () { 'use strict';
 const K = ['m11','m12','m13','m14','m21','m22','m23','m24','m31','m32','m33','m34','m41','m42','m43','m44'];
@@ -260,7 +260,7 @@ pub(crate) fn install(cx: &Cx, rt: &mut Runtime) -> Res<()> {
     let f = rt.eval(SOURCE, "rsm:matrix").map_err(|e| cx.jerr(e))?;
     let made = rt.call_raw(f, Value::UNDEFINED, &[])?;
     for (k, name) in [("matrix", "domMatrix"), ("point", "domPoint")] {
-        let v = crate::bind::get(cx, rt, made, k)?;
+        let v = rsm_webapi_core::bind::get(cx, rt, made, k)?;
         cx.set_misc(rt, name, v);
     }
     Ok(())

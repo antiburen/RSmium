@@ -50,7 +50,7 @@ impl FontReplies {
             if now >= deadline {
                 return None;
             }
-            let (next, slept) = self.cv.wait_timeout(g, (deadline - now).min(super::WAIT_NOTICE)).unwrap_or_else(|p| p.into_inner());
+            let (next, slept) = self.cv.wait_timeout(g, (deadline - now).min(crate::renderer::WAIT_NOTICE)).unwrap_or_else(|p| p.into_inner());
             g = next;
             if slept.timed_out() {
                 drop(g);
@@ -93,7 +93,7 @@ impl FontSource for IpcFontSource {
         }
         let _g = self.lock.lock().unwrap_or_else(|p| p.into_inner());
         self.chan.send(&ToBrowser::FontRequest { file }.encode()).ok()?;
-        self.replies.wait(file, || super::still_waiting(&self.chan))
+        self.replies.wait(file, || crate::renderer::still_waiting(&self.chan))
     }
 
     fn file_name(&self, file: u32) -> String {

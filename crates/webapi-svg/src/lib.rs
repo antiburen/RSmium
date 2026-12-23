@@ -5,6 +5,8 @@
 #![forbid(unsafe_code)]
 #![doc(test(attr(forbid(unsafe_code))))]
 
+mod matrix;
+
 use rsm_dom::{Namespace, NodeId};
 use rsm_js::{CallInfo, HostResult, Runtime, Value};
 use rsm_webapi_core::bind::*;
@@ -141,6 +143,7 @@ pub fn text_content(c: Cls) -> Cls {
 
 /// Define las clases de valores de SVG y sus propiedades en los elementos.
 pub fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
+    matrix::install(cx, rt)?;
     let element = |cx: &Cx, rt: &mut Runtime, v: Value| -> Res<NodeId> {
         match cx.node_of(rt, v).filter(|n| cx.doc().element(*n).is_some_and(|e| e.namespace == Namespace::Svg)) {
             Some(n) => Ok(n),

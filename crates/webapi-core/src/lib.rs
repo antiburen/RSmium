@@ -74,7 +74,6 @@ pub mod input;
 pub mod insertion;
 pub mod limits;
 #[doc(hidden)]
-pub mod matrix;
 #[doc(hidden)]
 pub mod message;
 #[doc(hidden)]

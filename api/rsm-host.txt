@@ -312,6 +312,10 @@ coord: struct Client
 coord: struct CoordHub
 coord: struct Key
 coord: type Held = Arc<dyn std::any::Any + Send + Sync>
+delivery: TestDelivery::NoFrameTrees
+delivery: TestDelivery::Normal
+delivery: TestDelivery::Stalled
+delivery: enum TestDelivery
 embed: fn embedding_allowed(headers: &[(&str, &str)], url: &Url, ancestors: &[Origin]) -> Result<(), &'static str>
 embed: fn frame_src_allowed(policies: &[String], own: &Url, target: &Url) -> bool
 embed: fn object_src_allowed(policies: &[String], own: &Url, target: &Url) -> bool
@@ -496,18 +500,14 @@ host: struct PageOptions
 host: struct ProcessInfo
 host: struct Processes
 host: struct SiteKey
+host: use crate::delivery::TestDelivery
 host: use crate::embed
 host: use crate::frames::pip::PipVideo
 host: use crate::frames::storage_access
 host: use crate::graphics::gpu
 host: use crate::network::{broker, scripts}
 host: use crate::playback::{gpu_memory, media, mixer}
-host: use delivery::TestDelivery
 host: use media_panel::{MediaPanelSource, clean_shown}
-host::delivery: TestDelivery::NoFrameTrees
-host::delivery: TestDelivery::Normal
-host::delivery: TestDelivery::Stalled
-host::delivery: enum TestDelivery
 host::fonts: FontShare.db: Arc<FontDb>
 host::fonts: FontShare.files: u32
 host::fonts: FontShare.index: Arc<Vec<u8>>

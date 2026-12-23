@@ -19,10 +19,10 @@ use std::collections::VecDeque;
 const _: () = assert!(rsm_webapi::limits::MAX_WINDOW_MESSAGE == limits::MAX_WINDOW_MESSAGE);
 
 /// Envia al navegador, de una vez.
-pub(super) type Out<'a> = dyn FnMut(ToBrowser) + 'a;
+pub(crate) type Out<'a> = dyn FnMut(ToBrowser) + 'a;
 
 #[derive(Default)]
-pub(super) struct Outbox {
+pub(crate) struct Outbox {
     /// Cada mensaje y si ya se anuncio.
     held: VecDeque<(ToBrowser, bool)>,
     /// Cuantos de `held` estan anunciados.
@@ -36,7 +36,7 @@ pub(super) struct Outbox {
 }
 
 impl Outbox {
-    pub(super) fn push(&mut self, m: ToBrowser, send: &mut Out<'_>) {
+    pub(crate) fn push(&mut self, m: ToBrowser, send: &mut Out<'_>) {
         if windowed(&m) || (!self.held.is_empty() && keeps_order(&m)) {
             let waits = !self.held.is_empty() || !self.room();
             let announce = waits && self.opaque == 0 && self.announced < limits::MAX_ANNOUNCED;
@@ -61,7 +61,7 @@ impl Outbox {
         self.bytes < limits::MESSAGE_WINDOW_BYTES && self.messages < limits::MESSAGE_WINDOW_COUNT
     }
 
-    pub(super) fn credit(&mut self, bytes: u64, messages: u32, send: &mut Out<'_>) {
+    pub(crate) fn credit(&mut self, bytes: u64, messages: u32, send: &mut Out<'_>) {
         self.bytes = self.bytes.saturating_sub(usize::try_from(bytes).unwrap_or(usize::MAX));
         self.messages = self.messages.saturating_sub(messages as usize);
         self.drain(send);
