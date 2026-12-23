@@ -28,7 +28,7 @@ pub(crate) fn after_insert(cx: &Cx, rt: &mut Runtime, parent: NodeId, nodes: &[N
     let tracks: Vec<_> = nodes.iter().copied().filter(|n| cx.doc().element(*n).is_some_and(|e| e.is_html("track"))).collect();
     if !tracks.is_empty() {
         for n in tracks {
-            (crate::areas::areas().media_track_inserted)(cx, rt, n)?;
+            (crate::areas::areas().media_track_moved)(cx, rt, n, parent)?;
         }
         cx.with_host(|h, d| h.text_tracks_changed(d, parent));
     }
@@ -76,6 +76,9 @@ pub(crate) fn after_remove(cx: &Cx, rt: &mut Runtime, node: NodeId, parent: Node
         picture_changed(cx, rt, parent)?;
     }
     crate::forms::options_changed(cx, rt, parent, node);
+    if cx.doc().element(node).is_some_and(|e| e.is_html("track")) {
+        (crate::areas::areas().media_track_moved)(cx, rt, node, parent)?;
+    }
     if !was_connected {
         return Ok(());
     }

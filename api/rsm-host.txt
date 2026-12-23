@@ -199,7 +199,7 @@ Processes:: fn has_frames(&self, top: PageId) -> bool
 Processes:: fn has_page(&self, page: PageId) -> bool
 Processes:: fn hold_input(&mut self, page: PageId)
 Processes:: fn in_background(&self, page: PageId) -> bool
-Processes:: fn input(&mut self, page: PageId, event: InputEvent)
+Processes:: fn input(&mut self, page: PageId, mut event: InputEvent)
 Processes:: fn keep_waiting(&mut self, page: PageId, out: &mut Vec<PageEvent>)
 Processes:: fn keepalive_in_flight(&self) -> usize
 Processes:: fn kill_page_renderer(&mut self, page: PageId, reason: GoneReason, out: &mut Vec<PageEvent>)
@@ -243,6 +243,7 @@ Processes:: fn set_navigation_kind(&mut self, page: PageId, kind: u32)
 Processes:: fn set_notification_permission(&mut self, page: PageId, decided: Option<bool>)
 Processes:: fn set_pdf_viewer(&mut self, permissions: &mut Vec<(String, u32)>, on: bool)
 Processes:: fn set_queue_limits(&mut self, limit: usize, total_limit: usize)
+Processes:: fn set_system_media_keys(&mut self, on: bool)
 Processes:: fn set_tab_muted(&mut self, top: PageId, muted: bool)
 Processes:: fn set_tab_screen(&mut self, top: PageId, screen: Rect, avail: Rect, window: Rect)
 Processes:: fn set_visible(&mut self, page: PageId, visible: bool)

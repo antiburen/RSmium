@@ -112,6 +112,8 @@ pseudo_classes! {
     Fullscreen = "fullscreen" | "-webkit-full-screen", Modal = "modal",
     PopoverOpen = "popover-open", Open = "open", Autofill = "autofill" | "-webkit-autofill",
     Playing = "playing", Paused = "paused", PictureInPicture = "picture-in-picture",
+    // Solo dentro de `::cue()` (WebVTT).
+    Past = "past", Future = "future",
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -630,6 +632,8 @@ pub struct SelectorParser<'a> {
     shadow_tail: Option<(Combinator, Vec<Simple>)>,
     /// El argumento del `::cue()` que acaba de leerse.
     cue_arg: Option<Rc<[Box<[Simple]>]>>,
+    /// Leyendo el argumento de `::cue()`.
+    in_cue: bool,
     /// Para `@supports selector()`: sin listas tolerantes ni nombres de otros navegadores.
     strict: bool,
     /// Selector de dentro de `@scope`: relativo a la raiz del alcance si no la nombra.
@@ -640,7 +644,7 @@ pub struct SelectorParser<'a> {
 
 impl<'a> SelectorParser<'a> {
     pub fn new(parent: Option<&'a SelectorList>, nested: bool) -> Self {
-        Self { parent, nested, namespaces: &[], parts: 0, depth: 0, shadow_tail: None, cue_arg: None, strict: false, scoped: false, scope_refs: 0 }
+        Self { parent, nested, namespaces: &[], parts: 0, depth: 0, shadow_tail: None, cue_arg: None, in_cue: false, strict: false, scoped: false, scope_refs: 0 }
     }
 
     /// Lista de selectores; un solo selector invalido invalida la lista entera.
@@ -884,7 +888,8 @@ impl<'a> SelectorParser<'a> {
                     match next {
                         Token::Ident(name) if !double && lower(name) == "host" => parts.push(Simple::Host(None)),
                         Token::Ident(name) => {
-                            let class = PseudoClass::from_name(&lower(name)).filter(|_| !double);
+                            let time = |c: &PseudoClass| matches!(c, PseudoClass::Past | PseudoClass::Future);
+                            let class = PseudoClass::from_name(&lower(name)).filter(|c| !double && (self.in_cue || !time(c)));
                             if let Some(c) = class {
                                 self.scope_refs += u32::from(c == PseudoClass::Scope);
                                 parts.push(Simple::Pseudo(c));
@@ -905,11 +910,13 @@ impl<'a> SelectorParser<'a> {
                         Token::Function(name) if double && self.depth == 0 && lower(name) == "cue" => {
                             let mut inner = p.nested();
                             self.depth += 1;
+                            self.in_cue = true;
                             let list = inner.comma_list(|p| {
                                 p.skip_ws();
                                 let (sub, pe, _) = self.compound(p)?;
                                 (pe.is_none() && self.shadow_tail.is_none()).then(|| sub.into_boxed_slice())
                             });
+                            self.in_cue = false;
                             self.depth -= 1;
                             let list = list?;
                             inner.finish()?;
@@ -1052,9 +1059,15 @@ impl<'a> SelectorParser<'a> {
 fn has_effect(selector: &Selector) -> bool {
     use PseudoElement as E;
     let element = matches!(selector.pseudo_element, None | Some(E::Before | E::After | E::Marker | E::Placeholder | E::Selection | E::Cue));
-    // De un trozo de subtitulo se miran su etiqueta, sus clases, su identificador y sus atributos.
+    // De un trozo de subtitulo se miran su etiqueta, sus clases, su identificador, sus atributos y
+    // si ya se ha dicho (`:past`, `:future`).
     let cue = selector.cue.iter().flat_map(|l| l.iter()).flat_map(|c| c.iter());
-    let cue = cue.into_iter().all(|s| matches!(s, Simple::Universal | Simple::Type { .. } | Simple::Class(_) | Simple::Id(_) | Simple::Attr(_)));
+    let time = Simple::Pseudo(PseudoClass::Past);
+    let cue = cue.into_iter().all(|s| {
+        matches!(s, Simple::Universal | Simple::Type { .. } | Simple::Class(_) | Simple::Id(_) | Simple::Attr(_))
+            || *s == time
+            || *s == Simple::Pseudo(PseudoClass::Future)
+    });
     let plain = |l: &SelectorList| l.0.iter().all(|s| s.pseudo_element.is_none() && has_effect(s));
     element
         && cue

@@ -760,6 +760,8 @@ impl<'a> MatchContext<'a> {
             P::Autofill => has(StateFlags::AUTOFILL),
             P::Playing => html(&["audio", "video"]) && has(StateFlags::PLAYING),
             P::Paused => html(&["audio", "video"]) && !has(StateFlags::PLAYING),
+            // De los trozos de un subtitulo: ningun elemento.
+            P::Past | P::Future => false,
         }
     }
 }

@@ -1581,7 +1581,7 @@ const AREAS: crate::areas::Areas = crate::areas::Areas {
     media_document: rsm_webapi_media::pip::document,
     media_shadow_root: rsm_webapi_media::pip::shadow_root,
     media_track_element: rsm_webapi_media::texttracks::track_element,
-    media_track_inserted: rsm_webapi_media::texttracks::track_inserted,
+    media_track_moved: rsm_webapi_media::texttracks::track_moved,
     media_session: rsm_webapi_media::session::navigator_session,
     media_audio_ctor: crate::media::audio_ctor,
     is_media_source: crate::mse::is_media_source,

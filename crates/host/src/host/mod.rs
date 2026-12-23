@@ -742,6 +742,8 @@ pub struct Processes {
     next_edit: u32,
     /// Las pestanas por la ultima vez que empezaron a sonar.
     sounded: Vec<PageId>,
+    /// Ver [`Processes::set_system_media_keys`].
+    system_media_keys: bool,
     last_memory_check: Instant,
     scheme: rsm_protocol::ColorScheme,
     /// Lo que el navegador decide sobre los scripts de las paginas.
@@ -845,6 +847,7 @@ impl Processes {
             next_surface: 1,
             next_edit: 1,
             sounded: Vec::new(),
+            system_media_keys: false,
             last_memory_check: Instant::now(),
             scheme: rsm_protocol::ColorScheme::Light,
             scripts: script_policy,
@@ -1475,7 +1478,13 @@ impl Processes {
         self.send_page(page, ToRenderer::DocumentEnd { page, doc, error });
     }
 
-    pub fn input(&mut self, page: PageId, event: InputEvent) {
+    pub fn input(&mut self, page: PageId, mut event: InputEvent) {
+        if let InputEvent::Key { key, pressed: true, mods, .. } = event
+            && self.system_media_keys
+            && (0xB0..=0xB3).contains(&key)
+        {
+            event = InputEvent::SystemMediaKey { key, mods };
+        }
         let mut deferred = std::mem::take(&mut self.deferred);
         let routed = self.route_input(page, &event, &mut deferred);
         self.deferred = deferred;
@@ -1483,7 +1492,10 @@ impl Processes {
             return;
         }
         if let Some(p) = self.pages.get_mut(&page)
-            && matches!(event, InputEvent::MouseDown { .. } | InputEvent::Key { pressed: true, .. } | InputEvent::Text { .. })
+            && matches!(
+                event,
+                InputEvent::MouseDown { .. } | InputEvent::Key { pressed: true, .. } | InputEvent::SystemMediaKey { .. } | InputEvent::Text { .. }
+            )
             && p.sees_current()
         {
             (p.last_input, p.activated) = (Some(Instant::now()), Some(p.doc));

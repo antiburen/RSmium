@@ -38,15 +38,20 @@ impl App {
 
     /// Pone el panel al dia y atiende lo pulsado en el.
     pub(crate) fn media_panel_sync(&mut self) {
-        // En las pruebas no se toca el panel del sistema: `panel_medios` anota lo que iria.
+        let shown = self.media_panel();
+        // En las pruebas no se toca el panel del sistema (`panel_medios` anota lo que iria), pero
+        // las teclas multimedia se reparten como si estuviera puesto.
         if self.s.test {
+            self.s.procs.set_system_media_keys(shown.is_some());
             return;
         }
-        let shown = self.media_panel();
         for (i, w) in self.windows.iter().enumerate() {
             let state = shown.as_ref().filter(|x| x.0 == i).map(|x| &x.1);
             let _ = w.win.set_media_panel(state);
         }
+        // Con el panel puesto, Windows da las teclas multimedia al panel y ademas a la ventana con
+        // el foco: como Chrome, solo actua el panel.
+        self.s.procs.set_system_media_keys(self.windows.iter().any(|w| w.win.has_media_panel()));
         let pressed: Vec<PanelButton> = self.windows.iter().flat_map(|w| w.win.take_media_buttons()).collect();
         for b in pressed {
             self.media_button(b);

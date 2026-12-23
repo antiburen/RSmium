@@ -1476,6 +1476,13 @@ fn key_names(key: Key, vk: u16, shift: bool) -> (String, String, u32) {
             0x12 => named("Alt", "AltLeft", 18),
             0x5b | 0x5c => named("Meta", "MetaLeft", 91),
             0x14 => named("CapsLock", "CapsLock", 20),
+            0xad => named("AudioVolumeMute", "AudioVolumeMute", 173),
+            0xae => named("AudioVolumeDown", "AudioVolumeDown", 174),
+            0xaf => named("AudioVolumeUp", "AudioVolumeUp", 175),
+            0xb0 => named("MediaTrackNext", "MediaTrackNext", 176),
+            0xb1 => named("MediaTrackPrevious", "MediaTrackPrevious", 177),
+            0xb2 => named("MediaStop", "MediaStop", 178),
+            0xb3 => named("MediaPlayPause", "MediaPlayPause", 179),
             0x2d => named("Insert", "Insert", 45),
             0xba => named(if shift { ":" } else { ";" }, "Semicolon", 186),
             0xbb => named(if shift { "+" } else { "=" }, "Equal", 187),
@@ -1700,6 +1707,7 @@ mod tests {
         assert_eq!(key_names(Key::Other, 0x31, true).0, "!");
         assert_eq!(key_names(Key::Other, 0xbf, false), ("/".into(), "Slash".into(), 191));
         assert_eq!(key_names(Key::Other, 0x07, false).0, "Unidentified");
+        assert_eq!(key_names(Key::Other, 0xb3, false), ("MediaPlayPause".into(), "MediaPlayPause".into(), 179));
     }
 
     #[test]

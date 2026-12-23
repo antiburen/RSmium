@@ -388,7 +388,7 @@ impl Doc {
     }
 
     pub(crate) fn handle_input(&mut self, host: &mut dyn Host, event: &InputEvent) {
-        if matches!(event, InputEvent::MouseDown { .. } | InputEvent::KeyDown { .. }) {
+        if matches!(event, InputEvent::MouseDown { .. } | InputEvent::KeyDown { .. } | InputEvent::SystemMediaKey { .. }) {
             // Gesto del usuario: a partir de aqui la pagina puede reproducir con sonido.
             self.view.shared.media.borrow_mut().activated = true;
         }
@@ -397,7 +397,9 @@ impl Doc {
             InputEvent::MouseDown { mods, button, .. } => (self.input.mods, self.input.left) = (*mods, *button == MouseButton::Left || self.input.left),
             InputEvent::MouseUp { mods, button, .. } => (self.input.mods, self.input.left) = (*mods, self.input.left && *button != MouseButton::Left),
             InputEvent::Wheel { mods, .. } => self.input.mods = *mods,
-            InputEvent::KeyDown { mods, vk, .. } | InputEvent::KeyUp { mods, vk, .. } => (self.input.mods, self.input.vk) = (*mods, *vk),
+            InputEvent::KeyDown { mods, vk, .. } | InputEvent::KeyUp { mods, vk, .. } | InputEvent::SystemMediaKey { mods, vk, .. } => {
+                (self.input.mods, self.input.vk) = (*mods, *vk)
+            }
             _ => {}
         }
         if let Some(target) = self.view.ui.pointer_lock
@@ -453,7 +455,8 @@ impl Doc {
                 self.wheel(host, x, y, *dx, *dy, *precise, *mods);
                 self.rehover(host);
             }
-            InputEvent::KeyDown { key, mods, .. } => self.key(host, *key, *mods),
+            InputEvent::KeyDown { key, mods, .. } => self.key(host, *key, *mods, false),
+            InputEvent::SystemMediaKey { key, mods, .. } => self.key(host, *key, *mods, true),
             InputEvent::KeyUp { key, vk, .. } => {
                 self.input.cancelled = None;
                 let target = self.view.ui.focus.or(self.dom.doc().document_element());
@@ -1220,7 +1223,8 @@ impl Doc {
 
     // --- Teclado ---
 
-    fn key(&mut self, host: &mut dyn Host, key: Key, mods: Modifiers) {
+    /// `delivered`: es una tecla multimedia cuya accion ya entrega el sistema.
+    fn key(&mut self, host: &mut dyn Host, key: Key, mods: Modifiers, delivered: bool) {
         self.view.bubble = None;
         self.input.cancelled = None;
         let doc = self.dom.doc();
@@ -1234,7 +1238,7 @@ impl Doc {
             }
             return;
         }
-        if (0xB0..=0xB3).contains(&self.input.vk) && self.hardware_media_key(host, self.input.vk) {
+        if (0xB0..=0xB3).contains(&self.input.vk) && (delivered || self.hardware_media_key(host, self.input.vk)) {
             return;
         }
         let doc = self.dom.doc();
@@ -1267,6 +1271,7 @@ impl Doc {
             return;
         }
         if key == Key::Tab && !mods.ctrl && !mods.alt {
+            self.close_captions_menus(None);
             return self.tab(!mods.shift);
         }
         if !mods.ctrl && !mods.alt && !mods.meta && self.editing().is_none() && self.editing_root().is_none() && self.media_key(host, key, self.input.vk) {

@@ -2279,7 +2279,7 @@ impl StyleEngine {
             names: Names::get(),
         };
         pass.match_rules(&self.data, video, e, false);
-        let mut list = Vec::new();
+        let (mut list, mut fonts, mut timed) = (Vec::new(), Vec::new(), false);
         for &(pseudo, i, stylist, depth, proximity) in &pass.matched {
             let rule = &stylist.rules[i as usize];
             let applies = pseudo == Some(PseudoElement::Cue)
@@ -2290,12 +2290,25 @@ impl StyleEngine {
                 };
             if applies {
                 Pass::apply(&mut list, rule, depth, proximity);
+                if rule.selector().cue.as_ref().is_some_and(|a| crate::cue::depends_on_time(a)) {
+                    timed = true;
+                } else {
+                    Pass::apply(&mut fonts, rule, depth, proximity);
+                }
             }
         }
         Applied::sort(&mut list);
         let input =
             ElementInput { parent: Some(parent), root_font: root_font.as_ref(), container: (None, None), animated: None, animated_custom: None, pseudo: true };
-        pass.style_from(&list, &input, false)
+        let style = pass.style_from(&list, &input, false);
+        if !timed {
+            return style;
+        }
+        // Con `:past` y `:future` no se cambia la letra (WebVTT): sale de las demas reglas.
+        Applied::sort(&mut fonts);
+        let mut own = (*style).clone();
+        own.font = pass.style_from(&fonts, &input, false).font.clone();
+        Rc::new(own)
     }
 
     // --- Recursos ---

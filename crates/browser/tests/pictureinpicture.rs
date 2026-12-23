@@ -356,6 +356,20 @@ new MutationObserver(() => say('bucle ' + v.loop)).observe(v, { attributeFilter:
 </script>"#;
 
 #[test]
+fn the_menu_opens_the_window_for_a_video_that_already_ended() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    // Terminado, nada mas despierta la pagina: lo elegido en el menu tiene que salir solo.
+    let port = server("127.0.0.1", |_| MENU.replace("</script>", "v.addEventListener('ended', () => say('fin'), { once: true });</script>"));
+    let script = "esperar_titulo fin 60\nclic 100 150 derecho\nesperar_menu\nclic_menu PictureInPicture))\n\
+                  esperar_titulo dentro\ntitulo titulos.txt\nsalir\n";
+    let o = run("menu-fin", format!("http://127.0.0.1:{port}/"), script, false);
+    no_timeouts(&o);
+    assert_eq!(o.titles, ["dentro true true true"], "{}", o.log);
+}
+
+#[test]
 fn the_video_context_menu_opens_and_closes_the_floating_window() {
     let port = server("127.0.0.1", |_| MENU.to_string());
     let open = "clic 100 150 derecho\nesperar_menu\n";

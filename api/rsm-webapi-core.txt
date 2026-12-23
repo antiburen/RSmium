@@ -164,7 +164,7 @@ areas: Areas.media_register: Register
 areas: Areas.media_session: fn(&Cx, &mut Runtime, Value) -> HostResult
 areas: Areas.media_shadow_root: fn(Cls) -> Cls
 areas: Areas.media_track_element: fn(Cls) -> Cls
-areas: Areas.media_track_inserted: fn(&Cx, &mut Runtime, NodeId) -> Res<()>
+areas: Areas.media_track_moved: fn(&Cx, &mut Runtime, NodeId, NodeId) -> Res<()>
 areas: Areas.media_video: fn(Cls) -> Cls
 areas: Areas.moved_to: fn(&ObjData, NodeId) -> Option<(ObjData, &'static str)>
 areas: Areas.mse_register: Register

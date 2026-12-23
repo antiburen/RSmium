@@ -372,6 +372,7 @@ host: InputEvent::MouseLeave
 host: InputEvent::MouseMotion { dx: i32, dy: i32, left: bool, mods: Modifiers }
 host: InputEvent::MouseMove { x: i32, y: i32, left: bool, mods: Modifiers }
 host: InputEvent::MouseUp { button: MouseButton, x: i32, y: i32, mods: Modifiers }
+host: InputEvent::SystemMediaKey { key: Key, vk: u16, mods: Modifiers }
 host: InputEvent::Text(String)
 host: InputEvent::Wheel { x: i32, y: i32, dx: f32, dy: f32, precise: bool, mods: Modifiers }
 host: Key::Backspace

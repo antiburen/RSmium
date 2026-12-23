@@ -952,6 +952,7 @@ fn input(ev: &p::InputEvent) -> Option<e::InputEvent> {
         I::Wheel { x, y, dx, dy, precise, mods: m } => e::InputEvent::Wheel { x: *x, y: *y, dx: *dx, dy: *dy, precise: *precise, mods: mods(m) },
         I::Key { key: k, pressed: true, mods: m, .. } => e::InputEvent::KeyDown { key: key(*k), vk: *k, mods: mods(m) },
         I::Key { key: k, mods: m, .. } => e::InputEvent::KeyUp { key: key(*k), vk: *k, mods: mods(m) },
+        I::SystemMediaKey { key: k, mods: m } => e::InputEvent::SystemMediaKey { key: key(*k), vk: *k, mods: mods(m) },
         I::Text { text } => e::InputEvent::Text(text.clone()),
         I::ImeStart {} => return None,
         I::ImePreedit { text, cursor } => e::InputEvent::ImePreedit { text: text.clone(), cursor: cursor.map(|c| c as usize) },
@@ -1314,6 +1315,8 @@ impl PageEngine for Engine {
     }
     fn fetch_data(&mut self, host: &mut dyn EngineHost, id: p::RequestId, data: &[u8]) {
         self.page.fetch_data(&mut Bridge(host), id, data);
+        // Un lector del cuerpo pudo ejecutar su script, y el cuerpo puede no acabar.
+        self.after(host);
     }
     fn resource_timing(&mut self, _host: &mut dyn EngineHost, id: p::RequestId, timing: Option<&p::ResourceTiming>, body: Option<&p::BodyTiming>) {
         // Decimas de milisegundo a milisegundos; la linea de tiempo los acota a su reloj.
@@ -1377,6 +1380,7 @@ impl PageEngine for Engine {
             p::MediaMenuAction::PictureInPicture => e::MediaMenuAction::PictureInPicture,
         };
         self.page.media_menu(&mut Bridge(host), action);
+        self.after(host);
     }
     fn media_button(&mut self, host: &mut dyn EngineHost, button: p::MediaButton, position_ms: u64) {
         let button = match button {

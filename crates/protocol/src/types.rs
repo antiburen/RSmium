@@ -77,6 +77,9 @@ wire_enum! {
         Focus = 12 { focused: bool },
         /// Con el puntero bloqueado: cuanto se movio el raton, en pixeles fisicos.
         MouseMotion = 13 { dx: i32, dy: i32, buttons: u8, mods: Modifiers },
+        /// Una tecla multimedia pulsada cuando el sistema ya la entrega por su panel: la pagina
+        /// la ve, pero no actua sobre sus medios (lo haria dos veces).
+        SystemMediaKey = 14 { key: u16, mods: Modifiers },
     }
 }
 

@@ -485,6 +485,12 @@ impl Window {
         set(&self.st.media, self.st.hwnd(), state)
     }
 
+    /// El panel de esta ventana esta puesto: Windows le entrega las teclas multimedia.
+    pub fn has_media_panel(&self) -> bool {
+        let p = self.st.media.borrow();
+        p.shown.is_some() && !p.refused
+    }
+
     /// Los botones del panel pulsados desde la ultima vez, en orden.
     pub fn take_media_buttons(&self) -> Vec<PanelButton> {
         std::mem::take(&mut self.st.media.borrow_mut().pressed)

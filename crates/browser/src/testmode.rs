@@ -1621,6 +1621,10 @@ fn parse_key(s: &str) -> (u16, Modifiers) {
             "back" | "retroceso" => key = vk::BACK,
             "plus" | "mas" => key = 0xBB,
             "minus" | "menos" => key = 0xBD,
+            "medios_siguiente" => key = 0xB0,
+            "medios_anterior" => key = 0xB1,
+            "medios_stop" => key = 0xB2,
+            "medios_play" => key = 0xB3,
             f if f.len() >= 2 && f.starts_with('f') && f[1..].parse::<u16>().is_ok() => key = vk::F1 + f[1..].parse::<u16>().unwrap_or(1) - 1,
             c if c.len() == 1 => key = c.as_bytes()[0].to_ascii_uppercase() as u16,
             _ => {}
