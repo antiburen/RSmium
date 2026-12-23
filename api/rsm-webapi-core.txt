@@ -1364,10 +1364,12 @@ worker: Child.pending: Arc<AtomicUsize>
 worker: Child.service: bool
 worker: Child.services: Arc<dyn ThreadServices>
 worker: Child.shared: Arc<Shared>
+worker: Child.shared_worker: bool
 worker: Child.started: Cell<bool>
 worker: Child.up: Sender<(u32, Up)>
 worker: Down::Body(u64, crate::host::BodyTiming)
 worker: Down::Cache(Vec<u8>)
+worker: Down::Connect(u64, u64)
 worker: Down::Coord(crate::host::CoordEvent)
 worker: Down::Data(u64, Vec<u8>)
 worker: Down::Done(u64, bool)
@@ -1416,6 +1418,7 @@ worker: Init.pending: Arc<AtomicUsize>
 worker: Init.service: Option<Vec<u8>>
 worker: Init.services: Arc<dyn ThreadServices>
 worker: Init.shared: Arc<Shared>
+worker: Init.shared_worker: bool
 worker: Init.source: Option<Vec<u8>>
 worker: Init.time_origin: f64
 worker: Init.time_zone: Vec<(i64, i32)>
@@ -1511,6 +1514,8 @@ worker: fn route_ws(cx: &Cx, id: crate::host::WsId, n: &crate::host::WsNotice) -
 worker: fn serialize(cx: &Cx, rt: &mut Runtime, v: Value, transfer: Value) -> Res<Vec<Item>>
 worker: fn set_wasm_clone(h: WasmClone)
 worker: fn setup_scope(cx: &Cx, rt: &mut Runtime, before: &[String], link: Rc<Child>) -> Res<()>
+worker: fn shared_connected(cx: &Cx) -> bool
+worker: fn shared_worker_error(cx: &Cx, id: u32, message: &str)
 worker: fn thread_services(cx: &Cx) -> Option<Arc<dyn ThreadServices>>
 worker: struct Budget
 worker: struct Child
@@ -1523,7 +1528,11 @@ worker: struct WasmClone
 worker: struct WasmShared
 worker: struct WorkerHost
 worker: struct Workers
-worker: use service::{SERVICE_WORKER_ID, start_service_worker, sw_to_worker}
+worker: use service::{SERVICE_WORKER_ID, shared_connect, start_service_worker, start_shared_worker, sw_to_worker}
+worker: use shared::fire_connect
 worker::service: const SERVICE_WORKER_ID: u32
+worker::service: fn shared_connect(cx: &Cx, port: u64, peer: u64)
 worker::service: fn start_service_worker(cx: &Cx, rt: &mut Runtime, url: &str, module: bool, start: Vec<u8>) -> bool
+worker::service: fn start_shared_worker(cx: &Cx, rt: &mut Runtime, url: &str, name: &str, module: bool, credentials: &str) -> bool
 worker::service: fn sw_to_worker(cx: &Cx, id: u32, data: &[u8])
+worker::shared: fn fire_connect(cx: &Cx, rt: &mut Runtime, id: u64, peer: u64) -> Res<()>

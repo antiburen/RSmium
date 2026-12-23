@@ -132,6 +132,8 @@ renderer::engine: EngineHost: fn set_cursor(&mut self, cursor: Cursor)
 renderer::engine: EngineHost: fn set_favicon(&mut self, width: u32, height: u32, rgba: Vec<u8>)
 renderer::engine: EngineHost: fn set_hover_link(&mut self, url: Option<&str>)
 renderer::engine: EngineHost: fn set_title(&mut self, title: &str)
+renderer::engine: EngineHost: fn shared_worker(&mut self, request: rsm_webapi::SharedWorkerRequest)
+renderer::engine: EngineHost: fn shared_worker_closed(&mut self, failed: bool)
 renderer::engine: EngineHost: fn storage(&mut self, op: StorageOp) -> RequestId
 renderer::engine: EngineHost: fn take_navigated(&mut self) -> bool
 renderer::engine: EngineHost: fn text_input_state(&mut self, editable: bool, caret: Rect)
@@ -255,7 +257,10 @@ renderer::engine: PageEngine: fn set_visible(&mut self, host: &mut dyn EngineHos
 renderer::engine: PageEngine: fn set_zoom(&mut self, host: &mut dyn EngineHost, zoom: f32)
 renderer::engine: PageEngine: fn settle(&mut self, host: &mut dyn EngineHost)
 renderer::engine: PageEngine: fn share(&mut self, page: PageId) -> Option<rsm_webapi::Agent>
+renderer::engine: PageEngine: fn shared_worker_connect(&mut self, host: &mut dyn EngineHost, port: u64, peer: u64)
+renderer::engine: PageEngine: fn shared_worker_error(&mut self, host: &mut dyn EngineHost, id: u32, message: &str)
 renderer::engine: PageEngine: fn start_service_worker(&mut self, host: &mut dyn EngineHost, url: &str, module: bool, start: &[u8])
+renderer::engine: PageEngine: fn start_shared_worker(&mut self, host: &mut dyn EngineHost, url: &str, name: &str, module: bool, credentials: &str)
 renderer::engine: PageEngine: fn stop(&mut self, host: &mut dyn EngineHost)
 renderer::engine: PageEngine: fn stop_find(&mut self, host: &mut dyn EngineHost, action: StopFindAction)
 renderer::engine: PageEngine: fn storage_reply(&mut self, host: &mut dyn EngineHost, id: RequestId, result: &StorageResult)

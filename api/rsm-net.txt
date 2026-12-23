@@ -436,6 +436,7 @@ request: Destination::Image
 request: Destination::Manifest
 request: Destination::Media
 request: Destination::Script
+request: Destination::SharedWorker
 request: Destination::Style
 request: Destination::Worker
 request: Method::Delete

@@ -637,6 +637,8 @@ host: Host: fn scroll_relative(&mut self, doc: &Document, node: Option<NodeId>, 
 host: Host: fn scroll_to(&mut self, doc: &Document, node: Option<NodeId>, x: f64, y: f64, behavior: ScrollBehavior)
 host: Host: fn selection_changed(&mut self, doc: &Document)
 host: Host: fn service_workers(&mut self) -> bool
+host: Host: fn shared_worker(&mut self, request: SharedWorkerRequest) -> bool
+host: Host: fn shared_worker_closed(&mut self, failed: bool)
 host: Host: fn storage_clear(&mut self, kind: StorageKind) -> Result<(), StorageError>
 host: Host: fn storage_get(&mut self, kind: StorageKind, key: &str) -> Result<Option<String>, StorageError>
 host: Host: fn storage_keys(&mut self, kind: StorageKind) -> Result<Vec<String>, StorageError>
@@ -820,6 +822,14 @@ host: ScrollMetrics.scroll_width: f64
 host: SendBudget.at: f64
 host: SendBudget.bytes: f64
 host: SendBudget.messages: f64
+host: SharedWorkerRequest.credentials: String
+host: SharedWorkerRequest.csp_src: Vec<Vec<String>>
+host: SharedWorkerRequest.id: u32
+host: SharedWorkerRequest.module: bool
+host: SharedWorkerRequest.name: String
+host: SharedWorkerRequest.peer: u64
+host: SharedWorkerRequest.port: u64
+host: SharedWorkerRequest.url: String
 host: SheetInfo.disabled: bool
 host: SheetInfo.href: Option<String>
 host: SheetInfo.id: u64
@@ -938,6 +948,7 @@ host: struct ScreenInfo
 host: struct ScriptAnimation
 host: struct ScrollMetrics
 host: struct SendBudget
+host: struct SharedWorkerRequest
 host: struct SheetInfo
 host: struct ShiftedBox
 host: struct SvgChar
