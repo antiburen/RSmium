@@ -991,6 +991,8 @@ impl Process {
             T::FrameLoaded { doc, frame, .. } if doc == h.doc => e.frame_loaded(h, frame),
             T::FrameMessage { doc, source, origin, data, ports, .. } if doc == h.doc => e.frame_message(h, source, &origin, &data.0, &ports),
             T::FrameTree { doc, self_index, top, parent, children, same_top, same_parent, same_children, .. } if doc == h.doc => {
+                let (same_top, same_parent) = (same_top.is_some(), same_parent.is_some());
+                let same_children = same_children.into_iter().map(|c| c.0).collect();
                 e.frame_tree(h, rsm_engine::host::FrameTree { self_index, top, parent, children, same_top, same_parent, same_children })
             }
             T::PortMessage { doc, port, data, ports, .. } if doc == h.doc => e.port_message(h, port, &data.0, &ports),

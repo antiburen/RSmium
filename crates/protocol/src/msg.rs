@@ -104,6 +104,10 @@ wire_enum! {
             data_blocked: bool,
             /// Funciones que la politica de permisos le concede (`frame_features`).
             features: u32,
+            /// Agente del documento: los documentos de una pestana con el mismo numero pueden
+            /// compartir entorno JavaScript (mismo origen y aislamiento, en el mismo proceso). Lo
+            /// decide solo el navegador; el renderer no tiene como proponerlo.
+            agent: u64,
         },
         /// Hubo un refresco del monitor despues de un `FrameRequest`.
         FrameTick = 31 { page: PageId },
@@ -165,9 +169,12 @@ wire_enum! {
         /// `self_index`) y de los de cada marco suyo, por la clave de su elemento.
         FrameTree = 67 {
             page: PageId, doc: DocumentId, self_index: u32, top: Vec<String>, parent: Vec<String>, children: Vec<(u32, Vec<String>)>,
-            /// Ventanas cuyo documento es del mismo origen que el de este: la superior, la que lo
-            /// contiene y los marcos suyos (por clave).
-            same_top: bool, same_parent: bool, same_children: Vec<u32>,
+            /// Ventanas cuyo documento es del mismo agente que el de este (ver
+            /// `ScriptContext::agent`), cada una con su pagina: la superior; la que lo contiene,
+            /// con la clave que su documento dio a este marco; sus hermanos, por posicion entre los
+            /// marcos del padre; y los marcos suyos, por clave.
+            same_top: Option<PageId>, same_parent: Option<(PageId, u32)>,
+            same_siblings: Vec<(u32, PageId)>, same_children: Vec<(u32, PageId)>,
         },
         /// Trozo de la corriente de respuestas de IndexedDB para el documento (`ctx` 0) o uno
         /// de sus workers.
@@ -565,13 +572,14 @@ impl ToRenderer {
                 max_len(name, limits::MAX_FRAME_NAME, "nombre de marco")?;
                 check(u32::from(*depth) <= limits::MAX_FRAME_DEPTH && *sandbox <= crate::sandbox::ALL && look.is_valid(), "marco")
             }
-            FrameTree { top, parent, children, same_children, .. } => {
+            FrameTree { top, parent, children, same_siblings, same_children, .. } => {
                 let ok = |n: &[String]| n.len() <= limits::MAX_FRAMES_PER_DOCUMENT && n.iter().all(|s| s.len() <= limits::MAX_FRAME_NAME);
                 check(
                     ok(top)
                         && ok(parent)
                         && children.len() <= limits::MAX_FRAMES_PER_DOCUMENT
                         && children.iter().all(|c| ok(&c.1))
+                        && same_siblings.len() <= parent.len()
                         && same_children.len() <= children.len(),
                     "arbol de marcos",
                 )

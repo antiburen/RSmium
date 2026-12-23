@@ -201,6 +201,7 @@ fn samples_to_renderer() -> Vec<ToRenderer> {
             cross_origin_isolated: true,
             data_blocked: true,
             features: frame_features::FULLSCREEN,
+            agent: 7,
         },
         ToRenderer::FrameContext {
             page: 4,
@@ -834,9 +835,10 @@ fn frame_trees_are_bounded() {
         top: names.clone(),
         parent: names,
         children: (0..kids).map(|i| (i as u32, vec!["a".to_string()])).collect(),
-        same_top: true,
-        same_parent: false,
-        same_children: (0..kids.min(1)).map(|i| i as u32).collect(),
+        same_top: Some(1),
+        same_parent: None,
+        same_siblings: Vec::new(),
+        same_children: (0..kids.min(1)).map(|i| (i as u32, 2)).collect(),
     };
     let ok = tree(vec![String::new(), "uno".into()], 2);
     assert!(ok.validate().is_ok());
@@ -844,4 +846,10 @@ fn frame_trees_are_bounded() {
     assert!(tree(vec![String::new(); limits::MAX_FRAMES_PER_DOCUMENT + 1], 0).validate().is_err());
     assert!(tree(vec!["n".repeat(limits::MAX_FRAME_NAME + 1)], 0).validate().is_err());
     assert!(tree(Vec::new(), limits::MAX_FRAMES_PER_DOCUMENT + 1).validate().is_err());
+    // No hay mas hermanos del mismo agente que marcos tiene el padre.
+    let mut extra = tree(vec!["a".into()], 0);
+    if let ToRenderer::FrameTree { same_siblings, .. } = &mut extra {
+        *same_siblings = vec![(0, 2), (1, 3)];
+    }
+    assert!(extra.validate().is_err());
 }

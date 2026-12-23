@@ -154,6 +154,7 @@ Mixer:: fn set_tracks(&self, player: u32, audio: bool, video: bool)
 Mixer:: fn set_volume(&self, player: u32, volume: f32, muted: bool)
 NetLog:: fn begin(self: &Arc<Self>, method: &str, url: &str, initiator: String, destination: String) -> Entry
 NetLog:: fn create(path: &Path) -> std::io::Result<Arc<NetLog>>
+Processes:: fn agent_of(&self, page: PageId) -> Option<u64>
 Processes:: fn autofill_fill(&mut self, page: PageId, doc: DocumentId, field: u32, origin: &Origin, values: Vec<(FieldRole, String)>) -> bool
 Processes:: fn background_at_create(&self, page: PageId) -> Option<bool>
 Processes:: fn before_unload(&mut self, top: PageId) -> bool
@@ -184,6 +185,7 @@ Processes:: fn find(&mut self, page: PageId, find_id: u32, text: &str, forward: 
 Processes:: fn forget_retired(&mut self, incognito: bool)
 Processes:: fn frame_leave_answer(&mut self, top: PageId, go: bool)
 Processes:: fn frame_pages(&self, top: PageId) -> Vec<(PageId, u8, String)>
+Processes:: fn frame_relatives(&self, page: PageId) -> FrameRelatives
 Processes:: fn freeze(&mut self, page: PageId)
 Processes:: fn fullscreen_reply(&mut self, top: PageId, granted: bool)
 Processes:: fn gl_layers(&self, page: PageId) -> Vec<(u32, rsm_protocol::GlRect)>
