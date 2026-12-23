@@ -1103,7 +1103,7 @@ obj: ObjData::Bitmap(Box<crate::canvas::BitmapData>)
 obj: ObjData::Blob(Box<crate::data::BlobData>)
 obj: ObjData::Collection(Box<crate::collections::CollData>)
 obj: ObjData::Dataset(NodeId)
-obj: ObjData::DomException { name: Rc<str>, message: String }
+obj: ObjData::DomException { name: Rc<str>, message: String, quota: Option<Box<[Option<f64>; 2]>> }
 obj: ObjData::Event(Box<crate::events::EventData>)
 obj: ObjData::FormData(Box<crate::data::FormDataData>)
 obj: ObjData::Gradient(std::sync::Arc<crate::canvas_api::GradientSpec>)
