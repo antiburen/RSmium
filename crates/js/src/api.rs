@@ -949,6 +949,25 @@ impl Runtime {
         let r = self.set_v(obj, k, value, true);
         self.leave(r)
     }
+    /// Lo que usaria `obj[name]` sin llamar a nada, propio o heredado: el valor de un dato o el
+    /// `get` de un accesor, y su `set`. Para que el anfitrion tome las funciones de fabrica.
+    pub fn lookup_functions(&mut self, obj: Value, name: &str) -> Result<(Value, Value), JsError> {
+        self.enter();
+        self.keep(obj);
+        let k = self.api_key(name);
+        let r = (|| {
+            let mut next = obj;
+            for _ in 0..64 {
+                let Some(o) = next.as_obj() else { break };
+                if let Some(d) = self.get_own(o, k)? {
+                    return Ok(if d.is_accessor() { (d.get, d.set) } else { (d.value, Value::UNDEFINED) });
+                }
+                next = self.get_proto(o)?;
+            }
+            Ok((Value::UNDEFINED, Value::UNDEFINED))
+        })();
+        self.leave(r)
+    }
     /// Define una propiedad de datos propia. `enumerable` controla si aparece en `for-in`.
     pub fn define_property(&mut self, obj: Value, name: &str, value: Value, enumerable: bool) -> Result<(), JsError> {
         self.enter();

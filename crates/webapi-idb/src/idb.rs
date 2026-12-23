@@ -193,9 +193,11 @@ fn ensure(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
     for (name, arity, f) in fns {
         let c = cx.clone();
         let v = rt.new_function(name, arity, move |rt, call| f(&c, rt, call));
-        rt.set_property(n, name, v).map_err(|e| cx.jerr(e))?;
+        rt.define_property(n, name, v, false).map_err(|e| cx.jerr(e))?;
     }
-    let api = call(cx, rt, init, Value::UNDEFINED, &[n])?;
+    let originals = cx.misc(rt, "originals");
+    let originals = call(cx, rt, originals, Value::UNDEFINED, &[])?;
+    let api = call(cx, rt, init, Value::UNDEFINED, &[n, originals])?;
     for (k, name) in [("receive", "idbReceive"), ("step", "idbStep"), ("cleanup", "idbCleanup"), ("busy", "idbBusy")] {
         let v = get(cx, rt, api, k)?;
         cx.set_misc(rt, name, v);
@@ -247,7 +249,7 @@ fn from_item(cx: &Cx, rt: &mut Runtime, it: &Item) -> Res<Value> {
         Item::Num(n) => Value::number(*n),
         Item::Date(n) => {
             let o = rt.object();
-            rt.set_property(o, "d", Value::number(*n)).map_err(|e| cx.jerr(e))?;
+            rt.define_property(o, "d", Value::number(*n), true).map_err(|e| cx.jerr(e))?;
             o
         }
         Item::Str(s) => rt.string_utf16(s)?,

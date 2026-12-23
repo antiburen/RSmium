@@ -666,6 +666,10 @@ impl Window {
     pub fn gl_layers_changed(&mut self, refused: &[NodeId]) {
         crate::webgl::refuse_layers(&self.cx, &mut self.rt, refused);
     }
+    /// El proceso de GPU acaba de arrancar: se presentan los lienzos WebGL que quedaron pendientes.
+    pub fn present_webgl(&mut self) {
+        crate::webgl::flush(&self.cx, &mut self.rt);
+    }
     /// Hay callbacks de `requestIdleCallback` pendientes.
     pub fn wants_idle(&self) -> bool {
         !self.cx.page.borrow().ev.idle.is_empty()
