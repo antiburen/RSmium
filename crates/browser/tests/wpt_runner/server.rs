@@ -4,6 +4,9 @@
 //! motor (`wptserve`); aqui van la red de verdad, las esperas y los manejadores que faltan.
 //!
 //! Sin TLS: un `CONNECT` a un puerto seguro se corta. Lo que no es de WPT tambien.
+//!
+//! Las conexiones se reutilizan (HTTP/1.1): una por peticion dejaba cada puerto efimero unos dos
+//! minutos en TIME_WAIT y, con varios barridos a la vez, Windows se quedaba sin ninguno.
 
 use crate::wptserve;
 use rsm_url::Url;
@@ -19,6 +22,11 @@ const MAX_HEAD: usize = 64 << 10;
 const MAX_BODY: usize = 8 << 20;
 /// Espera maxima que una prueba puede pedir (`pipe=trickle(dN)`, `slow.py`...).
 const MAX_DELAY: Duration = Duration::from_secs(10);
+/// Una conexion sin peticiones tanto tiempo (tambien las que un navegador abre por adelantado) se
+/// cierra.
+const IDLE: Duration = Duration::from_secs(120);
+/// Conexiones que se dejan abiertas a la vez; por encima, cada una se cierra al contestar.
+const MAX_KEPT: usize = 256;
 /// Puertos HTTP de WPT (virtuales: todo entra por el del proxy).
 const HTTP_PORTS: [u16; 2] = [80, 81];
 /// Destino de los informes de un navegador que no es el nuestro.
@@ -106,6 +114,8 @@ struct Shared {
     pending: AtomicUsize,
     /// Cambia con cada archivo: corta las respuestas sin fin del anterior.
     generation: AtomicU64,
+    /// Conexiones abiertas.
+    open: AtomicUsize,
     /// Manejadores en Python pedidos que nadie implementa.
     uncovered: Mutex<BTreeSet<String>>,
     reports: Mutex<Vec<String>>,
@@ -131,6 +141,7 @@ impl Server {
             activity: AtomicU64::new(0),
             pending: AtomicUsize::new(0),
             generation: AtomicU64::new(0),
+            open: AtomicUsize::new(0),
             uncovered: Mutex::default(),
             reports: Mutex::default(),
         });
@@ -172,6 +183,8 @@ struct Incoming {
     target: String,
     headers: Vec<(String, String)>,
     body: Vec<u8>,
+    /// Tras contestarla no se puede leer otra: quien pide cierra, o no se sabe donde acaba.
+    last: bool,
 }
 
 impl Incoming {
@@ -180,9 +193,23 @@ impl Incoming {
     }
 }
 
-fn read_request(s: &mut TcpStream) -> Option<Incoming> {
-    let mut buf = Vec::new();
+/// `close` entre las opciones de una cabecera `Connection`.
+fn says_close<'a>(headers: impl IntoIterator<Item = &'a (String, String)>) -> bool {
+    headers.into_iter().any(|(n, v)| {
+        (n.eq_ignore_ascii_case("connection") || n.eq_ignore_ascii_case("proxy-connection")) && v.split(',').any(|t| t.trim().eq_ignore_ascii_case("close"))
+    })
+}
+
+/// La siguiente peticion. `buf` guarda lo leido de mas para la que venga despues.
+fn read_request(s: &mut TcpStream, buf: &mut Vec<u8>) -> Option<Incoming> {
     let mut chunk = [0u8; 4096];
+    let mut more = |buf: &mut Vec<u8>| match s.read(&mut chunk) {
+        Ok(0) | Err(_) => None,
+        Ok(n) => {
+            buf.extend_from_slice(&chunk[..n]);
+            Some(())
+        }
+    };
     let end = loop {
         if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
             break i;
@@ -190,50 +217,63 @@ fn read_request(s: &mut TcpStream) -> Option<Incoming> {
         if buf.len() > MAX_HEAD {
             return None;
         }
-        match s.read(&mut chunk) {
-            Ok(0) | Err(_) => return None,
-            Ok(n) => buf.extend_from_slice(&chunk[..n]),
-        }
+        more(buf)?;
     };
     let head = String::from_utf8_lossy(&buf[..end]).into_owned();
     let mut lines = head.split("\r\n");
     let mut first = lines.next()?.split(' ');
     let (method, target) = (first.next()?.to_string(), first.next()?.to_string());
+    let old = first.next() != Some("HTTP/1.1");
     let headers: Vec<(String, String)> = lines.filter_map(|l| l.split_once(':')).map(|(n, v)| (n.to_string(), v.trim().to_string())).collect();
-    let mut r = Incoming { method, target, headers, body: buf[end + 4..].to_vec() };
-    let len = r.header("Content-Length").and_then(|v| v.parse::<usize>().ok()).unwrap_or(0).min(MAX_BODY);
-    while r.body.len() < len {
-        match s.read(&mut chunk) {
-            Ok(0) | Err(_) => return None,
-            Ok(n) => r.body.extend_from_slice(&chunk[..n]),
-        }
+    let mut r = Incoming { method, target, headers, body: Vec::new(), last: false };
+    let declared = r.header("Content-Length").and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
+    r.last = old || says_close(&r.headers) || r.header("Transfer-Encoding").is_some() || declared > MAX_BODY;
+    let total = end + 4 + declared.min(MAX_BODY);
+    while buf.len() < total {
+        more(buf)?;
     }
-    r.body.truncate(len);
+    r.body = buf[end + 4..total].to_vec();
+    buf.drain(..total);
     Some(r)
 }
 
 fn connection(shared: &Shared, mut s: TcpStream) {
-    // Una conexion abierta sin peticion (un navegador las abre por adelantado) no se queda para siempre.
-    let _ = s.set_read_timeout(Some(Duration::from_secs(120)));
-    let Some(mut req) = read_request(&mut s) else { return };
+    let keep = shared.open.fetch_add(1, Ordering::SeqCst) < MAX_KEPT;
+    let _ = s.set_read_timeout(Some(IDLE));
+    requests(shared, &mut s, keep);
+    shared.open.fetch_sub(1, Ordering::SeqCst);
+}
+
+/// Contesta las peticiones de una conexion hasta que haya que cerrarla.
+fn requests(shared: &Shared, s: &mut TcpStream, keep: bool) {
+    let mut buf = Vec::new();
+    let Some(mut req) = read_request(s, &mut buf) else { return };
     if req.method == "CONNECT" {
         // Tunel: `ws:` llega asi. Los puertos seguros se cortan (sin TLS).
         let port = req.target.rsplit_once(':').and_then(|(_, p)| p.parse::<u16>().ok());
         if !port.is_some_and(|p| HTTP_PORTS.contains(&p)) || s.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n").is_err() {
             return;
         }
-        let Some(next) = read_request(&mut s) else { return };
+        let Some(next) = read_request(s, &mut buf) else { return };
         req = next;
     }
+    while answer(shared, s, &req, keep && !req.last) {
+        let Some(next) = read_request(s, &mut buf) else { return };
+        req = next;
+    }
+}
+
+/// Contesta una peticion. `true` si la conexion sirve para otra.
+fn answer(shared: &Shared, s: &mut TcpStream, req: &Incoming, keep: bool) -> bool {
     let target = if req.target.starts_with("http://") { req.target.clone() } else { format!("http://{}{}", req.header("Host").unwrap_or(""), req.target) };
-    let Ok(url) = Url::parse(&target) else { return };
+    let Ok(url) = Url::parse(&target) else { return false };
     let ours = url.host_str().is_some_and(|h| host_names().iter().any(|n| n == h));
     // Cerrar sin contestar es un error de red para quien pide.
     if !ours || !url.port_or_default().is_some_and(|p| HTTP_PORTS.contains(&p)) {
-        return;
+        return false;
     }
     let generation = shared.generation.load(Ordering::SeqCst);
-    let (reply, delay) = respond(shared, &url, &req);
+    let (reply, delay) = respond(shared, &url, req);
     // Preguntar si hay algo y que no lo haya no es avanzar: un sondeo sin fin no esconde un
     // archivo colgado.
     let count = u64::from(!(url.path() == DISPATCHER && req.method == "GET" && reply.body == NOT_READY));
@@ -241,10 +281,12 @@ fn connection(shared: &Shared, mut s: TcpStream) {
     shared.pending.fetch_add(count as usize, Ordering::SeqCst);
     std::thread::sleep(delay.min(MAX_DELAY));
     let endless = reply.endless.clone();
-    let sent = write_reply(&mut s, &req.method, &reply);
+    // Lo que la prueba quiere cerrar (o no acaba, o deja de ser HTTP) se cierra.
+    let keep = keep && endless.is_none() && reply.status != 101 && !says_close(&reply.headers);
+    let sent = write_reply(s, &req.method, &reply, keep);
     shared.pending.fetch_sub(count as usize, Ordering::SeqCst);
     shared.activity.fetch_add(count, Ordering::SeqCst);
-    let Some(endless) = endless.filter(|_| sent) else { return };
+    let Some(endless) = endless.filter(|_| sent) else { return sent && keep };
     // Abierta hasta que la pagina la corte, se pida cerrarla o empiece otro archivo.
     let _ = s.set_read_timeout(Some(Duration::from_millis(20)));
     let mut byte = [0u8; 64];
@@ -263,6 +305,7 @@ fn connection(shared: &Shared, mut s: TcpStream) {
     if shared.generation.load(Ordering::SeqCst) == generation {
         st.wpt.endless_closed(&endless);
     }
+    false
 }
 
 /// Segundos de `trickle(dN)` en `?pipe=`.
@@ -366,7 +409,7 @@ fn respond(shared: &Shared, url: &Url, req: &Incoming) -> (wptserve::Reply, Dura
     (r, delay)
 }
 
-fn write_reply(s: &mut TcpStream, method: &str, r: &wptserve::Reply) -> bool {
+fn write_reply(s: &mut TcpStream, method: &str, r: &wptserve::Reply, keep: bool) -> bool {
     let mut head = format!("HTTP/1.1 {} {}\r\n", r.status, r.text);
     for (n, v) in &r.headers {
         if !["content-length", "connection", "transfer-encoding"].iter().any(|x| n.eq_ignore_ascii_case(x)) {
@@ -376,8 +419,10 @@ fn write_reply(s: &mut TcpStream, method: &str, r: &wptserve::Reply) -> bool {
     let bodyless = matches!(r.status, 101 | 204 | 205 | 304);
     if !bodyless && r.endless.is_none() {
         head.push_str(&format!("Content-Length: {}\r\n", r.body.len()));
+    } else if r.status == 205 {
+        head.push_str("Content-Length: 0\r\n");
     }
-    head.push_str("Connection: close\r\n\r\n");
+    head.push_str(if keep { "\r\n" } else { "Connection: close\r\n\r\n" });
     if s.write_all(head.as_bytes()).is_err() {
         return false;
     }

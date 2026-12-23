@@ -39,13 +39,18 @@ const REPORT: &str = r#"
   var post = {post};
   setup({ output: false, explicit_timeout: !post });
   if (window !== window.top) return;
-  var log = console.log.bind(console), Xhr = XMLHttpRequest;
+  var log = console.log.bind(console), Xhr = XMLHttpRequest, now = Date.now, later = window.setTimeout.bind(window);
   var esc = function (s) {
     return String(s).replace(/[^\x21-\x7e]|[%;,]/g, function (c) { return '%' + ('000' + c.charCodeAt(0).toString(16)).slice(-4); });
   };
-  var done = 0;
+  var done = 0, said = 0;
   if (!post) log('@wpt s');
-  add_result_callback(function () { done++; if (!post) log('@wpt t ' + done); });
+  // Una linea de avance por segundo como mucho: una por subprueba agotaba el cupo de consola del
+  // renderer, y lo que se perdia era el informe.
+  add_result_callback(function () {
+    done++;
+    if (!post && now() - said >= 1000) { said = now(); log('@wpt t ' + done); }
+  });
   add_completion_callback(function (tests, status) {
     var data = [status.status + ',' + esc(status.message || '')];
     for (var i = 0; i < tests.length; i++) {
@@ -59,8 +64,16 @@ const REPORT: &str = r#"
       x.send(data);
       return;
     }
-    var size = 3000, parts = Math.max(1, Math.ceil(data.length / size));
-    for (var k = 0; k < parts; k++) log('@wpt c ' + k + ' ' + parts + ' ' + data.slice(k * size, (k + 1) * size));
+    // Entero en pocas lineas grandes (la consola corta una a los 4096), sin depender de las
+    // anteriores, y por tandas que caben en el cupo si es enorme.
+    var size = 4000, parts = Math.max(1, Math.ceil(data.length / size));
+    var send = function (k) {
+      for (var n = 0; k < parts && n < 100; k++, n++) log('@wpt c ' + k + ' ' + parts + ' ' + data.slice(k * size, (k + 1) * size));
+      if (k < parts) later(function () { send(k); }, 2500);
+    };
+    // Si algo se pierde, el corredor lo pide otra vez.
+    window.__wptAgain = function () { log('@wpt lost'); send(0); };
+    send(0);
   });
 })();
 "#;
@@ -119,6 +132,8 @@ impl Options {
 pub enum End {
     /// El arnes de la pagina termino por si solo.
     Complete,
+    /// El arnes termino, pero su informe no llego entero ni al pedirlo otra vez.
+    Lost,
     /// Nada nuevo durante [`QUIET`].
     Quiet,
     /// Seguia haciendo cosas al llegar a [`CAP`].
@@ -135,6 +150,7 @@ impl std::fmt::Display for End {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             End::Complete => f.write_str("completo"),
+            End::Lost => f.write_str("informe perdido"),
             End::Quiet => f.write_str("colgado: sin actividad"),
             End::Cap => f.write_str("colgado: actividad sin fin"),
             End::Unresponsive => f.write_str("renderer sin respuesta"),
@@ -274,11 +290,17 @@ fn parse_report(data: &str) -> Option<(u8, String, Vec<Subtest>)> {
 struct Report {
     parts: BTreeMap<usize, String>,
     total: usize,
+    /// El arnes habia terminado y hubo que pedirle el informe otra vez.
+    again: bool,
+    /// El renderer dijo que descarto mensajes.
+    dropped: bool,
 }
 
 impl Report {
     fn read(&mut self, console: &[String]) {
         for line in console.iter().filter(|l| !l.starts_with("[marco] ")) {
+            self.again |= line.contains("@wpt lost");
+            self.dropped |= line.contains("console messages were dropped");
             let Some((_, rest)) = line.split_once("@wpt c ") else { continue };
             let mut f = rest.splitn(3, ' ');
             let (Some(k), Some(n), data) = (f.next().and_then(|x| x.parse().ok()), f.next().and_then(|x| x.parse().ok()), f.next().unwrap_or("")) else {
@@ -291,6 +313,11 @@ impl Report {
 
     fn whole(&self) -> Option<String> {
         (self.total > 0 && self.parts.len() == self.total).then(|| self.parts.values().cloned().collect())
+    }
+
+    /// Sin informe entero: se perdio, si algo dice que la pagina lo habia mandado.
+    fn lost(&self) -> bool {
+        self.again || self.dropped || !self.parts.is_empty()
     }
 }
 
@@ -668,13 +695,21 @@ fn run_ours(server: &Server, job: &Job, options: &Options, fonts: &Arc<FontShare
         }
         if let Some((harness, message, tests)) = report.whole().as_deref().and_then(parse_report) {
             (result.harness, result.message, result.tests) = (Some(harness), message, tests);
-            result.end = asked.map_or(End::Complete, |(why, _)| why);
+            result.end = match asked {
+                // Habia terminado solo: se perdieron lineas y al pedirlo otra vez llego.
+                _ if report.again => {
+                    result.notes.insert("informe perdido a la primera".into());
+                    End::Complete
+                }
+                Some((why, _)) => why,
+                None => End::Complete,
+            };
             return Ok(());
         }
         let now = Instant::now();
         if let Some((why, since)) = &asked {
             if now.duration_since(*since) >= GRACE {
-                result.end = why.clone();
+                result.end = if report.lost() { End::Lost } else { why.clone() };
                 return Ok(());
             }
         } else {
@@ -691,7 +726,8 @@ fn run_ours(server: &Server, job: &Job, options: &Options, fonts: &Arc<FontShare
                 None
             };
             if let Some(why) = why {
-                tab.procs.test_eval(tab.page, "typeof timeout === 'function' && timeout()");
+                // Si el arnes ya habia terminado, el informe se perdio por el camino.
+                tab.procs.test_eval(tab.page, "typeof __wptAgain === 'function' ? __wptAgain() : typeof timeout === 'function' && timeout()");
                 asked = Some((why, now));
             }
         }
@@ -765,7 +801,7 @@ pub fn run(root: &Path, dirs: &[String], options: &Options) -> (Vec<FileResult>,
         for worker in 0..options.threads.clamp(1, 16) {
             let (jobs, results, fonts) = (&jobs, &results, &fonts);
             scope.spawn(move || {
-                let server = Server::start(root).expect("servidor en 127.0.0.1");
+                let server = Server::start(root).unwrap_or_else(|e| no_ports(&e));
                 for n in 0.. {
                     let Some(job) = jobs.lock().unwrap_or_else(|e| e.into_inner()).pop_front() else { return };
                     server.reset(job.overlay.clone());
@@ -779,6 +815,8 @@ pub fn run(root: &Path, dirs: &[String], options: &Options) -> (Vec<FileResult>,
                         errors: BTreeSet::new(),
                         seconds: 0.0,
                     };
+                    // Sin puertos, todo lo que viniera despues pareceria fallo de las pruebas.
+                    check_ports(&server);
                     let started = Instant::now();
                     let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &options.other {
                         Some((exe, profiles)) => run_other(&server, &job, exe, &profiles.join(format!("perfil-{worker}-{n}")), &mut result),
@@ -791,6 +829,9 @@ pub fn run(root: &Path, dirs: &[String], options: &Options) -> (Vec<FileResult>,
                     }
                     result.notes.extend(server.uncovered().into_iter().map(|p| format!("manejador sin implementar: {p}")));
                     result.seconds = started.elapsed().as_secs_f64();
+                    if result.end != End::Complete {
+                        check_ports(&server);
+                    }
                     if options.verbose {
                         eprintln!("{}: {}/{} {:.1} s [{}]", result.url, result.passed(), result.tests.len(), result.seconds, result.end);
                     }
@@ -805,6 +846,19 @@ pub fn run(root: &Path, dirs: &[String], options: &Options) -> (Vec<FileResult>,
     let mut results = results.into_inner().unwrap_or_else(|e| e.into_inner());
     results.sort_by(|a, b| a.url.cmp(&b.url));
     (results, skipped)
+}
+
+fn no_ports(e: &std::io::Error) -> ! {
+    panic!(
+        "no se puede abrir un puerto en 127.0.0.1 ({e}): la maquina no tiene puertos libres (muchas conexiones en TIME_WAIT, de este u otro barrido). Los resultados no valen."
+    )
+}
+
+/// Se para todo si ya no se puede abrir una conexion con el propio servidor.
+fn check_ports(server: &Server) {
+    if let Err(e) = std::net::TcpStream::connect(server.addr) {
+        no_ports(&e);
+    }
 }
 
 #[derive(Default)]
@@ -844,6 +898,9 @@ pub fn summary(results: &[FileResult]) -> String {
     out.push_str(&line("TOTAL", &all));
     for r in results.iter().filter(|r| r.end != End::Complete) {
         out.push_str(&format!("FALLO {}: {}\n", r.url, r.end));
+    }
+    for r in results.iter().filter(|r| r.notes.contains("informe perdido a la primera")) {
+        out.push_str(&format!("AVISO {}: informe perdido a la primera\n", r.url));
     }
     out
 }
