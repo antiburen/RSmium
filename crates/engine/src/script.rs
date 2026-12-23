@@ -285,6 +285,7 @@ impl Script {
             frame_depth: frame.map_or(0, |f| f.depth.max(1)),
             frame_name: frame.map(|f| f.name.clone()).unwrap_or_default(),
             origin: if opaque { Some("null".to_string()) } else { frame.map(|f| f.origin.clone()) },
+            sandboxed_origin: opaque,
             base_url: frame.filter(|f| !f.base.is_empty() && url.scheme() == "about").map(|f| f.base.clone()),
             budget: o.budget.clone(),
             canvas_noise: o.canvas_noise,
