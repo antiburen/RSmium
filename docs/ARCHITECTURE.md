@@ -159,7 +159,7 @@ worker --Up::Ws*--> page (dispatches by identifier) --> same as above
   the renderer dying aborts its connections.
 - `rsm_net::ws` is the client (RFC 6455 over HTTP/1.1); `wsframe` holds the frames and messages, pure and tested with
   hostile inputs. A worker asks the page that created it for its connections, as it does with `fetch`.
-- `EventSource` has no path of its own: it is written in JavaScript (`webapi-core/eventsource.js`) on top of `fetch` with a streaming body,
+- `EventSource` has no path of its own: it is written in JavaScript (`webapi-ws/eventsource.js`) on top of `fetch` with a streaming body,
   in windows and workers.
 
 ## WebGL
@@ -223,12 +223,13 @@ page --WebGLRenderingContext (webapi)--> State::apply (webgl) --valid commands--
 | webapi-streams | codec, js, webapi-core | Streams (byte streams and BYOB, pipes, transfer), `TextEncoder`/`DecoderStream`, `CompressionStream` (`streams.js`) |
 | webapi-navigation | dom, js, url, webapi-host, webapi-core | the document's history (`history`, fragment and same-window navigations) and the Navigation API: `navigation`, the `navigate` event, `intercept()` (`navigation.js`) |
 | webapi-perf | js, webapi-host, webapi-core | performance timeline: `performance`, `PerformanceObserver` and its entries (navigation, resource, paint, layout shift, long task, user input) |
-| webapi-cssom | css, dom, js, webapi-host, webapi-core | CSSOM: `element.style`, `getComputedStyle`, `CSS`, sheets, rules and `MediaList` |
+| webapi-cssom | css, dom, js, webapi-host, webapi-core | CSSOM: `element.style`, `getComputedStyle`, `CSS`, sheets, rules and `MediaList`; Web Animations (`animations.js`) |
 | webapi-fonts | js, webapi-host, webapi-core | `document.fonts` (`FontFaceSet`) and `FontFace` |
 | webapi-audio | js, webaudio, media, codecs, webapi-host, webapi-core | Web Audio for scripts (`audio.js`, `decodeAudioData`) |
 | webapi-coord | js, webapi-host, webapi-core | `BroadcastChannel` and Web Locks for scripts (`coord.js`); the browser does the distribution |
 | webapi-credentials | codec, js, webapi-host, webapi-core | passkeys (WebAuthn) for scripts: `navigator.credentials`, `PublicKeyCredential`; the browser decides and talks to the authenticator |
-| webapi-dom | dom, html, js, webapi-core | Loose DOM for scripts: `TreeWalker` and `NodeIterator`, HTML and XML serialization, `DOMParser` and `XMLSerializer` |
+| webapi-dom | dom, html, js, webapi-core | Loose DOM for scripts: `TreeWalker` and `NodeIterator`, HTML and XML serialization, `DOMParser` and `XMLSerializer`; `ResizeObserver`, `IntersectionObserver` and `DataTransfer` (`datatransfer.js`) |
+| webapi-ws | js, webapi-host, webapi-core | `WebSocket` and `EventSource` (`eventsource.js`) for scripts |
 | webapi-svg | dom, js, webapi-host, webapi-core | SVG DOM for scripts: geometry, `getCTM`, text metrics and the animated value classes (`svgdom.js`) |
 | webapi-frames | dom, html, js, url, webapi-host, webapi-core | other windows for scripts: `parent`, `top`, `contentWindow`, cross-origin objects, `postMessage`, `window.open`, `opener` and the initial blank document of frames |
 | webapi-fullscreen | dom, js, webapi-core | Fullscreen API for scripts: requests, events and the `webkit` names |

@@ -443,7 +443,7 @@ fn install_held(rt: &mut Runtime, host: Box<dyn Host>, o: &WindowOptions, doc: D
         own_window_members(&cx, rt).map_err(|v| rt.to_js_error(v).to_string())?;
     }
     if !worker {
-        crate::animation::bind_globals(&cx, rt).map_err(|v| rt.to_js_error(v).to_string())?;
+        (crate::areas::areas().animation_bind_globals)(&cx, rt).map_err(|v| rt.to_js_error(v).to_string())?;
     }
     cx.realm.set(Some(rt.current_realm()));
     Ok(cx)

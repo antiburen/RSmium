@@ -12,6 +12,7 @@ rsm-html.workspace = true
 rsm-js.workspace = true
 rsm-js-base.workspace = true
 rsm-webapi-core.workspace = true
+rsm-webapi-host.workspace = true
 
 [lints]
 workspace = true

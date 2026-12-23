@@ -384,7 +384,8 @@ fn untouched(m: &crate::host::MediaState) -> bool {
 }
 
 /// `v` es un elemento de otra ventana abierta del mismo runtime.
-pub(crate) fn is_foreign_element(cx: &Cx, rt: &mut Runtime, v: Value) -> bool {
+#[doc(hidden)] // para los crates de las areas
+pub fn is_foreign_element(cx: &Cx, rt: &mut Runtime, v: Value) -> bool {
     let Some((owner, _)) = crate::blank::owner_of(cx, rt, v) else { return false };
     owner.node_of(rt, v).is_some_and(|n| owner.doc().element(n).is_some())
 }

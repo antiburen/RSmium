@@ -1,0 +1,6 @@
+# Interfaz publica de rsm-webapi-ws (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+eventsource: fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()>
+use eventsource::install as eventsource_install
+use websocket::{on_notice, register}
+websocket: fn on_notice(cx: &Cx, rt: &mut Runtime, id: WsId, n: WsNotice) -> Res<()>
+websocket: fn register(cx: &std::rc::Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()>

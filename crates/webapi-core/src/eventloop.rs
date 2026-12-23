@@ -74,7 +74,8 @@ pub fn task_ended() {
 }
 
 /// Numero de la tarea en curso: cambia cada vez que acaba una.
-pub(crate) fn task_serial() -> u64 {
+#[doc(hidden)] // para los crates de las areas
+pub fn task_serial() -> u64 {
     BATCH.with(Cell::get)
 }
 

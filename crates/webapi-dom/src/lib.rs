@@ -1,14 +1,17 @@
 //! Partes del DOM que el nucleo llama por enganches (ver `rsm_webapi_core::areas`): el recorrido del
 //! arbol (`TreeWalker`, `NodeIterator`), el marcado (serializacion, XML, `DOMParser`), el reflejo de
-//! ARIA, la captura del puntero, lo antiguo y tactil de los eventos y XPath.
+//! ARIA, la captura del puntero, lo antiguo y tactil de los eventos, XPath, `ResizeObserver`,
+//! `IntersectionObserver` y `DataTransfer`.
 
 #![forbid(unsafe_code)]
 #![doc(test(attr(forbid(unsafe_code))))]
 #![allow(clippy::type_complexity)]
 
 pub mod aria;
+pub mod datatransfer;
 mod loose;
 pub mod markup;
+pub mod observers;
 pub mod pointer;
 pub mod traversal;
 pub mod uievents;

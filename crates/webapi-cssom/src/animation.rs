@@ -1,18 +1,19 @@
 //! Web Animations (`Element.animate()` y compania). La API y el reloj estan en
 //! `animations.js`; aqui solo se pasa al integrador lo que hay que pintar.
 
-use crate::bind::*;
-use crate::cx::{Cx, Res, UNDEF};
-use crate::host::ScriptAnimation;
 use rsm_css::values::{AnimationDirection, AnimationFillMode};
 use rsm_js::{CallInfo, HostResult, Runtime, Value};
+use rsm_webapi_core::bind::*;
+use rsm_webapi_core::cx::{Cx, Res, UNDEF};
+use rsm_webapi_host::host::ScriptAnimation;
 use std::rc::Rc;
 
 /// Fotogramas clave por animacion y bytes de declaraciones por fotograma como maximo.
 const MAX_KEYFRAMES: u32 = 256;
 const MAX_KEYFRAME_TEXT: usize = 64 << 10;
 
-pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
+#[doc(hidden)] // interno de rsm-webapi
+pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
     Cls::new(cx, "RsmAnimHost")
         .static_method("set", 3, set)
         .static_method("frameTime", 0, frame_time)
@@ -20,7 +21,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         .static_method("task", 0, task)
         .plain(rt, reg);
     let setup = rt.eval(include_str!("animations.js"), "rsm:animations").map_err(|e| cx.jerr(e))?;
-    let natives = crate::deferred::helpers(cx, rt);
+    let natives = rsm_webapi_core::deferred::helpers(cx, rt);
     let bind = rt.call_raw(setup, Value::UNDEFINED, &natives)?;
     cx.set_misc(rt, "animBind", bind);
     Ok(())
@@ -39,7 +40,8 @@ fn prop_str(cx: &Cx, rt: &mut Runtime, o: Value, k: &str) -> Res<String> {
 }
 
 /// Entrega a `animations.js` los globales de la ventana, ya todos puestos y antes de la pagina.
-pub(crate) fn bind_globals(cx: &Cx, rt: &mut Runtime) -> Res<()> {
+#[doc(hidden)] // interno de rsm-webapi
+pub fn bind_globals(cx: &Cx, rt: &mut Runtime) -> Res<()> {
     let f = cx.misc(rt, "animBind");
     rt.call_raw(f, Value::UNDEFINED, &[])?;
     Ok(())
@@ -52,7 +54,7 @@ fn frame_time(cx: &Cx, _: &mut Runtime, _: &CallInfo) -> HostResult {
 
 /// `RsmAnimHost.task()`: numero de la tarea en curso.
 fn task(_: &Cx, _: &mut Runtime, _: &CallInfo) -> HostResult {
-    Ok(Value::number(crate::eventloop::task_serial() as f64))
+    Ok(Value::number(rsm_webapi_core::eventloop::task_serial() as f64))
 }
 
 /// `RsmAnimHost.onFrame(f)`: `f` corre al empezar cada fotograma (ver `Ev::anim_hook`).

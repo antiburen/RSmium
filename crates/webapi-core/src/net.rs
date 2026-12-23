@@ -809,7 +809,8 @@ fn network_error(cx: &Cx, rt: &mut Runtime) -> Value {
 
 /// Error de red por CSP. El mensaje lo distingue `EventSource`, que entonces cierra en vez de
 /// reintentar (como los navegadores).
-pub(crate) const CSP_FETCH_ERROR: &str = "Failed to fetch: refused by the Content Security Policy (connect-src).";
+#[doc(hidden)] // para rsm-webapi-ws
+pub const CSP_FETCH_ERROR: &str = "Failed to fetch: refused by the Content Security Policy (connect-src).";
 fn csp_error(cx: &Cx, rt: &mut Runtime) -> Value {
     cx.type_error(rt, CSP_FETCH_ERROR)
 }
@@ -2307,40 +2308,6 @@ pub(crate) fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
         UNDEF
     });
     cx.set_misc(rt, "netCancelled", cancelled);
-    // `EventSource` crea sus eventos de confianza con esta funcion, que el propio guion retira
-    // del global al arrancar.
-    let c2 = cx.clone();
-    rt.register_function("__rsm_fire", 6, move |rt, call| {
-        let (cx, target) = (&*c2, call.arg(0));
-        let kind = arg_str(cx, rt, call, 1)?;
-        let ty = arg_str(cx, rt, call, 2)?;
-        if !events::own_object(cx, rt, target) {
-            return UNDEF;
-        }
-        if kind == "message" {
-            let (origin, last) = (arg_str(cx, rt, call, 4)?, arg_str(cx, rt, call, 5)?);
-            crate::websocket::fire_message(cx, rt, target, &ty, call.arg(3), &origin, &last)?;
-        } else {
-            events::fire_at(cx, rt, target, &ty, false, false)?;
-        }
-        UNDEF
-    });
-    // Y resuelve su URL con la codificacion del documento ("encoding-parse a URL"), como pide HTML.
-    let c3 = cx.clone();
-    rt.register_function("__rsm_resolve", 1, move |rt, call| {
-        let cx = &*c3;
-        let s = arg_str(cx, rt, call, 0)?;
-        match crate::page::resolve(cx, &s) {
-            Some(u) => sv(rt, u.as_str()),
-            None => Ok(Value::NULL),
-        }
-    });
-    // Lee su cuerpo con un lector de dentro de los flujos (ver `hostReader`).
-    let c4 = cx.clone();
-    rt.register_function("__rsm_reader", 1, move |rt, call| crate::data::stream_hook(&c4, rt, "hostReader", &[call.arg(0)]));
-    let src = include_str!("eventsource.js").replace("__RSM_CSP_FETCH_ERROR__", CSP_FETCH_ERROR);
-    let setup = rt.eval(&src, "rsm:eventsource").map_err(|e| cx.jerr(e))?;
-    let natives = crate::deferred::helpers(cx, rt);
-    rt.call_raw(setup, Value::UNDEFINED, &natives)?;
+    (crate::areas::areas().eventsource_install)(cx, rt)?;
     Ok(())
 }

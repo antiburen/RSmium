@@ -57,7 +57,8 @@ pub(crate) fn script_lists(cx: &Cx, nonce: &str) -> Vec<Vec<String>> {
 
 /// Comprueba `url` con `connect-src` (`fetch`, XHR, `EventSource`, `sendBeacon`, `WebSocket`,
 /// tambien en los workers, que heredan las politicas): si la niega, lo avisa y devuelve `false`.
-pub(crate) fn check_connect(cx: &Cx, url: &Url) -> bool {
+#[doc(hidden)] // para los crates de las areas
+pub fn check_connect(cx: &Cx, url: &Url) -> bool {
     let doc = crate::page::policy_url(cx);
     check(cx, "connect-src", url.as_str(), |p| p.allows_connect(url, &doc))
 }

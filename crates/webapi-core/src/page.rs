@@ -149,7 +149,8 @@ pub fn doc_url(cx: &Cx) -> Url {
 }
 
 /// URL del documento para su politica de contenido: en uno `about:`, la del origen heredado.
-pub(crate) fn policy_url(cx: &Cx) -> Url {
+#[doc(hidden)] // para los crates de las areas
+pub fn policy_url(cx: &Cx) -> Url {
     let p = cx.page.borrow();
     let inherited = p.frame.origin.as_ref().filter(|o| p.url.scheme() == "about" && !o.is_opaque());
     inherited.and_then(|o| Url::parse(&o.serialize()).ok()).unwrap_or_else(|| p.url.clone())
@@ -222,7 +223,8 @@ pub fn resolve(cx: &Cx, s: &str) -> Option<Url> {
 }
 
 /// Resuelve una URL siempre en UTF-8 ("parse a URL"), como `fetch` y `Response.redirect`.
-pub(crate) fn resolve_utf8(cx: &Cx, s: &str) -> Option<Url> {
+#[doc(hidden)] // para los crates de las areas
+pub fn resolve_utf8(cx: &Cx, s: &str) -> Option<Url> {
     let b = base_url(cx);
     Url::parse_with_base(s.trim_matches(|c: char| c.is_ascii_whitespace()), Some(&b)).ok()
 }
