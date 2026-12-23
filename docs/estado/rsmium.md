@@ -187,6 +187,8 @@ No soportado o pendiente:
   el mismo ejecutable); si no se le puede cerrar (más privilegios, otro ejecutable) se avisa. Las versiones anteriores
   no toman el perfil ni se anuncian: con el perfil de siempre, si hay una ventana de un `rsmium.exe` que no escucha, se
   pide cerrarla antes de abrir (también salta, sin necesidad, con una vieja abierta con otro `--perfil`).
+- Con `--prueba=` o las opciones de medida y diagnóstico, sin `--perfil=` o con un argumento que no conoce no arranca
+  (sale con 2): nunca cae en el perfil por defecto.
 - Accesibilidad con lector de pantalla (UIA) e información emergente.
 - Arrastrar pestañas entre ventanas; carpetas y edición de marcadores.
 - `blob:` y esquemas externos como `mailto:`.
