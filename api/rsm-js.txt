@@ -112,6 +112,7 @@ Runtime:: fn new_host_object(&mut self, class: ClassId, data: u64) -> Value
 Runtime:: fn new_host_object_for(&mut self, info: &CallInfo, class: ClassId, data: u64) -> HostResult
 Runtime:: fn new_host_set(&mut self, owner: Value) -> Value
 Runtime:: fn new_host_slot_key(&mut self) -> Value
+Runtime:: fn null_object(&mut self, realm: RealmId) -> Value
 Runtime:: fn object(&mut self) -> Value
 Runtime:: fn on_settled(&mut self, promise: Value, f: impl Fn(&mut Runtime, Result<Value, Value>) + 'static)
 Runtime:: fn own_data_property(&mut self, obj: Value, name: &str) -> Option<Value>
@@ -286,6 +287,8 @@ modules: ModuleRequest.specifier: String
 modules: struct DynamicImport
 modules: struct ModuleId(pub(crate) u32)
 modules: struct ModuleRequest
+runtime: Compile.function: bool
+runtime: Compile.trusted: bool
 runtime: Limits.call_depth: usize
 runtime: Limits.gc_stress: bool
 runtime: Limits.heap_bytes: usize
@@ -293,13 +296,14 @@ runtime: Limits.native_depth: u32
 runtime: Limits.parse_depth: u32
 runtime: Limits.stack_values: usize
 runtime: const MAX_REALMS: usize
+runtime: struct Compile
 runtime: struct Limits
 runtime: struct Runtime
 runtime: type CodeForEval = Rc<dyn Fn(&mut Runtime, Value) -> Option<Value>>
-runtime: type CompileGuard = Rc<dyn Fn(&mut Runtime, Value) -> Option<String>>
+runtime: type CompileGuard = Rc<dyn Fn(&mut Runtime, Value, Compile) -> Option<String>>
 use api::{ BudgetClock, CallInfo, ClassBuilder, ClassId, ErrorKind, ErrorType, HeapStats, HostArgs, HostResult, InterruptHandle, JsError, RealmId, Rooted, ValueType, WasmLoan, WasmLoans }
 use eval::{LazyWork, Prepared, compile_threads, set_compile_thread_init, spawn_background_compile, spawn_compile}
 use internal::internal_compiles
 use modules::{DynamicImport, ModuleId, ModuleRequest}
-use runtime::{CodeForEval, CompileGuard, Limits, MAX_REALMS, Runtime}
+use runtime::{CodeForEval, Compile, CompileGuard, Limits, MAX_REALMS, Runtime}
 use value::Value

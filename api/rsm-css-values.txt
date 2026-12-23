@@ -363,6 +363,7 @@ impl CssValue for AutoColor
 impl CssValue for AutoInteger
 impl CssValue for AutoLength
 impl CssValue for BgSize
+impl CssValue for Clip
 impl CssValue for ClipPath
 impl CssValue for Color
 impl CssValue for ColorScheme
@@ -394,6 +395,7 @@ impl CssValue for Length
 impl CssValue for LengthPercentage
 impl CssValue for LineHeight
 impl CssValue for ListStyleType
+impl CssValue for Locale
 impl CssValue for MarkerRef
 impl CssValue for NameList
 impl CssValue for Number
@@ -627,6 +629,8 @@ values::effects: BasicShape::Circle { radius: ShapeRadius, at: Point }
 values::effects: BasicShape::Ellipse { x: ShapeRadius, y: ShapeRadius, at: Point }
 values::effects: BasicShape::Inset { sides: [LengthPercentage; 4], radii: Option<Box<[Pair; 4]>> }
 values::effects: BasicShape::Polygon { evenodd: bool, points: Vec<(LengthPercentage, LengthPercentage)> }
+values::effects: Clip::Auto
+values::effects: Clip::Rect(Box<[AutoLength; 4]>)
 values::effects: ClipPath::None
 values::effects: ClipPath::Shape(Rc<BasicShape>, BgBox)
 values::effects: ClipPath::Url(UrlRef)
@@ -671,6 +675,7 @@ values::effects: TransitionProperty::None
 values::effects: const IDENTITY: Matrix
 values::effects: enum AnimationName
 values::effects: enum BasicShape
+values::effects: enum Clip
 values::effects: enum ClipPath
 values::effects: enum Easing
 values::effects: enum FilterOp
@@ -856,6 +861,8 @@ values::text: LineHeight::Number(f32)
 values::text: ListStyleType::Named(Ident)
 values::text: ListStyleType::None
 values::text: ListStyleType::Text(Rc<str>)
+values::text: Locale::Auto
+values::text: Locale::Lang(Rc<str>)
 values::text: Quotes::Auto
 values::text: Quotes::None
 values::text: Quotes::Pairs(Rc<[(Rc<str>, Rc<str>)]>)
@@ -888,6 +895,7 @@ values::text: enum FontFamily
 values::text: enum FontStyle
 values::text: enum LineHeight
 values::text: enum ListStyleType
+values::text: enum Locale
 values::text: enum Quotes
 values::text: enum TabSize
 values::text: enum TextOverflow

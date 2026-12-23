@@ -1185,7 +1185,7 @@ impl Window {
     }
     /// Lo que piden los documentos en blanco de los marcos (ver [`Host::blank_changed`]).
     pub fn blank_loads(&mut self) -> Vec<BlankLoad> {
-        self.run(|cx, rt| rsm_webapi_frames::loads::take(cx, rt)).unwrap_or_default()
+        self.run(rsm_webapi_frames::loads::take).unwrap_or_default()
     }
     /// Termino la peticion `id` de un documento en blanco; `natural`: el tamano de la imagen.
     pub fn blank_done(&mut self, id: u32, ok: bool, natural: Option<(u32, u32)>) {

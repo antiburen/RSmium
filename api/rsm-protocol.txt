@@ -455,7 +455,9 @@ msg: ToBrowser::Preconnect = 45 { page: PageId, doc: DocumentId, url: String, dn
 msg: ToBrowser::Reload = 25 { page: PageId, doc: DocumentId }
 msg: ToBrowser::SameDocumentNavigation = 22 { page: PageId, doc: DocumentId, url: String, replace: bool, key: String, id: String, state: Bytes, history_state: Bytes }
 msg: ToBrowser::SaveDocument = 34 { page: PageId, doc: DocumentId }
+msg: ToBrowser::ScrollPosition = 38 { page: PageId, doc: DocumentId, x: f32, y: f32 }
 msg: ToBrowser::ServiceWorker = 600 { page: PageId, doc: DocumentId, ctx: u32, data: Bytes }
+msg: ToBrowser::SessionStorage = 39 { page: PageId, doc: DocumentId, op: StorageOp }
 msg: ToBrowser::SetCookie = 14 { page: PageId, doc: DocumentId, line: String }
 msg: ToBrowser::Storage = 15 { page: PageId, doc: DocumentId, request: RequestId, op: StorageOp }
 msg: ToBrowser::TextInputState = 23 { page: PageId, editable: bool, caret: Rect }
@@ -521,9 +523,7 @@ msg: ToRenderer::PortMessage = 63 { page: PageId, doc: DocumentId, port: u64, da
 msg: ToRenderer::Resize = 13 { page: PageId, width: u32, height: u32, scale: f32 }
 msg: ToRenderer::RestoreSameDocument = 25 { page: PageId, doc: DocumentId, url: String, index: u32, history: HistoryView, user: bool, cancelable: bool }
 msg: ToRenderer::Screen = 34 { page: PageId, screen: Rect, avail: Rect, window: Rect }
-msg: ToRenderer::ScriptContext = 30 { page: PageId, doc: DocumentId, enabled: bool, cookies_allowed: bool, cookies: String, local: Vec<(String, String)>, visited: Vec<String>, referrer: String, history_length: u32, history: Box<HistoryView>, time_origin_ms: i64, navigation: ResourceTiming, navigation_kind: u32, redirects: u32, notifications: Option<bool>, clipboard_read: Option<bool>, cross_origin_isolated: bool, data_blocked: bool, features: u32, agent: u64 }
-msg: ToRenderer::ScriptContext = 30 { page: PageId, doc: DocumentId, enabled: bool, cookies_allowed: bool, cookies: String, local: Vec<(String, String)>, visited: Vec<String>, referrer: String, history_length: u32, time_origin_ms: i64, navigation: ResourceTiming, navigation_kind: u32, redirects: u32, notifications: Option<bool>, clipboard_read: Option<bool>, cross_origin_isolated: bool, data_blocked: bool, features: u32, agent: u64 }
-msg: ToRenderer::ScriptContext = 30 { page: PageId, doc: DocumentId, enabled: bool, cookies_allowed: bool, cookies: String, local: Vec<(String, String)>, visited: Vec<String>, referrer: String, history_length: u32, time_origin_ms: i64, navigation: ResourceTiming, navigation_kind: u32, redirects: u32, notifications: Option<bool>, clipboard_read: Option<bool>, cross_origin_isolated: bool, data_blocked: bool, features: u32, agent: u64, sandbox: u32 }
+msg: ToRenderer::ScriptContext = 30 { page: PageId, doc: DocumentId, enabled: bool, cookies_allowed: bool, cookies: String, local: Vec<(String, String)>, session: Box<SessionStorageView>, visited: Vec<String>, referrer: String, history_length: u32, history: Box<HistoryView>, time_origin_ms: i64, navigation: ResourceTiming, navigation_kind: u32, redirects: u32, notifications: Option<bool>, clipboard_read: Option<bool>, cross_origin_isolated: bool, data_blocked: bool, features: u32, agent: u64, sandbox: u32 }
 msg: ToRenderer::ServiceWorker = 600 { page: PageId, doc: DocumentId, ctx: u32, data: Bytes }
 msg: ToRenderer::SetColorScheme = 26 { scheme: ColorScheme }
 msg: ToRenderer::Shutdown = 28 {}
@@ -534,7 +534,8 @@ msg: ToRenderer::StorageReply = 24 { page: PageId, request: RequestId, result: S
 msg: ToRenderer::Surface = 4 { page: PageId, surface: u32, handle: u64, width: u32, height: u32 }
 msg: ToRenderer::SurfaceAck = 5 { page: PageId, surface: u32, buffer: u8 }
 msg: ToRenderer::TestEval = 200 { page: PageId, code: String }
-msg: ToRenderer::Thaw = 49 { page: PageId }
+msg: ToRenderer::Thaw = 49 { page: PageId, session: Option<StorageItems> }
+msg: ToRenderer::TraversalLeaving = 76 { page: PageId, doc: DocumentId, key: String }
 msg: ToRenderer::Visibility = 14 { page: PageId, visible: bool }
 msg: ToRenderer::WindowState = 68 { page: PageId, doc: DocumentId, state: WindowState }
 msg: ToRenderer::WsClosed = 104 { page: PageId, doc: DocumentId, socket: u32, code: u16, reason: String, clean: bool }
@@ -651,6 +652,7 @@ types: HistoryView.history_state: Bytes
 types: HistoryView.kind: u32
 types: HistoryView.length: u32
 types: HistoryView.position: u32
+types: HistoryView.scroll: Option<(f32, f32)>
 types: InputEvent::Focus = 12 { focused: bool }
 types: InputEvent::ImeCommit = 10 { text: String }
 types: InputEvent::ImeEnd = 11 {}
@@ -826,6 +828,8 @@ types: ResponseKind::Basic = 0
 types: ResponseKind::Cors = 1
 types: ResponseKind::Opaque = 2
 types: ResponseKind::OpaqueRedirect = 3
+types: SessionStorageView.items: StorageItems
+types: SessionStorageView.kept: bool
 types: StopFindAction::ActivateSelection = 2
 types: StopFindAction::Clear = 0
 types: StopFindAction::KeepSelection = 1
@@ -871,9 +875,12 @@ types: const MAX_VIDEO_SIDE: u32
 types: const MEDIA_TICKS: i64
 types: const MIN_AUDIO_RATE: u32
 types: const MSE_CODEC_AAC: u8
+types: const MSE_CODEC_FLAC: u8
 types: const MSE_CODEC_H264: u8
 types: const MSE_CODEC_HEVC: u8
+types: const MSE_CODEC_MP3: u8
 types: const MSE_CODEC_OPUS: u8
+types: const MSE_CODEC_VORBIS: u8
 types: const MSE_CODEC_VP9: u8
 types: enum BroadcastOp
 types: enum CacheMode
@@ -930,6 +937,7 @@ types: struct PopupFeatures
 types: struct Rect
 types: struct ResourceTiming
 types: struct ResponseHead
+types: struct SessionStorageView
 types: struct SurfaceLayout
 types: struct VideoRect
 types: type DocumentId = u64
@@ -937,6 +945,7 @@ types: type FrameId = u32
 types: type PageId = u32
 types: type PlayerId = u32
 types: type RequestId = u32
+types: type StorageItems = Vec<(String, String)>
 types::edit_flags: const CAN_COPY: u8
 types::edit_flags: const CAN_CUT: u8
 types::edit_flags: const CAN_DELETE: u8

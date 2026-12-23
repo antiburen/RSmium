@@ -13,6 +13,7 @@ history: Announce.cancelable: bool
 history: Announce.destination: Option<HistoryEntry>
 history: Announce.form: Option<&'a [(String, String)]>
 history: Announce.hash_change: bool
+history: Announce.held: Held<'a>
 history: Announce.kind: NavKind
 history: Announce.same_document: bool
 history: Announce.source: Option<NodeId>
@@ -25,11 +26,16 @@ history: Commit.kind: NavKind
 history: Commit.scroll: bool
 history: Commit.state: Vec<u8>
 history: Commit.url: Url
+history: Held.bytes: &'a [u8]
+history: Held.index: u32
+history: Held.popstate: bool
+history: Held.value: Value
 history: NavKind::Push
 history: NavKind::Reload
 history: NavKind::Replace
 history: NavKind::Traverse
 history: Outcome::Cancel
+history: Outcome::Deferred
 history: Outcome::Intercept
 history: Outcome::Proceed
 history: enum NavKind
@@ -40,6 +46,7 @@ history: fn deserialize(cx: &Cx, rt: &mut Runtime, bytes: &[u8], empty: Value) -
 history: fn ensure(cx: &Cx)
 history: fn fresh_id(cx: &Cx) -> String
 history: fn hash_changed(cx: &Cx, old: &Url, new: &Url)
+history: fn leaving(cx: &Cx, rt: &mut Runtime, key: &str) -> Res<()>
 history: fn popstate(cx: &Cx, rt: &mut Runtime, state: Value) -> Res<()>
 history: fn rewritable(cur: &Url, to: &Url) -> bool
 history: fn serialize(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<Vec<u8>>
@@ -50,8 +57,10 @@ history: fn traversed(cx: &Cx, rt: &mut Runtime, url: &str, index: u32, list: Op
 history: fn update_state(cx: &Cx, state: Vec<u8>)
 history: struct Announce<'a>
 history: struct Commit
+history: struct Held<'a>
 history: use rsm_webapi_host::history::{HistoryEntry, HistoryList}
 impl Announce<'_>
+impl Default for Held<'_>
 impl NavKind
 mod document
 mod history

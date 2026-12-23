@@ -30,11 +30,12 @@ Policy:: fn allows_worker(&self, url: &Url, doc: &Url) -> bool
 Policy:: fn connect_list(&self) -> Option<&[String]>
 Policy:: fn disposition(&self) -> Disposition
 Policy:: fn effective(&self, names: &[&str]) -> Option<&[String]>
-Policy:: fn eval_violation(&self) -> Option<(String, bool)>
+Policy:: fn eval_violation(&self, trusted: bool) -> Option<(String, bool)>
 Policy:: fn parse(header: &str) -> Policy
 Policy:: fn parse_list(header: &str) -> Vec<Policy>
 Policy:: fn parse_report_only(header: &str) -> Policy
 Policy:: fn parse_report_only_list(header: &str) -> Vec<Policy>
+Policy:: fn requires_trusted_types(&self) -> bool
 Policy:: fn script_url_list(&self, nonce: &str) -> Option<&[String]>
 Policy:: fn text(&self) -> &str
 Policy:: fn url_list(&self, names: &[&str], nonce: &str) -> Option<&[String]>
@@ -467,6 +468,7 @@ host: HistoryCommand::CancelTraverse { key: String }
 host: HistoryCommand::NavigationState { state: Vec<u8> }
 host: HistoryCommand::Scroll(HistoryScroll)
 host: HistoryCommand::Traverse { key: String }
+host: HistoryCommand::Traversed { url: String, index: u32 }
 host: HistoryScroll::Fragment
 host: HistoryScroll::Restore
 host: HistoryUpdate.history_state: Vec<u8>
@@ -623,6 +625,7 @@ host: LockEntry.name: String
 host: MediaAction::DefaultRate(f64)
 host: MediaAction::Load
 host: MediaAction::Muted(bool)
+host: MediaAction::Object(Option<u64>)
 host: MediaAction::Pause
 host: MediaAction::Play { promise: u32 }
 host: MediaAction::PreservesPitch(bool)
@@ -666,6 +669,7 @@ host: MseRequest::Buffered(Vec<(f64, f64)>)
 host: MseRequest::Duration(f64)
 host: MseRequest::Ended(bool)
 host: MseRequest::Error(u8, String)
+host: MseRequest::Gone
 host: MseRequest::Remove { track: u32, start: i64, end: i64 }
 host: MseRequest::Samples { track: u32, samples: Vec<MseSample>, data: Vec<u8> }
 host: MseRequest::Tracks(Vec<MseTrackInfo>)
@@ -785,6 +789,7 @@ host: ThreadServices: fn can_play_type(&self, mime: &str) -> &'static str
 host: ThreadServices: fn canvas_backend(&self) -> Option<Box<dyn crate::CanvasBackend>>
 host: ThreadServices: fn decode_image(&self, bytes: &[u8]) -> Option<crate::Bitmap>
 host: ThreadServices: fn digest(&self, algorithm: DigestAlgorithm, data: &[u8]) -> Option<Vec<u8>>
+host: ThreadServices: fn mse_webm(&self, mime: &str) -> bool
 host: ThreadServices: fn random_bytes(&self, out: &mut [u8])
 host: ThreadServices: fn wake(&self)
 host: ThreadServices: fn webgl2_enabled(&self) -> bool

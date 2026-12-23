@@ -76,6 +76,7 @@ Demuxer:: fn open(src: &dyn Source) -> Res<Demuxer>
 Demuxer:: fn seek(&mut self, src: &dyn Source, time_ns: i64) -> Res<()>
 Demuxer:: fn track(&self, number: u64) -> Option<&Track>
 Demuxer:: fn work(&self) -> usize
+Element:: fn abandon(&mut self, clock: Option<i64>)
 Element:: fn advancing(&self) -> bool
 Element:: fn awaits_stable(&self) -> bool
 Element:: fn current_time(&self, clock: Option<i64>) -> f64
@@ -168,6 +169,12 @@ Sps:: fn max_poc_lsb(&self) -> i32
 Sps:: fn min_cb(&self) -> u32
 Sps:: fn pic_size_in_ctbs(&self) -> u32
 StRps:: fn num_delta_pocs(&self) -> u32
+Stream:: fn kind(&self) -> Kind
+Stream:: fn new(kind: Kind) -> Stream
+Stream:: fn next(&mut self) -> Option<Item>
+Stream:: fn push(&mut self, data: &[u8])
+Stream:: fn rate(&self) -> u32
+Stream:: fn reset(&mut self)
 Stretcher:: fn process(&mut self, input: &[f32], hz: u32, speed: f64, out: &mut Vec<f32>, max_out: usize) -> usize
 Stretcher:: fn reset(&mut self)
 TimeRanges:: fn add(&mut self, start: f64, end: f64)
@@ -274,7 +281,10 @@ element: struct Markup
 element: struct Source
 fmp4: Codec::Aac { config: Vec<u8>, channels: u32, rate: u32 }
 fmp4: Codec::Avc { config: Vec<u8>, width: u32, height: u32, par: (u32, u32) }
+fmp4: Codec::Flac { info: Vec<u8>, channels: u32, rate: u32 }
 fmp4: Codec::Hevc { config: Vec<u8>, width: u32, height: u32, par: (u32, u32) }
+fmp4: Codec::Opus { head: Vec<u8>, channels: u32 }
+fmp4: Codec::Vp9 { width: u32, height: u32, par: (u32, u32) }
 fmp4: Error::Malformed(&'static str)
 fmp4: Error::Unsupported(&'static str)
 fmp4: Frame.discard: i64
@@ -501,6 +511,7 @@ impl ScalingLists
 impl SharedBytes for LocalBytes
 impl Sps
 impl StRps
+impl Stream
 impl Stretcher
 impl TimeRanges
 impl Track
@@ -549,6 +560,7 @@ mod mime
 mod mime::codec
 mod mp3
 mod mp4
+mod mpeg
 mod ogg
 mod ranges
 mod scale
@@ -607,10 +619,18 @@ mp4: Track.samples: u32
 mp4: Track.timescale: u32
 mp4: const MAX_CONFIG: usize
 mp4: enum Codec
+mp4: fn opus_head(d: &[u8]) -> Option<Vec<u8>>
 mp4: struct Demuxer
 mp4: struct Edit
 mp4: struct Smpb
 mp4: struct Track
+mpeg: Item::Format { rate: u32, channels: u32, config: Vec<u8> }
+mpeg: Item::Frame { data: Vec<u8>, samples: u32 }
+mpeg: Kind::Adts
+mpeg: Kind::Mp3
+mpeg: enum Item
+mpeg: enum Kind
+mpeg: struct Stream
 ogg: Event::End
 ogg: Event::Packet(Packet)
 ogg: Event::Progress
@@ -856,6 +876,7 @@ webm: enum Error
 webm: enum Next
 webm: enum TrackKind
 webm: fn opus_packet_duration_ns(p: &[u8]) -> Option<u64>
+webm: fn xiph_headers(b: &[u8]) -> Option<[Vec<u8>; 3]>
 webm: struct Demuxer
 webm: struct Frame
 webm: struct Track

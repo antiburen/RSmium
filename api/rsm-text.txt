@@ -156,6 +156,7 @@ db: FaceInfo.monospace: bool
 db: FaceInfo.postscript_name: String
 db: FaceInfo.stretch: (f32, f32)
 db: FaceInfo.style: FontStyle
+db: FaceInfo.system: Option<SystemFace>
 db: FaceInfo.unicode_ranges: [u32; 4]
 db: FaceInfo.variable: bool
 db: FaceInfo.weight: (f32, f32)
@@ -167,6 +168,7 @@ db: FamilyName::Monospace
 db: FamilyName::Named(String)
 db: FamilyName::SansSerif
 db: FamilyName::Serif
+db: FamilyName::Standard
 db: FamilyName::SystemUi
 db: FamilyName::UiMonospace
 db: FamilyName::UiSansSerif
@@ -392,6 +394,7 @@ font::name: Names.family: String
 font::name: Names.full_name: String
 font::name: Names.postscript_name: String
 font::name: Names.subfamily: String
+font::name: fn lookup(t: &[u8], id: u16) -> Option<String>
 font::name: fn parse(t: &[u8]) -> Names
 font::name: struct Names
 font::reader: Reader.d: &'a [u8]
@@ -565,6 +568,9 @@ shaper: struct ShapedRun
 shaper: struct TextShaper
 shaper: struct TextStyle
 shaper: struct VMetrics
+system: SystemFace.opsz: Option<f32>
+system: SystemFace.weights: Vec<f32>
+system: struct SystemFace
 unicode: fn bidi_class(c: u32) -> u8
 unicode: fn bracket(c: u32) -> Option<(u32, bool)>
 unicode: fn combining_class(c: u32) -> u8
@@ -919,3 +925,4 @@ use font::{Font, FontBytes, FontError, Tag}
 use glyph::{GlyphCache, GlyphMask, GlyphRenderOptions, Synthesis}
 use shape::ShapedGlyph
 use shaper::{ShapedRun, TextShaper, TextStyle, VMetrics}
+use system::SystemFace

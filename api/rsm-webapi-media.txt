@@ -16,6 +16,7 @@ mod capabilities
 mod media
 mod mse
 mod pip
+mod remote
 mod session
 mod texttracks
 mse: fn attach(cx: &Cx, rt: &mut Runtime, url: &str, node: NodeId) -> bool
@@ -27,6 +28,16 @@ pip: fn from_menu(cx: &Cx, n: NodeId)
 pip: fn notice(cx: &Cx, rt: &mut Runtime, n: NodeId, what: PipNotice) -> Res<()>
 pip: fn shadow_root(c: Cls) -> Cls
 pip: fn video(c: Cls) -> Cls
+remote: fn attach(cx: &Cx, rt: &mut Runtime, id: u64, node: NodeId) -> bool
+remote: fn detach(cx: &Cx, rt: &mut Runtime, node: NodeId)
+remote: fn down(cx: &Cx, rt: &mut Runtime, m: MediaDown) -> Res<()>
+remote: fn export(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<u64>
+remote: fn gone(cx: &Cx, from: u32)
+remote: fn hide_in_window(cx: &Cx, rt: &mut Runtime)
+remote: fn import(cx: &Cx, rt: &mut Runtime, id: u64) -> Res<Value>
+remote: fn is_handle(cx: &Cx, rt: &Runtime, v: Value) -> bool
+remote: fn tick(cx: &Cx, rt: &mut Runtime, node: NodeId)
+remote: fn up(cx: &Cx, from: u32, m: MediaUp)
 session: SessionInfo.album: String
 session: SessionInfo.artist: String
 session: SessionInfo.next: bool

@@ -56,6 +56,7 @@ renderer: Wake::Shown(PageId)
 renderer: Wake::Tick(PageId)
 renderer: Wake::Wheel(PageId, InputEvent)
 renderer: const ENGINE: EngineFactory
+renderer: const ENGINE_AUTOPLAY: EngineFactory
 renderer: enum Wake
 renderer: fn channel_limits() -> Limits
 renderer: fn child_main(factory: EngineFactory) -> !
@@ -121,7 +122,9 @@ renderer::engine: EngineHost: fn request_animation_frame(&mut self)
 renderer::engine: EngineHost: fn request_permission(&mut self, kind: PermissionKind) -> RequestId
 renderer::engine: EngineHost: fn same_document_navigation(&mut self, update: &rsm_webapi::HistoryUpdate)
 renderer::engine: EngineHost: fn save_document(&mut self)
+renderer::engine: EngineHost: fn scroll_position(&mut self, x: f32, y: f32)
 renderer::engine: EngineHost: fn service_worker(&mut self, ctx: u32, data: Vec<u8>)
+renderer::engine: EngineHost: fn session_storage(&mut self, op: StorageOp)
 renderer::engine: EngineHost: fn set_cookie(&mut self, line: &str)
 renderer::engine: EngineHost: fn set_cursor(&mut self, cursor: Cursor)
 renderer::engine: EngineHost: fn set_favicon(&mut self, width: u32, height: u32, rgba: Vec<u8>)
@@ -236,6 +239,7 @@ renderer::engine: PageEngine: fn return_agent(&mut self, agent: &mut Option<rsm_
 renderer::engine: PageEngine: fn return_peer(&mut self, host: &mut dyn EngineHost, now: Instant) -> Option<Instant>
 renderer::engine: PageEngine: fn script_context(&mut self, host: &mut dyn EngineHost, ctx: ScriptContext)
 renderer::engine: PageEngine: fn scrolled(&mut self, host: &mut dyn EngineHost, to: (f32, f32), serial: u32)
+renderer::engine: PageEngine: fn session_storage_changed(&mut self, items: Vec<(String, String)>)
 renderer::engine: PageEngine: fn set_color_scheme(&mut self, host: &mut dyn EngineHost, scheme: ColorScheme)
 renderer::engine: PageEngine: fn set_environment(&mut self, host: &mut dyn EngineHost, env: Arc<Environment>)
 renderer::engine: PageEngine: fn set_gl_layers(&mut self, host: &mut dyn EngineHost, on: bool)
@@ -255,6 +259,7 @@ renderer::engine: PageEngine: fn test_eval(&mut self, host: &mut dyn EngineHost,
 renderer::engine: PageEngine: fn thaw(&mut self, host: &mut dyn EngineHost)
 renderer::engine: PageEngine: fn tick(&mut self, host: &mut dyn EngineHost, now: Instant) -> Option<Instant>
 renderer::engine: PageEngine: fn timer_due(&self) -> Option<Instant>
+renderer::engine: PageEngine: fn traversal_leaving(&mut self, host: &mut dyn EngineHost, key: &str)
 renderer::engine: PageEngine: fn unload_document(&mut self, host: &mut dyn EngineHost)
 renderer::engine: PageEngine: fn wheel_seen(&mut self, host: &mut dyn EngineHost, event: &InputEvent)
 renderer::engine: PageEngine: fn window_state(&mut self, host: &mut dyn EngineHost, doc: DocumentId, state: rsm_protocol::WindowState)
@@ -276,6 +281,7 @@ renderer::engine: ScriptContext.notifications: Option<bool>
 renderer::engine: ScriptContext.redirects: u32
 renderer::engine: ScriptContext.referrer: String
 renderer::engine: ScriptContext.sandbox: u32
+renderer::engine: ScriptContext.session: Option<rsm_protocol::StorageItems>
 renderer::engine: ScriptContext.time_origin_ms: i64
 renderer::engine: ScriptContext.visited: Vec<String>
 renderer::engine: enum CoordMsg
@@ -290,6 +296,7 @@ renderer::engine: trait EngineHost
 renderer::engine: trait PageEngine
 renderer::engine: type EngineFactory = fn(EngineInit) -> Box<dyn PageEngine>
 renderer::page: fn create(init: EngineInit) -> Box<dyn PageEngine>
+renderer::page: fn create_with_autoplay(init: EngineInit) -> Box<dyn PageEngine>
 renderer::webgl: const ENV_NO_WEBGL2: &str
 renderer::webgl: const ENV_PROBE: &str
 renderer::webgl: fn deliver(ctx: u32, data: Vec<u8>)

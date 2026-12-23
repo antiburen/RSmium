@@ -10,19 +10,24 @@ AddressBook:: fn remove(&mut self, i: usize)
 AddressBook:: fn save(&mut self)
 History:: fn add_visit(&mut self, url: &str, title: &str, typed: bool)
 History:: fn clear_since(&mut self, since: i64)
+History:: fn contains(&self, url: &str) -> bool
 History:: fn entries(&self) -> &[HistoryEntry]
 History:: fn from_entries(mut entries: Vec<HistoryEntry>) -> History
 History:: fn remove(&mut self, url: &str)
 History:: fn set_title(&mut self, url: &str, title: &str)
 History:: fn top_sites(&self, n: usize) -> Vec<&HistoryEntry>
 LocalStorage:: fn apply(&self, partition: &str, origin: &str, op: &StorageOp) -> StorageResult
+LocalStorage:: fn area(&self, partition: &str, origin: &str) -> Vec<(String, String)>
 LocalStorage:: fn bytes(&self) -> usize
 LocalStorage:: fn clear(&self)
 LocalStorage:: fn clear_host(&self, host: &str)
 LocalStorage:: fn clear_origins(&self, goes: impl Fn(&str) -> bool)
+LocalStorage:: fn copy_from(&self, other: &LocalStorage)
 LocalStorage:: fn load(&self, items: Vec<(String, String, String, String)>)
 LocalStorage:: fn new() -> LocalStorage
+LocalStorage:: fn origins(&self) -> Vec<String>
 LocalStorage:: fn take_dirty(&self) -> Option<Vec<(String, String, String, String)>>
+LocalStorage:: fn version(&self) -> u64
 Offer:: fn origin(&self) -> &str
 Offer:: fn username(&self) -> &str
 PasswordStore:: fn accept(&mut self, offer: &Offer)
@@ -47,13 +52,18 @@ PasswordStore:: fn set_pref(&mut self, bit: u32, on: bool)
 PasswordStore:: fn upsert(&mut self, origin: &Origin, username: &str, password: &str) -> bool
 PasswordStore:: fn used(&mut self, i: usize)
 Profile:: fn download_dir(&self, custom_profile: bool) -> PathBuf
+Profile:: fn has_session_storage(&self) -> bool
 Profile:: fn is_bookmarked(&self, url: &str) -> bool
 Profile:: fn load_storage(&self) -> Vec<(String, String, String, String)>
 Profile:: fn memory() -> Profile
 Profile:: fn net_dir(&self) -> Option<PathBuf>
 Profile:: fn open(dir: &Path) -> Profile
+Profile:: fn read_session_back(&self) -> Vec<SessionBack>
+Profile:: fn read_session_storage(&self) -> Vec<SessionArea>
 Profile:: fn save(&mut self)
 Profile:: fn save_session(&mut self, windows: Vec<SessionWindow>)
+Profile:: fn save_session_back(&mut self, back: &[SessionBack])
+Profile:: fn save_session_storage(&mut self, areas: &[SessionArea])
 Profile:: fn save_storage(&self, items: Vec<(String, String, String, String)>)
 Profile:: fn toggle_bookmark(&mut self, url: &str, title: &str) -> bool
 SecretCopy:: fn copy(&mut self, cb: &mut dyn Clipboard, text: &str, now: Instant) -> bool
@@ -184,6 +194,24 @@ profile: Profile.downloads: Vec<DownloadRecord>
 profile: Profile.history: History
 profile: Profile.session: Vec<SessionWindow>
 profile: Profile.settings: Settings
+profile: SessionArea.items: Vec<(String, (String, String))>
+profile: SessionArea.tab: u32
+profile: SessionArea.url: String
+profile: SessionArea.window: u32
+profile: SessionBack.current: u32
+profile: SessionBack.entries: Vec<SessionEntry>
+profile: SessionBack.tab: u32
+profile: SessionBack.url: String
+profile: SessionBack.window: u32
+profile: SessionEntry.history_state: Bytes
+profile: SessionEntry.id: String
+profile: SessionEntry.key: String
+profile: SessionEntry.origin: Option<String>
+profile: SessionEntry.scroll: (f32, f32)
+profile: SessionEntry.skip: bool
+profile: SessionEntry.state: Bytes
+profile: SessionEntry.title: String
+profile: SessionEntry.url: String
 profile: SessionTab.pinned: bool
 profile: SessionTab.title: String
 profile: SessionTab.url: String
@@ -228,6 +256,9 @@ profile: struct DownloadRecord
 profile: struct History
 profile: struct HistoryEntry
 profile: struct Profile
+profile: struct SessionArea
+profile: struct SessionBack
+profile: struct SessionEntry
 profile: struct SessionTab
 profile: struct SessionWindow
 profile: struct Settings
