@@ -1057,3 +1057,29 @@ fn una_ventana_de_un_agente_sin_su_runtime_no_hace_nada() {
     pedir(&mut w);
     assert!(errors(&sh).is_empty(), "{:?}", errors(&sh));
 }
+
+#[test]
+fn en_un_marco_aislado_sin_scripts_no_corre_nada_de_lo_que_se_le_ponga() {
+    let (mut w, _) = window();
+    w.fire_load();
+    check(
+        &mut w,
+        r#"
+        window.ran = [];
+        const f = document.createElement('iframe'); f.setAttribute('sandbox', 'allow-same-origin'); document.body.appendChild(f);
+        const d = f.contentDocument;
+        // Quitar el atributo no cambia el documento que ya esta.
+        f.removeAttribute('sandbox');
+        d.write('<scr' + 'ipt>parent.ran.push("escrito")</scr' + 'ipt><p onclick="parent.ran.push(\'atributo\')">x</p>');
+        d.close();
+        d.querySelector('p').click();
+        const s = d.createElement('script'); s.textContent = 'parent.ran.push("insertado")'; d.body.appendChild(s);
+        f.contentWindow.setTimeout('parent.ran.push("reloj")', 0);
+        // Lo que la pagina de fuera pone en sus nodos si se oye, como en Chrome.
+        d.querySelector('p').addEventListener('click', () => ran.push('de fuera'));
+        d.querySelector('p').click();
+        "#,
+    );
+    w.run_tasks(100);
+    assert_eq!(js(&mut w, "ran.join()"), "de fuera");
+}
