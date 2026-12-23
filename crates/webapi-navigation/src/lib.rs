@@ -196,11 +196,10 @@ fn announce(cx: &cx::Cx, rt: &mut Runtime, a: &Announce) -> cx::Res<Outcome> {
 }
 
 /// La entrada actual cambio: `currententrychange`, `dispose` y lo interceptado.
-fn changed(cx: &cx::Cx, rt: &mut Runtime, kind: NavKind) -> cx::Res<()> {
-    if let Some((module, f)) = hook(cx, rt, "changed")? {
-        bind::call(cx, rt, f, module, &[kind_number(kind)])?;
-    }
-    Ok(())
+/// Devuelve si el cambio es el de una navegacion interceptada.
+fn changed(cx: &cx::Cx, rt: &mut Runtime, kind: NavKind) -> cx::Res<bool> {
+    let Some((module, f)) = hook(cx, rt, "changed")? else { return Ok(false) };
+    Ok(bind::call(cx, rt, f, module, &[kind_number(kind)])? == Value::TRUE)
 }
 
 fn buffer_or_undefined(cx: &cx::Cx, rt: &mut Runtime, bytes: &[u8]) -> cx::Res<Value> {
@@ -360,7 +359,9 @@ const NATIVES: &[(&str, Native)] = &[
         let old = page::doc_url(cx);
         let commit = Commit { kind, url: url.clone(), state, history_state, history_value, scroll };
         history::commit(cx, rt, commit)?;
+        // A un fragmento: `popstate` y `hashchange`, como `location.hash`.
         if scroll {
+            history::popstate(cx, rt, Value::NULL)?;
             history::hash_changed(cx, &old, &url);
         }
         Ok(Value::UNDEFINED)

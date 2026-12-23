@@ -196,11 +196,14 @@ pub fn commit(cx: &Cx, rt: &mut Runtime, c: Commit) -> Res<()> {
             p.history.replace(entry, c.history_state.clone());
         }
         p.url = c.url;
+        // Sin `<base>`, las URL relativas se resuelven contra la del documento.
+        p.base_cache = None;
     }
     let g = rt.global_object();
     cx.slot_set(rt, g, "historyState", c.history_value)?;
     cx.host().history_update(HistoryUpdate { url, replace, scroll: c.scroll, key, id, state: c.state, history_state: c.history_state });
-    crate::changed(cx, rt, c.kind)
+    crate::changed(cx, rt, c.kind)?;
+    Ok(())
 }
 
 /// `navigation.updateCurrentEntry`: solo cambia el estado de la entrada actual.
@@ -288,14 +291,19 @@ pub fn traversed(cx: &Cx, rt: &mut Runtime, url: &str, index: u32, list: Option<
             None => p.history.traverse_in_document(index),
         }
         p.url = new.clone();
+        // Sin `<base>`, las URL relativas se resuelven contra la del documento.
+        p.base_cache = None;
     }
     let bytes = cx.page.borrow().history.current().history_state.clone();
     let state = deserialize(cx, rt, &bytes, Value::NULL)?;
     let g = rt.global_object();
     cx.slot_set(rt, g, "historyState", state)?;
-    crate::changed(cx, rt, NavKind::Traverse)?;
+    let intercepted = crate::changed(cx, rt, NavKind::Traverse)?;
     popstate(cx, rt, state)?;
-    hash_changed(cx, &old, &new);
+    // Como Chrome: interceptado, el recorrido no dispara `hashchange`.
+    if !intercepted {
+        hash_changed(cx, &old, &new);
+    }
     Ok(())
 }
 

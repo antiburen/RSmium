@@ -343,6 +343,11 @@ impl Doc {
     /// Anota en el historial una navegacion dentro del documento.
     pub(crate) fn note_same_document(&mut self, host: &mut dyn Host, update: &rsm_webapi::HistoryUpdate) {
         host.same_document_navigation(update);
+        self.record_same_document(update);
+    }
+
+    /// Lo que el motor guarda de una entrada ya avisada al navegador.
+    pub(crate) fn record_same_document(&mut self, update: &rsm_webapi::HistoryUpdate) {
         if !update.replace {
             if self.entry_scroll.len() < MAX_ENTRY_SCROLLS {
                 let doc = self.dom.doc();

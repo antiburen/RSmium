@@ -100,7 +100,11 @@ pub fn fragment(cx: &Cx, rt: &mut Runtime, url: Url, replace: bool, user: bool, 
     a.state = &state;
     match history::announce(cx, rt, &a)? {
         Outcome::Cancel => return Ok(()),
-        Outcome::Intercept => return intercepted(cx, rt, kind, url),
+        // Como Chrome: a un fragmento, interceptada, `popstate` si y `hashchange` no.
+        Outcome::Intercept => {
+            intercepted(cx, rt, kind, url)?;
+            return history::popstate(cx, rt, Value::NULL);
+        }
         Outcome::Proceed => {}
     }
     let commit = Commit { kind, url: url.clone(), state, history_state: Vec::new(), history_value: Value::NULL, scroll: true };

@@ -85,3 +85,87 @@ fn nothing_in_navigation_goes_through_the_page() {
     assert!(log.starts_with("pchs") && log.contains("fcc5"), "{log}");
     assert_eq!(t.js("seen.filter(k => k !== 'Object.prototype.then').join(' ')"), "");
 }
+
+/// El titulo es de la entrada en la que se puso: el de antes de una entrada nueva llega delante
+/// de ella, y el de despues, detras (comprobado con `Page.getNavigationHistory` de Chrome).
+#[test]
+fn a_title_stays_with_the_entry_it_was_set_on() {
+    let mut t = page();
+    for (step, want) in [
+        ("document.title = 'a'; history.pushState(null, '', '#1'); document.title = 'b'", "a +#1 b"),
+        ("history.pushState(null, '', '#2')", "+#2"),
+        ("document.title = 'c'; history.replaceState(null, '', '#3'); document.title = 'd'", "=#3 d"),
+        ("onpopstate = () => document.title = 'pop'; onhashchange = () => document.title = 'hc'; location.hash = 'h'", "+#h pop hc"),
+        ("onpopstate = onhashchange = null; history.pushState(null, '', '#6'); document.querySelector('title').textContent = 'tf'", "+#6 tf"),
+        (
+            "document.title = 'g'; history.pushState(null, '', '#7'); document.title = 'h'; history.pushState(null, '', '#8'); document.title = 'i'",
+            "g +#7 h +#8 i",
+        ),
+        ("document.title = 'j'; location.hash = 'k'", "j +#k"),
+    ] {
+        t.host.entry_log.clear();
+        t.js(step);
+        t.settle();
+        assert_eq!(t.host.entry_log.join(" "), want, "{step}");
+    }
+}
+
+/// Asignar sobre `navigation` y sobre los nombres de sus interfaces, antes y despues de cargar
+/// el modulo, deja la propiedad como en Chrome y no pasa por nada que la pagina haya cambiado.
+#[test]
+fn assigning_over_the_navigation_names_does_not_go_through_the_page() {
+    let mut t = page();
+    t.js(TRAPS);
+    t.js("var out = '';
+        const props = ['navigation', 'NavigationHistoryEntry', 'NavigateEvent', 'Navigation', 'NavigationDestination',
+            'NavigationTransition', 'NavigationCurrentEntryChangeEvent', 'NavigationActivation'];
+        const flags = n => { const d = gopd(window, n); return ('value' in d ? 'data' : 'accessor') + (d.writable ? ' w' : '') + (d.enumerable ? ' e' : '') + (d.configurable ? ' c' : ''); };
+        var go = () => {
+            spy();
+            // Sin cargar el modulo todavia.
+            for (let i = 0; i < 3; i++) window[props[i]] = i;
+            // Lo carga uno que no se ha tocado.
+            out += typeof NavigationActivation + ';';
+            for (let i = 3; i < props.length; i++) window[props[i]] = i;
+            for (let i = 0; i < props.length; i++) out += window[props[i]] + ' ' + flags(props[i]) + ';';
+        };
+        go(); on = false; ''");
+    t.settle();
+    let want = "function;0 data w e c;1 data w c;2 data w c;3 data w c;4 data w c;5 data w c;6 data w c;7 data w c;";
+    assert_eq!(t.js("out"), want);
+    assert_eq!(t.js("seen.filter(k => k !== 'Object.prototype.then').join(' ')"), "");
+}
+
+/// Como Chrome: interceptada, una navegacion a un fragmento y un recorrido disparan `popstate`
+/// pero no `hashchange`; y las URL relativas pasan a resolverse contra la nueva.
+#[test]
+fn intercepted_navigations_fire_popstate_but_not_hashchange() {
+    let mut t = page();
+    t.js("var log = '', mode = true;
+        onpopstate = () => log += 'p';
+        onhashchange = () => log += 'h';
+        navigation.onnavigate = e => { if (mode) e.intercept({ handler() { log += 'i'; } }); }; ''");
+    for (step, want) in [
+        ("location.hash = 'a'", "ip"),
+        ("location.replace('#b')", "ip"),
+        ("history.pushState(null, '', '#c')", "i"),
+        ("navigation.navigate('#d')", "i"),
+        ("location.href = '?q'", "i"),
+        ("mode = false; location.hash = 'e'", "ph"),
+        ("navigation.navigate('#f')", "ph"),
+    ] {
+        t.js("log = ''");
+        t.js(step);
+        t.tick(20).settle();
+        assert_eq!(t.js("log"), want, "{step}");
+    }
+    assert_eq!(t.js("document.baseURI"), "https://example.test/dir/page.html?q#f");
+    for (intercept, want) in [(true, "ip"), (false, "ph")] {
+        t.js(&format!("mode = {intercept}; log = ''"));
+        let index = if intercept { 0 } else { 1 };
+        let url = if intercept { "https://example.test/dir/page.html" } else { "https://example.test/dir/page.html#a" };
+        t.page.restore_same_document(&mut t.host, url, index);
+        t.tick(20).settle();
+        assert_eq!(t.js("log"), want, "traversal, intercept = {intercept}");
+    }
+}
