@@ -169,11 +169,14 @@ impl Tab {
             _ => None,
         };
         let reload = matches!(transition, Transition::Reload | Transition::BackForward(_));
-        // Volver a la misma direccion devuelve donde se estaba, tenga o no origen, y el documento
-        // que se cargue sigue siendo el de las entradas que compartian el suyo.
+        // Volver a la misma direccion devuelve donde se estaba, tenga o no origen.
         if let Some(old) = old.filter(|old| reload && old.url == e.url) {
             e.state.scroll = old.state.scroll;
-            e.state.group = old.state.group;
+            // El documento que se cargue sigue siendo el de las entradas que compartian el suyo
+            // solo si llega con el mismo origen: con otro, o uno opaco, estrena grupo.
+            if same_origin(old, e) {
+                e.state.group = old.state.group;
+            }
             // Lo escrito, al recorrer el historial y al cargar una entrada restaurada o
             // descartada; recargar a la vista empieza de cero, como en Chrome.
             let loaded = old.doc.is_some_and(|d| Some(d.0) == self.page);
@@ -596,6 +599,30 @@ mod tests {
         let view = t.history_view_after(&e, Transition::Reload, false);
         assert_eq!(seen(&view), ["https://d.test/"]);
         assert!(view.from.is_none(), "no se cuenta de donde viene si es de otro origen");
+    }
+
+    /// Cargada otra vez, la entrada solo sigue siendo del documento de sus vecinas si llega con su mismo origen.
+    #[test]
+    fn a_document_of_another_origin_does_not_join_the_entries_of_the_old_one() {
+        let opaque = || Some(Url::parse("data:text/html,x").unwrap().origin());
+        for (before, after, joins) in [(None, None, true), (None, opaque(), false), (opaque(), None, false), (opaque(), opaque(), false)] {
+            let mut t = tab(&["https://a.test/"]);
+            t.page = Some(1);
+            t.entries[0].state.origin = before;
+            let state = EntryState { history_state: vec![7], ..Default::default() };
+            let pushed = t.same_document_entry(Url::parse("https://a.test/b").unwrap(), false, state);
+            t.commit_entry(pushed, Transition::Link, false);
+            let mut e = entry("https://a.test/b", 9);
+            e.state.origin = after;
+            t.prepare_entry(&mut e, Transition::Reload, false);
+            let view = t.history_view_after(&e, Transition::Reload, false);
+            assert_eq!(!view.history_state.0.is_empty(), joins);
+            assert_eq!(view.entries.iter().filter(|e| e.same_document).count() == 2, joins);
+            t.commit_entry(e, Transition::Reload, false);
+            // Lo que se dijo al documento es lo que queda apuntado.
+            assert_eq!(t.entries[0].doc == t.entries[1].doc, joins);
+            assert_eq!(t.entries[0].state.group == t.entries[1].state.group, joins);
+        }
     }
 
     #[test]

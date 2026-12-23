@@ -1453,6 +1453,21 @@ impl Processes {
         }
     }
 
+    /// Las restricciones `sandbox` de un documento de `page` con esa CSP: las de su directiva y las
+    /// que imponga su pestana.
+    fn document_sandbox(&self, page: PageId, csp: &[String]) -> u32 {
+        let from_csp = rsm_protocol::sandbox::from_csp(csp.iter().map(String::as_str));
+        rsm_protocol::sandbox::inherit(self.tab_sandbox(page), from_csp)
+    }
+
+    /// Si el documento de esa respuesta tendra en `page` un origen opaco: el visor de PDF, o
+    /// `sandbox` sin `allow-same-origin`. El historial lo necesita antes de cargarlo.
+    pub fn opaque_document(&self, page: PageId, head: &rsm_net::ResponseHead) -> bool {
+        let csp = crate::csp::document_headers(head.headers.get_all("content-security-policy"));
+        broker::is_pdf_mime(head.headers.get("content-type").unwrap_or(""))
+            || !rsm_protocol::sandbox::allows(self.document_sandbox(page, &csp), rsm_protocol::sandbox::SAME_ORIGIN)
+    }
+
     /// Empieza un documento: fija lo que el navegador sabe de el y cancela lo anterior.
     pub fn load_document(&mut self, page: PageId, head: &rsm_net::ResponseHead, referrer: String, history_length: u32) -> Option<DocumentId> {
         let pdf = broker::is_pdf_mime(head.headers.get("content-type").unwrap_or(""));
@@ -1468,9 +1483,8 @@ impl Processes {
         self.document_clients_gone(page);
         let old_csp = self.pages.get(&page).map(|p| p.tree.csp.clone()).unwrap_or_default();
         let csp = crate::csp::document_headers(head.headers.get_all("content-security-policy"));
-        // Las de la directiva `sandbox` de su respuesta y las que imponga su pestana.
-        let from_csp = rsm_protocol::sandbox::from_csp(csp.iter().map(String::as_str));
-        let sandbox = rsm_protocol::sandbox::inherit(self.tab_sandbox(page), from_csp);
+        let sandbox = self.document_sandbox(page, &csp);
+        let opaque = self.opaque_document(page, head);
         self.set_csp(page, csp);
         self.retire_gl(page);
         self.cancel_dialog(page);
@@ -1490,7 +1504,6 @@ impl Processes {
         let kind = std::mem::take(&mut p.navigation_kind);
         let history = std::mem::take(&mut p.history);
         let url = head.url.clone();
-        let opaque = pdf || !rsm_protocol::sandbox::allows(sandbox, rsm_protocol::sandbox::SAME_ORIGIN);
         let origin = if opaque { Origin::new_opaque() } else { url.origin() };
         let secure = url.origin().is_potentially_trustworthy();
         // El visor de PDF no ejecuta scripts: nunca aislado.

@@ -1697,9 +1697,9 @@ impl App {
         });
         self.s.procs.set_navigation_kind(page, kind);
         // La entrada nueva, antes de cargar: el documento ve el historial desde el principio.
-        let pdf = crate::host::broker::is_pdf_mime(head.headers.get("content-type").unwrap_or(""));
         let mut entry = Entry { url: head.url.clone(), title: String::new(), favicon: None, post: false, doc: None, state: Default::default() };
-        entry.state.origin = pdf.then(rsm_url::Origin::new_opaque);
+        // Con un origen opaco (`sandbox`, el visor de PDF) no comparte nada con las demas entradas.
+        entry.state.origin = self.s.procs.opaque_document(page, &head).then(rsm_url::Origin::new_opaque);
         {
             let tb = &self.windows[w].tabs[t];
             let (tr, replace) = tb.nav.as_ref().map_or((Transition::Link, false), |n| (n.transition, n.replace));

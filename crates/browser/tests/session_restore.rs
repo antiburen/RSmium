@@ -11,6 +11,7 @@ use rsmium::profile::Profile;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -76,16 +77,24 @@ fn server() -> (u16, Asked) {
     const DOC: &str = "<!doctype html><title>doc</title><body style='height:5000px'><script>\
         var n = +(sessionStorage.getItem('c') || 0) + 1; sessionStorage.setItem('c', n); setInterval(function () { \
         document.title = ['d', n, location.pathname.slice(5) || 'a', history.state ? history.state.p : '-', Math.round(scrollY)].join('_') }, 20)</script>";
+    // En el titulo, si se ha cargado o ha recibido `popstate`, su origen, `history.state.p` y la ultima
+    // parte de su direccion.
+    const CAGE: &str = "<!doctype html><title>caja</title><script>function ver(como) { document.title = [como, \
+        origin === 'null' ? 'opaco' : 'sitio', history.state ? history.state.p : '-', location.pathname.split('/').pop()].join('_') } \
+        onpopstate = function () { ver('pop') }; ver('carga')</script>";
+    const POSTS: &str = "<!doctype html><title>publica</title><form method=post action='/?enviado'><input name=a value=1></form>";
     // Pone en el titulo las cookies que ve.
     const COOKIE: &str = "<!doctype html><title>galleta</title><script>document.title = 'c_' + (document.cookie || 'ninguna')</script>";
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = l.local_addr().unwrap().port();
     let asked: Asked = Arc::default();
     let log = asked.clone();
+    let caged = Arc::new(AtomicUsize::new(0));
     std::thread::spawn(move || {
         for s in l.incoming() {
             let Ok(mut s) = s else { continue };
             let log = log.clone();
+            let caged = caged.clone();
             std::thread::spawn(move || {
                 let mut buf = Vec::new();
                 let mut b = [0u8; 4096];
@@ -96,8 +105,10 @@ fn server() -> (u16, Asked) {
                             Ok(n) => buf.extend_from_slice(&b[..n]),
                         }
                     }
+                    // Una peticion con cuerpo se apunta con su metodo y cierra la conexion: el cuerpo no se lee.
+                    let post = buf.starts_with(b"POST ");
                     if let Some(q) = String::from_utf8_lossy(&buf).split_whitespace().nth(1).and_then(|p| p.strip_prefix("/?")) {
-                        log.lock().unwrap().push(q.to_string());
+                        log.lock().unwrap().push(if post { format!("POST {q}") } else { q.to_string() });
                     }
                     let asks = |path: &str| buf.starts_with(format!("GET {path} ").as_bytes());
                     // Una cookie de sesion.
@@ -105,6 +116,11 @@ fn server() -> (u16, Asked) {
                         "Set-Cookie: sesion=abc; Path=/\r\n"
                     } else if asks("/formulario/privado") {
                         "Cache-Control: no-store\r\n"
+                    } else if (asks("/caja") || asks("/caja/dos")) && caged.fetch_add(1, Ordering::Relaxed) > 0 {
+                        // Solo la primera respuesta llega sin encerrar.
+                        "Content-Security-Policy: sandbox allow-scripts\r\n"
+                    } else if post {
+                        "Connection: close\r\n"
                     } else {
                         ""
                     };
@@ -122,6 +138,10 @@ fn server() -> (u16, Asked) {
                         FORM
                     } else if asks("/doc") || asks("/doc/b") || asks("/doc/c") {
                         DOC
+                    } else if asks("/caja") || asks("/caja/dos") {
+                        CAGE
+                    } else if asks("/publica") {
+                        POSTS
                     } else if asks("/alta") || asks("/alta/dos") {
                         TALL
                     } else {
@@ -129,7 +149,7 @@ fn server() -> (u16, Asked) {
                     };
                     buf.clear();
                     let out = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n{set}Content-Length: {}\r\n\r\n{body}", body.len());
-                    if s.write_all(out.as_bytes()).is_err() {
+                    if s.write_all(out.as_bytes()).is_err() || post {
                         return;
                     }
                 }
@@ -849,5 +869,49 @@ fn a_restored_or_duplicated_tab_goes_back_within_its_document_without_loading_it
     assert_eq!(menu("atras.txt"), ["Some(GoToEntry(1", "Some(GoToEntry(0", sep, all]);
     assert_eq!(menu("adelante.txt"), ["Some(GoToEntry(2", "Some(GoToEntry(3", sep, all]);
     assert_eq!(menu("largo.txt"), ["Some(GoToEntry(1", "Some(GoToEntry(0", sep, all]);
+    b.remove();
+}
+
+/// Una recarga que llega encerrada (CSP `sandbox`) es un documento de otro origen: ni recibe el estado del
+/// anterior ni las demas entradas de aquel pasan a ser suyas.
+#[test]
+fn a_reload_that_comes_back_sandboxed_gets_none_of_the_state_of_the_old_document() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let b = Browser::new("caja");
+    b.run(
+        &[
+            format!("navegar http://127.0.0.1:{}/caja\nesperar_carga\nesperar_titulo carga_sitio_-_caja 180\n", b.port),
+            "clic 200 300\njs history.replaceState({ p: 1 }, ''); history.pushState({ p: 2 }, '', '/caja/dos'); document.title = 'puestas'\n".into(),
+            "esperar_titulo puestas 180\ntecla f5\nesperar_titulo carga_opaco_-_dos 180\n".into(),
+            // Dentro del documento encerrado se sigue yendo y viniendo sin cargar; a la entrada del anterior se
+            // carga.
+            "clic 200 300\njs history.pushState({ p: 3 }, ''); document.title = 'tres'\nesperar_titulo tres 180\n".into(),
+            "tecla alt+left\nesperar_titulo pop_opaco_-_dos 180\ntecla alt+right\nesperar_titulo pop_opaco_3_dos 180\n".into(),
+            "tecla alt+left\nesperar_titulo pop_opaco_-_dos 180\ntecla alt+left\nesperar_titulo carga_opaco_-_caja 180\nsalir\n".into(),
+        ]
+        .concat(),
+    );
+    b.remove();
+}
+
+/// Recargar o duplicar lo que llego de enviar un formulario pide la direccion: nunca vuelve a enviarlo.
+#[test]
+fn reloading_or_duplicating_the_answer_to_a_form_does_not_send_it_again() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let b = Browser::new("envio");
+    b.run(
+        &[
+            format!("navegar http://127.0.0.1:{}/publica\nesperar_carga\nesperar_titulo publica 180\n", b.port),
+            "js document.forms[0].submit()\nesperar_titulo lista 180\n".into(),
+            "tecla f5\nesperar 300\nesperar_carga\njs document.title = 'recargada'\nesperar_titulo recargada 180\n".into(),
+            "orden duplicar\nesperar 300\nesperar_carga\njs document.title = 'copia'\nesperar_titulo copia 180\nsalir\n".into(),
+        ]
+        .concat(),
+    );
+    assert_eq!(b.take_asked(), ["POST enviado", "enviado", "enviado"]);
     b.remove();
 }
