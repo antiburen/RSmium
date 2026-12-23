@@ -528,7 +528,6 @@ cx: Cx.terminated: Cell<bool>
 cx: Cx.wk: crate::worker::Workers
 cx: DocSlot::Owned(Box<Document>)
 cx: DocSlot::Parsing(Box<Parser>)
-cx: Finalized.keepers: Vec<u64>
 cx: Finalized.late: Vec<u64>
 cx: Finalized.objs: Vec<u64>
 cx: Finalized.wraps: Vec<u64>
@@ -547,8 +546,6 @@ cx: Listener.removed: Rc<Cell<bool>>
 cx: Listener.ty: Rc<str>
 cx: Slab.items: Vec<Option<(u32, ObjData)>>
 cx: State.docs: FastMap<NodeId, crate::obj::DocInfo>
-cx: State.keeper_root: FastMap<u64, NodeId>
-cx: State.keeper_serial: u32
 cx: State.layer_entries: u32
 cx: State.listener_serial: u64
 cx: State.listeners: FastMap<u64, Vec<Listener>>
@@ -558,12 +555,12 @@ cx: State.owner_doc: FastMap<NodeId, NodeId>
 cx: State.pending_free: Vec<NodeId>
 cx: State.pins: FastMap<NodeId, u32>
 cx: State.ran: Vec<String>
-cx: State.root_keeper: FastMap<NodeId, (Value, u64)>
 cx: State.template_of: FastMap<NodeId, NodeId>
 cx: State.wrap_serial: u32
 cx: State.wraps: Vec<Wrap>
 cx: State.written: FastMap<NodeId, (String, usize)>
 cx: Wrap.data: u64
+cx: Wrap.keeps: bool
 cx: Wrap.node: Option<NodeId>
 cx: Wrap.val: Value
 cx: const UNDEF: HostResult
