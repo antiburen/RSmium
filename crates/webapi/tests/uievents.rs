@@ -209,3 +209,24 @@ asignado mio {"value":"mio","writable":true,"enumerable":true,"configurable":tru
     let (got, want): (Vec<&str>, Vec<&str>) = (got.lines().collect(), want.lines().collect());
     assert_eq!(got, want);
 }
+
+#[test]
+fn en_los_manejadores_de_svg_el_parametro_es_evt_y_event_el_de_la_ventana() {
+    let (mut w, sh) = window_with(
+        "<!DOCTYPE html><svg><g id=a onclick=\"r = [evt.type, event.type, evt === event, typeof event]\"/>\
+        <g id=b onclick=\"var event = 'propio'; s = [event, evt.type]\"/></svg>",
+        Default::default(),
+    );
+    check(
+        &mut w,
+        r#"
+        document.getElementById('a').dispatchEvent(new Event('click'));
+        eq(r.join(), 'click,click,true,object');
+        document.getElementById('b').dispatchEvent(new Event('click'));
+        eq(s.join(), 'propio,click');
+        // `event` no es un parametro: solo lo es `evt`.
+        eq(document.getElementById('a').onclick.toString().split('{')[0].includes('(evt)'), true);
+        "#,
+    );
+    assert!(errors(&sh).is_empty(), "{:?}", errors(&sh));
+}

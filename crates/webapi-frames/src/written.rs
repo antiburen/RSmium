@@ -8,13 +8,14 @@
 //! (Chrome lo aborta); un marco con documento propio no vuelve a dar `load` en su elemento; el
 //! documento en blanco de un marco no se pinta.
 
-use rsm_dom::Document;
+use rsm_dom::{Document, NodeId};
 use rsm_html::Notification;
 use rsm_js::{Runtime, Value};
 use rsm_webapi_core::blank::{in_realm, is_retired, up};
 use rsm_webapi_core::cx::{Cx, DocSlot, Res};
 use rsm_webapi_core::events::{self, Tgt};
-use rsm_webapi_core::{eventloop, scripts};
+use rsm_webapi_core::{agent, eventloop, scripts};
+use std::rc::Rc;
 
 /// Abre el documento para escribir en el. `false` si este documento no lo admite: su ventana ya no
 /// esta activa o se esta yendo (`beforeunload`, `pagehide`, `unload`).
@@ -33,8 +34,9 @@ pub fn open(cx: &Cx, rt: &mut Runtime) -> Res<bool> {
     }
     events::erase_listeners(cx, rt)?;
     rsm_webapi_core::domcore::clear_document(cx, rt)?;
-    // La URL pasa a ser la de quien escribe, que en un marco en blanco es quien lo contiene.
-    let url = up(cx).map(|(p, _)| {
+    // La URL pasa a ser la del documento que lo abre, sin fragmento si es otro. La CSP y el
+    // `sandbox` siguen siendo los de este.
+    let url = caller(cx, rt).map(|p| {
         let mut u = p.page.borrow().url.clone();
         u.set_fragment(None);
         u
@@ -65,6 +67,22 @@ pub fn open(cx: &Cx, rt: &mut Runtime) -> Res<bool> {
     Ok(true)
 }
 
+/// El documento de quien llama, si es otro: uno que contiene a este o cualquiera del agente.
+fn caller(cx: &Cx, rt: &Runtime) -> Option<Rc<Cx>> {
+    let r = rt.caller_realm();
+    if Some(r) == cx.realm.get() {
+        return None;
+    }
+    let mut root = cx.self_rc();
+    while let Some((p, _)) = up(&root) {
+        if p.realm.get() == Some(r) {
+            return Some(p);
+        }
+        root = p;
+    }
+    agent::of(&root)?.0.window(r).map(|x| x.1)
+}
+
 /// `document.close()`: solo cierra lo que abrio [`open`].
 #[doc(hidden)] // para rsm-webapi
 pub fn close(cx: &Cx, rt: &mut Runtime) -> Res<()> {
@@ -91,10 +109,14 @@ pub fn close(cx: &Cx, rt: &mut Runtime) -> Res<()> {
 /// recoge el motor).
 #[doc(hidden)] // para rsm-webapi
 pub fn nodes(cx: &Cx, notes: Vec<Notification>) {
+    let mut csp = Vec::new();
     cx.with_host(|h, d| {
         for note in notes {
             match note {
-                Notification::ElementInserted(n) => h.node_inserted(d, n),
+                Notification::ElementInserted(n) => {
+                    csp.extend(meta_csp(d, n));
+                    h.node_inserted(d, n);
+                }
                 Notification::ElementClosed(n) => h.text_changed(d, n),
             }
         }
@@ -107,6 +129,17 @@ pub fn nodes(cx: &Cx, notes: Vec<Notification>) {
             n = c;
         }
     });
+    // Antes de que corra el script que siga.
+    for c in csp {
+        cx.page.borrow_mut().scripts.policies.extend(rsm_webapi_core::CspPolicy::parse_list(&c));
+    }
+}
+
+/// La CSP de un `<meta>` escrito dentro de `<head>`.
+fn meta_csp(d: &Document, n: NodeId) -> Option<String> {
+    let e = d.element(n).filter(|e| e.is_html("meta"))?;
+    let csp = e.attr("http-equiv").is_some_and(|h| h.trim_ascii().eq_ignore_ascii_case("content-security-policy"));
+    (csp && d.ancestors(n).any(|a| d.element(a).is_some_and(|e| e.is_html("head")))).then(|| e.attr("content").unwrap_or("").to_string())
 }
 
 /// [`scripts::pump_written`] contando que hay un script de lo escrito en marcha.

@@ -22,7 +22,9 @@ da la forma de encima.
 `document.open()`, `write()` y `close()` actúan como en Chrome también sobre el documento ya cargado de la página: `open`
 borra oyentes y manejadores (los globales y los temporizadores siguen), vacía el documento y lo escrito se analiza y se
 maqueta según llega; `write` sin punto de inserción lo abre solo, salvo desde un script externo o de módulo y al irse de
-la página; `close` da en el acto `DOMContentLoaded`, `load` y `pageshow`. Difiere de Chrome: con el análisis de red en
+la página; `close` da en el acto `DOMContentLoaded`, `load` y `pageshow`. Abierto desde otra ventana, la URL pasa a ser la
+de esta; la CSP y el `sandbox` del documento siguen, también los `<meta>` de CSP que se escriban para sus scripts (no para lo
+que descarga el motor). Difiere de Chrome: con el análisis de red en
 marcha y fuera de sus scripts (un temporizador, por ejemplo) no hace nada, en vez de abortarlo.
 
 Custom elements y Shadow DOM, medidos con web-platform-tests (`custom-elements`, `shadow-dom` y `dom`), antes y después
@@ -81,7 +83,7 @@ respaldo, elementos personalizados integrados (`is`), `:defined`, `disabledFeatu
 `Element` y en `ElementInternals`; no hay árbol de accesibilidad que lo lea (ni `ariaNotify`). Shadow DOM: `attachShadow`, slots con asignación por nombre y manual, `slotchange`,
 `composedPath` y redirección de eventos, `getRootNode({composed})`, hojas construidas (`new CSSStyleSheet`,
 `replace`) y `adoptedStyleSheets`. Los elementos con `id` (y los `embed`, `form`, `img` y `object` con `name`) son
-propiedades de la ventana, por detrás de los globales reales.
+propiedades de la ventana, por detrás de los globales reales y de lo que haya en la cadena de prototipos (como en Chrome).
 
 Eventos de usuario, como en Chrome: los manejadores `on*` cuelgan de `HTMLElement`, `SVGElement`, `MathMLElement`,
 `Document` y la ventana (no de `Element`); existen `which`, `layerX`/`layerY`, `wheelDelta`, `fromElement`/`toElement`,

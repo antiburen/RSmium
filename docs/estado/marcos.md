@@ -19,7 +19,8 @@ blanco al `history` de la página para navegar.
 En ese documento en blanco funcionan `document.open()`, `write()` y `close()`: se vacía (con sus oyentes), lo escrito se analiza
 y sus scripts corren en el acto en la ventana del marco (los externos los pide la página), y al cerrar llegan en el acto `load`
 en el marco y en su elemento (ver `document.open` en `webapi.md`). Un marco con `src="javascript:..."` ejecuta ahí el código, en una tarea, con la CSP de quien lo crea (hace
-falta `'unsafe-inline'`); si devuelve una cadena, es su contenido. Con `sandbox` necesita `allow-scripts` y `allow-same-origin`.
+falta `'unsafe-inline'`); si devuelve una cadena, es su contenido. Con `sandbox` necesita `allow-scripts` y `allow-same-origin`;
+sin `allow-scripts` en él no corre nada de lo que se le escriba o inserte (la consola lo cuenta como una CSP).
 Un marco con una URL `blob:` de HTML carga como uno `srcdoc`: el navegador solo lo acepta si la URL es del origen de la página, y
 `frame-src 'self'` no la cubre.
 
@@ -121,7 +122,8 @@ No soportado o pendiente:
   cambian de tamaño); si el elemento vuelve después a un documento con layout, no avisa. `IntersectionObserver` no los acepta.
   Los métodos y atributos de la plataforma sí aceptan como `this` objetos de su interfaz de la otra ventana (los atiende la
   ventana dueña del objeto), como en el estándar; sus argumentos tienen que ser de esa misma ventana.
-- Un marco con documento propio que se vuelve a abrir con `document.open()` no vuelve a dar `load` en su elemento. Una URL `javascript:` en un marco que ya muestra otra página no se ejecuta
+- Un marco con documento propio que se vuelve a abrir con `document.open()` no vuelve a dar `load` en su elemento. Si está
+  aislado sin `allow-scripts`, desde fuera no se alcanza (en Chrome sí). Una URL `javascript:` en un marco que ya muestra otra página no se ejecuta
   dentro de ella. Los marcos `blob:` que no son `text/html` quedan vacíos.
 - Un marco sin nombre, o con el nombre repetido, visto como `e.source` de su mensaje es otro objeto que el mismo visto por
   posición. `parent.parent` desde tres niveles o más da la ventana superior. Los marcos `loading=lazy` sin cargar no cuentan en

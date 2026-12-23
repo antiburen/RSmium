@@ -1540,13 +1540,12 @@ fn compile_handler(cx: &Cx, rt: &mut Runtime, tv: Value, el: Value, ty: &str, co
         return Ok(Value::NULL);
     }
     let is_window = rt.strict_equals(tv, rt.global_object());
-    // En un elemento de SVG el parametro se llama `evt`, como en Chrome. Alli `event` es ademas
-    // `window.event`, que no tenemos: aqui vale lo mismo que `evt`.
+    // En un elemento de SVG el parametro se llama `evt`, como en Chrome; `event` es `window.event`.
     let svg = el_node.is_some_and(|n| cx.doc().element(n).is_some_and(|e| e.namespace == rsm_dom::Namespace::Svg));
     let args = if is_window && ty == "error" {
         "event, source, lineno, colno, error"
     } else if svg {
-        "evt, event = evt"
+        "evt"
     } else {
         "event"
     };

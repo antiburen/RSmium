@@ -881,11 +881,12 @@ fn write_secondary(cx: &Cx, rt: &mut Runtime, call: &CallInfo, doc: NodeId, newl
 
 pub(crate) fn document_open(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let doc = crate::node::this_node(cx, rt, call)?;
-    // Con tres argumentos es `window.open`.
+    // Con tres argumentos es abrir una ventana (la de verdad, no lo que la pagina tenga en `open`).
     if call.args.len() >= 3 {
-        let g = rt.global_object();
-        let f = rt.get_property(g, "open").map_err(|e| cx.jerr(e))?;
-        return rt.call_raw(f, g, &call.args);
+        if doc != cx.doc().root() {
+            return Err(dom_err(cx, rt, "InvalidAccessError", "The document has no window to open from."));
+        }
+        return (crate::areas::areas().window_open)(cx, rt, call);
     }
     // El de la ventana se abre de nuevo (salvo durante su analisis); uno secundario se vacia.
     if doc == cx.doc().root() {
