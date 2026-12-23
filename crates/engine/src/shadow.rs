@@ -36,10 +36,10 @@ impl ShadowSheets {
             return None;
         }
         self.had_any = any;
-        if doc.version() == self.version {
+        if doc.shadow_sheets_version() == self.version {
             return None;
         }
-        self.version = doc.version();
+        self.version = doc.shadow_sheets_version();
         let quirks = doc.quirks_mode == rsm_dom::QuirksMode::Quirks;
         let mut out = Vec::new();
         for root in doc.shadow_roots().collect::<Vec<_>>() {
