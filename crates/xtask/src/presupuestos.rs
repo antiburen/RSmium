@@ -253,6 +253,8 @@ pub fn medir_ram(raiz: &Path, medidas: &mut Tabla) -> Result<(), String> {
         c.arg(format!("--perfil={}", dir.join("perfil").display()))
             .arg(format!("--prueba={}", dir.join("guion.txt").display()))
             .arg("--tamano=1024x768")
+            // Sin esto se medirian los pixeles de la pantalla del equipo: al 200 %, cuatro veces mas bufer.
+            .arg("--escala=1")
             .arg(format!("http://127.0.0.1:{puerto}/{p}"));
         let mut hijo = c.spawn().map_err(|e| format!("{}: {e}", exe.display()))?;
         let inicio = Instant::now();
