@@ -966,7 +966,7 @@ impl BrowserWindow {
             }
             let col = if it.enabled { t.text } else { t.icon_disabled };
             let favicon = match it.cmd {
-                Some(Cmd::GoToEntry(j, _)) => self.tab().entries.get(j).and_then(|e| e.favicon.as_ref()),
+                Some(Cmd::GoToEntry(j, _)) => self.tab().entry_icon(j),
                 _ => None,
             };
             if let Some(img) = favicon {

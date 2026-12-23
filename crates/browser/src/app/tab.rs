@@ -360,6 +360,16 @@ impl Tab {
         self.entry().and_then(|e| e.favicon.as_ref())
     }
 
+    /// El icono de la entrada `j` para el menu de atras y adelante. Una restaurada no lo tiene hasta que
+    /// se vuelve a ella (no se guarda): se toma el de otra entrada de su origen que ya lo tenga.
+    pub(crate) fn entry_icon(&self, j: usize) -> Option<&Arc<rsm_gfx::Image>> {
+        let e = self.entries.get(j)?;
+        e.favicon.as_ref().or_else(|| {
+            let origin = e.url.origin();
+            self.entries.iter().filter(|o| o.url.origin().same_origin(&origin)).find_map(|o| o.favicon.as_ref())
+        })
+    }
+
     /// Si la entrada `j` es del documento que se esta viendo, la posicion de `j` entre las de
     /// ese documento (0, la que lo cargo).
     pub fn same_document_index(&self, j: usize) -> Option<(PageId, DocumentId, u32)> {
@@ -451,6 +461,20 @@ mod tests {
                 assert_eq!(Internal::from_url(&u), Some(i), "{}", i.url_in(l));
             }
         }
+    }
+
+    #[test]
+    fn an_entry_without_icon_shows_the_one_of_its_site() {
+        let mut t = Tab::new(1);
+        for url in ["https://a.test/1", "https://a.test/2", "https://b.test/", "data:text/html,x", "data:text/html,y"] {
+            t.commit_entry(entry(url, None), Transition::Link, false);
+        }
+        let icon = rsm_gfx::Image::new(1, 1, vec![0; 4]).unwrap();
+        t.entries.set_favicon(1, icon.clone());
+        t.entries.set_favicon(3, icon);
+        // Ni otro sitio ni un origen opaco toman prestado.
+        let shown: Vec<bool> = (0..5).map(|j| t.entry_icon(j).is_some()).collect();
+        assert_eq!(shown, [true, true, false, true, false]);
     }
 
     #[test]

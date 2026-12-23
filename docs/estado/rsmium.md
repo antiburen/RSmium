@@ -88,7 +88,8 @@ como en Chrome:
 Historial y cache de ida y vuelta:
 - Volver a otra entrada del mismo documento (fragmentos, `pushState`, el visor de imágenes de Wikipedia) no recarga:
   `popstate` con el estado de esa entrada (y `hashchange` si solo cambia el fragmento), y el desplazamiento con que se
-  dejó.
+  dejó (el del momento del `pushState`, aunque el script siga desplazando). Una recarga que llega con otro origen (CSP
+  `sandbox`) es un documento aparte: no recibe el estado del anterior ni comparte sus entradas.
 - Las páginas con marcos no entran en la cache de ida y vuelta (sus marcos viven en otros procesos).
 - Al salir de un documento, su página queda viva y congelada en el proceso de su sitio (sin tareas, temporizadores ni
   red) y volver atrás o adelante la muestra en un fotograma, con `pagehide`/`pageshow` y `persisted`. Presupuesto: las 2
@@ -161,7 +162,8 @@ No soportado o pendiente:
   Tras restaurar (y en una pestaña duplicada), atrás y adelante entre entradas de un mismo documento no lo vuelven a
   cargar, como en Chrome. La pulsación larga, el arrastre hacia abajo o el botón derecho en atrás y adelante abren la
   lista: las 12 entradas más cercanas (también las que los botones se saltan) y, si hay más, dónde cambia el sitio, con
-  sus iconos y «Mostrar historial completo». De los sitios que
+  sus iconos (no se guardan: una restaurada lleva el de otra entrada de su sitio en la pestaña, o el globo, hasta que se
+  vuelve a ella) y «Mostrar historial completo». De los sitios que
   se borran al salir quedan las direcciones sin su estado; borrar el historial de un periodo quita las entradas
   visitadas en él, sea cual sea su dirección (menos la actual), borrar una dirección quita las suyas y borrar datos, el
   estado. Las cookies de sesión también vuelven con esa opción, cifradas como las demás; nunca las de incógnito ni las de
@@ -186,7 +188,8 @@ No soportado o pendiente:
 - Arrastrar pestañas entre ventanas; carpetas y edición de marcadores.
 - `blob:` y esquemas externos como `mailto:`.
 - Imprimir, guardar página, ver código fuente y herramientas de desarrollo.
-- Volver a una página enviada por POST la pide por GET.
+- Volver a una página enviada por POST la pide por GET, como recargarla o duplicar su pestaña: el formulario nunca se
+  reenvía (Chrome enseña la respuesta guardada en caché o pide confirmar el reenvío).
 - Una tarea de script larga (compilar y ejecutar un script grande) no se interrumpe: la entrada espera a que acabe.
 - `localStorage` y los permisos se borran enteros, sin intervalo de tiempo. IndexedDB se borra por el último cambio de cada
   origen (entero el origen si cambió dentro del intervalo).
