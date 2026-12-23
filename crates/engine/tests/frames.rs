@@ -680,3 +680,136 @@ fn frames_inside_a_blank_frame_still_fire_load() {
     t.settle();
     assert_eq!(t.js("log.join()"), "e,h");
 }
+
+/// Carga un documento y da por cargados sus marcos sin responder a ninguna peticion, para mirar
+/// que sale y en que orden.
+fn open_unanswered(t: &mut Test, url: &str, html: &str) {
+    let mut h = head(url, "text/html; charset=utf-8");
+    h.headers = t.headers.clone();
+    t.page.load_document(&mut t.host, &h, t.script.clone());
+    t.page.document_data(&mut t.host, html.as_bytes());
+    t.page.document_end(&mut t.host, false);
+    for k in t.host.frame_loads.iter().map(|f| f.0).collect::<Vec<_>>() {
+        t.page.frame_loaded(&mut t.host, k);
+    }
+    t.tick(0);
+    t.paint();
+    t.tick(0);
+}
+
+/// El documento en blanco no pide nada que la pagina no pueda: ni archivos, ni esquemas
+/// internos, ni un `blob:` de otro origen.
+#[test]
+fn a_blank_frame_asks_only_for_what_the_page_may() {
+    let mut t = Test::scripted();
+    open_with_frames(
+        &mut t,
+        r#"<!DOCTYPE html><body><iframe id=f></iframe><script>
+        window.log = [];
+        const d = document.getElementById('f').contentDocument;
+        const bad = ['file:///c:/x.png', 'ftp://example.test/x.png', 'rsm:ajustes', 'chrome://settings/x.png',
+          'about:blank', 'javascript:alert(1)', 'blob:https://otro.test/8a6e', 'ws://example.test/x'];
+        for (const [i, u] of bad.entries()) {
+          for (const [tag, attr] of [['img', 'src'], ['link', 'href']]) {
+            const e = d.createElement(tag);
+            if (tag === 'link') e.rel = 'stylesheet';
+            e.onload = () => log.push(tag + i + ' load');
+            e.onerror = () => log.push(tag + i + ' error');
+            e.setAttribute(attr, u);
+            d.body.appendChild(e);
+          }
+        }
+        </script>"#,
+    );
+    let asked: Vec<&str> = t.host.requests.iter().map(|r| r.1.url.as_str()).collect();
+    assert_eq!(asked, Vec::<&str>::new());
+    assert_eq!(t.js("[log.length, log.filter(x => x.endsWith(' load')).length].join()"), "16,0");
+}
+
+/// Lo que sale de un documento en blanco es, campo a campo, lo que sale de la pagina por los
+/// mismos elementos: el navegador le aplica el origen, las cookies y el contenido mixto de la
+/// pagina. En un marco `data:`, de origen opaco, el hijo pide como el.
+#[test]
+fn a_blank_frame_asks_like_the_page() {
+    for page in ["https://example.test/dir/page.html", "data:text/html,x"] {
+        let mut t = Test::scripted();
+        // Una pagina `data:` solo ejecuta scripts en un marco.
+        if page.starts_with("data:") {
+            t.page.set_frame(FrameOptions { depth: 1, origin: "null".into(), base: "https://example.test/".into(), ..FrameOptions::default() });
+        }
+        open_unanswered(
+            &mut t,
+            page,
+            r#"<!DOCTYPE html><body><iframe id=f></iframe><script>
+            const d = document.getElementById('f').contentDocument;
+            const all = [
+              ['img', {src: 'https://cdn.test/a.png'}],
+              ['img', {src: 'https://cdn.test/b.png', crossorigin: 'anonymous'}],
+              ['img', {src: 'https://cdn.test/c.png#x', crossorigin: 'use-credentials', referrerpolicy: 'no-referrer'}],
+              ['img', {src: 'http://cdn.test/d.png'}],
+              ['link', {rel: 'stylesheet', href: 'https://cdn.test/e.css', crossorigin: ''}],
+              ['link', {rel: 'stylesheet', href: 'http://cdn.test/f.css'}],
+            ];
+            for (const doc of [document, d]) for (const [tag, attrs] of all) {
+              const e = doc.createElement(tag);
+              for (const k in attrs) e.setAttribute(k, attrs[k]);
+              doc.body.appendChild(e);
+            }
+            </script>"#,
+        );
+        for name in ["a.png", "b.png", "c.png", "d.png", "e.css", "f.css"] {
+            let asked: Vec<String> = t.host.requests.iter().filter(|r| r.1.url.contains(name)).map(|r| format!("{:?}", r.1)).collect();
+            assert_eq!(asked.len(), 2, "{page} {name}: {asked:?}");
+            assert_eq!(asked[0], asked[1], "{page} {name}");
+        }
+    }
+}
+
+/// Un marco aislado sin `allow-same-origin` (origen opaco) no tiene documento en blanco en la
+/// pagina: no hay por donde pedir nada en su nombre con el origen y las cookies de ella.
+#[test]
+fn a_sandboxed_frame_has_no_blank_document_to_ask_through() {
+    for sandbox in ["", "allow-scripts", "allow-forms allow-popups"] {
+        let mut t = Test::scripted();
+        open_with_frames(&mut t, &format!("<!DOCTYPE html><body><iframe id=f sandbox='{sandbox}'></iframe>"));
+        let seen = t.js(
+            "let r = String(document.getElementById('f').contentDocument); try { frames[0].document.body; r += ' abierto' } catch (e) { r += ' ' + e.name } r",
+        );
+        assert_eq!(seen, "null SecurityError", "{sandbox}");
+        assert!(t.host.requests.is_empty(), "{sandbox}");
+    }
+}
+
+/// Muchas peticiones de documentos en blanco esperan su turno: pocas en vuelo, la pagina no
+/// queda detras y ninguna se pierde.
+#[test]
+fn many_blank_frame_requests_wait_their_turn() {
+    let mut t = Test::scripted();
+    open_unanswered(
+        &mut t,
+        "https://example.test/dir/page.html",
+        r#"<!DOCTYPE html><body><iframe></iframe><iframe></iframe><script>
+        window.heard = 0;
+        for (const f of document.querySelectorAll('iframe')) {
+          const d = f.contentDocument;
+          for (let i = 0; i < 3000; i++) {
+            const img = d.createElement('img');
+            img.onload = img.onerror = () => heard++;
+            img.src = 'https://cdn.test/' + i + '.png';
+            d.body.appendChild(img);
+          }
+        }
+        document.body.appendChild(document.createElement('img')).src = 'https://cdn.test/pagina.png';
+        </script>"#,
+    );
+    assert_eq!(t.host.requests.len(), 65);
+    assert!(t.host.requests.iter().any(|r| r.1.url.ends_with("/pagina.png")));
+    // Cada pasada atiende una tanda de tareas: hasta que no quede ninguna.
+    for _ in 0..200 {
+        t.settle();
+        if t.js("heard") == "6000" {
+            break;
+        }
+    }
+    assert_eq!(t.js("heard"), "6000");
+}
