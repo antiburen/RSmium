@@ -211,7 +211,7 @@ fn estilos_y_geometria() {
         r#"
         document.body.innerHTML = '<div id=caja style="color: red; margin-top: 3px">x</div>';
         const d = document.getElementById('caja');
-        eq(d.style.color, 'rgb(255, 0, 0)'); eq(d.style.marginTop, '3px'); d.style.backgroundColor = 'blue';
+        eq(d.style.color, 'red'); eq(d.style.marginTop, '3px'); d.style.backgroundColor = 'blue';
         assert(d.getAttribute('style').indexOf('background-color') >= 0);
         d.style.setProperty('--var', '5'); eq(d.style.getPropertyValue('--var'), '5');
         d.style.removeProperty('color'); eq(d.style.color, '');

@@ -77,6 +77,24 @@ fn class_change_restyles_only_the_element() {
     assert_matches_full_restyle(&doc, &e, css, &NoState);
 }
 
+/// Cambiar una variable de la raiz solo recalcula la raiz y lo que usa esa variable, tambien
+/// cuando hay elementos que declaran las suyas.
+#[test]
+fn changing_a_variable_restyles_only_what_uses_it() {
+    let css = "html { --a: 1px; --b: 2px } .item { --own: 3px; left: var(--own) } #s { top: var(--a) } #i { top: var(--b) }";
+    let mut doc = dom(LIST);
+    let mut e = engine_with(&doc, css);
+    let root = doc.document_element().unwrap();
+    set_attr(&mut doc, &mut e, root, "style", "--a: 7px");
+    let stats = e.restyle(&doc, &NoState);
+    assert_eq!(stats.elements, 2);
+    assert_eq!(value(&doc, &e, "s", "top"), "7px");
+    assert_eq!(value(&doc, &e, "i", "top"), "2px");
+    assert_eq!(value(&doc, &e, "p3", "left"), "3px");
+    assert_eq!(value(&doc, &e, "p3", "--a"), "7px");
+    assert_matches_full_restyle(&doc, &e, css, &NoState);
+}
+
 #[test]
 fn inherited_change_propagates_to_descendants() {
     let css = ".on { color: red } span { width: 1em } .big { font-size: 40px }";

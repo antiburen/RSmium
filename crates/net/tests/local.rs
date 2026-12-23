@@ -528,8 +528,11 @@ fn hostile_bad_framing() {
 
 #[test]
 fn slow_server_times_out() {
-    let srv = serve(|_, _, _| {
-        std::thread::sleep(Duration::from_secs(3));
+    let srv = serve(|s, _, _| {
+        // No contesta nunca: se queda leyendo hasta que el cliente se rinde y cierra.
+        let _ = s.set_read_timeout(Some(Duration::from_secs(60)));
+        let mut b = [0u8; 512];
+        while matches!(s.read(&mut b), Ok(n) if n > 0) {}
         false
     });
     let c = Client::new(Config { response_timeout: Duration::from_millis(500), ..Config::default() }).unwrap();

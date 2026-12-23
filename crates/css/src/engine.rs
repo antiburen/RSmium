@@ -1,14 +1,16 @@
 //! Motor de estilos: mantiene las hojas, calcula el estilo de cada elemento y recalcula solo
 //! lo afectado por cada cambio. Todos los recorridos del arbol usan pilas explicitas.
 
-use crate::cascade::{Applied, CascadeEnv, ElementInput, Scratch, cascade};
+use crate::cascade::{AnimatedCustom, Applied, CascadeEnv, ElementInput, Scratch, cascade};
 use crate::color::AbsColor;
+use crate::custom::CustomMap;
 use crate::declaration::{DeclarationBlock, ParseOptions};
 use crate::device::Device;
 use crate::hints::presentational_hints;
 use crate::limits::*;
 use crate::matching::{ElementState, MatchContext, Names, SIB_ADJACENT, SIB_BACKWARD, SIB_FORWARD, StateFlags, VisitedMode};
 use crate::properties::{ComputedStyle, Font, PropertyValue};
+use crate::registered::{Registration, Registry};
 use crate::selector::PseudoElement;
 use crate::stylesheet::{FontFaceRule, KeyframesRule, StyleSheet};
 use crate::stylist::*;
@@ -175,6 +177,7 @@ pub struct StyleEngine {
     inline: InlineCache,
     containers: FastMap<NodeId, (f32, f32)>,
     animated: FastMap<NodeId, Rc<[PropertyValue]>>,
+    animated_custom: FastMap<NodeId, Rc<[AnimatedCustom]>>,
     /// Atributos de presentacion que pone el motor (los bordes arrastrados de un `<frameset>`).
     extra_hints: FastMap<NodeId, Vec<(&'static str, String)>>,
     /// Con la CSP del documento restringiendo los atributos `style`: el texto admitido de cada
@@ -209,6 +212,10 @@ pub struct StyleEngine {
     /// hermanos bajo estos padres: con una regla `li:last-child` en la hoja, anadir algo al
     /// `<body>` ya no recalcula todos sus hijos. Se acumulan (no se borran al dejar de cumplirse).
     sibling_parents: FastMap<NodeId, u8>,
+    /// Las propiedades personalizadas registradas que valen ahora, y las de
+    /// `CSS.registerProperty`.
+    registry: Rc<Registry>,
+    registered: Vec<Rc<Registration>>,
 }
 
 /// Numeracion de las pasadas, comun a todos los motores para que no se confundan.
@@ -243,9 +250,10 @@ pub fn ua_stylesheets() -> (Rc<StyleSheet>, Rc<StyleSheet>) {
     UA_SHEETS.with(Clone::clone)
 }
 
-fn base_style(device: &Device) -> Rc<ComputedStyle> {
+fn base_style(device: &Device, registry: &Registry) -> Rc<ComputedStyle> {
     let mut s = (*ComputedStyle::initial()).clone();
     s.set(PropertyValue::font_size(Length(device.default_font_size)));
+    s.custom = registry.base().clone();
     Rc::new(s)
 }
 
@@ -271,6 +279,7 @@ struct Pass<'a> {
     inline: &'a mut InlineCache,
     containers: &'a FastMap<NodeId, (f32, f32)>,
     animated: &'a FastMap<NodeId, Rc<[PropertyValue]>>,
+    animated_custom: &'a FastMap<NodeId, Rc<[AnimatedCustom]>>,
     extra_hints: &'a FastMap<NodeId, Vec<(&'static str, String)>>,
     style_gate: &'a Option<StyleGate>,
     filter: AncestorFilter,
@@ -460,7 +469,7 @@ impl<'a> Pass<'a> {
             h.write_u8(a.important.into());
         }
         let key = h.finish();
-        let cacheable = input.animated.is_none();
+        let cacheable = input.animated.is_none() && input.animated_custom.is_none();
         if cacheable
             && let Some(e) = self.cache.map.get(&key)
             && e.extra == extra
@@ -554,6 +563,8 @@ impl<'a> Pass<'a> {
         let container = if self.containers.is_empty() { (None, None) } else { self.container(data, node, None).map_or((None, None), |c| (c.0, c.1)) };
         // Con una declaracion de mas (un fotograma clave que se resuelve), sin sus valores animados.
         let animated = if extra_block.is_some() { None } else { self.animated.get(&node).cloned() };
+        let animated_custom = if extra_block.is_some() { None } else { self.animated_custom.get(&node).cloned() };
+        let moving = animated.is_some() || animated_custom.is_some();
         let root_font = self.root_font.clone();
         let is_root = parents.style.is_none();
 
@@ -565,6 +576,7 @@ impl<'a> Pass<'a> {
             root_font: root_font.as_ref().filter(|_| !is_root),
             container,
             animated: animated.as_deref(),
+            animated_custom: animated_custom.as_deref(),
             pseudo: false,
         };
         // Capa superior: su posicion pasa a absoluta si no es absoluta o fija.
@@ -597,13 +609,14 @@ impl<'a> Pass<'a> {
         let skewed = parents.base.as_ref().filter(|b| parents.style.as_ref().is_some_and(|s| parent_dep || !same_heritable(b, s)));
         // Con la fuente de la raiz animada, los `rem` de cualquiera cambian sin las animaciones.
         let root_base = self.root_base_font.clone().filter(|_| !is_root);
-        let base = if animated.is_some() || skewed.is_some() || root_base.is_some() {
+        let base = if moving || skewed.is_some() || root_base.is_some() {
             input.parent = skewed.or(parents.style.as_ref());
             input.animated = None;
+            input.animated_custom = None;
             input.root_font = root_base.as_ref().or(input.root_font);
             let mut base = self.style_from(&applied, &input, false);
             lift(&mut base);
-            Some(base).filter(|b| animated.is_some() || **b != *style)
+            Some(base).filter(|b| moving || **b != *style)
         } else {
             None
         };
@@ -628,7 +641,8 @@ impl<'a> Pass<'a> {
                 }
                 let applied = self.applied(Some(pseudo), &[]);
                 let root_font = self.root_font.clone();
-                let input = ElementInput { parent: Some(&style), root_font: root_font.as_ref(), container, animated: None, pseudo: true };
+                let input =
+                    ElementInput { parent: Some(&style), root_font: root_font.as_ref(), container, animated: None, animated_custom: None, pseudo: true };
                 let mut ps = self.style_from(&applied, &input, false);
                 // El telon se pinta justo debajo de su elemento, en la capa superior.
                 if pseudo == PseudoElement::Backdrop {
@@ -657,6 +671,7 @@ impl<'a> Pass<'a> {
                 root_font: root_font.as_ref().filter(|_| !is_root),
                 container,
                 animated: animated.as_deref(),
+                animated_custom: animated_custom.as_deref(),
                 pseudo: false,
             };
             let v = self.style_from(&applied, &input, true);
@@ -679,10 +694,12 @@ fn same_heritable(a: &ComputedStyle, b: &ComputedStyle) -> bool {
     fn eq<T: PartialEq>(x: &Rc<T>, y: &Rc<T>) -> bool {
         Rc::ptr_eq(x, y) || x == y
     }
+    let custom = |s: &ComputedStyle| CustomMap::heritable(&s.custom);
     eq(&a.font, &b.font)
         && eq(&a.text, &b.text)
         && eq(&a.inherited, &b.inherited)
-        && eq(&a.custom, &b.custom)
+        && eq(&a.rare, &b.rare)
+        && eq(&custom(a), &custom(b))
         && a.explicit_font_size == b.explicit_font_size
         && a.layout.display.is_flex_or_grid() == b.layout.display.is_flex_or_grid()
 }
@@ -693,12 +710,13 @@ fn same_heritable(a: &ComputedStyle, b: &ComputedStyle) -> bool {
 /// El tercer campo dice si no cambio nada mas (ni lo que no se hereda): entonces tambien pueden
 /// tomarlo los hijos que piden con `inherit` algo que no se hereda.
 type InheritChange = (Rc<[u32]>, u8, bool);
-fn inherit_change(a: &ComputedStyle, b: &ComputedStyle) -> Option<InheritChange> {
+fn inherit_change(a: &ComputedStyle, b: &ComputedStyle, seen: &mut crate::custom::VarDiffs) -> Option<InheritChange> {
     fn eq<T: PartialEq>(x: &Rc<T>, y: &Rc<T>) -> bool {
         Rc::ptr_eq(x, y) || x == y
     }
     let rest = eq(&a.font, &b.font)
         && eq(&a.text, &b.text)
+        && eq(&a.rare, &b.rare)
         && a.explicit_font_size == b.explicit_font_size
         && a.layout.display.is_flex_or_grid() == b.layout.display.is_flex_or_grid();
     if !rest {
@@ -717,10 +735,11 @@ fn inherit_change(a: &ComputedStyle, b: &ComputedStyle) -> Option<InheritChange>
             return None;
         }
     }
-    let vars: Rc<[u32]> = if eq(&a.custom, &b.custom) { Rc::from([]) } else { b.custom.changed_vars(&a.custom).into() };
+    let (from, to) = (CustomMap::heritable(&a.custom), CustomMap::heritable(&b.custom));
+    let vars: Rc<[u32]> = if eq(&from, &to) { Rc::from([]) } else { to.changed_vars(&from, seen).into() };
     // Mismos valores con otra forma: los hijos que heredan el mapa tienen que tomar el nuevo, y
     // los que declaran variables propias, rehacer el suyo.
-    if vars.is_empty() && !eq(&a.custom, &b.custom) {
+    if vars.is_empty() && !eq(&from, &to) {
         return None;
     }
     let mut c = b.clone();
@@ -728,7 +747,8 @@ fn inherit_change(a: &ComputedStyle, b: &ComputedStyle) -> Option<InheritChange>
     for id in crate::cascade::INDEPENDENT {
         c.copy_from(id, a);
     }
-    let pure = c == *a;
+    // Las registradas que no se heredan solo las toma quien las pide con `inherit`.
+    let pure = c == *a && a.custom.locals() == b.custom.locals();
     Some((vars, indep, pure))
 }
 
@@ -761,7 +781,9 @@ impl StyleEngine {
     /// Motor con la hoja del agente de usuario ya incluida.
     pub fn new(device: Device) -> Self {
         Self {
-            base: base_style(&device),
+            base: base_style(&device, &Registry::default()),
+            registry: Rc::default(),
+            registered: Vec::new(),
             device,
             sheets: Vec::new(),
             next_sheet: 0,
@@ -777,6 +799,7 @@ impl StyleEngine {
             inline: InlineCache::default(),
             containers: FastMap::default(),
             animated: FastMap::default(),
+            animated_custom: FastMap::default(),
             extra_hints: FastMap::default(),
             style_gate: None,
             gate_sweep: false,
@@ -833,13 +856,14 @@ impl StyleEngine {
         self.appended = None;
         let old_media = self.stylist.take().map(|s| s.media_results.clone());
         self.scoped.clear_built();
-        self.base = base_style(&self.device);
+        self.base = base_style(&self.device, &self.registry);
         if only_size && !self.viewport_used && old_media.is_some() {
             let quirks = self.stylist_quirks;
             let new = self.build_stylist(quirks);
             let same = old_media.as_ref() == Some(&new.media_results);
+            self.update_registry(&new);
             self.stylist = Some(Rc::new(new));
-            if same {
+            if same && !self.dirty.all {
                 return;
             }
         }
@@ -957,6 +981,9 @@ impl StyleEngine {
             }));
             self.stale = None;
             self.stylist_quirks = quirks;
+            if let Some(built) = self.stylist.clone() {
+                self.update_registry(&built);
+            }
             match self.sheet_keys.take() {
                 // Solo cambiaron hojas cuyas reglas exigen nombres: se recalculan esos.
                 Some(keys) if same_quirks && !self.dirty.all && !doc.has_shadow_trees() => {
@@ -971,6 +998,31 @@ impl StyleEngine {
             }
         }
         self.stylist.clone().unwrap_or_default()
+    }
+
+    /// Registra una propiedad (`CSS.registerProperty`); manda sobre cualquier `@property`.
+    /// `false` si ya estaba registrada asi.
+    pub fn register_property(&mut self, registration: Registration) -> bool {
+        if self.registered.iter().any(|r| r.name == registration.name) {
+            return false;
+        }
+        self.registered.push(Rc::new(registration));
+        self.sheets_changed();
+        true
+    }
+
+    /// Las propiedades registradas salen de las reglas y de `CSS.registerProperty`. Si cambian,
+    /// cambian los valores iniciales y la herencia en todo el documento.
+    fn update_registry(&mut self, stylist: &Stylist) {
+        if stylist.properties.is_empty() && self.registered.is_empty() && self.registry.is_empty() {
+            return;
+        }
+        let registry = Registry::new(stylist.properties.iter().chain(&self.registered).cloned());
+        if registry != *self.registry {
+            self.registry = Rc::new(registry);
+            self.base = base_style(&self.device, &self.registry);
+            self.invalidate_all();
+        }
     }
 
     // --- Invalidacion ---
@@ -1481,6 +1533,24 @@ impl StyleEngine {
         true
     }
 
+    /// Como [`Self::set_animated`], para propiedades personalizadas (nombre y valor computado).
+    pub fn set_animated_custom(&mut self, node: NodeId, values: Option<Rc<[AnimatedCustom]>>) -> bool {
+        if values.as_deref() == self.animated_custom.get(&node).map(|v| &**v) {
+            return false;
+        }
+        match values {
+            Some(v) => self.animated_custom.insert(node, v),
+            None => self.animated_custom.remove(&node),
+        };
+        self.mark(node, false);
+        true
+    }
+
+    /// Las propiedades registradas que valen ahora.
+    pub fn registry(&self) -> Rc<Registry> {
+        self.registry.clone()
+    }
+
     // --- Calculo ---
 
     /// Nodos pendientes por los que empezar, de menor a mayor profundidad. Si recorrer sus
@@ -1576,6 +1646,7 @@ impl StyleEngine {
         if self.needs_sweep || self.dirty.all {
             self.containers.retain(|n, _| doc.get(*n).is_some());
             self.animated.retain(|n, _| doc.get(*n).is_some());
+            self.animated_custom.retain(|n, _| doc.get(*n).is_some());
             self.data.retain(|n, _| doc.get(*n).is_some());
             self.needs_sweep = false;
         }
@@ -1592,6 +1663,7 @@ impl StyleEngine {
             self.viewport_used = false;
         }
         let device = self.unit_device();
+        let registry = self.registry.clone();
         let initial = ComputedStyle::initial();
         let var_budget = Cell::new(MAX_PASS_VAR_BYTES);
         let viewport_used = Cell::new(false);
@@ -1606,12 +1678,20 @@ impl StyleEngine {
             state,
             cx: MatchContext::new(doc, state),
             cx_visited,
-            env: CascadeEnv { device: &device, initial: &initial, base: &self.base, var_budget: &var_budget, viewport_used: &viewport_used },
+            env: CascadeEnv {
+                device: &device,
+                initial: &initial,
+                base: &self.base,
+                var_budget: &var_budget,
+                viewport_used: &viewport_used,
+                registry: &registry,
+            },
             quirks,
             cache: &mut self.cache,
             inline: &mut self.inline,
             containers: &self.containers,
             animated: &self.animated,
+            animated_custom: &self.animated_custom,
             extra_hints: &self.extra_hints,
             style_gate: &self.style_gate,
             filter: AncestorFilter::default(),
@@ -1633,6 +1713,7 @@ impl StyleEngine {
         }
 
         let mut stack: Vec<Work> = Vec::new();
+        let mut var_diffs = crate::custom::VarDiffs::default();
         for (_, start, subtree) in roots {
             // Ya recalculado en esta pasada al propagar un cambio de su padre.
             if data.get(&start).is_some_and(|d| d.stamp == stamp && (d.forced || !subtree)) {
@@ -1673,14 +1754,16 @@ impl StyleEngine {
                         let Some(parent) = doc.flat_parent(n).and_then(|p| data.get(&p)).map(|p| p.style.clone()) else { continue };
                         let Some(d) = data.get_mut(&n) else { continue };
                         let own_vars = d.own_vars.clone();
-                        let take = |s: &Rc<ComputedStyle>, from: &ComputedStyle, old: &Rc<crate::custom::CustomMap>, main: bool| {
+                        let take = |s: &Rc<ComputedStyle>, from: &ComputedStyle, old: &Rc<CustomMap>, main: bool| {
                             let mut c = (**s).clone();
+                            let inherited = || CustomMap::heritable(&from.custom);
+                            let followed = CustomMap::heritable(old);
                             match (&own_vars, main) {
                                 // Sus variables propias (no usan las que cambiaron) sobre las nuevas.
-                                (Some(own), true) => c.custom = crate::cascade::custom_over(&from.custom, own),
+                                (Some(own), true) => c.custom = crate::cascade::custom_over(&from.custom, own, &registry),
                                 // Sin propias, el mapa es el del padre.
-                                (None, true) => c.custom = from.custom.clone(),
-                                _ if Rc::ptr_eq(&c.custom, old) || c.custom == *old => c.custom = from.custom.clone(),
+                                (None, true) => c.custom = inherited(),
+                                _ if Rc::ptr_eq(&c.custom, &followed) || c.custom == followed => c.custom = inherited(),
                                 _ => {}
                             }
                             for (i, id) in crate::cascade::INDEPENDENT.iter().enumerate() {
@@ -1704,8 +1787,11 @@ impl StyleEngine {
                             d.visited = Some(Rc::new(take(v, &style, &old_custom, false)));
                         }
                         // Con variables propias, a sus hijos solo les llegan las que no tapa.
-                        let vars: Rc<[u32]> =
-                            if own_vars.is_some() && !change.0.is_empty() { style.custom.changed_vars(&old_custom).into() } else { change.0.clone() };
+                        let vars: Rc<[u32]> = if own_vars.is_some() && !change.0.is_empty() {
+                            CustomMap::heritable(&style.custom).changed_vars(&CustomMap::heritable(&old_custom), &mut var_diffs).into()
+                        } else {
+                            change.0.clone()
+                        };
                         d.style = style;
                         d.stamp = stamp;
                         d.forced = false;
@@ -1742,6 +1828,10 @@ impl StyleEngine {
                 if let Some(old) = old {
                     if *old.style == *new.style {
                         new.style = old.style.clone();
+                    } else if !Rc::ptr_eq(&old.style.custom, &new.style.custom) && old.style.custom == new.style.custom {
+                        // Las mismas variables: el mapa de antes, que es el que conocen los hijos,
+                        // y compararlo con el suyo sigue costando un puntero.
+                        Rc::make_mut(&mut new.style).custom = old.style.custom.clone();
                     }
                     if let (Some(a), Some(b)) = (&old.base, &new.base)
                         && (Rc::ptr_eq(a, b) || **a == **b)
@@ -1776,7 +1866,9 @@ impl StyleEngine {
                 // Solo cambiaron las variables que se heredan: cuales.
                 // Si solo cambiaron variables o propiedades independientes, cuales.
                 let inherited = match old {
-                    Some(o) if !heritable && same(&o.visited, &new.visited) && !skewed_base(o) && !skewed_base(&new) => inherit_change(&o.style, &new.style),
+                    Some(o) if !heritable && same(&o.visited, &new.visited) && !skewed_base(o) && !skewed_base(&new) => {
+                        inherit_change(&o.style, &new.style, &mut var_diffs)
+                    }
                     _ => None,
                 }
                 .filter(|c| !c.0.is_empty() || c.1 != 0);
@@ -1912,7 +2004,7 @@ impl StyleEngine {
         let (v, n) = (d.visited.as_ref()?, &d.style);
         let pick = |get: fn(&ComputedStyle) -> &crate::color::Color| {
             let visited = v.resolve_color(get(v));
-            AbsColor { alpha: n.resolve_color(get(n)).alpha, ..visited }
+            visited.with_alpha(n.resolve_color(get(n)).alpha)
         };
         let caret = |s: &ComputedStyle| match &s.inherited.caret_color {
             AutoColor::Auto => None,
@@ -1930,7 +2022,7 @@ impl StyleEngine {
             outline_color: pick(|s| &s.surround.outline_color),
             text_decoration_color: pick(|s| &s.misc.text_decoration_color),
             column_rule_color: pick(|s| &s.misc.column_rule_color),
-            caret_color: caret(v).map(|c| AbsColor { alpha: caret(n).map_or(c.alpha, |n| n.alpha), ..c }),
+            caret_color: caret(v).map(|c| c.with_alpha(caret(n).map_or(c.alpha, |n| n.alpha))),
         })
     }
 
@@ -1966,6 +2058,7 @@ impl StyleEngine {
             cur = doc.flat_parent(a);
         }
         let device = self.unit_device();
+        let registry = self.registry.clone();
         let initial = ComputedStyle::initial();
         let var_budget = Cell::new(MAX_PASS_VAR_BYTES);
         let viewport_used = Cell::new(false);
@@ -1978,12 +2071,20 @@ impl StyleEngine {
             state,
             cx: MatchContext::new(doc, state),
             cx_visited: MatchContext::new(doc, state),
-            env: CascadeEnv { device: &device, initial: &initial, base: &self.base, var_budget: &var_budget, viewport_used: &viewport_used },
+            env: CascadeEnv {
+                device: &device,
+                initial: &initial,
+                base: &self.base,
+                var_budget: &var_budget,
+                viewport_used: &viewport_used,
+                registry: &registry,
+            },
             quirks,
             cache: &mut self.cache,
             inline: &mut self.inline,
             containers: &self.containers,
             animated: &self.animated,
+            animated_custom: &self.animated_custom,
             extra_hints: &self.extra_hints,
             style_gate: &self.style_gate,
             filter: AncestorFilter::default(),

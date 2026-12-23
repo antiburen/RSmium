@@ -209,11 +209,14 @@ page --WebGLRenderingContext (webapi)--> State::apply (webgl) --valid commands--
 | webapi-idb | idb, js, webapi-host, webapi-core | IndexedDB for scripts (`idb.js`) |
 | webapi-media | dom, js, media, webapi-host, webapi-core | `HTMLMediaElement`, text tracks and Media Source Extensions |
 | webapi-crypto | crypto, js, webapi-core | WebCrypto (`crypto.subtle`, `CryptoKey`) |
-| webapi-perf | js, webapi-host, webapi-core | performance timeline: `performance`, `PerformanceObserver`, navigation and resource entries (Resource Timing) |
+| webapi-perf | js, webapi-host, webapi-core | performance timeline: `performance`, `PerformanceObserver` and its entries (navigation, resource, paint, layout shift, long task, user input) |
 | webapi-cssom | css, dom, js, webapi-host, webapi-core | CSSOM: `element.style`, `getComputedStyle`, `CSS`, sheets, rules and `MediaList` |
 | webapi-fonts | js, webapi-host, webapi-core | `document.fonts` (`FontFaceSet`) and `FontFace` |
 | webapi-audio | js, webaudio, media, codecs, webapi-host, webapi-core | Web Audio for scripts (`audio.js`, `decodeAudioData`) |
 | webapi-coord | js, webapi-host, webapi-core | `BroadcastChannel` and Web Locks for scripts (`coord.js`); the browser does the distribution |
+| webapi-credentials | codec, js, webapi-host, webapi-core | passkeys (WebAuthn) for scripts: `navigator.credentials`, `PublicKeyCredential`; the browser decides and talks to the authenticator |
+| webapi-dom | dom, html, js, webapi-core | Loose DOM for scripts: `TreeWalker` and `NodeIterator`, HTML and XML serialization, `DOMParser` and `XMLSerializer` |
+| webapi-svg | dom, js, webapi-host, webapi-core | SVG DOM for scripts: geometry, `getCTM`, text metrics and the animated value classes (`svgdom.js`) |
 | webapi | url, dom, html, css, js, webapi-host, webapi-core and the areas | facade: `Window`, worker thread, hook table; re-exports the interface of all of them; geometry, network and storage are provided by the embedder |
 | webgl | - | GLSL ES to HLSL, validated WebGL GL state, commands and messages with the GPU process |
 | webgl-gpu | sys, webgl | WebGL command executor on Direct3D 11 and context server (GPU process) |

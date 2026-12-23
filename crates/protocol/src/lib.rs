@@ -10,6 +10,7 @@
 #![doc(test(attr(forbid(unsafe_code))))]
 
 pub mod autofill;
+pub mod credentials;
 pub mod gpu;
 pub mod media;
 pub mod msg;
@@ -21,7 +22,7 @@ pub use types::*;
 pub use wire::{Bytes, DecodeError};
 
 /// Version del protocolo; ambos extremos deben coincidir.
-pub const PROTOCOL_VERSION: u16 = 38;
+pub const PROTOCOL_VERSION: u16 = 39;
 
 /// Codigo de salida de un renderer al que llego del navegador un mensaje que no puede leer: esta
 /// base mas la etiqueta del mensaje (0 si no se llega a leer). Ver
@@ -50,6 +51,8 @@ pub mod limits {
     pub const MAX_HEADERS: usize = 128;
     /// Marcas de [`crate::ResourceTiming`].
     pub const TIMING_MARKS: usize = 11;
+    /// Redirecciones que puede haber seguido la peticion de un documento.
+    pub const MAX_REDIRECTS: u32 = 20;
     /// Tiempo maximo de una peticion en Resource Timing (decimas de ms): una hora.
     pub const MAX_TIMING: u32 = 36_000_000;
     pub const MAX_HEADER_NAME: usize = 256;

@@ -60,6 +60,10 @@ pub struct ScriptContext {
     pub time_origin_ms: i64,
     /// Tiempos de la peticion del documento.
     pub navigation: rsm_protocol::ResourceTiming,
+    /// 0 una navegacion, 1 una recarga, 2 por el historial.
+    pub navigation_kind: u32,
+    /// Redirecciones de su peticion.
+    pub redirects: u32,
     /// Lo que el usuario ya decidio sobre las notificaciones de su origen.
     pub notifications: Option<bool>,
     /// Y sobre leer el portapapeles.
@@ -128,6 +132,8 @@ pub struct NavigationRequest {
     pub replace: bool,
     /// Envio de un formulario (`form-action`).
     pub form: bool,
+    /// Ver `ToBrowser::NavigateFrame`.
+    pub opener: bool,
     pub referrer_policy: ReferrerPolicy,
 }
 
@@ -208,6 +214,7 @@ pub trait EngineHost {
     fn post_message(&mut self, target: rsm_protocol::WindowRef, target_origin: &str, data: Vec<u8>, ports: Vec<(u64, u64)>);
     /// Mensaje para un puerto que esta en otra ventana.
     fn port_message(&mut self, port: u64, data: Vec<u8>, ports: Vec<(u64, u64)>);
+    fn window_op(&mut self, op: rsm_protocol::WindowOp);
     fn port_close(&mut self, port: u64);
     /// Corriente de IndexedDB del documento (`ctx` 0) o de uno de sus workers.
     fn idb(&mut self, ctx: u32, data: Vec<u8>) {
@@ -221,6 +228,10 @@ pub trait EngineHost {
     /// validado.
     fn coord(&mut self, ctx: u32, m: CoordMsg) {
         let _ = (ctx, m);
+    }
+    /// Peticion de claves de acceso del documento.
+    fn credentials(&mut self, op: rsm_webapi::credentials::CredentialsOp) {
+        let _ = op;
     }
     /// El elemento del marco tiene caja, o dejo de tenerla.
     fn frame_rendered(&mut self, frame: u32, rendered: bool);
@@ -313,6 +324,10 @@ pub trait PageEngine {
     /// Pantalla y ventana del navegador (ver `ToRenderer::Screen`).
     fn set_screen(&mut self, host: &mut dyn EngineHost, screen: rsm_webapi::ScreenInfo) {}
     fn set_visible(&mut self, host: &mut dyn EngineHost, visible: bool) {}
+    /// Cuando vence el temporizador mas cercano de los scripts.
+    fn timer_due(&self) -> Option<Instant> {
+        None
+    }
     /// La ventana presenta por el proceso de GPU: los lienzos WebGL opacos pueden ir como capa
     /// (ver `ToRenderer::GlLayers`).
     fn set_gl_layers(&mut self, host: &mut dyn EngineHost, on: bool) {}
@@ -359,12 +374,16 @@ pub trait PageEngine {
     fn frame_message(&mut self, host: &mut dyn EngineHost, source: rsm_protocol::WindowRef, origin: &str, data: &[u8], ports: &[(u64, u64)]) {}
     /// Mensaje de otra ventana para un puerto de esta.
     fn port_message(&mut self, host: &mut dyn EngineHost, port: u64, data: &[u8], ports: &[(u64, u64)]) {}
+    /// Lo que el navegador dice de la ventana del documento `doc` (puede no haber llegado aun).
+    fn window_state(&mut self, host: &mut dyn EngineHost, doc: DocumentId, state: rsm_protocol::WindowState) {}
     /// Respuestas de IndexedDB para el documento (`ctx` 0) o uno de sus workers.
     fn idb_message(&mut self, host: &mut dyn EngineHost, ctx: u32, data: &[u8]) {}
     /// Respuestas de Cache Storage para el documento (`ctx` 0).
     fn cache_message(&mut self, host: &mut dyn EngineHost, ctx: u32, data: &[u8]) {}
     /// Novedad de `BroadcastChannel` o Web Locks para el documento (`ctx` 0) o uno de sus workers.
     fn coord_event(&mut self, host: &mut dyn EngineHost, ctx: u32, ev: rsm_webapi::CoordEvent) {}
+    /// Respuesta a una peticion de claves de acceso del documento.
+    fn credentials_event(&mut self, host: &mut dyn EngineHost, ev: rsm_webapi::credentials::CredentialsEvent) {}
     /// Quien contiene a este marco dejo de mostrarlo, o volvio a hacerlo.
     fn set_rendered(&mut self, host: &mut dyn EngineHost, rendered: bool) {}
     /// Llega antes del `load_document` del documento `ctx.doc`.

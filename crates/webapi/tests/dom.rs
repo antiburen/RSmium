@@ -101,6 +101,211 @@ fn html_y_selectores() {
 }
 
 #[test]
+fn acceso_por_nombre_y_prototipo() {
+    let (mut w, _) = window();
+    check(
+        &mut w,
+        r#"
+        const b = document.body;
+        // Lo que tiene el prototipo tapa a un elemento con ese id o nombre en una coleccion.
+        b.innerHTML = '<div id=c><i id=length></i><i id=item></i><i id=namedItem name=toString></i><i id=otro></i></div>';
+        const c = document.getElementById('c').children;
+        for (let k = 0; k < 40; k++) {
+            eq(c.length, 4); eq(typeof c.item, 'function'); eq(typeof c.namedItem, 'function'); eq(typeof c.toString, 'function');
+            eq(c.otro, b.querySelector('#otro'));
+        }
+        eq(c.namedItem('length'), b.querySelector('#length'), 'por namedItem si se alcanza');
+        eq(Object.getOwnPropertyDescriptor(c, 'length'), undefined);
+        // Una propiedad que el prototipo gana despues tambien lo tapa.
+        HTMLCollection.prototype.otro = 'proto'; eq(c.otro, 'proto'); delete HTMLCollection.prototype.otro; eq(c.otro.id, 'otro');
+        // En formularios y en `dataset` manda el nombre ([LegacyOverrideBuiltIns]).
+        b.innerHTML = '<form id=f><input name=action><input name=submit></form><p data-constructor=x data-to-string=y></p>';
+        const f = document.getElementById('f');
+        for (let k = 0; k < 40; k++) { eq(f.action.name, 'action'); eq(f.submit.name, 'submit'); }
+        const d = b.querySelector('p').dataset;
+        for (let k = 0; k < 40; k++) { eq(d.constructor, 'x'); eq(d.toString, 'y'); }
+        // Selectores largos o no ASCII: el mismo resultado que los cortos.
+        b.innerHTML = '<p class="\u00f1 \u4e00"></p>';
+        const p = b.firstChild, largo = 'p' + ':not(.no)'.repeat(40);
+        for (let k = 0; k < 3; k++) {
+            assert(p.matches('.\u00f1') && p.matches('.\u4e00') && p.matches(largo) && p.matches({ toString: () => 'p' }));
+            eq(p.closest(largo), p); eq(b.querySelector('.\u00f1'), p); eq(b.querySelectorAll(largo).length, 1);
+            assert(!p.matches('.no'));
+        }
+        throws(() => p.matches(''), 'SyntaxError');
+        throws(() => p.matches(Symbol()), 'TypeError');
+        // Los pasos de una coleccion viva ven los cambios hechos durante el recorrido.
+        b.innerHTML = '<i></i><i></i>';
+        const vivos = b.children, vistos = [];
+        for (const e of vivos) { vistos.push(e.tagName); if (vistos.length < 4) b.appendChild(document.createElement('b')); }
+        eq(vistos.join(), 'I,I,B,B,B');
+        eq(Array.from(vivos).length, 5); eq([...document.querySelectorAll('b')].length, 3);
+        "#,
+    );
+}
+
+/// Cada recorrido de una coleccion viva cuesta segun lo que mide, tambien mientras el bucle
+/// cambia el documento: se cuentan los nodos visitados.
+#[test]
+fn colecciones_vivas_sin_recorridos_repetidos() {
+    const N: u64 = 200;
+    let (mut w, _) = window();
+    js(
+        &mut w,
+        r#"var n = 200, b = document.body;
+        b.innerHTML = '<div id=c>' + '<i class=k></i>'.repeat(n) + '</div><form id=f>' + '<input name=g>'.repeat(n) + '</form><select id=s>' + '<option>o</option>'.repeat(n) + '</select><table id=t>' + '<tr></tr>'.repeat(n) + '</table><ul id=u></ul>';
+        var c = document.getElementById('c'), f = document.getElementById('f'), s = document.getElementById('s'), t = document.getElementById('t'), u = document.getElementById('u');"#,
+    );
+    // Los nodos del documento: lo que cuesta, una vez, una coleccion de todo el documento.
+    let all = w.document().len() as u64;
+    let mut visited = |src: &str| {
+        let before = w.document().walked();
+        let r = js(&mut w, src);
+        assert!(!r.contains("Error"), "{src}: {r}");
+        w.document().walked() - before
+    };
+    for (src, max) in [
+        ("Array.from(c.children)", 3 * N),
+        ("for (const e of c.childNodes) e.nodeName", 3 * N),
+        ("for (let i = 0; i < c.children.length; i++) c.children[i].setAttribute('data-x', i)", 3 * N),
+        ("for (let i = c.childNodes.length - 1; i >= 0; i--) c.childNodes.item(i).nodeName", 3 * N),
+        ("for (let i = 0; i < c.children.length; i++) { c.children[i].append('t'); u.appendChild(document.createElement('li')) }", 3 * N),
+        ("for (let i = 0; i < f.length; i++) { f[i].value = i; f.elements[i].title = i; u.appendChild(document.createElement('li')).remove() }", 2 * N),
+        ("for (let i = 0; i < s.length; i++) { s[i].textContent = 'x'; s.options[i].value = i }", 3 * N),
+        ("for (const row of t.rows) row.appendChild(document.createElement('td')).textContent = 'c'", 3 * N),
+        ("for (let i = 0; i < t.rows.length; i++) t.rows[i].cells.length", 3 * N),
+        ("var l = document.getElementsByTagName('i'); for (let i = 0; i < l.length; i++) { l[i].style.color = 'red'; l[i].className = 'k' }", 2 * all),
+        ("var k = document.getElementsByClassName('k'); for (let i = 0; i < k.length; i++) { k[i].style.top = '0'; k[i].title = i }", 2 * all),
+    ] {
+        let v = visited(src);
+        assert!(v <= max + 50, "{src}: {v} > {max}");
+    }
+    // Vaciar por delante o por detras no vuelve a contar los que quedan.
+    let v = visited("while (c.childNodes.length > 100) c.removeChild(c.childNodes[0]); while (c.children.length) c.children[c.children.length - 1].remove()");
+    assert!(v <= 2 * N, "{v}");
+}
+
+/// Tras cambios de todo tipo, cada coleccion guardada dice lo mismo que un recorrido nuevo.
+#[test]
+fn colecciones_vivas_al_dia() {
+    let (mut w, _) = window();
+    check(
+        &mut w,
+        r#"
+        const b = document.body;
+        b.innerHTML = '<div id=r><form id=f></form><select id=s><optgroup></optgroup></select><table id=t><thead></thead><tbody><tr></tr></tbody></table><i id=x></i></div><input form=f name=fuera><label for=a></label>';
+        const r = document.getElementById('r'), f = document.getElementById('f'), s = document.getElementById('s'), t = document.getElementById('t');
+        const a = document.createElement('input'); a.id = 'a'; r.appendChild(a);
+        const vivas = {
+            hijos: [r.children, () => { const v = []; for (let e = r.firstElementChild; e; e = e.nextElementSibling) v.push(e); return v; }],
+            nodos: [r.childNodes, () => { const v = []; for (let e = r.firstChild; e; e = e.nextSibling) v.push(e); return v; }],
+            por_etiqueta: [r.getElementsByTagName('input'), () => r.querySelectorAll('input')],
+            por_clase: [r.getElementsByClassName('k'), () => r.querySelectorAll('.k')],
+            enlaces: [document.links, () => document.querySelectorAll('a[href]')],
+            por_nombre: [document.getElementsByName('n'), () => document.querySelectorAll('[name=n]')],
+            elementos: [f.elements, () => [...document.querySelectorAll('input')].filter(e => e.form === f)],
+            opciones: [s.options, () => [...s.children].flatMap(c => c.localName == 'optgroup' ? [...c.children].filter(o => o.localName == 'option') : c.localName == 'option' ? [c] : [])],
+            elegidas: [s.selectedOptions, () => [...s.options].filter(o => o.selected)],
+            filas: [t.rows, () => ['thead', '', 'tfoot'].flatMap(s => [...t.children].flatMap(c => c.localName == 'tr' ? (s == '' ? [c] : []) : (s == '' ? c.localName == 'tbody' : c.localName == s) ? [...c.children].filter(x => x.localName == 'tr') : []))],
+            etiquetas: [a.labels, () => [...document.querySelectorAll('label')].filter(l => l.control === a)],
+        };
+        let semilla = 1;
+        const azar = n => (semilla = (semilla * 48271) % 2147483647) % n;
+        const crear = () => {
+            const e = document.createElement(['div', 'input', 'a', 'label', 'option', 'tr', 'i'][azar(7)]);
+            if (azar(3) == 0) e.className = 'k';
+            if (azar(3) == 0) e.setAttribute('href', 'x');
+            if (azar(3) == 0) e.setAttribute('name', 'n');
+            if (azar(4) == 0) e.setAttribute('for', 'a');
+            return e;
+        };
+        for (let paso = 0; paso < 600; paso++) {
+            const todos = [r, f, s, s.querySelector('optgroup'), t, t.tHead, t.tBodies[0], ...r.querySelectorAll('*')].filter(Boolean);
+            const e = todos[azar(todos.length)];
+            switch (azar(9)) {
+                case 0: case 1: e.insertBefore(crear(), e.childNodes[azar(e.childNodes.length + 1)] || null); break;
+                case 2: if (![r, f, s, t, a].includes(e)) e.remove(); break;
+                case 3: e.classList.toggle('k'); break;
+                case 4: e.toggleAttribute(['href', 'name', 'title'][azar(3)]); if (e.hasAttribute('name')) e.setAttribute('name', azar(2) ? 'n' : 'm'); break;
+                case 5: if (e.localName == 'option') e.selected = !e.selected; else if (azar(2)) e.setAttribute('for', 'a'); else e.removeAttribute('for'); break;
+                case 6: if (e.localName == 'input' && e !== a) e.toggleAttribute('form') && e.setAttribute('form', 'f'); break;
+                case 7: e.append('t'); break;
+                case 8: if (![r, f, s, t, a].includes(e) && !e.contains(f)) f.appendChild(e); break;
+            }
+            for (const [nombre, [viva, esperada]] of Object.entries(vivas)) {
+                const want = [...esperada()];
+                // Por indice en orden y a saltos, para usar el cursor desde los dos extremos.
+                eq(viva.length, want.length, nombre + ' longitud en el paso ' + paso);
+                for (let k = 0; k < 3 && want.length; k++) { const i = azar(want.length); assert(viva[i] === want[i], nombre + '[' + i + '] en el paso ' + paso); }
+                if (paso % 37 == 0) assert(want.every((x, i) => viva.item ? viva.item(i) === x : viva[i] === x), nombre + ' entera en el paso ' + paso);
+            }
+        }
+        "#,
+    );
+}
+
+/// El formulario que el parser asocio a un control se pierde al sacar uno de los dos, como en
+/// Chrome.
+#[test]
+fn formulario_del_parser_tras_mover() {
+    let (mut w, _) = window();
+    check(
+        &mut w,
+        r#"
+        document.body.innerHTML = '<form id=f><input name=a><div><input name=b></div></form><table><form id=g><tr><td><input name=c></td></tr></form></table>';
+        const f = document.getElementById('f'), g = document.getElementById('g');
+        eq(f.elements.length, 2); eq(g.elements.length, 1);
+        const a = f.elements[0]; document.body.appendChild(a);
+        eq(f.elements.length, 1); eq(a.form, null);
+        const c = g.elements[0]; eq(c.form, g); document.body.appendChild(c);
+        eq(g.elements.length, 0); eq(c.form, null);
+        const d = f.querySelector('div'); document.body.appendChild(d);
+        eq(f.elements.length, 0); eq(d.firstChild.form, null);
+        "#,
+    );
+}
+
+/// Un elemento llamado como un miembro de la interfaz no lo tapa al leer la propiedad, y
+/// `namedItem` lo alcanza igualmente; en un formulario manda el nombre. Como en Chrome.
+#[test]
+fn nombres_de_miembros_en_colecciones() {
+    let (mut w, _) = window();
+    check(
+        &mut w,
+        r#"
+        const nombres = ['length', 'item', 'namedItem', 'toString'];
+        const cuatro = f => nombres.map(f).join('');
+        document.body.innerHTML = '<div id=c>' + cuatro(n => '<i id=' + n + '></i>') + '</div>'
+            + '<form id=f>' + cuatro(n => '<input name=' + n + '>') + '</form>'
+            + '<select id=s>' + cuatro(n => '<option id=' + n + '></option>') + '</select>'
+            + cuatro(n => '<img name=' + n + '>') + cuatro(n => '<form name=' + n + '></form>');
+        const f = document.getElementById('f');
+        const colecciones = {
+            hijos: document.getElementById('c').children, por_etiqueta: document.getElementsByTagName('i'), elementos: f.elements,
+            opciones: document.getElementById('s').options, imagenes: document.images, formularios: document.forms, todo: document.all,
+        };
+        for (const [nombre, c] of Object.entries(colecciones)) {
+            eq(typeof c.length, 'number', nombre);
+            for (const n of nombres.slice(1)) eq(typeof c[n], 'function', nombre + '.' + n);
+            for (const n of nombres) assert(c.namedItem(n) !== null, nombre + '.namedItem(' + n + ')');
+        }
+        for (const n of nombres) {
+            eq(f[n].name, n, 'form.' + n);
+            eq(f.elements.namedItem(n), f[n]);
+        }
+        const radios = document.createElement('form');
+        radios.innerHTML = '<input type=radio name=r><input type=radio name=r>';
+        const r = radios.elements.namedItem('r');
+        eq(r.length, 2); eq(typeof r.item, 'function'); eq(typeof r.toString, 'function'); eq(r.item(1).type, 'radio');
+        const m = document.createElement('div');
+        m.setAttribute('length', '1'); m.setAttribute('item', '2'); m.setAttribute('tostring', '3');
+        eq(m.attributes.length, 3); eq(typeof m.attributes.item, 'function'); eq(typeof m.attributes.toString, 'function');
+        eq(m.attributes.getNamedItem('length').value, '1'); eq(m.attributes.getNamedItem('item').value, '2');
+        "#,
+    );
+}
+
+#[test]
 fn parser_y_serializador() {
     let (mut w, _) = window();
     check(
@@ -413,6 +618,8 @@ fn elementos_html() {
         eq(au.error, null); eq(HTMLMediaElement.HAVE_ENOUGH_DATA, 4);
         throws(() => { au.volume = 2; }, 'IndexSizeError'); throws(() => { au.currentTime = NaN; }, 'TypeError'); throws(() => au.buffered.start(0), 'IndexSizeError');
         const dl = document.createElement('dialog'); document.body.append(dl); dl.showModal(); assert(dl.open); dl.close('r'); eq(dl.returnValue, 'r'); assert(!dl.open);
+        const byName = document.createElement('div'); byName.innerHTML = '<i id=length></i><i name=item></i><i id=otro></i>';
+        eq(byName.children.length, 3); eq(typeof byName.children.item, 'function'); eq(byName.children.otro.id, 'otro');
         const u = document.createElement('foo'); assert(u instanceof HTMLUnknownElement); assert(document.createElement('x-y').constructor === HTMLElement);
         const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); assert(svg instanceof SVGSVGElement); eq(svg.tagName, 'svg');
         svg.setAttribute('class', 'k'); eq(svg.className.baseVal, 'k');

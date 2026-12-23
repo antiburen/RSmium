@@ -13,7 +13,8 @@ pub mod engine;
 pub mod fonts;
 mod formats;
 pub mod page;
-pub mod pdf_view;
+mod passkeys;
+use crate::pdf_view;
 pub use crate::provisional;
 pub mod webgl;
 
@@ -26,6 +27,7 @@ use rsm_protocol::{
 };
 use rsm_sys::ipc::{Channel, IpcError, Limits};
 use rsm_sys::sandbox;
+use rsm_sys::wait;
 use rsm_text::FontDb;
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
@@ -41,6 +43,8 @@ pub const ENGINE: EngineFactory = page::create;
 const COMMIT_TIMEOUT: Duration = Duration::from_millis(500);
 /// Lo mas que se atienden mensajes seguidos antes de pasar por el motor y la pantalla.
 const DRAIN_BUDGET: Duration = Duration::from_millis(12);
+/// Lo mas que la entrada del usuario retrasa el fotograma y las tareas.
+const INPUT_STARVATION: Duration = Duration::from_millis(100);
 /// Presupuesto de fuentes cargadas en el renderer.
 const FONT_BUDGET: usize = 48 << 20;
 /// Espera maxima del mensaje `Init`.
@@ -114,7 +118,7 @@ pub fn child_main(factory: EngineFactory) -> ! {
 /// principal. Al cortarse el canal, las esperas de WebGL acaban y el proceso se cierra; `salida` queda
 /// entonces con el codigo que dice por que. Si llega algo que no se puede leer, devuelve el codigo
 /// con el que salir ya.
-fn read_browser(chan: &Channel, replies: &fonts::FontReplies, comp: &mpsc::Sender<Msg>, tx: &mpsc::Sender<Wake>, salida: &AtomicI32) -> Option<u32> {
+fn read_browser(chan: &Channel, replies: &fonts::FontReplies, comp: &mpsc::Sender<Msg>, tx: &wait::Sender<Wake>, salida: &AtomicI32) -> Option<u32> {
     let motivo = loop {
         let b = match chan.recv() {
             Ok(b) => b,
@@ -180,7 +184,7 @@ fn run(chan: Arc<Channel>, factory: EngineFactory) -> i32 {
         let _ = rsm_sys::process::lower_current_thread();
     }));
     let replies = Arc::new(fonts::FontReplies::default());
-    let (tx, rx) = mpsc::channel::<Wake>();
+    let (tx, rx) = wait::channel::<Wake>();
     // Aviso de los hilos del motor: como mucho uno en cola.
     let woken = Arc::new(AtomicBool::new(false));
     let waker: Arc<dyn Fn() + Send + Sync> = {
@@ -210,7 +214,7 @@ fn run(chan: Arc<Channel>, factory: EngineFactory) -> i32 {
     if reader.is_err() {
         return 5;
     }
-    let (index, files, scheme) = match rx.recv_timeout(INIT_TIMEOUT) {
+    let (index, files, scheme) = match rx.recv_timeout(INIT_TIMEOUT, false) {
         Ok(Wake::Message(ToRenderer::Init { version, font_index, font_files, scheme, .. })) if version == PROTOCOL_VERSION => (font_index, font_files, scheme),
         _ => return 6,
     };
@@ -223,7 +227,8 @@ fn run(chan: Arc<Channel>, factory: EngineFactory) -> i32 {
     loop {
         if backlog.is_empty() {
             let timeout = p.next_deadline().map_or(Duration::from_secs(5), |d| d.saturating_duration_since(Instant::now()));
-            match rx.recv_timeout(timeout) {
+            // Con un temporizador a punto de vencer, la espera se afina.
+            match rx.recv_timeout(timeout, p.timer_soon()) {
                 Ok(m) => backlog.push_back(m),
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -243,14 +248,20 @@ fn run(chan: Arc<Channel>, factory: EngineFactory) -> i32 {
                 return salida.load(Ordering::Acquire);
             }
             n += 1;
-            // La entrada que siga esperando no se deja para despues del fotograma: es barata.
-            if (n > 256 || began.elapsed() > DRAIN_BUDGET) && !backlog.iter().take(PRIORITY_SCAN).any(is_input) {
+            if drain_done(n, began.elapsed(), || backlog.iter().take(PRIORITY_SCAN).any(is_input)) {
                 break;
             }
         }
         p.tick_and_paint();
     }
     0
+}
+
+/// Si, con `n` mensajes atendidos en `spent`, toca ya pintar y ejecutar tareas. La entrada que
+/// siga esperando no se deja para despues del fotograma (es barata), pero con un limite: si no
+/// deja de llegar, ni el fotograma ni las tareas pueden esperar para siempre.
+fn drain_done(n: usize, spent: Duration, input_waiting: impl FnOnce() -> bool) -> bool {
+    (n > 256 || spent > DRAIN_BUDGET) && (spent > INPUT_STARVATION || !input_waiting())
 }
 
 /// Siguiente mensaje que atender. Como las tareas de entrada de Chrome, la entrada del usuario
@@ -310,11 +321,11 @@ pub enum Wake {
 }
 
 /// Estado del motor visible para el [`EngineHost`]: mensajes salientes y dano.
-struct PageCtx {
+pub(crate) struct PageCtx {
     id: PageId,
     doc: DocumentId,
     fonts: Arc<FontDb>,
-    out: Vec<ToBrowser>,
+    pub(crate) out: Vec<ToBrowser>,
     /// Hay algo nuevo que grabar.
     dirty: bool,
     raf: bool,
@@ -326,6 +337,11 @@ struct PageCtx {
 }
 
 impl PageCtx {
+    #[cfg(test)]
+    pub(crate) fn for_test(id: PageId, doc: DocumentId, fonts: Arc<FontDb>) -> PageCtx {
+        PageCtx { id, doc, fonts, out: Vec::new(), dirty: true, raf: false, next_id: 0, frame_acks: Vec::new(), pixels: Vec::new() }
+    }
+
     fn id(&mut self) -> u32 {
         self.next_id = self.next_id.wrapping_add(1).max(1);
         self.next_id
@@ -521,6 +537,11 @@ impl EngineHost for PageCtx {
             self.out.push(ToBrowser::Cache { page: self.id, doc: self.doc, ctx, data: Bytes(c.to_vec()) });
         }
     }
+    fn credentials(&mut self, op: rsm_webapi::credentials::CredentialsOp) {
+        if let Some(op) = passkeys::to_browser(op) {
+            self.out.push(ToBrowser::Credentials { page: self.id, doc: self.doc, op });
+        }
+    }
     fn coord(&mut self, ctx: u32, m: engine::CoordMsg) {
         let (page, doc) = (self.id, self.doc);
         self.out.push(match m {
@@ -533,6 +554,9 @@ impl EngineHost for PageCtx {
         if data.len() <= limits::MAX_MESSAGE && !target_origin.is_empty() && target_origin.len() <= limits::MAX_ORIGIN {
             self.out.push(ToBrowser::PostMessage { page: self.id, doc: self.doc, target, target_origin: target_origin.into(), data: Bytes(data), ports });
         }
+    }
+    fn window_op(&mut self, op: rsm_protocol::WindowOp) {
+        self.out.push(ToBrowser::Window { page: self.id, doc: self.doc, op });
     }
     fn navigate_frame(&mut self, window: Option<rsm_protocol::WindowRef>, name: &str, req: NavigationRequest) {
         self.out.push(ToBrowser::NavigateFrame {
@@ -547,6 +571,7 @@ impl EngineHost for PageCtx {
             user_gesture: req.user_gesture,
             replace: req.replace,
             form: req.form,
+            opener: req.opener,
             referrer_policy: req.referrer_policy,
         });
     }
@@ -790,12 +815,14 @@ impl Process {
             | T::FrameContext { page, .. }
             | T::FrameLoaded { page, .. }
             | T::FrameMessage { page, .. }
+            | T::WindowState { page, .. }
             | T::FrameTree { page, .. }
             | T::PortMessage { page, .. }
             | T::Idb { page, .. }
             | T::Cache { page, .. }
             | T::Broadcast { page, .. }
             | T::Locks { page, .. }
+            | T::Credentials { page, .. }
             | T::FrameRendered { page, .. }
             | T::Fullscreen { page, .. }
             | T::FrameFullscreen { page, .. }
@@ -834,7 +861,9 @@ impl Process {
         }
         let (e, h) = (&mut p.engine, &mut p.ctx);
         match m {
-            T::LoadDocument { doc, response, secure_context, .. } => start_document(e.as_mut(), h, doc, &response, secure_context),
+            T::LoadDocument { doc, response, secure_context, .. } => {
+                start_document(e.as_mut(), h, doc, &response, secure_context, |h| Self::flush(&self.chan, h));
+            }
             T::DocumentData { doc, data, .. } if doc == h.doc => e.document_data(h, &data.0),
             T::DocumentEnd { doc, error, .. } if doc == h.doc => e.document_end(h, error),
             T::DocumentTiming { doc, body, .. } if doc == h.doc => e.document_timing(h, &body),
@@ -848,7 +877,7 @@ impl Process {
                 e.fetch_end(h, request, error)
             }
             T::NetBlocked { request, blocked, .. } => e.fetch_blocked(h, request, &blocked),
-            T::Input { event, .. } => e.input(h, &event),
+            T::Input { doc, event, .. } if doc == h.doc || !event.acts_on_document() => e.input(h, &event),
             T::Resize { width, height, scale, .. } => {
                 (p.geometry.0, p.geometry.1, p.geometry.2) = (width, height, scale);
                 e.resize(h, width, height, scale);
@@ -931,12 +960,14 @@ impl Process {
                 e.frame_tree(h, rsm_engine::host::FrameTree { self_index, top, parent, children, same_top, same_parent, same_children })
             }
             T::PortMessage { doc, port, data, ports, .. } if doc == h.doc => e.port_message(h, port, &data.0, &ports),
+            T::WindowState { doc, state, .. } => e.window_state(h, doc, state),
             T::Idb { doc, ctx, data, .. } if doc == h.doc => e.idb_message(h, ctx, &data.0),
             T::Cache { doc, ctx, data, .. } if doc == h.doc => e.cache_message(h, ctx, &data.0),
             T::Broadcast { doc, ctx, channels, data, .. } if doc == h.doc => {
                 e.coord_event(h, ctx, rsm_webapi::CoordEvent::Message { channels, data: data.0 });
             }
             T::Locks { doc, ctx, event, .. } if doc == h.doc => e.coord_event(h, ctx, page::lock_event(event)),
+            T::Credentials { doc, event, .. } if doc == h.doc => e.credentials_event(h, passkeys::to_page(event)),
             T::FrameRendered { rendered, .. } => e.set_rendered(h, rendered),
             T::AutofillFill { doc, field, values, .. } if doc == h.doc => e.autofill(h, field, &values),
             T::ScriptContext {
@@ -950,6 +981,8 @@ impl Process {
                 history_length,
                 time_origin_ms,
                 navigation,
+                navigation_kind,
+                redirects,
                 notifications,
                 clipboard_read,
                 cross_origin_isolated,
@@ -967,6 +1000,8 @@ impl Process {
                     history_length,
                     time_origin_ms,
                     navigation,
+                    navigation_kind,
+                    redirects,
                     notifications,
                     clipboard_read,
                     cross_origin_isolated,
@@ -987,6 +1022,12 @@ impl Process {
             [p.next_tick, frame.filter(|_| p.visible), commit].into_iter().flatten().min()
         };
         self.pages.values().filter(|p| !p.frozen).filter_map(each).min()
+    }
+
+    /// Si a algun temporizador de una pagina a la vista le queda poco.
+    fn timer_soon(&self) -> bool {
+        let limit = Instant::now() + wait::SOON;
+        self.pages.values().any(|p| p.visible && !p.frozen && p.engine.timer_due().is_some_and(|t| t < limit))
     }
 
     fn tick_and_paint(&mut self) {
@@ -1038,8 +1079,20 @@ fn csp_within_limits(lists: Vec<Vec<String>>) -> Vec<Vec<String>> {
     lists.into_iter().map(|l| l.into_iter().filter(|s| !s.is_empty() && s.len() <= limits::MAX_CSP_SOURCE).take(limits::MAX_CSP_SOURCES).collect()).collect()
 }
 
-fn start_document(e: &mut dyn PageEngine, h: &mut PageCtx, doc: DocumentId, response: &rsm_protocol::ResponseHead, secure_context: bool) {
+/// Cambia de documento. `send` envia lo pendiente: lo que el viejo dejo al irse (sus ultimas
+/// escrituras y balizas) sale antes de empezar el nuevo, que al cargar puede hablar con el
+/// navegador sin pasar por la cola (la consulta de WebGL); con el primer mensaje del nuevo, el
+/// navegador da por acabado el viejo y no le admite nada mas.
+fn start_document(
+    e: &mut dyn PageEngine,
+    h: &mut PageCtx,
+    doc: DocumentId,
+    response: &rsm_protocol::ResponseHead,
+    secure_context: bool,
+    send: impl FnOnce(&mut PageCtx),
+) {
     e.unload_document(h);
+    send(h);
     h.doc = doc;
     h.dirty = true;
     e.load_document(h, doc, response, secure_context);
@@ -1084,12 +1137,24 @@ fn media_event(e: &mut dyn PageEngine, h: &mut PageCtx, doc: DocumentId, player:
 mod tests {
     use super::*;
 
+    /// La entrada que espera retrasa el fotograma y las tareas, pero no para siempre.
+    #[test]
+    fn input_that_never_stops_does_not_hold_back_the_frame_forever() {
+        let ms = Duration::from_millis(1);
+        assert!(!drain_done(1, Duration::ZERO, || false), "queda margen");
+        assert!(drain_done(1, DRAIN_BUDGET + ms, || false));
+        assert!(drain_done(257, Duration::ZERO, || false));
+        assert!(!drain_done(257, DRAIN_BUDGET + ms, || true), "la entrada va antes que el fotograma");
+        assert!(drain_done(2, INPUT_STARVATION + ms, || true), "hasta un limite");
+    }
+
     #[test]
     fn edit_commands_keep_their_place_among_input() {
         use rsm_protocol::{Bytes, ClipboardData, EditCommand, InputEvent, Modifiers};
         let msg = |m| Wake::Message(m);
-        let key =
-            |key| msg(ToRenderer::Input { page: 1, event: InputEvent::Key { key, scancode: 0, pressed: true, repeat: false, mods: Modifiers::default() } });
+        let key = |key| {
+            msg(ToRenderer::Input { page: 1, doc: 1, event: InputEvent::Key { key, scancode: 0, pressed: true, repeat: false, mods: Modifiers::default() } })
+        };
         let edit = |command_id| msg(ToRenderer::Edit { page: 1, command: EditCommand::Copy, command_id, data: ClipboardData::default() });
         let net = || msg(ToRenderer::NetData { page: 1, request: 1, data: Bytes(Vec::new()) });
         let pixels = || msg(ToRenderer::ClipboardPixels { page: 1, data: Bytes(Vec::new()) });
@@ -1116,7 +1181,7 @@ mod tests {
         let mine = Arc::new(mine);
         webgl::install(mine.clone());
         let (comp, _comp_rx) = mpsc::channel();
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = wait::channel();
         let reader = std::thread::spawn({
             let mine = mine.clone();
             move || read_browser(&mine, &fonts::FontReplies::default(), &comp, &tx, &AtomicI32::new(0))
@@ -1131,7 +1196,7 @@ mod tests {
         // El tope solo corta un cuelgue: con el aviso, acaba en el acto.
         assert_eq!(waited.recv_timeout(Duration::from_secs(60)), Ok(None), "la espera de WebGL acaba sin respuesta");
         reader.join().unwrap();
-        assert!(matches!(rx.recv_timeout(Duration::from_secs(60)), Ok(Wake::Message(ToRenderer::Shutdown {}))));
+        assert!(matches!(rx.recv_timeout(Duration::from_secs(60), false), Ok(Wake::Message(ToRenderer::Shutdown {}))));
     }
     /// Un mensaje que no se puede leer no es un cierre normal: el lector devuelve el codigo de
     /// salida, que dice de que clase era, y no pide cerrar (seria salir con 0).
@@ -1140,7 +1205,7 @@ mod tests {
         let read = |sent: Option<Vec<u8>>| {
             let (mine, browser) = Channel::pair().unwrap();
             let (comp, _comp_rx) = mpsc::channel();
-            let (tx, rx) = mpsc::channel();
+            let (tx, rx) = wait::channel();
             match sent {
                 Some(data) => browser.send(&data).unwrap(),
                 None => drop(browser),
@@ -1218,7 +1283,7 @@ mod tests {
             waker: Arc::new(|| {}),
             environment: Arc::default(),
         });
-        (e, PageCtx { id: PAGE, doc: 0, fonts, out: Vec::new(), dirty: true, raf: false, next_id: 0, frame_acks: Vec::new(), pixels: Vec::new() })
+        (e, PageCtx::for_test(PAGE, 0, fonts))
     }
 
     /// Carga `html` como documento `doc` de `url`, con lo que el navegador concede antes.
@@ -1239,6 +1304,8 @@ mod tests {
                 history_length: 1,
                 time_origin_ms: 0,
                 navigation: rsm_protocol::ResourceTiming { marks: Vec::new(), next_hop_protocol: String::new(), from_cache: false, timing_allow_passed: false },
+                navigation_kind: 0,
+                redirects: 0,
                 notifications: None,
                 clipboard_read: None,
                 cross_origin_isolated: false,
@@ -1270,7 +1337,7 @@ mod tests {
             kind: ResponseKind::Basic,
             redirected: false,
         };
-        start_document(e, h, doc, &head, true);
+        start_document(e, h, doc, &head, true, |_| {});
         e.document_data(h, html.as_bytes());
         e.document_end(h, None);
     }
@@ -1447,6 +1514,35 @@ mod tests {
         let many: Vec<String> = (0..14).map(|i| format!("muchas-{i}")).collect();
         want.extend(many.iter().map(String::as_str));
         assert_eq!(urls, want);
+    }
+
+    /// Lo que el documento deja al irse se envia antes de que el nuevo empiece a cargar: despues, el
+    /// navegador ya no se lo admite.
+    #[test]
+    fn the_old_document_is_sent_before_the_new_one_starts() {
+        let (mut e, mut h) = engine();
+        let old = r#"<!DOCTYPE html><script>
+            addEventListener('unload', () => { navigator.sendBeacon('/adios', 'x'); localStorage.setItem('k', 'v'); });
+        </script>"#;
+        load(e.as_mut(), &mut h, 1, "https://a.ejemplo.test/", false, ("", &[]), old);
+        h.out.clear();
+        let head = ResponseHead {
+            url: "https://a.ejemplo.test/otra".into(),
+            status: 200,
+            status_text: "OK".into(),
+            content_type: "text/html; charset=utf-8".into(),
+            headers: Vec::new(),
+            kind: ResponseKind::Basic,
+            redirected: false,
+        };
+        let mut sent = Vec::new();
+        start_document(e.as_mut(), &mut h, 2, &head, true, |h| {
+            assert_eq!(h.doc, 1, "aun habla en nombre del viejo");
+            sent = std::mem::take(&mut h.out);
+        });
+        assert!(sent.iter().any(|m| matches!(m, ToBrowser::Fetch { doc: 1, keepalive: true, url, .. } if url.ends_with("/adios"))), "{sent:?}");
+        assert!(sent.iter().any(|m| matches!(m, ToBrowser::Storage { doc: 1, op: StorageOp::Set { key, .. }, .. } if key == "k")), "{sent:?}");
+        assert!(!h.out.iter().any(|m| matches!(m, ToBrowser::Fetch { .. } | ToBrowser::Storage { .. })), "{:?}", h.out);
     }
 
     /// Una baliza que aun esperaba sitio (demasiadas peticiones en curso) sale al irse el

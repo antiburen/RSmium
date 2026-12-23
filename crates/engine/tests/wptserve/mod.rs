@@ -340,6 +340,8 @@ impl Server {
         if let Some(r) = self.handler(&path, req) {
             return r;
         }
+        // La reescritura de wptserve que pide `idlharness`: sin ella no hay `WebIDL2`.
+        let rel = if rel == "resources/WebIDLParser.js" { "resources/webidl2/lib/webidl2.js" } else { rel };
         let file = self.root.join(rel);
         let Ok(body) = std::fs::read(&file) else { return Reply::new(404, "Not Found") };
         let mut r = Reply::ok(body);

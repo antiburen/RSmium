@@ -246,7 +246,8 @@ fn mutation_fuzz_fixed_seed() {
     for e in manifest() {
         let data = fs::read(dir().join(&e.name)).unwrap();
         for _ in 0..iters {
-            let t0 = std::time::Instant::now();
+            let cpu = || rsm_sys::process::current_cpu_time().unwrap();
+            let (t0, c0) = (std::time::Instant::now(), cpu());
             let mut m = data.clone();
             match rng.next() % 5 {
                 0 | 1 => {
@@ -283,7 +284,11 @@ fn mutation_fuzz_fixed_seed() {
                     }
                 }
             }
-            assert!(t0.elapsed().as_secs() < 3, "{}: decodificacion demasiado lenta", e.name);
+            // Lenta si gasta 3 s de CPU ademas de tardarlos. La CPU es la del proceso (la
+            // decodificacion reparte en varios hilos) y las demas pruebas tambien suman en ella:
+            // por eso se piden las dos cosas, y un equipo cargado solo alarga el reloj.
+            let slow = t0.elapsed().as_secs() >= 3 && (cpu() - c0).as_secs() >= 3;
+            assert!(!slow, "{}: decodificacion demasiado lenta", e.name);
             runs += 1;
         }
     }

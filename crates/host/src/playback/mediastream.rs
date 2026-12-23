@@ -370,6 +370,9 @@ fn open(inner: &Arc<Inner>, p: &Arc<Player>, kind: Option<Container>, total: Opt
     if let Some(r) = e.rate {
         mixer.set_rate(p.key, r);
     }
+    if let Some(on) = e.preserves_pitch {
+        mixer.set_preserves_pitch(p.key, on);
+    }
     if e.hidden {
         proc.control(&ToMedia::Visible { player: p.key, visible: false });
     }

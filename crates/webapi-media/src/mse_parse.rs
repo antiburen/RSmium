@@ -30,6 +30,8 @@ pub(crate) struct TrackDesc {
     pub a: u32,
     pub b: u32,
     pub config: Vec<u8>,
+    /// Proporcion de los pixeles (video) segun el contenedor.
+    pub par: (u32, u32),
     pub timescale: u32,
     pub language: String,
 }
@@ -146,12 +148,12 @@ fn from_mp4(i: &fmp4::Init) -> InitDesc {
         .tracks
         .iter()
         .map(|t| {
-            let (video, codec, a, b, config) = match &t.codec {
-                fmp4::Codec::Avc { config, width, height } => (true, MseCodec::H264, *width, *height, config.clone()),
-                fmp4::Codec::Hevc { config, width, height } => (true, MseCodec::Hevc, *width, *height, config.clone()),
-                fmp4::Codec::Aac { config, channels, rate } => (false, MseCodec::Aac, *rate, *channels, config.clone()),
+            let (video, codec, a, b, config, par) = match &t.codec {
+                fmp4::Codec::Avc { config, width, height, par } => (true, MseCodec::H264, *width, *height, config.clone(), *par),
+                fmp4::Codec::Hevc { config, width, height, par } => (true, MseCodec::Hevc, *width, *height, config.clone(), *par),
+                fmp4::Codec::Aac { config, channels, rate } => (false, MseCodec::Aac, *rate, *channels, config.clone(), (1, 1)),
             };
-            TrackDesc { id: t.id, video, codec, a, b, config, timescale: t.timescale, language: t.language.clone() }
+            TrackDesc { id: t.id, video, codec, a, b, config, par, timescale: t.timescale, language: t.language.clone() }
         })
         .collect();
     InitDesc { tracks, duration: i.duration }
@@ -179,7 +181,10 @@ fn from_webm(i: &webm::Init) -> Result<InitDesc, &'static str> {
             (TrackKind::Other, _) => continue,
             _ => return Err("codec de WebM no admitido en MediaSource"),
         };
-        tracks.push(TrackDesc { id, video, codec, a, b, config: t.codec_private.clone(), timescale: WEBM_TIMESCALE, language: "und".into() });
+        // `DisplayWidth`/`DisplayHeight` dan la forma con la que se ve (como en Chrome).
+        let or = |shown: u32, coded: u32| if shown == 0 { coded } else { shown };
+        let par = if video { rsm_media::pixel_aspect_for_display(a, b, or(t.display_width, a), or(t.display_height, b)) } else { (1, 1) };
+        tracks.push(TrackDesc { id, video, codec, a, b, config: t.codec_private.clone(), par, timescale: WEBM_TIMESCALE, language: "und".into() });
     }
     if tracks.is_empty() {
         return Err("WebM sin pistas que reproducir");

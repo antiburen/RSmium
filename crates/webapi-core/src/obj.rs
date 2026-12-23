@@ -25,7 +25,6 @@ pub enum ObjData {
     Event(Box<crate::events::EventData>),
     Range(Box<crate::range::RangeData>),
     Selection,
-    Walker(Box<crate::traversal::WalkerData>),
     MutationObserver(Box<crate::mutation::ObserverData>),
     MutationRecord(Box<crate::mutation::RecData>),
     /// Objeto sin estado propio mas alla de su clase y sus ranuras.
@@ -92,11 +91,6 @@ impl ObjData {
 #[doc(hidden)] // interno de rsm-webapi
 pub enum NodeListData {
     Static(Rc<[NodeId]>),
-    Children(NodeId),
-    /// `getElementsByName`: raiz y nombre.
-    ByName(NodeId, Rc<str>),
-    /// `label.labels` y parecidos: el control.
-    Labels(NodeId),
     Empty,
 }
 

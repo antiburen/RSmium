@@ -37,6 +37,7 @@ pub(crate) fn install(cx: &Rc<Cx>, rt: &mut Runtime, worker: bool) -> Res<()> {
     crate::plugins::install(cx, rt)?;
     crate::clipboard::install(cx, rt)?;
     crate::editing::install(cx, rt)?;
+    rsm_webapi_media::texttracks::install(cx, rt)?;
     // Despues de todo lo que sustituye funciones del DOM.
     crate::originals::install(cx, rt)?;
     drop(keep);

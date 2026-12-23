@@ -107,8 +107,11 @@ fn run(tag: &str, script: &str) -> (Vec<String>, Vec<String>, String) {
         ..Options::default()
     };
     assert_eq!(rsmium::app::run(opts, Instant::now()), 0);
+    // Un paso que agota su plazo no detiene el guion: sin esto solo lo alargaria.
+    let log = std::fs::read_to_string(dir.join("prueba.log")).unwrap_or_default();
+    assert!(!log.contains("plazo agotado"), "{log}");
     let lines = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap_or_default().lines().map(str::to_string).collect();
-    let out = (lines("titulos.txt"), lines("clip.txt"), std::fs::read_to_string(dir.join("prueba.log")).unwrap_or_default());
+    let out = (lines("titulos.txt"), lines("clip.txt"), log);
     let _ = std::fs::remove_dir_all(&dir);
     out
 }

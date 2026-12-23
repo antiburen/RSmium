@@ -880,7 +880,7 @@ impl DateFormat {
 }
 
 /// Ciclo horario habitual de una region: "h11", "h12", "h23" o "h24".
-fn default_hour_cycle(lang: &str, region: &str) -> &'static str {
+pub(super) fn default_hour_cycle(lang: &str, region: &str) -> &'static str {
     let t = data::table("timedata");
     let p = t.get_str(&format!("{lang}-{region}")).or(t.get_str(region)).or(t.get_str("001")).unwrap_or("H");
     match p {

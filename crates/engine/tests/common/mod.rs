@@ -106,6 +106,8 @@ pub struct Fake {
     pub media_closed: Vec<u32>,
     /// Pantalla completa pedida o dejada: (numero, entrar). La atiende quien use el anfitrion.
     pub fullscreen: Vec<(u32, bool)>,
+    /// Peticiones de claves de acceso de la pagina.
+    pub credentials: Vec<rsm_webapi::credentials::CredentialsOp>,
 }
 
 impl Fake {
@@ -136,6 +138,9 @@ impl Fake {
 }
 
 impl Host for Fake {
+    fn credentials_send(&mut self, op: rsm_webapi::credentials::CredentialsOp) {
+        self.credentials.push(op);
+    }
     fn fullscreen(&mut self, id: u32, on: bool) {
         self.fullscreen.push((id, on));
     }
@@ -296,6 +301,8 @@ pub struct Services {
     pub cookies: Vec<String>,
     /// WebGL con un ejecutor WARP en el proceso (y WebGL 2 activado).
     pub webgl: bool,
+    /// Se ofrecen claves de acceso.
+    pub passkeys: bool,
 }
 
 /// Criptografia de mentira para los workers de las pruebas.
@@ -325,6 +332,9 @@ impl rsm_engine::host::ThreadCrypto for TestCrypto {
 }
 
 impl ScriptServices for Services {
+    fn passkeys(&mut self) -> bool {
+        self.passkeys
+    }
     fn dialog(&mut self, kind: ScriptDialog<'_>, message: &str) -> Option<String> {
         let default = match kind {
             ScriptDialog::Prompt(d) => format!(" [{d}]"),
@@ -422,8 +432,8 @@ impl Test {
         Self::sized(W, H, 1.0)
     }
 
-    pub fn sized(width: u32, height: u32, scale: f32) -> Test {
-        let o = PageOptions {
+    fn options(width: u32, height: u32, scale: f32) -> PageOptions {
+        PageOptions {
             fonts: fonts(),
             width,
             height,
@@ -434,7 +444,17 @@ impl Test {
             reduced_motion: false,
             composited: false,
             waker: Arc::new(|| {}),
-        };
+        }
+    }
+
+    /// Cambia la pagina por una con el reloj del sistema (antes de cargar el documento), para lo que
+    /// espera a que pase el tiempo sin salir de un script.
+    pub fn system_clock(&mut self) {
+        self.page = Page::new(Self::options(W, H, 1.0));
+    }
+
+    pub fn sized(width: u32, height: u32, scale: f32) -> Test {
+        let o = Self::options(width, height, scale);
         // Reloj manual: la pagina ve solo el tiempo que marca `tick` (regla 9), no lo que tarda la
         // maquina entre medias.
         let now = Instant::now();
@@ -483,6 +503,7 @@ impl Test {
             budget: Default::default(),
             canvas_noise: true,
             pdf_viewer: true,
+            audio_thread: None,
             time_zone: vec![
                 TimeChange { from_ms: 0, offset_min: 60 },
                 TimeChange { from_ms: 1_711_846_800_000, offset_min: 120 },
@@ -600,7 +621,7 @@ impl Test {
     }
 
     /// Lo que pidieron los medios de la pagina y el paso de sus relojes ([`player`]).
-    fn pump_media(&mut self) -> usize {
+    pub fn pump_media(&mut self) -> usize {
         let host = self.host.resources.clone();
         let disk = self.host.disk.clone();
         let doc = self.host.doc_url.clone();

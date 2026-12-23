@@ -14,7 +14,7 @@ pub const SVG_NS: &str = "http://www.w3.org/2000/svg";
 pub const MATHML_NS: &str = "http://www.w3.org/1998/Math/MathML";
 
 /// Espacio de nombres del elemento (`None` = nulo).
-pub(crate) fn namespace_uri(cx: &Cx, d: &Document, n: NodeId) -> Option<String> {
+pub fn namespace_uri(cx: &Cx, d: &Document, n: NodeId) -> Option<String> {
     let e = d.element(n)?;
     if let Ok(s) = cx.s.try_borrow()
         && let Some(x) = s.node_extra.get(&n)
@@ -31,7 +31,7 @@ pub(crate) fn namespace_uri(cx: &Cx, d: &Document, n: NodeId) -> Option<String> 
         .to_string(),
     )
 }
-pub(crate) fn prefix_of(cx: &Cx, _d: &Document, n: NodeId) -> Option<String> {
+pub fn prefix_of(cx: &Cx, _d: &Document, n: NodeId) -> Option<String> {
     let s = cx.s.try_borrow().ok()?;
     s.node_extra.get(&n)?.prefix.as_ref().map(|p| p.to_string())
 }
@@ -294,8 +294,7 @@ pub(crate) fn reflect_str(attr: &'static str) -> (impl Fn(&Cx, &mut Runtime, &Ca
 fn matches_m(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let n = this_element(cx, rt, call)?;
     need(cx, rt, call, 1, "matches")?;
-    let sel = arg_str(cx, rt, call, 0)?;
-    let list = crate::node::parse_selectors(cx, rt, &sel)?;
+    let list = crate::node::selector_arg(cx, rt, call, 0)?;
     let r = {
         let d = cx.doc();
         let st = crate::state::StateView::new(cx);
@@ -306,8 +305,7 @@ fn matches_m(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
 fn closest(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let n = this_element(cx, rt, call)?;
     need(cx, rt, call, 1, "closest")?;
-    let sel = arg_str(cx, rt, call, 0)?;
-    let list = crate::node::parse_selectors(cx, rt, &sel)?;
+    let list = crate::node::selector_arg(cx, rt, call, 0)?;
     let r = {
         let d = cx.doc();
         let st = crate::state::StateView::new(cx);
@@ -340,7 +338,7 @@ pub(crate) fn by_class_name(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostR
 // ---- marcado ----
 
 /// Marca como ya iniciados los scripts de un fragmento analizado (no se ejecutan).
-pub(crate) fn mark_scripts_started(cx: &Cx, root: NodeId) {
+pub fn mark_scripts_started(cx: &Cx, root: NodeId) {
     let d = cx.doc();
     let mut s = cx.s.borrow_mut();
     for n in d.descendants(root) {
@@ -360,7 +358,7 @@ pub(crate) fn parse_fragment(cx: &Cx, rt: &mut Runtime, context: NodeId, markup:
     domcore::check_capacity(cx, rt, bound)?;
     let xml = !crate::document::is_html_document(cx, &cx.doc(), context);
     let frag = if xml {
-        crate::markup::parse_xml_fragment(cx, rt, context, markup)?
+        (crate::areas::areas().parse_xml_fragment)(cx, rt, context, markup)?
     } else {
         let scripting = true;
         let mut d = cx.doc_mut();
@@ -377,7 +375,7 @@ pub(crate) fn parse_fragment(cx: &Cx, rt: &mut Runtime, context: NodeId, markup:
 
 fn inner_html_get(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let n = this_node(cx, rt, call)?;
-    let s = crate::markup::serialize_children(cx, n);
+    let s = (crate::areas::areas().serialize_children)(cx, n);
     sv(rt, &s)
 }
 pub(crate) fn inner_html_set(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
@@ -402,7 +400,7 @@ pub(crate) fn inner_html_set(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Host
 }
 fn outer_html_get(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let n = this_element(cx, rt, call)?;
-    let s = crate::markup::serialize_outer(cx, n);
+    let s = (crate::areas::areas().serialize_outer)(cx, n);
     sv(rt, &s)
 }
 fn outer_html_set(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
@@ -527,6 +525,8 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
     let (gid, sid) = reflect_str("id");
     let (gcl, scl) = reflect_str("class");
     let (gslot, sslot) = reflect_str("slot");
+    // Con el que una pagina pide la entrada `element` de un elemento (Element Timing).
+    let (gtiming, stiming) = reflect_str("elementtiming");
     let c = Cls::new(cx, "Element")
         .parent(reg.get("Node"))
         .getter("namespaceURI", element_names(0))
@@ -536,6 +536,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         .accessor("id", gid, sid)
         .accessor("className", gcl, scl)
         .accessor("slot", gslot, sslot)
+        .accessor("elementTiming", gtiming, stiming)
         .accessor("classList", class_list, |cx, rt, call| {
             let n = this_element(cx, rt, call)?;
             let v = arg_str(cx, rt, call, 0)?;

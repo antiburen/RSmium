@@ -11,7 +11,13 @@ fn identidad_del_proceso() {
     // Lo que no es ASCII imprimible no se acepta, y el primero que se fijo se queda.
     rsm_webapi::set_identity(Some("Otro/1\r\nX: y"), None);
     assert_eq!(rsm_webapi::user_agent(), "RSmium/9.9.9");
-    let (mut w, _) = window();
+    // Un documento que llego por HTTP/1.1: `loadTimes` dice el protocolo de su peticion.
+    let mut navigation = rsm_webapi::NavigationTiming::default();
+    navigation.response.next_hop_protocol = "http/1.1".into();
+    let (mut w, _) = window_with(
+        "<!DOCTYPE html><title>prueba</title>",
+        rsm_webapi::WindowOptions { url: "https://example.test/".into(), navigation, ..Default::default() },
+    );
     check(
         &mut w,
         r#"
@@ -45,6 +51,18 @@ fn identidad_del_proceso() {
     );
     w.run_tasks(100);
     assert_eq!(js(&mut w, "estado.join()"), "not_installed");
+
+    // Por HTTP/2 y tras recargar, o desde el historial.
+    for (kind, name) in [(1, "Reload"), (2, "BackForward")] {
+        let mut navigation = rsm_webapi::NavigationTiming { kind, ..Default::default() };
+        navigation.response.next_hop_protocol = "h2".into();
+        let (mut w, _) = window_with("<!DOCTYPE html>", rsm_webapi::WindowOptions { url: "https://example.test/".into(), navigation, ..Default::default() });
+        let got = js(
+            &mut w,
+            "const t = chrome.loadTimes(); [t.navigationType, t.connectionInfo, t.npnNegotiatedProtocol, t.wasNpnNegotiated, t.wasFetchedViaSpdy, t.firstPaintTime].join()",
+        );
+        assert_eq!(got, format!("{name},h2,h2,true,true,0"));
+    }
 }
 
 /// `navigator.deviceMemory`: con la memoria del equipo, redondeada como Chrome y solo en contextos

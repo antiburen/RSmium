@@ -10,6 +10,14 @@ use crate::gl::formats::Storage;
 use crate::gl::formats2;
 use crate::glsl::ir::{Kind, Scalar, Ty};
 
+/// Bytes del origen que lee [`unpack_rows`]: asi se copia solo lo que hace falta.
+pub fn rows_len(row: usize, h: usize, align: usize) -> Option<usize> {
+    if h == 0 || row == 0 {
+        return Some(0);
+    }
+    (row.div_ceil(align) * align).checked_mul(h - 1)?.checked_add(row)
+}
+
 /// Reempaqueta filas con alineacion de `UNPACK_ALIGNMENT` a filas seguidas, volteando si hace
 /// falta. `None` si los datos no alcanzan.
 pub fn unpack_rows(src: &[u8], row: usize, h: usize, align: usize, flip: bool) -> Option<Vec<u8>> {
@@ -17,8 +25,7 @@ pub fn unpack_rows(src: &[u8], row: usize, h: usize, align: usize, flip: bool) -
         return Some(Vec::new());
     }
     let stride = row.div_ceil(align) * align;
-    let need = stride.checked_mul(h - 1)?.checked_add(row)?;
-    if src.len() < need {
+    if src.len() < rows_len(row, h, align)? {
         return None;
     }
     let mut out = Vec::with_capacity(row * h);
@@ -125,7 +132,8 @@ pub fn half(v: f32) -> u16 {
 pub fn view_matches(view: &str, ty: u32) -> bool {
     match ty {
         UNSIGNED_BYTE => matches!(view, "Uint8Array" | "Uint8ClampedArray"),
-        UNSIGNED_SHORT_5_6_5 | UNSIGNED_SHORT_4_4_4_4 | UNSIGNED_SHORT_5_5_5_1 | HALF_FLOAT_OES | UNSIGNED_SHORT => view == "Uint16Array",
+        UNSIGNED_SHORT_5_6_5 | UNSIGNED_SHORT_4_4_4_4 | UNSIGNED_SHORT_5_5_5_1 | UNSIGNED_SHORT => view == "Uint16Array",
+        HALF_FLOAT_OES => matches!(view, "Uint16Array" | "Float16Array"),
         FLOAT => view == "Float32Array",
         UNSIGNED_INT | UNSIGNED_INT_24_8_WEBGL => view == "Uint32Array",
         _ => false,
@@ -158,7 +166,8 @@ pub fn view_matches2(view: &str, ty: u32) -> bool {
         BYTE => view == "Int8Array",
         SHORT => view == "Int16Array",
         INT => view == "Int32Array",
-        UNSIGNED_SHORT | UNSIGNED_SHORT_5_6_5 | UNSIGNED_SHORT_4_4_4_4 | UNSIGNED_SHORT_5_5_5_1 | HALF_FLOAT => view == "Uint16Array",
+        UNSIGNED_SHORT | UNSIGNED_SHORT_5_6_5 | UNSIGNED_SHORT_4_4_4_4 | UNSIGNED_SHORT_5_5_5_1 => view == "Uint16Array",
+        HALF_FLOAT => matches!(view, "Uint16Array" | "Float16Array"),
         UNSIGNED_INT | UNSIGNED_INT_2_10_10_10_REV | UNSIGNED_INT_10F_11F_11F_REV | UNSIGNED_INT_5_9_9_9_REV | UNSIGNED_INT_24_8 => view == "Uint32Array",
         FLOAT => view == "Float32Array",
         _ => false,
@@ -167,7 +176,7 @@ pub fn view_matches2(view: &str, ty: u32) -> bool {
 
 pub fn elem_bytes(view: &str) -> usize {
     match view {
-        "Int16Array" | "Uint16Array" => 2,
+        "Int16Array" | "Uint16Array" | "Float16Array" => 2,
         "Int32Array" | "Uint32Array" | "Float32Array" => 4,
         "Float64Array" | "BigInt64Array" | "BigUint64Array" => 8,
         _ => 1,
@@ -186,21 +195,35 @@ pub struct Unpack {
     pub premul: bool,
 }
 
-/// Copia `w x h x d` texels de `src` con los parametros de desempaquetado, sin relleno.
-pub fn unpack_box(src: &[u8], tb: usize, w: usize, h: usize, d: usize, u: &Unpack) -> Option<Vec<u8>> {
+/// Bytes del origen que lee [`unpack_box`] (hasta el ultimo texel).
+pub fn box_len(tb: usize, w: usize, h: usize, d: usize, u: &Unpack) -> Option<usize> {
     if w == 0 || h == 0 || d == 0 {
-        return Some(Vec::new());
+        return Some(0);
     }
+    let (stride, image, start) = box_layout(tb, w, h, u)?;
+    start.checked_add((d - 1).checked_mul(image)?)?.checked_add((h - 1).checked_mul(stride)?)?.checked_add(w * tb)
+}
+
+/// Paso de fila, paso de imagen y primer byte.
+fn box_layout(tb: usize, w: usize, h: usize, u: &Unpack) -> Option<(usize, usize, usize)> {
     let row_px = if u.row_length > 0 { u.row_length } else { w };
     let img_rows = if u.image_height > 0 { u.image_height } else { h };
     let row_bytes = row_px.checked_mul(tb)?;
     let stride = row_bytes.div_ceil(u.align) * u.align;
     let image = stride.checked_mul(img_rows)?;
     let start = u.skip_images.checked_mul(image)?.checked_add(u.skip_rows.checked_mul(stride)?)?.checked_add(u.skip_pixels.checked_mul(tb)?)?;
-    let last = start.checked_add((d - 1).checked_mul(image)?)?.checked_add((h - 1).checked_mul(stride)?)?.checked_add(w * tb)?;
-    if last > src.len() {
+    Some((stride, image, start))
+}
+
+/// Copia `w x h x d` texels de `src` con los parametros de desempaquetado, sin relleno.
+pub fn unpack_box(src: &[u8], tb: usize, w: usize, h: usize, d: usize, u: &Unpack) -> Option<Vec<u8>> {
+    if w == 0 || h == 0 || d == 0 {
+        return Some(Vec::new());
+    }
+    if box_len(tb, w, h, d, u)? > src.len() {
         return None;
     }
+    let (stride, image, start) = box_layout(tb, w, h, u)?;
     let mut out = Vec::with_capacity(w * h * d * tb);
     for z in 0..d {
         for y in 0..h {

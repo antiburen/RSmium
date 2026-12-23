@@ -50,6 +50,31 @@ Medido en release con 5 cargas alternas: una página sin marcos carga en 26-39 m
 82 ms) y su renderer ocupa lo mismo (10,4-10,6 MB; antes 10,4-10,7 MB). Un marco de otro sitio sencillo añade de 2 a 7 MB de
 memoria privada.
 
+## Ventanas (`window.open` y `opener`)
+
+`window.open` devuelve la ventana abierta y esta ve `opener`, también entre sitios y procesos: `postMessage` en los dos sentidos
+(con puertos, `e.source` y el origen exigido), `closed`, `close()`, `focus()`, `location` (solo navegar), los nombres que
+reutilizan la ventana (`window.open`, `<a target>`, `<form target>`), `noopener`, `noreferrer`, `rel`, y la cadena de opciones de
+una ventana emergente (tamaño y sitio). `target=_blank` no da `opener` salvo con `rel=opener`. Lo decide todo el proceso
+navegador: solo se alcanzan las ventanas del mismo grupo, `Cross-Origin-Opener-Policy` lo corta en los dos sentidos, abrir
+exige una pulsación (una, una ventana) y un documento solo cierra la ventana que abrió un script. Como mucho 20 ventanas vivas
+abiertas por cada una. La emergente enseña siempre la barra de direcciones, queda entera dentro de la pantalla y, con una
+pregunta del navegador a la vista, se abre en una pestaña (detrás, si la pregunta es de la suya) y ningún `focus()` trae
+otra delante.
+
+Cuando otra ventana navega o cierra una pestaña con `beforeunload` y activación (por su nombre, por `location`, `close()`,
+o la emergente sobre su `opener`), se pregunta antes, como al salir de ella a mano; si el usuario se queda, lo que pidan las
+otras ventanas se descarta sin volver a preguntar hasta que vuelva a usar la página.
+
+Pendiente:
+- `popup.closed` ya es `true` tras `close()` aunque el usuario decida quedarse (Chrome ejecuta `beforeunload` en el acto).
+- El `about:blank` de la ventana nueva se ve como de otro origen (no se puede escribir en él desde quien la abre) y
+  `popup.frames` no se conoce; `top.opener` desde un marco de la emergente es `null`.
+- Un marco con `sandbox` necesita `allow-popups` y `allow-popups-to-escape-sandbox`: el aislamiento no se hereda a una pestaña, y
+  sin poder heredarlo no se abre (`null` y aviso en la consola).
+- La ventana emergente enseña también la tira de pestañas. Un `window.name` cambiado por el script de la ventana abierta no
+  cuenta para reutilizarla.
+
 No soportado o pendiente:
 - Acceso síncrono a marcos del mismo origen que ya cargaron algo (`srcdoc`, `src` del mismo origen): se ven como de otro origen.
 - El documento inicial en blanco no se pinta (lo que se ve es un `about:blank` vacío aparte), no tiene layout (la geometría da
@@ -72,7 +97,7 @@ No soportado o pendiente:
   ventana ajena del mismo origen lanza `TypeError`. `document.domain` no lanza en un marco con `sandbox` que conserva su origen.
   Las peticiones de un documento `about:srcdoc` salen sin `Referer`, y la navegación de la pestaña no aplica la política de
   referrer del documento.
-- `window.open` con `opener`, `OffscreenCanvas` transferido a otra ventana.
+- `OffscreenCanvas` transferido a otra ventana.
 - Los límites de workers y lienzos son comunes a la página y a sus marcos del mismo proceso; los marcos de otro sitio tienen los suyos.
 - Historial: navegar un marco no añade entradas. `<object>` y `<embed>` con documentos.
 - `<frameset>`: los bordes se pintan lisos y no en relieve; si los píxeles fijos no caben, se salen en vez de encogerse.

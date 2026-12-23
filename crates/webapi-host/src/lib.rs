@@ -16,6 +16,8 @@ use gl_backend::WebGlBackend;
 pub mod canvas_api;
 #[doc(hidden)]
 pub mod canvas_path;
+/// Claves de acceso (WebAuthn): los tipos de `Host::credentials_send`.
+pub mod credentials;
 /// Content Security Policy: politicas y comparacion de fuentes.
 pub mod csp;
 #[doc(hidden)]

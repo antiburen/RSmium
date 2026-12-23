@@ -35,7 +35,8 @@ fn make_rect(cx: &Cx, rt: &mut Runtime, class: &str, r: Rect, call: Option<&Call
     }
     Ok(v)
 }
-pub(crate) fn dom_rect(cx: &Cx, rt: &mut Runtime, r: Rect) -> HostResult {
+#[doc(hidden)] // interno de rsm-webapi
+pub fn dom_rect(cx: &Cx, rt: &mut Runtime, r: Rect) -> HostResult {
     make_rect(cx, rt, "DOMRect", r, None)
 }
 pub(crate) fn rect_list(cx: &Cx, rt: &mut Runtime, rects: &[Rect]) -> HostResult {
@@ -125,7 +126,7 @@ fn scroll_opts(cx: &Cx, rt: &mut Runtime, call: &CallInfo, rel: bool, n: Option<
     }
     let fix = |v: f64| if v.is_finite() { v } else { 0.0 };
     let (x, y) = if rel { (cur.scroll_left + fix(x), cur.scroll_top + fix(y)) } else { (fix(x), fix(y)) };
-    cx.with_host(|h, d| h.scroll_to(d, n, x, y, behavior));
+    cx.with_host(|h, d| if rel { h.scroll_relative(d, n, x, y, behavior) } else { h.scroll_to(d, n, x, y, behavior) });
     Ok(())
 }
 pub(crate) fn window_scroll(cx: &Cx, rt: &mut Runtime, call: &CallInfo, rel: bool) -> HostResult {

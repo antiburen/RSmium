@@ -30,6 +30,27 @@ pub use param::MAX_EVENTS;
 pub use resample::{MAX_RESAMPLED_SAMPLES, Resampler, resample};
 pub use wave::MAX_COEFFICIENTS;
 
+/// Tabla de un oscilador ya calculada, para otro grafo con la misma frecuencia.
+#[derive(Clone)]
+pub struct Wave(Arc<WaveTable>);
+
+/// Las formas de onda integradas de un grafo.
+pub struct BuiltinWaves([Option<Arc<WaveTable>>; 4]);
+
+impl Wave {
+    pub fn bytes(&self) -> usize {
+        self.0.bytes()
+    }
+
+    /// Distingue una tabla de otra mientras las dos existen.
+    pub fn id(&self) -> usize {
+        Arc::as_ptr(&self.0) as usize
+    }
+}
+
+/// Respuesta de un ConvolverNode ya preparada, para otro grafo con la misma frecuencia.
+pub struct ConvolverSetup(Box<convolver::Convolver>);
+
 use graph::{Constraint, Node, Quantum, State};
 use param::{Conn, Param};
 use std::sync::Arc;
@@ -172,6 +193,7 @@ impl Default for PannerSettings {
     }
 }
 
+#[derive(Clone)]
 pub enum NodeKind {
     Gain,
     ConstantSource,
@@ -207,6 +229,7 @@ pub enum NodeKind {
     },
 }
 
+#[derive(Clone)]
 pub enum Automation {
     SetValue { value: f32, time: f64 },
     LinearRamp { value: f32, end_time: f64 },
@@ -855,16 +878,27 @@ impl Graph {
 
     /// Respuesta al impulso del ConvolverNode (1, 2 o 4 canales; se remuestrea si hace falta).
     pub fn set_convolver(&mut self, id: NodeId, data: Option<Arc<AudioData>>, normalize: bool) {
-        let rate = self.rate;
+        if matches!(self.node(id).map(|n| &n.state), Some(State::Convolver(_))) {
+            let setup = self.prepare_convolver(data, normalize);
+            self.install_convolver(id, setup);
+        }
+    }
+
+    /// Lo caro de `set_convolver` (remuestreo y particiones), sin tocar el grafo.
+    pub fn prepare_convolver(&self, data: Option<Arc<AudioData>>, normalize: bool) -> ConvolverSetup {
+        let mut c = Box::new(convolver::Convolver::new());
+        match data {
+            Some(d) if d.sample_rate != self.rate => c.set(Some(&resample(&d, self.rate)), normalize),
+            Some(d) => c.set(Some(&d), normalize),
+            None => {}
+        }
+        ConvolverSetup(c)
+    }
+
+    /// Pone en el ConvolverNode `id` una respuesta preparada a la frecuencia de este grafo.
+    pub fn install_convolver(&mut self, id: NodeId, setup: ConvolverSetup) {
         if let Some(State::Convolver(c)) = self.node_mut(id).map(|n| &mut n.state) {
-            match data {
-                Some(d) if d.sample_rate != rate => {
-                    let r = resample(&d, rate);
-                    c.set(Some(&r), normalize);
-                }
-                Some(d) => c.set(Some(&d), normalize),
-                None => c.set(None, normalize),
-            }
+            *c = setup.0;
         }
     }
 
@@ -897,6 +931,65 @@ impl Graph {
             + self.muted.capacity()
             + (self.own.capacity() + self.shared_of.capacity()) * 8;
         self.own_total + self.shared_total + builtin + fixed
+    }
+
+    // ---- dos grafos con las mismas llamadas ----
+    // Un `AudioContext` lleva un grafo que responde a los scripts al momento y no se calcula, y otro,
+    // el que suena, que recibe despues las mismas llamadas. Lo caro se calcula una sola vez.
+
+    /// Como `native_bytes`, sin lo que puede compartir con otro grafo (muestras y formas de onda).
+    pub fn own_bytes(&mut self) -> usize {
+        let all = self.native_bytes();
+        let waves: usize = self.waves.iter().flatten().map(|w| w.bytes()).sum();
+        all.saturating_sub(self.shared_total + waves)
+    }
+
+    pub fn node_count(&self) -> u32 {
+        self.nodes.len() as u32
+    }
+
+    /// Adelanta el reloj de un grafo que no se calcula: es con el que se recortan los tiempos
+    /// pasados. No retrocede.
+    pub fn set_frame(&mut self, frame: u64) {
+        self.frame = self.frame.max(frame);
+    }
+
+    /// Olvida los eventos de automatizacion del parametro que ya no influyen (lo que hace el
+    /// calculo en un grafo que se calcula).
+    pub fn prune_param(&mut self, id: NodeId, param: u32) {
+        let now = self.current_time();
+        if let Some(p) = self.param_mut(id, param) {
+            p.forget_before(now);
+        }
+    }
+
+    /// Las formas de onda integradas ya calculadas.
+    pub fn builtin_waves(&self) -> BuiltinWaves {
+        BuiltinWaves(self.waves.clone())
+    }
+
+    /// Toma las de un grafo de la misma frecuencia, sin volver a calcularlas.
+    pub fn share_builtin_waves(&mut self, from: BuiltinWaves) {
+        for (mine, theirs) in self.waves.iter_mut().zip(from.0) {
+            if mine.is_none() {
+                *mine = theirs;
+            }
+        }
+    }
+
+    /// Tabla del oscilador `id`.
+    pub fn oscillator_wave(&self, id: NodeId) -> Option<Wave> {
+        match self.node(id).map(|n| &n.state) {
+            Some(State::Oscillator(o)) => Some(Wave(o.wave.clone())),
+            _ => None,
+        }
+    }
+
+    /// Pone al oscilador `id` una tabla ya calculada.
+    pub fn set_oscillator_wave(&mut self, id: NodeId, wave: Wave) {
+        if matches!(self.node(id).map(|n| &n.state), Some(State::Oscillator(_))) {
+            self.set_wave(id, wave.0);
+        }
     }
 
     /// Atributo `reduction` (dB) del ultimo cuanto.

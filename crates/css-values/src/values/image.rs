@@ -232,7 +232,7 @@ fn gradient(name: &str, mut p: Parser, cx: &Ctx) -> Option<Gradient> {
     }
     let stops = color_stops(p, cx, matches!(kind, GradientKind::Conic { .. }))?;
     let legacy_colors = stops.iter().all(|s| match s {
-        GradientStop::Color(Color::Abs(c), _) => c.space == ColorSpace::Legacy,
+        GradientStop::Color(c, _) => c.as_abs().is_none_or(|c| c.space == ColorSpace::Legacy),
         _ => true,
     });
     let default = if legacy_colors { ColorSpace::Srgb } else { ColorSpace::Oklab };

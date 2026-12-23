@@ -97,7 +97,7 @@ fn where_each_rule_may_be_inserted() {
     assert_eq!(parse("@frob;", group), Err(CssError::Syntax));
     assert_eq!(parse("@keyframes k {}", nested), Err(CssError::Hierarchy));
     assert_eq!(parse("@layer a;", nested), Err(CssError::Syntax));
-    assert!(matches!(parse("color: red", nested), Ok(CssRule::NestedDeclarations(b)) if b.css_text() == "color: rgb(255, 0, 0);"));
+    assert!(matches!(parse("color: red", nested), Ok(CssRule::NestedDeclarations(b)) if b.css_text() == "color: red;"));
     assert!(matches!(parse("& a {}", nested), Ok(CssRule::Style(_))));
     assert!(matches!(parse("@media print { color: blue }", nested), Ok(CssRule::Media { rules, .. }) if rules.len() == 1));
     assert_eq!(parse("a {} b {}", nested), Err(CssError::Syntax));

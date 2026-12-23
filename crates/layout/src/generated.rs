@@ -62,6 +62,9 @@ impl Generated {
                 if let Some(style) = style.filter(|s| s.layout.display != Display::None) {
                     s.element(doc, n, &style, stack.len() as u32);
                     let d = stack.len() as u32;
+                    if crate::engine::containment(&style).any(Contain::STYLE) {
+                        s.sealed.push((d, s.depth));
+                    }
                     s.pseudo(tree, n, Part::Marker, d + 1, &mut texts);
                     s.pseudo(tree, n, Part::Before, d + 1, &mut texts);
                     // Lo que hay dentro de un elemento sin cajas hijas no cuenta.
@@ -81,6 +84,12 @@ impl Generated {
                     stack.pop();
                     let d = stack.len() as u32;
                     s.pseudo(tree, n, Part::After, d + 1, &mut texts);
+                    if let Some(&(edge, quotes)) = s.sealed.last()
+                        && edge == d
+                    {
+                        s.sealed.pop();
+                        s.depth = quotes;
+                    }
                     s.leave(d);
                     next = None;
                 }
@@ -103,6 +112,8 @@ struct Scopes {
     counters: HashMap<Rc<str>, Vec<(i32, u32)>>,
     depth: usize,
     quotes: Vec<(Rc<str>, Rc<str>)>,
+    /// Elementos abiertos con contencion de estilo: su profundidad y la de comillas al entrar.
+    sealed: Vec<(u32, usize)>,
 }
 
 impl Scopes {
@@ -137,12 +148,24 @@ impl Scopes {
             self.reset(&c.name.0, c.value, level);
         }
         for c in m.counter_increment.iter() {
-            let v = self.current(&c.name.0, level);
+            let v = self.changeable(&c.name.0, level);
             *v = v.saturating_add(c.value);
         }
         for c in m.counter_set.iter() {
-            *self.current(&c.name.0, level) = c.value;
+            *self.changeable(&c.name.0, level) = c.value;
         }
+    }
+
+    /// El contador que cambia un elemento de profundidad `level`: dentro de un elemento con
+    /// contencion de estilo no se toca el de fuera, se crea otro.
+    fn changeable(&mut self, name: &Rc<str>, level: u32) -> &mut i32 {
+        if let Some(&(edge, _)) = self.sealed.last()
+            && level > edge
+            && self.counters.get(name).and_then(|v| v.last()).is_some_and(|t| t.1 <= edge)
+        {
+            self.reset(name, 0, level);
+        }
+        self.current(name, level)
     }
 
     fn element(&mut self, doc: &Document, n: NodeId, st: &ComputedStyle, level: u32) {

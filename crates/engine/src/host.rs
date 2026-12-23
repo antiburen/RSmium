@@ -192,12 +192,14 @@ pub struct NavigationRequest {
     pub replace: bool,
     /// Envio de un formulario (lo rige `form-action`).
     pub form: bool,
+    /// La ventana nueva que abra un destino con nombre tiene `opener`.
+    pub opener: bool,
     /// La del documento, o la del enlace o formulario que la pide. `None`: la de por defecto.
     pub referrer_policy: Option<ReferrerPolicy>,
 }
 
 pub use crate::clipboard::{Clipboard, ClipboardImage, ClipboardOutcome};
-pub use rsm_webapi::{FrameSel, FrameTree, NamedBase, PageBudget, Permission, WindowRef, WsNotice, validate_message};
+pub use rsm_webapi::{FrameSel, FrameTree, NamedBase, PageBudget, Permission, PopupFeatures, WindowOp, WindowRef, WindowState, WsNotice, validate_message};
 
 /// Lo que un documento pide cargar en uno de sus marcos.
 #[derive(Debug, Clone)]
@@ -494,6 +496,10 @@ pub trait Host {
         let _ = (target, target_origin, data, ports);
     }
     /// Mensaje para un puerto que esta en otra ventana.
+    /// `window.open`, `close`, `focus` u `opener = null`; `referrer_policy` rige lo que abra.
+    fn window_op(&mut self, op: WindowOp, referrer_policy: Option<ReferrerPolicy>) {
+        let _ = (op, referrer_policy);
+    }
     fn port_message(&mut self, port: u64, data: Vec<u8>, ports: Vec<(u64, u64)>) {
         let _ = (port, data, ports);
     }
@@ -515,6 +521,11 @@ pub trait Host {
     /// novedades llegan con [`crate::Page::coord_event`].
     fn coord_send(&mut self, ctx: u32, op: rsm_webapi::CoordOp) {
         let _ = (ctx, op);
+    }
+    /// Peticion de claves de acceso del documento; la respuesta llega con
+    /// [`crate::Page::credentials_event`].
+    fn credentials_send(&mut self, op: rsm_webapi::credentials::CredentialsOp) {
+        let _ = op;
     }
     /// El elemento del marco `key` tiene caja en la pagina, o dejo de tenerla.
     fn frame_rendered(&mut self, key: u32, rendered: bool) {
@@ -690,6 +701,10 @@ pub trait ScriptServices {
     fn fullscreen_allowed(&mut self) -> bool {
         true
     }
+    /// El integrador ofrece claves de acceso (WebAuthn) a este documento.
+    fn passkeys(&mut self) -> bool {
+        false
+    }
     /// Lo que el usuario ya decidio sobre `what` para el origen del documento; `None`, nada.
     fn permission_state(&mut self, what: Permission) -> Option<bool> {
         let _ = what;
@@ -782,4 +797,9 @@ pub struct ScriptOptions {
     pub canvas_noise: bool,
     /// El navegador abre los PDF: `navigator.pdfViewerEnabled` y la lista fija de plugins.
     pub pdf_viewer: bool,
+    /// Con `Some`, Web Audio se calcula en el hilo de audio del proceso, que sigue mientras los
+    /// scripts estan ocupados; la funcion la ejecuta ese hilo al nacer (ver
+    /// `rsm_webapi::Host::audio_thread`). Con `None` (pruebas con reloj propio), a golpe de
+    /// temporizador en el de los scripts.
+    pub audio_thread: Option<fn()>,
 }

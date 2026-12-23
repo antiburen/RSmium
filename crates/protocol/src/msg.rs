@@ -1,6 +1,7 @@
 //! Mensajes en ambos sentidos, con codificacion versionada y validacion semantica.
 
 use crate::autofill::{AutofillField, FieldRole, SubmittedForm};
+use crate::credentials::{CredentialsEvent, CredentialsOp};
 use crate::types::*;
 use crate::wire::{Bytes, DecodeError, Reader, Wire, Writer};
 use crate::wire_enum;
@@ -22,6 +23,7 @@ wire_enum! {
     // rango 300..=399: WebGL
     // rango 400..=499: Cache Storage (400..=409) y coordinacion entre pestanas, BroadcastChannel y
     // Web Locks (410..=419)
+    // rango 500..=599: claves de acceso (WebAuthn)
     /// Del navegador al renderer.
     pub enum ToRenderer {
         /// Primer mensaje tras `Hello`. `font_index` es el indice de caras de `rsm_text::db::encode_index`.
@@ -43,7 +45,9 @@ wire_enum! {
         /// La peticion `request` no siguio una redireccion porque la CSP (`connect-src`) no deja
         /// conectar con su destino. `blocked`: solo el origen de ese destino. Le sigue su `NetEnd`.
         NetBlocked = 35 { page: PageId, request: RequestId, blocked: String },
-        Input = 12 { page: PageId, event: InputEvent },
+        /// `doc` es el documento que el usuario veia: si el renderer ya tiene otro, lo que haria algo en
+        /// el se descarta ([`InputEvent::acts_on_document`]).
+        Input = 12 { page: PageId, doc: DocumentId, event: InputEvent },
         Resize = 13 { page: PageId, width: u32, height: u32, scale: f32 },
         Visibility = 14 { page: PageId, visible: bool },
         Find = 15 { page: PageId, find_id: u32, text: String, forward: bool, match_case: bool, find_next: bool },
@@ -85,6 +89,10 @@ wire_enum! {
             /// Tiempos de la peticion del documento (Navigation Timing), contados desde
             /// `time_origin_ms`; opacos (todo a 0) si no hubo red o no se pueden saber.
             navigation: ResourceTiming,
+            /// Como se llego al documento: 0 una navegacion, 1 una recarga, 2 por el historial.
+            navigation_kind: u32,
+            /// Redirecciones de su peticion (0 si alguna fue a otro origen).
+            redirects: u32,
             /// Lo que el usuario ya decidio sobre las notificaciones del origen del documento.
             notifications: Option<bool>,
             /// Lo ya decidido sobre leer el portapapeles en el sitio de la pestana.
@@ -135,6 +143,8 @@ wire_enum! {
         /// `postMessage` de otra ventana. `origin` lo pone el navegador: es el del documento
         /// que lo envio de verdad.
         FrameMessage = 62 { page: PageId, doc: DocumentId, source: WindowRef, origin: String, data: Bytes, ports: Vec<(u64, u64)> },
+        /// Lo que el documento tiene que saber de su ventana y de las que conoce.
+        WindowState = 68 { page: PageId, doc: DocumentId, state: WindowState },
         /// Mensaje para el puerto `port` de este documento, enviado desde otra ventana.
         PortMessage = 63 { page: PageId, doc: DocumentId, port: u64, data: Bytes, ports: Vec<(u64, u64)> },
         /// El documento que contiene a este marco dejo de mostrarlo (o volvio a hacerlo).
@@ -166,6 +176,8 @@ wire_enum! {
         Broadcast = 410 { page: PageId, doc: DocumentId, ctx: u32, channels: Vec<u32>, data: Bytes },
         /// Novedad de una peticion de Web Locks del documento o de uno de sus workers.
         Locks = 411 { page: PageId, doc: DocumentId, ctx: u32, event: LockEvent },
+        /// Respuesta a una peticion de `navigator.credentials` del documento.
+        Credentials = 500 { page: PageId, doc: DocumentId, event: CredentialsEvent },
         /// Fin y tamanos del cuerpo del documento (Navigation Timing), antes de `DocumentEnd`.
         DocumentTiming = 412 { page: PageId, doc: DocumentId, body: BodyTiming },
         /// WebSocket `socket` de este documento: el apreton de manos termino. Estos mensajes
@@ -197,12 +209,14 @@ wire_enum! {
     // rango 300..=399: WebGL
     // rango 400..=499: Cache Storage (400..=409) y coordinacion entre pestanas, BroadcastChannel y
     // Web Locks (410..=419)
+    // rango 500..=599: claves de acceso (WebAuthn)
     /// Del renderer al navegador. Todo se valida como hostil.
     pub enum ToBrowser {
         Hello = 1 { version: u16 },
         Pong = 2 { seq: u32 },
         /// Fotograma listo en `buffer`; `damage` vacio = todo.
-        FrameReady = 3 { page: PageId, surface: u32, buffer: u8, seq: u32, damage: Vec<Rect> },
+        /// `doc` es el documento pintado.
+        FrameReady = 3 { page: PageId, doc: DocumentId, surface: u32, buffer: u8, seq: u32, damage: Vec<Rect> },
         TitleChanged = 4 { page: PageId, doc: DocumentId, title: String },
         /// Icono RGBA no premultiplicado.
         FaviconChanged = 5 { page: PageId, doc: DocumentId, width: u32, height: u32, rgba: Bytes },
@@ -297,12 +311,16 @@ wire_enum! {
         NavigateFrame = 64 {
             page: PageId, doc: DocumentId, window: Option<WindowRef>, name: String, url: String, method: String,
             body: Option<Bytes>, content_type: Option<String>, user_gesture: bool, replace: bool, form: bool,
+            /// La ventana nueva que abra tiene `opener`.
+            opener: bool,
             referrer_policy: ReferrerPolicy,
         },
         /// Mensaje para un puerto que este documento entrego a otra ventana (o cuyo par recibio).
         PortMessage = 65 { page: PageId, doc: DocumentId, port: u64, data: Bytes, ports: Vec<(u64, u64)> },
         /// Nadie queda en este documento al otro lado del puerto `port`.
         PortClose = 66 { page: PageId, doc: DocumentId, port: u64 },
+        /// `window.open`, `close`, `focus` y `opener = null`.
+        Window = 69 { page: PageId, doc: DocumentId, op: WindowOp },
         /// El elemento del marco tiene caja en la pagina, o dejo de tenerla (`display: none`).
         FrameRendered = 67 { page: PageId, doc: DocumentId, frame: u32, rendered: bool },
         /// Videos y lienzos WebGL de la superficie `surface` a partir de su proximo `FrameReady`.
@@ -322,6 +340,8 @@ wire_enum! {
         Broadcast = 410 { page: PageId, doc: DocumentId, ctx: u32, op: BroadcastOp },
         /// Web Locks del documento o de uno de sus workers, con el mismo ambito.
         Locks = 411 { page: PageId, doc: DocumentId, ctx: u32, op: LockOp },
+        /// `navigator.credentials` de un documento (claves de acceso).
+        Credentials = 500 { page: PageId, doc: DocumentId, op: CredentialsOp },
         /// Termino el worker `ctx` (nunca 0) del documento: se van sus canales, locks y peticiones.
         CoordGone = 412 { page: PageId, doc: DocumentId, ctx: u32 },
         /// Abre el WebSocket `socket` (numero que elige el renderer, unico en la pagina). La
@@ -504,8 +524,9 @@ impl ToRenderer {
                 check(time_zone.len() <= limits::MAX_TIME_CHANGES && time_zone.iter().all(|c| c.1.abs() <= 24 * 60), "zona horaria")?;
                 check(languages.len() <= 32 && languages.iter().all(|l| l.len() <= 64), "idiomas")
             }
-            ScriptContext { cookies, local, visited, referrer, history_length, navigation, features, .. } => {
+            ScriptContext { cookies, local, visited, referrer, history_length, navigation, navigation_kind, redirects, features, .. } => {
                 check_timing(navigation)?;
+                check(*navigation_kind <= 2 && *redirects <= limits::MAX_REDIRECTS, "navegacion")?;
                 max_len(cookies, limits::MAX_COOKIE_STRING, "cookies")?;
                 max_len(referrer, limits::MAX_URL, "referrer")?;
                 check(local.iter().map(|i| i.0.len() + i.1.len()).sum::<usize>() <= limits::MAX_STORAGE_ITEM, "almacenamiento")?;
@@ -532,6 +553,13 @@ impl ToRenderer {
                     "arbol de marcos",
                 )
             }
+            WindowState { state, .. } => check(
+                match state {
+                    crate::types::WindowState::Context { name, .. } => name.len() <= limits::MAX_FRAME_NAME,
+                    crate::types::WindowState::Closed { window } => window.is_valid(),
+                },
+                "ventana",
+            ),
             FrameMessage { origin, data, ports, source, .. } => {
                 check(source.is_valid(), "ventana")?;
                 max_len(origin, limits::MAX_ORIGIN, "origen")?;
@@ -544,6 +572,7 @@ impl ToRenderer {
                 check(!channels.is_empty() && channels.len() <= limits::MAX_CLIENT_CHANNELS && data.0.len() <= limits::MAX_MESSAGE, "BroadcastChannel")
             }
             Locks { event, .. } => check(event.is_valid(), "Web Locks"),
+            Credentials { event, .. } => check(event.is_valid(), "claves de acceso"),
             Cache { data, .. } => check(data.0.len() <= limits::MAX_CACHE_CHUNK && !data.0.is_empty(), "cache storage"),
             WsOpened { protocol, extensions, .. } => {
                 max_len(protocol, 1024, "subprotocolo")?;
@@ -669,6 +698,7 @@ impl ToBrowser {
                     "marco",
                 )
             }
+            Window { op, .. } => check(op.is_valid(), "ventana"),
             PostMessage { target_origin, data, ports, target, .. } => {
                 check(target.is_valid(), "ventana")?;
                 max_len(target_origin, limits::MAX_ORIGIN, "origen de destino")?;
@@ -680,6 +710,7 @@ impl ToBrowser {
             Idb { data, .. } => check(data.0.len() <= limits::MAX_IDB_CHUNK && !data.0.is_empty(), "indexeddb"),
             Broadcast { op, .. } => check(op.is_valid(), "BroadcastChannel"),
             Locks { op, .. } => check(op.is_valid(), "Web Locks"),
+            Credentials { op, .. } => check(op.is_valid(), "claves de acceso"),
             CoordGone { ctx, .. } => check(*ctx != 0, "worker"),
             Cache { data, .. } => check(data.0.len() <= limits::MAX_CACHE_CHUNK && !data.0.is_empty(), "cache storage"),
             NavigateFrame { name, url, method, body, content_type, window, .. } => {

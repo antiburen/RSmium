@@ -14,6 +14,13 @@ use rsm_pdf::lexer::Lexer;
 use rsm_pdf::{Budget, Limits};
 use std::collections::BTreeMap;
 
+/// Dice que la prueba (o parte de ella) se omite. Por `stderr` directo: lo de `println!` y
+/// `eprintln!` lo retiene el arnes y una omitida pasaria por verde. `cargo x probar` las lista.
+fn omitida(motivo: impl std::fmt::Display) {
+    let prueba = std::thread::current().name().unwrap_or("?").to_string();
+    let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("OMITIDA {prueba}: {motivo}\n"));
+}
+
 /// Paginas que se pintan de cada documento.
 const PAINTED_PAGES: usize = 3;
 
@@ -21,7 +28,7 @@ const PAINTED_PAGES: usize = 3;
 fn pdfjs_corpus() {
     let files = common::corpus_files();
     if files.is_empty() {
-        eprintln!("sin RSM_PDFJS_DIR: se omite el corpus de pdf.js");
+        omitida("sin RSM_PDFJS_DIR (corpus de pdf.js)");
         return;
     }
     let limits = Limits::default();

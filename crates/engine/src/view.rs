@@ -58,6 +58,8 @@ pub(crate) struct Env {
     pub subframe: bool,
     /// Marco con `scrolling="no"`: el viewport no tiene barras.
     pub no_scrollbars: bool,
+    /// Reproducir sin gesto del usuario (ver [`crate::Page::allow_autoplay`]).
+    pub autoplay: bool,
     /// `marginwidth` y `marginheight` del elemento del marco (ver [`crate::FrameOptions`]).
     pub frame_margin: (Option<u32>, Option<u32>),
     /// Formatos de medios que el sistema decodifica, si ya se sabe.
@@ -311,6 +313,9 @@ pub(crate) struct SheetSlot {
     pub source: Option<u64>,
 }
 
+/// Lo que tarda el desplazamiento hasta una posicion de `scroll-snap`.
+const SNAP_GLIDE: Duration = Duration::from_millis(250);
+
 pub(crate) struct View {
     pub env: Env,
     /// Hojas del documento: las ven los scripts por su posicion.
@@ -345,6 +350,10 @@ pub(crate) struct View {
     style_pending: bool,
     /// Pasadas de layout hechas (para pruebas y diagnostico).
     pub layout_passes: u64,
+    /// Veces que se han puesto al dia los observadores de tamano e interseccion.
+    pub observer_passes: u64,
+    /// Desplazamientos de cajas que no son el documento: cambian lo que ven los observadores.
+    pub scroll_gen: u64,
     /// Cajas colocadas de nuevo por esas pasadas (para pruebas y diagnostico).
     pub boxes_laid_out: u64,
     /// Elementos recalculados por las pasadas de estilos (para pruebas y diagnostico).
@@ -423,7 +432,11 @@ impl View {
             nodes: RefCell::default(),
             dirty_images: RefCell::default(),
             forms: RefCell::default(),
-            media: RefCell::new(crate::media::Medias::new(env.formats.clone())),
+            media: {
+                let mut media = crate::media::Medias::new(env.formats.clone());
+                media.activated = env.autoplay;
+                RefCell::new(media)
+            },
             sprites: RefCell::default(),
             canvases: RefCell::default(),
             gl_layers: RefCell::default(),
@@ -454,6 +467,8 @@ impl View {
             relayout: true,
             style_pending: false,
             layout_passes: 0,
+            observer_passes: 0,
+            scroll_gen: 0,
             boxes_laid_out: 0,
             restyled_elements: 0,
             style_installs: 0,
@@ -797,12 +812,17 @@ impl View {
         }
         self.style_installs += 1;
         let base = self.shared.base.borrow().as_str().to_string();
-        let mut sheet = rsm_css::StyleSheet::parse(&crate::svg::preprocess(&text), Self::parse_options(doc, &base));
+        let mut sheet = rsm_css::StyleSheet::parse(&text, Self::parse_options(doc, &base));
         if !sheet.pending_imports().is_empty() || self.slots.iter().any(|s| s.owner == Some(n) && s.loading) {
             return;
         }
         if let Some(m) = &media {
             sheet.media = MediaList::parse_str(m);
+        }
+        // Un `<style>` de un arbol de sombra solo vale dentro de el, de lo que se ocupa
+        // `sync_shadow`: aqui queda para su `sheet`, sin efecto en el documento.
+        if !doc.ancestors(n).any(|a| a == doc.root()) {
+            sheet.media = MediaList::parse_str("not all");
         }
         for s in self.slots.iter_mut().filter(|s| s.owner == Some(n)) {
             s.owner = None;
@@ -965,6 +985,8 @@ impl View {
         if !self.laid_out || self.styles.uses_container_queries() {
             return self.flush(doc, now);
         }
+        // Un `<style>` recien puesto o cambiado cuenta ya para `getComputedStyle`.
+        self.install_pending_styles(doc);
         self.root = doc.document_element();
         self.sync_shadow(doc);
         if self.restyle_step(doc, now) != StyleChange::None {
@@ -1049,8 +1071,17 @@ impl View {
         self.layout_passes += 1;
         self.relayout = false;
         self.laid_out = true;
+        let was = self.root_scroll(doc);
         let stats = self.layout.update(doc, &self.styles, if first { StyleChange::Unknown } else { change });
         self.boxes_laid_out += stats.laid_out as u64;
+        // `scroll-snap` pudo mover el documento: el compositor tiene que seguirlo.
+        let at = self.root_scroll(doc);
+        if at != was
+            && self.layout.root_snaps()
+            && let Some(root) = doc.document_element()
+        {
+            self.scroll_to(doc, root, at.0, at.1);
+        }
         self.containers(doc);
         self.canvas.stale = true;
         if !self.scrolled.is_empty() && first {
@@ -1112,6 +1143,16 @@ impl View {
             self.style_gen += 1;
             self.boxes_laid_out += self.layout.update(doc, &self.styles, StyleChange::Unknown).laid_out as u64;
         }
+    }
+
+    /// Queda por recalcular algo que puede cambiar la geometria.
+    pub fn geometry_pending(&self) -> bool {
+        self.dirty || self.relayout || self.style_pending
+    }
+
+    /// Lo que cambia con la geometria que ven los observadores de tamano e interseccion.
+    pub fn geometry_key(&self, doc: &Document) -> (u64, (f32, f32)) {
+        (self.layout_passes + self.scroll_gen, self.root_scroll(doc))
     }
 
     /// Queda algo por recalcular.
@@ -1285,6 +1326,7 @@ impl View {
             self.canvas.stale = true;
         }
         if moved && !root {
+            self.scroll_gen += 1;
             if at == (0.0, 0.0) {
                 self.scrolled.remove(&n);
             } else {
@@ -1320,14 +1362,16 @@ impl View {
         for n in self.shared.forms.borrow().scrollable() {
             add(n, (false, true));
         }
+        // El documento con `scroll-snap` lo desplaza la pagina, que sabe a donde ajustarlo.
+        let root_snaps = self.layout.root_snaps();
         // El documento con `overflow: hidden` no lo desplaza la rueda: decide la pagina.
         let (ox, oy) = self.layout.viewport_overflow();
         let fixed = |o: rsm_css::values::Overflow| matches!(o, rsm_css::values::Overflow::Hidden | rsm_css::values::Overflow::Clip);
-        if fixed(ox) || fixed(oy) {
+        if fixed(ox) || fixed(oy) || root_snaps {
             out.push(OwnWheel {
                 rect: rsm_gfx::IRect::new(0, 0, self.env.width as i32, self.env.height as i32),
                 space: Space::Fixed,
-                axes: (fixed(ox), fixed(oy)),
+                axes: (fixed(ox) || root_snaps, fixed(oy) || root_snaps),
             });
         }
         if self.popup.is_some() {
@@ -1336,11 +1380,37 @@ impl View {
         out
     }
 
-    /// Desplaza con una animacion corta, sumandose a la que hubiera.
-    pub fn glide_by(&mut self, doc: &Document, n: NodeId, dx: f32, dy: f32, now: Instant) -> bool {
+    /// A donde va el desplazamiento de `n`: el destino de su animacion o donde esta.
+    fn scroll_goal(&self, doc: &Document, n: NodeId, now: Instant) -> (f32, f32) {
         let m = self.layout.scroll_metrics(n);
         let goal = self.goal.filter(|g| g.1 > now && doc.document_element() == Some(n)).map(|g| g.0);
-        let base = self.glides.iter().find(|g| g.node == n).map(|g| g.to).or(goal).unwrap_or((m.left, m.top));
+        self.glides.iter().find(|g| g.node == n).map(|g| g.to).or(goal).unwrap_or((m.left, m.top))
+    }
+
+    /// Desplaza un contenedor con `scroll-snap` a la siguiente posicion de ajuste en el sentido
+    /// pedido. `false` (sin hacer nada) si `n` no ajusta.
+    pub fn glide_snapped(&mut self, doc: &Document, n: NodeId, dx: f32, dy: f32, now: Instant) -> bool {
+        if !self.layout.snaps(n) {
+            return false;
+        }
+        let base = self.scroll_goal(doc, n, now);
+        let to = self.layout.snap_scroll(n, Some(base), (base.0 + dx, base.1 + dy));
+        self.glide_to(doc, n, to.0, to.1, now, SNAP_GLIDE);
+        true
+    }
+
+    /// Al acabar un arrastre o un gesto que empezo en `from`, lleva `n` a su posicion de ajuste.
+    pub fn settle_snap(&mut self, doc: &Document, n: NodeId, from: Option<(f32, f32)>, now: Instant) {
+        if self.layout.snaps(n) {
+            let m = self.layout.scroll_metrics(n);
+            let to = self.layout.snap_scroll(n, from, (m.left, m.top));
+            self.glide_to(doc, n, to.0, to.1, now, SNAP_GLIDE);
+        }
+    }
+
+    /// Desplaza con una animacion corta, sumandose a la que hubiera.
+    pub fn glide_by(&mut self, doc: &Document, n: NodeId, dx: f32, dy: f32, now: Instant) -> bool {
+        let base = self.scroll_goal(doc, n, now);
         let before = self.canvas.order.take();
         let moved = self.glide_to(doc, n, base.0 + dx, base.1 + dy, now, Duration::from_millis(150));
         let mine = self.canvas.order.take();

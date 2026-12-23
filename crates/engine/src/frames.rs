@@ -187,6 +187,14 @@ impl Doc {
         self.frame_changed(host, n, true);
     }
 
+    /// Si la ventana que abra `element` con ese destino tiene `opener`: con nombre, salvo
+    /// `rel=noopener` o `noreferrer`; `_blank`, solo con `rel=opener`.
+    pub(crate) fn keeps_opener(&self, element: Option<NodeId>, target: &str) -> bool {
+        let rel = element.and_then(|n| self.dom.doc().attr(n, "rel")).unwrap_or_default();
+        let has = |want: &str| rel.split_ascii_whitespace().any(|t| t.eq_ignore_ascii_case(want));
+        !has("noopener") && !has("noreferrer") && (has("opener") || !trim(target).eq_ignore_ascii_case("_blank"))
+    }
+
     /// Politica de referente de una navegacion que pide `element` (un enlace o un formulario):
     /// `rel=noreferrer`, su `referrerpolicy` o, si no dice nada, la del documento.
     pub(crate) fn navigation_policy(&self, element: Option<NodeId>) -> Option<ReferrerPolicy> {
@@ -274,7 +282,12 @@ impl Doc {
     /// disposicion de una pestana nueva.
     pub(crate) fn go(&mut self, host: &mut dyn Host, target: Option<&str>, mut req: NavigationRequest) {
         let t = target.map(trim).unwrap_or("");
-        let named = !t.is_empty() && !t.eq_ignore_ascii_case("_self") && !t.eq_ignore_ascii_case("_blank");
+        let blank = t.eq_ignore_ascii_case("_blank");
+        let named = !t.is_empty() && !t.eq_ignore_ascii_case("_self") && !blank;
+        // `target=_blank rel=opener`: la abre el navegador como una ventana con nombre.
+        if blank && req.opener && req.disposition == Disposition::ForegroundTab {
+            return host.navigate_frame(None, "_blank", req);
+        }
         if named && req.disposition == Disposition::CurrentTab {
             // `_parent`, `_top` o el nombre de un marco: lo resuelve quien conoce el arbol. Si
             // nadie se llama asi, es una pestana nueva.

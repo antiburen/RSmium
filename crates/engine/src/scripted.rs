@@ -57,7 +57,7 @@ impl Doc {
         }
         let time = self.clock;
         let view = &mut self.view;
-        let (r, controls, selection) = self.dom.lend(|s| {
+        let (r, controls, selection, time) = self.dom.lend(|s| {
             s.set_clock(time);
             let loan = s.loan.clone();
             let held = s.hold_clock();
@@ -78,8 +78,10 @@ impl Doc {
             modal.sort_by_key(|m| m.0);
             let states: Vec<(NodeId, w::ControlState)> = changed.into_iter().filter_map(|n| Some((n, s.window.control_state(n)?))).collect();
             let selection = s.window.selection();
-            (r, (states, modal), selection)
+            (r, (states, modal), selection, s.clock_time())
         })?;
+        // Con el reloj manual que avanza al leerlo, el documento sigue donde quedo.
+        self.clock = time;
         let (controls, modal) = controls;
         self.pull_selection(selection);
         let doc = self.dom.doc();
@@ -233,7 +235,7 @@ impl Doc {
         let Some(q) = self.dom.script().map(|s| s.q.clone()) else { return false };
         let mark = {
             let q = q.borrow();
-            (q.navigations.len(), q.window_navs.len(), q.go.len(), q.reload)
+            (q.navigations.len(), q.window_navs.len(), q.go.len(), q.reload, q.messages.len())
         };
         let wants = self.js(|w| w.before_unload_within(UNLOAD_BUDGET)).unwrap_or(false);
         {
@@ -242,6 +244,11 @@ impl Doc {
             q.window_navs.truncate(mark.1);
             q.go.truncate(mark.2);
             q.reload = mark.3;
+            let mut at = 0;
+            q.messages.retain(|m| {
+                at += 1;
+                at <= mark.4 || !matches!(m, script::Outgoing::Op(w::WindowOp::Open { .. }))
+            });
         }
         self.drain(host);
         wants
@@ -318,9 +325,34 @@ impl Doc {
         // (pestana de fondo, marco con `display: none`) no hay fotogramas: pedir despertar
         // dejaba el renderer dando vueltas sin parar (el marco oculto de anuncios de YouTube con
         // `requestAnimationFrame` pendiente: 9 s de CPU en 24).
-        let wants = s.window.wants_animation_frame() || s.window.wants_idle() || s.window.has_new_observations();
+        // Tambien un cambio de geometria que los observadores aun no han visto, llegado despues
+        // del ultimo fotograma: sin esto esperaba a la siguiente actividad de la pagina. Con el
+        // pintado retenido no hay fotogramas que pedir.
+        let unseen = self.observers && (self.view.geometry_pending() || self.view.geometry_key(self.dom.doc()) != self.observed) && !self.paint_blocked(now);
+        let wants = unseen || s.window.wants_animation_frame() || s.window.wants_idle() || s.window.has_new_observations();
         let frame = (wants && self.view.env.visible).then(|| self.frame_at.map_or(now, |f| (f + FRAME).max(now)));
         [at, frame].into_iter().flatten().min()
+    }
+
+    /// Como en Chrome, donde cada novedad de un reproductor es una tarea mas de la cola: los
+    /// eventos que los elementos ya tenian pendientes se entregan antes de que su estado vuelva a
+    /// cambiar, para que `readyState` sea en cada uno el de cuando se lanzo.
+    pub(crate) fn deliver_media_events(&mut self, host: &mut dyn Host) {
+        if !self.dom.scripted() {
+            return;
+        }
+        self.media_flush(host);
+        // Sin limite de tiempo: en un equipo cargado cambiaria lo que ve la pagina. Solo lo que
+        // ya estaba en cola: una pagina que en `pause` reproduce y en `play` pausa encola siempre
+        // otro, y esos esperan a la siguiente vuelta.
+        let undelivered = |d: &Self| d.dom.script().map_or(0, |s| s.window.media_undelivered());
+        for _ in 0..undelivered(self) {
+            if undelivered(self) == 0 || self.js(|w| w.run_tasks(1)).unwrap_or(0) == 0 {
+                break;
+            }
+            self.drain(host);
+            self.resume(host);
+        }
     }
 
     /// Tareas, temporizadores y, si toca, el fotograma de los scripts.
@@ -367,6 +399,31 @@ impl Doc {
         }
     }
 
+    /// Lo que acaba de grabarse para pintar: a `performance` le interesa lo que aparece por
+    /// primera vez y lo que se mueve.
+    pub(crate) fn observe_paint(&mut self, host: &mut dyn Host) {
+        if !self.dom.scripted() {
+            return;
+        }
+        let Some(report) = self.watch.observe(&self.view, self.dom.doc()) else { return };
+        if report.painted.is_none() && report.shift.is_none() {
+            return;
+        }
+        // Anotar entradas no ejecuta nada de la pagina: un `<meta charset>` tardio aun puede
+        // rehacer el documento.
+        let raw = self.raw.take();
+        if let Some((any, contentful, content)) = report.painted {
+            self.js(move |w| w.perf_painted(any, contentful, content));
+        }
+        if let Some((value, moved)) = report.shift {
+            self.js(move |w| w.perf_layout_shift(value, moved));
+        }
+        self.raw = raw;
+        self.drain(host);
+        // Las entradas llegan a los observadores en una tarea.
+        host.request_frame();
+    }
+
     /// Paso de "actualizar el renderizado" para los scripts.
     fn frame(&mut self, host: &mut dyn Host, now: Instant) {
         self.frame_at = Some(now);
@@ -377,29 +434,42 @@ impl Doc {
             self.dispatch(root, DomEvent::Simple("scroll"));
         }
         let Some(s) = self.dom.script() else { return };
+        let ms = s.now_ms();
+        self.video_frame_callbacks(ms);
+        self.drain(host);
+        let Some(s) = self.dom.script() else { return };
         if s.window.wants_animation_frame() {
             let ms = s.now_ms();
             self.js(move |w| w.run_animation_frame(ms));
             self.drain(host);
         }
-        // Los observadores solo pueden tener novedades si cambio el layout o el
-        // desplazamiento, o si hay objetivos nuevos.
+        // Los observadores solo pueden tener novedades si hubo una pasada de layout (tambien sin
+        // estilos recalculados: un nodo quitado, un texto mas largo) o un desplazamiento, o si hay
+        // objetivos nuevos.
         let at = self.now();
         self.view.flush(self.dom.doc(), at);
-        let seen = (self.view.style_gen, self.view.root_scroll(self.dom.doc()));
+        let seen = self.view.geometry_key(self.dom.doc());
         let fresh = self.dom.script().is_some_and(|s| s.window.has_new_observations());
+        self.observers |= fresh;
         if seen != self.observed || fresh {
             self.observed = seen;
+            self.view.observer_passes += 1;
             self.js(|w| {
                 w.run_resize_observers();
                 w.run_intersection_observers();
             });
             self.drain(host);
         }
+        // Con tareas esperando no hay reposo, pero un `timeout` vencido corre igual (como Chrome).
         let idle = self.dom.script().is_some_and(|s| s.window.next_wakeup() != Some(0.0));
-        if idle {
-            let deadline = self.dom.script().map_or(0.0, |s| s.now_ms() + 10.0);
+        if idle || self.dom.script().is_some_and(|s| s.window.wants_idle()) {
+            let deadline = self.dom.script().map_or(0.0, |s| s.now_ms() + if idle { 10.0 } else { 0.0 });
             self.js(move |w| w.run_idle_callbacks(deadline));
+            self.drain(host);
+        }
+        // Los sucesos del usuario esperan este paso para saber cuanto tardo su respuesta.
+        if std::mem::take(&mut self.input_waiting) {
+            self.js(|w| w.perf_presented());
             self.drain(host);
         }
     }
@@ -561,11 +631,19 @@ impl Doc {
         for d in q.go {
             host.history_go(d);
         }
+        // Lo pedido antes de abrir una ventana sale antes: la pulsacion es suya.
+        let mut navigations = q.navigations;
+        let first = q.navigations_first.unwrap_or(0).min(navigations.len());
+        self.send_navigations(host, navigations.drain(..first).collect());
         for m in q.messages {
             match m {
                 script::Outgoing::Window(target, origin, data, ports) => host.post_message(target, &origin, data, ports),
                 script::Outgoing::Port(port, data, ports) => host.port_message(port, data, ports),
                 script::Outgoing::Close(port) => host.port_close(port),
+                script::Outgoing::Op(op) => {
+                    let noreferrer = matches!(op, w::WindowOp::Open { noreferrer: true, .. });
+                    host.window_op(op, if noreferrer { Some(ReferrerPolicy::NoReferrer) } else { self.policy });
+                }
             }
         }
         for (ctx, data) in q.idb {
@@ -577,6 +655,9 @@ impl Doc {
         for (ctx, op) in q.coord {
             host.coord_send(ctx, op);
         }
+        for op in q.credentials {
+            host.credentials_send(op);
+        }
         for (target, url, replace, user_gesture) in q.window_navs {
             let req = NavigationRequest {
                 url,
@@ -587,6 +668,7 @@ impl Doc {
                 user_gesture,
                 replace,
                 form: false,
+                opener: false,
                 referrer_policy: self.policy,
             };
             host.navigate_frame(Some(target), "", req);
@@ -599,7 +681,15 @@ impl Doc {
                 self.report_submission(host, form);
             }
         }
-        for n in q.navigations {
+        self.send_navigations(host, navigations);
+        if q.scrolled {
+            self.view.canvas.stale = true;
+        }
+    }
+
+    /// Las navegaciones que pidieron los scripts, en orden.
+    fn send_navigations(&mut self, host: &mut dyn Host, navigations: Vec<w::NavigationRequest>) {
+        for n in navigations {
             let method = if n.method.eq_ignore_ascii_case("post") { "POST" } else { "GET" };
             let target = trim(&n.target).to_ascii_lowercase();
             let own = target != "_blank";
@@ -623,6 +713,7 @@ impl Doc {
                 continue;
             }
             let req = NavigationRequest {
+                opener: self.keeps_opener(n.source, &target),
                 referrer_policy: self.navigation_policy(n.source),
                 url: n.url,
                 method,
@@ -634,9 +725,6 @@ impl Doc {
                 form: n.form,
             };
             self.go(host, Some(&target), req);
-        }
-        if q.scrolled {
-            self.view.canvas.stale = true;
         }
     }
 
@@ -752,6 +840,7 @@ impl Queue {
             && self.idb.is_empty()
             && self.cache.is_empty()
             && self.coord.is_empty()
+            && self.credentials.is_empty()
             && self.window_navs.is_empty()
             && self.title.is_none()
             && !self.frame

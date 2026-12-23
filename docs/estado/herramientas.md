@@ -12,6 +12,10 @@
   desarrollo; casi todo el tiempo es esperar a las que se cuelgan). Minimo por carpeta: el menor de dos ejecuciones.
 - `cargo x probar` repite a solas lo que falla y distingue `FALLA SIEMPRE` de `INESTABLE`; `--procesos N` limita
   las pruebas que lanzan procesos y las reparte entre copias con ranuras de la maquina.
+- Una prueba que no puede hacer su trabajo lo dice con `OMITIDA <prueba>: <motivo>` escrito por `stderr` directo
+  (`println!` y `eprintln!` los retiene el arnes). `cargo x probar` las lista al acabar; en la CI y con `--exigir`,
+  una que no este en `pruebas/omitidas.txt` es un fallo. No se ve asi la prueba que vuelve sin decir nada: las de
+  vectores y suites externas cuando falta su variable.
 
 No soportado o pendiente:
 - El formato de `rustfmt` solo se exige a lo nuevo: 364 archivos anteriores estan en `pruebas/formato-pendiente.txt`.
@@ -25,9 +29,10 @@ No soportado o pendiente:
   la misma copia. Los demas manejadores responden 404, no hay cookies ni compresion, y los reftests y las pruebas
   manuales no se ejecutan.
 - WPT en el navegador (`crates/browser/tests/wpt.rs`, suite `wpt-browser`): los procesos de verdad, con los marcos cargados
-  desde un proxy en 127.0.0.1 (ningun nombre se resuelve y ningun puerto de WPT se abre), sin ventanas ni sonido. Un
+  desde un proxy en 127.0.0.1 (ningun nombre se resuelve y ningun puerto de WPT se abre), sin ventanas en pantalla ni
+  sonido; las que abre una prueba se cargan sin bloqueador de emergentes (como con Chrome al comparar). Un
   archivo que no acaba sale como fallo con nombre tras 15 s sin novedad (90 s si no para de moverse). No cubre: los
-  `.https.` (no hay TLS: no se ejecutan), `window.open` y `target=_blank`, `history.go`, `testdriver` (ratón, teclado y
+  `.https.` (no hay TLS: no se ejecutan), `history.go`, `testdriver` (ratón, teclado y
   permisos), reftests y pruebas de caida, WebSocket, los manejadores `.py` que no reescribio `wptserve` salvo
   `dispatcher`, `echo`, `slow` y los dos de `the-iframe-element`, ni `?pipe=` salvo `status`, `header`, `sub` y la espera
   de `trickle`. Tampoco se ejecuta el archivo que compara pixeles exactos de un lienzo, porque el navegador los perturba

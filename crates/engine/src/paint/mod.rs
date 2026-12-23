@@ -6,6 +6,7 @@
 //! No soportado: filtros SVG por URL, mascaras por
 //! luminancia, `background-blend-mode` y lineas `dashed`/`dotted` ajustadas a las esquinas.
 
+mod border_image;
 mod boxes;
 mod gradient;
 mod text;
@@ -56,6 +57,8 @@ pub(crate) struct Canvas {
     /// Desplazamiento que el compositor aun no conoce, y el numero de la ultima orden.
     pub order: Option<ScrollOrder>,
     pub serial: u32,
+    /// Fotogramas grabados.
+    pub records: u64,
     /// Fotograma ya entregado al compositor.
     handed: bool,
     /// Parte de [`OVERSCAN`] que se usa: baja si la lista grabada ocupa demasiado.
@@ -259,6 +262,7 @@ impl View {
             canvas.shrink = canvas.shrink.saturating_sub(1);
         }
         (canvas.frame, canvas.stale, canvas.handed) = (Some(Arc::new(frame)), false, false);
+        canvas.records += 1;
         self.canvas = canvas;
     }
 
@@ -578,7 +582,8 @@ impl<'a> Painter<'a> {
 
     /// Lo que ocupa una caja con sus sombras.
     fn reach(&self, st: &ComputedStyle, r: Rect) -> Rect {
-        let mut out = r;
+        let o = border_image::outsets(st).map(|v| v * self.s);
+        let mut out = r.union(&Rect::new(r.x - o[3], r.y - o[0], r.w + o[1] + o[3], r.h + o[0] + o[2]));
         for s in st.effects.box_shadow.iter().filter(|s| !s.inset) {
             let e = (s.blur * 1.5 + s.spread.max(0.0) + 1.0) * self.s;
             out = out.union(&r.translate(s.x * self.s, s.y * self.s).inflate(e, e));
@@ -732,6 +737,9 @@ impl<'a> Painter<'a> {
             done = true;
         }
         let full = self.v.fullscreen_element() == Some(n);
+        if done {
+            self.cues(n, i, st, full);
+        }
         if mediaui::has_controls(self.doc, n, full) {
             if !done
                 && has_poster
@@ -743,6 +751,26 @@ impl<'a> Painter<'a> {
             done = true;
         }
         done
+    }
+
+    /// Los subtitulos sobre la imagen del video, por encima de sus controles si se ven.
+    fn cues(&mut self, n: NodeId, i: &PaintItem, st: &ComputedStyle, full: bool) {
+        let shared = &self.v.shared;
+        let (cues, size) = {
+            let g = shared.media.borrow();
+            let cues = g.get(n).map(|m| m.cues.clone()).unwrap_or_default();
+            (cues, g.size(n))
+        };
+        let Some((w, h)) = size.filter(|_| !cues.is_empty()) else { return };
+        let natural = rsm_layout::NaturalSize::fixed(w as f32, h as f32);
+        let (dest, frame, _) = self.fit(natural, i, st);
+        let seen = dest.intersect(&frame);
+        let s = self.s;
+        let mut area = rsm_layout::Rect::new(seen.x / s, seen.y / s, seen.w / s, seen.h / s);
+        if mediaui::has_controls(self.doc, n, full) && mediaui::controls_shown(self, n) {
+            area.h = (area.h - mediaui::BAR).max(0.0);
+        }
+        crate::cues::paint(self, st, area, &cues);
     }
 
     /// Imagen con `object-fit` y `object-position`, recortada al hueco.

@@ -29,6 +29,9 @@
   const sT = (f, ms) => apply(win('setTimeout'), g, [f, ms]), cT = id => apply(win('clearTimeout'), g, [id]), qM = f => apply(win('queueMicrotask'), g, [f]);
   const def = (o, k, v) => Object.defineProperty(o, k, { value: v, writable: true, configurable: true, enumerable: false });
   const tag = (C, name) => Object.defineProperty(C.prototype, Symbol.toStringTag, { value: name, configurable: true });
+  // Elemento suelto donde componer un `style` antes de escribirlo.
+  const createElementNS = g.Document.prototype.createElementNS;
+  const scratch = () => apply(createElementNS, win('document'), ['http://www.w3.org/1999/xhtml', 'div']);
   const quiet = p => { p.then(undefined, () => {}); return p; };
   const deferred = () => { let res, rej; const p = new P((a, b) => { res = a; rej = b; }); return { p, res, rej, done: false }; };
   const MAX_LIVE = 10000;
@@ -455,7 +458,13 @@
       const s = st(this), e = s.effect && E.get(s.effect);
       if (!e || !e.target) return;
       const cs = g.getComputedStyle(e.target);
-      for (const p of props(e)) e.target.style.setProperty(p, cs.getPropertyValue(p));
+      // El atributo `style` se escribe una sola vez, como en Chrome: una mutacion y una reaccion de
+      // elemento personalizado, no una por propiedad (dos ya hacian exponencial el comando dentro
+      // de `attributeChangedCallback`).
+      const done = scratch().style;
+      done.cssText = e.target.style.cssText;
+      for (const p of props(e)) done.setProperty(p, cs.getPropertyValue(p));
+      e.target.style.cssText = done.cssText;
     }
   }
   tag(Animation, 'Animation');

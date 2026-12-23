@@ -16,10 +16,16 @@ Capa superior: los diálogos modales (`showModal`), los popovers abiertos y los 
 contenedor inicial (su `position` pasa a `absolute` si no es `absolute` ni `fixed`) y se pintan encima de todo, en el orden en que
 entraron, cada uno con su `::backdrop` justo debajo. La raíz a pantalla completa se queda donde está.
 
+`text-wrap: balance` y `pretty` reparten las líneas como Chrome (menos hueco al cuadrado con las mismas líneas):
+`balance`, el primer párrafo del bloque hasta un salto forzado, con seis líneas como mucho; `pretty`, las cuatro
+últimas de cada párrafo que acabe en una palabra sola. No se aplican con flotados en medio del párrafo, palabras que
+desbordan o `line-clamp` que corte. Diferencia conocida: Chrome no corta justo después de un `span` con `nowrap`
+al equilibrar; aquí sí.
+
 No soportado o pendiente:
 - Modos de escritura verticales, `::first-line`, `::first-letter` y guionado automático.
 - `column-span` y partir flex, grid o tablas entre columnas.
-- Anotaciones `ruby`, `text-wrap: balance/pretty`, perspectiva y 3D (se aplanan a 2D).
+- Anotaciones `ruby`, perspectiva y 3D (se aplanan a 2D).
 - Al partir una palabra no se vuelve a dar forma a sus letras (se nota en árabe).
 - Más allá de 150 niveles de cajas, el contenido se aplana como hermanos.
 - Las cajas salen del árbol aplanado (Shadow DOM), pero los contadores y la numeración de listas siguen el árbol del DOM.

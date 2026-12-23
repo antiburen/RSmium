@@ -341,7 +341,7 @@ fn cabecera_de_stack() {
 #[test]
 fn globales_ausentes() {
     // `SharedArrayBuffer` solo si el anfitrion lo publica (`crossOriginIsolated`); `Atomics` siempre, como Chrome.
-    check(&[("typeof SharedArrayBuffer + typeof Atomics + typeof FinalizationRegistry + typeof Intl.DurationFormat", "undefinedobjectfunctionundefined")]);
+    check(&[("typeof SharedArrayBuffer + typeof Atomics + typeof FinalizationRegistry + typeof Temporal", "undefinedobjectfunctionundefined")]);
 }
 
 /// Orden de microtareas y semantica de promesas.

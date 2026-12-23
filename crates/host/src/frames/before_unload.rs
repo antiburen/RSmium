@@ -2,7 +2,7 @@
 //! de direcciones, historial, recargar, cerrar) y por lo que empieza la propia pagina. Como en
 //! Chrome, la pagina solo consigue que el navegador pregunte si el documento que pide confirmar
 //! tiene activacion del usuario, y nunca retiene: sus oyentes tienen un plazo en el renderer y
-//! aqui no se espera a un renderer mas de [`WAIT`].
+//! aqui se espera a cada renderer [`WAIT`], o algo mas si no ha tenido turno (ver `hang`).
 //!
 //! Lo que deja toda la pestana (incluido lo que pide la pagina para ella: `location`, enlaces,
 //! formularios, `history`, recargar) lo decide la interfaz con [`Processes::before_unload`]. La
@@ -20,11 +20,12 @@
 //! navegaciones) no sale: tampoco lo deja salir el renderer.
 
 use crate::frames::Source;
+use crate::hang::{self, Silence};
 use crate::host::{PageEvent, Processes};
 use rsm_protocol::{DocumentId, FrameId, PageId, ToRenderer, limits, sandbox};
 use std::time::{Duration, Instant};
 
-/// Lo que se espera a los renderers.
+/// Lo que se espera a un renderer que tiene turno (ver [`Silence::hung`]).
 pub(crate) const WAIT: Duration = Duration::from_secs(1);
 
 /// Carga de un marco a la espera de su `beforeunload` (los argumentos de `start_frame_load`).
@@ -46,9 +47,9 @@ enum Then {
 struct Pending {
     top: PageId,
     request: u32,
-    /// Documentos cuya respuesta cuenta (con activacion), y aun no llego.
-    waiting: Vec<(PageId, DocumentId)>,
-    until: Instant,
+    /// Documentos cuya respuesta cuenta (con activacion) y aun no llego, y cuanto se lleva
+    /// esperando a cada uno.
+    waiting: Vec<(PageId, DocumentId, Silence)>,
     then: Then,
 }
 
@@ -127,13 +128,13 @@ impl Processes {
             let Some(doc) = self.pages.get(&page).filter(|p| p.before_unload == Some(p.doc)).map(|p| p.doc) else { continue };
             self.send_page(page, ToRenderer::BeforeUnload { page, request });
             if active.contains(&page) && sandbox::allows(self.frame_sandbox(page), sandbox::MODALS) {
-                waiting.push((page, doc));
+                waiting.push((page, doc, Silence::new(Instant::now())));
             }
         }
         if waiting.is_empty() {
             return Some(then);
         }
-        self.leave.pending.push(Pending { top, request, waiting, until: Instant::now() + WAIT, then });
+        self.leave.pending.push(Pending { top, request, waiting, then });
         None
     }
 
@@ -159,7 +160,7 @@ impl Processes {
     /// Respuesta del documento `doc` de `page` (ya comprobado que es de su renderer). Solo
     /// cuenta si se esperaba.
     pub(crate) fn before_unload_reply(&mut self, page: PageId, doc: DocumentId, request: u32, wants: bool, out: &mut Vec<PageEvent>) {
-        let Some(i) = self.leave.pending.iter().position(|p| p.request == request && p.waiting.contains(&(page, doc))) else { return };
+        let Some(i) = self.leave.pending.iter().position(|p| p.request == request && p.waiting.iter().any(|w| (w.0, w.1) == (page, doc))) else { return };
         let p = &mut self.leave.pending[i];
         p.waiting.retain(|w| w.0 != page);
         if wants || p.waiting.is_empty() {
@@ -171,14 +172,24 @@ impl Processes {
     /// Las preguntas fuera de plazo, o sin nadie de quien esperar (paginas cerradas, caidas o que
     /// cambiaron de documento): se sigue sin preguntar.
     pub(crate) fn before_unload_expired(&mut self, out: &mut Vec<PageEvent>) {
+        if self.leave.pending.is_empty() {
+            return;
+        }
         let now = Instant::now();
-        let pages = &self.pages;
+        let asking = self.hosts_in_dialog();
+        let (pages, hosts) = (&self.pages, &self.hosts);
         let mut done = Vec::new();
         let mut i = 0;
         while i < self.leave.pending.len() {
             let p = &mut self.leave.pending[i];
-            p.waiting.retain(|w| pages.get(&w.0).is_some_and(|s| s.doc == w.1));
-            if p.waiting.is_empty() || now >= p.until {
+            p.waiting.retain_mut(|(page, doc, silence)| {
+                let Some(s) = pages.get(page).filter(|s| s.doc == *doc) else { return false };
+                silence.look(now, hosts.get(&s.host).and_then(|h| hang::cpu(&h.process)));
+                // Con un dialogo abierto no puede contestar hasta que lo cierre el usuario: basta
+                // el plazo.
+                !if asking.contains(&s.host) { silence.overdue(WAIT) } else { silence.hung(WAIT) }
+            });
+            if p.waiting.is_empty() {
                 done.push(self.leave.pending.remove(i));
             } else {
                 i += 1;

@@ -15,6 +15,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 #[derive(Default)]
 pub struct Shared {
     pub now: Cell<f64>,
+    /// Cuanto avanza el reloj en cada lectura (0: solo lo mueve el test).
+    pub step: Cell<f64>,
     pub console: RefCell<Vec<(ConsoleLevel, String)>>,
     pub navigations: RefCell<Vec<NavigationRequest>>,
     pub history: RefCell<Vec<(String, bool)>>,
@@ -35,6 +37,8 @@ pub struct Shared {
     /// Web Audio: con `audio_sink`, salida nula que solo cuenta; lo que se pidio (`open:48000:2`,
     /// `pause:1:true`, `close:1`) y las muestras recibidas.
     pub audio_sink: Cell<bool>,
+    /// Web Audio calculado en el hilo de audio (con su propio reloj, no el de la prueba).
+    pub audio_threaded: Cell<bool>,
     pub audio: RefCell<Vec<String>>,
     pub audio_samples: Cell<usize>,
     pub audio_peak: Cell<f32>,
@@ -57,6 +61,9 @@ pub struct Shared {
     pub cache: RefCell<Vec<(u32, Vec<u8>)>>,
     /// Ordenes de `BroadcastChannel` y Web Locks: (contexto, orden).
     pub coord: RefCell<Vec<(u32, CoordOp)>>,
+    /// Claves de acceso: si se ofrecen, y lo que pidieron las paginas.
+    pub passkeys: std::cell::Cell<bool>,
+    pub credentials: RefCell<Vec<rsm_webapi::credentials::CredentialsOp>>,
     /// Error de todos los elementos multimedia (`MediaError`): codigo y mensaje.
     pub media_error: RefCell<Option<(u8, String)>>,
     /// `canPlayType` contesta "probably" a todo (para crear `SourceBuffer`).
@@ -175,7 +182,12 @@ impl Host for TestHost {
         Some(Box::new(RemoteGl::new(Box::new(move |m| (!s.gl_dead.get()).then(|| server.handle(m))))))
     }
     fn now(&mut self) -> f64 {
-        self.0.now.get()
+        let t = self.0.now.get();
+        self.0.now.set(t + self.0.step.get());
+        t
+    }
+    fn audio_thread(&mut self) -> Option<fn()> {
+        self.0.audio_threaded.get().then_some(|| {})
     }
     fn audio_open(&mut self, sample_rate: f32, channels: u32) -> Option<u32> {
         self.0.audio.borrow_mut().push(format!("open:{sample_rate}:{channels}"));
@@ -264,6 +276,22 @@ impl Host for TestHost {
     }
     fn navigate(&mut self, request: NavigationRequest) {
         self.0.navigations.borrow_mut().push(request);
+    }
+    /// Las ventanas abiertas se apuntan como las navegaciones.
+    fn window_op(&mut self, op: WindowOp) {
+        if let WindowOp::Open { url, name, user_gesture, .. } = op {
+            self.0.navigations.borrow_mut().push(NavigationRequest {
+                url,
+                method: "GET".into(),
+                body: None,
+                content_type: None,
+                target: name,
+                user_gesture,
+                replace: false,
+                form: false,
+                source: None,
+            });
+        }
     }
     fn history_update(&mut self, url: &str, replace: bool) {
         self.0.history.borrow_mut().push((url.to_string(), replace));
@@ -372,6 +400,12 @@ impl Host for TestHost {
     }
     fn cache_send(&mut self, ctx: u32, data: Vec<u8>) {
         self.0.cache.borrow_mut().push((ctx, data));
+    }
+    fn passkeys(&mut self) -> bool {
+        self.0.passkeys.get()
+    }
+    fn credentials_send(&mut self, op: rsm_webapi::credentials::CredentialsOp) {
+        self.0.credentials.borrow_mut().push(op);
     }
     fn coord_send(&mut self, ctx: u32, op: CoordOp) {
         self.0.coord.borrow_mut().push((ctx, op));

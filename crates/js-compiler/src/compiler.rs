@@ -88,11 +88,23 @@ pub enum Ctx {
     },
 }
 
+/// Ambito con `using` a medio compilar.
+#[doc(hidden)] // interno de rsm-js
+pub struct Disposal {
+    cap: R,
+    /// Tipo de salida y, en el siguiente, su valor.
+    kv: R,
+    start: u32,
+    is_async: bool,
+}
+
 #[doc(hidden)] // interno de rsm-js
 pub struct FnState {
     pub out: FnOut,
     pub top: R,
     pub ctxs: Vec<Ctx>,
+    /// Pilas de recursos de los ambitos con `using` abiertos.
+    disposers: Vec<R>,
     pub func: FuncId,
     keys: IdMap<u32, R>,
     last_pos: (u32, i64),
@@ -820,6 +832,7 @@ impl<'a> Compiler<'a> {
             ctor_ret: None,
             in_params: false,
             completion: None,
+            disposers: Vec::new(),
             labels: Vec::new(),
             loop_labels: Vec::new(),
             opt_exits: Vec::new(),
@@ -879,9 +892,7 @@ impl<'a> Compiler<'a> {
         } else {
             self.enter_eval_scope(f.scope, f.strict)?;
         }
-        for &s in f.body.iter() {
-            self.stmt(s)?;
-        }
+        self.stmt_list(&f.body)?;
         self.emit(Op::Ret(c));
         self.exit_scope();
         self.finish_fn();
@@ -962,9 +973,7 @@ impl<'a> Compiler<'a> {
         }
         self.scopes.push(CScope { id: f.scope, f: 0, kind: ScopeKind::Module, vars, sloppy_eval: false, top: 0, empties: Vec::new() });
         self.init_scope_vars()?;
-        for &s in f.body.iter() {
-            self.stmt(s)?;
-        }
+        self.stmt_list(&f.body)?;
         self.emit(Op::RetUndef);
         self.exit_scope();
         self.f().out.children.push(init);
@@ -1280,9 +1289,7 @@ impl<'a> Compiler<'a> {
             let (t, _) = self.operand(f.body[0])?;
             self.emit(Op::Ret(t));
         } else {
-            for &s in f.body.iter() {
-                self.stmt(s)?;
-            }
+            self.stmt_list(&f.body)?;
             if let Some((v, jumps)) = self.f().ctor_ret.take() {
                 let t = self.tmp()?;
                 self.emit(Op::LoadUndef(v));
@@ -1302,6 +1309,92 @@ impl<'a> Compiler<'a> {
             self.drop_empties(&s);
         }
         Ok(self.finish_fn())
+    }
+
+    /// Las sentencias de un bloque o cuerpo; con `using`, dentro de su liberacion.
+    pub fn stmt_list(&mut self, stmts: &[N]) -> CResult<()> {
+        let mut disposal = None;
+        for &s in stmts {
+            if let &Node::Var(k, _) = self.ast.get(s)
+                && k.disposes()
+            {
+                *disposal.get_or_insert(false) |= k == VarKind::AwaitUsing;
+            }
+        }
+        let open = match disposal {
+            Some(is_async) => Some(self.open_disposal(is_async)?),
+            None => None,
+        };
+        for &s in stmts {
+            self.stmt(s)?;
+        }
+        match open {
+            Some(d) => self.close_disposal(d),
+            None => Ok(()),
+        }
+    }
+
+    /// Empieza un ambito cuyos recursos se liberan al salir, como un `try`/`finally`.
+    pub fn open_disposal(&mut self, is_async: bool) -> CResult<Disposal> {
+        let cap = self.tmp()?;
+        let kv = self.tmps(2)?;
+        self.emit(Op::UsingOpen(cap));
+        self.f().ctxs.push(Ctx::Finally { kind: kv, val: kv + 1, entries: Vec::new(), exits: Vec::new() });
+        self.f().disposers.push(cap);
+        Ok(Disposal { cap, kv, start: self.here(), is_async })
+    }
+
+    pub fn close_disposal(&mut self, d: Disposal) -> CResult<()> {
+        let Disposal { cap, kv, start, is_async } = d;
+        let end = self.here();
+        self.f().disposers.pop();
+        let (entries, exits) = match self.f().ctxs.pop() {
+            Some(Ctx::Finally { entries, exits, .. }) => (entries, exits),
+            _ => (Vec::new(), Vec::new()),
+        };
+        self.emit(Op::LoadInt(kv, 0));
+        let normal = self.jump();
+        let target = self.here();
+        self.f().out.handlers.push(Handler { start, end, target, reg: kv + 1 });
+        self.emit(Op::LoadInt(kv, 1));
+        self.patch(normal);
+        self.patch_all(entries);
+        if is_async {
+            // Los recursos se liberan de uno en uno, esperando entre ellos.
+            self.emit(Op::UsingBegin(cap, kv));
+            let v = self.tmp()?;
+            let top = self.here();
+            self.emit(Op::UsingNext(v, cap));
+            let done = self.emit(Op::JEmpty(v, 0));
+            let from = self.here();
+            self.emit(Op::Await(v, v));
+            let to = self.here();
+            self.emit(Op::Loop(top));
+            let failed = self.here();
+            self.f().out.handlers.push(Handler { start: from, end: to, target: failed, reg: v });
+            self.emit(Op::UsingFail(cap, v));
+            self.emit(Op::Loop(top));
+            self.patch(done);
+            self.emit(Op::UsingEnd(cap, kv));
+        } else {
+            self.emit(Op::UsingDispose(cap, kv));
+        }
+        let not_throw = self.emit_t(Op::JKindNe(kv, 1));
+        self.emit(Op::Throw(kv + 1));
+        self.patch(not_throw);
+        for (i, e) in exits.into_iter().enumerate() {
+            let next = self.emit_t(Op::JKindNe(kv, i as R + 2));
+            self.unwind(e)?;
+            self.patch(next);
+        }
+        Ok(())
+    }
+
+    /// Anota el recurso de una declaracion `using` antes de ligar su nombre.
+    pub fn add_resource(&mut self, kind: VarKind, v: R) -> CResult<()> {
+        let Some(&cap) = self.f().disposers.last() else { return err(0, "using outside a disposal scope") };
+        self.emit(if kind == VarKind::AwaitUsing { Op::UsingAddAsync(cap, v) } else { Op::UsingAdd(cap, v) });
+        Ok(())
     }
 
     fn hoist_funcs(&mut self, si: usize) -> CResult<()> {

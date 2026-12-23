@@ -2,13 +2,16 @@
 
 **Resumen:** ES2023, y parte de lo posterior, en scripts y módulos ES: parser, bytecode, VM, GC propio, builtins, RegExp e `Intl`; API para clases y funciones del anfitrión.
 
-Conformidad medida con test262 (`language`, `built-ins` y `annexB`): 41 285 de 41 389 pruebas aplicables (99,75 %),
+Conformidad medida con test262 (`language`, `built-ins` y `annexB`): 43 113 de 43 216 pruebas aplicables (99,76 %),
 incluidas las de módulos, `import()`, `import.meta`, `await` de nivel superior y módulos JSON.
 De lo posterior a ES2023 están los ayudantes de iteradores (con `concat`, `zip`, `join` e `includes`), las operaciones
 de `Set`, `getOrInsert`, `Promise.try`, `RegExp.escape`, `Error.isError` (también con `DOMException`),
-`Math.sumPrecise` y `f16round`, `JSON.rawJSON` y el texto original en el `reviver` (solo se prepara si la función puede
-leer su tercer argumento; si lo lee, analizar así cuesta más del doble que antes).
-Contando como fallo las 7 608 omitidas por características no soportadas, 84,26 %. Sin compilación JIT, por seguridad:
+`Math.sumPrecise` y `f16round`, los buffers redimensionables (`SharedArrayBuffer` crecible) con `transfer`,
+`Float16Array` y `DataView` de 16 bits, base64 y hexadecimal en `Uint8Array`, `Atomics.waitAsync` y `pause`, `JSON.rawJSON` y el texto original en el `reviver` (solo se prepara si la función puede
+leer su tercer argumento; si lo lee, analizar así cuesta más del doble que antes), `using` y `await using` con
+`DisposableStack`, `AsyncDisposableStack` y `SuppressedError`, y en RegExp los modificadores `(?i:…)` y los nombres
+repetidos en alternativas distintas.
+Contando como fallo las 5 781 omitidas por características no soportadas, 87,99 %. Sin compilación JIT, por seguridad:
 el renderer prohíbe el código dinámico, así que el cálculo intensivo será bastante más lento que en Chrome.
 
 La pila de los errores (`stack`) lista las funciones de la biblioteca como V8 (`at Array.map (<anonymous>)`,
@@ -63,10 +66,13 @@ Con 3 ranuras el objeto crecia a 72 bytes, con el mismo coste. En paginas reales
 de objetos con 2 ranuras o menos (funciones flecha incluidas) son un 1-3 % del heap JS. Siguiente paso si `objects` sigue por encima de Chrome sin
 JIT: un vivero que copie (la menor movería lo vivo y soltaria el resto de golpe), solo cuando el interprete no de mas.
 
-`Intl` (ECMA-402): 1 007 de 1 075 pruebas aplicables de `intl402` (93,67 %); contando como fallo las 2 346 omitidas (casi
-todas de `Temporal`), 29,44 %. Contrastado además con Chrome 159 en 1 539 expresiones propias: 1 520 coinciden y las
+`Intl` (ECMA-402): 1 185 de 1 256 pruebas aplicables de `intl402` (94,35 %); contando como fallo las 2 165 omitidas (casi
+todas de `Temporal`), 34,64 %. Contrastado además con Chrome 159 en 1 539 expresiones propias: 1 520 coinciden y las
 otras 19 están en `crates/js/tests/intl/diferencias.txt`. Incluye `Locale`, `Collator`, `NumberFormat`, `DateTimeFormat`,
-`PluralRules`, `RelativeTimeFormat`, `ListFormat`, `DisplayNames`, `Segmenter` y los métodos `toLocale*` y `localeCompare`.
+`PluralRules`, `RelativeTimeFormat`, `ListFormat`, `DisplayNames`, `Segmenter`, `DurationFormat` y los métodos `toLocale*` y
+`localeCompare`. Los `get*` de `Locale` (`getWeekInfo` y compañía) son datos de CLDR sobre lo habitual en cada región e
+idioma, como los de Chrome 159 salvo donde test262 pide otra cosa (dirección `undefined` si la escritura no se conoce): no
+prometen que `Collator` ordene con `emoji`, `eor` o `phonebk` ni que `NumberFormat` escriba otras cifras.
 - Idiomas: es (es-419, es-MX), en (en-GB), fr, de, it, pt (pt-PT), ca, gl y eu. Una variante regional sin datos usa la más
   cercana; un idioma sin datos, el del navegador o `en-US`, y `supportedLocalesOf` no lo anuncia. Gallego y euskera no
   están contrastados: Chrome no trae sus datos.
@@ -83,16 +89,20 @@ otras 19 están en `crates/js/tests/intl/diferencias.txt`. Incluye `Locale`, `Co
 
 No soportado o pendiente:
 - Módulos: `import defer`, `import source` y los de texto o bytes. Un módulo vive tanto como el runtime.
-- `Intl`: `DurationFormat`, `getWeekInfo` y similares de `Locale`, `v8BreakIterator`, calendarios distintos del gregoriano, dígitos no latinos
+- `Intl`: `v8BreakIterator`, calendarios distintos del gregoriano, dígitos no latinos
   y variantes de colación; fuera de latín, griego y cirílico se ordena por punto de código. `Segmenter` no usa diccionarios
   (chino, japonés, tailandés). Zonas: la local, UTC, desplazamientos fijos y unas sesenta zonas IANA cuya regla actual se
   aplica a cualquier fecha; las demás dan RangeError. Sin las mayúsculas propias del turco, azerí y lituano.
-- `ShadowRealm` y `Atomics.waitAsync`; `SharedArrayBuffer` crecible (`growable` siempre `false`). `SharedArrayBuffer`
+- `ShadowRealm`. `SharedArrayBuffer`
   solo existe si el anfitrion lo publica (`crossOriginIsolated`, como Chrome); `Atomics` siempre. `FinalizationRegistry` limpia en una microtarea tras la recolección. Con varios realms: el prototipo de generadores
   y funciones cuando `prototype` no es un objeto, y el realm de algunos errores de constructores derivados.
-- Posterior a ES2023: faltan buffers redimensionables y `transfer`, `Float16Array` y `DataView` de 16 bits, base64 y
-  hexadecimal en `Uint8Array`, `using`, `DisposableStack` y `SuppressedError`, modificadores y grupos repetidos en
-  RegExp, y `Temporal`. De los iteradores no hay `chunks` ni `windows` (Chrome tampoco).
+- `Atomics.waitAsync` resuelve su promesa como tarea del anfitrion (`settle_async_waits`): ventanas y workers lo hacen;
+  `evaluate` y las pruebas sin bucle tienen que llamarlo ellos.
+- `DataView.prototype.byteLength` y `byteOffset` devuelven 0 con el buffer separado o la vista fuera de el, como pide hoy
+  test262; Chrome 159 todavia lanza `TypeError`.
+- Posterior a ES2023: falta `Temporal`. De los iteradores no hay `chunks` ni `windows` (Chrome tampoco).
+- `using`: en el nivel superior de un guion (y de `eval`) es error de sintaxis, como en Chrome. Un generador que se abandona
+  sin cerrar no libera sus recursos (la especificación tampoco).
 - `Function.prototype.caller` y `arguments` son los `%ThrowTypeError%` de la especificación; V8 usa otros accesores,
   que devuelven `null` en las funciones no estrictas.
 - RegExp: cadenas multicarácter en clases `v` y propiedades de secuencias (`RGI_Emoji`...).
