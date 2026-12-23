@@ -290,3 +290,37 @@ fn a_cancelling_listener_on_the_window_keeps_the_wheel_from_the_compositor() {
     assert!(!s.c.wheel_listener(400, 300));
     assert!(s.wheel(50.0));
 }
+
+const FILTERED: &str = "<!DOCTYPE html><style>body{margin:0;background:white} .lime{flood-color:lime}</style>\
+ <svg width=0 height=0 style='position:absolute'>\
+   <filter id=fill x=0 y=0 width=1 height=1><feFlood id=flood flood-color=red /></filter>\
+   <filter id=soft x=-1 y=-1 width=3 height=3 color-interpolation-filters=sRGB><feGaussianBlur id=gauss stdDeviation=0 /></filter>\
+ </svg>\
+ <div style='width:100px;height:40px;background:black;filter:url(#fill)'></div>\
+ <div style='margin:40px;width:100px;height:40px;background:black;filter:url(#soft)'></div>";
+
+#[test]
+fn a_change_in_a_filter_primitive_repaints_the_html_element_that_cites_it() {
+    let mut t = Test::scripted_composited();
+    t.load(FILTERED);
+    let mut s = Screen::new();
+    s.commit(&mut t);
+    s.draw();
+    assert_eq!(pixel(&s.px, W, 50, 20), (255, 0, 0));
+    // Fuera de la caja desenfocada, seis pixeles a su izquierda.
+    assert_eq!(pixel(&s.px, W, 34, 100), (255, 255, 255));
+    let mut after = |change: &str, at: (u32, u32), expected: fn((u8, u8, u8)) -> bool| {
+        t.js(change);
+        t.tick(20);
+        s.commit(&mut t);
+        s.draw();
+        let got = pixel(&s.px, W, at.0, at.1);
+        assert!(expected(got), "{change}: {got:?}");
+    };
+    after("flood.setAttribute('flood-color', 'blue')", (50, 20), |p| p == (0, 0, 255));
+    after("flood.setAttribute('class', 'lime')", (50, 20), |p| p == (0, 255, 0));
+    after("flood.style.floodColor = 'yellow'", (50, 20), |p| p == (255, 255, 0));
+    after("flood.style.floodOpacity = '0'", (50, 20), |p| p == (255, 255, 255));
+    after("gauss.setAttribute('stdDeviation', '8')", (34, 100), |p| p.0 < 250);
+    after("gauss.setAttribute('stdDeviation', '0')", (34, 100), |p| p == (255, 255, 255));
+}

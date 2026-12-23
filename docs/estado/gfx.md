@@ -16,6 +16,12 @@ que viven a la vez (64 MB por hilo); si no caben, se pinta sin filtrar. Pico de 
 entera con 16 hilos: una matriz de color, +1 MB; una sombra con `sigma` 4, +31 MB a 1920x1080 y +71 MB a 3840x2160; con
 `sigma` 40, +65 MB y +248 MB.
 
+Lo que pasa por un filtro (grafo, funciones de CSS y `backdrop-filter`) no puede tardar según lo que haya en los
+píxeles, porque puede ser una imagen de otro origen: sin atajos para lo transparente o lo opaco, sin divisiones ni
+coma flotante por píxel en matriz, tablas, conversión de color, aritmética y morfología, y las mezclas sin ramas según
+el color. La mezcla normal de fuera de los filtros conserva sus atajos. Medido con contenidos vacío, negro, opaco,
+medio, ruido y damero.
+
 No soportado o pendiente:
 - Sin aceleración por GPU: todo el rasterizado es por software (la composición por GPU está diseñada en `docs/GPU.md`).
 - Bordes `dotted`, `dashed`, `groove` y `ridge` aproximados; las uniones de trazos pueden oscurecerse ligeramente.

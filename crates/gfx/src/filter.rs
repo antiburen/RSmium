@@ -1,7 +1,7 @@
 //! Grafos de filtro de SVG (`<filter>`): primitivas sobre superficies BGRA premultiplicadas
 //! del tamano de lo que se filtra.
 
-use crate::blend::{self, composite_row};
+use crate::blend::{self, composite_row_steady};
 use crate::geom::{Color, IRect, Point, Rect, Transform};
 use crate::list::BlendMode;
 use std::sync::LazyLock;
@@ -282,7 +282,7 @@ impl Graph {
                     }
                     porter(&mut shadow, &moved, Porter::In);
                     for (d, s) in shadow.chunks_exact_mut(w.max(1) * 4).zip(top.chunks_exact(w.max(1) * 4)) {
-                        composite_row(d, s, None, 255, BlendMode::Normal);
+                        composite_row_steady(d, s, None, 255, BlendMode::Normal);
                     }
                     (shadow, linear)
                 }
@@ -300,7 +300,7 @@ impl Graph {
                     let mut data = get(&values, *bottom, linear);
                     let top = get(&values, *top, linear);
                     for (d, s) in data.chunks_exact_mut(w.max(1) * 4).zip(top.chunks_exact(w.max(1) * 4)) {
-                        composite_row(d, s, None, 255, *mode);
+                        composite_row_steady(d, s, None, 255, *mode);
                     }
                     (data, linear)
                 }
@@ -319,7 +319,7 @@ impl Graph {
                     for input in inputs.iter().take(MAX_STEPS) {
                         let top = get(&values, *input, linear);
                         for (d, s) in data.chunks_exact_mut(w.max(1) * 4).zip(top.chunks_exact(w.max(1) * 4)) {
-                            composite_row(d, s, None, 255, BlendMode::Normal);
+                            composite_row_steady(d, s, None, 255, BlendMode::Normal);
                         }
                     }
                     (data, linear)
@@ -362,20 +362,36 @@ static CURVES: LazyLock<[[u8; 256]; 2]> = LazyLock::new(|| {
     ]
 });
 
+// Lo que sigue no puede tardar mas o menos segun lo que haya en los pixeles: se le puede dar de
+// comer una imagen de otro origen o un enlace visitado, y la pagina mide cuanto tarda. Ni ramas
+// ni atajos por pixel, ni divisiones que dependan de el, ni numeros en coma flotante (con los
+// coeficientes que ponga la pagina saldrian subnormales, muchisimo mas lentos).
+
+/// `ceil(2^24 / a)`, y 0 para 0: dividir por `a` multiplicando, exacto con `c <= a`.
+const RECIPROCAL: [u32; 256] = {
+    let mut t = [0u32; 256];
+    let mut a = 1;
+    while a < 256 {
+        t[a] = (1u32 << 24).div_ceil(a as u32);
+        a += 1;
+    }
+    t
+};
+
+/// El color `c`, premultiplicado por `a`, sin premultiplicar: `(c * 255 + a / 2) / a`, y 0 con
+/// `a` 0.
+#[inline(always)]
+fn straight(c: u8, a: u8) -> usize {
+    let n = u32::from(c) * 255 + u32::from(a) / 2;
+    (n.wrapping_mul(RECIPROCAL[usize::from(a)]) >> 24).min(255) as usize
+}
+
 fn convert(buf: &mut [u8], linear: bool) {
     let table = &CURVES[usize::from(!linear)];
     for p in buf.as_chunks_mut::<4>().0 {
-        let a = u32::from(p[3]);
-        if a == 0 {
-            continue;
-        }
-        if a == 255 {
-            p[..3].iter_mut().for_each(|c| *c = table[usize::from(*c)]);
-            continue;
-        }
+        let a = p[3];
         for c in &mut p[..3] {
-            let straight = ((u32::from(*c) * 255 + a / 2) / a).min(255);
-            *c = ((u32::from(table[straight as usize]) * a + 127) / 255) as u8;
+            *c = ((u32::from(table[straight(*c, a)]) * u32::from(a) + 127) / 255) as u8;
         }
     }
 }
@@ -424,30 +440,41 @@ fn shift(src: &[u8], w: usize, h: usize, dx: f32, dy: f32) -> Vec<u8> {
     out
 }
 
+/// Pixeles que se comparan de golpe, uno de cada una de otras tantas lineas.
+const BUNDLE: usize = 16;
+type Lanes = [u8; BUNDLE * 4];
+
 /// Maximo (o minimo) en una ventana de `2r + 1` a lo largo de cada linea, con lo de fuera
-/// transparente; el coste no depende de `r` (van Herk).
-fn extreme(buf: &mut [u8], (lines, len): (usize, usize), (line_step, step): (usize, usize), r: usize, dilate: bool) {
+/// transparente; el coste no depende de `r` (van Herk) ni de los valores: las lineas van de
+/// [`BUNDLE`] en [`BUNDLE`], y sus pixeles se comparan a la vez, sin ramas.
+fn extreme<const DILATE: bool>(buf: &mut [u8], (lines, len): (usize, usize), (line_step, step): (usize, usize), r: usize) {
     if r == 0 || len == 0 {
         return;
     }
-    let pick = |a: u8, b: u8| if dilate { a.max(b) } else { a.min(b) };
+    let pick = |a: &Lanes, b: &Lanes| -> Lanes { std::array::from_fn(|j| if DILATE { a[j].max(b[j]) } else { a[j].min(b[j]) }) };
     let k = 2 * r + 1;
     let total = len + 2 * r;
-    let (mut line, mut forward, mut back) = (vec![0u8; total], vec![0u8; total], vec![0u8; total]);
-    for l in 0..lines {
-        for c in 0..4 {
-            let at = |i: usize| l * line_step + i * step + c;
-            for i in 0..len {
-                line[r + i] = buf[at(i)];
+    let empty = [0; BUNDLE * 4];
+    let (mut line, mut forward, mut back) = (vec![empty; total], vec![empty; total], vec![empty; total]);
+    for first in (0..lines).step_by(BUNDLE) {
+        let wide = (lines - first).min(BUNDLE);
+        for i in 0..len {
+            for (l, px) in line[r + i].as_chunks_mut::<4>().0.iter_mut().take(wide).enumerate() {
+                let at = (first + l) * line_step + i * step;
+                px.copy_from_slice(&buf[at..at + 4]);
             }
-            for i in 0..total {
-                forward[i] = if i % k == 0 { line[i] } else { pick(forward[i - 1], line[i]) };
-            }
-            for i in (0..total).rev() {
-                back[i] = if i % k == k - 1 || i + 1 == total { line[i] } else { pick(back[i + 1], line[i]) };
-            }
-            for i in 0..len {
-                buf[at(i)] = pick(back[i], forward[i + 2 * r]);
+        }
+        for i in 0..total {
+            forward[i] = if i % k == 0 { line[i] } else { pick(&forward[i - 1], &line[i]) };
+        }
+        for i in (0..total).rev() {
+            back[i] = if i % k == k - 1 || i + 1 == total { line[i] } else { pick(&back[i + 1], &line[i]) };
+        }
+        for i in 0..len {
+            let out = pick(&back[i], &forward[i + 2 * r]);
+            for (l, px) in out.as_chunks::<4>().0.iter().take(wide).enumerate() {
+                let at = (first + l) * line_step + i * step;
+                buf[at..at + 4].copy_from_slice(px);
             }
         }
     }
@@ -460,29 +487,53 @@ fn morphology(src: &[u8], w: usize, h: usize, dilate: bool, (x, y): (f32, f32)) 
     }
     let radius = |v: f32| v.round().min(MAX_REACH as f32) as usize;
     let mut out = src.to_vec();
-    extreme(&mut out, (h, w), (w * 4, 4), radius(x), dilate);
-    extreme(&mut out, (w, h), (4, w * 4), radius(y), dilate);
+    let pass = if dilate { extreme::<true> } else { extreme::<false> };
+    pass(&mut out, (h, w), (w * 4, 4), radius(x));
+    pass(&mut out, (w, h), (4, w * 4), radius(y));
     out
 }
 
-fn matrix(buf: &mut [u8], m: &[f32; 20]) {
+/// Cuanto puede valer un coeficiente: con mas no cambia el resultado y las cuentas caben.
+const LIMIT: f32 = 1.0e6;
+
+/// `v * scale` en entero; lo que no es un numero cuenta como 0.
+fn fixed(v: f32, scale: f64) -> i64 {
+    (f64::from(v.clamp(-LIMIT, LIMIT)) * scale).round() as i64
+}
+
+/// Matriz de color 4x5 sobre pixeles BGRA premultiplicados (filas R, G, B y A). Coeficientes con
+/// 16 bits de fraccion; los colores, sin premultiplicar, de 0 a 65280 (8 bits de fraccion). Con
+/// `LIMIT` cada suma queda muy por debajo de lo que cabe en un `i64`.
+pub(crate) fn matrix(buf: &mut [u8], m: &[f32; 20]) {
+    const ONE: i64 = 255 << 8;
+    let q: [i64; 20] = std::array::from_fn(|i| fixed(m[i], if i % 5 == 4 { 65536.0 * ONE as f64 } else { 65536.0 }));
+    // `255 / a` con 16 bits de fraccion.
+    const SCALE: [u32; 256] = {
+        let mut t = [0u32; 256];
+        let mut a = 1;
+        while a < 256 {
+            t[a] = ((255u32 << 16) + a as u32 / 2) / a as u32;
+            a += 1;
+        }
+        t
+    };
     for p in buf.as_chunks_mut::<4>().0 {
-        let a = f32::from(p[3]) / 255.0;
-        let straight = |c: u8| if a > 0.0 { (f32::from(c) / 255.0 / a).min(1.0) } else { 0.0 };
-        let v = [straight(p[2]), straight(p[1]), straight(p[0]), a];
-        let row = |i: usize| (m[i] * v[0] + m[i + 1] * v[1] + m[i + 2] * v[2] + m[i + 3] * v[3] + m[i + 4]).clamp(0.0, 1.0);
+        let scale = SCALE[usize::from(p[3])];
+        let color = |c: u8| i64::from(((u32::from(c) * scale + 128) >> 8).min(ONE as u32));
+        let v = [color(p[2]), color(p[1]), color(p[0]), i64::from(p[3]) << 8];
+        let row = |i: usize| ((q[i] * v[0] + q[i + 1] * v[1] + q[i + 2] * v[2] + q[i + 3] * v[3] + q[i + 4] + 32768) >> 16).clamp(0, ONE) as u32;
         let na = row(15);
-        let out = |c: f32| (c * na * 255.0 + 0.5) as u8;
-        *p = [out(row(10)), out(row(5)), out(row(0)), (na * 255.0 + 0.5) as u8];
+        // Premultiplicado: `color * na / (65280 * 256)`.
+        let out = |c: u32| ((c * na + (ONE as u32) * 128) / (ONE as u32 * 256)) as u8;
+        *p = [out(row(10)), out(row(5)), out(row(0)), ((na + 128) >> 8) as u8];
     }
 }
 
 fn transfer(buf: &mut [u8], tables: &[[u8; 256]; 4]) {
     for p in buf.as_chunks_mut::<4>().0 {
-        let a = u32::from(p[3]);
-        let straight = |c: u8| (u32::from(c) * 255 + a / 2).checked_div(a).unwrap_or(0).min(255) as usize;
-        let na = u32::from(tables[3][a as usize]);
-        let out = |t: usize, c: u8| ((u32::from(tables[t][straight(c)]) * na + 127) / 255) as u8;
+        let a = p[3];
+        let na = u32::from(tables[3][usize::from(a)]);
+        let out = |t: usize, c: u8| ((u32::from(tables[t][straight(c, a)]) * na + 127) / 255) as u8;
         *p = [out(2, p[0]), out(1, p[1]), out(0, p[2]), na as u8];
     }
 }
@@ -505,15 +556,18 @@ fn porter(top: &mut [u8], bottom: &[u8], operator: Porter) {
     }
 }
 
+/// `k1 * i1 * i2 + k2 * i1 + k3 * i2 + k4` en cada canal, sin pasarse del alfa. Coeficientes con
+/// 24 bits de fraccion sobre canales de 0 a 255.
 fn arithmetic(top: &mut [u8], bottom: &[u8], k: &[f32; 4]) {
+    const ONE: f64 = (1 << 24) as f64;
+    let k = [fixed(k[0], ONE / 255.0), fixed(k[1], ONE), fixed(k[2], ONE), fixed(k[3], ONE * 255.0)];
     for (t, b) in top.as_chunks_mut::<4>().0.iter_mut().zip(bottom.as_chunks::<4>().0) {
         let mix = |c: usize| {
-            let (x, y) = (f32::from(t[c]) / 255.0, f32::from(b[c]) / 255.0);
-            finite(k[0] * x * y + k[1] * x + k[2] * y + k[3]).clamp(0.0, 1.0)
+            let (x, y) = (i64::from(t[c]), i64::from(b[c]));
+            ((k[0] * x * y + k[1] * x + k[2] * y + k[3] + (1 << 23)) >> 24).clamp(0, 255) as u8
         };
         let a = mix(3);
-        let out = |v: f32| (v * 255.0 + 0.5) as u8;
-        *t = [out(mix(0).min(a)), out(mix(1).min(a)), out(mix(2).min(a)), out(a)];
+        *t = [mix(0).min(a), mix(1).min(a), mix(2).min(a), a];
     }
 }
 
@@ -558,6 +612,134 @@ mod tests {
     fn pixel(v: &[u8], x: usize, y: usize) -> [u8; 4] {
         let at = (y * 16 + x) * 4;
         [v[at], v[at + 1], v[at + 2], v[at + 3]]
+    }
+
+    /// Una superficie de pixeles premultiplicados cualesquiera.
+    fn noise(pixels: usize) -> Vec<u8> {
+        let mut seed = 0x9e37_79b9_u32;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            (seed >> 24) as u8
+        };
+        (0..pixels)
+            .flat_map(|i| {
+                // Muchos opacos y muchos transparentes, que son los casos de los bordes.
+                let a = match i % 4 {
+                    0 => 0,
+                    1 => 255,
+                    _ => next(),
+                };
+                [next().min(a), next().min(a), next().min(a), a]
+            })
+            .collect()
+    }
+
+    fn close(a: &[u8], b: &[u8], what: &str) {
+        let worst = a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)).max();
+        assert!(a.len() == b.len() && worst <= Some(1), "{what}: difiere en {worst:?}");
+    }
+
+    #[test]
+    fn the_fixed_point_matrix_and_arithmetic_follow_the_exact_ones() {
+        let src = noise(4096);
+        let other: Vec<u8> = src.iter().rev().copied().collect::<Vec<_>>().as_chunks::<4>().0.iter().flat_map(|p| [p[1], p[2], p[3], p[0]]).collect();
+        let exact_matrix = |m: &[f32; 20]| {
+            src.as_chunks::<4>()
+                .0
+                .iter()
+                .flat_map(|p| {
+                    let a = f64::from(p[3]) / 255.0;
+                    let v = [p[2], p[1], p[0]].map(|c| if a > 0.0 { (f64::from(c) / 255.0 / a).min(1.0) } else { 0.0 });
+                    let row = |i: usize| (0..3).map(|c| f64::from(m[i + c]) * v[c]).sum::<f64>() + f64::from(m[i + 3]) * a + f64::from(m[i + 4]);
+                    let na = row(15).clamp(0.0, 1.0);
+                    let out = |i: usize| (row(i).clamp(0.0, 1.0) * na * 255.0 + 0.5) as u8;
+                    [out(10), out(5), out(0), (na * 255.0 + 0.5) as u8]
+                })
+                .collect::<Vec<u8>>()
+        };
+        let identity: [f32; 20] = std::array::from_fn(|i| f32::from(u8::from(i % 6 == 0 && i < 19)));
+        let goo = {
+            let mut m = identity;
+            (m[18], m[19]) = (18.0, -7.0);
+            m
+        };
+        let mixed: [f32; 20] = std::array::from_fn(|i| (i as f32 * 0.37).sin() * 2.0);
+        let hostile = [1.0e30, -1.0e30, f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 1.0e-40, -1.0e-40, 1.0e6, -1.0e6, 0.5];
+        for m in
+            [identity, goo, mixed, std::array::from_fn(|i| hostile[i % 10]), std::array::from_fn(|i| hostile[(i * 7 + 3) % 10]), [f32::MAX; 20], [f32::MIN; 20]]
+        {
+            let mut got = src.clone();
+            matrix(&mut got, &m);
+            let sane = m.map(|v| if v.is_nan() { 0.0 } else { v.clamp(-LIMIT, LIMIT) });
+            close(&got, &exact_matrix(&sane), &format!("matriz {m:?}"));
+            assert!(got.as_chunks::<4>().0.iter().all(|p| p[0] <= p[3] && p[1] <= p[3] && p[2] <= p[3]), "{m:?}");
+        }
+        for k in [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.5, 0.2, 0.7, 0.05],
+            [-1.0, 1.0, 1.0, 0.0],
+            [1.0e30, -1.0e30, f32::NAN, 1.0e-40],
+            [f32::MAX; 4],
+            [f32::MIN; 4],
+            [0.0, 0.0, 0.0, f32::INFINITY],
+        ] {
+            let mut got = src.clone();
+            arithmetic(&mut got, &other, &k);
+            let k = k.map(|v: f32| f64::from(if v.is_nan() { 0.0 } else { v.clamp(-LIMIT, LIMIT) }));
+            let exact: Vec<u8> = src
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(other.as_chunks::<4>().0)
+                .flat_map(|(t, b)| {
+                    let mix = |c: usize| {
+                        let (x, y) = (f64::from(t[c]) / 255.0, f64::from(b[c]) / 255.0);
+                        ((k[0] * x * y + k[1] * x + k[2] * y + k[3]).clamp(0.0, 1.0) * 255.0 + 0.5) as u8
+                    };
+                    let a = mix(3);
+                    [mix(0).min(a), mix(1).min(a), mix(2).min(a), a]
+                })
+                .collect();
+            close(&got, &exact, &format!("aritmetica {k:?}"));
+        }
+    }
+
+    #[test]
+    fn colors_are_unpremultiplied_and_converted_like_before() {
+        for a in 0..=255u8 {
+            for c in 0..=a {
+                let want = (u32::from(c) * 255 + u32::from(a) / 2).checked_div(u32::from(a)).unwrap_or(0).min(255) as usize;
+                assert_eq!(straight(c, a), want, "{c} {a}");
+            }
+        }
+    }
+
+    #[test]
+    fn morphology_matches_looking_at_every_neighbour() {
+        let (w, h) = (37usize, 21usize);
+        let src = noise(w * h);
+        for (dilate, x, y) in [(true, 1, 0), (false, 0, 1), (true, 3, 2), (false, 2, 3), (true, 40, 1), (false, 1, 40), (true, 9, 9)] {
+            let got = morphology(&src, w, h, dilate, (x as f32, y as f32));
+            let mut want = vec![0u8; w * h * 4];
+            for py in 0..h as i64 {
+                for px in 0..w as i64 {
+                    for c in 0..4 {
+                        let mut v: u8 = if dilate { 0 } else { 255 };
+                        for ny in py - y..=py + y {
+                            for nx in px - x..=px + x {
+                                let inside = nx >= 0 && ny >= 0 && nx < w as i64 && ny < h as i64;
+                                let s = if inside { src[(ny as usize * w + nx as usize) * 4 + c] } else { 0 };
+                                v = if dilate { v.max(s) } else { v.min(s) };
+                            }
+                        }
+                        want[(py as usize * w + px as usize) * 4 + c] = v;
+                    }
+                }
+            }
+            assert_eq!(got, want, "{dilate} {x} {y}");
+        }
     }
 
     #[test]

@@ -84,6 +84,15 @@ pub fn mul_mask(a: &mut [u8], b: &[u8]) {
     }
 }
 
+// Las formulas no se ramifican segun el color: lo que tarda una mezcla no puede decir que habia
+// debajo (una imagen de otro origen, un enlace visitado).
+
+/// `a` si `yes`, y si no `b`, calculados los dos.
+#[inline(always)]
+fn pick(yes: bool, a: f32, b: f32) -> f32 {
+    let t = f32::from(u8::from(yes));
+    a * t + b * (1.0 - t)
+}
 fn lum(c: [f32; 3]) -> f32 {
     0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2]
 }
@@ -91,14 +100,11 @@ fn clip_color(c: [f32; 3]) -> [f32; 3] {
     let l = lum(c);
     let n = c[0].min(c[1]).min(c[2]);
     let x = c[0].max(c[1]).max(c[2]);
-    let mut c = c;
-    if n < 0.0 && l - n > 1e-6 {
-        c = c.map(|v| l + (v - l) * l / (l - n));
-    }
-    if x > 1.0 && x - l > 1e-6 {
-        c = c.map(|v| l + (v - l) * (1.0 - l) / (x - l));
-    }
-    c
+    // Lo que se acerca cada canal a la luminancia para no salirse de 0 a 1.
+    let low = pick(n < 0.0 && l - n > 1e-6, l / (l - n).max(1e-6), 1.0);
+    let high = pick(x > 1.0 && x - l > 1e-6, (1.0 - l) / (x - l).max(1e-6), 1.0);
+    let k = low * high;
+    c.map(|v| pick(k < 1.0, l + (v - l) * k, v))
 }
 fn set_lum(c: [f32; 3], l: f32) -> [f32; 3] {
     let d = l - lum(c);
@@ -110,52 +116,27 @@ fn sat(c: [f32; 3]) -> f32 {
 fn set_sat(c: [f32; 3], s: f32) -> [f32; 3] {
     let mx = c[0].max(c[1]).max(c[2]);
     let mn = c[0].min(c[1]).min(c[2]);
-    if mx - mn <= 1e-6 {
-        return [0.0; 3];
-    }
-    c.map(|v| (v - mn) * s / (mx - mn))
+    c.map(|v| pick(mx - mn <= 1e-6, 0.0, (v - mn) * s / (mx - mn).max(1e-6)))
+}
+
+fn hard_light(cb: f32, cs: f32) -> f32 {
+    let screen = 2.0 * cs - 1.0;
+    pick(cs <= 0.5, cb * 2.0 * cs, cb + screen - cb * screen)
 }
 
 fn sep(mode: BlendMode, cb: f32, cs: f32) -> f32 {
     match mode {
         BlendMode::Multiply => cb * cs,
         BlendMode::Screen => cb + cs - cb * cs,
-        BlendMode::Overlay => sep(BlendMode::HardLight, cs, cb),
+        BlendMode::Overlay => hard_light(cs, cb),
         BlendMode::Darken => cb.min(cs),
         BlendMode::Lighten => cb.max(cs),
-        BlendMode::ColorDodge => {
-            if cb <= 0.0 {
-                0.0
-            } else if cs >= 1.0 {
-                1.0
-            } else {
-                (cb / (1.0 - cs)).min(1.0)
-            }
-        }
-        BlendMode::ColorBurn => {
-            if cb >= 1.0 {
-                1.0
-            } else if cs <= 0.0 {
-                0.0
-            } else {
-                1.0 - ((1.0 - cb) / cs).min(1.0)
-            }
-        }
-        BlendMode::HardLight => {
-            if cs <= 0.5 {
-                cb * 2.0 * cs
-            } else {
-                let s = 2.0 * cs - 1.0;
-                cb + s - cb * s
-            }
-        }
+        BlendMode::ColorDodge => pick(cb <= 0.0, 0.0, pick(cs >= 1.0, 1.0, (cb / (1.0 - cs).max(1e-6)).min(1.0))),
+        BlendMode::ColorBurn => pick(cb >= 1.0, 1.0, pick(cs <= 0.0, 0.0, 1.0 - ((1.0 - cb) / cs.max(1e-6)).min(1.0))),
+        BlendMode::HardLight => hard_light(cb, cs),
         BlendMode::SoftLight => {
-            if cs <= 0.5 {
-                cb - (1.0 - 2.0 * cs) * cb * (1.0 - cb)
-            } else {
-                let d = if cb <= 0.25 { ((16.0 * cb - 12.0) * cb + 4.0) * cb } else { cb.sqrt() };
-                cb + (2.0 * cs - 1.0) * (d - cb)
-            }
+            let d = pick(cb <= 0.25, ((16.0 * cb - 12.0) * cb + 4.0) * cb, cb.max(0.0).sqrt());
+            pick(cs <= 0.5, cb - (1.0 - 2.0 * cs) * cb * (1.0 - cb), cb + (2.0 * cs - 1.0) * (d - cb))
         }
         BlendMode::Difference => (cb - cs).abs(),
         BlendMode::Exclusion => cb + cs - 2.0 * cb * cs,
@@ -165,19 +146,25 @@ fn sep(mode: BlendMode, cb: f32, cs: f32) -> f32 {
 
 /// Mezcla un pixel premultiplicado (BGRA en f32 0..1).
 pub fn blend_px(mode: BlendMode, s: [f32; 4], d: [f32; 4]) -> [f32; 4] {
+    blend_px_in::<true>(mode, s, d)
+}
+
+/// [`blend_px`]; sin `SHORT`, sin atajos para lo transparente.
+fn blend_px_in<const SHORT: bool>(mode: BlendMode, s: [f32; 4], d: [f32; 4]) -> [f32; 4] {
     let (sa, da) = (s[3], d[3]);
     if mode == BlendMode::PlusLighter {
         return [0, 1, 2, 3].map(|k| (s[k] + d[k]).min(1.0));
     }
-    if mode == BlendMode::Normal || da <= 0.0 {
+    if mode == BlendMode::Normal || SHORT && da <= 0.0 {
         return [0, 1, 2, 3].map(|k| s[k] + d[k] * (1.0 - sa));
     }
-    if sa <= 0.0 {
+    if SHORT && sa <= 0.0 {
         return d;
     }
     // Sin premultiplicar, en orden RGB.
-    let cs = [s[2] / sa, s[1] / sa, s[0] / sa];
-    let cb = [d[2] / da, d[1] / da, d[0] / da];
+    let (ds, dd) = (sa.max(f32::MIN_POSITIVE), da.max(f32::MIN_POSITIVE));
+    let cs = [s[2] / ds, s[1] / ds, s[0] / ds];
+    let cb = [d[2] / dd, d[1] / dd, d[0] / dd];
     let b: [f32; 3] = match mode {
         BlendMode::Hue => set_lum(set_sat(cs, sat(cb)), lum(cb)),
         BlendMode::Saturation => set_lum(set_sat(cb, sat(cs)), lum(cb)),
@@ -192,13 +179,34 @@ pub fn blend_px(mode: BlendMode, s: [f32; 4], d: [f32; 4]) -> [f32; 4] {
 
 /// Compone una fila de capa sobre el destino con opacidad, mascara y modo.
 pub fn composite_row(dst: &mut [u8], src: &[u8], cov: Option<&[u8]>, opacity: u32, mode: BlendMode) {
+    composite::<true>(dst, src, cov, opacity, mode);
+}
+
+/// Como [`composite_row`], sin saltarse pixeles ni acortar cuentas segun su valor: para lo que
+/// pasa por un filtro, cuyo tiempo no puede depender de lo que hay.
+pub(crate) fn composite_row_steady(dst: &mut [u8], src: &[u8], cov: Option<&[u8]>, opacity: u32, mode: BlendMode) {
+    composite::<false>(dst, src, cov, opacity, mode);
+}
+
+fn composite<const SHORT: bool>(dst: &mut [u8], src: &[u8], cov: Option<&[u8]>, opacity: u32, mode: BlendMode) {
+    if mode == BlendMode::Normal && !SHORT && cov.is_none() && opacity == 255 {
+        // Sin recorte ni opacidad, el bucle se vectoriza: lo de un filtro cuesta lo mismo sea lo
+        // que sea, y poco.
+        for (d, s) in dst.as_chunks_mut::<4>().0.iter_mut().zip(src.as_chunks::<4>().0) {
+            let inv = 255 - u32::from(s[3]);
+            for k in 0..4 {
+                d[k] = (u32::from(s[k]) + div255(u32::from(d[k]) * inv)) as u8;
+            }
+        }
+        return;
+    }
     if mode == BlendMode::Normal {
         for (i, (d, s)) in dst.as_chunks_mut::<4>().0.iter_mut().zip(src.as_chunks::<4>().0.iter()).enumerate() {
             let mut m = opacity;
             if let Some(c) = cov {
                 m = div255(m * c[i] as u32);
             }
-            if m == 0 || s[3] == 0 {
+            if SHORT && (m == 0 || s[3] == 0) {
                 continue;
             }
             let sp = scale_px(u32::from_le_bytes([s[0], s[1], s[2], s[3]]), m).to_le_bytes();
@@ -233,12 +241,12 @@ pub fn composite_row(dst: &mut [u8], src: &[u8], cov: Option<&[u8]>, opacity: u3
         if let Some(c) = cov {
             m *= c[i] as f32 / 255.0;
         }
-        if m <= 0.0 || (s[3] == 0 && mode != BlendMode::PlusLighter) {
+        if SHORT && (m <= 0.0 || (s[3] == 0 && mode != BlendMode::PlusLighter)) {
             continue;
         }
         let sf = [0, 1, 2, 3].map(|k| s[k] as f32 / 255.0 * m);
         let df = [0, 1, 2, 3].map(|k| d[k] as f32 / 255.0);
-        let r = blend_px(mode, sf, df);
+        let r = blend_px_in::<SHORT>(mode, sf, df);
         for k in 0..4 {
             d[k] = (r[k].clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
         }
@@ -641,21 +649,7 @@ pub fn apply_color_filter(buf: &mut [u8], f: &Filter) {
         return;
     }
     let Some(m) = color_matrix(f) else { return };
-    for p in buf.as_chunks_mut::<4>().0.iter_mut() {
-        let a = p[3] as f32 / 255.0;
-        if a <= 0.0 {
-            continue;
-        }
-        let (r, g, b) = (p[2] as f32 / 255.0 / a, p[1] as f32 / 255.0 / a, p[0] as f32 / 255.0 / a);
-        let nr = (m[0] * r + m[1] * g + m[2] * b + m[3] * a + m[4]).clamp(0.0, 1.0);
-        let ng = (m[5] * r + m[6] * g + m[7] * b + m[8] * a + m[9]).clamp(0.0, 1.0);
-        let nb = (m[10] * r + m[11] * g + m[12] * b + m[13] * a + m[14]).clamp(0.0, 1.0);
-        let na = (m[15] * r + m[16] * g + m[17] * b + m[18] * a + m[19]).clamp(0.0, 1.0);
-        p[0] = (nb * na * 255.0 + 0.5) as u8;
-        p[1] = (ng * na * 255.0 + 0.5) as u8;
-        p[2] = (nr * na * 255.0 + 0.5) as u8;
-        p[3] = (na * 255.0 + 0.5) as u8;
-    }
+    crate::filter::matrix(buf, &m);
 }
 
 #[cfg(test)]
@@ -764,6 +758,103 @@ mod tests {
                     println!("ch {ch} sigma {sigma} {w}x{h}: media {mean:.3}, maximo {max}");
                     assert!(mean < 2.0 && max <= 8, "ch {ch} sigma {sigma} {w}x{h}: media {mean:.3}, maximo {max}");
                 }
+            }
+        }
+    }
+
+    /// Las formulas de la norma, con sus ramas: la referencia de las que no las tienen.
+    fn by_the_book(mode: BlendMode, cb: f32, cs: f32) -> f32 {
+        use BlendMode as M;
+        match mode {
+            M::Overlay => by_the_book(M::HardLight, cs, cb),
+            M::ColorDodge if cb <= 0.0 => 0.0,
+            M::ColorDodge if cs >= 1.0 => 1.0,
+            M::ColorDodge => (cb / (1.0 - cs)).min(1.0),
+            M::ColorBurn if cb >= 1.0 => 1.0,
+            M::ColorBurn if cs <= 0.0 => 0.0,
+            M::ColorBurn => 1.0 - ((1.0 - cb) / cs).min(1.0),
+            M::HardLight if cs <= 0.5 => cb * 2.0 * cs,
+            M::HardLight => cb + (2.0 * cs - 1.0) - cb * (2.0 * cs - 1.0),
+            M::SoftLight if cs <= 0.5 => cb - (1.0 - 2.0 * cs) * cb * (1.0 - cb),
+            M::SoftLight => {
+                let d = if cb <= 0.25 { ((16.0 * cb - 12.0) * cb + 4.0) * cb } else { cb.sqrt() };
+                cb + (2.0 * cs - 1.0) * (d - cb)
+            }
+            _ => sep(mode, cb, cs),
+        }
+    }
+
+    #[test]
+    fn blending_without_branches_gives_the_same_colors() {
+        use BlendMode as M;
+        let level = |v: u32| v as f32 / 255.0;
+        for mode in [M::Overlay, M::ColorDodge, M::ColorBurn, M::HardLight, M::SoftLight] {
+            for i in 0..=0xffffu32 {
+                let (cb, cs) = (level(i >> 8), level(i & 255));
+                let (got, want) = (sep(mode, cb, cs), by_the_book(mode, cb, cs));
+                assert!((got - want).abs() < 1.0e-5, "{mode:?} {cb} {cs}: {got} {want}");
+            }
+        }
+        // `ClipColor` y `SetSat`, sobre una rejilla de colores.
+        let grid: Vec<[f32; 3]> = (0..216u32).map(|i| [level(i % 6 * 51), level(i / 6 % 6 * 51), level(i / 36 * 51)]).collect();
+        for &c in &grid {
+            for l in [0.0, 0.1, 0.5, 0.9, 1.0] {
+                let (mut want, d) = (c, l - lum(c));
+                want = want.map(|v| v + d);
+                let (now, n, x) = (lum(want), want[0].min(want[1]).min(want[2]), want[0].max(want[1]).max(want[2]));
+                if n < 0.0 && now - n > 1e-6 {
+                    want = want.map(|v| now + (v - now) * now / (now - n));
+                }
+                if x > 1.0 && x - now > 1e-6 {
+                    want = want.map(|v| now + (v - now) * (1.0 - now) / (x - now));
+                }
+                let got = set_lum(c, l);
+                assert!((0..3).all(|k| (got[k] - want[k]).abs() < 1.0e-5), "{c:?} {l}: {got:?} {want:?}");
+            }
+            let (mx, mn) = (c[0].max(c[1]).max(c[2]), c[0].min(c[1]).min(c[2]));
+            let want = if mx - mn <= 1e-6 { [0.0; 3] } else { c.map(|v| (v - mn) * 0.6 / (mx - mn)) };
+            assert_eq!(set_sat(c, 0.6), want, "{c:?}");
+        }
+    }
+
+    #[test]
+    fn the_steady_composite_paints_the_same() {
+        use BlendMode as M;
+        let mut dst = scene(64, 64, 4);
+        // Premultiplicados de verdad: la escena puede pasar el color del alfa por el ruido.
+        dst.as_chunks_mut::<4>().0.iter_mut().for_each(|p| *p = [p[0].min(p[3]), p[1].min(p[3]), p[2].min(p[3]), p[3]]);
+        let mut src: Vec<u8> = dst.as_chunks::<4>().0.iter().rev().flatten().copied().collect();
+        // Franjas transparentes, que son las que la otra se salta.
+        src.as_chunks_mut::<4>().0.iter_mut().step_by(5).for_each(|p| *p = [0; 4]);
+        let cov: Vec<u8> = (0..64 * 64).map(|i| [0, 255, 100][i % 3]).collect();
+        let modes = [
+            M::Normal,
+            M::Multiply,
+            M::Screen,
+            M::Overlay,
+            M::Darken,
+            M::Lighten,
+            M::ColorDodge,
+            M::ColorBurn,
+            M::HardLight,
+            M::SoftLight,
+            M::Difference,
+            M::Exclusion,
+            M::Hue,
+            M::Saturation,
+            M::Color,
+            M::Luminosity,
+            M::PlusLighter,
+            M::DestinationIn,
+            M::SourceOut,
+            M::Xor,
+        ];
+        for mode in modes {
+            for (cov, opacity) in [(None, 255), (Some(&cov[..]), 255), (Some(&cov[..]), 128), (None, 0)] {
+                let (mut a, mut b) = (dst.clone(), dst.clone());
+                composite_row(&mut a, &src, cov, opacity, mode);
+                composite_row_steady(&mut b, &src, cov, opacity, mode);
+                assert_eq!(a, b, "{mode:?} {opacity}");
             }
         }
     }

@@ -130,6 +130,8 @@ pub(crate) struct Painter<'a> {
     /// Cajas con `background-clip: text` por su nodo: sus letras, en pixeles.
     hidden_fonts: HashMap<*const rsm_css::Font, bool>,
     decorations: HashMap<NodeId, Rc<[text::Decoration]>>,
+    /// Capas abiertas cuyos pixeles pasan por un filtro.
+    filtered: usize,
 }
 
 impl View {
@@ -230,6 +232,7 @@ impl View {
             missing: Vec::new(),
             hidden_fonts: HashMap::new(),
             decorations: HashMap::new(),
+            filtered: 0,
         };
         p.run();
         let Painter { rec, canvas: c, missing, .. } = p;
@@ -326,15 +329,17 @@ impl<'a> Painter<'a> {
 
     /// Colores de enlace visitado del elemento. Solo se usan para pintar.
     pub fn visited(&self, n: NodeId) -> Option<VisitedColors> {
-        if self.v.ui.visited.is_empty() { None } else { self.v.styles.visited_colors(n) }
+        // Dentro de un filtro, como si no se hubiera visitado: lo que tarda el filtro no debe poder
+        // decir de que color era.
+        if self.filtered > 0 || self.v.ui.visited.is_empty() { None } else { self.v.styles.visited_colors(n) }
     }
 
     fn run(&mut self) {
         let v = self.v;
         // Los grupos abiertos que no se emitieron por quedar fuera.
         let mut skipped = 0usize;
-        // Grupos abiertos que son de un elemento con mascara.
-        let mut masks: Vec<Option<&PaintItem>> = Vec::new();
+        // De cada grupo abierto: el elemento con mascara del que es, y si pasa por un filtro.
+        let mut masks: Vec<(Option<&PaintItem>, bool)> = Vec::new();
         for (at, i) in v.layout.paint().iter().enumerate() {
             let opens = matches!(i.kind, PaintKind::PushTransform(_) | PaintKind::PushClip | PaintKind::PushLayer | PaintKind::PushAnchor(_));
             let closes = matches!(i.kind, PaintKind::PopTransform | PaintKind::PopClip | PaintKind::PopLayer | PaintKind::PopAnchor);
@@ -343,18 +348,23 @@ impl<'a> Painter<'a> {
                 continue;
             }
             if closes {
-                if let Some(Some(m)) = masks.pop()
+                let (mask, filtered) = masks.pop().unwrap_or_default();
+                if let Some(m) = mask
                     && let Some(st) = v.layout.paint_style(m)
                 {
                     self.mask(st, m.rect);
                 }
+                self.filtered -= usize::from(filtered);
                 self.rec.pop();
                 continue;
             }
             if opens {
                 if self.open(i) {
-                    let own = i.kind == PaintKind::PushLayer && v.layout.paint_style(i).is_some_and(|st| rsm_layout::masked(st) && !mask_is_clip(st));
-                    masks.push(own.then_some(i));
+                    let layer = v.layout.paint_style(i).filter(|_| i.kind == PaintKind::PushLayer);
+                    let own = layer.is_some_and(|st| rsm_layout::masked(st) && !mask_is_clip(st));
+                    let filtered = layer.is_some_and(|st| !st.effects.filter.is_empty() || !st.effects.backdrop_filter.is_empty());
+                    self.filtered += usize::from(filtered);
+                    masks.push((own.then_some(i), filtered));
                 } else {
                     skipped = 1;
                 }
