@@ -486,6 +486,12 @@ impl GpuHost {
         }
     }
 
+    /// Lleva algun interruptor de pruebas en el arranque del proceso.
+    pub(crate) fn test_switched(&self) -> bool {
+        let c = lock(&self.inner.cfg);
+        !c.launch_env.is_empty() || !c.extra_blocklist.is_empty() || c.start_cpu_limit.is_some()
+    }
+
     pub fn status(&self) -> GpuStatus {
         lock(&self.inner.state).status.clone()
     }
