@@ -1,7 +1,9 @@
 # Interfaz publica de rsm-selectors (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
 MatchContext:: fn matches(&self, sel: &Selector, node: NodeId) -> bool
 MatchContext:: fn matches_list(&self, list: &SelectorList, node: NodeId) -> bool
+MatchContext:: fn matches_scoped(&self, sel: &Selector, node: NodeId, root: Option<NodeId>) -> bool
 MatchContext:: fn new(doc: &'a Document, state: &'a dyn ElementState) -> Self
+MatchContext:: fn parent_element(&self, node: NodeId) -> Option<NodeId>
 MatchContext:: fn set_shadow_scope(&self, root: Option<NodeId>)
 MatchContext:: fn take_sibling_parents(&self) -> FastMap<NodeId, u8>
 Names:: fn attr(e: &Element, name: Atom) -> Option<&str>
@@ -18,6 +20,7 @@ Selector:: fn specificity_parts(&self) -> (u32, u32, u32)
 Selector:: fn subject_keys(&self, out: &mut Vec<Bucket>)
 Selector:: fn to_css(&self) -> String
 Selector:: fn write(&self, out: &mut String)
+SelectorList:: fn scope_anchor() -> SelectorList
 SelectorList:: fn to_css(&self) -> String
 SelectorList:: fn write(&self, out: &mut String)
 SelectorParser:: fn new(parent: Option<&'a SelectorList>, nested: bool) -> Self
@@ -139,6 +142,7 @@ selector: Selector.specificity: u32
 selector: SelectorParser.namespaces: &'a [(Box<str>, Option<Namespace>)]
 selector: SelectorParser.nested: bool
 selector: SelectorParser.parent: Option<&'a SelectorList>
+selector: SelectorParser.scoped: bool
 selector: Simple::Attr(Box<AttrSelector>)
 selector: Simple::Class(Box<str>)
 selector: Simple::DefaultNamespace(Namespace)
@@ -156,6 +160,7 @@ selector: Simple::Nth(Box<Nth>)
 selector: Simple::Parent(Option<SelectorList>)
 selector: Simple::Part(Box<[Box<str>]>)
 selector: Simple::Pseudo(PseudoClass)
+selector: Simple::Scoped
 selector: Simple::Type { name: Atom, name_lower: Atom }
 selector: Simple::Universal
 selector: Simple::Where(SelectorList)

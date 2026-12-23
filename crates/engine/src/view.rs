@@ -387,6 +387,8 @@ pub(crate) struct View {
     svg_uses: Option<Vec<NodeId>>,
     /// Salieron nodos desde la ultima pasada: alguno podia estar animado.
     nodes_removed: bool,
+    /// Se quitaron nodos y falta mirar si con ellos se fue alguna hoja.
+    sheets_to_check: bool,
     /// Desplazamientos que no son cero, para conservarlos al cambiar de fuentes.
     scrolled: HashMap<NodeId, (f32, f32)>,
     glides: Vec<Glide>,
@@ -497,6 +499,7 @@ impl View {
             svg_hidden: ((u64::MAX, 0), Default::default()),
             svg_uses: None,
             nodes_removed: false,
+            sheets_to_check: false,
             scrolled: HashMap::new(),
             glides: Vec::new(),
             hidden_since: (!env.visible).then(Instant::now),
@@ -698,6 +701,7 @@ impl View {
         self.dirty = true;
         self.relayout = true;
         self.nodes_removed = true;
+        self.sheets_to_check = true;
         let gone = |n: &NodeId| !doc.is_connected(*n);
         self.ui.hover.retain(|n| !gone(n));
         self.ui.active.retain(|n| !gone(n));
@@ -804,8 +808,30 @@ impl View {
             self.install_pending_styles(doc);
         }
     }
+    /// Las hojas de un `<style>` o `<link>` quitado dejan de valer en el acto: el mismo script que
+    /// lo quita ya lee estilos sin ellas. Lo que falte por cargar se descarta al acabar la tarea.
+    fn drop_removed_sheets(&mut self, doc: &Document) {
+        if !std::mem::take(&mut self.sheets_to_check) {
+            return;
+        }
+        let mut changed = false;
+        for s in &mut self.slots {
+            if s.owner.is_some_and(|o| !doc.is_connected(o))
+                && let Some(id) = s.id.take()
+            {
+                // Si vuelve al documento se lee de nuevo.
+                s.source = None;
+                self.styles.remove_sheet(id);
+                changed = true;
+            }
+        }
+        if changed {
+            self.sheets_changed();
+        }
+    }
     /// Lee los `<style>` pendientes, cada uno una vez.
     pub fn install_pending_styles(&mut self, doc: &Document) {
+        self.drop_removed_sheets(doc);
         if self.pending_styles.is_empty() {
             return;
         }
@@ -843,6 +869,7 @@ impl View {
             }
         }
         let id = self.styles.add_sheet(Rc::new(sheet), rsm_css::Origin::Author);
+        self.styles.set_sheet_owner(id, n);
         self.slots.push(SheetSlot { id: Some(id), loading: false, owner: Some(n), href: None, media, source: Some(sum) });
         self.sheets_changed();
     }
@@ -908,8 +935,9 @@ impl View {
         let base = self.shared.base.borrow().as_str().to_string();
         let (csp, verdicts, pending) = (&self.style_csp, &self.style_verdicts, &mut self.shadow_pending);
         if let Some((roots, document)) = self.shadow.collect(doc, &base, &mut |nonce, text| Self::shadow_style(csp, verdicts, pending, nonce, text)) {
-            for (root, sheets) in roots {
+            for (root, sheets, scope_roots) in roots {
                 self.styles.set_shadow_sheets(root, sheets);
+                self.styles.set_shadow_implicit_roots(root, scope_roots);
             }
             self.styles.set_adopted_sheets(document);
             self.dirty = true;

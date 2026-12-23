@@ -177,6 +177,9 @@ pub enum Simple {
     Nth(Box<Nth>),
     /// `&`: los selectores de la regla que anida a esta; sin ella equivale a `:scope`.
     Parent(Option<SelectorList>),
+    /// El `:where(:scope)` implicito de los selectores de dentro de `@scope`: la raiz del
+    /// alcance, sin especificidad y sin escribirse.
+    Scoped,
     /// Elemento respecto al que se evalua un `:has()`. Solo lo genera el analizador.
     HasAnchor,
     /// `:host` y `:host(<compuesto>)`.
@@ -232,6 +235,13 @@ fn add_specificity(a: u32, b: u32) -> u32 {
 }
 
 impl SelectorList {
+    /// La raiz del alcance de `@scope` como `:where(:scope)`: el `&` de las reglas que estan
+    /// directamente en el y el selector de sus declaraciones sueltas.
+    pub fn scope_anchor() -> SelectorList {
+        let anchor = Compound { parts: Box::new([Simple::Scoped]), combinator: Combinator::Descendant };
+        SelectorList(Rc::from(vec![Selector::new(vec![anchor], None)]))
+    }
+
     fn max_specificity(&self) -> u32 {
         self.0.iter().map(|s| s.specificity).max().unwrap_or(0)
     }
@@ -255,7 +265,7 @@ impl SelectorList {
 impl Simple {
     fn specificity(&self) -> u32 {
         match self {
-            Self::Universal | Self::Namespace(_) | Self::DefaultNamespace(_) | Self::Where(_) | Self::HasAnchor => 0,
+            Self::Universal | Self::Namespace(_) | Self::DefaultNamespace(_) | Self::Where(_) | Self::HasAnchor | Self::Scoped => 0,
             Self::Type { .. } => 1,
             Self::Id(_) => 1 << 20,
             Self::Class(_) | Self::Attr(_) | Self::Pseudo(_) | Self::Lang(_) | Self::Dir(_) => 1 << 10,
@@ -377,7 +387,7 @@ impl Simple {
                 }
                 out.push(')');
             }
-            Self::HasAnchor | Self::DefaultNamespace(_) => {}
+            Self::HasAnchor | Self::DefaultNamespace(_) | Self::Scoped => {}
         }
     }
 }
@@ -404,7 +414,11 @@ impl Selector {
     }
 
     pub fn write(&self, out: &mut String) {
-        self.write_compounds(self.compounds.len(), out);
+        match &self.compounds[..] {
+            // El `:where(:scope)` implicito de la izquierda no se escribe: queda su combinador.
+            [.., _, first] if matches!(first.parts[..], [Simple::Scoped]) => self.write_until_anchor(out),
+            _ => self.write_compounds(self.compounds.len(), out),
+        }
         if let Some(p) = self.pseudo_element {
             out.push_str("::");
             out.push_str(p.name());
@@ -584,11 +598,15 @@ pub struct SelectorParser<'a> {
     shadow_tail: Option<(Combinator, Vec<Simple>)>,
     /// Para `@supports selector()`: sin listas tolerantes ni nombres de otros navegadores.
     strict: bool,
+    /// Selector de dentro de `@scope`: relativo a la raiz del alcance si no la nombra.
+    pub scoped: bool,
+    /// Veces que se ha nombrado la raiz del alcance (`:scope` o `&`).
+    scope_refs: u32,
 }
 
 impl<'a> SelectorParser<'a> {
     pub fn new(parent: Option<&'a SelectorList>, nested: bool) -> Self {
-        Self { parent, nested, namespaces: &[], parts: 0, depth: 0, shadow_tail: None, strict: false }
+        Self { parent, nested, namespaces: &[], parts: 0, depth: 0, shadow_tail: None, strict: false, scoped: false, scope_refs: 0 }
     }
 
     /// Lista de selectores; un solo selector invalido invalida la lista entera.
@@ -648,6 +666,7 @@ impl<'a> SelectorParser<'a> {
         let mut compounds: Vec<Compound> = Vec::new();
         let mut pseudo = None;
         let mut has_parent_ref = false;
+        let refs_before = self.scope_refs;
         let lead = if relative {
             p.skip_ws();
             match p.peek() {
@@ -684,8 +703,10 @@ impl<'a> SelectorParser<'a> {
                 Some(_) => return None,
             }
         }
-        if relative && (lead.is_some() || !has_parent_ref) {
-            let parent = Simple::Parent(self.parent.cloned());
+        // En `@scope` basta con nombrar la raiz en cualquier parte, tambien dentro de `:is()`.
+        let referenced = if self.scoped { self.scope_refs != refs_before } else { has_parent_ref };
+        if relative && (lead.is_some() || !referenced) {
+            let parent = if self.scoped { Simple::Scoped } else { Simple::Parent(self.parent.cloned()) };
             let first = compounds.first_mut()?;
             first.combinator = lead.unwrap_or(Combinator::Descendant);
             compounds.insert(0, Compound { parts: Box::new([parent]), combinator: Combinator::Descendant });
@@ -808,6 +829,7 @@ impl<'a> SelectorParser<'a> {
                 }
                 Some(Token::Delim('&')) => {
                     refs = true;
+                    self.scope_refs += 1;
                     parts.push(Simple::Parent(self.parent.cloned()));
                 }
                 Some(Token::SquareOpen) => {
@@ -830,6 +852,7 @@ impl<'a> SelectorParser<'a> {
                         Token::Ident(name) => {
                             let class = PseudoClass::from_name(&lower(name)).filter(|_| !double);
                             if let Some(c) = class {
+                                self.scope_refs += u32::from(c == PseudoClass::Scope);
                                 parts.push(Simple::Pseudo(c));
                             } else {
                                 let legacy = matches!(&*lower(name), "before" | "after" | "first-line" | "first-letter");

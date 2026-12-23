@@ -11,8 +11,8 @@ const MAX_CACHED_SHEETS: usize = 512;
 /// Bytes de texto de hojas recordados como maximo.
 const MAX_CACHED_BYTES: usize = 8 << 20;
 
-/// Hojas de una raiz de sombra.
-pub(crate) type RootSheets = (NodeId, Vec<Rc<StyleSheet>>);
+/// Hojas de una raiz de sombra y, por hoja, la raiz de sus `@scope` sin inicio.
+pub(crate) type RootSheets = (NodeId, Vec<Rc<StyleSheet>>, Vec<Option<NodeId>>);
 
 #[derive(Default)]
 pub(crate) struct ShadowSheets {
@@ -43,7 +43,7 @@ impl ShadowSheets {
         let quirks = doc.quirks_mode == rsm_dom::QuirksMode::Quirks;
         let mut out = Vec::new();
         for root in doc.shadow_roots().collect::<Vec<_>>() {
-            let mut sheets = Vec::new();
+            let (mut sheets, mut scope_roots) = (Vec::new(), Vec::new());
             for n in doc.descendants(root) {
                 let Some(e) = doc.element(n) else { continue };
                 if e.namespace != Namespace::Html || !e.is_html("style") {
@@ -58,9 +58,12 @@ impl ShadowSheets {
                     continue;
                 }
                 sheets.push(self.parse(&text, base, quirks, e.attr("media")));
+                scope_roots.push(rsm_css::implicit_scope_root(doc, n));
             }
             sheets.extend(adopted(doc, root));
-            out.push((root, sheets));
+            // En las adoptadas, el anfitrion.
+            scope_roots.resize(sheets.len(), doc.shadow_host(root));
+            out.push((root, sheets, scope_roots));
         }
         Some((out, adopted(doc, doc.root())))
     }

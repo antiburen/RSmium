@@ -36,7 +36,9 @@ StyleEngine:: fn set_animated_custom(&mut self, node: NodeId, values: Option<Rc<
 StyleEngine:: fn set_container_size(&mut self, node: NodeId, size: Option<(f32, f32)>)
 StyleEngine:: fn set_device(&mut self, device: Device)
 StyleEngine:: fn set_extra_hint(&mut self, node: NodeId, prop: &'static str, value: Option<String>)
+StyleEngine:: fn set_shadow_implicit_roots(&mut self, root: NodeId, roots: Vec<Option<NodeId>>)
 StyleEngine:: fn set_shadow_sheets(&mut self, root: NodeId, sheets: Vec<Rc<StyleSheet>>)
+StyleEngine:: fn set_sheet_owner(&mut self, sheet: SheetId, owner: NodeId)
 StyleEngine:: fn set_style_gate<'t>(&mut self, on: bool, admitted: impl IntoIterator<Item = (NodeId, &'t str)>)
 StyleEngine:: fn set_url_resolver(&mut self, resolver: UrlResolver)
 StyleEngine:: fn sheet(&self, id: SheetId) -> Option<&Rc<StyleSheet>>
@@ -51,14 +53,14 @@ StyleEngine:: fn uses_container_queries(&self) -> bool
 StyleEngine:: fn visited_colors(&self, node: NodeId) -> Option<VisitedColors>
 StyleRule:: fn block_mut(&mut self) -> &mut DeclarationBlock
 StyleRule:: fn set_selector_text(&mut self, text: &str) -> bool
-StyleRule:: fn set_selector_text_in(&mut self, text: &str, outer: Option<&SelectorList>) -> bool
+StyleRule:: fn set_selector_text_in(&mut self, text: &str, context: RuleContext) -> bool
 StyleSheet:: fn check_delete(&self, index: usize) -> Result<(), CssError>
 StyleSheet:: fn css_text(&self) -> String
 StyleSheet:: fn delete_rule(&mut self, index: usize) -> Result<(), CssError>
 StyleSheet:: fn insert(&mut self, rule: CssRule, index: usize) -> Result<usize, CssError>
 StyleSheet:: fn insert_rule(&mut self, text: &str, index: usize) -> Result<usize, CssError>
 StyleSheet:: fn parse(text: &str, options: ParseOptions) -> Self
-StyleSheet:: fn parse_rule(&self, text: &str, context: Option<Option<&SelectorList>>, depth: usize) -> Result<CssRule, CssError>
+StyleSheet:: fn parse_rule(&self, text: &str, context: RuleContext, depth: usize) -> Result<CssRule, CssError>
 StyleSheet:: fn pending_imports(&self) -> Vec<(usize, &ImportRule)>
 StyleSheet:: fn resolve_import(&mut self, index: usize, sheet: Rc<StyleSheet>) -> bool
 cascade: type AnimatedCustom = (Rc<str>, Option<Rc<str>>)
@@ -73,6 +75,7 @@ engine: VisitedColors.color: AbsColor
 engine: VisitedColors.column_rule_color: AbsColor
 engine: VisitedColors.outline_color: AbsColor
 engine: VisitedColors.text_decoration_color: AbsColor
+engine: fn implicit_scope_root(doc: &Document, owner: NodeId) -> Option<NodeId>
 engine: fn interpolate(from: &PropertyValue, to: &PropertyValue, t: f32) -> PropertyValue
 engine: fn ua_stylesheets() -> (Rc<StyleSheet>, Rc<StyleSheet>)
 engine: struct RestyleStats
@@ -106,6 +109,7 @@ stylesheet: CssRule::Namespace { prefix: Box<str>, url: Box<str> }
 stylesheet: CssRule::NestedDeclarations(Rc<DeclarationBlock>)
 stylesheet: CssRule::Page { selector: Box<str>, block: Rc<DeclarationBlock> }
 stylesheet: CssRule::Property(Rc<PropertyRule>)
+stylesheet: CssRule::Scope(ScopeRule)
 stylesheet: CssRule::Style(StyleRule)
 stylesheet: CssRule::Supports { condition: Box<str>, enabled: bool, rules: Vec<CssRule> }
 stylesheet: CssRule::Unknown { name: Box<str>, prelude: Box<str>, block: Option<Box<str>> },
@@ -131,6 +135,13 @@ stylesheet: KeyframesRule.frames: Vec<Keyframe>
 stylesheet: KeyframesRule.name: Rc<str>
 stylesheet: PropertyRule.registration: Rc<Registration>
 stylesheet: PropertyRule.syntax: Box<str>
+stylesheet: RuleContext::Group
+stylesheet: RuleContext::Nested(&'a SelectorList)
+stylesheet: RuleContext::Scope { direct: bool }
+stylesheet: RuleContext::Sheet
+stylesheet: ScopeRule.end: Option<SelectorList>
+stylesheet: ScopeRule.rules: Vec<CssRule>
+stylesheet: ScopeRule.start: Option<SelectorList>
 stylesheet: StyleRule.block: Rc<DeclarationBlock>
 stylesheet: StyleRule.rules: Vec<CssRule>
 stylesheet: StyleRule.selectors: SelectorList
@@ -142,12 +153,14 @@ stylesheet: enum CssError
 stylesheet: enum CssRule
 stylesheet: enum FontDisplay
 stylesheet: enum FontSource
+stylesheet: enum RuleContext<'a>
 stylesheet: fn parse_keyframe_selector(text: &str) -> Option<Vec<f32>>
 stylesheet: struct FontFaceRule
 stylesheet: struct ImportRule
 stylesheet: struct Keyframe
 stylesheet: struct KeyframesRule
 stylesheet: struct PropertyRule
+stylesheet: struct ScopeRule
 stylesheet: struct StyleRule
 stylesheet: struct StyleSheet
 stylesheet: type LayerName = Vec<Box<str>>
@@ -164,6 +177,7 @@ use context::{FontMetrics, FontMetricsProvider}
 use custom::CustomMap
 use declaration::{CssWide, DeclId, Declaration, DeclarationBlock, ParseOptions, PropertyId, RawValue, Value}
 use device::{Contrast, Device, MediaType}
+use engine::implicit_scope_root
 use engine::{RestyleStats, SheetId, StyleEngine, VisitedColors, interpolate, ua_stylesheets}
 use hints::{FrameTrack, frameset_template, frameset_tracks}
 use matching::{ElementState, MatchContext, NoState, StateFlags, VisitedMode, closest, matches, query_selector, query_selector_all}
@@ -174,6 +188,6 @@ use rsm_css_syntax::limits
 use rsm_css_values::values
 use selector::{ AttrOp, AttrSelector, Combinator, Compound, Nth, NthKind, PseudoClass, PseudoElement, RelativeSelector, Selector, SelectorList, Simple, parse_selector_list }
 use shorthand::ShorthandId
-use stylesheet::{ CssError, CssRule, FontDisplay, FontFaceRule, FontSource, ImportRule, Keyframe, KeyframesRule, LayerName, PropertyRule, StyleRule, StyleSheet, parse_keyframe_selector }
+use stylesheet::{ CssError, CssRule, FontDisplay, FontFaceRule, FontSource, ImportRule, Keyframe, KeyframesRule, LayerName, PropertyRule, RuleContext, ScopeRule, StyleRule, StyleSheet, parse_keyframe_selector }
 use stylist::Origin
 use supports::{supports_condition, supports_declaration}

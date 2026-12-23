@@ -146,6 +146,8 @@ pub struct MatchContext<'a> {
     pub visited: VisitedMode,
     /// Elemento al que se refiere `:scope` (y `&` sin regla que lo contenga).
     pub scope: Option<NodeId>,
+    /// La raiz del alcance de `@scope` con la que se esta comparando; manda sobre `scope`.
+    scoped: Cell<Option<NodeId>>,
     /// Raiz de sombra del arbol al que pertenecen las reglas que se comparan (`None` para el
     /// documento): decide `:host`, `::slotted()` y hasta donde suben los combinadores.
     shadow: Cell<Option<NodeId>>,
@@ -188,6 +190,7 @@ impl<'a> MatchContext<'a> {
             quirks: doc.quirks_mode == rsm_dom::QuirksMode::Quirks,
             visited: VisitedMode::Hidden,
             scope: None,
+            scoped: Cell::new(None),
             shadow: Cell::new(None),
             steps: Cell::new(0),
             slow_budget: Cell::new(MAX_HAS_STEPS),
@@ -233,7 +236,8 @@ impl<'a> MatchContext<'a> {
         self.shadow.set(root);
     }
 
-    fn parent_element(&self, node: NodeId) -> Option<NodeId> {
+    /// El elemento por encima de `node`; desde el arbol de sombra de las reglas, el anfitrion.
+    pub fn parent_element(&self, node: NodeId) -> Option<NodeId> {
         let p = self.doc.get(node)?.parent()?;
         if self.element(p).is_some() {
             return Some(p);
@@ -341,6 +345,14 @@ impl<'a> MatchContext<'a> {
         self.matches_inner(sel, node, 0)
     }
 
+    /// Como [`Self::matches`] con `:scope` (y `&`) puesto en `root`, o sin cambiarlo.
+    pub fn matches_scoped(&self, sel: &Selector, node: NodeId, root: Option<NodeId>) -> bool {
+        let saved = self.scoped.replace(root);
+        let matched = self.matches(sel, node);
+        self.scoped.set(saved);
+        matched
+    }
+
     fn matches_inner(&self, sel: &Selector, node: NodeId, depth: u16) -> bool {
         let c = &sel.compounds;
         let Some(e) = self.element(node) else { return false };
@@ -406,7 +418,11 @@ impl<'a> MatchContext<'a> {
     }
 
     fn compound(&self, c: &Compound, node: NodeId, e: &Element, depth: u16) -> bool {
-        if self.shadow.get().is_some() && self.featureless(node) && !c.parts.iter().any(|s| matches!(s, Simple::Host(_) | Simple::HostContext(_))) {
+        if self.shadow.get().is_some()
+            && self.featureless(node)
+            && !c.parts.iter().any(|s| matches!(s, Simple::Host(_) | Simple::HostContext(_)))
+            && !(self.scoped.get() == Some(node) && c.parts.iter().all(names_scope))
+        {
             return false;
         }
         c.parts.iter().all(|s| self.simple(s, node, e, depth))
@@ -465,7 +481,7 @@ impl<'a> MatchContext<'a> {
             }
             Simple::Is(l) | Simple::Where(l) | Simple::Parent(Some(l)) => self.any(l, node, depth),
             Simple::Not(l) => !self.any(l, node, depth),
-            Simple::Parent(None) => self.is_scope(node),
+            Simple::Parent(None) | Simple::Scoped => self.is_scope(node),
             Simple::Has(rel) => depth < MAX_SELECTOR_DEPTH && rel.iter().any(|r| self.has(r, node, depth + 1)),
             Simple::Nth(n) => self.nth(n, node, depth),
             Simple::HasAnchor => self.has_anchor.get() == Some(node),
@@ -473,7 +489,7 @@ impl<'a> MatchContext<'a> {
     }
 
     fn is_scope(&self, node: NodeId) -> bool {
-        match self.scope {
+        match self.scoped.get().or(self.scope) {
             Some(s) => s == node,
             None => self.doc.document_element() == Some(node),
         }
@@ -563,7 +579,7 @@ impl<'a> MatchContext<'a> {
 
     /// `:has()`: busca entre los candidatos alguno que cumpla el selector relativo.
     fn has(&self, rel: &RelativeSelector, anchor: NodeId, depth: u16) -> bool {
-        let key = (std::ptr::from_ref(rel) as usize, anchor, self.scope, self.shadow.get());
+        let key = (std::ptr::from_ref(rel) as usize, anchor, self.scoped.get().or(self.scope), self.shadow.get());
         if let Some(&r) = self.has_cache.borrow().get(&key) {
             return r;
         }
@@ -746,6 +762,16 @@ impl<'a> MatchContext<'a> {
     }
 }
 
+/// Si lo pide la raiz del alcance: en un arbol de sombra puede ser el anfitrion.
+fn names_scope(s: &Simple) -> bool {
+    match s {
+        Simple::Scoped | Simple::Parent(_) | Simple::Pseudo(PseudoClass::Scope) => true,
+        // Basta una alternativa que la nombre: las demas no valen para el anfitrion.
+        Simple::Is(l) | Simple::Where(l) => l.0.iter().any(|x| matches!(&x.compounds[..], [c] if c.parts.iter().all(names_scope))),
+        _ => false,
+    }
+}
+
 /// `Element.matches()`.
 pub fn matches(doc: &Document, state: &dyn ElementState, node: NodeId, list: &SelectorList) -> bool {
     let mut cx = MatchContext::new(doc, state);
@@ -760,16 +786,21 @@ pub fn closest(doc: &Document, state: &dyn ElementState, node: NodeId, list: &Se
     std::iter::once(node).chain(doc.ancestors(node)).find(|n| cx.matches_list(list, *n))
 }
 
+/// El `:scope` de una consulta sobre `root`: desde el documento, su elemento raiz.
+fn scoping_element(doc: &Document, root: NodeId) -> Option<NodeId> {
+    Some(root).filter(|r| *r != doc.root())
+}
+
 /// `querySelector()` sobre los descendientes de `root`.
 pub fn query_selector(doc: &Document, state: &dyn ElementState, root: NodeId, list: &SelectorList) -> Option<NodeId> {
     let mut cx = MatchContext::new(doc, state);
-    cx.scope = Some(root);
+    cx.scope = scoping_element(doc, root);
     doc.descendants(root).find(|n| cx.matches_list(list, *n))
 }
 
 /// `querySelectorAll()` sobre los descendientes de `root`, en orden de documento.
 pub fn query_selector_all(doc: &Document, state: &dyn ElementState, root: NodeId, list: &SelectorList) -> Vec<NodeId> {
     let mut cx = MatchContext::new(doc, state);
-    cx.scope = Some(root);
+    cx.scope = scoping_element(doc, root);
     doc.descendants(root).filter(|n| cx.matches_list(list, *n)).collect()
 }
