@@ -13,8 +13,10 @@
 //! los repetidos, y una consulta entre muchos no los compara entre si (ver `first_in`).
 
 use crate::{Document, Element, FastHasher, FastMap, Namespace, NodeId};
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::hash::BuildHasherDefault;
+use std::rc::Rc;
 
 /// Elementos apuntados como maximo antes de rehacer el indice entero.
 const MAX_TOUCHED: usize = 4096;
@@ -48,6 +50,37 @@ impl Key {
             Key::Name => named(&["embed", "form", "img", "object"]),
         }
     }
+}
+
+/// Los elementos que pueden dar un nombre a `document` (HTML, "dom-document-nameditem").
+fn may_name_document(e: &Element) -> bool {
+    e.namespace == Namespace::Html && matches!(&*e.name.as_str(), "embed" | "form" | "iframe" | "img" | "object")
+}
+
+/// `document[name]` da `e`: por su `name`, y por su `id` un `<object>` y un `<img>` que ademas
+/// tenga `name`.
+pub fn document_names(e: &Element, name: &str) -> bool {
+    if name.is_empty() || !may_name_document(e) {
+        return false;
+    }
+    let by_id = match &*e.name.as_str() {
+        "object" => true,
+        "img" => e.attr("name").is_some_and(|v| !v.is_empty()),
+        _ => false,
+    };
+    e.attr("name") == Some(name) || by_id && e.id() == Some(name)
+}
+
+/// `window[name]` da `e` (los marcos con ese `name` van antes): cualquiera por su `id`, y por su
+/// `name` un `<embed>`, `<form>`, `<img>` u `<object>`.
+pub fn window_names(e: &Element, name: &str) -> bool {
+    !name.is_empty() && (e.id() == Some(name) || Key::Name.of(e) == Some(name))
+}
+
+/// Elementos que han podido estrenar un nombre de `document` y aviso de que los hay.
+pub(crate) struct NameWatch {
+    signal: Rc<Cell<bool>>,
+    seen: RefCell<Vec<NodeId>>,
 }
 
 #[derive(Default)]
@@ -104,6 +137,76 @@ impl IdIndex {
 }
 
 impl Document {
+    /// Pone `signal` a `true` cada vez que un elemento puede estrenar un nombre de `document`, y
+    /// apunta cuales (ver [`Document::take_named`]); los que ya estan cuentan.
+    pub fn watch_names(&mut self, signal: Rc<Cell<bool>>) {
+        let seen: Vec<NodeId> = self.all_elements().filter(|&n| self.element(n).is_some_and(may_name_document)).collect();
+        if !seen.is_empty() {
+            signal.set(true);
+        }
+        self.names = Some(NameWatch { signal, seen: RefCell::new(seen) });
+    }
+
+    /// Lo llaman la creacion de elementos y los cambios de `id` o `name`, antes de hacerlos.
+    pub(crate) fn name_touch(&self, n: NodeId) {
+        if let Some(w) = &self.names
+            && self.element(n).is_some_and(may_name_document)
+        {
+            let mut seen = w.seen.borrow_mut();
+            if seen.last() != Some(&n) {
+                seen.push(n);
+            }
+            w.signal.set(true);
+        }
+    }
+
+    /// Los nombres que dan a `document` los elementos apuntados desde la llamada anterior.
+    pub fn take_named(&self) -> Vec<String> {
+        let Some(w) = &self.names else { return Vec::new() };
+        let mut names = Vec::new();
+        for n in w.seen.take() {
+            let Some(e) = self.element(n) else { continue };
+            for v in [e.attr("name"), e.id()].into_iter().flatten() {
+                if document_names(e, v) {
+                    names.push(v.to_string());
+                }
+            }
+        }
+        names
+    }
+
+    /// De los elementos del arbol del documento que tienen `value` como `id` o `name` y cumplen
+    /// `fits`: uno cualquiera y si hay mas.
+    pub fn named_in_document(&self, value: &str, fits: impl Fn(&Element) -> bool) -> (Option<NodeId>, bool) {
+        let root = self.root();
+        let fits = |n: NodeId| self.element(n).is_some_and(&fits) && self.tree_top(n) == root;
+        let mut first = None;
+        if value.is_empty() {
+            return (None, false);
+        }
+        if !self.id_sync() {
+            let mut found = self.descendants(root).filter(|&n| fits(n));
+            first = found.next();
+            return (first, found.next().is_some());
+        }
+        let ix = self.ids.borrow();
+        let mut looked = 0;
+        for key in KEYS {
+            for &n in ix.maps[key as usize].get(value).into_iter().flat_map(|e| &e.nodes) {
+                looked += 1;
+                if first != Some(n) && fits(n) {
+                    if first.is_some() {
+                        self.note_walk(looked);
+                        return (first, true);
+                    }
+                    first = Some(n);
+                }
+            }
+        }
+        self.note_walk(looked);
+        (first, false)
+    }
+
     /// Apunta que el `id` o el `name` de `n` pueden cambiar; `old` es como esta ahora.
     pub(crate) fn id_touch(&self, n: NodeId, old: Option<&Element>) {
         let mut ix = self.ids.borrow_mut();

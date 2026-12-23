@@ -681,11 +681,12 @@ fn elementos_con_nombre_en_la_ventana() {
         &mut w,
         r#"
         document.body.innerHTML = '<p id="uno">1</p><img name="dos"><p id="dos">otro</p><span name="tres"></span><p id="eval">x</p>';
-        const look = () => [window.uno && uno.id, window.dos && dos.localName, typeof window.tres, typeof eval];
-        eq(look().join(), 'uno,img,undefined,function');
+        // `dos` son dos: una coleccion, como en Chrome.
+        const look = () => [window.uno && uno.id, window.dos && Array.from(dos, e => e.localName).join('+'), typeof window.tres, typeof eval];
+        eq(look().join(), 'uno,img+p,undefined,function');
         // Mas nombres de los que se buscan sueltos en una version: se indexa y da lo mismo.
         for (let i = 0; i < 20; i++) eq(window['nada' + i], undefined);
-        eq(look().join(), 'uno,img,undefined,function');
+        eq(look().join(), 'uno,img+p,undefined,function');
         document.getElementById('uno').id = 'cuatro';
         eq(window.uno, undefined);
         eq(window.cuatro.textContent, '1');
@@ -694,20 +695,25 @@ fn elementos_con_nombre_en_la_ventana() {
         // `name` cuenta en marcos, embed, form, img y object; el marco va antes que cualquier id.
         document.body.innerHTML = '<div id="m">d</div><iframe name="m"></iframe><form name="f"></form><p id="f">p</p><div name="nada"></div>';
         eq(window.m, document.querySelector('iframe').contentWindow);
-        eq(window.f, document.forms[0]);
+        eq(Array.from(window.f, e => e.localName).join(), 'form,p');
         eq(window.nada, undefined);
         document.querySelector('iframe').name = 'n';
         eq(window.m.textContent, 'd');
         eq(window.n, document.querySelector('iframe').contentWindow);
-        // Varios con el mismo nombre: el primero en orden de documento, tambien al reordenar.
+        // Varios con el mismo nombre: una `HTMLCollection` viva en orden de documento, como en
+        // Chrome; si queda uno, el elemento.
         document.body.innerHTML = '<object name="o" id="a"></object><img name="o" id="b"><p id="o">c</p>';
-        eq(window.o.id, 'a');
+        const ids = () => Array.from(window.o, e => e.id).join();
+        eq(Object.prototype.toString.call(window.o), '[object HTMLCollection]');
+        eq(ids(), 'a,b,o');
         document.body.prepend(document.getElementById('o'));
-        eq(window.o.textContent, 'c');
+        eq(ids(), 'o,a,b');
         document.body.append(document.getElementById('o'));
-        const primero = document.getElementById('a');
-        document.body.append(primero);
-        eq(window.o.id, 'b');
+        document.body.append(document.getElementById('a'));
+        eq(ids(), 'b,o,a');
+        document.getElementById('b').remove();
+        document.getElementById('o').remove();
+        eq(window.o.id, 'a');
         // Separado o dentro de una sombra no cuenta.
         document.body.textContent = '';
         eq(window.o, undefined);

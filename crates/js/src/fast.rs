@@ -100,7 +100,7 @@ impl Runtime {
     fn exotic_for(&self, o: ObjId, key: PropKey) -> bool {
         match &self.heap.obj(o).kind {
             Kind::Proxy(..) | Kind::Namespace(_) => true,
-            &Kind::Host(class, _, _) => self.host_hooks(class),
+            &Kind::Host(class, _, _) => self.intercepts(class, key),
             Kind::Array(_) | Kind::Prim(_) => key == atom::LENGTH,
             // Las cadenas numericas canonicas ("1.5", "-0", "Infinity", "NaN") son indices.
             Kind::Typed(_) => match key {
@@ -130,7 +130,7 @@ impl Runtime {
             }
             if self.exotic_for(cur, key) {
                 match self.heap.obj(cur).kind {
-                    Kind::Host(class, ..) if matches!(key, PropKey::Str(_)) && !self.named_first(class) => hooked = true,
+                    Kind::Host(class, ..) if matches!(key, PropKey::Str(_)) && !self.named_first(class) && !self.added_name(class, key) => hooked = true,
                     _ => return Found::Other,
                 }
             }

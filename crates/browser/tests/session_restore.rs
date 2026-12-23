@@ -172,6 +172,11 @@ struct Browser {
     asked: Asked,
 }
 
+/// Espera a que las ventanas abiertas sean `want`, las anota en `pestanas.txt` y sale.
+fn seen(want: &str) -> String {
+    format!("esperar_pestanas 180 {want}\npestanas pestanas.txt\nsalir\n")
+}
+
 impl Browser {
     fn new(tag: &str) -> Browser {
         let dir = std::env::temp_dir().join(format!("rsmium-sesion-{tag}-{}", std::process::id()));
@@ -222,9 +227,9 @@ impl Browser {
         std::fs::read_to_string(self.dir.join("pestanas.txt")).unwrap_or_default().lines().map(str::to_string).collect()
     }
 
-    /// Las ventanas con las que arranca el navegador.
-    fn restored(&self) -> String {
-        self.run("esperar 300\npestanas pestanas.txt\nsalir\n").join("\n")
+    /// Las ventanas con las que arranca el navegador, anotadas cuando son `want` (o al rendirse).
+    fn restored(&self, want: &str) -> String {
+        self.run(&seen(want)).join("\n")
     }
 
     /// Nada de lo que se vio en incognito (`secreto`) esta en el perfil.
@@ -278,7 +283,7 @@ fn closing_the_only_window_keeps_its_pinned_tabs_order_and_active_tab() {
     // hace lo que la X de la ventana.
     let script = [b.tabs(&["a", "b", "c"]), "tecla ctrl+1\norden fijar\ntecla ctrl+3\ntecla ctrl+shift+pageup\ncerrar_ventana\n".into()].concat();
     b.run(&script);
-    assert_eq!(b.restored(), "^a c* b");
+    assert_eq!(b.restored("^a c* b"), "^a c* b");
     b.remove();
 }
 
@@ -291,7 +296,7 @@ fn of_several_windows_closed_one_after_another_the_last_one_comes_back() {
     let new_window = |n: u32| format!("orden nueva_ventana\nventana {n}\nesperar 300\n");
     let script = [b.tabs(&["a"]), new_window(1), b.go("b"), new_window(2), b.go("c"), "ventana 0\n".into(), "cerrar_ventana\n".repeat(3)].concat();
     b.run(&script);
-    assert_eq!(b.restored(), "c*");
+    assert_eq!(b.restored("c*"), "c*");
     b.remove();
 }
 
@@ -306,17 +311,14 @@ fn closing_the_last_normal_window_keeps_its_session_while_incognito_stays_open()
             .concat();
     b.run(&script);
     b.assert_no_incognito_on_disk();
-    assert_eq!(b.restored(), "a b*");
+    assert_eq!(b.restored("a b*"), "a b*");
     // Y una ventana normal nueva mientras sigue incognito la trae de vuelta, como Chrome.
-    let script = [
-        INCOGNITO.to_string(),
-        b.go("secreto"),
-        "ventana 0\ncerrar_ventana\nventana 0\norden nueva_ventana\nesperar 300\npestanas pestanas.txt\nsalir\n".into(),
-    ]
-    .concat();
+    let script =
+        [INCOGNITO.to_string(), b.go("secreto"), "ventana 0\ncerrar_ventana\nventana 0\norden nueva_ventana\n".into(), seen("incognito: secreto* | a b*")]
+            .concat();
     assert_eq!(b.run(&script), ["incognito: secreto* | a b*"]);
     b.assert_no_incognito_on_disk();
-    assert_eq!(b.restored(), "a b*");
+    assert_eq!(b.restored("a b*"), "a b*");
     b.remove();
 }
 
@@ -329,7 +331,7 @@ fn quitting_from_the_menu_keeps_the_normal_windows() {
     // Solo queda incognito: la sesion es la de la ventana que se cerro antes.
     let script = [b.tabs(&["a"]), INCOGNITO.into(), b.go("secreto"), "ventana 0\ncerrar_ventana\nventana 0\norden salir_navegador\n".into()].concat();
     b.run(&script);
-    assert_eq!(b.restored(), "a*");
+    assert_eq!(b.restored("a*"), "a*");
     b.assert_no_incognito_on_disk();
     // Con dos ventanas normales e incognito, las dos normales.
     let script = [
@@ -341,7 +343,7 @@ fn quitting_from_the_menu_keeps_the_normal_windows() {
     ]
     .concat();
     b.run(&script);
-    assert_eq!(b.restored(), "a* | b*");
+    assert_eq!(b.restored("a* | b*"), "a* | b*");
     b.assert_no_incognito_on_disk();
     b.remove();
 }
@@ -359,7 +361,7 @@ fn closing_the_last_tab_leaves_nothing_to_restore() {
         // La sesion ya las tenia guardadas antes de cerrarlas.
         let script = [b.tabs(&["a", "b"]), "esperar_sesion 180 a b*\ntecla ctrl+w\n".into(), close_last.into()].concat();
         b.run(&script);
-        assert_eq!(b.restored(), "nueva-pestana*", "{close_last:?}");
+        assert_eq!(b.restored("nueva-pestana*"), "nueva-pestana*", "{close_last:?}");
     }
     b.remove();
 }
@@ -414,7 +416,7 @@ fn a_cut_browser_comes_back_as_it_was() {
     let log = std::fs::read_to_string(b.dir.join("prueba.log")).unwrap_or_default();
     assert!(ready, "{log}");
     b.assert_no_incognito_on_disk();
-    assert_eq!(b.restored(), "^a* c b");
+    assert_eq!(b.restored("^a* c b"), "^a* c b");
     b.remove();
 }
 
@@ -428,10 +430,9 @@ fn addresses_on_the_command_line_are_added_to_the_restored_session() {
     let script =
         [b.tabs(&["a"]), "orden nueva_ventana\nventana 1\nesperar 300\n".into(), b.go("b"), "ventana 0\nenfocar\norden salir_navegador\n".into()].concat();
     b.run(&script);
-    let seen = "esperar 300\npestanas pestanas.txt\nsalir\n";
-    assert_eq!(b.start(seen, false, &["x", "y"]), ["b* | a x* y"]);
+    assert_eq!(b.start(&seen("b* | a x* y"), false, &["x", "y"]), ["b* | a x* y"]);
     // Y quedan en la sesion.
-    assert_eq!(b.restored(), "b* | a x* y");
+    assert_eq!(b.restored("b* | a x* y"), "b* | a x* y");
     b.remove();
 }
 
@@ -445,13 +446,12 @@ fn starting_in_incognito_neither_restores_nor_touches_the_session() {
     let session = || std::fs::read(b.dir.join("perfil").join("sesion.bin")).unwrap();
     let saved = session();
     // La pestana no tiene direccion hasta que su carga se confirma: se espera a verla, no un rato.
-    let seen = |tabs: &str| format!("esperar_pestanas 180 {tabs}\npestanas pestanas.txt\nsalir\n");
     for (urls, tabs) in [(&[][..], "incognito: nueva-pestana*"), (&["secreto"][..], "incognito: secreto*")] {
         assert_eq!(b.start(&seen(tabs), true, urls), [tabs]);
     }
     assert_eq!(session(), saved);
     b.assert_no_incognito_on_disk();
-    assert_eq!(b.restored(), "a b*");
+    assert_eq!(b.restored("a b*"), "a b*");
     b.remove();
 }
 

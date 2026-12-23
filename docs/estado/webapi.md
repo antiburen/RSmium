@@ -99,6 +99,14 @@ Diferencias: `Reflect.set` y `Reflect.defineProperty` dan `false` (Chrome `true`
 `form.elements` y `select.options` no se enumeran; `dataTransfer.files` es un array congelado y
 `dataTransfer.items` ignora la escritura sin lanzar; en `window`, `window[50] = x` crea una propiedad.
 
+`document.nombre` (`named.rs`): `<embed>`, `<form>`, `<iframe>` (su ventana), `<img>` y `<object>` por `name`, y por
+`id` un `<object>` y un `<img>` con `name`; varios dan una `HTMLCollection` viva, y `window.nombre` hace lo mismo con
+cualquier `id`. Tapan lo que `document` hereda (`<img name=body>`), no `location`. El motor solo consulta los nombres
+que han aparecido: lo demás (`createElement`, o lo que no exista) sale del caché como antes. Diferencias con Chrome:
+`delete document.nombre` no la quita; lo que la página hubiera puesto en `document` con ese nombre reaparece al quitar
+el elemento; `window.nombre` de un marco usa el atributo `name`, no el `window.name` que se ponga dentro;
+`document.location` está en el prototipo.
+
 No están, a propósito (no hay funciones vacías): `webkitMediaStream`, `navigator.getUserMedia` y `webkitGetUserMedia`
 (no hay cámara ni micrófono), `webkitRequestFileSystem`, `navigator.webkitTemporaryStorage`; `defaultStatus` tampoco
 existe en Chrome.

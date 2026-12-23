@@ -81,6 +81,7 @@ pub mod message;
 pub mod modules;
 #[doc(hidden)]
 pub mod mutation;
+mod named;
 #[doc(hidden)]
 pub mod net;
 #[doc(hidden)]

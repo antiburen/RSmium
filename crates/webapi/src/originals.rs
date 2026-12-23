@@ -39,7 +39,7 @@ const WANTED: &[(&str, &str)] = &[
     ("Request", "url"),
     ("AbortSignal", "aborted reason"),
     ("FinalizationRegistry", "register"),
-    ("Document", "getSelection createElement createTextNode createRange readyState"),
+    ("Document", "getSelection createElement createTextNode createRange readyState body documentElement"),
     (
         "Node",
         "isConnected nodeType parentNode firstChild lastChild nextSibling previousSibling childNodes insertBefore appendChild removeChild cloneNode contains",

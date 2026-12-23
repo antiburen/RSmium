@@ -344,6 +344,10 @@ pub(crate) enum RealmSlot {
     /// Retirado: sus funciones ya no se pueden llamar.
     Gone,
 }
+
+/// Una funcion de [`Runtime::on_signal`].
+pub(crate) type SignalHook = Rc<dyn Fn(&mut Runtime) -> bool>;
+
 /// Runtime de JavaScript: un heap, un objeto global y una cola de microtareas.
 pub struct Runtime {
     pub(crate) heap: Heap,
@@ -404,6 +408,9 @@ pub struct Runtime {
     pub(crate) host_fns: Vec<Option<HostFn>>,
     pub(crate) free_host_fns: Vec<u32>,
     pub(crate) spare_roots: Vec<u32>,
+    /// Ver [`Runtime::signal`] y [`Runtime::on_signal`].
+    pub(crate) signal: Rc<std::cell::Cell<bool>>,
+    pub(crate) signal_hooks: Vec<SignalHook>,
     pub(crate) budget: Option<std::time::Duration>,
     /// Reloj del presupuesto (tiempo de CPU del hilo) y su lectura al entrar: si lo hay, el
     /// presupuesto cuenta trabajo y no espera (otro proceso con turno, una respuesta sincrona).
@@ -546,6 +553,8 @@ impl Runtime {
             host_fns: Vec::new(),
             free_host_fns: Vec::new(),
             spare_roots: Vec::new(),
+            signal: Default::default(),
+            signal_hooks: Vec::new(),
             budget: None,
             budget_clock: None,
             budget_start: None,

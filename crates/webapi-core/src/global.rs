@@ -430,6 +430,9 @@ fn install_held(rt: &mut Runtime, host: Box<dyn Host>, o: &WindowOptions, doc: D
     let keeper = rt.new_host_object(cx.c().keeper, pack(TAG_KEEPER, 0, 0));
     cx.set_misc(rt, "docKeeper", keeper);
     crate::mutation::install(&cx, rt);
+    if !worker {
+        crate::named::watch(&cx, rt);
+    }
     crate::eventloop::install(&cx, rt);
     crate::collections::install(rt).map_err(err)?;
     crate::attrs::install(rt).map_err(err)?;

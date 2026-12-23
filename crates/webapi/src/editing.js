@@ -14,6 +14,8 @@
   const doc = W.document;
   const getSelection = M('Document', 'getSelection');
   const createElement = M('Document', 'createElement'), createText = M('Document', 'createTextNode'), createRange = M('Document', 'createRange');
+  // `doc.body` puede ser un `<img name=body>` de la pagina.
+  const bodyOf = G('Document', 'body'), rootOf = G('Document', 'documentElement');
   const isConnected = G('Node', 'isConnected'), nodeType = G('Node', 'nodeType'), parentNode = G('Node', 'parentNode'), firstChild = G('Node', 'firstChild'), lastChild = G('Node', 'lastChild');
   const nextSibling = G('Node', 'nextSibling'), previousSibling = G('Node', 'previousSibling'), childNodes = G('Node', 'childNodes');
   const listLength = G('NodeList', 'length');
@@ -861,7 +863,7 @@
   const inDocument = (command, value, c) => {
     const { host, range } = c;
     if (command === 'selectall') {
-      const root = host !== null ? host : doc.body !== null ? doc.body : doc.documentElement;
+      const root = host !== null ? host : bodyOf(doc) !== null ? bodyOf(doc) : rootOf(doc);
       select(root, 0, root, count(root));
       return true;
     }

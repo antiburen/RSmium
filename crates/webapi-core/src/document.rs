@@ -737,7 +737,15 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
     let c = crate::events::handler_props(c, &["readystatechange", "visibilitychange", "DOMContentLoaded_"]);
     let c = (crate::areas::areas().dom_members)("Document", c);
     let doc_cls = c.node(rt, reg);
-    Cls::new(cx, "HTMLDocument").parent(doc_cls).node(rt, reg);
+    Cls::new(cx, "HTMLDocument")
+        .parent(doc_cls)
+        .named_getter(|cx, rt, d, name| match crate::forms::node_of_data(cx, rt, d) {
+            Some(n) => crate::named::document_named(cx, rt, n, name),
+            None => Ok(None),
+        })
+        .named_enum(|cx, rt, d| crate::forms::node_of_data(cx, rt, d).map_or_else(Vec::new, |n| crate::named::document_name_list(cx, n)))
+        .named_as_data()
+        .node(rt, reg);
     Cls::new(cx, "XMLDocument").parent(doc_cls).node(rt, reg);
     Cls::new(cx, "DOMImplementation")
         .method("createDocumentType", 3, |cx, rt, call| {

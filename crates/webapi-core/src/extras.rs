@@ -11,7 +11,6 @@ use crate::cx::{Cx, Res};
 use crate::events::{self, Tgt};
 use crate::host::{Destination, FetchRequest};
 use crate::obj::ObjData;
-use rsm_dom::NodeId;
 use rsm_js::{CallInfo, HostResult, Runtime, Value};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -34,28 +33,6 @@ pub struct Extras {
 }
 
 // ---- elementos con nombre en la ventana ----
-
-/// Lo que da el acceso por nombre: el primer marco con ese nombre o, si no hay, el primer
-/// elemento con ese `id` (o ese `name`, si es de los que lo admiten). `true` si es un marco (cuenta
-/// su ventana, no el elemento).
-fn named_element(cx: &Cx, name: &str) -> Option<(NodeId, bool)> {
-    if name.is_empty() || name.len() > 1024 {
-        return None;
-    }
-    let d = cx.doc.try_borrow().ok()?;
-    let d = d.get();
-    let root = d.root();
-    if let Some(n) = d.window_named_in(root, name, true) {
-        return Some((n, true));
-    }
-    let by_id = d.element_by_id_in(root, name);
-    let by_name = d.window_named_in(root, name, false);
-    let n = match (by_id, by_name) {
-        (Some(a), Some(b)) => Some(d.earlier(a, b)),
-        (a, b) => a.or(b),
-    };
-    n.map(|n| (n, false))
-}
 
 fn round(v: f64) -> f64 {
     // La misma resolucion que `performance.now()`.
@@ -201,11 +178,7 @@ fn vp(f: fn(&crate::host::Viewport, &crate::host::ScrollMetrics) -> f64) -> impl
 
 pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
     let wp = Cls::new(cx, "WindowProperties")
-        .named_getter(|cx, rt, _, name| match named_element(cx, name) {
-            Some((n, true)) => (crate::areas::areas().content_window)(cx, rt, n).map(Some),
-            Some((n, false)) => cx.wrap(rt, n).map(Some),
-            None => Ok(None),
-        })
+        .named_getter(|cx, rt, _, name| crate::named::window_named(cx, rt, name))
         // `window[i]`: la ventana del marco i-esimo.
         .indexed(|cx, rt, _, i| crate::frames::nth_frame(cx, rt, i), |cx, _, _| crate::frames::frame_count(cx))
         .plain(rt, reg);
