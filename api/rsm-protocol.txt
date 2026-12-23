@@ -16,6 +16,7 @@ FromMedia:: fn validate(&self) -> Result<(), DecodeError>
 HistoryItem:: fn is_valid(&self) -> bool
 HistoryView:: fn is_valid(&self) -> bool
 InputEvent:: fn acts_on_document(&self) -> bool
+InputEvent:: fn fit(&mut self)
 LockEvent:: fn is_valid(&self) -> bool
 LockOp:: fn is_valid(&self) -> bool
 MediaCommand:: fn is_valid(&self) -> bool

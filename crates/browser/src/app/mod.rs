@@ -41,6 +41,8 @@ use window::{BrowserWindow, Focus, Overlay};
 /// Presentaciones de lienzos WebGL compuestos por la GPU que pidieron volver a presentar la ventana
 /// (diagnostico: modo de prueba).
 pub(crate) static GL_FRAMES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// Pinturas de ventana presentadas por GDI, sin el proceso de GPU (diagnostico: modo de prueba).
+pub(crate) static GDI_FRAMES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Veces que una pagina se dio por colgada (diagnostico: modo de prueba).
 pub(crate) static HANGS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -703,6 +705,10 @@ impl App {
     /// corra ningun script: si no, `screenX` y compania valdrian 0 hasta el primer repintado).
     fn push_screen_to(&mut self, w: usize, page: rsm_protocol::PageId) {
         let win = &self.windows[w];
+        // Minimizada no esta en ningun sitio: sus paginas siguen viendo el ultimo.
+        if win.win.is_minimized() {
+            return;
+        }
         let r = |r: rsm_sys::window::Rect| rsm_protocol::Rect::new(r.x, r.y, r.width, r.height);
         let (screen, avail, window) = (r(win.win.monitor_rect()), r(win.win.monitor_work_area()), r(win.win.frame_rect()));
         self.s.procs.set_tab_screen(page, screen, avail, window);

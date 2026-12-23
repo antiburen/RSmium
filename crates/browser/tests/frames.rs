@@ -87,6 +87,15 @@ impl Site {
                     let req = String::from_utf8_lossy(&buf).to_string();
                     log.lock().unwrap().push(req.clone());
                     let path = req.split_whitespace().nth(1).unwrap_or("/").to_string();
+                    // Cargas que fallan por la red: sin respuesta, o con una que no es HTTP.
+                    match path.as_str() {
+                        "/cortada" => return,
+                        "/basura" => {
+                            let _ = s.write_all(b"esto no es HTTP\r\n\r\n");
+                            return;
+                        }
+                        _ => {}
+                    }
                     let found = routes.lock().unwrap().get(path.split('?').next().unwrap_or("/")).cloned();
                     let (status, extra, body) = match found {
                         Some((extra, body)) if extra.starts_with("Location:") => ("302 Found", extra, body),
@@ -3475,5 +3484,40 @@ onload = async () => {
     pump_progress(&mut p, &mut seen, page, Duration::from_secs(40), |_, s| s.title().starts_with("fin "));
     // El marco aislado con documento propio no se alcanza (Chrome si, y tampoco corre nada en el).
     assert_eq!(seen.title(), "fin libre=true csp=true caja=TypeError blanco=true | libre-escrito libre-atributo libre-insertado", "{:#?}", p.console(page));
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+}
+
+/// Un marco del mismo origen cuya carga falla por la red se queda sin documento, como en Chrome
+/// (su pagina de error es de otro origen): ni el inicial en blanco ni uno del mismo agente.
+#[test]
+fn a_frame_that_fails_to_load_has_no_document() {
+    let a = Site::start("127.0.0.1");
+    // Un puerto en el que ya no escucha nadie.
+    let closed = TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port();
+    a.page(
+        "/",
+        &format!(
+            "<!DOCTYPE html><title>espera</title><body><script>
+            const r = [], antes = [];
+            const t = g => {{ try {{ return String(g()); }} catch (e) {{ return e.name; }} }};
+            for (const [id, src] of [['cortada', '/cortada'], ['basura', '/basura'], ['cerrado', 'http://127.0.0.1:{closed}/']]) {{
+              const f = document.createElement('iframe');
+              f.onload = () => {{
+                r.push(id + '=' + t(() => f.contentDocument) + ',' + t(() => f.contentWindow.document));
+                if (r.length === 3) document.title = 'fin ' + r.sort().join(' ') + ' antes=' + antes.join();
+              }};
+              f.src = src;
+              document.body.append(f);
+              antes.push(t(() => f.contentDocument !== null));
+            }}
+            </script>"
+        ),
+    );
+    let mut p = processes("engine_child_entry", vec![]);
+    let mut seen = Seen::default();
+    let page = load(&mut p, &net(), &a.url("/"));
+    pump_progress(&mut p, &mut seen, page, Duration::from_secs(40), |_, s| s.title().starts_with("fin "));
+    let expected = "fin basura=null,SecurityError cerrado=null,SecurityError cortada=null,SecurityError antes=true,true,false";
+    assert_eq!(seen.title(), expected, "{:#?}", p.console(page));
     assert!(p.violations.is_empty(), "{:?}", p.violations);
 }

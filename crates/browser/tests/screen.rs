@@ -122,6 +122,8 @@ fn frames_see_the_window_of_their_tab() {
     // Pantalla 1920x1080, area de trabajo 1920x1032, ventana 1300x800 en (100, 50).
     wait_title(&mut p, page, "1920,1080,1920,1032,0,0,1300,800,100,50,true");
     assert_eq!(p.frame_pages(page).len(), 2);
+    // Windows pone una ventana minimizada en (-32000, -32000): ni llega a las paginas ni las cierra.
+    p.set_tab_screen(page, screen, avail, Rect::new(-32000, -32000, 237, 42));
     // La ventana se mueve y crece: lo ven todos, tambien el marco del otro proceso.
     p.set_tab_screen(page, screen, avail, Rect::new(-12, 0, 2904, 1560));
     wait_title(&mut p, page, "1920,1080,1920,1032,0,0,1936,1040,-8,0,true");

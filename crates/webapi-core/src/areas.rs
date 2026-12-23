@@ -70,6 +70,8 @@ pub struct Areas {
     /// Lo que el `MediaSource` de un worker manda, y aviso de que ese worker ya no esta.
     pub media_up: fn(&Cx, u32, crate::worker::MediaUp),
     pub media_gone: fn(&Cx, u32),
+    /// Un marco dentro de un documento en blanco (`None`: los que se acaban de escribir) da su `load`.
+    pub inner_frame: fn(&Cx, &mut Runtime, Option<rsm_dom::NodeId>) -> Res<()>,
     /// APIs que se instalan la primera vez que se tocan (IndexedDB, `BroadcastChannel`, Web
     /// Locks): sus nombres globales (que tambien existen en los workers) y la instalacion.
     pub lazy_is_global: fn(&str) -> bool,
@@ -261,6 +263,7 @@ static SIN_AREAS: Areas = Areas {
     media_up: |_, _, _| {},
     media_gone: |_, _| {},
     webgl_is_global: |_| false,
+    inner_frame: |_, _, _| Ok(()),
     lazy_is_global: |_| false,
     lazy_install: |_, _| Ok(()),
     cache_install: |_, _| Ok(()),

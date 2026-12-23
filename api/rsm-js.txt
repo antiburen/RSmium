@@ -117,6 +117,7 @@ Runtime:: fn object(&mut self) -> Value
 Runtime:: fn on_settled(&mut self, promise: Value, f: impl Fn(&mut Runtime, Result<Value, Value>) + 'static)
 Runtime:: fn own_data_property(&mut self, obj: Value, name: &str) -> Option<Value>
 Runtime:: fn own_property_names(&mut self, obj: Value) -> Result<Vec<String>, JsError>
+Runtime:: fn pin_window(&mut self, global: Value)
 Runtime:: fn poll_interrupt(&mut self) -> Result<(), Value>
 Runtime:: fn promise_state(&self, promise: Value) -> Option<Result<Value, Value>>
 Runtime:: fn react(&mut self, promise: Value, on_ok: Value, on_err: Value) -> Result<Value, crate::JsError>

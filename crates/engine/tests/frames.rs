@@ -630,3 +630,53 @@ fn a_blank_frame_request_does_not_delay_the_page() {
     assert_eq!(t.host.requests.len(), 1);
     assert_eq!(t.host.states.last(), Some(&LoadState::Complete));
 }
+
+/// Un marco dentro del documento en blanco de otro no tiene quien lo cargue, pero su `load`
+/// llega igual: quien lo espera no se queda parado.
+#[test]
+fn frames_inside_a_blank_frame_still_fire_load() {
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><body><iframe id=f></iframe>");
+    t.settle();
+    t.js(r#"
+        window.log = [];
+        const d = document.getElementById('f').contentDocument;
+        const watch = (e, name) => e.addEventListener('load', () => log.push(name));
+        // Sin `src`, creado fuera y metido dentro.
+        window.a = document.createElement('iframe'); watch(a, 'a'); d.body.appendChild(a);
+        // Con `src`, creado dentro.
+        window.b = d.createElement('iframe'); watch(b, 'b'); b.src = '/x.html'; d.body.appendChild(b);
+        // Con `innerHTML`.
+        const div = d.body.appendChild(d.createElement('div'));
+        div.innerHTML = '<iframe id=c></iframe>'; watch(d.getElementById('c'), 'c');
+        // Quitado antes de que llegue: no hay `load`.
+        const gone = d.createElement('iframe'); watch(gone, 'gone'); d.body.appendChild(gone); gone.remove();
+        // Ninguno llega en el acto a un oyente puesto despues de insertarlo sin mas.
+        log.push('fin');
+    "#);
+    t.settle();
+    assert_eq!(t.js("log.join()"), "fin,a,b,c");
+    // El vacio tiene su documento, con la ventana de arriba como `top`; el de `src` no se carga.
+    assert_eq!(t.js("[a.contentWindow.top === window, a.contentDocument !== null, b.contentDocument].join()"), "true,true,");
+    // Cambiar `src` avisa otra vez.
+    t.js("log = []; b.src = '/y.html'");
+    t.settle();
+    assert_eq!(t.js("log.join()"), "b");
+
+    // Lo que escribe `document.write`, con o sin `close()`, y una sola vez.
+    t.js(r#"
+        log = [];
+        const g = document.body.appendChild(document.createElement('iframe'));
+        const w = g.contentDocument;
+        w.open();
+        w.write('<iframe id=e></iframe>');
+        w.getElementById('e').addEventListener('load', () => log.push('e'));
+        w.write('<p>mas</p>');
+        window.w = w;
+    "#);
+    t.settle();
+    assert_eq!(t.js("log.join()"), "e");
+    t.js("w.write('<iframe id=h></iframe>'); w.getElementById('h').addEventListener('load', () => log.push('h')); w.close()");
+    t.settle();
+    assert_eq!(t.js("log.join()"), "e,h");
+}
