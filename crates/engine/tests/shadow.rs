@@ -62,3 +62,33 @@ fn hojas_adoptadas_en_la_pagina() {
     assert_eq!(t.rect("p")[1], 4.0);
     assert_eq!(t.style("p", "padding-top"), "9px");
 }
+
+#[test]
+fn las_hojas_de_la_sombra_se_releen_cuando_cambian() {
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><body style='margin:0'><div id=h></div><div id=other></div>").settle();
+    t.js("const r = document.getElementById('h').attachShadow({mode:'open'}); r.innerHTML = '<div><style>p{height:10px;margin:0}</style></div><p>x</p>'");
+    t.settle();
+    let steps: [(&str, f32); 8] = [
+        // Fuera de las hojas no se releen, pero tampoco se pierden.
+        ("document.getElementById('other').textContent = 'algo'", 10.0),
+        ("r.querySelector('style').textContent = 'p{height:11px;margin:0}'", 11.0),
+        ("r.querySelector('style').firstChild.data = 'p{height:12px;margin:0}'", 12.0),
+        ("r.querySelector('style').media = 'print'", 0.0),
+        ("r.querySelector('style').removeAttribute('media')", 12.0),
+        ("window.w = r.querySelector('div'); w.remove()", 0.0),
+        ("r.appendChild(w)", 12.0),
+        ("const s = new CSSStyleSheet(); s.replaceSync('p{height:13px !important}'); r.adoptedStyleSheets = [s]", 13.0),
+    ];
+    for (js, height) in steps {
+        t.js(js);
+        t.settle();
+        let got: f32 = t.js("r.querySelector('p').getBoundingClientRect().height").parse().unwrap();
+        // Sin hoja, el parrafo mide lo que su linea.
+        if height == 0.0 {
+            assert!(got > 14.0, "{js}: {got}");
+        } else {
+            assert_eq!(got, height, "{js}");
+        }
+    }
+}

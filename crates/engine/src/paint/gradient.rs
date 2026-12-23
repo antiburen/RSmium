@@ -22,6 +22,8 @@ pub(super) fn build(g: &Gradient, r: Rect, s: f32, current: AbsColor) -> Option<
         Linear(Point, Point),
         Radial(Point, f32, f32),
         Conic(Point, f32),
+        /// Dos circulos, cada uno con su centro y su radio.
+        Cones((Point, f32), (Point, f32)),
     }
     let (geo, len) = match &g.kind {
         GradientKind::Linear(d) => {
@@ -67,6 +69,15 @@ pub(super) fn build(g: &Gradient, r: Rect, s: f32, current: AbsColor) -> Option<
             };
             (Geo::Radial(p, rx.max(0.01), ry.max(0.01)), rx.max(0.01))
         }
+        GradientKind::Points { from, to, radii } => {
+            let at = |p: &rsm_css::values::Point| Point::new(r.x + p.x.resolve(w / s) * s, r.y + p.y.resolve(h / s) * s);
+            let (a, b) = (at(from), at(to));
+            // Las posiciones son porcentajes del recorrido, mida lo que mida.
+            match radii {
+                Some((r0, r1)) => (Geo::Cones((a, r0 * s), (b, r1 * s)), 100.0 * s),
+                None => (Geo::Linear(a, b), (b.x - a.x).hypot(b.y - a.y).max(1e-3)),
+            }
+        }
         GradientKind::Conic { from, position } => {
             let p = Point::new(r.x + position.x.resolve(w / s) * s, r.y + position.y.resolve(h / s) * s);
             // Las posiciones son porcentajes de vuelta: una "longitud" de 100 las deja igual.
@@ -96,6 +107,10 @@ pub(super) fn build(g: &Gradient, r: Rect, s: f32, current: AbsColor) -> Option<
             // Los radios negativos no existen: lo anterior al centro toma el primer color.
             let (r0, r1) = ((rx * first).max(0.0), (rx * last).max(0.01));
             (Kind::Radial { c0: o, r0, c1: o, r1 }, Transform::translate(p.x, p.y).pre(&Transform::scale(1.0, ry / rx)))
+        }
+        Geo::Cones((c0, r0), (c1, r1)) => {
+            let radius = |t: f32| (r0 + (r1 - r0) * t).max(0.0);
+            (Kind::Radial { c0: at(c0, c1, first), r0: radius(first), c1: at(c0, c1, last), r1: radius(last) }, Transform::IDENTITY)
         }
         Geo::Conic(p, from) => (Kind::Conic { center: p, start_angle: from + 360.0 * first, end_angle: from + 360.0 * last }, Transform::IDENTITY),
     };

@@ -100,7 +100,8 @@ pub(super) fn opacity(s: &str) -> Option<f32> {
 /// Identificador de `url(#id)`.
 pub(super) fn reference_id(s: &str) -> Option<Rc<str>> {
     let inner = util::trim(s).strip_prefix("url(")?;
-    let inner = &inner[..inner.find(')')?];
+    // Un `url(` sin cerrar vale hasta el final del valor, como en CSS.
+    let inner = &inner[..inner.find(')').unwrap_or(inner.len())];
     Some(util::trim(inner).trim_matches(['"', '\'']).strip_prefix('#')?.into())
 }
 

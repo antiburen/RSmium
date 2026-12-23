@@ -4,11 +4,12 @@
 //! Las propiedades de SVG (`fill`, `stroke`, `cx`...) son propiedades CSS de `rsm-css`; los
 //! atributos de presentacion entran en la cascada con especificidad cero.
 //!
-//! No soportado: filtros, mascaras, marcadores, `<image>`, `<foreignObject>`,
-//! `textPath` y animaciones.
+//! No soportado: filtros, `<image>`, `<foreignObject>`, `textPath` y animaciones.
 
 mod geometry;
 pub(crate) mod hit;
+mod marker;
+mod mask;
 mod path;
 mod props;
 mod server;
@@ -68,6 +69,12 @@ fn view_box(doc: &Document, n: NodeId) -> Option<Rect> {
     let mut v = Numbers::new(doc.attr(n, "viewBox")?);
     let r = Rect::new(v.number()?, v.number()?, v.number()?, v.number()?);
     (r.w > 0.0 && r.h > 0.0).then_some(r)
+}
+
+fn empty_view_box(doc: &Document, n: NodeId) -> bool {
+    let Some(v) = doc.attr(n, "viewBox") else { return false };
+    let mut v = Numbers::new(v);
+    matches!((v.number(), v.number(), v.number(), v.number()), (Some(_), Some(_), Some(w), Some(h)) if w == 0.0 || h == 0.0)
 }
 
 /// Tamano natural de un elemento `<svg>`.
@@ -163,8 +170,10 @@ struct State {
     pointer: PointerEvents,
     /// Relleno y trazo del `<use>` en curso, para `context-fill` y `context-stroke`.
     context: Option<Rc<(Ink, Ink)>>,
-    /// `paint-order` pone el trazo debajo del relleno.
-    stroke_first: bool,
+    /// El orden de `paint-order`: 0 relleno, 1 trazo, 2 marcadores.
+    order: [u8; 3],
+    /// Los `id` de `marker-start`, `marker-mid` y `marker-end`.
+    markers: [Option<Rc<str>>; 3],
     baseline: DominantBaseline,
 }
 
@@ -196,7 +205,8 @@ impl State {
             dark: false,
             pointer: PointerEvents::Auto,
             context: None,
-            stroke_first: false,
+            order: [0, 1, 2],
+            markers: [None, None, None],
             baseline: DominantBaseline::Auto,
         }
     }
@@ -228,7 +238,10 @@ pub(crate) fn render(
 ) -> DisplayList {
     let (styles, hidden) = (styles.map(|s| s.0), styles.map(|s| s.1));
     // Las referencias pueden salir del propio SVG: los iconos se definen a menudo en otro.
-    let refers = doc.descendants(node).any(|n| doc.element(n).is_some_and(|e| e.name == *"use" || e.attributes.iter().any(|a| a.value.contains("url("))));
+    // Una hoja tambien puede citar un marcador o una mascara.
+    let refers = doc.descendants(node).any(|n| {
+        doc.element(n).is_some_and(|e| matches!(&*e.name.as_str(), "use" | "marker" | "mask") || e.attributes.iter().any(|a| a.value.contains("url(")))
+    });
     let ids = if refers { Ids::Doc(doc) } else { Ids::None };
     let color = styles.and_then(|s| s.style(node)).map_or(Color::BLACK, |s| util::color(s.resolve_color(&s.text.color)));
     let mut r = Renderer { doc, styles, hidden, shaper, out: Builder::new(), items: 0, ids, view: (w, h), shared };
@@ -291,13 +304,13 @@ pub(crate) fn hidden_styles(doc: &Document, styles: &mut StyleEngine, state: &dy
     }
 }
 
-/// Lo que muestran los `<use>` del documento que apuntan a algo sin caja. `uses` son los `<use>`
-/// del documento que lleva la vista (los que salieron se descartan aqui); `None` si no se sabe y
+/// Lo que muestran los `<use>` del documento que apuntan a algo sin caja, y el contenido de sus
+/// marcadores y mascaras. `uses` son esos elementos, los que lleva la vista (los que salieron se descartan aqui); `None` si no se sabe y
 /// hay que buscarlos. Antes se recorria el documento entero tras cada cambio del DOM.
 pub(crate) fn page_hidden_styles(doc: &Document, styles: &mut StyleEngine, state: &dyn ElementState, uses: &mut Option<Vec<NodeId>>, out: &mut Hidden) {
     out.clear();
-    let list = uses.get_or_insert_with(|| doc.descendants(doc.root()).filter(|n| is_use(doc, *n)).collect());
-    list.retain(|n| is_use(doc, *n) && doc.is_connected(*n));
+    let list = uses.get_or_insert_with(|| doc.descendants(doc.root()).filter(|n| needs_hidden_styles(doc, *n)).collect());
+    list.retain(|n| needs_hidden_styles(doc, *n) && doc.is_connected(*n));
     // Uno que se movio se aviso dos veces.
     list.sort_unstable();
     list.dedup();
@@ -321,6 +334,8 @@ pub(crate) fn page_hidden_styles(doc: &Document, styles: &mut StyleEngine, state
         targets.extend(doc.descendants(doc.root()).filter(|n| is_svg(doc, *n) && doc.element(*n).and_then(|e| e.id()).is_some_and(|id| shadowed.remove(id))));
     }
     targets.retain(|t| styles.style(*t).is_none());
+    // Los marcadores y las mascaras tienen estilo (`display: none`), pero su contenido no.
+    targets.extend(list.iter().copied().filter(|n| doc.element(*n).is_some_and(|e| e.name != *"use")));
     targets.sort_unstable();
     targets.dedup();
     hidden_styles(doc, styles, state, targets, out);
@@ -330,9 +345,9 @@ fn is_svg(doc: &Document, n: NodeId) -> bool {
     doc.element(n).is_some_and(|e| e.namespace == Namespace::Svg)
 }
 
-/// Un `<use>` de SVG.
-pub(crate) fn is_use(doc: &Document, n: NodeId) -> bool {
-    doc.element(n).is_some_and(|e| e.namespace == Namespace::Svg && e.name == *"use")
+/// Un `<use>`, `<marker>` o `<mask>` de SVG: lo que dibujan no tiene caja y necesita estilo.
+pub(crate) fn needs_hidden_styles(doc: &Document, n: NodeId) -> bool {
+    doc.element(n).is_some_and(|e| e.namespace == Namespace::Svg && matches!(&*e.name.as_str(), "use" | "marker" | "mask"))
 }
 
 /// Analiza y convierte un archivo SVG.
@@ -538,8 +553,18 @@ impl<'a> Renderer<'a> {
             }
         }
         if let Some(v) = get("paint-order") {
-            let mut words = v.split_ascii_whitespace().filter(|w| *w != "markers");
-            s.stroke_first = words.next() == Some("stroke");
+            s.order = paint_order(&v);
+        }
+        // Sin hojas, la abreviatura de `style` no la ha desplegado nadie.
+        if computed.is_none()
+            && let Some(v) = self.doc.attr(n, "style").and_then(|a| inline_value(a, "marker"))
+        {
+            s.markers = [(); 3].map(|_| reference_id(&v));
+        }
+        for (slot, name) in s.markers.iter_mut().zip(["marker-start", "marker-mid", "marker-end"]) {
+            if let Some(v) = get(name) {
+                *slot = reference_id(&v);
+            }
         }
         if let Some(v) = get("dominant-baseline") {
             s.baseline = DominantBaseline::from_keyword(v.trim()).unwrap_or(DominantBaseline::Auto);
@@ -573,6 +598,10 @@ impl<'a> Renderer<'a> {
             return;
         }
         let vb = view_box(self.doc, n);
+        // Un `viewBox` sin ancho o sin alto apaga el dibujo.
+        if vb.is_none() && empty_view_box(self.doc, n) {
+            return;
+        }
         let old = self.view;
         self.out.push_clip_rect(Rect::new(0.0, 0.0, w, h));
         if let Some(vb) = vb {
@@ -636,6 +665,10 @@ impl<'a> Renderer<'a> {
         if let Some((p, rule)) = &clip {
             self.out.push_clip_path(p.clone(), *rule);
         }
+        let mask = self.mask_of(n);
+        if mask.is_some() {
+            self.out.push_layer(1.0, BlendMode::Normal, Vec::new());
+        }
         let own = self.prop(n, "opacity").and_then(|v| opacity(&v));
         let alpha = own.or(computed.as_ref().map(|s| s.effects.opacity.0)).unwrap_or(1.0);
         if alpha < 1.0 {
@@ -657,11 +690,15 @@ impl<'a> Renderer<'a> {
                 if st.visible
                     && let Some(p) = self.shape(n, &st)
                 {
-                    self.paint_path(p, &st, depth);
+                    self.paint_path(n, p, &st, depth);
                 }
             }
         }
         if alpha < 1.0 {
+            self.out.pop_layer();
+        }
+        if let Some(mask) = mask {
+            self.apply_mask(mask, n, &st, depth);
             self.out.pop_layer();
         }
         if clip.is_some() {
@@ -744,18 +781,7 @@ impl<'a> Renderer<'a> {
         let l = |a: &str, base: f32| self.len(n, a, base, st.font_size);
         let mut p = Path::new();
         match &*e.name.as_str() {
-            "path" => {
-                let declared = self.computed(n).filter(|s| s.declares(LonghandId::svg_d));
-                p = match declared.as_ref().map(|s| s.get(LonghandId::svg_d)) {
-                    Some(PropertyValue::svg_d(data @ PathData::Path(_))) => {
-                        let mut text = String::new();
-                        data.write_data(&mut text);
-                        parse_path(&text)
-                    }
-                    Some(_) => return None,
-                    None => parse_path(e.attr("d")?),
-                };
-            }
+            "path" => p = parse_path(&self.path_data(n)?),
             "rect" => {
                 let r = Rect::new(l("x", vw), l("y", vh), l("width", vw), l("height", vh));
                 if !(r.w > 0.0 && r.h > 0.0) {
@@ -801,14 +827,28 @@ impl<'a> Renderer<'a> {
         (!p.is_empty()).then_some(p)
     }
 
-    fn paint_path(&mut self, p: Path, st: &State, depth: usize) {
+    /// El texto de la propiedad `d` de un `<path>`, o el de su atributo.
+    fn path_data(&self, n: NodeId) -> Option<String> {
+        let declared = self.computed(n).filter(|s| s.declares(LonghandId::svg_d));
+        match declared.as_ref().map(|s| s.get(LonghandId::svg_d)) {
+            Some(PropertyValue::svg_d(data @ PathData::Path(_))) => {
+                let mut text = String::new();
+                data.write_data(&mut text);
+                Some(text)
+            }
+            Some(_) => None,
+            None => self.doc.attr(n, "d").map(str::to_string),
+        }
+    }
+
+    fn paint_path(&mut self, n: NodeId, p: Path, st: &State, depth: usize) {
         let rule = if st.even_odd { FillRule::EvenOdd } else { FillRule::NonZero };
-        if st.stroke_first {
-            self.stroke(&p, st, depth);
-            self.fill(&p, st, rule, depth);
-        } else {
-            self.fill(&p, st, rule, depth);
-            self.stroke(&p, st, depth);
+        for step in st.order {
+            match step {
+                0 => self.fill(&p, st, rule, depth),
+                1 => self.stroke(&p, st, depth),
+                _ => self.markers(n, &p, st, depth),
+            }
         }
     }
 
@@ -845,6 +885,23 @@ impl<'a> Renderer<'a> {
         }
         Some((out, rule))
     }
+}
+
+/// `paint-order`: lo que nombra va primero, en ese orden; lo demas, detras en el de siempre.
+fn paint_order(v: &str) -> [u8; 3] {
+    let named = v.split_ascii_whitespace().filter_map(|w| match w {
+        "fill" => Some(0),
+        "stroke" => Some(1),
+        "markers" => Some(2),
+        _ => None,
+    });
+    let mut order = Vec::with_capacity(3);
+    for step in named.chain([0, 1, 2]) {
+        if !order.contains(&step) {
+            order.push(step);
+        }
+    }
+    [order[0], order[1], order[2]]
 }
 
 /// Cuanto baja la linea base alfabetica para que la que pide `dominant-baseline` quede en `y`.
