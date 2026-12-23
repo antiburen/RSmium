@@ -59,7 +59,10 @@ de la respuesta la petición se repite en otra, como en Chrome (en HTTP/2, adem�
 callada). Si el servidor sigue vivo y no contesta, esperar la cabecera o bytes del cuerpo se abandona a la hora. La
 apertura de un WebSocket, a los 240 s; una escritura atascada, a los 60 s. Una petición en espera ocupa su hilo: hasta 256, y como mucho 8 descargas a la vez. Los
 subrecursos de una pestaña (marcos incluidos) no pasan de la mitad de esos hilos, y entre todas las pestañas dejan 16 para los
-documentos; lo que no cabe espera sin haberse enviado. Cada documento tiene como mucho 192 en curso (`MAX_FETCHES`).
+documentos; lo que no cabe espera sin haberse enviado. Cada documento tiene como mucho 192 en curso (`MAX_FETCHES`). Lo que
+espera (plaza de un host en HTTP/1.1, o hilo de su pestaña) sale por urgencia (documentos, hojas y fuentes; scripts y
+`fetch`; imágenes y medios) y, a igual urgencia, en el orden en que se pidió. Chrome afina más (sube las imágenes
+visibles y baja los scripts `async`/`defer`); aquí no.
 
 Quien no lee una respuesta deja de recibirla: el socket (HTTP/1.1) o la ventana de su flujo (HTTP/2) se llenan.
 En HTTP/2 cada flujo se anuncia con 1 MiB y la conexión abre 15 MiB: como en Chrome, las ventanas de los flujos suman

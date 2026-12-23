@@ -6,7 +6,7 @@
 use crate::error::{NetError, TimeoutPhase};
 use crate::h1::Conn;
 use crate::h2::H2Conn;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -31,7 +31,14 @@ struct State {
     open: HashMap<PoolKey, usize>,
     /// Conexiones HTTPS en curso cuyo ALPN aun no se conoce.
     connecting: HashMap<PoolKey, usize>,
+    /// Peticiones que esperan plaza, por turno.
+    waiting: HashMap<PoolKey, BTreeSet<Rank>>,
 }
+
+/// Turno de una peticion: su urgencia ([`Destination::urgency`]) y el orden en que se pidio.
+///
+/// [`Destination::urgency`]: crate::Destination
+pub(crate) type Rank = (u8, u64);
 
 pub(crate) struct Pool {
     st: Mutex<State>,
@@ -76,12 +83,42 @@ impl Pool {
         }
     }
 
-    /// Obtiene una conexion reutilizable o un permiso para abrir una nueva.
-    /// `ip_ok` vuelve a comprobar la IP de una conexion reutilizada (red local).
+    /// Obtiene una conexion reutilizable o un permiso para abrir una nueva. Si hay que esperar
+    /// plaza, se reparten por turno (`rank`). `ip_ok` vuelve a comprobar la IP de una conexion
+    /// reutilizada (red local).
     pub(crate) fn acquire(
         self: &Arc<Pool>,
         key: &PoolKey,
         fresh_only: bool,
+        rank: Rank,
+        cancel: &AtomicBool,
+        deadline: Instant,
+        ip_ok: &dyn Fn(std::net::SocketAddr) -> bool,
+    ) -> Result<Acquired, NetError> {
+        let mut queued = false;
+        let got = self.wait_for(key, fresh_only, rank, &mut queued, cancel, deadline, ip_ok);
+        if queued {
+            let mut st = self.lock();
+            if let Some(w) = st.waiting.get_mut(key) {
+                w.remove(&rank);
+                if w.is_empty() {
+                    st.waiting.remove(key);
+                }
+            }
+            drop(st);
+            // Puede que el siguiente tenga ya sitio.
+            self.cv.notify_all();
+        }
+        got
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn wait_for(
+        self: &Arc<Pool>,
+        key: &PoolKey,
+        fresh_only: bool,
+        rank: Rank,
+        queued: &mut bool,
         cancel: &AtomicBool,
         deadline: Instant,
         ip_ok: &dyn Fn(std::net::SocketAddr) -> bool,
@@ -103,6 +140,11 @@ impl Pool {
                     } else {
                         st.h2.remove(key);
                     }
+                }
+                // La plaza o la conexion libre es antes de quien tenga mejor turno.
+                if st.waiting.get(key).and_then(BTreeSet::first).is_some_and(|first| *first < rank) {
+                    st = self.queue(st, key, rank, queued);
+                    continue;
                 }
                 let mut found = None;
                 let State { idle, idle_total, open, .. } = &mut *st;
@@ -132,7 +174,7 @@ impl Pool {
                 }
                 // Si hay una conexion HTTPS en curso, puede acabar en HTTP/2: se espera.
                 if key.https && st.connecting.get(key).copied().unwrap_or(0) > 0 {
-                    st = self.wait(st);
+                    st = self.queue(st, key, rank, queued);
                     continue;
                 }
             }
@@ -154,8 +196,15 @@ impl Pool {
                 dec(open, key);
                 continue;
             }
-            st = self.wait(st);
+            st = self.queue(st, key, rank, queued);
         }
+    }
+
+    /// Apunta `rank` entre los que esperan (lo quita [`Pool::acquire`]) y espera un aviso.
+    fn queue<'a>(&self, mut st: MutexGuard<'a, State>, key: &PoolKey, rank: Rank, queued: &mut bool) -> MutexGuard<'a, State> {
+        st.waiting.entry(key.clone()).or_default().insert(rank);
+        *queued = true;
+        self.wait(st)
     }
 
     /// Plaza para abrir de antemano una conexion de `key` (`preconnect`): solo si no hay ninguna
@@ -309,5 +358,43 @@ impl Drop for Lease {
             c.stream.shutdown();
         }
         self.pool.release_slot(&self.key, false);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    /// La plaza de un host va al de mejor turno de los que esperan, no al que despierte antes.
+    #[test]
+    fn host_slots_go_by_turn() {
+        let pool = Pool::new(1, 4, Duration::from_secs(60));
+        let key = PoolKey { https: false, host: "a.test".into(), port: 80, partition: "p".into(), credentials: true };
+        let cancel = AtomicBool::new(false);
+        // Los plazos solo evitan que la prueba se cuelgue.
+        let limit = Instant::now() + Duration::from_secs(60);
+        let take = |rank: Rank| match pool.acquire(&key, false, rank, &cancel, limit, &|_| true) {
+            Ok(Acquired::Connect(permit)) => permit,
+            _ => panic!("sin plaza"),
+        };
+        let held = take((0, 0));
+        let (tx, rx) = mpsc::channel();
+        std::thread::scope(|s| {
+            for (i, rank) in [(5, 1), (5, 2), (1, 3), (0, 4)].into_iter().enumerate() {
+                let (tx, take) = (tx.clone(), &take);
+                s.spawn(move || {
+                    let permit = take(rank);
+                    tx.send(rank).unwrap();
+                    drop(permit);
+                });
+                while pool.lock().waiting.get(&key).map_or(0, BTreeSet::len) <= i && Instant::now() < limit {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }
+            drop(held);
+        });
+        assert_eq!(rx.try_iter().collect::<Vec<_>>(), [(0, 4), (1, 3), (5, 1), (5, 2)]);
+        assert!(pool.lock().waiting.is_empty());
     }
 }

@@ -96,6 +96,18 @@ pub enum Destination {
 }
 
 impl Destination {
+    /// Turno en las colas de red (menor, antes), como las prioridades de Chrome y el `u=` de la
+    /// cabecera `priority`: documentos, hojas y fuentes; scripts y `fetch`; imagenes y medios al
+    /// final. A igual turno vale el orden en que se pidieron.
+    pub(crate) fn urgency(self) -> u8 {
+        match self {
+            Destination::Document | Destination::Iframe | Destination::Style | Destination::Font => 0,
+            Destination::Script | Destination::Worker | Destination::Empty => 1,
+            Destination::Manifest => 4,
+            Destination::Image | Destination::Media => 5,
+        }
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Destination::Document => "document",

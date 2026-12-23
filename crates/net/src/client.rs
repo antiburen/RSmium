@@ -4,12 +4,12 @@ use crate::cache::HttpCache;
 use crate::cookies::CookieJar;
 use crate::error::NetError;
 use crate::hsts::HstsStore;
-use crate::pool::Pool;
+use crate::pool::{Pool, Rank};
 use crate::request::Request;
 use crate::response::{Event, Fetch};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -217,6 +217,8 @@ impl Abort {
 const GROUP_MIN: usize = 6;
 
 struct Queued {
+    /// Turno: entre lo que puede empezar, primero el menor.
+    rank: Rank,
     /// `None`: lo que no es un subrecurso de nadie (documentos, descargas), sin tope propio.
     group: Option<u64>,
     cancel: Arc<AtomicBool>,
@@ -300,7 +302,7 @@ impl Executor {
             let next = {
                 let mut jobs = self.lock();
                 loop {
-                    if let Some(i) = jobs.queue.iter().position(|q| self.ready(&jobs, q))
+                    if let Some(i) = jobs.queue.iter().enumerate().filter(|(_, q)| self.ready(&jobs, q)).min_by_key(|(_, q)| q.rank).map(|(i, _)| i)
                         && let Some(q) = jobs.queue.remove(i)
                     {
                         if let Some(g) = q.group {
@@ -349,6 +351,8 @@ impl Executor {
 }
 
 pub(crate) struct Inner {
+    /// Cuantas peticiones se han pedido: su orden en las colas.
+    order: AtomicU64,
     pub config: Config,
     pub cookies: CookieJar,
     pub hsts: HstsStore,
@@ -475,6 +479,7 @@ impl Client {
         let exec = Arc::new(Executor::new(config.max_workers, config.max_queued));
         Ok(Client {
             inner: Arc::new(Inner {
+                order: AtomicU64::new(0),
                 config,
                 cookies,
                 hsts,
@@ -511,8 +516,9 @@ impl Client {
         let inner = self.inner.clone();
         let c2 = cancel.clone();
         let tx2 = tx.clone();
-        let job: Job = Box::new(move || crate::fetch::run(inner, request, tx2, c2));
-        if self.inner.exec.submit(Queued { group, cancel: cancel.clone(), job }).is_err() {
+        let rank = (request.destination.urgency(), self.inner.order.fetch_add(1, Ordering::Relaxed));
+        let job: Job = Box::new(move || crate::fetch::run(inner, request, rank, tx2, c2));
+        if self.inner.exec.submit(Queued { rank, group, cancel: cancel.clone(), job }).is_err() {
             let _ = tx.try_send(Event::Error(NetError::TooLarge("cola de peticiones")));
         }
         Fetch { rx, cancel, finished: false }
@@ -625,11 +631,32 @@ mod tests {
         // Dos hilos: un grupo solo puede usar uno.
         let exec = Arc::new(Executor::new(2, 8));
         let (tx, rx) = mpsc::channel();
-        let queued = |job: Job| Queued { group: Some(1), cancel: Arc::default(), job };
+        let queued = |job: Job| Queued { rank: (0, 0), group: Some(1), cancel: Arc::default(), job };
         assert!(exec.submit(queued(Box::new(|| panic!("trabajo roto")))).is_ok());
         assert!(exec.submit(queued(Box::new(move || tx.send(()).unwrap()))).is_ok());
         // El plazo solo evita que la prueba se cuelgue.
         assert!(rx.recv_timeout(Duration::from_secs(60)).is_ok(), "el grupo se quedo sin sitio");
+        exec.shutdown.store(true, Ordering::Release);
+        exec.cv.notify_all();
+    }
+
+    /// Con su pestana llena, lo que espera sale por urgencia y, a igual urgencia, por orden.
+    #[test]
+    fn queued_jobs_start_by_turn() {
+        // Dos hilos: un grupo solo puede usar uno.
+        let exec = Arc::new(Executor::new(2, 8));
+        let (tx, rx) = mpsc::channel();
+        let (go, gate) = mpsc::channel::<()>();
+        let submit = |rank: Rank, job: Job| assert!(exec.submit(Queued { rank, group: Some(1), cancel: Arc::default(), job }).is_ok());
+        submit((0, 0), Box::new(move || gate.recv().unwrap()));
+        for rank in [(5, 1), (5, 2), (1, 3), (0, 4)] {
+            let tx = tx.clone();
+            submit(rank, Box::new(move || tx.send(rank).unwrap()));
+        }
+        go.send(()).unwrap();
+        // El plazo solo evita que la prueba se cuelgue.
+        let got: Vec<_> = (0..4).map_while(|_| rx.recv_timeout(Duration::from_secs(60)).ok()).collect();
+        assert_eq!(got, [(0, 4), (1, 3), (5, 1), (5, 2)]);
         exec.shutdown.store(true, Ordering::Release);
         exec.cv.notify_all();
     }

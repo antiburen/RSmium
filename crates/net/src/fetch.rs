@@ -11,7 +11,7 @@ use crate::h1::{self, BodyReader, Conn, Ctx};
 use crate::h2::{H2Conn, H2Stream};
 use crate::headers::{Headers, is_forbidden_request_header};
 use crate::policy;
-use crate::pool::{Acquired, Lease, PoolKey};
+use crate::pool::{Acquired, Lease, PoolKey, Rank};
 use crate::request::{AddressSpace, Body, CacheMode, CredentialsMode, Destination, Method, Mode, RedirectMode, ReferrerPolicy, Request};
 use crate::response::{Event, HttpVersion, ResponseHead, ResponseType, SecurityInfo};
 use crate::time;
@@ -62,11 +62,12 @@ impl Sink {
 }
 
 /// Punto de entrada desde el hilo de trabajo.
-pub(crate) fn run(inner: Arc<Inner>, req: Request, tx: SyncSender<Event>, cancel: Arc<AtomicBool>) {
+pub(crate) fn run(inner: Arc<Inner>, req: Request, rank: Rank, tx: SyncSender<Event>, cancel: Arc<AtomicBool>) {
     let sink = Sink { tx, cancel: cancel.clone() };
     let total = req.timeout.or(inner.config.total_timeout).unwrap_or(NO_DEADLINE);
     let ctx = Ctx { cancel, idle: inner.config.read_timeout, deadline: Instant::now() + total };
     let mut f = Fetcher::new(inner.clone(), req, ctx);
+    f.rank = rank;
     if let Err(e) = f.main(&sink)
         && (!matches!(e, NetError::Cancelled) || !sink.cancel.load(Ordering::Relaxed))
     {
@@ -217,6 +218,8 @@ struct Fetcher {
     upgrade_deadline: Option<Instant>,
     /// En un `preconnect`, como cortarlo.
     abort: Option<Arc<Abort>>,
+    /// Turno al esperar plaza con el host.
+    rank: Rank,
     /// Tiempos para Resource Timing.
     rec: crate::timing::Recorder,
 }
@@ -275,6 +278,7 @@ impl Fetcher {
             manual_redirect: false,
             upgrade_deadline: None,
             abort: None,
+            rank: (0, 0),
             rec: crate::timing::Recorder::new(),
         }
     }
@@ -796,7 +800,7 @@ impl Fetcher {
         // Como Chrome, una peticion que no se sirvio se repite en otra conexion, sea cual sea su
         // metodo: dos veces como mucho.
         for attempt in 0..3 {
-            let acq = self.inner.pool.acquire(&key, attempt > 0, &self.ctx.cancel, self.ctx.deadline, &ip_ok)?;
+            let acq = self.inner.pool.acquire(&key, attempt > 0, self.rank, &self.ctx.cancel, self.ctx.deadline, &ip_ok)?;
             let res = match acq {
                 Acquired::H2(conn) => {
                     let r = self.send_h2(&conn, url, method, headers, body);
