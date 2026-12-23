@@ -52,10 +52,12 @@ llega poco a poco (eventos del servidor) no espera más que eso; lo juntado sale
 canal es la de siempre.
 
 Plazos: ninguna petición tiene plazo total (`total_timeout` queda para quien lo pida, como `keepalive`); Chrome tampoco
-corta una respuesta que no llega ni un cuerpo parado (comprobado hasta 35 minutos) y descubre las conexiones muertas con
-el keepalive de TCP. La biblioteca estándar no lo ofrece: sin él, esperar la cabecera o bytes del cuerpo se abandona a la
-hora (en HTTP/2, además, un `PING` antes de reutilizar una conexión callada). La apertura de un WebSocket, a los 240 s; una
-escritura atascada, a los 60 s. Una petición en espera ocupa su hilo: hasta 256, y como mucho 8 descargas a la vez.
+corta una respuesta que no llega ni un cuerpo parado (comprobado hasta 35 minutos). Toda conexión (directa, por proxy y
+WebSocket) lleva el keepalive de TCP de Chrome (45 s de espera y 45 s entre sondeos, `rsm_sys::net`): con los 10 sondeos
+de Windows, una conexión muerta se descubre a los 8 minutos de su último byte, y si era reutilizada y no había llegado nada
+de la respuesta la petición se repite en otra, como en Chrome (en HTTP/2, además, un `PING` antes de reutilizar una conexión
+callada). Si el servidor sigue vivo y no contesta, esperar la cabecera o bytes del cuerpo se abandona a la hora. La
+apertura de un WebSocket, a los 240 s; una escritura atascada, a los 60 s. Una petición en espera ocupa su hilo: hasta 256, y como mucho 8 descargas a la vez.
 
 Quien no lee una respuesta deja de recibirla: el socket (HTTP/1.1) o la ventana de su flujo (HTTP/2) se llenan.
 En HTTP/2 la ventana de la conexión se devuelve al recibir, así que unos cuerpos sin leer no paran a los demás. Lo

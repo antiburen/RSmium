@@ -17,6 +17,11 @@ const ATTEMPT_DELAY: Duration = Duration::from_millis(250);
 /// Granularidad con la que se comprueba la cancelacion mientras se espera.
 pub(crate) const POLL: Duration = Duration::from_millis(50);
 
+/// Keepalive de TCP como Chrome (`kTCPKeepAliveSeconds`: 45 s de espera y 45 s entre sondeos).
+/// Con los 10 sondeos de Windows, una conexion muerta (equipo suspendido, cambio de red) se
+/// descubre a los 8 minutos de su ultimo byte.
+const KEEPALIVE: Duration = Duration::from_secs(45);
+
 static DNS_THREADS: AtomicUsize = AtomicUsize::new(0);
 
 /// Clasifica una IP segun Private Network Access.
@@ -215,6 +220,8 @@ pub(crate) fn connect(addrs: Vec<SocketAddr>, timeout: Duration, cancel: &Atomic
         match rx.recv_timeout(wait.clamp(Duration::from_millis(1), POLL)) {
             Ok(Ok(s)) => {
                 let _ = s.set_nodelay(true);
+                // Si no se puede poner, la conexion sirve igual.
+                let _ = rsm_sys::net::set_keepalive(&s, KEEPALIVE, KEEPALIVE);
                 return Ok(s);
             }
             Ok(Err(e)) => {
@@ -385,6 +392,7 @@ mod tests {
         let cancel = AtomicBool::new(false);
         let s = connect(vec![dead, good], Duration::from_secs(5), &cancel, &|_| true).unwrap();
         assert_eq!(s.peer_addr().unwrap(), good);
+        assert_eq!(rsm_sys::net::keepalive(&s).unwrap(), Some((KEEPALIVE, KEEPALIVE)), "toda conexion lleva keepalive");
         let blocked = connect(vec![good], Duration::from_secs(5), &cancel, &|_| false);
         assert!(matches!(blocked, Err(NetError::Blocked(_))));
     }

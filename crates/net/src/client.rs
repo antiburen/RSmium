@@ -58,9 +58,9 @@ pub struct Config {
     /// 4 min el TCP y 30 s la negociacion TLS); aqui uno que nadie espera se deja antes.
     pub preconnect_timeout: Duration,
     /// Plazo hasta recibir la cabecera de la respuesta, y sin recibir bytes del cuerpo. Chrome no
-    /// pone ninguno (comprobado: a los 35 minutos seguia esperando las dos cosas) y detecta las
-    /// conexiones muertas con el keepalive de TCP, que aqui no hay (la biblioteca estandar no lo
-    /// ofrece): estos plazos, largos, son los que acaban soltandolas.
+    /// pone ninguno (comprobado: a los 35 minutos seguia esperando las dos cosas): las conexiones
+    /// muertas las descubre el keepalive de TCP (ver `connect`), y estos plazos, largos, quedan
+    /// para un servidor vivo que no contesta nunca.
     pub response_timeout: Duration,
     pub read_timeout: Duration,
     /// Plazo total por defecto de una peticion. Sin el, como Chrome: una descarga lenta, parada
