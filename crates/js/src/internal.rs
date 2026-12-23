@@ -3,7 +3,7 @@
 //! lo guardado tiene valores de un runtime, y solo entran fuentes estaticas del navegador: el
 //! codigo de una pagina no puede serlo.
 
-use crate::bytecode::{EvalEnv, Op, Unit};
+use crate::bytecode::{EvalEnv, Op, Unit, flags};
 use crate::eval::front_end;
 use crate::heap::{Source, SrcText};
 use crate::lexer::SynErr;
@@ -57,6 +57,23 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Las `function` de los guiones suplen metodos y accesores nativos: sin `[[Construct]]` ni
+/// `prototype`. Solo construye la que mira `new.target`, como tiene que hacer un constructor.
+/// `text` es lo compilado, que empieza en la posicion `base` del guion.
+fn without_construct(mut unit: Unit, text: &[u16], base: u32) -> Unit {
+    let mark: Vec<u16> = "new.target".encode_utf16().collect();
+    for f in &mut unit.funcs {
+        if f.flags & (flags::NO_CTOR | flags::CLASS) != 0 {
+            continue;
+        }
+        let source = text.get((f.src.0 - base) as usize..(f.src.1 - base) as usize);
+        if source.is_some_and(|s| !s.windows(mark.len()).any(|w| w == mark)) {
+            f.flags |= flags::NO_CTOR;
+        }
+    }
+    unit
+}
+
 fn key(source: &'static str) -> (usize, usize) {
     (source.as_ptr().addr(), source.len())
 }
@@ -94,7 +111,8 @@ impl Shared {
         }
         // Sin el cerrojo tomado: si otro hilo compila la misma, se queda la primera.
         let (text, env) = read();
-        let unit = Arc::new(SharedUnit::new(front_end(&text, &Goal::Lazy(goal), strict, parse_depth, Some(env), pos)?));
+        let unit = front_end(&text, &Goal::Lazy(goal), strict, parse_depth, Some(env), pos)?;
+        let unit = Arc::new(SharedUnit::new(without_construct(unit, &text, pos)));
         Ok(lock(&self.lazy)
             .entry(pos)
             .or_insert_with(|| {
@@ -134,6 +152,7 @@ impl Runtime {
         }
         match unit {
             Ok(unit) => {
+                let unit = without_construct(unit, &text, 0);
                 let Source { text, lines, .. } = Source::new(name, &text);
                 let shared = Shared { text, lines, root: SharedUnit::new(unit), lazy: Mutex::default(), compiles: AtomicU32::new(1) };
                 Ok(lock(&CACHE).entry(key(source)).or_insert_with(|| Arc::new(shared)).clone())

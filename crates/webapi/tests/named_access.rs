@@ -127,6 +127,51 @@ fn a_name_covers_what_document_inherits_also_where_it_was_already_read() {
     );
 }
 
+/// Una pagina que no para de estrenar nombres no los acumula: pasados unos miles, los de elementos
+/// que ya se recogieron (o que se renombraron) se olvidan.
+#[test]
+fn names_of_elements_long_gone_do_not_pile_up() {
+    let (mut w, _) = window();
+    js(&mut w, "document.body.innerHTML = '<form name=queda id=q></form>'; var suelto = document.createElement('img'); suelto.name = 'suelto'; var n = 0;");
+    let names = |w: &mut rsm_webapi::Window| {
+        js(w, "0");
+        let rt = w.runtime();
+        let global = rt.global_object();
+        let document = rt.get_property(global, "document").unwrap();
+        rt.named_len(document)
+    };
+    let nodes = w.node_count();
+    for _ in 0..20 {
+        check(
+            &mut w,
+            "for (let i = 0; i < 5000; i++, n++) { const f = document.createElement('img'); f.name = 'u' + n; document.body.append(f); f.remove(); }",
+        );
+        w.collect_garbage();
+    }
+    assert!(w.node_count() < nodes + 100, "sin recoger: {}", w.node_count());
+    let left = names(&mut w);
+    assert!(left <= 4200, "quedan {left} de 100000 recogidos");
+    check(&mut w, "const r = document.createElement('img'); for (let i = 0; i < 100000; i++) r.name = 'r' + i;");
+    let left = names(&mut w);
+    assert!(left <= 4200, "quedan {left} tras renombrar");
+    // Los que siguen teniendo elemento, tambien suelto, y los que vuelven.
+    check(
+        &mut w,
+        r#"
+        eq(document.queda.id, 'q');
+        document.body.append(suelto);
+        eq(document.suelto, suelto);
+        for (const name of ['u0', 'u99999', 'r5']) {
+            eq(document[name], undefined, name);
+            const f = document.createElement('img');
+            f.name = name;
+            document.body.append(f);
+            eq(document[name], f, name);
+        }
+        "#,
+    );
+}
+
 /// Los guiones internos no leen `document.x` por los nombres: seleccionar todo coge el `<body>`
 /// de verdad aunque la pagina tenga un `<img name=body>`.
 #[test]

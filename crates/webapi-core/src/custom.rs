@@ -992,7 +992,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
 const HELPERS: &str = r#"(function () {
 'use strict';
 const construct = Reflect.construct, apply = Reflect.apply, SetC = Set;
-function probe() {}
+class probe {}
 class CustomStateSet extends SetC {}
 const proto = CustomStateSet.prototype;
 delete proto.constructor;

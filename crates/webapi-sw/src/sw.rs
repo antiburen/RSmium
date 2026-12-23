@@ -156,7 +156,7 @@ fn ensure(cx: &Rc<Cx>, rt: &mut Runtime, start: Value) -> Res<()> {
     if state(cx).installed.replace(true) {
         return Ok(());
     }
-    let init = rt.eval(include_str!("sw.js"), "rsm:sw").map_err(|e| cx.jerr(e))?;
+    let init = rt.eval_internal(include_str!("sw.js"), "rsm:sw").map_err(|e| cx.jerr(e))?;
     let keep_init = rt.root(init);
     let n = rt.object();
     let keep = rt.root(n);

@@ -81,6 +81,8 @@ pub fn window_names(e: &Element, name: &str) -> bool {
 pub(crate) struct NameWatch {
     signal: Rc<Cell<bool>>,
     seen: RefCell<Vec<NodeId>>,
+    /// Los que un elemento ha podido dejar (cambia o se libera).
+    dropped: RefCell<Vec<String>>,
 }
 
 #[derive(Default)]
@@ -144,7 +146,39 @@ impl Document {
         if !seen.is_empty() {
             signal.set(true);
         }
-        self.names = Some(NameWatch { signal, seen: RefCell::new(seen) });
+        self.names = Some(NameWatch { signal, seen: RefCell::new(seen), dropped: RefCell::default() });
+    }
+
+    /// Lo llaman, antes de hacerlos, los cambios de `id` o `name` y la liberacion de nodos: los
+    /// nombres que `n` da ahora pueden quedarse sin nadie.
+    pub(crate) fn name_leave(&self, n: NodeId) {
+        if let Some(w) = &self.names
+            && let Some(e) = self.element(n).filter(|e| may_name_document(e))
+        {
+            let mut dropped = w.dropped.borrow_mut();
+            for v in [e.id(), e.attr("name")].into_iter().flatten() {
+                if document_names(e, v) && dropped.last().is_none_or(|last| last != v) {
+                    dropped.push(v.to_string());
+                    w.signal.set(true);
+                }
+            }
+        }
+    }
+
+    /// Los nombres apuntados por [`Document::name_leave`] desde la llamada anterior.
+    pub fn take_dropped_names(&self) -> Vec<String> {
+        self.names.as_ref().map_or_else(Vec::new, |w| w.dropped.take())
+    }
+
+    /// Algun elemento, este o no en el arbol, da `name` a `document`.
+    pub fn any_names_document(&self, name: &str) -> bool {
+        // Sin indice no se sabe: se supone que si.
+        if !self.id_sync() {
+            return true;
+        }
+        let ix = self.ids.borrow();
+        let named = |n: &NodeId| self.element(*n).is_some_and(|e| document_names(e, name));
+        KEYS.into_iter().any(|key| ix.maps[key as usize].get(name).is_some_and(|e| e.nodes.iter().any(named)))
     }
 
     /// Lo llaman la creacion de elementos y los cambios de `id` o `name`, antes de hacerlos.
@@ -224,6 +258,7 @@ impl Document {
 
     /// Saca del indice un nodo que se va a liberar.
     pub(crate) fn id_forget(&self, n: NodeId) {
+        self.name_leave(n);
         let mut ix = self.ids.borrow_mut();
         if !ix.built || ix.stale {
             return;

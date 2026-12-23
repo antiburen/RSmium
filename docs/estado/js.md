@@ -38,6 +38,8 @@ real. Con ello la CPU de compilar cuenta en el presupuesto de la tarea (20 s): u
 Guiones del navegador (`Runtime::eval_internal`, solo fuentes estáticas): se analizan y compilan una vez por proceso y
 los runtimes comparten texto, instrucciones y posiciones; cada uno tiene sus constantes, objetos y estado. Todos los
 guiones de las ligaduras entran por ahí: una ventana más cuesta unos 14 ms de CPU y un marco en blanco 13 ms (antes 33).
+En ellos una `function` no construye ni tiene `prototype` (son los métodos y accesores de la plataforma), salvo que su
+texto mire `new.target`: así se escribe un constructor que no sea una `class`.
 
 Numeros a texto: los digitos minimos salen de una implementacion propia de Ryu (Adams, PLDI 2018) con las tablas de
 potencias de 5 calculadas al primer uso; se comprueba contra la biblioteca estandar con 200 millones de doubles al azar

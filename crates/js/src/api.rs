@@ -627,6 +627,27 @@ impl Runtime {
         }
         self.heap.bump(key);
     }
+    /// Cuantos nombres de [`Runtime::add_named`] tiene la clase de `obj`.
+    pub fn named_len(&self, obj: Value) -> usize {
+        let class = obj.as_obj().and_then(|o| match self.heap.obj(o).kind {
+            Kind::Host(class, ..) => self.class_ref(class),
+            _ => None,
+        });
+        class.map_or(0, |c| c.names.len())
+    }
+    /// `name` deja de ser un nombre de la clase de `obj`: no se le vuelve a pedir a su getter.
+    pub fn remove_named(&mut self, obj: Value, name: &str) {
+        let Some(o) = obj.as_obj() else { return };
+        let Kind::Host(class, ..) = self.heap.obj(o).kind else { return };
+        let key = self.key(name);
+        let Some(c) = self.class_mut(class) else { return };
+        if c.names.remove(&key).is_some() {
+            if c.names.capacity() > c.names.len() * 4 + 64 {
+                c.names.shrink_to_fit();
+            }
+            self.heap.bump(key);
+        }
+    }
     /// `key` es uno de los nombres de [`Runtime::add_named`].
     pub(crate) fn added_name(&self, class: u32, key: PropKey) -> bool {
         self.class_ref(class).is_some_and(|c| !c.names.is_empty() && c.names.contains_key(&key))

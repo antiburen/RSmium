@@ -370,6 +370,7 @@ impl Document {
             e.class_mask.forget();
             self.id_touch(id, Some(e));
             if attr.is_none_or(|a| a == "id" || a == "name") {
+                self.name_leave(id);
                 self.name_touch(id);
             }
             let version = self.version;
