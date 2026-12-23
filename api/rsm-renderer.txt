@@ -125,6 +125,7 @@ renderer::engine: EngineHost: fn ws_abort(&mut self, socket: u32)
 renderer::engine: EngineHost: fn ws_close(&mut self, socket: u32, code: Option<u16>, reason: &str)
 renderer::engine: EngineHost: fn ws_open(&mut self, socket: u32, url: &str, protocols: Vec<String>)
 renderer::engine: EngineHost: fn ws_send(&mut self, socket: u32, binary: bool, data: Vec<u8>)
+renderer::engine: EngineHost: fn zoom_wheel(&mut self, zoom_in: bool)
 renderer::engine: EngineInit.environment: Arc<Environment>
 renderer::engine: EngineInit.fonts: Arc<FontDb>
 renderer::engine: EngineInit.height: u32

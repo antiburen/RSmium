@@ -48,6 +48,10 @@ internas no pasan por el renderer y nunca ejecutan scripts. Lo que los scripts n
 Zoom y cookies por sitio:
 - El zoom se recuerda por host (como Chrome), se ve en la barra y su burbuja lo quita, pone o restablece. El de
   incógnito hereda el del perfil, vive en memoria y se olvida con su última ventana.
+- Ctrl+rueda, como en Chrome: la página la ve antes (`wheel` con `ctrlKey`) y puede quedársela con `preventDefault`;
+  si no, se da un paso de zoom. Sin un oyente que pueda cancelarla bajo el puntero (los de ventana, documento y `<body>`
+  son pasivos salvo que digan otra cosa) el zoom no espera a la página; con uno, espera a que conteste, y en una pestaña
+  dada por colgada se hace directamente. Con Ctrl, los desplazamientos finos llegan a la página y no cambian el zoom.
 - Regla por sitio (información del sitio y Configuración): permitir o bloquear sus cookies y datos; vale para el
   dominio y sus subdominios. Bloqueado, desde la carga siguiente: no se envían ni se guardan cookies (`document.cookie`
   se lee vacío), `localStorage` y `sessionStorage` lanzan `SecurityError`, IndexedDB falla con `UnknownError` y Cache

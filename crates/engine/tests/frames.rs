@@ -486,3 +486,12 @@ fn frameset_borders_can_be_dragged() {
     drag(&mut t, (203, 300), (303, 300));
     assert_eq!(t.rect("a"), [0.0, 0.0, 200.0, 600.0]);
 }
+
+#[test]
+fn an_iframe_name_reaches_the_host_whole() {
+    // Un reproductor incrustado lee su configuracion de `window.name`.
+    let mut t = Test::composited();
+    let long = "n".repeat(3000);
+    open(&mut t, &format!("<!DOCTYPE html><iframe src='/a' name='{long}'></iframe>"));
+    assert_eq!(t.host.frame_loads[0].1.name, long);
+}

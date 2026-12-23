@@ -114,7 +114,7 @@ Window:: fn update_text_tracks(&mut self, node: NodeId, time: Option<f64>, playi
 Window:: fn user_edit(&mut self, edit: UserEdit)
 Window:: fn wants_animation_frame(&self) -> bool
 Window:: fn wants_idle(&self) -> bool
-Window:: fn wheel_blockers(&self) -> Vec<NodeId>
+Window:: fn wheel_blockers(&self) -> Vec<Option<NodeId>>
 Window:: fn window_state(&mut self, state: crate::WindowState)
 Window:: fn with_parser(host: Box<dyn Host>, options: WindowOptions, parser: Parser) -> Result<Window, String>
 Window:: fn worker_threads(&self) -> usize

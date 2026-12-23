@@ -679,13 +679,20 @@ impl Window {
     pub fn wants_idle(&self) -> bool {
         !self.cx.page.borrow().ev.idle.is_empty()
     }
-    /// Nodos cuyos oyentes de la rueda pueden cancelar el desplazamiento.
-    pub fn wheel_blockers(&self) -> Vec<NodeId> {
+    /// Oyentes que pueden cancelar la rueda: los elementos que los tienen, y `None` si hay uno
+    /// de la ventana, el documento, `<html>` o `<body>`, que mandan en todo el viewport.
+    pub fn wheel_blockers(&self) -> Vec<Option<NodeId>> {
         let s = self.cx.s.borrow();
         let blocks = |l: &crate::cx::Listener| !l.passive && matches!(&*l.ty, "wheel" | "mousewheel");
         let keys = s.listeners.iter().filter(|(_, v)| v.iter().any(blocks)).map(|(k, _)| *k);
-        let mut nodes: Vec<NodeId> = keys.filter_map(|k| s.wraps.get(crate::cx::unpack(k).2 as usize).filter(|w| w.data == k)?.node).collect();
+        let found: Vec<Option<Option<NodeId>>> =
+            keys.map(|k| if k == 0 { Some(None) } else { s.wraps.get(crate::cx::unpack(k).2 as usize).filter(|w| w.data == k)?.node.map(Some) }).collect();
+        drop(s);
+        let d = self.cx.doc();
+        let whole = [Some(d.root()), d.document_element(), crate::document::body_of(&d, d.root())];
+        let mut nodes: Vec<Option<NodeId>> = found.into_iter().flatten().map(|n| n.filter(|n| !whole.contains(&Some(*n)))).collect();
         nodes.sort_unstable();
+        nodes.dedup();
         nodes
     }
     /// Hay algun oyente de uno de esos eventos.
@@ -1282,6 +1289,7 @@ const AREAS: crate::areas::Areas = crate::areas::Areas {
     media_audio_ctor: crate::media::audio_ctor,
     is_media_source: crate::mse::is_media_source,
     cites_node: |o, cites| crate::media::cites_node(o, cites) || rsm_webapi_cssom::cites_node(o, cites) || rsm_webapi_dom::traversal::cites_node(o, cites),
+    moved_to: rsm_webapi_cssom::moved_to,
     cssom_register: rsm_webapi_cssom::register,
     cssom_install: rsm_webapi_cssom::install,
     style_mixin: rsm_webapi_cssom::style_mixin,

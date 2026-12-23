@@ -82,6 +82,9 @@ pub struct Areas {
     pub is_media_source: fn(&ObjData) -> bool,
     /// El estado de area cita el nodo (para `transplant`).
     pub cites_node: fn(&ObjData, &dyn Fn(&NodeId) -> bool) -> bool,
+    /// Si el objeto de area va con su elemento (su `style`), el mismo sobre otro nodo y su
+    /// interfaz (para `transplant`).
+    pub moved_to: fn(&ObjData, NodeId) -> Option<(ObjData, &'static str)>,
     /// Cuerpo del hilo de un worker dedicado (crea su ventana; lo pone la fachada).
     pub worker_main: fn(crate::worker::Init),
     /// Clave de un `CryptoKey` de este realm.
@@ -214,6 +217,7 @@ static SIN_AREAS: Areas = Areas {
     media_audio_ctor: |cx, rt, _| Err(cx.type_error(rt, "Illegal constructor")),
     is_media_source: |_| false,
     cites_node: |_, _| false,
+    moved_to: |_, _| None,
     worker_main: |_| {},
     crypto_key_of: |_, _, _| None,
     crypto_wrap_key: |cx, rt, _| Err(cx.type_error(rt, "Illegal invocation")),

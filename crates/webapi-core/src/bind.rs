@@ -120,6 +120,12 @@ impl Cls {
         self.b = self.b.finalizer(f);
         self
     }
+    /// Sus objetos van con su elemento cuando este pasa a otra ventana (ver `transplant.rs`).
+    #[doc(hidden)] // interno de rsm-webapi
+    pub fn movable(mut self) -> Self {
+        self.b = self.b.movable();
+        self
+    }
     /// Registra la clase como clase de objetos con estado en la tabla.
     pub fn obj(self, rt: &mut Runtime, reg: &mut Reg) -> ClassId {
         let fin = self.cx.fin.clone();

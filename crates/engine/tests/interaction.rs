@@ -455,3 +455,28 @@ fn wheel_legacy_delta_and_mousewheel() {
     assert_eq!(t.js(made), "100,-40,100,true");
     assert_eq!(t.logs().len(), 3);
 }
+
+#[test]
+fn ctrl_wheel_reaches_the_page_before_it_zooms() {
+    let mut t = Test::scripted();
+    t.load(
+        "<!DOCTYPE html><body style='margin:0'><div id=k style='width:200px;height:200px'></div><div style='height:3000px'></div><script>
+        const log = [];
+        k.addEventListener('wheel', e => e.preventDefault(), { passive: false });
+        addEventListener('wheel', e => { log.push([e.ctrlKey, e.deltaY > 0, e.defaultPrevented].join()); e.preventDefault(); });
+        </script>",
+    );
+    let ctrl = Modifiers { ctrl: true, ..Modifiers::default() };
+    let turn = |t: &mut Test, y: i32, dy: f32, precise: bool| {
+        t.input(InputEvent::Wheel { x: 100, y, dx: 0.0, dy, precise, mods: ctrl });
+    };
+    turn(&mut t, 400, 1.0, false);
+    turn(&mut t, 400, -1.0, false);
+    turn(&mut t, 100, 1.0, false);
+    turn(&mut t, 400, 0.3, true);
+    // El oyente de la ventana es pasivo y no impide el zoom; el de la caja si. El gesto fino de un
+    // panel tactil solo lo ve la pagina.
+    assert_eq!(t.host.zooms, [true, false]);
+    assert_eq!(t.js("log.join(';')"), "true,false,false;true,true,false;true,false,true;true,false,false");
+    assert_eq!(t.js("scrollY"), "0");
+}

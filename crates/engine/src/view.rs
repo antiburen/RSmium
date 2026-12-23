@@ -422,7 +422,7 @@ pub(crate) struct View {
     pub(crate) style_verdicts: HashMap<u64, bool>,
     pub(crate) shadow_pending: Vec<(u64, String, String)>,
     /// Elementos con oyentes de la rueda que pueden cancelarla.
-    pub wheel_blockers: Vec<NodeId>,
+    pub wheel_blockers: Vec<Option<NodeId>>,
     /// Destino de la ultima animacion pedida al compositor y cuando acaba.
     goal: Option<((f32, f32), Instant)>,
 }
@@ -1398,7 +1398,7 @@ impl View {
         let s = self.env.px();
         let f = |v: f32| (v * s).clamp(-1e9, 1e9);
         let mut out = Vec::new();
-        let mut add = |n: NodeId, axes: (bool, bool)| {
+        let mut add = |n: NodeId, axes: (bool, bool), listener: bool| {
             let Some(r) = self.layout.bounding_client_rect(n).filter(|r| r.w > 0.0 && r.h > 0.0) else { return };
             let rect = rsm_gfx::Rect::from_ltrb(f(r.x), f(r.y), f(r.right()), f(r.bottom())).round_out();
             let (space, axes) = match self.layout.anchor_of(n) {
@@ -1406,17 +1406,22 @@ impl View {
                 Some(Anchor::Sticky(r)) => (Space::Sticky(r, s), axes),
                 Some(_) => (Space::Fixed, axes),
             };
-            out.push(OwnWheel { rect, space, axes });
+            out.push(OwnWheel { rect, space, axes, listener });
         };
         for n in self.layout.scroll_boxes() {
             let m = self.layout.scroll_metrics(n);
-            add(n, (m.max_left - m.min_left > 0.5, m.max_top > 0.5));
+            add(n, (m.max_left - m.min_left > 0.5, m.max_top > 0.5), false);
         }
-        for n in &self.wheel_blockers {
-            add(*n, (true, true));
+        for n in self.wheel_blockers.iter().flatten() {
+            add(*n, (true, true), true);
         }
         for n in self.shared.forms.borrow().scrollable() {
-            add(n, (false, true));
+            add(n, (false, true), false);
+        }
+        let viewport = rsm_gfx::IRect::new(0, 0, self.env.width as i32, self.env.height as i32);
+        // Un oyente de ventana, documento o `<body>` manda en todo el viewport.
+        if self.wheel_blockers.contains(&None) {
+            out.push(OwnWheel { rect: viewport, space: Space::Fixed, axes: (true, true), listener: true });
         }
         // El documento con `scroll-snap` lo desplaza la pagina, que sabe a donde ajustarlo.
         let root_snaps = self.layout.root_snaps();
@@ -1424,14 +1429,10 @@ impl View {
         let (ox, oy) = self.layout.viewport_overflow();
         let fixed = |o: rsm_css::values::Overflow| matches!(o, rsm_css::values::Overflow::Hidden | rsm_css::values::Overflow::Clip);
         if fixed(ox) || fixed(oy) || root_snaps {
-            out.push(OwnWheel {
-                rect: rsm_gfx::IRect::new(0, 0, self.env.width as i32, self.env.height as i32),
-                space: Space::Fixed,
-                axes: (fixed(ox) || root_snaps, fixed(oy) || root_snaps),
-            });
+            out.push(OwnWheel { rect: viewport, space: Space::Fixed, axes: (fixed(ox) || root_snaps, fixed(oy) || root_snaps), listener: false });
         }
         if self.popup.is_some() {
-            out.push(OwnWheel { rect: rsm_gfx::IRect::new(0, 0, self.env.width as i32, self.env.height as i32), space: Space::Fixed, axes: (true, true) });
+            out.push(OwnWheel { rect: viewport, space: Space::Fixed, axes: (true, true), listener: false });
         }
         out
     }
