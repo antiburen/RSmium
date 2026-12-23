@@ -559,3 +559,107 @@ fn enviar_a_un_worker_no_usa_nada_de_la_pagina() {
     // Entregar la respuesta consulta `then`: eso lo manda el lenguaje.
     check(&mut w, "eq(out, 'agi1'); let o = ''; for (let i = 0; i < seen.length; i++) if (seen[i] !== 'Object.prototype.then') o += seen[i] + ' '; eq(o, '');");
 }
+
+/// El handle se puede devolver desde la ventana mientras no se haya puesto en `srcObject`; una vez
+/// transferido, el que queda ya no sirve.
+#[test]
+fn a_media_source_handle_moves_until_it_is_assigned() {
+    let (mut w, sh) = window();
+    let net = Net::new();
+    let mut served = 0;
+    js(
+        &mut w,
+        r#"
+        window.handles = [];
+        const src = `onmessage = e => {
+            if (e.data === 'crea') {
+              for (let i = 0; i < 3; i++) { const h = new MediaSource().handle; postMessage({ h }, [h]); }
+            } else if (e.data && e.data.h) { const h = e.data.h; postMessage({ h }, [h]); }
+          };`;
+        window.worker = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })));
+        worker.onmessage = e => handles.push(e.data.h);
+        window.v = document.createElement('video'); document.body.append(v);
+        window.refused = (...a) => { try { worker.postMessage(...a); return 'sale'; } catch (e) { return e.name; } };
+        worker.postMessage('crea');
+        "#,
+    );
+    pump(&mut w, &sh, &net, &mut served, |w| js(w, "String(handles.length)") == "3");
+    // Sin lista de transferencia no sale; con ella, una vez.
+    assert_eq!(js(&mut w, "refused(handles[0])"), "DataCloneError");
+    assert_eq!(js(&mut w, "refused(null, [handles[0]])"), "sale");
+    assert_eq!(js(&mut w, "refused(null, [handles[0]])"), "DataCloneError");
+    // Puesto en `srcObject`, aunque se quite, ya no sale.
+    assert_eq!(js(&mut w, "v.srcObject = handles[1]; v.srcObject = null; refused(null, [handles[1]])"), "DataCloneError");
+    sh.media_objects.borrow_mut().clear();
+    // Ida al worker y vuelta: el que vuelve se adjunta; el que salio, no.
+    js(&mut w, "window.old = handles[2]; worker.postMessage({ h: old }, [old]);");
+    pump(&mut w, &sh, &net, &mut served, |w| js(w, "String(handles.length)") == "4");
+    js(&mut w, "v.srcObject = old");
+    let (node, id) = sh.media_objects.borrow_mut().pop().expect("srcObject sin orden");
+    assert!(!w.media_object_attach(id, node), "el separado se adjunto");
+    js(&mut w, "v.srcObject = handles[3]");
+    let (node, id) = sh.media_objects.borrow_mut().pop().expect("srcObject sin orden");
+    assert!(w.media_object_attach(id, node));
+}
+
+/// Un handle vale una vez: al soltarlo su elemento, o al perderlo la ventana sin adjuntarlo, el
+/// worker deja de sujetar su `MediaSource`. Ni se agotan ni se acumulan.
+#[test]
+fn media_source_handles_are_released_and_never_run_out() {
+    let (mut w, sh) = window();
+    let net = Net::new();
+    let mut served = 0;
+    js(
+        &mut w,
+        r#"
+        window.handles = []; window.collected = 0;
+        const src = `
+          let collected = 0;
+          const registry = new FinalizationRegistry(() => collected++);
+          onmessage = e => {
+            if (e.data === 'crea') {
+              for (let i = 0; i < 3000; i++) {
+                const ms = new MediaSource(); registry.register(ms);
+                const h = ms.handle; postMessage({ h }, [h]);
+              }
+            } else {
+              for (let i = 0; i < 100; i++) new Array(1000).fill(i);
+              setTimeout(() => postMessage({ collected }), 0);
+            }
+          };`;
+        window.worker = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })));
+        worker.onmessage = e => { if (e.data.h) handles.push(e.data.h); else collected = e.data.collected; };
+        window.a = document.createElement('video'); window.b = document.createElement('video');
+        document.body.append(a, b);
+        worker.postMessage('crea');
+        "#,
+    );
+    pump(&mut w, &sh, &net, &mut served, |w| js(w, "String(handles.length)") == "3000");
+    let mut ids = std::collections::HashSet::new();
+    // La mitad se adjunta y se suelta; la otra mitad se pierde sin usar.
+    for i in 0..1500 {
+        js(&mut w, &format!("a.srcObject = handles[{i}]"));
+        let (node, id) = sh.media_objects.borrow_mut().pop().expect("srcObject sin orden");
+        assert!(ids.insert(id), "numero repetido: {id}");
+        assert!(w.media_object_attach(id, node), "no se adjunto el {i}");
+        assert_eq!(w.media_handle_count(), 1);
+        if i == 0 {
+            // El mismo, en otro elemento: ya se uso, y el primero no se entera.
+            js(&mut w, "b.srcObject = handles[0]");
+            let (other, id) = sh.media_objects.borrow_mut().pop().expect("srcObject sin orden");
+            assert!(!w.media_object_attach(id, other));
+        }
+        w.media_source_detach(node);
+        assert_eq!(w.media_handle_count(), 0);
+        // Usado, no vale otra vez.
+        assert!(!w.media_object_attach(id, node));
+    }
+    js(&mut w, "handles.length = 0; a.srcObject = null; b.srcObject = null;");
+    sh.media_objects.borrow_mut().clear();
+    // El worker recoge lo que ya nadie sujeta: se le pregunta hasta que lo haya hecho.
+    pump(&mut w, &sh, &net, &mut served, |w| {
+        w.collect_garbage();
+        let n: u32 = js(w, "worker.postMessage('cuenta'); String(collected)").parse().unwrap_or(0);
+        n >= 2990
+    });
+}

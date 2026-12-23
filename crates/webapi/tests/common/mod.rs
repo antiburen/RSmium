@@ -73,6 +73,8 @@ pub struct Shared {
     pub credentials: RefCell<Vec<rsm_webapi::credentials::CredentialsOp>>,
     /// Error de todos los elementos multimedia (`MediaError`): codigo y mensaje.
     pub media_error: RefCell<Option<(u8, String)>>,
+    /// Los `srcObject` que se han puesto: elemento y numero del handle.
+    pub media_objects: RefCell<Vec<(NodeId, u64)>>,
     /// `canPlayType` contesta "probably" a todo (para crear `SourceBuffer`).
     pub can_play: Cell<bool>,
     /// Pantalla y ventana del navegador que da el `Host`, y su viewport.
@@ -165,6 +167,12 @@ impl Host for TestHost {
     }
     fn viewport(&mut self) -> Viewport {
         self.0.viewport.get().unwrap_or_default()
+    }
+    fn media_action(&mut self, _doc: &Document, node: NodeId, action: MediaAction) -> bool {
+        if let MediaAction::Object(Some(id)) = action {
+            self.0.media_objects.borrow_mut().push((node, id));
+        }
+        true
     }
     fn media_state(&mut self, _doc: &Document, _node: NodeId) -> Option<MediaState> {
         let error = self.0.media_error.borrow().clone()?;

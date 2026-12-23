@@ -67,6 +67,8 @@ pub struct Areas {
     pub media_handle_is: fn(&Cx, &Runtime, Value) -> bool,
     pub media_handle_export: fn(&Cx, &mut Runtime, Value) -> Res<u64>,
     pub media_handle_import: fn(&Cx, &mut Runtime, u64) -> Res<Value>,
+    /// Un `MediaSourceHandle` recogido sin usar: su numero.
+    pub media_handle_dropped: fn(&crate::obj::ObjData) -> Option<u64>,
     /// Lo que el `MediaSource` de un worker manda, y aviso de que ese worker ya no esta.
     pub media_up: fn(&Cx, u32, crate::worker::MediaUp),
     pub media_gone: fn(&Cx, u32),
@@ -260,6 +262,7 @@ static SIN_AREAS: Areas = Areas {
     media_handle_is: |_, _, _| false,
     media_handle_export: |_, _, _| Ok(0),
     media_handle_import: |_, _, _| Ok(Value::NULL),
+    media_handle_dropped: |_| None,
     media_up: |_, _, _| {},
     media_gone: |_, _| {},
     webgl_is_global: |_| false,
