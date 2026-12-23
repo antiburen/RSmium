@@ -166,7 +166,9 @@ pub fn dispatch_trusted(cx: &Cx, rt: &mut Runtime, target: Option<NodeId>, ev: &
     };
     events::with_event(cx, d, |e| {
         e.trusted = true;
-        e.composed = !matches!(ev, TrustedEvent::Simple { .. } | TrustedEvent::Animation { .. } | TrustedEvent::Transition { .. });
+        // Los de entrar y salir se mandan a cada elemento: no atraviesan las raices de sombra.
+        e.composed = !matches!(ev, TrustedEvent::Simple { .. } | TrustedEvent::Animation { .. } | TrustedEvent::Transition { .. })
+            && !matches!(&*ty, "mouseenter" | "mouseleave" | "pointerenter" | "pointerleave");
         match ev {
             TrustedEvent::Mouse { data, .. } => mouse_fields(e, data),
             TrustedEvent::Pointer { data, pointer_id, pointer_type, width, height, pressure, is_primary, .. } => {

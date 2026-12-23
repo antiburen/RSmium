@@ -92,3 +92,37 @@ fn las_hojas_de_la_sombra_se_releen_cuando_cambian() {
         }
     }
 }
+
+/// Entrar y salir con el raton a traves de una sombra, con un hijo asignado a un slot. Lo
+/// esperado es lo que da Chrome 159 moviendo el raton por los mismos puntos.
+#[test]
+fn entrar_y_salir_con_el_raton_a_traves_de_una_sombra_como_chrome() {
+    let mut t = Test::scripted();
+    t.load(
+        r#"<!DOCTYPE html><meta charset=utf-8><style>body{margin:0;font:16px/20px monospace}p{margin:0;height:40px}</style><p id=o>fuera</p><div id=h><b id=l style="display:block;height:20px;width:100px">luz</b></div><script>
+var sr = h.attachShadow({mode: 'open'});
+sr.innerHTML = '<style>div{margin:0;height:40px;width:300px}b{display:block;height:20px}</style><div id=w><div id=a><b id=ab>a</b></div><div id=c>c</div><slot id=s></slot></div>';
+var L = [];
+const N = n => !n ? '-' : n === document ? 'D' : n.id || n.localName;
+for (const [n, w] of [[document.body, 'body'], [h, 'h'], [sr.getElementById('w'), 'w'], [sr.getElementById('a'), 'a'], [sr.getElementById('ab'), 'ab'], [sr.getElementById('c'), 'c'], [sr.getElementById('s'), 's'], [l, 'l']])
+  for (const t of ['mouseover', 'mouseout', 'mouseenter', 'mouseleave'])
+    n.addEventListener(t, e => L.push(t.slice(5) + '@' + w + ':' + N(e.target) + '/' + N(e.relatedTarget) + (e.composed ? '' : '!')));
+var toma = () => L.splice(0).join(' ');
+</script>"#,
+    );
+    t.move_to(100, 20);
+    t.js("toma()");
+    let steps = [
+        ((100, 50), "out@body:o/h over@ab:ab/o over@a:ab/o over@w:ab/o over@h:h/o over@body:h/o enter@h:h/o! enter@w:w/o! enter@a:a/o! enter@ab:ab/o!"),
+        ((100, 90), "out@ab:ab/c out@a:ab/c out@w:ab/c leave@ab:ab/c! leave@a:a/c! over@c:c/ab over@w:c/ab enter@c:c/ab!"),
+        (
+            (50, 130),
+            "out@c:c/l out@w:c/l out@h:h/l out@body:h/l leave@c:c/l! over@l:l/h over@s:l/c over@w:l/c over@h:l/h over@body:l/h enter@s:s/c! enter@l:l/h!",
+        ),
+        ((100, 20), "out@l:l/o out@s:l/o out@w:l/o out@h:l/o out@body:l/o leave@l:l/o! leave@s:s/o! leave@w:w/o! leave@h:h/o! over@body:o/l"),
+    ];
+    for ((x, y), want) in steps {
+        t.move_to(x, y);
+        assert_eq!(t.js("toma()"), want, "{x},{y}");
+    }
+}

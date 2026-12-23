@@ -1,8 +1,7 @@
 //! Lo que se ve de un arbol de sombra desde fuera, como en Chrome: `document.getSelection()` y
 //! `shadowRoot.getSelection()` ensenan el anfitrion en lugar de lo que no pueden ver,
-//! `getComposedRanges` solo entra en las raices que se le pasan, y `relatedTarget` se mira desde
-//! quien escucha. Las funciones que se sustituyen se guardan
-//! antes de que corra la pagina: ningun nodo de dentro pasa por codigo suyo.
+//! `getComposedRanges` solo entra en las raices que se le pasan. Las funciones que se sustituyen
+//! se guardan antes de que corra la pagina: ningun nodo de dentro pasa por codigo suyo.
 
 use crate::clipboard::native;
 use rsm_dom::{Document, NodeId};
@@ -238,19 +237,6 @@ fn shadow_selection(cx: &Cx, rt: &mut Runtime, c: &CallInfo) -> HostResult {
     Ok(s)
 }
 
-/// El nodo de `relatedTarget`, visto desde quien escucha.
-fn event_node(cx: &Cx, rt: &mut Runtime, c: &CallInfo, original: &'static str) -> HostResult {
-    let v = kept(cx, rt, original, c.this, &[])?;
-    let Some(n) = cx.node_of(rt, v) else { return Ok(v) };
-    if !cx.doc().has_shadow_trees() {
-        return Ok(v);
-    }
-    let current = cx.slot_get(rt, c.this, "currentTarget")?;
-    let from = cx.node_of(rt, current).unwrap_or_else(|| cx.doc().root());
-    let seen = retarget(&cx.doc(), n, from);
-    if seen == n { Ok(v) } else { cx.wrap(rt, seen) }
-}
-
 /// El prototipo de una clase de la ventana.
 fn prototype(cx: &Cx, rt: &mut Runtime, class: &str) -> Res<Value> {
     let g = rt.global_object();
@@ -308,12 +294,6 @@ pub(crate) fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
     }
     native(cx, rt, selection, "getComposedRanges", 0, composed_ranges)?;
     native(cx, rt, shadow, "getSelection", 0, shadow_selection)?;
-    for (class, original) in [("MouseEvent", "ev.mouse"), ("FocusEvent", "ev.focus")] {
-        let proto = prototype(cx, rt, class)?;
-        if proto.is_object() {
-            replace(cx, rt, proto, "relatedTarget", original, true, move |cx, rt, c| event_node(cx, rt, c, original))?;
-        }
-    }
     Ok(())
 }
 

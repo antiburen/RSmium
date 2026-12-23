@@ -134,27 +134,74 @@ pub(crate) fn composed_type(ty: &str) -> bool {
     )
 }
 
-/// Padres de un evento ("get the parent"): slot asignado, padre, o anfitrion de la raiz de
-/// sombra (si el evento es `composed` o no empezo en ese arbol).
-pub(crate) fn event_parents(d: &Document, n: NodeId, composed: bool) -> Vec<NodeId> {
-    let start_root = d.root_of(n);
+/// "get the parent" de un nodo: slot asignado, padre, o anfitrion de la raiz de sombra (si el
+/// evento es `composed` o no empezo en ese arbol, el de `start_root`).
+fn parent_of(d: &Document, n: NodeId, composed: bool, start_root: NodeId) -> Option<NodeId> {
+    d.assigned_slot(n).or_else(|| d.get(n).and_then(|x| x.parent())).or_else(|| d.shadow_host(n).filter(|_| composed || n != start_root))
+}
+
+/// Lo que se ve desde un punto del camino de un evento con arboles de sombra (DOM, "dispatch").
+/// Se calcula al empezar: mover nodos desde un oyente no lo cambia.
+#[derive(Clone, Copy)]
+pub(crate) struct Seen {
+    /// Objetivo que ven sus oyentes.
+    pub target: NodeId,
+    /// `relatedTarget` que ven, si es un nodo.
+    pub related: Option<NodeId>,
+    /// El objetivo redirigido es este punto: fase `AT_TARGET`, burbujee o no el evento.
+    pub at_target: bool,
+    /// El punto es una raiz de sombra cerrada.
+    closed_root: bool,
+    /// Se llega al punto, un slot de una sombra cerrada, desde un nodo asignado a el.
+    closed_slot: bool,
+}
+
+/// `related` visto desde fuera de todos los arboles de sombra (la ventana).
+fn outside(d: &Document, related: Option<NodeId>) -> Option<NodeId> {
+    related.map(|r| retarget(d, r, d.root()))
+}
+
+impl Seen {
+    /// El punto de la ventana, detras de `last`.
+    pub(crate) fn window(d: &Document, last: Seen, related: Option<NodeId>) -> Seen {
+        Seen { target: last.target, related: outside(d, related), at_target: false, closed_root: false, closed_slot: false }
+    }
+
+    /// "clear targets": lo que se veria al acabar esta dentro de una sombra.
+    pub(crate) fn inside_shadow(&self, d: &Document) -> bool {
+        d.containing_shadow_root(self.target).is_some() || self.related.is_some_and(|r| d.containing_shadow_root(r).is_some())
+    }
+}
+
+/// Camino de un evento sobre el nodo `target` en un documento con arboles de sombra. Vacio si
+/// no hay que despacharlo: `relatedTarget` es otro nodo que, visto desde `target`, es el mismo.
+pub(crate) fn event_path(d: &Document, target: NodeId, composed: bool, related: Option<NodeId>) -> Vec<(NodeId, Seen)> {
+    let closed = |n: NodeId| d.shadow_info(n).is_some_and(|i| i.mode == ShadowMode::Closed);
+    let first = related.map(|r| retarget(d, r, target));
     let mut out = Vec::new();
-    let mut cur = n;
+    if first == Some(target) && related != Some(target) {
+        return out;
+    }
+    out.push((target, Seen { target, related: first, at_target: true, closed_root: closed(target), closed_slot: false }));
+    let start_root = d.root_of(target);
+    let mut seen_target = target;
+    let mut slottable = d.assigned_slot(target).is_some();
+    let mut cur = target;
     for _ in 0..crate::limits::MAX_DEPTH * 64 {
-        let next = if let Some(s) = d.assigned_slot(cur) {
-            Some(s)
-        } else if let Some(p) = d.get(cur).and_then(|x| x.parent()) {
-            Some(p)
-        } else {
-            d.shadow_host(cur).filter(|_| composed || cur != start_root)
-        };
-        match next {
-            Some(x) => {
-                out.push(x);
-                cur = x;
+        let Some(p) = parent_of(d, cur, composed, start_root) else { break };
+        let closed_slot = slottable && closed(d.root_of(p));
+        slottable = d.assigned_slot(p).is_some();
+        let rel = related.map(|r| retarget(d, r, p));
+        let at_target = !shadow_including_inclusive_ancestor(d, d.root_of(seen_target), p);
+        if at_target {
+            // Al salir a un anfitrion que es a la vez lo que se veria como `relatedTarget`, se corta.
+            if rel == Some(p) {
+                break;
             }
-            None => break,
+            seen_target = p;
         }
+        out.push((p, Seen { target: seen_target, related: rel, at_target, closed_root: closed(p), closed_slot }));
+        cur = p;
     }
     out
 }
@@ -186,23 +233,44 @@ pub fn retarget(d: &Document, mut a: NodeId, b: NodeId) -> NodeId {
     a
 }
 
-/// `composedPath()`: los puntos del camino visibles desde `currentTarget`.
-pub(crate) fn visible_path(cx: &Cx, rt: &mut Runtime, ev: rsm_js::Value, path: rsm_js::Value) -> rsm_js::HostResult {
-    let cur = cx.slot_get(rt, ev, "currentTarget")?;
-    let items = crate::bind::own_list(cx, rt, path)?;
-    let cur_node = cx.node_of(rt, cur).unwrap_or_else(|| cx.doc().root());
-    let mut out = Vec::new();
-    for v in items {
-        match cx.node_of(rt, v) {
-            Some(n) => {
-                if retarget(&cx.doc(), n, cur_node) == n {
-                    out.push(v);
-                }
-            }
-            None => out.push(v),
+/// `composedPath()`: los puntos del camino que se ven desde el punto `at`. Solo ocultan las
+/// sombras cerradas.
+pub(crate) fn visible_path<T: Copy>(seen: &[Seen], at: usize, items: &[T]) -> Vec<T> {
+    // Cuantas sombras cerradas por dentro del punto actual esta el.
+    let mut level = 0i32;
+    for i in (0..seen.len()).rev() {
+        level += i32::from(seen[i].closed_root);
+        if i == at {
+            break;
+        }
+        level -= i32::from(seen[i].closed_slot);
+    }
+    let mut out = Vec::with_capacity(items.len());
+    let (mut cur, mut max) = (level, level);
+    for i in (0..at).rev() {
+        cur += i32::from(seen[i].closed_root);
+        if cur <= max {
+            out.push(items[i]);
+        }
+        if seen[i].closed_slot {
+            cur -= 1;
+            max = max.min(cur);
         }
     }
-    Ok(rt.array(&out)?)
+    out.reverse();
+    out.extend(items.get(at));
+    let (mut cur, mut max) = (level, level);
+    for i in at + 1..seen.len().min(items.len()) {
+        cur += i32::from(seen[i].closed_slot);
+        if cur <= max {
+            out.push(items[i]);
+        }
+        if seen[i].closed_root {
+            cur -= 1;
+            max = max.min(cur);
+        }
+    }
+    out
 }
 
 // ---- API ----

@@ -12,6 +12,12 @@ Archivos que no informan al arnés y no por un fallo nuestro:
   la página (acaba en unos 6 s; 170 790 comprobaciones superadas y 857 no). Cuenta aparte, como
   `wpt-webapi html/dom/reflection-original.html`.
 
+Eventos a través de sombras, como el DOM y Chrome: lo que ve cada punto del camino (objetivo, `relatedTarget`, fase
+`AT_TARGET` en los anfitriones aunque no burbujee) se fija al despachar, `composedPath()` solo oculta las sombras
+cerradas y el camino se corta donde objetivo y `relatedTarget` se ven igual; entrar y salir con el ratón sigue el árbol
+aplanado. Falta `window.event`, y el `pointerenter`/`mouseenter` del documento al entrar el ratón en la ventana.
+`elementsFromPoint` da los antepasados del nodo de encima, estén o no bajo el punto.
+
 Custom elements y Shadow DOM, medidos con web-platform-tests (`custom-elements`, `shadow-dom` y `dom`), antes y después
 de incorporarlos: `custom-elements` del 0,4 % al 70,2 % (3 169 de 4 514 subpruebas), `shadow-dom` del 2,7 % al 34 % (366 de 1 078) y `dom`
 del 61,4 % al 62,1 %. Lo que falta en `shadow-dom` es sobre todo foco, `relatedTarget` y propuestas aún en borrador.
@@ -326,8 +332,7 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
   `document.getSelection()` apunta al anfitrión (con el texto y el `type` de verdad), `shadowRoot.getSelection()` enseña
   lo de dentro, `getComposedRanges({shadowRoots})` solo entra en las raíces que se le pasan, `getTargetRanges()` va vacío
   y `relatedTarget` se redirige. Difiere de Chrome: nodos de dentro puestos por un script con `document.getSelection()` no
-  se devuelven, mover el `Range` redirigido no mueve la selección, y los eventos cuyo `relatedTarget` redirigido coincide
-  con su objetivo sí salen de la sombra. No está: arrastrar el texto seleccionado; escribir con JavaScript
+  se devuelven y mover el `Range` redirigido no mueve la selección. No está: arrastrar el texto seleccionado; escribir con JavaScript
   desactivado; el texto bidireccional (el cursor va en orden lógico); en texto girado o inclinado el cursor se pinta
   vertical (con `translate` y `scale`, cursor y pulsación van donde se ve). El deshacer propio es uno por documento y guarda 100 pasos.
 - Documento y globales de otras ventanas (ver Marcos, en rsmium); `document.write` fuera del análisis.
