@@ -787,6 +787,7 @@ global: WindowOptions.origin: Option<String>
 global: WindowOptions.pdf_viewer: bool
 global: WindowOptions.referrer: String
 global: WindowOptions.sandbox_navigation: Option<(bool, bool)>
+global: WindowOptions.sandboxed_forms: bool
 global: WindowOptions.sandboxed_origin: bool
 global: WindowOptions.task_time_limit: Duration
 global: WindowOptions.time_origin: f64
@@ -1189,6 +1190,7 @@ page: PageState.ready_state: &'static str
 page: PageState.referrer: String
 page: PageState.remote_media: bool
 page: PageState.sandbox_navigation: Option<(bool, bool)>
+page: PageState.sandboxed_forms: bool
 page: PageState.sandboxed_origin: bool
 page: PageState.scripts: crate::scripts::ScriptState
 page: PageState.scroll_restoration_manual: bool

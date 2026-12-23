@@ -1268,3 +1268,27 @@ fn un_meta_de_csp_en_un_marco_en_blanco_solo_rige_en_el() {
         "#,
     );
 }
+
+#[test]
+fn un_marco_sin_allow_forms_no_envia_ni_ejecuta_la_accion_javascript() {
+    // Como Chrome: ni validacion, ni `submit`, ni `javascript:`, ni `method=dialog`.
+    for (sandbox, expected) in [("allow-scripts allow-same-origin", ""), ("allow-scripts allow-same-origin allow-forms", "submit invalid dialog ran")] {
+        let (mut w, _) = window_with(
+            &format!("<!DOCTYPE html><body><iframe sandbox='{sandbox}'></iframe>"),
+            WindowOptions { url: "https://example.test/p".into(), ..Default::default() },
+        );
+        js(
+            &mut w,
+            "window.log = [];
+             const d = document.querySelector('iframe').contentDocument;
+             d.body.innerHTML = `<form id=j action=\"javascript:parent.log.push('ran')\"></form><form id=r><input required></form><form id=g method=dialog></form>`;
+             const [j, r, g] = d.forms;
+             j.onsubmit = () => log.push('submit');
+             r.elements[0].oninvalid = () => log.push('invalid');
+             g.onsubmit = () => log.push('dialog');
+             j.requestSubmit(); r.requestSubmit(); g.requestSubmit(); 1",
+        );
+        w.run_tasks(20);
+        assert_eq!(js(&mut w, "log.join(' ')"), expected, "{sandbox}");
+    }
+}

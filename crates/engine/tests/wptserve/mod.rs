@@ -1300,12 +1300,14 @@ impl Server {
             if authorized && let Some(a) = url_credentials(&url) {
                 sent.push(("Authorization".into(), format!("Basic {}", base64(a.as_bytes()))));
             }
-            if cors && needs_preflight(&method, &sent) {
+            // La consulta previa la deciden las cabeceras del autor: con las que pone la red
+            // (`Referer`, `Sec-Fetch-*`) toda peticion a otro origen la pediria.
+            if cors && needs_preflight(&method, &headers) {
                 // Fetch, "CORS-preflight fetch": `Accept: */*`, el metodo, las cabeceras no seguras (si
                 // hay) y el mismo `Referer`.
                 let mut pre_headers =
                     vec![("Accept".into(), "*/*".into()), ("Origin".into(), page_origin.to_string()), ("Access-Control-Request-Method".into(), method.clone())];
-                let names = unsafe_names(&sent);
+                let names = unsafe_names(&headers);
                 if !names.is_empty() {
                     pre_headers.push(("Access-Control-Request-Headers".into(), names.join(",")));
                 }
@@ -1314,7 +1316,7 @@ impl Server {
                 }
                 let pre = Request { method: "OPTIONS", url: &url, headers: pre_headers, body: &[] };
                 let p = self.respond(&pre);
-                if !(200..300).contains(&p.status) || !cors_allowed(&p, page_origin, req) || !preflight_allows(&p, &method, &sent, req) {
+                if !(200..300).contains(&p.status) || !cors_allowed(&p, page_origin, req) || !preflight_allows(&p, &method, &headers, req) {
                     return Outcome::NetworkError;
                 }
             }
@@ -1356,6 +1358,10 @@ impl Server {
                     return Outcome::NetworkError;
                 }
                 let Ok(next) = url.join(loc) else { return Outcome::NetworkError };
+                // Fetch: en modo CORS no se sigue a una URL con usuario hacia otro origen.
+                if req.mode == RequestMode::Cors && url_credentials(&next).is_some() && (cors || next.origin().serialize() != document) {
+                    return Outcome::NetworkError;
+                }
                 if !rsm_webapi::csp_redirect_allowed(csp_src, &next, &doc) {
                     return Outcome::CspBlocked(next.origin().serialize());
                 }
@@ -1574,7 +1580,9 @@ fn needs_preflight(method: &str, headers: &[(String, String)]) -> bool {
 
 /// Comprobacion CORS de una respuesta (Fetch, "CORS check").
 fn cors_allowed(r: &Reply, origin: &str, req: &FetchRequest) -> bool {
-    let Some(acao) = r.header("Access-Control-Allow-Origin") else { return false };
+    // Repetida no vale.
+    let mut all = r.headers.iter().filter(|h| h.0.eq_ignore_ascii_case("Access-Control-Allow-Origin"));
+    let (Some((_, acao)), None) = (all.next(), all.next()) else { return false };
     let include = req.credentials == Credentials::Include;
     if acao == "*" {
         return !include;
@@ -1626,6 +1634,27 @@ mod pruebas {
         assert!(unsafe_names(&h(&[("Content-Type", "text/plain;charset=utf-8"), ("Accept", "x"), ("Origin", "o")])).is_empty());
         assert_eq!(unsafe_names(&h(&[("X-Test", "1"), ("content-type", "application/json"), ("x-test", "2")])), ["content-type", "x-test"]);
         assert!(needs_preflight("PUT", &[]) && !needs_preflight("POST", &[]));
+    }
+
+    #[test]
+    fn una_peticion_simple_a_otro_origen_no_pide_permiso_antes() {
+        // Este archivo no contesta a `OPTIONS` con las cabeceras que permite.
+        let req = FetchRequest {
+            url: "http://www1.web-platform.test/Cargo.toml?pipe=header(Access-Control-Allow-Origin,*)".into(),
+            mode: RequestMode::Cors,
+            destination: Destination::Empty,
+            credentials: Credentials::SameOrigin,
+            referrer_policy: None,
+            method: "GET".into(),
+            headers: Vec::new(),
+            body: None,
+            cache: rsm_engine::host::CacheMode::Default,
+            redirect: RedirectMode::Follow,
+            keepalive: false,
+            worker: 0,
+            paced: false,
+        };
+        assert!(matches!(server().fetch("http://web-platform.test/a.html", &req, &[]), Outcome::Response(..)));
     }
 
     #[test]

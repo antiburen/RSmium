@@ -225,9 +225,9 @@ impl Clock {
     }
 }
 
-/// Del `sandbox` del documento: si lo deja con origen opaco y lo que le deja navegar (ver
-/// `WindowOptions::sandbox_navigation`).
-pub(crate) type Sandbox = (bool, Option<(bool, bool)>);
+/// Del `sandbox` del documento: si lo deja con origen opaco, lo que le deja navegar (ver
+/// `WindowOptions::sandbox_navigation`) y si lo deja sin formularios.
+pub(crate) type Sandbox = (bool, Option<(bool, bool)>, bool);
 
 /// Ventana de scripts de un documento, con lo que comparte con su `Host`.
 pub(crate) struct Script {
@@ -251,7 +251,7 @@ impl Script {
         frame: Option<&host::FrameOptions>,
         env: (host::Waker, std::sync::Arc<rsm_text::FontDb>, Option<(&mut w::Agent, u32)>, Sandbox),
     ) -> Result<Script, String> {
-        let ((url, content_type, charset), (start, time), (waker, fonts, agent, (opaque, sandbox_navigation))) = (doc, clock, env);
+        let ((url, content_type, charset), (start, time), (waker, fonts, agent, (opaque, sandbox_navigation, sandboxed_forms))) = (doc, clock, env);
         let loan: Loan<View> = Rc::default();
         let q: Rc<RefCell<Queue>> = Rc::default();
         // El reloj de la pagina cuenta desde que se pidio el documento: lo que tardo la respuesta ya
@@ -291,6 +291,7 @@ impl Script {
             origin: if opaque { Some("null".to_string()) } else { frame.map(|f| f.origin.clone()) },
             sandboxed_origin: opaque,
             sandbox_navigation,
+            sandboxed_forms,
             base_url: frame.filter(|f| !f.base.is_empty() && url.scheme() == "about").map(|f| f.base.clone()),
             budget: o.budget.clone(),
             canvas_noise: o.canvas_noise,
