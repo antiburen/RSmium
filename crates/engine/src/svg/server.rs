@@ -100,7 +100,7 @@ impl Renderer<'_> {
     }
 
     /// El estado de un elemento por la herencia de sus antecesores, no por quien lo referencia.
-    fn inherited_state(&self, n: NodeId) -> State {
+    pub(super) fn inherited_state(&self, n: NodeId) -> State {
         let mut chain = vec![n];
         let mut cur = n;
         while let Some(p) = self.doc.get(cur).and_then(|x| x.parent()) {

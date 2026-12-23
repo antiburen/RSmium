@@ -1089,6 +1089,10 @@ fn split_run(c: &InlineContent, run: u32, hangs: bool, proto: Seg, out: &mut Vec
     let r = &c.runs[run as usize];
     let (g0, g1) = r.glyphs;
     let n = g1 - g0;
+    // Un tramo sin glifos (solo controles de direccion) no tiene palabras.
+    if n == 0 {
+        return;
+    }
     let rtl = r.rtl();
     let at = |i: u32| if rtl { g1 - 1 - i } else { g0 + i };
     let bytes = c.text.as_bytes();

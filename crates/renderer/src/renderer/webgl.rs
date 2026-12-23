@@ -12,8 +12,9 @@
 //!
 //! Mientras el proceso de GPU arranca, el final de una tarea no presenta los lienzos (quedan
 //! pendientes hasta que llega, ver [`crate::renderer::formats::Gate::ready`]) y solo espera quien
-//! pide un dato (`readPixels`), como en Chrome. Esa espera es nuestra, no de la pagina: el hilo
-//! lector contesta los `Ping` del navegador mientras dura ([`GlLink::answers_ping`]).
+//! pide un dato (`readPixels`), como en Chrome. Esa espera es nuestra, no de la pagina: mientras
+//! dura se le dice cada poco al navegador, que no la cuenta como silencio
+//! ([`GlLink::counts_as_waiting`]).
 //! Tampoco se espera por una pagina que el navegador cerro o que ya carga otro documento: lo ve el
 //! hilo lector ([`page_message`]) y la espera termina (si no, el hilo principal, con todas las
 //! paginas del proceso, quedaria parado).
@@ -51,13 +52,13 @@ pub struct GlLink {
     engine: Mutex<Engine>,
 }
 
-/// Lo que decide quien contesta los `Ping` ([`GlLink::answers_ping`]).
+/// Lo que decide si una espera se le dice al navegador ([`GlLink::counts_as_waiting`]).
 #[derive(Default)]
 struct Engine {
     /// El hilo del motor esta en una entrega a WebGL (que puede esperar).
     delivering: bool,
-    /// Primer `Ping` que el hilo lector miro con el motor esperando desde que el proceso de GPU
-    /// dejo de estar arrancado: el tope es de todo ese arranque, no de cada espera.
+    /// Primera vez que se le dijo desde que el proceso de GPU dejo de estar arrancado: el tope es
+    /// de todo ese arranque, no de cada espera.
     covered_since: Option<Instant>,
 }
 
@@ -90,16 +91,10 @@ pub fn page_message(m: &rsm_protocol::ToRenderer) {
     }
 }
 
-/// Lo mas que se contestan los `Ping` por un arranque del proceso de GPU. El arranque del proceso de GPU no
-/// tiene tope de reloj (mientras avance); uno en frio, con las comprobaciones de firmas de lo que
-/// el controlador inyecta, pasa de los 20 s.
+/// Lo mas que una pagina espera a un proceso de GPU que arranca sin que cuente como silencio, por
+/// arranque. El arranque no tiene tope de reloj (mientras avance); uno en frio, con las
+/// comprobaciones de firmas de lo que el controlador inyecta, pasa de los 20 s.
 const GPU_WAIT_CAP: Duration = Duration::from_secs(60);
-
-/// Lo llama el hilo lector con cada mensaje: la respuesta, si la tiene que dar el
-/// ([`GlLink::answers_ping`]).
-pub fn answers_ping(m: &rsm_protocol::ToRenderer) -> Option<ToBrowser> {
-    LINK.get()?.answers_ping(m, super::formats::gate().ready(), GPU_WAIT_CAP, Instant::now())
-}
 
 /// Lo llama el hilo lector con cada `ToRenderer::Gl`.
 pub fn deliver(ctx: u32, data: Vec<u8>) {
@@ -153,23 +148,23 @@ impl GlLink {
         f()
     }
 
-    /// Desde el hilo que lee el canal, con cada mensaje: la respuesta a un `Ping` si la tiene que dar el, porque el
-    /// hilo del motor espera a un proceso de GPU que aun arranca (`ready` falso, en su primer
-    /// arranque o al relanzarse). En total como mucho `cap` por arranque, sean cuantas sean las
-    /// esperas; con el proceso arrancado, una pagina ocupada en WebGL es como cualquier otra.
-    fn answers_ping(&self, m: &rsm_protocol::ToRenderer, ready: bool, cap: Duration, now: Instant) -> Option<ToBrowser> {
+    /// Si lo que se esta esperando se le dice al navegador para que no lo cuente como silencio:
+    /// solo mientras la pagina (el hilo del motor, no un worker) esta en una entrega y el proceso
+    /// de GPU aun arranca (`ready` falso, en su primer arranque o al relanzarse). En total como
+    /// mucho `cap` por arranque, sean cuantas sean las esperas; con el proceso arrancado, una
+    /// pagina ocupada en WebGL es como cualquier otra.
+    fn counts_as_waiting(&self, ready: bool, cap: Duration, now: Instant) -> bool {
         let mut e = lock(&self.engine);
         if ready {
             // El siguiente arranque (un relanzamiento) estrena tope.
             e.covered_since = None;
-            return None;
+            return false;
         }
-        let rsm_protocol::ToRenderer::Ping { seq } = m else { return None };
         if !e.delivering {
-            return None;
+            return false;
         }
         let since = *e.covered_since.get_or_insert(now);
-        (now.saturating_duration_since(since) < cap).then_some(ToBrowser::Pong { seq: *seq })
+        now.saturating_duration_since(since) < cap
     }
 
     fn deliver(&self, ctx: u32, data: Vec<u8>) {
@@ -180,6 +175,12 @@ impl GlLink {
     /// Ver [`page_message`].
     fn page_message(&self, m: &rsm_protocol::ToRenderer) {
         use rsm_protocol::ToRenderer as T;
+        // Arrancado: el siguiente arranque estrena tope aunque entre medias nadie haya esperado.
+        if let T::MediaFormats { formats } = m
+            && formats.iter().any(|s| s == rsm_media::mime::GPU_READY)
+        {
+            lock(&self.engine).covered_since = None;
+        }
         let changed = {
             let mut pages = lock(&self.pages);
             match *m {
@@ -250,10 +251,22 @@ impl GlLink {
         Some(owed)
     }
 
-    fn wait<'a>(&self, g: std::sync::MutexGuard<'a, HashMap<u32, Vec<u8>>>) -> std::sync::MutexGuard<'a, HashMap<u32, Vec<u8>>> {
+    /// Espera a que llegue algo. Si es la pagina la que espera a un proceso de GPU que arranca, se
+    /// lo dice cada poco al navegador ([`Self::counts_as_waiting`]): no es que no responda. Lo
+    /// dice el hilo que este en la espera: con el turno en manos de un worker, el del motor esta
+    /// parado en `busy` y avisa el worker.
+    fn wait<'a>(&'a self, g: std::sync::MutexGuard<'a, HashMap<u32, Vec<u8>>>) -> std::sync::MutexGuard<'a, HashMap<u32, Vec<u8>>> {
         #[cfg(test)]
         self.waits.fetch_add(1, Ordering::AcqRel);
-        self.cv.wait(g).unwrap_or_else(|p| p.into_inner())
+        let (g, slept) = self.cv.wait_timeout(g, super::WAIT_NOTICE).unwrap_or_else(|p| p.into_inner());
+        if !slept.timed_out() {
+            return g;
+        }
+        drop(g);
+        if self.counts_as_waiting(super::formats::gate().ready(), GPU_WAIT_CAP, Instant::now()) {
+            super::still_waiting(&self.chan);
+        }
+        lock(&self.slots)
     }
 
     /// Una peticion ya enviada se deja de esperar si nadie va a usar la respuesta, salvo una
@@ -380,7 +393,7 @@ impl GlLink {
     }
 
     /// Como [`Self::backend`], para el hilo del motor: no presenta mientras el proceso de GPU
-    /// arranca y sus esperas quedan marcadas para los `Ping`.
+    /// arranca y sus esperas se marcan como las de la pagina.
     pub fn page_backend(self: &Arc<Self>, page: PageId, doc: DocumentId) -> Box<dyn rsm_webapi::WebGlBackend> {
         let ctx = self.context_id();
         let (me, poster) = (self.clone(), self.clone());
@@ -482,45 +495,52 @@ mod tests {
         assert_eq!(rx.recv_timeout(CAP), Ok(Some(vec![7])));
     }
 
-    /// Mientras el hilo del motor espera a un proceso de GPU que arranca, los `Ping` los contesta
-    /// el hilo lector, hasta un tope por arranque que varias esperas seguidas comparten; no antes ni
-    /// despues de esperar, ni con el proceso ya arrancado (una pagina que solo pide datos es como
-    /// cualquier otra pagina ocupada). Los instantes se dan: no se mide ningun tiempo.
+    /// Mientras la pagina espera a un proceso de GPU que arranca, la espera no cuenta como
+    /// silencio, hasta un tope por arranque que varias esperas seguidas comparten; no antes ni
+    /// despues de esperar, ni la de un worker, ni con el proceso ya arrancado (una pagina que solo
+    /// pide datos es como cualquier otra pagina ocupada). Los instantes se dan: no se mide ningun
+    /// tiempo.
     #[test]
-    fn pings_are_answered_only_while_the_gpu_starts_and_up_to_one_cap() {
-        let (ours, browser) = Channel::pair().unwrap();
-        let link = Arc::new(GlLink::new(Arc::new(ours)));
-        let ping = ToRenderer::Ping { seq: 3 };
-        let pong = Some(ToBrowser::Pong { seq: 3 });
+    fn a_wait_is_not_silence_only_while_the_gpu_starts_and_up_to_one_cap() {
+        let (ours, _browser) = Channel::pair().unwrap();
+        let link = GlLink::new(Arc::new(ours));
         let t0 = Instant::now();
         let at = |s: u64| t0 + Duration::from_secs(s);
         let cap = Duration::from_secs(60);
-        let asks = |ready: bool, s: u64| link.answers_ping(&ping, ready, cap, at(s));
-        // Una espera del motor, con lo que se contesta mientras dura.
-        let waiting = |checks: &dyn Fn()| {
-            let l = link.clone();
-            let t = std::thread::spawn(move || l.on_engine(|| l.ask(1, 1, 7, vec![1])));
-            // Enviada la peticion, el hilo ya espera.
-            browser.recv().unwrap();
-            checks();
-            link.deliver(7, vec![9]);
-            assert_eq!(t.join().unwrap(), Some(vec![9]));
-        };
-        assert_eq!(asks(false, 0), None, "nadie espera");
-        waiting(&|| {
-            assert_eq!(asks(false, 1), pong);
-            assert_eq!(link.answers_ping(&ToRenderer::Shutdown {}, false, cap, at(1)), None);
-        });
-        assert_eq!(asks(false, 2), None, "ya no espera");
+        let asks = |ready: bool, s: u64| link.counts_as_waiting(ready, cap, at(s));
+        assert!(!asks(false, 0), "nadie espera");
+        // La de un worker no pasa por `on_engine`: nada cambia.
+        link.on_engine(|| assert!(asks(false, 1)));
+        assert!(!asks(false, 2), "ya no espera");
         // Las esperas siguientes del mismo arranque no estrenan tope.
-        waiting(&|| assert_eq!(asks(false, 60), pong));
-        waiting(&|| assert_eq!(asks(false, 61), None, "pasado el tope"));
-        // Un relanzamiento es otro arranque: basta con que entre medias llegara cualquier mensaje
-        // con el proceso arrancado.
-        assert_eq!(link.answers_ping(&ToRenderer::Shutdown {}, true, cap, at(70)), None);
-        waiting(&|| assert_eq!(asks(false, 500), pong));
-        // Arrancado: ninguna espera se contesta por el motor.
-        waiting(&|| assert_eq!(asks(true, 501), None));
+        link.on_engine(|| assert!(asks(false, 60)));
+        link.on_engine(|| assert!(!asks(false, 61), "pasado el tope"));
+        // Un relanzamiento es otro arranque: basta con que entre medias se anunciara el proceso
+        // arrancado, sin que nadie esperase.
+        let formats = |names: &[&str]| ToRenderer::MediaFormats { formats: names.iter().map(|s| s.to_string()).collect() };
+        link.page_message(&formats(&["mp4"]));
+        link.on_engine(|| assert!(!asks(false, 62), "el mismo arranque"));
+        link.page_message(&formats(&["mp4", rsm_media::mime::GPU_READY]));
+        link.on_engine(|| assert!(asks(false, 500)));
+        // Arrancado: ninguna espera se descuenta, y vista una con el proceso arrancado, la
+        // siguiente estrena tope.
+        link.on_engine(|| assert!(!asks(true, 501)));
+        link.on_engine(|| assert!(asks(false, 900)));
+    }
+
+    /// La espera de la pagina por una respuesta se le dice al navegador (en las pruebas no se ha
+    /// anunciado el proceso de GPU arrancado).
+    #[test]
+    fn a_page_wait_tells_the_browser() {
+        let (ours, browser) = Channel::pair().unwrap();
+        let link = Arc::new(GlLink::new(Arc::new(ours)));
+        let l = link.clone();
+        let page = std::thread::spawn(move || l.on_engine(|| l.ask(1, 1, 7, vec![1])));
+        assert!(matches!(ToBrowser::decode(&browser.recv().unwrap()), Ok(ToBrowser::Gl { ctx: 7, .. })));
+        // Llega cuando llega: solo un cuelgue la pararia.
+        assert!(matches!(ToBrowser::decode(&browser.recv().unwrap()), Ok(ToBrowser::Waited {})));
+        link.deliver(7, vec![9]);
+        assert_eq!(page.join().unwrap(), Some(vec![9]));
     }
 
     /// Lo que mandan `flush` y `fenceSync` no espera respuesta: con un

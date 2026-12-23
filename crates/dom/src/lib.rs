@@ -199,6 +199,8 @@ pub struct Document {
     /// Hojas adoptadas (`adoptedStyleSheets`) por raiz de arbol, opacas para este crate.
     adopted: FastMap<NodeId, Vec<std::rc::Rc<dyn std::any::Any>>>,
     adopted_version: u64,
+    /// Version del ultimo cambio que puede tocar las hojas de los arboles de sombra.
+    shadow_sheets_version: u64,
     /// Asignaciones manuales (`slot.assign()`).
     manual: FastMap<NodeId, Vec<NodeId>>,
     slot_changes: Vec<NodeId>,
@@ -235,6 +237,7 @@ impl Document {
             flat_changes: Default::default(),
             adopted: Default::default(),
             adopted_version: 0,
+            shadow_sheets_version: 0,
             manual: Default::default(),
             slot_changes: Vec::new(),
             quirks_mode: QuirksMode::default(),
@@ -333,6 +336,10 @@ impl Document {
     /// `attr`: el unico atributo que va a cambiar, si se sabe.
     fn data_mut_as(&mut self, id: NodeId, attr: Option<&str>) -> Option<&mut NodeData> {
         self.version += 1;
+        // Un `<style>` o el texto de uno.
+        if !self.shadows.is_empty() && (self.is_style(id) || self.get(id).and_then(|n| n.parent()).is_some_and(|p| self.is_style(p))) {
+            self.shadow_sheets_version = self.version;
+        }
         if let Some(e) = self.element(id) {
             // Puede cambiar su `id` o su `name` (o dejar de ser un elemento).
             self.id_touch(id, Some(e));

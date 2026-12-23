@@ -183,6 +183,11 @@ pub fn dispatch_trusted(cx: &Cx, rt: &mut Runtime, target: Option<NodeId>, ev: &
                 e.set_num("deltaY", *delta_y);
                 e.set_num("deltaZ", *delta_z);
                 e.set_num("deltaMode", *delta_mode as f64);
+                // Los de antes: 120 por muesca, con el signo al reves (Chrome: 100 de delta).
+                let (x, y) = (-delta_x * 1.2, -delta_y * 1.2);
+                e.set_num("wheelDeltaX", x);
+                e.set_num("wheelDeltaY", y);
+                e.set_num("wheelDelta", events::wheel_delta(x, y));
             }
             TrustedEvent::Keyboard { key, code, location, repeat, is_composing, modifiers, key_code, char_code, .. } => {
                 e.set_str("key", Some(key.as_str().into()));

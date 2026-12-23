@@ -97,6 +97,7 @@ pub struct ClassBuilder {
     name: String,
     parent: Option<ClassId>,
     ctor: Option<HostFn>,
+    ctor_length: u32,
     methods: Vec<(String, u32, HostFn, bool)>,
     accessors: Vec<(String, Option<HostFn>, Option<HostFn>)>,
     named_get: Option<NamedGet>,
@@ -131,6 +132,11 @@ impl ClassBuilder {
     /// Funcion que atiende `new Clase(...)`. Sin ella, construir lanza TypeError.
     pub fn constructor(mut self, f: impl Fn(&mut Runtime, &CallInfo) -> HostResult + 'static) -> Self {
         self.ctor = Some(Rc::new(f));
+        self
+    }
+    /// El `length` del constructor: los argumentos que exige.
+    pub fn constructor_length(mut self, length: u32) -> Self {
+        self.ctor_length = length;
         self
     }
     /// Metodo de instancia (en el prototipo). Es enumerable, como en WebIDL.
@@ -1532,9 +1538,12 @@ impl Runtime {
         let name = b.name.clone();
         let ctor_fn: HostFn = match b.ctor {
             Some(f) => f,
-            None => Rc::new(|rt: &mut Runtime, _: &CallInfo| Err(rt.type_err("Illegal constructor"))),
+            None => {
+                let refused = format!("Failed to construct '{name}': Illegal constructor");
+                Rc::new(move |rt: &mut Runtime, call: &CallInfo| Err(rt.type_err(if call.new_target.is_some() { &refused } else { "Illegal constructor" })))
+            }
         };
-        let ctor = self.host_fn_object(&name, 0, ctor_fn, true);
+        let ctor = self.host_fn_object(&name, b.ctor_length, ctor_fn, true);
         self.heap.add_prop(ctor, atom::PROTOTYPE, 0, Value::obj(proto));
         self.def(proto, atom::CONSTRUCTOR, Value::obj(ctor), A_WC);
         self.tag(proto, &name);

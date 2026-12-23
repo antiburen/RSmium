@@ -115,10 +115,10 @@ pub(crate) fn check_pre_insert_in(
     if !matches!(pdata, NodeData::Document | NodeData::DocumentFragment | NodeData::Element(_)) {
         return Some((H, "The parent cannot have children."));
     }
-    if is_inclusive_ancestor(d, node, parent) {
+    // Tambien a traves de las sombras y los contenidos de plantilla.
+    if d.holds(node, parent) {
         return Some((H, "The new child element contains the parent."));
     }
-    // El contenido de una plantilla tampoco puede contener a la propia plantilla.
     if let Some(c) = child
         && parent_of_checked(d, c) != Some(parent)
     {
@@ -306,6 +306,37 @@ pub(crate) fn insert(cx: &Cx, rt: &mut Runtime, node: NodeId, parent: NodeId, ch
     Ok(())
 }
 
+/// Copia los nodos de un documento analizado aparte como hijos de `into`, sin pasos de
+/// insercion ni registros de mutacion: es para documentos que no se pintan ni cargan nada.
+pub fn copy_children(cx: &Cx, src: &Document, into: NodeId) {
+    let mut d = cx.doc_mut();
+    let mut templates = Vec::new();
+    let mut stack = vec![(src.root(), into)];
+    while let Some((s, t)) = stack.pop() {
+        let kids: Vec<NodeId> = src.children(s).collect();
+        for k in kids {
+            let mut data = src.get(k).map(|x| x.data.clone()).unwrap_or(NodeData::DocumentFragment);
+            let tc = if let NodeData::Element(e) = &mut data { e.template_contents.take() } else { None };
+            let c = d.create(data);
+            let _ = d.append(t, c);
+            if let Some(content) = tc {
+                let f = d.create(NodeData::DocumentFragment);
+                if let Some(e) = d.element_mut(c) {
+                    e.template_contents = Some(f);
+                }
+                templates.push((f, c));
+                stack.push((content, f));
+            }
+            stack.push((k, c));
+        }
+    }
+    drop(d);
+    let mut s = cx.s.borrow_mut();
+    for (f, t) in templates {
+        s.template_of.insert(f, t);
+    }
+}
+
 /// "append".
 pub fn append(cx: &Cx, rt: &mut Runtime, node: NodeId, parent: NodeId) -> Res<()> {
     pre_insert(cx, rt, node, parent, None)
@@ -329,6 +360,7 @@ pub(crate) fn remove(cx: &Cx, rt: &mut Runtime, node: NodeId, suppress: bool) ->
     cx.doc_mut().detach(node);
     if was_connected {
         (crate::areas::areas().fullscreen_after_remove)(cx);
+        crate::pointerlock::after_remove(cx);
     }
     {
         let main_root = cx.doc().root();
@@ -440,7 +472,8 @@ pub fn set_attribute(cx: &Cx, rt: &mut Runtime, el: NodeId, ns: Option<rsm_dom::
 }
 
 /// Quita un atributo. Devuelve su valor anterior.
-pub(crate) fn remove_attribute(cx: &Cx, rt: &mut Runtime, el: NodeId, ns: Option<rsm_dom::Atom>, local: &str) -> Res<Option<String>> {
+#[doc(hidden)] // interno de rsm-webapi
+pub fn remove_attribute(cx: &Cx, rt: &mut Runtime, el: NodeId, ns: Option<rsm_dom::Atom>, local: &str) -> Res<Option<String>> {
     let local_atom = rsm_dom::Atom::new(local);
     let old = {
         let d = cx.doc();

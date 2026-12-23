@@ -69,7 +69,12 @@ pub struct Areas {
     pub cache_relay_gone: fn(&Cx, u32),
     pub media_element: fn(Cls) -> Cls,
     pub media_video: fn(Cls) -> Cls,
+    /// Los miembros de Picture in Picture de `Document` y de `ShadowRoot`.
+    pub media_document: fn(Cls) -> Cls,
+    pub media_shadow_root: fn(Cls) -> Cls,
     pub media_track_element: fn(Cls) -> Cls,
+    /// Un script metio un `<track>` en su elemento.
+    pub media_track_inserted: fn(&Cx, &mut Runtime, NodeId) -> Res<()>,
     /// `navigator.mediaSession`.
     pub media_session: fn(&Cx, &mut Runtime, Value) -> HostResult,
     pub media_audio_ctor: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult,
@@ -88,6 +93,8 @@ pub struct Areas {
     pub perf_register: Register,
     pub perf_register_observers: Register,
     pub perf_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>,
+    /// `ReadableStream`, `WritableStream`, `TransformStream` y los suyos, en ventanas y workers.
+    pub streams_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>,
     /// Empieza una peticion que tendra su entrada de Resource Timing (URL y `initiatorType`).
     pub perf_request: fn(&Cx, &mut Runtime, crate::host::RequestId, &str, &'static str) -> Res<()>,
     /// `securitypolicyviolation`: directiva, lo negado, la politica, la muestra y si es de solo aviso.
@@ -199,7 +206,10 @@ static SIN_AREAS: Areas = Areas {
     cache_relay_gone: |_, _| {},
     media_element: |c| c,
     media_video: |c| c,
+    media_document: |c| c,
+    media_shadow_root: |c| c,
     media_track_element: |c| c,
+    media_track_inserted: |_, _, _| Ok(()),
     media_session: |_, _, _| Ok(Value::UNDEFINED),
     media_audio_ctor: |cx, rt, _| Err(cx.type_error(rt, "Illegal constructor")),
     is_media_source: |_| false,
@@ -210,6 +220,7 @@ static SIN_AREAS: Areas = Areas {
     perf_register: |_, _, _| Ok(()),
     perf_register_observers: |_, _, _| Ok(()),
     perf_install: |_, _| Ok(()),
+    streams_install: |_, _| Ok(()),
     perf_request: |_, _, _, _, _| Ok(()),
     csp_violation: |_, _, _, _, _, _, _| Ok(()),
     fonts_install: |_, _| Ok(()),
@@ -275,6 +286,21 @@ pub struct Pending {
     pub session: Session,
     /// `requestVideoFrameCallback` pendientes: elemento, numero y funcion.
     pub video_callbacks: Vec<(NodeId, u32, Rooted)>,
+    /// El video de este documento que esta en la ventana flotante.
+    pub pip: Option<PictureInPicture>,
+    /// Las ventanas pedidas y sin contestar (el video y la promesa de `requestPictureInPicture`;
+    /// sin ella, el menu contextual) y `exitPictureInPicture`.
+    pub pip_asked: Vec<(NodeId, Option<Rooted>)>,
+    pub pip_exits: Vec<Rooted>,
+}
+
+/// Un video en la ventana flotante.
+pub struct PictureInPicture {
+    pub node: NodeId,
+    /// Su `PictureInPictureWindow`, con su numero y su tamano.
+    pub window: Rooted,
+    pub serial: u32,
+    pub size: (u32, u32),
 }
 
 /// El archivo WebVTT de un `<track>` mientras llega.

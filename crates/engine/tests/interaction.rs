@@ -432,3 +432,60 @@ fn range_rects_list_the_selected_text_lines() {
     assert_eq!(t.js("var r = document.createRange(); r.setStart(d, 1); r.setEnd(d, 1); f(r)"), "");
     assert_eq!(t.js("var r = document.createRange(); r.setStart(d.firstChild, 1); r.setEnd(d, 2); f(r)"), "11 1 39 22;0 34 10 10");
 }
+
+/// La rueda como la ven los guiones antiguos: `wheelDelta` (120 por muesca, con el signo al
+/// reves) y `mousewheel` donde no hay oyentes de `wheel`.
+#[test]
+fn wheel_legacy_delta_and_mousewheel() {
+    let mut t = Test::scripted();
+    t.load(
+        "<!DOCTYPE html><style>body{margin:0}div{height:200px}</style><body><div id=a></div><script>
+         const f = e => console.log([e.type, e.currentTarget.id || e.currentTarget.nodeName, e.deltaY, e.wheelDelta, e.wheelDeltaX, e.wheelDeltaY].join(' '));
+         a.addEventListener('mousewheel', f);
+         document.body.addEventListener('wheel', f);
+         document.body.addEventListener('mousewheel', f);
+         document.onmousewheel = f;
+         </script>",
+    );
+    t.tick(10).paint();
+    t.input(InputEvent::Wheel { x: 10, y: 10, dx: 0.0, dy: -1.0, precise: false, mods: Modifiers::default() });
+    assert_eq!(t.logs(), ["mousewheel a 100 -120 0 -120", "wheel BODY 100 -120 0 -120", "mousewheel #document 100 -120 0 -120"]);
+    // Uno construido no tiene `mousewheel`, y sus antiguos son los nuevos (como Chrome).
+    let made = "const e = new WheelEvent('wheel', { deltaY: 100, deltaX: -40 }); a.dispatchEvent(e); [e.wheelDelta, e.wheelDeltaX, e.wheelDeltaY, 'onmousewheel' in window].join(',')";
+    assert_eq!(t.js(made), "100,-40,100,true");
+    assert_eq!(t.logs().len(), 3);
+}
+
+/// Texto cuyo tramo de derecha a izquierda no tiene ningun glifo: solo controles de direccion.
+#[test]
+fn bidi_controls_without_glyphs_are_laid_out() {
+    for text in [
+        "&#x202e;",
+        "a&#x202e;<b>&#x202c;</b>b",
+        "&#x2067;&#x2069;",
+        "<bdo dir=rtl>&#x202e;</bdo>x",
+        "<span dir=rtl>&#x200f;</span> <i>&#x202e;</i>",
+        "&#x202e;&#x200b;",
+    ] {
+        for style in ["", "width:0", "white-space:pre-wrap", "direction:rtl", "text-align:justify"] {
+            let mut t = Test::scripted();
+            t.load(&format!("<!DOCTYPE html><p id=p style='{style}'>{text}</p><p id=q>fin</p>")).paint();
+            assert_eq!(t.js("document.getElementById('q').textContent"), "fin", "{text} {style}");
+        }
+    }
+}
+
+/// Un campo mas pequeno que el cursor se puede enfocar y escribir.
+#[test]
+fn a_field_smaller_than_its_caret_takes_text() {
+    for tag in ["input", "textarea"] {
+        for size in ["width:0;height:0", "width:.5px;height:1px", "width:1px;height:3px;line-height:20px"] {
+            let mut t = Test::scripted();
+            t.load(&format!("<!DOCTYPE html><{tag} id=f style='{size};padding:0;border:0'></{tag}>")).paint();
+            t.js("document.getElementById('f').focus()");
+            t.text("hola").key(Key::Left).key_with(Key::Home, Modifiers { ctrl: true, ..Modifiers::default() }).text("y ").key(Key::End);
+            t.paint();
+            assert_eq!(t.js("document.getElementById('f').value"), "y hola", "{tag} {size}");
+        }
+    }
+}

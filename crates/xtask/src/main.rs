@@ -8,6 +8,7 @@
 mod alcance;
 mod api;
 mod archivos;
+mod asignaciones;
 mod capas;
 mod codificaciones;
 mod comprobar;
@@ -26,6 +27,7 @@ mod proceso;
 mod protocolo;
 mod rust;
 mod suites;
+mod tabla;
 mod toml;
 mod vigilar;
 
@@ -62,6 +64,11 @@ cargo x <orden>
   suites [--solo <suite>] [--salida <archivo>] [--exigir]
       Ejecuta las suites externas disponibles (variables RSM_TEST262_DIR, RSM_WPT_DIR,
       RSM_HTML5LIB_DIR) y compara con los minimos. Con --exigir falla si falta alguna.
+  tabla [--rapida] [--paralelo N] [--salida <archivo>]
+      Toda la tabla de pruebas/minimos.txt en partes a la vez (4 por omision); la parte que baja se
+      repite a solas y solo se dice lo que esta por debajo, inestable u omitido. Con --rapida, el
+      subconjunto de menos de diez minutos (CSSOM, observadores, medios, wasm y pdf). Con --salida,
+      escribe las cifras medidas. Mismas variables que `suites`.
   minimos comparar <resultados>
       Compara un archivo de resultados (`suite clave valor`) con pruebas/minimos.txt.
 
@@ -129,6 +136,7 @@ fn main() -> ExitCode {
                 ejecucion::Veredicto::Inestable => ExitCode::from(3),
             };
         }
+        Some("tabla") => tabla::ejecutar(&raiz, tiene("--rapida"), valor("--paralelo").as_deref(), valor("--salida").as_deref()),
         Some("suites") => probar::suites(&raiz, valor("--solo").as_deref(), valor("--salida").as_deref(), tiene("--exigir")),
         Some("minimos") if args.get(1).map(String::as_str) == Some("comparar") => comparar_minimos(&raiz, args.get(2)),
         Some("vigilar-pruebas") => vigilar_pruebas(&raiz, args.get(1)),

@@ -253,6 +253,11 @@ dll_api! { pub struct User32 from "user32.dll" {
     fn ClientToScreen(h: HWND, p: *mut POINT) -> BOOL;
     fn SystemParametersInfoW(action: u32, param: u32, pv: *mut c_void, ini: u32) -> BOOL;
     fn GetForegroundWindow() -> HWND;
+    fn ClipCursor(r: *const RECT) -> BOOL;
+    fn GetCursorPos(p: *mut POINT) -> BOOL;
+    fn SetCursorPos(x: i32, y: i32) -> BOOL;
+    fn RegisterRawInputDevices(devices: *const c_void, count: u32, size: u32) -> BOOL;
+    fn GetRawInputData(input: HANDLE, command: u32, data: *mut c_void, size: *mut u32, header: u32) -> u32;
     fn FillRect(dc: HDC, r: *const RECT, brush: HANDLE) -> i32;
     fn GetWindowPlacement(h: HWND, p: *mut WINDOWPLACEMENT) -> BOOL;
     fn SetWindowPlacement(h: HWND, p: *const WINDOWPLACEMENT) -> BOOL;

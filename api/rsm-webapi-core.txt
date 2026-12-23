@@ -112,17 +112,24 @@ areas: Areas.uadata_register: Register
 areas: Areas.wasm_register: Register
 areas: Areas.webgl_context: fn(&Cx, &mut Runtime, Option<NodeId>, Value, Value, Value, Value, bool) -> HostResult
 areas: Areas.webgl_register: Register
-areas: Areas.webgl_snapshot: fn(&Cx, &mut Runtime, Value) -> Res<Option<crate::Bitmap>>, pub webgl_is_global: fn(&str) -> bool, pub lazy_is_global: fn(&str) -> bool, pub lazy_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub cache_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub cache_relay: fn(&Cx, u32, Vec<u8>), pub cache_relay_gone: fn(&Cx, u32), pub media_element: fn(Cls) -> Cls, pub media_video: fn(Cls) -> Cls, pub media_track_element: fn(Cls) -> Cls, pub media_session: fn(&Cx, &mut Runtime, Value) -> HostResult, pub media_audio_ctor: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult, pub is_media_source: fn(&ObjData) -> bool, pub cites_node: fn(&ObjData, &dyn Fn(&NodeId) -> bool) -> bool, pub worker_main: fn(crate::worker::Init), pub crypto_key_of: fn(&Cx, &Runtime, Value) -> Option<Arc<rsm_crypto::Key>>, pub crypto_wrap_key: fn(&Cx, &mut Runtime, Arc<rsm_crypto::Key>) -> Res<Value>, pub perf_register: Register, pub perf_register_observers: Register, pub perf_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub perf_request: fn(&Cx, &mut Runtime, crate::host::RequestId, &str, &'static str) -> Res<()>, pub csp_violation: fn(&Cx, &mut Runtime, &str, &str, &str, &str, bool) -> Res<()>, pub cssom_register: Register, pub cssom_install: fn(&mut Runtime) -> Result<(), rsm_js::JsError>, pub style_mixin: fn(Cls) -> Cls, pub sheet_owner_mixin: fn(Cls) -> Cls, pub style_sheets: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult, pub computed_style: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult, pub sheet_id: fn(&Cx, &Runtime, Value) -> Option<u64>, pub constructed_sheet: fn(&ObjData) -> Option<u64>, pub fonts_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub audio_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub svg_graphics: fn(Cls) -> Cls, pub svg_geometry: fn(Cls) -> Cls, pub svg_text_content: fn(Cls) -> Cls, pub svg_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub frames_register: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub document_open: fn(&Cx, &mut Runtime) -> Res<bool>, pub document_close: fn(&Cx, &mut Runtime) -> Res<()>, pub content_window: fn(&Cx, &mut Runtime, NodeId) -> HostResult, pub content_document: fn(&Cx, &mut Runtime, NodeId) -> Res<Value>, pub is_window_proxy: fn(&Cx, &mut Runtime, Value) -> bool, pub window_top: fn(&Cx, &mut Runtime) -> HostResult, pub window_parent: fn(&Cx, &mut Runtime) -> HostResult, pub window_opener: fn(&Cx, &mut Runtime) -> HostResult, pub set_window_opener: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult, pub window_closing: fn(&Cx) -> bool, pub window_close: fn(&Cx), pub window_open: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult, pub fullscreen_element: fn(Cls) -> Cls, pub fullscreen_video: fn(Cls) -> Cls, pub fullscreen_document: fn(Cls) -> Cls, pub fullscreen_after_remove: fn(&Cx), pub fullscreen_run_events: fn(&Cx, &mut Runtime) -> Res<()>, pub fullscreen_shadow_element: fn(&Cx, &mut Runtime, NodeId) -> HostResult, pub traversal_register: Register, pub create_tree_walker: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult, pub create_node_iterator: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult, pub traversal_on_remove: fn(&Cx, &mut Runtime, NodeId) -> Res<()>, pub markup_register: Register, pub serialize_children: fn(&Cx, NodeId) -> String, pub serialize_outer: fn(&Cx, NodeId) -> String, pub parse_xml_fragment: fn(&Cx, &mut Runtime, NodeId, &str) -> Res<NodeId>,
+areas: Areas.webgl_snapshot: fn(&Cx, &mut Runtime, Value) -> Res<Option<crate::Bitmap>>, pub webgl_is_global: fn(&str) -> bool, pub lazy_is_global: fn(&str) -> bool, pub lazy_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub cache_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub cache_relay: fn(&Cx, u32, Vec<u8>), pub cache_relay_gone: fn(&Cx, u32), pub media_element: fn(Cls) -> Cls, pub media_video: fn(Cls) -> Cls, pub media_document: fn(Cls) -> Cls, pub media_shadow_root: fn(Cls) -> Cls, pub media_track_element: fn(Cls) -> Cls, pub media_track_inserted: fn(&Cx, &mut Runtime, NodeId) -> Res<()>, pub media_session: fn(&Cx, &mut Runtime, Value) -> HostResult, pub media_audio_ctor: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult, pub is_media_source: fn(&ObjData) -> bool, pub cites_node: fn(&ObjData, &dyn Fn(&NodeId) -> bool) -> bool, pub worker_main: fn(crate::worker::Init), pub crypto_key_of: fn(&Cx, &Runtime, Value) -> Option<Arc<rsm_crypto::Key>>, pub crypto_wrap_key: fn(&Cx, &mut Runtime, Arc<rsm_crypto::Key>) -> Res<Value>, pub perf_register: Register, pub perf_register_observers: Register, pub perf_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub streams_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub perf_request: fn(&Cx, &mut Runtime, crate::host::RequestId, &str, &'static str) -> Res<()>, pub csp_violation: fn(&Cx, &mut Runtime, &str, &str, &str, &str, bool) -> Res<()>, pub cssom_register: Register, pub cssom_install: fn(&mut Runtime) -> Result<(), rsm_js::JsError>, pub style_mixin: fn(Cls) -> Cls, pub sheet_owner_mixin: fn(Cls) -> Cls, pub style_sheets: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult, pub computed_style: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult, pub sheet_id: fn(&Cx, &Runtime, Value) -> Option<u64>, pub constructed_sheet: fn(&ObjData) -> Option<u64>, pub fonts_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub audio_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub svg_graphics: fn(Cls) -> Cls, pub svg_geometry: fn(Cls) -> Cls, pub svg_text_content: fn(Cls) -> Cls, pub svg_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub frames_register: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub document_open: fn(&Cx, &mut Runtime) -> Res<bool>, pub document_close: fn(&Cx, &mut Runtime) -> Res<()>, pub content_window: fn(&Cx, &mut Runtime, NodeId) -> HostResult, pub content_document: fn(&Cx, &mut Runtime, NodeId) -> Res<Value>, pub is_window_proxy: fn(&Cx, &mut Runtime, Value) -> bool, pub window_top: fn(&Cx, &mut Runtime) -> HostResult, pub window_parent: fn(&Cx, &mut Runtime) -> HostResult, pub window_opener: fn(&Cx, &mut Runtime) -> HostResult, pub set_window_opener: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult, pub window_closing: fn(&Cx) -> bool, pub window_close: fn(&Cx), pub window_open: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult, pub fullscreen_element: fn(Cls) -> Cls, pub fullscreen_video: fn(Cls) -> Cls, pub fullscreen_document: fn(Cls) -> Cls, pub fullscreen_after_remove: fn(&Cx), pub fullscreen_run_events: fn(&Cx, &mut Runtime) -> Res<()>, pub fullscreen_shadow_element: fn(&Cx, &mut Runtime, NodeId) -> HostResult, pub traversal_register: Register, pub create_tree_walker: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult, pub create_node_iterator: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult, pub traversal_on_remove: fn(&Cx, &mut Runtime, NodeId) -> Res<()>, pub markup_register: Register, pub serialize_children: fn(&Cx, NodeId) -> String, pub serialize_outer: fn(&Cx, NodeId) -> String, pub parse_xml_fragment: fn(&Cx, &mut Runtime, NodeId, &str) -> Res<NodeId>,
 areas: IdbState.out: RefCell<Vec<u8>>, pub stream: RefCell<Stream>, pub inbox: RefCell<VecDeque<Item>>, pub queued: Cell<bool>, pub woken: Cell<bool>, pub cleanup: Cell<bool>, pub installed: Cell<bool>, pub busy: Cell<bool>, pub activity: Cell<bool>, pub broken: Cell<bool>,
 areas: Pending.cue_serial: u64
 areas: Pending.last_time: HashMap<NodeId, f64>
 areas: Pending.next: u32
+areas: Pending.pip: Option<PictureInPicture>
+areas: Pending.pip_asked: Vec<(NodeId, Option<Rooted>)>
+areas: Pending.pip_exits: Vec<Rooted>
 areas: Pending.playing: HashMap<NodeId, Rooted>
 areas: Pending.promises: HashMap<u32, Rooted>
 areas: Pending.session: Session
 areas: Pending.track_fetches: HashMap<RequestId, TrackFetch>
 areas: Pending.undelivered: u32
 areas: Pending.video_callbacks: Vec<(NodeId, u32, Rooted)>
+areas: PictureInPicture.node: NodeId
+areas: PictureInPicture.serial: u32
+areas: PictureInPicture.size: (u32, u32)
+areas: PictureInPicture.window: Rooted
 areas: Session.handlers: Vec<(&'static str, Rooted)>
 areas: Session.playback: &'static str
 areas: TrackFetch.bytes: Vec<u8>
@@ -133,6 +140,7 @@ areas: fn install(a: Areas)
 areas: struct Areas
 areas: struct IdbState
 areas: struct Pending
+areas: struct PictureInPicture
 areas: struct Session
 areas: struct TrackFetch
 attrs: fn attr_of(cx: &Cx, rt: &Runtime, v: Value) -> Option<u64>
@@ -154,6 +162,7 @@ bind: fn list_from(cx: &Cx, rt: &mut Runtime, v: Value, max: usize) -> Res<Vec<V
 bind: fn need(cx: &Cx, rt: &mut Runtime, call: &CallInfo, n: usize, what: &str) -> Res<()>
 bind: fn num(n: f64) -> HostResult
 bind: fn opt_str(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<Option<String>>
+bind: fn own_list(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<Vec<Value>>
 bind: fn sv(rt: &mut Runtime, v: &str) -> HostResult
 bind: fn to_bool(rt: &Runtime, v: Value) -> bool
 bind: fn to_i32(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<i32>
@@ -300,7 +309,7 @@ cx: Listener.ty: Rc<str>
 cx: Slab.items: Vec<Option<(u32, ObjData)>>, free: Vec<u32>, serial: u32,
 cx: State.keeper_root: FastMap<u64, NodeId>
 cx: State.keeper_serial: u32
-cx: State.listeners: FastMap<u64, Vec<Listener>>, pub listener_serial: u64, pub layer_entries: u32, pub node_extra: FastMap<NodeId, crate::obj::NodeExtra>, pub docs: FastMap<NodeId, crate::obj::DocInfo>, pub owner_doc: FastMap<NodeId, NodeId>,
+cx: State.listeners: FastMap<u64, Vec<Listener>>, pub listener_serial: u64, pub layer_entries: u32, pub node_extra: FastMap<NodeId, crate::obj::NodeExtra>, pub docs: FastMap<NodeId, crate::obj::DocInfo>, pub written: FastMap<NodeId, (String, usize)>, pub owner_doc: FastMap<NodeId, NodeId>,
 cx: State.objs: Slab
 cx: State.pending_free: Vec<NodeId>
 cx: State.pins: FastMap<NodeId, u32>
@@ -359,9 +368,11 @@ domcore: const MAX_NODES: usize
 domcore: fn append(cx: &Cx, rt: &mut Runtime, node: NodeId, parent: NodeId) -> Res<()>
 domcore: fn check_capacity(cx: &Cx, rt: &mut Runtime, extra: usize) -> Res<()>
 domcore: fn clear_document(cx: &Cx, rt: &mut Runtime) -> Res<()>
+domcore: fn copy_children(cx: &Cx, src: &Document, into: NodeId)
 domcore: fn create_element(cx: &Cx, rt: &mut Runtime, ns: Namespace, name: &str) -> Res<NodeId>
 domcore: fn get_attr(doc: &Document, el: NodeId, name: &str) -> Option<String>
 domcore: fn is_inclusive_ancestor(doc: &Document, a: NodeId, n: NodeId) -> bool
+domcore: fn remove_attribute(cx: &Cx, rt: &mut Runtime, el: NodeId, ns: Option<rsm_dom::Atom>, local: &str) -> Res<Option<String>>
 domcore: fn set_attribute(cx: &Cx, rt: &mut Runtime, el: NodeId, ns: Option<rsm_dom::Atom>, prefix: Option<rsm_dom::Atom>, local: &str, value: &str) -> Res<()>
 element: const HTML_NS: &str
 element: const MATHML_NS: &str
@@ -447,6 +458,7 @@ events: fn fire(cx: &Cx, rt: &mut Runtime, target: Tgt, ty: &str, bubbles: bool,
 events: fn fire_at(cx: &Cx, rt: &mut Runtime, tv: Value, ty: &str, bubbles: bool, cancelable: bool) -> Res<bool>
 events: fn handler_props(mut c: Cls, types: &'static [&'static str]) -> Cls
 events: fn new_event(cx: &Cx, rt: &mut Runtime, class: &str, ty: &str, bubbles: bool, cancelable: bool) -> Res<(Value, u64)>
+events: fn own_object(cx: &Cx, rt: &mut Runtime, v: Value) -> bool
 events: fn report_exception(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<()>
 events: fn reported() -> u64
 events: fn target_of(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<Tgt>
@@ -493,6 +505,7 @@ global: WindowOptions.content_type: String
 global: WindowOptions.cookies_allowed: bool
 global: WindowOptions.cross_origin_isolated: bool
 global: WindowOptions.csp: Vec<String>
+global: WindowOptions.data_blocked: bool
 global: WindowOptions.frame_depth: u8
 global: WindowOptions.frame_name: String
 global: WindowOptions.languages: Vec<String>
@@ -516,6 +529,7 @@ impl CollData
 impl Cx
 impl Default for WindowOptions
 impl DocSlot
+impl Drop for Child
 impl Drop for ExitGuard
 impl Drop for Surface
 impl EventData
@@ -529,6 +543,7 @@ impl NetState
 impl ObjData
 impl PageBudget
 impl PageState
+impl PointerLockState
 impl RecData
 impl Reg
 impl ScriptState
@@ -634,6 +649,7 @@ mod node
 mod obj
 mod observers
 mod page
+mod pointerlock
 mod popover
 mod range
 mod scripts
@@ -860,6 +876,7 @@ page: PageState.console_timers: std::collections::HashMap<String, f64>
 page: PageState.content_type: String
 page: PageState.cookies_allowed: bool
 page: PageState.cross_origin_isolated: bool
+page: PageState.data_blocked: bool
 page: PageState.ev: crate::eventloop::LoopState
 page: PageState.focus_visible: bool
 page: PageState.focused: Option<NodeId>
@@ -879,6 +896,7 @@ page: PageState.mo: crate::mutation::MoState
 page: PageState.navigation: crate::host::NavigationTiming
 page: PageState.net: crate::net::NetState
 page: PageState.pdf_viewer: bool
+page: PageState.pointer_lock: crate::pointerlock::PointerLockState
 page: PageState.popovers: Vec<NodeId>
 page: PageState.ready_state: &'static str
 page: PageState.referrer: String
@@ -897,6 +915,10 @@ page: fn resolve(cx: &Cx, s: &str) -> Option<Url>
 page: fn secure_context(cx: &Cx) -> bool
 page: fn transient_activation(cx: &Cx) -> bool
 page: struct PageState
+pointerlock: const LOCKED: u8
+pointerlock: const RELEASED: u8
+pointerlock: fn reply(cx: &Cx, id: u32, result: u8)
+pointerlock: struct PointerLockState
 popover: fn hide_for_fullscreen(cx: &Cx, rt: &mut Runtime, n: NodeId) -> Res<()>
 popover: fn is_open(cx: &Cx, n: NodeId) -> bool
 range: RangeData.end: (NodeId, u32)
@@ -1041,6 +1063,7 @@ worker: HostItem::Port { id: u64, peer: u64, pending: Vec<Vec<Item>> }, ImageDat
 worker: Init.credentials: String
 worker: Init.cross_origin_isolated: bool
 worker: Init.csp: Vec<crate::csp::Policy>
+worker: Init.data_blocked: bool
 worker: Init.id: u32
 worker: Init.languages: Vec<String>
 worker: Init.module: bool
@@ -1057,7 +1080,7 @@ worker: Item::Null
 worker: Item::Num(f64)
 worker: Item::Str(Vec<u16>)
 worker: Item::Undef
-worker: Shared.interrupt: Mutex<Option<InterruptHandle>>, pub(crate) up_bytes: AtomicUsize, pub(crate) up_count: AtomicUsize, pub down_bytes: AtomicUsize, pub down_count: AtomicUsize,
+worker: Shared.interrupt: Mutex<Option<InterruptHandle>>, pub(crate) up_bytes: AtomicUsize, pub(crate) up_count: AtomicUsize, pub down_bytes: AtomicUsize, pub down_count: AtomicUsize, pub busy: AtomicBool,
 worker: Up::Abort(u64)
 worker: Up::Cache(Vec<u8>)
 worker: Up::Console(ConsoleLevel, String, String, u32)
@@ -1089,6 +1112,7 @@ worker: enum Down
 worker: enum HostItem
 worker: enum Item
 worker: enum Up
+worker: fn busy(cx: &Cx) -> bool
 worker: fn cache_to_worker(cx: &Cx, id: u32, data: &[u8])
 worker: fn closing(cx: &Cx) -> bool
 worker: fn coord_to_worker(cx: &Cx, id: u32, ev: crate::host::CoordEvent)

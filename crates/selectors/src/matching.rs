@@ -40,6 +40,7 @@ impl StateFlags {
     pub const PLAYING: Self = Self(1 << 19);
     /// Elemento personalizado aun sin definir.
     pub const UNDEFINED: Self = Self(1 << 20);
+    pub const PICTURE_IN_PICTURE: Self = Self(1 << 21);
 
     pub fn contains(self, other: Self) -> bool {
         self.0 & other.0 == other.0
@@ -736,6 +737,7 @@ impl<'a> MatchContext<'a> {
             }
             P::Defined => !has(StateFlags::UNDEFINED),
             P::Fullscreen => has(StateFlags::FULLSCREEN),
+            P::PictureInPicture => has(StateFlags::PICTURE_IN_PICTURE),
             P::Modal => has(StateFlags::MODAL),
             P::PopoverOpen => has(StateFlags::POPOVER_OPEN),
             P::Open => html(&["details", "dialog"]) && e.attr("open").is_some(),

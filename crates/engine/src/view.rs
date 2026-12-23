@@ -17,7 +17,7 @@ use crate::selection::{Find, Selection};
 use crate::svg;
 use crate::util::{self, trim};
 use rsm_css::values::{Content, ContentItem, UrlRef};
-use rsm_css::{ComputedStyle, Device, ElementState, MediaList, ParseOptions, StateFlags, StyleEngine};
+use rsm_css::{ComputedStyle, Device, ElementState, MediaList, ParseOptions, StateFlags, StyleEngine, StyleSheet};
 use rsm_dom::{Document, Namespace, NodeId};
 use rsm_layout::{Anchor, Layout, NaturalSize, ReplacedContent, ShaperMetrics, StyleChange};
 use rsm_text::{FontDb, TextShaper};
@@ -102,6 +102,8 @@ pub(crate) struct Shared {
     pub dirty_images: RefCell<HashSet<NodeId>>,
     pub forms: RefCell<Forms>,
     pub media: RefCell<crate::media::Medias>,
+    /// Estilos de los trozos de los subtitulos, de una pasada de estilo.
+    pub cue_styles: RefCell<crate::cues::Styles>,
     /// Archivos SVG de los que se toman iconos.
     pub sprites: RefCell<crate::svg::sprites::Sprites>,
     /// Contenido actual de cada `<canvas>` con contexto.
@@ -236,6 +238,10 @@ pub(crate) struct Ui {
     pub layer: HashMap<NodeId, (StateFlags, u32)>,
     /// Elementos a pantalla completa, en orden de entrada.
     pub fullscreen: Vec<NodeId>,
+    /// Elemento que tiene el puntero bloqueado: el raton va a el sin mirar lo que hay debajo.
+    pub pointer_lock: Option<NodeId>,
+    /// El video que esta en la ventana flotante.
+    pub pip: Option<NodeId>,
     /// Cuando entro en la capa superior cada elemento que esta en ella (dialogo modal, popover
     /// o pantalla completa): el ultimo se pinta encima.
     pub layer_order: HashMap<NodeId, u32>,
@@ -250,7 +256,7 @@ impl Ui {
     }
 }
 
-struct State<'a> {
+pub(crate) struct State<'a> {
     ui: &'a Ui,
     forms: Ref<'a, Forms>,
     doc: &'a Document,
@@ -275,6 +281,7 @@ impl ElementState for State<'_> {
             on(true, flags);
         }
         on(ui.fullscreen.contains(&n), StateFlags::FULLSCREEN | StateFlags::MODAL);
+        on(ui.pip == Some(n), StateFlags::PICTURE_IN_PICTURE);
         on(self.within.contains(&n), StateFlags::FOCUS_WITHIN);
         on(!self.doc.is_defined(n), StateFlags::UNDEFINED);
         if ui.focus == Some(n) {
@@ -289,7 +296,7 @@ impl ElementState for State<'_> {
     }
 }
 
-fn state<'a>(ui: &'a Ui, shared: &'a Shared, doc: &'a Document) -> State<'a> {
+pub(crate) fn state<'a>(ui: &'a Ui, shared: &'a Shared, doc: &'a Document) -> State<'a> {
     let within = ui.focus.into_iter().flat_map(|n| std::iter::once(n).chain(doc.ancestors(n))).collect();
     State { ui, forms: shared.forms.borrow(), doc, within }
 }
@@ -307,12 +314,17 @@ struct Glide {
 pub(crate) struct SheetSlot {
     pub id: Option<rsm_css::SheetId>,
     pub loading: bool,
+    /// Retiene el primer pintado mientras carga: su `media` vale para esta pantalla.
+    pub blocking: bool,
     /// `<style>` o `<link>` del que sale.
     pub owner: Option<NodeId>,
     pub href: Option<String>,
     pub media: Option<String>,
     /// Resumen del contenido, si la hoja se creo en cuanto un script cambio su `<style>`.
     pub source: Option<u64>,
+    /// Hoja cargada de un `<link>` de un arbol de sombra: solo vale dentro de el, asi que no
+    /// esta entre las del documento (`id` es `None`).
+    pub scoped: Option<Rc<StyleSheet>>,
 }
 
 /// Lo que tarda el desplazamiento hasta una posicion de `scroll-snap`.
@@ -381,6 +393,8 @@ pub(crate) struct View {
     script_flush: bool,
     /// Cuenta los cambios de estilo, para las caches de pintura.
     pub style_gen: u64,
+    /// Cuenta los cambios de desplazamiento (del documento o de una caja).
+    pub scrolls: u64,
     /// Elementos restilados desde que se buscaron las imagenes de los estilos; `None`: hay que
     /// mirarlos todos (al empezar, tras una pasada completa o si son demasiados).
     images_due: Option<Vec<NodeId>>,
@@ -430,6 +444,18 @@ fn device(env: &Env, shaper: &Rc<TextShaper>) -> Device {
     }
 }
 
+/// El motor de estilos de una pagina, que resuelve las URL contra la del documento.
+fn styles(device: Device, shared: &Rc<Shared>) -> StyleEngine {
+    let mut styles = StyleEngine::new(device);
+    let shared = Rc::downgrade(shared);
+    styles.set_url_resolver(rsm_css::UrlResolver(Rc::new(move |url, sheet| {
+        let document = shared.upgrade()?.base();
+        let sheet = sheet.and_then(|b| Url::parse(b).ok());
+        Some(sheet.as_ref().unwrap_or(&document).join(trim(url)).ok()?.as_str().to_string())
+    })));
+    styles
+}
+
 impl View {
     pub fn new(env: Env, base: &Url) -> Self {
         let shaper = Rc::new(TextShaper::new(env.fonts.clone(), SHAPE_CACHE));
@@ -438,6 +464,7 @@ impl View {
             nodes: RefCell::default(),
             dirty_images: RefCell::default(),
             forms: RefCell::default(),
+            cue_styles: Default::default(),
             media: {
                 let mut media = crate::media::Medias::new(env.formats.clone());
                 media.activated = env.autoplay;
@@ -454,7 +481,7 @@ impl View {
         let mut v = Self {
             slots: Vec::new(),
             root: None,
-            styles: StyleEngine::new(device(&env, &shaper)),
+            styles: styles(device(&env, &shaper), &shared),
             layout: Layout::new(shaper, shared.clone()),
             fonts: WebFonts::new(env.fonts.clone(), env.waker.clone()),
             shared,
@@ -487,6 +514,7 @@ impl View {
             next_face_key: 0,
             script_flush: false,
             style_gen: 0,
+            scrolls: 0,
             images_due: None,
             images_checked: 0,
             svg_hidden: ((u64::MAX, 0), Default::default()),
@@ -668,7 +696,7 @@ impl View {
 
     pub fn node_inserted(&mut self, doc: &Document, n: NodeId) {
         if let Some(uses) = &mut self.svg_uses {
-            uses.extend(std::iter::once(n).chain(doc.descendants(n)).filter(|d| crate::svg::is_use(doc, *d)));
+            uses.extend(std::iter::once(n).chain(doc.descendants(n)).filter(|d| crate::svg::needs_hidden_styles(doc, *d)));
             // Un script que los pone y quita sin consultar nada no hace crecer la lista.
             if uses.len() > crate::svg::MAX_TRACKED_USES {
                 self.svg_uses = None;
@@ -838,7 +866,7 @@ impl View {
             }
         }
         let id = self.styles.add_sheet(Rc::new(sheet), rsm_css::Origin::Author);
-        self.slots.push(SheetSlot { id: Some(id), loading: false, owner: Some(n), href: None, media, source: Some(sum) });
+        self.slots.push(SheetSlot { id: Some(id), loading: false, blocking: false, owner: Some(n), href: None, media, source: Some(sum), scoped: None });
         self.sheets_changed();
     }
     /// Un `<style>` con `nonce` y `text` pasa todas las politicas (tambien las de solo aviso, que
@@ -902,7 +930,8 @@ impl View {
         }
         let base = self.shared.base.borrow().as_str().to_string();
         let (csp, verdicts, pending) = (&self.style_csp, &self.style_verdicts, &mut self.shadow_pending);
-        if let Some((roots, document)) = self.shadow.collect(doc, &base, &mut |nonce, text| Self::shadow_style(csp, verdicts, pending, nonce, text)) {
+        let linked: HashMap<NodeId, Rc<StyleSheet>> = self.slots.iter().filter_map(|s| Some((s.owner?, s.scoped.clone()?))).collect();
+        if let Some((roots, document)) = self.shadow.collect(doc, &base, &linked, &mut |nonce, text| Self::shadow_style(csp, verdicts, pending, nonce, text)) {
             for (root, sheets) in roots {
                 self.styles.set_shadow_sheets(root, sheets);
             }
@@ -940,6 +969,20 @@ impl View {
     /// El elemento que ocupa la pantalla, si el documento esta a pantalla completa.
     pub fn fullscreen_element(&self) -> Option<NodeId> {
         self.ui.fullscreen.last().copied()
+    }
+
+    /// El video de la ventana flotante es ahora `target`.
+    pub fn set_picture_in_picture(&mut self, doc: &Document, target: Option<NodeId>) {
+        let old = std::mem::replace(&mut self.ui.pip, target);
+        if old != target {
+            for n in old.into_iter().chain(target) {
+                if doc.get(n).is_some() {
+                    self.styles.state_changed(doc, n, StateFlags::PICTURE_IN_PICTURE);
+                }
+            }
+            self.dirty = true;
+            self.canvas.stale = true;
+        }
     }
 
     /// Los elementos a pantalla completa pasan a ser `stack`, en orden de entrada.
@@ -1329,6 +1372,7 @@ impl View {
             (x, y) = (x.min((m.max_left * s).floor() / s), y.min((m.max_top * s).floor() / s));
         }
         let at = self.layout.set_scroll(n, x, y);
+        self.scrolls += 1;
         let moved = at != (m.left, m.top);
         if root && self.env.composited {
             self.canvas.order((at.0 * s, at.1 * s), None);

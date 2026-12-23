@@ -12,13 +12,13 @@
 //! ([`MAX_PENDING_BYTES`]: datos y parametros copiados mas una cota del resultado, que se cuenta al
 //! encolar y se libera al entregar); lo que se pase se rechaza con `OperationError`, salvo la primera
 //! pendiente de la ventana, que siempre pasa (una sola operacion grande funciona como sin hilos). Cada operacion
-//! tiene ademas su trabajo acotado en `rsm-crypto` (claves HMAC, PBKDF2, generacion RSA), porque CNG
-//! las hace de una vez y no se pueden interrumpir.
+//! tiene ademas su trabajo acotado en `rsm-crypto` (claves HMAC, PBKDF2, generacion RSA): casi todas
+//! las hace CNG de una vez y no se pueden interrumpir.
 //!
 //! El material de las claves solo pasa entre hilos del renderer. Al cerrarse la ventana se suelta el
-//! estado: lo que aun no empezo se descarta (y se borra), los hilos acaban lo que tienen entre manos
-//! (acotado), tiran el resultado y siguen con otras ventanas o terminan; ninguna promesa queda
-//! retenida.
+//! estado: lo que aun no empezo se descarta (y se borra), un PBKDF2 largo en curso se corta
+//! ([`rsm_crypto::stoppable`]) y lo demas que tengan entre manos lo acaban (acotado); los hilos tiran
+//! el resultado y siguen con otras ventanas o terminan; ninguna promesa queda retenida.
 //!
 //! Sin hilos (workers, documentos en blanco o un integrador sin servicios para otros hilos) todo
 //! se hace en la llamada.
@@ -27,6 +27,7 @@ use crate::cx::{Cx, Res};
 use rsm_crypto as c;
 use rsm_js::{Rooted, Runtime, Value};
 use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// Hilos de WebCrypto en todo el proceso como mucho: la mitad de los nucleos, entre 2 y 8 (el resto
@@ -97,6 +98,8 @@ struct Shared {
     q: Mutex<Queue>,
     /// Numero de la ventana en el proceso, en orden de creacion (para [`held`]).
     seq: u64,
+    /// La ventana se cerro: lo que se este ejecutando para ella y se pueda cortar, se corta.
+    stop: Arc<AtomicBool>,
     /// Despierta el bucle de la ventana (`ThreadServices::wake` del integrador).
     wake: Box<dyn Fn() + Send + Sync>,
 }
@@ -129,6 +132,15 @@ pub fn live_threads() -> usize {
 #[doc(hidden)]
 pub fn executing() -> usize {
     EXECUTING.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Operaciones cortadas a medias en el proceso (para las pruebas).
+static CUT: AtomicUsize = AtomicUsize::new(0);
+
+/// Operaciones de WebCrypto que se han dejado a medias al cerrarse su ventana.
+#[doc(hidden)]
+pub fn cut_short() -> usize {
+    CUT.load(Ordering::SeqCst)
 }
 
 /// Siguiente numero de ventana.
@@ -197,6 +209,7 @@ struct Jobs {
 impl Drop for Jobs {
     fn drop(&mut self) {
         // La ventana se va: lo que no empezo se descarta y los hilos ya no entregan nada.
+        self.shared.stop.store(true, Ordering::Relaxed);
         let (jobs, done) = {
             let mut q = lock(&self.shared);
             q.closed = true;
@@ -252,8 +265,11 @@ fn run() {
         // Con `panic = "abort"` (perfil de release) un panico termina el proceso: esto solo sirve en
         // las pruebas y en depuracion, donde evita que la promesa se quede sin resolver.
         EXECUTING.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| c::stoppable(w.stop.clone(), work)))
             .unwrap_or(Err(c::Error::Operation("The operation failed for an operation-specific reason")));
+        if matches!(r, Err(c::Error::Operation(c::STOPPED))) {
+            CUT.fetch_add(1, Ordering::SeqCst);
+        }
         EXECUTING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
         pool().busy -= 1;
         let mut q = lock(&w);
@@ -296,6 +312,7 @@ pub(crate) fn submit(cx: &Cx, rt: &mut Runtime, p: Value, job: Job, settle: fn(&
         let shared = Arc::new(Shared {
             q: Mutex::new(Queue { jobs: VecDeque::new(), done: Vec::new(), scheduled: false, running: 0, closed: false }),
             seq: SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            stop: Arc::default(),
             wake,
         });
         *slot = Some(Box::new(Jobs { shared, order: VecDeque::new(), pending_bytes: 0, results: HashMap::new(), next: 0, queued: 0 }));

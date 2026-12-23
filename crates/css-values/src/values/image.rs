@@ -64,6 +64,13 @@ pub enum GradientKind {
         size: RadialSize,
         position: Point,
     },
+    /// `-webkit-gradient()`: entre dos puntos de la caja o, con radios en px, dos circulos. Las
+    /// posiciones de las paradas son porcentajes del recorrido.
+    Points {
+        from: Point,
+        to: Point,
+        radii: Option<(f32, f32)>,
+    },
     /// Angulo inicial en grados. Las posiciones de las paradas son porcentajes de vuelta.
     Conic {
         from: f32,
@@ -141,7 +148,7 @@ impl Image {
 }
 
 /// Elige la candidata de menor resolucion que cubra la de la pantalla.
-fn image_set(mut p: Parser, cx: &Ctx) -> Option<Image> {
+pub(super) fn image_set(mut p: Parser, cx: &Ctx) -> Option<Image> {
     let items = p.comma_list(|p| {
         let image = match p.string() {
             Some(s) => Image::Url(UrlRef::new(s, cx)),
@@ -190,14 +197,14 @@ fn gradient(name: &str, mut p: Parser, cx: &Ctx) -> Option<Gradient> {
         Some(n) => (n, true),
         None => (name, false),
     };
-    let (name, legacy) = match name.strip_prefix("-webkit-").or(name.strip_prefix("-moz-")) {
-        Some("linear-gradient") => ("linear-gradient", true),
+    match name.strip_prefix("-webkit-") {
+        Some("linear-gradient") => return legacy_linear(p, cx, repeating),
         Some("repeating-linear-gradient") => return legacy_linear(p, cx, true),
+        Some("radial-gradient") => return legacy_radial(p, cx, repeating),
+        Some("repeating-radial-gradient") => return legacy_radial(p, cx, true),
+        Some("gradient") if !repeating => return webkit_gradient(p, cx),
         Some(_) => return None,
-        None => (name, false),
-    };
-    if legacy {
-        return legacy_linear(p, cx, repeating);
+        None => {}
     }
     let mut method = interpolation(p)?;
     let mut configured = method.is_some();
@@ -268,6 +275,113 @@ fn legacy_linear(p: &mut Parser, cx: &Ctx, repeating: bool) -> Option<Gradient> 
     let stops = color_stops(p, cx, false)?;
     let kind = GradientKind::Linear(dir);
     Some(Gradient { kind, repeating, space: ColorSpace::Srgb, hue: HueMethod::Shorter, stops })
+}
+
+/// `-webkit-radial-gradient([posicion,] [forma || tamano,] paradas)`.
+fn legacy_radial(p: &mut Parser, cx: &Ctx, repeating: bool) -> Option<Gradient> {
+    let position = p.attempt(|p| Point::parse(p, cx).filter(|_| p.comma())).unwrap_or(Point::CENTER);
+    let shape = p.attempt(|p| {
+        let (mut circle, mut extent, mut lengths) = (None, None, None);
+        loop {
+            let Some(k) = p.peek_ident().map(lower) else {
+                if circle.is_none() && extent.is_none() && lengths.is_none() {
+                    let x = parse_lp(p, cx, Range::NonNegative)?;
+                    lengths = Some((x, parse_lp(p, cx, Range::NonNegative)?));
+                    continue;
+                }
+                break;
+            };
+            let e = match &*k {
+                "circle" | "ellipse" if circle.is_none() && lengths.is_none() => {
+                    circle = Some(k == "circle");
+                    p.next();
+                    continue;
+                }
+                "contain" | "closest-side" => Extent::ClosestSide,
+                "cover" | "farthest-corner" => Extent::FarthestCorner,
+                "closest-corner" => Extent::ClosestCorner,
+                "farthest-side" => Extent::FarthestSide,
+                _ => break,
+            };
+            if extent.is_some() || lengths.is_some() {
+                return None;
+            }
+            extent = Some(e);
+            p.next();
+        }
+        let any = circle.is_some() || extent.is_some() || lengths.is_some();
+        (any && p.comma()).then_some(match lengths {
+            Some((x, y)) => RadialSize::Ellipse(x, y),
+            None => RadialSize::Extent { circle: circle == Some(true), extent: extent.unwrap_or(Extent::FarthestCorner) },
+        })
+    });
+    let size = shape.unwrap_or(RadialSize::Extent { circle: false, extent: Extent::FarthestCorner });
+    let stops = color_stops(p, cx, false)?;
+    let kind = GradientKind::Radial { size, position };
+    Some(Gradient { kind, repeating, space: ColorSpace::Srgb, hue: HueMethod::Shorter, stops })
+}
+
+/// La sintaxis original de WebKit: `-webkit-gradient(linear, p1, p2, paradas)` o
+/// `(radial, p1, r1, p2, r2, paradas)`, con `from()`, `to()` y `color-stop()`.
+fn webkit_gradient(p: &mut Parser, cx: &Ctx) -> Option<Gradient> {
+    let radial = if p.keyword("radial") {
+        true
+    } else if p.keyword("linear") {
+        false
+    } else {
+        return None;
+    };
+    let coordinate = |p: &mut Parser, low: &str, high: &str| {
+        if p.keyword(low) {
+            return Some(PCT0);
+        }
+        if p.keyword(high) {
+            return Some(PCT100);
+        }
+        if p.keyword("center") {
+            return Some(PCT50);
+        }
+        if let Some(n) = p.attempt(|p| parse_numeric(p, cx).filter(|n| matches!(n.unit, Unit::Percent | Unit::Number))) {
+            let v = n.value()?;
+            return Some(if n.unit == Unit::Percent { LengthPercentage::Percent(v) } else { LengthPercentage::Px(v) });
+        }
+        None
+    };
+    let end = |p: &mut Parser| {
+        p.comma().then_some(())?;
+        let at = Point { x: coordinate(p, "left", "right")?, y: coordinate(p, "top", "bottom")? };
+        let radius = if radial {
+            p.comma().then_some(())?;
+            parse_number(p, cx, Range::NonNegative)?
+        } else {
+            0.0
+        };
+        Some((at, radius))
+    };
+    let (from, from_radius) = end(p)?;
+    let (to, to_radius) = end(p)?;
+    let mut stops: Vec<(f32, Color)> = Vec::new();
+    while !p.at_end() {
+        p.comma().then_some(())?;
+        let (name, mut inner) = p.any_function()?;
+        let at = match &*lower(name) {
+            "from" => 0.0,
+            "to" => 1.0,
+            "color-stop" => {
+                let n = parse_numeric(&mut inner, cx).filter(|n| matches!(n.unit, Unit::Percent | Unit::Number))?;
+                inner.comma().then_some(())?;
+                n.value()? / if n.unit == Unit::Percent { 100.0 } else { 1.0 }
+            }
+            _ => return None,
+        };
+        let color = Color::parse(&mut inner, cx)?;
+        inner.finish()?;
+        stops.push((at, color));
+    }
+    stops.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let stops = stops.into_iter().map(|(at, c)| GradientStop::Color(c, Some(LengthPercentage::Percent(at * 100.0)))).collect();
+    let kind = GradientKind::Points { from, to, radii: radial.then_some((from_radius, to_radius)) };
+    Some(Gradient { kind, repeating: false, space: ColorSpace::Srgb, hue: HueMethod::Shorter, stops })
 }
 
 fn side_or_corner(p: &mut Parser) -> Option<LinearDirection> {
@@ -387,13 +501,46 @@ fn color_stops(p: &mut Parser, cx: &Ctx, conic: bool) -> Option<Vec<GradientStop
     (colors >= 2 && !after_hint).then_some(stops)
 }
 
+fn write_points(from: &Point, to: &Point, radii: Option<(f32, f32)>, stops: &[GradientStop], out: &mut String) {
+    out.push_str(if radii.is_some() { "-webkit-gradient(radial" } else { "-webkit-gradient(linear" });
+    for (at, radius) in [(from, radii.map(|r| r.0)), (to, radii.map(|r| r.1))] {
+        out.push_str(", ");
+        at.x.write(out);
+        out.push(' ');
+        at.y.write(out);
+        if let Some(r) = radius {
+            out.push_str(", ");
+            write_number(r, out);
+        }
+    }
+    for stop in stops {
+        let GradientStop::Color(color, Some(LengthPercentage::Percent(at))) = stop else { continue };
+        match *at {
+            0.0 => out.push_str(", from("),
+            100.0 => out.push_str(", to("),
+            at => {
+                out.push_str(", color-stop(");
+                write_number(at / 100.0, out);
+                out.push_str(", ");
+            }
+        }
+        color.write(out);
+        out.push(')');
+    }
+    out.push(')');
+}
+
 impl Gradient {
     fn write(&self, out: &mut String) {
+        if let GradientKind::Points { from, to, radii } = &self.kind {
+            return write_points(from, to, *radii, &self.stops, out);
+        }
         if self.repeating {
             out.push_str("repeating-");
         }
         let start;
         match &self.kind {
+            GradientKind::Points { .. } => return,
             GradientKind::Linear(d) => {
                 out.push_str("linear-gradient(");
                 start = out.len();

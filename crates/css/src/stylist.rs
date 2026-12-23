@@ -579,6 +579,7 @@ impl Deps {
                 }
                 P::Defined => self.add_state(F::UNDEFINED, scope),
                 P::Fullscreen => self.add_state(F::FULLSCREEN, scope),
+                P::PictureInPicture => self.add_state(F::PICTURE_IN_PICTURE, scope),
                 P::Modal => self.add_state(F::MODAL, scope),
                 P::PopoverOpen => self.add_state(F::POPOVER_OPEN, scope),
                 P::Autofill => self.add_state(F::AUTOFILL, scope),
@@ -813,6 +814,7 @@ fn is_state(p: PseudoClass) -> bool {
             | P::UserValid
             | P::UserInvalid
             | P::Fullscreen
+            | P::PictureInPicture
             | P::Modal
             | P::PopoverOpen
             | P::Open

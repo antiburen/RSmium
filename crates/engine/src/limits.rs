@@ -11,6 +11,8 @@ pub const MAX_RESTART_BYTES: usize = 8 << 20;
 pub const MAX_PLAIN_TEXT: usize = 8 << 20;
 /// Hojas de estilo por documento, contando las importadas.
 pub const MAX_SHEETS: usize = 512;
+/// `<link rel=stylesheet>` de arboles de sombra por documento.
+pub const MAX_SCOPED_SHEETS: usize = 4096;
 /// Bytes de una hoja de estilo.
 pub const MAX_SHEET: usize = 16 << 20;
 /// Profundidad de `@import`.

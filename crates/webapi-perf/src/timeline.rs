@@ -179,7 +179,7 @@ fn find_mark(cx: &Cx, rt: &mut Runtime, name: &str) -> Res<Option<f64>> {
 /// Todas las entradas (las de la linea de tiempo y las del bufer de recursos), por su `startTime`.
 pub(crate) fn all_entries(cx: &Cx, rt: &mut Runtime) -> HostResult {
     let list = perf_entries(cx, rt)?;
-    let mut all = list_from(cx, rt, list, 1 << 16)?;
+    let mut all = own_list(cx, rt, list)?;
     all.extend(crate::resource::entries(cx, rt)?);
     let mut keyed = Vec::with_capacity(all.len());
     for e in all {
@@ -241,17 +241,21 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
         .getter("navigationId", entry_get("navigationId"))
         .method("toJSON", 0, |cx, rt, call| crate::entry::json(cx, rt, call.this, &BASE_KEYS))
         .obj(rt, reg);
-    Cls::new(cx, "PerformanceMark")
+    let mut mark = Cls::new(cx, "PerformanceMark")
         .parent(entry)
         // El constructor hace la marca sin anotarla en la linea de tiempo.
         .ctor(|cx, rt, call| {
-            if call.new_target.is_none() || call.args.is_empty() {
+            if call.new_target.is_none() {
+                return Err(cx.type_error(rt, &crate::observer::needs_new("PerformanceMark")));
+            }
+            if call.args.is_empty() {
                 return Err(cx.type_error(rt, "Failed to construct 'PerformanceMark': 1 argument required, but only 0 present."));
             }
             make_mark(cx, rt, call)
         })
-        .getter("detail", entry_get("detail"))
-        .obj(rt, reg);
+        .getter("detail", entry_get("detail"));
+    mark.b = mark.b.constructor_length(1);
+    mark.obj(rt, reg);
     Cls::new(cx, "PerformanceMeasure").parent(entry).getter("detail", entry_get("detail")).obj(rt, reg);
     let pn = Cls::new(cx, "PerformanceNavigation")
         .getter("type", |cx, _, _| num(f64::from(crate::navigation::navigation_type(cx).1)))

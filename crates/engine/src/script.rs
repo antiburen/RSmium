@@ -87,6 +87,8 @@ pub(crate) struct Queue {
     pub fullscreen: Vec<(u32, bool)>,
     /// Marcos cuyo elemento salio de la pantalla completa.
     pub frame_exits: Vec<u32>,
+    /// Bloqueo del puntero: (numero de peticion, pedirlo, sin aceleracion).
+    pub pointer_lock: Vec<(u32, bool, bool)>,
     /// Elementos insertados, o cuyo recurso cambio.
     pub resources: Vec<NodeId>,
     /// Portapapeles: lo que piden los scripts, en orden.
@@ -269,6 +271,7 @@ impl Script {
             budget_clock: o.budget_clock,
             csp,
             cookies_allowed: o.cookies_allowed,
+            data_blocked: o.data_blocked,
             time_origin: o.time_origin_ms,
             navigation: o.navigation.clone(),
             cross_origin_isolated: o.cross_origin_isolated,
@@ -882,24 +885,33 @@ impl w::Host for Bridge {
     fn style_sheets(&mut self, doc: &Document) -> Vec<w::SheetInfo> {
         self.view(Vec::new(), |v, _| {
             v.install_pending_styles(doc);
-            let list = v.slots.iter().enumerate().filter(|(_, s)| s.id.is_some());
+            let list = v.slots.iter().enumerate().filter(|(_, s)| s.id.is_some() || s.scoped.is_some());
             list.map(|(i, s)| w::SheetInfo {
                 id: i as u64,
                 owner: s.owner,
                 href: s.href.clone(),
                 title: None,
                 media: s.media.clone().unwrap_or_default(),
-                disabled: s.id.and_then(|id| v.styles.sheet(id)).is_some_and(|x| x.disabled),
+                disabled: s.scoped.as_ref().or_else(|| v.styles.sheet(s.id?)).is_some_and(|x| x.disabled),
             })
             .collect()
         })
     }
     fn style_sheet(&mut self, id: u64) -> Option<Rc<rsm_css::StyleSheet>> {
-        self.view(None, |v, _| v.slots.get(usize::try_from(id).ok()?)?.id.and_then(|id| v.styles.sheet(id)).cloned())
+        self.view(None, |v, _| {
+            let s = v.slots.get(usize::try_from(id).ok()?)?;
+            s.scoped.as_ref().or_else(|| v.styles.sheet(s.id?)).cloned()
+        })
     }
     fn modify_style_sheet(&mut self, id: u64, f: &mut dyn FnMut(&mut rsm_css::StyleSheet)) -> bool {
         self.view(false, |v, _| {
-            let Some(sid) = usize::try_from(id).ok().and_then(|i| v.slots.get(i)).and_then(|s| s.id) else { return false };
+            let Some(slot) = usize::try_from(id).ok().and_then(|i| v.slots.get_mut(i)) else { return false };
+            if let Some(s) = &mut slot.scoped {
+                f(Rc::make_mut(s));
+                v.shadow_changed();
+                return true;
+            }
+            let Some(sid) = slot.id else { return false };
             let Some(s) = v.styles.sheet_mut(sid) else { return false };
             f(s);
             v.sheets_changed();
@@ -1061,6 +1073,15 @@ impl w::Host for Bridge {
     fn fullscreen_allowed(&mut self) -> bool {
         self.services(false, |s| s.fullscreen_allowed())
     }
+    fn picture_in_picture_allowed(&mut self) -> bool {
+        self.services(false, |s| s.picture_in_picture_allowed())
+    }
+    fn picture_in_picture(&mut self, _doc: &Document, node: NodeId, on: bool) {
+        self.view((), |v, _| v.shared.media.borrow_mut().pip_asked(node, on));
+    }
+    fn picture_in_picture_element(&mut self, doc: &Document, target: Option<NodeId>) {
+        self.view((), |v, _| v.set_picture_in_picture(doc, target));
+    }
     fn passkeys(&mut self) -> bool {
         self.services(false, |s| s.passkeys())
     }
@@ -1079,6 +1100,15 @@ impl w::Host for Bridge {
     }
     fn fullscreen_stack(&mut self, doc: &Document, stack: &[NodeId]) {
         self.view((), |v, _| v.set_fullscreen(doc, stack));
+    }
+    fn pointer_lock(&mut self, id: u32, on: bool, unadjusted: bool) {
+        let mut q = self.q.borrow_mut();
+        if q.pointer_lock.len() < MAX_QUEUED {
+            q.pointer_lock.push((id, on, unadjusted));
+        }
+    }
+    fn pointer_locked(&mut self, _doc: &Document, target: Option<NodeId>) {
+        self.view((), |v, _| v.ui.pointer_lock = target);
     }
     fn frame_fullscreen_exit(&mut self, frame: u32) {
         let mut q = self.q.borrow_mut();
@@ -1404,6 +1434,17 @@ fn key_names(key: Key, vk: u16, shift: bool) -> (String, String, u32) {
             _ => named("Unidentified", "", u32::from(vk)),
         },
     }
+}
+
+/// Pone en `ev` cuanto se movio el raton, si es de los que lo dicen.
+pub(crate) fn moved(mut ev: w::TrustedEvent, (x, y): (f32, f32)) -> w::TrustedEvent {
+    use w::TrustedEvent as T;
+    if let T::Mouse { kind, data } | T::Pointer { kind, data, .. } = &mut ev
+        && matches!(kind.as_str(), "mousemove" | "pointermove")
+    {
+        (data.movement_x, data.movement_y) = (f64::from(x), f64::from(y));
+    }
+    ev
 }
 
 /// Traduce un evento del motor al de confianza que despacha la ventana. `m` son las teclas

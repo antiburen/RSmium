@@ -49,9 +49,6 @@ fn punch(img: &rsm_gfx::Image, origin: (i32, i32), px: &mut [u8], stride: usize,
     }
 }
 
-/// Lo mas que se sigue viendo el documento anterior mientras la pagina nueva no pinta (el
-/// mismo tope con que el renderer retiene el primer pintado).
-const HOLD: std::time::Duration = std::time::Duration::from_secs(5);
 /// Tras un fallo del proceso de GPU con una ventana, lo que tarda en volver a intentarse.
 const GPU_RETRY: std::time::Duration = std::time::Duration::from_secs(5);
 
@@ -317,7 +314,9 @@ impl BrowserWindow {
         match &tab.view {
             View::Web => {
                 p.rect(c, t.content);
-                let held = tab.held.as_ref().filter(|h| h.1.elapsed() < HOLD).map(|h| &h.0);
+                // Con el mismo tope con que el host le niega la entrada a la pagina nueva.
+                let hold = sh.procs.config().first_paint_hold;
+                let held = tab.held.as_ref().filter(|h| h.1.elapsed() < hold).map(|h| &h.0);
                 if let Some(page) = tab.page
                     && let Some(img) = sh.procs.content(page).or(held)
                 {
@@ -347,7 +346,7 @@ impl BrowserWindow {
         }
         self.paint_status(p, t, c);
         self.paint_modal(p, t, c);
-        super::autofill::paint(self, p, sh, t, c);
+        crate::autofill_ui::paint(self, p, sh, t, c);
         if self.omni.focused && self.omni.popup {
             self.paint_popup(p, sh, t, &l);
         }
@@ -852,7 +851,8 @@ impl BrowserWindow {
         match ov {
             Overlay::Menu(m) => self.paint_menu(p, sh, t, m, l),
             Overlay::SiteInfo => super::pages::paint_site_info(p, self, sh, t, l),
-            Overlay::ThirdParty => super::pages::paint_third_party(p, self, sh, t, l),
+            Overlay::ThirdParty => crate::site_ui::paint_third_party(p, self, sh, t, l),
+            Overlay::Zoom => crate::site_ui::paint_zoom_bubble(p, self, t, l),
             Overlay::Downloads => super::pages::paint_downloads_bubble(p, self, sh, t, l),
             Overlay::BookmarkAdded(added) => {
                 let r = Rect::new(l.star.right() - 320.0, l.star.bottom() + 10.0, 320.0, 124.0);
@@ -902,7 +902,7 @@ impl BrowserWindow {
             let row = Rect::new(x, yy, w, 32.0);
             if it.zoom_row {
                 p.text_in(&it.label, Rect::new(row.x + 44.0, row.y, 80.0, row.h), 13.0, t.text, false, Align::Left);
-                let z = format!("{} %", (self.tab().zoom * 100.0).round());
+                let z = s::percent((self.tab().zoom * 100.0).round());
                 let bx = row.right() - 160.0;
                 for (k, (ic, h)) in [(Icon::ZoomOut, Hit::ZoomOut), (Icon::ZoomIn, Hit::ZoomIn)].into_iter().enumerate() {
                     let br = Rect::new(bx + k as f32 * 84.0, row.y + 1.0, 30.0, 30.0);

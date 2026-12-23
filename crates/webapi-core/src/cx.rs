@@ -199,6 +199,8 @@ pub struct State {
     pub node_extra: FastMap<NodeId, crate::obj::NodeExtra>,
     /// Documentos secundarios (DOMParser, createHTMLDocument...): datos propios.
     pub docs: FastMap<NodeId, crate::obj::DocInfo>,
+    /// Documentos secundarios abiertos con `write`/`open`: lo escrito y los bytes ya analizados.
+    pub written: FastMap<NodeId, (String, usize)>,
     /// Documento propietario de raices separadas que no son del principal.
     pub owner_doc: FastMap<NodeId, NodeId>,
 }
@@ -278,6 +280,7 @@ impl Cx {
                 layer_entries: 0,
                 node_extra: Default::default(),
                 docs: Default::default(),
+                written: Default::default(),
                 owner_doc: Default::default(),
             }),
             fin: Rc::default(),
@@ -868,6 +871,7 @@ impl Cx {
         while let Some(n) = first.take().or_else(|| stack.pop()) {
             s.node_extra.remove(&n);
             s.docs.remove(&n);
+            s.written.remove(&n);
             s.owner_doc.remove(&n);
             self.ce.forget(n);
             self.cv.forget(n);

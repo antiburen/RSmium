@@ -48,6 +48,10 @@ None. `#![forbid(unsafe_code)]`.
   in-house JSON Lines, outside the repository): the slowest tests and those that fail or are flaky. The output of
   each `FALLA SIEMPRE` or `INESTABLE` (last 200 lines of each failed attempt) is kept in `rsm-xtask/fallos/`,
   with the 100 most recent files; the warning line says which one.
+- `cargo x tabla [--rapida] [--paralelo N] [--salida f]` (table; `--rapida`: quick subset): the whole table of
+  `pruebas/minimos.txt` split into parts that run at once (4 by default), after building everything; a part that
+  drops is run again on its own, and only what is below its minimum, flaky or left out is printed. `--rapida` is
+  the subset under ten minutes (CSSOM, observers, media, wasm and pdf). Run it before merging a batch.
 - `cargo x suites [--solo s] [--salida f] [--exigir]` (`--solo`: only; `--salida`: output file): external suites compared with `pruebas/minimos.txt`.
   Folders: `RSM_TEST262_DIR`, `RSM_WPT_DIR`, `RSM_HTML5LIB_DIR`, `WEBGL_CTS_DIR` (Khronos `sdk/tests`),
   `RSM_WASM_SPEC_DIR` (root of `WebAssembly/spec`). `cargo x minimos comparar <resultados>` (minimums: compare results).
@@ -77,5 +81,5 @@ None. `#![forbid(unsafe_code)]`.
 ## Key files
 `src/comprobar.rs`, `src/confinamiento.rs`, `src/capas.rs`, `src/api.rs`, `src/vigilar.rs`, `src/alcance.rs`, `src/probar.rs`,
 `src/corredor.rs`, `src/historial.rs`, `src/ejecucion.rs`, `src/presupuestos.rs`, `src/suites.rs`,
-`src/minimos.rs`, `src/grafo.rs`, `src/protocolo.rs`, `src/archivos.rs`, `src/diff.rs`, `src/json.rs`,
+`src/tabla.rs`, `src/minimos.rs`, `src/grafo.rs`, `src/protocolo.rs`, `src/archivos.rs`, `src/diff.rs`, `src/json.rs`,
 `src/toml.rs`.
