@@ -247,6 +247,10 @@ impl Input {
         if n == 0 {
             return false;
         }
+        // Lo comun es una sola tirada por cadena: justa, pasa al DOM sin volver a reservar.
+        if out.capacity() == 0 {
+            out.reserve_exact(n);
+        }
         out.push_str(&c.text[c.pos..c.pos + n]);
         self.advance_raw(n);
         true

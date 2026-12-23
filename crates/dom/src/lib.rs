@@ -196,6 +196,8 @@ struct Slot {
 pub struct Document {
     slots: Vec<Slot>,
     free: Vec<u32>,
+    /// La pila de `free_subtree`, vacia entre llamadas.
+    freeing: Vec<NodeId>,
     root: NodeId,
     version: u64,
     stamps: stamps::Stamps,
@@ -244,6 +246,7 @@ impl Document {
         let mut doc = Self {
             slots: Vec::new(),
             free: Vec::new(),
+            freeing: Vec::new(),
             root,
             version: 0,
             stamps: Default::default(),

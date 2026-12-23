@@ -6,6 +6,7 @@
 //! necesita de cada elemento abierto (espacio de nombres, nombre) se guardan en la propia pila,
 //! asi que un script que mueva o libere nodos no puede provocar un panic.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use rsm_dom::{
@@ -645,6 +646,15 @@ impl TreeBuilder {
     }
 
     fn create_element(&mut self, doc: &mut Document, tag: &Tag, ns: Namespace) -> (NodeId, Entry) {
+        let mut el = Self::element_without_values(tag, ns);
+        for (to, from) in el.attributes.iter_mut().zip(&tag.attrs) {
+            to.value = from.value.as_str().into();
+        }
+        self.add_element(doc, el, tag, ns)
+    }
+
+    /// El elemento de `tag` con sus atributos en el mismo orden, todavia sin valores.
+    fn element_without_values(tag: &Tag, ns: Namespace) -> Element {
         let mut el = Element::new(ns, tag.name.as_str());
         el.attributes.reserve(tag.attrs.len());
         for a in &tag.attrs {
@@ -664,13 +674,12 @@ impl TreeBuilder {
                 (None, "xmlns") if ns != Namespace::Html => Some(XMLNS_NAMESPACE),
                 _ => None,
             };
-            el.attributes.push(Attribute {
-                namespace: namespace.map(Atom::new),
-                prefix: prefix.map(Atom::new),
-                name: Atom::new(local),
-                value: a.value.as_str().into(),
-            });
+            el.attributes.push(Attribute { namespace: namespace.map(Atom::new), prefix: prefix.map(Atom::new), name: Atom::new(local), value: Box::default() });
         }
+        el
+    }
+
+    fn add_element(&mut self, doc: &mut Document, el: Element, tag: &Tag, ns: Namespace) -> (NodeId, Entry) {
         let is_template = ns == Namespace::Html && tag.name == "template";
         let name = el.name;
         let id = doc.create(NodeData::Element(el));
@@ -714,6 +723,24 @@ impl TreeBuilder {
     }
 
     fn insert_element(&mut self, doc: &mut Document, tag: &Tag, ns: Namespace) -> NodeId {
+        self.before_element(doc);
+        let made = self.create_element(doc, tag, ns);
+        self.place_element(doc, made, tag, ns)
+    }
+
+    /// `insert_html` de una etiqueta que ya no se va a mirar: sus valores pasan al elemento sin
+    /// copiarse. En `tag` los atributos siguen estando, vacios.
+    fn insert_owned(&mut self, doc: &mut Document, mut tag: Tag) -> NodeId {
+        self.before_element(doc);
+        let mut el = Self::element_without_values(&tag, Namespace::Html);
+        for (to, from) in el.attributes.iter_mut().zip(&mut tag.attrs) {
+            to.value = std::mem::take(&mut from.value).into_boxed_str();
+        }
+        let made = self.add_element(doc, el, &tag, Namespace::Html);
+        self.place_element(doc, made, &tag, Namespace::Html)
+    }
+
+    fn before_element(&mut self, doc: &mut Document) {
         self.flush_text(doc);
         let finished = std::mem::take(&mut self.finished_shadow_templates);
         self.free_templates(doc, finished);
@@ -721,7 +748,10 @@ impl TreeBuilder {
             crate::work::add(1);
             self.pop();
         }
-        let (id, entry) = self.create_element(doc, tag, ns);
+    }
+
+    /// Cuelga el elemento recien creado. De los atributos de `tag` solo mira cuales estan.
+    fn place_element(&mut self, doc: &mut Document, (id, entry): (NodeId, Entry), tag: &Tag, ns: Namespace) -> NodeId {
         let loc = self.place(doc, None);
         // Asociacion con el formulario en curso, aunque el control quede fuera de el en el arbol.
         if let Some(form) = self.form
@@ -767,7 +797,8 @@ impl TreeBuilder {
         id
     }
 
-    fn insert_text(&mut self, doc: &mut Document, s: &str) {
+    fn insert_text<'a>(&mut self, doc: &mut Document, s: impl Into<Cow<'a, str>>) {
+        let s = s.into();
         if s.is_empty() {
             return;
         }
@@ -781,8 +812,8 @@ impl TreeBuilder {
             return;
         }
         match &mut self.pending_text {
-            Some(p) => p.text.push_str(s),
-            None => self.pending_text = Some(PendingText { parent, reference, text: s.to_owned() }),
+            Some(p) => p.text.push_str(&s),
+            None => self.pending_text = Some(PendingText { parent, reference, text: s.into_owned() }),
         }
     }
 
@@ -1544,8 +1575,9 @@ impl TreeBuilder {
             Token::Null => None,
             Token::Chars(s) => {
                 self.reconstruct(doc);
-                self.insert_text(doc, &s);
-                if s.contains(|c| !is_ws(c)) {
+                let text = s.contains(|c| !is_ws(c));
+                self.insert_text(doc, s);
+                if text {
                     self.frameset_ok = false;
                 }
                 None
@@ -1630,18 +1662,18 @@ impl TreeBuilder {
             | N::Summary
             | N::Ul => {
                 self.close_p_if_in_button_scope();
-                self.insert_html(doc, &t);
+                self.insert_owned(doc, t);
             }
             N::H1 | N::H2 | N::H3 | N::H4 | N::H5 | N::H6 => {
                 self.close_p_if_in_button_scope();
                 if self.current().is_some_and(|e| e.ns == Namespace::Html && e.local.is_heading()) {
                     self.pop();
                 }
-                self.insert_html(doc, &t);
+                self.insert_owned(doc, t);
             }
             N::Pre | N::Listing => {
                 self.close_p_if_in_button_scope();
-                self.insert_html(doc, &t);
+                self.insert_owned(doc, t);
                 self.ignore_lf = true;
                 self.frameset_ok = false;
             }
@@ -1651,7 +1683,7 @@ impl TreeBuilder {
                     return None;
                 }
                 self.close_p_if_in_button_scope();
-                let id = self.insert_html(doc, &t);
+                let id = self.insert_owned(doc, t);
                 if !in_template {
                     self.form = Some(id);
                 }
@@ -1675,7 +1707,7 @@ impl TreeBuilder {
                     }
                 }
                 self.close_p_if_in_button_scope();
-                self.insert_html(doc, &t);
+                self.insert_owned(doc, t);
             }
             N::Plaintext => {
                 self.close_p_if_in_button_scope();
@@ -1833,7 +1865,7 @@ impl TreeBuilder {
                 if self.in_scope(N::Ruby, Scope::Default) {
                     self.generate_implied(Some(N::Rtc));
                 }
-                self.insert_html(doc, &t);
+                self.insert_owned(doc, t);
             }
             N::Math => {
                 self.reconstruct(doc);
@@ -1854,7 +1886,7 @@ impl TreeBuilder {
             N::Caption | N::Col | N::Colgroup | N::Frame | N::Head | N::Tbody | N::Td | N::Tfoot | N::Th | N::Thead | N::Tr => {}
             _ => {
                 self.reconstruct(doc);
-                self.insert_html(doc, &t);
+                self.insert_owned(doc, t);
             }
         }
         None

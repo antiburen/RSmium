@@ -181,9 +181,10 @@ impl Document {
     /// El nodo y sus descendientes incluyendo los arboles de sombra, en orden de documento
     /// con sombras (cada raiz de sombra justo despues de su anfitrion).
     pub fn shadow_including_inclusive_descendants(&self, n: NodeId) -> impl Iterator<Item = NodeId> + '_ {
-        let mut stack = vec![n];
+        // Una hoja no reserva memoria: se recorre al insertar y al quitar cada nodo.
+        let (mut stack, mut first) = (Vec::new(), Some(n));
         std::iter::from_fn(move || {
-            let x = stack.pop()?;
+            let x = first.take().or_else(|| stack.pop())?;
             let len = stack.len();
             stack.extend(self.children(x));
             stack[len..].reverse();

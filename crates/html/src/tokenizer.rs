@@ -328,7 +328,7 @@ impl Tokenizer {
         if self.tag_is_end {
             self.emit(Token::EndTag(Tag { name: tag.name, attrs: Vec::new(), self_closing: tag.self_closing }));
         } else {
-            self.last_start_tag = Some(tag.name.clone());
+            self.last_start_tag.get_or_insert_default().clone_from(&tag.name);
             self.emit(Token::StartTag(tag));
         }
     }

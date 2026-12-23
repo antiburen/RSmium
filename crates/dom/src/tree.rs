@@ -117,8 +117,8 @@ impl Document {
             return;
         }
         self.detach(id);
-        // La pila solo reserva memoria si el nodo tiene algo debajo.
-        let (mut stack, mut first) = (Vec::new(), Some(id));
+        // La pila es siempre la misma: se libera un arbol por cada hijo que se quita.
+        let (mut stack, mut first) = (std::mem::take(&mut self.freeing), Some(id));
         while let Some(n) = first.take().or_else(|| stack.pop()) {
             stack.extend(self.children(n));
             stack.extend(self.element(n).and_then(|e| e.template_contents));
@@ -136,6 +136,7 @@ impl Document {
                 }
             }
         }
+        self.freeing = stack;
         self.version += 1;
     }
 
