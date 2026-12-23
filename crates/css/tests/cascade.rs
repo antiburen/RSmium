@@ -596,7 +596,7 @@ fn monospace_scaling_follows_how_size_was_given() {
     // Los controles de formulario fijan Arial de 13.333px; el `<textarea>` no se escala.
     assert_eq!(v("t", "font-size"), "13.3333px");
     assert_eq!(v("u", "font-size"), "13.3333px");
-    assert_eq!(v("u", "font-family"), "\"Arial\"");
+    assert_eq!(v("u", "font-family"), "Arial");
 }
 
 #[test]

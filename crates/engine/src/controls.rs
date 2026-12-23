@@ -43,6 +43,15 @@ fn style_of(st: &ComputedStyle) -> TextStyle {
     rsm_layout::text_style(&st.font, None)
 }
 
+/// Ancho medio de caracter como lo calcula Chrome en Windows: lo que avanza la `x`, redondeado a
+/// pixeles en las fuentes que traen anchos por pixel (`hdmx`, como Arial o Times New Roman).
+fn average_width(shaper: &TextShaper, st: &ComputedStyle) -> f32 {
+    let style = style_of(st);
+    let x = shaper.measure("x", &style);
+    let hinted = shaper.primary_face(&style).and_then(|f| shaper.db.load(f)).is_some_and(|f| f.table(rsm_text::Tag(*b"hdmx")).is_some());
+    if hinted { x.round() } else { x }.max(1.0)
+}
+
 /// Lo que sube y baja la fuente, en pixeles enteros.
 fn ascent_descent(shaper: &TextShaper, st: &ComputedStyle) -> (f32, f32) {
     let m = shaper.metrics(&style_of(st));
@@ -89,22 +98,20 @@ pub(crate) fn natural_size(doc: &Document, n: NodeId, st: &ComputedStyle, shaper
     let num = |a: &str, d: f32| e.attr(a).and_then(|v| v.trim().parse::<u32>().ok()).filter(|v| *v > 0).map_or(d, |v| v.min(10_000) as f32);
     Some(match kind {
         Kind::Text | Kind::Password => {
-            // Como Chrome: tantos caracteres de ancho medio (el del cero) mas lo que le saca el
-            // caracter mas ancho de la fuente.
+            // Como Chrome: tantos caracteres de ancho medio mas lo que le saca el caracter mas
+            // ancho de la fuente.
             let style = style_of(st);
-            let avg = shaper.measure("0", &style).round().max(1.0);
+            let avg = average_width(shaper, st);
             let widest = shaper.primary_face(&style).and_then(|f| shaper.db.load(f)).and_then(|f| {
                 let head = f.table(rsm_text::Tag(*b"head"))?;
                 let at = |o: usize| Some(f32::from(i16::from_be_bytes([*head.get(o)?, *head.get(o + 1)?])));
                 Some((at(40)? - at(36)?) * style.size / f32::from(f.units_per_em().max(1)))
             });
             let extra = widest.map_or(0.0, |w| (w.round() - avg).max(0.0));
-            NaturalSize::control(num("size", 20.0) * avg + extra, lh, Some(base))
+            NaturalSize::control(((num("size", 20.0) * avg).ceil() + extra).floor(), lh, Some(base))
         }
-        Kind::Area => {
-            let zero = measure(shaper, st, "0").max(1.0);
-            NaturalSize::control((num("cols", 20.0) * zero).ceil() + 15.0, num("rows", 2.0) * lh, Some(base))
-        }
+        // Como en Chrome, un area de texto se apoya en la linea por su borde de abajo.
+        Kind::Area => NaturalSize::control((num("cols", 20.0) * average_width(shaper, st)).ceil() + 15.0, num("rows", 2.0) * lh, None),
         Kind::Check | Kind::Radio => NaturalSize::control(13.0, 13.0, Some(11.0)),
         Kind::Range => NaturalSize::control(129.0, 16.0, None),
         Kind::Color => NaturalSize::control(44.0, 23.0, None),

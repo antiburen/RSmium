@@ -148,7 +148,7 @@ fn css_text_groups_shorthands() {
         ("overflow: hidden auto", "overflow: hidden auto;"),
         ("flex: 1", "flex: 1 1 0%;"),
         ("background: url(a.png) no-repeat", "background: url(\"a.png\") no-repeat;"),
-        ("font: 12px/1.5 Arial", "font: 12px / 1.5 \"Arial\";"),
+        ("font: 12px/1.5 Arial", "font: 12px / 1.5 Arial;"),
         ("transition: opacity 1s", "transition: opacity 1s ease 0s normal;"),
         ("all: unset", "all: unset;"),
         ("all: revert !important; color: red", "all: revert !important;"),

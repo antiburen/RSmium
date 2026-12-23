@@ -55,12 +55,29 @@ impl CssValue for FontFamily {
     }
     fn write(&self, out: &mut String) {
         match self {
+            Self::Named(n) if is_plain_family(n) => out.push_str(n),
             Self::Named(n) => write_string(n, out),
             // La de por defecto, que no es `serif`: Chrome la nombra asi en el valor calculado.
             Self::Generic(GenericFamily::Standard) => out.push_str("\"Times New Roman\""),
             Self::Generic(g) => out.push_str(g.as_str()),
         }
     }
+}
+
+/// Como Chrome: un nombre va sin comillas si es un solo identificador que no se confunde con una
+/// familia generica ni con una palabra reservada.
+fn is_plain_family(name: &str) -> bool {
+    let start = |c: char| c.is_ascii_alphabetic() || c == '_' || !c.is_ascii();
+    let mut chars = name.chars();
+    let first = match chars.next() {
+        Some('-') => chars.next(),
+        c => c,
+    };
+    first.is_some_and(start)
+        && chars.all(|c| start(c) || c.is_ascii_digit() || c == '-')
+        && !["serif", "sans-serif", "cursive", "fantasy", "monospace", "system-ui", "math", "inherit", "initial", "unset", "revert", "revert-layer", "default"]
+            .iter()
+            .any(|k| name.eq_ignore_ascii_case(k))
 }
 
 /// Peso entre 1 y 1000.

@@ -197,9 +197,8 @@ fn quote_family(f: &str) -> String {
         f,
         "serif" | "sans-serif" | "monospace" | "cursive" | "fantasy" | "system-ui" | "emoji" | "math" | "ui-serif" | "ui-sans-serif" | "ui-monospace"
     );
-    if generic
-        || f.split(' ').all(|w| !w.is_empty() && w.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '_') && !w.starts_with(|c: char| c.is_ascii_digit()))
-    {
+    // Como Chrome: sin comillas solo si es un identificador.
+    if generic || !f.is_empty() && f.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '_') && !f.starts_with(|c: char| c.is_ascii_digit()) {
         f.to_string()
     } else {
         format!("\"{}\"", f.replace('"', "\\\""))

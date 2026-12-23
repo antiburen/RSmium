@@ -449,3 +449,20 @@ fn computed_line_height_is_in_pixels() {
     t.js("a.style.lineHeight = ''; a.innerHTML = '<span style=font-size:10px>x</span>'");
     assert_eq!(t.js("getComputedStyle(a.firstChild).lineHeight"), "15px");
 }
+
+/// Como Chrome: un nombre de fuente se lee sin comillas si es un identificador que no se confunde
+/// con una familia generica.
+#[test]
+fn font_family_names_are_quoted_only_when_needed() {
+    let mut t = page("");
+    let read = |t: &mut Test, v: &str| t.js(&format!("a.style.fontFamily = `{v}`; a.style.fontFamily + ' ' + getComputedStyle(a).fontFamily"));
+    for (value, shown) in [
+        ("\"Arial\", sans-serif", "Arial, sans-serif"),
+        ("Times New Roman", "\"Times New Roman\""),
+        ("\"serif\"", "\"serif\""),
+        ("\"a.b\", -apple-system", "\"a.b\", -apple-system"),
+        ("\"emoji\", \"MATH\"", "emoji, \"MATH\""),
+    ] {
+        assert_eq!(read(&mut t, value), format!("{shown} {shown}"), "{value}");
+    }
+}

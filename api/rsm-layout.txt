@@ -5,6 +5,9 @@ Affine:: fn bounds(&self, r: Rect) -> Rect
 Affine:: fn inverse(&self) -> Option<Self>
 Affine:: fn then_outer(self, o: Self) -> Self
 Affine:: fn translate(x: f32, y: f32) -> Self
+DefaultText::Reset
+DefaultText::Submit
+DefaultText::Summary
 Frag:: fn content_box(&self) -> Rect
 Frag:: fn padding_box(&self) -> Rect
 Layout:: fn anchor_of(&self, node: NodeId) -> Option<Anchor>
@@ -67,6 +70,7 @@ Rect:: fn new(x: f32, y: f32, w: f32, h: f32) -> Self
 Rect:: fn right(&self) -> f32
 Rect:: fn shift(self, dx: f32, dy: f32) -> Self
 Rect:: fn union(self, o: Self) -> Self
+ReplacedContent: fn default_text(&self, what: DefaultText) -> &'static str
 ReplacedContent: fn image_size(&self, _url: &UrlRef) -> Option<NaturalSize>
 ReplacedContent: fn natural_size(&self, doc: &Document, node: NodeId, style: &ComputedStyle) -> Option<NaturalSize>
 Sides:: fn hor(&self) -> f32
@@ -84,6 +88,7 @@ engine: LayoutStats.line_steps: usize
 engine: LayoutStats.reused: usize
 engine: LayoutStats.shaped: usize
 engine: struct LayoutStats
+enum DefaultText
 enum StyleChange
 fragment: CollapsedEdge.length: f32
 fragment: CollapsedEdge.side: u8
@@ -238,6 +243,7 @@ tree: Part::Backdrop
 tree: Part::Before
 tree: Part::Element
 tree: Part::Marker
+tree: Part::Summary
 tree: Part::Text
 tree: enum Part
 use caret::TextPosition

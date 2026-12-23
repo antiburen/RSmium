@@ -1462,16 +1462,21 @@ fn activate(cx: &Cx, rt: &mut Runtime, a: NodeId, target: NodeId) -> Res<()> {
             if let Some(dt) = details
                 && cx.doc().children(dt).find(|&c| html_is(&cx.doc(), c, "summary")) == Some(a)
             {
-                if has_attr(&cx.doc(), dt, "open") {
-                    domcore::remove_attribute(cx, rt, dt, None, "open")?;
-                } else {
-                    domcore::set_attribute(cx, rt, dt, None, None, "open", "")?;
-                }
+                toggle_details(cx, rt, dt)?;
             }
         }
         _ => {}
     }
     Ok(())
+}
+
+/// Abre un `<details>` cerrado y cierra uno abierto, como al pulsar su `<summary>`.
+pub fn toggle_details(cx: &Cx, rt: &mut Runtime, details: NodeId) -> Res<()> {
+    if has_attr(&cx.doc(), details, "open") {
+        domcore::remove_attribute(cx, rt, details, None, "open").map(drop)
+    } else {
+        domcore::set_attribute(cx, rt, details, None, None, "open", "")
+    }
 }
 
 // ---- dialog ----

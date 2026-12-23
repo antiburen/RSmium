@@ -719,6 +719,7 @@ forms: fn control_state(cx: &Cx, n: NodeId) -> Option<crate::ControlState>
 forms: fn entry_texts(cx: &Cx, form: NodeId, submitter: Option<NodeId>) -> Vec<(String, String)>
 forms: fn set_selection_from_user(cx: &Cx, rt: &mut Runtime, n: NodeId, start: u32, end: u32, backward: bool) -> Res<()>
 forms: fn set_value_from_user(cx: &Cx, rt: &mut Runtime, n: NodeId, v: &str) -> Res<()>
+forms: fn toggle_details(cx: &Cx, rt: &mut Runtime, details: NodeId) -> Res<()>
 forms: struct ControlState
 frames: FrameState.base: Option<rsm_url::Url>
 frames: FrameState.depth: u8

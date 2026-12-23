@@ -10,7 +10,7 @@ use crate::generated::Generated;
 use crate::geom::Sides;
 use crate::inline::InlineContent;
 use crate::limits::{CACHE_ENTRIES, MAX_BOX_DEPTH, MAX_GENERATED};
-use crate::{NaturalSize, ReplacedContent};
+use crate::{DefaultText, NaturalSize, ReplacedContent};
 use rsm_css::values::*;
 use rsm_css::{ComputedStyle, PseudoElement, StyleEngine};
 use rsm_dom::{Document, NodeData, NodeId};
@@ -48,6 +48,8 @@ pub enum Part {
     Marker,
     /// `::backdrop`: hermano anterior de su elemento, que esta en la capa superior.
     Backdrop,
+    /// El `<summary>` que pone el navegador a un `<details>` que no tiene uno.
+    Summary,
     Anonymous,
 }
 
@@ -257,12 +259,15 @@ fn shown_pseudo(styles: &StyleEngine, node: NodeId, p: PseudoElement) -> Option<
     styles.pseudo_style(node, p).filter(|s| s.layout.display != Display::None)
 }
 
+/// El `<summary>` de un `<details>`: su primer hijo que lo es.
+fn summary_of(doc: &Document, details: NodeId) -> Option<NodeId> {
+    doc.children(details).find(|&c| doc.element(c).is_some_and(|e| e.is_html("summary")))
+}
+
 /// Como Chrome, un `<details>` cerrado tampoco muestra su texto suelto (sus elementos los oculta
-/// la hoja del navegador). Sin `<summary>` entre sus primeros hijos se deja a la vista: aun no hay
-/// uno por defecto con el que abrirlo.
+/// la hoja del navegador).
 fn in_closed_details(doc: &Document, parent: Option<NodeId>) -> bool {
-    let Some(p) = parent.filter(|p| doc.element(*p).is_some_and(|e| e.is_html("details") && e.attr("open").is_none())) else { return false };
-    doc.children(p).take(16).any(|c| doc.element(c).is_some_and(|e| e.is_html("summary")))
+    parent.and_then(|p| doc.element(p)).is_some_and(|p| p.is_html("details") && p.attr("open").is_none())
 }
 
 /// Estilo del `::backdrop` de un elemento de estilo `own`, si tiene que verse.
@@ -674,6 +679,9 @@ impl Tree {
                 if f.sink == i { f.out.push(b) } else { frames[f.sink].out.push(b) }
             }
             if f.bx != NONE {
+                if let Some(n) = self.b(f.bx).node.filter(|&n| src.doc.element(n).is_some_and(|e| e.is_html("details"))) {
+                    self.summary_first(src.doc, n, &mut f.out);
+                }
                 self.leave(f.bx, f.out);
             }
         }
@@ -876,11 +884,16 @@ impl Tree {
         if let Some(p) = after {
             f.after = Some((node, p));
         }
-        if let Some(label) = button_label(e) {
-            if !label.is_empty() {
-                pre.push(self.text_box(node, label.into(), style));
-            }
+        if let Some(default) = button_input(e) {
+            // Como en Chrome, sin texto conserva su linea.
+            let label = e.attr("value").or(default.map(|d| repl.default_text(d))).filter(|l| !l.is_empty()).unwrap_or("\u{200b}");
+            pre.push(self.text_box(node, label.into(), style.clone()));
             f.next = None;
+        }
+        if e.is_html("details") && summary_of(doc, node).is_none() {
+            let open = e.attr("open").is_some();
+            let b = prior(self, Part::Summary).unwrap_or_else(|| self.default_summary(node, &style, open, repl.default_text(DefaultText::Summary)));
+            pre.push(b);
         }
         if spilled {
             frames[sink].out.append(&mut pre);
@@ -916,6 +929,34 @@ impl Tree {
         x.flags = INLINE_LEVEL | if all_collapsible(&text, &x.style) { EMPTY } else { 0 };
         x.text = Some(text);
         self.alloc(x)
+    }
+
+    /// El `<summary>` del navegador: el triangulo y su nombre en una linea.
+    fn default_summary(&mut self, node: NodeId, details: &ComputedStyle, open: bool, label: &str) -> u32 {
+        let mut style = anonymous(details);
+        Rc::make_mut(&mut style.layout).display = Display::Block;
+        let style = Rc::new(style);
+        let mut x = self.new_box(Some(node), Part::Summary, Kind::Block, style.clone());
+        x.flags = 0;
+        let b = self.alloc(x);
+        let marker = if open { '\u{25be}' } else { '\u{25b8}' };
+        let text = self.text_box(node, format!("{marker} {label}").into(), style);
+        self.leave(b, vec![text]);
+        b
+    }
+
+    /// Como Chrome, el `<summary>` de un `<details>` va arriba aunque no sea su primer hijo (detras
+    /// del `::marker` y el `::before` del propio `<details>`).
+    fn summary_first(&self, doc: &Document, details: NodeId, out: &mut [u32]) {
+        let Some(summary) = summary_of(doc, details) else { return };
+        let own = |b: u32| self.b(b).node == Some(details) && matches!(self.b(b).part, Part::Marker | Part::Before);
+        let from = out.iter().position(|&b| !own(b));
+        let at = out.iter().position(|&b| self.b(b).node == Some(summary));
+        if let (Some(from), Some(at)) = (from, at)
+            && at > from
+        {
+            out[from..=at].rotate_right(1);
+        }
     }
 
     /// Texto que se conocera al resolver contadores y comillas.

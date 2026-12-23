@@ -1546,6 +1546,12 @@ impl Window {
             let _ = crate::forms::set_selection_from_user(cx, rt, node, start, end, backward);
         });
     }
+    /// El usuario pulso el `<summary>` que el navegador pone a un `<details>` sin el suyo.
+    pub fn toggle_details(&mut self, details: NodeId) {
+        self.run(move |cx, rt| {
+            let _ = crate::forms::toggle_details(cx, rt, details);
+        });
+    }
     /// El usuario quito la seleccion.
     pub fn clear_selection(&mut self) {
         self.run(|cx, rt| {

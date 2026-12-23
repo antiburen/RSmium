@@ -133,6 +133,7 @@ Window:: fn start_service_worker(&mut self, url: &str, module: bool, start: Vec<
 Window:: fn storage_access_reply(&mut self, id: u32, granted: bool)
 Window:: fn sw_message(&mut self, ctx: u32, data: &[u8])
 Window:: fn swap_tree(&mut self, tree: &mut crate::Tree)
+Window:: fn toggle_details(&mut self, details: NodeId)
 Window:: fn unlend(&mut self, agent: &mut Agent)
 Window:: fn unload(&mut self, budget: Duration, pagehide: bool)
 Window:: fn update_text_tracks(&mut self, node: NodeId, time: Option<f64>, playing: bool) -> crate::CueState

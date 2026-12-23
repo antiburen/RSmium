@@ -1206,11 +1206,11 @@ fn svg_images_load_like_img_elements() {
     // Toda la caja recibe el puntero, tambien donde la proporcion deja hueco.
     assert_eq!(t.js("[[15, 15], [205, 10]].map(p => document.elementFromPoint(...p).id).join()"), "a,c");
     // `drawImage` la toma a su tamano natural, y la de otro origen ensucia el lienzo.
-    assert_eq!(
-        t.js("var g = document.createElement('canvas').getContext('2d'); g.drawImage($('c'), 0, 0);
-             [g.getImageData(39, 19, 1, 1).data.join(), g.getImageData(60, 60, 1, 1).data.join()].join(' ')"),
-        "255,0,0,255 0,0,0,0"
-    );
+    let read = t.js("var g = document.createElement('canvas').getContext('2d'); g.drawImage($('c'), 0, 0);
+             [g.getImageData(39, 19, 1, 1).data.join(), g.getImageData(60, 60, 1, 1).data.join()].join(' ')");
+    // Con el ruido contra huellas, cada canal puede variar en uno.
+    let values: Vec<i32> = read.split([',', ' ']).filter_map(|v| v.parse().ok()).collect();
+    assert!(values.len() == 8 && values.iter().zip([255, 0, 0, 255, 0, 0, 0, 0]).all(|(a, b)| (a - b).abs() <= 1), "{read}");
     assert_eq!(t.js("try { g.drawImage($('bad'), 0, 0) } catch (e) { e.name }"), "InvalidStateError");
     assert_eq!(t.js("g.drawImage($('o'), 0, 0); try { g.getImageData(0, 0, 1, 1); 'leida' } catch (e) { e.name }"), "SecurityError");
     // Cambiarla vuelve a cargar y avisar; una insertada por marcado, tambien.

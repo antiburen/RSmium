@@ -556,6 +556,9 @@ pub const FORM_INVALID: &Text = &Text::new("Introduce un valor válido.", "Pleas
 pub const FORM_PATTERN: &Text = &Text::new("Utiliza un formato que coincida con el solicitado.", "Please match the requested format.");
 pub const FILE_BUTTON: &Text = &Text::new("Seleccionar archivo", "Choose File");
 pub const FILE_NONE: &Text = &Text::new("Ningún archivo seleccionado", "No file chosen");
+pub const SUBMIT_BUTTON: &Text = &Text::new("Enviar", "Submit");
+pub const RESET_BUTTON: &Text = &Text::new("Restablecer", "Reset");
+pub const DETAILS_SUMMARY: &Text = &Text::new("Detalles", "Details");
 
 /// Todas las constantes de texto, para las pruebas de traduccion (una prueba comprueba que no falta
 /// ninguna).
@@ -846,6 +849,9 @@ pub const ALL: &[(&str, &Text)] = &[
     ("FORM_PATTERN", FORM_PATTERN),
     ("FILE_BUTTON", FILE_BUTTON),
     ("FILE_NONE", FILE_NONE),
+    ("SUBMIT_BUTTON", SUBMIT_BUTTON),
+    ("RESET_BUTTON", RESET_BUTTON),
+    ("DETAILS_SUMMARY", DETAILS_SUMMARY),
     ("CAPTIONS_OFF", CAPTIONS_OFF),
     ("CAPTIONS_UNKNOWN", CAPTIONS_UNKNOWN),
     ("PIP_TITLE", PIP_TITLE),
