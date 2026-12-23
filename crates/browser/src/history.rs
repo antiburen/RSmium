@@ -33,6 +33,9 @@ pub struct EntryState {
     pub skip: bool,
     /// Desplazamiento del documento, para volver a el.
     pub scroll: (f32, f32),
+    /// Cuando se confirmo por ultima vez (segundos Unix): al borrar historial de un periodo se
+    /// van las de ese periodo.
+    pub visited: i64,
 }
 
 /// El recorrido que se le ha pedido a un documento y aun puede cancelar.
@@ -201,6 +204,12 @@ impl Tab {
             keep
         });
         self.index = Some(before);
+    }
+
+    /// Borrar el historial desde `since` (segundos Unix) quita las entradas confirmadas desde
+    /// entonces, sea cual sea su direccion, y deja las anteriores (como Chrome).
+    pub(crate) fn forget_since(&mut self, since: i64) {
+        self.forget_entries(|e| e.state.visited >= since);
     }
 
     /// El historial tal como lo ve el documento actual.

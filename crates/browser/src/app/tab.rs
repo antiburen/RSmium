@@ -406,6 +406,7 @@ impl Tab {
         if e.doc.is_none() || current != e.doc {
             self.activated = false;
         }
+        e.state.visited = crate::profile::now();
         crate::history::place(&mut self.entries, &mut self.index, e, transition, replace);
         self.trim_states();
     }

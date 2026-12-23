@@ -2370,6 +2370,7 @@ impl App {
             Cmd::Page(a) => self.page_action(el, w, a),
             Cmd::RemoveHistory(u) => {
                 self.s.profile.history.remove(&u);
+                self.forget_tab_url(&u);
                 self.s.profile.dirty_history = true;
                 self.windows[w].redraw();
             }
@@ -2625,7 +2626,7 @@ impl App {
             self.s.profile.history.clear_since(since);
             self.s.profile.dirty_history = true;
             self.s.closed.retain(|c| c.incognito);
-            self.forget_tab_history();
+            self.forget_tab_history(since);
         }
         let ctx = self.s.ctx(incognito).clone();
         let filter = rsm_net::ClearFilter::since(since);

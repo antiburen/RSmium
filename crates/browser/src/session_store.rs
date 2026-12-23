@@ -63,6 +63,10 @@ impl SavedTabs {
                 current = tab.entries.len();
             }
             tab.commit_entry(entry_from(e, url), Transition::Generated, false);
+            // Restaurar no es volver a visitarla.
+            if let Some(restored) = tab.entries.last_mut() {
+                restored.state.visited = e.visited;
+            }
         }
         tab.index = Some(current);
     }
@@ -84,6 +88,7 @@ fn entry_from(e: &SessionEntry, url: Url) -> Entry {
         history_state: state(&e.history_state),
         scroll: (finite(e.scroll.0), finite(e.scroll.1)),
         skip: e.skip,
+        visited: e.visited,
     };
     Entry { url, title: e.title.clone(), favicon: None, post: false, doc: None, state }
 }
@@ -121,6 +126,7 @@ fn back_of(tab: &Tab, room: &mut usize, forgotten: impl Fn(&str) -> bool) -> Opt
             history_state: state(&e.state.history_state),
             scroll: e.state.scroll,
             skip: e.state.skip,
+            visited: e.state.visited,
         });
     }
     current.map(|c| (entries, c))
@@ -166,13 +172,23 @@ impl App {
         self.s.profile.save_session_back(&all);
     }
 
-    /// Tras borrar historial: lo borrado tampoco queda en el atras y adelante de las pestanas
-    /// abiertas, ni en el disco.
-    pub(crate) fn forget_tab_history(&mut self) {
-        let history = &self.s.profile.history;
-        for tab in self.windows.iter_mut().filter(|w| !w.incognito).flat_map(|w| &mut w.tabs) {
-            tab.forget_entries(|e| !history.contains(e.url.as_str()));
+    /// Tras borrar el historial desde `since`: lo de ese periodo tampoco queda en el atras y
+    /// adelante de las pestanas abiertas, ni en el disco.
+    pub(crate) fn forget_tab_history(&mut self, since: i64) {
+        for tab in self.normal_tabs_mut() {
+            tab.forget_since(since);
         }
+    }
+
+    /// Tras quitar una direccion del historial: tampoco queda en el atras y adelante.
+    pub(crate) fn forget_tab_url(&mut self, url: &str) {
+        for tab in self.normal_tabs_mut() {
+            tab.forget_entries(|e| e.url.as_str() == url);
+        }
+    }
+
+    fn normal_tabs_mut(&mut self) -> impl Iterator<Item = &mut Tab> {
+        self.windows.iter_mut().filter(|w| !w.incognito).flat_map(|w| &mut w.tabs)
     }
 
     /// Tras borrar los datos de `host`: ni su `sessionStorage` ni el estado de sus entradas.
@@ -244,5 +260,49 @@ impl App {
         let areas: Vec<SessionArea> = areas.collect();
         self.s.profile.save_session_storage(&areas);
         self.storage_stamps = stamps;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn saved(url: &str, visited: i64) -> SessionEntry {
+        SessionEntry {
+            url: url.into(),
+            title: String::new(),
+            key: String::new(),
+            id: String::new(),
+            origin: None,
+            state: Bytes(Vec::new()),
+            history_state: Bytes(Vec::new()),
+            scroll: (0.0, 0.0),
+            skip: false,
+            visited,
+        }
+    }
+
+    #[test]
+    fn deleting_a_period_of_history_keeps_the_older_entries_of_a_restored_tab() {
+        let mut entries = vec![saved("data:text/plain,vieja", 100), saved("https://a.test/reciente", 200), saved("https://a.test/actual", 300)];
+        entries[1].skip = true;
+        let back = SessionBack { window: 0, tab: 0, url: "https://a.test/actual".into(), entries, current: 2 };
+        let data = SavedTabs { storage: Vec::new(), history: vec![back] };
+        let session = SessionTab { url: "https://a.test/actual".into(), title: String::new(), pinned: false };
+        let mut tab = Tab::new(1);
+        data.restore(&mut tab, 0, 0, &session, &Url::parse(&session.url).unwrap());
+        let urls = |t: &Tab| t.entries.iter().map(|e| e.url.as_str().to_string()).collect::<Vec<_>>();
+        assert_eq!(tab.entries.iter().map(|e| e.state.visited).collect::<Vec<_>>(), [100, 200, 300]);
+        assert_eq!(tab.interface_target(-1), Some(0), "lo que se saltaba se sigue saltando");
+        tab.forget_since(150);
+        assert_eq!(urls(&tab), ["data:text/plain,vieja", "https://a.test/actual"]);
+        assert_eq!(tab.index, Some(1));
+        // Una nueva queda con la hora de ahora, y borrarlo todo no quita la actual.
+        let entry =
+            Entry { url: Url::parse("https://a.test/nueva").unwrap(), title: String::new(), favicon: None, post: false, doc: None, state: Default::default() };
+        tab.commit_entry(entry, Transition::Typed, false);
+        assert!(tab.entry().is_some_and(|e| e.state.visited > 300));
+        tab.forget_since(i64::MIN);
+        assert_eq!(urls(&tab), ["https://a.test/nueva"]);
     }
 }
