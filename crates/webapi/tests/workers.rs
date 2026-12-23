@@ -322,10 +322,18 @@ fn hostil_mensajes_en_bucle() {
     wait_log(&mut w, &sh, &net, &mut served, 1);
     js(&mut w, "f.terminate()");
     pump(&mut w, &sh, &net, &mut served, |w| w.worker_threads() == 0);
-    // La pagina inunda a un worker que no lee: se descartan mensajes con aviso.
-    js(&mut w, "window.g = new Worker('data:text/javascript,for (;;) {}'); for (let i = 0; i < 100; i++) g.postMessage(new ArrayBuffer(1 << 20));");
-    assert!(sh.console.borrow().iter().any(|c| c.1.contains("dropped")));
-    js(&mut w, "g.terminate()");
+    // La pagina inunda a un worker que tarda en leer: no se pierde ninguno.
+    js(
+        &mut w,
+        "window.g = new Worker('data:text/javascript,const t = Date.now(); while (Date.now() - t < 200); let n = 0; onmessage = () => { if (++n === 100) postMessage(n); }'); g.onmessage = e => log.push(e.data); for (let i = 0; i < 100; i++) g.postMessage(new ArrayBuffer(1 << 20));",
+    );
+    wait_log(&mut w, &sh, &net, &mut served, 2);
+    assert_eq!(js(&mut w, "String(log[1])"), "100");
+    // Y uno que nunca lee se puede terminar con todo ello en cola.
+    js(
+        &mut w,
+        "g.terminate(); window.h = new Worker('data:text/javascript,for (;;) {}'); for (let i = 0; i < 100; i++) h.postMessage(new ArrayBuffer(1 << 20)); h.terminate()",
+    );
     pump(&mut w, &sh, &net, &mut served, |w| w.worker_threads() == 0);
 }
 

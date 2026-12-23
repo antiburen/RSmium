@@ -244,6 +244,81 @@ fn wait_pixel(p: &mut Processes, seen: &mut Seen, page: u32, x: u32, y: u32, wan
     assert!(ok, "pixel ({x},{y}) = {:?}, se esperaba {want:?}; consola: {:#?}", pixel(p, page, x, y), p.console(page));
 }
 
+/// Lo que una pagina manda a otra ventana en una sola tarea llega todo, entero y en orden: mas
+/// mensajes y mas bytes de los que caben en su ventana de envio, y mensajes mas grandes que un
+/// mensaje del canal. Lo que no cabe espera en quien lo manda.
+#[test]
+fn messages_sent_in_one_task_all_arrive_in_order_whatever_their_size() {
+    let (a, b) = (Site::start("127.0.0.1"), Site::start("127.0.0.2"));
+    b.page(
+        "/hijo",
+        "<!DOCTYPE html><script>
+        let next = 0, bad = '';
+        onmessage = e => {
+          const d = typeof e.data === 'number' ? { i: e.data } : e.data;
+          if (d.i !== next++) bad ||= 'orden:' + d.i + '/' + (next - 1);
+          if (d.s !== undefined && (d.s.length !== d.len || d.s[d.len - 1] !== d.c)) bad ||= 'contenido:' + d.i;
+          if (e.ports.length) e.ports[0].onmessage = m => parent.postMessage(`llegan:${next} puerto:${m.data.length} ${bad}`, '*');
+        };
+        parent.postMessage('listo', '*');
+        </script>",
+    );
+    a.page(
+        "/",
+        &format!(
+            "<!DOCTYPE html><title>esperando</title><iframe src='{}'></iframe><script>
+            let grande = '';
+            onmessage = e => {{
+              if (e.data !== 'listo') {{ document.title = e.data.trim() + ' ' + grande; return; }}
+              const f = frames[0];
+              let i = 0;
+              const send = (c, len) => f.postMessage({{ i: i++, s: c.repeat(len), len, c }}, '*');
+              while (i < 6000) f.postMessage(i++, '*');
+              for (let k = 0; k < 20; k++) send('x', 1 << 20);
+              send('\\u00e9', 5 << 20);
+              send('\\u4e00', 3 << 20);
+              const ch = new MessageChannel();
+              f.postMessage({{ i: i++ }}, '*', [ch.port2]);
+              ch.port1.postMessage('y'.repeat(5 << 20));
+              try {{ f.postMessage(new ArrayBuffer(129 << 20), '*'); grande = 'enviado'; }} catch (x) {{ grande = x.name; }}
+            }};
+            </script>",
+            b.url("/hijo")
+        ),
+    );
+    let mut p = processes("engine_child_entry", vec![]);
+    load(&mut p, &net(), &a.url("/"));
+    let mut seen = Seen::default();
+    wait_title(&mut p, &mut seen, "llegan:");
+    assert_eq!(seen.title(), format!("llegan:6023 puerto:{} DataCloneError", 5 << 20));
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+}
+
+/// Lo mandado antes de que el documento navegue llega antes de que se vaya, aunque una parte
+/// siga esperando su turno en quien lo manda.
+#[test]
+fn messages_sent_before_leaving_arrive() {
+    let (a, b) = (Site::start("127.0.0.1"), Site::start("127.0.0.2"));
+    b.page("/hijo", "<!DOCTYPE html><script>for (let i = 0; i < 5000; i++) parent.postMessage(i, '*'); location.href = '/otro';</script>");
+    b.page("/otro", "<!DOCTYPE html><script>parent.postMessage('otro', '*');</script>");
+    a.page(
+        "/",
+        &format!(
+            "<!DOCTYPE html><title>esperando</title><iframe src='{}'></iframe><script>
+            let n = 0;
+            onmessage = e => {{ if (e.data === n) n++; else if (e.data === 'otro') document.title = 'antes:' + n; }};
+            </script>",
+            b.url("/hijo")
+        ),
+    );
+    let mut p = processes("engine_child_entry", vec![]);
+    load(&mut p, &net(), &a.url("/"));
+    let mut seen = Seen::default();
+    wait_title(&mut p, &mut seen, "antes:");
+    assert_eq!(seen.title(), "antes:5000");
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+}
+
 /// Un marco de otro sitio: va en otro proceso, se pinta dentro de la pagina, y los dos
 /// documentos se hablan con `postMessage` viendo cada uno el origen real del otro.
 #[test]
@@ -1263,6 +1338,7 @@ fn hostile_main() -> ! {
                     keepalive: false,
                     csp_src: Vec::new(),
                     worker: 0,
+                    paced: false,
                 });
             }
             // Envios de formulario del marco, que solo admite los de su origen. Las redirecciones

@@ -101,6 +101,7 @@ renderer::engine: EngineHost: fn media_open(&mut self, player: PlayerId, url: &s
 renderer::engine: EngineHost: fn media_open_mse(&mut self, player: PlayerId)
 renderer::engine: EngineHost: fn navigate(&mut self, req: NavigationRequest)
 renderer::engine: EngineHost: fn navigate_frame(&mut self, window: Option<rsm_protocol::WindowRef>, name: &str, req: NavigationRequest)
+renderer::engine: EngineHost: fn net_read(&mut self, id: RequestId, bytes: usize)
 renderer::engine: EngineHost: fn page(&self) -> PageId
 renderer::engine: EngineHost: fn port_close(&mut self, port: u64)
 renderer::engine: EngineHost: fn port_message(&mut self, port: u64, data: Vec<u8>, ports: Vec<(u64, u64)>)
@@ -136,7 +137,7 @@ renderer::engine: Environment.languages: Vec<String>
 renderer::engine: Environment.pdf_viewer: bool
 renderer::engine: Environment.reduced_motion: bool
 renderer::engine: Environment.time_zone: Vec<(i64, i32)>
-renderer::engine: FetchRequest.body: Option<Vec<u8>>, pub destination: Destination, pub mode: RequestMode, pub credentials: Credentials, pub cache: CacheMode, pub redirect: RedirectMode, pub referrer_policy: ReferrerPolicy, pub csp_src: Vec<Vec<String>>, pub keepalive: bool, pub worker: u32,
+renderer::engine: FetchRequest.body: Option<Vec<u8>>, pub destination: Destination, pub mode: RequestMode, pub credentials: Credentials, pub cache: CacheMode, pub redirect: RedirectMode, pub referrer_policy: ReferrerPolicy, pub csp_src: Vec<Vec<String>>, pub keepalive: bool, pub worker: u32, pub paced: bool,
 renderer::engine: FetchRequest.headers: Vec<(String, String)>
 renderer::engine: FetchRequest.method: String
 renderer::engine: FetchRequest.url: String

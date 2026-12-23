@@ -37,6 +37,10 @@ El intermediario de `rsm-host` junta los trozos del cuerpo que llegan seguidos a
 llega poco a poco (eventos del servidor) no espera más que eso; lo juntado sale antes del fin o de un error, y la contrapresión del
 canal es la de siempre.
 
+Quien no lee una respuesta deja de recibirla: el socket (HTTP/1.1) o la ventana de su flujo de 1 MiB (HTTP/2) se llenan.
+En HTTP/2 la ventana de la conexión se devuelve al recibir, así que unos cuerpos sin leer no paran a los demás; el precio es
+que el navegador puede tener hasta 1 MiB por flujo parado (Chrome limita la sesión entera a 15 MiB).
+
 ORB (Opaque Response Blocking, `rsm_net::orb`, aplicado por el intermediario de `rsm-host` en la ruta de los renderers):
 una respuesta opaca solo llega a un renderer si puede ser un script, una hoja de estilo o una imagen. Se decide con la
 cabecera (JavaScript, CSS y SVG pasan; la lista que nunca se olfatea, audio, video, todo 206, codificaciones de contenido

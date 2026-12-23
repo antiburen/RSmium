@@ -275,6 +275,7 @@ pub fn prepare(cx: &Cx, rt: &mut Runtime, n: NodeId, parser: bool) -> Res<Script
         keepalive: false,
         destination: Destination::Script,
         csp_src: crate::csp::script_lists(cx, &nonce),
+        paced: false,
     };
     let id = cx.host().fetch(req);
     let pending = Pending { node: rt.root(w), url: url.as_str().to_string(), source: None, failed: id.is_none(), request: id, module: None, prepared: None };

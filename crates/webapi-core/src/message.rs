@@ -35,6 +35,8 @@ const BITMAP: u8 = 11;
 const PORT_QUEUE: u8 = 12;
 /// `CryptoKey` (formato de `rsm_crypto::Key::serialize`, con su material).
 const CRYPTO_KEY: u8 = 13;
+/// Cadena sin unidades por encima de U+00FF: un byte por unidad, como las guardan los navegadores.
+const STR8: u8 = 14;
 
 /// Niveles de mensajes pendientes dentro de puertos que viajan en otros mensajes.
 const MAX_NESTING: u32 = 8;
@@ -71,9 +73,14 @@ fn put_items(items: &[Item], out: &mut Vec<u8>, ports: &mut Vec<(u64, u64)>, max
                 out.extend_from_slice(&n.to_bits().to_le_bytes());
             }
             Item::Str(s) => {
-                out.push(STR);
+                let narrow = s.iter().all(|&u| u <= 0xff);
+                out.push(if narrow { STR8 } else { STR });
                 put_len(out, s.len())?;
-                out.extend(s.iter().flat_map(|u| u.to_le_bytes()));
+                if narrow {
+                    out.extend(s.iter().map(|&u| u as u8));
+                } else {
+                    out.extend(s.iter().flat_map(|u| u.to_le_bytes()));
+                }
             }
             Item::Bytes(b) => {
                 out.push(BYTES);
@@ -175,6 +182,7 @@ enum Raw<'a> {
     Plain(u8),
     Num(f64),
     Str(&'a [u8]),
+    Str8(&'a [u8]),
     Bytes(&'a [u8]),
     Blob {
         ty: &'a str,
@@ -202,6 +210,7 @@ fn next<'a>(r: &mut Reader<'a>) -> Option<Raw<'a>> {
             let n = r.u32()? as usize;
             Raw::Str(r.take(n.checked_mul(2)?)?)
         }
+        STR8 => Raw::Str8(r.bytes()?),
         BYTES => Raw::Bytes(r.bytes()?),
         BLOB | FILE => {
             let ty = r.text()?;
@@ -287,6 +296,7 @@ fn build(r: Raw<'_>, ports: &[(u64, u64)]) -> Option<Item> {
         Raw::Plain(_) => Item::Undef,
         Raw::Num(n) => Item::Num(n),
         Raw::Str(b) => Item::Str(b.as_chunks::<2>().0.iter().map(|u| u16::from_le_bytes(*u)).collect()),
+        Raw::Str8(b) => Item::Str(b.iter().map(|&u| u16::from(u)).collect()),
         Raw::Bytes(b) => Item::Bytes(b.to_vec()),
         Raw::Blob { ty, file, bytes } => Item::Host(HostItem::Blob { bytes: bytes.to_vec(), ty: ty.to_string(), file: file.map(|f| (f.0.to_string(), f.1)) }),
         Raw::Port(i) | Raw::PortQueue(i, _) => Item::Host(HostItem::Port { id: ports[i].0, peer: ports[i].1, pending: Vec::new() }),
@@ -345,6 +355,20 @@ mod tests {
         let (again, ports) = encode(&back, 1 << 20).unwrap();
         assert_eq!((again, ports), (data, vec![(50, 60), (70, 80)]));
         assert!(encode(&sample(), 16).is_err());
+    }
+
+    /// Una cadena Latin-1 ocupa un byte por unidad; cualquier otra, dos. Las dos vuelven iguales.
+    #[test]
+    fn latin1_strings_take_one_byte_per_unit() {
+        let size = |s: Vec<u16>| {
+            let (data, _) = encode(&[Item::Str(s.clone())], 1 << 20).unwrap();
+            let back = decode(&data, &[]).unwrap();
+            assert!(matches!(&back[..], [Item::Str(t)] if *t == s));
+            data.len()
+        };
+        let empty = size(Vec::new());
+        assert_eq!(size(vec![0, 65, 0xff, 7]) - empty, 4);
+        assert_eq!(size(vec![0, 65, 0x100, 7]) - empty, 8);
     }
 
     fn port(id: u64, pending: Vec<Vec<Item>>) -> Item {

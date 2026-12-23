@@ -39,6 +39,7 @@ pub(crate) mod fullscreen;
 pub(crate) mod ports;
 pub mod storage_access;
 
+use crate::host::delivery::Credit;
 use crate::host::isolation::Isolation;
 use crate::host::{GoneReason, HostMsg, PageEvent, PageNavigation, PageOptions, Processes, SiteKey, embed, image_bytes_mut, push_console};
 use crate::network::broker::{self, DocContext};
@@ -1086,7 +1087,7 @@ impl Processes {
 
     /// `postMessage` entre ventanas. El origen que ve el destino es el que el navegador
     /// conoce del remitente, y el destino solo lo recibe si su origen es el exigido.
-    pub(crate) fn on_post_message(&mut self, page: PageId, target: &WindowRef, target_origin: &str, data: Bytes, ports: &[(u64, u64)]) {
+    pub(crate) fn on_post_message(&mut self, page: PageId, target: &WindowRef, target_origin: &str, data: Bytes, ports: &[(u64, u64)], credit: Option<Credit>) {
         let Some(to) = self.resolve(page, target) else { return };
         // Si esta en otra ventana, como la conoce el destino.
         let other = self.window_source(page, to);
@@ -1116,17 +1117,17 @@ impl Processes {
         let (doc, origin) = (dest.doc, from.origin.serialize());
         let Some(ports) = self.ports.translate(page, to, ports) else { return };
         let Some(sender_host) = self.pages.get(&page).map(|p| p.host) else { return };
-        self.send_page_from(sender_host, to, ToRenderer::FrameMessage { page: to, doc, source, origin, data, ports });
+        self.send_message_from(sender_host, to, data, credit, |data| ToRenderer::FrameMessage { page: to, doc, source, origin, data, ports });
     }
 
     /// Mensaje para un puerto que esta en otra ventana. Solo llega si el navegador dio ese
     /// puerto (o su par) a `page`.
-    pub(crate) fn on_port_message(&mut self, page: PageId, port: u64, data: Bytes, ports: &[(u64, u64)]) {
+    pub(crate) fn on_port_message(&mut self, page: PageId, port: u64, data: Bytes, ports: &[(u64, u64)], credit: Option<Credit>) {
         let Some((to, port)) = self.ports.target(page, port) else { return };
         let Some(doc) = self.pages.get(&to).map(|p| p.doc) else { return };
         let Some(ports) = self.ports.translate(page, to, ports) else { return };
         let Some(sender_host) = self.pages.get(&page).map(|p| p.host) else { return };
-        self.send_page_from(sender_host, to, ToRenderer::PortMessage { page: to, doc, port, data, ports });
+        self.send_message_from(sender_host, to, data, credit, |data| ToRenderer::PortMessage { page: to, doc, port, data, ports });
     }
 
     // ---- sonido ----

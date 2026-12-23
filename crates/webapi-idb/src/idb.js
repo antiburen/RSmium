@@ -630,7 +630,13 @@
     const r = newReq(new IDBRequest(KEY), source, T);
     const id = register(r);
     list[1] = T.id; list[2] = id;
-    r.ok = v => succeed(r, conv(v));
+    // Sin memoria al reconstruir la respuesta (o ilegible): la peticion se rechaza, no se queda
+    // pendiente.
+    r.ok = v => {
+      let out;
+      try { out = conv(v); } catch (e) { failReq(r, 'UnknownError', 'The value could not be read.'); return; }
+      succeed(r, out);
+    };
     r.fail = (n, m) => failReq(r, n, m);
     pPush(T.pending, r);
     if (write) T.writeSeq++;

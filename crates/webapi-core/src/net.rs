@@ -285,6 +285,8 @@ pub struct ResponseData {
 /// puso el navegador (`rsm_cache_wire::MARK_EMBEDDABLE`). Cache Storage las guarda con ella.
 #[doc(hidden)] // interno de rsm-webapi
 pub const SLOT_MARKS: &str = "marks";
+/// Numero de la peticion por la que llega un cuerpo (en la respuesta y en su flujo).
+pub(crate) const SLOT_REQUEST: &str = "netRequest";
 
 /// Las marcas de `from` pasan a su copia.
 fn copy_marks(cx: &Cx, rt: &mut Runtime, from: Value, to: Value) -> Res<()> {
@@ -310,6 +312,10 @@ pub struct Inflight {
     pub boxed: bool,
     /// Pedida con `keepalive`: los bytes de su cuerpo (ver [`NetState::keepalive_fits`]).
     pub keepalive: usize,
+    /// Del cuerpo de un `fetch()`: lo que ha llegado y lo que ya se dio por consumido
+    /// ([`Host::net_read`]).
+    pub received: usize,
+    pub acked: usize,
 }
 
 #[derive(Default)]
@@ -471,6 +477,9 @@ fn consume(cx: &Cx, rt: &mut Runtime, this: Value, how: u8) -> HostResult {
             let me = rt.root(this);
             let pr = rt.root(p);
             cx.page.borrow_mut().net.waiters.push((me, pr, how));
+            if let Some(id) = cx.slot_get(rt, this, SLOT_REQUEST)?.as_number() {
+                body_wanted(cx, id as RequestId);
+            }
             Ok(p)
         }
     }
@@ -502,6 +511,12 @@ fn body_mixin(c: Cls) -> Cls {
             let s = data::host_stream(cx, rt)?;
             cx.slot_set(rt, call.this, "stream", s)?;
             cx.slot_set(rt, call.this, "netStream", s)?;
+            if matches!(body, Body::Pending) {
+                let request = cx.slot_get(rt, call.this, SLOT_REQUEST)?;
+                if !request.is_undefined() {
+                    cx.slot_set(rt, s, SLOT_REQUEST, request)?;
+                }
+            }
             match body {
                 Body::Bytes(b) => {
                     if !b.is_empty() {
@@ -954,6 +969,7 @@ fn start_fetch(cx: &Cx, rt: &mut Runtime, call: &CallInfo, in_box: bool) -> Host
         keepalive,
         destination: Destination::Empty,
         csp_src: crate::csp::source_lists(cx, crate::csp::CONNECT),
+        paced: true,
     });
     let Some(id) = id else {
         let e = network_error(cx, rt);
@@ -974,6 +990,8 @@ fn start_fetch(cx: &Cx, rt: &mut Runtime, call: &CallInfo, in_box: bool) -> Host
             url: u.as_str().to_string(),
             boxed: in_box,
             keepalive: kept,
+            received: 0,
+            acked: 0,
         },
     );
     let cx2 = cx.self_rc();
@@ -1082,8 +1100,12 @@ pub fn on_response(cx: &Cx, rt: &mut Runtime, id: RequestId, head: &ResponseHead
     }
     if opaque {
         cx.page.borrow_mut().net.inflight.remove(&id);
-    } else if let Some(inf) = cx.page.borrow_mut().net.inflight.get_mut(&id) {
-        inf.response = Some(rt.root(resp));
+    } else {
+        // Su cuerpo se cuenta como consumido segun se lee (ver `note_read`).
+        cx.slot_set(rt, resp, SLOT_REQUEST, Value::number(id as f64))?;
+        if let Some(inf) = cx.page.borrow_mut().net.inflight.get_mut(&id) {
+            inf.response = Some(rt.root(resp));
+        }
     }
     let value = if in_box { boxed(cx, rt, resp)? } else { resp };
     rt.fulfill_promise(p, value).map_err(|e| cx.jerr(e))
@@ -1141,8 +1163,9 @@ fn redirect_allowed(cx: &Cx, url: &str, requested: &str) -> bool {
 #[doc(hidden)] // interno de rsm-webapi
 pub fn on_data(cx: &Cx, rt: &mut Runtime, id: RequestId, bytes: &[u8]) -> Res<()> {
     let (resp, xhr, clones) = {
-        let p = cx.page.borrow();
-        let Some(inf) = p.net.inflight.get(&id) else { return Ok(()) };
+        let mut p = cx.page.borrow_mut();
+        let Some(inf) = p.net.inflight.get_mut(&id) else { return Ok(()) };
+        inf.received += bytes.len();
         (inf.response.as_ref().map(|r| r.get(rt)), inf.xhr.as_ref().map(|r| r.get(rt)), inf.clones.iter().map(|r| r.get(rt)).collect::<Vec<_>>())
     };
     if let Some(x) = xhr {
@@ -1157,10 +1180,46 @@ pub fn on_data(cx: &Cx, rt: &mut Runtime, id: RequestId, bytes: &[u8]) -> Res<()
     Ok(())
 }
 
+/// Del cuerpo de la peticion `id` ya se leyeron `position` bytes: avisa al integrador de lo nuevo.
+/// Mientras la pagina no lo lea, no se le entrega mucho mas ([`FetchRequest::paced`]).
+pub(crate) fn note_read(cx: &Cx, id: RequestId, position: usize) {
+    let n = {
+        let mut p = cx.page.borrow_mut();
+        let Some(inf) = p.net.inflight.get_mut(&id) else { return };
+        let n = position.min(inf.received).saturating_sub(inf.acked);
+        inf.acked += n;
+        n
+    };
+    if n > 0 {
+        cx.host().net_read(id, n);
+    }
+}
+
+/// Se espera el cuerpo entero de la peticion `id`: ya no hay que frenar su llegada.
+fn body_wanted(cx: &Cx, id: RequestId) {
+    let first = cx.page.borrow_mut().net.inflight.get_mut(&id).is_some_and(|i| std::mem::replace(&mut i.acked, usize::MAX) != usize::MAX);
+    if first {
+        cx.host().net_read(id, usize::MAX);
+    }
+}
+
+/// La pagina cancelo el flujo del cuerpo: si no hay copias que lo esperen, la descarga se corta.
+pub(crate) fn body_cancelled(cx: &Cx, id: RequestId) {
+    let alone = cx.page.borrow().net.inflight.get(&id).is_some_and(|i| i.clones.is_empty());
+    if alone {
+        cx.host().abort_fetch(id);
+        cx.page.borrow_mut().net.inflight.remove(&id);
+    }
+}
+
 /// Bytes del cuerpo para una de las respuestas de la peticion `id`.
 fn data_for(cx: &Cx, rt: &mut Runtime, id: RequestId, resp: Value, bytes: &[u8]) -> Res<()> {
     let s = net_stream(cx, rt, resp)?;
     if s.is_object() {
+        // Uno cancelado (con una copia que sigue) ya no recibe.
+        if !data::stream_readable(cx, rt, s)? {
+            return Ok(());
+        }
         let ch = data::uint8(cx, rt, bytes)?;
         return data::stream_enqueue(cx, rt, s, ch);
     }
@@ -1433,6 +1492,7 @@ fn xhr_send_sync(
             keepalive: false,
             destination: Destination::Empty,
             csp_src: crate::csp::source_lists(cx, crate::csp::CONNECT),
+            paced: false,
         };
         let limit = if timeout > 0 { std::time::Duration::from_millis(u64::from(timeout)).min(MAX_SYNC_XHR_WAIT) } else { MAX_SYNC_XHR_WAIT };
         let Some(r) = crate::worker::fetch_blocking(cx, req, limit, MAX_BLOB_BYTES) else {
@@ -1578,6 +1638,7 @@ fn xhr_send(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
             keepalive: false,
             destination: Destination::Empty,
             csp_src: crate::csp::source_lists(cx, crate::csp::CONNECT),
+            paced: false,
         })
     } else {
         None
@@ -1609,6 +1670,8 @@ fn xhr_send(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
             url: u.as_ref().map(|u| u.as_str().to_string()).unwrap_or_default(),
             boxed: false,
             keepalive: 0,
+            received: 0,
+            acked: 0,
         },
     );
     if timeout > 0 {
@@ -1914,6 +1977,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             };
             copy_marks(cx, rt, call.this, copy)?;
             if let Some(id) = request {
+                cx.slot_set(rt, copy, SLOT_REQUEST, Value::number(id as f64))?;
                 let root = rt.root(copy);
                 if let Some(inf) = cx.page.borrow_mut().net.inflight.get_mut(&id) {
                     inf.clones.push(root);

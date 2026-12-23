@@ -30,6 +30,7 @@ impl Doc {
             redirect: RedirectMode::Follow,
             keepalive: false,
             worker: 0,
+            paced: false,
         }
     }
 

@@ -1,7 +1,7 @@
 # Marcos (`<iframe>` y `<frame>`)
 
 Funcionan `src`, `srcdoc`, `data:`, `name` y `target`, marcos creados y quitados por script, `loading=lazy`, evento `load`,
-navegación dentro del marco, `postMessage` con clonado estructurado y puertos y buffers transferibles (hasta 4 MiB), vídeo y audio
+navegación dentro del marco, `postMessage` con clonado estructurado y puertos y buffers transferibles (hasta 128 MiB por mensaje; uno mayor lanza `DataCloneError`), vídeo y audio
 (los autoriza un gesto en el propio marco, suenan como la pestaña y se paran si la página oculta el marco), `sandbox`, `referrerpolicy`, `X-Frame-Options`,
 `frame-ancestors` y `frame-src`. Un marco de otro sitio va en otro proceso, distinto también del de las pestañas de ese sitio; los
 del mismo sitio de una página comparten uno. Si el proceso de un marco cae o se cuelga, el marco queda vacío y la pestaña sigue.

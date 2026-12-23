@@ -2,6 +2,19 @@
 
 **Resumen:** Mensajes binarios entre navegador y renderer, con validación completa al decodificar.
 
+## Mensajes entre ventanas y puertos
+Un `postMessage` a otra ventana o a un puerto de otro proceso no se descarta: quien lo manda tiene en el navegador como
+mucho una ventana de 16 MiB o 1024 mensajes (`MessageCredit` la devuelve según salen hacia su destino) y lo demás
+espera en su memoria, en orden con lo que no debe adelantarlo (navegar, cerrar ventanas y puertos). Los de más de
+4 MiB van en trozos (`MessagePart`), hasta 128 MiB por mensaje. El renderer que no respeta la ventana se expulsa; los
+de ventana y puerto no cuentan en el ritmo de mensajes, y los envios de WebSocket (con los `NetRead`) tienen el
+suyo, por encima del de cada conexion. Si el navegador sustituye o quita el documento que manda
+mientras le queda algo por salir, eso no llega (Chrome sí lo entrega).
+
+## Cuerpos de `fetch()`
+Con `paced` en `Fetch`, el renderer avisa con `NetRead` de lo que la página consume del cuerpo (`u32::MAX`: lo espera
+entero) y el navegador no lee de la red más de 1 MiB por delante por petición, ni más de 32 MiB por proceso.
+
 ## Entrega del navegador al renderer
 El hilo de la interfaz nunca se bloquea al enviar: cada renderer tiene un canal con una cola de 64 MiB. Los datos en
 bloque de la red solo se encolan mientras lo pendiente no llegue a 8 MiB y esperan en su hilo, por debajo de la parte de

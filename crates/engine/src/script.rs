@@ -57,6 +57,8 @@ pub(crate) struct Queue {
     /// Con el worker que la pidio (0: el documento).
     pub fetches: Vec<(u64, w::FetchRequest, u32)>,
     pub aborts: Vec<u64>,
+    /// Bytes consumidos de cuerpos de `fetch()` ([`w::Host::net_read`]), por peticion.
+    pub reads: Vec<(w::RequestId, usize)>,
     /// Ordenes de WebSocket, en orden.
     pub ws: Vec<WsOp>,
     pub navigations: Vec<w::NavigationRequest>,
@@ -66,7 +68,8 @@ pub(crate) struct Queue {
     /// Cambios de URL dentro del documento: (URL, reemplaza).
     pub history: Vec<(String, bool)>,
     pub go: Vec<i32>,
-    /// Mensajes a otras ventanas y sus puertos, en orden.
+    /// Mensajes a otras ventanas y sus puertos, en orden. No se descartan y no tienen tope: son
+    /// memoria del renderer como los datos que envian, y el que se pasa se cierra a la vista.
     pub messages: Vec<Outgoing>,
     /// IndexedDB: (contexto, bytes). No se descartan: sin ellos las transacciones no acaban.
     pub idb: Vec<(u32, Vec<u8>)>,
@@ -77,8 +80,6 @@ pub(crate) struct Queue {
     pub coord: Vec<(u32, w::CoordOp)>,
     /// Peticiones de claves de acceso.
     pub credentials: Vec<w::credentials::CredentialsOp>,
-    /// Bytes que suman.
-    queued: usize,
     /// Navegaciones de otras ventanas: (destino, URL, reemplaza, con gesto).
     pub window_navs: Vec<(w::WindowRef, String, bool, bool)>,
     pub title: Option<String>,
@@ -145,14 +146,6 @@ impl Queue {
             self.clipboard.push(op);
         }
         room
-    }
-
-    /// Guarda un mensaje saliente. Un script que escribe sin parar no acumula memoria aqui.
-    fn message(&mut self, bytes: usize, m: Outgoing) {
-        if self.messages.len() < MAX_QUEUED && self.queued + bytes <= 2 * crate::limits::MAX_MESSAGE {
-            self.queued += bytes;
-            self.messages.push(m);
-        }
     }
 }
 
@@ -808,7 +801,8 @@ impl w::Host for Bridge {
             });
         }
         let mut q = self.q.borrow_mut();
-        if q.images.len() < MAX_QUEUED && q.images.last() != Some(&(node, forced)) {
+        // Sin tope: la imagen que se quedara fuera no cargaria nunca.
+        if q.images.last() != Some(&(node, forced)) {
             q.images.push((node, forced));
         }
     }
@@ -920,6 +914,13 @@ impl w::Host for Bridge {
         q.fetches.push((id, request, worker));
         Some(id)
     }
+    fn net_read(&mut self, id: w::RequestId, bytes: usize) {
+        let mut q = self.q.borrow_mut();
+        match q.reads.iter_mut().find(|r| r.0 == id) {
+            Some(r) => r.1 = r.1.saturating_add(bytes),
+            None => q.reads.push((id, bytes)),
+        }
+    }
     fn abort_fetch(&mut self, id: w::RequestId) {
         let mut q = self.q.borrow_mut();
         let before = q.fetches.len();
@@ -941,15 +942,9 @@ impl w::Host for Bridge {
         Some(id)
     }
     fn ws_send(&mut self, id: w::WsId, data: w::WsData) {
-        let mut q = self.q.borrow_mut();
-        let bytes = match &data {
-            w::WsData::Text(s) => s.len(),
-            w::WsData::Binary(b) => b.len(),
-        };
-        if q.ws.len() < MAX_QUEUED && q.queued + bytes <= 2 * crate::limits::MAX_MESSAGE.max(8 << 20) {
-            q.queued += bytes;
-            q.ws.push(WsOp::Send(id, data));
-        }
+        // Sin tope: `send` ya cierra la conexion a la vista si pasa de lo que puede tener
+        // pendiente, y lo admitido ya esta contado en `bufferedAmount`.
+        self.q.borrow_mut().ws.push(WsOp::Send(id, data));
     }
     fn ws_close(&mut self, id: w::WsId, code: Option<u16>, reason: &str) {
         self.q.borrow_mut().ws.push(WsOp::Close(id, code, reason.to_string()));
@@ -974,20 +969,20 @@ impl w::Host for Bridge {
         }
     }
     fn post_message(&mut self, target: w::WindowRef, target_origin: &str, data: Vec<u8>, ports: Vec<(u64, u64)>) {
-        self.q.borrow_mut().message(data.len(), Outgoing::Window(target, target_origin.to_string(), data, ports));
+        self.q.borrow_mut().messages.push(Outgoing::Window(target, target_origin.to_string(), data, ports));
     }
     fn window_op(&mut self, op: w::WindowOp) {
         let mut q = self.q.borrow_mut();
         if matches!(op, w::WindowOp::Open { .. }) && q.navigations_first.is_none() {
             q.navigations_first = Some(q.navigations.len());
         }
-        q.message(0, Outgoing::Op(op));
+        q.messages.push(Outgoing::Op(op));
     }
     fn port_message(&mut self, port: u64, data: Vec<u8>, ports: Vec<(u64, u64)>) {
-        self.q.borrow_mut().message(data.len(), Outgoing::Port(port, data, ports));
+        self.q.borrow_mut().messages.push(Outgoing::Port(port, data, ports));
     }
     fn port_close(&mut self, port: u64) {
-        self.q.borrow_mut().message(0, Outgoing::Close(port));
+        self.q.borrow_mut().messages.push(Outgoing::Close(port));
     }
     fn idb_send(&mut self, ctx: u32, data: Vec<u8>) {
         self.q.borrow_mut().idb.push((ctx, data));
@@ -1006,13 +1001,12 @@ impl w::Host for Bridge {
     }
     fn history_update(&mut self, url: &str, replace: bool) {
         let mut q = self.q.borrow_mut();
-        // De una rafaga de cambios solo interesa el ultimo que no reemplaza y el estado final.
-        if replace && q.history.last().is_some() {
-            if let Some(last) = q.history.last_mut() {
-                last.0 = url.to_string();
-            }
-        } else if q.history.len() < 64 {
-            q.history.push((url.to_string(), replace));
+        // De una rafaga de cambios solo interesa el ultimo que no reemplaza y el estado final. Con
+        // la lista llena tambien se pisa el ultimo: la URL que queda es la del documento.
+        let full = q.history.len() >= 64;
+        match q.history.last_mut() {
+            Some(last) if replace || full => last.0 = url.to_string(),
+            _ => q.history.push((url.to_string(), replace)),
         }
     }
     fn history_go(&mut self, delta: i32) {
@@ -1282,25 +1276,22 @@ impl w::Host for Bridge {
 
     fn node_inserted(&mut self, doc: &Document, node: NodeId) {
         self.view((), |v, _| v.node_inserted(doc, node));
-        let mut q = self.q.borrow_mut();
-        if q.resources.len() < MAX_QUEUED {
-            q.resources.push(node);
-        }
+        // Sin tope: el elemento que se quedara fuera no cargaria ni se ejecutaria nunca.
+        self.q.borrow_mut().resources.push(node);
     }
     fn node_removed(&mut self, doc: &Document, parent: NodeId, node: NodeId, prev: Option<NodeId>, next: Option<NodeId>) {
         self.view((), |v, _| v.node_removed(doc, parent, node, prev, next));
         let mut q = self.q.borrow_mut();
         q.removed = true;
-        if q.texts.len() < MAX_QUEUED {
-            q.texts.push(parent);
-        }
+        q.texts.push(parent);
     }
     fn attribute_changed(&mut self, doc: &Document, node: NodeId, name: &str, old: Option<&str>) {
         if name.is_empty() {
             // Cambio de estado de un control (valor, marca, opcion elegida).
             self.view((), |v, _| v.control_changed(doc, node));
             let mut q = self.q.borrow_mut();
-            if q.controls.len() < MAX_QUEUED && q.controls.last() != Some(&node) {
+            // Sin tope: el que se quedara fuera ensenaria (y mandaria al teclear) su valor viejo.
+            if q.controls.last() != Some(&node) {
                 q.controls.push(node);
             }
             return;
@@ -1308,15 +1299,12 @@ impl w::Host for Bridge {
         if name == "src" || name == "srcdoc" {
             let mut q = self.q.borrow_mut();
             let e = (node, name == "srcdoc");
-            if q.sources_set.len() < MAX_QUEUED && q.sources_set.last() != Some(&e) && doc.element(node).is_some_and(crate::frames::is_frame) {
+            if q.sources_set.last() != Some(&e) && doc.element(node).is_some_and(crate::frames::is_frame) {
                 q.sources_set.push(e);
             }
         }
         if name == "style" {
-            let mut q = self.q.borrow_mut();
-            if q.style_attrs.len() < MAX_QUEUED {
-                q.style_attrs.push(node);
-            }
+            self.q.borrow_mut().style_attrs.push(node);
         }
         self.view((), |v, _| v.attribute_changed(doc, node, name, old));
     }
@@ -1330,7 +1318,7 @@ impl w::Host for Bridge {
     fn text_changed(&mut self, doc: &Document, parent: NodeId) {
         self.view((), |v, _| v.text_changed(doc, parent));
         let mut q = self.q.borrow_mut();
-        if q.texts.len() < MAX_QUEUED && q.texts.last() != Some(&parent) {
+        if q.texts.last() != Some(&parent) {
             q.texts.push(parent);
         }
     }
@@ -1338,10 +1326,7 @@ impl w::Host for Bridge {
         if doc.element(node).is_some_and(|e| e.is_html("style")) {
             self.view((), |v, _| v.style_changed(doc, node));
         }
-        let mut q = self.q.borrow_mut();
-        if q.resources.len() < MAX_QUEUED {
-            q.resources.push(node);
-        }
+        self.q.borrow_mut().resources.push(node);
     }
 }
 
@@ -1520,6 +1505,7 @@ pub(crate) fn fetch_request(r: &w::FetchRequest) -> host::FetchRequest {
         },
         keepalive: r.keepalive,
         worker: 0,
+        paced: r.paced,
     }
 }
 

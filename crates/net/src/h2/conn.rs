@@ -192,8 +192,6 @@ struct StreamState {
     recv_window: i64,
     /// Bytes consumidos aun no devueltos con WINDOW_UPDATE.
     unacked: u32,
-    /// Bytes recibidos que la peticion aun no ha consumido.
-    buffered: usize,
     got_head: bool,
     informational: u32,
     end_remote: bool,
@@ -362,7 +360,6 @@ impl Worker {
                     if let Some(&id) = self.keys.get(&key) {
                         let mut update = None;
                         if let Some(s) = self.streams.get_mut(&id) {
-                            s.buffered = s.buffered.saturating_sub(n);
                             s.unacked = s.unacked.saturating_add(n as u32);
                             if !s.end_remote && s.unacked >= STREAM_WINDOW / 2 {
                                 update = Some(s.unacked);
@@ -373,10 +370,6 @@ impl Worker {
                         if let Some(inc) = update {
                             frame::write_window_update(&mut self.wbuf, id, inc);
                         }
-                        // Solo se acredita si el flujo sigue vivo: al cerrarlo ya se devolvio lo pendiente.
-                        if self.streams.contains_key(&id) {
-                            self.credit_conn(n);
-                        }
                     }
                 }
                 Ok(Cmd::Reset { key }) => {
@@ -385,8 +378,6 @@ impl Worker {
                             if !s.end_remote {
                                 frame::write_rst(&mut self.wbuf, id, ErrorCode::Cancel);
                             }
-                            // Lo que la peticion no llego a consumir vuelve a la ventana de la conexion.
-                            self.credit_conn(s.buffered);
                             self.stream_closed();
                         }
                     } else {
@@ -443,7 +434,6 @@ impl Worker {
                     send_window: self.peer_initial_window,
                     recv_window: STREAM_WINDOW as i64,
                     unacked: 0,
-                    buffered: 0,
                     got_head: false,
                     informational: 0,
                     end_remote: false,
@@ -581,7 +571,6 @@ impl Worker {
                     let retryable = code == ErrorCode::RefusedStream;
                     let error = NetError::Protocol(format!("flujo reiniciado: {code:?}"));
                     let _ = s.events.send(StreamEvent::Error { error, retryable });
-                    self.credit_conn(s.buffered);
                     self.stream_closed();
                 }
                 Ok(())
@@ -612,7 +601,6 @@ impl Worker {
                         self.keys.remove(&s.key);
                         let error = NetError::Protocol(format!("GOAWAY {code:?}"));
                         let _ = s.events.send(StreamEvent::Error { error, retryable: true });
-                        self.credit_conn(s.buffered);
                     }
                 }
                 self.stream_closed();
@@ -708,7 +696,6 @@ impl Worker {
         if let Some(s) = self.streams.remove(&id) {
             self.keys.remove(&s.key);
             let _ = s.events.send(StreamEvent::Error { error: NetError::Protocol(format!("HTTP/2: {why}")), retryable: false });
-            self.credit_conn(s.buffered);
             self.stream_closed();
         }
     }
@@ -722,6 +709,10 @@ impl Worker {
             return Err(ConnError(ErrorCode::FlowControl, "ventana de conexion excedida".into()));
         }
         self.conn_recv_window -= len;
+        // La ventana de la conexion se devuelve al recibir: lo que frena a quien no lee es la de su
+        // flujo. Devolviendola al consumir, unos pocos cuerpos sin leer la agotaban y paraban todos
+        // los demas de la conexion.
+        self.credit_conn(p.len());
         let (data, pad) = frame::strip_padding(h.flags, p).ok_or_else(|| ConnError(ErrorCode::Protocol, "relleno".into()))?;
         let end = h.flags & frame::FLAG_END_STREAM != 0;
         if data.is_empty() && !end {
@@ -731,30 +722,24 @@ impl Worker {
             if h.stream >= self.next_id {
                 return Err(ConnError(ErrorCode::Protocol, "DATA en flujo inactivo".into()));
             }
-            // Flujo ya cerrado por nosotros: se devuelve la ventana y se ignora.
-            self.credit_conn(p.len());
+            // Flujo ya cerrado por nosotros: se ignora.
             return Ok(());
         };
         if !s.got_head || s.end_remote {
-            self.credit_conn(p.len());
             self.reset_stream(h.stream, ErrorCode::Protocol, "DATA fuera de lugar");
             return Ok(());
         }
         if len > s.recv_window {
-            self.credit_conn(p.len());
             self.reset_stream(h.stream, ErrorCode::FlowControl, "ventana de flujo excedida");
             return Ok(());
         }
         s.recv_window -= len;
         s.received_len += data.len() as u64;
-        s.buffered += data.len();
         // El relleno no llega a la peticion: se devuelve enseguida.
-        let pad_credit = pad;
         s.unacked += pad as u32;
         if let Some(exp) = s.expected_len
             && (s.received_len > exp || (end && s.received_len != exp))
         {
-            self.credit_conn(pad_credit);
             self.reset_stream(h.stream, ErrorCode::Protocol, "content-length no coincide");
             return Ok(());
         }
@@ -767,7 +752,6 @@ impl Worker {
             let _ = s.events.send(StreamEvent::End { trailers: Headers::new() });
             self.finish_stream(h.stream);
         }
-        self.credit_conn(pad_credit);
         Ok(())
     }
 
@@ -776,9 +760,6 @@ impl Worker {
             if s.end_remote && s.body_sent >= s.body.len() {
                 if let Some(s) = self.streams.remove(&id) {
                     self.keys.remove(&s.key);
-                    // Lo que aun este en la cola de la peticion se devolvera con Consumed... pero
-                    // la clave ya no existe: se acredita ahora a la conexion.
-                    self.credit_conn(s.buffered);
                 }
                 self.stream_closed();
             } else if s.end_remote {
@@ -786,7 +767,6 @@ impl Worker {
                 frame::write_rst(&mut self.wbuf, id, ErrorCode::NoError);
                 if let Some(s) = self.streams.remove(&id) {
                     self.keys.remove(&s.key);
-                    self.credit_conn(s.buffered);
                 }
                 self.stream_closed();
             }
@@ -1263,6 +1243,36 @@ pub(crate) mod tests {
             }
         }
         assert!(got_err);
+    }
+
+    /// Los cuerpos que nadie lee llenan la ventana de su flujo, no la de la conexion: los demas
+    /// siguen llegando.
+    #[test]
+    fn unread_streams_do_not_stall_the_others() {
+        const UNREAD: usize = (CONN_WINDOW / STREAM_WINDOW) as usize + 1;
+        let addr = h2_server(|s, r| {
+            let ids: Vec<u32> = (0..=UNREAD).map(|_| r.request(s).unwrap()).collect();
+            let chunk = vec![0u8; 16384];
+            let mut out = Vec::new();
+            for &id in &ids {
+                frame::write_frame(&mut out, frame::HEADERS, frame::FLAG_END_HEADERS, id, &resp_headers("200", &[]));
+            }
+            // Cada uno de los primeros, su ventana entera; despues, el que si se lee.
+            for &id in &ids[..UNREAD] {
+                for _ in 0..(STREAM_WINDOW as usize / chunk.len()) {
+                    frame::write_frame(&mut out, frame::DATA, 0, id, &chunk);
+                }
+            }
+            frame::write_frame(&mut out, frame::DATA, frame::FLAG_END_STREAM, ids[UNREAD], b"leido");
+            let _ = s.write_all(&out);
+            hasta_que_cierre(s);
+        });
+        let c = client(addr);
+        let ctx = ctx();
+        let mut streams: Vec<_> = (0..=UNREAD).map(|_| c.open(req(), Arc::from(&b""[..])).unwrap()).collect();
+        let mut last = streams.pop().unwrap();
+        assert!(last.wait_head(&ctx, Duration::from_secs(5)).is_ok());
+        assert_eq!(last.next_chunk(&ctx).unwrap().unwrap(), b"leido");
     }
 
     #[test]

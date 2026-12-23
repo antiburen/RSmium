@@ -2142,3 +2142,79 @@ fn commit_styles_writes_the_style_attribute_once() {
     );
     assert_eq!(t.js("[writes, e.style.opacity, e.style.visibility, e.style.marginTop].join(' ')"), "1 0.5 hidden 1px");
 }
+
+/// Lo que la pagina pide en una sola tarea se hace todo, por mucho que sea: no hay colas que
+/// descarten lo que no les quepa.
+#[test]
+fn nothing_asked_for_in_one_task_is_lost() {
+    let mut t = Test::scripted();
+    t.resource("https://example.test/tarde.js", "text/javascript", "document.title = 'corrio'");
+    t.load("<!DOCTYPE html><p id=p>x</p>");
+    // Mas entradas de historial de las que se anuncian una a una: la URL que se ve es la ultima.
+    t.js("for (let i = 0; i < 100; i++) history.pushState(null, '', '/dir/' + i)");
+    assert_eq!(t.host.same_document.last().map(String::as_str), Some("https://example.test/dir/99"));
+    // Un script tras miles de elementos insertados.
+    t.js("for (let i = 0; i < 5000; i++) document.body.append(document.createElement('i'));
+          const s = document.createElement('script'); s.src = '/tarde.js'; document.body.append(s)");
+    t.settle();
+    assert_eq!(t.host.titles.last().map(String::as_str), Some("corrio"));
+    // El valor de miles de campos puestos de golpe.
+    t.js("for (let i = 0; i < 5000; i++) { const c = document.createElement('input'); c.id = 'c' + i; document.body.append(c); }");
+    t.paint();
+    t.js("for (let i = 0; i < 5000; i++) document.getElementById('c' + i).value = 'v' + i");
+    assert_eq!(t.value("c4999"), "v4999");
+    // Y miles de imagenes pedidas a la vez: la ultima tambien carga.
+    t.resource("https://example.test/p.png", "image/png", png(1, 1, [0, 0, 0, 255]));
+    t.js("for (let i = 0; i < 5000; i++) { const m = new Image(); if (i === 4999) m.onload = () => document.title = 'imagen'; m.src = '/p.png'; }");
+    t.settle();
+    assert_eq!(t.host.titles.last().map(String::as_str), Some("imagen"));
+    // Miles de mensajes de WebSocket.
+    t.js("var ws = new WebSocket('wss://example.test/s')");
+    let Some(&WsCall::Open { socket, .. }) = t.host.sockets.last() else { panic!("{:?}", t.host.sockets) };
+    t.page.ws_notice(&mut t.host, socket, WsNotice::Opened { protocol: String::new(), extensions: String::new() });
+    t.js("for (let i = 0; i < 6000; i++) ws.send('m' + i)");
+    let sent: Vec<&[u8]> = t.host.sockets.iter().filter_map(|c| if let WsCall::Send { data, .. } = c { Some(&data[..]) } else { None }).collect();
+    assert_eq!((sent.len(), sent.last().copied()), (6000, Some(&b"m5999"[..])));
+    // Y un worker que aun no empezo se queda con mas de lo que uno ocupado deja en cola.
+    t.js("var w = new Worker(URL.createObjectURL(new Blob([`let n = 0; onmessage = e => { if (e.data === 'fin') postMessage(n); else n++; }`])));
+          w.onmessage = e => document.title = 'worker ' + e.data;
+          const big = 'x'.repeat(1 << 20); for (let i = 0; i < 40; i++) w.postMessage(big); w.postMessage('fin')");
+    // El worker corre en su hilo: se espera a su respuesta, por lenta que sea la maquina.
+    let end = std::time::Instant::now() + Duration::from_secs(60);
+    while !t.host.titles.last().is_some_and(|x| x.starts_with("worker ")) && std::time::Instant::now() < end {
+        t.serve();
+        t.tick(1);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(t.host.titles.last().map(String::as_str), Some("worker 40"), "{:?}", t.errors());
+}
+
+/// La CSP juzga todos los atributos `style` que un script pone de golpe, tambien el ultimo.
+#[test]
+fn every_style_attribute_set_at_once_is_judged() {
+    let mut t = Test::scripted();
+    t.headers = vec![("Content-Security-Policy".into(), "style-src 'none'".into())];
+    t.load("<!DOCTYPE html><body></body>");
+    t.js("for (let i = 0; i < 5000; i++) { const d = document.createElement('div'); d.id = 's' + i; document.body.append(d); }");
+    t.paint();
+    t.js("var avisos = 0; document.addEventListener('securitypolicyviolation', () => avisos++);
+          for (let i = 0; i < 5000; i++) document.getElementById('s' + i).setAttribute('style', 'width: 5px')");
+    // Los avisos son tareas: unas vueltas para que corran todas.
+    for _ in 0..8 {
+        t.settle();
+    }
+    t.js("document.title = [avisos, getComputedStyle(document.getElementById('s4999')).width === '5px'].join()");
+    assert_eq!(t.host.titles.last().map(String::as_str), Some("5000,false"));
+    // Lo mismo con el texto de miles de hojas `<style>` cambiado de golpe.
+    t.js("for (let i = 0; i < 5000; i++) { const h = document.createElement('style'); h.textContent = 'a{}'; document.head.append(h); }");
+    for _ in 0..8 {
+        t.settle();
+    }
+    t.js("avisos = 0; document.querySelectorAll('style').forEach((h, i) => h.firstChild.data = '#s' + i + ' { width: 5px }')");
+    for _ in 0..8 {
+        t.settle();
+    }
+    // Las mismas para cada una, tambien para la ultima (ni una mas ni menos segun su numero).
+    t.js("document.title = 'hojas ' + (avisos > 0 && avisos % 5000 === 0)");
+    assert_eq!(t.host.titles.last().map(String::as_str), Some("hojas true"));
+}

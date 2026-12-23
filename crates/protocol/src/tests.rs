@@ -224,6 +224,8 @@ fn samples_to_renderer() -> Vec<ToRenderer> {
             ports: vec![(1, 2)],
         },
         ToRenderer::PortMessage { page: 1, doc: 2, port: 1 << 63, data: Bytes(vec![0]), ports: vec![] },
+        ToRenderer::MessagePart { page: 1, first: true, data: Bytes(vec![5]) },
+        ToRenderer::MessageCredit { bytes: 1 << 40, messages: 7 },
         ToRenderer::FrameRendered { page: 1, rendered: false },
         ToRenderer::Idb { page: 1, doc: 2, ctx: 3, data: Bytes(vec![1, 0, 0, 0, 1]) },
         ToRenderer::Gl { ctx: 1, data: Bytes(vec![1, 2, 3]) },
@@ -324,8 +326,10 @@ fn samples_to_browser() -> Vec<ToBrowser> {
             keepalive: false,
             csp_src: Vec::new(),
             worker: 0,
+            paced: true,
         },
         ToBrowser::CancelFetch { page: 1, request: 1 },
+        ToBrowser::NetRead { page: 1, request: 1, bytes: 65536 },
         ToBrowser::FontRequest { file: 3 },
         ToBrowser::ClipboardWrite { page: 1, doc: 2, command_id: 7, request: 0, data: ClipboardData { text: Some("x".into()), ..Default::default() } },
         ToBrowser::ClipboardPixels { page: 1, data: Bytes(vec![1; 8]) },
@@ -367,6 +371,7 @@ fn samples_to_browser() -> Vec<ToBrowser> {
         },
         ToBrowser::PostMessage { page: 1, doc: 2, target: WindowRef::Parent {}, target_origin: "*".into(), data: Bytes(vec![7; 16]), ports: vec![(3, 4)] },
         ToBrowser::PortMessage { page: 1, doc: 2, port: 3, data: Bytes(vec![0]), ports: vec![(5, 6)] },
+        ToBrowser::MessagePart { page: 1, doc: 2, first: false, data: Bytes(vec![5]) },
         ToBrowser::PortClose { page: 1, doc: 2, port: 3 },
         ToBrowser::FrameRendered { page: 1, doc: 2, frame: 3, rendered: true },
         ToBrowser::Idb { page: 1, doc: 2, ctx: 0, data: Bytes(vec![9; 8]) },
@@ -713,7 +718,7 @@ fn websocket_messages_are_bounded() {
     assert!(open("wss://a.example/", vec![String::new()]).validate().is_err());
     assert!(open("wss://a.example/", (0..=limits::MAX_WS_PROTOCOLS).map(|i| format!("p{i}")).collect()).validate().is_err());
     let send = |n: usize| ToBrowser::WsSend { page: 1, doc: 1, socket: 1, binary: true, data: Bytes(vec![0; n]) };
-    assert!(send(limits::MAX_WS_MESSAGE).validate().is_ok() && send(limits::MAX_WS_MESSAGE + 1).validate().is_err());
+    assert!(send(limits::MAX_WS_SEND).validate().is_ok() && send(limits::MAX_WS_SEND + 1).validate().is_err());
     let close = |code: Option<u16>, reason: &str| ToBrowser::WsClose { page: 1, doc: 1, socket: 1, code, reason: reason.into() };
     assert!(
         close(None, "").validate().is_ok()

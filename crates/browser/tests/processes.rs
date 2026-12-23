@@ -119,6 +119,18 @@ fn server() -> (u16, Arc<Mutex<Vec<String>>>) {
                     "/w-estricto.js" => "Content-Security-Policy: connect-src 'none'\r\n",
                     _ => "",
                 };
+                // Manda al puerto `p` un mensaje mayor que un mensaje del canal y muchos en una tarea.
+                if let Some(port) = path.strip_prefix("/ws-grande?p=") {
+                    let body = format!(
+                        "<script>const w = new WebSocket('ws://127.0.0.1:{port}/', 'chat'); w.onopen = () => {{ w.send('x'.repeat(5 << 20)); for (let i = 0; i < 30000; i++) w.send('y'); w.send('fin'); }};
+                         let total = ''; w.onmessage = e => {{ if (e.data.startsWith('total ')) total = e.data; }};
+                         const mira = () => total && !w.bufferedAmount ? document.title = 'ws ' + total : setTimeout(mira, 20); mira();</script>"
+                    );
+                    let head =
+                        format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                    let _ = s.write_all(head.as_bytes()).and_then(|_| s.write_all(body.as_bytes()));
+                    return;
+                }
                 // Abre tantas conexiones WebSocket al puerto `p` como su origen admite en un perfil.
                 if let Some(port) = path.strip_prefix("/ws-tope?p=") {
                     let n = WS_PER_ORIGIN;
@@ -422,6 +434,7 @@ fn fetch(page: u32, doc: u64, request: u32, url: &str, headers: Vec<(String, Str
         keepalive: false,
         csp_src: Vec::new(),
         worker: 0,
+        paced: false,
     }
 }
 
@@ -441,10 +454,11 @@ fn hostile_main() -> ! {
     } else {
         send(&ToBrowser::Hello { version: rsm_protocol::PROTOCOL_VERSION });
     }
-    let (mut page, mut doc, mut url) = (0, 0, String::new());
+    let (mut page, mut doc, mut url, mut surface) = (0, 0, String::new(), 0);
     while let Ok(b) = chan.recv() {
         match ToRenderer::decode(&b) {
             Ok(ToRenderer::CreatePage { page: p, .. }) => page = p,
+            Ok(ToRenderer::Surface { surface: s, .. }) => surface = s,
             Ok(ToRenderer::LoadDocument { doc: d, response, .. }) => {
                 doc = d;
                 url = response.url;
@@ -815,6 +829,32 @@ fn hostile_main() -> ! {
                 send(&ToBrowser::Console { page, doc: next, level: ConsoleLevel::Log, message, source: String::new(), line: 0 });
             }
         }
+        // Entrega un fotograma de su documento y, cuando ya hay otro y llega una tecla (el
+        // navegador ya quito el primero de la vista), otro igual y tardio del primero.
+        "fotograma_tardio" => {
+            let ready = |surface| ToBrowser::FrameReady { page, doc, surface, buffer: 0, seq: 1, damage: Vec::new() };
+            let (mut sent, mut next, mut late) = (false, 0, false);
+            loop {
+                if surface != 0 && !sent {
+                    sent = true;
+                    send(&ready(surface));
+                }
+                let Ok(b) = chan.recv() else { break };
+                match ToRenderer::decode(&b) {
+                    Ok(ToRenderer::Surface { surface: s, .. }) => surface = s,
+                    Ok(ToRenderer::LoadDocument { doc: d, .. }) => next = d,
+                    Ok(ToRenderer::Input { .. }) if next != 0 => {
+                        late = true;
+                        send(&ready(surface));
+                    }
+                    Ok(ToRenderer::SurfaceAck { .. }) if late => {
+                        let message = "devuelto".into();
+                        send(&ToBrowser::Console { page, doc: next, level: ConsoleLevel::Log, message, source: String::new(), line: 0 });
+                    }
+                    _ => {}
+                }
+            }
+        }
         // Cada documento nuevo de la pagina: 16 peticiones con `keepalive` del anterior a un servidor
         // que no contesta (`RSM_PUERTO2`).
         "retenido" => {
@@ -1025,6 +1065,13 @@ fn hostile_main() -> ! {
             }
             std::thread::sleep(Duration::from_secs(30));
             let _ = v.len();
+        }
+        // Avisos de lo leido, uno por trozo de una descarga: tienen un cupo mas holgado.
+        "avisos_de_lectura" => {
+            for _ in 0..5_000 {
+                send(&ToBrowser::NetRead { page, request: 999, bytes: 1 });
+            }
+            send(&ToBrowser::TitleChanged { page, doc, title: "fin".into() });
         }
         "inundacion" => {
             for i in 0..200_000u32 {
@@ -2125,7 +2172,28 @@ fn hostile_flood_is_killed() {
     assert!(v[0].contains("mensajes"), "{v:?}");
 }
 
-/// Servidor WebSocket de eco; guarda la cabecera del apreton de manos.
+/// Los `NetRead` de una descarga larga no gastan el ritmo de mensajes de los demas.
+#[test]
+fn read_acks_have_their_own_quota() {
+    // Sin reposicion: con el cupo comun, 5000 avisos pasan de los 2000.
+    let (mut p, page, _) = hostile_with("avisos_de_lectura", vec![], |c| {
+        c.message_rate = 0;
+        c.message_burst = 2_000;
+        c.hang_timeout = Duration::from_secs(600);
+    });
+    let mut title = String::new();
+    pump_until(&mut p, Duration::from_secs(60), |e| {
+        if let PageEvent::Title { title: t, .. } = e {
+            title = t.clone();
+        }
+        title == "fin" || matches!(e, PageEvent::Gone { page: g, .. } if *g == page)
+    });
+    assert_eq!(title, "fin", "{:?}", p.violations);
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+}
+
+/// Servidor WebSocket de eco; guarda la cabecera del apreton de manos. A `fin` contesta con
+/// cuantos bytes de datos recibio antes (`total N`) en vez del eco.
 fn ws_server() -> (u16, Arc<Mutex<Vec<String>>>) {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = l.local_addr().unwrap().port();
@@ -2155,12 +2223,22 @@ fn ws_server() -> (u16, Arc<Mutex<Vec<String>>>) {
                 if s.write_all(reply.as_bytes()).is_err() {
                     return;
                 }
+                let mut total = 0;
                 loop {
                     let mut h = [0u8; 2];
                     if s.read_exact(&mut h).is_err() {
                         return;
                     }
-                    let len = (h[1] & 0x7F) as usize;
+                    let mut len = (h[1] & 0x7F) as usize;
+                    // Longitud en 2 u 8 bytes aparte.
+                    if len >= 126 {
+                        let mut more = [0u8; 8];
+                        let n = if len == 126 { 2 } else { 8 };
+                        if s.read_exact(&mut more[8 - n..]).is_err() {
+                            return;
+                        }
+                        len = u64::from_be_bytes(more) as usize;
+                    }
                     let mut mask = [0u8; 4];
                     if s.read_exact(&mut mask).is_err() {
                         return;
@@ -2173,7 +2251,16 @@ fn ws_server() -> (u16, Arc<Mutex<Vec<String>>>) {
                         *x ^= mask[i & 3];
                     }
                     let op = h[0] & 0x0F;
-                    let mut out = vec![0x80 | op, len as u8];
+                    if op != 8 && p == b"fin" {
+                        p = format!("total {total}").into_bytes();
+                    } else if op != 8 {
+                        total += p.len();
+                        // Los largos y las `y` sueltas solo se cuentan.
+                        if p.len() >= 126 || p == b"y" {
+                            continue;
+                        }
+                    }
+                    let mut out = vec![0x80 | op, p.len() as u8];
                     out.extend_from_slice(&p);
                     if s.write_all(&out).is_err() || op == 8 {
                         return;
@@ -2207,6 +2294,26 @@ fn websockets_are_opened_by_the_browser_and_mediated() {
     assert!(head.contains("Origin: http://127.0.0.1:"), "{head}");
     assert!(p.violations.is_empty(), "{:?}", p.violations);
     p.close_page(page);
+}
+
+/// Nada de lo que `send` admite se pierde por el camino: ni un mensaje mayor que un mensaje del
+/// canal ni decenas de miles mandados en una sola tarea (mas de los que un renderer puede mandar
+/// de otra cosa), y `bufferedAmount` vuelve a cero.
+#[test]
+fn everything_a_websocket_accepts_reaches_the_server() {
+    let (port, _) = server();
+    let (wsport, _) = ws_server();
+    let mut p = processes("engine_child_entry", vec![]);
+    let (page, _) = load(&mut p, &net(), &format!("http://127.0.0.1:{port}/ws-grande?p={wsport}"));
+    let mut title = String::new();
+    pump_until(&mut p, Duration::from_secs(60), |e| {
+        if let PageEvent::Title { title: t, .. } = e {
+            title = t.clone();
+        }
+        title.starts_with("ws ")
+    });
+    assert_eq!(title, format!("ws total {}", (5 << 20) + 30000), "{:?}", p.console(page));
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
 }
 
 #[test]
@@ -2528,8 +2635,102 @@ fn una_tecla_no_llega_a_un_documento_que_no_se_ha_visto() {
 /// anterior se quita de la vista y lo que haga el usuario ya es para el.
 #[test]
 fn un_documento_que_no_pinta_acaba_recibiendo_la_entrada() {
-    // `/espera` no contesta hasta que la prueba quiera: como hoja de estilo, retiene el primer
-    // pintado del documento (el renderer sigue atendiendo sus sucesos).
+    let (port, release) = holding_server();
+    let net = net();
+    let mut p = processes_with("engine_child_entry", vec![], |c| c.first_paint_hold = Duration::ZERO);
+    let (head, _, _) = net.client.fetch(Request::navigate(Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap())).collect().unwrap();
+    let page = p
+        .create_page(PageOptions { key: SiteKey::for_url(&head.url, true), net: net.clone(), width: 320, height: 200, scale: 1.0, zoom: 1.0, visible: true })
+        .unwrap();
+    let first = show(&mut p, page, &head, "uno", "");
+    seen(&mut p, page, first);
+    let second = show(&mut p, page, &head, "dos", "</script><link rel=stylesheet href=/espera><script>");
+    // El plazo es cero: «uno» sale de la vista en el primer paso. Se teclea cuando «dos» ya escucha.
+    let evs = pump_until(&mut p, Duration::from_secs(30), titled("dos"));
+    assert!(evs.iter().any(|e| matches!(e, PageEvent::Frame { .. })), "{evs:?}");
+    assert_eq!(p.painted_doc(page), None, "«dos» no ha podido pintar");
+    assert!(p.content(page).unwrap().data.iter().all(|&b| b == 0xff), "«uno» sigue a la vista");
+    p.input(page, key(0x41));
+    release.send(()).unwrap();
+    let evs = pump_until(&mut p, Duration::from_secs(30), titled("dos a"));
+    assert!(evs.iter().any(titled("dos a")), "{evs:?}");
+    seen(&mut p, page, second);
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+}
+
+/// Al volver a una pestana no se ensena lo anterior: lo que haga el usuario es ya para su documento
+/// actual, haya pintado o no. Y en una pagina que vuelve de la cache de ida y vuelta, mientras se
+/// ensena lo ultimo de otra, no entra nada hasta que pinte.
+#[test]
+fn volver_a_una_pestana_o_a_una_pagina_guardada() {
+    let (port, release) = holding_server();
+    let net = net();
+    // Un plazo que no vence: lo que se espera no es por tiempo.
+    let mut p = processes_with("engine_child_entry", vec![], |c| c.first_paint_hold = Duration::from_secs(3600));
+    let (head, _, _) = net.client.fetch(Request::navigate(Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap())).collect().unwrap();
+    let options = PageOptions { key: SiteKey::for_url(&head.url, true), net: net.clone(), width: 320, height: 200, scale: 1.0, zoom: 1.0, visible: true };
+    let page = p.create_page(options).unwrap();
+    let first = show(&mut p, page, &head, "uno", "");
+    seen(&mut p, page, first);
+    let second = show(&mut p, page, &head, "dos", "</script><link rel=stylesheet href=/espera><script>");
+    let evs = pump_until(&mut p, Duration::from_secs(30), titled("dos"));
+    assert!(evs.iter().any(titled("dos")), "{evs:?}");
+    p.set_visible(page, false);
+    p.set_visible(page, true);
+    p.input(page, key(0x41));
+    release.send(()).unwrap();
+    let evs = pump_until(&mut p, Duration::from_secs(30), titled("dos a"));
+    assert!(evs.iter().any(titled("dos a")), "{evs:?}");
+    seen(&mut p, page, second);
+
+    // Guardada y de vuelta, como hace la interfaz.
+    p.freeze(page);
+    p.set_visible(page, false);
+    p.set_visible(page, true);
+    p.hold_input(page);
+    p.thaw(page);
+    p.input(page, key(0x43));
+    let mut evs = seen(&mut p, page, second);
+    p.input(page, key(0x44));
+    evs.extend(pump_until(&mut p, Duration::from_secs(30), titled("dos d")));
+    assert!(evs.iter().any(titled("dos d")), "{evs:?}");
+    assert!(!evs.iter().any(titled("dos c")), "{evs:?}");
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+}
+
+/// El fotograma que llega tarde de un documento que ya se quito de la vista se devuelve sin que
+/// vuelva a ella.
+#[test]
+fn un_fotograma_tardio_no_devuelve_a_la_vista_un_documento_retirado() {
+    let (port, _) = server();
+    let net = net();
+    let env = vec![("RSM_HOSTIL".into(), "fotograma_tardio".into())];
+    let mut p = processes_with("hostile_child_entry", env, |c| c.first_paint_hold = Duration::ZERO);
+    let url = format!("http://127.0.0.1:{port}/");
+    let (page, first) = load(&mut p, &net, &url);
+    seen(&mut p, page, first);
+    let (head, body, _) = net.client.fetch(Request::navigate(Url::parse(&url).unwrap())).collect().unwrap();
+    let second = p.load_document(page, &head, String::new(), 1).unwrap();
+    assert!(p.document_data(page, second, &body));
+    p.document_end(page, second, None);
+    // El plazo es cero: sale de la vista en el primer paso.
+    let end = Instant::now() + Duration::from_secs(60);
+    while p.painted_doc(page).is_some() && Instant::now() < end {
+        pump_until(&mut p, Duration::from_millis(100), |_| false);
+    }
+    p.input(page, key(0x41));
+    while !p.console(page).iter().any(|l| l.contains("devuelto")) && Instant::now() < end {
+        pump_until(&mut p, Duration::from_millis(100), |_| false);
+    }
+    assert!(p.console(page).iter().any(|l| l.contains("devuelto")), "{:?} {:?}", p.console(page), p.violations);
+    assert_eq!(p.painted_doc(page), None);
+    assert!(p.content(page).unwrap().data.iter().all(|&b| b == 0xff));
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+}
+
+/// Un servidor cuyo `/espera` no contesta hasta que la prueba quiera: como hoja de estilo, retiene
+/// el primer pintado del documento (el renderer sigue atendiendo sus sucesos).
+fn holding_server() -> (u16, std::sync::mpsc::Sender<()>) {
     let (release, held) = std::sync::mpsc::channel::<()>();
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = l.local_addr().unwrap().port();
@@ -2554,26 +2755,7 @@ fn un_documento_que_no_pinta_acaba_recibiendo_la_entrada() {
             });
         }
     });
-    let net = net();
-    let mut p = processes_with("engine_child_entry", vec![], |c| c.first_paint_hold = Duration::ZERO);
-    let (head, _, _) = net.client.fetch(Request::navigate(Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap())).collect().unwrap();
-    let page = p
-        .create_page(PageOptions { key: SiteKey::for_url(&head.url, true), net: net.clone(), width: 320, height: 200, scale: 1.0, zoom: 1.0, visible: true })
-        .unwrap();
-    let first = show(&mut p, page, &head, "uno", "");
-    seen(&mut p, page, first);
-    let second = show(&mut p, page, &head, "dos", "</script><link rel=stylesheet href=/espera><script>");
-    // El plazo es cero: «uno» sale de la vista en el primer paso. Se teclea cuando «dos» ya escucha.
-    let evs = pump_until(&mut p, Duration::from_secs(30), titled("dos"));
-    assert!(evs.iter().any(|e| matches!(e, PageEvent::Frame { .. })), "{evs:?}");
-    assert_eq!(p.painted_doc(page), None, "«dos» no ha podido pintar");
-    assert!(p.content(page).unwrap().data.iter().all(|&b| b == 0xff), "«uno» sigue a la vista");
-    p.input(page, key(0x41));
-    release.send(()).unwrap();
-    let evs = pump_until(&mut p, Duration::from_secs(30), titled("dos a"));
-    assert!(evs.iter().any(titled("dos a")), "{evs:?}");
-    seen(&mut p, page, second);
-    assert!(p.violations.is_empty(), "{:?}", p.violations);
+    (port, release)
 }
 
 /// Carga en `page` un documento que se titula `name` y, con cada tecla, `name` y la tecla.
@@ -2604,4 +2786,131 @@ fn key(key: u16) -> rsm_protocol::InputEvent {
 
 fn titled(what: &'static str) -> impl Fn(&PageEvent) -> bool {
     move |e| matches!(e, PageEvent::Title { title, .. } if title == what)
+}
+
+/// Un servidor con cuerpos grandes (`/grande?<n>`, con lo escrito de cada uno) y un `/sigue` que no
+/// contesta hasta que la prueba quiera.
+#[allow(clippy::type_complexity)]
+fn big_server(size: usize) -> (u16, Arc<Mutex<std::collections::HashMap<String, usize>>>, std::sync::mpsc::Sender<()>) {
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let written = Arc::new(Mutex::new(std::collections::HashMap::new()));
+    let count = written.clone();
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let held = Arc::new(Mutex::new(held));
+        for s in l.incoming() {
+            let Ok(mut s) = s else { continue };
+            let (held, count) = (held.clone(), count.clone());
+            std::thread::spawn(move || {
+                let mut buf = Vec::new();
+                let mut b = [0u8; 4096];
+                while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match s.read(&mut b) {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => buf.extend_from_slice(&b[..n]),
+                    }
+                }
+                let req = String::from_utf8_lossy(&buf).into_owned();
+                let path = req.split_whitespace().nth(1).unwrap_or("/").to_owned();
+                let head = |ty: &str, n: usize| {
+                    format!("HTTP/1.1 200 OK\r\nContent-Type: {ty}\r\nContent-Length: {n}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n")
+                };
+                if let Some(name) = path.strip_prefix("/grande?") {
+                    if s.write_all(head("application/octet-stream", size).as_bytes()).is_err() {
+                        return;
+                    }
+                    let chunk = vec![7u8; 64 << 10];
+                    for _ in 0..size / chunk.len() {
+                        if s.write_all(&chunk).is_err() {
+                            return;
+                        }
+                        *count.lock().unwrap().entry(name.to_owned()).or_insert(0) += chunk.len();
+                    }
+                    return;
+                }
+                let body = match path.as_str() {
+                    "/sigue" => {
+                        let _ = held.lock().unwrap().recv();
+                        ""
+                    }
+                    "/w.js" => SLOW_WORKER,
+                    _ => SLOW_PAGE,
+                };
+                let ty = if path == "/w.js" { "text/javascript" } else { "text/html" };
+                let _ = s.write_all(head(ty, body.len()).as_bytes()).and_then(|()| s.write_all(body.as_bytes()));
+            });
+        }
+    });
+    (port, written, release)
+}
+
+/// Lee un trozo de cada cuerpo y se para; con `/sigue`, el resto.
+const SLOW_PAGE: &str = "<!DOCTYPE html><script>
+const read = async (rd, n) => { for (;;) { const x = await rd.read(); if (x.done) return n; n += x.value.length; } };
+(async () => {
+  const flujo = (await fetch('/grande?flujo')).body.getReader();
+  const primero = (await flujo.read()).value.length;
+  const entero = await fetch('/grande?entero');
+  const copia = (await fetch('/grande?copia')).body.tee()[0].getReader();
+  await (await fetch('/grande?cancelado')).body.cancel();
+  const w = new Worker('/w.js');
+  const delWorker = new Promise(ok => w.onmessage = e => e.data === 'parado' ? document.title = 'parado' : ok(e.data));
+  await fetch('/sigue');
+  w.postMessage('sigue');
+  const a = await read(flujo, primero);
+  const b = (await entero.arrayBuffer()).byteLength;
+  const c = await read(copia, 0);
+  // Con `integrity` se entrega entero al comprobarlo (y aqui no casa).
+  const d = await fetch('/grande?resumen', { integrity: 'sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=' }).then(() => 'vale', () => 'no');
+  document.title = 'fin ' + [a, b, c, await delWorker, d].join(' ');
+})().catch(e => document.title = 'fin ' + e);
+</script>";
+
+const SLOW_WORKER: &str = "(async () => {
+  const rd = (await fetch('/grande?worker')).body.getReader();
+  let n = (await rd.read()).value.length;
+  const sigue = new Promise(ok => onmessage = ok);
+  postMessage('parado');
+  await sigue;
+  for (;;) { const x = await rd.read(); if (x.done) break; n += x.value.length; }
+  postMessage(n);
+})();";
+
+/// Un cuerpo que la pagina lee despacio (o no lee) no se descarga mucho mas alla de lo leido: el
+/// servidor deja de poder escribir. Al leerlo llega entero, y cancelarlo corta la descarga.
+#[test]
+fn a_slowly_read_body_is_not_downloaded_ahead() {
+    const SIZE: usize = 32 << 20;
+    let (port, written, release) = big_server(SIZE);
+    let mut p = processes("engine_child_entry", vec![]);
+    let (page, _) = load(&mut p, &net(), &format!("http://127.0.0.1:{port}/"));
+    pump_until(&mut p, Duration::from_secs(60), titled("parado"));
+    // Hasta que el servidor deja de avanzar.
+    let total = || written.lock().unwrap().values().sum::<usize>();
+    let (mut last, end) = (usize::MAX, Instant::now() + Duration::from_secs(30));
+    while last != total() && Instant::now() < end {
+        last = total();
+        pump_until(&mut p, Duration::from_millis(500), |_| false);
+    }
+    for name in ["flujo", "entero", "copia", "cancelado", "worker"] {
+        let n = written.lock().unwrap().get(name).copied().unwrap_or(0);
+        assert!(n < SIZE / 2, "{name}: {n} de {SIZE} sin leer ({:?})", p.console(page));
+    }
+    release.send(()).unwrap();
+    let mut title = String::new();
+    pump_until(&mut p, Duration::from_secs(120), |e| {
+        if let PageEvent::Title { title: t, .. } = e {
+            title = t.clone();
+        }
+        title.starts_with("fin ")
+    });
+    assert_eq!(title, format!("fin {SIZE} {SIZE} {SIZE} {SIZE} no"), "{:?}", p.console(page));
+    // Ninguna queda a medias, tampoco la cancelada.
+    let end = Instant::now() + Duration::from_secs(60);
+    while p.page_fetches(page) > 0 && Instant::now() < end {
+        pump_until(&mut p, Duration::from_millis(100), |_| false);
+    }
+    assert_eq!(p.page_fetches(page), 0);
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
 }

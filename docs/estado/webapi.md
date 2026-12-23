@@ -85,7 +85,7 @@ agentes (otra ventana de otro proceso, IndexedDB, `history.pushState`) dan `Data
 workers; errores sin capturar llegan al `Worker` como `ErrorEvent`; `terminate()` corta también un bucle infinito o
 una espera de red (y aborta sus peticiones); CSP `worker-src` (con `child-src`, `script-src` y `default-src` de respaldo).
 Límites por página: 16 workers vivos y 1 GiB de heap entre todos (los que pasan del límite reciben `error`); colas de
-mensajes de 64 MiB o 65 536 mensajes por sentido (el worker espera; la página descarta con aviso). Medido: 8 workers
+mensajes del worker sin leer de 64 MiB o 65 536 mensajes (el worker espera; lo que la página manda al worker no tiene tope ni se descarta: es memoria suya, como en los navegadores). Medido: 8 workers
 arrancan y responden en 13 ms; cada uno parte de unos 2 MiB de heap. Un `Worker` que nadie escucha ni alcanza se termina
 al recogerlo el GC; los mensajes que esperaban en un puerto viajan con él al transferirlo. web-platform-tests de `workers`
 (a través del motor, sin los manejadores en Python del servidor de WPT): 519 de 963 subpruebas (53,9 %); lo que falta es
@@ -112,7 +112,7 @@ WebSocket (`WebSocket`, `CloseEvent`; ventana y workers): estados, `open`/`messa
 y `wss:` como `https:`). La conexión la abre solo el navegador (`rsm-host`, `network/sockets.rs`): el renderer pide abrir, enviar, cerrar
 y cortar por IPC, y el navegador valida origen, sitio de nivel superior, contenido mixto (`ws:` desde `https:` lanza
 `SecurityError`), red local, cookies y límites: 128 conexiones por página, 128 por sitio de nivel superior, 64 por origen y 255 por perfil (como Chrome, que las cuenta por contexto de red; incógnito aparte), ritmo de envío, colas acotadas en
-bytes y mensajes de hasta 4 MiB por la IPC (uno mayor hace fallar la conexión); al navegar o cerrar una pestaña se cortan
+bytes y mensajes recibidos de hasta 4 MiB por la IPC (uno mayor hace fallar la conexión; lo que se envía admite hasta 8 MiB pendientes, todo en un mensaje o repartido); al navegar o cerrar una pestaña se cortan
 sus conexiones. Desde un worker, todo pasa por la página. `EventSource` (ventana y workers, en `eventsource.js` sobre el
 `fetch` con cuerpo en streaming): análisis del flujo (BOM, CR/LF/CRLF partidos entre trozos, comentarios, `event`, `data`,
 `id`, `retry`), eventos de confianza con nombre y `MessageEvent` (`origin`, `lastEventId`), `withCredentials`, `close`,
@@ -156,6 +156,11 @@ respuesta de `get_watch`; antes fallaba y la página del vídeo salía como «Co
 Un `ReadableStream` como cuerpo de una petición (también el `body` de un `Request` pasado como init, `fetch(url, request)`)
 no se sube: sin `duplex: 'half'` es un TypeError y, con él, `fetch` falla con «Failed to fetch». Es lo que hace Chrome por
 HTTP/1.1; por HTTP/2 Chrome sí sube flujos. `Request.duplex` es siempre `half`.
+El cuerpo de la respuesta de un `fetch()` llega según se lee: el navegador entrega como mucho 1 MiB sin leer por petición
+(32 MiB por proceso, y un trozo más a cada petición que no tenga nada pendiente) y entonces deja de leer de la red (en
+HTTP/2, de abrir la ventana del flujo). `text()`, `json()`... lo quitan: esperan el cuerpo entero. Cancelar el flujo de
+`body` corta la descarga. No se frenan XHR (guarda la respuesta entera, como Chrome), las peticiones con `integrity` ni
+las del motor (documentos, scripts, imágenes).
 
 Trusted Types: `trustedTypes` (`TrustedTypePolicyFactory`) con `createPolicy` (sujeta a la directiva CSP `trusted-types`:
 nombres, `'none'`, `'allow-duplicates'`, `*` y una sola política `default`), `TrustedHTML`, `TrustedScript` y
@@ -230,7 +235,7 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
   `URLSearchParams` (no flujos) y con un tipo fuera de la lista segura de CORS pide permiso antes (preflight). Los
   archivos de un `FormData` van vacíos, como en `fetch`. Cómo siguen tras irse el documento: `rsmium.md`.
 - `WebSocket`: sin WebSocket sobre HTTP/2 (RFC 8441), `WebSocketStream` ni `permessage-deflate` con contexto compartido; un
-  mensaje de más de 4 MiB, enviado o recibido, hace fallar la conexión (límite de la IPC). La CSP `connect-src` (con
+  mensaje recibido de más de 4 MiB hace fallar la conexión (límite de la IPC). La CSP `connect-src` (con
   `default-src`) se aplica en el renderer a `fetch`, XHR, `EventSource` (que entonces cierra sin reintentar),
   `sendBeacon`, `WebSocket` y los módulos JSON, con `securitypolicyviolation`. Cada redirección la comprueba el
   navegador antes de conectar con su destino, con las políticas de las cabeceras y las del renderer (las de

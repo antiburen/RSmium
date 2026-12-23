@@ -44,5 +44,6 @@ pub const TIMER_RESOLUTION_MS: f64 = 0.1;
 pub const ISOLATED_TIMER_RESOLUTION_MS: f64 = 0.005;
 /// Marcos de un documento que cuenta `window.length`.
 pub const MAX_FRAMES: usize = 256;
-/// Bytes de un mensaje entre ventanas de procesos distintos.
-pub const MAX_WINDOW_MESSAGE: usize = 4 << 20;
+/// Bytes de un mensaje entre ventanas de procesos distintos, ya serializado: el mismo tope que
+/// entre workers. `postMessage` de uno mayor lanza `DataCloneError`.
+pub const MAX_WINDOW_MESSAGE: usize = crate::worker::MAX_MESSAGE_BYTES;

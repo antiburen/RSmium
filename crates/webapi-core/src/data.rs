@@ -157,6 +157,18 @@ fn read_result(cx: &Cx, rt: &mut Runtime, value: Value, done: bool) -> Res<Value
     Ok(o)
 }
 /// Encola un trozo en el flujo (o lo entrega a una lectura pendiente).
+pub(crate) fn stream_readable(cx: &Cx, rt: &mut Runtime, s: Value) -> Res<bool> {
+    Ok(stream_state(cx, rt, s)? == "readable")
+}
+/// En el flujo del cuerpo de un `fetch()`, lo que sale hacia quien lo lee cuenta como consumido.
+fn net_taken(cx: &Cx, rt: &mut Runtime, s: Value, chunk: Value) -> Res<()> {
+    let Some(id) = cx.slot_get(rt, s, crate::net::SLOT_REQUEST)?.as_number() else { return Ok(()) };
+    let len = rt.buffer_bytes(chunk).map_or(0, <[u8]>::len);
+    let read = cx.slot_get(rt, s, "netRead")?.as_number().unwrap_or(0.0) + len as f64;
+    cx.slot_set(rt, s, "netRead", Value::number(read))?;
+    crate::net::note_read(cx, id as u64, read as usize);
+    Ok(())
+}
 pub(crate) fn stream_enqueue(cx: &Cx, rt: &mut Runtime, s: Value, chunk: Value) -> Res<()> {
     if stream_state(cx, rt, s)? != "readable" || cx.slot_get(rt, s, "closeRequested")? == Value::TRUE {
         return Err(cx.type_error(rt, "The stream is not in a state that permits enqueue."));
@@ -164,6 +176,7 @@ pub(crate) fn stream_enqueue(cx: &Cx, rt: &mut Runtime, s: Value, chunk: Value) 
     let reads = cx.slot_get(rt, s, "reads")?;
     if arr_len(cx, rt, reads)? > 0 {
         let p = arr_shift(cx, rt, reads)?;
+        net_taken(cx, rt, s, chunk)?;
         let r = read_result(cx, rt, chunk, false)?;
         rt.fulfill_promise(p, r).map_err(|e| cx.jerr(e))?;
     } else {
@@ -232,6 +245,7 @@ fn stream_read(cx: &Cx, rt: &mut Runtime, s: Value) -> HostResult {
             let q = cx.slot_get(rt, s, "queue")?;
             if arr_len(cx, rt, q)? > 0 {
                 let v = arr_shift(cx, rt, q)?;
+                net_taken(cx, rt, s, v)?;
                 let r = read_result(cx, rt, v, false)?;
                 rt.fulfill_promise(p, r).map_err(|e| cx.jerr(e))?;
                 if arr_len(cx, rt, q)? == 0 && cx.slot_get(rt, s, "closeRequested")? == Value::TRUE {
@@ -278,6 +292,9 @@ fn stream_cancel(cx: &Cx, rt: &mut Runtime, s: Value, reason: Value) -> HostResu
         let q = rt.array(&[])?;
         cx.slot_set(rt, s, "queue", q)?;
         finish_close(cx, rt, s)?;
+        if let Some(id) = cx.slot_get(rt, s, crate::net::SLOT_REQUEST)?.as_number() {
+            crate::net::body_cancelled(cx, id as u64);
+        }
         let src = cx.slot_get(rt, s, "source")?;
         if src.is_object() {
             let f = get(cx, rt, src, "cancel")?;

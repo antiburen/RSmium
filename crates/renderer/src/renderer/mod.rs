@@ -12,6 +12,7 @@ mod dialogs;
 pub mod engine;
 pub mod fonts;
 mod formats;
+mod outbox;
 pub mod page;
 mod passkeys;
 use crate::pdf_view;
@@ -20,6 +21,7 @@ pub mod webgl;
 
 use compositor::{Msg, Positions};
 use engine::{EngineFactory, EngineHost, EngineInit, Environment, FetchRequest, NavigationRequest, PageEngine, ScriptContext};
+use outbox::Outbox;
 use rsm_engine::host::{Clipboard, WsNotice};
 use rsm_protocol::{
     Bytes, ColorScheme, ConsoleLevel, ContextMenuInfo, Cursor, DocumentId, InputEvent, LoadState, MediaCommand, MediaCors, PROTOCOL_VERSION, PageId,
@@ -221,7 +223,19 @@ fn run(chan: Arc<Channel>, factory: EngineFactory) -> i32 {
     let faces = rsm_text::db::decode_index(&index.0).unwrap_or_default();
     let source = Arc::new(fonts::IpcFontSource::new(files, chan.clone(), replies));
     let fonts = Arc::new(FontDb::new(faces, source, FONT_BUDGET));
-    let mut p = Process { chan, comp, positions, fonts, pages: HashMap::new(), factory, scheme, waker, environment: Arc::default(), formats: Vec::new() };
+    let mut p = Process {
+        chan,
+        comp,
+        positions,
+        fonts,
+        pages: HashMap::new(),
+        factory,
+        scheme,
+        waker,
+        environment: Arc::default(),
+        formats: Vec::new(),
+        outbox: Outbox::default(),
+    };
     // Lo recibido y aun sin atender: la entrada del usuario se adelanta al resto (ver `next`).
     let mut backlog: VecDeque<Wake> = VecDeque::new();
     loop {
@@ -368,6 +382,7 @@ impl PageCtx {
             // politicas de las que caben, una lista vacia, que lo niega todo.
             csp_src: csp_within_limits(req.csp_src),
             worker: req.worker,
+            paced: req.paced,
         });
         request
     }
@@ -395,13 +410,16 @@ impl EngineHost for PageCtx {
     fn cancel_fetch(&mut self, id: RequestId) {
         self.out.push(ToBrowser::CancelFetch { page: self.id, request: id });
     }
+    fn net_read(&mut self, id: RequestId, bytes: usize) {
+        let bytes = u32::try_from(bytes).unwrap_or(u32::MAX);
+        self.out.push(ToBrowser::NetRead { page: self.id, request: id, bytes });
+    }
     fn ws_open(&mut self, socket: u32, url: &str, protocols: Vec<String>) {
         self.out.push(ToBrowser::WsOpen { page: self.id, doc: self.doc, socket, url: url.into(), protocols });
     }
     fn ws_send(&mut self, socket: u32, binary: bool, data: Vec<u8>) {
-        if data.len() <= limits::MAX_WS_MESSAGE {
-            self.out.push(ToBrowser::WsSend { page: self.id, doc: self.doc, socket, binary, data: Bytes(data) });
-        }
+        // `send` no admite mas de lo que el protocolo deja mandar (`limits::MAX_WS_SEND`).
+        self.out.push(ToBrowser::WsSend { page: self.id, doc: self.doc, socket, binary, data: Bytes(data) });
     }
     fn ws_close(&mut self, socket: u32, code: Option<u16>, reason: &str) {
         self.out.push(ToBrowser::WsClose { page: self.id, doc: self.doc, socket, code, reason: reason.into() });
@@ -520,9 +538,7 @@ impl EngineHost for PageCtx {
         self.out.push(ToBrowser::FrameRendered { page: self.id, doc: self.doc, frame, rendered });
     }
     fn port_message(&mut self, port: u64, data: Vec<u8>, ports: Vec<(u64, u64)>) {
-        if data.len() <= limits::MAX_MESSAGE {
-            self.out.push(ToBrowser::PortMessage { page: self.id, doc: self.doc, port, data: Bytes(data), ports });
-        }
+        self.out.push(ToBrowser::PortMessage { page: self.id, doc: self.doc, port, data: Bytes(data), ports });
     }
     fn port_close(&mut self, port: u64) {
         self.out.push(ToBrowser::PortClose { page: self.id, doc: self.doc, port });
@@ -551,7 +567,9 @@ impl EngineHost for PageCtx {
         });
     }
     fn post_message(&mut self, target: rsm_protocol::WindowRef, target_origin: &str, data: Vec<u8>, ports: Vec<(u64, u64)>) {
-        if data.len() <= limits::MAX_MESSAGE && !target_origin.is_empty() && target_origin.len() <= limits::MAX_ORIGIN {
+        // Un origen mas largo no es el de ninguna ventana. El tamano de los datos ya lo comprobo
+        // quien los serializo.
+        if !target_origin.is_empty() && target_origin.len() <= limits::MAX_ORIGIN {
             self.out.push(ToBrowser::PostMessage { page: self.id, doc: self.doc, target, target_origin: target_origin.into(), data: Bytes(data), ports });
         }
     }
@@ -627,6 +645,8 @@ struct Page {
     pdf: bool,
     /// Ancho, alto, escala y zoom actuales, para crear otro motor para la pagina.
     geometry: (u32, u32, f32, f32),
+    /// Trozos de un mensaje de ventana o puerto que aun no llego entero.
+    parts: Vec<u8>,
 }
 
 struct Process {
@@ -641,6 +661,8 @@ struct Process {
     environment: Arc<Environment>,
     /// Formatos de medios del sistema, cuando se conozcan.
     formats: Vec<String>,
+    /// Lo que sale hacia otras ventanas.
+    outbox: Outbox,
 }
 
 impl Process {
@@ -660,14 +682,14 @@ impl Process {
                 let at = self.positions.lock().ok().and_then(|mut p| p.remove(&page));
                 if let (Some((to, serial)), Some(p)) = (at, self.pages.get_mut(&page)) {
                     p.engine.scrolled(&mut p.ctx, to, serial);
-                    Self::flush(&self.chan, &mut p.ctx);
+                    Self::flush(&self.chan, &mut self.outbox, &mut p.ctx);
                 }
                 true
             }
             Wake::Wheel(page, event) => {
                 if let Some(p) = self.pages.get_mut(&page) {
                     p.engine.wheel_seen(&mut p.ctx, &event);
-                    Self::flush(&self.chan, &mut p.ctx);
+                    Self::flush(&self.chan, &mut self.outbox, &mut p.ctx);
                 }
                 true
             }
@@ -690,9 +712,11 @@ impl Process {
         let _ = self.chan.send(&m.encode());
     }
 
-    fn flush(chan: &Channel, ctx: &mut PageCtx) {
+    fn flush(chan: &Channel, outbox: &mut Outbox, ctx: &mut PageCtx) {
         for m in ctx.out.drain(..) {
-            let _ = chan.send(&m.encode());
+            outbox.push(m, &mut |m| {
+                let _ = chan.send(&m.encode());
+            });
         }
     }
 
@@ -706,6 +730,24 @@ impl Process {
                 return true;
             }
             T::Init { .. } | T::FontData { .. } | T::Gl { .. } => return true,
+            T::MessageCredit { bytes, messages } => {
+                let chan = &self.chan;
+                self.outbox.credit(*bytes, *messages, &mut |m| {
+                    let _ = chan.send(&m.encode());
+                });
+                return true;
+            }
+            T::MessagePart { page, first, data } => {
+                if let Some(p) = self.pages.get_mut(page) {
+                    if *first {
+                        p.parts.clear();
+                    }
+                    if p.parts.len() + data.0.len() <= limits::MAX_WINDOW_MESSAGE {
+                        p.parts.extend_from_slice(&data.0);
+                    }
+                }
+                return true;
+            }
             T::Environment { reduced_motion, time_zone, languages, pdf_viewer } => {
                 self.environment = Arc::new(Environment {
                     reduced_motion: *reduced_motion,
@@ -715,7 +757,7 @@ impl Process {
                 });
                 for p in self.pages.values_mut() {
                     p.engine.set_environment(&mut p.ctx, self.environment.clone());
-                    Self::flush(&self.chan, &mut p.ctx);
+                    Self::flush(&self.chan, &mut self.outbox, &mut p.ctx);
                 }
                 return true;
             }
@@ -723,7 +765,7 @@ impl Process {
                 self.scheme = *scheme;
                 for p in self.pages.values_mut() {
                     p.engine.set_color_scheme(&mut p.ctx, *scheme);
-                    Self::flush(&self.chan, &mut p.ctx);
+                    Self::flush(&self.chan, &mut self.outbox, &mut p.ctx);
                 }
                 return true;
             }
@@ -764,7 +806,19 @@ impl Process {
                 let geometry = (*width, *height, *scale, *zoom);
                 self.pages.insert(
                     *page,
-                    Page { engine, ctx, visible: *visible, next_tick: None, asked: false, frame: false, in_flight: None, frozen: false, pdf: false, geometry },
+                    Page {
+                        engine,
+                        ctx,
+                        visible: *visible,
+                        next_tick: None,
+                        asked: false,
+                        frame: false,
+                        in_flight: None,
+                        frozen: false,
+                        pdf: false,
+                        geometry,
+                        parts: Vec::new(),
+                    },
                 );
                 return true;
             }
@@ -776,7 +830,7 @@ impl Process {
                     && !p.frozen
                 {
                     p.engine.unload_document(&mut p.ctx);
-                    Self::flush(&self.chan, &mut p.ctx);
+                    Self::flush(&self.chan, &mut self.outbox, &mut p.ctx);
                 }
                 return true;
             }
@@ -862,7 +916,8 @@ impl Process {
         let (e, h) = (&mut p.engine, &mut p.ctx);
         match m {
             T::LoadDocument { doc, response, secure_context, .. } => {
-                start_document(e.as_mut(), h, doc, &response, secure_context, |h| Self::flush(&self.chan, h));
+                p.parts = Vec::new();
+                start_document(e.as_mut(), h, doc, &response, secure_context, |h| Self::flush(&self.chan, &mut self.outbox, h));
             }
             T::DocumentData { doc, data, .. } if doc == h.doc => e.document_data(h, &data.0),
             T::DocumentEnd { doc, error, .. } if doc == h.doc => e.document_end(h, error),
@@ -955,11 +1010,17 @@ impl Process {
                 }
             }
             T::FrameLoaded { doc, frame, .. } if doc == h.doc => e.frame_loaded(h, frame),
-            T::FrameMessage { doc, source, origin, data, ports, .. } if doc == h.doc => e.frame_message(h, source, &origin, &data.0, &ports),
+            T::FrameMessage { doc, source, origin, data, ports, .. } if doc == h.doc => {
+                let data = joined(&mut p.parts, data);
+                e.frame_message(h, source, &origin, &data.0, &ports)
+            }
             T::FrameTree { doc, self_index, top, parent, children, same_top, same_parent, same_children, .. } if doc == h.doc => {
                 e.frame_tree(h, rsm_engine::host::FrameTree { self_index, top, parent, children, same_top, same_parent, same_children })
             }
-            T::PortMessage { doc, port, data, ports, .. } if doc == h.doc => e.port_message(h, port, &data.0, &ports),
+            T::PortMessage { doc, port, data, ports, .. } if doc == h.doc => {
+                let data = joined(&mut p.parts, data);
+                e.port_message(h, port, &data.0, &ports)
+            }
             T::WindowState { doc, state, .. } => e.window_state(h, doc, state),
             T::Idb { doc, ctx, data, .. } if doc == h.doc => e.idb_message(h, ctx, &data.0),
             T::Cache { doc, ctx, data, .. } if doc == h.doc => e.cache_message(h, ctx, &data.0),
@@ -1011,7 +1072,7 @@ impl Process {
             }
             _ => {}
         }
-        Self::flush(&self.chan, &mut p.ctx);
+        Self::flush(&self.chan, &mut self.outbox, &mut p.ctx);
         true
     }
 
@@ -1040,7 +1101,7 @@ impl Process {
                     p.ctx.raf = false;
                 }
                 p.next_tick = p.engine.tick(&mut p.ctx, now);
-                Self::flush(&self.chan, &mut p.ctx);
+                Self::flush(&self.chan, &mut self.outbox, &mut p.ctx);
             }
             if p.visible && p.ctx.dirty && p.in_flight.is_none_or(|t| now >= t + COMMIT_TIMEOUT) {
                 p.ctx.dirty = false;
@@ -1050,7 +1111,7 @@ impl Process {
                     p.in_flight = Some(now);
                     let _ = self.comp.send(Msg::Commit { page: *id, doc: p.ctx.doc, frame: c.frame, order: c.order });
                 }
-                Self::flush(&self.chan, &mut p.ctx);
+                Self::flush(&self.chan, &mut self.outbox, &mut p.ctx);
             }
             // Despues del fotograma entregado: el compositor las manda cuando los marcos ya estan
             // en su sitio.
@@ -1077,6 +1138,13 @@ fn csp_within_limits(lists: Vec<Vec<String>>) -> Vec<Vec<String>> {
         return vec![Vec::new()];
     }
     lists.into_iter().map(|l| l.into_iter().filter(|s| !s.is_empty() && s.len() <= limits::MAX_CSP_SOURCE).take(limits::MAX_CSP_SOURCES).collect()).collect()
+}
+
+/// Los datos de un mensaje de ventana o puerto: los que trae o, si llego sin ellos, los de sus
+/// trozos.
+fn joined(parts: &mut Vec<u8>, data: Bytes) -> Bytes {
+    let held = std::mem::take(parts);
+    if data.0.is_empty() { Bytes(held) } else { data }
 }
 
 /// Cambia de documento. `send` envia lo pendiente: lo que el viejo dejo al irse (sus ultimas
