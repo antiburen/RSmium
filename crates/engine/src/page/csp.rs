@@ -187,6 +187,12 @@ impl Doc {
         self.csp_allows(host, directive, names, &url, &nonce);
     }
 
+    /// `base-uri` para un `<base>` que vio el escaner, sin avisar (lo hara el parser).
+    pub(super) fn preload_base_allowed(&self, url: &Url) -> bool {
+        let ahead = self.csp_policies.iter().chain(&self.scan_csp).filter(|p| p.disposition() == CspDisposition::Enforce);
+        ahead.into_iter().all(|p| p.allows_nonced(super::BASE_URI, url, &self.url, ""))
+    }
+
     /// Las listas con las que sale lo que adelanta el escaner (las mismas que llevaria su
     /// elemento), o `None` si la CSP se lo negaria al elemento y no hay que pedirlo: la peticion
     /// misma podria filtrar datos. Cuentan las del documento y las de `<meta>` que el escaner vio

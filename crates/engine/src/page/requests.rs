@@ -43,9 +43,13 @@ impl Doc {
         let mut found = Vec::new();
         scanner.feed(data, &mut found);
         // Sin espera, el parser ya ha visto estos mismos bytes y pedido lo suyo.
-        if !self.blocked || self.stopped || !self.dom.scripted() {
-            return;
+        if self.blocked && !self.stopped && self.dom.scripted() {
+            self.preload(host, found);
         }
+    }
+
+    /// Adelanta las peticiones de lo que encontro el escaner.
+    fn preload(&mut self, host: &mut dyn Host, found: Vec<crate::preload::Found>) {
         use crate::preload::Found;
         for f in found {
             let mut nonce_of = String::new();
@@ -53,7 +57,9 @@ impl Doc {
             let (url, dest, cors) = match f {
                 Found::Base(h) => {
                     if self.scan_base.is_none() && !self.base_set {
-                        self.scan_base = self.url.join(trim(&h)).ok();
+                        // Como el parser: decide el primero, tambien si la CSP (`base-uri`) lo niega.
+                        let url = self.url.join(trim(&h)).ok().filter(|u| !matches!(u.scheme(), "data" | "javascript"));
+                        self.scan_base = url.map(|u| if self.preload_base_allowed(&u) { u } else { self.base.clone() });
                     }
                     continue;
                 }
@@ -64,6 +70,10 @@ impl Doc {
                             self.scan_csp.push(p);
                         }
                     }
+                    continue;
+                }
+                Found::Referrer(c) => {
+                    self.scan_policy = ReferrerPolicy::parse(&c).or(self.scan_policy);
                     continue;
                 }
                 Found::Sheet { href, media, cors, nonce } => {
@@ -87,7 +97,8 @@ impl Doc {
             if self.preloads.len() >= MAX_PRELOADS || self.asked.contains(url.as_str()) || self.preloads.iter().any(|p| p.req.url == url.as_str()) {
                 continue;
             }
-            let req = self.request(url.as_str(), dest, cors.as_deref(), None);
+            let mut req = self.request(url.as_str(), dest, cors.as_deref(), None);
+            req.referrer_policy = self.scan_policy.or(req.referrer_policy);
             // Sale con las listas de la CSP que llevaria su elemento, para las redirecciones; lo
             // que la CSP negaria al elemento no se adelanta.
             let Some(lists) = self.preload_lists(dest, &url, &nonce_of) else { continue };

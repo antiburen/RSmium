@@ -157,6 +157,7 @@ impl Doc {
             caret_at: now + CARET_BLINK,
             scanner: (kind == DocKind::Html).then(crate::preload::Scanner::default),
             scan_base: None,
+            scan_policy: None,
             preloads: Vec::new(),
             pending_full: None,
             asked: std::collections::HashSet::new(),
