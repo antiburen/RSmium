@@ -260,3 +260,40 @@ fn generic_families_follow_the_language() {
         assert_eq!(fam("monospace", Some("ja")).as_deref(), Some("MS Gothic"));
     }
 }
+
+/// Las genericas y la de por defecto de cada idioma, medidas contra Chrome en Windows.
+#[test]
+fn every_language_has_its_own_generics() {
+    let first = |f: FamilyName, lang: &str| f.windows_families_for(Some(lang))[0];
+    use FamilyName::{Cursive, Fantasy, Monospace, SansSerif, Serif, Standard};
+    for (lang, standard, serif, sans, mono) in [
+        ("en", "Times New Roman", "Times New Roman", "Arial", "Consolas"),
+        ("zh-CN", "Microsoft YaHei", "SimSun", "Microsoft YaHei", "NSimSun"),
+        ("zh-Hans-TW", "Microsoft YaHei", "SimSun", "Microsoft YaHei", "NSimSun"),
+        ("zh-HK", "Microsoft JhengHei", "Microsoft JhengHei", "Microsoft JhengHei", "Microsoft JhengHei"),
+        ("yue", "Microsoft JhengHei", "Microsoft JhengHei", "Microsoft JhengHei", "Microsoft JhengHei"),
+        ("ko-KR", "Malgun Gothic", "Malgun Gothic", "Malgun Gothic", "Malgun Gothic"),
+        ("ja-JP", "Meiryo", "Meiryo", "Meiryo", "MS Gothic"),
+        ("hi", "Nirmala UI", "Nirmala UI", "Nirmala UI", "Consolas"),
+        ("ur", "Segoe UI", "Segoe UI", "Segoe UI", "Courier New"),
+        ("ar", "Times New Roman", "Times New Roman", "Segoe UI", "Courier New"),
+        ("ru", "Times New Roman", "Times New Roman", "Arial", "Courier New"),
+    ] {
+        assert_eq!([first(Standard, lang), first(Serif, lang), first(SansSerif, lang), first(Monospace, lang)], [standard, serif, sans, mono], "{lang}");
+    }
+    assert_eq!(first(Cursive, "ko"), "Malgun Gothic");
+    assert_eq!(first(Cursive, "zh-CN"), "Microsoft YaHei");
+    assert_eq!(first(Cursive, "ja"), "Comic Sans MS");
+    assert_eq!(first(Fantasy, "zh-CN"), "Impact");
+}
+
+/// El fallback de un ideograma depende del idioma tambien cuando ya se habia buscado con otro.
+#[test]
+fn han_fallback_is_cached_per_language() {
+    let db = need!(db());
+    let q = FontQuery::default();
+    let family = |lang: Option<&str>| db.fallback('\u{6f22}', &q, lang).map(|id| db.face(id).unwrap().family.clone());
+    let (japanese, chinese) = (need!(family(Some("ja"))), need!(family(Some("zh-CN"))));
+    need!((japanese.starts_with("Yu Gothic") && chinese.starts_with("Microsoft YaHei")).then_some(()));
+    assert_eq!(family(Some("ja")), Some(japanese));
+}

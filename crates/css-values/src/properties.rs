@@ -333,8 +333,9 @@ properties! {
     }
     group Font font true {
         font_family "font-family": List<FontFamily> =
-            one(FontFamily::Generic(GenericFamily::Serif));
+            one(FontFamily::Generic(GenericFamily::Standard));
         font_size "font-size": Length = Length(16.0), font_size;
+        webkit_locale "-webkit-locale": Locale = Locale::Auto;
         font_weight "font-weight": FontWeight = FontWeight::NORMAL;
         font_style "font-style": FontStyle = FontStyle::Normal;
         font_stretch "font-stretch": FontStretch = FontStretch(100.0);

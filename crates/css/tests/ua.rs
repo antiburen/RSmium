@@ -356,7 +356,7 @@ fn legacy_colors_and_hostile_attribute_values() {
     // Una dimension de HTML se lee hasta el primer caracter que no es cifra.
     assert_eq!(v("f", "width"), "1px");
     assert_eq!(v("f", "height"), "50px");
-    assert_eq!(v("g", "font-family"), "serif");
+    assert_eq!(v("g", "font-family"), "\"Times New Roman\"");
     assert_eq!(v("g", "color"), "rgb(0, 0, 0)");
     assert_eq!(v("g", "display"), "inline");
     assert_eq!(v("h", "color"), "rgb(0, 0, 0)");
@@ -375,4 +375,22 @@ fn svg_and_mathml_defaults() {
     assert_eq!(v("a", "cursor"), "pointer");
     assert_eq!(v("math", "display"), "block");
     assert_eq!(v("math", "font-family"), "math");
+}
+
+/// `lang` pone el idioma de las fuentes (`-webkit-locale`, como en Chrome): se hereda, uno vacio
+/// lo quita y lo que no parece una etiqueta de idioma no cuenta.
+#[test]
+fn lang_sets_the_font_locale() {
+    let (doc, e) = ua("<!DOCTYPE html><div id=a lang=' zh-CN '><p id=b>x</p><p id=c lang=''>y</p><p id=d lang='x;color:red'>z</p></div>\
+         <p id=f>w</p><svg><text id=g lang=ja>t</text></svg>");
+    let v = |id: &str, p: &str| value(&doc, &e, id, p);
+    assert_eq!(v("a", "-webkit-locale"), "\"zh-CN\"");
+    assert_eq!(v("b", "-webkit-locale"), "\"zh-CN\"");
+    assert_eq!(v("c", "-webkit-locale"), "auto");
+    assert_eq!(v("d", "-webkit-locale"), "\"zh-CN\"");
+    assert_eq!(v("d", "color"), "rgb(0, 0, 0)");
+    assert_eq!(v("f", "-webkit-locale"), "auto");
+    assert_eq!(v("g", "-webkit-locale"), "\"ja\"");
+    // La de por defecto no es `serif`, aunque las dos den Times New Roman sin idioma.
+    assert_eq!(v("f", "font-family"), "\"Times New Roman\"");
 }

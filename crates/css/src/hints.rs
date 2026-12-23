@@ -184,6 +184,14 @@ fn svg_size_hints(e: &Element, css: &mut String) {
 /// Declaraciones equivalentes a los atributos de presentacion del elemento, o cadena vacia.
 pub(crate) fn presentational_hints(doc: &Document, node: NodeId, e: &Element) -> String {
     let mut css = String::new();
+    // `lang` es el idioma de las fuentes del elemento y de lo que lo hereda; vacio, ninguno.
+    if let Some(l) = e.attr("lang").map(str::trim) {
+        if l.is_empty() {
+            css.push_str("-webkit-locale:auto;");
+        } else if l.len() <= 35 && l.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')) {
+            let _ = write!(css, "-webkit-locale:\"{l}\";");
+        }
+    }
     if e.namespace == Namespace::Svg && &*e.name.as_str() == "svg" {
         // En SVG 2, `width` y `height` de `<svg>` son atributos de presentacion de las propiedades
         // CSS: el CSS del autor les gana, pero lo que no toque sigue valiendo (como en Chrome).
