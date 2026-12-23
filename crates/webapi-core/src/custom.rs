@@ -1005,7 +1005,7 @@ return {
 
 /// Crea `customElements` y los ayudantes internos.
 pub(crate) fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
-    let h = rt.eval(HELPERS, "rsm:custom").map_err(|e| cx.jerr(e))?;
+    let h = rt.eval_internal(HELPERS, "rsm:custom").map_err(|e| cx.jerr(e))?;
     for (k, name) in [("isCtor", "ceIsCtor"), ("construct", "ceConstruct"), ("stateSet", "ceStateSet")] {
         let v = get(cx, rt, h, k)?;
         cx.set_misc(rt, name, v);

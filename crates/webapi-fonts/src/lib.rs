@@ -21,7 +21,7 @@ use std::rc::Rc;
 #[doc(hidden)] // interno de rsm-webapi
 pub fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
     let def = rt
-        .eval("(function(){const d=Object.defineProperty;return(o,n,g)=>d(o,n,{__proto__:null,get:g,enumerable:true,configurable:true});})()", "rsm:fonts-def")
+        .eval_internal("(d=>(o,n,g)=>d(o,n,{__proto__:null,get:g,enumerable:true,configurable:true}))(Object.defineProperty)", "rsm:fonts-def")
         .map_err(|e| cx.jerr(e))?;
     let docp = rt.class_prototype(cx.c().get("Document"));
     let c3 = cx.clone();
@@ -32,7 +32,7 @@ pub fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
     let data = rt.new_function("faces", 0, move |rt, _| face_data(&c6, rt));
     let c7 = cx.clone();
     let op = rt.new_function("op", 3, move |rt, call| face_op(&c7, rt, call));
-    let glue = rt.eval(FONT_FACES, "rsm:fonts").map_err(|e| cx.jerr(e))?;
+    let glue = rt.eval_internal(FONT_FACES, "rsm:fonts").map_err(|e| cx.jerr(e))?;
     let [later, ran] = rsm_webapi_core::deferred::helpers(cx, rt);
     call(cx, rt, glue, Value::UNDEFINED, &[data, op, later, ran])?;
     Ok(())

@@ -2278,7 +2278,7 @@ pub(crate) fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
     let c = cx.clone();
     rt.register_function("fetch", 1, move |rt, call| fetch(&c, rt, call));
     let f = rt
-        .eval(
+        .eval_internal(
             "(() => { 'use strict'; const d = (o, k, v) => Object.defineProperty(o, k, { value: v, writable: true, configurable: true, enumerable: typeof k === 'string' }); const apply = Reflect.apply;\
              const p = Headers.prototype, pairs = p.__pairs; delete p.__pairs;\
              const it = function* (k) { const a = apply(pairs, this, []); for (let i = 0; i < a.length; i++) yield k === 0 ? a[i][0] : k === 1 ? a[i][1] : a[i]; };\
@@ -2338,9 +2338,9 @@ pub(crate) fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
     // Lee su cuerpo con un lector de dentro de los flujos (ver `hostReader`).
     let c4 = cx.clone();
     rt.register_function("__rsm_reader", 1, move |rt, call| crate::data::stream_hook(&c4, rt, "hostReader", &[call.arg(0)]));
-    let src = include_str!("eventsource.js").replace("__RSM_CSP_FETCH_ERROR__", CSP_FETCH_ERROR);
-    let setup = rt.eval(&src, "rsm:eventsource").map_err(|e| cx.jerr(e))?;
-    let natives = crate::deferred::helpers(cx, rt);
-    rt.call_raw(setup, Value::UNDEFINED, &natives)?;
+    let setup = rt.eval_internal(include_str!("eventsource.js"), "rsm:eventsource").map_err(|e| cx.jerr(e))?;
+    let [later, ran] = crate::deferred::helpers(cx, rt);
+    let args = [later, ran, sv(rt, CSP_FETCH_ERROR)?];
+    rt.call_raw(setup, Value::UNDEFINED, &args)?;
     Ok(())
 }

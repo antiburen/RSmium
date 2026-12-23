@@ -135,7 +135,7 @@ pub fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
         Ok(Value::UNDEFINED)
     });
     let boot = rt
-        .eval(
+        .eval_internal(
             "(function (install, names) { 'use strict'; const g = globalThis, dp = Object.defineProperty, p = Object.getPrototypeOf(g); if (p === null || p === Object.prototype) return;\
              for (let i = 0; i < names.length; i++) { const n = names[i];\
                dp(p, n, { get() { install(); return g[n]; }, set(v) { dp(g, n, { __proto__: null, value: v, writable: true, configurable: true, enumerable: n === 'caches' }); },\
@@ -158,7 +158,7 @@ fn ensure(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
     if state(cx).installed.replace(true) {
         return Ok(());
     }
-    let init = rt.eval(include_str!("cache.js"), "rsm:cache").map_err(|e| cx.jerr(e))?;
+    let init = rt.eval_internal(include_str!("cache.js"), "rsm:cache").map_err(|e| cx.jerr(e))?;
     let n = rt.object();
     let keep = rt.root(n);
     let fns: Vec<(&str, u32, Native)> = vec![

@@ -2,7 +2,7 @@
 // workers: no necesita nada del integrador mas alla de `fetch`. La conexion se pide en modo
 // `cors`, sin cache, con `Last-Event-ID` si ya se recibio algun identificador, y se
 // restablece sola tras `retry` milisegundos cuando el servidor la corta.
-(lazy, ran) => {
+(lazy, ran, refused) => {
   'use strict';
   const g = globalThis, P = Promise, apply = Reflect.apply, dp = Object.defineProperty, gopd = Object.getOwnPropertyDescriptor;
   // Todo lo que se llama despues de que la pagina haya corrido se toma ahora.
@@ -144,7 +144,7 @@
       try { resp = await plain(p); } catch (e) {
         if (s.ac !== ac || s.ready === CLOSED) return;
         // Negada por la CSP (`connect-src`): no se reintenta.
-        if (e && e.message === '__RSM_CSP_FETCH_ERROR__') { fail(es, s); return; }
+        if (e && e.message === refused) { fail(es, s); return; }
         reestablish(es, s);
         return;
       }

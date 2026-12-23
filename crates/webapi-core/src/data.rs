@@ -1096,7 +1096,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
 /// Iteradores de `URLSearchParams` y `FormData`, y ayudas de bytes.
 pub(crate) fn install(cx: &Cx, rt: &mut Runtime) -> Res<()> {
     let f = rt
-        .eval(
+        .eval_internal(
             "(() => { 'use strict'; const d = (o, k, v) => Object.defineProperty(o, k, { value: v, writable: true, configurable: true, enumerable: typeof k === 'string' });\
              const apply = Reflect.apply, U8 = Uint8Array, gopd = Object.getOwnPropertyDescriptor, TA = Object.getPrototypeOf(Uint8Array).prototype;\
              const buf = gopd(TA, 'buffer').get, off = gopd(TA, 'byteOffset').get, len = gopd(TA, 'byteLength').get, set = TA.set;\
@@ -1115,7 +1115,7 @@ pub(crate) fn install(cx: &Cx, rt: &mut Runtime) -> Res<()> {
     }
     (crate::areas::areas().streams_install)(&cx.self_rc(), rt)?;
     if !crate::worker::is_worker(cx) {
-        let setup = rt.eval(include_str!("datatransfer.js"), "rsm:datatransfer").map_err(|e| cx.jerr(e))?;
+        let setup = rt.eval_internal(include_str!("datatransfer.js"), "rsm:datatransfer").map_err(|e| cx.jerr(e))?;
         let natives = crate::deferred::helpers(&cx.self_rc(), rt);
         let clip = rt.call_raw(setup, Value::UNDEFINED, &natives)?;
         for (name, key) in [("make", "clipMake"), ("seal", "clipSeal"), ("read", "clipRead"), ("is", "clipIs")] {

@@ -30,7 +30,7 @@ fn nombres(texto: &str) -> Vec<(usize, &str)> {
 fn sin_nombre(texto: &str) -> Vec<usize> {
     let codigo = rust::solo_codigo(texto);
     let mut out = Vec::new();
-    for (i, llamada) in codigo.match_indices(".eval(") {
+    for (i, llamada) in codigo.match_indices(".eval(").chain(codigo.match_indices(".eval_internal(")) {
         let ini = i + llamada.len();
         let Some(arg) = texto.get(ini..).map(str::trim_start) else { continue };
         let constante = arg.split([',', ')']).next().is_some_and(|a| a.len() > 1 && a.bytes().all(|c| c.is_ascii_uppercase() || c == b'_'));

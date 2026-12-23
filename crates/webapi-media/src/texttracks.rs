@@ -971,7 +971,7 @@ pub fn track_element(c: Cls) -> Cls {
 /// Las dos listas son iterables: con propiedades indexadas y `length`, WebIDL les da el iterador
 /// de `Array.prototype`.
 pub fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
-    rt.eval(
+    rt.eval_internal(
         "(() => { const v = Array.prototype.values; for (const C of [TextTrackList, TextTrackCueList]) Object.defineProperty(C.prototype, Symbol.iterator, { value: v, writable: true, configurable: true }); })()",
         "rsm:pistas",
     )

@@ -69,7 +69,7 @@ fn install_design_mode(cx: &Rc<Cx>, rt: &mut Runtime, proto: Value) -> Res<()> {
     });
     let keep_set = rt.root(set);
     let define = rt
-        .eval("((p, get, set) => Object.defineProperty(p, 'designMode', { get, set, enumerable: true, configurable: true }))", "rsm:editing")
+        .eval_internal("((p, get, set) => Object.defineProperty(p, 'designMode', { get, set, enumerable: true, configurable: true }))", "rsm:editing")
         .map_err(|e| cx.jerr(e))?;
     call(cx, rt, define, Value::UNDEFINED, &[proto, get, set])?;
     drop((keep, keep_set));
@@ -115,7 +115,7 @@ fn api(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<Value> {
     let Some(realm) = rt.create_realm() else {
         return Err(cx.type_error(rt, "Too many windows to edit this document."));
     };
-    let init = in_realm(rt, realm, |rt| rt.eval(include_str!("editing.js"), "rsm:editing")).map_err(|e| cx.jerr(e))?;
+    let init = in_realm(rt, realm, |rt| rt.eval_internal(include_str!("editing.js"), "rsm:editing")).map_err(|e| cx.jerr(e))?;
     let keep_init = rt.root(init);
     let natives = rt.object();
     let keep = rt.root(natives);

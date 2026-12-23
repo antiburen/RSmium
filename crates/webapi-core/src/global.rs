@@ -363,13 +363,13 @@ fn install_held(rt: &mut Runtime, host: Box<dyn Host>, o: &WindowOptions, doc: D
                 Ok(Value::UNDEFINED)
             });
             let probe = rt.root(probe);
-            let looper = rt.eval("(function () { for (;;) {} })", "rsm:probe").map_err(err)?;
+            let looper = rt.eval_internal("(function () { for (;;) {} })", "rsm:probe").map_err(err)?;
             let p = probe.get(rt);
             rt.call_function(p, Value::UNDEFINED, &[looper]).map_err(err)?;
             term.get()
         }
     };
-    let helpers = rt.eval(HELPERS, "rsm:helpers").map_err(err)?;
+    let helpers = rt.eval_internal(HELPERS, "rsm:helpers").map_err(err)?;
     let helpers = rt.root(helpers);
     let get = |rt: &mut Runtime, name: &str| -> Result<Value, String> {
         let h = helpers.get(rt);
@@ -487,7 +487,7 @@ const WINDOW_MEMBERS: &str = r#"(function (g, P) {
 fn own_window_members(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
     let g = rt.global_object();
     let wp = rt.class_prototype(cx.c().get("Window"));
-    let f = rt.eval(WINDOW_MEMBERS, "rsm:window-members").map_err(|e| cx.jerr(e))?;
+    let f = rt.eval_internal(WINDOW_MEMBERS, "rsm:window-members").map_err(|e| cx.jerr(e))?;
     rt.call_raw(f, Value::UNDEFINED, &[g, wp])?;
     Ok(())
 }
@@ -512,7 +512,7 @@ fn setup_global(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
     cx.stamp(rt, g)?;
     // Los atributos de `Window` van en el propio global (WebIDL, [Global]); de momento solo estos,
     // que son [Replaceable]: asignarles los sustituye por una propiedad de datos.
-    let own = rt.eval(OWN_ATTRIBUTES, "rsm:window-own").map_err(|e| cx.jerr(e))?;
+    let own = rt.eval_internal(OWN_ATTRIBUTES, "rsm:window-own").map_err(|e| cx.jerr(e))?;
     rt.call_raw(own, Value::UNDEFINED, &[g, wp])?;
     // Ganchos del clonado estructurado.
     let c1 = cx.clone();

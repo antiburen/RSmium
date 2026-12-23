@@ -2281,7 +2281,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
 
 /// Ayudantes del serializador; en la ventana, ademas, se ocultan las interfaces de los workers.
 pub(crate) fn install(cx: &Rc<Cx>, rt: &mut Runtime, worker: bool) -> Res<()> {
-    let h = rt.eval(SER_JS, "rsm:clone").map_err(|e| cx.jerr(e))?;
+    let h = rt.eval_internal(SER_JS, "rsm:clone").map_err(|e| cx.jerr(e))?;
     for (k, name) in [("ser", "wSer"), ("deser", "wDeser")] {
         let v = get(cx, rt, h, k)?;
         cx.set_misc(rt, name, v);
@@ -2308,7 +2308,7 @@ pub(crate) fn install(cx: &Rc<Cx>, rt: &mut Runtime, worker: bool) -> Res<()> {
 /// Todos los nombres propios (cadenas) del global, enumerables o no.
 #[doc(hidden)] // interno de rsm-webapi
 pub fn global_names(rt: &mut Runtime) -> Result<Vec<String>, rsm_js::JsError> {
-    let a = rt.eval("Object.getOwnPropertyNames(globalThis)", "rsm:names")?;
+    let a = rt.eval_internal("Object.getOwnPropertyNames(globalThis)", "rsm:names")?;
     let keep = rt.root(a);
     let n = rt.get_property(a, "length")?.as_number().unwrap_or(0.0) as u32;
     let mut out = Vec::with_capacity(n as usize);

@@ -19,7 +19,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         .static_method("onFrame", 1, on_frame)
         .static_method("task", 0, task)
         .plain(rt, reg);
-    let setup = rt.eval(include_str!("animations.js"), "rsm:animations").map_err(|e| cx.jerr(e))?;
+    let setup = rt.eval_internal(include_str!("animations.js"), "rsm:animations").map_err(|e| cx.jerr(e))?;
     let natives = crate::deferred::helpers(cx, rt);
     let bind = rt.call_raw(setup, Value::UNDEFINED, &natives)?;
     cx.set_misc(rt, "animBind", bind);

@@ -1419,7 +1419,7 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, _reg: &mut crate::bind::Reg) -> R
         m.insert(realm_key(cx), Rc::downgrade(&st));
     });
     rsm_webapi_core::worker::set_wasm_clone(rsm_webapi_core::worker::WasmClone { export: share_export, import: share_import });
-    let setup = rt.eval(include_str!("wasm.js"), "rsm:wasm").map_err(|e| cx.jerr(e))?;
+    let setup = rt.eval_internal(include_str!("wasm.js"), "rsm:wasm").map_err(|e| cx.jerr(e))?;
     let [_, ran] = rsm_webapi_core::deferred::helpers(cx, rt);
     let build = rt.call_raw(setup, Value::UNDEFINED, &[natives, ran])?;
     cx.set_misc(rt, "wasmBuild", build);

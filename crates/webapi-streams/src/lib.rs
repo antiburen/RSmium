@@ -113,7 +113,7 @@ pub fn install(cx: &Rc<cx::Cx>, rt: &mut Runtime) -> cx::Res<()> {
     let c = cx.clone();
     let loader = rt.new_function("", 0, move |rt, _| load(&c, rt));
     cx.set_misc(rt, "loadStreams", loader);
-    let boot = rt.eval(include_str!("boot.js"), "rsm:streams-boot").map_err(|e| cx.jerr(e))?;
+    let boot = rt.eval_internal(include_str!("boot.js"), "rsm:streams-boot").map_err(|e| cx.jerr(e))?;
     let names = CLASSES.iter().map(|n| rt.string(n)).collect::<Result<Vec<_>, _>>().map_err(|e| cx.jerr(e))?;
     let names = rt.array(&names).map_err(|e| cx.jerr(e))?;
     bind::call(cx, rt, boot, Value::UNDEFINED, &[loader, names])?;
@@ -219,7 +219,7 @@ fn load(cx: &Rc<cx::Cx>, rt: &mut Runtime) -> cx::Res<Value> {
             Ok(Value::UNDEFINED)
         }),
     )?;
-    let factory = rt.eval(include_str!("streams.js"), "rsm:streams").map_err(|e| cx.jerr(e))?;
+    let factory = rt.eval_internal(include_str!("streams.js"), "rsm:streams").map_err(|e| cx.jerr(e))?;
     let intrinsics = cx.misc(rt, "streamIntrinsics");
     let hooks = bind::call(cx, rt, factory, Value::UNDEFINED, &[native, intrinsics])?;
     cx.set_misc(rt, "streamHooks", hooks);
