@@ -116,6 +116,12 @@
     }
   }
 
+  // Con las cookies y datos del sitio bloqueados tampoco hay locks, como en Chrome (el navegador
+  // los niega igual).
+  function allowed() {
+    if (N.blocked()) throw ex('SecurityError', 'The request was denied.');
+  }
+
   class LockManager {
     constructor() { throw new TE('Illegal constructor'); }
     request(name, options, callback) {
@@ -150,6 +156,7 @@
         if (steal && mode !== 'exclusive') throw ex('NotSupportedError', fail('request', "The 'steal' option may only be used with 'exclusive' locks."));
         if (signal !== undefined && (steal || ifAvailable)) throw ex('NotSupportedError', fail('request', "The 'signal' option cannot be used with 'steal' or 'ifAvailable'."));
         if (signal !== undefined && apply(abortedG, signal, [])) throw apply(reasonG, signal, []);
+        allowed();
         const id = nextReq;
         if (!N.request(id, n, mode === 'exclusive', ifAvailable, steal)) throw ex('NotSupportedError', fail('request', 'The lock name is too long.'));
         nextReq++;
@@ -174,6 +181,7 @@
       try { own(this, 'lm'); } catch (e) { return rejected(e); }
       return new PromiseC((resolve, reject) => {
         usable('query');
+        allowed();
         const id = nextReq++;
         mset(queries, id, { resolve, reject });
         pending++;

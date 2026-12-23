@@ -26,7 +26,16 @@ impl Processes {
 
     pub(super) fn on_locks(&mut self, host: u32, page: PageId, doc: DocumentId, ctx: u32, op: LockOp, out: &mut Vec<PageEvent>) {
         let Some(k) = self.coord_key(page) else { return };
-        if let Err(e) = self.coord.locks(Client { host, page, doc, ctx }, &k, op) {
+        let client = Client { host, page, doc, ctx };
+        // El sitio tiene bloqueados sus datos: el renderer ya lo niega, y uno que no, tampoco
+        // consigue el lock.
+        if self.pages.get(&page).is_some_and(|p| p.data_blocked) {
+            if let LockOp::Request { id, .. } | LockOp::Query { id } = op {
+                self.coord.refuse_lock(client, id);
+            }
+            return self.deliver_coord();
+        }
+        if let Err(e) = self.coord.locks(client, &k, op) {
             return self.violation(host, e, out);
         }
         self.deliver_coord();

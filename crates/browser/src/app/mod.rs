@@ -529,6 +529,8 @@ pub fn run(opts: Options, started: Instant) -> i32 {
             }
         }
     }
+    // Lo que la sesion anterior no llegara a borrar (se corto), antes de cargar nada.
+    app.clear_on_exit();
     // Ventanas iniciales: sesion (sin cargar nada) o pestana nueva; URLs pedidas.
     let session = if app.s.profile.settings.startup == profile::STARTUP_CONTINUE && opts.urls.is_empty() { app.s.profile.session.clone() } else { Vec::new() };
     if !session.is_empty() {
@@ -797,6 +799,7 @@ impl App {
 
     fn shutdown(&mut self) {
         self.save(true);
+        self.clear_on_exit();
         self.s.procs.cache.flush_wait();
         let _ = self.s.normal.client.flush();
         // Lo que quede a medias no sobrevive a la sesion: se cancela y se borra el temporal.
@@ -947,6 +950,10 @@ impl App {
             self.s.auto_downloads[1].clear();
             // Su proceso de GPU tambien: la proxima sesion de incognito empieza con uno nuevo.
             self.s.procs.gpu_incognito.shutdown();
+        }
+        // Sin ventanas normales se acabo su sesion, aunque quede alguna de incognito.
+        if !win.incognito && !self.windows.iter().any(|x| !x.incognito) {
+            self.clear_on_exit();
         }
         self.session_dirty = true;
     }
@@ -2167,14 +2174,7 @@ impl App {
                     self.reload(w, active, false);
                 }
             }
-            Cmd::SiteCookieRule(allow) => {
-                let url = self.windows[w].tab().url().filter(|u| matches!(u.scheme(), "http" | "https"));
-                if let Some(host) = url.and_then(|u| u.host_str().and_then(rsm_net::cookies::rule_host)) {
-                    // La que ya tiene se quita al pulsarla otra vez.
-                    let own = self.s.ctx(incog).client.cookies().site_rules().into_iter().find(|r| r.0 == host).map(|r| r.1);
-                    self.set_site_rule(incog, &host, (own != Some(allow)).then_some(allow));
-                }
-            }
+            Cmd::SiteCookieRule(rule) => self.toggle_site_rule(w, rule),
             Cmd::Autofill(i) => self.autofill_pick(el, w, i),
             Cmd::PasswordBubble(a) => self.password_bubble(w, a),
             Cmd::OpenPopup => {
@@ -2224,6 +2224,7 @@ impl App {
                 self.s.procs.gpu.set_enabled(v);
             }
             SettingChange::Language(v) => crate::locale::set_ui_language(&mut st.permissions, v),
+            SettingChange::ClearOnExit(on) => self.set_clear_on_exit(on),
             SettingChange::ThirdPartyCookies(v) => {
                 use crate::host::storage_access as sa;
                 sa::set_third_party_setting(&mut st.permissions, v);
@@ -2343,28 +2344,13 @@ impl App {
                 }
             }
             PageAction::Pw(a) => self.password_action(w, a),
-            PageAction::AddSiteRule(allow) => {
+            PageAction::AddSiteRule(rule) => {
                 if let Some(host) = rsm_net::cookies::rule_host(&self.windows[w].page_ui.site.text) {
                     self.windows[w].page_ui.site = Default::default();
-                    self.set_site_rule(incog, &host, Some(allow));
+                    self.set_site_rule(incog, &host, Some(rule));
                 }
             }
             PageAction::FocusOmnibox | PageAction::FocusSearch | PageAction::ToggleAdvanced | PageAction::ClearRange(_) | PageAction::ClearFlag(_) => {}
-        }
-    }
-
-    /// Pone o quita la regla de cookies y datos de `host` en el perfil de la ventana. La del
-    /// normal se guarda y la hereda incognito; la de incognito solo vive en su sesion.
-    fn set_site_rule(&mut self, incognito: bool, host: &str, rule: Option<bool>) {
-        self.s.ctx(incognito).client.cookies().set_site_rule(host, rule);
-        if !incognito {
-            crate::host::storage_access::remember_rule(&mut self.s.profile.settings.permissions, host, rule);
-            self.s.profile.dirty_settings = true;
-        }
-        // Las paginas congeladas guardan copias de cookies y almacenamiento.
-        self.evict_all_bfcache();
-        for win in &mut self.windows {
-            win.redraw();
         }
     }
 

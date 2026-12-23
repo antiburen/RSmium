@@ -20,6 +20,7 @@ CoordHub:: fn gone(&mut self, f: impl Fn(&Client) -> bool)
 CoordHub:: fn has_out(&self) -> bool
 CoordHub:: fn locks(&mut self, c: Client, key: &Key, op: LockOp) -> Result<(), String>
 CoordHub:: fn new() -> CoordHub
+CoordHub:: fn refuse_lock(&mut self, c: Client, id: u32)
 CoordHub:: fn take_out(&mut self) -> Vec<Out>
 DocContext:: fn features(&self) -> u32
 DocContext:: fn may_become(&self, url: &Url) -> bool
@@ -153,6 +154,7 @@ Processes:: fn autofill_fill(&mut self, page: PageId, doc: DocumentId, field: u3
 Processes:: fn background_at_create(&self, page: PageId) -> Option<bool>
 Processes:: fn before_unload(&mut self, top: PageId) -> bool
 Processes:: fn bind_window(&mut self, window: u32, tab: u64)
+Processes:: fn clear_on_exit(&mut self, net: &NetContext)
 Processes:: fn clipboard_read_reply(&mut self, top: PageId, id: RequestId, result: Result<Contents, ClipboardStatus>)
 Processes:: fn clipboard_write_reply(&mut self, (page, doc, request): (PageId, DocumentId, u32), status: ClipboardStatus)
 Processes:: fn close_page(&mut self, page: PageId)
@@ -206,6 +208,7 @@ Processes:: fn priority_restores(&self, page: PageId) -> u32
 Processes:: fn process_count(&self) -> usize
 Processes:: fn resize(&mut self, page: PageId, width: u32, height: u32, scale: f32)
 Processes:: fn restore_same_document(&mut self, page: PageId, doc: DocumentId, url: &Url, index: u32) -> bool
+Processes:: fn retiring_count(&self) -> usize
 Processes:: fn set_clipboard_permission(&mut self, page: PageId, decided: Option<bool>)
 Processes:: fn set_color_scheme(&mut self, dark: bool)
 Processes:: fn set_gl_layers(&self, page: PageId, on: bool)
@@ -229,6 +232,7 @@ Processes:: fn thaw(&mut self, page: PageId)
 Processes:: fn top_of(&self, page: PageId) -> PageId
 Processes:: fn videos(&self, page: PageId) -> &[rsm_protocol::VideoRect]
 Processes:: fn wait(&self, timeout: Duration)
+Processes:: fn waited_notices(&self) -> u64
 Processes:: fn window_closed(&mut self, window: u32)
 Processes:: fn window_tab(&self, window: u32) -> Option<u64>
 ScriptPolicy:: fn allows(&self, url: &Url) -> bool
@@ -282,8 +286,10 @@ embed: fn frame_src_allowed(policies: &[String], own: &Url, target: &Url) -> boo
 embed: fn object_src_allowed(policies: &[String], own: &Url, target: &Url) -> bool
 frames::storage_access: const ACCESS_KIND: u32
 frames::storage_access: const ACCESS_PREFIX: &str
+frames::storage_access: const CLEAR_ON_EXIT_KEY: &str
 frames::storage_access: const EXCEPTION_KIND: u32
 frames::storage_access: const EXCEPTION_PREFIX: &str
+frames::storage_access: const RULE_CLEAR_KIND: u32
 frames::storage_access: const RULE_KIND: u32
 frames::storage_access: const RULE_PREFIX: &str
 frames::storage_access: const THIRD_PARTY_ALLOW: u32
@@ -291,12 +297,14 @@ frames::storage_access: const THIRD_PARTY_BLOCK: u32
 frames::storage_access: const THIRD_PARTY_BLOCK_INCOGNITO: u32
 frames::storage_access: const THIRD_PARTY_KEY: &str
 frames::storage_access: fn apply_third_party(permissions: &[(String, u32)], jar: &CookieJar, incognito: bool)
+frames::storage_access: fn clear_on_exit_setting(permissions: &[(String, u32)]) -> bool
 frames::storage_access: fn is_cookie_setting(key: &str) -> bool
 frames::storage_access: fn load(permissions: &[(String, u32)], jar: &CookieJar)
 frames::storage_access: fn parse_site(s: &str) -> Option<Site>
 frames::storage_access: fn remember_access(permissions: &mut Vec<(String, u32)>, embedded: &Site, top: &Site, decision: Option<bool>)
 frames::storage_access: fn remember_exception(permissions: &mut Vec<(String, u32)>, site: &Site, allow: bool)
-frames::storage_access: fn remember_rule(permissions: &mut Vec<(String, u32)>, host: &str, rule: Option<bool>)
+frames::storage_access: fn remember_rule(permissions: &mut Vec<(String, u32)>, host: &str, rule: Option<SiteRule>)
+frames::storage_access: fn set_clear_on_exit_setting(permissions: &mut Vec<(String, u32)>, on: bool)
 frames::storage_access: fn set_third_party_setting(permissions: &mut Vec<(String, u32)>, v: u32)
 frames::storage_access: fn third_party_setting(permissions: &[(String, u32)]) -> u32
 graphics::gpu: AdapterInfo.description: String

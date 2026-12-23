@@ -48,12 +48,21 @@ internas no pasan por el renderer y nunca ejecutan scripts. Lo que los scripts n
 Zoom y cookies por sitio:
 - El zoom se recuerda por host (como Chrome), se ve en la barra y su burbuja lo quita, pone o restablece. El de
   incógnito hereda el del perfil, vive en memoria y se olvida con su última ventana.
-- Regla por sitio (información del sitio y Configuración): permitir o bloquear sus cookies y datos; vale para el
-  dominio y sus subdominios. Bloqueado, desde la carga siguiente: no se envían ni se guardan cookies (`document.cookie`
+- Regla por sitio (información del sitio y Configuración): permitir, bloquear o borrar al cerrar sus cookies y datos;
+  vale para el host y sus subdominios, nunca para el dominio de registro entero. Bloqueado, desde la carga siguiente: no se envían ni se guardan cookies (`document.cookie`
   se lee vacío), `localStorage` y `sessionStorage` lanzan `SecurityError`, IndexedDB falla con `UnknownError` y Cache
   rechaza con `SecurityError`, también en sus workers. Lo decide el navegador: un renderer que pida no recibe nada. Lo ya
-  guardado no se borra. Incógnito hereda las reglas; las que se ponen en él no se guardan. No cubre `BroadcastChannel`
-  ni Web Locks.
+  guardado no se borra. Web Locks se niega igual (`SecurityError`, «The request was denied.»; el navegador tampoco los
+  concede); `BroadcastChannel` sigue, porque Chrome no lo mira. Incógnito hereda las reglas; las que se ponen en él no
+  se guardan.
+- Borrar al cerrar (la regla, o el ajuste «Borrar los datos de los sitios al cerrar todas las ventanas», desactivado de
+  serie, que vale para los sitios sin regla): como permitir mientras dura la sesión; al cerrar la última ventana normal
+  (aunque quede alguna de incógnito), al salir y al arrancar (por si la anterior se cortó) el navegador borra cookies,
+  Client Hints, `localStorage`, IndexedDB y Cache de esos hosts, y lo que sus páginas recién cerradas aún envíen se
+  descarta. Permisos, ajustes, historial y caché HTTP se quedan. Las cookies de dominio que también recibe un subdominio
+  permitido se conservan, y las particionadas se borran con su sitio de nivel superior (como Chrome). Vale igual con
+  «continuar donde lo dejaste». Distinto de Chrome: tras un cierre brusco, Chrome conserva los datos en el arranque
+  siguiente y aquí se borran.
 
 Cookies de terceros (bloqueadas por defecto; en Configuración se puede bloquearlas solo en incógnito o permitirlas),
 como en Chrome:

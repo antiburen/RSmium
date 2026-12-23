@@ -19,6 +19,7 @@ LocalStorage:: fn apply(&self, partition: &str, origin: &str, op: &StorageOp) ->
 LocalStorage:: fn bytes(&self) -> usize
 LocalStorage:: fn clear(&self)
 LocalStorage:: fn clear_host(&self, host: &str)
+LocalStorage:: fn clear_origins(&self, goes: impl Fn(&str) -> bool)
 LocalStorage:: fn load(&self, items: Vec<(String, String, String, String)>)
 LocalStorage:: fn new() -> LocalStorage
 LocalStorage:: fn take_dirty(&self) -> Option<Vec<(String, String, String, String)>>

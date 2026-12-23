@@ -1088,6 +1088,23 @@ fn hostile_main() -> ! {
                 }
             }
         }
+        // Pide un lock y consulta los que hay sin pasar por `navigator.locks`.
+        "pide_locks" => {
+            use rsm_protocol::LockOp;
+            let locks = |op| ToBrowser::Locks { page, doc, ctx: 0, op };
+            send(&locks(LockOp::Request { id: 1, name: "l".into(), exclusive: true, if_available: false, steal: false }));
+            send(&locks(LockOp::Query { id: 2 }));
+            let mut replies = 0;
+            while let Ok(b) = chan.recv() {
+                if let Ok(ToRenderer::Locks { event, .. }) = ToRenderer::decode(&b) {
+                    send(&report(format!("lock {event:?}")));
+                    replies += 1;
+                    if replies == 2 {
+                        send(&report("terminado".into()));
+                    }
+                }
+            }
+        }
         "caida" => std::process::exit(9),
         "memoria" => {
             let mut v: Vec<Vec<u8>> = Vec::new();
@@ -2261,7 +2278,7 @@ fn a_renderer_asking_for_a_blocked_sites_data_gets_nothing() {
         let stored = |net: &NetContext, key: &str| net.storage.apply("http://127.0.0.1", &origin, &StorageOp::Get { key: key.into() });
         net.storage.apply("http://127.0.0.1", &origin, &StorageOp::Set { key: "antes".into(), value: "1".into() });
         if blocked {
-            net.client.cookies().set_site_rule("127.0.0.1", Some(false));
+            net.client.cookies().set_site_rule("127.0.0.1", Some(rsm_net::cookies::SiteRule::Block));
         }
         let mut p = processes("hostile_child_entry", vec![("RSM_HOSTIL".into(), "pide_datos".into())]);
         let (page, _) = load(&mut p, &net, url.as_str());
@@ -2287,6 +2304,31 @@ fn a_renderer_asking_for_a_blocked_sites_data_gets_nothing() {
         assert_eq!(stored(&net, "intruso"), StorageResult::Value { value: None });
         let names: Vec<String> = net.client.cookies().all().into_iter().map(|c| c.name).collect();
         assert_eq!(names, ["antes"]);
+    }
+}
+
+/// Con las cookies y datos del sitio bloqueados, un renderer que pide un lock sin pasar por la
+/// API (que ya lo niega) tampoco lo consigue.
+#[test]
+fn a_renderer_asking_for_a_blocked_sites_locks_gets_none() {
+    for blocked in [true, false] {
+        let (port, _) = server();
+        let net = net();
+        if blocked {
+            net.client.cookies().set_site_rule("127.0.0.1", Some(rsm_net::cookies::SiteRule::Block));
+        }
+        let mut p = processes("hostile_child_entry", vec![("RSM_HOSTIL".into(), "pide_locks".into())]);
+        let (page, _) = load(&mut p, &net, &format!("http://127.0.0.1:{port}/"));
+        // El tope solo protege contra un cuelgue de la prueba.
+        let end = Instant::now() + Duration::from_secs(300);
+        while !p.console(page).iter().any(|l| l.contains("terminado")) && Instant::now() < end {
+            pump_until(&mut p, Duration::from_millis(100), |_| false);
+        }
+        let said = p.console(page).join("\n");
+        let expected: &[&str] =
+            if blocked { &["lock Failed { id: 1 }", "lock Failed { id: 2 }"] } else { &["lock Granted { id: 1 }", "lock Snapshot { id: 2"] };
+        assert!(expected.iter().all(|e| said.contains(e)), "{blocked}: {said}");
+        assert!(p.violations.is_empty(), "{:?}", p.violations);
     }
 }
 

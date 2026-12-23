@@ -58,6 +58,7 @@ const CLEAR_DATA: &Text
 const CLEAR_DATA_LINK: &Text
 const CLEAR_DOWNLOADS: &Text
 const CLEAR_HISTORY: &Text
+const CLEAR_ON_EXIT_SITE: &Text
 const CLEAR_RANGE: &Text
 const CLEAR_RANGES: [&Text; 5]
 const CLEAR_SITE_DATA: &Text
@@ -76,6 +77,7 @@ const CONN_SECURE_TEXT: &Text
 const CONTINUE_HTTP: &Text
 const COOKIES_ALLOWED: &Text
 const COOKIES_BLOCKED: &Text
+const COOKIES_CLEARED: &Text
 const COPY: &Text
 const COPY_IMAGE_URL: &Text
 const COPY_LINK: &Text
@@ -235,6 +237,7 @@ const SET_ABOUT: &Text
 const SET_APPEARANCE: &Text
 const SET_ASK_DOWNLOAD: &Text
 const SET_BOOKMARKS: &Text
+const SET_CLEAR_ON_EXIT: &Text
 const SET_DOWNLOAD_DIR: &Text
 const SET_GPU: &Text
 const SET_GPU_TEXT: &Text
@@ -326,7 +329,7 @@ fn set_lang(l: Lang)
 fn set_lang_from_env()
 fn shortcut(keys: &str) -> String
 fn site_cookies(state: &str) -> String
-fn site_rule(host: &str, allow: bool) -> String
+fn site_rule(host: &str, state: &str) -> String
 fn storage_access_prompt(top: &str) -> String
 fn tls_version(v: &str) -> String
 fn tp_access(embedded: &str, top: &str, granted: bool) -> String

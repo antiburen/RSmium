@@ -1056,9 +1056,9 @@ fn a_read_waits_for_a_starting_gpu_process_without_a_hang() {
         return;
     }
     let url = format!("http://127.0.0.1:{}/", page_server(READ_AT_ONCE, &[]));
-    // La pulsacion llega con la pagina parada en la lectura: sin confirmarla pasa mas que el plazo.
-    // (Si la maquina tarda tanto que llega antes, la prueba comprueba menos, no falla.)
-    let script = "esperar 3000\nclic 400 300\nesperar_titulo leido 300\ntitulo titulo.txt\nesperar 500\ngpu gpu.txt\nsalir\n";
+    // La pulsacion llega con la pagina parada en la lectura (se espera a que el renderer lo diga):
+    // sin confirmarla pasa mas que el plazo.
+    let script = "esperar_aviso 300\nclic 400 300\nesperar_titulo leido 300\ntitulo titulo.txt\nesperar 500\ngpu gpu.txt\nsalir\n";
     let o = run_app_with("lectura-lenta", script, Some("lento"), None, false, |opts| {
         opts.urls = vec![url];
         opts.input_hang_timeout = Some(Duration::from_secs(5));

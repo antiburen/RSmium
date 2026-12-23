@@ -3,6 +3,7 @@
 //!
 //! - Cookies y datos bloqueados: el documento siguiente no ve ni guarda ninguno, con los mismos
 //!   errores que Chrome (tambien en sus workers), y lo que habia se queda.
+//! - Web Locks, igual; `BroadcastChannel` sigue, como en Chrome.
 //! - El zoom de un sitio se recuerda; el de incognito vive solo en su sesion.
 //!
 //! Servidor solo en 127.0.0.1.
@@ -180,6 +181,39 @@ fn a_blocked_site_neither_reads_nor_stores_from_the_next_load() {
         request.to_ascii_lowercase().contains("\r\ncookie:")
     };
     assert!(!cookie(2) && !cookie(3) && !cookie(5) && cookie(6), "{seen:?}");
+}
+
+/// Titulo `<consulta> ...` con lo que la pagina y un worker suyo sacan de Web Locks, y si le llega
+/// un mensaje por `BroadcastChannel`.
+const LOCKS: &str = r#"<!doctype html><title>cargando</title><body><script>
+const lock = () => navigator.locks.request('l', () => 'ok').catch(e => e.name + ': ' + e.message);
+const query = () => navigator.locks.query().then(() => 'ok', e => e.name + ': ' + e.message);
+(async () => {
+  const out = [location.search.slice(1), await lock(), await query()];
+  const code = `const lock = ${lock}; const query = ${query}; (async () => postMessage((await lock()) + ' | ' + (await query())))();`;
+  const w = new Worker(URL.createObjectURL(new Blob([code])));
+  out.push(await new Promise(done => w.onmessage = e => done(e.data)));
+  const a = new BroadcastChannel('c'), b = new BroadcastChannel('c');
+  out.push(await new Promise(done => { a.onmessage = e => done(e.data); b.postMessage('bc'); }));
+  document.title = out.join(' | ');
+})();
+</script>"#;
+
+/// Web Locks se niega donde se niegan las cookies y datos, como en Chrome; `BroadcastChannel`, que
+/// Chrome no mira, sigue.
+#[test]
+fn a_blocked_site_gets_no_locks_but_keeps_broadcast_channel() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let (port, _) = server(LOCKS);
+    let dir = fresh_dir("locks");
+    let go = |n: u32| format!("navegar http://127.0.0.1:{port}/?n{n}\nesperar_carga\nesperar_titulo n{n} 180\ntitulo titulos.txt\n");
+    let script = [go(1), "orden bloquear_cookies_sitio\nesperar 300\n".to_string(), go(2), "salir\n".to_string()].concat();
+    let (titles, log) = run_in(&dir, &script);
+    let _ = std::fs::remove_dir_all(&dir);
+    let no = "SecurityError: The request was denied.";
+    assert_eq!(titles, ["n1 | ok | ok | ok | ok | bc".to_string(), format!("n2 | {no} | {no} | {no} | {no} | bc")], "{log}");
 }
 
 /// El zoom se guarda por sitio; incognito lo hereda, recuerda el suyo mientras dura y no lo pasa

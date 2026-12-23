@@ -86,6 +86,14 @@ impl LocalStorage {
         g.dirty = true;
     }
 
+    /// Borra las areas de los origenes que cumplen `goes`, esten en la particion que esten.
+    pub fn clear_origins(&self, goes: impl Fn(&str) -> bool) {
+        let mut g = self.lock();
+        let before = g.areas.len();
+        g.areas.retain(|(_, origin), _| !goes(origin));
+        g.dirty |= g.areas.len() != before;
+    }
+
     /// Borra las areas cuyo origen o particion contiene `host` como servidor.
     pub fn clear_host(&self, host: &str) {
         let pat = format!("://{host}");
@@ -145,5 +153,23 @@ mod tests {
         assert_eq!(s.apply("p", "o", &set("k", &big[..QUOTA - 1])), StorageResult::Done {});
         s.clear_host("a.example");
         assert_eq!(s.apply("https://a.example", "https://a.example", &StorageOp::Keys {}), StorageResult::Keys { keys: vec![] });
+    }
+
+    /// Por origen, sin mirar la particion: lo de un origen dentro de otros sitios tambien.
+    #[test]
+    fn clears_by_origin() {
+        let s = LocalStorage::new();
+        let set = StorageOp::Set { key: "k".into(), value: "1".into() };
+        for (partition, origin) in
+            [("https://a.example", "https://a.example"), ("https://b.example", "https://a.example"), ("https://a.example", "https://b.example")]
+        {
+            s.apply(partition, origin, &set);
+        }
+        s.take_dirty();
+        s.clear_origins(|o| o == "https://c.example");
+        assert!(s.take_dirty().is_none(), "sin cambios no hay nada que guardar");
+        s.clear_origins(|o| o == "https://a.example");
+        let left = s.take_dirty().expect("cambios");
+        assert_eq!(left.iter().map(|i| (i.0.as_str(), i.1.as_str())).collect::<Vec<_>>(), [("https://a.example", "https://b.example")]);
     }
 }

@@ -116,6 +116,8 @@ fn ensure(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<Value> {
                 Ok(Value::number(f64::from(u8::from(linked) | (u8::from(opaque) << 1))))
             }),
         ),
+        // El usuario bloqueo las cookies y datos del sitio.
+        ("blocked", 0, Box::new(|cx, _, _| Ok(Value::boolean(cx.page.borrow().data_blocked)))),
         (
             "open",
             2,

@@ -33,6 +33,7 @@ pub use rsm_profile::passwords;
 pub use rsm_profile::profile;
 pub use rsm_profile::storage;
 pub use rsm_renderer::renderer;
+mod site_data;
 mod site_ui;
 pub mod strings;
 pub mod testmode;

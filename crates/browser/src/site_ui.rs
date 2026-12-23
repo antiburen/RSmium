@@ -8,6 +8,7 @@ use crate::app::window::*;
 use crate::strings as s;
 use crate::ui::{Align, Icon, origin, theme::Theme};
 use rsm_gfx::Rect;
+use rsm_net::cookies::SiteRule;
 
 /// Excepciones y accesos que se listan en la configuracion.
 const MAX_COOKIE_SETTINGS_SHOWN: usize = 50;
@@ -56,11 +57,13 @@ pub(crate) fn cookie_settings(g: &mut Pg, w: &BrowserWindow, sh: &Shared, x: f32
         g.text(&label, Rect::new(card.x + 16.0, ry, cw - 150.0, 44.0), 13.0, t.text, false);
         g.button(Rect::new(card.right() - 120.0, ry + 7.0, 104.0, 30.0), s::REMOVE, PageAction::RemoveCookieSetting(key), false);
     }
-    // Reglas por sitio de la ventana: permitir o bloquear sus cookies y datos.
-    let rules: Vec<(String, bool)> = jar.site_rules().into_iter().take(MAX_COOKIE_SETTINGS_SHOWN).collect();
-    let card = section(g, x, y, cw, s::SET_SITE_DATA, 2 + rules.len());
-    g.p.paragraph(s::SET_SITE_DATA_TEXT, card.x + 16.0, card.y + 6.0, cw - 32.0, 12.0, t.text_dim, 18.0);
-    let f = Rect::new(card.x + 16.0, card.y + 48.0, (cw - 260.0).max(120.0), 32.0);
+    // Cookies y datos de sitios: el ajuste general y las reglas por sitio de la ventana.
+    let rules: Vec<(String, SiteRule)> = jar.site_rules().into_iter().take(MAX_COOKIE_SETTINGS_SHOWN).collect();
+    let card = section(g, x, y, cw, s::SET_SITE_DATA, 4 + rules.len());
+    let clears = sa::clear_on_exit_setting(&st.permissions);
+    g.toggle(Rect::new(card.x, card.y + 4.0, cw, 44.0), s::SET_CLEAR_ON_EXIT, clears, PageAction::Setting(SettingChange::ClearOnExit(!clears)));
+    g.p.paragraph(s::SET_SITE_DATA_TEXT, card.x + 16.0, card.y + 54.0, cw - 32.0, 12.0, t.text_dim, 18.0);
+    let f = Rect::new(card.x + 16.0, card.y + 132.0, (cw - 374.0).max(80.0), 32.0);
     let focused = w.focus == Focus::PageField && w.page_ui.on_site;
     g.p.rrect(f, 16.0, t.omnibox);
     if focused {
@@ -80,32 +83,48 @@ pub(crate) fn cookie_settings(g: &mut Pg, w: &BrowserWindow, sh: &Shared, x: f32
     if !visible.is_empty() {
         g.p.hit(visible, Hit::SiteField);
     }
-    g.button(Rect::new(card.right() - 228.0, f.y + 1.0, 104.0, 30.0), s::ALLOW_SITE, PageAction::AddSiteRule(true), false);
-    g.button(Rect::new(card.right() - 120.0, f.y + 1.0, 104.0, 30.0), s::BLOCK_SITE, PageAction::AddSiteRule(false), false);
-    for (i, (host, allow)) in rules.into_iter().enumerate() {
-        let ry = card.y + 88.0 + i as f32 * 44.0;
-        let label = s::site_rule(&origin::elide_line(&host, |h| width(&s::site_rule(h, allow)) <= room), allow);
+    for (dx, wide, label, rule) in [
+        (340.0, 90.0, s::ALLOW_SITE, SiteRule::Allow),
+        (244.0, 90.0, s::BLOCK_SITE, SiteRule::Block),
+        (148.0, 132.0, s::CLEAR_ON_EXIT_SITE, SiteRule::ClearOnExit),
+    ] {
+        g.button(Rect::new(card.right() - dx, f.y + 1.0, wide, 30.0), label, PageAction::AddSiteRule(rule), false);
+    }
+    for (i, (host, rule)) in rules.into_iter().enumerate() {
+        let ry = card.y + 176.0 + i as f32 * 44.0;
+        let line = |h: &str| s::site_rule(h, rule_state(rule));
+        let label = line(&origin::elide_line(&host, |h| width(&line(h)) <= room));
         g.text(&label, Rect::new(card.x + 16.0, ry, cw - 150.0, 44.0), 13.0, t.text, false);
         let key = format!("{}{host}", sa::RULE_PREFIX);
         g.button(Rect::new(card.right() - 120.0, ry + 7.0, 104.0, 30.0), s::REMOVE, PageAction::RemoveCookieSetting(key), false);
     }
 }
 
+/// Como queda un sitio con su regla.
+fn rule_state(rule: SiteRule) -> &'static str {
+    match rule {
+        SiteRule::Allow => s::COOKIES_ALLOWED.get(),
+        SiteRule::Block => s::COOKIES_BLOCKED.get(),
+        SiteRule::ClearOnExit => s::COOKIES_CLEARED.get(),
+    }
+}
+
 /// En la informacion del sitio, la regla que rige para sus cookies y datos, con sus botones.
 /// `at` es donde empieza; devuelve donde sigue lo siguiente.
-pub(crate) fn site_rule_rows(p: &mut P, w: &BrowserWindow, t: &Theme, at: Rect, rule: Option<bool>) -> f32 {
+/// `clears`: sus datos no pasan a la siguiente sesion, por la regla o por el ajuste general.
+pub(crate) fn site_rule_rows(p: &mut P, w: &BrowserWindow, t: &Theme, at: Rect, rule: Option<SiteRule>, clears: bool) -> f32 {
     let (x, mut yy, wdt) = (at.x, at.y, at.w);
-    let state = match rule {
-        Some(true) => s::COOKIES_ALLOWED.get(),
-        Some(false) => s::COOKIES_BLOCKED.get(),
-        None => s::SITE_COOKIES_DEFAULT.get(),
-    };
+    let state = rule.map_or_else(|| if clears { s::COOKIES_CLEARED.get() } else { s::SITE_COOKIES_DEFAULT.get() }, rule_state);
     p.text_in(&s::site_cookies(state), Rect::new(x + 50.0, yy, wdt - 70.0, 24.0), 13.0, t.text, false, Align::Left);
     yy += 26.0;
     // La que rige va rellena.
-    for (dx, label, allow, action) in [(50.0, s::ALLOW_SITE, true, 5), (190.0, s::BLOCK_SITE, false, 6)] {
-        let r = Rect::new(x + dx, yy, 130.0, 30.0);
-        if rule == Some(allow) {
+    for (dx, wide, label, own, action) in [
+        (50.0, 80.0, s::ALLOW_SITE, SiteRule::Allow, 5),
+        (136.0, 80.0, s::BLOCK_SITE, SiteRule::Block, 6),
+        (222.0, 128.0, s::CLEAR_ON_EXIT_SITE, SiteRule::ClearOnExit, 7),
+    ] {
+        let r = Rect::new(x + dx, yy, wide, 30.0);
+        if rule == Some(own) {
             p.rrect(r, r.h / 2.0, t.accent);
             p.text_in(label, r, 12.0, t.on_accent, true, Align::Center);
             p.hit(r, Hit::BubbleAction(action));
@@ -115,7 +134,7 @@ pub(crate) fn site_rule_rows(p: &mut P, w: &BrowserWindow, t: &Theme, at: Rect, 
     }
     yy += 36.0;
     // Lo guardado se queda: el boton de abajo lo borra, como en Chrome.
-    if rule == Some(false) {
+    if rule == Some(SiteRule::Block) {
         p.text_in(s::SITE_COOKIES_KEPT, Rect::new(x + 50.0, yy, wdt - 60.0, 18.0), 11.0, t.text_dim, false, Align::Left);
         yy += 20.0;
     }
