@@ -7,6 +7,7 @@
 #![doc(test(attr(forbid(unsafe_code))))]
 
 mod atom;
+mod classes;
 mod custom;
 mod hash;
 mod ids;
@@ -15,12 +16,13 @@ mod stamps;
 mod tree;
 
 pub use atom::{Atom, MAX_ATOM_BYTES, MAX_ATOMS};
+pub use classes::class_bit;
 pub use custom::{CustomState, is_valid_custom_element_name};
 pub use hash::{FastHasher, FastMap};
 pub use ids::MAX_INDEXED_IDS;
 pub use shadow::{FlatChildren, ShadowMode, ShadowRoot, can_host_shadow};
 pub use stamps::{ChildCursor, DEP_CLASS, DEP_HREF, DEP_NAME, DEP_OWNER};
-pub use tree::{Ancestors, Children, Descendants};
+pub use tree::{Ancestors, Children, DescendantElements, Descendants};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
 pub struct NodeId {
@@ -83,11 +85,12 @@ pub struct Element {
     pub attributes: Vec<Attribute>,
     /// Fragmento con el contenido de un `<template>`.
     pub template_contents: Option<NodeId>,
+    class_mask: classes::ClassMask,
 }
 
 impl Element {
     pub fn new(namespace: Namespace, name: impl Into<Atom>) -> Self {
-        Self { namespace, name: name.into(), attributes: Vec::new(), template_contents: None }
+        Self { namespace, name: name.into(), attributes: Vec::new(), template_contents: None, class_mask: Default::default() }
     }
 
     pub fn is_html(&self, name: &str) -> bool {
@@ -289,6 +292,10 @@ impl Document {
 
     /// Crea un nodo separado del arbol.
     pub fn create(&mut self, data: NodeData) -> NodeId {
+        if let NodeData::Element(e) = &data {
+            // Puede llegar cambiado despues de haberse consultado.
+            e.class_mask.forget();
+        }
         if let NodeData::Element(e) = &data
             && e.is_html("base")
         {
@@ -354,7 +361,8 @@ impl Document {
             self.shadow_sheets_version = self.version;
         }
         if let Some(e) = self.element(id) {
-            // Puede cambiar su `id` o su `name` (o dejar de ser un elemento).
+            // Puede cambiar sus clases, su `id` o su `name` (o dejar de ser un elemento).
+            e.class_mask.forget();
             self.id_touch(id, Some(e));
             let version = self.version;
             self.stamps.attr_changed(attr, version);

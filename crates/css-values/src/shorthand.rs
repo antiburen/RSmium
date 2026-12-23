@@ -1074,3 +1074,20 @@ fn split_list(s: &str) -> Vec<&str> {
     out.push(s[start..].trim());
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Serializar un bloque da por hecho que una abreviatura necesita tantas declaraciones como
+    /// longhands tiene: ninguna puede repetir una.
+    #[test]
+    fn no_shorthand_repeats_a_longhand() {
+        for s in ShorthandId::ALL {
+            let parts = s.longhands();
+            for (i, p) in parts.iter().enumerate() {
+                assert!(!parts[..i].contains(p), "{}", s.name());
+            }
+        }
+    }
+}

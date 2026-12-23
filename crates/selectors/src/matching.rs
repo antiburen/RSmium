@@ -3,7 +3,7 @@
 use crate::limits::*;
 use crate::selector::*;
 use crate::util::{FastMap, name_hash};
-use rsm_dom::{Atom, Document, Element, Namespace, NodeId};
+use rsm_dom::{Atom, Document, Element, Namespace, NodeId, class_bit};
 use std::cell::{Cell, RefCell};
 
 /// Estado dinamico de un elemento, que solo conoce quien gestiona la interaccion.
@@ -830,8 +830,18 @@ impl MatchContext<'_> {
     }
 
     /// El elemento cumple todas las partes (de [`tags_and_classes`]).
-    fn all_parts(&self, parts: &[Simple], node: NodeId) -> bool {
-        self.element(node).is_some_and(|e| parts.iter().all(|p| self.simple(p, node, e, 0)))
+    fn all_parts(&self, parts: &[Simple], node: NodeId, e: &Element) -> bool {
+        parts.iter().all(|p| self.simple(p, node, e, 0))
+    }
+
+    /// Los elementos bajo `root` que pueden casar con `sel`: los que no tienen alguna clase que
+    /// pide su sujeto se descartan con la mascara, sin mirar sus atributos.
+    fn candidates<'d>(&self, doc: &'d Document, root: NodeId, sel: &Selector) -> impl Iterator<Item = (NodeId, &'d Element)> {
+        let wanted = sel.compounds[0].parts.iter().fold(0, |m, p| match p {
+            Simple::Class(c) => m | class_bit(c),
+            _ => m,
+        });
+        doc.descendant_elements(root).filter(move |(_, e)| wanted == 0 || doc.may_have_classes(e, wanted))
     }
 }
 
@@ -843,13 +853,16 @@ pub fn query_selector(doc: &Document, state: &dyn ElementState, root: NodeId, li
         if let Some(found) = cx.first_by_id(sel, root) {
             return found;
         }
-        if let Some(parts) = tags_and_classes(sel) {
-            return doc.descendants(root).find(|&n| cx.all_parts(parts, n));
-        }
+        let mut candidates = cx.candidates(doc, root, sel);
+        return match tags_and_classes(sel) {
+            Some(parts) => candidates.find(|&(n, e)| cx.all_parts(parts, n, e)).map(|(n, _)| n),
+            None => candidates.map(|(n, _)| n).find(|n| cx.matches_list(list, *n)),
+        };
     }
+    let mut elements = doc.descendant_elements(root).map(|(n, _)| n);
     match Prefilter::new(list) {
-        Some(p) => doc.descendants(root).find(|n| p.matches(&cx, list, *n)),
-        None => doc.descendants(root).find(|n| cx.matches_list(list, *n)),
+        Some(p) => elements.find(|n| p.matches(&cx, list, *n)),
+        None => elements.find(|n| cx.matches_list(list, *n)),
     }
 }
 
@@ -857,12 +870,17 @@ pub fn query_selector(doc: &Document, state: &dyn ElementState, root: NodeId, li
 pub fn query_selector_all(doc: &Document, state: &dyn ElementState, root: NodeId, list: &SelectorList) -> Vec<NodeId> {
     let mut cx = MatchContext::new(doc, state);
     cx.scope = scoping_element(doc, root);
-    if let Some(parts) = single(list).and_then(tags_and_classes) {
-        return doc.descendants(root).filter(|&n| cx.all_parts(parts, n)).collect();
+    if let Some(sel) = single(list) {
+        let candidates = cx.candidates(doc, root, sel);
+        return match tags_and_classes(sel) {
+            Some(parts) => candidates.filter(|&(n, e)| cx.all_parts(parts, n, e)).map(|(n, _)| n).collect(),
+            None => candidates.map(|(n, _)| n).filter(|n| cx.matches_list(list, *n)).collect(),
+        };
     }
+    let elements = doc.descendant_elements(root).map(|(n, _)| n);
     match Prefilter::new(list) {
-        Some(p) => doc.descendants(root).filter(|n| p.matches(&cx, list, *n)).collect(),
-        None => doc.descendants(root).filter(|n| cx.matches_list(list, *n)).collect(),
+        Some(p) => elements.filter(|n| p.matches(&cx, list, *n)).collect(),
+        None => elements.filter(|n| cx.matches_list(list, *n)).collect(),
     }
 }
 

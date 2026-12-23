@@ -550,8 +550,9 @@ impl DeclarationBlock {
             (DeclId::Longhand(l), Value::Wide(k)) => Some((*l, *k, d.important)),
             _ => None,
         };
-        let all_count = all_longhands().count();
         let all = self.decls.iter().find_map(wide).filter(|(_, k, important)| {
+            // Contarlas recorre todas las propiedades: solo si hay alguna que podria ser de `all`.
+            let all_count = all_longhands().count();
             let same = |d: &&Declaration| wide(d).is_some_and(|w| w.1 == *k && w.2 == *important);
             self.decls.len() >= all_count && self.decls.iter().filter(same).count() == all_count
         });
@@ -561,27 +562,27 @@ impl DeclarationBlock {
             out.push_str(&format!("all: {}{};", k.as_str(), if important { " !important" } else { "" }));
             done.extend(self.decls.iter().filter_map(wide).filter(|w| w.1 == k).map(|w| w.0));
         }
-        let mut emit = |name: &str, value: &str, important: bool| {
+        // Cada declaracion es `open`, su valor y `close`.
+        let open = |out: &mut String, name: &str| {
             if !out.is_empty() {
                 out.push(' ');
             }
             if name.starts_with("--") {
-                write_ident(name, &mut out)
+                write_ident(name, out)
             } else {
                 out.push_str(name)
             }
             out.push_str(": ");
-            out.push_str(value);
-            out.push_str(if important { " !important;" } else { ";" });
         };
+        let close = |out: &mut String, important: bool| out.push_str(if important { " !important;" } else { ";" });
         for (i, d) in self.decls.iter().enumerate() {
             let l = match &d.id {
                 DeclId::Custom(n) => {
                     ordered &= i == at;
                     at += 1;
-                    let mut v = String::new();
-                    d.value.write(&mut v);
-                    emit(n, &v, d.important);
+                    open(&mut out, n);
+                    d.value.write(&mut out);
+                    close(&mut out, d.important);
                     continue;
                 }
                 DeclId::Longhand(l) => *l,
@@ -591,6 +592,10 @@ impl DeclarationBlock {
             }
             let group = CONTAINING.with(|c| {
                 c.get(&l)?.iter().find_map(|s| {
+                    // Con menos declaraciones que longhands tiene, alguna le falta.
+                    if s.longhands().len() > self.decls.len() {
+                        return None;
+                    }
                     let v = self.shorthand_value(*s).filter(|v| !v.is_empty())?;
                     Some((*s, v))
                 })
@@ -603,16 +608,24 @@ impl DeclarationBlock {
                         .get(at..at + parts.len())
                         .is_some_and(|next| next.iter().zip(parts).all(|(n, p)| n.id == DeclId::Longhand(*p) && n.important == d.important));
                     at += parts.len();
-                    emit(s.name(), &v, d.important);
+                    open(&mut out, s.name());
+                    out.push_str(&v);
+                    close(&mut out, d.important);
                     done.extend_from_slice(s.longhands());
                 }
                 None => {
-                    let mut v = String::new();
-                    d.value.write(&mut v);
-                    ordered &= i == at && !v.is_empty();
+                    let before = out.len();
+                    open(&mut out, l.name());
+                    let start = out.len();
+                    d.value.write(&mut out);
+                    let empty = out.len() == start;
+                    ordered &= i == at && !empty;
                     at += 1;
-                    if !v.is_empty() {
-                        emit(l.name(), &v, d.important);
+                    if empty {
+                        // Sin valor no se escribe la declaracion.
+                        out.truncate(before);
+                    } else {
+                        close(&mut out, d.important);
                     }
                 }
             }

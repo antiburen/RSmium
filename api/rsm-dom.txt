@@ -30,6 +30,7 @@ Document:: fn create_element(&mut self, name: &str) -> NodeId
 Document:: fn create_text(&mut self, text: impl Into<String>) -> NodeId
 Document:: fn custom_state(&self, id: NodeId) -> CustomState
 Document:: fn data_mut(&mut self, id: NodeId) -> Option<&mut NodeData>
+Document:: fn descendant_elements(&self, id: NodeId) -> DescendantElements<'_>
 Document:: fn descendants(&self, id: NodeId) -> Descendants<'_>
 Document:: fn detach(&mut self, id: NodeId)
 Document:: fn document_element(&self) -> Option<NodeId>
@@ -59,6 +60,7 @@ Document:: fn len(&self) -> usize
 Document:: fn manual_assignment(&self, slot: NodeId) -> &[NodeId]
 Document:: fn mark_read(&self)
 Document:: fn may_have_base(&self) -> bool
+Document:: fn may_have_classes(&self, e: &Element, wanted: u64) -> bool
 Document:: fn new() -> Self
 Document:: fn node_at(&self, index: usize) -> Option<NodeId>
 Document:: fn note_state_change(&self)
@@ -133,6 +135,7 @@ ShadowRoot:: fn slots(&self) -> &[NodeId]
 atom: const MAX_ATOMS: usize
 atom: const MAX_ATOM_BYTES: usize
 atom: struct Atom(u32, PhantomData<Rc<()>>)
+classes: fn class_bit(name: &str) -> u64
 const XLINK_NAMESPACE: &str
 const XMLNS_NAMESPACE: &str
 const XML_NAMESPACE: &str
@@ -169,6 +172,7 @@ impl PartialEq<str> for Atom
 impl ShadowRoot
 impl fmt::Debug for Atom
 impl fmt::Display for Atom
+impl<'a> Iterator for DescendantElements<'a>
 shadow: FlatChildren::Dom(Children<'a>)
 shadow: FlatChildren::Slot(std::slice::Iter<'a, NodeId>)
 shadow: ShadowMode::Closed
@@ -196,11 +200,13 @@ struct Node
 struct NodeId
 tree: struct Ancestors<'a>
 tree: struct Children<'a>
+tree: struct DescendantElements<'a>
 tree: struct Descendants<'a>
 use atom::{Atom, MAX_ATOM_BYTES, MAX_ATOMS}
+use classes::class_bit
 use custom::{CustomState, is_valid_custom_element_name}
 use hash::{FastHasher, FastMap}
 use ids::MAX_INDEXED_IDS
 use shadow::{FlatChildren, ShadowMode, ShadowRoot, can_host_shadow}
 use stamps::{ChildCursor, DEP_CLASS, DEP_HREF, DEP_NAME, DEP_OWNER}
-use tree::{Ancestors, Children, Descendants}
+use tree::{Ancestors, Children, DescendantElements, Descendants}

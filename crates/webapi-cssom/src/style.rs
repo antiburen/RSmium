@@ -415,9 +415,25 @@ fn block_of(cx: &Cx, s: &StyleData) -> Option<Rc<DeclarationBlock>> {
         StyleData::Computed { .. } | StyleData::Descriptors(_) => None,
     }
 }
-/// El bloque de `s` para cambiarlo, vacio si no tiene.
-fn block_to_edit(cx: &Cx, s: &StyleData) -> DeclarationBlock {
-    block_of(cx, s).map(Rc::unwrap_or_clone).unwrap_or_else(|| DeclarationBlock::parse("", &opts(cx)))
+/// El bloque de `s` para cambiarlo, vacio si no tiene. El de un `style` guardado sale de la cache en
+/// vez de copiarse, porque escribirlo lo invalida igual, y viene con su texto: quien al final no lo
+/// cambie lo devuelve con [`put_back`].
+fn block_to_edit(cx: &Cx, s: &StyleData) -> (DeclarationBlock, Option<String>) {
+    let block = block_of(cx, s);
+    let text = match (s, &block) {
+        (StyleData::Inline(n), Some(block)) => {
+            cx.ex.inline_styles.borrow_mut().remove(n).filter(|(_, _, kept)| Rc::ptr_eq(kept, block)).map(|(text, _, _)| text)
+        }
+        _ => None,
+    };
+    let block = block.map(Rc::unwrap_or_clone).unwrap_or_else(|| DeclarationBlock::parse("", &opts(cx)));
+    (block, text)
+}
+/// Guarda otra vez un bloque de [`block_to_edit`] que no se ha cambiado.
+fn put_back(cx: &Cx, s: &StyleData, b: DeclarationBlock, text: Option<String>) {
+    if let (StyleData::Inline(n), Some(text)) = (s, text) {
+        keep_block(cx, *n, text, Rc::new(b));
+    }
 }
 fn write_block(cx: &Cx, rt: &mut Runtime, s: &StyleData, b: DeclarationBlock) -> Res<()> {
     match s {
@@ -512,10 +528,12 @@ fn set_value(cx: &Cx, rt: &mut Runtime, s: &StyleData, name: &str, value: &str, 
     if !priority.is_empty() && !important {
         return Ok(());
     }
-    let mut b = block_to_edit(cx, s);
+    let (mut b, text) = block_to_edit(cx, s);
     let changed = b.set_property(&name, value, important, &opts_for(cx, value));
     if changed || value.trim().is_empty() {
         write_block(cx, rt, s, b)?;
+    } else {
+        put_back(cx, s, b, text);
     }
     Ok(())
 }
@@ -756,10 +774,12 @@ fn register_declaration(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) {
                 set_descriptor(cx, node, &name, "");
                 return sv(rt, &old);
             }
-            let mut b = block_to_edit(cx, &s);
+            let (mut b, text) = block_to_edit(cx, &s);
             let old = b.remove_property(&name);
             if old.is_some() {
                 write_block(cx, rt, &s, b)?;
+            } else {
+                put_back(cx, &s, b, text);
             }
             sv(rt, &old.unwrap_or_default())
         })

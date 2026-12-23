@@ -1,6 +1,6 @@
 //! Estructura del arbol: insercion, separacion, liberacion y recorridos.
 
-use crate::{Document, DomError, NodeData, NodeId};
+use crate::{Document, DomError, Element, NodeData, NodeId};
 
 impl Document {
     pub fn append(&mut self, parent: NodeId, child: NodeId) -> Result<(), DomError> {
@@ -177,6 +177,11 @@ impl Document {
         Descendants { doc: self, top: id, next: self.get(id).and_then(|n| n.first_child) }
     }
 
+    /// Los descendientes de `id` que son elementos, en orden de documento y con sus datos.
+    pub fn descendant_elements(&self, id: NodeId) -> DescendantElements<'_> {
+        DescendantElements { doc: self, top: id, next: self.get(id).and_then(|n| n.first_child) }
+    }
+
     /// Si `a` es `n` o lo contiene, contando de quien cuelga cada raiz de sombra y cada contenido de
     /// `<template>` (el "host-including inclusive ancestor" de DOM): meter `a` dentro de `n` haria
     /// un ciclo, que ningun recorrido terminaria.
@@ -250,6 +255,40 @@ impl Iterator for Ancestors<'_> {
         let id = self.next?;
         self.next = self.doc.get(id).and_then(|n| n.parent);
         Some(id)
+    }
+}
+
+/// Los descendientes que son elementos (ver [`Document::descendant_elements`]).
+pub struct DescendantElements<'a> {
+    doc: &'a Document,
+    top: NodeId,
+    next: Option<NodeId>,
+}
+
+impl<'a> Iterator for DescendantElements<'a> {
+    type Item = (NodeId, &'a Element);
+    fn next(&mut self) -> Option<Self::Item> {
+        while let Some(id) = self.next {
+            let mut node = self.doc.get(id)?;
+            let element = node.as_element();
+            // Solo los elementos tienen hijos; donde ninguno es un elemento no hay mas abajo.
+            self.next = if node.n_elements > 0 { node.first_child } else { None };
+            let mut current = id;
+            while self.next.is_none() && current != self.top {
+                self.next = node.next;
+                match node.parent {
+                    Some(p) if self.next.is_none() => {
+                        current = p;
+                        node = self.doc.get(p)?;
+                    }
+                    _ => break,
+                }
+            }
+            if let Some(e) = element {
+                return Some((id, e));
+            }
+        }
+        None
     }
 }
 

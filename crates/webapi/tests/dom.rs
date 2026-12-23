@@ -1194,3 +1194,166 @@ fn atributos_con_textos_de_toda_clase() {
         "#,
     );
 }
+
+/// Buscar por clase descarta elementos sin mirar sus atributos: tras cambiar clases de todas las
+/// maneras, lo que encuentra es lo mismo que mirando cada elemento.
+#[test]
+fn consultas_por_clase_tras_cambios_al_azar() {
+    let (mut w, _) = window();
+    js(
+        &mut w,
+        r#"
+        let semilla = 7;
+        const azar = n => { semilla = (semilla * 48271) % 2147483647; return semilla % n; };
+        const clases = ['a', 'b', 'c', 'A', 'uno', 'x-1', 'ñ'];
+        const lista = () => Array.from({ length: azar(4) }, () => clases[azar(clases.length)]).join([' ', '  ', '\t', '\n'][azar(4)]);
+        const una = () => clases[azar(clases.length)];
+        const host = document.createElement('div');
+        document.body.append(host);
+        const otro = new DOMParser().parseFromString('<div></div>', 'text/html');
+        const todos = () => [host, ...host.getElementsByTagName('*')];
+        const alguno = () => { const t = todos(); return t[azar(t.length)]; };
+        const nuevo = () => {
+            const svg = azar(5) === 0;
+            const e = svg ? document.createElementNS('http://www.w3.org/2000/svg', 'g') : document.createElement(['div', 'p', 'span'][azar(3)]);
+            e.setAttribute('class', lista());
+            return e;
+        };
+        const cambios = [
+            e => { if (e instanceof HTMLElement) e.className = lista(); else e.className.baseVal = lista(); },
+            e => e.classList.add(una()),
+            e => e.classList.remove(una()),
+            e => e.classList.toggle(una()),
+            e => e.classList.replace(una(), una()),
+            e => { e.classList.value = lista(); },
+            e => e.setAttribute('class', lista()),
+            e => e.setAttribute('CLASS', lista()),
+            e => e.removeAttribute('class'),
+            e => e.toggleAttribute('class'),
+            e => e.setAttributeNS(null, 'class', lista()),
+            e => e.setAttributeNS('urn:x', 'p:class', lista()),
+            e => { const a = e.getAttributeNode('class'); if (a) a.value = lista(); },
+            e => { const a = e.attributes.getNamedItem('class'); if (a) a.nodeValue = lista(); },
+            e => { const a = e.attributes.getNamedItem('class'); if (a) a.textContent = lista(); },
+            e => { const a = document.createAttribute('class'); a.value = lista(); e.setAttributeNode(a); },
+            e => { const a = document.createAttribute('class'); a.value = lista(); e.attributes.setNamedItem(a); },
+            e => { if (e.hasAttribute('class')) e.attributes.removeNamedItem('class'); },
+            e => e.append(nuevo()),
+            e => { if (e !== host) e.remove(); },
+            e => { const p = alguno(); if (!e.contains(p) && e !== host) p.append(e); },
+            e => { if (todos().length < 60) e.append(e.cloneNode(false)); },
+            e => { e.innerHTML = `<i class="${lista()}"><b class="${lista()}"></b></i>texto`; },
+            e => e.insertAdjacentHTML('beforeend', `<u class="${lista()}">t</u>`),
+            e => { if (e !== host && e instanceof HTMLElement) e.outerHTML = `<s class="${lista()}"></s>`; },
+            e => {
+                const x = otro.createElement('em');
+                x.className = lista();
+                otro.body.append(x);
+                otro.querySelectorAll('.a');
+                x.className = lista();
+                e.append(azar(2) ? document.adoptNode(x) : document.importNode(x, true));
+                otro.body.textContent = '';
+            },
+            e => {
+                const t = document.createElement('template');
+                t.innerHTML = `<div class="${lista()}"></div>`;
+                t.content.querySelectorAll('.a');
+                e.append(azar(2) ? t.content.cloneNode(true) : document.importNode(t.content, true));
+            },
+            e => { if (e !== host) { const x = otro.adoptNode(e); otro.body.append(x); otro.querySelector('.a'); x.setAttribute('class', lista()); host.append(document.adoptNode(x)); } },
+        ];
+        const tiene = (e, c) => e.classList.contains(c);
+        globalThis.comprueba = () => {
+            const dentro = [...host.getElementsByTagName('*')];
+            for (const c of clases) {
+                const esperado = dentro.filter(e => tiene(e, c));
+                const hallado = [...host.querySelectorAll('.' + c)];
+                if (hallado.length !== esperado.length || hallado.some((e, i) => e !== esperado[i])) return '.' + c + ': ' + host.innerHTML;
+                if (host.querySelector('.' + c) !== (esperado[0] ?? null)) return 'primero .' + c;
+            }
+            const [c, d] = [una(), una()];
+            const casos = {
+                [`div.${c}`]: e => e.localName === 'div' && tiene(e, c),
+                [`.${c}.${d}`]: e => tiene(e, c) && tiene(e, d),
+                [`.${c} .${d}`]: e => e.matches(`.${c} .${d}`),
+                [`.${c} > i.${d}`]: e => e.matches(`.${c} > i.${d}`),
+                [`.${c}:not(.${d})`]: e => tiene(e, c) && !tiene(e, d),
+                [`.${c}, .${d}`]: e => tiene(e, c) || tiene(e, d),
+            };
+            for (const [s, f] of Object.entries(casos)) {
+                const esperado = dentro.filter(f);
+                const hallado = [...host.querySelectorAll(s)];
+                if (hallado.length !== esperado.length || hallado.some((e, i) => e !== esperado[i])) return s + ': ' + host.innerHTML;
+                if (host.querySelector(s) !== (esperado[0] ?? null)) return 'primero ' + s;
+            }
+            return '';
+        };
+        globalThis.cambia = n => {
+            for (let i = 0; i < n; i++) {
+                if (todos().length < 8) host.append(nuevo());
+                cambios[azar(cambios.length)](alguno());
+                const mal = comprueba();
+                if (mal) return i + ': ' + mal;
+                if (todos().length > 60) host.lastChild.remove();
+            }
+            return '';
+        };
+        "#,
+    );
+    // En tareas cortas: cada una tiene su presupuesto, tambien recogiendo en cada punto seguro.
+    for tanda in 0..300 {
+        assert_eq!(js(&mut w, "cambia(8)"), "", "tanda {tanda}");
+    }
+}
+
+/// En modo quirks las clases de un selector no distinguen mayusculas ASCII.
+#[test]
+fn consultas_por_clase_en_modo_quirks() {
+    let (mut w, _) = window_with(
+        "<html><body><div class='Foo bAr'><p class=FOO></p></div><span class=otra></span></body></html>",
+        WindowOptions { url: "https://example.test/".into(), ..Default::default() },
+    );
+    check(
+        &mut w,
+        r#"
+        eq(document.compatMode, 'BackCompat');
+        eq(document.querySelectorAll('.foo').length, 2); eq(document.querySelectorAll('.FoO').length, 2);
+        eq(document.querySelector('.BAR.foo').tagName, 'DIV'); eq(document.querySelector('.foo .foo').tagName, 'P');
+        eq(document.querySelector('div.FOO > p.foo').tagName, 'P'); eq(document.querySelector('.OTRA').tagName, 'SPAN');
+        eq(document.querySelector('.nada'), null);
+        const s = document.querySelector('span'); s.className = 'Nueva';
+        eq(document.querySelector('.NUEVA'), s); eq(document.querySelector('.otra'), null);
+        "#,
+    );
+}
+
+/// Un cambio que no llega a escribirse no toca el bloque guardado ni el atributo.
+#[test]
+fn estilo_en_linea_sin_cambios() {
+    let (mut w, _) = window();
+    check(
+        &mut w,
+        r#"
+        const e = document.createElement('div');
+        document.body.append(e);
+        e.style.cssText = 'color: red; left: 1px';
+        const escritos = [];
+        const o = new MutationObserver(() => {});
+        o.observe(e, { attributes: true });
+        e.style.left = 'nope'; e.style.setProperty('left', '2px', 'bogus'); eq(e.style.removeProperty('top'), '');
+        e.style.nada = '1px'; eq(o.takeRecords().length, 0);
+        eq(e.getAttribute('style'), 'color: red; left: 1px;'); eq(e.style.left, '1px'); eq(e.style.color, 'red');
+        e.style.top = '3px'; eq(e.getAttribute('style'), 'color: red; left: 1px; top: 3px;'); eq(o.takeRecords().length, 1);
+        eq(e.style.removeProperty('left'), '1px'); eq(e.getAttribute('style'), 'color: red; top: 3px;');
+        // Escrito a mano: el bloque guardado sigue siendo el de ese texto.
+        e.setAttribute('style', 'LEFT:4PX ;'); eq(e.style.left, '4px');
+        e.style.left = 'zz'; eq(e.getAttribute('style'), 'LEFT:4PX ;'); eq(e.style.left, '4px'); eq(e.style.length, 1);
+        e.style.color = 'blue'; eq(e.getAttribute('style'), 'left: 4px; color: blue;');
+        e.style.all = 'unset'; eq(e.getAttribute('style'), 'all: unset;');
+        e.style.color = 'red'; assert(e.style.cssText.includes('color: red;'), e.style.cssText);
+        const t = e.style.cssText; e.setAttribute('style', t); eq(e.style.cssText, t);
+        e.style.cssText = 'margin-top: 1px; margin-right: 1px; margin-bottom: 1px; margin-left: 1px; --x:;';
+        eq(e.style.cssText, 'margin: 1px; --x: ;');
+        "#,
+    );
+}
