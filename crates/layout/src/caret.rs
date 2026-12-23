@@ -120,7 +120,8 @@ impl Layout {
     /// Rectangulo del cursor en una posicion de un nodo de texto, en el viewport.
     pub fn caret_rect(&self, pos: TextPosition) -> Option<Rect> {
         let b = self.tree.box_of(pos.node).filter(|&b| self.tree.b(b).part == Part::Text)?;
-        let host = self.tree.b(b).host;
+        // Un texto que no llega a ninguna linea (solo espacios entre bloques) no tiene donde estar.
+        let host = Some(self.tree.b(b).host).filter(|&h| h != NONE)?;
         let c = self.tree.b(host).inline.as_ref()?;
         let at = c.at_dom(b, pos.offset)?;
         let mut fallback: Option<(u32, Rect)> = None;
@@ -158,7 +159,10 @@ impl Layout {
         let Some(b) = self.tree.box_of(node).filter(|&b| self.tree.b(b).part == Part::Text) else {
             return out;
         };
-        let host = self.tree.b(b).host;
+        // Un texto que no llega a ninguna linea (solo espacios entre bloques) no tiene donde estar.
+        let Some(host) = Some(self.tree.b(b).host).filter(|&h| h != NONE) else {
+            return out;
+        };
         let Some(c) = self.tree.b(host).inline.as_ref() else {
             return out;
         };
