@@ -96,3 +96,5 @@
 <div style="width:120px"><figure style="display:table;margin:0"><div><img style="max-width:100%;height:auto" width=200 height=80 src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='200' height='80'/%3E"></div><figcaption style="display:table-caption;caption-side:bottom">Pie de la figura</figcaption></figure></div>
 ## celda con imagen acotada
 <table><tbody><tr><td><img style="max-width:100%"  src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='200' height='80'/%3E"></td><td>texto</td></tr></tbody></table><table><tbody><tr><td><img style="width:50%"  src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='200' height='80'/%3E"></td></tr></tbody></table>
+## celda con un alto menor que su contenido
+<table style="border-spacing:0"><tr><td style="height:20px;padding:0"><div style="width:30px;height:60px"></div></td><td style="height:20px"></td></tr><tr><td style="height:40px;vertical-align:middle"><div style="width:30px;height:10px"></div></td><td style="height:20px;vertical-align:bottom"><div style="width:30px;height:90px"></div></td></tr></table>

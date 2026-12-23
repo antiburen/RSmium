@@ -647,10 +647,6 @@ fn compile(cx: &Cx, st: &S, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         return err(rt, "G:WebAssembly.Module(): Out of memory");
     }
     match rsm_wasm::compile(&bytes) {
-        Ok(m) if m.uses_shared_memory() && !st.borrow().threads => {
-            budget().release(guess);
-            err(rt, "C:WebAssembly.Module(): shared memory requires cross-origin isolation (SharedArrayBuffer)")
-        }
         Ok(m) => {
             let cost = m.memory_estimate() as u64;
             if cost > guess && !budget().try_charge(cost - guess) {
@@ -908,8 +904,7 @@ fn ensure_buffer(cx: &Cx, st: &S, rt: &mut Runtime, m: u32) -> Res<Value> {
 fn mem_new(cx: &Cx, st: &S, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let initial = arg_num(call, 0) as u64;
     let max = if call.arg(1).is_undefined() { None } else { Some(arg_num(call, 1) as u64) };
-    // `wasm.js` solo pide una compartida con hilos (y con maximo).
-    let shared = call.arg(2) == Value::TRUE && st.borrow().threads && max.is_some();
+    let shared = call.arg(2) == Value::TRUE && max.is_some();
     let r = with_store(st, |s| s.alloc_memory(initial, max, false, shared));
     match r {
         Some(Ok(m)) => {
@@ -1252,7 +1247,13 @@ fn share_export(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<Option<rsm_webapi_co
             },
             None => None,
         },
-        _ => with_store(&st, |s| s.shared_memory(h).cloned().zip(s.memory_info(h).map(|i| i.2))).flatten().map(|(m, m64)| Shared::Memory(m, m64)),
+        _ => match with_store(&st, |s| s.shared_memory(h).cloned().zip(s.memory_info(h).map(|i| i.2))).flatten() {
+            // Como Chrome: sin aislamiento la memoria compartida no se envia ni se clona.
+            Some(_) if !st.borrow().threads => {
+                return Err(rsm_webapi_core::exc::dom_err(cx, rt, "DataCloneError", "SharedArrayBuffer transfer requires self.crossOriginIsolated."));
+            }
+            x => x.map(|(m, m64)| Shared::Memory(m, m64)),
+        },
     };
     match shared {
         Some(x) => {
@@ -1380,9 +1381,8 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, _reg: &mut crate::bind::Reg) -> R
         rt.set_property(natives, name, nf).map_err(|e| cx.jerr(e))?;
     }
     // `validate` no sigue la CSP ni guarda nada.
-    let validate = rt.new_function("validate", 1, move |rt, call| {
-        Ok(Value::boolean(rt.buffer_bytes(call.arg(0)).is_some_and(|b| rsm_wasm::compile(b).is_ok_and(|m| threads || !m.uses_shared_memory()))))
-    });
+    let validate =
+        rt.new_function("validate", 1, move |rt, call| Ok(Value::boolean(rt.buffer_bytes(call.arg(0)).is_some_and(|b| rsm_wasm::compile(b).is_ok()))));
     rt.set_property(natives, "validate", validate).map_err(|e| cx.jerr(e))?;
     let copy = rt.new_function("copyBytes", 1, |rt, call| {
         let b = rt.buffer_bytes(call.arg(0)).map(<[u8]>::to_vec).unwrap_or_default();
@@ -1391,7 +1391,6 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, _reg: &mut crate::bind::Reg) -> R
     rt.set_property(natives, "copyBytes", copy).map_err(|e| cx.jerr(e))?;
     let is_buffer = rt.new_function("isBuffer", 1, |rt, call| Ok(Value::boolean(rt.buffer_bytes(call.arg(0)).is_some())));
     rt.set_property(natives, "isBuffer", is_buffer).map_err(|e| cx.jerr(e))?;
-    rt.set_property(natives, "threads", Value::boolean(threads)).map_err(|e| cx.jerr(e))?;
     let js_tag = st.borrow().js_tag;
     rt.set_property(natives, "jsTag", Value::number(js_tag as f64)).map_err(|e| cx.jerr(e))?;
     let s2 = st.clone();

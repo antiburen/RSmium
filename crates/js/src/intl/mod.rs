@@ -11,7 +11,9 @@ pub(crate) use std::rc::Rc;
 pub(crate) mod collator;
 pub(crate) mod data;
 pub(crate) mod datetime;
+mod duration;
 pub(crate) mod locale;
+mod locale_info;
 mod misc;
 pub(crate) mod number;
 mod plural;
@@ -34,6 +36,7 @@ pub(crate) enum State {
     Number(Rc<number::NumberFormat>),
     Plural(Rc<plural::PluralRules>),
     Date(Rc<datetime::DateFormat>),
+    Duration(Rc<duration::DurationFormat>),
     Relative(Rc<misc::Relative>),
     List(Rc<misc::ListFormat>),
     Display(Rc<misc::DisplayNames>),
@@ -424,6 +427,7 @@ pub(crate) fn init(rt: &mut Runtime) {
     number::init(rt, intl);
     plural::init(rt, intl);
     datetime::init(rt, intl);
+    duration::init(rt, intl);
     misc::init(rt, intl);
     segmenter::init(rt, intl);
     let g = rt.global;

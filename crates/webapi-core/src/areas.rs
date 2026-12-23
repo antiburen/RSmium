@@ -44,6 +44,8 @@ pub struct Areas {
     pub uadata_register: Register,
     /// `Permissions` y `PermissionStatus` (`navigator.permissions`).
     pub permissions_register: Register,
+    /// `navigator.credentials` y `PublicKeyCredential`, si el integrador ofrece claves de acceso.
+    pub credentials_register: Register,
     /// Trusted Types: sus clases y el getter `trustedTypes` de la ventana.
     pub trusted_register: Register,
     pub trusted_types: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult,
@@ -109,6 +111,23 @@ pub struct Areas {
     pub fonts_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>,
     /// Web Audio (`AudioContext` y los suyos), solo en ventanas.
     pub audio_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>,
+    /// DOM de SVG: los miembros de `SVGGraphicsElement`, `SVGGeometryElement` y
+    /// `SVGTextContentElement`, y los valores animables de cada elemento.
+    pub svg_graphics: fn(Cls) -> Cls,
+    pub svg_geometry: fn(Cls) -> Cls,
+    pub svg_text_content: fn(Cls) -> Cls,
+    pub svg_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>,
+    /// DOM suelto. Recorrido del arbol: sus clases, los metodos de `document` y el ajuste de los
+    /// iteradores al quitar un nodo.
+    pub traversal_register: Register,
+    pub create_tree_walker: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult,
+    pub create_node_iterator: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult,
+    pub traversal_on_remove: fn(&Cx, &mut Runtime, NodeId) -> Res<()>,
+    /// Marcado: `DOMParser` y `XMLSerializer`, los getters `innerHTML` y `outerHTML` y el fragmento XML.
+    pub markup_register: Register,
+    pub serialize_children: fn(&Cx, NodeId) -> String,
+    pub serialize_outer: fn(&Cx, NodeId) -> String,
+    pub parse_xml_fragment: fn(&Cx, &mut Runtime, NodeId, &str) -> Res<NodeId>,
 }
 
 static AREAS: OnceLock<Areas> = OnceLock::new();
@@ -141,6 +160,7 @@ static SIN_AREAS: Areas = Areas {
     wasm_register: |_, _, _| Ok(()),
     uadata_register: |_, _, _| Ok(()),
     permissions_register: |_, _, _| Ok(()),
+    credentials_register: |_, _, _| Ok(()),
     trusted_register: |_, _, _| Ok(()),
     trusted_types: |_, _, _| Ok(Value::UNDEFINED),
     compat_register: |_, _, _| Ok(()),
@@ -172,6 +192,18 @@ static SIN_AREAS: Areas = Areas {
     csp_violation: |_, _, _, _, _, _, _| Ok(()),
     fonts_install: |_, _| Ok(()),
     audio_install: |_, _| Ok(()),
+    svg_graphics: |c| c,
+    svg_geometry: |c| c,
+    svg_text_content: |c| c,
+    svg_install: |_, _| Ok(()),
+    traversal_register: |_, _, _| Ok(()),
+    create_tree_walker: |cx, rt, _| Err(cx.type_error(rt, "Illegal invocation")),
+    create_node_iterator: |cx, rt, _| Err(cx.type_error(rt, "Illegal invocation")),
+    traversal_on_remove: |_, _, _| Ok(()),
+    markup_register: |_, _, _| Ok(()),
+    serialize_children: |_, _| String::new(),
+    serialize_outer: |_, _| String::new(),
+    parse_xml_fragment: |cx, rt, _, _| Err(cx.type_error(rt, "Illegal invocation")),
     cssom_register: |_, _, _| Ok(()),
     cssom_install: |_| Ok(()),
     style_mixin: |c| c,

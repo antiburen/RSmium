@@ -711,6 +711,9 @@ impl TreeBuilder {
             && (tag.name == "img" || tag.attr("form").is_none())
             && !self.has(N::Template)
             && same_tree(doc, form, loc.0)
+            // Dentro del formulario basta mirar los ancestros.
+            && loc.0 != form
+            && !doc.ancestors(loc.0).any(|a| a == form)
         {
             doc.set_parser_form_owner(id, Some(form));
         }

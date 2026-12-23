@@ -232,6 +232,18 @@ pub enum Op {
     ForInPrep(R, R),
     /// Siguiente clave o EMPTY al terminar.
     ForInNext(R, R),
+    /// Pila de recursos de un ambito con `using`.
+    UsingOpen(R),
+    /// pila, valor: `using` y `await using`.
+    UsingAdd(R, R),
+    UsingAddAsync(R, R),
+    /// pila, tipo de salida (el error o valor va en el registro siguiente).
+    UsingDispose(R, R),
+    UsingBegin(R, R),
+    /// destino (lo que hay que esperar, o EMPTY al terminar), pila.
+    UsingNext(R, R),
+    UsingFail(R, R),
+    UsingEnd(R, R),
 
     GenStart,
     /// destino, valor; +T destino si se reanuda con next(); si no, continua como `return`.

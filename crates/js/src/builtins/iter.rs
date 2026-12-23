@@ -149,13 +149,36 @@ fn unwrap_done(rt: &mut Runtime, a: Args) -> Res<Value> {
 }
 
 fn array_iter_next(rt: &mut Runtime, a: Args) -> Res<Value> {
-    let Some(io) = a.this.as_obj() else { return Err(rt.type_err("next method called on incompatible receiver")) };
-    let Kind::Iter(it) = &rt.heap.obj(io).kind else { return Err(rt.type_err("next method called on incompatible receiver")) };
-    let (kind, target, i) = (it.kind, it.target, it.index);
-    if kind > IT_ENTRIES {
+    let Some(io) = a.this.as_obj().filter(|&o| rt.is_array_iter(o)) else {
         return Err(rt.type_err("next method called on incompatible receiver"));
+    };
+    Ok(match array_iter_advance(rt, io)? {
+        Some(v) => rt.iter_result(v, false),
+        None => rt.iter_result(Value::UNDEFINED, true),
+    })
+}
+
+impl Runtime {
+    /// Iterador de arrays (o de algo con `length` e indices, como las colecciones del DOM).
+    pub(crate) fn is_array_iter(&self, o: ObjId) -> bool {
+        matches!(&self.heap.obj(o).kind, Kind::Iter(it) if it.kind <= IT_ENTRIES)
     }
-    let Some(t) = target.as_obj() else { return Ok(rt.iter_result(Value::UNDEFINED, true)) };
+    /// Un paso de `io` (ver [`Runtime::is_array_iter`]) sin crear el objeto resultado; la pila
+    /// lo muestra como si se llamara a `next`.
+    pub(crate) fn array_iter_step_general(&mut self, io: ObjId, next: ObjId) -> Res<Option<Value>> {
+        self.tick()?;
+        self.natives.push(NativeAt { f: next.0, depth: self.frames.len() as u32, this: Value::obj(io), ctor: false });
+        let r = array_iter_advance(self, io);
+        self.natives.pop();
+        r
+    }
+}
+
+/// El siguiente valor del iterador de arrays `io`; None al terminar.
+fn array_iter_advance(rt: &mut Runtime, io: ObjId) -> Res<Option<Value>> {
+    let Kind::Iter(it) = &rt.heap.obj(io).kind else { return Ok(None) };
+    let (kind, target, i) = (it.kind, it.target, it.index);
+    let Some(t) = target.as_obj() else { return Ok(None) };
     let len = if matches!(rt.heap.obj(t).kind, Kind::Typed(_)) {
         if rt.typed_out_of_bounds(t) {
             return Err(rt.type_err("Cannot perform %ArrayIteratorPrototype%.next on a detached ArrayBuffer"));
@@ -168,7 +191,7 @@ fn array_iter_next(rt: &mut Runtime, a: Args) -> Res<Value> {
         if let Kind::Iter(it) = &mut rt.heap.obj_mut(io).kind {
             it.target = Value::UNDEFINED;
         }
-        return Ok(rt.iter_result(Value::UNDEFINED, true));
+        return Ok(None);
     }
     if let Kind::Iter(it) = &mut rt.heap.obj_mut(io).kind {
         it.index = i + 1;
@@ -182,7 +205,7 @@ fn array_iter_next(rt: &mut Runtime, a: Args) -> Res<Value> {
             Value::obj(rt.new_array(vec![Value::number(i as f64), v]))
         }
     };
-    Ok(rt.iter_result(v, false))
+    Ok(Some(v))
 }
 
 fn string_iter_next(rt: &mut Runtime, a: Args) -> Res<Value> {

@@ -129,12 +129,15 @@ impl Player {
         self.tracks
             .values()
             .map(|r| {
-                // Huecos de menos de un fotograma (cada muestra es un tramo) no cuentan.
+                // Huecos de menos de un fotograma (cada muestra es un tramo) no cuentan. Y si en
+                // `t` no hay nada, vale empezar por lo que llegue antes de medio segundo, como el
+                // reproductor de verdad (un MP4 con fotogramas B empieza unas decimas despues).
                 let mut end = t;
                 let mut v: Vec<&(i64, i64)> = r.iter().collect();
                 v.sort();
                 for (s, e) in v {
-                    if *s <= end + TICKS / 20 && *e > end {
+                    let near = if end == t { TICKS / 2 } else { TICKS / 20 };
+                    if *s <= end + near && *e > end {
                         end = *e;
                     }
                 }

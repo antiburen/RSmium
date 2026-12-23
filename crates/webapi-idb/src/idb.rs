@@ -193,9 +193,11 @@ fn ensure(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
     for (name, arity, f) in fns {
         let c = cx.clone();
         let v = rt.new_function(name, arity, move |rt, call| f(&c, rt, call));
-        rt.set_property(n, name, v).map_err(|e| cx.jerr(e))?;
+        rt.define_property(n, name, v, false).map_err(|e| cx.jerr(e))?;
     }
-    let api = call(cx, rt, init, Value::UNDEFINED, &[n])?;
+    let originals = cx.misc(rt, "originals");
+    let originals = call(cx, rt, originals, Value::UNDEFINED, &[])?;
+    let api = call(cx, rt, init, Value::UNDEFINED, &[n, originals])?;
     for (k, name) in [("receive", "idbReceive"), ("step", "idbStep"), ("cleanup", "idbCleanup"), ("busy", "idbBusy")] {
         let v = get(cx, rt, api, k)?;
         cx.set_misc(rt, name, v);
@@ -247,7 +249,7 @@ fn from_item(cx: &Cx, rt: &mut Runtime, it: &Item) -> Res<Value> {
         Item::Num(n) => Value::number(*n),
         Item::Date(n) => {
             let o = rt.object();
-            rt.set_property(o, "d", Value::number(*n)).map_err(|e| cx.jerr(e))?;
+            rt.define_property(o, "d", Value::number(*n), true).map_err(|e| cx.jerr(e))?;
             o
         }
         Item::Str(s) => rt.string_utf16(s)?,
@@ -591,7 +593,7 @@ impl Clone {
                         }
                         Key::Date(n)
                     }
-                    14 => match self.items.get(p + 1)? {
+                    14 | 29 => match self.items.get(p + 1)? {
                         CItem::Bytes(b) => Key::Binary(b.clone()),
                         _ => return None,
                     },
@@ -600,12 +602,16 @@ impl Clone {
                         let CItem::Bytes(b) = self.items.get(bpos + 1)? else { return None };
                         let after = self.skip(if tag(&self.items, p)? == 15 { p + 2 } else { p + 1 })?;
                         let off = num_at(&self.items, after)? as usize;
-                        let len = num_at(&self.items, after + 1)? as usize;
                         let size = if tag(&self.items, p)? == 15 {
                             let CItem::Str(name) = self.items.get(p + 1)? else { return None };
                             elem_size(&String::from_utf16_lossy(name))?
                         } else {
                             1
+                        };
+                        // Sin longitud, la vista sigue a su buffer hasta el final.
+                        let len = match self.items.get(after + 1)? {
+                            CItem::Undef => b.len().checked_sub(off)? / size,
+                            _ => num_at(&self.items, after + 1)? as usize,
                         };
                         Key::Binary(b.get(off..off.checked_add(len.checked_mul(size)?)?)?.to_vec())
                     }
@@ -652,7 +658,7 @@ fn scan(items: &[CItem], pos: usize, depth: u32, objs: &mut Option<&mut Vec<usiz
     Some(match t {
         0..=3 => pos + 1,
         4..=12 | 14 | 22 | 25 | 26 => pos + 2,
-        13 => pos + 3,
+        13 | 29 => pos + 3,
         15 => scan(items, pos + 2, depth + 1, objs)? + 2,
         16 => scan(items, pos + 1, depth + 1, objs)? + 2,
         17 | 18 => {
@@ -681,7 +687,7 @@ fn scan(items: &[CItem], pos: usize, depth: u32, objs: &mut Option<&mut Vec<usiz
 fn elem_size(name: &str) -> Option<usize> {
     Some(match name {
         "Int8Array" | "Uint8Array" | "Uint8ClampedArray" => 1,
-        "Int16Array" | "Uint16Array" => 2,
+        "Int16Array" | "Uint16Array" | "Float16Array" => 2,
         "Int32Array" | "Uint32Array" | "Float32Array" => 4,
         "Float64Array" | "BigInt64Array" | "BigUint64Array" => 8,
         _ => return None,

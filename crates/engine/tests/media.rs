@@ -282,11 +282,15 @@ fn audio_context_output_goes_to_the_mixer_ring() {
     let n = r.read(&mut got, 1 << 14);
     assert!(n > 0 && got.iter().any(|s| s.abs() > 0.5), "suena el oscilador: {n}");
     assert!(got.chunks(2).all(|f| f[0] == f[1]), "mono duplicado en los dos canales");
-    // El reloj del contexto es el del mezclador, por mucho tiempo que pase para la pagina (lo
-    // calculado antes de llegar el anillo no sono, pero ya paso: queda como desfase fijo).
-    let at = |t: &mut Test, s: f64| {
+    // El reloj del contexto sigue al del mezclador, por mucho tiempo que pase para la pagina: lo
+    // calculado, que es `currentTime`, va `LEAD` por delante de lo sonado (lo calculado antes de
+    // llegar el anillo no sono, pero ya paso: queda como desfase fijo).
+    let mut at = |t: &mut Test, s: f64| {
         Control(control.clone()).set_clock(rsm_media::to_ticks(s), true);
-        t.tick(2000);
+        for _ in 0..5 {
+            t.tick(2000);
+            r.read(&mut Vec::new(), 1 << 14);
+        }
         t.js("c.currentTime").parse::<f64>().unwrap()
     };
     let (t0, t1) = (at(&mut t, 0.25), at(&mut t, 0.75));
@@ -604,4 +608,17 @@ fn sequence_mode_places_the_earliest_track_at_the_start() {
         t.tick(10);
     }
     assert_eq!(t.host.titles.last().map(String::as_str), Some("-0.2|0.1-0.3"));
+}
+
+/// Sin gesto no se reproduce con sonido; el arnes de WPT lo permite, como wptrunner a Chrome.
+#[test]
+fn a_page_plays_with_sound_without_a_gesture_only_when_allowed() {
+    for allowed in [false, true] {
+        let mut t = Test::scripted();
+        if allowed {
+            t.page.allow_autoplay();
+        }
+        t.load("<!DOCTYPE html><video></video><script>document.querySelector('video').play().catch(e => console.log(e.name))</script>");
+        assert_eq!(t.logs().contains(&"NotAllowedError"), !allowed, "permitido: {allowed}");
+    }
 }

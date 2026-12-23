@@ -1,0 +1,655 @@
+//! Corredor de web-platform-tests sobre los procesos del navegador: el intermediario de red y sus
+//! renderers en sandbox, sin ventanas, con los marcos cargandose de verdad desde el proxy de
+//! `server`. Un archivo acaba cuando el arnes de la pagina termina; si no, con un fallo con
+//! nombre ([`End`]).
+
+mod server;
+
+use crate::wptserve::files::{collect, variants};
+use rsm_net::{Client, Config, Proxy, Request};
+use rsm_url::Url;
+use rsmium::host::fonts::FontShare;
+use rsmium::host::{HostConfig, NetContext, PageEvent, PageNavigation, PageOptions, Processes, SiteKey};
+use rsmium::storage::LocalStorage;
+use server::{REPORT_PATH, Server, host_names};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+const ORIGIN: &str = "http://web-platform.test";
+const MAX_ERRORS: usize = 8;
+/// Sin ninguna novedad durante este tiempo, la pagina no va a avanzar. Solo decide cuanto se
+/// tarda en dar por colgado un archivo que no acaba: uno que acaba no depende de el.
+const QUIET: Duration = Duration::from_secs(15);
+/// Tope de un archivo que no para de hacer cosas (el doble con `timeout=long`).
+const CAP: Duration = Duration::from_secs(90);
+/// Cuanto se espera al informe tras decir al arnes que se acabo el tiempo.
+const GRACE: Duration = Duration::from_secs(15);
+
+/// El informe: se sirve como `testharnessreport.js`. En nuestro navegador va por la consola, en
+/// trozos; en otro (`{post}`), con una peticion al servidor, y el plazo lo pone su propio arnes.
+const REPORT: &str = r#"
+(function () {
+  var post = {post};
+  setup({ output: false, explicit_timeout: !post });
+  if (window !== window.top) return;
+  var log = console.log.bind(console), Xhr = XMLHttpRequest;
+  var esc = function (s) {
+    return String(s).replace(/[^\x21-\x7e]|[%;,]/g, function (c) { return '%' + ('000' + c.charCodeAt(0).toString(16)).slice(-4); });
+  };
+  var done = 0;
+  if (!post) log('@wpt s');
+  add_result_callback(function () { done++; if (!post) log('@wpt t ' + done); });
+  add_completion_callback(function (tests, status) {
+    var data = [status.status + ',' + esc(status.message || '')];
+    for (var i = 0; i < tests.length; i++) {
+      var t = tests[i];
+      data.push(t.status + ',' + esc(t.name) + ',' + esc(String(t.message || '').slice(0, 300)));
+    }
+    data = data.join(';');
+    if (post) {
+      var x = new Xhr();
+      x.open('POST', '{path}');
+      x.send(data);
+      return;
+    }
+    var size = 3000, parts = Math.max(1, Math.ceil(data.length / size));
+    for (var k = 0; k < parts; k++) log('@wpt c ' + k + ' ' + parts + ' ' + data.slice(k * size, (k + 1) * size));
+  });
+})();
+"#;
+
+#[derive(Clone, Default)]
+pub struct Options {
+    /// Argumentos con los que el binario de prueba hace de renderer y de proceso de medios.
+    pub renderer_args: Vec<std::ffi::OsString>,
+    pub media_args: Vec<std::ffi::OsString>,
+    /// Archivos a la vez.
+    pub threads: usize,
+    /// Otro navegador (Chrome) en lugar del nuestro, para comparar: su ejecutable y una carpeta
+    /// para sus perfiles temporales, que se borran.
+    pub other: Option<(PathBuf, PathBuf)>,
+    pub verbose: bool,
+}
+
+/// Como acabo un archivo.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum End {
+    /// El arnes de la pagina termino por si solo.
+    Complete,
+    /// Nada nuevo durante [`QUIET`].
+    Quiet,
+    /// Seguia haciendo cosas al llegar a [`CAP`].
+    Cap,
+    /// El renderer dejo de contestar.
+    Unresponsive,
+    Crashed(String),
+    /// El navegador mato al renderer por un mensaje que no admite.
+    Violation(String),
+    LoadFailed(String),
+}
+
+impl std::fmt::Display for End {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            End::Complete => f.write_str("completo"),
+            End::Quiet => f.write_str("colgado: sin actividad"),
+            End::Cap => f.write_str("colgado: actividad sin fin"),
+            End::Unresponsive => f.write_str("renderer sin respuesta"),
+            End::Crashed(r) => write!(f, "renderer caido: {r}"),
+            End::Violation(v) => write!(f, "violacion de protocolo: {v}"),
+            End::LoadFailed(e) => write!(f, "no cargo: {e}"),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Subtest {
+    /// Estados de testharness: 0 bien, 1 fallo, 2 tiempo agotado, 3 sin ejecutar, 4 precondicion.
+    pub status: u8,
+    pub name: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct FileResult {
+    pub url: String,
+    pub end: End,
+    /// Estado del arnes (0 bien, 1 error, 2 tiempo agotado), si dio su informe.
+    pub harness: Option<u8>,
+    pub message: String,
+    pub tests: Vec<Subtest>,
+    /// Lo que la pagina pidio y el corredor no cubre.
+    pub notes: BTreeSet<String>,
+    /// Errores de la consola de la pagina y de sus marcos (los primeros [`MAX_ERRORS`]).
+    pub errors: BTreeSet<String>,
+    pub seconds: f64,
+}
+
+impl FileResult {
+    pub fn passed(&self) -> usize {
+        self.tests.iter().filter(|t| t.status == 0).count()
+    }
+}
+
+/// Un archivo (o una variante) por ejecutar.
+struct Job {
+    url: String,
+    overlay: HashMap<String, (String, Vec<u8>)>,
+    long: bool,
+}
+
+/// Lo que se ha visto en las carpetas y no se ejecuta.
+#[derive(Debug, Default)]
+pub struct Skipped {
+    /// Sin `testharness.js`: comparaciones de imagen, pruebas de caida y manuales.
+    pub no_harness: Vec<String>,
+    /// `.https.`: el corredor no tiene TLS.
+    pub https: Vec<String>,
+    /// Los de [`SESSION_RANDOM`].
+    pub session_random: Vec<String>,
+}
+
+/// Archivos cuyo resultado cambia de una sesion a otra porque comparan pixeles exactos de un
+/// lienzo, y el navegador los perturba con una clave al azar contra la huella digital.
+const SESSION_RANDOM: [&str; 1] = ["webmessaging/postMessage_cross_domain_image_transfer_2d.sub.htm"];
+
+fn jobs(root: &Path, dirs: &[String], other: bool) -> (VecDeque<Job>, Skipped) {
+    let report = REPORT.replace("{post}", if other { "true" } else { "false" }).replace("{path}", REPORT_PATH);
+    let mut jobs = VecDeque::new();
+    let mut skipped = Skipped::default();
+    for d in dirs {
+        let mut files = Vec::new();
+        let start = root.join(d.trim());
+        if start.is_file() {
+            files.push(start);
+        } else {
+            collect(&start, &mut files);
+        }
+        for f in files {
+            let rel = f.strip_prefix(root).unwrap_or(&f).to_string_lossy().replace('\\', "/");
+            let src = String::from_utf8_lossy(&std::fs::read(&f).unwrap_or_default()).into_owned();
+            if SESSION_RANDOM.contains(&rel.as_str()) {
+                skipped.session_random.push(rel);
+                continue;
+            }
+            if rel.rsplit('/').next().is_some_and(|n| n.contains(".https.")) {
+                skipped.https.push(rel);
+                continue;
+            }
+            if !rel.ends_with(".js") && !src.contains("testharness.js") {
+                skipped.no_harness.push(rel);
+                continue;
+            }
+            let long = src.contains("META: timeout=long") || (src.contains("name=\"timeout\"") || src.contains("name=timeout")) && src.contains("long");
+            for (url, html, extra) in variants(root, &f) {
+                let mut overlay: HashMap<String, (String, Vec<u8>)> =
+                    extra.into_iter().map(|(p, body)| (p, ("text/javascript".to_string(), body.into_bytes()))).collect();
+                overlay.insert("/resources/testharnessreport.js".into(), ("text/javascript".into(), report.clone().into_bytes()));
+                if let Some(html) = html {
+                    overlay.insert(url.split('?').next().unwrap_or("").into(), ("text/html; charset=utf-8".into(), html.into_bytes()));
+                }
+                jobs.push_back(Job { url, overlay, long });
+            }
+        }
+    }
+    (jobs, skipped)
+}
+
+fn unescape(s: &str) -> String {
+    let mut units = Vec::new();
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c == '%' {
+            let hex: String = chars.by_ref().take(4).collect();
+            units.push(u16::from_str_radix(&hex, 16).unwrap_or(0xfffd));
+        } else {
+            let mut b = [0; 2];
+            units.extend_from_slice(c.encode_utf16(&mut b));
+        }
+    }
+    String::from_utf16_lossy(&units)
+}
+
+/// El informe entero: estado del arnes y subpruebas.
+fn parse_report(data: &str) -> Option<(u8, String, Vec<Subtest>)> {
+    let mut records = data.split(';');
+    let (status, message) = records.next()?.split_once(',')?;
+    let tests = records
+        .filter_map(|r| {
+            let mut f = r.split(',');
+            Some(Subtest { status: f.next()?.parse().ok()?, name: unescape(f.next()?), message: unescape(f.next()?) })
+        })
+        .collect();
+    Some((status.parse().ok()?, unescape(message), tests))
+}
+
+/// Trozos del informe que han ido llegando por la consola.
+#[derive(Default)]
+struct Report {
+    parts: BTreeMap<usize, String>,
+    total: usize,
+}
+
+impl Report {
+    fn read(&mut self, console: &[String]) {
+        for line in console.iter().filter(|l| !l.starts_with("[marco] ")) {
+            let Some((_, rest)) = line.split_once("@wpt c ") else { continue };
+            let mut f = rest.splitn(3, ' ');
+            let (Some(k), Some(n), data) = (f.next().and_then(|x| x.parse().ok()), f.next().and_then(|x| x.parse().ok()), f.next().unwrap_or("")) else {
+                continue;
+            };
+            self.total = n;
+            self.parts.insert(k, data.to_string());
+        }
+    }
+
+    fn whole(&self) -> Option<String> {
+        (self.total > 0 && self.parts.len() == self.total).then(|| self.parts.values().cloned().collect())
+    }
+}
+
+/// La pestana de un archivo y lo que el corredor hace por la interfaz del navegador.
+struct Tab {
+    procs: Processes,
+    net: NetContext,
+    page: u32,
+    /// Las ventanas que abre la pagina, cada una con su pestana: su numero y su pagina.
+    popups: HashMap<u64, u32>,
+}
+
+/// La pestana del archivo que se ejecuta.
+const MAIN_TAB: u64 = 1;
+
+impl Tab {
+    fn options(net: &NetContext, key: SiteKey) -> PageOptions {
+        PageOptions { key, net: net.clone(), width: 800, height: 600, scale: 1.0, zoom: 1.0, visible: true }
+    }
+
+    /// Pide el documento de nivel superior y lo entrega al renderer de su sitio, en la pestana
+    /// que habia si sirve.
+    fn load(&mut self, request: Request) -> Result<(), String> {
+        self.page = self.load_in(MAIN_TAB, Some(self.page), request)?;
+        Ok(())
+    }
+
+    /// Carga `request` en la pestana `tab`, que muestra `page`; devuelve la que muestra ahora.
+    fn load_in(&mut self, tab: u64, page: Option<u32>, request: Request) -> Result<u32, String> {
+        let (head, body, _) = self.net.client.fetch(request).collect().map_err(|e| format!("{e:?}"))?;
+        let content_type = head.headers.get("content-type").unwrap_or("").to_string();
+        let fits = page.filter(|p| self.procs.page_key(*p).is_some_and(|k| k.fits(&head.url, &content_type)));
+        let page = match fits {
+            Some(p) => p,
+            None => {
+                let new = self.procs.create_page(Tab::options(&self.net, SiteKey::for_url(&head.url, false)))?;
+                if let Some(old) = page {
+                    self.procs.close_page(old);
+                }
+                new
+            }
+        };
+        self.procs.tab_page(tab, page);
+        let doc = self.procs.load_document(page, &head, String::new(), 1).ok_or("el renderer no admite el documento")?;
+        if !self.procs.document_data(page, doc, &body) {
+            return Err("no se pudo enviar el documento".into());
+        }
+        self.procs.document_end(page, doc, None);
+        Ok(page)
+    }
+
+    /// Lo que pide una ventana abierta o una pestana nueva; una navegacion que falla no es del
+    /// archivo que se prueba.
+    fn navigate_popup(&mut self, tab: u64, nav: &PageNavigation) {
+        let page = self.popups.get(&tab).copied();
+        if let Some(r) = Tab::request(nav)
+            && let Ok(page) = self.load_in(tab, page, r)
+        {
+            self.popups.insert(tab, page);
+        }
+    }
+
+    fn close_popup(&mut self, tab: u64) {
+        if let Some(page) = self.popups.remove(&tab) {
+            self.procs.close_page(page);
+        }
+        self.procs.tab_closed(tab);
+    }
+
+    fn navigate(&mut self, nav: &PageNavigation) -> Result<(), String> {
+        match Tab::request(nav) {
+            Some(r) => self.load(r),
+            None => Ok(()),
+        }
+    }
+
+    fn request(nav: &PageNavigation) -> Option<Request> {
+        let (method, content_type, body) = rsmium::host::broker::form_navigation(&nav.method, nav.content_type.as_deref(), nav.body.clone())?;
+        let mut r = Request::navigate(nav.url.clone());
+        r.initiator = Some(nav.initiator.clone());
+        r.referrer = Some(nav.referrer.clone());
+        r.redirect_check = nav.form_check.clone();
+        r.user_activated = false;
+        r.method = method;
+        if let Some(b) = body {
+            r.body = rsm_net::Body::from(b);
+        }
+        if let Some(ct) = &content_type {
+            r.headers.set("content-type", ct);
+        }
+        Some(r)
+    }
+}
+
+fn client(server: &Server) -> NetContext {
+    let proxy = Some(Proxy { host: "127.0.0.1".into(), port: server.addr.port() });
+    let client = Client::new(Config { proxy, ..Config::default() }).expect("cliente de red");
+    for h in host_names() {
+        client.allow_http(&h);
+    }
+    NetContext { client, storage: Arc::new(LocalStorage::new()), incognito: false }
+}
+
+fn run_ours(server: &Server, job: &Job, options: &Options, fonts: &Arc<FontShare>, result: &mut FileResult) -> Result<(), String> {
+    let cfg = HostConfig {
+        launch_args: options.renderer_args.clone(),
+        ping_interval: Duration::from_secs(1),
+        popups_without_gesture: true,
+        hang_timeout: Duration::from_secs(30),
+        media: rsmium::host::media::MediaConfig { null_audio: true, launch_args: Some(options.media_args.clone()), ..Default::default() },
+        ..HostConfig::default()
+    };
+    let net = client(server);
+    let mut procs = Processes::new(cfg, fonts.clone(), Arc::new(|| {}));
+    let url = Url::parse(&format!("{ORIGIN}{}", job.url)).map_err(|_| "url invalida")?;
+    let page = procs.create_page(Tab::options(&net, SiteKey::for_url(&url, false)))?;
+    let mut tab = Tab { procs, net, page, popups: HashMap::new() };
+    let started = Instant::now();
+    tab.load(Request::navigate(url.clone()))?;
+    let cap = if job.long { CAP * 2 } else { CAP };
+    let mut report = Report::default();
+    let (mut mark, mut last) = (String::new(), Instant::now());
+    let (mut events, mut asked) = (0u64, None::<(End, Instant)>);
+    let mut current = url;
+    let mut next_popup = MAIN_TAB;
+    loop {
+        let mut out = Vec::new();
+        tab.procs.poll(&mut out);
+        for event in out {
+            match event {
+                PageEvent::Navigate { page, nav } if nav.disposition == rsm_protocol::Disposition::CurrentTab => {
+                    events += 1;
+                    match tab.popups.iter().find(|p| *p.1 == page).map(|p| *p.0) {
+                        Some(popup) => tab.navigate_popup(popup, &nav),
+                        None => {
+                            current = nav.url.clone();
+                            tab.navigate(&nav)?;
+                        }
+                    }
+                }
+                // `target=_blank` sin `opener`: otra pestana.
+                PageEvent::Navigate { nav, .. } => {
+                    events += 1;
+                    next_popup += 1;
+                    tab.navigate_popup(next_popup, &nav);
+                }
+                PageEvent::Window { window, nav, .. } => {
+                    events += 1;
+                    let id = match tab.procs.window_tab(window) {
+                        Some(id) => id,
+                        None => {
+                            next_popup += 1;
+                            tab.procs.bind_window(window, next_popup);
+                            next_popup
+                        }
+                    };
+                    if let Some(nav) = nav {
+                        tab.navigate_popup(id, &nav);
+                    }
+                }
+                PageEvent::CloseWindow { window, .. } => {
+                    events += 1;
+                    if let Some(id) = tab.procs.window_tab(window) {
+                        tab.close_popup(id);
+                    }
+                }
+                PageEvent::PopupBlocked { .. } => {
+                    result.notes.insert("ventana bloqueada".into());
+                }
+                PageEvent::Reload { .. } => {
+                    events += 1;
+                    tab.load(Request::navigate(current.clone()))?;
+                }
+                PageEvent::HistoryGo { .. } => {
+                    result.notes.insert("history.go / back / forward".into());
+                }
+                PageEvent::Dialog { page, dialog, .. } => tab.procs.dialog_reply(page, dialog, true, None),
+                PageEvent::Permission { page, request, .. } => tab.procs.permission_dismiss(page, request),
+                PageEvent::StorageAccess { frame, request, .. } => {
+                    tab.procs.storage_access_reply(frame, request, None);
+                }
+                PageEvent::BeforeUnload { page, frame: true, .. } => tab.procs.frame_leave_answer(page, true),
+                PageEvent::Gone { page, reason } if page == tab.page => {
+                    result.end = End::Crashed(format!("{reason:?}"));
+                    return Ok(());
+                }
+                PageEvent::Gone { reason, .. } => {
+                    result.notes.insert(format!("renderer de un marco caido: {reason:?}"));
+                }
+                PageEvent::Unresponsive { hung: true, .. } => {
+                    result.end = End::Unresponsive;
+                    return Ok(());
+                }
+                PageEvent::Title { .. } | PageEvent::LoadState { .. } | PageEvent::SameDocument { .. } => events += 1,
+                _ => {}
+            }
+        }
+        if let Some(v) = tab.procs.violations.first() {
+            result.end = End::Violation(format!("{v:?}"));
+            return Ok(());
+        }
+        let console = tab.procs.console(tab.page);
+        report.read(&console);
+        for line in console.iter().filter(|l| l.contains("[Error] ") && !l.contains("@wpt ")) {
+            if result.errors.len() < MAX_ERRORS {
+                result.errors.insert(line.chars().take(400).collect());
+            }
+        }
+        if let Some((harness, message, tests)) = report.whole().as_deref().and_then(parse_report) {
+            (result.harness, result.message, result.tests) = (Some(harness), message, tests);
+            result.end = asked.map_or(End::Complete, |(why, _)| why);
+            return Ok(());
+        }
+        let now = Instant::now();
+        if let Some((why, since)) = &asked {
+            if now.duration_since(*since) >= GRACE {
+                result.end = why.clone();
+                return Ok(());
+            }
+        } else {
+            let (served, pending) = server.activity();
+            let seen = format!("{served} {events} {} {:?} {:?}", console.len(), console.last(), tab.procs.frame_pages(tab.page));
+            if seen != mark || pending > 0 {
+                (mark, last) = (seen, now);
+            }
+            let why = if now.duration_since(last) >= QUIET {
+                Some(End::Quiet)
+            } else if now.duration_since(started) >= cap {
+                Some(End::Cap)
+            } else {
+                None
+            };
+            if let Some(why) = why {
+                tab.procs.test_eval(tab.page, "typeof timeout === 'function' && timeout()");
+                asked = Some((why, now));
+            }
+        }
+        tab.procs.wait(Duration::from_millis(20));
+    }
+}
+
+/// El mismo archivo en otro navegador: su informe llega al servidor. Cada archivo estrena
+/// perfil: uno anterior puede tardar mas de un minuto en morir del todo.
+// Solo se abre otro navegador en la comparacion, y entonces este proceso no crea ningun renderer.
+#[expect(clippy::disallowed_methods, reason = "herramienta de pruebas: no lanza procesos del navegador")]
+fn run_other(server: &Server, job: &Job, exe: &Path, profile: &Path, result: &mut FileResult) -> Result<(), String> {
+    let _ = std::fs::remove_dir_all(profile);
+    let mut child = Command::new(exe)
+        .args(["--headless=new", "--no-first-run", "--no-default-browser-check", "--disable-background-networking"])
+        .args(["--disable-component-update", "--disable-sync", "--mute-audio", "--disable-popup-blocking", "--disable-features=HttpsUpgrades"])
+        .arg(format!("--user-data-dir={}", profile.display()))
+        .arg(format!("--proxy-server=http://127.0.0.1:{}", server.addr.port()))
+        .arg("--proxy-bypass-list=<-loopback>")
+        .arg(format!("{ORIGIN}{}", job.url))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("no se pudo abrir {}: {e}", exe.display()))?;
+    let end = Instant::now() + if job.long { CAP * 2 } else { CAP };
+    result.end = End::Quiet;
+    while Instant::now() < end {
+        if let Some((harness, message, tests)) = server.take_report().as_deref().and_then(parse_report) {
+            (result.harness, result.message, result.tests) = (Some(harness), message, tests);
+            result.end = End::Complete;
+            break;
+        }
+        if child.try_wait().ok().flatten().is_some() {
+            result.end = End::Crashed("el navegador salio".into());
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // El arbol entero del proceso que se ha lanzado aqui, por su identificador.
+    let _ = Command::new("taskkill").args(["/T", "/F", "/PID", &child.id().to_string()]).output();
+    Ok(())
+}
+
+/// Borra los perfiles temporales cuando los procesos que los usaban han terminado de morir.
+fn remove_profiles(dir: &Path) {
+    let end = Instant::now() + Duration::from_secs(180);
+    while std::fs::remove_dir_all(dir).is_err() && dir.exists() {
+        if Instant::now() >= end {
+            eprintln!("quedan perfiles temporales en {}", dir.display());
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
+/// Ejecuta las pruebas de `dirs` (carpetas o archivos de la copia `root`). El resultado sale
+/// ordenado por URL, sea cual sea el orden en que acaben.
+pub fn run(root: &Path, dirs: &[String], options: &Options) -> (Vec<FileResult>, Skipped) {
+    let (jobs, skipped) = jobs(root, dirs, options.other.is_some());
+    let jobs = Mutex::new(jobs);
+    let results = Mutex::new(Vec::new());
+    let fonts = Arc::new(FontShare::system());
+    std::thread::scope(|scope| {
+        for worker in 0..options.threads.clamp(1, 16) {
+            let (jobs, results, fonts) = (&jobs, &results, &fonts);
+            scope.spawn(move || {
+                let server = Server::start(root).expect("servidor en 127.0.0.1");
+                for n in 0.. {
+                    let Some(job) = jobs.lock().unwrap_or_else(|e| e.into_inner()).pop_front() else { return };
+                    server.reset(job.overlay.clone());
+                    let mut result = FileResult {
+                        url: job.url.clone(),
+                        end: End::Complete,
+                        harness: None,
+                        message: String::new(),
+                        tests: Vec::new(),
+                        notes: BTreeSet::new(),
+                        errors: BTreeSet::new(),
+                        seconds: 0.0,
+                    };
+                    let started = Instant::now();
+                    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &options.other {
+                        Some((exe, profiles)) => run_other(&server, &job, exe, &profiles.join(format!("perfil-{worker}-{n}")), &mut result),
+                        None => run_ours(&server, &job, options, fonts, &mut result),
+                    }));
+                    match ran {
+                        Ok(Ok(())) => {}
+                        Ok(Err(e)) => result.end = End::LoadFailed(e),
+                        Err(_) => result.end = End::Crashed("panico del navegador".into()),
+                    }
+                    result.notes.extend(server.uncovered().into_iter().map(|p| format!("manejador sin implementar: {p}")));
+                    result.seconds = started.elapsed().as_secs_f64();
+                    if options.verbose {
+                        eprintln!("{}: {}/{} {:.1} s [{}]", result.url, result.passed(), result.tests.len(), result.seconds, result.end);
+                    }
+                    results.lock().unwrap_or_else(|e| e.into_inner()).push(result);
+                }
+            });
+        }
+    });
+    if let Some((_, profiles)) = &options.other {
+        remove_profiles(profiles);
+    }
+    let mut results = results.into_inner().unwrap_or_else(|e| e.into_inner());
+    results.sort_by(|a, b| a.url.cmp(&b.url));
+    (results, skipped)
+}
+
+#[derive(Default)]
+struct Tally {
+    passed: usize,
+    total: usize,
+    late_passed: usize,
+    late_total: usize,
+    files: usize,
+    complete: usize,
+}
+
+/// El resumen por carpeta, con las lineas que lee `cargo x suites`. Como en el arnes del motor,
+/// para los minimos cuenta lo de los archivos que terminan solos.
+pub fn summary(results: &[FileResult]) -> String {
+    let mut dirs: BTreeMap<String, Tally> = BTreeMap::new();
+    let mut all = Tally::default();
+    for r in results {
+        let dir = r.url.split('?').next().unwrap_or("").rsplit_once('/').map_or("", |x| x.0).trim_start_matches('/').to_string();
+        for t in [dirs.entry(dir).or_default(), &mut all] {
+            if r.end == End::Complete {
+                (t.passed, t.total) = (t.passed + r.passed(), t.total + r.tests.len());
+            } else {
+                (t.late_passed, t.late_total) = (t.late_passed + r.passed(), t.late_total + r.tests.len());
+            }
+            t.files += 1;
+            t.complete += usize::from(r.end == End::Complete && r.harness == Some(0));
+        }
+    }
+    let line = |name: &str, t: &Tally| {
+        format!(
+            "{name:50} {:6}/{:6} subpruebas, sin terminar {}/{}, arnes completo {}/{}\n",
+            t.passed, t.total, t.late_passed, t.late_total, t.complete, t.files
+        )
+    };
+    let mut out: String = dirs.iter().map(|(d, t)| line(d, t)).collect();
+    out.push_str(&line("TOTAL", &all));
+    for r in results.iter().filter(|r| r.end != End::Complete) {
+        out.push_str(&format!("FALLO {}: {}\n", r.url, r.end));
+    }
+    out
+}
+
+/// Todo, subprueba a subprueba, en columnas separadas por tabuladores.
+pub fn details(results: &[FileResult], skipped: &Skipped) -> String {
+    let flat = |s: &str| s.replace(['\t', '\n', '\r'], " ");
+    let mut out = String::new();
+    for r in results {
+        let harness = r.harness.map_or_else(|| "-".to_string(), |h| h.to_string());
+        let notes = r.notes.iter().cloned().collect::<Vec<_>>().join(" | ");
+        out.push_str(&format!("F\t{}\t{}\t{harness}\t{}\t{}\n", r.url, r.end, flat(&r.message), flat(&notes)));
+        for t in &r.tests {
+            out.push_str(&format!("S\t{}\t{}\t{}\t{}\n", r.url, t.status, flat(&t.name), flat(&t.message)));
+        }
+        for e in &r.errors {
+            out.push_str(&format!("E\t{}\t{}\n", r.url, flat(e)));
+        }
+    }
+    for (kind, list) in [("sin arnes", &skipped.no_harness), ("https", &skipped.https), ("azar de sesion", &skipped.session_random)] {
+        for f in list {
+            out.push_str(&format!("O\t{f}\t{kind}\n"));
+        }
+    }
+    out
+}

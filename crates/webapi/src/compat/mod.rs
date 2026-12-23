@@ -25,7 +25,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
 /// Instala los atributos en `Navigator`, `Performance` y `window.chrome`, con el realm ya hecho.
 pub(crate) fn install(cx: &Rc<Cx>, rt: &mut Runtime, worker: bool) -> Res<()> {
     if worker {
-        return Ok(());
+        return crate::originals::install(cx, rt);
     }
     // Se captura antes de que corra ningun script de la pagina.
     let def = rt
@@ -35,7 +35,11 @@ pub(crate) fn install(cx: &Rc<Cx>, rt: &mut Runtime, worker: bool) -> Res<()> {
     memory::install(cx, rt, def)?;
     chrome::install(cx, rt)?;
     crate::plugins::install(cx, rt)?;
+    crate::clipboard::install(cx, rt)?;
+    crate::editing::install(cx, rt)?;
     rsm_webapi_media::texttracks::install(cx, rt)?;
+    // Despues de todo lo que sustituye funciones del DOM.
+    crate::originals::install(cx, rt)?;
     drop(keep);
     Ok(())
 }

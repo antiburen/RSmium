@@ -651,7 +651,7 @@ impl<'a> MatchContext<'a> {
         }
         match self.inherited_attr(node, "contenteditable") {
             Some(v) => !v.eq_ignore_ascii_case("false"),
-            None => false,
+            None => self.doc.design_mode,
         }
     }
 

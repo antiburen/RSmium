@@ -1,9 +1,10 @@
 //! Declaraciones y bloques de declaraciones, con la parte de CSSOM que los lee y modifica.
 
+use crate::color::{Specified, system_keyword};
 use crate::context::Ctx;
 use crate::custom::references;
 use crate::parser::Parser;
-use crate::properties::{LonghandId, PropertyValue, parse_value};
+use crate::properties::{Logical, LonghandId, PropertyValue, parse_value};
 use crate::shorthand::{self, ShorthandId};
 use crate::token::{Token, tokenize};
 use crate::util::{lower, write_ident};
@@ -101,7 +102,7 @@ const ALIASES: [(&str, &str); 17] = [
 ];
 
 /// Propiedades que tambien se aceptan con prefijo `-webkit-` (o `-moz-` las marcadas).
-const PREFIXED: [&str; 52] = [
+const PREFIXED: [&str; 56] = [
     "align-content",
     "align-items",
     "align-self",
@@ -114,6 +115,10 @@ const PREFIXED: [&str; 52] = [
     "animation-name",
     "animation-play-state",
     "animation-timing-function",
+    "text-emphasis",
+    "text-emphasis-color",
+    "text-emphasis-position",
+    "text-emphasis-style",
     "appearance",
     "backdrop-filter",
     "backface-visibility",
@@ -301,7 +306,8 @@ impl Value {
             Self::Wide(k) => out.push_str(k.as_str()),
             Self::Parsed(v) => v.write(out),
             // La longhand de un shorthand pendiente no tiene texto propio.
-            Self::Raw(r) if r.shorthand.is_none() => out.push_str(&r.text),
+            // Un color del sistema se guarda sin resolver, y se lee en minusculas.
+            Self::Raw(r) if r.shorthand.is_none() => out.push_str(system_keyword(&r.text).unwrap_or(&r.text)),
             Self::Raw(_) => {}
         }
     }
@@ -382,6 +388,7 @@ impl DeclarationBlock {
     }
 
     fn shorthand_value(&self, sh: ShorthandId) -> Option<String> {
+        let _specified = Specified::begin();
         let parts = self.shorthand_parts(sh)?;
         let first = &parts[0].value;
         match first {
@@ -399,6 +406,7 @@ impl DeclarationBlock {
 
     /// `getPropertyValue()`: cadena vacia si la propiedad no esta declarada.
     pub fn property_value(&self, name: &str) -> String {
+        let _specified = Specified::begin();
         let mut out = String::new();
         match PropertyId::parse(name) {
             Some(PropertyId::Shorthand(s)) => return self.shorthand_value(s).unwrap_or_default(),
@@ -428,6 +436,8 @@ impl DeclarationBlock {
     }
 
     /// `setProperty()`: un valor vacio elimina la propiedad. Devuelve si el bloque cambio.
+    /// Una declaracion que ya estaba se cambia en su sitio: los scripts recorren `style[i]`
+    /// cambiando cada una (por ejemplo, para hacerlas todas importantes).
     pub fn set_property(&mut self, name: &str, value: &str, important: bool, opts: &ParseOptions) -> bool {
         if value.trim().is_empty() {
             return self.remove_property(name).is_some();
@@ -446,8 +456,18 @@ impl DeclarationBlock {
         for d in &mut new {
             d.important = important;
         }
-        self.decls.retain(|d| !new.iter().any(|n| n.id == d.id));
-        self.decls.append(&mut new);
+        for d in new {
+            match self.decls.iter().position(|old| old.id == d.id) {
+                Some(i) if !self.decls[i + 1..].iter().any(|later| rivals(&later.id, &d.id)) => self.decls[i] = d,
+                // Detras hay una logica que compite con esta fisica (o al reves): para que
+                // gane la recien puesta tiene que ir al final, como en Chrome.
+                Some(i) => {
+                    self.decls.remove(i);
+                    self.decls.push(d);
+                }
+                None => self.decls.push(d),
+            }
+        }
         true
     }
 
@@ -468,6 +488,7 @@ impl DeclarationBlock {
 
     /// `cssText`: agrupa en shorthands las longhands que pueden expresarse juntas.
     pub fn css_text(&self) -> String {
+        let _specified = Specified::begin();
         thread_local! {
             static CONTAINING: HashMap<LonghandId, Vec<ShorthandId>> = {
                 let mut all: Vec<ShorthandId> =
@@ -546,6 +567,19 @@ impl DeclarationBlock {
         }
         out
     }
+}
+
+/// Si una es logica, la otra fisica y pueden referirse a lo mismo segun el modo de escritura.
+fn rivals(a: &DeclId, b: &DeclId) -> bool {
+    let (DeclId::Longhand(a), DeclId::Longhand(b)) = (a, b) else { return false };
+    let (logical, physical) = match (a.logical(), b.logical()) {
+        (Some(l), None) => (l, *b),
+        (None, Some(l)) => (l, *a),
+        _ => return false,
+    };
+    let (base, kind) = logical;
+    let group = if matches!(kind, Logical::Axis(_)) { 2 } else { 4 };
+    (base.index()..base.index() + group).contains(&physical.index())
 }
 
 /// Lee solo declaraciones, saltando cualquier otra cosa hasta el siguiente `;`.

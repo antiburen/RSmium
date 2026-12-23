@@ -31,14 +31,20 @@ impl SharedBytes for Shm
 media: struct Shm(pub SharedMemory)
 mod identity
 mod media
+mod pdf_view
 mod provisional
 mod renderer
 mod renderer::compositor
 mod renderer::engine
 mod renderer::fonts
 mod renderer::page
-mod renderer::pdf_view
 mod renderer::webgl
+pdf_view: const MAX_CACHE_BYTES: usize
+pdf_view: const MAX_PAGE_PIXELS: u64
+pdf_view: const MAX_PDF_BYTES: usize
+pdf_view: fn create(init: EngineInit) -> Box<dyn PageEngine>
+pdf_view: fn is_pdf(content_type: &str) -> bool
+pdf_view: struct PdfView
 provisional: fn create(init: EngineInit) -> Box<dyn PageEngine>
 renderer: Wake::Engine
 renderer: Wake::Message(ToRenderer)
@@ -55,7 +61,7 @@ renderer::compositor: Msg::Browser(ToRenderer)
 renderer::compositor: Msg::Commit { page: PageId, doc: DocumentId, frame: Option<Arc<Frame>>, order: Option<ScrollOrder> }, WantTick(PageId), AfterFrame(PageId, ToBrowser),
 renderer::compositor: enum Msg
 renderer::compositor: fn route(m: &ToRenderer) -> Option<bool>
-renderer::compositor: fn spawn(chan: Arc<Channel>, main: Sender<Wake>) -> std::io::Result<(Sender<Msg>, Positions)>
+renderer::compositor: fn spawn(chan: Arc<Channel>, main: wait::Sender<Wake>) -> std::io::Result<(Sender<Msg>, Positions)>
 renderer::compositor: struct Compositor
 renderer::compositor: type Positions = Arc<Mutex<HashMap<PageId, ((f32, f32), u32)>>>
 renderer::engine: CoordMsg::Broadcast(rsm_protocol::BroadcastOp)
@@ -66,10 +72,12 @@ renderer::engine: EngineHost: fn autofill_focus(&mut self, field: Option<rsm_pro
 renderer::engine: EngineHost: fn before_unload_listeners(&mut self, any: bool)
 renderer::engine: EngineHost: fn cache(&mut self, ctx: u32, data: Vec<u8>)
 renderer::engine: EngineHost: fn cancel_fetch(&mut self, id: RequestId)
-renderer::engine: EngineHost: fn clipboard_write(&mut self, command_id: u32, text: &str)
+renderer::engine: EngineHost: fn clipboard_read(&mut self, request: u32, image: bool)
+renderer::engine: EngineHost: fn clipboard_write(&mut self, command_id: u32, request: u32, data: Clipboard)
 renderer::engine: EngineHost: fn console(&mut self, level: ConsoleLevel, message: &str, source: &str, line: u32)
 renderer::engine: EngineHost: fn context_menu(&mut self, info: ContextMenuInfo)
 renderer::engine: EngineHost: fn coord(&mut self, ctx: u32, m: CoordMsg)
+renderer::engine: EngineHost: fn credentials(&mut self, op: rsm_webapi::credentials::CredentialsOp)
 renderer::engine: EngineHost: fn document(&self) -> DocumentId
 renderer::engine: EngineHost: fn fetch(&mut self, req: FetchRequest) -> RequestId
 renderer::engine: EngineHost: fn fetch_keepalive(&mut self, req: FetchRequest)
@@ -111,6 +119,7 @@ renderer::engine: EngineHost: fn set_hover_link(&mut self, url: Option<&str>)
 renderer::engine: EngineHost: fn set_title(&mut self, title: &str)
 renderer::engine: EngineHost: fn storage(&mut self, op: StorageOp) -> RequestId
 renderer::engine: EngineHost: fn text_input_state(&mut self, editable: bool, caret: Rect)
+renderer::engine: EngineHost: fn window_op(&mut self, op: rsm_protocol::WindowOp)
 renderer::engine: EngineHost: fn ws_abort(&mut self, socket: u32)
 renderer::engine: EngineHost: fn ws_close(&mut self, socket: u32, code: Option<u16>, reason: &str)
 renderer::engine: EngineHost: fn ws_open(&mut self, socket: u32, url: &str, protocols: Vec<String>)
@@ -151,19 +160,21 @@ renderer::engine: FrameNavigation.replace: bool
 renderer::engine: FrameNavigation.sandbox: u32
 renderer::engine: FrameNavigation.srcdoc: Option<String>
 renderer::engine: FrameNavigation.url: String
-renderer::engine: NavigationRequest.body: Option<Vec<u8>>, pub content_type: Option<String>, pub disposition: Disposition, pub user_gesture: bool, pub replace: bool, pub form: bool,
+renderer::engine: NavigationRequest.body: Option<Vec<u8>>, pub content_type: Option<String>, pub disposition: Disposition, pub user_gesture: bool, pub replace: bool, pub form: bool, pub opener: bool, pub referrer_policy: ReferrerPolicy,
 renderer::engine: NavigationRequest.method: String
 renderer::engine: NavigationRequest.url: String
 renderer::engine: PageEngine: fn autofill(&mut self, host: &mut dyn EngineHost, field: u32, values: &[(rsm_protocol::autofill::FieldRole, String)])
 renderer::engine: PageEngine: fn before_unload(&mut self, host: &mut dyn EngineHost) -> bool
 renderer::engine: PageEngine: fn cache_message(&mut self, host: &mut dyn EngineHost, ctx: u32, data: &[u8])
+renderer::engine: PageEngine: fn clipboard_reply(&mut self, host: &mut dyn EngineHost, request: u32, outcome: ClipboardOutcome)
 renderer::engine: PageEngine: fn commit(&mut self, host: &mut dyn EngineHost) -> Option<Commit>
 renderer::engine: PageEngine: fn cookies_reply(&mut self, host: &mut dyn EngineHost, id: RequestId, cookies: &str)
 renderer::engine: PageEngine: fn coord_event(&mut self, host: &mut dyn EngineHost, ctx: u32, ev: rsm_webapi::CoordEvent)
+renderer::engine: PageEngine: fn credentials_event(&mut self, host: &mut dyn EngineHost, ev: rsm_webapi::credentials::CredentialsEvent)
 renderer::engine: PageEngine: fn document_data(&mut self, host: &mut dyn EngineHost, data: &[u8])
 renderer::engine: PageEngine: fn document_end(&mut self, host: &mut dyn EngineHost, error: Option<NetErrorCode>)
 renderer::engine: PageEngine: fn document_timing(&mut self, host: &mut dyn EngineHost, body: &rsm_protocol::BodyTiming)
-renderer::engine: PageEngine: fn edit(&mut self, host: &mut dyn EngineHost, command: EditCommand, command_id: u32, text: Option<&str>)
+renderer::engine: PageEngine: fn edit(&mut self, host: &mut dyn EngineHost, command: EditCommand, command_id: u32, data: Option<&Clipboard>)
 renderer::engine: PageEngine: fn fetch_blocked(&mut self, host: &mut dyn EngineHost, id: RequestId, blocked: &str)
 renderer::engine: PageEngine: fn fetch_data(&mut self, host: &mut dyn EngineHost, id: RequestId, data: &[u8])
 renderer::engine: PageEngine: fn fetch_end(&mut self, host: &mut dyn EngineHost, id: RequestId, error: Option<NetErrorCode>)
@@ -173,6 +184,7 @@ renderer::engine: PageEngine: fn frame_context(&mut self, host: &mut dyn EngineH
 renderer::engine: PageEngine: fn frame_fullscreen(&mut self, host: &mut dyn EngineHost, frame: u32, on: bool)
 renderer::engine: PageEngine: fn frame_loaded(&mut self, host: &mut dyn EngineHost, frame: u32)
 renderer::engine: PageEngine: fn frame_message(&mut self, host: &mut dyn EngineHost, source: rsm_protocol::WindowRef, origin: &str, data: &[u8], ports: &[(u64, u64)])
+renderer::engine: PageEngine: fn frame_tree(&mut self, host: &mut dyn EngineHost, tree: rsm_engine::host::FrameTree)
 renderer::engine: PageEngine: fn freeze(&mut self, host: &mut dyn EngineHost) -> bool
 renderer::engine: PageEngine: fn fullscreen_reply(&mut self, host: &mut dyn EngineHost, id: u32, on: bool)
 renderer::engine: PageEngine: fn idb_message(&mut self, host: &mut dyn EngineHost, ctx: u32, data: &[u8])
@@ -203,9 +215,12 @@ renderer::engine: PageEngine: fn storage_reply(&mut self, host: &mut dyn EngineH
 renderer::engine: PageEngine: fn test_eval(&mut self, host: &mut dyn EngineHost, code: &str)
 renderer::engine: PageEngine: fn thaw(&mut self, host: &mut dyn EngineHost)
 renderer::engine: PageEngine: fn tick(&mut self, host: &mut dyn EngineHost, now: Instant) -> Option<Instant>
+renderer::engine: PageEngine: fn timer_due(&self) -> Option<Instant>
 renderer::engine: PageEngine: fn unload_document(&mut self, host: &mut dyn EngineHost)
 renderer::engine: PageEngine: fn wheel_seen(&mut self, host: &mut dyn EngineHost, event: &InputEvent)
+renderer::engine: PageEngine: fn window_state(&mut self, host: &mut dyn EngineHost, doc: DocumentId, state: rsm_protocol::WindowState)
 renderer::engine: PageEngine: fn ws_notice(&mut self, host: &mut dyn EngineHost, socket: u32, notice: rsm_engine::host::WsNotice)
+renderer::engine: ScriptContext.clipboard_read: Option<bool>
 renderer::engine: ScriptContext.cookies: String
 renderer::engine: ScriptContext.cookies_allowed: bool
 renderer::engine: ScriptContext.cross_origin_isolated: bool
@@ -215,7 +230,9 @@ renderer::engine: ScriptContext.features: u32
 renderer::engine: ScriptContext.history_length: u32
 renderer::engine: ScriptContext.local: Vec<(String, String)>
 renderer::engine: ScriptContext.navigation: rsm_protocol::ResourceTiming
+renderer::engine: ScriptContext.navigation_kind: u32
 renderer::engine: ScriptContext.notifications: Option<bool>
+renderer::engine: ScriptContext.redirects: u32
 renderer::engine: ScriptContext.referrer: String
 renderer::engine: ScriptContext.time_origin_ms: i64
 renderer::engine: ScriptContext.visited: Vec<String>
@@ -233,12 +250,6 @@ renderer::engine: type EngineFactory = fn(EngineInit) -> Box<dyn PageEngine>
 renderer::fonts: struct FontReplies
 renderer::fonts: struct IpcFontSource
 renderer::page: fn create(init: EngineInit) -> Box<dyn PageEngine>
-renderer::pdf_view: const MAX_CACHE_BYTES: usize
-renderer::pdf_view: const MAX_PAGE_PIXELS: u64
-renderer::pdf_view: const MAX_PDF_BYTES: usize
-renderer::pdf_view: fn create(init: EngineInit) -> Box<dyn PageEngine>
-renderer::pdf_view: fn is_pdf(content_type: &str) -> bool
-renderer::pdf_view: struct PdfView
 renderer::webgl: const ENV_NO_WEBGL2: &str
 renderer::webgl: const ENV_PROBE: &str
 renderer::webgl: fn deliver(ctx: u32, data: Vec<u8>)

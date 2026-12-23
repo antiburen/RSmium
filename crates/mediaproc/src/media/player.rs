@@ -18,6 +18,7 @@ use rsm_protocol::media::FromMedia;
 use rsm_protocol::{MAX_MEDIA_TICKS, MAX_VIDEO_SIDE};
 use rsm_sys::ipc::Channel;
 use rsm_sys::media::{ColorMatrix, Container, Demuxed, Demuxer, Packet, PixelLayout, StreamKind, TICKS_PER_SECOND, VideoDecoder, VideoFrame};
+use rsm_sys::wait;
 use std::collections::VecDeque;
 use std::io;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -85,7 +86,7 @@ pub struct Opened {
     pub control: Arc<Control<Arc<Shm>>>,
     pub audio: Shm,
     pub chan: Arc<Channel>,
-    pub rx: mpsc::Receiver<Cmd>,
+    pub rx: wait::Receiver<Cmd>,
     pub pulse: Arc<Pulse>,
     /// El navegador permite decodificar el video en el proceso de GPU; sus respuestas llegan aqui.
     pub gpu: Option<Arc<remote::Shared>>,
@@ -401,7 +402,7 @@ struct Shared {
     cache: Arc<Cache>,
     control: Arc<Control<Arc<Shm>>>,
     chan: Arc<Channel>,
-    rx: mpsc::Receiver<Cmd>,
+    rx: wait::Receiver<Cmd>,
     pulse: Arc<Pulse>,
 }
 
@@ -552,7 +553,9 @@ impl Player {
             if wait.is_zero() {
                 self.o.control.count(1);
             }
-            match self.o.rx.recv_timeout(wait) {
+            // Con video en marcha y a la vista, cada fotograma sale a su hora.
+            let precise = wait < wait::SOON && self.visible && self.o.control.running() && self.video.as_ref().is_some_and(|v| !v.ready.is_empty());
+            match self.o.rx.recv_timeout(wait, precise) {
                 Ok(c) => {
                     self.command(c)?;
                     while let Ok(c) = self.o.rx.try_recv() {
@@ -1444,6 +1447,13 @@ mod tests {
     use super::*;
     use rsm_sys::ipc::{SharedAccess, SharedHandle};
 
+    /// Dice que la prueba (o parte de ella) se omite. Por `stderr` directo: lo de `println!` y
+    /// `eprintln!` lo retiene el arnes y una omitida pasaria por verde. `cargo x probar` las lista.
+    fn omitida(motivo: impl std::fmt::Display) {
+        let prueba = std::thread::current().name().unwrap_or("?").to_string();
+        let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("OMITIDA {prueba}: {motivo}\n"));
+    }
+
     #[test]
     fn a_frame_of_another_size_waits_for_its_own_memory() {
         // Ultimos fotogramas de la calidad baja y primeros de la alta, todos ya vencidos.
@@ -1661,7 +1671,7 @@ mod tests {
         control: Arc<Control<Arc<Shm>>>,
         cache: Arc<Cache>,
         shared: Arc<remote::Shared>,
-        tx: mpsc::Sender<Cmd>,
+        tx: wait::Sender<Cmd>,
         /// Lo que el reproductor cuenta al navegador, salvo lo de la GPU.
         told: mpsc::Receiver<FromMedia>,
         player: Option<std::thread::JoinHandle<()>>,
@@ -1692,7 +1702,7 @@ mod tests {
             cache.end(0, data.len() as u64, false);
             let shared = Arc::new(remote::Shared::default());
             shared.ready();
-            let (tx, rx) = mpsc::channel();
+            let (tx, rx) = wait::channel();
             let (tell, told) = mpsc::channel();
             let gpu = shared.clone();
             let fake = Arc::new(std::sync::Mutex::new(FakeGpu::default()));
@@ -1989,7 +1999,7 @@ mod tests {
     #[test]
     fn a_hevc_video_asks_the_relaunched_gpu_again_and_its_audio_goes_on() {
         let Some(data) = write_clip("hevc-perdida", 6, true) else {
-            println!("OMITIDA: sin codificador HEVC");
+            omitida("sin codificador HEVC");
             return;
         };
         let mut f = Fake::start(data, 0, true);

@@ -53,7 +53,7 @@ pub(crate) fn node_length(doc: &Document, n: NodeId) -> u32 {
 pub(crate) fn utf16_len(s: &str) -> u32 {
     s.chars().map(|c| c.len_utf16() as u32).sum()
 }
-pub(crate) fn is_inclusive_ancestor(doc: &Document, a: NodeId, n: NodeId) -> bool {
+pub fn is_inclusive_ancestor(doc: &Document, a: NodeId, n: NodeId) -> bool {
     a == n || doc.ancestors(n).any(|x| x == a)
 }
 /// Raiz del arbol (sin atravesar plantillas).
@@ -309,7 +309,7 @@ pub(crate) fn remove(cx: &Cx, rt: &mut Runtime, node: NodeId, suppress: bool) ->
         let idx = index_of(&cx.doc(), node);
         crate::range::on_remove(cx, node, par, idx);
     }
-    crate::traversal::on_remove(cx, rt, node)?;
+    (crate::areas::areas().traversal_on_remove)(cx, rt, node)?;
     let was_connected = is_connected(&cx.doc(), node);
     cx.doc_mut().detach(node);
     if was_connected {
@@ -415,7 +415,7 @@ pub fn set_attribute(cx: &Cx, rt: &mut Runtime, el: NodeId, ns: Option<rsm_dom::
     crate::mutation::queue_attribute(cx, rt, el, local, ns, old.as_deref())?;
     {
         let mut d = cx.doc_mut();
-        if let Some(e) = d.element_mut(el) {
+        if let Some(e) = d.element_attr_mut(el, local) {
             match e.attributes.iter_mut().find(|a| a.name == local_atom && a.namespace == ns) {
                 Some(a) => a.value = value.into(),
                 None => e.attributes.push(Attribute { namespace: ns, prefix, name: local_atom, value: value.into() }),
@@ -438,7 +438,7 @@ pub fn remove_attribute(cx: &Cx, rt: &mut Runtime, el: NodeId, ns: Option<rsm_do
     crate::mutation::queue_attribute(cx, rt, el, local, ns, Some(&old))?;
     {
         let mut d = cx.doc_mut();
-        if let Some(e) = d.element_mut(el)
+        if let Some(e) = d.element_attr_mut(el, local)
             && let Some(i) = e.attributes.iter().position(|a| a.name == local_atom && a.namespace == ns)
         {
             e.attributes.remove(i);

@@ -22,14 +22,14 @@ fn basic_rules_and_declarations() {
     assert_eq!(r.len(), 2);
     let first = style_rule(&r[0]);
     assert_eq!(first.selectors.to_css(), "a, b.c");
-    assert_eq!(first.block.css_text(), "color: rgb(255, 0, 0); margin: 0px;");
+    assert_eq!(first.block.css_text(), "color: red; margin: 0px;");
     assert_eq!(style_rule(&r[1]).selectors.to_css(), "#d > e");
 }
 
 #[test]
 fn invalid_declarations_are_dropped_individually() {
     let r = rules("a { color: red; colr: blue; width: -5px; color: 12; height: 3px; @x; top: }");
-    assert_eq!(style_rule(&r[0]).block.css_text(), "color: rgb(255, 0, 0); height: 3px;");
+    assert_eq!(style_rule(&r[0]).block.css_text(), "color: red; height: 3px;");
 }
 
 #[test]
@@ -40,7 +40,7 @@ fn recovery_skips_whole_blocks_and_bad_tokens() {
     // Una cadena rota invalida su declaracion, no la regla.
     let r = rules("a { content: 'x\n; color: red }\nb { top: 0 }");
     assert_eq!(r.len(), 2);
-    assert_eq!(style_rule(&r[0]).block.css_text(), "color: rgb(255, 0, 0);");
+    assert_eq!(style_rule(&r[0]).block.css_text(), "color: red;");
 }
 
 #[test]
@@ -56,7 +56,7 @@ fn invalid_selector_drops_only_that_rule() {
 fn unclosed_constructs_at_end_of_file() {
     let r = rules("a { color: red; b { top: calc(1px + (2px");
     let a = style_rule(&r[0]);
-    assert_eq!(a.block.css_text(), "color: rgb(255, 0, 0);");
+    assert_eq!(a.block.css_text(), "color: red;");
     assert_eq!(style_rule(&a.rules[0]).block.css_text(), "top: 3px;");
     assert_eq!(rules("a { color: red").len(), 1);
     assert_eq!(rules("a { content: \"abc").len(), 1);
@@ -77,7 +77,7 @@ fn stray_tokens_at_top_level() {
 fn important_and_duplicates() {
     let r = rules("a { color: red !important; color: blue; top: 1px; top: 2px ! IMPORTANT }");
     let b = &style_rule(&r[0]).block;
-    assert_eq!(b.css_text(), "color: rgb(255, 0, 0) !important; top: 2px !important;");
+    assert_eq!(b.css_text(), "color: red !important; top: 2px !important;");
     assert!(b.property_is_important("color"));
     // `!important` mal colocado invalida la declaracion.
     assert!(style_rule(&rules("a { color: red !important blue; top: !important }")[0]).block.is_empty());
@@ -197,7 +197,7 @@ fn nesting_declarations_vs_rules() {
     // `a:hover` parece una declaracion; al no serlo, se reinterpreta como regla.
     let r = rules("div { color: red; a:hover { top: 1px } span { top: 2px } left: 3px; b:not(.x) { top: 4px } }");
     let div = style_rule(&r[0]);
-    assert_eq!(div.block.css_text(), "color: rgb(255, 0, 0);");
+    assert_eq!(div.block.css_text(), "color: red;");
     assert_eq!(div.rules.len(), 4);
     assert_eq!(style_rule(&div.rules[0]).selectors.to_css(), "& a:hover");
     // Las declaraciones tras una regla anidada conservan su posicion en la cascada.

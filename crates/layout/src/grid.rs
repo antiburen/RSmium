@@ -480,6 +480,9 @@ impl Engine<'_> {
         let gap = st.flex.column_gap.resolve(self.sub_gap(b, false), 0.0);
         let size = Room2 { w: (None, None), h: (None, None) };
         let mut p = self.grid_place(b, &st, size, (gap, 0.0));
+        if crate::engine::contained(&st).0 {
+            p.items.clear();
+        }
         let min = self.grid_columns(&mut p, &st, Room::MinContent, gap);
         let max = self.grid_columns(&mut p, &st, Room::MaxContent, gap);
         (total(&min, gap), total(&max, gap))
@@ -566,6 +569,14 @@ impl Engine<'_> {
                 // Una caja con scroll puede encoger mas que su contenido.
                 i.min = m.ver() + self.edges(i.bx, area_w).ver();
             }
+            if let Size::Length(least) = &i.st.layout.min_height
+                && !matches!(&i.st.layout.height, Size::Length(p) if !p.has_percent())
+            {
+                // Como en las columnas: un `min-height` dicho es su aportacion minima
+                // (CSS Grid, 6.6), aunque el contenido sea mas alto.
+                let extra = self.edges(i.bx, area_w).ver();
+                i.min = m.ver() + self.to_border_box(&i.st, least.resolve_non_negative(0.0), extra);
+            }
             let pct = |z: &Size| matches!(z, Size::Length(l) if l.has_percent());
             let svg = self.t.b(i.bx).node.and_then(|n| self.doc.element(n)).is_some_and(|e| e.namespace == Namespace::Svg && e.name == "svg");
             if svg && pct(&i.st.layout.height) {
@@ -594,13 +605,22 @@ impl Engine<'_> {
         let a = st.flex.align_content.kind;
         let stretch = matches!(a, AlignKind::Normal | AlignKind::Stretch);
         let room = ih.map_or(Room::Indefinite, Room::Definite);
+        // Con contencion de tamano el alto sale de las pistas sin lo que hay dentro.
+        let bare = self.contained_height(b).map(|declared| {
+            if st.rare_box.contain_intrinsic_height.size.is_some() {
+                return declared;
+            }
+            let mut empty = rows.clone();
+            size_tracks(&mut empty, &[], room, row_gap, stretch);
+            total(&empty, row_gap)
+        });
         size_tracks(&mut rows, &spans, room, row_gap, stretch);
         if let Some(l) = least
             && total(&rows, row_gap) < l
         {
             size_tracks(&mut rows, &spans, Room::Definite(l), row_gap, stretch);
         }
-        let content = total(&rows, row_gap);
+        let content = bare.unwrap_or_else(|| total(&rows, row_gap));
         let h = match cs.h.or(spec) {
             Some(h) => h.max(e.ver()),
             None => self.clamp_height(b, content + e.ver() + gutter.1, cs.cb_w, cs.cb_h),
@@ -832,7 +852,7 @@ impl Engine<'_> {
             if placed {
                 let mut k = self.place_oof(&o, pbox, rtl(st));
                 (k.x, k.y) = (k.x + pbox.x, k.y + pbox.y);
-                f.overflow = f.overflow.union(self.visible_overflow(&k));
+                f.overflow = self.with_child_overflow(f.overflow, &k);
                 kids.push(k);
             } else {
                 oofs.push(o);
@@ -853,6 +873,12 @@ impl Engine<'_> {
         self.definite_height(c, area_w, area_h)
     }
 
+    /// Reemplazado que con `normal` conserva su tamano (imagenes, lienzos, marcos); los campos
+    /// de formulario no.
+    fn keeps_size(&self, b: u32) -> bool {
+        self.t.b(b).kind == Kind::Replaced && !self.t.b(b).is(CONTROL)
+    }
+
     /// Alineacion efectiva en el eje de las columnas y si la caja se estira.
     fn justify_self(&self, i: &Item, parent: &ComputedStyle) -> (Align, bool) {
         let a = i.st.flex.justify_self;
@@ -861,7 +887,7 @@ impl Engine<'_> {
         let auto = m.margin_left == AutoLength::Auto || m.margin_right == AutoLength::Auto;
         let fill = match a.kind {
             AlignKind::Stretch => true,
-            AlignKind::Normal | AlignKind::Auto => self.t.b(i.bx).kind != Kind::Replaced,
+            AlignKind::Normal | AlignKind::Auto => !self.keeps_size(i.bx),
             _ => false,
         };
         (a, fill && !auto && i.st.layout.width == Size::Auto)
@@ -886,7 +912,7 @@ impl Engine<'_> {
         let m = margins(&i.st, aw);
         let u = m.used();
         let align = self_align(&i.st, st);
-        let replaced = self.t.b(i.bx).kind == Kind::Replaced;
+        let replaced = self.keeps_size(i.bx);
         let normal =
             i.st.flex.align_self.kind == AlignKind::Auto && st.flex.align_items.kind == AlignKind::Normal || i.st.flex.align_self.kind == AlignKind::Normal;
         let stretch = align.kind == AlignKind::Stretch

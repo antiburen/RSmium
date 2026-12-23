@@ -192,9 +192,14 @@ pub struct NavigationRequest {
     pub replace: bool,
     /// Envio de un formulario (lo rige `form-action`).
     pub form: bool,
+    /// La ventana nueva que abra un destino con nombre tiene `opener`.
+    pub opener: bool,
+    /// La del documento, o la del enlace o formulario que la pide. `None`: la de por defecto.
+    pub referrer_policy: Option<ReferrerPolicy>,
 }
 
-pub use rsm_webapi::{FrameSel, NamedBase, PageBudget, Permission, WindowRef, WsNotice, validate_message};
+pub use crate::clipboard::{Clipboard, ClipboardImage, ClipboardOutcome};
+pub use rsm_webapi::{FrameSel, FrameTree, NamedBase, PageBudget, Permission, PopupFeatures, WindowOp, WindowRef, WindowState, WsNotice, validate_message};
 
 /// Lo que un documento pide cargar en uno de sus marcos.
 #[derive(Debug, Clone)]
@@ -458,7 +463,12 @@ pub trait Host {
     fn load_state(&mut self, state: LoadState, progress: f32);
     fn find_result(&mut self, find_id: u32, matches: u32, active: u32);
     fn warn(&mut self, message: &str, source: &str);
-    fn clipboard_write(&mut self, command_id: u32, text: &str);
+    /// Escribe en el portapapeles: la respuesta a Copiar o Cortar (`command_id`) o lo que pide
+    /// un script (`command_id` 0). Con `request` distinto de 0 se contesta con
+    /// [`crate::Page::clipboard_reply`].
+    fn clipboard_write(&mut self, command_id: u32, request: u32, data: Clipboard);
+    /// Un script quiere leer el portapapeles (con la imagen si `image`).
+    fn clipboard_read(&mut self, request: u32, image: bool);
     fn same_document_navigation(&mut self, url: &str, replace: bool);
     /// El foco esta en un campo editable, con el cursor en `caret`.
     fn text_input_state(&mut self, editable: bool, caret: IRect);
@@ -493,6 +503,10 @@ pub trait Host {
         let _ = (target, target_origin, data, ports);
     }
     /// Mensaje para un puerto que esta en otra ventana.
+    /// `window.open`, `close`, `focus` u `opener = null`; `referrer_policy` rige lo que abra.
+    fn window_op(&mut self, op: WindowOp, referrer_policy: Option<ReferrerPolicy>) {
+        let _ = (op, referrer_policy);
+    }
     fn port_message(&mut self, port: u64, data: Vec<u8>, ports: Vec<(u64, u64)>) {
         let _ = (port, data, ports);
     }
@@ -514,6 +528,11 @@ pub trait Host {
     /// novedades llegan con [`crate::Page::coord_event`].
     fn coord_send(&mut self, ctx: u32, op: rsm_webapi::CoordOp) {
         let _ = (ctx, op);
+    }
+    /// Peticion de claves de acceso del documento; la respuesta llega con
+    /// [`crate::Page::credentials_event`].
+    fn credentials_send(&mut self, op: rsm_webapi::credentials::CredentialsOp) {
+        let _ = op;
     }
     /// El elemento del marco `key` tiene caja en la pagina, o dejo de tenerla.
     fn frame_rendered(&mut self, key: u32, rendered: bool) {
@@ -714,10 +733,19 @@ pub trait ScriptServices {
         let _ = id;
         Some(self.storage_access())
     }
+    /// La politica de permisos deja al documento usar `navigator.clipboard` (escribir o leer).
+    fn clipboard_allowed(&mut self, write: bool) -> bool {
+        let _ = write;
+        true
+    }
     /// El documento puede pedir la pantalla completa: en un marco, si todos los que lo
     /// contienen se la delegan.
     fn fullscreen_allowed(&mut self) -> bool {
         true
+    }
+    /// El integrador ofrece claves de acceso (WebAuthn) a este documento.
+    fn passkeys(&mut self) -> bool {
+        false
     }
     /// Lo que el usuario ya decidio sobre `what` para el origen del documento; `None`, nada.
     fn permission_state(&mut self, what: Permission) -> Option<bool> {
@@ -811,4 +839,9 @@ pub struct ScriptOptions {
     pub canvas_noise: bool,
     /// El navegador abre los PDF: `navigator.pdfViewerEnabled` y la lista fija de plugins.
     pub pdf_viewer: bool,
+    /// Con `Some`, Web Audio se calcula en el hilo de audio del proceso, que sigue mientras los
+    /// scripts estan ocupados; la funcion la ejecuta ese hilo al nacer (ver
+    /// `rsm_webapi::Host::audio_thread`). Con `None` (pruebas con reloj propio), a golpe de
+    /// temporizador en el de los scripts.
+    pub audio_thread: Option<fn()>,
 }

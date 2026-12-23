@@ -1,0 +1,687 @@
+//! Como le llegan a un renderer los mensajes del navegador, por su canal y sin bloquear nunca la
+//! interfaz:
+//!
+//! - los **datos en bloque** de la red ([`broker::send`]) solo se encolan mientras lo pendiente no
+//!   llegue a [`BULK_CEILING`], y esperan en su hilo;
+//! - los **controles**, pequenos y que nadie repite, entran tambien con la cola llena
+//!   ([`AsyncChannel::send_control`]);
+//! - lo demas (documentos, respuestas, `postMessage`) va **en orden** por [`Ordered`]: si no cabe,
+//!   espera en una cola del navegador en lugar de perderse;
+//! - el renderer que **no recoge**, y el que hace esperar demasiado, se expulsan.
+//!
+//! Un control puede adelantar a lo que espera en orden, nunca al reves: lo que no deba adelantar a
+//! un documento o a sus datos no es un control.
+//!
+//! [`broker::send`]: super::broker::send
+
+use super::{PageEvent, Processes, storage_out};
+use rsm_protocol::{PageId, ToRenderer};
+use rsm_sys::ipc::{AsyncChannel, IpcError};
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+/// Techo de la cola del canal para los datos en bloque. Queda por debajo de la parte de IndexedDB
+/// y Cache Storage ([`storage_out::CHANNEL_SHARE`]): con el mismo techo, una descarga que sature el
+/// canal no les dejaria sitio nunca.
+pub(crate) const BULK_CEILING: usize = storage_out::CHANNEL_SHARE / 2;
+
+/// Tope de lo que espera en orden: lo que va a un renderer, y por separado lo que un renderer
+/// manda a otros.
+const QUEUE_LIMIT: usize = 256 << 20;
+/// Tope entre todos.
+const QUEUED_TOTAL_LIMIT: usize = 1 << 30;
+/// Lo que ocupa en el navegador un mensaje que espera, ademas de sus bytes.
+const ENTRY_COST: usize = 128;
+
+const NOT_READING: &str = "el renderer no recoge sus mensajes";
+const FLOODING: &str = "el renderer hace esperar demasiados mensajes";
+
+/// Mensajes pequenos cuyo efecto alguien espera o que nadie volvera a mandar. Sin comodin: un
+/// mensaje nuevo no compila hasta que se decide por donde va.
+fn is_control(m: &ToRenderer) -> bool {
+    use ToRenderer as R;
+    match m {
+        R::Ping { .. }
+        | R::Shutdown {}
+        | R::FontData { .. }
+        | R::MediaFormats { .. }
+        | R::MediaEvent { .. }
+        | R::CreatePage { .. }
+        | R::ClosePage { .. }
+        | R::Surface { .. }
+        | R::SurfaceAck { .. }
+        | R::Input { .. }
+        | R::Resize { .. }
+        | R::Visibility { .. }
+        | R::Zoom { .. }
+        | R::Screen { .. }
+        | R::GlLayers { .. }
+        | R::FrameRendered { .. }
+        | R::Fullscreen { .. }
+        | R::FrameFullscreen { .. }
+        | R::PointerLock { .. }
+        | R::PictureInPicture { .. }
+        | R::SetColorScheme { .. }
+        | R::BeforeUnload { .. }
+        // Hay script parado esperandola.
+        | R::DialogReply { .. } => true,
+        // El de una peticion rechazada: no hay datos suyos que no deba adelantar.
+        R::NetEnd { error, body, .. } => error.is_some() && body.is_none(),
+        // Documentos, datos y respuestas: en su orden y sin reserva.
+        R::Init { .. }
+        | R::Environment { .. }
+        | R::ScriptContext { .. }
+        | R::FrameContext { .. }
+        | R::FrameTree { .. }
+        | R::LoadDocument { .. }
+        | R::DocumentData { .. }
+        | R::DocumentTiming { .. }
+        | R::DocumentEnd { .. }
+        | R::RestoreSameDocument { .. }
+        // No pueden adelantar al documento que congelan o descongelan.
+        | R::Freeze { .. }
+        | R::Thaw { .. }
+        | R::Stop { .. }
+        | R::Find { .. }
+        | R::StopFind { .. }
+        | R::Edit { .. }
+        // Los pixeles van delante de la orden o la respuesta que los describe.
+        | R::ClipboardPixels { .. }
+        | R::ClipboardReply { .. }
+        // `Context` llega antes que su documento.
+        | R::WindowState { .. }
+        | R::Credentials { .. }
+        | R::AutofillFill { .. }
+        | R::TestEval { .. }
+        | R::FrameLoaded { .. }
+        | R::FrameMessage { .. }
+        | R::PortMessage { .. }
+        | R::Broadcast { .. }
+        | R::Locks { .. }
+        | R::PermissionReply { .. }
+        | R::CookieReply { .. }
+        | R::StorageReply { .. }
+        | R::Idb { .. }
+        | R::Cache { .. }
+        | R::NetResponse { .. }
+        | R::NetData { .. }
+        | R::NetBlocked { .. }
+        | R::WsOpened { .. }
+        | R::WsMessage { .. }
+        | R::WsSent { .. }
+        | R::WsFailed { .. }
+        | R::WsClosed { .. }
+        // El siguiente fotograma lo vuelve a pedir; las de WebGL se reenvian solas.
+        | R::FrameTick { .. }
+        | R::Gl { .. } => false,
+    }
+}
+
+/// La pagina a la que va `m`. Sin comodin, como [`is_control`].
+fn page_of(m: &ToRenderer) -> Option<PageId> {
+    use ToRenderer as R;
+    match m {
+        R::Init { .. }
+        | R::Shutdown {}
+        | R::Ping { .. }
+        | R::FontData { .. }
+        | R::MediaFormats { .. }
+        | R::Environment { .. }
+        | R::SetColorScheme { .. }
+        | R::Gl { .. } => None,
+        R::CreatePage { page, .. }
+        | R::ClosePage { page }
+        | R::Surface { page, .. }
+        | R::SurfaceAck { page, .. }
+        | R::Input { page, .. }
+        | R::Resize { page, .. }
+        | R::Visibility { page, .. }
+        | R::Zoom { page, .. }
+        | R::Screen { page, .. }
+        | R::GlLayers { page, .. }
+        | R::FrameRendered { page, .. }
+        | R::Fullscreen { page, .. }
+        | R::FrameFullscreen { page, .. }
+        | R::PointerLock { page, .. }
+        | R::PictureInPicture { page, .. }
+        | R::Freeze { page }
+        | R::Thaw { page }
+        | R::BeforeUnload { page, .. }
+        | R::DialogReply { page, .. }
+        | R::ScriptContext { page, .. }
+        | R::FrameContext { page, .. }
+        | R::FrameTree { page, .. }
+        | R::LoadDocument { page, .. }
+        | R::DocumentData { page, .. }
+        | R::DocumentTiming { page, .. }
+        | R::DocumentEnd { page, .. }
+        | R::RestoreSameDocument { page, .. }
+        | R::Stop { page }
+        | R::Find { page, .. }
+        | R::StopFind { page, .. }
+        | R::Edit { page, .. }
+        | R::ClipboardPixels { page, .. }
+        | R::ClipboardReply { page, .. }
+        | R::WindowState { page, .. }
+        | R::Credentials { page, .. }
+        | R::AutofillFill { page, .. }
+        | R::TestEval { page, .. }
+        | R::FrameLoaded { page, .. }
+        | R::FrameMessage { page, .. }
+        | R::PortMessage { page, .. }
+        | R::Broadcast { page, .. }
+        | R::Locks { page, .. }
+        | R::PermissionReply { page, .. }
+        | R::CookieReply { page, .. }
+        | R::StorageReply { page, .. }
+        | R::Idb { page, .. }
+        | R::Cache { page, .. }
+        | R::MediaEvent { page, .. }
+        | R::NetResponse { page, .. }
+        | R::NetData { page, .. }
+        | R::NetEnd { page, .. }
+        | R::NetBlocked { page, .. }
+        | R::WsOpened { page, .. }
+        | R::WsMessage { page, .. }
+        | R::WsSent { page, .. }
+        | R::WsFailed { page, .. }
+        | R::WsClosed { page, .. }
+        | R::FrameTick { page } => Some(*page),
+    }
+}
+
+/// A quien se le apunta un mensaje que espera.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) enum Payer {
+    /// Al renderer al que va.
+    Receiver(u32),
+    /// Al renderer que lo manda a otro (`postMessage`, puertos, `BroadcastChannel`), aunque ya no
+    /// exista cuando se entregue.
+    Sender(u32),
+}
+
+impl Payer {
+    fn host(self) -> u32 {
+        match self {
+            Payer::Receiver(h) | Payer::Sender(h) => h,
+        }
+    }
+}
+
+struct Ledger {
+    owed: HashMap<Payer, usize>,
+    total: usize,
+    limit: usize,
+    total_limit: usize,
+    /// Los que pasaron un tope, por expulsar.
+    culprits: Vec<u32>,
+}
+
+/// La cuenta, entre todos los renderers, de lo que espera en orden.
+#[derive(Clone)]
+pub(crate) struct Accounts(Arc<Mutex<Ledger>>);
+
+impl Default for Accounts {
+    fn default() -> Self {
+        Accounts::with_limits(QUEUE_LIMIT, QUEUED_TOTAL_LIMIT)
+    }
+}
+
+impl Accounts {
+    fn with_limits(limit: usize, total_limit: usize) -> Self {
+        Accounts(Arc::new(Mutex::new(Ledger { owed: HashMap::new(), total: 0, limit, total_limit, culprits: Vec::new() })))
+    }
+
+    fn ledger(&self) -> MutexGuard<'_, Ledger> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Apunta `len` bytes a `who`. `None`: no caben. Con `blame` se anota a quien expulsar; si el
+    /// tope es el de todos, al que mas tenga apuntado.
+    fn charge(&self, who: Payer, len: usize, blame: bool) -> Option<Charge> {
+        let mut l = self.ledger();
+        let owed = l.owed.get(&who).copied().unwrap_or(0);
+        let culprit = if owed + len > l.limit {
+            blame.then_some(who.host())
+        } else if l.total + len > l.total_limit {
+            let mut by_host: HashMap<u32, usize> = HashMap::from([(who.host(), len)]);
+            for (p, n) in &l.owed {
+                *by_host.entry(p.host()).or_default() += n;
+            }
+            by_host.into_iter().max_by_key(|&(h, n)| (n, h)).map(|(h, _)| h)
+        } else {
+            l.owed.insert(who, owed + len);
+            l.total += len;
+            return Some(Charge { accounts: self.clone(), who, len });
+        };
+        if let Some(c) = culprit.filter(|c| !l.culprits.contains(c)) {
+            l.culprits.push(c);
+        }
+        None
+    }
+
+    fn take_culprits(&self) -> Vec<u32> {
+        std::mem::take(&mut self.ledger().culprits)
+    }
+}
+
+/// Lo apuntado por un mensaje; se descuenta al soltarlo.
+struct Charge {
+    accounts: Accounts,
+    who: Payer,
+    len: usize,
+}
+
+impl Drop for Charge {
+    fn drop(&mut self) {
+        let mut l = self.accounts.ledger();
+        l.total -= self.len;
+        if let Some(n) = l.owed.get_mut(&self.who) {
+            *n -= self.len;
+            if *n == 0 {
+                l.owed.remove(&self.who);
+            }
+        }
+    }
+}
+
+struct Waiting {
+    bytes: Vec<u8>,
+    page: Option<PageId>,
+    kind: Kind,
+    charge: Charge,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// Mientras espere una entrada, las siguientes van detras: entre ellas no se adelantan.
+    Input,
+    /// Solo vale el ultimo de cada pagina.
+    Tree,
+    /// Estado de la pagina: sigue valiendo si cambia su documento.
+    Freezing,
+    Other,
+}
+
+impl Kind {
+    fn of(m: &ToRenderer) -> Kind {
+        match m {
+            ToRenderer::Input { .. } => Kind::Input,
+            ToRenderer::FrameTree { .. } => Kind::Tree,
+            ToRenderer::Freeze { .. } | ToRenderer::Thaw { .. } => Kind::Freezing,
+            _ => Kind::Other,
+        }
+    }
+}
+
+/// Los mensajes de un renderer que van en orden y esperan sitio en su canal.
+#[derive(Default)]
+pub(crate) struct Ordered {
+    q: VecDeque<Waiting>,
+}
+
+impl Ordered {
+    /// Manda `m` sin bloquear: un control, ya; lo demas, en orden tras lo que este esperando.
+    /// `false`: no se va a entregar (canal roto o demasiado esperando).
+    pub fn deliver(&mut self, chan: &AsyncChannel, m: &ToRenderer, payer: Payer, accounts: &Accounts) -> bool {
+        let (kind, page, bytes) = (Kind::of(m), page_of(m), m.encode());
+        if is_control(m) && !(kind == Kind::Input && self.q.iter().any(|w| w.kind == Kind::Input)) {
+            match chan.send_control(bytes.clone()) {
+                Ok(()) => return true,
+                // Un texto de entrada muy largo no cabe como control: va en orden, sin partirlo.
+                Err(IpcError::TooLarge { .. }) => {}
+                Err(_) => return false,
+            }
+        }
+        if kind == Kind::Tree {
+            self.q.retain(|w| !(w.kind == Kind::Tree && w.page == page));
+        }
+        if self.q.is_empty() {
+            match chan.send_below(bytes.clone(), storage_out::CHANNEL_SHARE) {
+                Ok(()) => return true,
+                Err(IpcError::QueueFull) => {}
+                Err(_) => return false,
+            }
+        }
+        // Un documento que no cabe cancela su navegacion; no es motivo para expulsar a nadie.
+        let blame = !matches!(m, ToRenderer::DocumentData { .. });
+        let Some(charge) = accounts.charge(payer, bytes.len() + ENTRY_COST, blame) else { return false };
+        self.q.push_back(Waiting { bytes, page, kind, charge });
+        true
+    }
+
+    /// Pasa al canal el primero que espera, si cabe.
+    pub fn pump_one(&mut self, chan: &AsyncChannel) -> bool {
+        let Some(w) = self.q.front() else { return false };
+        match chan.send_below(w.bytes.clone(), storage_out::CHANNEL_SHARE) {
+            Ok(()) => {
+                self.q.pop_front();
+                true
+            }
+            Err(IpcError::QueueFull) => false,
+            // Canal roto: el renderer se va a dar por perdido y no queda a quien escribir.
+            Err(_) => {
+                self.q.clear();
+                false
+            }
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.q.is_empty()
+    }
+
+    /// La pagina cambia de documento o se cierra: lo que esperaba para el anterior se descarta.
+    pub fn forget_page(&mut self, page: PageId) {
+        self.q.retain(|w| w.page != Some(page) || w.kind == Kind::Freezing);
+    }
+
+    /// Descarta lo que mando `host` a este renderer.
+    fn forget_sender(&mut self, host: u32) {
+        self.q.retain(|w| w.charge.who != Payer::Sender(host));
+    }
+}
+
+/// Encola `m` sin bloquear, por el camino que le toca. Para los hilos, que solo mandan controles.
+pub(crate) fn post(chan: &AsyncChannel, m: &ToRenderer) -> Result<(), IpcError> {
+    let bytes = m.encode();
+    if !is_control(m) {
+        return chan.send(bytes);
+    }
+    match chan.send_control(bytes.clone()) {
+        // Un texto de entrada muy largo no cabe como control: va como los demas, sin partirlo.
+        Err(IpcError::TooLarge { .. }) => chan.send(bytes),
+        r => r,
+    }
+}
+
+impl Processes {
+    /// Manda `m` a `host`, pagado por `payer` si tiene que esperar (ver [`Ordered::deliver`]).
+    pub(super) fn deliver(&mut self, host: u32, m: &ToRenderer, payer: Payer) -> bool {
+        let Some(h) = self.hosts.get_mut(&host) else { return false };
+        let was_empty = h.ordered.is_empty();
+        let sent = h.ordered.deliver(&h.chan, m, payer, &self.accounts);
+        if was_empty && !h.ordered.is_empty() {
+            self.flush_queues(host);
+        }
+        sent
+    }
+
+    /// Da al canal de `host` lo que quepa de sus colas; si queda algo, pide aviso para seguir cuando
+    /// se vacie.
+    pub(super) fn flush_queues(&mut self, host: u32) {
+        let Some(h) = self.hosts.get_mut(&host) else { return };
+        pump(&mut h.ordered, &mut h.storage, &h.chan);
+        if !h.ordered.is_empty() || !h.storage.is_empty() {
+            let inbox = self.inbox.clone();
+            h.chan.when_below(storage_out::CHANNEL_SHARE / 2, move || inbox.wake());
+        }
+        self.idb.set_backlog(host, h.storage.idb());
+        // Lo que ya tiene margen sigue en la vuelta siguiente, no aqui: la interfaz no se queda
+        // ejecutando lecturas al ritmo de un renderer.
+        if self.idb.resumable() {
+            self.inbox.wake();
+        }
+    }
+
+    /// Lo que espera para la pagina es de un documento que ya no esta.
+    pub(super) fn forget_queued(&mut self, page: PageId) {
+        for h in self.hosts.values_mut() {
+            h.ordered.forget_page(page);
+        }
+    }
+
+    /// Expulsa a los renderers que dejaron de recoger sus mensajes y a los que hacen esperar
+    /// demasiados.
+    pub(super) fn evict_unread(&mut self, out: &mut Vec<PageEvent>) {
+        let unread: Vec<u32> = self.hosts.iter().filter(|(_, h)| h.chan.stalled()).map(|(&id, _)| id).collect();
+        for id in unread {
+            self.violation(id, NOT_READING.into(), out);
+        }
+        for id in self.accounts.take_culprits() {
+            // Lo suyo no se entrega, aunque ya no exista.
+            for h in self.hosts.values_mut() {
+                h.ordered.forget_sender(id);
+            }
+            if self.hosts.contains_key(&id) {
+                self.violation(id, FLOODING.into(), out);
+            }
+        }
+    }
+}
+
+/// Uno de cada cola mientras quepan: ninguna deja sin sitio a la otra.
+fn pump(ordered: &mut Ordered, storage: &mut storage_out::StorageOut, chan: &AsyncChannel) {
+    loop {
+        let a = ordered.pump_one(chan);
+        let b = storage.pump_one(chan);
+        if !a && !b {
+            return;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::broker;
+    use super::*;
+    use rsm_protocol::{Bytes, ColorScheme, InputEvent, NetErrorCode};
+    use rsm_sys::ipc::{Channel, Limits, Patience};
+    use std::time::{Duration, Instant};
+
+    /// Un canal con los topes del navegador y su otro extremo, que no lee.
+    fn unread() -> (AsyncChannel, Channel) {
+        let limits = Limits { max_message: 8 << 20, max_queued_bytes: 64 << 20, write_timeout: None, read_timeout: None };
+        let (a, b) = Channel::pair_with(limits).unwrap();
+        (a.spawn(|_| {}).unwrap(), b)
+    }
+
+    fn data(len: usize) -> ToRenderer {
+        ToRenderer::NetData { page: 1, request: 1, data: Bytes(vec![0; len]) }
+    }
+
+    #[test]
+    fn los_controles_entran_con_la_cola_llena() {
+        let (a, _b) = unread();
+        for _ in 0..8 {
+            a.send(vec![0; 8 << 20]).unwrap();
+        }
+        let controls = [
+            ToRenderer::Ping { seq: 1 },
+            ToRenderer::Shutdown {},
+            ToRenderer::CreatePage { page: 1, width: 1, height: 1, scale: 1.0, zoom: 1.0, visible: true },
+            ToRenderer::ClosePage { page: 1 },
+            ToRenderer::Surface { page: 1, surface: 1, handle: 1, width: 1, height: 1 },
+            ToRenderer::SurfaceAck { page: 1, surface: 1, buffer: 0 },
+            ToRenderer::Input { page: 1, doc: 1, event: InputEvent::MouseLeave {} },
+            ToRenderer::Resize { page: 1, width: 1, height: 1, scale: 1.0 },
+            ToRenderer::Visibility { page: 1, visible: false },
+            ToRenderer::SetColorScheme { scheme: ColorScheme::Dark },
+            ToRenderer::BeforeUnload { page: 1, request: 1 },
+            ToRenderer::DialogReply { page: 1, dialog: 1, accepted: true, text: None },
+            ToRenderer::Fullscreen { page: 1, doc: 1, request: 0, on: false },
+            ToRenderer::FrameFullscreen { page: 1, doc: 1, frame: 1, on: false },
+            ToRenderer::NetEnd { page: 1, request: 1, error: Some(NetErrorCode::Blocked), body: None },
+        ];
+        for m in &controls {
+            assert!(post(&a, m).is_ok(), "{m:?}");
+        }
+        // Los datos, lo que va en orden detras de ellos y el texto que no cabe como control, no.
+        let others = [
+            data(1),
+            ToRenderer::Freeze { page: 1 },
+            ToRenderer::Thaw { page: 1 },
+            ToRenderer::DocumentEnd { page: 1, doc: 1, error: None },
+            ToRenderer::NetEnd { page: 1, request: 1, error: None, body: None },
+            ToRenderer::Input { page: 1, doc: 1, event: InputEvent::Text { text: "a".repeat(8 << 10) } },
+        ];
+        for m in &others {
+            assert!(matches!(post(&a, m), Err(IpcError::QueueFull)), "{m:?}");
+        }
+        assert!(!a.stalled());
+    }
+
+    #[test]
+    fn una_descarga_deja_sitio_al_almacen() {
+        let (a, _b) = unread();
+        let mut sent = 0;
+        // Con la espera ya agotada, `send` falla en cuanto no tiene sitio.
+        let spent = || {
+            let mut p = Patience::new(Instant::now());
+            p.round(Duration::from_secs(3600), Instant::now());
+            Some(p)
+        };
+        while broker::send(&a, &data(1 << 20), &mut spent()) {
+            sent += 1;
+            assert!(sent < 64);
+        }
+        assert!(a.queued_bytes() < BULK_CEILING + (2 << 20), "{}", a.queued_bytes());
+        let mut out = storage_out::StorageOut::default();
+        out.push_idb(rsm_idb::Client { host: 1, page: 1, doc: 1, ctx: 0 }, vec![7; 10]);
+        out.pump(&a);
+        assert!(out.is_empty(), "el almacen no tiene sitio");
+    }
+
+    const FULL: usize = 8 << 20;
+
+    /// Deja el canal sin sitio para nada que no sea un control.
+    fn fill(a: &AsyncChannel) {
+        while a.send(vec![0; FULL]).is_ok() {}
+    }
+
+    fn part(page: PageId, len: usize) -> ToRenderer {
+        ToRenderer::DocumentData { page, doc: 1, data: Bytes(vec![0; len]) }
+    }
+
+    fn tree(page: PageId, self_index: u32) -> ToRenderer {
+        let (top, parent, children) = Default::default();
+        ToRenderer::FrameTree { page, doc: 1, self_index, top, parent, children, same_top: false, same_parent: false, same_children: Vec::new() }
+    }
+
+    fn end(page: PageId) -> ToRenderer {
+        ToRenderer::DocumentEnd { page, doc: 1, error: None }
+    }
+
+    fn deliver(o: &mut Ordered, a: &AsyncChannel, m: &ToRenderer) -> bool {
+        o.deliver(a, m, Payer::Receiver(1), &Accounts::default())
+    }
+
+    /// Lee lo que llega, saltando el relleno, hasta `n` mensajes, mientras `pump` sigue dando.
+    fn read(b: Channel, n: usize, mut pump: impl FnMut()) -> Vec<ToRenderer> {
+        let reader = std::thread::spawn(move || {
+            let mut got = Vec::new();
+            while got.len() < n {
+                let m = b.recv().unwrap();
+                if m.len() != FULL || ToRenderer::decode(&m).is_ok() {
+                    got.push(ToRenderer::decode(&m).unwrap());
+                }
+            }
+            got
+        });
+        while !reader.is_finished() {
+            pump();
+            std::thread::yield_now();
+        }
+        reader.join().unwrap()
+    }
+
+    #[test]
+    fn lo_que_no_cabe_espera_y_llega_en_orden() {
+        let (a, b) = unread();
+        fill(&a);
+        let mut o = Ordered::default();
+        let message = ToRenderer::FrameMessage {
+            page: 1,
+            doc: 1,
+            source: rsm_protocol::WindowRef::Top {},
+            origin: "https://a.example".into(),
+            data: Bytes(vec![5; 10]),
+            ports: Vec::new(),
+        };
+        let sent = [part(1, 1 << 20), message, ToRenderer::Freeze { page: 1 }, end(1)];
+        for m in &sent {
+            assert!(deliver(&mut o, &a, m), "{m:?}");
+        }
+        // Un control entra ya y los adelanta.
+        assert!(deliver(&mut o, &a, &ToRenderer::Ping { seq: 9 }));
+        let got = read(b, 5, || while o.pump_one(&a) {});
+        assert_eq!(got[0], ToRenderer::Ping { seq: 9 });
+        assert_eq!(got[1..], sent);
+        assert!(o.is_empty());
+    }
+
+    #[test]
+    fn una_entrada_no_adelanta_a_otra_que_espera() {
+        let (a, b) = unread();
+        fill(&a);
+        let mut o = Ordered::default();
+        let input = |event| ToRenderer::Input { page: 1, doc: 1, event };
+        let long = input(InputEvent::Text { text: "a".repeat(rsm_protocol::limits::MAX_INPUT_TEXT) });
+        let enter = input(InputEvent::ImeEnd {});
+        assert!(deliver(&mut o, &a, &long));
+        assert!(deliver(&mut o, &a, &enter));
+        assert_eq!(read(b, 2, || while o.pump_one(&a) {}), [long, enter]);
+    }
+
+    #[test]
+    fn al_cambiar_de_documento_se_descarta_lo_que_esperaba() {
+        let (a, b) = unread();
+        fill(&a);
+        let mut o = Ordered::default();
+        for m in [part(1, 10), ToRenderer::Freeze { page: 1 }, part(2, 10), tree(2, 1), end(1), tree(2, 2)] {
+            assert!(deliver(&mut o, &a, &m));
+        }
+        o.forget_page(1);
+        // De la pagina 2 solo vale el ultimo arbol; de la 1 queda su estado.
+        assert_eq!(read(b, 3, || while o.pump_one(&a) {}), [ToRenderer::Freeze { page: 1 }, part(2, 10), tree(2, 2)]);
+        assert!(o.is_empty());
+    }
+
+    #[test]
+    fn las_colas_se_turnan_con_el_almacen() {
+        let (a, b) = unread();
+        fill(&a);
+        let mut o = Ordered::default();
+        let mut s = storage_out::StorageOut::default();
+        for _ in 0..8 {
+            assert!(deliver(&mut o, &a, &part(1, 1 << 20)));
+        }
+        s.push_idb(rsm_idb::Client { host: 1, page: 1, doc: 1, ctx: 0 }, vec![7; 32 << 20]);
+        let got = read(b, 16, || super::pump(&mut o, &mut s, &a));
+        let storage_first = got[..8].iter().filter(|m| matches!(m, ToRenderer::Idb { .. })).count();
+        assert!(storage_first >= 2, "el almacen espero a toda la cola: {storage_first}");
+    }
+
+    #[test]
+    fn cada_cual_paga_lo_que_hace_esperar() {
+        let (a, _b) = unread();
+        fill(&a);
+        let (mut one, mut two) = (Ordered::default(), Ordered::default());
+        let books = Accounts::with_limits(3000, 7000);
+        let m = part(1, 1000);
+        // Lo que manda el renderer 5 se le apunta a el, vaya donde vaya.
+        assert!(one.deliver(&a, &m, Payer::Sender(5), &books));
+        assert!(two.deliver(&a, &m, Payer::Sender(5), &books));
+        assert!(!one.deliver(&a, &end(1), Payer::Sender(7), &Accounts::with_limits(0, 0)));
+        assert!(!two.deliver(&a, &part(1, 1500), Payer::Sender(5), &books));
+        assert!(books.take_culprits().is_empty(), "un documento que no cabe no expulsa a nadie");
+        assert!(!two.deliver(&a, &tree(2, 0), Payer::Sender(5), &Accounts::with_limits(0, 1)));
+        let big = ToRenderer::TestEval { page: 1, code: "x".repeat(1500) };
+        assert!(!two.deliver(&a, &big, Payer::Sender(5), &books));
+        assert_eq!(books.take_culprits(), [5]);
+        // Lo propio de quien recibe no lo gasta otro; juntos no pasan del tope de todos, y entonces
+        // sale el que mas tiene.
+        assert!(one.deliver(&a, &m, Payer::Receiver(1), &books));
+        assert!(two.deliver(&a, &m, Payer::Receiver(2), &books));
+        assert!(two.deliver(&a, &part(1, 1500), Payer::Receiver(2), &books));
+        assert!(!two.deliver(&a, &m, Payer::Sender(3), &books));
+        assert_eq!(books.take_culprits(), [2]);
+        // Al descartar lo del que mando, se descuenta.
+        one.forget_sender(5);
+        two.forget_sender(5);
+        assert!(two.deliver(&a, &m, Payer::Sender(3), &books));
+        drop((one, two));
+        assert_eq!(books.ledger().total, 0);
+        assert!(books.ledger().owed.is_empty());
+    }
+}

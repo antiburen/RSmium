@@ -6,7 +6,7 @@
 //! Nada de esto vale en un documento sin origen, por HTTP (salvo loopback si la configuracion lo
 //! permite, para las pruebas), ni en un marco de otro origen que la pestana.
 
-use super::{PageEvent, Processes, USER_ACTIVATION};
+use super::{PageEvent, Processes};
 use rsm_protocol::autofill::{AutofillField, FieldRole, SubmittedForm, valid_fill};
 use rsm_protocol::{DocumentId, PageId, ToRenderer};
 use rsm_url::{Origin, Url};
@@ -42,7 +42,7 @@ impl Processes {
     pub(super) fn on_autofill_focus(&mut self, page: PageId, doc: DocumentId, field: Option<AutofillField>, out: &mut Vec<PageEvent>) {
         let top = self.top_of(page);
         // Solo el campo de la pagina que tiene el teclado y tras una entrada reciente del usuario.
-        let recent = |id: PageId| self.pages.get(&id).and_then(|p| p.last_input).is_some_and(|t| t.elapsed() < USER_ACTIVATION);
+        let recent = |id: PageId| self.pages.get(&id).and_then(|p| p.last_input).is_some_and(|t| t.elapsed() < self.cfg.user_activation);
         let field = field.filter(|_| self.focus_page(top) == page && (recent(page) || recent(top)));
         let target = field.and_then(|f| Some((f, self.autofill_origin(page)?)));
         match target {

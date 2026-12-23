@@ -58,6 +58,9 @@ pub struct Fake {
     pub finds: Vec<(u32, u32, u32)>,
     pub warnings: Vec<String>,
     pub clipboard: Vec<String>,
+    /// Escrituras completas en el portapapeles (orden, peticion, contenido) y lecturas pedidas.
+    pub clipboard_writes: Vec<(u32, u32, Clipboard)>,
+    pub clipboard_reads: Vec<(u32, bool)>,
     pub same_document: Vec<String>,
     pub text_input: Vec<bool>,
     pub damage: Vec<Option<IRect>>,
@@ -107,6 +110,8 @@ pub struct Fake {
     pub pointer_lock: Vec<(u32, bool, bool)>,
     /// Lo pedido de la ventana flotante: (reproductor, que, ancho, alto del video).
     pub pip: Vec<(u32, rsm_engine::host::PictureInPictureAsk, u32, u32)>,
+    /// Peticiones de claves de acceso de la pagina.
+    pub credentials: Vec<rsm_webapi::credentials::CredentialsOp>,
 }
 
 impl Fake {
@@ -137,6 +142,9 @@ impl Fake {
 }
 
 impl Host for Fake {
+    fn credentials_send(&mut self, op: rsm_webapi::credentials::CredentialsOp) {
+        self.credentials.push(op);
+    }
     fn fullscreen(&mut self, id: u32, on: bool) {
         self.fullscreen.push((id, on));
     }
@@ -226,8 +234,12 @@ impl Host for Fake {
     fn warn(&mut self, message: &str, _source: &str) {
         self.warnings.push(message.into());
     }
-    fn clipboard_write(&mut self, _command_id: u32, text: &str) {
-        self.clipboard.push(text.into());
+    fn clipboard_write(&mut self, command_id: u32, request: u32, data: Clipboard) {
+        self.clipboard.extend(data.text.clone());
+        self.clipboard_writes.push((command_id, request, data));
+    }
+    fn clipboard_read(&mut self, request: u32, image: bool) {
+        self.clipboard_reads.push((request, image));
     }
     fn same_document_navigation(&mut self, url: &str, _replace: bool) {
         self.same_document.push(url.into());
@@ -299,6 +311,8 @@ pub struct Services {
     pub cookies: Vec<String>,
     /// WebGL con un ejecutor WARP en el proceso (y WebGL 2 activado).
     pub webgl: bool,
+    /// Se ofrecen claves de acceso.
+    pub passkeys: bool,
 }
 
 /// Criptografia de mentira para los workers de las pruebas.
@@ -328,6 +342,9 @@ impl rsm_engine::host::ThreadCrypto for TestCrypto {
 }
 
 impl ScriptServices for Services {
+    fn passkeys(&mut self) -> bool {
+        self.passkeys
+    }
     fn dialog(&mut self, kind: ScriptDialog<'_>, message: &str) -> Option<String> {
         let default = match kind {
             ScriptDialog::Prompt(d) => format!(" [{d}]"),
@@ -425,8 +442,8 @@ impl Test {
         Self::sized(W, H, 1.0)
     }
 
-    pub fn sized(width: u32, height: u32, scale: f32) -> Test {
-        let o = PageOptions {
+    fn options(width: u32, height: u32, scale: f32) -> PageOptions {
+        PageOptions {
             fonts: fonts(),
             width,
             height,
@@ -437,7 +454,17 @@ impl Test {
             reduced_motion: false,
             composited: false,
             waker: Arc::new(|| {}),
-        };
+        }
+    }
+
+    /// Cambia la pagina por una con el reloj del sistema (antes de cargar el documento), para lo que
+    /// espera a que pase el tiempo sin salir de un script.
+    pub fn system_clock(&mut self) {
+        self.page = Page::new(Self::options(W, H, 1.0));
+    }
+
+    pub fn sized(width: u32, height: u32, scale: f32) -> Test {
+        let o = Self::options(width, height, scale);
         // Reloj manual: la pagina ve solo el tiempo que marca `tick` (regla 9), no lo que tarda la
         // maquina entre medias.
         let now = Instant::now();
@@ -486,6 +513,7 @@ impl Test {
             budget: Default::default(),
             canvas_noise: true,
             pdf_viewer: true,
+            audio_thread: None,
             time_zone: vec![
                 TimeChange { from_ms: 0, offset_min: 60 },
                 TimeChange { from_ms: 1_711_846_800_000, offset_min: 120 },
@@ -779,3 +807,58 @@ fn test_random(out: &mut [u8], mul: u8, add: u8) {
         *b = (i as u8).wrapping_mul(mul).wrapping_add(add) ^ (n >> (8 * (i % 8))) as u8;
     }
 }
+
+/// Sustituye por chivatos todo lo que la pagina puede sustituir: los metodos y lectores de los
+/// prototipos de fabrica y del DOM, los constructores globales y `Object.prototype`. Cada llamada
+/// o acceso anota su nombre en `seen`.
+pub const TRAPS: &str = r#"
+var seen = [], on = false, names = { __proto__: null };
+const Ap = Reflect.apply, Co = Reflect.construct, dp = Object.defineProperty, gopd = Object.getOwnPropertyDescriptor, keys = Reflect.ownKeys, protoOf = Object.getPrototypeOf;
+function note(label) {
+  if (!on || names[label]) return;
+  on = false;
+  names[label] = 1;
+  dp(seen, seen.length, { __proto__: null, value: label, writable: true, enumerable: true, configurable: true });
+  on = true;
+}
+function wrap(f, label) {
+  const w = function (...a) { note(label); return new.target ? Co(f, a, new.target) : Ap(f, this, a); };
+  if (f.prototype !== undefined) w.prototype = f.prototype;
+  return w;
+}
+function trap(o, where, only) {
+  const list = only || keys(o);
+  for (let i = 0; i < list.length; i++) {
+    const k = list[i];
+    if (k === 'constructor') continue;
+    const d = gopd(o, k);
+    if (!d || !d.configurable) continue;
+    const label = where + '.' + (typeof k === 'symbol' ? k.description : k);
+    if ('value' in d) {
+      if (typeof d.value === 'function') dp(o, k, { __proto__: null, value: wrap(d.value, label), writable: d.writable, enumerable: d.enumerable, configurable: true });
+    } else {
+      dp(o, k, { __proto__: null, get: d.get && wrap(d.get, label), set: d.set && wrap(d.set, label), enumerable: d.enumerable, configurable: true });
+    }
+  }
+}
+function spy() {
+  const iterators = [protoOf([][Symbol.iterator]()), protoOf(''[Symbol.iterator]()), protoOf(new Map().values()), protoOf(new Set().values())];
+  const protos = [['Array', Array.prototype], ['String', String.prototype], ['Map', Map.prototype], ['Set', Set.prototype], ['WeakMap', WeakMap.prototype], ['WeakSet', WeakSet.prototype], ['Promise', Promise.prototype], ['RegExp', RegExp.prototype], ['Number', Number.prototype], ['Function', Function.prototype], ['ArrayIterator', iterators[0]], ['StringIterator', iterators[1]], ['MapIterator', iterators[2]], ['SetIterator', iterators[3]]];
+  const dom = 'EventTarget Node Element HTMLElement HTMLDivElement HTMLSpanElement HTMLParagraphElement HTMLBRElement HTMLInputElement HTMLTextAreaElement HTMLTemplateElement CharacterData Text Document HTMLDocument DocumentFragment ShadowRoot AbstractRange Range StaticRange Selection NodeList HTMLCollection NamedNodeMap Attr Event UIEvent InputEvent CompositionEvent ClipboardEvent KeyboardEvent DataTransfer DataTransferItemList DataTransferItem MutationObserver MutationRecord CSSStyleDeclaration CSSStyleProperties DOMTokenList File Blob DOMParser'.split(' ');
+  const globals = ['Array', 'Object', 'String', 'Number', 'Boolean', 'Symbol', 'Map', 'Set', 'WeakMap', 'WeakSet', 'Promise', 'RegExp', 'Error', 'TypeError', 'DOMException', 'Uint8Array', 'StaticRange', 'MutationObserver', 'DataTransfer', 'Event', 'InputEvent', 'CompositionEvent', 'Range', 'File', 'Blob', 'DOMParser', 'getComputedStyle', 'getSelection', 'queueMicrotask', 'setTimeout', 'structuredClone'];
+  const statics = [['Array', Array], ['Object', Object], ['Reflect', Reflect], ['Promise', Promise], ['String', String], ['Number', Number], ['Math', Math], ['JSON', JSON]];
+  const present = dom.filter(n => typeof window[n] === 'function').map(n => [n, window[n].prototype]);
+  const polluted = 'then done next type t added removed changes marks host field editable user node offset data html text kind mode list items startContainer startOffset endContainer endOffset subtree childList bubbles cancelable composed detail view 0 1 2'.split(' ');
+  for (let i = 0; i < protos.length; i++) trap(protos[i][1], protos[i][0]);
+  for (let i = 0; i < present.length; i++) trap(present[i][1], present[i][0]);
+  for (let i = 0; i < statics.length; i++) trap(statics[i][1], statics[i][0]);
+  trap(window, 'window', globals);
+  for (let i = 0; i < polluted.length; i++) {
+    const k = polluted[i];
+    dp(Object.prototype, k, { __proto__: null, configurable: true,
+      get() { note('Object.prototype.' + k); return undefined; },
+      set(v) { note('set Object.prototype.' + k); dp(this, k, { __proto__: null, value: v, writable: true, enumerable: true, configurable: true }); } });
+  }
+  on = true;
+}
+"#;

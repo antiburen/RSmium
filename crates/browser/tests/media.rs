@@ -20,6 +20,20 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+/// Dice que la prueba (o parte de ella) se omite. Por `stderr` directo: lo de `println!` y
+/// `eprintln!` lo retiene el arnes y una omitida pasaria por verde. `cargo x probar` las lista.
+fn omitida(motivo: impl std::fmt::Display) {
+    let prueba = std::thread::current().name().unwrap_or("?").to_string();
+    let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("OMITIDA {prueba}: {motivo}\n"));
+}
+
+/// Los tipos que se preguntan a `MediaSource.isTypeSupported`, sin GPU y con ella.
+macro_rules! mse_types {
+    () => {
+        "const types = ['video/mp4; codecs=\"avc1.42E01E, mp4a.40.2\"', 'video/mp4; codecs=\"avc1.640028\"', 'audio/mp4; codecs=\"mp4a.40.2\"', 'video/webm; codecs=\"vp9\"', 'video/mp4; codecs=\"hev1.1.6.L93.B0\"', 'video/mp4; codecs=\"av01.0.05M.08\"', 'audio/mp4; codecs=\"ec-3\"'];"
+    };
+}
+
 const W: u32 = 320;
 const H: u32 = 180;
 const FPS: u32 = 30;
@@ -39,6 +53,13 @@ fn gpu_on() -> rsmium::host::gpu::GpuConfig {
         launch_args: Some(["gpu_child_entry", "--exact", "--test-threads=1", "-q"].iter().map(Into::into).collect()),
         ..Default::default()
     }
+}
+
+/// Sin proceso de GPU. Cada uno crea un dispositivo D3D y, con decenas a la vez y el equipo
+/// cargado, tardan minutos y las pruebas caducan: solo arranca en las que miran por donde se
+/// decodifica un video ([`open_gpu`] y las de HEVC).
+fn gpu_off() -> rsmium::host::gpu::GpuConfig {
+    rsmium::host::gpu::GpuConfig { enabled: false, ..gpu_on() }
 }
 
 #[test]
@@ -143,9 +164,10 @@ fn closing_a_renderer_does_not_wait_for_its_media_start() {
             assert!(!start.is_finished() && t.elapsed() < Duration::from_secs(60), "el lanzamiento no empezo");
             std::thread::yield_now();
         }
-        let t = Instant::now();
         hub.close_host(7);
-        assert!(t.elapsed() < Duration::from_secs(2), "cerrar el renderer espero al arranque: {:?}", t.elapsed());
+        // Vuelve con el arranque aun en curso (el proceso de medios tarda al menos 6 s): se mira
+        // eso y no cuanto ha tardado el cierre, que en un equipo cargado puede ser mucho.
+        assert_eq!(hub.launches(), 1, "cerrar el renderer espero al arranque");
         let r = start.join().unwrap();
         assert!(r.as_ref().is_err_and(|e| e.contains("se cerro")), "{r:?}");
     });
@@ -177,29 +199,11 @@ fn fragmented_video() -> &'static [u8] {
     V.get_or_init(|| make_with("fragv.mp4", false, true))
 }
 
-/// MP4 fragmentado HEVC con el codificador de hardware (gris como `clip`), o vacio si no hay.
-fn fragmented_hevc() -> &'static [u8] {
-    static V: OnceLock<Vec<u8>> = OnceLock::new();
-    V.get_or_init(|| {
-        let dir = std::env::temp_dir().join(format!("rsmium-medios-hevc-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("fragh.mp4");
-        let made = (|| -> std::io::Result<()> {
-            let mut w = MediaWriter::create_fragmented_with_hardware(&path)?;
-            let v = w.add_hevc(W, H, FPS, 300_000)?;
-            let dur = TICKS_PER_SECOND / i64::from(FPS);
-            for f in 0..FPS * SECONDS {
-                let mut frame = vec![luma(f / FPS); (W * H) as usize];
-                frame.resize((W * H * 3 / 2) as usize, 128);
-                w.write(v, &frame, i64::from(f) * dur, dur)?;
-            }
-            w.finish()
-        })();
-        let d = made.ok().and_then(|_| std::fs::read(&path).ok()).unwrap_or_default();
-        let _ = std::fs::remove_dir_all(&dir);
-        d
-    })
-}
+/// MP4 fragmentado HEVC, gris como `clip`, guardado en el arbol: el escritor fragmentado del sistema
+/// no admite HEVC, y con el clip hecho las pruebas no dependen de que haya codificador. Se hizo con
+/// el codificador HEVC del sistema (`MediaWriter`, 320x180, 30 fps, 3 s, un nivel de gris por
+/// segundo: 50, 120, 200) y se fragmento despues, sin fechas ni nombres.
+const FRAGMENTED_HEVC: &[u8] = include_bytes!("data/hevc-gris-frag.mp4");
 
 fn fragmented_audio() -> &'static [u8] {
     static V: OnceLock<Vec<u8>> = OnceLock::new();
@@ -470,9 +474,23 @@ fn html(path: &str) -> Option<String> {
                else if (x < 400) { await c.close(); say('CERRADO ' + c.state); }
              }); say('LISTO');",
         ),
+        // El primer clic arranca un tono; los siguientes paran los scripts: a la izquierda con un
+        // `alert`, a la derecha con dos segundos de bucle. El reloj se mira en una tarea posterior.
+        "/webaudio-parado" => page(
+            "<audio></audio>",
+            "let c; addEventListener('mousedown', async e => {
+               if (!c) { c = new AudioContext(); const o = c.createOscillator(), g = c.createGain(); g.gain.value = 0.5; o.connect(g).connect(c.destination); o.start(); const stop = performance.now() + 20000; while (c.currentTime < 0.3 && performance.now() < stop); say('NUEVO ' + c.currentTime); await c.resume(); say('SUENA ' + c.state); return; }
+               const t = c.currentTime;
+               if (e.clientX < 320) { alert('x'); }
+               else { const end = performance.now() + 2000; while (performance.now() < end); say('EN-TAREA ' + (c.currentTime - t)); }
+               setTimeout(() => say((e.clientX < 320 ? 'TRAS-ALERTA ' : 'TRAS-BUCLE ') + (c.currentTime - t)), 0);
+             }); say('LISTO');",
+        ),
         "/dialogo" => page(
             "<video muted loop src=/clip.mp4 width=320 height=180></video>",
-            "await when('canplaythrough'); await v.play(); alert('x'); say('SIGUE');",
+            // Dos fotogramas antes del aviso: el primero ya pinto la caja del video. Sin ellos, con el
+            // equipo cargado el script se paraba antes de que la pagina dijera donde va el video.
+            "await when('canplaythrough'); await v.play(); for (let i = 0; i < 2; i++) await new Promise(requestAnimationFrame); alert('x'); say('SIGUE');",
         ),
         "/webm" => page(
             "<video muted src=/falso.webm width=320 height=180></video>",
@@ -568,7 +586,9 @@ fn html(path: &str) -> Option<String> {
         ),
         "/mse" => page(
             "<video muted width=320 height=180></video>",
-            "const types = ['video/mp4; codecs=\"avc1.42E01E, mp4a.40.2\"', 'video/mp4; codecs=\"avc1.640028\"', 'audio/mp4; codecs=\"mp4a.40.2\"', 'video/webm; codecs=\"vp9\"', 'video/mp4; codecs=\"hev1.1.6.L93.B0\"', 'video/mp4; codecs=\"av01.0.05M.08\"', 'audio/mp4; codecs=\"ec-3\"'];
+            concat!(
+                mse_types!(),
+                "
              say('tipos ' + types.map(t => MediaSource.isTypeSupported(t)).join());
              const ms = new MediaSource(); say('estado ' + ms.readyState + ' ' + isNaN(ms.duration));
              v.src = URL.createObjectURL(ms);
@@ -593,7 +613,17 @@ fn html(path: &str) -> Option<String> {
              const t0 = v.currentTime; await v.play(); while (v.currentTime < t0 + 0.5) await new Promise(r => setTimeout(r, 20));
              say('avanza ' + (v.currentTime > t0));
              v.pause(); v.currentTime = 2.5; await when('seeked'); say('salto ' + v.currentTime.toFixed(1));
-             v.play(); await when('ended'); say('FIN ' + v.ended + ' ' + v.currentTime.toFixed(1));",
+             v.play(); await when('ended'); say('FIN ' + v.ended + ' ' + v.currentTime.toFixed(1));"
+            ),
+        ),
+        // Los mismos tipos, preguntados cuando el navegador ya sabe lo que decodifica su GPU.
+        "/mse-tipos" => page(
+            "<video muted></video>",
+            concat!(
+                "say('LISTO'); await new Promise(r => addEventListener('mousedown', r, { once: true }));",
+                mse_types!(),
+                "say('tipos ' + types.map(t => MediaSource.isTypeSupported(t)).join());"
+            ),
         ),
         "/msemuchos" => page(
             "<video muted></video>",
@@ -616,7 +646,11 @@ fn html(path: &str) -> Option<String> {
              ms.endOfStream();
              if (v.readyState < 2) await when('loadeddata');
              say('HEVC ' + v.videoWidth + 'x' + v.videoHeight + ' ' + v.duration.toFixed(1) + ' ' + v.buffered.end(0).toFixed(1));
-             v.currentTime = 1.5; await when('seeked'); say('SALTO ' + v.currentTime.toFixed(1));",
+             v.currentTime = 1.5; await when('seeked'); say('SALTO ' + v.currentTime.toFixed(1));
+             const c = document.createElement('canvas'); c.width = 320; c.height = 180;
+             const x = c.getContext('2d'); let luz = 0;
+             while (luz < 16) { x.drawImage(v, 0, 0); luz = x.getImageData(160, 90, 1, 1).data[1]; await new Promise(r => setTimeout(r, 20)); }
+             say('LUZ ' + luz);",
         ),
         "/mse2" => page(
             "<video muted width=320 height=180></video>",
@@ -787,7 +821,7 @@ fn server() -> Server {
                 } else if path == "/fragv.mp4" {
                     ("video/mp4", fragmented_video().to_vec(), true)
                 } else if path == "/fragh.mp4" {
-                    ("video/mp4", fragmented_hevc().to_vec(), true)
+                    ("video/mp4", FRAGMENTED_HEVC.to_vec(), true)
                 } else if path == "/fraga.mp4" {
                     ("audio/mp4", fragmented_audio().to_vec(), true)
                 } else if path == "/frag.mp4" {
@@ -946,18 +980,36 @@ fn open(path: &str) -> Run {
 }
 
 fn open_with(path: &str, extensions: bool) -> Run {
-    open_site(path, extensions, true)
+    open_site(path, extensions, true, gpu_off(), |_| {})
+}
+
+/// Con proceso de GPU, ya decidido antes de cargar la pagina: si no, «por software» podria ser
+/// solo que aun no habia arrancado. `composed`: la pagina se compone por el, como en la aplicacion.
+fn open_gpu(path: &str, composed: bool) -> Run {
+    open_site(path, false, true, gpu_on(), |p| {
+        // El de incognito arranca al pedir sus formatos.
+        let _ = p.media.renderer_formats(true);
+        let end = Instant::now() + Duration::from_secs(120);
+        while !p.gpu_incognito.decided() {
+            assert!(Instant::now() < end, "GPU sin decidir: {:?}", p.gpu_incognito.status());
+            p.wait(Duration::from_millis(20));
+            p.poll(&mut Vec::new());
+        }
+        if composed {
+            p.media.set_gpu_compositing(true, true);
+        }
+    })
 }
 
 /// `incognito`: el perfil de la pagina (sus formatos, su proceso de GPU y su red).
-fn open_site(path: &str, extensions: bool, incognito: bool) -> Run {
+fn open_site(path: &str, extensions: bool, incognito: bool, gpu: rsmium::host::gpu::GpuConfig, ready: impl FnOnce(&mut Processes)) -> Run {
     static FONTS: OnceLock<Arc<FontShare>> = OnceLock::new();
     let server = server();
     let args = |entry: &str| [entry, "--exact", "--test-threads=1", "-q"].iter().map(Into::into).collect::<Vec<_>>();
     let cfg = HostConfig {
         launch_args: args("engine_child_entry"),
         media: MediaConfig { null_audio: true, launch_args: Some(args("media_child_entry")), extensions, ..MediaConfig::default() },
-        gpu: gpu_on(),
+        gpu,
         ..HostConfig::default()
     };
     let mut p = Processes::new(cfg, FONTS.get_or_init(|| Arc::new(FontShare::system())).clone(), Arc::new(|| {}));
@@ -966,6 +1018,7 @@ fn open_site(path: &str, extensions: bool, incognito: bool) -> Run {
     while p.media.formats().is_none() && Instant::now() < end {
         std::thread::sleep(Duration::from_millis(20));
     }
+    ready(&mut p);
     // La red en memoria tambien en el perfil normal: estas pruebas no dejan nada en disco.
     let client = Client::new(Config { incognito: true, ..Config::default() }).unwrap();
     let net = NetContext { client, storage: Arc::new(LocalStorage::new()), incognito };
@@ -1392,12 +1445,9 @@ fn hevc_through_media_source_in_incognito_too() {
     hevc_through_media_source(true);
 }
 
-fn hevc_through_media_source(incognito: bool) {
-    // Un fragmento HEVC propio (codificador de hardware) por Media Source Extensions: si el
-    // navegador dice que lo admite, se decodifica en el proceso de GPU y se ve; si no, lo niega
-    // igual que `canPlayType`. Se omite (y lo dice) sin codificador HEVC de hardware.
-    let mut r = open_site("/msehevc", false, incognito);
-    r.until("LISTO");
+/// Espera, como la aplicacion, a que los procesos de GPU de los dos perfiles digan que
+/// decodifican, y lo pasa a los renderers.
+fn wait_for_gpu_formats(r: &mut Run) {
     // Como la aplicacion: cuando el proceso de GPU ya dice que decodifica, los renderers lo saben.
     let end = Instant::now() + Duration::from_secs(60);
     while !r.p.gpu.running() && Instant::now() < end {
@@ -1407,29 +1457,42 @@ fn hevc_through_media_source(incognito: bool) {
     // (el de incognito arranca al pedir sus formatos; hasta entonces su renderer espera antes de
     // responder por HEVC).
     let names = |r: &Run, incognito| r.p.media.renderer_formats(incognito).map(|f| f.names().to_vec());
-    let _ = names(&r, true);
+    let _ = names(r, true);
     let end = Instant::now() + Duration::from_secs(120);
     while !(r.p.gpu.decided() && r.p.gpu_incognito.decided()) {
         assert!(Instant::now() < end, "GPU sin decidir: {:?} y {:?}", r.p.gpu.status(), r.p.gpu_incognito.status());
         r.pump(Duration::from_millis(20));
     }
-    assert_eq!(names(&r, true), names(&r, false));
+    assert_eq!(names(r, true), names(r, false));
     r.p.media.refresh_formats();
+}
+
+fn hevc_through_media_source(incognito: bool) {
+    // Un fragmento HEVC propio por Media Source Extensions: si el navegador dice que lo admite, se
+    // decodifica en el proceso de GPU y se ve; si no, lo niega igual que `canPlayType`, y el resto
+    // se omite (y lo dice).
+    let mut r = open_site("/msehevc", false, incognito, gpu_on(), |_| {});
+    r.until("LISTO");
+    wait_for_gpu_formats(&mut r);
     r.click(500, 300);
     let said = r.until("TIPOS");
     let line = said.iter().find_map(|l| l.strip_prefix("TIPOS ")).unwrap().to_string();
     let decodes = r.p.media.renderer_formats(incognito).is_some_and(|f| f.can_play_type("video/mp4; codecs=\"hvc1.1.6.L93.B0\"") == "probably");
     let (bytes, kinds) = line.split_once(' ').unwrap();
+    assert_eq!(bytes, FRAGMENTED_HEVC.len().to_string(), "{said:?}");
     assert_eq!(kinds, if decodes { "true,true" } else { "false,false" }, "{said:?}");
-    if bytes == "0" || !decodes {
-        eprintln!("omitida: sin codificador HEVC de hardware ({bytes} bytes) o sin decodificador HEVC en la GPU ({kinds})");
+    if !decodes {
+        omitida(format_args!("sin decodificador HEVC en la GPU ({kinds})"));
         return;
     }
-    let said = r.until("SALTO");
+    let said = r.until("LUZ");
     assert!(said.iter().any(|l| l == "HEVC 320x180 3.0 3.0"), "{said:?}");
     assert!(said.iter().any(|l| l == "SALTO 1.5"), "{said:?}");
-    r.wait_for(|r| near(r.light(160, 90), shown(luma(1))));
-    assert!(near(r.light(160, 90), shown(luma(1))), "luz {} esperada {} ({said:?})", r.light(160, 90), shown(luma(1)));
+    assert_eq!(r.p.media.gpu_players(), 1, "HEVC solo se decodifica en la GPU");
+    // La imagen se mira leyendo el fotograma desde la pagina: el fotograma esta en la GPU y la
+    // captura del navegador (`light`) no lo lleva.
+    let light: u8 = said.iter().find_map(|l| l.strip_prefix("LUZ ")).unwrap().parse().unwrap();
+    assert!(near(light, shown(luma(1))), "luz {light} esperada {} ({said:?})", shown(luma(1)));
     assert!(r.p.violations.is_empty(), "{:?}", r.p.violations);
 }
 
@@ -1437,17 +1500,18 @@ fn hevc_through_media_source(incognito: bool) {
 fn paused_video_without_poster_shows_its_first_frame() {
     // Sin `poster` ni reproducir, el video muestra su primer fotograma en cuanto lo tiene (como
     // Chrome), aunque llegue por la memoria compartida despues del ultimo repintado.
-    let mut r = open("/quieto");
+    let mut r = open_gpu("/quieto", false);
     let said = r.until("DATOS");
     assert!(said.iter().any(|l| l.starts_with("DATOS ") && l.ends_with(" true")), "{said:?}");
     r.wait_for(|r| near(r.light(160, 90), shown(luma(0))));
     assert!(near(r.light(160, 90), shown(luma(0))), "luz {} esperada {} ({said:?})", r.light(160, 90), shown(luma(0)));
+    assert_eq!(r.p.media.gpu_players(), 0, "sin componer por la GPU, el H.264 va por software");
     assert!(r.p.violations.is_empty(), "{:?}", r.p.violations);
 }
 
 #[test]
 fn events_seek_and_pixels() {
-    let mut r = open("/eventos");
+    let mut r = open_gpu("/eventos", false);
     let said = r.until("tras salto");
     println!("{said:#?}");
     assert_eq!(said[0], "loadstart,durationchange,loadedmetadata,loadeddata,canplay,canplaythrough");
@@ -1466,12 +1530,41 @@ fn events_seek_and_pixels() {
     // El fotograma del tercer segundo, en pantalla.
     r.wait_for(|r| near(r.light(160, 90), shown(luma(2))));
     assert!(near(r.light(160, 90), shown(luma(2))), "luz {} esperada {}", r.light(160, 90), shown(luma(2)));
+    assert_eq!(r.p.media.gpu_players(), 0, "sin componer por la GPU, el H.264 va por software");
     let said = r.until("FIN");
     let end = said.iter().find_map(|l| l.strip_prefix("fin true true 3.0 ")).unwrap_or_else(|| panic!("{said:?}"));
     assert_eq!(without_stalls(end), "ratechange,play,playing,pause,ended", "{end}");
     // Se pidio por rangos, sin cookies de mas ni tocar el archivo entero al saltar.
     let reqs = r.server.log.lock().unwrap().clone();
     assert!(reqs.iter().any(|q| q.starts_with("GET /clip.mp4") && q.to_ascii_lowercase().contains("range: bytes=0-")));
+    assert!(r.p.violations.is_empty(), "{:?}", r.p.violations);
+}
+
+/// Con la pagina compuesta por la GPU, como en la aplicacion, el H.264 se decodifica en su proceso
+/// de GPU, tambien despues de un salto. Se omite (y lo dice) sin decodificador por hardware.
+#[test]
+fn h264_decodes_on_the_gpu_when_the_page_is_composed_there() {
+    h264_on_the_gpu("/eventos", "tras salto", "tras salto seeking,seeked,canplay,canplaythrough 2.5 ");
+}
+
+#[test]
+fn h264_through_media_source_decodes_on_the_gpu_when_the_page_is_composed_there() {
+    h264_on_the_gpu("/mse", "salto", "salto 2.5");
+}
+
+fn h264_on_the_gpu(path: &str, seek: &str, expected: &str) {
+    let mut r = open_gpu(path, true);
+    if !r.p.gpu_incognito.dxva_h264() {
+        omitida(format_args!("sin decodificador H.264 por hardware: {:?}", r.p.gpu_incognito.status()));
+        return;
+    }
+    let on_gpu = |r: &Run| r.p.videos(r.page).first().is_some_and(|v| r.p.media.gpu_layer(r.page, v.player).is_some());
+    let said = r.until(seek);
+    assert!(said.iter().any(|l| l.starts_with(expected)), "{said:?}");
+    r.wait_for(on_gpu);
+    assert!(on_gpu(&r), "el fotograma no esta en la GPU: {said:?}");
+    assert_eq!(r.p.media.gpu_players(), 1);
+    r.until("FIN");
     assert!(r.p.violations.is_empty(), "{:?}", r.p.violations);
 }
 
@@ -1577,6 +1670,58 @@ fn detached_audio_plays_with_its_volume() {
 /// suena y se puede silenciar, `suspend()` para su reloj, cada pagina tiene un tope de salidas, y
 /// `close()` o el cambio de documento las sueltan en el navegador. Todo se espera por condiciones:
 /// con el equipo cargado solo tarda mas.
+/// El grafo se calcula en el hilo de audio: con un `alert` abierto la salida sigue sonando, y
+/// durante un script largo el reloj del contexto sigue avanzando.
+#[test]
+fn web_audio_keeps_playing_while_scripts_are_blocked() {
+    let mut r = open("/webaudio-parado");
+    r.until("LISTO");
+    r.click(500, 300);
+    // En la misma tarea que crea el contexto, el reloj ya avanza.
+    let said = r.until("NUEVO");
+    let t: f64 = said.iter().find_map(|l| l.strip_prefix("NUEVO")).and_then(|l| l.trim().parse().ok()).unwrap();
+    assert!(t >= 0.3, "{t}");
+    r.until("SUENA running");
+    r.settle("suena", |r| r.p.media.meters(r.page).first().is_some_and(|m| m.mean_energy > 0.05 && m.clock > 0.1));
+    r.click(50, 300);
+    r.settle("el dialogo", |r| r.dialog.is_some());
+    // Con el dialogo abierto: un segundo de salida no estaba calculado de antemano, y lleva tono.
+    let a = r.p.media.meters(r.page)[0];
+    r.settle("suena con el dialogo", |r| r.p.media.meters(r.page)[0].clock > a.clock + 1.0);
+    let b = r.p.media.meters(r.page)[0];
+    let energy = (b.mean_energy * b.samples as f64 - a.mean_energy * a.samples as f64) / (b.samples - a.samples) as f64;
+    assert!(energy > 0.05, "no es silencio: {a:?} {b:?}");
+    r.p.dialog_reply(r.page, r.dialog.take().unwrap(), true, None);
+    let advanced = |r: &mut Run, what: &str| -> f64 {
+        let said = r.until(what);
+        said.iter().find_map(|l| l.strip_prefix(what)).and_then(|l| l.trim().parse().ok()).unwrap()
+    };
+    // Y el reloj del contexto lo vio.
+    let t = advanced(&mut r, "TRAS-ALERTA");
+    assert!(t > 0.9, "{t}");
+    // Un bucle de dos segundos: el reloj (el de lo que ya sono) avanzo mientras, mucho mas de lo
+    // que habia calculado por delante.
+    r.click(500, 300);
+    let t = advanced(&mut r, "EN-TAREA");
+    assert!(t > 0.5, "dentro de la tarea: {t}");
+    let t = advanced(&mut r, "TRAS-BUCLE");
+    assert!(t > 0.5, "{t}");
+}
+
+#[test]
+fn a_hidden_page_keeps_its_priority_while_it_sounds() {
+    let mut r = open("/webaudio-parado");
+    r.until("LISTO");
+    r.p.set_visible(r.page, false);
+    assert!(r.p.in_background(r.page), "callada y oculta, en segundo plano");
+    r.p.set_visible(r.page, true);
+    r.click(500, 300);
+    r.until("SUENA running");
+    r.settle("suena", |r| !r.audible.is_empty());
+    r.p.set_visible(r.page, false);
+    assert!(!r.p.in_background(r.page), "oculta pero sonando");
+}
+
 #[test]
 fn web_audio_plays_through_the_browser_mixer() {
     use rsmium::host::media::MAX_AUDIO_OUTPUTS_PER_PAGE as CAP;
@@ -1730,6 +1875,20 @@ fn media_source_extensions() {
     let said = r.until("FIN");
     assert_eq!(said.last().unwrap(), "FIN true 3.0");
     assert!(r.p.violations.is_empty(), "{:?}", r.p.violations);
+    drop(r);
+
+    // Lo que tiene un usuario de verdad: con la GPU decidida, VP9 y HEVC segun lo que ella diga que
+    // decodifica; el resto, igual.
+    let mut r = open_site("/mse-tipos", false, false, gpu_on(), |_| {});
+    r.until("LISTO");
+    wait_for_gpu_formats(&mut r);
+    let (vp9, hevc) = (r.p.gpu.dxva_vp9(false).is_some(), r.p.gpu.dxva_hevc());
+    if !vp9 || !hevc {
+        omitida(format_args!("la GPU no decodifica todo (VP9 {vp9}, HEVC {hevc}); lo que no, se comprueba negado"));
+    }
+    r.click(500, 300);
+    let said = r.until("tipos");
+    assert_eq!(said.last().unwrap(), &format!("tipos true,true,true,{vp9},{hevc},false,false"), "{:?}", r.p.gpu.status());
 }
 
 /// Dos `SourceBuffer` (video y audio por separado), quitar y volver a anadir.
@@ -1927,6 +2086,7 @@ fn a_video_keeps_playing_while_a_dialog_is_open() {
     let mut r = open("/dialogo");
     r.settle("el dialogo", |r| r.dialog.is_some());
     r.settle("el reloj avanza", |r| r.p.media.meters(r.page).first().is_some_and(|m| m.clock > 1.0));
+    assert!(!r.p.videos(r.page).is_empty(), "la pagina pinto antes del aviso");
     // Y la imagen con el: llega al tercer segundo, el claro.
     r.settle("la imagen avanza", |r| near(r.light(160, 90), shown(luma(2))));
     assert!(!r.said().iter().any(|l| l == "SIGUE"), "el script no esperaba: {:?}", r.said());

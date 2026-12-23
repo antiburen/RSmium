@@ -34,6 +34,16 @@ pub enum VarKind {
     Var,
     Let,
     Const,
+    /// `using`: constante que se libera al salir de su ambito.
+    Using,
+    /// `await using`.
+    AwaitUsing,
+}
+
+impl VarKind {
+    pub fn disposes(self) -> bool {
+        matches!(self, VarKind::Using | VarKind::AwaitUsing)
+    }
 }
 
 #[derive(Clone, Copy, Debug)]

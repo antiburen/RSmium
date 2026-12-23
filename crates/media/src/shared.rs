@@ -115,7 +115,7 @@ impl<T: SharedBytes + ?Sized> SharedBytes for std::sync::Arc<T> {
     }
 }
 
-impl SharedBytes for Box<dyn SharedBytes> {
+impl<T: SharedBytes + ?Sized> SharedBytes for Box<T> {
     fn len(&self) -> usize {
         (**self).len()
     }

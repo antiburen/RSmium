@@ -15,6 +15,10 @@ pub(crate) fn after_insert(cx: &Cx, rt: &mut Runtime, parent: NodeId, nodes: &[N
     if nodes.iter().any(|n| cx.doc().element(*n).is_some_and(|e| e.is_html("source"))) {
         picture_changed(cx, rt, parent)?;
     }
+    // Aunque el `<select>` no este aun en el documento: una opcion puede llegar ya elegida.
+    for &n in nodes {
+        crate::forms::options_changed(cx, rt, parent, n);
+    }
     // Un `<track>` carga aunque su elemento de medios no este en el documento.
     if nodes.iter().any(|n| cx.doc().element(*n).is_some_and(|e| e.is_html("track"))) {
         cx.with_host(|h, d| h.text_tracks_changed(d, parent));
@@ -65,6 +69,7 @@ pub(crate) fn after_remove(cx: &Cx, rt: &mut Runtime, node: NodeId, parent: Node
     if cx.doc().element(node).is_some_and(|e| e.is_html("source")) {
         picture_changed(cx, rt, parent)?;
     }
+    crate::forms::options_changed(cx, rt, parent, node);
     if !was_connected {
         return Ok(());
     }
@@ -115,6 +120,12 @@ pub(crate) fn attribute_steps(cx: &Cx, rt: &mut Runtime, el: NodeId, local: &str
         return Ok(());
     }
     match (name.as_str(), local) {
+        ("option", "selected") => {
+            let parent = cx.doc().get(el).and_then(|x| x.parent());
+            if let Some(parent) = parent {
+                crate::forms::options_changed(cx, rt, parent, el);
+            }
+        }
         ("details", "open") if old.is_some() != value.is_some() => {
             let (o, n) = if value.is_some() { ("closed", "open") } else { ("open", "closed") };
             crate::eventloop::queue_toggle(cx, rt, el, o, n)?;

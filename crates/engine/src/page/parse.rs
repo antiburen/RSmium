@@ -74,6 +74,7 @@ impl Doc {
         });
         let dom = match window {
             Some(mut s) => {
+                s.window.set_on_screen(env.visible);
                 for h in &csp_report_only {
                     s.window.add_csp_report_only(h);
                 }
@@ -95,6 +96,9 @@ impl Doc {
             frame_at: None,
             scroll_seen: (0.0, 0.0),
             observed: (u64::MAX, (0.0, 0.0)),
+            observers: false,
+            watch: Default::default(),
+            input_waiting: false,
             console_quota: (now, crate::scripted::CONSOLE_BURST),
             draining: false,
             visited: Rc::default(),

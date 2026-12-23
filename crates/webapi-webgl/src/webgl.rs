@@ -196,11 +196,18 @@ impl GlCtx {
     }
     /// Entrega lo pendiente. Falso si el contexto se perdio.
     fn send(&mut self) -> bool {
+        self.hand_over(false)
+    }
+    /// Como [`Self::send`] sin esperar a saber como fue (`flush`, `fenceSync`).
+    fn post(&mut self) -> bool {
+        self.hand_over(true)
+    }
+    fn hand_over(&mut self, no_wait: bool) -> bool {
         if self.pending.is_empty() || self.lost {
             return !self.lost;
         }
         let data = std::mem::take(&mut self.pending);
-        let ok = self.backend.as_mut().is_some_and(|b| b.submit(&data));
+        let ok = self.backend.as_mut().is_some_and(|b| if no_wait { b.post(&data) } else { b.submit(&data) });
         if !ok {
             self.lost = true;
         }
@@ -664,11 +671,27 @@ fn obj_id(cx: &Cx, d: u64, a: ObjArg) -> Option<u32> {
     }
 }
 
-/// Bytes de un `ArrayBuffer`, `SharedArrayBuffer` o una vista, con su clase (todo WebGL admite
-/// memoria compartida, `[AllowShared]`: se copia).
-fn view_bytes(rt: &Runtime, v: Value) -> Option<(&'static str, Vec<u8>)> {
-    let ty = rt.typed_array_type(v).unwrap_or("ArrayBuffer");
-    rt.allow_shared_bytes(v).map(|b| (ty, b.into_owned()))
+/// [`number_list`] del argumento `at` seguido de `srcOffset` y `srcLength` (argumentos `off` y
+/// `off + 1`), copiando de un typed array solo ese tramo: con la memoria de WebAssembly la vista
+/// es el monton entero. `None`: error ya anotado.
+#[allow(clippy::too_many_arguments)]
+fn number_window(cx: &Cx, rt: &mut Runtime, call: &CallInfo, at: usize, off: usize, float: bool, what: &str, d: u64) -> Res<Option<Vec<u32>>> {
+    let v = call.arg(at);
+    let want = if float { "Float32Array" } else { "Int32Array" };
+    if rt.typed_array_type(v) == Some(want)
+        && let Some(bytes) = rt.allow_shared_len(v)
+    {
+        let Some((from, n)) = v2::src_bounds(cx, rt, call, off, bytes / 4, d) else { return Ok(None) };
+        let b = rt.allow_shared_range(v, from * 4, n * 4).unwrap_or_default();
+        return Ok(Some(words(&b)));
+    }
+    let list = number_list(cx, rt, v, float, what)?;
+    Ok(v2::src_range(cx, rt, call, off, list, d))
+}
+
+/// Palabras de 32 bits de unos bytes.
+fn words(b: &[u8]) -> Vec<u32> {
+    b.as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes(*c)).collect()
 }
 
 /// Lista de numeros de un typed array del tipo dado o de una secuencia.
@@ -678,7 +701,7 @@ fn number_list(cx: &Cx, rt: &mut Runtime, v: Value, float: bool, what: &str) -> 
         && t == want
     {
         let b = rt.allow_shared_bytes(v).unwrap_or_default();
-        return Ok(b.as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes(*c)).collect());
+        return Ok(words(&b));
     }
     if rt.is_array_value(v) || (v.is_object() && rt.typed_array_type(v).is_some()) {
         let lv = get(cx, rt, v, "length")?;
@@ -943,16 +966,15 @@ fn uniform(cx: &Cx, rt: &mut Runtime, call: &CallInfo, kind: UKind, vector: bool
             });
             return UNDEF;
         }
-        let list = number_list(cx, rt, call.arg(2), true, what)?;
-        let Some(list) = v2::src_range(cx, rt, call, 3, list, d) else { return UNDEF };
+        let Some(list) = number_window(cx, rt, call, 2, 3, true, what, d)? else { return UNDEF };
         if transpose { rsm_webgl::pixels::transpose(kind, list) } else { list }
     } else if vector {
-        let list = number_list(cx, rt, call.arg(1), matches!(kind, UKind::Float(_)), what)?;
+        let float = matches!(kind, UKind::Float(_));
         if webgl2 {
-            let Some(list) = v2::src_range(cx, rt, call, 2, list, d) else { return UNDEF };
+            let Some(list) = number_window(cx, rt, call, 1, 2, float, what, d)? else { return UNDEF };
             list
         } else {
-            list
+            number_list(cx, rt, call.arg(1), float, what)?
         }
     } else {
         let mut v = Vec::with_capacity(n);

@@ -65,6 +65,7 @@ impl Document {
             }
         }
         self.version += 1;
+        self.children_changed(parent, child, true);
         self.shadow_after_link(parent, child);
     }
 
@@ -90,7 +91,22 @@ impl Document {
             }
         }
         self.version += 1;
+        self.children_changed(parent, id, false);
         self.shadow_after_unlink(parent, id);
+        self.reset_form_owners(id);
+    }
+
+    /// Al quitar un subarbol se deshace lo que el parser asocio a traves de su borde (un control
+    /// dentro y su formulario fuera, o al reves).
+    fn reset_form_owners(&mut self, removed: NodeId) {
+        if self.form_owners.is_empty() {
+            return;
+        }
+        let inside = |n| n == removed || self.ancestors(n).any(|a| a == removed);
+        let gone: Vec<NodeId> = self.form_owners.iter().filter(|&(&c, &f)| inside(c) != inside(f)).map(|(&c, _)| c).collect();
+        for c in gone {
+            self.form_owners.remove(&c);
+        }
     }
 
     /// Separa y libera el nodo con todo su subarbol, incluido el contenido de `<template>`.

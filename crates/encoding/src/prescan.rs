@@ -251,10 +251,12 @@ mod tests {
     #[test]
     fn prescan_hostile_is_linear() {
         let input: Vec<u8> = b"<meta content=charsetcharsetcharset".repeat(30_000);
-        let t = std::time::Instant::now();
+        // CPU de este hilo, no reloj: un equipo cargado no es un algoritmo cuadratico.
+        let cpu = || rsm_sys::process::current_thread_cpu_time().unwrap();
+        let t = cpu();
         let _ = prescan(&input);
         let junk = b"<a <b <!x <meta a=b ".repeat(50_000);
         let _ = prescan(&junk);
-        assert!(t.elapsed().as_secs() < 5);
+        assert!((cpu() - t).as_secs() < 5);
     }
 }

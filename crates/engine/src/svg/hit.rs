@@ -185,9 +185,7 @@ impl Renderer<'_> {
         if mode(st).is_none() {
             return false;
         }
-        self.text_chunks(n, st).iter().any(|c| {
-            c.runs.iter().any(|(_, _, s)| within(c.rect(s), p) && mode(s).is_some_and(|m| m.fill || m.stroke || painted(&s.fill) || painted(&s.stroke)))
-        })
+        self.layout_text(n, st).hit(p, |s| mode(s).is_some_and(|m| m.fill || m.stroke || painted(&s.fill) || painted(&s.stroke)))
     }
 }
 
@@ -222,7 +220,7 @@ fn mode(st: &State) -> Option<Mode> {
     })
 }
 
-fn within(r: Rect, p: Point) -> bool {
+pub(super) fn within(r: Rect, p: Point) -> bool {
     p.x >= r.x && p.y >= r.y && p.x <= r.x + r.w && p.y <= r.y + r.h
 }
 

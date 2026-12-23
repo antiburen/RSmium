@@ -13,6 +13,20 @@ fn solo() -> MutexGuard<'static, ()> {
     M.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Espera a que no quede ningun hilo de WebCrypto. A los que hay solo les queda CPU (cada operacion
+/// en curso tiene un trabajo acotado), asi que se acota la CPU que gasta el proceso mientras tanto,
+/// no lo que tardan en un equipo cargado (RULES, regla 9); el tope de reloj solo protege de un hilo
+/// parado, que no gasta nada.
+fn sin_hilos(que: &str) {
+    let cpu = || rsm_sys::process::current_cpu_time().unwrap();
+    let (desde, end) = (cpu(), Instant::now() + Duration::from_secs(900));
+    while rsm_webapi_crypto::jobs::live_threads() > 0 {
+        let gastada = cpu() - desde;
+        assert!(gastada < Duration::from_secs(120) && Instant::now() < end, "{que} (CPU {gastada:?})");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// Una PBKDF2 de 2^32 iteraciones se rechaza; con la mayor permitida en curso, al soltar la ventana
 /// los hilos del grupo acaban en un tiempo acotado (antes seguian minutos o para siempre).
 #[test]
@@ -40,13 +54,7 @@ fn al_soltar_la_ventana_los_hilos_terminan() {
     assert_eq!(js(&mut w, "log.join()"), "enorme OperationError");
     assert!(rsm_webapi_crypto::jobs::live_threads() > 0, "las operaciones grandes deberian estar en curso");
     drop(w);
-    // Cada operacion esta acotada (unos segundos de CPU): el plazo es generoso y no depende de la carga
-    // salvo en lo que tarda, que es lo que se comprueba que termina.
-    let end = Instant::now() + Duration::from_secs(120);
-    while rsm_webapi_crypto::jobs::live_threads() > 0 {
-        assert!(Instant::now() < end, "los hilos de WebCrypto siguen vivos tras soltar la ventana");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    sin_hilos("los hilos de WebCrypto siguen vivos tras soltar la ventana");
 }
 
 /// Suelta la retencion de los hilos de WebCrypto aunque la prueba falle a medias.
@@ -66,6 +74,9 @@ impl Drop for Release {
 fn tope_por_ventana_y_turnos_entre_ventanas() {
     use rsm_webapi_crypto::jobs;
     let _solo = solo();
+    // El grupo es de todo el proceso: lo que la otra prueba dejara en curso (si ha fallado) ocuparia
+    // hilos y contaria en `executing`.
+    sin_hilos("quedan operaciones de otra prueba");
     let opts = || rsm_webapi::WindowOptions { url: "https://example.test/a.html".into(), ..Default::default() };
     // PBKDF2 de mas de 10 000 iteraciones: va al grupo de hilos.
     const PEDIR: &str = r#"

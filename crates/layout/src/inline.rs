@@ -123,6 +123,8 @@ struct Builder {
     after_space: bool,
     /// Ultimo caracter forma parte de una palabra, para `capitalize`.
     in_word: bool,
+    /// Lo que se escribe en lugar de cada caracter del texto en curso (`-webkit-text-security`).
+    mask: Option<char>,
 }
 
 impl Builder {
@@ -137,6 +139,11 @@ impl Builder {
     fn push_char(&mut self, c: char, bx: u32, dom: usize) {
         let at = self.c.text.len() as u32;
         let dom = dom as u32;
+        // Oculto, tambien los espacios: solo quedan los saltos conservados.
+        let c = match self.mask {
+            Some(m) if c != '\n' => m,
+            _ => c,
+        };
         let contiguous = self.c.map.last().is_some_and(|m| m.bx == bx && dom.wrapping_sub(m.dom) == at.wrapping_sub(m.at));
         if !contiguous {
             self.c.map.push(MapSeg { at, bx, dom });
@@ -150,6 +157,7 @@ impl Builder {
         let keep_spaces = matches!(mode, W::Preserve | W::BreakSpaces | W::PreserveSpaces);
         let keep_lines = matches!(mode, W::Preserve | W::PreserveBreaks | W::BreakSpaces);
         let transform = st.text.text_transform;
+        self.mask = st.rare.webkit_text_security.mask();
         let mut start = self.c.text.len() as u32;
         for (i, c) in s.char_indices() {
             if c == '\n' && keep_lines {
@@ -222,6 +230,7 @@ impl Builder {
         if self.c.text.len() as u32 > start {
             self.item(ItemType::Text, bx, start);
         }
+        self.mask = None;
     }
 }
 
@@ -275,7 +284,7 @@ impl Engine<'_> {
 
     fn prepare_inline(&mut self, b: u32) -> InlineContent {
         let base = self.t.b(b).style.clone();
-        let mut w = Builder { c: InlineContent::default(), open: Vec::new(), after_space: true, in_word: false };
+        let mut w = Builder { c: InlineContent::default(), open: Vec::new(), after_space: true, in_word: false, mask: None };
         for i in 0..self.t.b(b).seq.len() {
             let s = self.t.b(b).seq[i];
             let x = self.t.b(s.bx);

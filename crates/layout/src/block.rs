@@ -4,7 +4,7 @@
 //! se atraviesan depende solo del estilo y del arbol, asi que basta una pasada.
 
 use crate::classify::pct_height;
-use crate::engine::{Engine, contained, margins, padding, ratio_of, rtl};
+use crate::engine::{Engine, margins, padding, ratio_of, rtl};
 use crate::fragment::*;
 use crate::geom::{Rect, Sides, snap};
 use crate::lines::{LineArea, LineOut};
@@ -248,12 +248,14 @@ impl Engine<'_> {
         if is_root && let Some(y) = bfc.clamped {
             flow.y = y;
         }
-        if contained(&st).1 || st.layout.content_visibility == ContentVisibility::Hidden {
-            flow.y = area.y;
+        if let Some(h) = self.contained_height(b) {
+            flow.y = area.y + h;
         }
         let auto_h = flow.y.max(area.y) + e.b + gutter.1;
         let h = match (cs.h, spec, by_ratio) {
             (Some(h), _, _) => h.max(e.ver()),
+            // En una celda `height` es un minimo: el contenido no la desborda (CSS 2.1, 17.5.3).
+            (_, Some(h), _) if flags & CELL != 0 => h.max(auto_h),
             (_, Some(h), _) => h,
             (_, _, Some(r)) => {
                 let free = st.layout.min_height == Size::Auto && !self.scrolls(b);
@@ -330,7 +332,11 @@ impl Engine<'_> {
         if any {
             r.w += pd.r;
             r.h += pd.b;
-            f.overflow = f.overflow.union(r);
+            // Si junto al area de relleno sigue sin ancho o sin alto, no cuenta, como en Chrome.
+            let all = f.overflow.union(r);
+            if all.w > 0.0 && all.h > 0.0 {
+                f.overflow = all;
+            }
         }
     }
 
@@ -541,7 +547,7 @@ impl Engine<'_> {
             // Los margenes pueden quedar bajo los flotados; la caja de borde, no.
             let (ml, mr) = if free { (u.l, u.r) } else { (u.l.max(l - l0) - (l - l0), u.r.max(r0 - r) - (r0 - r)) };
             let avail = (r - l - ml - mr).max(0.0);
-            let w = if replaced { self.replaced_size(c, a.w, a.cb_h, avail).0 } else { self.used_width(c, avail, false, (a.w, a.cb_h)) };
+            let w = if replaced { self.replaced_size(c, a.w, a.cb_h, avail).0 } else { self.used_width(c, avail, self.t.b(c).is(FIT), (a.w, a.cb_h)) };
             let id = self.layout(c, &Constraint::new(w, a.w, a.cb_h));
             let w = self.f.get(id).w;
             if !free

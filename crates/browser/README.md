@@ -24,6 +24,12 @@ IndexedDB, media), `renderer` (renderer process), `media` (media process), `prof
 `cargo test -p rsmium` (real processes: `tests/processes.rs`, `frames.rs`, `idb.rs`, `media.rs`,
 `autofill.rs`). Smoke: `-p rsmium --test processes`. Test servers only on 127.0.0.1.
 
+`tests/wpt.rs` runs web-platform-tests (an external copy, never in the repository) on the browser's processes, frames
+included: `RSM_WPT_DIR` (the copy) and `RSM_WPT_DIRS` (folders or files), or `cargo x suites --solo wpt-browser`.
+The runner (`tests/wpt_runner/`) is a loopback HTTP proxy, so no WPT host name is ever resolved, with no windows and no
+sound. `RSM_WPT_INFORME=<file>` writes every subtest, `RSM_WPT_HILOS` sets how many files run at once (4) and
+`RSM_WPT_CHROME=<chrome>` runs the same files headless in another browser, to compare.
+
 ## Key files
 the broker in `rsm-host` (`crates/host`), `src/renderer/`,
-`src/app/mod.rs`, `src/app/window.rs`, `src/app/permissions.rs` (site permissions per profile and the prompt queue), `src/commands.rs` (menus and shortcuts), `src/omnibox.rs`, `src/profile.rs`.
+`tests/wpt_runner/` (WPT runner), `src/app/mod.rs`, `src/app/window.rs`, `src/app/permissions.rs` (site permissions per profile and the prompt queue), `src/commands.rs` (menus and shortcuts), `src/omnibox.rs`, `src/profile.rs`.

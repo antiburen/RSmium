@@ -10,6 +10,13 @@
 use rsm_media::vp9;
 use rsm_sys::gpu::{Device, Driver, HwCodec, HwDecoder, hw_buffer};
 
+/// Dice que la prueba (o parte de ella) se omite. Por `stderr` directo: lo de `println!` y
+/// `eprintln!` lo retiene el arnes y una omitida pasaria por verde. `cargo x probar` las lista.
+fn omitida(motivo: impl std::fmt::Display) {
+    let prueba = std::thread::current().name().unwrap_or("?").to_string();
+    let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("OMITIDA {prueba}: {motivo}\n"));
+}
+
 fn md5(bytes: &[&[u8]]) -> String {
     let mut h = rsm_sys::crypto::Hasher::new(rsm_sys::crypto::HashAlg::Md5).expect("md5");
     for b in bytes {
@@ -126,18 +133,18 @@ fn expected(md5: &str) -> Vec<(String, usize, usize)> {
 #[test]
 fn vp9_dxva_official_vectors() {
     let Ok(dir) = std::env::var("RSM_VP9_VECTORES") else {
-        println!("OMITIDA: sin RSM_VP9_VECTORES");
+        omitida("sin RSM_VP9_VECTORES");
         return;
     };
     let dev = match Device::create(Driver::Hardware, true) {
         Ok(d) if !d.adapter().is_ok_and(|a| a.software) => d,
         _ => {
-            println!("OMITIDA: sin GPU de hardware");
+            omitida("sin GPU de hardware");
             return;
         }
     };
     if !dev.supports_hw_codec(HwCodec::Vp9Profile0) {
-        println!("OMITIDA: la GPU no decodifica VP9");
+        omitida("la GPU no decodifica VP9");
         return;
     }
     let filter = std::env::var("RSM_VP9_FILTRO").unwrap_or_default();

@@ -1487,6 +1487,11 @@ impl Window {
         self.st.hwnd()
     }
 
+    /// La ventana como duena de un dialogo de claves de acceso que se abre desde otro hilo.
+    pub fn passkey_owner(&self) -> crate::webauthn::Owner {
+        crate::webauthn::Owner(self.st.hwnd() as usize)
+    }
+
     pub fn set_title(&self, title: &str) {
         let w: Vec<u16> = title.encode_utf16().filter(|&c| c != 0).chain(std::iter::once(0)).collect();
         // SAFETY: cadena terminada en NUL.

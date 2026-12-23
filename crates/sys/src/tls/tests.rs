@@ -98,9 +98,11 @@ fn tiempo_de_espera_en_handshake() {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = l.local_addr().unwrap();
     let h = thread::spawn(move || {
-        let (s, _) = l.accept().unwrap();
-        thread::sleep(Duration::from_millis(800));
-        drop(s);
+        let (mut s, _) = l.accept().unwrap();
+        // No contesta nunca: lee hasta que el cliente se rinde y cierra.
+        s.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
+        let mut b = [0u8; 4096];
+        while matches!(s.read(&mut b), Ok(n) if n > 0) {}
     });
     let s = TcpStream::connect(addr).unwrap();
     s.set_read_timeout(Some(Duration::from_millis(200))).unwrap();

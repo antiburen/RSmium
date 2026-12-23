@@ -6,7 +6,9 @@ AsyncChannel:: fn close(&self)
 AsyncChannel:: fn is_alive(&self) -> bool
 AsyncChannel:: fn queued_bytes(&self) -> usize
 AsyncChannel:: fn send(&self, msg: Vec<u8>) -> Result<(), IpcError>
+AsyncChannel:: fn send_below(&self, msg: Vec<u8>, ceiling: usize) -> Result<(), IpcError>
 AsyncChannel:: fn send_control(&self, msg: Vec<u8>) -> Result<(), IpcError>
+AsyncChannel:: fn stalled(&self) -> bool
 AsyncChannel:: fn when_below(&self, low: usize, f: impl FnOnce() + Send + 'static)
 AudioDecoder:: fn aac(rate: u32, channels: u32, config: &[u8]) -> io::Result<AudioDecoder>
 AudioDecoder:: fn channels(&self) -> u32
@@ -30,6 +32,9 @@ AudioOutput:: fn start(&self) -> io::Result<()>
 AudioOutput:: fn stop(&self) -> io::Result<()>
 AudioOutput:: fn write(&self, samples: &[f32]) -> io::Result<usize>
 Buffer:: fn size(&self) -> u32
+Cancel:: fn arm(&self, hook: impl Fn() + Send + 'static) -> Option<Armed<'_>>
+Cancel:: fn cancel(&self)
+Cancel:: fn cancelled(&self) -> bool
 Channel:: fn close(&self)
 Channel:: fn is_broken(&self) -> bool
 Channel:: fn limits(&self) -> Limits
@@ -146,7 +151,6 @@ MediaWriter:: fn add_hevc(&mut self, width: u32, height: u32, fps: u32, bitrate:
 MediaWriter:: fn add_mp3(&mut self, rate: u32, channels: u32) -> io::Result<u32>
 MediaWriter:: fn create(path: &Path) -> io::Result<MediaWriter>
 MediaWriter:: fn create_fragmented(path: &Path) -> io::Result<MediaWriter>
-MediaWriter:: fn create_fragmented_with_hardware(path: &Path) -> io::Result<MediaWriter>
 MediaWriter:: fn create_with_hardware(path: &Path) -> io::Result<MediaWriter>
 MediaWriter:: fn finish(mut self) -> io::Result<()>
 MediaWriter:: fn write(&mut self, stream: u32, data: &[u8], time: i64, duration: i64) -> io::Result<()>
@@ -155,10 +159,13 @@ NamedProbe:: fn names_user(&self) -> io::Result<bool>
 NamedProbe:: fn open(tag: &str) -> (bool, bool)
 NamedProbe:: fn open_in(dir: &str, tag: &str) -> (bool, bool)
 NamedProbe:: fn owner_rights(&self) -> io::Result<Option<u32>>
+Owner:: const NONE: Owner = Owner(0)
 Packet:: fn duration(&self) -> i64
 Packet:: fn new(stream: u32, data: &[u8], time: i64, duration: i64, keyframe: bool) -> io::Result<Packet>
 Packet:: fn size(&self) -> usize
 Packet:: fn to_vec(&self) -> io::Result<Vec<u8>>
+Patience:: fn new(now: Instant) -> Patience
+Patience:: fn round(&mut self, asked: Duration, now: Instant) -> Duration
 Presenter:: fn back_buffer(&self) -> io::Result<Texture>
 Presenter:: fn new(device: &Device, window: &Window, width: u32, height: u32) -> io::Result<Presenter>
 Presenter:: fn present(&self, vsync: bool) -> io::Result<()>
@@ -171,6 +178,9 @@ Process:: fn set_background(&self, background: bool) -> io::Result<()>
 Program:: fn blit(device: &Device) -> io::Result<Program>
 ReauthPrompt:: fn config(&self) -> io::Result<PromptConfig>
 ReauthPrompt:: fn show(&self, owner: Option<&Window>) -> io::Result<Reauth>
+Receiver:: fn recv(&self) -> Result<T, RecvError>
+Receiver:: fn recv_timeout(&self, timeout: Duration, precise: bool) -> Result<T, RecvTimeoutError>
+Receiver:: fn try_recv(&self) -> Result<T, TryRecvError>
 Rect:: const fn new(x: i32, y: i32, width: i32, height: i32) -> Rect
 Rect:: fn contains(&self, x: i32, y: i32) -> bool
 Rect:: fn intersect(&self, o: &Rect) -> Option<Rect>
@@ -181,6 +191,7 @@ SandboxedProcess:: fn pid(&self) -> u32
 SandboxedProcess:: fn set_background(&self, background: bool) -> io::Result<()>
 SandboxedProcess:: fn set_realtime_media(&self) -> io::Result<()>
 SandboxedProcess:: fn wait(&self, timeout: Option<Duration>) -> io::Result<Option<u32>>
+Sender:: fn send(&self, message: T) -> Result<(), SendError<T>>
 SharedMemory:: fn access(&self) -> SharedAccess
 SharedMemory:: fn atomic_u32(&self, offset: usize) -> io::Result<&AtomicU32>
 SharedMemory:: fn atomic_u64(&self, offset: usize) -> io::Result<&AtomicU64>
@@ -256,6 +267,7 @@ Window:: fn new(el: &EventLoop, attrs: &WindowAttributes) -> io::Result<Window>
 Window:: fn new_floating(el: &EventLoop, title: &str, rect: Rect, min_size: (u32, u32), topmost: bool) -> io::Result<Window>
 Window:: fn new_popup(el: &EventLoop, owner: &Window, rect: Rect, background: u32) -> io::Result<Window>
 Window:: fn outer_rect(&self) -> Rect
+Window:: fn passkey_owner(&self) -> crate::webauthn::Owner
 Window:: fn present(&self, frame: &Frame<'_>, damage: &[Rect]) -> io::Result<()>
 Window:: fn refresh_rate(&self) -> Option<u32>
 Window:: fn request_redraw(&self)
@@ -278,7 +290,9 @@ Window:: fn unlock_pointer(&self)
 alloc: fn live() -> usize
 alloc: fn peak() -> usize
 alloc: fn reset_peak()
+alloc: fn thread_bytes() -> isize
 alloc: struct Counting
+alloc: struct ThreadCounting
 crypto: HashAlg::Md5
 crypto: HashAlg::Sha1
 crypto: HashAlg::Sha256
@@ -346,6 +360,7 @@ gpu: fn library_steps() -> Vec<(&'static str, String)>
 gpu: use compose::{Compositor, GlAlpha, Quad, Source, VideoTexture, gl_layer_usable, yuv_matrix}
 gpu: use d3d::{AdapterInfo, BLIT_HLSL, Device, Driver, Program, ShaderStage, SharedTexture, Texture, compile, receive_shared_handle}
 gpu: use present::{Presenter, SurfaceProducer, SurfaceView, composition_device}
+gpu: use refuse::refuse_library_load
 gpu: use vdec::{HwCodec, HwDecoder, buffer as hw_buffer}
 gpu::compose: GlAlpha::Opaque
 gpu::compose: GlAlpha::Premultiplied
@@ -618,6 +633,7 @@ gpu::present: fn composition_device(device: &Device) -> io::Result<()>
 gpu::present: struct Presenter
 gpu::present: struct SurfaceProducer
 gpu::present: struct SurfaceView
+gpu::refuse: fn refuse_library_load(importer: &str, library: &str) -> io::Result<()>
 gpu::vdec: HwCodec::HevcMain
 gpu::vdec: HwCodec::HevcMain10
 gpu::vdec: HwCodec::Vp9Profile0
@@ -636,6 +652,7 @@ impl AsyncChannel
 impl AudioDecoder
 impl AudioOutput
 impl Buffer
+impl Cancel
 impl Channel
 impl CivilTime
 impl Codec
@@ -647,6 +664,7 @@ impl Default for SandboxConfig
 impl Default for WindowAttributes
 impl Demuxer
 impl Device
+impl Drop for Armed<'_>
 impl Drop for AsyncChannel
 impl Drop for Demuxer
 impl Drop for EcPrivate
@@ -669,7 +687,9 @@ impl HwDecoder
 impl LowMemoryMonitor
 impl MediaWriter
 impl NamedProbe
+impl Owner
 impl Packet
+impl Patience
 impl Presenter
 impl Process
 impl Program
@@ -705,7 +725,11 @@ impl<S: Read + Write> Read for TlsStream<S>
 impl<S: Read + Write> TlsStream<S>
 impl<S: Read + Write> Write for TlsStream<S>
 impl<S> fmt::Debug for TlsStream<S>
-ipc: use channel::{AsyncChannel, Channel, IpcError, Limits}
+impl<T> Clone for Sender<T>
+impl<T> Drop for Sender<T>
+impl<T> Receiver<T>
+impl<T> Sender<T>
+ipc: use channel::{AsyncChannel, Channel, IpcError, Limits, Patience}
 ipc: use shm::{FrozenMemory, SharedAccess, SharedHandle, SharedMemory}
 ipc::channel: IpcError::Broken
 ipc::channel: IpcError::Closed
@@ -724,6 +748,7 @@ ipc::channel: enum IpcError
 ipc::channel: struct AsyncChannel
 ipc::channel: struct Channel
 ipc::channel: struct Limits
+ipc::channel: struct Patience
 ipc::shm: SharedAccess::ReadOnly
 ipc::shm: SharedAccess::ReadWrite
 ipc::shm: enum SharedAccess
@@ -835,6 +860,8 @@ mod sandbox
 mod system
 mod time
 mod tls
+mod wait
+mod webauthn
 mod window
 mod window::auth
 mod window::clipboard
@@ -860,6 +887,7 @@ process: fn lower_current_thread() -> io::Result<()>
 process: fn memory_usage(process: BorrowedHandle<'_>) -> io::Result<MemoryUsage>
 process: fn priority_class(process: BorrowedHandle<'_>) -> io::Result<u32>
 process: fn raise_current_thread() -> io::Result<()>
+process: fn set_audio_thread() -> io::Result<bool>
 process: fn set_background(process: BorrowedHandle<'_>, background: bool) -> io::Result<()>
 process: fn set_realtime_media(process: BorrowedHandle<'_>) -> io::Result<()>
 process: fn system_busy_time() -> io::Result<std::time::Duration>
@@ -992,9 +1020,84 @@ tls: struct CertificateInfo
 tls: struct ConnectionInfo
 tls: struct TlsStream<S>
 unsafe impl GlobalAlloc for Counting
+unsafe impl GlobalAlloc for ThreadCounting
 unsafe impl Send for Hasher
 unsafe impl Send for SharedMemory
 unsafe impl Sync for SharedMemory
+wait: const SOON: Duration
+wait: fn channel<T>() -> (Sender<T>, Receiver<T>)
+wait: struct Receiver<T>
+wait: struct Sender<T>
+webauthn: Asserted.authenticator_data: Vec<u8>
+webauthn: Asserted.credential_id: Vec<u8>
+webauthn: Asserted.signature: Vec<u8>
+webauthn: Asserted.used_transport: u32
+webauthn: Asserted.user_handle: Vec<u8>
+webauthn: Attachment::Any
+webauthn: Attachment::CrossPlatform
+webauthn: Attachment::Platform
+webauthn: Attested.attestation_object: Vec<u8>
+webauthn: Attested.authenticator_data: Vec<u8>
+webauthn: Attested.credential_id: Vec<u8>
+webauthn: Attested.resident_key: Option<bool>
+webauthn: Attested.transports: Option<u32>
+webauthn: Attested.used_transport: u32
+webauthn: Authenticator: fn get_assertion(&self, owner: Owner, req: &GetRequest, cancel: &Cancel) -> Result<Asserted, Failure>
+webauthn: Authenticator: fn make_credential(&self, owner: Owner, req: &MakeRequest, cancel: &Cancel) -> Result<Attested, Failure>
+webauthn: Authenticator: fn platform_available(&self, private_mode: bool) -> bool
+webauthn: Conveyance::Direct
+webauthn: Conveyance::Indirect
+webauthn: Conveyance::None
+webauthn: Credential.id: Vec<u8>
+webauthn: Credential.transports: u32
+webauthn: Failure::Constraint
+webauthn: Failure::InvalidState
+webauthn: Failure::NotAllowed
+webauthn: Failure::NotSupported
+webauthn: Failure::Unknown
+webauthn: GetRequest.allow: Vec<Credential>
+webauthn: GetRequest.client_data_json: Vec<u8>
+webauthn: GetRequest.private_mode: bool
+webauthn: GetRequest.rp_id: String
+webauthn: GetRequest.timeout_ms: u32
+webauthn: GetRequest.user_verification: Requirement
+webauthn: MakeRequest.algorithms: Vec<i32>
+webauthn: MakeRequest.attachment: Attachment
+webauthn: MakeRequest.attestation: Conveyance
+webauthn: MakeRequest.client_data_json: Vec<u8>
+webauthn: MakeRequest.exclude: Vec<Credential>
+webauthn: MakeRequest.private_mode: bool
+webauthn: MakeRequest.resident_key: Requirement
+webauthn: MakeRequest.rp_id: String
+webauthn: MakeRequest.rp_name: String
+webauthn: MakeRequest.timeout_ms: u32
+webauthn: MakeRequest.user_display_name: String
+webauthn: MakeRequest.user_id: Vec<u8>
+webauthn: MakeRequest.user_name: String
+webauthn: MakeRequest.user_verification: Requirement
+webauthn: Requirement::Discouraged
+webauthn: Requirement::Preferred
+webauthn: Requirement::Required
+webauthn: const TRANSPORT_BLE: u32
+webauthn: const TRANSPORT_HYBRID: u32
+webauthn: const TRANSPORT_INTERNAL: u32
+webauthn: const TRANSPORT_NFC: u32
+webauthn: const TRANSPORT_SMART_CARD: u32
+webauthn: const TRANSPORT_USB: u32
+webauthn: enum Attachment
+webauthn: enum Conveyance
+webauthn: enum Failure
+webauthn: enum Requirement
+webauthn: fn system() -> Option<Arc<dyn Authenticator>>
+webauthn: struct Armed<'a>(&'a Cancel)
+webauthn: struct Asserted
+webauthn: struct Attested
+webauthn: struct Cancel(Arc<CancelState>)
+webauthn: struct Credential
+webauthn: struct GetRequest
+webauthn: struct MakeRequest
+webauthn: struct Owner(pub(crate) usize)
+webauthn: trait Authenticator: Send + Sync + std::fmt::Debug
 window: fn prefers_reduced_motion() -> bool
 window: fn visible_window_titles(patterns: &[&str]) -> io::Result<Vec<String>>
 window: fn wait_for_vblank() -> io::Result<()>
@@ -1020,21 +1123,27 @@ window::auth: enum Reauth
 window::auth: fn available() -> bool
 window::auth: struct PromptConfig
 window::auth: struct ReauthPrompt
+window::clipboard: Contents.html: Option<String>
+window::clipboard: Contents.image: Option<Image>
+window::clipboard: Contents.text: Option<String>
 window::clipboard: const MAX_CLIPBOARD_BYTES: usize
 window::clipboard: const MAX_IMAGE_SIDE: u32
 window::clipboard: fn build_cf_html(fragment: &str) -> Vec<u8>
 window::clipboard: fn clear() -> io::Result<()>
 window::clipboard: fn dib_to_image(d: &[u8]) -> Option<Image>
+window::clipboard: fn get_contents(image: bool) -> io::Result<Contents>
 window::clipboard: fn get_html() -> io::Result<Option<String>>
 window::clipboard: fn get_image() -> io::Result<Option<Image>>
 window::clipboard: fn get_text() -> io::Result<Option<String>>
 window::clipboard: fn image_to_dibv5(img: &Image) -> Option<Vec<u8>>
 window::clipboard: fn parse_cf_html(data: &[u8]) -> Option<String>
 window::clipboard: fn sequence_number() -> io::Result<u32>
+window::clipboard: fn set_contents(contents: &Contents) -> io::Result<()>
 window::clipboard: fn set_html(fragment: &str, alt_text: Option<&str>) -> io::Result<()>
 window::clipboard: fn set_image(img: &Image) -> io::Result<()>
 window::clipboard: fn set_secret_text(text: &str) -> io::Result<u32>
 window::clipboard: fn set_text(text: &str) -> io::Result<()>
+window::clipboard: struct Contents
 window::dialog: FileFilter.name: String
 window::dialog: FileFilter.patterns: String
 window::dialog: fn open_files(owner: Option<&Window>, title: &str, filters: &[FileFilter], multiple: bool) -> io::Result<Vec<PathBuf>>

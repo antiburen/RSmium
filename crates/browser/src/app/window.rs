@@ -1363,6 +1363,12 @@ impl BrowserWindow {
             if c == Cmd::Stop && !self.tab().loading {
                 // Esc sin carga: va a la pagina.
             } else {
+                // Las de edicion, como en Chrome, las ve antes la pagina y puede cancelarlas: va
+                // la tecla y detras la orden.
+                let edits = matches!(c, Cmd::Paste | Cmd::Edit(_));
+                if content && edits && self.page_input_allowed() {
+                    out.push(Cmd::PageInput(InputEvent::Key { key: k.key, scancode: k.scancode, pressed: true, repeat: k.repeat, mods: mods(k.mods) }));
+                }
                 out.push(c);
                 return;
             }

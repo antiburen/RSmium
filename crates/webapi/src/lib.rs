@@ -20,7 +20,7 @@
 //!
 //! Estas API faltan de verdad (`'x' in window` es falso): `WebSocket`,
 //! `EventSource`, `SharedWorker`, Cache API, service workers,
-//! `navigator.clipboard`, `FontFace`, geolocalizacion,
+//! `FontFace`, geolocalizacion,
 //! dispositivos, notificaciones, WebRTC, WebGL (`getContext('webgl')` devuelve null;
 //! el contexto 2D esta en el modulo `canvas`), Media Source Extensions, pistas de texto,
 //! Web Animations, `FileList`, fullscreen, popover, `moveBefore`,
@@ -54,7 +54,7 @@
 // reexporta su interfaz publica tal como era antes de la division.
 use rsm_webapi_core::{
     areas, bind, blank, canvas, csp, custom, cx, data, document, eventloop, events, extras, focus, forms, frames, fullscreen, global, input, message, modules,
-    net, obj, observers, pointerlock, range, scripts, state, websocket, window_api, worker,
+    net, obj, observers, pointerlock, range, scripts, state, websocket, window_api, windows, worker,
 };
 use rsm_webapi_crypto::subtle;
 use rsm_webapi_host::{canvas_api, canvas_path, gl_backend, host};
@@ -64,9 +64,14 @@ use rsm_webapi_wasm::wasm;
 use rsm_webapi_webgl::webgl;
 
 pub use rsm_webapi_core::limits;
+mod clipboard;
 mod compat;
+mod editing;
+mod originals;
 mod permissions;
 mod plugins;
+pub use rsm_webapi_host::credentials;
+mod shadow_selection;
 pub use rsm_webapi_host::netinfo;
 mod trusted;
 mod uadata;
@@ -80,6 +85,7 @@ pub use canvas_path::MAX_PATH_POINTS;
 pub use csp::Policy as CspPolicy;
 pub use custom::candidate_scans;
 pub use cx::DocSlot as Tree;
+pub use editing::UserEdit;
 pub use forms::ControlState;
 pub use frames::frame_key;
 pub use gl_backend::{CanvasLayer, GlPixelFormat, GlPixels, RemoteGl, WebGlBackend};

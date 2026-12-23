@@ -25,18 +25,36 @@ tiene efecto: no a `::first-line`, `::first-letter`, `::backdrop`, `::file-selec
 `:playing` ni `:paused`, que se analizan pero no hacen nada. `element.style` y `getComputedStyle` enumeran lo que se
 entiende de lo que enumera Chrome.
 
+Propiedades registradas (`@property` y `CSS.registerProperty`, con `CSSPropertyRule`): el valor se computa según la
+sintaxis (longitudes en px con la fuente del elemento, colores, ángulos, listas...), lo que no la sigue vale como
+`unset`, las animaciones y transiciones interpolan por tipo y las de `inherits: false` no llegan a los hijos: cada
+elemento las guarda en una capa de su mapa de variables que no se hereda, así que cambiarlas en un antepasado no
+recorre su subárbol. Las hojas de los árboles de sombra no registran, como en Chrome.
+
+Propiedades con efecto propio de este módulo y de quien lo usa: `scroll-snap-type`/`-align`/`-stop` (con
+`scroll-padding` y `scroll-margin`, rueda, teclas, barra y scripts), `contain`, `contain-intrinsic-size`,
+`content-visibility`, `-webkit-text-stroke`, `-webkit-text-security`, `text-emphasis` y las de SVG (`fill`, `stroke*`,
+`stop-*`, `clip-rule`, `text-anchor`, `dominant-baseline`, `paint-order`, `d`, `cx`, `cy`, `r`, `rx`, `ry`, `x`, `y`),
+que van en la cascada como las demás; los atributos de presentación de SVG entran en ella con especificidad cero (`d`
+no: lo lee quien lo dibuja).
+
 No soportado o pendiente:
 - CSSOM: `@page` (no se imprime) es un `CSSRule` sin más y las reglas desconocidas no se ven; no hay `CSSPageRule`,
   `CSSStyleProperties` ni `CSSFontFaceDescriptors`. `cssText` sangra los grupos anidados y escribe `@keyframes nombre {`
   algo distinto que Chrome. No se pueden insertar más reglas anidadas que las que admite el análisis
   (`HierarchyRequestError`).
-- `@property`, `@counter-style`, `@scope`, `@starting-style`; `style()` y `scroll-state()` en `@container`.
-- `mask-mode` (las máscaras solo usan el canal alfa), propiedades SVG, `zoom`, `scroll-snap-*`, `contain`, `text-emphasis`, shapes; de `font-variant` solo `caps`.
-- Las propiedades de pintado de SVG (`fill`, `stroke`, `stroke-width`, opacidades...) no están en la cascada: se guardan
-  como propiedades personalizadas internas que heredan (`rsm_css::svg`). Las hojas, el atributo `style` y el CSSOM de los
-  scripts (`style.fill`, `setProperty`, `getComputedStyle`) las ven con su nombre; `stop-color` y `stop-opacity` heredan
-  aunque no deberían.
-- Colores relativos, `attr()` fuera de `content`, `path()` en `clip-path`, `dir=auto`.
+- `@counter-style`, `@scope`, `@starting-style`; `style()` y `scroll-state()` en `@container`.
+- Propiedades registradas: las `url()` de `<url>` e `<image>` no se resuelven contra la hoja al computarlas.
+- `mask-mode` (las máscaras solo usan el canal alfa), `zoom`, shapes (`shape-outside`), `offset-*`; de `font-variant`
+  solo `caps`.
+- `scroll-snap`: no hay `pair` ni eventos `scrollsnapchange`/`scrollsnapchanging`; las posiciones no tienen en cuenta
+  las transformaciones ni el `writing-mode` de `body` para el documento. `scrollIntoView` se aplica en la siguiente pasada del motor, no de inmediato.
+- `content-visibility: auto` contiene como en el estándar, pero no deja de calcular ni pintar lo que está fuera de la
+  vista (es una optimización); `hidden` no pinta.
+- `text-emphasis`: en escritura vertical las marcas no cambian de lado.
+- SVG: no hay `marker-*`, `vector-effect`, `baseline-shift`, `alignment-baseline`, `flood-*`, `lighting-color`,
+  `shape-rendering` ni `mask-type` (`color-interpolation` solo cuenta en los gradientes, como atributo o en `style`); `width` y `height` de CSS no dan tamaño a las formas.
+- `attr()` fuera de `content`, `path()` en `clip-path`, `dir=auto`.
 - Estilos encapsulados: hojas por árbol de sombra (`<style>` y `adoptedStyleSheets`), `:host`, `:host()`,
   `:host-context()`, `::slotted()`, `::part()` y orden de los contextos de encapsulado; la herencia sigue el árbol
   aplanado. Sin `exportparts`. Las dependencias de las hojas de sombra no se registran: un cambio en un elemento de un

@@ -335,6 +335,8 @@ textarea {
   cursor: text;
   overflow: clip;
 }
+[contenteditable="" i], [contenteditable=true i] { overflow-wrap: break-word; }
+[contenteditable=plaintext-only i] { overflow-wrap: break-word; white-space: pre-wrap; }
 textarea {
   white-space: pre-wrap;
   overflow-wrap: break-word;
@@ -396,6 +398,12 @@ select:is([multiple], [size]) option:checked {
 ::placeholder { color: GrayText; opacity: 1; }
 :autofill { background-color: Field; }
 
+/* Subtitulos (WebVTT): la letra la pone quien pinta, segun el alto del video. */
+video::cue { color: white; background-color: rgba(0, 0, 0, 0.8); font-family: sans-serif; font-style: normal; font-weight: normal; }
+video::cue(b) { font-weight: bold; }
+video::cue(i) { font-style: italic; }
+video::cue(u) { text-decoration: underline; }
+
 fieldset {
   display: block;
   margin-inline: 2px;
@@ -419,6 +427,7 @@ meter, progress {
   height: 1em;
   vertical-align: -0.2em;
 }
+meter { width: 5em; }
 output { display: inline; }
 
 /* --- Elementos interactivos --- */

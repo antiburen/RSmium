@@ -358,7 +358,7 @@ impl Player {
         // Lleva el documento que abrio el reproductor: el renderer descarta lo que llegue tarde
         // de uno anterior. (`closed` no sirve aqui: un reproductor parado aun avisa de su error.)
         if event.is_valid() {
-            let _ = self.chan.send(ToRenderer::MediaEvent { page: self.page, doc: self.doc, player: self.id, event }.encode());
+            let _ = crate::host::delivery::post(&self.chan, &ToRenderer::MediaEvent { page: self.page, doc: self.doc, player: self.id, event });
         }
     }
 
@@ -632,7 +632,7 @@ impl Inner {
         let p = Arc::new(Process { id, process, chan, idle: Mutex::new(None), dead: AtomicBool::new(false) });
         let limits =
             crate::startup::Limits { stall: self.cfg.start_stall.unwrap_or(START_STALL), cpu_limit: self.cfg.start_cpu_limit.unwrap_or(START_CPU_LIMIT) };
-        let (got, waited) = crate::startup::wait(&rx, &p.process, 1, limits);
+        let (got, waited) = crate::startup::wait(&rx, &p.process, 1, limits, &|| true);
         match got.first() {
             Some(FromMedia::Hello { version }) if *version == rsm_protocol::media::MEDIA_PROTOCOL_VERSION => Ok((p, rx)),
             _ => {
@@ -1377,7 +1377,7 @@ impl MediaHub {
         let inner = &self.inner;
         if inner.players_full(page) {
             let event = MediaEvent::Error { code: 4, message: "demasiados reproductores en la pagina".into() };
-            let _ = chan.send(ToRenderer::MediaEvent { page, doc, player: id, event }.encode());
+            let _ = crate::host::delivery::post(&chan, &ToRenderer::MediaEvent { page, doc, player: id, event });
             return;
         }
         let key = inner.new_key();
@@ -1438,7 +1438,7 @@ impl MediaHub {
         let inner = &self.inner;
         if inner.players_full(page) {
             let event = MediaEvent::Error { code: 4, message: "demasiados reproductores en la pagina".into() };
-            let _ = chan.send(ToRenderer::MediaEvent { page, doc, player: id, event }.encode());
+            let _ = crate::host::delivery::post(&chan, &ToRenderer::MediaEvent { page, doc, player: id, event });
             return;
         }
         let key = inner.new_key();
@@ -1534,7 +1534,7 @@ impl MediaHub {
             mixer.set_tab_muted(key, true);
         }
         let tell = |event: MediaEvent| {
-            let _ = chan.send(ToRenderer::MediaEvent { page, doc, player: id, event }.encode());
+            let _ = crate::host::delivery::post(chan, &ToRenderer::MediaEvent { page, doc, player: id, event });
         };
         tell(MediaEvent::Control { handle: c.0 });
         tell(MediaEvent::AudioRing { handle: r.0, len });

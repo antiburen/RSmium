@@ -7,17 +7,69 @@
 #![forbid(unsafe_code)]
 
 mod common;
+mod wpt_credentials;
 mod wptserve;
 use common::*;
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+use wptserve::files::{collect, variants};
 
 const ORIGIN: &str = "http://web-platform.test";
 /// Vueltas minimas antes de dar una prueba por colgada (con su tiempo simulado, unos 20 s).
 const MIN_TURNS: usize = 300;
 /// Tiempo real sin que acabe ninguna subprueba tras el que se da por colgada.
 const PATIENCE: Duration = Duration::from_secs(10);
+/// Lo que puede crecer la memoria del hilo que corre un archivo: el limite blando del renderer.
+/// Pasado, el script se corta y el archivo cuenta como fallido.
+const MEMORY_CAP: isize = 1536 << 20;
+/// CPU del hilo que puede gastar un archivo: pasada, es un cuelgue; se corta, cuenta como fallido
+/// y la carpeta sigue. Es CPU y no reloj para que no dependa de la carga.
+const FILE_CPU_LIMIT: Duration = Duration::from_secs(300);
+/// Cuanto avanza el reloj manual en cada lectura: sin avance, lo que espera a que pase el tiempo
+/// en un bucle no acaba nunca.
+const CLOCK_STEP: Duration = Duration::from_micros(20);
+/// Archivos que esperan, sin salir del script, a que el reloj avance: con el manual no acaban nunca.
+const SYSTEM_CLOCK: &[&str] = &["/dom/events/Event-timestamp-safe-resolution.html"];
+
+#[global_allocator]
+static ALLOCATOR: rsm_sys::alloc::ThreadCounting = rsm_sys::alloc::ThreadCounting;
+
+thread_local! {
+    static CAP: Cell<isize> = const { Cell::new(MEMORY_CAP) };
+    /// Lo que el hilo tenia vivo al empezar el archivo.
+    static BASE: Cell<isize> = const { Cell::new(0) };
+    /// Veces que se ha visto pasado el tope.
+    static CAPPED: Cell<u32> = const { Cell::new(0) };
+    static FILE_CPU: Cell<Duration> = const { Cell::new(FILE_CPU_LIMIT) };
+    /// Veces que se ha visto pasado el tope de CPU.
+    static OVER: Cell<u32> = const { Cell::new(0) };
+    /// La CPU que el hilo llevaba gastada al empezar el archivo.
+    static STARTED: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+}
+
+/// Si el archivo en marcha gasto mas CPU de la que puede.
+fn over_cpu() -> bool {
+    rsm_sys::process::current_thread_cpu_time().is_ok_and(|cpu| cpu.saturating_sub(STARTED.get()) > FILE_CPU.get())
+}
+
+/// El reloj del presupuesto de los scripts: la CPU del hilo; pasado el tope de memoria o el de CPU
+/// del archivo salta una hora en cada lectura, y el script en marcha se corta.
+fn budget_clock() -> Option<Duration> {
+    let cpu = rsm_sys::process::current_thread_cpu_time().ok()?;
+    if rsm_sys::alloc::thread_bytes() - BASE.get() > CAP.get() {
+        CAPPED.set(CAPPED.get() + 1);
+    }
+    if cpu.saturating_sub(STARTED.get()) > FILE_CPU.get() {
+        OVER.set(OVER.get() + 1);
+    }
+    Some(cpu + Duration::from_secs(3600) * (CAPPED.get() + OVER.get()))
+}
+
+fn out_of_memory() -> (usize, usize, String) {
+    (0, 0, format!("memoria: el archivo paso de {} MB", CAP.get() >> 20))
+}
 
 /// `testdriver-vendor.js` del arnes: los clics de `test_driver` son clics de verdad del motor.
 const TESTDRIVER: &str = r#"
@@ -98,111 +150,6 @@ add_completion_callback(function (tests, status) {
   window.__wptMessage = status.message || '';
 });
 "#;
-
-fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
-    let mut entries: Vec<_> = rd.flatten().map(|e| e.path()).collect();
-    entries.sort();
-    for p in entries {
-        let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
-        if p.is_dir() {
-            if !matches!(name.as_str(), "resources" | "support" | "crashtests") && !name.starts_with('.') {
-                collect(&p, out);
-            }
-            continue;
-        }
-        let page = (name.ends_with(".html") || name.ends_with(".htm")) && !name.contains("-ref") && !name.contains("_ref") && !name.contains("-manual");
-        let js = name.ends_with(".window.js") || name.ends_with(".any.js") || name.ends_with(".worker.js");
-        if page || js {
-            out.push(p);
-        }
-    }
-}
-
-/// Lineas `// META: clave=valor`.
-fn meta(src: &str, key: &str) -> Vec<String> {
-    let k = format!("// META: {key}=");
-    src.lines().filter_map(|l| l.trim().strip_prefix(&k).map(|v| v.trim().to_string())).collect()
-}
-
-/// Variante de un archivo: ruta URL de la pagina (con su `?variante`), HTML generado (`None`: la
-/// pagina es el propio archivo, servida como la serviria wptserve) y recursos sinteticos (ruta,
-/// cuerpo).
-type Variant = (String, Option<String>, Vec<(String, String)>);
-
-/// `<meta name="variant" content="?x">` de una pagina.
-fn html_variants(src: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut rest = src;
-    while let Some(i) = rest.find("<meta") {
-        let tag = &rest[i..rest[i..].find('>').map_or(rest.len(), |j| i + j)];
-        let attr = |name: &str| -> Option<String> {
-            let at = tag.find(&format!("{name}="))? + name.len() + 1;
-            let v = &tag[at..];
-            let q = v.chars().next()?;
-            if q == '"' || q == '\'' {
-                v[1..].split(q).next().map(str::to_string)
-            } else {
-                v.split(|c: char| c.is_whitespace() || c == '>').next().map(str::to_string)
-            }
-        };
-        if attr("name").as_deref() == Some("variant")
-            && let Some(v) = attr("content")
-        {
-            out.push(v);
-        }
-        rest = &rest[i + 5..];
-    }
-    out
-}
-
-/// La URL de cada variante (sin variantes, la propia).
-fn with_variants(url: String, list: Vec<String>) -> Vec<String> {
-    if list.is_empty() { vec![url] } else { list.into_iter().map(|v| format!("{url}{v}")).collect() }
-}
-
-fn variants(root: &Path, path: &Path) -> Vec<Variant> {
-    let rel = path.strip_prefix(root).unwrap_or(path).to_string_lossy().replace('\\', "/");
-    let src = String::from_utf8_lossy(&std::fs::read(path).unwrap_or_default()).into_owned();
-    let file = rel.rsplit('/').next().unwrap_or("").to_string();
-    let dir = rel.rsplit_once('/').map_or("", |x| x.0).to_string();
-    let head =
-        "<!DOCTYPE html><meta charset=utf-8><script src=\"/resources/testharness.js\"></script><script src=\"/resources/testharnessreport.js\"></script>";
-    if !rel.ends_with(".js") {
-        return with_variants(format!("/{rel}"), html_variants(&src)).into_iter().map(|u| (u, None, Vec::new())).collect();
-    }
-    let list = meta(&src, "variant");
-    let each = |url: String, html: String, extra: Vec<(String, String)>| -> Vec<Variant> {
-        with_variants(url, list.clone()).into_iter().map(|u| (u, Some(html.clone()), extra.clone())).collect()
-    };
-    let scripts = meta(&src, "script");
-    let page_scripts: String = scripts.iter().map(|s| format!("<script src=\"{s}\"></script>")).collect();
-    let mut out = Vec::new();
-    if let Some(stem) = file.strip_suffix(".worker.js") {
-        let html = format!("{head}<div id=log></div><script>fetch_tests_from_worker(new Worker('{file}' + location.search));</script>");
-        out.extend(each(format!("/{dir}/{stem}.worker.html"), html, Vec::new()));
-        return out;
-    }
-    if let Some(stem) = file.strip_suffix(".window.js") {
-        let html = format!("{head}{page_scripts}<div id=log></div><script src=\"{file}\"></script>");
-        out.extend(each(format!("/{dir}/{stem}.window.html"), html, Vec::new()));
-        return out;
-    }
-    let stem = file.trim_end_matches(".any.js");
-    let globals = meta(&src, "global").join(",");
-    let globals: Vec<&str> = if globals.is_empty() { vec!["window", "dedicatedworker"] } else { globals.split(',').map(str::trim).collect() };
-    if globals.iter().any(|g| *g == "window" || *g == "default") {
-        let html = format!("{head}{page_scripts}<div id=log></div><script src=\"{file}\"></script>");
-        out.extend(each(format!("/{dir}/{stem}.any.html"), html, Vec::new()));
-    }
-    if globals.iter().any(|g| matches!(*g, "dedicatedworker" | "worker" | "default")) {
-        let imports: String = scripts.iter().map(|s| format!("importScripts({s:?});\n")).collect();
-        let worker = format!("importScripts('/resources/testharness.js');\n{imports}importScripts('{file}');\ndone();\n");
-        let html = format!("{head}<div id=log></div><script>fetch_tests_from_worker(new Worker('{stem}.any.worker.js' + location.search));</script>");
-        out.extend(each(format!("/{dir}/{stem}.any.worker.html"), html, vec![(format!("/{dir}/{stem}.any.worker.js"), worker)]));
-    }
-    out
-}
 
 /// Contesta lo que la pagina pidio desde la ultima vez: las peticiones (con `server`, o con los
 /// recursos sinteticos del anfitrion) y las ordenes de WebSocket. Devuelve cuantas atendio.
@@ -324,7 +271,20 @@ fn serve(t: &mut Test, server: &wptserve::Server, served: &mut Served) -> usize 
 }
 
 fn run_one(root: &Path, url_path: &str, html: Option<&str>, extra: &[(String, String)]) -> (usize, usize, String) {
+    BASE.set(rsm_sys::alloc::thread_bytes());
+    CAPPED.set(0);
+    STARTED.set(rsm_sys::process::current_thread_cpu_time().unwrap_or_default());
     let mut t = Test::scripted();
+    if SYSTEM_CLOCK.contains(&url_path) {
+        t.system_clock();
+    }
+    t.page.set_manual_clock_step(CLOCK_STEP);
+    if let Some(s) = t.script.as_mut() {
+        s.budget_clock = Some(budget_clock);
+        // El reloj del presupuesto solo se mira al vencer el plazo de la tarea: ninguno pasa del
+        // tope del archivo entero.
+        s.task_time = s.task_time.min(FILE_CPU.get());
+    }
     // Un video que avanza cuenta fotogramas nuevos (`requestVideoFrameCallback`).
     t.host.players.frames = true;
     // Las pruebas `.https.` se cargan en un origen seguro, como en wptserve.
@@ -339,7 +299,8 @@ fn run_one(root: &Path, url_path: &str, html: Option<&str>, extra: &[(String, St
         s.canvas_noise = false;
     }
     t.resource(&format!("{origin}/resources/testharnessreport.js"), "text/javascript", REPORT);
-    t.resource(&format!("{origin}/resources/testdriver-vendor.js"), "text/javascript", TESTDRIVER);
+    let testdriver = [TESTDRIVER, wpt_credentials::TESTDRIVER].concat();
+    t.resource(&format!("{origin}/resources/testdriver-vendor.js"), "text/javascript", &testdriver);
     for (p, body) in extra {
         t.resource(&format!("{origin}{p}"), "text/javascript", body.as_bytes());
     }
@@ -362,7 +323,10 @@ fn run_one(root: &Path, url_path: &str, html: Option<&str>, extra: &[(String, St
     // Como `Test::load_as`, sin servir nada: lo que pida la pagina lo sirve `serve`.
     h.status = 200;
     t.host.doc_url = url.clone();
+    t.services.borrow_mut().passkeys = url_path.starts_with("/webauthn/") || url_path.starts_with("/credential-management/");
     let script = t.script.clone();
+    // Como wptrunner, que arranca Chrome con `--autoplay-policy=no-user-gesture-required`.
+    t.page.allow_autoplay();
     t.page.load_document(&mut t.host, &h, script);
     t.page.document_data(&mut t.host, &body);
     t.page.document_end(&mut t.host, false);
@@ -375,7 +339,8 @@ fn run_one(root: &Path, url_path: &str, html: Option<&str>, extra: &[(String, St
     let (mut last, mut since) = (String::new(), Instant::now());
     let mut i = 0usize;
     let mut stop_at = None;
-    while !done(&mut t) {
+    let mut passkeys = wpt_credentials::Browser::default();
+    while CAPPED.get() == 0 && !over_cpu() && !done(&mut t) {
         if stop_at.is_some_and(|s| i >= s) {
             break;
         }
@@ -385,6 +350,7 @@ fn run_one(root: &Path, url_path: &str, html: Option<&str>, extra: &[(String, St
         serve_clicks(&mut t);
         serve_fullscreen(&mut t);
         serve_picture_in_picture(&mut t);
+        passkeys.serve(&mut t);
         t.tick(if i < 100 { 10 } else { 100 });
         if i.is_multiple_of(10) {
             t.paint();
@@ -399,6 +365,12 @@ fn run_one(root: &Path, url_path: &str, html: Option<&str>, extra: &[(String, St
         }
         std::thread::sleep(Duration::from_millis(1));
         i += 1;
+    }
+    if CAPPED.get() > 0 {
+        return out_of_memory();
+    }
+    if over_cpu() {
+        return (0, 0, format!("cpu: el archivo gasto mas de {:?}", FILE_CPU.get()));
     }
     let q = "typeof __wpt === 'undefined' ? '' : __wpt.filter(t => t[1] === 0).length + '|' + __wpt.length + '|' + __wptStatus + '|' + __wpt.filter(t => t[1] !== 0).slice(0, 3).map(t => t[0].slice(0, 60) + ' => ' + String(t[2]).slice(0, 160)).join(' ;; ')";
     let r = t.page.eval(&mut t.host, q).and_then(|r| r.ok()).unwrap_or_default();
@@ -516,4 +488,24 @@ fn web_platform_tests() {
         all.complete,
         all.files
     );
+}
+
+#[test]
+fn un_archivo_que_no_para_de_asignar_memoria_se_corta_y_cuenta_como_fallido() {
+    CAP.set(16 << 20);
+    let page = "<script>const a = []; for (;;) a.push({});</script>";
+    let (_, _, status) = run_one(Path::new("sin-wpt"), "/memoria.html", Some(page), &[]);
+    assert!(status.starts_with("memoria"), "{status}");
+}
+
+#[test]
+fn un_archivo_que_no_suelta_la_cpu_se_corta_y_cuenta_como_fallido() {
+    FILE_CPU.set(Duration::from_millis(200));
+    let page = "<script>for (;;) {}</script>";
+    let cpu = || rsm_sys::process::current_thread_cpu_time().unwrap_or_default();
+    let before = cpu();
+    let (_, _, status) = run_one(Path::new("sin-wpt"), "/cpu.html", Some(page), &[]);
+    assert!(status.starts_with("cpu"), "{status}");
+    // Se corto al pasar el tope, no al vencer el plazo de una tarea (120 s).
+    assert!(cpu() - before < Duration::from_secs(30));
 }

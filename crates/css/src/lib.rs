@@ -13,10 +13,11 @@
 // Modulos de los crates de debajo con sus rutas de siempre (`crate::calc`...): la fachada
 // reexporta su interfaz publica tal como era antes de la division.
 use rsm_css_syntax::{parser, token, util};
-use rsm_css_values::{calc, color, context, custom, declaration, device, media, properties, shorthand};
+use rsm_css_values::{calc, color, context, custom, declaration, device, media, properties, registered, shorthand};
 use rsm_selectors::{matching, selector};
 
 mod cascade;
+mod cue;
 mod engine;
 mod hints;
 pub use rsm_css_syntax::limits;
@@ -24,12 +25,13 @@ mod shadow;
 mod stylesheet;
 mod stylist;
 mod supports;
-pub mod svg;
 pub use rsm_css_values::values;
 
 pub use calc::{CalcNode, LengthPercentage, MathFn};
+pub use cascade::AnimatedCustom;
 pub use color::{AbsColor, Color, ColorMix, ColorSpace, HueMethod};
 pub use context::{FontMetrics, FontMetricsProvider};
+pub use cue::CueTarget;
 pub use custom::CustomMap;
 pub use declaration::{CssWide, DeclId, Declaration, DeclarationBlock, ParseOptions, PropertyId, RawValue, Value};
 pub use device::{Contrast, Device, MediaType};
@@ -38,12 +40,14 @@ pub use hints::{FrameTrack, frameset_template, frameset_tracks};
 pub use matching::{ElementState, MatchContext, NoState, StateFlags, VisitedMode, closest, matches, query_selector, query_selector_all};
 pub use media::{Cmp, Condition, ContainerCondition, FeatureValue, MediaFeature, MediaList, MediaQuery};
 pub use properties::*;
+pub use registered::{RegisterError, Registration, Registry, Syntax};
 pub use selector::{
     AttrOp, AttrSelector, Combinator, Compound, Nth, NthKind, PseudoClass, PseudoElement, RelativeSelector, Selector, SelectorList, Simple, parse_selector_list,
 };
 pub use shorthand::ShorthandId;
 pub use stylesheet::{
-    CssError, CssRule, FontDisplay, FontFaceRule, FontSource, ImportRule, Keyframe, KeyframesRule, LayerName, StyleRule, StyleSheet, parse_keyframe_selector,
+    CssError, CssRule, FontDisplay, FontFaceRule, FontSource, ImportRule, Keyframe, KeyframesRule, LayerName, PropertyRule, StyleRule, StyleSheet,
+    parse_keyframe_selector,
 };
 pub use stylist::Origin;
 pub use supports::{supports_condition, supports_declaration};
