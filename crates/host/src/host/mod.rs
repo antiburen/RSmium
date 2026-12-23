@@ -36,6 +36,7 @@ use crate::network::sockets;
 pub use crate::network::{broker, scripts};
 pub use crate::playback::{gpu_memory, media, mixer};
 use crate::service_workers::{ServiceWorkers, SwResponse};
+use crate::shared_workers::{self, SharedWorkers};
 
 use crate::inbox::{Inbox, Waker};
 use crate::storage::LocalStorage;
@@ -809,6 +810,7 @@ pub struct Processes {
     pub(crate) next_doc: DocumentId,
     /// Ver [`crate::service_workers`].
     pub(crate) sw: ServiceWorkers,
+    pub(crate) shared: SharedWorkers,
     /// `window.open`, `opener` y lo que cada ventana puede hacer con las demas.
     pub(crate) windows: crate::windows::Windows,
     next_surface: u32,
@@ -918,6 +920,7 @@ impl Processes {
             next_page: 1,
             next_doc: 1,
             sw: Default::default(),
+            shared: Default::default(),
             windows: Default::default(),
             next_surface: 1,
             next_edit: 1,
@@ -1275,7 +1278,7 @@ impl Processes {
     /// Un renderer pasa a segundo plano cuando no tiene ninguna pagina a la vista ni, como en
     /// Chrome, ninguna que este sonando.
     pub(crate) fn update_priority(&mut self, host: u32) {
-        let wanted = self.pages.iter().any(|(&id, p)| p.host == host && (p.visible || p.tree.audible || self.sw.is_hidden(id)));
+        let wanted = self.pages.iter().any(|(&id, p)| p.host == host && (p.visible || p.tree.audible || self.is_hidden_page(id)));
         if let Some(h) = self.hosts.get_mut(&host)
             && !h.boosted
             && h.background != Some(!wanted)
@@ -1921,6 +1924,7 @@ impl Processes {
         if incognito {
             self.scripts.forget_incognito();
             self.sw_close_incognito();
+            self.shared_clear(true, |_, _| true);
         }
         let ids: Vec<u32> = self.hosts.iter().filter(|(_, h)| h.key.incognito == incognito && h.retiring.is_some()).map(|(&id, _)| id).collect();
         for id in ids {
@@ -2248,7 +2252,7 @@ impl Processes {
 
     fn emit_hung(&mut self, host: u32, hung: bool, out: &mut Vec<PageEvent>) {
         if let Some(h) = self.hosts.get(&host) {
-            for &page in h.pages.iter().filter(|p| !self.is_frame_page(**p) && !self.sw.is_hidden(**p)) {
+            for &page in h.pages.iter().filter(|p| !self.is_frame_page(**p) && !self.is_hidden_page(**p)) {
                 out.push(PageEvent::Unresponsive { page, hung });
             }
         }
@@ -2566,9 +2570,9 @@ impl Processes {
         use ToBrowser as B;
         // Aparte: su script esta esperando y todos se contestan.
         if let B::Dialog { page, .. } = &m
-            && self.sw.is_hidden(*page)
+            && self.is_hidden_page(*page)
         {
-            return self.violation(host_id, "dialogo desde un service worker".into(), out);
+            return self.violation(host_id, "dialogo desde un worker".into(), out);
         }
         if matches!(m, B::Dialog { .. }) {
             return self.on_dialog(host_id, m, out);
@@ -2629,6 +2633,8 @@ impl Processes {
             | B::Window { page, doc, .. }
             | B::PortMessage { page, doc, .. }
             | B::PortClose { page, doc, .. }
+            | B::SharedWorker { page, doc, .. }
+            | B::SharedWorkerClosed { page, doc, .. }
             | B::Idb { page, doc, .. }
             | B::Broadcast { page, doc, .. }
             | B::Locks { page, doc, .. }
@@ -2706,7 +2712,11 @@ impl Processes {
         {
             p.retired = None;
         }
-        let Some(m) = self.sw_hidden_message(page, m) else { return };
+        // Una pagina oculta no tiene `SharedWorker`: solo las ventanas.
+        if matches!(m, B::SharedWorker { .. }) && self.is_hidden_page(page) || matches!(m, B::SharedWorkerClosed { .. }) && !self.shared.is_hidden(page) {
+            return self.violation(host_id, "mensaje de SharedWorker fuera de lugar".into(), out);
+        }
+        let Some(m) = self.sw_hidden_message(page, m).and_then(|m| self.shared_hidden_message(page, m)) else { return };
         let Some(p) = self.pages.get(&page) else { return };
         if self.leave.waiting(page)
             && matches!(
@@ -2777,6 +2787,9 @@ impl Processes {
             B::Window { op, .. } => return self.on_window_op(page, op, out),
             B::PortMessage { port, data, ports, .. } => return self.on_port_message(page, port, data, &ports, credit),
             B::PortClose { port, .. } => return self.ports.close(page, port),
+            B::SharedWorker { doc, id, url, name, module, credentials, port, peer, csp_src, .. } => {
+                return self.on_shared_worker(page, doc, shared_workers::Request { id, url, name, module, credentials, port: (port, peer), csp_src });
+            }
             B::Idb { doc, ctx, data, .. } => return self.on_idb(host_id, page, doc, ctx, &data.0, out),
             B::Broadcast { doc, ctx, op, .. } => return self.on_broadcast(host_id, page, doc, ctx, op, credit, out),
             B::Locks { doc, ctx, op, .. } => return self.on_locks(host_id, page, doc, ctx, op, out),
@@ -3296,6 +3309,8 @@ impl Processes {
             B::PortMessage { .. }
             | B::MessagePart { .. }
             | B::PortClose { .. }
+            | B::SharedWorker { .. }
+            | B::SharedWorkerClosed { .. }
             | B::FrameRendered { .. }
             | B::Idb { .. }
             | B::Cache { .. }

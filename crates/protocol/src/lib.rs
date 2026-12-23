@@ -22,7 +22,7 @@ pub use types::*;
 pub use wire::{Bytes, DecodeError};
 
 /// Version del protocolo; ambos extremos deben coincidir.
-pub const PROTOCOL_VERSION: u16 = 56;
+pub const PROTOCOL_VERSION: u16 = 57;
 
 /// Codigo de salida de un renderer al que llego del navegador un mensaje que no puede leer: esta
 /// base mas la etiqueta del mensaje (0 si no se llega a leer). Ver
@@ -102,6 +102,8 @@ pub mod limits {
     /// Zonas que tapan un marco; si hay mas, el renderer las une.
     pub const MAX_FRAME_COVERS: usize = 32;
     pub const MAX_FRAME_NAME: usize = 1024;
+    /// Nombre de un `SharedWorker`.
+    pub const MAX_WORKER_NAME: usize = 64 << 10;
     /// `name` con que se crea un marco (su `window.name`): los reproductores incrustados pasan
     /// en el su configuracion. Por encima de [`MAX_FRAME_NAME`] no sirve de destino.
     pub const MAX_WINDOW_NAME: usize = 64 << 10;

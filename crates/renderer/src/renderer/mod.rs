@@ -994,6 +994,9 @@ impl Process {
             | T::Cache { page, .. }
             | T::ServiceWorker { page, .. }
             | T::StartServiceWorker { page, .. }
+            | T::StartSharedWorker { page, .. }
+            | T::SharedWorkerConnect { page, .. }
+            | T::SharedWorkerError { page, .. }
             | T::Broadcast { page, .. }
             | T::Locks { page, .. }
             | T::Credentials { page, .. }

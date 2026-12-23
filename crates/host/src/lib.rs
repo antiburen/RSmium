@@ -29,6 +29,7 @@ pub mod netlog;
 mod network;
 mod playback;
 mod service_workers;
+mod shared_workers;
 mod startup;
 pub mod timing;
 mod windows;

@@ -138,7 +138,7 @@ fn site_of(c: &DocContext) -> SiteInfo {
 
 /// Las cookies y datos del sitio estan bloqueados, desde que se cargo o despues: ni registros ni
 /// controlador.
-fn blocked(p: &PageState, c: &DocContext) -> bool {
+pub(crate) fn blocked(p: &PageState, c: &DocContext) -> bool {
     let ruled = c.network_url().is_some_and(|u| u.host_str().is_some_and(|h| p.net.client.cookies().site_rule(h) == Some(SiteRule::Block)));
     p.data_blocked || ruled
 }
@@ -364,30 +364,9 @@ impl Processes {
         let options = PageOptions { key: site, net: net.clone(), width: 1, height: 1, scale: 1.0, zoom: 1.0, visible: false };
         let page = self.create_page(options).ok()?;
         self.sw.hidden.insert(page, Hidden { incognito, version, key, script: script.clone() });
-        let doc = self.next_doc;
-        self.next_doc += 1;
         let csp = self.sw.registry(incognito).map(|r| r.csp(version).to_vec()).unwrap_or_default();
-        self.set_csp(page, crate::csp::document_headers(csp.iter().map(String::as_str)));
-        let mut context = self.scripts.context(page, doc, &ctx, &net, String::new(), 1);
-        if let ToRenderer::ScriptContext { agent, .. } = &mut context {
-            *agent = doc;
-        }
-        let p = self.pages.get_mut(&page)?;
-        (p.doc, p.ctx) = (doc, Some(ctx));
-        let host = p.host;
-        self.update_priority(host);
-        self.send_page(page, context);
-        let response = rsm_protocol::ResponseHead {
-            url: script.as_str().to_string(),
-            status: 200,
-            status_text: "OK".into(),
-            content_type: "text/html; charset=utf-8".into(),
-            headers: Vec::new(),
-            kind: ResponseKind::Basic,
-            redirected: false,
-        };
-        self.send_page(page, ToRenderer::LoadDocument { page, doc, response, secure_context: true });
-        self.send_page(page, ToRenderer::DocumentEnd { page, doc, error: None });
+        let doc = self.hidden_document(page, ctx, &net, crate::csp::document_headers(csp.iter().map(String::as_str)))?;
+        let host = self.pages.get(&page)?.host;
         let start = self.sw.registry(incognito).and_then(|r| r.attached(version, Client { host, page, doc, ctx: THREAD }));
         let Some(start) = start else {
             self.close_page(page);
@@ -397,6 +376,36 @@ impl Processes {
         frame(&start, &mut bytes);
         self.send_page(page, ToRenderer::StartServiceWorker { page, doc, url: script.as_str().to_string(), module, start: Bytes(bytes) });
         Some(())
+    }
+
+    /// El documento vacio de una pagina oculta (la de un service worker o un `SharedWorker`), con la
+    /// URL del script y la CSP `csp`. La pagina ya esta apuntada como oculta. Devuelve su numero.
+    pub(crate) fn hidden_document(&mut self, page: PageId, ctx: DocContext, net: &NetContext, csp: Vec<String>) -> Option<DocumentId> {
+        let doc = self.next_doc;
+        self.next_doc += 1;
+        self.set_csp(page, csp);
+        let mut context = self.scripts.context(page, doc, &ctx, net, String::new(), 1);
+        let url = ctx.url.as_str().to_string();
+        if let ToRenderer::ScriptContext { agent, .. } = &mut context {
+            *agent = doc;
+        }
+        let p = self.pages.get_mut(&page)?;
+        (p.doc, p.ctx) = (doc, Some(ctx));
+        let host = p.host;
+        self.update_priority(host);
+        self.send_page(page, context);
+        let response = rsm_protocol::ResponseHead {
+            url,
+            status: 200,
+            status_text: "OK".into(),
+            content_type: "text/html; charset=utf-8".into(),
+            headers: Vec::new(),
+            kind: ResponseKind::Basic,
+            redirected: false,
+        };
+        self.send_page(page, ToRenderer::LoadDocument { page, doc, response, secure_context: true });
+        self.send_page(page, ToRenderer::DocumentEnd { page, doc, error: None });
+        Some(doc)
     }
 
     /// Descarga un script para un trabajo del registro: el principal (`main`) o uno importado.
@@ -706,6 +715,8 @@ impl Processes {
     /// disco, y para sus hilos: al borrar los datos de un sitio, al bloquearlo y con «borrar al
     /// cerrar», como IndexedDB y la Cache API.
     pub fn clear_service_workers(&mut self, incognito: bool, pred: impl Fn(&str, &str) -> bool) {
+        // Los `SharedWorker` de esos sitios se cierran con ellos.
+        self.shared_clear(incognito, &pred);
         self.sw_clear(incognito, |key| pred(&key.0, &key.1));
     }
 

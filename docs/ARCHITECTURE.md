@@ -119,6 +119,16 @@ channels; what is unacknowledged is capped per client and per process, and above
 order; a sender with much waiting is held back by its send window. Whatever a document or a worker held is released when it goes away (navigation, close, terminated worker or
 crashed renderer), and a document with channels or locks does not enter the back/forward cache.
 
+## SharedWorker
+The browser owns them (`rsm_host`, `shared_workers.rs`); the page API does not use it yet. Each one runs in a hidden
+page, like a service worker, in the renderer of the script's site. The browser builds the key from what it knows of the
+document, never from the renderer: incognito, top-level site, whether an ancestor is cross-site, creator origin, URL
+and name. Asking for an existing key with another type, credentials or secure context fails with `error`; so do another
+origin, an opaque origin and what `worker-src` or the site settings block. Documents only talk to the worker through
+message ports, routed like any port across windows. It closes as soon as no document is connected, on `close()`, when
+its script fails and when its site's data is cleared; if its renderer dies the ports go silent and the next
+`new SharedWorker` starts another. Limits: 16 per origin and top-level site, 32 in total, 256 connections each.
+
 ## Media
 ```
 network (browser) --bytes--> media process --NV12 in shared memory--> renderer --> compositor

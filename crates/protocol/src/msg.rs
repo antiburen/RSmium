@@ -25,6 +25,7 @@ wire_enum! {
     // Web Locks (410..=419)
     // rango 500..=599: claves de acceso (WebAuthn)
     // rango 600..=609: service workers
+    // rango 700..=799: SharedWorker
     /// Del navegador al renderer.
     pub enum ToRenderer {
         /// Primer mensaje tras `Hello`. `font_index` es el indice de caras de `rsm_text::db::encode_index`.
@@ -226,6 +227,15 @@ wire_enum! {
         /// El documento (la pagina oculta de un service worker) arranca su hilo con el script `url`;
         /// `start` es el primer mensaje que recibe (`rsm_sw::op::START`).
         StartServiceWorker = 601 { page: PageId, doc: DocumentId, url: String, module: bool, start: Bytes },
+        /// El documento (la pagina oculta de un `SharedWorker`) arranca su hilo con el script
+        /// `url`, que descarga como el de cualquier worker.
+        StartSharedWorker = 700 { page: PageId, doc: DocumentId, url: String, name: String, module: bool, credentials: Credentials },
+        /// Otro documento se conecta al `SharedWorker` de esta pagina oculta: su hilo recibe
+        /// `connect` con el puerto `port` (`peer`, su par), que el navegador ya enruto.
+        SharedWorkerConnect = 701 { page: PageId, doc: DocumentId, port: u64, peer: u64 },
+        /// El objeto `SharedWorker` `id` del documento no se pudo conectar (o su script fallo):
+        /// recibe `error`. `message`, para la consola.
+        SharedWorkerError = 702 { page: PageId, doc: DocumentId, id: u32, message: String },
         /// Mensaje de un `BroadcastChannel` del mismo origen y particion para los canales
         /// `channels` del documento (`ctx` 0) o de uno de sus workers (structured clone).
         Broadcast = 410 { page: PageId, doc: DocumentId, ctx: u32, channels: Vec<u32>, data: Bytes },
@@ -269,6 +279,7 @@ wire_enum! {
     // Web Locks (410..=419)
     // rango 500..=599: claves de acceso (WebAuthn)
     // rango 600..=609: service workers
+    // rango 700..=799: SharedWorker
     /// Del renderer al navegador. Todo se valida como hostil.
     pub enum ToBrowser {
         Hello = 1 { version: u16 },
@@ -459,6 +470,25 @@ wire_enum! {
         /// Trozo de la corriente de mensajes de los service workers (`rsm_sw::op`) del documento
         /// (`ctx` 0) o del hilo de su service worker.
         ServiceWorker = 600 { page: PageId, doc: DocumentId, ctx: u32, data: Bytes },
+        /// `new SharedWorker(url, { name, type, credentials })` del documento. `id`, el numero
+        /// del objeto en su documento; `port`, el puerto que se entrega al worker (su par `peer`
+        /// se queda en el documento); `csp_src`, las listas de `worker-src` de sus `<meta>`. La
+        /// clave (origen, particion, incognito) la pone el navegador.
+        SharedWorker = 700 {
+            page: PageId,
+            doc: DocumentId,
+            id: u32,
+            url: String,
+            name: String,
+            module: bool,
+            credentials: Credentials,
+            port: u64,
+            peer: u64,
+            csp_src: Vec<Vec<String>>,
+        },
+        /// De la pagina oculta de un `SharedWorker`: su hilo termino (`close()`) o su script no
+        /// se pudo cargar (`failed`).
+        SharedWorkerClosed = 701 { page: PageId, doc: DocumentId, failed: bool },
         /// Abre el WebSocket `socket` (numero que elige el renderer, unico en la pagina). La
         /// conexion la hace el navegador, que comprueba origen, contenido mixto y red local.
         WsOpen = 100 { page: PageId, doc: DocumentId, socket: u32, url: String, protocols: Vec<String> },
@@ -741,6 +771,11 @@ impl ToRenderer {
             Credentials { event, .. } => check(event.is_valid(), "claves de acceso"),
             Cache { data, .. } => check(data.0.len() <= limits::MAX_CACHE_CHUNK && !data.0.is_empty(), "cache storage"),
             ServiceWorker { data, .. } => check(data.0.len() <= limits::MAX_SW_CHUNK && !data.0.is_empty(), "service worker"),
+            StartSharedWorker { url, name, .. } => {
+                check_url(url)?;
+                max_len(name, limits::MAX_WORKER_NAME, "nombre de worker")
+            }
+            SharedWorkerError { message, .. } => max_len(message, limits::MAX_CONSOLE_TEXT, "consola"),
             StartServiceWorker { url, start, .. } => {
                 max_len(url, limits::MAX_URL, "url")?;
                 check(start.0.len() <= limits::MAX_SW_CHUNK && !start.0.is_empty(), "service worker")
@@ -841,6 +876,11 @@ impl ToBrowser {
             Console { message, source, .. } => {
                 max_len(message, limits::MAX_CONSOLE_TEXT, "consola")?;
                 max_len(source, limits::MAX_URL, "origen")
+            }
+            SharedWorker { url, name, csp_src, .. } => {
+                check_url(url)?;
+                max_len(name, limits::MAX_WORKER_NAME, "nombre de worker")?;
+                check_csp(csp_src)
             }
             Fetch { url, method, headers, body, csp_src, .. } => {
                 check_url(url)?;

@@ -77,6 +77,7 @@ impl Processes {
         self.forget_storage(|c| c.page == page);
         self.forget_queued(page);
         self.coord.gone(|c| c.page == page);
+        self.shared_gone(|_, p| p == page);
         self.passkeys_page_gone(page);
         self.deliver_coord();
     }
@@ -90,6 +91,7 @@ impl Processes {
         self.coord.gone(|c| c.host == host);
         self.passkeys_host_gone(host);
         self.sw_host_gone(host);
+        self.shared_host_gone(host);
         self.deliver_coord();
     }
 

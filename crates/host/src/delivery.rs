@@ -129,6 +129,10 @@ fn is_control(m: &ToRenderer) -> bool {
         // El arranque del hilo va detras de su documento, y sus mensajes en orden.
         | R::ServiceWorker { .. }
         | R::StartServiceWorker { .. }
+        // Lo mismo: el arranque, sus conexiones y los `error`, en orden con sus mensajes.
+        | R::StartSharedWorker { .. }
+        | R::SharedWorkerConnect { .. }
+        | R::SharedWorkerError { .. }
         | R::NetResponse { .. }
         | R::NetData { .. }
         | R::NetBlocked { .. }
@@ -212,6 +216,9 @@ fn page_of(m: &ToRenderer) -> Option<PageId> {
         | R::Cache { page, .. }
         | R::ServiceWorker { page, .. }
         | R::StartServiceWorker { page, .. }
+        | R::StartSharedWorker { page, .. }
+        | R::SharedWorkerConnect { page, .. }
+        | R::SharedWorkerError { page, .. }
         | R::MediaEvent { page, .. }
         | R::NetResponse { page, .. }
         | R::NetData { page, .. }
