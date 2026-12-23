@@ -54,6 +54,9 @@ pub struct Config {
     pub idle_timeout: Duration,
     pub dns_timeout: Duration,
     pub connect_timeout: Duration,
+    /// Plazo de un `preconnect` entero. Chrome no le pone uno propio (los de una conexion normal:
+    /// 4 min el TCP y 30 s la negociacion TLS); aqui uno que nadie espera se deja antes.
+    pub preconnect_timeout: Duration,
     /// Plazo hasta recibir la cabecera de la respuesta, y sin recibir bytes del cuerpo. Chrome no
     /// pone ninguno (comprobado: a los 35 minutos seguia esperando las dos cosas) y detecta las
     /// conexiones muertas con el keepalive de TCP, que aqui no hay (la biblioteca estandar no lo
@@ -99,6 +102,7 @@ impl Default for Config {
             idle_timeout: Duration::from_secs(90),
             dns_timeout: Duration::from_secs(15),
             connect_timeout: Duration::from_secs(30),
+            preconnect_timeout: Duration::from_secs(10),
             response_timeout: Duration::from_secs(60 * 60),
             read_timeout: Duration::from_secs(60 * 60),
             total_timeout: None,
@@ -116,6 +120,95 @@ impl Default for Config {
 
 type Job = Box<dyn FnOnce() + Send>;
 
+/// `preconnect` en curso como mucho por cliente.
+const MAX_PRECONNECTS_IN_FLIGHT: usize = 6;
+/// Hilos de peticiones que han de quedar libres para que se haga un `preconnect`.
+const PRECONNECT_HEADROOM: usize = 4;
+
+/// Un sitio de los `preconnect` en curso; soltarlo lo deja libre.
+struct Slot(Arc<AtomicUsize>);
+
+impl Slot {
+    fn take(used: &Arc<AtomicUsize>) -> Option<Slot> {
+        used.try_update(Ordering::AcqRel, Ordering::Acquire, |n| (n < MAX_PRECONNECTS_IN_FLIGHT).then(|| n + 1)).ok()?;
+        Some(Slot(used.clone()))
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// Un [`Client::preconnect`]. Soltarlo lo corta si sigue en curso; la conexion ya lista se queda.
+#[must_use = "soltarlo corta el preconnect"]
+pub struct Preconnect {
+    abort: Arc<Abort>,
+    done: mpsc::Receiver<()>,
+}
+
+impl Preconnect {
+    /// Ya acabo, bien o mal, o no llego a empezar.
+    pub fn is_done(&self) -> bool {
+        matches!(self.done.try_recv(), Err(mpsc::TryRecvError::Disconnected))
+    }
+
+    /// Espera a que acabe, `limit` como mucho; si acabo.
+    pub fn wait(&self, limit: Duration) -> bool {
+        matches!(self.done.recv_timeout(limit), Err(mpsc::RecvTimeoutError::Disconnected))
+    }
+
+    /// Corta lo que este haciendo.
+    pub fn cancel(&self) {
+        self.abort.cancel();
+    }
+}
+
+impl Drop for Preconnect {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
+
+/// Como cortar un `preconnect` desde fuera: la marca que miran la resolucion y la conexion, y el
+/// socket, que hay que cerrar para que una negociacion a la espera termine.
+#[derive(Default)]
+pub(crate) struct Abort {
+    pub cancel: Arc<AtomicBool>,
+    socket: Mutex<Option<std::net::TcpStream>>,
+}
+
+impl Abort {
+    fn socket(&self) -> std::sync::MutexGuard<'_, Option<std::net::TcpStream>> {
+        match self.socket.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        }
+    }
+
+    pub(crate) fn cancel(&self) {
+        self.cancel.store(true, Ordering::SeqCst);
+        if let Some(s) = self.socket().take() {
+            let _ = s.shutdown(std::net::Shutdown::Both);
+        }
+    }
+
+    /// `s` es desde ahora el socket que cerrar si se corta.
+    pub(crate) fn watch(&self, s: &std::net::TcpStream) {
+        *self.socket() = s.try_clone().ok();
+        if self.cancel.load(Ordering::SeqCst) {
+            self.cancel();
+        }
+    }
+
+    /// La conexion esta lista: cortar ya no la toca. Falso si ya se habia cortado.
+    pub(crate) fn release(&self) -> bool {
+        *self.socket() = None;
+        !self.cancel.load(Ordering::SeqCst)
+    }
+}
+
 /// Hilos de trabajo acotados con cola.
 struct Executor {
     queue: Mutex<VecDeque<Job>>,
@@ -128,6 +221,17 @@ struct Executor {
 }
 
 impl Executor {
+    /// Lo que corre mas lo que espera no deja [`PRECONNECT_HEADROOM`] hilos libres (o todos, si
+    /// hay menos).
+    fn crowded(&self) -> bool {
+        let queued = match self.queue.lock() {
+            Ok(g) => g.len(),
+            Err(p) => p.into_inner().len(),
+        };
+        let busy = self.threads.load(Ordering::Acquire).saturating_sub(self.idle.load(Ordering::Acquire));
+        busy + queued + PRECONNECT_HEADROOM.min(self.max) > self.max
+    }
+
     fn submit(self: &Arc<Executor>, job: Job) -> Result<(), Job> {
         let mut q = match self.queue.lock() {
             Ok(g) => g,
@@ -195,6 +299,8 @@ pub(crate) struct Inner {
     pub pool: Arc<Pool>,
     pub ws_held: Arc<AtomicUsize>,
     exec: Arc<Executor>,
+    /// `preconnect` en curso.
+    preconnects: Arc<AtomicUsize>,
     /// Hosts para los que el integrador autorizo HTTP sin cifrar.
     pub http_allowed: Mutex<HashSet<String>>,
     /// Origenes iniciadores autorizados a pedir a la red local.
@@ -326,6 +432,7 @@ impl Client {
                 pool,
                 ws_held: Default::default(),
                 exec,
+                preconnects: Arc::default(),
                 http_allowed: Mutex::new(HashSet::new()),
                 local_allowed: Mutex::new(HashSet::new()),
                 preflight: Mutex::new(Vec::new()),
@@ -348,6 +455,32 @@ impl Client {
             let _ = tx.try_send(Event::Error(NetError::TooLarge("cola de peticiones")));
         }
         Fetch { rx, cancel, finished: false }
+    }
+
+    /// Deja lista la conexion que usaria `request` (resuelve, conecta y negocia TLS) sin enviar
+    /// ninguna peticion; con `dns_only`, solo resuelve el nombre. Valen las reglas de una peticion:
+    /// puertos prohibidos, HSTS y HTTPS primero, contenido mixto, red local y particion. Un fallo no
+    /// se anuncia (lo dira la peticion de verdad). Soltar lo devuelto lo corta si no habia acabado.
+    ///
+    /// Va en un hilo propio, nunca en los de las peticiones, y no se encola: no se hace si ya hay
+    /// [`MAX_PRECONNECTS_IN_FLIGHT`] en curso o los hilos de las peticiones estan casi todos
+    /// ocupados.
+    pub fn preconnect(&self, request: Request, dns_only: bool) -> Preconnect {
+        let (tx, done) = mpsc::channel();
+        let abort = Arc::new(Abort::default());
+        let preconnect = Preconnect { abort: abort.clone(), done };
+        if self.inner.exec.crowded() {
+            return preconnect;
+        }
+        let Some(slot) = Slot::take(&self.inner.preconnects) else { return preconnect };
+        let inner = self.inner.clone();
+        // Si el hilo no arranca, la conexion la abrira la peticion.
+        let _ = std::thread::Builder::new().name("rsm-preconnect".into()).spawn(move || {
+            crate::fetch::preconnect(inner, request, dns_only, abort);
+            drop(slot);
+            drop(tx);
+        });
+        preconnect
     }
 
     /// El integrador autoriza HTTP sin cifrar para `host` (tras avisar al usuario).

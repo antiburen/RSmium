@@ -440,6 +440,7 @@ msg: ToBrowser::Pong = 2 { seq: u32 }
 msg: ToBrowser::PortClose = 66 { page: PageId, doc: DocumentId, port: u64 }
 msg: ToBrowser::PortMessage = 65 { page: PageId, doc: DocumentId, port: u64, data: Bytes, ports: Vec<(u64, u64)> }
 msg: ToBrowser::PostMessage = 63 { page: PageId, doc: DocumentId, target: WindowRef, target_origin: String, data: Bytes, ports: Vec<(u64, u64)> }
+msg: ToBrowser::Preconnect = 45 { page: PageId, doc: DocumentId, url: String, dns_only: bool }
 msg: ToBrowser::Reload = 25 { page: PageId, doc: DocumentId }
 msg: ToBrowser::SameDocumentNavigation = 22 { page: PageId, doc: DocumentId, url: String, replace: bool }
 msg: ToBrowser::SaveDocument = 34 { page: PageId, doc: DocumentId }

@@ -6,6 +6,17 @@ use common::*;
 use rsm_engine::host::*;
 
 #[test]
+fn preconnect_and_dns_prefetch_are_told_once_per_origin() {
+    let mut t = Test::new();
+    t.load(
+        "<!DOCTYPE html><link rel=preconnect href=https://cdn.test/a/b><link rel=preconnect href=https://cdn.test>
+        <link rel='DNS-Prefetch' href=//dns.test/x><link rel=preconnect href='data:,x'><link rel=next href=https://otra.test>",
+    );
+    assert_eq!(t.host.preconnects, [("https://cdn.test".to_string(), false), ("https://dns.test".to_string(), true)]);
+    assert!(t.urls().is_empty());
+}
+
+#[test]
 fn images_size_the_layout_and_are_requested_once() {
     let mut t = Test::new();
     t.resource("https://example.test/dir/a.png", "image/png", png(40, 30, [9, 9, 9, 255]));

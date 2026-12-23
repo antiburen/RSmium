@@ -22,6 +22,7 @@ use crate::hang::{self, Silence, Unacked, Verdict};
 #[cfg(feature = "pruebas")]
 pub use delivery::TestDelivery;
 pub mod fonts;
+mod hints;
 mod idb;
 mod media_panel;
 pub use media_panel::{MediaPanelSource, clean_shown};
@@ -662,6 +663,8 @@ pub(crate) struct PageState {
     pub(crate) activated: Option<DocumentId>,
     pub(crate) before_unload: Option<DocumentId>,
     pub(crate) pending_edits: VecDeque<(u32, Instant)>,
+    /// `preconnect` y `dns-prefetch` ya hechos para el documento actual.
+    hints: hints::Hints,
     pub(crate) clip: clipboard::PageClipboard,
     /// Dialogo por cuya respuesta espera su script (ver `dialogs`).
     pub(crate) dialog: Option<u32>,
@@ -1054,6 +1057,7 @@ impl Processes {
                 activated: None,
                 before_unload: None,
                 pending_edits: VecDeque::new(),
+                hints: Default::default(),
                 clip: Default::default(),
                 dialog: None,
                 storage_access: None,
@@ -1367,6 +1371,7 @@ impl Processes {
         // Lo que se ve sigue siendo del anterior hasta que este pinte (o venza el plazo).
         p.holding = (p.shown != 0 && p.tree.link.is_none()).then(Instant::now);
         p.pending_edits.clear();
+        p.hints = Default::default();
         let decided = p.notification_permission.take();
         let paste_decided = p.clipboard_permission.take();
         let kind = std::mem::take(&mut p.navigation_kind);
@@ -1379,6 +1384,12 @@ impl Processes {
         p.ctx =
             Some(DocContext { top_site: Site::from_url(&url), top_origin: url.origin(), origin, address_space: head.address_space, url, isolation, policy });
         self.set_agent(page, doc);
+        if let Some(p) = self.pages.get_mut(&page)
+            && let Some(ctx) = &p.ctx
+            && !pdf
+        {
+            p.hints.prepare_from_headers(&p.net.client, ctx, head);
+        }
         let response = broker::to_document_head(head);
         // Antes del documento, lo que sus scripts pueden usar con respuesta inmediata.
         let p = self.pages.get(&page)?;
@@ -2402,6 +2413,7 @@ impl Processes {
             | B::ClipboardWrite { page, doc, .. }
             | B::ClipboardRead { page, doc, .. }
             | B::Fetch { page, doc, .. }
+            | B::Preconnect { page, doc, .. }
             | B::MediaOpen { page, doc, .. }
             | B::MediaOpenMse { page, doc, .. }
             | B::AudioOpen { page, doc, .. }
@@ -2950,6 +2962,11 @@ impl Processes {
                     } else {
                         pace.consumed(bytes as usize);
                     }
+                }
+            }
+            B::Preconnect { url, dns_only, .. } => {
+                if let Some(ctx) = &p.ctx {
+                    p.hints.prepare(&p.net.client, ctx, &url, dns_only);
                 }
             }
             B::CancelFetch { request, .. } => {

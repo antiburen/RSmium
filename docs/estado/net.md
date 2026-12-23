@@ -15,6 +15,13 @@ servidor; una respuesta de la caché conserva el que tenía (también en disco);
 los crea, y sin espacio conocido (escritos por el usuario, `file:`) cuentan como públicos. **Con proxy no hay protección de
 red local**: la IP que se ve es la del proxy.
 
+`preconnect` y `dns-prefetch` (`<link>` y cabecera `Link` del documento) abren DNS, TCP y TLS sin enviar peticiones, con
+las reglas de una petición (partición, HSTS, contenido mixto, red local), solo para lo que pide la página y con tope por
+documento (8 conexiones y 16 nombres). Como en Chrome, la CSP no los limita. Van en hilos propios (6 a la vez por cliente,
+sin cola; no se hacen con los hilos de peticiones casi llenos), con plazo de 10 s, y se cortan al irse el documento.
+**Diferencia con Chrome:** las conexiones con credenciales y sin ellas (`crossorigin`) no van separadas, así que un
+servidor puede enlazar por la conexión una petición anónima con otra con cookies.
+
 Resource Timing (`timing.rs`): cada respuesta lleva sus tiempos (DNS, conexión, TLS, petición, primer byte, redirecciones)
 y el fin lleva los tamaños (`transferSize` = cuerpo codificado + 300, la constante del estándar; 0 si vino de la caché).
 `Timing-Allow-Origin` se comprueba en cada salto contra el origen de quien pide: si falla, o la respuesta es opaca o la

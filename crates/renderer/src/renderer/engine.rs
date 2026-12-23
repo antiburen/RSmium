@@ -172,6 +172,10 @@ pub trait EngineHost {
     fn net_read(&mut self, id: RequestId, bytes: usize) {
         let _ = (id, bytes);
     }
+    /// El documento actual pide preparar la conexion con `url`, o solo resolver (`dns_only`).
+    fn preconnect(&mut self, url: &str, dns_only: bool) {
+        let _ = (url, dns_only);
+    }
     /// WebSocket `socket` del documento actual: abrir, enviar, cerrar y cortar.
     fn ws_open(&mut self, socket: u32, url: &str, protocols: Vec<String>) {
         let _ = (socket, url, protocols);

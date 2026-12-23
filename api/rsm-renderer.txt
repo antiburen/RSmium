@@ -112,6 +112,7 @@ renderer::engine: EngineHost: fn pointer_lock(&mut self, id: u32, on: bool, unad
 renderer::engine: EngineHost: fn port_close(&mut self, port: u64)
 renderer::engine: EngineHost: fn port_message(&mut self, port: u64, data: Vec<u8>, ports: Vec<(u64, u64)>)
 renderer::engine: EngineHost: fn post_message(&mut self, target: rsm_protocol::WindowRef, target_origin: &str, data: Vec<u8>, ports: Vec<(u64, u64)>)
+renderer::engine: EngineHost: fn preconnect(&mut self, url: &str, dns_only: bool)
 renderer::engine: EngineHost: fn reload(&mut self)
 renderer::engine: EngineHost: fn request_animation_frame(&mut self)
 renderer::engine: EngineHost: fn request_permission(&mut self, kind: PermissionKind) -> RequestId

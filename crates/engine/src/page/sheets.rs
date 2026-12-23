@@ -103,6 +103,7 @@ impl Doc {
             return;
         }
         let Some(url) = e.attr("href").map(trim).filter(|h| !h.is_empty()).and_then(|h| self.base.join(h).ok()).filter(allowed) else { return };
+        super::hints::connection_hint(&mut self.hinted, host, &rel, &url);
         let (cors, policy) = (e.attr("crossorigin").map(str::to_string), e.attr("referrerpolicy").map(str::to_string));
         if has("modulepreload") {
             self.js(|w| w.preload_module(n));

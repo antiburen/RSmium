@@ -433,6 +433,9 @@ impl EngineHost for PageCtx {
         let bytes = u32::try_from(bytes).unwrap_or(u32::MAX);
         self.out.push(ToBrowser::NetRead { page: self.id, request: id, bytes });
     }
+    fn preconnect(&mut self, url: &str, dns_only: bool) {
+        self.out.push(ToBrowser::Preconnect { page: self.id, doc: self.doc, url: url.into(), dns_only });
+    }
     fn ws_open(&mut self, socket: u32, url: &str, protocols: Vec<String>) {
         self.out.push(ToBrowser::WsOpen { page: self.id, doc: self.doc, socket, url: url.into(), protocols });
     }

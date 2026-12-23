@@ -48,6 +48,8 @@ pub struct Fake {
     /// Cabeceras de mas de la respuesta de una URL.
     pub resource_headers: std::collections::HashMap<String, Vec<(String, String)>>,
     pub cancelled: Vec<RequestId>,
+    /// Origenes de `preconnect` (falso) y `dns-prefetch` (cierto).
+    pub preconnects: Vec<(String, bool)>,
     pub titles: Vec<String>,
     pub favicons: Vec<(u32, u32)>,
     pub cursors: Vec<Cursor>,
@@ -197,6 +199,9 @@ impl Host for Fake {
     }
     fn cancel_fetch(&mut self, id: RequestId) {
         self.cancelled.push(id);
+    }
+    fn preconnect(&mut self, origin: &str, dns_only: bool) {
+        self.preconnects.push((origin.into(), dns_only));
     }
     fn ws_open(&mut self, socket: u32, url: &str, protocols: &[String]) {
         self.sockets.push(WsCall::Open { socket, url: url.into(), protocols: protocols.to_vec() });

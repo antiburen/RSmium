@@ -159,6 +159,7 @@ impl Doc {
             preloads: Vec::new(),
             pending_full: None,
             asked: std::collections::HashSet::new(),
+            hinted: std::collections::HashSet::new(),
         }
     }
 

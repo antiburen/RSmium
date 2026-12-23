@@ -31,6 +31,7 @@ Client:: fn fetch(&self, request: Request) -> Fetch
 Client:: fn flush(&self) -> Result<(), NetError>
 Client:: fn hsts(&self) -> &HstsStore
 Client:: fn new(config: Config) -> Result<Client, NetError>
+Client:: fn preconnect(&self, request: Request, dns_only: bool) -> Preconnect
 Client:: fn revoke_http(&self, host: &str)
 Client:: fn websocket(&self, req: WsRequest) -> WebSocket
 Coep:: fn isolates(self) -> bool
@@ -122,6 +123,9 @@ Orb:: fn finish(&mut self) -> bool
 Policy:: fn enabled(&self, feature: Feature) -> bool
 Policy:: fn frame(&self, own: &Origin, container: &Container, origin: &Origin, headers: &Headers) -> Policy
 Policy:: fn top(headers: &Headers, origin: &Origin) -> Policy
+Preconnect:: fn cancel(&self)
+Preconnect:: fn is_done(&self) -> bool
+Preconnect:: fn wait(&self, limit: Duration) -> bool
 ReferrerPolicy:: fn from_header(v: &str) -> Option<ReferrerPolicy>
 ReferrerPolicy:: fn parse(s: &str) -> Option<ReferrerPolicy>
 Request:: fn cors(method: Method, url: Url, document: &Url, top_level_site: Site) -> Request
@@ -193,6 +197,7 @@ client: Config.max_workers: usize
 client: Config.max_ws_held: usize
 client: Config.memory_cache_bytes: usize
 client: Config.own_tls13: bool
+client: Config.preconnect_timeout: Duration
 client: Config.profile_dir: Option<PathBuf>
 client: Config.proxy: Option<Proxy>
 client: Config.read_timeout: Duration
@@ -203,6 +208,7 @@ client: Proxy.host: String
 client: Proxy.port: u16
 client: struct Client
 client: struct Config
+client: struct Preconnect
 client: struct Proxy
 client_hints: ClientHints.brands: String
 client_hints: ClientHints.full_version: String
@@ -327,6 +333,7 @@ impl Default for ClearFilter
 impl Default for Config
 impl Destination
 impl Drop for Fetch
+impl Drop for Preconnect
 impl Drop for WebSocket
 impl Feature
 impl Fetch
@@ -341,6 +348,7 @@ impl Method
 impl NetError
 impl Orb
 impl Policy
+impl Preconnect
 impl ReferrerPolicy
 impl Request
 impl ResponseHead
@@ -566,7 +574,7 @@ tls: fn test_tls_probe(host: &str, port: u16, own: bool, timeout: std::time::Dur
 tls: fn test_tls_verifier(v: Option<Arc<dyn CertVerifier>>)
 tls: struct TlsProbe
 use clear::ClearFilter
-use client::{Client, Config, Proxy}
+use client::{Client, Config, Preconnect, Proxy}
 use client_hints::ClientHints
 use connect::address_space
 use connect::test_h2c_port

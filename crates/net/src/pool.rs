@@ -109,7 +109,7 @@ impl Pool {
                         i -= 1;
                         let expired = list[i].idle_since.elapsed() >= self.idle_timeout;
                         let ip_allowed = list[i].stream.tcp().peer_addr().map(ip_ok).unwrap_or(false);
-                        if expired || list[i].stream.is_stale() {
+                        if expired || list[i].is_stale() {
                             let mut c = list.remove(i);
                             c.stream.shutdown();
                             *idle_total -= 1;
@@ -153,6 +153,20 @@ impl Pool {
             }
             st = self.wait(st);
         }
+    }
+
+    /// Plaza para abrir de antemano una conexion de `key` (`preconnect`): solo si no hay ninguna
+    /// abierta, abriendose o en reposo. No espera.
+    pub(crate) fn reserve(self: &Arc<Pool>, key: &PoolKey) -> Option<Permit> {
+        let mut st = self.lock();
+        if st.open.get(key).copied().unwrap_or(0) > 0 || st.h2.get(key).is_some_and(|c| c.is_usable()) {
+            return None;
+        }
+        *st.open.entry(key.clone()).or_insert(0) += 1;
+        if key.https {
+            *st.connecting.entry(key.clone()).or_insert(0) += 1;
+        }
+        Some(Permit { pool: self.clone(), key: key.clone(), connecting: key.https, released: false })
     }
 
     fn wait<'a>(&self, st: MutexGuard<'a, State>) -> MutexGuard<'a, State> {

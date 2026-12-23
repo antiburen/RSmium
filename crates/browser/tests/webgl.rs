@@ -536,7 +536,7 @@ fn alpha_canvas_is_a_gpu_layer_over_a_solid_backdrop() {
 
 /// Sin GPU las interfaces estan (como en Chrome) y `getContext` da null.
 #[test]
-fn without_gpu_webgl_does_not_exist() {
+fn without_gpu_get_context_returns_null() {
     if sandbox::is_sandboxed_child() {
         return;
     }
@@ -1269,7 +1269,7 @@ fn cross_origin_gpu_video_cannot_be_read() {
     assert_eq!(gpu.matches("videos_gpu 2").count(), 2, "los dos videos en la GPU mientras tanto: {gpu}");
 }
 
-/// Regresion (la inestabilidad de `without_gpu_webgl_does_not_exist` bajo carga): si lanzar el
+/// Regresion (la inestabilidad de `without_gpu_get_context_returns_null` bajo carga): si lanzar el
 /// renderer falla con un error que el aislamiento no reconoce como pasajero, se reintenta; y si
 /// falla siempre, la pestana muestra la pagina de error con titulo y recargar la recupera.
 #[test]

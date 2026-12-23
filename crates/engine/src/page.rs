@@ -27,6 +27,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 mod csp;
+mod hints;
 mod parse;
 mod requests;
 mod sheets;
@@ -199,6 +200,8 @@ pub(crate) struct Doc {
     pub(crate) pending_full: Option<NodeId>,
     /// URL ya pedidas por el documento, para no adelantarlas otra vez.
     asked: std::collections::HashSet<Rc<str>>,
+    /// Origenes ya dichos al anfitrion para `preconnect` (falso) y `dns-prefetch` (cierto).
+    hinted: std::collections::HashSet<(String, bool)>,
 }
 
 /// Peticion adelantada y lo que ha llegado de ella.
