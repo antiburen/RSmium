@@ -13,16 +13,17 @@
 //!
 //! Sus imagenes y hojas se piden con su CSP (ver `loads.rs`).
 //!
-//! Su estilo y su geometria salen de una vista propia que le hace quien lo contiene (ver
-//! [`FrameView`]), del tamano de su elemento; no se crea hasta que alguien los pide.
+//! Su estilo, su geometria y lo que se ve de el salen de una vista propia que le hace quien lo
+//! contiene (ver [`FrameView`]), del tamano de su elemento, y se pinta dentro de la lista de
+//! quien lo contiene; no se crea hasta que alguien pide estilo o geometria o hay algo que
+//! pintar.
 //!
-//! No soportado: este documento no se pinta (el que se ve es el `about:blank` que carga el
-//! integrador, siempre vacio), la vista no aplica el contenido de sus `<link>` ni conoce el
-//! tamano de sus imagenes, no se desplaza, no descarga fuentes ni medios ni crea workers, y
-//! `requestAnimationFrame` no avanza. Los nodos que pasan de una ventana a otra: ver
-//! `transplant.rs`.
+//! No soportado: no recibe entrada (raton, foco, teclado), la vista no aplica el contenido de
+//! sus `<link>` ni carga sus imagenes, no se desplaza con la rueda, no descarga fuentes ni
+//! medios ni crea workers, y `requestAnimationFrame` no avanza. Los nodos que pasan de una
+//! ventana a otra: ver `transplant.rs`.
 
-use rsm_dom::{Document, NodeId};
+use rsm_dom::{Document, NodeData, NodeId};
 use rsm_js::{RealmId, Runtime, Value};
 use rsm_webapi_core::blank::{Child, adopt, children, close, forward, in_realm, is_blank_frame, is_retired, kid, kid_nodes, up};
 use rsm_webapi_core::cx::{Cx, DocSlot, Res};
@@ -172,6 +173,39 @@ pub fn child(cx: &Cx, rt: &mut Runtime, n: NodeId) -> Res<Option<Child>> {
     Ok(Some(ch))
 }
 
+/// El documento no dibuja nada: ni contenido en `body`, ni atributos que le den fondo, ni hojas.
+fn renders_nothing(d: &Document) -> bool {
+    let Some(root) = d.document_element() else { return true };
+    let bare = |n| d.element(n).is_some_and(|e| e.attributes.is_empty());
+    bare(root)
+        && d.descendants(root).all(|n| match d.element(n) {
+            Some(e) => (e.is_html("head") || e.is_html("body")) && e.attributes.is_empty(),
+            None => !matches!(d.get(n).map(|x| &x.data), Some(NodeData::Text(t)) if !t.trim().is_empty()),
+        })
+}
+
+/// Antes de pintar la pagina: cada documento en blanco pone al dia lo que se ve de el, los de
+/// dentro primero.
+#[doc(hidden)] // para rsm-webapi
+pub fn prepare_paint(cx: &Cx) {
+    for k in children(cx) {
+        prepare_paint(&k.cx);
+        let doc = k.cx.doc();
+        if let Ok(mut h) = k.cx.host.try_borrow_mut() {
+            h.prepare_frame_paint(&doc);
+        }
+    }
+}
+
+/// El marco `n` termino de cargar: si ya no muestra su documento inicial, la ventana en blanco se
+/// retira.
+#[doc(hidden)] // para rsm-webapi
+pub fn loaded(cx: &Cx, rt: &mut Runtime, n: NodeId) {
+    if kid(cx, n).is_some() && !shows_blank(cx, n) {
+        close(cx, rt, n);
+    }
+}
+
 /// Retira las ventanas de marcos que ya no muestran su documento inicial.
 #[doc(hidden)] // para rsm-webapi
 pub fn prune(cx: &Cx, rt: &mut Runtime) {
@@ -241,19 +275,20 @@ impl BlankHost {
     }
 
     /// Hace la vista de este documento, `doc`, o la pone al tamano que tiene ahora su marco.
-    fn open(&mut self, doc: &Document) -> bool {
+    /// Con `paint`, solo si se ve.
+    fn open(&mut self, doc: &Document, paint: bool) -> bool {
         let Some((parent, step)) = self.step() else { return false };
         let Some(me) = self.me.borrow().upgrade() else { return false };
         let page = me.page.borrow();
         let outer = parent.doc();
-        let open = self.with(false, |h| h.open_frame_view(&[], &outer, step, doc, &page.scripts.policies));
+        let open = self.with(false, |h| h.open_frame_view(&[], &outer, step, doc, &page.scripts.policies, paint));
         self.viewed |= open;
         open
     }
 
     /// Pregunta a la vista de este documento; `default` si no la puede tener.
     fn measure<R>(&mut self, doc: &Document, default: R, f: impl FnOnce(&mut dyn FrameView) -> R) -> R {
-        if !self.open(doc) {
+        if !self.open(doc, false) {
             return default;
         }
         let (mut f, mut out) = (Some(f), default);
@@ -279,6 +314,12 @@ impl BlankHost {
         }
     }
 
+    /// Como [`BlankHost::tell`] para un cambio que puede verse.
+    fn changed(&mut self, f: impl FnMut(&mut dyn FrameView)) {
+        self.tell(f);
+        self.with((), |h| h.frame_content_changed());
+    }
+
     fn want(&mut self, node: NodeId, forced: bool) {
         let Some(cx) = self.me.borrow().upgrade().filter(|cx| !is_retired(cx)) else { return };
         rsm_webapi_core::blank::want_resource(&cx, node, forced);
@@ -293,15 +334,15 @@ impl BlankHost {
 }
 
 impl Host for BlankHost {
-    fn open_frame_view(&mut self, chain: &[FrameStep], outer: &Document, step: FrameStep, inner: &Document, policies: &[Policy]) -> bool {
+    fn open_frame_view(&mut self, chain: &[FrameStep], outer: &Document, step: FrameStep, inner: &Document, policies: &[Policy], paint: bool) -> bool {
         // La propia primero: sin ella no hay donde medir el marco de dentro.
         let Some((_, mine)) = self.step() else { return false };
         let Some(me) = self.me.borrow().upgrade() else { return false };
-        if !self.open(&me.doc()) {
+        if !self.open(&me.doc(), paint) {
             return false;
         }
         let path: Vec<FrameStep> = std::iter::once(mine).chain(chain.iter().copied()).collect();
-        self.with(false, |h| h.open_frame_view(&path, outer, step, inner, policies))
+        self.with(false, |h| h.open_frame_view(&path, outer, step, inner, policies, paint))
     }
     fn frame_view(&mut self, chain: &[FrameStep], f: &mut dyn FnMut(&mut dyn FrameView)) {
         let Some((_, mine)) = self.step() else { return };
@@ -320,6 +361,16 @@ impl Host for BlankHost {
             let step = FrameStep { element, document: self.document };
             self.with((), |h| h.close_frame_view(&[], step));
         }
+    }
+    fn prepare_frame_paint(&mut self, doc: &Document) {
+        // Uno vacio que nadie midio no tiene nada que pintar, ni le hace falta vista.
+        if (!self.viewed && renders_nothing(doc)) || !self.open(doc, true) {
+            return;
+        }
+        self.frame_view(&[], &mut |v| v.prepare_paint(doc));
+    }
+    fn frame_content_changed(&mut self) {
+        self.with((), |h| h.frame_content_changed());
     }
     fn viewport(&mut self) -> Viewport {
         let hidden = Viewport { width: 0.0, height: 0.0, ..Viewport::default() };
@@ -368,19 +419,19 @@ impl Host for BlankHost {
         self.ask(false, |v| v.modify_style_sheet(id, f))
     }
     fn node_inserted(&mut self, doc: &Document, node: NodeId) {
-        self.tell(|v| v.node_inserted(doc, node));
+        self.changed(|v| v.node_inserted(doc, node));
     }
     fn node_removed(&mut self, doc: &Document, parent: NodeId, node: NodeId, prev: Option<NodeId>, next: Option<NodeId>) {
-        self.tell(|v| v.node_removed(doc, parent, node, prev, next));
+        self.changed(|v| v.node_removed(doc, parent, node, prev, next));
     }
     fn attribute_changed(&mut self, doc: &Document, node: NodeId, name: &str, old: Option<&str>) {
-        self.tell(|v| v.attribute_changed(doc, node, name, old));
+        self.changed(|v| v.attribute_changed(doc, node, name, old));
     }
     fn text_changed(&mut self, doc: &Document, parent: NodeId) {
-        self.tell(|v| v.text_changed(doc, parent));
+        self.changed(|v| v.text_changed(doc, parent));
     }
     fn cssom_style(&mut self, node: NodeId, text: &str) {
-        self.tell(|v| v.cssom_style(node, text));
+        self.changed(|v| v.cssom_style(node, text));
     }
     fn style_attr_applied(&mut self, doc: &Document, node: NodeId) -> bool {
         let mut applied = true;
@@ -388,7 +439,7 @@ impl Host for BlankHost {
         applied
     }
     fn csp_added(&mut self, doc: &Document, header: &str) {
-        self.tell(|v| v.csp_added(doc, header));
+        self.changed(|v| v.csp_added(doc, header));
     }
     fn now(&mut self) -> f64 {
         self.with(0.0, |h| h.now())
@@ -427,7 +478,7 @@ impl Host for BlankHost {
     /// Imagenes y hojas: se apuntan en su documento y las pide quien tiene red.
     fn resource_element_changed(&mut self, doc: &Document, node: NodeId) {
         if doc.element(node).is_some_and(|e| e.is_style()) {
-            self.tell(|v| v.node_inserted(doc, node));
+            self.changed(|v| v.node_inserted(doc, node));
         }
         if doc.element(node).is_some_and(|e| e.is_html("img") || e.is_html("link")) {
             self.want(node, false);

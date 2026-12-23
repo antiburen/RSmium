@@ -846,7 +846,7 @@ fn an_opaque_document_reaches_its_blank_frames_only_without_sandbox() {
 }
 
 /// El documento en blanco de un marco tiene su estilo y su geometria, del tamano de su elemento, y
-/// la vista no se hace hasta que alguien los pide.
+/// la vista no se hace hasta que alguien los pide o hay algo que pintar.
 #[test]
 fn a_blank_frame_has_its_own_style_and_layout() {
     let mut t = Test::scripted();
@@ -857,7 +857,8 @@ fn a_blank_frame_has_its_own_style_and_layout() {
          <iframe id=g style='display:none'></iframe>",
     );
     assert_eq!(t.js("const d = f.contentDocument; d.body.innerHTML = '<div id=a></div>'; g.contentDocument.body.innerHTML = '<div></div>'; 0"), "0");
-    assert_eq!(t.js("%frameviews"), "0");
+    // El que se ve ya tiene algo que pintar; el que no, ni vista.
+    assert_eq!(t.js("%frameviews"), "1");
     // Las hojas de la pagina no le llegan, y la ventana es la caja de contenido del marco.
     assert_eq!(
         t.js("const w = f.contentWindow, a = d.getElementById('a'); [w.innerWidth, w.innerHeight, a.offsetWidth, a.getBoundingClientRect().x, w.getComputedStyle(a).color, w.getComputedStyle(a).width].join()"),
@@ -932,11 +933,12 @@ fn nested_blank_frames_have_their_own_views() {
     assert_eq!(t.js("%frameviews"), "0");
 }
 
-/// Los marcos vacios, aunque se toquen su documento y su ventana, no tienen vista.
+/// Los marcos que no se ven, aunque se toquen y se escriban su documento y su ventana, no tienen
+/// vista.
 #[test]
 fn untouched_blank_frames_have_no_view() {
     let mut t = Test::scripted();
-    open_with_frames(&mut t, &format!("<!DOCTYPE html><body>{}", "<iframe></iframe>".repeat(32)));
+    open_with_frames(&mut t, &format!("<!DOCTYPE html><body>{}", "<iframe style='display:none'></iframe>".repeat(32)));
     assert_eq!(
         t.js("let n = 0; for (const f of document.querySelectorAll('iframe')) { const d = f.contentDocument; d.open(); d.write('<div>x</div>'); d.close(); n += f.contentWindow.document.body.childNodes.length } n"),
         "32"
@@ -1058,4 +1060,211 @@ fn isolated_frames_cannot_reach_blank_blob_urls() {
         t.settle();
         assert_eq!(t.js("r.join()"), "madre");
     }
+}
+
+/// Color del pixel `(x, y)` de la pagina pintada ahora.
+fn at(t: &mut Test, x: u32, y: u32) -> (u8, u8, u8) {
+    let list = t.paint();
+    pixel(&raster(&list, W, H), W, x, y)
+}
+
+const RED: (u8, u8, u8) = (255, 0, 0);
+const BLUE: (u8, u8, u8) = (0, 0, 255);
+const GREEN: (u8, u8, u8) = (0, 128, 0);
+const WHITE: (u8, u8, u8) = (255, 255, 255);
+
+/// Una pagina azul con un marco en blanco de 100x50 cuya caja de contenido empieza en (16, 16), y
+/// en su documento un cuadro rojo de 30x20 en la esquina.
+fn painted(style: &str) -> Test {
+    let mut t = Test::scripted();
+    open_with_frames(
+        &mut t,
+        &format!(
+            "<!DOCTYPE html><style>body {{ margin: 0; background: blue; height: 2000px }} \
+             iframe {{ display: block; margin: 10px; border: 2px solid blue; padding: 4px; width: 100px; height: 50px }}</style>\
+             <body><iframe id=f style='{style}'></iframe><script></script>"
+        ),
+    );
+    t.js("var d = f.contentDocument, w = f.contentWindow; d.body.style.margin = '0'; \
+          d.body.innerHTML = '<div id=a style=\"width:30px;height:20px;background:red\"></div>'; var a = d.getElementById('a'); 0");
+    t
+}
+
+/// Lo que el script escribe en un marco en blanco se ve en la caja de contenido de su elemento, y
+/// sigue sus cambios.
+#[test]
+fn a_written_blank_frame_is_painted_in_its_slot() {
+    let mut t = painted("");
+    assert_eq!([at(&mut t, 16, 16), at(&mut t, 45, 35), at(&mut t, 46, 16), at(&mut t, 16, 36), at(&mut t, 15, 16)], [RED, RED, BLUE, BLUE, BLUE]);
+    // Lo que no cabe se recorta a la caja de contenido.
+    t.js("a.style.width = a.style.height = '300px'; 0");
+    // Con sus barras de desplazamiento.
+    assert_eq!([at(&mut t, 90, 40), at(&mut t, 116, 16), at(&mut t, 16, 66)], [RED, BLUE, BLUE]);
+    // El fondo del documento de dentro llena el hueco; sin el, se ve la pagina.
+    t.js("a.remove(); d.body.style.background = 'green'; 0");
+    assert_eq!([at(&mut t, 16, 16), at(&mut t, 115, 65), at(&mut t, 116, 65)], [GREEN, GREEN, BLUE]);
+    t.js("d.body.style.background = ''; 0");
+    assert_eq!(at(&mut t, 60, 40), BLUE);
+    // Un marco dentro del documento en blanco, pintado igual.
+    t.js("var i = d.body.appendChild(d.createElement('iframe')); i.style.cssText = 'display:block;border:0;margin-left:20px;width:40px;height:20px'; \
+          var e = i.contentDocument; e.body.style.margin = '0'; e.body.innerHTML = '<div style=\"width:10px;height:10px;background:red\"></div>'; 0");
+    assert_eq!([at(&mut t, 36, 16), at(&mut t, 45, 25), at(&mut t, 46, 16), at(&mut t, 35, 16)], [RED, RED, BLUE, BLUE]);
+    t.js("e.body.firstChild.style.background = 'green'; 0");
+    assert_eq!(at(&mut t, 36, 16), GREEN);
+    t.js("i.remove(); 0");
+    assert_eq!(at(&mut t, 36, 16), BLUE);
+    // Al retirar el marco no queda nada.
+    t.js("d.body.style.background = 'green'; 0");
+    assert_eq!(at(&mut t, 60, 40), GREEN);
+    t.js("f.remove(); 0");
+    assert_eq!([at(&mut t, 16, 16), at(&mut t, 60, 40)], [BLUE, BLUE]);
+}
+
+/// El elemento le aplica lo suyo: esquinas, transformacion, opacidad, filtro y el desplazamiento de
+/// la pagina.
+#[test]
+fn a_painted_blank_frame_follows_its_element() {
+    let mut t = painted("padding: 0; border: 0; border-radius: 20px");
+    t.js("a.style.width = '100px'; a.style.height = '50px'; 0");
+    assert_eq!([at(&mut t, 11, 11), at(&mut t, 60, 11), at(&mut t, 11, 35), at(&mut t, 108, 58)], [BLUE, RED, RED, BLUE]);
+    let mut t = painted("transform: translate(50px, 30px)");
+    assert_eq!([at(&mut t, 16, 16), at(&mut t, 66, 46), at(&mut t, 95, 65), at(&mut t, 96, 46)], [BLUE, RED, RED, BLUE]);
+    let mut t = painted("opacity: 0.5");
+    let (r, g, b) = at(&mut t, 20, 20);
+    assert!((126..=129).contains(&r) && g == 0 && (126..=129).contains(&b), "{r} {g} {b}");
+    let mut t = painted("filter: invert(1)");
+    assert_eq!(at(&mut t, 20, 20), (0, 255, 255));
+    let mut t = painted("");
+    assert_eq!(at(&mut t, 20, 20), RED);
+    t.js("scrollTo(0, 10); 0");
+    assert_eq!([at(&mut t, 20, 6), at(&mut t, 20, 25), at(&mut t, 20, 26)], [RED, RED, BLUE]);
+    let mut t = painted("visibility: hidden");
+    assert_eq!(at(&mut t, 20, 20), BLUE);
+    assert_eq!(t.js("%frameviews"), "0");
+    t.js("f.style.visibility = 'visible'; 0");
+    assert_eq!(at(&mut t, 20, 20), RED);
+    t.js("f.style.display = 'none'; 0");
+    assert_eq!(at(&mut t, 20, 20), BLUE);
+    t.js("f.style.display = 'block'; 0");
+    assert_eq!(at(&mut t, 20, 20), RED);
+}
+
+/// Con un esquema de color distinto del de su elemento, el documento de dentro tiene fondo opaco,
+/// como en Chrome.
+#[test]
+fn a_blank_frame_of_another_color_scheme_is_opaque() {
+    let mut t = painted("");
+    assert_eq!(at(&mut t, 60, 40), BLUE);
+    t.js("d.documentElement.style.colorScheme = 'dark'; 0");
+    assert_eq!([at(&mut t, 60, 40), at(&mut t, 20, 20), at(&mut t, 116, 40)], [(18, 18, 18), RED, BLUE]);
+    t.js("f.style.colorScheme = 'dark'; 0");
+    assert_eq!(at(&mut t, 60, 40), BLUE);
+    t.js("d.documentElement.style.colorScheme = ''; 0");
+    assert_eq!([at(&mut t, 60, 40), at(&mut t, 20, 20)], [WHITE, RED]);
+}
+
+/// Si el marco pasa a mostrar un documento de verdad, por su `src` o por su cuenta, lo pintado del
+/// documento en blanco desaparece.
+#[test]
+fn a_painted_blank_frame_goes_when_the_frame_navigates() {
+    let mut t = painted("");
+    assert_eq!(at(&mut t, 20, 20), RED);
+    // Con `src`, en cuanto el documento en blanco se retira (Chrome lo deja hasta que llega el otro).
+    t.js("f.src = '/otra.html'; 0");
+    assert_eq!(at(&mut t, 20, 20), BLUE);
+    let key = t.host.frame_loads.last().unwrap().0;
+    t.page.frame_loaded(&mut t.host, key);
+    t.settle();
+    assert_eq!(at(&mut t, 20, 20), BLUE);
+    // Vaciado otra vez, su documento es nuevo: nada de lo anterior.
+    t.js("f.removeAttribute('src'); 0");
+    assert_eq!(at(&mut t, 20, 20), BLUE);
+    t.js("f.contentDocument.body.style.background = 'green'; 0");
+    assert_eq!(at(&mut t, 60, 40), GREEN);
+
+    // Sin cambiar `src`: un formulario o un enlace con `target`.
+    let mut t = painted("");
+    assert_eq!(at(&mut t, 20, 20), RED);
+    let key = t.host.frame_loads.last().unwrap().0;
+    t.page.frame_loaded(&mut t.host, key);
+    t.settle();
+    assert_eq!(at(&mut t, 20, 20), BLUE);
+    t.js("a.style.background = 'green'; 0");
+    assert_eq!(at(&mut t, 20, 20), BLUE);
+}
+
+/// Un documento en blanco quieto no hace grabar ni repintar la pagina, y lo que cambia en el solo
+/// dana su hueco.
+#[test]
+fn a_quiet_blank_frame_does_not_repaint_the_page() {
+    let mut t = painted("");
+    t.js("var p = document.body.appendChild(document.createElement('p')); 0");
+    let first = t.paint();
+    t.tick(16).settle();
+    t.host.damage.clear();
+    // Nada visible cambia en el.
+    t.js("a.setAttribute('data-x', '1'); a.style.background = 'red'; d.title = 'otro'; 0");
+    t.tick(16);
+    assert!(t.host.damage.iter().all(|z| z.is_some_and(|z| z.is_empty())), "{:?}", t.host.damage);
+    assert!(std::sync::Arc::ptr_eq(&first, &t.paint()), "se grabo de nuevo");
+    // Un cambio suyo: solo su hueco (la caja de contenido empieza en 16, 16 y mide 100x50).
+    t.host.damage.clear();
+    t.js("a.style.background = 'green'; 0");
+    t.tick(16);
+    let zones: Vec<_> = t.host.damage.iter().map(|z| z.expect("repinta todo")).filter(|z| !z.is_empty()).collect();
+    assert!(!zones.is_empty(), "no se repinta");
+    let hole = rsm_gfx::IRect::new(15, 15, 102, 52);
+    assert!(zones.iter().all(|z| hole.contains(z)), "{zones:?}");
+    // Y lo que cambia la pagina fuera no toca el hueco (pintar entrega lo que habia pendiente).
+    t.paint();
+    t.js("p.style.cssText = 'margin: 100px 0 0; height: 5px; background: red'; 0");
+    t.tick(16);
+    let zones: Vec<_> = t.host.damage.iter().map(|z| z.expect("repinta todo")).filter(|z| !z.is_empty()).collect();
+    assert!(!zones.is_empty() && zones.iter().all(|z| z.intersect(&hole).is_empty()), "{zones:?}");
+}
+
+/// Los marcos en blanco vacios, o que no se ven, no cuestan nada al pintar: ni vista tienen.
+#[test]
+fn empty_and_hidden_blank_frames_cost_nothing_to_paint() {
+    let mut t = Test::scripted();
+    let empty = "<iframe></iframe>".repeat(30);
+    open_with_frames(
+        &mut t,
+        &format!("<!DOCTYPE html><body>{empty}<iframe id=g style='display:none'></iframe><iframe id=h style='visibility:hidden'></iframe>"),
+    );
+    t.paint();
+    t.js("for (const f of document.querySelectorAll('iframe:not([id])')) { const d = f.contentDocument; d.open(); d.close(); d.body.textContent = ' ' } 0");
+    t.paint();
+    assert_eq!(t.js("%frameviews"), "0");
+    t.js("g.contentDocument.body.innerHTML = '<p>x</p>'; h.contentDocument.body.innerHTML = '<p>x</p>'; 0");
+    t.paint();
+    assert_eq!(t.js("%frameviews"), "0");
+    t.js("document.querySelector('iframe').contentDocument.body.innerHTML = 'x'; 0");
+    t.paint();
+    assert_eq!(t.js("%frameviews"), "1");
+}
+
+/// Un punto de la pagina se lleva al documento del marco deshaciendo su transformacion y el
+/// desplazamiento, con la misma caja que se pinta.
+#[test]
+fn a_page_point_maps_into_the_blank_frame() {
+    let mut t = painted("");
+    t.paint();
+    assert_eq!([t.js("%framepoint 16 16"), t.js("%framepoint 115 65"), t.js("%framepoint 15 16"), t.js("%framepoint 116 40")], ["f 0 0", "f 99 49", "-", "-"]);
+    t.js("scrollTo(0, 10); 0");
+    assert_eq!(t.js("%framepoint 20 10"), "f 4 4");
+    let mut t = painted("transform: scale(2); transform-origin: 0 0");
+    t.paint();
+    assert_eq!(t.js("%framepoint 30 32"), "f 4 5");
+    assert_eq!(t.js("%framepoint 21 32"), "-");
+}
+
+/// Las animaciones de CSS del documento en blanco avanzan en la pintura.
+#[test]
+fn a_painted_blank_frame_animates() {
+    let mut t = painted("");
+    t.js("d.head.appendChild(d.createElement('style')).textContent = '@keyframes m { from { width: 10px } to { width: 90px } } div { animation: m 1s linear forwards }'; a.style.width = ''; 0");
+    assert_eq!([at(&mut t, 20, 20), at(&mut t, 60, 20)], [RED, BLUE]);
+    t.tick(2000);
+    assert_eq!(at(&mut t, 100, 20), RED);
 }

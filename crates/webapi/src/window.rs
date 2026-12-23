@@ -1193,6 +1193,10 @@ impl Window {
     pub fn blank_loads(&mut self) -> Vec<BlankLoad> {
         self.run(rsm_webapi_frames::loads::take).unwrap_or_default()
     }
+    /// Se va a pintar la pagina: los documentos en blanco de sus marcos ponen al dia sus vistas.
+    pub fn prepare_blank_frames(&mut self) {
+        self.run(|cx, _| rsm_webapi_frames::blank::prepare_paint(cx));
+    }
     /// Termino la peticion `id` de un documento en blanco; `natural`: el tamano de la imagen.
     pub fn blank_done(&mut self, id: u32, ok: bool, natural: Option<(u32, u32)>) {
         self.run(move |cx, rt| rsm_webapi_frames::loads::done(cx, rt, id, ok, natural));
@@ -1205,6 +1209,7 @@ impl Window {
             self.cx.page.borrow_mut().frame.loaded.insert(node);
         }
         self.run(move |cx, rt| {
+            rsm_webapi_frames::blank::loaded(cx, rt, node);
             crate::eventloop::settle_decodes(cx, rt, node, ok);
             if ok
                 && let Ok(element) = cx.wrap(rt, node)

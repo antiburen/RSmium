@@ -470,6 +470,7 @@ host: FrameView: fn modify_style_sheet(&mut self, id: u64, f: &mut dyn FnMut(&mu
 host: FrameView: fn node_inserted(&mut self, doc: &Document, node: NodeId)
 host: FrameView: fn node_removed(&mut self, doc: &Document, parent: NodeId, node: NodeId, prev: Option<NodeId>, next: Option<NodeId>)
 host: FrameView: fn offset_box(&mut self, doc: &Document, node: NodeId) -> OffsetBox
+host: FrameView: fn prepare_paint(&mut self, doc: &Document)
 host: FrameView: fn range_rects(&mut self, doc: &Document, start: (NodeId, u32), end: (NodeId, u32)) -> Vec<Rect>
 host: FrameView: fn scroll_metrics(&mut self, doc: &Document, node: Option<NodeId>) -> ScrollMetrics
 host: FrameView: fn style_attr_applied(&mut self, doc: &Document, node: NodeId) -> bool
@@ -547,6 +548,7 @@ host: Host: fn font_face_load(&mut self, doc: &Document, key: usize)
 host: Host: fn font_face_status(&mut self, key: usize) -> &'static str
 host: Host: fn font_faces(&mut self, doc: &Document) -> Vec<FontFaceEntry>
 host: Host: fn form_submitted(&mut self, form: NodeId)
+host: Host: fn frame_content_changed(&mut self)
 host: Host: fn frame_fullscreen_exit(&mut self, frame: u32)
 host: Host: fn frame_removed(&mut self, frame: u32)
 host: Host: fn frame_view(&mut self, chain: &[FrameStep], f: &mut dyn FnMut(&mut dyn FrameView))
@@ -582,7 +584,7 @@ host: Host: fn node_inserted(&mut self, doc: &Document, node: NodeId)
 host: Host: fn node_removed(&mut self, doc: &Document, parent: NodeId, node: NodeId, prev: Option<NodeId>, next: Option<NodeId>)
 host: Host: fn now(&mut self) -> f64
 host: Host: fn offset_box(&mut self, doc: &Document, node: NodeId) -> OffsetBox
-host: Host: fn open_frame_view(&mut self, chain: &[FrameStep], outer: &Document, step: FrameStep, inner: &Document, policies: &[crate::csp::Policy]) -> bool
+host: Host: fn open_frame_view(&mut self, chain: &[FrameStep], outer: &Document, step: FrameStep, inner: &Document, policies: &[crate::csp::Policy], paint: bool) -> bool
 host: Host: fn passkeys(&mut self) -> bool
 host: Host: fn permission_state(&mut self, what: Permission) -> Option<bool>
 host: Host: fn picture_in_picture(&mut self, doc: &Document, node: NodeId, on: bool)
@@ -593,6 +595,7 @@ host: Host: fn pointer_locked(&mut self, doc: &Document, target: Option<NodeId>)
 host: Host: fn port_close(&mut self, port: u64)
 host: Host: fn port_message(&mut self, port: u64, data: Vec<u8>, ports: Vec<(u64, u64)>)
 host: Host: fn post_message(&mut self, target: WindowRef, target_origin: &str, data: Vec<u8>, ports: Vec<(u64, u64)>)
+host: Host: fn prepare_frame_paint(&mut self, doc: &Document)
 host: Host: fn prompt(&mut self, message: &str, default: &str) -> Option<String>
 host: Host: fn random_bytes(&mut self, out: &mut [u8])
 host: Host: fn range_rects(&mut self, doc: &Document, start: (NodeId, u32), end: (NodeId, u32)) -> Vec<Rect>

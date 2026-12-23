@@ -6,14 +6,23 @@
 
 use super::*;
 use crate::view::{Env, FRAME_SHAPE_CACHE};
+use rsm_css::values::Visibility;
 use w::{FrameStep, FrameView, Host};
 
 impl Bridge {
-    pub(super) fn open_frame(&mut self, chain: &[FrameStep], outer: &Document, step: FrameStep, inner: &Document, policies: &[w::CspPolicy]) -> bool {
+    pub(super) fn open_frame(
+        &mut self,
+        chain: &[FrameStep],
+        outer: &Document,
+        step: FrameStep,
+        inner: &Document,
+        policies: &[w::CspPolicy],
+        paint: bool,
+    ) -> bool {
         let now = self.clock.view_now();
         let mut loan = self.view.borrow_mut();
         let Some(v) = loan.as_deref_mut().and_then(|top| at(top, chain)) else { return false };
-        v.open_frame(outer, now, step, inner, policies)
+        v.open_frame(outer, now, step, inner, policies, paint)
     }
 
     pub(super) fn with_frame(&mut self, chain: &[FrameStep], f: &mut dyn FnMut(&mut dyn FrameView)) {
@@ -23,9 +32,12 @@ impl Bridge {
             && parent.frames.get(&last.element).is_some_and(|c| c.0 == last.document)
             && let Some((document, view)) = parent.frames.remove(&last.element)
         {
+            let picture = view.blank.picture;
             *self.view.borrow_mut() = Some(view);
             f(&mut FrameBridge(self));
             if let Some(view) = self.view.borrow_mut().take() {
+                // Se ve distinto: quien lo contiene se vuelve a grabar.
+                parent.canvas.stale |= view.blank.picture != picture;
                 parent.frames.insert(last.element, (document, view));
             }
         }
@@ -38,6 +50,7 @@ impl Bridge {
             && v.frames.get(&step.element).is_some_and(|c| c.0 == step.document)
         {
             v.frames.remove(&step.element);
+            v.canvas.stale = true;
         }
     }
 }
@@ -56,10 +69,14 @@ fn at<'a>(mut v: &'a mut View, chain: &[FrameStep]) -> Option<&'a mut View> {
 
 impl View {
     /// Hace o pone al tamano de ahora la vista de `inner`, el documento en blanco que muestra el
-    /// marco `step` de `doc`. `false` si el elemento no tiene caja.
-    fn open_frame(&mut self, doc: &Document, now: Instant, step: FrameStep, inner: &Document, policies: &[w::CspPolicy]) -> bool {
+    /// marco `step` de `doc`. `false` si el elemento no tiene caja o, con `paint`, si no se ve.
+    fn open_frame(&mut self, doc: &Document, now: Instant, step: FrameStep, inner: &Document, policies: &[w::CspPolicy], paint: bool) -> bool {
         self.flush_for_script(doc, now);
         let Some(env) = self.frame_env(doc, step.element) else { return false };
+        let hidden = || self.styles.style(step.element).is_none_or(|s| s.inherited.visibility != Visibility::Visible);
+        if paint && (env.width == 0 || env.height == 0 || self.blank.elsewhere.contains(&step.element) || hidden()) {
+            return false;
+        }
         match self.frames.get_mut(&step.element) {
             Some((document, view)) if *document == step.document => {
                 let old = &view.env;
@@ -201,6 +218,9 @@ impl FrameView for FrameBridge<'_> {
     }
     fn style_attr_applied(&mut self, doc: &Document, node: NodeId) -> bool {
         self.0.style_attr_applied(doc, node)
+    }
+    fn prepare_paint(&mut self, doc: &Document) {
+        self.0.view((), |v, now| v.prepare_picture(doc, now));
     }
     fn csp_added(&mut self, doc: &Document, header: &str) {
         let policies = w::CspPolicy::parse_list(header);

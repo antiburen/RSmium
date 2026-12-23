@@ -16,6 +16,12 @@ que sacan así funciones limpias), y se suelta entero cuando nada lo alcanza. Ha
 Sus métodos y accesores actúan sobre la ventana dueña de su `this`, como en Chrome: YouTube enlaza el `pushState` de un marco en
 blanco al `history` de la página para navegar.
 
+Ese documento tiene estilo y geometría propios y **se ve** en el hueco de su elemento (recortado a la caja de contenido, con sus
+esquinas, transformaciones, opacidad y filtros; transparente salvo fondo propio o un `color-scheme` distinto, como en Chrome;
+también uno dentro de otro). **Todavía no recibe entrada**: ni ratón, ni foco, ni teclado. Tampoco se ven sus imágenes ni el
+contenido de sus `<link>`, no carga fuentes web ni se desplaza con la rueda. Al cambiar el `src` del marco desaparece en el acto
+(Chrome deja lo anterior hasta que llega el documento nuevo). Los marcos vacíos u ocultos no tienen vista.
+
 En ese documento en blanco funcionan `document.open()`, `write()` y `close()`: se vacía (con sus oyentes), lo escrito se analiza
 y sus scripts corren en el acto en la ventana del marco (los externos los pide la página), y al cerrar llegan en el acto `load`
 en el marco y en su elemento (ver `document.open` en `webapi.md`). Un marco con `src="javascript:..."` ejecuta ahí el código, en una tarea, con la CSP de quien lo crea (hace

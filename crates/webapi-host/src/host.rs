@@ -903,6 +903,8 @@ pub trait FrameView {
     fn cssom_style(&mut self, node: NodeId, text: &str);
     fn style_attr_applied(&mut self, doc: &Document, node: NodeId) -> bool;
     fn csp_added(&mut self, doc: &Document, header: &str);
+    /// Se va a pintar la pagina: la vista pone al dia lo que se ve de `doc`.
+    fn prepare_paint(&mut self, doc: &Document);
 }
 
 pub trait Host {
@@ -1574,11 +1576,27 @@ pub trait Host {
     /// Hace, si no la hay, la vista del documento en blanco `inner` que muestra `step.element`,
     /// un marco de `outer`, y le da el tamano que tiene ahora. `chain` son los marcos en blanco
     /// desde este documento hasta `outer` (vacia: `outer` es este) y `policies`, las de `inner`.
-    /// `false` si el elemento no tiene caja o aqui no hay vistas.
-    fn open_frame_view(&mut self, chain: &[FrameStep], outer: &Document, step: FrameStep, inner: &Document, policies: &[crate::csp::Policy]) -> bool {
-        let _ = (chain, outer, step, inner, policies);
+    /// `false` si el elemento no tiene caja o aqui no hay vistas; con `paint` (es para
+    /// pintarlo) tambien si no se ve.
+    fn open_frame_view(
+        &mut self,
+        chain: &[FrameStep],
+        outer: &Document,
+        step: FrameStep,
+        inner: &Document,
+        policies: &[crate::csp::Policy],
+        paint: bool,
+    ) -> bool {
+        let _ = (chain, outer, step, inner, policies, paint);
         false
     }
+    /// Esta ventana, un documento en blanco, con el documento `doc`: se va a pintar la pagina.
+    fn prepare_frame_paint(&mut self, doc: &Document) {
+        let _ = doc;
+    }
+    /// Cambio algo en un documento en blanco de un marco (o en uno de dentro): puede haber que
+    /// pintarlo.
+    fn frame_content_changed(&mut self) {}
     /// Llama a `f` con la vista del documento en blanco al final de `chain`, si la hay.
     fn frame_view(&mut self, chain: &[FrameStep], f: &mut dyn FnMut(&mut dyn FrameView)) {
         let _ = (chain, f);

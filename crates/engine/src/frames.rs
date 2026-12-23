@@ -90,6 +90,8 @@ struct Live {
     loading: bool,
     /// El elemento tiene caja, segun lo ultimo que se dijo al anfitrion.
     rendered: bool,
+    /// Ya termino de cargar lo que se pidio.
+    loaded: bool,
 }
 
 /// Marcos del documento que tienen (o esperan) contenido.
@@ -179,7 +181,11 @@ impl Doc {
             allowfullscreen: iframe && e.attr("allowfullscreen").is_some(),
         };
         let rendered = self.frames.live.get(&n).is_none_or(|l| l.rendered);
-        self.frames.live.insert(n, Live { wanted, again: false, loading: true, rendered });
+        // Vaciado, vuelve a verse su documento en blanco.
+        if wanted.0 == "about:blank" && self.view.blank.elsewhere.remove(&n) {
+            self.view.blank.changed();
+        }
+        self.frames.live.insert(n, Live { wanted, again: false, loading: true, rendered, loaded: false });
         host.frame_navigate(key(n), req);
     }
 
@@ -283,7 +289,7 @@ impl Doc {
 
     fn load_frame_now(&mut self, host: &mut dyn Host, n: NodeId) {
         // Marcado como vivo para que `frame_changed` no lo vuelva a aplazar.
-        self.frames.live.insert(n, Live { wanted: (String::new(), None), loading: false, rendered: true, again: false });
+        self.frames.live.insert(n, Live { wanted: (String::new(), None), loading: false, rendered: true, again: false, loaded: false });
         self.frame_changed(host, n, false);
     }
 
@@ -306,7 +312,14 @@ impl Doc {
     pub(crate) fn frame_loaded(&mut self, key_: u32) {
         let Some((n, l)) = self.frames.live.iter_mut().find(|(n, _)| key(**n) == key_) else { return };
         l.loading = false;
+        // Lo pedido no era el documento en blanco, o el marco cargo otra cosa despues por su
+        // cuenta (un formulario, un enlace): su contenido ya no se ve.
+        let elsewhere = l.loaded || l.wanted.0 != "about:blank";
+        l.loaded = true;
         let n = *n;
+        if elsewhere && self.view.blank.elsewhere.insert(n) && self.view.frames.remove(&n).is_some() {
+            self.view.canvas.stale = true;
+        }
         if self.dom.scripted() && self.dom.doc().is_connected(n) {
             self.loads.push((n, true));
         }

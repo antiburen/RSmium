@@ -1487,8 +1487,19 @@ impl w::Host for Bridge {
     fn blank_changed(&mut self) {
         self.q.borrow_mut().blank = true;
     }
-    fn open_frame_view(&mut self, chain: &[w::FrameStep], outer: &Document, step: w::FrameStep, inner: &Document, policies: &[w::CspPolicy]) -> bool {
-        self.open_frame(chain, outer, step, inner, policies)
+    fn open_frame_view(
+        &mut self,
+        chain: &[w::FrameStep],
+        outer: &Document,
+        step: w::FrameStep,
+        inner: &Document,
+        policies: &[w::CspPolicy],
+        paint: bool,
+    ) -> bool {
+        self.open_frame(chain, outer, step, inner, policies, paint)
+    }
+    fn frame_content_changed(&mut self) {
+        self.view((), |v, _| v.blank.changed());
     }
     fn frame_view(&mut self, chain: &[w::FrameStep], f: &mut dyn FnMut(&mut dyn w::FrameView)) {
         self.with_frame(chain, f);
