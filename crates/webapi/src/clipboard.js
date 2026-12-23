@@ -2,11 +2,15 @@
 // `image/png`. Aqui estan los objetos, los errores y el saneado del HTML; lo que se puede hacer y
 // el portapapeles los deciden `clipboard.rs` y, por encima, el proceso navegador (`N`). Las
 // primitivas se capturan antes de que corra ningun script de la pagina.
-(function (N) {
+(function (N, later, ran) {
   'use strict';
-  const g = globalThis, O = Object, dp = O.defineProperty, gopd = O.getOwnPropertyDescriptor, apply = Reflect.apply;
+  const g = globalThis, O = Object, rawDefine = O.defineProperty, gopd = O.getOwnPropertyDescriptor, apply = Reflect.apply;
+  const construct = Reflect.construct, namesOf = O.getOwnPropertyNames;
   const P = Promise, TE = TypeError, DOMEx = g.DOMException, BlobC = g.Blob, U8 = Uint8Array, DP = g.DOMParser, EventTargetC = g.EventTarget, NavigatorC = g.Navigator, Sym = Symbol;
   const then = P.prototype.then, ownKeys = O.keys, freeze = O.freeze, setProto = O.setPrototypeOf;
+  // Parte corre cuando ya ha corrido la pagina: ningun descriptor hereda lo que ella ponga en
+  // `Object.prototype`.
+  const dp = (o, k, d) => rawDefine(o, k, setProto(d, null));
   const parse = DP.prototype.parseFromString, qsa = g.Document.prototype.querySelectorAll;
   const rootOf = gopd(g.Document.prototype, 'documentElement').get, outer = gopd(g.Element.prototype, 'outerHTML').get;
   const listLength = gopd(g.NodeList.prototype, 'length').get;
@@ -116,137 +120,149 @@
     return x;
   };
 
-  class ClipboardItem {
-    constructor(items) {
-      const prefix = "Failed to construct 'ClipboardItem': ";
-      if (arguments.length < 1) throw new TE(prefix + '1 argument required, but only 0 present.');
-      if (items === null || typeof items !== 'object') throw new TE(prefix + "The provided value is not of type 'record'.");
-      const options = arguments.length > 1 ? arguments[1] : undefined;
-      let style = options === undefined || options === null ? undefined : options.presentationStyle;
-      style = style === undefined ? 'unspecified' : `${style}`;
-      if (style !== 'unspecified' && style !== 'inline' && style !== 'attachment') {
-        throw new TE(`${prefix}Failed to read the 'presentationStyle' property from 'ClipboardItemOptions': The provided value '${style}' is not a valid enum value of type PresentationStyle.`);
-      }
-      const keys = ownKeys(items);
-      if (keys.length === 0) throw new TE(prefix + 'Empty dictionary argument');
-      const data = new MapC(), types = [];
-      for (let i = 0; i < keys.length; i++) {
-        const type = keys[i];
-        if (apply(exec, MIME, [type]) === null) throw new TE(`${prefix}Invalid MIME type: ${type}`);
-        const value = sealed(new P(resolve => resolve(items[type])));
-        // Un rechazo se ve al pedir el dato.
-        map(value, undefined, () => {});
-        apply(mSet, data, [type, value]);
-        dp(types, i, { __proto__: null, value: type, writable: true, enumerable: true, configurable: true });
-      }
-      apply(wmSet, ITEMS, [this, { types: freeze(types), data, style }]);
-    }
-    get types() { return itemOf(this).types; }
-    get presentationStyle() { return itemOf(this).style; }
-    getType(type) {
-      return run(() => {
-        const x = itemOf(this);
-        const key = `${type}`;
-        const value = apply(mGet, x.data, [key]);
-        if (value === undefined) {
-          if (apply(exec, MIME, [key]) === null) throw new TE(`Failed to execute 'getType' on 'ClipboardItem': Invalid MIME type: ${key}`);
-          throw new DOMEx("Failed to execute 'getType' on 'ClipboardItem': The type was not found", 'NotFoundError');
+  // Las clases y el objeto, al primer uso de cualquiera de ellos.
+  let brand;
+  const build = () => {
+    class ClipboardItem {
+      constructor(items) {
+        const prefix = "Failed to construct 'ClipboardItem': ";
+        if (arguments.length < 1) throw new TE(prefix + '1 argument required, but only 0 present.');
+        if (items === null || typeof items !== 'object') throw new TE(prefix + "The provided value is not of type 'record'.");
+        const options = arguments.length > 1 ? arguments[1] : undefined;
+        let style = options === undefined || options === null ? undefined : options.presentationStyle;
+        style = style === undefined ? 'unspecified' : `${style}`;
+        if (style !== 'unspecified' && style !== 'inline' && style !== 'attachment') {
+          throw new TE(`${prefix}Failed to read the 'presentationStyle' property from 'ClipboardItemOptions': The provided value '${style}' is not a valid enum value of type PresentationStyle.`);
         }
-        return map(value, v => (v instanceof BlobC ? v : new BlobC([`${v}`], { type: key })));
-      });
+        const keys = ownKeys(items);
+        if (keys.length === 0) throw new TE(prefix + 'Empty dictionary argument');
+        const data = new MapC(), types = [];
+        for (let i = 0; i < keys.length; i++) {
+          const type = keys[i];
+          if (apply(exec, MIME, [type]) === null) throw new TE(`${prefix}Invalid MIME type: ${type}`);
+          const value = sealed(new P(resolve => resolve(items[type])));
+          // Un rechazo se ve al pedir el dato.
+          map(value, undefined, () => {});
+          apply(mSet, data, [type, value]);
+          dp(types, i, { __proto__: null, value: type, writable: true, enumerable: true, configurable: true });
+        }
+        apply(wmSet, ITEMS, [this, { types: freeze(types), data, style }]);
+      }
+      get types() { return itemOf(this).types; }
+      get presentationStyle() { return itemOf(this).style; }
+      getType(type) {
+        return run(() => {
+          const x = itemOf(this);
+          const key = `${type}`;
+          const value = apply(mGet, x.data, [key]);
+          if (value === undefined) {
+            if (apply(exec, MIME, [key]) === null) throw new TE(`Failed to execute 'getType' on 'ClipboardItem': Invalid MIME type: ${key}`);
+            throw new DOMEx("Failed to execute 'getType' on 'ClipboardItem': The type was not found", 'NotFoundError');
+          }
+          return map(value, v => (v instanceof BlobC ? v : new BlobC([`${v}`], { type: key })));
+        });
+      }
+      static supports(type) {
+        if (arguments.length < 1) throw new TE("Failed to execute 'supports' on 'ClipboardItem': 1 argument required, but only 0 present.");
+        return supported(`${type}`);
+      }
     }
-    static supports(type) {
-      if (arguments.length < 1) throw new TE("Failed to execute 'supports' on 'ClipboardItem': 1 argument required, but only 0 present.");
-      return supported(`${type}`);
-    }
-  }
 
-  // El dato de un tipo, listo para escribir: texto, HTML saneado o los bytes del PNG.
-  const payload = (type, value) => {
-    if (value instanceof BlobC) {
-      const own = apply(blobType, value, []);
-      if (own !== '' && own !== type) throw fail('write', `Type ${type} does not match the blob type ${own}`);
-      if (type === 'image/png') return map(apply(blobBuffer, value, []), b => new U8(b));
-      return sealed(apply(blobText, value, []));
+    // El dato de un tipo, listo para escribir: texto, HTML saneado o los bytes del PNG.
+    const payload = (type, value) => {
+      if (value instanceof BlobC) {
+        const own = apply(blobType, value, []);
+        if (own !== '' && own !== type) throw fail('write', `Type ${type} does not match the blob type ${own}`);
+        if (type === 'image/png') return map(apply(blobBuffer, value, []), b => new U8(b));
+        return sealed(apply(blobText, value, []));
+      }
+      if (type === 'image/png') throw fail('write', 'Type image/png requires a Blob.', 'DataError');
+      return `${value}`;
+    };
+
+    class Clipboard extends EventTargetC {
+      constructor() { throw new TE('Illegal constructor'); }
+      readText() {
+        return run(() => {
+          brand(this);
+          check(false, 'readText');
+          return map(ask('readText', id => N.read(id, false)), r => r[0] === undefined ? '' : r[0]);
+        });
+      }
+      read() {
+        return run(() => {
+          brand(this);
+          check(false, 'read');
+          return map(ask('read', id => N.read(id, true)), r => {
+            const items = { __proto__: null };
+            if (r[0] !== undefined) items['text/plain'] = new BlobC([r[0]], { type: 'text/plain' });
+            if (r[1] !== undefined) items['text/html'] = new BlobC([sanitize(r[1])], { type: 'text/html' });
+            if (r[2] !== undefined) items['image/png'] = new BlobC([r[2]], { type: 'image/png' });
+            return ownKeys(items).length === 0 ? [] : [new ClipboardItem(items)];
+          });
+        });
+      }
+      writeText(data) {
+        const argc = arguments.length;
+        return run(() => {
+          brand(this);
+          if (argc < 1) throw new TE("Failed to execute 'writeText' on 'Clipboard': 1 argument required, but only 0 present.");
+          const text = `${data}`;
+          check(true, 'writeText');
+          return map(ask('writeText', id => N.write(id, text, undefined, undefined)), () => undefined);
+        });
+      }
+      write(data) {
+        const argc = arguments.length;
+        return run(() => {
+          brand(this);
+          const prefix = "Failed to execute 'write' on 'Clipboard': ";
+          if (argc < 1) throw new TE(prefix + '1 argument required, but only 0 present.');
+          if (data === null || typeof data !== 'object' || typeof data[Sym.iterator] !== 'function') throw new TE(prefix + 'The provided value cannot be converted to a sequence.');
+          const items = [...data];
+          for (let i = 0; i < items.length; i++) {
+            if (apply(wmGet, ITEMS, [items[i]]) === undefined) throw new TE(prefix + "Failed to convert value to 'ClipboardItem'.");
+          }
+          check(true, 'write');
+          if (items.length === 0) return undefined;
+          if (items.length > 1) throw fail('write', 'Support for multiple ClipboardItems is not implemented.');
+          const x = itemOf(items[0]);
+          const values = nil();
+          for (let i = 0; i < x.types.length; i++) {
+            const type = x.types[i];
+            if (!supported(type)) throw fail('write', `Type ${type} not supported on write.`);
+            values[i] = map(apply(mGet, x.data, [type]), v => payload(type, v), () => { throw fail('write', 'Promise for the ClipboardItem data was rejected.'); });
+          }
+          return map(all(values), ready => {
+            const out = [undefined, undefined, undefined];
+            for (let i = 0; i < x.types.length; i++) out[x.types[i] === 'text/plain' ? 0 : x.types[i] === 'text/html' ? 1 : 2] = ready[i];
+            // El HTML se sanea aqui, ya en la llamada: lo que haya pasado por las promesas (que la
+            // pagina puede alterar) no llega sin sanear.
+            return map(ask('write', id => N.write(id, out[0], out[1] === undefined ? undefined : sanitize(`${out[1]}`), out[2])), () => undefined);
+          });
+        });
+      }
     }
-    if (type === 'image/png') throw fail('write', 'Type image/png requires a Blob.', 'DataError');
-    return `${value}`;
+    const clipboard = construct(EventTargetC, [], Clipboard);
+    brand = o => { if (o !== clipboard) throw new TE('Illegal invocation'); };
+    const made = [['Clipboard', Clipboard], ['ClipboardItem', ClipboardItem]];
+    for (let i = 0; i < made.length; i++) {
+      const name = made[i][0], C = made[i][1];
+      dp(C.prototype, Sym.toStringTag, { value: name, configurable: true });
+      const keys = namesOf(C.prototype);
+      for (let j = 0; j < keys.length; j++) {
+        if (keys[j] !== 'constructor') dp(C.prototype, keys[j], { enumerable: true });
+      }
+    }
+    const classes = { __proto__: null, Clipboard, ClipboardItem };
+    ran('clipboard', classes);
+    return { __proto__: null, classes, clipboard };
   };
-
-  class Clipboard extends EventTargetC {
-    constructor() { throw new TE('Illegal constructor'); }
-    readText() {
-      return run(() => {
-        brand(this);
-        check(false, 'readText');
-        return map(ask('readText', id => N.read(id, false)), r => r[0] === undefined ? '' : r[0]);
-      });
-    }
-    read() {
-      return run(() => {
-        brand(this);
-        check(false, 'read');
-        return map(ask('read', id => N.read(id, true)), r => {
-          const items = { __proto__: null };
-          if (r[0] !== undefined) items['text/plain'] = new BlobC([r[0]], { type: 'text/plain' });
-          if (r[1] !== undefined) items['text/html'] = new BlobC([sanitize(r[1])], { type: 'text/html' });
-          if (r[2] !== undefined) items['image/png'] = new BlobC([r[2]], { type: 'image/png' });
-          return ownKeys(items).length === 0 ? [] : [new ClipboardItem(items)];
-        });
-      });
-    }
-    writeText(data) {
-      const argc = arguments.length;
-      return run(() => {
-        brand(this);
-        if (argc < 1) throw new TE("Failed to execute 'writeText' on 'Clipboard': 1 argument required, but only 0 present.");
-        const text = `${data}`;
-        check(true, 'writeText');
-        return map(ask('writeText', id => N.write(id, text, undefined, undefined)), () => undefined);
-      });
-    }
-    write(data) {
-      const argc = arguments.length;
-      return run(() => {
-        brand(this);
-        const prefix = "Failed to execute 'write' on 'Clipboard': ";
-        if (argc < 1) throw new TE(prefix + '1 argument required, but only 0 present.');
-        if (data === null || typeof data !== 'object' || typeof data[Sym.iterator] !== 'function') throw new TE(prefix + 'The provided value cannot be converted to a sequence.');
-        const items = [...data];
-        for (let i = 0; i < items.length; i++) {
-          if (apply(wmGet, ITEMS, [items[i]]) === undefined) throw new TE(prefix + "Failed to convert value to 'ClipboardItem'.");
-        }
-        check(true, 'write');
-        if (items.length === 0) return undefined;
-        if (items.length > 1) throw fail('write', 'Support for multiple ClipboardItems is not implemented.');
-        const x = itemOf(items[0]);
-        const values = nil();
-        for (let i = 0; i < x.types.length; i++) {
-          const type = x.types[i];
-          if (!supported(type)) throw fail('write', `Type ${type} not supported on write.`);
-          values[i] = map(apply(mGet, x.data, [type]), v => payload(type, v), () => { throw fail('write', 'Promise for the ClipboardItem data was rejected.'); });
-        }
-        return map(all(values), ready => {
-          const out = [undefined, undefined, undefined];
-          for (let i = 0; i < x.types.length; i++) out[x.types[i] === 'text/plain' ? 0 : x.types[i] === 'text/html' ? 1 : 2] = ready[i];
-          // El HTML se sanea aqui, ya en la llamada: lo que haya pasado por las promesas (que la
-          // pagina puede alterar) no llega sin sanear.
-          return map(ask('write', id => N.write(id, out[0], out[1] === undefined ? undefined : sanitize(`${out[1]}`), out[2])), () => undefined);
-        });
-      });
-    }
-  }
-  const clipboard = Reflect.construct(EventTargetC, [], Clipboard);
-  const brand = o => { if (o !== clipboard) throw new TE('Illegal invocation'); };
-
-  for (const [name, C] of [['Clipboard', Clipboard], ['ClipboardItem', ClipboardItem]]) {
-    dp(C.prototype, Symbol.toStringTag, { value: name, configurable: true });
-    for (const key of O.getOwnPropertyNames(C.prototype)) {
-      if (key !== 'constructor') dp(C.prototype, key, { enumerable: true });
-    }
-    dp(g, name, { value: C, writable: true, configurable: true });
-  }
-  const get = gopd({ get clipboard() { if (!(this instanceof NavigatorC)) throw new TE('Illegal invocation'); return clipboard; } }, 'clipboard').get;
+  let built;
+  const loaded = () => built || (built = build());
+  later(g, 'Clipboard', () => loaded().classes.Clipboard);
+  later(g, 'ClipboardItem', () => loaded().classes.ClipboardItem);
+  const get = gopd({ get clipboard() { if (!(this instanceof NavigatorC)) throw new TE('Illegal invocation'); return loaded().clipboard; } }, 'clipboard').get;
   dp(g.Navigator.prototype, 'clipboard', { get, enumerable: true, configurable: true });
   return reply;
 })

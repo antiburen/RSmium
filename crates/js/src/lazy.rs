@@ -85,18 +85,29 @@ impl Runtime {
         self.enter();
         self.keep(obj);
         let key = self.api_key(name);
-        let r = self.add_lazy_data(obj, key, A_W | if enumerable { A_E } else { 0 } | A_C, Rc::new(init));
+        let f = Value::obj(self.host_fn_object("", 0, Rc::new(init), false));
+        self.keep(f);
+        let r = self.add_lazy_data(obj, key, A_W | if enumerable { A_E } else { 0 } | A_C, f);
         self.leave(r)
     }
 
-    fn add_lazy_data(&mut self, obj: Value, key: PropKey, attrs: u8, init: HostFn) -> Res<()> {
+    /// Como [`Runtime::define_lazy_property`] con una funcion como inicializador, que se llama sin
+    /// argumentos; la propiedad la mantiene viva.
+    pub fn define_lazy_function(&mut self, obj: Value, name: &str, enumerable: bool, init: Value) -> Result<(), JsError> {
+        self.enter();
+        self.keep(obj);
+        self.keep(init);
+        let key = self.api_key(name);
+        let r = self.add_lazy_data(obj, key, A_W | if enumerable { A_E } else { 0 } | A_C, init);
+        self.leave(r)
+    }
+
+    fn add_lazy_data(&mut self, obj: Value, key: PropKey, attrs: u8, f: Value) -> Res<()> {
         let Some(o) = obj.as_obj().filter(|&o| !matches!(self.heap.obj(o).kind, Kind::Proxy(..) | Kind::Namespace(_))) else {
             return Err(self.type_err("define_lazy_property called on non-object"));
         };
         // Se declara como `undefined` (con las comprobaciones de siempre) y despues se cambia.
         self.define_or_throw(o, key, Desc::data(Value::UNDEFINED, attrs))?;
-        let f = Value::obj(self.host_fn_object("", 0, init, false));
-        self.keep(f);
         let cell = self.heap.alloc_cell(Value::EMPTY, f);
         if !self.replace_named(o, key, Value::cell(cell), attrs | A_ACC) {
             return Err(self.type_err("define_lazy_property needs a named property"));
@@ -133,6 +144,16 @@ impl Runtime {
                 Err(e)
             }
         }
+    }
+
+    /// Si la propiedad propia `key` de `o` es enumerable, o `None` si no la tiene. No crea el
+    /// valor de una pendiente: saber esto no es leerla.
+    pub(crate) fn own_enumerable(&mut self, o: ObjId, key: PropKey) -> Res<Option<bool>> {
+        let key = self.norm_key(o, key);
+        if let Some((_, attrs)) = self.pending_data(o, key) {
+            return Ok(Some(attrs & A_E != 0));
+        }
+        Ok(self.get_own(o, key)?.map(|d| d.attrs & A_E != 0))
     }
 
     /// La celda y los atributos de `key` si es en `o` una propiedad de datos aun sin valor.

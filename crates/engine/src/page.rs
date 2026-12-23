@@ -1292,6 +1292,10 @@ impl Page {
                 Ok(rt.heap_stats().to_string())
             });
         }
+        // `%guiones`: los guiones internos de carga tardia que han llegado a correr.
+        if source == "%guiones" {
+            return self.doc.as_mut()?.js(|w| Ok(w.deferred_ran().join(" ")));
+        }
         let src = source.to_string();
         let r = self.doc.as_mut()?.js(move |w| w.eval(&src, "rsm:eval"));
         self.sync(host);

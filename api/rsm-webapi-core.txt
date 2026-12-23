@@ -160,6 +160,7 @@ areas: Areas.markup_register: Register
 areas: Areas.media_audio_ctor: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult
 areas: Areas.media_document: fn(Cls) -> Cls
 areas: Areas.media_element: fn(Cls) -> Cls
+areas: Areas.idl_apply: fn(&Cx, &mut Runtime, Value) -> Res<()>
 areas: Areas.media_register: Register
 areas: Areas.media_session: fn(&Cx, &mut Runtime, Value) -> HostResult
 areas: Areas.media_shadow_root: fn(Cls) -> Cls
@@ -486,6 +487,8 @@ cx: State.layer_entries: u32
 cx: State.listener_serial: u64
 cx: State.listeners: FastMap<u64, Vec<Listener>>
 cx: State.node_extra: FastMap<NodeId, crate::obj::NodeExtra>
+cx: State.listeners: FastMap<u64, Vec<Listener>>, pub listener_serial: u64, pub layer_entries: u32, pub node_extra: FastMap<NodeId, crate::obj::NodeExtra>, pub docs: FastMap<NodeId, crate::obj::DocInfo>, pub written: FastMap<NodeId, (String, usize)>, pub owner_doc: FastMap<NodeId, NodeId>,
+cx: State.listeners: FastMap<u64, Vec<Listener>>, pub listener_serial: u64, pub layer_entries: u32, pub node_extra: FastMap<NodeId, crate::obj::NodeExtra>, pub docs: FastMap<NodeId, crate::obj::DocInfo>, pub written: FastMap<NodeId, (String, usize)>, pub ran: Vec<String>, pub owner_doc: FastMap<NodeId, NodeId>,
 cx: State.objs: Slab
 cx: State.owner_doc: FastMap<NodeId, NodeId>
 cx: State.pending_free: Vec<NodeId>
@@ -536,6 +539,8 @@ data: struct FormDataData
 data: struct ParamsData
 data: struct ReaderData
 data: struct UrlData
+deferred: fn helpers(cx: &Rc<Cx>, rt: &mut Runtime) -> [Value; 2]
+deferred: fn ran(cx: &Cx) -> Vec<String>
 document: fn body_of(d: &Document, doc: NodeId) -> Option<NodeId>
 document: fn is_html_document(cx: &Cx, d: &Document, n: NodeId) -> bool
 document: fn new_document(cx: &Cx, rt: &mut Runtime, info: DocInfo) -> Res<NodeId>
@@ -817,6 +822,7 @@ mod csp
 mod custom
 mod cx
 mod data
+mod deferred
 mod document
 mod domcore
 mod element

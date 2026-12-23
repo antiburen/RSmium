@@ -614,6 +614,11 @@ pub(crate) struct Source {
     pub shared: Option<Arc<crate::internal::Shared>>,
 }
 impl Source {
+    /// Un guion del navegador (`rsm:nombre`, menos `rsm:eval`, que es lo que pide quien lo
+    /// maneja): para la pagina sus funciones son nativas.
+    pub fn is_builtin(&self) -> bool {
+        self.name.starts_with("rsm:") && self.name != "rsm:eval"
+    }
     pub fn new(name: &str, text: &[u16]) -> Source {
         let mut lines = vec![0];
         let mut i = 0;

@@ -53,6 +53,8 @@ pub struct Areas {
     /// `window.chrome` (las clases, y despues su instalacion en el realm; `true` en un worker).
     pub compat_register: Register,
     pub compat_install: fn(&Rc<Cx>, &mut Runtime, bool) -> Res<()>,
+    /// La forma de WebIDL para las interfaces de `clases`, escritas en JavaScript.
+    pub idl_apply: fn(&Cx, &mut Runtime, Value) -> Res<()>,
     /// `getContext('webgl' | 'webgl2')` de un `<canvas>` (con su nodo) o de un `OffscreenCanvas`.
     pub webgl_context: fn(&Cx, &mut Runtime, Option<NodeId>, Value, Value, Value, Value, bool) -> HostResult,
     /// Imagen actual de un lienzo con contexto WebGL, si lo tiene.
@@ -206,6 +208,7 @@ static SIN_AREAS: Areas = Areas {
     trusted_types: |_, _, _| Ok(Value::UNDEFINED),
     compat_register: |_, _, _| Ok(()),
     compat_install: |_, _, _| Ok(()),
+    idl_apply: |_, _, _| Ok(()),
     webgl_context: |_, _, _, _, _, _, _, _| Ok(Value::NULL),
     webgl_snapshot: |_, _, _| Ok(None),
     webgl_is_global: |_| false,
