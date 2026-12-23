@@ -732,7 +732,9 @@ impl Fetcher {
         let key = PoolKey { https, host, port, partition: self.partition(url) };
         let ip_ok = |addr: SocketAddr| self.ip_allowed(addr);
         let mut last_err = NetError::ConnectionClosed;
-        for attempt in 0..2 {
+        // Como Chrome, una peticion que no se sirvio se repite en otra conexion, sea cual sea su
+        // metodo: dos veces como mucho.
+        for attempt in 0..3 {
             let acq = self.inner.pool.acquire(&key, attempt > 0, &self.ctx.cancel, self.ctx.deadline, &ip_ok)?;
             let res = match acq {
                 Acquired::H2(conn) => {
@@ -819,6 +821,7 @@ impl Fetcher {
     fn send_h1(&self, mut lease: Lease, url: &Url, method: &Method, headers: &Headers, body: &Body) -> Result<Resp, (NetError, bool)> {
         let Some(mut conn) = lease.conn.take() else { return Err((NetError::ConnectionClosed, true)) };
         let reused = conn.reused;
+        conn.received = false;
         let mut list: Vec<(String, String)> = headers.iter().map(|(n, v)| (n.to_string(), v.to_string())).collect();
         if !body.is_empty() || matches!(method, Method::Post | Method::Put | Method::Patch) {
             list.push(("content-length".into(), body.len().to_string()));
@@ -829,13 +832,25 @@ impl Fetcher {
             url.path_and_query().to_string()
         };
         let data = h1::serialize_request(method.as_str(), &target, &list, body.bytes());
-        let retry = |e: NetError| {
-            let r = reused && e.is_stale_connection();
+        // Como `ShouldResendRequest` de Chrome: solo en una conexion reutilizada que se cierra sin
+        // haber mandado nada de la respuesta.
+        let retry = |e: NetError, conn: &Conn| {
+            let r = reused && !conn.received && e.is_stale_connection();
             (e, r)
         };
         self.rec.request_start();
-        conn.write_all(&data).map_err(retry)?;
-        let head = h1::read_head(&mut conn, &self.ctx, self.limit(self.inner.config.response_timeout)).map_err(retry)?;
+        if let Err(e) = conn.write_all(&data) {
+            return Err(retry(e, &conn));
+        }
+        let head = match h1::read_head(&mut conn, &self.ctx, self.limit(self.inner.config.response_timeout)) {
+            Ok(h) => h,
+            Err(e) => return Err(retry(e, &conn)),
+        };
+        // Un 408 en una conexion reutilizada es el servidor cerrandola por inactiva (Chrome la
+        // repite en otra).
+        if reused && head.status == 408 {
+            return Err((NetError::ConnectionClosed, true));
+        }
         self.rec.response_start();
         let (framing, reusable) = h1::framing(&head, *method == Method::Head).map_err(|e| (e, false))?;
         let remote = conn.stream.tcp().peer_addr().ok();
