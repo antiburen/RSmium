@@ -1255,7 +1255,16 @@ fn compile_handler(cx: &Cx, rt: &mut Runtime, tv: Value, el: Value, ty: &str, co
         return Ok(Value::NULL);
     }
     let is_window = rt.strict_equals(tv, rt.global_object());
-    let args = if is_window && ty == "error" { "event, source, lineno, colno, error" } else { "event" };
+    // En un elemento de SVG el parametro se llama `evt`, como en Chrome. Alli `event` es ademas
+    // `window.event`, que no tenemos: aqui vale lo mismo que `evt`.
+    let svg = el_node.is_some_and(|n| cx.doc().element(n).is_some_and(|e| e.namespace == rsm_dom::Namespace::Svg));
+    let args = if is_window && ty == "error" {
+        "event, source, lineno, colno, error"
+    } else if svg {
+        "evt, event = evt"
+    } else {
+        "event"
+    };
     let (doc, form) = match el_node {
         Some(n) => {
             let doc = crate::document::doc_of(cx, &cx.doc(), n);

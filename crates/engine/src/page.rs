@@ -48,6 +48,8 @@ enum DocKind {
     Html,
     Text,
     Image,
+    /// Un `.svg` suelto: se analiza como XML.
+    Svg,
 }
 
 /// Listas de la CSP con las que sale una peticion (para sus redirecciones).

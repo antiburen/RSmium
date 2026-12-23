@@ -92,6 +92,31 @@ impl Doc {
         true
     }
 
+    /// La hoja de una instruccion `<?xml-stylesheet?>`, como la de un `<link>`.
+    pub(crate) fn xml_stylesheet(&mut self, host: &mut dyn Host, n: NodeId, href: &str, media: Option<String>) {
+        let Some(url) = self.base.join(trim(href)).ok().filter(allowed) else { return };
+        if self.sheets >= MAX_SHEETS {
+            return;
+        }
+        self.sheets += 1;
+        let blocking = media.as_deref().is_none_or(|m| MediaList::parse_str(m).matches(self.view.styles.device()));
+        let slot = self.slot(Some(n), Some(url.as_str().to_string()), media.clone());
+        self.view.slots[slot].blocking = blocking;
+        let id = self.new_loading(Loading {
+            slot: Some(slot),
+            parent: None,
+            sheet: None,
+            pending: 0,
+            depth: 0,
+            url: url.as_str().into(),
+            media,
+            integrity: None,
+            nonce: String::new(),
+        });
+        let req = self.request(url.as_str(), Destination::Style, None, None);
+        self.start(host, req, Fetch::Sheet(id));
+    }
+
     pub(crate) fn link(&mut self, host: &mut dyn Host, n: NodeId) {
         let doc = self.dom.doc();
         let Some(e) = doc.element(n) else { return };

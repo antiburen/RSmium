@@ -377,6 +377,8 @@ fn dump(doc: &Document, node: NodeId, depth: usize, out: &mut String) {
                     Namespace::Html => "",
                     Namespace::Svg => "svg ",
                     Namespace::MathMl => "math ",
+                    // El parser de HTML no crea ninguno: saldria como diferencia.
+                    Namespace::Other => "? ",
                 };
                 out.push_str(&format!("{pad}<{prefix}{}>\n", e.name));
                 let mut attrs: Vec<String> = e

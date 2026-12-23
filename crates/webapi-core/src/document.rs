@@ -109,36 +109,37 @@ pub(crate) fn head_of(d: &Document, doc: NodeId) -> Option<NodeId> {
     d.children(html).find(|&c| d.element(c).is_some_and(|e| e.is_html("head")))
 }
 
+fn is_svg(d: &Document, n: NodeId, name: &str) -> bool {
+    d.element(n).is_some_and(|e| e.namespace == Namespace::Svg && *e.name.as_str() == *name)
+}
+
 /// `document.title` (getter).
 pub(crate) fn title_of(cx: &Cx, d: &Document, doc: NodeId) -> String {
-    let root = document_element(d, doc);
-    let svg = root.is_some_and(|r| d.element(r).is_some_and(|e| e.namespace == Namespace::Svg && *e.name.as_str() == *"svg"));
-    let t = if svg {
-        root.and_then(|r| d.children(r).find(|&c| d.element(c).is_some_and(|e| e.namespace == Namespace::Svg && *e.name.as_str() == *"title")))
-    } else {
-        d.descendants(doc).find(|&n| d.element(n).is_some_and(|e| e.is_html("title")) && crate::element::is_html_element(cx, d, n))
+    let t = match document_element(d, doc).filter(|&r| is_svg(d, r, "svg")) {
+        Some(r) => d.children(r).find(|&c| is_svg(d, c, "title")),
+        None => d.descendants(doc).find(|&n| d.element(n).is_some_and(|e| e.is_html("title")) && crate::element::is_html_element(cx, d, n)),
     };
     let raw = t.map(|t| domcore::child_text(d, t)).unwrap_or_default();
     raw.split_ascii_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn set_title(cx: &Cx, rt: &mut Runtime, doc: NodeId, v: &str) -> Res<()> {
-    let (el, head, svg_root) = {
+    let (el, parent, svg) = {
         let d = cx.doc();
-        let root = document_element(&d, doc);
-        let svg = root.filter(|&r| d.element(r).is_some_and(|e| e.namespace == Namespace::Svg && *e.name.as_str() == *"svg"));
-        let el = d.descendants(doc).find(|&n| d.element(n).is_some_and(|e| e.is_html("title")));
-        (el, head_of(&d, doc), svg)
+        // En un documento SVG, el titulo es un `<title>` hijo de la raiz.
+        match document_element(&d, doc).filter(|&r| is_svg(&d, r, "svg")) {
+            Some(r) => (d.children(r).find(|&c| is_svg(&d, c, "title")), Some(r), true),
+            None => (d.descendants(doc).find(|&n| d.element(n).is_some_and(|e| e.is_html("title"))), head_of(&d, doc), false),
+        }
     };
-    if svg_root.is_some() {
-        return Ok(());
-    }
     let el = match el {
         Some(e) => e,
         None => {
-            let Some(h) = head else { return Ok(()) };
-            let t = domcore::create_element(cx, rt, Namespace::Html, "title")?;
-            domcore::append(cx, rt, t, h)?;
+            let Some(p) = parent else { return Ok(()) };
+            let t = domcore::create_element(cx, rt, if svg { Namespace::Svg } else { Namespace::Html }, "title")?;
+            // En SVG va el primero; en HTML, al final de `<head>`.
+            let first = if svg { cx.doc().children(p).next() } else { None };
+            domcore::pre_insert(cx, rt, t, p, first)?;
             t
         }
     };
@@ -168,16 +169,18 @@ fn create_element(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     if let Some(n) = crate::custom::create_for_script(cx, rt, doc, &local, is.as_deref())? {
         return cx.wrap(rt, n);
     }
-    let n = domcore::create_element(cx, rt, Namespace::Html, &local)?;
+    // En XML solo los documentos XHTML crean elementos HTML; el resto, sin espacio.
+    let plain = !html && {
+        let ct =
+            if doc == cx.doc().root() { Some(cx.page.borrow().content_type.clone()) } else { cx.s.borrow().docs.get(&doc).map(|i| i.content_type.to_string()) };
+        ct.as_deref() != Some("application/xhtml+xml")
+    };
+    let n = domcore::create_element(cx, rt, if plain { Namespace::Other } else { Namespace::Html }, &local)?;
     if let Some(is) = &is {
         crate::custom::set_is_value(cx, n, is);
     }
-    if !html {
-        // En XML solo los documentos XHTML crean elementos HTML; el resto, sin espacio.
-        let ct = cx.s.borrow().docs.get(&doc).map(|i| i.content_type.clone());
-        if ct.as_deref() != Some("application/xhtml+xml") {
-            cx.s.borrow_mut().node_extra.entry(n).or_default().other_ns = Some("".into());
-        }
+    if plain {
+        cx.s.borrow_mut().node_extra.entry(n).or_default().other_ns = Some("".into());
     }
     if doc != cx.doc().root() {
         cx.s.borrow_mut().owner_doc.insert(n, doc);
@@ -193,8 +196,8 @@ pub(crate) fn create_element_ns(cx: &Cx, rt: &mut Runtime, doc: NodeId, ns: Opti
         Some(crate::element::HTML_NS) => (Namespace::Html, None),
         Some(crate::element::SVG_NS) => (Namespace::Svg, None),
         Some(crate::element::MATHML_NS) => (Namespace::MathMl, None),
-        Some(o) => (Namespace::Html, Some(Rc::<str>::from(o))),
-        None => (Namespace::Html, Some(Rc::<str>::from(""))),
+        Some(o) => (Namespace::Other, Some(Rc::<str>::from(o))),
+        None => (Namespace::Other, Some(Rc::<str>::from(""))),
     };
     let n = domcore::create_element(cx, rt, space, &local)?;
     {

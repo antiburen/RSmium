@@ -1,5 +1,4 @@
 # Interfaz publica de rsm-webapi-dom (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
-markup: const MAX_XML_DEPTH: usize
 markup: fn parse_xml_fragment(cx: &Cx, rt: &mut Runtime, context: NodeId, markup: &str) -> Res<NodeId>
 markup: fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()>
 markup: fn serialize_children(cx: &Cx, n: NodeId) -> String

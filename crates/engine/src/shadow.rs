@@ -2,7 +2,7 @@
 //! hojas adoptadas (`adoptedStyleSheets`) se entregan al motor de estilos por raiz.
 
 use rsm_css::{ParseOptions, StyleSheet};
-use rsm_dom::{Document, Namespace, NodeId};
+use rsm_dom::{Document, NodeId};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -58,7 +58,7 @@ impl ShadowSheets {
                     sheets.push(sheet.clone());
                     scope_roots.push(rsm_css::implicit_scope_root(doc, n));
                 }
-                if e.namespace != Namespace::Html || !e.is_html("style") {
+                if !e.is_style() {
                     continue;
                 }
                 let css = e.attr("type").is_none_or(|t| matches!(&*t.trim().to_ascii_lowercase(), "" | "text/css"));

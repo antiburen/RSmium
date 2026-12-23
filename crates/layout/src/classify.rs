@@ -161,7 +161,7 @@ pub(crate) fn no_inline_edges(st: &ComputedStyle) -> bool {
 pub(crate) fn maybe_replaced(e: &Element) -> bool {
     match e.namespace {
         Namespace::Svg => e.name == "svg",
-        Namespace::MathMl => false,
+        Namespace::MathMl | Namespace::Other => false,
         Namespace::Html => match &*e.name.as_str() {
             "input" => button_label(e).is_none(),
             n => matches!(n, "img" | "video" | "audio" | "canvas" | "iframe" | "frame" | "embed" | "object" | "textarea" | "select" | "meter" | "progress"),

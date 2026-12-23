@@ -89,6 +89,10 @@ impl Dom {
             p.feed_str(text);
         }
     }
+    /// Lo que no cabe en el arbol de los elementos de un documento XML.
+    pub fn take_xml_extras(&mut self) -> Vec<rsm_html::XmlExtra> {
+        self.tree.parser().map(|p| p.take_xml_extras()).unwrap_or_default()
+    }
     /// Codificacion que decidio el parser, mientras exista.
     pub fn encoding(&mut self) -> Option<rsm_html::Encoding> {
         self.tree.parser().and_then(|p| p.encoding())

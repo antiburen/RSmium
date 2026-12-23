@@ -47,13 +47,9 @@ pub(crate) fn after_insert(cx: &Cx, rt: &mut Runtime, parent: NodeId, nodes: &[N
             // Con los arboles de sombra: un componente suele llenar el suyo antes de conectarse.
             for x in d.shadow_including_inclusive_descendants(n) {
                 let Some(e) = d.element(x) else { continue };
-                if e.namespace == Namespace::MathMl {
-                    continue;
-                }
-                let name = e.name.as_str();
-                if *name == *"script" {
+                if e.is_script() {
                     scripts.push(x);
-                } else if e.namespace == Namespace::Html && is_resource(&name) {
+                } else if e.is_style() || e.namespace == Namespace::Html && is_resource(&e.name.as_str()) {
                     resources.push(x);
                 }
             }
@@ -78,7 +74,7 @@ pub(crate) fn after_remove(cx: &Cx, rt: &mut Runtime, node: NodeId, parent: Node
     if !was_connected {
         return Ok(());
     }
-    if cx.doc().element(parent).is_some_and(|e| e.is_html("style")) {
+    if cx.doc().element(parent).is_some_and(|e| e.is_style()) {
         cx.with_host(|h, d| h.resource_element_changed(d, parent));
     }
     crate::custom::after_remove(cx, rt, node);
@@ -219,7 +215,7 @@ pub(crate) fn child_text_changed(cx: &Cx, rt: &mut Runtime, parent: NodeId) -> R
     let (is_script, is_style, connected) = {
         let d = cx.doc();
         let e = d.element(parent);
-        (e.is_some_and(|e| e.namespace != Namespace::MathMl && *e.name.as_str() == *"script"), e.is_some_and(|e| e.is_html("style")), d.is_connected(parent))
+        (e.is_some_and(|e| e.is_script()), e.is_some_and(|e| e.is_style()), d.is_connected(parent))
     };
     if is_style && connected {
         cx.with_host(|h, d| h.resource_element_changed(d, parent));

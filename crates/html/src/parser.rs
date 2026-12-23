@@ -6,6 +6,7 @@ use crate::encoding::{Decoder, Detection, Encoding, detect, prescan, sniff_bom};
 use crate::input::Input;
 use crate::tokenizer::{Run, Tokenizer};
 use crate::tree_builder::{Insertion, Notification, TreeBuilder};
+use crate::xml::{XmlDocument, XmlExtra};
 
 /// Bytes que se esperan antes de decidir la codificacion sin informacion externa.
 const SNIFF_BYTES: usize = 1024;
@@ -86,6 +87,8 @@ pub struct Parser {
     done: bool,
     /// `document.close()` de un parser creado por script: al agotarse lo escrito, fin.
     closing: bool,
+    /// Documento XML: el tokenizador y el arbol de HTML no intervienen.
+    xml: Option<Box<XmlDocument>>,
 }
 
 impl Parser {
@@ -104,7 +107,23 @@ impl Parser {
             detection: opts.detection,
             done: false,
             closing: false,
+            xml: None,
         }
+    }
+
+    /// Parser de un documento XML (`image/svg+xml`): bytes con [`Parser::feed`], y al terminar
+    /// [`Parser::run`] lo analiza de un nodo en un nodo, con los mismos avisos y paradas en los
+    /// scripts que uno de HTML.
+    pub fn xml(transport_charset: Option<&str>, opts: ParserOptions) -> Self {
+        let mut p = Self::new(opts);
+        let transport = transport_charset.and_then(|l| Encoding::for_label(l.as_bytes()));
+        p.xml = Some(Box::new(XmlDocument::new(transport, opts.scripting)));
+        p
+    }
+
+    /// Lo que no cabe en el arbol de los elementos XML creados desde la ultima llamada.
+    pub fn take_xml_extras(&mut self) -> Vec<XmlExtra> {
+        self.xml.as_mut().map(|x| x.take_extras()).unwrap_or_default()
     }
 
     /// Parser de un documento que abre `document.open()`: escribe en `doc`, que llega sin hijos,
@@ -156,6 +175,9 @@ impl Parser {
 
     /// Codificacion en uso, si ya se ha decidido.
     pub fn encoding(&self) -> Option<Encoding> {
+        if let Some(x) = &self.xml {
+            return x.encoding();
+        }
         match &self.bytes {
             Bytes::Decoding { decoder, .. } => Some(decoder.encoding()),
             _ => None,
@@ -195,6 +217,9 @@ impl Parser {
     }
 
     pub fn feed(&mut self, bytes: &[u8]) {
+        if let Some(x) = &mut self.xml {
+            return x.feed(bytes);
+        }
         match &mut self.bytes {
             Bytes::Text => {
                 let mut d = Decoder::new(Encoding::Utf8);
@@ -223,6 +248,9 @@ impl Parser {
 
     /// No llegaran mas datos.
     pub fn finish(&mut self) {
+        if let Some(x) = &mut self.xml {
+            return x.finish();
+        }
         match &mut self.bytes {
             Bytes::Sniffing { .. } => self.decide(true),
             Bytes::Decoding { decoder, .. } => {
@@ -299,17 +327,25 @@ impl Parser {
     /// Inserta texto en el punto de insercion (`document.write`). Falso si no hay ninguno
     /// (el integrador decide entonces, p. ej. un `document.open` implicito).
     pub fn write(&mut self, text: &str) -> bool {
-        self.input.write(text)
+        self.xml.is_none() && self.input.write(text)
     }
 
     /// El script devuelto en [`ParseEvent::Script`] ya se ejecuto (o se descarto): cierra su
     /// punto de insercion.
     pub fn script_finished(&mut self) {
-        self.input.pop_marker();
+        if self.xml.is_none() {
+            self.input.pop_marker();
+        }
     }
 
     /// Procesa lo disponible. Con un punto de insercion activo solo avanza hasta el.
     pub fn run(&mut self) -> ParseEvent {
+        if let Some(mut x) = self.xml.take() {
+            let event = if self.done { ParseEvent::Done } else { x.run(&mut self.doc, &mut self.tb) };
+            self.done = event == ParseEvent::Done;
+            self.xml = Some(x);
+            return event;
+        }
         loop {
             if self.done {
                 return ParseEvent::Done;

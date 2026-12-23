@@ -1365,7 +1365,7 @@ impl w::Host for Bridge {
         }
     }
     fn resource_element_changed(&mut self, doc: &Document, node: NodeId) {
-        if doc.element(node).is_some_and(|e| e.is_html("style")) {
+        if doc.element(node).is_some_and(|e| e.is_style()) {
             self.view((), |v, _| v.style_changed(doc, node));
         }
         let mut q = self.q.borrow_mut();

@@ -103,7 +103,7 @@ impl Entry {
         match self.ns {
             Namespace::MathMl => self.html_annotation,
             Namespace::Svg => matches!(self.local, N::ForeignObject | N::Desc | N::Title),
-            Namespace::Html => false,
+            Namespace::Html | Namespace::Other => false,
         }
     }
 
@@ -114,6 +114,8 @@ impl Entry {
                 matches!(self.local, N::Mi | N::Mo | N::Mn | N::Ms | N::Mtext | N::AnnotationXml)
             }
             Namespace::Svg => matches!(self.local, N::ForeignObject | N::Desc | N::Title),
+            // El parser de HTML no crea ninguno.
+            Namespace::Other => false,
         }
     }
 
@@ -2576,7 +2578,7 @@ impl TreeBuilder {
                         }
                         adjust_svg_attrs(&mut t);
                     }
-                    Namespace::Html => {}
+                    Namespace::Html | Namespace::Other => {}
                 }
                 let id = self.insert_element(doc, &t, ns);
                 if t.self_closing {
