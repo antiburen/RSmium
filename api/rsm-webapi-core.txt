@@ -152,6 +152,7 @@ areas: Areas.fullscreen_element: fn(Cls) -> Cls
 areas: Areas.fullscreen_run_events: fn(&Cx, &mut Runtime) -> Res<()>
 areas: Areas.fullscreen_shadow_element: fn(&Cx, &mut Runtime, NodeId) -> HostResult
 areas: Areas.fullscreen_video: fn(Cls) -> Cls
+areas: Areas.idl_apply: fn(&Cx, &mut Runtime, Value) -> Res<()>
 areas: Areas.is_media_source: fn(&ObjData) -> bool
 areas: Areas.is_window_proxy: fn(&Cx, &mut Runtime, Value) -> bool
 areas: Areas.lazy_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>
@@ -160,7 +161,6 @@ areas: Areas.markup_register: Register
 areas: Areas.media_audio_ctor: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult
 areas: Areas.media_document: fn(Cls) -> Cls
 areas: Areas.media_element: fn(Cls) -> Cls
-areas: Areas.idl_apply: fn(&Cx, &mut Runtime, Value) -> Res<()>
 areas: Areas.media_register: Register
 areas: Areas.media_session: fn(&Cx, &mut Runtime, Value) -> HostResult
 areas: Areas.media_shadow_root: fn(Cls) -> Cls
@@ -487,12 +487,11 @@ cx: State.layer_entries: u32
 cx: State.listener_serial: u64
 cx: State.listeners: FastMap<u64, Vec<Listener>>
 cx: State.node_extra: FastMap<NodeId, crate::obj::NodeExtra>
-cx: State.listeners: FastMap<u64, Vec<Listener>>, pub listener_serial: u64, pub layer_entries: u32, pub node_extra: FastMap<NodeId, crate::obj::NodeExtra>, pub docs: FastMap<NodeId, crate::obj::DocInfo>, pub written: FastMap<NodeId, (String, usize)>, pub owner_doc: FastMap<NodeId, NodeId>,
-cx: State.listeners: FastMap<u64, Vec<Listener>>, pub listener_serial: u64, pub layer_entries: u32, pub node_extra: FastMap<NodeId, crate::obj::NodeExtra>, pub docs: FastMap<NodeId, crate::obj::DocInfo>, pub written: FastMap<NodeId, (String, usize)>, pub ran: Vec<String>, pub owner_doc: FastMap<NodeId, NodeId>,
 cx: State.objs: Slab
 cx: State.owner_doc: FastMap<NodeId, NodeId>
 cx: State.pending_free: Vec<NodeId>
 cx: State.pins: FastMap<NodeId, u32>
+cx: State.ran: Vec<String>
 cx: State.root_keeper: FastMap<NodeId, (Value, u64)>
 cx: State.template_of: FastMap<NodeId, NodeId>
 cx: State.wrap_serial: u32
