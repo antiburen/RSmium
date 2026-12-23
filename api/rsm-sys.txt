@@ -1130,7 +1130,7 @@ window: const MAX_LOOP_MESSAGE: usize
 window: fn end_loop_owner(name: &str, exe: &Path) -> io::Result<()>
 window: fn prefers_reduced_motion() -> bool
 window: fn send_to_loop(name: &str, data: &[u8], wait: Duration) -> io::Result<()>
-window: fn silent_browser_running(exe_names: &[&str]) -> bool
+window: fn silent_browser_running(exes: &[&str]) -> bool
 window: fn visible_window_titles(patterns: &[&str]) -> io::Result<Vec<String>>
 window: fn wait_for_vblank() -> io::Result<()>
 window: fn wheel_scroll_lines() -> u32

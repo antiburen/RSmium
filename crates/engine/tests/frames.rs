@@ -636,8 +636,7 @@ fn a_blank_frame_request_does_not_delay_the_page() {
 #[test]
 fn frames_inside_a_blank_frame_still_fire_load() {
     let mut t = Test::scripted();
-    t.load("<!DOCTYPE html><body><iframe id=f></iframe>");
-    t.settle();
+    open_with_frames(&mut t, "<!DOCTYPE html><body><iframe id=f></iframe>");
     t.js(r#"
         window.log = [];
         const d = document.getElementById('f').contentDocument;
@@ -674,6 +673,8 @@ fn frames_inside_a_blank_frame_still_fire_load() {
         w.write('<p>mas</p>');
         window.w = w;
     "#);
+    let g = t.host.frame_loads.last().unwrap().0;
+    t.page.frame_loaded(&mut t.host, g);
     t.settle();
     assert_eq!(t.js("log.join()"), "e");
     t.js("w.write('<iframe id=h></iframe>'); w.getElementById('h').addEventListener('load', () => log.push('h')); w.close()");
