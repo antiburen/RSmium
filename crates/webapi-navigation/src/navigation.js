@@ -484,7 +484,7 @@ function announce(p) {
   return 0;
 }
 
-// La entrada actual cambio (`kind`).
+// La entrada actual cambio (`kind`); verdadero si el cambio es el de una navegacion interceptada.
 function changed(kind) {
   const before = currentEntry();
   const gone = sync();
@@ -497,11 +497,13 @@ function changed(kind) {
   }
   if (before !== null) send(navigation, changeEvent(before, KINDS[kind]));
   for (let i = 0; i < gone.length; i++) send(gone[i], new W.Event('dispose'));
-  if (o === null || ongoing !== o) return;
+  if (o === null) return;
+  if (ongoing !== o) return o.intercepted;
   if (o.api !== null) o.api.committed.resolve(now);
   if (o.transition !== null) o.transition.committed.resolve();
   if (o.intercepted) run(o);
   else microtask(() => success(o));
+  return o.intercepted;
 }
 
 function stateOf(options, what) {

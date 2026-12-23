@@ -630,6 +630,17 @@ impl Doc {
         for command in cancels {
             host.history_command(command);
         }
+        // Cada titulo es de la entrada en la que se puso: el de antes de una entrada nueva sale
+        // delante de ella, y el de despues, detras de todas (el navegador lo copia a la nueva).
+        let mut titles = q.history_titles.into_iter().peekable();
+        for (i, update) in q.history.iter().enumerate() {
+            if let Some((_, t)) = titles.next_if(|(at, _)| *at == i) {
+                self.tell_title(host, collapse(&t));
+            }
+            if Url::parse(&update.url).is_ok() {
+                host.same_document_navigation(update);
+            }
+        }
         self.console(host, q.console, q.console_dropped);
         if let Some(t) = &q.title {
             self.tell_title(host, collapse(t));
@@ -752,7 +763,7 @@ impl Doc {
         // Historial y navegacion.
         for update in q.history {
             let Ok(u) = Url::parse(&update.url) else { continue };
-            self.note_same_document(host, &update);
+            self.record_same_document(&update);
             if !self.base_set {
                 self.view.set_base(&u);
                 self.base = u.clone();

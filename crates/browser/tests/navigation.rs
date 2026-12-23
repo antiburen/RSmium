@@ -194,6 +194,8 @@ fn each_document_sees_only_its_contiguous_origin() {
     s.go(&format!("{a}/p?1"), "listo_/p?1").go(&format!("{a}/p?2"), "listo_/p?2").report("a");
     s.go(&format!("{a}/redir?p?3"), "listo_/p?3").report("b");
     s.go(&format!("{a}/p?4"), "listo_/p?4").report("c");
+    // La vuelta solo sale de la cache con las dos paginas ya congeladas (lo confirma su renderer).
+    s.line("esperar_cache 2");
     s.line("orden volver").wait("vuelta_/p?3").report("d");
     s.line("orden volver").wait("vuelta_/p?2").report("e");
     s.js(&format!("location.replace('{b}/p?5')"), "listo_/p?5").report("f");
@@ -216,6 +218,7 @@ fn a_page_cannot_trap_the_back_button() {
     let (a, _) = sites();
     let mut s = Script::default();
     s.go(&format!("{a}/p?inicio"), "listo_/p?inicio").go(&format!("{a}/trampa"), "listo_trampa");
+    s.line("esperar_cache 1");
     // Sin gesto: la pagina ya puso una entrada, pero atras no se puede cancelar.
     s.js("history.pushState(null, '', '#solo'); document.title = 'puesta'", "puesta");
     s.line("orden volver").wait("visto_false_true_1").line("titulo res.txt");
@@ -278,7 +281,8 @@ fn state_survives_a_reload_of_the_entry_and_traversals_from_the_page_work() {
 }
 
 /// La primera carga de una pestana ya tiene su `activation`; ir a un fragmento dispara
-/// `popstate`; y atras y adelante desde la interfaz se pueden interceptar.
+/// `popstate`; atras y adelante desde la interfaz se pueden interceptar (con `popstate` y sin
+/// `hashchange`, como en Chrome); y cada entrada conserva el titulo que se le puso.
 #[test]
 fn first_load_hash_changes_and_intercepted_traversals() {
     if sandbox::is_sandboxed_child() {
@@ -291,13 +295,15 @@ fn first_load_hash_changes_and_intercepted_traversals() {
         .line("titulo res.txt");
     s.js("location.hash = 'h'", "pop_/p?1#h").line("titulo res.txt");
     s.js(
-        "window.seen = []; navigation.onnavigate = e => e.intercept({handler() { seen.push('manejo_' + e.navigationType); }}); onpopstate = () => seen.push('pop'); onhashchange = () => { document.title = 'vino' + navigation.currentEntry.index + '_' + seen.sort().join('_') + '_' + here(); seen = []; }; document.title = 'puesto'",
+        "window.seen = []; navigation.onnavigate = e => e.intercept({handler() { seen.push('manejo_' + e.navigationType); }}); onhashchange = () => seen.push('hc'); onpopstate = () => { seen.push('pop'); document.title = 'vino' + navigation.currentEntry.index + '_' + seen.sort().join('_') + '_' + here(); seen = []; }; document.title = 'puesto'",
         "puesto",
     );
     s.line("orden volver").wait("vino0_").line("titulo res.txt");
     s.line("orden avanzar").wait("vino1_").line("titulo res.txt");
+    s.js("navigation.onnavigate = onpopstate = onhashchange = null; document.title = 'uno'; history.pushState(null, '', '#2'); document.title = 'dos'", "dos");
+    s.line("orden volver").wait("uno").line("titulo res.txt");
     s.line("salir");
-    assert_eq!(run("primera", &s.0), ["act_push_null_true", "pop_/p?1#h", "vino0_manejo_traverse_pop_/p?1", "vino1_manejo_traverse_pop_/p?1#h"]);
+    assert_eq!(run("primera", &s.0), ["act_push_null_true", "pop_/p?1#h", "vino0_manejo_traverse_pop_/p?1", "vino1_manejo_traverse_pop_/p?1#h", "uno"]);
 }
 
 /// Un marco aislado (origen opaco) no ve entradas; uno del mismo origen ve solo la suya. En

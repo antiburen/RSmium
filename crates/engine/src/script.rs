@@ -67,6 +67,8 @@ pub(crate) struct Queue {
     pub reload: bool,
     /// Cambios de entrada del historial dentro del documento.
     pub history: Vec<w::HistoryUpdate>,
+    /// Titulo puesto antes de una entrada nueva de `history` (su posicion): es de la que se deja.
+    pub history_titles: Vec<(usize, String)>,
     /// Lo que la Navigation API pide al historial, en orden.
     pub history_commands: Vec<w::HistoryCommand>,
     pub go: Vec<i32>,
@@ -1095,7 +1097,15 @@ impl w::Host for Bridge {
                 let (replace, scroll) = (last.replace, last.scroll || update.scroll);
                 *last = w::HistoryUpdate { replace, scroll, ..update };
             }
-            _ => q.history.push(update),
+            _ => {
+                if !update.replace
+                    && let Some(t) = q.title.take()
+                {
+                    let at = q.history.len();
+                    q.history_titles.push((at, t));
+                }
+                q.history.push(update);
+            }
         }
     }
     fn history_command(&mut self, command: w::HistoryCommand) {

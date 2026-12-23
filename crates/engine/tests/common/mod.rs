@@ -64,6 +64,8 @@ pub struct Fake {
     pub clipboard_writes: Vec<(u32, u32, Clipboard)>,
     pub clipboard_reads: Vec<(u32, bool)>,
     pub same_document: Vec<String>,
+    /// Titulos y cambios de entrada en el orden en que llegan.
+    pub entry_log: Vec<String>,
     pub text_input: Vec<bool>,
     pub damage: Vec<Option<IRect>>,
     pub frames: u32,
@@ -217,6 +219,7 @@ impl Host for Fake {
     }
     fn set_title(&mut self, title: &str) {
         self.titles.push(title.into());
+        self.entry_log.push(title.into());
     }
     fn set_favicon(&mut self, width: u32, height: u32, rgba: Vec<u8>) {
         assert_eq!(rgba.len(), (width * height * 4) as usize);
@@ -253,6 +256,8 @@ impl Host for Fake {
     }
     fn same_document_navigation(&mut self, update: &rsm_webapi::HistoryUpdate) {
         self.same_document.push(update.url.clone());
+        let hash = update.url.find('#').map_or("", |i| &update.url[i..]);
+        self.entry_log.push(if update.replace { format!("={hash}") } else { format!("+{hash}") });
     }
     fn text_input_state(&mut self, editable: bool, _caret: IRect) {
         self.text_input.push(editable);
