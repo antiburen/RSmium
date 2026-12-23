@@ -203,7 +203,7 @@ fn message_size(items: &[Item]) -> usize {
 /// numeran en orden de aparicion para las referencias repetidas y los ciclos.
 const SER_JS: &str = r#"(function () {
 'use strict';
-const O = Object, gopd = O.getOwnPropertyDescriptor, defProp = O.defineProperty, ownKeys = Reflect.ownKeys, apply = Reflect.apply, from = Array.from, ArrayC = Array;
+const O = Object, gopd = O.getOwnPropertyDescriptor, defProp = O.defineProperty, ownKeys = Reflect.ownKeys, apply = Reflect.apply, from = Array.from, ArrayC = Array, isArray = Array.isArray;
 const toStr = O.prototype.toString, tag = v => apply(toStr, v, []);
 const MapC = Map, mapGet = Map.prototype.get, mapSet = Map.prototype.set, mapHas = Map.prototype.has, mapForEach = Map.prototype.forEach;
 const SetC = Set, setAdd = Set.prototype.add, setForEach = Set.prototype.forEach;
@@ -221,7 +221,7 @@ const errors = { __proto__: null, Error, EvalError, RangeError, ReferenceError, 
 const typed = { __proto__: null };
 for (const n in ctors) typed['[object ' + n + ']'] = true;
 function push(a, v) { defProp(a, a.length, { __proto__: null, value: v, writable: true, enumerable: true, configurable: true }); }
-let kindOf = null, fail = null, tracking = null;
+let kindOf = null, fail = null, tracking = null, excRecord = null;
 // `streams`: lo que sabe transferir flujos (su area), o `undefined`.
 function ser(v, transfer, streams) {
   const out = [], memo = new MapC(), tset = new MapC(), sset = new MapC(), tl = [];
@@ -263,16 +263,21 @@ function ser(v, transfer, streams) {
       return;
     }
     const hk = kindOf(x);
-    // Un `DOMException` es un objeto del anfitrion que se serializa como sus datos.
-    if (hk < 0 && tag(x) === '[object DOMException]') { push(out, 32); push(out, x.name); push(out, x.message); return; }
-    if (hk < 0 && tag(x) === '[object QuotaExceededError]') { push(out, 34); push(out, x.message); push(out, x.quota); push(out, x.requested); return; }
+    // Un `DOMException` viaja con los datos que guarda, no con lo que digan sus propiedades.
+    if (hk === 6) {
+      const e = excRecord(x);
+      if (e[0] === null) { push(out, 34); push(out, e[1]); push(out, e[2]); push(out, e[3]); } else { push(out, 32); push(out, e[0]); push(out, e[1]); }
+      return;
+    }
     if (hk > 0) {
       const tr = apply(mapHas, tset, [x]);
       if ((hk === 2 || hk === 5) && !tr) throw fail('An object could not be cloned because it was not transferred.');
       push(out, tr ? 26 : 22); push(out, x); return;
     }
     if (hk < 0) throw fail('The object could not be cloned.');
-    const k = tag(x);
+    let k = tag(x);
+    // La etiqueta la pone la pagina: lo que solo dice ser un `DOMException` es un objeto normal.
+    if (k === '[object DOMException]' || k === '[object QuotaExceededError]') k = isArray(x) ? '[object Array]' : '[object Object]';
     switch (k) {
       case '[object Boolean]': push(out, 8); push(out, apply(boolValue, x, [])); return;
       case '[object Number]': push(out, 9); push(out, apply(numValue, x, [])); return;
@@ -391,7 +396,7 @@ function deser(a, streams) {
   };
   return go(0);
 }
-return { ser, deser, hooks: (k, f, t) => { kindOf = k; fail = f; tracking = t; } };
+return { ser, deser, hooks: (k, f, t, e) => { kindOf = k; fail = f; tracking = t; excRecord = e; } };
 })()"#;
 
 /// Para los clonados: si una vista sigue a su buffer; `undefined` si esta fuera de el.
@@ -400,7 +405,8 @@ pub(crate) fn view_tracking_hook(rt: &mut Runtime) -> Value {
 }
 
 /// Clase de un objeto para el serializador: 0 si es un objeto JS normal, -1 si no se puede
-/// clonar, 1 serializable, 2 solo transferible (`MessagePort`).
+/// clonar, 1 serializable, 2 solo transferible (`MessagePort`). Un `DOMException` (6) se mira
+/// antes, en el enlace.
 fn kind_of(cx: &Cx, rt: &Runtime, v: Value) -> i32 {
     if cx.node_of(rt, v).is_some() {
         return -1;
@@ -2438,7 +2444,11 @@ pub(crate) fn install(cx: &Rc<Cx>, rt: &mut Runtime, worker: bool) -> Res<()> {
         cx.set_misc(rt, name, v);
     }
     let c1 = cx.clone();
-    let kind = rt.new_function("", 1, move |rt, call| Ok(Value::number(kind_of(&c1, rt, call.arg(0)) as f64)));
+    let kind = rt.new_function("", 1, move |rt, call| {
+        let v = call.arg(0);
+        let kind = if crate::exc::is_exception(&c1, rt, v) { 6 } else { kind_of(&c1, rt, v) };
+        Ok(Value::number(kind as f64))
+    });
     let c2 = cx.clone();
     let fail = rt.new_function("", 1, move |rt, call| {
         let m = rt.value_to_string(call.arg(0)).unwrap_or_default();
@@ -2446,7 +2456,9 @@ pub(crate) fn install(cx: &Rc<Cx>, rt: &mut Runtime, worker: bool) -> Res<()> {
     });
     let tracking = view_tracking_hook(rt);
     let hooks = get(cx, rt, h, "hooks")?;
-    call(cx, rt, hooks, Value::UNDEFINED, &[kind, fail, tracking])?;
+    let c3 = cx.clone();
+    let exc = rt.new_function("", 1, move |rt, call| crate::exc::clone_record(&c3, rt, call.arg(0)));
+    call(cx, rt, hooks, Value::UNDEFINED, &[kind, fail, tracking, exc])?;
     if !worker {
         let g = rt.global_object();
         for n in WORKER_ONLY {

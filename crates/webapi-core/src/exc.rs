@@ -8,33 +8,38 @@ use std::rc::Rc;
 
 const QUOTA: &str = "QuotaExceededError";
 
-const CODES: &[(&str, u16)] = &[
-    ("IndexSizeError", 1),
-    ("HierarchyRequestError", 3),
-    ("WrongDocumentError", 4),
-    ("InvalidCharacterError", 5),
-    ("NoModificationAllowedError", 7),
-    ("NotFoundError", 8),
-    ("NotSupportedError", 9),
-    ("InUseAttributeError", 10),
-    ("InvalidStateError", 11),
-    ("SyntaxError", 12),
-    ("InvalidModificationError", 13),
-    ("NamespaceError", 14),
-    ("InvalidAccessError", 15),
-    ("TypeMismatchError", 17),
-    ("SecurityError", 18),
-    ("NetworkError", 19),
-    ("AbortError", 20),
-    ("URLMismatchError", 21),
-    ("QuotaExceededError", 22),
-    ("TimeoutError", 23),
-    ("InvalidNodeTypeError", 24),
-    ("DataCloneError", 25),
+/// Constantes de `DOMException`, en el orden de sus codigos (1, 2, ...), con el nombre de error al
+/// que dan codigo; las que no lo tienen ya no las lanza nadie.
+const CODES: &[(&str, Option<&str>)] = &[
+    ("INDEX_SIZE_ERR", Some("IndexSizeError")),
+    ("DOMSTRING_SIZE_ERR", None),
+    ("HIERARCHY_REQUEST_ERR", Some("HierarchyRequestError")),
+    ("WRONG_DOCUMENT_ERR", Some("WrongDocumentError")),
+    ("INVALID_CHARACTER_ERR", Some("InvalidCharacterError")),
+    ("NO_DATA_ALLOWED_ERR", None),
+    ("NO_MODIFICATION_ALLOWED_ERR", Some("NoModificationAllowedError")),
+    ("NOT_FOUND_ERR", Some("NotFoundError")),
+    ("NOT_SUPPORTED_ERR", Some("NotSupportedError")),
+    ("INUSE_ATTRIBUTE_ERR", Some("InUseAttributeError")),
+    ("INVALID_STATE_ERR", Some("InvalidStateError")),
+    ("SYNTAX_ERR", Some("SyntaxError")),
+    ("INVALID_MODIFICATION_ERR", Some("InvalidModificationError")),
+    ("NAMESPACE_ERR", Some("NamespaceError")),
+    ("INVALID_ACCESS_ERR", Some("InvalidAccessError")),
+    ("VALIDATION_ERR", None),
+    ("TYPE_MISMATCH_ERR", Some("TypeMismatchError")),
+    ("SECURITY_ERR", Some("SecurityError")),
+    ("NETWORK_ERR", Some("NetworkError")),
+    ("ABORT_ERR", Some("AbortError")),
+    ("URL_MISMATCH_ERR", Some("URLMismatchError")),
+    ("QUOTA_EXCEEDED_ERR", Some(QUOTA)),
+    ("TIMEOUT_ERR", Some("TimeoutError")),
+    ("INVALID_NODE_TYPE_ERR", Some("InvalidNodeTypeError")),
+    ("DATA_CLONE_ERR", Some("DataCloneError")),
 ];
 
 fn code_of(name: &str) -> u16 {
-    CODES.iter().find(|c| c.0 == name).map_or(0, |c| c.1)
+    CODES.iter().position(|c| c.1 == Some(name)).map_or(0, |i| i as u16 + 1)
 }
 
 /// Crea un `DOMException` listo para lanzarse; con el nombre `QuotaExceededError`, el de esa
@@ -61,11 +66,64 @@ fn with_stack(rt: &mut Runtime, v: Value, name: &str, msg: &str) -> Value {
     v
 }
 
-fn data(cx: &Cx, rt: &Runtime, v: Value) -> Option<(Rc<str>, String)> {
+/// Lo que guarda un `DOMException`: nombre, mensaje y, si es un `QuotaExceededError`, sus numeros.
+type Data = (Rc<str>, String, Option<[Option<f64>; 2]>);
+
+fn data(cx: &Cx, rt: &Runtime, v: Value) -> Option<Data> {
     let d = cx.obj_data(rt, v)?;
     match cx.s.borrow().objs.get(d) {
-        Some(ObjData::DomException { name, message, .. }) => Some((name.clone(), message.clone())),
+        Some(ObjData::DomException { name, message, quota }) => Some((name.clone(), message.clone(), quota.as_deref().copied())),
         _ => None,
+    }
+}
+
+/// Como [`data`], tambien de otro realm de la pagina.
+fn any_data(cx: &Rc<Cx>, rt: &mut Runtime, v: Value) -> Res<Option<Data>> {
+    let mut found = None;
+    if rt.host_data(v).is_some() {
+        crate::blank::as_owner(cx, rt, v, |cx, rt| {
+            found = data(cx, rt, v);
+            Ok(Value::UNDEFINED)
+        })?;
+    }
+    Ok(found)
+}
+
+/// Si `v` es un `DOMException` (o un `QuotaExceededError`) de verdad, diga lo que diga su
+/// etiqueta.
+pub(crate) fn is_exception(cx: &Rc<Cx>, rt: &mut Runtime, v: Value) -> bool {
+    matches!(any_data(cx, rt, v), Ok(Some(_)))
+}
+
+/// Los datos que copian `structuredClone` y los mensajes, los guardados y no lo que digan sus
+/// propiedades, que la pagina puede cambiar: `[nombre, mensaje]`, o `[null, mensaje, quota,
+/// requested]` de un `QuotaExceededError`; `undefined` si `v` no es ni uno ni otro.
+pub(crate) fn clone_record(cx: &Rc<Cx>, rt: &mut Runtime, v: Value) -> HostResult {
+    let Some((name, message, quota)) = any_data(cx, rt, v)? else { return Ok(Value::UNDEFINED) };
+    let message = rt.string(&message)?;
+    let keep = rt.root(message);
+    let out = match quota {
+        Some(q) => {
+            let [quota, requested] = q.map(|n| n.map_or(Value::NULL, Value::number));
+            rt.array(&[Value::NULL, message, quota, requested])?
+        }
+        None => {
+            let name = rt.string(&name)?;
+            let keep_name = rt.root(name);
+            let out = rt.array(&[name, message])?;
+            drop(keep_name);
+            out
+        }
+    };
+    drop(keep);
+    Ok(out)
+}
+
+/// El `this` de un atributo de `DOMException`.
+fn this_data(cx: &Cx, rt: &mut Runtime, this: Value) -> Res<Data> {
+    match data(cx, rt, this) {
+        Some(x) => Ok(x),
+        None => Err(cx.type_error(rt, "Illegal invocation")),
     }
 }
 
@@ -113,27 +171,26 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             let v = cx.new_obj_for(rt, call, c, ObjData::DomException { name: name.into(), message, quota: None })?;
             Ok(with_stack(rt, v, &head.0, &head.1))
         })
+        .getter("code", |cx, rt, call| {
+            let x = this_data(cx, rt, call.this)?;
+            Ok(Value::number(code_of(&x.0) as f64))
+        })
         .getter("name", |cx, rt, call| {
-            let n = data(cx, rt, call.this).map(|x| x.0).unwrap_or_else(|| "Error".into());
-            sv(rt, &n)
+            let x = this_data(cx, rt, call.this)?;
+            sv(rt, &x.0)
         })
         .getter("message", |cx, rt, call| {
-            let m = data(cx, rt, call.this).map(|x| x.1).unwrap_or_default();
-            sv(rt, &m)
-        })
-        .getter("code", |cx, rt, call| Ok(Value::number(data(cx, rt, call.this).map_or(0, |x| code_of(&x.0)) as f64)));
-    cls = cls.method("toString", 0, |cx, rt, call| {
-        let (n, m) = data(cx, rt, call.this).unwrap_or_else(|| ("Error".into(), String::new()));
-        sv(rt, &if m.is_empty() { n.to_string() } else { format!("{n}: {m}") })
-    });
+            let x = this_data(cx, rt, call.this)?;
+            sv(rt, &x.1)
+        });
     cls.b = cls.b.error_data();
     let id = cls.obj(rt, reg);
     let ctor = rt.class_constructor(id);
     let proto = rt.class_prototype(id);
-    for (name, code) in CODES {
-        let cname = constant_name(name);
-        rt.define_constant(ctor, &cname, Value::number(*code as f64)).map_err(|e| e.value)?;
-        rt.define_constant(proto, &cname, Value::number(*code as f64)).map_err(|e| e.value)?;
+    for (i, (constant, _)) in CODES.iter().enumerate() {
+        let code = Value::number((i + 1) as f64);
+        rt.define_constant(ctor, constant, code).map_err(|e| e.value)?;
+        rt.define_constant(proto, constant, code).map_err(|e| e.value)?;
     }
     // WebIDL: `DOMException.prototype` hereda de `Error.prototype`.
     let global = rt.global_object();
@@ -151,22 +208,4 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
     cls.b = cls.b.error_data();
     cls.obj(rt, reg);
     Ok(())
-}
-
-/// `HierarchyRequestError` -> `HIERARCHY_REQUEST_ERR`.
-fn constant_name(name: &str) -> String {
-    let base = name.trim_end_matches("Error");
-    let mut out = String::new();
-    for (i, c) in base.chars().enumerate() {
-        if c.is_ascii_uppercase() && i > 0 {
-            out.push('_');
-        }
-        out.push(c.to_ascii_uppercase());
-    }
-    match name {
-        "IndexSizeError" => "INDEX_SIZE_ERR".into(),
-        "QuotaExceededError" => "QUOTA_EXCEEDED_ERR".into(),
-        "URLMismatchError" => "URL_MISMATCH_ERR".into(),
-        _ => out + "_ERR",
-    }
 }

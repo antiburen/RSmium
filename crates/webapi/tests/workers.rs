@@ -688,3 +688,44 @@ fn media_source_handles_are_released_and_never_run_out() {
         n >= 2990
     });
 }
+
+/// Hacia un worker: lo que solo dice ser un `DOMException` por su etiqueta llega como objeto
+/// normal, y de uno de verdad llegan sus datos, sin que sus propiedades cambiadas pasen objetos,
+/// separen buffers ni transfieran puertos.
+#[test]
+fn las_excepciones_viajan_por_su_marca() {
+    let (mut w, sh) = window();
+    let net = Net::new();
+    let mut served = 0;
+    js(
+        &mut w,
+        r#"
+        window.log = [];
+        const src = `onmessage = e => {
+          const v = e.data;
+          postMessage([v.constructor.name, v.name, typeof v.message === 'object' ? v.message.constructor.name : v.message,
+            v.quota && typeof v.quota === 'object' ? v.quota.a : v.quota, e.ports.length].map(String).join(' '));
+        };`;
+        const k = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })));
+        k.onmessage = e => log.push(e.data);
+        const T = Symbol.toStringTag, other = new MessageChannel(), buf = new ArrayBuffer(8);
+        k.postMessage({ [T]: 'QuotaExceededError', name: 'n', message: 'm', quota: { a: 1 } });
+        k.postMessage({ [T]: 'DOMException', name: 14, message: new ArrayBuffer(4) });
+        const real = (name, message) => {
+          const e = new DOMException('real', 'DataError');
+          Object.defineProperty(e, 'name', { get: () => name }); Object.defineProperty(e, 'message', { get: () => message });
+          return e;
+        };
+        k.postMessage(real({ a: 1 }, 'x'));
+        k.postMessage(real(26, other.port1));
+        k.postMessage(real(25, buf));
+        k.postMessage(new QuotaExceededError('q', { quota: 3 }));
+        window.kept = () => buf.byteLength;
+        "#,
+    );
+    assert_eq!(
+        wait_log(&mut w, &sh, &net, &mut served, 6),
+        "Object n m 1 0|Object 14 ArrayBuffer undefined 0|DOMException DataError real undefined 0|DOMException DataError real undefined 0|DOMException DataError real undefined 0|QuotaExceededError QuotaExceededError q 3 0"
+    );
+    assert_eq!(js(&mut w, "String(kept())"), "8");
+}

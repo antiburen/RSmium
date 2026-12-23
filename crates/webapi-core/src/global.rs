@@ -130,7 +130,7 @@ const tag = v => apply(toStr, v, []);
 class B { constructor(o) { return o; } }
 class S extends B { #s; constructor(o, s) { super(o); this.#s = s; } static g(o) { return #s in o ? o.#s : undefined; } }
 function push(a, v) { defProp(a, a.length, { __proto__: null, value: v, writable: true, enumerable: true, configurable: true }); }
-let cloneError = null, DomError = null, QuotaError = null;
+let cloneError = null, DomError = null, QuotaError = null, excRecord = null;
 function dce(msg) { return cloneError ? cloneError(msg) : new TypeError(msg); }
 function clone(v, transfer, storage) {
   const memo = new MapC();
@@ -153,8 +153,16 @@ function clone(v, transfer, storage) {
     if (t === 'symbol') throw dce('Symbol values cannot be cloned.');
     if (t === 'function') throw dce('Functions cannot be cloned.');
     if (apply(mapHas, memo, [x])) { const m = apply(mapGet, memo, [x]); if (m !== null) return m; }
-    const k = tag(x);
-    let out;
+    // La marca y no la etiqueta, que la pone la pagina: de un `DOMException` se copian sus datos, y lo
+    // que solo dice serlo es un objeto como otro cualquiera.
+    const exc = excRecord(x);
+    let k = tag(x), out;
+    if (exc !== undefined) {
+      out = exc[0] === null ? new QuotaError(exc[1], { __proto__: null, quota: exc[2] === null ? undefined : exc[2], requested: exc[3] === null ? undefined : exc[3] }) : new DomError(exc[1], exc[0]);
+      apply(mapSet, memo, [x, out]);
+      return out;
+    }
+    if (k === '[object DOMException]' || k === '[object QuotaExceededError]') k = isArray(x) ? '[object Array]' : '[object Object]';
     switch (k) {
       case '[object Boolean]': out = new BooleanC(apply(BooleanC.prototype.valueOf, x, [])); break;
       case '[object Number]': out = new NumberC(apply(NumberC.prototype.valueOf, x, [])); break;
@@ -176,11 +184,6 @@ function clone(v, transfer, storage) {
       }
       case '[object Map]': out = new MapC(); apply(mapSet, memo, [x, out]); apply(mapForEach, x, [(val, key) => apply(mapSet, out, [go(key, depth + 1), go(val, depth + 1)])]); return out;
       case '[object Set]': out = new SetC(); apply(mapSet, memo, [x, out]); apply(setForEach, x, [val => apply(setAdd, out, [go(val, depth + 1)])]); return out;
-      case '[object DOMException]': out = new DomError(x.message, x.name); break;
-      case '[object QuotaExceededError]': {
-        const q = x.quota, r = x.requested;
-        out = new QuotaError(x.message, { __proto__: null, quota: q === null ? undefined : q, requested: r === null ? undefined : r }); break;
-      }
       case '[object Error]': {
         const name = StringC(x.name);
         const C = errors[name] || ErrorC;
@@ -290,7 +293,7 @@ return {
   copyBytes: (dst, src) => { apply(taSet, new U8(apply(taBuf, dst, []), apply(taOff, dst, []), apply(taLen, dst, [])), [new U8(src)]); },
   inspect: v => inspect(v, 0),
   clone,
-  setCloneHooks: (err, host, det, copy, nodet, track) => { cloneError = err; isHost = host; detach = det; cloneHost = copy; noDetach = nodet; tracking = track; DomError = DOMException; QuotaError = QuotaExceededError; },
+  setCloneHooks: (err, host, det, copy, nodet, track, exc) => { excRecord = exc; cloneError = err; isHost = host; detach = det; cloneHost = copy; noDetach = nodet; tracking = track; DomError = DOMException; QuotaError = QuotaExceededError; },
   bufferLen: b => apply(abLen, b, []),
 };
 })"#;
@@ -586,8 +589,10 @@ fn setup_global(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
     // La memoria de WebAssembly no es separable: no se puede transferir.
     let nodet = rt.new_function("", 1, move |rt, call| Ok(Value::boolean(rt.is_wasm_memory_buffer(call.arg(0)))));
     let track = crate::worker::view_tracking_hook(rt);
+    let c4 = cx.clone();
+    let exc = rt.new_function("", 1, move |rt, call| crate::exc::clone_record(&c4, rt, call.arg(0)));
     let hooks = cx.misc(rt, "setCloneHooks");
-    rt.call_raw(hooks, Value::UNDEFINED, &[dce, is_host, det, copy, nodet, track])?;
+    rt.call_raw(hooks, Value::UNDEFINED, &[dce, is_host, det, copy, nodet, track, exc])?;
     // Constructores con nombre propio.
     crate::forms::install_named_constructors(cx, rt)?;
     (crate::areas::areas().svg_install)(cx, rt)?;

@@ -90,3 +90,33 @@ fn the_browser_throws_it_and_it_survives_cloning() {
     while w.run_tasks(100) > 0 {}
     assert_eq!(js(&mut w, "got"), "QuotaExceededError|p|null|2");
 }
+
+/// Lo que solo dice ser un `DOMException` por su etiqueta es un objeto normal, y de uno de verdad
+/// se copian sus datos, no lo que la pagina ponga en sus propiedades.
+#[test]
+fn cloning_reads_the_brand_and_not_the_tag_or_the_properties() {
+    let fake = run("const o = structuredClone({ [Symbol.toStringTag]: 'QuotaExceededError', message: 'm', quota: { a: 1 } });
+         const d = structuredClone({ [Symbol.toStringTag]: 'DOMException', name: 14, message: new ArrayBuffer(4) });
+         [o.constructor.name, o.message, o.quota.a, d.constructor.name, d.name, d.message.byteLength].join(' ')");
+    assert_eq!(fake, "Object m 1 Object 14 4");
+    let real = run("const e = new DOMException('real', 'DataError');
+         Object.defineProperty(e, 'name', { value: 25 }); Object.defineProperty(e, 'message', { value: new ArrayBuffer(8) });
+         const c = structuredClone(e);
+         [c.constructor.name, c.name, c.message].join(' ')");
+    assert_eq!(real, "DOMException DataError real");
+}
+
+#[test]
+fn domexception_has_every_constant_and_checks_its_attributes() {
+    let got = run(
+        "const names = Object.getOwnPropertyNames(DOMException).filter(n => /^[A-Z_]+$/.test(n));
+         const bad = ['name', 'message', 'code'].map(a => { try { Object.getOwnPropertyDescriptor(DOMException.prototype, a).get.call({}); return 'leido'; } catch (e) { return e.name; } });
+         let text; try { text = DOMException.prototype.toString(); } catch (e) { text = e.name; }
+         [names.length, names.map(n => DOMException[n]).join(), names[1], names[5], names[9], names[15], bad.join(), text,
+          Object.hasOwn(DOMException.prototype, 'toString'), new DOMException('m', 'InUseAttributeError').code, new DOMException('m', '').code, String(new DOMException('', 'AbortError'))].join(' ')",
+    );
+    assert_eq!(
+        got,
+        "25 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25 DOMSTRING_SIZE_ERR NO_DATA_ALLOWED_ERR INUSE_ATTRIBUTE_ERR VALIDATION_ERR TypeError,TypeError,TypeError TypeError false 10 0 AbortError"
+    );
+}
