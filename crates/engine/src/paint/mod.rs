@@ -412,11 +412,11 @@ impl<'a> Painter<'a> {
         if e.opacity.0 <= 0.0 {
             return false;
         }
-        let convert = |list: &[FilterOp]| {
+        let convert = |list: &[FilterOp], k: f32| {
             let mut filters = Vec::new();
             for f in list.iter().take(32) {
                 filters.push(match f {
-                    FilterOp::Blur(v) => Filter::Blur(v * self.s),
+                    FilterOp::Blur(v) => Filter::Blur(v * k),
                     FilterOp::Brightness(v) => Filter::Brightness(*v),
                     FilterOp::Contrast(v) => Filter::Contrast(*v),
                     FilterOp::Grayscale(v) => Filter::Grayscale(*v),
@@ -425,11 +425,9 @@ impl<'a> Painter<'a> {
                     FilterOp::Opacity(v) => Filter::Opacity(*v),
                     FilterOp::Saturate(v) => Filter::Saturate(*v),
                     FilterOp::Sepia(v) => Filter::Sepia(*v),
-                    FilterOp::DropShadow(d) => Filter::DropShadow {
-                        offset: Point::new(d.x * self.s, d.y * self.s),
-                        blur: d.blur * self.s / 2.0,
-                        color: util::color(st.resolve_color(&d.color)),
-                    },
+                    FilterOp::DropShadow(d) => {
+                        Filter::DropShadow { offset: Point::new(d.x * k, d.y * k), blur: d.blur * k / 2.0, color: util::color(st.resolve_color(&d.color)) }
+                    }
                     FilterOp::Url(_) => continue,
                 });
             }
@@ -441,8 +439,29 @@ impl<'a> Painter<'a> {
             self.rec.push_clip(q, outer_radii(st, r, self.s));
             return true;
         }
-        let filters = convert(&e.filter);
-        let behind = convert(&e.backdrop_filter);
+        // Con un `url()`, cada filtro va en su capa, por dentro de la de la opacidad.
+        let referenced = e.filter.iter().any(|f| matches!(f, FilterOp::Url(_)));
+        let (filters, stages) = if referenced {
+            let shaper = self.v.shared.shaper();
+            let at = self.scaled(r);
+            let to_device = Transform::translate(at.x, at.y).pre(&Transform::scale(self.s, self.s));
+            let styles = Some((&self.v.styles, &self.v.svg_hidden.1));
+            let size = (r.w, r.h);
+            let stages = svg::stages(
+                &e.filter,
+                // En las unidades del elemento; se escalan abajo.
+                |f| convert(std::slice::from_ref(f), 1.0).pop(),
+                |id| match svg::html_filter(self.doc, styles, &shaper, id, size) {
+                    svg::Reference::Graph(g) => svg::Reference::Graph(g.mapped(&to_device)),
+                    other => other,
+                },
+            );
+            let Some(stages) = stages else { return false };
+            (Vec::new(), stages)
+        } else {
+            (convert(&e.filter, self.s), Vec::new())
+        };
+        let behind = convert(&e.backdrop_filter, self.s);
         if !behind.is_empty() {
             let q = self.snap(r);
             self.rec.backdrop(q, outer_radii(st, r, self.s), behind);
@@ -458,7 +477,8 @@ impl<'a> Painter<'a> {
             _ => shown.map(|c| (Path::rect(self.snap(c)), FillRule::NonZero)),
         };
         // Una capa se cierra con un solo `pop`: el recorte va dentro de una capa neutra.
-        let group = e.opacity.0 < 1.0 || blend != BlendMode::Normal || !filters.is_empty() || e.isolation == Isolation::Isolate || rsm_layout::masked(st);
+        let group =
+            e.opacity.0 < 1.0 || blend != BlendMode::Normal || !filters.is_empty() || referenced || e.isolation == Isolation::Isolate || rsm_layout::masked(st);
         match (clip, group) {
             (Some((p, rule)), false) => self.rec.push_clip_path(p, rule),
             (Some((p, rule)), true) => {
@@ -467,6 +487,27 @@ impl<'a> Painter<'a> {
                 self.rec.join();
             }
             (None, _) => self.rec.push_layer(e.opacity.0, blend, filters),
+        }
+        // La capa de fuera es la del ultimo filtro que se aplica; un solo `pop` las cierra todas.
+        for stage in stages.into_iter().rev() {
+            match stage {
+                svg::Stage::Graph(g) => {
+                    let at = self.scaled(r);
+                    self.rec.push_filter(g, at);
+                }
+                svg::Stage::Functions(f) => {
+                    // Las funciones van en px: se escalan aqui.
+                    let f = f.into_iter().map(|f| match f {
+                        Filter::Blur(v) => Filter::Blur(v * self.s),
+                        Filter::DropShadow { offset, blur, color } => {
+                            Filter::DropShadow { offset: Point::new(offset.x * self.s, offset.y * self.s), blur: blur * self.s, color }
+                        }
+                        other => other,
+                    });
+                    self.rec.push_layer(1.0, BlendMode::Normal, f.collect());
+                }
+            }
+            self.rec.join();
         }
         true
     }

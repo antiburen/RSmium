@@ -2,6 +2,7 @@
 //! entrada como hostil: valida cada indice, numero, enumerado y el equilibrio de pilas, y
 //! nunca reserva memoria segun un tamano declarado sin comprobar antes que caben los bytes.
 
+use crate::filter::{Graph, Input, MAX_STEPS, Porter, Primitive, Step};
 use crate::geom::{Color, Point, Rect, Transform};
 use crate::list::*;
 use crate::path::{LineCap, LineJoin, MAX_DASHES, Path, Radii, Stroke, Verb};
@@ -294,9 +295,114 @@ pub fn encode(list: &DisplayList) -> Vec<u8> {
                 }
             }
             Item::PopLayer => w.u8(15),
+            Item::PushFilter(graph) => {
+                w.u8(17);
+                w.graph(graph);
+            }
         }
     }
     w.0
+}
+
+impl W {
+    fn input(&mut self, input: Input) {
+        self.u16(match input {
+            Input::Source => 0,
+            Input::SourceAlpha => 1,
+            Input::Step(n) => n.saturating_add(2),
+        });
+    }
+
+    fn graph(&mut self, g: &Graph) {
+        self.rect(&g.region);
+        self.u8(g.steps.len().min(MAX_STEPS) as u8);
+        for step in g.steps.iter().take(MAX_STEPS) {
+            self.u8(u8::from(step.linear));
+            self.rect(&step.area);
+            match &step.primitive {
+                Primitive::Flood(color) => {
+                    self.u8(0);
+                    self.color(*color);
+                }
+                Primitive::Blur { input, x, y } => {
+                    self.u8(1);
+                    self.input(*input);
+                    self.f(*x);
+                    self.f(*y);
+                }
+                Primitive::Offset { input, dx, dy } => {
+                    self.u8(2);
+                    self.input(*input);
+                    self.f(*dx);
+                    self.f(*dy);
+                }
+                Primitive::DropShadow { input, offset, x, y, color } => {
+                    self.u8(3);
+                    self.input(*input);
+                    for v in [offset.x, offset.y, *x, *y] {
+                        self.f(v);
+                    }
+                    self.color(*color);
+                }
+                Primitive::Matrix { input, m } => {
+                    self.u8(4);
+                    self.input(*input);
+                    for v in m.iter() {
+                        self.f(*v);
+                    }
+                }
+                Primitive::Transfer { input, tables } => {
+                    self.u8(5);
+                    self.input(*input);
+                    for t in tables.iter() {
+                        self.0.extend_from_slice(t);
+                    }
+                }
+                Primitive::Morphology { input, dilate, x, y } => {
+                    self.u8(6);
+                    self.input(*input);
+                    self.u8(u8::from(*dilate));
+                    self.f(*x);
+                    self.f(*y);
+                }
+                Primitive::Blend { top, bottom, mode } => {
+                    self.u8(7);
+                    self.input(*top);
+                    self.input(*bottom);
+                    self.u8(*mode as u8);
+                }
+                Primitive::Composite { top, bottom, operator } => {
+                    self.u8(8);
+                    self.input(*top);
+                    self.input(*bottom);
+                    self.u8(*operator as u8);
+                }
+                Primitive::Arithmetic { top, bottom, k } => {
+                    self.u8(9);
+                    self.input(*top);
+                    self.input(*bottom);
+                    for v in k {
+                        self.f(*v);
+                    }
+                }
+                Primitive::Merge(inputs) => {
+                    self.u8(10);
+                    self.u8(inputs.len().min(MAX_STEPS) as u8);
+                    for input in inputs.iter().take(MAX_STEPS) {
+                        self.input(*input);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Resumen de un grafo de filtro, para saber si ha cambiado lo que se pinta.
+pub fn graph_digest(g: &Graph) -> u64 {
+    let mut w = W(Vec::new());
+    w.graph(g);
+    // FNV-1a.
+    w.0.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0000_0100_0000_01b3))
 }
 
 struct R<'a> {
@@ -434,6 +540,89 @@ impl<'a> R<'a> {
 fn border_style(v: u8) -> Res<BorderStyle> {
     use BorderStyle::*;
     [None, Hidden, Dotted, Dashed, Solid, Double, Groove, Ridge, Inset, Outset].get(v as usize).copied().ok_or(DecodeError::BadValue)
+}
+
+impl R<'_> {
+    fn flag(&mut self) -> Res<bool> {
+        match self.u8()? {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err(DecodeError::BadValue),
+        }
+    }
+
+    /// Una entrada del paso `step`: solo puede citar pasos anteriores.
+    fn input(&mut self, step: usize) -> Res<Input> {
+        match self.u16()? {
+            0 => Ok(Input::Source),
+            1 => Ok(Input::SourceAlpha),
+            n if usize::from(n - 2) < step => Ok(Input::Step(n - 2)),
+            _ => Err(DecodeError::BadValue),
+        }
+    }
+
+    fn graph(&mut self) -> Res<Graph> {
+        let region = self.rect()?;
+        let n = usize::from(self.u8()?);
+        if n > MAX_STEPS {
+            return Err(DecodeError::TooLarge);
+        }
+        let mut steps = Vec::with_capacity(n);
+        for i in 0..n {
+            let linear = self.flag()?;
+            let area = self.rect()?;
+            let primitive = match self.u8()? {
+                0 => Primitive::Flood(self.color()?),
+                1 => Primitive::Blur { input: self.input(i)?, x: self.f()?.max(0.0), y: self.f()?.max(0.0) },
+                2 => Primitive::Offset { input: self.input(i)?, dx: self.f()?, dy: self.f()? },
+                3 => Primitive::DropShadow {
+                    input: self.input(i)?,
+                    offset: Point::new(self.f()?, self.f()?),
+                    x: self.f()?.max(0.0),
+                    y: self.f()?.max(0.0),
+                    color: self.color()?,
+                },
+                4 => {
+                    let input = self.input(i)?;
+                    let mut m = Box::new([0.0; 20]);
+                    for v in m.iter_mut() {
+                        *v = self.f()?;
+                    }
+                    Primitive::Matrix { input, m }
+                }
+                5 => {
+                    let input = self.input(i)?;
+                    let mut tables = Box::new([[0u8; 256]; 4]);
+                    for t in tables.iter_mut() {
+                        t.copy_from_slice(self.take(256)?);
+                    }
+                    Primitive::Transfer { input, tables }
+                }
+                6 => Primitive::Morphology { input: self.input(i)?, dilate: self.flag()?, x: self.f()?, y: self.f()? },
+                7 => Primitive::Blend {
+                    top: self.input(i)?,
+                    bottom: self.input(i)?,
+                    mode: *BlendMode::ALL.get(usize::from(self.u8()?)).ok_or(DecodeError::BadValue)?,
+                },
+                8 => Primitive::Composite {
+                    top: self.input(i)?,
+                    bottom: self.input(i)?,
+                    operator: *Porter::ALL.get(usize::from(self.u8()?)).ok_or(DecodeError::BadValue)?,
+                },
+                9 => Primitive::Arithmetic { top: self.input(i)?, bottom: self.input(i)?, k: [self.f()?, self.f()?, self.f()?, self.f()?] },
+                10 => {
+                    let count = usize::from(self.u8()?);
+                    if count > MAX_STEPS {
+                        return Err(DecodeError::TooLarge);
+                    }
+                    Primitive::Merge((0..count).map(|_| self.input(i)).collect::<Res<_>>()?)
+                }
+                _ => return Err(DecodeError::BadValue),
+            };
+            steps.push(Step { primitive, area, linear });
+        }
+        Ok(Graph { region, steps })
+    }
 }
 
 /// Decodifica validando todo. `fonts` resuelve claves de fuente a fuentes abiertas.
@@ -621,13 +810,14 @@ pub fn decode(data: &[u8], fonts: &dyn Fn(u64) -> Option<Font>) -> Result<Displa
                 }
             }
             15 => Item::PopLayer,
+            17 => Item::PushFilter(std::sync::Arc::new(r.graph()?)),
             _ => return Err(DecodeError::BadValue),
         };
         // Pilas: cada cierre debe corresponder con la ultima apertura.
         let (open, close) = match &it {
             Item::PushClipRect(_) | Item::PushClipRoundedRect(..) | Item::PushClipPath(..) => (Some(0u8), None),
             Item::PushTransform(_) => (Some(1), None),
-            Item::PushLayer { .. } => (Some(2), None),
+            Item::PushLayer { .. } | Item::PushFilter(_) => (Some(2), None),
             Item::PopClip => (None, Some(0u8)),
             Item::PopTransform => (None, Some(1)),
             Item::PopLayer => (None, Some(2)),

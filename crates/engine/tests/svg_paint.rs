@@ -323,3 +323,76 @@ fn rect_sizes_accept_calc() {
     assert_eq!(p.at(192, 110), WHITE);
     assert_eq!(p.at(185, 122), WHITE);
 }
+
+#[test]
+fn a_filter_referenced_from_another_svg_casts_a_shadow() {
+    // La sombra de siempre: el alfa desplazado, debajo de la figura. Por atributo y por hoja.
+    let p = Picture::of(
+        "<style>.s { filter: url(#shadow) }</style>\
+         <svg width=0 height=0><filter id=shadow x=0 y=0 width=200% height=200%>\
+           <feOffset in=SourceAlpha dx=10 dy=0 result=o /><feMerge><feMergeNode in=o /><feMergeNode in=SourceGraphic /></feMerge>\
+         </filter></svg>\
+         <svg width=40 height=20><rect width=20 height=20 fill=red filter='url(#shadow)' /></svg>\
+         <svg width=40 height=20><rect class=s width=20 height=20 fill=blue /></svg>",
+    );
+    assert_eq!(p.at(5, 5), RED);
+    assert_eq!(p.at(25, 5), [0, 0, 0]);
+    assert_eq!(p.at(35, 5), WHITE);
+    assert_eq!(p.at(5, 25), BLUE);
+    assert_eq!(p.at(25, 25), [0, 0, 0]);
+}
+
+#[test]
+fn flood_composite_and_the_filter_region() {
+    // Como en la prueba de las entradas desconocidas de WPT: el relleno, encima de la figura,
+    // cubre toda la region del filtro.
+    let p = Picture::of(
+        "<style>.f { flood-color: lime; color-interpolation-filters: sRGB }</style>\
+         <svg width=100 height=100><filter id=f x=0 y=0 width=100 height=100 filterUnits=userSpaceOnUse>\
+           <feComposite in=unknown in2=SourceGraphic result=a /><feFlood class=f result=b /><feComposite in=b in2=a />\
+         </filter><rect x=25 y=25 width=50 height=50 fill=red filter='url(#f)' /></svg>\
+         <svg width=100 height=40><filter id=g x=0 y=0 width=50 height=20 filterUnits=userSpaceOnUse>\
+           <feFlood flood-color=blue />\
+         </filter><rect width=1 height=1 filter='url(#g)' /></svg>",
+    );
+    assert_eq!(p.at(50, 50), LIME);
+    assert_eq!(p.at(10, 10), LIME);
+    assert_eq!(p.at(120, 10), WHITE);
+    // El relleno cubre la region entera, haya figura o no.
+    assert_eq!(p.at(45, 115), BLUE);
+    assert_eq!(p.at(55, 115), WHITE);
+}
+
+#[test]
+fn filters_that_cannot_be_applied_leave_the_element_alone_and_empty_ones_hide_it() {
+    let p = Picture::of(
+        "<svg width=80 height=20>\
+           <filter id=empty /><filter id=noise><feTurbulence /></filter>\
+           <rect width=20 height=20 fill=red filter='url(#missing)' />\
+           <rect x=20 width=20 height=20 fill=red filter='url(#noise)' />\
+           <rect x=40 width=20 height=20 fill=red filter='url(#empty)' />\
+         </svg>\
+         <svg width=80 height=20><filter id=flood filterUnits=userSpaceOnUse x=0 y=0 width=80 height=20><feFlood flood-color=blue /></filter>\
+           <rect width=0 height=20 filter='url(#flood)' /><circle r=0 filter='url(#flood)' /><path filter='url(#flood)' />\
+         </svg>",
+    );
+    // Lo que no tiene geometria no se pinta, tampoco el relleno de su filtro.
+    assert_eq!(p.at(10, 30), WHITE);
+    assert_eq!(p.at(10, 10), RED);
+    assert_eq!(p.at(30, 10), RED);
+    assert_eq!(p.at(50, 10), WHITE);
+}
+
+#[test]
+fn html_elements_take_svg_filters_and_svg_elements_take_css_functions() {
+    let p = Picture::of(
+        "<svg width=0 height=0 style='position:absolute'><filter id=swap color-interpolation-filters=sRGB>\
+           <feColorMatrix values='0 0 1 0 0  0 1 0 0 0  1 0 0 0 0  0 0 0 1 0' /></filter></svg>\
+         <div style='width:40px;height:20px;background:red;filter:url(#swap)'></div>\
+         <div style='width:40px;height:20px;background:red;filter:url(#swap) invert(1)'></div>\
+         <svg width=40 height=20><rect width=40 height=20 fill=red style='filter:invert(1)' /></svg>",
+    );
+    assert_eq!(p.at(10, 10), BLUE);
+    assert_eq!(p.at(10, 30), [255, 255, 0]);
+    assert_eq!(p.at(10, 50), [0, 255, 255]);
+}

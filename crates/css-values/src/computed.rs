@@ -68,6 +68,7 @@ impl ComputedStyle {
                 V::webkit_text_stroke_color(x) => V::webkit_text_stroke_color(c(x)),
                 V::text_emphasis_color(x) => V::text_emphasis_color(c(x)),
                 V::stop_color(x) => V::stop_color(c(x)),
+                V::flood_color(x) => V::flood_color(c(x)),
                 V::fill(x) => V::fill(x.map_color(c)),
                 V::stroke(x) => V::stroke(x.map_color(c)),
                 // Los numeros sin unidad ya son pixeles, y los trazados pasan a absolutos.

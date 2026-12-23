@@ -9,6 +9,8 @@
 //! [`crate::compose`].
 
 use crate::compose::{Move, Space};
+use rsm_gfx::codec::graph_digest;
+use rsm_gfx::filter::Graph;
 use rsm_gfx::{
     BlendMode, BorderSide, Builder, Color, DisplayList, FillRule, Filter, GlyphInstance, IRect, Image, ImageQuality, Item, Paint, Path, Point, Radii, Rect,
     Stroke, Transform,
@@ -599,6 +601,25 @@ impl Recorder {
         self.layers.push(Layer { hash: h.0, outset });
         self.stack.push(Open::Layer);
         self.b.push_layer(opacity, blend, filters);
+    }
+
+    /// Una capa con un filtro de SVG sobre la caja `r`; su region puede salirse de ella.
+    pub fn push_filter(&mut self, graph: Graph, r: Rect) {
+        let mut h = Hash::new(13);
+        h.l(graph_digest(&graph));
+        let g = graph.region;
+        let past = (r.x - g.x).max(g.right() - r.right()).max(r.y - g.y).max(g.bottom() - r.bottom()).max(0.0);
+        let outset = (past + graph.reach() as f32) * self.ctm().mean_scale();
+        self.layers.push(Layer { hash: h.0, outset });
+        self.stack.push(Open::Layer);
+        self.b.push_filter(Arc::new(graph));
+        // Una orden que no pinta, con la marca de la region: un cambio del filtro se nota aunque
+        // no haya contenido.
+        let mut h = Hash::new(14);
+        h.size(&g);
+        if self.mark(h, &g) {
+            self.b.rect(g, Color::TRANSPARENT);
+        }
     }
 
     /// Une los dos ultimos niveles abiertos: un solo `pop` cerrara ambos.

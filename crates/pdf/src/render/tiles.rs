@@ -212,6 +212,13 @@ fn cell_boxes(items: &[Item], cell: &Rect) -> (u64, Vec<(Rect, f64)>) {
                 }
                 None
             }
+            // Un filtro cuesta una pasada por cada paso sobre todo el recorte.
+            Item::PushFilter(g) => {
+                if !clip.is_empty() && clip.is_finite() {
+                    boxes.push((clip, g.steps.len() as f64));
+                }
+                None
+            }
             _ => it.bounds(),
         };
         if let Some(b) = b {

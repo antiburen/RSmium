@@ -548,6 +548,7 @@ properties! {
         marker_start "marker-start": MarkerRef = MarkerRef::None;
         marker_mid "marker-mid": MarkerRef = MarkerRef::None;
         marker_end "marker-end": MarkerRef = MarkerRef::None;
+        color_interpolation_filters "color-interpolation-filters": ColorInterpolation = ColorInterpolation::LinearRgb;
         paint_order "paint-order": PaintOrder = PaintOrder::NORMAL;
         webkit_text_stroke_color "-webkit-text-stroke-color": Color = Color::Current;
         webkit_text_stroke_width "-webkit-text-stroke-width": Length = Length(0.0), text_stroke_width;
@@ -560,6 +561,8 @@ properties! {
     group RareBox rare_box false {
         stop_color "stop-color": Color = Color::BLACK;
         stop_opacity "stop-opacity": Number = Number(1.0), ps::alpha;
+        flood_color "flood-color": Color = Color::BLACK;
+        flood_opacity "flood-opacity": Number = Number(1.0), ps::alpha;
         svg_d "d": PathData = PathData::None;
         cx "cx": SvgLength = SvgLength::ZERO;
         cy "cy": SvgLength = SvgLength::ZERO;

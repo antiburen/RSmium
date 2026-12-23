@@ -3,6 +3,7 @@
 
 use crate::blend::{self, blend_row, blend_solid, blend_solid_mask, composite_row, fill_row, mul_mask};
 use crate::colrpaint::{ColorBitmap, ColorGlyphCache};
+use crate::filter::Graph;
 use crate::geom::{Color, IRect, Point, Rect, Transform};
 use crate::list::{BlendMode, BorderSide, BorderStyle, DisplayList, Filter, Item, Paint};
 use crate::paint::{PGradient, PImage, PPaint};
@@ -82,7 +83,7 @@ enum Op {
     Shadow(Box<ShadowOp>, IRect),
     PushClip(Geo, IRect),
     PopClip,
-    PushLayer { opacity: u32, blend: BlendMode, filters: Vec<Filter>, outset: i32 },
+    PushLayer { opacity: u32, blend: BlendMode, filters: Vec<Filter>, outset: i32, graph: Option<Arc<Graph>> },
     PopLayer,
     Backdrop { geo: Geo, bbox: IRect, filters: Vec<Filter>, outset: i32 },
 }
@@ -244,8 +245,15 @@ impl Renderer {
                 continue;
             }
             let t = *ts.last().unwrap_or(&Transform::IDENTITY);
-            let is_push =
-                matches!(it, Item::PushClipRect(_) | Item::PushClipRoundedRect(..) | Item::PushClipPath(..) | Item::PushTransform(_) | Item::PushLayer { .. });
+            let is_push = matches!(
+                it,
+                Item::PushClipRect(_)
+                    | Item::PushClipRoundedRect(..)
+                    | Item::PushClipPath(..)
+                    | Item::PushTransform(_)
+                    | Item::PushLayer { .. }
+                    | Item::PushFilter(_)
+            );
             if is_push && kinds.len() >= MAX_STACK {
                 // Se ignora el exceso pero se mantiene el equilibrio con un marcador.
                 kinds.push(255);
@@ -428,7 +436,14 @@ impl Renderer {
                         fs.push(f);
                     }
                     let op = if opacity.is_finite() { (opacity.clamp(0.0, 1.0) * 255.0).round() as u32 } else { 255 };
-                    ops.push(Op::PushLayer { opacity: op, blend: *blend, filters: fs, outset: outset.min(4096) });
+                    ops.push(Op::PushLayer { opacity: op, blend: *blend, filters: fs, outset: outset.min(4096), graph: None });
+                }
+                Item::PushFilter(graph) => {
+                    kinds.push(2);
+                    let graph = graph.device(&t, MAX_SIGMA);
+                    let outset = graph.reach();
+                    let graph = Some(Arc::new(graph));
+                    ops.push(Op::PushLayer { opacity: 255, blend: BlendMode::Normal, filters: Vec::new(), outset, graph });
                 }
                 Item::PopClip | Item::PopTransform | Item::PopLayer => {
                     // Cierre de una apertura ignorada por exceso de profundidad.
@@ -928,6 +943,7 @@ struct Layer {
     opacity: u32,
     blend: BlendMode,
     filters: Vec<Filter>,
+    graph: Option<Arc<Graph>>,
     clip_base: usize,
 }
 
@@ -1264,9 +1280,22 @@ fn render_tile(ops: &[Op], base: &mut [u8], origin: (usize, i32, i32), tile: IRe
                     clips.pop();
                 }
             }
-            Op::PushLayer { opacity, blend: bm, filters, outset } => {
-                let region = clip.scissor.inflate(*outset);
-                if clip.scissor.is_empty() || region.w as i64 * region.h as i64 > 1 << 26 {
+            Op::PushLayer { opacity, blend: bm, filters, outset, graph } => {
+                let mut region = clip.scissor.inflate(*outset);
+                let mut graph = graph.as_ref();
+                if let Some(g) = graph {
+                    // Nada sale de la region del filtro, ni entra de fuera de ella.
+                    let inside = region.intersect(&geo_bbox(&rect_geo(g.region, &Transform::IDENTITY)));
+                    if g.fits(inside) {
+                        region = inside;
+                        sc.filtered += inside.w.max(0) as u64 * inside.h.max(0) as u64 * g.steps.len() as u64;
+                    } else {
+                        // No cabe en los topes: se pinta sin filtrar.
+                        region = clip.scissor;
+                        graph = None;
+                    }
+                }
+                if clip.scissor.is_empty() || region.is_empty() || region.w as i64 * region.h as i64 > 1 << 26 {
                     skip_depth = 1;
                     continue;
                 }
@@ -1276,12 +1305,15 @@ fn render_tile(ops: &[Op], base: &mut [u8], origin: (usize, i32, i32), tile: IRe
                 }
                 let clip_base = clips.len();
                 clips.push(Clip { scissor: region, mask: None, mregion: region });
-                layers.push(Layer { buf, region, opacity: *opacity, blend: *bm, filters: filters.clone(), clip_base });
+                layers.push(Layer { buf, region, opacity: *opacity, blend: *bm, filters: filters.clone(), graph: graph.cloned(), clip_base });
             }
             Op::PopLayer => {
                 let Some(mut l) = layers.pop() else { continue };
                 clips.truncate(l.clip_base);
                 let (w, h) = (l.region.w as usize, l.region.h as usize);
+                if let Some(g) = &l.graph {
+                    l.buf = g.run(std::mem::take(&mut l.buf), l.region);
+                }
                 for f in &l.filters {
                     match *f {
                         Filter::Blur(s) => blend::blur(&mut l.buf, w, h, 4, s),

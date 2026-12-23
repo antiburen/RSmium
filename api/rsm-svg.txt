@@ -12,6 +12,15 @@ SvgSize.ratio: Option<f32>
 SvgSize.width: Option<f32>
 SvgSize:: fn concrete(&self) -> (f32, f32)
 const MAX_TRACKED_USES: usize
+filter: Reference::Graph(Graph)
+filter: Reference::Ignored
+filter: Reference::Nothing
+filter: Stage::Functions(Vec<Filter>)
+filter: Stage::Graph(Graph)
+filter: enum Reference
+filter: enum Stage
+filter: fn html_filter(doc: &Document, styles: Option<(&StyleEngine, &Hidden)>, shaper: &TextShaper, id: &str, (w, h): (f32, f32)) -> Reference
+filter: fn stages(list: &[FilterOp], function: impl Fn(&FilterOp) -> Option<Filter>, mut reference: impl FnMut(&str) -> Reference) -> Option<Vec<Stage>>
 fn load(bytes: &[u8], shaper: &TextShaper) -> Option<Standalone>
 fn natural_size(doc: &Document, n: NodeId) -> SvgSize
 fn needs_hidden_styles(doc: &Document, n: NodeId) -> bool
@@ -67,6 +76,7 @@ text: CharBox.start: Point
 text: CharBox.trailing: bool
 text: struct CharBox
 type Hidden = HashMap<NodeId, Rc<ComputedStyle>>
+use filter::{Reference, Stage, html_filter, stages}
 use geometry::{Geometry, ctm, geometry, text_chars, viewport_of}
 use hit::hit_test
 use image::Pictures

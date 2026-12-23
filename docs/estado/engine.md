@@ -106,11 +106,17 @@ No soportado o pendiente:
 - Transiciones y animaciones CSS avisan con todos sus eventos (`transitionrun/start/end/cancel`, `animationstart/iteration/end/cancel`)
   con `propertyName` o `animationName` y `elapsedTime`; una transición interrumpida sigue desde el valor que mostraba y, al
   invertirse, se acorta como en la especificación. Sin eventos ni transiciones en pseudoelementos.
-- Filtros SVG, `border-image`, `background-blend-mode`; máscaras de CSS por luminancia en las cajas HTML.
+- `border-image`, `background-blend-mode`; máscaras de CSS por luminancia en las cajas HTML.
   `backdrop-filter` no se aplica
   dentro de un grupo con opacidad, mezcla o filtro propios, ni a más de dos niveles.
 - `scroll-padding` y `scroll-margin` se aplican al saltar a un fragmento, en `scrollIntoView()` y con `scroll-snap`.
-- SVG: filtros, `foreignObject`, `textPath`, animaciones y patrones en el relleno de texto. Un `<image>` dentro de
+- Filtros SVG (`filter`, `url(#id)` en SVG y en HTML): sin `feImage`, `feTile`, `feTurbulence`, `feDisplacementMap`,
+  `feConvolveMatrix` ni las primitivas de luz (con alguna, el `<filter>` entero no se aplica), sin `<filter>` de otro
+  archivo y sin `backdrop-filter: url()`. Bajo un giro o un sesgo se calculan en ejes del dispositivo. En HTML la caja
+  de referencia es la de borde del elemento, como dice la norma (Chrome le suma sus descendientes posicionados o
+  transformados); en un elemento en línea partido, cada trozo lleva la suya, y un
+  elemento con `visibility: hidden` no pinta su filtro.
+- SVG: `foreignObject`, `textPath`, animaciones y patrones en el relleno de texto. Un `<image>` dentro de
   un archivo de símbolos ajeno solo se ve si es una URL `data:`. Los marcadores no dan puntería. Un patrón o degradado heredado con `context-fill` o `context-stroke` usa la caja de cada forma, no la del
   elemento que da el contexto. Un archivo `.svg` abierto directamente se muestra como una imagen: sin DOM ni scripts.
 - Formularios: `pattern`, selectores de archivo, fecha y color, `datalist`; texto de los campos sin bidi.

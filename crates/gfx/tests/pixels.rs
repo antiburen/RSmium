@@ -2,8 +2,10 @@
 //! codec y mutaciones aleatorias de display lists.
 #![forbid(unsafe_code)]
 
+use rsm_gfx::filter::{Graph, Input, Porter, Primitive, Step};
 use rsm_gfx::list::{Gradient, ImageId};
 use rsm_gfx::*;
+use std::sync::Arc;
 
 const W: u32 = 64;
 const H: u32 = 64;
@@ -246,6 +248,27 @@ fn border_arrow_with_transparent_sides_stays_a_triangle() {
     assert_eq!(at(&px, 47, 27), [255, 255, 255, 255], "fuera del triangulo, abajo a la derecha");
 }
 
+/// Un grafo de filtro con todas las primitivas.
+fn every_primitive() -> Arc<Graph> {
+    use Input::{Source, SourceAlpha, Step as R};
+    let primitives = vec![
+        Primitive::Blur { input: SourceAlpha, x: 1.0, y: 1.0 },
+        Primitive::Offset { input: R(0), dx: 2.0, dy: 3.0 },
+        Primitive::Flood(Color::rgba(0, 120, 255, 200)),
+        Primitive::Composite { top: R(2), bottom: R(1), operator: Porter::In },
+        Primitive::Matrix { input: Source, m: Box::new([0.5, 0.0, 0.0, 0.0, 0.1, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0]) },
+        Primitive::Transfer { input: R(4), tables: Box::new([0, 1, 2, 3].map(|c| std::array::from_fn(|i| if c < 3 { 255 - i as u8 } else { i as u8 }))) },
+        Primitive::Morphology { input: R(5), dilate: true, x: 1.0, y: 2.0 },
+        Primitive::Blend { top: R(6), bottom: Source, mode: BlendMode::Multiply },
+        Primitive::Arithmetic { top: R(7), bottom: R(3), k: [0.1, 0.8, 0.6, 0.0] },
+        Primitive::DropShadow { input: R(8), offset: Point::new(-2.0, 1.0), x: 1.0, y: 0.5, color: Color::BLACK },
+        Primitive::Merge(vec![R(3), R(9), Source]),
+    ];
+    let region = Rect::new(2.0, 2.0, 58.0, 56.0);
+    let steps = primitives.into_iter().enumerate().map(|(i, primitive)| Step { primitive, area: region, linear: i % 2 == 0 }).collect();
+    Arc::new(Graph { region, steps })
+}
+
 fn rich_list() -> DisplayList {
     let mut b = Builder::new().with_background(Color::rgb(250, 250, 250));
     b.rect(Rect::new(1.0, 1.0, 20.0, 10.0), Color::rgb(200, 10, 10));
@@ -267,6 +290,9 @@ fn rich_list() -> DisplayList {
     b.draw_image(&img, Rect::new(0.0, 0.0, 20.0, 20.0), ImageQuality::High);
     b.pop_transform();
     b.pop_clip();
+    b.pop_layer();
+    b.push_filter(every_primitive());
+    b.rounded_rect(Rect::new(20.0, 30.0, 30.0, 20.0), Radii::uniform(5.0), Color::rgba(220, 40, 90, 230));
     b.pop_layer();
     b.finish()
 }
