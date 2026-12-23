@@ -12,7 +12,7 @@ daily use and has not had a security audit.**
 ## Goals
 
 - **Privacy and security by default:** no telemetry, site-isolated renderer processes in a sandbox, and
-  third-party cookies blocked by default.
+  third-party cookies blocked.
 - **Measured memory use,** with explicit budgets.
 - **Operating system APIs for cryptography and certificate validation;** the rest is written in this
   repository.
