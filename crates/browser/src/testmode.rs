@@ -1292,6 +1292,7 @@ impl Runner {
                     out.push_str(&format!("superficies_fallidas {}\nsuperficie_enorme_pedida {:?}\n", self.surfaces_failed, self.huge_asked));
                     out.push_str(&format!("lienzos_gpu {}\n", gl_layers(app)));
                     out.push_str(&format!("presentaciones_lienzo {}\n", crate::app::GL_FRAMES.load(std::sync::atomic::Ordering::Relaxed)));
+                    out.push_str(&format!("pinturas_gdi {}\n", crate::app::GDI_FRAMES.load(std::sync::atomic::Ordering::Relaxed)));
                     out.push_str(&format!("contextos_gl {}\n", app.s.procs.gpu.gl_contexts()));
                     out.push_str(&format!("colgadas {}\n", crate::app::HANGS.load(std::sync::atomic::Ordering::Relaxed)));
                     for (i, win) in app.windows.iter().enumerate() {
