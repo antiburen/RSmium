@@ -4,6 +4,9 @@
 //! lista no se lee. La usan los almacenes del perfil, cada uno en su carpeta. Los reintentos se
 //! espacian (de un segundo a un minuto) para no despertar el disco, y al cerrar se hace uno mas.
 //!
+//! Sin poder leer la lista no se sabe que esta borrado y no se lee nada. Si esta entera pero el
+//! sistema no la descifra, lo escrito despues que ella si se lee: no puede estar anotado.
+//!
 //! Formato de la lista: firma, `u32` de CRC-32 y contenido (cifrado si el perfil cifra).
 
 use crate::disk::Cipher;
@@ -12,7 +15,7 @@ use std::collections::BTreeSet;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 /// La lista y su temporal: ningun almacen usa estos nombres.
 const LIST: &str = "pendientes";
@@ -43,9 +46,19 @@ pub struct Erase {
     /// La lista esta pero no se puede leer ahora: no se sabe que esta borrado, y no se lee nada
     /// de lo que habia. Dentro, lo escrito desde entonces.
     unread: Option<BTreeSet<String>>,
+    /// De cuando es la lista que no se descifra.
+    sealed_at: Option<SystemTime>,
     /// Cuando toca el siguiente reintento (`None`: ya) y la ultima espera.
     due: Option<Instant>,
     wait: Duration,
+}
+
+/// Por que no se ha leido una lista.
+enum Unreadable {
+    /// Ahora no se deja leer.
+    Busy,
+    /// Entera, de esta fecha, y sin descifrar.
+    Sealed(Option<SystemTime>),
 }
 
 /// Un nombre de los que escriben los almacenes, que no puede salir de su carpeta.
@@ -56,12 +69,20 @@ fn inside(name: &str) -> bool {
 impl Erase {
     /// Borra lo que quedo anotado: antes de leer nada de `root`.
     pub fn open(root: &Path, cipher: Option<Arc<dyn Cipher>>) -> Erase {
-        let mut e =
-            Erase { root: root.to_path_buf(), cipher, pending: BTreeSet::new(), stale: false, unread: Some(BTreeSet::new()), due: None, wait: Duration::ZERO };
+        let mut e = Erase {
+            root: root.to_path_buf(),
+            cipher,
+            pending: BTreeSet::new(),
+            stale: false,
+            unread: Some(BTreeSet::new()),
+            sealed_at: None,
+            due: None,
+            wait: Duration::ZERO,
+        };
         e.pending.extend(e.read(MORE).unwrap_or_default());
         // Quien la tenga tomada un momento no deja el almacen sin leer.
         for _ in 1..OPEN_TRIES {
-            if e.read(LIST).is_some() {
+            if !matches!(e.read(LIST), Err(Unreadable::Busy)) {
                 break;
             }
             std::thread::sleep(OPEN_PAUSE);
@@ -84,7 +105,7 @@ impl Erase {
         self.save();
     }
 
-    /// La lista esta y no se ha podido leer: [`Self::hides`] esconde todo lo que habia.
+    /// La lista esta y no se ha podido leer: [`Self::hides`] esconde lo que habia.
     pub fn unread(&self) -> bool {
         self.unread.is_some()
     }
@@ -101,9 +122,16 @@ impl Erase {
     /// Si lo que hay en `name` no se debe leer.
     pub fn hides(&self, name: &str) -> bool {
         match &self.unread {
-            Some(fresh) => !fresh.contains(name),
+            Some(fresh) => !fresh.contains(name) && !self.newer_than_list(name),
             None => self.lists(name),
         }
+    }
+
+    /// El archivo se escribio despues que la lista que no se descifra. De una carpeta no se sabe:
+    /// borrar lo de dentro tambien le cambia la fecha.
+    fn newer_than_list(&self, name: &str) -> bool {
+        self.sealed_at
+            .is_some_and(|list| std::fs::metadata(self.root.join(name)).is_ok_and(|m| m.is_file() && m.modified().is_ok_and(|written| written > list)))
     }
 
     /// Si `name`, o una carpeta suya, esta anotado.
@@ -136,10 +164,20 @@ impl Erase {
 
     fn attempt(&mut self) {
         if let Some(fresh) = &self.unread {
-            let Some(listed) = self.read(LIST) else { return };
+            let listed = match self.read(LIST) {
+                Ok(listed) => listed,
+                Err(why) => {
+                    self.sealed_at = match why {
+                        Unreadable::Sealed(date) => date,
+                        Unreadable::Busy => None,
+                    };
+                    return;
+                }
+            };
             let listed: Vec<String> = listed.into_iter().filter(|n| !fresh.contains(n)).collect();
             self.pending.extend(listed);
             self.unread = None;
+            self.sealed_at = None;
             // Lo anotado aparte pasa a la lista.
             self.stale = !self.pending.is_empty() || self.root.join(MORE).exists();
         }
@@ -180,24 +218,25 @@ impl Erase {
         self.stale |= if done { self.pending.remove(name) } else { self.pending.insert(name.to_string()) };
     }
 
-    /// Lo anotado en `list`; `None` si no se puede leer ahora. Una danada no dice nada y se quita.
-    fn read(&self, list: &str) -> Option<Vec<String>> {
+    /// Lo anotado en `list`. Una danada no dice nada y se quita.
+    fn read(&self, list: &str) -> Result<Vec<String>, Unreadable> {
         let path = self.root.join(list);
         let data = match std::fs::read(&path) {
             Ok(data) => data,
-            Err(e) => return (e.kind() == ErrorKind::NotFound).then(Vec::new),
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(_) => return Err(Unreadable::Busy),
         };
         let whole = data.strip_prefix(MAGIC).and_then(|d| d.split_at_checked(4)).filter(|(crc, body)| *crc == rsm_codec::crc32(body).to_le_bytes());
         let Some((_, body)) = whole else {
             let _ = std::fs::remove_file(&path);
-            return Some(Vec::new());
+            return Ok(Vec::new());
         };
         let plain = match &self.cipher {
-            Some(c) => c.open(body)?,
+            Some(c) => c.open(body).ok_or_else(|| Unreadable::Sealed(std::fs::metadata(&path).and_then(|m| m.modified()).ok()))?,
             None => body.to_vec(),
         };
         let items = Item::decode(&plain).and_then(Item::into_list).unwrap_or_default();
-        Some(items.iter().filter_map(Item::as_str).filter_map(|s| String::from_utf16(s).ok()).filter(|n| inside(n)).collect())
+        Ok(items.iter().filter_map(Item::as_str).filter_map(|s| String::from_utf16(s).ok()).filter(|n| inside(n)).collect())
     }
 
     fn save(&mut self) {
@@ -263,6 +302,47 @@ mod tests {
         .take(9)
         .collect();
         assert_eq!(waits, [1, 2, 4, 8, 16, 32, 60, 60, 60]);
+    }
+
+    /// Con la lista entera y sin descifrar se lee lo escrito despues que ella, y nada de antes.
+    #[test]
+    fn con_la_lista_sin_descifrar_se_lee_lo_posterior() {
+        struct Never;
+        impl Cipher for Never {
+            fn seal(&self, plain: &[u8]) -> Option<Vec<u8>> {
+                Some(plain.to_vec())
+            }
+            fn open(&self, _: &[u8]) -> Option<Vec<u8>> {
+                None
+            }
+        }
+        let d = std::env::temp_dir().join(format!("rsm-erase-cifrada-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("carpeta")).unwrap();
+        let at = |name: &str, secs: u64| {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(d.join(name))
+                .unwrap()
+                .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(secs))
+                .unwrap();
+        };
+        let mut list = MAGIC.to_vec();
+        list.extend_from_slice(&rsm_codec::crc32(b"x").to_le_bytes());
+        list.push(b'x');
+        std::fs::write(d.join(LIST), list).unwrap();
+        at(LIST, 2000);
+        at("antes.sw", 1000);
+        at("igual.sw", 2000);
+        at("despues.sw", 3000);
+        let mut e = Erase::open(&d, Some(Arc::new(Never)));
+        assert!(e.unread() && e.hides("antes.sw") && e.hides("igual.sw") && !e.hides("despues.sw"));
+        assert!(e.hides("carpeta"), "de una carpeta no se sabe");
+        e.retry_now();
+        assert!(!e.hides("despues.sw") && d.join(LIST).exists() && d.join("antes.sw").exists());
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// Con la lista tomada sin compartir ni la lectura no se sabe que esta borrado: no se lee nada

@@ -3,10 +3,12 @@
 //! (esquema, host y puerto), como en Chrome: una de `https://a.example` no vale en
 //! `https://b.a.example` ni en `http://a.example`.
 
+use crate::pending::{self, Backoff};
 use crate::profile;
 use rsm_protocol::autofill::{FormKind, MAX_VALUE, SubmittedForm};
 use rsm_protocol::wire::{Reader, Wire, Writer};
 use rsm_protocol::wire_struct;
+use rsm_sys::replace::Stored;
 use rsm_url::Origin;
 use std::path::{Path, PathBuf};
 
@@ -83,11 +85,14 @@ pub struct PasswordStore {
     /// Bits `PREF_*`.
     pub prefs: u32,
     pub dirty: bool,
+    /// Lo guardado esta y no se ha podido leer: no se ofrece nada ni se escribe encima.
+    unread: bool,
+    retry: Backoff,
 }
 
 impl Default for PasswordStore {
     fn default() -> PasswordStore {
-        PasswordStore { entries: Vec::new(), never: Vec::new(), dir: None, prefs: DEFAULT_PREFS, dirty: false }
+        PasswordStore { entries: Vec::new(), never: Vec::new(), dir: None, prefs: DEFAULT_PREFS, dirty: false, unread: false, retry: Backoff::default() }
     }
 }
 
@@ -101,29 +106,54 @@ impl PasswordStore {
         self.prefs & bit != 0
     }
 
+    /// Lo guardado no se ha podido leer (todavia).
+    pub fn unread(&self) -> bool {
+        self.unread
+    }
+
     pub fn set_pref(&mut self, bit: u32, on: bool) {
         self.prefs = if on { self.prefs | bit } else { self.prefs & !bit };
         self.dirty = true;
     }
 
-    /// Lee el almacen del perfil; si falta, esta danado o es de otro usuario, empieza vacio.
+    /// Lee el almacen del perfil; si falta, empieza vacio; si esta danado, lo aparta.
     pub fn open(dir: Option<&Path>) -> PasswordStore {
         let mut s = PasswordStore { dir: dir.map(Path::to_path_buf), ..PasswordStore::default() };
-        let Some(d) = dir else { return s };
-        if let Some(data) = profile::load_file(&d.join(FILE), Some(ENTROPY)) {
-            let mut r = Reader::new(&data);
-            if let Ok(saved) = read_saved(&mut r) {
-                s.entries = saved.credentials;
-                s.never = saved.never;
-                s.prefs = saved.prefs;
-                s.entries.truncate(MAX_CREDENTIALS);
-            }
-        }
+        s.read();
         s
     }
 
-    /// Escribe si hubo cambios.
+    fn read(&mut self) {
+        let Some(path) = self.dir.as_ref().map(|d| d.join(FILE)) else { return };
+        let stored = profile::read_file(&path, Some(ENTROPY));
+        self.unread = stored == Stored::Unread;
+        let damaged = match stored {
+            Stored::Value(data) => match read_saved(&mut Reader::new(&data)) {
+                Ok(saved) => {
+                    self.entries = saved.credentials;
+                    self.never = saved.never;
+                    self.prefs = saved.prefs;
+                    self.entries.truncate(MAX_CREDENTIALS);
+                    false
+                }
+                Err(_) => true,
+            },
+            Stored::Damaged => true,
+            Stored::Missing | Stored::Unread => false,
+        };
+        if damaged {
+            self.unread = !pending::set_aside(&path);
+        }
+    }
+
+    /// Escribe si hubo cambios. Sin haber leido lo que habia, vuelve a intentarlo.
     pub fn save(&mut self) {
+        if self.unread {
+            if self.retry.ready() {
+                self.read();
+            }
+            return;
+        }
         if !self.dirty {
             return;
         }
@@ -200,7 +230,8 @@ impl PasswordStore {
     /// Que ofrecer al enviarse `form` en `origin`. `None` si no hay nada que hacer (ya
     /// guardada igual, el sitio esta en «nunca» o el origen no es valido).
     pub fn offer(&self, origin: &Origin, form: &SubmittedForm) -> Option<Offer> {
-        if origin.is_opaque() || !form.is_valid() {
+        // Sin saber lo que hay no se puede decir que una sea nueva.
+        if self.unread || origin.is_opaque() || !form.is_valid() {
             return None;
         }
         let o = origin.serialize();
@@ -272,6 +303,7 @@ impl PasswordStore {
 
     pub fn remove(&mut self, i: usize) -> Option<Credential> {
         (i < self.entries.len()).then(|| {
+            self.purge();
             self.dirty = true;
             self.entries.remove(i)
         })
@@ -279,7 +311,7 @@ impl PasswordStore {
 
     /// Anade o actualiza (importacion). `false` si no cabe o no es valida.
     pub fn upsert(&mut self, origin: &Origin, username: &str, password: &str) -> bool {
-        if origin.is_opaque() || password.is_empty() || password.len() > MAX_VALUE || username.len() > MAX_VALUE {
+        if self.unread || origin.is_opaque() || password.is_empty() || password.len() > MAX_VALUE || username.len() > MAX_VALUE {
             return false;
         }
         let offer = Offer::Save { origin: origin.serialize(), username: clean(username.trim()), password: clean(password) };
@@ -292,8 +324,22 @@ impl PasswordStore {
         true
     }
 
-    /// Borra todo (borrar datos de navegacion con contrasenas).
+    /// Lo apartado puede tener lo que se esta borrando.
+    fn purge(&self) {
+        if let Some(d) = &self.dir {
+            rsm_sys::replace::purge(&d.join(FILE));
+        }
+    }
+
+    /// Borra todo (borrar datos de navegacion con contrasenas), tambien lo que no se ha leido.
     pub fn clear(&mut self) {
+        self.purge();
+        if let Some(d) = &self.dir
+            && self.unread
+            && rsm_sys::replace::remove(&d.join(FILE)).is_ok()
+        {
+            self.unread = false;
+        }
         self.entries.clear();
         self.never.clear();
         self.dirty = true;
@@ -395,6 +441,39 @@ mod tests {
         assert_eq!(s.len(), 2);
     }
 
+    /// Con el archivo tomado no se ofrece nada ni se escribe encima; en cuanto se puede, vuelve.
+    #[cfg(windows)]
+    #[test]
+    fn sin_poder_leer_no_se_pisa_y_se_reintenta() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let d = std::env::temp_dir().join(format!("rsm-contrasenas-tomado-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let mut s = PasswordStore::open(Some(&d));
+        s.upsert(&origin("https://example.org/"), "ana", "uno");
+        s.save();
+        let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(d.join(FILE)).unwrap();
+        let mut s = PasswordStore::open(Some(&d));
+        assert!(s.unread() && s.is_empty());
+        assert_eq!(s.offer(&origin("https://example.org/"), &form(FormKind::Login, "ana", "dos", "")), None);
+        assert!(!s.upsert(&origin("https://otra.example/"), "luis", "x"));
+        s.set_never("https://nunca.example", true);
+        drop(held);
+        s.save();
+        assert!(!s.unread());
+        assert_eq!((s.len(), s.all()[0].password.as_str()), (1, "uno"));
+        assert!(!s.is_never("https://nunca.example"), "vale lo del disco");
+        // «Borrar todo» se cumple sin haberlo leido.
+        let held = std::fs::OpenOptions::new().read(true).share_mode(4).open(d.join(FILE)).unwrap();
+        let mut s = PasswordStore::open(Some(&d));
+        assert!(s.unread());
+        s.clear();
+        assert!(!s.unread());
+        s.save();
+        drop(held);
+        assert!(PasswordStore::open(Some(&d)).is_empty());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn encrypted_on_disk() {
         let d = std::env::temp_dir().join(format!("rsm-contrasenas-{}", std::process::id()));
@@ -411,9 +490,10 @@ mod tests {
         assert_eq!(t.all()[0].password, "SECRETO-123");
         assert!(t.is_never("https://nunca.example"));
         assert!(t.pref(PREF_ADDRESSES) && t.pref(PREF_OFFER_SAVE) && !t.pref(PREF_INCOGNITO));
-        // Archivo danado: empieza vacio, sin fallar.
-        std::fs::write(d.join(FILE), b"RSMP\x01\x00\x01basura").unwrap();
-        assert!(PasswordStore::open(Some(&d)).is_empty());
+        // Archivo danado: empieza vacio, sin fallar, y lo que habia queda aparte.
+        std::fs::write(d.join(FILE), b"basura").unwrap();
+        assert!(PasswordStore::open(Some(&d)).is_empty() && !d.join(FILE).exists());
+        assert_eq!(std::fs::read(d.join("contrasenas.bin.apartado")).unwrap(), b"basura");
         let _ = std::fs::remove_dir_all(&d);
     }
 }

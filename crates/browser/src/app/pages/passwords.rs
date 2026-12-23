@@ -49,12 +49,24 @@ fn message(g: &mut Pg, sh: &Shared, x: f32, y: &mut f32, cw: f32) {
     }
 }
 
+/// Sin haber podido leer lo guardado la pagina no ensena ni deja cambiar nada.
+fn unread(g: &mut Pg, text: &str, x: f32, y: f32, cw: f32) {
+    let t = g.t;
+    let card = g.r(x, y, cw, 72.0);
+    g.card(card);
+    g.p.icon(Icon::Warning, Rect::new(card.x + 16.0, card.y + 16.0, 22.0, 22.0), t.danger);
+    g.p.paragraph(text, card.x + 50.0, card.y + 14.0, cw - 70.0, 12.0, t.text, 18.0);
+}
+
 pub(super) fn passwords(g: &mut Pg, w: &BrowserWindow, sh: &Shared) {
     let t = g.t;
     let a = &sh.autofill;
     let (x, cw) = column(g.c, 760.0);
     let mut y = page_title(g, x, cw, s::PASSWORDS);
     message(g, sh, x, &mut y, cw);
+    if a.store.unread() {
+        return unread(g, s::PW_UNREAD, x, y, cw);
+    }
     // Preferencias.
     let card = g.r(x, y, cw, 96.0);
     g.card(card);
@@ -168,6 +180,9 @@ pub(super) fn addresses(g: &mut Pg, w: &BrowserWindow, sh: &Shared) {
     let (x, cw) = column(g.c, 720.0);
     let mut y = page_title(g, x, cw, s::ADDRESSES);
     message(g, sh, x, &mut y, cw);
+    if a.addresses.unread() {
+        return unread(g, s::ADDR_UNREAD, x, y, cw);
+    }
     let on = a.store.pref(PREF_ADDRESSES);
     let card = g.r(x, y, cw, 84.0);
     g.card(card);

@@ -9,6 +9,7 @@
 use crate::storage::LocalStorage;
 use rsm_protocol::wire::{DecodeError, Reader, Wire, Writer};
 use rsm_protocol::{Bytes, FormState, wire_struct};
+use rsm_sys::replace::{Bad, Stored};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -55,20 +56,26 @@ fn put_file(path: &Path, entropy: &[u8], data: Option<Vec<u8>>) -> bool {
     }
 }
 
-/// Lee un archivo del perfil; `None` si falta, esta danado, es de otra version o de otro usuario.
+/// Lee un archivo del perfil; `None` si falta o no vale. Quien vaya a escribirlo despues usa
+/// [`read_file`], que dice por que.
 pub fn load_file(path: &Path, entropy: Option<&[u8]>) -> Option<Vec<u8>> {
-    rsm_sys::replace::read(path, MAX_FILE, |data| open_file(data, entropy))
+    read_file(path, entropy).value()
+}
+
+/// Lo que hay en un archivo del perfil. Danado: tambien el de otra version.
+pub fn read_file(path: &Path, entropy: Option<&[u8]>) -> Stored<Vec<u8>> {
+    rsm_sys::replace::load(path, MAX_FILE, |data| open_file(data, entropy))
 }
 
 /// El contenido de un archivo del perfil ya leido.
-fn open_file(data: &[u8], entropy: Option<&[u8]>) -> Option<Vec<u8>> {
+fn open_file(data: &[u8], entropy: Option<&[u8]>) -> Result<Vec<u8>, Bad> {
     if data.len() < 7 || &data[..4] != MAGIC || u16::from_le_bytes([data[4], data[5]]) != VERSION {
-        return None;
+        return Err(Bad::Damaged);
     }
     match (data[6], entropy) {
-        (1, Some(e)) => rsm_sys::crypto::unprotect(&data[7..], e).ok(),
-        (0, None) => Some(data[7..].to_vec()),
-        _ => None,
+        (1, Some(e)) => rsm_sys::crypto::unprotect(&data[7..], e).map_err(|_| Bad::Unread),
+        (0, None) => Ok(data[7..].to_vec()),
+        _ => Err(Bad::Damaged),
     }
 }
 
@@ -519,8 +526,8 @@ impl Profile {
         }
         p.dir = Some(dir.to_path_buf());
         // Los ajustes no van cifrados: lo que dice si uno vale es poder leerlo entero.
-        let settings = |data: &[u8]| open_file(data, None).and_then(|d| decode::<Settings>(&d).ok());
-        if let Some(s) = rsm_sys::replace::read(&dir.join(F_SETTINGS), MAX_FILE, settings) {
+        let settings = |data: &[u8]| open_file(data, None).and_then(|d| decode::<Settings>(&d).map_err(|_| Bad::Damaged));
+        if let Stored::Value(s) = rsm_sys::replace::load(&dir.join(F_SETTINGS), MAX_FILE, settings) {
             p.settings = s;
         }
         if let Some(d) = load_file(&dir.join(F_HISTORY), Some(E_HISTORY))

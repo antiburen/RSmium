@@ -269,7 +269,8 @@ impl App {
 
     /// Exporta a `path` (ya elegido); exige la comprobacion de identidad.
     pub fn export_passwords(&mut self, w: usize, path: &std::path::Path) -> bool {
-        if !self.reauthenticate(w) {
+        // Sin haberlas leido saldria un archivo vacio.
+        if self.s.autofill.store.unread() || !self.reauthenticate(w) {
             return false;
         }
         let data = csv::export(self.s.autofill.store.all());
@@ -284,6 +285,9 @@ impl App {
     pub fn import_passwords(&mut self, path: &std::path::Path) -> bool {
         let data = std::fs::metadata(path).ok().filter(|m| m.len() <= csv::MAX_IMPORT_BYTES as u64).and_then(|_| std::fs::read(path).ok());
         let a = &mut self.s.autofill;
+        if a.store.unread() {
+            return false;
+        }
         let r = data.and_then(|d| csv::import(&mut a.store, &d));
         a.message = Some(match &r {
             Some(r) => s::pw_imported(r.added, r.skipped),

@@ -543,6 +543,14 @@ pub const PW_EDIT_DUPLICATE: &Text =
 pub const PW_SAVE_CHANGES: &Text = &Text::new("Guardar cambios", "Save changes");
 pub const PW_EXPORTED: &Text = &Text::new("Contraseñas exportadas.", "Passwords exported.");
 pub const PW_FILE_ERROR: &Text = &Text::new("No se ha podido usar el archivo.", "The file couldn't be used.");
+pub const PW_UNREAD: &Text = &Text::new(
+    "Ahora no se pueden leer las contraseñas guardadas. No se han perdido: se volverá a intentar. Mientras tanto no se ofrece guardarlas ni rellenarlas.",
+    "Saved passwords can't be read right now. They aren't lost: we'll keep trying. Meanwhile, none are offered to be saved or filled in.",
+);
+pub const ADDR_UNREAD: &Text = &Text::new(
+    "Ahora no se pueden leer las direcciones guardadas. No se han perdido: se volverá a intentar.",
+    "Saved addresses can't be read right now. They aren't lost: we'll keep trying.",
+);
 pub const ADDR_ENABLE: &Text = &Text::new("Guardar y rellenar direcciones", "Save and fill addresses");
 pub const ADDR_ENABLE_TEXT: &Text = &Text::new(
     "Incluye nombre, dirección, correo y teléfono. Nunca se guardan tarjetas de pago.",
@@ -835,6 +843,8 @@ pub const ALL: &[(&str, &Text)] = &[
     ("PW_EXPORT", PW_EXPORT),
     ("PW_IMPORT", PW_IMPORT),
     ("PW_EXPORT_WARNING", PW_EXPORT_WARNING),
+    ("PW_UNREAD", PW_UNREAD),
+    ("ADDR_UNREAD", ADDR_UNREAD),
     ("PW_EXPORT_CONFIRM", PW_EXPORT_CONFIRM),
     ("PW_EXPORT_FILE", PW_EXPORT_FILE),
     ("PW_IMPORT_WARNING", PW_IMPORT_WARNING),

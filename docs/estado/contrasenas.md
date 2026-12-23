@@ -9,6 +9,12 @@ orden de relleno que sigue a un clic en la lista que dibuja el navegador, y se c
 origen (esquema, host y puerto) son los mismos. Un mensaje con otro documento o página, o con valores fuera de límites
 (1 KiB por valor), expulsa al renderer; hay pruebas con un renderer hostil en `crates/browser/tests/autofill.rs`.
 
+Si `contrasenas.bin` o `direcciones.bin` están y no se pueden leer (tomados por otro programa, o sin descifrar) no se escribe
+encima: no se ofrece guardar ni rellenar, la página lo dice, exportar e importar no hacen nada y se vuelve a intentar
+(de un segundo a un minuto). «Borrar todo» sí se cumple sin leerlos. Lo que se lee y no se entiende, o no se descifra en tres
+arranques de dos días distintos, se aparta en `<archivo>.apartado` (solo el primero) y se avisa por la salida de errores;
+borrar una contraseña o una dirección borra también lo apartado de ese almacén.
+
 - Detección en el motor (`rsm-engine::autofill`), como Chrome: `autocomplete` (`username`, `current-password`,
   `new-password`, de direcciones) y, si falta, la posición y el número de campos de contraseña y el nombre, `id`,
   `placeholder` y `aria-label`. Formularios de entrada, registro (contraseña nueva con confirmación) y cambio de contraseña;

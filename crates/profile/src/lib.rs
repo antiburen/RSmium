@@ -9,5 +9,6 @@
 pub mod downloads;
 pub mod locale;
 pub mod passwords;
+pub mod pending;
 pub mod profile;
 pub mod storage;

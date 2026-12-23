@@ -4,6 +4,7 @@
 //! de archivo, de modo que un blob no se puede descifrar haciendose pasar por otro.
 
 use crate::error::NetError;
+use rsm_sys::replace::{Bad, Stored};
 use std::path::Path;
 
 const MAGIC: &[u8; 4] = b"RSMN";
@@ -23,14 +24,15 @@ pub(crate) fn save(path: &Path, entropy: &[u8], plain: &[u8]) -> Result<(), NetE
 
 /// `Ok(None)` si el archivo no existe.
 pub(crate) fn load(path: &Path, entropy: &[u8]) -> Result<Option<Vec<u8>>, NetError> {
-    if !rsm_sys::replace::exists(path) {
-        return Ok(None);
-    }
     let parse = |data: &[u8]| {
-        let body = (data.len() >= 5 && &data[..4] == MAGIC && data[4] == VERSION).then(|| &data[5..])?;
-        rsm_sys::crypto::unprotect(body, entropy).ok()
+        let body = (data.len() >= 5 && &data[..4] == MAGIC && data[4] == VERSION).then(|| &data[5..]).ok_or(Bad::Damaged)?;
+        rsm_sys::crypto::unprotect(body, entropy).map_err(|_| Bad::Unread)
     };
-    rsm_sys::replace::read(path, MAX_STATE_FILE, parse).map(Some).ok_or_else(|| NetError::Config("archivo de estado ilegible o no reconocido".into()))
+    match rsm_sys::replace::load(path, MAX_STATE_FILE, parse) {
+        Stored::Value(plain) => Ok(Some(plain)),
+        Stored::Missing => Ok(None),
+        Stored::Unread | Stored::Damaged => Err(NetError::Config("archivo de estado ilegible o no reconocido".into())),
+    }
 }
 
 /// Escapa tabuladores, saltos de linea y barras para guardar campos en lineas.

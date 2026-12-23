@@ -2,22 +2,63 @@
 //! lo tiene abierto sin permitirlo), lo nuevo no se pierde ni vuelve lo borrado: queda al lado, en
 //! `<archivo>.nuevo`, que siempre esta entero (se renombra un temporal ya en disco) y es el que se
 //! lee. Un `.nuevo` vacio dice que el archivo se borro y no se dejo quitar.
+//!
+//! Lo que hay y no se puede leer ahora ([`Stored::Unread`]) no es lo mismo que no tener nada: quien
+//! lo lee no debe escribir encima. Lo que se lee y no se entiende se aparta en
+//! `<archivo>.apartado` ([`set_aside`]) en vez de perderse.
 
 use crate::system::{rename_over, write_temp};
 use std::fs::File;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::OnceLock;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Lecturas de un archivo que otro tiene tomado, y la espera entre ellas: 100 ms como mucho.
 const TRIES: u32 = 10;
 const PAUSE: Duration = Duration::from_millis(10);
 
+/// Arranques, en al menos dos dias, sin poder descifrar los mismos bytes para darlos por perdidos.
+const STARTS: u32 = 3;
+
+/// Por que no vale lo leido de un archivo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Bad {
+    /// No ahora: el sistema no lo descifra.
+    Unread,
+    /// No es lo que deberia.
+    Damaged,
+}
+
+/// Lo que hay guardado.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Stored<T> {
+    Missing,
+    Value(T),
+    /// Hay algo y no se ha podido leer o descifrar: no se escribe encima.
+    Unread,
+    /// Se ha leido y no es lo que deberia: se aparta ([`set_aside`]).
+    Damaged,
+}
+
+impl<T> Stored<T> {
+    pub fn value(self) -> Option<T> {
+        match self {
+            Stored::Value(v) => Some(v),
+            _ => None,
+        }
+    }
+}
+
+fn with(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_os_string();
+    name.push(suffix);
+    PathBuf::from(name)
+}
+
 /// Donde queda lo nuevo de `path`.
 fn aside(path: &Path) -> PathBuf {
-    let mut name = path.as_os_str().to_os_string();
-    name.push(".nuevo");
-    PathBuf::from(name)
+    with(path, ".nuevo")
 }
 
 fn gone(path: &Path) -> io::Result<()> {
@@ -48,16 +89,24 @@ pub fn write(path: &Path, data: &[u8]) -> io::Result<()> {
     done
 }
 
+enum Contents {
+    Missing,
+    Unread,
+    TooBig,
+    Data(Vec<u8>),
+}
+
 /// El contenido, si no pasa de `max`; insiste un momento si otro lo tiene tomado.
-fn contents(path: &Path, max: u64) -> Option<Vec<u8>> {
+fn contents(path: &Path, max: u64) -> Contents {
     for left in (0..TRIES).rev() {
         match std::fs::metadata(path).and_then(|m| if m.len() > max { Ok(None) } else { std::fs::read(path).map(Some) }) {
-            Ok(data) => return data,
-            Err(e) if e.kind() == ErrorKind::NotFound || left == 0 => return None,
+            Ok(data) => return data.map_or(Contents::TooBig, Contents::Data),
+            Err(e) if e.kind() == ErrorKind::NotFound => return Contents::Missing,
+            Err(_) if left == 0 => break,
             Err(_) => std::thread::sleep(PAUSE),
         }
     }
-    None
+    Contents::Unread
 }
 
 /// El tamano de lo que hay al lado, si es lo vigente. Uno mas viejo que el archivo se quita.
@@ -72,9 +121,43 @@ fn newer(path: &Path) -> Option<u64> {
     Some(meta.len())
 }
 
+/// Cuenta un arranque mas sin poder descifrar `data` (lo de `path`) en `<archivo>.fallos`; `true`
+/// si ya van [`STARTS`] en mas de un dia: no se va a poder nunca.
+fn failed_again(path: &Path, data: &[u8], day: u64, start: u64) -> bool {
+    let mark = data.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+    let file = with(path, ".fallos");
+    let before = std::fs::read_to_string(&file).unwrap_or_default();
+    let fields: Vec<u64> = before.split_whitespace().filter_map(|f| f.parse().ok()).collect();
+    let (starts, first, last) = match fields[..] {
+        [m, starts, first, last] if m == mark => (starts, first, last),
+        _ => (0, day, start.wrapping_add(1)),
+    };
+    let starts = starts + u64::from(last != start);
+    let _ = std::fs::write(&file, format!("{mark} {starts} {first} {start}"));
+    starts >= u64::from(STARTS) && day != first
+}
+
+/// Lo que dice `parse` de lo de `path`, llevando la cuenta de lo que no se descifra.
+fn understood<T>(path: &Path, data: &[u8], parse: &impl Fn(&[u8]) -> Result<T, Bad>) -> Result<T, Bad> {
+    static START: OnceLock<u64> = OnceLock::new();
+    let value = parse(data);
+    match value {
+        Err(Bad::Unread) => {
+            let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+            let start = *START.get_or_init(|| now.as_nanos() as u64);
+            if failed_again(path, data, now.as_secs() / 86_400, start) { Err(Bad::Damaged) } else { value }
+        }
+        _ => {
+            let _ = gone(&with(path, ".fallos"));
+            value
+        }
+    }
+}
+
 /// Lo vigente, segun lo entienda `parse`: lo de al lado si lo hay, es posterior y vale (y se pone en
-/// su sitio si ya deja); si no, lo del archivo. No se lee nada de mas de `max` bytes.
-pub fn read<T>(path: &Path, max: u64, parse: impl Fn(&[u8]) -> Option<T>) -> Option<T> {
+/// su sitio si ya deja); si no, lo del archivo. Si lo de al lado esta y no se puede leer no se da
+/// por bueno lo de antes. No se lee nada de mas de `max` bytes.
+pub fn load<T>(path: &Path, max: u64, parse: impl Fn(&[u8]) -> Result<T, Bad>) -> Stored<T> {
     let new = aside(path);
     let pending = newer(path);
     if pending == Some(0) {
@@ -82,24 +165,66 @@ pub fn read<T>(path: &Path, max: u64, parse: impl Fn(&[u8]) -> Option<T>) -> Opt
         if gone(path).is_ok() {
             let _ = gone(&new);
         }
-        return None;
+        return Stored::Missing;
     }
     let mut damaged = false;
-    if pending.is_some()
-        && let Some(data) = contents(&new, max)
-    {
-        if let Some(value) = parse(&data) {
-            let _ = rename_over(&new, path);
-            return Some(value);
+    if pending.is_some() {
+        match contents(&new, max) {
+            Contents::Data(data) => match understood(path, &data, &parse) {
+                Ok(value) => {
+                    let _ = rename_over(&new, path);
+                    return Stored::Value(value);
+                }
+                Err(Bad::Unread) => return Stored::Unread,
+                Err(Bad::Damaged) => damaged = true,
+            },
+            Contents::Unread => return Stored::Unread,
+            Contents::TooBig => damaged = true,
+            Contents::Missing => {}
         }
-        damaged = true;
     }
-    let old = contents(path, max).and_then(|d| parse(&d));
-    // Lo de al lado esta danado y el archivo vale: se quita. Si solo no se puede leer ahora, no.
-    if damaged && old.is_some() {
+    let old = match contents(path, max) {
+        Contents::Data(data) => match understood(path, &data, &parse) {
+            Ok(value) => Stored::Value(value),
+            Err(Bad::Unread) => Stored::Unread,
+            Err(Bad::Damaged) => Stored::Damaged,
+        },
+        Contents::Missing if damaged => Stored::Damaged,
+        Contents::Missing => Stored::Missing,
+        Contents::TooBig => Stored::Damaged,
+        Contents::Unread => Stored::Unread,
+    };
+    // Lo de al lado esta danado y el archivo vale: se quita.
+    if damaged && matches!(old, Stored::Value(_)) {
         let _ = gone(&new);
     }
     old
+}
+
+/// Aparta lo que no se entiende en `<archivo>.apartado`, y `path` queda sin nada. Se guarda el
+/// primero que se aparto: con uno ya, lo de ahora se borra.
+pub fn set_aside(path: &Path) -> io::Result<()> {
+    let kept = with(path, ".apartado");
+    if !kept.exists() {
+        let from = if path.exists() { path.to_path_buf() } else { aside(path) };
+        rename_over(&from, &kept)?;
+    }
+    let _ = gone(&with(path, ".fallos"));
+    remove(path)
+}
+
+/// Borra lo que queda de `path` fuera de el: lo apartado, la cuenta de fallos y los temporales que
+/// un corte dejo. Para quien borra datos; `false` si algo no se deja.
+pub fn purge(path: &Path) -> bool {
+    let mut clean = gone(&with(path, ".apartado")).is_ok() & gone(&with(path, ".fallos")).is_ok();
+    let Some((dir, name)) = path.parent().zip(path.file_name().and_then(|n| n.to_str())) else { return clean };
+    let prefix = format!(".{name}.");
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        if e.file_name().to_str().is_some_and(|n| n.starts_with(&prefix) && n.ends_with(".tmp")) {
+            clean &= gone(&e.path()).is_ok();
+        }
+    }
+    clean
 }
 
 /// Si hay algo guardado, en su sitio o al lado.
@@ -139,8 +264,17 @@ mod tests {
         d
     }
 
+    /// Vale lo que empieza por `v`; lo que empieza por `?` no se descifra.
     fn text(path: &Path) -> Option<String> {
-        read(path, 100, |d| String::from_utf8(d.to_vec()).ok().filter(|s| s.starts_with('v')))
+        stored(path).value()
+    }
+
+    fn stored(path: &Path) -> Stored<String> {
+        load(path, 100, |d| match d.first() {
+            Some(b'v') => String::from_utf8(d.to_vec()).map_err(|_| Bad::Damaged),
+            Some(b'?') => Err(Bad::Unread),
+            _ => Err(Bad::Damaged),
+        })
     }
 
     #[test]
@@ -174,10 +308,10 @@ mod tests {
         std::fs::write(aside(&f), b"basura").unwrap();
         assert_eq!(text(&f).as_deref(), Some("v1"));
         assert!(!aside(&f).exists(), "se descarta");
-        // Uno que solo esta tomado (se deja borrar, no leer) no esta danado.
+        // Uno que solo esta tomado (se deja borrar, no leer) no esta danado, ni vale lo de antes.
         std::fs::write(aside(&f), b"v2").unwrap();
         let held = hold(&aside(&f), 4);
-        assert_eq!(text(&f).as_deref(), Some("v1"));
+        assert_eq!(stored(&f), Stored::Unread);
         drop(held);
         assert_eq!(text(&f).as_deref(), Some("v2"), "se ha tirado lo nuevo");
         // Uno anterior al archivo (no se pudo quitar en su dia).
@@ -186,6 +320,54 @@ mod tests {
         File::options().write(true).open(aside(&f)).unwrap().set_modified(old).unwrap();
         assert_eq!(text(&f).as_deref(), Some("v2"));
         assert!(!aside(&f).exists());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn se_distingue_lo_que_falta_lo_tomado_y_lo_danado() {
+        let d = folder("estados");
+        let f = d.join("datos");
+        assert_eq!(stored(&f), Stored::Missing);
+        write(&f, b"v1").unwrap();
+        assert_eq!(stored(&f), Stored::Value("v1".into()));
+        let held = hold(&f, 0);
+        assert_eq!(stored(&f), Stored::Unread);
+        drop(held);
+        write(&f, b"?cifrado").unwrap();
+        assert_eq!(stored(&f), Stored::Unread);
+        assert!(with(&f, ".fallos").exists());
+        write(&f, b"basura").unwrap();
+        assert_eq!(stored(&f), Stored::Damaged);
+        assert!(!with(&f, ".fallos").exists(), "lo que se descifra olvida la cuenta");
+        assert_eq!(load(&f, 3, |_| Ok(())), Stored::Damaged, "demasiado grande");
+        // Se aparta, y solo se guarda el primero.
+        set_aside(&f).unwrap();
+        assert!(stored(&f) == Stored::Missing && std::fs::read(with(&f, ".apartado")).unwrap() == b"basura");
+        write(&f, b"otra basura").unwrap();
+        set_aside(&f).unwrap();
+        assert!(stored(&f) == Stored::Missing && std::fs::read(with(&f, ".apartado")).unwrap() == b"basura");
+        // Borrar datos se lo lleva, con los temporales sueltos.
+        std::fs::write(d.join(".datos.0123.tmp"), b"v").unwrap();
+        std::fs::write(d.join(".otros.0123.tmp"), b"v").unwrap();
+        assert!(purge(&f));
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1, "solo el temporal de otro");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn lo_que_no_se_descifra_en_tres_arranques_de_dos_dias_se_da_por_perdido() {
+        let d = folder("fallos");
+        let f = d.join("datos");
+        // Muchos intentos en un arranque son uno.
+        for _ in 0..5 {
+            assert!(!failed_again(&f, b"x", 10, 1));
+        }
+        assert!(!failed_again(&f, b"x", 10, 2));
+        assert!(!failed_again(&f, b"x", 10, 3), "tres arranques el mismo dia");
+        assert!(failed_again(&f, b"x", 11, 4));
+        // Con otros bytes se cuenta de nuevo.
+        assert!(!failed_again(&f, b"y", 12, 5) && !failed_again(&f, b"y", 13, 6));
+        assert!(failed_again(&f, b"y", 13, 7));
         std::fs::remove_dir_all(&d).unwrap();
     }
 

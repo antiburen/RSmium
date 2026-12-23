@@ -1,10 +1,12 @@
 //! Direcciones y datos personales para el autorrelleno (sin tarjetas de pago). Apagado por
 //! defecto; en disco, cifrado con DPAPI como el resto del perfil.
 
+use crate::pending::{self, Backoff};
 use crate::profile;
 use rsm_protocol::autofill::{FieldRole, MAX_VALUE};
 use rsm_protocol::wire::{Reader, Wire, Writer};
 use rsm_protocol::wire_struct;
+use rsm_sys::replace::Stored;
 use std::path::{Path, PathBuf};
 
 pub const MAX_ADDRESSES: usize = 64;
@@ -80,26 +82,55 @@ pub struct AddressBook {
     pub list: Vec<Address>,
     dir: Option<PathBuf>,
     pub dirty: bool,
+    /// Lo guardado esta y no se ha podido leer: no se ofrece nada ni se escribe encima.
+    unread: bool,
+    retry: Backoff,
 }
 
 impl AddressBook {
     pub fn open(dir: Option<&Path>) -> AddressBook {
         let mut b = AddressBook { dir: dir.map(Path::to_path_buf), ..AddressBook::default() };
-        if let Some(d) = dir
-            && let Some(data) = profile::load_file(&d.join(FILE), Some(ENTROPY))
-        {
-            let mut r = Reader::new(&data);
-            if let Ok(v) = Vec::<Address>::get(&mut r)
-                && r.finish().is_ok()
-            {
-                b.list = v;
-                b.list.truncate(MAX_ADDRESSES);
-            }
-        }
+        b.read();
         b
     }
 
+    /// Lo guardado no se ha podido leer (todavia).
+    pub fn unread(&self) -> bool {
+        self.unread
+    }
+
+    fn read(&mut self) {
+        let Some(path) = self.dir.as_ref().map(|d| d.join(FILE)) else { return };
+        let stored = profile::read_file(&path, Some(ENTROPY));
+        self.unread = stored == Stored::Unread;
+        let damaged = match stored {
+            Stored::Value(data) => {
+                let mut r = Reader::new(&data);
+                match Vec::<Address>::get(&mut r).ok().filter(|_| r.finish().is_ok()) {
+                    Some(v) => {
+                        self.list = v;
+                        self.list.truncate(MAX_ADDRESSES);
+                        false
+                    }
+                    None => true,
+                }
+            }
+            Stored::Damaged => true,
+            Stored::Missing | Stored::Unread => false,
+        };
+        if damaged {
+            self.unread = !pending::set_aside(&path);
+        }
+    }
+
+    /// Escribe si hubo cambios. Sin haber leido lo que habia, vuelve a intentarlo.
     pub fn save(&mut self) {
+        if self.unread {
+            if self.retry.ready() {
+                self.read();
+            }
+            return;
+        }
         if !self.dirty {
             return;
         }
@@ -115,7 +146,7 @@ impl AddressBook {
     }
 
     pub fn add(&mut self, a: Address) -> bool {
-        if a.is_empty() || self.list.len() >= MAX_ADDRESSES {
+        if self.unread || a.is_empty() || self.list.len() >= MAX_ADDRESSES {
             return false;
         }
         self.list.push(a);
@@ -127,6 +158,10 @@ impl AddressBook {
         if i < self.list.len() {
             self.list.remove(i);
             self.dirty = true;
+            // Lo apartado puede tener la que se esta borrando.
+            if let Some(d) = &self.dir {
+                rsm_sys::replace::purge(&d.join(FILE));
+            }
         }
     }
 }
