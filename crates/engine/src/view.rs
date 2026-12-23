@@ -17,7 +17,7 @@ use crate::selection::{Find, Selection};
 use crate::svg;
 use crate::util::{self, trim};
 use rsm_css::values::{Content, ContentItem, UrlRef};
-use rsm_css::{ComputedStyle, Device, ElementState, MediaList, ParseOptions, StateFlags, StyleEngine};
+use rsm_css::{ComputedStyle, Device, ElementState, MediaList, ParseOptions, StateFlags, StyleEngine, StyleSheet};
 use rsm_dom::{Document, Namespace, NodeId};
 use rsm_layout::{Anchor, Layout, NaturalSize, ReplacedContent, ShaperMetrics, StyleChange};
 use rsm_text::{FontDb, TextShaper};
@@ -305,12 +305,17 @@ struct Glide {
 pub(crate) struct SheetSlot {
     pub id: Option<rsm_css::SheetId>,
     pub loading: bool,
+    /// Retiene el primer pintado mientras carga: su `media` vale para esta pantalla.
+    pub blocking: bool,
     /// `<style>` o `<link>` del que sale.
     pub owner: Option<NodeId>,
     pub href: Option<String>,
     pub media: Option<String>,
     /// Resumen del contenido, si la hoja se creo en cuanto un script cambio su `<style>`.
     pub source: Option<u64>,
+    /// Hoja cargada de un `<link>` de un arbol de sombra: solo vale dentro de el, asi que no
+    /// esta entre las del documento (`id` es `None`).
+    pub scoped: Option<Rc<StyleSheet>>,
 }
 
 /// Lo que tarda el desplazamiento hasta una posicion de `scroll-snap`.
@@ -831,7 +836,7 @@ impl View {
             }
         }
         let id = self.styles.add_sheet(Rc::new(sheet), rsm_css::Origin::Author);
-        self.slots.push(SheetSlot { id: Some(id), loading: false, owner: Some(n), href: None, media, source: Some(sum) });
+        self.slots.push(SheetSlot { id: Some(id), loading: false, blocking: false, owner: Some(n), href: None, media, source: Some(sum), scoped: None });
         self.sheets_changed();
     }
     /// Un `<style>` con `nonce` y `text` pasa todas las politicas (tambien las de solo aviso, que
@@ -895,7 +900,8 @@ impl View {
         }
         let base = self.shared.base.borrow().as_str().to_string();
         let (csp, verdicts, pending) = (&self.style_csp, &self.style_verdicts, &mut self.shadow_pending);
-        if let Some((roots, document)) = self.shadow.collect(doc, &base, &mut |nonce, text| Self::shadow_style(csp, verdicts, pending, nonce, text)) {
+        let linked: HashMap<NodeId, Rc<StyleSheet>> = self.slots.iter().filter_map(|s| Some((s.owner?, s.scoped.clone()?))).collect();
+        if let Some((roots, document)) = self.shadow.collect(doc, &base, &linked, &mut |nonce, text| Self::shadow_style(csp, verdicts, pending, nonce, text)) {
             for (root, sheets) in roots {
                 self.styles.set_shadow_sheets(root, sheets);
             }

@@ -671,7 +671,13 @@ fn build_request(cx: &Cx, rt: &mut Runtime, input: Value, init: Value, call_info
                     return Err(cx.type_error(rt, "Failed to construct 'Request': The `duplex` member must be specified for a request with a streaming body"));
                 }
                 req.body = Body::Failed;
-                return finish_request(cx, rt, req, headers, signal, call_info);
+                // `request.body` es el flujo que se dio (Fetch, "extract"): las bibliotecas lo
+                // cancelan para probar si hay cuerpos en flujo (axios, al cargarse).
+                let stream = rt.root(b);
+                let v = finish_request(cx, rt, req, headers, signal, call_info)?;
+                let s = stream.get(rt);
+                cx.slot_set(rt, v, "stream", s)?;
+                return Ok(v);
             }
             let (bytes, ct) = extract_body(cx, rt, b)?;
             if bytes.len() > MAX_BLOB_BYTES {

@@ -768,7 +768,9 @@ pub fn style_sheets(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     if doc != cx.doc().root() {
         return array(rt, &[]);
     }
-    let infos = cx.with_host(|h, d| h.style_sheets(d));
+    let mut infos = cx.with_host(|h, d| h.style_sheets(d));
+    // Las hojas de los arboles de sombra no son del documento (CSSOM).
+    infos.retain(|i| i.owner.is_none_or(|o| cx.doc().containing_shadow_root(o).is_none()));
     let mut all = Vec::new();
     for i in &infos {
         all.push(sheet_object(cx, rt, i)?);

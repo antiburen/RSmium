@@ -415,8 +415,54 @@ pub fn install(rt: &mut Runtime, host: Box<dyn Host>, o: &WindowOptions, doc: Do
         (crate::areas::areas().audio_install)(&cx, rt).map_err(|v| rt.to_js_error(v).to_string())?;
     }
     (crate::areas::areas().compat_install)(&cx, rt, worker).map_err(|v| rt.to_js_error(v).to_string())?;
+    if !worker {
+        own_window_members(&cx, rt).map_err(|v| rt.to_js_error(v).to_string())?;
+    }
     cx.realm.set(Some(rt.current_realm()));
     Ok(cx)
+}
+
+/// Los miembros de `Window` van en el propio global, no en `Window.prototype` (WebIDL,
+/// [Global]): las paginas leen sus descriptores de `window` (un gestor de consentimiento lee
+/// el de `closed` y sin el aborta). A los [Replaceable] sin `set`, asignarles los sustituye.
+const WINDOW_MEMBERS: &str = r#"(function (g, P) {
+  'use strict';
+  const dp = Object.defineProperty, gopd = Object.getOwnPropertyDescriptor;
+  const replaceable = new Set(('locationbar menubar personalbar scrollbars statusbar toolbar origin external screen innerWidth innerHeight ' +
+    'scrollX pageXOffset scrollY pageYOffset visualViewport screenX screenY screenLeft screenTop outerWidth outerHeight devicePixelRatio ' +
+    'event clientInformation scheduler performance navigation').split(' '));
+  for (const k of Object.getOwnPropertyNames(P)) {
+    const d = gopd(P, k);
+    if (k === 'constructor' || !d.configurable) continue;
+    delete P[k];
+    if (gopd(g, k) !== undefined) continue;
+    if (d.get && !d.set && replaceable.has(k)) {
+      d.set = { set(v) { dp(this, k, { value: v, writable: true, enumerable: true, configurable: true }); } }.set;
+      dp(d.set, 'name', { value: 'set ' + k });
+    }
+    dp(g, k, d);
+  }
+  // Atributos y enumerabilidad como los de Chrome.
+  const flags = (k, f) => { const d = gopd(g, k); if (d !== undefined) { f(d); dp(g, k, d); } };
+  for (const k of ['window', 'document', 'location', 'top']) flags(k, d => { d.configurable = false; });
+  for (const k of ('cancelAnimationFrame cancelIdleCallback clearInterval clearTimeout createImageBitmap fetch postMessage ' +
+      'queueMicrotask requestAnimationFrame requestIdleCallback setInterval setTimeout structuredClone').split(' '))
+    flags(k, d => { d.enumerable = true; });
+  const con = gopd(g, 'console');
+  if (con !== undefined && con.get !== undefined) dp(g, 'console', { value: con.get.call(g), writable: true, enumerable: false, configurable: true });
+  const ce = gopd(g, 'customElements');
+  if (ce !== undefined && ce.get === undefined) {
+    const v = ce.value;
+    dp(g, 'customElements', { get: gopd({ get customElements() { return v; } }, 'customElements').get, enumerable: true, configurable: true });
+  }
+})"#;
+
+fn own_window_members(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
+    let g = rt.global_object();
+    let wp = rt.class_prototype(cx.c().get("Window"));
+    let f = rt.eval(WINDOW_MEMBERS, "rsm:window-members").map_err(|e| cx.jerr(e))?;
+    rt.call_raw(f, Value::UNDEFINED, &[g, wp])?;
+    Ok(())
 }
 
 const OWN_ATTRIBUTES: &str = r#"(function (g, P) {

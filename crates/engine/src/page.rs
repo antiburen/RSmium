@@ -152,6 +152,7 @@ pub(crate) struct Doc {
     loading: HashMap<u32, Loading>,
     next_load: u32,
     sheets: usize,
+    scoped_sheets: usize,
     pub(crate) fetches: HashMap<RequestId, Fetch>,
     /// `connect-src` de las peticiones de scripts que aun no salieron, por su numero en la ventana.
     pub(crate) script_csp: HashMap<u64, Vec<Vec<String>>>,
