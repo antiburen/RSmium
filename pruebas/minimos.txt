@@ -91,9 +91,9 @@ codec-vp9 vectores 303
 # web-platform-tests en los procesos del navegador, con los marcos cargados (crates/browser/tests/wpt.rs): subpruebas
 # superadas en los archivos que terminan. Linea base con cada documento en su propio entorno JS.
 wpt-browser html/browsers/the-window-object 267
-wpt-browser html/browsers/windows/nested-browsing-contexts 6
+wpt-browser html/browsers/windows/nested-browsing-contexts 9
 wpt-browser html/browsers/origin 361
-wpt-browser html/browsers/the-windowproxy-exotic-object 38
+wpt-browser html/browsers/the-windowproxy-exotic-object 32
 wpt-browser html/semantics/embedded-content/the-iframe-element 116
 wpt-browser webmessaging 244
 
