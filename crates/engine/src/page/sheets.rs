@@ -245,11 +245,15 @@ impl Doc {
             self.view.shadow_changed();
         } else if let Some(s) = sheet {
             let next = self.view.slots[at + 1..].iter().find_map(|s| s.id);
+            let owner = self.view.slots[at].owner;
             let styles = &mut self.view.styles;
             let sid = match next {
                 Some(b) => styles.insert_sheet_before(Rc::new(s), Origin::Author, b),
                 None => styles.add_sheet(Rc::new(s), Origin::Author),
             };
+            if let Some(o) = owner {
+                styles.set_sheet_owner(sid, o);
+            }
             self.view.slots[at].id = Some(sid);
             self.view.sheets_changed();
         }

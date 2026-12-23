@@ -337,7 +337,7 @@ impl Document {
     fn data_mut_as(&mut self, id: NodeId, attr: Option<&str>) -> Option<&mut NodeData> {
         self.version += 1;
         // Un `<style>` o el texto de uno.
-        if !self.shadows.is_empty() && (self.is_style(id) || self.get(id).and_then(|n| n.parent()).is_some_and(|p| self.is_style(p))) {
+        if !self.shadows.is_empty() && (self.brings_sheet(id) || self.get(id).and_then(|n| n.parent()).is_some_and(|p| self.brings_sheet(p))) {
             self.shadow_sheets_version = self.version;
         }
         if let Some(e) = self.element(id) {

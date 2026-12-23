@@ -21,6 +21,7 @@ mod cue;
 mod engine;
 mod hints;
 pub use rsm_css_syntax::limits;
+mod scope;
 mod shadow;
 mod stylesheet;
 mod stylist;
@@ -35,6 +36,7 @@ pub use cue::CueTarget;
 pub use custom::CustomMap;
 pub use declaration::{CssWide, DeclId, Declaration, DeclarationBlock, ParseOptions, PropertyId, RawValue, Value};
 pub use device::{Contrast, Device, MediaType};
+pub use engine::implicit_scope_root;
 pub use engine::{RestyleStats, SheetId, StyleEngine, VisitedColors, interpolate, ua_stylesheets};
 pub use hints::{FrameTrack, frameset_template, frameset_tracks};
 pub use matching::{ElementState, MatchContext, NoState, StateFlags, VisitedMode, closest, matches, query_selector, query_selector_all};
@@ -46,8 +48,8 @@ pub use selector::{
 };
 pub use shorthand::ShorthandId;
 pub use stylesheet::{
-    CssError, CssRule, FontDisplay, FontFaceRule, FontSource, ImportRule, Keyframe, KeyframesRule, LayerName, PropertyRule, StyleRule, StyleSheet,
-    parse_keyframe_selector,
+    CssError, CssRule, FontDisplay, FontFaceRule, FontSource, ImportRule, Keyframe, KeyframesRule, LayerName, PropertyRule, RuleContext, ScopeRule, StyleRule,
+    StyleSheet, parse_keyframe_selector,
 };
 pub use stylist::Origin;
 pub use supports::{supports_condition, supports_declaration};

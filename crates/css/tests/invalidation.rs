@@ -1405,3 +1405,23 @@ fn restyled_after_joins_the_last_passes() {
     e.restyle(&doc, &NoState);
     assert_eq!(e.restyled_after(g), None);
 }
+
+#[test]
+fn random_mutations_with_scope_match_a_full_restyle() {
+    // Entrar y salir de un alcance o de sus limites por clase, atributo, estado o posicion.
+    let sheets = [
+        "@scope (.a) to (.b) { :scope { top: 1px } .c { left: 1px } p span { right: 1px } }",
+        "@scope (.d) { .c { order: 1 } > span { left: 1px } } @scope (.a) to (> .e) { .c { order: 2 } :scope > p { bottom: 1px } }",
+        "@scope (.a:hover) { p { top: 1px } } @scope ([title]) to (:scope .b) { * { z-index: 3 } }",
+        "@scope (.a) { @scope (.b) to (.c) { .d { color: red } span { left: 2px } } @scope (:scope > .e) { p { top: 2px } } }",
+        "@scope (.a + .b) { .c { top: 1px } } @scope (p:first-child) to (div:last-child) { span { left: 1px } }",
+        "@scope (.a:has(.c)) to (.d:has(> .b)) { span { left: 1px; --v: 1 } p { top: 1px } }",
+        ".e { @scope (.a) to (& .b) { .c { top: 1px } :scope { left: 1px } } } .d { color: blue }",
+        "@scope (.a) { width: 7px; @media (min-width: 1px) { .c ~ .d { top: 1px } } } .b { width: inherit }",
+    ];
+    for (i, css) in sheets.iter().enumerate() {
+        for seed in [1, 2, 3] {
+            random_round(css, 0x5abc_def1_1234_5679_u64.wrapping_mul(2 * (seed + 11 * i as u64) + 1));
+        }
+    }
+}
