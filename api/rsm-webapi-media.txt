@@ -23,6 +23,7 @@ mse: fn attach(cx: &Cx, rt: &mut Runtime, url: &str, node: NodeId) -> bool
 mse: fn detach(cx: &Cx, rt: &mut Runtime, node: NodeId)
 mse: fn is_media_source(o: &ObjData) -> bool
 mse: fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()>
+mse: fn unload(cx: &Cx, rt: &mut Runtime, node: NodeId)
 pip: fn document(c: Cls) -> Cls
 pip: fn from_menu(cx: &Cx, n: NodeId)
 pip: fn notice(cx: &Cx, rt: &mut Runtime, n: NodeId, what: PipNotice) -> Res<()>

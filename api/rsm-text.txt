@@ -138,6 +138,7 @@ Tag:: fn as_u32(self) -> u32
 Tag:: fn from_u32(v: u32) -> Tag
 TextShaper:: fn cache_bytes(&self) -> usize
 TextShaper:: fn cache_stats(&self) -> (u64, u64)
+TextShaper:: fn hyphen(&self, style: &TextStyle) -> &'static str
 TextShaper:: fn measure(&self, text: &str, style: &TextStyle) -> f32
 TextShaper:: fn metrics(&self, style: &TextStyle) -> VMetrics
 TextShaper:: fn new(db: Arc<FontDb>, cache_budget_bytes: usize) -> TextShaper

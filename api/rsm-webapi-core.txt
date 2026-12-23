@@ -176,6 +176,7 @@ areas: Areas.media_session: fn(&Cx, &mut Runtime, Value) -> HostResult
 areas: Areas.media_shadow_root: fn(Cls) -> Cls
 areas: Areas.media_track_element: fn(Cls) -> Cls
 areas: Areas.media_track_moved: fn(&Cx, &mut Runtime, NodeId, NodeId) -> Res<()>
+areas: Areas.media_unload: fn(&Cx, &mut Runtime, rsm_dom::NodeId)
 areas: Areas.media_up: fn(&Cx, u32, crate::worker::MediaUp)
 areas: Areas.media_video: fn(Cls) -> Cls
 areas: Areas.moved_to: fn(&ObjData, NodeId) -> Option<(ObjData, &'static str)>
@@ -1159,7 +1160,6 @@ page: PageState.last_activation: Option<std::time::Instant>
 page: PageState.last_modified: String
 page: PageState.leaving: Option<&'static str>
 page: PageState.media: crate::areas::Pending
-page: PageState.media_budget: Option<SendBudget>
 page: PageState.media_handles: std::collections::HashMap<u64, RemoteMedia>
 page: PageState.media_sources: std::collections::HashMap<String, rsm_js::Rooted>
 page: PageState.mo: crate::mutation::MoState
@@ -1185,9 +1185,6 @@ page: RemoteMedia.buffered: Vec<(f64, f64)>
 page: RemoteMedia.duration: Option<f64>
 page: RemoteMedia.live: Option<(f64, f64)>
 page: RemoteMedia.node: NodeId
-page: SendBudget.at: f64
-page: SendBudget.bytes: f64
-page: SendBudget.messages: f64
 page: const ACTIVATION_EXPIRY: std::time::Duration
 page: fn base_url(cx: &Cx) -> Url
 page: fn consume_activation(cx: &Cx)
@@ -1199,7 +1196,6 @@ page: fn secure_context(cx: &Cx) -> bool
 page: fn transient_activation(cx: &Cx) -> bool
 page: struct PageState
 page: struct RemoteMedia
-page: struct SendBudget
 pointerlock: const CAPTURE_PENDING: &str
 pointerlock: const LOCKED: u8
 pointerlock: const RELEASED: u8

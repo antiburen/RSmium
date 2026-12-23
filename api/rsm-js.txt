@@ -92,6 +92,7 @@ Runtime:: fn host_set_take(&mut self, set: Value) -> Vec<Value>
 Runtime:: fn host_slot(&mut self, o: Value, key: Value) -> Value
 Runtime:: fn interrupt_handle(&self) -> InterruptHandle
 Runtime:: fn is_array_value(&self, v: Value) -> bool
+Runtime:: fn is_buffer_source(&self, v: Value) -> bool
 Runtime:: fn is_shared_source(&self, v: Value) -> bool
 Runtime:: fn is_wasm_memory_buffer(&self, v: Value) -> bool
 Runtime:: fn js_entries(&self) -> u64
@@ -118,6 +119,7 @@ Runtime:: fn on_settled(&mut self, promise: Value, f: impl Fn(&mut Runtime, Resu
 Runtime:: fn own_data_property(&mut self, obj: Value, name: &str) -> Option<Value>
 Runtime:: fn own_property_names(&mut self, obj: Value) -> Result<Vec<String>, JsError>
 Runtime:: fn pin_window(&mut self, global: Value)
+Runtime:: fn pinned_usage(&self) -> (usize, usize)
 Runtime:: fn poll_interrupt(&mut self) -> Result<(), Value>
 Runtime:: fn promise_state(&self, promise: Value) -> Option<Result<Value, Value>>
 Runtime:: fn put_host_slot(&mut self, o: Value, key: Value, v: Value) -> bool
@@ -182,6 +184,7 @@ Runtime:: fn value_to_utf16(&mut self, v: Value) -> Result<Vec<u16>, JsError>
 Runtime:: fn view_tracking(&self, v: Value) -> Option<bool>
 Runtime:: fn wasm_buffer_detach(&mut self, v: Value) -> Option<Vec<u8>>
 Runtime:: fn wasm_memory_buffer(&mut self, data: Vec<u8>) -> Result<Value, JsError>
+Runtime:: fn with_pinned<T>(&mut self, values: impl IntoIterator<Item = Value>, f: impl FnOnce(&mut Runtime) -> T) -> T
 Runtime:: fn with_wasm_buffer_lent<R>(&mut self, v: Value, f: impl FnOnce(&mut Runtime, &mut WasmLoan) -> R) -> Option<(R, Result<(), Vec<u8>>)>
 Runtime:: fn with_wasm_buffers_lent<R>(&mut self, vs: &[Value], f: impl FnOnce(&mut Runtime, &mut [WasmLoan]) -> R) -> Option<(R, Vec<Returned>)>
 Runtime:: fn with_wasm_loans<R>(&mut self, f: impl FnOnce(&mut Runtime, &mut WasmLoans) -> R) -> (R, Vec<Returned>)

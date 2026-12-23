@@ -571,6 +571,7 @@ host: Host: fn image_state(&mut self, doc: &Document, node: NodeId) -> ImageStat
 host: Host: fn interaction_state(&self, node: NodeId) -> rsm_css::StateFlags
 host: Host: fn intersection(&mut self, doc: &Document, target: NodeId, root: Option<NodeId>, margin: RootMargin) -> Option<Intersection>
 host: Host: fn media_action(&mut self, doc: &Document, node: NodeId, action: MediaAction) -> bool
+host: Host: fn media_budget(&mut self) -> (Arc<Mutex<Option<SendBudget>>>, f64)
 host: Host: fn media_matches(&mut self, query: &str) -> bool
 host: Host: fn media_ranges(&mut self, doc: &Document, node: NodeId, kind: MediaRanges) -> Vec<(f64, f64)>
 host: Host: fn media_source(&mut self, doc: &Document, node: NodeId, request: MseRequest)
@@ -795,6 +796,9 @@ host: ScrollMetrics.scroll_height: f64
 host: ScrollMetrics.scroll_left: f64
 host: ScrollMetrics.scroll_top: f64
 host: ScrollMetrics.scroll_width: f64
+host: SendBudget.at: f64
+host: SendBudget.bytes: f64
+host: SendBudget.messages: f64
 host: SheetInfo.disabled: bool
 host: SheetInfo.href: Option<String>
 host: SheetInfo.id: u64
@@ -909,6 +913,7 @@ host: struct RootMargin
 host: struct ScreenInfo
 host: struct ScriptAnimation
 host: struct ScrollMetrics
+host: struct SendBudget
 host: struct SheetInfo
 host: struct ShiftedBox
 host: struct SvgChar
