@@ -1038,6 +1038,25 @@ fn blocked_parser_preloads_a_long_run_of_scripts() {
     assert_eq!(t.urls().len(), 150);
 }
 
+/// Muchos scripts que se resuelven en el acto (aqui `data:`; en una pagina real, los que ya habian
+/// llegado adelantados): cada uno pide el siguiente y siguen todos sin esperar a otra actividad.
+#[test]
+fn a_long_run_of_ready_scripts_does_not_stall_the_parser() {
+    let mut t = Test::scripted();
+    t.page.load_document(&mut t.host, &head("https://example.test/dir/page.html", "text/html; charset=utf-8"), t.script.clone());
+    let scripts = "<script src='data:text/javascript,n++'></script>".repeat(1000);
+    let html = format!("<!DOCTYPE html><script>var n = 0</script>{scripts}<script>console.log(n)</script>");
+    t.page.document_data(&mut t.host, html.as_bytes());
+    t.page.document_end(&mut t.host, false);
+    // Sin mas sucesos que los despertares que pida la pagina.
+    let mut wakes = 0;
+    while t.page.tick(&mut t.host, t.now).is_some_and(|at| at <= t.now) {
+        wakes += 1;
+        assert!(wakes < 1000, "la pagina no se aquieta");
+    }
+    assert_eq!(t.logs(), ["1000"]);
+}
+
 /// Cache de ida y vuelta: `pagehide` y `pageshow` con `persisted`, y lo que la impide.
 #[test]
 fn freeze_and_thaw_fire_page_transition_events() {
