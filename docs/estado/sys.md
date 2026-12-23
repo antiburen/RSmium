@@ -4,7 +4,8 @@
 
 El sandbox se comprueba con un proceso hijo real: sin red (tampoco loopback), sin acceso a la carpeta
 del usuario, sin crear ni abrir procesos y sin portapapeles; solo IPC y memoria compartida.
-La validación de certificados TLS no se puede desactivar; la revocación se comprueba con fallo suave.
+La validación de certificados TLS no se puede desactivar; la revocación se comprueba con fallo suave: vale la
+respuesta OCSP que adjunta el servidor (la valida Windows) y, si falta o no vale, se pregunta en línea.
 
 Prototipo de GPU (`gpu`, sin usar aún por el navegador): dispositivo Direct3D 11, sombreadores compilados con
 `d3dcompiler_47.dll`, texturas y superficies de composición compartidas entre procesos y presentación por

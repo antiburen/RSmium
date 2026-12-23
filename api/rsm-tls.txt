@@ -22,8 +22,11 @@ Alert:: const UNSUPPORTED_CERTIFICATE: Alert = Alert(43)
 Alert:: const UNSUPPORTED_EXTENSION: Alert = Alert(110)
 Alert:: const USER_CANCELED: Alert = Alert(90)
 Alert:: fn name(self) -> &'static str
+Ca:: fn certificate(&self, from: i64, to: i64) -> Vec<u8>
 Ca:: fn issue(&self, leaf: &EcPrivate, dns: &[&str], from: i64, to: i64) -> Vec<u8>
+Ca:: fn issue_with_ocsp(&self, leaf: &EcPrivate, dns: &[&str], from: i64, to: i64, ocsp_url: Option<&str>) -> Vec<u8>
 Ca:: fn new() -> Ca
+Ca:: fn ocsp_response(&self, serial: u8, status: OcspStatus, this_update: i64, next_update: i64) -> Vec<u8>
 Ca:: fn public(&self) -> PublicKey
 CertError:: fn alert(self) -> Alert
 CipherSuite:: const AES_128_GCM_SHA256: CipherSuite = CipherSuite(0x1301)
@@ -112,15 +115,20 @@ mod server
 record: const MAX_CIPHERTEXT: usize
 record: const MAX_PLAINTEXT: usize
 schedule: struct CipherSuite(pub u16)
-server: Faults.alpn_override: Option<Vec<u8>>, pub tls12: Option<bool>, pub byte_by_byte: bool, pub tickets: u32, pub key_updates: u32, pub oversize_record: bool, pub late_ccs: bool, pub close_after_hello: bool, pub alert_instead_of_hello: Option<u8>, pub hello_suite: Option<u16>, pub tls12_after_retry: bool, pub alert_after_retry: Option<u8>, pub alert_after_certificate: Option<u8>, pub bad_session_id: bool, pub double_ccs: bool, pub trailing_after_hello: bool, pub trailing_after_finished: bool, pub ee_extra: Option<(u16, Vec<u8>)>, pub empty_handshake_record: bool, pub empty_records: u32, pub cv_scheme: Option<u16>, pub certificate_len: Option<usize>, pub certificate_verify_len: Option<usize>, pub close_after_reply: Option<bool>, pub split_ticket_then_close: bool,
 server: Faults.bad_finished: bool
 server: Faults.bad_signature: bool
 server: Faults.request_cert: bool
 server: Faults.retry_group: Option<u16>
 server: Faults.second_retry: bool
+server: Faults.staple: Option<Vec<u8>>, pub alpn_override: Option<Vec<u8>>, pub tls12: Option<bool>, pub byte_by_byte: bool, pub tickets: u32, pub key_updates: u32, pub oversize_record: bool, pub late_ccs: bool, pub close_after_hello: bool, pub alert_instead_of_hello: Option<u8>, pub hello_suite: Option<u16>, pub tls12_after_retry: bool, pub alert_after_retry: Option<u8>, pub alert_after_certificate: Option<u8>, pub bad_session_id: bool, pub double_ccs: bool, pub trailing_after_hello: bool, pub trailing_after_finished: bool, pub ee_extra: Option<(u16, Vec<u8>)>, pub empty_handshake_record: bool, pub empty_records: u32, pub cv_scheme: Option<u16>, pub certificate_len: Option<usize>, pub certificate_verify_len: Option<usize>, pub close_after_reply: Option<bool>, pub split_ticket_then_close: bool,
 server: Faults.unoffered_extension: bool
+server: OcspStatus::Good
+server: OcspStatus::Revoked
+server: OcspStatus::Unknown
 server: Setup.chain: Vec<Vec<u8>>, pub key: EcPrivate, pub suite: CipherSuite, pub alpn: Vec<Vec<u8>>, pub faults: Faults, pub http_reply: Option<Vec<u8>>,
+server: const LEAF_SERIAL: u8
 server: const SAFETY_TIMEOUT: Duration
+server: enum OcspStatus
 server: fn connect(addr: SocketAddr) -> TcpStream
 server: fn serve(s: TcpStream, setup: &Setup) -> Outcome
 server: fn spawn(setup: Setup) -> (SocketAddr, JoinHandle<Outcome>)

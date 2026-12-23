@@ -773,6 +773,15 @@ fn claves(e: &[toml::Entrada]) -> Vec<(Vec<String>, Valor, usize)> {
     out
 }
 
+/// Una lista de caracteristicas con `pruebas` o `crate/pruebas` (o `crate?/pruebas`).
+fn nombra_pruebas(v: &Valor) -> bool {
+    match v {
+        Valor::Arreglo(l) => l.iter().any(nombra_pruebas),
+        Valor::Cadena(c) => c == "pruebas" || c.ends_with("/pruebas"),
+        _ => false,
+    }
+}
+
 /// Reglas de `unsafe` de un manifiesto. `texto` es el original (para lo que el lector de TOML no entiende).
 pub fn comprobar_manifiesto(rel: &str, texto: &str, e: &[toml::Entrada]) -> Vec<Problema> {
     let mut out = Vec::new();
@@ -797,6 +806,13 @@ pub fn comprobar_manifiesto(rel: &str, texto: &str, e: &[toml::Entrada]) -> Vec<
         }
         if de_la_lista && objetivo && k.last().is_some_and(|x| x == "path") {
             out.push(error(rel, *linea, "unsafe", format!("{dir} no puede fijar rutas de codigo: lo de fuera de su carpeta no se revisa")));
+        }
+        // Los ganchos de prueba (uno cambia en que raiz TLS se confia) no llegan al binario: solo los activan otra
+        // caracteristica `pruebas` o una dependencia de desarrollo.
+        let caracteristica = k.first().is_some_and(|t| t == "features") && k.get(1).is_some_and(|c| c != "pruebas");
+        let normal = k.first().is_some_and(|t| t != "features") && !k.iter().any(|t| t == "dev-dependencies");
+        if (caracteristica || normal) && !matches!(v, Valor::Tabla(_)) && nombra_pruebas(v) {
+            out.push(error(rel, *linea, "pruebas", "la caracteristica `pruebas` solo la activan las dependencias de desarrollo".into()));
         }
         // El script de compilacion solo puede ser el `build.rs` por defecto; `build = false` lo apaga y se admite.
         if k == &["package", "build"] && v != &Valor::Bool(false) {

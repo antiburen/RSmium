@@ -1020,6 +1020,8 @@ tls: fn verify_chain(server_name: &str, chain: &[Vec<u8>]) -> Result<(Vec<Certif
 tls: struct CertificateInfo
 tls: struct ConnectionInfo
 tls: struct TlsStream<S>
+tls: use test_root::set_test_root
+tls::test_root: fn set_test_root(der: &[u8])
 unsafe impl GlobalAlloc for Counting
 unsafe impl GlobalAlloc for ThreadCounting
 unsafe impl Send for Hasher

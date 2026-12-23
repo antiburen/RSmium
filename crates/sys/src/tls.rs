@@ -9,6 +9,10 @@
 //! queda en `false`; un certificado revocado es siempre un error.
 
 mod ffi;
+#[cfg(feature = "pruebas")]
+mod test_root;
+#[cfg(feature = "pruebas")]
+pub use test_root::set_test_root;
 
 use std::ffi::c_void;
 use std::fmt;
@@ -212,7 +216,12 @@ fn acquire_credentials() -> Result<Credentials, TlsError> {
         cMappers: 0,
         aphMappers: ptr::null_mut(),
         dwSessionLifespan: 0,
-        dwFlags: ffi::SCH_CRED_MANUAL_CRED_VALIDATION | ffi::SCH_CRED_NO_DEFAULT_CREDS | ffi::SCH_USE_STRONG_CRYPTO,
+        // Con validacion manual Schannel no comprueba nada: el indicador de revocacion solo hace que pida la
+        // respuesta OCSP grapada, que queda en el certificado y con la que la cadena no pregunta fuera.
+        dwFlags: ffi::SCH_CRED_MANUAL_CRED_VALIDATION
+            | ffi::SCH_CRED_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT
+            | ffi::SCH_CRED_NO_DEFAULT_CREDS
+            | ffi::SCH_USE_STRONG_CRYPTO,
         cTlsParameters: 1,
         pTlsParameters: &mut params,
     };
@@ -506,6 +515,15 @@ fn validate_cert(cert: &CertGuard, server_name: &str) -> Result<(Vec<Certificate
 
     let server_auth = b"1.3.6.1.5.5.7.3.1\0";
     let mut usages = [server_auth.as_ptr()];
+    // El motor de cadena del sistema (nulo) y su plazo; con `pruebas`, quiza el de la raiz de prueba.
+    let (engine, timeout) = (ptr::null_mut(), REVOCATION_TIMEOUT_MS);
+    #[cfg(feature = "pruebas")]
+    let test_engine = test_root::Engine::new();
+    #[cfg(feature = "pruebas")]
+    let (engine, timeout) = match &test_engine {
+        Some(e) => (e.0, test_root::TEST_TIMEOUT_MS),
+        None => (engine, timeout),
+    };
     let para = ffi::CERT_CHAIN_PARA {
         cbSize: size_of::<ffi::CERT_CHAIN_PARA>() as u32,
         RequestedUsage: ffi::CERT_USAGE_MATCH {
@@ -516,7 +534,7 @@ fn validate_cert(cert: &CertGuard, server_name: &str) -> Result<(Vec<Certificate
             dwType: ffi::USAGE_MATCH_TYPE_AND,
             Usage: ffi::CERT_ENHKEY_USAGE { cUsageIdentifier: 0, rgpszUsageIdentifier: ptr::null_mut() },
         },
-        dwUrlRetrievalTimeout: REVOCATION_TIMEOUT_MS,
+        dwUrlRetrievalTimeout: timeout,
         fCheckRevocationFreshnessTime: 0,
         dwRevocationFreshnessTime: 0,
         pftCacheResync: ptr::null_mut(),
@@ -526,7 +544,7 @@ fn validate_cert(cert: &CertGuard, server_name: &str) -> Result<(Vec<Certificate
     // `para` y `usages` viven durante la llamada. La cadena se libera con la guarda.
     let ok = unsafe {
         ffi::CertGetCertificateChain(
-            ptr::null_mut(),
+            engine,
             cert.0,
             ptr::null(),
             (*cert.0).hCertStore,
