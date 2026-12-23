@@ -179,6 +179,12 @@ capturar h.png
 salir
 ";
 
+/// Las tres caidas cuentan juntas tarden lo que tarden: con el equipo saturado cada arranque pasa
+/// de los 100 s y en la ventana de siempre (5 min) no caben, y la GPU no se desactivaria nunca.
+fn count_all_crashes(o: &mut Options) {
+    o.gpu_crash_window = Some(Duration::from_secs(24 * 3600));
+}
+
 fn assert_always_painted(o: &Outcome) {
     for n in ["a", "b", "c", "d", "e", "f", "g", "h"] {
         assert!(o.painted(&format!("{n}.png")), "captura {n} sin pintar en {}", o.dir.display());
@@ -244,7 +250,7 @@ fn failing_gpu_process_never_leaves_the_window_unpainted() {
         return;
     }
     for mode in ["colgado", "hostil", "caida", "perdida", "ajeno", "handle"] {
-        let o = run_app(mode, FAILING, Some(mode), None, false);
+        let o = run_app_with(mode, FAILING, Some(mode), None, false, count_all_crashes);
         let r = o.reports();
         println!("{mode}: {:?} {r:?}", o.elapsed);
         assert_not_hung(&o);
@@ -1050,8 +1056,13 @@ fn a_read_waits_for_a_starting_gpu_process_without_a_hang() {
         return;
     }
     let url = format!("http://127.0.0.1:{}/", page_server(READ_AT_ONCE, &[]));
-    let script = "esperar_titulo leido 300\ntitulo titulo.txt\nesperar 500\ngpu gpu.txt\nsalir\n";
-    let o = run_app_with("lectura-lenta", script, Some("lento"), None, false, |opts| opts.urls = vec![url]);
+    // La pulsacion llega con la pagina parada en la lectura: sin confirmarla pasa mas que el plazo.
+    // (Si la maquina tarda tanto que llega antes, la prueba comprueba menos, no falla.)
+    let script = "esperar 3000\nclic 400 300\nesperar_titulo leido 300\ntitulo titulo.txt\nesperar 500\ngpu gpu.txt\nsalir\n";
+    let o = run_app_with("lectura-lenta", script, Some("lento"), None, false, |opts| {
+        opts.urls = vec![url];
+        opts.input_hang_timeout = Some(Duration::from_secs(5));
+    });
     assert_not_hung(&o);
     let r = o.reports();
     // El magenta leido, con la perturbacion de `readPixels`: 1 como mucho en cada canal.
@@ -1182,7 +1193,7 @@ fn slow_gpu_start_is_not_a_crash_but_a_stuck_one_is() {
     println!("{r:?}");
     assert!(r[0].contains("Running") && r[0].contains("caidas []"), "lento pero vivo: sin caidas: {}", r[0]);
     let script = "esperar_gpu_desactivada 600\ngpu gpu.txt\nsalir\n";
-    let o = run_app("dormido", script, Some("dormido"), None, false);
+    let o = run_app_with("dormido", script, Some("dormido"), None, false, count_all_crashes);
     assert_not_hung(&o);
     let r = o.reports();
     println!("{r:?}");

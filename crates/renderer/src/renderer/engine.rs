@@ -52,6 +52,8 @@ pub struct ScriptContext {
     pub doc: DocumentId,
     pub enabled: bool,
     pub cookies_allowed: bool,
+    /// El usuario bloqueo las cookies y datos del sitio.
+    pub data_blocked: bool,
     pub cookies: String,
     pub local: Vec<(String, String)>,
     pub visited: Vec<String>,

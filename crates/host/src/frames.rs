@@ -860,14 +860,17 @@ impl Processes {
             seen = Some(p.net.client.cookies().cookie_header(&cc).unwrap_or_default()).filter(|c| c.len() <= limits::MAX_COOKIE_STRING);
         }
         let opaque = p.ctx.as_ref().is_some_and(|c| c.origin.is_opaque());
-        if let ToRenderer::ScriptContext { enabled: e, cookies_allowed, cookies, time_origin_ms, navigation: timing, redirects: hops, .. } = &mut context {
+        if let ToRenderer::ScriptContext { enabled: e, cookies_allowed, data_blocked, cookies, time_origin_ms, navigation: timing, redirects: hops, .. } =
+            &mut context
+        {
             *hops = redirects;
             *time_origin_ms -= navigation.marks.last().map_or(0, |m| i64::from(*m / 10));
             *timing = navigation;
-            *cookies_allowed = enabled && !opaque;
+            *cookies_allowed = enabled && !opaque && !*data_blocked;
             *e = enabled;
             *cookies = seen.filter(|_| *cookies_allowed).unwrap_or_default();
         }
+        self.note_data_blocked(page, &context);
         self.send_page(page, context);
         let name: String = name.chars().take(256).collect();
         self.send_page(page, ToRenderer::FrameContext { page, doc, tab: top, depth, origin, base, sandbox: flags, name, cookies_blocked: third_party, look });

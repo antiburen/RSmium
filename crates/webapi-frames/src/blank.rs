@@ -66,6 +66,7 @@ pub fn child(cx: &Cx, rt: &mut Runtime, n: NodeId) -> Res<Option<Child>> {
             referrer: p.url.as_str().to_string(),
             languages: p.languages.clone(),
             cookies_allowed: p.cookies_allowed,
+            data_blocked: p.data_blocked,
             time_origin: p.time_origin,
             cross_origin_isolated: p.cross_origin_isolated,
             frame_depth: p.frame.depth + 1,

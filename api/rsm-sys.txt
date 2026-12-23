@@ -336,6 +336,7 @@ crypto::keys: fn ecdsa_sign(curve: Curve, key: &EcPrivate, digest: &[u8]) -> Res
 crypto::keys: fn ecdsa_verify(curve: Curve, x: &[u8], y: &[u8], digest: &[u8], sig: &[u8]) -> Result<bool, CryptoError>
 crypto::keys: fn hmac(alg: HashAlg, key: &[u8], data: &[u8]) -> Result<Vec<u8>, CryptoError>
 crypto::keys: fn pbkdf2(alg: HashAlg, password: &[u8], salt: &[u8], iterations: u64, out: &mut [u8]) -> Result<(), CryptoError>
+crypto::keys: fn pbkdf2_stoppable(alg: HashAlg, password: &[u8], salt: &[u8], iterations: u64, out: &mut [u8], stop: &dyn Fn() -> bool) -> Result<bool, CryptoError>
 crypto::keys: fn rc4_legacy_pdf(key: &[u8], data: &[u8]) -> Result<Vec<u8>, CryptoError>
 crypto::keys: fn rsa_generate(bits: u32) -> Result<RsaPrivate, CryptoError>
 crypto::keys: fn rsa_oaep_decrypt(key: &RsaPrivate, hash: HashAlg, label: &[u8], data: &[u8]) -> Result<Vec<u8>, CryptoError>

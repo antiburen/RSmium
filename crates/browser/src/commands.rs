@@ -23,6 +23,8 @@ pub enum SettingChange {
     Gpu(bool),
     /// Idioma de la interfaz (`rsm_profile::locale::UI_LANGUAGE_*`; se aplica al reiniciar).
     Language(u32),
+    /// Cookies de terceros (`rsm_host::storage_access::THIRD_PARTY_*`).
+    ThirdPartyCookies(u32),
 }
 
 /// Accion de un elemento de una pagina interna o de error.
@@ -53,6 +55,8 @@ pub enum PageAction {
     /// Quita una excepcion de cookies de terceros o una decision de acceso al almacenamiento
     /// (su clave entre los permisos del perfil).
     RemoveCookieSetting(String),
+    /// Anade la regla (permitir o bloquear) para el sitio escrito en su campo de los ajustes.
+    AddSiteRule(bool),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -127,6 +131,9 @@ pub enum Cmd {
     ToggleSiteScripts,
     /// Da o quita al sitio de la pestana activa la excepcion de cookies de terceros.
     ToggleThirdPartyCookies,
+    /// Pone al sitio de la pestana activa la regla de permitir (`true`) o bloquear sus cookies y
+    /// datos, o se la quita si ya la tiene.
+    SiteCookieRule(bool),
     OpenPopup,
     Paste,
     /// Fila de la lista de autorrelleno.

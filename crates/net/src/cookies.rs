@@ -9,7 +9,8 @@
 use crate::time;
 use rsm_url::{Host, Site, Url};
 use std::collections::{HashMap, HashSet};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 /// Bytes maximos de nombre + valor.
 pub const MAX_NAME_VALUE: usize = 4096;
@@ -220,12 +221,34 @@ struct Store {
     dirty: bool,
 }
 
+/// Reglas del usuario por sitio (dominio en minusculas): `true` permite sus cookies aunque sea un
+/// tercero, `false` las bloquea todas. Valen para el dominio y sus subdominios.
+type SiteRules = Arc<Mutex<HashMap<String, bool>>>;
+
+/// Host de lo que el usuario escribe como sitio (`ejemplo.com`, una URL, `[*.]ejemplo.com`), o
+/// `None` si no lo es.
+pub fn rule_host(input: &str) -> Option<String> {
+    let s = input.trim().trim_start_matches("[*.]").trim_start_matches("*.");
+    let url = if s.contains("://") { Url::parse(s) } else { Url::parse(&format!("http://{s}")) };
+    let url = url.ok().filter(|u| matches!(u.scheme(), "http" | "https"))?;
+    canonical_host(&url).map(|h| rule_key(&h)).filter(|h| !h.is_empty() && !h.contains('*'))
+}
+
+/// Clave de una regla: en minusculas y sin el punto final (`ejemplo.com.` es el mismo sitio).
+fn rule_key(host: &str) -> String {
+    host.trim_end_matches('.').to_ascii_lowercase()
+}
+
 /// Almacen de cookies compartible entre hilos.
 #[derive(Debug, Default)]
 pub struct CookieJar {
     inner: Mutex<Store>,
     /// Bloqueo de cookies de terceros (activo por defecto).
-    block_third_party: bool,
+    block_third_party: AtomicBool,
+    /// Reglas por sitio de este almacen (las de incognito solo viven aqui).
+    rules: SiteRules,
+    /// Las del perfil normal, que incognito hereda: las propias pesan mas en el mismo dominio.
+    inherited: Mutex<Option<SiteRules>>,
     /// Sitios de nivel superior en los que el usuario permite las cookies de terceros.
     third_party_allowed: Mutex<HashSet<String>>,
     /// Decision del usuario sobre la Storage Access API por (sitio incrustado, sitio de nivel
@@ -253,7 +276,71 @@ pub(crate) fn registrable_or_host(host: &str) -> String {
 
 impl CookieJar {
     pub fn new(block_third_party: bool) -> CookieJar {
-        CookieJar { block_third_party, ..CookieJar::default() }
+        CookieJar { block_third_party: AtomicBool::new(block_third_party), ..CookieJar::default() }
+    }
+
+    /// Activa o quita el bloqueo de cookies de terceros.
+    pub fn set_block_third_party(&self, block: bool) {
+        self.block_third_party.store(block, Ordering::Relaxed);
+    }
+
+    pub fn blocks_third_party(&self) -> bool {
+        self.block_third_party.load(Ordering::Relaxed)
+    }
+
+    /// Pone (o con `None` quita) la regla propia de `host`.
+    pub fn set_site_rule(&self, host: &str, rule: Option<bool>) {
+        let host = rule_key(host);
+        let mut map = guard(&self.rules);
+        match rule {
+            Some(allow) if map.len() < MAX_EXCEPTIONS || map.contains_key(&host) => {
+                map.insert(host, allow);
+            }
+            Some(_) => {}
+            None => {
+                map.remove(&host);
+            }
+        }
+    }
+
+    /// Las reglas propias, ordenadas por dominio.
+    pub fn site_rules(&self) -> Vec<(String, bool)> {
+        let mut v: Vec<(String, bool)> = guard(&self.rules).iter().map(|(h, a)| (h.clone(), *a)).collect();
+        v.sort();
+        v
+    }
+
+    /// Quita las reglas propias.
+    pub fn clear_site_rules(&self) {
+        guard(&self.rules).clear();
+    }
+
+    /// Ve ademas las reglas de `parent` (el perfil normal), tambien las que se pongan despues.
+    pub fn inherit_site_rules(&self, parent: &CookieJar) {
+        *guard(&self.inherited) = Some(parent.rules.clone());
+    }
+
+    /// La regla que rige para `host`: la del dominio mas concreto que la tenga y, en el mismo, la
+    /// propia antes que la heredada. Una IP solo casa consigo misma.
+    pub fn site_rule(&self, host: &str) -> Option<bool> {
+        let key = rule_key(host);
+        let parent = guard(&self.inherited).clone();
+        let own = guard(&self.rules);
+        let parent = parent.as_ref().map(|p| guard(p));
+        let mut domain = key.as_str();
+        loop {
+            if let Some(rule) = own.get(domain).or_else(|| parent.as_ref().and_then(|p| p.get(domain))) {
+                return Some(*rule);
+            }
+            match domain.split_once('.') {
+                Some((_, rest)) if !is_ip_host(&key) => domain = rest,
+                _ => return None,
+            }
+        }
+    }
+
+    fn rule_for(&self, url: &Url) -> Option<bool> {
+        canonical_host(url).and_then(|h| self.site_rule(&h))
     }
 
     /// Excepcion del usuario: en las paginas de `top_level_site` los marcos y recursos de
@@ -362,11 +449,18 @@ impl CookieJar {
 
     /// `true` si la peticion es de terceros y sus cookies sin particionar se bloquean.
     fn blocked(&self, ctx: &CookieContext<'_>) -> bool {
-        self.block_third_party && !ctx.storage_access && Site::from_url(ctx.url) != *ctx.top_level_site && !self.third_party_allowed(ctx.top_level_site)
+        self.blocks_third_party()
+            && !ctx.storage_access
+            && Site::from_url(ctx.url) != *ctx.top_level_site
+            && !self.third_party_allowed(ctx.top_level_site)
+            && self.rule_for(ctx.url) != Some(true)
     }
 
     /// Guarda las cookies de una respuesta. Devuelve cuantas se aceptaron.
     pub fn store_response<'h>(&self, ctx: &CookieContext<'_>, set_cookies: impl Iterator<Item = &'h str>) -> usize {
+        if self.rule_for(ctx.url) == Some(false) {
+            return 0;
+        }
         let blocked = self.blocked(ctx);
         let now = time::now();
         let (mut accepted, mut refused) = (0, false);
@@ -383,6 +477,9 @@ impl CookieJar {
 
     /// `document.cookie = ...` (sin HttpOnly), con el contexto del documento que escribe.
     pub fn set_from_script(&self, ctx: &CookieContext<'_>, line: &str) -> bool {
+        if self.rule_for(ctx.url) == Some(false) {
+            return false;
+        }
         let ctx = CookieContext { http_api: false, ..ctx.clone() };
         let mut refused = false;
         let ok = self.set_one(&ctx, line, time::now(), self.blocked(&ctx), &mut refused);
@@ -585,7 +682,7 @@ impl CookieJar {
     /// Cookies que se enviarian (seccion 5.8.3), ordenadas por ruta mas larga y antiguedad.
     /// Las particionadas solo salen en su particion; las demas, si no se bloquean.
     pub fn matching(&self, ctx: &CookieContext<'_>) -> Vec<Cookie> {
-        if !matches!(ctx.url.scheme(), "http" | "https") {
+        if !matches!(ctx.url.scheme(), "http" | "https") || self.rule_for(ctx.url) == Some(false) {
             return Vec::new();
         }
         let blocked = self.blocked(ctx);
@@ -882,6 +979,77 @@ mod tests {
         assert_eq!(jar.cookie_header(&nav).as_deref(), Some("lax=1; def=1; none=1"));
         let cross = CookieContext { same_site: SameSiteContext::CrossSite, ..ctx(&url, &top) };
         assert_eq!(jar.cookie_header(&cross).as_deref(), Some("none=1"));
+    }
+
+    #[test]
+    fn a_site_rule_covers_the_domain_and_its_subdomains() {
+        let jar = CookieJar::new(true);
+        let url = Url::parse("https://www.example.com/").unwrap();
+        let top = Site::from_url(&url);
+        let ctx = CookieContext { url: &url, top_level_site: &top, same_site: SameSiteContext::SameSite, http_api: true, storage_access: false };
+        assert_eq!(jar.store_response(&ctx, ["a=1"].into_iter()), 1);
+        jar.set_site_rule("example.com", Some(false));
+        // Ni se envian ni se guardan; lo que habia sigue ahi.
+        assert_eq!(jar.cookie_header(&ctx), None);
+        assert_eq!(jar.store_response(&ctx, ["b=1"].into_iter()), 0);
+        assert!(!jar.set_from_script(&ctx, "c=1"));
+        assert_eq!(jar.all().len(), 1);
+        // La regla del dominio mas concreto pesa mas.
+        jar.set_site_rule("www.example.com", Some(true));
+        assert_eq!(jar.cookie_header(&ctx).as_deref(), Some("a=1"));
+        assert_eq!(jar.site_rule("example.com"), Some(false));
+        assert_eq!(jar.site_rule("notexample.com"), None);
+        jar.set_site_rule("www.example.com", None);
+        jar.set_site_rule("example.com", None);
+        assert_eq!(jar.cookie_header(&ctx).as_deref(), Some("a=1"));
+    }
+
+    #[test]
+    fn a_trailing_dot_or_capitals_do_not_escape_a_rule() {
+        let jar = CookieJar::new(true);
+        jar.set_site_rule("Example.COM.", Some(false));
+        assert_eq!(jar.site_rules(), [("example.com".to_string(), false)]);
+        let url = Url::parse("https://www.example.com./").unwrap();
+        let top = Site::from_url(&url);
+        let ctx = CookieContext { url: &url, top_level_site: &top, same_site: SameSiteContext::SameSite, http_api: true, storage_access: false };
+        assert_eq!(jar.store_response(&ctx, ["a=1"].into_iter()), 0);
+        assert_eq!(jar.site_rule("example.com."), Some(false));
+        assert_eq!(rule_host("https://Example.com./x").as_deref(), Some("example.com"));
+        jar.set_site_rule("example.com.", None);
+        assert_eq!(jar.site_rules(), []);
+    }
+
+    #[test]
+    fn an_allow_rule_lets_the_site_use_its_cookies_as_a_third_party() {
+        let jar = CookieJar::new(true);
+        let url = Url::parse("https://widget.example/").unwrap();
+        let own = Site::from_url(&url);
+        let top = Site::from_url(&Url::parse("https://blog.example/").unwrap());
+        let ctx = |top_level_site| CookieContext { url: &url, top_level_site, same_site: SameSiteContext::CrossSite, http_api: true, storage_access: false };
+        let first = CookieContext { same_site: SameSiteContext::SameSite, ..ctx(&own) };
+        assert_eq!(jar.store_response(&first, ["s=1; SameSite=None; Secure"].into_iter()), 1);
+        assert_eq!(jar.cookie_header(&ctx(&top)), None);
+        jar.set_site_rule("widget.example", Some(true));
+        assert_eq!(jar.cookie_header(&ctx(&top)).as_deref(), Some("s=1"));
+        jar.set_site_rule("widget.example", None);
+        jar.set_block_third_party(false);
+        assert_eq!(jar.cookie_header(&ctx(&top)).as_deref(), Some("s=1"));
+    }
+
+    #[test]
+    fn incognito_inherits_rules_and_keeps_its_own() {
+        let normal = CookieJar::new(true);
+        let incognito = CookieJar::new(true);
+        incognito.inherit_site_rules(&normal);
+        normal.set_site_rule("a.example", Some(false));
+        assert_eq!(incognito.site_rule("a.example"), Some(false));
+        incognito.set_site_rule("a.example", Some(true));
+        incognito.set_site_rule("b.example", Some(false));
+        assert_eq!((incognito.site_rule("a.example"), incognito.site_rule("b.example")), (Some(true), Some(false)));
+        assert_eq!(normal.site_rules(), vec![("a.example".to_string(), false)]);
+        assert_eq!(rule_host(" [*.]Example.COM "), Some("example.com".to_string()));
+        assert_eq!(rule_host("https://www.example.com/x?y"), Some("www.example.com".to_string()));
+        assert_eq!(rule_host("no es un sitio"), None);
     }
 
     #[test]

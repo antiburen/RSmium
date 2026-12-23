@@ -15,13 +15,13 @@ use rsm_gfx::{Color, Rect};
 
 mod passwords;
 
-type P<'a> = Painter<'a, Hit>;
+pub(crate) type P<'a> = Painter<'a, Hit>;
 
 /// Contexto de dibujo de una pagina con desplazamiento y acciones.
-struct Pg<'a, 'b, 'c> {
-    p: &'a mut P<'b>,
-    t: &'a Theme,
-    c: Rect,
+pub(crate) struct Pg<'a, 'b, 'c> {
+    pub(crate) p: &'a mut P<'b>,
+    pub(crate) t: &'a Theme,
+    pub(crate) c: Rect,
     oy: f32,
     actions: &'a mut Vec<PageAction>,
     hover: Option<Hit>,
@@ -38,7 +38,7 @@ impl Pg<'_, '_, '_> {
         r.bottom() > self.c.y && r.y < self.c.bottom()
     }
     /// Registra una accion; devuelve si el raton esta encima.
-    fn act(&mut self, r: Rect, a: PageAction) -> bool {
+    pub(crate) fn act(&mut self, r: Rect, a: PageAction) -> bool {
         let i = self.base + self.actions.len();
         self.actions.push(a);
         let clipped = r.intersect(&self.c);
@@ -47,13 +47,13 @@ impl Pg<'_, '_, '_> {
         }
         self.hover == Some(Hit::Page(i))
     }
-    fn text(&mut self, txt: &str, r: Rect, size: f32, col: Color, bold: bool) -> f32 {
+    pub(crate) fn text(&mut self, txt: &str, r: Rect, size: f32, col: Color, bold: bool) -> f32 {
         if !self.visible(&r) {
             return 0.0;
         }
         self.p.text_in(txt, r, size, col, bold, Align::Left)
     }
-    fn button(&mut self, r: Rect, label: &str, a: PageAction, primary: bool) {
+    pub(crate) fn button(&mut self, r: Rect, label: &str, a: PageAction, primary: bool) {
         let hot = self.act(r, a);
         let t = self.t;
         if primary {
@@ -90,7 +90,7 @@ impl Pg<'_, '_, '_> {
         let kx = if on { sw.right() - 16.0 } else { sw.x + 2.0 };
         self.p.circle(kx + 7.0, sw.y + 9.0, 7.0, if on { t.on_accent } else { t.menu });
     }
-    fn radio(&mut self, r: Rect, label: &str, on: bool, a: PageAction) {
+    pub(crate) fn radio(&mut self, r: Rect, label: &str, on: bool, a: PageAction) {
         let hot = self.act(r, a);
         let t = self.t;
         if hot {
@@ -378,7 +378,7 @@ fn downloads(g: &mut Pg, w: &BrowserWindow, sh: &Shared) {
     }
 }
 
-fn section(g: &mut Pg, x: f32, y: &mut f32, cw: f32, title: &str, rows: usize) -> Rect {
+pub(crate) fn section(g: &mut Pg, x: f32, y: &mut f32, cw: f32, title: &str, rows: usize) -> Rect {
     let t = g.t;
     let r = g.r(x, *y, cw, 30.0);
     g.text(title, r, 15.0, t.text, true);
@@ -474,33 +474,7 @@ fn settings(g: &mut Pg, w: &BrowserWindow, sh: &Shared) {
     let webm = sh.procs.media.extensions();
     g.toggle(Rect::new(card.x, card.y + 4.0 + 176.0, cw, 44.0), s::SET_WEBM, webm, PageAction::Setting(SettingChange::Webm(!webm)));
     g.p.paragraph(s::SET_WEBM_TEXT, card.x + 16.0, card.y + 4.0 + 216.0, cw - 32.0, 12.0, t.text_dim, 19.0);
-    // Cookies de terceros: excepciones y accesos recordados del perfil de la ventana.
-    use crate::host::storage_access as sa;
-    let jar = sh.ctx(w.incognito).client.cookies();
-    // Cada host, recortado por la izquierda a lo que le toca de la linea.
-    let (fonts, room) = (g.p.fonts, cw - 150.0);
-    let width = |t: &str| fonts.measure(t, 13.0, false);
-    let mut items: Vec<(String, String)> = jar
-        .third_party_exceptions()
-        .iter()
-        .take(MAX_COOKIE_SETTINGS_SHOWN)
-        .map(|e| (s::tp_exception(&origin::elide_line(site_host(e), |h| width(&s::tp_exception(h)) <= room)), format!("{}{e}", sa::EXCEPTION_PREFIX)))
-        .collect();
-    items.extend(jar.storage_access_decisions().iter().take(MAX_COOKIE_SETTINGS_SHOWN).map(|(e, top, g)| {
-        let [a, b] = origin::share([site_host(e), site_host(top)], room - width(&s::tp_access("", "", *g)), width);
-        (s::tp_access(&a, &b, *g), format!("{}{e} {top}", sa::ACCESS_PREFIX))
-    }));
-    items.truncate(MAX_COOKIE_SETTINGS_SHOWN);
-    let card = section(g, x, &mut y, cw, s::THIRD_PARTY_COOKIES, 1 + items.len().max(1));
-    g.p.paragraph(s::SET_THIRD_PARTY_TEXT, card.x + 16.0, card.y + 8.0, cw - 32.0, 12.0, t.text_dim, 19.0);
-    if items.is_empty() {
-        g.text(s::SET_THIRD_PARTY_NONE, Rect::new(card.x + 16.0, card.y + 48.0, cw - 32.0, 44.0), 13.0, t.text, false);
-    }
-    for (i, (label, key)) in items.into_iter().enumerate() {
-        let ry = card.y + 48.0 + i as f32 * 44.0;
-        g.text(&label, Rect::new(card.x + 16.0, ry, cw - 150.0, 44.0), 13.0, t.text, false);
-        g.button(Rect::new(card.right() - 120.0, ry + 7.0, 104.0, 30.0), s::REMOVE, PageAction::RemoveCookieSetting(key), false);
-    }
+    crate::site_ui::cookie_settings(g, w, sh, x, cw, &mut y);
     // Idioma (se aplica al reiniciar, como en Chrome).
     let card = section(g, x, &mut y, cw, s::SET_LANGUAGE, 4);
     g.p.paragraph(s::SET_LANGUAGE_TEXT, card.x + 16.0, card.y + 8.0, cw - 32.0, 12.0, t.text_dim, 19.0);
@@ -645,11 +619,18 @@ pub fn paint_site_info(p: &mut P, w: &BrowserWindow, sh: &Shared, t: &Theme, l: 
     let body_lines = if body.is_empty() { Vec::new() } else { crate::ui::wrap(p.fonts, body, 12.0, wdt - 70.0) };
     // JavaScript solo se decide para paginas de la red.
     let scripts = tab.url().filter(|u| matches!(u.scheme(), "http" | "https") && !host.is_empty()).map(|u| sh.procs.scripts.allows_in(u, w.incognito));
-    let third_party = tab
-        .url()
-        .filter(|u| matches!(u.scheme(), "http" | "https") && !host.is_empty())
-        .map(|u| sh.ctx(w.incognito).client.cookies().third_party_allowed(&rsm_url::Site::from_url(u)));
+    let third_party = tab.url().filter(|u| matches!(u.scheme(), "http" | "https") && !host.is_empty()).map(|u| {
+        let jar = sh.ctx(w.incognito).client.cookies();
+        (!jar.blocks_third_party() || jar.third_party_allowed(&rsm_url::Site::from_url(u)), jar.blocks_third_party())
+    });
+    // La regla que rige para las cookies y datos del sitio.
+    let rule = third_party.map(|_| sh.ctx(w.incognito).client.cookies().site_rule(&host));
     let h = if third_party.is_some() { 64.0 } else { 0.0 }
+        + match rule {
+            Some(Some(false)) => 82.0,
+            Some(_) => 62.0,
+            None => 0.0,
+        }
         + 64.0
         + body_lines.len() as f32 * 18.0
         + lines.len() as f32 * 20.0
@@ -709,7 +690,7 @@ pub fn paint_site_info(p: &mut P, w: &BrowserWindow, sh: &Shared, t: &Theme, l: 
         yy += 40.0;
     }
     if (tab.zoom - 1.0).abs() > 0.001 {
-        p.text_in(&format!("{} {} %", s::ZOOM, (tab.zoom * 100.0).round()), Rect::new(x + 50.0, yy, 120.0, 32.0), 13.0, t.text, false, Align::Left);
+        p.text_in(&format!("{} {}", s::ZOOM, s::percent((tab.zoom * 100.0).round())), Rect::new(x + 50.0, yy, 120.0, 32.0), 13.0, t.text, false, Align::Left);
         site_button(p, w, t, Rect::new(x + 180.0, yy + 1.0, 130.0, 30.0), s::RESET, Hit::BubbleAction(2));
         yy += 40.0;
     }
@@ -722,10 +703,10 @@ pub fn paint_site_info(p: &mut P, w: &BrowserWindow, sh: &Shared, t: &Theme, l: 
             false,
             Align::Left,
         );
-        site_button(p, w, t, Rect::new(x + 200.0, yy + 1.0, 170.0, 30.0), if on { s::BLOCK_HERE } else { s::ALLOW_HERE }, Hit::BubbleAction(3));
+        site_button(p, w, t, Rect::new(x + 200.0, yy + 1.0, 148.0, 30.0), if on { s::BLOCK_HERE } else { s::ALLOW_HERE }, Hit::BubbleAction(3));
         yy += 40.0;
     }
-    if let Some(on) = third_party {
+    if let Some((on, can_toggle)) = third_party {
         p.text_in(
             &format!("{}: {}", s::THIRD_PARTY_COOKIES, if on { s::ALLOWED } else { s::BLOCKED }),
             Rect::new(x + 50.0, yy, wdt - 70.0, 24.0),
@@ -734,20 +715,18 @@ pub fn paint_site_info(p: &mut P, w: &BrowserWindow, sh: &Shared, t: &Theme, l: 
             false,
             Align::Left,
         );
-        site_button(p, w, t, Rect::new(x + 50.0, yy + 28.0, 200.0, 30.0), if on { s::BLOCK_HERE } else { s::ALLOW_HERE }, Hit::BubbleAction(4));
+        // Permitidas para todos los sitios no hay excepcion que poner.
+        if can_toggle {
+            site_button(p, w, t, Rect::new(x + 50.0, yy + 28.0, 200.0, 30.0), if on { s::BLOCK_HERE } else { s::ALLOW_HERE }, Hit::BubbleAction(4));
+        }
         yy += 64.0;
+    }
+    if let Some(rule) = rule {
+        yy = crate::site_ui::site_rule_rows(p, w, t, Rect::new(x, yy, wdt, 0.0), rule);
     }
     if !host.is_empty() {
         site_button(p, w, t, Rect::new(x + 50.0, yy + 4.0, 230.0, 32.0), s::CLEAR_SITE_DATA, Hit::BubbleAction(0));
     }
-}
-
-/// Excepciones y accesos que se listan en la configuracion.
-const MAX_COOKIE_SETTINGS_SHOWN: usize = 50;
-
-/// Host de un sitio serializado (`https://ejemplo.com` -> `ejemplo.com`).
-fn site_host(site: &str) -> &str {
-    site.split_once("://").map_or(site, |(_, h)| h)
 }
 
 /// Estado del indicador de cookies de terceros de la pestana activa (ver
@@ -760,47 +739,7 @@ pub fn third_party_state(w: &BrowserWindow, sh: &Shared) -> Option<bool> {
     if jar.third_party_allowed(&site) { Some(true) } else { (!jar.blocked_third_parties(&site).is_empty()).then_some(false) }
 }
 
-/// Burbuja del indicador de cookies de terceros: que se bloqueo y la excepcion a mano.
-pub fn paint_third_party(p: &mut P, w: &BrowserWindow, sh: &Shared, t: &Theme, l: &Layout) {
-    let (Some(anchor), Some(allowed)) = (l.third_party, w.third_party) else { return };
-    let Some(site) = w.tab().url().map(rsm_url::Site::from_url) else { return };
-    let fits = |h: &str| p.fonts.measure(h, 12.0, false) <= 260.0;
-    let hosts: Vec<String> = sh.ctx(w.incognito).client.cookies().blocked_third_parties(&site).iter().map(|h| origin::elide_line(site_host(h), fits)).collect();
-    let wdt = 340.0;
-    let lines = crate::ui::wrap(p.fonts, if allowed { s::TP_ALLOWED_TEXT } else { s::TP_BLOCKED_TEXT }, 12.0, wdt - 40.0);
-    let list = (!allowed && !hosts.is_empty()).then(|| s::tp_sites(&hosts));
-    let h = 52.0 + lines.len() as f32 * 18.0 + if list.is_some() { 24.0 } else { 0.0 } + 56.0;
-    let r = Rect::new((anchor.right() - wdt).max(4.0), anchor.bottom() + 6.0, wdt, h);
-    p.shadow(r, 10.0, 18.0, t.shadow);
-    p.rrect(r, 10.0, t.menu);
-    p.hit(r, Hit::Overlay);
-    p.text_in(
-        if allowed { s::TP_ALLOWED_TITLE } else { s::TP_BLOCKED_TITLE },
-        Rect::new(r.x + 20.0, r.y + 12.0, wdt - 70.0, 26.0),
-        15.0,
-        t.text,
-        true,
-        Align::Left,
-    );
-    let cr = Rect::new(r.right() - 40.0, r.y + 10.0, 28.0, 28.0);
-    if w.hover == Some(Hit::BubbleClose) {
-        p.rrect(cr, 14.0, t.button_hover);
-    }
-    p.icon(Icon::Close, cr.inflate(-6.0, -6.0), t.icon);
-    p.hit(cr, Hit::BubbleClose);
-    let mut y = r.y + 46.0;
-    for line in &lines {
-        p.text_in(line, Rect::new(r.x + 20.0, y, wdt - 40.0, 18.0), 12.0, t.text_dim, false, Align::Left);
-        y += 18.0;
-    }
-    if let Some(list) = list {
-        p.text_in(&list, Rect::new(r.x + 20.0, y + 4.0, wdt - 40.0, 20.0), 12.0, t.text, false, Align::Left);
-        y += 24.0;
-    }
-    site_button(p, w, t, Rect::new(r.x + 20.0, y + 12.0, 220.0, 32.0), if allowed { s::TP_BLOCK_BUTTON } else { s::TP_ALLOW_BUTTON }, Hit::BubbleAction(0));
-}
-
-fn site_button(p: &mut P, w: &BrowserWindow, t: &Theme, r: Rect, label: &str, h: Hit) {
+pub(crate) fn site_button(p: &mut P, w: &BrowserWindow, t: &Theme, r: Rect, label: &str, h: Hit) {
     p.stroke_rrect(r, r.h / 2.0, 1.0, t.separator);
     if w.hover == Some(h) {
         p.rrect(r, r.h / 2.0, t.button_hover);

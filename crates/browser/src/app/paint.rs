@@ -852,7 +852,8 @@ impl BrowserWindow {
         match ov {
             Overlay::Menu(m) => self.paint_menu(p, sh, t, m, l),
             Overlay::SiteInfo => super::pages::paint_site_info(p, self, sh, t, l),
-            Overlay::ThirdParty => super::pages::paint_third_party(p, self, sh, t, l),
+            Overlay::ThirdParty => crate::site_ui::paint_third_party(p, self, sh, t, l),
+            Overlay::Zoom => crate::site_ui::paint_zoom_bubble(p, self, t, l),
             Overlay::Downloads => super::pages::paint_downloads_bubble(p, self, sh, t, l),
             Overlay::BookmarkAdded(added) => {
                 let r = Rect::new(l.star.right() - 320.0, l.star.bottom() + 10.0, 320.0, 124.0);
@@ -902,7 +903,7 @@ impl BrowserWindow {
             let row = Rect::new(x, yy, w, 32.0);
             if it.zoom_row {
                 p.text_in(&it.label, Rect::new(row.x + 44.0, row.y, 80.0, row.h), 13.0, t.text, false, Align::Left);
-                let z = format!("{} %", (self.tab().zoom * 100.0).round());
+                let z = s::percent((self.tab().zoom * 100.0).round());
                 let bx = row.right() - 160.0;
                 for (k, (ic, h)) in [(Icon::ZoomOut, Hit::ZoomOut), (Icon::ZoomIn, Hit::ZoomIn)].into_iter().enumerate() {
                     let br = Rect::new(bx + k as f32 * 84.0, row.y + 1.0, 30.0, 30.0);

@@ -29,6 +29,7 @@ const ALL: &[(&str, &Text)]
 const ALLOW: &Text
 const ALLOWED: &Text
 const ALLOW_HERE: &Text
+const ALLOW_SITE: &Text
 const APP_NAME: &str
 const AUTOFILL: &Text
 const BACK: &Text
@@ -36,6 +37,7 @@ const BACK_TO_SAFETY: &Text
 const BLOCK: &Text
 const BLOCKED: &Text
 const BLOCK_HERE: &Text
+const BLOCK_SITE: &Text
 const BOOKMARKS: &Text
 const BOOKMARKS_EMPTY: &Text
 const BOOKMARKS_EMPTY_BAR: &Text
@@ -72,6 +74,8 @@ const CONN_INTERNAL: &Text
 const CONN_SECURE: &Text
 const CONN_SECURE_TEXT: &Text
 const CONTINUE_HTTP: &Text
+const COOKIES_ALLOWED: &Text
+const COOKIES_BLOCKED: &Text
 const COPY: &Text
 const COPY_IMAGE_URL: &Text
 const COPY_LINK: &Text
@@ -243,15 +247,25 @@ const SET_PRIVACY: &Text
 const SET_PRIVACY_TEXT: &Text
 const SET_SEARCH: &Text
 const SET_SEARCH_HINT: &Text
+const SET_SITE_DATA: &Text
+const SET_SITE_DATA_TEXT: &Text
 const SET_STARTUP: &Text
 const SET_SYSTEM: &Text
 const SET_THEME: &Text
+const SET_THIRD_ALLOW: &Text
+const SET_THIRD_ALLOW_TEXT: &Text
+const SET_THIRD_BLOCK: &Text
+const SET_THIRD_INCOGNITO: &Text
 const SET_THIRD_PARTY_NONE: &Text
 const SET_THIRD_PARTY_TEXT: &Text
 const SET_WEBM: &Text
 const SET_WEBM_TEXT: &Text
 const SHOW_ALL_DOWNLOADS: &Text
 const SHOW_BOOKMARKS_BAR: &Text
+const SITE_COOKIES: &Text
+const SITE_COOKIES_DEFAULT: &Text
+const SITE_COOKIES_KEPT: &Text
+const SITE_FIELD_HINT: &Text
 const STARTUP_CONTINUE: &Text
 const STARTUP_NEW_TAB: &Text
 const TAB_NEW_RIGHT: &Text
@@ -274,6 +288,7 @@ const UNPIN: &Text
 const UNSUPPORTED_TITLE: &Text
 const YESTERDAY: &Text
 const ZOOM: &Text
+const ZOOM_RESET: &Text
 enum Lang
 fn about(version: &str) -> String
 fn bytes(n: u64) -> String
@@ -302,6 +317,7 @@ fn http_text(host: &str) -> String
 fn lang() -> Lang
 fn omnibox_placeholder(engine: &str) -> String
 fn page_says(origin: &str) -> String
+fn percent(value: f32) -> String
 fn permission_short(k: u32) -> String
 fn pw_imported(added: usize, skipped: usize) -> String
 fn search_for(text: &str, engine: &str) -> String
@@ -309,6 +325,8 @@ fn search_with(engine: &str) -> String
 fn set_lang(l: Lang)
 fn set_lang_from_env()
 fn shortcut(keys: &str) -> String
+fn site_cookies(state: &str) -> String
+fn site_rule(host: &str, allow: bool) -> String
 fn storage_access_prompt(top: &str) -> String
 fn tls_version(v: &str) -> String
 fn tp_access(embedded: &str, top: &str, granted: bool) -> String
