@@ -10,7 +10,7 @@ use crate::hints::presentational_hints;
 use crate::limits::*;
 use crate::matching::{ElementState, MatchContext, Names, SIB_ADJACENT, SIB_BACKWARD, SIB_FORWARD, StateFlags, VisitedMode};
 use crate::properties::{ComputedStyle, Font, PropertyValue};
-use crate::registered::{Registration, Registry};
+use crate::registered::{Registration, Registry, UrlResolver};
 use crate::selector::PseudoElement;
 use crate::stylesheet::{FontFaceRule, KeyframesRule, StyleSheet};
 use crate::stylist::*;
@@ -216,6 +216,7 @@ pub struct StyleEngine {
     /// `CSS.registerProperty`.
     registry: Rc<Registry>,
     registered: Vec<Rc<Registration>>,
+    url_resolver: Option<UrlResolver>,
 }
 
 /// Numeracion de las pasadas, comun a todos los motores para que no se confundan.
@@ -784,6 +785,7 @@ impl StyleEngine {
             base: base_style(&device, &Registry::default()),
             registry: Rc::default(),
             registered: Vec::new(),
+            url_resolver: None,
             device,
             sheets: Vec::new(),
             next_sheet: 0,
@@ -1017,7 +1019,7 @@ impl StyleEngine {
         if stylist.properties.is_empty() && self.registered.is_empty() && self.registry.is_empty() {
             return;
         }
-        let registry = Registry::new(stylist.properties.iter().chain(&self.registered).cloned());
+        let registry = Registry::new(stylist.properties.iter().chain(&self.registered).cloned(), self.url_resolver.clone());
         if registry != *self.registry {
             self.registry = Rc::new(registry);
             self.base = base_style(&self.device, &self.registry);
@@ -1547,6 +1549,10 @@ impl StyleEngine {
     }
 
     /// Las propiedades registradas que valen ahora.
+    pub fn set_url_resolver(&mut self, resolver: UrlResolver) {
+        self.url_resolver = Some(resolver);
+    }
+
     pub fn registry(&self) -> Rc<Registry> {
         self.registry.clone()
     }

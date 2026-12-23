@@ -214,12 +214,16 @@
   // Los accesores perezosos de `lib.rs` pasan a ser las propiedades de siempre (solo donde los
   // hay: fuera de un contexto seguro no existen las de Web Locks).
   const P = W['Object.getPrototypeOf'](g);
-  const put = (o, k, v) => { const d = gopd(o, k); if (d !== undefined && d.get !== undefined) dp(o, k, { value: v, writable: true, configurable: true }); };
+  // Sin iteradores ni lecturas heredadas: la pagina ya ha podido cambiar los prototipos.
+  const put = (o, k, v) => { const d = gopd(o, k); if (d !== undefined && gopd(d, 'get') !== undefined) dp(o, k, { value: v, writable: true, configurable: true }); };
   if (P !== null) {
     put(P, 'BroadcastChannel', BroadcastChannel);
     put(P, 'LockManager', LockManager);
     put(P, 'Lock', Lock);
   }
+  put(g, 'BroadcastChannel', BroadcastChannel);
+  put(g, 'LockManager', LockManager);
+  put(g, 'Lock', Lock);
   const NAVIGATORS = ['Navigator', 'WorkerNavigator'];
   for (let i = 0; i < NAVIGATORS.length; i++) {
     const C = g[NAVIGATORS[i]];

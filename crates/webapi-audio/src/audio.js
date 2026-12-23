@@ -6,7 +6,7 @@
   'use strict';
   // Primordiales capturados al crear la ventana (`audio_boot.js`), antes que cualquier script de
   // la pagina: lo que esta cambie despues en los globales no llega aqui.
-  const { g, O, dp, gopd, apply, ownKeys, TE, RE, DOMEx, PromiseC, StringC, NumberC, MathFloor, MathCeil, MathFround, MathMin, MathMax, isFiniteF, MapC, mGet, mSet, mDel, WM, wmGet, wmSet, WS, wsHas, wsAdd, F32, U8, ABC, f32Set, f32Sub, f32Slice, abLenG, abDetachedG, isView, taLenG, tagSym, iterSym, ET, EventC, addEL, prevDef, clone, perfNow, perf, MediaEl, WorkletC, mForEach, idxOf, promReject, promResolve, hasOwnF, setProto } = P;
+  const { g, O, dp, gopd, apply, ownKeys, TE, RE, DOMEx, PromiseC, StringC, NumberC, MathFloor, MathCeil, MathFround, MathMin, MathMax, isFiniteF, MapC, mGet, mSet, mDel, WM, wmGet, wmSet, WS, wsHas, wsAdd, F32, U8, ABC, f32Set, f32Sub, f32Slice, abLenG, abDetachedG, isView, taLenG, tagSym, iterSym, ET, EventC, addEL, prevDef, clone, perfNow, perf, MediaEl, WorkletC, mForEach, idxOf, promReject, promResolve, hasOwnF, setProto, lazy } = P;
   const later = (f, ms) => N.later(f, ms || 0);
   const indexIn = (list, v) => apply(idxOf, list, [v]);
   const rejected = e => apply(promReject, PromiseC, [e]), resolved = () => apply(promResolve, PromiseC, []);
@@ -93,8 +93,9 @@
       dp(p, k, d);
     }
     dp(p, tagSym, { value: name, configurable: true });
-    // Lo que la pagina ya puso con ese nombre se queda.
-    if (!apply(hasOwnF, g, [name])) dp(g, name, { value: C, writable: true, configurable: true, enumerable: false });
+    // Lo que la pagina ya puso con ese nombre se queda; el accesor perezoso, no.
+    const own = gopd(g, name);
+    if (own === undefined || apply(wsHas, lazy, [own.get])) dp(g, name, { value: C, writable: true, configurable: true, enumerable: false });
   }
 
   // ---- AudioParam ----

@@ -6,7 +6,7 @@
 use crate::Layout;
 use crate::classify::is_scroller;
 use crate::fragment::frag_flag;
-use crate::query::ScrollMetrics;
+use crate::query::{Geometry, ScrollMetrics};
 use crate::tree::{NONE, Part, flag::OVERFLOW_TO_VIEWPORT};
 use rsm_css::ComputedStyle;
 use rsm_css::values::{AutoLength, Direction, ScrollSnapStop, SnapAlign, SnapAxis, WritingMode};
@@ -56,7 +56,7 @@ impl Layout {
         self.snap_style(node).is_some_and(|s| s.misc.scroll_snap_type.axis.is_some())
     }
 
-    fn snap_container(&self, node: NodeId) -> Option<Container> {
+    fn snap_container(&self, g: &Geometry, node: NodeId) -> Option<Container> {
         let style = self.snap_style(node)?;
         let ty = style.misc.scroll_snap_type;
         let axis = ty.axis?;
@@ -65,9 +65,9 @@ impl Layout {
             0
         } else {
             let b = self.tree.box_of(node)?;
-            self.geo().fragments(b).next()?
+            g.fragments(b).next()?
         };
-        let p = self.frag(placed).padding_box();
+        let p = self.frag_in(g, placed).padding_box();
         let vertical = style.text.writing_mode != WritingMode::HorizontalTb;
         let pad = |v: &AutoLength, base: f32| match v {
             AutoLength::Length(l) => l.resolve(base).max(0.0),
@@ -97,9 +97,8 @@ impl Layout {
 
     /// Las posiciones de ajuste de cada eje. `at` es la posicion buscada: en un eje solo cuentan
     /// las areas que se verian en el otro.
-    fn snap_positions(&self, c: &Container, m: &ScrollMetrics, at: (f32, f32)) -> Axes<Vec<Snap>> {
+    fn snap_positions(&self, geo: &Geometry, c: &Container, m: &ScrollMetrics, at: (f32, f32)) -> Axes<Vec<Snap>> {
         let mut out: Axes<Vec<Snap>> = [Vec::new(), Vec::new()];
-        let geo = self.geo();
         let end = geo.subtree_end(c.placed);
         let target = [at.0, at.1];
         let range = [(m.min_left, m.max_left), (0.0, m.max_top)];
@@ -181,10 +180,10 @@ impl Layout {
     pub fn snap_scroll(&mut self, node: NodeId, from: Option<(f32, f32)>, to: (f32, f32)) -> (f32, f32) {
         let m = self.scroll_metrics(node);
         let to = (to.0.clamp(m.min_left, m.max_left.max(m.min_left)), to.1.clamp(0.0, m.max_top.max(0.0)));
-        let Some(c) = self.snap_container(node) else {
+        let Some(c) = self.snap_container(self.geo(), node) else {
             return to;
         };
-        let at = self.snap_positions(&c, &m, to);
+        let at = self.snap_positions(self.geo(), &c, &m, to);
         let from = from.map(|f| [f.0, f.1]);
         let mut out = [to.0, to.1];
         let mut held: Snapped = [None, None];
@@ -206,24 +205,35 @@ impl Layout {
     /// Tras colocar de nuevo: cada contenedor sigue al elemento al que estaba ajustado y los
     /// `mandatory` quedan en una posicion de ajuste.
     pub(crate) fn resnap(&mut self) {
-        let containers: Vec<NodeId> = self
+        let root = self.tree.root;
+        let root_node = (root != NONE && self.tree.b(root).style.misc.scroll_snap_type.axis.is_some()).then(|| self.tree.b(root).node).flatten();
+        let mut containers: Vec<(NodeId, u32)> = self
             .tree
-            .boxes
+            .snaps
             .iter()
-            .filter(|b| b.part == Part::Element && b.style.misc.scroll_snap_type.axis.is_some() && is_scroller(&b.style))
-            .filter(|b| !b.is(OVERFLOW_TO_VIEWPORT))
-            .filter_map(|b| b.node)
+            .filter_map(|&n| Some((n, self.tree.box_of(n)?)))
+            .filter(|&(_, i)| {
+                let b = self.tree.b(i);
+                i != root && b.style.misc.scroll_snap_type.axis.is_some() && is_scroller(&b.style) && !b.is(OVERFLOW_TO_VIEWPORT)
+            })
             .collect();
-        let root = (self.tree.root != NONE).then(|| self.tree.b(self.tree.root)).filter(|b| b.style.misc.scroll_snap_type.axis.is_some()).and_then(|b| b.node);
-        for node in containers.into_iter().chain(root) {
-            let Some(c) = self.snap_container(node) else { continue };
-            let m = self.scroll_metrics(node);
+        containers.extend(root_node.map(|n| (n, root)));
+        if containers.is_empty() {
+            return;
+        }
+        // Una geometria de usar y tirar con cada contenedor y lo que tiene dentro: recolocar una
+        // pagina con un carrusel no coloca la pagina entera para las consultas.
+        let boxes: Vec<u32> = containers.iter().map(|c| c.1).collect();
+        let g = Geometry::build(self, Some(&boxes), &boxes);
+        for (node, _) in containers {
+            let Some(c) = self.snap_container(&g, node) else { continue };
+            let m = self.scroll_metrics_in(&g, node);
             let now = (m.left, m.top);
             let held = self.snapped.get(&node).copied().unwrap_or_default();
             if !c.mandatory && held == [None, None] {
                 continue;
             }
-            let at = self.snap_positions(&c, &m, now);
+            let at = self.snap_positions(&g, &c, &m, now);
             let mut out = [now.0, now.1];
             for axis in 0..2 {
                 if !c.on[axis] {
@@ -237,7 +247,8 @@ impl Layout {
                 };
             }
             if (out[0], out[1]) != now {
-                self.set_scroll(node, out[0], out[1]);
+                let x = out[0].clamp(m.min_left, m.max_left.max(m.min_left));
+                self.put_scroll(node, (x, out[1].clamp(0.0, m.max_top.max(0.0))));
             }
         }
     }

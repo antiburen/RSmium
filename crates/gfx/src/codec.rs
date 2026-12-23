@@ -289,6 +289,7 @@ pub fn encode(list: &DisplayList) -> Vec<u8> {
                             w.u8(9);
                             w.f(v);
                         }
+                        Filter::LuminanceToAlpha => w.u8(10),
                     }
                 }
             }
@@ -608,6 +609,7 @@ pub fn decode(data: &[u8], fonts: &dyn Fn(u64) -> Option<Font>) -> Result<Displa
                         7 => Filter::Opacity(r.f()?),
                         8 => Filter::Saturate(r.f()?),
                         9 => Filter::Sepia(r.f()?),
+                        10 => Filter::LuminanceToAlpha,
                         _ => return Err(DecodeError::BadValue),
                     };
                     filters.push(f);

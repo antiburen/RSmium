@@ -201,6 +201,8 @@ pub struct State {
     pub node_extra: HashMap<NodeId, crate::obj::NodeExtra>,
     /// Documentos secundarios (DOMParser, createHTMLDocument...): datos propios.
     pub docs: HashMap<NodeId, crate::obj::DocInfo>,
+    /// Documentos secundarios abiertos con `write`/`open`: lo escrito y los bytes ya analizados.
+    pub written: HashMap<NodeId, (String, usize)>,
     /// Documento propietario de raices separadas que no son del principal.
     pub owner_doc: HashMap<NodeId, NodeId>,
 }
@@ -245,6 +247,8 @@ pub struct Cx {
     pub realm: Cell<Option<rsm_js::RealmId>>,
     /// Documentos iniciales `about:blank` de sus marcos y, si esta ventana es uno, quien la contiene.
     pub blank: crate::blank::Blank,
+    /// Estado de las otras ventanas que ve esta; lo maneja `rsm-webapi-frames`.
+    pub frames: RefCell<Option<Box<dyn std::any::Any>>>,
     pub idb: crate::areas::IdbState,
     /// Estado de WebCrypto (operaciones en otros hilos); lo maneja `rsm-webapi-crypto`.
     pub crypto: RefCell<Option<Box<dyn std::any::Any>>>,
@@ -278,6 +282,7 @@ impl Cx {
                 layer_entries: 0,
                 node_extra: HashMap::new(),
                 docs: HashMap::new(),
+                written: HashMap::new(),
                 owner_doc: HashMap::new(),
             }),
             fin: Rc::default(),
@@ -300,6 +305,7 @@ impl Cx {
             cache: std::cell::OnceCell::new(),
             audio: std::cell::OnceCell::new(),
             coord: RefCell::new(None),
+            frames: RefCell::new(None),
             credentials: RefCell::new(None),
         }
     }
@@ -868,6 +874,7 @@ impl Cx {
         while let Some(n) = stack.pop() {
             s.node_extra.remove(&n);
             s.docs.remove(&n);
+            s.written.remove(&n);
             s.owner_doc.remove(&n);
             self.ce.forget(n);
             self.cv.forget(n);

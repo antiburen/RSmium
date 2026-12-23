@@ -273,7 +273,7 @@ pub struct Rooted {
 impl Rooted {
     /// Valor protegido. `rt` debe ser el runtime que creo la raiz.
     pub fn get(&self, rt: &Runtime) -> Value {
-        rt.roots.get(self.idx as usize).map_or(Value::UNDEFINED, |r| r.0)
+        rt.roots.get(self.idx as usize).map_or(Value::UNDEFINED, |r| r.value)
     }
 }
 impl Drop for Rooted {
@@ -513,8 +513,8 @@ impl Runtime {
         let free: Vec<u32> = std::mem::take(&mut *self.free_roots.borrow_mut());
         for i in free {
             if let Some(r) = self.roots.get_mut(i as usize) {
-                r.1 = 0;
-                r.0 = Value::UNDEFINED;
+                r.used = false;
+                r.value = Value::UNDEFINED;
                 self.spare_roots.push(i);
             }
         }
@@ -704,9 +704,10 @@ impl Runtime {
     }
     /// Retira `realm` (como el documento de un marco que se quita): su codigo sigue funcionando
     /// mientras algo de fuera alcance alguno de sus objetos, y cuando nada lo alcanza el
-    /// recolector lo suelta entero. Las raices ([`Runtime::root`]) a objetos suyos y sus clases
-    /// del anfitrion no lo mantienen vivo: si se suelta, esos valores dejan de ser validos y
-    /// llamar a una funcion suya que siguiera a mano lanza TypeError. Devuelve si existia.
+    /// recolector lo suelta entero. Las raices creadas con el activo ([`Runtime::root`]) y sus
+    /// clases del anfitrion no lo mantienen vivo; las creadas con otro realm activo si, aunque
+    /// apunten a un objeto suyo. Si se suelta, sus raices dejan de ser validas y el anfitrion se
+    /// entera con [`Runtime::take_released_realms`]. Devuelve si existia.
     pub fn remove_realm(&mut self, realm: RealmId) -> bool {
         if !self.realm_is_alive(realm) || !self.realm_current_gen(realm) {
             return false;
@@ -715,6 +716,11 @@ impl Runtime {
             self.detached.push(realm.0);
         }
         true
+    }
+    /// Los realms retirados que el recolector ha soltado desde la llamada anterior, para que el
+    /// anfitrion suelte lo que guarde de ellos.
+    pub fn take_released_realms(&mut self) -> Vec<RealmId> {
+        std::mem::take(&mut self.released)
     }
     /// El realm existe y no se ha pedido retirarlo.
     pub fn realm_is_alive(&self, realm: RealmId) -> bool {
@@ -787,7 +793,7 @@ impl Runtime {
             crate::runtime::RealmSlot::Gone => None,
         }
     }
-    fn realm_id(&self, r: u16) -> RealmId {
+    pub(crate) fn realm_id(&self, r: u16) -> RealmId {
         RealmId(r, self.realm_gens.get(r as usize).copied().unwrap_or(0))
     }
     /// El identificador es del realm que ocupa ahora su hueco.
@@ -1418,17 +1424,29 @@ impl Runtime {
         self.call(f, this, args)
     }
 
+    // ---- limites ----
+    /// Cambia el limite del monton (como [`Limits::heap_bytes`]): un agente lo sube segun cuantos
+    /// documentos comparten su runtime. Si se baja por debajo de lo usado, la siguiente reserva
+    /// recolecta y, si no basta, falla con `RangeError`.
+    pub fn set_heap_limit(&mut self, bytes: usize) {
+        self.limits.heap_bytes = bytes;
+        self.heap.base_limit = bytes;
+        self.heap.limit = bytes;
+        self.pressure_floor = 0;
+    }
+
     // ---- raices ----
     /// Protege `v` frente al GC hasta que se suelte la raiz devuelta.
     pub fn root(&mut self, v: Value) -> Rooted {
         self.drain_roots();
+        let root = crate::runtime::Root { value: v, owner: self.heap.realm, used: true };
         let idx = match self.spare_roots.pop() {
             Some(i) => {
-                self.roots[i as usize] = (v, 1);
+                self.roots[i as usize] = root;
                 i
             }
             None => {
-                self.roots.push((v, 1));
+                self.roots.push(root);
                 self.roots.len() as u32 - 1
             }
         };

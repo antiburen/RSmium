@@ -291,6 +291,37 @@ pub(crate) fn insert(cx: &Cx, rt: &mut Runtime, node: NodeId, parent: NodeId, ch
     Ok(())
 }
 
+/// Copia los nodos de un documento analizado aparte como hijos de `into`, sin pasos de
+/// insercion ni registros de mutacion: es para documentos que no se pintan ni cargan nada.
+pub fn copy_children(cx: &Cx, src: &Document, into: NodeId) {
+    let mut d = cx.doc_mut();
+    let mut templates = Vec::new();
+    let mut stack = vec![(src.root(), into)];
+    while let Some((s, t)) = stack.pop() {
+        let kids: Vec<NodeId> = src.children(s).collect();
+        for k in kids {
+            let mut data = src.get(k).map(|x| x.data.clone()).unwrap_or(NodeData::DocumentFragment);
+            let tc = if let NodeData::Element(e) = &mut data { e.template_contents.take() } else { None };
+            let c = d.create(data);
+            let _ = d.append(t, c);
+            if let Some(content) = tc {
+                let f = d.create(NodeData::DocumentFragment);
+                if let Some(e) = d.element_mut(c) {
+                    e.template_contents = Some(f);
+                }
+                templates.push((f, c));
+                stack.push((content, f));
+            }
+            stack.push((k, c));
+        }
+    }
+    drop(d);
+    let mut s = cx.s.borrow_mut();
+    for (f, t) in templates {
+        s.template_of.insert(f, t);
+    }
+}
+
 /// "append".
 pub fn append(cx: &Cx, rt: &mut Runtime, node: NodeId, parent: NodeId) -> Res<()> {
     pre_insert(cx, rt, node, parent, None)
@@ -313,7 +344,7 @@ pub(crate) fn remove(cx: &Cx, rt: &mut Runtime, node: NodeId, suppress: bool) ->
     let was_connected = is_connected(&cx.doc(), node);
     cx.doc_mut().detach(node);
     if was_connected {
-        crate::fullscreen::after_remove(cx);
+        (crate::areas::areas().fullscreen_after_remove)(cx);
     }
     {
         let main_root = cx.doc().root();
@@ -515,6 +546,13 @@ pub(crate) fn char_data(doc: &Document, n: NodeId) -> Option<String> {
 }
 
 /// `textContent` (setter) y equivalentes: reemplaza los hijos por un texto.
+/// Quita todos los hijos del documento (los pasos de `document.open()`).
+#[doc(hidden)] // para rsm-webapi-frames
+pub fn clear_document(cx: &Cx, rt: &mut Runtime) -> Res<()> {
+    let root = cx.doc().root();
+    replace_all(cx, rt, None, root)
+}
+
 pub(crate) fn string_replace_all(cx: &Cx, rt: &mut Runtime, parent: NodeId, text: &str) -> Res<()> {
     let node = if text.is_empty() {
         None
