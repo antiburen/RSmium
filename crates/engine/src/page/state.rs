@@ -67,7 +67,32 @@ impl Doc {
             if first_complete {
                 self.js(|w| w.fire_load());
                 self.drain(host);
+                self.restore_position(true);
             }
+        }
+    }
+
+    /// Vuelve a donde estaba la entrada del historial que se carga: al acabar de leer el
+    /// documento y, con `last`, otra vez al terminar la carga (las imagenes pueden haberlo
+    /// alargado). Si mientras tanto el usuario o la pagina se han movido, se deja como esta.
+    pub(crate) fn restore_position(&mut self, last: bool) {
+        let Some((x, y)) = self.restore_scroll else { return };
+        let now = self.now();
+        self.view.flush(self.dom.doc(), now);
+        let doc = self.dom.doc();
+        let at = self.view.root_scroll(doc);
+        // La primera vez manda sobre el fragmento de la URL.
+        let untouched = match self.restored_at {
+            Some(then) => at == then,
+            None => at == (0.0, 0.0) || self.url.fragment().is_some(),
+        };
+        if let Some(root) = doc.document_element().filter(|_| untouched) {
+            self.fragment_pending = false;
+            self.view.scroll_to(doc, root, x, y);
+            self.restored_at = Some(self.view.root_scroll(doc));
+        }
+        if last || !untouched {
+            self.restore_scroll = None;
         }
     }
 
@@ -169,6 +194,9 @@ impl Doc {
             let u = self.url.clone();
             self.view.flush(self.dom.doc(), now);
             self.go_to_fragment(&u);
+        }
+        if self.parsed && self.restored_at.is_none() {
+            self.restore_position(false);
         }
         let mut next: Option<Instant> = None;
         let mut wake = |t: Option<Instant>| next = [next, t].into_iter().flatten().min();

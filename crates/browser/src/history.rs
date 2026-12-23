@@ -4,7 +4,7 @@
 //! que se guarda lleva direcciones y titulos, como `history.state`.
 
 use crate::app::tab::{Entry, Tab, Transition};
-use rsm_protocol::{Bytes, HistoryItem, HistoryView};
+use rsm_protocol::{Bytes, HistoryItem, HistoryView, PageId};
 use rsm_url::{Origin, Url};
 
 /// Entradas de una pestaña.
@@ -31,6 +31,8 @@ pub struct EntryState {
     /// Atras y adelante de la interfaz no se paran en ella: la pagina anadio otra entrada sin que
     /// el usuario hubiera hecho nada en su documento (como Chrome, contra quien atrapa el boton).
     pub skip: bool,
+    /// Desplazamiento del documento, para volver a el.
+    pub scroll: (f32, f32),
 }
 
 /// El recorrido que se le ha pedido a un documento y aun puede cancelar.
@@ -77,6 +79,10 @@ impl Tab {
             _ => None,
         };
         let reload = matches!(transition, Transition::Reload | Transition::BackForward(_));
+        // Volver a la misma direccion devuelve donde se estaba, tenga o no origen.
+        if let Some(old) = old.filter(|old| reload && old.url == e.url) {
+            e.state.scroll = old.state.scroll;
+        }
         if let Some(old) = old.filter(|old| same_origin(old, e))
             && e.state.key.is_empty()
         {
@@ -111,6 +117,8 @@ impl Tab {
         let current = self.entry();
         let title = current.map(|e| e.title.clone()).unwrap_or_default();
         state.origin = current.and_then(|e| e.state.origin.clone());
+        // Sigue donde estaba.
+        state.scroll = current.map_or((0.0, 0.0), |e| e.state.scroll);
         match current {
             // Al sustituir, la clave es la de la entrada; una nueva no repite la de otra.
             Some(e) if replace => state.key.clone_from(&e.state.key),
@@ -175,6 +183,26 @@ impl Tab {
         view
     }
 
+    /// El documento de `page` esta desplazado hasta `at`: es lo de la entrada actual.
+    pub(crate) fn note_scroll(&mut self, page: PageId, at: (f32, f32)) {
+        if let Some(e) = self.index.and_then(|i| self.entries.get_mut(i)).filter(|e| e.doc.is_some_and(|d| d.0 == page)) {
+            e.state.scroll = at;
+        }
+    }
+
+    /// Quita del atras y adelante las entradas que no son la actual y cumplen `gone`.
+    pub(crate) fn forget_entries(&mut self, gone: impl Fn(&Entry) -> bool) {
+        let Some(at) = self.index else { return };
+        let (mut i, mut before) = (0, 0);
+        self.entries.retain(|e| {
+            let keep = i == at || !gone(e);
+            before += usize::from(keep && i < at);
+            i += 1;
+            keep
+        });
+        self.index = Some(before);
+    }
+
     /// El historial tal como lo ve el documento actual.
     pub(crate) fn history_view(&self) -> HistoryView {
         self.index.map_or_else(HistoryView::default, |i| Tab::view_of(&self.entries, i))
@@ -196,6 +224,7 @@ impl Tab {
         for (i, item) in view.entries.iter_mut().enumerate() {
             item.same_document = i == view.current as usize;
         }
+        view.scroll = matches!(transition, Transition::Reload | Transition::BackForward(_)).then_some(e.state.scroll);
         view.kind = match transition {
             Transition::BackForward(_) => 3,
             Transition::Reload => 2,
@@ -472,6 +501,30 @@ mod tests {
         assert_eq!(t.cancel_traversal(&key(&t, 2)), None);
         assert_eq!(t.cancel_traversal(&key(&t, 1)), None);
         assert_eq!(t.index, Some(1));
+    }
+
+    #[test]
+    fn scroll_returns_only_to_the_same_address_and_forgetting_keeps_the_current_entry() {
+        let mut t = tab(&["https://a.test/1", "https://a.test/2", "https://a.test/3"]);
+        t.note_scroll(1, (0.0, 30.0));
+        assert_eq!(t.entries[2].state.scroll, (0.0, 30.0));
+        // Lo que diga otra pagina no es de la entrada actual.
+        t.note_scroll(7, (0.0, 99.0));
+        assert_eq!(t.entries[2].state.scroll, (0.0, 30.0));
+        let back = t.history_view_after(&entry("https://a.test/3", 4), Transition::Reload, false);
+        assert_eq!(back.scroll, Some((0.0, 0.0)), "sin preparar no hereda nada");
+        let mut same = entry("https://a.test/3", 4);
+        t.prepare_entry(&mut same, Transition::Reload, false);
+        assert_eq!(t.history_view_after(&same, Transition::Reload, false).scroll, Some((0.0, 30.0)));
+        assert_eq!(t.history_view_after(&same, Transition::Link, false).scroll, None);
+        // Redirigida a otra direccion, empieza arriba.
+        let mut other = entry("https://a.test/4", 5);
+        t.prepare_entry(&mut other, Transition::Reload, false);
+        assert_eq!(other.state.scroll, (0.0, 0.0));
+        t.index = Some(1);
+        t.forget_entries(|_| true);
+        assert_eq!((t.entries.len(), t.index), (1, Some(0)));
+        assert_eq!(t.entries[0].url.as_str(), "https://a.test/2");
     }
 
     #[test]

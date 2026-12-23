@@ -633,6 +633,10 @@ impl Window {
     pub fn dom_content_loaded(&self) -> bool {
         self.cx.page.borrow().scripts.dcl_fired
     }
+    /// `history.scrollRestoration` es `manual`: la pagina pone ella el desplazamiento.
+    pub fn scroll_restoration_manual(&self) -> bool {
+        self.cx.page.borrow().scroll_restoration_manual
+    }
     /// Todos los recursos cargaron: `readyState` `complete`, `load` y `pageshow`. Solo la
     /// primera vez: lo que un script cargue despues no repite los avisos.
     pub fn fire_load(&mut self) {

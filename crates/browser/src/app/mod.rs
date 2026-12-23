@@ -853,7 +853,7 @@ impl App {
             if sess != self.s.profile.session {
                 self.s.profile.save_session(sess);
             }
-            self.save_tab_storage();
+            self.save_tab_data();
         }
     }
 
@@ -973,7 +973,7 @@ impl App {
             && self.s.profile.settings.startup == profile::STARTUP_CONTINUE
             && !self.s.profile.session.is_empty();
         if restore {
-            let saved = self.s.profile.session_storage.clone();
+            let saved = self.saved_tab_data();
             for (k, sw) in self.s.profile.session.clone().iter().enumerate() {
                 self.restore_window(el, sw, k, &saved);
             }
@@ -1014,19 +1014,14 @@ impl App {
     }
 
     /// `k`: su posicion en la sesion, para lo que `saved` tiene de cada pestana.
-    fn restore_window(&mut self, el: &EventLoop, sw: &SessionWindow, k: usize, saved: &[profile::SessionArea]) {
+    fn restore_window(&mut self, el: &EventLoop, sw: &SessionWindow, k: usize, saved: &crate::session_store::SavedTabs) {
         let Some(w) = self.create_window(el, false) else { return };
         for (i, st) in sw.tabs.iter().enumerate() {
             let Ok(url) = Url::parse(&st.url) else { continue };
             let t = self.new_tab(w, i, false);
             let tab = &mut self.windows[w].tabs[t];
             tab.pinned = st.pinned;
-            crate::session_store::restore(tab, saved, k, i, &st.url);
-            tab.commit_entry(
-                Entry { url: url.clone(), title: st.title.clone(), favicon: None, post: false, doc: None, state: Default::default() },
-                Transition::Generated,
-                false,
-            );
+            saved.restore(tab, k, i, st, &url);
             // Sin cargar: las delanteras las carga `load_restored` y las demas, al activarlas.
             tab.view = match Internal::from_url(&url) {
                 Some(i) => View::Internal(i),
@@ -1657,7 +1652,7 @@ impl App {
             (!origin.is_opaque()).then(|| permissions::saved(&self.s.profile.settings, &self.s.incog_permissions, incog, &origin.serialize(), kind)).flatten();
         self.s.procs.set_clipboard_permission(page, decided);
         self.s.procs.tab_page(self.windows[w].tabs[t].id, page);
-        self.s.procs.set_session_storage(page, self.windows[w].tabs[t].storage.clone());
+        self.s.procs.set_session_storage(page, self.windows[w].tabs[t].storage_for_page());
         let kind = self.windows[w].tabs[t].nav.as_ref().map_or(0, |n| match n.transition {
             Transition::Reload => 1,
             Transition::BackForward(_) => 2,
@@ -1762,6 +1757,7 @@ impl App {
             | PageEvent::HistoryTraverse { page, .. }
             | PageEvent::HistoryTraverseCanceled { page, .. }
             | PageEvent::NavigationState { page, .. }
+            | PageEvent::Scrolled { page, .. }
             | PageEvent::Reload { page }
             | PageEvent::Download { page, .. }
             | PageEvent::Audible { page, .. }
@@ -1990,6 +1986,7 @@ impl App {
                 }
             }
             PageEvent::NavigationState { state, .. } => self.windows[w].tabs[t].hold_navigation_state(state),
+            PageEvent::Scrolled { x, y, .. } => self.windows[w].tabs[t].note_scroll(page, (x, y)),
             PageEvent::TextInput { editable, caret, .. } => {
                 if active {
                     let win = &self.windows[w];
@@ -2303,6 +2300,7 @@ impl App {
             Cmd::DuplicateTab(i) => {
                 if let Some(u) = self.windows[w].tabs.get(i).and_then(|t| t.url().cloned()) {
                     let t = self.new_tab(w, i + 1, true);
+                    self.windows[w].tabs[t].storage.copy_from(&self.windows[w].tabs[i].storage);
                     match Internal::from_url(&u) {
                         Some(int) => self.navigate_internal(w, t, int, Transition::Typed),
                         None => self.navigate(w, t, u, Transition::Typed, None),
@@ -2379,9 +2377,7 @@ impl App {
                     clear_cookies(&ctx.client, &site);
                     ctx.client.cache().clear_matching(&site);
                     ctx.storage.clear_host(&host);
-                    for t in self.windows.iter().filter(|w| w.incognito == incog).flat_map(|w| &w.tabs) {
-                        t.storage.clear_host(&host);
-                    }
+                    self.forget_tab_data(incog, &host);
                     self.s.procs.idb.clear(incog, |p, o, _| crate::idb::host_of(p) == host || crate::idb::host_of(o) == host);
                     let h = host.clone();
                     self.s.procs.cache.clear(incog, move |p, o, _| crate::idb::host_of(p) == h || crate::idb::host_of(o) == h);
@@ -2462,7 +2458,7 @@ impl App {
                 client.cookies().set_keep_session(v == crate::profile::STARTUP_CONTINUE);
                 let _ = client.flush();
                 if self.windows.iter().any(|w| !w.incognito) {
-                    self.save_tab_storage();
+                    self.save_tab_data();
                 }
             }
             SettingChange::AskDownload(v) => st.ask_download_location = v,
@@ -2623,6 +2619,7 @@ impl App {
             self.s.profile.history.clear_since(since);
             self.s.profile.dirty_history = true;
             self.s.closed.retain(|c| c.incognito);
+            self.forget_tab_history();
         }
         let ctx = self.s.ctx(incognito).clone();
         let filter = rsm_net::ClearFilter::since(since);
@@ -2634,7 +2631,7 @@ impl App {
             // `localStorage` no guarda fechas: se borra entero. IndexedDB, por el ultimo cambio de
             // cada origen.
             ctx.storage.clear();
-            self.windows.iter().filter(|w| w.incognito == incognito).flat_map(|w| &w.tabs).for_each(|t| t.storage.clear());
+            self.clear_tab_data(incognito);
             self.s.procs.idb.clear(incognito, |_, _, modified| modified >= since);
             self.s.procs.cache.clear(incognito, move |_, _, modified| modified >= since);
             // Sin fechas, como `localStorage`: se van todos.

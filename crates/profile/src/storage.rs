@@ -9,7 +9,7 @@ pub const QUOTA: usize = 5 << 20;
 /// Areas maximas.
 pub const MAX_AREAS: usize = 10_000;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Area {
     items: BTreeMap<String, String>,
     bytes: usize,
@@ -98,6 +98,15 @@ impl LocalStorage {
         let mut v: Vec<String> = self.lock().areas.iter().filter(|a| !a.1.items.is_empty()).map(|a| a.0.1.clone()).collect();
         v.sort();
         v
+    }
+
+    /// Deja aqui una copia de lo que hay en `other`: el `sessionStorage` de una pestana duplicada o
+    /// de una ventana que abre otra.
+    pub fn copy_from(&self, other: &LocalStorage) {
+        let areas = other.lock().areas.clone();
+        let mut g = self.lock();
+        g.areas = areas;
+        g.changed();
     }
 
     /// Claves y valores del area (`partition`, `origin`).

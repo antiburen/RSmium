@@ -171,6 +171,8 @@ pub struct Runner {
     /// `esperar_permiso`: hasta que la pestana tenga estas preguntas de permiso, o el tope.
     wait_permission: Option<(usize, Instant)>,
     wait_storage: Option<(String, Instant)>,
+    /// `esperar_desplazamiento`: el que el navegador tiene anotado de la entrada activa, y plazo.
+    wait_scroll: Option<(f32, Instant)>,
     /// `esperar_sesion` y `esperar_pestanas`: hasta que la sesion guardada, o las ventanas
     /// abiertas, se describan asi.
     wait_tabs: Option<(String, bool, Instant)>,
@@ -236,6 +238,7 @@ impl Runner {
             leave_log: None,
             wait_permission: None,
             wait_storage: None,
+            wait_scroll: None,
             wait_tabs: None,
             wait_hung: None,
             wait_notice: None,
@@ -712,6 +715,17 @@ impl Runner {
                 return true;
             }
         }
+        if let Some((y, limit)) = self.wait_scroll {
+            let w = self.window.min(app.windows.len().saturating_sub(1));
+            let have = app.windows.get(w).and_then(|x| x.tab().entry()).map(|e| e.state.scroll.1);
+            if have != Some(y) && now < limit {
+                return false;
+            }
+            self.wait_scroll = None;
+            if have != Some(y) && self.gave_up(&format!("el desplazamiento anotado es {have:?}, no {y}")) {
+                return true;
+            }
+        }
         if let Some((want, open, limit)) = &self.wait_tabs {
             let have = if *open {
                 open_tabs(app)
@@ -955,6 +969,13 @@ impl Runner {
                     self.wait_hung = Some((cmd == "esperar_colgada", now + Duration::from_secs(secs)));
                     return false;
                 }
+                "esperar_desplazamiento" => {
+                    // `esperar_desplazamiento <y> [segundos]`: hasta que el renderer lo haya dicho.
+                    let y = args.first().and_then(|a| a.parse().ok()).unwrap_or(0.0);
+                    let secs = args.get(1).and_then(|a| a.parse::<u64>().ok()).unwrap_or(180).clamp(1, 600);
+                    self.wait_scroll = Some((y, now + Duration::from_secs(secs)));
+                    return false;
+                }
                 "esperar_almacen" => {
                     // `esperar_almacen <valor> [segundos]`: hasta que el `sessionStorage` de la pestana
                     // (el que guarda el navegador) tenga ese valor.
@@ -1093,6 +1114,7 @@ impl Runner {
                         "salir_navegador" => Some(Cmd::Exit),
                         "nueva_ventana" => Some(Cmd::NewWindow),
                         "fijar" => Some(Cmd::PinTab(app.windows[w].active)),
+                        "duplicar" => Some(Cmd::DuplicateTab(app.windows[w].active)),
                         "nueva_incognito" => Some(Cmd::NewIncognito),
                         "recargar" => Some(Cmd::Reload),
                         "permitir" => Some(Cmd::PermissionReply(true)),

@@ -206,6 +206,28 @@ let n = 0;
 onclick = e => {{ if (++n === 1) {{ e.preventDefault(); window.open('/quien?script'); }} }};
 </script>"#
         ),
+        // `sessionStorage` de las ventanas que abre una pagina.
+        "/almacen" => format!(
+            r#"<!doctype html><title>listo</title>{BIG}<button id=go>abrir</button><script>{DIO}
+sessionStorage.setItem('k', 'a');
+let n = 0;
+const enlace = (rel, q) => {{ const a = document.createElement('a'); a.href = '/ve?' + q; a.target = '_blank'; a.rel = rel; document.body.append(a); a.click(); }};
+go.onclick = () => {{
+  n++;
+  // Lo escrito justo antes de abrirla tambien va en la copia.
+  if (n === 1) {{ sessionStorage.setItem('k', 'b'); window.open('/ve?abierta'); }}
+  if (n === 2) window.open('/ve?sin', '_blank', 'noopener');
+  if (n === 3) enlace('opener', 'rel');
+  if (n === 4) enlace('', 'enlace');
+  if (n === 5) dio('ve', 'madre', sessionStorage.getItem('k')).finally(() => document.title = 'madre');
+}};
+</script>"#
+        ),
+        // Cuenta lo que ve y lo cambia: es una copia, no lo de la madre.
+        "/ve" => format!(
+            r#"<!doctype html><title>cargando</title><script>{DIO} const q = location.search.slice(1), v = sessionStorage.getItem('k') || 'nada';
+sessionStorage.setItem('k', 'hija'); dio('ve', q, v).finally(() => document.title = q + '_' + v);</script>"#
+        ),
         "/quien" => format!(
             r#"<!doctype html><script>{DIO} const q = location.search.slice(1); dio('quien', q, origin).finally(() => document.title = q);</script>"#
         ),
@@ -490,6 +512,29 @@ fn a_popup_of_a_sandboxed_frame_inherits_its_sandbox() {
     let mut answers = s.answers();
     answers.sort();
     assert_eq!(answers, ["quien/enlace/null", "quien/script/null"], "{log}");
+}
+
+/// Como Chrome: la ventana que conoce a quien la abrio (`window.open`, `rel=opener`) estrena una
+/// copia de su `sessionStorage`, y una pestana duplicada tambien; con `noopener`, o desde un
+/// enlace a `_blank` sin `rel`, empieza vacia.
+#[test]
+fn a_window_with_opener_and_a_duplicated_tab_copy_session_storage() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let s = sites();
+    let back = "tecla ctrl+1\nesperar 300\n";
+    let script = [
+        open(s.port, "/almacen", "listo"),
+        format!("clic 200 300\nesperar_titulo abierta_b 120\norden duplicar\nesperar_titulo abierta_hija 120\n{back}"),
+        format!("clic 200 300\nesperar_titulo sin_nada 120\n{back}clic 200 300\nesperar_titulo rel_b 120\n{back}"),
+        format!("clic 200 300\nesperar_titulo enlace_nada 120\n{back}clic 200 300\nesperar_titulo madre 120\nsalir\n"),
+    ];
+    let log = run("almacen", &script.concat());
+    let mut answers = s.answers();
+    answers.sort();
+    let want = ["ve/abierta/b", "ve/abierta/hija", "ve/enlace/nada", "ve/madre/b", "ve/rel/b", "ve/sin/nada"];
+    assert_eq!(answers, want, "{log}");
 }
 
 /// `top.close()` desde un marco del mismo agente lo decide el `sandbox` del marco.

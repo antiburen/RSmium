@@ -6,7 +6,7 @@
 //! perfil en disco: nada de esto se escribe.
 
 use rsm_protocol::wire::{DecodeError, Reader, Wire, Writer};
-use rsm_protocol::wire_struct;
+use rsm_protocol::{Bytes, wire_struct};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -226,6 +226,10 @@ pub struct History {
 }
 
 impl History {
+    pub fn contains(&self, url: &str) -> bool {
+        self.index.contains_key(url)
+    }
+
     pub fn from_entries(mut entries: Vec<HistoryEntry>) -> History {
         let limit = now() - HISTORY_MAX_AGE;
         entries.retain(|e| e.last_visit >= limit && e.url.len() <= 8192);
@@ -340,6 +344,38 @@ wire_struct! {
     }
 }
 
+wire_struct! {
+    /// Una entrada del historial de una pestana de la sesion.
+    pub struct SessionEntry {
+        pub url: String,
+        pub title: String,
+        /// La identidad que le ve la Navigation API.
+        pub key: String,
+        pub id: String,
+        /// Origen del documento que la cargo, serializado, si no es el de su URL.
+        pub origin: Option<String>,
+        /// Estado de la Navigation API y `history.state`, serializados: vienen de la pagina y se
+        /// tratan como tales al leerlos.
+        pub state: Bytes,
+        pub history_state: Bytes,
+        pub scroll: (f32, f32),
+        /// Atras y adelante de la interfaz no se paran en ella.
+        pub skip: bool,
+    }
+}
+
+wire_struct! {
+    /// Atras y adelante de la pestana `tab` de la ventana `window` de la sesion, que estaba en
+    /// `url`: la entrada `current`.
+    pub struct SessionBack {
+        pub window: u32,
+        pub tab: u32,
+        pub url: String,
+        pub entries: Vec<SessionEntry>,
+        pub current: u32,
+    }
+}
+
 pub const DL_IN_PROGRESS: u8 = 0;
 pub const DL_COMPLETE: u8 = 1;
 pub const DL_FAILED: u8 = 2;
@@ -367,8 +403,12 @@ pub struct Profile {
     pub bookmarks: Vec<Bookmark>,
     pub downloads: Vec<DownloadRecord>,
     pub session: Vec<SessionWindow>,
-    /// Solo con «continuar donde lo dejaste» ([`Profile::save_session_storage`]).
-    pub session_storage: Vec<SessionArea>,
+    /// El atras y adelante y el `sessionStorage` de las pestanas de la sesion van en archivos aparte
+    /// que no se quedan en memoria: solo se leen al restaurar. Resumen de lo escrito del primero,
+    /// para no reescribirlo igual (`None`: no hay archivo).
+    session_back_sum: Option<u64>,
+    /// Hay archivo del segundo.
+    session_storage_file: bool,
     pub dirty_settings: bool,
     pub dirty_history: bool,
     pub dirty_bookmarks: bool,
@@ -381,12 +421,17 @@ const F_BOOKMARKS: &str = "marcadores.bin";
 const F_SESSION: &str = "sesion.bin";
 const F_DOWNLOADS: &str = "descargas.bin";
 const F_SESSION_STORAGE: &str = "sesion-almacen.bin";
+const F_SESSION_BACK: &str = "sesion-historial.bin";
+/// Formato de ese archivo, delante de su contenido: se cambia con sus campos, y uno de otro
+/// formato no se lee (la sesion vuelve sin historial, sin perder pestanas).
+const SESSION_BACK_FORMAT: u16 = 1;
 pub const F_STORAGE: &str = "almacenamiento.bin";
 const E_HISTORY: &[u8] = b"rsmium-historial-v1";
 const E_BOOKMARKS: &[u8] = b"rsmium-marcadores-v1";
 const E_SESSION: &[u8] = b"rsmium-sesion-v1";
 const E_DOWNLOADS: &[u8] = b"rsmium-descargas-v1";
 const E_SESSION_STORAGE: &[u8] = b"rsmium-sesion-almacen-v1";
+const E_SESSION_BACK: &[u8] = b"rsmium-sesion-historial-v1";
 pub const E_STORAGE: &[u8] = b"rsmium-almacenamiento-v1";
 
 /// Carpeta de perfil por defecto: `<datos locales>\RSmium\Perfil`.
@@ -404,7 +449,8 @@ impl Profile {
             bookmarks: Vec::new(),
             downloads: Vec::new(),
             session: Vec::new(),
-            session_storage: Vec::new(),
+            session_back_sum: None,
+            session_storage_file: false,
             dirty_settings: false,
             dirty_history: false,
             dirty_bookmarks: false,
@@ -448,11 +494,9 @@ impl Profile {
         {
             p.session = v;
         }
-        if let Some(d) = load_file(&dir.join(F_SESSION_STORAGE), Some(E_SESSION_STORAGE))
-            && let Ok(v) = decode::<Vec<SessionArea>>(&d)
-        {
-            p.session_storage = v;
-        }
+        // Sin leerlos: el resumen de uno que ya estaba no se conoce y se reescribe.
+        p.session_back_sum = dir.join(F_SESSION_BACK).exists().then_some(0);
+        p.session_storage_file = dir.join(F_SESSION_STORAGE).exists();
         p
     }
 
@@ -502,16 +546,52 @@ impl Profile {
         self.session = windows;
     }
 
+    /// El atras y adelante de las pestanas de la sesion guardada.
+    pub fn read_session_back(&self) -> Vec<SessionBack> {
+        let data = self.dir.as_ref().and_then(|d| load_file(&d.join(F_SESSION_BACK), Some(E_SESSION_BACK)));
+        let file = data.and_then(|d| decode::<(u16, Vec<SessionBack>)>(&d).ok());
+        file.filter(|f| f.0 == SESSION_BACK_FORMAT).map(|f| f.1).unwrap_or_default()
+    }
+
+    /// Guarda el atras y adelante de las pestanas de la sesion, cifrado; vacio, borra el archivo.
+    pub fn save_session_back(&mut self, back: &[SessionBack]) {
+        let Some(dir) = &self.dir else { return };
+        let path = dir.join(F_SESSION_BACK);
+        if back.is_empty() {
+            if self.session_back_sum.take().is_some() {
+                let _ = std::fs::remove_file(path);
+            }
+            return;
+        }
+        let data = encode(&(SESSION_BACK_FORMAT, back.to_vec()));
+        let mut hasher = std::hash::DefaultHasher::new();
+        std::hash::Hash::hash(&data, &mut hasher);
+        let sum = std::hash::Hasher::finish(&hasher);
+        if self.session_back_sum != Some(sum) && save_file(&path, Some(E_SESSION_BACK), &data).is_ok() {
+            self.session_back_sum = Some(sum);
+        }
+    }
+
+    /// El `sessionStorage` de las pestanas de la sesion guardada.
+    pub fn read_session_storage(&self) -> Vec<SessionArea> {
+        let data = self.dir.as_ref().and_then(|d| load_file(&d.join(F_SESSION_STORAGE), Some(E_SESSION_STORAGE)));
+        data.and_then(|d| decode(&d).ok()).unwrap_or_default()
+    }
+
+    pub fn has_session_storage(&self) -> bool {
+        self.session_storage_file
+    }
+
     /// Cifrado, como la sesion; sin nada que guardar, el archivo se borra.
-    pub fn save_session_storage(&mut self, areas: Vec<SessionArea>) {
+    pub fn save_session_storage(&mut self, areas: &[SessionArea]) {
         let Some(dir) = &self.dir else { return };
         let path = dir.join(F_SESSION_STORAGE);
         if areas.is_empty() {
             let _ = std::fs::remove_file(&path);
+            self.session_storage_file = false;
         } else {
-            let _ = save_file(&path, Some(E_SESSION_STORAGE), &encode(&areas));
+            self.session_storage_file = save_file(&path, Some(E_SESSION_STORAGE), &encode(&areas.to_vec())).is_ok() || self.session_storage_file;
         }
-        self.session_storage = areas;
     }
 
     pub fn save_storage(&self, items: Vec<(String, String, String, String)>) {

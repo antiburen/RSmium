@@ -5,7 +5,16 @@ use crate::credentials::{
 
 fn history_view() -> HistoryView {
     let item = HistoryItem { key: "k".into(), id: "i".into(), url: "https://a.example/".into(), same_document: true, state: Bytes(vec![1]) };
-    HistoryView { entries: vec![item.clone()], current: 0, position: 1, length: 2, history_state: Bytes(vec![2]), from: Some(item), kind: 3 }
+    HistoryView {
+        entries: vec![item.clone()],
+        current: 0,
+        position: 1,
+        length: 2,
+        history_state: Bytes(vec![2]),
+        from: Some(item),
+        kind: 3,
+        scroll: Some((0.0, 240.0)),
+    }
 }
 
 fn mods() -> Modifiers {
@@ -336,6 +345,7 @@ fn samples_to_browser() -> Vec<ToBrowser> {
         ToBrowser::SetCookie { page: 1, doc: 2, line: "a=b; path=/".into() },
         ToBrowser::Storage { page: 1, doc: 2, request: 1, op: StorageOp::Set { key: "k".into(), value: "v".into() } },
         ToBrowser::SessionStorage { page: 1, doc: 2, op: StorageOp::Remove { key: "k".into() } },
+        ToBrowser::ScrollPosition { page: 1, doc: 2, x: 0.0, y: 240.5 },
         ToBrowser::Console { page: 1, doc: 2, level: ConsoleLevel::Warning, message: "m".into(), source: "s".into(), line: 3 },
         ToBrowser::PermissionRequest { page: 1, doc: 2, request: 1, kind: PermissionKind::Geolocation },
         ToBrowser::Fetch {

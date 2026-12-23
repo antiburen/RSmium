@@ -525,6 +525,9 @@ impl EngineHost for PageCtx {
     fn clipboard_read(&mut self, request: u32, image: bool) {
         self.out.push(ToBrowser::ClipboardRead { page: self.id, doc: self.doc, request, image });
     }
+    fn scroll_position(&mut self, x: f32, y: f32) {
+        self.out.push(ToBrowser::ScrollPosition { page: self.id, doc: self.doc, x, y });
+    }
     fn same_document_navigation(&mut self, update: &rsm_webapi::HistoryUpdate) {
         let state = |b: &[u8]| rsm_protocol::Bytes(b.to_vec());
         self.out.push(ToBrowser::SameDocumentNavigation {

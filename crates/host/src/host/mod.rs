@@ -413,6 +413,12 @@ pub enum PageEvent {
         data: rsm_sys::window::clipboard::Contents,
         reply: Option<(PageId, DocumentId, u32)>,
     },
+    /// Desplazamiento del documento (ver `ToBrowser::ScrollPosition`).
+    Scrolled {
+        page: PageId,
+        x: f32,
+        y: f32,
+    },
     SameDocument {
         page: PageId,
         url: Url,
@@ -2562,6 +2568,7 @@ impl Processes {
             | B::SaveDocument { page, doc }
             | B::Reload { page, doc, .. }
             | B::SameDocumentNavigation { page, doc, .. }
+            | B::ScrollPosition { page, doc, .. }
             | B::HistoryTraverse { page, doc, .. }
             | B::HistoryTraverseCanceled { page, doc, .. }
             | B::HistoryNavigationState { page, doc, .. }
@@ -3177,6 +3184,11 @@ impl Processes {
             B::HistoryTraverseCanceled { key, .. } => {
                 if !framed {
                     out.push(PageEvent::HistoryTraverseCanceled { page, key });
+                }
+            }
+            B::ScrollPosition { x, y, .. } => {
+                if !framed {
+                    out.push(PageEvent::Scrolled { page, x, y });
                 }
             }
             B::HistoryNavigationState { state, .. } => {

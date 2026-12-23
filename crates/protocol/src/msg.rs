@@ -297,6 +297,8 @@ wire_enum! {
         GetCookies = 13 { page: PageId, doc: DocumentId, request: RequestId },
         SetCookie = 14 { page: PageId, doc: DocumentId, line: String },
         Storage = 15 { page: PageId, doc: DocumentId, request: RequestId, op: StorageOp },
+        /// Desplazamiento del documento, para volver a el desde el historial o al restaurar la sesion.
+        ScrollPosition = 38 { page: PageId, doc: DocumentId, x: f32, y: f32 },
         /// Escritura en el `sessionStorage` del documento superior (solo si su `ScriptContext` lo
         /// traia), sin respuesta.
         SessionStorage = 39 { page: PageId, doc: DocumentId, op: StorageOp },
@@ -912,6 +914,7 @@ impl ToBrowser {
             }
             HistoryTraverse { key, .. } | HistoryTraverseCanceled { key, .. } => max_len(key, limits::MAX_HISTORY_KEY, "historial"),
             HistoryNavigationState { state, .. } => check(state.0.len() <= limits::MAX_HISTORY_STATE, "historial"),
+            ScrollPosition { x, y, .. } => check(x.is_finite() && y.is_finite(), "desplazamiento"),
             HistoryGo { delta, .. } => check(delta.abs() <= 1000, "historial"),
             TextInputState { caret, .. } => check(caret.is_sane(), "cursor de texto"),
             AutofillFocus { field, .. } => check(field.as_ref().is_none_or(|f| f.rect.is_sane()), "campo de autorrelleno"),
