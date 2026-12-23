@@ -29,6 +29,9 @@
   const sT = (f, ms) => apply(win('setTimeout'), g, [f, ms]), cT = id => apply(win('clearTimeout'), g, [id]), qM = f => apply(win('queueMicrotask'), g, [f]);
   const def = (o, k, v) => Object.defineProperty(o, k, { value: v, writable: true, configurable: true, enumerable: false });
   const tag = (C, name) => Object.defineProperty(C.prototype, Symbol.toStringTag, { value: name, configurable: true });
+  // Elemento suelto donde componer un `style` antes de escribirlo.
+  const createElementNS = g.Document.prototype.createElementNS;
+  const scratch = () => apply(createElementNS, win('document'), ['http://www.w3.org/1999/xhtml', 'div']);
   const quiet = p => { p.then(undefined, () => {}); return p; };
   const deferred = () => { let res, rej; const p = new P((a, b) => { res = a; rej = b; }); return { p, res, rej, done: false }; };
   const MAX_LIVE = 10000;
@@ -455,7 +458,13 @@
       const s = st(this), e = s.effect && E.get(s.effect);
       if (!e || !e.target) return;
       const cs = g.getComputedStyle(e.target);
-      for (const p of props(e)) e.target.style.setProperty(p, cs.getPropertyValue(p));
+      // El atributo `style` se escribe una sola vez, como en Chrome: una mutacion y una reaccion de
+      // elemento personalizado, no una por propiedad (dos ya hacian exponencial el comando dentro
+      // de `attributeChangedCallback`).
+      const done = scratch().style;
+      done.cssText = e.target.style.cssText;
+      for (const p of props(e)) done.setProperty(p, cs.getPropertyValue(p));
+      e.target.style.cssText = done.cssText;
     }
   }
   tag(Animation, 'Animation');
@@ -479,7 +488,7 @@
     return f === 'forwards' || f === 'both';
   };
   const list = keep => [...live].filter(o => { const s = A.get(o); return s.effect && E.get(s.effect).target && relevant(s) && keep(E.get(s.effect).target); }).sort((a, b) => A.get(a).n - A.get(b).n);
-  const EP = g.Element.prototype, contains = g.Node.prototype.contains, connected = Object.getOwnPropertyDescriptor(g.Node.prototype, 'isConnected').get;
+  const EP = g.Element.prototype, contains = g.Node.prototype.contains, rootNode = g.Node.prototype.getRootNode;
   def(EP, 'animate', function animate(keyframes, options) {
     if (!(this instanceof g.Element)) throw new TE('Illegal invocation');
     const effect = new KeyframeEffect(this, keyframes, options);
@@ -494,7 +503,7 @@
     return list(t => t === this || (sub && apply(contains, this, [t])));
   });
   const DP = g.Document.prototype;
-  def(DP, 'getAnimations', function getAnimations() { return list(t => t.ownerDocument === this && apply(connected, t, [])); });
+  def(DP, 'getAnimations', function getAnimations() { return list(t => apply(rootNode, t, []) === this); });
   Object.defineProperty(DP, 'timeline', { get() { return timeline; }, configurable: true, enumerable: true });
   for (const [k, v] of Object.entries({ Animation, AnimationEffect, KeyframeEffect, AnimationTimeline, DocumentTimeline, AnimationPlaybackEvent })) def(g, k, v);
 })();

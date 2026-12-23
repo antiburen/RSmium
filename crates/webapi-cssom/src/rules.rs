@@ -357,6 +357,7 @@ fn class_of(item: ItemRef<'_>) -> (&'static str, u16) {
         CssRule::Import(_) => ("CSSImportRule", 3),
         CssRule::Namespace { .. } => ("CSSNamespaceRule", 10),
         CssRule::FontFace(_) => ("CSSFontFaceRule", 5),
+        CssRule::Property(_) => ("CSSPropertyRule", 0),
         CssRule::Keyframes(_) => ("CSSKeyframesRule", 7),
         // `@page` no tiene efecto (no se imprime): una regla sin mas.
         CssRule::Page { .. } => ("CSSRule", 6),
@@ -424,7 +425,7 @@ fn fill(cx: &Cx, rt: &mut Runtime, owner: Value, list: Value, a: Value) -> Res<(
     for (k, real) in visible(cx, &sheet, node.as_ref()).into_iter().enumerate() {
         let child = RuleNode::at(sheet.clone(), node.clone(), real);
         let v = wrap_rule(cx, rt, child, sheet_v, parent_v)?;
-        rt.set_index(a, k as u32, v).map_err(|e| cx.jerr(e))?;
+        rt.define_property(a, &(k as u32).to_string(), v, true).map_err(|e| cx.jerr(e))?;
         mirror(cx, rt, owner, list, k as u32, v)?;
     }
     Ok(())
@@ -432,9 +433,9 @@ fn fill(cx: &Cx, rt: &mut Runtime, owner: Value, list: Value, a: Value) -> Res<(
 
 /// `lista[i]` (y `regla[i]` en `@keyframes`).
 fn mirror(cx: &Cx, rt: &mut Runtime, owner: Value, list: Value, i: u32, v: Value) -> Res<()> {
-    rt.set_index(list, i, v).map_err(|e| cx.jerr(e))?;
+    rt.define_property(list, &i.to_string(), v, true).map_err(|e| cx.jerr(e))?;
     if is_keyframes(cx, rt, owner) {
-        rt.set_index(owner, i, v).map_err(|e| cx.jerr(e))?;
+        rt.define_property(owner, &i.to_string(), v, true).map_err(|e| cx.jerr(e))?;
     }
     Ok(())
 }
@@ -479,7 +480,7 @@ fn items(cx: &Cx, rt: &mut Runtime, a: Value, from: usize) -> Res<Vec<Value>> {
 
 /// Pone `v` en la posicion `i` del array y de la lista.
 fn put(cx: &Cx, rt: &mut Runtime, owner: Value, (list, a): (Value, Value), i: usize, v: Value) -> Res<()> {
-    rt.set_index(a, i as u32, v).map_err(|e| cx.jerr(e))?;
+    rt.define_property(a, &(i as u32).to_string(), v, true).map_err(|e| cx.jerr(e))?;
     mirror(cx, rt, owner, list, i as u32, v)
 }
 
@@ -776,7 +777,7 @@ pub fn style_sheets(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let c = cx.c().get("StyleSheetList");
     let l = cx.new_obj(rt, c, ObjData::Plain)?;
     for (i, v) in all.iter().enumerate() {
-        rt.set_index(l, i as u32, *v).map_err(|e| cx.jerr(e))?;
+        rt.define_property(l, &(i as u32).to_string(), *v, true).map_err(|e| cx.jerr(e))?;
     }
     cx.slot_set(rt, l, "a", a)?;
     Ok(l)
@@ -1341,10 +1342,44 @@ fn register_statements(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg, rule: rsm_j
         .obj(rt, reg);
 }
 
-/// `@font-face`, `@keyframes` y sus fotogramas.
+/// `@font-face`, `@property`, `@keyframes` y sus fotogramas.
 fn register_descriptors(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg, rule: rsm_js::ClassId) {
     let face = Cls::new(cx, "CSSFontFaceRule").parent(rule);
     style_accessor(face, true).obj(rt, reg);
+    Cls::new(cx, "CSSPropertyRule")
+        .parent(rule)
+        .getter("name", |cx, rt, call| {
+            let t = of_rule(cx, rt, call, String::new(), |r| match r {
+                CssRule::Property(p) => Some(p.registration.name.to_string()),
+                _ => None,
+            })?;
+            sv(rt, &t)
+        })
+        .getter("syntax", |cx, rt, call| {
+            let t = of_rule(cx, rt, call, String::new(), |r| match r {
+                CssRule::Property(p) => Some(p.syntax.to_string()),
+                _ => None,
+            })?;
+            sv(rt, &t)
+        })
+        .getter("inherits", |cx, rt, call| {
+            let v = of_rule(cx, rt, call, false, |r| match r {
+                CssRule::Property(p) => Some(p.registration.inherits),
+                _ => None,
+            })?;
+            boolean(v)
+        })
+        .getter("initialValue", |cx, rt, call| {
+            let t = of_rule(cx, rt, call, None, |r| match r {
+                CssRule::Property(p) => Some(p.registration.initial.clone()),
+                _ => None,
+            })?;
+            match t {
+                Some(v) => sv(rt, &v),
+                None => Ok(Value::NULL),
+            }
+        })
+        .obj(rt, reg);
     Cls::new(cx, "CSSKeyframesRule")
         .parent(rule)
         .accessor(

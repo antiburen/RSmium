@@ -232,9 +232,11 @@ fn ensure(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
     for (name, arity, f) in fns {
         let c = cx.clone();
         let v = rt.new_function(name, arity, move |rt, call| f(&c, rt, call));
-        rt.set_property(n, name, v).map_err(|e| cx.jerr(e))?;
+        rt.define_property(n, name, v, false).map_err(|e| cx.jerr(e))?;
     }
-    let api = call(cx, rt, init, Value::UNDEFINED, &[n])?;
+    let originals = cx.misc(rt, "originals");
+    let originals = call(cx, rt, originals, Value::UNDEFINED, &[])?;
+    let api = call(cx, rt, init, Value::UNDEFINED, &[n, originals])?;
     for (k, name) in [("receive", "cacheReceive"), ("broken", "cacheBroken")] {
         let v = get(cx, rt, api, k)?;
         cx.set_misc(rt, name, v);

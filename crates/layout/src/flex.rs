@@ -4,7 +4,7 @@ use crate::engine::{Engine, Margins, margins, padding, ratio_of, rtl};
 use crate::fragment::*;
 use crate::geom::{Rect, snap};
 use crate::positioned::relative_offset;
-use crate::tree::{Kind, flag::*};
+use crate::tree::{Kind, NONE, flag::*};
 use rsm_css::ComputedStyle;
 use rsm_css::values::*;
 use std::rc::Rc;
@@ -564,7 +564,10 @@ impl Engine<'_> {
         if free {
             return f.h;
         }
-        let bottom = f.kids.iter().map(|k| k.y + self.f.get(k.frag).h);
+        // Las cajas fuera de flujo no son contenido: una absoluta al 100 % lo doblaria.
+        let out = |bx: u32| bx != NONE && matches!(self.t.b(bx).style.layout.position, Position::Absolute | Position::Fixed);
+        let flowing = |k: &&Link| !out(self.f.get(k.frag).bx);
+        let bottom = f.kids.iter().filter(flowing).map(|k| k.y + self.f.get(k.frag).h);
         let lines = f.lines.iter().flat_map(|l| &l.lines).map(|l| l.rect.bottom());
         let e = self.edges(c, cb_w);
         bottom.chain(lines).fold(e.t, f32::max) + e.b

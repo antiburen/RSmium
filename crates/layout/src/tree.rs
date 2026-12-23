@@ -92,6 +92,9 @@ pub(crate) mod flag {
     pub const BLANK: u32 = 1 << 23;
     /// Boton: su `width: auto` es el de su contenido tambien como caja de bloque.
     pub const FIT: u32 = 1 << 24;
+    /// Campo de formulario: es reemplazado, pero en una cuadricula se estira como una caja
+    /// normal (con `justify-self` y `align-self` en `normal`).
+    pub const CONTROL: u32 = 1 << 25;
 }
 use flag::*;
 

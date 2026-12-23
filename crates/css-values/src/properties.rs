@@ -144,7 +144,7 @@ macro_rules! properties {
             pub fn inheriting(parent: &Self, initial: &Self) -> Self {
                 Self {
                     $( $gfield: if $inherited { parent.$gfield.clone() } else { initial.$gfield.clone() }, )*
-                    custom: parent.custom.clone(),
+                    custom: CustomMap::heritable(&parent.custom),
                     original_display: initial.original_display,
                     explicit_font_size: parent.explicit_font_size,
                     top_layer: 0,

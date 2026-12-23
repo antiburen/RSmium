@@ -246,7 +246,7 @@ fn enqueue_record(cx: &Cx, rt: &mut Runtime, obs: u64, rec: Value) -> Res<()> {
         _ => return Ok(()),
     };
     let q = cx.slot_get(rt, ov, "q")?;
-    rt.set_index(q, len as u32, rec).map_err(|e| cx.jerr(e))?;
+    rt.define_property(q, &len.to_string(), rec, true).map_err(|e| cx.jerr(e))?;
     let need_root = !cx.page.borrow().mo.pending.iter().any(|x| x.0 == obs);
     if need_root {
         let r = rt.root(ov);

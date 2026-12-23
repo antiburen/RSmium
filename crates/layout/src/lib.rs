@@ -12,6 +12,7 @@
 #![forbid(unsafe_code)]
 #![doc(test(attr(forbid(unsafe_code))))]
 
+mod backface;
 mod block;
 mod borders;
 mod caret;

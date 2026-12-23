@@ -25,6 +25,12 @@ tiene efecto: no a `::first-line`, `::first-letter`, `::backdrop`, `::file-selec
 `:playing` ni `:paused`, que se analizan pero no hacen nada. `element.style` y `getComputedStyle` enumeran lo que se
 entiende de lo que enumera Chrome.
 
+Propiedades registradas (`@property` y `CSS.registerProperty`, con `CSSPropertyRule`): el valor se computa según la
+sintaxis (longitudes en px con la fuente del elemento, colores, ángulos, listas...), lo que no la sigue vale como
+`unset`, las animaciones y transiciones interpolan por tipo y las de `inherits: false` no llegan a los hijos: cada
+elemento las guarda en una capa de su mapa de variables que no se hereda, así que cambiarlas en un antepasado no
+recorre su subárbol. Las hojas de los árboles de sombra no registran, como en Chrome.
+
 Propiedades con efecto propio de este módulo y de quien lo usa: `scroll-snap-type`/`-align`/`-stop` (con
 `scroll-padding` y `scroll-margin`, rueda, teclas, barra y scripts), `contain`, `contain-intrinsic-size`,
 `content-visibility`, `-webkit-text-stroke`, `-webkit-text-security`, `text-emphasis` y las de SVG (`fill`, `stroke*`,
@@ -37,7 +43,8 @@ No soportado o pendiente:
   `CSSStyleProperties` ni `CSSFontFaceDescriptors`. `cssText` sangra los grupos anidados y escribe `@keyframes nombre {`
   algo distinto que Chrome. No se pueden insertar más reglas anidadas que las que admite el análisis
   (`HierarchyRequestError`).
-- `@property`, `@counter-style`, `@scope`, `@starting-style`; `style()` y `scroll-state()` en `@container`.
+- `@counter-style`, `@scope`, `@starting-style`; `style()` y `scroll-state()` en `@container`.
+- Propiedades registradas: las `url()` de `<url>` e `<image>` no se resuelven contra la hoja al computarlas.
 - `mask-mode` (las máscaras solo usan el canal alfa), `zoom`, shapes (`shape-outside`), `offset-*`; de `font-variant`
   solo `caps`.
 - `scroll-snap`: no hay `pair` ni eventos `scrollsnapchange`/`scrollsnapchanging`; las posiciones no tienen en cuenta

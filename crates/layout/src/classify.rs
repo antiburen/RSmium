@@ -193,6 +193,11 @@ pub(crate) fn classify(e: &Element, st: &ComputedStyle, replaced: bool, in_flex:
         flags = (flags | BFC | ITEM) & !FLOAT;
     }
     if replaced {
+        let field = e.namespace == Namespace::Html
+            && (e.name == "select" || e.name == "textarea" || e.name == "input" && !e.attr("type").is_some_and(|t| t.eq_ignore_ascii_case("image")));
+        if field {
+            flags |= CONTROL;
+        }
         return (Kind::Replaced, (flags | BFC) & !(CELL | CAPTION | CLAMP | MULTICOL));
     }
     if e.namespace != Namespace::Html {

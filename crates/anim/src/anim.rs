@@ -11,16 +11,19 @@
 //! Las animaciones de `Element.animate()` llegan ya resueltas desde los scripts, que llevan su
 //! reloj: aqui solo se muestrean, por encima de las de CSS.
 //!
-//! No soportado: `animation-composition` distinto de `replace`, propiedades personalizadas,
-//! transiciones en pseudoelementos y `@starting-style`.
+//! Las propiedades personalizadas registradas se interpolan segun su sintaxis; las demas
+//! cambian de golpe a la mitad.
+//!
+//! No soportado: `animation-composition` distinto de `replace`, transiciones en pseudoelementos
+//! y `@starting-style`.
 
 use crate::limits::MAX_ANIMATIONS;
 use rsm_css::values::{
     AnimationDirection, AnimationFillMode, AnimationName, AnimationPlayState, Easing, IterationCount, TransitionBehavior, TransitionProperty,
 };
 use rsm_css::{
-    ComputedStyle, DeclId, DeclarationBlock, ElementState, Keyframe, KeyframesRule, LonghandId, ParseOptions, PropertyId, PropertyValue, StyleEngine,
-    interpolate,
+    AnimatedCustom, ComputedStyle, DeclId, DeclarationBlock, ElementState, Keyframe, KeyframesRule, LonghandId, ParseOptions, PropertyId, PropertyValue,
+    Registry, StyleEngine, interpolate,
 };
 use rsm_dom::{Document, NodeId};
 use rsm_webapi_host::host::ScriptAnimation;
@@ -28,9 +31,9 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-struct Transition {
-    from: PropertyValue,
-    to: PropertyValue,
+struct Transition<V = PropertyValue> {
+    from: V,
+    to: V,
     start: Instant,
     delay: f32,
     duration: f32,
@@ -39,15 +42,19 @@ struct Transition {
     started: bool,
     /// Valor de partida para detectar que se invierte, y cuanto se acorta al invertirla
     /// (CSS Transitions, "reversing-adjusted start value" y "reversing shortening factor").
-    reverse_from: PropertyValue,
+    reverse_from: V,
     shortening: f32,
 }
+
+/// Valor de una propiedad personalizada; `None` es invalido.
+type Custom = Option<Rc<str>>;
 
 /// Fotograma clave con sus valores ya calculados para el elemento.
 struct Frame {
     at: f32,
     easing: Option<Easing>,
     values: Vec<PropertyValue>,
+    custom: Vec<AnimatedCustom>,
 }
 
 struct Animation {
@@ -86,7 +93,15 @@ struct Scripted {
 #[derive(Default)]
 struct Target {
     transitions: HashMap<LonghandId, Transition>,
+    custom_transitions: HashMap<Rc<str>, Transition<Custom>>,
     animations: Vec<Animation>,
+}
+
+/// Los valores de un elemento en un instante.
+#[derive(Default)]
+struct Sample {
+    values: HashMap<LonghandId, PropertyValue>,
+    custom: HashMap<Rc<str>, Custom>,
 }
 
 /// Aviso para los scripts: `transition*` con la propiedad o `animation*` con el nombre de la
@@ -108,6 +123,7 @@ pub struct Animations {
     before: HashMap<NodeId, Rc<ComputedStyle>>,
     /// Elementos a los que se impusieron valores en la ultima pasada.
     applied: HashSet<NodeId>,
+    applied_custom: HashSet<NodeId>,
     /// Elementos con transiciones o animaciones declaradas en su estilo.
     animated: HashSet<NodeId>,
     /// Nombres de `animation-name` sin `@keyframes`, por elemento: empiezan cuando lleguen.
@@ -124,7 +140,9 @@ pub struct Animations {
 impl Animations {
     /// Hay algo que avanza con el tiempo.
     pub fn running(&self) -> bool {
-        self.targets.values().any(|t| !t.transitions.is_empty() || t.animations.iter().any(|a| !a.over && a.paused.is_none()))
+        self.targets
+            .values()
+            .any(|t| !t.transitions.is_empty() || !t.custom_transitions.is_empty() || t.animations.iter().any(|a| !a.over && a.paused.is_none()))
             || self.scripted.iter().any(|s| s.anim.paused.is_none() && !s.anim.over)
     }
 
@@ -179,7 +197,8 @@ impl Animations {
                 if let Some(old) = prev
                     && !Rc::ptr_eq(&old, &st)
                 {
-                    self.transition(n, old, &st, now);
+                    self.transition(n, old.clone(), &st, now);
+                    self.transition_custom(n, &old, &st, &styles.registry(), now);
                 }
                 self.animated.insert(n);
             }
@@ -194,12 +213,15 @@ impl Animations {
                 for (id, x) in &t.transitions {
                     events.push(Event { node: *n, kind: "transitioncancel", name: id.name().into(), elapsed: x.active(now) });
                 }
+                for (name, x) in &t.custom_transitions {
+                    events.push(Event { node: *n, kind: "transitioncancel", name: name.clone(), elapsed: x.active(now) });
+                }
                 for a in t.animations.iter().filter(|a| !a.over) {
                     events.push(Event { node: *n, kind: "animationcancel", name: a.name.clone(), elapsed: a.active(now) });
                 }
                 return false;
             }
-            !t.transitions.is_empty() || !t.animations.is_empty()
+            !t.transitions.is_empty() || !t.custom_transitions.is_empty() || !t.animations.is_empty()
         });
     }
 
@@ -210,7 +232,7 @@ impl Animations {
     }
 
     fn total(&self) -> usize {
-        self.targets.values().map(|t| t.transitions.len() + t.animations.len()).sum::<usize>() + self.scripted.len()
+        self.targets.values().map(|t| t.transitions.len() + t.custom_transitions.len() + t.animations.len()).sum::<usize>() + self.scripted.len()
     }
 
     /// Crea, cambia (`Some`) o retira (`None`) la animacion `id` de un script sobre `n`.
@@ -313,8 +335,8 @@ impl Animations {
                 TransitionProperty::Named(name) => PropertyId::parse(&name.0).is_some_and(|p| p.longhands().contains(&id)),
             });
             let Some((i, _)) = found else { continue };
-            let mut duration = a.transition_duration.cycle(i).map_or(0.0, |d| d.0).max(0.0);
-            let mut delay = a.transition_delay.cycle(i).map_or(0.0, |d| d.0);
+            let duration = a.transition_duration.cycle(i).map_or(0.0, |d| d.0).max(0.0);
+            let delay = a.transition_delay.cycle(i).map_or(0.0, |d| d.0);
             let to = new.get(id);
             if t.transitions.get(&id).is_some_and(|x| x.to == to) {
                 continue;
@@ -328,19 +350,62 @@ impl Animations {
                 continue;
             }
             let easing = a.transition_timing_function.cycle(i).cloned().unwrap_or(Easing::EASE);
-            // Volver al valor de partida de la que se interrumpio tarda lo que esta llevaba.
-            let (mut reverse_from, mut shortening) = (from.clone(), 1.0);
-            if let Some(x) = running.filter(|x| x.reverse_from == to) {
-                let done = x.easing.eval(x.progress(now));
-                shortening = (done * x.shortening + (1.0 - x.shortening)).abs().clamp(0.0, 1.0);
-                reverse_from = x.to.clone();
-                duration *= shortening;
-                if delay < 0.0 {
-                    delay *= shortening;
+            let mut x = Transition { reverse_from: from.clone(), from, to, start: now, delay, duration, easing, started: false, shortening: 1.0 };
+            x.reverse(running, now);
+            self.events.push(Event { node: n, kind: "transitionrun", name: id.name().into(), elapsed: (-x.delay).clamp(0.0, x.duration) });
+            t.transitions.insert(id, x);
+        }
+    }
+
+    /// Las de propiedades personalizadas: las nombradas en `transition-property` y, con `all`,
+    /// las registradas.
+    fn transition_custom(&mut self, n: NodeId, old: &ComputedStyle, new: &ComputedStyle, registry: &Registry, now: Instant) {
+        let a = &new.animation;
+        let t = self.targets.entry(n).or_default();
+        // Que entrada de `transition-property` manda en cada una: la ultima que la nombra.
+        let mut listed: HashMap<Rc<str>, usize> = HashMap::new();
+        if !Rc::ptr_eq(&old.custom, &new.custom) || !t.custom_transitions.is_empty() {
+            for (i, p) in a.transition_property.iter().enumerate() {
+                match p {
+                    TransitionProperty::All => listed.extend(registry.names().map(|name| (name.clone(), i))),
+                    TransitionProperty::None => {}
+                    TransitionProperty::Named(name) if name.0.starts_with("--") => {
+                        listed.insert(name.0.clone(), i);
+                    }
+                    TransitionProperty::Named(_) => {}
                 }
             }
-            self.events.push(Event { node: n, kind: "transitionrun", name: id.name().into(), elapsed: (-delay).clamp(0.0, duration) });
-            t.transitions.insert(id, Transition { from, to, start: now, delay, duration, easing, started: false, reverse_from, shortening });
+        }
+        let mut cancelled: HashMap<Rc<str>, Transition<Custom>> = HashMap::new();
+        for (name, x) in std::mem::take(&mut t.custom_transitions) {
+            if listed.contains_key(&name) && new.custom.get(&name) == x.to.as_ref() {
+                t.custom_transitions.insert(name, x);
+            } else {
+                self.events.push(Event { node: n, kind: "transitioncancel", name: name.clone(), elapsed: x.active(now) });
+                cancelled.insert(name, x);
+            }
+        }
+        let mut names: Vec<(Rc<str>, usize)> = listed.into_iter().collect();
+        names.sort_unstable();
+        for (name, i) in names {
+            let to = new.custom.get(&name).cloned();
+            if old.custom.get(&name) == to.as_ref() || t.custom_transitions.contains_key(&name) || t.custom_transitions.len() >= MAX_ANIMATIONS {
+                continue;
+            }
+            let duration = a.transition_duration.cycle(i).map_or(0.0, |d| d.0).max(0.0);
+            let delay = a.transition_delay.cycle(i).map_or(0.0, |d| d.0);
+            let running = cancelled.remove(&name);
+            let from = running.as_ref().map_or_else(|| old.custom.get(&name).cloned(), |x| x.custom_value(registry, &name, now));
+            let discrete = !registry.mix(&name, &from, &to, 0.5).1;
+            let allowed = a.transition_behavior.cycle(i) == Some(&TransitionBehavior::AllowDiscrete);
+            if duration + delay <= 0.0 || from == to || (discrete && !allowed) {
+                continue;
+            }
+            let easing = a.transition_timing_function.cycle(i).cloned().unwrap_or(Easing::EASE);
+            let mut x = Transition { reverse_from: from.clone(), from, to, start: now, delay, duration, easing, started: false, shortening: 1.0 };
+            x.reverse(running, now);
+            self.events.push(Event { node: n, kind: "transitionrun", name: name.clone(), elapsed: (-x.delay).clamp(0.0, x.duration) });
+            t.custom_transitions.insert(name, x);
         }
     }
 
@@ -415,16 +480,17 @@ impl Animations {
     /// son los que ya tenian (otra pasada en el mismo instante, o una animacion detenida).
     pub fn apply(&mut self, styles: &mut StyleEngine, now: Instant) -> bool {
         let mut changed = false;
+        let registry = styles.registry();
         // Las de scripts van por encima de las de CSS.
-        let mut scripted: HashMap<NodeId, HashMap<LonghandId, PropertyValue>> = HashMap::new();
+        let mut scripted: HashMap<NodeId, Sample> = HashMap::new();
         for s in &mut self.scripted {
-            s.anim.sample(now, scripted.entry(s.node).or_default());
+            s.anim.sample(now, &registry, scripted.entry(s.node).or_default());
         }
         for (n, t) in &mut self.targets {
-            let mut values: HashMap<LonghandId, PropertyValue> = HashMap::new();
+            let mut out = Sample::default();
             for a in &mut t.animations {
                 let was = a.over;
-                a.sample(now, &mut values);
+                a.sample(now, &registry, &mut out);
                 let local = a.local(now);
                 let active_len = a.duration * a.count;
                 if !a.started && (local >= 0.0 || a.over) {
@@ -453,23 +519,45 @@ impl Animations {
                 if done {
                     self.events.push(Event { node: *n, kind: "transitionend", name: id.name().into(), elapsed: x.duration });
                 } else {
-                    values.insert(*id, x.value(now));
+                    out.values.insert(*id, x.value(now));
+                }
+                !done
+            });
+            t.custom_transitions.retain(|name, x| {
+                let elapsed = x.elapsed(now);
+                if !x.started && elapsed >= x.delay {
+                    x.started = true;
+                    self.events.push(Event { node: *n, kind: "transitionstart", name: name.clone(), elapsed: (-x.delay).clamp(0.0, x.duration) });
+                }
+                let done = elapsed >= x.delay + x.duration;
+                if done {
+                    self.events.push(Event { node: *n, kind: "transitionend", name: name.clone(), elapsed: x.duration });
+                } else {
+                    out.custom.insert(name.clone(), x.custom_value(&registry, name, now));
                 }
                 !done
             });
             if let Some(s) = scripted.remove(n) {
-                values.extend(s);
+                out.values.extend(s.values);
+                out.custom.extend(s.custom);
             }
-            changed |= impose(styles, &mut self.applied, *n, values);
+            changed |= impose(styles, &mut self.applied, *n, out.values);
+            changed |= impose_custom(styles, &mut self.applied_custom, *n, out.custom);
         }
-        for (n, values) in scripted {
-            changed |= impose(styles, &mut self.applied, n, values);
+        for (n, out) in scripted {
+            changed |= impose(styles, &mut self.applied, n, out.values);
+            changed |= impose_custom(styles, &mut self.applied_custom, n, out.custom);
         }
         let live: HashSet<NodeId> = self.scripted.iter().map(|s| s.node).collect();
         let gone: Vec<NodeId> = self.applied.iter().copied().filter(|n| !self.targets.contains_key(n) && !live.contains(n)).collect();
         for n in gone {
             self.applied.remove(&n);
             changed |= styles.set_animated(n, None);
+        }
+        let gone: Vec<NodeId> = self.applied_custom.iter().copied().filter(|n| !self.targets.contains_key(n) && !live.contains(n)).collect();
+        for n in gone {
+            self.applied_custom.remove(&n);
+            changed |= styles.set_animated_custom(n, None);
         }
         // Sin scripts nadie recoge los avisos.
         if self.events.len() > MAX_ANIMATIONS {
@@ -482,6 +570,7 @@ impl Animations {
     pub fn shift(&mut self, by: Duration) {
         for t in self.targets.values_mut() {
             t.transitions.values_mut().for_each(|x| x.start += by);
+            t.custom_transitions.values_mut().for_each(|x| x.start += by);
             t.animations.iter_mut().filter(|a| a.paused.is_none()).for_each(|a| a.start += by);
         }
         self.scripted.iter_mut().filter(|s| s.anim.paused.is_none()).for_each(|s| s.anim.start += by);
@@ -499,7 +588,18 @@ fn impose(styles: &mut StyleEngine, applied: &mut HashSet<NodeId>, n: NodeId, va
     styles.set_animated(n, Some(v.into()))
 }
 
-impl Transition {
+/// Como [`impose`], para las propiedades personalizadas.
+fn impose_custom(styles: &mut StyleEngine, applied: &mut HashSet<NodeId>, n: NodeId, values: HashMap<Rc<str>, Custom>) -> bool {
+    if values.is_empty() {
+        return applied.remove(&n) && styles.set_animated_custom(n, None);
+    }
+    let mut v: Vec<AnimatedCustom> = values.into_iter().collect();
+    v.sort_unstable();
+    applied.insert(n);
+    styles.set_animated_custom(n, Some(v.into()))
+}
+
+impl<V: Clone + PartialEq> Transition<V> {
     fn elapsed(&self, now: Instant) -> f32 {
         now.saturating_duration_since(self.start).as_secs_f32()
     }
@@ -511,12 +611,36 @@ impl Transition {
     fn active(&self, now: Instant) -> f32 {
         (self.elapsed(now) - self.delay).clamp(0.0, self.duration)
     }
+    /// Volver al valor de partida de la que se interrumpio tarda lo que esta llevaba.
+    fn reverse(&mut self, interrupted: Option<Self>, now: Instant) {
+        let Some(x) = interrupted.filter(|x| x.reverse_from == self.to) else { return };
+        let done = x.easing.eval(x.progress(now));
+        self.shortening = (done * x.shortening + (1.0 - x.shortening)).abs().clamp(0.0, 1.0);
+        self.reverse_from = x.to;
+        self.duration *= self.shortening;
+        if self.delay < 0.0 {
+            self.delay *= self.shortening;
+        }
+    }
+}
+
+impl Transition {
     fn value(&self, now: Instant) -> PropertyValue {
         let t = self.progress(now);
         if t == 0.0 {
             return self.from.clone();
         }
         interpolate(&self.from, &self.to, self.easing.eval(t))
+    }
+}
+
+impl Transition<Custom> {
+    fn custom_value(&self, registry: &Registry, name: &str, now: Instant) -> Custom {
+        let t = self.progress(now);
+        if t == 0.0 {
+            return self.from.clone();
+        }
+        registry.mix(name, &self.from, &self.to, self.easing.eval(t)).0
     }
 }
 
@@ -532,7 +656,7 @@ impl Animation {
         self.local(now).clamp(0.0, len.max(0.0))
     }
     /// Anade a `out` los valores de este instante.
-    fn sample(&mut self, now: Instant, out: &mut HashMap<LonghandId, PropertyValue>) {
+    fn sample(&mut self, now: Instant, registry: &Registry, out: &mut Sample) {
         let t = self.local(now);
         let active = if self.duration > 0.0 { self.duration * self.count } else { 0.0 };
         let backwards = matches!(self.fill, AnimationFillMode::Backwards | AnimationFillMode::Both);
@@ -575,28 +699,45 @@ impl Animation {
         }
         for id in ids {
             let find = |f: &Frame| f.values.iter().find(|v| v.id() == id).cloned();
-            let mut a: Option<(&Frame, PropertyValue)> = None;
-            let mut b: Option<(&Frame, PropertyValue)> = None;
-            for f in &self.frames {
-                let Some(v) = find(f) else { continue };
-                if f.at <= p || a.is_none() {
-                    a = Some((f, v));
-                } else {
-                    b = Some((f, v));
-                    break;
-                }
-            }
-            let Some((fa, va)) = a else { continue };
-            let v = match b {
-                Some((fb, vb)) if fb.at > fa.at => {
-                    let k = ((p - fa.at) / (fb.at - fa.at)).clamp(0.0, 1.0);
-                    let e = fa.easing.as_ref().unwrap_or(&self.easing);
-                    interpolate(&va, &vb, e.eval(k))
-                }
-                _ => va,
+            let Some((va, to)) = self.around(p, find) else { continue };
+            let v = match to {
+                Some((vb, k)) => interpolate(&va, &vb, k),
+                None => va,
             };
-            out.insert(id, v);
+            out.values.insert(id, v);
         }
+        let names: HashSet<&Rc<str>> = self.frames.iter().flat_map(|f| f.custom.iter().map(|c| &c.0)).collect();
+        for name in names {
+            let find = |f: &Frame| f.custom.iter().find(|c| c.0 == *name).map(|c| c.1.clone());
+            let Some((va, to)) = self.around(p, find) else { continue };
+            let v = match to {
+                Some((vb, k)) => registry.mix(name, &va, &vb, k).0,
+                None => va,
+            };
+            out.custom.insert(name.clone(), v);
+        }
+    }
+
+    /// El valor en el fotograma anterior a `p` y, si hay otro despues, el suyo con la parte
+    /// recorrida entre los dos.
+    fn around<V>(&self, p: f32, find: impl Fn(&Frame) -> Option<V>) -> Option<(V, Option<(V, f32)>)> {
+        let mut a: Option<(&Frame, V)> = None;
+        let mut b: Option<(&Frame, V)> = None;
+        for f in &self.frames {
+            let Some(v) = find(f) else { continue };
+            if f.at <= p || a.is_none() {
+                a = Some((f, v));
+            } else {
+                b = Some((f, v));
+                break;
+            }
+        }
+        let (fa, va) = a?;
+        let to = b.filter(|(fb, _)| fb.at > fa.at).map(|(fb, vb)| {
+            let k = ((p - fa.at) / (fb.at - fa.at)).clamp(0.0, 1.0);
+            (vb, fa.easing.as_ref().unwrap_or(&self.easing).eval(k))
+        });
+        Some((va, to))
     }
 }
 
@@ -608,7 +749,12 @@ fn frames(doc: &Document, styles: &mut StyleEngine, state: &dyn ElementState, n:
         let Some(st) = styles.computed_style(doc, state, n, Some(&k.block)) else { continue };
         let mut easing = None;
         let mut ids = Vec::new();
+        let mut custom: Vec<AnimatedCustom> = Vec::new();
         for d in k.block.declarations() {
+            if let DeclId::Custom(name) = &d.id {
+                custom.retain(|c| c.0 != *name);
+                custom.push((name.clone(), st.custom.get(name).cloned()));
+            }
             if let DeclId::Longhand(id) = &d.id {
                 if *id == LonghandId::animation_timing_function {
                     easing = st.animation.animation_timing_function.first().cloned();
@@ -623,23 +769,31 @@ fn frames(doc: &Document, styles: &mut StyleEngine, state: &dyn ElementState, n:
                 Some(f) => {
                     f.values.retain(|v| values.iter().all(|w| w.id() != v.id()));
                     f.values.extend(values.iter().cloned());
+                    f.custom.retain(|v| custom.iter().all(|w| w.0 != v.0));
+                    f.custom.extend(custom.iter().cloned());
                     f.easing = easing.clone().or(f.easing.take());
                 }
-                None => out.push(Frame { at: *at, easing: easing.clone(), values: values.clone() }),
+                None => out.push(Frame { at: *at, easing: easing.clone(), values: values.clone(), custom: custom.clone() }),
             }
         }
     }
     out.sort_by(|a, b| a.at.total_cmp(&b.at));
     let ids: HashSet<LonghandId> = out.iter().flat_map(|f| f.values.iter().map(PropertyValue::id)).collect();
+    let names: HashSet<Rc<str>> = out.iter().flat_map(|f| f.custom.iter().map(|c| c.0.clone())).collect();
     for at in [0.0, 1.0] {
         if !out.iter().any(|f| f.at == at) {
             let i = if at == 0.0 { 0 } else { out.len() };
-            out.insert(i, Frame { at, easing: None, values: Vec::new() });
+            out.insert(i, Frame { at, easing: None, values: Vec::new(), custom: Vec::new() });
         }
         if let Some(f) = out.iter_mut().find(|f| f.at == at) {
             for id in &ids {
                 if f.values.iter().all(|v| v.id() != *id) {
                     f.values.push(base.get(*id));
+                }
+            }
+            for name in &names {
+                if f.custom.iter().all(|c| c.0 != *name) {
+                    f.custom.push((name.clone(), base.custom.get(name).cloned()));
                 }
             }
         }
