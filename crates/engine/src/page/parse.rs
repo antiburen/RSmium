@@ -434,6 +434,9 @@ impl Doc {
         let doc = self.dom.doc();
         let Some(e) = doc.element(n) else { return };
         if e.namespace != Namespace::Html {
+            if e.namespace == Namespace::Svg && e.name == *"image" {
+                self.picture(host, n, false);
+            }
             return;
         }
         match &*e.name.as_str() {

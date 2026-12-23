@@ -308,7 +308,7 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
   vertical (con `translate` y `scale`, cursor y pulsación van donde se ve). El deshacer propio es uno por documento y guarda 100 pasos.
 - Documento y globales de otras ventanas (ver Marcos, en rsmium); `document.write` fuera del análisis.
 - Interfaces de SVG: existen las de cada elemento (`SVGPathElement`, `SVGRectElement`, `SVGTextElement`...), con su
-  herencia. Están `getBBox` (con el texto; sin `use` ni `<image>`, y sin las opciones de relleno, trazo o recorte),
+  herencia. Están `getBBox` (con el texto, `use` de la misma página e `<image>`; sin las opciones de relleno, trazo o recorte),
   `getCTM` y `getScreenCTM`, `getTotalLength` y `getPointAtLength` (las curvas se miden sobre una poligonal: diferencias
   por debajo de la milésima), las medidas de `SVGTextContentElement` (`getNumberOfChars`, `getComputedTextLength`,
   `getSubStringLength`, posiciones, caja y giro de cada carácter, `getCharNumAtPosition`) y los valores animables:

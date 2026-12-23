@@ -180,3 +180,94 @@ fn an_unclosed_url_reaches_the_end_of_the_value() {
     assert_eq!(p.at(70, 10), WHITE);
     assert_eq!(p.at(10, 70), WHITE);
 }
+
+/// Pinta `body` cuando las imagenes que sirven `resources` ya estan decodificadas.
+fn with_images(body: &str, resources: &[(&str, &str, Vec<u8>)]) -> Picture {
+    let mut t = Test::new();
+    for (url, kind, bytes) in resources {
+        t.resource(url, kind, bytes);
+    }
+    t.load(&format!("<!DOCTYPE html><style>body {{ margin: 0; background: white }} svg {{ display: block }}</style><body>{body}"));
+    t.settle();
+    let list = t.paint();
+    let r = Renderer::new(RenderOptions { threads: 1, ..Default::default() }, 4 << 20, 1 << 20);
+    let mut bytes = vec![0u8; (W * H * 4) as usize];
+    r.render(&list, &mut bytes, W, H, W as usize * 4, &[]);
+    Picture { bytes, width: W as usize }
+}
+
+fn base64(bytes: &[u8]) -> String {
+    const ABC: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for c in bytes.chunks(3) {
+        let n = c.iter().enumerate().fold(0u32, |n, (i, b)| n | u32::from(*b) << (16 - 8 * i));
+        for i in 0..4 {
+            out.push(if i <= c.len() { ABC[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' });
+        }
+    }
+    out
+}
+
+#[test]
+fn images_fit_their_box() {
+    let wide = png(40, 20, [255, 0, 0, 255]);
+    let p = with_images(
+        "<svg width=400 height=300>
+           <image href=a.png x=0 y=0 width=100 height=100 />
+           <image href=a.png x=100 y=0 width=100 height=100 preserveAspectRatio='xMinYMax meet' />
+           <image href=a.png x=200 y=0 width=40 height=40 preserveAspectRatio='xMidYMid slice' />
+           <image href=a.png x=300 y=0 width=40 height=40 preserveAspectRatio=none />
+           <image xlink:href=a.png x=0 y=120 />
+           <image href=a.png x=100 y=120 width=80 />
+           <image href=missing.png x=200 y=120 width=40 height=40 />
+           <image href=a.png x=300 y=120 style='width:60px;height:30px' />
+         </svg>",
+        &[("https://example.test/dir/a.png", "image/png", wide)],
+    );
+    // `meet` deja hueco arriba y abajo.
+    assert_eq!([p.at(50, 50), p.at(50, 10), p.at(50, 90)], [RED, WHITE, WHITE]);
+    assert_eq!([p.at(150, 10), p.at(150, 90)], [WHITE, RED]);
+    // `slice` llena su caja sin salirse; `none`, la deforma.
+    assert_eq!([p.at(220, 5), p.at(220, 35), p.at(245, 20)], [RED, RED, WHITE]);
+    assert_eq!([p.at(320, 5), p.at(320, 35)], [RED, RED]);
+    // Sin medidas, las suyas; con una, la otra sale de la proporcion.
+    assert_eq!([p.at(38, 138), p.at(42, 130), p.at(30, 142)], [RED, WHITE, WHITE]);
+    assert_eq!([p.at(178, 158), p.at(178, 162)], [RED, WHITE]);
+    assert_eq!(p.at(220, 140), WHITE);
+    assert_eq!([p.at(358, 148), p.at(362, 135)], [RED, WHITE]);
+}
+
+#[test]
+fn images_inside_references_patterns_and_masks() {
+    let red = png(8, 8, [255, 0, 0, 255]);
+    let p = with_images(
+        "<svg width=400 height=100>
+           <defs>
+             <image id=i href=a.png width=40 height=40 />
+             <pattern id=p width=1 height=1 patternContentUnits=objectBoundingBox><image href=a.png width=1 height=1 preserveAspectRatio=none /></pattern>
+             <mask id=m mask-type=alpha maskUnits=userSpaceOnUse x=0 y=0 width=400 height=100><image href=a.png x=200 y=0 width=20 height=40 preserveAspectRatio=none /></mask>
+           </defs>
+           <use href=#i x=10 y=10 />
+           <rect x=100 y=10 width=40 height=40 fill=url(#p) />
+           <rect x=200 y=0 width=40 height=40 fill=blue mask=url(#m) />
+         </svg>",
+        &[("https://example.test/dir/a.png", "image/png", red)],
+    );
+    assert_eq!([p.at(30, 30), p.at(5, 5)], [RED, WHITE]);
+    assert_eq!([p.at(102, 12), p.at(138, 48), p.at(145, 30)], [RED, RED, WHITE]);
+    assert_eq!([p.at(210, 20), p.at(230, 20)], [BLUE, WHITE]);
+}
+
+#[test]
+fn an_svg_file_only_shows_the_images_it_carries() {
+    let data = format!("data:image/png;base64,{}", base64(&png(4, 4, [255, 0, 0, 255])));
+    let inner = "<svg xmlns='http://www.w3.org/2000/svg' width='4' height='4'><rect width='4' height='4' fill='blue'/></svg>";
+    let inner = format!("data:image/svg+xml;base64,{}", base64(inner.as_bytes()));
+    let file = format!(
+        "<svg xmlns='http://www.w3.org/2000/svg' xmlns:xlink='http://www.w3.org/1999/xlink' width='120' height='40'>\
+           <image xlink:href='{data}' width='40' height='40'/><image href='{inner}' x='40' width='40' height='40'/>\
+           <image href='other.png' x='80' width='40' height='40'/></svg>"
+    );
+    let p = with_images("<img src=f.svg style='display:block'>", &[("https://example.test/dir/f.svg", "image/svg+xml", file.into_bytes())]);
+    assert_eq!([p.at(20, 20), p.at(60, 20), p.at(100, 20)], [RED, BLUE, WHITE]);
+}

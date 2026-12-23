@@ -512,6 +512,48 @@ impl Bridge {
         Some(SvgOuter { root, offset: (bl + pl, bt + pt), size })
     }
 
+    /// De las coordenadas de `node`, que esta dentro de un `<svg>`, a las de la ventana: (`getCTM`,
+    /// `getScreenCTM`).
+    fn svg_transforms(v: &View, doc: &Document, node: NodeId) -> Option<(rsm_gfx::Transform, rsm_gfx::Transform)> {
+        let o = Bridge::svg_outer(v, doc, node)?;
+        let shaper = v.shared.shaper();
+        let (near, outer) = crate::svg::ctm(doc, Some((&v.styles, &v.svg_hidden.1)), &shaper, node, o.size)?;
+        let [a, b, c, d, e, f] = v.layout.client_transform(o.root)?;
+        let screen = rsm_gfx::Transform::new(a, b, c, d, e, f).pre(&rsm_gfx::Transform::translate(o.offset.0, o.offset.1)).pre(&outer);
+        Some((near, screen))
+    }
+
+    /// Caja en la ventana de un elemento de dentro de un `<svg>`, que no tiene caja de maquetado:
+    /// la de su geometria ya transformada. `None` si no es uno o no se dibuja.
+    fn svg_client_rect(v: &View, doc: &Document, node: NodeId) -> Option<rsm_layout::Rect> {
+        let svg = |n: NodeId| doc.element(n).filter(|e| e.namespace == rsm_dom::Namespace::Svg);
+        let parent = |n: &NodeId| doc.get(*n).and_then(|x| x.parent()).filter(|p| svg(*p).is_some());
+        svg(node)?;
+        parent(&node)?;
+        let apart = |n: NodeId| {
+            let Some(e) = svg(n) else { return true };
+            let name = e.name.as_str();
+            matches!(
+                &*name,
+                "defs" | "symbol" | "clipPath" | "mask" | "marker" | "pattern" | "linearGradient" | "radialGradient" | "filter" | "title" | "desc" | "metadata"
+            ) || e.attr("display").is_some_and(|d| d.trim() == "none")
+                || v.styles.style(n).is_some_and(|s| s.layout.display == rsm_css::values::Display::None)
+        };
+        if std::iter::successors(Some(node), parent).any(apart) {
+            return None;
+        }
+        let o = Bridge::svg_outer(v, doc, node)?;
+        let shaper = v.shared.shaper();
+        // Sin nada que dibujar (un `<g>` vacio), un punto en el origen.
+        let b = crate::svg::geometry(doc, Some((&v.styles, &v.svg_hidden.1)), &shaper, node, o.size, None, Some(&v.shared))?.bbox.unwrap_or_default();
+        let screen = Bridge::svg_transforms(v, doc, node)?.1;
+        let corners = [(b.x, b.y), (b.x + b.w, b.y), (b.x, b.y + b.h), (b.x + b.w, b.y + b.h)].map(|(x, y)| screen.apply(rsm_gfx::Point::new(x, y)));
+        let (xs, ys) = (corners.map(|p| p.x), corners.map(|p| p.y));
+        let low = |a: [f32; 4]| a.into_iter().fold(f32::MAX, f32::min);
+        let high = |a: [f32; 4]| a.into_iter().fold(f32::MIN, f32::max);
+        Some(rsm_layout::Rect::new(low(xs), low(ys), high(xs) - low(xs), high(ys) - low(ys)))
+    }
+
     /// `scrollTo` (a una posicion) y `scrollBy` (con direccion), con su `scroll-snap`.
     fn scroll(&mut self, doc: &Document, node: Option<NodeId>, to: (f64, f64), behavior: w::ScrollBehavior, relative: bool) {
         let Some(n) = node.or(doc.document_element()) else { return };
@@ -593,7 +635,10 @@ impl w::Host for Bridge {
         })
     }
     fn client_rects(&mut self, doc: &Document, node: NodeId) -> Vec<w::Rect> {
-        self.fresh(doc, Vec::new(), |v| v.layout.client_rects(node).into_iter().map(rect).collect())
+        self.fresh(doc, Vec::new(), |v| match Bridge::svg_client_rect(v, doc, node) {
+            Some(r) => vec![rect(r)],
+            None => v.layout.client_rects(node).into_iter().map(rect).collect(),
+        })
     }
     fn range_rects(&mut self, doc: &Document, start: (NodeId, u32), end: (NodeId, u32)) -> Vec<w::Rect> {
         self.fresh(doc, Vec::new(), |v| {
@@ -725,7 +770,7 @@ impl w::Host for Bridge {
         self.fresh(doc, None, |v| {
             let vp = Bridge::svg_outer(v, doc, node).map_or((0.0, 0.0), |o| o.size);
             let shaper = v.shared.shaper();
-            let g = crate::svg::geometry(doc, Some((&v.styles, &v.svg_hidden.1)), &shaper, node, vp, at.map(|a| a as f32))?;
+            let g = crate::svg::geometry(doc, Some((&v.styles, &v.svg_hidden.1)), &shaper, node, vp, at.map(|a| a as f32), Some(&v.shared))?;
             let r = |b: rsm_gfx::Rect| w::Rect { x: f64::from(b.x), y: f64::from(b.y), width: f64::from(b.w), height: f64::from(b.h) };
             Some(w::SvgGeometry { bbox: g.bbox.map(r), length: f64::from(g.length), point: g.point.map(|p| (f64::from(p.x), f64::from(p.y))) })
         })
@@ -751,12 +796,8 @@ impl w::Host for Bridge {
     }
     fn svg_ctm(&mut self, doc: &Document, node: NodeId) -> Option<(w::Matrix2d, w::Matrix2d)> {
         self.fresh(doc, None, |v| {
-            let o = Bridge::svg_outer(v, doc, node)?;
             v.styles.style(node)?;
-            let shaper = v.shared.shaper();
-            let (near, outer) = crate::svg::ctm(doc, Some((&v.styles, &v.svg_hidden.1)), &shaper, node, o.size)?;
-            let [a, b, c, d, e, f] = v.layout.client_transform(o.root)?;
-            let screen = rsm_gfx::Transform::new(a, b, c, d, e, f).pre(&rsm_gfx::Transform::translate(o.offset.0, o.offset.1)).pre(&outer);
+            let (near, screen) = Bridge::svg_transforms(v, doc, node)?;
             let m = |t: rsm_gfx::Transform| [t.a, t.b, t.c, t.d, t.e, t.f].map(f64::from);
             Some((m(near), m(screen)))
         })
@@ -786,7 +827,7 @@ impl w::Host for Bridge {
         // La raiz implicita es el viewport sin sus barras: lo que mide `clientWidth` en la raiz.
         let page = root.is_none().then(|| self.scroll_metrics(doc, None));
         self.fresh(doc, None, |v| {
-            let b = v.layout.bounding_client_rect(target)?;
+            let b = v.layout.bounding_client_rect(target).or_else(|| Bridge::svg_client_rect(v, doc, target))?;
             let r = match root {
                 Some(r) => v.layout.bounding_client_rect(r)?,
                 None => rsm_layout::Rect::new(0.0, 0.0, page?.client_width as f32, page?.client_height as f32),
