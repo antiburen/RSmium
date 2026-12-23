@@ -1000,10 +1000,10 @@ pub fn media_down(cx: &Cx, handle: u64, m: MediaDown) -> bool {
     let live = parent.as_ref().and_then(|p| p.workers.get(&worker)).filter(|h| !h.shared.closing.load(Ordering::SeqCst));
     live.is_some_and(|h| {
         // Un worker que no lee no acumula instantes: basta con los ultimos que ya tiene en cola.
-        if matches!(m, MediaDown::Time(..)) && h.shared.down_count.load(Ordering::SeqCst) >= MAX_QUEUED_TIMES {
+        if matches!(m, MediaDown::Time(..)) && h.shared.media_times.fetch_add(1, Ordering::SeqCst) >= MAX_QUEUED_TIMES {
+            h.shared.media_times.fetch_sub(1, Ordering::SeqCst);
             return true;
         }
-        h.shared.down_count.fetch_add(1, Ordering::SeqCst);
         h.down.send(Down::Media(m)).is_ok()
     })
 }
@@ -1022,6 +1022,8 @@ pub struct Shared {
     /// Bytes de mensajes en cola hacia la ventana.
     pub(crate) up_bytes: AtomicUsize,
     pub(crate) up_count: AtomicUsize,
+    /// Instantes de medios en cola hacia el worker (ver [`media_down`]).
+    pub media_times: AtomicUsize,
     /// El hilo esta arrancando, ejecutando o esperando un temporizador cercano.
     pub busy: AtomicBool,
 }
@@ -1341,6 +1343,7 @@ fn worker_ctor(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         interrupt: Mutex::new(None),
         up_bytes: AtomicUsize::new(0),
         up_count: AtomicUsize::new(0),
+        media_times: AtomicUsize::new(0),
         busy: AtomicBool::new(true),
     });
     let page = cx.page.borrow();

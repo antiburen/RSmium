@@ -215,7 +215,9 @@ fn event_loop(w: &mut crate::Window, child: &Rc<Child>, net_module: bool) {
                 Down::Coord(ev) => w.coord_event(0, ev),
                 Down::Ws(id, n) => w.ws_notice(id, n),
                 Down::Media(m) => {
-                    child.shared.down_count.fetch_sub(1, Ordering::SeqCst);
+                    if matches!(m, MediaDown::Time(..)) {
+                        child.shared.media_times.fetch_sub(1, Ordering::SeqCst);
+                    }
                     w.media_down(m);
                 }
             }
