@@ -13,6 +13,7 @@ use crate::paint::blankframe::frame_point;
 use crate::view::{FRAME_SHAPE_CACHE, View};
 use rsm_layout::Hit;
 use rsm_webapi::{FrameStep, Tree};
+use std::time::Instant;
 
 /// Lo que se guarda de quien contiene al documento que se esta atendiendo.
 pub(crate) struct Level {
@@ -93,6 +94,24 @@ impl Doc {
         // Puede verse distinto (`:hover`, `:active`).
         self.view.blank.changed();
         self.view.frames.insert(level.step.element, (level.step.document, view));
+    }
+
+    /// Los documentos de dentro que se estan desplazando avanzan. `true` si alguno se movio.
+    pub(crate) fn advance_frame_glides(&mut self, now: Instant) -> bool {
+        let mut moved = false;
+        for step in self.frame_steps(View::gliding) {
+            self.in_frame(step, |d| {
+                moved |= !d.view.advance_glides(d.dom.doc(), now).is_empty();
+                moved |= d.advance_frame_glides(now);
+            });
+        }
+        moved
+    }
+
+    /// Los marcos con documento en blanco cuya vista cumple `wanted`.
+    pub(crate) fn frame_steps(&self, wanted: impl Fn(&View) -> bool) -> Vec<FrameStep> {
+        let wanted = self.view.frames.iter().filter(|f| wanted(&f.1.1));
+        wanted.map(|(n, f)| FrameStep { element: *n, document: f.0 }).collect()
     }
 
     /// Vuelve a la pagina, para ejecutar un script. Devuelve por donde se iba.

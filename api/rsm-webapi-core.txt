@@ -1314,6 +1314,7 @@ window_api: fn coarse(ms: f64) -> f64
 window_api: fn coarse_now(cx: &Cx) -> f64
 window_api: fn evaluate_media(cx: &Cx, rt: &mut Runtime) -> Res<()>
 window_api: fn fmt_num(v: f64) -> String
+window_api: fn navigate_from(cx: &Cx, rt: &mut Runtime, url: Url, replace: bool, target: &str, source: Option<rsm_dom::NodeId>) -> Res<()>
 window_api: fn navigate_to(cx: &Cx, rt: &mut Runtime, url: Url, replace: bool, target: &str) -> Res<()>
 window_api: fn set_identity(user_agent: Option<&str>, window_chrome: Option<bool>)
 window_api: fn set_physical_memory_mb(mb: u64)

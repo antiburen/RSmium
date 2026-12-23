@@ -4,9 +4,14 @@
 use super::Window;
 use rsm_dom::NodeId;
 use rsm_js::{RealmId, Runtime};
-use rsm_webapi_core::blank::{Child, in_realm, is_retired, kid};
+use rsm_webapi_core::blank::{Child, descendants, in_realm, is_retired, kid, kid_nodes};
 use rsm_webapi_core::cx::Cx;
 use std::rc::Rc;
+
+/// Tiene un oyente de la rueda que puede cancelarla.
+fn blocks_wheel(cx: &Cx) -> bool {
+    cx.s.borrow().listeners.values().flatten().any(|l| !l.passive && matches!(&*l.ty, "wheel" | "mousewheel"))
+}
 
 /// El documento en blanco al final de `path` (marco y numero de documento), si aun se muestra.
 fn find(top: &Rc<Cx>, path: &[(NodeId, u32)]) -> Option<Child> {
@@ -47,6 +52,22 @@ impl Window {
         let c = kid(self.aim.as_ref().map_or(&self.cx, |a| &a.0), element)?;
         let doc = c.cx.doc();
         c.cx.host.try_borrow_mut().ok()?.input_frame(Some(&doc))
+    }
+
+    /// El boton central sobre `link`, un enlace del destino a `url`: pide abrirlo aparte.
+    pub fn open_link(&mut self, url: &str, link: NodeId) {
+        let Ok(url) = rsm_url::Url::parse(url) else { return };
+        self.run_aimed((), move |cx, rt| {
+            let _ = rsm_webapi_core::window_api::navigate_from(cx, rt, url, false, "_blank", Some(link));
+        });
+    }
+
+    /// Los marcos cuyo documento en blanco, o uno de dentro, puede cancelar la rueda.
+    pub fn frame_wheel_blockers(&self) -> Vec<NodeId> {
+        let blocks = |n: &NodeId| kid(&self.cx, *n).is_some_and(|c| blocks_wheel(&c.cx) || descendants(&c.cx).iter().any(|d| blocks_wheel(&d.cx)));
+        let mut out: Vec<NodeId> = kid_nodes(&self.cx).into_iter().filter(blocks).collect();
+        out.sort_unstable();
+        out
     }
 
     /// Como [`Window::run`], en el destino si lo hay. `gone` si ya se retiro.

@@ -2,6 +2,7 @@
 Bitmap:: fn from_rgba(width: u32, height: u32, rgba: &[u8]) -> Option<Bitmap>
 Bitmap:: fn new(width: u32, height: u32, data: Arc<[u8]>) -> Option<Bitmap>
 Bitmap:: fn read_rgba(&self, x: i32, y: i32, w: u32, h: u32) -> Vec<u8>
+BlankSandbox:: fn and(self, o: BlankSandbox) -> BlankSandbox
 Builder:: fn add(&mut self, other: &CanvasPath, t: &Matrix)
 Builder:: fn arc_to(&mut self, m: &Matrix, x1: f64, y1: f64, x2: f64, y2: f64, r: f64) -> bool
 Builder:: fn clear(&mut self)
@@ -374,6 +375,18 @@ host: BlankLoad.id: u32
 host: BlankLoad.referrer_policy: Option<String>
 host: BlankLoad.style: bool
 host: BlankLoad.url: String
+host: BlankNavigation.background: bool
+host: BlankNavigation.depth: u8
+host: BlankNavigation.frame: NodeId
+host: BlankNavigation.referrer_policy: Option<String>
+host: BlankNavigation.rel: String
+host: BlankNavigation.request: NavigationRequest
+host: BlankNavigation.sandbox: BlankSandbox
+host: BlankSandbox.forms: bool
+host: BlankSandbox.popups: bool
+host: BlankSandbox.sandboxed: bool
+host: BlankSandbox.top: bool
+host: BlankSandbox.top_by_user: bool
 host: BodyTiming.decoded_body_size: u64
 host: BodyTiming.encoded_body_size: u64
 host: BodyTiming.response_end: f64
@@ -472,6 +485,7 @@ host: FrameView: fn node_removed(&mut self, doc: &Document, parent: NodeId, node
 host: FrameView: fn offset_box(&mut self, doc: &Document, node: NodeId) -> OffsetBox
 host: FrameView: fn prepare_paint(&mut self, doc: &Document)
 host: FrameView: fn range_rects(&mut self, doc: &Document, start: (NodeId, u32), end: (NodeId, u32)) -> Vec<Rect>
+host: FrameView: fn scroll(&mut self, doc: &Document, node: Option<NodeId>, to: (f64, f64), behavior: ScrollBehavior, relative: bool)
 host: FrameView: fn scroll_metrics(&mut self, doc: &Document, node: Option<NodeId>) -> ScrollMetrics
 host: FrameView: fn style_attr_applied(&mut self, doc: &Document, node: NodeId) -> bool
 host: FrameView: fn style_sheet(&mut self, id: u64) -> Option<Rc<rsm_css::StyleSheet>>
@@ -579,6 +593,7 @@ host: Host: fn modify_selection(&mut self, doc: &Document, selection: [(NodeId, 
 host: Host: fn modify_style_sheet(&mut self, id: u64, f: &mut dyn FnMut(&mut rsm_css::StyleSheet)) -> bool
 host: Host: fn mse_webm(&mut self, mime: &str) -> bool
 host: Host: fn navigate(&mut self, request: NavigationRequest)
+host: Host: fn navigate_blank(&mut self, navigation: BlankNavigation)
 host: Host: fn navigate_window(&mut self, target: WindowRef, url: &str, replace: bool, user_gesture: bool)
 host: Host: fn net_read(&mut self, id: RequestId, bytes: usize)
 host: Host: fn node_inserted(&mut self, doc: &Document, node: NodeId)
@@ -607,6 +622,7 @@ host: Host: fn request_permission(&mut self, what: Permission, id: u32) -> Optio
 host: Host: fn request_storage_access(&mut self, id: u32) -> Option<bool>
 host: Host: fn resource_element_changed(&mut self, doc: &Document, node: NodeId)
 host: Host: fn retire_frame(&mut self)
+host: Host: fn reveal_blank(&mut self, chain: &[FrameStep], node: NodeId, block: &str)
 host: Host: fn screen_info(&mut self) -> Option<ScreenInfo>
 host: Host: fn script_animation(&mut self, doc: &Document, node: NodeId, id: u64, animation: Option<&ScriptAnimation>)
 host: Host: fn scroll_into_view(&mut self, doc: &Document, node: NodeId, block: &str, inline: &str, behavior: ScrollBehavior)
@@ -883,6 +899,8 @@ host: enum WindowState
 host: enum WsData
 host: enum WsNotice
 host: struct BlankLoad
+host: struct BlankNavigation
+host: struct BlankSandbox
 host: struct BodyTiming
 host: struct BoxSizes
 host: struct ClipboardData
@@ -925,8 +943,10 @@ host: type RequestId = u64
 host: type SheetRules = rsm_css::StyleSheet
 host: type WsId = u64
 impl Bitmap
+impl BlankSandbox
 impl Builder
 impl CompositeOp
+impl Default for BlankSandbox
 impl Default for MediaState
 impl Default for SessionHistory
 impl Default for Viewport

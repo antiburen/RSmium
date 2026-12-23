@@ -191,7 +191,8 @@ pub fn navigate_to(cx: &Cx, rt: &mut Runtime, url: Url, replace: bool, target: &
 }
 
 /// [`navigate_to`] pedida por `source`, un enlace.
-pub(crate) fn navigate_from(cx: &Cx, rt: &mut Runtime, url: Url, replace: bool, target: &str, source: Option<rsm_dom::NodeId>) -> Res<()> {
+#[doc(hidden)] // para rsm-webapi
+pub fn navigate_from(cx: &Cx, rt: &mut Runtime, url: Url, replace: bool, target: &str, source: Option<rsm_dom::NodeId>) -> Res<()> {
     if url.scheme() == "javascript" {
         // Las URL javascript: no se ejecutan desde navegaciones.
         cx.console(ConsoleLevel::Warn, "javascript: URL navigation is not supported");

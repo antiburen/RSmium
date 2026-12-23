@@ -3875,3 +3875,50 @@ fn a_written_blank_frame_shows_in_the_tab_until_it_navigates() {
     assert_eq!(a.requests("/vacia?").len() + a.requests("/vacia").len(), 2);
     assert!(p.violations.is_empty(), "{:?}", p.violations);
 }
+
+/// Los enlaces y formularios de un documento en blanco navegan su marco o la pestana por el
+/// navegador, como la pagina que los contiene: su origen y su direccion de referente.
+#[test]
+fn links_and_forms_of_a_blank_frame_navigate_as_its_page() {
+    let a = Site::start("127.0.0.1");
+    a.page("/dentro", "<!DOCTYPE html><script>parent.document.title = 'dentro ' + document.referrer;</script>");
+    a.page("/enviado", "<!DOCTYPE html><script>parent.document.title = 'enviado ' + document.referrer;</script>");
+    let marco = "<iframe style='display:block;border:0;width:200px;height:50px'></iframe>";
+    let body = format!(
+        "<!DOCTYPE html><title>espera</title><body style='margin:0'>{marco}{marco}{marco}<script>
+        const inner = [
+            '<a href=\"/dentro\" style=\"display:block;height:50px;background:red\">a</a>',
+            '<form method=post action=\"/enviado\"><button style=\"display:block;width:200px;height:50px;border:0;background:red\">b</button></form>',
+            '<a href=\"/arriba\" target=_top style=\"display:block;height:50px;background:red\">c</a>',
+        ];
+        document.querySelectorAll('iframe').forEach((f, i) => {{
+            f.contentDocument.body.style.margin = '0';
+            f.contentDocument.body.innerHTML = inner[i];
+        }});
+        </script>"
+    );
+    a.page("/", &body);
+    let net = net();
+    let mut p = processes("engine_child_entry", vec![]);
+    let mut seen = Seen::default();
+    let page = load(&mut p, &net, &a.url("/"));
+    wait_pixel(&mut p, &mut seen, page, 150, 125, RED);
+    click(&mut p, page, 150, 25);
+    wait_title(&mut p, &mut seen, &format!("dentro {}", a.url("/")));
+    click(&mut p, page, 150, 75);
+    wait_title(&mut p, &mut seen, &format!("enviado {}", a.url("/")));
+    assert!(a.requests("/enviado").iter().all(|r| r.starts_with("POST ")) && !a.requests("/enviado").is_empty(), "{:?}", a.requests("/enviado"));
+    seen.events.clear();
+    click(&mut p, page, 150, 125);
+    let tab = |s: &Seen| {
+        s.events.iter().find_map(|e| match e {
+            PageEvent::Navigate { nav, .. } => Some(nav.clone()),
+            _ => None,
+        })
+    };
+    assert!(pump(&mut p, &mut seen, Duration::from_secs(40), |_, s| tab(s).is_some()), "{:?} {:#?}", seen.events, p.console(page));
+    let nav = tab(&seen).unwrap();
+    assert_eq!((nav.url.as_str(), nav.initiator.serialize()), (a.url("/arriba").as_str(), a.base.clone()));
+    assert_eq!((nav.referrer.as_str(), nav.user_gesture), (a.url("/").as_str(), true));
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+}

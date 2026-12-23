@@ -1364,7 +1364,7 @@ fn the_document_that_was_pressed_gets_the_release() {
     t.input(InputEvent::MouseDown { button: MouseButton::Left, x: 20, y: 22, clicks: 1, mods: none });
     t.input(InputEvent::MouseMove { x: 300, y: 300, left: true, mods: none });
     t.input(InputEvent::MouseUp { button: MouseButton::Left, x: 300, y: 300, mods: none });
-    assert_eq!(heard(&mut t), "frame mousedown a 4,6");
+    assert_eq!(heard(&mut t), "frame mousedown a 4,6; frame mouseup html 284,284");
 }
 
 /// Un marco vacio que nadie midio tambien recibe: puede tener oyentes. Y uno dentro de otro.
@@ -1567,5 +1567,422 @@ fn a_press_inside_a_blank_frame_takes_the_focus_from_the_page() {
         t.text("x");
         let want = if cancel { ["frame click a 4,6", "i x"] } else { ["blur; frame click a 4,6", "body "] };
         assert_eq!([heard(&mut t), t.js("(document.activeElement.id || document.activeElement.localName) + ' ' + i.value")], want, "{cancel}");
+    }
+}
+
+// --- Desplazamiento de los documentos en blanco ---
+
+/// La rueda en `(x, y)`: `notches` muescas hacia abajo. Con `precise` salta; sin el, se anima.
+fn wheel_at(t: &mut Test, x: i32, y: i32, notches: f32, precise: bool) {
+    t.input(InputEvent::Wheel { x, y, dx: 0.0, dy: -notches, precise, mods: Modifiers::default() });
+    // Si se anima, el aviso del final llega en el paso siguiente.
+    t.tick(1000).paint();
+    t.tick(16).paint();
+}
+
+/// Cuanto se han desplazado el marco y la pagina.
+fn scrolled(t: &mut Test) -> String {
+    t.js("Math.round(w.scrollY) + ' ' + Math.round(scrollY)")
+}
+
+/// La rueda sobre un marco en blanco mueve su documento, con sus avisos, y la pagina solo cuando
+/// el de dentro no da mas; la rueda no la oye la pagina.
+#[test]
+fn the_wheel_scrolls_a_blank_frame_and_then_the_page() {
+    for precise in [true, false] {
+        let mut t = painted("");
+        t.js("var r = []; d.body.insertAdjacentHTML('beforeend', '<div style=\"height:100px\"></div><div style=\"width:30px;height:20px;background:green\"></div>'); \
+              w.addEventListener('wheel', () => r.push('frame wheel'), { passive: true }); addEventListener('wheel', () => r.push('page wheel'), { passive: true }); \
+              d.addEventListener('scroll', () => r.push('frame scroll')); 0");
+        t.paint();
+        // El contenido mide 140 y el hueco 50.
+        wheel_at(&mut t, 20, 22, 0.4, precise);
+        assert_eq!(scrolled(&mut t), "40 0", "{precise}");
+        let got = heard(&mut t);
+        assert!(got.starts_with("frame wheel; frame scroll") && !got.contains("page"), "{precise}: {got}");
+        wheel_at(&mut t, 20, 22, 2.0, precise);
+        assert_eq!(scrolled(&mut t), "90 0", "{precise}");
+        // Lo de abajo esta a la vista.
+        assert_eq!(at(&mut t, 20, 50), GREEN, "{precise}");
+        heard(&mut t);
+        wheel_at(&mut t, 20, 22, 0.1, precise);
+        assert_eq!(scrolled(&mut t), "90 10", "{precise}");
+        assert_eq!(heard(&mut t), "frame wheel", "{precise}");
+        // Hacia arriba, otra vez primero el marco.
+        wheel_at(&mut t, 20, 22, -0.4, precise);
+        assert_eq!(scrolled(&mut t), "50 10", "{precise}");
+    }
+}
+
+/// Si el marco no se desplaza (contenido que cabe, `overflow: hidden`, `scrolling=no`), la rueda
+/// es de la pagina; si su oyente la cancela, de nadie.
+#[test]
+fn a_blank_frame_that_cannot_scroll_passes_the_wheel_on() {
+    let tall = "d.body.insertAdjacentHTML('beforeend', '<div style=\"height:100px\"></div>')";
+    for (setup, scrolling, expected) in [
+        ("0", "", "0 100"),
+        ("d.documentElement.style.overflow = 'hidden'", "", "0 100"),
+        ("0", "no", "0 100"),
+        ("w.addEventListener('wheel', e => e.preventDefault(), { passive: false })", "", "0 0"),
+    ] {
+        let mut t = painted("");
+        if !scrolling.is_empty() {
+            t.js("f.setAttribute('scrolling', 'no'); 0");
+        }
+        if setup != "0" || !scrolling.is_empty() {
+            t.js(&format!("{tall}; {setup}; 0"));
+        }
+        t.paint();
+        wheel_at(&mut t, 20, 22, 1.0, true);
+        assert_eq!(scrolled(&mut t), expected, "{setup} {scrolling}");
+    }
+}
+
+/// Dentro del marco se mueve primero la caja que hay bajo el raton, luego su documento y al final
+/// la pagina.
+#[test]
+fn the_wheel_goes_up_from_a_box_inside_a_blank_frame() {
+    let mut t = painted("");
+    t.js("d.body.innerHTML = '<div id=z style=\"width:80px;height:30px;overflow:auto\"><div style=\"height:70px\"></div></div><div style=\"height:100px\"></div>'; 0");
+    t.paint();
+    let state = "d.getElementById('z').scrollTop + ' ' + Math.round(w.scrollY) + ' ' + Math.round(scrollY)";
+    wheel_at(&mut t, 20, 22, 1.0, true);
+    assert_eq!(t.js(state), "40 0 0");
+    wheel_at(&mut t, 20, 22, 2.0, true);
+    assert_eq!(t.js(state), "40 80 0");
+    wheel_at(&mut t, 20, 22, 0.1, true);
+    assert_eq!(t.js(state), "40 80 10");
+}
+
+/// Si el compositor ya movio la pagina, el documento de dentro aun oye la rueda; y el oyente que
+/// quita su marco no deja nada que desplazar.
+#[test]
+fn the_wheel_listeners_of_a_blank_frame_hear_it_and_may_remove_it() {
+    let mut t = painted("");
+    t.js("var r = []; w.addEventListener('wheel', e => r.push('frame ' + e.clientX + ',' + e.clientY), { passive: true }); \
+          addEventListener('wheel', () => r.push('page'), { passive: true }); 0");
+    t.paint();
+    let event = InputEvent::Wheel { x: 20, y: 22, dx: 0.0, dy: -1.0, precise: true, mods: Modifiers::default() };
+    t.page.wheel_seen(&mut t.host, &event);
+    assert_eq!(heard(&mut t), "frame 4,6");
+    // Sin oyente en la pagina tampoco se pierde.
+    let mut t = painted("");
+    t.js("var r = []; w.addEventListener('wheel', () => r.push('frame'), { passive: true }); 0");
+    t.paint();
+    t.page.wheel_seen(&mut t.host, &event);
+    assert_eq!(heard(&mut t), "frame");
+    t.js("w.addEventListener('wheel', () => f.remove()); 0");
+    wheel_at(&mut t, 20, 22, 1.0, true);
+    assert_eq!(t.js("Math.round(scrollY) + ' ' + document.querySelectorAll('iframe').length"), "0 0");
+}
+
+/// El documento de dentro se desplaza por sus propias funciones, con su aviso, sin mover la pagina
+/// si el marco ya esta a la vista.
+#[test]
+fn a_blank_frame_document_can_scroll_itself() {
+    let mut t = painted("");
+    t.js("var r = []; d.body.insertAdjacentHTML('beforeend', '<div style=\"height:100px\"></div><div id=g style=\"width:30px;height:20px;background:green\"></div><div style=\"height:100px\"></div>'); \
+          d.addEventListener('scroll', () => r.push('scroll ' + w.scrollY)); 0");
+    t.paint();
+    t.js("w.scrollTo(0, 40); 0");
+    t.tick(16);
+    assert_eq!([scrolled(&mut t), heard(&mut t)], ["40 0", "scroll 40"]);
+    t.js("w.scrollBy(0, 5); 0");
+    t.tick(16);
+    assert_eq!(scrolled(&mut t), "45 0");
+    t.js("d.documentElement.scrollTop = 0; 0");
+    t.tick(16);
+    assert_eq!(scrolled(&mut t), "0 0");
+    t.js("d.getElementById('g').scrollIntoView(); 0");
+    t.tick(16).paint();
+    assert_eq!(scrolled(&mut t), "120 0");
+    assert_eq!(at(&mut t, 20, 20), GREEN);
+}
+
+/// La barra de desplazamiento del marco se arrastra.
+#[test]
+fn the_scrollbar_of_a_blank_frame_can_be_dragged() {
+    let mut t = painted("");
+    t.js("var r = []; d.body.insertAdjacentHTML('beforeend', '<div style=\"height:100px\"></div>'); \
+          for (const type of ['mousedown', 'mouseup', 'click']) w.addEventListener(type, () => r.push(type), true); 0");
+    t.paint();
+    let none = Modifiers::default();
+    // La barra vertical, pegada al borde derecho del contenido (16..116), con el tirador arriba.
+    t.move_to(112, 20);
+    t.input(InputEvent::MouseDown { button: MouseButton::Left, x: 112, y: 20, clicks: 1, mods: none });
+    t.input(InputEvent::MouseMove { x: 112, y: 200, left: true, mods: none });
+    t.input(InputEvent::MouseUp { button: MouseButton::Left, x: 112, y: 200, mods: none });
+    t.tick(16).paint();
+    assert_eq!(scrolled(&mut t), "70 0");
+    // Como en la pagina, la barra no da sucesos de raton.
+    assert_eq!(heard(&mut t), "");
+}
+
+/// Lo que se arrastra desde dentro sigue siendo del marco fuera de su hueco, hasta soltar; y lo
+/// que se arrastra desde la pagina no entra en el.
+#[test]
+fn a_drag_stays_with_the_document_where_it_started() {
+    let mut t = listening("mousemove mousedown mouseup click mouseover");
+    let none = Modifiers::default();
+    t.move_to(20, 22);
+    heard(&mut t);
+    t.input(InputEvent::MouseDown { button: MouseButton::Left, x: 20, y: 22, clicks: 1, mods: none });
+    heard(&mut t);
+    t.input(InputEvent::MouseMove { x: 300, y: 300, left: true, mods: none });
+    t.input(InputEvent::MouseMove { x: 2, y: 3, left: true, mods: none });
+    let got = heard(&mut t);
+    assert!(got.contains("frame mousemove html 284,284") && got.contains("frame mousemove html -14,-13") && !got.contains("page "), "{got}");
+    t.input(InputEvent::MouseUp { button: MouseButton::Left, x: 300, y: 300, mods: none });
+    let got = heard(&mut t);
+    assert!(got.starts_with("frame mouseup html 284,284") && !got.contains("click"), "{got}");
+    assert!(got.contains("page mouseover body 300,300"), "{got}");
+
+    t.input(InputEvent::MouseDown { button: MouseButton::Left, x: 300, y: 300, clicks: 1, mods: none });
+    t.input(InputEvent::MouseMove { x: 20, y: 22, left: true, mods: none });
+    let got = heard(&mut t);
+    assert!(!got.contains("frame "), "{got}");
+    t.input(InputEvent::MouseUp { button: MouseButton::Left, x: 20, y: 22, mods: none });
+    let got = heard(&mut t);
+    assert!(!got.contains("frame mouseup") && !got.contains("frame click"), "{got}");
+
+    // Tampoco lo que no selecciona texto al arrastrar.
+    t.move_to(20, 90);
+    heard(&mut t);
+    t.input(InputEvent::MouseDown { button: MouseButton::Left, x: 20, y: 90, clicks: 1, mods: none });
+    assert!(heard(&mut t).contains("page mousedown b "));
+    t.input(InputEvent::MouseMove { x: 20, y: 22, left: true, mods: none });
+    let got = heard(&mut t);
+    assert!(!got.contains("frame "), "{got}");
+}
+
+// --- Enlaces y formularios de los documentos en blanco ---
+
+/// Lo que el anfitrion recibe desde la ultima vez: (destino, url, metodo, disposicion, gesto,
+/// `opener`). `page` es la pagina misma; `frame`, el marco `f`.
+fn asked(t: &mut Test) -> Vec<String> {
+    use rsm_engine::host::WindowRef;
+    let key = t.host.frame_loads.first().map_or(0, |f| f.0);
+    let line = |to: &str, r: &NavigationRequest| {
+        format!(
+            "{to} {} {} {:?} {}{}",
+            r.url,
+            r.method,
+            r.disposition,
+            if r.user_gesture { "gesto" } else { "sin gesto" },
+            if r.opener { " opener" } else { "" }
+        )
+    };
+    let mut out: Vec<String> = t.host.navigations.drain(..).map(|r| line("page", &r)).collect();
+    out.extend(t.host.frame_navigations.drain(..).map(|(w, name, r)| {
+        let to = match w {
+            Some(WindowRef::Child(k)) if k == key => "frame".to_string(),
+            Some(w) => format!("{w:?}"),
+            None => name,
+        };
+        line(&to, &r)
+    }));
+    out
+}
+
+/// La pagina de [`painted`] con `frame` como marco y `body` dentro de el.
+fn linking(sandbox: &str, body: &str) -> Test {
+    let mut t = Test::scripted();
+    open_with_frames(
+        &mut t,
+        &format!(
+            "<!DOCTYPE html><style>body {{ margin: 0 }} iframe {{ display: block; border: 0; width: 200px; height: 100px }}</style>\
+             <body><iframe id=f name=mine {sandbox}></iframe><script></script>"
+        ),
+    );
+    t.js(&format!("var d = f.contentDocument, w = f.contentWindow; d.body.style.margin = '0'; d.body.innerHTML = '{body}'; 0"));
+    t.paint();
+    t
+}
+
+const LINK: &str = "<a id=l href=\"https://example.test/a\" style=\"display:block;width:40px;height:20px\">x</a>";
+
+/// El clic en un enlace de dentro navega el marco; `target` y `rel` deciden otra cosa.
+#[test]
+fn a_link_in_a_blank_frame_navigates_by_its_target() {
+    let url = "https://example.test/a GET";
+    for (attrs, expected) in [
+        ("", format!("frame {url} CurrentTab gesto opener")),
+        ("target=_self", format!("frame {url} CurrentTab gesto opener")),
+        ("target=mine", format!("frame {url} CurrentTab gesto opener")),
+        ("target=_parent", format!("page {url} CurrentTab gesto opener")),
+        ("target=_top", format!("_top {url} CurrentTab gesto opener")),
+        ("target=otra", format!("otra {url} ForegroundTab gesto opener")),
+        ("target=otra rel=noopener", format!("otra {url} ForegroundTab gesto")),
+        ("target=_blank", format!("page {url} ForegroundTab gesto")),
+        ("target=_blank rel=opener", format!("_blank {url} ForegroundTab gesto opener")),
+    ] {
+        let mut t = linking("", LINK);
+        t.js(&format!("for (const [k, v] of '{attrs}'.split(' ').filter(Boolean).map(a => a.split('='))) d.getElementById('l').setAttribute(k, v); 0"));
+        t.click(10, 10);
+        assert_eq!(asked(&mut t), [expected], "{attrs}");
+    }
+    let mut t = linking("", LINK);
+    t.click_with(10, 10, MouseButton::Left, Modifiers { ctrl: true, ..Default::default() });
+    assert_eq!(asked(&mut t).len(), 1);
+    t.click_with(10, 10, MouseButton::Middle, Modifiers::default());
+    assert_eq!(asked(&mut t), [format!("page {url} BackgroundTab gesto")]);
+}
+
+/// El referente sigue a quien pide: el del documento, salvo que el enlace diga otra cosa.
+#[test]
+fn a_link_in_a_blank_frame_keeps_the_referrer_rules() {
+    for (attrs, expected) in [("", "None"), ("rel=noreferrer", "Some(NoReferrer)"), ("referrerpolicy=origin", "Some(Origin)")] {
+        let mut t = linking("", LINK);
+        t.js(&format!("for (const [k, v] of '{attrs}'.split(' ').filter(Boolean).map(a => a.split('='))) d.getElementById('l').setAttribute(k, v); 0"));
+        t.click(10, 10);
+        let got = t.host.frame_navigations.pop().expect("navegacion").2;
+        assert_eq!(format!("{:?}", got.referrer_policy), expected, "{attrs}");
+    }
+}
+
+/// Las navegaciones que piden sus scripts salen igual.
+#[test]
+fn a_blank_frame_script_can_navigate_it() {
+    let mut t = linking("", LINK);
+    t.js("w.location.href = 'https://example.test/b'; 0");
+    assert_eq!(asked(&mut t), ["frame https://example.test/b GET CurrentTab sin gesto opener"]);
+    t.js("d.getElementById('l').click(); 0");
+    assert_eq!(asked(&mut t), ["frame https://example.test/a GET CurrentTab sin gesto opener"]);
+}
+
+const FORM: &str =
+    "<form action=\"https://example.test/s\"><input type=hidden name=q value=1><button id=s style=\"display:block;width:40px;height:20px\">s</button></form>";
+
+/// Los formularios se envian con su metodo y su cuerpo, y pasan por el `submit` y el
+/// `form-action` de su documento.
+#[test]
+fn a_form_in_a_blank_frame_is_submitted() {
+    let mut t = linking("", FORM);
+    t.click(10, 10);
+    assert_eq!(asked(&mut t), ["frame https://example.test/s?q=1 GET CurrentTab gesto opener"]);
+    t.js("d.forms[0].method = 'post'; d.forms[0].target = '_parent'; 0");
+    t.click(10, 10);
+    let got = &t.host.navigations[0];
+    assert_eq!((got.body.as_deref(), got.content_type.as_deref(), got.form), (Some(&b"q=1"[..]), Some("application/x-www-form-urlencoded"), true));
+    assert_eq!(asked(&mut t), ["page https://example.test/s POST CurrentTab gesto opener"]);
+    t.js("d.forms[0].addEventListener('submit', e => e.preventDefault()); 0");
+    t.click(10, 10);
+    assert_eq!(asked(&mut t), [""; 0]);
+    t.js("d.forms[0].submit(); 0");
+    assert_eq!(asked(&mut t), ["page https://example.test/s POST CurrentTab gesto opener"]);
+    t.js(
+        "d.head.insertAdjacentHTML('beforeend', '<meta http-equiv=Content-Security-Policy content=\"form-action https://otro.test\">'); d.forms[0].submit(); 0",
+    );
+    assert_eq!(asked(&mut t), [""; 0]);
+}
+
+/// El `form-action` de la pagina lo hereda el documento en blanco, con su `'self'`.
+#[test]
+fn a_blank_frame_inherits_the_form_action_of_its_page() {
+    for (action, expected) in [("https://example.test/s", 1), ("https://otro.test/s", 0)] {
+        let mut t = Test::scripted();
+        open_with_frames(
+            &mut t,
+            "<!DOCTYPE html><meta http-equiv=Content-Security-Policy content=\"form-action 'self'\"><body style='margin:0'><iframe id=f style='display:block;border:0'></iframe><script></script>",
+        );
+        t.js(&format!("const d = f.contentDocument; d.body.style.margin = '0'; d.body.innerHTML = '<form action=\"{action}\"><button style=\"display:block;width:40px;height:20px\">s</button></form>'; 0"));
+        t.paint();
+        t.click(10, 10);
+        assert_eq!(asked(&mut t).len(), expected, "{action}");
+    }
+}
+
+/// El `sandbox` del elemento rige lo que se pide desde dentro, tambien sin scripts.
+#[test]
+fn the_sandbox_of_the_frame_limits_what_its_links_and_forms_can_do() {
+    let same = "sandbox=\"allow-same-origin";
+    for (flags, target, allowed) in [
+        ("", "_self", true),
+        ("", "_parent", false),
+        ("", "_top", false),
+        ("", "_blank", false),
+        ("", "otra", false),
+        (" allow-top-navigation", "_parent", true),
+        (" allow-top-navigation", "_top", true),
+        (" allow-top-navigation-by-user-activation", "_top", true),
+        (" allow-popups", "_blank", false),
+        (" allow-popups allow-popups-to-escape-sandbox", "_blank", true),
+        (" allow-popups allow-popups-to-escape-sandbox", "otra", true),
+    ] {
+        let mut t = linking(&format!("{same}{flags}\""), LINK);
+        t.js(&format!("d.getElementById('l').target = '{target}'; 0"));
+        t.click(10, 10);
+        let got = asked(&mut t);
+        assert_eq!(got.len(), usize::from(allowed), "{flags} {target}: {got:?}");
+        // Cambiar el atributo despues no cambia lo del documento que ya se muestra.
+        t.js("f.setAttribute('sandbox', 'allow-same-origin allow-top-navigation allow-popups allow-popups-to-escape-sandbox'); 0");
+        t.click(10, 10);
+        assert_eq!(asked(&mut t).len(), usize::from(allowed), "{flags} {target} cambiado");
+    }
+    for (flags, allowed) in [("", false), (" allow-forms", true)] {
+        let mut t = linking(&format!("{same}{flags}\""), FORM);
+        t.click(10, 10);
+        assert_eq!(asked(&mut t).len(), usize::from(allowed), "{flags}");
+    }
+    // Lo mismo por `window.open` hacia una ventana que lo contiene.
+    for (flags, allowed) in [("", false), (" allow-top-navigation", true)] {
+        let mut t = linking(&format!("{same} allow-scripts{flags}\""), LINK);
+        t.js("w.open('https://example.test/a', '_top'); w.open('https://example.test/a', '_parent'); 0");
+        assert_eq!(asked(&mut t).len(), if allowed { 2 } else { 0 }, "{flags}");
+    }
+    // Sin activacion del usuario no vale la bandera que la pide.
+    let mut t = linking(&format!("{same} allow-scripts allow-top-navigation-by-user-activation\""), LINK);
+    t.js("d.getElementById('l').target = '_top'; d.getElementById('l').click(); 0");
+    assert_eq!(asked(&mut t), [""; 0]);
+}
+
+/// Un documento en blanco dentro de otro aislado no puede mas que el.
+#[test]
+fn a_nested_blank_frame_cannot_do_more_than_the_sandboxed_one() {
+    let inner = "<iframe id=g style=\"display:block;border:0;width:100px;height:50px\"></iframe>";
+    for (flags, allowed) in [("", false), (" allow-top-navigation", true)] {
+        let mut t = linking(&format!("sandbox=\"allow-same-origin{flags}\""), inner);
+        t.js(&format!(
+            "const e = d.getElementById('g').contentDocument; e.body.style.margin = '0'; e.body.innerHTML = '{LINK}'; e.getElementById('l').target = '_top'; 0"
+        ));
+        t.paint();
+        t.click(10, 10);
+        assert_eq!(asked(&mut t).len(), usize::from(allowed), "{flags}");
+    }
+    // Y el aislado de dentro no hereda lo que puede el de fuera.
+    let mut t = linking("", "<iframe id=g sandbox=allow-same-origin style=\"display:block;border:0;width:100px;height:50px\"></iframe>");
+    t.js(&format!(
+        "const e = d.getElementById('g').contentDocument; e.body.style.margin = '0'; e.body.innerHTML = '{LINK}'; e.getElementById('l').target = '_top'; 0"
+    ));
+    t.paint();
+    t.click(10, 10);
+    assert_eq!(asked(&mut t), [""; 0]);
+}
+
+/// Un enlace o formulario que quita su marco al pulsarlo no navega nada: tampoco la pagina.
+#[test]
+fn a_link_that_removes_its_frame_navigates_nothing() {
+    for (body, target) in [(LINK, "_self"), (LINK, "_parent"), (LINK, "_top"), (LINK, "_blank"), (FORM, "_parent")] {
+        let mut t = linking("", body);
+        t.js(&format!("const e = d.querySelector('a, button'); (e.form || e).target = '{target}'; e.addEventListener('click', () => f.remove()); 0"));
+        t.click(10, 10);
+        assert_eq!(asked(&mut t), [""; 0], "{target}");
+    }
+}
+
+/// Desde un documento en blanco dentro de otro, `_parent` es el marco de la pagina y `_top` la
+/// pestana.
+#[test]
+fn links_of_a_nested_blank_frame_resolve_from_their_place() {
+    let inner = "<iframe id=g style=\"display:block;border:0;width:100px;height:50px\"></iframe>";
+    for (target, expected) in [("_parent", vec!["frame"]), ("_top", vec!["_top"]), ("_self", vec![])] {
+        let mut t = linking("", inner);
+        t.js(&format!(
+            "const e = d.getElementById('g').contentDocument; e.body.style.margin = '0'; e.body.innerHTML = '{LINK}'; e.getElementById('l').target = '{target}'; 0"
+        ));
+        t.paint();
+        t.click(10, 10);
+        let got: Vec<String> = asked(&mut t).iter().map(|s| s.split(' ').next().unwrap_or_default().to_string()).collect();
+        assert_eq!(got, expected, "{target}");
     }
 }

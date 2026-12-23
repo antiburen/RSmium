@@ -18,10 +18,13 @@
 //! quien lo contiene; no se crea hasta que alguien pide estilo o geometria o hay algo que
 //! pintar.
 //!
-//! No soportado: no recibe entrada (raton, foco, teclado), la vista no aplica el contenido de
-//! sus `<link>` ni carga sus imagenes, no se desplaza con la rueda, no descarga fuentes ni
-//! medios ni crea workers, y `requestAnimationFrame` no avanza. Los nodos que pasan de una
-//! ventana a otra: ver `transplant.rs`.
+//! Recibe el raton y la rueda (los atiende quien lo contiene) y lo que piden sus enlaces,
+//! formularios y `location` sale por quien lo contiene.
+//!
+//! No soportado: no recibe foco ni teclado, la vista no aplica el contenido de sus `<link>` ni
+//! carga sus imagenes, no descarga fuentes ni medios ni crea workers, y
+//! `requestAnimationFrame` no avanza. Los nodos que pasan de una ventana a otra: ver
+//! `transplant.rs`.
 
 use rsm_dom::{Document, NodeData, NodeId};
 use rsm_js::{RealmId, Runtime, Value};
@@ -30,8 +33,8 @@ use rsm_webapi_core::cx::{Cx, DocSlot, Res};
 use rsm_webapi_core::global::Install;
 use rsm_webapi_host::csp::Policy;
 use rsm_webapi_host::host::{
-    BoxSizes, Computed, ConsoleLevel, Destination, FetchRequest, FrameStep, FrameView, Host, ImageState, NavigationRequest, OffsetBox, Rect, RequestId,
-    ScreenInfo, ScrollMetrics, SheetInfo, SheetRules, StorageError, StorageKind, Viewport, WindowOp, WindowRef,
+    BlankNavigation, BlankSandbox, BoxSizes, Computed, ConsoleLevel, Destination, FetchRequest, FrameStep, FrameView, Host, ImageState, NavigationRequest,
+    OffsetBox, Rect, RequestId, ScreenInfo, ScrollBehavior, ScrollMetrics, SheetInfo, SheetRules, StorageError, StorageKind, Viewport, WindowOp, WindowRef,
 };
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
@@ -132,7 +135,8 @@ pub fn child(cx: &Cx, rt: &mut Runtime, n: NodeId) -> Res<Option<Child>> {
     let doc = DocSlot::Owned(Box::new(rsm_html::parse_document("", rsm_html::ParserOptions { scripting: true, ..Default::default() })));
     let me: Rc<RefCell<Weak<Cx>>> = Rc::default();
     let document = NEXT_DOCUMENT.fetch_add(1, Ordering::Relaxed);
-    let host = Box::new(BlankHost { up: cx.me.borrow().clone(), me: me.clone(), realm, document, viewed: false });
+    let sandbox = sandbox_of(cx.doc().element(n).and_then(|e| e.attr("sandbox")));
+    let host = Box::new(BlankHost { up: cx.me.borrow().clone(), me: me.clone(), realm, document, viewed: false, sandbox });
     let terminate = cx.hp().terminate;
     // Su `import()` lo atiende el documento de verdad que la contiene.
     let mut owner = cx.self_rc();
@@ -166,11 +170,9 @@ pub fn child(cx: &Cx, rt: &mut Runtime, n: NodeId) -> Res<Option<Child>> {
             p.scripts.policies.extend(rsm_webapi_core::CspPolicy::parse_list("script-src 'none'"));
         }
     }
-    // Con `sandbox` en el elemento solo abre ventanas si puede y ademas salen sin el aislamiento:
-    // una pestana no lo hereda, como en un marco cargado. Las de quien lo contiene se miran al
-    // abrir. Como las demas banderas, quedan las de cuando se creo.
-    let has = |s: &str, flag: &str| s.split_ascii_whitespace().any(|t| t.eq_ignore_ascii_case(flag));
-    if cx.doc().element(n).and_then(|e| e.attr("sandbox")).is_some_and(|s| !has(s, "allow-popups") || !has(s, "allow-popups-to-escape-sandbox")) {
+    // Las ventanas de quien lo contiene se miran al abrir. Como las demas banderas, quedan las de
+    // cuando se creo.
+    if !sandbox.popups {
         crate::windows::block_popups(&c);
     }
     *me.borrow_mut() = c.me.borrow().clone();
@@ -178,6 +180,21 @@ pub fn child(cx: &Cx, rt: &mut Runtime, n: NodeId) -> Res<Option<Child>> {
     adopt(cx, n, ch.clone());
     mark_forward(cx, n, &ch);
     Ok(Some(ch))
+}
+
+/// Lo que deja hacer el atributo `sandbox` del elemento. Con el, las ventanas nuevas solo se abren
+/// si puede abrirlas y ademas salen sin el aislamiento: una pestana no lo hereda, como en un marco
+/// cargado.
+fn sandbox_of(attr: Option<&str>) -> BlankSandbox {
+    let Some(s) = attr else { return BlankSandbox::default() };
+    let has = |flag: &str| s.split_ascii_whitespace().any(|t| t.eq_ignore_ascii_case(flag));
+    BlankSandbox {
+        sandboxed: true,
+        forms: has("allow-forms"),
+        popups: has("allow-popups") && has("allow-popups-to-escape-sandbox"),
+        top: has("allow-top-navigation"),
+        top_by_user: has("allow-top-navigation-by-user-activation"),
+    }
 }
 
 /// El documento no dibuja nada: ni contenido en `body`, ni atributos que le den fondo, ni hojas.
@@ -271,6 +288,8 @@ struct BlankHost {
     document: u32,
     /// Ya tiene vista: hay que contarle los cambios del arbol.
     viewed: bool,
+    /// El `sandbox` del elemento cuando se creo.
+    sandbox: BlankSandbox,
 }
 
 impl BlankHost {
@@ -466,12 +485,61 @@ impl Host for BlankHost {
     fn now(&mut self) -> f64 {
         self.with(0.0, |h| h.now())
     }
-    /// Navegar el documento inicial de un marco que aun carga es navegar el marco.
-    fn navigate(&mut self, request: NavigationRequest) {
-        let key = self.me.borrow().upgrade().and_then(|cx| cx.page.borrow().frame.forward);
-        if let Some(key) = key.filter(|_| request.method == "GET") {
-            self.with((), |h| h.navigate_window(WindowRef::Child(key), &request.url, request.replace, request.user_gesture));
+    /// Lo que se pide desde aqui sale por quien lo contiene, con el sitio de quien pide: enlaces,
+    /// formularios y `location`. Navegar el documento inicial de un marco que aun carga es navegar
+    /// el marco.
+    fn navigate(&mut self, mut request: NavigationRequest) {
+        let Some(me) = self.me.borrow().upgrade() else { return };
+        let target = request.target.trim();
+        let name = me.page.borrow().window_name.clone();
+        if target.is_empty() || target.eq_ignore_ascii_case("_self") || (!name.is_empty() && target == name) {
+            request.target = "_self".into();
         }
+        let key = me.page.borrow().frame.forward;
+        if let Some(key) = key.filter(|_| request.method == "GET" && request.target == "_self") {
+            self.with((), |h| h.navigate_window(WindowRef::Child(key), &request.url, request.replace, request.user_gesture));
+            return;
+        }
+        // Un documento que ya salio (su oyente quito el marco) no navega nada.
+        let Some((_, step)) = self.step() else { return };
+        let (rel, referrer_policy) = {
+            let doc = me.doc();
+            let source = request.source.take().and_then(|n| doc.element(n));
+            let link = source.filter(|e| e.is_html("a") || e.is_html("area"));
+            (source.and_then(|e| e.attr("rel")).unwrap_or_default().to_string(), link.and_then(|e| e.attr("referrerpolicy")).map(str::to_string))
+        };
+        let navigation = BlankNavigation { request, frame: step.element, depth: 0, rel, referrer_policy, sandbox: self.sandbox, background: false };
+        self.with((), |h| h.navigate_blank(navigation));
+    }
+    /// La de un documento en blanco de dentro, que sigue subiendo.
+    fn navigate_blank(&mut self, mut navigation: BlankNavigation) {
+        let Some((_, step)) = self.step() else { return };
+        navigation.frame = step.element;
+        navigation.depth = navigation.depth.saturating_add(1);
+        navigation.sandbox = navigation.sandbox.and(self.sandbox);
+        self.with((), |h| h.navigate_blank(navigation));
+    }
+    fn scroll_to(&mut self, doc: &Document, node: Option<NodeId>, x: f64, y: f64, behavior: ScrollBehavior) {
+        if self.open(doc, false) {
+            self.changed(|v| v.scroll(doc, node, (x, y), behavior, false));
+        }
+    }
+    fn scroll_relative(&mut self, doc: &Document, node: Option<NodeId>, x: f64, y: f64, behavior: ScrollBehavior) {
+        if self.open(doc, false) {
+            self.changed(|v| v.scroll(doc, node, (x, y), behavior, true));
+        }
+    }
+    fn scroll_into_view(&mut self, doc: &Document, node: NodeId, block: &str, _inline: &str, _behavior: ScrollBehavior) {
+        if self.open(doc, false)
+            && let Some((_, step)) = self.step()
+        {
+            self.with((), |h| h.reveal_blank(&[step], node, block));
+        }
+    }
+    fn reveal_blank(&mut self, chain: &[FrameStep], node: NodeId, block: &str) {
+        let Some((_, mine)) = self.step() else { return };
+        let path: Vec<FrameStep> = std::iter::once(mine).chain(chain.iter().copied()).collect();
+        self.with((), |h| h.reveal_blank(&path, node, block));
     }
     fn random_bytes(&mut self, out: &mut [u8]) {
         let Some(p) = self.up.upgrade() else { return };
