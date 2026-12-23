@@ -482,17 +482,22 @@ fn the_compile_guard_belongs_to_the_realm_of_the_function_called() {
     );
     assert_eq!(in_realm(&mut rt, other, &format!("{tried} [t(() => eval('1')), t(() => uno.eval('3'))].join()")), "EvalError no: 1,3");
     let prev = rt.enter_realm(other).unwrap();
+    // Se usan despues de otras llamadas: hay que enraizarlos.
     let (function, eval) = rt.unguarded_compilers().unwrap();
+    let (function, eval) = (rt.root(function), rt.root(eval));
     let body = rt.string("return eval.length + Function.length").unwrap();
+    let function = function.get(&mut rt);
     let made = rt.call_function(function, Value::UNDEFINED, &[body]).unwrap();
     let got = rt.call_function(made, Value::UNDEFINED, &[]).unwrap();
     assert_eq!(rt.value_to_string(got).unwrap(), "2");
     let text = rt.string("typeof uno").unwrap();
-    let got = rt.call_function(eval, Value::UNDEFINED, &[text]).unwrap();
+    let f = eval.get(&mut rt);
+    let got = rt.call_function(f, Value::UNDEFINED, &[text]).unwrap();
     assert_eq!(rt.value_to_string(got).unwrap(), "object");
     // El codigo que corren sigue sometido al guardian.
     let nested = rt.string("try { eval('1') } catch (e) { e.constructor.name }").unwrap();
-    let got = rt.call_function(eval, Value::UNDEFINED, &[nested]).unwrap();
+    let f = eval.get(&mut rt);
+    let got = rt.call_function(f, Value::UNDEFINED, &[nested]).unwrap();
     assert_eq!(rt.value_to_string(got).unwrap(), "EvalError");
     rt.enter_realm(prev).unwrap();
 }
