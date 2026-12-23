@@ -33,9 +33,10 @@ fn text(s: &str) -> Bytes {
     Bytes(b)
 }
 
-/// La pagina oculta de un worker: su nombre y, por cada puerto que le llego, su par.
+/// La pagina oculta de un worker: su nombre, su documento y, por cada puerto que le llego, su par.
 struct Fake {
     name: String,
+    doc: u64,
     ports: HashMap<u64, u64>,
 }
 
@@ -47,6 +48,8 @@ fn fake_main() -> ! {
     let send = |m: &ToBrowser| chan.send(&m.encode()).is_ok();
     send(&ToBrowser::Hello { version: rsm_protocol::PROTOCOL_VERSION });
     let mut workers: HashMap<u32, Fake> = HashMap::new();
+    // El ultimo documento de cada pagina.
+    let mut documents: HashMap<u32, u64> = HashMap::new();
     while let Ok(b) = chan.recv() {
         let Ok(m) = ToRenderer::decode(&b) else { std::process::exit(7) };
         match m {
@@ -55,12 +58,27 @@ fn fake_main() -> ! {
             }
             ToRenderer::LoadDocument { page, doc, response, .. } => {
                 let url = Url::parse(&response.url).unwrap();
+                let before = documents.insert(page, doc);
                 if url.path() == "/p" {
+                    // Lo que el documento retirado aun tenia en camino.
+                    if let Some(before) = before.filter(|_| url.query().is_some_and(|q| q.contains("late="))) {
+                        let script = format!("http://127.0.0.1:{}/w.js", url.port().unwrap());
+                        send(&shared(page, before, 9, &script, "viejo", (3000, 3001)));
+                    }
                     client(&send, page, doc, &url);
                 }
             }
-            ToRenderer::StartSharedWorker { page, name, .. } => {
-                workers.insert(page, Fake { name, ports: HashMap::new() });
+            ToRenderer::StartSharedWorker { page, doc, name, .. } => {
+                workers.insert(page, Fake { name, doc, ports: HashMap::new() });
+            }
+            // El worker termina justo cuando el navegador ya cerro su pagina.
+            ToRenderer::ClosePage { page } => {
+                if let Some(w) = workers.remove(&page)
+                    && w.name == "tarde"
+                {
+                    send(&ToBrowser::SharedWorkerClosed { page, doc: w.doc, failed: true });
+                    send(&ToBrowser::PortMessage { page, doc: w.doc, port: 1, data: text("tarde"), ports: Vec::new() });
+                }
             }
             ToRenderer::SharedWorkerConnect { page, doc, port, peer } => {
                 let Some(w) = workers.get_mut(&page) else { std::process::exit(8) };
@@ -134,8 +152,8 @@ fn client(send: &impl Fn(&ToBrowser) -> bool, page: u32, doc: u64, url: &Url) {
     let mut k = 0u64;
     for order in own.split('&').filter(|o| !o.is_empty()) {
         let (what, name) = order.split_once('=').unwrap_or((order, ""));
-        // No es una orden: la lee el servidor de la pagina.
-        if what == "sin-worker" {
+        // No son ordenes: las leen el servidor de la pagina y quien la carga.
+        if what == "sin-worker" || what == "late" {
             continue;
         }
         if what == "closed" {
@@ -388,6 +406,19 @@ fn no_more_than_sixteen_per_origin() {
     b.workers(16);
     b.p.close_page(page);
     b.workers(0);
+    b.clean();
+}
+
+#[test]
+fn late_messages_from_closed_pages_and_retired_documents_are_ignored() {
+    let mut b = Browser::new();
+    let page = b.open("c=tarde");
+    let first = who(&b.reply(page, " tarde 1"));
+    // Al recargar se cierra el worker, que aun dice que fallo, y el documento retirado aun pide
+    // otro. La respuesta del documento nuevo llega detras de las dos cosas.
+    b.show(page, false, "127.0.0.1", "c=tarde&late=");
+    b.until("otro worker", |p| replies(p, page).iter().any(|r| r.ends_with(" tarde 1") && who(r) != first));
+    b.workers(1);
     b.clean();
 }
 

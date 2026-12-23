@@ -3115,6 +3115,11 @@ impl Processes {
                 if let Some(e) = log.as_mut() {
                     e.request(&req.headers, req.body.len());
                 }
+                // La pagina oculta de un `SharedWorker` no crea otros: lo que pide como worker es su
+                // script y sus `import`.
+                if self.shared.is_hidden(page) && destination == rsm_protocol::Destination::Worker {
+                    req.destination = rsm_net::Destination::SharedWorker;
+                }
                 // Con acceso concedido, sus peticiones a su propio sitio llevan sus cookies.
                 if storage_access::has_access(p) {
                     req.storage_access = Some(Site::from_origin(&ctx.origin));

@@ -22,8 +22,8 @@ use crate::outbox::Outbox;
 use engine::{EngineFactory, EngineHost, EngineInit, Environment, FetchRequest, NavigationRequest, PageEngine, ScriptContext};
 use rsm_engine::host::{Clipboard, WsNotice};
 use rsm_protocol::{
-    Bytes, ColorScheme, ConsoleLevel, ContextMenuInfo, Cursor, DocumentId, InputEvent, LoadState, MediaCommand, MediaCors, PROTOCOL_VERSION, PageId,
-    PermissionKind, PlayerId, Rect, RequestId, StorageOp, ToBrowser, ToRenderer, limits,
+    Bytes, ColorScheme, ConsoleLevel, ContextMenuInfo, Credentials, Cursor, DocumentId, InputEvent, LoadState, MediaCommand, MediaCors, PROTOCOL_VERSION,
+    PageId, PermissionKind, PlayerId, Rect, RequestId, StorageOp, ToBrowser, ToRenderer, limits,
 };
 use rsm_sys::ipc::{Channel, IpcError, Limits};
 use rsm_sys::sandbox;
@@ -618,6 +618,28 @@ impl EngineHost for PageCtx {
         for c in data.chunks(limits::MAX_CACHE_CHUNK) {
             self.out.push(ToBrowser::Cache { page: self.id, doc: self.doc, ctx, data: Bytes(c.to_vec()) });
         }
+    }
+    fn shared_worker(&mut self, r: rsm_webapi::SharedWorkerRequest) {
+        let credentials = match r.credentials.as_str() {
+            "omit" => Credentials::Omit,
+            "include" => Credentials::Include,
+            _ => Credentials::SameOrigin,
+        };
+        self.out.push(ToBrowser::SharedWorker {
+            page: self.id,
+            doc: self.doc,
+            id: r.id,
+            url: r.url,
+            name: r.name,
+            module: r.module,
+            credentials,
+            port: r.port,
+            peer: r.peer,
+            csp_src: r.csp_src,
+        });
+    }
+    fn shared_worker_closed(&mut self, failed: bool) {
+        self.out.push(ToBrowser::SharedWorkerClosed { page: self.id, doc: self.doc, failed });
     }
     fn service_worker(&mut self, ctx: u32, data: Vec<u8>) {
         for c in data.chunks(limits::MAX_SW_CHUNK) {
@@ -1222,6 +1244,16 @@ impl Process {
             T::Cache { doc, ctx, data, .. } if doc == h.doc => e.cache_message(h, ctx, &data.0),
             T::ServiceWorker { doc, ctx, data, .. } if doc == h.doc => e.sw_message(h, ctx, &data.0),
             T::StartServiceWorker { doc, url, module, start, .. } if doc == h.doc => e.start_service_worker(h, &url, module, &start.0),
+            T::StartSharedWorker { doc, url, name, module, credentials, .. } if doc == h.doc => {
+                let credentials = match credentials {
+                    Credentials::Omit => "omit",
+                    Credentials::Include => "include",
+                    Credentials::SameOrigin => "same-origin",
+                };
+                e.start_shared_worker(h, &url, &name, module, credentials)
+            }
+            T::SharedWorkerConnect { doc, port, peer, .. } if doc == h.doc => e.shared_worker_connect(h, port, peer),
+            T::SharedWorkerError { doc, id, message, .. } if doc == h.doc => e.shared_worker_error(h, id, &message),
             T::Broadcast { doc, ctx, channels, data, .. } if doc == h.doc => {
                 let data = joined(&mut p.parts, data);
                 e.coord_event(h, ctx, rsm_webapi::CoordEvent::Message { channels, data: data.0 });

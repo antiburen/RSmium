@@ -142,7 +142,7 @@ Workers dedicados (`new Worker(url, {type, name, credentials})`, clásicos y de 
 y un worker `data:` nunca está aislado): cada uno con su `Runtime`, su hilo (4 MiB de pila, comprobado en el sandbox real), su bucle de eventos,
 64 MiB de heap y sin tope de tiempo por tarea, como Chrome (no bloquea la página; lo paran `terminate()`, el GC y que
 la página se cierre o navegue, también en un bucle de WebAssembly). Chrome tampoco lo pone a los `SharedWorker`; a los
-service workers sí (los para tras unos minutos con un evento sin acabar): aquí ninguno de los dos existe. Dentro hay `self`, `WorkerGlobalScope`, `WorkerNavigator` (los mismos valores genéricos
+service workers sí (los para tras unos minutos con un evento sin acabar; ver `service-workers.md`). Dentro hay `self`, `WorkerGlobalScope`, `WorkerNavigator` (los mismos valores genéricos
 que la ventana, con `mediaCapabilities`), `WorkerLocation`, `importScripts`, `fetch`, XHR, temporizadores, `crypto`, `performance`, `Blob`, `URL`,
 `TextEncoder`... (las mismas clases de la ventana, sin las del documento). Toda su red pasa por el `Host` de la página.
 Mensajes con clonado estructurado entre hilos y transferencia de `ArrayBuffer` (sin copia) y `MessagePort` (también entre
@@ -156,7 +156,16 @@ mensajes del worker sin leer de 64 MiB o 65 536 mensajes (el worker espera; lo q
 arrancan y responden en 13 ms; cada uno parte de unos 2 MiB de heap. Un `Worker` que nadie escucha ni alcanza se termina
 al recogerlo el GC; los mensajes que esperaban en un puerto viajan con él al transferirlo. web-platform-tests de `workers`
 (a través del motor, sin los manejadores en Python del servidor de WPT): 519 de 963 subpruebas (53,9 %); lo que falta es
-sobre todo `SharedWorker`, workers anidados y pruebas que necesitan esos manejadores.
+sobre todo workers anidados y pruebas que necesitan esos manejadores (medido antes de que hubiera `SharedWorker`).
+
+`SharedWorker` (`new SharedWorker(url, nombre o {name, type, credentials})`, clásico y de módulo, del mismo origen): lo
+comparten los documentos de la misma clave (incógnito, sitio de arriba, si hay un antepasado de otro sitio, origen, URL y
+nombre), también entre pestañas, y se cierra al irse el último, sin los 5 s de Chrome. El global es
+`SharedWorkerGlobalScope` (`connect`, `name`, `close`), con los límites y la red de un worker dedicado. `error` con otro
+tipo o credenciales para la misma clave, si el script no carga o pasado el tope (16 por origen y sitio de arriba, 32 en
+total, 256 conexiones cada uno). Faltan: scripts `blob:` y `data:` (dan `error` y lo dicen en la consola; Chrome los
+admite), Trusted Types y CSP propias del worker, workers dentro de él y la consola del worker en la de sus documentos.
+No se comprueba COEP. Si muere su renderer, los puertos quedan mudos.
 
 Bucle de eventos (ventana y workers): como el planificador de Chrome, las tareas se sirven por el orden en que quedan
 listas, sea cual sea su origen, así que una cadena sin fin de mensajes (`MessageChannel`, el planificador de React) no
@@ -347,7 +356,7 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
   101 subpruebas y `webmessaging/broadcastchannel` 21 de 58; lo que falta necesita marcos, `SharedWorker`, service
   workers o varias ventanas, que ese arnes no tiene. El reparto entre pestanas se prueba con procesos reales en
   `crates/browser/tests/coord.rs`.
-- `SharedWorker`, service workers y la Cache API (`caches`, `Cache`: faltan de verdad). IndexedDB tiene su propia sección.
+- `SharedWorker`, service workers, Cache API e IndexedDB tienen su propia sección o archivo.
 - WebGL, WebRTC, notificaciones y geolocalización.
 - Portapapeles: `navigator.clipboard` (`readText`, `writeText`, `read`, `write`) y `ClipboardItem` con `text/plain`,
   `text/html` e `image/png`, y los eventos `copy`, `cut` y `paste` de Copiar, Cortar y Pegar y de `execCommand`. Leer

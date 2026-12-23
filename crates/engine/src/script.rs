@@ -45,6 +45,10 @@ pub(crate) enum Outgoing {
     /// Para un puerto que esta en otra ventana.
     Port(u64, Vec<u8>, Vec<(u64, u64)>),
     Close(u64),
+    /// `new SharedWorker`: antes que los mensajes que se manden a su puerto.
+    SharedWorker(Box<w::SharedWorkerRequest>),
+    /// El hilo de esta pagina oculta termino (o su script no cargo).
+    SharedWorkerClosed(bool),
     /// Abrir, cerrar o enfocar una ventana: en orden con sus mensajes.
     Op(w::WindowOp),
 }
@@ -1105,6 +1109,13 @@ impl w::Host for Bridge {
     }
     fn port_close(&mut self, port: u64) {
         self.q.borrow_mut().messages.push(Outgoing::Close(port));
+    }
+    fn shared_worker(&mut self, request: w::SharedWorkerRequest) -> bool {
+        self.q.borrow_mut().messages.push(Outgoing::SharedWorker(Box::new(request)));
+        true
+    }
+    fn shared_worker_closed(&mut self, failed: bool) {
+        self.q.borrow_mut().messages.push(Outgoing::SharedWorkerClosed(failed));
     }
     fn idb_send(&mut self, ctx: u32, data: Vec<u8>) {
         self.q.borrow_mut().idb.push((ctx, data));

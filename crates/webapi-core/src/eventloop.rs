@@ -589,8 +589,21 @@ pub fn structured_clone_for_storage(cx: &Cx, rt: &mut Runtime, v: Value) -> Host
 /// Despacha un evento `message` en `target`, con los puertos transferidos (`event.ports`).
 #[doc(hidden)] // interno de rsm-webapi
 pub fn deliver_message_ports(cx: &Cx, rt: &mut Runtime, target: Value, data: Value, origin: &str, source: Value, ports: &[Value]) -> Res<()> {
+    deliver_event_ports(cx, rt, target, ("message", data), origin, source, ports)
+}
+
+/// Como [`deliver_message_ports`], con el nombre del `MessageEvent` (`connect` de un `SharedWorker`).
+pub(crate) fn deliver_event_ports(
+    cx: &Cx,
+    rt: &mut Runtime,
+    target: Value,
+    (ty, data): (&str, Value),
+    origin: &str,
+    source: Value,
+    ports: &[Value],
+) -> Res<()> {
     let t = events::target_of(cx, rt, target)?;
-    let (ev, d) = events::new_event(cx, rt, "MessageEvent", "message", false, false)?;
+    let (ev, d) = events::new_event(cx, rt, "MessageEvent", ty, false, false)?;
     events::with_event(cx, d, |e| {
         e.trusted = true;
         e.set_str("origin", Some(origin.into()));

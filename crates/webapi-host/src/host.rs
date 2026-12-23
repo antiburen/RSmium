@@ -451,6 +451,23 @@ pub struct FetchRequest {
     pub paced: bool,
 }
 
+/// `new SharedWorker` de un documento. El navegador decide a que worker lo conecta.
+#[derive(Clone, Debug)]
+pub struct SharedWorkerRequest {
+    /// Numero del objeto en su documento, para [`crate::host::Host::shared_worker`].
+    pub id: u32,
+    pub url: String,
+    pub name: String,
+    pub module: bool,
+    /// `omit`, `same-origin` o `include`.
+    pub credentials: String,
+    /// El puerto que se entrega al worker, y su par, que se queda en el documento.
+    pub port: u64,
+    pub peer: u64,
+    /// Fuentes de `worker-src` de las politicas del documento que bloquean.
+    pub csp_src: Vec<Vec<String>>,
+}
+
 /// Cabecera de la respuesta, tal como el integrador la deja ver al script
 /// (ya filtrada segun su tipo).
 #[derive(Clone, Debug, Default)]
@@ -1391,6 +1408,17 @@ pub trait Host {
     /// El puerto `port`, que esta en otra ventana, ya no tiene a nadie al otro lado.
     fn port_close(&mut self, port: u64) {
         let _ = port;
+    }
+    /// Conecta un `SharedWorker`. Falso: el integrador no los tiene. Si no puede conectarlo
+    /// despues, lo dice con `Window::shared_worker_error`.
+    fn shared_worker(&mut self, request: SharedWorkerRequest) -> bool {
+        let _ = request;
+        false
+    }
+    /// En la pagina oculta de un `SharedWorker`: su hilo termino (`close()`) o su script no se
+    /// pudo cargar (`failed`).
+    fn shared_worker_closed(&mut self, failed: bool) {
+        let _ = failed;
     }
     /// Navega otra ventana (`otra.location = url`).
     fn navigate_window(&mut self, target: WindowRef, url: &str, replace: bool, user_gesture: bool) {

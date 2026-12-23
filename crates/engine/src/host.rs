@@ -600,6 +600,15 @@ pub trait Host {
     fn port_close(&mut self, port: u64) {
         let _ = port;
     }
+    /// `new SharedWorker`: el navegador lo conecta. Si no puede, la respuesta llega con
+    /// [`crate::Page::shared_worker_error`].
+    fn shared_worker(&mut self, request: rsm_webapi::SharedWorkerRequest) {
+        let _ = request;
+    }
+    /// En la pagina oculta de un `SharedWorker`: su hilo termino, o su script no cargo.
+    fn shared_worker_closed(&mut self, failed: bool) {
+        let _ = failed;
+    }
     /// Mensajes de IndexedDB del documento (`ctx` 0) o de un worker suyo para el navegador;
     /// las respuestas llegan con [`crate::Page::idb_message`].
     fn idb_send(&mut self, ctx: u32, data: Vec<u8>) {

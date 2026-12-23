@@ -105,8 +105,7 @@ Que worker hace una llamada lo dice el renderer: uno hostil puede saltarse la po
 poner marcas falsas al guardar, y en ambos casos solo consigue una opaca vacia.
 
 ## No soportado (por ahora)
-- `SharedWorker` y service workers no existen todavia; `navigator.storage.getDirectory()` (OPFS) y `storageBuckets`
-  tampoco.
+- `navigator.storage.getDirectory()` (OPFS) y `storageBuckets` no existen todavia.
 - En el documento inicial en blanco de un marco, `caches` y `navigator.storage` fallan (Chrome los atiende con la
   particion de quien lo contiene).
 - Chrome, con discos de menos de 10 GiB, anuncia el disco redondeado; aqui siempre 10 GiB.

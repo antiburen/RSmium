@@ -849,6 +849,12 @@ impl e::Host for Bridge<'_> {
     fn sw_send(&mut self, ctx: u32, data: Vec<u8>) {
         self.0.service_worker(ctx, data);
     }
+    fn shared_worker(&mut self, request: rsm_webapi::SharedWorkerRequest) {
+        self.0.shared_worker(request);
+    }
+    fn shared_worker_closed(&mut self, failed: bool) {
+        self.0.shared_worker_closed(failed);
+    }
     fn credentials_send(&mut self, op: rsm_webapi::credentials::CredentialsOp) {
         self.0.credentials(op);
     }
@@ -1090,6 +1096,15 @@ impl PageEngine for Engine {
     }
     fn sw_message(&mut self, host: &mut dyn EngineHost, ctx: u32, data: &[u8]) {
         self.page.sw_message(&mut Bridge(host), ctx, data);
+    }
+    fn start_shared_worker(&mut self, host: &mut dyn EngineHost, url: &str, name: &str, module: bool, credentials: &str) {
+        self.page.start_shared_worker(&mut Bridge(host), url, name, module, credentials);
+    }
+    fn shared_worker_connect(&mut self, host: &mut dyn EngineHost, port: u64, peer: u64) {
+        self.page.shared_worker_connect(&mut Bridge(host), port, peer);
+    }
+    fn shared_worker_error(&mut self, host: &mut dyn EngineHost, id: u32, message: &str) {
+        self.page.shared_worker_error(&mut Bridge(host), id, message);
     }
     fn start_service_worker(&mut self, host: &mut dyn EngineHost, url: &str, module: bool, start: &[u8]) {
         self.page.start_service_worker(&mut Bridge(host), url, module, start);

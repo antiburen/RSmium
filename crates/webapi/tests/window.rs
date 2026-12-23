@@ -147,7 +147,7 @@ fn antihuellas() {
         eq('userAgentData' in navigator, false); eq('sendBeacon' in navigator, true);
         eq(screen.width % 100, 0); eq(screen.colorDepth, 24); eq(devicePixelRatio, 1);
         const t = performance.now(); eq(Math.round(t * 10) / 10, t, 'resolucion reducida');
-        eq('WebSocket' in window, true); eq('EventSource' in window, true); eq('SharedWorker' in window, false); eq('indexedDB' in window, true); eq('caches' in window, true);
+        eq('WebSocket' in window, true); eq('EventSource' in window, true); eq('SharedWorker' in window, true); eq('indexedDB' in window, true); eq('caches' in window, true);
         eq('customElements' in window, true); eq('Audio' in window, true); eq('RTCPeerConnection' in window, false);
         eq('CanvasRenderingContext2D' in window, false); eq('WebGLRenderingContext' in window, true); eq(document.createElement('canvas').getContext('webgl'), null); eq('Notification' in window, true);
         "#,

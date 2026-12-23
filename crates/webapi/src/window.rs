@@ -1091,7 +1091,8 @@ impl Window {
             || rsm_webapi_audio::running(&self.cx)
             || rsm_webapi_credentials::busy(&self.cx);
         // Con el runtime compartido, el documento no se puede congelar aparte.
-        unload || self.is_shared() || self.worker_threads() > 0 || self.cx.idb.busy.get() || areas
+        let shared_worker = crate::worker::shared_connected(&self.cx);
+        unload || self.is_shared() || self.worker_threads() > 0 || self.cx.idb.busy.get() || shared_worker || areas
     }
     /// Antes de descartar la pagina, como Chrome: `pagehide` (sin `persisted`), `visibilitychange`
     /// a `hidden` si se veia y `unload`, en una sola tarea con `budget` en total. Despues el
@@ -1282,6 +1283,25 @@ impl Window {
     pub fn start_service_worker(&mut self, url: &str, module: bool, start: Vec<u8>) {
         let url = url.to_string();
         self.run(move |cx, rt| crate::worker::start_service_worker(cx, rt, &url, module, start));
+    }
+    /// La pagina oculta de un `SharedWorker` arranca su hilo. Si no puede, lo dice por
+    /// [`Host::shared_worker_closed`].
+    pub fn start_shared_worker(&mut self, url: &str, name: &str, module: bool, credentials: &str) {
+        let (url, name, credentials) = (url.to_string(), name.to_string(), credentials.to_string());
+        self.run(move |cx, rt| {
+            if !crate::worker::start_shared_worker(cx, rt, &url, &name, module, &credentials) {
+                cx.host().shared_worker_closed(true);
+            }
+        });
+    }
+    /// Otro documento se conecta al `SharedWorker` de esta pagina oculta.
+    pub fn shared_worker_connect(&mut self, port: u64, peer: u64) {
+        crate::worker::shared_connect(&self.cx, port, peer);
+    }
+    /// El navegador no pudo conectar el `SharedWorker` `id` de este documento, o su script fallo.
+    pub fn shared_worker_error(&mut self, id: u32, message: &str) {
+        let message = message.to_string();
+        self.run(move |cx, _| crate::worker::shared_worker_error(cx, id, &message));
     }
     /// Novedad de `BroadcastChannel` o Web Locks del navegador (ver [`Host::coord_send`]): `ctx`
     /// 0 es esta ventana; otro, el worker con ese numero.

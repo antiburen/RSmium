@@ -1,4 +1,4 @@
-//! Hilo de un worker dedicado: crea su ventana (`Window`) y atiende su bucle de eventos. Lo
+//! Hilo de un worker (dedicado, compartido o de servicio): crea su ventana (`Window`) y atiende su bucle de eventos. Lo
 //! arranca `worker` por el enganche `worker_main` (ver `areas`).
 
 use crate::host::Destination;
@@ -34,6 +34,7 @@ pub(crate) fn thread_main(init: Init) {
         module: init.module,
         name: init.name,
         service: init.service.is_some(),
+        shared_worker: init.shared_worker,
         closing: Cell::new(false),
         started: Cell::new(false),
         failed: Cell::new(false),
@@ -113,6 +114,13 @@ pub(crate) fn thread_main(init: Init) {
         match src {
             Ok(s) => {
                 let name = init.url.clone();
+                // Como el estandar: el de un `SharedWorker` que no compila no llega a correr.
+                if child.shared_worker
+                    && let Err(e) = w.runtime().check_syntax_of(&s, &name, false)
+                {
+                    child.send(Up::LoadError(format!("Uncaught {e}")));
+                    return;
+                }
                 w.run(move |cx, rt| {
                     let _ = crate::scripts::run_source(cx, rt, &s, &name);
                 });
@@ -203,6 +211,13 @@ fn event_loop(w: &mut crate::Window, child: &Rc<Child>, net_module: bool) {
                 Down::Body(id, b) => w.body_timing(id, &b),
                 Down::Data(id, data) => w.fetch_data(id, &data),
                 Down::Done(id, ok) => w.fetch_finished(id, ok),
+                Down::Connect(port, peer) => {
+                    if !child.started.get() {
+                        held.push_back(Down::Connect(port, peer));
+                        continue;
+                    }
+                    w.queue_task(Box::new(move |cx, rt| fire_connect(cx, rt, port, peer)));
+                }
                 Down::Sw(data) => {
                     if !child.started.get() {
                         held.push_back(Down::Sw(data));

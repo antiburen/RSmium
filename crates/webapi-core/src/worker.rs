@@ -19,9 +19,11 @@
 //! - Limites por pagina: [`MAX_WORKERS`] vivos, [`WORKER_HEAP_BYTES`] de heap cada uno y
 //!   [`WORKERS_TOTAL_HEAP_BYTES`] entre todos; colas de mensajes acotadas en bytes.
 //!
-//! No soportado: workers anidados (`Worker` no existe dentro de un worker), `SharedWorker` y
-//! service workers (faltan de verdad), `requestAnimationFrame` en workers y CSP propia del
-//! worker (hereda la de la pagina).
+//! - `SharedWorker` ([`shared`]): los guarda el navegador; los de service workers, en [`service`].
+//!
+//! No soportado: workers anidados (`Worker` no existe dentro de un worker), `SharedWorker` desde
+//! `blob:` y `data:`, `requestAnimationFrame` en workers y CSP propia del worker (hereda la de la
+//! pagina).
 
 use crate::bind::*;
 use crate::cx::{Cx, Res, UNDEF};
@@ -40,7 +42,9 @@ use std::time::{Duration, Instant};
 
 mod service;
 pub(crate) use service::note_uncaught;
-pub use service::{SERVICE_WORKER_ID, start_service_worker, sw_to_worker};
+pub use service::{SERVICE_WORKER_ID, shared_connect, start_service_worker, start_shared_worker, sw_to_worker};
+mod shared;
+pub use shared::fire_connect;
 
 /// Workers vivos por pagina como maximo.
 pub const MAX_WORKERS: usize = 16;
@@ -982,6 +986,8 @@ pub enum Down {
     Cache(Vec<u8>),
     /// Corriente de los service workers.
     Sw(Vec<u8>),
+    /// Otro documento se conecta a este `SharedWorker`: su puerto y el par.
+    Connect(u64, u64),
     Coord(crate::host::CoordEvent),
     Ws(u64, crate::host::WsNotice),
     /// Una espera de `Atomics.waitAsync` del worker tiene respuesta.
@@ -1107,6 +1113,8 @@ struct Parent {
     coord_users: HashSet<u32>,
     /// El hilo del service worker de esta pagina (si es la oculta de uno).
     service: Option<u32>,
+    /// El del `SharedWorker`, lo mismo.
+    shared_thread: Option<u32>,
 }
 impl Drop for Parent {
     fn drop(&mut self) {
@@ -1123,6 +1131,8 @@ pub struct Child {
     pub id: u32,
     /// Es el hilo de un service worker.
     pub service: bool,
+    /// Es el de un `SharedWorker`.
+    pub shared_worker: bool,
     pub up: Sender<(u32, Up)>,
     pub down: wait::Receiver<Down>,
     pub shared: Arc<Shared>,
@@ -1193,6 +1203,9 @@ pub struct Workers {
     pub on_screen: Arc<AtomicBool>,
     /// Puertos que ahora estan en otra ventana: lo que se les mande sale por el integrador.
     outside: RefCell<HashSet<u64>>,
+    /// Objetos `SharedWorker` de este documento, por su numero.
+    clients: RefCell<HashMap<u32, Rooted>>,
+    next_client: Cell<u32>,
 }
 
 fn child(cx: &Cx) -> Option<Rc<Child>> {
@@ -1213,18 +1226,18 @@ pub fn thread_services(cx: &Cx) -> Option<Arc<dyn ThreadServices>> {
 
 // ---- lado de la ventana ----
 
-fn parse_options(cx: &Cx, rt: &mut Runtime, o: Value) -> Res<(bool, String, String)> {
+fn parse_options(cx: &Cx, rt: &mut Runtime, o: Value, iface: &str) -> Res<(bool, String, String)> {
     let ty = dict_str(cx, rt, o, "type")?.unwrap_or_else(|| "classic".into());
     let module = match ty.as_str() {
         "classic" => false,
         "module" => true,
-        _ => return Err(cx.type_error(rt, &format!("Failed to construct 'Worker': Failed to read the 'type' property from 'WorkerOptions': The provided value '{ty}' is not a valid enum value of type WorkerType."))),
+        _ => return Err(cx.type_error(rt, &format!("Failed to construct '{iface}': Failed to read the 'type' property from 'WorkerOptions': The provided value '{ty}' is not a valid enum value of type WorkerType."))),
     };
     let name = dict_str(cx, rt, o, "name")?.unwrap_or_default();
     let cred = dict_str(cx, rt, o, "credentials")?.unwrap_or_else(|| "same-origin".into());
     if !matches!(cred.as_str(), "omit" | "same-origin" | "include") {
         return Err(
-            cx.type_error(rt, &format!("Failed to construct 'Worker': The provided value '{cred}' is not a valid enum value of type RequestCredentials."))
+            cx.type_error(rt, &format!("Failed to construct '{iface}': The provided value '{cred}' is not a valid enum value of type RequestCredentials."))
         );
     }
     Ok((module, name, cred))
@@ -1253,6 +1266,8 @@ pub struct Init {
     pub source: Option<Vec<u8>>,
     /// Es el hilo de un service worker, con su mensaje `START`.
     pub service: Option<Vec<u8>>,
+    /// Es el de un `SharedWorker`.
+    pub shared_worker: bool,
     pub heap: usize,
     pub up: Sender<(u32, Up)>,
     pub down: wait::Receiver<Down>,
@@ -1286,13 +1301,14 @@ fn new_parent(cx: &Cx, services: Arc<dyn ThreadServices>) -> Parent {
         idb_users: HashSet::new(),
         coord_users: HashSet::new(),
         service: None,
+        shared_thread: None,
     }
 }
 
 fn worker_ctor(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     need(cx, rt, call, 1, "Worker")?;
     let spec = crate::csp::trusted_text(cx, rt, call.arg(0), crate::csp::Trusted::ScriptUrl, "Worker constructor")?;
-    let (module, name, credentials) = parse_options(cx, rt, call.arg(1))?;
+    let (module, name, credentials) = parse_options(cx, rt, call.arg(1), "Worker")?;
     let Some(url) = crate::page::resolve(cx, &spec) else {
         return Err(dom_err(cx, rt, "SyntaxError", &format!("Failed to construct 'Worker': The URL '{spec}' is invalid.")));
     };
@@ -1378,6 +1394,7 @@ fn worker_ctor(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         csp: page.scripts.policies.clone(),
         source,
         service: None,
+        shared_worker: false,
         heap,
         up: p.tx.clone(),
         down: drx,
@@ -1742,6 +1759,9 @@ pub fn pump(cx: &Cx) -> bool {
             ),
             Up::LoadError(msg) => {
                 cx.console(ConsoleLevel::Error, &msg);
+                if cx.wk.parent.borrow().as_ref().is_some_and(|p| p.shared_thread == Some(id)) {
+                    cx.host().shared_worker_closed(true);
+                }
                 crate::eventloop::queue_task(
                     cx,
                     Box::new(move |cx, rt| {
@@ -1788,6 +1808,9 @@ pub fn pump(cx: &Cx) -> bool {
                 (crate::areas::areas().cache_relay_gone)(cx, id);
                 if cx.wk.parent.borrow().as_ref().is_some_and(|p| p.service == Some(id)) {
                     (crate::areas::areas().service_exited)(cx, id);
+                }
+                if cx.wk.parent.borrow().as_ref().is_some_and(|p| p.shared_thread == Some(id)) {
+                    cx.host().shared_worker_closed(false);
                 }
                 if coord_gone {
                     cx.host().coord_send(id, crate::host::CoordOp::Gone);
@@ -1857,6 +1880,18 @@ pub(crate) fn finalized(cx: &Cx, data: &[u64]) {
     for id in ids {
         terminate(cx, id);
     }
+}
+
+/// El navegador no pudo conectar el `SharedWorker` `id`, o su script fallo.
+#[doc(hidden)] // interno de rsm-webapi
+pub fn shared_worker_error(cx: &Cx, id: u32, message: &str) {
+    shared::error(cx, id, &format!("SharedWorker: {message}"));
+}
+
+/// El documento tiene algun `SharedWorker`: no puede ir a la cache de ida y vuelta.
+#[doc(hidden)] // interno de rsm-webapi
+pub fn shared_connected(cx: &Cx) -> bool {
+    !cx.wk.clients.borrow().is_empty()
 }
 
 /// Respuestas de IndexedDB para el worker `id`.
@@ -2191,6 +2226,11 @@ pub fn load_failed(cx: &Cx, msg: &str) {
     }
 }
 
+/// Este contexto es el hilo de un `SharedWorker`.
+pub(crate) fn is_shared_worker(cx: &Cx) -> bool {
+    child(cx).is_some_and(|c| c.shared_worker)
+}
+
 /// Excepcion sin capturar en un worker: sube a la ventana. Devuelve si este contexto es un worker.
 pub(crate) fn forward_error(cx: &Cx, message: &str, source: &str, line: u32, col: u32) -> bool {
     match child(cx) {
@@ -2362,6 +2402,7 @@ const WORKER_GLOBALS: &[&str] = &[
     "DOMQuad",
     "WorkerGlobalScope",
     "DedicatedWorkerGlobalScope",
+    "SharedWorkerGlobalScope",
     "WorkerNavigator",
     "WorkerLocation",
     "MediaCapabilities",
@@ -2380,15 +2421,27 @@ const WORKER_GLOBALS: &[&str] = &[
     "EventSource",
 ];
 /// Lo que un worker tiene y un service worker no (como en Chrome).
-const NOT_IN_SERVICE_WORKERS: &[&str] = &["DedicatedWorkerGlobalScope", "Worker", "XMLHttpRequest", "XMLHttpRequestEventTarget", "XMLHttpRequestUpload"];
+const NOT_IN_SERVICE_WORKERS: &[&str] =
+    &["DedicatedWorkerGlobalScope", "SharedWorkerGlobalScope", "Worker", "XMLHttpRequest", "XMLHttpRequestEventTarget", "XMLHttpRequestUpload"];
+/// Lo que un worker dedicado tiene y uno compartido no.
+const NOT_IN_SHARED_WORKERS: &[&str] = &["DedicatedWorkerGlobalScope", "MediaSource", "MediaSourceHandle", "SourceBuffer", "SourceBufferList", "TimeRanges"];
 
 /// Interfaces que solo existen en los workers.
-const WORKER_ONLY: &[&str] = &["WorkerGlobalScope", "DedicatedWorkerGlobalScope", "WorkerNavigator", "WorkerLocation", "OffscreenCanvasRenderingContext2D"];
+const WORKER_ONLY: &[&str] =
+    &["WorkerGlobalScope", "DedicatedWorkerGlobalScope", "SharedWorkerGlobalScope", "WorkerNavigator", "WorkerLocation", "OffscreenCanvasRenderingContext2D"];
 
 pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
     let et = reg.get("EventTarget");
     let w = Cls::new(cx, "Worker").parent(et).ctor(worker_ctor).method("postMessage", 1, worker_post).method("terminate", 0, worker_terminate);
     crate::events::handler_props(w, &["message", "messageerror", "error"]).obj(rt, reg);
+    let sh = Cls::new(cx, "SharedWorker").parent(et).ctor(shared::ctor).getter("port", |cx, rt, call| {
+        let class = cx.c().get("SharedWorker");
+        if !matches!(rt.host_data(call.this), Some((c, _)) if c == class) {
+            return Err(cx.type_error(rt, "Illegal invocation"));
+        }
+        cx.slot_get(rt, call.this, "port")
+    });
+    crate::events::handler_props(sh, &["error"]).obj(rt, reg);
     let mut loc = Cls::new(cx, "WorkerLocation");
     for p in ["href", "origin", "protocol", "host", "hostname", "port", "pathname", "search", "hash"] {
         loc = loc.getter(p, crate::window_api::loc_part(p));
@@ -2433,6 +2486,19 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             UNDEF
         });
     crate::events::handler_props(ded, &["message", "messageerror"]).plain(rt, reg);
+    let shared = Cls::new(cx, "SharedWorkerGlobalScope")
+        .parent(scope)
+        .getter("name", |cx, rt, _| {
+            let n = child(cx).map(|c| c.name.clone()).unwrap_or_default();
+            sv(rt, &n)
+        })
+        .method("close", 0, |cx, _, _| {
+            if let Some(c) = child(cx) {
+                c.closing.set(true);
+            }
+            UNDEF
+        });
+    crate::events::handler_props(shared, &["connect"]).plain(rt, reg);
     Ok(())
 }
 
@@ -2491,7 +2557,11 @@ pub fn setup_scope(cx: &Cx, rt: &mut Runtime, before: &[String], link: Rc<Child>
     let g = rt.global_object();
     // El de un service worker es `ServiceWorkerGlobalScope`, que pone su area sobre
     // `WorkerGlobalScope`.
-    let scope = if link.service { "WorkerGlobalScope" } else { "DedicatedWorkerGlobalScope" };
+    let scope = match (link.service, link.shared_worker) {
+        (true, _) => "WorkerGlobalScope",
+        (_, true) => "SharedWorkerGlobalScope",
+        _ => "DedicatedWorkerGlobalScope",
+    };
     let proto = rt.class_prototype(cx.c().get(scope));
     let f = cx.misc(rt, "setProto");
     call(cx, rt, f, Value::UNDEFINED, &[g, proto])?;
@@ -2506,10 +2576,13 @@ pub fn setup_scope(cx: &Cx, rt: &mut Runtime, before: &[String], link: Rc<Child>
         }
         rt.delete_property(g, &name).map_err(|e| cx.jerr(e))?;
     }
-    if link.service {
-        for name in NOT_IN_SERVICE_WORKERS {
-            rt.delete_property(g, name).map_err(|e| cx.jerr(e))?;
-        }
+    let gone: &[&str] = match (link.service, link.shared_worker) {
+        (true, _) => NOT_IN_SERVICE_WORKERS,
+        (_, true) => NOT_IN_SHARED_WORKERS,
+        _ => &["SharedWorkerGlobalScope"],
+    };
+    for name in gone {
+        rt.delete_property(g, name).map_err(|e| cx.jerr(e))?;
     }
     // IndexedDB y las demas perezosas, y Cache Storage, se instalan en el prototipo del global, que acaba de cambiar.
     (crate::areas::areas().lazy_install)(&cx.self_rc(), rt)?;

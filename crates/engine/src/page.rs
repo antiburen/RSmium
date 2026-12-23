@@ -488,6 +488,30 @@ impl Page {
         self.sync(host);
     }
 
+    /// El documento (la pagina oculta de un `SharedWorker`) arranca su hilo.
+    pub fn start_shared_worker(&mut self, host: &mut dyn Host, url: &str, name: &str, module: bool, credentials: &str) {
+        if let Some(d) = &mut self.doc {
+            d.js(|w| w.start_shared_worker(url, name, module, credentials));
+        }
+        self.sync(host);
+    }
+
+    /// Otro documento se conecta al `SharedWorker` de este, por el puerto `port` (su par, `peer`).
+    pub fn shared_worker_connect(&mut self, host: &mut dyn Host, port: u64, peer: u64) {
+        if let Some(d) = &mut self.doc {
+            d.js(|w| w.shared_worker_connect(port, peer));
+        }
+        self.sync(host);
+    }
+
+    /// El `SharedWorker` `id` de este documento no se conecta, o su script fallo.
+    pub fn shared_worker_error(&mut self, host: &mut dyn Host, id: u32, message: &str) {
+        if let Some(d) = &mut self.doc {
+            d.js(|w| w.shared_worker_error(id, message));
+        }
+        self.sync(host);
+    }
+
     /// El documento (la pagina oculta de un service worker) arranca su hilo.
     pub fn start_service_worker(&mut self, host: &mut dyn Host, url: &str, module: bool, start: &[u8]) {
         if let Some(d) = &mut self.doc {

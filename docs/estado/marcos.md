@@ -178,6 +178,8 @@ No soportado o pendiente:
   Las peticiones de un documento `about:srcdoc` salen sin `Referer`, y la navegación de la pestaña no aplica la política de
   referrer del documento.
 - `OffscreenCanvas` transferido a otra ventana.
+- Las cookies `SameSite` solo miran el sitio de arriba y el del marco, no los antepasados intermedios: en A→B→A, el
+  marco A de dentro recibe las `Strict` y `Lax` de A (Chrome no).
 - Los límites de workers y lienzos son comunes a la página y a sus marcos del mismo proceso; los marcos de otro sitio tienen los suyos.
 - Historial: navegar un marco no añade entradas, y `history.back()` desde un marco recorre las de la pestaña (si no hay
   otra, no pasa nada). `<object>` y `<embed>` con documentos.

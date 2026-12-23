@@ -560,7 +560,13 @@ pub fn run_worker_main(cx: &Cx, rt: &mut Runtime) -> Res<bool> {
         Ok(m) => run(cx, rt, m)?,
         Err(Fail::Error(v)) => {
             let v = v.get(rt);
-            events::report_exception(cx, rt, v)?;
+            // El de un `SharedWorker` que no compila o no se enlaza es un fallo de carga.
+            if crate::worker::is_shared_worker(cx) {
+                let text = rt.value_to_string(v).map_err(|e| cx.jerr(e))?;
+                crate::worker::load_failed(cx, &format!("Uncaught {text}"));
+            } else {
+                events::report_exception(cx, rt, v)?;
+            }
         }
         Err(Fail::Fetch(msg)) => crate::worker::load_failed(cx, &msg),
     }

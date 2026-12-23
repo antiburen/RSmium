@@ -90,6 +90,8 @@ pub enum Destination {
     Font,
     Media,
     Worker,
+    /// El script de un `SharedWorker` y sus `import` estaticos.
+    SharedWorker,
     Manifest,
     /// `fetch()` o XHR.
     Empty,
@@ -102,7 +104,7 @@ impl Destination {
     pub(crate) fn urgency(self) -> u8 {
         match self {
             Destination::Document | Destination::Iframe | Destination::Style | Destination::Font => 0,
-            Destination::Script | Destination::Worker | Destination::Empty => 1,
+            Destination::Script | Destination::Worker | Destination::SharedWorker | Destination::Empty => 1,
             Destination::Manifest => 4,
             Destination::Image | Destination::Media => 5,
         }
@@ -118,6 +120,7 @@ impl Destination {
             Destination::Font => "font",
             Destination::Media => "video",
             Destination::Worker => "worker",
+            Destination::SharedWorker => "sharedworker",
             Destination::Manifest => "manifest",
             Destination::Empty => "empty",
         }
@@ -130,7 +133,7 @@ impl Destination {
         match self {
             Destination::Document | Destination::Iframe => "u=0, i",
             Destination::Style | Destination::Font => "u=0",
-            Destination::Script | Destination::Worker | Destination::Empty => "u=1",
+            Destination::Script | Destination::Worker | Destination::SharedWorker | Destination::Empty => "u=1",
             Destination::Manifest => "u=4",
             Destination::Image | Destination::Media => "u=5, i",
         }
@@ -141,7 +144,7 @@ impl Destination {
     }
 
     pub(crate) fn is_script_like(self) -> bool {
-        matches!(self, Destination::Script | Destination::Worker)
+        matches!(self, Destination::Script | Destination::Worker | Destination::SharedWorker)
     }
 }
 

@@ -263,6 +263,14 @@ pub trait EngineHost {
     fn cache(&mut self, ctx: u32, data: Vec<u8>) {
         let _ = (ctx, data);
     }
+    /// `new SharedWorker` del documento, ya dentro de los topes del protocolo.
+    fn shared_worker(&mut self, request: rsm_webapi::SharedWorkerRequest) {
+        let _ = request;
+    }
+    /// En la pagina oculta de un `SharedWorker`: su hilo termino, o su script no cargo.
+    fn shared_worker_closed(&mut self, failed: bool) {
+        let _ = failed;
+    }
     /// Corriente de los service workers del documento (`ctx` 0) o de su hilo.
     fn service_worker(&mut self, ctx: u32, data: Vec<u8>) {
         let _ = (ctx, data);
@@ -459,6 +467,12 @@ pub trait PageEngine {
     fn cache_message(&mut self, host: &mut dyn EngineHost, ctx: u32, data: &[u8]) {}
     /// Mensajes de los service workers para el documento (`ctx` 0) o su hilo.
     fn sw_message(&mut self, host: &mut dyn EngineHost, ctx: u32, data: &[u8]) {}
+    /// Arranca el hilo de un `SharedWorker` en el documento (su pagina oculta).
+    fn start_shared_worker(&mut self, host: &mut dyn EngineHost, url: &str, name: &str, module: bool, credentials: &str) {}
+    /// Otro documento se conecta al `SharedWorker` del documento.
+    fn shared_worker_connect(&mut self, host: &mut dyn EngineHost, port: u64, peer: u64) {}
+    /// Un `SharedWorker` del documento no se conecta, o su script fallo.
+    fn shared_worker_error(&mut self, host: &mut dyn EngineHost, id: u32, message: &str) {}
     /// Arranca el hilo de un service worker en el documento (su pagina oculta).
     fn start_service_worker(&mut self, host: &mut dyn EngineHost, url: &str, module: bool, start: &[u8]) {}
     /// Novedad de `BroadcastChannel` o Web Locks para el documento (`ctx` 0) o uno de sus workers.

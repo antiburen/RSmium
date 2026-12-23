@@ -1,5 +1,6 @@
-//! El hilo de un service worker, visto desde la pagina oculta que lo crea: lo arranca y le pasa la
-//! corriente del navegador. Su global y su API son del area (`rsm-webapi-sw`, por `areas`).
+//! El hilo de una pagina oculta, visto desde ella: el de un service worker o el de un
+//! `SharedWorker`. Lo arranca y le pasa lo que manda el navegador. El global y la API de un service
+//! worker son del area (`rsm-webapi-sw`, por `areas`).
 
 use super::*;
 
@@ -10,6 +11,39 @@ pub const SERVICE_WORKER_ID: u32 = 1;
 /// `START`. Falso si no se pudo (sin servicios de hilos, o ya hay uno).
 #[doc(hidden)] // interno de rsm-webapi
 pub fn start_service_worker(cx: &Cx, rt: &mut Runtime, url: &str, module: bool, start: Vec<u8>) -> bool {
+    start_hidden(cx, rt, Start { url, name: "", module, credentials: "same-origin", service: Some(start) })
+}
+
+/// Arranca el hilo del `SharedWorker` de esta pagina oculta. Falso si no se pudo.
+#[doc(hidden)] // interno de rsm-webapi
+pub fn start_shared_worker(cx: &Cx, rt: &mut Runtime, url: &str, name: &str, module: bool, credentials: &str) -> bool {
+    start_hidden(cx, rt, Start { url, name, module, credentials, service: None })
+}
+
+/// Otro documento se conecta al `SharedWorker` de esta pagina oculta, por el puerto `port` (su
+/// par, `peer`, esta en el).
+#[doc(hidden)] // interno de rsm-webapi
+pub fn shared_connect(cx: &Cx, port: u64, peer: u64) {
+    let mut slot = cx.wk.parent.borrow_mut();
+    let Some(p) = slot.as_mut() else { return };
+    let Some(id) = p.shared_thread else { return };
+    let Some(h) = p.workers.get(&id) else { return };
+    let _ = h.down.send(Down::Connect(port, peer));
+    p.owners.insert(port, id);
+    cx.wk.outside.borrow_mut().insert(peer);
+}
+
+/// El unico hilo de una pagina oculta: el de un service worker (con su `service`) o el de un
+/// `SharedWorker`.
+struct Start<'a> {
+    url: &'a str,
+    name: &'a str,
+    module: bool,
+    credentials: &'a str,
+    service: Option<Vec<u8>>,
+}
+
+fn start_hidden(cx: &Cx, rt: &mut Runtime, start: Start) -> bool {
     let Some(services) = cx.host().thread_services() else { return false };
     let id = SERVICE_WORKER_ID;
     let now = cx.host().now();
@@ -19,7 +53,12 @@ pub fn start_service_worker(cx: &Cx, rt: &mut Runtime, url: &str, module: bool, 
         return false;
     }
     p.next = p.next.max(id);
-    p.service = Some(id);
+    let shared_worker = start.service.is_none();
+    if shared_worker {
+        p.shared_thread = Some(id);
+    } else {
+        p.service = Some(id);
+    }
     let (dtx, drx) = wait::channel();
     let shared = Arc::new(Shared {
         closing: AtomicBool::new(false),
@@ -33,10 +72,10 @@ pub fn start_service_worker(cx: &Cx, rt: &mut Runtime, url: &str, module: bool, 
     let heap = WORKER_HEAP_BYTES;
     let init = Init {
         id,
-        url: url.to_string(),
-        name: String::new(),
-        module,
-        credentials: "same-origin".into(),
+        url: start.url.to_string(),
+        name: start.name.to_string(),
+        module: start.module,
+        credentials: start.credentials.to_string(),
         languages: page.languages.clone(),
         time_origin: page.time_origin + now,
         cross_origin_isolated: false,
@@ -45,7 +84,8 @@ pub fn start_service_worker(cx: &Cx, rt: &mut Runtime, url: &str, module: bool, 
         origin: None,
         csp: page.scripts.policies.clone(),
         source: None,
-        service: Some(start),
+        service: start.service,
+        shared_worker,
         heap,
         up: p.tx.clone(),
         down: drx,
@@ -64,7 +104,7 @@ pub fn start_service_worker(cx: &Cx, rt: &mut Runtime, url: &str, module: bool, 
     p.budget.heap.fetch_add(heap, Ordering::SeqCst);
     let budget = p.budget.clone();
     let spawned =
-        std::thread::Builder::new().name("rsm-service-worker".into()).stack_size(WORKER_STACK_BYTES).spawn(move || (crate::areas::areas().worker_main)(init));
+        std::thread::Builder::new().name("rsm-hidden-worker".into()).stack_size(WORKER_STACK_BYTES).spawn(move || (crate::areas::areas().worker_main)(init));
     if spawned.is_err() {
         budget.live.fetch_sub(1, Ordering::SeqCst);
         budget.heap.fetch_sub(heap, Ordering::SeqCst);

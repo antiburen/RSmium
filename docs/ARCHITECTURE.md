@@ -124,7 +124,8 @@ order; a sender with much waiting is held back by its send window. Whatever a do
 crashed renderer), and a document with channels or locks does not enter the back/forward cache.
 
 ## SharedWorker
-The browser owns them (`rsm_host`, `shared_workers.rs`); the page API does not use it yet. Each one runs in a hidden
+The browser owns them (`rsm_host`, `shared_workers.rs`). In the page, `new SharedWorker` creates a channel, keeps one
+end as `port` and hands the other to the browser; in the worker it arrives with `connect`. Each one runs in a hidden
 page, like a service worker, in the renderer of the script's site. The browser builds the key from what it knows of the
 document, never from the renderer: incognito, top-level site, whether an ancestor is cross-site, creator origin, URL
 and name. Asking for an existing key with another type, credentials or secure context fails with `error`; so do another

@@ -82,7 +82,7 @@ fn eco_y_ambito_del_worker() {
         r,
         "42|undefined,undefined,true,true,true,true,4,en-US,true,true,blob:,string,calc,undefined,undefined,function,undefined,3,https://x.test/b/a,number,number,function,function,function,2,aGk="
     );
-    assert_eq!(check_names(&mut w), "Worker:function|WorkerGlobalScope:undefined|WorkerNavigator:undefined|SharedWorker:undefined");
+    assert_eq!(check_names(&mut w), "Worker:function|WorkerGlobalScope:undefined|WorkerNavigator:undefined|SharedWorker:function");
 }
 
 /// Hilos que leyeron el reloj espia de [`el_worker_mide_su_presupuesto_con_el_reloj_de_la_pagina`].
