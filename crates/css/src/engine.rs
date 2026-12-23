@@ -2147,6 +2147,7 @@ impl StyleEngine {
         let viewport_used = Cell::new(false);
         let root = doc.document_element().and_then(|r| self.data.get(&r));
         let (mut cache, mut inline) = (StyleCache::default(), InlineCache::default());
+        let device = self.unit_device();
         let root_font = root.map(|d| d.style.font.clone());
         let mut pass = Pass {
             doc,
@@ -2156,7 +2157,7 @@ impl StyleEngine {
             cx: MatchContext::new(doc, state),
             cx_visited: MatchContext::new(doc, state),
             env: CascadeEnv {
-                device: &self.device,
+                device: &device,
                 initial: &initial,
                 base: &self.base,
                 var_budget: &var_budget,
