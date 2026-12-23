@@ -120,7 +120,7 @@ const flagsOf = x => { let f = ''; for (let i = 0; i < 8; i++) if (apply(reFlag[
 const ErrorC = Error, StringC = String, NumberC = Number, BooleanC = Boolean, BigIntC = BigInt, SymbolC = Symbol;
 const ABC = ArrayBuffer, abSlice = ArrayBuffer.prototype.slice, abLen = gopd(ArrayBuffer.prototype, 'byteLength').get;
 const TA = O.getPrototypeOf(Uint8Array), taBuf = gopd(TA.prototype, 'buffer').get, taOff = gopd(TA.prototype, 'byteOffset').get, taLen = gopd(TA.prototype, 'byteLength').get, taLength = gopd(TA.prototype, 'length').get, taTag = gopd(TA.prototype, Symbol.toStringTag).get, taSet = TA.prototype.set;
-const abResizable = gopd(ArrayBuffer.prototype, 'resizable').get, abMax = gopd(ArrayBuffer.prototype, 'maxByteLength').get, isRaw = JSON.isRawJSON;
+const abResizable = gopd(ArrayBuffer.prototype, 'resizable').get, abMax = gopd(ArrayBuffer.prototype, 'maxByteLength').get;
 const U8 = Uint8Array, DV = DataView, dvBuf = gopd(DataView.prototype, 'buffer').get, dvOff = gopd(DataView.prototype, 'byteOffset').get, dvLen = gopd(DataView.prototype, 'byteLength').get;
 const ctors = { Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array, Float32Array, Float64Array, BigInt64Array, BigUint64Array, Float16Array };
 const errors = { Error, EvalError, RangeError, ReferenceError, SyntaxError, TypeError, URIError };
@@ -139,7 +139,7 @@ function clone(v, transfer, storage) {
   if (transfer !== undefined && transfer !== null) {
     const tl = apply(from, ArrayC, [transfer]);
     for (let i = 0; i < tl.length; i++) { const t = tl[i];
-      if (tag(t) !== '[object ArrayBuffer]') throw dce('Value at index of transfer list is not a transferable.');
+      if (t === null || typeof t !== 'object' || classOf(t) !== 'ArrayBuffer') throw dce('Value at index of transfer list is not a transferable.');
       if (apply(mapHas, memo, [t])) throw dce('ArrayBuffer is duplicated in the transfer list.');
       if (noDetach && noDetach(t)) throw dce('ArrayBuffer at index ' + i + ' is not detachable and could not be transferred.');
       apply(mapSet, memo, [t, null]);
@@ -153,38 +153,38 @@ function clone(v, transfer, storage) {
     if (t === 'symbol') throw dce('Symbol values cannot be cloned.');
     if (t === 'function') throw dce('Functions cannot be cloned.');
     if (apply(mapHas, memo, [x])) { const m = apply(mapGet, memo, [x]); if (m !== null) return m; }
-    // La marca y no la etiqueta, que la pone la pagina: de un `DOMException` se copian sus datos, y lo
-    // que solo dice serlo es un objeto como otro cualquiera.
+    // La marca y la clase internas, nunca la etiqueta, que la pone la pagina: de un `DOMException` se
+    // copian sus datos, y lo que solo dice ser otra cosa es un objeto como otro cualquiera.
     const exc = excRecord(x);
-    let k = tag(x), out;
+    let out;
     if (exc !== undefined) {
       out = exc[0] === null ? new QuotaError(exc[1], { __proto__: null, quota: exc[2] === null ? undefined : exc[2], requested: exc[3] === null ? undefined : exc[3] }) : new DomError(exc[1], exc[0]);
       apply(mapSet, memo, [x, out]);
       return out;
     }
-    if (k === '[object DOMException]' || k === '[object QuotaExceededError]') k = isArray(x) ? '[object Array]' : '[object Object]';
+    const k = classOf(x);
     switch (k) {
-      case '[object Boolean]': out = new BooleanC(apply(BooleanC.prototype.valueOf, x, [])); break;
-      case '[object Number]': out = new NumberC(apply(NumberC.prototype.valueOf, x, [])); break;
-      case '[object String]': out = new StringC(apply(StringC.prototype.valueOf, x, [])); break;
-      case '[object BigInt]': out = O(apply(BigIntC.prototype.valueOf, x, [])); break;
-      case '[object Date]': out = new DateC(apply(dateValue, x, [])); break;
-      case '[object RegExp]': out = new RegExpC(apply(reSource, x, []), flagsOf(x)); break;
-      case '[object ArrayBuffer]':
+      case 'Boolean': out = new BooleanC(apply(BooleanC.prototype.valueOf, x, [])); break;
+      case 'Number': out = new NumberC(apply(NumberC.prototype.valueOf, x, [])); break;
+      case 'String': out = new StringC(apply(StringC.prototype.valueOf, x, [])); break;
+      case 'BigInt': out = O(apply(BigIntC.prototype.valueOf, x, [])); break;
+      case 'Date': out = new DateC(apply(dateValue, x, [])); break;
+      case 'RegExp': out = new RegExpC(apply(reSource, x, []), flagsOf(x)); break;
+      case 'ArrayBuffer':
         if (apply(abResizable, x, [])) {
           out = new ABC(apply(abLen, x, []), { __proto__: null, maxByteLength: apply(abMax, x, []) });
           apply(taSet, new U8(out), [new U8(x)]);
         } else out = apply(abSlice, x, [0]);
         break;
-      case '[object DataView]': {
+      case 'DataView': {
         const tr = tracking(x);
         if (tr === undefined) throw dce('An ArrayBufferView is out of bounds and could not be cloned.');
         const b = go(apply(dvBuf, x, []), depth + 1);
         out = tr ? new DV(b, apply(dvOff, x, [])) : new DV(b, apply(dvOff, x, []), apply(dvLen, x, [])); break;
       }
-      case '[object Map]': out = new MapC(); apply(mapSet, memo, [x, out]); apply(mapForEach, x, [(val, key) => apply(mapSet, out, [go(key, depth + 1), go(val, depth + 1)])]); return out;
-      case '[object Set]': out = new SetC(); apply(mapSet, memo, [x, out]); apply(setForEach, x, [val => apply(setAdd, out, [go(val, depth + 1)])]); return out;
-      case '[object Error]': {
+      case 'Map': out = new MapC(); apply(mapSet, memo, [x, out]); apply(mapForEach, x, [(val, key) => apply(mapSet, out, [go(key, depth + 1), go(val, depth + 1)])]); return out;
+      case 'Set': out = new SetC(); apply(mapSet, memo, [x, out]); apply(setForEach, x, [val => apply(setAdd, out, [go(val, depth + 1)])]); return out;
+      case 'Error': {
         const name = StringC(x.name);
         const C = errors[name] || ErrorC;
         const md = gopd(x, 'message');
@@ -192,23 +192,23 @@ function clone(v, transfer, storage) {
         const sd = gopd(x, 'stack'); if (sd && 'value' in sd) defProp(out, 'stack', { __proto__: null, value: StringC(sd.value), writable: true, configurable: true });
         break;
       }
-      case '[object Array]': {
+      case 'Array': {
         out = new ArrayC(); apply(mapSet, memo, [x, out]);
         const keys = ownKeys(x);
         for (let i = 0; i < keys.length; i++) { const key = keys[i]; if (typeof key !== 'string') continue; const d = gopd(x, key); if (!d || !d.enumerable) continue; defProp(out, key, { __proto__: null, value: go(x[key], depth + 1), writable: true, enumerable: true, configurable: true }); }
         defProp(out, 'length', { __proto__: null, value: x.length });
         return out;
       }
-      case '[object Object]': {
-        if (isHost(x) || isRaw(x)) throw dce('The object could not be cloned.');
+      case 'Object': {
+        if (isHost(x)) throw dce('The object could not be cloned.');
         out = {}; apply(mapSet, memo, [x, out]);
         const keys = ownKeys(x);
         for (let i = 0; i < keys.length; i++) { const key = keys[i]; if (typeof key !== 'string') continue; const d = gopd(x, key); if (!d || !d.enumerable) continue; defProp(out, key, { __proto__: null, value: go(x[key], depth + 1), writable: true, enumerable: true, configurable: true }); }
         return out;
       }
       default:
-        if (cloneHost) { const h = cloneHost(x, !!storage); if (h !== undefined) { out = h; break; } }
-        if (k in typedTags) {
+        if (cloneHost && k !== 'Proxy') { const h = cloneHost(x, !!storage); if (h !== undefined) { out = h; break; } }
+        if (k === 'TypedArray') {
           const tr = tracking(x);
           if (tr === undefined) throw dce('An ArrayBufferView is out of bounds and could not be cloned.');
           const b = go(apply(taBuf, x, []), depth + 1), C = ctors[apply(taTag, x, [])];
@@ -224,9 +224,7 @@ function clone(v, transfer, storage) {
   for (let i = 0; i < transferred.length; i++) { if (detach) detach(transferred[i]); }
   return r;
 }
-const typedTags = create(null);
-for (const n in ctors) typedTags['[object ' + n + ']'] = true;
-let isHost = () => false, detach = null, cloneHost = null, noDetach = null, tracking = null;
+let isHost = () => false, detach = null, cloneHost = null, noDetach = null, tracking = null, classOf = null;
 // Presupuesto de entradas por mensaje: como la vista previa de Chrome, un objeto grande se resume
 // y registrar no cuesta mas por ser grande (hay scripts que miden lo que tarda `console.log`).
 let inspectLeft = 0;
@@ -293,7 +291,7 @@ return {
   copyBytes: (dst, src) => { apply(taSet, new U8(apply(taBuf, dst, []), apply(taOff, dst, []), apply(taLen, dst, [])), [new U8(src)]); },
   inspect: v => inspect(v, 0),
   clone,
-  setCloneHooks: (err, host, det, copy, nodet, track, exc) => { excRecord = exc; cloneError = err; isHost = host; detach = det; cloneHost = copy; noDetach = nodet; tracking = track; DomError = DOMException; QuotaError = QuotaExceededError; },
+  setCloneHooks: (err, host, det, copy, nodet, track, exc, cls) => { classOf = cls; excRecord = exc; cloneError = err; isHost = host; detach = det; cloneHost = copy; noDetach = nodet; tracking = track; DomError = DOMException; QuotaError = QuotaExceededError; },
   bufferLen: b => apply(abLen, b, []),
 };
 })"#;
@@ -594,8 +592,9 @@ fn setup_global(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
     let track = crate::worker::view_tracking_hook(rt);
     let c4 = cx.clone();
     let exc = rt.new_function("", 1, move |rt, call| crate::exc::clone_record(&c4, rt, call.arg(0)));
+    let class = crate::worker::class_hook(rt);
     let hooks = cx.misc(rt, "setCloneHooks");
-    rt.call_raw(hooks, Value::UNDEFINED, &[dce, is_host, det, copy, nodet, track, exc])?;
+    rt.call_raw(hooks, Value::UNDEFINED, &[dce, is_host, det, copy, nodet, track, exc, class])?;
     // Constructores con nombre propio.
     crate::forms::install_named_constructors(cx, rt)?;
     (crate::areas::areas().svg_install)(cx, rt)?;

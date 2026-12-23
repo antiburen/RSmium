@@ -1167,6 +1167,77 @@ impl Runtime {
         v.as_obj().is_some_and(|o| matches!(self.heap.obj(o).kind, Kind::Array(_)))
     }
 
+    /// Clase interna de un objeto, la que decide como se clona: sin mirar `Symbol.toStringTag` y sin
+    /// ejecutar codigo (un `Proxy` es "Proxy", no lo que envuelve). "Platform" es una instancia de
+    /// una interfaz del navegador hecha con un objeto corriente: alguno de sus prototipos es el de un
+    /// constructor (o un iterador) del anfitrion o de un guion del propio navegador. `None` si `v` no
+    /// es un objeto.
+    pub fn builtin_class(&mut self, v: Value) -> Option<&'static str> {
+        let o = v.as_obj()?;
+        if o == self.global {
+            return Some("Global");
+        }
+        let ob = self.heap.obj(o);
+        Some(match &ob.kind {
+            Kind::Plain => {
+                if self.has_platform_prototype(o) {
+                    "Platform"
+                } else {
+                    "Object"
+                }
+            }
+            Kind::Array(_) => "Array",
+            Kind::Error => "Error",
+            Kind::Date(_) => "Date",
+            Kind::RegExp(_) => "RegExp",
+            Kind::Map(_) => "Map",
+            Kind::Set(_) => "Set",
+            Kind::Prim(p) => match p.v() {
+                V::Bool(_) => "Boolean",
+                V::Num(_) => "Number",
+                V::Str(_) => "String",
+                V::Big(_) => "BigInt",
+                _ => "Symbol",
+            },
+            Kind::Buffer(b) if b.shared.is_some() => "SharedArrayBuffer",
+            Kind::Buffer(_) => "ArrayBuffer",
+            Kind::Typed(_) => "TypedArray",
+            Kind::DataView(_) => "DataView",
+            Kind::Arguments(_) => "Arguments",
+            Kind::Proxy(..) => "Proxy",
+            Kind::Host(..) => "Host",
+            Kind::RawJson => "RawJSON",
+            _ => "Other",
+        })
+    }
+
+    /// Alguno de los prototipos de `o` es de una interfaz del navegador.
+    fn has_platform_prototype(&mut self, o: ObjId) -> bool {
+        let mut next = self.heap.obj(o).proto.as_obj();
+        while let Some(p) = next {
+            if matches!(self.heap.obj(p).kind, Kind::Proxy(..)) {
+                return false;
+            }
+            for name in [atom::CONSTRUCTOR, atom::NEXT] {
+                let Some((slot, attrs)) = self.heap.lookup(self.heap.obj(p).shape, name) else { continue };
+                if attrs & A_ACC != 0 {
+                    continue;
+                }
+                let Some(f) = self.heap.obj(p).slots.get(slot as usize).and_then(|f| f.as_obj()) else { continue };
+                let internal = match &self.heap.obj(f).kind {
+                    Kind::HostFn(_) => true,
+                    Kind::Func(d) => d.code.consts.source.is_builtin(),
+                    _ => false,
+                };
+                if internal {
+                    return true;
+                }
+            }
+            next = self.heap.obj(p).proto.as_obj();
+        }
+        false
+    }
+
     pub(crate) fn api_key(&mut self, name: &str) -> PropKey {
         self.key(name)
     }

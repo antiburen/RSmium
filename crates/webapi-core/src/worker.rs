@@ -207,7 +207,7 @@ fn message_size(items: &[Item]) -> usize {
 /// numeran en orden de aparicion para las referencias repetidas y los ciclos.
 const SER_JS: &str = r#"(function () {
 'use strict';
-const O = Object, gopd = O.getOwnPropertyDescriptor, defProp = O.defineProperty, ownKeys = Reflect.ownKeys, apply = Reflect.apply, from = Array.from, ArrayC = Array, isArray = Array.isArray;
+const O = Object, gopd = O.getOwnPropertyDescriptor, defProp = O.defineProperty, ownKeys = Reflect.ownKeys, apply = Reflect.apply, from = Array.from, ArrayC = Array;
 const toStr = O.prototype.toString, tag = v => apply(toStr, v, []);
 const MapC = Map, mapGet = Map.prototype.get, mapSet = Map.prototype.set, mapHas = Map.prototype.has, mapForEach = Map.prototype.forEach;
 const SetC = Set, setAdd = Set.prototype.add, setForEach = Set.prototype.forEach;
@@ -219,13 +219,11 @@ const BooleanC = Boolean, NumberC = Number, StringC = String, BigIntC = BigInt, 
 const DomError = DOMException, QuotaError = QuotaExceededError, boolValue = Boolean.prototype.valueOf, numValue = Number.prototype.valueOf, strValue = String.prototype.valueOf, bigValue = BigInt.prototype.valueOf;
 const TA = O.getPrototypeOf(Uint8Array), taBuf = gopd(TA.prototype, 'buffer').get, taOff = gopd(TA.prototype, 'byteOffset').get, taLength = gopd(TA.prototype, 'length').get, taTag = gopd(TA.prototype, Symbol.toStringTag).get;
 const DV = DataView, dvBuf = gopd(DataView.prototype, 'buffer').get, dvOff = gopd(DataView.prototype, 'byteOffset').get, dvLen = gopd(DataView.prototype, 'byteLength').get;
-const AB = ArrayBuffer, abLen = gopd(AB.prototype, 'byteLength').get, abResizable = gopd(AB.prototype, 'resizable').get, abMax = gopd(AB.prototype, 'maxByteLength').get, U8 = Uint8Array, taSet = TA.prototype.set, isRaw = JSON.isRawJSON;
+const AB = ArrayBuffer, abLen = gopd(AB.prototype, 'byteLength').get, abResizable = gopd(AB.prototype, 'resizable').get, abMax = gopd(AB.prototype, 'maxByteLength').get, U8 = Uint8Array, taSet = TA.prototype.set;
 const ctors = { __proto__: null, Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array, Float32Array, Float64Array, BigInt64Array, BigUint64Array, Float16Array };
 const errors = { __proto__: null, Error, EvalError, RangeError, ReferenceError, SyntaxError, TypeError, URIError };
-const typed = { __proto__: null };
-for (const n in ctors) typed['[object ' + n + ']'] = true;
 function push(a, v) { defProp(a, a.length, { __proto__: null, value: v, writable: true, enumerable: true, configurable: true }); }
-let kindOf = null, fail = null, tracking = null, excRecord = null;
+let kindOf = null, fail = null, tracking = null, excRecord = null, classOf = null;
 // `streams`: lo que sabe transferir flujos (su area), o `undefined`.
 function ser(v, transfer, streams) {
   const out = [], memo = new MapC(), tset = new MapC(), sset = new MapC(), tl = [];
@@ -234,13 +232,15 @@ function ser(v, transfer, streams) {
     const list = apply(from, ArrayC, [transfer]);
     for (let i = 0; i < list.length; i++) {
       const t = list[i];
-      const tt = t !== null && typeof t === 'object' ? tag(t) : '';
-      if (tt === '[object SharedArrayBuffer]') throw fail('SharedArrayBuffer at index ' + i + ' is not transferable.');
-      const k = tt === '' ? -1 : tt === '[object ArrayBuffer]' ? 0 : kindOf(t);
+      const tt = t !== null && typeof t === 'object' ? classOf(t) : '';
+      if (tt === 'SharedArrayBuffer') throw fail('SharedArrayBuffer at index ' + i + ' is not transferable.');
+      const k = tt === '' ? -1 : tt === 'ArrayBuffer' ? 0 : kindOf(t);
       if (k !== 0 && k !== 2 && k !== 4 && k !== 5) throw fail('Value at index ' + i + ' does not have a transferable type.');
       if (apply(mapHas, tset, [t])) throw fail('Value at index ' + i + ' is a duplicate of an earlier value.');
-      const s = k === 0 && tt !== '[object ArrayBuffer]' && streams !== undefined ? streams.kind(t) : 0;
+      // De los objetos sin datos del anfitrion solo se transfieren los `ArrayBuffer` y los flujos.
+      const s = k === 0 && tt !== 'ArrayBuffer' && streams !== undefined ? streams.kind(t) : 0;
       if (s < 0) throw fail('A locked stream cannot be transferred.');
+      if (k === 0 && tt !== 'ArrayBuffer' && s === 0) throw fail('Value at index ' + i + ' does not have a transferable type.');
       if (s > 0) apply(mapSet, sset, [t, true]);
       apply(mapSet, tset, [t, true]);
       push(tl, t);
@@ -279,17 +279,16 @@ function ser(v, transfer, streams) {
       push(out, tr ? 26 : 22); push(out, x); return;
     }
     if (hk < 0) throw fail('The object could not be cloned.');
-    let k = tag(x);
-    // La etiqueta la pone la pagina: lo que solo dice ser un `DOMException` es un objeto normal.
-    if (k === '[object DOMException]' || k === '[object QuotaExceededError]') k = isArray(x) ? '[object Array]' : '[object Object]';
+    // La clase interna y no la etiqueta, que la pone la pagina.
+    const k = classOf(x);
     switch (k) {
-      case '[object Boolean]': push(out, 8); push(out, apply(boolValue, x, [])); return;
-      case '[object Number]': push(out, 9); push(out, apply(numValue, x, [])); return;
-      case '[object String]': push(out, 10); push(out, apply(strValue, x, [])); return;
-      case '[object BigInt]': push(out, 11); push(out, apply(bigValue, x, [])); return;
-      case '[object Date]': push(out, 12); push(out, apply(dateValue, x, [])); return;
-      case '[object RegExp]': push(out, 13); push(out, apply(reSource, x, [])); push(out, flagsOf(x)); return;
-      case '[object ArrayBuffer]': {
+      case 'Boolean': push(out, 8); push(out, apply(boolValue, x, [])); return;
+      case 'Number': push(out, 9); push(out, apply(numValue, x, [])); return;
+      case 'String': push(out, 10); push(out, apply(strValue, x, [])); return;
+      case 'BigInt': push(out, 11); push(out, apply(bigValue, x, [])); return;
+      case 'Date': push(out, 12); push(out, apply(dateValue, x, [])); return;
+      case 'RegExp': push(out, 13); push(out, apply(reSource, x, [])); push(out, flagsOf(x)); return;
+      case 'ArrayBuffer': {
         // Los redimensionables viajan con su `maxByteLength`.
         const r = apply(abResizable, x, []);
         push(out, apply(mapHas, tset, [x]) ? (r ? 30 : 25) : (r ? 29 : 14)); push(out, x);
@@ -297,42 +296,46 @@ function ser(v, transfer, streams) {
         return;
       }
       // La misma memoria (dentro del grupo de agentes) y los objetos de WebAssembly que se pueden enviar.
-      case '[object SharedArrayBuffer]': push(out, 27); push(out, x); return;
-      case '[object WebAssembly.Module]': case '[object WebAssembly.Memory]': push(out, 28); push(out, x); return;
-      case '[object DataView]': {
+      case 'SharedArrayBuffer': push(out, 27); push(out, x); return;
+      // De una interfaz del navegador hecha en JS: aqui la etiqueta es la suya.
+      case 'Platform': {
+        const t = tag(x);
+        if (t !== '[object WebAssembly.Module]' && t !== '[object WebAssembly.Memory]') break;
+        push(out, 28); push(out, x); return;
+      }
+      case 'DataView': {
         const tr = tracking(x);
         if (tr === undefined) throw fail('An ArrayBufferView is out of bounds and could not be cloned.');
         push(out, 16); go(apply(dvBuf, x, []), depth + 1); push(out, apply(dvOff, x, [])); push(out, tr ? undefined : apply(dvLen, x, [])); return;
       }
-      case '[object Map]': {
+      case 'Map': {
         const e = []; apply(mapForEach, x, [(val, key) => { push(e, key); push(e, val); }]);
         push(out, 17); push(out, e.length / 2);
         for (let i = 0; i < e.length; i++) go(e[i], depth + 1);
         return;
       }
-      case '[object Set]': {
+      case 'Set': {
         const e = []; apply(setForEach, x, [val => push(e, val)]);
         push(out, 18); push(out, e.length);
         for (let i = 0; i < e.length; i++) go(e[i], depth + 1);
         return;
       }
-      case '[object Error]': {
+      case 'Error': {
         let name = StringC(x.name); if (!(name in errors)) name = 'Error';
         const md = gopd(x, 'message'), sd = gopd(x, 'stack');
         push(out, 19); push(out, name); push(out, md && 'value' in md ? StringC(md.value) : undefined); push(out, sd && 'value' in sd ? StringC(sd.value) : undefined);
         return;
       }
-      case '[object Array]': case '[object Object]': {
-        if (isRaw(x)) throw fail('[object Object] could not be cloned.');
+      case 'Array': case 'Object': {
         const keys = ownKeys(x), ks = [];
         for (let i = 0; i < keys.length; i++) { const key = keys[i]; if (typeof key !== 'string') continue; const d = gopd(x, key); if (!d || !d.enumerable) continue; push(ks, key); }
-        if (k === '[object Array]') { push(out, 20); push(out, x.length); } else push(out, 21);
+        if (k === 'Array') { push(out, 20); push(out, x.length); } else push(out, 21);
         push(out, ks.length);
         for (let i = 0; i < ks.length; i++) { push(out, ks[i]); go(x[ks[i]], depth + 1); }
         return;
       }
     }
-    if (k in typed) {
+    if (k === 'TypedArray') {
       // Sin longitud, la vista sigue a su buffer redimensionable tambien al otro lado.
       const tr = tracking(x);
       if (tr === undefined) throw fail('An ArrayBufferView is out of bounds and could not be cloned.');
@@ -342,7 +345,7 @@ function ser(v, transfer, streams) {
   };
   go(v, 0);
   // Los objetos transferidos que no estan en el valor viajan igual (`event.ports`).
-  for (let i = 0; i < tl.length; i++) { const t = tl[i]; if (tag(t) !== '[object ArrayBuffer]' && !apply(mapHas, memo, [t]) && !apply(mapHas, sset, [t])) { push(out, 26); push(out, t); } }
+  for (let i = 0; i < tl.length; i++) { const t = tl[i]; if (classOf(t) !== 'ArrayBuffer' && !apply(mapHas, memo, [t]) && !apply(mapHas, sset, [t])) { push(out, 26); push(out, t); } }
   return [out, tl];
 }
 function deser(a, streams) {
@@ -400,12 +403,17 @@ function deser(a, streams) {
   };
   return go(0);
 }
-return { ser, deser, hooks: (k, f, t, e) => { kindOf = k; fail = f; tracking = t; excRecord = e; } };
+return { ser, deser, hooks: (k, f, t, e, c) => { kindOf = k; fail = f; tracking = t; excRecord = e; classOf = c; } };
 })()"#;
 
 /// Para los clonados: si una vista sigue a su buffer; `undefined` si esta fuera de el.
 pub(crate) fn view_tracking_hook(rt: &mut Runtime) -> Value {
     rt.new_function("", 1, |rt, call| Ok(rt.view_tracking(call.arg(0)).map_or(Value::UNDEFINED, Value::boolean)))
+}
+
+/// Para los clonados: la clase interna de un objeto (`Runtime::builtin_class`).
+pub(crate) fn class_hook(rt: &mut Runtime) -> Value {
+    rt.new_function("", 1, |rt, call| rt.builtin_class(call.arg(0)).map_or(Ok(Value::UNDEFINED), |c| rt.string(c).map_err(|e| e.value)))
 }
 
 /// Clase de un objeto para el serializador: 0 si es un objeto JS normal, -1 si no se puede
@@ -2521,7 +2529,8 @@ pub(crate) fn install(cx: &Rc<Cx>, rt: &mut Runtime, worker: bool) -> Res<()> {
     let hooks = get(cx, rt, h, "hooks")?;
     let c3 = cx.clone();
     let exc = rt.new_function("", 1, move |rt, call| crate::exc::clone_record(&c3, rt, call.arg(0)));
-    call(cx, rt, hooks, Value::UNDEFINED, &[kind, fail, tracking, exc])?;
+    let class = class_hook(rt);
+    call(cx, rt, hooks, Value::UNDEFINED, &[kind, fail, tracking, exc, class])?;
     if !worker {
         let g = rt.global_object();
         for n in WORKER_ONLY {
