@@ -31,7 +31,7 @@ pub struct Blank {
     javascript: RefCell<HashMap<NodeId, String>>,
     /// En un documento en blanco: elementos cuyo recurso hay que pedir (`true`: aunque no
     /// cambie de URL).
-    pending: RefCell<Vec<(NodeId, bool)>>,
+    pending: RefCell<(Vec<NodeId>, HashMap<NodeId, bool>)>,
     /// En un documento en blanco: lo que cada elemento pidio y como acabo.
     images: RefCell<HashMap<NodeId, ImageState>>,
     /// En la ventana de verdad: las peticiones en vuelo de sus documentos en blanco (la ultima
@@ -40,20 +40,24 @@ pub struct Blank {
 }
 
 /// Elementos que un documento en blanco puede tener esperando a pedirse.
-const MAX_PENDING: usize = 4096;
+const MAX_PENDING: usize = 1 << 16;
 
 /// El recurso del elemento `n` de `cx` puede haber cambiado.
 #[doc(hidden)] // para rsm-webapi-frames
 pub fn want_resource(cx: &Cx, n: NodeId, forced: bool) {
-    let mut p = cx.blank.pending.borrow_mut();
-    if p.len() < MAX_PENDING && p.last() != Some(&(n, forced)) {
-        p.push((n, forced));
+    let (order, forced_of) = &mut *cx.blank.pending.borrow_mut();
+    if let Some(f) = forced_of.get_mut(&n) {
+        *f |= forced;
+    } else if order.len() < MAX_PENDING {
+        order.push(n);
+        forced_of.insert(n, forced);
     }
 }
 
 #[doc(hidden)] // para rsm-webapi-frames
 pub fn take_resources(cx: &Cx) -> Vec<(NodeId, bool)> {
-    std::mem::take(&mut *cx.blank.pending.borrow_mut())
+    let (order, forced_of) = std::mem::take(&mut *cx.blank.pending.borrow_mut());
+    order.into_iter().map(|n| (n, forced_of.get(&n) == Some(&true))).collect()
 }
 
 /// Lo que se sabe del recurso del elemento `n` del documento en blanco `cx`.

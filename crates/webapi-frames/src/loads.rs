@@ -19,14 +19,7 @@ use rsm_webapi_host::host::{BlankLoad, ImageState};
 pub fn take(cx: &Cx, rt: &mut Runtime) -> Vec<BlankLoad> {
     let mut out = Vec::new();
     for k in descendants(cx) {
-        // Una vez por elemento, aunque cambiara varias veces.
-        let mut wanted: Vec<(NodeId, bool)> = Vec::new();
-        for (n, forced) in blank::take_resources(&k.cx) {
-            match wanted.iter_mut().find(|w| w.0 == n) {
-                Some(w) => w.1 |= forced,
-                None => wanted.push((n, forced)),
-            }
-        }
+        let wanted = blank::take_resources(&k.cx);
         if wanted.is_empty() || is_retired(&k.cx) {
             continue;
         }

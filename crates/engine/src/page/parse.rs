@@ -134,6 +134,8 @@ impl Doc {
             fetches: HashMap::new(),
             script_csp: HashMap::new(),
             queue: VecDeque::new(),
+            blank_queue: VecDeque::new(),
+            blank_flying: 0,
             buffers: HashMap::new(),
             counts: (0, 0),
             lazy: Vec::new(),

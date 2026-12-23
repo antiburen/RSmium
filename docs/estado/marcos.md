@@ -109,7 +109,9 @@ No soportado o pendiente:
 - El documento inicial en blanco no se pinta, ni siquiera lo que se escribe en él (lo que se ve es un `about:blank` vacío
   aparte), no tiene layout (la geometría da ceros), no crea workers y `requestAnimationFrame` no avanza en él. De la red
   descarga sus scripts, sus imágenes y sus hojas, con la CSP heredada (de una imagen, `src` o el primero de `srcset`, sin
-  `sizes` ni `<picture>`; las hojas dan `load` pero no se aplican; sin fuentes ni medios). Un nodo de una ventana pasa al documento de
+  `sizes` ni `<picture>`; las hojas dan `load` pero no se aplican; sin fuentes ni medios). Salen como las de
+  la página (los mismos esquemas), por turnos: como mucho 64 en vuelo, sin dejar detrás las de la página ni retrasar su
+  `load`. Un nodo de una ventana pasa al documento de
   otra al insertarlo (`appendChild`, `append`, `adoptNode`...), conservando su objeto y los de su `style`, `classList`,
   `dataset`, `attributes`, `children` y `childNodes`, y sus oyentes de eventos (un `signal` de esos ya no los quita),
   salvo si él o sus descendientes tienen raíz de sombra o estado propio fuera del árbol (elementos personalizados,

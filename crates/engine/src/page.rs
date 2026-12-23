@@ -161,6 +161,10 @@ pub(crate) struct Doc {
     /// `connect-src` de las peticiones de scripts que aun no salieron, por su numero en la ventana.
     pub(crate) script_csp: HashMap<u64, Vec<Vec<String>>>,
     pub(crate) queue: VecDeque<(FetchRequest, Fetch, Option<CspLists>)>,
+    /// Cargas de documentos en blanco de marcos que esperan turno, y las que estan en vuelo.
+    /// Van aparte: pueden ser muchas y no deben dejar detras las de la pagina.
+    blank_queue: VecDeque<rsm_webapi::BlankLoad>,
+    blank_flying: usize,
     buffers: HashMap<RequestId, (ResponseHead, Vec<u8>)>,
     /// Recursos pedidos y terminados, para el progreso.
     counts: (u32, u32),
