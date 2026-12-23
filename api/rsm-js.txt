@@ -17,6 +17,7 @@ ClassBuilder:: fn named_getter(mut self, f: impl Fn(&mut Runtime, u64, &str) -> 
 ClassBuilder:: fn named_properties_first(mut self) -> Self
 ClassBuilder:: fn named_setter(mut self, f: impl Fn(&mut Runtime, u64, &str, Value) -> Result<bool, Value> + 'static) -> Self
 ClassBuilder:: fn new(name: &str) -> ClassBuilder
+ClassBuilder:: fn own_indices(mut self) -> Self
 ClassBuilder:: fn parent(mut self, parent: ClassId) -> Self
 ClassBuilder:: fn static_method(mut self, name: &str, arity: u32, f: impl Fn(&mut Runtime, &CallInfo) -> HostResult + 'static) -> Self
 HostArgs:: const INLINE: usize = 4

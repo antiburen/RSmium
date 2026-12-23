@@ -90,7 +90,14 @@ mismas interfaces), `styleMedia`, `window.external` (sus dos métodos tampoco ha
 `TextEvent` con `initTextEvent` (solo lo crea `createEvent`: al teclear no se despacha `textInput`) y
 `location.ancestorOrigins`, con los orígenes que cuenta el navegador (`null` los opacos, sin que `referrerpolicy` los
 oculte). `DOMStringList` es una sola, la de la plataforma, también para IndexedDB. Diferencias: `ancestorOrigins` está en
-`Location.prototype`, como los demás miembros de `location`, y escribir en un índice de la lista no lanza en modo estricto.
+`Location.prototype`, como los demás miembros de `location`.
+
+Lo que una colección da por índice o por nombre no lo puede cambiar el script (`rsm-js`, para toda clase con interceptor
+de lectura y sin escritor, y para las que llevan sus índices puestos): escribir se ignora (en estricto, `TypeError`),
+tampoco vale `defineProperty` ni `delete`, no se crean índices fuera de rango y no se pueden congelar, como en Chrome.
+Diferencias: `Reflect.set` y `Reflect.defineProperty` dan `false` (Chrome `true` sin hacer nada); los nombres de
+`form.elements` y `select.options` no se enumeran; `dataTransfer.files` es un array congelado y
+`dataTransfer.items` ignora la escritura sin lanzar; en `window`, `window[50] = x` crea una propiedad.
 
 No están, a propósito (no hay funciones vacías): `webkitMediaStream`, `navigator.getUserMedia` y `webkitGetUserMedia`
 (no hay cámara ni micrófono), `webkitRequestFileSystem`, `navigator.webkitTemporaryStorage`; `defaultStatus` tampoco

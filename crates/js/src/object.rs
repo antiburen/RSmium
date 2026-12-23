@@ -442,6 +442,10 @@ impl Runtime {
                     if self.host_set(class, data, cur, key, v)? {
                         return Ok(true);
                     }
+                    // Un indice de la interfaz es de solo lectura.
+                    if matches!(key, PropKey::Index(_)) && self.host_locked_indices(class) && self.host_supports(class, data, cur, key)? {
+                        return Ok(false);
+                    }
                 }
                 Kind::Typed(_) => {
                     if let PropKey::Index(i) = self.norm_key(cur, key) {
@@ -518,6 +522,11 @@ impl Runtime {
         if matches!(self.heap.obj(r).kind, Kind::Typed(_)) && matches!(key, PropKey::Index(_)) {
             return Ok(true);
         }
+        if let Kind::Host(class, data, _) = self.heap.obj(r).kind
+            && self.host_rejects_new(class, data, r, key)?
+        {
+            return Ok(false);
+        }
         self.add_own(r, key, v, A_WEC)
     }
     /// Set con error si falla (modo estricto).
@@ -590,10 +599,15 @@ impl Runtime {
         match self.heap.obj(o).kind {
             Kind::Proxy(..) => return self.proxy_get_own(o, key),
             Kind::Host(class, data, _) => {
-                if let Own::None = self.own(o, key)
-                    && let Some(v) = self.host_get(class, data, o, key)?
+                if let Own::None = self.own(o, key) {
+                    if let Some(v) = self.host_get(class, data, o, key)? {
+                        return Ok(Some(Desc::data(v, self.host_attrs(class, key))));
+                    }
+                } else if matches!(key, PropKey::Index(_))
+                    && self.host_locked_indices(class)
+                    && let Own::Data(v, a) = self.own(o, key)
                 {
-                    return Ok(Some(Desc::data(v, A_WEC)));
+                    return Ok(Some(Desc::data(v, a & !A_W)));
                 }
             }
             _ => {}
@@ -618,6 +632,15 @@ impl Runtime {
 
     /// [[DefineOwnProperty]] con las validaciones de ValidateAndApplyPropertyDescriptor.
     pub(crate) fn define(&mut self, o: ObjId, key: PropKey, d: Desc) -> Res<bool> {
+        if let Kind::Host(class, data, _) = self.heap.obj(o).kind
+            && let Some(done) = self.host_define(class, data, o, key, &d)?
+        {
+            return Ok(done);
+        }
+        self.define_ordinary(o, key, d)
+    }
+    /// Como [`Runtime::define`], sin contar con la interfaz de un objeto del anfitrion.
+    pub(crate) fn define_ordinary(&mut self, o: ObjId, key: PropKey, d: Desc) -> Res<bool> {
         let key = self.norm_key(o, key);
         match &self.heap.obj(o).kind {
             Kind::Proxy(..) => return self.proxy_define(o, key, d),
@@ -882,8 +905,11 @@ impl Runtime {
         match self.heap.obj(o).kind {
             Kind::Proxy(..) => return self.proxy_delete(o, key),
             Kind::Host(class, data, _) => {
+                if matches!(key, PropKey::Index(_)) && self.host_indexed(class) {
+                    return Ok(!self.host_supports(class, data, o, key)?);
+                }
                 if matches!(self.own(o, key), Own::None) {
-                    return self.host_delete(class, data, key);
+                    return self.host_delete(class, data, o, key);
                 }
             }
             Kind::Typed(_) => {
@@ -893,6 +919,10 @@ impl Runtime {
             }
             _ => {}
         }
+        self.delete_ordinary(o, key)
+    }
+    /// Borra una propiedad propia, si es configurable.
+    pub(crate) fn delete_ordinary(&mut self, o: ObjId, key: PropKey) -> Res<bool> {
         match self.own(o, key) {
             Own::None => Ok(true),
             Own::Data(_, a) | Own::Acc(_, _, a) | Own::Pending(a) => {
@@ -1083,6 +1113,11 @@ impl Runtime {
             return Ok(false);
         }
         if self.heap.obj(o).flags & oflags::PINNED != 0 {
+            return Ok(false);
+        }
+        if let Kind::Host(class, ..) = self.heap.obj(o).kind
+            && self.host_unsealable(class)
+        {
             return Ok(false);
         }
         self.heap.obj_mut(o).flags &= !oflags::EXTENSIBLE;

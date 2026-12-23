@@ -444,9 +444,11 @@ fn starting_in_incognito_neither_restores_nor_touches_the_session() {
     b.run(&[b.tabs(&["a", "b"]), "salir\n".into()].concat());
     let session = || std::fs::read(b.dir.join("perfil").join("sesion.bin")).unwrap();
     let saved = session();
-    let seen = "esperar 300\npestanas pestanas.txt\nsalir\n";
-    assert_eq!(b.start(seen, true, &[]), ["incognito: nueva-pestana*"]);
-    assert_eq!(b.start(seen, true, &["secreto"]), ["incognito: secreto*"]);
+    // La pestana no tiene direccion hasta que su carga se confirma: se espera a verla, no un rato.
+    let seen = |tabs: &str| format!("esperar_pestanas 180 {tabs}\npestanas pestanas.txt\nsalir\n");
+    for (urls, tabs) in [(&[][..], "incognito: nueva-pestana*"), (&["secreto"][..], "incognito: secreto*")] {
+        assert_eq!(b.start(&seen(tabs), true, urls), [tabs]);
+    }
     assert_eq!(session(), saved);
     b.assert_no_incognito_on_disk();
     assert_eq!(b.restored(), "a b*");
