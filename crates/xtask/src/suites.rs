@@ -8,7 +8,9 @@
 use crate::minimos::Tabla;
 use crate::proceso;
 use std::collections::BTreeSet;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 /// Lee las cifras de la salida de una suite: (clave, valor) para las claves pedidas.
 type Lector = fn(&str, &[String]) -> Vec<(String, u64)>;
@@ -208,6 +210,59 @@ pub struct Ejecucion {
     pub errores: Vec<String>,
 }
 
+/// La carpeta de una suite, si su variable indica una.
+pub fn carpeta(s: &Suite) -> Option<PathBuf> {
+    std::env::var_os(s.variable).map(PathBuf::from).filter(|d| d.is_dir())
+}
+
+/// La orden que ejecuta `s` con la carpeta `dir`; con `compilar`, la que solo compila lo que necesita.
+pub fn orden(raiz: &Path, s: &Suite, dir: &Path, compilar: bool) -> Command {
+    let mut c = proceso::cargo(raiz);
+    let hasta = s.argumentos.iter().position(|a| *a == "--").unwrap_or(s.argumentos.len());
+    if compilar {
+        match s.argumentos.first() {
+            Some(&"run") => c.arg("build").args(&s.argumentos[1..hasta]),
+            _ => c.args(&s.argumentos[..hasta]).arg("--no-run"),
+        };
+    } else {
+        for a in s.argumentos {
+            c.arg(if *a == "{dir}" { dir.as_os_str() } else { OsStr::new(a) });
+        }
+    }
+    c
+}
+
+/// Ejecuta `s` para las claves dadas (las de WPT dicen que carpetas se corren). Devuelve si
+/// termino bien, las cifras y la salida.
+pub fn medir(raiz: &Path, s: &Suite, dir: &Path, claves: &[String], hilos: Option<usize>) -> (bool, Tabla, String) {
+    let mut c = orden(raiz, s, dir, false);
+    if s.carpetas_wpt {
+        c.env("RSM_WPT_DIRS", claves.join(","));
+    }
+    if let Some(n) = hilos
+        && std::env::var_os("RSM_WPT_HILOS").is_none()
+    {
+        c.env("RSM_WPT_HILOS", n.to_string());
+    }
+    let (ok, salida) = proceso::capturar(&mut c);
+    let mut r = Tabla::new();
+    for (k, v) in (s.leer)(&salida, claves) {
+        r.insert((s.nombre.to_string(), k), v);
+    }
+    for (su, k, v) in leer_genericas(&salida) {
+        r.insert((su, k), v);
+    }
+    (ok, r, salida)
+}
+
+/// Las claves de `minimos` de una suite que se pueden medir en `dir`; el resto va a `omitidas`.
+pub fn claves(minimos: &Tabla, s: &Suite, dir: Option<&Path>, omitidas: &mut BTreeSet<(String, String)>) -> Vec<String> {
+    let todas = minimos.keys().filter(|(su, _)| su == s.nombre).map(|(_, k)| k.clone());
+    let (medibles, fuera): (Vec<String>, Vec<String>) = todas.partition(|k| dir.is_some_and(|d| !s.carpetas_wpt || d.join(k).is_dir()));
+    omitidas.extend(fuera.into_iter().map(|k| (s.nombre.to_string(), k)));
+    medibles
+}
+
 /// Ejecuta las suites disponibles. `minimos` dice que claves de WPT se miden.
 pub fn ejecutar(raiz: &Path, minimos: &Tabla, solo: Option<&str>) -> Ejecucion {
     let mut e = Ejecucion::default();
@@ -215,45 +270,38 @@ pub fn ejecutar(raiz: &Path, minimos: &Tabla, solo: Option<&str>) -> Ejecucion {
         if solo.is_some_and(|x| x != s.nombre) {
             continue;
         }
-        let claves: Vec<String> = minimos.keys().filter(|(su, _)| su == s.nombre).map(|(_, k)| k.clone()).collect();
-        let Some(dir) = std::env::var_os(s.variable).map(PathBuf::from).filter(|d| d.is_dir()) else {
+        let dir = carpeta(s);
+        let mut fuera = BTreeSet::new();
+        let medir_claves = claves(minimos, s, dir.as_deref(), &mut fuera);
+        let Some(dir) = dir else {
             eprintln!("--- {}: omitida ({} no indica una carpeta)", s.nombre, s.variable);
-            e.omitidas.extend(claves.iter().map(|k| (s.nombre.to_string(), k.clone())));
+            e.omitidas.extend(fuera);
             continue;
         };
-        let mut c = proceso::cargo(raiz);
-        for a in s.argumentos {
-            c.arg(if *a == "{dir}" { dir.as_os_str() } else { std::ffi::OsStr::new(a) });
+        for (_, k) in &fuera {
+            eprintln!("--- {}: {k} omitida (no esta en {})", s.nombre, s.variable);
         }
-        let mut medir = claves.clone();
-        if s.carpetas_wpt {
-            medir.retain(|k| dir.join(k).is_dir());
-            for k in claves.iter().filter(|k| !medir.contains(k)) {
-                eprintln!("--- {}: {k} omitida (no esta en {})", s.nombre, s.variable);
-                e.omitidas.insert((s.nombre.to_string(), k.clone()));
-            }
-            if medir.is_empty() {
-                continue;
-            }
-            c.env("RSM_WPT_DIRS", medir.join(","));
+        e.omitidas.extend(fuera);
+        if s.carpetas_wpt && medir_claves.is_empty() {
+            continue;
         }
         eprintln!("==> suite {} ({})", s.nombre, s.descripcion);
         let t = std::time::Instant::now();
-        let (ok, salida) = proceso::capturar(&mut c);
+        let (ok, resultados, salida) = medir(raiz, s, &dir, &medir_claves, None);
         eprintln!("<== suite {}: {} en {:.0} s", s.nombre, if ok { "terminada" } else { "FALLO" }, t.elapsed().as_secs_f64());
         if !ok {
-            let cola: Vec<&str> = salida.lines().rev().take(30).collect();
-            eprintln!("{}", cola.into_iter().rev().collect::<Vec<_>>().join("\n"));
+            eprintln!("{}", cola(&salida));
             e.errores.push(s.nombre.to_string());
         }
-        for (k, v) in (s.leer)(&salida, &medir) {
-            e.resultados.insert((s.nombre.to_string(), k), v);
-        }
-        for (su, k, v) in leer_genericas(&salida) {
-            e.resultados.insert((su, k), v);
-        }
+        e.resultados.extend(resultados);
     }
     e
+}
+
+/// Las ultimas lineas de una salida, para decir por que fallo.
+pub fn cola(salida: &str) -> String {
+    let v: Vec<&str> = salida.lines().rev().take(30).collect();
+    v.into_iter().rev().collect::<Vec<_>>().join("\n")
 }
 
 #[cfg(test)]
