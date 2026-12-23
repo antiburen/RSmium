@@ -296,12 +296,20 @@ fn this_data(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Res<u64> {
 /// `NodeList` estatica. `pin` es un nodo cuyo arbol debe seguir vivo mientras
 /// viva la lista.
 pub(crate) fn static_list_pinned(cx: &Cx, rt: &mut Runtime, nodes: &[NodeId], pin: Option<NodeId>) -> Res<Value> {
-    let c = cx.c().get("NodeList");
+    static_list_of(cx, rt, "NodeList", nodes, pin)
+}
+
+/// Lista estatica de clase `class` que mantiene vivos sus nodos. Con `pin`, todos estan en su arbol.
+fn static_list_of(cx: &Cx, rt: &mut Runtime, class: &'static str, nodes: &[NodeId], pin: Option<NodeId>) -> Res<Value> {
+    let c = cx.c().get(class);
     let v = cx.new_obj(rt, c, ObjData::NodeList(NodeListData::Static(nodes.into())))?;
     if let Some(p) = pin.or_else(|| nodes.first().copied()) {
         let root = cx.tree_root(p);
         let k = cx.keeper_for(rt, root)?;
         cx.slot_set(rt, v, "pin", k)?;
+        if !nodes.is_empty() {
+            cx.hold_list(rt, v, nodes, root, pin.is_none())?;
+        }
     }
     Ok(v)
 }
@@ -547,16 +555,7 @@ fn form_named(cx: &Cx, rt: &mut Runtime, data: u64, name: &str) -> Res<Value> {
     match found.len() {
         0 => Ok(Value::UNDEFINED),
         1 => cx.wrap(rt, found[0]),
-        _ => {
-            let c = cx.c().get("RadioNodeList");
-            let v = cx.new_obj(rt, c, ObjData::NodeList(NodeListData::Static(found.as_slice().into())))?;
-            if let Some(&f) = found.first() {
-                let root = cx.tree_root(f);
-                let k = cx.keeper_for(rt, root)?;
-                cx.slot_set(rt, v, "pin", k)?;
-            }
-            Ok(v)
-        }
+        _ => static_list_of(cx, rt, "RadioNodeList", &found, None),
     }
 }
 

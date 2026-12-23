@@ -8,9 +8,6 @@ crea la primera vez que se pide y se pone al día con los cambios de atributos y
 1 048 576 entradas; con más, se busca recorriendo.
 
 Vida de los nodos separados: los envoltorios de un árbol viven o mueren juntos (cada uno enlaza con el guardián del árbol,
-que tiene el conjunto de todos, y el recolector lo sigue). Dos casos en los que un nodo que la página aún puede pedir se
-libera antes de tiempo:
-- Una `NodeList` estática (`querySelectorAll`) sujeta el árbol del nodo en el que se pidió, no sus nodos: si uno se quita
-  del árbol después y nada más lo alcanza, la lista devuelve `null` en su sitio.
-- Un rango dentro de una raíz de sombra o del contenido de una plantilla guarda el guardián del árbol de cuando se puso: si
-  luego se separa el anfitrión y nada más lo alcanza, los extremos quedan en `null`.
+que tiene el conjunto de todos, y el recolector lo sigue). Una `NodeList` estática y un rango sujetan lo que citan
+aunque deje su árbol: la lista, mientras nada se va, solo el árbol; cuando un subárbol sale, pasa a sujetar uno a uno los
+nodos suyos que iban dentro, y el rango, el árbol nuevo de sus extremos (`webapi-core/src/holds.rs`).
