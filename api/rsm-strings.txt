@@ -258,6 +258,8 @@ const SET_GPU: &Text
 const SET_GPU_TEXT: &Text
 const SET_HOME_BUTTON: &Text
 const SET_JAVASCRIPT: &Text
+const SET_KEEP_FORM_TEXT: &Text
+const SET_KEEP_FORM_TEXT_HINT: &Text
 const SET_LANGUAGE: &Text
 const SET_LANGUAGE_TEXT: &Text
 const SET_OPEN_PDF: &Text

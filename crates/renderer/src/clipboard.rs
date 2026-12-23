@@ -5,7 +5,7 @@ use rsm_engine::host::{Clipboard, ClipboardImage, ClipboardOutcome};
 use rsm_protocol::{Bytes, ClipboardData, ClipboardStatus, DocumentId, PageId, ToBrowser, limits};
 
 /// Encola la escritura de `c`, recortada a los limites del protocolo.
-pub(super) fn send(out: &mut Vec<ToBrowser>, page: PageId, doc: DocumentId, command_id: u32, request: u32, c: Clipboard) {
+pub(crate) fn send(out: &mut Vec<ToBrowser>, page: PageId, doc: DocumentId, command_id: u32, request: u32, c: Clipboard) {
     let mut data = ClipboardData { text: c.text, html: c.html, ..ClipboardData::default() };
     let len = |s: &Option<String>| s.as_ref().map_or(0, String::len);
     if len(&data.text) + len(&data.html) > limits::MAX_CLIPBOARD_TEXT {
@@ -26,7 +26,7 @@ pub(super) fn send(out: &mut Vec<ToBrowser>, page: PageId, doc: DocumentId, comm
 }
 
 /// Guarda un trozo de pixeles que llega; lo que pasa del tope deja la imagen sin efecto.
-pub(super) fn chunk(pixels: &mut Vec<u8>, data: &[u8]) {
+pub(crate) fn chunk(pixels: &mut Vec<u8>, data: &[u8]) {
     if pixels.len() + data.len() <= limits::MAX_CLIPBOARD_PIXELS {
         pixels.extend_from_slice(data);
     } else {
@@ -35,13 +35,13 @@ pub(super) fn chunk(pixels: &mut Vec<u8>, data: &[u8]) {
 }
 
 /// Lo que describe `data`, con los pixeles que llegaron antes (la imagen solo si estan todos).
-pub(super) fn receive(pixels: &mut Vec<u8>, data: ClipboardData) -> Clipboard {
+pub(crate) fn receive(pixels: &mut Vec<u8>, data: ClipboardData) -> Clipboard {
     let bgra = std::mem::take(pixels);
     let image = (data.width > 0 && data.pixel_bytes() == Some(bgra.len())).then_some(ClipboardImage { width: data.width, height: data.height, bgra });
     Clipboard { text: data.text, html: data.html, image }
 }
 
-pub(super) fn outcome(status: ClipboardStatus, data: Clipboard) -> ClipboardOutcome {
+pub(crate) fn outcome(status: ClipboardStatus, data: Clipboard) -> ClipboardOutcome {
     match status {
         ClipboardStatus::Ok => ClipboardOutcome::Ok(data),
         ClipboardStatus::Blocked => ClipboardOutcome::Blocked,

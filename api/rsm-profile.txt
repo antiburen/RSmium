@@ -52,6 +52,7 @@ PasswordStore:: fn upsert(&mut self, origin: &Origin, username: &str, password: 
 PasswordStore:: fn used(&mut self, i: usize)
 Profile:: fn download_dir(&self, custom_profile: bool) -> PathBuf
 Profile:: fn has_session_back(&self) -> bool
+Profile:: fn has_session_forms(&self) -> bool
 Profile:: fn has_session_storage(&self) -> bool
 Profile:: fn is_bookmarked(&self, url: &str) -> bool
 Profile:: fn load_storage(&self) -> Vec<(String, String, String, String)>
@@ -59,14 +60,17 @@ Profile:: fn memory() -> Profile
 Profile:: fn net_dir(&self) -> Option<PathBuf>
 Profile:: fn open(dir: &Path) -> Profile
 Profile:: fn read_session_back(&self) -> Vec<SessionBack>
+Profile:: fn read_session_forms(&self) -> Vec<SessionForm>
 Profile:: fn read_session_scroll(&self) -> Vec<SessionScroll>
 Profile:: fn read_session_storage(&self) -> Vec<SessionArea>
 Profile:: fn save(&mut self)
 Profile:: fn save_session(&mut self, windows: Vec<SessionWindow>)
-Profile:: fn save_session_back(&mut self, back: &[SessionBack])
-Profile:: fn save_session_scroll(&self, scrolls: &[SessionScroll])
-Profile:: fn save_session_storage(&mut self, areas: &[SessionArea])
+Profile:: fn save_session_back(&mut self, back: &[SessionBack]) -> bool
+Profile:: fn save_session_forms(&mut self, forms: &[SessionForm]) -> bool
+Profile:: fn save_session_scroll(&self, scrolls: &[SessionScroll]) -> bool
+Profile:: fn save_session_storage(&mut self, areas: &[SessionArea]) -> bool
 Profile:: fn save_storage(&self, items: Vec<(String, String, String, String)>)
+Profile:: fn set_keep_form_text(&mut self, on: bool)
 Profile:: fn toggle_bookmark(&mut self, url: &str, title: &str) -> bool
 SecretCopy:: fn copy(&mut self, cb: &mut dyn Clipboard, text: &str, now: Instant) -> bool
 SecretCopy:: fn deadline(&self) -> Option<Instant>
@@ -194,7 +198,9 @@ profile: Profile.dirty_history: bool
 profile: Profile.dirty_settings: bool
 profile: Profile.downloads: Vec<DownloadRecord>
 profile: Profile.history: History
+profile: Profile.keep_form_text: bool
 profile: Profile.session: Vec<SessionWindow>
+profile: Profile.session_unsaved: bool
 profile: Profile.settings: Settings
 profile: SessionArea.items: Vec<(String, (String, String))>
 profile: SessionArea.tab: u32
@@ -215,6 +221,11 @@ profile: SessionEntry.state: Bytes
 profile: SessionEntry.title: String
 profile: SessionEntry.url: String
 profile: SessionEntry.visited: i64
+profile: SessionForm.form: FormState
+profile: SessionForm.key: String
+profile: SessionForm.tab: u32
+profile: SessionForm.tab_url: String
+profile: SessionForm.window: u32
 profile: SessionScroll.at: (f32, f32)
 profile: SessionScroll.tab: u32
 profile: SessionScroll.url: String
@@ -266,6 +277,7 @@ profile: struct Profile
 profile: struct SessionArea
 profile: struct SessionBack
 profile: struct SessionEntry
+profile: struct SessionForm
 profile: struct SessionScroll
 profile: struct SessionTab
 profile: struct SessionWindow

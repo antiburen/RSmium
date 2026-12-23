@@ -719,6 +719,7 @@ forms: ControlState.selection: Option<(u32, u32, bool)>
 forms: ControlState.value: String
 forms: fn control_state(cx: &Cx, n: NodeId) -> Option<crate::ControlState>
 forms: fn entry_texts(cx: &Cx, form: NodeId, submitter: Option<NodeId>) -> Vec<(String, String)>
+forms: fn restore_state(cx: &Cx, rt: &mut Runtime, n: NodeId, value: Option<&str>, checked: Option<bool>, selected: Option<&[NodeId]>) -> Res<()>
 forms: fn set_selection_from_user(cx: &Cx, rt: &mut Runtime, n: NodeId, start: u32, end: u32, backward: bool) -> Res<()>
 forms: fn set_value_from_user(cx: &Cx, rt: &mut Runtime, n: NodeId, v: &str) -> Res<()>
 forms: struct ControlState
