@@ -1902,7 +1902,7 @@ impl Runtime {
                 Own::Data(v, _) if !v.is_empty() => return Ok(self.keep(v)),
                 Own::Acc(f, ..) if f.is_undefined() => return Ok(Value::UNDEFINED),
                 Own::Acc(f, ..) => return self.call(f, Value::obj(g), &[]),
-                Own::Data(..) => break,
+                Own::Data(..) | Own::Pending(_) => break,
                 Own::None => {}
             }
             let Some(p) = self.heap.obj(cur).proto.as_obj() else { break };
