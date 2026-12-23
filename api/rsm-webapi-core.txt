@@ -515,8 +515,10 @@ cx: Finalized.keepers: Vec<u64>
 cx: Finalized.late: Vec<u64>
 cx: Finalized.objs: Vec<u64>
 cx: Finalized.wraps: Vec<u64>
+cx: Helpers.current_target: Rooted
 cx: Helpers.misc: RefCell<FastMap<&'static str, Rooted>>
 cx: Helpers.slots: Rooted
+cx: Helpers.target: Rooted
 cx: Helpers.terminate: Value
 cx: Helpers.trampoline: Rooted
 cx: Listener.capture: bool
@@ -685,6 +687,7 @@ events: const CAPTURING: u8
 events: const NONE: u8
 events: enum Tgt
 events: fn anyone_listens(cx: &Cx, rt: &mut Runtime, path: &[Value], ty: &str) -> bool
+events: fn current_target_of_event(cx: &Cx, rt: &mut Runtime, ev: Value) -> Value
 events: fn describe(cx: &Cx, rt: &mut Runtime, v: Value) -> (String, String, u32, u32)
 events: fn dispatch(cx: &Cx, rt: &mut Runtime, target: Tgt, target_val: Value, ev: Value, d: u64) -> Res<bool>
 events: fn dispatch_along(cx: &Cx, rt: &mut Runtime, path: &[Value], ev: Value, d: u64) -> Res<bool>
@@ -699,7 +702,9 @@ events: fn new_event(cx: &Cx, rt: &mut Runtime, class: &str, ty: &str, bubbles: 
 events: fn own_object(cx: &Cx, rt: &mut Runtime, v: Value) -> bool
 events: fn report_exception(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<()>
 events: fn reported() -> u64
+events: fn set_event_target(cx: &Cx, rt: &mut Runtime, ev: Value, v: Value)
 events: fn target_of(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<Tgt>
+events: fn target_of_event(cx: &Cx, rt: &mut Runtime, ev: Value) -> Value
 events: fn unhandled_rejection(cx: &Cx, rt: &mut Runtime, promise: Value) -> Res<()>
 events: fn with_event<R>(cx: &Cx, d: u64, f: impl FnOnce(&mut EventData) -> R) -> Option<R>
 events: struct EventData

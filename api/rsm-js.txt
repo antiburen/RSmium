@@ -120,6 +120,7 @@ Runtime:: fn own_property_names(&mut self, obj: Value) -> Result<Vec<String>, Js
 Runtime:: fn pin_window(&mut self, global: Value)
 Runtime:: fn poll_interrupt(&mut self) -> Result<(), Value>
 Runtime:: fn promise_state(&self, promise: Value) -> Option<Result<Value, Value>>
+Runtime:: fn put_host_slot(&mut self, o: Value, key: Value, v: Value) -> bool
 Runtime:: fn react(&mut self, promise: Value, on_ok: Value, on_err: Value) -> Result<Value, crate::JsError>
 Runtime:: fn realm_global(&self, realm: RealmId) -> Option<Value>
 Runtime:: fn realm_is_alive(&self, realm: RealmId) -> bool
