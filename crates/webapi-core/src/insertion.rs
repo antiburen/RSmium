@@ -62,6 +62,7 @@ pub(crate) fn after_insert(cx: &Cx, rt: &mut Runtime, parent: NodeId, nodes: &[N
     }
     for r in resources {
         cx.with_host(|h, d| h.resource_element_changed(d, r));
+        blank_frame_load(cx, rt, r)?;
     }
     for s in scripts {
         crate::scripts::on_connected(cx, rt, s)?;
@@ -174,12 +175,51 @@ pub(crate) fn attribute_steps(cx: &Cx, rt: &mut Runtime, el: NodeId, local: &str
         // Un `<link>` al que se le pone el valor que ya tenia no se vuelve a pedir ni avisa otra vez,
         // como en Chrome: `onload="this.rel='stylesheet'"` entraria en bucle y `load` no llegaria.
         ("link", _) if old == value.as_deref() => {}
+        ("iframe" | "frame", "src" | "srcdoc") if connected && crate::blank::is_blank_frame(cx) => blank_frame_load(cx, rt, el)?,
         (n, "src" | "href" | "srcset" | "rel" | "media" | "type" | "disabled" | "data") if is_resource(n) && connected => {
             cx.with_host(|h, d| h.resource_element_changed(d, el));
         }
         _ => {}
     }
     let _ = Tgt::Window;
+    Ok(())
+}
+
+/// El `load` de un marco de un documento en blanco, que no tiene quien lo cargue (no hay motor
+/// detras): llega igual, en una tarea, para que quien lo espera no se quede parado.
+fn blank_frame_load(cx: &Cx, rt: &mut Runtime, el: NodeId) -> Res<()> {
+    if !crate::blank::is_blank_frame(cx) || crate::blank::is_retired(cx) || !cx.doc().element(el).is_some_and(crate::frames::hosts_frame) {
+        return Ok(());
+    }
+    cx.page.borrow_mut().frame.loaded.insert(el);
+    let w = cx.wrap(rt, el)?;
+    let element = rt.root(w);
+    crate::eventloop::queue_task(
+        cx,
+        Box::new(move |cx, rt| {
+            let w = element.get(rt);
+            if let Some(n) = cx.node_of(rt, w).filter(|&n| cx.doc().is_connected(n)) {
+                crate::events::fire(cx, rt, Tgt::Node(n), "load", false, false, true)?;
+            }
+            Ok(())
+        }),
+    );
+    Ok(())
+}
+
+/// Los marcos que escribio `document.write` no pasan por los pasos de insercion.
+pub(crate) fn written_frames(cx: &Cx, rt: &mut Runtime) -> Res<()> {
+    if !crate::blank::is_blank_frame(cx) {
+        return Ok(());
+    }
+    let new: Vec<NodeId> = {
+        let d = cx.doc();
+        let page = cx.page.borrow();
+        d.descendants(d.root()).filter(|n| d.element(*n).is_some_and(crate::frames::hosts_frame) && !page.frame.loaded.contains(n)).collect()
+    };
+    for n in new {
+        blank_frame_load(cx, rt, n)?;
+    }
     Ok(())
 }
 

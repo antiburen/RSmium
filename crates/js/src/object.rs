@@ -1036,7 +1036,7 @@ impl Runtime {
         if self.heap.obj(o).proto == proto.into() {
             return Ok(true);
         }
-        if self.heap.obj(o).flags & oflags::EXTENSIBLE == 0 || o == self.proto(P::Object) {
+        if self.heap.obj(o).flags & (oflags::EXTENSIBLE | oflags::PINNED) != oflags::EXTENSIBLE || o == self.proto(P::Object) {
             return Ok(false);
         }
         // Sin ciclos (la busqueda se detiene en un Proxy).
@@ -1080,6 +1080,9 @@ impl Runtime {
             && t.length.is_none()
             && (t.tracking() || self.shared_of(t.buffer).is_none())
         {
+            return Ok(false);
+        }
+        if self.heap.obj(o).flags & oflags::PINNED != 0 {
             return Ok(false);
         }
         self.heap.obj_mut(o).flags &= !oflags::EXTENSIBLE;

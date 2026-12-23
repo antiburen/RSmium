@@ -781,6 +781,11 @@ fn write(cx: &Cx, rt: &mut Runtime, call: &CallInfo, newline: bool) -> HostResul
 }
 #[doc(hidden)] // para rsm-webapi-frames
 pub fn pump_written(cx: &Cx, rt: &mut Runtime) -> Res<()> {
+    run_written(cx, rt)?;
+    crate::insertion::written_frames(cx, rt)
+}
+
+fn run_written(cx: &Cx, rt: &mut Runtime) -> Res<()> {
     loop {
         if has_blocking(cx) {
             return Ok(());

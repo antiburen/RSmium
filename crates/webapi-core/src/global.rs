@@ -441,6 +441,8 @@ fn install_held(rt: &mut Runtime, host: Box<dyn Host>, o: &WindowOptions, doc: D
     (crate::areas::areas().compat_install)(&cx, rt, worker).map_err(|v| rt.to_js_error(v).to_string())?;
     if !worker {
         own_window_members(&cx, rt).map_err(|v| rt.to_js_error(v).to_string())?;
+        // Ya con su prototipo definitivo.
+        rt.pin_window(rt.global_object());
     }
     if !worker {
         crate::animation::bind_globals(&cx, rt).map_err(|v| rt.to_js_error(v).to_string())?;

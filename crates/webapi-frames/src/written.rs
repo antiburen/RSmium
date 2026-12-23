@@ -24,6 +24,7 @@ pub fn open(cx: &Cx, rt: &mut Runtime) -> Res<bool> {
     }
     events::erase_listeners(cx);
     rsm_webapi_core::domcore::clear_document(cx, rt)?;
+    cx.page.borrow_mut().frame.loaded.clear();
     // La URL pasa a ser la de quien escribe, que aqui es quien contiene el marco.
     let url = up(cx).map(|(p, _)| p.page.borrow().url.clone());
     {
