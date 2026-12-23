@@ -111,7 +111,7 @@ impl TextCtx {
             x_height: m.x_height,
             size: style.size,
             space: self.shaper.measure(" ", &plain),
-            hyphen: self.shaper.measure("\u{2010}", &plain),
+            hyphen: self.shaper.measure(self.shaper.hyphen(&plain), &plain),
             ellipsis: self.shaper.measure("…", &plain),
             line_height: font.line_height,
             style,

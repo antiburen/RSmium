@@ -239,6 +239,13 @@ impl TextShaper {
         self.db.match_families_for(&style.families, &style.query, style.lang.as_deref()).or_else(|| self.default_face(style))
     }
 
+    /// El guion de particion, como Chrome: U+2010 si la fuente principal lo tiene y, si no,
+    /// U+002D. Asi no se carga la de reserva solo para el (Arial no tiene U+2010).
+    pub fn hyphen(&self, style: &TextStyle) -> &'static str {
+        let face = self.primary_face(style).and_then(|f| self.db.load(f));
+        if face.is_some_and(|f| !f.has_char('\u{2010}')) { "-" } else { "\u{2010}" }
+    }
+
     /// La cara de cuando no esta ninguna de las familias pedidas: la de por defecto del idioma.
     fn default_face(&self, style: &TextStyle) -> Option<u32> {
         let standard = self.db.match_families_for(&[FamilyName::Standard], &style.query, style.lang.as_deref());

@@ -297,3 +297,22 @@ fn han_fallback_is_cached_per_language() {
     need!((japanese.starts_with("Yu Gothic") && chinese.starts_with("Microsoft YaHei")).then_some(()));
     assert_eq!(family(Some("ja")), Some(japanese));
 }
+
+/// El guion de particion no carga la fuente de reserva: como Chrome, sin U+2010 en la principal
+/// (Arial) es U+002D. Antes, cada estilo con Arial cargaba tambien Times New Roman, solo para
+/// medirlo: en el renderer, mas de 1 MB de memoria por cara.
+#[test]
+fn the_hyphen_does_not_load_a_reserve_font() {
+    let db = need!(db());
+    let q = FontQuery::default();
+    need!(db.match_family("Arial", &q));
+    need!(db.match_family("Times New Roman", &q));
+    let source = Arc::new(Counting { inner: rsm_text::db::DirSource::system(), mapped: true, loads: Default::default() });
+    let shaper = TextShaper::new(Arc::new(FontDb::new(db.faces().to_vec(), source.clone(), 16 << 20)), 1 << 20);
+    let style = |family: &str| TextStyle { families: vec![FamilyName::Named(family.into())], ..Default::default() };
+    let arial = style("Arial");
+    assert_eq!(shaper.hyphen(&arial), "-");
+    assert!(shaper.measure(shaper.hyphen(&arial), &arial) > 0.0);
+    assert_eq!(source.loads.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(shaper.hyphen(&style("Times New Roman")), "\u{2010}");
+}

@@ -596,7 +596,7 @@ impl<'a> Painter<'a> {
                 }
             }
             PaintKind::Text => self.text(i, st),
-            PaintKind::Extra { hyphen } => self.extra(i, st, if hyphen { "\u{2010}" } else { "\u{2026}" }),
+            PaintKind::Extra { hyphen } => self.extra(i, st, hyphen),
             PaintKind::Replaced => {
                 if self.rec.visible(&self.scaled(i.rect)) {
                     self.replaced(i, st);

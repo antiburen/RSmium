@@ -250,7 +250,7 @@ impl Painter<'_> {
     }
 
     /// Puntos suspensivos o guion anadidos por el layout.
-    pub(super) fn extra(&mut self, i: &PaintItem, st: &ComputedStyle, text: &str) {
+    pub(super) fn extra(&mut self, i: &PaintItem, st: &ComputedStyle, hyphen: bool) {
         if !self.rec.visible(&self.scaled(i.rect)) || self.waiting(st) {
             return;
         }
@@ -258,6 +258,7 @@ impl Painter<'_> {
         let style = rsm_layout::text_style(&st.font, None);
         let ascent = shaper.metrics(&style).ascent.round();
         let color = util::color(st.resolve_color(&st.text.color));
+        let text = if hyphen { shaper.hyphen(&style) } else { "\u{2026}" };
         let (_, runs) = shaper.shape_paragraph(text, &style, None);
         let mut x = i.rect.x;
         for r in &runs {
