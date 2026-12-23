@@ -99,7 +99,7 @@ pub fn meta_policy(cx: &Cx, el: NodeId) {
         let mut page = cx.page.borrow_mut();
         let policies = &mut page.scripts.policies;
         let full = policies.len() >= MAX_META_POLICIES;
-        let text = if full { "default-src 'none'" } else { &content };
+        let text = if full { rsm_webapi_host::csp::DENY_ALL } else { &content };
         let before = policies.len();
         // Repetir la misma no restringe mas.
         for p in crate::csp::Policy::parse_list(text) {

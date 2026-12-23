@@ -155,7 +155,7 @@ pub(crate) struct Node {
 
 impl Node {
     /// Las politicas de su documento: las de sus cabeceras y las de sus `<meta>`.
-    fn policies(&self) -> Vec<String> {
+    pub(crate) fn policies(&self) -> Vec<String> {
         crate::csp::inheritable(&self.csp, &self.meta_csp)
     }
 }
@@ -1462,13 +1462,15 @@ impl Processes {
         let Ok(url) = Url::parse(url) else { return };
         let Some(p) = self.pages.get(&page) else { return };
         let Some(ctx) = p.ctx.as_ref() else { return };
-        let form_check = crate::csp::form_action(form, &p.tree.csp, &url, ctx);
+        // Solo un formulario navega con POST: aunque el renderer no lo marque, lo es.
+        let method = method.to_ascii_uppercase();
+        let form = form || method == "POST";
+        let form_check = crate::csp::form_action(form, &p.tree.policies(), &url, ctx);
         let gesture = user_gesture && p.last_input.is_some_and(|t| t.elapsed() < self.cfg.user_activation);
         let (initiator, referrer) = (ctx.origin.clone(), self.referrer_source(page).unwrap_or_else(|| ctx.url.clone()));
         let own = self.frame_of(page).map(|f| f.0);
         let top = self.top_of(page);
         let flags = self.frame_sandbox(page);
-        let method = method.to_ascii_uppercase();
         if !matches!(method.as_str(), "GET" | "POST") {
             return;
         }

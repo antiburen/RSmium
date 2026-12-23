@@ -594,7 +594,7 @@ impl EngineHost for PageCtx {
     }
     fn meta_policy(&mut self, policy: &str) {
         // Una que no cabe no se pierde: el navegador lo niega todo.
-        let policy = if policy.len() > limits::MAX_META_CSP { "default-src 'none'" } else { policy };
+        let policy = if policy.len() > limits::MAX_META_CSP { rsm_webapi::CSP_DENY_ALL } else { policy };
         self.out.push(ToBrowser::MetaPolicy { page: self.id, doc: self.doc, policy: policy.to_string() });
     }
     fn frame_detach(&mut self, frame: u32) {

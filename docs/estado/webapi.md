@@ -30,8 +30,9 @@ Un `<meta http-equiv=content-security-policy>` que un script pone o cambia bajo 
 momento (scripts, `eval`, red y lo que pide y pinta el motor) y quitarlo no lo retira, como en Chrome; en el cuerpo o en
 un árbol de sombra no cuenta. Diferencias: lo que el motor pide en el mismo turno, antes de ponerlo, también se juzga con
 él; con más de 64 políticas acumuladas, el documento lo niega todo. El navegador recibe cada una: su `frame-src` (o
-`child-src`, o `default-src`) decide qué entra en los marcos, y los marcos `srcdoc`, `blob:` y `data:` la heredan si
-estaba puesta al crearlos (los `about:blank` ya lo hacían). `sandbox`, `frame-ancestors` y `report-uri` no cuentan en un
+`child-src`, o `default-src`) decide qué entra en los marcos, su `form-action` qué formularios salen (todo POST cuenta
+como envío; un GET de un renderer comprometido que no lo marque pasa por un enlace), y los marcos `srcdoc`, `blob:` y
+`data:` la heredan si estaba puesta al crearlos (los `about:blank` ya lo hacían). `sandbox`, `frame-ancestors` y `report-uri` no cuentan en un
 `<meta>`.
 
 Custom elements y Shadow DOM, medidos con web-platform-tests (`custom-elements`, `shadow-dom` y `dom`), antes y después

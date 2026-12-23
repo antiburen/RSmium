@@ -397,6 +397,10 @@ pub const MEDIA: &[&str] = &["media-src", "default-src"];
 /// Atributos `style`.
 pub const STYLE_ATTR: &[&str] = &["style-src-attr", "style-src", "default-src"];
 
+/// La politica que lo niega todo, para cuando una no cabe o hay demasiadas. `base-uri`,
+/// `form-action` y `frame-ancestors` no caen en `default-src`: van una a una.
+pub const DENY_ALL: &str = "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; sandbox";
+
 /// Politicas, fuentes por politica y longitud de fuente que caben en una peticion al
 /// integrador (los topes del mensaje).
 const MAX_LISTS: usize = 8;
@@ -414,7 +418,7 @@ pub fn response_policies(headers: &[(String, String)]) -> Vec<Policy> {
             out.extend(Policy::parse_report_only_list(value));
         }
     }
-    if out.len() > MAX_LISTS { Policy::parse_list("default-src 'none'") } else { out }
+    if out.len() > MAX_LISTS { Policy::parse_list(DENY_ALL) } else { out }
 }
 
 /// Directiva con la que se avisa de una peticion de `destination` que se nego, y los nombres

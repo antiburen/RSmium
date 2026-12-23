@@ -2887,7 +2887,9 @@ impl Processes {
                 if !matches!(method.as_str(), "GET" | "POST") {
                     return;
                 }
-                let Ok(check) = crate::csp::form_action(form, &p.tree.csp, &url, ctx) else { return push_console(p, "CSP form-action".into()) };
+                // Solo un formulario navega con POST: aunque el renderer no lo marque, lo es.
+                let form = form || method == "POST";
+                let Ok(check) = crate::csp::form_action(form, &p.tree.policies(), &url, ctx) else { return push_console(p, "CSP form-action".into()) };
                 let gesture = user_gesture && p.last_input.is_some_and(|t| t.elapsed() < self.cfg.user_activation);
                 if form && !rsm_protocol::sandbox::allows(flags, rsm_protocol::sandbox::FORMS) {
                     return push_console(p, "sandbox sin allow-forms".into());

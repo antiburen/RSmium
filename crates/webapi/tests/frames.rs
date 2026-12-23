@@ -1106,3 +1106,23 @@ fn a_window_keeps_its_prototype_and_stays_extensible() {
         "#,
     );
 }
+
+/// Un `<meta>` de CSP puesto en el documento en blanco de un marco rige ese documento (y los que
+/// cuelgan de el), no el que lo contiene. Como Chrome 159.
+#[test]
+fn un_meta_de_csp_en_un_marco_en_blanco_solo_rige_en_el() {
+    let (mut w, _) = window_with("<!DOCTYPE html><body></body>", WindowOptions { url: "https://example.test/".into(), ..Default::default() });
+    check(
+        &mut w,
+        r#"
+        const f = document.createElement('iframe'); document.body.appendChild(f);
+        const d = f.contentDocument, m = d.createElement('meta');
+        m.httpEquiv = 'Content-Security-Policy'; m.content = "script-src 'none'; form-action 'none'";
+        d.head.appendChild(m);
+        let hijo = 'si', padre = 'si';
+        try { f.contentWindow.eval('1') } catch (e) { hijo = 'no' }
+        try { eval('1') } catch (e) { padre = 'no' }
+        eq(hijo, 'no'); eq(padre, 'si');
+        "#,
+    );
+}

@@ -156,7 +156,7 @@ fn server() -> (u16, Arc<Mutex<Vec<String>>>) {
                     return;
                 }
                 let (ct, body): (&str, Vec<u8>) = match path.as_str() {
-                    "/csp" | "/csp-ro" | "/csp-form" => ("text/html; charset=utf-8", b"<html><title>csp</title></html>".to_vec()),
+                    "/csp" | "/csp-ro" | "/csp-form" | "/meta-form" => ("text/html; charset=utf-8", b"<html><title>csp</title></html>".to_vec()),
                     "/" => (
                         "text/html; charset=utf-8",
                         b"<html><head><title>Prueba local</title></head><body>Hola RSmium desde el servidor local</body></html>".to_vec(),
@@ -1045,8 +1045,8 @@ fn hostile_main() -> ! {
             send(&b);
         }
         // `form-action` en el navegador: un envio directo a otro sitio, uno a una redireccion
-        // abierta del propio origen y el mismo envio sin marcar como formulario (un renderer que
-        // miente: la segunda barrera no lo ve).
+        // abierta del propio origen y dos envios sin marcar como formulario (un renderer que
+        // miente): el de POST sigue siendo un envio; el de GET no se distingue de un enlace.
         "csp_form" => {
             let target = format!("http://127.0.0.1:{port2}");
             let base = url.trim_end_matches("csp-form").to_string();
@@ -1066,6 +1066,63 @@ fn hostile_main() -> ! {
             send(&nav(format!("{target}/directo"), true));
             send(&nav(format!("{base}redir?a={target}/salto"), true));
             send(&nav(format!("{target}/sin-marcar"), false));
+            let mut link = nav(format!("{target}/enlace"), false);
+            if let ToBrowser::Navigate { method, body, content_type, .. } = &mut link {
+                (*method, *body, *content_type) = ("GET".into(), None, None);
+            }
+            send(&link);
+        }
+        // Las mismas reglas con la `form-action` de un `<meta>`, por todas las vias por las que
+        // sale un envio; al final, uno permitido.
+        "meta_form" => {
+            let target = format!("http://127.0.0.1:{port2}");
+            let base = url.trim_end_matches("meta-form").to_string();
+            let meta = |policy: &str| send(&ToBrowser::MetaPolicy { page, doc, policy: policy.into() });
+            let nav = |to: String, method: &str, form: bool, disposition| {
+                send(&ToBrowser::Navigate {
+                    page,
+                    doc,
+                    url: to,
+                    method: method.into(),
+                    body: (method == "POST").then(|| rsm_protocol::Bytes(b"a=1".to_vec())),
+                    content_type: None,
+                    disposition,
+                    user_gesture: false,
+                    replace: false,
+                    form,
+                    referrer_policy: rsm_protocol::ReferrerPolicy::Default,
+                })
+            };
+            let window = |name: &str, to: String, opener: bool| {
+                send(&ToBrowser::NavigateFrame {
+                    page,
+                    doc,
+                    window: None,
+                    name: name.into(),
+                    url: to,
+                    method: "POST".into(),
+                    body: Some(rsm_protocol::Bytes(b"a=1".to_vec())),
+                    content_type: None,
+                    user_gesture: false,
+                    replace: false,
+                    form: true,
+                    opener,
+                    referrer_policy: rsm_protocol::ReferrerPolicy::Default,
+                })
+            };
+            use rsm_protocol::Disposition::{CurrentTab, NewForegroundTab};
+            meta("form-action 'self'");
+            nav(format!("{target}/directo"), "GET", true, CurrentTab);
+            nav(format!("{target}/post"), "POST", true, CurrentTab);
+            nav(format!("{target}/sin-marcar"), "POST", false, CurrentTab);
+            nav(format!("{target}/en-blanco"), "GET", true, NewForegroundTab);
+            window("otra", format!("{target}/por-nombre"), false);
+            window("_blank", format!("{target}/con-opener"), true);
+            nav("javascript:alert(1)".into(), "GET", true, CurrentTab);
+            // Otra politica no relaja la que ya habia.
+            meta("form-action *");
+            nav(format!("{target}/relajada"), "GET", true, CurrentTab);
+            nav(format!("{base}fin"), "GET", true, CurrentTab);
         }
         "doc_futuro" => {
             send(&fetch(page, doc + 5, 1, "https://example.org/", vec![]));
@@ -2082,8 +2139,8 @@ fn report_only_csp_never_blocks_in_the_browser() {
 }
 
 /// `form-action` de la cabecera en el navegador: el envio directo a un destino negado no navega;
-/// el que pasa por una redireccion lleva la comprobacion de cada salto. Lo que el renderer no
-/// marca como formulario no se comprueba aqui (segunda barrera).
+/// el que pasa por una redireccion lleva la comprobacion de cada salto. Un POST sin marcar como
+/// formulario tambien se comprueba; un GET sin marcar es para el navegador un enlace.
 #[test]
 fn form_action_in_the_browser() {
     let (target, _) = server();
@@ -2091,23 +2148,50 @@ fn form_action_in_the_browser() {
     let net = net();
     let mut p = processes("hostile_child_entry", vec![("RSM_HOSTIL".into(), "csp_form".into()), ("RSM_PUERTO2".into(), target.to_string().into())]);
     let (page, _) = load(&mut p, &net, &format!("http://127.0.0.1:{port}/csp-form"));
-    let mut navs = Vec::new();
+    let mut navs: Vec<Box<rsmium::host::PageNavigation>> = Vec::new();
     let end = Instant::now() + Duration::from_secs(20);
-    while Instant::now() < end && navs.len() < 2 {
+    while Instant::now() < end && !navs.iter().any(|n| n.url.path() == "/enlace") {
         for e in pump_until(&mut p, Duration::from_millis(100), |_| false) {
             if let PageEvent::Navigate { nav, .. } = e {
                 navs.push(nav);
             }
         }
     }
-    pump_until(&mut p, Duration::from_millis(500), |_| false);
     let paths: Vec<String> = navs.iter().map(|n| n.url.path().to_string()).collect();
-    assert!(!paths.iter().any(|u| u == "/directo"), "{paths:?}");
+    assert_eq!(paths, ["/redir", "/enlace"]);
     let salto = navs.iter().find(|n| n.url.path() == "/redir").expect("el envio por la redireccion");
     let check = salto.form_check.clone().expect("con su comprobacion de saltos");
     assert!(!(check.0)(&Url::parse(&format!("http://127.0.0.1:{target}/salto")).unwrap()));
     assert!((check.0)(&Url::parse(&format!("http://127.0.0.1:{port}/otro")).unwrap()));
-    assert!(navs.iter().any(|n| n.url.path() == "/sin-marcar" && n.form_check.is_none()), "{paths:?}");
+    assert!(navs.iter().any(|n| n.url.path() == "/enlace" && n.form_check.is_none()), "{paths:?}");
+    p.close_page(page);
+}
+
+/// La `form-action` de un `<meta>` la juzga tambien el navegador: por ninguna via sale un envio
+/// que niega, tampoco a otra ventana (ni como ventana emergente bloqueada), con POST sin marcar,
+/// a `javascript:` o contando despues una politica mas laxa.
+#[test]
+fn form_action_of_a_meta_policy_in_the_browser() {
+    let (target, _) = server();
+    let (port, _) = server();
+    let net = net();
+    let mut p = processes("hostile_child_entry", vec![("RSM_HOSTIL".into(), "meta_form".into()), ("RSM_PUERTO2".into(), target.to_string().into())]);
+    let (page, _) = load(&mut p, &net, &format!("http://127.0.0.1:{port}/meta-form"));
+    let mut out = Vec::new();
+    let end = Instant::now() + Duration::from_secs(20);
+    let done = |out: &[String]| out.iter().any(|u| u.ends_with("/fin"));
+    while Instant::now() < end && !done(&out) {
+        for e in pump_until(&mut p, Duration::from_millis(100), |_| false) {
+            match e {
+                PageEvent::Navigate { nav, .. } => out.push(nav.url.as_str().to_string()),
+                PageEvent::PopupBlocked { url, .. } => out.push(format!("emergente {}", url.as_str())),
+                PageEvent::Window { nav: Some(nav), .. } => out.push(format!("ventana {}", nav.url.as_str())),
+                _ => {}
+            }
+        }
+    }
+    assert_eq!(out, [format!("http://127.0.0.1:{port}/fin")]);
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
     p.close_page(page);
 }
 
