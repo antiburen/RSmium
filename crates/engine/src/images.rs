@@ -65,10 +65,28 @@ struct Entry {
     broken: bool,
     player: Option<Player>,
     seen: u64,
+    /// El mayor tamano pedido en el fotograma `seen` y en el anterior a el.
+    asked: (u32, u32),
+    asked_before: (u32, u32),
     held: bool,
     /// La respuesta fue opaca (otro origen sin CORS) o aun no se sabe: sus pixeles ensucian
     /// un lienzo.
     opaque: bool,
+}
+
+impl Entry {
+    /// Apunta un tamano pedido en el fotograma `frame` y devuelve el que hay que tener: el mayor
+    /// de lo pedido en este y en el anterior. Una imagen que se ve a dos tamanos a la vez se
+    /// decodifica para el grande; si no, cada peticion deshaceria la copia de la otra.
+    fn ask(&mut self, frame: u64, size: (u32, u32)) -> (u32, u32) {
+        if self.seen != frame {
+            self.asked_before = if self.seen + 1 == frame { self.asked } else { (0, 0) };
+            self.asked = (0, 0);
+            self.seen = frame;
+        }
+        self.asked = (self.asked.0.max(size.0), self.asked.1.max(size.1));
+        (self.asked.0.max(self.asked_before.0), self.asked.1.max(self.asked_before.1))
+    }
 }
 
 pub(crate) struct Images {
@@ -161,6 +179,8 @@ impl Images {
                 broken: false,
                 player: None,
                 seen: 0,
+                asked: (0, 0),
+                asked_before: (0, 0),
                 held: false,
                 opaque: true,
             },
@@ -272,9 +292,8 @@ impl Images {
         if e.status != Status::Ready || e.broken {
             return None;
         }
-        e.seen = frame;
         let (nw, nh) = e.size?.concrete();
-        let mut want = if e.is_svg {
+        let want = if e.is_svg {
             let k = (4096.0 / w.max(h).max(1.0)).min(1.0);
             (w * k, h * k)
         } else if w >= nw || h >= nh {
@@ -282,11 +301,12 @@ impl Images {
         } else {
             (w, h)
         };
+        let pixels = |v: f32| v.round().clamp(1.0, 32768.0) as u32;
+        let mut size = e.ask(frame, (pixels(want.0), pixels(want.1)));
         // Si lo visible no cabe en el presupuesto, se decodifica con la mitad de detalle.
         if used > IMAGE_PIXEL_BUDGET && e.bitmap.is_none() {
-            want = (want.0 / 2.0, want.1 / 2.0);
+            size = ((size.0 / 2).max(1), (size.1 / 2).max(1));
         }
-        let size = (want.0.round().clamp(1.0, 32768.0) as u32, want.1.round().clamp(1.0, 32768.0) as u32);
         if e.animated {
             if self.visible {
                 self.play(url, size);
@@ -330,6 +350,8 @@ impl Images {
         }
         let (nw, nh) = e.size?.concrete();
         let size = (nw.round().clamp(1.0, 32768.0) as u32, nh.round().clamp(1.0, 32768.0) as u32);
+        // Cuenta como pedida: que la pantalla no la reduzca entre dos `drawImage`.
+        e.ask(self.frame, size);
         if let Some(b) = &e.bitmap
             && (b.width, b.height) == size
         {

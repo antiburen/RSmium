@@ -4,6 +4,7 @@
 mod common;
 use common::*;
 use rsm_engine::host::*;
+use rsm_gfx::Color;
 
 const CTRL: Modifiers = Modifiers { ctrl: true, shift: false, alt: false, meta: false };
 const SHIFT: Modifiers = Modifiers { ctrl: false, shift: true, alt: false, meta: false };
@@ -212,4 +213,96 @@ fn meter_and_progress_natural_sizes() {
     t.load("<!DOCTYPE html><style>body{font-size:16px}meter,progress{font-size:20px}</style><meter id=m></meter><progress id=p></progress>");
     let (m, p) = (t.rect("m"), t.rect("p"));
     assert_eq!(([m[2], m[3]], [p[2], p[3]]), ([100.0, 20.0], [200.0, 20.0]));
+}
+
+/// Como Chrome: la casilla y el boton de radio sin aspecto nativo son cajas corrientes, con sus
+/// `::before` y `::after`, apoyadas en la linea por su borde de abajo, y sin contenido no miden
+/// nada.
+#[test]
+fn unstyled_toggles_have_pseudo_elements() {
+    let mut t = Test::scripted();
+    t.load(
+        "<!DOCTYPE html><style>body{margin:0;font:16px/20px Arial}div{height:50px}\
+         .n{appearance:none;border:1px solid #000;width:44px;height:24px;margin:0;position:relative}\
+         .n::before{content:'';position:absolute;left:22px;top:2px;width:20px;height:20px;background:#0a0}\
+         .r::before{display:none}.r::after{content:'';display:block;width:10px;height:10px;background:#00c}</style>\
+         <div>a <input type=checkbox id=c class=n> b</div><div>a <input type=radio id=r class='n r'> b</div>\
+         <div>a <input type=checkbox id=e style='appearance:none;width:auto;height:auto;margin:0;border:1px solid'> b</div>\
+         <div>a <input type=checkbox id=k> b</div>",
+    );
+    assert_eq!(t.rect("c")[1..], [0.0, 44.0, 24.0]);
+    assert_eq!(t.rect("r")[1..], [50.0, 44.0, 24.0]);
+    assert_eq!(t.rect("e")[2..], [2.0, 2.0]);
+    assert_eq!(t.rect("k")[2..], [13.0, 13.0]);
+    let list = t.paint();
+    assert_eq!(fills(&list, Color::rgb(0, 170, 0)).len(), 1, "el ::before de la casilla");
+    assert_eq!(fills(&list, Color::rgb(0, 0, 204)).len(), 1, "el ::after del boton de radio");
+    // Marcada o no, sigue igual de viva.
+    t.click_on("c");
+    assert_eq!(t.js("c.checked"), "true");
+    assert_eq!(fills(&t.paint(), Color::rgb(0, 170, 0)).len(), 1);
+}
+
+/// Como Chrome: un desplegable sin aspecto nativo no lleva flecha ni su hueco.
+#[test]
+fn unstyled_select_has_no_arrow() {
+    let mut t = Test::new();
+    t.load(
+        "<!DOCTYPE html><style>body{margin:0}select{display:block;margin:0}.n{appearance:none}\
+         .p{padding:6px 20px 6px 8px;border:1px solid #000}.h{line-height:30px}</style>\
+         <select id=a><option>uno<option>el segundo</select><select id=n class=n><option>uno<option>el segundo</select>\
+         <select id=p class='p'><option>uno<option>el segundo</select><select id=q class='n p'><option>uno<option>el segundo</select>\
+         <select id=h class=h><option>uno<option>el segundo</select><select id=i class='n h'><option>uno<option>el segundo</select>\
+         <select id=w class='n p' style='width:240px;background:#fff'><option>uno</select>",
+    );
+    let size = |t: &mut Test, id: &str| (t.rect(id)[2], t.rect(id)[3]);
+    let (aw, ah) = size(&mut t, "a");
+    assert_eq!(size(&mut t, "n"), (aw - 20.0, ah - 2.0));
+    assert_eq!(size(&mut t, "p"), (aw + 28.0, ah + 12.0));
+    assert_eq!(size(&mut t, "q"), (aw + 8.0, ah + 10.0));
+    // La altura de linea solo manda sin aspecto nativo.
+    assert_eq!((size(&mut t, "h").1, size(&mut t, "i").1), (ah, 32.0));
+    let [x, y, w, h] = t.rect("w");
+    let px = raster(&t.paint(), 300, (y + h) as u32);
+    let ink = (y as u32 + 2..(y + h) as u32 - 2)
+        .flat_map(|y| ((x + w) as u32 - 30..(x + w) as u32 - 2).map(move |x| (x, y)))
+        .filter(|&(x, y)| pixel(&px, 300, x, y) != (255, 255, 255))
+        .count();
+    assert_eq!(ink, 0, "no hay flecha");
+}
+
+/// Como Chrome: los campos de texto miden su contenido con `width`, y el de busqueda (y todos en
+/// modo quirks) su caja de borde.
+#[test]
+fn text_fields_are_content_boxes() {
+    let body = "<style>body{margin:0}input,textarea{display:block;width:200px;padding:10px}</style>\
+                <input id=a><input id=t type=text><input id=e type=email><input id=p type=password><input id=n type=number>\
+                <input id=s type=search><textarea id=m></textarea><input id=b type=submit><input id=c type=checkbox>";
+    for (doctype, field) in [("<!DOCTYPE html>", 224.0), ("", 200.0)] {
+        let mut t = Test::new();
+        t.load(&format!("{doctype}{body}"));
+        for id in ["a", "t", "e", "p", "n", "m"] {
+            assert_eq!(t.rect(id)[2], field, "{id} {doctype}");
+        }
+        for id in ["s", "b", "c"] {
+            assert_eq!(t.rect(id)[2], 200.0, "{id} {doctype}");
+        }
+    }
+}
+
+/// Como Chrome: cerrado, un `<details>` tampoco muestra el texto suelto.
+#[test]
+fn closed_details_hide_bare_text() {
+    let mut t = Test::scripted();
+    t.load(
+        "<!DOCTYPE html><body style='margin:0;font:16px/20px Arial'>\
+         <details id=a><summary>s</summary>texto</details><details id=b>antes<summary>s</summary>y <b>despues</b></details>",
+    );
+    assert_eq!((t.rect("a")[3], t.rect("b")[3]), (20.0, 20.0));
+    assert_eq!(t.js("a.innerText + '|' + b.innerText + '|' + a.textContent"), "s|s|stexto");
+    // Abrir y volver a cerrar los muestra y los oculta.
+    t.js("a.open = true");
+    assert_eq!(t.rect("a")[3], 40.0);
+    t.js("a.open = false");
+    assert_eq!(t.rect("a")[3], 20.0);
 }

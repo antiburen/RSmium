@@ -72,6 +72,7 @@ impl ComputedStyle {
                 V::stroke(x) => V::stroke(x.map_color(c)),
                 // Los numeros sin unidad ya son pixeles, y los trazados pasan a absolutos.
                 V::stroke_width(x) => V::stroke_width(x.computed()),
+                V::line_height(LineHeight::Number(n)) => V::line_height(LineHeight::Length(n * self.font.font_size.0)),
                 V::stroke_dashoffset(x) => V::stroke_dashoffset(x.computed()),
                 V::stroke_dasharray(x) => V::stroke_dasharray(x.computed()),
                 V::cx(x) => V::cx(x.computed()),
