@@ -168,7 +168,7 @@ fn ensure(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
             Box::new(|cx, _, _| {
                 // El documento inicial en blanco de un marco no tiene canal propio con el navegador.
                 let o = cx.page.borrow().origin();
-                Ok(Value::boolean(!o.is_opaque() && !crate::blank::is_blank_frame(cx)))
+                Ok(Value::boolean(!o.is_opaque() && !crate::blank::is_blank_frame(cx) && !cx.page.borrow().data_blocked))
             }),
         ),
         ("isRequest", 1, Box::new(|cx, rt, call| Ok(Value::boolean(crate::fetchobj::request_parts(cx, rt, call.arg(0))?.is_some())))),

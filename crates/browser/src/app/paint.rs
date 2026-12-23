@@ -852,7 +852,8 @@ impl BrowserWindow {
         match ov {
             Overlay::Menu(m) => self.paint_menu(p, sh, t, m, l),
             Overlay::SiteInfo => super::pages::paint_site_info(p, self, sh, t, l),
-            Overlay::ThirdParty => super::pages::paint_third_party(p, self, sh, t, l),
+            Overlay::ThirdParty => crate::site_ui::paint_third_party(p, self, sh, t, l),
+            Overlay::Zoom => crate::site_ui::paint_zoom_bubble(p, self, t, l),
             Overlay::Downloads => super::pages::paint_downloads_bubble(p, self, sh, t, l),
             Overlay::BookmarkAdded(added) => {
                 let r = Rect::new(l.star.right() - 320.0, l.star.bottom() + 10.0, 320.0, 124.0);

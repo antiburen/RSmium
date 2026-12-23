@@ -16,7 +16,7 @@ pub use crate::frames::storage_access;
 use crate::frames::{self, ports};
 pub use crate::graphics::gpu;
 use crate::graphics::{vsync, webgl};
-use crate::hang::{self, Silence};
+use crate::hang::{self, Silence, Unacked, Verdict};
 pub mod fonts;
 mod idb;
 pub mod isolation;
@@ -56,9 +56,17 @@ pub struct HostConfig {
     pub memory_limit: usize,
     /// Por encima de esta memoria privada se termina el renderer.
     pub soft_memory_limit: u64,
+    /// Cada cuanto se manda un latido a un proceso que solo aloja marcos y a una pestana en
+    /// segundo plano (a esta solo para devolverle prioridad si no le llega CPU; de las paginas de
+    /// pestana solo se avisa cuando no confirman lo que el usuario les manda).
     pub ping_interval: Duration,
-    /// Sin respuesta a un ping durante este tiempo: la pagina no responde.
+    /// Sin contestar durante este tiempo, se da por colgado: el proceso que solo aloja marcos, el
+    /// que se retira y (el doble) el que no saluda.
     pub hang_timeout: Duration,
+    /// Entrada del usuario sin confirmar durante este tiempo: se comprueba si la pagina responde.
+    pub input_hang_timeout: Duration,
+    /// Lo que se le da entonces para contestar antes de avisar de que no responde.
+    pub hang_probe_timeout: Duration,
     /// Donde no contestar es la muerte sin preguntar (el proceso que solo aloja marcos, el
     /// saludo), lo que se espera como mucho a uno que no gasta CPU: sin turno o paginando no
     /// gasta, y no esta colgado.
@@ -113,6 +121,8 @@ impl Default for HostConfig {
             soft_memory_limit: 1536 << 20,
             ping_interval: Duration::from_secs(2),
             hang_timeout: Duration::from_secs(8),
+            input_hang_timeout: Duration::from_secs(15),
+            hang_probe_timeout: Duration::from_secs(1),
             hang_cap: Duration::from_secs(60),
             freeze_timeout: Duration::from_secs(30),
             max_pending: 4096,
@@ -518,6 +528,8 @@ pub(crate) struct RendererHost {
     silence: Silence,
     seq: u32,
     hung: bool,
+    /// Entrada del usuario a una de sus pestanas, aun sin confirmar.
+    unacked: Option<Unacked>,
     quota: MessageQuota,
     background: Option<bool>,
     /// Estaba en segundo plano, no respondio a tiempo y se le devolvio la prioridad normal: hasta
@@ -549,6 +561,9 @@ struct Surface {
 }
 
 pub(crate) struct PageState {
+    /// El documento actual es de un sitio cuyas cookies y datos bloqueo el usuario: no se le
+    /// sirve ninguno, lo pida como lo pida.
+    pub(crate) data_blocked: bool,
     pub(crate) host: u32,
     pub(crate) net: NetContext,
     pub(crate) doc: DocumentId,
@@ -608,6 +623,8 @@ pub(crate) struct PageState {
     pub(crate) retired: Option<storage_access::Retired>,
     /// Prioridad (`true`: segundo plano) que tenia su proceso al mandarle la pagina.
     background_at_create: Option<bool>,
+    /// Su ventana no esta en primer plano (ver [`Processes::set_window_focused`]).
+    background_window: bool,
     /// En la cache de ida y vuelta: medios que abra o ponga a sonar una pagina congelada son de un
     /// renderer comprometido.
     frozen: Frozen,
@@ -880,6 +897,7 @@ impl Processes {
                 silence: Silence::new(now),
                 seq: 0,
                 hung: false,
+                unacked: None,
                 quota: MessageQuota::new(now, self.cfg.message_burst),
                 background: None,
                 boosted: false,
@@ -943,6 +961,7 @@ impl Processes {
                 clip: Default::default(),
                 dialog: None,
                 storage_access: None,
+                data_blocked: false,
                 saa_prompt: None,
                 notification_permission: None,
                 clipboard_permission: None,
@@ -951,6 +970,7 @@ impl Processes {
                 tree: frames::Node::default(),
                 retired: None,
                 background_at_create: None,
+                background_window: false,
                 frozen: Frozen::No,
             },
         );
@@ -1284,6 +1304,7 @@ impl Processes {
             // El origen de tiempo del documento es el principio de su peticion.
             *time_origin_ms -= navigation.marks.last().map_or(0, |m| i64::from(*m / 10));
         }
+        self.note_data_blocked(page, &context);
         let _ = self.send_page(page, context);
         self.send_page(page, ToRenderer::LoadDocument { page, doc, response, secure_context: secure }).then_some(doc)
     }
@@ -1363,7 +1384,62 @@ impl Processes {
         let Some(p) = self.pages.get(&page) else { return };
         // El que ve; si aun no ha visto ninguno, no hay otro al que pudiera ir dirigido.
         let doc = self.painted_doc(page).unwrap_or(p.doc);
+        // El raton que se va y el cambio de foco no son algo que el usuario espere ver atendido.
+        let awaited = !matches!(event, InputEvent::MouseLeave {} | InputEvent::Focus { .. });
         self.send_page(page, ToRenderer::Input { page, doc, event });
+        if awaited {
+            self.watch_input(page);
+        }
+    }
+
+    /// Si de la pagina de pestana `top` se vigila que atienda: a la vista en una ventana en primer
+    /// plano.
+    fn watched(&self, top: PageId) -> bool {
+        self.pages.get(&top).is_some_and(|p| p.visible && !p.background_window)
+    }
+
+    /// Acaba de salir entrada para `page`: detras va un `Ping` cuyo `Pong` la confirma (ver
+    /// [`Unacked`]). Los procesos que solo alojan marcos ya se vigilan con latidos, y los que no
+    /// han saludado tienen el plazo del saludo.
+    fn watch_input(&mut self, page: PageId) {
+        let top = self.top_of(page);
+        if !self.watched(top) {
+            return;
+        }
+        let Some(host) = self.pages.get(&page).map(|p| p.host) else { return };
+        if self.only_hosts_frames(host) {
+            return;
+        }
+        let Some(h) = self.hosts.get_mut(&host).filter(|h| h.hello) else { return };
+        match &mut h.unacked {
+            Some(u) => u.more = true,
+            None => {
+                h.seq = h.seq.wrapping_add(1);
+                h.unacked = Some(Unacked::new(top, h.seq, Instant::now()));
+                let _ = delivery::post(&h.chan, &ToRenderer::Ping { seq: h.seq });
+            }
+        }
+    }
+
+    /// La ventana de `page` esta o no en primer plano: en segundo plano no se vigila que atienda.
+    pub fn set_window_focused(&mut self, page: PageId, focused: bool) {
+        if let Some(p) = self.pages.get_mut(&page) {
+            p.background_window = !focused;
+        }
+    }
+
+    /// El usuario prefiere esperar a la pagina que no responde: se vuelve a contar desde ahora, y
+    /// si sigue sin contestar se le preguntara otra vez.
+    pub fn keep_waiting(&mut self, page: PageId, out: &mut Vec<PageEvent>) {
+        let Some(host) = self.pages.get(&page).map(|p| p.host) else { return };
+        let Some(h) = self.hosts.get_mut(&host) else { return };
+        let now = Instant::now();
+        h.hung = false;
+        h.silence = Silence::new(now);
+        if let Some(u) = &mut h.unacked {
+            u.restart(now);
+        }
+        self.emit_hung(host, false, out);
     }
 
     pub fn resize(&mut self, page: PageId, width: u32, height: u32, scale: f32) {
@@ -1645,7 +1721,8 @@ impl Processes {
         for (&id, h) in self.hosts.iter_mut() {
             if let Some(silence) = &mut h.retiring {
                 silence.look(now, hang::cpu(&h.process));
-                if silence.hung(self.cfg.hang_timeout) {
+                // Se le mata sin preguntar: no gastar CPU no basta.
+                if silence.lost(self.cfg.hang_timeout, self.cfg.hang_cap) {
                     retired.push(id);
                 }
             }
@@ -1654,6 +1731,7 @@ impl Processes {
             self.shutdown_host(id);
         }
         let mut hung_change: Vec<(u32, bool)> = Vec::new();
+        let mut abandoned = Vec::new();
         let asking = self.hosts_in_dialog();
         let frames_only: Vec<u32> = self.hosts.keys().copied().filter(|&id| self.only_hosts_frames(id)).collect();
         for (&id, h) in self.hosts.iter_mut() {
@@ -1663,7 +1741,39 @@ impl Processes {
                 if let Some((seq, _)) = h.ping {
                     h.ping = Some((seq, now));
                 }
+                if let Some(u) = &mut h.unacked {
+                    u.restart(now);
+                }
                 continue;
+            }
+            let frame_only = frames_only.contains(&id);
+            // Ademas de quien solo aloja marcos, recibe latidos la pestana en segundo plano: con
+            // prioridad ociosa puede quedarse sin CPU, y es lo unico que se la devuelve. No se avisa de ella.
+            let idle_tab = !frame_only && (h.background == Some(true) || h.boosted);
+            if !frame_only && !idle_tab {
+                h.ping = None;
+            }
+            // Entrada sin confirmar: a la pagina de una pestana solo se la vigila asi.
+            if let Some(u) = &mut h.unacked {
+                if !self.pages.contains_key(&u.page) {
+                    (h.unacked, h.hung) = (None, false);
+                } else if self.pages.get(&u.page).is_some_and(|p| p.visible && !p.background_window) {
+                    match u.look(now, self.cfg.input_hang_timeout, self.cfg.hang_probe_timeout) {
+                        Verdict::Probe => {
+                            h.seq = h.seq.wrapping_add(1);
+                            u.probed(h.seq);
+                            let _ = delivery::post(&h.chan, &ToRenderer::Ping { seq: h.seq });
+                        }
+                        Verdict::Hung if !h.hung => {
+                            h.hung = true;
+                            hung_change.push((id, true));
+                        }
+                        _ => {}
+                    }
+                } else if !h.hung {
+                    // Oculta o en segundo plano: no se vigila. Ya avisada, se espera su respuesta.
+                    h.unacked = None;
+                }
             }
             // Sin Hello (arrancando) o sin respuesta al ultimo Ping: fuera de plazo (`overdue`) y,
             // ademas, sin que la falta de CPU lo explique (`late`; ver [`Silence::hung`]). Quien solo
@@ -1674,7 +1784,7 @@ impl Processes {
             if waiting {
                 h.silence.look(now, hang::cpu(&h.process));
             }
-            let patient = !h.hello || frames_only.contains(&id);
+            let patient = !h.hello || frame_only;
             let given_up = if patient { h.silence.lost(limit, self.cfg.hang_cap) } else { h.silence.hung(limit) };
             let (overdue, late) = (waiting && h.silence.overdue(limit), waiting && given_up);
             if overdue && !h.hung && !h.boosted && h.boost_ok && h.background == Some(true) {
@@ -1700,11 +1810,20 @@ impl Processes {
                 continue;
             }
             match h.ping {
+                Some(_) if late && idle_tab => {
+                    // Ni con la prioridad devuelta: vuelve a la suya y no se le sube otra vez hasta
+                    // que responda a tiempo.
+                    h.ping = None;
+                    if h.boosted {
+                        (h.boosted, h.boost_ok) = (false, false);
+                        abandoned.push(id);
+                    }
+                }
                 Some(_) if late && !h.hung => {
                     h.hung = true;
                     hung_change.push((id, true));
                 }
-                None if now.duration_since(h.last_ping) >= self.cfg.ping_interval => {
+                None if (frame_only || idle_tab) && now.duration_since(h.last_ping) >= self.cfg.ping_interval => {
                     h.seq = h.seq.wrapping_add(1);
                     h.ping = Some((h.seq, now));
                     h.last_ping = now;
@@ -1713,6 +1832,9 @@ impl Processes {
                 }
                 _ => {}
             }
+        }
+        for id in abandoned {
+            self.update_priority(id);
         }
         for (id, hung) in hung_change {
             if hung && self.only_hosts_frames(id) {
@@ -1764,6 +1886,14 @@ impl Processes {
         self.evict_unread(out);
     }
 
+    /// Lo que el contexto de un documento nuevo dice sobre el bloqueo de su sitio vale para lo
+    /// que ese documento pida despues, aunque la regla cambie mientras esta abierto.
+    pub(crate) fn note_data_blocked(&mut self, page: PageId, context: &ToRenderer) {
+        if let Some(p) = self.pages.get_mut(&page) {
+            p.data_blocked = matches!(context, ToRenderer::ScriptContext { data_blocked: true, .. });
+        }
+    }
+
     fn emit_hung(&mut self, host: u32, hung: bool, out: &mut Vec<PageEvent>) {
         if let Some(h) = self.hosts.get(&host) {
             for &page in h.pages.iter().filter(|p| !self.is_frame_page(**p)) {
@@ -1791,8 +1921,12 @@ impl Processes {
                     h.boosted = false;
                     h.last_ping = now;
                     h.silence = Silence::new(now);
+                    let was_hung = std::mem::take(&mut h.hung);
                     // Si se le subio la prioridad para arrancar, vuelve a la que le toca.
                     self.update_priority(host_id);
+                    if was_hung {
+                        self.emit_hung(host_id, false, out);
+                    }
                 }
                 _ => self.violation(host_id, "primer mensaje distinto de Hello".into(), out),
             };
@@ -1802,6 +1936,28 @@ impl Processes {
             ToBrowser::Pong { seq } if h.retire_seq == Some(seq) && h.pages.is_empty() => {
                 // Ya llego todo lo de sus paginas cerradas.
                 self.shutdown_host(host_id);
+            }
+            ToBrowser::Pong { seq } if h.unacked.as_ref().is_some_and(|u| u.answers(seq)) => {
+                let was_hung = std::mem::take(&mut h.hung);
+                // Si detras llego mas entrada, se sigue vigilando hasta que la confirme.
+                if let Some(u) = h.unacked.take().filter(|u| u.more) {
+                    h.seq = h.seq.wrapping_add(1);
+                    h.unacked = Some(Unacked::new(u.page, h.seq, now));
+                    let _ = delivery::post(&h.chan, &ToRenderer::Ping { seq: h.seq });
+                }
+                if was_hung {
+                    self.emit_hung(host_id, false, out);
+                }
+            }
+            // Parado en algo que le tiene que dar el navegador: nada de eso es culpa de la pagina.
+            ToBrowser::Waited {} => {
+                h.silence = Silence::new(now);
+                if let Some(s) = &mut h.retiring {
+                    *s = Silence::new(now);
+                }
+                if let Some(u) = h.unacked.as_mut().filter(|_| !h.hung) {
+                    u.restart(now);
+                }
             }
             ToBrowser::Pong { seq } => {
                 let mut w = Watch { ping: h.ping, boosted: h.boosted, boost_ok: h.boost_ok, hung: h.hung };
@@ -1971,7 +2127,7 @@ impl Processes {
             | B::FormSubmitted { page, doc, .. } => (*page, Some(*doc)),
             B::FramePlacements { page, .. } => (*page, None),
             // Ya atendidos (los dialogos, al principio).
-            B::Hello { .. } | B::Pong { .. } | B::FontRequest { .. } | B::Dialog { .. } => return,
+            B::Hello { .. } | B::Pong { .. } | B::Waited { .. } | B::FontRequest { .. } | B::Dialog { .. } => return,
         };
         let Some(p) = self.pages.get(&page) else {
             let known = self.hosts.get(&host_id).is_some_and(|h| h.closed_pages.contains(&page));
@@ -2236,6 +2392,7 @@ impl Processes {
                 let cookies = p
                     .ctx
                     .as_ref()
+                    .filter(|_| !p.data_blocked)
                     .and_then(|c| {
                         let url = c.network_url()?;
                         p.net.client.cookies().cookie_header(&storage_access::script_cookies(p, c, &url, cross))
@@ -2244,13 +2401,15 @@ impl Processes {
                 let _ = self.send(host_id, ToRenderer::CookieReply { page, request, cookies });
             }
             B::SetCookie { line, .. } => {
-                if let Some((c, url)) = p.ctx.as_ref().and_then(|c| Some((c, c.network_url()?))) {
+                if let Some((c, url)) = p.ctx.as_ref().filter(|_| !p.data_blocked).and_then(|c| Some((c, c.network_url()?))) {
                     p.net.client.cookies().set_from_script(&storage_access::script_cookies(p, c, &url, cross), &line);
                 }
             }
             B::Storage { request, op, .. } => {
                 let result = match &p.ctx {
-                    Some(c) if !c.origin.is_opaque() => p.net.storage.apply(&storage_access::storage_partition(c, &p.net), &c.origin.serialize(), &op),
+                    Some(c) if !c.origin.is_opaque() && !p.data_blocked => {
+                        p.net.storage.apply(&storage_access::storage_partition(c, &p.net), &c.origin.serialize(), &op)
+                    }
                     _ => rsm_protocol::StorageResult::Failed {},
                 };
                 let _ = self.send(host_id, ToRenderer::StorageReply { page, request, result });
@@ -2491,7 +2650,7 @@ impl Processes {
             }
             B::BeforeUnloadListeners { doc, any, .. } => p.before_unload = any.then_some(doc),
             B::BeforeUnloadReply { .. } => {}
-            B::Hello { .. } | B::Pong { .. } | B::FontRequest { .. } | B::Dialog { .. } => {}
+            B::Hello { .. } | B::Pong { .. } | B::Waited { .. } | B::FontRequest { .. } | B::Dialog { .. } => {}
             B::FrameNavigate { .. } | B::FrameDetach { .. } | B::FramePlacements { .. } | B::PostMessage { .. } | B::NavigateFrame { .. } => {}
             B::Window { .. } => {}
             B::PortMessage { .. } | B::PortClose { .. } | B::FrameRendered { .. } | B::Idb { .. } | B::Cache { .. } | B::Gl { .. } => {}

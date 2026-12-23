@@ -34,6 +34,9 @@ pub struct WindowOptions {
     pub csp: Vec<String>,
     /// El navegador permite `document.cookie` a este documento.
     pub cookies_allowed: bool,
+    /// El usuario bloqueo las cookies y datos del sitio: IndexedDB y Cache fallan como en Chrome
+    /// (tambien en sus workers).
+    pub data_blocked: bool,
     /// Milisegundos desde la epoca Unix al inicio de la navegacion.
     pub time_origin: f64,
     /// Tiempos de la peticion del documento, contados desde `time_origin`.
@@ -70,6 +73,7 @@ impl Default for WindowOptions {
             budget_clock: None,
             csp: Vec::new(),
             cookies_allowed: true,
+            data_blocked: false,
             time_origin: 0.0,
             navigation: Default::default(),
             cross_origin_isolated: false,
@@ -307,6 +311,7 @@ pub fn install(rt: &mut Runtime, host: Box<dyn Host>, o: &WindowOptions, doc: Do
     page.navigation = o.navigation.clone();
     page.cross_origin_isolated = o.cross_origin_isolated;
     page.cookies_allowed = o.cookies_allowed;
+    page.data_blocked = o.data_blocked;
     page.frame.depth = o.frame_depth;
     page.window_name = o.frame_name.clone();
     page.frame.base = o.base_url.as_deref().and_then(|b| Url::parse(b).ok());

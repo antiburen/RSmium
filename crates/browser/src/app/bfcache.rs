@@ -101,7 +101,10 @@ impl App {
         tab.view = View::Web;
         tab.security = c.security;
         tab.address_space = c.address_space;
-        tab.zoom = c.zoom;
+        // El zoom que rige ahora para su sitio, que puede haber cambiado desde que se dejo.
+        let host = tab.entries[j].url.host_str().unwrap_or("").to_string();
+        let zoom = self.s.zoom_for(win.incognito, &host);
+        tab.zoom = zoom;
         tab.loading = false;
         tab.progress = 1.0;
         tab.index = Some(j);
@@ -118,7 +121,7 @@ impl App {
         let url = tab.entries[j].url.clone();
         // Se dejo en otra entrada de su historial: ademas, `popstate` hasta esta.
         let same = (c.entry != j).then(|| tab.same_document_index(j)).flatten();
-        self.s.procs.set_zoom(page, c.zoom);
+        self.s.procs.set_zoom(page, zoom);
         if visible {
             self.s.procs.resize(page, cw, ch, scale);
             self.s.procs.set_visible(page, true);

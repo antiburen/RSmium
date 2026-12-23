@@ -442,8 +442,13 @@ fn hostile_main() -> ! {
         send(&ToBrowser::Hello { version: rsm_protocol::PROTOCOL_VERSION });
     }
     let (mut page, mut doc, mut url) = (0, 0, String::new());
+    // Lo que el navegador entrega de cookies y almacenamiento antes del documento.
+    let mut handed = String::new();
     while let Ok(b) = chan.recv() {
         match ToRenderer::decode(&b) {
+            Ok(ToRenderer::ScriptContext { data_blocked, cookies, local, .. }) => {
+                handed = format!("bloqueado={data_blocked} cookies=[{cookies}] local={}", local.len());
+            }
             Ok(ToRenderer::CreatePage { page: p, .. }) => page = p,
             Ok(ToRenderer::LoadDocument { doc: d, response, .. }) => {
                 doc = d;
@@ -1016,6 +1021,72 @@ fn hostile_main() -> ! {
         "bloqueo" => {
             // Deja de leer y de responder a los pings.
             std::thread::sleep(Duration::from_secs(60));
+        }
+        // Desde que recibe entrada deja de contestar, hasta que se le manda el texto "suelta":
+        // entonces contesta a todo lo que debia.
+        "tarde" => {
+            let mut owed: Option<Vec<u32>> = None;
+            while let Ok(b) = chan.recv() {
+                match ToRenderer::decode(&b) {
+                    Ok(ToRenderer::Input { event: InputEvent::Text { text }, .. }) if text == "suelta" => {
+                        for seq in owed.take().unwrap_or_default() {
+                            send(&ToBrowser::Pong { seq });
+                        }
+                    }
+                    Ok(ToRenderer::Input { .. }) => owed = Some(owed.unwrap_or_default()),
+                    Ok(ToRenderer::Ping { seq }) => match &mut owed {
+                        Some(owed) => owed.push(seq),
+                        None => _ = send(&ToBrowser::Pong { seq }),
+                    },
+                    _ => {}
+                }
+            }
+        }
+        // Al cerrarle la pagina se queda dormido: nunca contesta al ultimo latido.
+        "retirando" => {
+            while let Ok(b) = chan.recv() {
+                if let Ok(ToRenderer::ClosePage { .. }) = ToRenderer::decode(&b) {
+                    std::thread::sleep(Duration::from_secs(600));
+                }
+            }
+        }
+        // Pide sin pasar por sus APIs cookies, `localStorage`, IndexedDB y Cache, y cuenta lo que
+        // le llega. El ultimo en pedirse es `localStorage`: su respuesta cierra la cuenta.
+        "pide_datos" => {
+            use rsm_protocol::{Bytes, StorageOp};
+            send(&report(format!("contexto {handed}")));
+            let storage = |request, op| ToBrowser::Storage { page, doc, request, op };
+            send(&ToBrowser::GetCookies { page, doc, request: 1 });
+            send(&ToBrowser::SetCookie { page, doc, line: "intruso=1".into() });
+            send(&storage(2, StorageOp::Set { key: "intruso".into(), value: "1".into() }));
+            // Bytes sin sentido: si el navegador los atendiera, expulsaria al renderer.
+            send(&ToBrowser::Idb { page, doc, ctx: 0, data: Bytes(vec![0xFF; 16]) });
+            send(&ToBrowser::Cache { page, doc, ctx: 0, data: Bytes(vec![0xFF; 16]) });
+            send(&storage(3, StorageOp::Get { key: "antes".into() }));
+            while let Ok(b) = chan.recv() {
+                match ToRenderer::decode(&b) {
+                    Ok(ToRenderer::CookieReply { cookies, .. }) => send(&report(format!("cookies [{cookies}]"))),
+                    Ok(ToRenderer::StorageReply { request, result, .. }) => {
+                        send(&report(format!("almacen {request} {result:?}")));
+                        if request == 3 {
+                            send(&report("terminado".into()));
+                        }
+                        true
+                    }
+                    _ => true,
+                };
+            }
+        }
+        // A cada comprobacion contesta que sigue esperando algo del navegador.
+        "esperando" => {
+            let mut asked = 0;
+            while let Ok(b) = chan.recv() {
+                if let Ok(ToRenderer::Ping { .. }) = ToRenderer::decode(&b) {
+                    send(&ToBrowser::Waited {});
+                    asked += 1;
+                    send(&report(format!("preguntas {asked}")));
+                }
+            }
         }
         "caida" => std::process::exit(9),
         "memoria" => {
@@ -2070,15 +2141,153 @@ fn retired_keepalive_cannot_starve_the_profile() {
     assert_eq!(p.keepalive_in_flight(), 0);
 }
 
+/// Plazos cortos para lo que se vigila tras una pulsacion.
+fn quick_input(c: &mut HostConfig) {
+    c.input_hang_timeout = Duration::from_secs(1);
+    c.hang_probe_timeout = Duration::from_millis(500);
+}
+
+fn typed(text: &str) -> InputEvent {
+    InputEvent::Text { text: text.into() }
+}
+
+fn hung(e: &PageEvent) -> bool {
+    matches!(e, PageEvent::Unresponsive { hung: true, .. })
+}
+
+fn answers_again(e: &PageEvent) -> bool {
+    matches!(e, PageEvent::Unresponsive { hung: false, .. })
+}
+
 #[test]
 fn hung_renderer_is_detected_and_can_be_killed() {
-    let (mut p, page, _) = hostile("bloqueo", vec![]);
-    let evs = pump_until(&mut p, Duration::from_secs(15), |e| matches!(e, PageEvent::Unresponsive { hung: true, .. }));
+    let (mut p, page, _) = hostile_with("bloqueo", vec![], quick_input);
+    wait_started(&mut p, page);
+    p.input(page, typed("hola"));
+    let evs = pump_until(&mut p, Duration::from_secs(120), hung);
     assert!(evs.iter().any(|e| matches!(e, PageEvent::Unresponsive { page: x, hung: true } if *x == page)), "{evs:?}");
     let mut out = Vec::new();
     p.kill_page_renderer(page, GoneReason::UserKilled, &mut out);
     assert!(out.iter().any(|e| matches!(e, PageEvent::Gone { reason: GoneReason::UserKilled, .. })));
     assert_eq!(p.process_count(), 0);
+}
+
+/// Solo se pregunta por una pagina a la que se le mando algo y no lo confirmo; el navegador no la
+/// mata; quien prefiere esperar vuelve a ser preguntado, y el aviso se quita solo si contesta.
+#[test]
+fn a_page_is_asked_about_only_after_input_it_does_not_acknowledge() {
+    let (mut p, page, _) = hostile_with("tarde", vec![], quick_input);
+    wait_started(&mut p, page);
+    // Sin entrada no hay aviso (con el plazo de 1 s, en este rato ya habria llegado).
+    assert!(!pump_until(&mut p, Duration::from_secs(3), hung).iter().any(hung));
+    p.input(page, typed("hola"));
+    assert!(pump_until(&mut p, Duration::from_secs(120), hung).iter().any(hung));
+    let mut out = Vec::new();
+    p.keep_waiting(page, &mut out);
+    assert!(out.iter().any(answers_again), "{out:?}");
+    assert!(pump_until(&mut p, Duration::from_secs(120), hung).iter().any(hung));
+    assert_eq!(p.process_count(), 1);
+    p.input(page, typed("suelta"));
+    let evs = pump_until(&mut p, Duration::from_secs(120), answers_again);
+    assert!(evs.iter().any(answers_again), "{evs:?}");
+}
+
+/// Ni una pestana oculta ni la de una ventana en segundo plano se vigilan.
+#[test]
+fn hidden_tabs_and_background_windows_are_not_watched() {
+    let out_of_view: [fn(&mut Processes, u32); 2] = [|p, page| p.set_visible(page, false), |p, page| p.set_window_focused(page, false)];
+    for hide in out_of_view {
+        let (mut p, page, _) = hostile_with("bloqueo", vec![], quick_input);
+        wait_started(&mut p, page);
+        hide(&mut p, page);
+        p.input(page, typed("hola"));
+        assert!(!pump_until(&mut p, Duration::from_secs(4), hung).iter().any(hung));
+    }
+}
+
+/// Lo que se espera porque lo tiene que dar el navegador (una fuente, la GPU) no es culpa de la
+/// pagina: mientras el renderer lo diga, no se pregunta.
+#[test]
+fn a_renderer_waiting_on_the_browser_is_not_asked_about() {
+    let (mut p, page, _) = hostile_with("esperando", vec![], |c| {
+        c.input_hang_timeout = Duration::from_millis(500);
+        // Holgado: que un equipo cargado tarde en dar turno al renderer no cambie nada.
+        c.hang_probe_timeout = Duration::from_secs(120);
+    });
+    wait_started(&mut p, page);
+    p.input(page, typed("hola"));
+    let asked = |p: &Processes| p.console(page).iter().any(|l| l.contains("preguntas 4"));
+    let end = Instant::now() + Duration::from_secs(120);
+    let mut evs = Vec::new();
+    while !asked(&p) && Instant::now() < end {
+        evs.extend(pump_until(&mut p, Duration::from_millis(100), hung));
+    }
+    assert!(asked(&p), "{:?}", p.console(page));
+    assert!(!evs.iter().any(hung), "{evs:?}");
+}
+
+/// Al que se retira y no contesta se le mata sin preguntar, asi que no gastar CPU no basta: se
+/// le espera hasta el tope (aqui 12 s; el plazo, 3 s, lo habria terminado a los 5).
+#[test]
+fn a_retiring_renderer_without_cpu_is_given_up_to_the_cap() {
+    let (mut p, page, _) = hostile_with("retirando", vec![], |c| c.hang_cap = Duration::from_secs(12));
+    wait_started(&mut p, page);
+    p.close_page(page);
+    // Con la regla antigua habria terminado a los 5 s.
+    pump_until(&mut p, Duration::from_secs(8), |_| false);
+    assert_eq!(p.memory_report().len(), 1, "aun se le espera");
+    let end = Instant::now() + Duration::from_secs(300);
+    while !p.memory_report().is_empty() && Instant::now() < end {
+        pump_until(&mut p, Duration::from_millis(100), |_| false);
+    }
+    assert!(p.memory_report().is_empty());
+}
+
+/// Las reglas de cookies y datos de un sitio las aplica el navegador: un renderer que pide
+/// directamente no recibe nada ni cambia nada. Sin la regla, lo mismo si le llega (y sus bytes
+/// de IndexedDB, sin sentido, le cuestan la expulsion).
+#[test]
+fn a_renderer_asking_for_a_blocked_sites_data_gets_nothing() {
+    use rsm_net::cookies::{CookieContext, SameSiteContext};
+    use rsm_protocol::{StorageOp, StorageResult};
+    for blocked in [true, false] {
+        let (port, _) = server();
+        let net = net();
+        let origin = format!("http://127.0.0.1:{port}");
+        let url = Url::parse(&format!("{origin}/")).unwrap();
+        let top = rsm_url::Site::from_url(&url);
+        let cc = CookieContext { url: &url, top_level_site: &top, same_site: SameSiteContext::SameSite, http_api: true, storage_access: false };
+        assert!(net.client.cookies().set_from_script(&cc, "antes=1"));
+        let stored = |net: &NetContext, key: &str| net.storage.apply("http://127.0.0.1", &origin, &StorageOp::Get { key: key.into() });
+        net.storage.apply("http://127.0.0.1", &origin, &StorageOp::Set { key: "antes".into(), value: "1".into() });
+        if blocked {
+            net.client.cookies().set_site_rule("127.0.0.1", Some(false));
+        }
+        let mut p = processes("hostile_child_entry", vec![("RSM_HOSTIL".into(), "pide_datos".into())]);
+        let (page, _) = load(&mut p, &net, url.as_str());
+        let end = Instant::now() + Duration::from_secs(300);
+        let mut evs = Vec::new();
+        let done = |p: &Processes, evs: &[PageEvent]| {
+            p.console(page).iter().any(|l| l.contains("terminado")) || evs.iter().any(|e| matches!(e, PageEvent::Gone { .. }))
+        };
+        while !done(&p, &evs) && Instant::now() < end {
+            evs.extend(pump_until(&mut p, Duration::from_millis(100), |e| matches!(e, PageEvent::Gone { .. })));
+        }
+        if !blocked {
+            assert!(evs.iter().any(|e| matches!(e, PageEvent::Gone { .. })), "{evs:?}");
+            assert_eq!(p.violations.len(), 1, "{:?}", p.violations);
+            continue;
+        }
+        let said = p.console(page).join("\n");
+        assert!(said.contains("contexto bloqueado=true cookies=[] local=0"), "{said}");
+        assert!(said.contains("cookies []") && said.contains("almacen 2 Failed") && said.contains("almacen 3 Failed"), "{said}");
+        assert!(p.violations.is_empty(), "{:?}", p.violations);
+        // Ni se ha escrito nada, ni se ha borrado lo que habia.
+        assert_eq!(stored(&net, "antes"), StorageResult::Value { value: Some("1".into()) });
+        assert_eq!(stored(&net, "intruso"), StorageResult::Value { value: None });
+        let names: Vec<String> = net.client.cookies().all().into_iter().map(|c| c.name).collect();
+        assert_eq!(names, ["antes"]);
+    }
 }
 
 #[test]

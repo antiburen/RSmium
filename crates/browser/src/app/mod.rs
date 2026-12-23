@@ -8,7 +8,7 @@ mod legacy;
 pub mod nav;
 mod passkeys;
 pub use crate::omnibox;
-mod pages;
+pub(crate) mod pages;
 mod paint;
 pub(crate) mod permissions;
 mod popups;
@@ -103,6 +103,9 @@ pub struct Options {
     pub gpu_start_cpu: Option<Duration>,
     /// Pruebas: cuanto cuentan las caidas de la GPU para desactivarla (por omision, lo de siempre).
     pub gpu_crash_window: Option<Duration>,
+    /// Pruebas: cuanto se espera a que la pagina confirme la entrada antes de comprobar si
+    /// responde (por omision, lo de siempre).
+    pub input_hang_timeout: Option<Duration>,
     /// `--sin-webgl2`: desactiva WebGL 2 (`getContext('webgl2')` da null).
     pub no_webgl2: bool,
     /// Pruebas: variables de entorno de mas para los renderers.
@@ -230,6 +233,9 @@ pub struct Shared {
     /// Decisiones de permisos tomadas en incognito (solo `permissions`): en memoria hasta que se
     /// cierra la ultima ventana de incognito.
     pub(crate) incog_permissions: profile::Settings,
+    /// Zoom por sitio elegido en incognito, solo en memoria: lo que no este aqui se hereda del
+    /// perfil normal, al que nunca pasa.
+    incog_zoom: std::collections::HashMap<String, f32>,
     /// Reloj de los plazos de las preguntas y denegaciones.
     pub(crate) clock: crate::question_guard::Clock,
     /// Pulsacion (pestana, `input_seq`) de la que viene la proxima navegacion de una pagina.
@@ -237,6 +243,11 @@ pub struct Shared {
 }
 
 impl Shared {
+    pub(crate) fn zoom_for(&self, incognito: bool, host: &str) -> f32 {
+        let own = self.incog_zoom.get(host).filter(|_| incognito).copied();
+        own.unwrap_or_else(|| self.profile.settings.zoom_for(host))
+    }
+
     pub fn ctx(&self, incognito: bool) -> &NetContext {
         if incognito { self.incog.as_ref().unwrap_or(&self.normal) } else { &self.normal }
     }
@@ -407,6 +418,7 @@ pub fn run(opts: Options, started: Instant) -> i32 {
     let client_hints = hints.map(crate::identity::net_client_hints);
     let normal = net_context(&profile, false, user_agent.as_deref(), client_hints.as_ref());
     crate::host::storage_access::load(&profile.settings.permissions, normal.client.cookies());
+    crate::host::storage_access::apply_third_party(&profile.settings.permissions, normal.client.cookies(), false);
     let mut cfg = HostConfig {
         log_console: opts.log_console,
         // En modo de prueba nunca suena nada: el audio va a un sumidero que solo lo mide.
@@ -435,6 +447,9 @@ pub fn run(opts: Options, started: Instant) -> i32 {
     if opts.test_script.is_some() {
         cfg.user_activation = std::time::Duration::from_secs(600);
     }
+    if let Some(limit) = opts.input_hang_timeout {
+        cfg.input_hang_timeout = limit;
+    }
     let mut procs = Processes::new(cfg, fonts.clone(), waker.clone());
     if let Some(d) = &profile.dir {
         procs.idb.open_profile(&d.join("IndexedDB"), true);
@@ -459,6 +474,7 @@ pub fn run(opts: Options, started: Instant) -> i32 {
         auto_downloads: [Vec::new(), Vec::new()],
         next_nav_gesture: None,
         incog_permissions: profile::Settings::default(),
+        incog_zoom: Default::default(),
         clock: Default::default(),
         next_nav_click: None,
         closed: Vec::new(),
@@ -574,6 +590,11 @@ impl App {
             }
             WindowEvent::ThemeChanged { dark } if self.s.profile.settings.theme == profile::THEME_SYSTEM => self.apply_theme(Some(*dark)),
             WindowEvent::Moved { .. } => self.push_screen(w),
+            WindowEvent::Focused(f) => {
+                for p in self.windows[w].tabs.iter().filter_map(|t| t.page) {
+                    self.s.procs.set_window_focused(p, *f);
+                }
+            }
             _ => {}
         }
         if let WindowEvent::Resized { state, .. } = &ev
@@ -791,7 +812,10 @@ impl App {
 
     fn create_window(&mut self, el: &EventLoop, incognito: bool) -> Option<usize> {
         if incognito && self.s.incog.is_none() {
-            self.s.incog = Some(net_context(&self.s.profile, true, self.s.user_agent.as_deref(), self.s.client_hints.as_ref()));
+            let incog = net_context(&self.s.profile, true, self.s.user_agent.as_deref(), self.s.client_hints.as_ref());
+            incog.client.cookies().inherit_site_rules(self.s.normal.client.cookies());
+            crate::host::storage_access::apply_third_party(&self.s.profile.settings.permissions, incog.client.cookies(), true);
+            self.s.incog = Some(incog);
         }
         let dark = self.s.dark();
         let (dw, dh) = self.s.window_size.unwrap_or((1200, 800));
@@ -913,6 +937,7 @@ impl App {
             self.waiting.forget(true);
             self.s.closed.retain(|c| !c.incognito);
             self.s.incog_permissions = Default::default();
+            self.s.incog_zoom.clear();
             self.s.auto_downloads[1].clear();
             // Su proceso de GPU tambien: la proxima sesion de incognito empieza con uno nuevo.
             self.s.procs.gpu_incognito.shutdown();
@@ -1401,7 +1426,7 @@ impl App {
             SiteKey::for_document(&head.url, &head.headers, incog)
         };
         let host = head.url.host_str().unwrap_or("").to_string();
-        let zoom = self.s.profile.settings.zoom_for(&host);
+        let zoom = self.s.zoom_for(incog, &host);
         let win = &mut self.windows[w];
         let bm = self.s.profile.settings.show_bookmarks_bar;
         win.compute_layout(bm, self.s.profile.settings.show_home_button, self.s.has_downloads(incog));
@@ -1940,9 +1965,15 @@ impl App {
                 if let Some(p) = page {
                     self.s.procs.set_zoom(p, nz);
                 }
-                if !incog && !host.is_empty() {
-                    self.s.profile.settings.set_zoom(&host, nz);
-                    self.s.profile.dirty_settings = true;
+                if !host.is_empty() {
+                    if incog {
+                        self.s.incog_zoom.insert(host.clone(), nz);
+                    } else {
+                        self.s.profile.settings.set_zoom(&host, nz);
+                        self.s.profile.dirty_settings = true;
+                        // Lo cambiado fuera de incognito vale tambien dentro.
+                        self.s.incog_zoom.remove(&host);
+                    }
                 }
                 // Mismo servidor en otras pestanas. Lo de incognito no pasa a las normales.
                 for win in self.windows.iter_mut().filter(|o| !incog || o.incognito) {
@@ -1990,6 +2021,8 @@ impl App {
                         let tb = self.windows[w].tab_mut();
                         tb.input_seq = tb.input_seq.wrapping_add(1);
                     }
+                    // Que atienda solo se vigila en la ventana que esta en primer plano.
+                    self.s.procs.set_window_focused(p, self.windows[w].focused);
                     self.s.procs.input(p, ev);
                 }
             }
@@ -2066,6 +2099,13 @@ impl App {
             Cmd::WaitHung => {
                 self.windows[w].tab_mut().hung = false;
                 self.windows[w].redraw();
+                if let Some(p) = page {
+                    let mut evs = Vec::new();
+                    self.s.procs.keep_waiting(p, &mut evs);
+                    for e in evs {
+                        self.on_page_event(el, e);
+                    }
+                }
             }
             Cmd::Page(a) => self.page_action(el, w, a),
             Cmd::RemoveHistory(u) => {
@@ -2118,6 +2158,14 @@ impl App {
                     self.reload(w, active, false);
                 }
             }
+            Cmd::SiteCookieRule(allow) => {
+                let url = self.windows[w].tab().url().filter(|u| matches!(u.scheme(), "http" | "https"));
+                if let Some(host) = url.and_then(|u| u.host_str().map(str::to_string)) {
+                    // La que ya tiene se quita al pulsarla otra vez.
+                    let own = self.s.ctx(incog).client.cookies().site_rules().into_iter().find(|r| r.0 == host).map(|r| r.1);
+                    self.set_site_rule(incog, &host, (own != Some(allow)).then_some(allow));
+                }
+            }
             Cmd::Autofill(i) => self.autofill_pick(el, w, i),
             Cmd::PasswordBubble(a) => self.password_bubble(w, a),
             Cmd::OpenPopup => {
@@ -2167,6 +2215,14 @@ impl App {
                 self.s.procs.gpu.set_enabled(v);
             }
             SettingChange::Language(v) => crate::locale::set_ui_language(&mut st.permissions, v),
+            SettingChange::ThirdPartyCookies(v) => {
+                use crate::host::storage_access as sa;
+                sa::set_third_party_setting(&mut st.permissions, v);
+                sa::apply_third_party(&st.permissions, self.s.normal.client.cookies(), false);
+                if let Some(incog) = &self.s.incog {
+                    sa::apply_third_party(&st.permissions, incog.client.cookies(), true);
+                }
+            }
         }
         self.s.profile.dirty_settings = true;
         if theme {
@@ -2262,6 +2318,10 @@ impl App {
                 let jar = self.s.ctx(incog).client.cookies();
                 if let Some(site) = key.strip_prefix(sa::EXCEPTION_PREFIX).and_then(sa::parse_site) {
                     jar.allow_third_party(&site, false);
+                } else if let Some(host) = key.strip_prefix(sa::RULE_PREFIX) {
+                    jar.set_site_rule(host, None);
+                    // Las paginas congeladas guardan copias de cookies y almacenamiento.
+                    self.evict_all_bfcache();
                 } else if let Some((e, t)) =
                     key.strip_prefix(sa::ACCESS_PREFIX).and_then(|k| k.split_once(' ')).and_then(|(e, t)| Some((sa::parse_site(e)?, sa::parse_site(t)?)))
                 {
@@ -2274,7 +2334,28 @@ impl App {
                 }
             }
             PageAction::Pw(a) => self.password_action(w, a),
+            PageAction::AddSiteRule(allow) => {
+                if let Some(host) = rsm_net::cookies::rule_host(&self.windows[w].page_ui.site.text) {
+                    self.windows[w].page_ui.site = Default::default();
+                    self.set_site_rule(incog, &host, Some(allow));
+                }
+            }
             PageAction::FocusOmnibox | PageAction::FocusSearch | PageAction::ToggleAdvanced | PageAction::ClearRange(_) | PageAction::ClearFlag(_) => {}
+        }
+    }
+
+    /// Pone o quita la regla de cookies y datos de `host` en el perfil de la ventana. La del
+    /// normal se guarda y la hereda incognito; la de incognito solo vive en su sesion.
+    fn set_site_rule(&mut self, incognito: bool, host: &str, rule: Option<bool>) {
+        self.s.ctx(incognito).client.cookies().set_site_rule(host, rule);
+        if !incognito {
+            crate::host::storage_access::remember_rule(&mut self.s.profile.settings.permissions, host, rule);
+            self.s.profile.dirty_settings = true;
+        }
+        // Las paginas congeladas guardan copias de cookies y almacenamiento.
+        self.evict_all_bfcache();
+        for win in &mut self.windows {
+            win.redraw();
         }
     }
 
@@ -2320,6 +2401,7 @@ impl App {
             // acceso al almacenamiento. No guardan fechas: se borran enteros.
             ctx.client.cookies().clear_third_party_exceptions();
             ctx.client.cookies().clear_storage_access();
+            ctx.client.cookies().clear_site_rules();
             if !incognito {
                 // La preferencia de JavaScript es un ajuste, no un dato de navegacion.
                 crate::host::scripts::ScriptPolicy::reset_site_settings(&mut self.s.profile.settings.permissions);

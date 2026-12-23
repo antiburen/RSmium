@@ -220,6 +220,7 @@ renderer::engine: ScriptContext.clipboard_read: Option<bool>
 renderer::engine: ScriptContext.cookies: String
 renderer::engine: ScriptContext.cookies_allowed: bool
 renderer::engine: ScriptContext.cross_origin_isolated: bool
+renderer::engine: ScriptContext.data_blocked: bool
 renderer::engine: ScriptContext.doc: DocumentId
 renderer::engine: ScriptContext.enabled: bool
 renderer::engine: ScriptContext.features: u32

@@ -480,6 +480,7 @@ global: WindowOptions.content_type: String
 global: WindowOptions.cookies_allowed: bool
 global: WindowOptions.cross_origin_isolated: bool
 global: WindowOptions.csp: Vec<String>
+global: WindowOptions.data_blocked: bool
 global: WindowOptions.frame_depth: u8
 global: WindowOptions.frame_name: String
 global: WindowOptions.languages: Vec<String>
@@ -848,6 +849,7 @@ page: PageState.console_timers: std::collections::HashMap<String, f64>
 page: PageState.content_type: String
 page: PageState.cookies_allowed: bool
 page: PageState.cross_origin_isolated: bool
+page: PageState.data_blocked: bool
 page: PageState.ev: crate::eventloop::LoopState
 page: PageState.focus_visible: bool
 page: PageState.focused: Option<NodeId>
@@ -1024,6 +1026,7 @@ worker: HostItem::Port { id: u64, peer: u64, pending: Vec<Vec<Item>> }, ImageDat
 worker: Init.credentials: String
 worker: Init.cross_origin_isolated: bool
 worker: Init.csp: Vec<crate::csp::Policy>
+worker: Init.data_blocked: bool
 worker: Init.id: u32
 worker: Init.languages: Vec<String>
 worker: Init.module: bool

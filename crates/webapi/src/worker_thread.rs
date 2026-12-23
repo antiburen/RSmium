@@ -51,6 +51,7 @@ pub(crate) fn thread_main(init: Init) {
         limits: rsm_js::Limits { heap_bytes: init.heap, ..rsm_js::Limits::default() },
         csp: Vec::new(),
         cookies_allowed: false,
+        data_blocked: init.data_blocked,
         time_origin: init.time_origin,
         cross_origin_isolated: init.cross_origin_isolated,
         origin: init.origin,

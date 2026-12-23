@@ -269,6 +269,7 @@ impl Script {
             budget_clock: o.budget_clock,
             csp,
             cookies_allowed: o.cookies_allowed,
+            data_blocked: o.data_blocked,
             time_origin: o.time_origin_ms,
             navigation: o.navigation.clone(),
             cross_origin_isolated: o.cross_origin_isolated,

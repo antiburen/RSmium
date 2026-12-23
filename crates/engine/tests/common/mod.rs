@@ -491,6 +491,7 @@ impl Test {
             referrer: String::new(),
             languages: vec!["es-ES".into(), "es".into()],
             cookies_allowed: true,
+            data_blocked: false,
             heap_bytes: 64 << 20,
             // Holgado: un script pesado de una prueba en debug no debe cortarse; las pruebas del plazo
             // ponen el suyo. El plazo cuenta CPU del hilo, no reloj de pared (RULES, regla 9).

@@ -61,6 +61,8 @@ pub enum Hit {
     Suggestion(usize),
     Page(usize),
     PageField,
+    /// El campo del sitio de las reglas de cookies.
+    SiteField,
     DialogOk,
     DialogCancel,
     DialogField,
@@ -119,6 +121,8 @@ pub enum Overlay {
     SiteInfo,
     /// Burbuja del indicador de cookies de terceros.
     ThirdParty,
+    /// Burbuja del zoom de la pestana.
+    Zoom,
     Downloads,
     BookmarkAdded(bool),
 }
@@ -148,6 +152,10 @@ pub struct PageUi {
     /// Campos del formulario en edicion de una pagina interna (contrasena o direccion).
     pub form: Vec<TextEdit>,
     pub form_field: usize,
+    /// Campo del sitio al que poner una regla de cookies, en los ajustes, y si es el que recibe
+    /// el teclado.
+    pub site: TextEdit,
+    pub on_site: bool,
 }
 
 impl PageUi {
@@ -156,6 +164,7 @@ impl PageUi {
         let i = self.form_field;
         match self.form.get_mut(i) {
             Some(e) => e,
+            None if self.on_site => &mut self.site,
             None => &mut self.search,
         }
     }
@@ -738,7 +747,7 @@ impl BrowserWindow {
                 View::Web => sys_cursor(self.tab().cursor),
                 _ => Cursor::Arrow,
             }
-        } else if matches!(hit, Some(Hit::Omnibox | Hit::FindField | Hit::DialogField | Hit::PageField)) {
+        } else if matches!(hit, Some(Hit::Omnibox | Hit::FindField | Hit::DialogField | Hit::PageField | Hit::SiteField)) {
             Cursor::Text
         } else if matches!(hit, Some(Hit::Page(_) | Hit::Bookmark(_) | Hit::Suggestion(_) | Hit::MenuItem(_))) {
             Cursor::Hand
@@ -839,7 +848,8 @@ impl BrowserWindow {
                 self.redraw();
             }
             (MouseButton::Left, Some(Hit::DialogField)) => self.dialog_field(),
-            (MouseButton::Left, Some(Hit::PageField)) => {
+            (MouseButton::Left, Some(h @ (Hit::PageField | Hit::SiteField))) => {
+                self.page_ui.on_site = h == Hit::SiteField;
                 self.focus = Focus::PageField;
                 self.redraw();
             }
@@ -934,7 +944,11 @@ impl BrowserWindow {
                 self.redraw();
             }
             Hit::Star => out.push(Cmd::ToggleBookmark),
-            Hit::Zoom => out.push(Cmd::ZoomReset),
+            Hit::Zoom => {
+                self.overlay = if matches!(self.overlay, Some(Overlay::Zoom)) { None } else { Some(Overlay::Zoom) };
+                self.blur_omnibox();
+                self.redraw();
+            }
             Hit::Popup => out.push(Cmd::OpenPopup),
             Hit::ThirdParty => {
                 self.overlay = if matches!(self.overlay, Some(Overlay::ThirdParty)) { None } else { Some(Overlay::ThirdParty) };
@@ -1019,6 +1033,9 @@ impl BrowserWindow {
                     (Some(Overlay::SiteInfo), 2) => Some(Cmd::ZoomReset),
                     (Some(Overlay::SiteInfo), 3) => Some(Cmd::ToggleSiteScripts),
                     (Some(Overlay::SiteInfo), 4) | (Some(Overlay::ThirdParty), 0) => Some(Cmd::ToggleThirdPartyCookies),
+                    (Some(Overlay::SiteInfo), 5) => Some(Cmd::SiteCookieRule(true)),
+                    (Some(Overlay::SiteInfo), 6) => Some(Cmd::SiteCookieRule(false)),
+                    (Some(Overlay::Zoom), 0) => Some(Cmd::ZoomReset),
                     _ => None,
                 };
                 self.close_overlay();
@@ -1053,7 +1070,7 @@ impl BrowserWindow {
             }
             Focus::Dialog => self.dialog_text(t),
             Focus::PageField => {
-                let searching = self.page_ui.form.is_empty();
+                let searching = self.page_ui.form.is_empty() && !self.page_ui.on_site;
                 self.page_ui.field().insert(t);
                 if searching {
                     self.tab_mut().scroll = 0.0;

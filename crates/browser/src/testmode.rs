@@ -15,7 +15,8 @@
 //! (a que algun video deje la GPU por la ultima `gpu_matar`), `esperar_permiso [s] [n]` (a que la pestana pregunte un
 //! permiso, o a que tenga `n` preguntas entre la visible y la cola; se contesta con `orden permitir|bloquear`), `tecla <combinacion>` (p. ej. `ctrl+shift+n`, `alt+left`,
 //! `f5`, `enter`), `teclear <texto>`, `clic <x> <y> [derecho|central|doble]`, `mover <x> <y>`,
-//! `clic_pregunta permitir|bloquear|silenciar` (pulsa ese
+//! `esperar_colgada [s]` y `esperar_respuesta [s]` (a que se avise de que la pestana activa no
+//! responde, o a que el aviso se quite), `clic_pregunta permitir|bloquear|silenciar` (pulsa ese
 //! boton de la pregunta o del dialogo a la vista, que como con el usuario no vale recien
 //! aparecido; `tecla <combinacion> repetida` es una tecla mantenida), `esperar_enlace [s]` (a que la
 //! pestana activa ensene el enlace bajo el raton), `esperar_dialogo [s] [pestana]` (a que
@@ -45,6 +46,9 @@
 //! fallidas y esperando turno (y, en otra linea cada una, las que fallaron con motivo).
 //! `ajustes_cookies <archivo>` anota las excepciones y accesos que la pagina de ajustes de la
 //! pestana activa deja quitar, y `quitar_ajuste_cookies <clave>` quita uno como su boton.
+//! `regla_cookies <sitio> permitir|bloquear` usa el campo de los ajustes; `orden
+//! permitir_cookies_sitio|bloquear_cookies_sitio`, los botones de la informacion del sitio, y
+//! `orden terceros_incognito|terceros_permitir`, el ajuste de cookies de terceros.
 //! `pantalla <archivo>` anota si una pagina ocupa la ventana, su origen y si se ve el aviso.
 
 use crate::app::App;
@@ -139,6 +143,8 @@ pub struct Runner {
     leave_log: Option<PathBuf>,
     /// `esperar_permiso`: hasta que la pestana tenga estas preguntas de permiso, o el tope.
     wait_permission: Option<(usize, Instant)>,
+    /// `esperar_colgada` y `esperar_respuesta`: si la pestana activa debe quedar avisada o no.
+    wait_hung: Option<(bool, Instant)>,
     /// Mayor hueco entre dos pasos (la interfaz bloqueada), desde la ultima orden `gpu`.
     last_step: Option<Instant>,
     max_gap: Duration,
@@ -189,6 +195,7 @@ impl Runner {
             wait_held: None,
             leave_log: None,
             wait_permission: None,
+            wait_hung: None,
             last_step: None,
             max_gap: Duration::ZERO,
             window: 0,
@@ -570,6 +577,17 @@ impl Runner {
             self.wait_until = Some(now + Duration::from_millis(300));
             return false;
         }
+        if let Some((hung, limit)) = self.wait_hung {
+            let w = self.window.min(app.windows.len().saturating_sub(1));
+            let have = app.windows.get(w).is_some_and(|x| x.tab().hung);
+            if have != hung && now < limit {
+                return false;
+            }
+            self.wait_hung = None;
+            if have != hung && self.gave_up(if hung { "no se aviso de que no responde" } else { "sigue avisada como que no responde" }) {
+                return true;
+            }
+        }
         if let Some((n, limit)) = self.wait_permission {
             let w = self.window.min(app.windows.len().saturating_sub(1));
             let asked = app.windows.get(w).is_some_and(|x| usize::from(x.tab().permission.is_some()) + x.tab().permission_queue.len() >= n);
@@ -773,6 +791,11 @@ impl Runner {
                     self.wait_until = Some(now + Duration::from_millis(50));
                     return false;
                 }
+                "esperar_colgada" | "esperar_respuesta" => {
+                    let secs = args.first().and_then(|a| a.parse::<u64>().ok()).unwrap_or(180).clamp(1, 600);
+                    self.wait_hung = Some((cmd == "esperar_colgada", now + Duration::from_secs(secs)));
+                    return false;
+                }
                 "esperar_permiso" => {
                     // `esperar_permiso [segundos] [n]`: hasta que la pestana muestre una pregunta de permiso
                     // (y, con `n`, haya `n` entre ella y las que esperan turno).
@@ -818,9 +841,10 @@ impl Runner {
                         app.window_event(el, w, WindowEvent::RedrawRequested);
                         let win = &app.windows[w];
                         let wanted = |h: &Hit| match args.first().copied() {
-                            Some("permitir") => matches!(h, Hit::PermAllow | Hit::DownloadsAllow | Hit::DialogOk),
+                            // En el aviso de que la pagina no responde: esperar, o cerrarla.
+                            Some("permitir") => matches!(h, Hit::PermAllow | Hit::DownloadsAllow | Hit::DialogOk | Hit::HangWait),
                             Some("silenciar") => matches!(h, Hit::DialogMute),
-                            _ => matches!(h, Hit::PermBlock | Hit::DownloadsBlock | Hit::DialogCancel),
+                            _ => matches!(h, Hit::PermBlock | Hit::DownloadsBlock | Hit::DialogCancel | Hit::HangKill),
                         };
                         let Some((r, _)) = win.hits.iter().find(|(_, h)| wanted(h)) else {
                             log(&self.base, "clic_pregunta: no hay pregunta a la vista");
@@ -876,6 +900,10 @@ impl Runner {
                         "bloquear" => Some(Cmd::PermissionReply(false)),
                         "cookies_terceros" => Some(Cmd::ToggleThirdPartyCookies),
                         "scripts_sitio" => Some(Cmd::ToggleSiteScripts),
+                        "permitir_cookies_sitio" => Some(Cmd::SiteCookieRule(true)),
+                        "bloquear_cookies_sitio" => Some(Cmd::SiteCookieRule(false)),
+                        "terceros_incognito" => Some(Cmd::Page(PageAction::Setting(SettingChange::ThirdPartyCookies(1)))),
+                        "terceros_permitir" => Some(Cmd::Page(PageAction::Setting(SettingChange::ThirdPartyCookies(2)))),
                         "inicio_continuar" => Some(Cmd::Page(PageAction::Setting(SettingChange::Startup(crate::profile::STARTUP_CONTINUE)))),
                         _ => None,
                     };
@@ -947,7 +975,7 @@ impl Runner {
                     let mut out = format!("primer fotograma: {t:.1} ms desde el inicio del proceso\n");
                     for (i, tb) in app.windows[w].tabs.iter().enumerate() {
                         out += &format!(
-                            "pestana {i}: vista={:?} cargando={} colgada={} pagina={:?} navegando={} dialogo={} frase={:?} enlace={:?} permiso={} progreso={:.2} desde_carga={:?} titulo={:?}\n",
+                            "pestana {i}: vista={:?} cargando={} colgada={} pagina={:?} navegando={} dialogo={} frase={:?} enlace={:?} permiso={} progreso={:.2} zoom={:.2} desde_carga={:?} titulo={:?}\n",
                             tb.view,
                             tb.loading,
                             tb.hung,
@@ -958,6 +986,7 @@ impl Runner {
                             tb.hover_url.as_ref().map(|u| u.as_str()),
                             tb.permission.is_some(),
                             tb.progress,
+                            tb.zoom,
                             tb.load_start.elapsed(),
                             tb.title()
                         );
@@ -1014,6 +1043,12 @@ impl Runner {
                     let _ = std::fs::OpenOptions::new().create(true).append(true).open(path).and_then(|mut f| writeln!(f, "{line}"));
                 }
                 "quitar_ajuste_cookies" => app.exec(el, w, Cmd::Page(PageAction::RemoveCookieSetting(rest.to_string()))),
+                // Como escribir el sitio en su campo de los ajustes y pulsar el boton.
+                "regla_cookies" => {
+                    let (site, how) = rest.split_once(' ').unwrap_or((rest, "bloquear"));
+                    app.windows[w].page_ui.site = crate::ui::edit::TextEdit::new(site);
+                    app.exec(el, w, Cmd::Page(PageAction::AddSiteRule(how == "permitir")));
+                }
                 "salida" => self.leave.0 = rest != "cancelar",
                 "esperar_salida" => {
                     let secs = args.get(1).and_then(|a| a.parse::<u64>().ok()).unwrap_or(180).clamp(1, 600);

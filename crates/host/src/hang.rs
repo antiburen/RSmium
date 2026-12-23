@@ -7,8 +7,12 @@
 //!
 //! Donde darlo por colgado es matarlo sin preguntar, no gastar nada no basta: uno sin turno o
 //! paginando tampoco gasta (ver [`Silence::lost`]).
+//!
+//! Una pagina de pestana no se mata sola ni se avisa de ella por un latido: como en Chrome, se la vigila desde
+//! que el usuario le manda algo ([`Unacked`]) y lo mas que pasa es que se pregunte.
 
 use crate::startup::PROGRESS;
+use rsm_protocol::PageId;
 use rsm_sys::ipc::Patience;
 use rsm_sys::sandbox::SandboxedProcess;
 use std::time::{Duration, Instant};
@@ -89,6 +93,62 @@ impl Silence {
     }
 }
 
+/// Entrada del usuario que el proceso de una pagina aun no ha confirmado haber atendido. Detras de
+/// la entrada va un `Ping`: su `Pong` la confirma. Pasado el plazo sin el, se comprueba el hilo
+/// principal con otro, y si tampoco contesta en su propio plazo, la pagina no responde.
+#[derive(Debug)]
+pub(crate) struct Unacked {
+    /// Pestana a la que iba la entrada.
+    pub page: PageId,
+    seq: u32,
+    /// El `Ping` de comprobacion y lo esperado al mandarlo.
+    probe: Option<(u32, Duration)>,
+    /// Llego mas entrada detras de ese `Ping`: al confirmarlo hay que seguir vigilando.
+    pub more: bool,
+    silence: Silence,
+}
+
+/// Que toca hacer con una entrada sin confirmar.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Verdict {
+    Wait,
+    /// Mandar el `Ping` de comprobacion (ver [`Unacked::probed`]).
+    Probe,
+    Hung,
+}
+
+impl Unacked {
+    /// Se mando entrada a `page` y, detras, el `Ping` `seq`.
+    pub fn new(page: PageId, seq: u32, now: Instant) -> Unacked {
+        Unacked { page, seq, probe: None, more: false, silence: Silence::new(now) }
+    }
+
+    /// Sigue sin confirmar en `now`: solo cuenta el tiempo que corre el navegador.
+    pub fn look(&mut self, now: Instant, limit: Duration, probe_limit: Duration) -> Verdict {
+        self.silence.look(now, None);
+        match self.probe {
+            None if self.silence.overdue(limit) => Verdict::Probe,
+            Some((_, at)) if self.silence.overdue(at + probe_limit) => Verdict::Hung,
+            _ => Verdict::Wait,
+        }
+    }
+
+    pub fn probed(&mut self, seq: u32) {
+        self.probe = Some((seq, self.silence.waited));
+    }
+
+    /// Si el `Pong` `seq` contesta a esta vigilancia.
+    pub fn answers(&self, seq: u32) -> bool {
+        seq == self.seq || self.probe.is_some_and(|(p, _)| p == seq)
+    }
+
+    /// Vuelve a contar desde cero (el usuario prefiere esperar, o la espera no era culpa suya).
+    pub fn restart(&mut self, now: Instant) {
+        self.probe = None;
+        self.silence = Silence::new(now);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -154,6 +214,37 @@ mod tests {
     fn time_asleep_does_not_count() {
         let night = |t: Duration| if t == Duration::from_secs(7) { Duration::from_secs(8 * 3600) } else { Duration::ZERO };
         assert!(close(until_hung(|_| Duration::ZERO, night), Duration::from_secs(7) + LIMIT));
+    }
+
+    /// Una entrada sin confirmar: a los 15 s de navegador corriendo se comprueba, 1 s despues se
+    /// pregunta; confirmar o comprobar valen; volver a empezar pide otra vez el plazo entero.
+    #[test]
+    fn unacknowledged_input_is_probed_and_then_reported() {
+        let (limit, probe) = (Duration::from_secs(15), Duration::from_secs(1));
+        let start = Instant::now();
+        let mut u = Unacked::new(1, 7, start);
+        let mut now = start;
+        let mut until = |u: &mut Unacked, want: Verdict| {
+            let from = now;
+            loop {
+                now += LOOK;
+                if u.look(now, limit, probe) == want {
+                    return (now - from, now);
+                }
+                assert!(now - from < Duration::from_secs(600), "nunca {want:?}");
+            }
+        };
+        let (waited, _) = until(&mut u, Verdict::Probe);
+        assert!(close(waited, limit), "{waited:?}");
+        assert!(u.answers(7) && !u.answers(8));
+        u.probed(8);
+        assert!(u.answers(7) && u.answers(8));
+        let (waited, at) = until(&mut u, Verdict::Hung);
+        assert!(close(waited, probe), "{waited:?}");
+        u.restart(at);
+        assert!(!u.answers(8));
+        let (waited, _) = until(&mut u, Verdict::Probe);
+        assert!(close(waited, limit), "{waited:?}");
     }
 
     /// Con un plazo corto, unos segundos sin turno tampoco son un bloqueo.

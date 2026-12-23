@@ -1089,6 +1089,8 @@ pub struct Init {
     pub time_origin: f64,
     /// El de quien lo crea (un worker dedicado esta en su mismo grupo).
     pub cross_origin_isolated: bool,
+    /// El de quien lo crea: el sitio tiene bloqueados sus datos.
+    pub data_blocked: bool,
     pub time_zone: Vec<(i64, i32)>,
     /// Origen de la pagina, si no es el de su URL (marcos aislados).
     pub origin: Option<String>,
@@ -1209,6 +1211,7 @@ fn worker_ctor(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         time_origin: page.time_origin,
         // Un worker `data:` (origen opaco) nunca esta aislado (HTML, "run a worker").
         cross_origin_isolated: page.cross_origin_isolated && url.scheme() != "data",
+        data_blocked: page.data_blocked,
         time_zone: cx.wk.time_zone.borrow().clone(),
         origin: page.frame.origin.as_ref().map(|o| o.serialize()),
         csp: page.scripts.policies.clone(),

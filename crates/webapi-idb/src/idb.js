@@ -932,6 +932,8 @@
   }
 
   // ---- fabrica ----
+  // Como Chrome con las cookies del sitio bloqueadas: la peticion falla, sin llegar al navegador.
+  const DENIED = 'The user denied permission to access the database.';
   class IDBFactory {
     constructor(t) { illegal(t); }
     open(name, version) {
@@ -967,7 +969,8 @@
           soon(() => afterEvent(T, f, false, r));
         });
       };
-      N.send([OPEN, id, name, v, conn, tid]);
+      if (N.blocked()) { mdel(reqs, id); r.fail('UnknownError', DENIED); }
+      else N.send([OPEN, id, name, v, conn, tid]);
       return r.pub;
     }
     deleteDatabase(name) {
@@ -979,12 +982,14 @@
       const id = register(r);
       r.ok = old => later(() => { r.done = true; r.result = undefined; r.error = null; N.dispatch(r.pub, 'success', 'IDBVersionChangeEvent', false, false, [], old, null); });
       r.fail = (n, m) => later(() => { r.done = true; r.result = undefined; r.error = ex(n, m); N.dispatch(r.pub, 'error', 'Event', true, true, []); });
-      N.send([DELETE_DB, id, name]);
+      if (N.blocked()) { mdel(reqs, id); r.fail('UnknownError', DENIED); }
+      else N.send([DELETE_DB, id, name]);
       return r.pub;
     }
     databases() {
       try { own(this, 'factory'); } catch (e) { return PromiseC.reject(e); }
       if (!N.allowed()) return PromiseC.reject(ex('SecurityError', 'Access to the IndexedDB API is denied in this context.'));
+      if (N.blocked()) return PromiseC.reject(ex('UnknownError', DENIED));
       let res, rej;
       const p = new PromiseC((a, b) => { res = a; rej = b; });
       const r = { kind: 'req', txn: null, id: 0, ok: null, fail: null };

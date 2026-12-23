@@ -187,10 +187,18 @@ impl GlLink {
         Some(owed)
     }
 
-    fn wait<'a>(&self, g: std::sync::MutexGuard<'a, HashMap<u32, Vec<u8>>>) -> std::sync::MutexGuard<'a, HashMap<u32, Vec<u8>>> {
+    /// Espera a que llegue algo, diciendole al navegador cada poco que sigue esperando: una GPU
+    /// lenta no es una pagina que no responde.
+    fn wait<'a>(&'a self, g: std::sync::MutexGuard<'a, HashMap<u32, Vec<u8>>>) -> std::sync::MutexGuard<'a, HashMap<u32, Vec<u8>>> {
         #[cfg(test)]
         self.waits.fetch_add(1, Ordering::AcqRel);
-        self.cv.wait(g).unwrap_or_else(|p| p.into_inner())
+        let (g, slept) = self.cv.wait_timeout(g, super::WAIT_NOTICE).unwrap_or_else(|p| p.into_inner());
+        if !slept.timed_out() {
+            return g;
+        }
+        drop(g);
+        super::still_waiting(&self.chan);
+        lock(&self.slots)
     }
 
     /// Una peticion ya enviada se deja de esperar si nadie va a usar la respuesta, salvo una
@@ -340,6 +348,17 @@ mod tests {
         assert_eq!(link.ask(1, 1, 2, vec![1]), None);
     }
 
+    /// Lo siguiente que manda el proceso, sin los avisos de que sigue esperando (en un equipo
+    /// cargado una espera puede pasar de su intervalo).
+    fn said(browser: &Channel) -> Vec<u8> {
+        loop {
+            let m = browser.recv().unwrap();
+            if !matches!(ToBrowser::decode(&m), Ok(ToBrowser::Waited {})) {
+                return m;
+            }
+        }
+    }
+
     /// `ask` en otro hilo; devuelve por donde llega su resultado, despues de que el mensaje
     /// llegue al "navegador" (asi se sabe que ya espera).
     fn ask_in_thread(link: &Arc<GlLink>, browser: &Channel, page: PageId, doc: DocumentId, ctx: u32) -> mpsc::Receiver<Option<Vec<u8>>> {
@@ -348,7 +367,7 @@ mod tests {
         std::thread::spawn(move || {
             let _ = tx.send(l.ask(page, doc, ctx, vec![1, 2, 3]));
         });
-        let sent = ToBrowser::decode(&browser.recv().unwrap()).unwrap();
+        let sent = ToBrowser::decode(&said(browser)).unwrap();
         assert!(matches!(sent, ToBrowser::Gl { page: p, doc: d, ctx: c, .. } if p == page && d == doc && c == ctx), "{sent:?}");
         rx
     }
@@ -433,10 +452,10 @@ mod tests {
             link.disconnect();
         }
         assert_eq!(first, Ok(Some(Vec::new())), "el lote se paro a esperar");
-        assert_eq!(sent(browser.recv().unwrap()), commands);
+        assert_eq!(sent(said(&browser)), commands);
         // Con la respuesta del lote pendiente, la consulta no ha salido: al llegar, sale.
         link.deliver(7, Reply::Ok.encode());
-        assert_eq!(sent(browser.recv().unwrap()), query);
+        assert_eq!(sent(said(&browser)), query);
         link.deliver(7, vec![9]);
         assert_eq!(rx.recv_timeout(CAP), Ok(Some(vec![9])), "la consulta toma su respuesta, no la del lote");
         page.join().unwrap();
@@ -444,8 +463,8 @@ mod tests {
         assert!(link.post(2, 1, 8, commands.clone()));
         link.page_message(&ToRenderer::ClosePage { page: 2 });
         assert!(link.post(3, 1, 9, commands.clone()));
-        assert_eq!(sent(browser.recv().unwrap()), commands);
-        assert_eq!(sent(browser.recv().unwrap()), commands);
+        assert_eq!(sent(said(&browser)), commands);
+        assert_eq!(sent(said(&browser)), commands);
     }
 
     /// Una lectura de video ya enviada espera su respuesta aunque la pagina se cierre: el contexto
