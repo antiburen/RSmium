@@ -772,6 +772,44 @@ fn mensajes_en_los_dos_sentidos_con_cola() {
 }
 
 #[test]
+fn lo_que_va_sin_entregar_a_los_clientes_tiene_tope() {
+    let mut w = World::active();
+    let v1 = w.version(5).unwrap();
+    let pages: Vec<Client> = (2..5).map(|i| w.open(i, "https://a.example/app/a.html")).collect();
+    let c = w.thread(v1);
+    // Manda `count` mensajes de 1 MiB a `to` y cuenta los que salen hacia el.
+    let flood = |w: &mut World, to: Client, count: usize| {
+        let data = Item::Bytes(vec![0; 1 << 20]);
+        let mut sent = 0;
+        for _ in 0..count {
+            w.send(c, Item::List(vec![n(op::CLIENT_POST as f64), s(&format!("c{}", to.page)), data.clone()])).unwrap();
+            sent += w.got.remove(&to).unwrap_or_default().iter().filter(|i| op::code(i) == Some(op::MESSAGE)).count();
+        }
+        sent
+    };
+    let delivered = |w: &mut World, from: Client, count: u32| {
+        w.send(from, Item::List(vec![n(op::DELIVERED as f64), n(count as f64)])).unwrap();
+    };
+    let each = MAX_QUEUED_BYTES / (1 << 20) - 1;
+    assert_eq!(flood(&mut w, pages[0], 100), each);
+    // Todos los de un origen y particion, el doble que uno.
+    assert_eq!(flood(&mut w, pages[1], 100), each);
+    assert_eq!(flood(&mut w, pages[2], 100), MAX_UNREAD_BYTES / ((1 << 20) + MESSAGE_COST) - 2 * each);
+    // Lo entregado deja sitio, y ni uno mas.
+    delivered(&mut w, pages[0], 10);
+    assert_eq!(flood(&mut w, pages[0], 100), 10);
+    // Un aviso de mas no da mas sitio que el que ocupa.
+    delivered(&mut w, pages[0], u32::MAX);
+    assert_eq!(flood(&mut w, pages[0], 100), each);
+    // Quien se va deja el suyo a los demas.
+    w.r.client_gone(|x| *x == pages[1]);
+    w.pump();
+    assert!(flood(&mut w, pages[2], 100) > 0);
+    // El service worker no avisa de entregas.
+    assert!(w.send(c, Item::List(vec![n(op::DELIVERED as f64), n(1.0)])).is_err());
+}
+
+#[test]
 fn las_paginas_en_la_cache_no_retienen_y_se_expulsan() {
     let mut w = World::active();
     let p = w.open(2, "https://a.example/app/a.html");

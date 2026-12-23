@@ -11,7 +11,7 @@ use rsm_protocol::{Bytes, ConsoleLevel, ToBrowser, ToRenderer};
 use rsm_sys::sandbox;
 use rsm_url::Url;
 use rsmium::host::fonts::FontShare;
-use rsmium::host::{HostConfig, NetContext, PageEvent, PageOptions, Processes, ServiceWorkerTimeouts, SiteKey};
+use rsmium::host::{HostConfig, NetContext, PageEvent, PageOptions, Processes, ServiceWorkerTimeouts, SiteKey, TestDelivery};
 use rsmium::storage::LocalStorage;
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -294,6 +294,66 @@ const CUAL: &str = "<script>run(async () => {
   return v + ' ' + (r.waiting !== null);
 });</script>";
 
+/// `postMessage` sin lista de transferencia no pregunta por un segundo argumento que no esta: ni en
+/// la pagina ni en el service worker.
+const PROTOTIPO: &str = "<script>run(async () => {
+  await sw().register('prototipo.js');
+  if (!sw().controller) await new Promise(res => sw().addEventListener('controllerchange', res, { once: true }));
+  const got = [], replies = new Promise(res => { sw().onmessage = e => { if (got.push(e.data) === 2) res(); }; });
+  let hits = 0;
+  Object.defineProperty(Object.prototype, '1', { configurable: true, get() { hits++; return [new ArrayBuffer(1)]; } });
+  sw().controller.postMessage('hola');
+  delete Object.prototype[1];
+  await replies;
+  return [hits, ...got].join();
+});</script>";
+
+const SW_PROTOTIPO: &str = "
+addEventListener('activate', e => e.waitUntil(clients.claim()));
+addEventListener('message', e => {
+  let hits = 0;
+  Object.defineProperty(Object.prototype, '1', { configurable: true, get() { hits++; return [new ArrayBuffer(1)]; } });
+  try { e.source.postMessage(e.data); } finally { delete Object.prototype[1]; }
+  e.source.postMessage(hits);
+});
+";
+
+/// Seis tandas de 30 mensajes de 1 MiB, cada una pedida al recibir la anterior.
+const RONDAS: &str = "<script>run(async () => {
+  await sw().register('inunda.js');
+  if (!sw().controller) await new Promise(res => sw().addEventListener('controllerchange', res, { once: true }));
+  let got = 0, next;
+  sw().onmessage = () => { if (++got % 30 === 0) next(); };
+  for (let round = 0; round < 6; round++) {
+    const done = new Promise(res => { next = res; });
+    sw().controller.postMessage(30);
+    await done;
+  }
+  return 'recibidos ' + got;
+});</script>";
+
+/// Pide la inundacion y cuenta lo que llega.
+const INUNDA: &str = "<script>run(async () => {
+  await sw().register('inunda.js');
+  if (!sw().controller) await new Promise(res => sw().addEventListener('controllerchange', res, { once: true }));
+  let got = 0;
+  sw().onmessage = () => { document.title = 'recibidos ' + ++got; };
+  sw().controller.postMessage(0);
+  return 'pedido';
+});</script>";
+
+/// Con un numero, contesta con tantos mensajes de 1 MiB; con 0, manda 150 pasado un rato, sin
+/// esperar a nadie, y lo dice pidiendo `inundado`.
+const SW_INUNDA: &str = "
+addEventListener('activate', e => e.waitUntil(clients.claim()));
+addEventListener('message', e => {
+  const src = e.source, data = new ArrayBuffer(1 << 20);
+  const post = count => { for (let i = 0; i < count; i++) src.postMessage(data); };
+  if (e.data) return post(e.data);
+  e.waitUntil(new Promise(res => setTimeout(() => { post(150); fetch('inundado').then(res, res); }, 1500)));
+});
+";
+
 /// La pagina cambia todo lo de fabrica (los chivatos de `traps.js`) antes de usar la API por
 /// primera vez; lo que ella usa despues lo guardo antes.
 const TRAMPAS: &str = r#"
@@ -429,6 +489,11 @@ fn route(path: &str, state: &Mutex<Served>) -> (&'static str, &'static str, &'st
         "/sw/primera" => page(PRIMERA),
         "/sw/esperando" => page(ESPERANDO),
         "/sw/cual" => page(CUAL),
+        "/sw/prototipo" => page(PROTOTIPO),
+        "/sw/rondas" => page(RONDAS),
+        "/sw/inunda" => page(INUNDA),
+        "/sw/prototipo.js" => js(SW_PROTOTIPO),
+        "/sw/inunda.js" => js(SW_INUNDA),
         "/sw/clientes.js" => js(SW_CLIENTES),
         "/sw/cadena.js" => js(SW_CADENA),
         "/sw/espera.js" => {
@@ -881,6 +946,54 @@ fn a_worker_cannot_live_on_its_own_messages_or_chained_wait_until() {
     assert_eq!(t.result(&n, &url("bucle")), "escrito");
     // Se escribe sin parar, y aun asi su hilo se para cuando vence lo que le dio la pagina.
     t.idle();
+    t.clean();
+}
+
+#[test]
+fn post_message_does_not_read_a_transfer_list_that_was_not_given() {
+    let (port, _) = server();
+    let mut t = Tabs::on();
+    assert_eq!(t.result(&net(false), &format!("http://127.0.0.1:{port}/sw/prototipo")), "0,hola,0");
+    t.clean();
+}
+
+#[test]
+fn what_the_page_receives_leaves_room_for_more() {
+    let (port, _) = server();
+    let mut t = Tabs::on();
+    // 180 MiB en total, mucho mas de lo que cabe sin entregar.
+    assert_eq!(t.result(&net(false), &format!("http://127.0.0.1:{port}/sw/rondas")), "recibidos 180");
+    t.clean();
+}
+
+/// Con el renderer sin recoger, lo que el navegador tiene para la pagina no pasa de su tope: lo
+/// demas se descarta y nadie se expulsa.
+#[test]
+fn a_flooding_worker_does_not_grow_the_browser() {
+    let (port, served) = server();
+    let mut t = Tabs::on();
+    let page = t.load(&net(false), &format!("http://127.0.0.1:{port}/sw/inunda"));
+    assert_eq!(t.title(page), "pedido");
+    t.p.set_delivery(page, TestDelivery::Stalled);
+    let end = Instant::now() + Duration::from_secs(60);
+    while !served.lock().unwrap().log.iter().any(|(p, _)| p == "/sw/inundado") {
+        assert!(Instant::now() < end, "el worker no termino de mandar; violaciones: {:?}", t.p.violations);
+        t.pump();
+    }
+    let queued = t.p.queued_total();
+    assert!(queued > 32 << 20 && queued < 80 << 20, "esperando hacia el renderer: {queued}");
+    t.p.set_delivery(page, TestDelivery::Normal);
+    // 63 mensajes de 1 MiB caben en los 64 MiB de un cliente.
+    let end = Instant::now() + Duration::from_secs(60);
+    while t.titles.get(&page).is_none_or(|x| x != "recibidos 63") {
+        assert!(Instant::now() < end, "{:?}; violaciones: {:?}", t.titles.get(&page), t.p.violations);
+        t.pump();
+    }
+    let quiet = Instant::now() + Duration::from_secs(1);
+    while Instant::now() < quiet {
+        t.pump();
+    }
+    assert_eq!(t.titles[&page], "recibidos 63");
     t.clean();
 }
 

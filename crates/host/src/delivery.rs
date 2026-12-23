@@ -642,6 +642,11 @@ impl Processes {
         self.flush_queues(host);
     }
 
+    /// Bytes que esperan en orden a que haya sitio en el canal de algun renderer.
+    pub fn queued_total(&self) -> usize {
+        self.accounts.ledger().total
+    }
+
     /// Bytes de `BroadcastChannel` pendientes del renderer de `page`.
     pub fn broadcast_pending(&self, page: PageId) -> u64 {
         self.pages.get(&page).map_or(0, |p| self.coord.pending_of(p.host))

@@ -64,13 +64,20 @@ impl Processes {
     /// su peticion de claves de acceso (su
     /// documento cambia o la pagina se cierra o se pierde).
     pub(crate) fn page_clients_gone(&mut self, page: PageId) {
+        self.sw_page_gone(page);
+        self.document_clients_gone(page);
+    }
+
+    /// Lo mismo cuando la pagina sigue y cambia de documento. Los clientes de service workers del
+    /// anterior se quedan hasta que `sw_document` apunta el nuevo: recargar no activa la version
+    /// que espera.
+    pub(crate) fn document_clients_gone(&mut self, page: PageId) {
         self.idb.gone(|c| c.page == page);
         self.cache.gone(|c| c.page == page);
         self.forget_storage(|c| c.page == page);
         self.forget_queued(page);
         self.coord.gone(|c| c.page == page);
         self.passkeys_page_gone(page);
-        self.sw_page_gone(page);
         self.deliver_coord();
     }
 

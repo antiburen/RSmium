@@ -11,6 +11,12 @@ use super::*;
 /// pone un tope propio; lo que no cabe se descarta, como un `postMessage` a un hilo muerto.
 pub const MAX_QUEUED_MESSAGES: usize = 1024;
 pub const MAX_QUEUED_BYTES: usize = 64 << 20;
+/// De un service worker hacia sus clientes: cada uno admite [`MAX_QUEUED_BYTES`] sin entregar a
+/// su pagina y todos los de una particion y origen, el doble. Por debajo de lo que el navegador
+/// deja esperar hacia un renderer antes de expulsarlo: la pagina no paga lo que manda el worker.
+pub const MAX_UNREAD_BYTES: usize = 2 * MAX_QUEUED_BYTES;
+/// Lo que cuenta un mensaje sin entregar, ademas de sus datos.
+pub const MESSAGE_COST: usize = 1024;
 
 /// `Client.type`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -65,6 +71,9 @@ pub(super) struct Cl {
     seq: u64,
     /// Ultima vez que tuvo el foco (0: nunca).
     focus_seq: u64,
+    /// Coste de cada mensaje que va hacia el y aun no entrego, en orden, y su suma.
+    unread: VecDeque<usize>,
+    unread_bytes: usize,
 }
 
 impl Registry {
@@ -80,7 +89,9 @@ impl Registry {
             false => None,
         };
         let seq = self.id();
-        self.clients.insert(c, Cl { key: key.clone(), info, controller, cached: false, focused: false, visible: true, seq, focus_seq: 0 });
+        let (unread, unread_bytes) = (VecDeque::new(), 0);
+        let cl = Cl { key: key.clone(), info, controller, cached: false, focused: false, visible: true, seq, focus_seq: 0, unread, unread_bytes };
+        self.clients.insert(c, cl);
         if let Some((_, v)) = controller {
             self.subs.insert(c, key.clone());
             let it = Item::List(vec![n(op::CONTROLLER), self.ver_desc(Some(v)), Item::Bool(false)]);
@@ -238,10 +249,31 @@ impl Registry {
 
     /// `client.postMessage()` de la version `v`. A un cliente que no es de su origen y particion,
     /// o que ya no esta, no llega nada.
+    /// Lo que no cabe en los topes de lo que va sin entregar se descarta: una pagina lenta o
+    /// parada no hace crecer la memoria.
     pub(super) fn client_post(&mut self, key: &Key, v: VerId, id: &str, data: &Item) {
+        let Item::Bytes(bytes) = data else { return };
         let Some(to) = self.client_by_id(key, id).map(|x| x.0) else { return };
+        let cost = bytes.len() + MESSAGE_COST;
+        let total: usize = self.clients.values().filter(|x| &x.key == key).map(|x| x.unread_bytes).sum();
+        let Some(x) = self.clients.get_mut(&to) else { return };
+        // Un solo mensaje del tamano maximo cabe.
+        if x.unread_bytes + cost > MAX_QUEUED_BYTES + MESSAGE_COST || total + cost > MAX_UNREAD_BYTES + MESSAGE_COST {
+            return;
+        }
+        x.unread.push_back(cost);
+        x.unread_bytes += cost;
         let it = Item::List(vec![n(op::MESSAGE), self.ver_desc(Some(v)), data.clone()]);
         self.send(to, it);
+    }
+
+    /// La pagina de `c` recibio sus `count` mensajes mas antiguos.
+    pub(super) fn delivered(&mut self, c: Client, count: u32) {
+        let Some(x) = self.clients.get_mut(&c) else { return };
+        for _ in 0..count {
+            let Some(cost) = x.unread.pop_front() else { return };
+            x.unread_bytes -= cost;
+        }
     }
 
     /// Mensajes pendientes de una particion y origen: cuantos y sus bytes.

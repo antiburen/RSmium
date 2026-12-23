@@ -15,7 +15,7 @@
 
 mod clients;
 
-pub use clients::{ClientInfo, ClientKind, FrameKind, MAX_QUEUED_BYTES, MAX_QUEUED_MESSAGES};
+pub use clients::{ClientInfo, ClientKind, FrameKind, MAX_QUEUED_BYTES, MAX_QUEUED_MESSAGES, MAX_UNREAD_BYTES, MESSAGE_COST};
 
 use crate::op::{self, n};
 use crate::rules::{self, Fail};
@@ -419,12 +419,17 @@ impl Registry {
         let code = op::code(it).unwrap_or(0);
         let worker_only =
             matches!(code, op::SKIP_WAITING | op::EVENT_DONE | op::EVALUATED | op::EXITED | op::CLAIM | op::MATCH_ALL | op::CLIENT_GET | op::CLIENT_POST);
-        let window_only = matches!(code, op::REGISTER | op::GET_REGISTRATION | op::GET_REGISTRATIONS | op::READY);
+        let window_only = matches!(code, op::REGISTER | op::GET_REGISTRATION | op::GET_REGISTRATIONS | op::READY | op::DELIVERED);
         if (worker_only && caller.worker.is_none()) || (window_only && caller.worker.is_some()) {
             return Err(format!("service worker: mensaje {code} de un cliente que no puede enviarlo"));
         }
         if !caller.secure {
             return Err("service worker: contexto no seguro".into());
+        }
+        if code == op::DELIVERED {
+            // Solo devuelve sitio: no apunta al cliente a los avisos de registros.
+            self.delivered(caller.client, l[1].uint().and_then(|n| u32::try_from(n).ok()).unwrap_or(u32::MAX));
+            return Ok(());
         }
         if let Some(v) = caller.worker {
             // Un hilo ya parado o redundante: lo suyo llega tarde y no cuenta.

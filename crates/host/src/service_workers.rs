@@ -84,9 +84,6 @@ pub(crate) struct ServiceWorkers {
     queued: VecDeque<(u64, rsm_net::Client, rsm_net::Request)>,
     fetching: usize,
     next_fetch: u64,
-    /// Pagina que esta cambiando de documento: el anterior sigue siendo cliente hasta que el
-    /// nuevo lo sea, y asi recargar no activa la version que espera.
-    leaving: Option<PageId>,
 }
 
 impl ServiceWorkers {
@@ -233,23 +230,16 @@ impl Processes {
         }
     }
 
-    /// El documento de `page` va a dar paso a otro.
-    pub(crate) fn sw_leaving(&mut self, page: PageId) {
-        self.sw.leaving = Some(page);
-    }
-
     /// Un documento nuevo, antes de que ejecute nada: si puede, es cliente y recibe su
     /// controlador. `pdf`: el visor, que no lo es. Despues se va el anterior de la pagina.
     pub(crate) fn sw_document(&mut self, page: PageId, pdf: bool) {
         if let Some(timeouts) = self.cfg.service_workers.clone().filter(|_| !pdf) {
             self.sw_add_client(page, timeouts);
         }
-        if self.sw.leaving.take() == Some(page) {
-            let doc = self.pages.get(&page).map_or(0, |p| p.doc);
-            self.sw_gone(|c| c.page == page && c.doc != doc);
-            for incognito in [false, true] {
-                self.sw_run(incognito);
-            }
+        let doc = self.pages.get(&page).map_or(0, |p| p.doc);
+        self.sw_gone(|c| c.page == page && c.doc != doc);
+        for incognito in [false, true] {
+            self.sw_run(incognito);
         }
         self.sw_focus(page);
     }
@@ -620,9 +610,7 @@ impl Processes {
     /// Una pagina se va: si era la de un hilo, deja de estar.
     pub(crate) fn sw_page_gone(&mut self, page: PageId) {
         self.sw.hidden.remove(&page);
-        if self.sw.leaving != Some(page) {
-            self.sw_gone(|c| c.page == page);
-        }
+        self.sw_gone(|c| c.page == page);
     }
 
     /// Plazos (arranque, eventos, inactividad) y lo que haya quedado por hacer.

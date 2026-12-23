@@ -1465,8 +1465,7 @@ impl Processes {
         // Los marcos del documento anterior se van con el.
         self.drop_frames(page);
         self.ports.forget(page);
-        self.sw_leaving(page);
-        self.page_clients_gone(page);
+        self.document_clients_gone(page);
         let old_csp = self.pages.get(&page).map(|p| p.tree.csp.clone()).unwrap_or_default();
         let csp = crate::csp::document_headers(head.headers.get_all("content-security-policy"));
         // Las de la directiva `sandbox` de su respuesta y las que imponga su pestana.

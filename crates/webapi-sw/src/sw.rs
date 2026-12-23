@@ -25,6 +25,8 @@ struct State {
     /// `[id, script, estado]` de quien controla el documento, o `null`: lo ultimo que dijo el
     /// navegador, guardado aunque la pagina aun no use la API.
     controller: RefCell<Option<Item>>,
+    /// Mensajes entregados a la pagina de los que aun no se aviso al navegador.
+    delivered: Cell<u32>,
     /// El navegador mando algo ilegible: se deja de escuchar.
     broken: Cell<bool>,
 }
@@ -88,6 +90,23 @@ fn send(cx: &Cx, ctx: u32, it: &Item) {
     let mut bytes = Vec::new();
     frame(it, &mut bytes);
     cx.host().sw_send(ctx, bytes);
+}
+
+/// Un mensaje llega a la pagina: el navegador, que limita lo que tiene en vuelo hacia ella,
+/// recibe el aviso despues, uno por todos los que se entreguen hasta entonces.
+fn acknowledge(cx: &Cx) {
+    let s = state(cx);
+    if s.delivered.replace(s.delivered.get().saturating_add(1)) != 0 {
+        return;
+    }
+    crate::eventloop::queue_task(
+        cx,
+        Box::new(|cx, _| {
+            let count = state(cx).delivered.replace(0);
+            send(cx, 0, &Item::List(vec![Item::Num(f64::from(op::DELIVERED)), Item::Num(f64::from(count))]));
+            Ok(())
+        }),
+    );
 }
 
 /// Mensajes del navegador para este contexto: cada uno en su tarea, en orden.
@@ -227,6 +246,7 @@ fn ensure(cx: &Rc<Cx>, rt: &mut Runtime, start: Value) -> Res<()> {
                 crate::eventloop::queue_task(
                     cx,
                     Box::new(move |cx, rt| {
+                        acknowledge(cx);
                         let (t, s) = (target.get(rt), source.get(rt));
                         deliver(cx, rt, t, &data, s)
                     }),

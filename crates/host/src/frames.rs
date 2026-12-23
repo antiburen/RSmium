@@ -896,8 +896,7 @@ impl Processes {
         // El script del documento que se va puede estar esperando un dialogo.
         self.cancel_dialog(page);
         self.ports.forget(page);
-        self.sw_leaving(page);
-        self.page_clients_gone(page);
+        self.document_clients_gone(page);
         let origin = ctx.origin.serialize();
         let secure =
             ctx.origin.is_potentially_trustworthy() && self.pages.get(&top).and_then(|t| t.ctx.as_ref()).is_some_and(|c| c.origin.is_potentially_trustworthy());

@@ -13,6 +13,9 @@
 //! `[CLIENT_GET, req, id]` y `[CLIENT_POST, id, datos]`. `[EXITED]` lo envia el renderer cuando
 //! el hilo termina por su cuenta.
 //!
+//! Solo de una ventana: `[DELIVERED, cuantos]`, los `MESSAGE` que ya entrego a su pagina; hasta
+//! entonces cuentan en el tope de lo que va hacia ella.
+//!
 //! Del navegador: `[R_OK, req, valor]`, `[R_ERROR, req, nombre, mensaje]`, los avisos `[REG,
 //! registro]`, `[STATE, version]`, `[UPDATE_FOUND, id]`, `[CONTROLLER, version, avisar]`,
 //! `[CONTROLLER_STATE, version]` (el controlador cambio de estado) y
@@ -41,6 +44,7 @@ pub const CLAIM: u32 = 314;
 pub const MATCH_ALL: u32 = 315;
 pub const CLIENT_GET: u32 = 316;
 pub const CLIENT_POST: u32 = 317;
+pub const DELIVERED: u32 = 318;
 pub const R_OK: u32 = 350;
 pub const R_ERROR: u32 = 351;
 pub const REG: u32 = 360;
@@ -116,6 +120,7 @@ pub fn check(it: &Item) -> Result<(), &'static str> {
         CLIENT_GET => l.len() == 3 && req() && id_ok(&l[2]),
         CLIENT_POST => l.len() == 3 && id_ok(&l[1]) && data_ok(&l[2]),
         POST => l.len() == 3 && l[1].uint().is_some() && data_ok(&l[2]),
+        DELIVERED => l.len() == 2 && l[1].uint().is_some(),
         _ => return Err("codigo desconocido"),
     };
     if ok { Ok(()) } else { Err("mensaje mal formado") }

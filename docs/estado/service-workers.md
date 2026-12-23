@@ -78,7 +78,10 @@ El tope de 32 registros por origen y particion es una decision nuestra, no de Ch
 - `clients.openWindow()` y `WindowClient.focus()` se rechazan (no hay notificaciones en las que pulsar) y
   `WindowClient.navigate()` no existe.
 - `postMessage` con un `MessagePort` en la lista de transferencia da `DataCloneError` (etapa 5).
-- Los mensajes no tienen control de flujo: su cupo es el de los envios de WebSocket (80 000 de golpe y 40 000 por
-  segundo); por encima, el renderer se expulsa.
+- Lo que un service worker tiene en vuelo hacia un cliente no pasa de 64 MiB (128 MiB entre todos los de su origen y
+  particion): la pagina avisa de lo que ya recibio y lo que no cabe se descarta. Una pagina parada o cargando no
+  hace crecer la memoria. En Chrome no hay este tope.
+- Los envios no esperan como los de `window.postMessage`: su cupo es el de los envios de WebSocket (80 000 de golpe y
+  40 000 por segundo, contando los avisos de recibido); por encima, el renderer se expulsa.
 
 Despues: `FetchEvent` e intercepcion. Fuera: push, sincronizacion, notificaciones y `navigationPreload`.
