@@ -211,6 +211,7 @@ profile: SessionBack.entries: Vec<SessionEntry>
 profile: SessionBack.tab: u32
 profile: SessionBack.url: String
 profile: SessionBack.window: u32
+profile: SessionEntry.group: u64
 profile: SessionEntry.history_state: Bytes
 profile: SessionEntry.id: String
 profile: SessionEntry.key: String

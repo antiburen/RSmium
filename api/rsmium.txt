@@ -472,6 +472,7 @@ app::window: Menu.selected: Option<usize>
 app::window: Menu.x: f32
 app::window: Menu.y: f32
 app::window: MenuKind::App
+app::window: MenuKind::History
 app::window: MenuKind::Page
 app::window: MenuKind::Tab
 app::window: Overlay::BookmarkAdded(bool)
@@ -515,6 +516,7 @@ app::window: fn px_rect(r: Rect, s: f32) -> SRect
 app::window: fn sys_cursor(c: rsm_protocol::Cursor) -> Cursor
 app::window: struct BrowserWindow
 app::window: struct FindBar
+app::window: struct HistoryPress
 app::window: struct Layout
 app::window: struct Menu
 app::window: struct PageUi
@@ -581,6 +583,7 @@ commands: Cmd::Find { text: String, forward: bool, next: bool }
 commands: Cmd::Forward
 commands: Cmd::Fullscreen
 commands: Cmd::Go(String, bool)
+commands: Cmd::GoToEntry(usize, String)
 commands: Cmd::HardReload
 commands: Cmd::Home
 commands: Cmd::KillHung
@@ -689,9 +692,11 @@ dialogs: PageDialog.page: PageId
 dialogs: struct PageDialog
 fn main_entry()
 history: EntryState.form: Option<Arc<FormState>>
+history: EntryState.group: u64
 history: EntryState.history_state: Vec<u8>
 history: EntryState.id: String
 history: EntryState.key: String
+history: EntryState.no_store: bool
 history: EntryState.origin: Option<Origin>
 history: EntryState.scroll: (f32, f32)
 history: EntryState.skip: bool

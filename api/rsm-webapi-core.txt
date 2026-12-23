@@ -710,6 +710,7 @@ events: fn with_event<R>(cx: &Cx, d: u64, f: impl FnOnce(&mut EventData) -> R) -
 events: struct EventData
 exc: fn dom_err(cx: &Cx, rt: &mut Runtime, name: &str, msg: &str) -> Value
 extras: Extras.complete: Cell<f64>
+extras: Extras.inline_styles: RefCell<HashMap<NodeId, (String, bool, Rc<rsm_css::DeclarationBlock>)>>
 extras: Extras.interactive: Cell<f64>
 extras: Extras.observer_task: Cell<bool>
 extras: Extras.selectors: RefCell<HashMap<Box<str>, Option<Rc<rsm_css::SelectorList>>>>

@@ -284,6 +284,7 @@ const SET_WEBM: &Text
 const SET_WEBM_TEXT: &Text
 const SHOW_ALL_DOWNLOADS: &Text
 const SHOW_BOOKMARKS_BAR: &Text
+const SHOW_FULL_HISTORY: &Text
 const SITE_COOKIES: &Text
 const SITE_COOKIES_DEFAULT: &Text
 const SITE_COOKIES_KEPT: &Text

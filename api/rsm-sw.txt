@@ -46,6 +46,7 @@ op: const CLIENT_GET: u32
 op: const CLIENT_POST: u32
 op: const CONTROLLER: u32
 op: const CONTROLLER_STATE: u32
+op: const DELIVERED: u32
 op: const DISPATCH: u32
 op: const EVALUATED: u32
 op: const EVENT_DONE: u32
@@ -131,7 +132,7 @@ registry: struct Timeouts
 registry: type Key = (String, String)
 registry: type RegId = u64
 registry: type VerId = u64
-registry: use clients::{ClientInfo, ClientKind, FrameKind, MAX_QUEUED_BYTES, MAX_QUEUED_MESSAGES}
+registry: use clients::{ClientInfo, ClientKind, FrameKind, MAX_QUEUED_BYTES, MAX_QUEUED_MESSAGES, MAX_UNREAD_BYTES, MESSAGE_COST}
 registry::clients: ClientInfo.frame: FrameKind
 registry::clients: ClientInfo.id: String
 registry::clients: ClientInfo.kind: ClientKind
@@ -146,6 +147,8 @@ registry::clients: FrameKind::None
 registry::clients: FrameKind::TopLevel
 registry::clients: const MAX_QUEUED_BYTES: usize
 registry::clients: const MAX_QUEUED_MESSAGES: usize
+registry::clients: const MAX_UNREAD_BYTES: usize
+registry::clients: const MESSAGE_COST: usize
 registry::clients: enum ClientKind
 registry::clients: enum FrameKind
 registry::clients: struct ClientInfo

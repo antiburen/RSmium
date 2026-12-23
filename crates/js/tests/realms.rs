@@ -486,17 +486,17 @@ fn the_compile_guard_belongs_to_the_realm_of_the_function_called() {
     let (function, eval) = rt.unguarded_compilers().unwrap();
     let (function, eval) = (rt.root(function), rt.root(eval));
     let body = rt.string("return eval.length + Function.length").unwrap();
-    let function = function.get(&mut rt);
+    let function = function.get(&rt);
     let made = rt.call_function(function, Value::UNDEFINED, &[body]).unwrap();
     let got = rt.call_function(made, Value::UNDEFINED, &[]).unwrap();
     assert_eq!(rt.value_to_string(got).unwrap(), "2");
     let text = rt.string("typeof uno").unwrap();
-    let f = eval.get(&mut rt);
+    let f = eval.get(&rt);
     let got = rt.call_function(f, Value::UNDEFINED, &[text]).unwrap();
     assert_eq!(rt.value_to_string(got).unwrap(), "object");
     // El codigo que corren sigue sometido al guardian.
     let nested = rt.string("try { eval('1') } catch (e) { e.constructor.name }").unwrap();
-    let f = eval.get(&mut rt);
+    let f = eval.get(&rt);
     let got = rt.call_function(f, Value::UNDEFINED, &[nested]).unwrap();
     assert_eq!(rt.value_to_string(got).unwrap(), "EvalError");
     rt.enter_realm(prev).unwrap();

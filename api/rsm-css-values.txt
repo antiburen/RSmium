@@ -64,6 +64,7 @@ DashArray:: fn computed(&self) -> Self
 DashArray:: fn none() -> Self
 Declaration:: fn name(&self) -> Rc<str>
 DeclarationBlock:: fn css_text(&self) -> String
+DeclarationBlock:: fn css_text_checked(&self) -> (String, bool)
 DeclarationBlock:: fn declarations(&self) -> &[Declaration]
 DeclarationBlock:: fn from_declarations(decls: Vec<Declaration>) -> Self
 DeclarationBlock:: fn is_empty(&self) -> bool

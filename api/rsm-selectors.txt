@@ -51,6 +51,7 @@ StateFlags:: const VALUE_DIRTY: Self = Self(1 <<11)
 StateFlags:: const VISITED: Self = Self(1 <<6)
 StateFlags:: fn contains(self, other: Self) -> bool
 impl ElementState for NoState
+impl MatchContext<'_>
 impl Names
 impl PseudoElement
 impl Selector

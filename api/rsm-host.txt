@@ -235,6 +235,7 @@ Processes:: fn poll(&mut self, out: &mut Vec<PageEvent>)
 Processes:: fn priority_boosted(&self, page: PageId) -> bool
 Processes:: fn priority_restores(&self, page: PageId) -> u32
 Processes:: fn process_count(&self) -> usize
+Processes:: fn queued_total(&self) -> usize
 Processes:: fn release_pointer(&mut self, top: PageId) -> bool
 Processes:: fn resize(&mut self, page: PageId, width: u32, height: u32, scale: f32)
 Processes:: fn restore_canceled(&mut self, page: PageId, url: &Url)

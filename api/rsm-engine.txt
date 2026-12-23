@@ -73,6 +73,7 @@ Page:: fn permission_reply(&mut self, host: &mut dyn Host, id: u32, granted: Opt
 Page:: fn picture_in_picture(&mut self, host: &mut dyn Host, player: u32, event: crate::host::PictureInPictureEvent, width: u32, height: u32)
 Page:: fn pointer_lock_reply(&mut self, host: &mut dyn Host, id: u32, result: u8)
 Page:: fn port_message(&mut self, host: &mut dyn Host, port: u64, data: &[u8], ports: &[(u64, u64)])
+Page:: fn remember_scroll(&mut self, index: u32, at: (f32, f32))
 Page:: fn resize(&mut self, host: &mut dyn Host, width: u32, height: u32, scale: f32)
 Page:: fn resource_timing(&mut self, id: RequestId, t: rsm_webapi::ResourceTiming)
 Page:: fn restore_forms(&mut self, url: String, controls: Vec<SavedControl>)
@@ -105,6 +106,7 @@ Page:: fn set_zoom(&mut self, host: &mut dyn Host, zoom: f32)
 Page:: fn share(&mut self, page: u32) -> Option<rsm_webapi::Agent>
 Page:: fn shared(&self) -> bool
 Page:: fn start_service_worker(&mut self, host: &mut dyn Host, url: &str, module: bool, start: &[u8])
+Page:: fn starts_at_entry(&mut self, index: u32)
 Page:: fn stop(&mut self, host: &mut dyn Host)
 Page:: fn stop_find(&mut self, host: &mut dyn Host, action: StopFind)
 Page:: fn storage_access_reply(&mut self, host: &mut dyn Host, id: u32, granted: bool)

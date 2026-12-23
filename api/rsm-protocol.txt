@@ -842,6 +842,7 @@ types: ResponseKind::Basic = 0
 types: ResponseKind::Cors = 1
 types: ResponseKind::Opaque = 2
 types: ResponseKind::OpaqueRedirect = 3
+types: SavedControl.card_code: bool
 types: SavedControl.form: String
 types: SavedControl.kind: String
 types: SavedControl.name: String

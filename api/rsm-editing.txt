@@ -120,6 +120,7 @@ fieldtext: struct Line
 form_memory: Restore::Checked(bool)
 form_memory: Restore::Selected(Vec<usize>)
 form_memory: Restore::Value(String)
+form_memory: SavedControl.card_code: bool
 form_memory: SavedControl.form: String
 form_memory: SavedControl.kind: String
 form_memory: SavedControl.name: String
