@@ -389,9 +389,11 @@ host: FrameSel::Index(u32)
 host: FrameSel::Name(std::rc::Rc<str>)
 host: FrameTree.children: Vec<(u32, Vec<String>)>
 host: FrameTree.parent: Vec<String>
-host: FrameTree.same_children: Vec<u32>
-host: FrameTree.same_parent: bool
-host: FrameTree.same_top: bool
+host: FrameTree.same_children: Vec<(u32, u32)>
+host: FrameTree.same_grandchildren: Vec<(u32, (u32, u32))>
+host: FrameTree.same_parent: Option<(u32, u32)>
+host: FrameTree.same_siblings: Vec<(u32, u32)>
+host: FrameTree.same_top: Option<u32>
 host: FrameTree.self_index: u32
 host: FrameTree.top: Vec<String>
 host: Host: fn abort_fetch(&mut self, id: RequestId)
@@ -435,6 +437,7 @@ host: Host: fn font_face_status(&mut self, key: usize) -> &'static str
 host: Host: fn font_faces(&mut self, doc: &Document) -> Vec<FontFaceEntry>
 host: Host: fn form_submitted(&mut self, form: NodeId)
 host: Host: fn frame_fullscreen_exit(&mut self, frame: u32)
+host: Host: fn frame_removed(&mut self, frame: u32)
 host: Host: fn fullscreen(&mut self, id: u32, on: bool)
 host: Host: fn fullscreen_allowed(&mut self) -> bool
 host: Host: fn fullscreen_stack(&mut self, doc: &Document, stack: &[NodeId])
@@ -698,6 +701,7 @@ host: WindowOp::Focus(WindowRef)
 host: WindowOp::Open { key: u32, url: String, name: String, features: Option<PopupFeatures>, noopener: bool, noreferrer: bool, user_gesture: bool }
 host: WindowRef::Child(u32)
 host: WindowRef::Frame(u32)
+host: WindowRef::Member(u32)
 host: WindowRef::Named(NamedBase, FrameSel)
 host: WindowRef::Opener
 host: WindowRef::Parent

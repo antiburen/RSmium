@@ -87,6 +87,8 @@ pub(crate) struct Queue {
     pub fullscreen: Vec<(u32, bool)>,
     /// Marcos cuyo elemento salio de la pantalla completa.
     pub frame_exits: Vec<u32>,
+    /// Marcos del agente cuyo elemento salio del documento.
+    pub frames_removed: Vec<u32>,
     /// Bloqueo del puntero: (numero de peticion, pedirlo, sin aceleracion).
     pub pointer_lock: Vec<(u32, bool, bool)>,
     /// Elementos insertados, o cuyo recurso cambio.
@@ -231,7 +233,8 @@ pub(crate) struct Script {
 impl Script {
     /// Crea la ventana, que se queda con el parser. `doc` es (URL, tipo, codificacion) del
     /// documento; `clock`, el origen de su reloj y el adelanto actual, y `env`, con que despertar
-    /// al motor y sus fuentes. Falla si el motor JS no arranca.
+    /// al motor, sus fuentes y, si comparte runtime con otros documentos, su agente y su pagina.
+    /// Falla si el motor JS no arranca.
     pub fn new(
         o: &ScriptOptions,
         parser: Parser,
@@ -239,9 +242,9 @@ impl Script {
         csp: Vec<String>,
         clock: (Instant, DocTime),
         frame: Option<&host::FrameOptions>,
-        env: (host::Waker, std::sync::Arc<rsm_text::FontDb>),
+        env: (host::Waker, std::sync::Arc<rsm_text::FontDb>, Option<(&mut w::Agent, u32)>),
     ) -> Result<Script, String> {
-        let ((url, content_type, charset), (start, time), (waker, fonts)) = (doc, clock, env);
+        let ((url, content_type, charset), (start, time), (waker, fonts, agent)) = (doc, clock, env);
         let loan: Loan<View> = Rc::default();
         let q: Rc<RefCell<Queue>> = Rc::default();
         // El reloj de la pagina cuenta desde que se pidio el documento: lo que tardo la respuesta ya
@@ -283,7 +286,16 @@ impl Script {
             canvas_noise: o.canvas_noise,
             pdf_viewer: o.pdf_viewer,
         };
-        let mut window = w::Window::with_parser(Box::new(bridge), options, parser)?;
+        let bridge: Box<dyn w::Host> = Box::new(bridge);
+        // En el runtime de su agente, si lo tiene y cabe; si no, con uno suyo.
+        let made = match agent {
+            Some((agent, page)) => w::Window::new_in(agent, page, bridge, options.clone(), parser)?,
+            None => Err((bridge, parser)),
+        };
+        let mut window = match made {
+            Ok(window) => window,
+            Err((bridge, parser)) => w::Window::with_parser(bridge, options, parser)?,
+        };
         let zone: Vec<(i64, i32)> = o.time_zone.iter().map(|c| (c.from_ms, c.offset_min)).collect();
         window.set_timezone(&zone);
         Ok(Script { window, loan, q, clock })
@@ -1109,6 +1121,12 @@ impl w::Host for Bridge {
     }
     fn pointer_locked(&mut self, _doc: &Document, target: Option<NodeId>) {
         self.view((), |v, _| v.ui.pointer_lock = target);
+    }
+    fn frame_removed(&mut self, frame: u32) {
+        let mut q = self.q.borrow_mut();
+        if q.frames_removed.len() < MAX_QUEUED {
+            q.frames_removed.push(frame);
+        }
     }
     fn frame_fullscreen_exit(&mut self, frame: u32) {
         let mut q = self.q.borrow_mut();

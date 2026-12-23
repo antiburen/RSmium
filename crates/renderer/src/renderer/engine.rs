@@ -304,6 +304,20 @@ pub trait PageEngine {
     /// Retira el documento actual antes de empezar otro: se llama con `host` aun en nombre del
     /// documento que se va.
     fn unload_document(&mut self, host: &mut dyn EngineHost) {}
+    /// Pone el documento actual en un agente, como el de `page`, y entrega su runtime (ver
+    /// `rsm_engine::Page::share`).
+    fn share(&mut self, page: PageId) -> Option<rsm_webapi::Agent> {
+        None
+    }
+    /// Se queda con el runtime del agente mientras se atiende algo de esta pagina.
+    fn lend_agent(&mut self, agent: &mut Option<rsm_webapi::Agent>, page: PageId) {}
+    fn return_agent(&mut self, agent: &mut Option<rsm_webapi::Agent>) {}
+    /// Deja el documento a su ventana mientras corre otro de su agente.
+    fn lend_peer(&mut self) {}
+    /// Lo recupera y dice cuando hay que atender lo que ese codigo le dejo pedido.
+    fn return_peer(&mut self, host: &mut dyn EngineHost, now: Instant) -> Option<Instant> {
+        None
+    }
     fn load_document(&mut self, host: &mut dyn EngineHost, doc: DocumentId, response: &ResponseHead, secure_context: bool);
     fn document_data(&mut self, host: &mut dyn EngineHost, data: &[u8]);
     fn document_end(&mut self, host: &mut dyn EngineHost, error: Option<NetErrorCode>);

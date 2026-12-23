@@ -671,21 +671,46 @@ fn window_post_message(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult
         (opt_str(cx, rt, call.arg(1))?.unwrap_or_else(|| "/".into()), call.arg(2))
     };
     let origin = cx.page.borrow().origin();
-    if target_origin != "*" && target_origin != "/" {
+    let exact = if target_origin != "*" && target_origin != "/" {
         match rsm_url::Url::parse(&target_origin) {
-            Ok(u) => {
-                if !u.origin().same_origin(&origin) {
-                    return UNDEF;
-                }
-            }
+            Ok(u) => Some(u.origin()),
             Err(_) => return Err(dom_err(cx, rt, "SyntaxError", "Invalid target origin in the call to 'postMessage'.")),
         }
-    }
-    let items = crate::worker::serialize(cx, rt, call.arg(0), transfer)?;
-    let origin_s = origin.serialize();
+    } else {
+        None
+    };
     // Quien escribe puede ser otra ventana del mismo runtime (un documento en blanco de un marco,
     // o quien lo contiene): esa es la fuente. Todas son del mismo origen.
     let caller = rt.caller_realm();
+    let other = Some(caller) != cx.realm.get();
+    // El documento inicial de un marco que aun carga: lo que le manden llega a lo que cargue, y
+    // el origen exigido lo comprueba el navegador contra eso.
+    let forward = cx.page.borrow().frame.forward.filter(|_| other);
+    if forward.is_none() && exact.as_ref().is_some_and(|o| !o.same_origin(&origin)) {
+        return UNDEF;
+    }
+    let wanted = match &exact {
+        Some(o) => o.serialize(),
+        None if target_origin == "*" => "*".to_string(),
+        None => origin.serialize(),
+    };
+    if other && let Some((registry, mine)) = crate::agent::of(cx) {
+        // El codigo de un documento retirado no manda nada.
+        if registry.is_retired(caller) {
+            return UNDEF;
+        }
+        // Entre documentos del agente el mensaje sigue yendo por el navegador, desde quien llama.
+        if let Some((_, sender)) = registry.window(caller).filter(|s| s.0 != mine) {
+            return relay(&sender, rt, crate::host::WindowRef::Member(mine), &wanted, call.arg(0), transfer);
+        }
+    }
+    if let Some(key) = forward
+        && let Some((parent, _)) = crate::blank::up(cx)
+    {
+        return relay(&parent, rt, crate::host::WindowRef::Child(key), &wanted, call.arg(0), transfer);
+    }
+    let items = crate::worker::serialize(cx, rt, call.arg(0), transfer)?;
+    let origin_s = origin.serialize();
     let source = if Some(caller) == cx.realm.get() { None } else { rt.realm_global(caller).map(|g| rt.root(g)) };
     let cell = std::cell::RefCell::new(Some(items));
     queue_task(
@@ -702,6 +727,17 @@ fn window_post_message(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult
             deliver_message_ports(cx, rt, g, d, &origin_s, src, &ports)
         }),
     );
+    UNDEF
+}
+
+/// `postMessage` que sale por el integrador de la ventana `from` hacia `target`.
+fn relay(from: &Cx, rt: &mut Runtime, target: crate::host::WindowRef, origin: &str, message: Value, transfer: Value) -> HostResult {
+    let items = crate::worker::serialize(from, rt, message, transfer)?;
+    let (data, ports) = match crate::worker::export(from, 0, &items, MAX_WINDOW_MESSAGE) {
+        Ok(x) => x,
+        Err(why) => return Err(dom_err(from, rt, "DataCloneError", why)),
+    };
+    from.host().post_message(target, origin, data, ports);
     UNDEF
 }
 

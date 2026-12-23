@@ -198,6 +198,17 @@ impl Doc {
         }
     }
 
+    /// El elemento de un marco con un documento del agente salio del documento: ese marco se
+    /// desecha y, si el elemento volvio, carga de nuevo, como en los navegadores.
+    pub(crate) fn frame_removed(&mut self, host: &mut dyn Host, key_: u32) {
+        let Some(n) = self.frames.node(key_) else { return };
+        self.frames.live.remove(&n);
+        host.frame_detach(key_);
+        if self.dom.doc().is_connected(n) {
+            self.frame_changed(host, n, false);
+        }
+    }
+
     /// Un script puso el atributo `name` (`src` o `srcdoc`) de un marco que ya habia: se vuelve a
     /// cargar aunque el valor sea el mismo (`iframe.src = iframe.src`). Un `src` con `srcdoc` no.
     pub(crate) fn frame_source_set(&mut self, host: &mut dyn Host, n: NodeId, name: &str) {

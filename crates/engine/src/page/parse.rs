@@ -26,6 +26,7 @@ impl Doc {
         forced: Option<Encoding>,
         clock: DocTime,
         frame: Option<FrameOptions>,
+        agent: Option<(&mut rsm_webapi::Agent, u32)>,
     ) -> Doc {
         let url = Url::parse(&head.url).or_else(|_| Url::parse("about:blank")).expect("about:blank es valida");
         let mime = head.mime();
@@ -68,7 +69,7 @@ impl Doc {
                 csp.clone(),
                 (now, clock),
                 frame.as_ref(),
-                (env.waker.clone(), env.fonts.clone()),
+                (env.waker.clone(), env.fonts.clone(), agent),
             )
             .ok()
         });
@@ -87,6 +88,7 @@ impl Doc {
             clock,
             script_options: script,
             frames: Default::default(),
+            peer: None,
             frame,
             csp,
             csp_report_only,

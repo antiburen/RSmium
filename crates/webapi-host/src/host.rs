@@ -512,6 +512,8 @@ pub enum WindowRef {
     Popup(u32),
     /// Otra ventana, por el identificador que le dio el navegador.
     Window(u32),
+    /// Un documento del mismo agente, por su pagina.
+    Member(u32),
 }
 
 /// Tamano y sitio que pide `window.open` para una ventana emergente, en px CSS.
@@ -571,11 +573,14 @@ pub struct FrameTree {
     pub parent: Vec<String>,
     /// Los marcos de cada marco de este documento, por la clave de su elemento.
     pub children: Vec<(u32, Vec<String>)>,
-    /// Ventanas con documento cargado del mismo origen que este: la superior, la que lo contiene
-    /// y marcos suyos, por clave.
-    pub same_top: bool,
-    pub same_parent: bool,
-    pub same_children: Vec<u32>,
+    /// Ventanas cuyo documento es del mismo agente que este, con la pagina de cada una: la
+    /// superior; la que lo contiene, con la clave que su documento dio a este marco; sus
+    /// hermanos, por posicion; los marcos suyos, por clave; y los marcos de estos.
+    pub same_top: Option<u32>,
+    pub same_parent: Option<(u32, u32)>,
+    pub same_siblings: Vec<(u32, u32)>,
+    pub same_children: Vec<(u32, u32)>,
+    pub same_grandchildren: Vec<(u32, (u32, u32))>,
 }
 
 /// Orden de `BroadcastChannel` o de Web Locks de la ventana o de un worker para el navegador
@@ -886,6 +891,11 @@ pub trait Host {
     }
     /// El documento saco de la pantalla completa el elemento del marco `frame`.
     fn frame_fullscreen_exit(&mut self, frame: u32) {
+        let _ = frame;
+    }
+    /// El elemento del marco `frame`, con un documento del mismo agente, salio del documento: ese
+    /// documento ya no hace nada y, si el elemento vuelve, el marco se carga de nuevo.
+    fn frame_removed(&mut self, frame: u32) {
         let _ = frame;
     }
     /// La pagina pide bloquear el puntero (`on`; `unadjusted`: sin la aceleracion del sistema) o

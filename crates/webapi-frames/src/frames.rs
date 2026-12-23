@@ -1,12 +1,14 @@
 //! Ventanas de otros marcos: `parent`, `top`, `contentWindow` y `postMessage` entre ellas.
 //!
-//! Cada documento cargado tiene su propio `Runtime`, tambien cuando dos marcos son del mismo
-//! origen y comparten proceso. Por eso otra ventana se ve como la veria un documento de otro
-//! origen, con lo que la norma deja tocar de una `WindowProxy` y de su `Location`: sus marcos por
-//! posicion o nombre, `postMessage`, `location` (solo para navegarla), `parent`, `top`, `frames`,
-//! `closed`, `focus`, `blur` y `close`; lo demas lanza `SecurityError`. La excepcion es el
-//! documento inicial en blanco de un marco, que vive en el runtime de quien lo contiene (ver
-//! `blank.rs`).
+//! Los documentos de una pestana con el mismo origen y aislamiento forman un agente: comparten
+//! `Runtime` (ver `rsm_webapi_core::agent`) y entre ellos se alcanzan de verdad, con su global,
+//! su DOM y sus objetos. Quien es del agente lo dice el navegador ([`FrameTree`]).
+//!
+//! A los demas cada documento los ve como ve los de otro origen, con lo que la norma deja tocar
+//! de una `WindowProxy` y de su `Location`: sus marcos por posicion o nombre, `postMessage`,
+//! `location` (solo para navegarla), `parent`, `top`, `frames`, `closed`, `focus`, `blur` y
+//! `close`; lo demas lanza `SecurityError`. El documento inicial en blanco de un marco vive en el
+//! runtime de quien lo contiene (ver `blank.rs`).
 //!
 //! El mensaje viaja serializado con el formato de los workers (ver `message.rs`) por el
 //! integrador, y es el navegador quien pone el origen del remitente y decide a quien llega:
@@ -24,7 +26,9 @@
 //!
 //! Las ventanas que abre `window.open` y `opener` se ven igual (ver `windows.rs`).
 //!
-//! No soportado: `frameElement` fuera de los documentos en blanco.
+//! No soportado: no hay `WindowProxy`, asi que lo que se tomo de una ventana no sigue a su marco
+//! cuando carga otro documento (tambien el objeto de otro origen que se tomara antes de saber
+//! que el documento era del agente).
 
 use crate::with;
 use rsm_dom::NodeId;
@@ -292,15 +296,47 @@ fn window_op(cx: &Cx, rt: &mut Runtime, r: &WindowRef, call: &CallInfo) -> HostR
     }
 }
 
-/// La ventana `r` muestra un documento cargado del mismo origen que este, segun el navegador.
-fn same_origin(cx: &Cx, r: &WindowRef) -> bool {
+/// La pagina del documento del agente al que apunta `r` desde esta ventana, segun el navegador.
+pub(crate) fn member_page(cx: &Cx, r: &WindowRef) -> Option<u32> {
+    if let WindowRef::Member(page) = r {
+        return Some(*page);
+    }
     let page = cx.page.borrow();
-    page.frame.tree.as_ref().is_some_and(|t| match r {
-        WindowRef::Top => t.same_top,
-        WindowRef::Parent => t.same_parent,
-        WindowRef::Child(k) => t.same_children.contains(k),
-        _ => false,
-    })
+    let tree = page.frame.tree.as_ref()?;
+    let at = |list: &[(u32, u32)], key: u32| list.iter().find(|x| x.0 == key).map(|x| x.1);
+    let index = |names: &[String], sel: &FrameSel| match sel {
+        FrameSel::Index(i) => Some(*i),
+        FrameSel::Name(n) => names.iter().position(|x| **x == **n).map(|i| i as u32),
+    };
+    match r {
+        WindowRef::Top => tree.same_top,
+        WindowRef::Parent => tree.same_parent.map(|x| x.0),
+        WindowRef::Child(k) => at(&tree.same_children, *k),
+        WindowRef::Named(NamedBase::Parent, sel) => at(&tree.same_siblings, index(&tree.parent, sel)?),
+        // En un marco de primer nivel, los de la ventana superior son sus hermanos.
+        WindowRef::Named(NamedBase::Top, sel) if page.frame.depth == 1 => at(&tree.same_siblings, index(&tree.top, sel)?),
+        WindowRef::Named(NamedBase::Child(k), sel) => {
+            let i = index(known(Some(tree), &WindowRef::Child(*k))?, sel)?;
+            tree.same_grandchildren.iter().find(|g| g.0 == *k && g.1.0 == i).map(|g| g.1.1)
+        }
+        _ => None,
+    }
+}
+
+/// El marco del elemento `n` ya muestra un documento del agente.
+pub(crate) fn member_loaded(cx: &Cx, n: NodeId) -> bool {
+    member_page(cx, &WindowRef::Child(frame_key(n))).is_some_and(|p| rsm_webapi_core::agent::member(cx, p).is_some())
+}
+
+/// El global del documento del agente al que apunta `r`, si lo es y sigue ahi.
+pub(crate) fn member_global(cx: &Cx, rt: &Runtime, r: &WindowRef) -> Option<Value> {
+    let m = rsm_webapi_core::agent::member(cx, member_page(cx, r)?)?;
+    rt.realm_global(m.realm)
+}
+
+/// La ventana `r` muestra un documento del agente de este.
+fn same_origin(cx: &Cx, r: &WindowRef) -> bool {
+    member_page(cx, r).is_some_and(|p| rsm_webapi_core::agent::member(cx, p).is_some())
 }
 
 fn depth(cx: &Cx) -> u8 {
@@ -324,6 +360,14 @@ fn canonical(cx: &Cx, r: WindowRef) -> Option<WindowRef> {
 /// Objeto de otra ventana; siempre el mismo para la misma ventana.
 pub(crate) fn remote(cx: &Cx, rt: &mut Runtime, r: WindowRef) -> HostResult {
     let Some(r) = canonical(cx, r) else { return Ok(rt.global_object()) };
+    // Un documento del agente es su ventana de verdad.
+    if let Some(global) = member_global(cx, rt, &r) {
+        return Ok(global);
+    }
+    // Uno que ya no esta no se nombra de otra manera (`source` de un mensaje: nulo).
+    if matches!(r, WindowRef::Member(_)) {
+        return Ok(Value::NULL);
+    }
     if let Some(v) = with(cx, |s| s.remotes.iter().find(|x| x.0 == r).map(|x| x.1.get(rt))) {
         return Ok(v);
     }
@@ -356,17 +400,23 @@ pub fn is_proxy(cx: &Cx, rt: &mut Runtime, v: Value) -> bool {
 /// `window.parent` y `window.top`.
 #[doc(hidden)] // para rsm-webapi
 pub fn parent(cx: &Cx, rt: &mut Runtime) -> HostResult {
+    if cx.dead.get() {
+        return Ok(Value::NULL);
+    }
     if let Some(p) = crate::blank::parent(cx, rt) {
         return Ok(p);
     }
-    remote(cx, rt, WindowRef::Parent)
+    seen_by_caller(cx, rt, WindowRef::Parent)
 }
 #[doc(hidden)] // para rsm-webapi
 pub fn top(cx: &Cx, rt: &mut Runtime) -> HostResult {
+    if cx.dead.get() {
+        return Ok(Value::NULL);
+    }
     if let Some(t) = crate::blank::top(cx, rt) {
         return t;
     }
-    remote(cx, rt, WindowRef::Top)
+    seen_by_caller(cx, rt, WindowRef::Top)
 }
 
 fn is_frame_element(cx: &Cx, n: NodeId) -> bool {
@@ -380,11 +430,68 @@ pub fn content_window(cx: &Cx, rt: &mut Runtime, n: NodeId) -> HostResult {
     if !is_frame_element(cx, n) {
         return Ok(Value::NULL);
     }
+    // El documento del agente que ya cargo en el marco.
+    if let Some(global) = member_global(cx, rt, &WindowRef::Child(frame_key(n))) {
+        return Ok(global);
+    }
     // Mientras muestra su documento inicial, la ventana de verdad.
     if let Some(c) = crate::blank::child(cx, rt, n)? {
         return Ok(rt.realm_global(c.realm).unwrap_or(Value::NULL));
     }
-    remote(cx, rt, WindowRef::Child(frame_key(n)))
+    seen_by_caller(cx, rt, WindowRef::Child(frame_key(n)))
+}
+
+/// La ventana `r` de este documento, para quien la pide. A otro documento del agente, si no es
+/// de los suyos, se le da su propio objeto de esa ventana: el mismo que ve por su cuenta, y lo
+/// que mande por el sale en su nombre.
+fn seen_by_caller(cx: &Cx, rt: &mut Runtime, r: WindowRef) -> HostResult {
+    let caller = rt.caller_realm();
+    if Some(caller) != cx.realm.get()
+        && let Some(there) = canonical(cx, r.clone())
+        && member_global(cx, rt, &there).is_none()
+        && let Some((registry, mine)) = rsm_webapi_core::agent::of(cx)
+        && let Some((page, theirs)) = registry.window(caller)
+        && page != mine
+        && let Some(named) = renamed(cx, mine, &theirs, &there)
+    {
+        return rsm_webapi_core::blank::in_realm(rt, caller, |rt| remote(&theirs, rt, named));
+    }
+    remote(cx, rt, r)
+}
+
+/// La referencia que en el documento `theirs` nombra la ventana `r` del documento `cx`, de la
+/// pagina `mine`; `None` si desde alli no hay como nombrarla.
+fn renamed(cx: &Cx, mine: u32, theirs: &Cx, r: &WindowRef) -> Option<WindowRef> {
+    match r {
+        WindowRef::Top => Some(WindowRef::Top),
+        // Entre hermanos, el padre es el mismo.
+        WindowRef::Parent => {
+            let page = theirs.page.borrow();
+            page.frame.tree.as_ref()?.same_siblings.iter().any(|s| s.1 == mine).then_some(WindowRef::Parent)
+        }
+        WindowRef::Child(key) => {
+            let at = {
+                let d = cx.doc();
+                let mut frames = d.descendants(d.root()).filter(|n| d.element(*n).is_some_and(hosts_frame));
+                frames.position(|n| frame_key(n) == *key)?
+            };
+            let base = {
+                let page = theirs.page.borrow();
+                let tree = page.frame.tree.as_ref()?;
+                if page.frame.depth == 1 && tree.same_top == Some(mine) {
+                    WindowRef::Top
+                } else if tree.same_parent.map(|p| p.0) == Some(mine) {
+                    WindowRef::Parent
+                } else if tree.same_top == Some(mine) {
+                    WindowRef::Top
+                } else {
+                    WindowRef::Child(tree.same_children.iter().find(|c| c.1 == mine)?.0)
+                }
+            };
+            child_at(theirs, &base, at).flatten()
+        }
+        _ => None,
+    }
 }
 
 /// `postMessage` a `target`; la llamada trae mensaje, destino u opciones, transferidos y cuantos
@@ -453,6 +560,14 @@ pub fn receive(cx: &Cx, rt: &mut Runtime, source: WindowRef, origin: &str, items
             return Ok(());
         }
     };
+    // Quien escribe desde un marco propio ya muestra otra cosa que el documento inicial, aunque
+    // no haya terminado de cargar: su `source` tiene que ser el `contentWindow` del marco.
+    if let WindowRef::Child(key) = source {
+        let shown = cx.doc().node_at(key as usize).filter(|&n| is_frame_element(cx, n));
+        if let Some(n) = shown {
+            cx.page.borrow_mut().frame.loaded.insert(n);
+        }
+    }
     let src = remote(cx, rt, source)?;
     rsm_webapi_core::eventloop::deliver_message_ports(cx, rt, g, v, origin, src, &ports)
 }

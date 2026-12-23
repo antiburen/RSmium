@@ -296,11 +296,22 @@ const HELPER_NAMES: &[&str] = &[
     "bufferLen",
 ];
 
-/// Instala una ventana (clases, global y estado) en el realm activo de `rt`. `terminate` es el
-/// valor de terminacion del runtime si ya se conoce (lo calcula la primera ventana).
+/// Que sitio ocupa en su runtime la ventana que se instala. Las que no son la primera traen el
+/// valor de terminacion, que es del runtime y lo calcula aquella.
+#[derive(Clone, Copy)]
 #[doc(hidden)] // interno de rsm-webapi
-pub fn install(rt: &mut Runtime, host: Box<dyn Host>, o: &WindowOptions, doc: DocSlot, worker: bool, terminate: Option<Value>) -> Result<Rc<Cx>, String> {
-    let blank = terminate.is_some();
+pub enum Install {
+    First,
+    /// Otro documento del agente, en su propio realm.
+    Member(Value),
+    /// El documento inicial en blanco de un marco.
+    Blank(Value),
+}
+
+/// Instala una ventana (clases, global y estado) en el realm activo de `rt`.
+#[doc(hidden)] // interno de rsm-webapi
+pub fn install(rt: &mut Runtime, host: Box<dyn Host>, o: &WindowOptions, doc: DocSlot, worker: bool, join: Install) -> Result<Rc<Cx>, String> {
+    let blank = matches!(join, Install::Blank(_));
     let url = Url::parse(&o.url).or_else(|_| Url::parse("about:blank")).map_err(|e| e.to_string())?;
     let mut page = PageState::new(url);
     page.referrer = o.referrer.clone();
@@ -327,9 +338,9 @@ pub fn install(rt: &mut Runtime, host: Box<dyn Host>, o: &WindowOptions, doc: Do
 
     // Valor de terminacion (no capturable por el script). Es del runtime: una ventana en otro
     // realm del mismo runtime reutiliza el de la primera.
-    let terminate = match terminate {
-        Some(t) => t,
-        None => {
+    let terminate = match join {
+        Install::Member(t) | Install::Blank(t) => t,
+        Install::First => {
             let term = Rc::new(std::cell::Cell::new(Value::UNDEFINED));
             let t2 = term.clone();
             let ih = rt.interrupt_handle();
@@ -400,7 +411,7 @@ pub fn install(rt: &mut Runtime, host: Box<dyn Host>, o: &WindowOptions, doc: Do
         // El `notify` de un worker despierta el bucle de la ventana para sus `Atomics.waitAsync`
         // (los workers ponen el suyo).
         if !worker
-            && !blank
+            && matches!(join, Install::First)
             && let Some(s) = cx.host().thread_services()
         {
             rt.set_async_waker(std::sync::Arc::new(move || s.wake()));

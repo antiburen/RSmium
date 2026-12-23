@@ -839,6 +839,7 @@ fn window_ref(w: e::WindowRef) -> p::WindowRef {
         e::WindowRef::Opener => p::WindowRef::Opener {},
         e::WindowRef::Popup(key) => p::WindowRef::Popup { key },
         e::WindowRef::Window(id) => p::WindowRef::Window { id },
+        e::WindowRef::Member(page) => p::WindowRef::Member { page },
         e::WindowRef::Named(base, sel) => {
             use p::window_base as b;
             let (base, id) = match base {
@@ -1124,6 +1125,30 @@ impl PageEngine for Engine {
             self.page.set_reduced_motion(&mut Bridge(host), env.reduced_motion);
         }
         self.environment = env;
+    }
+    fn share(&mut self, page: p::PageId) -> Option<rsm_webapi::Agent> {
+        self.page.share(page)
+    }
+    fn lend_agent(&mut self, agent: &mut Option<rsm_webapi::Agent>, page: p::PageId) {
+        if let Some(a) = agent.take() {
+            self.page.lend_agent(a, page);
+        }
+    }
+    fn return_agent(&mut self, agent: &mut Option<rsm_webapi::Agent>) {
+        if let Some(a) = self.page.return_agent() {
+            *agent = Some(a);
+        }
+    }
+    fn lend_peer(&mut self) {
+        self.page.lend_peer();
+    }
+    fn return_peer(&mut self, host: &mut dyn EngineHost, now: Instant) -> Option<Instant> {
+        let at = self.page.return_peer(now);
+        // Lo que su ventana pidio a los servicios (almacenamiento, cookies) sale ya. Sin despertar
+        // al bucle: con `at` ya sabe cuando volver, y despertar a todas en cada devolucion no
+        // acabaria nunca.
+        self.flush(host);
+        at
     }
     fn unload_document(&mut self, host: &mut dyn EngineHost) {
         // Con los servicios aun del documento que se va: sus oyentes ven sus propios datos.
@@ -1571,6 +1596,7 @@ fn incoming_ref(r: p::WindowRef) -> Option<e::WindowRef> {
         p::WindowRef::Opener {} => e::WindowRef::Opener,
         p::WindowRef::Popup { key } => e::WindowRef::Popup(key),
         p::WindowRef::Window { id } => e::WindowRef::Window(id),
+        p::WindowRef::Member { page } => e::WindowRef::Member(page),
     })
 }
 

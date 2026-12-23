@@ -336,6 +336,9 @@ wire_enum! {
         Popup = 7 { key: u32 },
         /// Otra ventana de su grupo, por el identificador que le dio el navegador (`e.source`).
         Window = 8 { id: u32 },
+        /// Un documento del mismo agente (ver `ScriptContext::agent`), por su pagina: el navegador
+        /// solo lo admite si de verdad comparten agente.
+        Member = 9 { page: PageId },
     }
 }
 

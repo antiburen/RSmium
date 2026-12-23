@@ -658,7 +658,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         )
         .getter("defaultView", |cx, rt, call| {
             let doc = this_doc(cx, rt, call)?;
-            Ok(if doc == cx.doc().root() { rt.global_object() } else { Value::NULL })
+            Ok(if doc == cx.doc().root() && !cx.dead.get() { rt.global_object() } else { Value::NULL })
         })
         .accessor(
             "location",
