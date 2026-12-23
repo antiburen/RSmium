@@ -182,6 +182,9 @@ const PDF_TOO_BIG: &Text
 const PIN: &Text
 const PIP_TITLE: &Text
 const POINTER_EXIT: &Text
+const PROFILE_BUSY: &Text
+const PROFILE_HUNG: &Text
+const PROFILE_OLDER: &Text
 const PROTOCOL: &Text
 const PROV_BANNER: &Text
 const PROV_INCOMPLETE: &Text

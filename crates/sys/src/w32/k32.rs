@@ -459,6 +459,7 @@ unsafe extern "system" {
     pub fn DeleteProcThreadAttributeList(list: *mut c_void);
     pub fn ResumeThread(h: HANDLE) -> u32;
     pub fn TerminateProcess(h: HANDLE, code: u32) -> BOOL;
+    pub fn QueryFullProcessImageNameW(h: HANDLE, flags: u32, name: *mut u16, len: *mut u32) -> BOOL;
     pub fn GetExitCodeProcess(h: HANDLE, code: *mut u32) -> BOOL;
     pub fn GetProcessId(h: HANDLE) -> u32;
     pub fn CreateJobObjectW(sa: *const SECURITY_ATTRIBUTES, name: *const u16) -> HANDLE;

@@ -29,6 +29,7 @@
 //! paginas en este modo; nunca el del sistema),
 //! `memoria <archivo>`, `informe <archivo>`, `titulo <archivo>`, `gpu <archivo>` (estado del proceso de GPU y como
 //! presenta cada ventana), `gpu_matar` (lo termina como si fallara), `descartar <pestana>`, `cerrar_ventana`, `salir`.
+//! `colgar <archivo>` escribe el archivo y deja la interfaz bloqueada;
 //! `enfocar` cuenta la ventana como la ultima usada; `orden fijar` fija (o suelta) la pestana activa; `pestanas <archivo>` anota las de cada ventana
 //! `esperar_sesion <s> <pestanas>` espera a que la sesion guardada sea esa y `esperar_pestanas`,
 //! a que lo sean las ventanas abiertas (de cada pestana la consulta o el host, `^` fijada y `*`
@@ -1045,6 +1046,11 @@ impl Runner {
                     }
                 }
                 "cerrar_ventana" => app.exec(el, w, Cmd::CloseWindow),
+                "colgar" => {
+                    // `colgar <archivo>`: lo escribe y deja de atender a nadie, como colgado.
+                    let _ = std::fs::write(self.path(rest), b"");
+                    std::thread::sleep(Duration::from_secs(600));
+                }
                 // Como si Windows le diera el foco (las pruebas no activan ventanas).
                 "enfocar" => app.window_event(el, w, WindowEvent::Focused(true)),
                 "tema" => {

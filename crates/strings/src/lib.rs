@@ -392,8 +392,19 @@ pub const SET_SEARCH_HINT: &Text = &Text::new(
 );
 pub const SET_STARTUP: &Text = &Text::new("Al iniciar", "On startup");
 pub const STARTUP_NEW_TAB: &Text = &Text::new("Abrir la página Nueva pestaña", "Open the New tab page");
-pub const STARTUP_CONTINUE: &Text =
-    &Text::new("Seguir donde lo dejaste (las pestañas se cargan al seleccionarlas)", "Continue where you left off (tabs load when you select them)");
+pub const STARTUP_CONTINUE: &Text = &Text::new("Seguir donde lo dejaste", "Continue where you left off");
+pub const PROFILE_HUNG: &Text = &Text::new(
+    "El navegador ya está abierto pero no responde. ¿Cerrarlo y volver a abrirlo?",
+    "The browser is already open but is not responding. Close it and open it again?",
+);
+pub const PROFILE_OLDER: &Text = &Text::new(
+    "Hay abierta una versión anterior del navegador, que no puede compartir tus datos con esta. Ciérrala y pulsa Reintentar.",
+    "An older version of the browser is open and cannot share your data with this one. Close it, then press Retry.",
+);
+pub const PROFILE_BUSY: &Text = &Text::new(
+    "El navegador ya está abierto y no responde. Ciérralo (si hace falta, desde el Administrador de tareas) y vuelve a intentarlo.",
+    "The browser is already open and is not responding. Close it (from Task Manager if needed) and try again.",
+);
 pub const SET_DOWNLOAD_DIR: &Text = &Text::new("Ubicación", "Location");
 pub const SET_ASK_DOWNLOAD: &Text =
     &Text::new("Preguntar dónde se guardará cada archivo antes de descargarlo", "Ask where to save each file before downloading");

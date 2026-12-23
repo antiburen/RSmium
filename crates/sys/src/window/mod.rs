@@ -18,6 +18,7 @@ mod types;
 
 pub use types::*;
 
+use crate::process::{Process, ProcessAccess};
 use crate::w32::gui::{self, Dwm, Gdi32, HDC, Imm32, POINT, RECT, Shell32, User32};
 use crate::w32::{self, HANDLE, HWND, k32};
 use std::cell::{Cell, RefCell};
@@ -25,7 +26,7 @@ use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::io;
 use std::os::windows::ffi::OsStringExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -620,35 +621,98 @@ unsafe extern "system" fn loop_proc(hwnd: HWND, msg: u32, wp: usize, lp: isize) 
     unsafe { (u.DefWindowProcW)(hwnd, msg, wp, lp) }
 }
 
+/// Los bucles de cualquier proceso, con su identificador de proceso.
+fn loops(u: &User32, name: Option<&str>) -> impl Iterator<Item = (HWND, u32)> {
+    let (cls, title) = (class_name(CLASS_LOOP), name.map(class_name));
+    top_windows(u, HWND_MESSAGE, cls, title)
+}
+
+/// Las ventanas hijas de `parent` de una clase (y, si se da, con ese titulo), con su proceso.
+fn top_windows(u: &User32, parent: HWND, cls: Vec<u16>, title: Option<Vec<u16>>) -> impl Iterator<Item = (HWND, u32)> {
+    let mut after = std::ptr::null_mut();
+    std::iter::from_fn(move || {
+        let title = title.as_ref().map_or(std::ptr::null(), Vec::as_ptr);
+        // SAFETY: cadenas terminadas en NUL; `after` es nulo o una ventana devuelta antes.
+        after = unsafe { (u.FindWindowExW)(parent, after, cls.as_ptr(), title) };
+        if after.is_null() {
+            return None;
+        }
+        let mut pid = 0;
+        // SAFETY: `pid` es escribible; con una ventana que ya no existe falla sin efecto.
+        unsafe { (u.GetWindowThreadProcessId)(after, &mut pid) };
+        Some((after, pid))
+    })
+    // Por si el sistema devolviera un ciclo.
+    .take(4096)
+}
+
 /// Envia `data` al bucle de otro proceso que escucha con ese `name` (ver [`EventLoop::listen`]) y
-/// le deja pasar al primer plano. Espera como mucho `wait` a que lo recoja; error si no hay ninguno
-/// o no lo acepta.
+/// le deja pasar al primer plano. Espera como mucho `wait` a que lo recoja. Errores: `NotFound` si
+/// no hay ninguno, `TimedOut` si no contesta (esta colgado) y `ConnectionRefused` si no lo acepta.
 pub fn send_to_loop(name: &str, data: &[u8], wait: Duration) -> io::Result<()> {
     if data.len() > MAX_LOOP_MESSAGE {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "mensaje demasiado grande"));
     }
     let u = User32::get()?;
-    let (cls, title) = (class_name(CLASS_LOOP), class_name(name));
-    // SAFETY: cadenas terminadas en NUL.
-    let hwnd = unsafe { (u.FindWindowExW)(HWND_MESSAGE, std::ptr::null_mut(), cls.as_ptr(), title.as_ptr()) };
-    if hwnd.is_null() {
+    let Some((hwnd, pid)) = loops(u, Some(name)).next() else {
         return Err(io::Error::new(io::ErrorKind::NotFound, "nadie escucha con ese nombre"));
-    }
-    let mut pid = 0;
-    // SAFETY: `pid` es escribible; con una ventana que ya no existe las dos fallan sin efecto.
-    unsafe {
-        (u.GetWindowThreadProcessId)(hwnd, &mut pid);
-        (u.AllowSetForegroundWindow)(pid);
-    }
+    };
+    // SAFETY: llamada sin punteros.
+    unsafe { (u.AllowSetForegroundWindow)(pid) };
     let copy = gui::COPYDATASTRUCT { dwData: MESSAGE_MARK, cbData: data.len() as u32, lpData: data.as_ptr().cast() };
     let ms = u32::try_from(wait.as_millis()).unwrap_or(u32::MAX);
     let mut answer = 0;
     // SAFETY: `copy` y `data` viven durante la llamada, que es sincrona; `answer` es escribible.
     let sent = unsafe { (u.SendMessageTimeoutW)(hwnd, WM_COPYDATA, 0, std::ptr::from_ref(&copy) as isize, SMTO_ABORTIFHUNG, ms, &mut answer) };
-    if sent == 0 || answer != 1 {
+    if sent == 0 {
+        let error = io::Error::last_os_error();
+        // Con la ventana ahi y sin ser que Windows lo prohiba (`ERROR_ACCESS_DENIED`), es que no
+        // contesta: a uno ya dado por colgado se le contesta asi sin decir por que.
+        // SAFETY: solo consulta.
+        if error.raw_os_error() != Some(5) && unsafe { (u.IsWindow)(hwnd) } != 0 {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "no contesta"));
+        }
+        return Err(error);
+    }
+    if answer != 1 {
         return Err(io::Error::new(io::ErrorKind::ConnectionRefused, "no se ha aceptado el mensaje"));
     }
     Ok(())
+}
+
+/// Termina el proceso dueno del bucle que escucha con ese `name`, solo si ejecuta `exe`, y espera
+/// a que acabe. Para un navegador colgado que el usuario pide cerrar.
+pub fn end_loop_owner(name: &str, exe: &Path) -> io::Result<()> {
+    let u = User32::get()?;
+    let Some((_, pid)) = loops(u, Some(name)).next() else {
+        return Err(io::Error::new(io::ErrorKind::NotFound, "nadie escucha con ese nombre"));
+    };
+    let process = Process::open(pid, ProcessAccess::Manage)?;
+    let same = |p: &Path| std::fs::canonicalize(p).map(|p| p.to_string_lossy().to_lowercase());
+    if pid == crate::process::current_pid() || same(&process.image_path()?)? != same(exe)? {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "no es este programa"));
+    }
+    process.terminate(Duration::from_secs(20))
+}
+
+/// Si hay otro proceso con una ventana principal a la vista, ningun bucle que escuche y un
+/// ejecutable llamado como alguno de `exe_names`: un navegador de una version que no se anunciaba.
+pub fn silent_browser_running(exe_names: &[&str]) -> bool {
+    let Ok(u) = User32::get() else { return false };
+    let listening: Vec<u32> = loops(u, None)
+        // SAFETY: solo consulta.
+        .filter(|&(h, _)| unsafe { (u.GetWindowTextLengthW)(h) } > 0)
+        .map(|(_, pid)| pid)
+        .collect();
+    let me = crate::process::current_pid();
+    top_windows(u, std::ptr::null_mut(), class_name(CLASS_MAIN), None).any(|(h, pid)| {
+        // SAFETY: solo consulta.
+        if pid == me || listening.contains(&pid) || unsafe { (u.IsWindowVisible)(h) } == 0 {
+            return false;
+        }
+        let image = Process::open(pid, ProcessAccess::QueryLimited).and_then(|p| p.image_path());
+        image.is_ok_and(|p| p.file_name().is_some_and(|n| exe_names.iter().any(|x| n.eq_ignore_ascii_case(x))))
+    })
 }
 
 // ---------------------------------------------------------------------------------------

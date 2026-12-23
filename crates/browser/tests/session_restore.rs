@@ -11,6 +11,7 @@ use rsmium::profile::Profile;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 #[test]
@@ -38,13 +39,19 @@ fn args(entry: &str) -> Vec<std::ffi::OsString> {
     [entry, "--exact", "--test-threads=1", "-q"].iter().map(Into::into).collect()
 }
 
-fn server() -> u16 {
+/// Las consultas pedidas al servidor, en orden.
+type Asked = Arc<Mutex<Vec<String>>>;
+
+fn server() -> (u16, Asked) {
     const PAGE: &str = "<!doctype html><title>lista</title>";
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = l.local_addr().unwrap().port();
+    let asked: Asked = Arc::default();
+    let log = asked.clone();
     std::thread::spawn(move || {
         for s in l.incoming() {
             let Ok(mut s) = s else { continue };
+            let log = log.clone();
             std::thread::spawn(move || {
                 let mut buf = Vec::new();
                 let mut b = [0u8; 4096];
@@ -55,6 +62,9 @@ fn server() -> u16 {
                             Ok(n) => buf.extend_from_slice(&b[..n]),
                         }
                     }
+                    if let Some(q) = String::from_utf8_lossy(&buf).split_whitespace().nth(1).and_then(|p| p.strip_prefix("/?")) {
+                        log.lock().unwrap().push(q.to_string());
+                    }
                     buf.clear();
                     let out = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\r\n{PAGE}", PAGE.len());
                     if s.write_all(out.as_bytes()).is_err() {
@@ -64,13 +74,14 @@ fn server() -> u16 {
             });
         }
     });
-    port
+    (port, asked)
 }
 
 /// Un perfil propio y el servidor de sus paginas.
 struct Browser {
     dir: PathBuf,
     port: u16,
+    asked: Asked,
 }
 
 impl Browser {
@@ -78,7 +89,13 @@ impl Browser {
         let dir = std::env::temp_dir().join(format!("rsmium-sesion-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        Browser { dir, port: server() }
+        let (port, asked) = server();
+        Browser { dir, port, asked }
+    }
+
+    /// Lo que se ha pedido al servidor desde la llamada anterior.
+    fn take_asked(&self) -> Vec<String> {
+        std::mem::take(&mut self.asked.lock().unwrap())
     }
 
     /// Carga la pagina `n` en la pestana activa.
@@ -255,6 +272,18 @@ fn closing_the_last_tab_leaves_nothing_to_restore() {
     b.remove();
 }
 
+/// Espera (como mucho diez minutos) a que aparezca el archivo que escribe otro proceso.
+fn wait_for(file: &Path, mut alive: impl FnMut() -> bool) -> bool {
+    let ceiling = Instant::now() + Duration::from_secs(600);
+    while !file.exists() {
+        if !alive() || Instant::now() > ceiling {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    true
+}
+
 /// Variable con la carpeta de la sesion que otro proceso va a cortar.
 const CUT: &str = "RSM_PRUEBA_CORTE";
 
@@ -286,16 +315,7 @@ fn a_cut_browser_comes_back_as_it_was() {
     .concat();
     std::fs::write(b.dir.join("guion.txt"), script).unwrap();
     let mut child = another_process("cut_session_child", &[(CUT, b.dir.as_os_str())]);
-    let ceiling = Instant::now() + Duration::from_secs(600);
-    let ready = loop {
-        if b.dir.join("listo.txt").exists() {
-            break true;
-        }
-        if !matches!(child.try_wait(), Ok(None)) || Instant::now() > ceiling {
-            break false;
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    };
+    let ready = wait_for(&b.dir.join("listo.txt"), || matches!(child.try_wait(), Ok(None)));
     let _ = child.kill();
     let _ = child.wait();
     let log = std::fs::read_to_string(b.dir.join("prueba.log")).unwrap_or_default();
@@ -397,5 +417,117 @@ fn another_start_hands_over_to_the_running_browser() {
     });
     b.run(&script);
     others.join().unwrap();
+    b.remove();
+}
+
+#[test]
+fn restoring_loads_the_tab_in_front_and_the_rest_when_selected() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let b = Browser::new("carga");
+    b.run(&[b.tabs(&["a", "b", "c"]), "tecla ctrl+2\nsalir\n".into()].concat());
+    b.take_asked();
+    let loaded = "esperar_carga\nesperar_titulo lista 180\n";
+    b.run(&[loaded, "salir\n"].concat());
+    assert_eq!(b.take_asked(), ["b"]);
+    b.run(&[loaded, "tecla ctrl+3\n", loaded, "salir\n"].concat());
+    assert_eq!(b.take_asked(), ["b", "c"]);
+    // Con una direccion delante, la que estaba activa espera a que se elija.
+    b.start(&[loaded, "salir\n"].concat(), false, &["x"]);
+    assert_eq!(b.take_asked(), ["x"]);
+    b.remove();
+}
+
+#[test]
+fn after_a_crash_while_loading_nothing_loads_by_itself() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let b = Browser::new("marca");
+    b.run(&[b.tabs(&["a"]), "salir\n".into()].concat());
+    b.take_asked();
+    // La marca que deja quien se cae mientras carga lo restaurado.
+    let marker = b.dir.join("perfil").join("restaurando");
+    std::fs::write(&marker, b"").unwrap();
+    b.run("informe informe.txt\npestanas pestanas.txt\nsalir\n");
+    let report = std::fs::read_to_string(b.dir.join("informe.txt")).unwrap();
+    assert!(report.contains("vista=Unloaded"), "{report}");
+    assert_eq!(b.take_asked(), [""; 0]);
+    // Y la siguiente vez vuelve a cargar; con la carga acabada no queda marca.
+    b.run("esperar_carga\nesperar_titulo lista 180\nsalir\n");
+    assert_eq!(b.take_asked(), ["a"]);
+    assert!(!marker.exists());
+    b.remove();
+}
+
+#[test]
+fn a_hung_browser_is_only_closed_if_the_user_asks() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let b = Browser::new("colgado");
+    std::fs::write(b.dir.join("guion.txt"), [b.tabs(&["a"]), "esperar_sesion 60 a*\ncolgar listo.txt\n".into()].concat()).unwrap();
+    std::fs::write(b.dir.join("segundo.txt"), "pestanas pestanas.txt\nsalir\n").unwrap();
+    let mut hung = another_process("cut_session_child", &[(CUT, b.dir.as_os_str())]);
+    let ready = wait_for(&b.dir.join("listo.txt"), || matches!(hung.try_wait(), Ok(None)));
+    let start = |answer| {
+        let opts = Options { handoff_in_test: true, profile_answer: Some(answer), ..options(&b.dir, "segundo.txt") };
+        rsmium::app::run(opts, Instant::now())
+    };
+    // No quiere cerrarlo: este no se abre y el otro sigue.
+    let declined = ready.then(|| start(false));
+    let spared = matches!(hung.try_wait(), Ok(None));
+    // Quiere: el colgado se cierra y este ocupa su sitio, con la sesion.
+    let accepted = ready.then(|| start(true));
+    let closed = !matches!(hung.try_wait(), Ok(None));
+    let _ = hung.kill();
+    let _ = hung.wait();
+    assert_eq!((ready, declined, spared, accepted, closed), (true, Some(5), true, Some(0), true));
+    assert_eq!(std::fs::read_to_string(b.dir.join("pestanas.txt")).unwrap().trim_end(), "a*");
+    b.remove();
+}
+
+/// Variable con la carpeta del navegador que hace de version anterior.
+const OLDER: &str = "RSM_PRUEBA_ANTERIOR";
+
+/// Un navegador como los de antes: una ventana a la vista y sin anunciarse. Sin la variable no hace
+/// nada.
+#[test]
+fn older_browser_child() {
+    use rsm_sys::window::{Event, EventLoop, Window, WindowAttributes};
+    let Some(dir) = std::env::var_os(OLDER).map(PathBuf::from).filter(|_| !sandbox::is_sandboxed_child()) else { return };
+    let el = EventLoop::new().unwrap();
+    let attrs = WindowAttributes { title: "anterior".into(), size: (200, 120), position: Some((40, 40)), visible: true, activate: false, ..Default::default() };
+    let _window = Window::new(&el, &attrs).unwrap();
+    el.set_timer(Duration::from_millis(50)).unwrap();
+    std::fs::write(dir.join("listo.txt"), b"").unwrap();
+    let ceiling = Instant::now() + Duration::from_secs(600);
+    el.run(|ev| {
+        if matches!(ev, Event::Timer(_)) && (dir.join("fin.txt").exists() || Instant::now() > ceiling) {
+            el.exit();
+        }
+    })
+    .unwrap();
+}
+
+#[test]
+fn the_profile_is_not_shared_with_an_older_browser_left_open() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let b = Browser::new("anterior");
+    std::fs::write(b.dir.join("segundo.txt"), "salir\n").unwrap();
+    let mut older = another_process("older_browser_child", &[(OLDER, b.dir.as_os_str())]);
+    let ready = wait_for(&b.dir.join("listo.txt"), || matches!(older.try_wait(), Ok(None)));
+    // Como con el perfil de siempre, que es el que las versiones anteriores pueden tener.
+    let start = || {
+        let opts = Options { custom_profile: false, handoff_in_test: true, profile_answer: Some(false), ..options(&b.dir, "segundo.txt") };
+        rsmium::app::run(opts, Instant::now())
+    };
+    let with_it = ready.then(start);
+    std::fs::write(b.dir.join("fin.txt"), b"").unwrap();
+    let _ = older.wait();
+    assert_eq!((ready, with_it, start()), (true, Some(5), 0));
     b.remove();
 }

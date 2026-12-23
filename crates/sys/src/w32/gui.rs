@@ -250,6 +250,8 @@ dll_api! { pub struct User32 from "user32.dll" {
     fn GetWindowThreadProcessId(h: HWND, pid: *mut u32) -> u32;
     fn AllowSetForegroundWindow(pid: u32) -> BOOL;
     fn SetForegroundWindow(h: HWND) -> BOOL;
+    fn GetWindowTextLengthW(h: HWND) -> i32;
+    fn MessageBoxW(owner: HWND, text: *const u16, title: *const u16, flags: u32) -> i32;
     fn SendMessageTimeoutW(h: HWND, m: u32, w: usize, l: isize, flags: u32, ms: u32, result: *mut usize) -> isize;
     fn OpenClipboard(h: HWND) -> BOOL;
     fn CloseClipboard() -> BOOL;

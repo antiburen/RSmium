@@ -4,7 +4,7 @@
 //! recurren a los clasicos.
 
 use super::Window;
-use crate::w32::gui::{Comdlg32, GUID, OPENFILENAMEW, Ole32, Shell32};
+use crate::w32::gui::{Comdlg32, GUID, OPENFILENAMEW, Ole32, Shell32, User32};
 use crate::w32::{HRESULT, HWND, check_hr, wide};
 use std::ffi::{OsString, c_void};
 use std::io;
@@ -71,6 +71,33 @@ fn run(owner: Option<&Window>, title: &str, filters: &[FileFilter], initial: &st
         return if err == 0 { Ok(None) } else { Err(io::Error::other(format!("dialogo comun 0x{err:x}"))) };
     }
     Ok(Some(buf))
+}
+
+/// Botones de un aviso.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Buttons {
+    /// Si y No; No por omision.
+    YesNo,
+    /// Reintentar y Cancelar.
+    RetryCancel,
+    Ok,
+}
+
+/// Aviso sin ventana propietaria, delante de las demas. `true` si se responde Si o Reintentar.
+pub fn message(title: &str, text: &str, buttons: Buttons) -> bool {
+    const MB_ICONWARNING: u32 = 0x30;
+    const MB_SETFOREGROUND: u32 = 0x1_0000;
+    const MB_DEFBUTTON2: u32 = 0x100;
+    let flags = match buttons {
+        Buttons::Ok => 0,
+        Buttons::YesNo => 0x4 | MB_DEFBUTTON2,
+        Buttons::RetryCancel => 0x5,
+    };
+    let Ok(u) = User32::get() else { return false };
+    let (text, title) = (zstr(text), zstr(title));
+    // SAFETY: cadenas terminadas en NUL que viven durante la llamada.
+    let answer = unsafe { (u.MessageBoxW)(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), flags | MB_ICONWARNING | MB_SETFOREGROUND) };
+    matches!(answer, 4 | 6)
 }
 
 /// Dialogo de abrir. Vacio si el usuario cancela.

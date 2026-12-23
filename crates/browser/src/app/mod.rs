@@ -120,6 +120,9 @@ pub struct Options {
     /// Pruebas: este arranque, aun con guion, le pasa lo pedido al navegador que ya tenga el
     /// perfil.
     pub handoff_in_test: bool,
+    /// Pruebas: lo que responde el usuario si el perfil esta ocupado (cerrar el navegador colgado,
+    /// reintentar). Con guion nunca se ensena el aviso: sin esto, no.
+    pub profile_answer: Option<bool>,
     /// `--ua=chrome|propio|minimo` (oculta, para medir): agente de usuario de la red y de las
     /// paginas. Sin ella, el de siempre.
     pub user_agent: Option<crate::identity::UaVariant>,
@@ -297,6 +300,8 @@ pub struct App {
     pub test: Option<crate::testmode::Runner>,
     fast_timer: Option<TimerId>,
     last_save: Instant,
+    /// La marca `restaurando` mientras cargan las pestanas recien restauradas.
+    restoring: Option<PathBuf>,
     last_mem: Instant,
     low_mem: Option<rsm_sys::system::LowMemoryMonitor>,
     pub exiting: bool,
@@ -395,12 +400,29 @@ pub fn run(opts: Options, started: Instant) -> i32 {
     // Un navegador por perfil. Las pruebas por guion nunca hablan con uno ya abierto.
     let request = Launch { incognito: opts.incognito, urls: opts.urls.clone() };
     let forward = opts.test_script.is_none() || opts.handoff_in_test;
-    let instance = match profile_dir.as_deref().map(|d| crate::instance::claim(d, &request, forward)) {
-        Some(Claim::Forwarded) => return 0,
-        Some(Claim::Unreachable) => {
-            eprintln!("rsmium: el perfil lo tiene abierto otro navegador que no contesta");
-            return 5;
+    // Las versiones publicadas antes de esta no se anunciaban: con el perfil de siempre se mira si
+    // hay una abierta.
+    let own = std::env::current_exe().ok().and_then(|p| Some(p.file_name()?.to_string_lossy().into_owned()));
+    let mut older = Vec::new();
+    if forward && !opts.custom_profile && (opts.test_script.is_none() || opts.profile_answer.is_some()) {
+        older.extend(own.as_deref());
+        if opts.test_script.is_none() {
+            older.push("rsmium.exe");
         }
+    }
+    let ask = |what| {
+        if opts.test_script.is_some() || opts.profile_answer.is_some() {
+            return opts.profile_answer == Some(true);
+        }
+        // En el idioma del navegador; el perfil solo se lee.
+        let settings = profile_dir.as_deref().map(|d| Profile::open(d).settings).unwrap_or_default();
+        let languages = rsm_sys::system::preferred_languages().unwrap_or_default();
+        rsm_strings::set_lang(choose_language(opts.lang, &settings.permissions, &languages));
+        crate::instance::dialog(what)
+    };
+    let instance = match profile_dir.as_deref().map(|d| crate::instance::claim(d, &request, forward, &older, &ask)) {
+        Some(Claim::Forwarded) => return 0,
+        Some(Claim::NotOpened) => return 5,
         Some(Claim::Run(guard)) => guard,
         None => None,
     };
@@ -525,6 +547,7 @@ pub fn run(opts: Options, started: Instant) -> i32 {
         test: None,
         fast_timer: None,
         last_save: Instant::now(),
+        restoring: None,
         last_mem: Instant::now(),
         low_mem: rsm_sys::system::LowMemoryMonitor::new().ok(),
         exiting: false,
@@ -778,6 +801,9 @@ impl App {
                 win.damage(rsm_gfx::Rect::new(0.0, 0.0, win.layout.w, window::STRIP_H));
             }
         }
+        if !loading && let Some(m) = self.restoring.take() {
+            let _ = std::fs::remove_file(m);
+        }
         if self.last_save.elapsed() > Duration::from_secs(5) {
             self.last_save = Instant::now();
             self.save();
@@ -846,6 +872,9 @@ impl App {
 
     fn shutdown(&mut self) {
         self.save();
+        if let Some(m) = self.restoring.take() {
+            let _ = std::fs::remove_file(m);
+        }
         self.clear_on_exit();
         self.s.procs.cache.flush_wait();
         let _ = self.s.normal.client.flush();
@@ -950,12 +979,37 @@ impl App {
             }
         }
         let used = self.windows.iter().enumerate().filter(|(_, w)| w.incognito == incognito).max_by_key(|(_, w)| w.focus_seq);
-        match used.map(|(i, _)| i).filter(|_| restore || !urls.is_empty()) {
+        let opened = match used.map(|(i, _)| i).filter(|_| restore || !urls.is_empty()) {
             Some(w) => {
                 self.add_tabs(w, &urls);
                 Some(w)
             }
             None => self.open_window(el, incognito, urls),
+        };
+        if restore {
+            self.load_restored();
+        }
+        opened
+    }
+
+    /// Carga la pestana delantera de cada ventana recien restaurada, como Chrome. Si la vez
+    /// anterior el navegador cayo mientras lo hacia (queda la marca), no carga nada solo: una
+    /// pagina que lo tumbe no puede impedir que vuelva a arrancar.
+    fn load_restored(&mut self) {
+        let marker = self.s.profile.dir.as_ref().map(|d| d.join("restaurando"));
+        if let Some(m) = &marker {
+            if m.exists() {
+                let _ = std::fs::remove_file(m);
+                return;
+            }
+            let _ = std::fs::write(m, b"");
+        }
+        self.restoring = marker;
+        for w in 0..self.windows.len() {
+            let t = self.windows[w].active;
+            if !self.windows[w].incognito && matches!(self.windows[w].tabs[t].view, View::Unloaded) {
+                self.reload(w, t, false);
+            }
         }
     }
 
@@ -967,7 +1021,7 @@ impl App {
             let tab = &mut self.windows[w].tabs[t];
             tab.pinned = st.pinned;
             tab.commit_entry(Entry { url: url.clone(), title: st.title.clone(), favicon: None, post: false, doc: None }, Transition::Generated, false);
-            // Restauradas sin cargar: ninguna conexion al arrancar.
+            // Sin cargar: las delanteras las carga `load_restored` y las demas, al activarlas.
             tab.view = match Internal::from_url(&url) {
                 Some(i) => View::Internal(i),
                 None => View::Unloaded,

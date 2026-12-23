@@ -142,9 +142,13 @@ No soportado o pendiente:
 - Los enlaces visitados no se guardan entre sesiones.
 - «Continuar donde lo dejaste» vuelve con las ventanas y sus pestañas (URL, título, fijadas, orden y activa), no con su
   historial, scroll, formularios ni cookies de sesión. Las direcciones de la línea de órdenes se abren en pestañas
-  nuevas tras restaurar; con `--incognito` no se restaura ni se toca la sesión.
+  nuevas tras restaurar; con `--incognito` no se restaura ni se toca la sesión. Se carga sola la pestaña delantera de
+  cada ventana y las demás al seleccionarlas; si la vez anterior el navegador cayó mientras cargaba, no carga ninguna.
 - Un navegador por perfil: otro arranque le pasa sus direcciones (o pide una ventana nueva) y termina, como en Chrome.
-  Si el abierto no contesta en 30 s, o tiene más privilegios, el segundo sale sin avisar (Chrome enseña un diálogo).
+  Si el abierto no contesta en 20 s se pregunta si cerrarlo y abrir de nuevo (solo entonces se termina, y solo si es
+  el mismo ejecutable); si no se le puede cerrar (más privilegios, otro ejecutable) se avisa. Las versiones anteriores
+  no toman el perfil ni se anuncian: con el perfil de siempre, si hay una ventana de un `rsmium.exe` que no escucha, se
+  pide cerrarla antes de abrir (también salta, sin necesidad, con una vieja abierta con otro `--perfil`).
 - Accesibilidad con lector de pantalla (UIA) e información emergente.
 - Arrastrar pestañas entre ventanas; carpetas y edición de marcadores.
 - `blob:` y esquemas externos como `mailto:`.

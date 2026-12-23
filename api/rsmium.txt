@@ -154,6 +154,7 @@ app: Options.net_log: Option<PathBuf>
 app: Options.no_client_hints: bool
 app: Options.no_gpu: bool
 app: Options.no_webgl2: bool
+app: Options.profile_answer: Option<bool>
 app: Options.profile_dir: Option<PathBuf>
 app: Options.renderer_env: Vec<(std::ffi::OsString, std::ffi::OsString)>
 app: Options.renderer_launch_failures: u32

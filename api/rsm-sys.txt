@@ -173,10 +173,12 @@ Presenter:: fn new(device: &Device, window: &Window, width: u32, height: u32) ->
 Presenter:: fn present(&self, vsync: bool) -> io::Result<()>
 Presenter:: fn presented(&self) -> io::Result<Texture>
 Presenter:: fn size(&self) -> (u32, u32)
+Process:: fn image_path(&self) -> io::Result<PathBuf>
 Process:: fn memory_usage(&self) -> io::Result<MemoryUsage>
 Process:: fn open(pid: u32, access: ProcessAccess) -> io::Result<Process>
 Process:: fn pid(&self) -> u32
 Process:: fn set_background(&self, background: bool) -> io::Result<()>
+Process:: fn terminate(&self, wait: Duration) -> io::Result<()>
 Program:: fn blit(device: &Device) -> io::Result<Program>
 ReauthPrompt:: fn config(&self) -> io::Result<PromptConfig>
 ReauthPrompt:: fn show(&self, owner: Option<&Window>) -> io::Result<Reauth>
@@ -1119,8 +1121,10 @@ webauthn: struct MakeRequest
 webauthn: struct Owner(pub(crate) usize)
 webauthn: trait Authenticator: Send + Sync + std::fmt::Debug
 window: const MAX_LOOP_MESSAGE: usize
+window: fn end_loop_owner(name: &str, exe: &Path) -> io::Result<()>
 window: fn prefers_reduced_motion() -> bool
 window: fn send_to_loop(name: &str, data: &[u8], wait: Duration) -> io::Result<()>
+window: fn silent_browser_running(exe_names: &[&str]) -> bool
 window: fn visible_window_titles(patterns: &[&str]) -> io::Result<Vec<String>>
 window: fn wait_for_vblank() -> io::Result<()>
 window: fn wheel_scroll_lines() -> u32
@@ -1167,8 +1171,13 @@ window::clipboard: fn set_image(img: &Image) -> io::Result<()>
 window::clipboard: fn set_secret_text(text: &str) -> io::Result<u32>
 window::clipboard: fn set_text(text: &str) -> io::Result<()>
 window::clipboard: struct Contents
+window::dialog: Buttons::Ok
+window::dialog: Buttons::RetryCancel
+window::dialog: Buttons::YesNo
 window::dialog: FileFilter.name: String
 window::dialog: FileFilter.patterns: String
+window::dialog: enum Buttons
+window::dialog: fn message(title: &str, text: &str, buttons: Buttons) -> bool
 window::dialog: fn open_files(owner: Option<&Window>, title: &str, filters: &[FileFilter], multiple: bool) -> io::Result<Vec<PathBuf>>
 window::dialog: fn pick_folder(owner: Option<&Window>, title: &str, initial: Option<&Path>) -> io::Result<Option<PathBuf>>
 window::dialog: fn save_file(owner: Option<&Window>, title: &str, filters: &[FileFilter], suggested_name: &str) -> io::Result<Option<PathBuf>>
