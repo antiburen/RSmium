@@ -257,6 +257,14 @@ fn shown_pseudo(styles: &StyleEngine, node: NodeId, p: PseudoElement) -> Option<
     styles.pseudo_style(node, p).filter(|s| s.layout.display != Display::None)
 }
 
+/// Como Chrome, un `<details>` cerrado tampoco muestra su texto suelto (sus elementos los oculta
+/// la hoja del navegador). Sin `<summary>` entre sus primeros hijos se deja a la vista: aun no hay
+/// uno por defecto con el que abrirlo.
+fn in_closed_details(doc: &Document, parent: Option<NodeId>) -> bool {
+    let Some(p) = parent.filter(|p| doc.element(*p).is_some_and(|e| e.is_html("details") && e.attr("open").is_none())) else { return false };
+    doc.children(p).take(16).any(|c| doc.element(c).is_some_and(|e| e.is_html("summary")))
+}
+
 /// Estilo del `::backdrop` de un elemento de estilo `own`, si tiene que verse.
 fn shown_backdrop(styles: &StyleEngine, node: NodeId, own: &ComputedStyle) -> Option<Rc<ComputedStyle>> {
     if own.top_layer == 0 {
@@ -708,7 +716,7 @@ impl Tree {
         let Source { doc, styles, repl } = src;
         let Some(data) = doc.get(node) else { return };
         let e = match &data.data {
-            NodeData::Text(t) => return self.enter_text(node, t, frames),
+            NodeData::Text(t) => return self.enter_text(node, if in_closed_details(doc, data.parent()) { "" } else { t }, frames),
             NodeData::Element(e) => e,
             _ => return,
         };
@@ -779,7 +787,7 @@ impl Tree {
             return;
         }
         let force = force || realigned || (old != NONE && !same_parent);
-        let natural = if maybe_replaced(e) { repl.natural_size(doc, node, &style) } else { None };
+        let natural = if maybe_replaced(e) && !plain_toggle(e, &style) { repl.natural_size(doc, node, &style) } else { None };
         let in_flex = up_box != NONE && matches!(self.b(up_box).kind, Kind::Flex | Kind::Grid);
         let (kind, flags) = classify(e, &style, natural.is_some(), in_flex, is_root);
         let spilled = depth >= MAX_BOX_DEPTH;

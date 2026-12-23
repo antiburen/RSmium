@@ -43,6 +43,12 @@ fn style_of(st: &ComputedStyle) -> TextStyle {
     rsm_layout::text_style(&st.font, None)
 }
 
+/// Lo que sube y baja la fuente, en pixeles enteros.
+fn ascent_descent(shaper: &TextShaper, st: &ComputedStyle) -> (f32, f32) {
+    let m = shaper.metrics(&style_of(st));
+    (m.ascent.round(), m.descent.round())
+}
+
 /// Alto de linea y linea base dentro de ella.
 fn line(shaper: &TextShaper, st: &ComputedStyle) -> (f32, f32) {
     let m = shaper.metrics(&style_of(st));
@@ -110,7 +116,16 @@ pub(crate) fn natural_size(doc: &Document, n: NodeId, st: &ComputedStyle, shaper
             if rows > 1 {
                 NaturalSize::control(widest.ceil() + 8.0 + 15.0, rows as f32 * (lh + 1.0), Some(base))
             } else {
-                NaturalSize::control(widest.ceil() + 28.0, lh + 2.0, Some(base + 1.0))
+                // Como Chrome, sin el interlineado de la fuente. Con aspecto nativo, ademas, 4 px
+                // delante del texto, 16 para la flecha, 2 mas de alto y sin mirar `line-height`.
+                let auto = st.misc.appearance != Appearance::None;
+                let (a, d) = ascent_descent(shaper, st);
+                let h = match st.font.line_height {
+                    _ if auto => a + d + 2.0,
+                    LineHeight::Normal => a + d,
+                    _ => lh,
+                };
+                NaturalSize::control(widest.ceil() + if auto { 20.0 } else { 0.0 }, h, Some(((h - a - d) / 2.0).floor() + a))
             }
         }
         _ => return None,
@@ -356,12 +371,17 @@ pub(crate) fn paint_content(p: &mut Painter, n: NodeId, kind: Kind, st: &Compute
                 paint_bar(p, track, true, rect.h, total, top);
             } else {
                 let text = picked.first().and_then(|i| list.get(*i)).map_or("", |c| c.label.as_str());
-                label(p, st, text, rect.x + 4.0, mid + base, color);
-                let (cx, cy) = ((rect.right() - 11.0) * p.s, (rect.y + rect.h / 2.0) * p.s);
-                let a = 4.0 * p.s;
-                let mut path = Path::new();
-                path.move_to(cx - a, cy - a / 2.0).line_to(cx + a, cy - a / 2.0).line_to(cx, cy + a / 2.0).close();
-                p.rec.fill_path(path, FillRule::NonZero, color);
+                let auto = st.misc.appearance != Appearance::None;
+                let (up, down) = ascent_descent(&shaper, st);
+                let baseline = rect.y + ((rect.h - up - down) / 2.0).floor() + up;
+                label(p, st, text, rect.x + if auto { 4.0 } else { 0.0 }, baseline, color);
+                if auto {
+                    let (cx, cy) = ((rect.right() - 9.0) * p.s, (rect.y + rect.h / 2.0) * p.s);
+                    let a = 4.0 * p.s;
+                    let mut path = Path::new();
+                    path.move_to(cx - a, cy - a / 2.0).line_to(cx + a, cy - a / 2.0).line_to(cx, cy + a / 2.0).close();
+                    p.rec.fill_path(path, FillRule::NonZero, color);
+                }
             }
             p.rec.pop_to(depth);
         }

@@ -318,7 +318,8 @@ input, select, button, textarea {
   appearance: auto;
 }
 
-input, select, textarea { box-sizing: border-box; }
+/* Como Chrome: los campos de texto miden su contenido; en modo quirks, su caja de borde. */
+select, input[type=search i] { box-sizing: border-box; }
 
 input, select, button, textarea {
   /* Chrome en Windows: Arial de 13.333px. */

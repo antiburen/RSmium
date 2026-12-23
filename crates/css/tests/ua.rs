@@ -220,7 +220,8 @@ fn forms() {
     assert_eq!(v("text", "border-top-style"), "inset");
     assert_eq!(v("text", "background-color"), "rgb(255, 255, 255)");
     assert_eq!(v("text", "cursor"), "text");
-    assert_eq!(v("text", "box-sizing"), "border-box");
+    // Como Chrome: un campo de texto mide su contenido.
+    assert_eq!(v("text", "box-sizing"), "content-box");
     assert_eq!((v("cb", "width"), v("cb", "border-top-width")), ("13px".into(), "0px".into()));
     assert_eq!(v("radio", "border-top-left-radius"), "50%");
     assert_eq!(v("btn", "background-color"), "rgb(239, 239, 239)");

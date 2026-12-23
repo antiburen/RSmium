@@ -4,6 +4,7 @@
 mod common;
 use common::*;
 use rsm_engine::host::*;
+use rsm_gfx::Item;
 
 const BASE: &str = "https://example.test/dir/";
 
@@ -279,4 +280,30 @@ fn svg_size_attributes_are_presentation_hints() {
     assert_eq!(&t.rect("a")[2..], [80.0, 30.0]);
     assert_eq!(t.rect("b")[2], 20.0);
     assert_eq!(&t.rect("c")[2..], [60.0, 30.0]);
+}
+
+/// Una imagen que se ve a dos tamanos a la vez se decodifica para el grande, en cualquier orden,
+/// y se queda quieta: antes cada fotograma deshacia la copia del anterior.
+#[test]
+fn an_image_shown_at_two_sizes_is_sharp_in_both() {
+    let big = "<img src=w.png style='width:520px;height:260px;display:block'>";
+    let small = "<img src=w.png style='width:64px;height:32px;display:block'>";
+    for body in [format!("{big}{small}"), format!("{small}{big}")] {
+        let mut t = Test::new();
+        t.resource(&format!("{BASE}w.png"), "image/png", png(800, 400, [200, 0, 0, 255]));
+        t.load(&format!("<!DOCTYPE html>{body}"));
+        t.settle();
+        t.settle();
+        let list = t.paint();
+        let widths: Vec<u32> = list
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Image { image, .. } => Some(list.images[image.0 as usize].width),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(widths, [520, 520], "{body}");
+        assert!(t.page.idle(), "no queda nada decodificandose: {body}");
+    }
 }
