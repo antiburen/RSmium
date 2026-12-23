@@ -103,6 +103,10 @@ impl Runtime {
         self.keep(obj);
         let key = self.api_key(name);
         let found = obj.as_obj().and_then(|o| {
+            // Un metodo de clase aun sin crear lo esta desde aqui: no ejecuta nada.
+            if self.pending_method(o, key) {
+                return self.materialize_data(o, key).ok();
+            }
             let (slot, attrs) = self.heap.lookup(self.heap.obj(o).shape, key)?;
             if attrs & A_ACC != 0 {
                 return None;
