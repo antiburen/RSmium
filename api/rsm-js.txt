@@ -11,6 +11,7 @@ ClassBuilder:: fn indexed_length(mut self, f: impl Fn(&mut Runtime, u64) -> u32 
 ClassBuilder:: fn indexed_setter(mut self, f: impl Fn(&mut Runtime, u64, u32, Value) -> Result<bool, Value> + 'static) -> Self
 ClassBuilder:: fn method(mut self, name: &str, arity: u32, f: impl Fn(&mut Runtime, &CallInfo) -> HostResult + 'static) -> Self
 ClassBuilder:: fn movable(mut self) -> Self
+ClassBuilder:: fn named_as_data(mut self) -> Self
 ClassBuilder:: fn named_deleter(mut self, f: impl Fn(&mut Runtime, u64, &str) -> Result<bool, Value> + 'static) -> Self
 ClassBuilder:: fn named_enumerator(mut self, f: impl Fn(&mut Runtime, u64) -> Vec<String> + 'static) -> Self
 ClassBuilder:: fn named_getter(mut self, f: impl Fn(&mut Runtime, u64, &str) -> Result<Option<Value>, Value> + 'static) -> Self
@@ -29,6 +30,7 @@ Prepared:: fn module(text: Vec<u16>, name: &str, limits: &Limits) -> Prepared
 Prepared:: fn name(&self) -> &str
 Prepared:: fn script(text: Vec<u16>, name: &str, limits: &Limits) -> Prepared
 Rooted:: fn get(&self, rt: &Runtime) -> Value
+Runtime:: fn add_named(&mut self, obj: Value, name: &str)
 Runtime:: fn allow_shared_bytes(&self, v: Value) -> Option<std::borrow::Cow<'_, [u8]>>
 Runtime:: fn allow_shared_len(&self, v: Value) -> Option<usize>
 Runtime:: fn allow_shared_range(&self, v: Value, at: usize, len: usize) -> Option<std::borrow::Cow<'_, [u8]>>
@@ -116,6 +118,7 @@ Runtime:: fn new_host_slot_key(&mut self) -> Value
 Runtime:: fn null_object(&mut self, realm: RealmId) -> Value
 Runtime:: fn object(&mut self) -> Value
 Runtime:: fn on_settled(&mut self, promise: Value, f: impl Fn(&mut Runtime, Result<Value, Value>) + 'static)
+Runtime:: fn on_signal(&mut self, f: impl Fn(&mut Runtime) -> bool + 'static)
 Runtime:: fn own_data_property(&mut self, obj: Value, name: &str) -> Option<Value>
 Runtime:: fn own_property_names(&mut self, obj: Value) -> Result<Vec<String>, JsError>
 Runtime:: fn pin_window(&mut self, global: Value)
@@ -165,6 +168,7 @@ Runtime:: fn shared_memory_of(&self, v: Value) -> Option<std::sync::Arc<rsm_shme
 Runtime:: fn short_ascii<'a>(&mut self, v: Value, buf: &'a mut [u8]) -> Option<&'a str>
 Runtime:: fn show_wasm_loan<R>(&mut self, loan: &mut WasmLoan, f: impl FnOnce(&mut Runtime, Option<Value>) -> (R, Value)) -> R
 Runtime:: fn show_wasm_loans<R>(&mut self, loans: &mut [WasmLoan], f: impl FnOnce(&mut Runtime, &[Option<Value>]) -> (R, Vec<Value>)) -> R
+Runtime:: fn signal(&self) -> Rc<Cell<bool>>
 Runtime:: fn stack_trace(&mut self) -> String
 Runtime:: fn strict_equals(&mut self, a: Value, b: Value) -> bool
 Runtime:: fn string(&mut self, s: &str) -> Result<Value, JsError>

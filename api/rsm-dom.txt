@@ -59,6 +59,7 @@ Document:: fn len(&self) -> usize
 Document:: fn manual_assignment(&self, slot: NodeId) -> &[NodeId]
 Document:: fn mark_read(&self)
 Document:: fn may_have_base(&self) -> bool
+Document:: fn named_in_document(&self, value: &str, fits: impl Fn(&Element) -> bool) -> (Option<NodeId>, bool)
 Document:: fn new() -> Self
 Document:: fn node_at(&self, index: usize) -> Option<NodeId>
 Document:: fn note_state_change(&self)
@@ -86,10 +87,12 @@ Document:: fn slot_count(&self) -> usize
 Document:: fn state_stamp(&self) -> u64
 Document:: fn subtree_changed_since(&self, node: NodeId, since: u64) -> bool
 Document:: fn take_flat_changes(&self) -> Vec<NodeId>
+Document:: fn take_named(&self) -> Vec<String>
 Document:: fn take_slot_changes(&mut self) -> Vec<NodeId>
 Document:: fn text_content(&self, id: NodeId) -> String
 Document:: fn version(&self) -> u64
 Document:: fn walked(&self) -> u64
+Document:: fn watch_names(&mut self, signal: Rc<Cell<bool>>)
 Document:: fn window_named_in(&self, scope: NodeId, name: &str, frames: bool) -> Option<NodeId>
 DomError::HierarchyRequest
 DomError::NotFound
@@ -150,6 +153,8 @@ enum QuirksMode
 hash: struct FastHasher(u64)
 hash: type FastMap<K, V> = HashMap<K, V, BuildHasherDefault<FastHasher>>
 ids: const MAX_INDEXED_IDS: usize
+ids: fn document_names(e: &Element, name: &str) -> bool
+ids: fn window_names(e: &Element, name: &str) -> bool
 impl Atom
 impl Attribute
 impl Default for Document
@@ -200,7 +205,7 @@ tree: struct Descendants<'a>
 use atom::{Atom, MAX_ATOM_BYTES, MAX_ATOMS}
 use custom::{CustomState, is_valid_custom_element_name}
 use hash::{FastHasher, FastMap}
-use ids::MAX_INDEXED_IDS
+use ids::{MAX_INDEXED_IDS, document_names, window_names}
 use shadow::{FlatChildren, ShadowMode, ShadowRoot, can_host_shadow}
 use stamps::{ChildCursor, DEP_CLASS, DEP_HREF, DEP_NAME, DEP_OWNER}
 use tree::{Ancestors, Children, Descendants}

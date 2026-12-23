@@ -17,7 +17,7 @@ mod tree;
 pub use atom::{Atom, MAX_ATOM_BYTES, MAX_ATOMS};
 pub use custom::{CustomState, is_valid_custom_element_name};
 pub use hash::{FastHasher, FastMap};
-pub use ids::MAX_INDEXED_IDS;
+pub use ids::{MAX_INDEXED_IDS, document_names, window_names};
 pub use shadow::{FlatChildren, ShadowMode, ShadowRoot, can_host_shadow};
 pub use stamps::{ChildCursor, DEP_CLASS, DEP_HREF, DEP_NAME, DEP_OWNER};
 pub use tree::{Ancestors, Children, Descendants};
@@ -224,6 +224,8 @@ pub struct Document {
     base_seen: bool,
     /// Elementos por `id` (ver `ids.rs`).
     ids: std::cell::RefCell<ids::IdIndex>,
+    /// Quien quiere saber de los nombres que `document` puede pasar a dar (ver `ids.rs`).
+    names: Option<ids::NameWatch>,
 }
 
 impl Default for Document {
@@ -257,6 +259,7 @@ impl Document {
             design_mode: false,
             base_seen: false,
             ids: Default::default(),
+            names: None,
         };
         doc.create(NodeData::Document);
         doc
@@ -324,6 +327,7 @@ impl Document {
         };
         if indexed {
             self.id_touch(id, None);
+            self.name_touch(id);
         }
         id
     }
@@ -356,6 +360,9 @@ impl Document {
         if let Some(e) = self.element(id) {
             // Puede cambiar su `id` o su `name` (o dejar de ser un elemento).
             self.id_touch(id, Some(e));
+            if attr.is_none_or(|a| a == "id" || a == "name") {
+                self.name_touch(id);
+            }
             let version = self.version;
             self.stamps.attr_changed(attr, version);
         }

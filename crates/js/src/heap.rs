@@ -2296,6 +2296,12 @@ impl Heap {
         let id = self.alloc_shape(Shape { count, dict: Some(Box::new(d)), ..Shape::default() });
         self.objs.items[o.0 as usize].shape = ShapeId(id);
     }
+    /// Da a `o` una forma suya que ninguna entrada de cache nombra: las que habia sobre `o` dejan
+    /// de coincidir.
+    pub fn unshare(&mut self, o: ObjId) {
+        self.to_dict(o);
+        self.renew_dict(o);
+    }
     /// Antes de cambiar la estructura de un diccionario que nombra alguna entrada de cache, le
     /// da una forma nueva: asi esas entradas dejan de coincidir, como con las formas compartidas.
     /// La vieja queda sin objetos y se libera en la siguiente recoleccion.

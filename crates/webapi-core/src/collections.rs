@@ -43,6 +43,9 @@ pub enum CollKind {
     Name(Rc<str>),
     /// `control.labels`.
     Labels,
+    /// `document[name]` y `window[name]` cuando hay varios.
+    DocumentNamed(Rc<str>),
+    WindowNamed(Rc<str>),
 }
 
 #[doc(hidden)] // interno de rsm-webapi
@@ -96,6 +99,8 @@ impl CollData {
         };
         let subtree = |top, deps| !d.subtree_changed_since(top, at) && !d.attrs_changed_since(deps, at);
         match self.kind {
+            // Dependen de `id` y `name`, sin marca propia: cualquier cambio las recalcula.
+            K::DocumentNamed(_) | K::WindowNamed(_) => at == d.version(),
             K::Cells | K::Bodies => !changed(self.root),
             K::Rows => two_levels(&["thead", "tbody", "tfoot"]),
             K::Options => two_levels(&["optgroup"]),
@@ -154,6 +159,8 @@ fn matches(cx: &Cx, d: &Document, root: NodeId, kind: &CollKind, n: NodeId) -> b
         CollKind::DatalistOptions => html && *name == *"option",
         CollKind::FieldsetElements => crate::forms::is_listed(d, n),
         CollKind::Name(name) => html && e.attr("name") == Some(name),
+        CollKind::DocumentNamed(name) => rsm_dom::document_names(e, name),
+        CollKind::WindowNamed(name) => rsm_dom::window_names(e, name),
         CollKind::ChildNodes | CollKind::Labels => false,
     }
 }

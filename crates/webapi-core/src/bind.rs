@@ -116,6 +116,11 @@ impl Cls {
         });
         self
     }
+    /// Ver [`ClassBuilder::named_as_data`].
+    pub fn named_as_data(mut self) -> Self {
+        self.b = self.b.named_as_data();
+        self
+    }
     pub fn named_enum(mut self, f: impl Fn(&Cx, &mut Runtime, u64) -> Vec<String> + 'static) -> Self {
         let cx = self.cx.clone();
         self.b = self.b.named_enumerator(move |rt, d| f(&cx, rt, d));

@@ -2613,7 +2613,7 @@ pub(crate) fn form_extras(name: &str, c: Cls) -> Cls {
     }
 }
 
-fn node_of_data(cx: &Cx, _rt: &Runtime, d: u64) -> Option<NodeId> {
+pub(crate) fn node_of_data(cx: &Cx, _rt: &Runtime, d: u64) -> Option<NodeId> {
     let (tag, _, idx) = crate::cx::unpack(d);
     if tag != crate::cx::TAG_NODE {
         return None;

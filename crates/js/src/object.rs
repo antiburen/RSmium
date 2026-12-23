@@ -599,7 +599,7 @@ impl Runtime {
         match self.heap.obj(o).kind {
             Kind::Proxy(..) => return self.proxy_get_own(o, key),
             Kind::Host(class, data, _) => {
-                if let Own::None = self.own(o, key) {
+                if matches!(self.own(o, key), Own::None) || self.added_name(class, key) {
                     if let Some(v) = self.host_get(class, data, o, key)? {
                         return Ok(Some(Desc::data(v, self.host_attrs(class, key))));
                     }
@@ -1021,6 +1021,13 @@ impl Runtime {
             Kind::Host(class, data, _) => {
                 let mut keys = self.host_keys(class, data)?;
                 let own = self.ordinary_keys(o, true, true, false);
+                // Las de `document` van tras las propias y sin repetirlas.
+                if self.class_ref(class).is_some_and(|c| c.named_as_data) {
+                    let mut all = own;
+                    keys.retain(|k| !all.contains(k));
+                    all.append(&mut keys);
+                    return Ok(all);
+                }
                 keys.extend(own);
                 Ok(keys)
             }

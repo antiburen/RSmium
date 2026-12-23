@@ -5,7 +5,7 @@ use crate::heap::*;
 use crate::object::*;
 use crate::runtime::*;
 use crate::value::*;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -112,6 +112,7 @@ pub struct ClassBuilder {
     error_data: bool,
     named_first: bool,
     own_indices: bool,
+    named_as_data: bool,
 }
 
 impl ClassBuilder {
@@ -185,6 +186,14 @@ impl ClassBuilder {
         self.named_first = true;
         self
     }
+    /// Las propiedades con nombre son como las de `document`: datos escribibles y enumerables, que
+    /// escribir, redefinir o borrar no cambia, y que tapan las del objeto y su cadena. El getter solo
+    /// se consulta para los nombres dados con [`Runtime::add_named`]: lo demas se lee como en un
+    /// objeto corriente, del cache, este o no.
+    pub fn named_as_data(mut self) -> Self {
+        self.named_as_data = true;
+        self
+    }
     /// Interceptor de escritura; `Ok(false)` deja seguir la asignacion ordinaria.
     pub fn named_setter(mut self, f: impl Fn(&mut Runtime, u64, &str, Value) -> Result<bool, Value> + 'static) -> Self {
         self.named_set = Some(Rc::new(f));
@@ -255,6 +264,9 @@ pub(crate) struct HostClass {
     pub error_data: bool,
     named_first: bool,
     own_indices: bool,
+    pub(crate) named_as_data: bool,
+    /// Los nombres de [`Runtime::add_named`], con la raiz que mantiene su cadena.
+    names: std::collections::HashMap<PropKey, Option<Rooted>>,
     /// Generacion del hueco (ver [`ClassId`]).
     pub generation: u32,
 }
@@ -535,7 +547,69 @@ impl Runtime {
                 self.pressure_floor = 0;
             }
         }
+        if self.signal.get() {
+            self.run_signal_hooks();
+        }
     }
+    /// El aviso de [`Runtime::on_signal`]: quien lo pone a `true` hace que esas funciones corran al
+    /// volver de la siguiente funcion del anfitrion o al entrar en la maquina.
+    pub fn signal(&self) -> Rc<Cell<bool>> {
+        self.signal.clone()
+    }
+    /// Anade una funcion a las que atienden [`Runtime::signal`]; la que devuelve `false` se quita.
+    /// No puede ejecutar codigo de la pagina.
+    pub fn on_signal(&mut self, f: impl Fn(&mut Runtime) -> bool + 'static) {
+        self.signal_hooks.push(Rc::new(f));
+    }
+    #[inline(never)]
+    fn run_signal_hooks(&mut self) {
+        self.signal.set(false);
+        let hooks = self.signal_hooks.clone();
+        let tmp = self.tmp.len();
+        // Lo que llamen no es una entrada nueva: no suelta los valores del que esta dentro.
+        self.native_depth += 1;
+        for h in &hooks {
+            if !h(self) {
+                self.signal_hooks.retain(|x| !Rc::ptr_eq(x, h));
+            }
+        }
+        self.native_depth -= 1;
+        self.tmp.truncate(tmp);
+    }
+    /// `name` pasa a ser un nombre de la clase de `obj` ([`ClassBuilder::named_as_data`]): desde
+    /// ahora se le pide a su getter antes que a `obj` y a su cadena, que solo se ven cuando el getter
+    /// no lo da. Una propiedad propia no configurable de `obj` no se puede tapar.
+    pub fn add_named(&mut self, obj: Value, name: &str) {
+        let Some(o) = obj.as_obj() else { return };
+        let Kind::Host(class, ..) = self.heap.obj(o).kind else { return };
+        let key = self.key(name);
+        if self.added_name(class, key) {
+            return;
+        }
+        match self.own(o, key) {
+            Own::None => {}
+            // Lo que se leyo de ella puede estar en el cache.
+            Own::Data(_, a) | Own::Acc(_, _, a) | Own::Pending(a) if a & A_C != 0 => self.heap.unshare(o),
+            _ => return,
+        }
+        let root = match key {
+            PropKey::Str(id) => Some(self.root(Value::str(id))),
+            _ => None,
+        };
+        if let Some(c) = self.class_mut(class) {
+            c.names.insert(key, root);
+        }
+        self.heap.bump(key);
+    }
+    /// `key` es uno de los nombres de [`Runtime::add_named`].
+    pub(crate) fn added_name(&self, class: u32, key: PropKey) -> bool {
+        self.class_ref(class).is_some_and(|c| !c.names.is_empty() && c.names.contains_key(&key))
+    }
+    /// Buscar `key` en un objeto de la clase pasa por sus interceptores.
+    pub(crate) fn intercepts(&self, class: u32, key: PropKey) -> bool {
+        self.host_hooks(class) && self.class_ref(class).is_some_and(|c| !c.named_as_data || c.names.contains_key(&key))
+    }
+
     fn drain_roots(&mut self) {
         let free: Vec<u32> = std::mem::take(&mut *self.free_roots.borrow_mut());
         for i in free {
@@ -1629,7 +1703,11 @@ impl Runtime {
         if self.prof.is_some() {
             self.prof_host_exit();
         }
-        Ok(self.keep(r?))
+        let v = self.keep(r?);
+        if self.signal.get() {
+            self.run_signal_hooks();
+        }
+        Ok(v)
     }
 
     /// Registra una clase y publica su constructor en el objeto global.
@@ -1678,6 +1756,8 @@ impl Runtime {
             movable: b.movable,
             named_first: b.named_first,
             own_indices: b.own_indices,
+            named_as_data: b.named_as_data,
+            names: Default::default(),
             error_data: b.error_data,
             generation,
         };
@@ -1861,7 +1941,8 @@ impl Runtime {
     }
     /// `[[PreventExtensions]]` de estos objetos siempre falla: no se pueden sellar ni congelar.
     pub(crate) fn host_unsealable(&self, class: u32) -> bool {
-        self.host_indexed(class) || self.host_hooks(class)
+        // `document` si se puede, como en Chrome.
+        self.host_indexed(class) || self.host_hooks(class) && self.class_ref(class).is_some_and(|c| !c.named_as_data)
     }
     /// El nombre con el que el interceptor con nombre ve `key`: los indices tambien lo son en las
     /// clases sin propiedades indexadas (`localStorage[0]`, `dataset[0]`).
@@ -1883,7 +1964,7 @@ impl Runtime {
         let Some(c) = self.class_ref(class) else { return A_WEC };
         match key {
             PropKey::Index(_) if self.host_indexed(class) => A_E | A_C | if c.index_set.is_some() { A_W } else { 0 },
-            _ if c.named_set.is_some() => A_WEC,
+            _ if c.named_set.is_some() || c.named_as_data => A_WEC,
             _ => A_C,
         }
     }
@@ -1893,6 +1974,9 @@ impl Runtime {
         let indices = matches!(key, PropKey::Index(_)) && self.host_indexed(class);
         let Some(c) = self.class_ref(class) else { return Ok(None) };
         let (index_set, named_get, named_set) = (c.index_set.is_some(), c.named_get.is_some(), c.named_set.is_some());
+        if c.named_as_data && !matches!(key, PropKey::Sym(_)) && self.host_supports(class, data, o, key)? {
+            return Ok(Some(true));
+        }
         let value = d.has & H_VALUE != 0;
         if indices {
             return Ok(Some(index_set && value && self.host_set(class, data, o, key, d.value)?));
@@ -1918,7 +2002,9 @@ impl Runtime {
         if c.named_get.is_none() && c.index_get.is_none() {
             return Ok(None);
         }
-        if !matches!(self.own(o, key), Own::None) {
+        // Los nombres de `document` van antes que todo; lo que no es uno, ni se pregunta.
+        let data_names = c.named_as_data;
+        if data_names && !self.added_name(class, key) || !data_names && !matches!(self.own(o, key), Own::None) {
             return Ok(None);
         }
         // Los indices, lo mas leido, van directos.
@@ -1931,7 +2017,7 @@ impl Runtime {
         let Some(f) = self.class_ref(class).and_then(|c| c.named_get.clone()) else { return Ok(None) };
         // Algoritmo de visibilidad de nombres de WebIDL: sin [LegacyOverrideBuiltIns], lo que
         // tenga la cadena de prototipos tapa a la propiedad con nombre, que ni se consulta.
-        if !self.named_first(class) && !matches!(key, PropKey::Sym(_)) && self.inherits_key(o, key) {
+        if !data_names && !self.named_first(class) && !matches!(key, PropKey::Sym(_)) && self.inherits_key(o, key) {
             return Ok(None);
         }
         let Some(name) = self.host_name(class, key) else { return Ok(None) };
@@ -1963,6 +2049,10 @@ impl Runtime {
     }
     fn host_set_in(&mut self, class: u32, data: u64, o: ObjId, key: PropKey, v: Value) -> Res<bool> {
         let Some(c) = self.class_ref(class) else { return Ok(false) };
+        // Escribir en un nombre que hay no hace nada.
+        if c.named_as_data {
+            return Ok(!matches!(key, PropKey::Sym(_)) && self.host_supports(class, data, o, key)?);
+        }
         if c.named_set.is_none() && c.index_set.is_none() {
             return Ok(false);
         }
@@ -1994,7 +2084,7 @@ impl Runtime {
         let Some(c) = self.class_ref(class) else { return Ok(true) };
         // Sin borrador, un nombre de la interfaz no se borra. Los de `[LegacyOverrideBuiltIns]`
         // (`form.campo`) dicen que si y siguen ahi, como en Chrome.
-        let fixed = c.named_get.is_some() && c.named_set.is_none() && !c.named_first;
+        let fixed = c.named_get.is_some() && c.named_set.is_none() && !c.named_first && !c.named_as_data;
         match (c.named_delete.clone(), self.host_name(class, key)) {
             (Some(f), Some(name)) => f(self, data, &name),
             (None, Some(_)) if fixed => Ok(!self.host_supports(class, data, o, key)?),

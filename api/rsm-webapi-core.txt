@@ -14,6 +14,7 @@ Cls:: fn indexed(mut self, get: impl Fn(&Cx, &mut Runtime, u64, u32) -> Result<O
 Cls:: fn indexed_setter(mut self, f: impl Fn(&Cx, &mut Runtime, u64, u32, Value) -> Result<bool, Value> + 'static) -> Self
 Cls:: fn method(mut self, name: &str, arity: u32, f: impl Hf) -> Self
 Cls:: fn movable(mut self) -> Self
+Cls:: fn named_as_data(mut self) -> Self
 Cls:: fn named_deleter(mut self, f: impl Fn(&Cx, &mut Runtime, u64, &str) -> Result<bool, Value> + 'static) -> Self
 Cls:: fn named_enum(mut self, f: impl Fn(&Cx, &mut Runtime, u64) -> Vec<String> + 'static) -> Self
 Cls:: fn named_getter(mut self, f: impl Fn(&Cx, &mut Runtime, u64, &str) -> Result<Option<Value>, Value> + 'static) -> Self
@@ -407,6 +408,7 @@ collections: CollKind::ChildNodes
 collections: CollKind::Children
 collections: CollKind::Class(Rc<[String]>)
 collections: CollKind::DatalistOptions
+collections: CollKind::DocumentNamed(Rc<str>)
 collections: CollKind::Embeds
 collections: CollKind::FieldsetElements
 collections: CollKind::FormElements
@@ -421,6 +423,7 @@ collections: CollKind::Scripts
 collections: CollKind::SelectedOptions
 collections: CollKind::Tag(Rc<str>)
 collections: CollKind::TagNs(Option<Rc<str>>, Rc<str>)
+collections: CollKind::WindowNamed(Rc<str>)
 collections: enum CollKind
 collections: struct CollData
 csp: Trusted::Html
