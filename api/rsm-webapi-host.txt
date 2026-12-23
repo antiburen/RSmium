@@ -446,6 +446,8 @@ host: FontFaceEntry.unicode_range: String
 host: FontFaceEntry.weight: String
 host: FrameSel::Index(u32)
 host: FrameSel::Name(std::rc::Rc<str>)
+host: FrameStep.document: u32
+host: FrameStep.element: NodeId
 host: FrameTree.children: Vec<(u32, Vec<String>)>
 host: FrameTree.parent: Vec<String>
 host: FrameTree.same_children: Vec<(u32, u32)>
@@ -455,6 +457,27 @@ host: FrameTree.same_siblings: Vec<(u32, u32)>
 host: FrameTree.same_top: Option<u32>
 host: FrameTree.self_index: u32
 host: FrameTree.top: Vec<String>
+host: FrameView: fn attribute_changed(&mut self, doc: &Document, node: NodeId, name: &str, old: Option<&str>)
+host: FrameView: fn box_sizes(&mut self, doc: &Document, node: NodeId) -> Option<BoxSizes>
+host: FrameView: fn client_rects(&mut self, doc: &Document, node: NodeId) -> Vec<Rect>
+host: FrameView: fn computed_style(&mut self, doc: &Document, node: NodeId, pseudo: Option<&str>) -> Option<Rc<rsm_css::ComputedStyle>>
+host: FrameView: fn csp_added(&mut self, doc: &Document, header: &str)
+host: FrameView: fn cssom_style(&mut self, node: NodeId, text: &str)
+host: FrameView: fn element_from_point(&mut self, doc: &Document, x: f64, y: f64) -> Option<NodeId>
+host: FrameView: fn elements_from_point(&mut self, doc: &Document, x: f64, y: f64) -> Vec<NodeId>
+host: FrameView: fn media_matches(&mut self, query: &str) -> bool
+host: FrameView: fn modify_style_sheet(&mut self, id: u64, f: &mut dyn FnMut(&mut rsm_css::StyleSheet)) -> bool
+host: FrameView: fn node_inserted(&mut self, doc: &Document, node: NodeId)
+host: FrameView: fn node_removed(&mut self, doc: &Document, parent: NodeId, node: NodeId, prev: Option<NodeId>, next: Option<NodeId>)
+host: FrameView: fn offset_box(&mut self, doc: &Document, node: NodeId) -> OffsetBox
+host: FrameView: fn range_rects(&mut self, doc: &Document, start: (NodeId, u32), end: (NodeId, u32)) -> Vec<Rect>
+host: FrameView: fn scroll_metrics(&mut self, doc: &Document, node: Option<NodeId>) -> ScrollMetrics
+host: FrameView: fn style_attr_applied(&mut self, doc: &Document, node: NodeId) -> bool
+host: FrameView: fn style_sheet(&mut self, id: u64) -> Option<Rc<rsm_css::StyleSheet>>
+host: FrameView: fn style_sheets(&mut self, doc: &Document) -> Vec<SheetInfo>
+host: FrameView: fn text_changed(&mut self, doc: &Document, parent: NodeId)
+host: FrameView: fn used_value(&mut self, doc: &Document, node: NodeId, pseudo: Option<&str>, property: &str) -> Option<String>
+host: FrameView: fn viewport(&mut self) -> Viewport
 host: Granularity::Character
 host: Granularity::DocumentBoundary
 host: Granularity::Line
@@ -500,6 +523,7 @@ host: Host: fn client_rects(&mut self, doc: &Document, node: NodeId) -> Vec<Rect
 host: Host: fn clipboard_allowed(&mut self, write: bool) -> bool
 host: Host: fn clipboard_read(&mut self, request: u32, image: bool) -> bool
 host: Host: fn clipboard_write(&mut self, request: u32, data: ClipboardData) -> bool
+host: Host: fn close_frame_view(&mut self, chain: &[FrameStep], step: FrameStep)
 host: Host: fn computed_style(&mut self, doc: &Document, node: NodeId, pseudo: Option<&str>) -> Option<Rc<rsm_css::ComputedStyle>>
 host: Host: fn confirm(&mut self, message: &str) -> bool
 host: Host: fn console(&mut self, level: ConsoleLevel, message: &str, source: &str, line: u32)
@@ -524,6 +548,7 @@ host: Host: fn font_faces(&mut self, doc: &Document) -> Vec<FontFaceEntry>
 host: Host: fn form_submitted(&mut self, form: NodeId)
 host: Host: fn frame_fullscreen_exit(&mut self, frame: u32)
 host: Host: fn frame_removed(&mut self, frame: u32)
+host: Host: fn frame_view(&mut self, chain: &[FrameStep], f: &mut dyn FnMut(&mut dyn FrameView))
 host: Host: fn fullscreen(&mut self, id: u32, on: bool)
 host: Host: fn fullscreen_allowed(&mut self) -> bool
 host: Host: fn fullscreen_stack(&mut self, doc: &Document, stack: &[NodeId])
@@ -556,6 +581,7 @@ host: Host: fn node_inserted(&mut self, doc: &Document, node: NodeId)
 host: Host: fn node_removed(&mut self, doc: &Document, parent: NodeId, node: NodeId, prev: Option<NodeId>, next: Option<NodeId>)
 host: Host: fn now(&mut self) -> f64
 host: Host: fn offset_box(&mut self, doc: &Document, node: NodeId) -> OffsetBox
+host: Host: fn open_frame_view(&mut self, chain: &[FrameStep], outer: &Document, step: FrameStep, inner: &Document, policies: &[crate::csp::Policy]) -> bool
 host: Host: fn passkeys(&mut self) -> bool
 host: Host: fn permission_state(&mut self, what: Permission) -> Option<bool>
 host: Host: fn picture_in_picture(&mut self, doc: &Document, node: NodeId, on: bool)
@@ -575,6 +601,7 @@ host: Host: fn request_animation_frame(&mut self)
 host: Host: fn request_permission(&mut self, what: Permission, id: u32) -> Option<bool>
 host: Host: fn request_storage_access(&mut self, id: u32) -> Option<bool>
 host: Host: fn resource_element_changed(&mut self, doc: &Document, node: NodeId)
+host: Host: fn retire_frame(&mut self)
 host: Host: fn screen_info(&mut self) -> Option<ScreenInfo>
 host: Host: fn script_animation(&mut self, doc: &Document, node: NodeId, id: u64, animation: Option<&ScriptAnimation>)
 host: Host: fn scroll_into_view(&mut self, doc: &Document, node: NodeId, block: &str, inline: &str, behavior: ScrollBehavior)
@@ -856,6 +883,7 @@ host: struct BoxSizes
 host: struct ClipboardData
 host: struct FetchRequest
 host: struct FontFaceEntry
+host: struct FrameStep
 host: struct FrameTree
 host: struct HistoryUpdate
 host: struct ImageState
@@ -883,10 +911,13 @@ host: struct SvgGeometry
 host: struct Viewport
 host: struct WsOpen
 host: trait AudioStream: Send
+host: trait FrameView
 host: trait Host
 host: trait ThreadServices: Send + Sync
+host: type Computed = Rc<rsm_css::ComputedStyle>
 host: type Matrix2d = [f64; 6]
 host: type RequestId = u64
+host: type SheetRules = rsm_css::StyleSheet
 host: type WsId = u64
 impl Bitmap
 impl Builder

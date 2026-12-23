@@ -1374,6 +1374,10 @@ impl Page {
     pub fn eval(&mut self, host: &mut dyn Host, source: &str) -> Option<Result<String, String>> {
         // `%heap` (no es JS valido; en la pagina es SyntaxError): reparto del heap JS de lo vivo,
         // tras una recoleccion completa.
+        // `%frameviews`: cuantas vistas de documentos en blanco hay hechas.
+        if source == "%frameviews" {
+            return Some(Ok(self.doc.as_ref()?.view.frame_views().to_string()));
+        }
         if source == "%heap" {
             return self.doc.as_mut()?.js(|w| {
                 let Some(rt) = w.lent_runtime() else { return Err("sin ejecutar".to_string()) };

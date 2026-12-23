@@ -147,6 +147,9 @@ fn drop_child(rt: &mut Runtime, c: Child) {
     for k in kids {
         drop_child(rt, k);
     }
+    if let Ok(mut h) = c.cx.host.try_borrow_mut() {
+        h.retire_frame();
+    }
     rt.remove_realm(c.realm);
 }
 
@@ -237,6 +240,17 @@ pub fn descendants(cx: &Cx) -> Vec<Child> {
         i += 1;
     }
     out
+}
+
+/// La ventana y las que comparten origen con ella por ser una el documento en blanco de un marco
+/// de otra: la de mas arriba y todas las que cuelgan de ella.
+pub(crate) fn family(cx: &Cx) -> Vec<Rc<Cx>> {
+    let mut top = cx.self_rc();
+    while let Some((p, _)) = up(&top) {
+        top = p;
+    }
+    let below = descendants(&top);
+    std::iter::once(top).chain(below.into_iter().map(|c| c.cx)).collect()
 }
 
 /// Ventana del mismo runtime a la que pertenece `this` si es de otro realm (un documento en

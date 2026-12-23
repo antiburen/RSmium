@@ -30,6 +30,8 @@ use std::time::{Duration, Instant};
 
 /// Presupuesto de la cache de formas de palabras.
 const SHAPE_CACHE: usize = 2 << 20;
+/// La de la vista de un documento en blanco: puede haber muchas.
+pub(crate) const FRAME_SHAPE_CACHE: usize = 128 << 10;
 /// Presupuesto de fuentes del sistema abiertas por la base propia de una pagina; los datos son
 /// compartidos con la del proceso.
 const PAGE_FONT_BUDGET: usize = 48 << 20;
@@ -434,6 +436,9 @@ pub(crate) struct View {
     pub wheel_blockers: Vec<Option<NodeId>>,
     /// Destino de la ultima animacion pedida al compositor y cuando acaba.
     goal: Option<((f32, f32), Instant)>,
+    /// Vistas de los documentos en blanco de los marcos, por su elemento y con la marca de cada
+    /// documento (ver `script/frameview.rs`).
+    pub(crate) frames: HashMap<NodeId, (u32, Box<View>)>,
 }
 
 fn device(env: &Env, shaper: &Rc<TextShaper>) -> Device {
@@ -468,7 +473,11 @@ fn styles(device: Device, shared: &Rc<Shared>) -> StyleEngine {
 
 impl View {
     pub fn new(env: Env, base: &Url) -> Self {
-        let shaper = Rc::new(TextShaper::new(env.fonts.clone(), SHAPE_CACHE));
+        Self::with_shape_cache(env, base, SHAPE_CACHE)
+    }
+
+    pub(crate) fn with_shape_cache(env: Env, base: &Url, cache: usize) -> Self {
+        let shaper = Rc::new(TextShaper::new(env.fonts.clone(), cache));
         let shared = Rc::new(Shared {
             images: RefCell::new(Images::new(env.fonts.clone(), env.waker.clone(), env.visible)),
             nodes: RefCell::default(),
@@ -542,6 +551,7 @@ impl View {
             shadow_pending: Vec::new(),
             wheel_blockers: Vec::new(),
             goal: None,
+            frames: HashMap::new(),
             env,
         };
         v.size_layout();
@@ -747,6 +757,7 @@ impl View {
             self.selection_dropped = true;
         }
         self.shared.forms.borrow_mut().prune(doc);
+        self.frames.retain(|n, _| doc.is_connected(*n));
     }
 
     pub fn attribute_changed(&mut self, doc: &Document, n: NodeId, name: &str, old: Option<&str>) {
@@ -1654,6 +1665,11 @@ impl View {
         self.animate || !self.glides.is_empty()
     }
 
+    /// Vistas de documentos en blanco que cuelgan de esta, a cualquier profundidad.
+    pub fn frame_views(&self) -> usize {
+        self.frames.values().map(|f| 1 + f.1.frame_views()).sum()
+    }
+
     pub fn memory(&self) -> usize {
         let m = self.layout.memory_usage();
         m.box_bytes
@@ -1663,6 +1679,7 @@ impl View {
             + self.shared.forms.borrow().memory()
             + self.fonts.memory()
             + self.shared.shaper().cache_bytes()
+            + self.frames.values().map(|f| f.1.memory()).sum::<usize>()
             + self.canvas.memory()
     }
 }

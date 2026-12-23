@@ -371,6 +371,8 @@ fn utf16_to_byte(s: &str, units: u32) -> usize {
     s.len()
 }
 
+mod frameview;
+
 struct Bridge {
     view: Loan<View>,
     q: Rc<RefCell<Queue>>,
@@ -1477,6 +1479,15 @@ impl w::Host for Bridge {
     }
     fn blank_changed(&mut self) {
         self.q.borrow_mut().blank = true;
+    }
+    fn open_frame_view(&mut self, chain: &[w::FrameStep], outer: &Document, step: w::FrameStep, inner: &Document, policies: &[w::CspPolicy]) -> bool {
+        self.open_frame(chain, outer, step, inner, policies)
+    }
+    fn frame_view(&mut self, chain: &[w::FrameStep], f: &mut dyn FnMut(&mut dyn w::FrameView)) {
+        self.with_frame(chain, f);
+    }
+    fn close_frame_view(&mut self, chain: &[w::FrameStep], step: w::FrameStep) {
+        self.close_frame(chain, step);
     }
     fn resource_element_changed(&mut self, doc: &Document, node: NodeId) {
         if doc.element(node).is_some_and(|e| e.is_style()) {

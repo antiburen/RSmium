@@ -864,6 +864,45 @@ pub enum Granularity {
     DocumentBoundary,
 }
 
+/// Los valores computados de un elemento y las reglas de una hoja, para quien los pasa sin
+/// mirarlos.
+pub type Computed = Rc<rsm_css::ComputedStyle>;
+pub type SheetRules = rsm_css::StyleSheet;
+
+/// El elemento de marco que muestra un documento en blanco, y cual de sus documentos: el mismo
+/// elemento puede mostrar otro despues.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FrameStep {
+    pub element: NodeId,
+    pub document: u32,
+}
+
+/// Lo que un documento en blanco pide a la vista que le hace quien lo contiene: su estilo, su
+/// geometria y los cambios de su arbol. Es una lista cerrada; lo demas no le llega.
+pub trait FrameView {
+    fn viewport(&mut self) -> Viewport;
+    fn client_rects(&mut self, doc: &Document, node: NodeId) -> Vec<Rect>;
+    fn range_rects(&mut self, doc: &Document, start: (NodeId, u32), end: (NodeId, u32)) -> Vec<Rect>;
+    fn scroll_metrics(&mut self, doc: &Document, node: Option<NodeId>) -> ScrollMetrics;
+    fn offset_box(&mut self, doc: &Document, node: NodeId) -> OffsetBox;
+    fn box_sizes(&mut self, doc: &Document, node: NodeId) -> Option<BoxSizes>;
+    fn element_from_point(&mut self, doc: &Document, x: f64, y: f64) -> Option<NodeId>;
+    fn elements_from_point(&mut self, doc: &Document, x: f64, y: f64) -> Vec<NodeId>;
+    fn computed_style(&mut self, doc: &Document, node: NodeId, pseudo: Option<&str>) -> Option<Rc<rsm_css::ComputedStyle>>;
+    fn used_value(&mut self, doc: &Document, node: NodeId, pseudo: Option<&str>, property: &str) -> Option<String>;
+    fn media_matches(&mut self, query: &str) -> bool;
+    fn style_sheets(&mut self, doc: &Document) -> Vec<SheetInfo>;
+    fn style_sheet(&mut self, id: u64) -> Option<Rc<rsm_css::StyleSheet>>;
+    fn modify_style_sheet(&mut self, id: u64, f: &mut dyn FnMut(&mut rsm_css::StyleSheet)) -> bool;
+    fn node_inserted(&mut self, doc: &Document, node: NodeId);
+    fn node_removed(&mut self, doc: &Document, parent: NodeId, node: NodeId, prev: Option<NodeId>, next: Option<NodeId>);
+    fn attribute_changed(&mut self, doc: &Document, node: NodeId, name: &str, old: Option<&str>);
+    fn text_changed(&mut self, doc: &Document, parent: NodeId);
+    fn cssom_style(&mut self, node: NodeId, text: &str);
+    fn style_attr_applied(&mut self, doc: &Document, node: NodeId) -> bool;
+    fn csp_added(&mut self, doc: &Document, header: &str);
+}
+
 pub trait Host {
     // ---- reloj ----
     /// Milisegundos monotonicos desde el inicio de la navegacion.
@@ -1529,6 +1568,26 @@ pub trait Host {
     fn csp_added(&mut self, doc: &Document, header: &str) {
         let _ = (doc, header);
     }
+    // ---- las vistas de los documentos en blanco de los marcos ----
+    /// Hace, si no la hay, la vista del documento en blanco `inner` que muestra `step.element`,
+    /// un marco de `outer`, y le da el tamano que tiene ahora. `chain` son los marcos en blanco
+    /// desde este documento hasta `outer` (vacia: `outer` es este) y `policies`, las de `inner`.
+    /// `false` si el elemento no tiene caja o aqui no hay vistas.
+    fn open_frame_view(&mut self, chain: &[FrameStep], outer: &Document, step: FrameStep, inner: &Document, policies: &[crate::csp::Policy]) -> bool {
+        let _ = (chain, outer, step, inner, policies);
+        false
+    }
+    /// Llama a `f` con la vista del documento en blanco al final de `chain`, si la hay.
+    fn frame_view(&mut self, chain: &[FrameStep], f: &mut dyn FnMut(&mut dyn FrameView)) {
+        let _ = (chain, f);
+    }
+    /// El documento en blanco de `step` (marco del documento al final de `chain`) ya no esta: su
+    /// vista se suelta.
+    fn close_frame_view(&mut self, chain: &[FrameStep], step: FrameStep) {
+        let _ = (chain, step);
+    }
+    /// Esta ventana, un documento en blanco, se retira.
+    fn retire_frame(&mut self) {}
     /// El documento en blanco de un marco (o de uno de dentro) tiene recursos por pedir: el
     /// integrador los recoge con `Window::blank_loads`.
     fn blank_changed(&mut self) {}

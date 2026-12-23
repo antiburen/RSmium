@@ -306,7 +306,9 @@ fn url_set(which: &'static str) -> impl Fn(&Cx, &mut Runtime, &CallInfo) -> Host
 /// Registro de URL `blob:`.
 #[doc(hidden)] // interno de rsm-webapi
 pub fn resolve_blob_url(cx: &Cx, url: &str) -> Option<(String, Rc<[u8]>)> {
-    cx.page.borrow().blob_urls.get(url).cloned()
+    let own = cx.page.borrow().blob_urls.get(url).cloned();
+    // La pudo crear un documento en blanco de sus marcos, o quien los contiene.
+    own.or_else(|| crate::blank::family(cx).iter().find_map(|w| w.page.borrow().blob_urls.get(url).cloned()))
 }
 
 // ---- FormData ----
@@ -738,11 +740,10 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         })
         .static_method("revokeObjectURL", 1, |cx, rt, call| {
             let s = arg_str(cx, rt, call, 0)?;
-            let gone = {
-                let mut p = cx.page.borrow_mut();
-                p.blob_urls.remove(&s);
-                p.media_sources.remove(&s)
-            };
+            let gone = cx.page.borrow_mut().media_sources.remove(&s);
+            for w in crate::blank::family(cx) {
+                w.page.borrow_mut().blob_urls.remove(&s);
+            }
             drop(gone);
             UNDEF
         })

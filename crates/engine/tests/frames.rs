@@ -636,8 +636,8 @@ fn a_blank_frame_request_does_not_delay_the_page() {
 #[test]
 fn frames_inside_a_blank_frame_still_fire_load() {
     let mut t = Test::scripted();
-    t.load("<!DOCTYPE html><body><iframe id=f></iframe>");
-    t.settle();
+    // Con el marco de fuera cargado: si no, cada espera agota su plazo.
+    open_with_frames(&mut t, "<!DOCTYPE html><body><iframe id=f></iframe>");
     t.js(r#"
         window.log = [];
         const d = document.getElementById('f').contentDocument;
@@ -841,4 +841,117 @@ fn an_opaque_document_reaches_its_blank_frames_only_without_sandbox() {
             assert_eq!(seen, want, "{url} sandboxed={sandboxed}");
         }
     }
+}
+
+/// El documento en blanco de un marco tiene su estilo y su geometria, del tamano de su elemento, y
+/// la vista no se hace hasta que alguien los pide.
+#[test]
+fn a_blank_frame_has_its_own_style_and_layout() {
+    let mut t = Test::scripted();
+    open_with_frames(
+        &mut t,
+        "<!DOCTYPE html><style>div { width: 7px !important; color: rgb(9, 9, 9) }</style><body>\
+         <iframe id=f style='width:300px;height:120px;border:0;padding:5px'></iframe>\
+         <iframe id=g style='display:none'></iframe>",
+    );
+    assert_eq!(t.js("const d = f.contentDocument; d.body.innerHTML = '<div id=a></div>'; g.contentDocument.body.innerHTML = '<div></div>'; 0"), "0");
+    assert_eq!(t.js("%frameviews"), "0");
+    // Las hojas de la pagina no le llegan, y la ventana es la caja de contenido del marco.
+    assert_eq!(
+        t.js("const w = f.contentWindow, a = d.getElementById('a'); [w.innerWidth, w.innerHeight, a.offsetWidth, a.getBoundingClientRect().x, w.getComputedStyle(a).color, w.getComputedStyle(a).width].join()"),
+        "300,120,284,8,rgb(0, 0, 0),284px"
+    );
+    assert_eq!(t.js("%frameviews"), "1");
+    // Sus estilos, los que se anaden y los que cambian; y los cambios del arbol.
+    assert_eq!(
+        t.js(
+            "const s = d.head.appendChild(d.createElement('style')); s.textContent = '#a { width: 40px; height: 9px }'; [a.offsetWidth, a.offsetHeight].join()"
+        ),
+        "40,9"
+    );
+    assert_eq!(
+        t.js("s.textContent = '#a { width: 41px }'; [a.offsetWidth, d.styleSheets.length, w.matchMedia('(max-width: 300px)').matches].join()"),
+        "41,1,true"
+    );
+    assert_eq!(t.js("a.style.width = '12px'; a.appendChild(d.createElement('p')).textContent = 'x'; [a.offsetWidth, a.offsetHeight > 0].join()"), "12,true");
+    assert_eq!(t.js("s.remove(); a.removeAttribute('style'); a.offsetWidth"), "284");
+    // El elemento cambia de tamano.
+    assert_eq!(t.js("f.style.width = '200px'; [w.innerWidth, a.offsetWidth].join()"), "200,184");
+    // Sin caja no hay geometria.
+    assert_eq!(t.js("const h = g.contentDocument.querySelector('div'); [h.offsetWidth, g.contentWindow.innerWidth].join()"), "0,0");
+    assert_eq!(t.js("%frameviews"), "1");
+    // Al retirar el marco se suelta.
+    t.js("const el = f; el.remove(); 0");
+    assert_eq!(t.js("%frameviews"), "0");
+    // Tambien cuando el marco pasa a mostrar otra cosa.
+    assert_eq!(t.js("document.body.appendChild(el); el.contentDocument.body.offsetWidth; 0"), "0");
+    assert_eq!(t.js("%frameviews"), "1");
+    t.js("el.srcdoc = 'x'; el.contentDocument; 0");
+    assert_eq!(t.js("%frameviews"), "0");
+}
+
+/// Las URL `blob:` que crea un documento en blanco valen en quien lo contiene y en sus hermanos,
+/// y al reves, mientras el que las creo siga.
+#[test]
+fn blank_frames_share_blob_urls() {
+    let mut t = Test::scripted();
+    open_with_frames(&mut t, "<!DOCTYPE html><body><iframe id=f></iframe><iframe id=g></iframe>");
+    assert_eq!(
+        t.js("const w = f.contentWindow; const u = w.URL.createObjectURL(new w.Blob(['hija'], { type: 'text/plain' }));               const v = URL.createObjectURL(new Blob(['madre'])); var r = [];               fetch(u).then(x => x.text()).then(x => r[0] = x); g.contentWindow.fetch(u).then(x => x.text()).then(x => r[1] = x);               w.fetch(v).then(x => x.text()).then(x => r[2] = x); 0"),
+        "0"
+    );
+    t.settle();
+    assert_eq!(t.js("r.join()"), "hija,hija,madre");
+    t.js("URL.revokeObjectURL(u); g.contentWindow.URL.revokeObjectURL(v); r = []; fetch(u).catch(() => r[0] = 'no'); w.fetch(v).catch(() => r[1] = 'no'); 0");
+    t.settle();
+    assert_eq!(t.js("r.join()"), "no,no");
+    // Con el documento se van las suyas.
+    t.js("const x = w.URL.createObjectURL(new w.Blob(['z'])); f.remove(); r = []; fetch(x).then(() => r[0] = 'si', () => r[0] = 'no'); 0");
+    t.settle();
+    assert_eq!(t.js("r.join()"), "no");
+}
+
+/// Uno dentro de otro: cada uno con la suya, medida en la de fuera.
+#[test]
+fn nested_blank_frames_have_their_own_views() {
+    let mut t = Test::scripted();
+    open_with_frames(&mut t, "<!DOCTYPE html><body><iframe id=f style='width:300px;height:150px;border:0'></iframe>");
+    assert_eq!(
+        t.js("const d = f.contentDocument; const i = d.body.appendChild(d.createElement('iframe')); i.style.cssText = 'width:80px;height:40px;border:0'; \
+              const e = i.contentDocument; const p = e.body.appendChild(e.createElement('div')); [i.contentWindow.innerWidth, p.offsetWidth].join()"),
+        "80,64"
+    );
+    assert_eq!(t.js("%frameviews"), "2");
+    assert_eq!(t.js("i.style.width = '100px'; p.offsetWidth"), "84");
+    t.js("i.remove(); 0");
+    assert_eq!(t.js("%frameviews"), "1");
+    assert_eq!(t.js("d.body.appendChild(i); i.contentWindow.innerWidth"), "100");
+    t.js("f.remove(); 0");
+    assert_eq!(t.js("%frameviews"), "0");
+}
+
+/// Los marcos vacios, aunque se toquen su documento y su ventana, no tienen vista.
+#[test]
+fn untouched_blank_frames_have_no_view() {
+    let mut t = Test::scripted();
+    open_with_frames(&mut t, &format!("<!DOCTYPE html><body>{}", "<iframe></iframe>".repeat(32)));
+    assert_eq!(
+        t.js("let n = 0; for (const f of document.querySelectorAll('iframe')) { const d = f.contentDocument; d.open(); d.write('<div>x</div>'); d.close(); n += f.contentWindow.document.body.childNodes.length } n"),
+        "32"
+    );
+    assert_eq!(t.js("%frameviews"), "0");
+}
+
+/// La CSP heredada rige los estilos del documento en blanco.
+#[test]
+fn the_inherited_policy_rules_blank_frame_styles() {
+    let mut t = Test::scripted();
+    t.headers = vec![("content-security-policy".into(), "style-src 'none'".into())];
+    open_with_frames(&mut t, "<!DOCTYPE html><body><iframe id=f></iframe>");
+    assert_eq!(
+        t.js("const d = f.contentDocument; d.body.innerHTML = '<style>div { width: 10px }</style><div id=a style=\"height: 30px\">';\
+              const a = d.getElementById('a'); [a.offsetWidth > 100, a.offsetHeight].join()"),
+        "true,0"
+    );
+    assert_eq!(t.js("d.body.appendChild(d.createElement('style')).textContent = 'div { width: 10px }'; a.setAttribute('style', 'height: 9px'); [a.offsetWidth > 100, a.offsetHeight].join()"), "true,0");
 }
