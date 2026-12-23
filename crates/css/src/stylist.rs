@@ -980,6 +980,8 @@ pub(crate) struct Stylist {
     key_rules: FastMap<Bucket, u32>,
     /// Cadenas de condiciones de contenedor; la 0 esta vacia.
     pub containers: Vec<Vec<Rc<ContainerCondition>>>,
+    /// Alguna condicion usa unidades relativas al contenedor.
+    pub relative_containers: bool,
     pub keyframes: HashMap<Rc<str>, Rc<KeyframesRule>>,
     pub font_faces: Vec<Rc<FontFaceRule>>,
     /// Reglas `@property`, de menor a mayor prioridad.
@@ -1225,6 +1227,7 @@ impl Stylist {
                 CssRule::Container { condition, rules } => {
                     let mut chain = self.containers[container as usize].clone();
                     chain.push(condition.clone());
+                    self.relative_containers |= condition.is_relative();
                     self.containers.push(chain);
                     let c = (self.containers.len() - 1) as u32;
                     self.walk(rules, walk, parent, layer, c, import_depth);

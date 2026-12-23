@@ -1,7 +1,7 @@
 //! Condiciones de `@media`, `@supports` y `@container`.
 
 use crate::calc::{Unit, parse_numeric};
-use crate::context::Ctx;
+use crate::context::{Ctx, ElementCx};
 use crate::device::{Contrast, Device, MediaType};
 use crate::parser::Parser;
 use crate::token::Token;
@@ -144,14 +144,13 @@ pub struct MediaFeature {
 }
 
 impl MediaFeature {
-    fn value(p: &mut Parser) -> Option<FeatureValue> {
-        let cx = Ctx::parse_time(false, None);
-        if let Some(n) = parse_numeric(p, &cx) {
+    fn value(p: &mut Parser, cx: &Ctx) -> Option<FeatureValue> {
+        if let Some(n) = parse_numeric(p, cx) {
             let v = n.value()?;
             return match n.unit {
                 // `a / b` es una proporcion.
                 Unit::Number if p.delim('/') => {
-                    let d = parse_numeric(p, &cx).filter(|d| d.unit == Unit::Number)?.value()?;
+                    let d = parse_numeric(p, cx).filter(|d| d.unit == Unit::Number)?.value()?;
                     Some(FeatureValue::Number(if d == 0.0 { f32::INFINITY } else { v / d }))
                 }
                 Unit::Number | Unit::Length | Unit::Resolution => Some(FeatureValue::Number(v)),
@@ -183,10 +182,10 @@ impl MediaFeature {
         })
     }
 
-    pub(crate) fn parse(p: &mut Parser) -> Option<Self> {
+    pub(crate) fn parse(p: &mut Parser, cx: &Ctx) -> Option<Self> {
         // `valor <cmp> nombre [<cmp> valor]`
         let leading = p.attempt(|p| {
-            let v = Self::value(p).filter(|v| matches!(v, FeatureValue::Number(_)))?;
+            let v = Self::value(p, cx).filter(|v| matches!(v, FeatureValue::Number(_)))?;
             Some((v, Self::cmp(p)?))
         });
         let name = lower(p.ident()?);
@@ -200,12 +199,12 @@ impl MediaFeature {
                 if c == Cmp::Eq || c2 == Cmp::Eq || dir(c) != dir(c2) {
                     return None;
                 }
-                tests.push((c2, Self::value(p)?));
+                tests.push((c2, Self::value(p, cx)?));
             }
             return Some(Self { name: name.into(), tests });
         }
         if p.colon() {
-            let v = Self::value(p)?;
+            let v = Self::value(p, cx)?;
             let (name, cmp) = match name.strip_prefix("min-") {
                 Some(n) => (n, Cmp::Ge),
                 None => match name.strip_prefix("max-") {
@@ -219,7 +218,7 @@ impl MediaFeature {
             return Some(Self { name: name.into(), tests: vec![(cmp, v)] });
         }
         if let Some(c) = Self::cmp(p) {
-            tests.push((c, Self::value(p)?));
+            tests.push((c, Self::value(p, cx)?));
         }
         Some(Self { name: name.into(), tests })
     }
@@ -308,7 +307,9 @@ impl MediaQuery {
     }
 
     fn parse(p: &mut Parser) -> Option<Self> {
-        let mut leaf = MediaFeature::parse;
+        // En una consulta de medios, las unidades relativas son las iniciales.
+        let cx = Ctx::parse_time(false, None);
+        let mut leaf = |p: &mut Parser| MediaFeature::parse(p, &cx);
         let mut function = |_: &str, _: &mut Parser| None;
         let mut q = Self { negated: false, media_type: None, condition: None };
         let typed = p.attempt(|p| {
@@ -386,22 +387,45 @@ pub struct ContainerCondition {
     pub name: Option<Box<str>>,
     pub condition: Condition<MediaFeature>,
     pub text: Box<str>,
+    /// Usa unidades que dependen del contenedor (`em`, `rem`, `cqw`...).
+    relative: bool,
 }
 
 impl ContainerCondition {
     #[doc(hidden)] // interno de rsm-css
     pub fn parse(p: &mut Parser) -> Option<Self> {
+        let cx = Ctx::parse_time(false, None);
+        let condition = Self::parse_with(p, &cx)?;
+        Some(Self { relative: cx.take_dependent(), ..condition })
+    }
+
+    fn parse_with(p: &mut Parser, cx: &Ctx) -> Option<Self> {
         let text = p.rest().into();
         let name = p.attempt(|p| {
             let n = p.ident()?;
             (!["not", "and", "or", "none"].iter().any(|k| n.eq_ignore_ascii_case(k))).then_some(n)
         });
-        let mut leaf = MediaFeature::parse;
+        let mut leaf = |p: &mut Parser| MediaFeature::parse(p, cx);
         // style() y scroll-state() no se evaluan: quedan como desconocidas.
         let mut function = |_: &str, _: &mut Parser| None;
         let condition = Condition::parse(p, &mut leaf, &mut function)?;
         p.finish()?;
-        Some(Self { name: name.map(Into::into), condition, text })
+        Some(Self { name: name.map(Into::into), condition, text, relative: false })
+    }
+
+    /// Si hay que evaluarla con [`Self::matches_in`].
+    #[doc(hidden)] // interno de rsm-css
+    pub fn is_relative(&self) -> bool {
+        self.relative
+    }
+
+    /// Como [`Self::matches`], con las unidades resueltas contra el contenedor, `element`.
+    #[doc(hidden)] // interno de rsm-css
+    pub fn matches_in(&self, element: &ElementCx, width: Option<f32>, height: Option<f32>, vertical: bool) -> bool {
+        let src = crate::token::preprocess(&self.text);
+        let toks = crate::token::tokenize(&src);
+        let cx = Ctx::computed(element, false, None);
+        Self::parse_with(&mut Parser::new(&src, &toks), &cx).is_some_and(|c| c.matches(width, height, vertical))
     }
 
     /// La condicion tal como se escribio, sin el nombre del contenedor.

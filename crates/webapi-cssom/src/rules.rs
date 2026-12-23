@@ -929,12 +929,12 @@ fn rule_style(cx: &Cx, rt: &mut Runtime, call: &CallInfo, descriptors: bool) -> 
 }
 
 /// Accesor `style`: el objeto es siempre el mismo y asignarlo escribe su `cssText`.
-fn style_accessor(c: Cls, descriptors: bool) -> Cls {
+fn style_accessor(c: Cls) -> Cls {
     c.accessor(
         "style",
-        move |cx, rt, call| rule_style(cx, rt, call, descriptors),
-        move |cx, rt, call| {
-            let style = rule_style(cx, rt, call, descriptors)?;
+        |cx, rt, call| rule_style(cx, rt, call, false),
+        |cx, rt, call| {
+            let style = rule_style(cx, rt, call, false)?;
             let text = arg_str(cx, rt, call, 0)?;
             set_property_value(cx, rt, style, "cssText", &text)
         },
@@ -1214,9 +1214,9 @@ fn register_rules(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
             UNDEF
         },
     );
-    grouping(style_accessor(style, false)).obj(rt, reg);
+    grouping(style_accessor(style)).obj(rt, reg);
     let nested = Cls::new(cx, "CSSNestedDeclarations").parent(rule);
-    style_accessor(nested, false).obj(rt, reg);
+    style_accessor(nested).obj(rt, reg);
     let group = grouping(Cls::new(cx, "CSSGroupingRule").parent(rule)).obj(rt, reg);
     let condition = Cls::new(cx, "CSSConditionRule")
         .parent(group)
@@ -1384,7 +1384,8 @@ fn register_statements(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg, rule: rsm_j
 /// `@font-face`, `@property`, `@keyframes` y sus fotogramas.
 fn register_descriptors(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg, rule: rsm_js::ClassId) {
     let face = Cls::new(cx, "CSSFontFaceRule").parent(rule);
-    style_accessor(face, true).obj(rt, reg);
+    // Como en Chrome, sin `PutForwards`: se lee y no se asigna.
+    face.getter("style", |cx, rt, call| rule_style(cx, rt, call, true)).obj(rt, reg);
     Cls::new(cx, "CSSPropertyRule")
         .parent(rule)
         .getter("name", |cx, rt, call| {
@@ -1498,5 +1499,5 @@ fn register_descriptors(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg, rule: rsm_
             UNDEF
         },
     );
-    style_accessor(frame, false).obj(rt, reg);
+    style_accessor(frame).obj(rt, reg);
 }

@@ -3,12 +3,14 @@
 
 use crate::cascade::{AnimatedCustom, Applied, CascadeEnv, ElementInput, Scratch, cascade};
 use crate::color::AbsColor;
+use crate::context::ElementCx;
 use crate::custom::CustomMap;
 use crate::declaration::{DeclarationBlock, ParseOptions};
 use crate::device::Device;
 use crate::hints::presentational_hints;
 use crate::limits::*;
 use crate::matching::{ElementState, MatchContext, Names, SIB_ADJACENT, SIB_BACKWARD, SIB_FORWARD, StateFlags, VisitedMode};
+use crate::media::ContainerCondition;
 use crate::properties::{ComputedStyle, Font, PropertyValue};
 use crate::registered::{Registration, Registry, UrlResolver};
 use crate::scope::{RootCache, Scopes};
@@ -18,7 +20,7 @@ use crate::stylist::*;
 use crate::util::{FastHasher, FastMap};
 use crate::values::*;
 use rsm_dom::{Attribute, Document, Element, NodeId, QuirksMode};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
@@ -286,6 +288,9 @@ struct Pass<'a> {
     cache: &'a mut StyleCache,
     inline: &'a mut InlineCache,
     containers: &'a FastMap<NodeId, (f32, f32)>,
+    /// Resultado de las condiciones relativas en esta pasada, por contenedor y condicion: evaluarlas
+    /// vuelve a leer su texto.
+    relative_results: RefCell<FastMap<(NodeId, usize), bool>>,
     animated: &'a FastMap<NodeId, Rc<[PropertyValue]>>,
     animated_custom: &'a FastMap<NodeId, Rc<[AnimatedCustom]>>,
     extra_hints: &'a FastMap<NodeId, Vec<(&'static str, String)>>,
@@ -352,6 +357,28 @@ impl ImplicitRoots {
     }
 }
 
+/// Si la contencion de tamano tiene efecto en una caja con este `display` (css-contain): no la
+/// tiene en tablas y sus partes, en cajas en linea ni sin caja.
+fn takes_size_containment(s: &ComputedStyle) -> bool {
+    use Display::*;
+    !matches!(
+        s.layout.display,
+        Contents
+            | Inline
+            | Table
+            | InlineTable
+            | TableRow
+            | TableRowGroup
+            | TableHeaderGroup
+            | TableFooterGroup
+            | TableCell
+            | TableColumn
+            | TableColumnGroup
+            | Ruby
+            | RubyText
+    )
+}
+
 /// Reglas de un arbol que se prueban con un elemento.
 struct Scope<'a> {
     stylist: &'a Stylist,
@@ -361,8 +388,38 @@ struct Scope<'a> {
 }
 
 impl<'a> Pass<'a> {
-    /// Contenedor de consultas mas cercano con ese nombre: (ancho, alto, eje en linea vertical).
-    fn container(&self, data: &FastMap<NodeId, ElementData>, node: NodeId, name: Option<&str>) -> Option<(Option<f32>, Option<f32>, bool)> {
+    /// Si el contenedor de `node` que pide `condition` la cumple.
+    fn container_matches(&self, data: &FastMap<NodeId, ElementData>, node: NodeId, condition: &ContainerCondition) -> bool {
+        let Some((container, width, height, vertical)) = self.container(data, node, condition.name.as_deref()) else { return false };
+        if !condition.is_relative() {
+            return condition.matches(width, height, vertical);
+        }
+        let key = (container, std::ptr::from_ref(condition) as usize);
+        if let Some(&ok) = self.relative_results.borrow().get(&key) {
+            return ok;
+        }
+        let Some(font) = data.get(&container).map(|d| &d.style.font) else { return false };
+        let outer = self.container(data, container, None);
+        let cx = ElementCx {
+            device: self.env.device,
+            font,
+            root_font: self.root_font.as_ref().unwrap_or(font),
+            parent_font: font,
+            vertical,
+            dark: false,
+            monospace: false,
+            viewport_used: Cell::new(false),
+            container: outer.map_or((None, None), |c| (c.1, c.2)),
+        };
+        let ok = condition.matches_in(&cx, width, height, vertical);
+        self.env.viewport_used.set(self.env.viewport_used.get() || cx.viewport_used.get());
+        self.relative_results.borrow_mut().insert(key, ok);
+        ok
+    }
+
+    /// Contenedor de consultas mas cercano con ese nombre: cual, su ancho, su alto y si su eje en
+    /// linea es vertical.
+    fn container(&self, data: &FastMap<NodeId, ElementData>, node: NodeId, name: Option<&str>) -> Option<(NodeId, Option<f32>, Option<f32>, bool)> {
         for a in self.doc.ancestors(node) {
             let Some(d) = data.get(&a) else { continue };
             let l = &d.style.layout;
@@ -375,7 +432,10 @@ impl<'a> Pass<'a> {
             let both = l.container_type == ContainerType::Size;
             let w = size.map(|s| s.0).filter(|_| both || !vertical);
             let h = size.map(|s| s.1).filter(|_| both || vertical);
-            return Some((w, h, vertical));
+            if !takes_size_containment(&d.style) {
+                return Some((a, None, None, vertical));
+            }
+            return Some((a, w, h, vertical));
         }
         None
     }
@@ -447,8 +507,7 @@ impl<'a> Pass<'a> {
             }
             if rule.container != 0 {
                 let chain = &stylist.containers[rule.container as usize];
-                let ok = chain.iter().all(|c| self.container(data, node, c.name.as_deref()).is_some_and(|(w, h, vertical)| c.matches(w, h, vertical)));
-                if !ok {
+                if !chain.iter().all(|c| self.container_matches(data, node, c)) {
                     continue;
                 }
             }
@@ -610,7 +669,7 @@ impl<'a> Pass<'a> {
         if let Some(b) = extra_block {
             own.extend(author(b.clone(), true, 1));
         }
-        let container = if self.containers.is_empty() { (None, None) } else { self.container(data, node, None).map_or((None, None), |c| (c.0, c.1)) };
+        let container = if self.containers.is_empty() { (None, None) } else { self.container(data, node, None).map_or((None, None), |c| (c.1, c.2)) };
         // Con una declaracion de mas (un fotograma clave que se resuelve), sin sus valores animados.
         let animated = if extra_block.is_some() { None } else { self.animated.get(&node).cloned() };
         let animated_custom = if extra_block.is_some() { None } else { self.animated_custom.get(&node).cloned() };
@@ -904,8 +963,10 @@ impl StyleEngine {
             return;
         }
         let user_agent = if self.stylist_quirks { 2 } else { 1 };
+        // Las adoptadas no tienen duenio: su raiz es la del documento.
         let roots = std::iter::repeat_n(None, user_agent)
             .chain(self.sheets.iter().map(|s| self.owners.get(&s.0).and_then(|o| implicit_scope_root(doc, *o))))
+            .chain(self.scoped.document.iter().map(|_| doc.document_element()))
             .collect::<Vec<_>>();
         if roots != self.implicit.document {
             self.implicit.document = roots;
@@ -1787,6 +1848,7 @@ impl StyleEngine {
             cache: &mut self.cache,
             inline: &mut self.inline,
             containers: &self.containers,
+            relative_results: RefCell::default(),
             animated: &self.animated,
             animated_custom: &self.animated_custom,
             extra_hints: &self.extra_hints,
@@ -1970,7 +2032,11 @@ impl StyleEngine {
                 }
                 .filter(|c| !c.0.is_empty() || c.1 != 0);
                 let containers = old.is_some_and(|o| {
-                    o.style.layout.container_type != new.style.layout.container_type || o.style.layout.container_name != new.style.layout.container_name
+                    // Con unidades relativas en alguna condicion, tambien cuenta su fuente.
+                    let font = pass.stylist.relative_containers && new.style.layout.container_type != ContainerType::Normal && o.style.font != new.style.font;
+                    font || o.style.layout.container_type != new.style.layout.container_type
+                        || o.style.layout.container_name != new.style.layout.container_name
+                        || (new.style.layout.container_type != ContainerType::Normal && takes_size_containment(&o.style) != takes_size_containment(&new.style))
                 });
                 data.insert(node, new);
                 note(&mut restyled, node);
@@ -2183,6 +2249,7 @@ impl StyleEngine {
             cache: &mut self.cache,
             inline: &mut self.inline,
             containers: &self.containers,
+            relative_results: RefCell::default(),
             animated: &self.animated,
             animated_custom: &self.animated_custom,
             extra_hints: &self.extra_hints,
@@ -2264,6 +2331,7 @@ impl StyleEngine {
             cache: &mut cache,
             inline: &mut inline,
             containers: &self.containers,
+            relative_results: RefCell::default(),
             animated: &self.animated,
             animated_custom: &self.animated_custom,
             extra_hints: &self.extra_hints,

@@ -1073,6 +1073,10 @@ impl View {
         self.sync_shadow(doc);
         if self.restyle_step(doc, now) != StyleChange::None {
             self.style_pending = true;
+            // La primera regla `@container` solo se conoce al recalcular.
+            if self.styles.uses_container_queries() {
+                self.flush(doc, now);
+            }
         }
     }
 

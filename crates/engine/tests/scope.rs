@@ -109,8 +109,12 @@ fn the_implicit_root_is_where_the_sheet_is() {
     assert_eq!(z(&mut t, "x y z"), "3 auto auto");
     t.js("var s = document.createElement('style'); s.textContent = '@scope { b { z-index: 3; position: relative } }'; document.getElementById('m').appendChild(s)");
     assert_eq!(z(&mut t, "x y z"), "3 3 auto");
-    // Una hoja construida sin duenio no alcanza a nada en el documento.
-    t.js("var c = new CSSStyleSheet(); c.replaceSync('@scope { b { z-index: 4 } }'); document.adoptedStyleSheets = [c]");
+    // Una hoja construida no tiene duenio: su raiz es la del documento (asi lo dicen la norma y
+    // WPT; Chrome no la aplica).
+    t.js("var c = new CSSStyleSheet(); c.replaceSync('@scope { b { z-index: 4 } :scope > body { z-index: 6; position: relative } }'); document.adoptedStyleSheets = [c]");
+    assert_eq!(z(&mut t, "z"), "4");
+    assert_eq!(t.js("getComputedStyle(document.body).zIndex"), "6");
+    t.js("document.adoptedStyleSheets = []");
     assert_eq!(z(&mut t, "z"), "auto");
 }
 
