@@ -115,11 +115,13 @@ Device:: fn write_buffer(&self, b: &Buffer, offset: u32, data: &[u8]) -> io::Res
 Device:: fn write_texture(&self, t: &Texture, level: u32, layer: u32, rect: [u32; 4], data: &[u8], pitch: u32) -> io::Result<()>
 EventLoop:: fn exit(&self)
 EventLoop:: fn kill_timer(&self, id: TimerId)
+EventLoop:: fn listen(&self, name: &str)
 EventLoop:: fn new() -> io::Result<EventLoop>
 EventLoop:: fn proxy(&self) -> EventLoopProxy
 EventLoop:: fn pump(&self)
 EventLoop:: fn run<F: FnMut(Event)>(&self, mut handler: F) -> io::Result<()>
 EventLoop:: fn set_timer(&self, interval: Duration) -> io::Result<TimerId>
+EventLoop:: fn stop_listening(&self)
 EventLoop:: fn wait_for_vblank(&self) -> io::Result<()>
 EventLoopProxy:: fn wake(&self) -> io::Result<()>
 Format:: fn bytes(self) -> u32
@@ -243,6 +245,7 @@ VideoFrame:: fn with_data<R>(&self, f: impl FnOnce(&[u8]) -> R) -> io::Result<R>
 VideoTexture:: fn height(&self) -> u32
 VideoTexture:: fn ten_bit(&self) -> bool
 VideoTexture:: fn width(&self) -> u32
+Window:: fn activate(&self)
 Window:: fn cancel_ime(&self)
 Window:: fn capture(&self) -> io::Result<Image>
 Window:: fn client_to_screen(&self, x: i32, y: i32) -> (i32, i32)
@@ -1115,7 +1118,9 @@ webauthn: struct GetRequest
 webauthn: struct MakeRequest
 webauthn: struct Owner(pub(crate) usize)
 webauthn: trait Authenticator: Send + Sync + std::fmt::Debug
+window: const MAX_LOOP_MESSAGE: usize
 window: fn prefers_reduced_motion() -> bool
+window: fn send_to_loop(name: &str, data: &[u8], wait: Duration) -> io::Result<()>
 window: fn visible_window_titles(patterns: &[&str]) -> io::Result<Vec<String>>
 window: fn wait_for_vblank() -> io::Result<()>
 window: fn wheel_scroll_lines() -> u32
@@ -1205,6 +1210,7 @@ window::types: Cursor::ResizeNS
 window::types: Cursor::ResizeNWSE
 window::types: Cursor::Text
 window::types: Cursor::Wait
+window::types: Event::Message(Vec<u8>)
 window::types: Event::Timer(TimerId)
 window::types: Event::Wake
 window::types: Event::Window { id: WindowId, event: WindowEvent }

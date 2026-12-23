@@ -42,11 +42,11 @@ fn named_element(cx: &Cx, name: &str) -> Option<(NodeId, bool)> {
     let d = cx.doc.try_borrow().ok()?;
     let d = d.get();
     let root = d.root();
-    if let Some(n) = d.window_named_in(root, name, crate::frames::hosts_frame) {
+    if let Some(n) = d.window_named_in(root, name, true) {
         return Some((n, true));
     }
     let by_id = d.element_by_id_in(root, name);
-    let by_name = d.window_named_in(root, name, |e| !crate::frames::hosts_frame(e));
+    let by_name = d.window_named_in(root, name, false);
     let n = match (by_id, by_name) {
         (Some(a), Some(b)) => Some(d.earlier(a, b)),
         (a, b) => a.or(b),

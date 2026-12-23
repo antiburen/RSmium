@@ -1833,7 +1833,15 @@ impl Parser<'_> {
         if let Some(n) = name {
             self.declare(n, DeclKind::Const, start)?;
         }
-        let heritage = if self.eat_kw(K_EXTENDS)? { self.lhs_expr()? } else { NIL };
+        // `class extends class extends ...` no pasa por ningun otro punto que cuente el anidamiento.
+        let heritage = if self.eat_kw(K_EXTENDS)? {
+            self.enter()?;
+            let h = self.lhs_expr()?;
+            self.depth -= 1;
+            h
+        } else {
+            NIL
+        };
         // Los nombres privados de la herencia pertenecen a la clase exterior.
         let refs = std::mem::take(&mut self.extra[scope as usize].refs);
         let (private, rest): (Vec<u32>, Vec<u32>) = refs.into_iter().partition(|&r| self.lx.names.list[(r >> 1) as usize].first() == Some(&35));

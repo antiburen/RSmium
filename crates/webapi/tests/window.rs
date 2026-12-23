@@ -132,7 +132,7 @@ fn antihuellas() {
         const t = performance.now(); eq(Math.round(t * 10) / 10, t, 'resolucion reducida');
         eq('WebSocket' in window, true); eq('EventSource' in window, true); eq('SharedWorker' in window, false); eq('indexedDB' in window, true); eq('caches' in window, true);
         eq('customElements' in window, true); eq('Audio' in window, true); eq('RTCPeerConnection' in window, false);
-        eq('CanvasRenderingContext2D' in window, false); eq('WebGLRenderingContext' in window, false); eq('Notification' in window, true);
+        eq('CanvasRenderingContext2D' in window, false); eq('WebGLRenderingContext' in window, true); eq(document.createElement('canvas').getContext('webgl'), null); eq('Notification' in window, true);
         "#,
     );
     // Sin que el proceso diga otra cosa: el agente generico y `window.chrome` segun su valor por defecto.

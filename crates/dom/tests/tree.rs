@@ -281,16 +281,99 @@ fn window_names_follow_the_tree() {
     let first = mk(&mut d, "img", "x");
     let form = mk(&mut d, "form", "x");
     let div = mk(&mut d, "div", "x");
-    let any = |_: &Element| true;
-    assert_eq!(d.window_named_in(root, "x", any), Some(first));
-    assert_eq!(d.window_named_in(root, "x", |e| e.is_html("form")), Some(form));
-    assert_eq!(d.window_named_in(root, "x", |e| e.is_html("div")), None, "`name` de un div no nombra");
+    assert_eq!(d.window_named_in(root, "x", false), Some(first));
+    assert_eq!(d.window_named_in(root, "x", true), None);
+    let frame = mk(&mut d, "iframe", "x");
+    assert_eq!(d.window_named_in(root, "x", true), Some(frame));
     assert_eq!(d.earlier(div, form), form);
     d.set_attr(first, "name", "y");
-    assert_eq!(d.window_named_in(root, "x", any), Some(form));
-    assert_eq!(d.window_named_in(root, "y", any), Some(first));
+    assert_eq!(d.window_named_in(root, "x", false), Some(form), "`name` de un div no nombra");
+    assert_eq!(d.window_named_in(root, "y", false), Some(first));
     d.free_subtree(form);
-    assert_eq!(d.window_named_in(root, "x", any), None);
+    assert_eq!(d.window_named_in(root, "x", false), None);
+}
+
+/// Miles de elementos con el mismo `id` y el mismo `name`: el trabajo de cada consulta (nodos y
+/// candidatos mirados, no tiempo) no crece con los repetidos cuando el primero esta al principio,
+/// y sin cambios no se repite.
+#[test]
+fn repeated_ids_and_names_stay_cheap() {
+    const N: u64 = 5000;
+    let mut d = Document::new();
+    let root = d.root();
+    let body = d.create_element("body");
+    d.append(root, body).unwrap();
+    let mk = |d: &mut Document, parent| {
+        let n = d.create_element("img");
+        d.set_attr(n, "name", "x");
+        d.set_attr(n, "id", "y");
+        d.append(parent, n).unwrap();
+        n
+    };
+    let first = mk(&mut d, body);
+    let imgs: Vec<_> = (1..N).map(|_| mk(&mut d, body)).collect();
+    let ask = |d: &Document| {
+        assert_eq!(d.element_by_id("y"), Some(first));
+        assert_eq!(d.window_named_in(root, "x", false), Some(first));
+        assert_eq!(d.window_named_in(root, "x", true), None);
+    };
+    ask(&d);
+    // Con un cambio entre consulta y consulta.
+    let text = d.create_text("t");
+    let before = d.walked();
+    for _ in 0..1000 {
+        d.append(body, text).unwrap();
+        ask(&d);
+        d.detach(text);
+    }
+    assert!(d.walked() - before <= 1000 * 10, "{}", d.walked() - before);
+
+    // Sin ninguno en el arbol (todos separados): se miran una vez por version del documento.
+    let apart = d.create_element("div");
+    for &n in imgs.iter().chain([&first]) {
+        d.detach(n);
+        d.append(apart, n).unwrap();
+    }
+    assert_eq!(d.element_by_id("y"), None);
+    let before = d.walked();
+    for _ in 0..1000 {
+        assert_eq!(d.element_by_id("y"), None);
+    }
+    assert_eq!(d.walked(), before);
+
+    // Los mismos `id` en muchas raices de sombra: cada una se resuelve en su arbol.
+    let shadows: Vec<_> = (0..N)
+        .map(|_| {
+            let host = d.create_element("div");
+            d.append(body, host).unwrap();
+            let sr = d.attach_shadow(host, ShadowRoot::new(host, ShadowMode::Open)).unwrap();
+            let inner = d.create_element("p");
+            d.set_attr(inner, "id", "y");
+            d.append(sr, inner).unwrap();
+            (sr, inner)
+        })
+        .collect();
+    let before = d.walked();
+    for &(sr, inner) in &shadows {
+        d.append(body, text).unwrap();
+        assert_eq!(d.element_by_id_in(sr, "y"), Some(inner));
+        d.detach(text);
+    }
+    assert!(d.walked() - before <= N * 10, "{}", d.walked() - before);
+
+    // Los liberados salen del indice sin esperar a que alguien pregunte.
+    for _ in 0..N {
+        let n = mk(&mut d, body);
+        d.free_subtree(n);
+    }
+    d.free_subtree(apart);
+    for &(sr, _) in &shadows {
+        d.free_subtree(sr);
+    }
+    let last = mk(&mut d, body);
+    let before = d.walked();
+    assert_eq!(d.element_by_id("y"), Some(last));
+    assert!(d.walked() - before <= 10, "{}", d.walked() - before);
 }
 
 #[test]

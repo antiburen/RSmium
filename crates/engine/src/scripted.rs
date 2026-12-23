@@ -26,7 +26,7 @@ use crate::hooks::DomEvent;
 use crate::host::*;
 use crate::limits::*;
 use crate::page::{Doc, Fetch};
-use crate::script::{self, Queue};
+use crate::script::{self, DocTime, Queue};
 use crate::util::{collapse, trim};
 use rsm_dom::NodeId;
 use rsm_editing::point::byte_of;
@@ -46,6 +46,35 @@ const FRAME: Duration = Duration::from_millis(15);
 /// Vueltas de la cola de peticiones de los scripts en una sola llamada.
 const MAX_DRAIN_ROUNDS: usize = 32;
 
+/// Lo que se lee de la ventana tras ejecutar su codigo, con el arbol aun prestado.
+struct Changes {
+    /// Controles cuyo valor o marca cambiaron los scripts.
+    states: Vec<(NodeId, w::ControlState)>,
+    /// Dialogos modales y popovers: el estado que cuenta lo lleva la ventana.
+    modal: Vec<(u32, NodeId, rsm_css::StateFlags)>,
+    selection: Option<((NodeId, u32), (NodeId, u32))>,
+    time: DocTime,
+}
+
+impl Changes {
+    fn read(s: &mut script::Script) -> Changes {
+        let mut seen = HashSet::new();
+        let changed = std::mem::take(&mut s.q.borrow_mut().controls);
+        let changed: Vec<NodeId> = changed.into_iter().filter(|n| seen.insert(*n)).collect();
+        let layer = rsm_css::StateFlags::MODAL.0 | rsm_css::StateFlags::POPOVER_OPEN.0;
+        let mut modal: Vec<(u32, NodeId, rsm_css::StateFlags)> = changed
+            .iter()
+            .filter(|&&n| s.window.document().element(n).is_some_and(|e| e.is_html("dialog") || e.attr("popover").is_some()))
+            .map(|&n| (s.window.layer_entry(n), n, rsm_css::StateFlags(s.window.element_state(n).0 & layer)))
+            .collect();
+        // En el orden en que entraron, que es el de pintado, no en el del primer cambio.
+        modal.sort_by_key(|m| m.0);
+        let states = changed.into_iter().filter_map(|n| Some((n, s.window.control_state(n)?))).collect();
+        let selection = s.window.selection();
+        Changes { states, modal, selection, time: s.clock_time() }
+    }
+}
+
 impl Doc {
     /// Ejecuta `f` con la ventana de scripts, con el documento y la vista prestados. `None`
     /// si el documento no tiene scripts.
@@ -58,38 +87,63 @@ impl Doc {
     }
 
     fn with_window(&mut self, f: &mut dyn FnMut(&mut w::Window)) {
-        // Desde que la ventana puede ejecutar JS (scripts, manejadores, temporizadores), un
-        // `<meta charset>` tardio ya no rehace el documento: repetiria sus efectos.
-        if self.dom.scripted() {
-            self.raw = None;
-        }
+        self.about_to_run();
         let time = self.clock;
         let view = &mut self.view;
-        let Some((states, modal, selection, time)) = self.dom.lend(|s| {
+        let Some(changes) = self.dom.lend(|s| {
             s.set_clock(time);
             let loan = s.loan.clone();
             let held = s.hold_clock();
             view.lend(&loan, || f(&mut s.window));
             s.release_clock(held);
-            // Controles cuyo valor o marca cambiaron los scripts, leidos con el arbol aun prestado.
-            let mut seen = HashSet::new();
-            let changed = std::mem::take(&mut s.q.borrow_mut().controls);
-            let changed: Vec<NodeId> = changed.into_iter().filter(|n| seen.insert(*n)).collect();
-            // Dialogos modales y popovers: el estado que cuenta lo lleva la ventana.
-            let layer = rsm_css::StateFlags::MODAL.0 | rsm_css::StateFlags::POPOVER_OPEN.0;
-            let mut modal: Vec<(u32, NodeId, rsm_css::StateFlags)> = changed
-                .iter()
-                .filter(|&&n| s.window.document().element(n).is_some_and(|e| e.is_html("dialog") || e.attr("popover").is_some()))
-                .map(|&n| (s.window.layer_entry(n), n, rsm_css::StateFlags(s.window.element_state(n).0 & layer)))
-                .collect();
-            // En el orden en que entraron, que es el de pintado, no en el del primer cambio.
-            modal.sort_by_key(|m| m.0);
-            let states: Vec<(NodeId, w::ControlState)> = changed.into_iter().filter_map(|n| Some((n, s.window.control_state(n)?))).collect();
-            let selection = s.window.selection();
-            (states, modal, selection, s.clock_time())
+            Changes::read(s)
         }) else {
             return;
         };
+        self.apply(changes);
+    }
+
+    fn about_to_run(&mut self) {
+        // Desde que la ventana puede ejecutar JS (scripts, manejadores, temporizadores), un
+        // `<meta charset>` tardio ya no rehace el documento: repetiria sus efectos.
+        if self.dom.scripted() {
+            self.raw = None;
+        }
+    }
+
+    /// Deja el documento y la vista prestados a la ventana mientras corre el codigo de otro
+    /// documento de su agente, que puede leerlos y cambiarlos. Ver [`Doc::return_peer`].
+    pub(crate) fn lend_peer(&mut self) {
+        if !self.dom.scripted() || self.peer.is_some() {
+            return;
+        }
+        self.about_to_run();
+        let time = self.clock;
+        let Some(s) = self.dom.script() else { return };
+        s.set_clock(time);
+        let loan = s.loan.clone();
+        self.peer = Some(s.hold_clock());
+        self.view.begin(&loan);
+        self.dom.swap();
+    }
+
+    /// Recupera lo prestado con [`Doc::lend_peer`] y recoge lo que cambio.
+    pub(crate) fn return_peer(&mut self) {
+        let Some(held) = self.peer.take() else { return };
+        self.dom.swap();
+        let Some(s) = self.dom.script_mut() else { return };
+        s.release_clock(held);
+        let loan = s.loan.clone();
+        self.view.end(&loan);
+        let changes = self.dom.lend(Changes::read);
+        if let Some(changes) = changes {
+            self.apply(changes);
+        }
+    }
+
+    /// Lleva al motor lo que los scripts cambiaron sin pasar por la cola.
+    fn apply(&mut self, changes: Changes) {
+        let Changes { states, modal, selection, time } = changes;
         // Con el reloj manual que avanza al leerlo, el documento sigue donde quedo.
         self.clock = time;
         self.pull_selection(selection);
@@ -111,6 +165,25 @@ impl Doc {
                 self.view.control_changed(doc, c);
                 self.view.content_resized(doc, c);
             }
+        }
+    }
+
+    /// Devuelve la vida a una ventana apartada porque su marco se quito (ver `rsm-webapi`).
+    pub(crate) fn revive(&mut self) {
+        if let Some(s) = self.dom.script_mut() {
+            s.window.revive();
+        }
+    }
+
+    /// Saca su ventana del agente: se queda con el arbol y devuelve el runtime.
+    pub(crate) fn retire(&mut self, agent: &mut w::Agent) {
+        if !self.dom.script().is_some_and(|s| s.window.is_shared()) {
+            return;
+        }
+        self.dom.swap();
+        if let Some(s) = self.dom.script_mut() {
+            s.window.retire();
+            s.window.unlend(agent);
         }
     }
 
@@ -561,6 +634,9 @@ impl Doc {
         for frame in q.frame_exits {
             host.frame_fullscreen_exit(frame);
         }
+        for frame in q.frames_removed {
+            self.frame_removed(host, frame);
+        }
         for (id, on) in q.fullscreen {
             host.fullscreen(id, on);
         }
@@ -875,6 +951,7 @@ impl Queue {
             && self.fullscreen.is_empty()
             && self.clipboard.is_empty()
             && self.frame_exits.is_empty()
+            && self.frames_removed.is_empty()
             && self.pointer_lock.is_empty()
             && self.console_dropped == 0
             && self.canvases.is_empty()

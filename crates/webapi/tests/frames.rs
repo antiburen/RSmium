@@ -516,6 +516,70 @@ fn un_video_sin_nada_cargado_cambia_de_ventana() {
 }
 
 #[test]
+fn el_traslado_sujeta_lo_que_lleva_mientras_recoge() {
+    // Con el recolector en cada punto seguro: las funciones de los oyentes y los objetos que
+    // van con cada nodo solo los guarda el traslado mientras crea los almacenes nuevos.
+    let (mut w, _) = window();
+    w.runtime().set_gc_stress(true);
+    check(
+        &mut w,
+        r#"
+        const f = document.createElement('iframe'); document.body.appendChild(f);
+        const cd = f.contentDocument;
+        window.visto = [];
+        const caja = cd.createElement('div'); cd.body.appendChild(caja);
+        for (let i = 0; i < 4; i++) {
+            const b = cd.createElement('b'); caja.appendChild(b);
+            b.addEventListener('click', () => visto.push('o' + i));
+            b.onclick = () => visto.push('h' + i);
+            b.style.width = i + 'px'; b.classList.add('c' + i); b.dataset.k = i; b.children.length;
+        }
+        document.body.appendChild(caja);
+        // Basura nueva: el hueco de algo liberado antes de tiempo se reutilizaria.
+        window.basura = [];
+        for (let i = 0; i < 100; i++) basura.push(function () { return i; }, { i }, [i]);
+        for (const b of caja.children) b.click();
+        eq(visto.join(), 'o0,h0,o1,h1,o2,h2,o3,h3');
+        eq([...caja.children].map(b => [b.style.width, b.classList.value, b.dataset.k, b.children.length].join(' ')).join(), '0px c0 0 0,1px c1 1 0,2px c2 2 0,3px c3 3 0');
+        "#,
+    );
+}
+
+#[test]
+fn un_traslado_que_se_queda_sin_memoria_deja_los_oyentes_en_su_ventana() {
+    let (mut w, _) = window();
+    w.runtime().register_function("apretar", 0, |rt, _| {
+        // La siguiente reserva del monton ya no cabe: la primera del traslado.
+        rt.set_heap_limit(1);
+        Ok(rsm_js::Value::UNDEFINED)
+    });
+    check(
+        &mut w,
+        r#"
+        const f = document.createElement('iframe'); document.body.appendChild(f);
+        const cd = f.contentDocument;
+        window.visto = [];
+        const b = cd.createElement('b'); cd.body.appendChild(b);
+        b.addEventListener('click', () => visto.push('o'));
+        b.onclick = () => visto.push('h');
+        window.b = b; window.cd = cd; window.destino = document.body;
+        "#,
+    );
+    let r = w.eval("apretar(); destino.appendChild(b)", "prueba.js");
+    w.runtime().set_heap_limit(rsm_js::Limits::default().heap_bytes);
+    assert!(r.is_err(), "el traslado debia fallar: {r:?}");
+    check(
+        &mut w,
+        r#"
+        eq(b.ownerDocument, cd, 'sigue en su documento');
+        b.click(); eq(visto.join(), 'o,h');
+        // Y con memoria se traslada con ellos.
+        document.body.appendChild(b); visto.length = 0; b.click(); eq(visto.join(), 'o,h');
+        "#,
+    );
+}
+
+#[test]
 fn atributos_reemplazables_en_el_propio_global() {
     // Como en los navegadores, `parent`, `self`, `frames` y `length` son accesores propios del
     // global (quantummetric los lee con `getOwnPropertyDescriptor(window, 'parent')`), y

@@ -1408,6 +1408,14 @@ fn terminate(cx: &Cx, id: u32) {
     drop(obj);
 }
 
+/// Termina todos los workers de un documento que se retira.
+pub(crate) fn terminate_all(cx: &Cx) {
+    let ids: Vec<u32> = cx.wk.parent.borrow().as_ref().map_or_else(Vec::new, |p| p.workers.keys().copied().collect());
+    for id in ids {
+        terminate(cx, id);
+    }
+}
+
 /// Este contexto es un worker que se esta cerrando (no hay que avisar de la interrupcion).
 #[doc(hidden)] // interno de rsm-webapi
 pub fn closing(cx: &Cx) -> bool {
@@ -1866,9 +1874,6 @@ impl Host for WorkerHost {
     }
     fn digest(&mut self, algorithm: crate::host::DigestAlgorithm, data: &[u8]) -> Option<Vec<u8>> {
         self.child.services.digest(algorithm, data)
-    }
-    fn webgl_supported(&mut self) -> bool {
-        self.child.services.webgl_supported()
     }
     fn webgl_backend(&mut self) -> Option<Box<dyn crate::WebGlBackend>> {
         self.child.services.webgl_backend()

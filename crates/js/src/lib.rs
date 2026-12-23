@@ -197,6 +197,7 @@ mod fast;
 mod heap;
 mod host_links;
 mod idl;
+mod internal;
 mod interp;
 mod intl;
 mod lazy;
@@ -212,6 +213,7 @@ pub use api::{
     WasmLoan, WasmLoans,
 };
 pub use eval::{LazyWork, Prepared, compile_threads, set_compile_thread_init, spawn_background_compile, spawn_compile};
+pub use internal::internal_compiles;
 pub use modules::{DynamicImport, ModuleId, ModuleRequest};
 pub use runtime::{CodeForEval, Limits, MAX_REALMS, Runtime};
 pub use value::Value;

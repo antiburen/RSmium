@@ -124,6 +124,7 @@ impl Document {
             stack.extend(self.element(n).and_then(|e| e.template_contents));
             stack.extend(self.shadow_root(n));
             self.shadow_forget(n);
+            self.id_forget(n);
             self.form_owners.remove(&n);
             self.custom.remove(&n);
             let slot = &mut self.slots[n.index as usize];

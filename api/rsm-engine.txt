@@ -55,6 +55,8 @@ Page:: fn idle(&self) -> bool
 Page:: fn image_count(&self) -> usize
 Page:: fn input(&mut self, host: &mut dyn Host, event: &InputEvent)
 Page:: fn layout_passes(&self) -> u64
+Page:: fn lend_agent(&mut self, mut agent: rsm_webapi::Agent, page: u32)
+Page:: fn lend_peer(&mut self)
 Page:: fn load_document(&mut self, host: &mut dyn Host, head: &ResponseHead, script: Option<ScriptOptions>)
 Page:: fn media_button(&mut self, host: &mut dyn Host, button: crate::host::MediaButton)
 Page:: fn media_event(&mut self, host: &mut dyn Host, player: u32, update: crate::media::MediaUpdate)
@@ -72,6 +74,8 @@ Page:: fn resize(&mut self, host: &mut dyn Host, width: u32, height: u32, scale:
 Page:: fn resource_timing(&mut self, id: RequestId, t: rsm_webapi::ResourceTiming)
 Page:: fn restore_same_document(&mut self, host: &mut dyn Host, url: &str, index: u32)
 Page:: fn restyled_elements(&self) -> u64
+Page:: fn return_agent(&mut self) -> Option<rsm_webapi::Agent>
+Page:: fn return_peer(&mut self, now: Instant) -> Option<Instant>
 Page:: fn scripted(&self) -> bool
 Page:: fn scroll_position(&self) -> (f32, f32)
 Page:: fn scrolled(&mut self, host: &mut dyn Host, to: (f32, f32), serial: u32)
@@ -90,6 +94,8 @@ Page:: fn set_visible(&mut self, host: &mut dyn Host, visible: bool)
 Page:: fn set_visited_links(&mut self, urls: Vec<String>)
 Page:: fn set_window_context(&mut self, context: Option<WindowState>)
 Page:: fn set_zoom(&mut self, host: &mut dyn Host, zoom: f32)
+Page:: fn share(&mut self, page: u32) -> Option<rsm_webapi::Agent>
+Page:: fn shared(&self) -> bool
 Page:: fn stop(&mut self, host: &mut dyn Host)
 Page:: fn stop_find(&mut self, host: &mut dyn Host, action: StopFind)
 Page:: fn storage_access_reply(&mut self, host: &mut dyn Host, id: u32, granted: bool)
@@ -508,7 +514,6 @@ host: ScriptServices: fn thread_webgl(&mut self) -> Option<Arc<dyn ThreadWebGl>>
 host: ScriptServices: fn video_frame(&mut self, player: u32) -> Option<(u32, u32, Vec<u8>)>
 host: ScriptServices: fn webgl2_enabled(&mut self) -> bool
 host: ScriptServices: fn webgl_backend(&mut self) -> Option<Box<dyn rsm_webapi::WebGlBackend>>
-host: ScriptServices: fn webgl_supported(&mut self) -> bool
 host: StopFind::Activate
 host: StopFind::Clear
 host: StopFind::KeepSelection
@@ -525,7 +530,6 @@ host: StorageReply::Value(Option<String>)
 host: ThreadCrypto: fn digest(&self, alg: DigestAlg, data: &[u8]) -> Option<Vec<u8>>
 host: ThreadCrypto: fn random_bytes(&self, out: &mut [u8])
 host: ThreadWebGl: fn backend(&self) -> Option<Box<dyn rsm_webapi::WebGlBackend>>
-host: ThreadWebGl: fn supported(&self) -> bool
 host: ThreadWebGl: fn webgl2_enabled(&self) -> bool
 host: TimeChange.from_ms: i64
 host: TimeChange.offset_min: i32

@@ -141,8 +141,10 @@ No soportado o pendiente:
 - Otra pestaña no ve los cambios de `localStorage` hasta recargar (no hay evento `storage`).
 - Los enlaces visitados no se guardan entre sesiones.
 - «Continuar donde lo dejaste» vuelve con las ventanas y sus pestañas (URL, título, fijadas, orden y activa), no con su
-  historial, scroll, formularios ni cookies de sesión. Al arrancar con una URL en la línea de órdenes no se restaura
-  (Chrome restaura y además la abre).
+  historial, scroll, formularios ni cookies de sesión. Las direcciones de la línea de órdenes se abren en pestañas
+  nuevas tras restaurar; con `--incognito` no se restaura ni se toca la sesión.
+- Un navegador por perfil: otro arranque le pasa sus direcciones (o pide una ventana nueva) y termina, como en Chrome.
+  Si el abierto no contesta en 30 s, o tiene más privilegios, el segundo sale sin avisar (Chrome enseña un diálogo).
 - Accesibilidad con lector de pantalla (UIA) e información emergente.
 - Arrastrar pestañas entre ventanas; carpetas y edición de marcadores.
 - `blob:` y esquemas externos como `mailto:`.

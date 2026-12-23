@@ -287,3 +287,37 @@ fn mover_crear_y_recoger_al_azar_conserva_identidad() {
 fn al_azar_con_el_recolector_en_cada_punto_seguro() {
     al_azar(14, 20, true);
 }
+
+/// Una sola tarea que crea cientos de miles de eventos: los datos de los muertos se sueltan
+/// dentro de ella y sus huecos se reutilizan.
+#[test]
+fn una_tarea_larga_no_acumula_los_eventos_muertos() {
+    let (mut w, _) = window();
+    js(&mut w, "for (let i = 0; i < 300000; i++) new Event('x'); 1");
+    let slots = w.host_object_slots();
+    assert!(slots < 150_000, "huecos: {slots}");
+}
+
+/// Los que siguen vivos conservan su dato, con oyentes y todo, mientras otros mueren alrededor.
+#[test]
+fn los_objetos_vivos_conservan_su_dato_durante_la_tarea() {
+    let (mut w, _) = window();
+    check(
+        &mut w,
+        r#"
+        const vivos = [], t = new EventTarget();
+        let n = 0;
+        for (let i = 0; i < 200000; i++) {
+            const e = new CustomEvent('x', { detail: i, cancelable: true });
+            if (i % 1000 === 0) vivos.push(e);
+        }
+        t.addEventListener('x', e => { n++; for (let i = 0; i < 2000; i++) new Event('y'); e.preventDefault(); });
+        for (const e of vivos) {
+            eq(t.dispatchEvent(e), false);
+            eq(e.type, 'x');
+            eq(e.defaultPrevented, true);
+        }
+        eq(n, 200);
+        "#,
+    );
+}

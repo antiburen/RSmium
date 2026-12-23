@@ -172,9 +172,11 @@ wire_enum! {
             /// Ventanas cuyo documento es del mismo agente que el de este (ver
             /// `ScriptContext::agent`), cada una con su pagina: la superior; la que lo contiene,
             /// con la clave que su documento dio a este marco; sus hermanos, por posicion entre los
-            /// marcos del padre; y los marcos suyos, por clave.
+            /// marcos del padre; los marcos suyos, por clave; y los marcos de estos, por la clave
+            /// del hijo y la posicion.
             same_top: Option<PageId>, same_parent: Option<(PageId, u32)>,
             same_siblings: Vec<(u32, PageId)>, same_children: Vec<(u32, PageId)>,
+            same_grandchildren: Vec<(u32, (u32, PageId))>,
         },
         /// Trozo de la corriente de respuestas de IndexedDB para el documento (`ctx` 0) o uno
         /// de sus workers.
@@ -575,7 +577,7 @@ impl ToRenderer {
                 max_len(name, limits::MAX_WINDOW_NAME, "nombre de marco")?;
                 check(u32::from(*depth) <= limits::MAX_FRAME_DEPTH && *sandbox <= crate::sandbox::ALL && look.is_valid(), "marco")
             }
-            FrameTree { top, parent, children, same_siblings, same_children, .. } => {
+            FrameTree { top, parent, children, same_siblings, same_children, same_grandchildren, .. } => {
                 let ok = |n: &[String]| n.len() <= limits::MAX_FRAMES_PER_DOCUMENT && n.iter().all(|s| s.len() <= limits::MAX_FRAME_NAME);
                 check(
                     ok(top)
@@ -583,7 +585,8 @@ impl ToRenderer {
                         && children.len() <= limits::MAX_FRAMES_PER_DOCUMENT
                         && children.iter().all(|c| ok(&c.1))
                         && same_siblings.len() <= parent.len()
-                        && same_children.len() <= children.len(),
+                        && same_children.len() <= children.len()
+                        && same_grandchildren.len() <= limits::MAX_FRAMES_PER_DOCUMENT,
                     "arbol de marcos",
                 )
             }

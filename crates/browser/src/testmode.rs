@@ -29,8 +29,10 @@
 //! paginas en este modo; nunca el del sistema),
 //! `memoria <archivo>`, `informe <archivo>`, `titulo <archivo>`, `gpu <archivo>` (estado del proceso de GPU y como
 //! presenta cada ventana), `gpu_matar` (lo termina como si fallara), `descartar <pestana>`, `cerrar_ventana`, `salir`.
-//! `orden fijar` fija (o suelta) la pestana activa; `pestanas <archivo>` anota las de cada ventana
-//! y `esperar_sesion <s> <pestanas>` espera a que la sesion guardada sea esa (de cada pestana la consulta o el host, `^` fijada y `*` activa).
+//! `enfocar` cuenta la ventana como la ultima usada; `orden fijar` fija (o suelta) la pestana activa; `pestanas <archivo>` anota las de cada ventana
+//! `esperar_sesion <s> <pestanas>` espera a que la sesion guardada sea esa y `esperar_pestanas`,
+//! a que lo sean las ventanas abiertas (de cada pestana la consulta o el host, `^` fijada y `*`
+//! activa).
 //! Gestor de contrasenas: `autorrelleno <fila>` y `contrasenas <orden>` (ver [`passwords`]); el
 //! dialogo de credenciales de Windows nunca se muestra: `contrasenas reautenticar si|no`.
 //! El dialogo de salida (`beforeunload`) tampoco: lo contesta `salida salir|cancelar` (por
@@ -167,8 +169,9 @@ pub struct Runner {
     leave_log: Option<PathBuf>,
     /// `esperar_permiso`: hasta que la pestana tenga estas preguntas de permiso, o el tope.
     wait_permission: Option<(usize, Instant)>,
-    /// `esperar_sesion`: hasta que la sesion guardada se describa asi.
-    wait_session: Option<(String, Instant)>,
+    /// `esperar_sesion` y `esperar_pestanas`: hasta que la sesion guardada, o las ventanas
+    /// abiertas, se describan asi.
+    wait_tabs: Option<(String, bool, Instant)>,
     /// `esperar_colgada` y `esperar_respuesta`: si la pestana activa debe quedar avisada o no.
     wait_hung: Option<(bool, Instant)>,
     /// `esperar_retirados`: hasta que no quede ningun renderer en retirada.
@@ -230,7 +233,7 @@ impl Runner {
             wait_menu: None,
             leave_log: None,
             wait_permission: None,
-            wait_session: None,
+            wait_tabs: None,
             wait_hung: None,
             wait_notice: None,
             wait_retired: None,
@@ -694,14 +697,18 @@ impl Runner {
                 return true;
             }
         }
-        if let Some((want, limit)) = &self.wait_session {
-            let saved = app.s.profile.session.iter().map(|w| describe_tabs(w.tabs.iter().map(|t| (t.url.clone(), t.pinned)), w.active as usize));
-            let saved = saved.collect::<Vec<_>>().join(" | ");
-            if saved != *want && now < *limit {
+        if let Some((want, open, limit)) = &self.wait_tabs {
+            let have = if *open {
+                open_tabs(app)
+            } else {
+                let saved = app.s.profile.session.iter().map(|w| describe_tabs(w.tabs.iter().map(|t| (t.url.clone(), t.pinned)), w.active as usize));
+                saved.collect::<Vec<_>>().join(" | ")
+            };
+            if have != *want && now < *limit {
                 return false;
             }
-            let missing = (saved != *want).then(|| format!("la sesion guardada es {saved:?}, no {want:?}"));
-            self.wait_session = None;
+            let missing = (have != *want).then(|| format!("{} {have:?}, no {want:?}", if *open { "hay abiertas" } else { "la sesion guardada es" }));
+            self.wait_tabs = None;
             if missing.is_some_and(|m| self.gave_up(&m)) {
                 return true;
             }
@@ -1038,6 +1045,8 @@ impl Runner {
                     }
                 }
                 "cerrar_ventana" => app.exec(el, w, Cmd::CloseWindow),
+                // Como si Windows le diera el foco (las pruebas no activan ventanas).
+                "enfocar" => app.window_event(el, w, WindowEvent::Focused(true)),
                 "tema" => {
                     let v = match rest {
                         "claro" => crate::profile::THEME_LIGHT,
@@ -1212,18 +1221,15 @@ impl Runner {
                 "pestanas" => {
                     // Las ventanas abiertas, como `describe_tabs`.
                     let path = self.path(rest);
-                    let line = app.windows.iter().map(|x| {
-                        let tabs = x.tabs.iter().filter_map(|t| Some((t.url()?.as_str().to_string(), t.pinned)));
-                        format!("{}{}", if x.incognito { "incognito: " } else { "" }, describe_tabs(tabs, x.active))
-                    });
-                    let line = line.collect::<Vec<_>>().join(" | ");
+                    let line = open_tabs(app);
                     let _ = std::fs::OpenOptions::new().create(true).append(true).open(path).and_then(|mut f| writeln!(f, "{line}"));
                 }
-                "esperar_sesion" => {
+                "esperar_sesion" | "esperar_pestanas" => {
                     // `esperar_sesion <s> <pestanas>`: a que la sesion guardada sea esa.
+                    // `esperar_pestanas <s> <pestanas>`: a que las ventanas abiertas sean esas.
                     let (secs, want) = rest.split_once(' ').unwrap_or(("180", rest));
                     let secs = secs.parse::<u64>().unwrap_or(180).clamp(1, 600);
-                    self.wait_session = Some((want.to_string(), now + Duration::from_secs(secs)));
+                    self.wait_tabs = Some((want.to_string(), cmd == "esperar_pestanas", now + Duration::from_secs(secs)));
                     return false;
                 }
                 "informe" => {
@@ -1393,6 +1399,15 @@ fn simulate(app: &mut App, w: usize, what: &str) {
         win.tab_mut().hung = true;
     }
     win.redraw();
+}
+
+/// Las ventanas abiertas, como [`describe_tabs`] y separadas por `|`.
+fn open_tabs(app: &App) -> String {
+    let windows = app.windows.iter().map(|x| {
+        let tabs = x.tabs.iter().filter_map(|t| Some((t.url()?.as_str().to_string(), t.pinned)));
+        format!("{}{}", if x.incognito { "incognito: " } else { "" }, describe_tabs(tabs, x.active))
+    });
+    windows.collect::<Vec<_>>().join(" | ")
 }
 
 /// Las pestanas de una ventana, cortas: de cada una su consulta (o el host si no tiene), con `^`

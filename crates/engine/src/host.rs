@@ -720,8 +720,6 @@ pub trait ThreadCrypto: Send + Sync {
 
 /// WebGL para los workers (`OffscreenCanvas`): se usa desde sus hilos.
 pub trait ThreadWebGl: Send + Sync {
-    /// Hay WebGL ahora (como [`ScriptServices::webgl_supported`]).
-    fn supported(&self) -> bool;
     /// Contexto nuevo en el proceso de GPU.
     fn backend(&self) -> Option<Box<dyn rsm_webapi::WebGlBackend>>;
     fn webgl2_enabled(&self) -> bool;
@@ -828,7 +826,7 @@ pub trait ScriptServices {
     fn thread_crypto(&mut self) -> Option<Arc<dyn ThreadCrypto>> {
         None
     }
-    /// WebGL para los workers. Sin el, sus interfaces no existen en ellos.
+    /// WebGL para los workers. Sin el, `getContext` da null en ellos.
     fn thread_webgl(&mut self) -> Option<Arc<dyn ThreadWebGl>> {
         None
     }
@@ -838,10 +836,6 @@ pub trait ScriptServices {
     /// saberlo. `None` si no llegan a tiempo (y entonces no se vuelve a esperar).
     fn decided_media_formats(&mut self) -> Option<rsm_media::mime::Formats> {
         None
-    }
-    /// Hay WebGL (proceso de GPU). Sin el, sus interfaces no existen.
-    fn webgl_supported(&mut self) -> bool {
-        false
     }
     /// Contexto WebGL nuevo en el proceso de GPU.
     fn webgl_backend(&mut self) -> Option<Box<dyn rsm_webapi::WebGlBackend>> {

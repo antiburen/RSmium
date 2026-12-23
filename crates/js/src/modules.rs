@@ -256,7 +256,7 @@ impl Runtime {
             Err(e) => return Err(self.syntax_err(&e, &source)),
         };
         let out = unit.module.take().unwrap_or_default();
-        let (id, code) = self.load_unit(unit, source.clone(), false, None)?;
+        let (id, code) = self.load_unit(unit, source.clone(), false, None, None)?;
         let consts = code.consts.clone();
         let text_of = |rt: &mut Runtime, c: u32| consts.consts[c as usize].as_str().map_or_else(String::new, |s| rt.s(s).view().to_utf8());
         let key_of = |rt: &mut Runtime, c: u32| match consts.consts[c as usize].as_str() {

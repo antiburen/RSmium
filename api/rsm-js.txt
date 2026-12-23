@@ -67,6 +67,7 @@ Runtime:: fn drop_private_holding(&mut self, obj: Value, held: Value) -> usize
 Runtime:: fn enqueue_microtask(&mut self, f: Value)
 Runtime:: fn enter_realm(&mut self, realm: RealmId) -> Option<RealmId>
 Runtime:: fn eval(&mut self, source: &str, name: &str) -> Result<Value, JsError>
+Runtime:: fn eval_internal(&mut self, source: &'static str, name: &str) -> Result<Value, crate::JsError>
 Runtime:: fn eval_utf16(&mut self, source: &[u16], name: &str) -> Result<Value, JsError>
 Runtime:: fn evaluate_module(&mut self, module: ModuleId) -> Result<Value, JsError>
 Runtime:: fn expose_shared_array_buffer(&mut self)
@@ -267,6 +268,7 @@ impl std::error::Error for JsError
 impl std::fmt::Display for HeapStats
 impl std::fmt::Display for JsError
 impl std::ops::Deref for HostArgs
+internal: fn internal_compiles(source: &'static str) -> Option<u32>
 modules: DynamicImport.module: Option<ModuleId>
 modules: DynamicImport.module_type: Option<String>
 modules: DynamicImport.promise: Value
@@ -290,6 +292,7 @@ runtime: struct Runtime
 runtime: type CodeForEval = Rc<dyn Fn(&mut Runtime, Value) -> Option<Value>>
 use api::{ BudgetClock, CallInfo, ClassBuilder, ClassId, ErrorKind, ErrorType, HeapStats, HostArgs, HostResult, InterruptHandle, JsError, RealmId, Rooted, ValueType, WasmLoan, WasmLoans }
 use eval::{LazyWork, Prepared, compile_threads, set_compile_thread_init, spawn_background_compile, spawn_compile}
+use internal::internal_compiles
 use modules::{DynamicImport, ModuleId, ModuleRequest}
 use runtime::{CodeForEval, Limits, MAX_REALMS, Runtime}
 use value::Value

@@ -86,6 +86,8 @@ pub(crate) struct Frame {
     received: usize,
     /// El documento que lo contiene espera el aviso de fin de carga.
     pending_load: bool,
+    /// El documento que habia cuando se pidio esa carga: sus avisos ya no son de ella.
+    replaced: Option<DocumentId>,
     /// Lo que su elemento dice de como se ve (`scrolling`, margenes).
     look: rsm_protocol::FrameLook,
     /// Lo que su elemento concede (`allow`, `allowfullscreen`) a la politica de permisos.
@@ -103,6 +105,7 @@ struct TreeView {
     same_parent: Option<(PageId, u32)>,
     same_siblings: Vec<(u32, PageId)>,
     same_children: Vec<(u32, PageId)>,
+    same_grandchildren: Vec<(u32, (u32, PageId))>,
 }
 
 /// Paginas del mismo agente que un documento: la superior, la que lo contiene, sus hermanas y
@@ -358,6 +361,14 @@ impl Processes {
 
     // ---- vida de los marcos ----
 
+    /// Se ha pedido cargar otra cosa en el marco: el documento que lo contiene espera su fin.
+    fn expect_load(&mut self, id: FrameId) {
+        let doc = self.frames.get(&id).and_then(|f| f.page).and_then(|p| self.pages.get(&p)).map(|p| p.doc);
+        if let Some(f) = self.frames.get_mut(&id) {
+            (f.pending_load, f.replaced) = (true, doc);
+        }
+    }
+
     fn notify_loaded(&mut self, id: FrameId) {
         let Some(f) = self.frames.get_mut(&id) else { return };
         if !std::mem::take(&mut f.pending_load) {
@@ -543,6 +554,7 @@ impl Processes {
                         nav: None,
                         received: 0,
                         pending_load: false,
+                        replaced: None,
                         look,
                         container: Container::default(),
                     },
@@ -568,8 +580,8 @@ impl Processes {
             f.container = Container::new(&allow.0, allow.1, &parent_origin, &src);
             f.sandbox = flags;
             f.referrer_policy = policy;
-            f.pending_load = true;
         }
+        self.expect_load(id);
         if created || renamed {
             self.sync_frame_trees(top);
         }
@@ -930,6 +942,11 @@ impl Processes {
         }
     }
 
+    /// Los dos documentos comparten agente.
+    fn same_agent(&self, a: PageId, b: PageId) -> bool {
+        self.agent_of(a).is_some() && self.agent_of(a) == self.agent_of(b)
+    }
+
     /// Agente del documento de `page` (diagnostico y pruebas).
     pub fn agent_of(&self, page: PageId) -> Option<u64> {
         self.pages.get(&page).filter(|p| p.ctx.is_some()).map(|p| p.tree.agent)
@@ -958,8 +975,9 @@ impl Processes {
             if unchanged {
                 continue;
             }
-            let TreeView { self_index, top, parent, children, same_top, same_parent, same_siblings, same_children } = view.clone();
-            let message = ToRenderer::FrameTree { page, doc, self_index, top, parent, children, same_top, same_parent, same_siblings, same_children };
+            let TreeView { self_index, top, parent, children, same_top, same_parent, same_siblings, same_children, same_grandchildren } = view.clone();
+            let message =
+                ToRenderer::FrameTree { page, doc, self_index, top, parent, children, same_top, same_parent, same_siblings, same_children, same_grandchildren };
             // Lo que no sale no se da por dicho: se repite en el siguiente cambio.
             if self.send_page(page, message)
                 && let Some(p) = self.pages.get_mut(&page)
@@ -988,6 +1006,16 @@ impl Processes {
         }
         view.children = kids(page).iter().filter_map(|c| self.frames.get(c)).map(|f| (f.key, f.page.map_or_else(Vec::new, names))).collect();
         view.same_children = kids(page).iter().filter_map(|c| self.frames.get(c)).filter_map(|f| Some((f.key, f.page.filter(|p| same(*p))?))).collect();
+        // Los nietos del agente, tambien bajo un hijo de otro origen (`frames[0].frames[0]`).
+        view.same_grandchildren = kids(page)
+            .iter()
+            .filter_map(|c| self.frames.get(c))
+            .filter_map(|f| Some((f.key, f.page?)))
+            .flat_map(|(key, child)| {
+                kids(child).iter().enumerate().filter_map(move |(i, c)| Some((key, (i as u32, self.frames.get(c)?.page.filter(|p| same(*p))?))))
+            })
+            .take(limits::MAX_FRAMES_PER_DOCUMENT)
+            .collect();
         view
     }
 
@@ -1109,8 +1137,12 @@ impl Processes {
 
     /// El documento de un marco cambio de estado de carga: quien lo contiene se entera del fin.
     pub(crate) fn frame_load_state(&mut self, page: PageId, state: LoadState) {
+        // El documento que se va puede volver a decir que termino (cargo algo mas) antes de que
+        // llegue el nuevo: eso no es el fin de la carga pedida.
+        let doc = self.pages.get(&page).map(|p| p.doc);
         if matches!(state, LoadState::Complete | LoadState::Failed)
-            && let Some((id, _)) = self.frame_of(page)
+            && let Some((id, f)) = self.frame_of(page)
+            && (f.replaced.is_none() || f.replaced != doc)
         {
             self.notify_loaded(id);
         }
@@ -1120,6 +1152,8 @@ impl Processes {
     fn resolve(&self, page: PageId, w: &WindowRef) -> Option<PageId> {
         let own = self.frame_of(page);
         match w {
+            // Solo un documento de la misma pestana que comparte agente con quien lo nombra.
+            WindowRef::Member { page: other } => (self.same_agent(page, *other) && self.top_of(*other) == self.top_of(page)).then_some(*other),
             WindowRef::Top {} => Some(own.map_or(page, |f| f.1.top)),
             WindowRef::Parent {} => Some(own.map_or(page, |f| f.1.parent)),
             WindowRef::Child { frame } => self.frames.get(&self.child_frame(page, *frame)?)?.page,
@@ -1183,6 +1217,7 @@ impl Processes {
             WindowRef::Parent {} => self.frame_of(self.frame_of(page)?.1.parent).map(|f| f.0),
             WindowRef::Top {} => None,
             WindowRef::Named { .. } => self.named_frame(page, w),
+            WindowRef::Member { .. } => self.frame_of(self.resolve(page, w)?).map(|f| f.0),
         }
     }
 
@@ -1220,6 +1255,8 @@ impl Processes {
         };
         // De otra pestana, como la conoce el destino.
         let source = other.unwrap_or(source);
+        // Dentro del agente el destino alcanza al documento que envia: lo nombra por su pagina.
+        let source = if self.same_agent(page, to) { WindowRef::Member { page } } else { source };
         let (doc, origin) = (dest.doc, from.origin.serialize());
         let Some(ports) = self.ports.translate(page, to, ports) else { return };
         let Some(sender_host) = self.pages.get(&page).map(|p| p.host) else { return };
@@ -1329,9 +1366,7 @@ impl Processes {
     /// Navegacion de un marco pedida por su propio documento (`location`, enlaces, envios).
     pub(crate) fn navigate_own_frame(&mut self, page: PageId, source: Source, gesture: bool) {
         let Some((id, _)) = self.frame_of(page) else { return };
-        if let Some(f) = self.frames.get_mut(&id) {
-            f.pending_load = true;
-        }
+        self.expect_load(id);
         self.start_frame_load(id, source, page, gesture);
     }
 
@@ -1381,6 +1416,8 @@ impl Processes {
             Some(w) => match self.resolve_frame(page, w) {
                 Some(f) => To::Frame(f),
                 None if matches!(w, WindowRef::Parent {}) => To::Tab,
+                // La pestana, nombrada por el documento de arriba del agente.
+                None if matches!(w, WindowRef::Member { .. }) && self.resolve(page, w) == Some(top) => To::Tab,
                 None => return,
             },
             None if name.eq_ignore_ascii_case("_top") => To::Tab,
@@ -1491,9 +1528,7 @@ impl Processes {
                     "about" => Source::Blank,
                     _ => return,
                 };
-                if let Some(f) = self.frames.get_mut(&id) {
-                    f.pending_load = true;
-                }
+                self.expect_load(id);
                 self.start_frame_load(id, source, page, gesture);
             }
         }

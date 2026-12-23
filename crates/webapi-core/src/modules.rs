@@ -714,7 +714,9 @@ fn dynamic_import(cx: &Cx, rt: &mut Runtime, d: DynamicImport) {
     }
 }
 
-pub(crate) fn install(cx: &Cx, rt: &mut Runtime) {
+/// Atiende en el realm activo `import()` e `import.meta` con la ventana `cx`.
+#[doc(hidden)] // para rsm-webapi-frames
+pub fn install(cx: &Cx, rt: &mut Runtime) {
     let c = cx.self_rc();
     rt.set_dynamic_import_hook(move |rt, d| dynamic_import(&c, rt, d));
     let c = cx.self_rc();

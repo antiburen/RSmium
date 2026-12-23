@@ -1529,19 +1529,16 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
     Ok(())
 }
 
-/// Sin WebGL en el integrador, sus interfaces no existen (no se fingen).
+/// Con WebGL 2 desactivado, sus interfaces no existen. Las de WebGL estan siempre, como en Chrome:
+/// si hay con que dibujar lo dice `getContext` (null si no). Preguntarlo al crear la ventana seria
+/// esperar al proceso de GPU en cada documento.
 #[doc(hidden)] // interno de rsm-webapi
-pub fn hide_if_unsupported(cx: &Cx, rt: &mut Runtime) -> Res<()> {
-    let g = rt.global_object();
-    if cx.with_host(|h, _| h.webgl_supported()) {
-        if !cx.with_host(|h, _| h.webgl2_enabled()) {
-            for n in ["WebGL2RenderingContext", "WebGLQuery", "WebGLSampler", "WebGLSync", "WebGLTransformFeedback", "WebGLVertexArrayObject"] {
-                rt.delete_property(g, n).map_err(|e| cx.jerr(e))?;
-            }
-        }
+pub fn hide_disabled(cx: &Cx, rt: &mut Runtime) -> Res<()> {
+    if cx.with_host(|h, _| h.webgl2_enabled()) {
         return Ok(());
     }
-    for n in GLOBALS {
+    let g = rt.global_object();
+    for n in ["WebGL2RenderingContext", "WebGLQuery", "WebGLSampler", "WebGLSync", "WebGLTransformFeedback", "WebGLVertexArrayObject"] {
         rt.delete_property(g, n).map_err(|e| cx.jerr(e))?;
     }
     Ok(())
