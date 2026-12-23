@@ -184,7 +184,7 @@ fn samples_to_renderer() -> Vec<ToRenderer> {
         ToRenderer::Shutdown {},
         ToRenderer::Freeze { page: 3 },
         ToRenderer::BeforeUnload { page: 3, request: 7 },
-        ToRenderer::Thaw { page: 3 },
+        ToRenderer::Thaw { page: 3, session: Some(vec![("k".into(), "v".into())]) },
         ToRenderer::Environment {
             reduced_motion: true,
             time_zone: vec![(0, 60), (1_711_846_800_000, 120)],
@@ -198,6 +198,7 @@ fn samples_to_renderer() -> Vec<ToRenderer> {
             cookies_allowed: true,
             cookies: "a=b; c=d".into(),
             local: vec![("k".into(), "v".into())],
+            session: Box::new(SessionStorageView { kept: true, items: vec![("s".into(), "1".into())] }),
             visited: vec!["https://example.org/x".into()],
             referrer: "https://example.org/".into(),
             history_length: 3,
@@ -331,6 +332,7 @@ fn samples_to_browser() -> Vec<ToBrowser> {
         ToBrowser::GetCookies { page: 1, doc: 2, request: 1 },
         ToBrowser::SetCookie { page: 1, doc: 2, line: "a=b; path=/".into() },
         ToBrowser::Storage { page: 1, doc: 2, request: 1, op: StorageOp::Set { key: "k".into(), value: "v".into() } },
+        ToBrowser::SessionStorage { page: 1, doc: 2, op: StorageOp::Remove { key: "k".into() } },
         ToBrowser::Console { page: 1, doc: 2, level: ConsoleLevel::Warning, message: "m".into(), source: "s".into(), line: 3 },
         ToBrowser::PermissionRequest { page: 1, doc: 2, request: 1, kind: PermissionKind::Geolocation },
         ToBrowser::Fetch {

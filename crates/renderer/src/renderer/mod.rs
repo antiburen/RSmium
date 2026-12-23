@@ -508,6 +508,9 @@ impl EngineHost for PageCtx {
         self.out.push(ToBrowser::Storage { page: self.id, doc: self.doc, request, op });
         request
     }
+    fn session_storage(&mut self, op: StorageOp) {
+        self.out.push(ToBrowser::SessionStorage { page: self.id, doc: self.doc, op });
+    }
     fn console(&mut self, level: ConsoleLevel, message: &str, source: &str, line: u32) {
         self.out.push(ToBrowser::Console { page: self.id, doc: self.doc, level, message: message.into(), source: source.into(), line });
     }
@@ -945,7 +948,7 @@ impl Process {
             | T::RestoreSameDocument { page, .. }
             | T::HistoryList { page, .. }
             | T::Freeze { page }
-            | T::Thaw { page }
+            | T::Thaw { page, .. }
             | T::BeforeUnload { page, .. }
             | T::FrameContext { page, .. }
             | T::FrameLoaded { page, .. }
@@ -1132,8 +1135,11 @@ impl Process {
                 p.frozen = ok;
                 h.out.push(ToBrowser::Frozen { page, doc: h.doc, ok });
             }
-            T::Thaw { .. } => {
+            T::Thaw { session, .. } => {
                 p.frozen = false;
+                if let Some(items) = session {
+                    e.session_storage_changed(items);
+                }
                 e.thaw(h);
                 h.dirty = true;
                 p.next_tick = Some(Instant::now());
@@ -1188,6 +1194,7 @@ impl Process {
                 data_blocked,
                 cookies,
                 local,
+                session,
                 visited,
                 referrer,
                 history_length,
@@ -1211,6 +1218,7 @@ impl Process {
                     data_blocked,
                     cookies,
                     local,
+                    session: session.kept.then_some(session.items),
                     visited,
                     referrer,
                     history_length,
@@ -1526,6 +1534,7 @@ mod tests {
                 data_blocked: false,
                 cookies: cookies.into(),
                 local: local.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+                session: None,
                 visited: Vec::new(),
                 referrer: String::new(),
                 history_length: 1,
@@ -1864,6 +1873,7 @@ mod tests {
             data_blocked: false,
             cookies: String::new(),
             local: Vec::new(),
+            session: Default::default(),
             visited: Vec::new(),
             referrer: String::new(),
             history: Default::default(),

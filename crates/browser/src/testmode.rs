@@ -170,6 +170,7 @@ pub struct Runner {
     leave_log: Option<PathBuf>,
     /// `esperar_permiso`: hasta que la pestana tenga estas preguntas de permiso, o el tope.
     wait_permission: Option<(usize, Instant)>,
+    wait_storage: Option<(String, Instant)>,
     /// `esperar_sesion` y `esperar_pestanas`: hasta que la sesion guardada, o las ventanas
     /// abiertas, se describan asi.
     wait_tabs: Option<(String, bool, Instant)>,
@@ -234,6 +235,7 @@ impl Runner {
             wait_menu: None,
             leave_log: None,
             wait_permission: None,
+            wait_storage: None,
             wait_tabs: None,
             wait_hung: None,
             wait_notice: None,
@@ -698,6 +700,18 @@ impl Runner {
                 return true;
             }
         }
+        if let Some((value, limit)) = &self.wait_storage {
+            let store = app.windows.get(self.window.min(app.windows.len().saturating_sub(1))).map(|x| x.tab().storage.clone());
+            let done = store.is_some_and(|s| s.origins().iter().any(|o| s.area("", o).iter().any(|i| i.1 == *value)));
+            if !done && now < *limit {
+                return false;
+            }
+            let missing = (!done).then(|| format!("sessionStorage sin {value:?}"));
+            self.wait_storage = None;
+            if missing.is_some_and(|m| self.gave_up(&m)) {
+                return true;
+            }
+        }
         if let Some((want, open, limit)) = &self.wait_tabs {
             let have = if *open {
                 open_tabs(app)
@@ -941,6 +955,14 @@ impl Runner {
                     self.wait_hung = Some((cmd == "esperar_colgada", now + Duration::from_secs(secs)));
                     return false;
                 }
+                "esperar_almacen" => {
+                    // `esperar_almacen <valor> [segundos]`: hasta que el `sessionStorage` de la pestana
+                    // (el que guarda el navegador) tenga ese valor.
+                    let value = args.first().copied().unwrap_or("").to_string();
+                    let secs = args.get(1).and_then(|a| a.parse::<u64>().ok()).unwrap_or(180).clamp(1, 600);
+                    self.wait_storage = Some((value, now + Duration::from_secs(secs)));
+                    return false;
+                }
                 "esperar_permiso" => {
                     // `esperar_permiso [segundos] [n]`: hasta que la pestana muestre una pregunta de permiso
                     // (y, con `n`, haya `n` entre ella y las que esperan turno).
@@ -1085,6 +1107,8 @@ impl Runner {
                         "matar_pagina" => Some(Cmd::KillHung),
                         "terceros_incognito" => Some(Cmd::Page(PageAction::Setting(SettingChange::ThirdPartyCookies(1)))),
                         "terceros_permitir" => Some(Cmd::Page(PageAction::Setting(SettingChange::ThirdPartyCookies(2)))),
+                        // El boton de «Borrar datos de navegacion».
+                        "borrar_datos" => Some(Cmd::Page(PageAction::DoClear)),
                         "inicio_nueva" => Some(Cmd::Page(PageAction::Setting(SettingChange::Startup(crate::profile::STARTUP_NEW_TAB)))),
                         "inicio_continuar" => Some(Cmd::Page(PageAction::Setting(SettingChange::Startup(crate::profile::STARTUP_CONTINUE)))),
                         _ => None,

@@ -11,8 +11,9 @@
 //! - **`localStorage`**: copia del area del origen, enviada con el documento. Las escrituras
 //!   se aplican a la copia con la misma cuota que el navegador y se le envian; si otra pestana
 //!   cambia el area, esta no lo ve hasta recargar (no hay evento `storage`).
-//! - **`sessionStorage`**: vive en este proceso, por pagina y origen; se pierde si la pestana
-//!   cambia de sitio (otro proceso) o se descarta.
+//! - **`sessionStorage`**: el del documento superior lo guarda el navegador por pestana (llega en
+//!   su `ScriptContext` y cada escritura vuelve), y asi sigue al cambiar de sitio y de proceso; el
+//!   de los marcos vive solo en este proceso.
 //! - **Aleatoriedad y resumenes**: CNG dentro del propio renderer. `bcrypt.dll` ya esta
 //!   cargada antes de entrar en el sandbox (la usa la comprobacion de `integrity`).
 //! - Los mensajes que provocan los scripts salen a un ritmo acotado ([`OUT_RATE`]): el
@@ -139,6 +140,7 @@ fn budget(tab: p::PageId) -> e::PageBudget {
 enum Out {
     SetCookie(String),
     Storage(p::StorageOp),
+    SessionStorage(p::StorageOp),
     /// `document.requestStorageAccess()` con este numero de la pagina.
     StorageAccess(u32),
     /// Un permiso que pide la pagina, con su numero.
@@ -162,6 +164,8 @@ struct Services {
     storage_allowed: bool,
     /// `sessionStorage` por origen.
     session: HashMap<String, (BTreeMap<String, String>, usize)>,
+    /// El navegador guarda el del documento actual: hay que mandarle las escrituras.
+    session_synced: bool,
     origin: String,
     history: rsm_webapi::HistoryList,
     /// Lo que el usuario ya decidio sobre las notificaciones del origen del documento.
@@ -413,12 +417,12 @@ impl e::ScriptServices for Services {
                 p::StorageOp::Clear {}
             }
         };
-        if !session {
+        if !session || self.session_synced {
             if matches!(sent, p::StorageOp::Clear {}) {
                 // Lo que quedara por enviar de esta area ya no importa.
-                self.out.retain(|m| !matches!(m, Out::Storage(_)));
+                self.out.retain(|m| !matches!((m, session), (Out::Storage(_), false) | (Out::SessionStorage(_), true)));
             }
-            self.push(Out::Storage(sent));
+            self.push(if session { Out::SessionStorage(sent) } else { Out::Storage(sent) });
         }
         Ok(e::StorageReply::Done)
     }
@@ -1031,6 +1035,7 @@ impl Engine {
                 Out::Storage(op) => {
                     host.storage(op);
                 }
+                Out::SessionStorage(op) => host.session_storage(op),
                 Out::StorageAccess(id) => {
                     let request = host.request_permission(p::PermissionKind::StorageAccess);
                     self.access_requests.push((request, id));
@@ -1186,6 +1191,7 @@ impl PageEngine for Engine {
                 Out::Storage(op) => {
                     host.storage(op);
                 }
+                Out::SessionStorage(op) => host.session_storage(op),
                 Out::StorageAccess(_) | Out::Permission(..) => continue,
             }
             sent += 1;
@@ -1244,6 +1250,7 @@ impl PageEngine for Engine {
             s.out.clear();
             s.local.clear();
             (s.local_bytes, s.stale, s.storage_allowed, s.cookies_allowed) = (0, false, false, false);
+            s.session_synced = false;
             (s.third_party, s.access) = (cookies_blocked, false);
             s.cookies.clear();
             s.notifications = ctx.as_ref().and_then(|c| c.notifications);
@@ -1260,6 +1267,13 @@ impl PageEngine for Engine {
                     s.history.length = c.history_length;
                     s.local_bytes = c.local.iter().map(|i| i.0.len() + i.1.len()).sum();
                     s.local = c.local.into_iter().collect();
+                    if let Some(items) = c.session {
+                        s.session_synced = true;
+                        // Lo que esta pagina ya tenga manda: mientras vive, solo ella lo escribe.
+                        let bytes = items.iter().map(|i| i.0.len() + i.1.len()).sum();
+                        let origin = s.origin.clone();
+                        s.session.entry(origin).or_insert_with(|| (items.into_iter().collect(), bytes));
+                    }
                     c.enabled.then(|| e::ScriptOptions {
                         canvas_noise: true,
                         // Por delante de los scripts en el reparto, como el hilo del mezclador.
@@ -1493,6 +1507,14 @@ impl PageEngine for Engine {
         let ok = self.page.freeze(&mut Bridge(host));
         self.flush(host);
         ok
+    }
+    fn session_storage_changed(&mut self, items: Vec<(String, String)>) {
+        let mut s = self.services.borrow_mut();
+        if s.session_synced {
+            let origin = s.origin.clone();
+            let bytes = items.iter().map(|i| i.0.len() + i.1.len()).sum();
+            s.session.insert(origin, (items.into_iter().collect(), bytes));
+        }
     }
     fn thaw(&mut self, host: &mut dyn EngineHost) {
         self.page.thaw(&mut Bridge(host));

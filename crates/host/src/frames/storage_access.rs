@@ -38,6 +38,8 @@ pub(crate) struct Retired {
     cross: bool,
     access: bool,
     partition: String,
+    /// El `sessionStorage` de su pestana.
+    session: Option<std::sync::Arc<crate::storage::LocalStorage>>,
     /// Sus cabeceras `Content-Security-Policy` (para `connect-src` de sus ultimas peticiones).
     csp: Vec<String>,
     left: usize,
@@ -75,6 +77,7 @@ pub(crate) fn retire(p: &mut PageState, cross: bool, csp: Vec<String>) -> Option
         cross,
         access,
         partition,
+        session: p.session_storage.clone(),
         csp,
         left: limits::MAX_RETIRED_WRITES,
         beacons: KEEPALIVE_REQUESTS,
@@ -150,6 +153,15 @@ fn write(r: &mut Retired, net: &NetContext, host: u32, doc: DocumentId, m: &rsm_
                 let same_site = if r.cross { SameSiteContext::CrossSite } else { SameSiteContext::SameSite };
                 let cc = CookieContext { url: &url, top_level_site: &r.ctx.top_site, same_site, http_api: false, storage_access: r.access };
                 net.client.cookies().set_from_script(&cc, line);
+            }
+        }
+        B::SessionStorage { op: op @ (StorageOp::Set { .. } | StorageOp::Remove { .. } | StorageOp::Clear {}), .. } => {
+            r.left -= 1;
+            if let Some(store) = &r.session
+                && !r.ctx.origin.is_opaque()
+                && !r.data_blocked
+            {
+                let _ = store.apply("", &r.ctx.origin.serialize(), op);
             }
         }
         B::Storage { op: op @ (StorageOp::Set { .. } | StorageOp::Remove { .. } | StorageOp::Clear {}), .. } => {

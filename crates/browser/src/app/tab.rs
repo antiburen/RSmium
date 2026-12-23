@@ -197,6 +197,8 @@ pub struct Tab {
     pub security: Security,
     pub zoom: f32,
     pub pinned: bool,
+    /// Su `sessionStorage`, que comparte con las paginas que va teniendo (ver `session_store`).
+    pub(crate) storage: std::sync::Arc<crate::storage::LocalStorage>,
     /// La pagina esta emitiendo sonido, y el usuario la silencio.
     pub audible: bool,
     pub muted: bool,
@@ -262,6 +264,7 @@ impl Tab {
             security: Security::None,
             zoom: 1.0,
             pinned: false,
+            storage: Default::default(),
             audible: false,
             muted: false,
             find_id: 0,

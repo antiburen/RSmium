@@ -367,6 +367,19 @@ wire_struct! {
     }
 }
 
+/// Claves y valores de un area de almacenamiento.
+pub type StorageItems = Vec<(String, String)>;
+
+wire_struct! {
+    /// El `sessionStorage` de la pestana y el origen de un documento. `kept`: lo guarda el
+    /// navegador (documentos superiores); si no, vive solo en el renderer.
+    #[derive(Default)]
+    pub struct SessionStorageView {
+        pub kept: bool,
+        pub items: StorageItems,
+    }
+}
+
 wire_enum! {
     /// Operacion de `localStorage` sobre el origen del documento (lo decide el navegador).
     pub enum StorageOp {

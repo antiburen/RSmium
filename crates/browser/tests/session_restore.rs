@@ -44,6 +44,14 @@ type Asked = Arc<Mutex<Vec<String>>>;
 
 fn server() -> (u16, Asked) {
     const PAGE: &str = "<!doctype html><title>lista</title>";
+    // Apuntan en `sessionStorage`; la primera y la segunda lo cambian ademas al irse.
+    const STORE: &str = "<!doctype html><title>apunta</title><script>sessionStorage.setItem('k', 'puesto'); \
+        addEventListener('pagehide', () => sessionStorage.setItem('k', 'al_irse')); document.title = 'lista'</script>";
+    const LEAVE: &str = "<!doctype html><title>sale</title><script>sessionStorage.setItem('k', 'puesto'); \
+        addEventListener('unload', () => sessionStorage.setItem('k', 'al_salir')); document.title = 'lista'</script>";
+    const FIXED: &str = "<!doctype html><title>fijo</title><script>sessionStorage.setItem('k', 'fijo'); document.title = 'lista'</script>";
+    const STORED: &str = "<!doctype html><title>almacen</title><script>function ver() { document.title = 's_' + (sessionStorage.getItem('k') || 'nada') } \
+        addEventListener('pageshow', ver); ver()</script>";
     // Pone en el titulo las cookies que ve.
     const COOKIE: &str = "<!doctype html><title>galleta</title><script>document.title = 'c_' + (document.cookie || 'ninguna')</script>";
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -70,7 +78,19 @@ fn server() -> (u16, Asked) {
                     let asks = |path: &str| buf.starts_with(format!("GET {path} ").as_bytes());
                     // Una cookie de sesion.
                     let set = if asks("/galleta/poner") { "Set-Cookie: sesion=abc; Path=/\r\n" } else { "" };
-                    let body = if asks("/galleta/ver") { COOKIE } else { PAGE };
+                    let body = if asks("/galleta/ver") {
+                        COOKIE
+                    } else if asks("/almacen/poner") {
+                        STORE
+                    } else if asks("/almacen/salir") {
+                        LEAVE
+                    } else if asks("/almacen/fijo") {
+                        FIXED
+                    } else if asks("/almacen/ver") {
+                        STORED
+                    } else {
+                        PAGE
+                    };
                     buf.clear();
                     let out = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n{set}Content-Length: {}\r\n\r\n{body}", body.len());
                     if s.write_all(out.as_bytes()).is_err() {
@@ -555,5 +575,70 @@ fn session_cookies_come_back_only_with_continue_where_you_left_off() {
     b.run(&[go("galleta/ver", "c_ninguna"), "orden inicio_continuar\n".into(), set_and_see(), "salir\n".into()].concat());
     b.run(&["esperar_titulo c_sesion=abc 180\norden inicio_nueva\n".into(), set_and_see(), "salir\n".into()].concat());
     b.run(&[go("galleta/ver", "c_ninguna"), "salir\n".into()].concat());
+    b.remove();
+}
+
+/// El `sessionStorage` es de la pestana: sigue al pasar por otro sitio (otro proceso) y al volver
+/// atras, vuelve con ella al restaurar y sale del disco para los sitios que se borran al salir.
+#[test]
+fn session_storage_comes_back_with_its_tab() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let b = Browser::new("almacen");
+    let go = |host: &str, path: &str, title: &str| format!("navegar http://{host}:{}/{path}\nesperar_carga\nesperar_titulo {title} 180\n", b.port);
+    let here = |path: &str, title: &str| go("127.0.0.1", path, title);
+    // Otro sitio; lo que la pagina dejada escriba al irse llega despues de que este cargue.
+    let away = |left: &str| go("localhost", "?fuera", "lista") + &format!("esperar_almacen {left}\n");
+    let file = b.dir.join("perfil").join("sesion-almacen.bin");
+    b.run(
+        &[
+            "orden inicio_continuar\n".into(),
+            here("almacen/poner", "lista"),
+            away("al_irse"),
+            here("almacen/ver", "s_al_irse"),
+            here("almacen/salir", "lista"),
+            away("al_salir"),
+            here("almacen/ver", "s_al_salir"),
+            // Lo que escribe la siguiente lo ve la anterior al volver atras.
+            here("almacen/fijo", "lista"),
+            "esperar_almacen fijo\ntecla alt+left\nesperar_titulo s_fijo 180\n".into(),
+            // Otra pestana no lo ve.
+            "tecla ctrl+t\nesperar_titulo Nueva 180\n".into(),
+            here("almacen/ver", "s_nada"),
+            "tecla ctrl+1\nsalir\n".into(),
+        ]
+        .concat(),
+    );
+    assert!(file.exists());
+    b.run("esperar_titulo s_fijo 180\ntecla ctrl+2\nesperar_titulo s_nada 180\ntecla ctrl+1\nsalir\n");
+    // Con el sitio marcado para borrar sus datos al salir no queda en disco; al quitarlo, vuelve.
+    b.run("esperar_titulo s_fijo 180\norden borrar_al_salir_sitio\nsalir\n");
+    assert!(!file.exists());
+    b.run("esperar_titulo s_nada 180\nsalir\n");
+    let note = here("almacen/fijo", "lista") + &here("almacen/ver", "s_fijo");
+    b.run(&["esperar_titulo s_nada 180\norden borrar_al_salir_sitio\n".into(), note, "salir\n".into()].concat());
+    assert!(file.exists());
+    b.run("esperar_titulo s_fijo 180\nsalir\n");
+    b.remove();
+}
+
+#[test]
+fn session_storage_leaves_the_disk_with_the_data_and_with_the_setting() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let b = Browser::new("almacen-borrado");
+    let go = |path: &str, title: &str| format!("navegar http://127.0.0.1:{}/{path}\nesperar_carga\nesperar_titulo {title} 180\n", b.port);
+    let file = b.dir.join("perfil").join("sesion-almacen.bin");
+    let note = || go("almacen/fijo", "lista") + &go("almacen/ver", "s_fijo");
+    b.run(&["orden inicio_continuar\n".into(), note(), "salir\n".into()].concat());
+    assert!(file.exists());
+    b.run("esperar_titulo s_fijo 180\ntecla ctrl+shift+del\norden borrar_datos\nsalir\n");
+    assert!(!file.exists());
+    b.run(&["esperar_titulo s_nada 180\n".into(), note(), "salir\n".into()].concat());
+    assert!(file.exists());
+    b.run("esperar_titulo s_fijo 180\norden inicio_nueva\nsalir\n");
+    assert!(!file.exists());
     b.remove();
 }

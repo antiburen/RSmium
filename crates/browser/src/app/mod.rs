@@ -301,6 +301,8 @@ pub struct App {
     fast_timer: Option<TimerId>,
     last_save: Instant,
     /// La marca `restaurando` mientras cargan las pestanas recien restauradas.
+    /// Ver `session_store`.
+    pub(crate) storage_stamps: Vec<crate::session_store::Stamp>,
     restoring: Option<PathBuf>,
     last_mem: Instant,
     low_mem: Option<rsm_sys::system::LowMemoryMonitor>,
@@ -548,6 +550,7 @@ pub fn run(opts: Options, started: Instant) -> i32 {
         test: None,
         fast_timer: None,
         last_save: Instant::now(),
+        storage_stamps: Vec::new(),
         restoring: None,
         last_mem: Instant::now(),
         low_mem: rsm_sys::system::LowMemoryMonitor::new().ok(),
@@ -850,23 +853,18 @@ impl App {
             if sess != self.s.profile.session {
                 self.s.profile.save_session(sess);
             }
+            self.save_tab_storage();
         }
     }
 
     fn session(&self) -> Vec<SessionWindow> {
-        let mut normal: Vec<&BrowserWindow> = self.windows.iter().filter(|w| !w.incognito).collect();
-        // La usada por ultima vez, al final: al restaurar queda encima y recibe lo que se abra.
-        normal.sort_by_key(|w| w.focus_seq);
-        normal
+        self.kept_tabs()
             .into_iter()
-            .filter_map(|w| {
+            .map(|(w, kept)| {
                 let size = w.win.outer_rect();
-                let kept =
-                    w.tabs.iter().enumerate().filter_map(|(i, t)| Some((i, SessionTab { url: t.url()?.as_str().into(), title: t.title(), pinned: t.pinned })));
-                let (at, tabs): (Vec<usize>, Vec<SessionTab>) = kept.unzip();
-                // Sin pestanas (se cerro la ultima) la ventana no vuelve.
-                let active = at.iter().position(|&i| i >= w.active).unwrap_or(at.len().checked_sub(1)?) as u32;
-                Some(SessionWindow { tabs, active, bounds: (size.x, size.y), size: (size.width, size.height), maximized: w.maximized })
+                let active = w.tabs.iter().take(w.active).filter(|t| t.url().is_some()).count().min(kept.len() - 1) as u32;
+                let tabs = kept.into_iter().filter_map(|t| Some(SessionTab { url: t.url()?.as_str().into(), title: t.title(), pinned: t.pinned })).collect();
+                SessionWindow { tabs, active, bounds: (size.x, size.y), size: (size.width, size.height), maximized: w.maximized }
             })
             .collect()
     }
@@ -975,8 +973,9 @@ impl App {
             && self.s.profile.settings.startup == profile::STARTUP_CONTINUE
             && !self.s.profile.session.is_empty();
         if restore {
-            for sw in &self.s.profile.session.clone() {
-                self.restore_window(el, sw);
+            let saved = self.s.profile.session_storage.clone();
+            for (k, sw) in self.s.profile.session.clone().iter().enumerate() {
+                self.restore_window(el, sw, k, &saved);
             }
         }
         let used = self.windows.iter().enumerate().filter(|(_, w)| w.incognito == incognito).max_by_key(|(_, w)| w.focus_seq);
@@ -1014,13 +1013,15 @@ impl App {
         }
     }
 
-    fn restore_window(&mut self, el: &EventLoop, sw: &SessionWindow) {
+    /// `k`: su posicion en la sesion, para lo que `saved` tiene de cada pestana.
+    fn restore_window(&mut self, el: &EventLoop, sw: &SessionWindow, k: usize, saved: &[profile::SessionArea]) {
         let Some(w) = self.create_window(el, false) else { return };
         for (i, st) in sw.tabs.iter().enumerate() {
             let Ok(url) = Url::parse(&st.url) else { continue };
             let t = self.new_tab(w, i, false);
             let tab = &mut self.windows[w].tabs[t];
             tab.pinned = st.pinned;
+            crate::session_store::restore(tab, saved, k, i, &st.url);
             tab.commit_entry(
                 Entry { url: url.clone(), title: st.title.clone(), favicon: None, post: false, doc: None, state: Default::default() },
                 Transition::Generated,
@@ -1630,6 +1631,7 @@ impl App {
             (!origin.is_opaque()).then(|| permissions::saved(&self.s.profile.settings, &self.s.incog_permissions, incog, &origin.serialize(), kind)).flatten();
         self.s.procs.set_clipboard_permission(page, decided);
         self.s.procs.tab_page(self.windows[w].tabs[t].id, page);
+        self.s.procs.set_session_storage(page, self.windows[w].tabs[t].storage.clone());
         let kind = self.windows[w].tabs[t].nav.as_ref().map_or(0, |n| match n.transition {
             Transition::Reload => 1,
             Transition::BackForward(_) => 2,
@@ -2334,6 +2336,9 @@ impl App {
                     clear_cookies(&ctx.client, &site);
                     ctx.client.cache().clear_matching(&site);
                     ctx.storage.clear_host(&host);
+                    for t in self.windows.iter().filter(|w| w.incognito == incog).flat_map(|w| &w.tabs) {
+                        t.storage.clear_host(&host);
+                    }
                     self.s.procs.idb.clear(incog, |p, o, _| crate::idb::host_of(p) == host || crate::idb::host_of(o) == host);
                     let h = host.clone();
                     self.s.procs.cache.clear(incog, move |p, o, _| crate::idb::host_of(p) == h || crate::idb::host_of(o) == h);
@@ -2411,6 +2416,9 @@ impl App {
                 let client = &self.s.normal.client;
                 client.cookies().set_keep_session(v == crate::profile::STARTUP_CONTINUE);
                 let _ = client.flush();
+                if self.windows.iter().any(|w| !w.incognito) {
+                    self.save_tab_storage();
+                }
             }
             SettingChange::AskDownload(v) => st.ask_download_location = v,
             SettingChange::OpenPdf(v) => self.s.procs.set_pdf_viewer(&mut st.permissions, v),
@@ -2581,6 +2589,7 @@ impl App {
             // `localStorage` no guarda fechas: se borra entero. IndexedDB, por el ultimo cambio de
             // cada origen.
             ctx.storage.clear();
+            self.windows.iter().filter(|w| w.incognito == incognito).flat_map(|w| &w.tabs).for_each(|t| t.storage.clear());
             self.s.procs.idb.clear(incognito, |_, _, modified| modified >= since);
             self.s.procs.cache.clear(incognito, move |_, _, modified| modified >= since);
             self.s.procs.forget_retired(incognito);

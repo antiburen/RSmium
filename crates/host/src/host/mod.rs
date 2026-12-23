@@ -696,6 +696,8 @@ pub(crate) struct PageState {
     pub(crate) clip: clipboard::PageClipboard,
     /// Dialogo por cuya respuesta espera su script (ver `dialogs`).
     pub(crate) dialog: Option<u32>,
+    /// El `sessionStorage` de su pestana (solo las paginas de pestana, no los marcos).
+    pub(crate) session_storage: Option<Arc<LocalStorage>>,
     /// Documento que obtuvo acceso a sus cookies sin particionar (Storage Access API).
     pub(crate) storage_access: Option<DocumentId>,
     /// Pregunta al usuario pendiente de `requestStorageAccess`: (peticion, documento).
@@ -725,6 +727,13 @@ pub(crate) struct PageState {
 }
 
 impl PageState {
+    /// El `sessionStorage` de la pestana para el origen del documento, si es suyo verlo.
+    fn session_area(&self) -> Option<Vec<(String, String)>> {
+        let store = self.session_storage.as_ref()?;
+        let c = self.ctx.as_ref().filter(|c| !c.origin.is_opaque() && !self.data_blocked)?;
+        Some(store.area("", &c.origin.serialize()))
+    }
+
     /// Lo que el usuario haga va al documento actual. Si aun ve el anterior, el renderer lo descarta
     /// y no es un gesto para el nuevo.
     pub(crate) fn sees_current(&self) -> bool {
@@ -1093,6 +1102,7 @@ impl Processes {
                 hints: Default::default(),
                 clip: Default::default(),
                 dialog: None,
+                session_storage: None,
                 storage_access: None,
                 data_blocked: false,
                 saa_prompt: None,
@@ -1376,6 +1386,14 @@ impl Processes {
         }
     }
 
+    /// `sessionStorage` de la pestana de `page`: el mismo para todas las paginas que tenga, asi
+    /// sigue al cambiar de sitio.
+    pub fn set_session_storage(&mut self, page: PageId, store: Arc<LocalStorage>) {
+        if let Some(p) = self.pages.get_mut(&page) {
+            p.session_storage = Some(store);
+        }
+    }
+
     /// Lo que el usuario ya decidio sobre las notificaciones del origen del documento que se va a
     /// cargar en `page` (`Notification.permission`). Solo vale para el siguiente `load_document`.
     pub fn set_notification_permission(&mut self, page: PageId, decided: Option<bool>) {
@@ -1455,6 +1473,12 @@ impl Processes {
             local.clear();
             visited.clear();
         }
+        if !pdf
+            && let ToRenderer::ScriptContext { enabled: true, session, .. } = &mut context
+            && let Some(items) = p.session_area()
+        {
+            (session.kept, session.items) = (true, items);
+        }
         if !pdf && let ToRenderer::ScriptContext { notifications, clipboard_read, .. } = &mut context {
             *clipboard_read = paste_decided;
             *notifications = decided;
@@ -1505,7 +1529,8 @@ impl Processes {
         if let Some(p) = self.pages.get_mut(&page) {
             p.frozen = Frozen::No;
         }
-        self.send_page(page, ToRenderer::Thaw { page });
+        let session = self.pages.get(&page).and_then(PageState::session_area);
+        self.send_page(page, ToRenderer::Thaw { page, session });
     }
 
     /// Vuelve a la entrada `index` del historial del documento `doc`, que sigue en la pagina.
@@ -2478,6 +2503,7 @@ impl Processes {
             | B::GetCookies { page, doc, .. }
             | B::SetCookie { page, doc, .. }
             | B::Storage { page, doc, .. }
+            | B::SessionStorage { page, doc, .. }
             | B::Console { page, doc, .. }
             | B::PermissionRequest { page, doc, .. }
             | B::ClipboardWrite { page, doc, .. }
@@ -2847,6 +2873,15 @@ impl Processes {
                     _ => rsm_protocol::StorageResult::Failed {},
                 };
                 let _ = self.send(host_id, ToRenderer::StorageReply { page, request, result });
+            }
+            B::SessionStorage { op, .. } => {
+                if let (Some(store), Some(c)) = (&p.session_storage, &p.ctx)
+                    && !c.origin.is_opaque()
+                    && !p.data_blocked
+                    && matches!(op, rsm_protocol::StorageOp::Set { .. } | rsm_protocol::StorageOp::Remove { .. } | rsm_protocol::StorageOp::Clear {})
+                {
+                    let _ = store.apply("", &c.origin.serialize(), &op);
+                }
             }
             B::Console { level, message, source, line, .. } => {
                 let text = format!("[{level:?}] {source}:{line} {message}");

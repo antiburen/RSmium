@@ -19,6 +19,14 @@ struct Area {
 struct Inner {
     areas: HashMap<(String, String), Area>,
     dirty: bool,
+    version: u64,
+}
+
+impl Inner {
+    fn changed(&mut self) {
+        self.dirty = true;
+        self.version += 1;
+    }
 }
 
 #[derive(Default)]
@@ -76,14 +84,33 @@ impl LocalStorage {
                 StorageResult::Done {}
             }
         };
-        g.dirty = true;
+        g.changed();
         r
+    }
+
+    /// Cambia cada vez que lo guardado puede haber cambiado.
+    pub fn version(&self) -> u64 {
+        self.lock().version
+    }
+
+    /// Los origenes con algo guardado, ordenados.
+    pub fn origins(&self) -> Vec<String> {
+        let mut v: Vec<String> = self.lock().areas.iter().filter(|a| !a.1.items.is_empty()).map(|a| a.0.1.clone()).collect();
+        v.sort();
+        v
+    }
+
+    /// Claves y valores del area (`partition`, `origin`).
+    pub fn area(&self, partition: &str, origin: &str) -> Vec<(String, String)> {
+        let g = self.lock();
+        let area = g.areas.get(&(partition.to_string(), origin.to_string()));
+        area.map_or_else(Vec::new, |a| a.items.iter().take(rsm_protocol::wire::MAX_LIST).map(|(k, v)| (k.clone(), v.clone())).collect())
     }
 
     pub fn clear(&self) {
         let mut g = self.lock();
         g.areas.clear();
-        g.dirty = true;
+        g.changed();
     }
 
     /// Borra las areas de los origenes que cumplen `goes`, esten en la particion que esten.
@@ -91,7 +118,9 @@ impl LocalStorage {
         let mut g = self.lock();
         let before = g.areas.len();
         g.areas.retain(|(_, origin), _| !goes(origin));
-        g.dirty |= g.areas.len() != before;
+        if g.areas.len() != before {
+            g.changed();
+        }
     }
 
     /// Borra las areas cuyo origen o particion contiene `host` como servidor.
@@ -99,7 +128,7 @@ impl LocalStorage {
         let pat = format!("://{host}");
         let mut g = self.lock();
         g.areas.retain(|(p, o), _| !(o.contains(&pat) || p.contains(&pat)));
-        g.dirty = true;
+        g.changed();
     }
 
     /// Serializa si hubo cambios (para el perfil).
@@ -120,6 +149,7 @@ impl LocalStorage {
 
     pub fn load(&self, items: Vec<(String, String, String, String)>) {
         let mut g = self.lock();
+        g.version += 1;
         for (p, o, k, v) in items {
             if g.areas.len() >= MAX_AREAS && !g.areas.contains_key(&(p.clone(), o.clone())) {
                 continue;

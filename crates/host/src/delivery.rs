@@ -170,7 +170,7 @@ fn page_of(m: &ToRenderer) -> Option<PageId> {
         | R::MediaMenu { page, .. }
         | R::MediaButton { page, .. }
         | R::Freeze { page }
-        | R::Thaw { page }
+        | R::Thaw { page, .. }
         | R::BeforeUnload { page, .. }
         | R::DialogReply { page, .. }
         | R::ScriptContext { page, .. }
@@ -701,7 +701,7 @@ mod tests {
         let others = [
             data(1),
             ToRenderer::Freeze { page: 1 },
-            ToRenderer::Thaw { page: 1 },
+            ToRenderer::Thaw { page: 1, session: None },
             ToRenderer::DocumentEnd { page: 1, doc: 1, error: None },
             ToRenderer::NetEnd { page: 1, request: 1, error: None, body: None },
             ToRenderer::Input { page: 1, doc: 1, event: InputEvent::Text { text: "a".repeat(8 << 10) } },

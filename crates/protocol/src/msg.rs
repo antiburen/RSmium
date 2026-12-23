@@ -90,7 +90,10 @@ wire_enum! {
         /// llevo al usuario a seguir (nunca el historial general).
         ScriptContext = 30 {
             page: PageId, doc: DocumentId, enabled: bool, cookies_allowed: bool, cookies: String,
-            local: Vec<(String, String)>, visited: Vec<String>, referrer: String, history_length: u32,
+            local: Vec<(String, String)>,
+            /// Su `sessionStorage` (en caja, como `history`).
+            session: Box<SessionStorageView>,
+            visited: Vec<String>, referrer: String, history_length: u32,
             /// Las entradas del historial que ve el documento.
             // En caja: este mensaje viaja dentro de enums que se mueven por valor.
             history: Box<HistoryView>,
@@ -132,8 +135,9 @@ wire_enum! {
         /// Cache de ida y vuelta: la pagina deja de ejecutar tareas, temporizadores y red hasta
         /// `Thaw`, si su documento lo admite (responde con `Frozen`).
         Freeze = 48 { page: PageId },
-        /// La pagina congelada vuelve a mostrarse (`pageshow` con `persisted`).
-        Thaw = 49 { page: PageId },
+        /// La pagina congelada vuelve a mostrarse (`pageshow` con `persisted`). `session`: su
+        /// `sessionStorage` como esta ahora (lo escribieron las que vinieron despues).
+        Thaw = 49 { page: PageId, session: Option<StorageItems> },
         /// El navegador va a dejar el documento (barra de direcciones, historial, recargar,
         /// cerrar): `beforeunload`, con un plazo, y responde con `BeforeUnloadReply`.
         BeforeUnload = 56 { page: PageId, request: u32 },
@@ -279,6 +283,9 @@ wire_enum! {
         GetCookies = 13 { page: PageId, doc: DocumentId, request: RequestId },
         SetCookie = 14 { page: PageId, doc: DocumentId, line: String },
         Storage = 15 { page: PageId, doc: DocumentId, request: RequestId, op: StorageOp },
+        /// Escritura en el `sessionStorage` del documento superior (solo si su `ScriptContext` lo
+        /// traia), sin respuesta.
+        SessionStorage = 39 { page: PageId, doc: DocumentId, op: StorageOp },
         Console = 16 { page: PageId, doc: DocumentId, level: ConsoleLevel, message: String, source: String, line: u32 },
         PermissionRequest = 17 { page: PageId, doc: DocumentId, request: RequestId, kind: PermissionKind },
         Fetch = 18 {
@@ -610,7 +617,9 @@ impl ToRenderer {
                 check(time_zone.len() <= limits::MAX_TIME_CHANGES && time_zone.iter().all(|c| c.1.abs() <= 24 * 60), "zona horaria")?;
                 check(languages.len() <= 32 && languages.iter().all(|l| l.len() <= 64), "idiomas")
             }
-            ScriptContext { cookies, local, visited, referrer, history_length, history, navigation, navigation_kind, redirects, features, .. } => {
+            ScriptContext { cookies, local, session, visited, referrer, history_length, history, navigation, navigation_kind, redirects, features, .. } => {
+                let session = session.items.iter().map(|i| i.0.len() + i.1.len()).sum::<usize>();
+                check(session <= limits::MAX_STORAGE_ITEM, "almacenamiento de sesion")?;
                 check(history.is_valid(), "historial")?;
                 check_timing(navigation)?;
                 check(*navigation_kind <= 2 && *redirects <= limits::MAX_REDIRECTS, "navegacion")?;
@@ -620,6 +629,10 @@ impl ToRenderer {
                 check(visited.iter().all(|u| u.len() <= limits::MAX_VISITED_URL), "visitados")?;
                 check(*features <= crate::frame_features::ALL, "permisos del documento")?;
                 check(*history_length >= 1, "historial")
+            }
+            Thaw { session, .. } => {
+                let bytes = session.iter().flatten().map(|i| i.0.len() + i.1.len()).sum::<usize>();
+                check(bytes <= limits::MAX_STORAGE_ITEM, "almacenamiento de sesion")
             }
             MediaEvent { event, .. } => check(event.is_valid(), "evento de medios"),
             MediaFormats { formats } => check(formats.len() <= 64 && formats.iter().all(|f| f.len() <= 64), "formatos de medios"),
@@ -752,7 +765,7 @@ impl ToBrowser {
                 max_len(line, limits::MAX_COOKIE_LINE, "cookie")?;
                 no_controls(line, "cookie")
             }
-            Storage { op, .. } => match op {
+            Storage { op, .. } | SessionStorage { op, .. } => match op {
                 StorageOp::Get { key } | StorageOp::Remove { key } => max_len(key, limits::MAX_STORAGE_ITEM, "clave"),
                 StorageOp::Set { key, value } => max_len(key, limits::MAX_STORAGE_ITEM, "clave").and(max_len(value, limits::MAX_STORAGE_ITEM, "valor")),
                 _ => Ok(()),

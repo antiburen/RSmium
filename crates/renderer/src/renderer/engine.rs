@@ -56,6 +56,8 @@ pub struct ScriptContext {
     pub data_blocked: bool,
     pub cookies: String,
     pub local: Vec<(String, String)>,
+    /// El `sessionStorage` de su pestana y origen, que guarda el navegador; `None`: solo vive aqui.
+    pub session: Option<rsm_protocol::StorageItems>,
     pub visited: Vec<String>,
     pub referrer: String,
     pub history_length: u32,
@@ -205,6 +207,8 @@ pub trait EngineHost {
     fn get_cookies(&mut self) -> RequestId;
     fn set_cookie(&mut self, line: &str);
     fn storage(&mut self, op: StorageOp) -> RequestId;
+    /// Una escritura del `sessionStorage` que guarda el navegador.
+    fn session_storage(&mut self, op: StorageOp);
     fn console(&mut self, level: ConsoleLevel, message: &str, source: &str, line: u32);
     fn request_permission(&mut self, kind: PermissionKind) -> RequestId;
     /// Con `command_id`, la respuesta a `edit` de copiar o cortar; sin el, lo que escribe un
@@ -404,6 +408,8 @@ pub trait PageEngine {
         false
     }
     fn thaw(&mut self, host: &mut dyn EngineHost) {}
+    /// El `sessionStorage` que guarda el navegador cambio mientras la pagina estaba congelada.
+    fn session_storage_changed(&mut self, items: Vec<(String, String)>) {}
     /// El navegador va a dejar el documento: `beforeunload`, con plazo. Verdadero si sus oyentes
     /// piden confirmar la salida.
     fn before_unload(&mut self, host: &mut dyn EngineHost) -> bool {

@@ -143,7 +143,10 @@ No soportado o pendiente:
 - «Continuar donde lo dejaste» vuelve con las ventanas y sus pestañas (URL, título, fijadas, orden y activa), no con su
   historial, scroll ni formularios. Las cookies de sesión sí vuelven con esa opción, cifradas como las demás; nunca las de
   incógnito ni las de sitios que se borran al salir, y al quitar la opción salen del disco (Chrome las guarda siempre y
-  decide al arrancar si las recupera, también tras un cierre brusco; aquí solo llegan al disco con la opción). Las direcciones de la línea de órdenes se abren en pestañas
+  decide al arrancar si las recupera, también tras un cierre brusco; aquí solo llegan al disco con la opción). El `sessionStorage` de cada pestaña lo guarda el navegador
+  (sigue al cambiar de sitio) y vuelve igual, en `sesion-almacen.bin`, cifrado, con 5 MiB por pestaña y 16 MiB en total;
+  no el de los marcos, ni lo que una página escriba mientras el navegador se cierra. Lo escrito en `pagehide` o `unload` puede no
+  verlo aún la página siguiente del mismo origen al cargar (Chrome sí). Las direcciones de la línea de órdenes se abren en pestañas
   nuevas tras restaurar; con `--incognito` no se restaura ni se toca la sesión. Se carga sola la pestaña delantera de
   cada ventana y las demás al seleccionarlas; si la vez anterior el navegador cayó mientras cargaba, no carga ninguna.
 - Un navegador por perfil: otro arranque le pasa sus direcciones (o pide una ventana nueva) y termina, como en Chrome.

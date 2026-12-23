@@ -328,6 +328,18 @@ wire_struct! {
     }
 }
 
+wire_struct! {
+    /// El `sessionStorage` de una pestana guardada: la que `sesion.bin` tiene en esa posicion, y
+    /// solo si sigue en esa direccion.
+    pub struct SessionArea {
+        pub window: u32,
+        pub tab: u32,
+        pub url: String,
+        /// (origen, (clave, valor)).
+        pub items: Vec<(String, (String, String))>,
+    }
+}
+
 pub const DL_IN_PROGRESS: u8 = 0;
 pub const DL_COMPLETE: u8 = 1;
 pub const DL_FAILED: u8 = 2;
@@ -355,6 +367,8 @@ pub struct Profile {
     pub bookmarks: Vec<Bookmark>,
     pub downloads: Vec<DownloadRecord>,
     pub session: Vec<SessionWindow>,
+    /// Solo con «continuar donde lo dejaste» ([`Profile::save_session_storage`]).
+    pub session_storage: Vec<SessionArea>,
     pub dirty_settings: bool,
     pub dirty_history: bool,
     pub dirty_bookmarks: bool,
@@ -366,11 +380,13 @@ const F_HISTORY: &str = "historial.bin";
 const F_BOOKMARKS: &str = "marcadores.bin";
 const F_SESSION: &str = "sesion.bin";
 const F_DOWNLOADS: &str = "descargas.bin";
+const F_SESSION_STORAGE: &str = "sesion-almacen.bin";
 pub const F_STORAGE: &str = "almacenamiento.bin";
 const E_HISTORY: &[u8] = b"rsmium-historial-v1";
 const E_BOOKMARKS: &[u8] = b"rsmium-marcadores-v1";
 const E_SESSION: &[u8] = b"rsmium-sesion-v1";
 const E_DOWNLOADS: &[u8] = b"rsmium-descargas-v1";
+const E_SESSION_STORAGE: &[u8] = b"rsmium-sesion-almacen-v1";
 pub const E_STORAGE: &[u8] = b"rsmium-almacenamiento-v1";
 
 /// Carpeta de perfil por defecto: `<datos locales>\RSmium\Perfil`.
@@ -388,6 +404,7 @@ impl Profile {
             bookmarks: Vec::new(),
             downloads: Vec::new(),
             session: Vec::new(),
+            session_storage: Vec::new(),
             dirty_settings: false,
             dirty_history: false,
             dirty_bookmarks: false,
@@ -430,6 +447,11 @@ impl Profile {
             && let Ok(v) = decode::<Vec<SessionWindow>>(&d)
         {
             p.session = v;
+        }
+        if let Some(d) = load_file(&dir.join(F_SESSION_STORAGE), Some(E_SESSION_STORAGE))
+            && let Ok(v) = decode::<Vec<SessionArea>>(&d)
+        {
+            p.session_storage = v;
         }
         p
     }
@@ -478,6 +500,18 @@ impl Profile {
         }
         let _ = save_file(&dir.join(F_SESSION), Some(E_SESSION), &encode(&windows));
         self.session = windows;
+    }
+
+    /// Cifrado, como la sesion; sin nada que guardar, el archivo se borra.
+    pub fn save_session_storage(&mut self, areas: Vec<SessionArea>) {
+        let Some(dir) = &self.dir else { return };
+        let path = dir.join(F_SESSION_STORAGE);
+        if areas.is_empty() {
+            let _ = std::fs::remove_file(&path);
+        } else {
+            let _ = save_file(&path, Some(E_SESSION_STORAGE), &encode(&areas));
+        }
+        self.session_storage = areas;
     }
 
     pub fn save_storage(&self, items: Vec<(String, String, String, String)>) {

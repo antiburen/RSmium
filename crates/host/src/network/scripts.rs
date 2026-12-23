@@ -262,6 +262,7 @@ impl ScriptPolicy {
             data_blocked,
             cookies,
             local,
+            session: Default::default(),
             visited,
             referrer,
             history_length: history_length.max(1),
