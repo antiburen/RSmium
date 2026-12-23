@@ -200,9 +200,12 @@ pub(crate) fn attribute_steps(cx: &Cx, rt: &mut Runtime, el: NodeId, local: &str
             crate::eventloop::queue_toggle(cx, rt, el, o, n)?;
         }
         // Aunque no este en el documento: `new Audio(src)` se reproduce igual.
-        ("audio" | "video", "src") if present => cx.with_host(|h, d| {
-            h.media_action(d, el, crate::host::MediaAction::Source);
-        }),
+        ("audio" | "video", "src") if present => {
+            (crate::areas::areas().media_unload)(cx, rt, el);
+            cx.with_host(|h, d| {
+                h.media_action(d, el, crate::host::MediaAction::Source);
+            });
+        }
         ("track", "src" | "default") => {
             let parent = cx.doc().get(el).and_then(|n| n.parent());
             if let Some(p) = parent {

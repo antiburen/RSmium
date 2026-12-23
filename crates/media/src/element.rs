@@ -203,6 +203,8 @@ pub struct Element {
     /// (tras "esperar un estado estable", al acabar el script): hasta [`Element::stable`] la red
     /// sigue en `NETWORK_NO_SOURCE` y un `load()` en la misma tarea no lanza `abort`.
     idle_soon: bool,
+    /// Queda elegir el recurso al alcanzar un estado estable.
+    selecting: bool,
     can_autoplay: bool,
     /// Empezo solo, en silencio y sin gesto: al activar el sonido se para.
     by_itself: bool,
@@ -257,6 +259,7 @@ impl Default for Element {
             explicit: false,
             deferred: None,
             idle_soon: false,
+            selecting: false,
             can_autoplay: true,
             by_itself: false,
             suspended: false,
@@ -376,16 +379,16 @@ impl Element {
     // --- Carga ---
 
     /// `load()` de la pagina: carga aunque `preload` sea `none`, como en los demas navegadores.
-    pub fn load(&mut self, m: &Markup, clock: Option<i64>) {
-        self.restart(m, clock, true);
+    pub fn load(&mut self, clock: Option<i64>) {
+        self.restart(clock, true);
     }
 
     /// El atributo `src` cambio.
-    pub fn source_changed(&mut self, m: &Markup, clock: Option<i64>) {
-        self.restart(m, clock, false);
+    pub fn source_changed(&mut self, clock: Option<i64>) {
+        self.restart(clock, false);
     }
 
-    fn restart(&mut self, m: &Markup, clock: Option<i64>, explicit: bool) {
+    fn restart(&mut self, clock: Option<i64>, explicit: bool) {
         let at = self.current_time(clock);
         self.reject(Refusal::Abort);
         if matches!(self.network, Network::Loading | Network::Idle) {
@@ -414,7 +417,7 @@ impl Element {
         if changed {
             self.fire("ratechange");
         }
-        self.choose(m);
+        self.choose();
     }
 
     fn close(&mut self) {
@@ -425,9 +428,15 @@ impl Element {
         self.deferred = None;
     }
 
-    /// Algoritmo de seleccion de recurso.
-    fn choose(&mut self, m: &Markup) {
+    /// Algoritmo de seleccion de recurso. Como en el estandar, que cargar se decide al alcanzar
+    /// un estado estable (`stable`), con el marcado que haya entonces: hasta ahi la red esta en
+    /// `NETWORK_NO_SOURCE` y no hay `loadstart`.
+    fn choose(&mut self) {
         self.network = Network::NoSource;
+        self.selecting = true;
+    }
+
+    fn select_resource(&mut self, m: &Markup) {
         if let Some(s) = &m.src {
             self.select = Select::Attribute;
             self.network = Network::Loading;
@@ -448,7 +457,7 @@ impl Element {
 
     fn fetch(&mut self, m: &Markup, url: String, mime: String) {
         self.current_src = url.clone();
-        if m.preload_none && !m.autoplay && !self.explicit && self.paused {
+        if self.waits_for_play(m, &url) {
             self.network = Network::NoSource;
             self.deferred = Some((url, mime));
             self.idle_soon = true;
@@ -457,19 +466,28 @@ impl Element {
         self.begin(url, mime);
     }
 
+    /// Con `preload="none"` no se pide nada hasta `play()`, salvo lo que ya esta en la pagina (un
+    /// `blob:`, el de un `MediaSource` incluido), que se carga igual.
+    fn waits_for_play(&self, m: &Markup, url: &str) -> bool {
+        m.preload_none && !m.autoplay && !self.explicit && self.paused && !url.starts_with("blob:")
+    }
+
     /// Fin de la tarea del script: lo que la seleccion de recurso hace tras "esperar un estado
     /// estable". Con `preload="none"`, la red queda en espera y se avisa con `suspend`; si
     /// entretanto el script cambio `preload`, se empieza a cargar.
     pub fn awaits_stable(&self) -> bool {
-        self.idle_soon
+        self.selecting || self.idle_soon
     }
 
     pub fn stable(&mut self, m: &Markup) {
+        if std::mem::take(&mut self.selecting) {
+            self.select_resource(m);
+        }
         if !std::mem::take(&mut self.idle_soon) {
             return;
         }
         let Some((url, mime)) = self.deferred.take() else { return };
-        if m.preload_none && !m.autoplay && !self.explicit && self.paused {
+        if self.waits_for_play(m, &url) {
             self.network = Network::Idle;
             self.deferred = Some((url, mime));
             self.fire("suspend");
@@ -518,7 +536,7 @@ impl Element {
     /// Cambio el conjunto de `<source>` (o se inserto el elemento).
     pub fn sources_changed(&mut self, m: &Markup) {
         match self.select {
-            Select::None if self.network == Network::Empty && (m.src.is_some() || !m.sources.is_empty()) => self.choose(m),
+            Select::None if self.network == Network::Empty && (m.src.is_some() || !m.sources.is_empty()) => self.choose(),
             Select::Waiting(n) if m.sources.len() > n => {
                 self.network = Network::Loading;
                 self.try_child(m, n);
@@ -537,7 +555,7 @@ impl Element {
     }
 
     /// `play()`. `promise` identifica la promesa, si la pidio un script.
-    pub fn play(&mut self, m: &Markup, promise: Option<u32>, activated: bool, clock: Option<i64>) {
+    pub fn play(&mut self, promise: Option<u32>, activated: bool, clock: Option<i64>) {
         // Un video cuya pista de audio aun se desconoce se trata como si la tuviera.
         if self.paused && !self.allowed(activated) {
             self.out.extend(promise.map(|p| Out::Reject(vec![p], Refusal::NotAllowed)));
@@ -552,7 +570,7 @@ impl Element {
         }
         self.promises.extend(promise);
         if self.network == Network::Empty {
-            self.choose(m);
+            self.choose();
         }
         if self.ended {
             self.seek(0.0, clock);
@@ -578,9 +596,9 @@ impl Element {
         self.resolve();
     }
 
-    pub fn pause(&mut self, m: &Markup, clock: Option<i64>) {
+    pub fn pause(&mut self, clock: Option<i64>) {
         if self.network == Network::Empty {
-            self.choose(m);
+            self.choose();
         }
         self.can_autoplay = false;
         self.halt(clock);
@@ -796,6 +814,10 @@ impl Element {
                     self.duration = d;
                     if !rounding {
                         self.fire("durationchange");
+                        // Como manda el estandar: la posicion que queda fuera salta al final.
+                        if self.current_time(clock) > d + 0.001 {
+                            self.seek(d, clock);
+                        }
                     }
                 }
             }
@@ -971,7 +993,8 @@ mod tests {
 
     fn loaded(m: &Markup) -> Element {
         let mut e = Element::default();
-        e.load(m, None);
+        e.load(None);
+        e.stable(m);
         e.update(meta(), m, false, None);
         e.update(Update::Ready(4), m, false, None);
         e.take();
@@ -982,7 +1005,7 @@ mod tests {
     fn abandoned_media_jumps_to_a_known_end_only_while_playing() {
         let m = src("a.webm");
         let mut e = loaded(&m);
-        e.play(&m, Some(1), true, Some(0));
+        e.play(Some(1), true, Some(0));
         e.take();
         e.abandon(Some(TICKS));
         assert_eq!(log(&mut e), ["timeupdate", "pause", "ended"]);
@@ -1001,7 +1024,8 @@ mod tests {
         let m = src("http://a/v.mp4");
         let mut e = Element::default();
         assert_eq!(e.network, Network::Empty);
-        e.load(&m, None);
+        e.load(None);
+        e.stable(&m);
         assert_eq!(log(&mut e), ["loadstart"]);
         assert_eq!((e.network, e.current_src.as_str()), (Network::Loading, "http://a/v.mp4"));
         e.update(meta(), &m, false, None);
@@ -1025,7 +1049,8 @@ mod tests {
         let after = |s: u64| start + Duration::from_secs(s);
         let mut e = Element::default();
         assert!(!e.delays_load());
-        e.load(&m, None);
+        e.load(None);
+        e.stable(&m);
         e.take();
         assert!(e.delays_load());
         assert_eq!(e.tick(start), Some(after(3)));
@@ -1041,7 +1066,8 @@ mod tests {
         assert_eq!(e.tick(after(30)), None);
         assert!(log(&mut e).is_empty());
         // Con el primer fotograma ya no, ni se avisa de atasco despues.
-        e.load(&m, None);
+        e.load(None);
+        e.stable(&m);
         e.update(meta(), &m, false, None);
         assert!(e.delays_load());
         e.update(Update::Ready(2), &m, false, None);
@@ -1050,16 +1076,19 @@ mod tests {
         e.tick(after(60));
         assert!(log(&mut e).is_empty());
         // Un error lo suelta.
-        e.load(&m, None);
+        e.load(None);
+        e.stable(&m);
         e.update(Update::Error { code: 4, message: String::new() }, &m, false, None);
         assert!(!e.delays_load());
         // Vaciarlo tambien.
-        e.load(&m, None);
+        e.load(None);
+        e.stable(&m);
         assert!(e.delays_load());
-        e.load(&Markup::default(), None);
+        e.load(None);
         assert!(!e.delays_load());
         let mut e = Element::default();
-        e.load(&src("blob:http://a/1"), None);
+        e.load(None);
+        e.stable(&src("blob:http://a/1"));
         assert!(!e.delays_load());
         // Con `preload="none"` no se carga.
         let mut e = Element::default();
@@ -1081,7 +1110,8 @@ mod tests {
         e.set_preserves_pitch(false);
         e.set_preserves_pitch(false);
         assert_eq!(pitch(&mut e), [false]);
-        e.load(&m, None);
+        e.load(None);
+        e.stable(&m);
         assert_eq!(pitch(&mut e), [false]);
         assert!(e.varies_pitch);
         e.set_preserves_pitch(true);
@@ -1092,29 +1122,30 @@ mod tests {
     fn play_needs_a_gesture_unless_silent() {
         let m = src("a");
         let mut e = loaded(&m);
-        e.play(&m, Some(1), false, Some(0));
+        e.play(Some(1), false, Some(0));
         assert_eq!(log(&mut e), ["no[1]:NotAllowedError"]);
         assert!(e.paused);
-        e.play(&m, Some(2), true, Some(0));
+        e.play(Some(2), true, Some(0));
         assert_eq!(log(&mut e), ["play", "playing", "si[2]"]);
         // Sin pista de audio pero sin silenciar, tampoco (como Chrome).
         let mut e = Element::default();
-        e.load(&m, None);
+        e.load(None);
+        e.stable(&m);
         e.update(Update::Metadata { duration: 10 * TICKS, width: 640, height: 360, has_audio: false, has_video: true, seekable: true }, &m, false, None);
         e.update(Update::Ready(4), &m, false, None);
         e.take();
-        e.play(&m, Some(5), false, Some(0));
+        e.play(Some(5), false, Some(0));
         assert_eq!(log(&mut e), ["no[5]:NotAllowedError"]);
         // Con volumen 0 si, y al subirlo sin gesto se para.
         e.set_volume(0.0, false, false, None);
-        e.play(&m, Some(6), false, Some(0));
+        e.play(Some(6), false, Some(0));
         assert_eq!(log(&mut e), ["volumechange", "play", "playing", "si[6]"]);
         e.set_volume(1.0, false, false, Some(TICKS));
         assert_eq!(log(&mut e), ["volumechange", "timeupdate", "pause"]);
         // En silencio, sin gesto; y al quitar el silencio sin gesto, se para.
         let mut e = loaded(&m);
         e.set_volume(1.0, true, false, None);
-        e.play(&m, Some(3), false, Some(0));
+        e.play(Some(3), false, Some(0));
         assert_eq!(log(&mut e), ["volumechange", "play", "playing", "si[3]"]);
         e.set_volume(1.0, false, false, Some(TICKS));
         assert_eq!(log(&mut e), ["volumechange", "timeupdate", "pause"]);
@@ -1125,8 +1156,11 @@ mod tests {
     fn play_before_data_waits() {
         let m = src("a");
         let mut e = Element::default();
-        e.play(&m, Some(1), true, None);
-        assert_eq!(log(&mut e), ["loadstart", "play", "waiting"]);
+        e.play(Some(1), true, None);
+        // Como Chrome: `play()` en el mismo script avisa antes que la carga.
+        assert_eq!(log(&mut e), ["play", "waiting"]);
+        e.stable(&m);
+        assert_eq!(log(&mut e), ["loadstart"]);
         e.update(meta(), &m, true, None);
         e.update(Update::Ready(2), &m, true, None);
         log(&mut e);
@@ -1142,17 +1176,20 @@ mod tests {
         assert!(e.paused, "con sonido y sin gesto no empieza");
         // Sin pista de audio pero sin `muted`, tampoco: Chrome no lo cuenta como silenciado.
         let mut e = Element::default();
-        e.load(&m, None);
+        e.load(None);
+        e.stable(&m);
         e.update(Update::Metadata { duration: 10 * TICKS, width: 640, height: 360, has_audio: false, has_video: true, seekable: true }, &m, false, None);
         e.update(Update::Ready(4), &m, false, None);
         assert!(e.paused, "sin audio y sin muted no empieza");
         let mut e = Element::default();
-        e.load(&m, None);
+        e.load(None);
+        e.stable(&m);
         e.update(meta(), &m, true, None);
         e.update(Update::Ready(4), &m, true, None);
         assert!(!e.paused, "con un gesto previo, si");
         let mut e = Element { muted: true, ..Element::default() };
-        e.load(&m, None);
+        e.load(None);
+        e.stable(&m);
         e.update(meta(), &m, false, None);
         e.update(Update::Ready(4), &m, false, None);
         assert!(!e.paused);
@@ -1161,14 +1198,13 @@ mod tests {
 
     #[test]
     fn pause_and_pending_promises() {
-        let m = src("a");
         let mut e = Element::default();
-        e.play(&m, Some(1), true, None);
-        e.play(&m, Some(2), true, None);
+        e.play(Some(1), true, None);
+        e.play(Some(2), true, None);
         log(&mut e);
-        e.pause(&m, None);
+        e.pause(None);
         assert_eq!(log(&mut e), ["timeupdate", "pause", "no[1, 2]:AbortError"]);
-        e.pause(&m, None);
+        e.pause(None);
         assert!(log(&mut e).is_empty());
     }
 
@@ -1178,10 +1214,10 @@ mod tests {
     fn page_pause_carries_its_position() {
         let m = src("a");
         let mut e = loaded(&m);
-        e.play(&m, None, true, Some(0));
+        e.play(None, true, Some(0));
         e.update(Update::Ready(4), &m, true, Some(0));
         e.take();
-        e.pause(&m, Some(3 * TICKS / 2));
+        e.pause(Some(3 * TICKS / 2));
         assert_eq!(e.current_time(Some(2 * TICKS)), 1.5);
         assert_eq!(commands(&mut e), [Out::Command(Command::Pause { at: Some(3 * TICKS / 2) })]);
     }
@@ -1193,7 +1229,7 @@ mod tests {
     fn seek_events_and_ready_state_like_chrome() {
         let m = src("a");
         let mut e = loaded(&m);
-        e.play(&m, None, true, Some(0));
+        e.play(None, true, Some(0));
         log(&mut e);
         e.seek(5.0, Some(TICKS));
         assert_eq!((e.ready, log(&mut e)), (1, vec!["seeking".to_string(), "waiting".to_string()]));
@@ -1203,7 +1239,7 @@ mod tests {
         assert_eq!(log(&mut e), ["timeupdate", "seeked", "canplay", "playing", "canplaythrough"]);
         assert!(!e.seeking && e.ready == 4);
         // En pausa no hay `waiting` ni `playing`.
-        e.pause(&m, None);
+        e.pause(None);
         log(&mut e);
         e.seek(2.0, None);
         assert_eq!((e.ready, log(&mut e)), (1, vec!["seeking".to_string()]));
@@ -1213,7 +1249,8 @@ mod tests {
         // Primer salto sin datos (`preload=metadata`, como la miniatura de WhatsApp): en `seeked`
         // ya hay imagen, y `loadeddata` sale despues.
         let mut e = Element::default();
-        e.load(&m, None);
+        e.load(None);
+        e.stable(&m);
         e.update(meta(), &m, false, None);
         log(&mut e);
         e.seek(1.5, None);
@@ -1223,7 +1260,8 @@ mod tests {
         assert_eq!(log(&mut e), ["timeupdate", "seeked", "loadeddata", "canplay", "canplaythrough"]);
         // Si el reproductor no conto nada, en `seeked` hay al menos el fotograma del destino.
         let mut e = Element::default();
-        e.load(&m, None);
+        e.load(None);
+        e.stable(&m);
         e.update(meta(), &m, false, None);
         e.seek(1.0, None);
         log(&mut e);
@@ -1243,7 +1281,7 @@ mod tests {
     fn seeking_and_played() {
         let m = src("a");
         let mut e = loaded(&m);
-        e.play(&m, None, true, Some(0));
+        e.play(None, true, Some(0));
         e.take();
         e.seek(7.0, Some(2 * TICKS));
         assert!(e.seeking);
@@ -1259,7 +1297,8 @@ mod tests {
         assert_eq!(e.played(None).iter().collect::<Vec<_>>(), [(0.0, 2.0)]);
         // Antes de los metadatos solo se recuerda.
         let mut e = Element::default();
-        e.load(&m, None);
+        e.load(None);
+        e.stable(&m);
         e.seek(3.0, None);
         assert_eq!(e.current_time(None), 3.0);
         e.update(meta(), &m, false, None);
@@ -1271,7 +1310,7 @@ mod tests {
     fn end_and_loop() {
         let mut m = src("a");
         let mut e = loaded(&m);
-        e.play(&m, None, true, Some(0));
+        e.play(None, true, Some(0));
         e.take();
         e.update(Update::Ended, &m, true, Some(99 * TICKS / 10));
         assert_eq!(log(&mut e), ["timeupdate", "pause", "ended"]);
@@ -1279,19 +1318,19 @@ mod tests {
         assert_eq!(e.current_time(Some(0)), 10.0);
         assert_eq!(e.played(None).iter().collect::<Vec<_>>(), [(0.0, 10.0)]);
         // Como Chrome: el salto a 0 deja solo metadatos, asi que `waiting` hasta `seeked`.
-        e.play(&m, None, true, None);
+        e.play(None, true, None);
         assert_eq!(log(&mut e), ["seeking", "play", "waiting"]);
         assert!(!e.ended);
         m.looping = true;
         let mut e = loaded(&m);
-        e.play(&m, None, true, Some(0));
+        e.play(None, true, Some(0));
         e.take();
         e.update(Update::Ended, &m, true, Some(10 * TICKS));
         // Chrome con `loop`: `seeking` y `waiting` con `readyState` 1.
         assert_eq!((e.ready, log(&mut e)), (1, vec!["seeking".to_string(), "waiting".to_string()]));
         assert!(!e.paused && !e.ended); // La vuelta que hace el reproductor por su cuenta (con la pagina ocupada).
         let mut e = loaded(&m);
-        e.play(&m, None, true, Some(0));
+        e.play(None, true, Some(0));
         e.take();
         e.update(Update::Looped, &m, true, Some(0));
         assert_eq!(log(&mut e), ["seeking", "timeupdate", "seeked"]);
@@ -1305,7 +1344,8 @@ mod tests {
         let s = |u: Option<&str>| Source { url: u.map(str::to_string), mime: "video/mp4".into() };
         let mut m = Markup { sources: vec![s(None), s(Some("uno")), s(Some("dos"))], ..Markup::default() };
         let mut e = Element::default();
-        e.load(&m, None);
+        e.load(None);
+        e.stable(&m);
         assert_eq!(e.current_src, "uno");
         assert_eq!(log(&mut e), ["loadstart", "source0:error"]);
         e.update(Update::Error { code: 4, message: "x".into() }, &m, false, None);
@@ -1324,23 +1364,25 @@ mod tests {
     fn bad_src_and_decode_errors() {
         let m = src("a");
         let mut e = Element::default();
-        e.play(&m, Some(5), true, None);
+        e.play(Some(5), true, None);
+        e.stable(&m);
         log(&mut e);
         e.update(Update::Error { code: 4, message: "estado 404".into() }, &m, true, None);
         assert_eq!(log(&mut e), ["error", "no[5]:NotSupportedError"]);
         assert_eq!((e.error.as_ref().unwrap().0, e.network), (4, Network::NoSource));
-        e.play(&m, Some(6), true, None);
+        e.play(Some(6), true, None);
         assert_eq!(log(&mut e), ["no[6]:NotSupportedError"]);
         // Se corrompe a mitad: se conserva lo demas.
         let mut e = loaded(&m);
-        e.play(&m, None, true, Some(0));
+        e.play(None, true, Some(0));
         e.take();
         e.update(Update::Error { code: 3, message: "roto".into() }, &m, true, Some(TICKS));
         assert_eq!(log(&mut e), ["error"]);
         assert_eq!((e.error.as_ref().unwrap().0, e.ready), (3, 4));
         assert!(!e.advancing());
         // Y `load()` lo deja como nuevo.
-        e.load(&m, None);
+        e.load(None);
+        e.stable(&m);
         assert_eq!(log(&mut e), ["abort", "emptied", "loadstart"]);
         assert!(e.error.is_none() && e.paused && e.duration.is_nan());
     }
@@ -1350,17 +1392,56 @@ mod tests {
         let mut m = src("a");
         m.preload_none = true;
         let mut e = Element::default();
-        e.source_changed(&m, None);
+        e.source_changed(None);
         // La espera empieza al acabar el script (estado estable).
         assert_eq!(e.network, Network::NoSource);
         e.stable(&m);
         assert_eq!(commands(&mut e), []);
         assert_eq!(e.network, Network::Idle);
-        e.play(&m, None, true, None);
+        e.play(None, true, None);
         assert!(commands(&mut e).iter().any(|o| matches!(o, Out::Open { .. })));
         let mut e = Element::default();
-        e.load(&m, None);
+        e.load(None);
+        e.stable(&m);
         assert!(commands(&mut e).iter().any(|o| matches!(o, Out::Open { .. })), "load() carga de todas formas");
+    }
+
+    /// Como en Chrome: al asignar la fuente la red queda en `NETWORK_NO_SOURCE` y `loadstart` sale
+    /// despues del script, con lo que haya entonces.
+    #[test]
+    fn preload_none_does_not_hold_back_a_blob() {
+        let mut m = src("blob:a");
+        m.preload_none = true;
+        let mut e = Element::default();
+        e.source_changed(None);
+        e.stable(&m);
+        assert_eq!(e.network, Network::Loading);
+        assert!(e.take().iter().any(|o| matches!(o, Out::Open { .. })));
+    }
+
+    #[test]
+    fn the_resource_is_chosen_after_the_script() {
+        let m = src("a");
+        let mut e = Element::default();
+        e.source_changed(None);
+        assert_eq!((e.network, e.current_src.as_str()), (Network::NoSource, ""));
+        assert!(e.awaits_stable() && e.take().is_empty());
+        e.stable(&m);
+        assert_eq!((e.network, e.current_src.as_str()), (Network::Loading, "a"));
+        assert_eq!(log(&mut e), ["loadstart"]);
+        // La fuente se quita antes de acabar el script: no se carga nada ni hay eventos.
+        let mut e = Element::default();
+        e.source_changed(None);
+        e.stable(&Markup::default());
+        assert_eq!(e.network, Network::Empty);
+        assert!(e.take().is_empty() && !e.awaits_stable());
+        // `play()` en el mismo script no adelanta la carga.
+        let mut e = Element::default();
+        e.source_changed(None);
+        e.play(Some(1), true, None);
+        assert_eq!(log(&mut e), ["play", "waiting"]);
+        e.stable(&m);
+        assert_eq!(log(&mut e), ["loadstart"]);
     }
 
     /// `src` y `load()` seguidos en el mismo script (el cargador de videos de apple.com, que toma
@@ -1372,13 +1453,13 @@ mod tests {
         let mut m = src("a");
         m.preload_none = true;
         let mut e = Element::default();
-        e.source_changed(&m, None);
-        e.load(&m, None);
+        e.source_changed(None);
+        e.load(None);
         e.stable(&m);
-        assert_eq!(log(&mut e), ["loadstart", "emptied", "loadstart"]);
+        assert_eq!(log(&mut e), ["emptied", "loadstart"]);
         assert_eq!(e.network, Network::Loading);
         let mut e = Element::default();
-        e.source_changed(&m, None);
+        e.source_changed(None);
         m.preload_none = false;
         e.stable(&m);
         assert!(commands(&mut e).iter().any(|o| matches!(o, Out::Open { .. })));
@@ -1389,7 +1470,7 @@ mod tests {
     fn starving_suspension_and_rate() {
         let m = src("a");
         let mut e = loaded(&m);
-        e.play(&m, None, true, Some(0));
+        e.play(None, true, Some(0));
         e.take();
         e.update(Update::Ready(2), &m, true, Some(TICKS));
         assert_eq!(log(&mut e), ["timeupdate", "waiting"]);
@@ -1412,12 +1493,12 @@ mod tests {
     fn time_is_frozen_while_paused() {
         let m = src("a");
         let mut e = loaded(&m);
-        e.play(&m, None, true, Some(0));
+        e.play(None, true, Some(0));
         assert_eq!(e.current_time(Some(TICKS)), 1.0);
-        e.pause(&m, Some(TICKS));
+        e.pause(Some(TICKS));
         // El reproductor aun no se ha enterado y su reloj sigue.
         assert_eq!(e.current_time(Some(2 * TICKS)), 1.0);
-        e.play(&m, None, true, Some(2 * TICKS));
+        e.play(None, true, Some(2 * TICKS));
         assert_eq!(e.current_time(Some(3 * TICKS)), 3.0);
     }
 
@@ -1427,7 +1508,7 @@ mod tests {
         let mut e = loaded(&m);
         let t = Instant::now();
         assert_eq!(e.tick(t), None);
-        e.play(&m, None, true, Some(0));
+        e.play(None, true, Some(0));
         e.take();
         let next = e.tick(t).unwrap();
         assert_eq!(log(&mut e), ["timeupdate"]);

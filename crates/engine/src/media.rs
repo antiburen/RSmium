@@ -381,7 +381,8 @@ impl Medias {
                     m.clean = None;
                     m.gpu = false;
                     (m.control, m.frames, m.seen, m.picture) = (None, None, None, None);
-                    (m.started, m.watched) = (false, true);
+                    // Un `play()` del mismo script llega antes de que se abra: sigue contando.
+                    (m.started, m.watched) = (!m.el.paused, true);
                     m.pool.clear();
                     (m.mse, m.mse_duration, m.mse_seconds, m.mse_meta) = (false, -1, f64::INFINITY, false);
                     m.mse_tracks.clear();
@@ -474,13 +475,13 @@ impl Medias {
             let Some(m) = self.entry(doc, n) else { return false };
             m.object = object;
         }
-        self.with(doc, n, base, |e, m, activated, clock| {
+        self.with(doc, n, base, |e, _, activated, clock| {
             match a {
                 // El objeto ya se anoto antes de leer el marcado.
-                w::MediaAction::Load | w::MediaAction::Object(_) => e.load(m, clock),
-                w::MediaAction::Source => e.source_changed(m, clock),
-                w::MediaAction::Play { promise } => e.play(m, Some(promise), activated, clock),
-                w::MediaAction::Pause => e.pause(m, clock),
+                w::MediaAction::Load | w::MediaAction::Object(_) => e.load(clock),
+                w::MediaAction::Source => e.source_changed(clock),
+                w::MediaAction::Play { promise } => e.play(Some(promise), activated, clock),
+                w::MediaAction::Pause => e.pause(clock),
                 w::MediaAction::Seek(t) => e.seek(t, clock),
                 w::MediaAction::Rate(r) => return e.set_rate(r, clock),
                 w::MediaAction::DefaultRate(r) => return e.set_default_rate(r),
@@ -809,7 +810,7 @@ impl Doc {
             }
             // En la ventana flotante sigue sonando fuera del documento (como en Chrome).
             if gone && !floating {
-                g.with(doc, n, &base, |e, m, _, clock| e.pause(m, clock));
+                g.with(doc, n, &base, |e, _, _, clock| e.pause(clock));
             } else {
                 g.collect(doc, n);
             }

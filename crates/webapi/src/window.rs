@@ -1640,6 +1640,7 @@ const AREAS: crate::areas::Areas = crate::areas::Areas {
     media_handle_export: rsm_webapi_media::remote::export,
     media_handle_import: rsm_webapi_media::remote::import,
     media_handle_dropped: rsm_webapi_media::remote::dropped,
+    media_unload: rsm_webapi_media::mse::unload,
     media_up: rsm_webapi_media::remote::up,
     media_gone: rsm_webapi_media::remote::gone,
     webgl_register: crate::webgl::register,

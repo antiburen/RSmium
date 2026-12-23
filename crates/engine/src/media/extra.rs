@@ -138,8 +138,8 @@ impl Doc {
         }
         let Some(playing) = self.view.shared.media.borrow().get(n).map(|m| !m.el.paused) else { return false };
         let act: fn(&mut Element, &Markup, Option<i64>) = match action {
-            "play" if !playing => |e, m, clock| e.play(m, None, true, clock),
-            "pause" | "stop" if playing => |e, m, clock| e.pause(m, clock),
+            "play" if !playing => |e, _, clock| e.play(None, true, clock),
+            "pause" | "stop" if playing => |e, _, clock| e.pause(clock),
             _ => return false,
         };
         self.media_user(n, act);

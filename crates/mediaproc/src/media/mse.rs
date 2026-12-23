@@ -386,8 +386,16 @@ impl Store {
     /// tocarian nunca. El reloj para donde acaba la imagen ([`Self::video_limit`]) o al quedarse
     /// sin nada que mostrar; el sonido, al vaciarse su anillo.
     pub fn read(&self, id: u32) -> io::Result<Demuxed> {
+        self.read_within(id, false)
+    }
+
+    /// Como [`Self::read`], sin esperar a que llegue lo que falta.
+    pub fn try_read(&self, id: u32) -> io::Result<Demuxed> {
+        self.read_within(id, true)
+    }
+
+    fn read_within(&self, id: u32, mut waited: bool) -> io::Result<Demuxed> {
         let mut g = lock(&self.st);
-        let mut waited = false;
         loop {
             if g.closed {
                 return Ok(Demuxed::Gap);

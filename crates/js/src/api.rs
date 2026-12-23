@@ -1155,6 +1155,10 @@ impl Runtime {
             _ => None,
         }
     }
+    /// Un `BufferSource` sin `[AllowShared]`: un ArrayBuffer o una vista, aunque este separado.
+    pub fn is_buffer_source(&self, v: Value) -> bool {
+        self.source_of(v).is_some() && !self.is_shared_source(v)
+    }
     /// Bytes de un ArrayBuffer, o de la ventana de un typed array o DataView. Un `BufferSource` sin
     /// `[AllowShared]`: de un SharedArrayBuffer (o una vista sobre uno) no da nada.
     pub fn buffer_bytes(&self, v: Value) -> Option<&[u8]> {

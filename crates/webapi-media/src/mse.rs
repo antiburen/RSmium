@@ -329,9 +329,13 @@ fn sb_ranges(b: &SbData, ended: bool) -> Vec<(f64, f64)> {
 
 fn ms_ranges(cx: &Cx, d: u64) -> Vec<(f64, f64)> {
     let ended = ms_data(cx, d, |m| m.state == State::Ended).unwrap_or(false);
+    let lists: Vec<Vec<(f64, f64)>> = tracks_of(cx, d).into_iter().map(|b| sb_data(cx, b, |x| sb_ranges(x, ended)).unwrap_or_default()).collect();
+    let end = lists.iter().filter_map(|l| l.last().map(|r| r.1)).fold(0.0f64, f64::max);
     let mut out: Option<Vec<(f64, f64)>> = None;
-    for b in tracks_of(cx, d) {
-        let r = sb_data(cx, b, |x| sb_ranges(x, ended)).unwrap_or_default();
+    for mut r in lists {
+        if ended && let Some(last) = r.last_mut() {
+            last.1 = end;
+        }
         out = Some(match out {
             None => r,
             Some(o) => intersect(&o, &r),
@@ -913,6 +917,12 @@ pub fn detach(cx: &Cx, rt: &mut Runtime, node: NodeId) {
     close(cx, rt, ms, d);
 }
 
+/// El elemento vuelve a cargar (`src`, `srcObject`, `load()`): lo adjunto se suelta en el acto.
+pub fn unload(cx: &Cx, rt: &mut Runtime, node: NodeId) {
+    detach(cx, rt, node);
+    crate::remote::detach(cx, rt, node);
+}
+
 /// El `MediaSource` deja de estar adjunto: se cierra y se vacia.
 fn close(cx: &Cx, rt: &mut Runtime, ms: Value, d: u64) {
     let buffers = ms_data(cx, d, |m| {
@@ -985,6 +995,7 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
             Ok(v)
         })
         .static_method("isTypeSupported", 1, |cx, rt, call| {
+            need(cx, rt, call, 1, "isTypeSupported' on 'MediaSource")?;
             let t = arg_str(cx, rt, call, 0)?;
             boolean(supported(cx, &t))
         })
@@ -1270,7 +1281,9 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
         .method("appendBuffer", 1, |cx, rt, call| {
             let b = this_sb(cx, rt, call)?;
             need(cx, rt, call, 1, "appendBuffer")?;
-            let Some(data) = rt.buffer_bytes(call.arg(0)).map(|x| x.to_vec()) else {
+            // Un buffer separado no tiene bytes, pero sigue siendo un buffer.
+            let v = call.arg(0);
+            let Some(data) = rt.buffer_bytes(v).map(<[u8]>::to_vec).or_else(|| rt.is_buffer_source(v).then(Vec::new)) else {
                 return Err(cx.type_error(rt, "Failed to execute 'appendBuffer' on 'SourceBuffer': The provided value is not of type '(ArrayBuffer or ArrayBufferView)'."));
             };
             let (d, _) = check_open(cx, rt, b, "appendBuffer")?;
