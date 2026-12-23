@@ -146,6 +146,18 @@ const RUN = {
     live.resume();
     then(live.close(), () => step('x'));
   },
+  navigation() {
+    want = 4;
+    navigation.onnavigate = e => e.intercept({ __proto__: null, handler() { step('h'); } });
+    then(navigation.navigate('#a', { __proto__: null, state: 1 }).finished, () => {
+      step('f');
+      navigation.onnavigate = null;
+      navigation.oncurrententrychange = () => { navigation.oncurrententrychange = null; step('c'); };
+      history.pushState(null, '', '#b');
+      navigation.updateCurrentEntry({ __proto__: null, state: 2 });
+      if (navigation.entries().length >= 3) step('e');
+    });
+  },
 };
 window.go = () => {
   spy();
@@ -191,7 +203,7 @@ fn server(page: String) -> u16 {
 #[test]
 fn nothing_loaded_late_goes_through_the_page() {
     let port = server(format!("<!doctype html><meta charset=utf-8><title>cargando</title><body><script>{}</script><script>{PAGE}</script>", traps()));
-    let parts = ["streams", "idb", "cache", "coord", "audio"];
+    let parts = ["streams", "idb", "cache", "coord", "audio", "navigation"];
     let script: String = parts
         .iter()
         .map(|p| {

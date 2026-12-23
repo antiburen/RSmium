@@ -198,8 +198,8 @@ impl App {
                 }
             }
             Cmd::Home => self.navigate_internal(w, t, Internal::NewTab, Transition::Typed),
-            Cmd::Back => self.go_history(w, t, -1),
-            Cmd::Forward => self.go_history(w, t, 1),
+            Cmd::Back => self.go_history(w, t, -1, true),
+            Cmd::Forward => self.go_history(w, t, 1, true),
             Cmd::Reload | Cmd::HardReload => self.reload(w, t, c == Cmd::HardReload),
             Cmd::CloseTab(_) => self.close_tab(w, t),
             Cmd::CloseWindow => {

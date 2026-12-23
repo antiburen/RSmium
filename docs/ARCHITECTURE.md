@@ -211,6 +211,7 @@ page --WebGLRenderingContext (webapi)--> State::apply (webgl) --valid commands--
 | webapi-media | dom, js, media, webapi-host, webapi-core | `HTMLMediaElement`, text tracks and Media Source Extensions |
 | webapi-crypto | crypto, js, webapi-core | WebCrypto (`crypto.subtle`, `CryptoKey`) |
 | webapi-streams | codec, js, webapi-core | Streams (byte streams and BYOB, pipes, transfer), `TextEncoder`/`DecoderStream`, `CompressionStream` (`streams.js`) |
+| webapi-navigation | js, url, webapi-core | Navigation API: `navigation`, the `navigate` event, `intercept()` and the history entries (`navigation.js`) |
 | webapi-perf | js, webapi-host, webapi-core | performance timeline: `performance`, `PerformanceObserver` and its entries (navigation, resource, paint, layout shift, long task, user input) |
 | webapi-cssom | css, dom, js, webapi-host, webapi-core | CSSOM: `element.style`, `getComputedStyle`, `CSS`, sheets, rules and `MediaList` |
 | webapi-fonts | js, webapi-host, webapi-core | `document.fonts` (`FontFaceSet`) and `FontFace` |

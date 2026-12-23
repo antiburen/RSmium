@@ -988,6 +988,7 @@ impl Runner {
                         "salir_navegador" => Some(Cmd::Exit),
                         "nueva_ventana" => Some(Cmd::NewWindow),
                         "fijar" => Some(Cmd::PinTab(app.windows[w].active)),
+                        "nueva_incognito" => Some(Cmd::NewIncognito),
                         "recargar" => Some(Cmd::Reload),
                         "permitir" => Some(Cmd::PermissionReply(true)),
                         "bloquear" => Some(Cmd::PermissionReply(false)),

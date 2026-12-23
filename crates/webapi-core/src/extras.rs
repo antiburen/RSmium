@@ -336,6 +336,7 @@ pub(crate) fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
     let f = rt.new_function("sendBeacon", 1, move |rt, call| send_beacon(&c5, rt, call));
     rt.define_property(navp, "sendBeacon", f, false).map_err(|e| cx.jerr(e))?;
     (crate::areas::areas().fonts_install)(cx, rt)?;
+    (crate::areas::areas().navigation_install)(cx, rt)?;
     let _ = Tgt::Window;
     Ok(())
 }

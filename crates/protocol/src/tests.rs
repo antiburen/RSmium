@@ -3,6 +3,11 @@ use crate::credentials::{
     Assertion, Attachment, Attestation, Conveyance, CreateRequest, CredentialsError, CredentialsEvent, CredentialsOp, Descriptor, GetRequest, Requirement,
 };
 
+fn history_view() -> HistoryView {
+    let item = HistoryItem { key: "k".into(), id: "i".into(), url: "https://a.example/".into(), same_document: true, state: Bytes(vec![1]) };
+    HistoryView { entries: vec![item.clone()], current: 0, position: 1, length: 2, history_state: Bytes(vec![2]), from: Some(item), kind: 3 }
+}
+
 fn mods() -> Modifiers {
     Modifiers { shift: true, ctrl: false, alt: true, meta: false }
 }
@@ -164,7 +169,16 @@ fn samples_to_renderer() -> Vec<ToRenderer> {
         ToRenderer::PermissionReply { page: 1, request: 2, granted: None },
         ToRenderer::CookieReply { page: 1, request: 3, cookies: "a=b".into() },
         ToRenderer::StorageReply { page: 1, request: 3, result: StorageResult::Keys { keys: vec!["k".into()] } },
-        ToRenderer::RestoreSameDocument { page: 1, doc: 9, url: "https://example.org/#x".into(), index: 2 },
+        ToRenderer::RestoreSameDocument {
+            page: 1,
+            doc: 9,
+            url: "https://example.org/#x".into(),
+            index: 2,
+            history: history_view(),
+            user: true,
+            cancelable: true,
+        },
+        ToRenderer::HistoryList { page: 1, doc: 9, history: history_view() },
         ToRenderer::SetColorScheme { scheme: ColorScheme::Light },
         ToRenderer::Ping { seq: 5 },
         ToRenderer::Shutdown {},
@@ -187,6 +201,7 @@ fn samples_to_renderer() -> Vec<ToRenderer> {
             visited: vec!["https://example.org/x".into()],
             referrer: "https://example.org/".into(),
             history_length: 3,
+            history: Box::new(history_view()),
             time_origin_ms: 1_700_000_000_000,
             navigation: ResourceTiming {
                 marks: vec![0, 0, 0, 10, 20, 20, 30, 0, 40, 0, 90],
@@ -336,7 +351,19 @@ fn samples_to_browser() -> Vec<ToBrowser> {
         ToBrowser::ClipboardWrite { page: 1, doc: 2, command_id: 7, request: 0, data: ClipboardData { text: Some("x".into()), ..Default::default() } },
         ToBrowser::ClipboardPixels { page: 1, data: Bytes(vec![1; 8]) },
         ToBrowser::ClipboardRead { page: 1, doc: 2, request: 4, image: true },
-        ToBrowser::SameDocumentNavigation { page: 1, doc: 2, url: "https://a.example/#b".into(), replace: false },
+        ToBrowser::SameDocumentNavigation {
+            page: 1,
+            doc: 2,
+            url: "https://a.example/#b".into(),
+            replace: false,
+            key: "k".into(),
+            id: "i".into(),
+            state: Bytes(vec![1]),
+            history_state: Bytes(vec![2]),
+        },
+        ToBrowser::HistoryTraverse { page: 1, doc: 2, key: "k".into() },
+        ToBrowser::HistoryTraverseCanceled { page: 1, doc: 2, key: "k".into() },
+        ToBrowser::HistoryNavigationState { page: 1, doc: 2, state: Bytes(vec![3]) },
         ToBrowser::TextInputState { page: 1, editable: true, caret: Rect::new(1, 2, 1, 16) },
         ToBrowser::HistoryGo { page: 1, doc: 2, delta: -1 },
         ToBrowser::SaveDocument { page: 1, doc: 2 },

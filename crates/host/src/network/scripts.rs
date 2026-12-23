@@ -254,6 +254,7 @@ impl ScriptPolicy {
         ToRenderer::ScriptContext {
             page,
             doc,
+            history: Default::default(),
             enabled,
             cookies_allowed: enabled && !opaque && !data_blocked,
             data_blocked,

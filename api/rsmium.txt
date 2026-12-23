@@ -91,7 +91,7 @@ Shared:: fn download_progress(&self, incognito: bool) -> Option<f32>
 Shared:: fn has_downloads(&self, incognito: bool) -> bool
 Tab:: fn can_back(&self) -> bool
 Tab:: fn can_forward(&self) -> bool
-Tab:: fn commit_entry(&mut self, e: Entry, transition: Transition, replace: bool)
+Tab:: fn commit_entry(&mut self, mut e: Entry, transition: Transition, replace: bool)
 Tab:: fn display_url(&self) -> Option<&Url>
 Tab:: fn entry(&self) -> Option<&Entry>
 Tab:: fn entry_mut(&mut self) -> Option<&mut Entry>
@@ -223,7 +223,7 @@ app::tab: DownloadPrompt.cancel: Option<Canceller>
 app::tab: DownloadPrompt.decide: mpsc::Sender<Decision>
 app::tab: DownloadPrompt.head: Box<rsm_net::ResponseHead>
 app::tab: DownloadPrompt.origin: String
-app::tab: Entry.favicon: Option<Arc<rsm_gfx::Image>>, pub post: bool, pub doc: Option<(PageId, DocumentId)>,
+app::tab: Entry.favicon: Option<Arc<rsm_gfx::Image>>, pub post: bool, pub doc: Option<(PageId, DocumentId)>, pub state: crate::history::EntryState,
 app::tab: Entry.title: String
 app::tab: Entry.url: Url
 app::tab: Internal::Addresses
@@ -644,6 +644,19 @@ dialogs: PageDialog.origin: String
 dialogs: PageDialog.page: PageId
 dialogs: struct PageDialog
 fn main_entry()
+history: EntryState.history_state: Vec<u8>
+history: EntryState.id: String
+history: EntryState.key: String
+history: EntryState.origin: Option<Origin>
+history: EntryState.state: Vec<u8>
+history: PendingTraversal.cancelable: bool
+history: PendingTraversal.from: usize
+history: PendingTraversal.key: String
+history: PendingTraversal.to: usize
+history: PendingTraversal.user: bool
+history: const MAX_ENTRIES: usize
+history: struct EntryState
+history: struct PendingTraversal
 identity: UaVariant::Chrome
 identity: UaVariant::Hybrid
 identity: UaVariant::Minimal
@@ -679,6 +692,7 @@ mod app::tab
 mod app::window
 mod autofill_ui
 mod commands
+mod history
 mod identity
 mod omnibox
 mod page_fullscreen

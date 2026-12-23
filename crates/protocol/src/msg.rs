@@ -70,7 +70,13 @@ wire_enum! {
         StorageReply = 24 { page: PageId, request: RequestId, result: StorageResult },
         /// Recorrido del historial dentro del mismo documento (fragmentos, `pushState`). `index`:
         /// posicion de la entrada entre las del documento, empezando por la que lo cargo.
-        RestoreSameDocument = 25 { page: PageId, doc: DocumentId, url: String, index: u32 },
+        /// `user`: lo pidio el usuario desde la interfaz; `cancelable`: la pagina puede
+        /// cancelarlo (`HistoryTraverseCanceled`).
+        RestoreSameDocument = 25 {
+            page: PageId, doc: DocumentId, url: String, index: u32, history: HistoryView, user: bool, cancelable: bool,
+        },
+        /// Las entradas cambiaron sin recorrerlas (el documento vuelve de la cache de ida y vuelta).
+        HistoryList = 75 { page: PageId, doc: DocumentId, history: HistoryView },
         SetColorScheme = 26 { scheme: ColorScheme },
         Ping = 27 { seq: u32 },
         Shutdown = 28 {},
@@ -85,6 +91,9 @@ wire_enum! {
         ScriptContext = 30 {
             page: PageId, doc: DocumentId, enabled: bool, cookies_allowed: bool, cookies: String,
             local: Vec<(String, String)>, visited: Vec<String>, referrer: String, history_length: u32,
+            /// Las entradas del historial que ve el documento.
+            // En caja: este mensaje viaja dentro de enums que se mueven por valor.
+            history: Box<HistoryView>,
             time_origin_ms: i64,
             /// Tiempos de la peticion del documento (Navigation Timing), contados desde
             /// `time_origin_ms`; opacos (todo a 0) si no hubo red o no se pueden saber.
@@ -279,7 +288,17 @@ wire_enum! {
         /// `navigator.clipboard.read` (`image`) y `readText`. El navegador decide, pregunta al usuario
         /// si hace falta y contesta con `ClipboardReply`.
         ClipboardRead = 421 { page: PageId, doc: DocumentId, request: u32, image: bool },
-        SameDocumentNavigation = 22 { page: PageId, doc: DocumentId, url: String, replace: bool },
+        /// Cambio de la entrada actual sin cambiar de documento. `key` e `id` vacios: los pone
+        /// el navegador.
+        SameDocumentNavigation = 22 {
+            page: PageId, doc: DocumentId, url: String, replace: bool, key: String, id: String, state: Bytes, history_state: Bytes,
+        },
+        /// `navigation.traverseTo`, `back` y `forward`.
+        HistoryTraverse = 75 { page: PageId, doc: DocumentId, key: String },
+        /// La pagina cancelo el recorrido que se le pidio.
+        HistoryTraverseCanceled = 76 { page: PageId, doc: DocumentId, key: String },
+        /// Estado de la Navigation API de la navegacion entre documentos que pide a continuacion.
+        HistoryNavigationState = 77 { page: PageId, doc: DocumentId, state: Bytes },
         TextInputState = 23 { page: PageId, editable: bool, caret: Rect },
         /// `history.go(delta)`.
         HistoryGo = 24 { page: PageId, doc: DocumentId, delta: i32 },
@@ -538,12 +557,17 @@ impl ToRenderer {
             ClipboardReply { data, .. } => check(data.is_valid(), "portapapeles"),
             DialogReply { text, .. } => text.as_ref().map_or(Ok(()), |t| max_len(t, limits::MAX_DIALOG_TEXT, "respuesta")),
             CookieReply { cookies, .. } => max_len(cookies, limits::MAX_COOKIE_STRING, "cookies"),
-            RestoreSameDocument { url, .. } => check_url(url),
+            RestoreSameDocument { url, history, .. } => {
+                check(history.is_valid(), "historial")?;
+                check_url(url)
+            }
+            HistoryList { history, .. } => check(history.is_valid(), "historial"),
             Environment { time_zone, languages, .. } => {
                 check(time_zone.len() <= limits::MAX_TIME_CHANGES && time_zone.iter().all(|c| c.1.abs() <= 24 * 60), "zona horaria")?;
                 check(languages.len() <= 32 && languages.iter().all(|l| l.len() <= 64), "idiomas")
             }
-            ScriptContext { cookies, local, visited, referrer, history_length, navigation, navigation_kind, redirects, features, .. } => {
+            ScriptContext { cookies, local, visited, referrer, history_length, history, navigation, navigation_kind, redirects, features, .. } => {
+                check(history.is_valid(), "historial")?;
                 check_timing(navigation)?;
                 check(*navigation_kind <= 2 && *redirects <= limits::MAX_REDIRECTS, "navegacion")?;
                 max_len(cookies, limits::MAX_COOKIE_STRING, "cookies")?;
@@ -776,7 +800,13 @@ impl ToBrowser {
             }
             ClipboardWrite { data, .. } => check(data.is_valid(), "portapapeles"),
             ClipboardPixels { data, .. } => check(data.0.len() <= limits::MAX_CLIPBOARD_CHUNK, "portapapeles"),
-            SameDocumentNavigation { url, .. } => check_url(url),
+            SameDocumentNavigation { url, key, id, state, history_state, .. } => {
+                check(key.len() <= limits::MAX_HISTORY_KEY && id.len() <= limits::MAX_HISTORY_KEY, "historial")?;
+                check(state.0.len() <= limits::MAX_HISTORY_STATE && history_state.0.len() <= limits::MAX_HISTORY_STATE, "historial")?;
+                check_url(url)
+            }
+            HistoryTraverse { key, .. } | HistoryTraverseCanceled { key, .. } => max_len(key, limits::MAX_HISTORY_KEY, "historial"),
+            HistoryNavigationState { state, .. } => check(state.0.len() <= limits::MAX_HISTORY_STATE, "historial"),
             HistoryGo { delta, .. } => check(delta.abs() <= 1000, "historial"),
             TextInputState { caret, .. } => check(caret.is_sane(), "cursor de texto"),
             AutofillFocus { field, .. } => check(field.as_ref().is_none_or(|f| f.rect.is_sane()), "campo de autorrelleno"),

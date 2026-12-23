@@ -49,6 +49,7 @@ Page:: fn freeze(&mut self, host: &mut dyn Host) -> bool
 Page:: fn fullscreen_reply(&mut self, host: &mut dyn Host, id: u32, on: bool)
 Page:: fn gpu_ready(&mut self, host: &mut dyn Host)
 Page:: fn has_before_unload_listeners(&self) -> bool
+Page:: fn history_listed(&mut self, host: &mut dyn Host, list: rsm_webapi::HistoryList)
 Page:: fn idb_message(&mut self, host: &mut dyn Host, ctx: u32, data: &[u8])
 Page:: fn idle(&self) -> bool
 Page:: fn image_count(&self) -> usize
@@ -96,6 +97,7 @@ Page:: fn style_scans(&self) -> (usize, usize)
 Page:: fn thaw(&mut self, host: &mut dyn Host)
 Page:: fn tick(&mut self, host: &mut dyn Host, now: Instant) -> Option<Instant>
 Page:: fn timer_due(&self) -> Option<Instant>
+Page:: fn traverse(&mut self, host: &mut dyn Host, url: &str, index: u32, list: Option<rsm_webapi::HistoryList>, user: bool, cancelable: bool)
 Page:: fn unload_document(&mut self, host: &mut dyn Host)
 Page:: fn wheel_seen(&mut self, host: &mut dyn Host, event: &InputEvent)
 Page:: fn window_state(&mut self, host: &mut dyn Host, state: WindowState)
@@ -313,6 +315,7 @@ host: Host: fn frame_fullscreen_exit(&mut self, frame: u32)
 host: Host: fn frame_navigate(&mut self, key: u32, req: FrameRequest)
 host: Host: fn frame_rendered(&mut self, key: u32, rendered: bool)
 host: Host: fn fullscreen(&mut self, id: u32, on: bool)
+host: Host: fn history_command(&mut self, command: rsm_webapi::HistoryCommand)
 host: Host: fn history_go(&mut self, delta: i32)
 host: Host: fn idb_send(&mut self, ctx: u32, data: Vec<u8>)
 host: Host: fn invalidate(&mut self, rect: Option<IRect>)
@@ -332,7 +335,7 @@ host: Host: fn port_message(&mut self, port: u64, data: Vec<u8>, ports: Vec<(u64
 host: Host: fn post_message(&mut self, target: WindowRef, target_origin: &str, data: Vec<u8>, ports: Vec<(u64, u64)>)
 host: Host: fn reload(&mut self)
 host: Host: fn request_frame(&mut self)
-host: Host: fn same_document_navigation(&mut self, url: &str, replace: bool)
+host: Host: fn same_document_navigation(&mut self, update: &rsm_webapi::HistoryUpdate)
 host: Host: fn set_cursor(&mut self, cursor: Cursor)
 host: Host: fn set_favicon(&mut self, width: u32, height: u32, rgba: Vec<u8>)
 host: Host: fn set_hover_link(&mut self, url: Option<&str>)
@@ -448,6 +451,7 @@ host: ScriptServices: fn dialog(&mut self, kind: ScriptDialog<'_>, message: &str
 host: ScriptServices: fn digest(&mut self, alg: DigestAlg, data: &[u8]) -> Option<Vec<u8>>
 host: ScriptServices: fn fullscreen_allowed(&mut self) -> bool
 host: ScriptServices: fn history_length(&mut self) -> u32
+host: ScriptServices: fn history_list(&mut self) -> rsm_webapi::HistoryList
 host: ScriptServices: fn passkeys(&mut self) -> bool
 host: ScriptServices: fn permission_state(&mut self, what: Permission) -> Option<bool>
 host: ScriptServices: fn picture_in_picture_allowed(&mut self) -> bool

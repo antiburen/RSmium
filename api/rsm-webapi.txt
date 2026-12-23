@@ -36,7 +36,7 @@ Window:: fn finish_parsing(&mut self)
 Window:: fn finish_parsing_with(&mut self, last: Vec<rsm_html::Insertion>)
 Window:: fn fire_load(&mut self)
 Window:: fn focused(&self) -> Option<NodeId>
-Window:: fn fragment_navigated(&mut self, url: &str)
+Window:: fn fragment_navigated(&mut self, url: &str, link: NodeId)
 Window:: fn frame_fullscreen(&mut self, node: NodeId, on: bool)
 Window:: fn fullscreen_from_controls(&mut self, node: NodeId)
 Window:: fn fullscreen_reply(&mut self, id: u32, on: bool)
@@ -46,7 +46,9 @@ Window:: fn has_before_unload_listeners(&self) -> bool
 Window:: fn has_blocking_script(&self) -> bool
 Window:: fn has_mutation_observers(&self) -> bool
 Window:: fn has_new_observations(&self) -> bool
-Window:: fn history_traversed(&mut self, url: &str, index: u32)
+Window:: fn history_listed(&mut self, list: HistoryList)
+Window:: fn history_traverse_announce(&mut self, url: &str, index: u32, list: Option<&HistoryList>, user: bool, cancelable: bool) -> Outcome
+Window:: fn history_traversed(&mut self, url: &str, index: u32, list: Option<HistoryList>)
 Window:: fn host_object_count(&self) -> usize
 Window:: fn idb_message(&mut self, ctx: u32, data: &[u8])
 Window:: fn image_idle(&mut self, node: NodeId)
@@ -63,6 +65,7 @@ Window:: fn media_toggle_loop(&mut self, node: NodeId)
 Window:: fn media_undelivered(&self) -> usize
 Window:: fn message_from(&mut self, source: crate::WindowRef, origin: &str, data: &[u8], ports: &[(u64, u64)])
 Window:: fn module_scripts(&self) -> Vec<NodeId>
+Window:: fn navigating(&mut self, url: &str, source: NodeId, post: Option<Option<NodeId>>) -> bool
 Window:: fn navigation_body(&mut self, body: &crate::BodyTiming)
 Window:: fn new(host: Box<dyn Host>, options: WindowOptions) -> Result<Window, String>
 Window:: fn next_wakeup(&self) -> Option<f64>
@@ -143,6 +146,7 @@ use forms::ControlState
 use frames::frame_key
 use gl_backend::{CanvasLayer, GlPixelFormat, GlPixels, RemoteGl, WebGlBackend}
 use global::WindowOptions
+use history::Outcome as NavigateOutcome
 use host::*
 use idb::{extract as idb_extract, extractor as idb_extractor, injector as idb_injector}
 use input::{Modifiers, MouseData, TrustedEvent}
@@ -153,6 +157,7 @@ use rsm_webapi_host::credentials
 use rsm_webapi_host::csp::redirect_allowed as csp_redirect_allowed
 use rsm_webapi_host::csp::{ CONNECT as CSP_CONNECT, FONT as CSP_FONT, IMG as CSP_IMG, MEDIA as CSP_MEDIA, SCRIPT as CSP_SCRIPT, STYLE as CSP_STYLE, STYLE_ATTR as CSP_STYLE_ATTR, WORKER as CSP_WORKER, violation_message as csp_violation_message }
 use rsm_webapi_host::csp::{Disposition as CspDisposition, enforced_lists as csp_enforced_lists, evaluate as csp_evaluate}
+use rsm_webapi_host::history::{HistoryEntry, HistoryList, MAX_STATE_BYTES as MAX_HISTORY_STATE_BYTES}
 use rsm_webapi_host::netinfo
 use rsm_webapi_media::media::VideoFrame
 use rsm_webapi_media::texttracks::{CueState, ShownCue, TrackChoice}

@@ -20,6 +20,11 @@ pub struct Shared {
     pub console: RefCell<Vec<(ConsoleLevel, String)>>,
     pub navigations: RefCell<Vec<NavigationRequest>>,
     pub history: RefCell<Vec<(String, bool)>>,
+    /// Navigation API: los cambios de entrada con sus datos, lo que se pidio al historial y lo que
+    /// el navegador dice de el al cargar.
+    pub history_updates: RefCell<Vec<HistoryUpdate>>,
+    pub history_commands: RefCell<Vec<HistoryCommand>>,
+    pub history_list: RefCell<Option<HistoryList>>,
     pub fetches: RefCell<Vec<(RequestId, FetchRequest)>>,
     pub aborted: RefCell<Vec<RequestId>>,
     pub local: RefCell<BTreeMap<String, String>>,
@@ -293,8 +298,15 @@ impl Host for TestHost {
             });
         }
     }
-    fn history_update(&mut self, url: &str, replace: bool) {
-        self.0.history.borrow_mut().push((url.to_string(), replace));
+    fn history_update(&mut self, update: HistoryUpdate) {
+        self.0.history.borrow_mut().push((update.url.clone(), update.replace));
+        self.0.history_updates.borrow_mut().push(update);
+    }
+    fn history_command(&mut self, command: HistoryCommand) {
+        self.0.history_commands.borrow_mut().push(command);
+    }
+    fn history_list(&mut self) -> HistoryList {
+        self.0.history_list.borrow().clone().unwrap_or(HistoryList { length: 1, ..Default::default() })
     }
     fn storage_get(&mut self, kind: StorageKind, key: &str) -> Result<Option<String>, StorageError> {
         Ok(self.store(kind).borrow().get(key).cloned())

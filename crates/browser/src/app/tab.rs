@@ -102,6 +102,8 @@ pub struct Entry {
     pub post: bool,
     /// Documento que la creo: volver a otra entrada del mismo documento no lo recarga.
     pub doc: Option<(PageId, DocumentId)>,
+    /// Lo que la pagina guarda en ella (`history.state`, Navigation API).
+    pub state: crate::history::EntryState,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -237,6 +239,11 @@ pub struct Tab {
     /// Ultima imagen del documento anterior, que se sigue viendo hasta el primer fotograma de una
     /// pagina nueva (la del documento anterior quedo congelada o cerrada).
     pub held: Option<(Arc<rsm_gfx::Image>, Instant)>,
+    /// Estado de la Navigation API de la navegacion que pidio la pagina, con su origen.
+    pub(crate) pending_state: Option<(Origin, Vec<u8>)>,
+    /// Recorrido que el documento aun puede cancelar, y el `input_seq` del ultimo cancelado.
+    pub(crate) pending_traversal: Option<crate::history::PendingTraversal>,
+    pub(crate) canceled_at: u64,
 }
 
 impl Tab {
@@ -280,6 +287,9 @@ impl Tab {
             leaving: None,
             leave_refused: None,
             held: None,
+            pending_state: None,
+            pending_traversal: None,
+            canceled_at: 0,
         }
     }
 
@@ -373,34 +383,11 @@ impl Tab {
         n.clamp(1, 50) as u32
     }
 
-    pub fn commit_entry(&mut self, e: Entry, transition: Transition, replace: bool) {
-        match transition {
-            Transition::BackForward(i) if i < self.entries.len() => {
-                self.entries[i] = e;
-                self.index = Some(i);
-            }
-            Transition::Reload if self.index.is_some() => {
-                if let Some(cur) = self.entry_mut() {
-                    cur.url = e.url;
-                    cur.post = e.post;
-                    cur.doc = e.doc;
-                }
-            }
-            _ if replace && self.index.is_some() => {
-                if let Some(cur) = self.entry_mut() {
-                    *cur = e;
-                }
-            }
-            _ => {
-                let at = self.index.map_or(0, |i| i + 1);
-                self.entries.truncate(at);
-                self.entries.push(e);
-                if self.entries.len() > 200 {
-                    self.entries.remove(0);
-                }
-                self.index = Some(self.entries.len() - 1);
-            }
-        }
+    pub fn commit_entry(&mut self, mut e: Entry, transition: Transition, replace: bool) {
+        self.prepare_entry(&mut e, transition, replace);
+        (self.pending_state, self.pending_traversal) = (None, None);
+        crate::history::place(&mut self.entries, &mut self.index, e, transition, replace);
+        self.trim_states();
     }
 }
 
@@ -409,7 +396,7 @@ mod tests {
     use super::*;
 
     fn entry(url: &str, doc: Option<(PageId, DocumentId)>) -> Entry {
-        Entry { url: Url::parse(url).unwrap(), title: String::new(), favicon: None, post: false, doc }
+        Entry { url: Url::parse(url).unwrap(), title: String::new(), favicon: None, post: false, doc, state: Default::default() }
     }
 
     /// Las direcciones internas de los dos idiomas llevan a la misma pagina, sea cual sea la interfaz.

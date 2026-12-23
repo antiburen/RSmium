@@ -50,9 +50,9 @@ pub struct PageState {
     pub console_counts: std::collections::HashMap<String, u32>,
     pub console_timers: std::collections::HashMap<String, f64>,
     pub scroll_restoration_manual: bool,
-    /// Entrada del historial de este documento en la que esta (0, la que lo cargo) y cuantas tiene.
-    pub history_pos: u32,
-    pub history_len: u32,
+    /// Las entradas del historial que ve el documento, y si ya se pidieron al integrador.
+    pub history: rsm_webapi_host::history::SessionHistory,
+    pub history_loaded: bool,
     pub net: crate::net::NetState,
     pub ws: crate::websocket::WsState,
     pub media: crate::areas::Pending,
@@ -102,8 +102,8 @@ impl PageState {
             console_counts: Default::default(),
             console_timers: Default::default(),
             scroll_restoration_manual: false,
-            history_pos: 0,
-            history_len: 1,
+            history: Default::default(),
+            history_loaded: false,
             net: Default::default(),
             ws: Default::default(),
             media: Default::default(),
@@ -140,7 +140,8 @@ pub fn consume_activation(cx: &Cx) {
 }
 
 /// URL del documento.
-pub(crate) fn doc_url(cx: &Cx) -> Url {
+#[doc(hidden)] // interno de rsm-webapi
+pub fn doc_url(cx: &Cx) -> Url {
     cx.page.borrow().url.clone()
 }
 

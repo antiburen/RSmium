@@ -939,7 +939,7 @@ impl Doc {
             if self.dom.scripted() {
                 // Por la ventana, para que cambien `location` y llegue `hashchange`.
                 let u = url.as_str().to_string();
-                self.js(move |w| w.fragment_navigated(&u));
+                self.js(move |w| w.fragment_navigated(&u, link));
                 if url == self.url {
                     // El mismo fragmento otra vez: no hay entrada nueva, pero si desplazamiento.
                     self.go_to_fragment(&url);
@@ -947,11 +947,19 @@ impl Doc {
                 return;
             }
             if url != self.url {
-                self.note_same_document(host, &url, false);
+                let update = rsm_webapi::HistoryUpdate { url: url.as_str().into(), scroll: true, ..Default::default() };
+                self.note_same_document(host, &update);
                 self.url = url.clone();
             }
             self.go_to_fragment(&url);
             return;
+        }
+        // `navigate`: la pagina puede cancelarlo o hacerlo ella.
+        if disposition == Disposition::CurrentTab && own_target(target) && self.dom.scripted() {
+            let u = url.as_str().to_string();
+            if self.js(move |w| w.navigating(&u, link, None)) == Some(false) {
+                return;
+            }
         }
         let referrer_policy = self.navigation_policy(Some(link));
         let opener = self.keeps_opener(Some(link), target.unwrap_or_default());
@@ -1044,6 +1052,12 @@ impl Doc {
         }
         self.report_submission(host, form);
         let target = s.target.clone().or(self.default_target.clone());
+        if own_target(target.as_deref()) && self.dom.scripted() {
+            let (u, post) = (s.url.clone(), (s.method == "POST").then_some(submitter));
+            if self.js(move |w| w.navigating(&u, form, post)) == Some(false) {
+                return;
+            }
+        }
         let blank = target.as_deref().is_some_and(|t| trim(t).eq_ignore_ascii_case("_blank"));
         let req = NavigationRequest {
             referrer_policy: self.navigation_policy(Some(form)),
@@ -1685,4 +1699,9 @@ impl Doc {
         self.view.canvas.stale = true;
         self.push_selection();
     }
+}
+
+/// El destino es la propia ventana (`navigate` es de la ventana que navega).
+fn own_target(target: Option<&str>) -> bool {
+    target.is_none_or(|t| t.is_empty() || t.eq_ignore_ascii_case("_self"))
 }

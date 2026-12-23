@@ -139,7 +139,7 @@ impl App {
             // `about:blank`: una pestana en blanco, sin documento.
             None => {
                 let Ok(url) = Url::parse("about:blank") else { return };
-                let entry = Entry { url, title: "about:blank".into(), favicon: None, post: false, doc: None };
+                let entry = Entry { url, title: "about:blank".into(), favicon: None, post: false, doc: None, state: Default::default() };
                 let tab = &mut self.windows[nw].tabs[nt];
                 tab.commit_entry(entry, Transition::Link, false);
                 tab.view = View::Blank;

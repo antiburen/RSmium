@@ -66,7 +66,7 @@ impl App {
     }
 
     /// Vuelve a la entrada `j` desde la cache, si su documento esta en ella.
-    pub(super) fn restore_cached(&mut self, w: usize, t: usize, j: usize) -> bool {
+    pub(super) fn restore_cached(&mut self, w: usize, t: usize, j: usize, user: bool) -> bool {
         let tab = &self.windows[w].tabs[t];
         let Some((page, doc)) = tab.entries.get(j).and_then(|e| e.doc) else { return false };
         // Sin la confirmacion del renderer todavia, no se sabe si la pagina se congelo.
@@ -131,8 +131,13 @@ impl App {
             self.s.procs.hold_input(page);
         }
         self.s.procs.thaw(page);
-        if let Some((p, d, index)) = same {
-            self.s.procs.restore_same_document(p, d, &url, index);
+        let view = self.windows[w].tabs[t].history_view();
+        match same {
+            // El documento estaba congelado: no se le puede cancelar.
+            Some((p, d, index)) => {
+                self.s.procs.restore_same_document(p, d, &url, index, view, crate::host::Traversal { user, cancelable: false });
+            }
+            None => self.s.procs.history_listed(page, c.doc, view),
         }
         let win = &mut self.windows[w];
         if visible {

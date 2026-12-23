@@ -22,7 +22,7 @@ pub use types::*;
 pub use wire::{Bytes, DecodeError};
 
 /// Version del protocolo; ambos extremos deben coincidir.
-pub const PROTOCOL_VERSION: u16 = 40;
+pub const PROTOCOL_VERSION: u16 = 42;
 
 /// Codigo de salida de un renderer al que llego del navegador un mensaje que no puede leer: esta
 /// base mas la etiqueta del mensaje (0 si no se llega a leer). Ver
@@ -53,6 +53,11 @@ pub mod limits {
     pub const TIMING_MARKS: usize = 11;
     /// Redirecciones que puede haber seguido la peticion de un documento.
     pub const MAX_REDIRECTS: u32 = 20;
+    /// Historial de sesion: un estado serializado, una clave o identificador de entrada y las
+    /// entradas que ve un documento.
+    pub const MAX_HISTORY_STATE: usize = 1 << 20;
+    pub const MAX_HISTORY_KEY: usize = 36;
+    pub const MAX_HISTORY_ENTRIES: usize = 200;
     /// Tiempo maximo de una peticion en Resource Timing (decimas de ms): una hora.
     pub const MAX_TIMING: u32 = 36_000_000;
     pub const MAX_HEADER_NAME: usize = 256;

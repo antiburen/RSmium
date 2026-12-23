@@ -255,6 +255,14 @@ pub enum GoneReason {
     LaunchFailed(String),
 }
 
+/// Quien pidio un recorrido del historial (`user`: la interfaz, no la pagina) y si esta puede
+/// cancelarlo.
+#[derive(Clone, Copy, Debug)]
+pub struct Traversal {
+    pub user: bool,
+    pub cancelable: bool,
+}
+
 /// Navegacion pedida por una pagina, ya validada; el iniciador es el origen que conoce el navegador.
 #[derive(Debug, Clone)]
 pub struct PageNavigation {
@@ -386,6 +394,26 @@ pub enum PageEvent {
         page: PageId,
         url: Url,
         replace: bool,
+        /// Clave, identificador y estados de la entrada (vacios: los pone el navegador).
+        key: String,
+        id: String,
+        state: Vec<u8>,
+        history_state: Vec<u8>,
+    },
+    /// `navigation.traverseTo(key)`, `back()` y `forward()` de la pagina.
+    HistoryTraverse {
+        page: PageId,
+        key: String,
+    },
+    /// La pagina cancelo el recorrido que se le pidio.
+    HistoryTraverseCanceled {
+        page: PageId,
+        key: String,
+    },
+    /// Estado de la Navigation API de la navegacion que la pagina pide a continuacion.
+    NavigationState {
+        page: PageId,
+        state: Vec<u8>,
     },
     TextInput {
         page: PageId,
@@ -650,6 +678,8 @@ pub(crate) struct PageState {
     clipboard_permission: Option<bool>,
     /// Como se llega al proximo documento (ver `ScriptContext::navigation_kind`).
     navigation_kind: u32,
+    /// Lo que vera del historial.
+    history: rsm_protocol::HistoryView,
     console: VecDeque<String>,
     /// Lugar de la pagina en el arbol de marcos de su pestana.
     pub(crate) tree: frames::Node,
@@ -1004,6 +1034,7 @@ impl Processes {
                 notification_permission: None,
                 clipboard_permission: None,
                 navigation_kind: 0,
+                history: Default::default(),
                 console: VecDeque::new(),
                 tree: frames::Node::default(),
                 retired: None,
@@ -1261,6 +1292,20 @@ impl Processes {
     /// Lo que el usuario ya decidio sobre las notificaciones del origen del documento que se va a
     /// cargar en `page` (`Notification.permission`). Solo vale para el siguiente `load_document`.
     /// El proximo documento de `page` es una recarga (1) o sale del historial (2).
+    /// Lo que el proximo documento de `page` vera del historial (`load_document`).
+    pub fn set_history(&mut self, page: PageId, history: rsm_protocol::HistoryView) {
+        if let Some(p) = self.pages.get_mut(&page) {
+            p.history = history;
+        }
+    }
+
+    /// Las entradas cambiaron sin recorrerlas (el documento vuelve de la cache de ida y vuelta).
+    pub fn history_listed(&mut self, page: PageId, doc: DocumentId, history: rsm_protocol::HistoryView) {
+        if self.pages.get(&page).is_some_and(|p| p.doc == doc) {
+            self.send_page(page, ToRenderer::HistoryList { page, doc, history });
+        }
+    }
+
     pub fn set_navigation_kind(&mut self, page: PageId, kind: u32) {
         if let Some(p) = self.pages.get_mut(&page) {
             p.navigation_kind = kind.min(2);
@@ -1311,6 +1356,7 @@ impl Processes {
         let decided = p.notification_permission.take();
         let paste_decided = p.clipboard_permission.take();
         let kind = std::mem::take(&mut p.navigation_kind);
+        let history = std::mem::take(&mut p.history);
         let url = head.url.clone();
         let origin = if pdf { Origin::new_opaque() } else { url.origin() };
         let secure = url.origin().is_potentially_trustworthy();
@@ -1338,6 +1384,9 @@ impl Processes {
         if !pdf {
             let origin = p.ctx.as_ref()?.origin.clone();
             self.window_document(page, doc, &origin, &head.headers, secure);
+        }
+        if !pdf && let ToRenderer::ScriptContext { history: view, .. } = &mut context {
+            **view = history;
         }
         if !pdf && let ToRenderer::ScriptContext { time_origin_ms, navigation, navigation_kind, redirects, .. } = &mut context {
             *navigation = crate::timing::navigation_timing(head);
@@ -1382,12 +1431,21 @@ impl Processes {
     }
 
     /// Vuelve a la entrada `index` del historial del documento `doc`, que sigue en la pagina.
-    pub fn restore_same_document(&mut self, page: PageId, doc: DocumentId, url: &Url, index: u32) -> bool {
+    pub fn restore_same_document(&mut self, page: PageId, doc: DocumentId, url: &Url, index: u32, history: rsm_protocol::HistoryView, by: Traversal) -> bool {
         let Some(p) = self.pages.get_mut(&page).filter(|p| p.doc == doc) else { return false };
         if let Some(c) = p.ctx.as_mut() {
             c.url = url.clone();
         }
-        self.send_page(page, ToRenderer::RestoreSameDocument { page, doc, url: url.as_str().into(), index })
+        self.send_page(page, ToRenderer::RestoreSameDocument { page, doc, url: url.as_str().into(), index, history, user: by.user, cancelable: by.cancelable })
+    }
+
+    /// El recorrido se cancelo: la direccion del documento vuelve a ser `url`.
+    pub fn restore_canceled(&mut self, page: PageId, url: &Url) {
+        if let Some(c) = self.pages.get_mut(&page).and_then(|p| p.ctx.as_mut())
+            && c.may_become(url)
+        {
+            c.url = url.clone();
+        }
     }
 
     /// Fin y tamanos del cuerpo del documento (Navigation Timing), antes de `document_end`.
@@ -2176,6 +2234,9 @@ impl Processes {
             | B::SaveDocument { page, doc }
             | B::Reload { page, doc, .. }
             | B::SameDocumentNavigation { page, doc, .. }
+            | B::HistoryTraverse { page, doc, .. }
+            | B::HistoryTraverseCanceled { page, doc, .. }
+            | B::HistoryNavigationState { page, doc, .. }
             | B::Frozen { page, doc, .. }
             | B::BeforeUnloadReply { page, doc, .. }
             | B::BeforeUnloadListeners { page, doc, .. }
@@ -2257,7 +2318,13 @@ impl Processes {
         if self.leave.waiting(page)
             && matches!(
                 m,
-                B::PermissionRequest { .. } | B::ClipboardRead { .. } | B::Navigate { .. } | B::HistoryGo { .. } | B::Reload { .. } | B::Window { .. }
+                B::PermissionRequest { .. }
+                    | B::ClipboardRead { .. }
+                    | B::Navigate { .. }
+                    | B::HistoryGo { .. }
+                    | B::HistoryTraverse { .. }
+                    | B::Reload { .. }
+                    | B::Window { .. }
             )
         {
             return;
@@ -2701,7 +2768,7 @@ impl Processes {
             B::ClipboardWrite { command_id, request, data, .. } => self.on_clipboard_write(page, command_id, request, data, out),
             B::ClipboardPixels { data, .. } => self.on_clipboard_pixels(page, &data.0),
             B::ClipboardRead { request, image, .. } => self.on_clipboard_read(page, request, image, out),
-            B::SameDocumentNavigation { url, replace, .. } => {
+            B::SameDocumentNavigation { url, replace, key, id, state, history_state, .. } => {
                 let Some(ctx) = p.ctx.as_mut() else { return };
                 let Ok(url) = Url::parse(&url) else { return };
                 if !ctx.may_become(&url) {
@@ -2709,7 +2776,7 @@ impl Processes {
                 }
                 ctx.url = url.clone();
                 if !framed {
-                    out.push(PageEvent::SameDocument { page, url, replace });
+                    out.push(PageEvent::SameDocument { page, url, replace, key, id, state: state.0, history_state: history_state.0 });
                 }
             }
             B::TextInputState { editable, mut caret, .. } => {
@@ -2722,6 +2789,22 @@ impl Processes {
             B::HistoryGo { delta, .. } => {
                 if delta != 0 {
                     out.push(PageEvent::HistoryGo { page: top, delta });
+                }
+            }
+            // Los marcos no tienen entradas propias en la pestaña.
+            B::HistoryTraverse { key, .. } => {
+                if !framed {
+                    out.push(PageEvent::HistoryTraverse { page, key });
+                }
+            }
+            B::HistoryTraverseCanceled { key, .. } => {
+                if !framed {
+                    out.push(PageEvent::HistoryTraverseCanceled { page, key });
+                }
+            }
+            B::HistoryNavigationState { state, .. } => {
+                if !framed {
+                    out.push(PageEvent::NavigationState { page, state: state.0 });
                 }
             }
             B::Reload { .. } => out.push(PageEvent::Reload { page }),

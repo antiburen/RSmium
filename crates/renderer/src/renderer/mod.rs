@@ -490,8 +490,29 @@ impl EngineHost for PageCtx {
     fn clipboard_read(&mut self, request: u32, image: bool) {
         self.out.push(ToBrowser::ClipboardRead { page: self.id, doc: self.doc, request, image });
     }
-    fn same_document_navigation(&mut self, url: &str, replace: bool) {
-        self.out.push(ToBrowser::SameDocumentNavigation { page: self.id, doc: self.doc, url: url.into(), replace });
+    fn same_document_navigation(&mut self, update: &rsm_webapi::HistoryUpdate) {
+        let state = |b: &[u8]| rsm_protocol::Bytes(b.to_vec());
+        self.out.push(ToBrowser::SameDocumentNavigation {
+            page: self.id,
+            doc: self.doc,
+            url: update.url.clone(),
+            replace: update.replace,
+            key: update.key.clone(),
+            id: update.id.clone(),
+            state: state(&update.state),
+            history_state: state(&update.history_state),
+        });
+    }
+    fn history_command(&mut self, command: rsm_webapi::HistoryCommand) {
+        use rsm_webapi::HistoryCommand as C;
+        let (page, doc) = (self.id, self.doc);
+        self.out.push(match command {
+            C::Traverse { key } => ToBrowser::HistoryTraverse { page, doc, key },
+            C::CancelTraverse { key } => ToBrowser::HistoryTraverseCanceled { page, doc, key },
+            C::NavigationState { state } => ToBrowser::HistoryNavigationState { page, doc, state: rsm_protocol::Bytes(state) },
+            // La vista la mueve el motor.
+            C::Scroll(_) => return,
+        });
     }
     fn text_input_state(&mut self, editable: bool, caret: Rect) {
         self.out.push(ToBrowser::TextInputState { page: self.id, editable, caret });
@@ -833,6 +854,7 @@ impl Process {
             | T::MediaEvent { page, .. }
             | T::ScriptContext { page, .. }
             | T::RestoreSameDocument { page, .. }
+            | T::HistoryList { page, .. }
             | T::Freeze { page }
             | T::Thaw { page }
             | T::BeforeUnload { page, .. }
@@ -953,7 +975,10 @@ impl Process {
             T::WsSent { doc, socket, bytes, .. } if doc == h.doc => e.ws_notice(h, socket, WsNotice::Sent(bytes as usize)),
             T::WsFailed { doc, socket, .. } if doc == h.doc => e.ws_notice(h, socket, WsNotice::Error),
             T::WsClosed { doc, socket, code, reason, clean, .. } if doc == h.doc => e.ws_notice(h, socket, WsNotice::Closed { code, reason, clean }),
-            T::RestoreSameDocument { doc, url, index, .. } if doc == h.doc => e.restore_same_document(h, &url, index),
+            T::RestoreSameDocument { doc, url, index, history, user, cancelable, .. } if doc == h.doc => {
+                e.restore_same_document(h, &url, index, history, user, cancelable)
+            }
+            T::HistoryList { doc, history, .. } if doc == h.doc => e.history_listed(h, history),
             T::BeforeUnload { page, request } => {
                 let wants = !p.frozen && e.before_unload(h);
                 h.out.push(ToBrowser::BeforeUnloadReply { page, doc: h.doc, request, wants });
@@ -1009,6 +1034,7 @@ impl Process {
                 visited,
                 referrer,
                 history_length,
+                history,
                 time_origin_ms,
                 navigation,
                 navigation_kind,
@@ -1029,6 +1055,7 @@ impl Process {
                     visited,
                     referrer,
                     history_length,
+                    history: *history,
                     time_origin_ms,
                     navigation,
                     navigation_kind,
@@ -1323,6 +1350,7 @@ mod tests {
                 visited: Vec::new(),
                 referrer: String::new(),
                 history_length: 1,
+                history: Default::default(),
                 time_origin_ms: 0,
                 navigation: rsm_protocol::ResourceTiming { marks: Vec::new(), next_hop_protocol: String::new(), from_cache: false, timing_allow_passed: false },
                 navigation_kind: 0,

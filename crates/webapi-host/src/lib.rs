@@ -22,6 +22,8 @@ pub mod credentials;
 pub mod csp;
 #[doc(hidden)]
 pub mod gl_backend;
+/// Historial de sesion como lo ve un documento (`history` y Navigation API).
+pub mod history;
 #[doc(hidden)]
 pub mod host;
 /// Estimacion de la calidad de la red para `navigator.connection`.

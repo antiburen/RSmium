@@ -161,6 +161,56 @@ wire_struct! {
 }
 
 wire_struct! {
+    /// Una entrada del historial de sesion que un documento ve (`navigation.entries()`): clave,
+    /// identificador, URL y estado de la Navigation API.
+    pub struct HistoryItem {
+        pub key: String,
+        pub id: String,
+        pub url: String,
+        pub same_document: bool,
+        pub state: Bytes,
+    }
+}
+
+wire_struct! {
+    /// Lo que un documento sabe del historial de su pestaña. `entries`: las contiguas de su
+    /// origen (vacia: no las ve); nunca hay URL de otro origen ni cuantas son.
+    #[derive(Default)]
+    pub struct HistoryView {
+        pub entries: Vec<HistoryItem>,
+        pub current: u32,
+        /// Entradas por delante de la actual y `history.length`.
+        pub position: u32,
+        pub length: u32,
+        /// `history.state` de la actual.
+        pub history_state: Bytes,
+        /// `navigation.activation`: de donde se venia y como (0 `push`, 1 `replace`, 2 `reload`,
+        /// 3 `traverse`).
+        pub from: Option<HistoryItem>,
+        pub kind: u32,
+    }
+}
+
+impl HistoryItem {
+    pub fn is_valid(&self) -> bool {
+        self.key.len() <= crate::limits::MAX_HISTORY_KEY
+            && self.id.len() <= crate::limits::MAX_HISTORY_KEY
+            && self.url.len() <= crate::limits::MAX_URL
+            && self.state.0.len() <= crate::limits::MAX_HISTORY_STATE
+    }
+}
+
+impl HistoryView {
+    pub fn is_valid(&self) -> bool {
+        self.entries.len() <= crate::limits::MAX_HISTORY_ENTRIES
+            && (self.current as usize) < self.entries.len().max(1)
+            && self.kind <= 3
+            && self.history_state.0.len() <= crate::limits::MAX_HISTORY_STATE
+            && self.entries.iter().chain(&self.from).all(HistoryItem::is_valid)
+    }
+}
+
+wire_struct! {
     /// Fin (decimas de milisegundo desde que empezo la peticion) y tamanos del cuerpo; a 0 si la
     /// respuesta es opaca o no paso `Timing-Allow-Origin`.
     pub struct BodyTiming {

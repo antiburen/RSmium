@@ -909,26 +909,40 @@ impl Page {
     /// El historial volvio a otra URL de este mismo documento: la entrada `index` de las suyas,
     /// contando desde la que lo cargo (0).
     pub fn restore_same_document(&mut self, host: &mut dyn Host, url: &str, index: u32) {
+        self.traverse(host, url, index, None, false, false);
+    }
+
+    /// [`Page::restore_same_document`] con lo que dice el navegador: las entradas, si lo pidio el
+    /// usuario desde la interfaz y si la pagina puede cancelarlo.
+    pub fn traverse(&mut self, host: &mut dyn Host, url: &str, index: u32, list: Option<rsm_webapi::HistoryList>, user: bool, cancelable: bool) {
         if let Some(d) = &mut self.doc
             && let Ok(u) = Url::parse(url)
         {
-            let doc = d.dom.doc();
-            if d.entry_scroll.len() < MAX_ENTRY_SCROLLS {
-                d.entry_scroll.insert(d.entry, d.view.root_scroll(doc));
-            }
-            d.entry = index;
-            d.title_stale = true;
-            // Como Chrome: la entrada vuelve donde se dejo; si no se conoce, a su fragmento.
-            match (d.entry_scroll.get(&index).copied(), doc.document_element()) {
-                (Some((x, y)), Some(root)) => {
-                    d.view.stop_glide(root);
-                    d.view.scroll_to(doc, root, x, y);
+            // `navigate` antes de moverse: la pagina puede cancelarlo o interceptarlo.
+            let outcome = d.js(|w| w.history_traverse_announce(url, index, list.as_ref(), user, cancelable)).unwrap_or(rsm_webapi::NavigateOutcome::Proceed);
+            if outcome != rsm_webapi::NavigateOutcome::Cancel {
+                let doc = d.dom.doc();
+                if d.entry_scroll.len() < MAX_ENTRY_SCROLLS {
+                    d.entry_scroll.insert(d.entry, d.view.root_scroll(doc));
                 }
-                _ => d.go_to_fragment(&u),
+                d.entry = index;
+                d.title_stale = true;
+                d.url = u;
+                // Interceptado, la vista se mueve al acabar sus manejadores.
+                if outcome == rsm_webapi::NavigateOutcome::Proceed {
+                    d.history_scroll(rsm_webapi::HistoryScroll::Restore);
+                }
+                let url = url.to_string();
+                d.js(move |w| w.history_traversed(&url, index, list));
             }
-            d.url = u;
-            let url = url.to_string();
-            d.js(move |w| w.history_traversed(&url, index));
+        }
+        self.sync(host);
+    }
+
+    /// El navegador cambio las entradas sin recorrerlas (vuelta de la cache de ida y vuelta).
+    pub fn history_listed(&mut self, host: &mut dyn Host, list: rsm_webapi::HistoryList) {
+        if let Some(d) = &mut self.doc {
+            d.js(move |w| w.history_listed(list));
         }
         self.sync(host);
     }

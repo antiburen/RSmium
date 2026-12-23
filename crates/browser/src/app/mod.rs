@@ -914,7 +914,11 @@ impl App {
             let t = self.new_tab(w, i, false);
             let tab = &mut self.windows[w].tabs[t];
             tab.pinned = st.pinned;
-            tab.commit_entry(Entry { url: url.clone(), title: st.title.clone(), favicon: None, post: false, doc: None }, Transition::Generated, false);
+            tab.commit_entry(
+                Entry { url: url.clone(), title: st.title.clone(), favicon: None, post: false, doc: None, state: Default::default() },
+                Transition::Generated,
+                false,
+            );
             // Restauradas sin cargar: ninguna conexion al arrancar.
             tab.view = match Internal::from_url(&url) {
                 Some(i) => View::Internal(i),
@@ -1153,7 +1157,7 @@ impl App {
         if let Some(p) = tab.page.take() {
             self.s.procs.close_page(p);
         }
-        tab.commit_entry(Entry { url, title: s::internal_title(i).into(), favicon: None, post: false, doc: None }, tr, false);
+        tab.commit_entry(Entry { url, title: s::internal_title(i).into(), favicon: None, post: false, doc: None, state: Default::default() }, tr, false);
         tab.view = View::Internal(i);
         tab.drop_permissions();
         tab.security = Security::Internal;
@@ -1185,6 +1189,10 @@ impl App {
             return self.show_error(w, t, url, ErrorKind::Unsupported(sch), tr);
         }
         self.cancel_nav(w, t);
+        // Lo que escribe el usuario no hereda el estado que pidio la pagina.
+        if matches!(tr, Transition::Typed | Transition::Generated) {
+            self.windows[w].tabs[t].pending_state = None;
+        }
         let incog = self.windows[w].incognito;
         // Sin peticion de la pagina: la pide la interfaz (el usuario).
         let ui = req.is_none();
@@ -1249,7 +1257,7 @@ impl App {
         // Un renderer que se cayo o no pudo arrancar deja su propio titulo en la pestana (las
         // demas paginas de error muestran el sitio, como en Chrome).
         let title = if matches!(kind, ErrorKind::Crashed(_)) { crate::strings::CRASH_TITLE.to_string() } else { String::new() };
-        tab.commit_entry(Entry { url, title, favicon: None, post: false, doc: None }, tr, false);
+        tab.commit_entry(Entry { url, title, favicon: None, post: false, doc: None, state: Default::default() }, tr, false);
         tab.view = View::Error(kind);
         // El enlace bajo el raton era de la pagina que se va.
         tab.hover_url = None;
@@ -1277,7 +1285,8 @@ impl App {
         self.navigate(w, t, url, Transition::Reload, Some(r));
     }
 
-    fn go_history(&mut self, w: usize, t: usize, delta: i32) {
+    /// `user`: desde la interfaz (no lo pide la pagina).
+    fn go_history(&mut self, w: usize, t: usize, delta: i32, user: bool) {
         let tab = &self.windows[w].tabs[t];
         let Some(i) = tab.index else { return };
         let j = i as i64 + delta as i64;
@@ -1285,7 +1294,7 @@ impl App {
             return;
         }
         let j = j as usize;
-        if self.restore_cached(w, t, j) {
+        if self.restore_cached(w, t, j, user) {
             return;
         }
         let tab = &self.windows[w].tabs[t];
@@ -1293,7 +1302,10 @@ impl App {
         // Otra entrada del mismo documento: `popstate`, sin recargar nada.
         if let Some((page, doc, index)) = tab.same_document_index(j) {
             self.cancel_nav(w, t);
-            if self.s.procs.restore_same_document(page, doc, &url, index) {
+            let tab = &mut self.windows[w].tabs[t];
+            let cancelable = tab.ask_traversal(j, user);
+            let view = tab.history_view_at(j);
+            if self.s.procs.restore_same_document(page, doc, &url, index, view, crate::host::Traversal { user, cancelable }) {
                 let tab = &mut self.windows[w].tabs[t];
                 tab.index = Some(j);
                 tab.loading = tab.nav.is_some();
@@ -1513,6 +1525,17 @@ impl App {
             _ => 0,
         });
         self.s.procs.set_navigation_kind(page, kind);
+        // La entrada nueva, antes de cargar: el documento ve el historial desde el principio.
+        let pdf = crate::host::broker::is_pdf_mime(head.headers.get("content-type").unwrap_or(""));
+        let mut entry = Entry { url: head.url.clone(), title: String::new(), favicon: None, post: false, doc: None, state: Default::default() };
+        entry.state.origin = pdf.then(rsm_url::Origin::new_opaque);
+        {
+            let tb = &self.windows[w].tabs[t];
+            let (tr, replace) = tb.nav.as_ref().map_or((Transition::Link, false), |n| (n.transition, n.replace));
+            tb.prepare_entry(&mut entry, tr, replace);
+            let view = tb.history_view_after(&entry, tr, replace);
+            self.s.procs.set_history(page, view);
+        }
         let Some(doc) = self.s.procs.load_document(page, &head, referrer, history_length) else {
             let _ = decide.send(Decision::Cancel);
             return;
@@ -1536,7 +1559,8 @@ impl App {
             n.cancel = None;
         }
         let url = head.url.clone();
-        tb.commit_entry(Entry { url: url.clone(), title: String::new(), favicon: None, post: false, doc: Some((page, doc)) }, tr, replace);
+        entry.doc = Some((page, doc));
+        tb.commit_entry(entry, tr, replace);
         tb.cacheable =
             matches!(url.scheme(), "http" | "https") && !head.headers.get_list("cache-control").iter().any(|d| d.trim().eq_ignore_ascii_case("no-store"));
         tb.view = View::Web;
@@ -1590,6 +1614,9 @@ impl App {
             | PageEvent::TextInput { page, .. }
             | PageEvent::Unresponsive { page, .. }
             | PageEvent::HistoryGo { page, .. }
+            | PageEvent::HistoryTraverse { page, .. }
+            | PageEvent::HistoryTraverseCanceled { page, .. }
+            | PageEvent::NavigationState { page, .. }
             | PageEvent::Reload { page }
             | PageEvent::Download { page, .. }
             | PageEvent::Audible { page, .. }
@@ -1644,7 +1671,7 @@ impl App {
         // Lo que la pagina pide para la pestana entera pasa antes por `beforeunload`.
         let leaves = match &e {
             PageEvent::Navigate { nav, .. } => nav.disposition == rsm_protocol::Disposition::CurrentTab,
-            PageEvent::HistoryGo { .. } | PageEvent::Reload { .. } => true,
+            PageEvent::HistoryGo { .. } | PageEvent::HistoryTraverse { .. } | PageEvent::Reload { .. } => true,
             _ => false,
         };
         if leaves && !std::mem::take(&mut self.leave_replay) && self.page_leave_asks(w, t, &e) {
@@ -1790,12 +1817,25 @@ impl App {
                 }
             }
             PageEvent::Clipboard { data, reply, .. } => self.page_copies(w, t, data, reply),
-            PageEvent::SameDocument { url, replace, .. } => {
+            PageEvent::SameDocument { url, replace, key, id, state, history_state, .. } => {
                 let tb = &mut self.windows[w].tabs[t];
-                let (title, doc) = tb.entry().map(|e| (e.title.clone(), e.doc)).unwrap_or_default();
-                tb.commit_entry(Entry { url, title, favicon: tb.favicon().cloned(), post: false, doc }, Transition::Link, replace);
+                let entry = tb.same_document_entry(url, replace, crate::history::EntryState { key, id, origin: None, state, history_state });
+                tb.commit_entry(entry, Transition::Link, replace);
                 self.windows[w].damage_strip();
             }
+            PageEvent::HistoryTraverse { key, .. } => {
+                let tab = &self.windows[w].tabs[t];
+                if let (Some(at), Some(to)) = (tab.index, tab.entry_with_key(&key)) {
+                    self.go_history(w, t, to as i32 - at as i32, false);
+                }
+            }
+            PageEvent::HistoryTraverseCanceled { key, .. } => {
+                if let Some(url) = self.windows[w].tabs[t].cancel_traversal(&key) {
+                    self.s.procs.restore_canceled(page, &url);
+                    self.windows[w].redraw();
+                }
+            }
+            PageEvent::NavigationState { state, .. } => self.windows[w].tabs[t].hold_navigation_state(state),
             PageEvent::TextInput { editable, caret, .. } => {
                 if active {
                     let win = &self.windows[w];
@@ -1806,7 +1846,7 @@ impl App {
                     }
                 }
             }
-            PageEvent::HistoryGo { delta, .. } => self.go_history(w, t, delta),
+            PageEvent::HistoryGo { delta, .. } => self.go_history(w, t, delta, false),
             PageEvent::Reload { .. } => self.reload(w, t, false),
             PageEvent::Download { url, .. } => self.download_url(w, url),
             PageEvent::Frozen { .. } => {}
@@ -1906,8 +1946,8 @@ impl App {
                 let to = (active as i64 + d as i64).clamp(0, self.windows[w].tabs.len() as i64 - 1) as usize;
                 self.move_tab(w, active, to);
             }
-            Cmd::Back => self.go_history(w, active, -1),
-            Cmd::Forward => self.go_history(w, active, 1),
+            Cmd::Back => self.go_history(w, active, -1, true),
+            Cmd::Forward => self.go_history(w, active, 1, true),
             Cmd::Reload => self.reload(w, active, false),
             Cmd::HardReload => self.reload(w, active, true),
             Cmd::Stop => {
@@ -2306,7 +2346,7 @@ impl App {
             PageAction::Reload => self.reload(w, active, false),
             PageAction::Back => {
                 if self.windows[w].tab().can_back() {
-                    self.go_history(w, active, -1);
+                    self.go_history(w, active, -1, true);
                 } else {
                     self.navigate_internal(w, active, Internal::NewTab, Transition::Typed);
                 }
@@ -2325,7 +2365,7 @@ impl App {
                 let ui = &self.windows[w].page_ui;
                 let (range, flags) = (ui.clear_range, ui.clear_flags);
                 self.clear_data(incog, range, flags);
-                self.go_history(w, active, -1);
+                self.go_history(w, active, -1, true);
             }
             PageAction::CancelDownload(id) => {
                 if let Some(d) = self.s.downloads.iter_mut().find(|d| d.id == id) {

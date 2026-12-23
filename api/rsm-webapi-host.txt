@@ -42,6 +42,20 @@ RemoteGl:: fn new(send: Box<dyn FnMut(&[u8]) -> Option<Vec<u8>>>) -> RemoteGl
 RemoteGl:: fn with_layer(mut self, ctx: u32) -> RemoteGl
 RemoteGl:: fn with_post(mut self, post: Box<dyn FnMut(&[u8]) -> bool>) -> RemoteGl
 RemoteGl:: fn with_ready(mut self, ready: Box<dyn Fn() -> bool>) -> RemoteGl
+SessionHistory:: fn activation(&self) -> Option<&Activation>
+SessionHistory:: fn current(&self) -> &HistorySlot
+SessionHistory:: fn current_index(&self) -> usize
+SessionHistory:: fn length(&self) -> u32
+SessionHistory:: fn load(&mut self, list: HistoryList)
+SessionHistory:: fn position(&self) -> u32
+SessionHistory:: fn push(&mut self, entry: HistoryEntry, history_state: Vec<u8>)
+SessionHistory:: fn replace(&mut self, mut entry: HistoryEntry, history_state: Vec<u8>)
+SessionHistory:: fn set_length(&mut self, length: u32)
+SessionHistory:: fn set_state(&mut self, state: Vec<u8>)
+SessionHistory:: fn slots(&self) -> &[HistorySlot]
+SessionHistory:: fn start(&mut self, entry: HistoryEntry)
+SessionHistory:: fn traverse_in_document(&mut self, index: u32)
+SessionHistory:: fn version(&self) -> u64
 canvas_api: Bitmap.data: Arc<[u8]>
 canvas_api: Bitmap.height: u32
 canvas_api: Bitmap.width: u32
@@ -322,6 +336,31 @@ gl_backend: struct CanvasLayer
 gl_backend: struct GlPixels
 gl_backend: struct RemoteGl
 gl_backend: trait WebGlBackend
+history: Activation.entry: HistoryEntry
+history: Activation.from: Option<HistoryEntry>
+history: Activation.kind: u8
+history: HistoryEntry.id: String
+history: HistoryEntry.key: String
+history: HistoryEntry.same_document: bool
+history: HistoryEntry.state: Vec<u8>
+history: HistoryEntry.url: String
+history: HistoryList.current: u32
+history: HistoryList.entries: Vec<HistoryEntry>
+history: HistoryList.from: Option<HistoryEntry>
+history: HistoryList.history_state: Vec<u8>
+history: HistoryList.kind: u8
+history: HistoryList.length: u32
+history: HistoryList.position: u32
+history: HistorySlot.entry: HistoryEntry
+history: HistorySlot.history_state: Vec<u8>
+history: const MAX_ENTRIES: usize
+history: const MAX_LENGTH: u32
+history: const MAX_STATE_BYTES: usize
+history: struct Activation
+history: struct HistoryEntry
+history: struct HistoryList
+history: struct HistorySlot
+history: struct SessionHistory
 host: AudioStream: fn closed(&self) -> bool
 host: AudioStream: fn position(&mut self) -> Option<f64>
 host: AudioStream: fn write(&mut self, samples: &[f32]) -> usize
@@ -394,6 +433,19 @@ host: FrameTree.same_parent: bool
 host: FrameTree.same_top: bool
 host: FrameTree.self_index: u32
 host: FrameTree.top: Vec<String>
+host: HistoryCommand::CancelTraverse { key: String }
+host: HistoryCommand::NavigationState { state: Vec<u8> }
+host: HistoryCommand::Scroll(HistoryScroll)
+host: HistoryCommand::Traverse { key: String }
+host: HistoryScroll::Fragment
+host: HistoryScroll::Restore
+host: HistoryUpdate.history_state: Vec<u8>
+host: HistoryUpdate.id: String
+host: HistoryUpdate.key: String
+host: HistoryUpdate.replace: bool
+host: HistoryUpdate.scroll: bool
+host: HistoryUpdate.state: Vec<u8>
+host: HistoryUpdate.url: String
 host: Host: fn abort_fetch(&mut self, id: RequestId)
 host: Host: fn alert(&mut self, message: &str)
 host: Host: fn attribute_changed(&mut self, doc: &Document, node: NodeId, name: &str, old: Option<&str>)
@@ -441,9 +493,11 @@ host: Host: fn fullscreen_stack(&mut self, doc: &Document, stack: &[NodeId])
 host: Host: fn gl_layers(&mut self) -> bool
 host: Host: fn has_focus(&mut self) -> bool
 host: Host: fn has_storage_access(&mut self) -> bool
+host: Host: fn history_command(&mut self, command: HistoryCommand)
 host: Host: fn history_go(&mut self, delta: i32)
 host: Host: fn history_length(&mut self) -> u32
-host: Host: fn history_update(&mut self, url: &str, replace: bool)
+host: Host: fn history_list(&mut self) -> HistoryList
+host: Host: fn history_update(&mut self, update: HistoryUpdate)
 host: Host: fn idb_send(&mut self, ctx: u32, data: Vec<u8>)
 host: Host: fn image_bitmap(&mut self, doc: &Document, node: NodeId) -> Option<crate::ImageSource>
 host: Host: fn image_changed(&mut self, doc: &Document, node: NodeId, forced: bool)
@@ -723,6 +777,8 @@ host: enum CoordOp
 host: enum Destination
 host: enum DigestAlgorithm
 host: enum FrameSel
+host: enum HistoryCommand
+host: enum HistoryScroll
 host: enum MediaAction
 host: enum MediaNotice
 host: enum MediaRanges
@@ -745,6 +801,7 @@ host: struct ClipboardData
 host: struct FetchRequest
 host: struct FontFaceEntry
 host: struct FrameTree
+host: struct HistoryUpdate
 host: struct ImageState
 host: struct Intersection
 host: struct LockEntry
@@ -778,16 +835,19 @@ impl Bitmap
 impl Builder
 impl CompositeOp
 impl Default for MediaState
+impl Default for SessionHistory
 impl Default for Viewport
 impl Estimator
 impl Policy
 impl RemoteGl
+impl SessionHistory
 impl WebGlBackend for RemoteGl
 mod canvas_api
 mod canvas_path
 mod credentials
 mod csp
 mod gl_backend
+mod history
 mod host
 mod netinfo
 netinfo: Quality.downlink: f64

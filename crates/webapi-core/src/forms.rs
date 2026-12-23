@@ -1073,7 +1073,7 @@ pub(crate) fn entry_list(cx: &Cx, form: NodeId, submitter: Option<NodeId>, chars
     out
 }
 
-fn entry_str(e: &Entry) -> &str {
+pub(crate) fn entry_str(e: &Entry) -> &str {
     match e {
         Entry::Str(s) => s,
         Entry::EmptyFile => "",
@@ -1206,6 +1206,12 @@ fn submit_form(cx: &Cx, rt: &mut Runtime, form: NodeId, submitter: Option<NodeId
         return Ok(());
     }
     cx.host().form_submitted(form);
+    if (req.target.is_empty() || req.target.eq_ignore_ascii_case("_self"))
+        && let Ok(u) = rsm_url::Url::parse(&req.url)
+        && !crate::window_api::other_document(cx, rt, u, Some(form), (req.method == "POST").then_some(&pairs[..]), false)?
+    {
+        return Ok(());
+    }
     cx.host().navigate(req);
     Ok(())
 }

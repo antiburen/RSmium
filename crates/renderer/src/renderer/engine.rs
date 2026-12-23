@@ -59,6 +59,8 @@ pub struct ScriptContext {
     pub visited: Vec<String>,
     pub referrer: String,
     pub history_length: u32,
+    /// Las entradas del historial que ve el documento.
+    pub history: rsm_protocol::HistoryView,
     pub time_origin_ms: i64,
     /// Tiempos de la peticion del documento.
     pub navigation: rsm_protocol::ResourceTiming,
@@ -197,7 +199,9 @@ pub trait EngineHost {
     fn clipboard_write(&mut self, command_id: u32, request: u32, data: Clipboard);
     /// `navigator.clipboard.read` (`image`) y `readText`.
     fn clipboard_read(&mut self, request: u32, image: bool);
-    fn same_document_navigation(&mut self, url: &str, replace: bool);
+    fn same_document_navigation(&mut self, update: &rsm_webapi::HistoryUpdate);
+    /// Lo que la Navigation API pide al historial.
+    fn history_command(&mut self, command: rsm_webapi::HistoryCommand);
     fn text_input_state(&mut self, editable: bool, caret: Rect);
     /// Marca una zona para repintar (`None` = toda la pagina).
     fn invalidate(&mut self, rect: Option<Rect>);
@@ -361,7 +365,9 @@ pub trait PageEngine {
     fn permission_reply(&mut self, host: &mut dyn EngineHost, id: RequestId, granted: Option<bool>) {}
     fn cookies_reply(&mut self, host: &mut dyn EngineHost, id: RequestId, cookies: &str) {}
     fn storage_reply(&mut self, host: &mut dyn EngineHost, id: RequestId, result: &StorageResult) {}
-    fn restore_same_document(&mut self, host: &mut dyn EngineHost, url: &str, index: u32) {}
+    fn restore_same_document(&mut self, host: &mut dyn EngineHost, url: &str, index: u32, history: rsm_protocol::HistoryView, user: bool, cancelable: bool) {}
+    /// Las entradas del historial cambiaron sin recorrerlas.
+    fn history_listed(&mut self, host: &mut dyn EngineHost, history: rsm_protocol::HistoryView) {}
     /// Cache de ida y vuelta: `true` si el documento admite quedarse congelado.
     fn freeze(&mut self, host: &mut dyn EngineHost) -> bool {
         false

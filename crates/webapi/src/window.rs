@@ -5,6 +5,7 @@ use crate::cx::{Cx, DocSlot};
 use crate::editing::UserEdit;
 use crate::forms::ControlState;
 use crate::global::WindowOptions;
+use crate::history::{self, HistoryList, Outcome};
 use crate::host::{ClipboardData, ClipboardOutcome, Host};
 use rsm_dom::{Document, NodeId};
 use rsm_html::Parser;
@@ -805,51 +806,40 @@ impl Window {
             }
         });
     }
-    /// El usuario recorrio el historial a una entrada del mismo documento.
+    /// `navigate` de un recorrido del historial a la entrada `index` de este documento, antes de
+    /// hacerlo. Con `list`, lo que el navegador dice de las entradas tras el recorrido.
+    pub fn history_traverse_announce(&mut self, url: &str, index: u32, list: Option<&HistoryList>, user: bool, cancelable: bool) -> Outcome {
+        let (url, list) = (url.to_string(), list.cloned());
+        self.run(move |cx, rt| history::traverse_announce(cx, rt, &url, index, list.as_ref(), user, cancelable))
+            .and_then(Result::ok)
+            .unwrap_or(Outcome::Proceed)
+    }
     /// El historial volvio a la entrada `index` de este documento (0, la que lo cargo), con `url`.
-    pub fn history_traversed(&mut self, url: &str, index: u32) {
-        let old = self.cx.page.borrow().url.clone();
-        let new = Url::parse(url).ok();
-        if let Some(u) = &new {
-            self.cx.page.borrow_mut().url = u.clone();
-        }
-        {
-            let mut p = self.cx.page.borrow_mut();
-            p.history_pos = index.min(p.history_len.saturating_sub(1));
-        }
-        // Cambio solo el fragmento: tambien `hashchange`, tras `popstate`.
-        let hash = new
-            .filter(|u| u.fragment() != old.fragment() && u.without_fragment().as_str() == old.without_fragment().as_str())
-            .map(|u| (old.as_str().to_string(), u.as_str().to_string()));
+    pub fn history_traversed(&mut self, url: &str, index: u32, list: Option<HistoryList>) {
+        let url = url.to_string();
         self.run(move |cx, rt| {
-            let g = rt.global_object();
-            let pos = cx.page.borrow().history_pos;
-            let state = cx.slot_get(rt, g, &format!("historyState#{pos}")).unwrap_or(Value::NULL);
-            let state = if state.is_undefined() { Value::NULL } else { state };
-            let _ = cx.slot_set(rt, g, "historyState", state);
-            if let Ok((ev, d)) = crate::events::new_event(cx, rt, "PopStateEvent", "popstate", false, false) {
-                crate::events::with_event(cx, d, |e| e.trusted = true);
-                let _ = cx.slot_set(rt, ev, "state", if state.is_undefined() { Value::NULL } else { state });
-                let _ = crate::events::dispatch(cx, rt, crate::events::Tgt::Window, g, ev, d);
-            }
-            if let Some((o, n)) = &hash
-                && let Ok((ev, d)) = crate::events::new_event(cx, rt, "HashChangeEvent", "hashchange", false, false)
-            {
-                crate::events::with_event(cx, d, |e| {
-                    e.trusted = true;
-                    e.set_str("oldURL", Some(o.as_str().into()));
-                    e.set_str("newURL", Some(n.as_str().into()));
-                });
-                let _ = crate::events::dispatch(cx, rt, crate::events::Tgt::Window, g, ev, d);
-            }
+            let _ = history::traversed(cx, rt, &url, index, list);
+        });
+    }
+    /// El navegador cambio el historial sin recorrerlo (vuelta de la cache de ida y vuelta).
+    pub fn history_listed(&mut self, list: HistoryList) {
+        self.run(move |cx, _| {
+            history::ensure(cx);
+            cx.page.borrow_mut().history.load(list);
         });
     }
     /// Un enlace del documento lleva a un fragmento suyo: navega como `location.href = url`.
-    pub fn fragment_navigated(&mut self, url: &str) {
+    pub fn fragment_navigated(&mut self, url: &str, link: NodeId) {
         let Ok(u) = Url::parse(url) else { return };
         self.run(move |cx, rt| {
-            let _ = crate::window_api::navigate_to(cx, rt, u, false, "");
+            let _ = crate::window_api::fragment(cx, rt, u, false, true, Some(link));
         });
+    }
+    /// El usuario sigue un enlace o envia un formulario a otro documento en esta ventana.
+    /// Falso: la pagina lo cancelo o lo intercepto y no hay nada que cargar.
+    pub fn navigating(&mut self, url: &str, source: NodeId, post: Option<Option<NodeId>>) -> bool {
+        let Ok(u) = Url::parse(url) else { return true };
+        self.run(move |cx, rt| crate::window_api::user_navigation(cx, rt, u, source, post)).and_then(Result::ok).unwrap_or(true)
     }
     /// Cambio el viewport o las preferencias: reevalua `matchMedia`.
     pub fn media_changed(&mut self) {
@@ -1297,6 +1287,9 @@ const AREAS: crate::areas::Areas = crate::areas::Areas {
     perf_register_observers: rsm_webapi_perf::register_observers,
     perf_install: rsm_webapi_perf::install,
     streams_install: rsm_webapi_streams::install,
+    navigation_install: rsm_webapi_navigation::install,
+    navigation_announce: rsm_webapi_navigation::announce,
+    navigation_changed: rsm_webapi_navigation::changed,
     perf_request: rsm_webapi_perf::resource::request,
     csp_violation: crate::violation::fire,
     fonts_install: rsm_webapi_fonts::install,

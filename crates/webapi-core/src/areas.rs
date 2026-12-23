@@ -95,6 +95,12 @@ pub struct Areas {
     pub perf_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>,
     /// `ReadableStream`, `WritableStream`, `TransformStream` y los suyos, en ventanas y workers.
     pub streams_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>,
+    /// `navigation` y sus interfaces (Navigation API), que se cargan al primer uso.
+    pub navigation_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>,
+    /// El evento `navigate` de una navegacion que va a ocurrir, y lo que decide.
+    pub navigation_announce: fn(&Cx, &mut Runtime, &crate::history::Announce) -> Res<crate::history::Outcome>,
+    /// La entrada actual cambio: `currententrychange`, `dispose` y lo interceptado.
+    pub navigation_changed: fn(&Cx, &mut Runtime, crate::history::NavKind) -> Res<()>,
     /// Empieza una peticion que tendra su entrada de Resource Timing (URL y `initiatorType`).
     pub perf_request: fn(&Cx, &mut Runtime, crate::host::RequestId, &str, &'static str) -> Res<()>,
     /// `securitypolicyviolation`: directiva, lo negado, la politica, la muestra y si es de solo aviso.
@@ -221,6 +227,9 @@ static SIN_AREAS: Areas = Areas {
     perf_register_observers: |_, _, _| Ok(()),
     perf_install: |_, _| Ok(()),
     streams_install: |_, _| Ok(()),
+    navigation_install: |_, _| Ok(()),
+    navigation_announce: |_, _, _| Ok(crate::history::Outcome::Proceed),
+    navigation_changed: |_, _, _| Ok(()),
     perf_request: |_, _, _, _, _| Ok(()),
     csp_violation: |_, _, _, _, _, _, _| Ok(()),
     fonts_install: |_, _| Ok(()),

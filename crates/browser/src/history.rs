@@ -1,0 +1,382 @@
+//! El historial de sesion de una pestaña como lo ven los documentos (`history`, Navigation API):
+//! la identidad y los estados de cada entrada, el tramo del mismo origen que se le cuenta a un
+//! documento y los recorridos que puede cancelar. Las entradas viven solo en memoria: la sesion
+//! que se guarda lleva direcciones y titulos, como `history.state`.
+
+use crate::app::tab::{Entry, Tab, Transition};
+use rsm_protocol::{Bytes, HistoryItem, HistoryView};
+use rsm_url::{Origin, Url};
+
+/// Entradas de una pestaña.
+pub const MAX_ENTRIES: usize = 200;
+/// Lo que ocupan juntos los estados de las entradas de una pestaña.
+const MAX_TAB_STATE: usize = 4 << 20;
+/// Lo que ocupan juntas las direcciones y los estados que se le cuentan a un documento, sin
+/// contar la entrada actual (el mensaje que lo lleva tiene su propio tope).
+const MAX_VIEW: usize = 2 << 20;
+/// El estado de `navigation.activation.from` que se cuenta.
+const MAX_FROM_STATE: usize = 256 << 10;
+
+/// Lo que la pagina guarda en una entrada y con lo que se la nombra.
+#[derive(Clone, Debug, Default)]
+pub struct EntryState {
+    /// `NavigationHistoryEntry.key` e `id` (vacios hasta que se confirma).
+    pub key: String,
+    pub id: String,
+    /// Origen del documento que la cargo (`None`: el de su URL).
+    pub origin: Option<Origin>,
+    /// Estado de la Navigation API y `history.state`, serializados.
+    pub state: Vec<u8>,
+    pub history_state: Vec<u8>,
+}
+
+/// El recorrido que se le ha pedido a un documento y aun puede cancelar.
+#[derive(Clone, Debug)]
+pub struct PendingTraversal {
+    pub from: usize,
+    pub to: usize,
+    pub key: String,
+    pub cancelable: bool,
+    /// Lo pidio el usuario desde la interfaz.
+    pub user: bool,
+}
+
+/// Origen de una entrada; `None` si es opaco (no comparte entradas con nadie).
+fn origin_of(e: &Entry) -> Option<Origin> {
+    Some(e.state.origin.clone().unwrap_or_else(|| e.url.origin())).filter(|o| !o.is_opaque())
+}
+
+fn same_origin(a: &Entry, b: &Entry) -> bool {
+    matches!((origin_of(a), origin_of(b)), (Some(x), Some(y)) if x.same_origin(&y))
+}
+
+/// Un identificador de entrada (UUID v4).
+pub(crate) fn new_id() -> String {
+    let mut b = [0u8; 16];
+    // Sin azar del sistema no se inventa: la entrada queda sin nombre.
+    if rsm_sys::crypto::random_bytes(&mut b).is_err() {
+        return String::new();
+    }
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    let h: Vec<String> = b.iter().map(|x| format!("{x:02x}")).collect();
+    format!("{}-{}-{}-{}-{}", h[0..4].concat(), h[4..6].concat(), h[6..8].concat(), h[8..10].concat(), h[10..16].concat())
+}
+
+impl Tab {
+    /// Pone a `e` la identidad y los estados que le tocan al confirmarla asi. No cambia los que
+    /// ya trae.
+    pub(crate) fn prepare_entry(&self, e: &mut Entry, transition: Transition, replace: bool) {
+        let old = match transition {
+            Transition::BackForward(i) => self.entries.get(i),
+            Transition::Reload => self.entry(),
+            _ if replace => self.entry(),
+            _ => None,
+        };
+        let reload = matches!(transition, Transition::Reload | Transition::BackForward(_));
+        if let Some(old) = old.filter(|old| same_origin(old, e))
+            && e.state.key.is_empty()
+        {
+            e.state.key.clone_from(&old.state.key);
+            // Un reemplazo conserva la clave, no la identidad ni los estados.
+            if reload {
+                e.state.id.clone_from(&old.state.id);
+                // Con otra direccion (una redireccion) los estados ya no son suyos.
+                if old.url == e.url {
+                    e.state.state.clone_from(&old.state.state);
+                    e.state.history_state.clone_from(&old.state.history_state);
+                }
+            }
+        }
+        if e.state.key.is_empty() {
+            e.state.key = new_id();
+        }
+        if e.state.id.is_empty() {
+            e.state.id = new_id();
+        }
+        if let Some((origin, state)) = &self.pending_state
+            && e.state.state.is_empty()
+            && origin_of(e).is_some_and(|o| o.same_origin(origin))
+        {
+            e.state.state.clone_from(state);
+        }
+    }
+
+    /// La entrada de un cambio dentro del documento (`pushState`, un fragmento, `intercept()`),
+    /// con lo que dice el renderer de ella.
+    pub(crate) fn same_document_entry(&self, url: Url, replace: bool, mut state: EntryState) -> Entry {
+        let current = self.entry();
+        let title = current.map(|e| e.title.clone()).unwrap_or_default();
+        state.origin = current.and_then(|e| e.state.origin.clone());
+        match current {
+            // Al sustituir, la clave es la de la entrada; una nueva no repite la de otra.
+            Some(e) if replace => state.key.clone_from(&e.state.key),
+            _ if self.entries.iter().any(|e| e.state.key == state.key) => state.key.clear(),
+            _ => {}
+        }
+        Entry { url, title, favicon: self.favicon().cloned(), post: false, doc: current.and_then(|e| e.doc), state }
+    }
+
+    /// Guarda el estado de la navegacion que pide la pagina actual, para la entrada que cree.
+    pub(crate) fn hold_navigation_state(&mut self, state: Vec<u8>) {
+        self.pending_state = self.entry().and_then(origin_of).map(|o| (o, state));
+    }
+
+    /// Los estados que pasan del tope de la pestaña se olvidan, empezando por los mas lejanos.
+    pub(crate) fn trim_states(&mut self) {
+        let Some(at) = self.index else { return };
+        let mut order: Vec<usize> = (0..self.entries.len()).collect();
+        order.sort_by_key(|&i| i.abs_diff(at));
+        let mut used = 0;
+        for i in order {
+            let s = &mut self.entries[i].state;
+            used += s.state.len() + s.history_state.len();
+            if used > MAX_TAB_STATE && i != at {
+                s.state = Vec::new();
+                s.history_state = Vec::new();
+            }
+        }
+    }
+
+    /// Lo que se le cuenta del historial al documento de la entrada `at` de `entries`: solo las
+    /// contiguas de su origen.
+    fn view_of(entries: &[Entry], at: usize) -> HistoryView {
+        let Some(current) = entries.get(at) else { return HistoryView::default() };
+        let mut view = HistoryView {
+            position: at as u32,
+            length: entries.len().clamp(1, 50) as u32,
+            history_state: Bytes(current.state.history_state.clone()),
+            ..Default::default()
+        };
+        if origin_of(current).is_none() {
+            return view;
+        }
+        let size = |e: &Entry| e.url.as_str().len() + e.state.state.len();
+        let (mut low, mut high, mut used) = (at, at, 0);
+        // Hacia atras y hacia delante a la vez: si no caben todas, las mas cercanas.
+        let (mut back, mut forward) = (true, true);
+        while back || forward {
+            back = back && low > 0 && same_origin(&entries[low - 1], current) && used + size(&entries[low - 1]) <= MAX_VIEW;
+            if back {
+                low -= 1;
+                used += size(&entries[low]);
+            }
+            forward = forward && high + 1 < entries.len() && same_origin(&entries[high + 1], current) && used + size(&entries[high + 1]) <= MAX_VIEW;
+            if forward {
+                high += 1;
+                used += size(&entries[high]);
+            }
+        }
+        view.entries = entries[low..=high].iter().map(|e| item(e, e.doc.is_some() && e.doc == current.doc)).collect();
+        view.current = (at - low) as u32;
+        view
+    }
+
+    /// El historial tal como lo ve el documento actual.
+    pub(crate) fn history_view(&self) -> HistoryView {
+        self.index.map_or_else(HistoryView::default, |i| Tab::view_of(&self.entries, i))
+    }
+
+    /// El historial que vera el documento de la entrada `j`, al volver a ella.
+    pub(crate) fn history_view_at(&self, j: usize) -> HistoryView {
+        Tab::view_of(&self.entries, j)
+    }
+
+    /// Lo que vera el documento nuevo de `e`, ya preparada, antes de confirmarla.
+    pub(crate) fn history_view_after(&self, e: &Entry, transition: Transition, replace: bool) -> HistoryView {
+        let mut entries = self.entries.clone();
+        let mut index = self.index;
+        place(&mut entries, &mut index, e.clone(), transition, replace);
+        let Some(at) = index else { return HistoryView::default() };
+        // El documento aun no tiene identidad: es suya solo la entrada nueva.
+        let mut view = Tab::view_of(&entries, at);
+        for (i, item) in view.entries.iter_mut().enumerate() {
+            item.same_document = i == view.current as usize;
+        }
+        view.kind = match transition {
+            Transition::BackForward(_) => 3,
+            Transition::Reload => 2,
+            _ if replace => 1,
+            _ => 0,
+        };
+        view.from = self.entry().filter(|from| same_origin(from, e)).map(|from| {
+            let mut from = item(from, false);
+            if from.state.0.len() > MAX_FROM_STATE {
+                from.state = Bytes(Vec::new());
+            }
+            from
+        });
+        view
+    }
+
+    /// La entrada de clave `key` entre las que ve el documento actual.
+    pub(crate) fn entry_with_key(&self, key: &str) -> Option<usize> {
+        let view = self.history_view();
+        let at = self.index?;
+        let found = view.entries.iter().position(|e| e.key == key)?;
+        (at + found).checked_sub(view.current as usize)
+    }
+
+    /// El usuario (o la pagina) pide ir de la entrada actual a `to`, del mismo documento:
+    /// devuelve si puede cancelarlo. Desde la interfaz, solo si el usuario hizo algo en la
+    /// pagina desde la ultima vez que ella cancelo uno: nunca dos seguidos.
+    pub(crate) fn ask_traversal(&mut self, to: usize, user: bool) -> bool {
+        let cancelable = !user || self.input_seq != self.canceled_at;
+        self.pending_traversal =
+            self.index.zip(self.entries.get(to)).map(|(from, e)| PendingTraversal { from, to, key: e.state.key.clone(), cancelable, user });
+        cancelable
+    }
+
+    /// La pagina cancelo el recorrido a la entrada `key`: la pestaña vuelve donde estaba, si
+    /// podia cancelarlo y no ha pasado nada entretanto. Devuelve la direccion de vuelta.
+    pub(crate) fn cancel_traversal(&mut self, key: &str) -> Option<Url> {
+        let p = self.pending_traversal.take()?;
+        if !p.cancelable || p.key != key || self.index != Some(p.to) || self.entries.get(p.from)?.doc != self.entries.get(p.to)?.doc {
+            return None;
+        }
+        if p.user {
+            self.canceled_at = self.input_seq;
+        }
+        self.index = Some(p.from);
+        self.url().cloned()
+    }
+}
+
+/// Pone la entrada confirmada en su sitio.
+pub(crate) fn place(entries: &mut Vec<Entry>, index: &mut Option<usize>, e: Entry, transition: Transition, replace: bool) {
+    let current = index.filter(|&i| i < entries.len());
+    match (transition, current) {
+        (Transition::BackForward(i), _) if i < entries.len() => {
+            entries[i] = e;
+            *index = Some(i);
+        }
+        (Transition::Reload, Some(at)) => {
+            let cur = &mut entries[at];
+            cur.url = e.url;
+            cur.post = e.post;
+            cur.doc = e.doc;
+            cur.state = e.state;
+        }
+        (_, Some(at)) if replace => entries[at] = e,
+        _ => {
+            let at = current.map_or(0, |i| i + 1);
+            entries.truncate(at);
+            entries.push(e);
+            if entries.len() > MAX_ENTRIES {
+                entries.remove(0);
+            }
+            *index = Some(entries.len() - 1);
+        }
+    }
+}
+
+fn item(e: &Entry, same_document: bool) -> HistoryItem {
+    HistoryItem { key: e.state.key.clone(), id: e.state.id.clone(), url: e.url.as_str().into(), same_document, state: Bytes(e.state.state.clone()) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(url: &str, doc: u64) -> Entry {
+        Entry { url: Url::parse(url).unwrap(), title: String::new(), favicon: None, post: false, doc: Some((1, doc)), state: Default::default() }
+    }
+
+    fn tab(urls: &[&str]) -> Tab {
+        let mut t = Tab::new(1);
+        for (i, u) in urls.iter().enumerate() {
+            t.commit_entry(entry(u, i as u64 + 1), Transition::Link, false);
+        }
+        t
+    }
+
+    fn seen(v: &HistoryView) -> Vec<&str> {
+        v.entries.iter().map(|e| e.url.as_str()).collect()
+    }
+
+    #[test]
+    fn a_document_sees_only_the_contiguous_entries_of_its_origin() {
+        let urls = ["https://a.test/1", "https://a.test/2", "https://b.test/", "https://a.test/3", "http://a.test/4", "https://a.test:8443/5"];
+        let mut t = tab(&urls);
+        assert_eq!(seen(&t.history_view_at(1)), ["https://a.test/1", "https://a.test/2"]);
+        assert_eq!(seen(&t.history_view_at(3)), ["https://a.test/3"]);
+        assert_eq!((t.history_view_at(3).current, t.history_view_at(3).position, t.history_view_at(3).length), (0, 3, 6));
+        assert_eq!(seen(&t.history_view_at(5)), ["https://a.test:8443/5"]);
+        // La clave de una entrada de otro tramo no sirve, aunque sea del mismo origen.
+        t.index = Some(1);
+        let (near, far) = (t.entries[0].state.key.clone(), t.entries[3].state.key.clone());
+        assert_eq!((t.entry_with_key(&near), t.entry_with_key(&far)), (Some(0), None));
+        // Un reemplazo (o una redireccion que acaba) en otro origen corta el tramo y no hereda nada.
+        t.entries[1].state.state = vec![7];
+        let old = t.entries[1].state.key.clone();
+        t.commit_entry(entry("https://c.test/", 9), Transition::Link, true);
+        assert!(t.entries[1].state.key != old && t.entries[1].state.state.is_empty());
+        assert_eq!(seen(&t.history_view()), ["https://c.test/"]);
+        assert_eq!(seen(&t.history_view_at(0)), ["https://a.test/1"]);
+        let mut e = entry("https://d.test/", 10);
+        e.state.state = Vec::new();
+        t.prepare_entry(&mut e, Transition::Reload, false);
+        assert!(e.state.key != t.entries[1].state.key);
+        let view = t.history_view_after(&e, Transition::Reload, false);
+        assert_eq!(seen(&view), ["https://d.test/"]);
+        assert!(view.from.is_none(), "no se cuenta de donde viene si es de otro origen");
+    }
+
+    #[test]
+    fn opaque_origins_see_nothing_and_share_with_nobody() {
+        let t = tab(&["data:text/html,a", "data:text/html,b"]);
+        let v = t.history_view();
+        assert!(v.entries.is_empty() && v.length == 2);
+        // Un documento aislado de una direccion normal tampoco: manda su origen.
+        let mut t = tab(&["https://a.test/1", "https://a.test/2"]);
+        t.entries[1].state.origin = Some(Url::parse("data:text/html,x").unwrap().origin());
+        assert!(t.history_view().entries.is_empty());
+        assert_eq!(seen(&t.history_view_at(0)), ["https://a.test/1"]);
+    }
+
+    #[test]
+    fn a_page_cancels_at_most_one_traversal_per_user_gesture() {
+        let mut t = tab(&["https://a.test/1", "https://a.test/2", "https://a.test/3"]);
+        for e in &mut t.entries {
+            e.doc = Some((1, 1));
+        }
+        let key = |t: &Tab, i: usize| t.entries[i].state.key.clone();
+        let go = |t: &mut Tab, to: usize, user: bool| {
+            let cancelable = t.ask_traversal(to, user);
+            t.index = Some(to);
+            cancelable
+        };
+        // Sin gesto desde que se abrio, atras no se cancela; insistir tampoco sirve.
+        assert!(!go(&mut t, 1, true));
+        assert_eq!(t.cancel_traversal(&key(&t, 1)), None);
+        assert_eq!(t.index, Some(1));
+        // Con un gesto, una vez.
+        t.input_seq += 1;
+        assert!(go(&mut t, 0, true));
+        assert_eq!(t.cancel_traversal(&key(&t, 0)).map(|u| u.path().to_string()), Some("/2".into()));
+        assert_eq!(t.index, Some(1));
+        assert!(!go(&mut t, 0, true));
+        assert_eq!(t.cancel_traversal(&key(&t, 0)), None);
+        assert_eq!(t.index, Some(0));
+        // Una cancelacion con otra clave, tarde o repetida no mueve la pestaña.
+        t.input_seq += 1;
+        assert!(go(&mut t, 1, true));
+        assert_eq!(t.cancel_traversal(&key(&t, 2)), None);
+        assert_eq!(t.cancel_traversal(&key(&t, 1)), None);
+        assert_eq!(t.index, Some(1));
+    }
+
+    #[test]
+    fn states_are_capped_per_tab_keeping_the_nearest() {
+        let mut t = tab(&["https://a.test/0", "https://a.test/1", "https://a.test/2", "https://a.test/3", "https://a.test/4", "https://a.test/5"]);
+        for e in &mut t.entries {
+            e.state.state = vec![0; 1 << 20];
+        }
+        t.trim_states();
+        let kept: Vec<bool> = t.entries.iter().map(|e| !e.state.state.is_empty()).collect();
+        assert_eq!(kept, [false, false, true, true, true, true]);
+        // Lo que se le cuenta a un documento tambien tiene tope; la actual va siempre.
+        let v = t.history_view();
+        assert!(v.entries.len() <= 3 && v.entries[v.current as usize].url == "https://a.test/5", "{}", v.entries.len());
+    }
+}

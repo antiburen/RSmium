@@ -91,6 +91,7 @@ renderer::engine: EngineHost: fn frame_navigate(&mut self, frame: u32, req: Fram
 renderer::engine: EngineHost: fn frame_rendered(&mut self, frame: u32, rendered: bool)
 renderer::engine: EngineHost: fn fullscreen(&mut self, id: u32, on: bool)
 renderer::engine: EngineHost: fn get_cookies(&mut self) -> RequestId
+renderer::engine: EngineHost: fn history_command(&mut self, command: rsm_webapi::HistoryCommand)
 renderer::engine: EngineHost: fn history_go(&mut self, delta: i32)
 renderer::engine: EngineHost: fn idb(&mut self, ctx: u32, data: Vec<u8>)
 renderer::engine: EngineHost: fn invalidate(&mut self, rect: Option<Rect>)
@@ -111,7 +112,7 @@ renderer::engine: EngineHost: fn post_message(&mut self, target: rsm_protocol::W
 renderer::engine: EngineHost: fn reload(&mut self)
 renderer::engine: EngineHost: fn request_animation_frame(&mut self)
 renderer::engine: EngineHost: fn request_permission(&mut self, kind: PermissionKind) -> RequestId
-renderer::engine: EngineHost: fn same_document_navigation(&mut self, url: &str, replace: bool)
+renderer::engine: EngineHost: fn same_document_navigation(&mut self, update: &rsm_webapi::HistoryUpdate)
 renderer::engine: EngineHost: fn save_document(&mut self)
 renderer::engine: EngineHost: fn set_cookie(&mut self, line: &str)
 renderer::engine: EngineHost: fn set_cursor(&mut self, cursor: Cursor)
@@ -189,6 +190,7 @@ renderer::engine: PageEngine: fn frame_tree(&mut self, host: &mut dyn EngineHost
 renderer::engine: PageEngine: fn freeze(&mut self, host: &mut dyn EngineHost) -> bool
 renderer::engine: PageEngine: fn fullscreen_reply(&mut self, host: &mut dyn EngineHost, id: u32, on: bool)
 renderer::engine: PageEngine: fn gpu_ready(&mut self, host: &mut dyn EngineHost)
+renderer::engine: PageEngine: fn history_listed(&mut self, host: &mut dyn EngineHost, history: rsm_protocol::HistoryView)
 renderer::engine: PageEngine: fn idb_message(&mut self, host: &mut dyn EngineHost, ctx: u32, data: &[u8])
 renderer::engine: PageEngine: fn input(&mut self, host: &mut dyn EngineHost, event: &InputEvent)
 renderer::engine: PageEngine: fn load_document(&mut self, host: &mut dyn EngineHost, doc: DocumentId, response: &ResponseHead, secure_context: bool)
@@ -201,7 +203,7 @@ renderer::engine: PageEngine: fn pointer_lock_reply(&mut self, host: &mut dyn En
 renderer::engine: PageEngine: fn port_message(&mut self, host: &mut dyn EngineHost, port: u64, data: &[u8], ports: &[(u64, u64)])
 renderer::engine: PageEngine: fn resize(&mut self, host: &mut dyn EngineHost, width: u32, height: u32, scale: f32)
 renderer::engine: PageEngine: fn resource_timing(&mut self, host: &mut dyn EngineHost, id: RequestId, timing: Option<&rsm_protocol::ResourceTiming>, body: Option<&rsm_protocol::BodyTiming>)
-renderer::engine: PageEngine: fn restore_same_document(&mut self, host: &mut dyn EngineHost, url: &str, index: u32)
+renderer::engine: PageEngine: fn restore_same_document(&mut self, host: &mut dyn EngineHost, url: &str, index: u32, history: rsm_protocol::HistoryView, user: bool, cancelable: bool)
 renderer::engine: PageEngine: fn script_context(&mut self, host: &mut dyn EngineHost, ctx: ScriptContext)
 renderer::engine: PageEngine: fn scrolled(&mut self, host: &mut dyn EngineHost, to: (f32, f32), serial: u32)
 renderer::engine: PageEngine: fn set_color_scheme(&mut self, host: &mut dyn EngineHost, scheme: ColorScheme)
@@ -231,6 +233,7 @@ renderer::engine: ScriptContext.data_blocked: bool
 renderer::engine: ScriptContext.doc: DocumentId
 renderer::engine: ScriptContext.enabled: bool
 renderer::engine: ScriptContext.features: u32
+renderer::engine: ScriptContext.history: rsm_protocol::HistoryView
 renderer::engine: ScriptContext.history_length: u32
 renderer::engine: ScriptContext.local: Vec<(String, String)>
 renderer::engine: ScriptContext.navigation: rsm_protocol::ResourceTiming

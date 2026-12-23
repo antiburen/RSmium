@@ -303,10 +303,26 @@ impl Doc {
         restart
     }
 
+    /// La posicion guardada de la entrada actual o, si no se conoce o no se pide, su fragmento.
+    pub(crate) fn history_scroll(&mut self, how: rsm_webapi::HistoryScroll) {
+        let doc = self.dom.doc();
+        let saved = self.entry_scroll.get(&self.entry).copied().filter(|_| how == rsm_webapi::HistoryScroll::Restore);
+        match (saved, doc.document_element()) {
+            (Some((x, y)), Some(root)) => {
+                self.view.stop_glide(root);
+                self.view.scroll_to(doc, root, x, y);
+            }
+            _ => {
+                let url = self.url.clone();
+                self.go_to_fragment(&url);
+            }
+        }
+    }
+
     /// Anota en el historial una navegacion dentro del documento.
-    pub(crate) fn note_same_document(&mut self, host: &mut dyn Host, url: &Url, replace: bool) {
-        host.same_document_navigation(url.as_str(), replace);
-        if !replace {
+    pub(crate) fn note_same_document(&mut self, host: &mut dyn Host, update: &rsm_webapi::HistoryUpdate) {
+        host.same_document_navigation(update);
+        if !update.replace {
             if self.entry_scroll.len() < MAX_ENTRY_SCROLLS {
                 let doc = self.dom.doc();
                 self.entry_scroll.insert(self.entry, self.view.root_scroll(doc));

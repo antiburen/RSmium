@@ -152,7 +152,7 @@ struct Services {
     /// `sessionStorage` por origen.
     session: HashMap<String, (BTreeMap<String, String>, usize)>,
     origin: String,
-    history_length: u32,
+    history: rsm_webapi::HistoryList,
     /// Lo que el usuario ya decidio sobre las notificaciones del origen del documento.
     notifications: Option<bool>,
     /// Y sobre leer el portapapeles (tambien lo dice cada respuesta a una lectura).
@@ -413,7 +413,10 @@ impl e::ScriptServices for Services {
         Ok(e::StorageReply::Done)
     }
     fn history_length(&mut self) -> u32 {
-        self.history_length.max(1)
+        self.history.length.max(1)
+    }
+    fn history_list(&mut self) -> rsm_webapi::HistoryList {
+        self.history.clone()
     }
 }
 
@@ -592,8 +595,11 @@ impl e::Host for Bridge<'_> {
     fn clipboard_read(&mut self, request: u32, image: bool) {
         self.0.clipboard_read(request, image);
     }
-    fn same_document_navigation(&mut self, url: &str, replace: bool) {
-        self.0.same_document_navigation(url, replace);
+    fn same_document_navigation(&mut self, update: &rsm_webapi::HistoryUpdate) {
+        self.0.same_document_navigation(update);
+    }
+    fn history_command(&mut self, command: rsm_webapi::HistoryCommand) {
+        self.0.history_command(command);
     }
     fn text_input_state(&mut self, editable: bool, caret: IRect) {
         self.0.text_input_state(editable, rect(caret));
@@ -1212,7 +1218,8 @@ impl PageEngine for Engine {
                     // Bloqueadas por ser de terceros: el navegador solo manda las particionadas.
                     s.cookies_allowed = c.cookies_allowed;
                     s.cookies = c.cookies;
-                    s.history_length = c.history_length;
+                    s.history = history_list(c.history);
+                    s.history.length = c.history_length;
                     s.local_bytes = c.local.iter().map(|i| i.0.len() + i.1.len()).sum();
                     s.local = c.local.into_iter().collect();
                     c.enabled.then(|| e::ScriptOptions {
@@ -1471,8 +1478,11 @@ impl PageEngine for Engine {
         self.after(host);
         wants
     }
-    fn restore_same_document(&mut self, host: &mut dyn EngineHost, url: &str, index: u32) {
-        self.page.restore_same_document(&mut Bridge(host), url, index);
+    fn restore_same_document(&mut self, host: &mut dyn EngineHost, url: &str, index: u32, history: rsm_protocol::HistoryView, user: bool, cancelable: bool) {
+        self.page.traverse(&mut Bridge(host), url, index, Some(history_list(history)), user, cancelable);
+    }
+    fn history_listed(&mut self, host: &mut dyn EngineHost, history: rsm_protocol::HistoryView) {
+        self.page.history_listed(&mut Bridge(host), history_list(history));
     }
     fn tick(&mut self, host: &mut dyn EngineHost, now: Instant) -> Option<Instant> {
         let next = self.page.tick(&mut Bridge(host), now);
@@ -1572,6 +1582,20 @@ fn incoming_ref(r: p::WindowRef) -> Option<e::WindowRef> {
         p::WindowRef::Popup { key } => e::WindowRef::Popup(key),
         p::WindowRef::Window { id } => e::WindowRef::Window(id),
     })
+}
+
+/// Las entradas del historial como las espera la API de la pagina.
+fn history_list(v: rsm_protocol::HistoryView) -> rsm_webapi::HistoryList {
+    let entry = |e: rsm_protocol::HistoryItem| rsm_webapi::HistoryEntry { key: e.key, id: e.id, url: e.url, same_document: e.same_document, state: e.state.0 };
+    rsm_webapi::HistoryList {
+        entries: v.entries.into_iter().map(entry).collect(),
+        current: v.current,
+        position: v.position,
+        length: v.length,
+        history_state: v.history_state.0,
+        from: v.from.map(entry),
+        kind: v.kind.min(3) as u8,
+    }
 }
 
 #[cfg(test)]

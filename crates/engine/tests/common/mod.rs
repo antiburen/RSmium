@@ -241,8 +241,8 @@ impl Host for Fake {
     fn clipboard_read(&mut self, request: u32, image: bool) {
         self.clipboard_reads.push((request, image));
     }
-    fn same_document_navigation(&mut self, url: &str, _replace: bool) {
-        self.same_document.push(url.into());
+    fn same_document_navigation(&mut self, update: &rsm_webapi::HistoryUpdate) {
+        self.same_document.push(update.url.clone());
     }
     fn text_input_state(&mut self, editable: bool, _caret: IRect) {
         self.text_input.push(editable);

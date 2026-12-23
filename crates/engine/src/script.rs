@@ -63,8 +63,10 @@ pub(crate) struct Queue {
     /// Cuantas navegaciones se pidieron antes del primer `window.open`.
     pub navigations_first: Option<usize>,
     pub reload: bool,
-    /// Cambios de URL dentro del documento: (URL, reemplaza).
-    pub history: Vec<(String, bool)>,
+    /// Cambios de entrada del historial dentro del documento.
+    pub history: Vec<w::HistoryUpdate>,
+    /// Lo que la Navigation API pide al historial, en orden.
+    pub history_commands: Vec<w::HistoryCommand>,
     pub go: Vec<i32>,
     /// Mensajes a otras ventanas y sus puertos, en orden.
     pub messages: Vec<Outgoing>,
@@ -1016,16 +1018,26 @@ impl w::Host for Bridge {
             q.window_navs.push((target, url.to_string(), replace, user_gesture));
         }
     }
-    fn history_update(&mut self, url: &str, replace: bool) {
+    fn history_update(&mut self, update: w::HistoryUpdate) {
         let mut q = self.q.borrow_mut();
         // De una rafaga de cambios solo interesa el ultimo que no reemplaza y el estado final.
-        if replace && q.history.last().is_some() {
-            if let Some(last) = q.history.last_mut() {
-                last.0 = url.to_string();
-            }
+        if update.replace
+            && let Some(last) = q.history.last_mut()
+        {
+            let (replace, scroll) = (last.replace, last.scroll || update.scroll);
+            *last = w::HistoryUpdate { replace, scroll, ..update };
         } else if q.history.len() < 64 {
-            q.history.push((url.to_string(), replace));
+            q.history.push(update);
         }
+    }
+    fn history_command(&mut self, command: w::HistoryCommand) {
+        let mut q = self.q.borrow_mut();
+        if q.history_commands.len() < 64 {
+            q.history_commands.push(command);
+        }
+    }
+    fn history_list(&mut self) -> w::HistoryList {
+        self.services(w::HistoryList { length: 1, ..Default::default() }, |s| s.history_list())
     }
     fn history_go(&mut self, delta: i32) {
         let mut q = self.q.borrow_mut();

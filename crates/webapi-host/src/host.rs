@@ -7,6 +7,7 @@
 //! integrador o el proceso navegador: este crate solo niega antes, nunca
 //! concede.
 
+use crate::history::HistoryList;
 use rsm_dom::{Document, NodeId};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -666,6 +667,43 @@ pub enum FrameSel {
     Name(std::rc::Rc<str>),
 }
 
+/// Cambio de la entrada actual del historial sin cambiar de documento.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HistoryUpdate {
+    pub url: String,
+    /// Sustituye la entrada actual (si no, añade una).
+    pub replace: bool,
+    /// Es una navegacion a un fragmento: la vista va a el.
+    pub scroll: bool,
+    /// Clave e identificador de la entrada (la clave no cambia al sustituir).
+    pub key: String,
+    pub id: String,
+    /// Estado de la Navigation API y `history.state`, serializados.
+    pub state: Vec<u8>,
+    pub history_state: Vec<u8>,
+}
+
+/// Peticion de la Navigation API al historial.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HistoryCommand {
+    /// `traverseTo(key)`, `back()` y `forward()`.
+    Traverse { key: String },
+    /// `preventDefault()` de un recorrido: la pestaña se queda donde estaba.
+    CancelTraverse { key: String },
+    /// Estado de la Navigation API de la navegacion entre documentos que se pide a continuacion.
+    NavigationState { state: Vec<u8> },
+    /// Desplazamiento pendiente de un recorrido o una navegacion interceptada.
+    Scroll(HistoryScroll),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HistoryScroll {
+    /// La posicion guardada de la entrada actual.
+    Restore,
+    /// Al fragmento de la URL, o arriba si no tiene.
+    Fragment,
+}
+
 /// Navegacion pedida por la pagina (enlace, formulario, `location`, `window.open`).
 #[derive(Clone, Debug)]
 pub struct NavigationRequest {
@@ -1134,9 +1172,17 @@ pub trait Host {
     fn reload(&mut self) {}
 
     /// Navegacion en el mismo documento (`pushState`, `replaceState`, cambio
-    /// de `location.hash`) ya validada: solo cambia la URL.
-    fn history_update(&mut self, url: &str, replace: bool) {
-        let _ = (url, replace);
+    /// de `location.hash`, `intercept()`) ya validada.
+    fn history_update(&mut self, update: HistoryUpdate) {
+        let _ = update;
+    }
+    /// Lo que la Navigation API pide al historial de la pestaña.
+    fn history_command(&mut self, command: HistoryCommand) {
+        let _ = command;
+    }
+    /// El historial al cargar el documento (sin entradas si el integrador no lo lleva).
+    fn history_list(&mut self) -> HistoryList {
+        HistoryList { length: self.history_length(), ..Default::default() }
     }
     /// `history.go(delta)`; el integrador avisa luego con `popstate`.
     fn history_go(&mut self, delta: i32) {

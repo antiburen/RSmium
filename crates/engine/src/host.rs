@@ -490,7 +490,12 @@ pub trait Host {
     fn clipboard_write(&mut self, command_id: u32, request: u32, data: Clipboard);
     /// Un script quiere leer el portapapeles (con la imagen si `image`).
     fn clipboard_read(&mut self, request: u32, image: bool);
-    fn same_document_navigation(&mut self, url: &str, replace: bool);
+    /// Cambio de entrada del historial sin cambiar de documento.
+    fn same_document_navigation(&mut self, update: &rsm_webapi::HistoryUpdate);
+    /// Lo que la Navigation API pide al historial.
+    fn history_command(&mut self, command: rsm_webapi::HistoryCommand) {
+        let _ = command;
+    }
     /// El foco esta en un campo editable, con el cursor en `caret`.
     fn text_input_state(&mut self, editable: bool, caret: IRect);
     /// Zona que hay que repintar; `None` es toda la pagina.
@@ -786,6 +791,10 @@ pub trait ScriptServices {
     }
     fn history_length(&mut self) -> u32 {
         1
+    }
+    /// El historial al cargar el documento (sin entradas si el integrador no las lleva).
+    fn history_list(&mut self) -> rsm_webapi::HistoryList {
+        rsm_webapi::HistoryList { length: self.history_length(), ..Default::default() }
     }
     /// Criptografia para los workers. Sin ella la pagina no puede crear workers.
     fn thread_crypto(&mut self) -> Option<Arc<dyn ThreadCrypto>> {

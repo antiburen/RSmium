@@ -513,6 +513,12 @@ impl Doc {
     }
 
     fn serve(&mut self, host: &mut dyn Host, q: Queue) {
+        // La cancelacion de un recorrido sale antes que nada: el titulo y lo que la pagina cambie
+        // despues son de la entrada en la que se queda.
+        let (cancels, commands): (Vec<_>, Vec<_>) = q.history_commands.into_iter().partition(|c| matches!(c, w::HistoryCommand::CancelTraverse { .. }));
+        for command in cancels {
+            host.history_command(command);
+        }
         self.console(host, q.console, q.console_dropped);
         if let Some(t) = &q.title {
             self.tell_title(host, collapse(t));
@@ -624,21 +630,24 @@ impl Doc {
             }
         }
         // Historial y navegacion.
-        for (url, replace) in q.history {
-            let Ok(u) = Url::parse(&url) else { continue };
-            if u == self.url {
-                continue;
-            }
-            self.note_same_document(host, &u, replace);
-            let moved = u.fragment() != self.url.fragment() && u.without_fragment().as_str() == self.url.without_fragment().as_str();
+        for update in q.history {
+            let Ok(u) = Url::parse(&update.url) else { continue };
+            self.note_same_document(host, &update);
             if !self.base_set {
                 self.view.set_base(&u);
                 self.base = u.clone();
             }
-            if moved {
+            // Solo una navegacion a un fragmento mueve la vista (`pushState` no).
+            if update.scroll && u != self.url {
                 self.go_to_fragment(&u);
             }
             self.url = u;
+        }
+        for command in commands {
+            match command {
+                w::HistoryCommand::Scroll(how) => self.history_scroll(how),
+                command => host.history_command(command),
+            }
         }
         for d in q.go {
             host.history_go(d);
@@ -848,6 +857,7 @@ impl Queue {
             && self.navigations.is_empty()
             && !self.reload
             && self.history.is_empty()
+            && self.history_commands.is_empty()
             && self.go.is_empty()
             && self.messages.is_empty()
             && self.idb.is_empty()

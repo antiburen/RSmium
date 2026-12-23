@@ -477,8 +477,9 @@ fn storage_cookies_history_and_dialogs() {
     assert!(t.host.navigations.is_empty());
     t.js("location.href = 'https://otro.test/'");
     assert_eq!(t.host.navigations.last().map(|n| n.url.as_str()), Some("https://otro.test/"));
-    // Aleatoriedad y hora local con horario de verano.
-    assert_eq!(t.js("crypto.getRandomValues(new Uint8Array(2)).join()"), "7,38");
+    // Aleatoriedad (viene del anfitrion: el primer byte lleva las llamadas anteriores, que son las
+    // claves e identificadores de las entradas del historial) y hora local con horario de verano.
+    assert_eq!(t.js("crypto.getRandomValues(new Uint8Array(2)).join()"), "1,38");
     // Cada URL `blob:` es distinta, tambien las de `MediaSource` (cada una se adjunta a su elemento).
     assert_eq!(t.js("const b = new Blob(['x']); [URL.createObjectURL(b) !== URL.createObjectURL(b), URL.createObjectURL(new MediaSource()) !== URL.createObjectURL(new MediaSource())].join()"), "true,true");
     assert_eq!(t.js("new Date(Date.UTC(2024, 6, 1, 12)).getHours() + '|' + new Date(Date.UTC(2024, 0, 1, 12)).getHours()"), "14|13");
