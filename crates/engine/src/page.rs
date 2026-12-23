@@ -4,8 +4,7 @@
 //! Con scripts ([`ScriptOptions`]), el documento pasa a ser de la ventana de `rsm-webapi` y
 //! este modulo solo lo lee; lo que los scripts provocan se atiende en `scripted.rs`.
 //!
-//! No soportado: `Content-Security-Policy` fuera de los scripts (no restringe imagenes ni
-//! estilos), `<embed>` y `<object>` salvo con imagenes (`pictures.rs`) o con un PDF (los marcos, `<iframe>`, `<frame>` y los PDF incrustados, estan en `frames.rs`), `<meta name=viewport>` (el viewport es siempre el de la ventana), hojas
+//! No soportado: `frame-src` de un `<meta>` de `Content-Security-Policy`, `<embed>` y `<object>` salvo con imagenes (`pictures.rs`) o con un PDF (los marcos, `<iframe>`, `<frame>` y los PDF incrustados, estan en `frames.rs`), `<meta name=viewport>` (el viewport es siempre el de la ventana), hojas
 //! alternativas y el icono implicito `/favicon.ico`, que la pagina no pide.
 
 use crate::compose::{Frame, ScrollOrder};

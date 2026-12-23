@@ -1509,6 +1509,11 @@ pub trait Host {
     fn resource_element_changed(&mut self, doc: &Document, node: NodeId) {
         let _ = (doc, node);
     }
+    /// Un `<meta>` puesto por un script anadio la `Content-Security-Policy` `header` al
+    /// documento: el integrador la aplica a lo que pida y pinte desde ahora.
+    fn csp_added(&mut self, doc: &Document, header: &str) {
+        let _ = (doc, header);
+    }
     /// La seleccion cambio.
     fn selection_changed(&mut self, doc: &Document) {
         let _ = doc;

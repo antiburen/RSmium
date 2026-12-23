@@ -1196,3 +1196,34 @@ fn elements_inside_an_svg_have_client_rects() {
     t.tick(20).paint();
     assert_eq!(t.js("seen.join()"), "r:true");
 }
+
+/// El `<meta>` que pone un script rige lo que el motor pide y pinta desde ese momento, sin
+/// retirar lo ya admitido.
+#[test]
+fn csp_meta_added_by_a_script_applies_to_what_the_engine_loads() {
+    let mut t = Test::scripted();
+    t.load(
+        "<!DOCTYPE html><head></head><body><div id=a></div><div id=b></div><div id=c></div><script>\
+         addEventListener('securitypolicyviolation', e => console.log(e.violatedDirective));\
+         b.setAttribute('style', 'width:6px;height:6px');\
+         const m = document.createElement('meta'); m.httpEquiv = 'Content-Security-Policy';\
+         m.content = \"img-src 'none'; style-src 'nonce-abc'\"; document.head.append(m);\
+         new Image().src = '/nueva.png'; const i = document.createElement('img'); i.src = '/elemento.png'; document.body.append(i);\
+         document.body.style.backgroundImage = 'url(/fondo.png)';\
+         const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = '/hoja.css'; document.head.append(l);\
+         const s = document.createElement('style'); s.textContent = '#c{width:9px;height:9px}'; document.head.append(s);\
+         a.setAttribute('style', 'width:5px;height:5px');\
+         console.log([a, b, c].map(e => getComputedStyle(e).height).join(' '));</script>",
+    );
+    t.tick(10).paint();
+    assert!(!t.urls().iter().any(|u| u.ends_with(".png") || u.ends_with(".css")), "{:?}", t.urls());
+    assert_ne!(size(&mut t, "a"), [5.0, 5.0]);
+    assert_eq!(size(&mut t, "b"), [6.0, 6.0]);
+    assert_ne!(size(&mut t, "c"), [9.0, 9.0]);
+    let logs = t.logs();
+    // Tambien a mitad del script.
+    assert!(logs.contains(&"0px 6px 0px"), "{logs:?}");
+    for directive in ["img-src", "style-src-elem", "style-src-attr"] {
+        assert!(logs.contains(&directive), "{directive}: {logs:?}");
+    }
+}

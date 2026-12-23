@@ -117,6 +117,8 @@ pub(crate) struct Queue {
     /// Elementos cuyo atributo `style` cambio un script (lo juzga la CSP; el que pone el CSSOM ya
     /// queda admitido).
     pub style_attrs: Vec<NodeId>,
+    /// Politicas CSP de `<meta>` puestos por scripts: se atienden antes que todo lo demas.
+    pub csp: Vec<String>,
     /// Controles cuyo valor o marca cambiaron los scripts.
     pub controls: Vec<NodeId>,
     pub focus: Option<Option<NodeId>>,
@@ -1462,6 +1464,13 @@ impl w::Host for Bridge {
         if q.texts.last() != Some(&parent) {
             q.texts.push(parent);
         }
+    }
+    fn csp_added(&mut self, doc: &Document, header: &str) {
+        // Los estilos se calculan tambien a mitad del script: la vista la sabe ya; el resto, al
+        // atender la cola.
+        let policies = rsm_webapi::CspPolicy::parse_list(header);
+        self.view((), |v, _| v.add_style_csp(doc, &policies));
+        self.q.borrow_mut().csp.push(header.to_string());
     }
     fn resource_element_changed(&mut self, doc: &Document, node: NodeId) {
         if doc.element(node).is_some_and(|e| e.is_style()) {

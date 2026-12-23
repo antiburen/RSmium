@@ -488,7 +488,6 @@ cx: Finalized.late: Vec<u64>
 cx: Finalized.objs: Vec<u64>
 cx: Finalized.wraps: Vec<u64>
 cx: Helpers.misc: RefCell<FastMap<&'static str, Rooted>>
-cx: Helpers.nobj: Rooted
 cx: Helpers.slots: Rooted
 cx: Helpers.terminate: Value
 cx: Helpers.trampoline: Rooted
@@ -801,6 +800,7 @@ input: enum TrustedEvent
 input: fn dispatch_trusted(cx: &Cx, rt: &mut Runtime, target: Option<NodeId>, ev: &TrustedEvent) -> Res<bool>
 input: struct Modifiers
 input: struct MouseData
+insertion: fn meta_policy(cx: &Cx, el: NodeId)
 limits: const ISOLATED_TIMER_RESOLUTION_MS: f64
 limits: const MAX_BLOB_BYTES: usize
 limits: const MAX_CACHED_SELECTORS: usize
