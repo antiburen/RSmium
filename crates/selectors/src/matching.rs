@@ -795,10 +795,58 @@ fn scoping_element(doc: &Document, root: NodeId) -> Option<NodeId> {
     Some(root).filter(|r| *r != doc.root())
 }
 
+/// El selector de una lista de uno solo sin pseudoelemento.
+fn single(list: &SelectorList) -> Option<&Selector> {
+    match &list.0[..] {
+        [s] if s.pseudo_element.is_none() => Some(s),
+        _ => None,
+    }
+}
+
+/// Las partes de un selector de un solo compuesto de tipos y clases, que solo miran al elemento.
+fn tags_and_classes(sel: &Selector) -> Option<&[Simple]> {
+    match &sel.compounds[..] {
+        [c] if c.parts.iter().all(|p| matches!(p, Simple::Type { .. } | Simple::Class(_))) => Some(&c.parts),
+        _ => None,
+    }
+}
+
+impl MatchContext<'_> {
+    /// Si el sujeto de `sel` pide un `id`, lo que responde el indice del documento sin recorrer
+    /// el arbol: `Some` es el resultado; `None`, que hay que recorrerlo (el primero con ese `id`
+    /// no sirve y puede haber otros).
+    fn first_by_id(&self, sel: &Selector, root: NodeId) -> Option<Option<NodeId>> {
+        if self.quirks {
+            return None;
+        }
+        let id = sel.compounds[0].parts.iter().find_map(|p| match p {
+            Simple::Id(id) => Some(id),
+            _ => None,
+        })?;
+        let top = self.doc.ancestors(root).last().unwrap_or(root);
+        let Some(first) = self.doc.element_by_id_in(top, id) else { return Some(None) };
+        let inside = self.doc.ancestors(first).any(|a| a == root);
+        (inside && self.matches(sel, first)).then_some(Some(first))
+    }
+
+    /// El elemento cumple todas las partes (de [`tags_and_classes`]).
+    fn all_parts(&self, parts: &[Simple], node: NodeId) -> bool {
+        self.element(node).is_some_and(|e| parts.iter().all(|p| self.simple(p, node, e, 0)))
+    }
+}
+
 /// `querySelector()` sobre los descendientes de `root`.
 pub fn query_selector(doc: &Document, state: &dyn ElementState, root: NodeId, list: &SelectorList) -> Option<NodeId> {
     let mut cx = MatchContext::new(doc, state);
     cx.scope = scoping_element(doc, root);
+    if let Some(sel) = single(list) {
+        if let Some(found) = cx.first_by_id(sel, root) {
+            return found;
+        }
+        if let Some(parts) = tags_and_classes(sel) {
+            return doc.descendants(root).find(|&n| cx.all_parts(parts, n));
+        }
+    }
     match Prefilter::new(list) {
         Some(p) => doc.descendants(root).find(|n| p.matches(&cx, list, *n)),
         None => doc.descendants(root).find(|n| cx.matches_list(list, *n)),
@@ -809,6 +857,9 @@ pub fn query_selector(doc: &Document, state: &dyn ElementState, root: NodeId, li
 pub fn query_selector_all(doc: &Document, state: &dyn ElementState, root: NodeId, list: &SelectorList) -> Vec<NodeId> {
     let mut cx = MatchContext::new(doc, state);
     cx.scope = scoping_element(doc, root);
+    if let Some(parts) = single(list).and_then(tags_and_classes) {
+        return doc.descendants(root).filter(|&n| cx.all_parts(parts, n)).collect();
+    }
     match Prefilter::new(list) {
         Some(p) => doc.descendants(root).filter(|n| p.matches(&cx, list, *n)).collect(),
         None => doc.descendants(root).filter(|n| cx.matches_list(list, *n)).collect(),

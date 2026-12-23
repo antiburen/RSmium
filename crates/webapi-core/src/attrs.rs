@@ -3,10 +3,10 @@
 use crate::bind::*;
 use crate::cx::{Cx, Res, UNDEF};
 use crate::domcore::{self, get_attr};
-use crate::element::{attr_lookup_name, find_attr, this_element};
+use crate::element::{arg_text, attr_lookup_name, find_attr, this_element};
 use crate::exc::dom_err;
 use crate::obj::{AttrData, ObjData};
-use rsm_dom::{Atom, NodeId};
+use rsm_dom::{Atom, Document, NodeId};
 use rsm_js::{CallInfo, HostResult, Runtime, Value};
 use std::rc::Rc;
 
@@ -306,21 +306,47 @@ fn this_tokens(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Res<(NodeId, &'sta
         None => Err(cx.type_error(rt, "Illegal invocation")),
     }
 }
-fn tokens(cx: &Cx, el: NodeId, attr: &str) -> Vec<String> {
-    let v = get_attr(&cx.doc(), el, attr).unwrap_or_default();
-    let mut out: Vec<String> = Vec::new();
-    for t in v.split_ascii_whitespace() {
-        if !out.iter().any(|x| x == t) {
-            out.push(t.to_string());
+/// El valor del atributo de la lista, sin copiarlo.
+fn token_value<'d>(d: &'d Document, el: NodeId, attr: &str) -> Option<&'d str> {
+    d.element(el)?.attributes.iter().find(|a| a.namespace.is_none() && a.name == *attr).map(|a| &*a.value)
+}
+/// Los tokens de `value`: separados por espacio ASCII, sin repetidos y en orden.
+fn token_set(value: Option<&str>) -> Vec<&str> {
+    let mut out: Vec<&str> = Vec::new();
+    for t in value.unwrap_or_default().split_ascii_whitespace() {
+        if !out.contains(&t) {
+            out.push(t);
         }
     }
     out
 }
-fn write_tokens(cx: &Cx, rt: &mut Runtime, el: NodeId, attr: &str, list: &[String]) -> Res<()> {
-    if !domcore::has_attr(&cx.doc(), el, attr) && list.is_empty() {
-        return Ok(());
+fn token_count(cx: &Cx, el: NodeId, attr: &str) -> usize {
+    token_set(token_value(&cx.doc(), el, attr)).len()
+}
+fn token_at(cx: &Cx, el: NodeId, attr: &str, i: u32) -> Option<String> {
+    token_set(token_value(&cx.doc(), el, attr)).get(i as usize).map(|t| t.to_string())
+}
+/// Aplica `change` a los tokens y escribe el resultado ("update steps"): sin atributo y sin
+/// tokens no se escribe nada. Si `change` devuelve `false`, el atributo no se toca. `args` son
+/// los tokens que trae la llamada.
+fn update_tokens(
+    cx: &Cx,
+    rt: &mut Runtime,
+    el: NodeId,
+    attr: &str,
+    args: &[String],
+    change: impl for<'s> FnOnce(&mut Vec<&'s str>, &'s [String]) -> bool,
+) -> Res<()> {
+    let value = {
+        let d = cx.doc();
+        let old = token_value(&d, el, attr);
+        let mut list = token_set(old);
+        (change(&mut list, args) && (old.is_some() || !list.is_empty())).then(|| list.join(" "))
+    };
+    match value {
+        Some(v) => domcore::set_attribute(cx, rt, el, None, None, attr, &v),
+        None => Ok(()),
     }
-    domcore::set_attribute(cx, rt, el, None, None, attr, &list.join(" "))
 }
 fn check_token(cx: &Cx, rt: &mut Runtime, t: &str) -> Res<()> {
     if t.is_empty() {
@@ -331,34 +357,37 @@ fn check_token(cx: &Cx, rt: &mut Runtime, t: &str) -> Res<()> {
     }
     Ok(())
 }
+/// Los argumentos de `add` y `remove`: se convierten todos y despues se comprueban.
+fn token_args(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Res<Vec<String>> {
+    let mut out = Vec::with_capacity(call.args.len());
+    for i in 0..call.args.len() {
+        out.push(arg_str(cx, rt, call, i)?);
+    }
+    for t in &out {
+        check_token(cx, rt, t)?;
+    }
+    Ok(out)
+}
 fn tl_add(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let (el, attr) = this_tokens(cx, rt, call)?;
-    let mut new = Vec::new();
-    for i in 0..call.args.len() {
-        let t = arg_str(cx, rt, call, i)?;
-        check_token(cx, rt, &t)?;
-        new.push(t);
-    }
-    let mut list = tokens(cx, el, attr);
-    for t in new {
-        if !list.contains(&t) {
-            list.push(t);
+    let new = token_args(cx, rt, call)?;
+    update_tokens(cx, rt, el, attr, &new, |list, new| {
+        for t in new {
+            if !list.contains(&t.as_str()) {
+                list.push(t);
+            }
         }
-    }
-    write_tokens(cx, rt, el, attr, &list)?;
+        true
+    })?;
     UNDEF
 }
 fn tl_remove(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let (el, attr) = this_tokens(cx, rt, call)?;
-    let mut rm = Vec::new();
-    for i in 0..call.args.len() {
-        let t = arg_str(cx, rt, call, i)?;
-        check_token(cx, rt, &t)?;
-        rm.push(t);
-    }
-    let mut list = tokens(cx, el, attr);
-    list.retain(|x| !rm.contains(x));
-    write_tokens(cx, rt, el, attr, &list)?;
+    let rm = token_args(cx, rt, call)?;
+    update_tokens(cx, rt, el, attr, &rm, |list, rm| {
+        list.retain(|x| !rm.iter().any(|r| r == x));
+        true
+    })?;
     UNDEF
 }
 fn tl_toggle(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
@@ -367,47 +396,58 @@ fn tl_toggle(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let t = arg_str(cx, rt, call, 0)?;
     check_token(cx, rt, &t)?;
     let force = if call.arg(1).is_undefined() { None } else { Some(to_bool(rt, call.arg(1))) };
-    let mut list = tokens(cx, el, attr);
-    if list.contains(&t) {
-        if force != Some(true) {
-            list.retain(|x| *x != t);
-            write_tokens(cx, rt, el, attr, &list)?;
-            return boolean(false);
+    let mut present = false;
+    update_tokens(cx, rt, el, attr, std::slice::from_ref(&t), |list, t| {
+        let t = t[0].as_str();
+        if list.contains(&t) {
+            present = force == Some(true);
+            if !present {
+                list.retain(|x| *x != t);
+            }
+            !present
+        } else {
+            present = force != Some(false);
+            if present {
+                list.push(t);
+            }
+            present
         }
-        return boolean(true);
-    }
-    if force != Some(false) {
-        list.push(t);
-        write_tokens(cx, rt, el, attr, &list)?;
-        return boolean(true);
-    }
-    boolean(false)
+    })?;
+    boolean(present)
+}
+fn tl_contains(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
+    let (el, attr) = this_tokens(cx, rt, call)?;
+    need(cx, rt, call, 1, "contains")?;
+    let mut buf = [0; 64];
+    let t = arg_text(cx, rt, call.arg(0), &mut buf)?;
+    let d = cx.doc();
+    boolean(token_value(&d, el, attr).is_some_and(|v| v.split_ascii_whitespace().any(|x| x == t)))
 }
 fn tl_replace(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let (el, attr) = this_tokens(cx, rt, call)?;
     need(cx, rt, call, 2, "replace")?;
-    let old = arg_str(cx, rt, call, 0)?;
-    let new = arg_str(cx, rt, call, 1)?;
-    if old.is_empty() || new.is_empty() {
+    let both = [arg_str(cx, rt, call, 0)?, arg_str(cx, rt, call, 1)?];
+    if both.iter().any(|t| t.is_empty()) {
         return Err(dom_err(cx, rt, "SyntaxError", "The token provided must not be empty."));
     }
-    check_token(cx, rt, &old)?;
-    check_token(cx, rt, &new)?;
-    let mut list = tokens(cx, el, attr);
-    let Some(i) = list.iter().position(|x| *x == old) else { return boolean(false) };
-    if list.contains(&new) {
-        list.retain(|x| *x != old);
-        // El primero de los dos ocupa la posicion de `old`.
-        let j = list.iter().position(|x| *x == new).unwrap_or(0);
-        if j > i {
-            let t = list.remove(j);
-            list.insert(i.min(list.len()), t);
+    check_token(cx, rt, &both[0])?;
+    check_token(cx, rt, &both[1])?;
+    let mut found = false;
+    update_tokens(cx, rt, el, attr, &both, |list, both| {
+        let (old, new) = (both[0].as_str(), both[1].as_str());
+        let Some(i) = list.iter().position(|x| *x == old) else { return false };
+        found = true;
+        // El primero de los dos se queda con el nombre nuevo y el otro se va.
+        match list.iter().position(|x| *x == new) {
+            Some(j) if j != i => {
+                list[i.min(j)] = new;
+                list.remove(i.max(j));
+            }
+            _ => list[i] = new,
         }
-    } else {
-        list[i] = new;
-    }
-    write_tokens(cx, rt, el, attr, &list)?;
-    boolean(true)
+        true
+    })?;
+    boolean(found)
 }
 /// Tokens admitidos por `relList` (para `supports`).
 fn supported_tokens(attr: &str) -> Option<&'static [&'static str]> {
@@ -499,6 +539,21 @@ fn data_prop_name(attr: &str) -> Option<String> {
         out.push('-');
     }
     Some(out)
+}
+/// `attr` es el atributo que nombra `dataset[prop]` (lo que daria [`data_attr_name`]).
+fn is_data_attr(attr: &str, prop: &str) -> bool {
+    let Some(rest) = attr.strip_prefix("data-") else { return false };
+    let mut rest = rest.bytes();
+    prop.bytes().all(|b| if b.is_ascii_uppercase() { rest.next() == Some(b'-') && rest.next() == Some(b.to_ascii_lowercase()) } else { rest.next() == Some(b) })
+        && rest.next().is_none()
+}
+/// El valor de `dataset[prop]`, sin copias: leer `dataset` es frecuente.
+fn data_value<'d>(d: &'d Document, el: NodeId, prop: &str) -> Option<&'d str> {
+    // '-' seguido de minuscula no nombra ningun atributo.
+    if prop.as_bytes().windows(2).any(|w| w[0] == b'-' && w[1].is_ascii_lowercase()) {
+        return None;
+    }
+    d.element(el)?.attributes.iter().find(|a| a.namespace.is_none() && is_data_attr(&a.name.as_str(), prop)).map(|a| &*a.value)
 }
 fn dataset_el(cx: &Cx, data: u64) -> Option<NodeId> {
     match cx.s.borrow().objs.get(data) {
@@ -634,7 +689,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         .movable()
         .getter("length", |cx, rt, call| {
             let (el, attr) = this_tokens(cx, rt, call)?;
-            num(tokens(cx, el, attr).len() as f64)
+            num(token_count(cx, el, attr) as f64)
         })
         .accessor(
             "value",
@@ -658,16 +713,12 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         .method("item", 1, |cx, rt, call| {
             let (el, attr) = this_tokens(cx, rt, call)?;
             let i = to_u32(cx, rt, call.arg(0))?;
-            match tokens(cx, el, attr).get(i as usize) {
-                Some(t) => sv(rt, t),
+            match token_at(cx, el, attr, i) {
+                Some(t) => sv(rt, &t),
                 None => Ok(Value::NULL),
             }
         })
-        .method("contains", 1, |cx, rt, call| {
-            let (el, attr) = this_tokens(cx, rt, call)?;
-            let t = arg_str(cx, rt, call, 0)?;
-            boolean(tokens(cx, el, attr).contains(&t))
-        })
+        .method("contains", 1, tl_contains)
         .method("add", 0, tl_add)
         .method("remove", 0, tl_remove)
         .method("toggle", 1, tl_toggle)
@@ -687,14 +738,14 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
                     _ => None,
                 };
                 let Some((el, attr)) = r else { return Ok(None) };
-                Ok(tokens(cx, el, attr).get(i as usize).map(|t| rt.string(t)).transpose()?)
+                Ok(token_at(cx, el, attr, i).map(|t| rt.string(&t)).transpose()?)
             },
             |cx, _, d| {
                 let r = match cx.s.borrow().objs.get(d) {
                     Some(ObjData::TokenList { el, attr }) => Some((*el, *attr)),
                     _ => None,
                 };
-                r.map_or(0, |(el, attr)| tokens(cx, el, attr).len() as u32)
+                r.map_or(0, |(el, attr)| token_count(cx, el, attr) as u32)
             },
         )
         .obj(rt, reg);
@@ -703,8 +754,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         .named_properties_first()
         .named_getter(|cx, rt, d, name| {
             let Some(n) = dataset_el(cx, d) else { return Ok(None) };
-            let Some(attr) = data_attr_name(name) else { return Ok(None) };
-            let v = get_attr(&cx.doc(), n, &attr);
+            let v = data_value(&cx.doc(), n, name).map(Box::<str>::from);
             Ok(v.map(|s| rt.string(&s)).transpose()?)
         })
         .named_setter(|cx, rt, d, name, v| {

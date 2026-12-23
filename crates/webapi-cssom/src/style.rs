@@ -9,6 +9,7 @@ use crate::rules::{ItemMut, ItemRef, RuleNode};
 use rsm_css::{CssRule, DeclarationBlock, FontFaceRule, LonghandId, ParseOptions, PropertyId, ShorthandId};
 use rsm_dom::NodeId;
 use rsm_js::{CallInfo, HostResult, Runtime, Value};
+use std::borrow::Cow;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
@@ -287,9 +288,55 @@ fn opts(cx: &Cx) -> ParseOptions {
     ParseOptions { quirks: cx.doc().quirks_mode == rsm_dom::QuirksMode::Quirks, base: Some(crate::page::base_url(cx).as_str().into()) }
 }
 
-fn inline_block(cx: &Cx, n: NodeId) -> DeclarationBlock {
-    let text = if cx.with_host(|h, d| h.style_attr_applied(d, n)) { crate::domcore::get_attr(&cx.doc(), n, "style") } else { None };
-    DeclarationBlock::parse(&text.unwrap_or_default(), &opts(cx))
+/// Bloques `style` guardados como maximo, y el tamaño maximo de cada uno: el texto y las
+/// declaraciones (`all` son mas de trescientas en diez bytes).
+const MAX_CACHED_INLINE: usize = 64;
+const MAX_CACHED_INLINE_BYTES: usize = 1024;
+const MAX_CACHED_DECLARATIONS: usize = 64;
+
+/// Sin comillas, escapes ni `url` no se puede citar otro recurso: el texto se analiza igual con
+/// cualquier URL base, que entonces no hace falta calcular.
+fn base_free(text: &str) -> bool {
+    !text.bytes().any(|b| matches!(b, b'"' | b'\'' | b'\\')) && !text.as_bytes().windows(3).any(|w| w.eq_ignore_ascii_case(b"url"))
+}
+
+fn quirks(cx: &Cx) -> bool {
+    cx.doc().quirks_mode == rsm_dom::QuirksMode::Quirks
+}
+
+/// Como [`opts`] para analizar `text`.
+fn opts_for(cx: &Cx, text: &str) -> ParseOptions {
+    if base_free(text) { ParseOptions { quirks: quirks(cx), base: None } } else { opts(cx) }
+}
+
+fn keep_block(cx: &Cx, n: NodeId, text: String, block: Rc<DeclarationBlock>) {
+    if text.len() > MAX_CACHED_INLINE_BYTES || block.len() > MAX_CACHED_DECLARATIONS || !base_free(&text) {
+        return;
+    }
+    let entry = (text, quirks(cx), block);
+    let mut cache = cx.ex.inline_styles.borrow_mut();
+    if cache.len() >= MAX_CACHED_INLINE && !cache.contains_key(&n) {
+        cache.clear();
+    }
+    cache.insert(n, entry);
+}
+
+fn inline_block(cx: &Cx, n: NodeId) -> Rc<DeclarationBlock> {
+    let applied = cx.with_host(|h, d| h.style_attr_applied(d, n));
+    if applied && let Some((text, mode, block)) = cx.ex.inline_styles.borrow().get(&n) {
+        let d = cx.doc();
+        let now = d.element(n).and_then(|e| e.attributes.iter().find(|a| a.namespace.is_none() && a.name == *"style"));
+        if now.map_or("", |a| &a.value) == text && *mode == quirks(cx) {
+            return block.clone();
+        }
+    }
+    let text = if applied { crate::domcore::get_attr(&cx.doc(), n, "style") } else { None };
+    let text = text.unwrap_or_default();
+    let block = Rc::new(DeclarationBlock::parse(&text, &opts_for(cx, &text)));
+    if applied {
+        keep_block(cx, n, text, block.clone());
+    }
+    block
 }
 
 /// El bloque de una regla o de un fotograma.
@@ -361,22 +408,31 @@ fn set_descriptor(cx: &Cx, node: &Rc<RuleNode>, name: &str, value: &str) {
 }
 
 /// Bloque de declaraciones actual del objeto (computado y descriptores: `None`).
-fn block_of(cx: &Cx, s: &StyleData) -> Option<DeclarationBlock> {
+fn block_of(cx: &Cx, s: &StyleData) -> Option<Rc<DeclarationBlock>> {
     match s {
         StyleData::Inline(n) => Some(inline_block(cx, *n)),
-        StyleData::Rule(node) => rule_block(cx, node),
+        StyleData::Rule(node) => rule_block(cx, node).map(Rc::new),
         StyleData::Computed { .. } | StyleData::Descriptors(_) => None,
     }
 }
-fn write_block(cx: &Cx, rt: &mut Runtime, s: &StyleData, b: &DeclarationBlock) -> Res<()> {
+/// El bloque de `s` para cambiarlo, vacio si no tiene.
+fn block_to_edit(cx: &Cx, s: &StyleData) -> DeclarationBlock {
+    block_of(cx, s).map(Rc::unwrap_or_clone).unwrap_or_else(|| DeclarationBlock::parse("", &opts(cx)))
+}
+fn write_block(cx: &Cx, rt: &mut Runtime, s: &StyleData, b: DeclarationBlock) -> Res<()> {
     match s {
         StyleData::Inline(n) => {
-            let text = b.css_text();
+            let (text, same) = b.css_text_checked();
             cx.with_host(|h, _| h.cssom_style(*n, &text));
-            crate::domcore::set_attribute(cx, rt, *n, None, None, "style", &text)
+            crate::domcore::set_attribute(cx, rt, *n, None, None, "style", &text)?;
+            // Si analizar el atributo daria este mismo bloque, no hace falta volver a hacerlo.
+            if same {
+                keep_block(cx, *n, text, Rc::new(b));
+            }
+            Ok(())
         }
         StyleData::Rule(node) => {
-            set_rule_block(cx, node, b.clone());
+            set_rule_block(cx, node, b);
             Ok(())
         }
         StyleData::Descriptors(_) => Ok(()),
@@ -424,8 +480,13 @@ fn path_attribute(cx: &Cx, node: NodeId) -> Option<String> {
     Some(rsm_css::PropertyValue::svg_d(path.absolute()).to_css())
 }
 
+/// Las propiedades se nombran sin distinguir mayusculas; las variables, si.
+fn lower_name(name: &str) -> Cow<'_, str> {
+    if name.starts_with("--") || !name.bytes().any(|b| b.is_ascii_uppercase()) { name.into() } else { name.to_ascii_lowercase().into() }
+}
+
 fn get_value(cx: &Cx, s: &StyleData, name: &str) -> String {
-    let name = if name.starts_with("--") { name.to_string() } else { name.to_ascii_lowercase() };
+    let name = lower_name(name);
     match s {
         StyleData::Computed { node, pseudo } => computed_value(cx, *node, pseudo.as_deref(), &name),
         StyleData::Descriptors(node) => descriptors(cx, node).iter().find(|d| *d.0 == *name).map(|d| d.1.trim().to_string()).unwrap_or_default(),
@@ -435,7 +496,7 @@ fn get_value(cx: &Cx, s: &StyleData, name: &str) -> String {
 
 fn set_value(cx: &Cx, rt: &mut Runtime, s: &StyleData, name: &str, value: &str, priority: &str) -> Res<()> {
     if matches!(s, StyleData::Computed { .. }) {
-        return write_block(cx, rt, s, &DeclarationBlock::parse("", &opts(cx)));
+        return write_block(cx, rt, s, DeclarationBlock::parse("", &opts(cx)));
     }
     if let StyleData::Descriptors(node) = s {
         if priority.is_empty() {
@@ -443,7 +504,7 @@ fn set_value(cx: &Cx, rt: &mut Runtime, s: &StyleData, name: &str, value: &str, 
         }
         return Ok(());
     }
-    let name = if name.starts_with("--") { name.to_string() } else { name.to_ascii_lowercase() };
+    let name = lower_name(name);
     if !name.starts_with("--") && PropertyId::parse(&name).is_none() {
         return Ok(());
     }
@@ -451,10 +512,10 @@ fn set_value(cx: &Cx, rt: &mut Runtime, s: &StyleData, name: &str, value: &str, 
     if !priority.is_empty() && !important {
         return Ok(());
     }
-    let mut b = block_of(cx, s).unwrap_or_else(|| DeclarationBlock::parse("", &opts(cx)));
-    let changed = b.set_property(&name, value, important, &opts(cx));
+    let mut b = block_to_edit(cx, s);
+    let changed = b.set_property(&name, value, important, &opts_for(cx, value));
     if changed || value.trim().is_empty() {
-        write_block(cx, rt, s, &b)?;
+        write_block(cx, rt, s, b)?;
     }
     Ok(())
 }
@@ -648,7 +709,7 @@ fn register_declaration(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) {
                     set_descriptors(cx, node, &v);
                 } else {
                     let b = DeclarationBlock::parse(&v, &opts(cx));
-                    write_block(cx, rt, &s, &b)?;
+                    write_block(cx, rt, &s, b)?;
                 }
                 UNDEF
             },
@@ -672,7 +733,7 @@ fn register_declaration(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) {
         .method("getPropertyPriority", 1, |cx, rt, call| {
             let s = this_style(cx, rt, call)?;
             let name = arg_str(cx, rt, call, 0)?;
-            let imp = block_of(cx, &s).is_some_and(|b| b.property_is_important(&name.to_ascii_lowercase()));
+            let imp = block_of(cx, &s).is_some_and(|b| b.property_is_important(&lower_name(&name)));
             sv(rt, if imp { "important" } else { "" })
         })
         .method("setProperty", 2, |cx, rt, call| {
@@ -685,7 +746,8 @@ fn register_declaration(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) {
         })
         .method("removeProperty", 1, |cx, rt, call| {
             let s = this_style(cx, rt, call)?;
-            let name = arg_str(cx, rt, call, 0)?.to_ascii_lowercase();
+            let name = arg_str(cx, rt, call, 0)?;
+            let name = lower_name(&name);
             if matches!(s, StyleData::Computed { .. }) {
                 return Err(dom_err(cx, rt, "NoModificationAllowedError", "These styles are computed, and therefore read-only."));
             }
@@ -694,10 +756,10 @@ fn register_declaration(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) {
                 set_descriptor(cx, node, &name, "");
                 return sv(rt, &old);
             }
-            let mut b = block_of(cx, &s).unwrap_or_else(|| DeclarationBlock::parse("", &opts(cx)));
+            let mut b = block_to_edit(cx, &s);
             let old = b.remove_property(&name);
             if old.is_some() {
-                write_block(cx, rt, &s, &b)?;
+                write_block(cx, rt, &s, b)?;
             }
             sv(rt, &old.unwrap_or_default())
         })

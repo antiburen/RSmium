@@ -3,6 +3,7 @@
 use crate::bind::*;
 use crate::cx::{Cx, Res, UNDEF};
 use crate::domcore::{self, is_document};
+use crate::element::arg_text;
 use crate::exc::dom_err;
 use crate::node::{arg_node, this_node};
 use crate::obj::DocInfo;
@@ -278,7 +279,8 @@ fn adopt_node(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
 fn get_element_by_id(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let doc = this_doc(cx, rt, call)?;
     need(cx, rt, call, 1, "getElementById")?;
-    let id = arg_str(cx, rt, call, 0)?;
+    let mut buf = [0; 64];
+    let id = arg_text(cx, rt, call.arg(0), &mut buf)?;
     let r = {
         let d = cx.doc();
         if id.is_empty() {
@@ -286,7 +288,7 @@ fn get_element_by_id(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         } else if d.get(doc).is_some_and(|x| x.parent().is_none()) {
             d.element_by_id_in(doc, &id)
         } else {
-            d.descendants(doc).find(|&n| d.element(n).and_then(|e| e.attr("id")) == Some(id.as_str()))
+            d.descendants(doc).find(|&n| d.element(n).and_then(|e| e.attr("id")) == Some(&*id))
         }
     };
     cx.wrap_opt(rt, r)

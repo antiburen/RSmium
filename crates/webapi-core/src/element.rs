@@ -81,7 +81,7 @@ pub(crate) fn attr_lookup_name<'a>(cx: &Cx, n: NodeId, name: &'a str) -> Cow<'a,
 }
 
 /// Texto de un argumento `DOMString`; el ASCII corto, sin reservar memoria.
-fn arg_text<'b>(cx: &Cx, rt: &mut Runtime, v: Value, buf: &'b mut [u8; 64]) -> Res<Cow<'b, str>> {
+pub(crate) fn arg_text<'b>(cx: &Cx, rt: &mut Runtime, v: Value, buf: &'b mut [u8; 64]) -> Res<Cow<'b, str>> {
     Ok(if let Some(s) = rt.short_ascii(v, buf) { s.into() } else { to_str(cx, rt, v)?.into() })
 }
 

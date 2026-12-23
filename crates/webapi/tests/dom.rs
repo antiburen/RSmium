@@ -3,6 +3,7 @@
 
 mod common;
 use common::*;
+use rsm_webapi::WindowOptions;
 
 #[test]
 fn nodos_basicos() {
@@ -763,6 +764,404 @@ fn with_lang<R>(lang: rsm_strings::Lang, f: impl FnOnce() -> R) -> R {
     let _restore = Restore(rsm_strings::lang());
     rsm_strings::set_lang(lang);
     f()
+}
+
+#[test]
+fn lista_de_tokens_en_los_casos_limite() {
+    let (mut w, _) = window();
+    check(
+        &mut w,
+        r#"
+        const d = document.createElement('div'), l = d.classList;
+        const mira = new MutationObserver(() => {});
+        mira.observe(d, { attributes: true });
+        // Sin atributo y sin tokens no se escribe nada.
+        assert(!l.contains('a')); l.remove('a'); l.add(); eq(l.toggle('a', false), false);
+        assert(!l.replace('a', 'b')); eq(d.getAttribute('class'), null); eq(l.length, 0); eq(l.item(0), null);
+        // Espacios y repetidos: se leen como conjunto y se escriben al cambiar.
+        d.setAttribute('class', '  b\ta  b\n');
+        eq(l.length, 2); eq(l[0], 'b'); eq(l[1], 'a'); eq(l.item(2), null); eq(l.value, '  b\ta  b\n');
+        assert(l.contains('a')); assert(!l.contains('a b')); assert(!l.contains('')); assert(!l.contains('A'));
+        eq(l.toggle('a', true), true); eq(d.className, '  b\ta  b\n', 'toggle que no cambia');
+        assert(!l.replace('z', 'y')); eq(d.className, '  b\ta  b\n', 'replace que no cambia');
+        l.add('a'); eq(d.className, 'b a', 'add escribe aunque ya este');
+        l.add('c', 'c', 'b'); eq(d.className, 'b a c');
+        eq(l.toggle('a'), false); eq(d.className, 'b c'); eq(l.toggle('a', true), true); eq(d.className, 'b c a');
+        assert(l.replace('c', 'b')); eq(d.className, 'b a');
+        assert(l.replace('b', 'b')); eq(d.className, 'b a');
+        l.remove('b', 'a', 'zz'); eq(d.getAttribute('class'), '');
+        const largo = 'x'.repeat(100); l.add(largo, 'ñ', '€'); assert(l.contains(largo)); assert(l.contains('ñ'));
+        assert(l.contains({ toString() { return '€'; } }));
+        // Los argumentos se convierten todos antes de tocar nada.
+        throws(() => l.contains(), 'TypeError'); throws(() => l.toggle(), 'TypeError');
+        throws(() => l.add('ok', ''), 'SyntaxError'); throws(() => l.remove('ñ', 'a b'), 'InvalidCharacterError');
+        assert(!l.contains('ok')); assert(l.contains('ñ'));
+        throws(() => l.replace('', 'a b'), 'SyntaxError'); throws(() => l.replace('a b', ''), 'SyntaxError');
+        eq(mira.takeRecords().length, 9, 'escrituras');
+        "#,
+    );
+}
+
+#[test]
+fn consultas_por_id_y_por_clase() {
+    let (mut w, _) = window();
+    check(
+        &mut w,
+        r#"
+        const $ = (s, r) => (r || document).querySelector(s);
+        const todos = (s, r) => [...(r || document).querySelectorAll(s)].map(e => e.id || e.tagName).join();
+        document.body.innerHTML = '<section id=a><p id=x class="u v">1</p></section><section id=b><span id=x class=u>2</span><i id=y class="v">3</i></section>';
+        const a = $('#a'), b = $('#b'), p = $('p'), s = $('span');
+        // `id` repetido: el primero en orden de arbol que cumpla todo lo demas.
+        eq($('#x'), p); eq($('span#x'), s); eq($('#x.u'), p); eq($('#b #x'), s); eq($('#x', b), s); eq($('b#x'), null);
+        eq($('#x + i').id, 'y'); eq($('#x + em'), null); eq($('#x + #y').id, 'y'); eq(todos('#x'), 'x,x');
+        // La raiz no cuenta, y lo de fuera tampoco.
+        eq($('#a', a), null); eq($('#y', a), null); eq($('#nada'), null); eq($('section #y').id, 'y');
+        eq($('#X'), null); eq($(':scope > #x', b), s); eq($('body #x', b), s, 'ancestros fuera de la raiz');
+        // Cambios despues de la primera consulta.
+        p.id = 'z'; eq($('#x'), s); eq($('#z'), p); p.remove(); eq($('#z'), null); eq($('#z', p), null);
+        a.append(p); eq($('#z'), p); eq($('#z', a), p);
+        // Arbol separado y arbol de sombra.
+        const d = document.createElement('div'); d.innerHTML = '<b id=q></b>';
+        eq($('#q'), null); eq($('#q', d).tagName, 'B'); eq($('#y', d), null);
+        const h = document.createElement('div'); document.body.append(h);
+        const r = h.attachShadow({ mode: 'open' }); r.innerHTML = '<em id=q class=u></em>';
+        eq($('#q'), null); eq($('#q', r).tagName, 'EM'); eq(r.getElementById('q'), $('#q', r)); eq($('#y', r), null);
+        // Solo etiquetas y clases.
+        eq(todos('.u'), 'z,x'); eq(todos('.u.v'), 'z'); eq(todos('P.u'), 'z'); eq(todos('i.v', b), 'y'); eq(todos('.U'), '');
+        eq($('.v').id, 'z'); eq($('.v', b).id, 'y'); eq($('.v', p), null); eq($('.u', r).tagName, 'EM');
+        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'linearGradient'); h.append(svg);
+        eq($('linearGradient'), svg); eq($('lineargradient'), null);
+        "#,
+    );
+}
+
+#[test]
+fn nombres_de_dataset() {
+    let (mut w, _) = window();
+    check(
+        &mut w,
+        r#"
+        const e = document.createElement('div');
+        e.setAttribute('data-a-b', '1'); e.setAttribute('data-x-1', '2'); e.setAttribute('data--y', '3');
+        e.setAttribute('data-ñ-É', '4'); e.setAttribute('data-', '5'); e.setAttribute('data-largo-' + 'n'.repeat(99), '6');
+        const d = e.dataset;
+        eq(d.aB, '1'); eq(d['a-b'], undefined); eq(d.ab, undefined); eq(d['x-1'], '2'); eq(d.x1, undefined);
+        eq(d.Y, '3'); eq(d['-y'], undefined); eq(d['ñÉ'], undefined); eq(d['ñ-É'], '4'); eq(d[''], '5'); eq(d.AB, undefined);
+        eq(d['largo' + '-' + 'n'.repeat(99)], undefined); eq(d['largo-' + 'n'.repeat(99)], undefined);
+        eq(d['largo' + 'N' + 'n'.repeat(98)], '6');
+        eq(d.a, undefined); eq(d.aBc, undefined);
+        "#,
+    );
+}
+
+#[test]
+fn estilo_en_linea_y_su_atributo() {
+    let (mut w, _) = window();
+    check(
+        &mut w,
+        r#"
+        const e = document.createElement('div'), f = document.createElement('div'), s = e.style;
+        s.left = '1px'; eq(s.left, '1px'); eq(e.getAttribute('style'), 'left: 1px;');
+        s.left = '2px'; eq(s.left, '2px'); eq(s.length, 1); eq(e.getAttribute('style'), 'left: 2px;');
+        // Cambiar el atributo manda, aunque el texto ya se hubiera visto en otro elemento.
+        e.setAttribute('style', 'TOP: 3px'); eq(s.left, ''); eq(s.top, '3px'); eq(s.cssText, 'top: 3px;');
+        f.style.top = '3px'; f.style.top = '5px'; eq(s.top, '3px'); eq(f.style.top, '5px');
+        e.setAttribute('style', 'left: 2px;'); eq(s.left, '2px'); eq(s.top, '');
+        e.removeAttribute('style'); eq(s.length, 0); eq(s.left, ''); s.TOP = '1px'; eq(e.getAttribute('style'), null);
+        // Las variables distinguen mayusculas; las propiedades, no.
+        s.setProperty('--Foo', 'a'); s.setProperty('--foo', 'b'); eq(s.getPropertyValue('--Foo'), 'a');
+        eq(s.removeProperty('--Foo'), 'a'); eq(s.getPropertyValue('--foo'), 'b'); eq(s.cssText, '--foo: b;');
+        s.cssText = 'margin: 1px; color: red !important'; eq(s.marginLeft, '1px'); eq(s.getPropertyPriority('COLOR'), 'important');
+        eq(s.removeProperty('Color'), 'red'); eq(s.color, '');
+        s.backgroundImage = 'url(a.png)'; assert(s.backgroundImage.includes('a.png'), 'url'); eq(s.marginTop, '1px');
+        s.setProperty('content', '"x y"'); eq(s.content, '"x y"'); eq(s.content, '"x y"');
+        "#,
+    );
+}
+
+#[test]
+fn estilo_en_linea_cambiado_por_otras_vias() {
+    let (mut w, _) = window();
+    check(
+        &mut w,
+        r#"
+        const $ = i => document.getElementById(i);
+        document.body.innerHTML = '<div id=a></div><div id=caja></div><template id=t><p style="left: 7px"></p></template><iframe id=f></iframe>';
+        const e = $('a'), s = e.style;
+        s.left = '1px'; eq(s.left, '1px');
+        // setAttribute, con otro texto y con el mismo; Attr; quitarlo.
+        e.setAttribute('style', 'left: 2px;'); eq(s.left, '2px');
+        e.setAttribute('style', 'left: 2px;'); eq(s.left, '2px');
+        e.setAttributeNS(null, 'style', 'left: 3px;'); eq(s.left, '3px');
+        e.getAttributeNode('style').value = 'left: 4px;'; eq(s.left, '4px');
+        const n = document.createAttribute('style'); n.value = 'top: 5px'; e.setAttributeNode(n); eq(s.left, ''); eq(s.top, '5px');
+        e.attributes.removeNamedItem('style'); eq(s.top, '');
+        s.top = '6px'; e.toggleAttribute('style'); eq(s.top, ''); eq(s.length, 0);
+        // cloneNode: el clon es otro elemento.
+        s.left = '8px'; const c = e.cloneNode(); eq(c.style.left, '8px'); c.style.left = '9px'; eq(s.left, '8px');
+        s.left = '10px'; eq(c.style.left, '9px'); eq(s.left, '10px');
+        // Lo que crea el analizador.
+        const caja = $('caja');
+        caja.innerHTML = '<b style="left: 1px"></b>'; eq(caja.firstChild.style.left, '1px');
+        caja.innerHTML = '<b style="left: 2px"></b>'; eq(caja.firstChild.style.left, '2px');
+        caja.insertAdjacentHTML('afterbegin', '<i style="top: 3px"></i>'); eq(caja.firstChild.style.top, '3px');
+        const p = $('t').content.firstChild; eq(p.style.left, '7px'); caja.append(p); eq(p.style.left, '7px');
+        // Otra ventana: su script escribe aqui, aqui se escribe en la suya y un nodo se muda.
+        const w2 = $('f').contentWindow, d2 = w2.document;
+        s.left = '11px'; w2.eval("parent.document.getElementById('a').style.left = '12px'"); eq(s.left, '12px');
+        w2.eval("parent.document.getElementById('a').setAttribute('style', 'left: 13px')"); eq(s.left, '13px');
+        w2.CSSStyleDeclaration.prototype.setProperty.call(s, 'left', '14px'); eq(s.left, '14px'); eq(e.getAttribute('style'), 'left: 14px;');
+        d2.body.innerHTML = '<p></p>';
+        const q = d2.body.firstChild, qs = q.style;
+        qs.left = '1px'; eq(qs.left, '1px'); q.setAttribute('style', 'left: 2px'); eq(qs.left, '2px');
+        w2.eval("document.body.firstChild.style.left = '3px'"); eq(qs.left, '3px');
+        document.adoptNode(q); eq(q.style.left, '3px'); q.setAttribute('style', 'left: 4px'); eq(q.style.left, '4px'); eq(qs.left, '4px');
+        q.style.left = '5px'; d2.body.append(q); eq(q.style.left, '5px'); q.style.left = '6px'; eq(qs.left, '6px');
+        "#,
+    );
+}
+
+/// El atajo de `#id` con el indice del documento, desde toda clase de raices y con `id` repetidos
+/// en los que el primero no sirve.
+#[test]
+fn consultas_por_id_desde_otras_raices() {
+    let (mut w, _) = window();
+    check(
+        &mut w,
+        r#"
+        const $ = (s, r) => (r || document).querySelector(s);
+        const todos = (s, r) => [...(r || document).querySelectorAll(s)].map(e => e.id || e.tagName).join();
+        document.body.innerHTML = '<div id=out><p id=k class=first></p></div><div id=in><p id=k></p><b id=c><i id=d></i></b></div>'
+            + '<span id="1x"></span><span id="a.b"></span><span id="ñ"></span><span id="a b"></span><span id="-"></span>';
+        const out = $('#out'), dentro = $('#in'), primero = out.firstChild, segundo = dentro.firstChild, c = $('#c'), d = $('#d');
+        // El primero con ese `id` esta fuera de la raiz, o no cumple el resto.
+        eq($('#k'), primero); eq($('#k', dentro), segundo); eq($('p#k:not(.first)'), segundo); eq($('#in #k'), segundo);
+        eq($('#in > #k'), segundo); eq($('div + div #k'), segundo); eq($('#k', segundo), null); eq($('#k', c), null);
+        // Combinadores, listas y pseudoclases.
+        eq($('#c #d'), d); eq($('#c > #d'), d); eq($('#in > #d'), null); eq($('#in #d'), d); eq($('#d #c'), null);
+        eq($('#nada #d'), null); eq($('#c #nada'), null); eq($(':is(#d, #c)'), c); eq($(':where(#d)'), d);
+        eq($(':not(#out)', document.body), primero); eq($('#in :not(#k)'), c); eq($('#d, #c'), c); eq($('#c, #k'), primero);
+        eq($('#nada, #d'), d); eq($('#k#k'), primero); eq($('#k#c'), null); eq($('#d:first-child'), d);
+        eq($('#d:has(b)'), null); eq($('#c:has(> #d)'), c); eq(todos('#k'), 'k,k'); eq($('#k:nth-child(2)'), null);
+        // `id` con escapes.
+        eq($('#\\31 x').id, '1x'); eq($('#a\\.b').id, 'a.b'); eq($('#\\f1 ').id, 'ñ'); eq($('#ñ').id, 'ñ');
+        eq($('#a\\ b').id, 'a b'); eq($('#\\-').id, '-'); throws(() => $('#1x'), 'SyntaxError');
+        // Un nodo dentro de un arbol de sombra como raiz, y la raiz de sombra.
+        const h = document.createElement('div'); document.body.append(h);
+        const r = h.attachShadow({ mode: 'open' });
+        r.innerHTML = '<div id=w><em id=q></em><p><u id=q2></u></p></div><em id=k></em>';
+        const env = r.querySelector('div');
+        eq($('#q', env).tagName, 'EM'); eq($('#q2', env).tagName, 'U'); eq($('#w #q2', env).tagName, 'U'); eq($('#w', env), null);
+        eq($('#k', env), null); eq($('#k', r).tagName, 'EM'); eq($('#k'), primero); eq($('#d', env), null); eq($('#q', h), null);
+        // Un fragmento y un elemento dentro de el.
+        const f = document.createDocumentFragment(), s = document.createElement('section');
+        s.innerHTML = '<b id=k></b><i id=fi></i>'; f.append(s);
+        eq($('#k', f), s.firstChild); eq($('#fi', f).tagName, 'I'); eq($('#fi', s).tagName, 'I'); eq($('#d', f), null); eq($('#fi'), null);
+        // Un subarbol desconectado, con la raiz del arbol por `id` buscado.
+        const t = document.createElement('div'); t.id = 'k';
+        t.innerHTML = '<section id=s><b id=k></b></section>';
+        eq($('#k', t).tagName, 'B'); eq($('#k', t.firstChild).tagName, 'B'); eq($('#s', t).tagName, 'SECTION');
+        eq($('#s', t.firstChild), null); eq($('#d', t), null); eq($('div#k', t), null); eq($('div#k > section > #k', t).tagName, 'B');
+        // Documentos aparte, HTML y XML.
+        const pd = new DOMParser().parseFromString('<div id=k></div><div><i id=z></i></div>', 'text/html');
+        eq($('#z', pd).tagName, 'I'); eq($('#k', pd).tagName, 'DIV'); eq($('#z'), null); eq($('#z', pd.body.lastChild).tagName, 'I');
+        eq($('#d', pd), null); eq($('#z', pd.body.firstChild), null);
+        const xd = new DOMParser().parseFromString('<r><a id="Z"/><B id="z"/></r>', 'application/xml');
+        eq($('#z', xd).localName, 'B'); eq($('#Z', xd).localName, 'a'); eq($('#z', xd.documentElement).localName, 'B');
+        // El nodo se muda de documento.
+        const z = $('#z', pd); document.body.append(z); eq($('#z'), z); eq($('#z', pd), null);
+        "#,
+    );
+}
+
+/// En modo quirks los `id` no distinguen mayusculas y el atajo no se usa.
+#[test]
+fn consultas_por_id_en_modo_quirks() {
+    let (mut w, _) = window_with(
+        "<html><body><div id=a><p id=Abc></p></div><div id=b><span id=abc></span></div></body></html>",
+        WindowOptions { url: "https://example.test/".into(), ..Default::default() },
+    );
+    check(
+        &mut w,
+        r#"
+        eq(document.compatMode, 'BackCompat');
+        eq(document.querySelector('#abc').tagName, 'P'); eq(document.querySelector('#ABC').tagName, 'P');
+        eq(document.querySelector('#b #ABC').tagName, 'SPAN'); eq(document.querySelectorAll('#abc').length, 2);
+        eq(document.querySelector('#a > #aBC').tagName, 'P'); eq(document.getElementById('ABC'), null);
+        "#,
+    );
+}
+
+/// El bloque guardado se deja si cambia el atributo a mitad de una escritura (un elemento
+/// personalizado que lo observa, un observador), al mudar el elemento de documento y al quitarlo.
+#[test]
+fn estilo_en_linea_cambiado_mientras_se_escribe() {
+    let (mut w, _) = window();
+    check(
+        &mut w,
+        r#"
+        let modo = '';
+        customElements.define('x-s', class extends HTMLElement {
+            static get observedAttributes() { return ['style']; }
+            attributeChangedCallback() {
+                const m = modo; modo = '';
+                if (m === 'anade') this.style.color = 'red';
+                else if (m === 'sustituye') this.setAttribute('style', 'top: 9px');
+                else if (m === 'quita') this.removeAttribute('style');
+                else if (m === 'repone') { const t = this.getAttribute('style'); this.setAttribute('style', 'top: 1px'); this.setAttribute('style', t); }
+                else if (m === 'lee') this.leido = this.style.cssText;
+            }
+        });
+        const x = document.createElement('x-s'); document.body.append(x);
+        const s = x.style;
+        modo = 'anade'; s.left = '1px'; eq(x.getAttribute('style'), 'left: 1px; color: red;'); eq(s.color, 'red'); eq(s.left, '1px');
+        modo = 'sustituye'; s.left = '2px'; eq(x.getAttribute('style'), 'top: 9px'); eq(s.top, '9px'); eq(s.left, ''); eq(s.color, '');
+        modo = 'quita'; s.left = '3px'; eq(x.getAttribute('style'), null); eq(s.left, ''); eq(s.top, ''); eq(s.length, 0);
+        modo = 'repone'; s.left = '4px'; eq(x.getAttribute('style'), 'left: 4px;'); eq(s.left, '4px'); eq(s.top, '');
+        modo = 'lee'; s.left = '5px'; eq(x.leido, 'left: 5px;'); eq(s.left, '5px');
+        s.top = '1px'; x.removeAttribute('style'); eq(s.length, 0); eq(s.top, ''); s.left = '1px'; eq(x.getAttribute('style'), 'left: 1px;');
+        // Otro documento, sin arbol propio: adoptar, cambiar alli, volver.
+        const otro = document.implementation.createHTMLDocument(''), e = document.createElement('div');
+        e.style.left = '1px'; eq(e.style.left, '1px'); otro.adoptNode(e); eq(e.style.left, '1px');
+        e.setAttribute('style', 'left: 2px'); eq(e.style.left, '2px'); otro.body.append(e); e.style.left = '3px'; eq(e.style.left, '3px');
+        eq(e.getAttribute('style'), 'left: 3px;'); document.adoptNode(e); e.setAttribute('style', 'left: 4px'); eq(e.style.left, '4px');
+        // Un observador que escribe: corre al acabar el script.
+        const m = document.createElement('div'); m.id = 'm'; document.body.append(m);
+        m.style.left = '1px';
+        const mo = new MutationObserver(() => { mo.disconnect(); window.visto = m.style.left; m.style.color = 'blue'; });
+        mo.observe(m, { attributes: true });
+        m.style.left = '2px'; eq(m.style.left, '2px');
+        "#,
+    );
+    check(
+        &mut w,
+        "const m = document.getElementById('m'); eq(window.visto, '2px'); eq(m.style.color, 'blue'); eq(m.style.left, '2px'); eq(m.getAttribute('style'), 'left: 2px; color: blue;');",
+    );
+}
+
+/// Con `url()` el bloque depende de la URL base y no se guarda; sin el, cambiarla no lo toca.
+#[test]
+fn estilo_en_linea_y_url_base() {
+    let (mut w, _) = window();
+    check(
+        &mut w,
+        r#"
+        const a = document.createElement('div'), b = document.createElement('div'), c = document.createElement('div');
+        a.setAttribute('style', 'background-image: url(a.png); left: 1px'); b.setAttribute('style', 'left: 1px');
+        c.style.backgroundImage = 'url(a.png)';
+        const antes = [a.style.backgroundImage, b.style.left, c.style.backgroundImage];
+        const base = document.createElement('base'); base.href = 'https://otra.test/d/'; document.head.append(base);
+        const n = document.createElement('div'); n.setAttribute('style', a.getAttribute('style'));
+        eq(a.style.backgroundImage, n.style.backgroundImage); eq(a.style.cssText, n.style.cssText);
+        const m = document.createElement('div'); m.setAttribute('style', c.getAttribute('style'));
+        eq(c.style.backgroundImage, m.style.backgroundImage); eq(a.style.backgroundImage, antes[0]);
+        eq(b.style.left, '1px'); eq(c.style.backgroundImage, antes[2]); b.style.top = '2px'; eq(b.style.cssText, 'left: 1px; top: 2px;');
+        "#,
+    );
+}
+
+/// Un nodo nuevo que ocupa el sitio de otro ya recogido no hereda su bloque.
+#[test]
+fn estilo_en_linea_tras_recoger_nodos() {
+    let (mut w, _) = window();
+    for vuelta in 0..3 {
+        check(
+            &mut w,
+            r#"
+            for (let i = 0; i < 40; i++) { const e = document.createElement('div'); e.style.left = i + 'px'; eq(e.style.left, i + 'px'); }
+            "#,
+        );
+        w.collect_garbage();
+        w.collect_garbage();
+        check(
+            &mut w,
+            &format!(
+                r#"
+                for (let i = 0; i < 80; i++) {{
+                    const e = document.createElement('div'), s = e.style;
+                    eq(s.left, '', 'vuelta {vuelta}'); eq(s.length, 0); eq(s.cssText, '');
+                    if (i % 2) {{ e.setAttribute('style', 'top: ' + i + 'px'); eq(s.top, i + 'px'); eq(s.left, ''); }}
+                }}
+                "#
+            ),
+        );
+        w.collect_garbage();
+    }
+}
+
+/// Lo que se lee tras escribir por el CSSOM es lo que da analizar de nuevo el atributo.
+#[test]
+fn estilo_en_linea_leido_como_reanalizado() {
+    let (mut w, _) = window();
+    // Un paso por tarea: con el recolector forzado todos juntos pasan del presupuesto.
+    check(
+        &mut w,
+        r#"
+        globalThis.e = document.createElement('div'); globalThis.s = e.style;
+        const nombres = ['margin', 'margin-top', 'margin-right', 'margin-bottom', 'margin-left', 'padding', 'padding-left', 'border',
+            'border-top', 'border-top-width', 'border-top-style', 'border-top-color', 'border-color', 'border-width', 'border-left',
+            'border-radius', 'color', 'background', 'background-color', 'background-image', 'background-position', 'font', 'font-size',
+            'font-family', 'font-weight', 'line-height', 'flex', 'flex-grow', 'flex-basis', 'grid-area', 'grid-row-start', 'overflow',
+            'overflow-x', 'inset', 'top', 'left', 'gap', 'row-gap', 'place-items', 'align-items', 'transition', 'transition-duration',
+            'animation', 'animation-name', 'text-decoration', 'list-style', 'outline', '--v', '--w', '--Foo', '--vacia', 'width',
+            'height', 'min-width', 'transform', 'content', 'opacity', 'z-index', 'display', 'columns', 'column-count', 'box-shadow'];
+        const pasos = [
+            ['margin', '1px 2px'], ['margin-left', '3px', 'important'], ['margin', '5px', 'important'], ['margin-top', '1em'],
+            ['border', '1px solid red'], ['border-color', 'blue green'], ['border-top-width', 'thick'], ['border', 'none'],
+            ['padding', 'calc(1px + 2px) 3%'], ['background', 'url(a.png) no-repeat left top / 10px 20px, linear-gradient(red, blue)'],
+            ['background-color', '#abc'], ['background', 'red'], ['font', 'italic bold 12px/1.5 "Times New Roman", serif'],
+            ['line-height', 'normal'], ['--v', '  1px  2px '], ['--w', '{a:b; c}'], ['--Foo', '"x;y"'], ['--vacia', ' '],
+            ['margin', 'var(--v)'], ['margin-top', '4px'], ['border-top', 'var(--w) dashed'], ['padding', 'var(--v)', 'important'],
+            ['padding-left', '1px'], ['width', 'basura'], ['width', 'calc(100% - 2em)'], ['height', '-1px'], ['color', 'rgb(1,2,3)'],
+            ['color', 'no-es-color'], ['color', 'currentColor', 'important'], ['flex', '1 1 0%'], ['flex', 'none'],
+            ['overflow', 'hidden auto'], ['inset', '0'], ['gap', '1px 2px'], ['place-items', 'center'], ['border-radius', '1px 2px / 3px'],
+            ['content', '"a\\"b"'], ['content', '"\\a "'], ['transform', 'translate(1px, 2px) rotate(3deg)'], ['opacity', '50%'],
+            ['z-index', '2.5'], ['grid-area', '1 / 2 / 3 / 4'], ['transition', 'opacity 1s ease-in 2s, left .5s'],
+            ['animation', 'x 1s linear infinite'], ['text-decoration', 'underline wavy red'], ['list-style', 'square inside'],
+            ['outline', '2px dotted'], ['columns', '2 10em'], ['box-shadow', '1px 2px 3px red inset, 0 0 1px'],
+            ['margin-top', ''], ['margin', ''], ['border', ''], ['background', 'inherit'], ['font', 'var(--Foo)'],
+            ['font-size', '2em'], ['overflow', 'var(--nada, visible)'], ['margin', 'initial'], ['width', 'revert-layer'],
+            ['font-family', 'a b, "c,d"'], ['all', 'unset'], ['margin', '1px'], ['all', 'var(--v)'], ['top', '1px'],
+        ];
+        const fallos = [];
+        const comparar = paso => {
+            const f = document.createElement('div');
+            if (e.hasAttribute('style')) f.setAttribute('style', e.getAttribute('style'));
+            const t = f.style;
+            if (s.cssText !== t.cssText) fallos.push(paso + ' cssText: ' + s.cssText.slice(0, 200) + ' | ' + t.cssText.slice(0, 200));
+            if (s.length !== t.length) fallos.push(paso + ' length: ' + s.length + ' | ' + t.length);
+            for (let i = 0; i < s.length; i++) if (s[i] !== t[i]) { fallos.push(paso + ' item ' + i + ': ' + s[i] + ' | ' + t[i]); break; }
+            for (const n of nombres) {
+                const a = s.getPropertyValue(n) + '/' + s.getPropertyPriority(n), b = t.getPropertyValue(n) + '/' + t.getPropertyPriority(n);
+                if (a !== b) fallos.push(paso + ' ' + n + ': [' + a + '] | [' + b + ']');
+            }
+        };
+        globalThis.pasos = pasos.length;
+        globalThis.paso = i => {
+            const [n, v, p] = pasos[i];
+            s.setProperty(n, v, p || '');
+            comparar(n + '=' + v);
+        };
+        globalThis.suelto = i => {
+            const [n, v, p] = pasos[i];
+            s.cssText = ''; s.setProperty(n, v, p || ''); comparar('solo ' + n + '=' + v);
+            s.setProperty('margin-left', '7px'); comparar('tras ' + n + ' margin-left');
+            s.removeProperty('margin-left'); comparar('sin margin-left tras ' + n);
+        };
+        globalThis.fin = () => assert(!fallos.length, fallos.length + ' diferencias: ' + fallos.slice(0, 12).join(' ;; '));
+        globalThis.vaciar = () => { s.cssText = ''; comparar('vacio'); };
+        "#,
+    );
+    let pasos: usize = js(&mut w, "String(pasos)").parse().expect("numero");
+    for i in 0..pasos {
+        check(&mut w, &format!("paso({i})"));
+    }
+    check(&mut w, "vaciar()");
+    for i in 0..pasos {
+        check(&mut w, &format!("suelto({i})"));
+    }
+    check(&mut w, "fin()");
 }
 
 /// Nombres y valores ASCII cortos, largos, fuera de ASCII y que no son cadenas: el mismo resultado

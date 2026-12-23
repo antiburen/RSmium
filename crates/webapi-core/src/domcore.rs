@@ -569,6 +569,10 @@ pub fn remove_attribute(cx: &Cx, rt: &mut Runtime, el: NodeId, ns: Option<rsm_do
 
 fn attribute_changed(cx: &Cx, rt: &mut Runtime, el: NodeId, local: &str, ns: Option<rsm_dom::Atom>, old: Option<&str>) -> Res<()> {
     if ns.is_none() {
+        if local == "style" {
+            // Lo analizado de este elemento deja de valer con cualquier escritura del atributo.
+            cx.ex.inline_styles.borrow_mut().remove(&el);
+        }
         cx.with_host(|h, d| h.attribute_changed(d, el, local, old));
     }
     // El atributo manda sobre los elementos que puso el script (`ariaLabelledByElements`...).

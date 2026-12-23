@@ -522,6 +522,12 @@ impl DeclarationBlock {
 
     /// `cssText`: agrupa en shorthands las longhands que pueden expresarse juntas.
     pub fn css_text(&self) -> String {
+        self.css_text_checked().0
+    }
+
+    /// [`Self::css_text`], y si al analizar ese texto salen las mismas declaraciones en el mismo
+    /// orden: no se omitio ninguna y ninguna abreviatura las junto en otro sitio.
+    pub fn css_text_checked(&self) -> (String, bool) {
         let _specified = Specified::begin();
         thread_local! {
             static CONTAINING: HashMap<LonghandId, Vec<ShorthandId>> = {
@@ -549,6 +555,8 @@ impl DeclarationBlock {
             let same = |d: &&Declaration| wide(d).is_some_and(|w| w.1 == *k && w.2 == *important);
             self.decls.len() >= all_count && self.decls.iter().filter(same).count() == all_count
         });
+        // Cuantas declaraciones van escritas en su orden, y si siguen todas en el.
+        let (mut at, mut ordered) = (0, all.is_none());
         if let Some((_, k, important)) = all {
             out.push_str(&format!("all: {}{};", k.as_str(), if important { " !important" } else { "" }));
             done.extend(self.decls.iter().filter_map(wide).filter(|w| w.1 == k).map(|w| w.0));
@@ -566,9 +574,11 @@ impl DeclarationBlock {
             out.push_str(value);
             out.push_str(if important { " !important;" } else { ";" });
         };
-        for d in &self.decls {
+        for (i, d) in self.decls.iter().enumerate() {
             let l = match &d.id {
                 DeclId::Custom(n) => {
+                    ordered &= i == at;
+                    at += 1;
                     let mut v = String::new();
                     d.value.write(&mut v);
                     emit(n, &v, d.important);
@@ -587,19 +597,28 @@ impl DeclarationBlock {
             });
             match group {
                 Some((s, v)) => {
+                    let parts = s.longhands();
+                    ordered &= self
+                        .decls
+                        .get(at..at + parts.len())
+                        .is_some_and(|next| next.iter().zip(parts).all(|(n, p)| n.id == DeclId::Longhand(*p) && n.important == d.important));
+                    at += parts.len();
                     emit(s.name(), &v, d.important);
                     done.extend_from_slice(s.longhands());
                 }
                 None => {
                     let mut v = String::new();
                     d.value.write(&mut v);
+                    ordered &= i == at && !v.is_empty();
+                    at += 1;
                     if !v.is_empty() {
                         emit(l.name(), &v, d.important);
                     }
                 }
             }
         }
-        out
+        ordered &= at == self.decls.len();
+        (out, ordered)
     }
 }
 

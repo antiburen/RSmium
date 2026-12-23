@@ -5,6 +5,7 @@ use crate::heap::*;
 use crate::object::*;
 use crate::runtime::*;
 use crate::value::*;
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -81,6 +82,14 @@ pub struct RealmId(pub(crate) u16, pub(crate) u16);
 /// soltados se reutilizan; la generacion que lleva distingue la clase de la que estuvo antes.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct ClassId(pub(crate) u32);
+
+/// El nombre de una propiedad para los ganchos del anfitrion, sin copiarlo si es ASCII.
+fn name_text(s: &crate::strings::Str) -> Cow<'_, str> {
+    match s.view() {
+        crate::strings::View::L1(b) if b.is_ascii() => String::from_utf8_lossy(b),
+        _ => Cow::Owned(s.to_string()),
+    }
+}
 
 type NamedGet = Rc<dyn Fn(&mut Runtime, u64, &str) -> Result<Option<Value>, Value>>;
 type NamedSet = Rc<dyn Fn(&mut Runtime, u64, &str, Value) -> Result<bool, Value>>;
@@ -1850,8 +1859,8 @@ impl Runtime {
             },
             PropKey::Str(s) => match c.named_get.clone() {
                 Some(f) => {
-                    let name = self.s(s).to_string();
-                    f(self, data, &name)?
+                    let name = self.s(s);
+                    f(self, data, &name_text(&name))?
                 }
                 None => None,
             },
@@ -1898,8 +1907,8 @@ impl Runtime {
             },
             PropKey::Str(s) => match c.named_set.clone() {
                 Some(f) => {
-                    let name = self.s(s).to_string();
-                    f(self, data, &name, v)
+                    let name = self.s(s);
+                    f(self, data, &name_text(&name), v)
                 }
                 None => Ok(false),
             },
@@ -1918,8 +1927,8 @@ impl Runtime {
         let Some(c) = self.class_ref(class) else { return Ok(true) };
         match (key, c.named_delete.clone()) {
             (PropKey::Str(s), Some(f)) => {
-                let name = self.s(s).to_string();
-                f(self, data, &name)
+                let name = self.s(s);
+                f(self, data, &name_text(&name))
             }
             _ => Ok(true),
         }

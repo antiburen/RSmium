@@ -1303,3 +1303,23 @@ fn csp_meta_added_by_a_script_applies_to_what_the_engine_loads() {
         assert!(logs.contains(&directive), "{directive}: {logs:?}");
     }
 }
+
+/// Lo que la CSP niega del atributo `style` no se lee por `el.style`, aunque antes se hubiera
+/// leido por el CSSOM en el mismo elemento.
+#[test]
+fn csp_blocked_style_is_not_read_through_the_cssom() {
+    let mut t = Test::scripted();
+    t.headers = vec![("Content-Security-Policy".into(), "style-src-attr 'none'".into())];
+    t.load(
+        "<!DOCTYPE html><div id=a></div><div id=b style='height: 9px'></div><script>
+        const a = document.getElementById('a'), b = document.getElementById('b'), s = a.style, o = [];
+        o.push(b.style.height, b.style.length);
+        s.width = '1px'; o.push(s.width, s.width);
+        a.setAttribute('style', 'width: 2px'); o.push(s.width, s.length, s.cssText);
+        s.width = '3px'; o.push(s.width, a.getAttribute('style'));
+        b.style.width = '4px'; o.push(b.style.height, b.style.width);
+        console.log('leido ' + o.join('|'));</script>",
+    );
+    let logs = t.logs();
+    assert!(logs.contains(&"leido |0|1px|1px||0||3px|width: 3px;||4px"), "{logs:?}");
+}

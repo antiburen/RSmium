@@ -23,6 +23,9 @@ pub struct Extras {
     /// Selectores ya analizados por `matches`, `closest` y `querySelector*` (las bibliotecas
     /// repiten los mismos miles de veces). Se vacia entera al llenarse.
     pub selectors: RefCell<HashMap<Box<str>, Option<Rc<rsm_css::SelectorList>>>>,
+    /// Bloques `style` ya analizados, por elemento, con el texto del que salen y el modo
+    /// (`quirks`): leer y escribir `element.style` en una animacion no reanaliza el atributo.
+    pub inline_styles: RefCell<HashMap<NodeId, (String, bool, Rc<rsm_css::DeclarationBlock>)>>,
     /// Instantes (ms desde el origen) en que el documento paso a `interactive` y a `complete`.
     pub interactive: Cell<f64>,
     pub complete: Cell<f64>,
