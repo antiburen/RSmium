@@ -358,8 +358,10 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
   `sendBeacon`, `WebSocket` y los módulos JSON, con `securitypolicyviolation`. Cada redirección la comprueba el
   navegador antes de conectar con su destino, con las políticas de las cabeceras y las del renderer (las de
   `<meta>`), también en `no-cors`, en las balizas y en las `keepalive` de un documento retirado; el aviso solo lleva
-  el origen del destino. Pendiente: la CSP propia del script de un worker (CSP3: los de red usan la de su
-  respuesta, los de `blob:` y `data:` heredan); hoy heredan la de la página, que es más estricto. `EventSource`: sin
+  el origen del destino. Un worker de red se rige por la CSP de la respuesta de su script y los de
+  `blob:` y `data:` heredan la de la página. El navegador vuelve a comprobar la `connect-src` de cada WebSocket con las
+  cabeceras de quien lo abre (documento, worker, `SharedWorker` o service worker), no con lo que diga el renderer; las
+  políticas de `<meta>` solo las aplica el renderer. `EventSource`: sin
   reintento tras un 5xx (como la especificación: cualquier respuesta que no sea 200 `text/event-stream` cierra),
   `window.stop()` no lo cierra y sus eventos no se crean en el reino de la ventana que lo contiene si es de un marco.
 - `BroadcastChannel` y Web Locks (`navigator.locks`, solo en contextos seguros) existen en la ventana y en los workers

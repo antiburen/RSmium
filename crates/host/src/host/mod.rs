@@ -3173,10 +3173,19 @@ impl Processes {
                     let _ = self.send(host_id, reply_err(NetErrorCode::Failed));
                 }
             }
-            B::WsOpen { doc, socket, url, protocols, .. } => {
+            B::WsOpen { doc, socket, worker, url, protocols, .. } => {
                 let Some(ctx) = &p.ctx else { return };
                 let Some(h) = self.hosts.get(&host_id) else { return };
-                if self.shared.policies(page).is_some_and(|csp| !crate::csp::socket_allowed(&csp, &url, &ctx.url)) {
+                // La `connect-src` de quien lo abre: el renderer ya la mira, pero no es de fiar.
+                let own = ctx.network_url().unwrap_or_else(|| ctx.url.clone());
+                let lists = match self.shared.policies(page) {
+                    Some(csp) => crate::csp::lists(&csp, rsm_protocol::Destination::Empty, Vec::new()),
+                    None => {
+                        let request = (worker, url.as_str(), rsm_protocol::Destination::Empty, rsm_protocol::RequestMode::NoCors);
+                        p.tree.workers.lists((doc, &p.tree.csp, &own), request, Vec::new()).0
+                    }
+                };
+                if !crate::csp::socket_allowed(&lists, &url, &own) {
                     sockets::refuse(&h.chan, page, doc, socket);
                     return;
                 }

@@ -149,10 +149,9 @@ pub(crate) fn allowed(lists: &[Vec<String>], url: &Url, own: &Url) -> bool {
     rsm_webapi::csp_redirect_allowed(lists, url, own)
 }
 
-/// Un WebSocket a `url` contra el `connect-src` de las cabeceras `headers`.
-pub(crate) fn socket_allowed(headers: &[String], url: &str, own: &Url) -> bool {
-    let lists = lists(headers, Destination::Empty, Vec::new());
-    lists.is_empty() || Url::parse(url).is_ok_and(|u| allowed(&lists, &u, own))
+/// Un WebSocket a `url` contra las listas `connect-src` de quien lo abre.
+pub(crate) fn socket_allowed(lists: &[Vec<String>], url: &str, own: &Url) -> bool {
+    lists.is_empty() || Url::parse(url).is_ok_and(|u| allowed(lists, &u, own))
 }
 
 /// Comprobacion de las redirecciones de una peticion. Al negar deja en `blocked` solo el origen
@@ -308,6 +307,24 @@ mod tests {
 
     fn u(s: &str) -> Url {
         Url::parse(s).unwrap()
+    }
+
+    /// Como Chrome: `'self'` admite el WebSocket del mismo servidor, cifrado o, desde un
+    /// documento `http:`, sin cifrar.
+    #[test]
+    fn self_admits_websockets_of_the_same_site() {
+        let connect = lists(&["connect-src 'self'".to_string()], Destination::Empty, Vec::new());
+        for (own, url, ok) in [
+            ("http://a.test/p", "ws://a.test/s", true),
+            ("http://a.test/p", "wss://a.test/s", true),
+            ("https://a.test/p", "wss://a.test/s", true),
+            ("http://a.test:8000/p", "ws://a.test:8000/s", true),
+            ("https://a.test/p", "ws://a.test/s", false),
+            ("https://a.test/p", "wss://b.test/s", false),
+            ("http://a.test:8000/p", "ws://a.test:9000/s", false),
+        ] {
+            assert_eq!(socket_allowed(&connect, url, &u(own)), ok, "{own} {url}");
+        }
     }
 
     /// Lo que no cae en `default-src` tambien queda negado.

@@ -785,7 +785,7 @@ impl Doc {
         }
         for op in q.ws {
             match op {
-                script::WsOp::Open(id, r) => host.ws_open(id as u32, &r.url, &r.protocols),
+                script::WsOp::Open(id, r) => host.ws_open(id as u32, r.worker, &r.url, &r.protocols),
                 script::WsOp::Send(id, d) => match d {
                     w::WsData::Text(s) => host.ws_send(id as u32, false, s.into_bytes()),
                     w::WsData::Binary(b) => host.ws_send(id as u32, true, b),

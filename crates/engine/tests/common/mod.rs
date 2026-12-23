@@ -211,7 +211,7 @@ impl Host for Fake {
     fn preconnect(&mut self, origin: &str, dns_only: bool, anonymous: bool) {
         self.preconnects.push((origin.into(), dns_only, anonymous));
     }
-    fn ws_open(&mut self, socket: u32, url: &str, protocols: &[String]) {
+    fn ws_open(&mut self, socket: u32, _worker: u32, url: &str, protocols: &[String]) {
         self.sockets.push(WsCall::Open { socket, url: url.into(), protocols: protocols.to_vec() });
     }
     fn ws_send(&mut self, socket: u32, binary: bool, data: Vec<u8>) {

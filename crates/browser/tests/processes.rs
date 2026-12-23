@@ -1293,16 +1293,16 @@ fn hostile_main() -> ! {
             // segunda, por mucho que tarde (con un puerto cerrado, si la segunda llegaba despues
             // del fallo de la primera ya no era repetida y nadie expulsaba al renderer).
             let url = format!("ws://127.0.0.1:{port2}/");
-            let open = |socket| ToBrowser::WsOpen { page, doc, socket, url: url.clone(), protocols: vec![] };
+            let open = |socket| ToBrowser::WsOpen { page, doc, socket, worker: 0, url: url.clone(), protocols: vec![] };
             send(&open(1));
             send(&open(1));
         }
         "ws_ajeno" => {
             // Abrir en un documento que no existe, o una orden con codigo de cierre invalido.
-            send(&ToBrowser::WsOpen { page, doc: doc + 7, socket: 1, url: "ws://127.0.0.1:1/".into(), protocols: vec![] });
+            send(&ToBrowser::WsOpen { page, doc: doc + 7, socket: 1, worker: 0, url: "ws://127.0.0.1:1/".into(), protocols: vec![] });
         }
         "sockets" => {
-            let open = |socket, url: &str| ToBrowser::WsOpen { page, doc, socket, url: url.into(), protocols: vec!["chat".into()] };
+            let open = |socket, url: &str| ToBrowser::WsOpen { page, doc, socket, worker: 0, url: url.into(), protocols: vec!["chat".into()] };
             send(&open(1, &format!("ws://127.0.0.1:{port2}/eco")));
             // Sin cifrar hacia un host que no es la propia maquina, y un esquema que no es de WebSocket.
             send(&open(2, "ws://publico.invalid/x"));

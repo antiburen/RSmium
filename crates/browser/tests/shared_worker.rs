@@ -132,7 +132,7 @@ fn fake_main() -> ! {
                         send(&w.fetch(page, 11, &format!("{origin}/x?dentro-{name}"), Destination::Empty, 0));
                         send(&w.fetch(page, 12, &format!("{other}/x?fuera-{name}"), Destination::Empty, 0));
                         let url = format!("{}/ws-{name}", other.replace("http:", "ws:"));
-                        send(&ToBrowser::WsOpen { page, doc, socket: 3, url, protocols: Vec::new() });
+                        send(&ToBrowser::WsOpen { page, doc, socket: 3, worker: 0, url, protocols: Vec::new() });
                     }
                     _ => {}
                 }
@@ -211,7 +211,7 @@ fn hostile(send: &impl Fn(&ToBrowser) -> bool, page: u32, w: &Fake) {
     }
     for (socket, base) in [(1, &other), (2, &own)] {
         let url = format!("{}ws-{socket}", base.replace("http:", "ws:"));
-        send(&ToBrowser::WsOpen { page, doc: w.doc, socket, url, protocols: Vec::new() });
+        send(&ToBrowser::WsOpen { page, doc: w.doc, socket, worker: 0, url, protocols: Vec::new() });
     }
 }
 

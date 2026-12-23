@@ -1631,7 +1631,7 @@ pub fn pump(cx: &Cx) -> bool {
             }
             Up::WsOpen(wid, req) => {
                 let alive = cx.wk.parent.borrow().as_ref().and_then(|p| p.workers.get(&id)).is_some_and(|h| !h.shared.closing.load(Ordering::SeqCst));
-                let sid = if alive { cx.host().ws_open(req) } else { None };
+                let sid = if alive { cx.host().ws_open(crate::host::WsOpen { worker: id, ..req }) } else { None };
                 let mut slot = cx.wk.parent.borrow_mut();
                 let Some(p) = slot.as_mut() else { continue };
                 match sid {

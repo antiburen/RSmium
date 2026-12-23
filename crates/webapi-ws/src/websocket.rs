@@ -213,7 +213,7 @@ fn construct(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         fail_later(cx, rt, obj);
         return Ok(obj);
     }
-    let id = cx.host().ws_open(WsOpen { url: url.as_str().to_string(), protocols });
+    let id = cx.host().ws_open(WsOpen { worker: 0, url: url.as_str().to_string(), protocols });
     match id {
         Some(id) => {
             with_ws(cx, d, |w| w.id = Some(id));

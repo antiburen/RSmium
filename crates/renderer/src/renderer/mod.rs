@@ -440,8 +440,8 @@ impl EngineHost for PageCtx {
     fn preconnect(&mut self, url: &str, dns_only: bool, anonymous: bool) {
         self.out.push(ToBrowser::Preconnect { page: self.id, doc: self.doc, url: url.into(), dns_only, anonymous });
     }
-    fn ws_open(&mut self, socket: u32, url: &str, protocols: Vec<String>) {
-        self.out.push(ToBrowser::WsOpen { page: self.id, doc: self.doc, socket, url: url.into(), protocols });
+    fn ws_open(&mut self, socket: u32, worker: u32, url: &str, protocols: Vec<String>) {
+        self.out.push(ToBrowser::WsOpen { page: self.id, doc: self.doc, socket, worker, url: url.into(), protocols });
     }
     fn ws_send(&mut self, socket: u32, binary: bool, data: Vec<u8>) {
         // `send` no admite mas de lo que el protocolo deja mandar (`limits::MAX_WS_SEND`).

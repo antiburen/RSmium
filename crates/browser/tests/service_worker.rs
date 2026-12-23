@@ -7,7 +7,7 @@
 use rsm_idb::tlv::{Item, Stream, frame};
 use rsm_net::cookies::SiteRule;
 use rsm_net::{Client, Config, Proxy, Request};
-use rsm_protocol::{Bytes, ConsoleLevel, ToBrowser, ToRenderer};
+use rsm_protocol::{Bytes, CacheMode, ConsoleLevel, Credentials, Destination, RedirectMode, ReferrerPolicy, RequestMode, ToBrowser, ToRenderer};
 use rsm_sys::sandbox;
 use rsm_url::Url;
 use rsmium::host::fonts::FontShare;
@@ -509,6 +509,11 @@ fn route(path: &str, state: &Mutex<Served>) -> (&'static str, &'static str, &'st
         "/sw/ciclo.js" => js(SW_CICLO),
         "/sw/dep.js" => js("self.dep = 1;"),
         "/sw/vacio.js" => js(""),
+        // Para los WebSocket de un renderer hostil: cada uno con su `connect-src`.
+        "/sw/ws-doc" => ("200 OK", "text/html", "Content-Security-Policy: connect-src 'self'\r\n", String::new()),
+        "/sw/ws-worker.js" => ("200 OK", "text/javascript", "Content-Security-Policy: connect-src ws://localhost:*\r\n", String::new()),
+        "/sw/ws-limpio.js" => js(""),
+        "/sw/ws-sw.js" => ("200 OK", "text/javascript", "Content-Security-Policy: connect-src 'self'\r\n", String::new()),
         "/sw/version.js" => {
             let mut s = state.lock().unwrap();
             s.versions += 1;
@@ -1149,6 +1154,7 @@ fn hostile_main() -> ! {
     let report = |text: String| send(&ToBrowser::Console { page, doc, level: ConsoleLevel::Log, message: text, source: String::new(), line: 0 });
     let register = |script: &str| message(vec![n(300), n(1), Item::str(script), Item::Null, Item::str("classic"), Item::str("imports")]);
     match scenario.as_str() {
+        "websocket" => hostile_sockets(&send, &|| chan.recv().ok(), (page, doc), &port),
         "sin_opcion" | "hilo_propio" => {
             sw(0, register(&format!("http://127.0.0.1:{port}/sw/vacio.js")));
         }
@@ -1187,6 +1193,98 @@ fn hostile_main() -> ! {
     }
     while chan.recv().is_ok() {}
     std::process::exit(0);
+}
+
+/// Abre WebSockets que sus politicas niegan, sin mirarlas: como el documento, como sus workers y
+/// como la pagina oculta de su service worker. Cuando todos han fallado (los permitidos, porque el
+/// servidor no habla WebSocket), lo dice.
+fn hostile_sockets(send: &dyn Fn(&ToBrowser) -> bool, recv: &dyn Fn() -> Option<Vec<u8>>, (page, doc): (u32, u64), port: &str) {
+    let open = |page, doc, socket, worker, host: &str, path: &str| {
+        let url = format!("ws://{host}:{port}/{path}");
+        send(&ToBrowser::WsOpen { page, doc, socket, worker, url, protocols: Vec::new() });
+    };
+    let script = |request: u64, path: &str, worker: u32| {
+        send(&ToBrowser::Fetch {
+            page,
+            doc,
+            request: request as rsm_protocol::RequestId,
+            url: format!("http://127.0.0.1:{port}{path}"),
+            method: "GET".into(),
+            headers: Vec::new(),
+            body: None,
+            destination: Destination::Worker,
+            mode: RequestMode::SameOrigin,
+            credentials: Credentials::SameOrigin,
+            cache: CacheMode::NoStore,
+            redirect: RedirectMode::Follow,
+            referrer_policy: ReferrerPolicy::Default,
+            keepalive: false,
+            csp_src: Vec::new(),
+            worker,
+            paced: false,
+        });
+    };
+    open(page, doc, 1, 0, "localhost", "doc-ajeno");
+    open(page, doc, 2, 0, "127.0.0.1", "doc-propio");
+    script(1, "/sw/ws-worker.js", 5);
+    script(2, "/sw/ws-limpio.js", 6);
+    let (mut scripts, mut failed) = (0, 0);
+    while let Some(b) = recv() {
+        match ToRenderer::decode(&b) {
+            Ok(ToRenderer::Ping { seq }) => _ = send(&ToBrowser::Pong { seq }),
+            Ok(ToRenderer::NetEnd { .. }) => {
+                scripts += 1;
+                if scripts == 2 {
+                    // La politica de cada worker es la de su respuesta, mas estrecha o mas
+                    // ancha que la del documento; uno que no existe tiene la del documento.
+                    open(page, doc, 3, 5, "localhost", "w5-suyo");
+                    open(page, doc, 4, 5, "127.0.0.1", "w5-fuera");
+                    open(page, doc, 5, 6, "localhost", "w6-libre");
+                    open(page, doc, 6, 99, "localhost", "w99-ajeno");
+                    let url = format!("http://127.0.0.1:{port}/sw/ws-sw.js");
+                    let register = message(vec![n(300), n(1), Item::str(&url), Item::Null, Item::str("classic"), Item::str("imports")]);
+                    send(&ToBrowser::ServiceWorker { page, doc, ctx: 0, data: Bytes(register) });
+                }
+            }
+            // La pagina oculta del service worker, en este mismo proceso.
+            Ok(ToRenderer::StartServiceWorker { page, doc, .. }) => {
+                open(page, doc, 1, 0, "localhost", "sw-ajeno");
+                open(page, doc, 2, 0, "127.0.0.1", "sw-propio");
+            }
+            Ok(ToRenderer::WsFailed { .. }) => {
+                failed += 1;
+                if failed == 8 {
+                    let message = "respuesta ws".into();
+                    send(&ToBrowser::Console { page, doc, level: ConsoleLevel::Log, message, source: String::new(), line: 0 });
+                }
+            }
+            Ok(_) => {}
+            Err(_) => std::process::exit(7),
+        }
+    }
+    std::process::exit(0);
+}
+
+#[test]
+fn the_browser_judges_websockets_with_the_policy_of_whoever_opens_them() {
+    let (port, served) = server();
+    let env = vec![("RSM_HOSTIL_SW".into(), "websocket".into()), ("RSM_HOSTIL_SW_PORT".into(), port.to_string().into())];
+    let mut p = config("hostile_sw_entry", Some(ServiceWorkerTimeouts::default()), env);
+    let page = load(&mut p, &net(false), &format!("http://127.0.0.1:{port}/sw/ws-doc"));
+    let end = Instant::now() + Duration::from_secs(60);
+    while !p.console(page).iter().any(|l| l.contains("respuesta ws")) {
+        p.wait(Duration::from_millis(20));
+        p.poll(&mut Vec::new());
+        assert!(p.violations.is_empty() && Instant::now() < end, "violaciones: {:?}", p.violations);
+    }
+    let log = served.lock().unwrap().log.clone();
+    let asked: Vec<&str> = log.iter().map(|(path, _)| path.as_str()).collect();
+    for path in ["/doc-propio", "/w5-suyo", "/w6-libre", "/sw-propio"] {
+        assert!(asked.contains(&path), "{path}: {asked:?}");
+    }
+    for path in ["/doc-ajeno", "/w5-fuera", "/w99-ajeno", "/sw-ajeno"] {
+        assert!(!asked.contains(&path), "{path}: {asked:?}");
+    }
 }
 
 /// Carga `path` en un renderer hostil y espera a que lo expulsen (`Ok`) o diga algo (`Err`).

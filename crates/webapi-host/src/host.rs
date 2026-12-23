@@ -375,6 +375,8 @@ pub type WsId = u64;
 /// Conexion WebSocket que la pagina quiere abrir (`ws:` o `wss:`, sin fragmento).
 #[derive(Clone, Debug)]
 pub struct WsOpen {
+    /// El worker que la abre (0, el documento): el navegador la juzga con su `connect-src`.
+    pub worker: u32,
     pub url: String,
     pub protocols: Vec<String>,
 }

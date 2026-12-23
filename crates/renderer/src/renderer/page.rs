@@ -676,8 +676,8 @@ impl e::Host for Bridge<'_> {
         let cut = |s: &str, max: usize| s.chars().take(max).collect::<String>();
         self.0.console(level, &cut(message, 4096), &cut(source, 1024), line);
     }
-    fn ws_open(&mut self, socket: u32, url: &str, protocols: &[String]) {
-        self.0.ws_open(socket, url, protocols.to_vec());
+    fn ws_open(&mut self, socket: u32, worker: u32, url: &str, protocols: &[String]) {
+        self.0.ws_open(socket, worker, url, protocols.to_vec());
     }
     fn ws_send(&mut self, socket: u32, binary: bool, data: Vec<u8>) {
         self.0.ws_send(socket, binary, data);

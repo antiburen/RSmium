@@ -515,8 +515,8 @@ pub trait Host {
     }
     /// Abre el WebSocket `socket` (numero unico en el documento). Lo que llegue de el entra
     /// con [`crate::Page::ws_notice`].
-    fn ws_open(&mut self, socket: u32, url: &str, protocols: &[String]) {
-        let _ = (socket, url, protocols);
+    fn ws_open(&mut self, socket: u32, worker: u32, url: &str, protocols: &[String]) {
+        let _ = (socket, worker, url, protocols);
     }
     fn ws_send(&mut self, socket: u32, binary: bool, data: Vec<u8>) {
         let _ = (socket, binary, data);

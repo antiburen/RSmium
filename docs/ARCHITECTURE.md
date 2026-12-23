@@ -177,6 +177,9 @@ worker --Up::Ws*--> page (dispatches by identifier) --> same as above
   limits (connections per page, per origin and in total, send rate, queues bounded in bytes, and received messages of up to 128 MiB, in
   parts over the IPC). Every message coming back carries the document: anything from an earlier one is discarded. Navigating, closing the tab or
   the renderer dying aborts its connections.
+- Each request to open says which worker asks (0, the document) and the browser applies the `connect-src` of its headers:
+  the document's, a network worker's script response, the service worker's or `SharedWorker`'s script. The renderer
+  already checks it; the browser does not rely on that. Policies from `<meta>` are only applied by the renderer.
 - `rsm_net::ws` is the client (RFC 6455 over HTTP/1.1); `wsframe` holds the frames and messages, pure and tested with
   hostile inputs. A worker asks the page that created it for its connections, as it does with `fetch`.
 - `EventSource` has no path of its own: it is written in JavaScript (`webapi-ws/eventsource.js`) on top of `fetch` with a streaming body,

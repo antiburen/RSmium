@@ -495,7 +495,7 @@ wire_enum! {
         SharedWorkerClosed = 701 { page: PageId, doc: DocumentId, failed: bool },
         /// Abre el WebSocket `socket` (numero que elige el renderer, unico en la pagina). La
         /// conexion la hace el navegador, que comprueba origen, contenido mixto y red local.
-        WsOpen = 100 { page: PageId, doc: DocumentId, socket: u32, url: String, protocols: Vec<String> },
+        WsOpen = 100 { page: PageId, doc: DocumentId, socket: u32, worker: u32, url: String, protocols: Vec<String> },
         WsSend = 101 { page: PageId, doc: DocumentId, socket: u32, binary: bool, data: Bytes },
         /// Empieza el cierre ordenado. `code`: `None`, 1000 o 3000..=4999.
         WsClose = 102 { page: PageId, doc: DocumentId, socket: u32, code: Option<u16>, reason: String },
