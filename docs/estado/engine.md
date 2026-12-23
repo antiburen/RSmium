@@ -48,7 +48,7 @@ No soportado o pendiente:
 - El `sheet` de un `<style>` puesto por un script dentro de una sombra se puede leer, pero cambiarlo desde el CSSOM
   no tiene efecto.
 - Con scripts: los scripts no esperan a las hojas de estilo pendientes; los módulos que llegan juntos se compilan antes de pintar; las hojas que añade un script van al final de la
-  cascada; `scroll` solo se avisa para el documento; `IntersectionObserver` no descuenta recortes de ancestros; los valores usados de
+  cascada; `scroll` solo se avisa para el documento; `IntersectionObserver` descuenta los recortes de los bloques contenedores, pero no `clip-path` ni `scrollMargin`; los valores usados de
   `getComputedStyle` solo cubren `width` y `height`; el aviso de validación nativo no sale si el envío lo inicia un clic.
 - `Content-Security-Policy` solo restringe scripts (cabecera y `<meta>`), no imágenes ni estilos.
 - Al abrir un menú desplegable hecho con scripts puede quedar una franja sin repintar junto a él.

@@ -42,6 +42,7 @@ RemoteGl:: fn new(send: Box<dyn FnMut(&[u8]) -> Option<Vec<u8>>>) -> RemoteGl
 RemoteGl:: fn with_layer(mut self, ctx: u32) -> RemoteGl
 RemoteGl:: fn with_post(mut self, post: Box<dyn FnMut(&[u8]) -> bool>) -> RemoteGl
 RemoteGl:: fn with_ready(mut self, ready: Box<dyn Fn() -> bool>) -> RemoteGl
+RootMargin:: fn resolve(&self, width: f64, height: f64) -> [f64; 4]
 canvas_api: Bitmap.data: Arc<[u8]>
 canvas_api: Bitmap.height: u32
 canvas_api: Bitmap.width: u32
@@ -449,7 +450,7 @@ host: Host: fn image_bitmap(&mut self, doc: &Document, node: NodeId) -> Option<c
 host: Host: fn image_changed(&mut self, doc: &Document, node: NodeId, forced: bool)
 host: Host: fn image_state(&mut self, doc: &Document, node: NodeId) -> ImageState
 host: Host: fn interaction_state(&self, node: NodeId) -> rsm_css::StateFlags
-host: Host: fn intersection(&mut self, doc: &Document, target: NodeId, root: Option<NodeId>, margin: [f64; 4]) -> Option<Intersection>
+host: Host: fn intersection(&mut self, doc: &Document, target: NodeId, root: Option<NodeId>, margin: RootMargin) -> Option<Intersection>
 host: Host: fn media_action(&mut self, doc: &Document, node: NodeId, action: MediaAction) -> bool
 host: Host: fn media_matches(&mut self, query: &str) -> bool
 host: Host: fn media_ranges(&mut self, doc: &Document, node: NodeId, kind: MediaRanges) -> Vec<(f64, f64)>
@@ -632,6 +633,8 @@ host: ResponseHead.response_type: String
 host: ResponseHead.status: u16
 host: ResponseHead.status_text: String
 host: ResponseHead.url: String
+host: RootMargin.percent: [f64; 4]
+host: RootMargin.px: [f64; 4]
 host: ScreenInfo.avail: Rect
 host: ScreenInfo.screen: Rect
 host: ScreenInfo.window: Rect
@@ -759,6 +762,7 @@ host: struct PopupFeatures
 host: struct Rect
 host: struct ResourceTiming
 host: struct ResponseHead
+host: struct RootMargin
 host: struct ScreenInfo
 host: struct ScriptAnimation
 host: struct ScrollMetrics
@@ -782,6 +786,7 @@ impl Default for Viewport
 impl Estimator
 impl Policy
 impl RemoteGl
+impl RootMargin
 impl WebGlBackend for RemoteGl
 mod canvas_api
 mod canvas_path

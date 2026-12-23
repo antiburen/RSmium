@@ -823,23 +823,31 @@ impl w::Host for Bridge {
             })
         })
     }
-    fn intersection(&mut self, doc: &Document, target: NodeId, root: Option<NodeId>, margin: [f64; 4]) -> Option<w::Intersection> {
+    fn intersection(&mut self, doc: &Document, target: NodeId, root: Option<NodeId>, margin: w::RootMargin) -> Option<w::Intersection> {
         // La raiz implicita es el viewport sin sus barras: lo que mide `clientWidth` en la raiz.
         let page = root.is_none().then(|| self.scroll_metrics(doc, None));
         self.fresh(doc, None, |v| {
+            // Una forma de un `<svg>` no tiene caja: la recortan la de su `<svg>` y las de mas arriba.
+            let boxed = v.layout.has_box(target);
+            let host = if boxed { target } else { doc.ancestors(target).find(|&n| v.layout.has_box(n))? };
             let b = v.layout.bounding_client_rect(target).or_else(|| Bridge::svg_client_rect(v, doc, target))?;
-            let r = match root {
-                Some(r) => v.layout.bounding_client_rect(r)?,
+            let base = match root {
+                Some(r) => v.layout.intersection_root_rect(r)?,
                 None => rsm_layout::Rect::new(0.0, 0.0, page?.client_width as f32, page?.client_height as f32),
             };
-            let m = margin.map(|x| if x.is_finite() { x as f32 } else { 0.0 });
-            let r = rsm_layout::Rect::new(r.x - m[3], r.y - m[0], (r.w + m[1] + m[3]).max(0.0), (r.h + m[0] + m[2]).max(0.0));
-            let (x0, y0) = (b.x.max(r.x), b.y.max(r.y));
-            let (x1, y1) = ((b.x + b.w).min(r.x + r.w), (b.y + b.h).min(r.y + r.h));
+            // Sin la raiz entre sus bloques contenedores no hay nada que comparar: todo a cero,
+            // como Chrome.
+            let Some(seen) = v.layout.clip_to_root(host, !boxed, root, b) else { return Some(w::Intersection::default()) };
+            let m = margin.resolve(f64::from(base.w), f64::from(base.h)).map(|x| if x.is_finite() { x as f32 } else { 0.0 });
+            let r = rsm_layout::Rect::new(base.x - m[3], base.y - m[0], (base.w + m[1] + m[3]).max(0.0), (base.h + m[0] + m[2]).max(0.0));
             // Tocarse por un borde tambien cuenta.
-            let hit = x1 >= x0 && y1 >= y0;
-            let i = if hit { rsm_layout::Rect::new(x0, y0, x1 - x0, y1 - y0) } else { rsm_layout::Rect::new(0.0, 0.0, 0.0, 0.0) };
-            Some(w::Intersection { bounding: rect(b), root_bounds: rect(r), intersection: rect(i), is_intersecting: hit })
+            let i = seen.and_then(|b| {
+                let (x0, y0) = (b.x.max(r.x), b.y.max(r.y));
+                let (x1, y1) = ((b.x + b.w).min(r.x + r.w), (b.y + b.h).min(r.y + r.h));
+                (x1 >= x0 && y1 >= y0).then(|| rsm_layout::Rect::new(x0, y0, x1 - x0, y1 - y0))
+            });
+            let shown = rect(i.unwrap_or_default());
+            Some(w::Intersection { bounding: rect(b), root_bounds: rect(r), intersection: shown, is_intersecting: i.is_some() })
         })
     }
     fn image_state(&mut self, doc: &Document, node: NodeId) -> w::ImageState {

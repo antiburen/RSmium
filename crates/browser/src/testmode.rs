@@ -1304,7 +1304,7 @@ impl Runner {
                 }
                 "guardar" => {
                     // Lo de la sesion, ya en disco (para cortarla despues).
-                    app.save(false);
+                    app.save();
                     app.s.procs.cache.flush_wait();
                     let _ = app.s.normal.client.flush();
                 }

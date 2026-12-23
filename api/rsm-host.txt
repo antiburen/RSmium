@@ -441,8 +441,8 @@ host: use crate::frames::storage_access
 host: use crate::graphics::gpu
 host: use crate::network::{broker, scripts}
 host: use crate::playback::{gpu_memory, media, mixer}
-host: use media_panel::{MediaPanelSource, clean_shown}
 host: use delivery::TestDelivery
+host: use media_panel::{MediaPanelSource, clean_shown}
 host::delivery: TestDelivery::NoFrameTrees
 host::delivery: TestDelivery::Normal
 host::delivery: TestDelivery::Stalled

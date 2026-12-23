@@ -414,6 +414,69 @@ impl Layout {
         full.or_else(|| v.first().copied())
     }
 
+    // --- Geometria para `IntersectionObserver` ---
+
+    /// Que ejes recorta la caja del fragmento `f` a su contenido (horizontal, vertical).
+    fn clips_axes(&self, f: &Frag) -> (bool, bool) {
+        if f.flags & (frag_flag::VIEWPORT | frag_flag::TABLE_GRID) != 0 {
+            return (false, false);
+        }
+        let o = self.overflow_of(f.bx);
+        (o.0 != Overflow::Visible, o.1 != Overflow::Visible)
+    }
+
+    /// El rectangulo de `node` como raiz (`root`) de un observador, en coordenadas del viewport:
+    /// si recorta su contenido, la caja de relleno sin barras; si no, la de borde. `None` si no
+    /// tiene caja.
+    pub fn intersection_root_rect(&self, node: NodeId) -> Option<Rect> {
+        let b = self.tree.box_of(node)?;
+        let g = self.geo_for(&[b]);
+        if let Some(i) = g.fragments(b).next()
+            && self.clips_axes(self.frag_in(g, i)) != (false, false)
+        {
+            return Some(self.to_viewport(g, i).bounds(self.frag_in(g, i).padding_box()));
+        }
+        self.bounding_client_rect(node)
+    }
+
+    /// Recorta `r`, en coordenadas del viewport, con las cajas que recortan a `node` por debajo de
+    /// `root` (`None`: el viewport), subiendo por sus bloques contenedores: un absoluto escapa de
+    /// las que no lo contienen. Tocarse por un borde cuenta. `None` si `root` no es uno de esos
+    /// bloques; `Some(None)` si no queda nada. Con `inside`, `r` es de algo sin caja que esta dentro
+    /// de la de `node` (una forma de su `<svg>`): esa tambien recorta, y puede ser la raiz.
+    pub fn clip_to_root(&self, node: NodeId, inside: bool, root: Option<NodeId>, mut r: Rect) -> Option<Option<Rect>> {
+        let b = self.tree.box_of(node)?;
+        // Una caja en linea no tiene fragmento propio: la recorta tambien el bloque de sus lineas.
+        let (g, rects) = self.local_rects(node)?;
+        let Some(&(i, _)) = rects.first() else {
+            return Some(Some(r));
+        };
+        let mut p = if !inside && self.frag_in(g, i).bx == b { g.placed[i as usize].parent } else { i };
+        // Una raiz en linea no aparece en la cadena de bloques: se da por contenido.
+        let inline_root = root.and_then(|n| self.tree.box_of(n)).is_some_and(|b| self.tree.b(b).kind == Kind::Inline);
+        let mut kept = Some(r);
+        while p != NONE {
+            let f = self.frag_in(g, p);
+            if root.is_some() && self.tree.b(f.bx).node == root {
+                return Some(kept);
+            }
+            let (cx, cy) = self.clips_axes(f);
+            if (cx || cy) && kept.is_some() {
+                let c = self.to_viewport(g, p).bounds(f.padding_box());
+                let (x0, x1) = if cx { (r.x.max(c.x), r.right().min(c.right())) } else { (r.x, r.right()) };
+                let (y0, y1) = if cy { (r.y.max(c.y), r.bottom().min(c.bottom())) } else { (r.y, r.bottom()) };
+                if x1 >= x0 && y1 >= y0 {
+                    r = Rect::new(x0, y0, x1 - x0, y1 - y0);
+                    kept = Some(r);
+                } else {
+                    kept = None;
+                }
+            }
+            p = g.placed[p as usize].parent;
+        }
+        (root.is_none() || inline_root).then_some(kept)
+    }
+
     // --- offset*, client*, scroll* ---
 
     /// Posicion en el documento sin transformaciones ni desplazamientos.
