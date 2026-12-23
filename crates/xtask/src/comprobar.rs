@@ -140,6 +140,34 @@ fn es_dato(rel: &str) -> bool {
     rel.contains("/data/") || rel.contains("/tests/cases/")
 }
 
+/// Un guion interno que lee `arguments[n]` sin mirar cuantos argumentos llegaron: el que falte
+/// saldria de `Object.prototype`, que es de la pagina. Vale la linea que antes compara la
+/// longitud con algo que cubra ese indice.
+pub fn argumentos_sin_mirar(linea: &str) -> bool {
+    const LECTURA: &str = "arguments[";
+    if linea.trim_start().starts_with("//") {
+        return false;
+    }
+    linea.match_indices(LECTURA).any(|(p, _)| {
+        let antes = &linea[..p];
+        match linea[p + LECTURA.len()..].split(']').next().unwrap_or("").trim().parse::<usize>() {
+            // Un indice calculado: en un bucle hasta la longitud.
+            Err(_) => !antes.contains(".length"),
+            Ok(n) => !(n == 0 && (antes.contains("length ?") || antes.contains("len ?")) || compara_por_encima(antes, n)),
+        }
+    })
+}
+
+/// La linea compara algo con `> m`, siendo `m >= n`, o con `>= m`, siendo `m > n`.
+fn compara_por_encima(s: &str, n: usize) -> bool {
+    s.match_indices('>').filter(|(p, _)| !s[..*p].ends_with('=')).any(|(p, _)| {
+        let resto = &s[p + 1..];
+        let (minimo, resto) = resto.strip_prefix('=').map_or((n, resto), |r| (n + 1, r));
+        let cifras: String = resto.trim_start().chars().take_while(char::is_ascii_digit).collect();
+        cifras.parse::<usize>().is_ok_and(|m| m >= minimo)
+    })
+}
+
 /// Comprobaciones de un archivo ya leido.
 /// `paquetes`: carpetas de los paquetes del repositorio (para saber a cual pertenece el archivo).
 pub fn comprobar_archivo(rel: &str, bytes: &[u8], vetadas: &[String], paquetes: &BTreeSet<String>) -> Vec<Problema> {
@@ -169,6 +197,13 @@ pub fn comprobar_archivo(rel: &str, bytes: &[u8], vetadas: &[String], paquetes: 
             && r.trim().trim_end_matches("*/").trim() != "GPL-3.0-only"
         {
             out.push(error(rel, i + 1, "licencia", format!("licencia distinta de la del proyecto: {}", r.trim())));
+        }
+    }
+    // Los guiones internos van en `.js` o dentro de cadenas de Rust.
+    if matches!(ext, "rs" | "js") && rel.starts_with("crates/") && rel.contains("/src/") && !rel.starts_with("crates/xtask/") {
+        for (i, _) in texto.lines().enumerate().filter(|(_, l)| argumentos_sin_mirar(l)) {
+            let m = "`arguments[n]` sin mirar antes la longitud: el que falte saldria de `Object.prototype`";
+            out.push(error(rel, i + 1, "argumentos", m.into()));
         }
     }
     if ext == "md" {
@@ -713,5 +748,30 @@ mod pruebas {
             .filter(|p| p.gravedad == Gravedad::Error)
             .collect();
         assert!(errores.is_empty(), "{errores:#?}");
+    }
+
+    #[test]
+    fn un_argumento_se_lee_solo_tras_mirar_la_longitud() {
+        for mala in [
+            "const a = arguments[0];",
+            "op(5, message, arguments[1], arguments[2]);",
+            "const o = len >= 1 ? ulong(arguments[1]) : -1;",
+            "const o = arguments.length > 1 ? arguments[2] : undefined;",
+            "const f = (x) => arguments[0];",
+            "const v = arguments[i];",
+        ] {
+            let p = comprobar_archivo("crates/x/src/a.js", mala.as_bytes(), &v(), &paq());
+            assert!(p.iter().any(|p| p.regla == "argumentos"), "{mala}");
+        }
+        for buena in [
+            "const len = arguments.length, a = len ? arguments[0] : undefined;",
+            "const o = len >= 2 ? ulong(arguments[1]) : -1;",
+            "op(5, message, n > 1 ? arguments[1] : undefined, n > 2 ? arguments[2] : undefined, n);",
+            "super(type, arguments.length > 1 ? arguments[1] : undefined);",
+            "for (let i = 0; i < arguments.length; i++) push(arguments[i]);",
+            "// arguments[3] no se lee.",
+        ] {
+            assert!(comprobar_archivo("crates/x/src/a.js", buena.as_bytes(), &v(), &paq()).is_empty(), "{buena}");
+        }
     }
 }

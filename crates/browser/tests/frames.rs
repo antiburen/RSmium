@@ -1444,6 +1444,11 @@ fn hostile_main() -> ! {
     }
     let chan = sandbox::child_channel(rsmium::renderer::channel_limits()).unwrap();
     let scenario = std::env::var("RSM_HOSTIL").unwrap_or_default();
+    // "meta_form_*": como "csp_form_*", pero la politica la cuenta el renderer como de un `<meta>`.
+    let (scenario, meta) = match scenario.strip_prefix("meta_form_").filter(|s| *s != "tope") {
+        Some(rest) => (format!("csp_form_{rest}"), true),
+        None => (scenario, false),
+    };
     let target = std::env::var("RSM_MARCO").unwrap_or_default();
     let send = |m: &ToBrowser| chan.send(&m.encode()).is_ok();
     let background = || rsm_sys::process::current_is_background().unwrap_or(false);
@@ -1564,6 +1569,9 @@ fn hostile_main() -> ! {
         }
     } else {
         // La pagina que lo contiene es la 1: la primera que creo el navegador.
+        if meta {
+            send(&ToBrowser::MetaPolicy { page, doc, policy: "form-action 'self'".into() });
+        }
         match scenario.as_str() {
             "mensaje" => {
                 send(&post(page, WindowRef::Parent {}, "*", "hola"));
@@ -1670,6 +1678,25 @@ fn hostile_main() -> ! {
                     page,
                     doc,
                     url: target.replace("/marco", "/redir"),
+                    method: "GET".into(),
+                    body: None,
+                    content_type: None,
+                    disposition: rsm_protocol::Disposition::CurrentTab,
+                    user_gesture: false,
+                    replace: false,
+                    form: true,
+                    referrer_policy: rsm_protocol::ReferrerPolicy::Default,
+                });
+            }
+            // Mas politicas de las que se guardan, ninguna con `form-action`, y un envio propio.
+            "meta_form_tope" => {
+                for i in 0..80 {
+                    send(&ToBrowser::MetaPolicy { page, doc, policy: format!("img-src h{i}.example") });
+                }
+                send(&ToBrowser::Navigate {
+                    page,
+                    doc,
+                    url: target.replace("/marco", "/destino"),
                     method: "GET".into(),
                     body: None,
                     content_type: None,
@@ -1993,12 +2020,11 @@ fn hostile_frame_impersonating_its_parent_is_killed_and_the_tab_survives() {
 /// nombre (`NavigateFrame`), cada salto se comprueba y la redireccion de su sitio a otro se
 /// corta; hacia la pestana (`_top`), el envio directo a otro origen no sale y el que pasa por
 /// la redireccion lleva su comprobacion de saltos.
-#[test]
-fn form_action_for_frame_submissions() {
+fn form_action_scenarios(kind: &str, headers: &str) {
     let other = Site::start("127.0.0.3");
-    for scenario in ["csp_form_propio", "csp_form_nombre"] {
-        let (mut p, page, _a, b) = hostile_in(scenario, &net(), |b| {
-            b.page_with("/marco", "Content-Security-Policy: form-action 'self'\r\n", "marco");
+    for scenario in [format!("{kind}_form_propio"), format!("{kind}_form_nombre")] {
+        let (mut p, page, _a, b) = hostile_in(&scenario, &net(), |b| {
+            b.page_with("/marco", headers, "marco");
             b.page_with("/redir", &format!("Location: {}\r\n", other.url("/robo")), "");
         });
         let mut seen = Seen::default();
@@ -2007,8 +2033,8 @@ fn form_action_for_frame_submissions() {
         assert!(other.requests("/robo").is_empty(), "{scenario}: la redireccion no debe seguirse");
         assert!(p.has_page(page), "{scenario}");
     }
-    let (mut p, page, _a, b) = hostile_in("csp_form_top", &net(), |b| {
-        b.page_with("/marco", "Content-Security-Policy: form-action 'self'\r\n", "marco");
+    let (mut p, page, _a, b) = hostile_in(&format!("{kind}_form_top"), &net(), |b| {
+        b.page_with("/marco", headers, "marco");
     });
     let mut seen = Seen::default();
     assert!(console_has(&mut p, &mut seen, page, "CSP form-action"), "{:#?}", p.console(page));
@@ -2021,6 +2047,45 @@ fn form_action_for_frame_submissions() {
     let check = navs[0].form_check.clone().expect("con su comprobacion de saltos");
     assert!(!(check.0)(&Url::parse(&other.url("/robo")).unwrap()));
     assert!((check.0)(&Url::parse(&b.url("/otro")).unwrap()));
+}
+
+#[test]
+fn form_action_for_frame_submissions() {
+    form_action_scenarios("csp", "Content-Security-Policy: form-action 'self'\r\n");
+}
+
+/// La `form-action` de un `<meta>` la juzga tambien el navegador, igual que la de la cabecera; y
+/// pasado el tope de politicas, ningun envio sale.
+#[test]
+fn form_action_of_a_meta_policy_is_also_judged_by_the_browser() {
+    form_action_scenarios("meta", "");
+    let (mut p, page, _a, b) = hostile("meta_form_tope");
+    let mut seen = Seen::default();
+    // Es el propio marco el que envia: el aviso queda en la consola de su pagina.
+    let refused = |p: &Processes, _: &Seen| p.frame_pages(page).iter().any(|f| p.console(f.0).iter().any(|l| l.contains("CSP form-action")));
+    assert!(pump_progress(&mut p, &mut seen, page, Duration::from_secs(30), refused), "{:#?}", p.console(page));
+    pump(&mut p, &mut seen, Duration::from_millis(500), |_, _| false);
+    assert!(b.requests("/destino").is_empty());
+}
+
+/// Un documento con mas cabeceras CSP de las que guarda el navegador: su `srcdoc` hereda la
+/// politica que lo niega todo y se muestra (`frame-ancestors` no rige un documento sin respuesta,
+/// como en Chrome 159), sin pedir nada.
+#[test]
+fn a_srcdoc_inheriting_deny_all_is_shown_without_resources() {
+    let a = Site::start("127.0.0.1");
+    a.page_with(
+        "/",
+        &"Content-Security-Policy: img-src *\r\n".repeat(17),
+        "<!DOCTYPE html><body style='margin:0' bgcolor=white><iframe style='border:0;width:200px;height:100px' srcdoc=\"<body bgcolor=red><img src=/i.png>\"></iframe>",
+    );
+    let net = net();
+    let mut p = processes("engine_child_entry", vec![]);
+    let page = load(&mut p, &net, &a.url("/"));
+    let mut seen = Seen::default();
+    wait_pixel(&mut p, &mut seen, page, 150, 50, RED);
+    pump(&mut p, &mut seen, Duration::from_millis(500), |_, _| false);
+    assert!(a.requests("/i.png").is_empty(), "{:?}", a.requests("/i.png"));
 }
 
 /// La caida o el bloqueo del renderer de un marco no se lleva la pestana.

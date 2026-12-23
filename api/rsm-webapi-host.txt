@@ -292,6 +292,7 @@ csp: Kind::Eval
 csp: Verdict.allowed: bool
 csp: Verdict.violated: Vec<&'a Policy>
 csp: const CONNECT: &[&str]
+csp: const DENY_ALL: &str
 csp: const FONT: &[&str]
 csp: const IMG: &[&str]
 csp: const MEDIA: &[&str]

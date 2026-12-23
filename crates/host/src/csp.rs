@@ -14,9 +14,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 /// Cabeceras CSP que se guardan de un documento.
 pub(crate) const MAX_HEADERS: usize = 16;
-/// Lo que se guarda en vez de unas cabeceras que no caben: lo niega todo (quitar una politica
-/// la relajaria), tambien con `sandbox`.
-const DENY_ALL: &str = "default-src 'none'; sandbox";
+// Lo que se guarda en vez de unas politicas que no caben: lo niega todo (quitar una la
+// relajaria), tambien con `sandbox`. La comparte con el renderer.
+use rsm_webapi::CSP_DENY_ALL as DENY_ALL;
 
 /// Directiva efectiva (con sus respaldos) de una peticion segun su destino. Un destino que no
 /// tenga la suya cuenta como `connect-src`, nunca como «nada».
@@ -60,7 +60,7 @@ pub(crate) fn add_meta_policy(stored: &mut Vec<String>, policy: &str) {
             continue;
         }
         if stored.len() >= MAX_META {
-            clean = "default-src 'none'".to_string();
+            clean = DENY_ALL.to_string();
             if stored.contains(&clean) {
                 return;
             }
@@ -179,9 +179,10 @@ pub(crate) fn media(
     Ok(r)
 }
 
-/// `form-action` de las cabeceras de un documento para el envio de un formulario a `url`:
-/// `Err` si lo niega; si no, la comprobacion de sus redirecciones (`None` sin la directiva). Un
-/// renderer comprometido puede no marcar el envio como formulario: es una segunda barrera.
+/// `form-action` de las politicas de un documento (cabeceras y `<meta>`) para el envio de un
+/// formulario a `url`: `Err` si lo niega; si no, la comprobacion de sus redirecciones (`None` sin
+/// la directiva). Todo POST cuenta como envio; un renderer comprometido aun puede hacer pasar un
+/// envio con GET por un enlace: es una segunda barrera.
 pub(crate) fn form_action(form: bool, headers: &[String], url: &Url, ctx: &crate::host::broker::DocContext) -> Result<Option<rsm_net::RedirectCheck>, ()> {
     if !form {
         return Ok(None);
@@ -286,6 +287,15 @@ mod tests {
         Url::parse(s).unwrap()
     }
 
+    /// Lo que no cae en `default-src` tambien queda negado.
+    #[test]
+    fn deny_all_closes_what_has_no_fallback() {
+        let (own, policy) = (u("http://a.test/p"), CspPolicy::parse_list(DENY_ALL));
+        for directive in ["default-src", "base-uri", "form-action", "frame-ancestors"] {
+            assert!(!policy[0].allows(&[directive], &own, &own), "{directive}");
+        }
+    }
+
     #[test]
     fn meta_policies_only_restrict_and_are_bounded() {
         let mut m = Vec::new();
@@ -301,7 +311,7 @@ mod tests {
         for i in 0..200 {
             add_meta_policy(&mut m, &format!("img-src h{i}.example"));
         }
-        assert_eq!((m.len(), m.last().map(String::as_str)), (MAX_META + 1, Some("default-src 'none'")));
+        assert_eq!((m.len(), m.last().map(String::as_str)), (MAX_META + 1, Some(DENY_ALL)));
         assert_eq!(inheritable(&[], &m), [DENY_ALL]);
     }
 

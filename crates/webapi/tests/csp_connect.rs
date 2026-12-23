@@ -333,3 +333,60 @@ fn form_action_and_base_uri() {
     let log = js(&mut w, "log.join('|')");
     assert!(log.starts_with("https://example.test/p") && log.contains("csp:form-action:form-action:https://evil.test/robar"), "{log}");
 }
+
+/// Pasado el tope de politicas de `<meta>` rige la que lo niega todo, que tambien niega lo que no
+/// cae en `default-src`: ningun formulario sale.
+#[test]
+fn past_the_meta_policy_limit_no_form_is_submitted() {
+    let (mut w, sh) = page("script-src 'unsafe-inline' 'unsafe-eval'");
+    js(
+        &mut w,
+        r#"
+        for (let i = 0; i < 80; i++) {
+            const m = document.createElement('meta');
+            m.httpEquiv = 'Content-Security-Policy';
+            m.content = `img-src h${i}.example`;
+            document.head.append(m);
+        }
+        const f = document.createElement('form');
+        f.action = '/ok';
+        document.body.append(f);
+        f.submit();
+        "#,
+    );
+    w.run_tasks(10);
+    assert!(sh.navigations.borrow().is_empty());
+    let log = js(&mut w, "log.join('|')");
+    assert!(log.contains("csp:form-action:form-action:https://example.test/ok"), "{log}");
+}
+
+/// La `form-action` de un `<meta>` juzga el destino que de verdad tiene el envio: el `formaction`
+/// del boton, con POST, a otra ventana o a `javascript:`. Como Chrome 159.
+#[test]
+fn form_action_judges_the_destination_of_every_way_of_submitting() {
+    let (mut w, sh) = page("script-src 'unsafe-inline' 'unsafe-eval'");
+    js(
+        &mut w,
+        r#"
+        const m = document.createElement('meta');
+        m.httpEquiv = 'Content-Security-Policy';
+        m.content = "form-action 'self'";
+        document.head.append(m);
+        document.body.innerHTML = `
+            <form action="/ok"><button id=a formaction="https://evil.test/formaction"></button></form>
+            <form method=post action="https://evil.test/post"><button id=b></button></form>
+            <form target=_blank action="https://evil.test/blank"><button id=c></button></form>
+            <form target=otra method=post action="https://evil.test/nombre"><button id=d></button></form>
+            <form action="javascript:void(0)"><button id=e></button></form>
+            <form action="https://evil.test/no"><input name=q value=1><button id=f formaction="/permitida"></button></form>`;
+        for (const id of 'abcdef') document.getElementById(id).click();
+        "#,
+    );
+    w.run_tasks(10);
+    let navs: Vec<String> = sh.navigations.borrow().iter().map(|n| n.url.clone()).collect();
+    assert_eq!(navs, ["https://example.test/permitida?q=1"], "{navs:?}");
+    let log = js(&mut w, "log.join('|')");
+    for blocked in ["formaction", "post", "blank", "nombre"] {
+        assert!(log.contains(&format!("https://evil.test/{blocked}")), "{blocked}: {log}");
+    }
+}
