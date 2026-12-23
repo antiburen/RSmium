@@ -40,6 +40,8 @@ código, y las consultas de geometría y estilo que hace un script ven sus propi
 No soportado o pendiente:
 - Shadow DOM: estilo, layout, pintura y punteria usan el árbol aplanado; las `<link>` de hojas dentro de una sombra
   no se cargan.
+- El `sheet` de un `<style>` puesto por un script dentro de una sombra se puede leer, pero cambiarlo desde el CSSOM
+  no tiene efecto.
 - Con scripts: los scripts no esperan a las hojas de estilo pendientes; los módulos que llegan juntos se compilan antes de pintar; las hojas que añade un script van al final de la
   cascada; `scroll` solo se avisa para el documento; `IntersectionObserver` no descuenta recortes de ancestros; los valores usados de
   `getComputedStyle` solo cubren `width` y `height`; el aviso de validación nativo no sale si el envío lo inicia un clic.

@@ -14,7 +14,6 @@
 * | sin decodificador H.264 por hardware | GitHub Actions: sin GPU
 * | sin codificador o decodificador HEVC de hardware | GitHub Actions: sin GPU
 * | sin codificador HEVC | GitHub Actions: sin GPU
-* | no hay codificador HEVC de hardware | GitHub Actions: sin GPU
 * | la GPU no decodifica | GitHub Actions: sin GPU
 * | sin VP9 por hardware | GitHub Actions: sin GPU
 * | no hay nvspcap64.dll | GitHub Actions: sin controlador de NVIDIA

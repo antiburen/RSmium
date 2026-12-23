@@ -877,7 +877,11 @@ fn interpolation() {
     assert_eq!(lerp("transform", "rotate(0deg) scale(1)", "rotate(90deg) scale(3)", 0.5), "rotate(45deg) scale(2, 2)");
     assert_eq!(lerp("transform", "scale(1)", "translate(10px, 20px)", 0.5), "matrix(1, 0, 0, 1, 5, 10)");
     assert_eq!(lerp("transform", "rotate(0deg)", "matrix(0, 1, -1, 0, 0, 0)", 0.5), "matrix(0.707107, 0.707107, -0.707107, 0.707107, 0, 0)");
-    assert_eq!(lerp("transform", "none", "rotateX(90deg)", 0.25), "none");
+    // Como Chrome: a `none` o a la lista mas corta se le completan las funciones que faltan.
+    assert_eq!(lerp("transform", "none", "rotateX(90deg)", 0.25), "rotate3d(1, 0, 0, 22.5deg)");
+    assert_eq!(lerp("transform", "none", "rotate(360deg)", 0.5), "rotate(180deg)");
+    assert_eq!(lerp("transform", "translateX(0px)", "translateX(10px) rotate(90deg)", 0.5), "translate(5px, 0px) rotate(45deg)");
+    assert_eq!(lerp("transform", "scale(1)", "rotateX(90deg)", 0.25), "scale(1, 1)");
     assert_eq!(lerp("box-shadow", "0 0 0 red", "10px 20px 30px blue", 0.5), "rgb(128, 0, 128) 5px 10px 15px");
     assert_eq!(lerp("box-shadow", "0 0 red", "inset 0 0 red", 0.5), "rgb(255, 0, 0) 0px 0px 0px inset");
     assert_eq!(lerp("filter", "blur(0px) opacity(1)", "blur(10px) opacity(0)", 0.5), "blur(5px) opacity(0.5)");

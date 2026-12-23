@@ -250,3 +250,44 @@ fn a_big_document_arriving_in_pieces_is_not_laid_out_for_each_one() {
     t.page.document_end(&mut t.host, false);
     assert_eq!(t.rect("fin")[1], 60000.0);
 }
+
+/// `document.currentScript` como Chrome: el elemento en todo script clasico y en sus
+/// microtareas; `null` en modulos, arboles de sombra y tareas posteriores.
+#[test]
+fn current_script_names_the_running_classic_script() {
+    let mut t = Test::scripted();
+    t.resource("https://example.test/dir/e.js", "text/javascript", "log('externo'); Promise.resolve().then(() => log('externo micro'))");
+    t.resource("https://example.test/dir/d.js", "text/javascript", "log('dinamico'); queueMicrotask(() => log('dinamico micro'))");
+    t.load(
+        "<!DOCTYPE html><script>function log(t) { console.log(t + '=' + (document.currentScript && document.currentScript.id)) }</script>\
+         <script id=a>log('en linea'); Promise.resolve().then(() => log('micro')); setTimeout(() => log('tarea'), 0);\
+           new MutationObserver(() => log('observador')).observe(document.documentElement, {attributes: true}); document.documentElement.dataset.x = 1;\
+           (async () => { await 0; log('tras await') })();</script>\
+         <script id=e src=e.js></script>\
+         <script id=o>const s = document.createElement('script'); s.id = 'n'; s.textContent = \"log('anidado'); Promise.resolve().then(() => log('micro del anidado'))\"; document.documentElement.append(s); log('tras anidar');\
+           const h = document.createElement('div'); document.documentElement.append(h); const i = document.createElement('script'); i.textContent = \"log('en sombra')\"; h.attachShadow({mode: 'open'}).append(i);\
+           const d = document.createElement('script'); d.id = 'd'; d.src = 'd.js'; document.head.append(d);</script>\
+         <script type=module id=m>log('modulo')</script>",
+    );
+    let mut logs = t.logs();
+    logs.sort_unstable();
+    let mut expected = [
+        "en linea=a",
+        "micro=a",
+        "observador=a",
+        "tras await=a",
+        "tarea=null",
+        "externo=e",
+        "externo micro=e",
+        "anidado=n",
+        "tras anidar=o",
+        "micro del anidado=o",
+        "en sombra=null",
+        "dinamico=d",
+        "dinamico micro=d",
+        "modulo=null",
+    ];
+    expected.sort_unstable();
+    assert_eq!(logs, expected);
+    assert!(t.errors().is_empty(), "{:?}", t.errors());
+}
