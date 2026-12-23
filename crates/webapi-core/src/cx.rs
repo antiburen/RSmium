@@ -961,6 +961,7 @@ impl Cx {
             self.s.borrow_mut().pending_free.push(root);
         }
         self.free_pending(rt);
+        let _ = crate::window_api::release_mqls(self, rt);
     }
 
     fn free_pending(&self, rt: &mut Runtime) {

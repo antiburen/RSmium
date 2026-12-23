@@ -516,6 +516,33 @@ fn normalize_media(q: &str) -> String {
     let _ = l;
     q.split_whitespace().collect::<Vec<_>>().join(" ")
 }
+/// Una `MediaQueryList` con oyentes de `change` sigue viva aunque el script la suelte, como en
+/// Chrome: `mqls` solo la tiene en una `WeakRef`, y esta otra tabla de la ventana, de verdad.
+pub(crate) fn hold_mql(cx: &Cx, rt: &mut Runtime, target: Value, key: u64) -> Res<()> {
+    if !matches!(cx.s.borrow().objs.get(key), Some(ObjData::Mql(_))) {
+        return Ok(());
+    }
+    let g = rt.global_object();
+    let held = cx.slot_obj(rt, g, "mqlsHeld")?;
+    define(cx, rt, held, &key.to_string(), target)
+}
+
+/// Suelta las que se quedaron sin oyentes (quitados, abortados o de una sola vez).
+pub(crate) fn release_mqls(cx: &Cx, rt: &mut Runtime) -> Res<()> {
+    let g = rt.global_object();
+    let held = cx.slot_get(rt, g, "mqlsHeld")?;
+    if !held.is_object() {
+        return Ok(());
+    }
+    for k in rt.own_property_names(held).map_err(|e| cx.jerr(e))? {
+        let listened = k.parse::<u64>().is_ok_and(|d| cx.s.borrow().listeners.get(&d).is_some_and(|l| l.iter().any(|l| &*l.ty == "change")));
+        if !listened {
+            rt.delete_property(held, &k).map_err(|e| cx.jerr(e))?;
+        }
+    }
+    Ok(())
+}
+
 /// Reevalua las `MediaQueryList` vivas y dispara `change` donde cambien.
 #[doc(hidden)] // interno de rsm-webapi
 pub fn evaluate_media(cx: &Cx, rt: &mut Runtime) -> Res<()> {

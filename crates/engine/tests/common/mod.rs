@@ -118,6 +118,8 @@ pub struct Fake {
     pub zooms: Vec<bool>,
     /// Lo pedido de la ventana flotante: (reproductor, que, ancho, alto del video).
     pub pip: Vec<(u32, rsm_engine::host::PictureInPictureAsk, u32, u32)>,
+    /// Lo pedido a `BroadcastChannel` y Web Locks.
+    pub coord: Vec<rsm_webapi::CoordOp>,
     /// Peticiones de claves de acceso de la pagina.
     pub credentials: Vec<rsm_webapi::credentials::CredentialsOp>,
 }
@@ -218,6 +220,9 @@ impl Host for Fake {
     }
     fn ws_abort(&mut self, socket: u32) {
         self.sockets.push(WsCall::Abort { socket });
+    }
+    fn coord_send(&mut self, _ctx: u32, op: rsm_webapi::CoordOp) {
+        self.coord.push(op);
     }
     fn set_title(&mut self, title: &str) {
         self.titles.push(title.into());

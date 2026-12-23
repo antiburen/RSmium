@@ -726,14 +726,6 @@ fn is_exe(image: &Path, wanted: &str) -> bool {
     own.is_some_and(|n| n.eq_ignore_ascii_case(wanted))
 }
 
-#[cfg(test)]
-#[test]
-fn an_executable_is_known_by_its_name_or_by_its_whole_path() {
-    let image = Path::new(r"C:\Programas\RSmium.exe");
-    assert!(is_exe(image, "rsmium.exe") && is_exe(image, r"c:\programas\rsmium.exe"));
-    assert!(!is_exe(image, "mium.exe") && !is_exe(image, r"C:\otra\rsmium.exe"));
-}
-
 // ---------------------------------------------------------------------------------------
 // Superficie de presentacion
 // ---------------------------------------------------------------------------------------
@@ -2115,6 +2107,13 @@ fn monitor_info(u: &User32, hwnd: HWND) -> (Rect, Rect, Vec<u16>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_executable_is_known_by_its_name_or_by_its_whole_path() {
+        let image = Path::new(r"C:\Programas\RSmium.exe");
+        assert!(is_exe(image, "rsmium.exe") && is_exe(image, r"c:\programas\rsmium.exe"));
+        assert!(!is_exe(image, "mium.exe") && !is_exe(image, r"C:\otra\rsmium.exe"));
+    }
 
     #[test]
     fn rect_ops() {
