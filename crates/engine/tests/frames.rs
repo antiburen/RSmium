@@ -957,3 +957,105 @@ fn the_inherited_policy_rules_blank_frame_styles() {
     );
     assert_eq!(t.js("d.body.appendChild(d.createElement('style')).textContent = 'div { width: 10px }'; a.setAttribute('style', 'height: 9px'); [a.offsetWidth > 100, a.offsetHeight].join()"), "true,0");
 }
+
+/// Cada documento en blanco mide en su propia ventana, la caja de contenido de su elemento: los
+/// bordes y el relleno de los marcos de fuera no cuentan. Los numeros son los de Chrome.
+#[test]
+fn nested_blank_frames_measure_in_their_own_viewport() {
+    let mut t = Test::scripted();
+    open_with_frames(&mut t, "<!DOCTYPE html><body style='margin:0'><iframe id=f style='width:300px;height:200px;border:7px solid;padding:11px'></iframe>");
+    t.js("const d = f.contentDocument, w = f.contentWindow; d.body.style.margin = '0'; \
+          d.body.innerHTML = '<div style=\"height:20px\"></div><iframe id=i style=\"display:block;margin-left:13px;width:150px;height:90px;border:5px solid;padding:9px\"></iframe>'; \
+          const i = d.getElementById('i'), e = i.contentDocument, x = i.contentWindow; e.body.style.margin = '0'; \
+          e.body.innerHTML = '<div id=a style=\"margin:4px 0 0 6px;width:40px;height:30px;font:10px monospace\">abc</div>'; \
+          const a = e.getElementById('a'), R = r => [r.x, r.y, r.width, r.height].join(' '), name = n => n ? (n.id || n.localName) : 'null'; 0");
+    assert_eq!(t.js("[R(f.getBoundingClientRect()), w.innerWidth, w.innerHeight].join()"), "0 0 336 236,300,200");
+    assert_eq!(t.js("[R(i.getBoundingClientRect()), i.offsetWidth, i.clientWidth, x.innerWidth, x.innerHeight].join()"), "13 20 178 118,178,168,150,90");
+    assert_eq!(t.js("R(a.getBoundingClientRect())"), "6 4 40 30");
+    assert_eq!(
+        t.js("[[7, 5], [45, 33], [1, 1], [149, 30], [150, 10], [10, 90], [-1, 5]].map(p => name(e.elementFromPoint(p[0], p[1]))).join(' ')"),
+        "a a html body null null null"
+    );
+    assert_eq!(t.js("[[34, 39], [14, 21], [299, 5], [300, 5]].map(p => name(d.elementFromPoint(p[0], p[1]))).join(' ')"), "i i div null");
+    assert_eq!(t.js("[e.elementsFromPoint(7, 5).map(name).join(' '), name(document.elementFromPoint(30, 30))].join()"), "a body html,f");
+    assert_eq!(
+        t.js("const rg = e.createRange(); rg.selectNodeContents(a); const q = rg.getClientRects()[0]; [q.x, q.y >= 4 && q.y < 8, q.width > 10 && q.width < 25, q.height > 8 && q.height < 16].join()"),
+        "6,true,true,true"
+    );
+}
+
+/// Con otra escala de dispositivo la ventana del marco sigue midiendo su ancho en CSS.
+#[test]
+fn a_blank_frame_keeps_its_css_width_at_any_scale() {
+    for scale in [1.25, 1.5, 0.9] {
+        let mut t = Test { page: Test::sized(800, 600, scale).page, ..Test::scripted() };
+        open_with_frames(&mut t, "<!DOCTYPE html><body><iframe id=f style='border:0'></iframe><script></script>");
+        let seen = t.js("[301, 302, 333].map(v => { f.style.width = v + 'px'; return f.contentWindow.innerWidth; }).join()");
+        assert_eq!(seen, "301,302,333", "{scale}");
+    }
+}
+
+/// La vista de un documento en blanco no pide nada: ni lo que citan sus estilos (`@import`,
+/// fondos, fuentes) ni otros recursos. Lo que el hijo pide lo pide `loads.rs` por sus `<img>` y
+/// `<link>`.
+#[test]
+fn a_blank_frame_view_requests_nothing() {
+    const MARKUP: &str = "<style>@import url(https://example.test/import.css); \
+        @font-face { font-family: propia; src: url(https://example.test/fuente.woff2) } \
+        div { font-family: propia; background-image: url(https://example.test/fondo.png); list-style-image: url(https://example.test/lista.png); \
+        cursor: url(https://example.test/cursor.png), auto; display: list-item } \
+        div::before { content: url(https://example.test/antes.png) }</style>\
+        <div style=\"border-image: url(https://example.test/borde.png) 1\">hola</div>\
+        <svg><use href=\"https://example.test/iconos.svg#a\"></use></svg><video poster=\"https://example.test/cartel.png\"></video>\
+        <input type=image src=\"https://example.test/boton.png\">";
+    // En la pagina si se piden: la marca de abajo sabe verlo.
+    let mut t = Test::scripted();
+    open_with_frames(&mut t, "<!DOCTYPE html><body>");
+    t.js(&format!("document.body.innerHTML = `{}`; document.body.offsetWidth; 0", MARKUP.replace('`', "")));
+    t.settle();
+    let asked = |t: &Test| t.host.requests.iter().map(|r| r.1.url.rsplit('/').next().unwrap().to_string()).collect::<Vec<_>>();
+    let page = asked(&t);
+    for name in ["fuente.woff2", "fondo.png"] {
+        assert!(page.iter().any(|u| u == name), "{name}: {page:?}");
+    }
+
+    let mut t = Test::scripted();
+    open_with_frames(&mut t, "<!DOCTYPE html><body><iframe id=f></iframe>");
+    t.js(&format!("const d = f.contentDocument, w = f.contentWindow; d.body.innerHTML = `{MARKUP}`; 0"));
+    // Geometria, estilo (tambien de los pseudoelementos), punto y cambios con la vista ya hecha.
+    t.js("const q = d.querySelector('div'); [q.offsetWidth, w.getComputedStyle(q).backgroundImage, w.getComputedStyle(q, '::before').content, d.elementFromPoint(9, 9), d.styleSheets.length]; 0");
+    t.js("q.style.background = 'url(https://example.test/otro.png)'; d.head.appendChild(d.createElement('style')).textContent = '@import url(https://example.test/dos.css); body { background: url(https://example.test/cuerpo.png) }'; q.offsetWidth");
+    // La pagina pasa por un fotograma despues, que es cuando pide lo que tenga apuntado.
+    t.js("document.body.appendChild(document.createElement('p')).textContent = 'x'; document.body.offsetWidth");
+    t.settle();
+    t.paint();
+    t.tick(16).settle();
+    assert_eq!(t.js("%frameviews"), "1");
+    assert_eq!(asked(&t), Vec::<String>::new());
+}
+
+/// Un marco aislado sin `allow-same-origin` no tiene documento en blanco, ni lo tienen los marcos
+/// de un documento aislado: ninguno entra en la familia que comparte las `blob:`.
+#[test]
+fn isolated_frames_cannot_reach_blank_blob_urls() {
+    for isolated_page in [false, true] {
+        let mut t = Test::scripted();
+        t.page.set_sandbox(isolated_page, false);
+        open_with_frames(&mut t, "<!DOCTYPE html><body><iframe id=a sandbox></iframe><iframe id=b sandbox='allow-scripts'></iframe><iframe id=c></iframe>");
+        assert_eq!(
+            t.js("const u = URL.createObjectURL(new Blob(['madre'])); var r = []; const name = e => e.name; \
+                  for (const f of [a, b, c]) { \
+                    try { f.contentWindow.URL.revokeObjectURL('blob:x'); r.push('alcanza') } catch (e) { r.push(name(e)) } \
+                    try { f.contentWindow.fetch.call; r.push(f.contentDocument ? 'doc' : 'null') } catch (e) { r.push(name(e)) } } \
+                  r.join()"),
+            if isolated_page {
+                "SecurityError,SecurityError,SecurityError,SecurityError,SecurityError,SecurityError"
+            } else {
+                "SecurityError,SecurityError,SecurityError,SecurityError,alcanza,doc"
+            }
+        );
+        t.js("r = []; fetch(u).then(x => x.text()).then(x => r[0] = x); 0");
+        t.settle();
+        assert_eq!(t.js("r.join()"), "madre");
+    }
+}

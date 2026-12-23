@@ -91,7 +91,9 @@ impl View {
         let st = self.styles.style(n)?;
         let e = doc.element(n)?;
         let c = self.layout.client_rect(n);
-        let physical = |size: f32, a: &str, b: &str| ((size - px(&st, a) - px(&st, b)).max(0.0) * self.env.px()).round() as u32;
+        // Hacia arriba: redondeando al pixel mas cercano, con una escala de 1,25 un marco de 301 px
+        // veria 300. El margen quita el error de la multiplicacion.
+        let physical = |size: f32, a: &str, b: &str| ((size - px(&st, a) - px(&st, b)).max(0.0) * self.env.px() - 0.01).ceil() as u32;
         Some(Env {
             width: physical(c.w, "padding-left", "padding-right"),
             height: physical(c.h, "padding-top", "padding-bottom"),
