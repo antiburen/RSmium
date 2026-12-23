@@ -49,6 +49,7 @@ Window:: fn history_traversed(&mut self, url: &str, index: u32)
 Window:: fn host_object_count(&self) -> usize
 Window:: fn idb_message(&mut self, ctx: u32, data: &[u8])
 Window:: fn image_idle(&mut self, node: NodeId)
+Window:: fn javascript_frame(&mut self, node: NodeId, again: bool)
 Window:: fn js_heap_bytes(&self) -> usize
 Window:: fn layer_entry(&self, node: NodeId) -> u32
 Window:: fn listens_to(&self, types: &[&str]) -> bool

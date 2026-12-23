@@ -8,7 +8,9 @@
 
 pub mod blank;
 pub mod frames;
+pub mod javascript;
 pub mod windows;
+pub mod written;
 
 use rsm_js::Rooted;
 use rsm_webapi_core::cx::Cx;

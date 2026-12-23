@@ -304,6 +304,13 @@ impl Window {
     pub fn has_blocking_script(&self) -> bool {
         crate::scripts::has_blocking(&self.cx)
     }
+    /// El marco del elemento `node` tiene una URL `javascript:`: la ejecuta en su documento en
+    /// blanco, en una tarea. Con `again`, porque se volvio a poner `src`.
+    pub fn javascript_frame(&mut self, node: NodeId, again: bool) {
+        self.run(move |cx, rt| {
+            let _ = rsm_webapi_frames::javascript::frame(cx, rt, node, again);
+        });
+    }
     /// Ejecuta el script bloqueante si esta listo.
     pub fn run_blocking_script(&mut self) {
         self.run(|cx, rt| {
@@ -428,6 +435,11 @@ impl Window {
         }
         let ct = head.headers.iter().find(|h| h.0.eq_ignore_ascii_case("content-type")).map(|h| h.1.clone());
         let final_url = head.redirected.then_some(head.url.as_str()).filter(|u| !u.is_empty());
+        // Un script que pidio por esta la ventana en blanco de un marco.
+        if let Some(c) = crate::blank::forwarded(&self.cx, id, false) {
+            crate::scripts::fetch_head(&c.cx, id, head.status, ct.as_deref(), final_url);
+            return;
+        }
         if crate::scripts::fetch_head(&self.cx, id, head.status, ct.as_deref(), final_url)
             || crate::modules::fetch_head(&self.cx, id, head)
             || rsm_webapi_media::texttracks::fetch_head(&self.cx, id, head)
@@ -493,6 +505,10 @@ impl Window {
         if crate::worker::route_data(&self.cx, id, data) {
             return;
         }
+        if let Some(c) = crate::blank::forwarded(&self.cx, id, false) {
+            crate::scripts::fetch_data(&c.cx, id, data);
+            return;
+        }
         if crate::scripts::fetch_data(&self.cx, id, data)
             || crate::modules::fetch_data(&self.cx, id, data)
             || rsm_webapi_media::texttracks::fetch_data(&self.cx, id, data)
@@ -507,6 +523,17 @@ impl Window {
     /// Fin de una respuesta (`ok` falso: error de red, abortada o bloqueada).
     pub fn fetch_finished(&mut self, id: crate::RequestId, ok: bool) {
         if crate::worker::route_done(&self.cx, id, ok) {
+            return;
+        }
+        if let Some(c) = crate::blank::forwarded(&self.cx, id, true) {
+            // Si el marco ya no esta, lo que pidio no corre.
+            if !crate::blank::is_retired(&c.cx) {
+                self.run(move |_, rt| {
+                    crate::blank::in_realm(rt, c.realm, |rt| {
+                        let _ = crate::scripts::fetch_done(&c.cx, rt, id, ok).and_then(|_| rsm_webapi_frames::written::resume(&c.cx, rt));
+                    });
+                });
+            }
             return;
         }
         self.run(move |cx, rt| {
@@ -1227,6 +1254,8 @@ const AREAS: crate::areas::Areas = crate::areas::Areas {
     svg_text_content: rsm_webapi_svg::text_content,
     svg_install: rsm_webapi_svg::install,
     frames_register: rsm_webapi_frames::frames::register,
+    document_open: rsm_webapi_frames::written::open,
+    document_close: rsm_webapi_frames::written::close,
     content_window: rsm_webapi_frames::frames::content_window,
     content_document: rsm_webapi_frames::blank::content_document,
     is_window_proxy: rsm_webapi_frames::frames::is_proxy,

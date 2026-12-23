@@ -112,7 +112,7 @@ areas: Areas.uadata_register: Register
 areas: Areas.wasm_register: Register
 areas: Areas.webgl_context: fn(&Cx, &mut Runtime, Option<NodeId>, Value, Value, Value, Value, bool) -> HostResult
 areas: Areas.webgl_register: Register
-areas: Areas.webgl_snapshot: fn(&Cx, &mut Runtime, Value) -> Res<Option<crate::Bitmap>>, pub webgl_is_global: fn(&str) -> bool, pub lazy_is_global: fn(&str) -> bool, pub lazy_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub cache_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub cache_relay: fn(&Cx, u32, Vec<u8>), pub cache_relay_gone: fn(&Cx, u32), pub media_element: fn(Cls) -> Cls, pub media_video: fn(Cls) -> Cls, pub media_track_element: fn(Cls) -> Cls, pub media_session: fn(&Cx, &mut Runtime, Value) -> HostResult, pub media_audio_ctor: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult, pub is_media_source: fn(&ObjData) -> bool, pub cites_node: fn(&ObjData, &dyn Fn(&NodeId) -> bool) -> bool, pub worker_main: fn(crate::worker::Init), pub crypto_key_of: fn(&Cx, &Runtime, Value) -> Option<Arc<rsm_crypto::Key>>, pub crypto_wrap_key: fn(&Cx, &mut Runtime, Arc<rsm_crypto::Key>) -> Res<Value>, pub perf_register: Register, pub perf_register_observers: Register, pub perf_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub perf_request: fn(&Cx, &mut Runtime, crate::host::RequestId, &str, &'static str) -> Res<()>, pub csp_violation: fn(&Cx, &mut Runtime, &str, &str, &str, &str, bool) -> Res<()>, pub cssom_register: Register, pub cssom_install: fn(&mut Runtime) -> Result<(), rsm_js::JsError>, pub style_mixin: fn(Cls) -> Cls, pub sheet_owner_mixin: fn(Cls) -> Cls, pub style_sheets: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult, pub computed_style: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult, pub sheet_id: fn(&Cx, &Runtime, Value) -> Option<u64>, pub constructed_sheet: fn(&ObjData) -> Option<u64>, pub fonts_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub audio_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub svg_graphics: fn(Cls) -> Cls, pub svg_geometry: fn(Cls) -> Cls, pub svg_text_content: fn(Cls) -> Cls, pub svg_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub frames_register: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub content_window: fn(&Cx, &mut Runtime, NodeId) -> HostResult, pub content_document: fn(&Cx, &mut Runtime, NodeId) -> Res<Value>, pub is_window_proxy: fn(&Cx, &mut Runtime, Value) -> bool, pub window_top: fn(&Cx, &mut Runtime) -> HostResult, pub window_parent: fn(&Cx, &mut Runtime) -> HostResult, pub window_opener: fn(&Cx, &mut Runtime) -> HostResult, pub set_window_opener: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult, pub window_closing: fn(&Cx) -> bool, pub window_close: fn(&Cx), pub window_open: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult, pub fullscreen_element: fn(Cls) -> Cls, pub fullscreen_video: fn(Cls) -> Cls, pub fullscreen_document: fn(Cls) -> Cls, pub fullscreen_after_remove: fn(&Cx), pub fullscreen_run_events: fn(&Cx, &mut Runtime) -> Res<()>, pub fullscreen_shadow_element: fn(&Cx, &mut Runtime, NodeId) -> HostResult, pub traversal_register: Register, pub create_tree_walker: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult, pub create_node_iterator: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult, pub traversal_on_remove: fn(&Cx, &mut Runtime, NodeId) -> Res<()>, pub markup_register: Register, pub serialize_children: fn(&Cx, NodeId) -> String, pub serialize_outer: fn(&Cx, NodeId) -> String, pub parse_xml_fragment: fn(&Cx, &mut Runtime, NodeId, &str) -> Res<NodeId>,
+areas: Areas.webgl_snapshot: fn(&Cx, &mut Runtime, Value) -> Res<Option<crate::Bitmap>>, pub webgl_is_global: fn(&str) -> bool, pub lazy_is_global: fn(&str) -> bool, pub lazy_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub cache_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub cache_relay: fn(&Cx, u32, Vec<u8>), pub cache_relay_gone: fn(&Cx, u32), pub media_element: fn(Cls) -> Cls, pub media_video: fn(Cls) -> Cls, pub media_track_element: fn(Cls) -> Cls, pub media_session: fn(&Cx, &mut Runtime, Value) -> HostResult, pub media_audio_ctor: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult, pub is_media_source: fn(&ObjData) -> bool, pub cites_node: fn(&ObjData, &dyn Fn(&NodeId) -> bool) -> bool, pub worker_main: fn(crate::worker::Init), pub crypto_key_of: fn(&Cx, &Runtime, Value) -> Option<Arc<rsm_crypto::Key>>, pub crypto_wrap_key: fn(&Cx, &mut Runtime, Arc<rsm_crypto::Key>) -> Res<Value>, pub perf_register: Register, pub perf_register_observers: Register, pub perf_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub perf_request: fn(&Cx, &mut Runtime, crate::host::RequestId, &str, &'static str) -> Res<()>, pub csp_violation: fn(&Cx, &mut Runtime, &str, &str, &str, &str, bool) -> Res<()>, pub cssom_register: Register, pub cssom_install: fn(&mut Runtime) -> Result<(), rsm_js::JsError>, pub style_mixin: fn(Cls) -> Cls, pub sheet_owner_mixin: fn(Cls) -> Cls, pub style_sheets: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult, pub computed_style: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult, pub sheet_id: fn(&Cx, &Runtime, Value) -> Option<u64>, pub constructed_sheet: fn(&ObjData) -> Option<u64>, pub fonts_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub audio_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub svg_graphics: fn(Cls) -> Cls, pub svg_geometry: fn(Cls) -> Cls, pub svg_text_content: fn(Cls) -> Cls, pub svg_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub frames_register: fn(&Rc<Cx>, &mut Runtime) -> Res<()>, pub document_open: fn(&Cx, &mut Runtime) -> Res<bool>, pub document_close: fn(&Cx, &mut Runtime) -> Res<()>, pub content_window: fn(&Cx, &mut Runtime, NodeId) -> HostResult, pub content_document: fn(&Cx, &mut Runtime, NodeId) -> Res<Value>, pub is_window_proxy: fn(&Cx, &mut Runtime, Value) -> bool, pub window_top: fn(&Cx, &mut Runtime) -> HostResult, pub window_parent: fn(&Cx, &mut Runtime) -> HostResult, pub window_opener: fn(&Cx, &mut Runtime) -> HostResult, pub set_window_opener: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult, pub window_closing: fn(&Cx) -> bool, pub window_close: fn(&Cx), pub window_open: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult, pub fullscreen_element: fn(Cls) -> Cls, pub fullscreen_video: fn(Cls) -> Cls, pub fullscreen_document: fn(Cls) -> Cls, pub fullscreen_after_remove: fn(&Cx), pub fullscreen_run_events: fn(&Cx, &mut Runtime) -> Res<()>, pub fullscreen_shadow_element: fn(&Cx, &mut Runtime, NodeId) -> HostResult, pub traversal_register: Register, pub create_tree_walker: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult, pub create_node_iterator: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult, pub traversal_on_remove: fn(&Cx, &mut Runtime, NodeId) -> Res<()>, pub markup_register: Register, pub serialize_children: fn(&Cx, NodeId) -> String, pub serialize_outer: fn(&Cx, NodeId) -> String, pub parse_xml_fragment: fn(&Cx, &mut Runtime, NodeId, &str) -> Res<NodeId>,
 areas: IdbState.out: RefCell<Vec<u8>>, pub stream: RefCell<Stream>, pub inbox: RefCell<VecDeque<Item>>, pub queued: Cell<bool>, pub woken: Cell<bool>, pub cleanup: Cell<bool>, pub installed: Cell<bool>, pub busy: Cell<bool>, pub activity: Cell<bool>, pub broken: Cell<bool>,
 areas: Pending.cue_serial: u64
 areas: Pending.last_time: HashMap<NodeId, f64>
@@ -171,11 +171,14 @@ blank: fn adopt(cx: &Cx, n: NodeId, ch: Child)
 blank: fn children(cx: &Cx) -> Vec<Child>
 blank: fn close(cx: &Cx, rt: &mut Runtime, n: NodeId)
 blank: fn descendants(cx: &Cx) -> Vec<Child>
+blank: fn forward(cx: &Cx, id: RequestId, child: Child)
+blank: fn forwarded(cx: &Cx, id: RequestId, end: bool) -> Option<Child>
 blank: fn in_realm<R>(rt: &mut Runtime, realm: RealmId, f: impl FnOnce(&mut Runtime) -> R) -> R
 blank: fn is_blank_frame(cx: &Cx) -> bool
 blank: fn is_retired(cx: &Cx) -> bool
 blank: fn kid(cx: &Cx, n: NodeId) -> Option<Child>
 blank: fn kid_nodes(cx: &Cx) -> Vec<NodeId>
+blank: fn note_javascript(cx: &Cx, n: NodeId, url: &str) -> bool
 blank: fn owner_of(cx: &Cx, rt: &Runtime, this: Value) -> Option<(Rc<Cx>, RealmId)>
 blank: fn up(cx: &Cx) -> Option<(Rc<Cx>, NodeId)>
 blank: struct Blank
@@ -355,6 +358,7 @@ domcore: const MAX_DEPTH: usize
 domcore: const MAX_NODES: usize
 domcore: fn append(cx: &Cx, rt: &mut Runtime, node: NodeId, parent: NodeId) -> Res<()>
 domcore: fn check_capacity(cx: &Cx, rt: &mut Runtime, extra: usize) -> Res<()>
+domcore: fn clear_document(cx: &Cx, rt: &mut Runtime) -> Res<()>
 domcore: fn create_element(cx: &Cx, rt: &mut Runtime, ns: Namespace, name: &str) -> Res<NodeId>
 domcore: fn get_attr(doc: &Document, el: NodeId, name: &str) -> Option<String>
 domcore: fn is_inclusive_ancestor(doc: &Document, a: NodeId, n: NodeId) -> bool
@@ -438,6 +442,7 @@ events: fn anyone_listens(cx: &Cx, rt: &mut Runtime, path: &[Value], ty: &str) -
 events: fn describe(cx: &Cx, rt: &mut Runtime, v: Value) -> (String, String, u32, u32)
 events: fn dispatch(cx: &Cx, rt: &mut Runtime, target: Tgt, target_val: Value, ev: Value, d: u64) -> Res<bool>
 events: fn dispatch_along(cx: &Cx, rt: &mut Runtime, path: &[Value], ev: Value, d: u64) -> Res<bool>
+events: fn erase_listeners(cx: &Cx)
 events: fn fire(cx: &Cx, rt: &mut Runtime, target: Tgt, ty: &str, bubbles: bool, cancelable: bool, trusted: bool) -> Res<bool>
 events: fn fire_at(cx: &Cx, rt: &mut Runtime, tv: Value, ty: &str, bubbles: bool, cancelable: bool) -> Res<bool>
 events: fn handler_props(mut c: Cls, types: &'static [&'static str]) -> Cls
@@ -923,6 +928,7 @@ scripts: ScriptState.fetches: HashMap<RequestId, (Vec<u8>, Option<String>, u16, 
 scripts: ScriptState.in_order: Vec<Pending>
 scripts: ScriptState.module_nodes: Vec<NodeId>
 scripts: ScriptState.modules: crate::modules::State
+scripts: ScriptState.no_frame_load: bool
 scripts: ScriptState.parsing: bool
 scripts: ScriptState.policies: Vec<Policy>
 scripts: ScriptState.write_depth: u32
@@ -937,9 +943,11 @@ scripts: fn fetch_done(cx: &Cx, rt: &mut Runtime, id: RequestId, ok: bool) -> Re
 scripts: fn fetch_head(cx: &Cx, id: RequestId, status: u16, content_type: Option<&str>, final_url: Option<&str>) -> bool
 scripts: fn has_blocking(cx: &Cx) -> bool
 scripts: fn has_compiled(cx: &Cx) -> bool
+scripts: fn javascript_url_allowed(cx: &Cx, url: &str) -> bool
 scripts: fn mark_parser_inserted(cx: &Cx, n: NodeId)
 scripts: fn prepare(cx: &Cx, rt: &mut Runtime, n: NodeId, parser: bool) -> Res<ScriptOutcome>
 scripts: fn pump_compiled(cx: &Cx) -> bool
+scripts: fn pump_written(cx: &Cx, rt: &mut Runtime) -> Res<()>
 scripts: fn run_blocking(cx: &Cx, rt: &mut Runtime) -> Res<()>
 scripts: fn run_source(cx: &Cx, rt: &mut Runtime, source: &str, name: &str) -> Res<()>
 scripts: fn try_finish_defer(cx: &Cx, rt: &mut Runtime) -> Res<()>

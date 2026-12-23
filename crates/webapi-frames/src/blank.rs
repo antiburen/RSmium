@@ -12,15 +12,16 @@
 //! Hereda el origen, la URL base, la CSP y el presupuesto de workers y lienzos de esa ventana.
 //!
 //! No soportado: este documento no se pinta (el que se ve es el `about:blank` que carga el
-//! integrador, siempre vacio), no tiene layout (la geometria da ceros), no descarga nada ni crea
+//! integrador, siempre vacio), no tiene layout (la geometria da ceros), no descarga mas que scripts ni crea
 //! workers, y `requestAnimationFrame` no avanza. Los nodos que pasan de una ventana a otra:
 //! ver `transplant.rs`.
 
 use rsm_dom::NodeId;
-use rsm_js::{Runtime, Value};
-use rsm_webapi_core::blank::{Child, adopt, children, close, in_realm, kid, kid_nodes, up};
+use rsm_js::{RealmId, Runtime, Value};
+use rsm_webapi_core::blank::{Child, adopt, children, close, forward, in_realm, is_retired, kid, kid_nodes, up};
 use rsm_webapi_core::cx::{Cx, DocSlot, Res};
-use rsm_webapi_host::host::{ConsoleLevel, Host, StorageError, StorageKind};
+use rsm_webapi_host::host::{ConsoleLevel, Destination, FetchRequest, Host, RequestId, StorageError, StorageKind};
+use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 
 /// Documentos en blanco vivos por ventana.
@@ -35,7 +36,7 @@ fn shows_blank(cx: &Cx, n: NodeId) -> bool {
     if !d.is_connected(n) || e.attr("srcdoc").is_some() {
         return false;
     }
-    let blank = e.attr("src").map(str::trim).is_none_or(|s| s.is_empty() || s.eq_ignore_ascii_case("about:blank"));
+    let blank = e.attr("src").map(str::trim).is_none_or(|s| s.is_empty() || s.eq_ignore_ascii_case("about:blank") || crate::javascript::url_of(s).is_some());
     // Aislado sin `allow-same-origin`: su origen es opaco y se ve como de otro origen.
     let isolated = e.attr("sandbox").is_some_and(|s| !s.split_ascii_whitespace().any(|t| t.eq_ignore_ascii_case("allow-same-origin")));
     blank && !isolated
@@ -77,7 +78,8 @@ pub fn child(cx: &Cx, rt: &mut Runtime, n: NodeId) -> Res<Option<Child>> {
         (o, p.origin())
     };
     let doc = DocSlot::Owned(Box::new(rsm_html::parse_document("", rsm_html::ParserOptions { scripting: true, ..Default::default() })));
-    let host = Box::new(BlankHost { up: cx.me.borrow().clone() });
+    let me: Rc<RefCell<Weak<Cx>>> = Rc::default();
+    let host = Box::new(BlankHost { up: cx.me.borrow().clone(), me: me.clone(), realm });
     let terminate = cx.hp().terminate;
     let made = in_realm(rt, realm, |rt| -> Result<Rc<Cx>, String> {
         let c = rsm_webapi_core::global::install(rt, host, &o, doc, false, Some(terminate))?;
@@ -100,6 +102,7 @@ pub fn child(cx: &Cx, rt: &mut Runtime, n: NodeId) -> Res<Option<Child>> {
         // Lo mismo que la CSP de quien lo crea.
         p.scripts.policies = cx.page.borrow().scripts.policies.clone();
     }
+    *me.borrow_mut() = c.me.borrow().clone();
     let ch = Child { cx: c, realm };
     adopt(cx, n, ch.clone());
     Ok(Some(ch))
@@ -143,6 +146,9 @@ pub fn content_document(cx: &Cx, rt: &mut Runtime, n: NodeId) -> Res<Value> {
 /// que es del mismo origen. No tiene vista: nada de geometria ni avisos de mutacion.
 struct BlankHost {
     up: Weak<Cx>,
+    /// La ventana en blanco a la que sirve, y su realm.
+    me: Rc<RefCell<Weak<Cx>>>,
+    realm: RealmId,
 }
 
 impl BlankHost {
@@ -180,6 +186,18 @@ impl Host for BlankHost {
     }
     fn storage_keys(&mut self, kind: StorageKind) -> Result<Vec<String>, StorageError> {
         self.with(Err(StorageError::Denied), |h| h.storage_keys(kind))
+    }
+    /// Solo scripts (los que escribe `document.write` o inserta la pagina): los pide quien lo
+    /// contiene, y la respuesta le llega a el. Una ventana ya retirada no pide nada.
+    fn fetch(&mut self, request: FetchRequest) -> Option<RequestId> {
+        let cx = self.me.borrow().upgrade()?;
+        if request.destination != Destination::Script || is_retired(&cx) {
+            return None;
+        }
+        let parent = self.up.upgrade()?;
+        let id = parent.host.try_borrow_mut().ok()?.fetch(request)?;
+        forward(&parent, id, Child { cx, realm: self.realm });
+        Some(id)
     }
     fn passkeys(&mut self) -> bool {
         self.with(false, |h| h.passkeys())

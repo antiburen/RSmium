@@ -6,6 +6,7 @@
 use crate::cx::{Cx, Res};
 use rsm_dom::NodeId;
 use rsm_js::{HostResult, RealmId, Runtime, Value};
+use rsm_webapi_host::host::RequestId;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
@@ -23,6 +24,30 @@ pub struct Blank {
     kids: RefCell<HashMap<NodeId, Child>>,
     /// Si esta ventana es el documento en blanco de un marco: quien la contiene y el elemento.
     up: RefCell<Option<(Weak<Cx>, NodeId)>>,
+    /// Peticiones de scripts que hacen las ventanas en blanco por esta, que es quien tiene red:
+    /// la respuesta llega aqui y es de ellas.
+    forwarded: RefCell<HashMap<RequestId, Child>>,
+    /// URL `javascript:` que ya ejecuto cada marco.
+    javascript: RefCell<HashMap<NodeId, String>>,
+}
+
+/// Apunta que la respuesta a `id`, pedida por `cx`, es de `child`.
+#[doc(hidden)] // para rsm-webapi-frames
+pub fn forward(cx: &Cx, id: RequestId, child: Child) {
+    cx.blank.forwarded.borrow_mut().insert(id, child);
+}
+
+/// La ventana en blanco que pidio `id` por `cx`; con `end`, la peticion ha terminado.
+#[doc(hidden)] // para rsm-webapi
+pub fn forwarded(cx: &Cx, id: RequestId, end: bool) -> Option<Child> {
+    let mut m = cx.blank.forwarded.borrow_mut();
+    if end { m.remove(&id) } else { m.get(&id).cloned() }
+}
+
+/// Apunta la URL `javascript:` que va a ejecutar el marco `n`; `false` si ya la ejecuto.
+#[doc(hidden)] // para rsm-webapi-frames
+pub fn note_javascript(cx: &Cx, n: NodeId, url: &str) -> bool {
+    cx.blank.javascript.borrow_mut().insert(n, url.to_string()).as_deref() != Some(url)
 }
 
 /// Esta ventana es el documento inicial en blanco de un marco.
