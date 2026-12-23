@@ -50,6 +50,14 @@ impl Doc {
     /// Ejecuta `f` con la ventana de scripts, con el documento y la vista prestados. `None`
     /// si el documento no tiene scripts.
     pub(crate) fn js<R>(&mut self, f: impl FnOnce(&mut w::Window) -> R) -> Option<R> {
+        // Lo generico es solo esto: el prestamo se compila una vez, no una por cada `f` (con 60,
+        // eran 140 KB del ejecutable).
+        let (mut f, mut out) = (Some(f), None);
+        self.with_window(&mut |w| out = f.take().map(|f| f(w)));
+        out
+    }
+
+    fn with_window(&mut self, f: &mut dyn FnMut(&mut w::Window)) {
         // Desde que la ventana puede ejecutar JS (scripts, manejadores, temporizadores), un
         // `<meta charset>` tardio ya no rehace el documento: repetiria sus efectos.
         if self.dom.scripted() {
@@ -57,11 +65,11 @@ impl Doc {
         }
         let time = self.clock;
         let view = &mut self.view;
-        let (r, controls, selection, time) = self.dom.lend(|s| {
+        let Some((states, modal, selection, time)) = self.dom.lend(|s| {
             s.set_clock(time);
             let loan = s.loan.clone();
             let held = s.hold_clock();
-            let r = view.lend(&loan, || f(&mut s.window));
+            view.lend(&loan, || f(&mut s.window));
             s.release_clock(held);
             // Controles cuyo valor o marca cambiaron los scripts, leidos con el arbol aun prestado.
             let mut seen = HashSet::new();
@@ -78,17 +86,18 @@ impl Doc {
             modal.sort_by_key(|m| m.0);
             let states: Vec<(NodeId, w::ControlState)> = changed.into_iter().filter_map(|n| Some((n, s.window.control_state(n)?))).collect();
             let selection = s.window.selection();
-            (r, (states, modal), selection, s.clock_time())
-        })?;
+            (states, modal, selection, s.clock_time())
+        }) else {
+            return;
+        };
         // Con el reloj manual que avanza al leerlo, el documento sigue donde quedo.
         self.clock = time;
-        let (controls, modal) = controls;
         self.pull_selection(selection);
         let doc = self.dom.doc();
         for (entry, n, flags) in modal {
             self.view.layer_changed(doc, n, flags, entry);
         }
-        for (n, st) in controls {
+        for (n, st) in states {
             let changed = self.view.shared.forms.borrow_mut().mirror(doc, n, &st.value, st.checked, &st.selected);
             if let Some((a, b, backward)) = st.selection {
                 if let Some(c) = self.view.shared.forms.borrow_mut().get_mut(n).filter(|c| c.kind.is_text()) {
@@ -103,7 +112,6 @@ impl Doc {
                 self.view.content_resized(doc, c);
             }
         }
-        Some(r)
     }
 
     /// Valor de un control tal como debe verlo un script tras un cambio del usuario.
