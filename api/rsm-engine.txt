@@ -41,6 +41,7 @@ Page:: fn fetch_data(&mut self, host: &mut dyn Host, id: RequestId, data: &[u8])
 Page:: fn fetch_end(&mut self, host: &mut dyn Host, id: RequestId, ok: bool)
 Page:: fn fetch_response(&mut self, host: &mut dyn Host, id: RequestId, head: &ResponseHead)
 Page:: fn find(&mut self, host: &mut dyn Host, find_id: u32, text: &str, forward: bool, match_case: bool, next: bool)
+Page:: fn forms_revision(&self) -> u64
 Page:: fn frame_boxes(&self) -> Vec<(u32, IRect)>
 Page:: fn frame_fullscreen(&mut self, host: &mut dyn Host, key: u32, on: bool)
 Page:: fn frame_loaded(&mut self, host: &mut dyn Host, key: u32)
@@ -74,11 +75,13 @@ Page:: fn pointer_lock_reply(&mut self, host: &mut dyn Host, id: u32, result: u8
 Page:: fn port_message(&mut self, host: &mut dyn Host, port: u64, data: &[u8], ports: &[(u64, u64)])
 Page:: fn resize(&mut self, host: &mut dyn Host, width: u32, height: u32, scale: f32)
 Page:: fn resource_timing(&mut self, id: RequestId, t: rsm_webapi::ResourceTiming)
+Page:: fn restore_forms(&mut self, url: String, controls: Vec<SavedControl>)
 Page:: fn restore_same_document(&mut self, host: &mut dyn Host, url: &str, index: u32)
 Page:: fn restore_scroll(&mut self, to: Option<(f32, f32)>)
 Page:: fn restyled_elements(&self) -> u64
 Page:: fn return_agent(&mut self) -> Option<rsm_webapi::Agent>
 Page:: fn return_peer(&mut self, now: Instant) -> Option<Instant>
+Page:: fn save_forms(&self) -> Option<(String, Vec<SavedControl>)>
 Page:: fn saved_scroll(&mut self) -> Option<(f32, f32)>
 Page:: fn scripted(&self) -> bool
 Page:: fn scroll_position(&self) -> (f32, f32)
@@ -665,4 +668,5 @@ page: struct Page
 use compose::{GlPlace, VideoLayer}
 use media::MediaUpdate
 use page::{Commit, Page}
+use rsm_editing::form_memory::SavedControl
 use rsm_js::set_compile_thread_init

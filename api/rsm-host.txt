@@ -441,6 +441,7 @@ host: PageEvent::Download { page: PageId, url: Url }
 host: PageEvent::Favicon { page: PageId, image: Arc<rsm_gfx::Image> }
 host: PageEvent::FindResult { page: PageId, find_id: u32, matches: u32, active: u32, final_update: bool }
 host: PageEvent::FocusWindow { page: PageId, window: u32 }
+host: PageEvent::Form { page: PageId, state: Box<rsm_protocol::FormState> }
 host: PageEvent::FormSubmitted { page: PageId, origin: Origin, url: Url, form: rsm_protocol::autofill::SubmittedForm, incognito: bool }
 host: PageEvent::Frame { page: PageId, damage: Vec<Rect> }
 host: PageEvent::Frozen { page: PageId, ok: bool }

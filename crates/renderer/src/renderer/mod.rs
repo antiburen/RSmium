@@ -7,7 +7,7 @@
 
 mod agents;
 mod autofill;
-mod clipboard;
+use crate::clipboard;
 pub mod compositor;
 mod dialogs;
 pub mod engine;

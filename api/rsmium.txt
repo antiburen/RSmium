@@ -656,6 +656,7 @@ commands: SettingChange::AskDownload(bool)
 commands: SettingChange::BookmarksBar(bool)
 commands: SettingChange::ClearOnExit(bool)
 commands: SettingChange::Engine(u8)
+commands: SettingChange::FormText(bool)
 commands: SettingChange::Gpu(bool)
 commands: SettingChange::HomeButton(bool)
 commands: SettingChange::Javascript(bool)
@@ -683,6 +684,7 @@ dialogs: PageDialog.origin: String
 dialogs: PageDialog.page: PageId
 dialogs: struct PageDialog
 fn main_entry()
+history: EntryState.form: Option<Arc<FormState>>
 history: EntryState.history_state: Vec<u8>
 history: EntryState.id: String
 history: EntryState.key: String

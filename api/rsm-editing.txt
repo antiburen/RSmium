@@ -31,12 +31,15 @@ Forms:: fn range_value(&self, doc: &Document, n: NodeId) -> f64
 Forms:: fn refresh(&mut self, doc: &Document, n: NodeId)
 Forms:: fn register(&mut self, doc: &Document, n: NodeId)
 Forms:: fn reset(&mut self, doc: &Document, form: NodeId) -> Vec<NodeId>
+Forms:: fn restore(&mut self, doc: &Document, n: NodeId, what: &crate::form_memory::Restore)
+Forms:: fn revision(&self) -> u64
 Forms:: fn scrollable(&self) -> Vec<NodeId>
 Forms:: fn selected(&self, doc: &Document, n: NodeId, list: &[Choice]) -> Vec<usize>
 Forms:: fn set_range(&mut self, doc: &Document, n: NodeId, v: f64) -> bool
 Forms:: fn submission(&self, doc: &Document, base: &Url, form: NodeId, submitter: Option<NodeId>, boundary: &str) -> Option<Submission>
 Forms:: fn submission_encoded(&self, doc: &Document, base: &Url, form: NodeId, submitter: Option<NodeId>, boundary: &str, doc_encoding: Encoding) -> Option<Submission>
 Forms:: fn value(&self, doc: &Document, n: NodeId) -> String
+Forms:: fn was_password(&self, n: NodeId) -> bool
 Kind:: fn is_button(self) -> bool
 Kind:: fn is_text(self) -> bool
 Kind:: fn of(doc: &Document, n: NodeId) -> Option<Kind>
@@ -114,6 +117,21 @@ fieldtext: Line.text: Range<usize>
 fieldtext: Line.width: f32
 fieldtext: struct FieldText
 fieldtext: struct Line
+form_memory: Restore::Checked(bool)
+form_memory: Restore::Selected(Vec<usize>)
+form_memory: Restore::Value(String)
+form_memory: SavedControl.form: String
+form_memory: SavedControl.kind: String
+form_memory: SavedControl.name: String
+form_memory: SavedControl.nth: u32
+form_memory: SavedControl.values: Vec<String>
+form_memory: const MAX_CONTROLS: usize
+form_memory: const MAX_TOTAL: usize
+form_memory: const MAX_VALUE: usize
+form_memory: enum Restore
+form_memory: fn matches(doc: &Document, forms: &Forms, base: &Url, saved: Vec<SavedControl>) -> (Vec<(NodeId, Restore)>, Vec<SavedControl>)
+form_memory: fn save(doc: &Document, forms: &Forms, base: &Url) -> Vec<SavedControl>
+form_memory: struct SavedControl
 forms: Choice.disabled: bool
 forms: Choice.header: bool
 forms: Choice.label: String
@@ -162,6 +180,7 @@ impl Forms
 impl Kind
 impl Line
 impl Point
+impl SavedControl
 impl Selection
 impl Stops
 impl TextEdit
@@ -174,6 +193,7 @@ limits: const MAX_UNDO: usize
 mod caret
 mod edit
 mod fieldtext
+mod form_memory
 mod forms
 mod limits
 mod point

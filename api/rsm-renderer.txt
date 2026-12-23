@@ -89,6 +89,7 @@ renderer::engine: EngineHost: fn fetch(&mut self, req: FetchRequest) -> RequestI
 renderer::engine: EngineHost: fn fetch_keepalive(&mut self, req: FetchRequest)
 renderer::engine: EngineHost: fn find_result(&mut self, find_id: u32, matches: u32, active: u32, final_update: bool)
 renderer::engine: EngineHost: fn fonts(&self) -> &Arc<FontDb>
+renderer::engine: EngineHost: fn form_state(&mut self, state: &rsm_protocol::FormState)
 renderer::engine: EngineHost: fn form_submitted(&mut self, form: rsm_protocol::autofill::SubmittedForm)
 renderer::engine: EngineHost: fn frame_detach(&mut self, frame: u32)
 renderer::engine: EngineHost: fn frame_fullscreen_exit(&mut self, frame: u32)
@@ -132,6 +133,7 @@ renderer::engine: EngineHost: fn set_favicon(&mut self, width: u32, height: u32,
 renderer::engine: EngineHost: fn set_hover_link(&mut self, url: Option<&str>)
 renderer::engine: EngineHost: fn set_title(&mut self, title: &str)
 renderer::engine: EngineHost: fn storage(&mut self, op: StorageOp) -> RequestId
+renderer::engine: EngineHost: fn take_navigated(&mut self) -> bool
 renderer::engine: EngineHost: fn text_input_state(&mut self, editable: bool, caret: Rect)
 renderer::engine: EngineHost: fn window_op(&mut self, op: rsm_protocol::WindowOp)
 renderer::engine: EngineHost: fn ws_abort(&mut self, socket: u32)
