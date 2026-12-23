@@ -577,6 +577,14 @@ impl Window {
     pub fn has_blocking_script(&self) -> bool {
         crate::scripts::has_blocking(&self.cx)
     }
+    /// El `sandbox` del documento que se esta pidiendo para el marco `node`.
+    pub fn requested_sandbox(&self, node: NodeId) -> Option<String> {
+        rsm_webapi_core::blank::requested_sandbox(&self.cx, node)
+    }
+    /// El marco `node`, que esperaba (`loading=lazy`), pide ahora su documento.
+    pub fn note_frame_request(&self, node: NodeId) {
+        rsm_webapi_core::blank::note_frame_request(&self.cx, node);
+    }
     /// El marco del elemento `node` tiene una URL `javascript:`: la ejecuta en su documento en
     /// blanco, en una tarea. Con `again`, porque se volvio a poner `src`.
     pub fn javascript_frame(&mut self, node: NodeId, again: bool) {

@@ -165,13 +165,20 @@ impl Doc {
             return;
         }
         self.frames.lazy.retain(|x| *x != n);
+        // `sandbox` solo es de `<iframe>`: un `<frame>` (o un PDF) no lo tiene ni lo hereda. Si un
+        // guion lo cambio despues de pedir el documento, va el de entonces.
+        let sandbox = if iframe {
+            let now = self.dom.doc().attr(n, "sandbox").map(str::to_string);
+            self.js(|w| w.requested_sandbox(n)).unwrap_or(now)
+        } else {
+            None
+        };
         let e = self.dom.doc().element(n).expect("es un elemento");
         let req = FrameRequest {
             url: wanted.0.clone(),
             srcdoc: wanted.1.clone(),
             name: window_name(e.attr("name").unwrap_or("")),
-            // `sandbox` solo es de `<iframe>`: un `<frame>` (o un PDF) no lo tiene ni lo hereda.
-            sandbox: e.attr("sandbox").filter(|_| iframe).map(|s| s.chars().take(1024).collect()),
+            sandbox: sandbox.map(|s| s.chars().take(1024).collect()),
             referrer_policy: e.attr("referrerpolicy").and_then(ReferrerPolicy::parse).or(self.policy),
             // La primera carga y volver a la misma direccion no anaden historial.
             replace: !scripted || self.frames.live.get(&n).is_none_or(|l| l.wanted.0 == wanted.0),
@@ -290,6 +297,8 @@ impl Doc {
     fn load_frame_now(&mut self, host: &mut dyn Host, n: NodeId) {
         // Marcado como vivo para que `frame_changed` no lo vuelva a aplazar.
         self.frames.live.insert(n, Live { wanted: (String::new(), None), loading: false, rendered: true, again: false, loaded: false });
+        // Como en Chrome, uno que esperaba se pide con el `sandbox` que tenga ahora.
+        self.js(|w| w.note_frame_request(n));
         self.frame_changed(host, n, false);
     }
 

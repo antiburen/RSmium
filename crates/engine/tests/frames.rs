@@ -2165,3 +2165,56 @@ fn javascript_urls_of_a_blank_frame_follow_its_document_not_the_attribute() {
     load_asked(&mut t);
     assert_eq!(t.js("ran.join()"), "1");
 }
+
+/// Como en Chrome, el documento que se pide para un marco lleva el `sandbox` que habia al pedirlo
+/// (al insertarlo o al ponerle `src` o `srcdoc`), no el que quede cuando el motor atiende el cambio.
+#[test]
+fn a_frame_is_asked_with_the_sandbox_it_had_when_its_document_was_requested() {
+    let mut t = Test::scripted();
+    open_with_frames(&mut t, "<!DOCTYPE html><body style='margin:0'><script></script>");
+    t.js(SANDBOXING);
+    // Sin `settle`: con marcos sin resolver la pagina no termina de cargar.
+    let run = |t: &mut Test, code: &str| {
+        t.js(&format!("{{ {code} }}; 0"));
+        t.tick(0);
+        t.paint();
+        t.tick(0);
+    };
+    let asked = |t: &mut Test, code: &str| {
+        t.host.frame_loads.clear();
+        run(t, code);
+        t.host.frame_loads.iter().map(|f| f.1.sandbox.clone()).collect::<Vec<_>>()
+    };
+    // Todo en la misma tarea.
+    for (code, expected) in [
+        (
+            "const f = document.createElement('iframe'); f.setAttribute('sandbox', 'allow-forms'); f.src = '/a'; document.body.appendChild(f); f.removeAttribute('sandbox')",
+            Some("allow-forms"),
+        ),
+        ("const f = make('allow-forms'); f.src = '/b'; f.removeAttribute('sandbox')", Some("allow-forms")),
+        ("const f = make('allow-forms'); f.src = '/c'; f.setAttribute('sandbox', '')", Some("allow-forms")),
+        ("const f = make(null); f.src = '/d'; f.setAttribute('sandbox', '')", None),
+        ("const f = make(''); f.removeAttribute('sandbox'); f.src = '/e'", None),
+        ("const f = make(''); f.removeAttribute('sandbox'); f.src = '/f'; f.setAttribute('sandbox', '')", None),
+        ("const f = make(null); f.src = '/g'; f.setAttribute('sandbox', 'allow-popups'); f.src = '/h'; f.setAttribute('sandbox', '')", Some("allow-popups")),
+        ("const f = make('allow-forms'); f.srcdoc = 'x'; f.removeAttribute('sandbox')", Some("allow-forms")),
+        ("const f = make('allow-forms'); f.removeAttribute('sandbox')", Some("allow-forms")),
+    ] {
+        assert_eq!(asked(&mut t, code), [expected.map(str::to_string)], "{code}");
+    }
+    // En tareas distintas: quitarlo no pide nada, y el documento siguiente ya no lo lleva.
+    t.host.frame_loads.clear();
+    run(&mut t, "window.g = make('allow-forms'); g.src = '/i'");
+    for k in std::mem::take(&mut t.host.frame_loads).into_iter().map(|f| f.0) {
+        t.page.frame_loaded(&mut t.host, k);
+    }
+    assert_eq!(asked(&mut t, "g.removeAttribute('sandbox')"), Vec::<Option<String>>::new());
+    assert_eq!(asked(&mut t, "g.src = '/j'; g.setAttribute('sandbox', '')"), [None]);
+    assert_eq!(asked(&mut t, "g.src = g.src"), [Some(String::new())]);
+    // Uno que espera (`loading=lazy`) se pide con el que tenga cuando se acerca.
+    run(&mut t, "const tall = document.createElement('div'); tall.style.height = '9000px'; document.body.appendChild(tall)");
+    let lazy = "window.l = document.createElement('iframe'); l.setAttribute('sandbox', 'allow-forms'); l.loading = 'lazy'; l.src = '/lazy'; document.body.appendChild(l)";
+    assert_eq!(asked(&mut t, lazy), Vec::<Option<String>>::new());
+    assert_eq!(asked(&mut t, "l.removeAttribute('sandbox')"), Vec::<Option<String>>::new());
+    assert_eq!(asked(&mut t, "l.scrollIntoView()"), [None]);
+}

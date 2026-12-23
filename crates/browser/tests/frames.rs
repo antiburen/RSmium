@@ -1873,6 +1873,8 @@ fn hostile_main() -> ! {
     let send = |m: &ToBrowser| chan.send(&m.encode()).is_ok();
     let background = || rsm_sys::process::current_is_background().unwrap_or(false);
     let (mut page, mut doc, mut framed) = (0, 0, false);
+    // Las banderas `sandbox` que el navegador dice que tiene este documento.
+    let mut flags = 0;
     // "hambre_arranque": el proceso de una pagina oculta (la del marco) no saluda mientras este en
     // segundo plano, como si no tuviera CPU. El navegador lo baja antes de mandarle la pagina, asi
     // que al recibirla ya lo esta: solo saluda cuando le devuelven la prioridad normal.
@@ -1896,6 +1898,7 @@ fn hostile_main() -> ! {
         match ToRenderer::decode(&b) {
             Ok(ToRenderer::CreatePage { page: p, .. }) => page = p,
             Ok(ToRenderer::FrameContext { .. }) => framed = true,
+            Ok(ToRenderer::ScriptContext { sandbox, .. }) => flags = sandbox,
             Ok(ToRenderer::LoadDocument { doc: d, .. }) => {
                 doc = d;
                 break;
@@ -1989,7 +1992,7 @@ fn hostile_main() -> ! {
             url: target.clone(),
             srcdoc: None,
             name: "victima".into(),
-            sandbox: 0,
+            sandbox: if scenario == "banderas" { rsm_protocol::sandbox::ON | rsm_protocol::sandbox::SCRIPTS } else { 0 },
             referrer_policy: ReferrerPolicy::Default,
             replace: true,
             look: Default::default(),
@@ -2033,6 +2036,44 @@ fn hostile_main() -> ! {
             send(&ToBrowser::MetaPolicy { page, doc, policy: "form-action 'self'".into() });
         }
         match scenario.as_str() {
+            // Un marco aislado que quiere librarse: pide sin restricciones un marco suyo y
+            // despues otro documento para si.
+            "banderas" | "banderas_arriba" => {
+                say(format!("propias {flags}."));
+                send(&navigate_child(page, doc, 1, format!("{target}?nieto"), None));
+                let mut own = false;
+                while let Ok(b) = chan.recv() {
+                    match ToRenderer::decode(&b) {
+                        Ok(ToRenderer::ScriptContext { page: p, sandbox, .. }) if p != page && !own => {
+                            own = true;
+                            say(format!("nieto {sandbox}."));
+                            // Como un `location.href` suyo.
+                            send(&ToBrowser::Navigate {
+                                page,
+                                doc,
+                                url: format!("{target}?otra"),
+                                method: "GET".into(),
+                                body: None,
+                                content_type: None,
+                                disposition: rsm_protocol::Disposition::CurrentTab,
+                                user_gesture: false,
+                                replace: false,
+                                form: false,
+                                referrer_policy: ReferrerPolicy::Default,
+                            });
+                        }
+                        Ok(ToRenderer::ScriptContext { page: p, doc: d, sandbox, .. }) if p == page && d != doc => {
+                            let message = format!("otra {sandbox}.");
+                            send(&ToBrowser::Console { page, doc: d, level: rsm_protocol::ConsoleLevel::Log, message, source: String::new(), line: 0 });
+                        }
+                        Ok(ToRenderer::Ping { seq }) => {
+                            send(&ToBrowser::Pong { seq });
+                        }
+                        Ok(ToRenderer::Shutdown {}) | Err(_) => break,
+                        Ok(_) => {}
+                    }
+                }
+            }
             "mensaje" => {
                 send(&post(page, WindowRef::Parent {}, "*", "hola"));
                 send(&post(page, WindowRef::Parent {}, "http://otro.example", "no debe llegar: origen exigido distinto"));
@@ -2479,6 +2520,32 @@ fn hostile_frame_cannot_forge_origin_or_reach_other_windows() {
     );
     assert!(p.violations.is_empty(), "{:?}", p.violations);
     assert_eq!(p.process_count(), 2);
+}
+
+/// El `sandbox` de un marco lo decide el navegador con lo que pide quien lo incrusta: el renderer
+/// del marco no se lo quita pidiendo sin el un marco suyo ni otro documento para si, y el de un
+/// documento aislado no da a sus marcos mas de lo que el tiene.
+#[test]
+fn hostile_renderers_cannot_remove_sandbox_flags() {
+    let want = rsm_protocol::sandbox::ON | rsm_protocol::sandbox::SCRIPTS;
+    let check = |p: &mut Processes, page: u32| {
+        let mut seen = Seen::default();
+        for what in ["propias", "nieto", "otra"] {
+            let line = format!("{what} {want}.");
+            assert!(console_has(p, &mut seen, page, &line), "{line}: {:#?}", p.console(page));
+        }
+    };
+    // Quien incrusta aisla el marco.
+    let (mut p, page, _a, _b) = hostile("banderas");
+    check(&mut p, page);
+    // La pestana esta aislada por su CSP y su renderer pide el marco sin restricciones.
+    let (a, b) = (Site::start("127.0.0.1"), Site::start("127.0.0.2"));
+    a.page_with("/", "Content-Security-Policy: sandbox allow-scripts\r\n", "pestana");
+    b.page("/marco", "marco");
+    let env = vec![("RSM_HOSTIL".into(), "banderas_arriba".into()), ("RSM_MARCO".into(), b.url("/marco").into()), ("RSM_ARRIBA".into(), a.base.clone().into())];
+    let mut p = processes("hostile_child_entry", env);
+    let page = load(&mut p, &net(), &a.url("/"));
+    check(&mut p, page);
 }
 
 /// Hablar en nombre de una pagina de otro renderer (mensajes, colocacion de marcos,

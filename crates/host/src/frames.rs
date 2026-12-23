@@ -76,8 +76,12 @@ pub(crate) struct Frame {
     top: PageId,
     depth: u8,
     name: String,
-    /// Permisos efectivos: los del atributo, limitados por los de quien lo contiene.
+    /// Permisos efectivos: los del atributo, limitados por los de quien lo contiene. Los de la
+    /// ultima navegacion que pidio; las que el marco empiece despues parten de ellos.
     sandbox: u32,
+    /// Los de la carga en curso: los que habia al recibir el navegador su navegacion. Lo que el
+    /// renderer pida despues es otra navegacion y no cambia esta.
+    loading: u32,
     referrer_policy: ReferrerPolicy,
     /// Pagina que muestra su documento; `None` si esta vacio (`about:blank`, bloqueado, caido).
     page: Option<PageId>,
@@ -584,6 +588,7 @@ impl Processes {
                         depth: depth + 1,
                         name: String::new(),
                         sandbox: 0,
+                        loading: 0,
                         referrer_policy: policy,
                         page: None,
                         nav: None,
@@ -749,18 +754,19 @@ impl Processes {
     /// Carga `source` en el marco `id`; si ya tiene documento, tras su `beforeunload` (ver
     /// `before_unload`).
     fn start_frame_load(&mut self, id: FrameId, source: Source, initiator: PageId, gesture: bool) {
-        if let Some(l) = self.hold_frame_load(before_unload::FrameLoad { id, source, initiator, gesture }) {
+        let sandbox = self.frames.get(&id).map_or(0, |f| f.sandbox);
+        if let Some(l) = self.hold_frame_load(before_unload::FrameLoad { id, source, initiator, gesture, sandbox }) {
             self.load_frame_now(l);
         }
     }
 
     pub(crate) fn load_frame_now(&mut self, l: before_unload::FrameLoad) {
-        let before_unload::FrameLoad { id, source, initiator, gesture: user_gesture } = l;
+        let before_unload::FrameLoad { id, source, initiator, gesture: user_gesture, sandbox } = l;
         let Some(f) = self.frames.get_mut(&id) else { return };
         if let Some((_, c)) = f.nav.take() {
             c.cancel();
         }
-        f.received = 0;
+        (f.received, f.loading) = (0, sandbox);
         let (parent, top, policy) = (f.parent, f.top, f.referrer_policy);
         let Some(pp) = self.pages.get(&parent) else { return };
         let Some(pctx) = pp.ctx.as_ref() else { return };
@@ -860,7 +866,7 @@ impl Processes {
         let f = self.frames.get(&id)?;
         let (parent, top, depth, name, old, look) = (f.parent, f.top, f.depth, f.name.clone(), f.page, f.look);
         // Las del marco y las de la directiva de CSP de este documento.
-        let flags = sandbox::inherit(f.sandbox, sandbox::from_csp(csp.iter().map(String::as_str)));
+        let flags = sandbox::inherit(f.loading, sandbox::from_csp(csp.iter().map(String::as_str)));
         ctx.sandbox = flags;
         let isolated = !sandbox::allows(flags, sandbox::SAME_ORIGIN);
         // Un PDF va en el proceso del visor de la pestana, con origen opaco y sin scripts.
@@ -1140,7 +1146,7 @@ impl Processes {
                     if !own.is_some_and(|own| embed::object_src_allowed(&parent_csp, &own, &url)) {
                         return self.block_frame(id, url.as_str(), "object-src");
                     }
-                    if self.frames.get(&id).is_none_or(|f| f.sandbox & sandbox::ON != 0) {
+                    if self.frames.get(&id).is_none_or(|f| f.loading & sandbox::ON != 0) {
                         return self.block_frame(id, url.as_str(), "complemento en un documento con sandbox");
                     }
                 }

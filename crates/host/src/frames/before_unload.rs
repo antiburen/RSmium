@@ -34,6 +34,8 @@ pub(crate) struct FrameLoad {
     pub source: Source,
     pub initiator: PageId,
     pub gesture: bool,
+    /// Las banderas `sandbox` de quien lo pidio, fijadas al recibirlo.
+    pub sandbox: u32,
 }
 
 /// Que se hace al saber si preguntar.

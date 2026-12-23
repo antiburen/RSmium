@@ -142,12 +142,33 @@ fn serve(s: &mut TcpStream, b: u16, log: &Mutex<Vec<String>>) {
                 ),
             },
             "/cuenta" => log.lock().unwrap().iter().filter(|l| l.starts_with("/log")).count().to_string(),
+            // Un marco aislado con `beforeunload` y, debajo, lo que la pagina haga con el.
+            "/carrera" => "<!doctype html><title>cargando</title><body style='margin:0'><iframe sandbox='allow-scripts allow-modals' \
+                 src='/bu?mode=pd&who=marco' style='position:absolute;left:0;top:150px;width:900px;height:300px;border:0'></iframe>\
+                 <script>onload = () => document.title = 'listo'; onmessage = e => document.title = e.data;</script>"
+                .to_string(),
+            // Se piden y no llegan hasta que se pide `/suelta`; `/llego` contesta cuando se pidio.
+            "/lento" => {
+                wait_for(log, "/suelta");
+                "<!doctype html><script>parent.postMessage('lento ' + window.origin, '*')</script>".to_string()
+            }
+            "/llego" => {
+                wait_for(log, "/lento");
+                String::new()
+            }
             _ => String::new(),
         };
         let out = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\n\r\n{body}", body.len());
         if s.write_all(out.as_bytes()).is_err() {
             return;
         }
+    }
+}
+
+/// Espera a que se haya pedido `path`.
+fn wait_for(log: &Mutex<Vec<String>>, path: &str) {
+    while !log.lock().unwrap().iter().any(|l| l == path) {
+        std::thread::sleep(std::time::Duration::from_millis(10));
     }
 }
 
@@ -416,4 +437,25 @@ fn quitting_asks_every_window_in_turn() {
     );
     // Si no saliera, el guion seguiria y anotaria otro titulo.
     assert_eq!(run_with("salir", &script, "log.txt"), ["listo uno", "listo uno", "listo uno", "listo dos"]);
+}
+
+/// El `sandbox` de un documento es el que habia al pedirlo: si, con el en camino, la pagina lo
+/// quita y pide otro, y el usuario decide quedarse, el primero llega con el suyo.
+#[test]
+fn a_frame_load_in_flight_keeps_its_sandbox_when_a_later_one_is_cancelled() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let s = sites();
+    let a = s.a;
+    let script = format!(
+        "navegar http://127.0.0.1:{a}/carrera\nesperar_carga\nesperar_titulo listo 120\n\
+         js document.querySelector('iframe').src = '/lento'; fetch('/llego').then(() => document.title = 'pedido')\nesperar_titulo pedido 120\n\
+         {CLICK_FRAME}\nsalida cancelar\n\
+         js const f = document.querySelector('iframe'); f.removeAttribute('sandbox'); f.src = '/fin?otro'\nesperar_salida 1 120\n\
+         js fetch('/suelta')\nesperar_titulo lento 120\ntitulo res.txt\nsalidas res.txt\nsalir\n"
+    );
+    assert_eq!(run("carrera", &script), ["lento null", "1"]);
+    let log = s.log.lock().unwrap();
+    assert!(!log.iter().any(|l| l == "/fin?otro"), "{log:?}");
 }
