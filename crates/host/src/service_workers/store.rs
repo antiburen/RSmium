@@ -7,6 +7,7 @@
 //! contenido): de que particion y origen es, y sus registros (`rsm_sw`).
 
 use rsm_idb::disk::Cipher;
+use rsm_idb::erase::Erase;
 use rsm_idb::tlv::Item;
 use rsm_sw::Key;
 use std::collections::HashMap;
@@ -49,6 +50,8 @@ pub(super) struct Store {
     dir: PathBuf,
     cipher: Option<Arc<dyn Cipher>>,
     files: HashMap<Key, Entry>,
+    /// Los borrados que no se han podido hacer.
+    erase: Erase,
 }
 
 fn now() -> i64 {
@@ -70,7 +73,8 @@ fn record(data: &[u8]) -> Option<(&[u8], &[u8])> {
 impl Store {
     /// Lee de que es cada archivo de `dir`; la carpeta no se crea hasta que haya que guardar.
     pub fn open(dir: &Path, cipher: Option<Arc<dyn Cipher>>) -> Store {
-        let mut s = Store { dir: dir.to_path_buf(), cipher, files: HashMap::new() };
+        let erase = Erase::open(dir, cipher.clone());
+        let mut s = Store { dir: dir.to_path_buf(), cipher, files: HashMap::new(), erase };
         let Ok(rd) = std::fs::read_dir(dir) else { return s };
         for e in rd.flatten() {
             let path = e.path();
@@ -79,7 +83,7 @@ impl Store {
                 // Restos de una escritura interrumpida.
                 let _ = std::fs::remove_file(&path);
             }
-            if ext != Some(EXT) {
+            if ext != Some(EXT) || path.file_name().and_then(|n| n.to_str()).is_none_or(|n| s.erase.hides(n)) {
                 continue;
             }
             let Ok(meta) = e.metadata() else { continue };
@@ -170,14 +174,29 @@ impl Store {
         }
         let path = self.files.get(key).map_or_else(|| self.new_path(key), |e| e.path.clone());
         if write_atomic(&path, &data).is_ok() {
+            if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                self.erase.written(name);
+            }
             self.files.insert(key.clone(), Entry { path, size: data.len() as u64, modified: now() });
         }
     }
 
     pub fn remove(&mut self, key: &Key) {
-        if let Some(e) = self.files.remove(key) {
-            let _ = std::fs::remove_file(e.path);
+        if let Some(e) = self.files.remove(key)
+            && let Some(name) = e.path.file_name().and_then(|n| n.to_str())
+        {
+            self.erase.remove(name);
         }
+    }
+
+    /// Queda algun borrado por hacer.
+    pub fn erasing(&self) -> bool {
+        self.erase.pending()
+    }
+
+    /// Reintenta los borrados que faltan.
+    pub fn retry(&mut self) {
+        self.erase.retry();
     }
 
     /// Las claves guardadas, con su tamano y su ultima escritura.
@@ -192,8 +211,9 @@ impl Store {
         }
         let mut n = 0u32;
         loop {
-            let path = self.dir.join(format!("{h:016x}-{n}.{EXT}"));
-            if !path.exists() {
+            let name = format!("{h:016x}-{n}.{EXT}");
+            let path = self.dir.join(&name);
+            if !path.exists() && !self.erase.lists(&name) {
                 return path;
             }
             n += 1;
@@ -294,6 +314,29 @@ mod tests {
         // Con otro cifrado no se entiende: fuera.
         let s = Store::open(&d, Some(Arc::new(Flip)));
         assert_eq!(s.listing().count(), 0);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Un borrado que el sistema no deja hacer (otro programa tiene el archivo sin compartir el
+    /// borrado) no vuelve al arrancar, y se hace cuando deja.
+    #[test]
+    fn lo_borrado_no_vuelve_aunque_no_se_deje_borrar() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let d = temp("tomado");
+        let mut s = Store::open(&d, None);
+        let a = key("https://a.example");
+        s.save(&a, &[Item::str("x")]);
+        let path = files(&d)[0].clone();
+        let held = std::fs::OpenOptions::new().read(true).share_mode(1 | 2).open(&path).unwrap();
+        s.remove(&a);
+        assert!(path.exists(), "no se ha podido borrar");
+        let mut s = Store::open(&d, None);
+        assert_eq!(s.listing().count(), 0, "vuelve al arrancar");
+        assert!(s.load(&a).is_empty());
+        drop(held);
+        let s = Store::open(&d, None);
+        assert_eq!(s.listing().count(), 0);
+        assert!(files(&d).is_empty(), "queda algo en disco: {:?}", files(&d));
         let _ = std::fs::remove_dir_all(&d);
     }
 }

@@ -669,6 +669,10 @@ impl Processes {
 
     /// Guarda lo que cambio de los registros y apunta lo que ocupan.
     pub fn flush_service_workers(&mut self) {
+        if let Some(store) = self.sw.store.as_mut().filter(|s| s.erasing()) {
+            store.retry();
+            self.sw.last_flush = Some(Instant::now());
+        }
         for incognito in [false, true] {
             let Some(p) = self.sw.profiles[usize::from(incognito)].as_mut().filter(|p| p.reg.is_dirty()) else { continue };
             let usage = self.cache.usage(incognito);
