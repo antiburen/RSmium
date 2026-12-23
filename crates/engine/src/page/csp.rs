@@ -21,7 +21,7 @@ fn directive(what: &Fetch, dest: Option<Destination>) -> Option<(&'static str, &
         Fetch::Image(_) | Fetch::Icon => Some(("img-src", rsm_webapi::CSP_IMG)),
         Fetch::Sheet(_) => Some(("style-src-elem", rsm_webapi::CSP_STYLE)),
         Fetch::Font(_) => Some(("font-src", rsm_webapi::CSP_FONT)),
-        Fetch::Preload(_) => match dest? {
+        Fetch::Preload(..) => match dest? {
             Destination::Script => Some(("script-src-elem", rsm_webapi::CSP_SCRIPT)),
             Destination::Style => Some(("style-src-elem", rsm_webapi::CSP_STYLE)),
             Destination::Image => Some(("img-src", rsm_webapi::CSP_IMG)),

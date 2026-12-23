@@ -59,6 +59,26 @@ impl Doc {
         self.next_load
     }
 
+    /// Un `<link>` que pasa a apuntar a otra parte suelta la peticion anterior, como Chrome. Al
+    /// quitar el elemento, en cambio, la peticion sigue y `load` la espera.
+    pub(crate) fn abandon_sheet(&mut self, host: &mut dyn Host, n: NodeId) {
+        let now = self.dom.doc().element(n).and_then(|e| self.base.join(trim(e.attr("href")?)).ok());
+        let stale = |f: &Fetch| {
+            let Fetch::Sheet(l) = f else { return false };
+            let slot = self.loading.get(l).and_then(|l| l.slot).map(|at| &self.view.slots[at]);
+            slot.is_some_and(|s| s.owner == Some(n) && s.href.as_deref() != now.as_ref().map(Url::as_str))
+        };
+        let stale: Vec<RequestId> = self.fetches.iter().filter(|(_, f)| stale(f)).map(|(id, _)| *id).collect();
+        for id in stale {
+            self.fetches.remove(&id);
+            self.buffers.remove(&id);
+            if id < RequestId::MAX / 2 {
+                host.cancel_fetch(id);
+            }
+            self.next_queued(host);
+        }
+    }
+
     /// Un script cambio solo el `media` de un `<link>` cuya hoja ya esta o esta llegando: se le
     /// pone el nuevo sin volver a pedirla ni avisar otra vez con `load`, como Chrome (la receta
     /// `media=print onload="this.media='all'"` depende de ello). `false` si hay que cargarla.
@@ -153,7 +173,12 @@ impl Doc {
             if dest == Destination::Worker && cors.is_none() {
                 (req.mode, req.credentials) = (RequestMode::SameOrigin, Credentials::SameOrigin);
             }
-            return self.start(host, req, Fetch::Preload(n));
+            return self.start(host, req, Fetch::Preload(n, false));
+        }
+        // Una hoja alternativa no se aplica, pero Chrome la pide y `load` la espera.
+        if has("stylesheet") && has("alternate") && !scoped && e.attr("disabled").is_none() {
+            let req = self.request(url.as_str(), Destination::Style, cors.as_deref(), policy.as_deref());
+            return self.start(host, req, Fetch::Preload(n, true));
         }
         let (style, icon) = (has("stylesheet") && !has("alternate"), has("icon") && !scoped);
         let css = e.attr("type").is_none_or(|t| matches!(&*trim(t).to_ascii_lowercase(), "" | "text/css"));
@@ -207,7 +232,8 @@ impl Doc {
         }
         let mut imports = Vec::new();
         for (index, rule) in sheet.pending_imports() {
-            let wanted = rule.supports != Some(false) && rule.media.matches(self.view.styles.device());
+            // Con un `media` que hoy no toca tambien se pide, como Chrome: puede tocar despues.
+            let wanted = rule.supports != Some(false);
             let url = Url::parse(&base).ok().and_then(|b| b.join(trim(&rule.url.url)).ok()).filter(allowed);
             if let Some(u) = url.filter(|_| wanted && depth < MAX_IMPORT_DEPTH && self.sheets < MAX_SHEETS) {
                 self.sheets += 1;

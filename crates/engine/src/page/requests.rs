@@ -240,7 +240,7 @@ impl Doc {
             Fetch::Sheet(_) => Some("link"),
             Fetch::Font(_) => Some("css"),
             Fetch::Sprite(_) => Some("other"),
-            Fetch::Preload(_) => Some("link"),
+            Fetch::Preload(..) => Some("link"),
             Fetch::Script(..) | Fetch::Icon => None,
         };
         let url = req.url.clone();
@@ -339,7 +339,7 @@ impl Doc {
                 self.buffers.insert(id, (head.clone(), Vec::new()));
             }
             // Del cuerpo no se guarda nada: solo hace falta saber si la respuesta fue buena.
-            Some(Fetch::Preload(_)) => {
+            Some(Fetch::Preload(..)) => {
                 self.buffers.insert(id, (head.clone(), Vec::new()));
             }
             // De una fuente solo se recuerda la cabecera si la respuesta es un error.
@@ -381,7 +381,7 @@ impl Doc {
                     self.image_changed(&key);
                 }
             }
-            Some(Fetch::Preload(_)) => {}
+            Some(Fetch::Preload(..)) => {}
             Some(Fetch::Font(i)) if !self.buffers.contains_key(&id) => self.view.fonts.receive(*i, data),
             Some(Fetch::Font(_)) => {}
             None => {}
@@ -467,7 +467,7 @@ impl Doc {
                     self.favicon(host, &bytes);
                 }
             }
-            Fetch::Preload(n) => {
+            Fetch::Preload(n, _) => {
                 if self.dom.scripted() {
                     self.loads.push((n, ok));
                 }

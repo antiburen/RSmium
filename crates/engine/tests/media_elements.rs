@@ -64,6 +64,24 @@ fn title(t: &Test) -> String {
     t.host.titles.last().cloned().unwrap_or_default()
 }
 
+/// El `load` de la ventana lo suelta un medio que no contesta a los 3 s, con su `stalled` antes.
+#[test]
+fn a_silent_media_resource_delays_load_until_it_stalls() {
+    let mut t = Test::scripted();
+    t.host.stalled.push("https://example.test/dir/v.mp4".into());
+    t.load_pending(
+        "<!DOCTYPE html><body><script>var seen = []; onload = () => seen.push('load')</script>\
+         <video src=v.mp4 onstalled=\"seen.push('stalled')\"></video>",
+    );
+    assert_eq!(t.js("document.readyState + ' ' + seen"), "interactive ");
+    t.tick(2900);
+    assert_eq!(t.js("document.readyState"), "interactive");
+    for _ in 0..3 {
+        t.tick(100);
+    }
+    assert_eq!(t.js("document.readyState + ' ' + seen"), "complete stalled,load");
+}
+
 /// Las entradas entran y salen con sus eventos al avanzar el video, `pauseOnExit` lo para y lo
 /// activo se pinta sobre la imagen.
 #[test]

@@ -15,6 +15,8 @@ use std::time::{Duration, Instant};
 /// Cada cuanto se avisa con `timeupdate` y `progress`.
 const TIME_UPDATE: Duration = Duration::from_millis(250);
 const PROGRESS: Duration = Duration::from_millis(350);
+/// Sin noticias del reproductor este tiempo mientras aun no hay un fotograma, `stalled` (Chrome).
+const STALL: Duration = Duration::from_secs(3);
 /// Fuentes `<source>` que se prueban como maximo.
 pub const MAX_SOURCES: usize = 64;
 /// Promesas de `play()` pendientes; al pasar de aqui se rechazan las mas antiguas.
@@ -219,6 +221,9 @@ pub struct Element {
     last_time: Option<Instant>,
     last_progress: Option<Instant>,
     progressed: bool,
+    /// Cuando se oyo por ultima vez al reproductor, para `stalled`.
+    heard: Option<Instant>,
+    stalled: bool,
     out: Vec<Out>,
 }
 
@@ -264,6 +269,8 @@ impl Default for Element {
             last_time: None,
             last_progress: None,
             progressed: false,
+            heard: None,
+            stalled: false,
             out: Vec::new(),
         }
     }
@@ -472,6 +479,7 @@ impl Element {
         self.idle_soon = false;
         self.network = Network::Loading;
         self.open = true;
+        (self.heard, self.stalled) = (None, false);
         self.out.push(Out::Open { url, mime });
         self.command(Command::Volume(self.volume, self.muted));
         if self.varies_pitch {
@@ -708,7 +716,23 @@ impl Element {
                 next = Some(next.map_or(due, |n| n.min(due)));
             }
         }
+        if self.delays_load() {
+            let due = *self.heard.get_or_insert(now) + STALL;
+            if now >= due {
+                self.stalled = true;
+                self.fire("stalled");
+            } else {
+                next = Some(next.map_or(due, |n| n.min(due)));
+            }
+        }
         next
+    }
+
+    /// El `load` de la ventana lo espera, como en Chrome: carga de la red y aun no tiene un
+    /// fotograma (`loadeddata`) ni se atasco. Con `preload="none"` no carga, un error la acaba y un
+    /// `MediaSource` (`blob:`) no cuenta.
+    pub fn delays_load(&self) -> bool {
+        self.open && self.network == Network::Loading && self.ready < 2 && !self.stalled && !self.current_src.starts_with("blob:")
     }
 
     // --- Reproductor ---
@@ -718,6 +742,7 @@ impl Element {
         if !self.open {
             return;
         }
+        self.heard = None;
         match u {
             Update::Metadata { duration, width, height, has_audio, has_video, seekable } => {
                 self.duration = if duration < 0 { f64::INFINITY } else { to_seconds(duration) };
@@ -948,6 +973,58 @@ mod tests {
         e.update(Update::Buffered { ranges: vec![(0, 10 * TICKS)], done: true }, &m, false, None);
         assert_eq!(log(&mut e), ["progress", "suspend"]);
         assert_eq!(e.network, Network::Idle);
+    }
+
+    /// El `load` de la ventana: lo retiene mientras no hay un fotograma, y lo suelta un atasco de
+    /// 3 s, un error, `preload="none"` o vaciar el elemento. Un `MediaSource` no cuenta.
+    #[test]
+    fn what_delays_the_window_load() {
+        let m = src("http://a/v.mp4");
+        let start = Instant::now();
+        let after = |s: u64| start + Duration::from_secs(s);
+        let mut e = Element::default();
+        assert!(!e.delays_load());
+        e.load(&m, None);
+        e.take();
+        assert!(e.delays_load());
+        assert_eq!(e.tick(start), Some(after(3)));
+        // Los metadatos no bastan, y con noticias el atasco vuelve a contar desde ellas.
+        e.update(meta(), &m, false, None);
+        e.tick(after(2));
+        e.take();
+        assert_eq!(e.tick(after(4)), Some(after(5)));
+        assert!(e.delays_load() && log(&mut e).is_empty());
+        e.tick(after(5));
+        assert_eq!(log(&mut e), ["stalled"]);
+        assert!(!e.delays_load());
+        assert_eq!(e.tick(after(30)), None);
+        assert!(log(&mut e).is_empty());
+        // Con el primer fotograma ya no, ni se avisa de atasco despues.
+        e.load(&m, None);
+        e.update(meta(), &m, false, None);
+        assert!(e.delays_load());
+        e.update(Update::Ready(2), &m, false, None);
+        assert!(!e.delays_load());
+        e.take();
+        e.tick(after(60));
+        assert!(log(&mut e).is_empty());
+        // Un error lo suelta.
+        e.load(&m, None);
+        e.update(Update::Error { code: 4, message: String::new() }, &m, false, None);
+        assert!(!e.delays_load());
+        // Vaciarlo tambien.
+        e.load(&m, None);
+        assert!(e.delays_load());
+        e.load(&Markup::default(), None);
+        assert!(!e.delays_load());
+        let mut e = Element::default();
+        e.load(&src("blob:http://a/1"), None);
+        assert!(!e.delays_load());
+        // Con `preload="none"` no se carga.
+        let mut e = Element::default();
+        e.sources_changed(&Markup { preload_none: true, ..m.clone() });
+        e.stable(&Markup { preload_none: true, ..m });
+        assert!(!e.delays_load());
     }
 
     /// `preservesPitch` se manda al cambiar y, apagado, tambien a cada reproductor que se abra.

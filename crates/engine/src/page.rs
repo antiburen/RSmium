@@ -69,8 +69,9 @@ pub(crate) enum Fetch {
     Icon,
     /// Archivo SVG citado por un `<use>`.
     Sprite(Rc<str>),
-    /// `<link rel=preload>`: al acabar, `load` o `error` en su elemento.
-    Preload(NodeId),
+    /// `<link rel=preload>`, u otro recurso que solo hace falta pedir: al acabar, `load` o `error`
+    /// en su elemento. `true` si retrasa el `load` de la ventana (una hoja `alternate`).
+    Preload(NodeId, bool),
 }
 
 /// Hoja en carga, con las que importa.

@@ -207,6 +207,11 @@ impl Medias {
         self.map.is_empty()
     }
 
+    /// Algun medio retiene el `load` de la ventana (ver [`Element::delays_load`]).
+    pub fn delays_load(&self) -> bool {
+        self.map.values().any(|m| m.el.delays_load())
+    }
+
     /// Algun elemento tiene un reproductor abierto (o a punto de abrirse).
     pub fn has_players(&self) -> bool {
         self.map.values().any(|m| m.player.is_some()) || !self.orders.is_empty() || !self.audio.is_empty()

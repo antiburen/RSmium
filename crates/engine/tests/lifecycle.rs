@@ -105,6 +105,7 @@ fn chunked_parsing_gives_the_same_layout() {
 fn imports_base_and_data_urls() {
     let mut t = Test::new();
     t.resource("https://cdn.test/css/a.css", "text/css", "@import 'b.css'; @import url(no.css) print; #p{color:red}");
+    t.resource("https://cdn.test/css/no.css", "text/css", "#r{color:blue}");
     t.resource("https://cdn.test/css/b.css", "text/css", "#q{background:url(../img/x.png) green}");
     t.resource("https://cdn.test/img/x.png", "image/png", png(4, 4, [0, 0, 255, 255]));
     t.load(
@@ -114,9 +115,11 @@ fn imports_base_and_data_urls() {
     );
     assert_eq!(t.style("p", "color"), "rgb(255, 0, 0)");
     assert_eq!(t.style("r", "color"), "rgb(1, 2, 3)");
-    // El @import de impresion no se pide (la hoja enlazada de impresion si, como en Chrome); las
-    // URL de una hoja son relativas a ella, y las `data:` no salen de la maquina.
-    assert_eq!(t.urls(), ["https://cdn.test/css/a.css", "https://cdn.test/css/print.css", "https://cdn.test/css/b.css", "https://cdn.test/img/x.png"]);
+    // Lo de impresion se pide igual, como en Chrome, aunque no se aplique; las URL de una hoja son
+    // relativas a ella, y las `data:` no salen de la maquina.
+    let urls = ["a.css", "print.css", "b.css", "no.css"].map(|n| format!("https://cdn.test/css/{n}"));
+    assert_eq!(t.urls()[..4], urls);
+    assert_eq!(t.urls()[4..], ["https://cdn.test/img/x.png"]);
     let list = t.paint();
     assert!(has_fill(&list, GREEN) && images(&list) > 0);
 }
