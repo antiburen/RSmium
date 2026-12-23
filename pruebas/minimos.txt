@@ -20,28 +20,28 @@ wpt-webapi html/dom/reflection-original.html 170790
 # archivos que terminan (los que se cuelgan no cuentan: lo que suman antes depende de la maquina), con el servidor
 # de WPT del arnes (crates/engine/tests/wptserve). Medido dos veces con 24 hilos; se fija el menor.
 wpt-engine media-source 318
-wpt-engine html/semantics/embedded-content/media-elements 614
-wpt-engine fetch 4117
-wpt-engine streams 594
+wpt-engine html/semantics/embedded-content/media-elements 616
+wpt-engine fetch 4127
+wpt-engine streams 2798
 wpt-engine xhr 1167
 wpt-engine url 10878
-wpt-engine encoding 240742
-wpt-engine css/cssom 2535
-wpt-engine css/cssom-view 1211
-wpt-engine pointerevents 433
+wpt-engine encoding 240781
+wpt-engine css/cssom 2544
+wpt-engine css/cssom-view 1240
+wpt-engine pointerevents 443
 wpt-engine uievents 215
-wpt-engine custom-elements 3071
+wpt-engine custom-elements 3072
 wpt-engine shadow-dom 738
-wpt-engine web-animations 2433
+wpt-engine web-animations 2496
 wpt-engine intersection-observer 186
 wpt-engine resize-observer 78
-wpt-engine html/webappapis 2217
+wpt-engine html/webappapis 2227
 wpt-engine websockets 1440
-wpt-engine workers 655
+wpt-engine workers 660
 wpt-engine webstorage 1179
-wpt-engine FileAPI 1048
+wpt-engine FileAPI 1050
 wpt-engine service-workers/cache-storage 289
-wpt-engine storage 102
+wpt-engine storage 109
 wpt-engine infrastructure 74
 # CSP `connect-src` (37 subpruebas). Las que faltan: XHR sincrono en la ventana, modulos `text`, `SharedWorker`,
 # `WebTransport`, los `.asis` del arnes y la CSP propia del script de un worker.
@@ -87,11 +87,11 @@ codec-vp9 vectores 303
 
 # web-platform-tests en los procesos del navegador, con los marcos cargados (crates/browser/tests/wpt.rs): subpruebas
 # superadas en los archivos que terminan. Linea base con cada documento en su propio entorno JS.
-wpt-browser html/browsers/the-window-object 236
+wpt-browser html/browsers/the-window-object 239
 wpt-browser html/browsers/windows/nested-browsing-contexts 6
-wpt-browser html/browsers/origin 351
-wpt-browser html/browsers/the-windowproxy-exotic-object 30
-wpt-browser html/semantics/embedded-content/the-iframe-element 83
+wpt-browser html/browsers/origin 354
+wpt-browser html/browsers/the-windowproxy-exotic-object 38
+wpt-browser html/semantics/embedded-content/the-iframe-element 100
 wpt-browser webmessaging 237
 
 # Suites de Khronos de WebGL a traves del motor, en WARP (crates/engine/tests/webgl_cts.rs):
