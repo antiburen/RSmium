@@ -547,6 +547,7 @@ impl EngineHost for PageCtx {
         self.out.push(match command {
             C::Traverse { key } => ToBrowser::HistoryTraverse { page, doc, key },
             C::CancelTraverse { key } => ToBrowser::HistoryTraverseCanceled { page, doc, key },
+            C::Stop => ToBrowser::HistoryStop { page, doc },
             C::NavigationState { state } => ToBrowser::HistoryNavigationState { page, doc, state: rsm_protocol::Bytes(state) },
             // La vista la mueve el motor, y el recorrido aplazado ya lo sabe el navegador.
             C::Scroll(_) | C::Traversed { .. } => return,
@@ -680,9 +681,17 @@ impl EngineHost for PageCtx {
         }
     }
     fn media_mse(&mut self, player: PlayerId, op: rsm_protocol::MseOp) {
-        if op.is_valid() {
-            self.out.push(ToBrowser::MediaMse { page: self.id, player, op });
+        if !op.is_valid() {
+            return;
         }
+        // De varios "fin del medio" seguidos solo cuenta el ultimo: un script los alterna sin
+        // esperar a nada y cada uno seria un mensaje.
+        if matches!(op, rsm_protocol::MseOp::End { .. })
+            && matches!(self.out.last(), Some(ToBrowser::MediaMse { page, player: p, op: rsm_protocol::MseOp::End { .. } }) if *page == self.id && *p == player)
+        {
+            self.out.pop();
+        }
+        self.out.push(ToBrowser::MediaMse { page: self.id, player, op });
     }
     fn fullscreen(&mut self, id: u32, on: bool) {
         self.out.push(ToBrowser::Fullscreen { page: self.id, doc: self.doc, request: id, on });

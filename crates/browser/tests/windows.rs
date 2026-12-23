@@ -604,3 +604,15 @@ fn another_window_leaves_a_page_only_after_asking_it() {
     assert!(log.lines().any(|l| l == "3"), "{log}");
     assert_eq!(log.lines().filter(|l| l.starts_with("pestana ")).count(), 1, "{log}");
 }
+
+/// Minimizada, Windows pone la ventana fuera de la pantalla: esa posicion no llega a la pagina (el
+/// protocolo no la admite y su proceso se cerraba) y al restaurar sigue viva.
+#[test]
+fn minimizing_the_window_does_not_close_the_page() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let s = sites();
+    let script = [open(s.port, "/nada", "nada"), "minimizar\nrestaurar\njs document.title='viva'\nesperar_titulo viva 120\nsalir\n".into()].concat();
+    run("minimizar", &script);
+}

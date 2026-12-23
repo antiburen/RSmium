@@ -6,12 +6,12 @@
   'use strict';
   const g = globalThis, O = Object, rawDefine = O.defineProperty, gopd = O.getOwnPropertyDescriptor, apply = Reflect.apply;
   const construct = Reflect.construct, namesOf = O.getOwnPropertyNames;
-  const P = Promise, TE = TypeError, DOMEx = g.DOMException, BlobC = g.Blob, U8 = Uint8Array, DP = g.DOMParser, EventTargetC = g.EventTarget, NavigatorC = g.Navigator, Sym = Symbol;
+  const P = Promise, TE = TypeError, DOMEx = g.DOMException, BlobC = g.Blob, U8 = Uint8Array, EventTargetC = g.EventTarget, NavigatorC = g.Navigator, Sym = Symbol;
   const then = P.prototype.then, ownKeys = O.keys, freeze = O.freeze, setProto = O.setPrototypeOf;
   // Parte corre cuando ya ha corrido la pagina: ningun descriptor hereda lo que ella ponga en
   // `Object.prototype`.
   const dp = (o, k, d) => rawDefine(o, k, setProto(d, null));
-  const parse = DP.prototype.parseFromString, qsa = g.Document.prototype.querySelectorAll;
+  const qsa = g.Document.prototype.querySelectorAll;
   const rootOf = gopd(g.Document.prototype, 'documentElement').get, outer = gopd(g.Element.prototype, 'outerHTML').get;
   const listLength = gopd(g.NodeList.prototype, 'length').get;
   const localName = gopd(g.Element.prototype, 'localName').get, attrNames = g.Element.prototype.getAttributeNames;
@@ -86,7 +86,7 @@
   // Sin scripts, manejadores ni URL `javascript:`. Se repite hasta que volver a analizar el
   // resultado no lo cambia (mXSS); si no se estabiliza, no queda nada.
   const sanitizeOnce = html => {
-    const doc = apply(parse, new DP(), [html, 'text/html']);
+    const doc = N.parse(html);
     const list = apply(qsa, doc, ['*']);
     for (let i = apply(listLength, list, []) - 1; i >= 0; i--) {
       const el = list[i];

@@ -157,6 +157,7 @@ areas: Areas.fullscreen_run_events: fn(&Cx, &mut Runtime) -> Res<()>
 areas: Areas.fullscreen_shadow_element: fn(&Cx, &mut Runtime, NodeId) -> HostResult
 areas: Areas.fullscreen_video: fn(Cls) -> Cls
 areas: Areas.idl_apply: fn(&Cx, &mut Runtime, Value) -> Res<()>
+areas: Areas.inner_frame: fn(&Cx, &mut Runtime, Option<rsm_dom::NodeId>) -> Res<()>
 areas: Areas.is_media_source: fn(&ObjData) -> bool
 areas: Areas.is_window_proxy: fn(&Cx, &mut Runtime, Value) -> bool
 areas: Areas.lazy_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>
@@ -165,11 +166,17 @@ areas: Areas.markup_register: Register
 areas: Areas.media_audio_ctor: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult
 areas: Areas.media_document: fn(Cls) -> Cls
 areas: Areas.media_element: fn(Cls) -> Cls
+areas: Areas.media_gone: fn(&Cx, u32)
+areas: Areas.media_handle_dropped: fn(&crate::obj::ObjData) -> Option<u64>
+areas: Areas.media_handle_export: fn(&Cx, &mut Runtime, Value) -> Res<u64>
+areas: Areas.media_handle_import: fn(&Cx, &mut Runtime, u64) -> Res<Value>
+areas: Areas.media_handle_is: fn(&Cx, &Runtime, Value) -> bool
 areas: Areas.media_register: Register
 areas: Areas.media_session: fn(&Cx, &mut Runtime, Value) -> HostResult
 areas: Areas.media_shadow_root: fn(Cls) -> Cls
 areas: Areas.media_track_element: fn(Cls) -> Cls
 areas: Areas.media_track_moved: fn(&Cx, &mut Runtime, NodeId, NodeId) -> Res<()>
+areas: Areas.media_up: fn(&Cx, u32, crate::worker::MediaUp)
 areas: Areas.media_video: fn(Cls) -> Cls
 areas: Areas.moved_to: fn(&ObjData, NodeId) -> Option<(ObjData, &'static str)>
 areas: Areas.mse_register: Register
@@ -207,6 +214,7 @@ areas: Areas.traversal_on_remove: fn(&Cx, &mut Runtime, NodeId) -> Res<()>
 areas: Areas.traversal_register: Register
 areas: Areas.trusted_register: Register
 areas: Areas.trusted_types: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult
+areas: Areas.trusted_value: fn(&Cx, &mut Runtime, Value, crate::csp::TrustedUse) -> Res<Option<String>>
 areas: Areas.uadata_register: Register
 areas: Areas.wasm_register: Register
 areas: Areas.webgl_context: fn(&Cx, &mut Runtime, Option<NodeId>, Value, Value, Value, Value, bool) -> HostResult
@@ -219,6 +227,7 @@ areas: Areas.window_closing: fn(&Cx) -> bool
 areas: Areas.window_open: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult
 areas: Areas.window_opener: fn(&Cx, &mut Runtime) -> HostResult
 areas: Areas.window_parent: fn(&Cx, &mut Runtime) -> HostResult
+areas: Areas.window_stop: fn(&Cx, &mut Runtime) -> Res<()>
 areas: Areas.window_top: fn(&Cx, &mut Runtime) -> HostResult
 areas: Areas.worker_main: fn(crate::worker::Init)
 areas: Areas.written_nodes: fn(&Cx, Vec<rsm_html::Notification>)
@@ -309,7 +318,13 @@ blank: fn kid(cx: &Cx, n: NodeId) -> Option<Child>
 blank: fn kid_nodes(cx: &Cx) -> Vec<NodeId>
 blank: fn note_javascript(cx: &Cx, n: NodeId, url: &str) -> bool
 blank: fn owner_of(cx: &Cx, rt: &Runtime, this: Value) -> Option<(Rc<Cx>, RealmId)>
+blank: fn resource(cx: &Cx, n: NodeId) -> Option<ImageState>
+blank: fn set_resource(cx: &Cx, n: NodeId, state: ImageState)
+blank: fn take_load(cx: &Cx, id: u32) -> Option<(RealmId, NodeId, String)>
+blank: fn take_resources(cx: &Cx) -> Vec<(NodeId, bool)>
+blank: fn track_load(cx: &Cx, realm: RealmId, n: NodeId, url: &str) -> u32
 blank: fn up(cx: &Cx) -> Option<(Rc<Cx>, NodeId)>
+blank: fn want_resource(cx: &Cx, n: NodeId, forced: bool)
 blank: struct Blank
 blank: struct Child
 canvas: BitmapData.clean: bool
@@ -406,6 +421,14 @@ collections: CollKind::Tag(Rc<str>)
 collections: CollKind::TagNs(Option<Rc<str>>, Rc<str>)
 collections: enum CollKind
 collections: struct CollData
+csp: Trusted::Html
+csp: Trusted::Script
+csp: Trusted::ScriptUrl
+csp: TrustedUse::Attribute(NodeId, Option<&'a str>, &'a str)
+csp: TrustedUse::Peek(Trusted)
+csp: TrustedUse::Sink(Trusted, &'a str)
+csp: enum Trusted
+csp: enum TrustedUse<'a>
 csp: fn check(cx: &Cx, directive: &'static str, blocked: &str, ok: impl FnMut(&Policy) -> bool) -> bool
 csp: fn check_connect(cx: &Cx, url: &Url) -> bool
 csp: fn check_eval(cx: &Cx, code: impl FnOnce() -> String) -> Option<String>
@@ -413,6 +436,11 @@ csp: fn check_media(cx: &Cx, url: &str) -> bool
 csp: fn check_sample(cx: &Cx, directive: &'static str, blocked: &str, sample: &str, ok: impl FnMut(&Policy) -> bool) -> bool
 csp: fn media_lists(cx: &Cx) -> Vec<Vec<String>>
 csp: fn report_raw(cx: &Cx, directive: String, blocked: String, original: String, report_only: bool)
+csp: fn report_sink(cx: &Cx, sink: &str, input: &str) -> bool
+csp: fn requires_trusted(cx: &Cx) -> bool
+csp: fn trusted_attr(cx: &Cx, rt: &mut Runtime, n: NodeId, ns: Option<&str>, local: &str, v: Value) -> Res<Option<String>>
+csp: fn trusted_peek(cx: &Cx, rt: &mut Runtime, v: Value, kind: Trusted) -> Res<Option<String>>
+csp: fn trusted_text(cx: &Cx, rt: &mut Runtime, v: Value, kind: Trusted, sink: &str) -> Res<String>
 csp: use rsm_webapi_host::csp::{CONNECT, SCRIPT}
 csp: use rsm_webapi_host::csp::{Disposition, Kind, Policy}
 custom: Arg::Node(NodeId)
@@ -581,6 +609,7 @@ element: const HTML_NS: &str
 element: const MATHML_NS: &str
 element: const SVG_NS: &str
 element: fn foreign_names(cx: &Cx, d: &Document, n: NodeId) -> Option<(Option<String>, Option<String>)>
+element: fn inner_html_set_unchecked(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult
 element: fn mark_scripts_started(cx: &Cx, root: NodeId)
 element: fn namespace_uri(cx: &Cx, d: &Document, n: NodeId) -> Option<String>
 element: fn prefix_of(cx: &Cx, _d: &Document, n: NodeId) -> Option<String>
@@ -665,6 +694,7 @@ events: fn event_data(cx: &Cx, rt: &Runtime, v: Value) -> Option<u64>
 events: fn fire(cx: &Cx, rt: &mut Runtime, target: Tgt, ty: &str, bubbles: bool, cancelable: bool, trusted: bool) -> Res<bool>
 events: fn fire_at(cx: &Cx, rt: &mut Runtime, tv: Value, ty: &str, bubbles: bool, cancelable: bool) -> Res<bool>
 events: fn handler_props(mut c: Cls, types: &'static [&'static str]) -> Cls
+events: fn known_handler(suffix: &str) -> bool
 events: fn new_event(cx: &Cx, rt: &mut Runtime, class: &str, ty: &str, bubbles: bool, cancelable: bool) -> Res<(Value, u64)>
 events: fn own_object(cx: &Cx, rt: &mut Runtime, v: Value) -> bool
 events: fn report_exception(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<()>
@@ -731,6 +761,7 @@ global: WindowOptions.navigation: crate::host::NavigationTiming
 global: WindowOptions.origin: Option<String>
 global: WindowOptions.pdf_viewer: bool
 global: WindowOptions.referrer: String
+global: WindowOptions.sandboxed_origin: bool
 global: WindowOptions.task_time_limit: Duration
 global: WindowOptions.time_origin: f64
 global: WindowOptions.url: String
@@ -1027,6 +1058,7 @@ obj: NodeExtra.popover_toggle: (u32, Option<&'static str>)
 obj: NodeExtra.prefix: Option<Rc<str>>
 obj: NodeExtra.return_value: Option<String>
 obj: NodeExtra.script: ScriptFlags
+obj: NodeExtra.script_text: Option<Rc<str>>
 obj: NodeExtra.sel_backward: bool
 obj: NodeExtra.sel_end: u32
 obj: NodeExtra.sel_script: bool
@@ -1108,6 +1140,8 @@ page: PageState.focus_visible: bool
 page: PageState.focused: Option<NodeId>
 page: PageState.frame: crate::frames::FrameState
 page: PageState.fullscreen: crate::fullscreen::FullscreenState
+page: PageState.handle_seq: u32
+page: PageState.handle_sources: std::collections::HashMap<u64, rsm_js::Rooted>
 page: PageState.has_been_active: bool
 page: PageState.hidden: bool
 page: PageState.history: rsm_webapi_host::history::SessionHistory
@@ -1117,6 +1151,8 @@ page: PageState.last_activation: Option<std::time::Instant>
 page: PageState.last_modified: String
 page: PageState.leaving: Option<&'static str>
 page: PageState.media: crate::areas::Pending
+page: PageState.media_budget: Option<SendBudget>
+page: PageState.media_handles: std::collections::HashMap<u64, RemoteMedia>
 page: PageState.media_sources: std::collections::HashMap<String, rsm_js::Rooted>
 page: PageState.mo: crate::mutation::MoState
 page: PageState.navigation: crate::host::NavigationTiming
@@ -1126,6 +1162,8 @@ page: PageState.pointer_lock: crate::pointerlock::PointerLockState
 page: PageState.popovers: Vec<NodeId>
 page: PageState.ready_state: &'static str
 page: PageState.referrer: String
+page: PageState.remote_media: bool
+page: PageState.sandboxed_origin: bool
 page: PageState.scripts: crate::scripts::ScriptState
 page: PageState.scroll_restoration_manual: bool
 page: PageState.storage_access: (u32, std::collections::HashMap<u32, rsm_js::Rooted>)
@@ -1135,6 +1173,13 @@ page: PageState.user_activation: bool
 page: PageState.window_name: String
 page: PageState.window_status: String
 page: PageState.ws: crate::websocket::WsState
+page: RemoteMedia.buffered: Vec<(f64, f64)>
+page: RemoteMedia.duration: Option<f64>
+page: RemoteMedia.live: Option<(f64, f64)>
+page: RemoteMedia.node: NodeId
+page: SendBudget.at: f64
+page: SendBudget.bytes: f64
+page: SendBudget.messages: f64
 page: const ACTIVATION_EXPIRY: std::time::Duration
 page: fn base_url(cx: &Cx) -> Url
 page: fn consume_activation(cx: &Cx)
@@ -1145,6 +1190,8 @@ page: fn resolve_utf8(cx: &Cx, s: &str) -> Option<Url>
 page: fn secure_context(cx: &Cx) -> bool
 page: fn transient_activation(cx: &Cx) -> bool
 page: struct PageState
+page: struct RemoteMedia
+page: struct SendBudget
 pointerlock: const CAPTURE_PENDING: &str
 pointerlock: const LOCKED: u8
 pointerlock: const RELEASED: u8
@@ -1291,6 +1338,7 @@ worker: Down::Data(u64, Vec<u8>)
 worker: Down::Done(u64, bool)
 worker: Down::Head(u64, ResponseHead)
 worker: Down::Idb(Vec<u8>)
+worker: Down::Media(MediaDown)
 worker: Down::Message(Vec<Item>)
 worker: Down::Port(u64, Vec<Item>)
 worker: Down::Sw(Vec<u8>)
@@ -1308,6 +1356,7 @@ worker: HostItem::Bitmap { image: Option<crate::canvas_api::Bitmap>, clean: bool
 worker: HostItem::Blob { bytes: Vec<u8>, ty: String, file: Option<(String, f64)> }
 worker: HostItem::CryptoKey(Arc<rsm_crypto::Key>)
 worker: HostItem::ImageData { width: u32, height: u32, rgba: Vec<u8> }
+worker: HostItem::MediaHandle(u64)
 worker: HostItem::Offscreen { backend: Option<Box<dyn crate::canvas_api::CanvasBackend>>, width: u32, height: u32, clean: bool, placeholder: Option<Arc<crate::canvas::Placeholder>> }
 worker: HostItem::Port { id: u64, peer: u64, pending: Vec<Vec<Item>> }
 worker: HostItem::SharedBuffer(Arc<rsm_shmem::SharedMemory>)
@@ -1345,8 +1394,15 @@ worker: Item::Null
 worker: Item::Num(f64)
 worker: Item::Str(Vec<u16>)
 worker: Item::Undef
+worker: MediaDown::Attach(u64)
+worker: MediaDown::Detach(u64)
+worker: MediaDown::Drop(u64)
+worker: MediaDown::Time(u64, f64)
+worker: MediaUp::Live(u64, Option<(f64, f64)>)
+worker: MediaUp::Request(u64, crate::host::MseRequest)
 worker: Shared.busy: AtomicBool
 worker: Shared.interrupt: Mutex<Option<InterruptHandle>>
+worker: Shared.media_times: AtomicUsize
 worker: Up::Abort(u64)
 worker: Up::Cache(Vec<u8>)
 worker: Up::Console(ConsoleLevel, String, String, u32)
@@ -1356,6 +1412,7 @@ worker: Up::Exited
 worker: Up::Fetch(u64, Box<NetRequest>)
 worker: Up::Idb(Vec<u8>)
 worker: Up::LoadError(String)
+worker: Up::Media(Box<MediaUp>, usize)
 worker: Up::Message(Vec<Item>, usize)
 worker: Up::NetRead(u64, usize)
 worker: Up::Port(u64, Vec<Item>, usize)
@@ -1385,6 +1442,8 @@ worker: const WORKER_STACK_BYTES: usize
 worker: enum Down
 worker: enum HostItem
 worker: enum Item
+worker: enum MediaDown
+worker: enum MediaUp
 worker: enum Up
 worker: fn busy(cx: &Cx) -> bool
 worker: fn cache_to_worker(cx: &Cx, id: u32, data: &[u8])
@@ -1400,6 +1459,9 @@ worker: fn import(cx: &Cx, data: &[u8], ports: &[(u64, u64)]) -> Option<Vec<Item
 worker: fn is_worker(cx: &Cx) -> bool
 worker: fn live_threads(cx: &Cx) -> usize
 worker: fn load_failed(cx: &Cx, msg: &str)
+worker: fn media_down(cx: &Cx, handle: u64, m: MediaDown) -> bool
+worker: fn media_up(cx: &Cx, m: MediaUp, bytes: usize)
+worker: fn own_worker_id(cx: &Cx) -> u32
 worker: fn port_from_window(cx: &Cx, target: u64, data: &[u8], ports: &[(u64, u64)])
 worker: fn port_incoming(cx: &Cx, rt: &mut Runtime, target: u64, items: Vec<Item>) -> Res<()>
 worker: fn pump(cx: &Cx) -> bool

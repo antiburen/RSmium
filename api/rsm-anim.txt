@@ -1,7 +1,7 @@
 # Interfaz publica de rsm-anim (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
 Animations:: fn apply(&mut self, styles: &mut StyleEngine, now: Instant) -> bool
 Animations:: fn detect_in(&mut self, doc: &Document, styles: &mut StyleEngine, state: &dyn ElementState, now: Instant, changed: Option<Vec<NodeId>>)
-Animations:: fn disconnected(&self, doc: &Document) -> Vec<NodeId>
+Animations:: fn disconnected(&mut self, doc: &Document, styles: &StyleEngine) -> Vec<NodeId>
 Animations:: fn running(&self) -> bool
 Animations:: fn set_scripted(&mut self, doc: &Document, styles: &mut StyleEngine, state: &dyn ElementState, (n, id): (NodeId, u64), spec: Option<&ScriptAnimation>, now: Instant)
 Animations:: fn shift(&mut self, by: Duration)

@@ -226,10 +226,6 @@ pub struct History {
 }
 
 impl History {
-    pub fn contains(&self, url: &str) -> bool {
-        self.index.contains_key(url)
-    }
-
     pub fn from_entries(mut entries: Vec<HistoryEntry>) -> History {
         let limit = now() - HISTORY_MAX_AGE;
         entries.retain(|e| e.last_visit >= limit && e.url.len() <= 8192);
@@ -361,6 +357,8 @@ wire_struct! {
         pub scroll: (f32, f32),
         /// Atras y adelante de la interfaz no se paran en ella.
         pub skip: bool,
+        /// Cuando se confirmo por ultima vez (segundos Unix).
+        pub visited: i64,
     }
 }
 
@@ -424,7 +422,7 @@ const F_SESSION_STORAGE: &str = "sesion-almacen.bin";
 const F_SESSION_BACK: &str = "sesion-historial.bin";
 /// Formato de ese archivo, delante de su contenido: se cambia con sus campos, y uno de otro
 /// formato no se lee (la sesion vuelve sin historial, sin perder pestanas).
-const SESSION_BACK_FORMAT: u16 = 1;
+const SESSION_BACK_FORMAT: u16 = 2;
 pub const F_STORAGE: &str = "almacenamiento.bin";
 const E_HISTORY: &[u8] = b"rsmium-historial-v1";
 const E_BOOKMARKS: &[u8] = b"rsmium-marcadores-v1";

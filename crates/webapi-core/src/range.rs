@@ -741,7 +741,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         })
         .method("createContextualFragment", 1, |cx, rt, call| {
             let (_, r) = this_range(cx, rt, call)?;
-            let markup = arg_str(cx, rt, call, 0)?;
+            let markup = crate::csp::trusted_text(cx, rt, call.arg(0), crate::csp::Trusted::Html, "Range createContextualFragment")?;
             let ctx = {
                 let d = cx.doc();
                 let n = r.start.0;

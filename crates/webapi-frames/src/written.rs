@@ -8,12 +8,13 @@
 //! (Chrome lo aborta); un marco con documento propio no vuelve a dar `load` en su elemento; el
 //! documento en blanco de un marco no se pinta.
 
-use rsm_dom::Document;
+use rsm_dom::{Document, NodeId};
 use rsm_html::Notification;
 use rsm_js::{Runtime, Value};
-use rsm_webapi_core::blank::{in_realm, is_retired, up};
+use rsm_webapi_core::blank::{in_realm, is_blank_frame, is_retired, up};
 use rsm_webapi_core::cx::{Cx, DocSlot, Res};
 use rsm_webapi_core::events::{self, Tgt};
+use rsm_webapi_core::frames::hosts_frame;
 use rsm_webapi_core::{agent, eventloop, scripts};
 use std::rc::Rc;
 
@@ -34,6 +35,7 @@ pub fn open(cx: &Cx, rt: &mut Runtime) -> Res<bool> {
     }
     events::erase_listeners(cx, rt)?;
     rsm_webapi_core::domcore::clear_document(cx, rt)?;
+    cx.page.borrow_mut().frame.loaded.clear();
     // La URL pasa a ser la del documento que lo abre, sin fragmento si es otro. La CSP y el
     // `sandbox` siguen siendo los de este.
     let url = caller(cx, rt).map(|p| {
@@ -225,5 +227,40 @@ fn ready_state(cx: &Cx, rt: &mut Runtime, s: &'static str) -> Res<()> {
     cx.page.borrow_mut().ready_state = s;
     let root = cx.doc().root();
     events::fire(cx, rt, Tgt::Node(root), "readystatechange", false, false, true)?;
+    Ok(())
+}
+
+/// El `load` de un marco de un documento en blanco, que no tiene quien lo cargue (no hay motor
+/// detras): llega igual, en una tarea, para que quien lo espera no se quede parado. `None`: los que
+/// escribio `document.write`, que no pasan por los pasos de insercion.
+#[doc(hidden)] // para rsm-webapi
+pub fn inner_frame(cx: &Cx, rt: &mut Runtime, el: Option<NodeId>) -> Res<()> {
+    if !is_blank_frame(cx) || is_retired(cx) {
+        return Ok(());
+    }
+    let frames: Vec<NodeId> = {
+        let d = cx.doc();
+        let page = cx.page.borrow();
+        let frame = |n: &NodeId| d.element(*n).is_some_and(hosts_frame);
+        match el {
+            Some(n) => Some(n).filter(frame).into_iter().collect(),
+            None => d.descendants(d.root()).filter(|n| frame(n) && !page.frame.loaded.contains(n)).collect(),
+        }
+    };
+    for n in frames {
+        cx.page.borrow_mut().frame.loaded.insert(n);
+        let w = cx.wrap(rt, n)?;
+        let element = rt.root(w);
+        eventloop::queue_task(
+            cx,
+            Box::new(move |cx, rt| {
+                let w = element.get(rt);
+                if let Some(n) = cx.node_of(rt, w).filter(|&n| cx.doc().is_connected(n)) {
+                    events::fire(cx, rt, Tgt::Node(n), "load", false, false, true)?;
+                }
+                Ok(())
+            }),
+        );
+    }
     Ok(())
 }

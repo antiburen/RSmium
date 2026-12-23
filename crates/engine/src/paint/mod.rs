@@ -847,7 +847,7 @@ impl<'a> Painter<'a> {
         let list = cached.unwrap_or_else(|| {
             let shaper = self.v.shared.shaper();
             let mut pics = svg::Pictures { zoom: self.s, ..Default::default() };
-            let l = Arc::new(svg::render(self.doc, Some((&self.v.styles, &self.v.svg_hidden.1)), &shaper, n, (r.w, r.h), Some(&self.v.shared), &mut pics));
+            let l = Arc::new(svg::render(self.doc, Some((&self.v.styles, &self.v.svg_hidden.1)), &shaper, n, (r.w, r.h), Some(&*self.v.shared), &mut pics));
             // Con imagenes puede cambiar sin que cambie el documento (otro fotograma, pixeles que
             // llegan): se convierte en cada fotograma, que ademas dice que siguen a la vista.
             let key = if pics.used { (u64::MAX, u64::MAX) } else { key };

@@ -194,6 +194,7 @@ paint: PaintKind::Symbol
 paint: PaintKind::Text
 paint: enum Anchor
 paint: enum PaintKind
+paint: fn clip_rect(st: &ComputedStyle, r: Rect) -> Option<Rect>
 paint: fn masked(st: &ComputedStyle) -> bool
 paint: struct GlyphPos
 paint: struct GlyphRun<'a>
@@ -243,7 +244,7 @@ use caret::TextPosition
 use engine::LayoutStats
 use fragment::{CollapsedEdge, Frag, ItemKind, Line, LineItem, Lines, Link}
 use geom::{Affine, MAX_LEN, Rect, Sides}
-use paint::{Anchor, GlyphPos, GlyphRun, PaintItem, PaintKind, masked}
+use paint::{Anchor, GlyphPos, GlyphRun, PaintItem, PaintKind, clip_rect, masked}
 use query::{Hit, ScrollMetrics, Sticky, StickyAxis}
 use text::{FontRef, ShaperMetrics, text_style}
 use tree::Part

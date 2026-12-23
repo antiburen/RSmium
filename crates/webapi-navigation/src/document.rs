@@ -8,7 +8,7 @@ use rsm_url::Url;
 use rsm_webapi_core::bind::{Cls, Reg, arg_str, need, num, opt_str, sv, to_i32};
 use rsm_webapi_core::cx::{Cx, Res, UNDEF};
 use rsm_webapi_core::exc::dom_err;
-use rsm_webapi_core::{eventloop, forms, page};
+use rsm_webapi_core::{HistoryCommand, eventloop, forms, page};
 use std::rc::Rc;
 
 /// `history`.
@@ -179,6 +179,14 @@ fn history_state(cx: &Cx, rt: &mut Runtime, call: &CallInfo, replace: bool) -> H
     }
     history::commit(cx, rt, Commit { kind, url, state: Vec::new(), history_state: bytes, history_value: state, scroll: false })?;
     UNDEF
+}
+
+/// `window.stop()`: la navegacion anunciada se abandona, y lo pedido a otro documento y aun sin
+/// llegar no sale o se cancela.
+pub fn window_stop(cx: &Cx, rt: &mut Runtime) -> Res<()> {
+    history::stopped(cx, rt)?;
+    cx.host().history_command(HistoryCommand::Stop);
+    Ok(())
 }
 
 /// `location.reload()` e `history.go(0)`: con `intercept()` no se recarga nada.

@@ -33,6 +33,9 @@ pub struct EntryState {
     pub skip: bool,
     /// Desplazamiento del documento, para volver a el.
     pub scroll: (f32, f32),
+    /// Cuando se confirmo por ultima vez (segundos Unix): al borrar historial de un periodo se
+    /// van las de ese periodo.
+    pub visited: i64,
 }
 
 /// El recorrido que se le ha pedido a un documento y aun puede cancelar.
@@ -71,7 +74,7 @@ pub(crate) fn new_id() -> String {
 impl Tab {
     /// Pone a `e` la identidad y los estados que le tocan al confirmarla asi. No cambia los que
     /// ya trae.
-    pub(crate) fn prepare_entry(&self, e: &mut Entry, transition: Transition, replace: bool) {
+    pub fn prepare_entry(&self, e: &mut Entry, transition: Transition, replace: bool) {
         let old = match transition {
             Transition::BackForward(i) => self.entries.get(i),
             Transition::Reload => self.entry(),
@@ -129,7 +132,7 @@ impl Tab {
     }
 
     /// Guarda el estado de la navegacion que pide la pagina actual, para la entrada que cree.
-    pub(crate) fn hold_navigation_state(&mut self, state: Vec<u8>) {
+    pub fn hold_navigation_state(&mut self, state: Vec<u8>) {
         self.pending_state = self.entry().and_then(origin_of).map(|o| (o, state));
     }
 
@@ -203,18 +206,24 @@ impl Tab {
         self.index = Some(before);
     }
 
+    /// Borrar el historial desde `since` (segundos Unix) quita las entradas confirmadas desde
+    /// entonces, sea cual sea su direccion, y deja las anteriores (como Chrome).
+    pub(crate) fn forget_since(&mut self, since: i64) {
+        self.forget_entries(|e| e.state.visited >= since);
+    }
+
     /// El historial tal como lo ve el documento actual.
     pub(crate) fn history_view(&self) -> HistoryView {
         self.index.map_or_else(HistoryView::default, |i| Tab::view_of(&self.entries, i))
     }
 
     /// El historial que vera el documento de la entrada `j`, al volver a ella.
-    pub(crate) fn history_view_at(&self, j: usize) -> HistoryView {
+    pub fn history_view_at(&self, j: usize) -> HistoryView {
         Tab::view_of(&self.entries, j)
     }
 
     /// Lo que vera el documento nuevo de `e`, ya preparada, antes de confirmarla.
-    pub(crate) fn history_view_after(&self, e: &Entry, transition: Transition, replace: bool) -> HistoryView {
+    pub fn history_view_after(&self, e: &Entry, transition: Transition, replace: bool) -> HistoryView {
         let mut entries = self.entries.clone();
         let mut index = self.index;
         place(&mut entries, &mut index, e.clone(), transition, replace);
@@ -242,7 +251,7 @@ impl Tab {
     }
 
     /// La entrada de clave `key` entre las que ve el documento actual.
-    pub(crate) fn entry_with_key(&self, key: &str) -> Option<usize> {
+    pub fn entry_with_key(&self, key: &str) -> Option<usize> {
         let view = self.history_view();
         let at = self.index?;
         let found = view.entries.iter().position(|e| e.key == key)?;
@@ -289,7 +298,7 @@ impl Tab {
     /// El usuario (o la pagina) pide ir de la entrada actual a `to`, del mismo documento:
     /// devuelve si puede cancelarlo. Desde la interfaz, solo si el usuario hizo algo en la
     /// pagina desde la ultima vez que ella cancelo uno: nunca dos seguidos.
-    pub(crate) fn ask_traversal(&mut self, to: usize, user: bool) -> bool {
+    pub fn ask_traversal(&mut self, to: usize, user: bool) -> bool {
         let cancelable = !user || self.input_seq != self.canceled_at;
         self.pending_traversal =
             self.index.zip(self.entries.get(to)).map(|(from, e)| PendingTraversal { from, to, key: e.state.key.clone(), cancelable, user });
@@ -298,7 +307,7 @@ impl Tab {
 
     /// La pagina cancelo el recorrido a la entrada `key`: la pestaña vuelve donde estaba, si
     /// podia cancelarlo y no ha pasado nada entretanto. Devuelve la direccion de vuelta.
-    pub(crate) fn cancel_traversal(&mut self, key: &str) -> Option<Url> {
+    pub fn cancel_traversal(&mut self, key: &str) -> Option<Url> {
         let p = self.pending_traversal.take()?;
         if !p.cancelable || p.key != key || self.index != Some(p.to) || self.entries.get(p.from)?.doc != self.entries.get(p.to)?.doc {
             return None;

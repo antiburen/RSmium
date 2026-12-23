@@ -734,6 +734,11 @@ impl Doc {
                 self.reveal(n, to);
             }
         }
+        if q.blank {
+            for load in self.js(|w| w.blank_loads()).unwrap_or_default() {
+                self.blank_load(host, load);
+            }
+        }
         // Red.
         for (sid, r, worker) in q.fetches {
             self.script_fetch(host, sid, r, worker);
@@ -994,6 +999,7 @@ impl Queue {
     /// No queda nada que atender.
     pub(crate) fn is_idle(&self) -> bool {
         self.console.is_empty()
+            && !self.blank
             && self.fullscreen.is_empty()
             && self.clipboard.is_empty()
             && self.frame_exits.is_empty()

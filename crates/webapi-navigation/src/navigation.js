@@ -222,6 +222,8 @@ idl(NavigationDestination, 'NavigationDestination');
 
 // La navegacion en curso.
 let ongoing = null;
+// La navegacion a otro documento ya anunciada: solo para abandonarla con `stop()`.
+let crossing = null;
 let transition = null;
 // Recorridos pedidos por `traverseTo` que el navegador aun no ha contestado, por clave.
 const pending = new W.Map();
@@ -395,6 +397,8 @@ function endTransition(o, error) {
 // `replaced`: lo abandona otro recorrido, que ya movio la pestana.
 function abort(o, error, own, replaced) {
   if (ongoing === o) ongoing = null;
+  // Aun repartiendose, el evento queda cancelado; despues, `defaultPrevented` no cambia.
+  if (o.dispatching) apply(W.preventDefault, o.event, []);
   o.dispatching = false;
   apply(W.abort, o.controller, [error]);
   // Un recorrido sin hacer: la pestana vuelve donde estaba.
@@ -408,6 +412,14 @@ function abort(o, error, own, replaced) {
 }
 
 const aborted = () => domError('Navigation was aborted', 'AbortError');
+
+// `window.stop()` y el boton de parar: se abandona lo que haya en curso, tambien un recorrido
+// aplazado, como en Chrome. De un recorrido a otro documento ya pedido no se vuelve.
+function stop() {
+  const o = ongoing !== null ? ongoing : crossing !== null && crossing.kind !== TRAVERSE ? crossing : null;
+  crossing = null;
+  if (o !== null) abort(o, aborted(), true);
+}
 
 function success(o) {
   if (ongoing !== o) return;
@@ -461,6 +473,7 @@ function release(o) {
 function announce(p) {
   if (disabled()) return 0;
   sync();
+  crossing = null;
   if (ongoing !== null) abort(ongoing, aborted(), true, p.kind === TRAVERSE);
   let api = p.api || null;
   if (p.kind === TRAVERSE && api === null && p.key !== '') {
@@ -556,7 +569,10 @@ function announce(p) {
     return ongoing === o ? 3 : 1;
   }
   // A otro documento: este no vera como acaba.
-  if (!p.sameDocument) ongoing = null;
+  if (!p.sameDocument) {
+    ongoing = null;
+    crossing = o;
+  }
   return 0;
 }
 
@@ -729,5 +745,6 @@ return {
     return announce({ __proto__: null, api: null, kind, url, key, state, sameDocument, hashChange, userInitiated, cancelable, canIntercept, source, form, held });
   },
   changed,
+  stop,
 };
 })

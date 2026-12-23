@@ -10,6 +10,13 @@ use crate::view::allowed;
 use rsm_css::MediaList;
 use rsm_url::Url;
 
+/// Lo que se guarda de una imagen de un documento en blanco para saber su tamano.
+const MAX_BLANK_HEAD: usize = 1 << 20;
+/// Cargas de documentos en blanco en vuelo a la vez: deja sitio a las de la pagina.
+const MAX_BLANK_FETCHES: usize = MAX_FETCHES / 3;
+/// Cargas de documentos en blanco que pueden esperar; las de mas fallan.
+const MAX_BLANK_QUEUED: usize = 1 << 18;
+
 impl Doc {
     pub(crate) fn request(&self, url: &str, destination: Destination, cross_origin: Option<&str>, policy: Option<&str>) -> FetchRequest {
         let (mode, credentials) = match cross_origin.map(|c| trim(c).to_ascii_lowercase()) {
@@ -198,14 +205,52 @@ impl Doc {
         self.launch(host, req, what, csp);
     }
 
+    /// Lo que pide el documento en blanco de un marco, ya juzgado por su CSP: sale por el mismo
+    /// sitio y con los mismos topes que lo de la pagina.
+    pub(crate) fn blank_load(&mut self, host: &mut dyn Host, mut l: rsm_webapi::BlankLoad) {
+        self.counts.0 += 1;
+        // Los mismos esquemas que la pagina: `blob:`, solo para imagenes.
+        let url = Url::parse(&l.url).ok().filter(|u| allowed(u) || (!l.style && u.scheme() == "blob"));
+        let Some(mut url) = url else { return self.blank_refused(l.id) };
+        url.set_fragment(None);
+        l.url = url.as_str().into();
+        // Lo que no sale de la maquina se resuelve en el acto; lo demas, por turnos.
+        if matches!(url.scheme(), "data" | "blob") || self.blank_flying < MAX_BLANK_FETCHES {
+            self.blank_launch(host, l);
+        } else if self.blank_queue.len() < MAX_BLANK_QUEUED {
+            self.blank_queue.push_back(l);
+        } else {
+            self.blank_refused(l.id);
+        }
+    }
+
+    fn blank_refused(&mut self, id: u32) {
+        self.counts.1 += 1;
+        self.js(move |w| w.blank_done(id, false, None));
+    }
+
+    fn blank_launch(&mut self, host: &mut dyn Host, l: rsm_webapi::BlankLoad) {
+        let destination = if l.style { Destination::Style } else { Destination::Image };
+        let req = self.request(&l.url, destination, l.cors.as_deref(), l.referrer_policy.as_deref());
+        if !req.url.starts_with("data:") && !req.url.starts_with("blob:") {
+            self.blank_flying += 1;
+        }
+        let lists = (!l.csp.is_empty()).then_some(l.csp);
+        self.launch(host, req, Fetch::Blank(l.id, l.style), lists);
+    }
+
     /// Pide un recurso ya juzgado por la CSP (sale con `csp`, sus listas).
     fn launch(&mut self, host: &mut dyn Host, req: FetchRequest, what: Fetch, csp: Option<CspLists>) {
         if self.asked.len() < 4096 {
             self.asked.insert(req.url.as_str().into());
         }
-        let what = match self.adopt(host, &req, csp.as_deref().unwrap_or(&[]), what) {
-            Ok(()) => return,
-            Err(what) => what,
+        // Lo adelantado es de la pagina: no lo gasta el documento en blanco de un marco.
+        let what = match what {
+            Fetch::Blank(..) => what,
+            what => match self.adopt(host, &req, csp.as_deref().unwrap_or(&[]), what) {
+                Ok(()) => return,
+                Err(what) => what,
+            },
         };
         let blob = req.url.starts_with("blob:");
         if blob || req.url.starts_with("data:") {
@@ -240,8 +285,8 @@ impl Doc {
             Fetch::Sheet(_) => Some("link"),
             Fetch::Font(_) => Some("css"),
             Fetch::Sprite(_) => Some("other"),
-            Fetch::Preload(_) => Some("link"),
-            Fetch::Script(..) | Fetch::Icon => None,
+            Fetch::Preload(..) => Some("link"),
+            Fetch::Script(..) | Fetch::Icon | Fetch::Blank(..) => None,
         };
         let url = req.url.clone();
         let id = match csp {
@@ -270,6 +315,8 @@ impl Doc {
             self.js(move |w| w.fetch_finished(sid, false));
         }
         self.counts.1 = self.counts.0;
+        self.blank_queue.clear();
+        self.blank_flying = 0;
         // Las de `keepalive` que aun esperaban sitio salen ya: si no, se perderian con la cola.
         for (req, _, csp) in self.queue.drain(..).filter(|q| q.0.keepalive) {
             host.fetch_keepalive(req, csp.unwrap_or_default());
@@ -318,7 +365,7 @@ impl Doc {
         if !self.fetches.contains_key(&id) && self.preload_event(id, Some(head), None, None) {
             return;
         }
-        if !matches!(self.fetches.get(&id), Some(Fetch::Script(..))) {
+        if !matches!(self.fetches.get(&id), Some(Fetch::Script(..) | Fetch::Blank(..))) {
             let (status, opaque) = (head.status, head.opaque);
             self.js(move |w| w.resource_status(perf_key(id), status, opaque));
         }
@@ -335,11 +382,11 @@ impl Doc {
                 self.view.shared.images.borrow_mut().set_opaque(key, head.opaque);
                 self.buffers.insert(id, (head.clone(), Vec::new()));
             }
-            Some(Fetch::Sheet(_) | Fetch::Icon | Fetch::Sprite(_)) => {
+            Some(Fetch::Sheet(_) | Fetch::Icon | Fetch::Sprite(_) | Fetch::Blank(..)) => {
                 self.buffers.insert(id, (head.clone(), Vec::new()));
             }
             // Del cuerpo no se guarda nada: solo hace falta saber si la respuesta fue buena.
-            Some(Fetch::Preload(_)) => {
+            Some(Fetch::Preload(..)) => {
                 self.buffers.insert(id, (head.clone(), Vec::new()));
             }
             // De una fuente solo se recuerda la cabecera si la respuesta es un error.
@@ -381,7 +428,14 @@ impl Doc {
                     self.image_changed(&key);
                 }
             }
-            Some(Fetch::Preload(_)) => {}
+            // De la imagen solo hace falta la cabecera, para su tamano: no se pinta.
+            Some(Fetch::Blank(..)) => {
+                if let Some((_, b)) = self.buffers.get_mut(&id) {
+                    let room = MAX_BLANK_HEAD.saturating_sub(b.len());
+                    b.extend_from_slice(&data[..data.len().min(room)]);
+                }
+            }
+            Some(Fetch::Preload(..)) => {}
             Some(Fetch::Font(i)) if !self.buffers.contains_key(&id) => self.view.fonts.receive(*i, data),
             Some(Fetch::Font(_)) => {}
             None => {}
@@ -394,7 +448,8 @@ impl Doc {
         }
         let Some(what) = self.fetches.remove(&id) else { return };
         self.counts.1 += 1;
-        if !matches!(what, Fetch::Script(..)) {
+        let network_blank = matches!(what, Fetch::Blank(..));
+        if !matches!(what, Fetch::Script(..) | Fetch::Blank(..)) {
             self.js(move |w| w.resource_finished(perf_key(id), ok));
         }
         let buffered = self.buffers.remove(&id);
@@ -467,13 +522,30 @@ impl Doc {
                     self.favicon(host, &bytes);
                 }
             }
-            Fetch::Preload(n) => {
+            Fetch::Blank(load, style) => {
+                let answer = buffered.as_ref().filter(|_| ok);
+                let natural = answer.filter(|_| !style).and_then(|b| rsm_image::read_info(&b.1).ok()).map(|i| (i.width, i.height));
+                let ok = answer.is_some_and(|b| match style {
+                    true => b.0.mime() == "text/css",
+                    false => natural.is_some() || b.0.mime() == "image/svg+xml",
+                });
+                self.js(move |w| w.blank_done(load, ok, natural));
+            }
+            Fetch::Preload(n, _) => {
                 if self.dom.scripted() {
                     self.loads.push((n, ok));
                 }
             }
         }
         self.next_queued(host);
+        // Las de `data:` y `blob:` llevan un identificador local y no ocupan turno.
+        if network_blank && id < RequestId::MAX / 2 {
+            self.blank_flying = self.blank_flying.saturating_sub(1);
+            while self.blank_flying < MAX_BLANK_FETCHES {
+                let Some(l) = self.blank_queue.pop_front() else { break };
+                self.blank_launch(host, l);
+            }
+        }
         self.report(host);
     }
 

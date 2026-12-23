@@ -528,7 +528,7 @@
   lists('SVGGradientElement', 'gradientTransform', 'SVGAnimatedTransformList', 'o');
   lists('SVGPatternElement', 'patternTransform', 'SVGAnimatedTransformList', 'o');
   for (const n of ['SVGGradientElement', 'SVGPatternElement', 'SVGUseElement', 'SVGImageElement', 'SVGAElement', 'SVGTextPathElement',
-    'SVGFEImageElement', 'SVGMPathElement', 'SVGAnimationElement']) on(n, 'href', el => animString(el, 'href'));
+    'SVGFEImageElement', 'SVGMPathElement', 'SVGAnimationElement', 'SVGScriptElement']) on(n, 'href', el => animString(el, 'href'));
   on('SVGAElement', 'target', el => animString(el, 'target'));
   // El `<svg>` que da el viewport; `null` en el mas externo.
   const EP = g.SVGElement && g.SVGElement.prototype;

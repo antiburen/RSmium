@@ -472,7 +472,7 @@ fn the_heap_limit_can_grow_and_shrink() {
 fn the_compile_guard_belongs_to_the_realm_of_the_function_called() {
     let (mut rt, _, other) = two();
     let prev = rt.enter_realm(other).unwrap();
-    rt.set_compile_guard(std::rc::Rc::new(|rt, code| Some(format!("no: {}", rt.value_to_string(code).unwrap()))));
+    rt.set_compile_guard(std::rc::Rc::new(|rt, code, _| Some(format!("no: {}", rt.value_to_string(code).unwrap()))));
     rt.enter_realm(prev).unwrap();
     let tried = "const t = f => { try { return f() } catch (e) { return e.constructor.name + ' ' + e.message } };";
     assert_eq!(ev_in(&mut rt, &format!("{tried} [t(() => eval('1')), t(() => Function('return 2')())].join()")), "1,2");
@@ -495,4 +495,27 @@ fn the_compile_guard_belongs_to_the_realm_of_the_function_called() {
     let got = rt.call_function(eval, Value::UNDEFINED, &[nested]).unwrap();
     assert_eq!(rt.value_to_string(got).unwrap(), "EvalError");
     rt.enter_realm(prev).unwrap();
+}
+
+/// El guardian sabe quien compila y si todo el codigo venia de objetos con codigo; de ellos, `new
+/// Function` toma su texto sin llamar a `toString`.
+#[test]
+fn the_compile_guard_learns_whether_the_code_was_trusted() {
+    let mut rt = runtime();
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let log = seen.clone();
+    rt.set_compile_guard(std::rc::Rc::new(move |_, _, how| {
+        log.borrow_mut().push((how.function, how.trusted));
+        None
+    }));
+    // Con codigo: los objetos con `code`.
+    rt.set_code_for_eval(std::rc::Rc::new(|rt, v| rt.get_property(v, "code").ok().filter(|c| c.is_string())));
+    let got = ev_in(
+        &mut rt,
+        "const c = code => ({ code, toString: () => 'return 0' });
+         [eval(c('1 + 1')), (0, eval)(c('2')), eval('3'), Function(c('return 4'))(), Function(c('a'), c('return a'))(5),
+          Function('a', c('return a'))(6), Function(c('a'), 'return a')(7), Function()()].join()",
+    );
+    assert_eq!(got, "2,2,3,4,5,6,7,");
+    assert_eq!(*seen.borrow(), [(false, true), (false, true), (false, false), (true, true), (true, true), (true, false), (true, false), (true, false)]);
 }

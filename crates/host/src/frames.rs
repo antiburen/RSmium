@@ -1387,8 +1387,12 @@ impl Processes {
 
     /// Pantalla, area de trabajo y ventana de una pestana, en pixeles fisicos de pantalla: van a
     /// su pagina y a todos sus marcos, presentes y futuros, para que todos vean las mismas. Solo
-    /// se envian si cambian.
+    /// se envian si cambian. Lo que el renderer no admitiria (una ventana minimizada esta en
+    /// (-32000, -32000)) no se envia: se quedan con lo ultimo que vieron.
     pub fn set_tab_screen(&mut self, top: PageId, screen: Rect, avail: Rect, window: Rect) {
+        if !(screen.is_sane() && avail.is_sane() && window.is_sane()) {
+            return;
+        }
         let now = Some((screen, avail, window));
         let Some(t) = self.pages.get_mut(&top).filter(|t| t.tree.screen != now) else { return };
         t.tree.screen = now;

@@ -439,6 +439,10 @@ pub enum PageEvent {
         page: PageId,
         key: String,
     },
+    /// `window.stop()` de la pagina.
+    StopNavigation {
+        page: PageId,
+    },
     /// Estado de la Navigation API de la navegacion que la pagina pide a continuacion.
     NavigationState {
         page: PageId,
@@ -1604,6 +1608,7 @@ impl Processes {
     }
 
     pub fn input(&mut self, page: PageId, mut event: InputEvent) {
+        event.fit();
         if let InputEvent::Key { key, pressed: true, mods, .. } = event
             && self.system_media_keys
             && (0xB0..=0xB3).contains(&key)
@@ -2571,6 +2576,7 @@ impl Processes {
             | B::ScrollPosition { page, doc, .. }
             | B::HistoryTraverse { page, doc, .. }
             | B::HistoryTraverseCanceled { page, doc, .. }
+            | B::HistoryStop { page, doc }
             | B::HistoryNavigationState { page, doc, .. }
             | B::Frozen { page, doc, .. }
             | B::BeforeUnloadReply { page, doc, .. }
@@ -2669,6 +2675,7 @@ impl Processes {
                     | B::Navigate { .. }
                     | B::HistoryGo { .. }
                     | B::HistoryTraverse { .. }
+                    | B::HistoryStop { .. }
                     | B::Reload { .. }
                     | B::Window { .. }
             )
@@ -3191,6 +3198,11 @@ impl Processes {
             B::HistoryTraverseCanceled { key, .. } => {
                 if !framed {
                     out.push(PageEvent::HistoryTraverseCanceled { page, key });
+                }
+            }
+            B::HistoryStop { .. } => {
+                if !framed {
+                    out.push(PageEvent::StopNavigation { page });
                 }
             }
             B::ScrollPosition { x, y, .. } => {

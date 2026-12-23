@@ -87,6 +87,15 @@ impl Site {
                     let req = String::from_utf8_lossy(&buf).to_string();
                     log.lock().unwrap().push(req.clone());
                     let path = req.split_whitespace().nth(1).unwrap_or("/").to_string();
+                    // Cargas que fallan por la red: sin respuesta, o con una que no es HTTP.
+                    match path.as_str() {
+                        "/cortada" => return,
+                        "/basura" => {
+                            let _ = s.write_all(b"esto no es HTTP\r\n\r\n");
+                            return;
+                        }
+                        _ => {}
+                    }
                     let found = routes.lock().unwrap().get(path.split('?').next().unwrap_or("/")).cloned();
                     let (status, extra, body) = match found {
                         Some((extra, body)) if extra.starts_with("Location:") => ("302 Found", extra, body),
@@ -3390,6 +3399,33 @@ fn what_is_kept_from_a_frame_does_not_reach_a_cross_origin_successor() {
     assert!(p.violations.is_empty(), "{:?}", p.violations);
 }
 
+/// Con `require-trusted-types-for`, una URL `javascript:` pasa por la politica `default` de quien
+/// navega: sin ella no corre, y con ella corre lo que devuelva.
+#[test]
+fn trusted_types_checks_javascript_urls() {
+    let a = Site::start("127.0.0.1");
+    a.page_with(
+        "/",
+        "Content-Security-Policy: require-trusted-types-for 'script'\r\n",
+        "<!DOCTYPE html><title>espera</title><body><script>
+         window.ran = 'no';
+         const go = () => { const f = document.createElement('iframe'); f.src = 'javascript:parent.ran=1;parent.done()'; document.body.append(f); };
+         document.addEventListener('securitypolicyviolation', e => {
+           const before = ran;
+           trustedTypes.createPolicy('default', { createScript: s => s.replace('ran=1', 'ran=2') });
+           window.done = () => document.title = [e.sample, before, ran].join();
+           go();
+         }, { once: true });
+         go();
+         </script>",
+    );
+    let mut p = processes("engine_child_entry", vec![]);
+    let mut seen = Seen::default();
+    let page = load(&mut p, &net(), &a.url("/"));
+    assert!(pump_progress(&mut p, &mut seen, page, Duration::from_secs(30), |_, s| s.title().contains(',')), "{:#?}", p.console(page));
+    assert_eq!(seen.title(), "Location href|javascript:parent.ran=1;parent.done(),no,2");
+}
+
 /// Un marco `srcdoc` o en blanco hereda la politica de quien lo escribe: sin 'unsafe-eval' tampoco
 /// compila cadenas, ni desde dentro ni llamado desde fuera.
 #[test]
@@ -3530,4 +3566,142 @@ fn hostile_renderer_cannot_widen_a_policy_with_a_meta_one() {
         }
         assert!(b.requests("/marco").is_empty(), "{scenario}");
     }
+}
+
+/// Un marco del mismo origen cuya carga falla por la red se queda sin documento, como en Chrome
+/// (su pagina de error es de otro origen): ni el inicial en blanco ni uno del mismo agente.
+#[test]
+fn a_frame_that_fails_to_load_has_no_document() {
+    let a = Site::start("127.0.0.1");
+    // Un puerto en el que ya no escucha nadie.
+    let closed = TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port();
+    a.page(
+        "/",
+        &format!(
+            "<!DOCTYPE html><title>espera</title><body><script>
+            const r = [], antes = [];
+            const t = g => {{ try {{ return String(g()); }} catch (e) {{ return e.name; }} }};
+            for (const [id, src] of [['cortada', '/cortada'], ['basura', '/basura'], ['cerrado', 'http://127.0.0.1:{closed}/']]) {{
+              const f = document.createElement('iframe');
+              f.onload = () => {{
+                r.push(id + '=' + t(() => f.contentDocument) + ',' + t(() => f.contentWindow.document));
+                if (r.length === 3) document.title = 'fin ' + r.sort().join(' ') + ' antes=' + antes.join();
+              }};
+              f.src = src;
+              document.body.append(f);
+              antes.push(t(() => f.contentDocument !== null));
+            }}
+            </script>"
+        ),
+    );
+    let mut p = processes("engine_child_entry", vec![]);
+    let mut seen = Seen::default();
+    let page = load(&mut p, &net(), &a.url("/"));
+    pump_progress(&mut p, &mut seen, page, Duration::from_secs(40), |_, s| s.title().starts_with("fin "));
+    let expected = "fin basura=null,SecurityError cerrado=null,SecurityError cortada=null,SecurityError antes=true,true,false";
+    assert_eq!(seen.title(), expected, "{:#?}", p.console(page));
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+}
+
+/// Cada byte que no es letra ni digito, con `%XX`: para meter una pagina en una URL `data:`.
+fn percent(s: &str) -> String {
+    s.bytes().map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+}
+
+/// El documento en blanco de un marco de origen opaco (`data:`) pide con lo mismo que el propio
+/// marco: sin las cookies ni el origen de la pagina. Uno aislado por `sandbox`, tambien `data:`,
+/// no alcanza el de su marco, asi que no tiene por donde pedir por el.
+#[test]
+fn a_blank_frame_of_an_opaque_document_asks_as_that_document() {
+    let a = Site::start("127.0.0.1");
+    let script = |who: &str| {
+        format!(
+            "const ask = (d, name) => {{ for (const cors of [false, true]) {{ const i = d.createElement('img'); \
+             if (cors) i.crossOrigin = 'anonymous'; i.src = '{}/' + name + (cors ? '-cors' : ''); d.body.appendChild(i); }} \
+             const l = d.createElement('link'); l.rel = 'stylesheet'; l.href = '{}/' + name + '.css'; d.body.appendChild(l); }}; \
+             ask(document, '{who}'); \
+             const f = document.body.appendChild(document.createElement('iframe')); \
+             if (f.contentDocument) ask(f.contentDocument, '{who}-hija');",
+            a.base, a.base
+        )
+    };
+    let opaque = |who: &str| percent(&format!("<body><script>{}</script>", script(who)));
+    a.page("/aislada", &format!("<!DOCTYPE html><body><script>{}</script>", script("aislada")));
+    a.page_with(
+        "/pagina",
+        "Set-Cookie: k=secreto; Path=/\r\n",
+        &format!(
+            "<!DOCTYPE html><title>espera</title><body><script>new Image().src = '/control'; \
+             for (const [src, sandbox] of [['data:text/html,{}', null], ['data:text/html,{}', 'allow-scripts'], ['/aislada', 'allow-scripts']]) {{ \
+             const f = document.createElement('iframe'); if (sandbox) f.sandbox = sandbox; f.src = src; document.body.append(f); }}</script>",
+            opaque("data"),
+            opaque("datasbx")
+        ),
+    );
+    let net = net();
+    let mut p = processes("engine_child_entry", vec![]);
+    let mut seen = Seen::default();
+    load(&mut p, &net, &a.url("/pagina"));
+    let names = ["data", "data-cors", "data.css", "data-hija", "data-hija-cors", "data-hija.css", "datasbx.css", "aislada", "aislada-cors", "aislada.css"];
+    let all = pump_progress(&mut p, &mut seen, 1, Duration::from_secs(40), |_, _| names.iter().all(|n| !a.requests(&format!("/{n}")).is_empty()));
+    let missing: Vec<&str> = names.iter().copied().filter(|n| a.requests(&format!("/{n}")).is_empty()).collect();
+    assert!(all, "faltan {missing:?}; consola: {:#?}", p.console(1));
+    assert!(a.requests("/control")[0].contains("k=secreto"), "{}", a.requests("/control")[0]);
+    let headers = |name: &str| {
+        let req = a.requests(&format!("/{name}"))[0].to_ascii_lowercase();
+        let mut h: Vec<String> =
+            req.lines().filter(|l| ["cookie:", "origin:", "referer:", "sec-fetch-"].iter().any(|p| l.starts_with(p))).map(str::to_string).collect();
+        h.sort();
+        h
+    };
+    for (own, child) in [("data", "data-hija"), ("data-cors", "data-hija-cors"), ("data.css", "data-hija.css")] {
+        assert_eq!(headers(child), headers(own), "{child}");
+        assert!(!headers(child).iter().any(|h| h.starts_with("cookie:")), "{child}: {:?}", headers(child));
+    }
+    assert!(headers("data-hija-cors").iter().any(|h| h == "origin: null"), "{:?}", headers("data-hija-cors"));
+    // Los aislados por `sandbox` no tienen documento en blanco que pedir por ellos.
+    for n in ["datasbx-hija", "datasbx-hija-cors", "datasbx-hija.css", "aislada-hija", "aislada-hija-cors", "aislada-hija.css"] {
+        assert!(a.requests(&format!("/{n}")).is_empty(), "{n}");
+    }
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+}
+
+/// 32 documentos en blanco que piden 4096 imagenes cada uno: salen por turnos, la pagina no
+/// queda detras y ni el navegador ni el renderer mueren.
+#[test]
+fn blank_frames_asking_for_thousands_of_images_only_slow_down() {
+    let a = Site::start("127.0.0.1");
+    a.page_with("/i.svg", "Content-Type: image/svg+xml\r\nCache-Control: max-age=600\r\n", "<svg xmlns='http://www.w3.org/2000/svg' width='1' height='1'/>");
+    a.page(
+        "/muchas",
+        "<!DOCTYPE html><title>espera</title><body><script>
+         let heard = 0;
+         for (let i = 0; i < 32; i++) {
+           const d = document.body.appendChild(document.createElement('iframe')).contentDocument;
+           for (let j = 0; j < 4096; j++) {
+             const img = d.createElement('img');
+             img.onload = () => heard++;
+             img.src = '/i.svg?' + i + '-' + j;
+             d.body.appendChild(img);
+           }
+         }
+         new Image().src = '/de-la-pagina';
+         setInterval(() => document.title = 'oidas ' + heard, 100);
+         </script>",
+    );
+    let net = net();
+    let mut p = processes("engine_child_entry", vec![]);
+    let mut seen = Seen::default();
+    load(&mut p, &net, &a.url("/muchas"));
+    let heard = |s: &Seen| s.title().strip_prefix("oidas ").and_then(|n| n.parse::<u32>().ok()).unwrap_or(0);
+    for want in [200, 600] {
+        let ok = pump_progress(&mut p, &mut seen, 1, Duration::from_secs(60), |_, s| heard(s) >= want);
+        assert!(ok, "titulos: {:?}; consola: {:#?}", seen.titles.last(), p.console(1));
+    }
+    // La de la pagina salio con las primeras, no detras de las de sus marcos.
+    let log = a.log.lock().unwrap();
+    let at = log.iter().position(|r| r.split_whitespace().nth(1) == Some("/de-la-pagina"));
+    assert!(at.is_some_and(|at| at < 200), "{at:?} de {}", log.len());
+    drop(log);
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
 }

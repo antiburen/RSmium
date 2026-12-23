@@ -5,7 +5,7 @@ use crate::cx::{Cx, DocSlot};
 use crate::editing::UserEdit;
 use crate::forms::ControlState;
 use crate::global::WindowOptions;
-use crate::host::{ClipboardData, ClipboardOutcome, Host};
+use crate::host::{BlankLoad, ClipboardData, ClipboardOutcome, Host};
 use rsm_dom::{Document, NodeId};
 use rsm_html::Parser;
 use rsm_js::{Runtime, Value};
@@ -1142,6 +1142,12 @@ impl Window {
             let _ = history::leaving(cx, rt, &key);
         });
     }
+    /// El usuario detuvo la carga: la navegacion interceptada se abandona.
+    pub fn navigation_stop(&mut self) {
+        self.run(|cx, rt| {
+            let _ = history::stopped(cx, rt);
+        });
+    }
     /// El historial volvio a la entrada `index` de este documento (0, la que lo cargo), con `url`.
     pub fn history_traversed(&mut self, url: &str, index: u32, list: Option<HistoryList>) {
         let url = url.to_string();
@@ -1182,6 +1188,14 @@ impl Window {
             let _ = crate::extras::on_resize(cx, rt);
             let _ = crate::window_api::evaluate_media(cx, rt);
         });
+    }
+    /// Lo que piden los documentos en blanco de los marcos (ver [`Host::blank_changed`]).
+    pub fn blank_loads(&mut self) -> Vec<BlankLoad> {
+        self.run(rsm_webapi_frames::loads::take).unwrap_or_default()
+    }
+    /// Termino la peticion `id` de un documento en blanco; `natural`: el tamano de la imagen.
+    pub fn blank_done(&mut self, id: u32, ok: bool, natural: Option<(u32, u32)>) {
+        self.run(move |cx, rt| rsm_webapi_frames::loads::done(cx, rt, id, ok, natural));
     }
     /// Un elemento termino de cargar su recurso (`img`, `link`, `style`, `iframe`...):
     /// dispara `load` o `error` y resuelve `img.decode()`.
@@ -1592,6 +1606,11 @@ impl Window {
             self.cx.collect(rt);
         }
     }
+    /// Elementos alimentados ahora por el `MediaSource` de un worker.
+    #[doc(hidden)] // para las pruebas
+    pub fn media_handle_count(&self) -> usize {
+        self.cx.page.borrow().media_handles.len()
+    }
     /// Nodos vivos en la arena (incluidos los separados).
     pub fn node_count(&self) -> usize {
         self.cx.doc().len()
@@ -1626,9 +1645,11 @@ const AREAS: crate::areas::Areas = crate::areas::Areas {
     media_handle_is: rsm_webapi_media::remote::is_handle,
     media_handle_export: rsm_webapi_media::remote::export,
     media_handle_import: rsm_webapi_media::remote::import,
+    media_handle_dropped: rsm_webapi_media::remote::dropped,
     media_up: rsm_webapi_media::remote::up,
     media_gone: rsm_webapi_media::remote::gone,
     webgl_register: crate::webgl::register,
+    inner_frame: rsm_webapi_frames::written::inner_frame,
     canvas_register: rsm_webapi_canvas::canvas2d::register,
     canvas_install: rsm_webapi_canvas::canvas2d::install,
     crypto_register: crate::subtle::register,
@@ -1638,6 +1659,7 @@ const AREAS: crate::areas::Areas = crate::areas::Areas {
     permissions_register: crate::permissions::register,
     credentials_register: rsm_webapi_credentials::register,
     trusted_register: crate::trusted::register,
+    trusted_value: crate::trusted::value,
     trusted_types: crate::trusted::trusted_types,
     compat_register: crate::compat::register,
     compat_install: crate::compat::install,
@@ -1690,6 +1712,7 @@ const AREAS: crate::areas::Areas = crate::areas::Areas {
     navigation_to: rsm_webapi_navigation::document::navigate_own,
     navigation_form: rsm_webapi_navigation::document::form_navigation,
     navigation_reload: rsm_webapi_navigation::document::reload,
+    window_stop: rsm_webapi_navigation::document::window_stop,
     perf_request: rsm_webapi_perf::resource::request,
     csp_violation: crate::violation::fire,
     fonts_install: rsm_webapi_fonts::install,

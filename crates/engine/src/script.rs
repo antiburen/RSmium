@@ -52,6 +52,8 @@ pub(crate) enum Outgoing {
 /// Lo que los scripts pidieron y aun no se ha atendido.
 #[derive(Default)]
 pub(crate) struct Queue {
+    /// Algun documento en blanco de un marco tiene recursos por pedir.
+    pub blank: bool,
     pub console: Vec<(ConsoleLevel, String, String, u32)>,
     pub console_dropped: u32,
     /// Con el worker que la pidio (0: el documento).
@@ -283,6 +285,7 @@ impl Script {
             frame_depth: frame.map_or(0, |f| f.depth.max(1)),
             frame_name: frame.map(|f| f.name.clone()).unwrap_or_default(),
             origin: if opaque { Some("null".to_string()) } else { frame.map(|f| f.origin.clone()) },
+            sandboxed_origin: opaque,
             base_url: frame.filter(|f| !f.base.is_empty() && url.scheme() == "about").map(|f| f.base.clone()),
             budget: o.budget.clone(),
             canvas_noise: o.canvas_noise,
@@ -559,7 +562,7 @@ impl Bridge {
         let o = Bridge::svg_outer(v, doc, node)?;
         let shaper = v.shared.shaper();
         // Sin nada que dibujar (un `<g>` vacio), un punto en el origen.
-        let b = crate::svg::geometry(doc, Some((&v.styles, &v.svg_hidden.1)), &shaper, node, o.size, None, Some(&v.shared))?.bbox.unwrap_or_default();
+        let b = crate::svg::geometry(doc, Some((&v.styles, &v.svg_hidden.1)), &shaper, node, o.size, None, Some(&*v.shared))?.bbox.unwrap_or_default();
         let screen = Bridge::svg_transforms(v, doc, node)?.1;
         let corners = [(b.x, b.y), (b.x + b.w, b.y), (b.x, b.y + b.h), (b.x + b.w, b.y + b.h)].map(|(x, y)| screen.apply(rsm_gfx::Point::new(x, y)));
         let (xs, ys) = (corners.map(|p| p.x), corners.map(|p| p.y));
@@ -798,7 +801,7 @@ impl w::Host for Bridge {
         self.fresh(doc, None, |v| {
             let vp = Bridge::svg_outer(v, doc, node).map_or((0.0, 0.0), |o| o.size);
             let shaper = v.shared.shaper();
-            let g = crate::svg::geometry(doc, Some((&v.styles, &v.svg_hidden.1)), &shaper, node, vp, at.map(|a| a as f32), Some(&v.shared))?;
+            let g = crate::svg::geometry(doc, Some((&v.styles, &v.svg_hidden.1)), &shaper, node, vp, at.map(|a| a as f32), Some(&*v.shared))?;
             let r = |b: rsm_gfx::Rect| w::Rect { x: f64::from(b.x), y: f64::from(b.y), width: f64::from(b.w), height: f64::from(b.h) };
             Some(w::SvgGeometry { bbox: g.bbox.map(r), length: f64::from(g.length), point: g.point.map(|p| (f64::from(p.x), f64::from(p.y))) })
         })
@@ -1121,6 +1124,13 @@ impl w::Host for Bridge {
     }
     fn history_command(&mut self, command: w::HistoryCommand) {
         let mut q = self.q.borrow_mut();
+        // `window.stop()`: lo pedido antes a otro documento ya no sale.
+        if matches!(command, w::HistoryCommand::Stop) {
+            q.navigations.clear();
+            q.navigations_first = None;
+            q.submitted.clear();
+            q.reload = false;
+        }
         if q.history_commands.len() < 64 {
             q.history_commands.push(command);
         }
@@ -1471,6 +1481,9 @@ impl w::Host for Bridge {
         let policies = rsm_webapi::CspPolicy::parse_list(header);
         self.view((), |v, _| v.add_style_csp(doc, &policies));
         self.q.borrow_mut().csp.push(header.to_string());
+    }
+    fn blank_changed(&mut self) {
+        self.q.borrow_mut().blank = true;
     }
     fn resource_element_changed(&mut self, doc: &Document, node: NodeId) {
         if doc.element(node).is_some_and(|e| e.is_style()) {

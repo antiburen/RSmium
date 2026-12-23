@@ -346,6 +346,8 @@ wire_enum! {
         HistoryTraverse = 80 { page: PageId, doc: DocumentId, key: String },
         /// La pagina cancelo el recorrido que se le pidio.
         HistoryTraverseCanceled = 76 { page: PageId, doc: DocumentId, key: String },
+        /// `window.stop()`: cancela la navegacion a otro documento que hubiera pedido.
+        HistoryStop = 81 { page: PageId, doc: DocumentId },
         /// Estado de la Navigation API de la navegacion entre documentos que pide a continuacion.
         HistoryNavigationState = 77 { page: PageId, doc: DocumentId, state: Bytes },
         TextInputState = 23 { page: PageId, editable: bool, caret: Rect },
@@ -383,7 +385,7 @@ wire_enum! {
         MediaPanel = 72 { page: PageId, doc: DocumentId, panel: Option<MediaPanelInfo> },
         /// La `Content-Security-Policy` de un `<meta>` del documento, para lo que decide el navegador
         /// (que entra en sus marcos y que heredan los que no vienen de la red). Solo restringe.
-        MetaPolicy = 81 { page: PageId, doc: DocumentId, policy: String },
+        MetaPolicy = 82 { page: PageId, doc: DocumentId, policy: String },
         /// Carga `url` (o `srcdoc`) en el marco `frame` del documento, creandolo si no existia.
         FrameNavigate = 60 {
             page: PageId, doc: DocumentId, frame: u32, url: String, srcdoc: Option<String>, name: String,
@@ -547,6 +549,22 @@ fn check_timing(t: &ResourceTiming) -> Result<(), DecodeError> {
     let seq = [2, 3, 4, 5, 6, 8, 10].map(|i| t.marks[i]);
     check(seq.windows(2).all(|w| w[0] <= w[1]), "orden de los tiempos")?;
     max_len(&t.next_hop_protocol, 16, "protocolo")
+}
+
+impl InputEvent {
+    /// Deja el texto y el cursor de una composicion como los admite el renderer: el sistema puede dar
+    /// uno mas largo, o un cursor en medio de un caracter.
+    pub fn fit(&mut self) {
+        let cut = |text: &mut String| text.truncate(text.floor_char_boundary(limits::MAX_INPUT_TEXT));
+        match self {
+            InputEvent::Text { text } | InputEvent::ImeCommit { text } => cut(text),
+            InputEvent::ImePreedit { text, cursor } => {
+                cut(text);
+                *cursor = cursor.map(|c| text.floor_char_boundary(c as usize) as u32);
+            }
+            _ => {}
+        }
+    }
 }
 
 fn check_input(e: &InputEvent) -> Result<(), DecodeError> {

@@ -5,9 +5,7 @@
 
 use super::props::length;
 use super::{Renderer, State, SvgSize, fit, load_nested};
-use crate::images::{Status, decode, looks_like_svg, rasterize};
-use crate::util;
-use crate::view::allowed;
+use crate::pixels::{decode, looks_like_svg, rasterize};
 use rsm_css::values::ImageRendering;
 use rsm_dom::NodeId;
 use rsm_gfx::{Image, ImageQuality, Rect, Transform};
@@ -21,7 +19,7 @@ const MAX_NESTING: u8 = 3;
 const MAX_NESTED_SIDE: f32 = 2048.0;
 
 /// Lo que hace falta saber para dibujar las imagenes de un SVG.
-pub(crate) struct Pictures {
+pub struct Pictures {
     /// Pixeles de dispositivo por unidad de usuario, por arriba.
     pub zoom: f32,
     /// Hay algun `<image>`: lo dibujado puede cambiar sin que cambie el documento.
@@ -62,15 +60,12 @@ impl Renderer<'_> {
     fn source(&self, n: NodeId) -> (Option<SvgSize>, Source) {
         if let Some(shared) = self.shared {
             return match shared.node_image(n) {
-                Some((i, status, natural)) => {
-                    let natural = natural.map(|s| SvgSize { width: s.width, height: s.height, ratio: s.aspect_ratio });
-                    (natural, if status == Status::Ready { Source::Page(i.key) } else { Source::Missing })
-                }
+                Some((key, ready, natural)) => (natural, if ready { Source::Page(key) } else { Source::Missing }),
                 None => (None, Source::Missing),
             };
         }
         let Some(href) = self.href_text(n) else { return (None, Source::Missing) };
-        let Some((_, bytes)) = util::data_url(href) else { return self.cited(href) };
+        let Some((_, bytes)) = rsm_url::data::data_url(href) else { return self.cited(href) };
         if let Ok(i) = rsm_image::read_info(&bytes) {
             let natural = SvgSize { width: Some(i.width as f32), height: Some(i.height as f32), ratio: None };
             let size = (i.width, i.height);
@@ -92,14 +87,14 @@ impl Renderer<'_> {
         let url = self.file.as_ref().filter(|_| !href.is_empty()).and_then(|(shared, file)| {
             let mut url = Url::parse(file).ok()?.join(href).ok()?;
             url.set_fragment(None);
-            (url.scheme() != "data" && allowed(&url)).then(|| (*shared, Rc::<str>::from(url.as_str())))
+            (url.scheme() != "data" && shared.allowed(&url)).then(|| (*shared, Rc::<str>::from(url.as_str())))
         });
         let Some((shared, url)) = url else { return (None, Source::Missing) };
-        let info = shared.images.borrow().info(&url);
+        let info = shared.image(&url);
         match info {
-            Some((status, natural)) => (natural, if status == Status::Ready { Source::Page(url) } else { Source::Missing }),
+            Some((ready, natural)) => (natural, if ready { Source::Page(url) } else { Source::Missing }),
             None => {
-                shared.sprites.borrow_mut().want_image(&url);
+                shared.sprites().borrow_mut().want_image(&url);
                 (None, Source::Missing)
             }
         }
@@ -147,7 +142,7 @@ impl Renderer<'_> {
         let pixels = match source {
             Source::Page(key) => {
                 let zoom = self.pics.zoom;
-                self.shared.or(self.file.as_ref().map(|f| f.0)).and_then(|s| s.images.borrow_mut().bitmap(&key, nw * t.a.abs() * zoom, nh * t.d.abs() * zoom))
+                self.shared.or(self.file.as_ref().map(|f| f.0)).and_then(|s| s.bitmap(&key, nw * t.a.abs() * zoom, nh * t.d.abs() * zoom))
             }
             Source::Data(b) => Some(b),
             Source::Missing => None,

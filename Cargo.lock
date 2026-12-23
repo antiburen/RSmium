@@ -135,6 +135,7 @@ dependencies = [
  "rsm-media",
  "rsm-shmem",
  "rsm-strings",
+ "rsm-svg",
  "rsm-sys",
  "rsm-text",
  "rsm-url",
@@ -333,6 +334,20 @@ version = "0.1.0"
 [[package]]
 name = "rsm-strings"
 version = "0.1.0"
+
+[[package]]
+name = "rsm-svg"
+version = "0.1.0"
+dependencies = [
+ "rsm-css",
+ "rsm-dom",
+ "rsm-gfx",
+ "rsm-html",
+ "rsm-image",
+ "rsm-layout",
+ "rsm-text",
+ "rsm-url",
+]
 
 [[package]]
 name = "rsm-sw"

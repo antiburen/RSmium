@@ -135,3 +135,19 @@ fn selecting_an_indented_table_paints() {
     let gap = "const r = document.createRange(), s = c.parentNode.firstChild; r.setStart(s, 0); r.setEnd(s, 1); r.getClientRects().length + ',' + getSelection().toString().includes('uno')";
     assert_eq!(t.js(gap), "0,true");
 }
+
+/// Con `require-trusted-types-for`, sanear el `text/html` del portapapeles no es un sumidero de la
+/// pagina: se lee igual.
+#[test]
+fn con_trusted_types_se_lee_el_html_del_portapapeles() {
+    let mut t = page(
+        "<meta http-equiv=Content-Security-Policy content=\"require-trusted-types-for 'script'\"><button id=b>leer</button><script>var out = ''; b.onclick = async () => { const [item] = await navigator.clipboard.read(); out = await (await item.getType('text/html')).text(); };</script>",
+    );
+    t.click_on("b");
+    let [(request, true)] = t.host.clipboard_reads[..] else { panic!("{:?}", t.host.clipboard_reads) };
+    let read = Clipboard { html: Some("<i onclick=x()>t</i>".into()), ..Clipboard::default() };
+    t.page.clipboard_reply(&mut t.host, request, &ClipboardOutcome::Ok(read));
+    t.settle();
+    let out = t.js("out");
+    assert!(out.contains("<i>t</i>"), "{out}");
+}

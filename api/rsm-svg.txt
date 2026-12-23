@@ -1,0 +1,75 @@
+# Interfaz publica de rsm-svg (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+Pictures:: fn enter(&mut self, t: &Transform) -> f32
+Sprites:: fn get(&mut self, url: &str) -> Option<Rc<Sprite>>
+Sprites:: fn receive(&mut self, url: &str, bytes: &[u8])
+Sprites:: fn take_images(&mut self) -> Vec<Rc<str>>
+Sprites:: fn take_wanted(&mut self) -> Vec<Rc<str>>
+Sprites:: fn want_image(&mut self, url: &Rc<str>)
+Standalone.list: DisplayList
+Standalone.size: SvgSize
+SvgSize.height: Option<f32>
+SvgSize.ratio: Option<f32>
+SvgSize.width: Option<f32>
+SvgSize:: fn concrete(&self) -> (f32, f32)
+const MAX_TRACKED_USES: usize
+fn load(bytes: &[u8], shaper: &TextShaper) -> Option<Standalone>
+fn natural_size(doc: &Document, n: NodeId) -> SvgSize
+fn needs_hidden_styles(doc: &Document, n: NodeId) -> bool
+fn page_hidden_styles(doc: &Document, styles: &mut StyleEngine, state: &dyn ElementState, uses: &mut Option<Vec<NodeId>>, out: &mut Hidden)
+fn render(doc: &Document, styles: Option<(&StyleEngine, &Hidden)>, shaper: &TextShaper, node: NodeId, (w, h): (f32, f32), shared: Option<&dyn Resources>, pics: &mut Pictures) -> DisplayList
+geometry: Geometry.bbox: Option<Rect>
+geometry: Geometry.length: f32
+geometry: Geometry.point: Option<Point>
+geometry: fn ctm(doc: &Document, styles: Option<(&StyleEngine, &super::Hidden)>, shaper: &TextShaper, node: NodeId, viewport: (f32, f32)) -> Option<(Transform, Transform)>
+geometry: fn geometry(doc: &Document, styles: Option<(&StyleEngine, &super::Hidden)>, shaper: &TextShaper, node: NodeId, viewport: (f32, f32), at: Option<f32>, shared: Option<&dyn Resources>) -> Option<Geometry>
+geometry: fn text_chars(doc: &Document, styles: Option<(&StyleEngine, &super::Hidden)>, shaper: &TextShaper, node: NodeId, viewport: (f32, f32)) -> Option<Vec<CharBox>>
+geometry: fn viewport_of(doc: &Document, styles: Option<(&StyleEngine, &super::Hidden)>, shaper: &TextShaper, node: NodeId, viewport: (f32, f32)) -> Option<((f32, f32), f32)>
+geometry: struct Geometry
+hit: fn hit_test(doc: &Document, styles: Option<(&StyleEngine, &Hidden)>, shaper: &TextShaper, node: NodeId, w: f32, h: f32, x: f32, y: f32, shared: Option<&dyn Resources>) -> Option<NodeId>
+image: Pictures.nesting: u8
+image: Pictures.used: bool
+image: Pictures.zoom: f32
+image: struct Pictures
+impl Default for Pictures
+impl Pictures
+impl Sprites
+impl SvgSize
+limits: const MAX_SVG_BYTES: usize
+limits: const MAX_SVG_ITEMS: usize
+mod limits
+mod pixels
+mod sprites
+pixels: const LIMITS: Limits
+pixels: fn decode(data: &[u8], natural: (u32, u32), size: (u32, u32)) -> Option<Arc<Image>>
+pixels: fn looks_like_svg(data: &[u8]) -> bool
+pixels: fn rasterize(list: &DisplayList, natural: (f32, f32), size: (u32, u32)) -> Option<Arc<Image>>
+pixels: fn to_bitmap(rgba: &[u8], from: (u32, u32), size: (u32, u32)) -> Option<Arc<Image>>
+props: fn parse_color(s: &str, current: Color) -> Option<Color>
+resources: Resources: fn allowed(&self, url: &Url) -> bool
+resources: Resources: fn base(&self) -> Url
+resources: Resources: fn bitmap(&self, url: &str, w: f32, h: f32) -> Option<Arc<rsm_gfx::Image>>
+resources: Resources: fn image(&self, url: &str) -> Option<(bool, Option<SvgSize>)>
+resources: Resources: fn node_image(&self, n: NodeId) -> Option<(Rc<str>, bool, Option<SvgSize>)>
+resources: Resources: fn sprites(&self) -> &RefCell<Sprites>
+resources: trait Resources
+sprites: Sprite.doc: Document
+sprites: Sprite.styles: Option<(StyleEngine, Hidden)>
+sprites: Sprite.url: Rc<str>
+sprites: struct Sprite
+sprites: struct Sprites
+struct Standalone
+struct SvgSize
+text: CharBox.advance: f32
+text: CharBox.end: Point
+text: CharBox.extent: Rect
+text: CharBox.rotate: f32
+text: CharBox.start: Point
+text: CharBox.trailing: bool
+text: struct CharBox
+type Hidden = HashMap<NodeId, Rc<ComputedStyle>>
+use geometry::{Geometry, ctm, geometry, text_chars, viewport_of}
+use hit::hit_test
+use image::Pictures
+use props::parse_color
+use resources::Resources
+use text::CharBox

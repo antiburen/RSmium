@@ -727,6 +727,8 @@ pub enum HistoryCommand {
     Traversed { url: String, index: u32 },
     /// Estado de la Navigation API de la navegacion entre documentos que se pide a continuacion.
     NavigationState { state: Vec<u8> },
+    /// `window.stop()`: la navegacion a otro documento ya pedida se cancela.
+    Stop,
     /// Desplazamiento pendiente de un recorrido o una navegacion interceptada.
     Scroll(HistoryScroll),
 }
@@ -770,6 +772,21 @@ pub struct ImageState {
     pub current_src: String,
     /// No queda nada por cargar, haya salido bien o mal.
     pub complete: bool,
+}
+
+/// Un recurso que pide el documento en blanco de un marco, ya juzgado por su CSP.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BlankLoad {
+    /// Con el que se avisa al terminar (`Window::blank_done`).
+    pub id: u32,
+    pub url: String,
+    /// Hoja de estilo; si no, imagen.
+    pub style: bool,
+    /// Atributos `crossorigin` y `referrerpolicy` del elemento.
+    pub cors: Option<String>,
+    pub referrer_policy: Option<String>,
+    /// Listas de fuentes de la CSP con las que se juzga cada redireccion.
+    pub csp: Vec<Vec<String>>,
 }
 
 /// Permiso que una pagina pide al usuario (ver [`Host::request_permission`]).
@@ -1514,6 +1531,9 @@ pub trait Host {
     fn csp_added(&mut self, doc: &Document, header: &str) {
         let _ = (doc, header);
     }
+    /// El documento en blanco de un marco (o de uno de dentro) tiene recursos por pedir: el
+    /// integrador los recoge con `Window::blank_loads`.
+    fn blank_changed(&mut self) {}
     /// La seleccion cambio.
     fn selection_changed(&mut self, doc: &Document) {
         let _ = doc;

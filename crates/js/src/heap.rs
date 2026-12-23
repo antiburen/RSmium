@@ -377,6 +377,8 @@ pub(crate) mod oflags {
     pub const HTMLDDA: u8 = 32;
     /// Alguna entrada de cache depende de sus propiedades o de su prototipo.
     pub const WATCHED: u8 = 64;
+    /// Global de una ventana: su prototipo no cambia y no deja de ser extensible.
+    pub const PINNED: u8 = 128;
 }
 
 /// Prototipo de un objeto, en 4 bytes.

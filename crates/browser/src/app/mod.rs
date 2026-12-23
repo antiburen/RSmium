@@ -41,6 +41,8 @@ use window::{BrowserWindow, Focus, Overlay};
 /// Presentaciones de lienzos WebGL compuestos por la GPU que pidieron volver a presentar la ventana
 /// (diagnostico: modo de prueba).
 pub(crate) static GL_FRAMES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// Pinturas de ventana presentadas por GDI, sin el proceso de GPU (diagnostico: modo de prueba).
+pub(crate) static GDI_FRAMES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Veces que una pagina se dio por colgada (diagnostico: modo de prueba).
 pub(crate) static HANGS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -703,6 +705,10 @@ impl App {
     /// corra ningun script: si no, `screenX` y compania valdrian 0 hasta el primer repintado).
     fn push_screen_to(&mut self, w: usize, page: rsm_protocol::PageId) {
         let win = &self.windows[w];
+        // Minimizada no esta en ningun sitio: sus paginas siguen viendo el ultimo.
+        if win.win.is_minimized() {
+            return;
+        }
         let r = |r: rsm_sys::window::Rect| rsm_protocol::Rect::new(r.x, r.y, r.width, r.height);
         let (screen, avail, window) = (r(win.win.monitor_rect()), r(win.win.monitor_work_area()), r(win.win.frame_rect()));
         self.s.procs.set_tab_screen(page, screen, avail, window);
@@ -1757,6 +1763,7 @@ impl App {
             | PageEvent::HistoryTraverse { page, .. }
             | PageEvent::HistoryTraverseCanceled { page, .. }
             | PageEvent::NavigationState { page, .. }
+            | PageEvent::StopNavigation { page }
             | PageEvent::Scrolled { page, .. }
             | PageEvent::Reload { page }
             | PageEvent::Download { page, .. }
@@ -1964,13 +1971,8 @@ impl App {
             }
             PageEvent::Clipboard { data, reply, .. } => self.page_copies(w, t, data, reply),
             PageEvent::SameDocument { url, replace, key, id, state, history_state, .. } => {
-                let tb = &mut self.windows[w].tabs[t];
-                if !replace {
-                    tb.page_adds_entry();
-                }
                 let state = crate::history::EntryState { key, id, state, history_state, ..Default::default() };
-                let entry = tb.same_document_entry(url, replace, state);
-                tb.commit_entry(entry, Transition::Link, replace);
+                self.windows[w].tabs[t].commit_same_document(url, replace, state);
                 self.windows[w].damage_strip();
             }
             PageEvent::HistoryTraverse { key, .. } => {
@@ -1986,6 +1988,14 @@ impl App {
                 }
             }
             PageEvent::NavigationState { state, .. } => self.windows[w].tabs[t].hold_navigation_state(state),
+            // Solo lo que pidio una pagina y aun no ha llegado.
+            PageEvent::StopNavigation { .. } => {
+                if self.windows[w].tabs[t].nav.as_ref().is_some_and(|n| n.from_page && n.doc.is_none()) {
+                    self.cancel_nav(w, t);
+                    self.windows[w].tabs[t].loading = false;
+                    self.windows[w].redraw();
+                }
+            }
             PageEvent::Scrolled { x, y, .. } => self.windows[w].tabs[t].note_scroll(page, (x, y)),
             PageEvent::TextInput { editable, caret, .. } => {
                 if active {
@@ -2364,6 +2374,7 @@ impl App {
             Cmd::Page(a) => self.page_action(el, w, a),
             Cmd::RemoveHistory(u) => {
                 self.s.profile.history.remove(&u);
+                self.forget_tab_url(&u);
                 self.s.profile.dirty_history = true;
                 self.windows[w].redraw();
             }
@@ -2619,7 +2630,7 @@ impl App {
             self.s.profile.history.clear_since(since);
             self.s.profile.dirty_history = true;
             self.s.closed.retain(|c| c.incognito);
-            self.forget_tab_history();
+            self.forget_tab_history(since);
         }
         let ctx = self.s.ctx(incognito).clone();
         let filter = rsm_net::ClearFilter::since(since);

@@ -341,6 +341,9 @@ fn ms_ranges(cx: &Cx, d: u64) -> Vec<(f64, f64)> {
 }
 
 fn send(cx: &Cx, to: Option<Sink>, r: MseRequest) {
+    if to.is_some() {
+        crate::pace::spend(cx, &r);
+    }
     match to {
         Some(Sink::Element(n)) => cx.with_host(|h, d| h.media_source(d, n, r)),
         Some(Sink::Handle(h)) => crate::remote::send(cx, h, r),
@@ -1286,13 +1289,14 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
             })
             .unwrap_or(0);
             let r: Rooted = rt.root(call.this);
-            crate::eventloop::queue_task(
+            crate::pace::queue(
                 cx,
+                rt,
                 Box::new(move |cx, rt| {
                     let sb = r.get(rt);
                     run_append(cx, rt, sb, b, generation)
                 }),
-            );
+            )?;
             UNDEF
         })
         .method("abort", 0, |cx, rt, call| {
@@ -1329,8 +1333,9 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
             reopen_of(cx, rt, call.this, d)?;
             sb_data(cx, b, |x| (x.updating, x.removing, x.started) = (true, true, false));
             let r: Rooted = rt.root(call.this);
-            crate::eventloop::queue_task(
+            crate::pace::queue(
                 cx,
+                rt,
                 Box::new(move |cx, rt| {
                     let sb = r.get(rt);
                     let gone = sb_data(cx, b, |x| x.removed).unwrap_or(true);
@@ -1357,7 +1362,7 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
                     crate::events::fire_at(cx, rt, sb, "updateend", false, false)?;
                     Ok(())
                 }),
-            );
+            )?;
             UNDEF
         })
         .method("changeType", 1, |cx, rt, call| {

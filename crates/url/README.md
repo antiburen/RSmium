@@ -10,7 +10,7 @@ None.
 - `Url`: parsing with every state, URL interface setters, relative resolution, serialization.
 - `Host`, `Origin`, `Site`, `psl` (`registrable_domain` and `is_public_suffix` with the whole list, as Chrome's sites
   and cookies; `is_icann_suffix` with the ICANN section only, as Chrome's certificate wildcards).
-- `UrlSearchParams`, `form_urlencoded`, `percent`.
+- `UrlSearchParams`, `form_urlencoded`, `percent`, `data` (`data:` URLs and base64).
 - `ua`: user agent and Chrome version announced by the network stack and `navigator` (a single source).
 
 ## Security invariants

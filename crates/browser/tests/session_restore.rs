@@ -664,7 +664,8 @@ fn restoring_brings_back_the_history_of_each_tab() {
         "orden inicio_continuar\n".to_string(),
         format!("navegar http://127.0.0.1:{}/alta\nesperar_carga\nesperar_titulo nada_0_1_-_- 180\n", b.port),
         "js scrollTo(0, 100)\nesperar_desplazamiento 100 180\n".into(),
-        "js navigation.updateCurrentEntry({ state: 'a' }); history.pushState({ n: 1 }, '', '/alta/dos'); history.replaceState({ n: 1, k: navigation.currentEntry.key }, ''); navigation.updateCurrentEntry({ state: 'b' }); scrollTo(0, 300)\n".into(),
+        // Con un gesto: sin el, atras de la interfaz se saltaria la entrada que deja atras.
+        "clic 200 300\njs navigation.updateCurrentEntry({ state: 'a' }); history.pushState({ n: 1 }, '', '/alta/dos'); history.replaceState({ n: 1, k: navigation.currentEntry.key }, ''); navigation.updateCurrentEntry({ state: 'b' }); scrollTo(0, 300)\n".into(),
         "esperar_titulo 1_300_2_b_k 180\nesperar_desplazamiento 300 180\nsalir\n".into(),
     ];
     b.run(&first.concat());

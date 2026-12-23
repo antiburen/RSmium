@@ -9,7 +9,7 @@ use std::rc::Rc;
 /// Archivos distintos que admite una pagina.
 const MAX_FILES: usize = 16;
 
-pub(crate) struct Sprite {
+pub struct Sprite {
     pub doc: Document,
     pub styles: Option<(StyleEngine, Hidden)>,
     /// Su URL: de ella parten las rutas que cite.
@@ -18,7 +18,7 @@ pub(crate) struct Sprite {
 
 /// Los de una pagina. `None`: pedido y sin llegar, o no se pudo usar.
 #[derive(Default)]
-pub(crate) struct Sprites {
+pub struct Sprites {
     files: HashMap<Rc<str>, Option<Rc<Sprite>>>,
     wanted: Vec<Rc<str>>,
     /// Imagenes que citan los archivos y aun no se han pedido.

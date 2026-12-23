@@ -387,6 +387,16 @@ impl Tab {
         }
     }
 
+    /// Un cambio dentro del documento (`pushState`, un fragmento, `intercept()`) que dice su
+    /// renderer: entrada nueva o sustituida.
+    pub fn commit_same_document(&mut self, url: Url, replace: bool, state: crate::history::EntryState) {
+        if !replace {
+            self.page_adds_entry();
+        }
+        let entry = self.same_document_entry(url, replace, state);
+        self.commit_entry(entry, Transition::Link, replace);
+    }
+
     /// Anade (o sustituye) la entrada confirmada.
     /// Entradas que tendra el historial de sesion tras confirmar una navegacion (`history.length`).
     pub fn length_after(&self, transition: Transition, replace: bool) -> u32 {
@@ -406,6 +416,7 @@ impl Tab {
         if e.doc.is_none() || current != e.doc {
             self.activated = false;
         }
+        e.state.visited = crate::profile::now();
         crate::history::place(&mut self.entries, &mut self.index, e, transition, replace);
         self.trim_states();
     }
