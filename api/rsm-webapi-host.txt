@@ -498,6 +498,7 @@ host: Host: fn cookie_get(&mut self) -> String
 host: Host: fn cookie_set(&mut self, cookie: &str)
 host: Host: fn coord_send(&mut self, ctx: u32, op: CoordOp)
 host: Host: fn credentials_send(&mut self, op: crate::credentials::CredentialsOp)
+host: Host: fn csp_added(&mut self, doc: &Document, header: &str)
 host: Host: fn cssom_style(&mut self, node: NodeId, text: &str)
 host: Host: fn decode_image(&mut self, bytes: &[u8]) -> Option<crate::Bitmap>
 host: Host: fn digest(&mut self, algorithm: DigestAlgorithm, data: &[u8]) -> Option<Vec<u8>>
@@ -645,9 +646,12 @@ host: MediaState.varies_pitch: bool
 host: MediaState.volume: f64
 host: MediaState.width: u32
 host: MseCodec::Aac
+host: MseCodec::Flac
 host: MseCodec::H264
 host: MseCodec::Hevc
+host: MseCodec::Mp3
 host: MseCodec::Opus
+host: MseCodec::Vorbis
 host: MseCodec::Vp9
 host: MseRequest::Buffered(Vec<(f64, f64)>)
 host: MseRequest::Duration(f64)

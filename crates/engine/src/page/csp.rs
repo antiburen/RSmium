@@ -149,6 +149,16 @@ impl Doc {
         Some(lists(&self.csp_policies, rsm_webapi::CSP_MEDIA, ""))
     }
 
+    /// Politicas de `<meta>` puestos por scripts: rigen lo que se pida desde ahora.
+    pub(crate) fn add_meta_csp(&mut self, headers: &[String]) {
+        for p in headers.iter().flat_map(|h| CspPolicy::parse_list(h)) {
+            if !self.csp_policies.iter().any(|q| q.text() == p.text() && q.disposition() == p.disposition()) {
+                self.csp_policies.push(p);
+            }
+        }
+        self.sync_style_csp();
+    }
+
     /// Pasa a la vista las politicas que restringen los `<style>` (para los que instala sola), y
     /// activa el filtro de los atributos `style` si alguna que bloquea los restringe (los que ya
     /// habia quedan admitidos: la politica rige lo que viene despues).
@@ -213,5 +223,17 @@ impl Doc {
         }
         let all: Vec<CspPolicy> = enforcing().cloned().collect();
         Some(lists(&all, names, nonce))
+    }
+}
+
+impl crate::view::View {
+    /// Anade politicas a las que ya rigen los `<style>` y atributos `style`: los atributos que
+    /// habia quedan admitidos y los que vengan hay que juzgarlos.
+    pub(crate) fn add_style_csp(&mut self, doc: &rsm_dom::Document, new: &[CspPolicy]) {
+        self.style_csp.extend(new.iter().filter(|p| p.effective(rsm_webapi::CSP_STYLE).is_some()).cloned());
+        if new.iter().any(|p| p.disposition() == CspDisposition::Enforce && p.effective(rsm_webapi::CSP_STYLE_ATTR).is_some()) {
+            let existing = doc.descendants(doc.root()).filter_map(|n| Some((n, doc.element(n)?.attr("style")?)));
+            self.styles.set_style_gate(true, existing);
+        }
     }
 }

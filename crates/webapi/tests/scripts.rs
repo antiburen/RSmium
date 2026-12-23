@@ -368,3 +368,63 @@ fn la_csp_de_un_meta_escrito_rige_lo_que_sigue() {
     );
     assert!(errors(&sh).iter().any(|e| e.contains("Content Security Policy")), "{:?}", errors(&sh));
 }
+
+#[test]
+fn un_meta_de_csp_puesto_por_un_script_rige_desde_ese_momento() {
+    let (mut w, sh) = load("<!DOCTYPE html><head></head><body></body>", &[], &[], &[]);
+    check(
+        &mut w,
+        r#"
+        window.meta = (content, donde, equiv) => {
+            const m = document.createElement('meta');
+            if (equiv !== null) m.httpEquiv = equiv || 'Content-Security-Policy';
+            if (content !== null) m.content = content;
+            (donde || document.head).appendChild(m);
+            return m;
+        };
+        window.evalua = () => { try { new Function(''); return true; } catch (e) { return e.name; } };
+        const todo = "default-src 'none'; script-src 'unsafe-inline'";
+        // Fuera de un <head> del documento no cuenta: en el cuerpo, en una sombra, suelto, en
+        // otro documento; tampoco sin `content` ni la de solo aviso.
+        meta(todo, document.body);
+        const d = document.createElement('div'); document.head.appendChild(d); meta(todo, d.attachShadow({ mode: 'open' }));
+        meta(todo, document.createElement('head'));
+        meta(todo, document.implementation.createHTMLDocument('').head);
+        meta(null);
+        meta(todo, null, 'Content-Security-Policy-Report-Only');
+        eq(evalua(), true);
+        // `http-equiv` puesto despues.
+        window.conexion = meta("connect-src 'none'", null, null);
+        fetch('/antes');
+        conexion.httpEquiv = 'content-security-policy';
+        fetch('/despues').catch(e => window.negada = e.name);
+        const x = new XMLHttpRequest(); x.open('GET', '/xhr'); x.send();
+        eq(evalua(), true);
+        // `content` puesto despues; quitar el meta no la retira.
+        const m = meta(null);
+        m.content = "script-src 'unsafe-inline'";
+        eq(evalua(), 'EvalError');
+        m.remove();
+        eq(evalua(), 'EvalError');
+        "#,
+    );
+    let urls: Vec<String> = sh.fetches.borrow().iter().map(|f| f.1.url.clone()).collect();
+    assert_eq!(urls, ["https://example.test/antes"]);
+    check(&mut w, "eq(window.negada, 'TypeError')");
+    check(
+        &mut w,
+        r#"
+        // Con innerHTML, y lo que ya se inserto en el cuerpo al pasarlo a <head>.
+        const inserta = t => { const s = document.createElement('script'); s.textContent = t; document.body.appendChild(s); };
+        const p = document.createElement('p'); document.body.appendChild(p);
+        document.head.innerHTML = '<meta http-equiv=content-security-policy content="script-src-attr \'none\'">';
+        p.setAttribute('onclick', 'window.pulsado = 1'); p.click();
+        eq(window.pulsado, undefined);
+        inserta('window.uno = 1'); eq(window.uno, 1);
+        const fuera = meta("script-src-elem 'none'", document.body);
+        inserta('window.dos = 1'); eq(window.dos, 1);
+        document.head.appendChild(fuera);
+        inserta('window.tres = 1'); eq(window.tres, undefined);
+        "#,
+    );
+}

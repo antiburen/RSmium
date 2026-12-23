@@ -8,7 +8,7 @@
 //! (Chrome lo aborta); un marco con documento propio no vuelve a dar `load` en su elemento; el
 //! documento en blanco de un marco no se pinta.
 
-use rsm_dom::{Document, NodeId};
+use rsm_dom::Document;
 use rsm_html::Notification;
 use rsm_js::{Runtime, Value};
 use rsm_webapi_core::blank::{in_realm, is_retired, up};
@@ -109,12 +109,14 @@ pub fn close(cx: &Cx, rt: &mut Runtime) -> Res<()> {
 /// recoge el motor).
 #[doc(hidden)] // para rsm-webapi
 pub fn nodes(cx: &Cx, notes: Vec<Notification>) {
-    let mut csp = Vec::new();
+    let mut metas = Vec::new();
     cx.with_host(|h, d| {
         for note in notes {
             match note {
                 Notification::ElementInserted(n) => {
-                    csp.extend(meta_csp(d, n));
+                    if d.element(n).is_some_and(|e| e.is_html("meta")) {
+                        metas.push(n);
+                    }
                     h.node_inserted(d, n);
                 }
                 Notification::ElementClosed(n) => h.text_changed(d, n),
@@ -130,16 +132,9 @@ pub fn nodes(cx: &Cx, notes: Vec<Notification>) {
         }
     });
     // Antes de que corra el script que siga.
-    for c in csp {
-        cx.page.borrow_mut().scripts.policies.extend(rsm_webapi_core::CspPolicy::parse_list(&c));
+    for n in metas {
+        rsm_webapi_core::insertion::meta_policy(cx, n);
     }
-}
-
-/// La CSP de un `<meta>` escrito dentro de `<head>`.
-fn meta_csp(d: &Document, n: NodeId) -> Option<String> {
-    let e = d.element(n).filter(|e| e.is_html("meta"))?;
-    let csp = e.attr("http-equiv").is_some_and(|h| h.trim_ascii().eq_ignore_ascii_case("content-security-policy"));
-    (csp && d.ancestors(n).any(|a| d.element(a).is_some_and(|e| e.is_html("head")))).then(|| e.attr("content").unwrap_or("").to_string())
 }
 
 /// [`scripts::pump_written`] contando que hay un script de lo escrito en marcha.
