@@ -834,7 +834,7 @@ pub(crate) fn local_response(cx: &Cx, rt: &mut Runtime, url: &Url) -> Res<Option
             };
             Ok(Some((bytes, mime)))
         }
-        "blob" => Ok(cx.page.borrow().blob_urls.get(url.as_str()).map(|(t, b)| (b.to_vec(), t.clone()))),
+        "blob" => Ok(crate::data::resolve_blob_url(cx, url.as_str()).map(|(t, b)| (b.to_vec(), t))),
         _ => {
             let _ = rt;
             Ok(None)

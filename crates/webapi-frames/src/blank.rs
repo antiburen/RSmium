@@ -13,19 +13,28 @@
 //!
 //! Sus imagenes y hojas se piden con su CSP (ver `loads.rs`).
 //!
+//! Su estilo y su geometria salen de una vista propia que le hace quien lo contiene (ver
+//! [`FrameView`]), del tamano de su elemento; no se crea hasta que alguien los pide.
+//!
 //! No soportado: este documento no se pinta (el que se ve es el `about:blank` que carga el
-//! integrador, siempre vacio), no tiene layout (la geometria da ceros), no descarga fuentes ni medios ni crea
-//! workers, y `requestAnimationFrame` no avanza. Los nodos que pasan de una ventana a otra:
-//! ver `transplant.rs`.
+//! integrador, siempre vacio), la vista no aplica el contenido de sus `<link>` ni conoce el
+//! tamano de sus imagenes, no se desplaza, no descarga fuentes ni medios ni crea workers, y
+//! `requestAnimationFrame` no avanza. Los nodos que pasan de una ventana a otra: ver
+//! `transplant.rs`.
 
 use rsm_dom::{Document, NodeId};
 use rsm_js::{RealmId, Runtime, Value};
 use rsm_webapi_core::blank::{Child, adopt, children, close, forward, in_realm, is_blank_frame, is_retired, kid, kid_nodes, up};
 use rsm_webapi_core::cx::{Cx, DocSlot, Res};
 use rsm_webapi_core::global::Install;
-use rsm_webapi_host::host::{ConsoleLevel, Destination, FetchRequest, Host, ImageState, NavigationRequest, RequestId, StorageError, StorageKind, WindowRef};
+use rsm_webapi_host::csp::Policy;
+use rsm_webapi_host::host::{
+    BoxSizes, Computed, ConsoleLevel, Destination, FetchRequest, FrameStep, FrameView, Host, ImageState, NavigationRequest, OffsetBox, Rect, RequestId,
+    ScreenInfo, ScrollMetrics, SheetInfo, SheetRules, StorageError, StorageKind, Viewport, WindowRef,
+};
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 /// Documentos en blanco vivos por ventana.
 const MAX_BLANK: usize = 32;
@@ -121,7 +130,8 @@ pub fn child(cx: &Cx, rt: &mut Runtime, n: NodeId) -> Res<Option<Child>> {
     };
     let doc = DocSlot::Owned(Box::new(rsm_html::parse_document("", rsm_html::ParserOptions { scripting: true, ..Default::default() })));
     let me: Rc<RefCell<Weak<Cx>>> = Rc::default();
-    let host = Box::new(BlankHost { up: cx.me.borrow().clone(), me: me.clone(), realm });
+    let document = NEXT_DOCUMENT.fetch_add(1, Ordering::Relaxed);
+    let host = Box::new(BlankHost { up: cx.me.borrow().clone(), me: me.clone(), realm, document, viewed: false });
     let terminate = cx.hp().terminate;
     // Su `import()` lo atiende el documento de verdad que la contiene.
     let mut owner = cx.self_rc();
@@ -205,16 +215,70 @@ pub fn content_document(cx: &Cx, rt: &mut Runtime, n: NodeId) -> Res<Value> {
     in_realm(rt, c.realm, |rt| c.cx.wrap(rt, root))
 }
 
+/// Para distinguir los documentos que un mismo elemento de marco va mostrando.
+static NEXT_DOCUMENT: AtomicU32 = AtomicU32::new(1);
+
 /// Integrador de un documento en blanco: lo poco que necesita se lo pide a quien lo contiene,
-/// que es del mismo origen. No tiene vista: nada de geometria ni avisos de mutacion.
+/// que es del mismo origen. Su estilo y su geometria salen de una vista que le hace quien lo
+/// contiene, por [`FrameView`]; se crea la primera vez que se le preguntan.
 struct BlankHost {
     up: Weak<Cx>,
     /// La ventana en blanco a la que sirve, y su realm.
     me: Rc<RefCell<Weak<Cx>>>,
     realm: RealmId,
+    /// Ver [`FrameStep::document`].
+    document: u32,
+    /// Ya tiene vista: hay que contarle los cambios del arbol.
+    viewed: bool,
 }
 
 impl BlankHost {
+    /// El marco que muestra este documento, si sigue a la vista.
+    fn step(&self) -> Option<(Rc<Cx>, FrameStep)> {
+        let me = self.me.borrow().upgrade().filter(|cx| !is_retired(cx))?;
+        let (parent, element) = up(&me)?;
+        Some((parent, FrameStep { element, document: self.document }))
+    }
+
+    /// Hace la vista de este documento, `doc`, o la pone al tamano que tiene ahora su marco.
+    fn open(&mut self, doc: &Document) -> bool {
+        let Some((parent, step)) = self.step() else { return false };
+        let Some(me) = self.me.borrow().upgrade() else { return false };
+        let page = me.page.borrow();
+        let outer = parent.doc();
+        let open = self.with(false, |h| h.open_frame_view(&[], &outer, step, doc, &page.scripts.policies));
+        self.viewed |= open;
+        open
+    }
+
+    /// Pregunta a la vista de este documento; `default` si no la puede tener.
+    fn measure<R>(&mut self, doc: &Document, default: R, f: impl FnOnce(&mut dyn FrameView) -> R) -> R {
+        if !self.open(doc) {
+            return default;
+        }
+        let (mut f, mut out) = (Some(f), default);
+        self.frame_view(&[], &mut |v| {
+            if let Some(f) = f.take() {
+                out = f(v);
+            }
+        });
+        out
+    }
+
+    /// Como [`BlankHost::measure`] para lo que no trae el documento.
+    fn ask<R>(&mut self, default: R, f: impl FnOnce(&mut dyn FrameView) -> R) -> R {
+        let Some(me) = self.me.borrow().upgrade() else { return default };
+        let doc = me.doc();
+        self.measure(&doc, default, f)
+    }
+
+    /// Cuenta un cambio a la vista, si ya la hay.
+    fn tell(&mut self, mut f: impl FnMut(&mut dyn FrameView)) {
+        if self.viewed {
+            self.frame_view(&[], &mut f);
+        }
+    }
+
     fn want(&mut self, node: NodeId, forced: bool) {
         let Some(cx) = self.me.borrow().upgrade().filter(|cx| !is_retired(cx)) else { return };
         rsm_webapi_core::blank::want_resource(&cx, node, forced);
@@ -229,6 +293,103 @@ impl BlankHost {
 }
 
 impl Host for BlankHost {
+    fn open_frame_view(&mut self, chain: &[FrameStep], outer: &Document, step: FrameStep, inner: &Document, policies: &[Policy]) -> bool {
+        // La propia primero: sin ella no hay donde medir el marco de dentro.
+        let Some((_, mine)) = self.step() else { return false };
+        let Some(me) = self.me.borrow().upgrade() else { return false };
+        if !self.open(&me.doc()) {
+            return false;
+        }
+        let path: Vec<FrameStep> = std::iter::once(mine).chain(chain.iter().copied()).collect();
+        self.with(false, |h| h.open_frame_view(&path, outer, step, inner, policies))
+    }
+    fn frame_view(&mut self, chain: &[FrameStep], f: &mut dyn FnMut(&mut dyn FrameView)) {
+        let Some((_, mine)) = self.step() else { return };
+        let path: Vec<FrameStep> = std::iter::once(mine).chain(chain.iter().copied()).collect();
+        self.with((), |h| h.frame_view(&path, f));
+    }
+    fn close_frame_view(&mut self, chain: &[FrameStep], step: FrameStep) {
+        // Tambien si este ya se retiro: hay que soltar lo de dentro.
+        let Some((_, element)) = self.me.borrow().upgrade().and_then(|cx| up(&cx)) else { return };
+        let path: Vec<FrameStep> = std::iter::once(FrameStep { element, document: self.document }).chain(chain.iter().copied()).collect();
+        self.with((), |h| h.close_frame_view(&path, step));
+    }
+    fn retire_frame(&mut self) {
+        let Some((_, element)) = self.me.borrow().upgrade().and_then(|cx| up(&cx)) else { return };
+        if std::mem::take(&mut self.viewed) {
+            let step = FrameStep { element, document: self.document };
+            self.with((), |h| h.close_frame_view(&[], step));
+        }
+    }
+    fn viewport(&mut self) -> Viewport {
+        let hidden = Viewport { width: 0.0, height: 0.0, ..Viewport::default() };
+        self.ask(hidden, |v| v.viewport())
+    }
+    fn screen_info(&mut self) -> Option<ScreenInfo> {
+        self.with(None, |h| h.screen_info())
+    }
+    fn client_rects(&mut self, doc: &Document, node: NodeId) -> Vec<Rect> {
+        self.measure(doc, Vec::new(), |v| v.client_rects(doc, node))
+    }
+    fn range_rects(&mut self, doc: &Document, start: (NodeId, u32), end: (NodeId, u32)) -> Vec<Rect> {
+        self.measure(doc, Vec::new(), |v| v.range_rects(doc, start, end))
+    }
+    fn scroll_metrics(&mut self, doc: &Document, node: Option<NodeId>) -> ScrollMetrics {
+        self.measure(doc, ScrollMetrics::default(), |v| v.scroll_metrics(doc, node))
+    }
+    fn offset_box(&mut self, doc: &Document, node: NodeId) -> OffsetBox {
+        self.measure(doc, OffsetBox::default(), |v| v.offset_box(doc, node))
+    }
+    fn box_sizes(&mut self, doc: &Document, node: NodeId) -> Option<BoxSizes> {
+        self.measure(doc, None, |v| v.box_sizes(doc, node))
+    }
+    fn element_from_point(&mut self, doc: &Document, x: f64, y: f64) -> Option<NodeId> {
+        self.measure(doc, None, |v| v.element_from_point(doc, x, y))
+    }
+    fn elements_from_point(&mut self, doc: &Document, x: f64, y: f64) -> Vec<NodeId> {
+        self.measure(doc, Vec::new(), |v| v.elements_from_point(doc, x, y))
+    }
+    fn computed_style(&mut self, doc: &Document, node: NodeId, pseudo: Option<&str>) -> Option<Computed> {
+        self.measure(doc, None, |v| v.computed_style(doc, node, pseudo))
+    }
+    fn used_value(&mut self, doc: &Document, node: NodeId, pseudo: Option<&str>, property: &str) -> Option<String> {
+        self.measure(doc, None, |v| v.used_value(doc, node, pseudo, property))
+    }
+    fn media_matches(&mut self, query: &str) -> bool {
+        self.ask(false, |v| v.media_matches(query))
+    }
+    fn style_sheets(&mut self, doc: &Document) -> Vec<SheetInfo> {
+        self.measure(doc, Vec::new(), |v| v.style_sheets(doc))
+    }
+    fn style_sheet(&mut self, id: u64) -> Option<Rc<SheetRules>> {
+        self.ask(None, |v| v.style_sheet(id))
+    }
+    fn modify_style_sheet(&mut self, id: u64, f: &mut dyn FnMut(&mut SheetRules)) -> bool {
+        self.ask(false, |v| v.modify_style_sheet(id, f))
+    }
+    fn node_inserted(&mut self, doc: &Document, node: NodeId) {
+        self.tell(|v| v.node_inserted(doc, node));
+    }
+    fn node_removed(&mut self, doc: &Document, parent: NodeId, node: NodeId, prev: Option<NodeId>, next: Option<NodeId>) {
+        self.tell(|v| v.node_removed(doc, parent, node, prev, next));
+    }
+    fn attribute_changed(&mut self, doc: &Document, node: NodeId, name: &str, old: Option<&str>) {
+        self.tell(|v| v.attribute_changed(doc, node, name, old));
+    }
+    fn text_changed(&mut self, doc: &Document, parent: NodeId) {
+        self.tell(|v| v.text_changed(doc, parent));
+    }
+    fn cssom_style(&mut self, node: NodeId, text: &str) {
+        self.tell(|v| v.cssom_style(node, text));
+    }
+    fn style_attr_applied(&mut self, doc: &Document, node: NodeId) -> bool {
+        let mut applied = true;
+        self.tell(|v| applied = v.style_attr_applied(doc, node));
+        applied
+    }
+    fn csp_added(&mut self, doc: &Document, header: &str) {
+        self.tell(|v| v.csp_added(doc, header));
+    }
     fn now(&mut self) -> f64 {
         self.with(0.0, |h| h.now())
     }
@@ -265,6 +426,9 @@ impl Host for BlankHost {
     }
     /// Imagenes y hojas: se apuntan en su documento y las pide quien tiene red.
     fn resource_element_changed(&mut self, doc: &Document, node: NodeId) {
+        if doc.element(node).is_some_and(|e| e.is_style()) {
+            self.tell(|v| v.node_inserted(doc, node));
+        }
         if doc.element(node).is_some_and(|e| e.is_html("img") || e.is_html("link")) {
             self.want(node, false);
         }

@@ -3707,3 +3707,75 @@ fn blank_frames_asking_for_thousands_of_images_only_slow_down() {
     drop(log);
     assert!(p.violations.is_empty(), "{:?}", p.violations);
 }
+
+/// Un marco de otro origen opaco (`data:`, o aislado por `sandbox`), y el documento en blanco que
+/// tenga, no leen ni revocan las URL `blob:` de la pagina, ni ella las suyas.
+#[test]
+fn isolated_frames_and_their_page_do_not_share_blob_urls() {
+    let a = Site::start("127.0.0.1");
+    // El de dentro usa su documento en blanco si lo tiene (el `data:` sin aislar), y si no, el.
+    let child = "<body><script>
+        const b = document.body.appendChild(document.createElement('iframe'));
+        const w = b.contentDocument ? b.contentWindow : window;
+        const read = u => w.fetch(u).then(r => r.text(), () => 'no');
+        const mine = w.URL.createObjectURL(new w.Blob(['hija']));
+        let theirs;
+        onmessage = async e => {
+          if (!theirs) {
+            theirs = e.data;
+            const saw = await read(theirs);
+            w.URL.revokeObjectURL(theirs);
+            URL.revokeObjectURL(theirs);
+            parent.postMessage([mine, saw, w === window ? 'sin' : 'con'], '*');
+          } else {
+            parent.postMessage([await read(mine)], '*');
+          }
+        };
+        </script>";
+    a.page(
+        "/",
+        &format!(
+            "<!DOCTYPE html><title>espera</title><body><script>
+            const read = u => fetch(u).then(r => r.text(), () => 'no');
+            const next = f => new Promise(ok => {{ onmessage = e => {{ if (e.source === f.contentWindow) ok(e.data); }}; }});
+            const child = decodeURIComponent('{}');
+            (async () => {{
+              const blank = document.body.appendChild(document.createElement('iframe')).contentWindow;
+              const u = URL.createObjectURL(new Blob(['madre']));
+              const out = ['control=' + await blank.fetch(u).then(r => r.text(), () => 'no')];
+              for (const [name, sandbox, data] of [['data', null, true], ['aislado', 'allow-scripts', false]]) {{
+                const f = document.createElement('iframe');
+                if (sandbox) f.sandbox = sandbox;
+                if (data) f.src = 'data:text/html,' + encodeURIComponent(child); else f.srcdoc = child;
+                const loaded = new Promise(ok => f.onload = ok);
+                document.body.append(f);
+                await loaded;
+                const mine = URL.createObjectURL(new Blob(['madre']));
+                let answer = next(f);
+                f.contentWindow.postMessage(mine, '*');
+                const [theirs, saw, how] = await answer;
+                const seen = await read(theirs);
+                URL.revokeObjectURL(theirs);
+                blank.URL.revokeObjectURL(theirs);
+                answer = next(f);
+                f.contentWindow.postMessage('otra', '*');
+                const [still] = await answer;
+                out.push(name + ' ' + how + ' hija-ve=' + saw + ' madre-ve=' + seen + ' madre-sigue=' + await read(mine) + ' hija-sigue=' + still);
+              }}
+              document.title = out.join(' | ');
+            }})().catch(e => document.title = 'fallo ' + e);
+            </script>",
+            percent(child)
+        ),
+    );
+    let net = net();
+    let mut p = processes("engine_child_entry", vec![]);
+    let mut seen = Seen::default();
+    load(&mut p, &net, &a.url("/"));
+    wait_title(&mut p, &mut seen, "|");
+    assert_eq!(
+        seen.title(),
+        "control=madre | data con hija-ve=no madre-ve=no madre-sigue=madre hija-sigue=hija | aislado sin hija-ve=no madre-ve=no madre-sigue=madre hija-sigue=hija"
+    );
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+}

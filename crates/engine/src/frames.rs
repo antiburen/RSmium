@@ -345,7 +345,7 @@ fn window_name(s: &str) -> String {
 }
 
 /// `marginwidth`/`marginheight`: entero no negativo (lo que sigue a las cifras no cuenta).
-fn margin(v: Option<&str>) -> Option<u32> {
+pub(crate) fn margin(v: Option<&str>) -> Option<u32> {
     let v = trim(v?).strip_prefix('+').unwrap_or(trim(v?));
     let digits = v.find(|c: char| !c.is_ascii_digit()).map_or(v, |i| &v[..i]);
     digits.parse::<u64>().ok().map(|m| m.min(10_000) as u32)
