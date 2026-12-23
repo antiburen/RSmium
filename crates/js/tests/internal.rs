@@ -73,7 +73,8 @@ fn las_funciones_aplazadas_tambien_se_comparten_y_conservan_fuente_y_posicion() 
         let ok = text(r, "f(1) + f(2)");
         let shown = text(r, "String(f)");
         let trace = text(r, "try { f(9) } catch (e) { e.stack }");
-        (ok, shown, trace)
+        let full = r.eval("f(9)", "prueba").unwrap_err().stack;
+        (ok, shown, trace, full)
     };
     let first = run(&mut rt());
     let compiled = internal_compiles(src).unwrap();
@@ -82,8 +83,10 @@ fn las_funciones_aplazadas_tambien_se_comparten_y_conservan_fuente_y_posicion() 
     assert_eq!(internal_compiles(src).unwrap(), compiled);
     assert_eq!(first, second);
     assert_eq!(first.0, "v1v2");
-    assert!(first.1.starts_with("function fuera(n) {") && first.1.ends_with('}'), "{}", first.1);
-    assert!(first.2.contains("tope 9") && first.2.contains("rsm:prueba:4:"), "{}", first.2);
+    // La pagina no ve el guion, ni como fuente ni en las trazas; la consola de diagnostico, si.
+    assert_eq!(first.1, "function fuera() { [native code] }");
+    assert!(first.2.contains("tope 9") && !first.2.contains("rsm:"), "{}", first.2);
+    assert!(first.3.contains("rsm:prueba:4:"), "{}", first.3);
 }
 
 #[test]
