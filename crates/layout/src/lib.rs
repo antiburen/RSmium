@@ -161,6 +161,7 @@ pub struct Layout {
     viewport: (f32, f32),
     bar: f32,
     quirks: bool,
+    line_quirks: bool,
     /// Fragmento del viewport.
     root: u32,
     scroll: HashMap<NodeId, (f32, f32)>,
@@ -187,6 +188,7 @@ impl Layout {
             viewport: (1280.0, 720.0),
             bar: 15.0,
             quirks: false,
+            line_quirks: false,
             root: NONE,
             scroll: HashMap::new(),
             root_scroll: (0.0, 0.0),
@@ -271,8 +273,9 @@ impl Layout {
             self.painted.take();
         }
         let quirks = doc.quirks_mode == QuirksMode::Quirks;
-        if quirks != self.quirks {
-            self.quirks = quirks;
+        let line_quirks = doc.quirks_mode != QuirksMode::NoQuirks;
+        if (quirks, line_quirks) != (self.quirks, self.line_quirks) {
+            (self.quirks, self.line_quirks) = (quirks, line_quirks);
             self.tree.mark_all();
         }
         if !self.tree.is_dirty() && !self.stale && self.root != NONE {
@@ -298,6 +301,7 @@ impl Layout {
             vh: self.viewport.1,
             bar: self.bar,
             quirks,
+            line_quirks,
             root_fill: 0.0,
             kept_bars,
             budget,

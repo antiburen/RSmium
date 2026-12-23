@@ -43,6 +43,8 @@ pub(crate) struct Engine<'a> {
     /// Ancho de las barras de desplazamiento.
     pub bar: f32,
     pub quirks: bool,
+    /// Los dos modos quirks calculan el alto de linea de otra forma.
+    pub line_quirks: bool,
     /// En quirks, el alto que `<html>` ofrece a un `<body>` que lo llena.
     pub root_fill: f32,
     /// Barras del viewport de la pasada anterior si su contenido las pedia de sobra, o (0, 0).

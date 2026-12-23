@@ -688,13 +688,12 @@ impl Engine<'_> {
 
         // Alto: cada caja en linea aporta su interlineado.
         let mut v = Vertical { boxes: Vec::new(), groups: Vec::new() };
-        let quirks = self.quirks;
         let root_font = self.font(&root);
         let (ra, rd) = root_font.strut();
         // Vacio hasta que algo crezca: con `line-height` menor que la fuente, el puntal entero
         // queda por encima de la linea base y la linea mide 0 (Chrome), no lo que baja hasta ella.
         v.groups.push(Group { bottom: false, top_edge: f32::INFINITY, bottom_edge: f32::NEG_INFINITY, shift: 0.0 });
-        let strict = !quirks || self.t.b(b).part == Part::Marker;
+        let strict = !self.line_quirks || self.t.b(b).part == Part::Marker;
         if strict {
             v.grow(0, -ra, rd);
         }
@@ -740,6 +739,13 @@ impl Engine<'_> {
                     }
                 }
                 ItemType::Open | ItemType::Close => content |= l.w != 0.0,
+                // Un salto de linea cuenta como texto para la caja que lo contiene.
+                ItemType::Newline if !strict => {
+                    if let Some(u) = up {
+                        let (a, d) = v.boxes[u].font.strut();
+                        v.grow(v.boxes[u].group, v.boxes[u].shift - a, v.boxes[u].shift + d);
+                    }
+                }
                 ItemType::Atomic => {
                     content = true;
                     let Some(&(_, frag, m, _)) = k.atom(l.seg.item) else {
@@ -942,7 +948,10 @@ impl Engine<'_> {
             };
             let (a, d) = font.strut();
             let (shift, group) = v.align(&st, (a, d), &parent);
-            if !self.quirks {
+            let edges = padding(&st, cb_w) + style_border(&st);
+            // En los modos quirks, una caja en linea sin borde ni relleno a los lados no da alto
+            // por si misma: solo su texto.
+            if !self.line_quirks || edges.l != 0.0 || edges.r != 0.0 {
                 v.grow(group, shift - a, shift + d);
             }
             let rel = v.boxes.get(up).map_or((0.0, 0.0), |p| p.rel);
@@ -955,7 +964,7 @@ impl Engine<'_> {
                 shift,
                 group,
                 rel: (rel.0 + own.0, rel.1 + own.1),
-                edges: padding(&st, cb_w) + style_border(&st),
+                edges,
                 margin: margins(&st, cb_w),
             });
             up = v.boxes.len() - 1;

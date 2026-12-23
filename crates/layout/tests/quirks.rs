@@ -85,3 +85,31 @@ fn a_taller_window_stretches_it_again() {
     p.update();
     assert_eq!(body(&p).h, 784.0);
 }
+
+#[test]
+fn line_height_in_the_quirks_modes() {
+    // Medido en Chrome: en quirks y en quirks limitado solo da alto de linea lo que tiene texto,
+    // o borde o relleno a los lados.
+    const IMG: &str = "<img width=10 height=10 src=x.svg>";
+    let cases = [
+        ("<span>texto</span>".to_string(), 40.0, 40.0),
+        (IMG.to_string(), 10.0, 40.0),
+        (format!("<span style=\"line-height:80px\"></span>{IMG}"), 10.0, 80.0),
+        (format!("<span style=\"line-height:80px; border-left:1px solid\"></span>{IMG}"), 80.0, 80.0),
+        ("<span style=\"line-height:80px; padding-right:1px\"></span>".to_string(), 80.0, 80.0),
+        (format!("<span style=\"line-height:80px; margin:0 5px\"></span>{IMG}"), 10.0, 80.0),
+        (format!("<span style=\"line-height:80px; border-top:3px solid\"></span>{IMG}"), 10.0, 80.0),
+        (format!("<span style=\"line-height:80px\">{IMG}</span>"), 10.0, 80.0),
+        ("<span style=\"line-height:60px\"><span style=\"line-height:20px\">dentro</span></span>".to_string(), 20.0, 60.0),
+        ("<br>".to_string(), 40.0, 40.0),
+        ("<span style=\"line-height:80px\"><br></span>".to_string(), 80.0, 80.0),
+        (format!("<span style=\"line-height:80px\"> </span>{IMG}"), 10.0, 80.0),
+    ];
+    let css = "div { line-height: 40px; font: 16px/40px Arial }";
+    for (content, quirk, standard) in cases {
+        for (mode, h) in [(QuirksMode::Quirks, quirk), (QuirksMode::LimitedQuirks, quirk), (QuirksMode::NoQuirks, standard)] {
+            let p = with_mode(mode, css, &format!("<div id=d>{content}</div>"));
+            assert_eq!(p.rect("d").h, h, "{mode:?} {content}");
+        }
+    }
+}
