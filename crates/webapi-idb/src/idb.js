@@ -245,7 +245,7 @@
     for (let i = 0; i < items.length; i++) dp(o, i, { value: items[i], enumerable: true, configurable: true, writable: false });
     return o;
   }
-  const hadList = (() => { const d = gopd(g, 'DOMStringList'); return !!d && 'value' in d && typeof d.value === 'function'; })();
+  const hadList = (() => { const d = gopd(g, 'DOMStringList'); return !!d && typeof W['Object.setPrototypeOf'](d, null).value === 'function'; })();
 
   class IDBRequest extends ET {
     constructor(t) { illegal(t); super(); }
