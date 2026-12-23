@@ -17,6 +17,7 @@ use std::collections::VecDeque;
 
 // Lo que la pagina puede mandar es lo que el protocolo admite.
 const _: () = assert!(rsm_webapi::limits::MAX_WINDOW_MESSAGE == limits::MAX_WINDOW_MESSAGE);
+const _: () = assert!(rsm_webapi::limits::MAX_WORKER_SOURCE == limits::MAX_WORKER_SOURCE);
 
 /// Envia al navegador, de una vez.
 pub(crate) type Out<'a> = dyn FnMut(ToBrowser) + 'a;
@@ -105,6 +106,10 @@ impl Outbox {
                         send(ToBrowser::Broadcast { page, doc, ctx, op: BroadcastOp::Post { channel, data } });
                     }
                 }
+                ToBrowser::SharedWorker { page, doc, id, url, name, module, credentials, port, peer, csp_src, source: Some(data) } => {
+                    let source = Some(self.split(page, doc, data, send));
+                    send(ToBrowser::SharedWorker { page, doc, id, url, name, module, credentials, port, peer, csp_src, source });
+                }
                 ToBrowser::WsSend { page, doc, socket, binary, data } => {
                     self.bytes += data.0.len() + limits::MESSAGE_COST;
                     self.messages += 1;
@@ -155,7 +160,11 @@ fn header(m: &ToBrowser) -> Option<ToBrowser> {
 fn windowed(m: &ToBrowser) -> bool {
     matches!(
         m,
-        ToBrowser::PostMessage { .. } | ToBrowser::PortMessage { .. } | ToBrowser::Broadcast { op: BroadcastOp::Post { .. }, .. } | ToBrowser::WsSend { .. }
+        ToBrowser::PostMessage { .. }
+            | ToBrowser::PortMessage { .. }
+            | ToBrowser::Broadcast { op: BroadcastOp::Post { .. }, .. }
+            | ToBrowser::WsSend { .. }
+            | ToBrowser::SharedWorker { source: Some(_), .. }
     )
 }
 
@@ -168,6 +177,8 @@ fn keeps_order(m: &ToBrowser) -> bool {
         B::PortClose { .. }
             | B::WsClose { .. }
             | B::WsAbort { .. }
+            // Una conexion sin script no adelanta a la que lo lleva y crea el worker.
+            | B::SharedWorker { .. }
             | B::Window { .. }
             | B::Navigate { .. }
             | B::NavigateFrame { .. }

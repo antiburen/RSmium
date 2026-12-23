@@ -11,13 +11,23 @@ pub const SERVICE_WORKER_ID: u32 = 1;
 /// `START`. Falso si no se pudo (sin servicios de hilos, o ya hay uno).
 #[doc(hidden)] // interno de rsm-webapi
 pub fn start_service_worker(cx: &Cx, rt: &mut Runtime, url: &str, module: bool, start: Vec<u8>) -> bool {
-    start_hidden(cx, rt, Start { url, name: "", module, credentials: "same-origin", service: Some(start) })
+    start_hidden(cx, rt, Start { url, name: "", module, credentials: "same-origin", service: Some(start), source: None })
 }
 
 /// Arranca el hilo del `SharedWorker` de esta pagina oculta. Falso si no se pudo.
 #[doc(hidden)] // interno de rsm-webapi
-pub fn start_shared_worker(cx: &Cx, rt: &mut Runtime, url: &str, name: &str, module: bool, credentials: &str) -> bool {
-    start_hidden(cx, rt, Start { url, name, module, credentials, service: None })
+pub fn start_shared_worker(cx: &Cx, rt: &mut Runtime, url: &str, name: &str, module: bool, credentials: &str, source: Option<Vec<u8>>) -> bool {
+    // Uno `data:` se decodifica aqui; de un `blob:` llegan sus bytes, que viven en quien lo creo.
+    let source = match source {
+        None if url.starts_with("data:") => {
+            let decoded = rsm_url::Url::parse(url).ok().and_then(|u| crate::net::local_response(cx, rt, &u).ok().flatten());
+            let Some((bytes, _)) = decoded else { return false };
+            Some(bytes)
+        }
+        None if url.starts_with("blob:") => return false,
+        s => s,
+    };
+    start_hidden(cx, rt, Start { url, name, module, credentials, service: None, source })
 }
 
 /// Otro documento se conecta al `SharedWorker` de esta pagina oculta, por el puerto `port` (su
@@ -41,6 +51,8 @@ struct Start<'a> {
     module: bool,
     credentials: &'a str,
     service: Option<Vec<u8>>,
+    /// El script ya obtenido (`blob:` y `data:`).
+    source: Option<Vec<u8>>,
 }
 
 fn start_hidden(cx: &Cx, rt: &mut Runtime, start: Start) -> bool {
@@ -83,7 +95,7 @@ fn start_hidden(cx: &Cx, rt: &mut Runtime, start: Start) -> bool {
         time_zone: cx.wk.time_zone.borrow().clone(),
         origin: None,
         csp: page.scripts.policies.clone(),
-        source: None,
+        source: start.source,
         service: start.service,
         shared_worker,
         heap,

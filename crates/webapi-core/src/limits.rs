@@ -47,3 +47,5 @@ pub const MAX_FRAMES: usize = 256;
 /// Bytes de un mensaje entre ventanas de procesos distintos, ya serializado: el mismo tope que
 /// entre workers. `postMessage` de uno mayor lanza `DataCloneError`.
 pub const MAX_WINDOW_MESSAGE: usize = crate::worker::MAX_MESSAGE_BYTES;
+/// Bytes del script de un `SharedWorker` `blob:`: como los de un script de red.
+pub const MAX_WORKER_SOURCE: usize = crate::scripts::MAX_SCRIPT_BYTES;

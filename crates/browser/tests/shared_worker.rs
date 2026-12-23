@@ -39,6 +39,8 @@ struct Fake {
     url: String,
     doc: u64,
     ports: HashMap<u64, u64>,
+    /// Lo que llego del script de un `blob:`.
+    source: Option<Vec<u8>>,
 }
 
 fn fake_main() -> ! {
@@ -51,6 +53,7 @@ fn fake_main() -> ! {
     let mut workers: HashMap<u32, Fake> = HashMap::new();
     // El ultimo documento de cada pagina.
     let mut documents: HashMap<u32, u64> = HashMap::new();
+    let mut parts: HashMap<u32, Vec<u8>> = HashMap::new();
     while let Ok(b) = chan.recv() {
         let Ok(m) = ToRenderer::decode(&b) else { std::process::exit(7) };
         match m {
@@ -60,7 +63,8 @@ fn fake_main() -> ! {
             ToRenderer::LoadDocument { page, doc, response, .. } => {
                 let url = Url::parse(&response.url).unwrap();
                 let before = documents.insert(page, doc);
-                if url.path() == "/p" {
+                // La pagina oculta de un `blob:` lleva la URL de quien lo creo, pero no es su respuesta.
+                if url.path() == "/p" && response.content_type == "text/html" {
                     // Lo que el documento retirado aun tenia en camino.
                     if let Some(before) = before.filter(|_| url.query().is_some_and(|q| q.contains("late="))) {
                         let script = format!("http://127.0.0.1:{}/w.js", url.port().unwrap());
@@ -69,14 +73,24 @@ fn fake_main() -> ! {
                     client(&send, page, doc, &url);
                 }
             }
-            ToRenderer::StartSharedWorker { page, doc, url, name, .. } => {
-                workers.insert(page, Fake { name, url, doc, ports: HashMap::new() });
+            ToRenderer::MessagePart { page, first, data } => {
+                let held = parts.entry(page).or_default();
+                if first {
+                    held.clear();
+                }
+                held.extend_from_slice(&data.0);
+            }
+            ToRenderer::StartSharedWorker { page, doc, url, name, source, .. } => {
+                let held = parts.remove(&page).unwrap_or_default();
+                let source = source.map(|s| if s.0.is_empty() { held } else { s.0 });
+                workers.insert(page, Fake { name, url, doc, ports: HashMap::new(), source });
             }
             // Lo que pide el worker `red` se contesta por sus puertos.
             ToRenderer::NetEnd { page, request, error, .. } => {
                 if let Some(w) = workers.get(&page) {
                     w.tell(&send, page, &format!("net {request} {}", if error.is_some() { "no" } else { "si" }));
                     match request {
+                        11 | 12 => {}
                         1 => _ = send(&w.fetch(page, 2, &w.url, Destination::Worker, 1)),
                         2 => hostile(&send, page, w),
                         _ => {}
@@ -111,6 +125,15 @@ fn fake_main() -> ! {
                     "red" => {
                         send(&w.fetch(page, 1, &w.url.replace("w.js?csp", "x?antes"), Destination::Empty, 0));
                     }
+                    // Los de `blob:`, a su origen y fuera de el, diciendo ser el documento.
+                    name @ ("hereda" | "libre") => {
+                        let origin = Url::parse(w.url.trim_start_matches("blob:")).unwrap().origin().serialize();
+                        let other = origin.replace("127.0.0.1", "localhost");
+                        send(&w.fetch(page, 11, &format!("{origin}/x?dentro-{name}"), Destination::Empty, 0));
+                        send(&w.fetch(page, 12, &format!("{other}/x?fuera-{name}"), Destination::Empty, 0));
+                        let url = format!("{}/ws-{name}", other.replace("http:", "ws:"));
+                        send(&ToBrowser::WsOpen { page, doc, socket: 3, url, protocols: Vec::new() });
+                    }
                     _ => {}
                 }
             }
@@ -124,7 +147,8 @@ fn fake_main() -> ! {
                         continue;
                     }
                     // Por todos: quien ya estaba se entera de cuantos son ahora.
-                    let reply = text(&format!("w{page} {} {}", w.name, w.ports.len()));
+                    let script = w.source.as_ref().map(|s| format!(" {}:{}", s.len(), String::from_utf8_lossy(&s[..s.len().min(24)])));
+                    let reply = text(&format!("w{page} {} {}{}", w.name, w.ports.len(), script.unwrap_or_default()));
                     for &peer in w.ports.values() {
                         send(&ToBrowser::PortMessage { page, doc, port: peer, data: reply.clone(), ports: Vec::new() });
                     }
@@ -202,6 +226,7 @@ fn shared(page: u32, doc: u64, id: u32, url: &str, name: &str, port: (u64, u64))
         port: port.0,
         peer: port.1,
         csp_src: Vec::new(),
+        source: None,
     }
 }
 
@@ -220,7 +245,7 @@ fn client(send: &impl Fn(&ToBrowser) -> bool, page: u32, doc: u64, url: &Url) {
     for order in own.split('&').filter(|o| !o.is_empty()) {
         let (what, name) = order.split_once('=').unwrap_or((order, ""));
         // No son ordenes: las leen el servidor de la pagina y quien la carga.
-        if what == "sin-worker" || what == "late" {
+        if what == "sin-worker" || what == "late" || what == "conecta" {
             continue;
         }
         if what == "closed" {
@@ -232,13 +257,27 @@ fn client(send: &impl Fn(&ToBrowser) -> bool, page: u32, doc: u64, url: &Url) {
         let script = if what == "red" { format!("{script}?csp") } else { script.clone() };
         let name = if what == "red" { "red" } else { name };
         let mut m = shared(page, doc, k as u32, &script, name, ports);
-        if let ToBrowser::SharedWorker { url: to, module, credentials, port, peer, csp_src, .. } = &mut m {
+        if let ToBrowser::SharedWorker { url: to, module, credentials, port, peer, csp_src, source, .. } = &mut m {
+            let blob = |host: &str| format!("blob:{}/{name}", origin(host));
+            let here = url.host_str().unwrap();
             match what {
                 "c" | "red" => {}
                 "module" => *module = true,
                 "include" => *credentials = Credentials::Include,
                 "other" => *to = format!("{}/w.js", origin("localhost")),
-                "data" => *to = "data:text/javascript,1".into(),
+                // Cada documento dice otro script para la misma URL.
+                "blob" => (*to, *source) = (blob(here), Some(Bytes(format!("{name}@{doc}").into_bytes()))),
+                "gone" => *to = blob(here),
+                "foreign" => (*to, *source) = (blob("localhost"), Some(Bytes(b"1".to_vec()))),
+                "empty" => (*to, *source) = (blob(here), Some(Bytes(Vec::new()))),
+                // Grande: antes, en trozos.
+                "big" | "huge" => {
+                    let size = if what == "big" { 5 << 20 } else { rsm_protocol::limits::MAX_WORKER_SOURCE + 1 };
+                    for (i, part) in vec![b'x'; size].chunks(rsm_protocol::limits::MAX_MESSAGE).enumerate() {
+                        send(&ToBrowser::MessagePart { page, doc, first: i == 0, data: Bytes(part.to_vec()) });
+                    }
+                    (*to, *source) = (blob(here), Some(Bytes(Vec::new())));
+                }
                 "csp" => *csp_src = vec![vec!["'none'".into()]],
                 "badport" => (*port, *peer) = (7, 7),
                 _ => std::process::exit(10),
@@ -273,7 +312,8 @@ fn client(send: &impl Fn(&ToBrowser) -> bool, page: u32, doc: u64, url: &Url) {
 type Log = Arc<Mutex<Vec<String>>>;
 
 /// Sirve paginas vacias. `/p` con `sin-worker` en la consulta lleva `worker-src 'none'`, un
-/// script con `csp` lleva `connect-src 'self'` y `/redir` manda a `localhost`.
+/// script con `csp` lleva `connect-src 'self'` (y el documento con `conecta`) y `/redir` manda a
+/// `localhost`.
 fn server() -> (u16, Log) {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = l.local_addr().unwrap().port();
@@ -300,6 +340,7 @@ fn server() -> (u16, Log) {
                     "/redir" => ("302 Found", "text/html", redirect.as_str()),
                     p if p.contains("sin-worker") => ("200 OK", "text/html", "Content-Security-Policy: worker-src 'none'\r\n"),
                     "/w.js?csp" => ("200 OK", "text/javascript", "Content-Security-Policy: connect-src 'self'\r\n"),
+                    p if p.contains("conecta") => ("200 OK", "text/html", "Content-Security-Policy: connect-src 'self'\r\n"),
                     _ => ("200 OK", "text/html", ""),
                 };
                 let head = format!("HTTP/1.1 {status}\r\nContent-Type: {kind}\r\n{extra}Content-Length: 1\r\nConnection: close\r\n\r\n ");
@@ -374,6 +415,13 @@ impl Browser {
         replies(&self.p, page)
     }
 
+    /// El script (tamano y principio) del worker que contesta a la pagina con `what`.
+    fn script_of(&mut self, page: u32, what: &str) -> String {
+        self.until(&format!("sin respuesta{what}"), |p| replies(p, page).iter().any(|r| r.contains(what)));
+        let replies = replies(&self.p, page);
+        replies.iter().find_map(|r| r.split_once(what)).unwrap().1.to_string()
+    }
+
     /// Espera una respuesta que acabe en `end` y la devuelve.
     fn reply(&mut self, page: u32, end: &str) -> String {
         self.until(&format!("sin respuesta{end}"), |p| replies(p, page).iter().any(|r| r.ends_with(end)));
@@ -414,6 +462,61 @@ fn the_browser_applies_the_policy_of_the_script_response_itself() {
         assert!(!asked.iter().any(|p| p == path), "{path}: {asked:?}");
     }
     b.clean();
+}
+
+#[test]
+fn a_blob_worker_takes_its_script_once_and_outlives_its_creator() {
+    let mut b = Browser::new();
+    let one = b.open("blob=b");
+    let script = b.script_of(one, " b 1 ");
+    let two = b.open("blob=b");
+    assert_eq!(b.script_of(two, " b 2 "), script);
+    b.p.close_page(one);
+    // Sin script: solo se conecta al que vive.
+    let three = b.open("gone=b");
+    assert_eq!(b.script_of(three, " b 3 "), script);
+    b.workers(1);
+    b.p.close_page(two);
+    b.p.close_page(three);
+    b.workers(0);
+    let late = b.open("gone=b");
+    assert_eq!(b.replies(late, 1), ["e 0"]);
+    b.clean();
+}
+
+#[test]
+fn the_browser_gives_a_blob_worker_the_policy_of_its_creator() {
+    let mut b = Browser::new();
+    let strict = b.open("blob=hereda&conecta=");
+    for end in [" net 11 si", " net 12 no", " ws 3"] {
+        b.reply(strict, end);
+    }
+    // El control: sin politica que heredar, lo de fuera sale.
+    let lax = b.open("blob=libre");
+    for end in [" net 11 si", " ws 3"] {
+        b.reply(lax, end);
+    }
+    let log = b.log.clone();
+    b.until("sin peticion de fuera", |_| log.lock().unwrap().iter().any(|p| p == "/x?fuera-libre"));
+    let asked = b.log.lock().unwrap().clone();
+    for path in ["/x?fuera-hereda", "/ws-hereda"] {
+        assert!(!asked.iter().any(|p| p == path), "{path}: {asked:?}");
+    }
+    b.clean();
+}
+
+#[test]
+fn the_script_of_a_blob_worker_has_a_limit() {
+    let mut b = Browser::new();
+    let page = b.open("big=g&empty=v");
+    assert!(b.script_of(page, " g 1 ").starts_with("5242880:xxx"));
+    assert_eq!(b.script_of(page, " v 1 "), "0:");
+    b.workers(2);
+    b.clean();
+    b.open_in(false, "localhost", "huge=h");
+    b.until("sin violacion", |p| !p.violations.is_empty());
+    assert!(b.p.violations.iter().any(|v| v.contains("demasiado grande")), "{:?}", b.p.violations);
+    assert_eq!(b.p.shared_worker_count(), 2);
 }
 
 #[test]
@@ -470,9 +573,10 @@ fn the_browser_decides_the_key() {
 #[test]
 fn a_renderer_cannot_ask_for_what_is_not_its_own() {
     let mut b = Browser::new();
-    // Otro origen, `data:`, `worker-src` de `<meta>` y puertos imposibles: `error`, sin worker.
-    let page = b.open("other=a&data=b&csp=c&badport=d");
-    assert_eq!(b.replies(page, 4), ["e 0", "e 1", "e 2", "e 3"]);
+    // Otro origen, un `blob:` de otro origen, `worker-src` de `<meta>`, puertos imposibles y un
+    // `blob:` sin script que no corre en nadie: `error`, sin worker.
+    let page = b.open("other=a&foreign=b&csp=c&badport=d&gone=e");
+    assert_eq!(b.replies(page, 5), ["e 0", "e 1", "e 2", "e 3", "e 4"]);
     // `worker-src` de la cabecera.
     let header = b.open("c=a&sin-worker=");
     assert_eq!(b.replies(header, 1), ["e 0"]);

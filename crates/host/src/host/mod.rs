@@ -2379,12 +2379,13 @@ impl Processes {
                 h.announcing = false;
                 self.on_announced(host_id, m, out);
             }
-            m @ (ToBrowser::PostMessage { .. } | ToBrowser::PortMessage { .. } | ToBrowser::Broadcast { op: BroadcastOp::Post { .. }, .. }) => {
-                match self.whole_message(host_id, m) {
-                    Ok((m, credit)) => self.on_page_message(host_id, m, Some(credit), out),
-                    Err(e) => self.violation(host_id, e.into(), out),
-                }
-            }
+            m @ (ToBrowser::PostMessage { .. }
+            | ToBrowser::PortMessage { .. }
+            | ToBrowser::Broadcast { op: BroadcastOp::Post { .. }, .. }
+            | ToBrowser::SharedWorker { source: Some(_), .. }) => match self.whole_message(host_id, m) {
+                Ok((m, credit)) => self.on_page_message(host_id, m, Some(credit), out),
+                Err(e) => self.violation(host_id, e.into(), out),
+            },
             // Los envios de WebSocket ocupan la ventana hasta que se atienden.
             ToBrowser::WsSend { ref data, .. } => match self.accounts.receive(host_id, data.0.len() + rsm_protocol::limits::MESSAGE_COST, 1) {
                 Some(credit) => self.on_page_message(host_id, msg, Some(credit), out),
@@ -2475,12 +2476,15 @@ impl Processes {
         }
     }
 
-    /// Un `PostMessage`, `PortMessage` o envio de `BroadcastChannel` con sus datos enteros (los que
-    /// iban en trozos) y el sitio de la ventana que ocupa.
+    /// Un `PostMessage`, `PortMessage`, envio de `BroadcastChannel` o `SharedWorker` de un `blob:`
+    /// con sus datos enteros (los que iban en trozos) y el sitio de la ventana que ocupa.
     fn whole_message(&mut self, host_id: u32, mut m: ToBrowser) -> Result<(ToBrowser, delivery::Credit), &'static str> {
+        // El script de un worker puede ir vacio; un mensaje, no.
+        let script = matches!(m, ToBrowser::SharedWorker { .. });
         let (ToBrowser::PostMessage { page, doc, data, .. }
         | ToBrowser::PortMessage { page, doc, data, .. }
-        | ToBrowser::Broadcast { page, doc, op: BroadcastOp::Post { data, .. }, .. }) = &mut m
+        | ToBrowser::Broadcast { page, doc, op: BroadcastOp::Post { data, .. }, .. }
+        | ToBrowser::SharedWorker { page, doc, source: Some(data), .. }) = &mut m
         else {
             return Err("no es un mensaje de ventana");
         };
@@ -2488,12 +2492,18 @@ impl Processes {
         // Los trozos pendientes son de este mensaje o de ninguno.
         let parts = self.hosts.get_mut(&host_id).and_then(|h| h.parts.take());
         if data.0.is_empty() {
-            let (at, whole, held) = parts.ok_or("mensaje sin datos")?;
-            if at != (*page, *doc) {
-                return Err("trozo de mensaje fuera de sitio");
+            match parts {
+                Some((at, whole, held)) if at == (*page, *doc) => {
+                    data.0 = whole;
+                    credit.absorb(held);
+                }
+                Some(_) => return Err("trozo de mensaje fuera de sitio"),
+                None if script => {}
+                None => return Err("mensaje sin datos"),
             }
-            data.0 = whole;
-            credit.absorb(held);
+        }
+        if script && data.0.len() > rsm_protocol::limits::MAX_WORKER_SOURCE {
+            return Err("script de un SharedWorker demasiado grande");
         }
         Ok((m, credit))
     }
@@ -2795,8 +2805,10 @@ impl Processes {
             B::Window { op, .. } => return self.on_window_op(page, op, out),
             B::PortMessage { port, data, ports, .. } => return self.on_port_message(page, port, data, &ports, credit),
             B::PortClose { port, .. } => return self.ports.close(page, port),
-            B::SharedWorker { doc, id, url, name, module, credentials, port, peer, csp_src, .. } => {
-                return self.on_shared_worker(page, doc, shared_workers::Request { id, url, name, module, credentials, port: (port, peer), csp_src });
+            B::SharedWorker { doc, id, url, name, module, credentials, port, peer, csp_src, source, .. } => {
+                let source = source.zip(credit).map(|(bytes, held)| (bytes.0, held));
+                let request = shared_workers::Request { id, url, name, module, credentials, port: (port, peer), csp_src, source };
+                return self.on_shared_worker(page, doc, request);
             }
             B::Idb { doc, ctx, data, .. } => return self.on_idb(host_id, page, doc, ctx, &data.0, out),
             B::Broadcast { doc, ctx, op, .. } => return self.on_broadcast(host_id, page, doc, ctx, op, credit, out),

@@ -466,6 +466,8 @@ pub struct SharedWorkerRequest {
     pub peer: u64,
     /// Fuentes de `worker-src` de las politicas del documento que bloquean.
     pub csp_src: Vec<Vec<String>>,
+    /// Los bytes del script de un `blob:`, que viven en la ventana.
+    pub source: Option<Vec<u8>>,
 }
 
 /// Cabecera de la respuesta, tal como el integrador la deja ver al script

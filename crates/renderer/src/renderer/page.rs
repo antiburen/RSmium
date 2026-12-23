@@ -1097,8 +1097,8 @@ impl PageEngine for Engine {
     fn sw_message(&mut self, host: &mut dyn EngineHost, ctx: u32, data: &[u8]) {
         self.page.sw_message(&mut Bridge(host), ctx, data);
     }
-    fn start_shared_worker(&mut self, host: &mut dyn EngineHost, url: &str, name: &str, module: bool, credentials: &str) {
-        self.page.start_shared_worker(&mut Bridge(host), url, name, module, credentials);
+    fn start_shared_worker(&mut self, host: &mut dyn EngineHost, url: &str, name: &str, module: bool, credentials: &str, source: Option<Vec<u8>>) {
+        self.page.start_shared_worker(&mut Bridge(host), url, name, module, credentials, source);
     }
     fn shared_worker_connect(&mut self, host: &mut dyn EngineHost, port: u64, peer: u64) {
         self.page.shared_worker_connect(&mut Bridge(host), port, peer);

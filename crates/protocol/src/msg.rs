@@ -228,8 +228,9 @@ wire_enum! {
         /// `start` es el primer mensaje que recibe (`rsm_sw::op::START`).
         StartServiceWorker = 601 { page: PageId, doc: DocumentId, url: String, module: bool, start: Bytes },
         /// El documento (la pagina oculta de un `SharedWorker`) arranca su hilo con el script
-        /// `url`, que descarga como el de cualquier worker.
-        StartSharedWorker = 700 { page: PageId, doc: DocumentId, url: String, name: String, module: bool, credentials: Credentials },
+        /// `url`, que descarga como el de cualquier worker. `source`: los bytes del de un `blob:`,
+        /// que viven en quien lo creo (los grandes van antes en `MessagePart` y aqui van vacios).
+        StartSharedWorker = 700 { page: PageId, doc: DocumentId, url: String, name: String, module: bool, credentials: Credentials, source: Option<Bytes> },
         /// Otro documento se conecta al `SharedWorker` de esta pagina oculta: su hilo recibe
         /// `connect` con el puerto `port` (`peer`, su par), que el navegador ya enruto.
         SharedWorkerConnect = 701 { page: PageId, doc: DocumentId, port: u64, peer: u64 },
@@ -473,7 +474,8 @@ wire_enum! {
         /// `new SharedWorker(url, { name, type, credentials })` del documento. `id`, el numero
         /// del objeto en su documento; `port`, el puerto que se entrega al worker (su par `peer`
         /// se queda en el documento); `csp_src`, las listas de `worker-src` de sus `<meta>`. La
-        /// clave (origen, particion, incognito) la pone el navegador.
+        /// clave (origen, particion, incognito) la pone el navegador. `source`: los bytes de un
+        /// `blob:` (como en `StartSharedWorker`); solo cuentan si el worker aun no existe.
         SharedWorker = 700 {
             page: PageId,
             doc: DocumentId,
@@ -485,6 +487,7 @@ wire_enum! {
             port: u64,
             peer: u64,
             csp_src: Vec<Vec<String>>,
+            source: Option<Bytes>,
         },
         /// De la pagina oculta de un `SharedWorker`: su hilo termino (`close()`) o su script no
         /// se pudo cargar (`failed`).
@@ -772,8 +775,9 @@ impl ToRenderer {
             Credentials { event, .. } => check(event.is_valid(), "claves de acceso"),
             Cache { data, .. } => check(data.0.len() <= limits::MAX_CACHE_CHUNK && !data.0.is_empty(), "cache storage"),
             ServiceWorker { data, .. } => check(data.0.len() <= limits::MAX_SW_CHUNK && !data.0.is_empty(), "service worker"),
-            StartSharedWorker { url, name, .. } => {
+            StartSharedWorker { url, name, source, .. } => {
                 check_url(url)?;
+                check(source.as_ref().is_none_or(|s| s.0.len() <= limits::MAX_MESSAGE), "script de un SharedWorker")?;
                 max_len(name, limits::MAX_WORKER_NAME, "nombre de worker")
             }
             SharedWorkerError { message, .. } => max_len(message, limits::MAX_CONSOLE_TEXT, "consola"),
@@ -878,8 +882,10 @@ impl ToBrowser {
                 max_len(message, limits::MAX_CONSOLE_TEXT, "consola")?;
                 max_len(source, limits::MAX_URL, "origen")
             }
-            SharedWorker { url, name, csp_src, .. } => {
+            SharedWorker { url, name, csp_src, source, .. } => {
                 check_url(url)?;
+                // Solo los `blob:` mandan su script.
+                check(source.as_ref().is_none_or(|s| url.starts_with("blob:") && s.0.len() <= limits::MAX_MESSAGE), "script de un SharedWorker")?;
                 max_len(name, limits::MAX_WORKER_NAME, "nombre de worker")?;
                 check_csp(csp_src)
             }

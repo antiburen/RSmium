@@ -73,9 +73,11 @@ const ERRORES: &str = "<script>run(async () => {
     thrown(() => new SharedWorker('w.js', { type: 'otro' })),
     thrown(() => new SharedWorker('w.js', { credentials: 'otro' })),
     thrown(() => new SharedWorker('http://localhost:PORT/sh/w.js')),
+    thrown(() => new SharedWorker('blob:http://localhost:PORT/x')),
   ];
+  // Un `blob:` que no existe y un `data:` que no compila.
   out.push(await failed(new SharedWorker('blob:' + location.origin + '/x')));
-  out.push(await failed(new SharedWorker('data:text/javascript,1')));
+  out.push(await failed(new SharedWorker('data:text/javascript,(')));
   out.push(await failed(new SharedWorker('falta.js')));
   out.push(await failed(new SharedWorker('malo.js', { type: 'module' })));
   // El que no cargo no se queda: otro intento vuelve a pedirlo.
@@ -115,6 +117,10 @@ onconnect = async e => {
   port.postMessage([text.length > 0, stored, typeof caches].join());
 };
 ";
+
+const SOLA: &str = "<script>run(async () => 'sola');</script>";
+
+const CONECTADA: &str = "<script>run(async () => { await say(new SharedWorker('w.js', 'c').port); return 'conectada'; });</script>";
 
 const PROHIBIDO: &str = "<script>run(async () => thrown(() => new SharedWorker('w.js')));</script>";
 
@@ -202,6 +208,46 @@ const CSP_PAGINA: &str = "<script>run(async () => {
   return own + '|' + await say(new SharedWorker('pide.js').port);
 });</script>";
 
+const LOCALES: &str = "<script>run(async () => {
+  const script = `let n = 0; onconnect = e => e.ports[0].postMessage([++n, self.origin, self.location.protocol, self.name].join());`;
+  const url = URL.createObjectURL(new Blob([script]));
+  const a = new SharedWorker(url, 'b');
+  // Revocada justo despues: el script ya viajo, y la URL sigue nombrando al worker vivo.
+  URL.revokeObjectURL(url);
+  const out = [await say(a.port)];
+  out.push(await say(new SharedWorker(url, 'b').port));
+  out.push(await failed(new SharedWorker(url, 'otro')));
+  // Grande: va en trozos.
+  const big = new Blob(['onconnect = e => e.ports[0].postMessage(big.length); const big = \\'', 'x'.repeat(6 << 20), '\\';']);
+  out.push(await say(new SharedWorker(URL.createObjectURL(big)).port));
+  const mod = URL.createObjectURL(new Blob(['export {}; onconnect = e => e.ports[0].postMessage(typeof importScripts + this);']));
+  out.push(await say(new SharedWorker(mod, { type: 'module' }).port));
+  const data = 'data:text/javascript,' + encodeURIComponent(script);
+  out.push(await say(new SharedWorker(data, 'd').port));
+  out.push(await say(new SharedWorker(data, 'd').port));
+  return out.join('|');
+});</script>";
+
+/// La cabecera y el `<meta>` del documento rigen los workers que no tienen respuesta de red: la
+/// cabecera niega `localhost` y el `<meta>`, lo que cuelga fuera de `/sh/`.
+const HEREDADA: &str =
+    "<meta http-equiv=Content-Security-Policy content='connect-src http://127.0.0.1:PORT/sh/ http://localhost:PORT/sh/'><script>run(async () => {
+  document.cookie = 'c=1';
+  const base = location.origin, other = base.replace('127.0.0.1', 'localhost');
+  const script = `onconnect = async e => {
+    const t = u => fetch(u).then(r => r.text(), x => x.name);
+    const db = await new Promise(res => {
+      try { const r = indexedDB.open('x'); r.onsuccess = () => res('abierta'); r.onerror = () => res(r.error.name); }
+      catch (x) { res(x.name); }
+    });
+    e.ports[0].postMessage([self.origin, await t('${base}/sh/eco'), await t('${base}/sh/dato'), await t('${base}/dato'),
+      await t('${other}/sh/eco'), db].join());
+  };`;
+  const blob = await say(new SharedWorker(URL.createObjectURL(new Blob([script]))).port);
+  const data = await say(new SharedWorker('data:text/javascript,' + encodeURIComponent(script)).port);
+  return blob + '|' + data;
+});</script>";
+
 /// Ruta y `Sec-Fetch-Dest` de cada peticion.
 type Log = Arc<Mutex<Vec<(String, String)>>>;
 
@@ -227,7 +273,11 @@ fn server() -> (u16, Log) {
                 let path = req.split_whitespace().nth(1).unwrap_or("/").to_string();
                 let dest = req.lines().find_map(|l| l.strip_prefix("sec-fetch-dest: ")).unwrap_or("").to_string();
                 seen.lock().unwrap().push((path.clone(), dest));
-                let (status, kind, extra, body) = route(&path);
+                let (status, kind, extra, mut body) = route(&path);
+                if path == "/sh/eco" {
+                    let header = |name: &str| req.lines().find_map(|l| l.strip_prefix(name)).unwrap_or("").to_string();
+                    body = format!("origin={} cookie={}", header("origin: "), header("cookie: "));
+                }
                 let body = body.replace("PORT", &port.to_string());
                 let head = format!("HTTP/1.1 {status}\r\nContent-Type: {kind}\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n", body.len());
                 let _ = s.write_all(head.as_bytes());
@@ -247,6 +297,11 @@ fn route(path: &str) -> (&'static str, &'static str, &'static str, String) {
         "/sh/errores" => page(ERRORES),
         "/sh/prohibido" => ("200 OK", "text/html", "Content-Security-Policy: worker-src 'none'\r\n", format!("{HELPERS}{PROHIBIDO}")),
         "/sh/destinos" => page(DESTINOS),
+        "/sh/locales" => page(LOCALES),
+        "/sh/heredada" => ("200 OK", "text/html", "Content-Security-Policy: connect-src http://127.0.0.1:*\r\n", format!("{HELPERS}{HEREDADA}")),
+        "/sh/eco" => ("200 OK", "text/plain", "Access-Control-Allow-Origin: *\r\n", String::new()),
+        "/sh/sola" => page(SOLA),
+        "/sh/conectada" => page(CONECTADA),
         "/sh/servicios" => page(SERVICIOS),
         "/sh/servicios.js" => js(SERVICIOS_JS),
         "/sh/cierra" => page(CIERRA),
@@ -287,6 +342,8 @@ fn net() -> NetContext {
 struct Tabs {
     p: Processes,
     titles: HashMap<u32, String>,
+    /// Respuestas a las ordenes de congelar.
+    frozen: Vec<(u32, bool)>,
     trouble: Vec<String>,
 }
 
@@ -296,7 +353,7 @@ impl Tabs {
         let cfg =
             HostConfig { launch_args: ["engine_child_entry", "--exact", "--test-threads=1", "-q"].iter().map(Into::into).collect(), ..HostConfig::default() };
         let fonts = F.get_or_init(|| Arc::new(FontShare::system())).clone();
-        Tabs { p: Processes::new(cfg, fonts, Arc::new(|| {})), titles: HashMap::new(), trouble: Vec::new() }
+        Tabs { p: Processes::new(cfg, fonts, Arc::new(|| {})), titles: HashMap::new(), frozen: Vec::new(), trouble: Vec::new() }
     }
 
     fn load(&mut self, net: &NetContext, url: &str) -> u32 {
@@ -333,6 +390,7 @@ impl Tabs {
                 }
                 PageEvent::Gone { page, reason } => self.trouble.push(format!("caida {page} {reason:?}")),
                 PageEvent::Unresponsive { page, hung: true } => self.trouble.push(format!("colgada {page}")),
+                PageEvent::Frozen { page, ok } => self.frozen.push((page, ok)),
                 _ => {}
             }
         }
@@ -384,10 +442,10 @@ fn what_cannot_be_connected_says_so() {
     let base = format!("http://127.0.0.1:{port}/sh/");
     let (page, got) = t.result(&net, &format!("{base}errores"));
     let error = "error true false";
-    let want = ["TypeError", "TypeError", "TypeError", "SecurityError", error, error, error, error, error, error];
+    let want = ["TypeError", "TypeError", "TypeError", "SecurityError", "SecurityError", error, error, error, error, error, error];
     assert_eq!(got, want.join("|"));
     let console = format!("{:?}", t.p.console(page));
-    assert!(console.contains("from blob: and data: URLs are not supported yet"), "{console}");
+    assert!(console.contains("el blob: ya no existe"), "{console}");
     let (_, got) = t.result(&net, &format!("{base}prohibido"));
     assert_eq!(got, "SecurityError");
     t.clean();
@@ -433,6 +491,51 @@ fn the_worker_does_not_inherit_the_policy_of_its_documents() {
     let (mut t, net) = (Tabs::new(), net());
     let (_, got) = t.result(&net, &format!("http://127.0.0.1:{port}/sh/csp-pagina"));
     assert_eq!(got, "TypeError|200");
+    t.clean();
+}
+
+#[test]
+fn blob_and_data_workers_run_and_are_shared() {
+    let (port, _) = server();
+    let (mut t, net) = (Tabs::new(), net());
+    let (_, got) = t.result(&net, &format!("http://127.0.0.1:{port}/sh/locales"));
+    let origin = format!("http://127.0.0.1:{port}");
+    let blob = |n: u32| format!("{n},{origin},blob:,b");
+    let want = [blob(1), blob(2), "error true false".into(), "6291456".into(), "functionundefined".into()];
+    assert_eq!(got, format!("{}|1,null,data:,d|2,null,data:,d", want.join("|")));
+    t.clean();
+}
+
+#[test]
+fn blob_and_data_workers_inherit_the_policy_and_data_ones_have_an_opaque_origin() {
+    let (port, _) = server();
+    let (mut t, net) = (Tabs::new(), net());
+    let (_, got) = t.result(&net, &format!("http://127.0.0.1:{port}/sh/heredada"));
+    let blob = format!("http://127.0.0.1:{port},origin= cookie=c=1,,TypeError,TypeError,abierta");
+    let data = "null,origin=null cookie=,TypeError,TypeError,TypeError,SecurityError";
+    assert_eq!(got, format!("{blob}|{data}"));
+    t.clean();
+}
+
+/// La pagina sin worker es el control: esa si se guarda.
+#[test]
+fn a_document_with_a_shared_worker_is_not_kept_in_the_back_forward_cache() {
+    let (port, _) = server();
+    let (mut t, net) = (Tabs::new(), net());
+    let base = format!("http://127.0.0.1:{port}/sh/");
+    for (path, kept) in [("sola", true), ("conectada", false)] {
+        let (page, got) = t.result(&net, &format!("{base}{path}"));
+        assert_eq!(got, path);
+        t.frozen.clear();
+        t.p.freeze(page);
+        let end = Instant::now() + Duration::from_secs(60);
+        while t.frozen.is_empty() {
+            assert!(Instant::now() < end, "sin respuesta a la congelacion");
+            t.pump();
+        }
+        assert_eq!(t.frozen, [(page, kept)], "{path}");
+        t.p.close_page(page);
+    }
     t.clean();
 }
 

@@ -365,7 +365,7 @@ impl Processes {
         let page = self.create_page(options).ok()?;
         self.sw.hidden.insert(page, Hidden { incognito, version, key, script: script.clone() });
         let csp = self.sw.registry(incognito).map(|r| r.csp(version).to_vec()).unwrap_or_default();
-        let doc = self.hidden_document(page, ctx, &net, crate::csp::document_headers(csp.iter().map(String::as_str)))?;
+        let doc = self.hidden_document(page, ctx, &net, crate::csp::document_headers(csp.iter().map(String::as_str)), Vec::new())?;
         let host = self.pages.get(&page)?.host;
         let start = self.sw.registry(incognito).and_then(|r| r.attached(version, Client { host, page, doc, ctx: THREAD }));
         let Some(start) = start else {
@@ -380,7 +380,14 @@ impl Processes {
 
     /// El documento vacio de una pagina oculta (la de un service worker o un `SharedWorker`), con la
     /// URL del script y la CSP `csp`. La pagina ya esta apuntada como oculta. Devuelve su numero.
-    pub(crate) fn hidden_document(&mut self, page: PageId, ctx: DocContext, net: &NetContext, csp: Vec<String>) -> Option<DocumentId> {
+    pub(crate) fn hidden_document(
+        &mut self,
+        page: PageId,
+        ctx: DocContext,
+        net: &NetContext,
+        csp: Vec<String>,
+        headers: Vec<(String, String)>,
+    ) -> Option<DocumentId> {
         let doc = self.next_doc;
         self.next_doc += 1;
         self.set_csp(page, csp);
@@ -399,7 +406,7 @@ impl Processes {
             status: 200,
             status_text: "OK".into(),
             content_type: "text/html; charset=utf-8".into(),
-            headers: Vec::new(),
+            headers,
             kind: ResponseKind::Basic,
             redirected: false,
         };

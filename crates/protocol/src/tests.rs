@@ -276,6 +276,7 @@ fn samples_to_renderer() -> Vec<ToRenderer> {
             name: "uno".into(),
             module: false,
             credentials: Credentials::SameOrigin,
+            source: Some(Bytes(vec![1])),
         },
         ToRenderer::SharedWorkerConnect { page: 1, doc: 2, port: 1 << 63, peer: (1 << 63) + 1 },
         ToRenderer::SharedWorkerError { page: 1, doc: 2, id: 3, message: "no".into() },
@@ -481,6 +482,7 @@ fn samples_to_browser() -> Vec<ToBrowser> {
             port: 4,
             peer: 5,
             csp_src: vec![vec!["'self'".into()]],
+            source: None,
         },
         ToBrowser::SharedWorkerClosed { page: 1, doc: 2, failed: true },
         ToBrowser::NavigateFrame {
@@ -575,7 +577,24 @@ fn version_and_tags() {
 
 #[test]
 fn semantic_validation() {
+    let shared = |url: &str, size: usize| ToBrowser::SharedWorker {
+        page: 1,
+        doc: 1,
+        id: 1,
+        url: url.into(),
+        name: String::new(),
+        module: false,
+        credentials: Credentials::SameOrigin,
+        port: 1,
+        peer: 2,
+        csp_src: Vec::new(),
+        source: Some(Bytes(vec![0; size])),
+    };
     let bad = [
+        // Solo un `blob:` manda su script, y en un mensaje no caben mas que sus trozos.
+        shared("https://a.test/w.js", 1),
+        shared("data:text/javascript,1", 1),
+        shared("blob:https://a.test/u", limits::MAX_MESSAGE + 1),
         ToBrowser::FrameReady { page: 1, doc: 1, surface: 1, buffer: 2, seq: 0, damage: vec![] },
         ToBrowser::FrameReady { page: 1, doc: 1, surface: 1, buffer: 0, seq: 0, damage: vec![Rect::new(0, 0, -5, 3)] },
         ToBrowser::FrameReady { page: 1, doc: 1, surface: 1, buffer: 0, seq: 0, damage: vec![Rect::new(0, 0, 1, 1); 65] },

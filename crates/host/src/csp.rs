@@ -221,6 +221,11 @@ impl WorkerSlot {
         WorkerSlot { origin, csp: Arc::default(), coep: Arc::default() }
     }
 
+    /// Para un script sin respuesta de red (`blob:` o `data:`): rige la politica heredada.
+    pub(crate) fn inherited(origin: rsm_url::Origin, csp: Vec<String>) -> WorkerSlot {
+        WorkerSlot { origin, csp: Arc::new(Mutex::new(Some(csp))), coep: Arc::default() }
+    }
+
     /// Las cabeceras CSP de la respuesta; `None` mientras no llega una que valga como script.
     pub(crate) fn policies(&self) -> Option<Vec<String>> {
         self.csp.lock().ok()?.clone()

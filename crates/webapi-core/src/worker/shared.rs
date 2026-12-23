@@ -41,8 +41,9 @@ pub(super) fn ctor(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     if origin.is_opaque() {
         return Err(dom_err(cx, rt, "SecurityError", "Failed to construct 'SharedWorker': Access to shared workers is denied to origin 'null'."));
     }
-    let local = matches!(url.scheme(), "data" | "blob");
-    if !local && !url.origin().same_origin(&origin) {
+    // Un `blob:` es del origen de quien lo creo; uno `data:` vale en cualquiera (su worker tiene
+    // origen opaco).
+    if url.scheme() != "data" && !url.origin().same_origin(&origin) {
         let text = format!("Failed to construct 'SharedWorker': Script at '{}' cannot be accessed from origin '{}'.", url.as_str(), origin.serialize());
         return Err(dom_err(cx, rt, "SecurityError", &text));
     }
@@ -55,6 +56,13 @@ pub(super) fn ctor(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
             format!("Failed to construct 'SharedWorker': Access to the script at '{}' is denied by the document's Content Security Policy.", url.as_str());
         return Err(dom_err(cx, rt, "SecurityError", &text));
     }
+    // Los `blob:` viven en la ventana: sus bytes van con la peticion, leidos ahora (despues se
+    // puede revocar). Revocado, o de otra familia de ventanas, va sin ellos: el navegador solo
+    // lo conecta a un worker vivo.
+    let source = match url.scheme() {
+        "blob" => crate::net::local_response(cx, rt, &url)?.map(|(bytes, _)| bytes),
+        _ => None,
+    };
     let class = cx.c().get("SharedWorker");
     let obj = cx.new_obj_for(rt, call, class, ObjData::Plain)?;
     let (port, peer) = (new_port_id(cx), new_port_id(cx));
@@ -65,13 +73,13 @@ pub(super) fn ctor(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     cx.wk.next_client.set(id);
     let root = rt.root(obj);
     cx.wk.clients.borrow_mut().insert(id, root);
-    let why = if local {
-        "SharedWorker scripts from blob: and data: URLs are not supported yet."
+    let why = if source.as_ref().is_some_and(|s| s.len() > crate::limits::MAX_WORKER_SOURCE) {
+        "The SharedWorker script is too large."
     } else if url.as_str().len() > MAX_URL || name.len() > MAX_NAME {
         "The SharedWorker URL or name is too long."
     } else {
         let csp_src = crate::csp::source_lists(cx, &["worker-src", "child-src", "script-src", "default-src"]);
-        let request = SharedWorkerRequest { id, url: url.as_str().to_string(), name, module, credentials, port, peer, csp_src };
+        let request = SharedWorkerRequest { id, url: url.as_str().to_string(), name, module, credentials, port, peer, csp_src, source };
         if cx.host().shared_worker(request) {
             return Ok(obj);
         }

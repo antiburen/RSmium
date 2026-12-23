@@ -489,9 +489,9 @@ impl Page {
     }
 
     /// El documento (la pagina oculta de un `SharedWorker`) arranca su hilo.
-    pub fn start_shared_worker(&mut self, host: &mut dyn Host, url: &str, name: &str, module: bool, credentials: &str) {
+    pub fn start_shared_worker(&mut self, host: &mut dyn Host, url: &str, name: &str, module: bool, credentials: &str, source: Option<Vec<u8>>) {
         if let Some(d) = &mut self.doc {
-            d.js(|w| w.start_shared_worker(url, name, module, credentials));
+            d.js(|w| w.start_shared_worker(url, name, module, credentials, source));
         }
         self.sync(host);
     }

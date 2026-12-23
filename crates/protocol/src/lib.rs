@@ -121,6 +121,9 @@ pub mod limits {
     /// Bytes de un `postMessage` entre ventanas o puertos, ya serializado: el mismo tope que entre
     /// workers. El que supera [`MAX_MESSAGE`] va en trozos (`MessagePart`).
     pub const MAX_WINDOW_MESSAGE: usize = 128 << 20;
+    /// Bytes del script de un `SharedWorker` `blob:`, como los de un script de red. El que supera
+    /// [`MAX_MESSAGE`] va en trozos, como un mensaje de ventana.
+    pub const MAX_WORKER_SOURCE: usize = 64 << 20;
     /// Control de flujo de esos mensajes: mientras un renderer tenga mandados sin que el navegador
     /// los haya sacado de su cola tantos bytes o tantos mensajes, los siguientes esperan en el.
     pub const MESSAGE_WINDOW_BYTES: usize = 16 << 20;

@@ -167,15 +167,20 @@ límite) hasta `terminate()`, `close()` o irse el documento; los mensajes que es
 (a través del motor, sin los manejadores en Python del servidor de WPT): 519 de 963 subpruebas (53,9 %); lo que falta es
 sobre todo workers anidados y pruebas que necesitan esos manejadores (medido antes de que hubiera `SharedWorker`).
 
-`SharedWorker` (`new SharedWorker(url, nombre o {name, type, credentials})`, clásico y de módulo, del mismo origen): lo
+`SharedWorker` (`new SharedWorker(url, nombre o {name, type, credentials})`, clásico y de módulo, del mismo origen,
+`blob:` o `data:`): lo
 comparten los documentos de la misma clave (incógnito, sitio de arriba, si hay un antepasado de otro sitio, origen, URL y
 nombre), también entre pestañas, y se cierra al irse el último, sin los 5 s de Chrome. El global es
 `SharedWorkerGlobalScope` (`connect`, `name`, `close`), con los límites y la red de un worker dedicado. `error` con otro
 tipo o credenciales para la misma clave, si el script no carga o pasado el tope (16 por origen y sitio de arriba, 32 en
-total, 256 conexiones cada uno). Faltan: scripts `blob:` y `data:` (dan `error` y lo dicen en la consola; Chrome los
-admite), workers dentro de él y la consola del worker en la de sus documentos. Rige la CSP de la respuesta de su script, no
-la de sus documentos, en el renderer y en el navegador (que la lee él de la respuesta); los `import` estáticos de un módulo
-los juzga la `worker-src` de quien lo crea, como en Chrome.
+total, 256 conexiones cada uno). Faltan: workers dentro de él y la consola del worker en la de sus documentos. Rige la
+CSP de la respuesta de su script, no la de sus documentos, en el renderer y en el navegador (que la lee él de la
+respuesta); los `import` estáticos de un módulo los juzga la `worker-src` de quien lo crea, como en Chrome.
+Uno `blob:` o `data:` hereda la CSP de quien lo crea (cabeceras y `<meta>`), que el navegador toma de su registro; el de
+`data:` tiene origen opaco. El script de un `blob:` (hasta 64 MiB) lo manda la ventana que lo creó y solo cuenta al
+crear el worker. Diferencias con Chrome: una URL `blob:` solo la puede leer la familia de ventanas que la creó (desde
+otra pestaña solo se conecta a un worker vivo), y en el renderer la `'self'` heredada no admite nada en un worker `data:`
+(como en un `Worker` `data:`).
 No se comprueba COEP. Si muere su renderer, los puertos quedan mudos.
 
 Bucle de eventos (ventana y workers): como el planificador de Chrome, las tareas se sirven por el orden en que quedan

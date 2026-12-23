@@ -1286,10 +1286,10 @@ impl Window {
     }
     /// La pagina oculta de un `SharedWorker` arranca su hilo. Si no puede, lo dice por
     /// [`Host::shared_worker_closed`].
-    pub fn start_shared_worker(&mut self, url: &str, name: &str, module: bool, credentials: &str) {
+    pub fn start_shared_worker(&mut self, url: &str, name: &str, module: bool, credentials: &str, source: Option<Vec<u8>>) {
         let (url, name, credentials) = (url.to_string(), name.to_string(), credentials.to_string());
         self.run(move |cx, rt| {
-            if !crate::worker::start_shared_worker(cx, rt, &url, &name, module, &credentials) {
+            if !crate::worker::start_shared_worker(cx, rt, &url, &name, module, &credentials, source) {
                 cx.host().shared_worker_closed(true);
             }
         });

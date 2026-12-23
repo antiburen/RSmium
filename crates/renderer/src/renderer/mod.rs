@@ -636,6 +636,7 @@ impl EngineHost for PageCtx {
             port: r.port,
             peer: r.peer,
             csp_src: r.csp_src,
+            source: r.source.map(Bytes),
         });
     }
     fn shared_worker_closed(&mut self, failed: bool) {
@@ -1244,13 +1245,14 @@ impl Process {
             T::Cache { doc, ctx, data, .. } if doc == h.doc => e.cache_message(h, ctx, &data.0),
             T::ServiceWorker { doc, ctx, data, .. } if doc == h.doc => e.sw_message(h, ctx, &data.0),
             T::StartServiceWorker { doc, url, module, start, .. } if doc == h.doc => e.start_service_worker(h, &url, module, &start.0),
-            T::StartSharedWorker { doc, url, name, module, credentials, .. } if doc == h.doc => {
+            T::StartSharedWorker { doc, url, name, module, credentials, source, .. } if doc == h.doc => {
+                let source = source.map(|data| joined(&mut p.parts, data).0);
                 let credentials = match credentials {
                     Credentials::Omit => "omit",
                     Credentials::Include => "include",
                     Credentials::SameOrigin => "same-origin",
                 };
-                e.start_shared_worker(h, &url, &name, module, credentials)
+                e.start_shared_worker(h, &url, &name, module, credentials, source)
             }
             T::SharedWorkerConnect { doc, port, peer, .. } if doc == h.doc => e.shared_worker_connect(h, port, peer),
             T::SharedWorkerError { doc, id, message, .. } if doc == h.doc => e.shared_worker_error(h, id, &message),

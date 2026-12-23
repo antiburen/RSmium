@@ -6,11 +6,16 @@
 //! no puede nombrar otro origen ni otra particion. El tipo, las credenciales y si el contexto es
 //! seguro no son parte de ella: el que pide otros recibe `error`. Dura mientras quede algun
 //! documento conectado.
+//!
+//! Uno `blob:` o `data:` no tiene respuesta de red: hereda la CSP de quien lo crea, que el
+//! navegador toma de su registro. El de `data:` tiene origen opaco; los bytes del de `blob:` los
+//! manda el renderer que lo crea y solo cuentan al crearlo.
 
 use crate::csp::WorkerSlot;
+use crate::delivery::Credit;
 use crate::host::{DocContext, NetContext, PageOptions, Processes, SiteKey};
 use crate::service_workers::blocked;
-use rsm_protocol::{Credentials, Destination, DocumentId, PageId, RequestMode, ToBrowser, ToRenderer};
+use rsm_protocol::{Bytes, Credentials, Destination, DocumentId, PageId, RequestMode, ToBrowser, ToRenderer};
 use rsm_url::{Origin, Site, Url};
 
 /// Vivos a la vez por particion y origen, y en total: cada uno es un hilo del motor.
@@ -101,6 +106,17 @@ impl SharedWorkers {
     }
 }
 
+/// Lo que hace falta para arrancar uno.
+struct Start<'a> {
+    ctx: DocContext,
+    net: &'a NetContext,
+    creator: Vec<Vec<String>>,
+    /// La CSP que hereda uno `blob:` o `data:`.
+    inherited: Option<Vec<String>>,
+    /// El script de un `blob:` y el renderer que lo manda.
+    source: Option<(u32, (Vec<u8>, Credit))>,
+}
+
 /// `new SharedWorker` tal como llega del renderer.
 pub(crate) struct Request {
     pub id: u32,
@@ -110,6 +126,8 @@ pub(crate) struct Request {
     pub credentials: Credentials,
     pub port: (u64, u64),
     pub csp_src: Vec<Vec<String>>,
+    /// El script de un `blob:` y el sitio que ocupa en la ventana del que lo manda.
+    pub source: Option<(Vec<u8>, Credit)>,
 }
 
 impl Processes {
@@ -139,16 +157,19 @@ impl Processes {
             return Err("un origen opaco no comparte workers");
         }
         let url = Url::parse(&request.url).map_err(|_| "URL no valida")?;
-        if !matches!(url.scheme(), "http" | "https") || !url.origin().same_origin(&ctx.origin) {
+        // El origen de un `blob:` va en su URL; uno `data:` vale en cualquier documento.
+        let same = url.origin().same_origin(&ctx.origin);
+        if !matches!((url.scheme(), same), ("http" | "https" | "blob", true) | ("data", _)) {
             return Err("el script tiene que ser del origen del documento");
         }
+        let local = matches!(url.scheme(), "blob" | "data");
         let incognito = p.net.incognito;
-        if blocked(p, ctx) || !self.scripts.allows_in(&url, incognito) {
+        let own = ctx.network_url().unwrap_or_else(|| ctx.url.clone());
+        if blocked(p, ctx) || !self.scripts.allows_in(if local { &own } else { &url }, incognito) {
             return Err("bloqueado por los ajustes del sitio");
         }
         // `worker-src` se juzga aqui, en cada conexion. La descarga es en modo `same-origin`: sus
         // redirecciones no salen del origen.
-        let own = ctx.network_url().unwrap_or_else(|| ctx.url.clone());
         let lists = crate::csp::lists(&p.tree.csp, Destination::Worker, request.csp_src);
         if !lists.is_empty() && !crate::csp::allowed(&lists, &url, &own) {
             return Err("la politica de seguridad del documento no lo permite");
@@ -179,19 +200,27 @@ impl Processes {
                 if self.shared.workers.len() >= MAX_TOTAL || self.shared.workers.iter().filter(same).count() >= MAX_PER_ORIGIN {
                     return Err("demasiados SharedWorker");
                 }
-                // Como el del que lo crea, con la URL del script y sin lo que es del documento.
+                let source = match url.scheme() {
+                    "blob" => Some(request.source.ok_or("el blob: ya no existe")?),
+                    _ => None,
+                };
+                let inherited = local.then(|| crate::csp::inheritable(&p.tree.csp, &p.tree.meta_csp));
+                // Como el del que lo crea, con la URL del script (la suya si no es de red) y sin lo
+                // que es del documento.
+                let origin = if url.scheme() == "data" { Origin::new_opaque() } else { ctx.origin.clone() };
                 let hidden = DocContext {
-                    url,
-                    origin: ctx.origin.clone(),
+                    url: if local { own } else { url },
+                    policy: rsm_net::permissions_policy::Policy::top(&rsm_net::Headers::new(), &origin),
+                    origin,
                     top_site: ctx.top_site.clone(),
                     top_origin: ctx.top_origin.clone(),
                     address_space: ctx.address_space,
                     isolation: Default::default(),
-                    policy: rsm_net::permissions_policy::Policy::top(&rsm_net::Headers::new(), &ctx.origin),
                     sandbox: 0,
                 };
                 let net = p.net.clone();
-                self.shared_start(key, options, (hidden, &net, lists)).ok_or("no se pudo arrancar")?
+                let start = Start { ctx: hidden, net: &net, creator: lists, inherited, source: source.map(|s| (client.host, s)) };
+                self.shared_start(key, options, start).ok_or("no se pudo arrancar")?
             }
         };
         let hidden = self.shared.workers[at].page;
@@ -208,22 +237,37 @@ impl Processes {
     }
 
     /// Crea la pagina oculta y arranca su hilo. Devuelve su posicion.
-    fn shared_start(&mut self, key: Key, options: Options, (ctx, net, creator): (DocContext, &NetContext, Vec<Vec<String>>)) -> Option<usize> {
+    fn shared_start(&mut self, key: Key, options: Options, start: Start) -> Option<usize> {
+        let Start { ctx, net, creator, inherited, source } = start;
         let site = SiteKey::for_frame(&ctx.url, &ctx.top_site, key.incognito);
-        let url = ctx.url.as_str().to_string();
+        let url = key.url.clone();
         let page_options = PageOptions { key: site, net: net.clone(), width: 1, height: 1, scale: 1.0, zoom: 1.0, visible: false };
         let page = self.create_page(page_options).ok()?;
         let name = key.name.clone();
-        let csp = WorkerSlot::new(ctx.origin.clone());
-        self.shared.workers.push(Worker { key, options, page, doc: 0, clients: Vec::new(), creator, csp, asked: false });
-        let Some(doc) = self.hidden_document(page, ctx, net, Vec::new()) else {
+        // Sin red no hay script que pedir: su politica ya esta, y el renderer la recibe como
+        // cabeceras de la pagina, que el hilo hereda.
+        let asked = inherited.is_some();
+        let policies = inherited.unwrap_or_default();
+        let headers = crate::csp::inherited_headers(&policies);
+        let csp = match asked {
+            true => WorkerSlot::inherited(ctx.origin.clone(), policies.clone()),
+            false => WorkerSlot::new(ctx.origin.clone()),
+        };
+        self.shared.workers.push(Worker { key, options, page, doc: 0, clients: Vec::new(), creator, csp, asked });
+        let Some(doc) = self.hidden_document(page, ctx, net, policies, headers) else {
             self.shared.workers.pop();
             self.close_page(page);
             return None;
         };
         let at = self.shared.workers.len() - 1;
         self.shared.workers[at].doc = doc;
-        self.send_page(page, ToRenderer::StartSharedWorker { page, doc, url, name, module: options.module, credentials: options.credentials });
+        let (module, credentials) = (options.module, options.credentials);
+        let message = move |source| ToRenderer::StartSharedWorker { page, doc, url, name, module, credentials, source };
+        match source {
+            // En trozos si no cabe, y a cuenta de quien lo manda hasta que sale.
+            Some((sender, (bytes, held))) => self.send_message_from(sender, page, Bytes(bytes), Some(held), |d| message(Some(d))),
+            None => self.send_page(page, message(None)),
+        };
         Some(at)
     }
 

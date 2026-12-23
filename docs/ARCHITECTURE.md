@@ -129,11 +129,15 @@ end as `port` and hands the other to the browser; in the worker it arrives with 
 page, like a service worker, in the renderer of the script's site. The browser builds the key from what it knows of the
 document, never from the renderer: incognito, top-level site, whether an ancestor is cross-site, creator origin, URL
 and name. The `Content-Security-Policy` of the script's response rules the worker: the browser reads it itself and judges
-every request of the hidden page with it, whatever worker the renderer says is asking. Asking for an existing key with
-another type, credentials or secure context fails with `error`; so do another origin, an opaque origin and what
-`worker-src` or the site settings block. Documents only talk to the worker through message ports, routed like any port across windows. It closes as soon as no document is connected, on `close()`, when
-its script fails and when its site's data is cleared; if its renderer dies the ports go silent and the next
-`new SharedWorker` starts another. Limits: 16 per origin and top-level site, 32 in total, 256 connections each.
+every request of the hidden page with it, whatever worker the renderer says is asking. A `blob:` or `data:` script has
+no response: the worker inherits the policy the browser holds for the creating document, a `data:` one gets an opaque
+origin, and the bytes of a `blob:` travel from the creator's renderer (they live there) under the message window, taken
+only when the worker is created. Asking for an existing key with another type, credentials or secure context fails with
+`error`; so do a script of another origin, a document of opaque origin and what `worker-src` or the site settings block.
+Documents only talk to the worker through message ports, routed like any port across windows. It closes as soon as no
+document is connected, on `close()`, when its script fails and when its site's data is cleared; if its renderer dies the
+ports go silent and the next `new SharedWorker` starts another. Limits: 16 per origin and top-level site, 32 in total,
+256 connections each.
 
 ## Media
 ```

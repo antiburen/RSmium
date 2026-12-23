@@ -468,7 +468,7 @@ pub trait PageEngine {
     /// Mensajes de los service workers para el documento (`ctx` 0) o su hilo.
     fn sw_message(&mut self, host: &mut dyn EngineHost, ctx: u32, data: &[u8]) {}
     /// Arranca el hilo de un `SharedWorker` en el documento (su pagina oculta).
-    fn start_shared_worker(&mut self, host: &mut dyn EngineHost, url: &str, name: &str, module: bool, credentials: &str) {}
+    fn start_shared_worker(&mut self, host: &mut dyn EngineHost, url: &str, name: &str, module: bool, credentials: &str, source: Option<Vec<u8>>) {}
     /// Otro documento se conecta al `SharedWorker` del documento.
     fn shared_worker_connect(&mut self, host: &mut dyn EngineHost, port: u64, peer: u64) {}
     /// Un `SharedWorker` del documento no se conecta, o su script fallo.
