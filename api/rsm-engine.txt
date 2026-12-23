@@ -250,6 +250,7 @@ host: FetchRequest.keepalive: bool
 host: FetchRequest.method: String
 host: FetchRequest.mode: RequestMode
 host: FetchRequest.paced: bool
+host: FetchRequest.priority: Priority
 host: FetchRequest.redirect: RedirectMode
 host: FetchRequest.referrer_policy: Option<ReferrerPolicy>
 host: FetchRequest.url: String
@@ -334,7 +335,7 @@ host: Host: fn wheel_zoom(&mut self, zoom_in: bool)
 host: Host: fn window_op(&mut self, op: WindowOp, referrer_policy: Option<ReferrerPolicy>)
 host: Host: fn ws_abort(&mut self, socket: u32)
 host: Host: fn ws_close(&mut self, socket: u32, code: Option<u16>, reason: &str)
-host: Host: fn ws_open(&mut self, socket: u32, url: &str, protocols: &[String])
+host: Host: fn ws_open(&mut self, socket: u32, worker: u32, url: &str, protocols: &[String])
 host: Host: fn ws_send(&mut self, socket: u32, binary: bool, data: Vec<u8>)
 host: InputEvent::Focus(bool)
 host: InputEvent::ImeCommit(String)
@@ -561,6 +562,7 @@ host: trait ThreadWebGl: Send + Sync
 host: type RequestId = u32
 host: type Waker = Arc<dyn Fn() + Send + Sync>
 host: use crate::clipboard::{Clipboard, ClipboardImage, ClipboardOutcome}
+host: use rsm_webapi::Priority
 host: use rsm_webapi::{FrameSel, FrameTree, NamedBase, PageBudget, Permission, PopupFeatures, WindowOp, WindowRef, WindowState, WsNotice, validate_message}
 host: use rsm_webapi::{MseCodec, MseRequest}
 impl FieldInfo

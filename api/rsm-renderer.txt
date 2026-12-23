@@ -140,7 +140,7 @@ renderer::engine: EngineHost: fn text_input_state(&mut self, editable: bool, car
 renderer::engine: EngineHost: fn window_op(&mut self, op: rsm_protocol::WindowOp)
 renderer::engine: EngineHost: fn ws_abort(&mut self, socket: u32)
 renderer::engine: EngineHost: fn ws_close(&mut self, socket: u32, code: Option<u16>, reason: &str)
-renderer::engine: EngineHost: fn ws_open(&mut self, socket: u32, url: &str, protocols: Vec<String>)
+renderer::engine: EngineHost: fn ws_open(&mut self, socket: u32, worker: u32, url: &str, protocols: Vec<String>)
 renderer::engine: EngineHost: fn ws_send(&mut self, socket: u32, binary: bool, data: Vec<u8>)
 renderer::engine: EngineHost: fn zoom_wheel(&mut self, zoom_in: bool)
 renderer::engine: EngineInit.environment: Arc<Environment>
@@ -167,6 +167,7 @@ renderer::engine: FetchRequest.keepalive: bool
 renderer::engine: FetchRequest.method: String
 renderer::engine: FetchRequest.mode: RequestMode
 renderer::engine: FetchRequest.paced: bool
+renderer::engine: FetchRequest.priority: FetchPriority
 renderer::engine: FetchRequest.redirect: RedirectMode
 renderer::engine: FetchRequest.referrer_policy: ReferrerPolicy
 renderer::engine: FetchRequest.url: String

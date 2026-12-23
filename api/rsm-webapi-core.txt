@@ -79,6 +79,7 @@ HeadersData:: fn get(&self, name: &str) -> Option<String>
 HeadersData:: fn set(&mut self, name: &str, value: &str) -> Result<(), &'static str>
 HeadersData:: fn sorted(&self) -> Vec<(String, String)>
 LoopState:: fn add_timer(&mut self, now: f64, due: f64, interval: Option<f64>, nesting: u32, cb: Rooted, args: Rooted) -> u32
+NetState:: fn keepalive_fits(&self, n: usize) -> bool
 ObjData:: fn area<T: Any>(&self) -> Option<&T>
 ObjData:: fn area_mut<T: Any>(&mut self) -> Option<&mut T>
 ObjData:: fn area_new<T: Any>(v: T) -> ObjData
@@ -189,6 +190,10 @@ areas: Areas.navigation_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>
 areas: Areas.navigation_register: Register
 areas: Areas.navigation_reload: fn(&Cx, &mut Runtime) -> Res<()>
 areas: Areas.navigation_to: fn(&Cx, &mut Runtime, &rsm_url::Url, bool, Option<rsm_dom::NodeId>) -> Res<bool>
+areas: Areas.net_fetch_boxed: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult
+areas: Areas.net_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>
+areas: Areas.net_read_boxed: fn(&Cx, &mut Runtime, Value) -> HostResult
+areas: Areas.net_register: Register
 areas: Areas.observers_register: Register
 areas: Areas.parse_xml_fragment: fn(&Cx, &mut Runtime, NodeId, &str) -> Res<NodeId>
 areas: Areas.perf_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>
@@ -197,6 +202,7 @@ areas: Areas.perf_register_observers: Register
 areas: Areas.perf_request: fn(&Cx, &mut Runtime, crate::host::RequestId, &str, &'static str) -> Res<()>
 areas: Areas.permissions_register: Register
 areas: Areas.plugins_register: Register
+areas: Areas.send_beacon: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult
 areas: Areas.serialize_children: fn(&Cx, NodeId) -> String
 areas: Areas.serialize_outer: fn(&Cx, NodeId) -> String
 areas: Areas.service_evaluated: fn(&Cx, bool)
@@ -451,14 +457,18 @@ csp: fn check(cx: &Cx, directive: &'static str, blocked: &str, ok: impl FnMut(&P
 csp: fn check_connect(cx: &Cx, url: &Url) -> bool
 csp: fn check_eval(cx: &Cx, code: impl FnOnce() -> String) -> Option<String>
 csp: fn check_media(cx: &Cx, url: &str) -> bool
+csp: fn check_redirect(cx: &Cx, url: &Url, requested: &str) -> bool
 csp: fn check_sample(cx: &Cx, directive: &'static str, blocked: &str, sample: &str, ok: impl FnMut(&Policy) -> bool) -> bool
 csp: fn locate(cx: &Cx, rt: &rsm_js::Runtime, mark: u64)
 csp: fn mark(cx: &Cx) -> u64
 csp: fn media_lists(cx: &Cx) -> Vec<Vec<String>>
 csp: fn place(cx: &Cx, mark: u64, site: Option<Site>)
+csp: fn report_blocked_as(cx: &Cx, blocked: &str, directive: &'static str, names: &[&str])
 csp: fn report_raw(cx: &Cx, directive: String, blocked: String, original: String, report_only: bool)
+csp: fn report_redirect_blocked(cx: &Cx, blocked: &str)
 csp: fn report_sink(cx: &Cx, sink: &str, input: &str) -> bool
 csp: fn requires_trusted(cx: &Cx) -> bool
+csp: fn source_lists(cx: &Cx, names: &[&str]) -> Vec<Vec<String>>
 csp: fn trusted_attr(cx: &Cx, rt: &mut Runtime, n: NodeId, ns: Option<&str>, local: &str, v: Value) -> Res<Option<String>>
 csp: fn trusted_peek(cx: &Cx, rt: &mut Runtime, v: Value, kind: Trusted) -> Res<Option<String>>
 csp: fn trusted_text(cx: &Cx, rt: &mut Runtime, v: Value, kind: Trusted, sink: &str) -> Res<String>
@@ -598,11 +608,21 @@ data: ReaderData.state: u8
 data: UrlData.url: Url
 data: enum FdValue
 data: fn blob_of(cx: &Cx, rt: &Runtime, v: Value) -> Option<BlobData>
+data: fn form_data_entries(cx: &Cx, rt: &Runtime, v: Value) -> Option<Vec<(String, FdValue)>>
+data: fn host_paced(cx: &Cx, rt: &mut Runtime, s: Value, id: Value) -> Res<()>
+data: fn host_stream(cx: &Cx, rt: &mut Runtime) -> HostResult
 data: fn new_blob(cx: &Cx, rt: &mut Runtime, b: BlobData) -> HostResult
 data: fn reject_shared(cx: &Cx, rt: &mut Runtime, v: Value, what: &str) -> Res<()>
 data: fn resolve_blob_url(cx: &Cx, url: &str) -> Option<(String, Rc<[u8]>)>
+data: fn resolved(cx: &Cx, rt: &mut Runtime, r: Res<Value>) -> HostResult
+data: fn stream_close(cx: &Cx, rt: &mut Runtime, s: Value) -> Res<()>
+data: fn stream_enqueue(cx: &Cx, rt: &mut Runtime, s: Value, chunk: Value) -> Res<()>
+data: fn stream_error(cx: &Cx, rt: &mut Runtime, s: Value, e: Value) -> Res<()>
 data: fn stream_hook(cx: &Cx, rt: &mut Runtime, name: &str, args: &[Value]) -> HostResult
+data: fn stream_usage(cx: &Cx, rt: &mut Runtime, s: Value) -> Res<(bool, bool)>
+data: fn uint8(cx: &Cx, rt: &mut Runtime, bytes: &[u8]) -> HostResult
 data: fn url_part_value(u: &Url, which: &str) -> String
+data: fn utf8_decode(b: &[u8]) -> String
 data: struct BlobData
 data: struct CodecData
 data: struct FormDataData
@@ -675,6 +695,7 @@ eventloop: fn queue_task(cx: &Cx, f: TaskFn)
 eventloop: fn run_frames(cx: &Cx, rt: &mut Runtime, now: f64) -> Res<()>
 eventloop: fn run_idle(cx: &Cx, rt: &mut Runtime, deadline: f64) -> Res<()>
 eventloop: fn settle_decodes(cx: &Cx, rt: &mut Runtime, node: NodeId, ok: bool)
+eventloop: fn signal_abort(cx: &Cx, rt: &mut Runtime, signal: Value, reason: Value) -> Res<()>
 eventloop: fn signal_aborted(cx: &Cx, rt: &Runtime, v: Value) -> bool
 eventloop: fn structured_clone(cx: &Cx, rt: &mut Runtime, v: Value, transfer: Value) -> HostResult
 eventloop: fn structured_clone_for_storage(cx: &Cx, rt: &mut Runtime, v: Value) -> HostResult
@@ -745,8 +766,12 @@ forms: ControlState.checked: bool
 forms: ControlState.selected: Vec<NodeId>
 forms: ControlState.selection: Option<(u32, u32, bool)>
 forms: ControlState.value: String
+forms: Entry::EmptyFile
+forms: Entry::Str(String)
+forms: enum Entry
 forms: fn control_state(cx: &Cx, n: NodeId) -> Option<crate::ControlState>
 forms: fn entry_texts(cx: &Cx, form: NodeId, submitter: Option<NodeId>) -> Vec<(String, String)>
+forms: fn multipart(entries: &[(String, Entry)], boundary: &str, enc: Encoding) -> Vec<u8>
 forms: fn restore_state(cx: &Cx, rt: &mut Runtime, n: NodeId, value: Option<&str>, checked: Option<bool>, selected: Option<&[NodeId]>) -> Res<()>
 forms: fn set_selection_from_user(cx: &Cx, rt: &mut Runtime, n: NodeId, start: u32, end: u32, backward: bool) -> Res<()>
 forms: fn set_value_from_user(cx: &Cx, rt: &mut Runtime, n: NodeId, v: &str) -> Res<()>
@@ -963,6 +988,7 @@ modules: fn requests(cx: &Cx) -> Vec<RequestId>
 modules: fn run_worker_main(cx: &Cx, rt: &mut Runtime) -> Res<bool>
 modules: fn start_worker(cx: &Cx, rt: &mut Runtime, url: &Url, include: bool)
 modules: fn start_worker_inline(cx: &Cx, rt: &mut Runtime, source: &str, base: Url)
+modules: fn transfer_is_json(cx: &Cx, id: RequestId) -> Option<bool>
 modules: struct Options
 modules: struct State
 mutation: MoState.microtask_queued: bool
@@ -1020,6 +1046,7 @@ net: RequestData.integrity: String
 net: RequestData.keepalive: bool
 net: RequestData.method: String
 net: RequestData.mode: String
+net: RequestData.priority: Priority
 net: RequestData.redirect: String
 net: RequestData.referrer: String
 net: RequestData.referrer_policy: String
@@ -1051,16 +1078,13 @@ net: XhrData.timeout: u32
 net: XhrData.url: String
 net: XhrData.with_credentials: bool
 net: const CSP_FETCH_ERROR: &str
+net: const MAX_BEACONS: usize
 net: const SLOT_MARKS: &str
 net: enum Body
 net: enum Guard
-net: fn fetch_boxed(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult
-net: fn on_blocked(cx: &Cx, rt: &mut Runtime, id: RequestId, blocked: &str) -> Res<()>
-net: fn on_data(cx: &Cx, rt: &mut Runtime, id: RequestId, bytes: &[u8]) -> Res<()>
-net: fn on_finished(cx: &Cx, rt: &mut Runtime, id: RequestId, ok: bool) -> Res<()>
-net: fn on_response(cx: &Cx, rt: &mut Runtime, id: RequestId, head: &ResponseHead) -> Res<()>
-net: fn on_stopped(cx: &Cx, rt: &mut Runtime, id: RequestId) -> Res<bool>
-net: fn read_boxed(cx: &Cx, rt: &mut Runtime, resp: Value) -> HostResult
+net: fn forbidden_request_header(name: &str) -> bool
+net: fn local_response(cx: &Cx, rt: &mut Runtime, url: &Url) -> Res<Option<(Vec<u8>, String)>>
+net: fn valid_name(n: &str) -> bool
 net: struct HeadersData
 net: struct Inflight
 net: struct NetState
@@ -1353,6 +1377,10 @@ window_api: fn set_physical_memory_mb(mb: u64)
 window_api: fn user_agent() -> &'static str
 window_api: fn uuid(mut b: [u8; 16]) -> String
 window_api: struct MqlData
+worker: BlockingResponse.body: Vec<u8>
+worker: BlockingResponse.head: Option<ResponseHead>
+worker: BlockingResponse.ok: bool
+worker: BlockingResponse.timed_out: bool
 worker: Child.canvas_budget: Arc<AtomicUsize>
 worker: Child.closing: Cell<bool>
 worker: Child.csp: RefCell<Vec<crate::csp::Policy>>
@@ -1494,6 +1522,7 @@ worker: fn closing(cx: &Cx) -> bool
 worker: fn coord_to_worker(cx: &Cx, id: u32, ev: crate::host::CoordEvent)
 worker: fn deserialize_ports(cx: &Cx, rt: &mut Runtime, items: Vec<Item>) -> Res<(Value, Vec<Value>)>
 worker: fn export(cx: &Cx, from: u32, items: &[Item], max: usize) -> Result<crate::message::Encoded, &'static str>
+worker: fn fetch_blocking(cx: &Cx, request: crate::host::FetchRequest, limit: Duration, max_bytes: usize) -> Option<BlockingResponse>
 worker: fn fetch_sync(child: &Child, url: &str, destination: Destination, (mode, credentials): (&str, &str), check_mime: bool, csp_src: Vec<Vec<String>>) -> Result<String, Option<String>>
 worker: fn global_names(rt: &mut Runtime) -> Result<Vec<String>, rsm_js::JsError>
 worker: fn has_pending(cx: &Cx) -> bool
@@ -1508,6 +1537,7 @@ worker: fn own_worker_id(cx: &Cx) -> u32
 worker: fn port_from_window(cx: &Cx, target: u64, data: &[u8], ports: &[(u64, u64)])
 worker: fn port_incoming(cx: &Cx, rt: &mut Runtime, target: u64, items: Vec<Item>) -> Res<()>
 worker: fn pump(cx: &Cx) -> bool
+worker: fn report_blocked(cx: &Cx, id: RequestId, blocked: &str)
 worker: fn retain(cx: &Cx, rt: &mut Runtime)
 worker: fn route_body(cx: &Cx, id: RequestId, b: &crate::host::BodyTiming) -> bool
 worker: fn route_data(cx: &Cx, id: RequestId, data: &[u8]) -> bool
@@ -1521,6 +1551,7 @@ worker: fn setup_scope(cx: &Cx, rt: &mut Runtime, before: &[String], link: Rc<Ch
 worker: fn shared_connected(cx: &Cx) -> bool
 worker: fn shared_worker_error(cx: &Cx, id: u32, message: &str)
 worker: fn thread_services(cx: &Cx) -> Option<Arc<dyn ThreadServices>>
+worker: struct BlockingResponse
 worker: struct Budget
 worker: struct Child
 worker: struct ExitGuard

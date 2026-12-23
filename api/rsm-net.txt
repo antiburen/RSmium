@@ -455,6 +455,9 @@ request: Mode::Cors
 request: Mode::Navigate
 request: Mode::NoCors
 request: Mode::SameOrigin
+request: Priority::Auto
+request: Priority::High
+request: Priority::Low
 request: RedirectMode::Error
 request: RedirectMode::Follow
 request: RedirectMode::Manual
@@ -478,6 +481,7 @@ request: Request.initiator: Option<Origin>
 request: Request.initiator_address_space: AddressSpace
 request: Request.method: Method
 request: Request.mode: Mode
+request: Request.priority: Priority
 request: Request.redirect: RedirectMode
 request: Request.redirect_check: Option<RedirectCheck>
 request: Request.referrer: Option<Url>
@@ -495,6 +499,7 @@ request: enum CredentialsMode
 request: enum Destination
 request: enum Method
 request: enum Mode
+request: enum Priority
 request: enum RedirectMode
 request: enum ReferrerPolicy
 request: struct RedirectCheck(pub std::sync::Arc<dyn Fn(&Url) -> bool + Send + Sync>)
@@ -591,7 +596,7 @@ use connect::test_public_port
 use error::{BlockReason, CertErrorKind, NetError, TimeoutPhase}
 use headers::Headers
 use policy::{CHROME_MAJOR, compute_referrer, default_user_agent}
-use request::{AddressSpace, Body, CacheMode, CredentialsMode, Destination, Method, Mode, RedirectCheck, RedirectMode, ReferrerPolicy, Request}
+use request::{AddressSpace, Body, CacheMode, CredentialsMode, Destination, Method, Mode, Priority, RedirectCheck, RedirectMode, ReferrerPolicy, Request}
 use response::{Canceller, ContentRange, Event, Fetch, HttpVersion, ResponseHead, ResponseType, SecurityInfo}
 use rsm_sys::tls::{CertificateInfo, ConnectionInfo, TlsVersion}
 use schemes::{DataUrl, parse_data_url}

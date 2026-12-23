@@ -419,7 +419,7 @@ msg: ToBrowser::Credentials = 500 { page: PageId, doc: DocumentId, op: Credentia
 msg: ToBrowser::CursorChanged = 6 { page: PageId, cursor: Cursor }
 msg: ToBrowser::Dialog = 9 { page: PageId, doc: DocumentId, dialog: u32, kind: DialogKind, message: String, default_text: String }
 msg: ToBrowser::FaviconChanged = 5 { page: PageId, doc: DocumentId, width: u32, height: u32, rgba: Bytes }
-msg: ToBrowser::Fetch = 18 { page: PageId, doc: DocumentId, request: RequestId, url: String, method: String, headers: Vec<(String, String)>, body: Option<Bytes>, destination: Destination, mode: RequestMode, credentials: Credentials, cache: CacheMode, redirect: RedirectMode, referrer_policy: ReferrerPolicy, keepalive: bool, csp_src: Vec<Vec<String>>, worker: u32, paced: bool }
+msg: ToBrowser::Fetch = 18 { page: PageId, doc: DocumentId, request: RequestId, url: String, method: String, headers: Vec<(String, String)>, body: Option<Bytes>, destination: Destination, mode: RequestMode, credentials: Credentials, cache: CacheMode, redirect: RedirectMode, referrer_policy: ReferrerPolicy, keepalive: bool, csp_src: Vec<Vec<String>>, worker: u32, paced: bool, priority: FetchPriority }
 msg: ToBrowser::FindResult = 12 { page: PageId, find_id: u32, matches: u32, active: u32, final_update: bool }
 msg: ToBrowser::FontRequest = 20 { file: u32 }
 msg: ToBrowser::FormState = 37 { page: PageId, doc: DocumentId, state: Box<FormState> }
@@ -482,7 +482,7 @@ msg: ToBrowser::Waited = 36 {}
 msg: ToBrowser::Window = 69 { page: PageId, doc: DocumentId, op: WindowOp }
 msg: ToBrowser::WsAbort = 103 { page: PageId, doc: DocumentId, socket: u32 }
 msg: ToBrowser::WsClose = 102 { page: PageId, doc: DocumentId, socket: u32, code: Option<u16>, reason: String }
-msg: ToBrowser::WsOpen = 100 { page: PageId, doc: DocumentId, socket: u32, url: String, protocols: Vec<String> }
+msg: ToBrowser::WsOpen = 100 { page: PageId, doc: DocumentId, socket: u32, worker: u32, url: String, protocols: Vec<String> }
 msg: ToBrowser::WsSend = 101 { page: PageId, doc: DocumentId, socket: u32, binary: bool, data: Bytes }
 msg: ToBrowser::ZoomWheel = 75 { page: PageId, zoom_in: bool }
 msg: ToRenderer::AutofillFill = 90 { page: PageId, doc: DocumentId, field: u32, values: Vec<(FieldRole, String)> }
@@ -648,6 +648,9 @@ types: EditCommand::Redo = 1
 types: EditCommand::SelectAll = 6
 types: EditCommand::Undo = 0
 types: EditCommand::Unselect = 7
+types: FetchPriority::Auto = 0
+types: FetchPriority::High = 2
+types: FetchPriority::Low = 1
 types: FormState.controls: Vec<SavedControl>
 types: FormState.url: String
 types: FrameLook.margin: (Option<u32>, Option<u32>)
@@ -922,6 +925,7 @@ types: enum Destination
 types: enum DialogKind
 types: enum Disposition
 types: enum EditCommand
+types: enum FetchPriority
 types: enum InputEvent
 types: enum LoadState
 types: enum LockEvent

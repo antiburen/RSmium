@@ -1,0 +1,12 @@
+# Interfaz publica de rsm-webapi-net (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+fetch: fn fetch_boxed(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult
+fetch: fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()>
+fetch: fn on_blocked(cx: &Cx, rt: &mut Runtime, id: RequestId, blocked: &str) -> Res<()>
+fetch: fn on_data(cx: &Cx, rt: &mut Runtime, id: RequestId, bytes: &[u8]) -> Res<()>
+fetch: fn on_finished(cx: &Cx, rt: &mut Runtime, id: RequestId, ok: bool) -> Res<()>
+fetch: fn on_response(cx: &Cx, rt: &mut Runtime, id: RequestId, head: &ResponseHead) -> Res<()>
+fetch: fn on_stopped(cx: &Cx, rt: &mut Runtime, id: RequestId) -> Res<bool>
+fetch: fn read_boxed(cx: &Cx, rt: &mut Runtime, resp: Value) -> HostResult
+fetch: fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()>
+fetch: fn send_beacon(cx: &Cx, rt: &mut Runtime, c: &CallInfo) -> HostResult
+use fetch::*

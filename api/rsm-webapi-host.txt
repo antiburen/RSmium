@@ -42,6 +42,7 @@ Policy:: fn script_url_list(&self, nonce: &str) -> Option<&[String]>
 Policy:: fn text(&self) -> &str
 Policy:: fn url_list(&self, names: &[&str], nonce: &str) -> Option<&[String]>
 Policy:: fn worker_list(&self) -> Option<&[String]>
+Priority:: fn hint(value: Option<&str>) -> Option<Priority>
 RemoteGl:: fn new(send: Box<dyn FnMut(&[u8]) -> Option<Vec<u8>>>) -> RemoteGl
 RemoteGl:: fn with_layer(mut self, ctx: u32) -> RemoteGl
 RemoteGl:: fn with_post(mut self, post: Box<dyn FnMut(&[u8]) -> bool>) -> RemoteGl
@@ -447,6 +448,7 @@ host: FetchRequest.keepalive: bool
 host: FetchRequest.method: String
 host: FetchRequest.mode: String
 host: FetchRequest.paced: bool
+host: FetchRequest.priority: Priority
 host: FetchRequest.redirect: String
 host: FetchRequest.referrer_policy: String
 host: FetchRequest.url: String
@@ -779,6 +781,9 @@ host: PopupFeatures.height: Option<u32>
 host: PopupFeatures.left: Option<i32>
 host: PopupFeatures.top: Option<i32>
 host: PopupFeatures.width: Option<u32>
+host: Priority::Auto
+host: Priority::High
+host: Priority::Low
 host: Rect.height: f64
 host: Rect.width: f64
 host: Rect.x: f64
@@ -893,6 +898,7 @@ host: WsNotice::Sent(usize)
 host: WsNotice::Text(String)
 host: WsOpen.protocols: Vec<String>
 host: WsOpen.url: String
+host: WsOpen.worker: u32
 host: enum ClipboardOutcome
 host: enum ConsoleLevel
 host: enum CoordEvent
@@ -911,6 +917,7 @@ host: enum MseRequest
 host: enum NamedBase
 host: enum Permission
 host: enum PipNotice
+host: enum Priority
 host: enum ScrollBehavior
 host: enum StorageError
 host: enum StorageKind
@@ -975,6 +982,7 @@ impl Default for SessionHistory
 impl Default for Viewport
 impl Estimator
 impl Policy
+impl Priority
 impl RemoteGl
 impl RootMargin
 impl SessionHistory
