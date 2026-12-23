@@ -1,4 +1,4 @@
-//! `cargo x probar <nivel>`: humo, afectado, completo y nocturno.
+//! `cargo x probar <nivel>`: humo, afectado, completo, estres y nocturno.
 
 use crate::ejecucion::{self, Opciones, Veredicto};
 use crate::grafo::Grafo;
@@ -249,11 +249,20 @@ pub fn suites(raiz: &Path, solo: Option<&str>, salida: Option<&str>, exigir: boo
     ok
 }
 
-pub fn nocturno(raiz: &Path, exigir: bool, con_presupuestos: bool, op: &Opciones) -> Veredicto {
+/// `rsm-js` con el recolector en cada punto seguro (`RSM_JS_ESTRES`): un objeto que no se marca o
+/// una barrera que falta fallan siempre, no solo cuando una recoleccion cae justo ahi. Es lento, por
+/// eso es parte aparte (un trabajo paralelo del nocturno) y no va en `completo`.
+pub fn estres(raiz: &Path, op: &Opciones) -> Veredicto {
+    let op = Opciones { entorno: vec![("RSM_JS_ESTRES", "1")], ..op.clone() };
+    ejecucion::probar(raiz, "rsm-js con el recolector en cada punto seguro", &["-p".into(), "rsm-js".into()], None, false, &op)
+}
+
+pub fn nocturno(raiz: &Path, exigir: bool, con_presupuestos: bool, con_estres: bool, op: &Opciones) -> Veredicto {
     let a = completo(raiz, op);
     let b = if suites(raiz, None, None, exigir) { Veredicto::Bien } else { Veredicto::Falla };
     let c = if !con_presupuestos || crate::presupuestos::ejecutar(raiz, None, None) { Veredicto::Bien } else { Veredicto::Falla };
-    a.max(b).max(c)
+    let d = if con_estres { estres(raiz, op) } else { Veredicto::Bien };
+    a.max(b).max(c).max(d)
 }
 
 #[cfg(test)]
@@ -330,6 +339,14 @@ mod pruebas {
         assert!(!c.contains("rsm-js") && !c.contains("rsm-sys"));
         let (c, _) = afectados(&g, &["crates/browser/src/main.rs".into()]);
         assert_eq!(lista(c), Some(vec!["rsmium".into()]));
+    }
+
+    #[test]
+    fn el_nocturno_pasa_el_estres_del_recolector() {
+        // En CI va en un trabajo propio: el principal lo salta, y el otro tiene que estar.
+        let t = std::fs::read_to_string(proceso::raiz().join(".github/workflows/nocturno.yml")).unwrap();
+        assert!(t.contains("cargo x probar nocturno --exigir --sin-estres"));
+        assert!(t.contains("run: cargo x probar estres"));
     }
 
     #[test]

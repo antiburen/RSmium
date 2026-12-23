@@ -152,10 +152,11 @@ pub(crate) struct Doc {
     loading: HashMap<u32, Loading>,
     next_load: u32,
     sheets: usize,
+    scoped_sheets: usize,
     pub(crate) fetches: HashMap<RequestId, Fetch>,
     /// `connect-src` de las peticiones de scripts que aun no salieron, por su numero en la ventana.
     pub(crate) script_csp: HashMap<u64, Vec<Vec<String>>>,
-    queue: VecDeque<(FetchRequest, Fetch, Option<CspLists>)>,
+    pub(crate) queue: VecDeque<(FetchRequest, Fetch, Option<CspLists>)>,
     buffers: HashMap<RequestId, (ResponseHead, Vec<u8>)>,
     /// Recursos pedidos y terminados, para el progreso.
     counts: (u32, u32),
@@ -432,6 +433,31 @@ impl Page {
         self.sync(host);
     }
 
+    /// Respuesta del anfitrion a [`Host::pointer_lock`] (la peticion `id`; `result` es el
+    /// `PointerLockResult` del protocolo) o, con `id` cero, el raton queda libre.
+    /// Lo elegido en el menu contextual del ultimo medio sobre el que se abrio.
+    pub fn media_menu(&mut self, host: &mut dyn Host, action: crate::host::MediaMenuAction) {
+        if let Some(d) = self.doc.as_mut() {
+            d.media_menu(host, action);
+        }
+    }
+
+    pub fn pointer_lock_reply(&mut self, host: &mut dyn Host, id: u32, result: u8) {
+        if let Some(d) = &mut self.doc {
+            d.pointer_lock_reply(host, id, result);
+        }
+        self.sync(host);
+    }
+
+    /// Lo que pasa con la ventana flotante del reproductor `player` (ver
+    /// [`Host::picture_in_picture`]); `width` y `height`, los de la ventana.
+    pub fn picture_in_picture(&mut self, host: &mut dyn Host, player: u32, event: crate::host::PictureInPictureEvent, width: u32, height: u32) {
+        if let Some(d) = &mut self.doc {
+            d.picture_in_picture(host, player, event, width, height);
+        }
+        self.sync(host);
+    }
+
     /// El elemento del marco `key` entra (`on`) o sale de pantalla completa porque su documento
     /// lo pide y el anfitrion lo permite.
     pub fn frame_fullscreen(&mut self, host: &mut dyn Host, key: u32, on: bool) {
@@ -682,6 +708,12 @@ impl Page {
         host.invalidate(None);
     }
 
+    /// Algun worker del documento aun tiene trabajo: arrancando, ejecutando o con un temporizador
+    /// cercano. Con el reloj manual, quien lo adelanta no debe dejarlo atras.
+    pub fn workers_busy(&self) -> bool {
+        self.doc.as_ref().and_then(|d| d.dom.script()).is_some_and(|s| s.window.workers_busy())
+    }
+
     /// Cuando vence el temporizador mas cercano de los scripts.
     pub fn timer_due(&self) -> Option<Instant> {
         let s = self.doc.as_ref()?.dom.script()?;
@@ -737,6 +769,15 @@ impl Page {
         host.invalidate(None);
     }
 
+    /// El proceso de GPU acaba de arrancar: los lienzos WebGL pendientes se presentan, aunque la
+    /// pagina no vuelva a ejecutar nada.
+    pub fn gpu_ready(&mut self, host: &mut dyn Host) {
+        if let Some(d) = &mut self.doc {
+            d.js(|w| w.present_webgl());
+        }
+        self.sync(host);
+    }
+
     /// Formatos de medios que el sistema decodifica de verdad.
     pub fn set_media_formats(&mut self, formats: rsm_media::mime::Formats) {
         if let Some(d) = &mut self.doc {
@@ -764,6 +805,9 @@ impl Page {
     pub fn input(&mut self, host: &mut dyn Host, event: &InputEvent) {
         if let Some(d) = &mut self.doc {
             d.handle_input(host, event);
+            if matches!(event, InputEvent::MouseDown { .. } | InputEvent::KeyDown { .. } | InputEvent::Wheel { .. }) {
+                d.watch.settled = true;
+            }
             if d.dom.scripted() {
                 d.input_waiting = true;
                 host.request_frame();
@@ -775,6 +819,7 @@ impl Page {
     /// La rueda ya la atendio el compositor: la pagina solo avisa a sus scripts.
     pub fn wheel_seen(&mut self, host: &mut dyn Host, event: &InputEvent) {
         if let Some(d) = &mut self.doc {
+            d.watch.settled = true;
             d.wheel_seen(event);
         }
         self.sync(host);
@@ -1051,6 +1096,7 @@ impl Page {
         if let Some(d) = &mut self.doc
             && d.view.follow(d.dom.doc(), to, serial)
         {
+            d.watch.settled = true;
             // Los observadores, `scroll` y lo que hay bajo el raton van en el proximo `tick`.
             d.moved = true;
             host.request_frame();

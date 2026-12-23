@@ -28,7 +28,8 @@ fn sin_hilos(que: &str) {
 }
 
 /// Una PBKDF2 de 2^32 iteraciones se rechaza; con la mayor permitida en curso, al soltar la ventana
-/// los hilos del grupo acaban en un tiempo acotado (antes seguian minutos o para siempre).
+/// se corta lo que estaba a medias y los hilos del grupo acaban (antes seguian minutos o para
+/// siempre; despues, hasta acabar cada una).
 #[test]
 fn al_soltar_la_ventana_los_hilos_terminan() {
     let _solo = solo();
@@ -53,8 +54,14 @@ fn al_soltar_la_ventana_los_hilos_terminan() {
     }
     assert_eq!(js(&mut w, "log.join()"), "enorme OperationError");
     assert!(rsm_webapi_crypto::jobs::live_threads() > 0, "las operaciones grandes deberian estar en curso");
+    while rsm_webapi_crypto::jobs::executing() == 0 {
+        assert!(Instant::now() < end, "ninguna operacion empieza");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let cut = rsm_webapi_crypto::jobs::cut_short();
     drop(w);
     sin_hilos("los hilos de WebCrypto siguen vivos tras soltar la ventana");
+    assert!(rsm_webapi_crypto::jobs::cut_short() > cut, "las operaciones en curso se acabaron enteras");
 }
 
 /// Suelta la retencion de los hilos de WebCrypto aunque la prueba falle a medias.

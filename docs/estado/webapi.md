@@ -6,6 +6,12 @@ Conformidad medida con web-platform-tests (`dom`, `html/dom` y `domparsing`): 64
 La cifra la domina `html/dom`, casi todo reflexión de atributos (95,6 %); sin ese directorio es el 49,7 %.
 El arnés solo termina en 722 de 1 302 archivos, sobre todo por la falta de iframes.
 
+Archivos que no informan al arnés y no por un fallo nuestro:
+
+- `html/dom/reflection-original.html` no usa `testharness.js`: tiene su propio arnés, que escribe los contadores en
+  la página (acaba en unos 6 s; 170 790 comprobaciones superadas y 857 no). Cuenta aparte, como
+  `wpt-webapi html/dom/reflection-original.html`.
+
 Custom elements y Shadow DOM, medidos con web-platform-tests (`custom-elements`, `shadow-dom` y `dom`), antes y después
 de incorporarlos: `custom-elements` del 0,4 % al 70,2 % (3 169 de 4 514 subpruebas), `shadow-dom` del 2,7 % al 34 % (366 de 1 078) y `dom`
 del 61,4 % al 62,1 %. Lo que falta en `shadow-dom` es sobre todo foco, `relatedTarget` y propuestas aún en borrador.
@@ -112,7 +118,7 @@ WebSocket (`WebSocket`, `CloseEvent`; ventana y workers): estados, `open`/`messa
 y `wss:` como `https:`). La conexión la abre solo el navegador (`rsm-host`, `network/sockets.rs`): el renderer pide abrir, enviar, cerrar
 y cortar por IPC, y el navegador valida origen, sitio de nivel superior, contenido mixto (`ws:` desde `https:` lanza
 `SecurityError`), red local, cookies y límites: 128 conexiones por página, 128 por sitio de nivel superior, 64 por origen y 255 por perfil (como Chrome, que las cuenta por contexto de red; incógnito aparte), ritmo de envío, colas acotadas en
-bytes y mensajes recibidos de hasta 4 MiB por la IPC (uno mayor hace fallar la conexión; lo que se envía admite hasta 8 MiB pendientes, todo en un mensaje o repartido); al navegar o cerrar una pestaña se cortan
+bytes y mensajes recibidos de hasta 128 MiB, en trozos por la IPC (uno mayor hace fallar la conexión; lo que se envía admite hasta 8 MiB pendientes, todo en un mensaje o repartido); al navegar o cerrar una pestaña se cortan
 sus conexiones. Desde un worker, todo pasa por la página. `EventSource` (ventana y workers, en `eventsource.js` sobre el
 `fetch` con cuerpo en streaming): análisis del flujo (BOM, CR/LF/CRLF partidos entre trozos, comentarios, `event`, `data`,
 `id`, `retry`), eventos de confianza con nombre y `MessageEvent` (`origin`, `lastEventId`), `withCredentials`, `close`,
@@ -147,9 +153,14 @@ compone sobre el lienzo; la página pinta la instantánea del lienzo sin copiarl
   stackoverflow.com la verificación de Cloudflare ya no falla con `undefined is not a constructor`: ahora pide
   `contentWindow.eval` de un iframe (`Cannot read properties of null (reading 'eval')`), que necesita iframes con documento.
 
-Flujos: `ReadableStream` (sin flujos de bytes ni lectores BYOB), `WritableStream`, `TransformStream`,
-`TextDecoderStream`, `TextEncoderStream`, `pipeTo` (con `signal` y `prevent*`), `pipeThrough` y `tee`. La
-contrapresión es mínima: cada escritura espera a la anterior, `ready` no espera y no se usan las estrategias de cola.
+Flujos (`rsm-webapi-streams`, escritos en JavaScript): `ReadableStream` (también de bytes, con lectores BYOB),
+`WritableStream`, `TransformStream`, estrategias de colas, contrapresión, `pipeTo`/`pipeThrough` (con sus opciones y
+`signal`), `tee`, iteración asíncrona, `TextEncoderStream`, `TextDecoderStream`, `CompressionStream` y
+`DecompressionStream` (`deflate`, `deflate-raw`, `gzip`; sin `brotli`, como Chrome 159) y transferencia por
+`postMessage` (ventana, puerto y worker). Límites: la compresión sale entera al cerrar (la descompresión, trozo a trozo),
+con tope de 256 MiB; `structuredClone` no transfiere flujos; sin `ReadableStream.from` (Chrome 159 no lo tiene); llamar
+al constructor sin `new` da el mensaje del motor, no el de Chrome. web-platform-tests de `streams`, `compression`,
+`encoding/streams`, cuerpos de `fetch` y `FileAPI/blob`: 4 700 de 5 555 subpruebas (antes 2 237 de 5 454).
 El cuerpo de `Response` y `Request` sigue el estándar: mirar `body` no lo gasta (`bodyUsed` solo cambia al leer o cancelar el
 flujo), `clone()` lo bifurca y `text()`, `json()`... lo leen entero aunque la página ya tomara `body`. YouTube clona así la
 respuesta de `get_watch`; antes fallaba y la página del vídeo salía como «Conéctate a Internet».
@@ -175,6 +186,14 @@ Pantalla completa: `requestFullscreen`/`exitFullscreen` con sus promesas, `fulls
 dominio registrable) y cómo salir, y vuelve a enseñarlo al llevar el ratón arriba. Sale con Esc (la página no ve la tecla), F11,
 al cambiar de pestaña, abrir otra ventana, navegar, abrir un diálogo, preguntar un permiso o usar la barra de direcciones; no
 cuenta con el renderer. El botón de los controles de `<video>` y la tecla F usan lo mismo.
+
+Bloqueo del puntero: `requestPointerLock` (con `unadjustedMovement`, movimiento sin la aceleración del sistema) y su
+promesa, `exitPointerLock`, `pointerLockElement` (también en raíces de sombra), `pointerlockchange`/`pointerlockerror`,
+`movementX`/`movementY` (con y sin bloqueo) y los marcos aislados, que necesitan `allow-pointer-lock`. Exige un gesto
+del usuario, salvo para volver a pedirlo tras soltarlo la propia página. El navegador enseña unos segundos el origen y
+cómo recuperar el ratón (a pantalla completa, en el mismo aviso). Lo suelta Esc (la página no ve la tecla), y
+cambiar de pestaña o ventana, perder el foco, un diálogo, una pregunta, una navegación, la barra de direcciones, un
+menú, o que la página se cuelgue o muera; soltarlo no cuenta con el renderer.
 
 No soportado (las API ausentes faltan de verdad, no son simulacros):
 - Trusted Types: la directiva CSP `require-trusted-types-for` no se aplica (las asignaciones de texto a `innerHTML`,
@@ -235,7 +254,7 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
   `URLSearchParams` (no flujos) y con un tipo fuera de la lista segura de CORS pide permiso antes (preflight). Los
   archivos de un `FormData` van vacíos, como en `fetch`. Cómo siguen tras irse el documento: `rsmium.md`.
 - `WebSocket`: sin WebSocket sobre HTTP/2 (RFC 8441), `WebSocketStream` ni `permessage-deflate` con contexto compartido; un
-  mensaje recibido de más de 4 MiB hace fallar la conexión (límite de la IPC). La CSP `connect-src` (con
+  mensaje recibido de más de 128 MiB hace fallar la conexión. La CSP `connect-src` (con
   `default-src`) se aplica en el renderer a `fetch`, XHR, `EventSource` (que entonces cierra sin reintentar),
   `sendBeacon`, `WebSocket` y los módulos JSON, con `securitypolicyviolation`. Cada redirección la comprueba el
   navegador antes de conectar con su destino, con las políticas de las cabeceras y las del renderer (las de
@@ -246,9 +265,9 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
   `window.stop()` no lo cierra y sus eventos no se crean en el reino de la ventana que lo contiene si es de un marco.
 - `BroadcastChannel` y Web Locks (`navigator.locks`, solo en contextos seguros) existen en la ventana y en los workers
   dedicados, con el ambito de `localStorage` (perfil, particion y origen) que pone el navegador. Limites: 1 000 canales
-  por documento o worker, nombres de 1 024 bytes, mensajes de 4 MiB, 16 MiB sin consumir por receptor y 64 MiB por
-  proceso, y 4 096 mensajes sin consumir por receptor y 16 384 por proceso aunque esten vacios (lo que pasa se
-  descarta para ese receptor); 64 clientes por documento y 4 096 clientes, canales y locks por proceso (mas alla, el
+  por documento o worker, nombres de 1 024 bytes, mensajes de 128 MiB, 16 MiB sin consumir por receptor y 64 MiB por
+  proceso, y 4 096 mensajes sin consumir por receptor y 16 384 por proceso aunque esten vacios (lo que pasa espera en
+  el navegador, en orden, y con mas de 64 MiB de un remitente esperando se para su envio); 64 clientes por documento y 4 096 clientes, canales y locks por proceso (mas alla, el
   canal no oye y el lock falla con `UnknownError`). `query()` contesta hasta 256 KiB, con 2 respuestas sin leer por
   cliente y 16 por proceso; las demas esperan turno (256 por cliente). Los workers anidados no los tienen todavia.
   web-platform-tests en el arnes de rsm-webapi (una sola ventana, con un reparto local de prueba): `web-locks` 74 de
@@ -261,7 +280,9 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
   `text/html` e `image/png`, y los eventos `copy`, `cut` y `paste` de Copiar, Cortar y Pegar y de `execCommand`. Leer
   pregunta al usuario; escribir pide una pulsación de los últimos 5 s. Faltan: formatos `web ` (se rechazan), más de un
   `ClipboardItem` por escritura, `read({unsanitized})`, `onclipboardchange` y SVG. Copiar una selección de la página con el
-  teclado escribe texto y HTML (etiquetas de formato y enlaces, sin estilos calculados; el texto oculto no se copia);
+  teclado escribe texto y HTML (etiquetas de formato y enlaces, sin estilos calculados; el texto oculto no se copia;
+  entre bloques va un salto, tras cada `<p>` una línea en blanco y en las tablas un tabulador entre celdas, como Chrome; `getSelection().toString()` cuenta los
+  `<br>` pero no los saltos entre bloques);
   `execCommand('copy')` escribe solo texto. La página recibe `keydown`/`keyup` de Ctrl+C, X, V, A, Z e Y y puede
   cancelarlos; los atajos del navegador no le llegan. Una escritura cuyos datos tardan más de 5 s en resolverse falla.
 - `execCommand` y `queryCommand*`: `copy`, `cut`, `selectAll`, `unselect`, `delete`, `forwardDelete`, `insertText`,
@@ -273,6 +294,11 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
   el usuario o `execCommand`, no lo que un script cambió en el DOM ni lo escrito con `execCommand` en un campo de texto.
   No está `paste` (devuelve `false`). Como en Chrome, no existen `heading`, `increaseFontSize`, `decreaseFontSize`,
   `insertBrOnReturn`, `insertButton` y demás controles.
+- Los scripts internos (`editing.js`, portapapeles, `DataTransfer`, almacenamiento, bloqueos) no llaman a nada que la
+  página pueda cambiar: toman las funciones de fábrica al crear la ventana, y las órdenes de edición corren en un realm
+  propio. Las listas internas y las animaciones (también las de sombras cerradas) no pasan por los iteradores, `Set` ni
+  `WeakMap` de la página, y los eventos de confianza que piden los scripts solo van a sus propios objetos. `streams.js` y
+  `animations.js` aún buscan otros métodos al usarlos: se pueden interceptar, sin dar datos que la página no tenga.
 - Escribir en `contenteditable` y `designMode` (también `plaintext-only`): texto, Intro, Mayús+Intro, borrar (con Ctrl,
   la palabra), deshacer y rehacer, Ctrl+B/I/U, composición con IME y pegar y cortar (el HTML pegado se limpia de lo que
   se ejecuta), con `beforeinput`/`input`, `inputType` y `getTargetRanges()` como Chrome. La selección de `getSelection()`
@@ -293,7 +319,7 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
   `getSubStringLength`, posiciones, caja y giro de cada carácter, `getCharNumAtPosition`) y los valores animables:
   longitudes, números, enumeraciones, sus listas, transformaciones y `href`, con `animVal` igual a `baseVal` (no hay
   animaciones de SVG). Las matrices y puntos son `DOMMatrix`, `DOMPoint` y `DOMRect`. Faltan `selectSubString`,
-  `preserveAspectRatio`, `points`, `isPointInFill`, `isPointInStroke` y las medidas de `textPath`.
+  `points`, `orientType` y `orientAngle` de los marcadores, `isPointInFill`, `isPointInStroke` y las medidas de `textPath`.
 - `DataTransfer` para los objetos que crea un script (`new DataTransfer()`) y los de los eventos del portapapeles: no hay
   arrastrar y soltar, y `setDragImage` no hace nada.
 - XHR síncrono en la ventana (lanza `InvalidAccessError`: bloquearía la página). En los workers sí: bloquea solo su hilo,

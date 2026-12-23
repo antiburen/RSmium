@@ -612,6 +612,14 @@ fn color_matrix(f: &Filter) -> Option<[f32; 20]> {
 
 /// Aplica un filtro de color a un buffer premultiplicado.
 pub fn apply_color_filter(buf: &mut [u8], f: &Filter) {
+    if *f == Filter::LuminanceToAlpha {
+        // Con el color premultiplicado, su luminancia ya cuenta el alfa.
+        for p in buf.as_chunks_mut::<4>().0.iter_mut() {
+            let (r, g, b) = (u32::from(p[2]), u32::from(p[1]), u32::from(p[0]));
+            *p = [0, 0, 0, ((r * 2126 + g * 7152 + b * 722 + 5000) / 10000) as u8];
+        }
+        return;
+    }
     let Some(m) = color_matrix(f) else { return };
     for p in buf.as_chunks_mut::<4>().0.iter_mut() {
         let a = p[3] as f32 / 255.0;

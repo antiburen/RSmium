@@ -1,6 +1,6 @@
 //! Fuentes, texto, listas, contadores, contenido generado y cursores.
 
-use super::{CssValue, Ident, Image, Length, UrlRef, mix, write_joined};
+use super::{CssValue, Ident, Image, Length, UrlRef, image_set, mix, write_joined};
 use crate::calc::*;
 use crate::context::Ctx;
 use crate::parser::Parser;
@@ -20,7 +20,7 @@ super::keywords::keywords! {
         UiMonospace = "ui-monospace", UiRounded = "ui-rounded", Math = "math",
         Emoji = "emoji", Fangsong = "fangsong" }
     CursorKind { Auto = "auto", Default = "default", None = "none",
-        ContextMenu = "context-menu", Help = "help", Pointer = "pointer" | "hand",
+        ContextMenu = "context-menu", Help = "help", Pointer = "pointer",
         Progress = "progress", Wait = "wait", Cell = "cell", Crosshair = "crosshair",
         Text = "text", VerticalText = "vertical-text", Alias = "alias", Copy = "copy",
         Move = "move", NoDrop = "no-drop", NotAllowed = "not-allowed",
@@ -760,7 +760,19 @@ pub struct Cursor {
 impl CssValue for Cursor {
     fn parse(p: &mut Parser, cx: &Ctx) -> Option<Self> {
         let mut images = Vec::new();
-        while let Some(u) = UrlRef::parse(p, cx) {
+        let image = |p: &mut Parser| {
+            UrlRef::parse(p, cx).or_else(|| {
+                p.attempt(|p| {
+                    let (name, inner) = p.any_function()?;
+                    matches!(&*lower(name), "image-set" | "-webkit-image-set").then_some(())?;
+                    match image_set(inner, cx)? {
+                        Image::Url(u) => Some(u),
+                        _ => None,
+                    }
+                })
+            })
+        };
+        while let Some(u) = image(p) {
             let spot = p.attempt(|p| Some((parse_number(p, cx, Range::All)?, parse_number(p, cx, Range::All)?)));
             images.push((u, spot));
             if !p.comma() {
@@ -881,5 +893,34 @@ impl CssValue for WillChange {
             return out.push_str("auto");
         }
         write_joined(&self.0, ", ", out);
+    }
+}
+
+/// `text-size-adjust`: en escritorio no cambia nada, tampoco en Chrome. `none` computa 100%.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum TextSizeAdjust {
+    Auto,
+    Percent(f32),
+}
+
+impl CssValue for TextSizeAdjust {
+    fn parse(p: &mut Parser, cx: &Ctx) -> Option<Self> {
+        if p.keyword("auto") {
+            return Some(Self::Auto);
+        }
+        if p.keyword("none") {
+            return Some(Self::Percent(100.0));
+        }
+        p.attempt(|p| {
+            let n = parse_numeric(p, cx).filter(|n| n.unit == Unit::Percent)?;
+            let v = n.value().filter(|v| *v >= 0.0 || n.math)?;
+            Some(Self::Percent(v.max(0.0)))
+        })
+    }
+    fn write(&self, out: &mut String) {
+        match self {
+            Self::Auto => out.push_str("auto"),
+            Self::Percent(v) => crate::util::write_unit(*v, "%", out),
+        }
     }
 }

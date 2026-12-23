@@ -18,7 +18,7 @@ use rsmium::storage::LocalStorage;
 use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -125,6 +125,18 @@ fn server() -> (u16, Arc<Mutex<Vec<String>>>) {
                         "<script>const w = new WebSocket('ws://127.0.0.1:{port}/', 'chat'); w.onopen = () => {{ w.send('x'.repeat(5 << 20)); for (let i = 0; i < 30000; i++) w.send('y'); w.send('fin'); }};
                          let total = ''; w.onmessage = e => {{ if (e.data.startsWith('total ')) total = e.data; }};
                          const mira = () => total && !w.bufferedAmount ? document.title = 'ws ' + total : setTimeout(mira, 20); mira();</script>"
+                    );
+                    let head =
+                        format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                    let _ = s.write_all(head.as_bytes()).and_then(|_| s.write_all(body.as_bytes()));
+                    return;
+                }
+                // Recibe de `p` un mensaje de 6 MiB.
+                if let Some(port) = path.strip_prefix("/ws-recibe?p=") {
+                    let body = format!(
+                        "<script>const w = new WebSocket('ws://127.0.0.1:{port}/', 'chat'); w.binaryType = 'arraybuffer'; w.onopen = () => w.send('grande');
+                         w.onmessage = e => {{ const a = new Uint8Array(e.data); document.title = 'ws ' + a.length + ' ' + a[0] + ' ' + a[a.length - 1]; }};
+                         w.onerror = () => {{ document.title = 'ws error'; }};</script>"
                     );
                     let head =
                         format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
@@ -455,8 +467,13 @@ fn hostile_main() -> ! {
         send(&ToBrowser::Hello { version: rsm_protocol::PROTOCOL_VERSION });
     }
     let (mut page, mut doc, mut url, mut surface) = (0, 0, String::new(), 0);
+    // Lo que el navegador entrega de cookies y almacenamiento antes del documento.
+    let mut handed = String::new();
     while let Ok(b) = chan.recv() {
         match ToRenderer::decode(&b) {
+            Ok(ToRenderer::ScriptContext { data_blocked, cookies, local, .. }) => {
+                handed = format!("bloqueado={data_blocked} cookies=[{cookies}] local={}", local.len());
+            }
             Ok(ToRenderer::CreatePage { page: p, .. }) => page = p,
             Ok(ToRenderer::Surface { surface: s, .. }) => surface = s,
             Ok(ToRenderer::LoadDocument { doc: d, response, .. }) => {
@@ -1056,6 +1073,72 @@ fn hostile_main() -> ! {
         "bloqueo" => {
             // Deja de leer y de responder a los pings.
             std::thread::sleep(Duration::from_secs(60));
+        }
+        // Desde que recibe entrada deja de contestar, hasta que se le manda el texto "suelta":
+        // entonces contesta a todo lo que debia.
+        "tarde" => {
+            let mut owed: Option<Vec<u32>> = None;
+            while let Ok(b) = chan.recv() {
+                match ToRenderer::decode(&b) {
+                    Ok(ToRenderer::Input { event: InputEvent::Text { text }, .. }) if text == "suelta" => {
+                        for seq in owed.take().unwrap_or_default() {
+                            send(&ToBrowser::Pong { seq });
+                        }
+                    }
+                    Ok(ToRenderer::Input { .. }) => owed = Some(owed.unwrap_or_default()),
+                    Ok(ToRenderer::Ping { seq }) => match &mut owed {
+                        Some(owed) => owed.push(seq),
+                        None => _ = send(&ToBrowser::Pong { seq }),
+                    },
+                    _ => {}
+                }
+            }
+        }
+        // Al cerrarle la pagina se queda dormido: nunca contesta al ultimo latido.
+        "retirando" => {
+            while let Ok(b) = chan.recv() {
+                if let Ok(ToRenderer::ClosePage { .. }) = ToRenderer::decode(&b) {
+                    std::thread::sleep(Duration::from_secs(600));
+                }
+            }
+        }
+        // Pide sin pasar por sus APIs cookies, `localStorage`, IndexedDB y Cache, y cuenta lo que
+        // le llega. El ultimo en pedirse es `localStorage`: su respuesta cierra la cuenta.
+        "pide_datos" => {
+            use rsm_protocol::{Bytes, StorageOp};
+            send(&report(format!("contexto {handed}")));
+            let storage = |request, op| ToBrowser::Storage { page, doc, request, op };
+            send(&ToBrowser::GetCookies { page, doc, request: 1 });
+            send(&ToBrowser::SetCookie { page, doc, line: "intruso=1".into() });
+            send(&storage(2, StorageOp::Set { key: "intruso".into(), value: "1".into() }));
+            // Bytes sin sentido: si el navegador los atendiera, expulsaria al renderer.
+            send(&ToBrowser::Idb { page, doc, ctx: 0, data: Bytes(vec![0xFF; 16]) });
+            send(&ToBrowser::Cache { page, doc, ctx: 0, data: Bytes(vec![0xFF; 16]) });
+            send(&storage(3, StorageOp::Get { key: "antes".into() }));
+            while let Ok(b) = chan.recv() {
+                match ToRenderer::decode(&b) {
+                    Ok(ToRenderer::CookieReply { cookies, .. }) => send(&report(format!("cookies [{cookies}]"))),
+                    Ok(ToRenderer::StorageReply { request, result, .. }) => {
+                        send(&report(format!("almacen {request} {result:?}")));
+                        if request == 3 {
+                            send(&report("terminado".into()));
+                        }
+                        true
+                    }
+                    _ => true,
+                };
+            }
+        }
+        // A cada comprobacion contesta que sigue esperando algo del navegador.
+        "esperando" => {
+            let mut asked = 0;
+            while let Ok(b) = chan.recv() {
+                if let Ok(ToRenderer::Ping { .. }) = ToRenderer::decode(&b) {
+                    send(&ToBrowser::Waited {});
+                    asked += 1;
+                    send(&report(format!("preguntas {asked}")));
+                }
+            }
         }
         "caida" => std::process::exit(9),
         "memoria" => {
@@ -2117,15 +2200,153 @@ fn retired_keepalive_cannot_starve_the_profile() {
     assert_eq!(p.keepalive_in_flight(), 0);
 }
 
+/// Plazos cortos para lo que se vigila tras una pulsacion.
+fn quick_input(c: &mut HostConfig) {
+    c.input_hang_timeout = Duration::from_secs(1);
+    c.hang_probe_timeout = Duration::from_millis(500);
+}
+
+fn typed(text: &str) -> InputEvent {
+    InputEvent::Text { text: text.into() }
+}
+
+fn hung(e: &PageEvent) -> bool {
+    matches!(e, PageEvent::Unresponsive { hung: true, .. })
+}
+
+fn answers_again(e: &PageEvent) -> bool {
+    matches!(e, PageEvent::Unresponsive { hung: false, .. })
+}
+
 #[test]
 fn hung_renderer_is_detected_and_can_be_killed() {
-    let (mut p, page, _) = hostile("bloqueo", vec![]);
-    let evs = pump_until(&mut p, Duration::from_secs(15), |e| matches!(e, PageEvent::Unresponsive { hung: true, .. }));
+    let (mut p, page, _) = hostile_with("bloqueo", vec![], quick_input);
+    wait_started(&mut p, page);
+    p.input(page, typed("hola"));
+    let evs = pump_until(&mut p, Duration::from_secs(120), hung);
     assert!(evs.iter().any(|e| matches!(e, PageEvent::Unresponsive { page: x, hung: true } if *x == page)), "{evs:?}");
     let mut out = Vec::new();
     p.kill_page_renderer(page, GoneReason::UserKilled, &mut out);
     assert!(out.iter().any(|e| matches!(e, PageEvent::Gone { reason: GoneReason::UserKilled, .. })));
     assert_eq!(p.process_count(), 0);
+}
+
+/// Solo se pregunta por una pagina a la que se le mando algo y no lo confirmo; el navegador no la
+/// mata; quien prefiere esperar vuelve a ser preguntado, y el aviso se quita solo si contesta.
+#[test]
+fn a_page_is_asked_about_only_after_input_it_does_not_acknowledge() {
+    let (mut p, page, _) = hostile_with("tarde", vec![], quick_input);
+    wait_started(&mut p, page);
+    // Sin entrada no hay aviso (con el plazo de 1 s, en este rato ya habria llegado).
+    assert!(!pump_until(&mut p, Duration::from_secs(3), hung).iter().any(hung));
+    p.input(page, typed("hola"));
+    assert!(pump_until(&mut p, Duration::from_secs(120), hung).iter().any(hung));
+    let mut out = Vec::new();
+    p.keep_waiting(page, &mut out);
+    assert!(out.iter().any(answers_again), "{out:?}");
+    assert!(pump_until(&mut p, Duration::from_secs(120), hung).iter().any(hung));
+    assert_eq!(p.process_count(), 1);
+    p.input(page, typed("suelta"));
+    let evs = pump_until(&mut p, Duration::from_secs(120), answers_again);
+    assert!(evs.iter().any(answers_again), "{evs:?}");
+}
+
+/// Ni una pestana oculta ni la de una ventana en segundo plano se vigilan.
+#[test]
+fn hidden_tabs_and_background_windows_are_not_watched() {
+    let out_of_view: [fn(&mut Processes, u32); 2] = [|p, page| p.set_visible(page, false), |p, page| p.set_window_focused(page, false)];
+    for hide in out_of_view {
+        let (mut p, page, _) = hostile_with("bloqueo", vec![], quick_input);
+        wait_started(&mut p, page);
+        hide(&mut p, page);
+        p.input(page, typed("hola"));
+        assert!(!pump_until(&mut p, Duration::from_secs(4), hung).iter().any(hung));
+    }
+}
+
+/// Lo que se espera porque lo tiene que dar el navegador (una fuente, la GPU) no es culpa de la
+/// pagina: mientras el renderer lo diga, no se pregunta.
+#[test]
+fn a_renderer_waiting_on_the_browser_is_not_asked_about() {
+    let (mut p, page, _) = hostile_with("esperando", vec![], |c| {
+        c.input_hang_timeout = Duration::from_millis(500);
+        // Holgado: que un equipo cargado tarde en dar turno al renderer no cambie nada.
+        c.hang_probe_timeout = Duration::from_secs(120);
+    });
+    wait_started(&mut p, page);
+    p.input(page, typed("hola"));
+    let asked = |p: &Processes| p.console(page).iter().any(|l| l.contains("preguntas 4"));
+    let end = Instant::now() + Duration::from_secs(120);
+    let mut evs = Vec::new();
+    while !asked(&p) && Instant::now() < end {
+        evs.extend(pump_until(&mut p, Duration::from_millis(100), hung));
+    }
+    assert!(asked(&p), "{:?}", p.console(page));
+    assert!(!evs.iter().any(hung), "{evs:?}");
+}
+
+/// Al que se retira y no contesta se le mata sin preguntar, asi que no gastar CPU no basta: se
+/// le espera hasta el tope (aqui 12 s; el plazo, 3 s, lo habria terminado a los 5).
+#[test]
+fn a_retiring_renderer_without_cpu_is_given_up_to_the_cap() {
+    let (mut p, page, _) = hostile_with("retirando", vec![], |c| c.hang_cap = Duration::from_secs(12));
+    wait_started(&mut p, page);
+    p.close_page(page);
+    // Con la regla antigua habria terminado a los 5 s.
+    pump_until(&mut p, Duration::from_secs(8), |_| false);
+    assert_eq!(p.memory_report().len(), 1, "aun se le espera");
+    let end = Instant::now() + Duration::from_secs(300);
+    while !p.memory_report().is_empty() && Instant::now() < end {
+        pump_until(&mut p, Duration::from_millis(100), |_| false);
+    }
+    assert!(p.memory_report().is_empty());
+}
+
+/// Las reglas de cookies y datos de un sitio las aplica el navegador: un renderer que pide
+/// directamente no recibe nada ni cambia nada. Sin la regla, lo mismo si le llega (y sus bytes
+/// de IndexedDB, sin sentido, le cuestan la expulsion).
+#[test]
+fn a_renderer_asking_for_a_blocked_sites_data_gets_nothing() {
+    use rsm_net::cookies::{CookieContext, SameSiteContext};
+    use rsm_protocol::{StorageOp, StorageResult};
+    for blocked in [true, false] {
+        let (port, _) = server();
+        let net = net();
+        let origin = format!("http://127.0.0.1:{port}");
+        let url = Url::parse(&format!("{origin}/")).unwrap();
+        let top = rsm_url::Site::from_url(&url);
+        let cc = CookieContext { url: &url, top_level_site: &top, same_site: SameSiteContext::SameSite, http_api: true, storage_access: false };
+        assert!(net.client.cookies().set_from_script(&cc, "antes=1"));
+        let stored = |net: &NetContext, key: &str| net.storage.apply("http://127.0.0.1", &origin, &StorageOp::Get { key: key.into() });
+        net.storage.apply("http://127.0.0.1", &origin, &StorageOp::Set { key: "antes".into(), value: "1".into() });
+        if blocked {
+            net.client.cookies().set_site_rule("127.0.0.1", Some(false));
+        }
+        let mut p = processes("hostile_child_entry", vec![("RSM_HOSTIL".into(), "pide_datos".into())]);
+        let (page, _) = load(&mut p, &net, url.as_str());
+        let end = Instant::now() + Duration::from_secs(300);
+        let mut evs = Vec::new();
+        let done = |p: &Processes, evs: &[PageEvent]| {
+            p.console(page).iter().any(|l| l.contains("terminado")) || evs.iter().any(|e| matches!(e, PageEvent::Gone { .. }))
+        };
+        while !done(&p, &evs) && Instant::now() < end {
+            evs.extend(pump_until(&mut p, Duration::from_millis(100), |e| matches!(e, PageEvent::Gone { .. })));
+        }
+        if !blocked {
+            assert!(evs.iter().any(|e| matches!(e, PageEvent::Gone { .. })), "{evs:?}");
+            assert_eq!(p.violations.len(), 1, "{:?}", p.violations);
+            continue;
+        }
+        let said = p.console(page).join("\n");
+        assert!(said.contains("contexto bloqueado=true cookies=[] local=0"), "{said}");
+        assert!(said.contains("cookies []") && said.contains("almacen 2 Failed") && said.contains("almacen 3 Failed"), "{said}");
+        assert!(p.violations.is_empty(), "{:?}", p.violations);
+        // Ni se ha escrito nada, ni se ha borrado lo que habia.
+        assert_eq!(stored(&net, "antes"), StorageResult::Value { value: Some("1".into()) });
+        assert_eq!(stored(&net, "intruso"), StorageResult::Value { value: None });
+        let names: Vec<String> = net.client.cookies().all().into_iter().map(|c| c.name).collect();
+        assert_eq!(names, ["antes"]);
+    }
 }
 
 #[test]
@@ -2251,6 +2472,17 @@ fn ws_server() -> (u16, Arc<Mutex<Vec<String>>>) {
                         *x ^= mask[i & 3];
                     }
                     let op = h[0] & 0x0F;
+                    // Un mensaje binario de 6 MiB que empieza por 1 y acaba en 2.
+                    if op != 8 && p == b"grande" {
+                        let mut out = vec![0x82, 127];
+                        out.extend_from_slice(&(6u64 << 20).to_be_bytes());
+                        out.resize(out.len() + (6 << 20) - 1, 1);
+                        out.push(2);
+                        if s.write_all(&out).is_err() {
+                            return;
+                        }
+                        continue;
+                    }
                     if op != 8 && p == b"fin" {
                         p = format!("total {total}").into_bytes();
                     } else if op != 8 {
@@ -2313,6 +2545,24 @@ fn everything_a_websocket_accepts_reaches_the_server() {
         title.starts_with("ws ")
     });
     assert_eq!(title, format!("ws total {}", (5 << 20) + 30000), "{:?}", p.console(page));
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+}
+
+/// Un mensaje mayor que un mensaje del canal entre el navegador y el renderer llega entero.
+#[test]
+fn a_large_websocket_message_arrives_whole() {
+    let (port, _) = server();
+    let (wsport, _) = ws_server();
+    let mut p = processes("engine_child_entry", vec![]);
+    let (page, _) = load(&mut p, &net(), &format!("http://127.0.0.1:{port}/ws-recibe?p={wsport}"));
+    let mut title = String::new();
+    pump_until(&mut p, Duration::from_secs(60), |e| {
+        if let PageEvent::Title { title: t, .. } = e {
+            title = t.clone();
+        }
+        title.starts_with("ws ")
+    });
+    assert_eq!(title, format!("ws {} 1 2", 6 << 20), "{:?}", p.console(page));
     assert!(p.violations.is_empty(), "{:?}", p.violations);
 }
 
@@ -2876,6 +3126,165 @@ const SLOW_WORKER: &str = "(async () => {
   for (;;) { const x = await rd.read(); if (x.done) break; n += x.value.length; }
   postMessage(n);
 })();";
+
+/// La pagina del servidor HTTP/2: lee un trozo de `/grande`, para hasta que el servidor conteste
+/// `/sigue` por la misma conexion y despues lee el resto.
+const H2_SLOW: &str = "<!DOCTYPE html><link rel=icon href='data:,'><title>cargando</title><script>
+(async () => {
+  const r = await fetch('/grande', { method: 'POST', body: 'x' });
+  const rd = r.body.getReader();
+  let n = (await rd.read()).value.length;
+  document.title = 'parado';
+  await fetch('/sigue').then(r => r.text());
+  for (let x; !(x = await rd.read()).done;) n += x.value.length;
+  document.title = 'fin ' + n;
+})().catch(e => { document.title = 'fin ' + e; });
+</script>";
+
+/// Servidor HTTP/2 sin TLS de una sola conexion: la pagina al primer flujo, `size` bytes al que
+/// trae cuerpo (respetando las ventanas del cliente; cuenta lo escrito) y una respuesta vacia a
+/// `/sigue` cuando se suelta.
+fn h2_server(size: usize) -> (u16, Arc<AtomicUsize>, std::sync::mpsc::Sender<()>) {
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let written = Arc::new(AtomicUsize::new(0));
+    let count = written.clone();
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let Ok((mut s, _)) = l.accept() else { return };
+        let mut preface = [0u8; 24];
+        if s.read_exact(&mut preface).is_err() {
+            return;
+        }
+        let frame = |kind: u8, flags: u8, id: u32, p: &[u8]| {
+            let mut f = (p.len() as u32).to_be_bytes()[1..].to_vec();
+            f.extend([kind, flags]);
+            f.extend(id.to_be_bytes());
+            f.extend_from_slice(p);
+            f
+        };
+        const DATA: u8 = 0;
+        const HEADERS: u8 = 1;
+        const SETTINGS: u8 = 4;
+        const PING: u8 = 6;
+        const WINDOW_UPDATE: u8 = 8;
+        const END: u8 = 1;
+        const END_HEADERS: u8 = 4;
+        // `:status 200` es la entrada 8 de la tabla estatica de HPACK.
+        let ok = [0x88];
+        if s.write_all(&frame(SETTINGS, 0, 0, &[])).is_err() || s.set_read_timeout(Some(Duration::from_millis(20))).is_err() {
+            return;
+        }
+        let (mut conn, mut initial) = (65_535i64, 65_535i64);
+        // El flujo del cuerpo: id, ventana y lo enviado.
+        let mut big: Option<(u32, i64, usize)> = None;
+        let mut last = None;
+        let mut released = false;
+        let mut buf = Vec::new();
+        let chunk = vec![7u8; 16 << 10];
+        loop {
+            if let Some((id, window, sent)) = big.as_mut() {
+                while *sent < size && conn > 0 && *window > 0 {
+                    let n = chunk.len().min(size - *sent).min(conn as usize).min(*window as usize);
+                    let end = if *sent + n == size { END } else { 0 };
+                    if s.write_all(&frame(DATA, end, *id, &chunk[..n])).is_err() {
+                        return;
+                    }
+                    (conn, *window, *sent) = (conn - n as i64, *window - n as i64, *sent + n);
+                    count.store(*sent, Ordering::Release);
+                }
+            }
+            released |= held.try_recv().is_ok();
+            if released && let Some(id) = last.take() {
+                let _ = s.write_all(&frame(HEADERS, END_HEADERS | END, id, &ok));
+            }
+            let mut b = [0u8; 16 << 10];
+            match s.read(&mut b) {
+                Ok(0) => return,
+                Ok(n) => buf.extend_from_slice(&b[..n]),
+                Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}
+                Err(_) => return,
+            }
+            while buf.len() >= 9 {
+                let len = u32::from_be_bytes([0, buf[0], buf[1], buf[2]]) as usize;
+                if buf.len() < 9 + len {
+                    break;
+                }
+                let (kind, flags) = (buf[3], buf[4]);
+                let id = u32::from_be_bytes([buf[5], buf[6], buf[7], buf[8]]) & 0x7FFF_FFFF;
+                let p: Vec<u8> = buf.drain(..9 + len).skip(9).collect();
+                let word = |p: &[u8]| i64::from(u32::from_be_bytes([p[0], p[1], p[2], p[3]]));
+                match kind {
+                    SETTINGS if flags & 1 == 0 => {
+                        for c in p.chunks(6) {
+                            // SETTINGS_INITIAL_WINDOW_SIZE.
+                            if c[..2] == [0, 4] {
+                                initial = word(&c[2..]);
+                            }
+                        }
+                        let _ = s.write_all(&frame(SETTINGS, 1, 0, &[]));
+                    }
+                    PING if flags & 1 == 0 => {
+                        let _ = s.write_all(&frame(PING, 1, 0, &p));
+                    }
+                    WINDOW_UPDATE if id == 0 => conn += word(&p),
+                    WINDOW_UPDATE => {
+                        if let Some((_, window, _)) = big.as_mut().filter(|b| b.0 == id) {
+                            *window += word(&p);
+                        }
+                    }
+                    HEADERS if id == 1 => {
+                        let mut out = frame(HEADERS, END_HEADERS, id, &ok);
+                        out.extend(frame(DATA, END, id, H2_SLOW.as_bytes()));
+                        conn -= H2_SLOW.len() as i64;
+                        if s.write_all(&out).is_err() {
+                            return;
+                        }
+                    }
+                    // Sin fin de flujo en las cabeceras: trae cuerpo.
+                    HEADERS if flags & END == 0 => {
+                        big = Some((id, initial, 0));
+                        if s.write_all(&frame(HEADERS, END_HEADERS, id, &ok)).is_err() {
+                            return;
+                        }
+                    }
+                    HEADERS => last = Some(id),
+                    _ => {}
+                }
+            }
+        }
+    });
+    (port, written, release)
+}
+
+/// La contrapresion llega de punta a punta por HTTP/2: un cuerpo que la pagina no lee deja al
+/// servidor sin ventana, y lo demas de la conexion sigue.
+#[test]
+fn an_unread_http2_body_stops_its_server() {
+    const SIZE: usize = 32 << 20;
+    let (port, written, release) = h2_server(SIZE);
+    rsm_net::test_h2c_port(port);
+    let mut p = processes("engine_child_entry", vec![]);
+    let (page, _) = load(&mut p, &net(), &format!("http://127.0.0.1:{port}/"));
+    pump_until(&mut p, Duration::from_secs(60), titled("parado"));
+    // Hasta que el servidor deja de avanzar.
+    let (mut seen, end) = (usize::MAX, Instant::now() + Duration::from_secs(30));
+    while seen != written.load(Ordering::Acquire) && Instant::now() < end {
+        seen = written.load(Ordering::Acquire);
+        pump_until(&mut p, Duration::from_millis(500), |_| false);
+    }
+    assert!(seen < SIZE / 2, "{seen} de {SIZE} sin leer ({:?})", p.console(page));
+    release.send(()).unwrap();
+    let mut title = String::new();
+    pump_until(&mut p, Duration::from_secs(120), |e| {
+        if let PageEvent::Title { title: t, .. } = e {
+            title = t.clone();
+        }
+        title.starts_with("fin ")
+    });
+    assert_eq!(title, format!("fin {SIZE}"), "{:?}", p.console(page));
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+}
 
 /// Un cuerpo que la pagina lee despacio (o no lee) no se descarga mucho mas alla de lo leido: el
 /// servidor deja de poder escribir. Al leerlo llega entero, y cancelarlo corta la descarga.

@@ -118,6 +118,20 @@ fn notify(chan: &AsyncChannel, m: ToRenderer) -> bool {
     broker::send(chan, &m, &mut patience)
 }
 
+/// Manda un mensaje recibido; los grandes, en trozos de [`limits::MAX_MESSAGE`].
+fn message(chan: &AsyncChannel, page: PageId, doc: DocumentId, socket: u32, binary: bool, mut data: Vec<u8>) -> bool {
+    if data.len() > limits::MAX_MESSAGE {
+        let last = data.split_off((data.len() - 1) / limits::MAX_MESSAGE * limits::MAX_MESSAGE);
+        for part in data.chunks(limits::MAX_MESSAGE) {
+            if !notify(chan, ToRenderer::WsPart { page, doc, socket, data: p::Bytes(part.to_vec()) }) {
+                return false;
+            }
+        }
+        data = last;
+    }
+    notify(chan, ToRenderer::WsMessage { page, doc, socket, binary, data: p::Bytes(data) })
+}
+
 /// Fallo antes de abrir: `WsFailed` y `WsClosed` (1006).
 fn refuse(chan: &AsyncChannel, page: PageId, doc: DocumentId, socket: u32) {
     notify(chan, ToRenderer::WsFailed { page, doc, socket });
@@ -255,8 +269,8 @@ fn pump(mut ws: WebSocket, chan: &AsyncChannel, page: PageId, doc: DocumentId, s
         while let Some(ev) = next.take() {
             let ok = match ev {
                 WsEvent::Open { protocol, extensions } => notify(chan, ToRenderer::WsOpened { page, doc, socket, protocol, extensions }),
-                WsEvent::Text(t) => notify(chan, ToRenderer::WsMessage { page, doc, socket, binary: false, data: p::Bytes(t.into_bytes()) }),
-                WsEvent::Binary(b) => notify(chan, ToRenderer::WsMessage { page, doc, socket, binary: true, data: p::Bytes(b) }),
+                WsEvent::Text(t) => message(chan, page, doc, socket, false, t.into_bytes()),
+                WsEvent::Binary(b) => message(chan, page, doc, socket, true, b),
                 WsEvent::Sent(n) => {
                     sent += n as u64;
                     true

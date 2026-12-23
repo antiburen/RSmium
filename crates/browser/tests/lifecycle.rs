@@ -139,6 +139,13 @@ fn serve(s: &mut TcpStream, b: u16, log: &Mutex<Vec<String>>) {
 
 /// Ejecuta el guion en un perfil nuevo y devuelve los titulos que anoto.
 fn run(name: &str, script: &str) -> Vec<String> {
+    let (code, titles, log) = run_to_the_end(name, script);
+    assert_eq!(code, 0, "{log}");
+    titles
+}
+
+/// Como [`run`], pero devuelve tambien con lo que sale la aplicacion y su `prueba.log`.
+fn run_to_the_end(name: &str, script: &str) -> (i32, Vec<String>, String) {
     let dir: PathBuf = std::env::temp_dir().join(format!("rsmium-ciclo-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -153,10 +160,31 @@ fn run(name: &str, script: &str) -> Vec<String> {
         urls: vec!["rsm://ajustes/".into()],
         ..Options::default()
     };
-    assert_eq!(rsmium::app::run(opts, std::time::Instant::now()), 0);
+    let code = rsmium::app::run(opts, std::time::Instant::now());
     let titles = std::fs::read_to_string(dir.join("titulos.txt")).unwrap_or_default().lines().map(str::to_string).collect();
+    let log = std::fs::read_to_string(dir.join("prueba.log")).unwrap_or_default();
     let _ = std::fs::remove_dir_all(&dir);
-    titles
+    (code, titles, log)
+}
+
+/// Un paso del guion que agota su espera es un fallo y no se ejecuta nada de lo que viene
+/// despues; con `quiza` delante se anota y se sigue.
+#[test]
+fn an_exhausted_wait_fails_the_script_unless_it_was_expected() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    // Nadie abre un dialogo ni pone ese titulo: las esperas se agotan con cualquier carga.
+    for wait in ["esperar_dialogo 1", "esperar_titulo nunca 1", "esperar_descargas 1 1"] {
+        let (code, titles, log) = run_to_the_end("agotada", &format!("{wait}\ntitulo titulos.txt\nsalir\n"));
+        assert_eq!(code, rsmium::testmode::EXIT_WAIT_EXHAUSTED, "{wait}: {log}");
+        assert!(titles.is_empty(), "{wait}: el guion siguio: {titles:?}");
+        assert!(log.starts_with(&format!("plazo agotado: {wait}: ")), "{log}");
+        let (code, titles, log) = run_to_the_end("esperada", &format!("quiza {wait}\ntitulo titulos.txt\nsalir\n"));
+        assert_eq!(code, 0, "{wait}: {log}");
+        assert_eq!(titles.len(), 1, "{wait}: el guion no siguio: {log}");
+        assert!(log.starts_with(&format!("plazo agotado (esperado): quiza {wait}: ")), "{log}");
+    }
 }
 
 /// Una navegacion que deja la pagina y sus marcos: cada documento recibe `beforeunload` (sin

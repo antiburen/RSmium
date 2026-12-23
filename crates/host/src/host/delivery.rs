@@ -73,6 +73,9 @@ fn is_control(m: &ToRenderer) -> bool {
         | R::FrameRendered { .. }
         | R::Fullscreen { .. }
         | R::FrameFullscreen { .. }
+        | R::PointerLock { .. }
+        | R::PictureInPicture { .. }
+        | R::MediaMenu { .. }
         | R::SetColorScheme { .. }
         // Quien lo espera tiene mensajes parados.
         | R::MessageCredit { .. }
@@ -124,6 +127,7 @@ fn is_control(m: &ToRenderer) -> bool {
         | R::NetBlocked { .. }
         | R::WsOpened { .. }
         | R::WsMessage { .. }
+        | R::WsPart { .. }
         | R::WsSent { .. }
         | R::WsFailed { .. }
         | R::WsClosed { .. }
@@ -159,6 +163,9 @@ fn page_of(m: &ToRenderer) -> Option<PageId> {
         | R::FrameRendered { page, .. }
         | R::Fullscreen { page, .. }
         | R::FrameFullscreen { page, .. }
+        | R::PointerLock { page, .. }
+        | R::PictureInPicture { page, .. }
+        | R::MediaMenu { page, .. }
         | R::Freeze { page }
         | R::Thaw { page }
         | R::BeforeUnload { page, .. }
@@ -199,6 +206,7 @@ fn page_of(m: &ToRenderer) -> Option<PageId> {
         | R::NetBlocked { page, .. }
         | R::WsOpened { page, .. }
         | R::WsMessage { page, .. }
+        | R::WsPart { page, .. }
         | R::WsSent { page, .. }
         | R::WsFailed { page, .. }
         | R::WsClosed { page, .. }
@@ -374,7 +382,7 @@ struct Waiting {
     /// De `BroadcastChannel`: documento, contexto y bytes con que se le apunto como pendiente.
     broadcast: Option<(DocumentId, u32, u64)>,
     charge: Charge,
-    credit: Option<Credit>,
+    credit: Option<crate::coord::Held>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -521,7 +529,7 @@ impl Processes {
 
     /// Como [`Self::deliver`]; si `m` se queda esperando, retiene `credit` hasta que salga, y si
     /// no, se devuelve ya.
-    pub(super) fn deliver_credited(&mut self, host: u32, m: &ToRenderer, payer: Payer, credit: Option<Credit>) -> bool {
+    pub(super) fn deliver_credited(&mut self, host: u32, m: &ToRenderer, payer: Payer, credit: Option<crate::coord::Held>) -> bool {
         let Some(h) = self.hosts.get_mut(&host) else { return false };
         let was_empty = h.ordered.is_empty();
         let waiting = h.ordered.q.len();
@@ -535,6 +543,14 @@ impl Processes {
             self.flush_queues(host);
         }
         sent
+    }
+
+    /// El ultimo que espera para `host` es un envio de `BroadcastChannel` partido en trozos: cuenta
+    /// con sus datos enteros.
+    pub(super) fn queued_broadcast_bytes(&mut self, host: u32, bytes: u64) {
+        if let Some((_, _, n)) = self.hosts.get_mut(&host).and_then(|h| h.ordered.q.back_mut()).and_then(|w| w.broadcast.as_mut()) {
+            *n = bytes;
+        }
     }
 
     /// Da al canal de `host` lo que quepa de sus colas; si queda algo, pide aviso para seguir cuando
@@ -581,6 +597,7 @@ impl Processes {
         }
         for id in self.accounts.take_culprits() {
             // Lo suyo no se entrega, aunque ya no exista.
+            self.coord.forget_sender(id);
             for (&to, h) in self.hosts.iter_mut() {
                 for (page, doc, ctx, bytes) in h.ordered.forget_sender(id) {
                     self.coord.returned(Client { host: to, page, doc, ctx }, bytes);

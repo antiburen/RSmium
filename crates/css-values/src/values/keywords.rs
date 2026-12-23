@@ -36,7 +36,7 @@ pub(crate) use keywords;
 keywords! {
     Position {
         Static = "static", Relative = "relative", Absolute = "absolute", Fixed = "fixed",
-        Sticky = "sticky" | "-webkit-sticky",
+        Sticky = "sticky",
     }
     Float { None = "none", Left = "left", Right = "right", InlineStart = "inline-start",
         InlineEnd = "inline-end" }
@@ -54,14 +54,14 @@ keywords! {
     TextOrientation { Mixed = "mixed", Upright = "upright",
         Sideways = "sideways" | "sideways-right" }
     UnicodeBidi { Normal = "normal", Embed = "embed", Isolate = "isolate" | "-webkit-isolate",
-        BidiOverride = "bidi-override", IsolateOverride = "isolate-override",
+        BidiOverride = "bidi-override", IsolateOverride = "isolate-override" | "-webkit-isolate-override",
         Plaintext = "plaintext" | "-webkit-plaintext" }
     /// Las variantes `Webkit*` alinean tambien los hijos en bloque, como `<center>`.
     TextAlign { Start = "start" | "-webkit-auto", End = "end", Left = "left", Right = "right",
         Center = "center", Justify = "justify",
         MatchParent = "match-parent" | "-webkit-match-parent",
         WebkitLeft = "-webkit-left", WebkitRight = "-webkit-right",
-        WebkitCenter = "-webkit-center" | "-moz-center" }
+        WebkitCenter = "-webkit-center" }
     TextAlignLast { Auto = "auto", Start = "start", End = "end", Left = "left", Right = "right",
         Center = "center", Justify = "justify" }
     TextTransform { None = "none", Capitalize = "capitalize", Uppercase = "uppercase",
@@ -119,8 +119,11 @@ keywords! {
         VisibleFill = "visiblefill", VisibleStroke = "visiblestroke", Visible = "visible",
         Painted = "painted", Fill = "fill", Stroke = "stroke", BoundingBox = "bounding-box",
         All = "all" }
-    UserSelect { Auto = "auto", None = "none" | "-moz-none", Text = "text", All = "all",
-        Contain = "contain" }
+    /// En Windows no cambia nada, tampoco en Chrome.
+    FontSmoothing { Auto = "auto", None = "none", Antialiased = "antialiased",
+        SubpixelAntialiased = "subpixel-antialiased" }
+    MaskType { Luminance = "luminance", Alpha = "alpha" }
+    UserSelect { Auto = "auto", None = "none", Text = "text", All = "all" }
     Resize { None = "none", Both = "both", Horizontal = "horizontal", Vertical = "vertical",
         Block = "block", Inline = "inline" }
     /// Los nombres de control heredados equivalen a `auto`.
@@ -134,7 +137,7 @@ keywords! {
     FontVariantCaps { Normal = "normal", SmallCaps = "small-caps", AllSmallCaps = "all-small-caps",
         PetiteCaps = "petite-caps", AllPetiteCaps = "all-petite-caps", Unicase = "unicase",
         TitlingCaps = "titling-caps" }
-    ImageRendering { Auto = "auto" | "optimizespeed" | "optimizequality", Smooth = "smooth",
+    ImageRendering { Auto = "auto", Smooth = "smooth",
         CrispEdges = "crisp-edges" | "-webkit-optimize-contrast", Pixelated = "pixelated" }
     TextDecorationStyle { Solid = "solid", Double = "double", Dotted = "dotted",
         Dashed = "dashed", Wavy = "wavy" }

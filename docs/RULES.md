@@ -63,7 +63,8 @@ Chromium is a reference for architecture and behavior, never a dependency.
    work (steps, iterations, messages); tests wait for an event or a condition, not for some time to pass. If a
    clock is needed, the timeout is generous (tens of seconds; raising it is declared as rule 8 says) and does not
    change what the test
-   proves: it checks the result, not how fast it arrives. A flaky test (`cargo x probar` marks it
+   proves: it checks the result, not how fast it arrives. `cargo x vigilar-pruebas` flags a new assertion that asks
+   the wall clock for less than 60 s (`reloj-como-prueba`). A flaky test (`cargo x probar` marks it
    INESTABLE when it reruns it alone) is a bug that gets fixed, never ignored or retried.
 10. **Every change stays within its scope.** Many agents work at the same time on copies of the same code: a
    sweeping change collides with all of them. Without an explicit assignment from the coordinator, nothing is run

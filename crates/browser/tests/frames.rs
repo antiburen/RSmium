@@ -130,15 +130,23 @@ fn net() -> NetContext {
 }
 
 fn processes(entry: &str, env: Vec<(OsString, OsString)>) -> Processes {
-    // Los plazos cortos de cuelgue son para los renderers hostiles, que lo provocan a proposito. A
-    // uno de verdad, con el equipo saturado, le pasan mas de 3 s sin contestar (o 6 sin saludar) y
-    // se le mataba: su marco quedaba vacio y la pagina no terminaba.
-    let hang = if entry == "engine_child_entry" { 60 } else { 3 };
+    // El tope de espera a un proceso que no gasta CPU antes de matarlo: corto para los marcos
+    // hostiles que duermen para siempre, que solo se cierran en el, y sin alcance para el que gira,
+    // que tiene que cerrarse por la CPU que gasta.
+    let cap = match env.iter().find(|(k, _)| k == "RSM_HOSTIL").and_then(|(_, v)| v.to_str()) {
+        Some("colgado" | "parpadeo" | "esperando") => 8,
+        Some("bucle") => 3600,
+        _ => 60,
+    };
+    // Plazo corto tras una pulsacion solo para la pestana que deja de contestar a ella.
+    let quick = env.iter().any(|(k, v)| k == "RSM_HOSTIL" && v.to_str().is_some_and(|v| v.starts_with("pestana_colgada")));
     let cfg = HostConfig {
         launch_args: [entry, "--exact", "--test-threads=1", "-q"].iter().map(Into::into).collect(),
         launch_env: env,
         ping_interval: Duration::from_millis(300),
-        hang_timeout: Duration::from_secs(hang),
+        hang_timeout: Duration::from_secs(3),
+        hang_cap: Duration::from_secs(cap),
+        input_hang_timeout: Duration::from_secs(if quick { 1 } else { 15 }),
         log_console: true,
         gpu: gpu_on(),
         ..HostConfig::default()
@@ -316,6 +324,34 @@ fn messages_sent_before_leaving_arrive() {
     let mut seen = Seen::default();
     wait_title(&mut p, &mut seen, "antes:");
     assert_eq!(seen.title(), "antes:5000");
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+}
+
+/// Lo que aun espera su turno en quien lo manda llega aunque el navegador quite entretanto su
+/// documento: la pagina quita el marco cuando lleva recibida mas de una ventana de lo suyo.
+#[test]
+fn held_messages_arrive_after_their_frame_is_removed() {
+    let (a, b) = (Site::start("127.0.0.1"), Site::start("127.0.0.2"));
+    b.page("/hijo", "<!DOCTYPE html><script>for (let i = 0; i < 2000; i++) parent.postMessage(i, '*');</script>");
+    a.page(
+        "/",
+        &format!(
+            "<!DOCTYPE html><title>esperando</title><iframe src='{}'></iframe><script>
+            let n = 0;
+            onmessage = e => {{
+              if (e.data !== n) return;
+              if (++n === 1100) document.querySelector('iframe').remove();
+              if (n === 2000) document.title = 'todos, marcos:' + frames.length;
+            }};
+            </script>",
+            b.url("/hijo")
+        ),
+    );
+    let mut p = processes("engine_child_entry", vec![]);
+    load(&mut p, &net(), &a.url("/"));
+    let mut seen = Seen::default();
+    wait_title(&mut p, &mut seen, "todos");
+    assert_eq!(seen.title(), "todos, marcos:0");
     assert!(p.violations.is_empty(), "{:?}", p.violations);
 }
 
@@ -991,6 +1027,31 @@ fn pending_port_messages_cross_processes_with_the_port() {
     assert!(p.violations.is_empty(), "{:?}", p.violations);
 }
 
+/// Un `ReadableStream` transferido a un marco de otro sitio y devuelto por el: es como hablan los
+/// reproductores con sus marcos.
+#[test]
+fn streams_are_transferred_to_a_frame_in_another_process_and_back() {
+    let (a, b) = (Site::start("127.0.0.1"), Site::start("127.0.0.2"));
+    b.page("/eco", "<!DOCTYPE html><script>onmessage = e => e.source.postMessage(e.data, '*', [e.data]);</script>");
+    a.page(
+        "/",
+        &format!(
+            "<!DOCTYPE html><title>espera</title><iframe id=f src='{}'></iframe><script>
+            onmessage = async e => {{ const r = e.data.getReader(), x = await r.read(), y = await r.read(), z = await r.read(); document.title = [x.value, y.value, z.done].join(); }};
+            f.onload = () => {{ const s = new ReadableStream({{ start(c) {{ c.enqueue('uno'); c.enqueue('dos'); c.close(); }} }}); f.contentWindow.postMessage(s, '*', [s]); }};
+            </script>",
+            b.url("/eco")
+        ),
+    );
+    let mut p = processes("engine_child_entry", vec![]);
+    let mut seen = Seen::default();
+    let page = load(&mut p, &net(), &a.url("/"));
+    pump_progress(&mut p, &mut seen, page, Duration::from_secs(30), |_, s| s.title().contains(','));
+    assert_eq!(seen.title(), "uno,dos,true", "{:#?}", p.console(page));
+    assert_eq!(p.process_count(), 2);
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+}
+
 /// Los workers de los marcos que comparten proceso con su pagina cuentan para el mismo limite.
 #[test]
 fn workers_in_frames_count_for_their_page() {
@@ -1180,6 +1241,10 @@ fn hostile_main() -> ! {
             }
         }
     }
+    // "saluda_tarde": sin turno al arrancar mas que el plazo del saludo (6 s en estas pruebas).
+    if scenario == "saluda_tarde" {
+        std::thread::sleep(Duration::from_secs(9));
+    }
     send(&ToBrowser::Hello { version: rsm_protocol::PROTOCOL_VERSION });
     while let Ok(b) = chan.recv() {
         match ToRenderer::decode(&b) {
@@ -1235,6 +1300,24 @@ fn hostile_main() -> ! {
             allow: String::new(),
             allowfullscreen: false,
         });
+        if scenario == "blob_ajeno" {
+            // Un `blob:` de otro origen (el del marco) con el contenido que quiera.
+            let origin = Url::parse(&target).unwrap().origin().serialize();
+            send(&ToBrowser::FrameNavigate {
+                page,
+                doc,
+                frame: 8,
+                url: format!("blob:{origin}/0000"),
+                srcdoc: Some("<script>console.log('suplantado')</script>".into()),
+                name: "falso".into(),
+                sandbox: 0,
+                referrer_policy: ReferrerPolicy::Default,
+                replace: true,
+                look: Default::default(),
+                allow: String::new(),
+                allowfullscreen: false,
+            });
+        }
         // "hambre...", "parpadeo": el marco no se ve (como el de inicio de sesion de YouTube) y va
         // en segundo plano.
         let hidden = matches!(scenario.as_str(), "hambre" | "hambre_arranque" | "parpadeo");
@@ -1377,11 +1460,35 @@ fn hostile_main() -> ! {
                 }
                 send(&post(page, WindowRef::Parent {}, "*", "sigo aqui"));
             }
+            // "dormido": ni un poco de CPU durante mas que el plazo (como paginando), y despues
+            // contesta. "saluda_tarde" ya lo hizo antes del saludo.
+            "dormido" | "saluda_tarde" => {
+                if scenario == "dormido" {
+                    std::thread::sleep(Duration::from_secs(9));
+                }
+                send(&post(page, WindowRef::Parent {}, "*", "sigo aqui"));
+            }
+            // Un bucle sin fin (el tope solo evita que un proceso suelto gire para siempre).
+            "bucle" => {
+                let end = std::time::Instant::now() + Duration::from_secs(900);
+                while std::time::Instant::now() < end {
+                    std::hint::spin_loop();
+                }
+            }
             "carga_y_cae" => {
                 send(&ToBrowser::LoadStateChanged { page, doc, state: LoadState::Complete, progress: 1.0 });
                 std::process::exit(9);
             }
             "colgado" => std::thread::sleep(Duration::from_secs(120)),
+            // "esperando": no contesta al latido en mas que el tope, pero dice cada poco que
+            // espera algo del navegador (un proceso de GPU que arranca).
+            "esperando" => {
+                for _ in 0..24 {
+                    std::thread::sleep(Duration::from_millis(500));
+                    send(&ToBrowser::Waited {});
+                }
+                send(&post(page, WindowRef::Parent {}, "*", "sigo aqui"));
+            }
             "parpadeo" => std::thread::sleep(Duration::from_secs(120)),
             // "hambre_arranque": solo se prueba el arranque; despues no responde.
             "hambre_arranque" => std::thread::sleep(Duration::from_secs(120)),
@@ -1423,13 +1530,8 @@ fn hostile_main() -> ! {
             // "pestana_colgada": la pestana deja de responder al ocultarla.
             Ok(ToRenderer::Visibility { visible: false, .. }) if scenario == "pestana_colgada" && !framed => hidden_tab = true,
             Ok(ToRenderer::Ping { .. }) if hidden_tab => {}
-            // "pestana_colgada_visible": la pestana, visible, deja de responder desde el segundo latido.
-            Ok(ToRenderer::Ping { seq }) if scenario == "pestana_colgada_visible" && !framed => {
-                if !hidden_tab {
-                    send(&ToBrowser::Pong { seq });
-                }
-                hidden_tab = true;
-            }
+            // "pestana_colgada_visible": la pestana, visible, no confirma la entrada que recibe.
+            Ok(ToRenderer::Ping { .. }) if scenario == "pestana_colgada_visible" && !framed => {}
             // "pestana_ocupada": oculta, encadena tareas largas (8 s: mas que el plazo del vigilante
             // y que lo que tarda en responder un proceso que solo esperaba CPU) en los latidos 1 a 3
             // y despues en uno de cada tres; en los demas responde enseguida.
@@ -1719,6 +1821,49 @@ fn a_frame_starved_of_cpu_is_not_closed() {
     assert_eq!(p.frame_pages(page).len(), 1);
 }
 
+/// El proceso de un marco, el unico al que se sigue mandando latidos, que dice estar esperando
+/// algo del navegador no se cierra aunque pase el tope sin contestar.
+#[test]
+fn a_frame_waiting_for_the_browser_is_not_closed() {
+    let (mut p, page, _a, _b) = hostile("esperando");
+    let mut seen = Seen::default();
+    let said = |p: &Processes| p.console(page).iter().any(|l| l.contains("sigo aqui"));
+    pump(&mut p, &mut seen, Duration::from_secs(600), |p, _| said(p) || frame_lost(p, page));
+    assert!(!frame_lost(&p, page), "{:#?}", p.console(page));
+    assert!(said(&p), "{:#?}", p.console(page));
+    assert_eq!(p.frame_pages(page).len(), 1);
+}
+
+/// Uno que no gasta nada de CPU durante mas que el plazo (sin turno o paginando) y despues
+/// contesta no se cierra: sin preguntar solo se mata al que gasta CPU sin contestar o al que
+/// pasa el tope. Lo mismo al saludar, tambien a la pestana, de la que ademas no se avisa.
+#[test]
+fn a_process_without_any_cpu_for_a_while_is_not_closed() {
+    for scenario in ["dormido", "saluda_tarde"] {
+        let (mut p, page, _a, _b) = hostile(scenario);
+        let mut seen = Seen::default();
+        let said = |p: &Processes| p.console(page).iter().any(|l| l.contains("sigo aqui"));
+        pump(&mut p, &mut seen, Duration::from_secs(600), |p, _| said(p) || frame_lost(p, page));
+        assert!(!frame_lost(&p, page), "{scenario}: {:#?}", p.console(page));
+        assert!(said(&p), "{scenario}: {:#?}", p.console(page));
+        assert_eq!(p.frame_pages(page).len(), 1, "{scenario}");
+        if scenario == "saluda_tarde" {
+            assert!(!seen.events.iter().any(|e| matches!(e, PageEvent::Gone { .. } | PageEvent::Unresponsive { .. })), "{:?}", seen.events);
+        }
+    }
+}
+
+/// Un marco en un bucle se cierra por la CPU que gasta, sin esperar al tope.
+#[test]
+fn a_frame_spinning_in_a_loop_is_closed() {
+    let (mut p, page, _a, _b) = hostile("bucle");
+    let mut seen = Seen::default();
+    let closed = |p: &Processes| p.console(page).iter().any(|l| l.contains(&**rsm_strings::FRAME_HUNG_CLOSED));
+    assert!(pump(&mut p, &mut seen, Duration::from_secs(600), |p, _| closed(p)), "{:#?}", p.console(page));
+    assert!(p.has_page(page) && p.frame_pages(page).is_empty());
+    assert!(!seen.events.iter().any(|e| matches!(e, PageEvent::Gone { .. } | PageEvent::Unresponsive { .. })), "{:?}", seen.events);
+}
+
 /// Lo mismo al arrancar: el proceso del marco no saluda mientras esta en segundo plano. Se le sube
 /// la prioridad en vez de darlo por colgado y, tras el saludo, vuelve a segundo plano.
 #[test]
@@ -1793,45 +1938,48 @@ fn busy_tab(scenario: &str) {
     assert!(pump(&mut p, &mut seen, Duration::from_secs(120), again), "{:#?}", p.console(page));
 }
 
-/// Una pestana oculta que no responde ni con la prioridad devuelta se da por colgada (se avisa) y
-/// vuelve a segundo plano: no se queda con prioridad normal para siempre.
+/// Una pestana oculta que no responde ni con la prioridad devuelta vuelve a segundo plano (no se
+/// queda con prioridad normal para siempre) y de ella no se avisa.
 #[test]
 fn hung_background_tab_goes_back_to_background() {
     let (mut p, page, _a, _b) = hostile("pestana_colgada");
     let mut seen = Seen::default();
+    // Con el renderer ya arrancado (si no, su saludo le devolveria la prioridad). Con el equipo
+    // ocupado puede haber habido ya una subida al arrancar.
+    pump(&mut p, &mut seen, Duration::from_secs(120), |p, _| !p.frame_pages(page).is_empty());
+    let base = p.priority_restores(page);
     p.set_visible(page, false);
-    let hung = |s: &Seen| s.events.iter().any(|e| matches!(e, PageEvent::Unresponsive { hung: true, .. }));
     // Cuando se vio la ultima subida: el plazo empieza de nuevo en ella.
-    let boosted_at = std::cell::Cell::new((0, Instant::now()));
+    let boosted_at = std::cell::Cell::new((base, Instant::now()));
     // La subida ocurrio despues de la ultima mirada que aun no la veia: se cuenta desde esa, para
     // que verla tarde (un equipo cargado) no acorte el plazo medido.
     let looked = std::cell::Cell::new(Instant::now());
-    let done = |p: &Processes, s: &Seen| {
+    let lowered = |p: &Processes, _: &Seen| {
         let n = p.priority_restores(page);
         let before = looked.replace(Instant::now());
         if n != boosted_at.get().0 {
             boosted_at.set((n, before));
         }
-        hung(s)
+        n > base && p.page_in_background(page) == Some(true)
     };
-    assert!(pump_progress(&mut p, &mut seen, page, Duration::from_secs(40), done), "{:?}", seen.events);
-    let since_boost = boosted_at.get().1.elapsed();
-    // Con el equipo ocupado puede haber mas subidas: las de antes de que la pestana dejara de
-    // responder, si tardo en tener CPU para responder a tiempo.
-    assert!(p.priority_restores(page) >= 1);
-    assert_eq!(p.page_in_background(page), Some(true));
+    assert!(pump_progress(&mut p, &mut seen, page, Duration::from_secs(40), lowered), "{:?}", seen.events);
     // El plazo (3 s en estas pruebas) cuenta desde la subida, no desde el latido: se mira con
     // holgura por si la subida se vio tarde.
+    let since_boost = boosted_at.get().1.elapsed();
     assert!(since_boost >= Duration::from_millis(1500), "{since_boost:?}");
+    assert!(!seen.events.iter().any(|e| matches!(e, PageEvent::Unresponsive { .. })), "{:?}", seen.events);
 }
 
-/// Una pestana visible que no responde ya tiene prioridad normal: se da por colgada sin subida.
+/// Una pestana visible que no confirma una pulsacion ya tiene prioridad normal: se avisa sin
+/// subida.
 #[test]
 fn hung_visible_tab_is_not_boosted() {
     let (mut p, page, _a, _b) = hostile("pestana_colgada_visible");
     let mut seen = Seen::default();
+    pump(&mut p, &mut seen, Duration::from_secs(120), |p, _| !p.frame_pages(page).is_empty());
+    click(&mut p, page, 300, 300);
     let hung = |s: &Seen| s.events.iter().any(|e| matches!(e, PageEvent::Unresponsive { hung: true, .. }));
-    assert!(pump(&mut p, &mut seen, Duration::from_secs(40), |_, s| hung(s)), "{:?}", seen.events);
+    assert!(pump(&mut p, &mut seen, Duration::from_secs(120), |_, s| hung(s)), "{:?}", seen.events);
     assert_eq!(p.priority_restores(page), 0);
     assert_eq!(p.page_in_background(page), Some(false));
 }
@@ -2323,5 +2471,79 @@ fn navigation_timing_tells_redirects_and_reloads() {
         p.document_end(page, doc, None);
         let mut seen = Seen::default();
         assert!(pump(&mut p, &mut seen, Duration::from_secs(120), |_, s| s.title() == want), "{:?}", seen.titles);
+    }
+}
+
+/// Lo que escribe `document.write` en un marco en blanco, una URL `javascript:` y un `blob:` de
+/// HTML: corren con el origen de la pagina.
+#[test]
+fn written_javascript_and_blob_frames_run_with_the_pages_origin() {
+    let a = Site::start("127.0.0.1");
+    a.page_with("/ext.js", "Content-Type: text/javascript\r\n", "parent.dicho('externo ' + (parent === top));");
+    a.page(
+        "/",
+        "<!DOCTYPE html><title>espera</title><body><script>
+        let dichos = [];
+        function dicho(x) { dichos.push(x); document.title = dichos.slice().sort().join(' | ') + ' | n=' + dichos.length; }
+        addEventListener('message', e => dicho(e.data + ' visto=' + (e.origin === origin)));
+        const add = (name, src) => { const f = document.createElement('iframe'); f.name = name; if (src !== undefined) f.src = src; document.body.appendChild(f); return f; };
+        const w = add('escrito');
+        const d = w.contentDocument;
+        d.write('<scr' + 'ipt src=\"/ext.js\"></scr' + 'ipt><scr' + 'ipt>parent.dicho(\"escrito \" + (parent === top))</scr' + 'ipt>');
+        d.close();
+        add('js', \"javascript:'<p id=j></p><scr'+'ipt>parent.dicho(\\\\'javascript \\\\' + location.href)</scr'+'ipt>'\").onload = () => dicho('carga js');
+        const html = '<p>blob</p><scr' + 'ipt>parent.postMessage(\"blob \" + location.protocol + \" \" + origin.startsWith(\"http:\"), \"*\")</scr' + 'ipt>';
+        const url = URL.createObjectURL(new Blob([html], { type: 'text/html' }));
+        add('blob', url).onload = () => URL.revokeObjectURL(url);
+        </script>",
+    );
+    let net = net();
+    let mut p = processes("engine_child_entry", vec![]);
+    let mut seen = Seen::default();
+    let page = load(&mut p, &net, &a.url("/"));
+    pump_progress(&mut p, &mut seen, page, Duration::from_secs(40), |_, s| s.title().contains("n=5"));
+    let t = seen.title().to_string();
+    for want in ["blob blob: true visto=true", "escrito true", "externo true", "javascript about:blank", "carga js", "n=5"] {
+        assert!(t.contains(want), "{want}: {t}; consola: {:#?}", p.console(page));
+    }
+    // `load` una sola vez: lo da el navegador, no el cierre del documento escrito.
+    assert_eq!(t.matches("carga js").count(), 1, "{t}");
+    assert!(p.frame_pages(page).iter().any(|f| f.2.starts_with("blob:")), "{:?}", p.frame_pages(page));
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+}
+
+/// Un renderer que pide cargar en un marco un `blob:` de otro origen no consigue ningun
+/// documento: el navegador compara el origen de la URL con el de la pagina.
+#[test]
+fn hostile_renderers_cannot_load_blob_documents_of_another_origin() {
+    let (mut p, page, _a, _b) = hostile("blob_ajeno");
+    let mut seen = Seen::default();
+    assert!(console_has(&mut p, &mut seen, page, "cargado 8"), "{:#?}", p.console(page));
+    // El marco legitimo que pidio a la vez si carga.
+    assert!(pump_progress(&mut p, &mut seen, page, Duration::from_secs(30), |p, _| !p.frame_pages(page).is_empty()));
+    assert!(p.frame_pages(page).iter().all(|f| !f.2.starts_with("blob:")), "{:?}", p.frame_pages(page));
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+}
+
+/// Un marco `blob:` pasa por `frame-src`: `'self'` no lo cubre y `blob:` si.
+#[test]
+fn blob_frames_follow_frame_src() {
+    let a = Site::start("127.0.0.1");
+    let page = "<!DOCTYPE html><title>espera</title><body><script>
+        addEventListener('message', e => { document.title = e.data; });
+        const f = document.createElement('iframe');
+        f.onload = () => setTimeout(() => { if (document.title === 'espera') document.title = 'sin documento'; }, 0);
+        f.src = URL.createObjectURL(new Blob(['<scr' + 'ipt>parent.postMessage(\"cargado\", \"*\")</scr' + 'ipt>'], { type: 'text/html' }));
+        document.body.appendChild(f);
+        </script>";
+    a.page_with("/no", "Content-Security-Policy: frame-src 'self'\r\n", page);
+    a.page_with("/si", "Content-Security-Policy: frame-src blob:\r\n", page);
+    let net = net();
+    for (path, want) in [("/no", "sin documento"), ("/si", "cargado")] {
+        let mut p = processes("engine_child_entry", vec![]);
+        let mut seen = Seen::default();
+        load(&mut p, &net, &a.url(path));
+        wait_title(&mut p, &mut seen, want);
+        assert_eq!(p.frame_pages(1).len(), usize::from(path == "/si"), "{path}: {:#?}", p.console(1));
     }
 }

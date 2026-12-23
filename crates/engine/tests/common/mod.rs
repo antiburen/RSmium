@@ -106,6 +106,10 @@ pub struct Fake {
     pub media_closed: Vec<u32>,
     /// Pantalla completa pedida o dejada: (numero, entrar). La atiende quien use el anfitrion.
     pub fullscreen: Vec<(u32, bool)>,
+    /// Peticiones de bloqueo del puntero: (numero, pedirlo, sin aceleracion).
+    pub pointer_lock: Vec<(u32, bool, bool)>,
+    /// Lo pedido de la ventana flotante: (reproductor, que, ancho, alto del video).
+    pub pip: Vec<(u32, rsm_engine::host::PictureInPictureAsk, u32, u32)>,
     /// Peticiones de claves de acceso de la pagina.
     pub credentials: Vec<rsm_webapi::credentials::CredentialsOp>,
 }
@@ -143,6 +147,12 @@ impl Host for Fake {
     }
     fn fullscreen(&mut self, id: u32, on: bool) {
         self.fullscreen.push((id, on));
+    }
+    fn pointer_lock(&mut self, id: u32, on: bool, unadjusted: bool) {
+        self.pointer_lock.push((id, on, unadjusted));
+    }
+    fn picture_in_picture(&mut self, player: u32, ask: rsm_engine::host::PictureInPictureAsk, width: u32, height: u32) {
+        self.pip.push((player, ask, width, height));
     }
     fn media_open(&mut self, player: u32, url: &str, cors: MediaCors, _mime: &str) {
         self.media_calls.push(player::Call::Open { player, url: url.into(), cors });
@@ -491,6 +501,7 @@ impl Test {
             referrer: String::new(),
             languages: vec!["es-ES".into(), "es".into()],
             cookies_allowed: true,
+            data_blocked: false,
             heap_bytes: 64 << 20,
             // Holgado: un script pesado de una prueba en debug no debe cortarse; las pruebas del plazo
             // ponen el suyo. El plazo cuenta CPU del hilo, no reloj de pared (RULES, regla 9).
@@ -797,3 +808,8 @@ fn test_random(out: &mut [u8], mul: u8, add: u8) {
         *b = (i as u8).wrapping_mul(mul).wrapping_add(add) ^ (n >> (8 * (i % 8))) as u8;
     }
 }
+
+/// Sustituye por chivatos todo lo que la pagina puede sustituir: los metodos y lectores de los
+/// prototipos de fabrica y del DOM, los constructores globales y `Object.prototype`. Cada llamada
+/// o acceso anota su nombre en `seen`.
+pub const TRAPS: &str = include_str!("traps.js");

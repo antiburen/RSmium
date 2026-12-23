@@ -41,7 +41,8 @@ LPAC (`WIN://NOALLAPPPKG` in the token).
 The frame tree of each tab exists only in the browser (`rsm-host`, `frames.rs`). A frame's document is just another page of the
 renderer for its site; the process key is site, profile and, if the frame is cross-site, top-level site. Documents
 without network (`srcdoc`, `data:`) go with whoever wrote them. Every loaded document has its own JavaScript runtime; the initial
-blank document of a frame is another realm of its container's runtime (`rsm-webapi-core/blank.rs`), and each window only
+blank document of a frame is another realm of its container's runtime (created by `rsm-webapi-frames`; the registry of those
+realms is `rsm-webapi-core/blank.rs`), and each window only
 recognizes as its own the objects of its realm.
 
 The browser sets each document's origin, its top-level site and its isolation, and applies the embedding policy
@@ -104,8 +105,8 @@ The browser distributes them (`rsm_host::coord::CoordHub`). The scope is that of
 incognito), partition and origin, which the browser takes from the document; an opaque origin only finds itself. The
 renderer (`rsm-webapi-coord`) only picks channel and request numbers, private to each document or worker, in
 `Broadcast`, `Locks` and `CoordGone` messages. Each message goes out once per receiving client, with the list of its
-channels; what is unacknowledged is capped per client and per process, and above the cap it is dropped for that
-receiver. Whatever a document or a worker held is released when it goes away (navigation, close, terminated worker or
+channels; what is unacknowledged is capped per client and per process, and above the cap it waits in the browser, in
+order; a sender with much waiting is held back by its send window. Whatever a document or a worker held is released when it goes away (navigation, close, terminated worker or
 crashed renderer), and a document with channels or locks does not enter the back/forward cache.
 
 ## Media
@@ -143,8 +144,8 @@ worker --Up::Ws*--> page (dispatches by identifier) --> same as above
 - Connections are opened only by the browser. The renderer picks a connection number per document and asks to open, send,
   close and abort; the browser checks that the page and the document belong to it, validates the URL again (scheme,
   mixed content, banned ports, local network on the resolved IP, cookies with their third-party policy) and enforces the
-  limits (connections per page, per origin and in total, send rate, queues bounded in bytes, and messages of up to 4 MiB over the
-  IPC). Every message coming back carries the document: anything from an earlier one is discarded. Navigating, closing the tab or
+  limits (connections per page, per origin and in total, send rate, queues bounded in bytes, and received messages of up to 128 MiB, in
+  parts over the IPC). Every message coming back carries the document: anything from an earlier one is discarded. Navigating, closing the tab or
   the renderer dying aborts its connections.
 - `rsm_net::ws` is the client (RFC 6455 over HTTP/1.1); `wsframe` holds the frames and messages, pure and tested with
   hostile inputs. A worker asks the page that created it for its connections, as it does with `fetch`.
@@ -209,6 +210,7 @@ page --WebGLRenderingContext (webapi)--> State::apply (webgl) --valid commands--
 | webapi-idb | idb, js, webapi-host, webapi-core | IndexedDB for scripts (`idb.js`) |
 | webapi-media | dom, js, media, webapi-host, webapi-core | `HTMLMediaElement`, text tracks and Media Source Extensions |
 | webapi-crypto | crypto, js, webapi-core | WebCrypto (`crypto.subtle`, `CryptoKey`) |
+| webapi-streams | codec, js, webapi-core | Streams (byte streams and BYOB, pipes, transfer), `TextEncoder`/`DecoderStream`, `CompressionStream` (`streams.js`) |
 | webapi-perf | js, webapi-host, webapi-core | performance timeline: `performance`, `PerformanceObserver` and its entries (navigation, resource, paint, layout shift, long task, user input) |
 | webapi-cssom | css, dom, js, webapi-host, webapi-core | CSSOM: `element.style`, `getComputedStyle`, `CSS`, sheets, rules and `MediaList` |
 | webapi-fonts | js, webapi-host, webapi-core | `document.fonts` (`FontFaceSet`) and `FontFace` |
@@ -217,6 +219,8 @@ page --WebGLRenderingContext (webapi)--> State::apply (webgl) --valid commands--
 | webapi-credentials | codec, js, webapi-host, webapi-core | passkeys (WebAuthn) for scripts: `navigator.credentials`, `PublicKeyCredential`; the browser decides and talks to the authenticator |
 | webapi-dom | dom, html, js, webapi-core | Loose DOM for scripts: `TreeWalker` and `NodeIterator`, HTML and XML serialization, `DOMParser` and `XMLSerializer` |
 | webapi-svg | dom, js, webapi-host, webapi-core | SVG DOM for scripts: geometry, `getCTM`, text metrics and the animated value classes (`svgdom.js`) |
+| webapi-frames | dom, html, js, url, webapi-host, webapi-core | other windows for scripts: `parent`, `top`, `contentWindow`, cross-origin objects, `postMessage`, `window.open`, `opener` and the initial blank document of frames |
+| webapi-fullscreen | dom, js, webapi-core | Fullscreen API for scripts: requests, events and the `webkit` names |
 | webapi | url, dom, html, css, js, webapi-host, webapi-core and the areas | facade: `Window`, worker thread, hook table; re-exports the interface of all of them; geometry, network and storage are provided by the embedder |
 | webgl | - | GLSL ES to HLSL, validated WebGL GL state, commands and messages with the GPU process |
 | webgl-gpu | sys, webgl | WebGL command executor on Direct3D 11 and context server (GPU process) |
@@ -342,7 +346,8 @@ To keep that from collapsing:
 
 ## Testing at scale
 - **Levels:** `humo` (smoke: build everything and run `pruebas/humo.txt`), `afectado` (affected: touched crates and their dependents),
-  `completo` (full: the whole workspace) and `nocturno` (nightly: full, plus external suites with their minimums and budgets).
+  `completo` (full: the whole workspace), `estres` (stress: `rsm-js` with the collector at every safepoint) and
+  `nocturno` (nightly: full, plus external suites with their minimums, budgets and, as a parallel job, `estres`).
 - **Our own runner:** `probar afectado|completo` builds with cargo and runs the test binaries in
   parallel (`--paralelo N`, by default a quarter of the cores, up to 4). Order: what failed recently,
   the touched crates, and the rest from longest to shortest according to the history, so that the work finishes

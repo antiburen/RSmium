@@ -143,6 +143,7 @@ fn samples_to_renderer() -> Vec<ToRenderer> {
         ToRenderer::Input { page: 1, doc: 1, event: InputEvent::Wheel { x: 1, y: 2, dx: 0.0, dy: -1.5, precise: true, mods: mods() } },
         ToRenderer::Input { page: 1, doc: 1, event: InputEvent::ImePreedit { text: "ñá".into(), cursor: Some(2) } },
         ToRenderer::Input { page: 1, doc: 1, event: InputEvent::MouseLeave {} },
+        ToRenderer::Input { page: 1, doc: 1, event: InputEvent::MouseMotion { dx: -7, dy: 3, buttons: 1, mods: mods() } },
         ToRenderer::Resize { page: 1, width: 10, height: 20, scale: 2.0 },
         ToRenderer::Visibility { page: 1, visible: false },
         ToRenderer::Find { page: 1, find_id: 3, text: "hola".into(), forward: true, match_case: false, find_next: true },
@@ -198,6 +199,7 @@ fn samples_to_renderer() -> Vec<ToRenderer> {
             notifications: Some(true),
             clipboard_read: Some(false),
             cross_origin_isolated: true,
+            data_blocked: true,
             features: frame_features::FULLSCREEN,
         },
         ToRenderer::FrameContext {
@@ -213,6 +215,8 @@ fn samples_to_renderer() -> Vec<ToRenderer> {
             look: FrameLook { no_scrollbars: true, margin: (Some(0), None) },
         },
         ToRenderer::Fullscreen { page: 1, doc: 2, request: 3, on: true },
+        ToRenderer::PointerLock { page: 1, doc: 2, request: 3, result: PointerLockResult::Locked },
+        ToRenderer::PictureInPicture { page: 1, doc: 2, player: 3, event: PipEvent::Entered, width: 4, height: 5 },
         ToRenderer::FrameFullscreen { page: 1, doc: 2, frame: 3, on: false },
         ToRenderer::FrameLoaded { page: 1, doc: 2, frame: 3 },
         ToRenderer::FrameMessage {
@@ -232,6 +236,7 @@ fn samples_to_renderer() -> Vec<ToRenderer> {
         ToRenderer::WsOpened { page: 1, doc: 2, socket: 3, protocol: "chat".into(), extensions: "permessage-deflate".into() },
         ToRenderer::WsMessage { page: 1, doc: 2, socket: 3, binary: true, data: Bytes(vec![1, 2, 3]) },
         ToRenderer::WsSent { page: 1, doc: 2, socket: 3, bytes: 99 },
+        ToRenderer::WsPart { page: 1, doc: 2, socket: 3, data: Bytes(vec![4]) },
         ToRenderer::WsFailed { page: 1, doc: 2, socket: 3 },
         ToRenderer::WsClosed { page: 1, doc: 2, socket: 3, code: 1006, reason: "x".into(), clean: false },
         ToRenderer::Broadcast { page: 1, doc: 2, ctx: 3, channels: vec![1, 2], data: Bytes(vec![9]) },
@@ -268,6 +273,7 @@ fn samples_to_browser() -> Vec<ToBrowser> {
     vec![
         ToBrowser::Hello { version: PROTOCOL_VERSION },
         ToBrowser::Pong { seq: 5 },
+        ToBrowser::Waited {},
         ToBrowser::FrameReady { page: 1, doc: 1, surface: 2, buffer: 0, seq: 1, damage: vec![Rect::new(0, 0, 10, 10)] },
         ToBrowser::TitleChanged { page: 1, doc: 2, title: "Titulo".into() },
         ToBrowser::FaviconChanged { page: 1, doc: 2, width: 2, height: 1, rgba: Bytes(vec![0; 8]) },
@@ -297,6 +303,7 @@ fn samples_to_browser() -> Vec<ToBrowser> {
                 link_text: "a".into(),
                 src_url: None,
                 media: MediaKind::None,
+                media_flags: 0,
                 selection: String::new(),
                 editable: false,
                 edit_flags: edit_flags::CAN_COPY,
@@ -358,6 +365,8 @@ fn samples_to_browser() -> Vec<ToBrowser> {
             allowfullscreen: true,
         },
         ToBrowser::Fullscreen { page: 1, doc: 2, request: 3, on: true },
+        ToBrowser::PointerLock { page: 1, doc: 2, request: 3, on: true, unadjusted: false },
+        ToBrowser::PictureInPicture { page: 1, doc: 2, player: 3, ask: PipAsk::Request, width: 4, height: 5 },
         ToBrowser::FrameFullscreen { page: 1, doc: 2, frame: 3, on: true },
         ToBrowser::FrameDetach { page: 1, doc: 2, frame: 3 },
         ToBrowser::FramePlacements {
@@ -372,6 +381,8 @@ fn samples_to_browser() -> Vec<ToBrowser> {
         ToBrowser::PostMessage { page: 1, doc: 2, target: WindowRef::Parent {}, target_origin: "*".into(), data: Bytes(vec![7; 16]), ports: vec![(3, 4)] },
         ToBrowser::PortMessage { page: 1, doc: 2, port: 3, data: Bytes(vec![0]), ports: vec![(5, 6)] },
         ToBrowser::MessagePart { page: 1, doc: 2, first: false, data: Bytes(vec![5]) },
+        ToBrowser::BodyLater {},
+        ToBrowser::MessageBody { page: 1, doc: 2, data: Bytes(vec![6]) },
         ToBrowser::PortClose { page: 1, doc: 2, port: 3 },
         ToBrowser::FrameRendered { page: 1, doc: 2, frame: 3, rendered: true },
         ToBrowser::Idb { page: 1, doc: 2, ctx: 0, data: Bytes(vec![9; 8]) },
@@ -731,7 +742,7 @@ fn websocket_messages_are_bounded() {
     }
     assert!(close(Some(1000), &"x".repeat(limits::MAX_WS_REASON + 1)).validate().is_err());
     let msg = |n: usize| ToRenderer::WsMessage { page: 1, doc: 1, socket: 1, binary: false, data: Bytes(vec![b'a'; n]) };
-    assert!(msg(limits::MAX_WS_MESSAGE).validate().is_ok() && msg(limits::MAX_WS_MESSAGE + 1).validate().is_err());
+    assert!(msg(limits::MAX_MESSAGE).validate().is_ok() && msg(limits::MAX_MESSAGE + 1).validate().is_err());
 }
 
 /// `BroadcastChannel` y Web Locks: nombres y mensajes acotados, y lo que el estandar no permite

@@ -292,6 +292,27 @@ pub struct ContextMenu {
     pub selection: String,
     pub editable: bool,
     pub flags: EditFlags,
+    pub media: Option<ContextMedia>,
+}
+
+/// El `<video>` o `<audio>` sobre el que se abre el menu.
+#[derive(Debug, Clone, Default)]
+pub struct ContextMedia {
+    pub audio: bool,
+    pub url: Option<String>,
+    pub loops: bool,
+    pub controls: bool,
+    /// Puede ir a la ventana flotante.
+    pub pip: bool,
+    pub in_pip: bool,
+}
+
+/// Lo elegido en ese menu (ver [`crate::Page::media_menu`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaMenuAction {
+    Loop,
+    Controls,
+    PictureInPicture,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -355,6 +376,13 @@ pub enum InputEvent {
         mods: Modifiers,
     },
     MouseLeave,
+    /// Con el puntero bloqueado: cuanto se movio el raton, en px fisicos.
+    MouseMotion {
+        dx: i32,
+        dy: i32,
+        left: bool,
+        mods: Modifiers,
+    },
     /// Muescas; positivo hacia arriba y hacia la izquierda.
     Wheel {
         x: i32,
@@ -580,6 +608,16 @@ pub trait Host {
     fn fullscreen(&mut self, id: u32, on: bool) {
         let _ = (id, on);
     }
+    /// El documento pide algo de la ventana flotante para su reproductor `player`, de tamano
+    /// natural `width` x `height`. Se contesta con [`crate::Page::picture_in_picture`].
+    fn picture_in_picture(&mut self, player: u32, ask: PictureInPictureAsk, width: u32, height: u32) {
+        let _ = (player, ask, width, height);
+    }
+    /// El documento pide bloquear el puntero (`on`; `unadjusted`: sin la aceleracion del
+    /// sistema) o soltarlo. Se responde con [`crate::Page::pointer_lock_reply`].
+    fn pointer_lock(&mut self, id: u32, on: bool, unadjusted: bool) {
+        let _ = (id, on, unadjusted);
+    }
     /// El documento saco de la pantalla completa el elemento del marco `frame`.
     fn frame_fullscreen_exit(&mut self, frame: u32) {
         let _ = frame;
@@ -667,11 +705,36 @@ pub enum ScriptDialog<'a> {
     Prompt(&'a str),
 }
 
+/// Lo que un documento pide de la ventana flotante: cerrarla, abrirla para un video o decir
+/// que este cambio.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PictureInPictureAsk {
+    Exit,
+    Request,
+    Update,
+}
+
+/// Lo que el anfitrion cuenta de la ventana flotante: negada, abierta, con otro tamano, cerrada
+/// (con `Closed`, ademas, el usuario quiere el video parado) o su boton de reproducir y parar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PictureInPictureEvent {
+    Refused,
+    Entered,
+    Resized,
+    Left,
+    Closed,
+    Toggle,
+}
+
 /// Servicios que los scripts necesitan con respuesta inmediata. El motor los llama mientras
 /// corre un script, asi que no pueden esperar al proceso navegador: quien los implementa
 /// responde con lo que ya tiene (una cache que el navegador valida y corrige despues). Salvo
 /// [`ScriptServices::dialog`], que espera al usuario como manda HTML.
 pub trait ScriptServices {
+    /// `document.pictureInPictureEnabled`: el documento puede pedir la ventana flotante.
+    fn picture_in_picture_allowed(&mut self) -> bool {
+        true
+    }
     /// `alert`, `confirm` o `prompt`: no vuelve hasta que el usuario (o el navegador) contesta.
     /// `Some` si se acepto (con lo escrito, en `prompt`); `None` si se cancelo o no se muestra.
     fn dialog(&mut self, kind: ScriptDialog<'_>, message: &str) -> Option<String> {
@@ -782,6 +845,8 @@ pub struct ScriptOptions {
     /// Idiomas que el usuario expone, el preferido primero.
     pub languages: Vec<String>,
     pub cookies_allowed: bool,
+    /// El usuario bloqueo las cookies y datos del sitio: IndexedDB y Cache fallan.
+    pub data_blocked: bool,
     /// Bytes maximos del heap de JavaScript de la pagina.
     pub heap_bytes: usize,
     /// Tiempo maximo de una tarea; al superarlo el script se corta.

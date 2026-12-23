@@ -6,6 +6,7 @@ ClientHints:: fn ua_data(self, platform_version: &str) -> rsm_webapi::UaData
 FetchRequest:: fn get(url: &str, destination: Destination) -> FetchRequest
 FontReplies:: fn deliver(&self, file: u32, shared: Option<(u64, u64)>)
 GlLink:: fn backend(self: &Arc<Self>, page: PageId, doc: DocumentId) -> Box<dyn rsm_webapi::WebGlBackend>
+GlLink:: fn page_backend(self: &Arc<Self>, page: PageId, doc: DocumentId) -> Box<dyn rsm_webapi::WebGlBackend>
 GlLink:: fn probe_foreign_videos(&self, page: PageId, doc: DocumentId, until_found: bool, after: u32)
 GlLink:: fn supported(&self, page: PageId, doc: DocumentId) -> bool
 GlLink:: fn video_pixels(&self, page: PageId, doc: DocumentId, player: u32) -> Option<(u32, u32, Vec<u8>)>
@@ -103,6 +104,8 @@ renderer::engine: EngineHost: fn navigate(&mut self, req: NavigationRequest)
 renderer::engine: EngineHost: fn navigate_frame(&mut self, window: Option<rsm_protocol::WindowRef>, name: &str, req: NavigationRequest)
 renderer::engine: EngineHost: fn net_read(&mut self, id: RequestId, bytes: usize)
 renderer::engine: EngineHost: fn page(&self) -> PageId
+renderer::engine: EngineHost: fn picture_in_picture(&mut self, player: PlayerId, ask: rsm_protocol::PipAsk, width: u32, height: u32)
+renderer::engine: EngineHost: fn pointer_lock(&mut self, id: u32, on: bool, unadjusted: bool)
 renderer::engine: EngineHost: fn port_close(&mut self, port: u64)
 renderer::engine: EngineHost: fn port_message(&mut self, port: u64, data: Vec<u8>, ports: Vec<(u64, u64)>)
 renderer::engine: EngineHost: fn post_message(&mut self, target: rsm_protocol::WindowRef, target_origin: &str, data: Vec<u8>, ports: Vec<(u64, u64)>)
@@ -186,12 +189,16 @@ renderer::engine: PageEngine: fn frame_message(&mut self, host: &mut dyn EngineH
 renderer::engine: PageEngine: fn frame_tree(&mut self, host: &mut dyn EngineHost, tree: rsm_engine::host::FrameTree)
 renderer::engine: PageEngine: fn freeze(&mut self, host: &mut dyn EngineHost) -> bool
 renderer::engine: PageEngine: fn fullscreen_reply(&mut self, host: &mut dyn EngineHost, id: u32, on: bool)
+renderer::engine: PageEngine: fn gpu_ready(&mut self, host: &mut dyn EngineHost)
 renderer::engine: PageEngine: fn idb_message(&mut self, host: &mut dyn EngineHost, ctx: u32, data: &[u8])
 renderer::engine: PageEngine: fn input(&mut self, host: &mut dyn EngineHost, event: &InputEvent)
 renderer::engine: PageEngine: fn load_document(&mut self, host: &mut dyn EngineHost, doc: DocumentId, response: &ResponseHead, secure_context: bool)
 renderer::engine: PageEngine: fn media_event(&mut self, host: &mut dyn EngineHost, player: PlayerId, event: MediaEvent)
+renderer::engine: PageEngine: fn media_menu(&mut self, host: &mut dyn EngineHost, action: MediaMenuAction)
 renderer::engine: PageEngine: fn memory_bytes(&self) -> usize
 renderer::engine: PageEngine: fn permission_reply(&mut self, host: &mut dyn EngineHost, id: RequestId, granted: Option<bool>)
+renderer::engine: PageEngine: fn picture_in_picture(&mut self, host: &mut dyn EngineHost, player: PlayerId, event: rsm_protocol::PipEvent, width: u32, height: u32)
+renderer::engine: PageEngine: fn pointer_lock_reply(&mut self, host: &mut dyn EngineHost, id: u32, result: u8)
 renderer::engine: PageEngine: fn port_message(&mut self, host: &mut dyn EngineHost, port: u64, data: &[u8], ports: &[(u64, u64)])
 renderer::engine: PageEngine: fn resize(&mut self, host: &mut dyn EngineHost, width: u32, height: u32, scale: f32)
 renderer::engine: PageEngine: fn resource_timing(&mut self, host: &mut dyn EngineHost, id: RequestId, timing: Option<&rsm_protocol::ResourceTiming>, body: Option<&rsm_protocol::BodyTiming>)
@@ -221,6 +228,7 @@ renderer::engine: ScriptContext.clipboard_read: Option<bool>
 renderer::engine: ScriptContext.cookies: String
 renderer::engine: ScriptContext.cookies_allowed: bool
 renderer::engine: ScriptContext.cross_origin_isolated: bool
+renderer::engine: ScriptContext.data_blocked: bool
 renderer::engine: ScriptContext.doc: DocumentId
 renderer::engine: ScriptContext.enabled: bool
 renderer::engine: ScriptContext.features: u32

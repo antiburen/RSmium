@@ -129,3 +129,105 @@ fn keyframes_one_at_a_time() {
     assert_eq!(parse_keyframe_selector("20%, to"), Some(vec![0.2, 1.0]));
     assert_eq!(parse_keyframe_selector("20"), None);
 }
+
+/// Los nombres de otros motores, como en Chrome 159: ninguno de `-moz-`, y de `-webkit-` solo
+/// los suyos.
+#[test]
+fn prefixed_names_are_the_ones_chrome_accepts() {
+    for name in ["appearance", "box-shadow", "transform", "user-select", "animation", "mask-image", "text-emphasis-color"] {
+        assert!(supports_declaration(&format!("-webkit-{name}"), "initial"), "{name}");
+        assert!(!supports_declaration(&format!("-moz-{name}"), "initial"), "{name}");
+    }
+    for name in [
+        "-webkit-column-rule-color",
+        "-webkit-column-span",
+        "-webkit-font-feature-settings",
+        "-webkit-opacity",
+        "-webkit-writing-mode",
+        "-webkit-border-start",
+        "-webkit-border-after-width",
+        "-webkit-margin-before",
+        "-webkit-logical-height",
+        "-webkit-column-break-inside",
+        "-webkit-line-break",
+        "-webkit-mask-position-x",
+        "-webkit-font-smoothing",
+        "-webkit-text-size-adjust",
+        "text-size-adjust",
+        "-webkit-tap-highlight-color",
+    ] {
+        assert!(supports_declaration(name, "initial"), "{name}");
+    }
+    for name in [
+        "-webkit-backdrop-filter",
+        "-webkit-hyphens",
+        "-webkit-tab-size",
+        "-webkit-transform-box",
+        "-webkit-transition-behavior",
+        "line-clamp",
+        "font-width",
+        "mask-position-x",
+    ] {
+        assert!(!supports_declaration(name, "initial"), "{name}");
+    }
+    for (name, value) in [
+        ("outline", "-webkit-focus-ring-color auto 5px"),
+        ("outline-color", "-webkit-focus-ring-color"),
+        ("font", "-webkit-small-control"),
+        ("unicode-bidi", "-webkit-isolate-override"),
+        ("cursor", "-webkit-image-set(url(a.png) 1x), pointer"),
+        ("background-image", "-webkit-radial-gradient(center, circle cover, red, blue)"),
+        ("background-image", "-webkit-repeating-radial-gradient(red, blue 10px)"),
+        ("background-image", "-webkit-gradient(linear, left top, left bottom, from(red), to(blue))"),
+        ("background-image", "-webkit-gradient(radial, 50% 50%, 0, 50% 50%, 100, from(red), color-stop(20%, blue))"),
+        ("-webkit-font-smoothing", "subpixel-antialiased"),
+        ("width", "-webkit-fill-available"),
+    ] {
+        assert!(supports_declaration(name, value), "{name}: {value}");
+    }
+    for (name, value) in [
+        ("width", "-moz-calc(1px)"),
+        ("width", "-moz-fit-content"),
+        ("flex-basis", "-webkit-max-content"),
+        ("text-align", "-moz-center"),
+        ("user-select", "-moz-none"),
+        ("user-select", "contain"),
+        ("position", "-webkit-sticky"),
+        ("cursor", "hand"),
+        ("image-rendering", "optimizeSpeed"),
+        ("white-space", "-webkit-pre-wrap"),
+        ("background-image", "-moz-linear-gradient(red, blue)"),
+        ("color", "-webkit-focus-ring-color"),
+        ("border-color", "-webkit-focus-ring-color"),
+        ("-webkit-font-smoothing", "grayscale"),
+        ("text-size-adjust", "-5%"),
+    ] {
+        assert!(!supports_declaration(name, value), "{name}: {value}");
+    }
+}
+
+#[test]
+fn rules_with_prefixed_selectors_are_kept_or_dropped_as_in_chrome() {
+    let kept = |css: &str| StyleSheet::parse(css, ParseOptions::default()).rules.iter().any(|r| !matches!(r, CssRule::Unknown { .. }));
+    for css in [
+        "a, ::-webkit-scrollbar-thumb:hover {}",
+        "::-webkit-scrollbar:horizontal:hover {}",
+        "::-webkit-anything:hover {}",
+        "::-webkit-input-placeholder, a {}",
+        "@-webkit-keyframes x { from { top: 0 } }",
+    ] {
+        assert!(kept(css), "{css}");
+    }
+    for css in [
+        "a, ::-moz-selection {}",
+        "a, :-moz-focusring {}",
+        "::-moz-placeholder {}",
+        "a:-moz-read-only {}",
+        ":-moz-any(a) {}",
+        "::-webkit-anything::before {}",
+        "::-webkit-scrollbar:frob {}",
+        "@-moz-keyframes x { from { top: 0 } }",
+    ] {
+        assert!(!kept(css), "{css}");
+    }
+}

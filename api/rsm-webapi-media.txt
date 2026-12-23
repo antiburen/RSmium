@@ -15,24 +15,37 @@ media: struct VideoFrame
 mod capabilities
 mod media
 mod mse
+mod pip
 mod session
 mod texttracks
 mse: fn attach(cx: &Cx, rt: &mut Runtime, url: &str, node: NodeId) -> bool
 mse: fn detach(cx: &Cx, rt: &mut Runtime, node: NodeId)
 mse: fn is_media_source(o: &ObjData) -> bool
 mse: fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()>
+pip: fn document(c: Cls) -> Cls
+pip: fn from_menu(cx: &Cx, n: NodeId)
+pip: fn notice(cx: &Cx, rt: &mut Runtime, n: NodeId, what: PipNotice) -> Res<()>
+pip: fn shadow_root(c: Cls) -> Cls
+pip: fn video(c: Cls) -> Cls
 session: fn navigator_session(cx: &Cx, rt: &mut Runtime, navigator: Value) -> HostResult
 session: fn run_action(cx: &Cx, rt: &mut Runtime, action: &str) -> bool
+texttracks: CueState.choices: Vec<TrackChoice>
 texttracks: CueState.next: Option<f64>
 texttracks: CueState.shown: Vec<ShownCue>
 texttracks: CueState.watch: bool
+texttracks: ShownCue.id: String
 texttracks: ShownCue.settings: vtt::Settings
 texttracks: ShownCue.text: String
+texttracks: TrackChoice.name: String
+texttracks: TrackChoice.showing: bool
+texttracks: fn choose(cx: &Cx, rt: &mut Runtime, media: NodeId, index: Option<usize>) -> Res<()>
 texttracks: fn fetch_data(cx: &Cx, id: RequestId, bytes: &[u8]) -> bool
 texttracks: fn fetch_done(cx: &Cx, rt: &mut Runtime, id: RequestId, ok: bool) -> Res<bool>
 texttracks: fn fetch_head(cx: &Cx, id: RequestId, head: &ResponseHead) -> bool
 texttracks: fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()>
 texttracks: fn track_element(c: Cls) -> Cls
+texttracks: fn track_inserted(cx: &Cx, rt: &mut Runtime, el: NodeId) -> Res<()>
 texttracks: fn update(cx: &Cx, rt: &mut Runtime, media: NodeId, now: Option<f64>, playing: bool) -> Res<CueState>
 texttracks: struct CueState
 texttracks: struct ShownCue
+texttracks: struct TrackChoice

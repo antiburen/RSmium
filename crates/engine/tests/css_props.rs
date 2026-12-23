@@ -229,7 +229,7 @@ fn svg_properties_are_css_properties() {
           (r.style.d = 'path(\"M1 1h2z\")', getComputedStyle(r).d), r.style.cssText].join(';')");
     assert_eq!(
         got,
-        "true;false;true;false;true;true;false;markers stroke;4, 2;path(\"M 1 1 H 3 Z\");paint-order: markers stroke; stroke-dasharray: 4, 2; d: path(\"M 1 1 h 2 Z\");"
+        "true;false;true;false;true;true;true;markers stroke;4, 2;path(\"M 1 1 H 3 Z\");paint-order: markers stroke; stroke-dasharray: 4, 2; d: path(\"M 1 1 h 2 Z\");"
     );
 }
 

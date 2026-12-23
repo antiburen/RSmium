@@ -36,6 +36,8 @@
 
 pub(crate) mod before_unload;
 pub(crate) mod fullscreen;
+pub mod pip;
+pub(crate) mod pointerlock;
 pub(crate) mod ports;
 pub mod storage_access;
 
@@ -129,6 +131,7 @@ pub(crate) struct Node {
     /// Pagina del dialogo abierto.
     pub(crate) dialog: Option<PageId>,
     pub(crate) fullscreen: fullscreen::Tab,
+    pub(crate) pointer_lock: pointerlock::Tab,
     /// El usuario silencio la pestana.
     muted: bool,
     /// Pantalla, area de trabajo y ventana de la pestana (ver `ToRenderer::Screen`).
@@ -150,7 +153,18 @@ pub(crate) enum FrameEv {
 pub(crate) enum Source {
     Blank,
     Srcdoc(String),
-    Net { url: Url, method: String, body: Option<Vec<u8>>, content_type: Option<String>, check: Option<rsm_net::RedirectCheck> },
+    /// Una URL `blob:` del origen de la pagina, con su contenido (que vive en su renderer).
+    Blob {
+        url: Url,
+        text: String,
+    },
+    Net {
+        url: Url,
+        method: String,
+        body: Option<Vec<u8>>,
+        content_type: Option<String>,
+        check: Option<rsm_net::RedirectCheck>,
+    },
 }
 
 fn irect(r: &Rect) -> rsm_gfx::IRect {
@@ -258,6 +272,29 @@ fn pump_events(fetch: &mut Fetch, inbox: &crate::inbox::Inbox<HostMsg>, frame: F
             return;
         }
     }
+}
+
+/// A donde va un mensaje de ventana, puerto o `BroadcastChannel`, decidido con el documento que
+/// lo manda aun presente.
+pub(crate) enum Route {
+    /// El destino no esta o el origen no coincide: los datos se descartan.
+    Nowhere,
+    Frame {
+        to: PageId,
+        doc: DocumentId,
+        source: WindowRef,
+        origin: String,
+        ports: Vec<(u64, u64)>,
+    },
+    Port {
+        to: PageId,
+        doc: DocumentId,
+        port: u64,
+        ports: Vec<(u64, u64)>,
+    },
+    Broadcast {
+        targets: Vec<(crate::coord::Client, Vec<u32>)>,
+    },
 }
 
 impl Processes {
@@ -554,6 +591,15 @@ impl Processes {
             self.sync_frame_trees(top);
         }
         let source = match (srcdoc, Url::parse(url)) {
+            // El contenido lo da el renderer, como un `srcdoc`; que la URL sea de la pagina lo
+            // comprueba el navegador con el origen que conoce de ella.
+            (Some(text), Ok(u)) if u.scheme() == "blob" => {
+                if !parent_origin.is_opaque() && u.origin().same_origin(&parent_origin) {
+                    Source::Blob { url: u, text }
+                } else {
+                    Source::Blank
+                }
+            }
             (Some(s), _) => Source::Srcdoc(s),
             (None, Ok(u)) if matches!(u.scheme(), "http" | "https" | "data") => {
                 Source::Net { url: u, method: "GET".into(), body: None, content_type: None, check: None }
@@ -570,6 +616,44 @@ impl Processes {
             self.sync_frame_trees(top);
             self.recompose_all(top, out);
         }
+    }
+
+    /// Los documentos cuyo contenido llega con la peticion (`srcdoc` y `blob:`): del origen y con
+    /// la politica de quien los contiene.
+    fn load_written(&mut self, id: FrameId, url: Url, text: String) {
+        let Some((parent, policy)) = self.frames.get(&id).map(|f| (f.parent, f.referrer_policy)) else { return };
+        let Some(pp) = self.pages.get(&parent) else { return };
+        let Some(pctx) = pp.ctx.as_ref() else { return };
+        // La politica de quien lo escribio rige tambien para el: si no, un `srcdoc` inyectado
+        // serviria para saltarsela.
+        let csp = pp.tree.csp.clone();
+        let head = rsm_protocol::ResponseHead {
+            url: url.as_str().into(),
+            status: 200,
+            status_text: "OK".into(),
+            content_type: "text/html; charset=utf-8".into(),
+            headers: crate::csp::inherited_headers(&csp),
+            kind: rsm_protocol::ResponseKind::Basic,
+            redirected: false,
+        };
+        let isolation = Isolation::frame(&pctx.isolation, &url, &rsm_net::Headers::new());
+        let ctx = DocContext {
+            url,
+            origin: pctx.origin.clone(),
+            top_site: pctx.top_site.clone(),
+            top_origin: pctx.top_origin.clone(),
+            address_space: pctx.address_space,
+            isolation,
+            policy: Default::default(),
+        };
+        let headers = rsm_net::Headers::new();
+        // Ve de quien lo escribio lo que veria otra direccion: su origen, salvo otra politica.
+        let referrer = self.referrer_source(parent).and_then(|u| rsm_net::compute_referrer(Some(&u), &ctx.url, broker::referrer_policy(policy)));
+        let Some((page, doc)) = self.commit_frame(id, ctx, &headers, (head, referrer), (crate::timing::no_timing(), 0), csp, true) else {
+            return self.notify_loaded(id);
+        };
+        self.document_data(page, doc, text.as_bytes());
+        self.document_end(page, doc, None);
     }
 
     /// Bloquea la carga de un marco: queda vacio y la consola de la pestana dice por que.
@@ -618,38 +702,12 @@ impl Processes {
                 self.sync_frame_trees(top);
                 self.notify_loaded(id);
             }
-            Source::Srcdoc(text) => {
-                // La politica de quien lo escribio rige tambien para el: si no, un `srcdoc`
-                // inyectado serviria para saltarsela.
-                let csp = pp.tree.csp.clone();
-                let head = rsm_protocol::ResponseHead {
-                    url: "about:srcdoc".into(),
-                    status: 200,
-                    status_text: "OK".into(),
-                    content_type: "text/html; charset=utf-8".into(),
-                    headers: crate::csp::inherited_headers(&csp),
-                    kind: rsm_protocol::ResponseKind::Basic,
-                    redirected: false,
-                };
-                let url = Url::parse("about:srcdoc").expect("valida");
-                let isolation = Isolation::frame(&pctx.isolation, &url, &rsm_net::Headers::new());
-                let ctx = DocContext {
-                    url,
-                    origin: pctx.origin.clone(),
-                    top_site: pctx.top_site.clone(),
-                    top_origin: pctx.top_origin.clone(),
-                    address_space: pctx.address_space,
-                    isolation,
-                    policy: Default::default(),
-                };
-                let headers = rsm_net::Headers::new();
-                // Ve de quien lo escribio lo que veria otra direccion: su origen, salvo otra politica.
-                let referrer = self.referrer_source(parent).and_then(|u| rsm_net::compute_referrer(Some(&u), &ctx.url, broker::referrer_policy(policy)));
-                let Some((page, doc)) = self.commit_frame(id, ctx, &headers, (head, referrer), (crate::timing::no_timing(), 0), csp, true) else {
-                    return self.notify_loaded(id);
-                };
-                self.document_data(page, doc, text.as_bytes());
-                self.document_end(page, doc, None);
+            Source::Srcdoc(text) => self.load_written(id, Url::parse("about:srcdoc").expect("valida"), text),
+            Source::Blob { url, text } => {
+                if !embed::frame_src_allowed(&pp.tree.csp, &pctx.network_url().unwrap_or_else(|| pctx.url.clone()), &url) {
+                    return self.block_frame(id, url.as_str(), "frame-src");
+                }
+                self.load_written(id, url, text);
             }
             Source::Net { url, method, body, content_type, check } => {
                 let Some(ictx) = self.pages.get(&initiator).and_then(|p| p.ctx.as_ref()) else { return };
@@ -829,14 +887,17 @@ impl Processes {
             seen = Some(p.net.client.cookies().cookie_header(&cc).unwrap_or_default()).filter(|c| c.len() <= limits::MAX_COOKIE_STRING);
         }
         let opaque = p.ctx.as_ref().is_some_and(|c| c.origin.is_opaque());
-        if let ToRenderer::ScriptContext { enabled: e, cookies_allowed, cookies, time_origin_ms, navigation: timing, redirects: hops, .. } = &mut context {
+        if let ToRenderer::ScriptContext { enabled: e, cookies_allowed, data_blocked, cookies, time_origin_ms, navigation: timing, redirects: hops, .. } =
+            &mut context
+        {
             *hops = redirects;
             *time_origin_ms -= navigation.marks.last().map_or(0, |m| i64::from(*m / 10));
             *timing = navigation;
-            *cookies_allowed = enabled && !opaque;
+            *cookies_allowed = enabled && !opaque && !*data_blocked;
             *e = enabled;
             *cookies = seen.filter(|_| *cookies_allowed).unwrap_or_default();
         }
+        self.note_data_blocked(page, &context);
         self.send_page(page, context);
         let name: String = name.chars().take(256).collect();
         self.send_page(page, ToRenderer::FrameContext { page, doc, tab: top, depth, origin, base, sandbox: flags, name, cookies_blocked: third_party, look });
@@ -1088,15 +1149,31 @@ impl Processes {
     /// `postMessage` entre ventanas. El origen que ve el destino es el que el navegador
     /// conoce del remitente, y el destino solo lo recibe si su origen es el exigido.
     pub(crate) fn on_post_message(&mut self, page: PageId, target: &WindowRef, target_origin: &str, data: Bytes, ports: &[(u64, u64)], credit: Option<Credit>) {
-        let Some(to) = self.resolve(page, target) else { return };
+        let route = self.post_route(page, target, target_origin, ports);
+        let Some(sender) = self.pages.get(&page).map(|p| p.host) else { return };
+        self.send_route(sender, route, data, credit);
+    }
+
+    /// Mensaje para un puerto que esta en otra ventana. Solo llega si el navegador dio ese
+    /// puerto (o su par) a `page`.
+    pub(crate) fn on_port_message(&mut self, page: PageId, port: u64, data: Bytes, ports: &[(u64, u64)], credit: Option<Credit>) {
+        let route = self.port_route(page, port, ports);
+        let Some(sender) = self.pages.get(&page).map(|p| p.host) else { return };
+        self.send_route(sender, route, data, credit);
+    }
+
+    /// A donde va un `postMessage` del documento actual de `page`. Los puertos que lleva cambian
+    /// de manos ya.
+    pub(crate) fn post_route(&mut self, page: PageId, target: &WindowRef, target_origin: &str, ports: &[(u64, u64)]) -> Route {
+        let Some(to) = self.resolve(page, target) else { return Route::Nowhere };
         // Si esta en otra ventana, como la conoce el destino.
         let other = self.window_source(page, to);
-        let (Some(from), Some(dest)) = (self.pages.get(&page).and_then(|p| p.ctx.as_ref()), self.pages.get(&to)) else { return };
-        let Some(dctx) = dest.ctx.as_ref() else { return };
+        let (Some(from), Some(dest)) = (self.pages.get(&page).and_then(|p| p.ctx.as_ref()), self.pages.get(&to)) else { return Route::Nowhere };
+        let Some(dctx) = dest.ctx.as_ref() else { return Route::Nowhere };
         if target_origin != "*" {
             let wanted = Url::parse(target_origin).map(|u| u.origin());
             if !wanted.is_ok_and(|o| !o.is_opaque() && o.same_origin(&dctx.origin)) {
-                return;
+                return Route::Nowhere;
             }
         }
         // Como ve el destino a quien se lo envia.
@@ -1115,19 +1192,32 @@ impl Processes {
         // De otra pestana, como la conoce el destino.
         let source = other.unwrap_or(source);
         let (doc, origin) = (dest.doc, from.origin.serialize());
-        let Some(ports) = self.ports.translate(page, to, ports) else { return };
-        let Some(sender_host) = self.pages.get(&page).map(|p| p.host) else { return };
-        self.send_message_from(sender_host, to, data, credit, |data| ToRenderer::FrameMessage { page: to, doc, source, origin, data, ports });
+        let Some(ports) = self.ports.translate(page, to, ports) else { return Route::Nowhere };
+        Route::Frame { to, doc, source, origin, ports }
     }
 
-    /// Mensaje para un puerto que esta en otra ventana. Solo llega si el navegador dio ese
-    /// puerto (o su par) a `page`.
-    pub(crate) fn on_port_message(&mut self, page: PageId, port: u64, data: Bytes, ports: &[(u64, u64)], credit: Option<Credit>) {
-        let Some((to, port)) = self.ports.target(page, port) else { return };
-        let Some(doc) = self.pages.get(&to).map(|p| p.doc) else { return };
-        let Some(ports) = self.ports.translate(page, to, ports) else { return };
-        let Some(sender_host) = self.pages.get(&page).map(|p| p.host) else { return };
-        self.send_message_from(sender_host, to, data, credit, |data| ToRenderer::PortMessage { page: to, doc, port, data, ports });
+    pub(crate) fn port_route(&mut self, page: PageId, port: u64, ports: &[(u64, u64)]) -> Route {
+        let Some((to, port)) = self.ports.target(page, port) else { return Route::Nowhere };
+        let Some(doc) = self.pages.get(&to).map(|p| p.doc) else { return Route::Nowhere };
+        let Some(ports) = self.ports.translate(page, to, ports) else { return Route::Nowhere };
+        Route::Port { to, doc, port, ports }
+    }
+
+    /// Entrega lo que mando el proceso `sender` a donde se decidio.
+    pub(crate) fn send_route(&mut self, sender: u32, route: Route, data: Bytes, credit: Option<Credit>) {
+        match route {
+            Route::Nowhere => {}
+            Route::Frame { to, doc, source, origin, ports } => {
+                self.send_message_from(sender, to, data, credit, |data| ToRenderer::FrameMessage { page: to, doc, source, origin, data, ports });
+            }
+            Route::Port { to, doc, port, ports } => {
+                self.send_message_from(sender, to, data, credit, |data| ToRenderer::PortMessage { page: to, doc, port, data, ports });
+            }
+            Route::Broadcast { targets } => {
+                self.coord.post(sender, targets, data.0, credit.map(|c| std::sync::Arc::new(c) as crate::coord::Held));
+                self.deliver_coord();
+            }
+        }
     }
 
     // ---- sonido ----
@@ -1627,6 +1717,7 @@ impl Processes {
             return false;
         }
         let (pointer, capture, focus) = (t.tree.pointer.unwrap_or(top), t.tree.capture, t.tree.focus.unwrap_or(top));
+        let t_lock = t.tree.pointer_lock.owner;
         let shift = |s: &Self, page: PageId, x: i32, y: i32| s.origin_in_top(page).map_or((x, y), |o| (x - o.0, y - o.1));
         let now = Instant::now();
         let send = |s: &mut Self, page: PageId, event: InputEvent| {
@@ -1649,6 +1740,20 @@ impl Processes {
                 out.push(PageEvent::HoverLink { page: top, url: None });
             }
         };
+        // Con el puntero bloqueado todo el raton es del documento que lo tiene.
+        if let Some(owner) = t_lock
+            && matches!(
+                event,
+                InputEvent::MouseMotion { .. }
+                    | InputEvent::MouseMove { .. }
+                    | InputEvent::MouseDown { .. }
+                    | InputEvent::MouseUp { .. }
+                    | InputEvent::Wheel { .. }
+            )
+        {
+            send(self, owner, event.clone());
+            return true;
+        }
         match event.clone() {
             InputEvent::MouseMove { x, y, buttons, mods } => {
                 let page = capture.unwrap_or_else(|| self.page_at(top, x, y).0);

@@ -54,16 +54,23 @@ pub struct Config {
     pub idle_timeout: Duration,
     pub dns_timeout: Duration,
     pub connect_timeout: Duration,
-    /// Plazo hasta recibir la cabecera de la respuesta.
+    /// Plazo hasta recibir la cabecera de la respuesta, y sin recibir bytes del cuerpo. Chrome no
+    /// pone ninguno (comprobado: a los 35 minutos seguia esperando las dos cosas) y detecta las
+    /// conexiones muertas con el keepalive de TCP, que aqui no hay (la biblioteca estandar no lo
+    /// ofrece): estos plazos, largos, son los que acaban soltandolas.
     pub response_timeout: Duration,
-    /// Plazo maximo sin recibir bytes del cuerpo.
     pub read_timeout: Duration,
-    /// Plazo total por defecto de una peticion.
-    pub total_timeout: Duration,
+    /// Plazo total por defecto de una peticion. Sin el, como Chrome: una descarga lenta, parada
+    /// o en cola no se corta por llevar mucho.
+    pub total_timeout: Option<Duration>,
     /// Plazo del intento de subir a HTTPS una URL `http:` (HTTPS primero): conexion,
     /// negociacion TLS y cabecera de la respuesta. Solo se aplica a ese intento; las
     /// conexiones normales siguen con sus plazos.
     pub https_upgrade_timeout: Duration,
+    /// Bytes recibidos por todos los WebSocket del cliente que se guardan a la vez (mensajes a
+    /// medias y sin entregar): pasado, deja de leer el que tenga sin entregar y falla el que este
+    /// a medias de mas de 1 MiB.
+    pub max_ws_held: usize,
     /// Bytes maximos de un cuerpo ya descomprimido.
     pub max_body_bytes: u64,
     pub memory_cache_bytes: usize,
@@ -83,17 +90,20 @@ impl Default for Config {
             accept_language: "en-US,en;q=0.9".into(),
             incognito: false,
             profile_dir: None,
-            max_workers: 32,
+            // Una peticion que espera ocupa su hilo mientras el servidor quiera: tantos como
+            // conexiones abre Chrome.
+            max_workers: 256,
             max_queued: 4096,
             max_connections_per_host: 6,
             max_idle_connections: 64,
             idle_timeout: Duration::from_secs(90),
             dns_timeout: Duration::from_secs(15),
             connect_timeout: Duration::from_secs(30),
-            response_timeout: Duration::from_secs(60),
-            read_timeout: Duration::from_secs(60),
-            total_timeout: Duration::from_secs(30 * 60),
+            response_timeout: Duration::from_secs(60 * 60),
+            read_timeout: Duration::from_secs(60 * 60),
+            total_timeout: None,
             https_upgrade_timeout: Duration::from_secs(3),
+            max_ws_held: 512 << 20,
             max_body_bytes: 1 << 30,
             memory_cache_bytes: 32 << 20,
             disk_cache_bytes: 256 << 20,
@@ -183,6 +193,7 @@ pub(crate) struct Inner {
     pub hsts: HstsStore,
     pub cache: HttpCache,
     pub pool: Arc<Pool>,
+    pub ws_held: Arc<AtomicUsize>,
     exec: Arc<Executor>,
     /// Hosts para los que el integrador autorizo HTTP sin cifrar.
     pub http_allowed: Mutex<HashSet<String>>,
@@ -313,6 +324,7 @@ impl Client {
                 hsts,
                 cache,
                 pool,
+                ws_held: Default::default(),
                 exec,
                 http_allowed: Mutex::new(HashSet::new()),
                 local_allowed: Mutex::new(HashSet::new()),
@@ -389,5 +401,19 @@ impl Client {
     /// Guarda ya cookies y HSTS en el perfil (no hace nada en incognito).
     pub fn flush(&self) -> Result<(), NetError> {
         self.inner.persist()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Como Chrome: ninguna peticion se corta por llevar mucho, y esperar la cabecera o el cuerpo
+    /// solo tiene el plazo que suelta las conexiones muertas.
+    #[test]
+    fn default_timeouts_do_not_cut_a_stalled_request() {
+        let c = Config::default();
+        assert_eq!(c.total_timeout, None);
+        assert!(c.response_timeout >= Duration::from_secs(3600) && c.read_timeout >= Duration::from_secs(3600));
     }
 }

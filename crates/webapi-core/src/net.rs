@@ -222,9 +222,12 @@ pub(crate) fn extract_body(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<(Vec<u8>,
     if let Some(b) = data::blob_of(cx, rt, v) {
         return Ok((b.bytes.to_vec(), if b.ty.is_empty() { None } else { Some(b.ty) }));
     }
-    data::reject_shared(cx, rt, v, "Failed to read the body")?;
-    if let Some(b) = rt.buffer_bytes(v) {
-        return Ok((b.to_vec(), None));
+    // Como Chrome, que aqui se aparta de Web IDL: de una vista sobre memoria compartida se copian los
+    // bytes, y un `SharedArrayBuffer` a secas es un objeto cualquiera (va como texto).
+    if (!rt.is_shared_source(v) || rt.typed_array_type(v).is_some())
+        && let Some(b) = rt.allow_shared_bytes(v)
+    {
+        return Ok((b.into_owned(), None));
     }
     if let Some(entries) = data::form_data_entries(cx, rt, v) {
         let mut r = [0u8; 12];
@@ -285,7 +288,7 @@ pub struct ResponseData {
 /// puso el navegador (`rsm_cache_wire::MARK_EMBEDDABLE`). Cache Storage las guarda con ella.
 #[doc(hidden)] // interno de rsm-webapi
 pub const SLOT_MARKS: &str = "marks";
-/// Numero de la peticion por la que llega un cuerpo (en la respuesta y en su flujo).
+/// Numero de la peticion por la que llega el cuerpo de una respuesta.
 pub(crate) const SLOT_REQUEST: &str = "netRequest";
 
 /// Las marcas de `from` pasan a su copia.
@@ -412,8 +415,7 @@ fn taken_stream(cx: &Cx, rt: &mut Runtime, this: Value) -> Res<Option<(Value, bo
     if !s.is_object() {
         return Ok(None);
     }
-    let locked = cx.slot_get(rt, s, "reader")?.is_object();
-    let disturbed = cx.slot_get(rt, s, "disturbed")? == Value::TRUE;
+    let (locked, disturbed) = data::stream_usage(cx, rt, s)?;
     Ok(Some((s, locked || disturbed)))
 }
 
@@ -451,13 +453,11 @@ fn consume(cx: &Cx, rt: &mut Runtime, this: Value, how: u8) -> HostResult {
     if let Some((s, _)) = taken {
         // Se lee el flujo entero; el resultado sale como el de una respuesta con esos bytes.
         if how == BOXED {
-            let f = cx.misc(rt, "boxStream");
-            return crate::bind::call(cx, rt, f, Value::UNDEFINED, &[s]);
+            return data::stream_hook(cx, rt, "boxStream", &[s]);
         }
-        let f = cx.misc(rt, "consumeStream");
         let m = rt.string(["text", "arrayBuffer", "json", "blob", "bytes", "formData"][usize::from(how.min(5))])?;
         let h = cx.slot_get(rt, this, "headers")?;
-        return crate::bind::call(cx, rt, f, Value::UNDEFINED, &[s, m, h]);
+        return data::stream_hook(cx, rt, "consumeStream", &[s, m, h]);
     }
     match body {
         Body::None => {
@@ -495,7 +495,7 @@ fn body_mixin(c: Cls) -> Cls {
         .getter("bodyUsed", |cx, rt, call| {
             let d = cx.obj_data(rt, call.this).and_then(|d| body_of(cx, d));
             let s = cx.slot_get(rt, call.this, "stream")?;
-            let disturbed = s.is_object() && cx.slot_get(rt, s, "disturbed")? == Value::TRUE;
+            let disturbed = s.is_object() && data::stream_usage(cx, rt, s)?.1;
             boolean(d.is_some_and(|x| x.1) || disturbed)
         })
         .getter("body", |cx, rt, call| {
@@ -512,9 +512,10 @@ fn body_mixin(c: Cls) -> Cls {
             cx.slot_set(rt, call.this, "stream", s)?;
             cx.slot_set(rt, call.this, "netStream", s)?;
             if matches!(body, Body::Pending) {
+                // Antes de encolar lo que ya habia llegado, para que tambien cuente.
                 let request = cx.slot_get(rt, call.this, SLOT_REQUEST)?;
                 if !request.is_undefined() {
-                    cx.slot_set(rt, s, SLOT_REQUEST, request)?;
+                    data::host_paced(cx, rt, s, request)?;
                 }
             }
             match body {
@@ -686,7 +687,13 @@ fn build_request(cx: &Cx, rt: &mut Runtime, input: Value, init: Value, call_info
                     return Err(cx.type_error(rt, "Failed to construct 'Request': The `duplex` member must be specified for a request with a streaming body"));
                 }
                 req.body = Body::Failed;
-                return finish_request(cx, rt, req, headers, signal, call_info);
+                // `request.body` es el flujo que se dio (Fetch, "extract"): las bibliotecas lo
+                // cancelan para probar si hay cuerpos en flujo (axios, al cargarse).
+                let stream = rt.root(b);
+                let v = finish_request(cx, rt, req, headers, signal, call_info)?;
+                let s = stream.get(rt);
+                cx.slot_set(rt, v, "stream", s)?;
+                return Ok(v);
             }
             let (bytes, ct) = extract_body(cx, rt, b)?;
             if bytes.len() > MAX_BLOB_BYTES {
@@ -1182,7 +1189,7 @@ pub fn on_data(cx: &Cx, rt: &mut Runtime, id: RequestId, bytes: &[u8]) -> Res<()
 
 /// Del cuerpo de la peticion `id` ya se leyeron `position` bytes: avisa al integrador de lo nuevo.
 /// Mientras la pagina no lo lea, no se le entrega mucho mas ([`FetchRequest::paced`]).
-pub(crate) fn note_read(cx: &Cx, id: RequestId, position: usize) {
+fn note_read(cx: &Cx, id: RequestId, position: usize) {
     let n = {
         let mut p = cx.page.borrow_mut();
         let Some(inf) = p.net.inflight.get_mut(&id) else { return };
@@ -1204,7 +1211,7 @@ fn body_wanted(cx: &Cx, id: RequestId) {
 }
 
 /// La pagina cancelo el flujo del cuerpo: si no hay copias que lo esperen, la descarga se corta.
-pub(crate) fn body_cancelled(cx: &Cx, id: RequestId) {
+fn body_cancelled(cx: &Cx, id: RequestId) {
     let alone = cx.page.borrow().net.inflight.get(&id).is_some_and(|i| i.clones.is_empty());
     if alone {
         cx.host().abort_fetch(id);
@@ -1216,10 +1223,6 @@ pub(crate) fn body_cancelled(cx: &Cx, id: RequestId) {
 fn data_for(cx: &Cx, rt: &mut Runtime, id: RequestId, resp: Value, bytes: &[u8]) -> Res<()> {
     let s = net_stream(cx, rt, resp)?;
     if s.is_object() {
-        // Uno cancelado (con una copia que sigue) ya no recibe.
-        if !data::stream_readable(cx, rt, s)? {
-            return Ok(());
-        }
         let ch = data::uint8(cx, rt, bytes)?;
         return data::stream_enqueue(cx, rt, s, ch);
     }
@@ -1574,6 +1577,7 @@ fn xhr_send(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let method = with_xhr(cx, d, |r| r.method.clone()).unwrap_or_default();
     let mut body = None;
     if !call.arg(0).is_nullish() && !matches!(method.as_str(), "GET" | "HEAD") {
+        data::reject_shared(cx, rt, call.arg(0), "Failed to execute 'send' on 'XMLHttpRequest'")?;
         let (b, ct) = extract_body(cx, rt, call.arg(0))?;
         with_xhr(cx, d, |r| {
             if let Some(ct) = ct
@@ -1921,8 +1925,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             }
             if let Some((s, _)) = taken {
                 // Ya se tomo `body` sin leerlo: el flujo se bifurca, como dice el estandar.
-                let f = cx.misc(rt, "tee");
-                let pair = crate::bind::call(cx, rt, f, Value::UNDEFINED, &[s])?;
+                let pair = data::stream_hook(cx, rt, "tee", &[s])?;
                 let (a, b) = (get(cx, rt, pair, "0")?, get(cx, rt, pair, "1")?);
                 cx.slot_set(rt, call.this, "stream", a)?;
                 let rd = with_resp(cx, d, |r| ResponseData {
@@ -2289,6 +2292,20 @@ pub(crate) fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
         let v = rt.get_property(f, name).map_err(|e| cx.jerr(e))?;
         cx.set_misc(rt, name, v);
     }
+    // Lo que cuentan los flujos de los cuerpos (`data::host_paced`); la pagina no ve estas funciones.
+    let c = cx.clone();
+    let taken = rt.new_function("", 2, move |_, call| {
+        let id = call.arg(0).as_number().unwrap_or(0.0) as RequestId;
+        note_read(&c, id, call.arg(1).as_number().unwrap_or(0.0) as usize);
+        UNDEF
+    });
+    cx.set_misc(rt, "netTaken", taken);
+    let c = cx.clone();
+    let cancelled = rt.new_function("", 1, move |_, call| {
+        body_cancelled(&c, call.arg(0).as_number().unwrap_or(0.0) as RequestId);
+        UNDEF
+    });
+    cx.set_misc(rt, "netCancelled", cancelled);
     // `EventSource` crea sus eventos de confianza con esta funcion, que el propio guion retira
     // del global al arrancar.
     let c2 = cx.clone();
@@ -2296,6 +2313,9 @@ pub(crate) fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
         let (cx, target) = (&*c2, call.arg(0));
         let kind = arg_str(cx, rt, call, 1)?;
         let ty = arg_str(cx, rt, call, 2)?;
+        if !events::own_object(cx, rt, target) {
+            return UNDEF;
+        }
         if kind == "message" {
             let (origin, last) = (arg_str(cx, rt, call, 4)?, arg_str(cx, rt, call, 5)?);
             crate::websocket::fire_message(cx, rt, target, &ty, call.arg(3), &origin, &last)?;

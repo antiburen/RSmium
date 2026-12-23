@@ -723,7 +723,7 @@ pub(crate) fn install(cx: &Cx, rt: &mut Runtime) {
         let Some((base, _)) = c.page.borrow().scripts.modules.info.get(&m).cloned() else { return };
         let root = rt.root(meta);
         let Ok(url) = rt.string(base.as_str()) else { return };
-        let _ = rt.set_property(root.get(rt), "url", url);
+        let _ = rt.define_property(root.get(rt), "url", url, true);
         let c2 = c.clone();
         let resolve_fn = rt.new_function("resolve", 1, move |rt, call| {
             let spec = rt.value_to_string(call.arg(0)).map_err(|e| c2.jerr(e))?;
@@ -732,7 +732,7 @@ pub(crate) fn install(cx: &Cx, rt: &mut Runtime) {
                 Err(msg) => Err(rt.new_error(ErrorType::TypeError, &msg)),
             }
         });
-        let _ = rt.set_property(root.get(rt), "resolve", resolve_fn);
+        let _ = rt.define_property(root.get(rt), "resolve", resolve_fn, true);
     });
 }
 

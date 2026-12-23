@@ -16,6 +16,13 @@ que sacan así funciones limpias), y se suelta entero cuando nada lo alcanza. Ha
 Sus métodos y accesores actúan sobre la ventana dueña de su `this`, como en Chrome: YouTube enlaza el `pushState` de un marco en
 blanco al `history` de la página para navegar.
 
+En ese documento en blanco funcionan `document.open()`, `write()` y `close()`: se vacía (con sus oyentes), lo escrito se analiza
+y sus scripts corren en el acto en la ventana del marco (los externos los pide la página), y al cerrar llegan `load` en el marco
+y en su elemento. Un marco con `src="javascript:..."` ejecuta ahí el código, en una tarea, con la CSP de quien lo crea (hace
+falta `'unsafe-inline'`); si devuelve una cadena, es su contenido. Con `sandbox` necesita `allow-scripts` y `allow-same-origin`.
+Un marco con una URL `blob:` de HTML carga como uno `srcdoc`: el navegador solo lo acepta si la URL es del origen de la página, y
+`frame-src 'self'` no la cubre.
+
 `frames[i]`, `frames[nombre]` y `window[nombre]` dan las ventanas de los marcos del documento (el nombre de un marco va antes que
 el `id` de un elemento). Una ventana ajena (cualquier marco que no sea un documento inicial en blanco, también uno del mismo
 origen) y su `location` son los objetos de origen cruzado de la norma: sin prototipo, con los marcos por posición o nombre,
@@ -77,8 +84,8 @@ Pendiente:
 
 No soportado o pendiente:
 - Acceso síncrono a marcos del mismo origen que ya cargaron algo (`srcdoc`, `src` del mismo origen): se ven como de otro origen.
-- El documento inicial en blanco no se pinta (lo que se ve es un `about:blank` vacío aparte), no tiene layout (la geometría da
-  ceros), no descarga nada, no crea workers y `requestAnimationFrame` no avanza en él. Un nodo de una ventana pasa al documento de
+- El documento inicial en blanco no se pinta, ni siquiera lo que se escribe en él (lo que se ve es un `about:blank` vacío
+  aparte), no tiene layout (la geometría da ceros), de la red solo descarga los scripts escritos en él, no crea workers y `requestAnimationFrame` no avanza en él. Un nodo de una ventana pasa al documento de
   otra al insertarlo (`appendChild`, `append`, `adoptNode`...), conservando su objeto, salvo si él o sus descendientes tienen
   oyentes de eventos, raíz de sombra o estado propio fuera del árbol (elementos personalizados, controles de formulario,
   scripts de cualquier espacio de nombres salvo MathML, plantillas y su contenido, marcos, lienzos, vídeo y audio), o si
@@ -91,6 +98,9 @@ No soportado o pendiente:
   cambian de tamaño); si el elemento vuelve después a un documento con layout, no avisa. `IntersectionObserver` no los acepta.
   Los métodos y atributos de la plataforma sí aceptan como `this` objetos de su interfaz de la otra ventana (los atiende la
   ventana dueña del objeto), como en el estándar; sus argumentos tienen que ser de esa misma ventana.
+- `document.write` en un documento ya cargado que no sea el inicial en blanco de un marco (se ignora). Un `on...` puesto antes de
+  `open()` deja de dispararse pero se sigue leyendo. Una URL `javascript:` en un marco que ya muestra otra página no se ejecuta
+  dentro de ella. Los marcos `blob:` que no son `text/html` quedan vacíos.
 - Un marco sin nombre, o con el nombre repetido, visto como `e.source` de su mensaje es otro objeto que el mismo visto por
   posición. `parent.parent` desde tres niveles o más da la ventana superior. Los marcos `loading=lazy` sin cargar no cuentan en
   las ventanas ajenas, ni cambian cómo se encuentra un marco los `window.name` que ponga su documento. `Origin.from` de una

@@ -28,8 +28,8 @@ pub const MAX_NAME: usize = 1024;
 /// Canales abiertos por ventana o worker (el mismo tope que el navegador); los siguientes no
 /// oyen nada.
 pub const MAX_CHANNELS: u32 = 1000;
-/// Bytes de un mensaje ya serializado (el de `postMessage` entre ventanas).
-pub const MAX_MESSAGE: usize = 4 << 20;
+/// Bytes de un mensaje ya serializado: el mismo tope que `postMessage` entre ventanas.
+pub const MAX_MESSAGE: usize = rsm_webapi_core::limits::MAX_WINDOW_MESSAGE;
 /// Novedades que se atienden por tarea.
 const STEPS_PER_TASK: usize = 256;
 /// Novedades sin atender como mucho: el navegador ya limita lo que envia; esto es un tope de
@@ -81,7 +81,7 @@ pub fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
         .eval(
             "(function (install, names, secure) { 'use strict'; const g = globalThis, dp = Object.defineProperty, p = Object.getPrototypeOf(g); if (p === null || p === Object.prototype) return;\
              for (let i = 0; i < names.length; i++) { const n = names[i]; if (!secure && n !== 'BroadcastChannel') continue;\
-               dp(p, n, { get() { const a = install(); return a === undefined ? undefined : a[n]; }, set(v) { dp(g, n, { value: v, writable: true, configurable: true }); }, configurable: true }); }\
+               dp(p, n, { get() { const a = install(); return a === undefined ? undefined : a[n]; }, set(v) { dp(g, n, { __proto__: null, value: v, writable: true, configurable: true }); }, configurable: true }); }\
              if (!secure) return;\
              for (const c of ['Navigator', 'WorkerNavigator']) { const C = g[c]; if (typeof C !== 'function') continue;\
                dp(C.prototype, 'locks', { get() { const a = install(); return a === undefined ? undefined : a.locks; }, enumerable: true, configurable: true }); } })",
@@ -200,9 +200,11 @@ fn ensure(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<Value> {
     for (name, arity, f) in fns {
         let c = cx.clone();
         let v = rt.new_function(name, arity, move |rt, call| f(&c, rt, call));
-        rt.set_property(n, name, v).map_err(|e| cx.jerr(e))?;
+        rt.define_property(n, name, v, false).map_err(|e| cx.jerr(e))?;
     }
-    let api = call(cx, rt, init, Value::UNDEFINED, &[n])?;
+    let originals = cx.misc(rt, "originals");
+    let originals = call(cx, rt, originals, Value::UNDEFINED, &[])?;
+    let api = call(cx, rt, init, Value::UNDEFINED, &[n, originals])?;
     cx.set_misc(rt, "coordApi", api);
     drop(keep);
     Ok(api)

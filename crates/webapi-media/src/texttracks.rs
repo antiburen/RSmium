@@ -66,6 +66,10 @@ struct TrackData {
     label: String,
     language: String,
     mode: Mode,
+    /// Un script ya puso el modo: la seleccion de `default` no lo cambia.
+    configured: bool,
+    /// El elemento de medios cuya lista ya aviso de esta pista (`addtrack`).
+    announced: Option<NodeId>,
     /// Entradas en su orden: antes la que empieza antes, despues la que acaba despues y, si
     /// empatan, la que se anadio antes.
     cues: Vec<u64>,
@@ -100,6 +104,8 @@ struct CueListData {
 /// Una entrada que se ve sobre el video.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ShownCue {
+    /// El identificador, para `::cue(#...)`.
+    pub id: String,
     pub settings: vtt::Settings,
     pub text: String,
 }
@@ -113,6 +119,16 @@ pub struct CueState {
     pub next: Option<f64>,
     /// Hay alguna pista activada: hay que seguir llamando.
     pub watch: bool,
+    /// Las pistas de subtitulos, para el menu de los controles, en el orden de la lista.
+    pub choices: Vec<TrackChoice>,
+}
+
+/// Una pista de subtitulos que se puede elegir.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TrackChoice {
+    /// Su `label` o, sin el, su idioma; vacio si no tiene ninguno.
+    pub name: String,
+    pub showing: bool,
 }
 
 fn data<T: 'static, R>(cx: &Cx, d: u64, f: impl FnOnce(&mut T) -> R) -> Option<R> {
@@ -188,6 +204,8 @@ fn new_track(cx: &Cx, rt: &mut Runtime, el: Option<NodeId>, media: Option<NodeId
         label,
         language,
         mode,
+        configured: false,
+        announced: None,
         cues: Vec::new(),
         active: Vec::new(),
         ready: NONE,
@@ -198,22 +216,82 @@ fn new_track(cx: &Cx, rt: &mut Runtime, el: Option<NodeId>, media: Option<NodeId
     cx.new_obj(rt, c, ObjData::area_new(t))
 }
 
-/// La pista de un `<track>`: siempre la misma. Con `default`, los subtitulos se muestran y el
-/// resto queda oculto.
+/// El modo que pide `default`: los subtitulos se muestran y el resto queda oculto.
+fn default_mode(cx: &Cx, el: NodeId) -> Mode {
+    let d = cx.doc();
+    match domcore::get_attr(&d, el, "default") {
+        Some(_) if matches!(element_kind(&d, el).as_str(), "subtitles" | "captions") => Mode::Showing,
+        Some(_) => Mode::Hidden,
+        None => Mode::Disabled,
+    }
+}
+
+fn media_parent(cx: &Cx, el: NodeId) -> Option<NodeId> {
+    let d = cx.doc();
+    d.get(el).and_then(|n| n.parent()).filter(|p| d.element(*p).is_some_and(|e| e.is_html("audio") || e.is_html("video")))
+}
+
+fn parsing(cx: &Cx) -> bool {
+    cx.page.borrow().ready_state == "loading"
+}
+
+/// `textTracks`: la lista de `media`. Mientras el documento se lee, pedirla ya encola los avisos
+/// de sus pistas, para quien solo pone un escuchador.
+pub(crate) fn text_tracks_of(cx: &Cx, rt: &mut Runtime, media: NodeId) -> HostResult {
+    let list = text_tracks(cx, rt, media)?;
+    if parsing(cx) {
+        let d = this::<ListData>(cx, rt, list)?;
+        list_items(cx, rt, d)?;
+    }
+    Ok(list)
+}
+
+/// Encola `addtrack` en la lista de `media` para la pista `t` (`v`), una vez por elemento.
+fn announce(cx: &Cx, rt: &mut Runtime, media: NodeId, v: Value, t: u64) -> Res<()> {
+    let fresh = data::<TrackData, _>(cx, t, |x| x.announced.replace(media) != Some(media));
+    if fresh == Some(true) {
+        let list = text_tracks(cx, rt, media)?;
+        queue_on(cx, rt, list, "addtrack", Some(v));
+    }
+    Ok(())
+}
+
+/// Un script metio el `<track>` `el`: como en Chrome, su pista entra desactivada y la seleccion
+/// de `default` llega en una tarea posterior; la lista avisa con `addtrack`.
+#[doc(hidden)] // interno de rsm-webapi
+pub fn track_inserted(cx: &Cx, rt: &mut Runtime, el: NodeId) -> Res<()> {
+    let Some(media) = media_parent(cx, el) else { return Ok(()) };
+    let w = cx.wrap(rt, el)?;
+    let fresh = !cx.slot_get(rt, w, "track")?.is_object();
+    let v = element_track(cx, rt, el)?;
+    let t = this::<TrackData>(cx, rt, v)?;
+    announce(cx, rt, media, v, t)?;
+    if fresh && data::<TrackData, _>(cx, t, |x| std::mem::replace(&mut x.mode, Mode::Disabled) != Mode::Disabled) == Some(true) {
+        let keep = rt.root(v);
+        crate::eventloop::queue_task(
+            cx,
+            Box::new(move |cx, rt| {
+                let v = keep.get(rt);
+                let t = this::<TrackData>(cx, rt, v)?;
+                if data::<TrackData, _>(cx, t, |x| x.configured) == Some(false) {
+                    let mode = default_mode(cx, el);
+                    set_mode(cx, rt, t, mode)?;
+                }
+                Ok(())
+            }),
+        );
+    }
+    Ok(())
+}
+
+/// La pista de un `<track>`: siempre la misma.
 fn element_track(cx: &Cx, rt: &mut Runtime, el: NodeId) -> HostResult {
     let w = cx.wrap(rt, el)?;
     let v = cx.slot_get(rt, w, "track")?;
     if v.is_object() {
         return Ok(v);
     }
-    let mode = {
-        let d = cx.doc();
-        match domcore::get_attr(&d, el, "default") {
-            Some(_) if matches!(element_kind(&d, el).as_str(), "subtitles" | "captions") => Mode::Showing,
-            Some(_) => Mode::Hidden,
-            None => Mode::Disabled,
-        }
-    };
+    let mode = default_mode(cx, el);
     let t = new_track(cx, rt, Some(el), None, Default::default(), mode)?;
     cx.slot_set(rt, t, "el", w)?;
     cx.slot_set(rt, w, "track", t)?;
@@ -253,7 +331,16 @@ fn list_items(cx: &Cx, rt: &mut Runtime, d: u64) -> Res<Vec<Value>> {
     };
     let mut out = Vec::with_capacity(els.len() + added.len());
     for el in els {
-        out.push(element_track(cx, rt, el)?);
+        let v = element_track(cx, rt, el)?;
+        // Las del analizador se anuncian como en Chrome: el aviso se encola al meterlas, asi
+        // que solo lo oye quien escucha mientras el documento aun se lee.
+        let t = this::<TrackData>(cx, rt, v)?;
+        if parsing(cx) {
+            announce(cx, rt, media, v, t)?;
+        } else {
+            data::<TrackData, _>(cx, t, |x| x.announced = Some(media));
+        }
+        out.push(v);
     }
     let list = text_tracks(cx, rt, media)?;
     for t in added {
@@ -572,6 +659,74 @@ pub fn fetch_done(cx: &Cx, rt: &mut Runtime, id: RequestId, ok: bool) -> Res<boo
     Ok(true)
 }
 
+// ---- elegir en los controles ----
+
+/// Pistas que ofrece el menu, como mucho.
+const MAX_CHOICES: usize = 64;
+
+fn subtitles(cx: &Cx, el: Option<NodeId>, kind: &str) -> bool {
+    let kind = el.map_or_else(|| kind.to_string(), |el| element_kind(&cx.doc(), el));
+    matches!(kind.as_str(), "subtitles" | "captions")
+}
+
+fn name_of(cx: &Cx, t: u64, el: Option<NodeId>) -> String {
+    let (mut label, language) = match el {
+        Some(el) => {
+            let d = cx.doc();
+            (domcore::get_attr(&d, el, "label").unwrap_or_default(), domcore::get_attr(&d, el, "srclang").unwrap_or_default())
+        }
+        None => data::<TrackData, _>(cx, t, |x| (x.label.clone(), x.language.clone())).unwrap_or_default(),
+    };
+    if label.is_empty() {
+        label = language;
+    }
+    label.chars().take(80).collect()
+}
+
+/// El usuario eligio en los controles de `media` la pista de subtitulos `index` (la cuenta de
+/// [`CueState::choices`]), o ninguna: la elegida se ensena y las que se ensenaban se apagan.
+#[doc(hidden)] // interno de rsm-webapi
+pub fn choose(cx: &Cx, rt: &mut Runtime, media: NodeId, index: Option<usize>) -> Res<()> {
+    let list = text_tracks(cx, rt, media)?;
+    let ld = this::<ListData>(cx, rt, list)?;
+    let mut at = 0;
+    for tv in list_items(cx, rt, ld)? {
+        let t = this::<TrackData>(cx, rt, tv)?;
+        let Some((mode, el, kind)) = data::<TrackData, _>(cx, t, |x| (x.mode, x.el, x.kind.clone())) else { continue };
+        if !subtitles(cx, el, &kind) {
+            continue;
+        }
+        if index == Some(at) {
+            set_mode(cx, rt, t, Mode::Showing)?;
+        } else if mode == Mode::Showing {
+            set_mode(cx, rt, t, Mode::Disabled)?;
+        }
+        at += 1;
+    }
+    Ok(())
+}
+
+/// Cambia el modo de la pista `t`, con su aviso en la lista.
+fn set_mode(cx: &Cx, rt: &mut Runtime, t: u64, mode: Mode) -> Res<()> {
+    let changes = data::<TrackData, _>(cx, t, |x| {
+        x.configured = true;
+        let was = std::mem::replace(&mut x.mode, mode);
+        if mode == Mode::Disabled {
+            x.active.clear();
+        }
+        was != mode
+    });
+    if changes == Some(true) {
+        let media = media_of(cx, t);
+        if let Some(m) = media {
+            let list = text_tracks(cx, rt, m)?;
+            queue_on(cx, rt, list, "change", None);
+        }
+        changed(cx, media);
+    }
+    Ok(())
+}
+
 // ---- que esta activo ----
 
 /// Avanza las pistas del elemento de medios `media` hasta `now` (su posicion, `None` sin datos):
@@ -593,6 +748,9 @@ pub fn update(cx: &Cx, rt: &mut Runtime, media: NodeId, now: Option<f64>, playin
         let Some((mode, cues, old, el, kind)) = data::<TrackData, _>(cx, t, |x| (x.mode, x.cues.clone(), x.active.clone(), x.el, x.kind.clone())) else {
             continue;
         };
+        if state.choices.len() < MAX_CHOICES && subtitles(cx, el, &kind) {
+            state.choices.push(TrackChoice { name: name_of(cx, t, el), showing: mode == Mode::Showing });
+        }
         if mode == Mode::Disabled {
             data::<TrackData, _>(cx, t, |x| x.active.clear());
             continue;
@@ -647,7 +805,7 @@ pub fn update(cx: &Cx, rt: &mut Runtime, media: NodeId, now: Option<f64>, playin
         if mode == Mode::Showing && matches!(kind.as_str(), "subtitles" | "captions") {
             for c in active {
                 let k = key(cx, c);
-                if let Some(s) = data::<CueData, _>(cx, c, |x| ShownCue { settings: x.settings, text: x.text.clone() }) {
+                if let Some(s) = data::<CueData, _>(cx, c, |x| ShownCue { id: x.id.clone(), settings: x.settings, text: x.text.clone() }) {
                     shown.push((k, s));
                 }
             }
@@ -818,21 +976,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
                 let v = to_str(cx, rt, call.arg(0))?;
                 // Un valor que no es de la enumeracion se ignora (atributo de Web IDL).
                 let Some(mode) = Mode::ALL.iter().find(|m| m.1 == v).map(|m| m.0) else { return UNDEF };
-                let changes = data::<TrackData, _>(cx, t, |x| {
-                    let was = std::mem::replace(&mut x.mode, mode);
-                    if mode == Mode::Disabled {
-                        x.active.clear();
-                    }
-                    was != mode
-                });
-                if changes == Some(true) {
-                    let media = media_of(cx, t);
-                    if let Some(m) = media {
-                        let list = text_tracks(cx, rt, m)?;
-                        queue_on(cx, rt, list, "change", None);
-                    }
-                    changed(cx, media);
-                }
+                set_mode(cx, rt, t, mode)?;
                 UNDEF
             },
         )

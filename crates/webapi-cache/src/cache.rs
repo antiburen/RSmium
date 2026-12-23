@@ -138,7 +138,7 @@ pub fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
         .eval(
             "(function (install, names) { 'use strict'; const g = globalThis, dp = Object.defineProperty, p = Object.getPrototypeOf(g); if (p === null || p === Object.prototype) return;\
              for (let i = 0; i < names.length; i++) { const n = names[i];\
-               dp(p, n, { get() { install(); return g[n]; }, set(v) { dp(g, n, { value: v, writable: true, configurable: true, enumerable: n === 'caches' }); },\
+               dp(p, n, { get() { install(); return g[n]; }, set(v) { dp(g, n, { __proto__: null, value: v, writable: true, configurable: true, enumerable: n === 'caches' }); },\
                  enumerable: n === 'caches', configurable: true }); }\
              const nav = g.navigator, np = nav !== null && typeof nav === 'object' ? Object.getPrototypeOf(nav) : null;\
              if (np !== null) dp(np, 'storage', { get() { install(); return Reflect.get(np, 'storage', this); }, enumerable: true, configurable: true }); })",
@@ -168,7 +168,7 @@ fn ensure(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
             Box::new(|cx, _, _| {
                 // El documento inicial en blanco de un marco no tiene canal propio con el navegador.
                 let o = cx.page.borrow().origin();
-                Ok(Value::boolean(!o.is_opaque() && !crate::blank::is_blank_frame(cx)))
+                Ok(Value::boolean(!o.is_opaque() && !crate::blank::is_blank_frame(cx) && !cx.page.borrow().data_blocked))
             }),
         ),
         ("isRequest", 1, Box::new(|cx, rt, call| Ok(Value::boolean(crate::fetchobj::request_parts(cx, rt, call.arg(0))?.is_some())))),
@@ -232,9 +232,11 @@ fn ensure(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
     for (name, arity, f) in fns {
         let c = cx.clone();
         let v = rt.new_function(name, arity, move |rt, call| f(&c, rt, call));
-        rt.set_property(n, name, v).map_err(|e| cx.jerr(e))?;
+        rt.define_property(n, name, v, false).map_err(|e| cx.jerr(e))?;
     }
-    let api = call(cx, rt, init, Value::UNDEFINED, &[n])?;
+    let originals = cx.misc(rt, "originals");
+    let originals = call(cx, rt, originals, Value::UNDEFINED, &[])?;
+    let api = call(cx, rt, init, Value::UNDEFINED, &[n, originals])?;
     for (k, name) in [("receive", "cacheReceive"), ("broken", "cacheBroken")] {
         let v = get(cx, rt, api, k)?;
         cx.set_misc(rt, name, v);

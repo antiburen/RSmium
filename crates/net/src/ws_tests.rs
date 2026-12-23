@@ -434,17 +434,59 @@ fn server_drop_is_abnormal() {
 }
 
 #[test]
+fn large_messages_arrive_whole() {
+    let srv = serve(|mut s| {
+        handshake(&mut s, &Hs::default());
+        // Uno en una sola trama y otro en trozos, los dos de mas de 16 MiB.
+        s.write_all(&frame(fr::OP_BINARY, true, &vec![1; 17 << 20])).unwrap();
+        s.write_all(&frame(fr::OP_BINARY, false, &vec![2; 10 << 20])).unwrap();
+        s.write_all(&frame(fr::OP_CONT, true, &vec![3; 10 << 20])).unwrap();
+        s.write_all(&frame(fr::OP_CLOSE, true, &fr::close_payload(Some(1000), ""))).unwrap();
+        let _ = s.read(&mut [0u8; 64]);
+    });
+    let mut ws = client().websocket(WsRequest::new(srv.url()));
+    let ev = collect(&mut ws);
+    assert!(matches!(&ev[1], WsEvent::Binary(b) if b.len() == 17 << 20 && b.iter().all(|&x| x == 1)));
+    assert!(matches!(&ev[2], WsEvent::Binary(b) if b.len() == 20 << 20 && b[0] == 2 && b[(20 << 20) - 1] == 3));
+    assert_eq!(closed(&ev), (1000, true));
+    srv.finish();
+}
+
+#[test]
+fn partial_messages_share_a_total_budget() {
+    let srv = serve(|mut s| {
+        handshake(&mut s, &Hs::default());
+        // Un mensaje que no acaba: el cliente debe cortar antes de guardarlo todo.
+        let _ = s.write_all(&frame(fr::OP_BINARY, false, &vec![1; 3 << 20]));
+        for _ in 0..8 {
+            if s.write_all(&frame(fr::OP_CONT, false, &vec![1; 1 << 20])).is_err() {
+                break;
+            }
+        }
+        let _ = s.read(&mut [0u8; 64]);
+    });
+    let c = Client::new(Config { incognito: true, max_ws_held: 4 << 20, ..Config::default() }).unwrap();
+    let mut ws = c.websocket(WsRequest::new(srv.url()));
+    let ev = collect(&mut ws);
+    assert!(matches!(ev[1], WsEvent::Error(NetError::Protocol(_))), "{:?}", &ev[1..]);
+    assert_eq!(closed(&ev), (1006, false));
+    assert_eq!(c.inner.ws_held.load(Ordering::Acquire), 0, "lo que guardaba se devuelve");
+    drop(ws);
+    srv.finish();
+}
+
+#[test]
 fn queue_is_bounded_and_messages_checked() {
     let srv = serve(|mut s| {
         // No contesta al apreton de manos: las ordenes se encolan igualmente.
         let _ = s.read(&mut [0u8; 1024]);
     });
     let ws = client().websocket(WsRequest::new(srv.url()));
-    assert_eq!(ws.send_binary(vec![0; MAX_MESSAGE + 1]), Err(SendError::TooBig));
+    assert_eq!(ws.send_binary(vec![0; MAX_QUEUED_OUT + 1]), Err(SendError::TooBig));
     // Sin leer nada del lado del servidor, la cola de salida se llena antes de pasar el tope.
     let mut full = false;
     for _ in 0..8 {
-        if ws.send_binary(vec![0; MAX_MESSAGE]) == Err(SendError::Full) {
+        if ws.send_binary(vec![0; MAX_QUEUED_OUT]) == Err(SendError::Full) {
             full = true;
             break;
         }

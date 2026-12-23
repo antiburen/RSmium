@@ -30,12 +30,14 @@ pub enum PseudoElement {
     FirstLetter,
     Backdrop,
     FileSelectorButton,
+    /// Los subtitulos de un video; con argumento ([`Selector::cue`]), sus trozos.
+    Cue,
     /// Pseudoelemento `::-webkit-*` desconocido: valido, pero no coincide con nada.
     Unknown,
 }
 
 impl PseudoElement {
-    pub const ALL: [PseudoElement; 9] = [
+    pub const ALL: [PseudoElement; 10] = [
         Self::Before,
         Self::After,
         Self::Marker,
@@ -45,6 +47,7 @@ impl PseudoElement {
         Self::FirstLetter,
         Self::Backdrop,
         Self::FileSelectorButton,
+        Self::Cue,
     ];
 
     pub fn name(self) -> &'static str {
@@ -58,6 +61,7 @@ impl PseudoElement {
             Self::FirstLetter => "first-letter",
             Self::Backdrop => "backdrop",
             Self::FileSelectorButton => "file-selector-button",
+            Self::Cue => "cue",
             Self::Unknown => "-webkit-unknown",
         }
     }
@@ -68,9 +72,8 @@ impl PseudoElement {
             return Some(p);
         }
         match &*name {
-            "-webkit-input-placeholder" | "-moz-placeholder" => Some(Self::Placeholder),
+            "-webkit-input-placeholder" => Some(Self::Placeholder),
             "-webkit-file-upload-button" => Some(Self::FileSelectorButton),
-            "-moz-selection" => Some(Self::Selection),
             n if n.starts_with("-webkit-") => Some(Self::Unknown),
             _ => None,
         }
@@ -95,12 +98,12 @@ macro_rules! pseudo_classes {
 }
 
 pseudo_classes! {
-    Hover = "hover", Active = "active", Focus = "focus", FocusVisible = "focus-visible"
-        | "-moz-focusring", FocusWithin = "focus-within", Link = "link", Visited = "visited",
+    Hover = "hover", Active = "active", Focus = "focus", FocusVisible = "focus-visible",
+    FocusWithin = "focus-within", Link = "link", Visited = "visited",
     AnyLink = "any-link" | "-webkit-any-link", Target = "target", Checked = "checked",
     Indeterminate = "indeterminate", Disabled = "disabled", Enabled = "enabled",
-    Required = "required", Optional = "optional", ReadOnly = "read-only" | "-moz-read-only",
-    ReadWrite = "read-write" | "-moz-read-write", PlaceholderShown = "placeholder-shown",
+    Required = "required", Optional = "optional", ReadOnly = "read-only",
+    ReadWrite = "read-write", PlaceholderShown = "placeholder-shown",
     Default = "default", Valid = "valid", Invalid = "invalid", InRange = "in-range",
     OutOfRange = "out-of-range", UserValid = "user-valid", UserInvalid = "user-invalid",
     Root = "root", Empty = "empty", FirstChild = "first-child", LastChild = "last-child",
@@ -108,7 +111,7 @@ pseudo_classes! {
     OnlyOfType = "only-of-type", Scope = "scope", Defined = "defined",
     Fullscreen = "fullscreen" | "-webkit-full-screen", Modal = "modal",
     PopoverOpen = "popover-open", Open = "open", Autofill = "autofill" | "-webkit-autofill",
-    Playing = "playing", Paused = "paused",
+    Playing = "playing", Paused = "paused", PictureInPicture = "picture-in-picture",
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -208,6 +211,8 @@ pub struct Compound {
 pub struct Selector {
     pub compounds: Box<[Compound]>,
     pub pseudo_element: Option<PseudoElement>,
+    /// El argumento de `::cue()`: los compuestos con los que tiene que casar el trozo.
+    pub cue: Option<Rc<[Box<[Simple]>]>>,
     pub specificity: u32,
 }
 
@@ -389,7 +394,17 @@ impl Selector {
         for s in compounds.iter().flat_map(|c| c.parts.iter()) {
             specificity = add_specificity(specificity, s.specificity());
         }
-        Self { compounds: compounds.into(), pseudo_element, specificity }
+        Self { compounds: compounds.into(), pseudo_element, cue: None, specificity }
+    }
+
+    /// Con `arg` como argumento de `::cue()`: suma la especificidad del mayor.
+    fn with_cue(mut self, arg: Option<Rc<[Box<[Simple]>]>>) -> Self {
+        let weigh = |c: &[Simple]| c.iter().fold(0, |s, x| add_specificity(s, x.specificity()));
+        if let Some(most) = arg.iter().flat_map(|l| l.iter()).map(|c| weigh(c)).max() {
+            self.specificity = add_specificity(self.specificity, most);
+        }
+        self.cue = arg;
+        self
     }
 
     /// Especificidad como (ids, clases, tipos).
@@ -410,6 +425,16 @@ impl Selector {
             out.push_str("::");
             out.push_str(p.name());
         }
+        if let Some(list) = &self.cue {
+            out.push('(');
+            for (i, compound) in list.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                compound.iter().for_each(|s| s.write(out));
+            }
+            out.push(')');
+        }
     }
 
     fn write_until_anchor(&self, out: &mut String) {
@@ -428,6 +453,10 @@ impl Selector {
     fn write_compounds(&self, n: usize, out: &mut String) {
         for i in (0..n).rev() {
             let c = &self.compounds[i];
+            // Como en CSSOM, `::before` y no `*::before`.
+            if i == 0 && self.pseudo_element.is_some() && c.parts.iter().all(|p| matches!(p, Simple::Universal)) {
+                continue;
+            }
             let start = out.len();
             for p in c.parts.iter() {
                 p.write(out);
@@ -583,13 +612,15 @@ pub struct SelectorParser<'a> {
     /// Anidamiento dentro de pseudoclases funcionales (ahi no valen `::slotted` ni `::part`).
     depth: u32,
     shadow_tail: Option<(Combinator, Vec<Simple>)>,
+    /// El argumento del `::cue()` que acaba de leerse.
+    cue_arg: Option<Rc<[Box<[Simple]>]>>,
     /// Para `@supports selector()`: sin listas tolerantes ni nombres de otros navegadores.
     strict: bool,
 }
 
 impl<'a> SelectorParser<'a> {
     pub fn new(parent: Option<&'a SelectorList>, nested: bool) -> Self {
-        Self { parent, nested, namespaces: &[], parts: 0, depth: 0, shadow_tail: None, strict: false }
+        Self { parent, nested, namespaces: &[], parts: 0, depth: 0, shadow_tail: None, cue_arg: None, strict: false }
     }
 
     /// Lista de selectores; un solo selector invalido invalida la lista entera.
@@ -674,6 +705,9 @@ impl<'a> SelectorParser<'a> {
             }
             if pe.is_some() {
                 pseudo = pe;
+                if pe == Some(PseudoElement::Unknown) {
+                    Self::states_of_unknown(p)?;
+                }
                 break;
             }
             match Self::combinator(p) {
@@ -688,7 +722,38 @@ impl<'a> SelectorParser<'a> {
             first.combinator = lead.unwrap_or(Combinator::Descendant);
             compounds.insert(0, Compound { parts: Box::new([parent]), combinator: Combinator::Descendant });
         }
-        Some(Selector::new(reverse(compounds), pseudo))
+        Some(Selector::new(reverse(compounds), pseudo).with_cue(self.cue_arg.take()))
+    }
+
+    /// Los estados que Chrome admite tras una parte suya (`::-webkit-scrollbar-thumb:hover`). Las
+    /// que aqui no existen no coinciden con nada, pero no deben anular el resto de la lista.
+    fn states_of_unknown(p: &mut Parser) -> Option<()> {
+        const STATES: [&str; 18] = [
+            "active",
+            "corner-present",
+            "decrement",
+            "disabled",
+            "double-button",
+            "enabled",
+            "end",
+            "focus",
+            "focus-visible",
+            "focus-within",
+            "horizontal",
+            "hover",
+            "increment",
+            "no-button",
+            "single-button",
+            "start",
+            "vertical",
+            "window-inactive",
+        ];
+        while p.peek_raw() == Some(&Token::Colon) {
+            p.next_raw();
+            let Some(Token::Ident(name)) = p.next_raw() else { return None };
+            STATES.contains(&&*lower(name)).then_some(())?;
+        }
+        Some(())
     }
 
     /// Selector relativo de `:has()`.
@@ -792,9 +857,6 @@ impl<'a> SelectorParser<'a> {
                         p.next_raw();
                     }
                     let next = p.next_raw()?;
-                    if self.strict && matches!(next, Token::Ident(n) if lower(n).starts_with("-moz-")) {
-                        return None;
-                    }
                     match next {
                         Token::Ident(name) if !double && lower(name) == "host" => parts.push(Simple::Host(None)),
                         Token::Ident(name) => {
@@ -814,6 +876,21 @@ impl<'a> SelectorParser<'a> {
                         Token::Function(name) if !double => {
                             let mut inner = p.nested();
                             parts.push(self.functional(&lower(name), &mut inner)?);
+                        }
+                        Token::Function(name) if double && self.depth == 0 && lower(name) == "cue" => {
+                            let mut inner = p.nested();
+                            self.depth += 1;
+                            let list = inner.comma_list(|p| {
+                                p.skip_ws();
+                                let (sub, pe, _) = self.compound(p)?;
+                                (pe.is_none() && self.shadow_tail.is_none()).then(|| sub.into_boxed_slice())
+                            });
+                            self.depth -= 1;
+                            let list = list?;
+                            inner.finish()?;
+                            self.cue_arg = Some(list.into());
+                            self.count()?;
+                            return Some((parts, Some(PseudoElement::Cue), refs));
                         }
                         Token::Function(name) if double && self.depth == 0 => {
                             let name = lower(name);
@@ -898,8 +975,8 @@ impl<'a> SelectorParser<'a> {
                 let list = SelectorList(Rc::from(vec![sel]));
                 if name == "host" { Simple::Host(Some(list)) } else { Simple::HostContext(list) }
             }
-            "matches" | "-moz-any" if self.strict => return None,
-            "is" | "matches" | "-webkit-any" | "-moz-any" => Simple::Is(self.forgiving_list(p)?),
+            "matches" if self.strict => return None,
+            "is" | "matches" | "-webkit-any" => Simple::Is(self.forgiving_list(p)?),
             "where" => Simple::Where(self.forgiving_list(p)?),
             "not" => {
                 let list = p.comma_list(|p| self.complex(p, false))?;
@@ -949,9 +1026,13 @@ impl<'a> SelectorParser<'a> {
 /// ni se pintan y los estados que nunca se marcan no cuentan como soportados.
 fn has_effect(selector: &Selector) -> bool {
     use PseudoElement as E;
-    let element = matches!(selector.pseudo_element, None | Some(E::Before | E::After | E::Marker | E::Placeholder | E::Selection));
+    let element = matches!(selector.pseudo_element, None | Some(E::Before | E::After | E::Marker | E::Placeholder | E::Selection | E::Cue));
+    // De un trozo de subtitulo se miran su etiqueta, sus clases, su identificador y sus atributos.
+    let cue = selector.cue.iter().flat_map(|l| l.iter()).flat_map(|c| c.iter());
+    let cue = cue.into_iter().all(|s| matches!(s, Simple::Universal | Simple::Type { .. } | Simple::Class(_) | Simple::Id(_) | Simple::Attr(_)));
     let plain = |l: &SelectorList| l.0.iter().all(|s| s.pseudo_element.is_none() && has_effect(s));
     element
+        && cue
         && selector.compounds.iter().flat_map(|c| c.parts.iter()).all(|part| match part {
             Simple::Pseudo(p) => !matches!(p, PseudoClass::Playing | PseudoClass::Paused),
             Simple::Is(l) | Simple::Where(l) | Simple::Not(l) | Simple::HostContext(l) | Simple::Host(Some(l)) => plain(l),

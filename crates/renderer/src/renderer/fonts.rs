@@ -39,7 +39,7 @@ impl FontReplies {
         self.cv.notify_all();
     }
 
-    fn wait(&self, file: u32) -> Option<FontBytes> {
+    fn wait(&self, file: u32, mut still_waiting: impl FnMut()) -> Option<FontBytes> {
         let deadline = Instant::now() + FONT_TIMEOUT;
         let mut g = self.slots.lock().unwrap_or_else(|p| p.into_inner());
         loop {
@@ -50,7 +50,13 @@ impl FontReplies {
             if now >= deadline {
                 return None;
             }
-            g = self.cv.wait_timeout(g, deadline - now).map(|r| r.0).unwrap_or_else(|p| p.into_inner().0);
+            let (next, slept) = self.cv.wait_timeout(g, (deadline - now).min(super::WAIT_NOTICE)).unwrap_or_else(|p| p.into_inner());
+            g = next;
+            if slept.timed_out() {
+                drop(g);
+                still_waiting();
+                g = self.slots.lock().unwrap_or_else(|p| p.into_inner());
+            }
         }
     }
 }
@@ -87,7 +93,7 @@ impl FontSource for IpcFontSource {
         }
         let _g = self.lock.lock().unwrap_or_else(|p| p.into_inner());
         self.chan.send(&ToBrowser::FontRequest { file }.encode()).ok()?;
-        self.replies.wait(file)
+        self.replies.wait(file, || super::still_waiting(&self.chan))
     }
 
     fn file_name(&self, file: u32) -> String {

@@ -8,6 +8,7 @@ use crate::clipboard::{self, native};
 use rsm_dom::NodeId;
 use rsm_js::{CallInfo, Runtime, Value};
 use rsm_webapi_core::bind::*;
+use rsm_webapi_core::blank::in_realm;
 use rsm_webapi_core::cx::{Cx, Res};
 use rsm_webapi_core::events::{self, Tgt};
 use rsm_webapi_host::host::ClipboardData;
@@ -100,13 +101,22 @@ fn target_ranges(cx: &Rc<Cx>, rt: &mut Runtime, call_: &CallInfo) -> rsm_js::Hos
     rt.array(&ranges).map_err(|e| cx.jerr(e))
 }
 
-/// `editing.js`, cargado una vez.
+/// `editing.js`, cargado una vez en un realm propio: la pagina no alcanza sus prototipos ni, por
+/// tanto, ve lo que hace con ellos. Del DOM solo usa las funciones de `originals.rs`.
 fn api(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<Value> {
-    let loaded = cx.misc(rt, "editApi");
+    // En una ranura del documento: en la ventana en blanco de un marco una raiz no sostendria el
+    // realm retirado.
+    let root = cx.doc().root();
+    let holder = cx.wrap(rt, root)?;
+    let loaded = cx.slot_get(rt, holder, "editApi")?;
     if loaded.is_object() {
         return Ok(loaded);
     }
-    let init = rt.eval(include_str!("editing.js"), "rsm:editing").map_err(|e| cx.jerr(e))?;
+    let Some(realm) = rt.create_realm() else {
+        return Err(cx.type_error(rt, "Too many windows to edit this document."));
+    };
+    let init = in_realm(rt, realm, |rt| rt.eval(include_str!("editing.js"), "rsm:editing")).map_err(|e| cx.jerr(e))?;
+    let keep_init = rt.root(init);
     let natives = rt.object();
     let keep = rt.root(natives);
     let range_at = crate::shadow_selection::raw_get_range_at(cx, rt);
@@ -121,10 +131,26 @@ fn api(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<Value> {
     })?;
     native(cx, rt, natives, "canCopy", 0, |cx, _, _| boolean(rsm_webapi_core::page::transient_activation(cx)))?;
     native(cx, rt, natives, "clipboard", 3, copy)?;
-    let api = call(cx, rt, init, Value::UNDEFINED, &[natives])?;
-    cx.set_misc(rt, "editApi", api);
-    drop(keep);
+    let originals = crate::originals::table(cx, rt)?;
+    let api = call(cx, rt, init, Value::UNDEFINED, &[natives, originals])?;
+    cx.slot_set(rt, holder, "editApi", api)?;
+    // La ventana en blanco de un marco se descarta con el: el realm de edicion, con ella.
+    if cx.page.borrow().frame.depth > 0 {
+        rt.remove_realm(realm);
+    }
+    drop((keep, keep_init));
     Ok(api)
+}
+
+/// Un error nacido en el realm de edicion no sale de el: la pagina recibe uno suyo con su mensaje.
+fn own_error(cx: &Cx, rt: &mut Runtime, e: Value) -> Value {
+    if cx.is_term(e) || rt.realm_of(e).is_none_or(|r| r == rt.current_realm()) {
+        return e;
+    }
+    let keep = rt.root(e);
+    let message = rt.get_property(e, "message").ok().and_then(|m| rt.value_to_string(m).ok()).unwrap_or_default();
+    drop(keep);
+    cx.type_error(rt, &message)
 }
 
 fn run(cx: &Rc<Cx>, rt: &mut Runtime, call_: &CallInfo, name: &str, function: &str) -> rsm_js::HostResult {
@@ -154,7 +180,7 @@ fn run(cx: &Rc<Cx>, rt: &mut Runtime, call_: &CallInfo, name: &str, function: &s
     let f = get(cx, rt, api, function)?;
     let out = call(cx, rt, f, Value::UNDEFINED, &args);
     drop((keep, keep_value));
-    out
+    out.map_err(|e| own_error(cx, rt, e))
 }
 
 /// Lo que el usuario pide cambiar en un editable.
@@ -192,7 +218,7 @@ pub(crate) fn user(cx: &Rc<Cx>, rt: &mut Runtime, edit: &UserEdit) -> Res<()> {
         target = rt.array(&[first, Value::number(f64::from(a.1)), second, Value::number(f64::from(z.1))]).map_err(|e| cx.jerr(e))?;
     }
     let keep_target = rt.root(target);
-    call(cx, rt, f, Value::UNDEFINED, &[kind, data, html, target])?;
+    call(cx, rt, f, Value::UNDEFINED, &[kind, data, html, target]).map_err(|e| own_error(cx, rt, e))?;
     drop((keep_kind, keep_data, keep_html, keep_target));
     Ok(())
 }
@@ -203,7 +229,7 @@ pub(crate) fn compose(cx: &Rc<Cx>, rt: &mut Runtime, value: &str, done: bool) ->
     let f = get(cx, rt, api, "compose")?;
     let value = rt.string(value).map_err(|e| cx.jerr(e))?;
     let keep = rt.root(value);
-    call(cx, rt, f, Value::UNDEFINED, &[value, Value::boolean(done)])?;
+    call(cx, rt, f, Value::UNDEFINED, &[value, Value::boolean(done)]).map_err(|e| own_error(cx, rt, e))?;
     drop(keep);
     Ok(())
 }

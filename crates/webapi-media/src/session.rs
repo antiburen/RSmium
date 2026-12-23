@@ -69,7 +69,7 @@ fn artwork(cx: &Cx, rt: &mut Runtime, dict: Value, what: &str) -> Res<Value> {
         let o = rt.object();
         for (k, v) in [("sizes", text(cx, rt, item, "sizes")?), ("src", url), ("type", text(cx, rt, item, "type")?)] {
             let v = rt.string(&v)?;
-            rt.set_property(o, k, v).map_err(|e| cx.jerr(e))?;
+            rt.define_property(o, k, v, true).map_err(|e| cx.jerr(e))?;
         }
         freeze(cx, rt, o)?;
         out.push(o);
@@ -178,7 +178,7 @@ pub fn run_action(cx: &Cx, rt: &mut Runtime, action: &str) -> bool {
         Box::new(move |cx, rt| {
             let details = rt.object();
             let v = rt.string(name)?;
-            rt.set_property(details, "action", v).map_err(|e| cx.jerr(e))?;
+            rt.define_property(details, "action", v, true).map_err(|e| cx.jerr(e))?;
             let f = f.get(rt);
             crate::bind::call(cx, rt, f, Value::UNDEFINED, &[details]).map(|_| ())
         }),
@@ -241,7 +241,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         |cx, rt, call| {
             metadata(cx, rt, call.this, |_| ())?;
             let dict = rt.object();
-            rt.set_property(dict, "artwork", call.arg(0)).map_err(|e| cx.jerr(e))?;
+            rt.define_property(dict, "artwork", call.arg(0), true).map_err(|e| cx.jerr(e))?;
             let art = artwork(cx, rt, dict, "set the 'artwork' property on 'MediaMetadata'")?;
             cx.slot_set(rt, call.this, "artwork", art)?;
             UNDEF

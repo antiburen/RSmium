@@ -12,10 +12,13 @@
 //!
 //! Limites: clientes por documento y por proceso, canales y locks por proceso, y mensajes
 //! entregados al renderer que la pagina aun no ha procesado (en bytes y en numero, por cliente y
-//! por proceso). Pasado ese tope, los mensajes para ese cliente se descartan: ni el navegador ni
-//! el renderer acumulan memoria sin fin, y un mensaje vacio tambien cuenta. Las respuestas a
-//! `query()` tienen tope de bytes y pocas en vuelo por cliente; las demas esperan a que la
-//! pagina lea las anteriores. El trabajo de cada orden es lineal en lo que toca.
+//! por proceso). Pasado ese tope, los mensajes para ese cliente esperan aqui, en orden, a que su
+//! pagina procese los anteriores: ninguno se descarta. Lo que espera de un proceso remitente por
+//! encima de [`FREE_BACKLOG`] ademas retiene su sitio en la ventana de envio (ver
+//! [`Held`]), asi que quien manda mas deprisa de lo que se lee espera en su propia memoria y el
+//! navegador no acumula sin fin. Las respuestas a `query()` tienen tope de bytes y pocas en vuelo
+//! por cliente; las demas esperan a que la pagina lea las anteriores. El trabajo de cada orden es
+//! lineal en lo que toca.
 
 use rsm_protocol::{BroadcastOp, DocumentId, LockEvent, LockInfo, LockOp, PageId, limits};
 use rsm_url::Origin;
@@ -36,6 +39,14 @@ const MAX_DOC_CLIENTS: usize = 64;
 const MAX_CLIENT_PENDING: u64 = 16 << 20;
 /// Lo mismo, sumando todos los clientes de un proceso.
 const MAX_HOST_PENDING: u64 = 64 << 20;
+// Un mensaje mayor que `MAX_CLIENT_PENDING` va cuando el cliente no tiene nada pendiente, y solo uno
+// a la vez por proceso.
+/// Bytes de un proceso remitente que pueden esperar (mas [`QUEUED_COST`] por cada cliente que
+/// espera cada uno) sin retener su ventana de envio: lo que una pagina manda a quien tarda, o a
+/// una pestana congelada, no la para.
+const FREE_BACKLOG: u64 = 64 << 20;
+/// Lo que cuenta cada entrada que espera, ademas de los bytes del mensaje.
+const QUEUED_COST: u64 = 128;
 /// Mensajes enviados a un cliente y aun no entregados, cuenten lo que cuenten sus bytes.
 const MAX_CLIENT_MESSAGES: usize = 4096;
 /// Lo mismo, por proceso.
@@ -85,14 +96,32 @@ pub struct Key {
     pub origin: Origin,
 }
 
+/// Lo que retiene el sitio del remitente en su ventana de envio hasta que se suelta.
+pub type Held = Arc<dyn std::any::Any + Send + Sync>;
+
+/// Un mensaje que espera a que quepa en alguno de sus destinatarios.
+struct Posted {
+    data: Arc<Vec<u8>>,
+    /// Proceso que lo mando.
+    from: u32,
+    held: Option<Held>,
+}
+
+struct Queued {
+    channels: Vec<u32>,
+    msg: Arc<Posted>,
+}
+
 /// Lo que hay que enviar a un cliente.
-#[derive(Debug, PartialEq)]
 pub enum Out {
     /// Mensaje para los canales `channels` del cliente.
     Message {
         to: Client,
         channels: Vec<u32>,
         data: Arc<Vec<u8>>,
+        /// Proceso que lo mando: paga lo que espere en el navegador para llegar.
+        from: u32,
+        held: Option<Held>,
     },
     Lock {
         to: Client,
@@ -109,6 +138,10 @@ struct ClientState {
     pending: u64,
     /// Mensajes enviados que el cliente aun no entrego.
     messages: usize,
+    /// Lo que espera a que quepa, en orden.
+    backlog: VecDeque<Queued>,
+    /// Esta en la lista de atascados de su proceso.
+    blocked: bool,
     /// Locks concedidos y peticiones pendientes: numero -> nombre (para soltarlos sin buscar).
     locks: HashMap<u32, String>,
     /// Respuestas a `query()` enviadas y aun no leidas.
@@ -126,6 +159,10 @@ struct HostUse {
     locks: usize,
     pending: u64,
     messages: usize,
+    /// Mensajes mayores que `MAX_CLIENT_PENDING` en vuelo.
+    big: usize,
+    /// Clientes con mensajes esperando, en orden.
+    blocked: VecDeque<Client>,
     /// Respuestas a `query()` en vuelo.
     snapshots: usize,
     /// Clientes con consultas que esperan turno, en orden.
@@ -188,6 +225,8 @@ pub struct CoordHub {
     /// Clientes de cada documento: (proceso, pagina, documento).
     docs: HashMap<(u32, PageId, DocumentId), usize>,
     out: Vec<Out>,
+    /// Bytes que esperan de cada proceso remitente (ver [`FREE_BACKLOG`]).
+    queued: HashMap<u32, u64>,
     /// Pasos de trabajo hechos (suscriptores recorridos, turnos de consultas y entradas de
     /// respuestas): las pruebas comprueban con el que el coste es lineal, sin medir tiempos.
     steps: u64,
@@ -229,6 +268,8 @@ impl CoordHub {
             channels: HashMap::new(),
             pending: 0,
             messages: 0,
+            backlog: VecDeque::new(),
+            blocked: false,
             locks: HashMap::new(),
             snapshots: 0,
             queries: VecDeque::new(),
@@ -236,8 +277,9 @@ impl CoordHub {
         }))
     }
 
-    /// Orden de un `BroadcastChannel`. `Err`: el renderer mintio (violacion del protocolo).
-    pub fn broadcast(&mut self, c: Client, key: &Key, op: BroadcastOp) -> Result<(), String> {
+    /// Orden de un `BroadcastChannel`; `held`, con un envio, es lo que retiene al remitente si tiene
+    /// que esperar. `Err`: el renderer mintio (violacion del protocolo).
+    pub fn broadcast(&mut self, c: Client, key: &Key, op: BroadcastOp, held: Option<Held>) -> Result<(), String> {
         match op {
             BroadcastOp::Open { channel, name } => {
                 let used = self.hosts.get(&c.host).map_or(0, |h| h.channels);
@@ -272,55 +314,74 @@ impl CoordHub {
                 }
             }
             BroadcastOp::Post { channel, data } => {
-                // Un canal que no se pudo abrir (proceso lleno) no envia nada.
-                let Some(st) = self.clients.get(&c) else { return Ok(()) };
-                let Some(name) = st.channels.get(&channel) else { return Ok(()) };
-                let Some(subs) = self.subs.get(&(st.key.clone(), name.clone())) else { return Ok(()) };
-                // Un mensaje por cliente con todos sus canales, menos el que lo envia, en el orden
-                // en que se abrieron.
-                let mut targets: Vec<(Client, Vec<u32>)> = Vec::new();
-                let mut index: HashMap<Client, usize> = HashMap::new();
-                for &(to, ch) in subs {
-                    self.steps += 1;
-                    if (to, ch) == (c, channel) {
-                        continue;
-                    }
-                    match index.get(&to) {
-                        Some(&i) => targets[i].1.push(ch),
-                        None => {
-                            index.insert(to, targets.len());
-                            targets.push((to, vec![ch]));
-                        }
-                    }
-                }
-                let data = Arc::new(data.0);
-                let len = data.len() as u64;
-                for (to, channels) in targets {
-                    let Some(st) = self.clients.get_mut(&to) else { continue };
-                    let h = self.hosts.entry(to.host).or_default();
-                    if st.pending + len > MAX_CLIENT_PENDING
-                        || h.pending + len > MAX_HOST_PENDING
-                        || st.messages >= MAX_CLIENT_MESSAGES
-                        || h.messages >= MAX_HOST_MESSAGES
-                    {
-                        continue;
-                    }
-                    st.pending += len;
-                    h.pending += len;
-                    st.messages += 1;
-                    h.messages += 1;
-                    self.out.push(Out::Message { to, channels, data: data.clone() });
-                }
+                let targets = self.targets(c, channel);
+                self.post(c.host, targets, data.0, held);
             }
             BroadcastOp::Delivered { bytes } => self.returned(c, bytes),
         }
         Ok(())
     }
 
+    /// Quien oiria ahora un envio del canal `channel` de `c`.
+    pub fn targets(&mut self, c: Client, channel: u32) -> Vec<(Client, Vec<u32>)> {
+        // Un canal que no se pudo abrir (proceso lleno) no envia nada.
+        let Some(st) = self.clients.get(&c) else { return Vec::new() };
+        let Some(name) = st.channels.get(&channel) else { return Vec::new() };
+        let Some(subs) = self.subs.get(&(st.key.clone(), name.clone())) else { return Vec::new() };
+        // Un mensaje por cliente con todos sus canales, menos el que lo envia, en el orden en que
+        // se abrieron.
+        let mut targets: Vec<(Client, Vec<u32>)> = Vec::new();
+        let mut index: HashMap<Client, usize> = HashMap::new();
+        for &(to, ch) in subs {
+            self.steps += 1;
+            if (to, ch) == (c, channel) {
+                continue;
+            }
+            match index.get(&to) {
+                Some(&i) => targets[i].1.push(ch),
+                None => {
+                    index.insert(to, targets.len());
+                    targets.push((to, vec![ch]));
+                }
+            }
+        }
+        targets
+    }
+
+    /// Manda `data`, del proceso `from`, a `targets` (ver [`Self::targets`]); los que ya no esten
+    /// se saltan.
+    pub fn post(&mut self, from: u32, targets: Vec<(Client, Vec<u32>)>, data: Vec<u8>, held: Option<Held>) {
+        let data = Arc::new(data);
+        let len = data.len() as u64;
+        let mut queued: Option<Arc<Posted>> = None;
+        for (to, channels) in targets {
+            let Some(st) = self.clients.get_mut(&to) else { continue };
+            let h = self.hosts.entry(to.host).or_default();
+            // Sin adelantar a lo que ya espera para el.
+            if st.backlog.is_empty() && room(st, h, len) {
+                send(st, h, len);
+                self.out.push(Out::Message { to, channels, data: data.clone(), from, held: held.clone() });
+                continue;
+            }
+            let msg = queued.get_or_insert_with(|| {
+                let n = self.queued.entry(from).or_default();
+                let over = *n + len > FREE_BACKLOG;
+                *n += len;
+                Arc::new(Posted { data: data.clone(), from, held: held.clone().filter(|_| over) })
+            });
+            *self.queued.entry(from).or_default() += QUEUED_COST;
+            st.backlog.push_back(Queued { channels, msg: msg.clone() });
+            if !std::mem::replace(&mut st.blocked, true) {
+                h.blocked.push_back(to);
+            }
+        }
+    }
+
     /// Un mensaje de `bytes` bytes dejo de estar pendiente de `c`: lo entrego a su pagina, o el
     /// navegador lo descarto antes de enviarlo.
     pub fn returned(&mut self, c: Client, bytes: u64) {
         let Some(st) = self.clients.get_mut(&c) else { return };
+        let was_big = st.pending > MAX_CLIENT_PENDING;
         let n = bytes.min(st.pending);
         st.pending -= n;
         let m = usize::from(st.messages > 0);
@@ -328,6 +389,57 @@ impl CoordHub {
         if let Some(h) = self.hosts.get_mut(&c.host) {
             h.pending = h.pending.saturating_sub(n);
             h.messages = h.messages.saturating_sub(m);
+            if was_big && st.pending <= MAX_CLIENT_PENDING {
+                h.big = h.big.saturating_sub(1);
+            }
+        }
+        self.send_queued(c);
+        self.send_blocked(c.host);
+    }
+
+    /// Manda, en orden, lo que esperaba para `c` y ya cabe.
+    fn send_queued(&mut self, c: Client) {
+        let Some(st) = self.clients.get_mut(&c) else { return };
+        let h = self.hosts.entry(c.host).or_default();
+        while let Some(len) = st.backlog.front().map(|q| q.msg.data.len() as u64) {
+            if !room(st, h, len) {
+                break;
+            }
+            let Some(q) = st.backlog.pop_front() else { break };
+            self.steps += 1;
+            send(st, h, len);
+            let (data, from, held) = (q.msg.data.clone(), q.msg.from, q.msg.held.clone());
+            self.out.push(Out::Message { to: c, channels: q.channels, data, from, held });
+            unqueue(&mut self.queued, q.msg);
+        }
+        if !st.backlog.is_empty() && !std::mem::replace(&mut st.blocked, true) {
+            h.blocked.push_back(c);
+        }
+    }
+
+    /// Lo mismo para los demas clientes del proceso, por turnos, mientras le quede sitio.
+    fn send_blocked(&mut self, host: u32) {
+        let turns = self.hosts.get(&host).map_or(0, |h| h.blocked.len());
+        for _ in 0..turns {
+            let Some(h) = self.hosts.get_mut(&host) else { return };
+            if h.messages >= MAX_HOST_MESSAGES || h.pending >= MAX_HOST_PENDING {
+                return;
+            }
+            let Some(c) = h.blocked.pop_front() else { return };
+            self.steps += 1;
+            if let Some(st) = self.clients.get_mut(&c) {
+                st.blocked = false;
+                self.send_queued(c);
+            }
+        }
+    }
+
+    /// Lo que espera de `sender` ya no se entrega (se le expulsa).
+    pub fn forget_sender(&mut self, sender: u32) {
+        if self.queued.remove(&sender).is_some() {
+            for st in self.clients.values_mut() {
+                st.backlog.retain(|q| q.msg.from != sender);
+            }
         }
     }
 
@@ -510,7 +622,13 @@ impl CoordHub {
                     }
                 }
             }
+            for q in st.backlog {
+                unqueue(&mut self.queued, q.msg);
+            }
             if let Some(h) = self.hosts.get_mut(&c.host) {
+                if st.pending > MAX_CLIENT_PENDING {
+                    h.big = h.big.saturating_sub(1);
+                }
                 h.channels -= st.channels.len();
                 h.locks -= st.locks.len();
                 h.snapshots = h.snapshots.saturating_sub(st.snapshots);
@@ -536,9 +654,10 @@ impl CoordHub {
                 self.spaces.remove(&st.key);
             }
         }
-        // Las respuestas en vuelo de los que se fueron dejan sitio a las que esperan.
+        // Lo en vuelo de los que se fueron deja sitio a lo que espera.
         for h in hosts {
             self.serve_queries(h);
+            self.send_blocked(h);
         }
     }
 
@@ -548,6 +667,36 @@ impl CoordHub {
 
     pub fn has_out(&self) -> bool {
         !self.out.is_empty()
+    }
+}
+
+/// Si cabe otro mensaje de `len` bytes en vuelo hacia el cliente y su proceso.
+fn room(st: &ClientState, h: &HostUse, len: u64) -> bool {
+    let bytes =
+        if len > MAX_CLIENT_PENDING { st.pending == 0 && h.big == 0 } else { st.pending + len <= MAX_CLIENT_PENDING && h.pending + len <= MAX_HOST_PENDING };
+    bytes && st.messages < MAX_CLIENT_MESSAGES && h.messages < MAX_HOST_MESSAGES
+}
+
+/// Cuenta un mensaje que sale.
+fn send(st: &mut ClientState, h: &mut HostUse, len: u64) {
+    st.pending += len;
+    h.pending += len;
+    st.messages += 1;
+    h.messages += 1;
+    if len > MAX_CLIENT_PENDING {
+        h.big += 1;
+    }
+}
+
+/// Una entrada deja de esperar; con la ultima de su mensaje, tambien sus bytes.
+fn unqueue(queued: &mut HashMap<u32, u64>, msg: Arc<Posted>) {
+    let from = msg.from;
+    let freed = QUEUED_COST + Arc::into_inner(msg).map_or(0, |m| m.data.len() as u64);
+    if let Some(n) = queued.get_mut(&from) {
+        *n = n.saturating_sub(freed);
+        if *n == 0 {
+            queued.remove(&from);
+        }
     }
 }
 
@@ -591,10 +740,10 @@ mod tests {
         Client { host, page, doc: 1, ctx }
     }
     fn open(h: &mut CoordHub, c: Client, k: &Key, channel: u32, name: &str) {
-        h.broadcast(c, k, BroadcastOp::Open { channel, name: name.into() }).unwrap();
+        h.broadcast(c, k, BroadcastOp::Open { channel, name: name.into() }, None).unwrap();
     }
     fn post(h: &mut CoordHub, c: Client, k: &Key, channel: u32, data: &[u8]) {
-        h.broadcast(c, k, BroadcastOp::Post { channel, data: Bytes(data.to_vec()) }).unwrap();
+        h.broadcast(c, k, BroadcastOp::Post { channel, data: Bytes(data.to_vec()) }, None).unwrap();
     }
     fn req(h: &mut CoordHub, c: Client, id: u32, name: &str, exclusive: bool) {
         h.locks(c, &a(), LockOp::Request { id, name: name.into(), exclusive, if_available: false, steal: false }).unwrap();
@@ -616,7 +765,7 @@ mod tests {
         h.take_out()
             .into_iter()
             .filter_map(|o| match o {
-                Out::Message { to, channels, data } => Some((to, channels, data.as_ref().clone())),
+                Out::Message { to, channels, data, .. } => Some((to, channels, data.as_ref().clone())),
                 Out::Lock { .. } => None,
             })
             .collect()
@@ -647,39 +796,101 @@ mod tests {
         m.sort_by_key(|x| (x.0.host, x.0.ctx));
         assert_eq!(m, vec![(s, vec![2], b"hola".to_vec()), (t, vec![1, 2], b"hola".to_vec()), (u, vec![1], b"hola".to_vec())]);
         // Cerrado, no envia ni recibe.
-        h.broadcast(t, &a(), BroadcastOp::Close { channel: 1 }).unwrap();
+        h.broadcast(t, &a(), BroadcastOp::Close { channel: 1 }, None).unwrap();
         post(&mut h, s, &a(), 1, b"x");
         post(&mut h, t, &a(), 1, b"y");
         let m = messages(&mut h);
         assert!(m.iter().all(|x| x.0 != t || x.1 == vec![2]) && m.iter().all(|x| x.2 == b"x"), "{m:?}");
         // Repetir un numero de canal abierto es mentir.
-        assert!(h.broadcast(s, &a(), BroadcastOp::Open { channel: 1, name: "z".into() }).is_err());
+        assert!(h.broadcast(s, &a(), BroadcastOp::Open { channel: 1, name: "z".into() }, None).is_err());
     }
 
-    /// Lo que un cliente no ha entregado tiene tope: pasado, sus mensajes se descartan hasta que
-    /// avisa de que los entrego. Al irse, deja de contar.
+    /// Los mensajes de `bytes` que salen.
+    fn sizes(h: &mut CoordHub) -> Vec<(Client, usize, u8)> {
+        messages(h).into_iter().map(|(to, _, data)| (to, data.len(), data.first().copied().unwrap_or(0))).collect()
+    }
+    fn ack(h: &mut CoordHub, c: Client, bytes: u64) {
+        h.broadcast(c, &a(), BroadcastOp::Delivered { bytes }, None).unwrap();
+    }
+
+    /// Lo que un cliente no ha entregado tiene tope: pasado, lo demas espera y sale en orden segun
+    /// avisa de que lo entrego. Nada se pierde. Al irse, deja de contar.
     #[test]
-    fn undelivered_bytes_are_capped() {
+    fn undelivered_bytes_wait_and_all_arrive_in_order() {
         let mut h = CoordHub::new();
         let (s, t) = (cl(1, 1, 0), cl(2, 2, 0));
         open(&mut h, s, &a(), 1, "c");
         open(&mut h, t, &a(), 1, "c");
-        let big = vec![0u8; 4 << 20];
-        for _ in 0..5 {
-            post(&mut h, s, &a(), 1, &big);
+        for i in 0..10u8 {
+            post(&mut h, s, &a(), 1, &vec![i; 4 << 20]);
         }
-        assert_eq!(messages(&mut h).len(), 4);
-        h.broadcast(t, &a(), BroadcastOp::Delivered { bytes: 4 << 20 }).unwrap();
-        post(&mut h, s, &a(), 1, &big);
-        post(&mut h, s, &a(), 1, &big);
-        assert_eq!(messages(&mut h).len(), 1);
-        // Un acuse de mas no da credito.
-        h.broadcast(t, &a(), BroadcastOp::Delivered { bytes: u64::MAX }).unwrap();
-        h.broadcast(t, &a(), BroadcastOp::Delivered { bytes: u64::MAX }).unwrap();
-        for _ in 0..5 {
-            post(&mut h, s, &a(), 1, &big);
+        let mut got = sizes(&mut h);
+        assert_eq!(got.len(), 4);
+        for _ in 0..10 {
+            // Un acuse de mas no da credito para mas de lo que cabe.
+            ack(&mut h, t, 4 << 20);
+            got.extend(sizes(&mut h));
         }
-        assert_eq!(messages(&mut h).len(), 4);
+        assert_eq!(got, (0..10).map(|i| (t, 4 << 20, i)).collect::<Vec<_>>());
+        ack(&mut h, t, u64::MAX);
+        assert!(h.queued.is_empty() && h.clients[&t].backlog.is_empty());
+    }
+
+    /// Un mensaje mayor que el tope de un cliente sale cuando este no tiene nada pendiente, y por
+    /// proceso solo uno a la vez.
+    #[test]
+    fn a_message_above_the_cap_goes_alone() {
+        let mut h = CoordHub::new();
+        let (s, t, u) = (cl(1, 1, 0), cl(2, 2, 0), cl(2, 3, 0));
+        for c in [s, t, u] {
+            open(&mut h, c, &a(), 1, "c");
+        }
+        let big = vec![1u8; (MAX_CLIENT_PENDING + 1) as usize];
+        post(&mut h, s, &a(), 1, b"x");
+        post(&mut h, s, &a(), 1, &big);
+        assert_eq!(sizes(&mut h), [(t, 1, b'x'), (u, 1, b'x')]);
+        ack(&mut h, t, 1);
+        assert_eq!(sizes(&mut h), [(t, big.len(), 1)]);
+        ack(&mut h, u, 1);
+        assert_eq!(sizes(&mut h), [], "el proceso ya tiene uno grande en vuelo");
+        ack(&mut h, t, big.len() as u64);
+        assert_eq!(sizes(&mut h), [(u, big.len(), 1)]);
+        // El que se va deja sitio a lo que esperaba.
+        post(&mut h, s, &a(), 1, &big);
+        assert_eq!(sizes(&mut h), []);
+        h.gone(|c| *c == u);
+        assert_eq!(sizes(&mut h), [(t, big.len(), 1)]);
+        h.gone(|_| true);
+        assert!(h.queued.is_empty() && h.hosts.is_empty());
+    }
+
+    /// Quien manda a alguien que no lee no se para hasta que espera mucho suyo; a partir de ahi, lo
+    /// que manda retiene su sitio en la ventana hasta que sale o se descarta.
+    #[test]
+    fn a_large_backlog_holds_the_sender_back() {
+        let mut h = CoordHub::new();
+        let (s, t) = (cl(1, 1, 0), cl(2, 2, 0));
+        open(&mut h, s, &a(), 1, "c");
+        open(&mut h, t, &a(), 1, "c");
+        let token: Arc<()> = Arc::new(());
+        let one = 4 << 20;
+        let free = (FREE_BACKLOG / one) as usize - 1;
+        // Cuatro en vuelo y los que caben sin retener nada.
+        for _ in 0..4 + free {
+            let data = Bytes(vec![0; one as usize]);
+            h.broadcast(s, &a(), BroadcastOp::Post { channel: 1, data }, Some(token.clone())).unwrap();
+        }
+        h.take_out();
+        assert_eq!(Arc::strong_count(&token), 1, "nada retenido");
+        for _ in 0..3 {
+            let data = Bytes(vec![0; one as usize]);
+            h.broadcast(s, &a(), BroadcastOp::Post { channel: 1, data }, Some(token.clone())).unwrap();
+        }
+        assert_eq!(Arc::strong_count(&token), 4, "lo que pasa del margen retiene al remitente");
+        h.forget_sender(1);
+        assert_eq!(Arc::strong_count(&token), 1);
+        ack(&mut h, t, one);
+        assert_eq!(sizes(&mut h), [], "lo de un expulsado no se entrega");
     }
 
     /// Exclusivo: uno a la vez y en orden; compartidos juntos; un exclusivo espera a que se
@@ -848,7 +1059,7 @@ mod tests {
         for ch in 0..limits::MAX_CLIENT_CHANNELS as u32 {
             open(&mut h, w, &a(), ch, "c");
         }
-        assert!(h.broadcast(w, &a(), BroadcastOp::Open { channel: 999_999, name: "c".into() }).is_err());
+        assert!(h.broadcast(w, &a(), BroadcastOp::Open { channel: 999_999, name: "c".into() }, None).is_err());
     }
 
     /// Un renderer comprometido con muchos clientes en un canal y mensajes vacios: cada mensaje
@@ -873,7 +1084,7 @@ mod tests {
         let compared = COMPARISONS.with(|c| c.get()) - compared;
         assert!(compared <= 4 * n as u64, "{compared} comparaciones para {n} suscriptores");
         assert_eq!(messages(&mut h).len(), n as usize - 1);
-        // Sin acuses: en cuanto se llena la cuenta del proceso, nada mas sale.
+        // Sin acuses: en cuanto se llena la cuenta del proceso, nada mas sale (lo demas espera).
         let mut sent = n as usize - 1;
         for _ in 0..200 {
             post(&mut h, client(0), &a(), 1, b"");
@@ -882,7 +1093,7 @@ mod tests {
         assert_eq!(sent, MAX_HOST_MESSAGES);
         assert!(h.steps - before <= 201 * n as u64);
         // Un acuse por mensaje devuelve el sitio.
-        h.broadcast(client(1), &a(), BroadcastOp::Delivered { bytes: 0 }).unwrap();
+        h.broadcast(client(1), &a(), BroadcastOp::Delivered { bytes: 0 }, None).unwrap();
         post(&mut h, client(0), &a(), 1, b"");
         assert_eq!(messages(&mut h), vec![(client(1), vec![1], vec![])]);
         // Por cliente: otro proceso que no acusa tampoco recibe sin fin.

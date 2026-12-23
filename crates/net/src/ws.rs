@@ -31,6 +31,34 @@ pub const MAX_SOCKETS: usize = 512;
 pub const MAX_QUEUED_OUT: usize = 16 << 20;
 /// Bytes recibidos y aun sin entregar con los que se deja de leer del socket.
 pub const MAX_QUEUED_IN: usize = 16 << 20;
+/// Con el total de `Config::max_ws_held` pasado, una conexion a medias de un mensaje solo falla si
+/// ella sola guarda mas que esto.
+const SMALL_HELD: usize = 1 << 20;
+
+/// Lo que una conexion tiene apuntado en el total de su cliente.
+struct Held {
+    total: Arc<AtomicUsize>,
+    n: usize,
+}
+
+impl Held {
+    /// Apunta lo que tiene ahora. `true`: el total pasa de `max`.
+    fn set(&mut self, n: usize, max: usize) -> bool {
+        let total = if n >= self.n {
+            self.total.fetch_add(n - self.n, Ordering::AcqRel) + (n - self.n)
+        } else {
+            self.total.fetch_sub(self.n - n, Ordering::AcqRel) - (self.n - n)
+        };
+        self.n = n;
+        total > max
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.set(0, usize::MAX);
+    }
+}
 /// Bytes maximos de la respuesta del apreton de manos.
 const MAX_HANDSHAKE_HEAD: usize = 64 * 1024;
 /// Espera de la respuesta del servidor a un cierre iniciado por el cliente.
@@ -172,7 +200,7 @@ impl WsController {
     }
 
     fn reserve(&self, n: usize) -> Result<(), SendError> {
-        if n > MAX_MESSAGE {
+        if n > MAX_QUEUED_OUT {
             return Err(SendError::TooBig);
         }
         if self.sh.cancel.load(Ordering::Acquire) {
@@ -317,16 +345,31 @@ fn run(inner: Arc<Inner>, req: WsRequest, cmds: Receiver<Cmd>, tx: Sender<WsEven
     if tx.send(WsEvent::Open { protocol, extensions: neg.header.clone() }).is_err() {
         return;
     }
+    let held = Held { total: inner.ws_held.clone(), n: 0 };
     let mut asm = Assembler::new(req.max_message.min(fr::MAX_MESSAGE), neg.deflate);
     if neg.server_takeover {
         asm.set_context_takeover();
     }
-    let mut s = Session { stream, reader: FrameReader::new(fr::MAX_FRAME), asm, deflate: neg.deflate, tx, sh, sent_close: None, timeout_set: None };
+    let mut s = Session {
+        stream,
+        reader: FrameReader::new(fr::MAX_FRAME),
+        asm,
+        deflate: neg.deflate,
+        tx,
+        sh,
+        sent_close: None,
+        timeout_set: None,
+        held,
+        max_held: inner.config.max_ws_held,
+    };
     s.reader.push(&leftover);
     let end = s.drive(&cmds);
     s.stream.shutdown();
+    // Lo que guardaba deja de contar antes de avisar de que acabo.
+    let Session { tx, held, .. } = s;
+    drop(held);
     if let Some(ev) = end {
-        let _ = s.tx.send(ev);
+        let _ = tx.send(ev);
     }
 }
 
@@ -456,7 +499,8 @@ fn open(inner: &Arc<Inner>, req: &WsRequest, sh: &Shared) -> Result<Opened, NetE
     stream.write_all(&data).and_then(|_| stream.flush()).map_err(|e| NetError::from_io(&e, TimeoutPhase::Response))?;
 
     // Respuesta.
-    let deadline = Instant::now() + cfg.response_timeout;
+    // El plazo de apertura de Chrome (240 s).
+    let deadline = Instant::now() + cfg.response_timeout.min(Duration::from_secs(240));
     let mut buf: Vec<u8> = Vec::new();
     let mut chunk = [0u8; 4096];
     let end = loop {
@@ -524,6 +568,8 @@ struct Session {
     stream: Stream,
     reader: FrameReader,
     asm: Assembler,
+    held: Held,
+    max_held: usize,
     deflate: bool,
     tx: Sender<WsEvent>,
     sh: Arc<Shared>,
@@ -675,7 +721,13 @@ impl Session {
                     Err(v) => return self.violation(v),
                 }
             }
-            if self.sh.in_bytes.load(Ordering::Acquire) > MAX_QUEUED_IN {
+            let partial = self.reader.buffered() + self.asm.buffered();
+            let queued = self.sh.in_bytes.load(Ordering::Acquire);
+            let full = self.held.set(partial + queued, self.max_held);
+            if full && queued == 0 && partial > SMALL_HELD {
+                return self.violation(Violation::TooBig);
+            }
+            if queued > MAX_QUEUED_IN || (full && queued > 0) {
                 // La pagina no atiende: se frena al servidor por TCP.
                 std::thread::sleep(Duration::from_millis(5));
                 continue;

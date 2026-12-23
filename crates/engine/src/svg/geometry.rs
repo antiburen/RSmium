@@ -169,7 +169,7 @@ pub(crate) fn viewport_of(
 }
 
 /// Une las cajas de los descendientes dibujables de `n`, llevadas a su espacio.
-fn collect(r: &mut Renderer, n: NodeId, st: &State, t: Transform, depth: usize, out: &mut Option<Rect>) {
+pub(super) fn collect(r: &mut Renderer, n: NodeId, st: &State, t: Transform, depth: usize, out: &mut Option<Rect>) {
     let doc = r.doc;
     for c in doc.children(n) {
         if depth > MAX_DEPTH || r.items > MAX_SVG_ITEMS {

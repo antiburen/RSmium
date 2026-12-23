@@ -1002,3 +1002,31 @@ function max is not a constructor
 function max is not a constructor"#;
     assert_eq!(common::ev(src), want);
 }
+
+#[test]
+fn mapas_con_muchos_borrados() {
+    // Borrar y volver a poner: contra un modelo en un array, en el mismo orden.
+    check(&[(
+        r#"var seed = 7, m = new Map(), s = new Set(), model = [], ok = true;
+            function rnd(n) { seed = (seed * 75 + 74) % 65537; return seed % n; }
+            for (var i = 0; i < 20000; i++) {
+                var k = rnd(3) === 0 ? 'k' + rnd(40) : rnd(rnd(5) === 0 ? 400 : 12);
+                var at = model.findIndex(function (e) { return e[0] === k; });
+                if (m.has(k) !== at >= 0 || s.has(k) !== at >= 0) ok = 'has ' + i;
+                if (rnd(2)) {
+                    if (m.delete(k) !== at >= 0) ok = 'delete ' + i;
+                    s.delete(k);
+                    if (at >= 0) model.splice(at, 1);
+                } else {
+                    m.set(k, i); s.add(k);
+                    if (at >= 0) model[at][1] = i; else model.push([k, i]);
+                }
+                if (i % 997 === 0 || i === 19999) {
+                    if (JSON.stringify([...m]) !== JSON.stringify(model)) ok = 'mapa ' + i;
+                    if (JSON.stringify([...s]) !== JSON.stringify(model.map(function (e) { return e[0]; }))) ok = 'conjunto ' + i;
+                }
+            }
+            ok + ''"#,
+        "true",
+    )]);
+}
