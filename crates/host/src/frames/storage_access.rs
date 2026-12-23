@@ -31,6 +31,7 @@ const RETIRED_FOR: std::time::Duration = std::time::Duration::from_secs(10);
 /// y hasta que llegue el primer mensaje del documento nuevo: el renderer envia todo lo del viejo
 /// antes. Es lo que ese mismo renderer podia hacer mientras el documento vivia.
 pub(crate) struct Retired {
+    data_blocked: bool,
     doc: DocumentId,
     host: u32,
     ctx: DocContext,
@@ -67,6 +68,7 @@ pub(crate) fn retire(p: &mut PageState, cross: bool, csp: Vec<String>) -> Option
     let ctx = p.ctx.take()?;
     let partition = storage_partition(&ctx, &p.net);
     Some(Retired {
+        data_blocked: p.data_blocked,
         doc: p.doc,
         host: p.host,
         ctx,
@@ -147,7 +149,7 @@ fn write(r: &mut Retired, net: &NetContext, host: u32, doc: DocumentId, m: &rsm_
         }
         B::Storage { op: op @ (StorageOp::Set { .. } | StorageOp::Remove { .. } | StorageOp::Clear {}), .. } => {
             r.left -= 1;
-            if !r.ctx.origin.is_opaque() {
+            if !r.ctx.origin.is_opaque() && !r.data_blocked {
                 let _ = net.storage.apply(&r.partition, &r.ctx.origin.serialize(), op);
             }
         }
@@ -186,6 +188,42 @@ pub const ACCESS_KIND: u32 = 32;
 pub const EXCEPTION_PREFIX: &str = "3pc:";
 pub const ACCESS_PREFIX: &str = "saa:";
 
+/// `ck:<dominio>` es la regla del usuario para las cookies y datos de un sitio (bit 0: permitir).
+pub const RULE_KIND: u32 = 33;
+pub const RULE_PREFIX: &str = "ck:";
+
+/// Que se hace con las cookies de terceros: sin la clave, bloquearlas en todo (como Chrome).
+pub const THIRD_PARTY_KEY: &str = "sistema:cookies-terceros";
+pub const THIRD_PARTY_BLOCK: u32 = 0;
+pub const THIRD_PARTY_BLOCK_INCOGNITO: u32 = 1;
+pub const THIRD_PARTY_ALLOW: u32 = 2;
+
+pub fn third_party_setting(permissions: &[(String, u32)]) -> u32 {
+    permissions.iter().find(|(k, _)| k == THIRD_PARTY_KEY).map_or(THIRD_PARTY_BLOCK, |(_, v)| *v)
+}
+
+pub fn set_third_party_setting(permissions: &mut Vec<(String, u32)>, v: u32) {
+    permissions.retain(|(k, _)| k != THIRD_PARTY_KEY);
+    if v != THIRD_PARTY_BLOCK {
+        permissions.push((THIRD_PARTY_KEY.into(), v));
+    }
+}
+
+/// Aplica el ajuste al almacen de cookies del perfil normal o del de incognito.
+pub fn apply_third_party(permissions: &[(String, u32)], jar: &CookieJar, incognito: bool) {
+    let v = third_party_setting(permissions);
+    jar.set_block_third_party(v != THIRD_PARTY_ALLOW && (incognito || v != THIRD_PARTY_BLOCK_INCOGNITO));
+}
+
+/// Anota en el perfil la regla de `host` (o su retirada).
+pub fn remember_rule(permissions: &mut Vec<(String, u32)>, host: &str, rule: Option<bool>) {
+    let key = format!("{RULE_PREFIX}{host}");
+    permissions.retain(|(k, _)| *k != key);
+    if let Some(allow) = rule {
+        permissions.push((key, (RULE_KIND << 1) | u32::from(allow)));
+    }
+}
+
 /// Sitio a partir de su serializacion guardada, si es la de un sitio HTTP(S).
 pub fn parse_site(s: &str) -> Option<Site> {
     let u = Url::parse(s).ok().filter(|u| matches!(u.scheme(), "http" | "https"))?;
@@ -197,6 +235,8 @@ pub fn load(permissions: &[(String, u32)], jar: &CookieJar) {
     for (key, v) in permissions {
         if let Some(site) = key.strip_prefix(EXCEPTION_PREFIX).filter(|_| v >> 1 == EXCEPTION_KIND).and_then(parse_site) {
             jar.allow_third_party(&site, true);
+        } else if let Some(host) = key.strip_prefix(RULE_PREFIX).filter(|_| v >> 1 == RULE_KIND) {
+            jar.set_site_rule(host, Some(v & 1 == 1));
         } else if let Some((e, t)) = key.strip_prefix(ACCESS_PREFIX).filter(|_| v >> 1 == ACCESS_KIND).and_then(|k| k.split_once(' '))
             && let (Some(e), Some(t)) = (parse_site(e), parse_site(t))
         {
@@ -225,7 +265,7 @@ pub fn remember_access(permissions: &mut Vec<(String, u32)>, embedded: &Site, to
 
 /// La clave es una excepcion de cookies o una decision de acceso al almacenamiento.
 pub fn is_cookie_setting(key: &str) -> bool {
-    key.starts_with(EXCEPTION_PREFIX) || key.starts_with(ACCESS_PREFIX)
+    key.starts_with(EXCEPTION_PREFIX) || key.starts_with(ACCESS_PREFIX) || key.starts_with(RULE_PREFIX)
 }
 
 impl Processes {
@@ -322,6 +362,23 @@ mod tests {
         assert_eq!(jar.storage_access(&login, &blog), Some(true));
         assert_eq!(jar.storage_access(&cdn, &blog), Some(false));
         assert_eq!(jar.storage_access_decisions().len(), 2);
+        // Reglas por sitio y ajuste de cookies de terceros.
+        remember_rule(&mut perms, "a.example", Some(false));
+        remember_rule(&mut perms, "b.example", Some(true));
+        remember_rule(&mut perms, "b.example", None);
+        let other = CookieJar::new(true);
+        load(&perms, &other);
+        assert_eq!(other.site_rules(), vec![("a.example".to_string(), false)]);
+        assert!(perms.iter().any(|p| is_cookie_setting(&p.0) && p.0 == "ck:a.example"));
+        remember_rule(&mut perms, "a.example", None);
+        for (v, normal, incognito) in [(THIRD_PARTY_BLOCK, true, true), (THIRD_PARTY_BLOCK_INCOGNITO, false, true), (THIRD_PARTY_ALLOW, false, false)] {
+            set_third_party_setting(&mut perms, v);
+            apply_third_party(&perms, &other, false);
+            assert_eq!(other.blocks_third_party(), normal, "{v}");
+            apply_third_party(&perms, &other, true);
+            assert_eq!(other.blocks_third_party(), incognito, "{v}");
+        }
+        set_third_party_setting(&mut perms, THIRD_PARTY_BLOCK);
         remember_exception(&mut perms, &blog, false);
         remember_access(&mut perms, &login, &blog, None);
         assert_eq!(perms.iter().filter(|(k, _)| is_cookie_setting(k)).count(), 4);

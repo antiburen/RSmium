@@ -106,6 +106,10 @@ pub struct Fake {
     pub media_closed: Vec<u32>,
     /// Pantalla completa pedida o dejada: (numero, entrar). La atiende quien use el anfitrion.
     pub fullscreen: Vec<(u32, bool)>,
+    /// Peticiones de bloqueo del puntero: (numero, pedirlo, sin aceleracion).
+    pub pointer_lock: Vec<(u32, bool, bool)>,
+    /// Lo pedido de la ventana flotante: (reproductor, que, ancho, alto del video).
+    pub pip: Vec<(u32, rsm_engine::host::PictureInPictureAsk, u32, u32)>,
     /// Peticiones de claves de acceso de la pagina.
     pub credentials: Vec<rsm_webapi::credentials::CredentialsOp>,
 }
@@ -143,6 +147,12 @@ impl Host for Fake {
     }
     fn fullscreen(&mut self, id: u32, on: bool) {
         self.fullscreen.push((id, on));
+    }
+    fn pointer_lock(&mut self, id: u32, on: bool, unadjusted: bool) {
+        self.pointer_lock.push((id, on, unadjusted));
+    }
+    fn picture_in_picture(&mut self, player: u32, ask: rsm_engine::host::PictureInPictureAsk, width: u32, height: u32) {
+        self.pip.push((player, ask, width, height));
     }
     fn media_open(&mut self, player: u32, url: &str, cors: MediaCors, _mime: &str) {
         self.media_calls.push(player::Call::Open { player, url: url.into(), cors });
@@ -491,6 +501,7 @@ impl Test {
             referrer: String::new(),
             languages: vec!["es-ES".into(), "es".into()],
             cookies_allowed: true,
+            data_blocked: false,
             heap_bytes: 64 << 20,
             // Holgado: un script pesado de una prueba en debug no debe cortarse; las pruebas del plazo
             // ponen el suyo. El plazo cuenta CPU del hilo, no reloj de pared (RULES, regla 9).
@@ -801,54 +812,4 @@ fn test_random(out: &mut [u8], mul: u8, add: u8) {
 /// Sustituye por chivatos todo lo que la pagina puede sustituir: los metodos y lectores de los
 /// prototipos de fabrica y del DOM, los constructores globales y `Object.prototype`. Cada llamada
 /// o acceso anota su nombre en `seen`.
-pub const TRAPS: &str = r#"
-var seen = [], on = false, names = { __proto__: null };
-const Ap = Reflect.apply, Co = Reflect.construct, dp = Object.defineProperty, gopd = Object.getOwnPropertyDescriptor, keys = Reflect.ownKeys, protoOf = Object.getPrototypeOf;
-function note(label) {
-  if (!on || names[label]) return;
-  on = false;
-  names[label] = 1;
-  dp(seen, seen.length, { __proto__: null, value: label, writable: true, enumerable: true, configurable: true });
-  on = true;
-}
-function wrap(f, label) {
-  const w = function (...a) { note(label); return new.target ? Co(f, a, new.target) : Ap(f, this, a); };
-  if (f.prototype !== undefined) w.prototype = f.prototype;
-  return w;
-}
-function trap(o, where, only) {
-  const list = only || keys(o);
-  for (let i = 0; i < list.length; i++) {
-    const k = list[i];
-    if (k === 'constructor') continue;
-    const d = gopd(o, k);
-    if (!d || !d.configurable) continue;
-    const label = where + '.' + (typeof k === 'symbol' ? k.description : k);
-    if ('value' in d) {
-      if (typeof d.value === 'function') dp(o, k, { __proto__: null, value: wrap(d.value, label), writable: d.writable, enumerable: d.enumerable, configurable: true });
-    } else {
-      dp(o, k, { __proto__: null, get: d.get && wrap(d.get, label), set: d.set && wrap(d.set, label), enumerable: d.enumerable, configurable: true });
-    }
-  }
-}
-function spy() {
-  const iterators = [protoOf([][Symbol.iterator]()), protoOf(''[Symbol.iterator]()), protoOf(new Map().values()), protoOf(new Set().values())];
-  const protos = [['Array', Array.prototype], ['String', String.prototype], ['Map', Map.prototype], ['Set', Set.prototype], ['WeakMap', WeakMap.prototype], ['WeakSet', WeakSet.prototype], ['Promise', Promise.prototype], ['RegExp', RegExp.prototype], ['Number', Number.prototype], ['Function', Function.prototype], ['ArrayIterator', iterators[0]], ['StringIterator', iterators[1]], ['MapIterator', iterators[2]], ['SetIterator', iterators[3]]];
-  const dom = 'EventTarget Node Element HTMLElement HTMLDivElement HTMLSpanElement HTMLParagraphElement HTMLBRElement HTMLInputElement HTMLTextAreaElement HTMLTemplateElement CharacterData Text Document HTMLDocument DocumentFragment ShadowRoot AbstractRange Range StaticRange Selection NodeList HTMLCollection NamedNodeMap Attr Event UIEvent InputEvent CompositionEvent ClipboardEvent KeyboardEvent DataTransfer DataTransferItemList DataTransferItem MutationObserver MutationRecord CSSStyleDeclaration CSSStyleProperties DOMTokenList File Blob DOMParser'.split(' ');
-  const globals = ['Array', 'Object', 'String', 'Number', 'Boolean', 'Symbol', 'Map', 'Set', 'WeakMap', 'WeakSet', 'Promise', 'RegExp', 'Error', 'TypeError', 'DOMException', 'Uint8Array', 'StaticRange', 'MutationObserver', 'DataTransfer', 'Event', 'InputEvent', 'CompositionEvent', 'Range', 'File', 'Blob', 'DOMParser', 'getComputedStyle', 'getSelection', 'queueMicrotask', 'setTimeout', 'structuredClone'];
-  const statics = [['Array', Array], ['Object', Object], ['Reflect', Reflect], ['Promise', Promise], ['String', String], ['Number', Number], ['Math', Math], ['JSON', JSON]];
-  const present = dom.filter(n => typeof window[n] === 'function').map(n => [n, window[n].prototype]);
-  const polluted = 'then done next type t added removed changes marks host field editable user node offset data html text kind mode list items startContainer startOffset endContainer endOffset subtree childList bubbles cancelable composed detail view 0 1 2'.split(' ');
-  for (let i = 0; i < protos.length; i++) trap(protos[i][1], protos[i][0]);
-  for (let i = 0; i < present.length; i++) trap(present[i][1], present[i][0]);
-  for (let i = 0; i < statics.length; i++) trap(statics[i][1], statics[i][0]);
-  trap(window, 'window', globals);
-  for (let i = 0; i < polluted.length; i++) {
-    const k = polluted[i];
-    dp(Object.prototype, k, { __proto__: null, configurable: true,
-      get() { note('Object.prototype.' + k); return undefined; },
-      set(v) { note('set Object.prototype.' + k); dp(this, k, { __proto__: null, value: v, writable: true, enumerable: true, configurable: true }); } });
-  }
-  on = true;
-}
-"#;
+pub const TRAPS: &str = include_str!("traps.js");

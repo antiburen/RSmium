@@ -465,6 +465,11 @@ host: Host: fn now(&mut self) -> f64
 host: Host: fn offset_box(&mut self, doc: &Document, node: NodeId) -> OffsetBox
 host: Host: fn passkeys(&mut self) -> bool
 host: Host: fn permission_state(&mut self, what: Permission) -> Option<bool>
+host: Host: fn picture_in_picture(&mut self, doc: &Document, node: NodeId, on: bool)
+host: Host: fn picture_in_picture_allowed(&mut self) -> bool
+host: Host: fn picture_in_picture_element(&mut self, doc: &Document, target: Option<NodeId>)
+host: Host: fn pointer_lock(&mut self, id: u32, on: bool, unadjusted: bool)
+host: Host: fn pointer_locked(&mut self, doc: &Document, target: Option<NodeId>)
 host: Host: fn port_close(&mut self, port: u64)
 host: Host: fn port_message(&mut self, port: u64, data: Vec<u8>, ports: Vec<(u64, u64)>)
 host: Host: fn post_message(&mut self, target: WindowRef, target_origin: &str, data: Vec<u8>, ports: Vec<(u64, u64)>)
@@ -605,6 +610,10 @@ host: PaintedContent.rect: [f64; 4]
 host: PaintedContent.size: f64
 host: Permission::ClipboardRead
 host: Permission::Notifications
+host: PipNotice::Entered { width: u32, height: u32 }
+host: PipNotice::Left
+host: PipNotice::Refused
+host: PipNotice::Resized { width: u32, height: u32 }
 host: PopupFeatures.height: Option<u32>
 host: PopupFeatures.left: Option<i32>
 host: PopupFeatures.top: Option<i32>
@@ -721,6 +730,7 @@ host: enum MseCodec
 host: enum MseRequest
 host: enum NamedBase
 host: enum Permission
+host: enum PipNotice
 host: enum ScrollBehavior
 host: enum StorageError
 host: enum StorageKind

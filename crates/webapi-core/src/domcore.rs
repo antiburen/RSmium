@@ -263,10 +263,15 @@ pub(crate) fn insert(cx: &Cx, rt: &mut Runtime, node: NodeId, parent: NodeId, ch
     if nodes.is_empty() {
         return Ok(());
     }
+    // El arbol del que salen los hijos de un fragmento: despues de sacarlos ya no se sabe.
+    let frag_root = is_frag.then(|| cx.tree_root(node));
     if is_frag {
         // Los hijos salen del fragmento (registro de mutacion en el fragmento).
         crate::mutation::queue_child_list(cx, rt, node, &[], &nodes, None, None)?;
         for &n in &nodes {
+            // Como cualquier otro quitado, para los rangos y los iteradores; cada vez es el primero.
+            crate::range::on_remove(cx, n, node, 0);
+            (crate::areas::areas().traversal_on_remove)(cx, rt, n)?;
             cx.doc_mut().detach(n);
         }
     }
@@ -276,7 +281,7 @@ pub(crate) fn insert(cx: &Cx, rt: &mut Runtime, node: NodeId, parent: NodeId, ch
     };
     crate::range::on_insert(cx, parent, child, nodes.len() as u32);
     for &n in &nodes {
-        let old_root = cx.tree_root(n);
+        let old_root = frag_root.unwrap_or_else(|| cx.tree_root(n));
         if cx.doc_mut().insert_before(parent, n, child).is_err() {
             continue;
         }
@@ -345,6 +350,7 @@ pub(crate) fn remove(cx: &Cx, rt: &mut Runtime, node: NodeId, suppress: bool) ->
     cx.doc_mut().detach(node);
     if was_connected {
         (crate::areas::areas().fullscreen_after_remove)(cx);
+        crate::pointerlock::after_remove(cx);
     }
     {
         let main_root = cx.doc().root();
@@ -456,7 +462,8 @@ pub fn set_attribute(cx: &Cx, rt: &mut Runtime, el: NodeId, ns: Option<rsm_dom::
 }
 
 /// Quita un atributo. Devuelve su valor anterior.
-pub(crate) fn remove_attribute(cx: &Cx, rt: &mut Runtime, el: NodeId, ns: Option<rsm_dom::Atom>, local: &str) -> Res<Option<String>> {
+#[doc(hidden)] // interno de rsm-webapi
+pub fn remove_attribute(cx: &Cx, rt: &mut Runtime, el: NodeId, ns: Option<rsm_dom::Atom>, local: &str) -> Res<Option<String>> {
     let local_atom = rsm_dom::Atom::new(local);
     let old = {
         let d = cx.doc();

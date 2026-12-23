@@ -157,7 +157,12 @@ impl ScriptPolicy {
 
     /// Es una preferencia de JavaScript: sobrevive a "restablecer permisos".
     pub fn is_preference(key: &str) -> bool {
-        key.starts_with(PREFIX) || key == WEBM_KEY || key == GPU_OFF_KEY || key == rsm_profile::locale::UI_LANGUAGE_KEY || key == PDF_DOWNLOAD_KEY
+        key.starts_with(PREFIX)
+            || key == WEBM_KEY
+            || key == GPU_OFF_KEY
+            || key == rsm_profile::locale::UI_LANGUAGE_KEY
+            || key == PDF_DOWNLOAD_KEY
+            || key == crate::frames::storage_access::THIRD_PARTY_KEY
     }
 
     /// "Restablecer permisos": quita los de los sitios y se queda con las preferencias.
@@ -218,7 +223,9 @@ impl ScriptPolicy {
         let enabled = allows(&ctx.url) || ctx.url.scheme() == "about" && ctx.network_url().is_some_and(|u| allows(&u));
         let opaque = ctx.origin.is_opaque();
         let (mut cookies, mut local, mut visited) = (String::new(), Vec::new(), Vec::new());
-        if let Some(url) = ctx.network_url().filter(|_| enabled) {
+        // El usuario bloqueo las cookies y datos de este origen: el documento no ve ninguno.
+        let data_blocked = ctx.network_url().and_then(|u| u.host_str().and_then(|h| net.client.cookies().site_rule(h))) == Some(false);
+        if let Some(url) = ctx.network_url().filter(|_| enabled && !data_blocked) {
             let c = CookieContext { url: &url, top_level_site: &ctx.top_site, same_site: SameSiteContext::SameSite, http_api: false, storage_access: false };
             cookies = net.client.cookies().cookie_header(&c).unwrap_or_default();
             if cookies.len() > limits::MAX_COOKIE_STRING {
@@ -248,7 +255,8 @@ impl ScriptPolicy {
             page,
             doc,
             enabled,
-            cookies_allowed: enabled && !opaque,
+            cookies_allowed: enabled && !opaque && !data_blocked,
+            data_blocked,
             cookies,
             local,
             visited,

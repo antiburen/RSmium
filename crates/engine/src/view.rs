@@ -37,6 +37,8 @@ const PAGE_FONT_BUDGET: usize = 48 << 20;
 const LAZY_MARGIN: f32 = 1250.0;
 /// Elementos restilados que se apuntan para buscar imagenes; con mas se recorre el documento.
 const MAX_IMAGE_SCAN: usize = 20_000;
+/// Animaciones de scripts en espera de una pasada de estilos como mucho.
+const MAX_PENDING_ANIMATIONS: usize = 1024;
 
 /// Entorno de la pagina.
 #[derive(Clone)]
@@ -100,6 +102,8 @@ pub(crate) struct Shared {
     pub dirty_images: RefCell<HashSet<NodeId>>,
     pub forms: RefCell<Forms>,
     pub media: RefCell<crate::media::Medias>,
+    /// Estilos de los trozos de los subtitulos, de una pasada de estilo.
+    pub cue_styles: RefCell<crate::cues::Styles>,
     /// Archivos SVG de los que se toman iconos.
     pub sprites: RefCell<crate::svg::sprites::Sprites>,
     /// Contenido actual de cada `<canvas>` con contexto.
@@ -234,6 +238,10 @@ pub(crate) struct Ui {
     pub layer: HashMap<NodeId, (StateFlags, u32)>,
     /// Elementos a pantalla completa, en orden de entrada.
     pub fullscreen: Vec<NodeId>,
+    /// Elemento que tiene el puntero bloqueado: el raton va a el sin mirar lo que hay debajo.
+    pub pointer_lock: Option<NodeId>,
+    /// El video que esta en la ventana flotante.
+    pub pip: Option<NodeId>,
     /// Cuando entro en la capa superior cada elemento que esta en ella (dialogo modal, popover
     /// o pantalla completa): el ultimo se pinta encima.
     pub layer_order: HashMap<NodeId, u32>,
@@ -248,7 +256,7 @@ impl Ui {
     }
 }
 
-struct State<'a> {
+pub(crate) struct State<'a> {
     ui: &'a Ui,
     forms: Ref<'a, Forms>,
     doc: &'a Document,
@@ -273,6 +281,7 @@ impl ElementState for State<'_> {
             on(true, flags);
         }
         on(ui.fullscreen.contains(&n), StateFlags::FULLSCREEN | StateFlags::MODAL);
+        on(ui.pip == Some(n), StateFlags::PICTURE_IN_PICTURE);
         on(self.within.contains(&n), StateFlags::FOCUS_WITHIN);
         on(!self.doc.is_defined(n), StateFlags::UNDEFINED);
         if ui.focus == Some(n) {
@@ -287,7 +296,7 @@ impl ElementState for State<'_> {
     }
 }
 
-fn state<'a>(ui: &'a Ui, shared: &'a Shared, doc: &'a Document) -> State<'a> {
+pub(crate) fn state<'a>(ui: &'a Ui, shared: &'a Shared, doc: &'a Document) -> State<'a> {
     let within = ui.focus.into_iter().flat_map(|n| std::iter::once(n).chain(doc.ancestors(n))).collect();
     State { ui, forms: shared.forms.borrow(), doc, within }
 }
@@ -333,6 +342,10 @@ pub(crate) struct View {
     pub fonts: WebFonts,
     pub ui: Ui,
     pub anims: Animations,
+    /// Animaciones de `element.animate()` que aun no han entrado en [`Self::anims`]: entran con la
+    /// siguiente pasada de estilos, con el instante en que se pidieron. Resolver sus fotogramas
+    /// en el acto obligaba a estilos y layout en cada llamada.
+    pending_anims: Vec<(NodeId, u64, rsm_webapi::ScriptAnimation, Instant)>,
     pub selection: Option<Selection>,
     /// Se quito porque sus nodos salieron del arbol: la de la ventana, si la hay, sigue valiendo.
     pub selection_dropped: bool,
@@ -381,6 +394,8 @@ pub(crate) struct View {
     script_flush: bool,
     /// Cuenta los cambios de estilo, para las caches de pintura.
     pub style_gen: u64,
+    /// Cuenta los cambios de desplazamiento (del documento o de una caja).
+    pub scrolls: u64,
     /// Elementos restilados desde que se buscaron las imagenes de los estilos; `None`: hay que
     /// mirarlos todos (al empezar, tras una pasada completa o si son demasiados).
     images_due: Option<Vec<NodeId>>,
@@ -450,6 +465,7 @@ impl View {
             nodes: RefCell::default(),
             dirty_images: RefCell::default(),
             forms: RefCell::default(),
+            cue_styles: Default::default(),
             media: {
                 let mut media = crate::media::Medias::new(env.formats.clone());
                 media.activated = env.autoplay;
@@ -472,6 +488,7 @@ impl View {
             shared,
             ui: Ui { window_focus: true, caret_on: true, ..Ui::default() },
             anims: Animations::default(),
+            pending_anims: Vec::new(),
             selection: None,
             selection_dropped: false,
             find: Find::default(),
@@ -498,6 +515,7 @@ impl View {
             next_face_key: 0,
             script_flush: false,
             style_gen: 0,
+            scrolls: 0,
             images_due: None,
             images_checked: 0,
             svg_hidden: ((u64::MAX, 0), Default::default()),
@@ -954,6 +972,20 @@ impl View {
         self.ui.fullscreen.last().copied()
     }
 
+    /// El video de la ventana flotante es ahora `target`.
+    pub fn set_picture_in_picture(&mut self, doc: &Document, target: Option<NodeId>) {
+        let old = std::mem::replace(&mut self.ui.pip, target);
+        if old != target {
+            for n in old.into_iter().chain(target) {
+                if doc.get(n).is_some() {
+                    self.styles.state_changed(doc, n, StateFlags::PICTURE_IN_PICTURE);
+                }
+            }
+            self.dirty = true;
+            self.canvas.stale = true;
+        }
+    }
+
     /// Los elementos a pantalla completa pasan a ser `stack`, en orden de entrada.
     pub fn set_fullscreen(&mut self, doc: &Document, stack: &[NodeId]) {
         if self.ui.fullscreen == stack {
@@ -1041,6 +1073,9 @@ impl View {
                 };
                 self.anims.detect_in(doc, &mut self.styles, &st, now, changed);
             }
+            drop(st);
+            self.install_scripted(doc);
+            let st = state(&self.ui, &self.shared, doc);
             // Solo las que empiezan, cambian o acaban con esta pasada.
             if self.anims.apply(&mut self.styles, now) {
                 let before = self.styles.restyle_generation();
@@ -1050,6 +1085,7 @@ impl View {
             }
         } else if self.animate {
             self.animate = false;
+            self.install_scripted(doc);
             if self.anims.apply(&mut self.styles, now) {
                 let st = state(&self.ui, &self.shared, doc);
                 let before = self.styles.restyle_generation();
@@ -1337,6 +1373,7 @@ impl View {
             (x, y) = (x.min((m.max_left * s).floor() / s), y.min((m.max_top * s).floor() / s));
         }
         let at = self.layout.set_scroll(n, x, y);
+        self.scrolls += 1;
         let moved = at != (m.left, m.top);
         if root && self.env.composited {
             self.canvas.order((at.0 * s, at.1 * s), None);
@@ -1490,12 +1527,32 @@ impl View {
 
     /// Animacion de `Element.animate()`: se muestrea desde el siguiente fotograma.
     pub fn script_animation(&mut self, doc: &Document, n: NodeId, id: u64, spec: Option<&rsm_webapi::ScriptAnimation>, now: Instant) {
-        if spec.is_some() {
-            self.flush(doc, now);
+        self.pending_anims.retain(|p| (p.0, p.1) != (n, id));
+        match spec {
+            Some(s) => {
+                // Sin pasadas (pagina oculta) la cola no crece sin limite.
+                if self.pending_anims.len() >= MAX_PENDING_ANIMATIONS {
+                    self.flush(doc, now);
+                }
+                self.pending_anims.push((n, id, s.clone(), now));
+            }
+            None => {
+                let st = state(&self.ui, &self.shared, doc);
+                self.anims.set_scripted(doc, &mut self.styles, &st, (n, id), None, now);
+            }
+        }
+        self.animate = true;
+    }
+
+    /// Crea o cambia las animaciones pedidas por scripts, con los estilos ya al dia.
+    fn install_scripted(&mut self, doc: &Document) {
+        if self.pending_anims.is_empty() {
+            return;
         }
         let st = state(&self.ui, &self.shared, doc);
-        self.anims.set_scripted(doc, &mut self.styles, &st, (n, id), spec, now);
-        self.animate = true;
+        for (n, id, spec, at) in self.pending_anims.drain(..) {
+            self.anims.set_scripted(doc, &mut self.styles, &st, (n, id), Some(&spec), at);
+        }
     }
 
     /// Hay que seguir pidiendo fotogramas.

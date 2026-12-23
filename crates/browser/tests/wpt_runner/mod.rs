@@ -357,6 +357,7 @@ fn run_ours(server: &Server, job: &Job, options: &Options, fonts: &Arc<FontShare
         ping_interval: Duration::from_secs(1),
         popups_without_gesture: true,
         hang_timeout: Duration::from_secs(30),
+        input_hang_timeout: Duration::from_secs(30),
         media: rsmium::host::media::MediaConfig { null_audio: true, launch_args: Some(options.media_args.clone()), ..Default::default() },
         ..HostConfig::default()
     };

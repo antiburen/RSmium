@@ -115,3 +115,23 @@ fn el_estado_del_formato_sale_del_estilo_calculado() {
     );
     assert_eq!(r, "true,6,false,400,true,false");
 }
+
+/// Seleccionar una tabla escrita con sangrado: los espacios entre sus filas tienen caja pero no
+/// llegan a ninguna linea, y no hay nada que resaltar en ellos.
+#[test]
+fn selecting_an_indented_table_paints() {
+    let mut t = Test::scripted();
+    t.load(
+        "<!DOCTYPE html><body><p>a</p><table>
+           <tr>
+             <td id=c>uno</td>
+             <td>dos</td>
+           </tr>
+         </table><p>b</p>",
+    );
+    t.tick(10).paint();
+    t.js("getSelection().selectAllChildren(document.body); ''");
+    t.tick(10).paint();
+    let gap = "const r = document.createRange(), s = c.parentNode.firstChild; r.setStart(s, 0); r.setEnd(s, 1); r.getClientRects().length + ',' + getSelection().toString().includes('uno')";
+    assert_eq!(t.js(gap), "0,true");
+}

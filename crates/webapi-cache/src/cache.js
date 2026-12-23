@@ -4,7 +4,7 @@
 // `W` son las funciones de fabrica (`originals.rs`): se carga cuando la pagina ya ha corrido.
 (function (N, W) {
   'use strict';
-  const g = globalThis, O = W.Object, dp = W['Object.defineProperty'], gopd = W['Object.getOwnPropertyDescriptor'], apply = W['Reflect.apply'], ownKeys = W['Reflect.ownKeys'], freeze = W['Object.freeze'];
+  const g = globalThis, O = W.Object, dp = (o, k, d) => W['Object.defineProperty'](o, k, W['Object.setPrototypeOf'](d, null)), gopd = W['Object.getOwnPropertyDescriptor'], apply = W['Reflect.apply'], ownKeys = W['Reflect.ownKeys'], freeze = W['Object.freeze'];
   const TE = W.TypeError, DOMEx = W.DOMException, PromiseC = W.Promise, StringC = W.String;
   const thenF = W['Promise.then'];
   const MapC = W.Map, mGet = W['Map.get'], mSet = W['Map.set'], mDel = W['Map.delete'], mHas = W['Map.has'], mForEach = W['Map.forEach'], mClear = W['Map.clear'];
@@ -46,7 +46,7 @@
   const KEY = {};
   const D = new WM();
   const own = (o, kind) => { const x = o !== null && typeof o === 'object' ? apply(wmGet, D, [o]) : undefined; if (x === undefined || x.kind !== kind) throw new TE('Illegal invocation'); return x; };
-  const bind = (o, x) => { apply(wmSet, D, [o, x]); return x; };
+  const bind = (o, x) => { W['Object.setPrototypeOf'](x, null); apply(wmSet, D, [o, x]); return x; };
   const illegal = t => { if (t !== KEY) throw new TE('Illegal constructor'); };
   function need(n, got, where, iface) { if (got < n) throw new TE(`Failed to execute '${where}' on '${iface}': ${n} argument${n > 1 ? 's' : ''} required, but only ${got} present.`); }
   function allowed(where, iface) {

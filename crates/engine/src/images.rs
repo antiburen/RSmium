@@ -81,6 +81,8 @@ pub(crate) struct Images {
     alive: Arc<AtomicBool>,
     fonts: Arc<FontDb>,
     visible: bool,
+    /// Imagenes que han pasado a estar listas.
+    pub ready: u64,
 }
 
 /// Novedades tras [`Images::poll`].
@@ -100,7 +102,7 @@ impl Drop for Images {
 impl Images {
     pub fn new(fonts: Arc<FontDb>, waker: Waker, visible: bool) -> Self {
         let (tx, rx) = channel();
-        Self { entries: HashMap::new(), frame: 0, data_bytes: 0, tx, rx, waker, alive: Arc::new(AtomicBool::new(true)), fonts, visible }
+        Self { entries: HashMap::new(), frame: 0, data_bytes: 0, tx, rx, waker, alive: Arc::new(AtomicBool::new(true)), fonts, visible, ready: 0 }
     }
 
     /// La usa un estilo: se conserva aunque ningun elemento la tenga.
@@ -226,6 +228,7 @@ impl Images {
                 e.size = Some(natural(i.width, i.height));
                 e.animated = i.animated;
                 e.status = Status::Ready;
+                self.ready += 1;
             }
             Err(_) if svg || looks_like_svg(&e.data) => {
                 e.is_svg = true;
@@ -433,6 +436,7 @@ impl Images {
                             e.size = Some(size);
                             e.vector = Some(Arc::new(list));
                             e.status = Status::Ready;
+                            self.ready += 1;
                             self.data_bytes = self.data_bytes.saturating_sub(e.data.len());
                             e.data = Arc::new([]);
                         }

@@ -1,16 +1,19 @@
-//! Entrega de mensajes a un renderer en sandbox que no los recoge: el navegador no se bloquea y lo
-//! expulsa.
+//! Entrega de mensajes a renderers que no los recogen: el navegador no se bloquea, expulsa a quien
+//! toca (el que no recoge o el que hace esperar a otros) y no da por dicho lo que no salio.
 //!
-//! El mismo binario de prueba hace de renderer (`deaf_entry`).
+//! El mismo binario de prueba hace de renderer (`deaf_entry`, `engine_entry`). Que un renderer no
+//! recoja se finge con los ganchos `pruebas` del host, con topes pequenos.
 #![forbid(unsafe_code)]
 
 use rsm_net::{Client, Config};
-use rsm_protocol::{InputEvent, ToBrowser};
+use rsm_protocol::{InputEvent, Modifiers, ToBrowser};
 use rsm_sys::sandbox;
 use rsm_url::Url;
 use rsmium::host::fonts::FontShare;
-use rsmium::host::{GoneReason, HostConfig, NetContext, PageEvent, PageOptions, Processes, SiteKey};
+use rsmium::host::{GoneReason, HostConfig, NetContext, PageEvent, PageOptions, Processes, SiteKey, TestDelivery, media};
 use rsmium::storage::LocalStorage;
+use std::io::{Read, Write};
+use std::net::TcpListener;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -57,4 +60,195 @@ fn un_renderer_que_no_recoge_se_expulsa() {
         });
     }
     assert!(matches!(&gone, Some(GoneReason::Killed(w)) if w.contains("no recoge")), "{gone:?}");
+}
+
+#[test]
+fn engine_entry() {
+    if sandbox::is_sandboxed_child() {
+        rsmium::renderer::child_main(rsmium::renderer::ENGINE);
+    }
+}
+
+/// Un servidor en 127.0.0.1 que da como HTML lo que diga `page` de cada ruta.
+fn serve(page: fn(&str, u16) -> &'static str) -> u16 {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let Ok(mut s) = s else { continue };
+            std::thread::spawn(move || {
+                let mut buf = Vec::new();
+                let mut b = [0u8; 4096];
+                while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match s.read(&mut b) {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => buf.extend_from_slice(&b[..n]),
+                    }
+                }
+                let req = String::from_utf8_lossy(&buf).into_owned();
+                let body = page(req.split_whitespace().nth(1).unwrap_or("/"), port).replace("PUERTO", &port.to_string());
+                let head = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let _ = s.write_all(head.as_bytes()).and_then(|()| s.write_all(body.as_bytes()));
+            });
+        }
+    });
+    port
+}
+
+/// El navegador con su red, para paginas de un servidor local.
+struct Browser {
+    p: Processes,
+    net: NetContext,
+    events: Vec<PageEvent>,
+}
+
+impl Browser {
+    fn new() -> Browser {
+        let cfg = HostConfig {
+            launch_args: ["engine_entry", "--exact", "--test-threads=1", "-q"].iter().map(Into::into).collect(),
+            media: media::MediaConfig { null_audio: true, ..Default::default() },
+            ..HostConfig::default()
+        };
+        let client = Client::new(Config { incognito: true, ..Config::default() }).unwrap();
+        client.allow_http("127.0.0.1");
+        client.allow_http("localhost");
+        let net = NetContext { client, storage: Arc::new(LocalStorage::new()), incognito: true };
+        Browser { p: Processes::new(cfg, Arc::new(FontShare::system()), Arc::new(|| {})), net, events: Vec::new() }
+    }
+
+    /// Carga `url` en una pestana nueva. Con `apart`, en un renderer propio aunque sea del mismo
+    /// sitio que otra.
+    fn open(&mut self, url: &str, apart: &str) -> u32 {
+        let (head, body, _) = self.net.client.fetch(rsm_net::Request::navigate(Url::parse(url).unwrap())).collect().unwrap();
+        let mut key = SiteKey::for_url(&head.url, true);
+        key.site.push_str(apart);
+        let options = PageOptions { key, net: self.net.clone(), width: 320, height: 200, scale: 1.0, zoom: 1.0, visible: true };
+        let page = self.p.create_page(options).unwrap();
+        let doc = self.p.load_document(page, &head, String::new(), 1).unwrap();
+        assert!(self.p.document_data(page, doc, &body));
+        self.p.document_end(page, doc, None);
+        page
+    }
+
+    /// Bombea hasta que se cumpla `done`. El plazo solo protege de un cuelgue.
+    fn until(&mut self, what: &str, mut done: impl FnMut(&Processes, &[PageEvent]) -> bool) {
+        let end = Instant::now() + Duration::from_secs(60);
+        while !done(&self.p, &self.events) {
+            assert!(Instant::now() < end, "{what}: {:?} {:?}", self.p.violations, self.events);
+            self.p.wait(Duration::from_millis(20));
+            let mut out = Vec::new();
+            self.p.poll(&mut out);
+            self.events.extend(out);
+        }
+    }
+
+    fn title(&mut self, page: u32, title: &str) {
+        self.until(title, |_, evs| evs.iter().any(|e| matches!(e, PageEvent::Title { page: p, title: t } if *p == page && t == title)));
+    }
+
+    fn key(&mut self, page: u32, key: u16) {
+        self.p.input(page, InputEvent::Key { key, scancode: 0, pressed: true, repeat: false, mods: Modifiers::default() });
+    }
+
+    fn gone(&self, page: u32) -> bool {
+        self.events.iter().any(|e| matches!(e, PageEvent::Gone { page: p, .. } if *p == page))
+    }
+}
+
+fn channel_pages(path: &str, _: u16) -> &'static str {
+    match path {
+        "/oye" => {
+            "<script>const c = new BroadcastChannel('c'); c.onmessage = e => { if (e.data === 'fin') document.title = 'oida'; }; \
+             onkeydown = () => document.title = 'viva'; document.title = 'oye';</script>"
+        }
+        "/grita" => "<script>const c = new BroadcastChannel('c'); const s = 'x'.repeat(100000); setInterval(() => c.postMessage(s), 5);</script>",
+        _ => "<script>new BroadcastChannel('c').postMessage('fin');</script>",
+    }
+}
+
+/// Lo que un renderer manda por `BroadcastChannel` a otro que no recoge lo paga quien lo manda: se
+/// expulsa a ese, y quien escuchaba sigue, con su cupo del canal devuelto.
+#[test]
+fn quien_inunda_un_canal_se_expulsa_y_no_quien_escucha() {
+    let port = serve(channel_pages);
+    let url = |path: &str| format!("http://127.0.0.1:{port}{path}");
+    let mut b = Browser::new();
+    let victim = b.open(&url("/oye"), "");
+    b.title(victim, "oye");
+    b.p.set_queue_limits(1 << 20, 64 << 20);
+    b.p.set_delivery(victim, TestDelivery::Stalled);
+    let flooder = b.open(&url("/grita"), "#grita");
+    b.until("expulsion", |p, _| !p.violations.is_empty());
+    b.until("aviso", |_, evs| evs.iter().any(|e| matches!(e, PageEvent::Gone { page, .. } if *page == flooder)));
+    assert!(b.p.violations.iter().all(|v| v.contains("hace esperar")), "{:?}", b.p.violations);
+    assert!(!b.gone(victim));
+    assert_eq!(b.p.broadcast_pending(victim), 0, "lo descartado no queda pendiente de quien escuchaba");
+    b.p.set_delivery(victim, TestDelivery::Normal);
+    b.key(victim, 0x41);
+    b.title(victim, "viva");
+    b.open(&url("/fin"), "#fin");
+    b.title(victim, "oida");
+    assert_eq!(b.p.violations.len(), 1, "{:?}", b.p.violations);
+}
+
+fn window_pages(path: &str, _: u16) -> &'static str {
+    match path {
+        "/padre" => {
+            "<iframe src=\"http://localhost:PUERTO/grita\"></iframe><script>let n = 0; onmessage = () => { if (!n++) document.title = 'oye'; }; \
+             onkeydown = () => document.title = 'viva';</script>"
+        }
+        _ => "<script>const s = 'x'.repeat(100000); setInterval(() => parent.postMessage(s, '*'), 5);</script>",
+    }
+}
+
+/// Lo mismo con `postMessage` desde un marco de otro sitio: cae el renderer del marco, no el de la
+/// pagina que lo contiene.
+#[test]
+fn quien_inunda_con_post_message_se_expulsa_y_no_quien_recibe() {
+    let port = serve(window_pages);
+    let mut b = Browser::new();
+    let victim = b.open(&format!("http://127.0.0.1:{port}/padre"), "");
+    b.title(victim, "oye");
+    b.p.set_queue_limits(1 << 20, 64 << 20);
+    b.p.set_delivery(victim, TestDelivery::Stalled);
+    b.until("expulsion", |p, _| !p.violations.is_empty());
+    assert!(b.p.violations.iter().all(|v| v.contains("hace esperar")), "{:?}", b.p.violations);
+    assert!(!b.gone(victim));
+    b.p.set_delivery(victim, TestDelivery::Normal);
+    b.key(victim, 0x41);
+    b.title(victim, "viva");
+    assert_eq!(b.p.violations.len(), 1, "{:?}", b.p.violations);
+}
+
+fn tree_pages(path: &str, _: u16) -> &'static str {
+    match path {
+        "/arbol" => {
+            "<iframe src=\"http://localhost:PUERTO/mira\"></iframe><script>onmessage = e => document.title = e.data; \
+             onkeydown = e => { if (e.key === 'a') { const f = document.createElement('iframe'); f.onload = () => document.title = 'puesto'; \
+             f.src = '/uno'; document.body.append(f); } else { const f = document.querySelectorAll('iframe')[1]; \
+             f.onload = () => document.title = 'movido'; f.src = '/dos'; } };</script>"
+        }
+        "/mira" => "<script>let n; setInterval(() => { if (parent.length !== n) parent.postMessage('marcos ' + (n = parent.length), '*'); }, 20);</script>",
+        _ => "<p>nada</p>",
+    }
+}
+
+/// Un arbol de marcos que no se admite no se da por dicho: se repite en el siguiente cambio aunque
+/// para esa pagina no haya cambiado nada desde el que se perdio.
+#[test]
+fn un_arbol_de_marcos_no_admitido_se_repite() {
+    let port = serve(tree_pages);
+    let mut b = Browser::new();
+    let top = b.open(&format!("http://127.0.0.1:{port}/arbol"), "");
+    b.title(top, "marcos 1");
+    let child = b.p.frame_pages(top)[0].0;
+    b.p.set_delivery(child, TestDelivery::NoFrameTrees);
+    b.key(top, 0x41);
+    b.title(top, "puesto");
+    b.p.set_delivery(child, TestDelivery::Normal);
+    // Otro documento en el segundo marco: lo que sabe el primero del arbol no cambia.
+    b.key(top, 0x42);
+    b.title(top, "movido");
+    b.title(top, "marcos 2");
+    assert!(b.p.violations.is_empty(), "{:?}", b.p.violations);
 }

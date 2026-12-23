@@ -12,7 +12,7 @@
 //!
 //! [`MediaHub::remember_gpu`]: super::media::MediaHub::remember_gpu
 
-use super::media::GpuCaps;
+use super::media::{GpuCaps, MediaHub};
 use crate::graphics::gpu::{GpuHost, GpuStatus};
 use rsm_profile::profile;
 use std::path::Path;
@@ -24,8 +24,7 @@ const MAX_LEN: usize = 256;
 const MAX_SIDE: u32 = 16384;
 
 /// Que hacer con lo recordado.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Change {
+enum Change {
     Keep,
     Forget,
     Save(GpuCaps),
@@ -33,7 +32,7 @@ pub enum Change {
 
 /// Segun lo que diga el proceso de GPU del perfil normal. Si se arranco con un interruptor de
 /// pruebas, lo que conteste no es del equipo.
-pub fn change(gpu: &GpuHost) -> Change {
+fn change(gpu: &GpuHost) -> Change {
     match gpu.status() {
         GpuStatus::Unavailable(_) => Change::Forget,
         GpuStatus::Running(_) if !gpu.test_switched() => {
@@ -82,8 +81,21 @@ pub fn load(dir: &Path) -> Option<GpuCaps> {
     decode(&profile::load_file(&dir.join(FILE), None)?)
 }
 
-/// Aplica `change` al perfil.
-pub fn store(dir: &Path, change: &Change) {
+/// Apunta lo que dice el proceso de GPU del perfil normal: por si se relanza en esta sesion y, en
+/// el perfil de `dir`, para la proxima.
+pub fn note(media: &MediaHub, gpu: &GpuHost, dir: Option<&Path>) {
+    let change = change(gpu);
+    match change {
+        Change::Keep => {}
+        Change::Forget => media.remember_gpu(None),
+        Change::Save(caps) => media.remember_gpu(Some(caps)),
+    }
+    if let Some(dir) = dir {
+        store(dir, &change);
+    }
+}
+
+fn store(dir: &Path, change: &Change) {
     // Si no se puede escribir, la proxima sesion espera al arranque como la primera (o, si no se
     // puede borrar, anuncia lo viejo hasta que el proceso de GPU conteste).
     let _ = match change {

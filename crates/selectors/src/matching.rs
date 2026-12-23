@@ -2,7 +2,7 @@
 
 use crate::limits::*;
 use crate::selector::*;
-use crate::util::FastMap;
+use crate::util::{FastMap, name_hash};
 use rsm_dom::{Atom, Document, Element, Namespace, NodeId};
 use std::cell::{Cell, RefCell};
 
@@ -40,6 +40,7 @@ impl StateFlags {
     pub const PLAYING: Self = Self(1 << 19);
     /// Elemento personalizado aun sin definir.
     pub const UNDEFINED: Self = Self(1 << 20);
+    pub const PICTURE_IN_PICTURE: Self = Self(1 << 21);
 
     pub fn contains(self, other: Self) -> bool {
         self.0 & other.0 == other.0
@@ -736,6 +737,7 @@ impl<'a> MatchContext<'a> {
             }
             P::Defined => !has(StateFlags::UNDEFINED),
             P::Fullscreen => has(StateFlags::FULLSCREEN),
+            P::PictureInPicture => has(StateFlags::PICTURE_IN_PICTURE),
             P::Modal => has(StateFlags::MODAL),
             P::PopoverOpen => has(StateFlags::POPOVER_OPEN),
             P::Open => html(&["details", "dialog"]) && e.attr("open").is_some(),
@@ -764,12 +766,87 @@ pub fn closest(doc: &Document, state: &dyn ElementState, node: NodeId, list: &Se
 pub fn query_selector(doc: &Document, state: &dyn ElementState, root: NodeId, list: &SelectorList) -> Option<NodeId> {
     let mut cx = MatchContext::new(doc, state);
     cx.scope = Some(root);
-    doc.descendants(root).find(|n| cx.matches_list(list, *n))
+    match Prefilter::new(list) {
+        Some(p) => doc.descendants(root).find(|n| p.matches(&cx, list, *n)),
+        None => doc.descendants(root).find(|n| cx.matches_list(list, *n)),
+    }
 }
 
 /// `querySelectorAll()` sobre los descendientes de `root`, en orden de documento.
 pub fn query_selector_all(doc: &Document, state: &dyn ElementState, root: NodeId, list: &SelectorList) -> Vec<NodeId> {
     let mut cx = MatchContext::new(doc, state);
     cx.scope = Some(root);
-    doc.descendants(root).filter(|n| cx.matches_list(list, *n)).collect()
+    match Prefilter::new(list) {
+        Some(p) => doc.descendants(root).filter(|n| p.matches(&cx, list, *n)).collect(),
+        None => doc.descendants(root).filter(|n| cx.matches_list(list, *n)).collect(),
+    }
+}
+
+/// Selectores en una lista a partir de los cuales compensa mirar antes las claves del elemento.
+const PREFILTER_MIN_SELECTORS: usize = 4;
+
+/// Para una lista larga (hay paginas que buscan decenas de clases a la vez en cada raiz de
+/// sombra): de cada selector, las claves que puede exigir su compuesto sujeto, las de
+/// [`Selector::buckets`], como bits. Las del elemento se calculan una vez y descartan casi todos
+/// los selectores sin compararlos; una coincidencia de bits no decide nada, solo obliga a mirar.
+struct Prefilter {
+    masks: Vec<u64>,
+    ids: bool,
+    classes: bool,
+    attrs: bool,
+}
+
+fn key_bit(b: Bucket) -> u64 {
+    let (kind, hash) = match b {
+        Bucket::Id(h) => (1, h),
+        Bucket::Class(h) => (2, h),
+        Bucket::Tag(h) => (3, h),
+        Bucket::Attr(h) => (4, h),
+        Bucket::Universal => return u64::MAX,
+    };
+    1 << ((hash ^ u32::wrapping_mul(kind, 0x9e37_79b9)).wrapping_mul(0x0100_0193) >> 26)
+}
+
+impl Prefilter {
+    fn new(list: &SelectorList) -> Option<Self> {
+        if list.0.len() < PREFILTER_MIN_SELECTORS {
+            return None;
+        }
+        let mut p = Self { masks: Vec::with_capacity(list.0.len()), ids: false, classes: false, attrs: false };
+        let mut keys = Vec::new();
+        for s in list.0.iter() {
+            keys.clear();
+            s.buckets(&mut keys, &|_| 0);
+            let mut mask = 0;
+            for &k in &keys {
+                p.ids |= matches!(k, Bucket::Id(_));
+                p.classes |= matches!(k, Bucket::Class(_));
+                p.attrs |= matches!(k, Bucket::Attr(_));
+                mask |= key_bit(k);
+            }
+            p.masks.push(mask);
+        }
+        Some(p)
+    }
+
+    fn matches(&self, cx: &MatchContext, list: &SelectorList, node: NodeId) -> bool {
+        let Some(e) = cx.element(node) else { return false };
+        let mut have = key_bit(Bucket::Tag(name_hash(&e.name.as_str())));
+        if self.ids
+            && let Some(id) = cx.names.id_of(e)
+        {
+            have |= key_bit(Bucket::Id(name_hash(id)));
+        }
+        if self.classes {
+            for c in cx.names.classes_of(e) {
+                have |= key_bit(Bucket::Class(name_hash(c)));
+            }
+        }
+        if self.attrs {
+            for a in &e.attributes {
+                have |= key_bit(Bucket::Attr(name_hash(&a.name.as_str())));
+            }
+        }
+        list.0.iter().zip(&self.masks).any(|(s, &mask)| mask & have != 0 && s.pseudo_element.is_none() && cx.matches(s, node))
+    }
 }

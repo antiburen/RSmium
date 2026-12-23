@@ -189,7 +189,7 @@ pub fn retarget(d: &Document, mut a: NodeId, b: NodeId) -> NodeId {
 /// `composedPath()`: los puntos del camino visibles desde `currentTarget`.
 pub(crate) fn visible_path(cx: &Cx, rt: &mut Runtime, ev: rsm_js::Value, path: rsm_js::Value) -> rsm_js::HostResult {
     let cur = cx.slot_get(rt, ev, "currentTarget")?;
-    let items = crate::bind::list_from(cx, rt, path, 1 << 20)?;
+    let items = crate::bind::own_list(cx, rt, path)?;
     let cur_node = cx.node_of(rt, cur).unwrap_or_else(|| cx.doc().root());
     let mut out = Vec::new();
     for v in items {
@@ -392,6 +392,10 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             let r = this_root(cx, rt, c)?;
             (crate::areas::areas().fullscreen_shadow_element)(cx, rt, r)
         })
+        .getter("pointerLockElement", |cx, rt, c| {
+            let r = this_root(cx, rt, c)?;
+            crate::pointerlock::shadow_element(cx, rt, r)
+        })
         .getter("activeElement", |cx, rt, c| {
             let r = this_root(cx, rt, c)?;
             let focused = cx.page.borrow().focused;
@@ -416,6 +420,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             },
         );
     let sr = crate::events::handler_props(sr, &["slotchange"]);
+    let sr = (crate::areas::areas().media_shadow_root)(sr);
     sr.node(rt, reg);
     let slot = Cls::new(cx, "HTMLSlotElement")
         .parent(reg.get("HTMLElement"))

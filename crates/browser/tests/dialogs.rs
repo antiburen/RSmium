@@ -163,6 +163,8 @@ fn sites() -> Sites {
                             FRAME.to_string()
                         } else if path.starts_with("/lee") {
                             READ.to_string()
+                        } else if path.starts_with("/colgada") {
+                            "<!doctype html><title>listo</title><body style='margin:0;height:100vh' onmousedown='for(;;){}'>pulsa".to_string()
                         } else if path.starts_with("/fin") {
                             "<!doctype html><title>fin</title>".to_string()
                         } else {
@@ -186,11 +188,16 @@ fn sites() -> Sites {
 /// Ejecuta el navegador con `script` (cuyos `informe` van a `informe.txt`); devuelve, por cada
 /// linea de la pestana 0 de esos informes, si tenia un dialogo, y los informes con el registro.
 fn run(tag: &str, script: &str) -> (Vec<bool>, String) {
+    run_with(tag, script, |_| {})
+}
+
+/// Como [`run`], con `tweak` para cambiar alguna opcion.
+fn run_with(tag: &str, script: &str, tweak: impl FnOnce(&mut Options)) -> (Vec<bool>, String) {
     let dir = std::env::temp_dir().join(format!("rsmium-dialogos-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("guion.txt"), script).unwrap();
-    let opts = Options {
+    let mut opts = Options {
         profile_dir: Some(dir.join("perfil")),
         custom_profile: true,
         test_script: Some(dir.join("guion.txt")),
@@ -200,6 +207,7 @@ fn run(tag: &str, script: &str) -> (Vec<bool>, String) {
         urls: vec!["rsm://ajustes/".into()],
         ..Options::default()
     };
+    tweak(&mut opts);
     assert_eq!(rsmium::app::run(opts, std::time::Instant::now()), 0);
     let report = std::fs::read_to_string(dir.join("informe.txt")).unwrap_or_default();
     let log = std::fs::read_to_string(dir.join("prueba.log")).unwrap_or_default();
@@ -400,4 +408,25 @@ fn a_page_can_be_stopped_from_asking_again() {
     // El tercero de la primera tanda no pregunto; `preguntar` en el segundo documento, si, y ya es
     // el primero: la casilla sale en el siguiente, que aqui es el 1 de «raton».
     assert_eq!(s.answers(), ["tanda/true/true/false/null", "otro/true", "raton/true/false"]);
+}
+
+/// Una pagina que deja de atender tras una pulsacion: se avisa; quien prefiere esperar vuelve a
+/// ser preguntado; cerrarla termina su proceso. El navegador no la mata solo.
+#[test]
+fn a_page_stuck_after_a_click_is_asked_about() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let s = sites();
+    let script = format!(
+        "navegar http://127.0.0.1:{}/colgada\nesperar_carga\nesperar_titulo listo 120\nclic 400 300\nesperar_colgada\ninforme informe.txt\n\
+         clic_pregunta permitir\nesperar_respuesta\nesperar_colgada\ninforme informe.txt\nclic_pregunta bloquear\nesperar_respuesta\n\
+         informe informe.txt\nsalir\n",
+        s.port
+    );
+    let (_, out) = run_with("colgada", &script, |o| o.input_hang_timeout = Some(std::time::Duration::from_secs(1)));
+    let tab: Vec<&str> = out.lines().filter(|l| l.starts_with("pestana 0:")).collect();
+    assert_eq!(tab.len(), 3, "{out}");
+    assert!(tab[0].contains("colgada=true") && tab[1].contains("colgada=true"), "{out}");
+    assert!(tab[2].contains("colgada=false") && tab[2].contains("vista=Error("), "{out}");
 }

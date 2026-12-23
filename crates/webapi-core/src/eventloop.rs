@@ -73,6 +73,11 @@ pub fn task_ended() {
     BATCH.with(|c| c.set(c.get() + 1));
 }
 
+/// Numero de la tarea en curso: cambia cada vez que acaba una.
+pub(crate) fn task_serial() -> u64 {
+    BATCH.with(Cell::get)
+}
+
 #[derive(Default)]
 #[doc(hidden)] // interno de rsm-webapi
 pub struct LoopState {

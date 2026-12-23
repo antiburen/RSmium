@@ -41,6 +41,9 @@ pub fn element_state(cx: &Cx, node: NodeId) -> StateFlags {
             f |= StateFlags::FOCUS_WITHIN.0;
         }
     }
+    if cx.page.try_borrow().is_ok_and(|p| p.media.pip.as_ref().is_some_and(|s| s.node == node)) {
+        f |= StateFlags::PICTURE_IN_PICTURE.0;
+    }
     // Un elemento a pantalla completa tambien es `:modal`.
     if cx.page.try_borrow().is_ok_and(|p| p.fullscreen.contains(node)) {
         f |= StateFlags::FULLSCREEN.0 | StateFlags::MODAL.0;

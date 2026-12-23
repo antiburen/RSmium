@@ -30,12 +30,14 @@ pub enum PseudoElement {
     FirstLetter,
     Backdrop,
     FileSelectorButton,
+    /// Los subtitulos de un video; con argumento ([`Selector::cue`]), sus trozos.
+    Cue,
     /// Pseudoelemento `::-webkit-*` desconocido: valido, pero no coincide con nada.
     Unknown,
 }
 
 impl PseudoElement {
-    pub const ALL: [PseudoElement; 9] = [
+    pub const ALL: [PseudoElement; 10] = [
         Self::Before,
         Self::After,
         Self::Marker,
@@ -45,6 +47,7 @@ impl PseudoElement {
         Self::FirstLetter,
         Self::Backdrop,
         Self::FileSelectorButton,
+        Self::Cue,
     ];
 
     pub fn name(self) -> &'static str {
@@ -58,6 +61,7 @@ impl PseudoElement {
             Self::FirstLetter => "first-letter",
             Self::Backdrop => "backdrop",
             Self::FileSelectorButton => "file-selector-button",
+            Self::Cue => "cue",
             Self::Unknown => "-webkit-unknown",
         }
     }
@@ -107,7 +111,7 @@ pseudo_classes! {
     OnlyOfType = "only-of-type", Scope = "scope", Defined = "defined",
     Fullscreen = "fullscreen" | "-webkit-full-screen", Modal = "modal",
     PopoverOpen = "popover-open", Open = "open", Autofill = "autofill" | "-webkit-autofill",
-    Playing = "playing", Paused = "paused",
+    Playing = "playing", Paused = "paused", PictureInPicture = "picture-in-picture",
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -207,6 +211,8 @@ pub struct Compound {
 pub struct Selector {
     pub compounds: Box<[Compound]>,
     pub pseudo_element: Option<PseudoElement>,
+    /// El argumento de `::cue()`: los compuestos con los que tiene que casar el trozo.
+    pub cue: Option<Rc<[Box<[Simple]>]>>,
     pub specificity: u32,
 }
 
@@ -388,7 +394,17 @@ impl Selector {
         for s in compounds.iter().flat_map(|c| c.parts.iter()) {
             specificity = add_specificity(specificity, s.specificity());
         }
-        Self { compounds: compounds.into(), pseudo_element, specificity }
+        Self { compounds: compounds.into(), pseudo_element, cue: None, specificity }
+    }
+
+    /// Con `arg` como argumento de `::cue()`: suma la especificidad del mayor.
+    fn with_cue(mut self, arg: Option<Rc<[Box<[Simple]>]>>) -> Self {
+        let weigh = |c: &[Simple]| c.iter().fold(0, |s, x| add_specificity(s, x.specificity()));
+        if let Some(most) = arg.iter().flat_map(|l| l.iter()).map(|c| weigh(c)).max() {
+            self.specificity = add_specificity(self.specificity, most);
+        }
+        self.cue = arg;
+        self
     }
 
     /// Especificidad como (ids, clases, tipos).
@@ -409,6 +425,16 @@ impl Selector {
             out.push_str("::");
             out.push_str(p.name());
         }
+        if let Some(list) = &self.cue {
+            out.push('(');
+            for (i, compound) in list.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                compound.iter().for_each(|s| s.write(out));
+            }
+            out.push(')');
+        }
     }
 
     fn write_until_anchor(&self, out: &mut String) {
@@ -427,6 +453,10 @@ impl Selector {
     fn write_compounds(&self, n: usize, out: &mut String) {
         for i in (0..n).rev() {
             let c = &self.compounds[i];
+            // Como en CSSOM, `::before` y no `*::before`.
+            if i == 0 && self.pseudo_element.is_some() && c.parts.iter().all(|p| matches!(p, Simple::Universal)) {
+                continue;
+            }
             let start = out.len();
             for p in c.parts.iter() {
                 p.write(out);
@@ -582,13 +612,15 @@ pub struct SelectorParser<'a> {
     /// Anidamiento dentro de pseudoclases funcionales (ahi no valen `::slotted` ni `::part`).
     depth: u32,
     shadow_tail: Option<(Combinator, Vec<Simple>)>,
+    /// El argumento del `::cue()` que acaba de leerse.
+    cue_arg: Option<Rc<[Box<[Simple]>]>>,
     /// Para `@supports selector()`: sin listas tolerantes ni nombres de otros navegadores.
     strict: bool,
 }
 
 impl<'a> SelectorParser<'a> {
     pub fn new(parent: Option<&'a SelectorList>, nested: bool) -> Self {
-        Self { parent, nested, namespaces: &[], parts: 0, depth: 0, shadow_tail: None, strict: false }
+        Self { parent, nested, namespaces: &[], parts: 0, depth: 0, shadow_tail: None, cue_arg: None, strict: false }
     }
 
     /// Lista de selectores; un solo selector invalido invalida la lista entera.
@@ -690,7 +722,7 @@ impl<'a> SelectorParser<'a> {
             first.combinator = lead.unwrap_or(Combinator::Descendant);
             compounds.insert(0, Compound { parts: Box::new([parent]), combinator: Combinator::Descendant });
         }
-        Some(Selector::new(reverse(compounds), pseudo))
+        Some(Selector::new(reverse(compounds), pseudo).with_cue(self.cue_arg.take()))
     }
 
     /// Los estados que Chrome admite tras una parte suya (`::-webkit-scrollbar-thumb:hover`). Las
@@ -845,6 +877,21 @@ impl<'a> SelectorParser<'a> {
                             let mut inner = p.nested();
                             parts.push(self.functional(&lower(name), &mut inner)?);
                         }
+                        Token::Function(name) if double && self.depth == 0 && lower(name) == "cue" => {
+                            let mut inner = p.nested();
+                            self.depth += 1;
+                            let list = inner.comma_list(|p| {
+                                p.skip_ws();
+                                let (sub, pe, _) = self.compound(p)?;
+                                (pe.is_none() && self.shadow_tail.is_none()).then(|| sub.into_boxed_slice())
+                            });
+                            self.depth -= 1;
+                            let list = list?;
+                            inner.finish()?;
+                            self.cue_arg = Some(list.into());
+                            self.count()?;
+                            return Some((parts, Some(PseudoElement::Cue), refs));
+                        }
                         Token::Function(name) if double && self.depth == 0 => {
                             let name = lower(name);
                             let mut inner = p.nested();
@@ -979,9 +1026,13 @@ impl<'a> SelectorParser<'a> {
 /// ni se pintan y los estados que nunca se marcan no cuentan como soportados.
 fn has_effect(selector: &Selector) -> bool {
     use PseudoElement as E;
-    let element = matches!(selector.pseudo_element, None | Some(E::Before | E::After | E::Marker | E::Placeholder | E::Selection));
+    let element = matches!(selector.pseudo_element, None | Some(E::Before | E::After | E::Marker | E::Placeholder | E::Selection | E::Cue));
+    // De un trozo de subtitulo se miran su etiqueta, sus clases, su identificador y sus atributos.
+    let cue = selector.cue.iter().flat_map(|l| l.iter()).flat_map(|c| c.iter());
+    let cue = cue.into_iter().all(|s| matches!(s, Simple::Universal | Simple::Type { .. } | Simple::Class(_) | Simple::Id(_) | Simple::Attr(_)));
     let plain = |l: &SelectorList| l.0.iter().all(|s| s.pseudo_element.is_none() && has_effect(s));
     element
+        && cue
         && selector.compounds.iter().flat_map(|c| c.parts.iter()).all(|part| match part {
             Simple::Pseudo(p) => !matches!(p, PseudoClass::Playing | PseudoClass::Paused),
             Simple::Is(l) | Simple::Where(l) | Simple::Not(l) | Simple::HostContext(l) | Simple::Host(Some(l)) => plain(l),

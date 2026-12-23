@@ -356,3 +356,53 @@ fn vectores_reutilizados_entre_recolecciones() {
         assert_eq!(ev_in(&mut rt, &usar), want, "estres: {stress}");
     }
 }
+
+#[test]
+fn enlaces_y_conjuntos_del_anfitrion() {
+    let mut rt = runtime();
+    let dead: Rc<RefCell<Vec<u64>>> = Rc::default();
+    let d = dead.clone();
+    let class = rt.register_class(ClassBuilder::new("Nodo").finalizer(move |x| d.borrow_mut().push(x)));
+    let owner = rt.new_host_object(class, 1);
+    let owner_root = rt.root(owner);
+    let set = rt.new_host_set(owner);
+    // El enlace del guardian es el conjunto; el de cada miembro, el guardian.
+    assert!(rt.set_host_link(owner, set));
+    assert_eq!(rt.host_link(owner), set);
+    for data in 2..5 {
+        let m = rt.new_host_object(class, data);
+        assert!(rt.set_host_link(m, owner));
+        assert!(rt.host_set_insert(set, m));
+    }
+    let plain = rt.object();
+    assert!(!rt.set_host_link(plain, set), "solo objetos del anfitrion");
+    assert!(!rt.host_set_insert(plain, owner), "no es un conjunto");
+    assert_eq!(rt.host_link(plain), Value::UNDEFINED);
+    // Un miembro nuevo en un conjunto ya viejo lo ve tambien una recoleccion menor.
+    rt.collect_garbage();
+    let young = rt.new_host_object(class, 5);
+    rt.host_set_insert(set, young);
+    rt.set_gc_stress(true);
+    ev_in(&mut rt, "for (var i = 0; i < 20; i++) ({i});");
+    rt.set_gc_stress(false);
+    rt.collect_garbage();
+    assert!(dead.borrow().is_empty(), "miembros recogidos: {:?}", dead.borrow());
+    // El que sale del conjunto muere; los demas salen juntos al vaciarlo.
+    assert!(rt.host_set_remove(set, young));
+    assert!(!rt.host_set_remove(set, young));
+    ev_in(&mut rt, "1");
+    rt.collect_garbage();
+    assert_eq!(*dead.borrow(), [5]);
+    assert_eq!(rt.host_set_take(set).len(), 3);
+    assert_eq!(rt.host_set_take(set).len(), 0);
+    ev_in(&mut rt, "1");
+    rt.collect_garbage();
+    let mut gone = dead.borrow().clone();
+    gone.sort_unstable();
+    assert_eq!(gone, [2, 3, 4, 5]);
+    // Sin raiz, el guardian y lo que enlaza se van.
+    drop(owner_root);
+    ev_in(&mut rt, "1");
+    rt.collect_garbage();
+    assert!(dead.borrow().contains(&1));
+}

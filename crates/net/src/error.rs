@@ -123,10 +123,10 @@ impl NetError {
         }
     }
 
-    /// Errores tras los que tiene sentido reintentar en una conexion nueva
-    /// (conexion reutilizada que el servidor ya habia cerrado).
+    /// Errores tras los que tiene sentido reintentar en una conexion nueva (conexion reutilizada
+    /// que el servidor ya habia cerrado): los de conexion que Chrome reintenta, no los de TLS.
     pub(crate) fn is_stale_connection(&self) -> bool {
-        matches!(self, NetError::ConnectionClosed | NetError::Io(_))
+        matches!(self, NetError::ConnectionClosed | NetError::Io(std::io::ErrorKind::NotConnected))
     }
 
     /// Error de un cuerpo zstd con ventana mayor de 8 MiB, que Chrome rechaza.

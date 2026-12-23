@@ -285,14 +285,21 @@ Pistas de texto, fotogramas, tono y sesión de medios:
   `crossorigin`; vale la CSP `media-src`), las entradas entran y salen según avanza el medio (`enter`, `exit`, `cuechange`,
   `pauseOnExit`, también las que se saltan entre dos comprobaciones), `getCueAsHTML` da el árbol como Chrome y lo activo en
   una pista `showing` de `subtitles` o `captions` se pinta sobre el vídeo (posición, tamaño, alineación, ajuste de línea y
-  sin pisarse; cursiva, negrita y subrayado). No se hace: texto vertical (`vertical` se guarda pero se pinta en
-  horizontal), `::cue`, regiones (`VTTRegion` no existe, como en Chrome), ruby encima de la base, clases de color ni el
-  menú de subtítulos de los controles. En el texto de una entrada solo se resuelven `&amp;`, `&lt;`, `&gt;`, `&quot;`,
-  `&apos;`, `&nbsp;`, `&lrm;`, `&rlm;` y las referencias numéricas, no toda la tabla de HTML. Un `<track default>` está ya
-  `showing` al insertarlo (Chrome lo decide en una tarea posterior). Límites: 4 MiB y 4096 entradas por archivo, 8 KiB por
+  sin pisarse; cursiva, negrita y subrayado). `::cue` y `::cue(...)` (etiqueta, clases, identificador y `voice` o `lang`)
+  les ponen color, fondo, letra, sombra, subrayado, visibilidad y opacidad; como en Chrome, las clases de color
+  (`<c.yellow>`) no traen color propio. Los controles de un vídeo con pistas de subtítulos tienen un botón `CC` con la
+  lista (desactivados y cada pista). Un `<track default>` que mete un script entra `disabled` y se elige en una tarea
+  posterior, y la lista avisa con `addtrack` (sin `removetrack`); de las pistas del analizador se entera, como en
+  Chrome, quien escucha mientras el documento se lee. No se hace: texto vertical (`vertical` se guarda pero
+  se pinta en horizontal), `:past` y `:future`, regiones (`VTTRegion` no existe, como en Chrome) ni ruby encima de la
+  base. En el texto de una entrada solo se resuelven `&amp;`, `&lt;`, `&gt;`, `&quot;`, `&apos;`, `&nbsp;`, `&lrm;`,
+  `&rlm;` y las referencias numéricas, no toda la tabla de HTML. Límites: 4 MiB y 4096 entradas por archivo, 8 KiB por
   entrada.
-- `requestVideoFrameCallback` corre con cada fotograma nuevo antes de `requestAnimationFrame`. `mediaTime` es la posición
-  de reproducción en ese momento, no la marca exacta del fotograma, y `presentedFrames` cuenta los que ha visto la página.
+- El menú contextual de un `<video>` o un `<audio>` tiene, como Chrome, «Bucle», «Mostrar todos los controles», abrir y
+  copiar su dirección (no la de un `blob:`) y, en un vídeo, «Imagen en imagen»: una sola ventana flotante para todo el
+  navegador, que no toma el foco y se va con su página. No hay «Guardar vídeo como» ni copiar el fotograma.
+- `requestVideoFrameCallback` corre con cada fotograma nuevo antes de `requestAnimationFrame`. `mediaTime` es la marca
+  del propio fotograma (no se da `processingDuration`) y `presentedFrames` cuenta los que ha visto la página.
 - `preservesPitch` (encendido por defecto): a otra velocidad el sonido se estira solapando trozos (WSOLA) en el mezclador
   del navegador. No hay `webkitPreservesPitch`, como en Chrome.
 - `navigator.mediaSession` guarda `metadata` (`MediaMetadata` con `artwork` y capítulos), `playbackState`,

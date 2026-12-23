@@ -294,6 +294,14 @@ pub fn call(cx: &Cx, rt: &mut Runtime, f: Value, this: Value, args: &[Value]) ->
 pub fn array(rt: &mut Runtime, items: &[Value]) -> Res<Value> {
     Ok(rt.array(items)?)
 }
+/// Como [`list_from`] para un array que hizo el navegador: por indice, sin el iterador, que la
+/// pagina puede cambiar (y con el se llevaria el array y lo que tiene dentro).
+#[doc(hidden)] // interno de rsm-webapi
+pub fn own_list(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<Vec<Value>> {
+    let len = get(cx, rt, v, "length")?;
+    (0..to_num(cx, rt, len)? as u32).map(|i| rt.get_index(v, i).map_err(|e| cx.jerr(e))).collect()
+}
+
 /// Recorre un iterable o array-like sencillo (arrays y objetos con `length`).
 #[doc(hidden)] // interno de rsm-webapi
 pub fn list_from(cx: &Cx, rt: &mut Runtime, v: Value, max: usize) -> Res<Vec<Value>> {

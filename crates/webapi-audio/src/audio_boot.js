@@ -2,7 +2,7 @@
 // evalua al primer uso) y pone los accesores perezosos de los nombres globales.
 (function (install, names) {
   'use strict';
-  const g = globalThis, O = Object, dp = O.defineProperty, gopd = O.getOwnPropertyDescriptor, apply = Reflect.apply, ownKeys = Reflect.ownKeys;
+  const g = globalThis, O = Object, sp = O.setPrototypeOf, define = O.defineProperty, dp = (o, k, d) => define(o, k, sp(d, null)), gopd = O.getOwnPropertyDescriptor, apply = Reflect.apply, ownKeys = Reflect.ownKeys;
   const TE = TypeError, RE = RangeError, DOMEx = g.DOMException, PromiseC = Promise, StringC = String, NumberC = Number;
   const MathFloor = Math.floor, MathCeil = Math.ceil, MathFround = Math.fround, MathMin = Math.min, MathMax = Math.max, isFiniteF = NumberC.isFinite;
   const MapC = Map, mGet = Map.prototype.get, mSet = Map.prototype.set, mDel = Map.prototype.delete;
@@ -14,10 +14,10 @@
   const ET = g.EventTarget, EventC = g.Event, addEL = ET.prototype.addEventListener, prevDef = EventC.prototype.preventDefault;
   const clone = g.structuredClone, perfNow = g.performance ? g.performance.now : null, perf = g.performance;
   const MediaEl = g.HTMLMediaElement, WorkletC = typeof g.Worklet === 'function' ? g.Worklet : null;
-  const mForEach = Map.prototype.forEach, idxOf = Array.prototype.indexOf, promReject = PromiseC.reject, promResolve = PromiseC.resolve, hasOwnF = O.prototype.hasOwnProperty, setProto = O.setPrototypeOf;
+  const mForEach = Map.prototype.forEach, idxOf = Array.prototype.indexOf, promReject = PromiseC.reject, promResolve = PromiseC.resolve, hasOwnF = O.prototype.hasOwnProperty, setProto = O.setPrototypeOf, create = O.create;
   // Los accesores perezosos puestos: `audio.js` los sustituye, lo que puso la pagina no.
   const lazy = new WS();
-  const P = O.freeze({ __proto__: null, lazy, g, O, dp, gopd, apply, ownKeys, TE, RE, DOMEx, PromiseC, StringC, NumberC, MathFloor, MathCeil, MathFround, MathMin, MathMax, isFiniteF, MapC, mGet, mSet, mDel, WM, wmGet, wmSet, WS, wsHas, wsAdd, F32, U8, ABC, f32Set, f32Sub, f32Slice, abLenG, abDetachedG, isView, taLenG, tagSym, iterSym, ET, EventC, addEL, prevDef, clone, perfNow, perf, MediaEl, WorkletC, mForEach, idxOf, promReject, promResolve, hasOwnF, setProto });
+  const P = O.freeze({ __proto__: null, lazy, g, O, dp, gopd, apply, ownKeys, TE, RE, DOMEx, PromiseC, StringC, NumberC, MathFloor, MathCeil, MathFround, MathMin, MathMax, isFiniteF, MapC, mGet, mSet, mDel, WM, wmGet, wmSet, WS, wsHas, wsAdd, F32, U8, ABC, f32Set, f32Sub, f32Slice, abLenG, abDetachedG, isView, taLenG, tagSym, iterSym, ET, EventC, addEL, prevDef, clone, perfNow, perf, MediaEl, WorkletC, mForEach, idxOf, promReject, promResolve, hasOwnF, setProto, create });
   const p = O.getPrototypeOf(g);
   if (p === null || p === O.prototype) return;
   for (let i = 0; i < names.length; i++) {
