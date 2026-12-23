@@ -154,3 +154,198 @@ fn los_eventos_de_confianza_de_un_script_no_van_a_la_ventana() {
     }
     assert_eq!(t.js("got.join() + '|' + mine"), "|1");
 }
+
+/// Ejecuta `setup`, envuelve todo lo de fabrica y ejecuta `ops` (y lo que dejen pendiente): lo que
+/// devuelve es lo que de la pagina llamaron los scripts internos. `ops` usa las funciones que
+/// guardo `setup`, con `Ap`, para no anotarse a si misma. `check` comprueba despues que de verdad
+/// se hizo algo.
+fn trapped(body: &str, setup: &str, ops: &str, check: &str) -> (String, String) {
+    let mut t = page(body);
+    t.resource("http://test/sse", "text/event-stream", "data: uno\n\nevent: otro\nid: 3\nretry: 10\ndata: dos\n\n");
+    t.js(common::TRAPS);
+    t.js(&format!("{setup}; ''"));
+    t.js(&format!("spy(); {ops}; ''"));
+    for _ in 0..8 {
+        t.settle();
+        t.tick(100);
+    }
+    (t.js("on = false; seen.join(' ')"), t.js(&format!("String({check})")))
+}
+
+/// El `Map` de `performance.eventCounts` es del navegador: ni su tamano ni su recorrido lo entregan
+/// a la pagina.
+#[test]
+fn las_cuentas_de_eventos_no_entregan_su_mapa() {
+    let mut t = page("");
+    t.js("var seen = [], d = Object.getOwnPropertyDescriptor(Map.prototype, 'size'), third, that, me = {};
+        var c = performance.eventCounts;
+        Object.defineProperty(Map.prototype, 'size', { configurable: true, get() { seen.push(this); return d.get.call(this); } });
+        var n = c.size;
+        c.forEach(function (v, k, m) { third = m; that = this; }, me); ''");
+    assert_eq!(t.js("[n, seen.length, third === c, that === me].join(' ')"), "36 0 true true");
+}
+
+#[test]
+fn las_cuentas_de_eventos_no_usan_nada_de_la_pagina() {
+    let got = trapped(
+        "",
+        "var c = performance.eventCounts, P = Object.getPrototypeOf(c), size = Object.getOwnPropertyDescriptor(P, 'size').get, fe = P.forEach, g = P.get, h = P.has",
+        "var n = Ap(size, c, []); Ap(g, c, ['click']); Ap(h, c, ['x']); Ap(fe, c, [function () {}])",
+        "n",
+    );
+    assert_eq!(got, ("".into(), "36".into()));
+}
+
+#[test]
+fn image_option_y_audio_no_usan_nada_de_la_pagina() {
+    let got = trapped("", "var I = Image, O = Option, A = Audio", "var made = [new I(), new O(), new A()]", "made.length");
+    assert_eq!(got, ("".into(), "3".into()));
+}
+
+#[test]
+fn las_hojas_adoptadas_no_usan_nada_de_la_pagina() {
+    let got = trapped(
+        "",
+        "var sheet = new CSSStyleSheet(), a = document.adoptedStyleSheets",
+        "a[0] = sheet; a.length = 0; a[0] = sheet",
+        "a.length === 1 && document.adoptedStyleSheets[0] === sheet",
+    );
+    assert_eq!(got, ("".into(), "true".into()));
+}
+
+#[test]
+fn las_animaciones_no_usan_nada_de_la_pagina() {
+    let got = trapped(
+        "<div id=o style='width:10px;height:10px'>o</div>",
+        "var animate = Element.prototype.animate, all = Document.prototype.getAnimations, AP = Animation.prototype, cancel = AP.cancel, finish = AP.finish, commit = AP.commitStyles,
+            pause = AP.pause, reverse = AP.reverse, one = { __proto__: null, opacity: '0.5' }, two = { __proto__: null, opacity: ['0', '1'] }, opts = { __proto__: null, duration: 50, fill: 'forwards' }, got = 0",
+        "var a = Ap(animate, o, [one, opts]); var b = Ap(animate, o, [two, opts]); Ap(pause, b, []); Ap(reverse, b, []); Ap(finish, a, []); Ap(commit, a, []);
+            Ap(finish, b, []); var found = Ap(all, document, []).length; Ap(cancel, b, []); Ap(animate, o, [one, 20])",
+        "found > 0 && o.getAttribute('style').indexOf('opacity') >= 0",
+    );
+    // La promesa `finished` se resuelve con la animacion: el lenguaje consulta su `then`.
+    assert_eq!((got.0.replace("Object.prototype.then", "").trim(), got.1.as_str()), ("", "true"));
+}
+
+#[test]
+fn event_source_no_usa_nada_de_la_pagina() {
+    let got = trapped(
+        "",
+        "var E = EventSource, P = E.prototype, onm = Object.getOwnPropertyDescriptor(P, 'onmessage').set, one = Object.getOwnPropertyDescriptor(P, 'onopen').set, close = P.close, es, n = 0",
+        // Los flujos, como si la pagina los hubiera usado y cambiado: nombrarlos carga su modulo.
+        "on = false; trap(ReadableStream.prototype, 'ReadableStream'); trap(ReadableStreamDefaultReader.prototype, 'ReadableStreamDefaultReader'); on = true;
+         es = new E('http://test/sse'); Ap(onm, es, [function () { n++; }]); Ap(one, es, [function () {}])",
+        "n > 0",
+    );
+    // Resolver una promesa con un objeto consulta su `then`: eso lo manda el lenguaje.
+    assert_eq!((got.0.replace("Object.prototype.then", "").trim(), got.1.as_str()), ("", "true"));
+}
+
+#[test]
+fn los_valores_de_svg_no_usan_nada_de_la_pagina() {
+    let got = trapped(
+        "<svg id=s width=100 height=100><rect id=r x=1 width=5 transform='translate(1 2)'/><text id=t x='1 2 3'>abc</text><path id=p d='M0 0 L10 10'/></svg>",
+        "var D = (o, k) => { for (var p = o; p; p = protoOf(p)) { var d = gopd(p, k); if (d) return d.get ? Ap(d.get, o, []) : d.value; } };
+            var set = (o, k, v) => { for (var p = o; p; p = protoOf(p)) { var d = gopd(p, k); if (d) return Ap(d.set, o, [v]); } };
+            var call = (o, k, ...a) => Ap(fns[k], o, a), fns = { __proto__: null };
+            var rx = D(r, 'x'), rw = D(r, 'width'), tr = D(r, 'transform'), tx = D(t, 'x');
+            for (var [o, ks] of [[s, ['createSVGTransform', 'createSVGLength', 'createSVGNumber', 'createSVGPoint', 'createSVGMatrix']], [rx, ['baseVal']], [r, ['getCTM', 'getScreenCTM']], [p, ['getPointAtLength']]]) for (var k of ks) if (k in o && typeof o[k] === 'function') fns[k] = o[k];
+            var L = Object.getPrototypeOf(Object.getPrototypeOf(tr).constructor.prototype), list = D(tr, 'baseVal'), LP = Object.getPrototypeOf(list);
+            var TL = D(tr, 'baseVal'), xs = D(tx, 'baseVal'), XP = Object.getPrototypeOf(xs);
+            for (var k of ['getItem', 'appendItem', 'insertItemBefore', 'replaceItem', 'removeItem', 'consolidate', 'clear', 'createSVGTransformFromMatrix']) if (LP[k]) fns[k] = LP[k];
+            var LL = { __proto__: null, getItem: XP.getItem, removeItem: XP.removeItem, appendItem: XP.appendItem }",
+        "var l = D(rx, 'baseVal'); D(l, 'value'); set(l, 'value', 3); D(l, 'valueAsString'); set(l, 'valueAsString', '2px'); D(D(rw, 'animVal'), 'unitType');
+            var it = call(TL, 'getItem', 0); var m = D(it, 'matrix'); D(m, 'a'); set(m, 'a', 2); D(TL, 'numberOfItems');
+            var nt = call(s, 'createSVGTransform'); call(TL, 'appendItem', nt); call(TL, 'insertItemBefore', call(s, 'createSVGTransform'), 0); call(TL, 'replaceItem', call(s, 'createSVGTransform'), 0);
+            call(TL, 'removeItem', 0); call(TL, 'consolidate'); Ap(LL.getItem, xs, [0]); Ap(LL.removeItem, xs, [0]); Ap(LL.appendItem, xs, [call(s, 'createSVGLength')]); D(xs, 'length');
+            var ctm = call(r, 'getCTM'); call(r, 'getScreenCTM'); var at = call(p, 'getPointAtLength', 1); call(s, 'createSVGPoint'); call(s, 'createSVGMatrix')",
+        "D(ctm, 'a') === 2 && D(at, 'x') > 0.7 && s.querySelector('rect').getAttribute('x') === '2px'",
+    );
+    assert_eq!(got, ("".into(), "true".into()));
+}
+
+#[test]
+fn las_matrices_no_usan_nada_de_la_pagina() {
+    let got = trapped(
+        "",
+        "var M = DOMMatrix, P = M.prototype, RP = DOMMatrixReadOnly.prototype, mul = P.multiplySelf, tr = P.translateSelf, rot = P.rotateSelf, sc = P.scaleSelf, inv = P.invertSelf,
+            multiply = RP.multiply, str = RP.toString, a = Object.getOwnPropertyDescriptor(P, 'a').get, tp = RP.transformPoint, pt = { __proto__: null, x: 1, y: 2 }",
+        "var m = new M(); Ap(tr, m, [1, 2]); Ap(rot, m, [45]); Ap(sc, m, [2]); Ap(mul, m, [m]); Ap(multiply, m, [m]); Ap(inv, m, []); Ap(a, m, []); Ap(str, m, []); Ap(tp, m, [pt]); var made = Ap(str, new M('translate(1px)'), [])",
+        "made",
+    );
+    assert_eq!(got, ("".into(), "matrix(1, 0, 0, 1, 1, 0)".into()));
+}
+
+#[test]
+fn las_fuentes_no_usan_nada_de_la_pagina() {
+    let got = trapped(
+        "<style>@font-face { font-family: uno; src: url(a.woff) }</style>",
+        "var F = FontFace, fs = document.fonts, P = Object.getPrototypeOf(fs), add = P.add, has = P.has, each = P.forEach, del = P.delete, clear = P.clear, size = gopd(P, 'size').get, fam = gopd(F.prototype, 'family').get, n = 0, f",
+        "f = new F('a \"b\"', 'url(x.woff)'); new F('dos', 'url(y.woff)', { weight: 'bold' }); Ap(add, fs, [f]); Ap(has, fs, [f]); Ap(each, fs, [function () { n++; }]); Ap(size, fs, []); Ap(del, fs, [f]); Ap(clear, fs, [])",
+        "n === 2 && Ap(fam, f, []) === 'a \"b\"'",
+    );
+    assert_eq!(got, ("".into(), "true".into()));
+}
+
+#[test]
+fn los_nombres_de_una_capa_no_pasan_por_la_pagina() {
+    let got = trapped(
+        "<style>@layer uno, dos;</style>",
+        "var rule = document.styleSheets[0].cssRules[0], names = gopd(protoOf(rule), 'nameList').get, frozen = Object.isFrozen, got",
+        "got = Ap(names, rule, [])",
+        "frozen(got) && got.length === 2",
+    );
+    assert_eq!(got, ("".into(), "true".into()));
+}
+
+#[test]
+fn asignar_un_atributo_de_la_ventana_no_usa_nada_de_la_pagina() {
+    let got = trapped(
+        "",
+        "var set = gopd(window, 'self').set, screen = gopd(window, 'screenX').set",
+        "Ap(set, window, [7]); Ap(screen, window, [8])",
+        "self === 7 && screenX === 8",
+    );
+    assert_eq!(got, ("".into(), "true".into()));
+}
+
+#[test]
+fn el_clonado_estructurado_no_usa_nada_de_la_pagina() {
+    let got = trapped(
+        "",
+        "var clone = structuredClone, v = { __proto__: null, n: 1, s: 'a', d: new Date(0), r: /a/g, m: new Map([[1, 2]]), t: new Set([3]), a: [1, [2]], e: new TypeError('x'), u: new Uint8Array([4, 5]), big: 7n }, out",
+        "out = Ap(clone, window, [v])",
+        "out.s === 'a' && out.a[1][0] === 2 && out.u[1] === 5",
+    );
+    // Al resolver o al clonar, el lenguaje y la especificacion consultan propiedades del valor.
+    assert_eq!(got, ("".into(), "true".into()));
+}
+
+#[test]
+fn lienzo_elementos_propios_y_sombras_no_usan_nada_de_la_pagina() {
+    let got = trapped(
+        "<canvas id=c width=4 height=4></canvas><div id=w><span slot=a>x</span></div>",
+        "var ctx = c.getContext('2d'), make = ctx.createImageData, read = ctx.getImageData, put = ctx.putImageData, ID = ImageData, define = customElements.define, get = customElements.get, create = document.createElement, attach = Element.prototype.attachShadow, D = document, CE = customElements, a, b, el, n = 0;
+         class Uno extends HTMLElement { connectedCallback() { n++; } }; var body = document.body, append = Node.prototype.appendChild, div = document.getElementById('w')",
+        "var step = ''; try { a = Ap(make, ctx, [2, 2]); step = 'read'; b = Ap(read, ctx, [0, 0, 2, 2]); step = 'put'; Ap(put, ctx, [a, 0, 0]); step = 'new'; new ID(2, 2); step = 'data'; new ID(b.data, 2); step = 'define';
+         Ap(define, CE, ['x-uno', Uno]); step = 'get'; Ap(get, CE, ['x-uno']); step = 'create'; el = Ap(create, D, ['x-uno']); step = 'append'; Ap(append, body, [el]); step = 'attach';
+         var root = Ap(attach, div, [{ __proto__: null, mode: 'closed' }]); step = '' } catch (e) { step += ' ' + e }",
+        "n === 1 && b.data.length === 16 && step === '' || step + ' ' + n",
+    );
+    assert_eq!(got, ("".into(), "true".into()));
+}
+
+#[test]
+fn la_red_los_datos_y_wasm_no_usan_nada_de_la_pagina() {
+    let got = trapped(
+        "",
+        "var R = Response, H = Headers, B = Blob, json = R.prototype.json, text = B.prototype.text, buf = B.prototype.arrayBuffer, set = H.prototype.set, each = H.prototype.forEach, DT = DataTransfer, W = WebAssembly, compile = W.instantiate, n = 0, ok = () => { n++; };
+         var bytes = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]), blob = new B(['x', new B(['y'])]), wait = async p => { await p; n++; }",
+        "var h = new H(); Ap(set, h, ['a', 'b']); Ap(each, h, [ok]); var r = new R('[1]', { __proto__: null, headers: h }); wait(Ap(json, r, []));
+         wait(Ap(text, blob, [])); wait(Ap(buf, blob, []));
+         var dt = new DT(); wait(Ap(compile, W, [bytes]))",
+        "n",
+    );
+    // Resolver una promesa con un objeto consulta su `then`: eso lo manda el lenguaje.
+    assert_eq!((got.0.replace("Object.prototype.then", "").trim(), got.1.as_str()), ("", "5"));
+}

@@ -46,6 +46,8 @@ pub struct PageState {
     pub cookies_allowed: bool,
     pub data_blocked: bool,
     pub window_name: String,
+    /// `window.status`: se guarda y no hace nada, como en los demas navegadores.
+    pub window_status: String,
     pub console_group: u32,
     pub console_counts: std::collections::HashMap<String, u32>,
     pub console_timers: std::collections::HashMap<String, f64>,
@@ -98,6 +100,7 @@ impl PageState {
             cookies_allowed: true,
             data_blocked: false,
             window_name: String::new(),
+            window_status: String::new(),
             console_group: 0,
             console_counts: Default::default(),
             console_timers: Default::default(),

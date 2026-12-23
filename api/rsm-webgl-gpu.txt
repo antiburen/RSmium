@@ -27,6 +27,7 @@ Server:: fn rejected(&self) -> bool
 Server:: fn shared(dev: &rsm_sys::gpu::Device, budget: std::sync::Arc<crate::Budget>) -> Server
 Server:: fn warp() -> Server
 Server:: fn with_budget(driver: Driver, budget: std::sync::Arc<crate::Budget>) -> Server
+exec: Executor.errors: Vec<String>
 exec: ReadBack.data: Vec<u8>
 exec: ReadBack.height: u32
 exec: ReadBack.storage: Storage

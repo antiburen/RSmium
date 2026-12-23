@@ -1,5 +1,5 @@
 # Interfaz publica de rsm-webaudio (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
-AudioData.channels: Vec<Vec<f32>>,
+AudioData.channels: Vec<Vec<f32>>
 AudioData.sample_rate: f32
 AudioData:: fn bytes(&self) -> usize
 AudioData:: fn frames(&self) -> usize

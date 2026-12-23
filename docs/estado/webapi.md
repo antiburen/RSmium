@@ -12,6 +12,12 @@ Archivos que no informan al arnés y no por un fallo nuestro:
   la página (acaba en unos 6 s; 170 790 comprobaciones superadas y 857 no). Cuenta aparte, como
   `wpt-webapi html/dom/reflection-original.html`.
 
+Eventos a través de sombras, como el DOM y Chrome: lo que ve cada punto del camino (objetivo, `relatedTarget`, fase
+`AT_TARGET` en los anfitriones aunque no burbujee) se fija al despachar, `composedPath()` solo oculta las sombras
+cerradas y el camino se corta donde objetivo y `relatedTarget` se ven igual; entrar y salir con el ratón sigue el árbol
+aplanado. Falta `window.event`, y el `pointerenter`/`mouseenter` del documento al entrar el ratón en la ventana.
+`elementsFromPoint` da los antepasados del nodo de encima, estén o no bajo el punto.
+
 Custom elements y Shadow DOM, medidos con web-platform-tests (`custom-elements`, `shadow-dom` y `dom`), antes y después
 de incorporarlos: `custom-elements` del 0,4 % al 70,2 % (3 169 de 4 514 subpruebas), `shadow-dom` del 2,7 % al 34 % (366 de 1 078) y `dom`
 del 61,4 % al 62,1 %. Lo que falta en `shadow-dom` es sobre todo foco, `relatedTarget` y propuestas aún en borrador.
@@ -64,10 +70,30 @@ opcional, que vendrá más adelante, podrá recortarlo; por defecto se comporta 
 
 Custom elements: definición, mejora (también de los elementos del parser), reacciones con su pila de colas y la cola de
 respaldo, elementos personalizados integrados (`is`), `:defined`, `disabledFeatures` y `ElementInternals` con
-`shadowRoot` y `states`. Shadow DOM: `attachShadow`, slots con asignación por nombre y manual, `slotchange`,
+`shadowRoot` y `states`. El reflejo de ARIA (`role` y `aria*`, también las referencias a elementos) está en
+`Element` y en `ElementInternals`; no hay árbol de accesibilidad que lo lea (ni `ariaNotify`). Shadow DOM: `attachShadow`, slots con asignación por nombre y manual, `slotchange`,
 `composedPath` y redirección de eventos, `getRootNode({composed})`, hojas construidas (`new CSSStyleSheet`,
 `replace`) y `adoptedStyleSheets`. Los elementos con `id` (y los `embed`, `form`, `img` y `object` con `name`) son
 propiedades de la ventana, por detrás de los globales reales.
+
+Eventos de usuario, como en Chrome: los manejadores `on*` cuelgan de `HTMLElement`, `SVGElement`, `MathMLElement`,
+`Document` y la ventana (no de `Element`); existen `which`, `layerX`/`layerY`, `wheelDelta`, `fromElement`/`toElement`,
+`sourceCapabilities`, `DragEvent` y los tipos antiguos (`webkitAnimationEnd`, `mousewheel`...). La captura del puntero
+(`setPointerCapture`) es real: el motor manda a quien la tiene los eventos del ratón y avisa con `gotpointercapture` y
+`lostpointercapture`; el ratón es el único puntero. Sin pantalla táctil, como Chrome: están `Touch`, `TouchEvent` y
+`TouchList`, sin `ontouchstart` ni `createEvent('TouchEvent')`.
+
+Marcado y árbol: `getHTML` (con las raíces de sombra que se pidan), `setHTMLUnsafe` y `Document.parseHTMLUnsafe`
+(con Shadow DOM declarativo; `DOMParser` e `innerHTML` no lo admiten), y `moveBefore`, que cambia un nodo de sitio sin
+desconectarlo (no pierde el foco, los marcos no se recargan y los elementos personalizados reciben
+`connectedMoveCallback`); no conserva el estado de las animaciones y transiciones CSS. No hay `setHTML` (Sanitizer).
+
+Texto: `caretPositionFromPoint`, `caretRangeFromPoint` y `Selection.modify` (todas sus unidades, sobre las paradas
+visibles del cursor) necesitan la maqueta del motor; en una ventana sin él dan `null` o no hacen nada.
+
+XPath 1.0 (`document.evaluate`, `XPathEvaluator`, `XPathExpression`, `XPathResult`) con analizador propio y topes de
+tamaño (64 KiB), profundidad, nodos y tiempo (cuenta contra el presupuesto del script). No hay contexto en un `Attr`
+suelto ni XSLT.
 
 `document.all` es un `HTMLAllCollection` vivo que emula `undefined` (`typeof` da `"undefined"`, es falso y `== null`), como en
 los navegadores; el saneador de plantillas de Polymer de YouTube lo usa de centinela. No se puede llamar (`document.all(0)`).
@@ -91,7 +117,7 @@ agentes (otra ventana de otro proceso, IndexedDB, `history.pushState`) dan `Data
 workers; errores sin capturar llegan al `Worker` como `ErrorEvent`; `terminate()` corta también un bucle infinito o
 una espera de red (y aborta sus peticiones); CSP `worker-src` (con `child-src`, `script-src` y `default-src` de respaldo).
 Límites por página: 16 workers vivos y 1 GiB de heap entre todos (los que pasan del límite reciben `error`); colas de
-mensajes de 64 MiB o 65 536 mensajes por sentido (el worker espera; la página descarta con aviso). Medido: 8 workers
+mensajes del worker sin leer de 64 MiB o 65 536 mensajes (el worker espera; lo que la página manda al worker no tiene tope ni se descarta: es memoria suya, como en los navegadores). Medido: 8 workers
 arrancan y responden en 13 ms; cada uno parte de unos 2 MiB de heap. Un `Worker` que nadie escucha ni alcanza se termina
 al recogerlo el GC; los mensajes que esperaban en un puerto viajan con él al transferirlo. web-platform-tests de `workers`
 (a través del motor, sin los manejadores en Python del servidor de WPT): 519 de 963 subpruebas (53,9 %); lo que falta es
@@ -106,6 +132,10 @@ esperaban para un puerto cuando se entrega el primero (salen seguidos, como en C
 Diferencias con Chrome: un temporizador que ya venció cede siempre ante lo que se encoló antes de verlo (Chrome además
 puede dejar pasar mensajes mandados después) y no hay prioridades entre fuentes (Chrome adelanta la entrada).
 
+Memoria dentro de una tarea: según el recolector los da por muertos, se sueltan los datos nativos de los objetos que no
+tienen nada que cerrar (eventos, URL, cabeceras, rectángulos, `Blob`...), al crear el siguiente. Los de peticiones,
+respuestas, puertos, sockets, observadores, rangos y lienzos esperan a que la tarea acabe.
+
 Precisión de los temporizadores: si a uno de una página a la vista le faltan menos de 100 ms, la espera del renderer (y
 la de los workers de ese documento) es de alta resolución (`rsm_sys::wait`), y `setTimeout(f, 4)` encadenado corre
 cada 4-5 ms, como en Chrome. Sin temporizadores o en segundo plano se espera como siempre (saltos de unos 15,6 ms).
@@ -118,7 +148,7 @@ WebSocket (`WebSocket`, `CloseEvent`; ventana y workers): estados, `open`/`messa
 y `wss:` como `https:`). La conexión la abre solo el navegador (`rsm-host`, `network/sockets.rs`): el renderer pide abrir, enviar, cerrar
 y cortar por IPC, y el navegador valida origen, sitio de nivel superior, contenido mixto (`ws:` desde `https:` lanza
 `SecurityError`), red local, cookies y límites: 128 conexiones por página, 128 por sitio de nivel superior, 64 por origen y 255 por perfil (como Chrome, que las cuenta por contexto de red; incógnito aparte), ritmo de envío, colas acotadas en
-bytes y mensajes de hasta 4 MiB por la IPC (uno mayor hace fallar la conexión); al navegar o cerrar una pestaña se cortan
+bytes y mensajes recibidos de hasta 128 MiB, en trozos por la IPC (uno mayor hace fallar la conexión; lo que se envía admite hasta 8 MiB pendientes, todo en un mensaje o repartido); al navegar o cerrar una pestaña se cortan
 sus conexiones. Desde un worker, todo pasa por la página. `EventSource` (ventana y workers, en `eventsource.js` sobre el
 `fetch` con cuerpo en streaming): análisis del flujo (BOM, CR/LF/CRLF partidos entre trozos, comentarios, `event`, `data`,
 `id`, `retry`), eventos de confianza con nombre y `MessageEvent` (`origin`, `lastEventId`), `withCredentials`, `close`,
@@ -167,6 +197,11 @@ respuesta de `get_watch`; antes fallaba y la página del vídeo salía como «Co
 Un `ReadableStream` como cuerpo de una petición (también el `body` de un `Request` pasado como init, `fetch(url, request)`)
 no se sube: sin `duplex: 'half'` es un TypeError y, con él, `fetch` falla con «Failed to fetch». Es lo que hace Chrome por
 HTTP/1.1; por HTTP/2 Chrome sí sube flujos. `Request.duplex` es siempre `half`.
+El cuerpo de la respuesta de un `fetch()` llega según se lee: el navegador entrega como mucho 1 MiB sin leer por petición
+(32 MiB por proceso, y un trozo más a cada petición que no tenga nada pendiente) y entonces deja de leer de la red (en
+HTTP/2, de abrir la ventana del flujo). `text()`, `json()`... lo quitan: esperan el cuerpo entero. Cancelar el flujo de
+`body` corta la descarga. No se frenan XHR (guarda la respuesta entera, como Chrome), las peticiones con `integrity` ni
+las del motor (documentos, scripts, imágenes).
 
 Trusted Types: `trustedTypes` (`TrustedTypePolicyFactory`) con `createPolicy` (sujeta a la directiva CSP `trusted-types`:
 nombres, `'none'`, `'allow-duplicates'`, `*` y una sola política `default`), `TrustedHTML`, `TrustedScript` y
@@ -203,9 +238,9 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
   transparencia sobre negro, como Chrome). Con `crossorigin` se da la imagen por limpia si cargó (el motor la pide con CORS).
 - Custom elements: el parser no construye los elementos al crearlos, sino al empezar la siguiente tarea (sus hijos ya
   están analizados cuando corre el constructor); sin registros con ámbito, elementos asociados a formularios
-  (`setFormValue`, validación), reflejo ARIA de `ElementInternals` ni `:state()`.
+  (`setFormValue`, validación) ni `:state()`.
 - Shadow DOM: `delegatesFocus` y la navegación con tabulador no entran en las sombras; las `<link rel=stylesheet>` de un árbol
-  de sombra no se cargan; no se clonan ni serializan raíces de sombra (`clonable`, `getHTML`). Con varios elementos del mismo nombre, la ventana da el primero.
+  de sombra no se cargan; `cloneNode` no copia las raíces de sombra `clonable`. Con varios elementos del mismo nombre, la ventana da el primero.
 - Resource Timing (`rsm-webapi-perf`): entradas `resource` de `fetch()`, XHR, `<script src>`, imágenes, hojas
   (`link`), fuentes y archivos de `<use>`, también en los workers (con sus propios tiempos), con los tiempos y tamaños que
   da la red (opacos sin `Timing-Allow-Origin`, decidido en el navegador), anclados al reloj del documento y acotados entre
@@ -249,7 +284,7 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
   `URLSearchParams` (no flujos) y con un tipo fuera de la lista segura de CORS pide permiso antes (preflight). Los
   archivos de un `FormData` van vacíos, como en `fetch`. Cómo siguen tras irse el documento: `rsmium.md`.
 - `WebSocket`: sin WebSocket sobre HTTP/2 (RFC 8441), `WebSocketStream` ni `permessage-deflate` con contexto compartido; un
-  mensaje de más de 4 MiB, enviado o recibido, hace fallar la conexión (límite de la IPC). La CSP `connect-src` (con
+  mensaje recibido de más de 128 MiB hace fallar la conexión. La CSP `connect-src` (con
   `default-src`) se aplica en el renderer a `fetch`, XHR, `EventSource` (que entonces cierra sin reintentar),
   `sendBeacon`, `WebSocket` y los módulos JSON, con `securitypolicyviolation`. Cada redirección la comprueba el
   navegador antes de conectar con su destino, con las políticas de las cabeceras y las del renderer (las de
@@ -260,9 +295,9 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
   `window.stop()` no lo cierra y sus eventos no se crean en el reino de la ventana que lo contiene si es de un marco.
 - `BroadcastChannel` y Web Locks (`navigator.locks`, solo en contextos seguros) existen en la ventana y en los workers
   dedicados, con el ambito de `localStorage` (perfil, particion y origen) que pone el navegador. Limites: 1 000 canales
-  por documento o worker, nombres de 1 024 bytes, mensajes de 4 MiB, 16 MiB sin consumir por receptor y 64 MiB por
-  proceso, y 4 096 mensajes sin consumir por receptor y 16 384 por proceso aunque esten vacios (lo que pasa se
-  descarta para ese receptor); 64 clientes por documento y 4 096 clientes, canales y locks por proceso (mas alla, el
+  por documento o worker, nombres de 1 024 bytes, mensajes de 128 MiB, 16 MiB sin consumir por receptor y 64 MiB por
+  proceso, y 4 096 mensajes sin consumir por receptor y 16 384 por proceso aunque esten vacios (lo que pasa espera en
+  el navegador, en orden, y con mas de 64 MiB de un remitente esperando se para su envio); 64 clientes por documento y 4 096 clientes, canales y locks por proceso (mas alla, el
   canal no oye y el lock falla con `UnknownError`). `query()` contesta hasta 256 KiB, con 2 respuestas sin leer por
   cliente y 16 por proceso; las demas esperan turno (256 por cliente). Los workers anidados no los tienen todavia.
   web-platform-tests en el arnes de rsm-webapi (una sola ventana, con un reparto local de prueba): `web-locks` 74 de
@@ -288,12 +323,16 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
   todos los del conjunto `editing` de web-platform-tests. `undo` y `redo` deshacen en los `contenteditable` lo que hizo
   el usuario o `execCommand`, no lo que un script cambió en el DOM ni lo escrito con `execCommand` en un campo de texto.
   No está `paste` (devuelve `false`). Como en Chrome, no existen `heading`, `increaseFontSize`, `decreaseFontSize`,
-  `insertBrOnReturn`, `insertButton` y demás controles.
+  `insertBrOnReturn`, `insertButton` y demás controles. Al borrar e insertar, los espacios seguidos se escriben
+  alternados con espacios de no separación para que se sigan viendo; quedan casos sin igualar cuando van repartidos
+  entre varios elementos o al juntar bloques.
 - Los scripts internos (`editing.js`, portapapeles, `DataTransfer`, almacenamiento, bloqueos) no llaman a nada que la
   página pueda cambiar: toman las funciones de fábrica al crear la ventana, y las órdenes de edición corren en un realm
   propio. Las listas internas y las animaciones (también las de sombras cerradas) no pasan por los iteradores, `Set` ni
-  `WeakMap` de la página, y los eventos de confianza que piden los scripts solo van a sus propios objetos. `streams.js` y
-  `animations.js` aún buscan otros métodos al usarlos: se pueden interceptar, sin dar datos que la página no tenga.
+  `WeakMap` de la página, y los eventos de confianza que piden los scripts solo van a sus propios objetos. `streams.js`
+  aún busca otros métodos al usarlos: se pueden interceptar, sin dar datos que la página no tenga. Cada script interno
+  está en `pruebas/guiones.txt` con su prueba de trampas o el motivo de no tenerla, y `cargo x comprobar` lo exige; las
+  ventanas de los marcos aún no tienen prueba.
 - Escribir en `contenteditable` y `designMode` (también `plaintext-only`): texto, Intro, Mayús+Intro, borrar (con Ctrl,
   la palabra), deshacer y rehacer, Ctrl+B/I/U, composición con IME y pegar y cortar (el HTML pegado se limpia de lo que
   se ejecuta), con `beforeinput`/`input`, `inputType` y `getTargetRanges()` como Chrome. La selección de `getSelection()`
@@ -302,13 +341,12 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
   `document.getSelection()` apunta al anfitrión (con el texto y el `type` de verdad), `shadowRoot.getSelection()` enseña
   lo de dentro, `getComposedRanges({shadowRoots})` solo entra en las raíces que se le pasan, `getTargetRanges()` va vacío
   y `relatedTarget` se redirige. Difiere de Chrome: nodos de dentro puestos por un script con `document.getSelection()` no
-  se devuelven, mover el `Range` redirigido no mueve la selección, y los eventos cuyo `relatedTarget` redirigido coincide
-  con su objetivo sí salen de la sombra. No está: arrastrar el texto seleccionado; escribir con JavaScript
+  se devuelven y mover el `Range` redirigido no mueve la selección. No está: arrastrar el texto seleccionado; escribir con JavaScript
   desactivado; el texto bidireccional (el cursor va en orden lógico); en texto girado o inclinado el cursor se pinta
   vertical (con `translate` y `scale`, cursor y pulsación van donde se ve). El deshacer propio es uno por documento y guarda 100 pasos.
 - Documento y globales de otras ventanas (ver Marcos, en rsmium); `document.write` fuera del análisis.
 - Interfaces de SVG: existen las de cada elemento (`SVGPathElement`, `SVGRectElement`, `SVGTextElement`...), con su
-  herencia. Están `getBBox` (con el texto; sin `use` ni `<image>`, y sin las opciones de relleno, trazo o recorte),
+  herencia. Están `getBBox` (con el texto, `use` de la misma página e `<image>`; sin las opciones de relleno, trazo o recorte),
   `getCTM` y `getScreenCTM`, `getTotalLength` y `getPointAtLength` (las curvas se miden sobre una poligonal: diferencias
   por debajo de la milésima), las medidas de `SVGTextContentElement` (`getNumberOfChars`, `getComputedTextLength`,
   `getSubStringLength`, posiciones, caja y giro de cada carácter, `getCharNumAtPosition`) y los valores animables:
@@ -316,9 +354,12 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
   animaciones de SVG). Las matrices y puntos son `DOMMatrix`, `DOMPoint` y `DOMRect`. Faltan `selectSubString`,
   `points`, `orientType` y `orientAngle` de los marcadores, `isPointInFill`, `isPointInStroke` y las medidas de `textPath`.
 - `DataTransfer` para los objetos que crea un script (`new DataTransfer()`) y los de los eventos del portapapeles: no hay
-  arrastrar y soltar, y `setDragImage` no hace nada.
+  arrastrar y soltar (tampoco `dragstart` del usuario), y `setDragImage` no hace nada.
 - XHR síncrono en la ventana (lanza `InvalidAccessError`: bloquearía la página). En los workers sí: bloquea solo su hilo,
   como mucho 60 s o su `timeout`, sin `loadstart` ni `progress`; un fallo de red lanza `NetworkError`.
+- Las interfaces escritas en JavaScript o con miembros puestos a mano toman la forma de WebIDL al terminar de instalar
+  la ventana (`webapi/src/idl.rs`), con los `length` de la IDL. Faltan los setters de `FontFace`, `NodeRange` y que
+  `Screen` sea un `EventTarget`.
 - La CSP no restringe `eval`. `innerText` sigue los estilos computados (no el layout): no corta por dónde caen las
   líneas ni conoce el orden visual de `thead` y `tfoot`.
 - Límites: 2 millones de nodos por ventana y 4 096 niveles de profundidad al insertar desde scripts.

@@ -28,8 +28,8 @@ pub const MAX_NAME: usize = 1024;
 /// Canales abiertos por ventana o worker (el mismo tope que el navegador); los siguientes no
 /// oyen nada.
 pub const MAX_CHANNELS: u32 = 1000;
-/// Bytes de un mensaje ya serializado (el de `postMessage` entre ventanas).
-pub const MAX_MESSAGE: usize = 4 << 20;
+/// Bytes de un mensaje ya serializado: el mismo tope que `postMessage` entre ventanas.
+pub const MAX_MESSAGE: usize = rsm_webapi_core::limits::MAX_WINDOW_MESSAGE;
 /// Novedades que se atienden por tarea.
 const STEPS_PER_TASK: usize = 256;
 /// Novedades sin atender como mucho: el navegador ya limita lo que envia; esto es un tope de
@@ -84,7 +84,7 @@ pub fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
                dp(p, n, { get() { const a = install(); return a === undefined ? undefined : a[n]; }, set(v) { dp(g, n, { __proto__: null, value: v, writable: true, configurable: true }); }, configurable: true }); }\
              if (!secure) return;\
              for (const c of ['Navigator', 'WorkerNavigator']) { const C = g[c]; if (typeof C !== 'function') continue;\
-               dp(C.prototype, 'locks', { get() { const a = install(); return a === undefined ? undefined : a.locks; }, enumerable: true, configurable: true }); } })",
+               dp(C.prototype, 'locks', Object.getOwnPropertyDescriptor({ get locks() { const a = install(); return a === undefined ? undefined : a.locks; } }, 'locks')); } })",
             "rsm:coord-boot",
         )
         .map_err(|e| cx.jerr(e))?;
@@ -116,6 +116,8 @@ fn ensure(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<Value> {
                 Ok(Value::number(f64::from(u8::from(linked) | (u8::from(opaque) << 1))))
             }),
         ),
+        // El usuario bloqueo las cookies y datos del sitio.
+        ("blocked", 0, Box::new(|cx, _, _| Ok(Value::boolean(cx.page.borrow().data_blocked)))),
         (
             "open",
             2,

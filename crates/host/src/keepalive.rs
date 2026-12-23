@@ -59,6 +59,8 @@ pub(crate) struct PageFetch {
     pub beacon: Option<(usize, Site)>,
     /// Puesto cuando su documento se va: desde entonces nada de ella sale hacia el renderer.
     pub gone: Arc<Mutex<bool>>,
+    /// Cuenta de lo enviado sin consumir, si el renderer avisa de ello.
+    pub pace: Option<Arc<crate::network::broker::Pace>>,
 }
 
 /// Una peticion de un documento retirado, ya decidida (URL, cabeceras, credenciales,
@@ -301,7 +303,7 @@ mod tests {
         // Una normal (1) y mas de `keepalive` en curso de las que siguen por sitio.
         let n = RUNNING_PER_SITE as u32 + 2;
         let page = |k: &mut Keepalive, i: u32, size: Option<usize>| {
-            (i, PageFetch { id: k.number(), cancel: cancel(), beacon: size.map(|s| (s, a.clone())), gone: Arc::default() })
+            (i, PageFetch { id: k.number(), cancel: cancel(), beacon: size.map(|s| (s, a.clone())), gone: Arc::default(), pace: None })
         };
         let mut fetches: HashMap<RequestId, PageFetch> = (1..=n + 1).map(|i| page(&mut k, i, (i > 1).then_some(10))).collect();
         let gone: Vec<Arc<Mutex<bool>>> = fetches.values().map(|f| f.gone.clone()).collect();

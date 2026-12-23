@@ -151,13 +151,11 @@ fn event_loop(w: &mut crate::Window, child: &Rc<Child>, net_module: bool) {
                 Down::Terminate => return,
                 // Solo despierta: `run_tasks` resuelve la espera.
                 Down::Wake => {}
-                Down::Message(items, size) => {
+                Down::Message(items) => {
                     if !child.started.get() {
-                        held.push_back(Down::Message(items, size));
+                        held.push_back(Down::Message(items));
                         continue;
                     }
-                    child.shared.down_bytes.fetch_sub(size, Ordering::SeqCst);
-                    child.shared.down_count.fetch_sub(1, Ordering::SeqCst);
                     // A la cola, con las demas tareas: se sirven por orden de llegada.
                     w.queue_task(Box::new(move |cx, rt| {
                         let g = rt.global_object();
@@ -168,13 +166,11 @@ fn event_loop(w: &mut crate::Window, child: &Rc<Child>, net_module: bool) {
                         }
                     }));
                 }
-                Down::Port(target, items, size) => {
+                Down::Port(target, items) => {
                     if !child.started.get() {
-                        held.push_back(Down::Port(target, items, size));
+                        held.push_back(Down::Port(target, items));
                         continue;
                     }
-                    child.shared.down_bytes.fetch_sub(size, Ordering::SeqCst);
-                    child.shared.down_count.fetch_sub(1, Ordering::SeqCst);
                     w.queue_task(Box::new(move |cx, rt| port_incoming(cx, rt, target, items)));
                 }
                 Down::Head(id, head) => {

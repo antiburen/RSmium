@@ -9,6 +9,7 @@ use crate::value::*;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
+use std::sync::Arc;
 
 ids!(CodeId);
 
@@ -508,9 +509,10 @@ pub(crate) struct Code<T: ?Sized = [Body]> {
     pub body: T,
 }
 pub(crate) struct Body {
-    pub ops: Box<[Op]>,
+    /// Las de un guion del navegador las comparten los runtimes.
+    pub ops: Arc<[Op]>,
     pub keys: Box<[PropKey]>,
-    pub pos: Box<[u8]>,
+    pub pos: Arc<[u8]>,
     /// Lo que la mayoria de las funciones no tiene.
     pub rare: Option<Box<RareCode>>,
     /// Caches por indice de `keys`; se crean cuando la funcion se calienta.
@@ -605,9 +607,11 @@ pub(crate) struct Source {
     pub module: Option<u32>,
     pub text: SrcText,
     /// Posicion de inicio de cada linea.
-    pub lines: Vec<u32>,
+    pub lines: Arc<[u32]>,
     /// Funciones aplazadas ya compiladas en otro hilo.
     pub pre: Option<std::sync::Arc<crate::eval::PreMap>>,
+    /// Lo compilado de un guion del navegador, comun a todos los runtimes.
+    pub shared: Option<Arc<crate::internal::Shared>>,
 }
 impl Source {
     pub fn new(name: &str, text: &[u16]) -> Source {
@@ -623,7 +627,7 @@ impl Source {
             }
             i += 1;
         }
-        Source { name: name.into(), referrer: None, module: None, text: SrcText::new(text), lines, pre: None }
+        Source { name: name.into(), referrer: None, module: None, text: SrcText::new(text), lines: lines.into(), pre: None, shared: None }
     }
     /// Linea y columna, ambas desde 1.
     pub fn line_col(&self, pos: u32) -> (u32, u32) {
@@ -635,8 +639,9 @@ impl Source {
 /// Texto de un programa, que se conserva para compilar funciones mas tarde y para
 /// `toString`. Va por bloques, cada uno con un byte por unidad si le basta: asi un solo
 /// caracter fuera de Latin-1 no duplica el tamano de todo el archivo.
+#[derive(Clone)]
 pub(crate) struct SrcText {
-    blocks: Box<[SrcBlock]>,
+    blocks: Arc<[SrcBlock]>,
     len: usize,
 }
 enum SrcBlock {
@@ -2310,6 +2315,30 @@ impl Heap {
     /// Claves propias en orden de insercion.
     pub fn own_shape_keys(&self, o: ObjId) -> Vec<(PropKey, u8)> {
         self.shape_keys(self.objs.items[o.0 as usize].shape)
+    }
+    /// Cambia los atributos de todas las propiedades segun `attrs`. Con una forma compartida se
+    /// rehace por las transiciones desde `scratch`, un objeto vacio, sin pasar a diccionario.
+    pub fn retag(&mut self, o: ObjId, scratch: ObjId, attrs: &[(PropKey, u8)]) {
+        let keys = self.own_shape_keys(o);
+        let dict = self.shapes.items[self.objs.items[o.0 as usize].shape.0 as usize].dict.is_some();
+        if !dict {
+            for &(key, old) in &keys {
+                let new = attrs.iter().find(|a| a.0 == key).map_or(old, |a| a.1);
+                self.add_prop(scratch, key, new, Value::UNDEFINED);
+            }
+            let shape = self.objs.items[scratch.0 as usize].shape;
+            if self.shapes.items[shape.0 as usize].dict.is_none() {
+                self.objs.set_dirty(o.0);
+                for &(key, _) in attrs {
+                    self.touch(o, key);
+                }
+                self.objs.items[o.0 as usize].shape = shape;
+                return;
+            }
+        }
+        for &(key, new) in attrs {
+            self.set_attrs(o, key, new);
+        }
     }
     /// Anade `key` si la forma del objeto ya tiene esa transicion (una transicion solo existe
     /// para claves que la forma no tiene, asi que no hace falta buscarla antes). `false` si no

@@ -30,6 +30,7 @@ impl Doc {
             redirect: RedirectMode::Follow,
             keepalive: false,
             worker: 0,
+            paced: false,
         }
     }
 
@@ -493,8 +494,12 @@ impl Doc {
 
     /// Lanza lo que la vista quiere cargar: imagenes y fuentes.
     pub(crate) fn start_wanted(&mut self, host: &mut dyn Host) {
-        for (key, cors) in std::mem::take(&mut self.view.want_images) {
-            let req = self.request(&key, Destination::Image, cors.as_deref(), None);
+        let cited = self.view.shared.sprites.borrow_mut().take_images();
+        for key in cited {
+            self.view.request_image(&key);
+        }
+        for (key, cors, policy) in std::mem::take(&mut self.view.want_images) {
+            let req = self.request(&key, Destination::Image, cors.as_deref(), policy.as_deref());
             self.start(host, req, Fetch::Image(key));
         }
         let sprites = self.view.shared.sprites.borrow_mut().take_wanted();

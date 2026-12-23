@@ -349,6 +349,8 @@ pub(crate) struct View {
     pub selection: Option<Selection>,
     /// Se quito porque sus nodos salieron del arbol: la de la ventana, si la hay, sigue valiendo.
     pub selection_dropped: bool,
+    /// Columna que persigue `Selection.modify` al moverse por lineas: (foco, x).
+    pub(crate) script_goal: Option<((NodeId, u32), f32)>,
     pub find: Find,
     pub canvas: Canvas,
     /// Lista desplegada abierta.
@@ -356,7 +358,8 @@ pub(crate) struct View {
     /// Aviso de validacion junto a un control.
     pub bubble: Option<(NodeId, String)>,
     /// Imagenes y fuentes que hay que pedir.
-    pub want_images: Vec<(Rc<str>, Option<String>)>,
+    /// Imagenes por pedir, con su `crossorigin` y su `referrerpolicy`.
+    pub want_images: Vec<(Rc<str>, Option<String>, Option<String>)>,
     pub want_fonts: Vec<FontRequest>,
     /// Los estilos pueden haber cambiado.
     dirty: bool,
@@ -407,6 +410,8 @@ pub(crate) struct View {
     svg_uses: Option<Vec<NodeId>>,
     /// Salieron nodos desde la ultima pasada: alguno podia estar animado.
     nodes_removed: bool,
+    /// Se quitaron nodos y falta mirar si con ellos se fue alguna hoja.
+    sheets_to_check: bool,
     /// Desplazamientos que no son cero, para conservarlos al cambiar de fuentes.
     scrolled: HashMap<NodeId, (f32, f32)>,
     glides: Vec<Glide>,
@@ -421,7 +426,7 @@ pub(crate) struct View {
     pub(crate) style_verdicts: HashMap<u64, bool>,
     pub(crate) shadow_pending: Vec<(u64, String, String)>,
     /// Elementos con oyentes de la rueda que pueden cancelarla.
-    pub wheel_blockers: Vec<NodeId>,
+    pub wheel_blockers: Vec<Option<NodeId>>,
     /// Destino de la ultima animacion pedida al compositor y cuando acaba.
     goal: Option<((f32, f32), Instant)>,
 }
@@ -490,6 +495,7 @@ impl View {
             pending_anims: Vec::new(),
             selection: None,
             selection_dropped: false,
+            script_goal: None,
             find: Find::default(),
             canvas: Canvas::default(),
             popup: None,
@@ -520,6 +526,7 @@ impl View {
             svg_hidden: ((u64::MAX, 0), Default::default()),
             svg_uses: None,
             nodes_removed: false,
+            sheets_to_check: false,
             scrolled: HashMap::new(),
             glides: Vec::new(),
             hidden_since: (!env.visible).then(Instant::now),
@@ -721,6 +728,7 @@ impl View {
         self.dirty = true;
         self.relayout = true;
         self.nodes_removed = true;
+        self.sheets_to_check = true;
         let gone = |n: &NodeId| !doc.is_connected(*n);
         self.ui.hover.retain(|n| !gone(n));
         self.ui.active.retain(|n| !gone(n));
@@ -806,7 +814,7 @@ impl View {
     /// Texto de un `<style>` de CSS, su `media` y un resumen de ambos.
     fn style_source(doc: &Document, n: NodeId) -> Option<(String, Option<String>, u64)> {
         use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
-        let e = doc.element(n).filter(|e| e.is_html("style") && doc.is_connected(n))?;
+        let e = doc.element(n).filter(|e| e.is_style() && doc.is_connected(n))?;
         if !e.attr("type").is_none_or(|t| matches!(&*crate::util::trim(t).to_ascii_lowercase(), "" | "text/css")) {
             return None;
         }
@@ -827,8 +835,30 @@ impl View {
             self.install_pending_styles(doc);
         }
     }
+    /// Las hojas de un `<style>` o `<link>` quitado dejan de valer en el acto: el mismo script que
+    /// lo quita ya lee estilos sin ellas. Lo que falte por cargar se descarta al acabar la tarea.
+    fn drop_removed_sheets(&mut self, doc: &Document) {
+        if !std::mem::take(&mut self.sheets_to_check) {
+            return;
+        }
+        let mut changed = false;
+        for s in &mut self.slots {
+            if s.owner.is_some_and(|o| !doc.is_connected(o))
+                && let Some(id) = s.id.take()
+            {
+                // Si vuelve al documento se lee de nuevo.
+                s.source = None;
+                self.styles.remove_sheet(id);
+                changed = true;
+            }
+        }
+        if changed {
+            self.sheets_changed();
+        }
+    }
     /// Lee los `<style>` pendientes, cada uno una vez.
     pub fn install_pending_styles(&mut self, doc: &Document) {
+        self.drop_removed_sheets(doc);
         if self.pending_styles.is_empty() {
             return;
         }
@@ -866,6 +896,7 @@ impl View {
             }
         }
         let id = self.styles.add_sheet(Rc::new(sheet), rsm_css::Origin::Author);
+        self.styles.set_sheet_owner(id, n);
         self.slots.push(SheetSlot { id: Some(id), loading: false, blocking: false, owner: Some(n), href: None, media, source: Some(sum), scoped: None });
         self.sheets_changed();
     }
@@ -932,8 +963,9 @@ impl View {
         let (csp, verdicts, pending) = (&self.style_csp, &self.style_verdicts, &mut self.shadow_pending);
         let linked: HashMap<NodeId, Rc<StyleSheet>> = self.slots.iter().filter_map(|s| Some((s.owner?, s.scoped.clone()?))).collect();
         if let Some((roots, document)) = self.shadow.collect(doc, &base, &linked, &mut |nonce, text| Self::shadow_style(csp, verdicts, pending, nonce, text)) {
-            for (root, sheets) in roots {
+            for (root, sheets, scope_roots) in roots {
                 self.styles.set_shadow_sheets(root, sheets);
+                self.styles.set_shadow_implicit_roots(root, scope_roots);
             }
             self.styles.set_adopted_sheets(document);
             self.dirty = true;
@@ -1220,7 +1252,7 @@ impl View {
     pub fn request_image(&mut self, key: &Rc<str>) {
         let mut images = self.shared.images.borrow_mut();
         if images.add(key, false) {
-            self.want_images.push((key.clone(), None));
+            self.want_images.push((key.clone(), None, None));
         }
         images.hold(key);
     }
@@ -1301,6 +1333,45 @@ impl View {
     /// Lo que hay bajo un punto del viewport, entrando en los `<svg>` en linea hasta sus formas.
     pub(crate) fn hit_test(&self, doc: &Document, x: f32, y: f32) -> Option<rsm_layout::Hit> {
         self.layout.hit_test(x, y).map(|h| svg::hit::refine(self, doc, h))
+    }
+
+    /// El punto del texto bajo una posicion del viewport (`caretPositionFromPoint`) y la caja del
+    /// cursor en el. En un campo de texto, el campo y la posicion en su valor.
+    pub(crate) fn caret_from_point(&self, doc: &Document, x: f32, y: f32) -> Option<(NodeId, u32, Option<rsm_layout::Rect>)> {
+        let (width, height) = self.env.css_size();
+        if x < 0.0 || y < 0.0 || x >= width || y >= height {
+            return None;
+        }
+        let element = self.hit_test(doc, x, y)?.element;
+        let e = doc.element(element)?;
+        let utf16 = |s: &str| s.encode_utf16().count() as u32;
+        if self.shared.forms.borrow().get(element).is_some_and(|c| c.kind.is_text()) {
+            let (content, st) = crate::controls::content_box(self, element)?;
+            let field = crate::controls::field(self, doc, element, content, &st)?;
+            let at = field.hit(x, y);
+            let value = self.shared.forms.borrow().get(element).map(|c| c.edit.text().get(..at).map_or(0, utf16))?;
+            return Some((element, value, Some(field.caret(at))));
+        }
+        // Delante o detras de lo que no tiene texto dentro, segun la mitad pulsada.
+        if ["img", "video", "audio", "canvas", "iframe", "object", "embed", "input", "select", "br", "hr", "svg"].iter().any(|n| e.name == **n) {
+            let parent = doc.get(element).and_then(|n| n.parent())?;
+            let index = doc.children(parent).position(|c| c == element)? as u32;
+            let after = self.layout.bounding_client_rect(element).is_some_and(|r| x > r.x + r.w / 2.0);
+            return Some(self.caret_point(doc, parent, index + u32::from(after)));
+        }
+        // La posicion de texto mas cercana, si es de dentro de lo pulsado.
+        let position =
+            self.layout.position_at(doc, x, y).filter(|p| std::iter::successors(Some(p.node), |&n| doc.shadow_including_parent(n)).any(|n| n == element));
+        let (node, offset) = match position {
+            Some(p) => (p.node, doc.get(p.node).and_then(|n| n.as_text()).and_then(|t| t.get(..p.offset)).map_or(0, utf16)),
+            None => (element, 0),
+        };
+        Some(self.caret_point(doc, node, offset))
+    }
+
+    fn caret_point(&self, doc: &Document, node: NodeId, offset: u32) -> (NodeId, u32, Option<rsm_layout::Rect>) {
+        let rect = rsm_editing::caret::caret_rect(doc, &self.layout, rsm_editing::point::Point::new(node, offset));
+        (node, offset, rect)
     }
 
     pub fn set_hover(&mut self, doc: &Document, n: Option<NodeId>) {
@@ -1397,7 +1468,7 @@ impl View {
         let s = self.env.px();
         let f = |v: f32| (v * s).clamp(-1e9, 1e9);
         let mut out = Vec::new();
-        let mut add = |n: NodeId, axes: (bool, bool)| {
+        let mut add = |n: NodeId, axes: (bool, bool), listener: bool| {
             let Some(r) = self.layout.bounding_client_rect(n).filter(|r| r.w > 0.0 && r.h > 0.0) else { return };
             let rect = rsm_gfx::Rect::from_ltrb(f(r.x), f(r.y), f(r.right()), f(r.bottom())).round_out();
             let (space, axes) = match self.layout.anchor_of(n) {
@@ -1405,17 +1476,22 @@ impl View {
                 Some(Anchor::Sticky(r)) => (Space::Sticky(r, s), axes),
                 Some(_) => (Space::Fixed, axes),
             };
-            out.push(OwnWheel { rect, space, axes });
+            out.push(OwnWheel { rect, space, axes, listener });
         };
         for n in self.layout.scroll_boxes() {
             let m = self.layout.scroll_metrics(n);
-            add(n, (m.max_left - m.min_left > 0.5, m.max_top > 0.5));
+            add(n, (m.max_left - m.min_left > 0.5, m.max_top > 0.5), false);
         }
-        for n in &self.wheel_blockers {
-            add(*n, (true, true));
+        for n in self.wheel_blockers.iter().flatten() {
+            add(*n, (true, true), true);
         }
         for n in self.shared.forms.borrow().scrollable() {
-            add(n, (false, true));
+            add(n, (false, true), false);
+        }
+        let viewport = rsm_gfx::IRect::new(0, 0, self.env.width as i32, self.env.height as i32);
+        // Un oyente de ventana, documento o `<body>` manda en todo el viewport.
+        if self.wheel_blockers.contains(&None) {
+            out.push(OwnWheel { rect: viewport, space: Space::Fixed, axes: (true, true), listener: true });
         }
         // El documento con `scroll-snap` lo desplaza la pagina, que sabe a donde ajustarlo.
         let root_snaps = self.layout.root_snaps();
@@ -1423,14 +1499,10 @@ impl View {
         let (ox, oy) = self.layout.viewport_overflow();
         let fixed = |o: rsm_css::values::Overflow| matches!(o, rsm_css::values::Overflow::Hidden | rsm_css::values::Overflow::Clip);
         if fixed(ox) || fixed(oy) || root_snaps {
-            out.push(OwnWheel {
-                rect: rsm_gfx::IRect::new(0, 0, self.env.width as i32, self.env.height as i32),
-                space: Space::Fixed,
-                axes: (fixed(ox) || root_snaps, fixed(oy) || root_snaps),
-            });
+            out.push(OwnWheel { rect: viewport, space: Space::Fixed, axes: (fixed(ox) || root_snaps, fixed(oy) || root_snaps), listener: false });
         }
         if self.popup.is_some() {
-            out.push(OwnWheel { rect: rsm_gfx::IRect::new(0, 0, self.env.width as i32, self.env.height as i32), space: Space::Fixed, axes: (true, true) });
+            out.push(OwnWheel { rect: viewport, space: Space::Fixed, axes: (true, true), listener: false });
         }
         out
     }

@@ -8,6 +8,7 @@
 
 mod atom;
 mod custom;
+mod hash;
 mod ids;
 mod shadow;
 mod stamps;
@@ -15,12 +16,11 @@ mod tree;
 
 pub use atom::{Atom, MAX_ATOM_BYTES, MAX_ATOMS};
 pub use custom::{CustomState, is_valid_custom_element_name};
+pub use hash::{FastHasher, FastMap};
 pub use ids::MAX_INDEXED_IDS;
 pub use shadow::{FlatChildren, ShadowMode, ShadowRoot, can_host_shadow};
 pub use stamps::{ChildCursor, DEP_CLASS, DEP_HREF, DEP_NAME, DEP_OWNER};
 pub use tree::{Ancestors, Children, Descendants};
-
-use std::collections::HashMap;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
 pub struct NodeId {
@@ -45,6 +45,9 @@ pub enum Namespace {
     Html,
     Svg,
     MathMl,
+    /// Cualquier otro, o ninguno (documentos XML, `createElementNS`): sin lo propio de HTML ni de
+    /// SVG, sea cual sea su nombre. El URI lo guarda quien lo necesita.
+    Other,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -89,6 +92,16 @@ impl Element {
 
     pub fn is_html(&self, name: &str) -> bool {
         self.namespace == Namespace::Html && self.name == *name
+    }
+
+    /// Un `<style>`, de HTML o de SVG: los dos traen una hoja para todo el documento.
+    pub fn is_style(&self) -> bool {
+        matches!(self.namespace, Namespace::Html | Namespace::Svg) && self.name == *"style"
+    }
+
+    /// Un `<script>` que puede ejecutarse: de HTML o de SVG.
+    pub fn is_script(&self) -> bool {
+        matches!(self.namespace, Namespace::Html | Namespace::Svg) && self.name == *"script"
     }
 
     /// Valor de un atributo sin prefijo.
@@ -183,26 +196,26 @@ pub struct Document {
     version: u64,
     stamps: stamps::Stamps,
     /// Formulario que el parser asocio a cada control. Aparte porque pocos nodos lo tienen.
-    form_owners: HashMap<NodeId, NodeId>,
+    form_owners: FastMap<NodeId, NodeId>,
     /// Estado de elemento personalizado guardado (los demas se deducen del nombre).
-    custom: HashMap<NodeId, CustomState>,
+    custom: FastMap<NodeId, CustomState>,
     /// Raiz de sombra -> sus datos.
-    shadows: HashMap<NodeId, ShadowRoot>,
+    shadows: FastMap<NodeId, ShadowRoot>,
     /// Anfitrion -> raiz de sombra.
-    shadow_of: HashMap<NodeId, NodeId>,
+    shadow_of: FastMap<NodeId, NodeId>,
     /// Slot -> nodos asignados, en orden.
-    assigned: HashMap<NodeId, Vec<NodeId>>,
+    assigned: FastMap<NodeId, Vec<NodeId>>,
     /// Nodo asignado -> su slot y su posicion en el.
-    slot_of: HashMap<NodeId, (NodeId, u32)>,
+    slot_of: FastMap<NodeId, (NodeId, u32)>,
     /// Cambios del arbol aplanado pendientes de leer por el estilo y el layout.
     flat_changes: std::cell::RefCell<Vec<NodeId>>,
     /// Hojas adoptadas (`adoptedStyleSheets`) por raiz de arbol, opacas para este crate.
-    adopted: HashMap<NodeId, Vec<std::rc::Rc<dyn std::any::Any>>>,
+    adopted: FastMap<NodeId, Vec<std::rc::Rc<dyn std::any::Any>>>,
     adopted_version: u64,
     /// Version del ultimo cambio que puede tocar las hojas de los arboles de sombra.
     shadow_sheets_version: u64,
     /// Asignaciones manuales (`slot.assign()`).
-    manual: HashMap<NodeId, Vec<NodeId>>,
+    manual: FastMap<NodeId, Vec<NodeId>>,
     slot_changes: Vec<NodeId>,
     pub quirks_mode: QuirksMode,
     /// `document.designMode` activado: todo lo que no diga otra cosa es editable.
@@ -228,17 +241,17 @@ impl Document {
             root,
             version: 0,
             stamps: Default::default(),
-            form_owners: HashMap::new(),
-            custom: HashMap::new(),
-            shadows: HashMap::new(),
-            shadow_of: HashMap::new(),
-            assigned: HashMap::new(),
-            slot_of: HashMap::new(),
+            form_owners: Default::default(),
+            custom: Default::default(),
+            shadows: Default::default(),
+            shadow_of: Default::default(),
+            assigned: Default::default(),
+            slot_of: Default::default(),
             flat_changes: Default::default(),
-            adopted: HashMap::new(),
+            adopted: Default::default(),
             adopted_version: 0,
             shadow_sheets_version: 0,
-            manual: HashMap::new(),
+            manual: Default::default(),
             slot_changes: Vec::new(),
             quirks_mode: QuirksMode::default(),
             design_mode: false,
@@ -281,7 +294,7 @@ impl Document {
         {
             self.base_seen = true;
         }
-        let has_id = matches!(&data, NodeData::Element(e) if e.id().is_some());
+        let indexed = matches!(&data, NodeData::Element(e) if e.id().is_some() || e.attr("name").is_some());
         if let NodeData::Element(e) = &data
             && e.attr("form").is_some()
         {
@@ -309,7 +322,7 @@ impl Document {
             self.slots.push(Slot { generation: 0, node: Some(node) });
             NodeId { index, generation: 0 }
         };
-        if has_id {
+        if indexed {
             self.id_touch(id, None);
         }
         id
@@ -337,12 +350,12 @@ impl Document {
     fn data_mut_as(&mut self, id: NodeId, attr: Option<&str>) -> Option<&mut NodeData> {
         self.version += 1;
         // Un `<style>` o el texto de uno.
-        if !self.shadows.is_empty() && (self.is_style(id) || self.get(id).and_then(|n| n.parent()).is_some_and(|p| self.is_style(p))) {
+        if !self.shadows.is_empty() && (self.brings_sheet(id) || self.get(id).and_then(|n| n.parent()).is_some_and(|p| self.brings_sheet(p))) {
             self.shadow_sheets_version = self.version;
         }
         if let Some(e) = self.element(id) {
-            // Puede cambiar su `id` (o dejar de ser un elemento).
-            self.id_touch(id, e.id());
+            // Puede cambiar su `id` o su `name` (o dejar de ser un elemento).
+            self.id_touch(id, Some(e));
             let version = self.version;
             self.stamps.attr_changed(attr, version);
         }

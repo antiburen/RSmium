@@ -189,7 +189,7 @@ fn make_record(cx: &Cx, rt: &mut Runtime, target: NodeId, kind: &Kind<'_>, want_
     let extra = RECORD_BYTES + texts + (r.added.capacity() + r.removed.capacity()) * size_of::<NodeId>();
     // Sin almacen privado: solo lo necesitan las listas, y se crea al leerlas.
     let c = cx.c().get("MutationRecord");
-    let data = cx.s.borrow_mut().objs.insert(ObjData::MutationRecord(Box::new(r)));
+    let data = cx.insert_obj(ObjData::MutationRecord(Box::new(r)));
     let v = rt.new_host_object(c, data);
     // Los datos nativos viven lo que el objeto: se sueltan en su finalizador, asi que no hace
     // falta devolver la cuenta antes.

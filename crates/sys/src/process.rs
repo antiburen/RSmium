@@ -1,8 +1,12 @@
 //! Procesos: memoria por proceso, apertura de otros procesos y prioridad en segundo plano.
 
 use crate::w32::{self, k32};
+use std::ffi::OsString;
 use std::io;
+use std::os::windows::ffi::OsStringExt;
 use std::os::windows::io::{AsHandle, AsRawHandle, BorrowedHandle, OwnedHandle};
+use std::path::PathBuf;
+use std::time::Duration;
 
 /// Handle (pseudo-handle) del proceso actual; no hace falta cerrarlo.
 pub fn current_process() -> BorrowedHandle<'static> {
@@ -86,6 +90,28 @@ impl Process {
 
     pub fn set_background(&self, background: bool) -> io::Result<()> {
         set_background(self.handle.as_handle(), background)
+    }
+
+    /// El ejecutable que corre.
+    pub fn image_path(&self) -> io::Result<PathBuf> {
+        let mut name = vec![0u16; 32 * 1024];
+        let mut len = name.len() as u32;
+        // SAFETY: `name` tiene `len` unidades escribibles.
+        w32::check(unsafe { k32::QueryFullProcessImageNameW(self.handle.as_raw_handle(), 0, name.as_mut_ptr(), &mut len) })?;
+        Ok(PathBuf::from(OsString::from_wide(&name[..(len as usize).min(name.len())])))
+    }
+
+    /// Lo termina y espera como mucho `wait` a que acabe (requiere [`ProcessAccess::Manage`]).
+    pub fn terminate(&self, wait: Duration) -> io::Result<()> {
+        let h = self.handle.as_raw_handle();
+        // SAFETY: handle propio de un proceso.
+        w32::check(unsafe { k32::TerminateProcess(h, 1) })?;
+        let ms = u32::try_from(wait.as_millis()).unwrap_or(u32::MAX - 1);
+        // SAFETY: igual; con SYNCHRONIZE se puede esperar.
+        if unsafe { k32::WaitForSingleObject(h, ms) } != k32::WAIT_OBJECT_0 {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "el proceso no ha terminado"));
+        }
+        Ok(())
     }
 }
 

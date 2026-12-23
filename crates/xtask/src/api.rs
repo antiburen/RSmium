@@ -133,27 +133,37 @@ pub fn normalizar(s: &str) -> String {
 /// Separa por comas de primer nivel (para campos y variantes).
 fn partir_comas(s: &str) -> Vec<String> {
     let mut out = Vec::new();
-    let mut prof = 0i32;
+    // Parentesis, corchetes y llaves por un lado y genericos por otro: un `>` suelto en una
+    // expresion no puede cerrar un parentesis.
+    let (mut prof, mut generico) = (0i32, 0i32);
     let mut actual = String::new();
     let cs: Vec<char> = s.chars().collect();
-    for (k, &c) in cs.iter().enumerate() {
-        let antes = if k > 0 { cs[k - 1] } else { ' ' };
-        let despues = cs.get(k + 1).copied().unwrap_or(' ');
-        // `->`, `=>`, `<<` y `>>` no abren ni cierran genericos.
-        let flecha = c == '>' && (antes == '-' || antes == '=');
-        let doble = (c == '<' || c == '>') && (antes == c || despues == c);
+    let en = |k: usize| cs.get(k).copied().unwrap_or(' ');
+    let mut k = 0;
+    while k < cs.len() {
+        let c = cs[k];
+        // Un desplazamiento (` << `, ` >> `) va entre espacios; los `>>` de `Vec<Vec<u8>>`, no.
+        if (c == '<' || c == '>') && en(k + 1) == c && k > 0 && cs[k - 1] == ' ' && en(k + 2) == ' ' {
+            actual.extend([c, c]);
+            k += 2;
+            continue;
+        }
+        // `->` y `=>` no cierran genericos.
+        let flecha = c == '>' && k > 0 && (cs[k - 1] == '-' || cs[k - 1] == '=');
         match c {
             '(' | '[' | '{' => prof += 1,
-            '<' if !doble => prof += 1,
             ')' | ']' | '}' => prof -= 1,
-            '>' if !flecha && !doble => prof -= 1,
-            ',' if prof <= 0 => {
+            '<' => generico += 1,
+            '>' if !flecha && generico > 0 => generico -= 1,
+            ',' if prof <= 0 && generico <= 0 => {
                 out.push(std::mem::take(&mut actual));
+                k += 1;
                 continue;
             }
             _ => {}
         }
         actual.push(c);
+        k += 1;
     }
     out.push(actual);
     out.into_iter().map(|x| quitar_attrs(&x)).map(|x| normalizar(&x)).filter(|x| !x.is_empty()).collect()
@@ -714,6 +724,24 @@ wire_enum! {
             assert!(!texto.contains(ausente), "sobra `{ausente}` en:\n{texto}");
         }
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn los_campos_tras_genericos_anidados_tambien_cuentan() {
+        let campos = "pub a: Vec<Vec<u8>>, pub b: Option<Rc<Vec<(&'static str, Option<Rc<str>>)>>>, c: Option<Box<dyn Fn() -> Vec<u8>>>, pub d: u8, pub e: [u8; 1 << 4], pub f: u8";
+        assert_eq!(
+            partir_comas(campos),
+            [
+                "pub a: Vec<Vec<u8>>",
+                "pub b: Option<Rc<Vec<(&'static str, Option<Rc<str>>)>>>",
+                "c: Option<Box<dyn Fn() -> Vec<u8>>>",
+                "pub d: u8",
+                // `normalizar` junta el espacio de despues de `<`, tambien en un desplazamiento.
+                "pub e: [u8; 1 <<4]",
+                "pub f: u8",
+            ]
+        );
+        assert_eq!(partir_comas("A = 1 << 2, B = 8 >> 1, C(Vec<Vec<u8>>), D"), ["A = 1 <<2", "B = 8>> 1", "C(Vec<Vec<u8>>)", "D"]);
     }
 
     #[test]

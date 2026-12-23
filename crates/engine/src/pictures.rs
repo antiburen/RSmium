@@ -15,7 +15,7 @@ use crate::limits::*;
 use crate::page::Doc;
 use crate::util::trim;
 use crate::view::{NodeImage, View, allowed, pick_source};
-use rsm_dom::{Document, NodeId};
+use rsm_dom::{Document, Namespace, NodeId};
 use rsm_url::Url;
 use rsm_webapi as w;
 use std::rc::Rc;
@@ -43,7 +43,9 @@ impl View {
     /// Imagen que toca a un elemento: (clave, densidad). `Err(true)` si declara una no valida.
     fn choose(&mut self, doc: &Document, n: NodeId, base: &Url) -> Result<(Rc<str>, f32), bool> {
         let Some(e) = doc.element(n) else { return Err(false) };
-        let picked = if e.is_html("img") {
+        let picked = if e.namespace == Namespace::Svg {
+            svg_image(e).map(|s| (s.to_string(), 1.0))
+        } else if e.is_html("img") {
             pick_source(doc, n, &mut self.styles)
         } else if e.is_html("object") {
             object_image(e).map(|s| (s.to_string(), 1.0))
@@ -79,14 +81,17 @@ impl View {
         if !forced && old.as_ref().is_some_and(|o| o.next.as_ref().map_or((&o.key, o.density), |x| (&x.0, x.1)) == (&key, density)) {
             return Update::Same;
         }
-        let lazy = doc.attr(n, "loading").is_some_and(|l| trim(l).eq_ignore_ascii_case("lazy"));
+        // `loading` es solo de HTML.
+        let html = doc.element(n).is_some_and(|e| e.namespace == Namespace::Html);
+        let lazy = html && doc.attr(n, "loading").is_some_and(|l| trim(l).eq_ignore_ascii_case("lazy"));
         if lazy && !near && !self.shared.images.borrow().contains(&key) {
             return Update::Deferred;
         }
         let cors = doc.attr(n, "crossorigin").map(str::to_string);
         // Volver a pedir algo que fallo merece otro intento.
         if self.shared.images.borrow_mut().add(&key, forced) {
-            self.want_images.push((key.clone(), cors));
+            let policy = doc.attr(n, "referrerpolicy").map(str::to_string);
+            self.want_images.push((key.clone(), cors, policy));
         }
         let status = |k: &str| self.shared.images.borrow().info(k).map(|i| i.0);
         let keep = old.filter(|o| o.key != key && status(&o.key) == Some(Status::Ready) && status(&key) == Some(Status::Loading));
@@ -145,6 +150,12 @@ impl View {
         let images = self.shared.images.borrow();
         nodes.iter().filter(|(n, _)| !doc.is_connected(**n)).map(|(_, i)| images.bytes_of(&i.key)).sum()
     }
+}
+
+/// URL de un `<image>` de SVG: `href`, o `xlink:href` si no lo hay.
+fn svg_image(e: &rsm_dom::Element) -> Option<&str> {
+    let href = || e.attributes.iter().filter(|a| a.name == *"href");
+    href().find(|a| a.prefix.is_none()).or_else(|| href().find(|a| a.prefix.as_ref().is_some_and(|p| *p == *"xlink"))).map(|a| &*a.value)
 }
 
 /// URL de un `<object>` que se muestra como imagen. Sin complementos ni documentos anidados, es

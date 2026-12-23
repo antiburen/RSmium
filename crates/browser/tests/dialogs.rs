@@ -102,7 +102,7 @@ function pedir() {{ marcos[respuestas.length].contentWindow.postMessage('pregunt
 onmessage = e => {{
   respuestas.push(e.data);
   if (respuestas.length < marcos.length) pedir(); else fetch('/dio/marcos/' + respuestas.join('/'));
-  document.title = 'respuestas ' + respuestas.length;
+  document.title = 'respuestas-' + respuestas.length;
 }};
 onload = () => document.title = 'listo';
 </script>"#
@@ -118,7 +118,7 @@ fn other_site_page(port: u16) -> String {
 const marco = document.querySelector('iframe');
 const pedir = () => marco.contentWindow.postMessage('pregunta', '*');
 let n = 0;
-onmessage = e => fetch('/dio/' + e.data, {{ keepalive: true }}).then(() => document.title = 'respuestas ' + ++n);
+onmessage = e => fetch('/dio/' + e.data, {{ keepalive: true }}).then(() => document.title = 'respuestas-' + ++n);
 onload = () => document.title = 'listo';
 </script>"#
     )
@@ -339,7 +339,7 @@ fn frames_ask_in_their_own_name() {
         look("tecla escape"),
         look("tecla enter"),
         look("tecla enter"),
-        "esperar_titulo respuestas 6 120\nsalir\n".into(),
+        "esperar_titulo respuestas-6 120\nsalir\n".into(),
     ]
     .concat();
     let (_, log) = run("marcos", &script);
@@ -367,11 +367,11 @@ fn one_dialog_at_a_time_and_one_mute_for_the_whole_tab() {
         open(port, "/ajeno"),
         "js pedir()\n".into(),
         answer("tecla enter"),
-        "esperar_titulo respuestas 1 120\njs pedir()\n".into(),
+        "esperar_titulo respuestas-1 120\njs pedir()\n".into(),
         answer("clic_pregunta silenciar\nclic_pregunta permitir"),
-        "esperar_titulo respuestas 2 120\n".into(),
+        "esperar_titulo respuestas-2 120\n".into(),
         "js alert('callado'); fetch('/dio/arriba-' + confirm('arriba'), { keepalive: true }).then(() => document.title = 'mudo')\n".into(),
-        "esperar_titulo mudo 120\njs pedir()\nesperar_titulo respuestas 3 120\ninforme informe.txt\nsalir\n".into(),
+        "esperar_titulo mudo 120\njs pedir()\nesperar_titulo respuestas-3 120\ninforme informe.txt\nsalir\n".into(),
     ]
     .concat();
     let (open_after, log) = run("pestana", &script);

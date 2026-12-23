@@ -71,7 +71,7 @@ impl Document {
             }
         }
         self.mark_subtree(parent);
-        if !self.shadows.is_empty() && (self.is_style(parent) || self.is_style(child) || self.descendants(child).any(|n| self.is_style(n))) {
+        if !self.shadows.is_empty() && (self.brings_sheet(parent) || self.brings_sheet(child) || self.descendants(child).any(|n| self.brings_sheet(n))) {
             self.shadow_sheets_version = version;
         }
         // Quitado, el nodo puede pasar a ser la raiz de su propio arbol.

@@ -11,7 +11,7 @@ use crate::cx::{Cx, Res};
 use crate::events::{self, Tgt};
 use crate::host::{Destination, FetchRequest};
 use crate::obj::ObjData;
-use rsm_dom::{Namespace, NodeId};
+use rsm_dom::NodeId;
 use rsm_js::{CallInfo, HostResult, Runtime, Value};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -23,8 +23,6 @@ pub struct Extras {
     /// Selectores ya analizados por `matches`, `closest` y `querySelector*` (las bibliotecas
     /// repiten los mismos miles de veces). Se vacia entera al llenarse.
     pub selectors: RefCell<HashMap<Box<str>, Option<Rc<rsm_css::SelectorList>>>>,
-    /// Acceso por nombre en la ventana, valido para una version del documento.
-    named: RefCell<Named>,
     /// Instantes (ms desde el origen) en que el documento paso a `interactive` y a `complete`.
     pub interactive: Cell<f64>,
     pub complete: Cell<f64>,
@@ -34,96 +32,26 @@ pub struct Extras {
 
 // ---- elementos con nombre en la ventana ----
 
-/// Pocas busquedas sueltas por version antes de indexar el documento entero.
-const NAMED_SINGLE: usize = 8;
-
-#[derive(Default)]
-pub(crate) struct Named {
-    version: u64,
-    /// Ya se indexo todo el documento en esta version.
-    full: bool,
-    /// Indice nombre -> elemento; aparte, los marcos por su nombre, que van antes.
-    ids: HashMap<Box<str>, NodeId>,
-    frames: HashMap<Box<str>, NodeId>,
-    /// Respuestas sueltas de esta version, antes de indexar. Las paginas que cambian el DOM sin
-    /// parar y preguntan por unos pocos globales que no existen (YouTube) no recorren el documento
-    /// entero creando el indice tras cada cambio.
-    single: HashMap<Box<str>, Option<(NodeId, bool)>>,
-}
-
-/// Lo que da el acceso por nombre buscando solo `name`: el primer marco con ese nombre o, si no
-/// hay, el primer elemento con ese `id` (o ese `name`, si es de los que lo admiten).
-fn named_scan(d: &rsm_dom::Document, name: &str) -> Option<(NodeId, bool)> {
-    let mut first = None;
-    for n in d.descendants(d.root()) {
-        let Some(e) = d.element(n) else { continue };
-        if crate::frames::hosts_frame(e) && e.attr("name") == Some(name) {
-            return Some((n, true));
-        }
-        if first.is_none() {
-            let named = e.namespace == Namespace::Html && matches!(&*e.name.as_str(), "embed" | "form" | "img" | "object");
-            if e.id() == Some(name) || named && e.attr("name") == Some(name) {
-                first = Some(n);
-            }
-        }
-    }
-    first.map(|n| (n, false))
-}
-
-/// Elemento con ese nombre en la ventana; `true` si es un marco (cuenta su ventana, no el elemento).
+/// Lo que da el acceso por nombre: el primer marco con ese nombre o, si no hay, el primer
+/// elemento con ese `id` (o ese `name`, si es de los que lo admiten). `true` si es un marco (cuenta
+/// su ventana, no el elemento).
 fn named_element(cx: &Cx, name: &str) -> Option<(NodeId, bool)> {
     if name.is_empty() || name.len() > 1024 {
         return None;
     }
     let d = cx.doc.try_borrow().ok()?;
     let d = d.get();
-    let mut cache = cx.ex.named.try_borrow_mut().ok()?;
-    if cache.version != d.version() || cache.version == 0 {
-        cache.version = d.version();
-        cache.full = false;
-        cache.ids.clear();
-        cache.frames.clear();
-        cache.single.clear();
-    }
-    if !cache.full {
-        if let Some(r) = cache.single.get(name) {
-            return *r;
-        }
-        if cache.single.len() < NAMED_SINGLE {
-            let r = named_scan(d, name);
-            cache.single.insert(name.into(), r);
-            return r;
-        }
-        cache.full = true;
-        for n in d.descendants(d.root()) {
-            let Some(e) = d.element(n) else { continue };
-            if crate::frames::hosts_frame(e)
-                && let Some(nm) = e.attr("name").filter(|v| !v.is_empty())
-                && !cache.frames.contains_key(nm)
-                && cache.frames.len() < crate::limits::MAX_FRAMES
-            {
-                cache.frames.insert(nm.into(), n);
-            }
-            if let Some(id) = e.id()
-                && !cache.ids.contains_key(id)
-                && cache.ids.len() < 1 << 20
-            {
-                cache.ids.insert(id.into(), n);
-            }
-            let named = e.namespace == Namespace::Html && matches!(&*e.name.as_str(), "embed" | "form" | "img" | "object");
-            if named
-                && let Some(nm) = e.attr("name").filter(|v| !v.is_empty())
-                && !cache.ids.contains_key(nm)
-                && cache.ids.len() < 1 << 20
-            {
-                cache.ids.insert(nm.into(), n);
-            }
-        }
-    }
-    if let Some(&n) = cache.frames.get(name) {
+    let root = d.root();
+    if let Some(n) = d.window_named_in(root, name, true) {
         return Some((n, true));
     }
-    cache.ids.get(name).map(|&n| (n, false))
+    let by_id = d.element_by_id_in(root, name);
+    let by_name = d.window_named_in(root, name, false);
+    let n = match (by_id, by_name) {
+        (Some(a), Some(b)) => Some(d.earlier(a, b)),
+        (a, b) => a.or(b),
+    };
+    n.map(|n| (n, false))
 }
 
 fn round(v: f64) -> f64 {
@@ -214,6 +142,7 @@ fn send_beacon(cx: &Cx, rt: &mut Runtime, c: &CallInfo) -> HostResult {
         keepalive: true,
         destination: Destination::Empty,
         csp_src: crate::csp::source_lists(cx, crate::csp::CONNECT),
+        paced: false,
     };
     // La respuesta no le llega a nadie: la ventana ignora las de peticiones que no conoce. Se
     // recuerda solo para avisar si una redireccion suya choca con la CSP.

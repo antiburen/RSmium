@@ -370,6 +370,11 @@ fn element_in(cx: &Cx, root: NodeId) -> Option<NodeId> {
     (d.root_of(seen) == root).then_some(seen)
 }
 
+/// `[LegacyLenientSetter]`: asignar no hace nada.
+fn lenient(_: &Cx, _: &mut Runtime, _: &CallInfo) -> HostResult {
+    UNDEF
+}
+
 fn element_getter(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let doc = rsm_webapi_core::document::this_doc(cx, rt, call)?;
     let n = if is_main(cx, doc) { element_in(cx, doc) } else { None };
@@ -492,12 +497,12 @@ pub fn document_extras(c: Cls) -> Cls {
         .method("exitFullscreen", 0, exit_fullscreen)
         .method("webkitExitFullscreen", 0, webkit_exit)
         .method("webkitCancelFullScreen", 0, webkit_exit)
-        .getter("fullscreenElement", element_getter)
+        .accessor("fullscreenElement", element_getter, lenient)
         .getter("webkitFullscreenElement", element_getter)
         .getter("webkitCurrentFullScreenElement", element_getter)
-        .getter("fullscreen", is_full)
+        .accessor("fullscreen", is_full, lenient)
         .getter("webkitIsFullScreen", is_full)
-        .getter("fullscreenEnabled", enabled_getter)
+        .accessor("fullscreenEnabled", enabled_getter, lenient)
         .getter("webkitFullscreenEnabled", enabled_getter);
     events::handler_props(c, &["fullscreenchange", "fullscreenerror", "webkitfullscreenchange", "webkitfullscreenerror"])
 }

@@ -29,7 +29,12 @@ fn focusable(cx: &Cx, n: NodeId) -> bool {
     {
         return false;
     }
-    crate::domcore::has_attr(&d, n, "tabindex") || crate::elements::default_focusable(&d, n) || e.is_html("dialog") || crate::elements::is_editing_host(&d, n)
+    let media = (e.is_html("audio") || e.is_html("video")) && crate::domcore::has_attr(&d, n, "controls");
+    media
+        || crate::domcore::has_attr(&d, n, "tabindex")
+        || crate::elements::default_focusable(&d, n)
+        || e.is_html("dialog")
+        || crate::elements::is_editing_host(&d, n)
 }
 
 /// Mueve el foco con sus eventos (`blur`, `focusout`, `focus`, `focusin`).

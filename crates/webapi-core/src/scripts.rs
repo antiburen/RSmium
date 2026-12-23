@@ -189,14 +189,22 @@ pub enum ScriptOutcome {
 pub fn prepare(cx: &Cx, rt: &mut Runtime, n: NodeId, parser: bool) -> Res<ScriptOutcome> {
     {
         let d = cx.doc();
-        if d.element(n).is_none_or(|e| e.namespace == Namespace::MathMl) {
+        if d.element(n).is_none_or(|e| !e.is_script()) {
             return Ok(ScriptOutcome::Continue);
         }
     }
-    let (has_src, text, connected) = {
+    // En SVG el codigo de fuera lo dice `href` (o `xlink:href`), no `src`, y no hay `defer`.
+    let svg = cx.doc().element(n).is_some_and(|e| e.namespace == Namespace::Svg);
+    let (src, text, connected) = {
         let d = cx.doc();
-        (crate::domcore::has_attr(&d, n, "src"), crate::domcore::child_text(&d, n), d.is_connected(n))
+        let src = if svg {
+            crate::domcore::get_attr(&d, n, "href").or_else(|| crate::element::find_attr(&d, n, "xlink:href").map(|a| a.3))
+        } else {
+            crate::domcore::get_attr(&d, n, "src")
+        };
+        (src, crate::domcore::child_text(&d, n), d.is_connected(n))
     };
+    let has_src = src.is_some();
     if !has_src && text.is_empty() || !connected {
         // Un script vacio del parser deja de ser "del parser" (el estandar le quita su documento
         // del parser): si despues recibe texto por el DOM, se ejecuta, como en Chrome.
@@ -229,7 +237,7 @@ pub fn prepare(cx: &Cx, rt: &mut Runtime, n: NodeId, parser: bool) -> Res<Script
         (
             crate::domcore::get_attr(&d, n, "nonce").unwrap_or_default(),
             crate::domcore::has_attr(&d, n, "async"),
-            crate::domcore::has_attr(&d, n, "defer"),
+            !svg && crate::domcore::has_attr(&d, n, "defer"),
             !parser && !x.non_blocking_cleared(),
         )
     };
@@ -245,7 +253,7 @@ pub fn prepare(cx: &Cx, rt: &mut Runtime, n: NodeId, parser: bool) -> Res<Script
         }
         return Ok(ScriptOutcome::Continue);
     }
-    let src = crate::domcore::get_attr(&cx.doc(), n, "src").unwrap_or_default();
+    let src = src.unwrap_or_default();
     let w = cx.wrap(rt, n)?;
     let Some(url) = crate::page::resolve(cx, &src).filter(|_| !src.is_empty()) else {
         crate::eventloop::queue_fire(cx, rt, Tgt::Node(n), "error", false, false)?;
@@ -278,6 +286,7 @@ pub fn prepare(cx: &Cx, rt: &mut Runtime, n: NodeId, parser: bool) -> Res<Script
         keepalive: false,
         destination: Destination::Script,
         csp_src: crate::csp::script_lists(cx, &nonce),
+        paced: false,
     };
     let id = cx.host().fetch(req);
     let pending = Pending { node: rt.root(w), url: url.as_str().to_string(), source: None, failed: id.is_none(), request: id, module: None, prepared: None };
@@ -739,6 +748,7 @@ fn write(cx: &Cx, rt: &mut Runtime, call: &CallInfo, newline: bool) -> HostResul
     if doc != cx.doc().root() {
         return write_secondary(cx, rt, call, doc, newline);
     }
+    html_only(cx, rt, "write")?;
     let mut text = String::new();
     for i in 0..call.args.len() {
         text.push_str(&arg_str(cx, rt, call, i)?);
@@ -808,6 +818,14 @@ pub(crate) fn document_write(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Host
 pub(crate) fn document_writeln(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     write(cx, rt, call, true)
 }
+/// El de la ventana puede ser un `.svg`, que tampoco los admite.
+fn html_only(cx: &Cx, rt: &mut Runtime, method: &str) -> Res<()> {
+    if cx.page.borrow().content_type != "image/svg+xml" {
+        return Ok(());
+    }
+    Err(dom_err(cx, rt, "InvalidStateError", &format!("Only HTML documents support {method}().")))
+}
+
 /// Un documento secundario HTML (`createHTMLDocument`, `DOMParser`): los de XML no admiten
 /// `open`, `write` ni `close`.
 fn secondary_html(cx: &Cx, rt: &mut Runtime, doc: NodeId, method: &str) -> Res<()> {
@@ -857,6 +875,7 @@ pub(crate) fn document_open(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostR
     // El de la ventana: durante el analisis no hace nada; despues, solo en el documento en blanco
     // de un marco. Uno secundario se vacia.
     if doc == cx.doc().root() {
+        html_only(cx, rt, "open")?;
         (crate::areas::areas().document_open)(cx, rt)?;
     } else {
         secondary_html(cx, rt, doc, "open")?;
@@ -868,6 +887,7 @@ pub(crate) fn document_open(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostR
 pub(crate) fn document_close(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let doc = crate::node::this_node(cx, rt, call)?;
     if doc == cx.doc().root() {
+        html_only(cx, rt, "close")?;
         (crate::areas::areas().document_close)(cx, rt)?;
     } else {
         secondary_html(cx, rt, doc, "close")?;

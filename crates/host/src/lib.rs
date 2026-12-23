@@ -16,6 +16,7 @@ use rsm_strings as strings;
 pub mod cache;
 pub mod coord;
 mod csp;
+mod delivery;
 pub mod embed;
 mod frames;
 mod graphics;

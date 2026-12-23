@@ -10,6 +10,11 @@ fn is_resource(name: &str) -> bool {
     matches!(name, "img" | "link" | "style" | "iframe" | "frame" | "object" | "embed" | "video" | "audio" | "source" | "input" | "base" | "meta")
 }
 
+/// `<image>` de SVG: carga como un `<img>`.
+fn is_svg_image(e: &rsm_dom::Element) -> bool {
+    e.namespace == Namespace::Svg && e.name == *"image"
+}
+
 /// Tras insertar `nodes` en `parent`.
 pub(crate) fn after_insert(cx: &Cx, rt: &mut Runtime, parent: NodeId, nodes: &[NodeId]) -> Res<()> {
     if nodes.iter().any(|n| cx.doc().element(*n).is_some_and(|e| e.is_html("source"))) {
@@ -23,7 +28,7 @@ pub(crate) fn after_insert(cx: &Cx, rt: &mut Runtime, parent: NodeId, nodes: &[N
     let tracks: Vec<_> = nodes.iter().copied().filter(|n| cx.doc().element(*n).is_some_and(|e| e.is_html("track"))).collect();
     if !tracks.is_empty() {
         for n in tracks {
-            (crate::areas::areas().media_track_inserted)(cx, rt, n)?;
+            (crate::areas::areas().media_track_moved)(cx, rt, n, parent)?;
         }
         cx.with_host(|h, d| h.text_tracks_changed(d, parent));
     }
@@ -47,13 +52,9 @@ pub(crate) fn after_insert(cx: &Cx, rt: &mut Runtime, parent: NodeId, nodes: &[N
             // Con los arboles de sombra: un componente suele llenar el suyo antes de conectarse.
             for x in d.shadow_including_inclusive_descendants(n) {
                 let Some(e) = d.element(x) else { continue };
-                if e.namespace == Namespace::MathMl {
-                    continue;
-                }
-                let name = e.name.as_str();
-                if *name == *"script" {
+                if e.is_script() {
                     scripts.push(x);
-                } else if e.namespace == Namespace::Html && is_resource(&name) {
+                } else if e.is_style() || e.namespace == Namespace::Html && is_resource(&e.name.as_str()) || is_svg_image(e) {
                     resources.push(x);
                 }
             }
@@ -75,10 +76,13 @@ pub(crate) fn after_remove(cx: &Cx, rt: &mut Runtime, node: NodeId, parent: Node
         picture_changed(cx, rt, parent)?;
     }
     crate::forms::options_changed(cx, rt, parent, node);
+    if cx.doc().element(node).is_some_and(|e| e.is_html("track")) {
+        (crate::areas::areas().media_track_moved)(cx, rt, node, parent)?;
+    }
     if !was_connected {
         return Ok(());
     }
-    if cx.doc().element(parent).is_some_and(|e| e.is_html("style")) {
+    if cx.doc().element(parent).is_some_and(|e| e.is_style()) {
         cx.with_host(|h, d| h.resource_element_changed(d, parent));
     }
     crate::custom::after_remove(cx, rt, node);
@@ -107,6 +111,20 @@ pub(crate) fn attribute_steps(cx: &Cx, rt: &mut Runtime, el: NodeId, local: &str
     if ns.is_none() && (local == "slot" || local == "name") {
         crate::shadow::slot_attribute_changed(cx, rt, el)?;
     }
+    // La imagen de un `<image>`: `href`, o `xlink:href` si no lo hay, y `crossorigin`.
+    if (local == "href" || local == "crossorigin") && {
+        let d = cx.doc();
+        d.element(el).is_some_and(|e| {
+            is_svg_image(e)
+                && match ns.as_ref().map(|a| a.as_str()).as_deref() {
+                    None => true,
+                    Some("http://www.w3.org/1999/xlink") => local == "href" && e.attr("href").is_none(),
+                    Some(_) => false,
+                }
+        })
+    } {
+        image_changed(cx, rt, el, true)?;
+    }
     if ns.is_some() {
         return Ok(());
     }
@@ -115,7 +133,7 @@ pub(crate) fn attribute_steps(cx: &Cx, rt: &mut Runtime, el: NodeId, local: &str
         let Some(e) = d.element(el) else { return Ok(()) };
         (e.name.as_str().to_string(), e.namespace == Namespace::Html, crate::domcore::get_attr(&d, el, local), d.is_connected(el))
     };
-    if let Some(ty) = local.strip_prefix("on")
+    if let Some(ty) = local.strip_prefix("on").map(crate::events::handler_type)
         && !ty.is_empty()
         && (crate::events::GLOBAL_HANDLERS.contains(&ty) || crate::events::WINDOW_HANDLERS.contains(&ty) || ty == "readystatechange")
     {
@@ -205,7 +223,11 @@ pub(crate) fn detached_images(cx: &Cx, rt: &mut Runtime, root: NodeId) -> Res<()
         if inert {
             return Ok(());
         }
-        let wants = |n: &NodeId| d.element(*n).is_some_and(|e| e.is_html("img") && (e.attr("src").is_some() || e.attr("srcset").is_some()));
+        let wants = |n: &NodeId| {
+            d.element(*n).is_some_and(|e| {
+                e.is_html("img") && (e.attr("src").is_some() || e.attr("srcset").is_some()) || is_svg_image(e) && e.attributes.iter().any(|a| a.name == *"href")
+            })
+        };
         std::iter::once(root).chain(d.descendants(root)).filter(wants).collect()
     };
     for n in found {
@@ -219,7 +241,7 @@ pub(crate) fn child_text_changed(cx: &Cx, rt: &mut Runtime, parent: NodeId) -> R
     let (is_script, is_style, connected) = {
         let d = cx.doc();
         let e = d.element(parent);
-        (e.is_some_and(|e| e.namespace != Namespace::MathMl && *e.name.as_str() == *"script"), e.is_some_and(|e| e.is_html("style")), d.is_connected(parent))
+        (e.is_some_and(|e| e.is_script()), e.is_some_and(|e| e.is_style()), d.is_connected(parent))
     };
     if is_style && connected {
         cx.with_host(|h, d| h.resource_element_changed(d, parent));

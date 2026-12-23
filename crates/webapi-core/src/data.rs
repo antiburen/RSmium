@@ -132,6 +132,12 @@ pub(crate) fn stream_hook(cx: &Cx, rt: &mut Runtime, name: &str, args: &[Value])
 pub(crate) fn host_stream(cx: &Cx, rt: &mut Runtime) -> HostResult {
     stream_hook(cx, rt, "hostStream", &[])
 }
+/// El cuerpo de ese flujo aun llega de la peticion `id`: lo que salga hacia quien lee y el que se
+/// cancele se cuentan a la red (`net.rs` pone `netTaken` y `netCancelled`).
+pub(crate) fn host_paced(cx: &Cx, rt: &mut Runtime, s: Value, id: Value) -> Res<()> {
+    let (taken, cancelled) = (cx.misc(rt, "netTaken"), cx.misc(rt, "netCancelled"));
+    stream_hook(cx, rt, "hostPaced", &[s, id, taken, cancelled]).map(|_| ())
+}
 /// Encola un trozo en el flujo; si la pagina ya lo cancelo, se pierde.
 pub(crate) fn stream_enqueue(cx: &Cx, rt: &mut Runtime, s: Value, chunk: Value) -> Res<()> {
     stream_hook(cx, rt, "hostEnqueue", &[s, chunk]).map(|_| ())
@@ -1096,8 +1102,8 @@ pub(crate) fn install(cx: &Cx, rt: &mut Runtime) -> Res<()> {
              const buf = gopd(TA, 'buffer').get, off = gopd(TA, 'byteOffset').get, len = gopd(TA, 'byteLength').get, set = TA.set;\
              for (const C of [URLSearchParams, FormData]) { const p = C.prototype, pairs = p.__pairs; delete p.__pairs;\
                const it = function* (k) { const a = apply(pairs, this, []); for (let i = 0; i < a.length; i++) yield k === 0 ? a[i][0] : k === 1 ? a[i][1] : a[i]; };\
-               d(p, 'entries', function () { return apply(it, this, [2]); }); d(p, 'keys', function () { return apply(it, this, [0]); }); d(p, 'values', function () { return apply(it, this, [1]); });\
-               d(p, Symbol.iterator, p.entries); d(p, 'forEach', function (cb, thisArg) { const a = apply(pairs, this, []); for (let i = 0; i < a.length; i++) apply(cb, thisArg, [a[i][1], a[i][0], this]); }); }\
+               d(p, 'entries', function entries() { return apply(it, this, [2]); }); d(p, 'keys', function keys() { return apply(it, this, [0]); }); d(p, 'values', function values() { return apply(it, this, [1]); });\
+               d(p, Symbol.iterator, p.entries); d(p, 'forEach', function forEach(cb, thisArg) { const a = apply(pairs, this, []); for (let i = 0; i < a.length; i++) apply(cb, thisArg, [a[i][1], a[i][0], this]); }); }\
              return { u8: b => new U8(b), copyBytesPrefix: (dst, src) => { const s = new U8(src); apply(set, new U8(apply(buf, dst, []), apply(off, dst, []), apply(len, dst, [])), [s]); },\
                hasIterator: o => typeof o[Symbol.iterator] === 'function', box: v => ({ __proto__: null, v }) }; })()",
             "rsm:data",
@@ -1110,7 +1116,7 @@ pub(crate) fn install(cx: &Cx, rt: &mut Runtime) -> Res<()> {
     (crate::areas::areas().streams_install)(&cx.self_rc(), rt)?;
     if !crate::worker::is_worker(cx) {
         let clip = rt.eval(include_str!("datatransfer.js"), "rsm:datatransfer").map_err(|e| cx.jerr(e))?;
-        for (name, key) in [("make", "clipMake"), ("seal", "clipSeal"), ("read", "clipRead")] {
+        for (name, key) in [("make", "clipMake"), ("seal", "clipSeal"), ("read", "clipRead"), ("is", "clipIs")] {
             let v = rt.get_property(clip, name).map_err(|e| cx.jerr(e))?;
             cx.set_misc(rt, key, v);
         }

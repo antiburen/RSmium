@@ -28,6 +28,23 @@ fn location_e_historial() {
     assert_eq!(sh.history.borrow().len(), 3);
 }
 
+#[test]
+fn window_status_se_guarda_como_texto() {
+    let (mut w, _) = window();
+    check(
+        &mut w,
+        r#"
+        eq(status, ''); eq('status' in window, true);
+        window.status = 'cargando'; eq(status, 'cargando');
+        status = 5; eq(status, '5');
+        const d = Object.getOwnPropertyDescriptor(window, 'status');
+        eq(typeof d.get, 'function'); eq(typeof d.set, 'function'); eq(d.enumerable, true);
+        const f = document.createElement('iframe'); document.body.appendChild(f);
+        eq(f.contentWindow.status, '', 'cada ventana la suya');
+        "#,
+    );
+}
+
 /// El `vendor` vacio (RSmium no dice ser de Google, aunque anuncie el agente de Chrome), las
 /// barras de la ventana y `navigator.userActivation`, que sigue a los gestos de verdad del usuario.
 #[test]
@@ -132,7 +149,7 @@ fn antihuellas() {
         const t = performance.now(); eq(Math.round(t * 10) / 10, t, 'resolucion reducida');
         eq('WebSocket' in window, true); eq('EventSource' in window, true); eq('SharedWorker' in window, false); eq('indexedDB' in window, true); eq('caches' in window, true);
         eq('customElements' in window, true); eq('Audio' in window, true); eq('RTCPeerConnection' in window, false);
-        eq('CanvasRenderingContext2D' in window, false); eq('WebGLRenderingContext' in window, false); eq('Notification' in window, true);
+        eq('CanvasRenderingContext2D' in window, false); eq('WebGLRenderingContext' in window, true); eq(document.createElement('canvas').getContext('webgl'), null); eq('Notification' in window, true);
         "#,
     );
     // Sin que el proceso diga otra cosa: el agente generico y `window.chrome` segun su valor por defecto.

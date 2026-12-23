@@ -27,6 +27,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 mod csp;
+mod hints;
 mod parse;
 mod requests;
 mod sheets;
@@ -48,6 +49,8 @@ enum DocKind {
     Html,
     Text,
     Image,
+    /// Un `.svg` suelto: se analiza como XML.
+    Svg,
 }
 
 /// Listas de la CSP con las que sale una peticion (para sus redirecciones).
@@ -95,6 +98,8 @@ pub(crate) struct Doc {
     pub input: InputState,
     /// Con lo que se crean los scripts, por si hay que volver a empezar el documento.
     script_options: Option<ScriptOptions>,
+    /// Prestado a su ventana mientras corre otro documento de su agente: el reloj que habia.
+    pub(crate) peer: Option<Option<std::time::Instant>>,
     /// Marcos (`<iframe>`) del documento.
     pub(crate) frames: crate::frames::Frames,
     /// La pagina es un marco: lo que decidio el anfitrion.
@@ -197,6 +202,8 @@ pub(crate) struct Doc {
     pub(crate) pending_full: Option<NodeId>,
     /// URL ya pedidas por el documento, para no adelantarlas otra vez.
     asked: std::collections::HashSet<Rc<str>>,
+    /// Origenes ya dichos al anfitrion para `preconnect` (falso) y `dns-prefetch` (cierto).
+    hinted: std::collections::HashSet<(String, bool)>,
 }
 
 /// Peticion adelantada y lo que ha llegado de ella.
@@ -255,6 +262,9 @@ pub struct Page {
     /// Lo que se sabe de la ventana del documento que se va a cargar (ver [`WindowState`]).
     window_context: Option<WindowState>,
     pub(crate) doc: Option<Doc>,
+    /// El agente del documento, prestado por el integrador mientras lo atiende, y la pagina de
+    /// esta en el.
+    agent: Option<(rsm_webapi::Agent, u32)>,
     /// Cuando acabo el ultimo calculo de estilos y layout, y lo que costo.
     laid: Option<(Instant, Duration)>,
 }
@@ -319,6 +329,7 @@ impl Page {
             frame_tree: None,
             window_context: None,
             doc: None,
+            agent: None,
             laid: None,
         }
     }
@@ -440,6 +451,17 @@ impl Page {
         if let Some(d) = self.doc.as_mut() {
             d.media_menu(host, action);
         }
+        // Sin esto lo pedido al anfitrion (la ventana flotante) esperaba a otra vuelta, que en una
+        // pagina quieta no llega.
+        self.sync(host);
+    }
+
+    /// Lo pulsado en los controles de multimedia del sistema.
+    pub fn media_button(&mut self, host: &mut dyn Host, button: crate::host::MediaButton) {
+        if let Some(d) = self.doc.as_mut() {
+            d.media_button(host, button);
+        }
+        self.sync(host);
     }
 
     pub fn pointer_lock_reply(&mut self, host: &mut dyn Host, id: u32, result: u8) {
@@ -523,10 +545,68 @@ impl Page {
     /// que hagan sus oyentes es suyo, no del siguiente.
     pub fn unload_document(&mut self, host: &mut dyn Host) {
         if let Some(mut old) = self.doc.take() {
+            // Si su marco ya se quito del documento que lo contenia, revive para despedirse.
+            old.revive();
             old.cancel_all(host);
             old.media_close(host);
             old.unload(host);
+            self.retire(old);
         }
+    }
+
+    /// Saca de su agente la ventana del documento `old`, que ya no se usara mas.
+    fn retire(&mut self, mut old: Doc) {
+        if let Some((agent, _)) = &mut self.agent {
+            old.retire(agent);
+            // La ventana se suelta ya sin el runtime.
+            drop(old);
+        }
+    }
+
+    // ---- agente ----
+
+    /// Pone en un agente el documento actual, como el de la pagina `page`, y entrega su runtime.
+    /// `None` si no ejecuta scripts o ya esta en uno.
+    pub fn share(&mut self, page: u32) -> Option<rsm_webapi::Agent> {
+        self.doc.as_mut()?.dom.script_mut()?.window.share(page)
+    }
+
+    /// Presta el runtime de su agente mientras se atiende algo de esta pagina (`page` en el); se
+    /// recupera con [`Page::return_agent`]. Los documentos que se carguen mientras tanto se crean
+    /// en el. Los demas documentos del agente tienen que tener prestado lo suyo
+    /// ([`Page::lend_peer`]).
+    pub fn lend_agent(&mut self, mut agent: rsm_webapi::Agent, page: u32) {
+        if let Some(s) = self.doc.as_mut().and_then(|d| d.dom.script_mut()) {
+            s.window.lend(&mut agent);
+        }
+        self.agent = Some((agent, page));
+    }
+
+    pub fn return_agent(&mut self) -> Option<rsm_webapi::Agent> {
+        let (mut agent, _) = self.agent.take()?;
+        if let Some(s) = self.doc.as_mut().and_then(|d| d.dom.script_mut()) {
+            s.window.unlend(&mut agent);
+        }
+        Some(agent)
+    }
+
+    /// Deja el documento y la vista a su ventana mientras corre otro documento de su agente.
+    pub fn lend_peer(&mut self) {
+        if let Some(d) = &mut self.doc {
+            d.lend_peer();
+        }
+    }
+
+    /// Los recupera y dice cuando hay que atender lo que ese codigo dejo pedido.
+    pub fn return_peer(&mut self, now: Instant) -> Option<Instant> {
+        let d = self.doc.as_mut()?;
+        d.return_peer();
+        d.script_wakeup(now)
+    }
+
+    /// El documento esta en un agente.
+    pub fn shared(&self) -> bool {
+        self.doc.as_ref().and_then(|d| d.dom.script()).is_some_and(|s| s.window.is_shared())
     }
 
     /// Empieza un documento. `script` permite ejecutar sus scripts; sin el, la pagina se
@@ -534,7 +614,8 @@ impl Page {
     pub fn load_document(&mut self, host: &mut dyn Host, head: &ResponseHead, script: Option<ScriptOptions>) {
         self.unload_document(host);
         host.set_cursor(Cursor::Arrow);
-        let mut d = Doc::new(self.env.clone(), head, script, None, self.clock, self.frame.clone());
+        let agent = self.agent.as_mut().map(|(a, page)| (a, *page));
+        let mut d = Doc::new(self.env.clone(), head, script, None, self.clock, self.frame.clone(), agent);
         d.visited = self.visited.clone();
         self.doc = Some(d);
         self.frame_tree = None;
@@ -555,12 +636,14 @@ impl Page {
 
     /// Un `<meta charset>` tardio: se vuelve a empezar con esa codificacion y lo ya recibido.
     fn restart_with(&mut self, host: &mut dyn Host, enc: Encoding) {
-        let Some(d) = &mut self.doc else { return };
+        let Some(mut d) = self.doc.take() else { return };
         let (head, raw, script) = (d.head(), d.raw.take().unwrap_or_default(), d.script_options.take());
         d.cancel_all(host);
         d.media_close(host);
         d.detach_all_frames(host);
-        let mut n = Doc::new(self.env.clone(), &head, script, Some(enc), self.clock, self.frame.clone());
+        self.retire(d);
+        let agent = self.agent.as_mut().map(|(a, page)| (a, *page));
+        let mut n = Doc::new(self.env.clone(), &head, script, Some(enc), self.clock, self.frame.clone(), agent);
         n.visited = self.visited.clone();
         n.begin(host, &head);
         n.data(host, &raw);
@@ -586,9 +669,21 @@ impl Page {
     }
 
     pub fn fetch_response(&mut self, host: &mut dyn Host, id: RequestId, head: &ResponseHead) {
+        let script = self.script_fetch(id);
         if let Some(d) = &mut self.doc {
             d.response(host, id, head);
+            d.drain(host);
         }
+        // La promesa de `fetch` se cumple aqui: lo que pidan sus reacciones (abrir un medio) no
+        // puede esperar al final del cuerpo, que puede no llegar.
+        if script {
+            self.sync(host);
+        }
+    }
+
+    /// La peticion `id` la hizo un script (`fetch`, XHR), y sus avisos le ejecutan codigo.
+    fn script_fetch(&self, id: RequestId) -> bool {
+        self.doc.as_ref().is_some_and(|d| matches!(d.fetches.get(&id), Some(Fetch::Script(..))))
     }
 
     /// Tiempos de Resource Timing de una respuesta (para la linea de tiempo de la ventana).
@@ -616,9 +711,20 @@ impl Page {
         }
     }
 
-    pub fn fetch_data(&mut self, _host: &mut dyn Host, id: RequestId, data: &[u8]) {
+    pub fn fetch_data(&mut self, host: &mut dyn Host, id: RequestId, data: &[u8]) {
+        let script = self.script_fetch(id);
         if let Some(d) = &mut self.doc {
             d.body(id, data);
+        }
+        // Lo que sus scripts pidieron al recibirlo sale ya: sin ello, lo consumido de un cuerpo no
+        // se avisaria hasta el siguiente `tick`, que puede no llegar.
+        if script {
+            self.deliver(host);
+            // Los trozos pueden ser cientos por segundo: lo que cambien se pinta en el
+            // siguiente fotograma, no con cada uno.
+            if self.doc.as_ref().is_some_and(|d| d.view.pending()) {
+                host.request_frame();
+            }
         }
     }
 
@@ -801,7 +907,7 @@ impl Page {
     pub fn input(&mut self, host: &mut dyn Host, event: &InputEvent) {
         if let Some(d) = &mut self.doc {
             d.handle_input(host, event);
-            if matches!(event, InputEvent::MouseDown { .. } | InputEvent::KeyDown { .. } | InputEvent::Wheel { .. }) {
+            if matches!(event, InputEvent::MouseDown { .. } | InputEvent::KeyDown { .. } | InputEvent::SystemMediaKey { .. } | InputEvent::Wheel { .. }) {
                 d.watch.settled = true;
             }
             if d.dom.scripted() {
@@ -992,6 +1098,17 @@ impl Page {
         next
     }
 
+    /// Lleva al anfitrion lo que los scripts dejaron pedido (red, medios), sin pintar.
+    fn deliver(&mut self, host: &mut dyn Host) {
+        let Some(d) = &mut self.doc else { return };
+        d.drain(host);
+        if d.media_flush(host) {
+            // Los avisos son tareas para los scripts: hace falta otra vuelta.
+            (self.env.waker)();
+        }
+        d.start_wanted(host);
+    }
+
     /// Pone al dia estilos y layout y avisa al anfitrion de las zonas que cambiaron.
     fn sync(&mut self, host: &mut dyn Host) {
         let Some(d) = &mut self.doc else { return };
@@ -1000,12 +1117,8 @@ impl Page {
         if !refused.is_empty() {
             d.js(|w| w.gl_layers_changed(&refused));
         }
-        d.drain(host);
-        if d.media_flush(host) {
-            // Los avisos son tareas para los scripts: hace falta otra vuelta.
-            (self.env.waker)();
-        }
-        d.start_wanted(host);
+        self.deliver(host);
+        let Some(d) = &mut self.doc else { return };
         d.judge_shadow_styles(host);
         if !self.env.visible {
             return;

@@ -12,6 +12,8 @@
 use rsm_webapi_host::{canvas_api, canvas_path, gl_backend, host};
 
 #[doc(hidden)]
+pub mod agent;
+#[doc(hidden)]
 pub mod animation;
 #[doc(hidden)]
 pub mod areas;
@@ -74,7 +76,6 @@ pub mod input;
 pub mod insertion;
 pub mod limits;
 #[doc(hidden)]
-pub mod matrix;
 #[doc(hidden)]
 pub mod message;
 #[doc(hidden)]

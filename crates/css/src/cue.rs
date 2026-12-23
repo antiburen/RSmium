@@ -1,6 +1,6 @@
 //! El argumento de `::cue()`: con que trozos del arbol de un subtitulo (WebVTT) casa.
 
-use crate::selector::{AttrOp, AttrSelector, Simple};
+use crate::selector::{AttrOp, AttrSelector, PseudoClass, Simple};
 
 /// Un nodo del arbol de una entrada. La raiz (la entrada entera) no tiene etiqueta.
 #[derive(Clone, Copy, Debug, Default)]
@@ -12,6 +12,10 @@ pub struct CueTarget<'a> {
     pub annotation: &'a str,
     /// El identificador de la entrada (solo lo tiene la raiz).
     pub id: &'a str,
+    /// Hay una marca de tiempo ya pasada entera detras de el (`:past`); la raiz, nunca.
+    pub past: bool,
+    /// Hay una marca de tiempo por llegar entera delante de el (`:future`); la raiz, nunca.
+    pub future: bool,
 }
 
 fn attribute(a: &AttrSelector, node: &CueTarget) -> bool {
@@ -43,7 +47,14 @@ pub(crate) fn matches(list: &[Box<[Simple]>], node: &CueTarget) -> bool {
             Simple::Class(c) => node.classes.iter().any(|x| **x == **c),
             Simple::Id(id) => !node.id.is_empty() && **id == *node.id,
             Simple::Attr(a) => attribute(a, node),
+            Simple::Pseudo(PseudoClass::Past) => node.past,
+            Simple::Pseudo(PseudoClass::Future) => node.future,
             _ => false,
         })
     })
+}
+
+/// Alguno de los compuestos de `list` depende del momento del video.
+pub(crate) fn depends_on_time(list: &[Box<[Simple]>]) -> bool {
+    list.iter().any(|c| c.iter().any(|p| matches!(p, Simple::Pseudo(PseudoClass::Past | PseudoClass::Future))))
 }

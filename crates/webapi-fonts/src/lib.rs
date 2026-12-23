@@ -103,29 +103,32 @@ fn face_op(cx: &Cx, rt: &mut Runtime, c: &CallInfo) -> HostResult {
 /// script se resuelve mirando su estado cada poco mientras se descarga.
 const FONT_FACES: &str = r#"((faces, op) => { const TE = TypeError, R = Reflect.apply, DP = Object.defineProperty, OC = Object.create, Str = String, Prom = Promise, DOMEx = DOMException;
   const MG = Map.prototype.get, MS = Map.prototype.set, MD = Map.prototype.delete, WG = WeakMap.prototype.get, WS = WeakMap.prototype.set, WH = WeakMap.prototype.has;
-  const PThen = Promise.prototype.then, SR = String.prototype.replace, isView = ArrayBuffer.isView, AB = ArrayBuffer, later = globalThis.setTimeout;
+  const MapC = Map, ObjectC = Object, PThen = Promise.prototype.then, isView = ArrayBuffer.isView, AB = ArrayBuffer, later = globalThis.setTimeout;
   const mget = (m, k) => R(MG, m, [k]), mset = (m, k, v) => R(MS, m, [k, v]), mdel = (m, k) => R(MD, m, [k]);
   const wget = (m, k) => R(WG, m, [k]), wset = (m, k, v) => R(WS, m, [k, v]), whas = (m, k) => R(WH, m, [k]);
-  const S = new WeakMap(), mine = new WeakMap(), loaded = new WeakMap(), added = new Map(); let sheet = new Map();
-  const d = (o, k, v) => DP(o, k, { value: v, writable: true, configurable: true });
-  const quote = s => '"' + R(SR, R(SR, s, [/[\\"]/g, c => '\\' + c]), [/\n/g, '\\a ']) + '"';
+  const S = new WeakMap(), mine = new WeakMap(), loaded = new WeakMap(), added = new MapC(); let sheet = new MapC();
+  const d = (o, k, v) => DP(o, k, { __proto__: null, value: v, writable: true, configurable: true });
+  const quote = s => { let out = '"'; for (let i = 0; i < s.length; i++) { const c = s[i]; out += c === '\\' || c === '"' ? '\\' + c : c === '\n' ? '\\a ' : c; } return out + '"'; };
   const DESC = [['style', 'font-style'], ['weight', 'font-weight'], ['stretch', 'font-stretch'], ['unicodeRange', 'unicode-range'], ['display', 'font-display'], ['featureSettings', 'font-feature-settings']];
   const netErr = () => new DOMEx('A network error occurred.', 'NetworkError');
-  function FontFace(family, source) { const descriptors = arguments[2];
+  function FontFace(family, source) { const descriptors = arguments.length > 2 ? arguments[2] : undefined;
     if (!new.target) throw new TE("Failed to construct 'FontFace': Please use the 'new' operator, this DOM object constructor cannot be called as a function.");
     if (arguments.length < 2) throw new TE(`Failed to construct 'FontFace': 2 arguments required, but only ${arguments.length} present.`);
-    family = Str(family); const ds = descriptors == null ? {} : Object(descriptors);
+    family = Str(family); const ds = descriptors == null ? { __proto__: null } : ObjectC(descriptors);
     const r = [-1, family, 'normal', 'normal', 'normal', 'U+0-10FFFF', 'auto', 'normal', 'error'];
     let css = '@font-face{font-family:' + quote(family) + ';';
     for (let i = 0; i < DESC.length; i++) { const v = ds[DESC[i][0]]; if (v !== undefined) { r[i + 2] = Str(v); css += DESC[i][1] + ':' + Str(v) + ';'; } }
     const binary = source instanceof AB || isView(source);
     if (!binary) { r[0] = op(0, css + 'src:' + Str(source) + '}'); if (r[0] >= 0) r[8] = 'unloaded'; }
     wset(S, this, r);
-    let ok, ko; const p = new Prom((a, b) => { ok = a; ko = b; }); R(PThen, p, [undefined, () => {}]);
+    let ok, ko; const p = new Prom((a, b) => { ok = a; ko = b; });
+    // Que el rechazo no se informe, sin que `then` consulte la especie de la pagina.
+    DP(p, 'constructor', { __proto__: null, value: undefined, configurable: true }); R(PThen, p, [undefined, () => {}]); delete p.constructor;
     wset(mine, this, { p, ok, ko, polling: false, settled: r[0] < 0 });
     if (r[0] < 0) ko(binary ? netErr() : new DOMEx(`Failed to construct 'FontFace': The source provided ('${source}') could not be parsed as a value list.`, 'SyntaxError'));
   }
   const P = FontFace.prototype;
+  DP(FontFace, 'prototype', { writable: false });
   const row = f => { const r = wget(S, f); if (!r) throw new TE('Illegal invocation'); return r; };
   const settle = (f, st) => { const m = wget(mine, f); if (!m || m.settled) return; if (st === 'loaded') { m.settled = true; m.ok(f); }
     else if (st === 'error') { m.settled = true; m.ko(netErr()); } };
@@ -147,10 +150,10 @@ const FONT_FACES: &str = r#"((faces, op) => { const TE = TypeError, R = Reflect.
   DP(P, Symbol.toStringTag, { value: 'FontFace', configurable: true });
   // Las caras de las hojas se guardan solo mientras siguen en ellas; las de los scripts, mientras
   // estan en el conjunto.
-  const list = () => { const rows = faces(), out = [], next = new Map();
+  const list = () => { const rows = faces(), out = [], next = new MapC();
     for (let i = 0; i < rows.length; i++) { const r = rows[i]; let f = mget(added, r[0]);
       if (!f) { f = mget(sheet, r[0]) || OC(P); mset(next, r[0], f); wset(S, f, r); }
-      DP(out, i, { value: f, writable: true, enumerable: true, configurable: true }); }
+      DP(out, i, { __proto__: null, value: f, writable: true, enumerable: true, configurable: true }); }
     sheet = next; return out; };
   const self = s => { if (!(s instanceof FontFaceSet)) throw new TE('Illegal invocation'); };
   const face = (f, m) => { if (!whas(S, f)) throw new TE(`Failed to execute '${m}' on 'FontFaceSet': parameter 1 is not of type 'FontFace'.`); };
@@ -159,7 +162,7 @@ const FONT_FACES: &str = r#"((faces, op) => { const TE = TypeError, R = Reflect.
   const IP = OC(Iter); d(IP, 'next', function () { return this.n(); });
   DP(IP, Symbol.toStringTag, { value: 'FontFaceSet Iterator', configurable: true });
   const iter = (s, pair) => { self(s); const a = list(); let i = 0; const it = OC(IP);
-    DP(it, 'n', { value: () => i < a.length ? { value: pair ? [a[i], a[i++]] : a[i++], done: false } : { value: undefined, done: true } }); return it; };
+    DP(it, 'n', { __proto__: null, value: () => i < a.length ? { value: pair ? [a[i], a[i++]] : a[i++], done: false } : { value: undefined, done: true } }); return it; };
   DP(FP, 'size', { get() { self(this); return faces().length; }, enumerable: true, configurable: true });
   d(FP, 'has', function has(f) { self(this); face(f, 'has'); const a = list(); for (let i = 0; i < a.length; i++) if (a[i] === f) return true; return false; });
   d(FP, 'forEach', function forEach(cb, thisArg) { self(this); if (typeof cb !== 'function') throw new TE("Failed to execute 'forEach' on 'FontFaceSet': The callback provided as parameter 1 is not a function.");

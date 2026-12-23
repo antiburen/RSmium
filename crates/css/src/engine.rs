@@ -11,6 +11,7 @@ use crate::limits::*;
 use crate::matching::{ElementState, MatchContext, Names, SIB_ADJACENT, SIB_BACKWARD, SIB_FORWARD, StateFlags, VisitedMode};
 use crate::properties::{ComputedStyle, Font, PropertyValue};
 use crate::registered::{Registration, Registry, UrlResolver};
+use crate::scope::{RootCache, Scopes};
 use crate::selector::PseudoElement;
 use crate::stylesheet::{FontFaceRule, KeyframesRule, StyleSheet};
 use crate::stylist::*;
@@ -160,6 +161,9 @@ pub struct StyleEngine {
     device: Device,
     sheets: Vec<(SheetId, Rc<StyleSheet>, Origin)>,
     next_sheet: u32,
+    /// El elemento que trae cada hoja: su padre es la raiz de sus `@scope` sin inicio.
+    owners: FastMap<SheetId, NodeId>,
+    implicit: ImplicitRoots,
     stylist: Option<Rc<Stylist>>,
     /// El indice anterior mientras falta rehacerlo por hojas cuyas reglas exigen nombres: sus
     /// dependencias siguen sirviendo para lo que cambie en el documento, porque al rehacerlo se
@@ -271,6 +275,9 @@ struct Pass<'a> {
     stylist: &'a Stylist,
     /// Reglas de cada arbol de sombra con hojas.
     scoped: &'a FastMap<NodeId, Rc<Stylist>>,
+    /// Raices implicitas de los `@scope` sin inicio, por hoja: del documento y de cada arbol.
+    implicit: &'a ImplicitRoots,
+    scope_roots: RootCache,
     state: &'a dyn ElementState,
     cx: MatchContext<'a>,
     cx_visited: MatchContext<'a>,
@@ -287,9 +294,9 @@ struct Pass<'a> {
     use_filter: bool,
     scratch: Scratch,
     candidates: Vec<u32>,
-    /// Reglas que cumple el elemento: pseudoelemento, indice, reglas de las que sale y
-    /// profundidad de su arbol (contexto de encapsulado).
-    matched: Vec<(Option<PseudoElement>, u32, &'a Stylist, u8)>,
+    /// Reglas que cumple el elemento: pseudoelemento, indice, reglas de las que sale,
+    /// profundidad de su arbol (contexto de encapsulado) y cercania de la raiz de su `@scope`.
+    matched: Vec<(Option<PseudoElement>, u32, &'a Stylist, u8, u32)>,
     root_font: Option<Rc<Font>>,
     /// La de la raiz sin sus animaciones, si es otra: la que valen los `rem` del estilo base.
     root_base_font: Option<Rc<Font>>,
@@ -319,6 +326,30 @@ enum RuleSet {
     Slotted,
     /// `::part()` del arbol del anfitrion.
     Part,
+}
+
+/// Raices de los `@scope` sin inicio, por posicion de la hoja en su tabla de reglas.
+#[derive(Default)]
+struct ImplicitRoots {
+    document: Vec<Option<NodeId>>,
+    shadow: FastMap<NodeId, Vec<Option<NodeId>>>,
+}
+
+/// La raiz de un `@scope` sin inicio en la hoja que trae `owner`: su padre o, al principio de un
+/// arbol de sombra, el anfitrion.
+pub fn implicit_scope_root(doc: &Document, owner: NodeId) -> Option<NodeId> {
+    let parent = doc.get(owner)?.parent()?;
+    if doc.element(parent).is_some() { Some(parent) } else { doc.shadow_host(parent) }
+}
+
+impl ImplicitRoots {
+    /// Las de las hojas del arbol de sombra `shadow`, o las del documento.
+    fn of(&self, shadow: Option<NodeId>) -> &[Option<NodeId>] {
+        match shadow {
+            None => &self.document,
+            Some(root) => self.shadow.get(&root).map_or(&[], |v| v),
+        }
+    }
 }
 
 /// Reglas de un arbol que se prueban con un elemento.
@@ -405,6 +436,7 @@ impl<'a> Pass<'a> {
         }
         let cx = if visited { &self.cx_visited } else { &self.cx };
         cx.set_shadow_scope(shadow);
+        self.scope_roots.clear();
         for &i in &self.candidates {
             let rule = &stylist.rules[i as usize];
             if set == RuleSet::NotAuthor && rule.origin == Origin::Author {
@@ -421,28 +453,38 @@ impl<'a> Pass<'a> {
                 }
             }
             self.stats.selectors_tested += 1;
-            if cx.matches(rule.selector(), node) {
-                self.matched.push((rule.pseudo, i, stylist, depth));
-            }
+            let proximity = if rule.scope == 0 {
+                if !cx.matches(rule.selector(), node) {
+                    continue;
+                }
+                0
+            } else {
+                let implicit = self.implicit.of(shadow);
+                match (Scopes { cx, defs: &stylist.scopes, implicit }).matches(&mut self.scope_roots, rule, node) {
+                    Some(hops) => u32::MAX - hops,
+                    None => continue,
+                }
+            };
+            self.matched.push((rule.pseudo, i, stylist, depth, proximity));
         }
         cx.set_shadow_scope(None);
     }
 
     fn applied(&self, pseudo: Option<PseudoElement>, extra: &[Applied]) -> Vec<Applied> {
         let mut list: Vec<Applied> = extra.to_vec();
-        for &(p, i, stylist, depth) in &self.matched {
+        for &(p, i, stylist, depth, proximity) in &self.matched {
             let rule = &stylist.rules[i as usize];
             // Las de `::cue(...)` son de los trozos de un subtitulo ([`StyleEngine::cue_style`]).
             if p != pseudo || rule.selector().cue.is_some() {
                 continue;
             }
-            Self::apply(&mut list, rule, depth);
+            Self::apply(&mut list, rule, depth, proximity);
         }
         Applied::sort(&mut list);
         list
     }
 
-    fn apply(list: &mut Vec<Applied>, rule: &Rule, depth: u8) {
+    fn apply(list: &mut Vec<Applied>, rule: &Rule, depth: u8, proximity: u32) {
         for important in [false, true] {
             if if important { rule.has_important } else { rule.has_normal } {
                 list.push(Applied {
@@ -451,6 +493,7 @@ impl<'a> Pass<'a> {
                     origin: rule.origin,
                     layer: rule.layer,
                     specificity: rule.specificity,
+                    proximity,
                     order: rule.order,
                     attached: false,
                     depth,
@@ -542,6 +585,7 @@ impl<'a> Pass<'a> {
                 // Los atributos de presentacion van por debajo de cualquier capa.
                 layer: if attached { UNLAYERED } else { 0 },
                 specificity: 0,
+                proximity: 0,
                 order,
                 attached,
                 depth: own_depth,
@@ -794,6 +838,8 @@ impl StyleEngine {
             url_resolver: None,
             device,
             sheets: Vec::new(),
+            owners: FastMap::default(),
+            implicit: ImplicitRoots::default(),
             next_sheet: 0,
             stylist: None,
             stale: None,
@@ -828,6 +874,41 @@ impl StyleEngine {
     /// Hojas de un arbol de sombra (`<style>` de dentro y `adoptedStyleSheets`), en orden.
     pub fn set_shadow_sheets(&mut self, root: NodeId, sheets: Vec<Rc<StyleSheet>>) {
         if self.scoped.set(root, sheets) {
+            self.invalidate_all();
+        }
+    }
+
+    /// Las raices implicitas de las hojas de un arbol de sombra, en el orden de sus hojas.
+    pub fn set_shadow_implicit_roots(&mut self, root: NodeId, roots: Vec<Option<NodeId>>) {
+        let old = self.implicit.shadow.get(&root);
+        if old == Some(&roots) {
+            return;
+        }
+        // Solo importa si alguna hoja tiene un `@scope` sin inicio.
+        let used = old.is_some() && self.scoped.built.get(&root).is_some_and(|s| s.implicit_scopes);
+        self.implicit.shadow.insert(root, roots);
+        if used {
+            self.invalidate_all();
+        }
+    }
+
+    /// El `<style>` o `<link>` del que sale una hoja del documento.
+    pub fn set_sheet_owner(&mut self, sheet: SheetId, owner: NodeId) {
+        self.owners.insert(sheet, owner);
+    }
+
+    /// Las raices implicitas de las hojas del documento, en el orden en que forman la tabla. Si
+    /// cambian (un `<style>` cambio de sitio) se recalcula todo.
+    fn resolve_implicit_roots(&mut self, doc: &Document, stylist: &Stylist) {
+        if !stylist.implicit_scopes {
+            return;
+        }
+        let user_agent = if self.stylist_quirks { 2 } else { 1 };
+        let roots = std::iter::repeat_n(None, user_agent)
+            .chain(self.sheets.iter().map(|s| self.owners.get(&s.0).and_then(|o| implicit_scope_root(doc, *o))))
+            .collect::<Vec<_>>();
+        if roots != self.implicit.document {
+            self.implicit.document = roots;
             self.invalidate_all();
         }
     }
@@ -912,6 +993,7 @@ impl StyleEngine {
     pub fn remove_sheet(&mut self, id: SheetId) -> Option<Rc<StyleSheet>> {
         let at = self.sheets.iter().position(|s| s.0 == id)?;
         let sheet = self.sheets.remove(at).1;
+        self.owners.remove(&id);
         self.appended = None;
         self.sheet_changed(&sheet);
         Some(sheet)
@@ -1635,6 +1717,7 @@ impl StyleEngine {
         let stylist = self.ensure_stylist(doc);
         self.scoped.ensure(doc, &self.device);
         let scoped = self.scoped.built.clone();
+        self.resolve_implicit_roots(doc, &stylist);
         for (parent, repeated) in std::mem::take(&mut self.dirty.parents) {
             if repeated {
                 let children: Vec<NodeId> = doc.children(parent).collect();
@@ -1687,6 +1770,8 @@ impl StyleEngine {
             doc,
             stylist: &stylist,
             scoped: &scoped,
+            implicit: &self.implicit,
+            scope_roots: RootCache::default(),
             state,
             cx: MatchContext::new(doc, state),
             cx_visited,
@@ -2059,6 +2144,7 @@ impl StyleEngine {
         let stylist = self.ensure_stylist(doc);
         self.scoped.ensure(doc, &self.device);
         let scoped = self.scoped.built.clone();
+        self.resolve_implicit_roots(doc, &stylist);
         // Ancestros sin estilo, del mas lejano al propio nodo (en el arbol aplanado).
         let mut chain = vec![node];
         let mut cur = doc.flat_parent(node);
@@ -2080,6 +2166,8 @@ impl StyleEngine {
             doc,
             stylist: &stylist,
             scoped: &scoped,
+            implicit: &self.implicit,
+            scope_roots: RootCache::default(),
             state,
             cx: MatchContext::new(doc, state),
             cx_visited: MatchContext::new(doc, state),
@@ -2159,6 +2247,8 @@ impl StyleEngine {
             doc,
             stylist,
             scoped: &self.scoped.built,
+            implicit: &self.implicit,
+            scope_roots: RootCache::default(),
             state,
             cx: MatchContext::new(doc, state),
             cx_visited: MatchContext::new(doc, state),
@@ -2189,8 +2279,8 @@ impl StyleEngine {
             names: Names::get(),
         };
         pass.match_rules(&self.data, video, e, false);
-        let mut list = Vec::new();
-        for &(pseudo, i, stylist, depth) in &pass.matched {
+        let (mut list, mut fonts, mut timed) = (Vec::new(), Vec::new(), false);
+        for &(pseudo, i, stylist, depth, proximity) in &pass.matched {
             let rule = &stylist.rules[i as usize];
             let applies = pseudo == Some(PseudoElement::Cue)
                 && match &rule.selector().cue {
@@ -2199,13 +2289,26 @@ impl StyleEngine {
                     Some(arg) => crate::cue::matches(arg, node),
                 };
             if applies {
-                Pass::apply(&mut list, rule, depth);
+                Pass::apply(&mut list, rule, depth, proximity);
+                if rule.selector().cue.as_ref().is_some_and(|a| crate::cue::depends_on_time(a)) {
+                    timed = true;
+                } else {
+                    Pass::apply(&mut fonts, rule, depth, proximity);
+                }
             }
         }
         Applied::sort(&mut list);
         let input =
             ElementInput { parent: Some(parent), root_font: root_font.as_ref(), container: (None, None), animated: None, animated_custom: None, pseudo: true };
-        pass.style_from(&list, &input, false)
+        let style = pass.style_from(&list, &input, false);
+        if !timed {
+            return style;
+        }
+        // Con `:past` y `:future` no se cambia la letra (WebVTT): sale de las demas reglas.
+        Applied::sort(&mut fonts);
+        let mut own = (*style).clone();
+        own.font = pass.style_from(&fonts, &input, false).font.clone();
+        Rc::new(own)
     }
 
     // --- Recursos ---

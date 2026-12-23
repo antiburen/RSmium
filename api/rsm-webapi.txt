@@ -1,4 +1,5 @@
 # Interfaz publica de rsm-webapi (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+Agent:: fn documents(&self) -> usize
 Window:: fn add_csp(&mut self, header: &str)
 Window:: fn add_csp_report_only(&mut self, header: &str)
 Window:: fn age_user_activation(&mut self, ago: std::time::Duration)
@@ -50,15 +51,20 @@ Window:: fn history_listed(&mut self, list: HistoryList)
 Window:: fn history_traverse_announce(&mut self, url: &str, index: u32, list: Option<&HistoryList>, user: bool, cancelable: bool) -> Outcome
 Window:: fn history_traversed(&mut self, url: &str, index: u32, list: Option<HistoryList>)
 Window:: fn host_object_count(&self) -> usize
+Window:: fn host_object_slots(&self) -> usize
 Window:: fn idb_message(&mut self, ctx: u32, data: &[u8])
 Window:: fn image_idle(&mut self, node: NodeId)
+Window:: fn is_detached(&self) -> bool
+Window:: fn is_shared(&self) -> bool
 Window:: fn javascript_frame(&mut self, node: NodeId, again: bool)
 Window:: fn js_heap_bytes(&self) -> usize
 Window:: fn layer_entry(&self, node: NodeId) -> u32
+Window:: fn lend(&mut self, agent: &mut Agent)
 Window:: fn listens_to(&self, types: &[&str]) -> bool
 Window:: fn media_changed(&mut self)
 Window:: fn media_notice(&mut self, node: NodeId, notice: crate::MediaNotice)
-Window:: fn media_session_action(&mut self, action: &'static str) -> bool
+Window:: fn media_session_action(&mut self, action: &'static str, seek_time: Option<f64>) -> bool
+Window:: fn media_session_info(&mut self) -> Option<crate::SessionInfo>
 Window:: fn media_source_attach(&mut self, url: &str, node: NodeId) -> bool
 Window:: fn media_source_detach(&mut self, node: NodeId)
 Window:: fn media_toggle_loop(&mut self, node: NodeId)
@@ -68,6 +74,7 @@ Window:: fn module_scripts(&self) -> Vec<NodeId>
 Window:: fn navigating(&mut self, url: &str, source: NodeId, post: Option<Option<NodeId>>) -> bool
 Window:: fn navigation_body(&mut self, body: &crate::BodyTiming)
 Window:: fn new(host: Box<dyn Host>, options: WindowOptions) -> Result<Window, String>
+Window:: fn new_in(agent: &mut Agent, page: u32, host: Box<dyn Host>, o: WindowOptions, parser: Parser) -> Result<NewIn, String>
 Window:: fn next_wakeup(&self) -> Option<f64>
 Window:: fn node_count(&self) -> usize
 Window:: fn page_transition(&mut self, show: bool, persisted: bool)
@@ -81,6 +88,7 @@ Window:: fn perf_presented(&mut self)
 Window:: fn permission_reply(&mut self, id: u32, granted: Option<bool>)
 Window:: fn picture_in_picture_menu(&mut self, node: NodeId)
 Window:: fn picture_in_picture_notice(&mut self, node: NodeId, notice: crate::PipNotice)
+Window:: fn pointer_capture(&mut self, event: crate::TrustedEvent, release: bool) -> Option<NodeId>
 Window:: fn pointer_lock_reply(&mut self, id: u32, result: u8)
 Window:: fn port_message(&mut self, port: u64, data: &[u8], ports: &[(u64, u64)])
 Window:: fn preload_module(&mut self, link: NodeId)
@@ -92,6 +100,8 @@ Window:: fn resource_finished(&mut self, key: u64, ok: bool)
 Window:: fn resource_started(&mut self, key: u64, url: &str, initiator: &'static str)
 Window:: fn resource_status(&mut self, key: u64, status: u16, opaque: bool)
 Window:: fn resource_timing(&mut self, id: crate::RequestId, timing: &crate::ResourceTiming)
+Window:: fn retire(&mut self)
+Window:: fn revive(&mut self)
 Window:: fn run_animation_frame(&mut self, now: f64)
 Window:: fn run_blocking_script(&mut self)
 Window:: fn run_idle_callbacks(&mut self, deadline: f64)
@@ -110,14 +120,17 @@ Window:: fn set_hidden(&mut self, hidden: bool)
 Window:: fn set_on_screen(&self, on_screen: bool)
 Window:: fn set_selection(&mut self, anchor: (NodeId, u32), focus: (NodeId, u32))
 Window:: fn set_timezone(&mut self, changes: &[(i64, i32)])
+Window:: fn set_xml_extras(&mut self, list: Vec<rsm_html::XmlExtra>)
+Window:: fn share(&mut self, page: u32) -> Option<Agent>
 Window:: fn storage_access_reply(&mut self, id: u32, granted: bool)
 Window:: fn swap_tree(&mut self, tree: &mut crate::Tree)
+Window:: fn unlend(&mut self, agent: &mut Agent)
 Window:: fn unload(&mut self, budget: Duration, pagehide: bool)
 Window:: fn update_text_tracks(&mut self, node: NodeId, time: Option<f64>, playing: bool) -> crate::CueState
 Window:: fn user_edit(&mut self, edit: UserEdit)
 Window:: fn wants_animation_frame(&self) -> bool
 Window:: fn wants_idle(&self) -> bool
-Window:: fn wheel_blockers(&self) -> Vec<NodeId>
+Window:: fn wheel_blockers(&self) -> Vec<Option<NodeId>>
 Window:: fn window_state(&mut self, state: crate::WindowState)
 Window:: fn with_parser(host: Box<dyn Host>, options: WindowOptions, parser: Parser) -> Result<Window, String>
 Window:: fn worker_threads(&self) -> usize
@@ -129,6 +142,8 @@ editing: UserEdit.html: Option<String>
 editing: UserEdit.kind: &'static str
 editing: UserEdit.target: Option<((NodeId, u32), (NodeId, u32))>
 editing: struct UserEdit
+impl Agent
+impl Drop for Window
 impl Window
 uadata: UaData.brands: Vec<(String, String, String)>
 uadata: UaData.full_version: String
@@ -160,15 +175,20 @@ use rsm_webapi_host::csp::{Disposition as CspDisposition, enforced_lists as csp_
 use rsm_webapi_host::history::{HistoryEntry, HistoryList, MAX_STATE_BYTES as MAX_HISTORY_STATE_BYTES}
 use rsm_webapi_host::netinfo
 use rsm_webapi_media::media::VideoFrame
+use rsm_webapi_media::session::SessionInfo
 use rsm_webapi_media::texttracks::{CueState, ShownCue, TrackChoice}
 use scripts::ScriptOutcome
 use uadata::{UaData, set_ua_data}
 use wasm::{keep_natives_for_tests as wasm_keep_natives_for_tests, natives_for_tests as wasm_natives_for_tests}
 use wasm::{memory_in_use as wasm_memory_in_use, set_memory_cap as set_wasm_memory_cap}
+use window::Agent
 use window::HeldMessage
+use window::NewIn
 use window::Window
 use window_api::{HARDWARE_CONCURRENCY, USER_AGENT, WINDOW_CHROME_DEFAULT, approximated_device_memory, set_identity, set_physical_memory_mb, user_agent}
 use worker::PageBudget
 use worker::{MAX_WORKERS, WORKER_HEAP_BYTES, WORKERS_TOTAL_HEAP_BYTES}
+window: struct Agent
 window: struct HeldMessage(Vec<crate::worker::Item>)
 window: struct Window
+window: type NewIn = Result<Window, (Box<dyn Host>, Parser)>

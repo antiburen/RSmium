@@ -287,12 +287,16 @@ Pistas de texto, fotogramas, tono y sesión de medios:
   una pista `showing` de `subtitles` o `captions` se pinta sobre el vídeo (posición, tamaño, alineación, ajuste de línea y
   sin pisarse; cursiva, negrita y subrayado). `::cue` y `::cue(...)` (etiqueta, clases, identificador y `voice` o `lang`)
   les ponen color, fondo, letra, sombra, subrayado, visibilidad y opacidad; como en Chrome, las clases de color
-  (`<c.yellow>`) no traen color propio. Los controles de un vídeo con pistas de subtítulos tienen un botón `CC` con la
-  lista (desactivados y cada pista). Un `<track default>` que mete un script entra `disabled` y se elige en una tarea
-  posterior, y la lista avisa con `addtrack` (sin `removetrack`); de las pistas del analizador se entera, como en
-  Chrome, quien escucha mientras el documento se lee. No se hace: texto vertical (`vertical` se guarda pero
-  se pinta en horizontal), `:past` y `:future`, regiones (`VTTRegion` no existe, como en Chrome) ni ruby encima de la
-  base. En el texto de una entrada solo se resuelven `&amp;`, `&lt;`, `&gt;`, `&quot;`, `&apos;`, `&nbsp;`, `&lrm;`,
+  (`<c.yellow>`) no traen color propio. `::cue(:past)` y `::cue(:future)` siguen las marcas de tiempo del texto como los
+  define WebVTT (y no cambian la letra): un trozo es pasado solo con una marca ya alcanzada detrás de él, mientras que
+  Chrome da por pasado todo lo anterior a la primera marca por llegar, también en entradas sin marcas. Los controles de un
+  vídeo con pistas de subtítulos tienen un botón `CC` con la lista (desactivados y cada pista); con el foco en el vídeo,
+  `C` la abre, las flechas, `Inicio` y `Fin` señalan una fila, `Intro` o `Espacio` la eligen y `Escape` o `Tab` la
+  cierran (los lectores de pantalla no la ven: el navegador aún no los atiende). Un `<track default>` que mete un script
+  entra `disabled` y se elige en una tarea posterior, y la lista avisa con `addtrack`; al quitar un `<track>`, con
+  `removetrack`. De las pistas del analizador se entera, como en Chrome, quien escucha mientras el documento se lee. No se
+  hace: texto vertical (`vertical` se guarda pero se pinta en horizontal), regiones (`VTTRegion` no existe, como en
+  Chrome) ni ruby encima de la base. En el texto de una entrada solo se resuelven `&amp;`, `&lt;`, `&gt;`, `&quot;`, `&apos;`, `&nbsp;`, `&lrm;`,
   `&rlm;` y las referencias numéricas, no toda la tabla de HTML. Límites: 4 MiB y 4096 entradas por archivo, 8 KiB por
   entrada.
 - El menú contextual de un `<video>` o un `<audio>` tiene, como Chrome, «Bucle», «Mostrar todos los controles», abrir y
@@ -303,14 +307,23 @@ Pistas de texto, fotogramas, tono y sesión de medios:
 - `preservesPitch` (encendido por defecto): a otra velocidad el sonido se estira solapando trozos (WSOLA) en el mezclador
   del navegador. No hay `webkitPreservesPitch`, como en Chrome.
 - `navigator.mediaSession` guarda `metadata` (`MediaMetadata` con `artwork` y capítulos), `playbackState`,
-  `setPositionState` y las acciones, con las comprobaciones y los nombres que admite Chrome. Las teclas multimedia llegan
-  con la ventana enfocada: llaman a la acción puesta o, sin ninguna, paran y reanudan lo que sonaba. No hay integración con
-  los controles de medios de Windows (SMTC): ni panel, ni pantalla de bloqueo, ni teclas con la ventana en segundo plano.
+  `setPositionState` y las acciones, con las comprobaciones y los nombres que admite Chrome. Las teclas multimedia que
+  llegan con la ventana enfocada llaman a la acción puesta o, sin ninguna, paran y reanudan lo que sonaba; mientras
+  están los controles de Windows (abajo), que las entregan ellos, la página solo ve la tecla.
+- Controles de medios de Windows (SMTC: volumen, pantalla de bloqueo, teclas con la ventana en segundo plano): los pone
+  solo el proceso del navegador (`rsm-sys`, `window/media_panel.rs`), de la pestaña que sonó la última. Enseñan título,
+  artista y álbum (acotados y sin caracteres de control; sin `metadata`, el título de la pestaña), si se reproduce, la
+  barra de tiempo y «siguiente»/«anterior» si la página los atiende. Lo pulsado llega a la página como acción de
+  `mediaSession` y, sin ella, actúa sobre el medio; como en Chrome, todo menos parar y pausar cuenta como gesto. Se
+  quitan al cerrar o silenciar la pestaña (salvo con su vídeo en la ventana flotante), al navegar o si muere su
+  proceso. Un sonido de 5 s o menos no los pide, ni WebAudio. En incógnito solo dicen que un sitio está reproduciendo.
+  Diferencias con Chrome: no se manda carátula (`artwork`), no hay avance/retroceso de 10 s y no se ocultan al bloquear
+  la pantalla. Las pruebas no tocan el panel real (anotan lo que iría).
 
 No soportado o pendiente:
 - DRM (EME): queda fuera.
 - Decodificación por hardware: exige abrir el dispositivo gráfico dentro del sandbox (ver arriba).
-- `captureStream`, `setSinkId` e imagen en imagen.
+- `captureStream` y `setSinkId`.
 - `srcObject` solo admite `null`: como en Chrome, ponerle un `MediaSource` da `TypeError`. `MediaSourceHandle` no existe
   (no hay MSE en workers) y no hay `MediaStream` en el elemento.
 - Abrir un archivo de vídeo o audio directamente en la pestaña: se trata como una descarga.

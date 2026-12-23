@@ -363,7 +363,11 @@
       this.auto = undefined;
       this.byobRequest = null;
       this.pending = list();
+      // En un flujo del anfitrion cuya descarga sigue: ver `hostPaced`.
+      this.meter = null;
     }
+    // Lo que ya ha salido de la cola hacia quien lee.
+    report() { const m = this.meter; if (m !== null) m.taken(m.id, m.fed - this.queue.total); }
     desiredSize() { return this.s.state === 'errored' ? null : this.s.state === 'closed' ? 0 : this.hwm - this.queue.total; }
     shouldPull() {
       if (this.s.state !== 'readable' || this.closeRequested || !this.started) return false;
@@ -422,6 +426,7 @@
         d.filled += n;
         remaining -= n;
       }
+      this.report();
       return ready;
     }
     fillFromPending() {
@@ -440,6 +445,7 @@
     readFromQueue(request) {
       const e = this.queue.shift();
       this.queue.total -= e.length;
+      this.report();
       this.drain();
       request.chunk(new U8(e.buffer, e.offset, e.length));
     }
@@ -1911,8 +1917,18 @@
       const c = slots(RS, stream).controller;
       // Lo que llega de la red tras cancelarlo la pagina se pierde.
       if (c.closeRequested || c.s.state !== 'readable') return;
-      const v = viewOf(chunk);
-      if (v.length > 0) c.enqueue(v);
+      const v = viewOf(chunk), n = v.length;
+      if (n === 0) return;
+      c.enqueue(v);
+      if (c.meter !== null) { c.meter.fed += n; c.report(); }
+    },
+    // Un flujo del anfitrion cuyo cuerpo aun llega de la peticion `id`: `taken(id, bytes)` cuenta lo que
+    // ha salido hacia quien lee (lo que no se lee frena la descarga) y `cancelled(id)` avisa de que ya
+    // no se quiere. Nada de esto llega a la pagina.
+    hostPaced: (stream, id, taken, cancelled) => {
+      const c = slots(RS, stream).controller;
+      c.meter = { __proto__: null, id, fed: 0, taken };
+      c.cancel = () => { cancelled(id); return resolved(undefined); };
     },
     hostClose: stream => {
       const c = slots(RS, stream).controller;
@@ -1928,6 +1944,16 @@
       return (isLocked(s) ? 1 : 0) | (s.disturbed ? 2 : 0);
     },
     tee: stream => tee(slots(RS, stream)),
+    // Para `EventSource`: una funcion que da el trozo siguiente sin pasar por nada de la pagina.
+    hostReader: stream => {
+      const reader = acquireDefault(slots(RS, stream));
+      return () => sealed(new P((ok, bad) => readerRead(reader, {
+        __proto__: null,
+        chunk: value => ok({ __proto__: null, done: false, value }),
+        close: () => ok({ __proto__: null, done: true }),
+        error: bad,
+      })));
+    },
     // Para Cache Storage (`read_boxed`): los bytes en una caja sin prototipo.
     boxStream: stream => sealed(upon(readAll(stream), box => ({ __proto__: null, v: apply(taBuffer, box.v, []) }))),
     consumeStream: (stream, method, headers) => {

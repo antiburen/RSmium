@@ -265,3 +265,149 @@ fn change_stamps_tell_what_a_cache_depends_on() {
     d.set_attr(c, "class", "x");
     assert!(d.attrs_changed_since(DEP_CLASS, at) && !d.attrs_changed_since(DEP_HREF, at));
 }
+
+#[test]
+fn window_names_follow_the_tree() {
+    let mut d = Document::new();
+    let body = d.create_element("body");
+    let root = d.root();
+    d.append(root, body).unwrap();
+    let mk = |d: &mut Document, tag: &str, name: &str| {
+        let n = d.create_element(tag);
+        d.set_attr(n, "name", name);
+        d.append(body, n).unwrap();
+        n
+    };
+    let first = mk(&mut d, "img", "x");
+    let form = mk(&mut d, "form", "x");
+    let div = mk(&mut d, "div", "x");
+    assert_eq!(d.window_named_in(root, "x", false), Some(first));
+    assert_eq!(d.window_named_in(root, "x", true), None);
+    let frame = mk(&mut d, "iframe", "x");
+    assert_eq!(d.window_named_in(root, "x", true), Some(frame));
+    assert_eq!(d.earlier(div, form), form);
+    d.set_attr(first, "name", "y");
+    assert_eq!(d.window_named_in(root, "x", false), Some(form), "`name` de un div no nombra");
+    assert_eq!(d.window_named_in(root, "y", false), Some(first));
+    d.free_subtree(form);
+    assert_eq!(d.window_named_in(root, "x", false), None);
+}
+
+/// Miles de elementos con el mismo `id` y el mismo `name`: el trabajo de cada consulta (nodos y
+/// candidatos mirados, no tiempo) no crece con los repetidos cuando el primero esta al principio,
+/// y sin cambios no se repite.
+#[test]
+fn repeated_ids_and_names_stay_cheap() {
+    const N: u64 = 5000;
+    let mut d = Document::new();
+    let root = d.root();
+    let body = d.create_element("body");
+    d.append(root, body).unwrap();
+    let mk = |d: &mut Document, parent| {
+        let n = d.create_element("img");
+        d.set_attr(n, "name", "x");
+        d.set_attr(n, "id", "y");
+        d.append(parent, n).unwrap();
+        n
+    };
+    let first = mk(&mut d, body);
+    let imgs: Vec<_> = (1..N).map(|_| mk(&mut d, body)).collect();
+    let ask = |d: &Document| {
+        assert_eq!(d.element_by_id("y"), Some(first));
+        assert_eq!(d.window_named_in(root, "x", false), Some(first));
+        assert_eq!(d.window_named_in(root, "x", true), None);
+    };
+    ask(&d);
+    // Con un cambio entre consulta y consulta.
+    let text = d.create_text("t");
+    let before = d.walked();
+    for _ in 0..1000 {
+        d.append(body, text).unwrap();
+        ask(&d);
+        d.detach(text);
+    }
+    assert!(d.walked() - before <= 1000 * 10, "{}", d.walked() - before);
+
+    // Sin ninguno en el arbol (todos separados): se miran una vez por version del documento.
+    let apart = d.create_element("div");
+    for &n in imgs.iter().chain([&first]) {
+        d.detach(n);
+        d.append(apart, n).unwrap();
+    }
+    assert_eq!(d.element_by_id("y"), None);
+    let before = d.walked();
+    for _ in 0..1000 {
+        assert_eq!(d.element_by_id("y"), None);
+    }
+    assert_eq!(d.walked(), before);
+
+    // Los mismos `id` en muchas raices de sombra: cada una se resuelve en su arbol.
+    let shadows: Vec<_> = (0..N)
+        .map(|_| {
+            let host = d.create_element("div");
+            d.append(body, host).unwrap();
+            let sr = d.attach_shadow(host, ShadowRoot::new(host, ShadowMode::Open)).unwrap();
+            let inner = d.create_element("p");
+            d.set_attr(inner, "id", "y");
+            d.append(sr, inner).unwrap();
+            (sr, inner)
+        })
+        .collect();
+    let before = d.walked();
+    for &(sr, inner) in &shadows {
+        d.append(body, text).unwrap();
+        assert_eq!(d.element_by_id_in(sr, "y"), Some(inner));
+        d.detach(text);
+    }
+    assert!(d.walked() - before <= N * 10, "{}", d.walked() - before);
+
+    // Los liberados salen del indice sin esperar a que alguien pregunte.
+    for _ in 0..N {
+        let n = mk(&mut d, body);
+        d.free_subtree(n);
+    }
+    d.free_subtree(apart);
+    for &(sr, _) in &shadows {
+        d.free_subtree(sr);
+    }
+    let last = mk(&mut d, body);
+    let before = d.walked();
+    assert_eq!(d.element_by_id("y"), Some(last));
+    assert!(d.walked() - before <= 10, "{}", d.walked() - before);
+}
+
+#[test]
+fn subtree_walk_reaches_templates_and_shadows() {
+    let mut d = Document::new();
+    let host = d.create_element("div");
+    assert!(d.is_alone(host));
+    let child = d.create_element("p");
+    d.append(host, child).unwrap();
+    assert!(!d.is_alone(host) && d.is_alone(child));
+    let sr = d.attach_shadow(child, ShadowRoot::new(child, ShadowMode::Open)).unwrap();
+    assert!(!d.is_alone(child), "con sombra");
+    let inside = d.create_element("i");
+    d.append(sr, inside).unwrap();
+    let content = d.create(NodeData::DocumentFragment);
+    let mut template = Element::new(Namespace::Html, "template");
+    template.template_contents = Some(content);
+    let template = d.create(NodeData::Element(template));
+    assert!(!d.is_alone(template), "con contenido");
+    let kept = d.create_element("b");
+    d.append(content, kept).unwrap();
+    d.append(inside, template).unwrap();
+    let mut seen = Vec::new();
+    assert!(!d.any_in_subtree(host, |n| {
+        seen.push(n);
+        false
+    }));
+    for n in [host, child, sr, inside, template, content, kept] {
+        assert_eq!(seen.iter().filter(|&&x| x == n).count(), 1);
+    }
+    assert_eq!(seen.len(), 7);
+    assert!(d.any_in_subtree(host, |n| n == kept));
+    d.free_subtree(host);
+    for n in seen {
+        assert!(d.get(n).is_none());
+    }
+}

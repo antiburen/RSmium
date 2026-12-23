@@ -78,7 +78,7 @@ impl Pg<'_, '_, '_> {
             self.p.rect(Rect::new(r.x, r.y + r.h - 6.0, w, 1.0), t.link);
         }
     }
-    fn toggle(&mut self, r: Rect, label: &str, on: bool, a: PageAction) {
+    pub(crate) fn toggle(&mut self, r: Rect, label: &str, on: bool, a: PageAction) {
         let hot = self.act(r, a);
         let t = self.t;
         if hot {
@@ -623,11 +623,14 @@ pub fn paint_site_info(p: &mut P, w: &BrowserWindow, sh: &Shared, t: &Theme, l: 
         let jar = sh.ctx(w.incognito).client.cookies();
         (!jar.blocks_third_party() || jar.third_party_allowed(&rsm_url::Site::from_url(u)), jar.blocks_third_party())
     });
-    // La regla que rige para las cookies y datos del sitio.
-    let rule = third_party.map(|_| sh.ctx(w.incognito).client.cookies().site_rule(&host));
+    // La regla que rige para las cookies y datos del sitio, y si sin ella se borran al cerrar.
+    let rule = third_party.map(|_| {
+        let jar = sh.ctx(w.incognito).client.cookies();
+        (jar.site_rule(&host), jar.clears_on_exit(&host))
+    });
     let h = if third_party.is_some() { 64.0 } else { 0.0 }
         + match rule {
-            Some(Some(false)) => 82.0,
+            Some((Some(rsm_net::cookies::SiteRule::Block), _)) => 82.0,
             Some(_) => 62.0,
             None => 0.0,
         }
@@ -721,8 +724,8 @@ pub fn paint_site_info(p: &mut P, w: &BrowserWindow, sh: &Shared, t: &Theme, l: 
         }
         yy += 64.0;
     }
-    if let Some(rule) = rule {
-        yy = crate::site_ui::site_rule_rows(p, w, t, Rect::new(x, yy, wdt, 0.0), rule);
+    if let Some((rule, clears)) = rule {
+        yy = crate::site_ui::site_rule_rows(p, w, t, Rect::new(x, yy, wdt, 0.0), rule, clears);
     }
     if !host.is_empty() {
         site_button(p, w, t, Rect::new(x + 50.0, yy + 4.0, 230.0, 32.0), s::CLEAR_SITE_DATA, Hit::BubbleAction(0));

@@ -244,3 +244,40 @@ fn quitar_sangria() {
         "#,
     );
 }
+
+#[test]
+fn los_espacios_seguidos_se_siguen_viendo_al_borrar_y_al_insertar() {
+    let (mut w, _) = editor("");
+    check(
+        &mut w,
+        r#"
+        // `_` es un espacio de no separacion; `[]` el cursor.
+        const ver = t => t.replace(/\u00a0/g, '_');
+        const caso = (texto, orden, valor) => {
+          e.textContent = texto.replace('[]', '').replace(/_/g, '\u00a0');
+          sel(e.firstChild, texto.indexOf('[]'));
+          run(orden, valor);
+          return ver(e.firstChild.data);
+        };
+        eq(caso('a_[]b', 'delete'), 'ab');
+        eq(caso('a []_b', 'delete'), 'a b', 'uno solo entre letras es un espacio normal');
+        eq(caso('a__[]', 'delete'), 'a_');
+        eq(caso('a _[] _b', 'delete'), 'a_ _b', 'quedan tres, alternados');
+        eq(caso('a _[] _b', 'forwardDelete'), 'a_ _b');
+        eq(caso('a []b', 'insertText', ' '), 'a_ b');
+        eq(caso('a[]', 'insertText', ' '), 'a_');
+        eq(caso('[]a', 'insertText', ' '), '_a');
+        // Junto a un espacio normal del texto de al lado, el del borde no puede serlo tambien.
+        e.innerHTML = 'a<span>b</span> c';
+        sel(e.querySelector('span').firstChild, 1); run('insertText', ' ');
+        eq(ver(e.innerHTML), 'a<span>b&nbsp;</span> c');
+        // Los espacios normales del principio y del final de la linea no se veian: siguen igual.
+        eq(caso(' a[]bc', 'delete'), ' bc');
+        eq(caso('ab[]c ', 'forwardDelete'), 'ab ');
+        // Donde los espacios se guardan tal cual no se toca nada.
+        e.innerHTML = '<pre>a  b</pre>';
+        sel(e.firstChild.firstChild, 3); run('delete');
+        eq(e.innerHTML, '<pre>a b</pre>');
+        "#,
+    );
+}

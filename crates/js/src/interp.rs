@@ -1894,8 +1894,19 @@ impl Runtime {
             return Ok(v);
         }
         let (g, key) = (self.global, PropKey::Str(id));
-        if let Some(v) = self.get_fast(g, key) {
-            return Ok(v);
+        // Un solo recorrido para datos y accesores: muchos globales (`document`, por ejemplo) son
+        // accesores de un prototipo y no tienen cache.
+        let mut cur = g;
+        while !matches!(self.heap.obj(cur).kind, Kind::Proxy(..) | Kind::Host(..) | Kind::Namespace(_) | Kind::Typed(_) | Kind::Prim(_)) {
+            match self.own(cur, key) {
+                Own::Data(v, _) if !v.is_empty() => return Ok(self.keep(v)),
+                Own::Acc(f, ..) if f.is_undefined() => return Ok(Value::UNDEFINED),
+                Own::Acc(f, ..) => return self.call(f, Value::obj(g), &[]),
+                Own::Data(..) | Own::Pending(_) => break,
+                Own::None => {}
+            }
+            let Some(p) = self.heap.obj(cur).proto.as_obj() else { break };
+            cur = p;
         }
         if !self.has(g, key)? {
             if type_of {
@@ -2008,7 +2019,8 @@ impl Runtime {
                 }
                 self.call(g, o, &[])
             }
-            Own::None => {
+            // Los nombres privados no son nunca propiedades pendientes.
+            Own::None | Own::Pending(_) => {
                 let n = self.priv_name(key);
                 Err(self.type_err(&format!("Cannot read private member {n} from an object whose class did not declare it")))
             }
@@ -2038,7 +2050,7 @@ impl Runtime {
                 self.call(st, o, &[v])?;
                 Ok(())
             }
-            Own::None => Err(self.type_err(&format!("Cannot write private member {n} to an object whose class did not declare it"))),
+            Own::None | Own::Pending(_) => Err(self.type_err(&format!("Cannot write private member {n} to an object whose class did not declare it"))),
         }
     }
 
@@ -2128,7 +2140,7 @@ impl Runtime {
                     let (g, st) = match existing {
                         Own::Acc(g, st, _) => (g, st),
                         Own::Data(..) => return Err(self.type_err("Cannot initialize private methods of class twice on the same object")),
-                        Own::None => (Value::UNDEFINED, Value::UNDEFINED),
+                        Own::None | Own::Pending(_) => (Value::UNDEFINED, Value::UNDEFINED),
                     };
                     if (fl & DP_GET != 0 && !g.is_undefined()) || (fl & DP_SET != 0 && !st.is_undefined()) {
                         return Err(self.type_err("Cannot initialize private methods of class twice on the same object"));

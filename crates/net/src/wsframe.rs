@@ -14,9 +14,9 @@ pub const OP_PING: u8 = 0x9;
 pub const OP_PONG: u8 = 0xA;
 
 /// Bytes maximos de la carga de un mensaje (ya descomprimido).
-pub const MAX_MESSAGE: usize = 16 << 20;
+pub const MAX_MESSAGE: usize = 128 << 20;
 /// Bytes maximos de la carga de una trama recibida.
-pub const MAX_FRAME: usize = 16 << 20;
+pub const MAX_FRAME: usize = MAX_MESSAGE;
 /// Carga maxima de una trama de control.
 pub const MAX_CONTROL: usize = 125;
 /// Bytes de una trama de datos que se escriben de una vez.
@@ -82,6 +82,11 @@ impl FrameReader {
             self.pos = 0;
         }
         self.buf.extend_from_slice(data);
+    }
+
+    /// Bytes guardados de tramas aun sin entregar.
+    pub fn buffered(&self) -> usize {
+        self.buf.len() - self.pos
     }
 
     /// Hay una trama a medias.
@@ -189,6 +194,11 @@ impl Assembler {
         if self.deflate {
             self.stream = Some(Box::new(Decoder::new(Format::Deflate, 0)));
         }
+    }
+
+    /// Bytes guardados del mensaje a medias.
+    pub fn buffered(&self) -> usize {
+        self.data.len()
     }
 
     /// Trama de datos (no de control). Devuelve el mensaje si esta era la ultima.

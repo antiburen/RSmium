@@ -94,13 +94,18 @@ fn eventos_redirigidos() {
         document.body.addEventListener('ping', e => seen.push('body:' + e.target.id + ':' + e.composedPath().length));
         r.addEventListener('ping', e => seen.push('root:' + e.target.id));
         b.dispatchEvent(new Event('ping', { bubbles: true, composed: true }));
-        eq(seen.join(), 'root:b,body:host:4');
+        // Desde `body`: el anfitrion, `body`, `html`, el documento y la ventana, como Chrome.
+        eq(seen.join(), 'root:b,body:host:5');
         seen.length = 0;
         b.dispatchEvent(new Event('ping', { bubbles: true }));
         eq(seen.join(), 'root:b', 'sin composed no sale de la sombra');
         const ev = new Event('ping', { bubbles: true, composed: true });
         b.dispatchEvent(ev);
-        eq(ev.target, null, 'objetivo limpiado tras despachar');
+        // Como en Chrome: si salio de la sombra queda lo que se veia fuera; si no, se limpia.
+        eq(ev.target, h, 'compuesto: queda el anfitrion');
+        const dentro = new Event('ping', { bubbles: true });
+        b.dispatchEvent(dentro);
+        eq(dentro.target, null, 'sin componer: objetivo limpiado');
         "#,
     );
 }
@@ -234,6 +239,23 @@ fn hojas_construidas_y_adoptadas() {
 }
 
 #[test]
+fn composed_path_ensena_toda_la_ruta_aunque_nadie_escuche_en_ella() {
+    let (mut w, _) = window_with("<!DOCTYPE html><html><body><div><section><b id=x>x</b></section></div></body></html>", Default::default());
+    check(
+        &mut w,
+        r#"
+        const x = document.getElementById('x'), seen = [];
+        x.addEventListener('ping', e => seen.push(e.composedPath().map(n => n.nodeName || 'window').join(' ')));
+        x.dispatchEvent(new Event('ping'));
+        // Un oyente que se anade mas arriba durante el despacho se llama.
+        x.addEventListener('pong', () => x.parentNode.addEventListener('pong', () => seen.push('arriba')));
+        x.dispatchEvent(new Event('pong', { bubbles: true }));
+        eq(seen.join('|'), 'B SECTION DIV BODY HTML #document window|arriba');
+        "#,
+    );
+}
+
+#[test]
 fn un_nodo_no_cabe_dentro_de_su_propia_sombra_ni_de_su_plantilla() {
     let (mut w, _) = window_with("<!DOCTYPE html><html><body><section id=s><div id=h><p id=c>c</p></div></section></body></html>", Default::default());
     check(
@@ -257,4 +279,170 @@ fn un_nodo_no_cabe_dentro_de_su_propia_sombra_ni_de_su_plantilla() {
         eq(c.parentNode, inner);
         "#,
     );
+}
+
+#[test]
+fn composed_path_conserva_los_nodos_que_un_oyente_quita_y_nadie_mas_sujeta() {
+    let (mut w, _) = window_with("<!DOCTYPE html><html><body><div><section><b id=x>x</b></section></div></body></html>", Default::default());
+    check(
+        &mut w,
+        r#"
+        const scratch = document.createElement('div'), keep = document.documentElement;
+        // Pide mas nodos de los que caben: antes de fallar libera los arboles que nadie alcanza.
+        const flood = () => throws(() => { scratch.innerHTML = '<!--' + '<'.repeat(1 << 21) + '-->'; }, 'QuotaExceededError');
+        const names = e => e.composedPath().map(n => n === null ? 'null' : n.nodeName || 'window').join(' ');
+        const run = (x, remove) => {
+          let seen = '';
+          const first = () => { remove(); flood(); };
+          const then = e => { seen = names(e); };
+          x.addEventListener('ping', first);
+          x.addEventListener('ping', then);
+          x.dispatchEvent(new Event('ping', { bubbles: true, composed: true }));
+          x.removeEventListener('ping', first);
+          x.removeEventListener('ping', then);
+          return seen;
+        };
+        // Dentro de una sombra: la cadena de dentro no la ha tocado nadie. El objetivo se queda en
+        // ella: la raiz se ensena desde donde esta ahora.
+        const host = document.body.appendChild(document.createElement('p'));
+        const root = host.attachShadow({ mode: 'open' });
+        root.innerHTML = '<div><section><i></i></section></div>';
+        const inner = root.querySelector('i');
+        eq(run(inner, () => { root.replaceChildren(inner); }), 'I SECTION DIV #document-fragment P BODY HTML #document window', 'sombra');
+        // En el documento.
+        const x = document.getElementById('x');
+        eq(run(x, () => { keep.appendChild(x); document.body.innerHTML = ''; }), 'B SECTION DIV BODY HTML #document window', 'documento');
+        "#,
+    );
+}
+
+#[test]
+fn composed_path_conserva_la_ruta_si_un_oyente_reabre_el_documento() {
+    let (mut w, _) = window_with("<!DOCTYPE html>", Default::default());
+    check(
+        &mut w,
+        r#"
+        // En un documento aparte: el de la ventana, ya analizado, no se vacia con `open()`. Recien
+        // analizado, ninguno de sus nodos tiene envoltorio salvo los que se pidan.
+        const scratch = document.createElement('div');
+        const doc = new DOMParser().parseFromString('<div><section><b>x</b></section></div>', 'text/html'), x = doc.querySelector('b');
+        let seen = '';
+        x.addEventListener('ping', e => {
+          x.remove();
+          doc.open();
+          throws(() => { scratch.innerHTML = '<!--' + '<'.repeat(1 << 21) + '-->'; }, 'QuotaExceededError');
+          seen = e.composedPath().map(n => n === null ? 'null' : n.nodeName).join(' ');
+        });
+        x.dispatchEvent(new Event('ping', { bubbles: true }));
+        eq(doc.documentElement, null);
+        eq(seen, 'B SECTION DIV BODY HTML #document');
+        "#,
+    );
+}
+
+/// Lo que ve cada oyente de un evento que cruza sombras (lo esperado es lo que da Chrome 159
+/// con este mismo guion).
+const CAMINOS: &str = r#"const N = n => n === null ? '-' : n === window ? 'W' : n === document ? 'D' : n instanceof ShadowRoot ? '#' : n.id || n.localName;
+let L = [];
+// Cada oyente: quien, captura o burbuja, fase y lo que ve como objetivo (y `relatedTarget`).
+const oye = (nodes, type) => { for (const n of nodes) for (const c of [true, false]) n.addEventListener(type, e => L.push(N(e.currentTarget) + (c ? 'c' : 'b') + e.eventPhase + ':' + N(e.target) + ('relatedTarget' in e ? '/' + N(e.relatedTarget) : '')), c); };
+const toma = () => L.splice(0).join(' ');
+const monta = mode => {
+  document.body.innerHTML = '<div id=h><span id=l></span></div><p id=o></p>';
+  const r = h.attachShadow({ mode });
+  r.innerHTML = '<div id=w><b id=a></b><b id=c></b><slot id=s></slot></div>';
+  return { r, w: r.getElementById('w'), a: r.getElementById('a'), c: r.getElementById('c'), s: r.getElementById('s') };
+};
+function probe() {
+  const out = [];
+  for (const mode of ['open', 'closed']) {
+    const { r, w, a, c, s } = monta(mode);
+    const q = document.getElementById('o'), hh = document.getElementById('h'), l = document.getElementById('l');
+    // `composedPath()` visto desde cada sitio.
+    for (const [from, at] of [[a, 'a'], [l, 'l']]) {
+      for (const n of [a, r, hh, document]) if (at === 'a') n.addEventListener('k', e => out.push(mode + ' ' + at + ' desde ' + N(e.currentTarget) + ': ' + e.composedPath().map(N)), { once: true });
+      for (const n of [s, l, hh, document]) if (at === 'l') n.addEventListener('k', e => out.push(mode + ' ' + at + ' desde ' + N(e.currentTarget) + ': ' + e.composedPath().map(N)), { once: true });
+      from.dispatchEvent(new Event('k', { bubbles: true, composed: true }));
+    }
+    oye([document, hh, r, w, a], 'x');
+    for (const [titulo, opts] of [['composed sin burbujear', { composed: true }], ['sin componer', { bubbles: true }]]) {
+      const e = new Event('x', opts); a.dispatchEvent(e);
+      out.push(mode + ' ' + titulo + ': ' + toma() + ' | despues ' + N(e.target));
+    }
+    oye([document, hh, r, a, q], 'mouseover');
+    for (const [titulo, t, rel] of [['dentro<-fuera', a, q], ['dentro<-dentro', a, c], ['dentro<-anfitrion', a, hh], ['anfitrion<-dentro', hh, a], ['fuera<-dentro', q, a], ['mismo nodo', q, q]]) {
+      const e = new MouseEvent('mouseover', { bubbles: true, composed: true, relatedTarget: rel });
+      const ok = t.dispatchEvent(e);
+      out.push(mode + ' ' + titulo + ': ' + toma() + ' | despues ' + N(e.target) + '/' + N(e.relatedTarget) + ' ' + ok);
+    }
+  }
+  // Parar la propagacion y anadir oyentes en el objetivo y en el anfitrion.
+  const { r, a } = monta('open');
+  const hh = document.getElementById('h');
+  a.addEventListener('p', () => L.push('a burbuja'));
+  a.addEventListener('p', e => { L.push('a captura'); e.stopPropagation(); }, true);
+  a.dispatchEvent(new Event('p'));
+  out.push('parar en el objetivo: ' + toma());
+  a.addEventListener('n', () => a.addEventListener('n', () => L.push('nuevo'), { once: true }), { capture: true, once: true });
+  a.dispatchEvent(new Event('n'));
+  out.push('anadido en captura: ' + toma());
+  hh.addEventListener('q', () => L.push('h captura'), true);
+  hh.addEventListener('q', () => L.push('h burbuja'));
+  hh.addEventListener('q', e => e.stopPropagation(), { capture: true, once: true });
+  a.dispatchEvent(new Event('q', { composed: true }));
+  out.push('parar en el anfitrion: ' + toma());
+  // El camino y lo que se ve se fijan al empezar.
+  const o = document.getElementById('o');
+  a.addEventListener('m', () => o.appendChild(a), { once: true });
+  oye([hh, r], 'm');
+  hh.addEventListener('m', e => L.push(e.composedPath().map(N).join()), { once: true });
+  a.dispatchEvent(new Event('m', { bubbles: true, composed: true }));
+  out.push('mover el objetivo: ' + toma());
+  return out.join('\n');
+}
+"#;
+
+#[test]
+fn caminos_objetivos_y_relacionados_como_chrome() {
+    let (mut w, s) = window();
+    let got = js(&mut w, &format!("{CAMINOS}\nprobe()"));
+    let want = r#"open a desde a: a,w,#,h,body,html,D,W
+open a desde #: a,w,#,h,body,html,D,W
+open a desde h: a,w,#,h,body,html,D,W
+open a desde D: a,w,#,h,body,html,D,W
+open l desde l: l,s,w,#,h,body,html,D,W
+open l desde s: l,s,w,#,h,body,html,D,W
+open l desde h: l,s,w,#,h,body,html,D,W
+open l desde D: l,s,w,#,h,body,html,D,W
+open composed sin burbujear: Dc1:h hc2:h #c1:a wc1:a ac2:a ab2:a hb2:h | despues h
+open sin componer: #c1:a wc1:a ac2:a ab2:a wb3:a #b3:a | despues -
+open dentro<-fuera: Dc1:h/o hc2:h/o #c1:a/o ac2:a/o ab2:a/o #b3:a/o hb2:h/o Db3:h/o | despues h/o true
+open dentro<-dentro: #c1:a/c ac2:a/c ab2:a/c #b3:a/c | despues -/- true
+open dentro<-anfitrion: #c1:a/h ac2:a/h ab2:a/h #b3:a/h | despues -/- true
+open anfitrion<-dentro:  | despues -/a true
+open fuera<-dentro: Dc1:o/h oc2:o/h ob2:o/h Db3:o/h | despues o/h true
+open mismo nodo: Dc1:o/o oc2:o/o ob2:o/o Db3:o/o | despues o/o true
+closed a desde a: a,w,#,h,body,html,D,W
+closed a desde #: a,w,#,h,body,html,D,W
+closed a desde h: h,body,html,D,W
+closed a desde D: h,body,html,D,W
+closed l desde l: l,h,body,html,D,W
+closed l desde s: l,s,w,#,h,body,html,D,W
+closed l desde h: l,h,body,html,D,W
+closed l desde D: l,h,body,html,D,W
+closed composed sin burbujear: Dc1:h Dc1:h hc2:h #c1:a wc1:a ac2:a ab2:a hb2:h | despues h
+closed sin componer: #c1:a wc1:a ac2:a ab2:a wb3:a #b3:a | despues -
+closed dentro<-fuera: Dc1:h/o Dc1:h/o hc2:h/o #c1:a/o ac2:a/o ab2:a/o #b3:a/o hb2:h/o Db3:h/o Db3:h/o | despues h/o true
+closed dentro<-dentro: #c1:a/c ac2:a/c ab2:a/c #b3:a/c | despues -/- true
+closed dentro<-anfitrion: #c1:a/h ac2:a/h ab2:a/h #b3:a/h | despues -/- true
+closed anfitrion<-dentro:  | despues -/a true
+closed fuera<-dentro: Dc1:o/h Dc1:o/h oc2:o/h ob2:o/h Db3:o/h Db3:o/h | despues o/h true
+closed mismo nodo: Dc1:o/o Dc1:o/o oc2:o/o ob2:o/o Db3:o/o Db3:o/o | despues o/o true
+parar en el objetivo: a captura
+anadido en captura: nuevo
+parar en el anfitrion: h captura
+mover el objetivo: hc2:h #c1:a #b3:a hb2:h a,w,#,h,body,html,D,W"#;
+    let (got, want): (Vec<&str>, Vec<&str>) = (got.lines().collect(), want.lines().collect());
+    assert_eq!(got, want);
+    assert!(errors(&s).is_empty(), "{:?}", errors(&s));
 }

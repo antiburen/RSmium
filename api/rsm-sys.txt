@@ -115,11 +115,13 @@ Device:: fn write_buffer(&self, b: &Buffer, offset: u32, data: &[u8]) -> io::Res
 Device:: fn write_texture(&self, t: &Texture, level: u32, layer: u32, rect: [u32; 4], data: &[u8], pitch: u32) -> io::Result<()>
 EventLoop:: fn exit(&self)
 EventLoop:: fn kill_timer(&self, id: TimerId)
+EventLoop:: fn listen(&self, name: &str)
 EventLoop:: fn new() -> io::Result<EventLoop>
 EventLoop:: fn proxy(&self) -> EventLoopProxy
 EventLoop:: fn pump(&self)
 EventLoop:: fn run<F: FnMut(Event)>(&self, mut handler: F) -> io::Result<()>
 EventLoop:: fn set_timer(&self, interval: Duration) -> io::Result<TimerId>
+EventLoop:: fn stop_listening(&self)
 EventLoop:: fn wait_for_vblank(&self) -> io::Result<()>
 EventLoopProxy:: fn wake(&self) -> io::Result<()>
 Format:: fn bytes(self) -> u32
@@ -171,10 +173,12 @@ Presenter:: fn new(device: &Device, window: &Window, width: u32, height: u32) ->
 Presenter:: fn present(&self, vsync: bool) -> io::Result<()>
 Presenter:: fn presented(&self) -> io::Result<Texture>
 Presenter:: fn size(&self) -> (u32, u32)
+Process:: fn image_path(&self) -> io::Result<PathBuf>
 Process:: fn memory_usage(&self) -> io::Result<MemoryUsage>
 Process:: fn open(pid: u32, access: ProcessAccess) -> io::Result<Process>
 Process:: fn pid(&self) -> u32
 Process:: fn set_background(&self, background: bool) -> io::Result<()>
+Process:: fn terminate(&self, wait: Duration) -> io::Result<()>
 Program:: fn blit(device: &Device) -> io::Result<Program>
 ReauthPrompt:: fn config(&self) -> io::Result<PromptConfig>
 ReauthPrompt:: fn show(&self, owner: Option<&Window>) -> io::Result<Reauth>
@@ -243,12 +247,14 @@ VideoFrame:: fn with_data<R>(&self, f: impl FnOnce(&[u8]) -> R) -> io::Result<R>
 VideoTexture:: fn height(&self) -> u32
 VideoTexture:: fn ten_bit(&self) -> bool
 VideoTexture:: fn width(&self) -> u32
+Window:: fn activate(&self)
 Window:: fn cancel_ime(&self)
 Window:: fn capture(&self) -> io::Result<Image>
 Window:: fn client_to_screen(&self, x: i32, y: i32) -> (i32, i32)
 Window:: fn dpi(&self) -> u32
 Window:: fn draw(&self, width: u32, height: u32, changed: &[Rect], paint: impl FnOnce(&mut [u8])) -> io::Result<()>
 Window:: fn frame_rect(&self) -> Rect
+Window:: fn has_media_panel(&self) -> bool
 Window:: fn has_surface(&self, width: u32, height: u32) -> bool
 Window:: fn hide(&self)
 Window:: fn id(&self) -> WindowId
@@ -280,12 +286,14 @@ Window:: fn set_fullscreen(&self, on: bool)
 Window:: fn set_hit_test(&self, mut cfg: HitTestConfig)
 Window:: fn set_ime_allowed(&self, allowed: bool)
 Window:: fn set_ime_cursor_area(&self, area: Rect)
+Window:: fn set_media_panel(&self, state: Option<&PanelState>) -> io::Result<()>
 Window:: fn set_min_size(&self, w: u32, h: u32)
 Window:: fn set_outer_rect(&self, r: Rect)
 Window:: fn set_title(&self, title: &str)
 Window:: fn show(&self, activate: bool)
 Window:: fn simulate_mouse_move(&self, x: i32, y: i32)
 Window:: fn state(&self) -> SizeState
+Window:: fn take_media_buttons(&self) -> Vec<PanelButton>
 Window:: fn unlock_pointer(&self)
 alloc: fn live() -> usize
 alloc: fn peak() -> usize
@@ -460,10 +468,11 @@ gpu::gl: DepthDesc.stencil: bool
 gpu::gl: DepthDesc.write_mask: u8
 gpu::gl: Draw.blend: &'a BlendState
 gpu::gl: Draw.blend_factor: [f32; 4]
+gpu::gl: Draw.call: Call
 gpu::gl: Draw.cbuffers: &'a [Option<&'a Buffer>]
 gpu::gl: Draw.depth: &'a DepthState
 gpu::gl: Draw.dsv: Option<&'a Dsv>
-gpu::gl: Draw.index: Option<IndexBinding<'a>>, pub topology: Topology, pub call: Call,
+gpu::gl: Draw.index: Option<IndexBinding<'a>>
 gpu::gl: Draw.layout: Option<&'a InputLayout>
 gpu::gl: Draw.ps: &'a PixelShader
 gpu::gl: Draw.ps_cbuffers: &'a [Option<&'a Buffer>]
@@ -473,6 +482,7 @@ gpu::gl: Draw.rtvs: &'a [Option<&'a Rtv>]
 gpu::gl: Draw.scissor: [i32; 4]
 gpu::gl: Draw.stencil_ref: u32
 gpu::gl: Draw.stream_out: Option<(&'a StreamOutShader, &'a [&'a Buffer])>
+gpu::gl: Draw.topology: Topology
 gpu::gl: Draw.vertex_buffers: &'a [Option<(&'a Buffer, u32, u32)>]
 gpu::gl: Draw.viewport: [f32; 6]
 gpu::gl: Draw.vs: &'a VertexShader
@@ -1005,10 +1015,19 @@ tls: CertificateInfo.not_before: i64
 tls: CertificateInfo.serial_hex: String
 tls: CertificateInfo.sha256: [u8; 32]
 tls: CertificateInfo.subject: String
-tls: ConnectionInfo.alpn: Option<Vec<u8>>, pub chain: Vec<CertificateInfo>, pub revocation_checked: bool,
+tls: ConnectionInfo.alpn: Option<Vec<u8>>
+tls: ConnectionInfo.chain: Vec<CertificateInfo>
 tls: ConnectionInfo.cipher_suite: String
+tls: ConnectionInfo.revocation_checked: bool
 tls: ConnectionInfo.version: TlsVersion
-tls: TlsError::Expired(Option<Box<CertificateInfo>>), NameMismatch(Option<Box<CertificateInfo>>), UntrustedRoot(Option<Box<CertificateInfo>>), Revoked(Option<Box<CertificateInfo>>), InvalidCertificate { code: u32, cert: Option<Box<CertificateInfo>> }, Handshake(u32), Io(io::Error), Protocol(&'static str),
+tls: TlsError::Expired(Option<Box<CertificateInfo>>)
+tls: TlsError::Handshake(u32)
+tls: TlsError::InvalidCertificate { code: u32, cert: Option<Box<CertificateInfo>> }
+tls: TlsError::Io(io::Error)
+tls: TlsError::NameMismatch(Option<Box<CertificateInfo>>)
+tls: TlsError::Protocol(&'static str)
+tls: TlsError::Revoked(Option<Box<CertificateInfo>>)
+tls: TlsError::UntrustedRoot(Option<Box<CertificateInfo>>)
 tls: TlsVersion::Other(u32)
 tls: TlsVersion::Tls12
 tls: TlsVersion::Tls13
@@ -1016,10 +1035,13 @@ tls: const MAX_CERT_DER: usize
 tls: const MAX_CHAIN: usize
 tls: enum TlsError
 tls: enum TlsVersion
+tls: fn prepare_verifier()
 tls: fn verify_chain(server_name: &str, chain: &[Vec<u8>]) -> Result<(Vec<CertificateInfo>, bool), TlsError>
 tls: struct CertificateInfo
 tls: struct ConnectionInfo
 tls: struct TlsStream<S>
+tls: use test_root::set_test_root
+tls::test_root: fn set_test_root(der: &[u8])
 unsafe impl GlobalAlloc for Counting
 unsafe impl GlobalAlloc for ThreadCounting
 unsafe impl Send for Hasher
@@ -1099,13 +1121,18 @@ webauthn: struct GetRequest
 webauthn: struct MakeRequest
 webauthn: struct Owner(pub(crate) usize)
 webauthn: trait Authenticator: Send + Sync + std::fmt::Debug
+window: const MAX_LOOP_MESSAGE: usize
+window: fn end_loop_owner(name: &str, exe: &Path) -> io::Result<()>
 window: fn prefers_reduced_motion() -> bool
+window: fn send_to_loop(name: &str, data: &[u8], wait: Duration) -> io::Result<()>
+window: fn silent_browser_running(exe_names: &[&str]) -> bool
 window: fn visible_window_titles(patterns: &[&str]) -> io::Result<Vec<String>>
 window: fn wait_for_vblank() -> io::Result<()>
 window: fn wheel_scroll_lines() -> u32
 window: struct EventLoop
 window: struct EventLoopProxy
 window: struct Window
+window: use media_panel::{PanelButton, PanelState}
 window: use types::*
 window::auth: PromptConfig.auth_package: u32
 window::auth: PromptConfig.caption: Vec<u16>
@@ -1145,13 +1172,36 @@ window::clipboard: fn set_image(img: &Image) -> io::Result<()>
 window::clipboard: fn set_secret_text(text: &str) -> io::Result<u32>
 window::clipboard: fn set_text(text: &str) -> io::Result<()>
 window::clipboard: struct Contents
+window::dialog: Buttons::Ok
+window::dialog: Buttons::RetryCancel
+window::dialog: Buttons::YesNo
 window::dialog: FileFilter.name: String
 window::dialog: FileFilter.patterns: String
+window::dialog: enum Buttons
+window::dialog: fn message(title: &str, text: &str, buttons: Buttons) -> bool
 window::dialog: fn open_files(owner: Option<&Window>, title: &str, filters: &[FileFilter], multiple: bool) -> io::Result<Vec<PathBuf>>
 window::dialog: fn pick_folder(owner: Option<&Window>, title: &str, initial: Option<&Path>) -> io::Result<Option<PathBuf>>
 window::dialog: fn save_file(owner: Option<&Window>, title: &str, filters: &[FileFilter], suggested_name: &str) -> io::Result<Option<PathBuf>>
 window::dialog: fn save_file_in(owner: Option<&Window>, title: &str, filters: &[FileFilter], suggested_name: &str, folder: Option<&Path>) -> io::Result<Option<PathBuf>>
 window::dialog: struct FileFilter
+window::media_panel: PanelButton::Next
+window::media_panel: PanelButton::Pause
+window::media_panel: PanelButton::Play
+window::media_panel: PanelButton::Previous
+window::media_panel: PanelButton::SeekTo(u64)
+window::media_panel: PanelButton::Stop
+window::media_panel: PanelState.album: String
+window::media_panel: PanelState.artist: String
+window::media_panel: PanelState.duration_ms: u64
+window::media_panel: PanelState.next: bool
+window::media_panel: PanelState.playing: bool
+window::media_panel: PanelState.position_ms: u64
+window::media_panel: PanelState.previous: bool
+window::media_panel: PanelState.rate_milli: u32
+window::media_panel: PanelState.seek: bool
+window::media_panel: PanelState.title: String
+window::media_panel: enum PanelButton
+window::media_panel: struct PanelState
 window::types: Backdrop::Acrylic
 window::types: Backdrop::Mica
 window::types: Backdrop::MicaAlt
@@ -1170,6 +1220,7 @@ window::types: Cursor::ResizeNS
 window::types: Cursor::ResizeNWSE
 window::types: Cursor::Text
 window::types: Cursor::Wait
+window::types: Event::Message(Vec<u8>)
 window::types: Event::Timer(TimerId)
 window::types: Event::Wake
 window::types: Event::Window { id: WindowId, event: WindowEvent }

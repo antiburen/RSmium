@@ -543,7 +543,7 @@ fn relative_units() {
 fn font_size_keywords_and_monospace() {
     assert_eq!(computed("font-size: medium", "font-size"), "16px");
     assert_eq!(computed("font-size: xx-large", "font-size"), "32px");
-    assert_eq!(computed("font-size: small", "font-size"), "14.2222px");
+    assert_eq!(computed("font-size: small", "font-size"), "13px");
     assert_eq!(computed("font-size: larger", "font-size"), "19.2px");
     assert_eq!(computed("font-size: smaller", "font-size"), "13.3333px");
     assert_eq!(computed("font-weight: bolder", "font-weight"), "700");
@@ -787,7 +787,7 @@ fn cue_rules_reach_the_whole_cue_and_its_parts() {
     let base = engine.computed_style(&doc, &NoState, video, None).unwrap();
     let lime = ["lime".to_string()];
     let of = |tag: &str, classes: &[String], annotation: &str, id: &str, parent: &Rc<ComputedStyle>| {
-        engine.cue_style(&doc, &NoState, video, &CueTarget { tag, classes, annotation, id }, parent)
+        engine.cue_style(&doc, &NoState, video, &CueTarget { tag, classes, annotation, id, ..CueTarget::default() }, parent)
     };
     let color = |s: &ComputedStyle| s.resolve_color(&s.text.color).to_rgba8();
     let root = of("", &[], "", "uno", &base);
@@ -811,14 +811,40 @@ fn cue_rules_reach_the_whole_cue_and_its_parts() {
     assert_eq!(other.resolve_color(&other.background.background_color).to_rgba8()[3], 0);
 }
 
+/// `:past` y `:future` casan con los trozos segun el momento del video, y no cambian la letra.
+#[test]
+fn cue_past_and_future_change_the_look_but_not_the_font() {
+    let doc = dom("<html><body><video id=v></video></body></html>");
+    let video = doc.descendants(doc.root()).find(|&n| doc.element(n).is_some_and(|e| e.is_html("video"))).unwrap();
+    let mut engine = StyleEngine::new(Device::default());
+    let css = "video::cue(:past) { color: red; font-size: 300% } video::cue(c:future) { color: lime; font-weight: bold }";
+    engine.add_sheet(sheet(css), Origin::Author);
+    engine.restyle(&doc, &NoState);
+    let base = engine.computed_style(&doc, &NoState, video, None).unwrap();
+    let of = |past: bool, future: bool| engine.cue_style(&doc, &NoState, video, &CueTarget { tag: "c", past, future, ..CueTarget::default() }, &base);
+    let color = |s: &ComputedStyle| s.resolve_color(&s.text.color).to_rgba8();
+    assert_eq!(color(&of(true, false)), [255, 0, 0, 255]);
+    assert_eq!(color(&of(false, true)), [0, 255, 0, 255]);
+    assert_eq!(color(&of(false, false)), color(&base));
+    for s in [of(true, false), of(false, true)] {
+        assert_eq!((s.font.font_size.0, s.font.font_weight), (base.font.font_size.0, base.font.font_weight));
+    }
+}
+
 #[test]
 fn cue_selectors_parse_and_serialize_as_in_chrome() {
-    for (text, out) in
-        [("::cue", "::cue"), ("video::cue(v)", "video::cue(v)"), ("::cue(*)", "::cue(*)"), ("::cue(.loud, b)", "::cue(.loud, b)"), ("*::before", "::before")]
-    {
+    for (text, out) in [
+        ("::cue", "::cue"),
+        ("video::cue(v)", "video::cue(v)"),
+        ("::cue(*)", "::cue(*)"),
+        ("::cue(.loud, b)", "::cue(.loud, b)"),
+        ("*::before", "::before"),
+        ("::cue(:past)", "::cue(:past)"),
+        ("::cue(b:future)", "::cue(b:future)"),
+    ] {
         assert_eq!(parse_selector_list(text).map(|l| l.to_css()).as_deref(), Some(out), "{text}");
     }
-    for bad in [":cue", ":cue(v)", "::cue(v w)", "::cue()", "::cue(v)::before"] {
+    for bad in [":cue", ":cue(v)", "::cue(v w)", "::cue()", "::cue(v)::before", ":past", "i:future", "::cue(v):past"] {
         assert!(parse_selector_list(bad).is_none(), "{bad}");
     }
 }

@@ -48,7 +48,7 @@ fn traps() -> String {
 /// pagina despues de poner los chivatos lo guardo antes.
 const PAGE: &str = r#"
 var log = '', want = 0;
-const P_ = Promise.prototype.then, setTitle = gopd(Document.prototype, 'title').set, later = setTimeout.bind(window), path = location.pathname.slice(1);
+const P_ = Promise.prototype.then, setTitle = gopd(Document.prototype, 'title').set, later = setTimeout.bind(window), path = location.pathname.slice(1), text = Response.prototype.text;
 const then = (p, f) => { on = false; Ap(P_, p, [f]); on = true; };
 function report() {
   on = false;
@@ -71,7 +71,7 @@ const RUN = {
     then(out.getReader().read(), () => step('z'));
     const w = enc.writable.getWriter(); w.write('b'); w.close();
     const body = new Response(new ReadableStream({ __proto__: null, start(c) { c.enqueue(new TextEncoder().encode('h')); c.close(); } }));
-    then(body.text(), () => step('t'));
+    then(Ap(text, body, []), () => step('t'));
     const sent = new ReadableStream({ __proto__: null, start(c) { c.enqueue('s'); c.close(); } });
     window.onmessage = e => { then(e.data.getReader().read(), () => step('m')); };
     // Con un iterador propio: la conversion de la lista de transferencia llama al de la lista, como Chrome.
@@ -110,7 +110,7 @@ const RUN = {
     then(caches.open('a'), c => {
       step('o');
       then(c.put(at, new Response('x')), () => {
-        then(c.match(at), r => { step('m'); then(r.text(), () => step('t')); });
+        then(c.match(at), r => { step('m'); then(Ap(text, r, []), () => step('t')); });
         then(c.matchAll(), () => step('a'));
         then(c.keys(), () => step('k'));
         then(caches.match(at), () => {

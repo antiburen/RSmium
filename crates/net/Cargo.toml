@@ -15,7 +15,7 @@ rsm-tls.workspace = true
 [features]
 # Solo para pruebas (nunca en el binario): ganchos como `test_public_port`. La activan las
 # pruebas de integracion de este crate (dependencia de desarrollo de abajo) y `rsm-host/pruebas`.
-pruebas = ["rsm-tls/pruebas"]
+pruebas = ["rsm-tls/pruebas", "rsm-sys/pruebas"]
 
 [dev-dependencies]
 rsm-net = { path = ".", features = ["pruebas"] }

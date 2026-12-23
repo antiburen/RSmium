@@ -26,8 +26,17 @@ errores. El motor lo usa con los scripts y módulos externos de 4 KiB o más: ha
 página sigue con lo suyo. Hay como mucho 3 hilos de compilación por proceso, con la pila amplia del análisis, prioridad
 por debajo de la normal y dos colas: lo que espera para ejecutarse va antes. La API permite además compilar allí por
 adelantado las funciones aplazadas (`Prepared::lazy_work`), cediendo a lo urgente; el motor no lo usa, porque dejaba
-7-10 MB más por página aun soltando lo no usado al acabar la carga. No hay caché de código: el bytecode no se guarda
-entre cargas.
+7-10 MB más por página aun soltando lo no usado al acabar la carga. No hay caché de código de las páginas: su bytecode
+no se guarda entre cargas.
+
+Lo que se compila en el hilo que ejecuta (scripts en línea, `eval`, `new Function`, funciones aplazadas, todo lo de los
+workers) se hace en él, sea cual sea su tamaño, mientras el anidamiento quepa (48 niveles al analizar, 96 al compilar) y
+el hilo no lleve más de 256 KiB de pila gastada desde que entró en el motor; lo demás va a un hilo nuevo con pila amplia.
+Crear y esperar un hilo por fuente costaba de 45 a 135 ms con el equipo cargado, decenas de veces por carga en una web
+real. Con ello la CPU de compilar cuenta en el presupuesto de la tarea (20 s): un script de 4,5 MB gasta 0,24 s.
+
+Guiones del navegador (`Runtime::eval_internal`, solo fuentes estáticas): se analizan y compilan una vez por proceso y
+los runtimes comparten texto, instrucciones y posiciones; cada uno tiene sus constantes, objetos y estado.
 
 Numeros a texto: los digitos minimos salen de una implementacion propia de Ryu (Adams, PLDI 2018) con las tablas de
 potencias de 5 calculadas al primer uso; se comprueba contra la biblioteca estandar con 200 millones de doubles al azar
@@ -86,6 +95,9 @@ prometen que `Collator` ordene con `emoji`, `eor` o `phonebk` ni que `NumberForm
   los que se sueltan (y los de sus clases del anfitrión) se reutilizan, con una generación que invalida los identificadores
   viejos. Uno retirado sigue funcionando mientras se alcance algo suyo desde fuera y el recolector lo suelta cuando no; lo que
   el anfitrión guarda de él (raíces y clases) no lo mantiene vivo.
+- Para el anfitrión, propiedades perezosas: los accesores de sus clases se crean al leerlos por primera vez, y
+  `define_lazy_property` publica una propiedad de datos cuyo valor crea el anfitrión en la primera lectura; hasta
+  entonces `in`, las claves, borrarla, asignarla o congelar el objeto no la crean.
 
 No soportado o pendiente:
 - Módulos: `import defer`, `import source` y los de texto o bytes. Un módulo vive tanto como el runtime.

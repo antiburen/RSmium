@@ -60,6 +60,15 @@ impl CollData {
     fn new(root: NodeId, kind: CollKind) -> Box<Self> {
         Box::new(CollData { root, kind, cache: RefCell::default(), cursor: Cell::default(), count: Cell::default() })
     }
+    /// La misma lista de hijos sobre `n`, sin lo ya calculado, y su interfaz (ver `transplant.rs`).
+    pub(crate) fn moved(&self, n: NodeId) -> Option<(ObjData, &'static str)> {
+        let class = match self.kind {
+            CollKind::Children => "HTMLCollection",
+            CollKind::ChildNodes => "NodeList",
+            _ => return None,
+        };
+        Some((ObjData::Collection(CollData::new(n, self.kind.clone())), class))
+    }
     /// Las que se leen de los hermanos: si cuentan solo elementos.
     fn siblings(&self) -> Option<bool> {
         match self.kind {
@@ -352,6 +361,7 @@ pub(crate) fn cached_collection(cx: &Cx, rt: &mut Runtime, root: NodeId, key: &s
 
 pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
     Cls::new(cx, "NodeList")
+        .movable()
         .getter("length", |cx, rt, call| {
             let d = this_data(cx, rt, call)?;
             Ok(Value::number(length(cx, d) as f64))
@@ -371,6 +381,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         )
         .obj(rt, reg);
     let coll = Cls::new(cx, "HTMLCollection")
+        .movable()
         .getter("length", |cx, rt, call| {
             let d = this_data(cx, rt, call)?;
             Ok(Value::number(length(cx, d) as f64))
@@ -562,7 +573,7 @@ pub(crate) fn install(rt: &mut Runtime) -> Result<(), rsm_js::JsError> {
         "(() => { const A = Array.prototype, d = (o, k, v) => Object.defineProperty(o, k, { value: v, writable: true, configurable: true, enumerable: typeof k === 'string' });\
          for (const C of [NodeList, RadioNodeList]) { const p = C.prototype; d(p, 'forEach', A.forEach); d(p, 'entries', A.entries); d(p, 'keys', A.keys); d(p, 'values', A.values); d(p, Symbol.iterator, A.values); }\
          for (const C of [HTMLCollection, typeof DOMRectList === 'function' && DOMRectList].filter(Boolean)) d(C.prototype, Symbol.iterator, A.values); })()",
-        "colecciones",
+        "rsm:colecciones",
     )?;
     Ok(())
 }

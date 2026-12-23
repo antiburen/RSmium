@@ -63,7 +63,7 @@ ast: Func.is_async: bool
 ast: Func.is_decl: bool
 ast: Func.is_gen: bool
 ast: Func.kind: FuncKind
-ast: Func.lazy: Option<Box<LazyFunc>>,
+ast: Func.lazy: Option<Box<LazyFunc>>
 ast: Func.length: u32
 ast: Func.name: Option<Name>
 ast: Func.params: Box<[N]>
@@ -271,7 +271,7 @@ lexer: Lexer.module: bool
 lexer: Lexer.names: Names
 lexer: Lexer.pos: usize
 lexer: Lexer.src: &'a [u16]
-lexer: Names.list: Vec<Arc<[u16]>>, map: HashMap<Arc<[u16]>, Name>,
+lexer: Names.list: Vec<Arc<[u16]>>
 lexer: SynErr.msg: String
 lexer: SynErr.pos: u32
 lexer: SynErr.too_deep: bool
@@ -332,7 +332,7 @@ mod parser
 mod regexp
 parser: EvalCtx.new_target: bool
 parser: EvalCtx.no_arguments: bool
-parser: EvalCtx.private: Vec<Vec<u16>>,
+parser: EvalCtx.private: Vec<Vec<u16>>
 parser: EvalCtx.super_call: bool
 parser: EvalCtx.super_prop: bool
 parser: Goal::Eval(EvalCtx)

@@ -314,6 +314,9 @@ pub enum Event {
     Timer(TimerId),
     /// Despertado desde otro hilo con [`super::EventLoopProxy::wake`].
     Wake,
+    /// Datos que envio otro proceso del usuario con [`super::send_to_loop`] a un bucle que
+    /// escucha ([`super::EventLoop::listen`]). Vienen de fuera: se validan antes de usarlos.
+    Message(Vec<u8>),
 }
 
 /// Intervalo minimo de temporizador.

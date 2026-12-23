@@ -22,7 +22,7 @@ pub use types::*;
 pub use wire::{Bytes, DecodeError};
 
 /// Version del protocolo; ambos extremos deben coincidir.
-pub const PROTOCOL_VERSION: u16 = 42;
+pub const PROTOCOL_VERSION: u16 = 47;
 
 /// Codigo de salida de un renderer al que llego del navegador un mensaje que no puede leer: esta
 /// base mas la etiqueta del mensaje (0 si no se llega a leer). Ver
@@ -94,6 +94,9 @@ pub mod limits {
     /// Zonas que tapan un marco; si hay mas, el renderer las une.
     pub const MAX_FRAME_COVERS: usize = 32;
     pub const MAX_FRAME_NAME: usize = 1024;
+    /// `name` con que se crea un marco (su `window.name`): los reproductores incrustados pasan
+    /// en el su configuracion. Por encima de [`MAX_FRAME_NAME`] no sirve de destino.
+    pub const MAX_WINDOW_NAME: usize = 64 << 10;
     /// `marginwidth` y `marginheight` de un marco, en px CSS.
     pub const MAX_FRAME_MARGIN: u32 = 10_000;
     /// Bytes del atributo `allow` de un marco.
@@ -102,8 +105,18 @@ pub mod limits {
     pub const MAX_ORIGIN: usize = 2048;
     /// Bytes del atributo `srcdoc`.
     pub const MAX_SRCDOC: usize = 4 << 20;
-    /// Bytes de un `postMessage` entre ventanas, ya serializado.
+    /// Trozo de un mensaje de ventana, puerto, `BroadcastChannel` o WebSocket que viaja en un
+    /// mensaje del protocolo.
     pub const MAX_MESSAGE: usize = 4 << 20;
+    /// Bytes de un `postMessage` entre ventanas o puertos, ya serializado: el mismo tope que entre
+    /// workers. El que supera [`MAX_MESSAGE`] va en trozos (`MessagePart`).
+    pub const MAX_WINDOW_MESSAGE: usize = 128 << 20;
+    /// Control de flujo de esos mensajes: mientras un renderer tenga mandados sin que el navegador
+    /// los haya sacado de su cola tantos bytes o tantos mensajes, los siguientes esperan en el.
+    pub const MESSAGE_WINDOW_BYTES: usize = 16 << 20;
+    pub const MESSAGE_WINDOW_COUNT: usize = 1024;
+    /// Lo que cuenta cada mensaje en esa ventana, ademas de sus bytes.
+    pub const MESSAGE_COST: usize = 128;
     /// Puertos que puede llevar.
     pub const MAX_MESSAGE_PORTS: usize = 64;
     /// Mensaje de WebGL entre renderer, navegador y proceso de GPU (ver `rsm_webgl::gl::remote`).
@@ -112,8 +125,16 @@ pub mod limits {
     pub const MAX_IDB_CHUNK: usize = 4 << 20;
     /// Trozo maximo de la corriente de Cache Storage.
     pub const MAX_CACHE_CHUNK: usize = 4 << 20;
-    /// Bytes de un mensaje de WebSocket (texto o binario) entre el navegador y el renderer.
-    pub const MAX_WS_MESSAGE: usize = 4 << 20;
+    /// Bytes de un mensaje de WebSocket que recibe la pagina; entre el navegador y el renderer va
+    /// en trozos de [`MAX_MESSAGE`] (`WsPart`).
+    pub const MAX_WS_MESSAGE: usize = 128 << 20;
+    /// Envios anunciados (`BodyLater`) sin sus datos como mucho por proceso. Cada uno son dos
+    /// mensajes: con los de la ventana quedan por debajo de los que el navegador deja sin atender
+    /// a un renderer antes de darlo por inundacion (4 096).
+    pub const MAX_ANNOUNCED: usize = 1 << 10;
+    /// Bytes de un mensaje de WebSocket que envia la pagina: lo que puede tener pendiente
+    /// (`bufferedAmount`), para que ninguno que se admita se quede sin mandar.
+    pub const MAX_WS_SEND: usize = 8 << 20;
     /// Bytes del motivo de un cierre de WebSocket: lo que cabe en una trama de control.
     pub const MAX_WS_REASON: usize = 123;
     /// Subprotocolos que puede pedir una conexion.

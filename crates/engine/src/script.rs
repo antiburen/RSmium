@@ -57,6 +57,8 @@ pub(crate) struct Queue {
     /// Con el worker que la pidio (0: el documento).
     pub fetches: Vec<(u64, w::FetchRequest, u32)>,
     pub aborts: Vec<u64>,
+    /// Bytes consumidos de cuerpos de `fetch()` ([`w::Host::net_read`]), por peticion.
+    pub reads: Vec<(w::RequestId, usize)>,
     /// Ordenes de WebSocket, en orden.
     pub ws: Vec<WsOp>,
     pub navigations: Vec<w::NavigationRequest>,
@@ -68,7 +70,8 @@ pub(crate) struct Queue {
     /// Lo que la Navigation API pide al historial, en orden.
     pub history_commands: Vec<w::HistoryCommand>,
     pub go: Vec<i32>,
-    /// Mensajes a otras ventanas y sus puertos, en orden.
+    /// Mensajes a otras ventanas y sus puertos, en orden. No se descartan y no tienen tope: son
+    /// memoria del renderer como los datos que envian, y el que se pasa se cierra a la vista.
     pub messages: Vec<Outgoing>,
     /// IndexedDB: (contexto, bytes). No se descartan: sin ellos las transacciones no acaban.
     pub idb: Vec<(u32, Vec<u8>)>,
@@ -79,8 +82,6 @@ pub(crate) struct Queue {
     pub coord: Vec<(u32, w::CoordOp)>,
     /// Peticiones de claves de acceso.
     pub credentials: Vec<w::credentials::CredentialsOp>,
-    /// Bytes que suman.
-    queued: usize,
     /// Navegaciones de otras ventanas: (destino, URL, reemplaza, con gesto).
     pub window_navs: Vec<(w::WindowRef, String, bool, bool)>,
     pub title: Option<String>,
@@ -89,6 +90,8 @@ pub(crate) struct Queue {
     pub fullscreen: Vec<(u32, bool)>,
     /// Marcos cuyo elemento salio de la pantalla completa.
     pub frame_exits: Vec<u32>,
+    /// Marcos del agente cuyo elemento salio del documento.
+    pub frames_removed: Vec<u32>,
     /// Bloqueo del puntero: (numero de peticion, pedirlo, sin aceleracion).
     pub pointer_lock: Vec<(u32, bool, bool)>,
     /// Elementos insertados, o cuyo recurso cambio.
@@ -149,14 +152,6 @@ impl Queue {
             self.clipboard.push(op);
         }
         room
-    }
-
-    /// Guarda un mensaje saliente. Un script que escribe sin parar no acumula memoria aqui.
-    fn message(&mut self, bytes: usize, m: Outgoing) {
-        if self.messages.len() < MAX_QUEUED && self.queued + bytes <= 2 * crate::limits::MAX_MESSAGE {
-            self.queued += bytes;
-            self.messages.push(m);
-        }
     }
 }
 
@@ -233,7 +228,8 @@ pub(crate) struct Script {
 impl Script {
     /// Crea la ventana, que se queda con el parser. `doc` es (URL, tipo, codificacion) del
     /// documento; `clock`, el origen de su reloj y el adelanto actual, y `env`, con que despertar
-    /// al motor y sus fuentes. Falla si el motor JS no arranca.
+    /// al motor, sus fuentes y, si comparte runtime con otros documentos, su agente y su pagina.
+    /// Falla si el motor JS no arranca.
     pub fn new(
         o: &ScriptOptions,
         parser: Parser,
@@ -241,9 +237,9 @@ impl Script {
         csp: Vec<String>,
         clock: (Instant, DocTime),
         frame: Option<&host::FrameOptions>,
-        env: (host::Waker, std::sync::Arc<rsm_text::FontDb>),
+        env: (host::Waker, std::sync::Arc<rsm_text::FontDb>, Option<(&mut w::Agent, u32)>),
     ) -> Result<Script, String> {
-        let ((url, content_type, charset), (start, time), (waker, fonts)) = (doc, clock, env);
+        let ((url, content_type, charset), (start, time), (waker, fonts, agent)) = (doc, clock, env);
         let loan: Loan<View> = Rc::default();
         let q: Rc<RefCell<Queue>> = Rc::default();
         // El reloj de la pagina cuenta desde que se pidio el documento: lo que tardo la respuesta ya
@@ -285,7 +281,16 @@ impl Script {
             canvas_noise: o.canvas_noise,
             pdf_viewer: o.pdf_viewer,
         };
-        let mut window = w::Window::with_parser(Box::new(bridge), options, parser)?;
+        let bridge: Box<dyn w::Host> = Box::new(bridge);
+        // En el runtime de su agente, si lo tiene y cabe; si no, con uno suyo.
+        let made = match agent {
+            Some((agent, page)) => w::Window::new_in(agent, page, bridge, options.clone(), parser)?,
+            None => Err((bridge, parser)),
+        };
+        let mut window = match made {
+            Ok(window) => window,
+            Err((bridge, parser)) => w::Window::with_parser(bridge, options, parser)?,
+        };
         let zone: Vec<(i64, i32)> = o.time_zone.iter().map(|c| (c.from_ms, c.offset_min)).collect();
         window.set_timezone(&zone);
         Ok(Script { window, loan, q, clock })
@@ -403,9 +408,6 @@ impl w::ThreadServices for Threads {
     fn decode_image(&self, bytes: &[u8]) -> Option<w::Bitmap> {
         crate::canvas2d::decode(bytes)
     }
-    fn webgl_supported(&self) -> bool {
-        self.gl.as_ref().is_some_and(|g| g.supported())
-    }
     fn webgl_backend(&self) -> Option<Box<dyn w::WebGlBackend>> {
         self.gl.as_ref()?.backend()
     }
@@ -514,6 +516,48 @@ impl Bridge {
         Some(SvgOuter { root, offset: (bl + pl, bt + pt), size })
     }
 
+    /// De las coordenadas de `node`, que esta dentro de un `<svg>`, a las de la ventana: (`getCTM`,
+    /// `getScreenCTM`).
+    fn svg_transforms(v: &View, doc: &Document, node: NodeId) -> Option<(rsm_gfx::Transform, rsm_gfx::Transform)> {
+        let o = Bridge::svg_outer(v, doc, node)?;
+        let shaper = v.shared.shaper();
+        let (near, outer) = crate::svg::ctm(doc, Some((&v.styles, &v.svg_hidden.1)), &shaper, node, o.size)?;
+        let [a, b, c, d, e, f] = v.layout.client_transform(o.root)?;
+        let screen = rsm_gfx::Transform::new(a, b, c, d, e, f).pre(&rsm_gfx::Transform::translate(o.offset.0, o.offset.1)).pre(&outer);
+        Some((near, screen))
+    }
+
+    /// Caja en la ventana de un elemento de dentro de un `<svg>`, que no tiene caja de maquetado:
+    /// la de su geometria ya transformada. `None` si no es uno o no se dibuja.
+    fn svg_client_rect(v: &View, doc: &Document, node: NodeId) -> Option<rsm_layout::Rect> {
+        let svg = |n: NodeId| doc.element(n).filter(|e| e.namespace == rsm_dom::Namespace::Svg);
+        let parent = |n: &NodeId| doc.get(*n).and_then(|x| x.parent()).filter(|p| svg(*p).is_some());
+        svg(node)?;
+        parent(&node)?;
+        let apart = |n: NodeId| {
+            let Some(e) = svg(n) else { return true };
+            let name = e.name.as_str();
+            matches!(
+                &*name,
+                "defs" | "symbol" | "clipPath" | "mask" | "marker" | "pattern" | "linearGradient" | "radialGradient" | "filter" | "title" | "desc" | "metadata"
+            ) || e.attr("display").is_some_and(|d| d.trim() == "none")
+                || v.styles.style(n).is_some_and(|s| s.layout.display == rsm_css::values::Display::None)
+        };
+        if std::iter::successors(Some(node), parent).any(apart) {
+            return None;
+        }
+        let o = Bridge::svg_outer(v, doc, node)?;
+        let shaper = v.shared.shaper();
+        // Sin nada que dibujar (un `<g>` vacio), un punto en el origen.
+        let b = crate::svg::geometry(doc, Some((&v.styles, &v.svg_hidden.1)), &shaper, node, o.size, None, Some(&v.shared))?.bbox.unwrap_or_default();
+        let screen = Bridge::svg_transforms(v, doc, node)?.1;
+        let corners = [(b.x, b.y), (b.x + b.w, b.y), (b.x, b.y + b.h), (b.x + b.w, b.y + b.h)].map(|(x, y)| screen.apply(rsm_gfx::Point::new(x, y)));
+        let (xs, ys) = (corners.map(|p| p.x), corners.map(|p| p.y));
+        let low = |a: [f32; 4]| a.into_iter().fold(f32::MAX, f32::min);
+        let high = |a: [f32; 4]| a.into_iter().fold(f32::MIN, f32::max);
+        Some(rsm_layout::Rect::new(low(xs), low(ys), high(xs) - low(xs), high(ys) - low(ys)))
+    }
+
     /// `scrollTo` (a una posicion) y `scrollBy` (con direccion), con su `scroll-snap`.
     fn scroll(&mut self, doc: &Document, node: Option<NodeId>, to: (f64, f64), behavior: w::ScrollBehavior, relative: bool) {
         let Some(n) = node.or(doc.document_element()) else { return };
@@ -595,7 +639,10 @@ impl w::Host for Bridge {
         })
     }
     fn client_rects(&mut self, doc: &Document, node: NodeId) -> Vec<w::Rect> {
-        self.fresh(doc, Vec::new(), |v| v.layout.client_rects(node).into_iter().map(rect).collect())
+        self.fresh(doc, Vec::new(), |v| match Bridge::svg_client_rect(v, doc, node) {
+            Some(r) => vec![rect(r)],
+            None => v.layout.client_rects(node).into_iter().map(rect).collect(),
+        })
     }
     fn range_rects(&mut self, doc: &Document, start: (NodeId, u32), end: (NodeId, u32)) -> Vec<w::Rect> {
         self.fresh(doc, Vec::new(), |v| {
@@ -715,6 +762,7 @@ impl w::Host for Bridge {
                 "center" => Align::Center,
                 "end" => Align::End,
                 "nearest" => Align::Nearest,
+                "center-if-needed" => Align::CenterIfNeeded,
                 _ => Align::Start,
             };
             q.reveal.push((node, to));
@@ -723,11 +771,21 @@ impl w::Host for Bridge {
     fn element_from_point(&mut self, doc: &Document, x: f64, y: f64) -> Option<NodeId> {
         self.fresh(doc, None, |v| v.hit_test(doc, x as f32, y as f32).map(|h| h.element))
     }
+    fn modify_selection(&mut self, doc: &Document, selection: [(NodeId, u32); 2], extend: bool, forward: bool, unit: w::Granularity) -> Option<(NodeId, u32)> {
+        self.fresh(doc, None, |v| v.modify_selection(doc, selection[0], selection[1], extend, forward, unit))
+    }
+    fn caret_from_point(&mut self, doc: &Document, x: f64, y: f64) -> Option<(NodeId, u32, Option<w::Rect>)> {
+        self.fresh(doc, None, |v| {
+            let (node, offset, rect) = v.caret_from_point(doc, x as f32, y as f32)?;
+            let rect = rect.map(|r| w::Rect { x: f64::from(r.x), y: f64::from(r.y), width: 0.0, height: f64::from(r.h) });
+            Some((node, offset, rect))
+        })
+    }
     fn svg_geometry(&mut self, doc: &Document, node: NodeId, at: Option<f64>) -> Option<w::SvgGeometry> {
         self.fresh(doc, None, |v| {
             let vp = Bridge::svg_outer(v, doc, node).map_or((0.0, 0.0), |o| o.size);
             let shaper = v.shared.shaper();
-            let g = crate::svg::geometry(doc, Some((&v.styles, &v.svg_hidden.1)), &shaper, node, vp, at.map(|a| a as f32))?;
+            let g = crate::svg::geometry(doc, Some((&v.styles, &v.svg_hidden.1)), &shaper, node, vp, at.map(|a| a as f32), Some(&v.shared))?;
             let r = |b: rsm_gfx::Rect| w::Rect { x: f64::from(b.x), y: f64::from(b.y), width: f64::from(b.w), height: f64::from(b.h) };
             Some(w::SvgGeometry { bbox: g.bbox.map(r), length: f64::from(g.length), point: g.point.map(|p| (f64::from(p.x), f64::from(p.y))) })
         })
@@ -753,12 +811,8 @@ impl w::Host for Bridge {
     }
     fn svg_ctm(&mut self, doc: &Document, node: NodeId) -> Option<(w::Matrix2d, w::Matrix2d)> {
         self.fresh(doc, None, |v| {
-            let o = Bridge::svg_outer(v, doc, node)?;
             v.styles.style(node)?;
-            let shaper = v.shared.shaper();
-            let (near, outer) = crate::svg::ctm(doc, Some((&v.styles, &v.svg_hidden.1)), &shaper, node, o.size)?;
-            let [a, b, c, d, e, f] = v.layout.client_transform(o.root)?;
-            let screen = rsm_gfx::Transform::new(a, b, c, d, e, f).pre(&rsm_gfx::Transform::translate(o.offset.0, o.offset.1)).pre(&outer);
+            let (near, screen) = Bridge::svg_transforms(v, doc, node)?;
             let m = |t: rsm_gfx::Transform| [t.a, t.b, t.c, t.d, t.e, t.f].map(f64::from);
             Some((m(near), m(screen)))
         })
@@ -784,23 +838,31 @@ impl w::Host for Bridge {
             })
         })
     }
-    fn intersection(&mut self, doc: &Document, target: NodeId, root: Option<NodeId>, margin: [f64; 4]) -> Option<w::Intersection> {
+    fn intersection(&mut self, doc: &Document, target: NodeId, root: Option<NodeId>, margin: w::RootMargin) -> Option<w::Intersection> {
         // La raiz implicita es el viewport sin sus barras: lo que mide `clientWidth` en la raiz.
         let page = root.is_none().then(|| self.scroll_metrics(doc, None));
         self.fresh(doc, None, |v| {
-            let b = v.layout.bounding_client_rect(target)?;
-            let r = match root {
-                Some(r) => v.layout.bounding_client_rect(r)?,
+            // Una forma de un `<svg>` no tiene caja: la recortan la de su `<svg>` y las de mas arriba.
+            let boxed = v.layout.has_box(target);
+            let host = if boxed { target } else { doc.ancestors(target).find(|&n| v.layout.has_box(n))? };
+            let b = v.layout.bounding_client_rect(target).or_else(|| Bridge::svg_client_rect(v, doc, target))?;
+            let base = match root {
+                Some(r) => v.layout.intersection_root_rect(r)?,
                 None => rsm_layout::Rect::new(0.0, 0.0, page?.client_width as f32, page?.client_height as f32),
             };
-            let m = margin.map(|x| if x.is_finite() { x as f32 } else { 0.0 });
-            let r = rsm_layout::Rect::new(r.x - m[3], r.y - m[0], (r.w + m[1] + m[3]).max(0.0), (r.h + m[0] + m[2]).max(0.0));
-            let (x0, y0) = (b.x.max(r.x), b.y.max(r.y));
-            let (x1, y1) = ((b.x + b.w).min(r.x + r.w), (b.y + b.h).min(r.y + r.h));
+            // Sin la raiz entre sus bloques contenedores no hay nada que comparar: todo a cero,
+            // como Chrome.
+            let Some(seen) = v.layout.clip_to_root(host, !boxed, root, b) else { return Some(w::Intersection::default()) };
+            let m = margin.resolve(f64::from(base.w), f64::from(base.h)).map(|x| if x.is_finite() { x as f32 } else { 0.0 });
+            let r = rsm_layout::Rect::new(base.x - m[3], base.y - m[0], (base.w + m[1] + m[3]).max(0.0), (base.h + m[0] + m[2]).max(0.0));
             // Tocarse por un borde tambien cuenta.
-            let hit = x1 >= x0 && y1 >= y0;
-            let i = if hit { rsm_layout::Rect::new(x0, y0, x1 - x0, y1 - y0) } else { rsm_layout::Rect::new(0.0, 0.0, 0.0, 0.0) };
-            Some(w::Intersection { bounding: rect(b), root_bounds: rect(r), intersection: rect(i), is_intersecting: hit })
+            let i = seen.and_then(|b| {
+                let (x0, y0) = (b.x.max(r.x), b.y.max(r.y));
+                let (x1, y1) = ((b.x + b.w).min(r.x + r.w), (b.y + b.h).min(r.y + r.h));
+                (x1 >= x0 && y1 >= y0).then(|| rsm_layout::Rect::new(x0, y0, x1 - x0, y1 - y0))
+            });
+            let shown = rect(i.unwrap_or_default());
+            Some(w::Intersection { bounding: rect(b), root_bounds: rect(r), intersection: shown, is_intersecting: i.is_some() })
         })
     }
     fn image_state(&mut self, doc: &Document, node: NodeId) -> w::ImageState {
@@ -813,7 +875,8 @@ impl w::Host for Bridge {
             });
         }
         let mut q = self.q.borrow_mut();
-        if q.images.len() < MAX_QUEUED && q.images.last() != Some(&(node, forced)) {
+        // Sin tope: la imagen que se quedara fuera no cargaria nunca.
+        if q.images.last() != Some(&(node, forced)) {
             q.images.push((node, forced));
         }
     }
@@ -934,6 +997,13 @@ impl w::Host for Bridge {
         q.fetches.push((id, request, worker));
         Some(id)
     }
+    fn net_read(&mut self, id: w::RequestId, bytes: usize) {
+        let mut q = self.q.borrow_mut();
+        match q.reads.iter_mut().find(|r| r.0 == id) {
+            Some(r) => r.1 = r.1.saturating_add(bytes),
+            None => q.reads.push((id, bytes)),
+        }
+    }
     fn abort_fetch(&mut self, id: w::RequestId) {
         let mut q = self.q.borrow_mut();
         let before = q.fetches.len();
@@ -955,15 +1025,9 @@ impl w::Host for Bridge {
         Some(id)
     }
     fn ws_send(&mut self, id: w::WsId, data: w::WsData) {
-        let mut q = self.q.borrow_mut();
-        let bytes = match &data {
-            w::WsData::Text(s) => s.len(),
-            w::WsData::Binary(b) => b.len(),
-        };
-        if q.ws.len() < MAX_QUEUED && q.queued + bytes <= 2 * crate::limits::MAX_MESSAGE.max(8 << 20) {
-            q.queued += bytes;
-            q.ws.push(WsOp::Send(id, data));
-        }
+        // Sin tope: `send` ya cierra la conexion a la vista si pasa de lo que puede tener
+        // pendiente, y lo admitido ya esta contado en `bufferedAmount`.
+        self.q.borrow_mut().ws.push(WsOp::Send(id, data));
     }
     fn ws_close(&mut self, id: w::WsId, code: Option<u16>, reason: &str) {
         self.q.borrow_mut().ws.push(WsOp::Close(id, code, reason.to_string()));
@@ -988,20 +1052,20 @@ impl w::Host for Bridge {
         }
     }
     fn post_message(&mut self, target: w::WindowRef, target_origin: &str, data: Vec<u8>, ports: Vec<(u64, u64)>) {
-        self.q.borrow_mut().message(data.len(), Outgoing::Window(target, target_origin.to_string(), data, ports));
+        self.q.borrow_mut().messages.push(Outgoing::Window(target, target_origin.to_string(), data, ports));
     }
     fn window_op(&mut self, op: w::WindowOp) {
         let mut q = self.q.borrow_mut();
         if matches!(op, w::WindowOp::Open { .. }) && q.navigations_first.is_none() {
             q.navigations_first = Some(q.navigations.len());
         }
-        q.message(0, Outgoing::Op(op));
+        q.messages.push(Outgoing::Op(op));
     }
     fn port_message(&mut self, port: u64, data: Vec<u8>, ports: Vec<(u64, u64)>) {
-        self.q.borrow_mut().message(data.len(), Outgoing::Port(port, data, ports));
+        self.q.borrow_mut().messages.push(Outgoing::Port(port, data, ports));
     }
     fn port_close(&mut self, port: u64) {
-        self.q.borrow_mut().message(0, Outgoing::Close(port));
+        self.q.borrow_mut().messages.push(Outgoing::Close(port));
     }
     fn idb_send(&mut self, ctx: u32, data: Vec<u8>) {
         self.q.borrow_mut().idb.push((ctx, data));
@@ -1020,14 +1084,15 @@ impl w::Host for Bridge {
     }
     fn history_update(&mut self, update: w::HistoryUpdate) {
         let mut q = self.q.borrow_mut();
-        // De una rafaga de cambios solo interesa el ultimo que no reemplaza y el estado final.
-        if update.replace
-            && let Some(last) = q.history.last_mut()
-        {
-            let (replace, scroll) = (last.replace, last.scroll || update.scroll);
-            *last = w::HistoryUpdate { replace, scroll, ..update };
-        } else if q.history.len() < 64 {
-            q.history.push(update);
+        // De una rafaga de cambios solo interesa el ultimo que no reemplaza y el estado final. Con
+        // la lista llena tambien se pisa el ultimo: la URL que queda es la del documento.
+        let full = q.history.len() >= 64;
+        match q.history.last_mut() {
+            Some(last) if update.replace || full => {
+                let (replace, scroll) = (last.replace, last.scroll || update.scroll);
+                *last = w::HistoryUpdate { replace, scroll, ..update };
+            }
+            _ => q.history.push(update),
         }
     }
     fn history_command(&mut self, command: w::HistoryCommand) {
@@ -1122,6 +1187,12 @@ impl w::Host for Bridge {
     fn pointer_locked(&mut self, _doc: &Document, target: Option<NodeId>) {
         self.view((), |v, _| v.ui.pointer_lock = target);
     }
+    fn frame_removed(&mut self, frame: u32) {
+        let mut q = self.q.borrow_mut();
+        if q.frames_removed.len() < MAX_QUEUED {
+            q.frames_removed.push(frame);
+        }
+    }
     fn frame_fullscreen_exit(&mut self, frame: u32) {
         let mut q = self.q.borrow_mut();
         if q.frame_exits.len() < MAX_QUEUED {
@@ -1186,9 +1257,6 @@ impl w::Host for Bridge {
     }
     fn canvas_backend(&mut self) -> Option<Box<dyn w::CanvasBackend>> {
         Some(Box::new(crate::canvas2d::GfxCanvas::new(self.kit()?)))
-    }
-    fn webgl_supported(&mut self) -> bool {
-        self.services(false, |s| s.webgl_supported())
     }
     fn webgl_backend(&mut self) -> Option<Box<dyn w::WebGlBackend>> {
         self.services(None, |s| s.webgl_backend())
@@ -1324,25 +1392,22 @@ impl w::Host for Bridge {
 
     fn node_inserted(&mut self, doc: &Document, node: NodeId) {
         self.view((), |v, _| v.node_inserted(doc, node));
-        let mut q = self.q.borrow_mut();
-        if q.resources.len() < MAX_QUEUED {
-            q.resources.push(node);
-        }
+        // Sin tope: el elemento que se quedara fuera no cargaria ni se ejecutaria nunca.
+        self.q.borrow_mut().resources.push(node);
     }
     fn node_removed(&mut self, doc: &Document, parent: NodeId, node: NodeId, prev: Option<NodeId>, next: Option<NodeId>) {
         self.view((), |v, _| v.node_removed(doc, parent, node, prev, next));
         let mut q = self.q.borrow_mut();
         q.removed = true;
-        if q.texts.len() < MAX_QUEUED {
-            q.texts.push(parent);
-        }
+        q.texts.push(parent);
     }
     fn attribute_changed(&mut self, doc: &Document, node: NodeId, name: &str, old: Option<&str>) {
         if name.is_empty() {
             // Cambio de estado de un control (valor, marca, opcion elegida).
             self.view((), |v, _| v.control_changed(doc, node));
             let mut q = self.q.borrow_mut();
-            if q.controls.len() < MAX_QUEUED && q.controls.last() != Some(&node) {
+            // Sin tope: el que se quedara fuera ensenaria (y mandaria al teclear) su valor viejo.
+            if q.controls.last() != Some(&node) {
                 q.controls.push(node);
             }
             return;
@@ -1350,15 +1415,12 @@ impl w::Host for Bridge {
         if name == "src" || name == "srcdoc" {
             let mut q = self.q.borrow_mut();
             let e = (node, name == "srcdoc");
-            if q.sources_set.len() < MAX_QUEUED && q.sources_set.last() != Some(&e) && doc.element(node).is_some_and(crate::frames::is_frame) {
+            if q.sources_set.last() != Some(&e) && doc.element(node).is_some_and(crate::frames::is_frame) {
                 q.sources_set.push(e);
             }
         }
         if name == "style" {
-            let mut q = self.q.borrow_mut();
-            if q.style_attrs.len() < MAX_QUEUED {
-                q.style_attrs.push(node);
-            }
+            self.q.borrow_mut().style_attrs.push(node);
         }
         self.view((), |v, _| v.attribute_changed(doc, node, name, old));
     }
@@ -1372,18 +1434,15 @@ impl w::Host for Bridge {
     fn text_changed(&mut self, doc: &Document, parent: NodeId) {
         self.view((), |v, _| v.text_changed(doc, parent));
         let mut q = self.q.borrow_mut();
-        if q.texts.len() < MAX_QUEUED && q.texts.last() != Some(&parent) {
+        if q.texts.last() != Some(&parent) {
             q.texts.push(parent);
         }
     }
     fn resource_element_changed(&mut self, doc: &Document, node: NodeId) {
-        if doc.element(node).is_some_and(|e| e.is_html("style")) {
+        if doc.element(node).is_some_and(|e| e.is_style()) {
             self.view((), |v, _| v.style_changed(doc, node));
         }
-        let mut q = self.q.borrow_mut();
-        if q.resources.len() < MAX_QUEUED {
-            q.resources.push(node);
-        }
+        self.q.borrow_mut().resources.push(node);
     }
 }
 
@@ -1431,6 +1490,13 @@ fn key_names(key: Key, vk: u16, shift: bool) -> (String, String, u32) {
             0x12 => named("Alt", "AltLeft", 18),
             0x5b | 0x5c => named("Meta", "MetaLeft", 91),
             0x14 => named("CapsLock", "CapsLock", 20),
+            0xad => named("AudioVolumeMute", "AudioVolumeMute", 173),
+            0xae => named("AudioVolumeDown", "AudioVolumeDown", 174),
+            0xaf => named("AudioVolumeUp", "AudioVolumeUp", 175),
+            0xb0 => named("MediaTrackNext", "MediaTrackNext", 176),
+            0xb1 => named("MediaTrackPrevious", "MediaTrackPrevious", 177),
+            0xb2 => named("MediaStop", "MediaStop", 178),
+            0xb3 => named("MediaPlayPause", "MediaPlayPause", 179),
             0x2d => named("Insert", "Insert", 45),
             0xba => named(if shift { ":" } else { ";" }, "Semicolon", 186),
             0xbb => named(if shift { "+" } else { "=" }, "Equal", 187),
@@ -1478,6 +1544,11 @@ pub(crate) fn trusted(e: &DomEvent, m: host::Modifiers, left: bool) -> w::Truste
     match e {
         DomEvent::Mouse { kind, x, y, button, clicks } => {
             let data = mouse(*x, *y, *button, *clicks, None);
+            let mut data = data;
+            // Al moverse sin boton pulsado no hay boton (`which` 0; `PointerEvent.button` -1).
+            if *kind == "pointermove" || (*kind == "mousemove" && !left) {
+                data.button = -1;
+            }
             if matches!(*kind, "click" | "auxclick" | "contextmenu") || kind.starts_with("pointer") {
                 T::Pointer {
                     kind: (*kind).into(),
@@ -1493,9 +1564,21 @@ pub(crate) fn trusted(e: &DomEvent, m: host::Modifiers, left: bool) -> w::Truste
                 T::Mouse { kind: (*kind).into(), data }
             }
         }
-        DomEvent::Hover { kind, x, y, related } => T::Mouse { kind: (*kind).into(), data: mouse(*x, *y, 0, 0, *related) },
+        DomEvent::Hover { kind, x, y, related } => {
+            let mut data = mouse(*x, *y, 0, 0, *related);
+            if kind.starts_with("pointer") {
+                data.button = -1;
+                let pressure = if left { 0.5 } else { 0.0 };
+                let kind = (*kind).into();
+                return T::Pointer { kind, data, pointer_id: 1, pointer_type: "mouse".into(), width: 1.0, height: 1.0, pressure, is_primary: true };
+            }
+            data.button = if left { 0 } else { -1 };
+            T::Mouse { kind: (*kind).into(), data }
+        }
         DomEvent::Wheel { x, y, dx, dy } => {
-            T::Wheel { data: mouse(*x, *y, 0, 0, None), delta_x: f64::from(*dx), delta_y: f64::from(*dy), delta_z: 0.0, delta_mode: 0 }
+            let mut data = mouse(*x, *y, 0, 0, None);
+            data.button = -1;
+            T::Wheel { data, delta_x: f64::from(*dx), delta_y: f64::from(*dy), delta_z: 0.0, delta_mode: 0 }
         }
         DomEvent::Key { kind, key, vk } => {
             let (name, code, key_code) = key_names(*key, *vk, m.shift);
@@ -1573,6 +1656,7 @@ pub(crate) fn fetch_request(r: &w::FetchRequest) -> host::FetchRequest {
         },
         keepalive: r.keepalive,
         worker: 0,
+        paced: r.paced,
     }
 }
 
@@ -1637,6 +1721,7 @@ mod tests {
         assert_eq!(key_names(Key::Other, 0x31, true).0, "!");
         assert_eq!(key_names(Key::Other, 0xbf, false), ("/".into(), "Slash".into(), 191));
         assert_eq!(key_names(Key::Other, 0x07, false).0, "Unidentified");
+        assert_eq!(key_names(Key::Other, 0xb3, false), ("MediaPlayPause".into(), "MediaPlayPause".into(), 179));
     }
 
     #[test]

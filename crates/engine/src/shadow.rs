@@ -2,7 +2,7 @@
 //! hojas adoptadas (`adoptedStyleSheets`) se entregan al motor de estilos por raiz.
 
 use rsm_css::{ParseOptions, StyleSheet};
-use rsm_dom::{Document, Namespace, NodeId};
+use rsm_dom::{Document, NodeId};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -11,8 +11,8 @@ const MAX_CACHED_SHEETS: usize = 512;
 /// Bytes de texto de hojas recordados como maximo.
 const MAX_CACHED_BYTES: usize = 8 << 20;
 
-/// Hojas de una raiz de sombra.
-pub(crate) type RootSheets = (NodeId, Vec<Rc<StyleSheet>>);
+/// Hojas de una raiz de sombra y, por hoja, la raiz de sus `@scope` sin inicio.
+pub(crate) type RootSheets = (NodeId, Vec<Rc<StyleSheet>>, Vec<Option<NodeId>>);
 
 #[derive(Default)]
 pub(crate) struct ShadowSheets {
@@ -50,12 +50,15 @@ impl ShadowSheets {
         let quirks = doc.quirks_mode == rsm_dom::QuirksMode::Quirks;
         let mut out = Vec::new();
         for root in doc.shadow_roots().collect::<Vec<_>>() {
-            let mut sheets = Vec::new();
+            let (mut sheets, mut scope_roots) = (Vec::new(), Vec::new());
             for n in doc.descendants(root) {
                 let Some(e) = doc.element(n) else { continue };
                 // En orden de arbol, como los `<style>`: decide la cascada entre ellas.
-                sheets.extend(linked.get(&n).cloned());
-                if e.namespace != Namespace::Html || !e.is_html("style") {
+                if let Some(sheet) = linked.get(&n) {
+                    sheets.push(sheet.clone());
+                    scope_roots.push(rsm_css::implicit_scope_root(doc, n));
+                }
+                if !e.is_style() {
                     continue;
                 }
                 let css = e.attr("type").is_none_or(|t| matches!(&*t.trim().to_ascii_lowercase(), "" | "text/css"));
@@ -67,9 +70,12 @@ impl ShadowSheets {
                     continue;
                 }
                 sheets.push(self.parse(&text, base, quirks, e.attr("media")));
+                scope_roots.push(rsm_css::implicit_scope_root(doc, n));
             }
             sheets.extend(adopted(doc, root));
-            out.push((root, sheets));
+            // En las adoptadas, el anfitrion.
+            scope_roots.resize(sheets.len(), doc.shadow_host(root));
+            out.push((root, sheets, scope_roots));
         }
         Some((out, adopted(doc, doc.root())))
     }

@@ -22,11 +22,11 @@
 
 use crate::host::{ConsoleLevel, Host};
 use crate::obj::ObjData;
+use rsm_dom::FastMap;
 use rsm_dom::{Document, NodeData, NodeId};
 use rsm_html::Parser;
 use rsm_js::{ClassId, ErrorType, HostResult, Rooted, Runtime, Value};
 use std::cell::{Cell, OnceCell, Ref, RefCell, RefMut};
-use std::collections::HashMap;
 use std::rc::Rc;
 
 /// Resultado de las operaciones internas: `Err` lleva el valor JS lanzado.
@@ -103,10 +103,20 @@ pub struct Slab {
     pub items: Vec<Option<(u32, ObjData)>>,
     free: Vec<u32>,
     serial: u32,
+    /// Solo en depuracion: eventos soltados a mitad de tarea. Buscar uno es haber guardado su id
+    /// sin enraizar el objeto.
+    #[cfg(debug_assertions)]
+    early_events: std::collections::HashSet<u64>,
 }
 impl Slab {
     fn new() -> Slab {
-        Slab { items: Vec::new(), free: Vec::new(), serial: 0 }
+        Slab {
+            items: Vec::new(),
+            free: Vec::new(),
+            serial: 0,
+            #[cfg(debug_assertions)]
+            early_events: Default::default(),
+        }
     }
     pub fn insert(&mut self, d: ObjData) -> u64 {
         self.serial = self.serial.wrapping_add(1) & 0x00FF_FFFF;
@@ -121,9 +131,14 @@ impl Slab {
                 (self.items.len() - 1) as u32
             }
         };
-        pack(TAG_OBJ, s, i)
+        let data = pack(TAG_OBJ, s, i);
+        #[cfg(debug_assertions)]
+        self.early_events.remove(&data);
+        data
     }
     pub fn get(&self, data: u64) -> Option<&ObjData> {
+        #[cfg(debug_assertions)]
+        debug_assert!(!self.early_events.contains(&data), "evento sin enraizar: su dato ya se solto");
         let (t, s, i) = unpack(data);
         match self.items.get(i as usize) {
             Some(Some((ss, d))) if t == TAG_OBJ && *ss == s => Some(d),
@@ -131,6 +146,8 @@ impl Slab {
         }
     }
     pub fn get_mut(&mut self, data: u64) -> Option<&mut ObjData> {
+        #[cfg(debug_assertions)]
+        debug_assert!(!self.early_events.contains(&data), "evento sin enraizar: su dato ya se solto");
         let (t, s, i) = unpack(data);
         match self.items.get_mut(i as usize) {
             Some(Some((ss, d))) if t == TAG_OBJ && *ss == s => Some(d),
@@ -153,6 +170,53 @@ impl Slab {
     }
 }
 
+/// Si el dato de un objeto muerto es solo dato, sin nada que hacer al soltarlo: puede irse en
+/// mitad de una tarea. Lo demas lo suelta [`Cx::collect`] entre tareas. Sin `_`: cada variante
+/// nueva obliga a decidir.
+fn pure_data(d: &ObjData) -> bool {
+    use ObjData as O;
+    match d {
+        O::DomException { .. }
+        | O::NodeList(_)
+        | O::Collection(_)
+        | O::TokenList { .. }
+        | O::Dataset(_)
+        | O::Attributes(_)
+        | O::Attr(_)
+        | O::Event(_)
+        | O::Blob(_)
+        | O::Url(_)
+        | O::Origin(_)
+        | O::Params(_)
+        | O::FormData(_)
+        | O::Headers(_)
+        | O::TextCodec(_)
+        | O::Storage(_)
+        | O::Validity(_)
+        | O::Rects(_)
+        | O::Path2D(_)
+        | O::Gradient(_)
+        | O::ImageData(..) => true,
+        O::Selection
+        | O::Range(_)
+        | O::MutationObserver(_)
+        | O::MutationRecord(_)
+        | O::Plain
+        | O::Abort(_)
+        | O::Port(_)
+        | O::Observer(_)
+        | O::Request(_)
+        | O::Response(_)
+        | O::Xhr(_)
+        | O::Ws(_)
+        | O::Reader(_)
+        | O::Mql(_)
+        | O::Bitmap(_)
+        | O::Offscreen(_)
+        | O::Area(_) => false,
+    }
+}
+
 /// Avisos de los finalizadores, que se atienden fuera del GC.
 #[derive(Default)]
 #[doc(hidden)] // interno de rsm-webapi
@@ -160,6 +224,8 @@ pub struct Finalized {
     pub wraps: Vec<u64>,
     pub keepers: Vec<u64>,
     pub objs: Vec<u64>,
+    /// De `objs`, los que ya se miraron y esperan a [`Cx::collect`].
+    pub late: Vec<u64>,
 }
 
 /// Oyente de eventos registrado (la funcion vive en JS).
@@ -182,27 +248,29 @@ pub struct State {
     pub wrap_serial: u32,
     pub keeper_serial: u32,
     /// Guardian (dato) -> raiz.
-    pub keeper_root: HashMap<u64, NodeId>,
+    pub keeper_root: FastMap<u64, NodeId>,
     /// Raiz -> (guardian, dato).
-    pub root_keeper: HashMap<NodeId, (Value, u64)>,
+    pub root_keeper: FastMap<NodeId, (Value, u64)>,
     pub pending_free: Vec<NodeId>,
     /// Nodos que un `MutationRecord` aun no envuelto mantiene vivos (cuenta).
-    pub pins: HashMap<NodeId, u32>,
+    pub pins: FastMap<NodeId, u32>,
+    /// Rutas de los despachos en curso: `composedPath()` ensena sus nodos aunque se hayan quitado.
+    pub(crate) routes: Vec<crate::events::Route>,
     pub objs: Slab,
     /// Contenido de `<template>` -> la plantilla.
-    pub template_of: HashMap<NodeId, NodeId>,
+    pub template_of: FastMap<NodeId, NodeId>,
     /// Objetivo (dato del objeto, 0 para la ventana) -> oyentes.
-    pub listeners: HashMap<u64, Vec<Listener>>,
+    pub listeners: FastMap<u64, Vec<Listener>>,
     pub listener_serial: u64,
     /// Entradas en la capa superior hasta ahora (dialogos modales y popovers).
     pub layer_entries: u32,
-    pub node_extra: HashMap<NodeId, crate::obj::NodeExtra>,
+    pub node_extra: FastMap<NodeId, crate::obj::NodeExtra>,
     /// Documentos secundarios (DOMParser, createHTMLDocument...): datos propios.
-    pub docs: HashMap<NodeId, crate::obj::DocInfo>,
+    pub docs: FastMap<NodeId, crate::obj::DocInfo>,
     /// Documentos secundarios abiertos con `write`/`open`: lo escrito y los bytes ya analizados.
-    pub written: HashMap<NodeId, (String, usize)>,
+    pub written: FastMap<NodeId, (String, usize)>,
     /// Documento propietario de raices separadas que no son del principal.
-    pub owner_doc: HashMap<NodeId, NodeId>,
+    pub owner_doc: FastMap<NodeId, NodeId>,
 }
 
 impl State {
@@ -220,7 +288,7 @@ pub struct Helpers {
     pub nobj: Rooted,
     pub terminate: Value,
     pub trampoline: Rooted,
-    pub misc: RefCell<HashMap<&'static str, Rooted>>,
+    pub misc: RefCell<FastMap<&'static str, Rooted>>,
 }
 
 #[doc(hidden)] // interno de rsm-webapi
@@ -245,6 +313,12 @@ pub struct Cx {
     pub realm: Cell<Option<rsm_js::RealmId>>,
     /// Documentos iniciales `about:blank` de sus marcos y, si esta ventana es uno, quien la contiene.
     pub blank: crate::blank::Blank,
+    /// El agente del que forma parte este documento y su pagina (ver `agent`).
+    pub agent: crate::agent::AgentLink,
+    /// El documento se retiro: nada suyo vuelve a correr ni a salir.
+    pub dead: Cell<bool>,
+    /// El `Host` de un documento apartado, por si vuelve para sus oyentes de salida.
+    pub parked: RefCell<Option<Rc<RefCell<Box<dyn Host>>>>>,
     /// Estado de las otras ventanas que ve esta; lo maneja `rsm-webapi-frames`.
     pub frames: RefCell<Option<Box<dyn std::any::Any>>>,
     pub idb: crate::areas::IdbState,
@@ -269,19 +343,20 @@ impl Cx {
                 wraps: Vec::new(),
                 wrap_serial: 0,
                 keeper_serial: 0,
-                keeper_root: HashMap::new(),
-                root_keeper: HashMap::new(),
+                keeper_root: Default::default(),
+                root_keeper: Default::default(),
                 pending_free: Vec::new(),
-                pins: HashMap::new(),
+                pins: Default::default(),
+                routes: Vec::new(),
                 objs: Slab::new(),
-                template_of: HashMap::new(),
-                listeners: HashMap::new(),
+                template_of: Default::default(),
+                listeners: Default::default(),
                 listener_serial: 0,
                 layer_entries: 0,
-                node_extra: HashMap::new(),
-                docs: HashMap::new(),
-                written: HashMap::new(),
-                owner_doc: HashMap::new(),
+                node_extra: Default::default(),
+                docs: Default::default(),
+                written: Default::default(),
+                owner_doc: Default::default(),
             }),
             fin: Rc::default(),
             classes: OnceCell::new(),
@@ -298,6 +373,9 @@ impl Cx {
             me: RefCell::new(std::rc::Weak::new()),
             realm: Cell::new(None),
             blank: Default::default(),
+            agent: Default::default(),
+            dead: Cell::new(false),
+            parked: RefCell::new(None),
             idb: Default::default(),
             crypto: RefCell::new(None),
             cache: std::cell::OnceCell::new(),
@@ -408,14 +486,38 @@ impl Cx {
 
     // ---- objetos del anfitrion con estado Rust ----
     pub fn new_obj(&self, rt: &mut Runtime, class: ClassId, d: ObjData) -> Res<Value> {
-        let data = self.s.borrow_mut().objs.insert(d);
+        let data = self.insert_obj(d);
         let v = rt.new_host_object(class, data);
         self.stamp(rt, v)?;
         Ok(v)
     }
+    /// Guarda el dato de un objeto nuevo. Antes suelta los datos puros de los que el recolector ya
+    /// dio por muertos: una tarea larga que crea millones de eventos no los acumula hasta acabar.
+    pub(crate) fn insert_obj(&self, d: ObjData) -> u64 {
+        let mut s = self.s.borrow_mut();
+        if let Ok(mut fin) = self.fin.try_borrow_mut()
+            && !fin.objs.is_empty()
+        {
+            let Finalized { objs, late, .. } = &mut *fin;
+            for dead in objs.drain(..) {
+                match s.objs.get(dead) {
+                    Some(o) if pure_data(o) => {
+                        #[cfg(debug_assertions)]
+                        if matches!(o, ObjData::Event(_)) {
+                            s.objs.early_events.insert(dead);
+                        }
+                        s.objs.remove(dead);
+                        s.listeners.remove(&dead);
+                    }
+                    _ => late.push(dead),
+                }
+            }
+        }
+        s.objs.insert(d)
+    }
     /// Como [`Cx::new_obj`] respetando `new.target` (subclases del script).
     pub fn new_obj_for(&self, rt: &mut Runtime, call: &rsm_js::CallInfo, class: ClassId, d: ObjData) -> Res<Value> {
-        let data = self.s.borrow_mut().objs.insert(d);
+        let data = self.insert_obj(d);
         let v = rt.new_host_object_for(call, class, data)?;
         self.stamp(rt, v)?;
         Ok(v)
@@ -662,37 +764,31 @@ impl Cx {
         if s.pins.is_empty() {
             return false;
         }
-        let d = self.doc();
-        let mut stack = vec![top];
-        while let Some(n) = stack.pop() {
-            if s.pins.contains_key(&n) {
-                return true;
-            }
-            stack.extend(d.children(n));
-            stack.extend(d.element(n).and_then(|e| e.template_contents));
-            stack.extend(d.shadow_root(n));
+        self.doc().any_in_subtree(top, |n| s.pins.contains_key(&n))
+    }
+
+    /// Si la ruta de un despacho en curso pasa por el subarbol.
+    fn on_route(&self, top: NodeId) -> bool {
+        let s = self.s.borrow();
+        if s.routes.is_empty() {
+            return false;
         }
-        false
+        let d = self.doc();
+        s.routes.iter().any(|route| route.iter().any(|&(t, _)| matches!(t, crate::events::Tgt::Node(n) if d.holds(top, n))))
     }
 
     fn wrappers_in(&self, rt: &Runtime, top: NodeId) -> Vec<Value> {
-        let d = self.doc();
         let s = self.s.borrow();
         let mut out = Vec::new();
-        let mut stack = vec![top];
-        while let Some(n) = stack.pop() {
+        self.doc().any_in_subtree(top, |n| {
             if let Some(w) = s.wraps.get(n.index())
                 && w.node == Some(n)
                 && rt.host_data(w.val).is_some_and(|x| x.1 == w.data)
             {
                 out.push(w.val);
             }
-            stack.extend(d.children(n));
-            if let Some(t) = d.element(n).and_then(|e| e.template_contents) {
-                stack.push(t);
-            }
-            stack.extend(d.shadow_root(n));
-        }
+            false
+        });
         out
     }
 
@@ -736,7 +832,10 @@ impl Cx {
             s.keeper_root.remove(&kd);
             return Ok(());
         }
-        let ws = self.wrappers_in(rt, node);
+        // Lo comun es un nodo sin nada debajo: se resuelve sin juntar una lista.
+        let alone = self.doc().is_alone(node);
+        let (one, many) = if alone { (self.live_wrapper(rt, node), Vec::new()) } else { (None, self.wrappers_in(rt, node)) };
+        let ws: &[Value] = if alone { one.as_slice() } else { &many };
         let detached = new_root == node && node != main;
         if ws.is_empty() {
             if detached {
@@ -751,7 +850,7 @@ impl Cx {
             return Ok(());
         }
         let dest = self.keeper_for(rt, new_root)?;
-        for w in ws {
+        for &w in ws {
             self.join(rt, dest, w);
         }
         Ok(())
@@ -773,7 +872,8 @@ impl Cx {
     /// Atiende los avisos de los finalizadores y libera los arboles que ya
     /// nadie alcanza. Solo se llama fuera de cualquier operacion del DOM.
     pub fn collect(&self, rt: &mut Runtime) {
-        let fin = std::mem::take(&mut *self.fin.borrow_mut());
+        let mut fin = std::mem::take(&mut *self.fin.borrow_mut());
+        fin.objs.append(&mut fin.late);
         let mut unpinned = Vec::new();
         if !fin.objs.is_empty() {
             crate::worker::finalized(self, &fin.objs);
@@ -859,9 +959,14 @@ impl Cx {
             if self.pinned_in(root) {
                 continue;
             }
+            // En la ruta de un despacho: se vuelve a mirar en la siguiente recogida.
+            if self.on_route(root) {
+                self.s.borrow_mut().pending_free.push(root);
+                continue;
+            }
             // Si quedara algun envoltorio vivo (p. ej. un nodo que el parser
             // volvio a colgar), se le da un guardian en vez de liberar.
-            let alive = self.wrappers_in(rt, root);
+            let alive = if self.doc().is_alone(root) { Vec::new() } else { self.wrappers_in(rt, root) };
             if !alive.is_empty() {
                 if let Ok(k) = self.keeper_for(rt, root) {
                     for w in alive {
@@ -879,8 +984,9 @@ impl Cx {
     fn forget_subtree(&self, root: NodeId) {
         let d = self.doc();
         let mut s = self.s.borrow_mut();
-        let mut stack = vec![root];
-        while let Some(n) = stack.pop() {
+        // La pila solo reserva memoria si el nodo tiene algo debajo.
+        let (mut stack, mut first) = (Vec::new(), Some(root));
+        while let Some(n) = first.take().or_else(|| stack.pop()) {
             s.node_extra.remove(&n);
             s.docs.remove(&n);
             s.written.remove(&n);

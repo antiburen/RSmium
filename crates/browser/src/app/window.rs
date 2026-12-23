@@ -7,6 +7,7 @@ use super::tab::{Internal, Tab, View};
 use crate::ui::edit::TextEdit;
 use crate::ui::{contains, theme, theme::Theme};
 use rsm_gfx::Rect;
+use rsm_net::cookies::SiteRule;
 use rsm_protocol::{InputEvent, Modifiers, MouseButton as PB};
 use rsm_sys::window::{Cursor, HitArea, HitTestConfig, KeyEvent, MouseButton, Rect as SRect, SizeState, Window, WindowEvent, vk};
 use std::time::Instant;
@@ -632,12 +633,15 @@ impl BrowserWindow {
                 if self.overlay.is_some() {
                     return;
                 }
-                if m.ctrl && !*precise {
+                let inside = contains(&self.layout.content, dx, dy);
+                let ours = self.tab().is_internal().is_some() || matches!(self.tab().view, View::Error(_));
+                // Sobre una pagina web la Ctrl+rueda la ve antes ella, que puede quedarsela.
+                if m.ctrl && !*precise && !(inside && !ours && self.page_input_allowed()) {
                     out.push(if *delta_y > 0.0 { Cmd::ZoomIn } else { Cmd::ZoomOut });
                     return;
                 }
-                if contains(&self.layout.content, dx, dy) {
-                    if self.tab().is_internal().is_some() || matches!(self.tab().view, View::Error(_)) {
+                if inside {
+                    if ours {
                         let t = self.tab_mut();
                         t.scroll = (t.scroll - delta_y * 60.0).max(0.0);
                         self.redraw();
@@ -1041,8 +1045,9 @@ impl BrowserWindow {
                     (Some(Overlay::SiteInfo), 2) => Some(Cmd::ZoomReset),
                     (Some(Overlay::SiteInfo), 3) => Some(Cmd::ToggleSiteScripts),
                     (Some(Overlay::SiteInfo), 4) | (Some(Overlay::ThirdParty), 0) => Some(Cmd::ToggleThirdPartyCookies),
-                    (Some(Overlay::SiteInfo), 5) => Some(Cmd::SiteCookieRule(true)),
-                    (Some(Overlay::SiteInfo), 6) => Some(Cmd::SiteCookieRule(false)),
+                    (Some(Overlay::SiteInfo), 5) => Some(Cmd::SiteCookieRule(SiteRule::Allow)),
+                    (Some(Overlay::SiteInfo), 6) => Some(Cmd::SiteCookieRule(SiteRule::Block)),
+                    (Some(Overlay::SiteInfo), 7) => Some(Cmd::SiteCookieRule(SiteRule::ClearOnExit)),
                     (Some(Overlay::Zoom), 0) => Some(Cmd::ZoomReset),
                     _ => None,
                 };

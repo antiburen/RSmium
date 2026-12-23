@@ -300,7 +300,7 @@ impl Processes {
             && let Some(h) = self.hosts.get(&p.host)
         {
             // Es un control: no espera tras nada.
-            let _ = crate::host::delivery::post(&h.chan, &ToRenderer::GlLayers { page, on });
+            let _ = crate::delivery::post(&h.chan, &ToRenderer::GlLayers { page, on });
         }
     }
 

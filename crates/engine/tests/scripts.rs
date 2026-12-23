@@ -856,8 +856,9 @@ fn idle_callbacks_and_new_observations_wake_the_page() {
 #[test]
 fn an_idle_callback_timeout_runs_while_messages_never_stop() {
     let mut t = Test::scripted();
+    t.page.set_manual_clock(t.now);
     t.load("<!DOCTYPE html><body>x");
-    run_on_demand(&mut t, 20);
+    frames(&mut t);
     t.js("const c = new MessageChannel(); c.port2.onmessage = () => c.port1.postMessage(0); c.port1.postMessage(0); requestIdleCallback(() => console.log('sin plazo')); requestIdleCallback(d => console.log('plazo ' + d.didTimeout), { timeout: 50 }); 0");
     // Nunca hay reposo: el que no tiene plazo espera; el otro corre al vencer el suyo.
     for _ in 0..8 {
@@ -1018,8 +1019,11 @@ fn script_heap_is_collected_when_the_page_settles() {
         t.tick(1000);
     }
     assert_eq!(t.js("typeof r.deref() + '|' + vivo.length + '|' + vivo[89999].i"), "undefined|90000|89999");
+    // Con la pagina ya cargada: asi no la alcanza la primera recogida normal del arranque, que llega
+    // antes o despues segun lo que ocupe la ventana.
     let mut t = Test::scripted();
-    t.load("<!DOCTYPE html><script>var r = new WeakRef({ a: 1 });</script>");
+    t.load("<!DOCTYPE html>");
+    t.js("var r = new WeakRef({ a: 1 }); ''");
     for _ in 0..8 {
         t.tick(1000);
     }
@@ -2208,6 +2212,82 @@ fn commit_styles_writes_the_style_attribute_once() {
     assert_eq!(t.js("[writes, e.style.opacity, e.style.visibility, e.style.marginTop].join(' ')"), "1 0.5 hidden 1px");
 }
 
+/// Lo que la pagina pide en una sola tarea se hace todo, por mucho que sea: no hay colas que
+/// descarten lo que no les quepa.
+#[test]
+fn nothing_asked_for_in_one_task_is_lost() {
+    let mut t = Test::scripted();
+    t.resource("https://example.test/tarde.js", "text/javascript", "document.title = 'corrio'");
+    t.load("<!DOCTYPE html><p id=p>x</p>");
+    // Mas entradas de historial de las que se anuncian una a una: la URL que se ve es la ultima.
+    t.js("for (let i = 0; i < 100; i++) history.pushState(null, '', '/dir/' + i)");
+    assert_eq!(t.host.same_document.last().map(String::as_str), Some("https://example.test/dir/99"));
+    // Un script tras miles de elementos insertados.
+    t.js("for (let i = 0; i < 5000; i++) document.body.append(document.createElement('i'));
+          const s = document.createElement('script'); s.src = '/tarde.js'; document.body.append(s)");
+    t.settle();
+    assert_eq!(t.host.titles.last().map(String::as_str), Some("corrio"));
+    // El valor de miles de campos puestos de golpe.
+    t.js("for (let i = 0; i < 5000; i++) { const c = document.createElement('input'); c.id = 'c' + i; document.body.append(c); }");
+    t.paint();
+    t.js("for (let i = 0; i < 5000; i++) document.getElementById('c' + i).value = 'v' + i");
+    assert_eq!(t.value("c4999"), "v4999");
+    // Y miles de imagenes pedidas a la vez: la ultima tambien carga.
+    t.resource("https://example.test/p.png", "image/png", png(1, 1, [0, 0, 0, 255]));
+    t.js("for (let i = 0; i < 5000; i++) { const m = new Image(); if (i === 4999) m.onload = () => document.title = 'imagen'; m.src = '/p.png'; }");
+    t.settle();
+    assert_eq!(t.host.titles.last().map(String::as_str), Some("imagen"));
+    // Miles de mensajes de WebSocket.
+    t.js("var ws = new WebSocket('wss://example.test/s')");
+    let Some(&WsCall::Open { socket, .. }) = t.host.sockets.last() else { panic!("{:?}", t.host.sockets) };
+    t.page.ws_notice(&mut t.host, socket, WsNotice::Opened { protocol: String::new(), extensions: String::new() });
+    t.js("for (let i = 0; i < 6000; i++) ws.send('m' + i)");
+    let sent: Vec<&[u8]> = t.host.sockets.iter().filter_map(|c| if let WsCall::Send { data, .. } = c { Some(&data[..]) } else { None }).collect();
+    assert_eq!((sent.len(), sent.last().copied()), (6000, Some(&b"m5999"[..])));
+    // Y un worker que aun no empezo se queda con mas de lo que uno ocupado deja en cola.
+    t.js("var w = new Worker(URL.createObjectURL(new Blob([`let n = 0; onmessage = e => { if (e.data === 'fin') postMessage(n); else n++; }`])));
+          w.onmessage = e => document.title = 'worker ' + e.data;
+          const big = 'x'.repeat(1 << 20); for (let i = 0; i < 40; i++) w.postMessage(big); w.postMessage('fin')");
+    // El worker corre en su hilo: se espera a su respuesta, por lenta que sea la maquina.
+    let end = std::time::Instant::now() + Duration::from_secs(60);
+    while !t.host.titles.last().is_some_and(|x| x.starts_with("worker ")) && std::time::Instant::now() < end {
+        t.serve();
+        t.tick(1);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(t.host.titles.last().map(String::as_str), Some("worker 40"), "{:?}", t.errors());
+}
+
+/// La CSP juzga todos los atributos `style` que un script pone de golpe, tambien el ultimo.
+#[test]
+fn every_style_attribute_set_at_once_is_judged() {
+    let mut t = Test::scripted();
+    t.headers = vec![("Content-Security-Policy".into(), "style-src 'none'".into())];
+    t.load("<!DOCTYPE html><body></body>");
+    t.js("for (let i = 0; i < 5000; i++) { const d = document.createElement('div'); d.id = 's' + i; document.body.append(d); }");
+    t.paint();
+    t.js("var avisos = 0; document.addEventListener('securitypolicyviolation', () => avisos++);
+          for (let i = 0; i < 5000; i++) document.getElementById('s' + i).setAttribute('style', 'width: 5px')");
+    // Los avisos son tareas: unas vueltas para que corran todas.
+    for _ in 0..8 {
+        t.settle();
+    }
+    t.js("document.title = [avisos, getComputedStyle(document.getElementById('s4999')).width === '5px'].join()");
+    assert_eq!(t.host.titles.last().map(String::as_str), Some("5000,false"));
+    // Lo mismo con el texto de miles de hojas `<style>` cambiado de golpe.
+    t.js("for (let i = 0; i < 5000; i++) { const h = document.createElement('style'); h.textContent = 'a{}'; document.head.append(h); }");
+    for _ in 0..8 {
+        t.settle();
+    }
+    t.js("avisos = 0; document.querySelectorAll('style').forEach((h, i) => h.firstChild.data = '#s' + i + ' { width: 5px }')");
+    for _ in 0..8 {
+        t.settle();
+    }
+    // Las mismas para cada una, tambien para la ultima (ni una mas ni menos segun su numero).
+    t.js("document.title = 'hojas ' + (avisos > 0 && avisos % 5000 === 0)");
+    assert_eq!(t.host.titles.last().map(String::as_str), Some("hojas true"));
+}
+
 #[test]
 fn the_document_timeline_keeps_its_time_until_the_next_frame() {
     let mut t = Test::scripted();
@@ -2248,4 +2328,69 @@ fn workers_busy_tells_whether_a_worker_still_has_work() {
     assert!(t.page.workers_busy());
     t.js("w.terminate(); 0");
     assert!(wait(&mut t, false), "terminado");
+}
+
+/// Con `root` explicita, su caja de borde o, si recorta, la de relleno sin barras, con los
+/// porcentajes de `rootMargin` sobre ella; las cajas con desbordamiento intermedias recortan y
+/// un absoluto escapa de las que no lo contienen. Lo mismo que Chrome.
+#[test]
+fn intersection_roots_and_clipping_follow_the_containing_blocks() {
+    let mut t = Test::scripted();
+    t.page.set_manual_clock(t.now);
+    t.load(
+        "<!DOCTYPE html><style>body{margin:0} div{height:50px} i{display:block;width:10px;height:10px}
+         #plain,#scroller{width:300px;height:100px;border:10px solid;padding:20px} #scroller{overflow:scroll}</style>
+         <div id=plain><i id=a></i></div><div id=scroller><div style='height:500px'></div><i id=b></i></div>
+         <div style='overflow:hidden'><div style='height:200px'></div><i id=c></i></div>
+         <div style='overflow:hidden'><i id=d style='position:absolute;margin-top:80px'></i></div>
+         <div style='overflow:hidden;position:relative'><i id=e style='position:absolute;top:80px'></i></div>
+         <div style='overflow:hidden'><div></div><i id=f></i></div><div id=other style='height:10px'></div><i id=g></i>",
+    );
+    t.js("function see(id, root, rootMargin) { new IntersectionObserver((l, o) => { const e = l[0], r = e.rootBounds;
+           console.log([id, e.isIntersecting, r.x, r.y, r.width, r.height, e.intersectionRect.height].join(' ')); o.disconnect(); },
+           { root: root && document.getElementById(root), rootMargin }).observe(document.getElementById(id)); }
+         see('a', 'plain', '10%'); see('b', 'scroller'); see('b', 'scroller', '0px 0px 400% 0px'); see('c'); see('c', null, '1000px');
+         see('d'); see('e'); see('f'); see('g', 'other');
+         new IntersectionObserver(l => console.log('b ' + l[0].isIntersecting)).observe(document.getElementById('b')); 0");
+    frames(&mut t);
+    assert_eq!(
+        t.logs(),
+        [
+            "a true -36 -16 432 192 10",
+            "b false 10 170 325 125 0",
+            "b true 10 170 325 625 10",
+            "c false 0 0 800 600 0",
+            "c false -1000 -1000 2800 2600 0",
+            "d true 0 0 800 600 10",
+            "e false 0 0 800 600 0",
+            "f true 0 0 800 600 0",
+            "g false 0 0 0 0 0",
+            "b false",
+        ]
+    );
+    // Al desplazar la caja, lo que escondia se ve: asi cargan las listas con desplazamiento propio.
+    let before = t.logs().len();
+    t.js("document.getElementById('scroller').scrollTop = 1000; 0");
+    frames(&mut t);
+    assert_eq!(t.logs()[before..], ["b true"]);
+}
+
+/// Una forma de un `<svg>` no tiene caja: la recortan su `<svg>` (si recorta) y las cajas de mas
+/// arriba, y su `<svg>` puede ser la raiz. Con una raiz que no lo contiene, todo a cero.
+#[test]
+fn intersection_of_a_shape_inside_an_svg_is_clipped_by_its_boxes() {
+    let mut t = Test::scripted();
+    t.page.set_manual_clock(t.now);
+    t.load(
+        "<!DOCTYPE html><style>body{margin:0} svg{display:block;width:100px;height:100px}</style>
+         <svg id=s><rect id=a x=10 y=10 width=20 height=20 /><rect id=b x=10 y=300 width=20 height=20 /></svg>
+         <svg style='overflow:visible'><rect id=c x=10 y=300 width=20 height=20 /></svg>
+         <div id=box style='height:50px;overflow:hidden'><svg><rect id=d x=10 y=80 width=20 height=20 /></svg></div>",
+    );
+    t.js("function see(id, root) { new IntersectionObserver((l, o) => { const e = l[0];
+           console.log([id, e.isIntersecting, e.boundingClientRect.y, e.intersectionRect.height].join(' ')); o.disconnect(); },
+           { root: root && document.getElementById(root) }).observe(document.getElementById(id)); }
+         see('a'); see('b'); see('a', 's'); see('c'); see('d'); see('d', 'box'); see('a', 'box'); 0");
+    frames(&mut t);
+    assert_eq!(t.logs(), ["a true 10 20", "b false 300 0", "a true 10 20", "c true 400 20", "d false 280 0", "d false 280 0", "a false 0 0"]);
 }

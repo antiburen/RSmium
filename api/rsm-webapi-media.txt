@@ -27,13 +27,24 @@ pip: fn from_menu(cx: &Cx, n: NodeId)
 pip: fn notice(cx: &Cx, rt: &mut Runtime, n: NodeId, what: PipNotice) -> Res<()>
 pip: fn shadow_root(c: Cls) -> Cls
 pip: fn video(c: Cls) -> Cls
+session: SessionInfo.album: String
+session: SessionInfo.artist: String
+session: SessionInfo.next: bool
+session: SessionInfo.playing: Option<bool>
+session: SessionInfo.position: Option<(f64, f64, f64)>
+session: SessionInfo.previous: bool
+session: SessionInfo.seek: bool
+session: SessionInfo.title: String
+session: fn info(cx: &Cx, rt: &mut Runtime) -> Res<Option<SessionInfo>>
 session: fn navigator_session(cx: &Cx, rt: &mut Runtime, navigator: Value) -> HostResult
-session: fn run_action(cx: &Cx, rt: &mut Runtime, action: &str) -> bool
+session: fn run_action(cx: &Cx, rt: &mut Runtime, action: &str, seek_time: Option<f64>) -> bool
+session: struct SessionInfo
 texttracks: CueState.choices: Vec<TrackChoice>
 texttracks: CueState.next: Option<f64>
 texttracks: CueState.shown: Vec<ShownCue>
 texttracks: CueState.watch: bool
 texttracks: ShownCue.id: String
+texttracks: ShownCue.position: f64
 texttracks: ShownCue.settings: vtt::Settings
 texttracks: ShownCue.text: String
 texttracks: TrackChoice.name: String
@@ -44,7 +55,7 @@ texttracks: fn fetch_done(cx: &Cx, rt: &mut Runtime, id: RequestId, ok: bool) ->
 texttracks: fn fetch_head(cx: &Cx, id: RequestId, head: &ResponseHead) -> bool
 texttracks: fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()>
 texttracks: fn track_element(c: Cls) -> Cls
-texttracks: fn track_inserted(cx: &Cx, rt: &mut Runtime, el: NodeId) -> Res<()>
+texttracks: fn track_moved(cx: &Cx, rt: &mut Runtime, el: NodeId, parent: NodeId) -> Res<()>
 texttracks: fn update(cx: &Cx, rt: &mut Runtime, media: NodeId, now: Option<f64>, playing: bool) -> Res<CueState>
 texttracks: struct CueState
 texttracks: struct ShownCue

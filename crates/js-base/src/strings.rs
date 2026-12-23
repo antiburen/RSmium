@@ -201,7 +201,11 @@ impl<'a> View<'a> {
     }
     pub fn to_utf8(self) -> String {
         match self {
-            View::L1(b) => b.iter().map(|&c| c as char).collect(),
+            View::L1(b) => match std::str::from_utf8(b) {
+                // En ASCII (lo comun) los bytes valen tal cual: una copia.
+                Ok(s) if b.is_ascii() => s.to_owned(),
+                _ => b.iter().map(|&c| c as char).collect(),
+            },
             View::U16(b) => String::from_utf16_lossy(b),
         }
     }

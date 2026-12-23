@@ -67,6 +67,7 @@ pub use rsm_webapi_core::limits;
 mod clipboard;
 mod compat;
 mod editing;
+mod idl;
 mod originals;
 mod permissions;
 mod plugins;
@@ -105,6 +106,7 @@ pub use rsm_webapi_host::csp::{
 };
 pub use rsm_webapi_host::csp::{Disposition as CspDisposition, enforced_lists as csp_enforced_lists, evaluate as csp_evaluate};
 pub use rsm_webapi_media::media::VideoFrame;
+pub use rsm_webapi_media::session::SessionInfo;
 pub use rsm_webapi_media::texttracks::{CueState, ShownCue, TrackChoice};
 pub use scripts::ScriptOutcome;
 pub use uadata::{UaData, set_ua_data};
@@ -112,7 +114,9 @@ pub use uadata::{UaData, set_ua_data};
 pub use wasm::{keep_natives_for_tests as wasm_keep_natives_for_tests, natives_for_tests as wasm_natives_for_tests};
 pub use wasm::{memory_in_use as wasm_memory_in_use, set_memory_cap as set_wasm_memory_cap};
 #[doc(hidden)] // para las pruebas
+pub use window::Agent;
 pub use window::HeldMessage;
+pub use window::NewIn;
 pub use window::Window;
 pub use window_api::{HARDWARE_CONCURRENCY, USER_AGENT, WINDOW_CHROME_DEFAULT, approximated_device_memory, set_identity, set_physical_memory_mb, user_agent};
 pub use worker::PageBudget;

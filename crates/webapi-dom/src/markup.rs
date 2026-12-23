@@ -1,18 +1,15 @@
-//! Serializacion HTML y XML, analizador XML propio, `DOMParser` y
-//! `XMLSerializer`.
+//! Serializacion HTML y XML, `DOMParser` y `XMLSerializer`.
 
-use rsm_dom::{Atom, Attribute, Document, Element, Namespace, NodeData, NodeId};
+use rsm_dom::{Document, Element, Namespace, NodeData, NodeId};
+use rsm_html::{XmlExtra, XmlParser, parse_xml_into};
 use rsm_js::{Runtime, Value};
 use rsm_webapi_core::bind::*;
 use rsm_webapi_core::cx::{Cx, Res};
 use rsm_webapi_core::domcore;
-use rsm_webapi_core::element::{HTML_NS, MATHML_NS, SVG_NS};
+use rsm_webapi_core::element::HTML_NS;
 use rsm_webapi_core::exc::dom_err;
 use rsm_webapi_core::obj::{DocInfo, ObjData};
 use std::rc::Rc;
-
-/// Profundidad maxima del analizador XML.
-pub const MAX_XML_DEPTH: usize = 512;
 
 fn is_html_doc(cx: &Cx, n: NodeId) -> bool {
     rsm_webapi_core::document::is_html_document(cx, &cx.doc(), n)
@@ -172,257 +169,24 @@ fn xml_serialize(cx: &Cx, d: &Document, top: NodeId, out: &mut String) {
     }
 }
 
-// ---- analizador XML ----
+// ---- analizador XML (`rsm_html::XmlParser`) ----
 
-struct XmlErr;
-
-fn decode_entities(s: &str) -> Result<String, XmlErr> {
-    if !s.contains('&') {
-        return Ok(s.to_string());
-    }
-    let mut out = String::with_capacity(s.len());
-    let mut rest = s;
-    while let Some(i) = rest.find('&') {
-        out.push_str(&rest[..i]);
-        let after = &rest[i + 1..];
-        let end = after.find(';').ok_or(XmlErr)?;
-        let ent = &after[..end];
-        match ent {
-            "lt" => out.push('<'),
-            "gt" => out.push('>'),
-            "amp" => out.push('&'),
-            "quot" => out.push('"'),
-            "apos" => out.push('\''),
-            _ => {
-                let code = if let Some(h) = ent.strip_prefix("#x") {
-                    u32::from_str_radix(h, 16).map_err(|_| XmlErr)?
-                } else if let Some(dd) = ent.strip_prefix('#') {
-                    dd.parse::<u32>().map_err(|_| XmlErr)?
-                } else {
-                    return Err(XmlErr);
-                };
-                out.push(char::from_u32(code).filter(|&c| c != '\0').ok_or(XmlErr)?);
-            }
-        }
-        rest = &after[end + 1..];
-    }
-    out.push_str(rest);
-    Ok(out)
-}
-
-fn name_end(s: &str) -> usize {
-    s.find(|c: char| c.is_whitespace() || matches!(c, '>' | '/' | '=' | '?')).unwrap_or(s.len())
-}
-
-/// Analiza XML dentro de `parent` (documento o fragmento). `scopes` son los
-/// espacios de nombres heredados: (prefijo, uri).
-fn parse_xml_into(
-    cx: &Cx,
-    d: &mut Document,
-    parent: NodeId,
-    src: &str,
-    inherited: Vec<(String, String)>,
-    is_document: bool,
-) -> Result<Vec<(NodeId, Option<Rc<str>>, Option<Rc<str>>)>, XmlErr> {
-    let mut extras = Vec::new();
-    let mut stack: Vec<(NodeId, String, Vec<(String, String)>)> = vec![(parent, String::new(), inherited)];
-    let mut s = src;
-    let mut seen_root = false;
-    let _ = cx;
-    while !s.is_empty() {
-        if let Some(rest) = s.strip_prefix("<!--") {
-            let end = rest.find("-->").ok_or(XmlErr)?;
-            let c = d.create(NodeData::Comment(rest[..end].to_string()));
-            d.append(stack.last().ok_or(XmlErr)?.0, c).map_err(|_| XmlErr)?;
-            s = &rest[end + 3..];
-        } else if let Some(rest) = s.strip_prefix("<![CDATA[") {
-            if stack.len() == 1 && is_document {
-                return Err(XmlErr);
-            }
-            let end = rest.find("]]>").ok_or(XmlErr)?;
-            let t = d.create(NodeData::Text(rest[..end].to_string()));
-            d.append(stack.last().ok_or(XmlErr)?.0, t).map_err(|_| XmlErr)?;
-            s = &rest[end + 3..];
-        } else if let Some(rest) = s.strip_prefix("<!DOCTYPE") {
-            // Se ignora el subconjunto interno; solo se guarda el nombre.
-            let mut depth = 0i32;
-            let mut end = None;
-            for (i, ch) in rest.char_indices() {
-                match ch {
-                    '[' => depth += 1,
-                    ']' => depth -= 1,
-                    '>' if depth <= 0 => {
-                        end = Some(i);
-                        break;
-                    }
-                    _ => {}
-                }
-            }
-            let end = end.ok_or(XmlErr)?;
-            let body = rest[..end].trim();
-            let name = &body[..name_end(body)];
-            let dt = d.create(NodeData::Doctype { name: name.into(), public_id: "".into(), system_id: "".into() });
-            d.append(parent, dt).map_err(|_| XmlErr)?;
-            s = &rest[end + 1..];
-        } else if let Some(rest) = s.strip_prefix("<?") {
-            let end = rest.find("?>").ok_or(XmlErr)?;
-            let body = &rest[..end];
-            let target = &body[..name_end(body)];
-            if !target.eq_ignore_ascii_case("xml") {
-                let pi = d.create(NodeData::ProcessingInstruction { target: target.into(), data: body[target.len()..].trim_start().into() });
-                d.append(stack.last().ok_or(XmlErr)?.0, pi).map_err(|_| XmlErr)?;
-            }
-            s = &rest[end + 2..];
-        } else if let Some(rest) = s.strip_prefix("</") {
-            let end = rest.find('>').ok_or(XmlErr)?;
-            let name = rest[..end].trim();
-            let (_, open, _) = stack.pop().ok_or(XmlErr)?;
-            if stack.is_empty() || open != name {
-                return Err(XmlErr);
-            }
-            s = &rest[end + 1..];
-        } else if let Some(rest) = s.strip_prefix('<') {
-            if stack.len() > MAX_XML_DEPTH {
-                return Err(XmlErr);
-            }
-            if stack.len() == 1 && is_document {
-                if seen_root {
-                    return Err(XmlErr);
-                }
-                seen_root = true;
-            }
-            let ne = name_end(rest);
-            let qname = &rest[..ne];
-            if qname.is_empty() {
-                return Err(XmlErr);
-            }
-            let mut r = &rest[ne..];
-            let mut attrs: Vec<(String, String)> = Vec::new();
-            let self_close;
-            loop {
-                r = r.trim_start();
-                if let Some(x) = r.strip_prefix("/>") {
-                    self_close = true;
-                    r = x;
-                    break;
-                }
-                if let Some(x) = r.strip_prefix('>') {
-                    self_close = false;
-                    r = x;
-                    break;
-                }
-                let an_end = name_end(r);
-                let an = &r[..an_end];
-                if an.is_empty() {
-                    return Err(XmlErr);
-                }
-                let x = r[an_end..].trim_start().strip_prefix('=').ok_or(XmlErr)?.trim_start();
-                let q = x.chars().next().ok_or(XmlErr)?;
-                if q != '"' && q != '\'' {
-                    return Err(XmlErr);
-                }
-                let close = x[1..].find(q).ok_or(XmlErr)?;
-                let raw = &x[1..1 + close];
-                if raw.contains('<') || attrs.iter().any(|a| a.0 == an) {
-                    return Err(XmlErr);
-                }
-                attrs.push((an.to_string(), decode_entities(raw)?));
-                r = &x[close + 2..];
-            }
-            let mut scope = stack.last().map(|x| x.2.clone()).unwrap_or_default();
-            for (k, v) in &attrs {
-                if k == "xmlns" {
-                    scope.push((String::new(), v.clone()));
-                } else if let Some(p) = k.strip_prefix("xmlns:") {
-                    scope.push((p.to_string(), v.clone()));
-                }
-            }
-            let lookup = |p: &str| -> Option<String> { scope.iter().rev().find(|x| x.0 == p).map(|x| x.1.clone()).filter(|u| !u.is_empty()) };
-            let (prefix, local) = match qname.split_once(':') {
-                Some((p, l)) => (Some(p), l),
-                None => (None, qname),
-            };
-            let ns = match prefix {
-                Some("xml") => Some(rsm_dom::XML_NAMESPACE.to_string()),
-                Some(p) => Some(lookup(p).ok_or(XmlErr)?),
-                None => lookup(""),
-            };
-            let (space, other) = match ns.as_deref() {
-                Some(HTML_NS) => (Namespace::Html, None),
-                Some(SVG_NS) => (Namespace::Svg, None),
-                Some(MATHML_NS) => (Namespace::MathMl, None),
-                Some(o) => (Namespace::Html, Some(Rc::<str>::from(o))),
-                None => (Namespace::Html, Some(Rc::<str>::from(""))),
-            };
-            let mut el = Element::new(space, local);
-            for (k, v) in &attrs {
-                let (ap, al) = match k.split_once(':') {
-                    Some((p, l)) => (Some(p), l),
-                    None => (None, k.as_str()),
-                };
-                let ans = match ap {
-                    Some("xmlns") => Some(rsm_dom::XMLNS_NAMESPACE.to_string()),
-                    None if al == "xmlns" => Some(rsm_dom::XMLNS_NAMESPACE.to_string()),
-                    Some("xml") => Some(rsm_dom::XML_NAMESPACE.to_string()),
-                    Some(p) => Some(lookup(p).ok_or(XmlErr)?),
-                    None => None,
-                };
-                el.attributes.push(Attribute {
-                    namespace: ans.as_deref().map(Atom::new),
-                    prefix: ap.map(Atom::new),
-                    name: Atom::new(al),
-                    value: v.as_str().into(),
-                });
-            }
-            let id = d.create(NodeData::Element(el));
-            if other.is_some() || prefix.is_some() {
-                extras.push((id, other, prefix.map(Rc::from)));
-            }
-            d.append(stack.last().ok_or(XmlErr)?.0, id).map_err(|_| XmlErr)?;
-            if !self_close {
-                stack.push((id, qname.to_string(), scope));
-            }
-            s = r;
-        } else {
-            let end = s.find('<').unwrap_or(s.len());
-            let text = &s[..end];
-            if stack.len() == 1 && is_document {
-                if !text.trim().is_empty() {
-                    return Err(XmlErr);
-                }
-            } else if !text.is_empty() {
-                let t = d.create(NodeData::Text(decode_entities(text)?));
-                d.append(stack.last().ok_or(XmlErr)?.0, t).map_err(|_| XmlErr)?;
-            }
-            s = &s[end..];
-        }
-    }
-    if stack.len() != 1 || (is_document && !seen_root) {
-        return Err(XmlErr);
-    }
-    Ok(extras)
-}
-
-fn apply_extras(cx: &Cx, extras: Vec<(NodeId, Option<Rc<str>>, Option<Rc<str>>)>) {
+/// Lo que de los elementos analizados no cabe en el arbol.
+fn apply_extras(cx: &Cx, extras: Vec<XmlExtra>) {
     let mut s = cx.s.borrow_mut();
-    for (n, ns, p) in extras {
-        let x = s.node_extra.entry(n).or_default();
-        x.other_ns = ns;
-        x.prefix = p;
+    for e in extras {
+        let x = s.node_extra.entry(e.node).or_default();
+        x.other_ns = e.namespace;
+        x.prefix = e.prefix;
     }
 }
 
 /// Fragmento XML para `innerHTML` en documentos XML.
 pub fn parse_xml_fragment(cx: &Cx, rt: &mut Runtime, context: NodeId, markup: &str) -> Res<NodeId> {
-    let mut scope = Vec::new();
-    if let Some(ns) = rsm_webapi_core::element::namespace_uri(cx, &cx.doc(), context) {
-        scope.push((String::new(), ns));
-    }
+    let ns = rsm_webapi_core::element::namespace_uri(cx, &cx.doc(), context);
+    let scope: Vec<(&str, &str)> = ns.iter().map(|ns| ("", ns.as_str())).collect();
     let frag = cx.doc_mut().create(NodeData::DocumentFragment);
-    let r = {
-        let mut d = cx.doc_mut();
-        parse_xml_into(cx, &mut d, frag, markup, scope, false)
-    };
+    let r = parse_xml_into(&mut cx.doc_mut(), XmlParser::fragment(markup, frag, &scope));
     match r {
         Ok(extras) => {
             apply_extras(cx, extras);
@@ -445,6 +209,17 @@ fn import_document(cx: &Cx, src: &Document, info: DocInfo) -> NodeId {
     doc
 }
 
+/// Un documento HTML nuevo a partir de `text`; con `shadows`, admite raices de sombra declarativas.
+pub(crate) fn parse_html(cx: &Cx, text: &str, url: String, shadows: bool) -> NodeId {
+    let options = rsm_html::ParserOptions { scripting: false, declarative_shadow: shadows, ..Default::default() };
+    let src = rsm_html::parse_document(text, options);
+    let quirks = src.quirks_mode == rsm_dom::QuirksMode::Quirks;
+    let doc = import_document(cx, &src, DocInfo { html: true, content_type: "text/html".into(), url: url.into(), quirks });
+    // Los scripts de estos documentos nunca se ejecutan.
+    rsm_webapi_core::element::mark_scripts_started(cx, doc);
+    doc
+}
+
 fn parse_from_string(cx: &Cx, rt: &mut Runtime, text: &str, ty: &str) -> Res<NodeId> {
     if text.len() > rsm_webapi_core::limits::MAX_MARKUP_BYTES {
         return Err(dom_err(cx, rt, "QuotaExceededError", "Markup too large."));
@@ -452,20 +227,10 @@ fn parse_from_string(cx: &Cx, rt: &mut Runtime, text: &str, ty: &str) -> Res<Nod
     domcore::check_capacity(cx, rt, text.len() / 2 + 8)?;
     let url = cx.page.borrow().url.as_str().to_string();
     match ty {
-        "text/html" => {
-            let src = rsm_html::parse_document(text, rsm_html::ParserOptions { scripting: false, ..Default::default() });
-            let quirks = src.quirks_mode == rsm_dom::QuirksMode::Quirks;
-            let doc = import_document(cx, &src, DocInfo { html: true, content_type: "text/html".into(), url: url.into(), quirks });
-            // Los scripts de un documento de DOMParser nunca se ejecutan.
-            rsm_webapi_core::element::mark_scripts_started(cx, doc);
-            Ok(doc)
-        }
+        "text/html" => Ok(parse_html(cx, text, url, false)),
         "text/xml" | "application/xml" | "application/xhtml+xml" | "image/svg+xml" => {
             let doc = rsm_webapi_core::document::new_document(cx, rt, DocInfo { html: false, content_type: ty.into(), url: url.into(), quirks: false })?;
-            let r = {
-                let mut d = cx.doc_mut();
-                parse_xml_into(cx, &mut d, doc, text, Vec::new(), true)
-            };
+            let r = parse_xml_into(&mut cx.doc_mut(), XmlParser::document(text, doc));
             match r {
                 Ok(extras) => apply_extras(cx, extras),
                 Err(_) => {

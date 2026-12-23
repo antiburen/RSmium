@@ -60,6 +60,28 @@ pub fn test_public_port(port: u16) {
     }
 }
 
+/// Solo pruebas (caracteristica `pruebas`): al servidor de 127.0.0.1 en `port` se le habla
+/// HTTP/2 sin TLS, para probar de punta a punta con un servidor propio.
+#[cfg(any(test, feature = "pruebas"))]
+pub fn test_h2c_port(port: u16) {
+    if let Ok(mut g) = H2C_PORTS.lock() {
+        g.push(port);
+    }
+}
+
+#[cfg(any(test, feature = "pruebas"))]
+static H2C_PORTS: std::sync::Mutex<Vec<u16>> = std::sync::Mutex::new(Vec::new());
+
+/// Si la conexion con `addr` habla HTTP/2 sin negociarlo (solo pruebas; ver `test_h2c_port`).
+pub(crate) fn h2_prior_knowledge(addr: Option<SocketAddr>) -> bool {
+    #[cfg(any(test, feature = "pruebas"))]
+    if let Some(a) = addr {
+        return a.ip().is_loopback() && H2C_PORTS.lock().map(|g| g.contains(&a.port())).unwrap_or(false);
+    }
+    let _ = addr;
+    false
+}
+
 fn v4_space(ip: Ipv4Addr) -> AddressSpace {
     let o = ip.octets();
     if ip.is_loopback() || o[0] == 0 {
@@ -213,6 +235,13 @@ pub(crate) enum Stream {
     Own(Box<crate::tls::OwnStream>),
 }
 
+/// Lo que hay por leer en un socket en reposo.
+#[derive(PartialEq, Eq)]
+enum Pending {
+    Nothing,
+    Data,
+}
+
 impl Stream {
     pub(crate) fn tcp(&self) -> &TcpStream {
         match self {
@@ -237,13 +266,27 @@ impl Stream {
 
     /// Una conexion en reposo es inservible si el servidor la cerro o envio algo sin pedirlo.
     pub(crate) fn is_stale(&self) -> bool {
+        self.peek() != Some(Pending::Nothing)
+    }
+
+    /// El otro extremo cerro (o la conexion fallo); lo que quede por leer no cuenta.
+    pub(crate) fn is_closed(&self) -> bool {
+        self.peek().is_none()
+    }
+
+    /// Que hay por leer en el socket, sin esperar; `None` si esta cerrado o fallo.
+    fn peek(&self) -> Option<Pending> {
         let tcp = self.tcp();
-        if tcp.set_nonblocking(true).is_err() {
-            return true;
-        }
+        tcp.set_nonblocking(true).ok()?;
         let mut b = [0u8; 1];
-        let stale = !matches!(tcp.peek(&mut b), Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock);
-        tcp.set_nonblocking(false).is_err() || stale
+        let found = match tcp.peek(&mut b) {
+            Ok(0) => None,
+            Ok(_) => Some(Pending::Data),
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Some(Pending::Nothing),
+            Err(_) => None,
+        };
+        tcp.set_nonblocking(false).ok()?;
+        found
     }
 
     pub(crate) fn shutdown(&mut self) {
@@ -290,6 +333,23 @@ impl Write for Stream {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn closed_is_not_the_same_as_pending_data() {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let s = Stream::Plain(std::net::TcpStream::connect(l.local_addr().unwrap()).unwrap());
+        let (mut peer, _) = l.accept().unwrap();
+        assert!(!s.is_stale() && !s.is_closed());
+        peer.write_all(b"x").unwrap();
+        let mut b = [0u8; 1];
+        assert_eq!(s.tcp().peek(&mut b).unwrap(), 1);
+        assert!(s.is_stale() && !s.is_closed());
+        drop(peer);
+        assert_eq!(s.tcp().try_clone().unwrap().read(&mut b).unwrap(), 1);
+        assert_eq!(s.tcp().peek(&mut b).unwrap(), 0);
+        assert!(s.is_stale() && s.is_closed());
+    }
 
     #[test]
     fn spaces() {

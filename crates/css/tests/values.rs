@@ -235,6 +235,9 @@ fn grid_templates() {
         ("grid-template-columns: -5px", "grid-template-columns", "none"),
         ("grid-template-areas: 'a a b' 'c . b'", "grid-template-areas", "\"a a b\" \"c . b\""),
         ("grid-template-areas: 'a ... b'", "grid-template-areas", "\"a . b\""),
+        // Las celdas se cortan como dice Grid: un `-` o `1a` son nombres, y `.b` son dos.
+        ("grid-template-areas: '- 1a' '.b'", "grid-template-areas", "\"- 1a\" \". b\""),
+        ("grid-template-areas: 'a $'", "grid-template-areas", "none"),
         // Areas no rectangulares o filas desiguales.
         ("grid-template-areas: 'a a' 'a b'", "grid-template-areas", "none"),
         ("grid-template-areas: 'a b' 'c'", "grid-template-areas", "none"),
@@ -281,6 +284,7 @@ fn grid_placement_and_shorthands() {
         ("grid-template: [top] 'a b' 40px [mid] 'c d' / 1fr 2fr", "grid-template-columns", "1fr 2fr"),
         ("grid-template: 'a b' 40px 'c d' / 1fr 2fr", "grid-template", "\"a b\" 40px \"c d\" / 1fr 2fr"),
         ("grid-template: none", "grid-template", "none"),
+        ("grid-template: 'main side' '- side' / 1fr 2fr", "grid-template-areas", "\"main side\" \"- side\""),
         ("grid: auto-flow dense 20px / 1fr 1fr", "grid-auto-flow", "row dense"),
         ("grid: auto-flow dense 20px / 1fr 1fr", "grid-auto-rows", "20px"),
         ("grid: auto-flow dense 20px / 1fr 1fr", "grid-template-columns", "1fr 1fr"),
@@ -349,6 +353,13 @@ fn fonts() {
         ("font-size: 1.5em", "font-size", "24px"),
         ("font-size: calc(1em + 4px)", "font-size", "20px"),
         ("font-size: -1px", "font-size", "16px"),
+        // Las palabras, como la tabla de Chrome con 16 px (y 13 en las de ancho fijo).
+        ("font-size: xx-small", "font-size", "9px"),
+        ("font-size: x-small", "font-size", "10px"),
+        ("font-size: small", "font-size", "13px"),
+        ("font-size: large", "font-size", "18px"),
+        ("font-size: xxx-large", "font-size", "48px"),
+        ("font-family: monospace; font-size: small", "font-size", "12px"),
         ("font-weight: bold", "font-weight", "700"),
         ("font-weight: 350", "font-weight", "350"),
         ("font-weight: 0", "font-weight", "400"),

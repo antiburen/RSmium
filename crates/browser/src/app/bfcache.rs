@@ -217,7 +217,7 @@ impl App {
     }
 
     /// Vacia todas las caches (al borrar datos o con poca memoria).
-    pub(super) fn evict_all_bfcache(&mut self) {
+    pub(crate) fn evict_all_bfcache(&mut self) {
         for w in 0..self.windows.len() {
             for t in 0..self.windows[w].tabs.len() {
                 self.evict_tab_bfcache(w, t);

@@ -563,15 +563,16 @@ impl Document {
         self.adopted.get(&root).map_or(&[], |v| v.as_slice())
     }
 
-    /// Cambia cuando puede haber cambiado alguna hoja de un arbol de sombra: un `<style>` (o su
-    /// texto, sus atributos o algo que lo contiene) que entra, sale o cambia, una raiz nueva o las
-    /// hojas adoptadas. Lo demas del documento no la mueve, para no releer las hojas cada vez.
+    /// Cambia cuando puede haber cambiado alguna hoja de un arbol de sombra: un `<style>` o un
+    /// `<link>` (o su texto, sus atributos o algo que lo contiene) que entra, sale o cambia, una
+    /// raiz nueva o las hojas adoptadas. Lo demas del documento no la mueve, para no releer las hojas cada vez.
     pub fn shadow_sheets_version(&self) -> u64 {
         self.shadow_sheets_version
     }
 
-    pub(crate) fn is_style(&self, n: NodeId) -> bool {
-        self.element(n).is_some_and(|e| e.namespace == Namespace::Html && e.is_html("style"))
+    /// Un `<style>` o un `<link>`: lo que puede traer una hoja.
+    pub(crate) fn brings_sheet(&self, n: NodeId) -> bool {
+        self.element(n).is_some_and(|e| e.is_style() || e.is_html("link"))
     }
 
     /// Cambia cada vez que cambian las hojas adoptadas de alguna raiz.

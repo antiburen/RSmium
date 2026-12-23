@@ -23,7 +23,16 @@ fn dimension(v: &str, allow_zero: bool) -> Option<String> {
 /// relativa a la fuente. Lo demas (`auto`, negativos, basura) no genera nada.
 fn svg_length(v: &str) -> Option<String> {
     let v = v.trim();
-    let digits = v.bytes().take_while(|b| b.is_ascii_digit() || *b == b'.').count();
+    let v = v.strip_prefix('+').unwrap_or(v);
+    let mut digits = v.bytes().take_while(|b| b.is_ascii_digit() || *b == b'.').count();
+    // Con exponente (`1e2`); la `e` de `em` y `ex` es de la unidad.
+    if let [b'e' | b'E', tail @ ..] = &v.as_bytes()[digits..] {
+        let sign = usize::from(matches!(tail.first(), Some(b'+' | b'-')));
+        let exponent = tail[sign..].iter().take_while(|b| b.is_ascii_digit()).count();
+        if exponent > 0 {
+            digits += 1 + sign + exponent;
+        }
+    }
     let n: f32 = v.get(..digits)?.parse().ok()?;
     if !n.is_finite() {
         return None;
@@ -159,21 +168,29 @@ fn svg_hints(e: &Element, css: &mut String) {
     }
 }
 
+fn svg_size_hints(e: &Element, css: &mut String) {
+    for prop in ["width", "height"] {
+        if let Some(v) = e.attr(prop).and_then(svg_length) {
+            let _ = write!(css, "{prop}:{v};");
+        }
+    }
+}
+
 /// Declaraciones equivalentes a los atributos de presentacion del elemento, o cadena vacia.
 pub(crate) fn presentational_hints(doc: &Document, node: NodeId, e: &Element) -> String {
     let mut css = String::new();
     if e.namespace == Namespace::Svg && &*e.name.as_str() == "svg" {
         // En SVG 2, `width` y `height` de `<svg>` son atributos de presentacion de las propiedades
         // CSS: el CSS del autor les gana, pero lo que no toque sigue valiendo (como en Chrome).
-        for prop in ["width", "height"] {
-            if let Some(v) = e.attr(prop).and_then(svg_length) {
-                let _ = write!(css, "{prop}:{v};");
-            }
-        }
+        svg_size_hints(e, &mut css);
         svg_hints(e, &mut css);
         return css;
     }
     if e.namespace == Namespace::Svg {
+        // Lo mismo en `<rect>` y `<image>`.
+        if matches!(&*e.name.as_str(), "rect" | "image") {
+            svg_size_hints(e, &mut css);
+        }
         svg_hints(e, &mut css);
         return css;
     }

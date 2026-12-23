@@ -120,6 +120,85 @@ fn http_client() -> Client {
     c
 }
 
+/// Peticion de una pagina de `doc` a `url`, como las de sus subrecursos en una red local.
+fn from_page(url: Url, doc: &Url, top: &Url) -> Request {
+    let mut r = Request::subresource(url, doc, Destination::Empty, Site::from_url(top));
+    r.initiator_address_space = AddressSpace::Local;
+    r
+}
+
+/// Espera a que un `preconnect` acabe (el plazo solo evita que la prueba se cuelgue).
+fn prepared(p: Preconnect) {
+    assert!(p.wait(Duration::from_secs(60)), "el preconnect no acaba");
+}
+
+/// Origenes que aceptan TCP y no negocian: sus `preconnect` van en hilos propios, seis como mucho,
+/// una peticion normal sale aun con un solo hilo de red, y cortarlos termina la negociacion.
+#[test]
+fn stalled_preconnects_are_bounded_and_do_not_hold_up_requests() {
+    let srv = serve(|s, _, _| respond(s, "200 OK", &[], b"hola"));
+    // Un plazo que la prueba no alcanza: lo que acabe, acaba porque no se hizo o porque se corta.
+    let c = Client::new(Config { max_workers: 1, preconnect_timeout: Duration::from_secs(600), ..Config::default() }).unwrap();
+    c.allow_http("127.0.0.1");
+    let page = srv.url("/");
+    let stalled: Vec<(TcpListener, Preconnect)> = (0..8)
+        .map(|_| {
+            let l = TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = Url::parse(&format!("https://{}/", l.local_addr().unwrap())).unwrap();
+            let p = c.preconnect(from_page(url, &page, &page), false);
+            (l, p)
+        })
+        .collect();
+    assert_eq!(stalled.iter().filter(|(_, p)| p.is_done()).count(), 2, "los que no caben no se encolan");
+    let (_, body, _) = c.fetch(from_page(srv.url("/a"), &page, &page)).collect().unwrap();
+    assert_eq!(body, b"hola");
+    assert_eq!(stalled.iter().filter(|(_, p)| !p.is_done()).count(), 6, "los demas siguen a la espera");
+    for (_, p) in stalled {
+        p.cancel();
+        prepared(p);
+    }
+}
+
+#[test]
+fn preconnect_opens_one_connection_that_the_request_reuses() {
+    let srv = serve(|s, _, _| respond(s, "200 OK", &[], b"hola"));
+    let c = http_client();
+    let page = srv.url("/");
+    prepared(c.preconnect(from_page(srv.url("/"), &page, &page), false));
+    prepared(c.preconnect(from_page(srv.url("/"), &page, &page), false));
+    assert_eq!(srv.count(), 0, "preconnect no envia peticiones");
+    let (_, body, _) = c.fetch(from_page(srv.url("/a"), &page, &page)).collect().unwrap();
+    assert_eq!(body, b"hola");
+    assert_eq!(srv.conns.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn preconnect_keeps_the_partition_and_dns_prefetch_does_not_connect() {
+    let srv = serve(|s, _, _| respond(s, "200 OK", &[], b""));
+    let c = http_client();
+    let (page, other) = (srv.url("/"), Url::parse("http://otro.test/").unwrap());
+    prepared(c.preconnect(from_page(srv.url("/"), &page, &page), true));
+    prepared(c.preconnect(from_page(srv.url("/"), &page, &other), false));
+    c.fetch(from_page(srv.url("/a"), &page, &page)).collect().unwrap();
+    // La del otro sitio de nivel superior no le sirve, y la resolucion no abrio ninguna.
+    assert_eq!(srv.conns.load(Ordering::SeqCst), 2);
+}
+
+/// Una pagina publica no llega a la red local ni para preparar la conexion.
+#[test]
+fn preconnect_from_a_public_page_never_reaches_the_local_network() {
+    let srv = serve(|s, _, _| respond(s, "200 OK", &[], b""));
+    let c = http_client();
+    let page = Url::parse("http://publica.test/").unwrap();
+    let mut public = from_page(srv.url("/"), &page, &page);
+    public.initiator_address_space = AddressSpace::Public;
+    prepared(c.preconnect(public, false));
+    // La conexion siguiente es la primera que ve el servidor (las acepta en orden).
+    let own = srv.url("/");
+    c.fetch(from_page(srv.url("/a"), &own, &page)).collect().unwrap();
+    assert_eq!(srv.conns.load(Ordering::SeqCst), 1);
+}
+
 #[test]
 fn get_keepalive_and_headers() {
     let srv = serve(|s, _, _| respond(s, "200 OK", &[("Content-Type", "text/plain")], b"hola"));

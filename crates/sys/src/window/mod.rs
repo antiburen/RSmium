@@ -11,11 +11,14 @@ pub mod auth;
 pub mod clipboard;
 pub mod dialog;
 mod floating;
+mod media_panel;
+pub use media_panel::{PanelButton, PanelState};
 mod pointer_lock;
 mod types;
 
 pub use types::*;
 
+use crate::process::{Process, ProcessAccess};
 use crate::w32::gui::{self, Dwm, Gdi32, HDC, Imm32, POINT, RECT, Shell32, User32};
 use crate::w32::{self, HANDLE, HWND, k32};
 use std::cell::{Cell, RefCell};
@@ -23,7 +26,7 @@ use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::io;
 use std::os::windows::ffi::OsStringExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -89,6 +92,13 @@ const WM_DPICHANGED: u32 = 0x02E0;
 const WM_THEMECHANGED: u32 = 0x031A;
 const WM_DWMCOLORIZATIONCOLORCHANGED: u32 = 0x0320;
 const WM_APP_WAKE: u32 = 0x8000 + 1;
+const WM_NULL: u32 = 0;
+const WM_COPYDATA: u32 = 0x004A;
+const SMTO_ABORTIFHUNG: u32 = 0x2;
+/// Marca de los mensajes entre bucles: cualquier otro `WM_COPYDATA` se rechaza.
+const MESSAGE_MARK: usize = 0x5253_4D31;
+/// Bytes maximos de un mensaje entre procesos.
+pub const MAX_LOOP_MESSAGE: usize = 64 * 1024;
 
 const HTCLIENT: isize = 1;
 const HTCAPTION: isize = 2;
@@ -253,6 +263,7 @@ struct LoopShared {
     wake_pending: Arc<AtomicBool>,
     alive: Arc<AtomicBool>,
     next_timer: Cell<usize>,
+    listening: Cell<bool>,
 }
 
 impl LoopShared {
@@ -349,6 +360,7 @@ impl EventLoop {
             wake_pending: Arc::new(AtomicBool::new(false)),
             alive: Arc::new(AtomicBool::new(true)),
             next_timer: Cell::new(1),
+            listening: Cell::new(false),
         });
         let cls = class_name(CLASS_LOOP);
         // SAFETY: clase registrada; ventana solo de mensajes sin padre visible.
@@ -363,6 +375,26 @@ impl EventLoop {
         unsafe { (gui.u.SetWindowLongPtrW)(hwnd, GWLP_USERDATA, Rc::as_ptr(&shared) as isize) };
         shared.msg_hwnd.set(hwnd);
         Ok(EventLoop { shared })
+    }
+
+    /// Desde ahora otros procesos del usuario pueden encontrar este bucle por `name` y enviarle
+    /// datos, que llegan como [`Event::Message`]. Windows no deja que lo haga un proceso con menos
+    /// integridad.
+    pub fn listen(&self, name: &str) {
+        self.shared.listening.set(true);
+        self.set_name(name);
+    }
+
+    /// Deja de aceptar datos: quien los envie despues recibe un error.
+    pub fn stop_listening(&self) {
+        self.shared.listening.set(false);
+        self.set_name("");
+    }
+
+    fn set_name(&self, name: &str) {
+        let name = class_name(name);
+        // SAFETY: ventana propia y cadena terminada en NUL.
+        unsafe { (self.shared.gui.u.SetWindowTextW)(self.shared.msg_hwnd.get(), name.as_ptr()) };
     }
 
     pub fn proxy(&self) -> EventLoopProxy {
@@ -562,11 +594,125 @@ unsafe extern "system" fn loop_proc(hwnd: HWND, msg: u32, wp: usize, lp: isize) 
                 shared.emit(Event::Wake);
                 return 0;
             }
+            WM_COPYDATA => {
+                // SAFETY: en `WM_COPYDATA`, `lp` es la estructura que Windows copio a este
+                // proceso, valida durante esta llamada.
+                let data = unsafe { (lp as *const gui::COPYDATASTRUCT).as_ref() };
+                let Some(d) = data.filter(|d| shared.listening.get() && d.dwData == MESSAGE_MARK && d.cbData as usize <= MAX_LOOP_MESSAGE) else {
+                    return 0;
+                };
+                let bytes = if d.cbData == 0 || d.lpData.is_null() {
+                    Vec::new()
+                } else {
+                    // SAFETY: Windows copio `cbData` bytes en `lpData`.
+                    unsafe { std::slice::from_raw_parts(d.lpData.cast::<u8>(), d.cbData as usize) }.to_vec()
+                };
+                // Se entrega despues: quien envia no espera a que se atienda. El mensaje vacio hace
+                // que el bucle salga de su espera.
+                shared.queue.borrow_mut().push_back(Event::Message(bytes));
+                // SAFETY: ventana propia.
+                unsafe { (u.PostMessageW)(hwnd, WM_NULL, 0, 0) };
+                return 1;
+            }
             _ => {}
         }
     }
     // SAFETY: reenvio estandar.
     unsafe { (u.DefWindowProcW)(hwnd, msg, wp, lp) }
+}
+
+/// Los bucles de cualquier proceso, con su identificador de proceso.
+fn loops(u: &User32, name: Option<&str>) -> impl Iterator<Item = (HWND, u32)> {
+    let (cls, title) = (class_name(CLASS_LOOP), name.map(class_name));
+    top_windows(u, HWND_MESSAGE, cls, title)
+}
+
+/// Las ventanas hijas de `parent` de una clase (y, si se da, con ese titulo), con su proceso.
+fn top_windows(u: &User32, parent: HWND, cls: Vec<u16>, title: Option<Vec<u16>>) -> impl Iterator<Item = (HWND, u32)> {
+    let mut after = std::ptr::null_mut();
+    std::iter::from_fn(move || {
+        let title = title.as_ref().map_or(std::ptr::null(), Vec::as_ptr);
+        // SAFETY: cadenas terminadas en NUL; `after` es nulo o una ventana devuelta antes.
+        after = unsafe { (u.FindWindowExW)(parent, after, cls.as_ptr(), title) };
+        if after.is_null() {
+            return None;
+        }
+        let mut pid = 0;
+        // SAFETY: `pid` es escribible; con una ventana que ya no existe falla sin efecto.
+        unsafe { (u.GetWindowThreadProcessId)(after, &mut pid) };
+        Some((after, pid))
+    })
+    // Por si el sistema devolviera un ciclo.
+    .take(4096)
+}
+
+/// Envia `data` al bucle de otro proceso que escucha con ese `name` (ver [`EventLoop::listen`]) y
+/// le deja pasar al primer plano. Espera como mucho `wait` a que lo recoja. Errores: `NotFound` si
+/// no hay ninguno, `TimedOut` si no contesta (esta colgado) y `ConnectionRefused` si no lo acepta.
+pub fn send_to_loop(name: &str, data: &[u8], wait: Duration) -> io::Result<()> {
+    if data.len() > MAX_LOOP_MESSAGE {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "mensaje demasiado grande"));
+    }
+    let u = User32::get()?;
+    let Some((hwnd, pid)) = loops(u, Some(name)).next() else {
+        return Err(io::Error::new(io::ErrorKind::NotFound, "nadie escucha con ese nombre"));
+    };
+    // SAFETY: llamada sin punteros.
+    unsafe { (u.AllowSetForegroundWindow)(pid) };
+    let copy = gui::COPYDATASTRUCT { dwData: MESSAGE_MARK, cbData: data.len() as u32, lpData: data.as_ptr().cast() };
+    let ms = u32::try_from(wait.as_millis()).unwrap_or(u32::MAX);
+    let mut answer = 0;
+    // SAFETY: `copy` y `data` viven durante la llamada, que es sincrona; `answer` es escribible.
+    let sent = unsafe { (u.SendMessageTimeoutW)(hwnd, WM_COPYDATA, 0, std::ptr::from_ref(&copy) as isize, SMTO_ABORTIFHUNG, ms, &mut answer) };
+    if sent == 0 {
+        let error = io::Error::last_os_error();
+        // Con la ventana ahi y sin ser que Windows lo prohiba (`ERROR_ACCESS_DENIED`), es que no
+        // contesta: a uno ya dado por colgado se le contesta asi sin decir por que.
+        // SAFETY: solo consulta.
+        if error.raw_os_error() != Some(5) && unsafe { (u.IsWindow)(hwnd) } != 0 {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "no contesta"));
+        }
+        return Err(error);
+    }
+    if answer != 1 {
+        return Err(io::Error::new(io::ErrorKind::ConnectionRefused, "no se ha aceptado el mensaje"));
+    }
+    Ok(())
+}
+
+/// Termina el proceso dueno del bucle que escucha con ese `name`, solo si ejecuta `exe`, y espera
+/// a que acabe. Para un navegador colgado que el usuario pide cerrar.
+pub fn end_loop_owner(name: &str, exe: &Path) -> io::Result<()> {
+    let u = User32::get()?;
+    let Some((_, pid)) = loops(u, Some(name)).next() else {
+        return Err(io::Error::new(io::ErrorKind::NotFound, "nadie escucha con ese nombre"));
+    };
+    let process = Process::open(pid, ProcessAccess::Manage)?;
+    let same = |p: &Path| std::fs::canonicalize(p).map(|p| p.to_string_lossy().to_lowercase());
+    if pid == crate::process::current_pid() || same(&process.image_path()?)? != same(exe)? {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "no es este programa"));
+    }
+    process.terminate(Duration::from_secs(20))
+}
+
+/// Si hay otro proceso con una ventana principal a la vista, ningun bucle que escuche y un
+/// ejecutable llamado como alguno de `exe_names`: un navegador de una version que no se anunciaba.
+pub fn silent_browser_running(exe_names: &[&str]) -> bool {
+    let Ok(u) = User32::get() else { return false };
+    let listening: Vec<u32> = loops(u, None)
+        // SAFETY: solo consulta.
+        .filter(|&(h, _)| unsafe { (u.GetWindowTextLengthW)(h) } > 0)
+        .map(|(_, pid)| pid)
+        .collect();
+    let me = crate::process::current_pid();
+    top_windows(u, std::ptr::null_mut(), class_name(CLASS_MAIN), None).any(|(h, pid)| {
+        // SAFETY: solo consulta.
+        if pid == me || listening.contains(&pid) || unsafe { (u.IsWindowVisible)(h) } == 0 {
+            return false;
+        }
+        let image = Process::open(pid, ProcessAccess::QueryLimited).and_then(|p| p.image_path());
+        image.is_ok_and(|p| p.file_name().is_some_and(|n| exe_names.iter().any(|x| n.eq_ignore_ascii_case(x))))
+    })
 }
 
 // ---------------------------------------------------------------------------------------
@@ -687,6 +833,8 @@ struct WinState {
     last_state: Cell<Option<SizeState>>,
     /// Forma que mantiene una ventana flotante al cambiar de tamano.
     aspect: Cell<Option<(u32, u32)>>,
+    /// El panel multimedia de Windows de esta ventana.
+    media: RefCell<media_panel::Panel>,
 }
 
 impl WinState {
@@ -1038,6 +1186,10 @@ fn handle(st: &WinState, u: &'static User32, hwnd: HWND, msg: u32, wp: usize, lp
         return Some(r);
     }
     match msg {
+        media_panel::WM_APP_MEDIA => {
+            media_panel::pressed(st, wp, lp);
+            Some(0)
+        }
         WM_CREATE => None,
         WM_NCCALCSIZE if main && wp != 0 => {
             // SAFETY: con wParam != 0, lParam apunta a NCCALCSIZE_PARAMS.
@@ -1529,6 +1681,16 @@ impl Window {
         unsafe { (self.u().ShowWindow)(self.hwnd(), SW_RESTORE) };
     }
 
+    /// La trae al primer plano (la saca de la barra de tareas si estaba minimizada). Windows solo
+    /// lo permite si el proceso tiene el primer plano o se lo acaban de ceder.
+    pub fn activate(&self) {
+        if self.is_minimized() {
+            self.restore();
+        }
+        // SAFETY: ventana valida.
+        unsafe { (self.u().SetForegroundWindow)(self.hwnd()) };
+    }
+
     pub fn is_maximized(&self) -> bool {
         self.st.is_maximized()
     }
@@ -1832,6 +1994,7 @@ impl Window {
 impl Drop for Window {
     fn drop(&mut self) {
         self.st.unlock();
+        media_panel::close(&self.st.media);
         let h = self.st.hwnd.get();
         // SAFETY: si sigue existiendo, es nuestra ventana.
         unsafe {
@@ -1875,6 +2038,7 @@ fn new_state(el: &EventLoop, kind: Kind, frame: FrameOptions, min_size: (u32, u3
         redraw_requested: Cell::new(false),
         last_state: Cell::new(None),
         aspect: Cell::new(None),
+        media: Default::default(),
     })
 }
 
@@ -1984,5 +2148,35 @@ mod tests {
         drop(win);
         drop(el);
         assert!(EventLoop::new().is_ok());
+    }
+
+    #[test]
+    fn data_sent_to_a_listening_loop_arrives_and_nothing_else_does() {
+        let el = EventLoop::new().unwrap();
+        let name = format!("rsm-sys.prueba.{}", std::process::id());
+        let wait = Duration::from_secs(60);
+        assert_eq!(send_to_loop(&name, b"nadie", wait).unwrap_err().kind(), io::ErrorKind::NotFound);
+        el.listen(&name);
+        let n = name.clone();
+        let sender = std::thread::spawn(move || {
+            send_to_loop(&n, b"hola", wait).unwrap();
+            send_to_loop(&n, &[], wait).unwrap();
+        });
+        let mut got = Vec::new();
+        el.run(|ev| {
+            if let Event::Message(data) = ev {
+                got.push(data);
+                if got.len() == 2 {
+                    el.exit();
+                }
+            }
+        })
+        .unwrap();
+        sender.join().unwrap();
+        assert_eq!(got, [b"hola".to_vec(), Vec::new()]);
+        let long = vec![0; MAX_LOOP_MESSAGE + 1];
+        assert_eq!(send_to_loop(&name, &long, wait).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        el.stop_listening();
+        assert!(send_to_loop(&name, b"tarde", wait).is_err());
     }
 }

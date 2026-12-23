@@ -92,6 +92,31 @@ impl Doc {
         true
     }
 
+    /// La hoja de una instruccion `<?xml-stylesheet?>`, como la de un `<link>`.
+    pub(crate) fn xml_stylesheet(&mut self, host: &mut dyn Host, n: NodeId, href: &str, media: Option<String>) {
+        let Some(url) = self.base.join(trim(href)).ok().filter(allowed) else { return };
+        if self.sheets >= MAX_SHEETS {
+            return;
+        }
+        self.sheets += 1;
+        let blocking = media.as_deref().is_none_or(|m| MediaList::parse_str(m).matches(self.view.styles.device()));
+        let slot = self.slot(Some(n), Some(url.as_str().to_string()), media.clone());
+        self.view.slots[slot].blocking = blocking;
+        let id = self.new_loading(Loading {
+            slot: Some(slot),
+            parent: None,
+            sheet: None,
+            pending: 0,
+            depth: 0,
+            url: url.as_str().into(),
+            media,
+            integrity: None,
+            nonce: String::new(),
+        });
+        let req = self.request(url.as_str(), Destination::Style, None, None);
+        self.start(host, req, Fetch::Sheet(id));
+    }
+
     pub(crate) fn link(&mut self, host: &mut dyn Host, n: NodeId) {
         let doc = self.dom.doc();
         let Some(e) = doc.element(n) else { return };
@@ -103,6 +128,7 @@ impl Doc {
             return;
         }
         let Some(url) = e.attr("href").map(trim).filter(|h| !h.is_empty()).and_then(|h| self.base.join(h).ok()).filter(allowed) else { return };
+        super::hints::connection_hint(&mut self.hinted, host, &rel, &url);
         let (cors, policy) = (e.attr("crossorigin").map(str::to_string), e.attr("referrerpolicy").map(str::to_string));
         if has("modulepreload") {
             self.js(|w| w.preload_module(n));
@@ -245,11 +271,15 @@ impl Doc {
             self.view.shadow_changed();
         } else if let Some(s) = sheet {
             let next = self.view.slots[at + 1..].iter().find_map(|s| s.id);
+            let owner = self.view.slots[at].owner;
             let styles = &mut self.view.styles;
             let sid = match next {
                 Some(b) => styles.insert_sheet_before(Rc::new(s), Origin::Author, b),
                 None => styles.add_sheet(Rc::new(s), Origin::Author),
             };
+            if let Some(o) = owner {
+                styles.set_sheet_owner(sid, o);
+            }
             self.view.slots[at].id = Some(sid);
             self.view.sheets_changed();
         }

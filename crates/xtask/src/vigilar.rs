@@ -310,6 +310,14 @@ pub fn vigilar(archivos: &[Archivo], leer: &dyn Fn(&str) -> Option<String>) -> V
             }
             continue;
         }
+        if ruta.ends_with(crate::guiones::LISTA) {
+            for l in a.lineas.iter().filter(|l| l.tipo == Tipo::Anadida && !l.texto.starts_with('#') && l.texto.contains(" | - | ")) {
+                if !a.lineas.iter().any(|q| q.tipo == Tipo::Quitada && q.texto.trim() == l.texto.trim()) {
+                    out.push(h(l.num, "guion-sin-trampas", "se admite un guion interno sin prueba de trampas".into(), &l.texto));
+                }
+            }
+            continue;
+        }
         if ruta.ends_with(OMITIDAS) {
             for l in a.lineas.iter().filter(|l| l.tipo == Tipo::Anadida && !l.texto.trim().is_empty() && !l.texto.trim_start().starts_with('#')) {
                 if !a.lineas.iter().any(|q| q.tipo == Tipo::Quitada && q.texto.trim() == l.texto.trim()) {

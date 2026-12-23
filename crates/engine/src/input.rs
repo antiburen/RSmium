@@ -18,6 +18,7 @@ use crate::host::*;
 use crate::mediaui::Part;
 use crate::page::Doc;
 use crate::paint;
+use crate::script;
 use crate::selection::{self, Selection};
 use crate::util::{collapse, trim, truncate};
 use rsm_css::values::{AutoLength, CursorKind, Overflow, UserSelect};
@@ -62,6 +63,9 @@ pub(crate) struct InputState {
     mouse: Option<(f32, f32)>,
     /// Elemento sobre el que se pulso el boton izquierdo.
     pressed: Option<NodeId>,
+    /// El que tiene la captura del puntero (`setPointerCapture`), y el que la tenia al soltar.
+    pub captured: Option<NodeId>,
+    pub click_captured: Option<NodeId>,
     /// Ajuste pendiente de un gesto preciso: cuando, el contenedor y donde empezo.
     pub snap_after: Option<(Instant, NodeId, (f32, f32))>,
     /// Parte de los controles de un medio sobre la que se pulso.
@@ -136,6 +140,8 @@ pub(crate) enum Align {
     Start,
     Center,
     End,
+    /// En medio si no se ve entero; si se ve, no se mueve (`scrollIntoViewIfNeeded`).
+    CenterIfNeeded,
 }
 
 impl Doc {
@@ -276,8 +282,11 @@ impl Doc {
                 Align::Nearest if lo >= p0 && lo + len <= p0 + plen => 0.0,
                 Align::Nearest if lo < p0 || len > plen => lo - p0,
                 Align::Nearest => lo + len - (p0 + plen),
+                Align::CenterIfNeeded if lo >= p0 && lo + len <= p0 + plen => 0.0,
+                Align::CenterIfNeeded => lo + len / 2.0 - (p0 + plen / 2.0),
             };
-            let (dx, dy) = (axis(r.x, r.w, port.x, port.w, Align::Nearest), axis(r.y, r.h, port.y, port.h, block));
+            let inline = if block == Align::CenterIfNeeded { block } else { Align::Nearest };
+            let (dx, dy) = (axis(r.x, r.w, port.x, port.w, inline), axis(r.y, r.h, port.y, port.h, block));
             if dx != 0.0 || dy != 0.0 {
                 let m = self.view.layout.scroll_metrics(a);
                 let to = self.view.layout.snap_scroll(a, None, (m.left + dx, m.top + dy));
@@ -315,6 +324,13 @@ impl Doc {
         }
     }
 
+    /// Los eventos de moverse el raton sobre `hit`; con el puntero capturado, sobre quien lo tiene.
+    fn move_events(&mut self, hit: Option<NodeId>, x: f32, y: f32) {
+        let step = DomEvent::Mouse { kind: "pointermove", x, y, button: 0, clicks: 0 };
+        let captured = self.capture(script::trusted(&step, self.input.mods, self.input.left), false);
+        self.hover_events(captured.or(hit), x, y);
+    }
+
     fn hover(&mut self, host: &mut dyn Host, x: f32, y: f32) {
         // Con el puntero bloqueado no hay nada "bajo el raton".
         if self.view.ui.pointer_lock.is_some() {
@@ -323,7 +339,7 @@ impl Doc {
         self.flush();
         let mut hit = self.view.hit_test(self.dom.doc(), x, y);
         if self.dom.scripted() && self.view.popup.is_none() {
-            self.hover_events(hit.map(|h| h.element), x, y);
+            self.move_events(hit.map(|h| h.element), x, y);
             // Los oyentes pudieron cambiar lo que hay bajo el raton.
             self.flush();
             hit = self.view.hit_test(self.dom.doc(), x, y);
@@ -372,7 +388,7 @@ impl Doc {
     }
 
     pub(crate) fn handle_input(&mut self, host: &mut dyn Host, event: &InputEvent) {
-        if matches!(event, InputEvent::MouseDown { .. } | InputEvent::KeyDown { .. }) {
+        if matches!(event, InputEvent::MouseDown { .. } | InputEvent::KeyDown { .. } | InputEvent::SystemMediaKey { .. }) {
             // Gesto del usuario: a partir de aqui la pagina puede reproducir con sonido.
             self.view.shared.media.borrow_mut().activated = true;
         }
@@ -381,7 +397,9 @@ impl Doc {
             InputEvent::MouseDown { mods, button, .. } => (self.input.mods, self.input.left) = (*mods, *button == MouseButton::Left || self.input.left),
             InputEvent::MouseUp { mods, button, .. } => (self.input.mods, self.input.left) = (*mods, self.input.left && *button != MouseButton::Left),
             InputEvent::Wheel { mods, .. } => self.input.mods = *mods,
-            InputEvent::KeyDown { mods, vk, .. } | InputEvent::KeyUp { mods, vk, .. } => (self.input.mods, self.input.vk) = (*mods, *vk),
+            InputEvent::KeyDown { mods, vk, .. } | InputEvent::KeyUp { mods, vk, .. } | InputEvent::SystemMediaKey { mods, vk, .. } => {
+                (self.input.mods, self.input.vk) = (*mods, *vk)
+            }
             _ => {}
         }
         if let Some(target) = self.view.ui.pointer_lock
@@ -395,6 +413,12 @@ impl Doc {
                 self.input.movement = self.input.mouse.map_or((0.0, 0.0), |m| (x - m.0, y - m.1));
                 self.input.mouse = Some((x, y));
                 if *left && !matches!(self.input.drag, Drag::None) {
+                    // La pagina tambien ve moverse el raton mientras arrastra texto o un control.
+                    if matches!(self.input.drag, Drag::Select | Drag::Field(_) | Drag::Editable(_) | Drag::Range(_)) && self.dom.scripted() {
+                        self.flush();
+                        let hit = self.view.hit_test(self.dom.doc(), x, y).map(|h| h.element);
+                        self.move_events(hit, x, y);
+                    }
                     self.drag(x, y);
                 } else {
                     self.hover(host, x, y);
@@ -405,7 +429,7 @@ impl Doc {
             InputEvent::MouseLeave => {
                 self.input.mouse = None;
                 if matches!(self.input.drag, Drag::None) {
-                    self.hover_events(None, 0.0, 0.0);
+                    self.hover_events(self.input.captured, 0.0, 0.0);
                     self.view.set_hover(self.dom.doc(), None);
                     self.set_cursor(host, Cursor::Arrow, None);
                 }
@@ -428,10 +452,11 @@ impl Doc {
             }
             InputEvent::Wheel { x, y, dx, dy, precise, mods } => {
                 let (x, y) = self.css(*x, *y);
-                self.wheel(x, y, *dx, *dy, *precise, *mods);
+                self.wheel(host, x, y, *dx, *dy, *precise, *mods);
                 self.rehover(host);
             }
-            InputEvent::KeyDown { key, mods, .. } => self.key(host, *key, *mods),
+            InputEvent::KeyDown { key, mods, .. } => self.key(host, *key, *mods, false),
+            InputEvent::SystemMediaKey { key, mods, .. } => self.key(host, *key, *mods, true),
             InputEvent::KeyUp { key, vk, .. } => {
                 self.input.cancelled = None;
                 let target = self.view.ui.focus.or(self.dom.doc().document_element());
@@ -519,7 +544,7 @@ impl Doc {
                 }
             }
             InputEvent::Wheel { dx, dy, precise, mods, .. } => {
-                self.wheel(x, y, *dx, *dy, *precise, *mods);
+                self.wheel(host, x, y, *dx, *dy, *precise, *mods);
             }
             InputEvent::MouseMove { .. } | InputEvent::MouseLeave => {}
             _ => return false,
@@ -806,9 +831,11 @@ impl Doc {
                 if let Some(n) = range {
                     self.dispatch(n, DomEvent::Simple("change"));
                 }
-                if let Some(h) = hit {
+                self.input.click_captured = None;
+                if let Some(h) = hit.or(self.input.captured) {
                     self.dispatch(h, DomEvent::Mouse { kind: "mouseup", x, y, button: 0, clicks: 1 });
                 }
+                let target = self.input.click_captured.take().or(target);
                 if let Some(t) = target.filter(|_| !selected && !was_range)
                     && self.dispatch(t, DomEvent::Mouse { kind: "click", x, y, button: 0, clicks: 1 })
                 {
@@ -1093,11 +1120,18 @@ impl Doc {
         }
     }
 
-    fn wheel(&mut self, x: f32, y: f32, dx: f32, dy: f32, precise: bool, mods: Modifiers) {
+    #[allow(clippy::too_many_arguments)]
+    fn wheel(&mut self, host: &mut dyn Host, x: f32, y: f32, dx: f32, dy: f32, precise: bool, mods: Modifiers) {
+        let notches = dy;
+        let (mut dx, mut dy) = (-dx * WHEEL_STEP, -dy * WHEEL_STEP);
         if mods.ctrl {
+            // Zoom: la pagina lo ve antes y puede quedarselo; el paso lo da el navegador.
+            let hit = self.view.ui.pointer_lock.or_else(|| self.view.hit_test(self.dom.doc(), x, y).map(|h| h.element));
+            if self.wheel_event(x, y, dx, dy, hit) && !precise && notches != 0.0 {
+                host.wheel_zoom(notches > 0.0);
+            }
             return;
         }
-        let (mut dx, mut dy) = (-dx * WHEEL_STEP, -dy * WHEEL_STEP);
         if mods.shift && dx == 0.0 {
             (dx, dy) = (dy, 0.0);
         }
@@ -1203,7 +1237,8 @@ impl Doc {
 
     // --- Teclado ---
 
-    fn key(&mut self, host: &mut dyn Host, key: Key, mods: Modifiers) {
+    /// `delivered`: es una tecla multimedia cuya accion ya entrega el sistema.
+    fn key(&mut self, host: &mut dyn Host, key: Key, mods: Modifiers, delivered: bool) {
         self.view.bubble = None;
         self.input.cancelled = None;
         let doc = self.dom.doc();
@@ -1217,7 +1252,7 @@ impl Doc {
             }
             return;
         }
-        if (0xB0..=0xB3).contains(&self.input.vk) && self.hardware_media_key(host, self.input.vk) {
+        if (0xB0..=0xB3).contains(&self.input.vk) && (delivered || self.hardware_media_key(host, self.input.vk)) {
             return;
         }
         let doc = self.dom.doc();
@@ -1250,6 +1285,7 @@ impl Doc {
             return;
         }
         if key == Key::Tab && !mods.ctrl && !mods.alt {
+            self.close_captions_menus(None);
             return self.tab(!mods.shift);
         }
         if !mods.ctrl && !mods.alt && !mods.meta && self.editing().is_none() && self.editing_root().is_none() && self.media_key(host, key, self.input.vk) {

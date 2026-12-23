@@ -120,6 +120,7 @@ pub(crate) const HTML_CLASSES: &[ClassDef] = &[
     ("HTMLDataListElement", "HTMLElement", &["datalist"], &[]),
     ("HTMLDetailsElement", "HTMLElement", &["details"], &[("open", R::B("open")), ("name", R::S("name"))]),
     ("HTMLDialogElement", "HTMLElement", &["dialog"], &[("open", R::B("open"))]),
+    ("HTMLDirectoryElement", "HTMLElement", &["dir"], &[("compact", R::B("compact"))]),
     ("HTMLDivElement", "HTMLElement", &["div"], &[("align", R::S("align"))]),
     ("HTMLDListElement", "HTMLElement", &["dl"], &[("compact", R::B("compact"))]),
     (
@@ -129,6 +130,7 @@ pub(crate) const HTML_CLASSES: &[ClassDef] = &[
         &[("src", R::U("src")), ("type", R::S("type")), ("width", R::S("width")), ("height", R::S("height")), ("align", R::S("align")), ("name", R::S("name"))],
     ),
     ("HTMLFieldSetElement", "HTMLElement", &["fieldset"], &[("disabled", R::B("disabled")), ("name", R::S("name"))]),
+    ("HTMLFontElement", "HTMLElement", &["font"], &[("color", R::S("color")), ("face", R::S("face")), ("size", R::S("size"))]),
     (
         "HTMLFormElement",
         "HTMLElement",
@@ -188,6 +190,9 @@ pub(crate) const HTML_CLASSES: &[ClassDef] = &[
             ("loading", R::E("loading", &["lazy", "eager"], "eager", "eager")),
             ("align", R::S("align")),
             ("scrolling", R::S("scrolling")),
+            ("longDesc", R::U("longdesc")),
+            ("marginHeight", R::S("marginheight")),
+            ("marginWidth", R::S("marginwidth")),
             ("frameBorder", R::S("frameborder")),
         ],
     ),
@@ -303,6 +308,14 @@ pub(crate) const HTML_CLASSES: &[ClassDef] = &[
             ("height", R::S("height")),
             ("align", R::S("align")),
             ("border", R::S("border")),
+            ("archive", R::S("archive")),
+            ("code", R::S("code")),
+            ("declare", R::B("declare")),
+            ("hspace", R::Ul("hspace", 0)),
+            ("standby", R::S("standby")),
+            ("vspace", R::Ul("vspace", 0)),
+            ("codeBase", R::U("codebase")),
+            ("codeType", R::S("codetype")),
         ],
     ),
     (
@@ -845,7 +858,7 @@ pub(crate) fn approximate_text(d: &Document, n: NodeId) -> String {
                     Namespace::Html => BLOCKISH.contains(&&*name),
                     // Chrome separa el texto de SVG en su propia linea.
                     Namespace::Svg => &*name == "text",
-                    Namespace::MathMl => false,
+                    Namespace::MathMl | Namespace::Other => false,
                 };
                 if block {
                     while out.ends_with(' ') {
@@ -1048,7 +1061,7 @@ fn html_element_class(cx: &Rc<Cx>, reg: &Reg) -> Cls {
         .method("blur", 0, crate::focus::blur_method);
     c = (crate::areas::areas().style_mixin)(c);
     c = crate::geometry::offset_mixin(c);
-    c
+    crate::events::handler_props(c, crate::events::GLOBAL_HANDLERS)
 }
 
 /// El elemento es editable (`contenteditable` heredado o `designMode`).
@@ -1610,8 +1623,13 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<Hash
         let p = reg.get(parent);
         let c = Cls::new(cx, name).parent(p);
         let c = match *name {
+            "SVGStyleElement" => {
+                let c = reflect(reflect(reflect(c, "type", R::S("type")), "media", R::S("media")), "title", R::S("title"));
+                (crate::areas::areas().sheet_owner_mixin)(c)
+            }
             "SVGGeometryElement" => (crate::areas::areas().svg_geometry)(c),
             "SVGTextContentElement" => (crate::areas::areas().svg_text_content)(c),
+            "SVGImageElement" => c.method("decode", 0, crate::eventloop::image_decode),
             _ => c,
         };
         c.node(rt, reg);

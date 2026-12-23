@@ -225,12 +225,11 @@ impl App {
         }
     }
 
-    /// Descargas en curso del perfil (normal o incognito) y cuantas puede haber a la vez: una
-    /// fraccion fija de los hilos de red, para que nunca los ocupen todos (cada una tiene uno
-    /// mientras dura).
+    /// Descargas en curso del perfil (normal o incognito) y cuantas puede haber a la vez: como
+    /// mucho 8, y nunca mas de una fraccion de los hilos de red (cada una tiene uno mientras dura).
     pub(crate) fn download_slots(&self, incog: bool) -> (usize, usize) {
         let active = self.s.downloads.iter().filter(|d| d.incognito == incog && d.rec.state == profile::DL_IN_PROGRESS).count();
-        (active, (self.s.ctx(incog).client.config().max_workers / 4).max(1))
+        (active, (self.s.ctx(incog).client.config().max_workers / 4).clamp(1, 8))
     }
 
     /// Si una descarga nueva del perfil tiene que esperar turno: no hay plaza, o ya hay otras

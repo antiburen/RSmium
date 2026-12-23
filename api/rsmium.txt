@@ -123,7 +123,7 @@ TextEdit:: fn undo(&mut self)
 UaVariant:: fn parse(s: &str) -> Option<UaVariant>
 UaVariant:: fn user_agent(self) -> String
 app: App.exiting: bool
-app: App.floating: Option<Box<crate::page_pip::Floating>>,
+app: App.floating: Option<Box<crate::page_pip::Floating>>
 app: App.s: Shared
 app: App.test: Option<crate::testmode::Runner>
 app: App.windows: Vec<BrowserWindow>
@@ -145,6 +145,7 @@ app: Options.gpu_block_vendor: Option<u32>
 app: Options.gpu_crash_window: Option<Duration>
 app: Options.gpu_start_cpu: Option<Duration>
 app: Options.gpu_test: Option<String>
+app: Options.handoff_in_test: bool
 app: Options.incognito: bool
 app: Options.input_hang_timeout: Option<Duration>
 app: Options.lang: Option<rsm_strings::Lang>
@@ -153,6 +154,7 @@ app: Options.net_log: Option<PathBuf>
 app: Options.no_client_hints: bool
 app: Options.no_gpu: bool
 app: Options.no_webgl2: bool
+app: Options.profile_answer: Option<bool>
 app: Options.profile_dir: Option<PathBuf>
 app: Options.renderer_env: Vec<(std::ffi::OsString, std::ffi::OsString)>
 app: Options.renderer_launch_failures: u32
@@ -162,15 +164,31 @@ app: Options.urls: Vec<String>
 app: Options.user_agent: Option<crate::identity::UaVariant>
 app: Options.window_chrome: Option<bool>
 app: Options.window_size: Option<(u32, u32)>
+app: Shared.auto_downloads: [Vec<String>; 2]
+app: Shared.autofill: crate::autofill_ui::AutofillState
+app: Shared.client_hints: Option<rsm_net::ClientHints>
+app: Shared.clipboard: bool
+app: Shared.closed: Vec<ClosedTab>
 app: Shared.custom_profile: bool
+app: Shared.downloads: Vec<Download>
+app: Shared.first_paint: Option<Duration>
 app: Shared.fonts: Arc<FontShare>
-app: Shared.inbox: Arc<Inbox<AppMsg>>, pub in_flight: InFlight, pub downloads: Vec<Download>, pub closed: Vec<ClosedTab>, pub next_id: u64, pub scale_override: Option<f32>, pub gpu_decoders: GpuDecoders, pub clipboard: bool, pub(crate) page_clipboard: crate::clipboard::PageClipboard, pub test: bool, pub window_size: Option<(u32, u32)>, pub user_agent: Option<String>, pub client_hints: Option<rsm_net::ClientHints>, pub started: Instant, pub first_paint: Option<Duration>, pub waker: Waker, pub autofill: crate::autofill_ui::AutofillState, pub auto_downloads: [Vec<String>; 2], next_nav_gesture: Option<bool>, pub(crate) incog_permissions: profile::Settings, incog_zoom: std::collections::HashMap<String, f32>, pub(crate) clock: crate::question_guard::Clock, next_nav_click: Option<(u64, u64)>,
+app: Shared.gpu_decoders: GpuDecoders
+app: Shared.in_flight: InFlight
+app: Shared.inbox: Arc<Inbox<AppMsg>>
 app: Shared.incog: Option<NetContext>
+app: Shared.next_id: u64
 app: Shared.normal: NetContext
 app: Shared.procs: Processes
 app: Shared.profile: Profile
 app: Shared.raster: rsm_gfx::Renderer
+app: Shared.scale_override: Option<f32>
+app: Shared.started: Instant
+app: Shared.test: bool
 app: Shared.ui: Fonts
+app: Shared.user_agent: Option<String>
+app: Shared.waker: Waker
+app: Shared.window_size: Option<(u32, u32)>
 app: const ZOOM_LEVELS: [f32; 17]
 app: fn choose_language(opt: Option<rsm_strings::Lang>, permissions: &[(String, u32)], windows: &[String]) -> rsm_strings::Lang
 app: fn frame_options(t: &crate::ui::theme::Theme) -> FrameOptions
@@ -195,8 +213,11 @@ app::nav: AppMsg::NavHead { tab: u64, nav: u64, head: Box<ResponseHead> }
 app::nav: Decision::Cancel
 app::nav: Decision::Download { id: u64, path: PathBuf }
 app::nav: Decision::Render
-app::nav: ErrorKind::Cert { kind: CertErrorKind, cert: Option<Box<CertificateInfo>>, hsts: bool }, HttpWarning, Crashed(crate::host::GoneReason), Unsupported(String),
+app::nav: ErrorKind::Cert { kind: CertErrorKind, cert: Option<Box<CertificateInfo>>, hsts: bool }
+app::nav: ErrorKind::Crashed(crate::host::GoneReason)
+app::nav: ErrorKind::HttpWarning
 app::nav: ErrorKind::Net { code: &'static str, message: String }
+app::nav: ErrorKind::Unsupported(String)
 app::nav: Input::Search(String)
 app::nav: Input::Url(Url)
 app::nav: const MAX_DOCUMENT: u64
@@ -223,7 +244,10 @@ app::tab: DownloadPrompt.cancel: Option<Canceller>
 app::tab: DownloadPrompt.decide: mpsc::Sender<Decision>
 app::tab: DownloadPrompt.head: Box<rsm_net::ResponseHead>
 app::tab: DownloadPrompt.origin: String
-app::tab: Entry.favicon: Option<Arc<rsm_gfx::Image>>, pub post: bool, pub doc: Option<(PageId, DocumentId)>, pub state: crate::history::EntryState,
+app::tab: Entry.doc: Option<(PageId, DocumentId)>
+app::tab: Entry.favicon: Option<Arc<rsm_gfx::Image>>
+app::tab: Entry.post: bool
+app::tab: Entry.state: crate::history::EntryState
 app::tab: Entry.title: String
 app::tab: Entry.url: Url
 app::tab: Internal::Addresses
@@ -235,8 +259,14 @@ app::tab: Internal::NewTab
 app::tab: Internal::Passwords
 app::tab: Internal::Settings
 app::tab: NavInFlight.cancel: Option<Canceller>
-app::tab: NavInFlight.decide: Option<mpsc::Sender<Decision>>, pub doc: Option<(PageId, DocumentId)>, pub replace: bool, pub started: Instant, pub gesture: bool, pub click: Option<(u64, u64)>, pub initiator: Option<String>, pub(crate) held: Option<(Box<rsm_net::ResponseHead>, String)>,
+app::tab: NavInFlight.click: Option<(u64, u64)>
+app::tab: NavInFlight.decide: Option<mpsc::Sender<Decision>>
+app::tab: NavInFlight.doc: Option<(PageId, DocumentId)>
+app::tab: NavInFlight.gesture: bool
 app::tab: NavInFlight.id: u64
+app::tab: NavInFlight.initiator: Option<String>
+app::tab: NavInFlight.replace: bool
+app::tab: NavInFlight.started: Instant
 app::tab: NavInFlight.transition: Transition
 app::tab: NavInFlight.url: Url
 app::tab: PermissionPrompt.kind: PermissionKind
@@ -573,7 +603,7 @@ commands: Cmd::ResetPermissions
 commands: Cmd::Search(String)
 commands: Cmd::SelectTab(usize)
 commands: Cmd::Show(Internal)
-commands: Cmd::SiteCookieRule(bool)
+commands: Cmd::SiteCookieRule(rsm_net::cookies::SiteRule)
 commands: Cmd::Stop
 commands: Cmd::StopFind
 commands: Cmd::ToggleBookmark
@@ -592,7 +622,7 @@ commands: MenuItem.icon: Option<Icon>
 commands: MenuItem.label: String
 commands: MenuItem.separator: bool
 commands: MenuItem.zoom_row: bool
-commands: PageAction::AddSiteRule(bool)
+commands: PageAction::AddSiteRule(rsm_net::cookies::SiteRule)
 commands: PageAction::Back
 commands: PageAction::CancelDownload(u64)
 commands: PageAction::ChooseDownloadDir
@@ -616,6 +646,7 @@ commands: PageAction::Setting(SettingChange)
 commands: PageAction::ToggleAdvanced
 commands: SettingChange::AskDownload(bool)
 commands: SettingChange::BookmarksBar(bool)
+commands: SettingChange::ClearOnExit(bool)
 commands: SettingChange::Engine(u8)
 commands: SettingChange::Gpu(bool)
 commands: SettingChange::HomeButton(bool)

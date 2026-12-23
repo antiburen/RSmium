@@ -299,3 +299,73 @@ fn launch_rejects_reserved_env() {
     let cfg = SandboxConfig { env: vec![("RSM_SANDBOX_IPC".into(), "1".into())], ..SandboxConfig::default() };
     assert!(sandbox::launch(&cfg).is_err());
 }
+
+/// Hijo que intenta hablar con el bucle del padre, cuyo nombre le llega por el canal.
+#[test]
+fn loop_sender_child_entry() {
+    if !sandbox::is_sandboxed_child() {
+        return;
+    }
+    let Ok(chan) = sandbox::child_channel(Limits::default()) else { std::process::exit(3) };
+    let name = chan.recv().map(|n| String::from_utf8_lossy(&n).into_owned()).unwrap_or_default();
+    let said = match std::panic::catch_unwind(|| rsm_sys::window::send_to_loop(&name, b"fuga", Duration::from_secs(10))) {
+        Ok(Ok(())) => "PERMITIDO".to_string(),
+        Ok(Err(e)) => format!("bloqueado: {e}"),
+        Err(_) => "bloqueado: panico".to_string(),
+    };
+    let _ = chan.send(said.as_bytes());
+    let _ = chan.recv();
+    std::process::exit(0);
+}
+
+/// Ni un renderer ni el proceso de GPU (que conserva win32k) pueden enviar datos a un bucle que
+/// escucha: si alguien afloja el sandbox y pasan a poder, se nota aqui.
+#[test]
+fn a_sandboxed_child_cannot_send_to_a_listening_loop() {
+    use rsm_sys::window::{Event, EventLoop};
+    let el = EventLoop::new().unwrap();
+    let name = format!("rsm-sys.aislado.{}", std::process::id());
+    el.listen(&name);
+    let mut got = Vec::new();
+    for (who, base) in [("renderer", SandboxConfig::default()), ("gpu", sandbox::gpu_config())] {
+        let cfg = SandboxConfig {
+            args: ["loop_sender_child_entry", "--exact", "--test-threads=1", "-q"].iter().map(Into::into).collect(),
+            limits: Limits { read_timeout: Some(Duration::from_secs(60)), ..Limits::default() },
+            ..base
+        };
+        let (child, chan) = sandbox::launch(&cfg).expect(who);
+        chan.send(name.as_bytes()).unwrap();
+        // El bucle atiende mientras el hijo lo intenta.
+        let proxy = el.proxy();
+        let reader = std::thread::spawn(move || {
+            let said = chan.recv();
+            proxy.wake().unwrap();
+            (said, chan)
+        });
+        el.run(|ev| match ev {
+            Event::Message(data) => got.push(data),
+            Event::Wake => el.exit(),
+            _ => {}
+        })
+        .unwrap();
+        let (said, chan) = reader.join().unwrap();
+        let said = String::from_utf8_lossy(&said.unwrap()).into_owned();
+        println!("{who}: {said}");
+        assert!(said.starts_with("bloqueado"), "{who}: {said}");
+        let _ = chan.send(b"adios");
+        assert_eq!(child.wait(Some(Duration::from_secs(60))).unwrap(), Some(0), "{who}");
+    }
+    assert!(got.is_empty(), "llego algo de un proceso aislado: {got:?}");
+    // Sin aislar si llega: el bucle escuchaba de verdad.
+    let n = name.clone();
+    let control = std::thread::spawn(move || rsm_sys::window::send_to_loop(&n, b"control", Duration::from_secs(60)));
+    el.run(|ev| {
+        if let Event::Message(data) = ev {
+            got.push(data);
+            el.exit();
+        }
+    })
+    .unwrap();
+    control.join().unwrap().unwrap();
+    assert_eq!(got, [b"control".to_vec()]);
+}

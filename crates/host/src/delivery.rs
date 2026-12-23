@@ -7,16 +7,18 @@
 //!   ([`AsyncChannel::send_control`]);
 //! - lo demas (documentos, respuestas, `postMessage`) va **en orden** por [`Ordered`]: si no cabe,
 //!   espera en una cola del navegador en lugar de perderse;
-//! - el renderer que **no recoge**, y el que hace esperar demasiado, se expulsan.
+//! - el renderer que **no recoge**, y el que hace esperar demasiado, se expulsan;
+//! - los `postMessage` y los de puertos llevan ademas **control de flujo**: quien los manda solo
+//!   tiene una ventana de ellos en el navegador ([`Credit`]) y el resto espera en su memoria.
 //!
 //! Un control puede adelantar a lo que espera en orden, nunca al reves: lo que no deba adelantar a
 //! un documento o a sus datos no es un control.
 //!
-//! [`broker::send`]: super::broker::send
+//! [`broker::send`]: crate::host::broker::send
 
-use super::{PageEvent, Processes, storage_out};
 use crate::coord::Client;
-use rsm_protocol::{DocumentId, PageId, ToRenderer};
+use crate::host::{PageEvent, Processes, storage_out};
+use rsm_protocol::{DocumentId, PageId, ToRenderer, limits};
 use rsm_sys::ipc::{AsyncChannel, IpcError};
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -74,7 +76,10 @@ fn is_control(m: &ToRenderer) -> bool {
         | R::PointerLock { .. }
         | R::PictureInPicture { .. }
         | R::MediaMenu { .. }
+        | R::MediaButton { .. }
         | R::SetColorScheme { .. }
+        // Quien lo espera tiene mensajes parados.
+        | R::MessageCredit { .. }
         | R::BeforeUnload { .. }
         // Hay script parado esperandola.
         | R::DialogReply { .. } => true,
@@ -110,6 +115,8 @@ fn is_control(m: &ToRenderer) -> bool {
         | R::FrameLoaded { .. }
         | R::FrameMessage { .. }
         | R::PortMessage { .. }
+        // En orden con el mensaje del que es trozo.
+        | R::MessagePart { .. }
         | R::Broadcast { .. }
         | R::Locks { .. }
         | R::PermissionReply { .. }
@@ -122,6 +129,7 @@ fn is_control(m: &ToRenderer) -> bool {
         | R::NetBlocked { .. }
         | R::WsOpened { .. }
         | R::WsMessage { .. }
+        | R::WsPart { .. }
         | R::WsSent { .. }
         | R::WsFailed { .. }
         | R::WsClosed { .. }
@@ -142,6 +150,7 @@ fn page_of(m: &ToRenderer) -> Option<PageId> {
         | R::MediaFormats { .. }
         | R::Environment { .. }
         | R::SetColorScheme { .. }
+        | R::MessageCredit { .. }
         | R::Gl { .. } => None,
         R::CreatePage { page, .. }
         | R::ClosePage { page }
@@ -159,6 +168,7 @@ fn page_of(m: &ToRenderer) -> Option<PageId> {
         | R::PointerLock { page, .. }
         | R::PictureInPicture { page, .. }
         | R::MediaMenu { page, .. }
+        | R::MediaButton { page, .. }
         | R::Freeze { page }
         | R::Thaw { page }
         | R::BeforeUnload { page, .. }
@@ -185,6 +195,7 @@ fn page_of(m: &ToRenderer) -> Option<PageId> {
         | R::FrameLoaded { page, .. }
         | R::FrameMessage { page, .. }
         | R::PortMessage { page, .. }
+        | R::MessagePart { page, .. }
         | R::Broadcast { page, .. }
         | R::Locks { page, .. }
         | R::PermissionReply { page, .. }
@@ -199,6 +210,7 @@ fn page_of(m: &ToRenderer) -> Option<PageId> {
         | R::NetBlocked { page, .. }
         | R::WsOpened { page, .. }
         | R::WsMessage { page, .. }
+        | R::WsPart { page, .. }
         | R::WsSent { page, .. }
         | R::WsFailed { page, .. }
         | R::WsClosed { page, .. }
@@ -231,6 +243,10 @@ struct Ledger {
     total_limit: usize,
     /// Los que pasaron un tope, por expulsar.
     culprits: Vec<u32>,
+    /// Bytes y mensajes de ventana o puerto de cada renderer que el navegador aun tiene.
+    unacked: HashMap<u32, (usize, usize)>,
+    /// Los que ya salieron, por devolverle.
+    credits: HashMap<u32, (usize, usize)>,
 }
 
 /// La cuenta, entre todos los renderers, de lo que espera en orden.
@@ -245,7 +261,40 @@ impl Default for Accounts {
 
 impl Accounts {
     fn with_limits(limit: usize, total_limit: usize) -> Self {
-        Accounts(Arc::new(Mutex::new(Ledger { owed: HashMap::new(), total: 0, limit, total_limit, culprits: Vec::new() })))
+        let (owed, unacked, credits) = Default::default();
+        Accounts(Arc::new(Mutex::new(Ledger { owed, total: 0, limit, total_limit, culprits: Vec::new(), unacked, credits })))
+    }
+
+    /// Llega de `host` un trozo (`messages` 0) o un mensaje de ventana o puerto. `None`: no
+    /// respeta la ventana, que un renderer honrado nunca pasa.
+    pub(crate) fn receive(&self, host: u32, bytes: usize, messages: usize) -> Option<Credit> {
+        let mut l = self.ledger();
+        let (b, n) = l.unacked.entry(host).or_default();
+        *b += bytes;
+        *n += messages;
+        // Con la ventana casi llena aun puede salir un mensaje entero.
+        let most = limits::MESSAGE_WINDOW_BYTES + limits::MAX_WINDOW_MESSAGE + limits::MESSAGE_COST;
+        let ok = *b <= most && *n <= limits::MESSAGE_WINDOW_COUNT;
+        drop(l);
+        let credit = Credit { accounts: self.clone(), host, bytes, messages };
+        ok.then_some(credit)
+    }
+
+    /// Lo que hay que devolver a cada renderer: (renderer, bytes, mensajes). Hasta aqui contaba
+    /// en su ventana: quien no espera a la devolucion la pasa aunque nada de lo suyo se quede.
+    fn take_credits(&self) -> Vec<(u32, usize, usize)> {
+        let mut l = self.ledger();
+        let back: Vec<_> = l.credits.drain().map(|(h, (b, n))| (h, b, n)).collect();
+        for &(host, bytes, messages) in &back {
+            if let Some((b, n)) = l.unacked.get_mut(&host) {
+                *b = b.saturating_sub(bytes);
+                *n = n.saturating_sub(messages);
+                if (*b, *n) == (0, 0) {
+                    l.unacked.remove(&host);
+                }
+            }
+        }
+        back
     }
 
     fn ledger(&self) -> MutexGuard<'_, Ledger> {
@@ -301,6 +350,35 @@ impl Drop for Charge {
     }
 }
 
+/// Sitio de la ventana de un renderer que ocupa algo suyo mientras el navegador lo tiene; al
+/// soltarlo (salio hacia su destino, o se descarto) se le devuelve.
+pub(crate) struct Credit {
+    accounts: Accounts,
+    host: u32,
+    bytes: usize,
+    messages: usize,
+}
+
+impl Credit {
+    /// Junta a este lo que ocupa `other`, del mismo renderer.
+    pub(crate) fn absorb(&mut self, mut other: Credit) {
+        self.bytes += std::mem::take(&mut other.bytes);
+        self.messages += std::mem::take(&mut other.messages);
+    }
+}
+
+impl Drop for Credit {
+    fn drop(&mut self) {
+        if (self.bytes, self.messages) == (0, 0) {
+            return;
+        }
+        let mut l = self.accounts.ledger();
+        let (b, n) = l.credits.entry(self.host).or_default();
+        *b += self.bytes;
+        *n += self.messages;
+    }
+}
+
 struct Waiting {
     bytes: Vec<u8>,
     page: Option<PageId>,
@@ -308,13 +386,15 @@ struct Waiting {
     /// De `BroadcastChannel`: documento, contexto y bytes con que se le apunto como pendiente.
     broadcast: Option<(DocumentId, u32, u64)>,
     charge: Charge,
+    credit: Option<crate::coord::Held>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
     /// Mientras espere una entrada, las siguientes van detras: entre ellas no se adelantan.
     Input,
-    /// Solo vale el ultimo de cada pagina.
+    /// Uno nuevo sustituye al anterior de la pagina si este es lo ultimo que le espera: si
+    /// detras hay algo suyo (el aviso de carga de un marco), no se quita ni se adelanta.
     Tree,
     /// Estado de la pagina: sigue valiendo si cambia su documento.
     Freezing,
@@ -357,8 +437,11 @@ impl Ordered {
         if kind == Kind::Tree && self.test == TestDelivery::NoFrameTrees {
             return false;
         }
-        if kind == Kind::Tree {
-            self.q.retain(|w| !(w.kind == Kind::Tree && w.page == page));
+        if kind == Kind::Tree
+            && let Some(last) = self.q.iter().rposition(|w| w.page == page)
+            && self.q[last].kind == Kind::Tree
+        {
+            self.q.remove(last);
         }
         if self.q.is_empty() && !self.stalled() {
             match chan.send_below(bytes.clone(), storage_out::CHANNEL_SHARE) {
@@ -374,7 +457,7 @@ impl Ordered {
             ToRenderer::Broadcast { doc, ctx, data, .. } => Some((*doc, *ctx, data.0.len() as u64)),
             _ => None,
         };
-        self.q.push_back(Waiting { bytes, page, kind, broadcast, charge });
+        self.q.push_back(Waiting { bytes, page, kind, broadcast, charge, credit: None });
         true
     }
 
@@ -448,19 +531,39 @@ pub(crate) fn post(chan: &AsyncChannel, m: &ToRenderer) -> Result<(), IpcError> 
 
 impl Processes {
     /// Manda `m` a `host`, pagado por `payer` si tiene que esperar (ver [`Ordered::deliver`]).
-    pub(super) fn deliver(&mut self, host: u32, m: &ToRenderer, payer: Payer) -> bool {
+    pub(crate) fn deliver(&mut self, host: u32, m: &ToRenderer, payer: Payer) -> bool {
+        self.deliver_credited(host, m, payer, None)
+    }
+
+    /// Como [`Self::deliver`]; si `m` se queda esperando, retiene `credit` hasta que salga, y si
+    /// no, se devuelve ya.
+    pub(crate) fn deliver_credited(&mut self, host: u32, m: &ToRenderer, payer: Payer, credit: Option<crate::coord::Held>) -> bool {
         let Some(h) = self.hosts.get_mut(&host) else { return false };
         let was_empty = h.ordered.is_empty();
+        let waiting = h.ordered.q.len();
         let sent = h.ordered.deliver(&h.chan, m, payer, &self.accounts);
+        if h.ordered.q.len() > waiting
+            && let Some(w) = h.ordered.q.back_mut()
+        {
+            w.credit = credit;
+        }
         if was_empty && !h.ordered.is_empty() {
             self.flush_queues(host);
         }
         sent
     }
 
+    /// El ultimo que espera para `host` es un envio de `BroadcastChannel` partido en trozos: cuenta
+    /// con sus datos enteros.
+    pub(crate) fn queued_broadcast_bytes(&mut self, host: u32, bytes: u64) {
+        if let Some((_, _, n)) = self.hosts.get_mut(&host).and_then(|h| h.ordered.q.back_mut()).and_then(|w| w.broadcast.as_mut()) {
+            *n = bytes;
+        }
+    }
+
     /// Da al canal de `host` lo que quepa de sus colas; si queda algo, pide aviso para seguir cuando
     /// se vacie.
-    pub(super) fn flush_queues(&mut self, host: u32) {
+    pub(crate) fn flush_queues(&mut self, host: u32) {
         let Some(h) = self.hosts.get_mut(&host) else { return };
         pump(&mut h.ordered, &mut h.storage, &h.chan);
         if (!h.ordered.is_empty() && !h.ordered.stalled()) || !h.storage.is_empty() {
@@ -476,21 +579,33 @@ impl Processes {
     }
 
     /// Lo que espera para la pagina es de un documento que ya no esta.
-    pub(super) fn forget_queued(&mut self, page: PageId) {
+    pub(crate) fn forget_queued(&mut self, page: PageId) {
         for h in self.hosts.values_mut() {
             h.ordered.forget_page(page);
+        }
+        // Lo descartado puede devolver sitio a quien lo mando: que haya una vuelta que se lo diga.
+        self.inbox.wake();
+    }
+
+    /// Dice a cada renderer lo que ya salio de lo que mando a otros.
+    pub(crate) fn return_credits(&mut self) {
+        for (host, bytes, messages) in self.accounts.take_credits() {
+            if let Some(h) = self.hosts.get(&host) {
+                let _ = post(&h.chan, &ToRenderer::MessageCredit { bytes: bytes as u64, messages: messages as u32 });
+            }
         }
     }
 
     /// Expulsa a los renderers que dejaron de recoger sus mensajes y a los que hacen esperar
     /// demasiados.
-    pub(super) fn evict_unread(&mut self, out: &mut Vec<PageEvent>) {
+    pub(crate) fn evict_unread(&mut self, out: &mut Vec<PageEvent>) {
         let unread: Vec<u32> = self.hosts.iter().filter(|(_, h)| h.chan.stalled()).map(|(&id, _)| id).collect();
         for id in unread {
             self.violation(id, NOT_READING.into(), out);
         }
         for id in self.accounts.take_culprits() {
             // Lo suyo no se entrega, aunque ya no exista.
+            self.coord.forget_sender(id);
             for (&to, h) in self.hosts.iter_mut() {
                 for (page, doc, ctx, bytes) in h.ordered.forget_sender(id) {
                     self.coord.returned(Client { host: to, page, doc, ctx }, bytes);
@@ -539,8 +654,8 @@ fn pump(ordered: &mut Ordered, storage: &mut storage_out::StorageOut, chan: &Asy
 
 #[cfg(test)]
 mod tests {
-    use super::super::broker;
     use super::*;
+    use crate::host::broker;
     use rsm_protocol::{Bytes, ColorScheme, InputEvent, NetErrorCode};
     use rsm_sys::ipc::{Channel, Limits, Patience};
     use std::time::{Duration, Instant};
@@ -631,7 +746,8 @@ mod tests {
 
     fn tree(page: PageId, self_index: u32) -> ToRenderer {
         let (top, parent, children) = Default::default();
-        ToRenderer::FrameTree { page, doc: 1, self_index, top, parent, children, same_top: false, same_parent: false, same_children: Vec::new() }
+        let (same_top, same_parent, same_siblings, same_children, same_grandchildren) = Default::default();
+        ToRenderer::FrameTree { page, doc: 1, self_index, top, parent, children, same_top, same_parent, same_siblings, same_children, same_grandchildren }
     }
 
     fn end(page: PageId) -> ToRenderer {
@@ -713,6 +829,23 @@ mod tests {
         assert!(o.is_empty());
     }
 
+    /// Quien contiene un marco tiene que saber de su documento antes del aviso de carga (`onload`
+    /// ya ve `contentDocument`): un arbol posterior no quita ni adelanta al que va antes del aviso.
+    #[test]
+    fn un_arbol_nuevo_no_adelanta_al_aviso_de_carga() {
+        let (a, b) = unread();
+        fill(&a);
+        let mut o = Ordered::default();
+        let loaded = ToRenderer::FrameLoaded { page: 2, doc: 1, frame: 1 };
+        for m in [tree(2, 1), loaded.clone(), tree(2, 2), tree(2, 3)] {
+            assert!(deliver(&mut o, &a, &m));
+        }
+        // Antes de leer: si faltara alguno, la lectura se quedaria esperandolo.
+        assert_eq!(o.q.len(), 3);
+        assert_eq!(read(b, 3, || while o.pump_one(&a) {}), [tree(2, 1), loaded, tree(2, 3)]);
+        assert!(o.is_empty());
+    }
+
     #[test]
     fn las_colas_se_turnan_con_el_almacen() {
         let (a, b) = unread();
@@ -759,5 +892,24 @@ mod tests {
         drop((one, two));
         assert_eq!(books.ledger().total, 0);
         assert!(books.ledger().owed.is_empty());
+    }
+
+    #[test]
+    fn quien_no_espera_a_su_ventana_no_la_respeta() {
+        let books = Accounts::default();
+        // Aunque nada se quede: cuenta hasta que se le devuelve.
+        for _ in 0..limits::MESSAGE_WINDOW_COUNT {
+            drop(books.receive(5, 1, 1).expect("cabe en la ventana"));
+        }
+        assert!(books.receive(5, 1, 1).is_none());
+        assert_eq!(books.take_credits(), [(5, limits::MESSAGE_WINDOW_COUNT + 1, limits::MESSAGE_WINDOW_COUNT + 1)]);
+        // Devuelta, puede mandar otra ventana; lo que aun espera no se le devuelve.
+        let held = books.receive(5, limits::MESSAGE_WINDOW_BYTES, 1).expect("cabe tras la devolucion");
+        assert!(books.take_credits().is_empty());
+        assert!(books.receive(5, limits::MAX_WINDOW_MESSAGE, 1).is_some(), "con la ventana casi llena sale aun un mensaje entero");
+        assert!(books.receive(5, limits::MAX_WINDOW_MESSAGE, 1).is_none());
+        drop(held);
+        books.take_credits();
+        assert!(books.ledger().unacked.is_empty());
     }
 }

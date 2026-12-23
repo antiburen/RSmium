@@ -117,12 +117,14 @@ impl Document {
             return;
         }
         self.detach(id);
-        let mut stack = vec![id];
-        while let Some(n) = stack.pop() {
+        // La pila solo reserva memoria si el nodo tiene algo debajo.
+        let (mut stack, mut first) = (Vec::new(), Some(id));
+        while let Some(n) = first.take().or_else(|| stack.pop()) {
             stack.extend(self.children(n));
             stack.extend(self.element(n).and_then(|e| e.template_contents));
             stack.extend(self.shadow_root(n));
             self.shadow_forget(n);
+            self.id_forget(n);
             self.form_owners.remove(&n);
             self.custom.remove(&n);
             let slot = &mut self.slots[n.index as usize];
@@ -135,6 +137,30 @@ impl Document {
             }
         }
         self.version += 1;
+    }
+
+    /// Sin hijos, contenido de `<template>` ni arbol de sombra: su subarbol es el solo.
+    pub fn is_alone(&self, n: NodeId) -> bool {
+        self.get(n).is_some_and(|x| x.first_child.is_none()) && self.element(n).is_none_or(|e| e.template_contents.is_none()) && self.shadow_root(n).is_none()
+    }
+
+    /// `true` si `pred` lo cumple `top` o algo que cuelgue de el, contando el contenido de
+    /// `<template>` y los arboles de sombra. Se detiene en el primero. Sin ninguno de los dos no
+    /// reserva memoria.
+    pub fn any_in_subtree(&self, top: NodeId, mut pred: impl FnMut(NodeId) -> bool) -> bool {
+        let (mut rest, mut first) = (Vec::new(), Some(top));
+        while let Some(root) = first.take().or_else(|| rest.pop()) {
+            for n in std::iter::once(root).chain(self.descendants(root)) {
+                if pred(n) {
+                    return true;
+                }
+                if let Some(e) = self.element(n) {
+                    rest.extend(e.template_contents);
+                    rest.extend(self.shadow_root(n));
+                }
+            }
+        }
+        false
     }
 
     pub fn children(&self, id: NodeId) -> Children<'_> {

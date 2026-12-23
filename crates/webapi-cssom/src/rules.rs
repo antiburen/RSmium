@@ -11,7 +11,7 @@ use crate::cx::{Cx, Res, UNDEF};
 use crate::exc::dom_err;
 use crate::obj::ObjData;
 use crate::style::{StyleData, style_object};
-use rsm_css::{CssError, CssRule, Keyframe, MediaList, ParseOptions, StyleSheet};
+use rsm_css::{CssError, CssRule, Keyframe, MediaList, ParseOptions, RuleContext, StyleSheet};
 use rsm_js::{CallInfo, HostResult, Runtime, Value};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -302,21 +302,41 @@ impl RuleNode {
         }
     }
 
-    /// Selectores de la regla de estilo que la contiene (o de ella), y si hay alguna: lo que se
-    /// escriba dentro se interpreta anidado en ella.
-    fn style_context(self: &Rc<Self>, cx: &Cx) -> Option<rsm_css::SelectorList> {
+    /// Como se lee lo que se escriba dentro de ella: anidado en la regla de estilo que la
+    /// contiene (o que es), en su `@scope`, o sin nada de eso.
+    fn context_inside(self: &Rc<Self>, cx: &Cx) -> Inside {
         let mut node = Some(self.clone());
+        let mut direct = true;
         while let Some(n) = node {
             let found = n.read(cx, |i| match i {
-                ItemRef::Rule(CssRule::Style(s)) => Some(s.selectors.clone()),
+                ItemRef::Rule(CssRule::Style(s)) => Some(Inside::Style(s.selectors.clone())),
+                ItemRef::Rule(CssRule::Scope(_)) => Some(Inside::Scope { direct }),
                 _ => None,
             });
-            if let Some(Some(s)) = found {
-                return Some(s);
+            if let Some(Some(inside)) = found {
+                return inside;
             }
+            direct = false;
             node = n.parent();
         }
-        None
+        Inside::Group
+    }
+}
+
+/// [`RuleContext`] con sus selectores.
+enum Inside {
+    Group,
+    Style(rsm_css::SelectorList),
+    Scope { direct: bool },
+}
+
+impl Inside {
+    fn context(&self) -> RuleContext<'_> {
+        match self {
+            Self::Group => RuleContext::Group,
+            Self::Style(s) => RuleContext::Nested(s),
+            Self::Scope { direct } => RuleContext::Scope { direct: *direct },
+        }
     }
 }
 
@@ -352,6 +372,7 @@ fn class_of(item: ItemRef<'_>) -> (&'static str, u16) {
         CssRule::Media { .. } => ("CSSMediaRule", 4),
         CssRule::Supports { .. } => ("CSSSupportsRule", 12),
         CssRule::Container { .. } => ("CSSContainerRule", 0),
+        CssRule::Scope(_) => ("CSSScopeRule", 0),
         CssRule::Layer { .. } => ("CSSLayerBlockRule", 0),
         CssRule::LayerStatement(_) => ("CSSLayerStatementRule", 0),
         CssRule::Import(_) => ("CSSImportRule", 3),
@@ -585,7 +606,7 @@ fn insert_rule(cx: &Cx, rt: &mut Runtime, owner: Value, text: &str, index: usize
             };
             sheet
                 .write(cx, |s| {
-                    let rule = s.parse_rule(text, None, 0)?;
+                    let rule = s.parse_rule(text, RuleContext::Sheet, 0)?;
                     if constructed && matches!(rule, CssRule::Import(_)) {
                         return Err(CssError::Syntax);
                     }
@@ -596,9 +617,9 @@ fn insert_rule(cx: &Cx, rt: &mut Runtime, owner: Value, text: &str, index: usize
         // Las reglas anidadas no pasan de lo que admite el analisis: recorrerlas es recursivo.
         Some(n) if n.depth() >= rsm_css::limits::MAX_RULE_DEPTH => Err(CssError::Hierarchy),
         Some(n) => {
-            let context = n.style_context(cx);
+            let inside = n.context_inside(cx);
             let depth = n.depth();
-            let rule = sheet.read(cx, |s| s.parse_rule(text, Some(context.as_ref()), depth)).unwrap_or(Err(CssError::State));
+            let rule = sheet.read(cx, |s| s.parse_rule(text, inside.context(), depth)).unwrap_or(Err(CssError::State));
             match rule {
                 Ok(rule) => {
                     let end = n.read(cx, |i| match i {
@@ -1184,10 +1205,10 @@ fn register_rules(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
             let node = this_rule(cx, rt, call)?;
             let v = arg_str(cx, rt, call, 0)?;
             // Anidada, el selector nuevo tambien es relativo a la regla que la contiene.
-            let outer = node.parent().and_then(|p| p.style_context(cx));
+            let outer = node.parent().map(|p| p.context_inside(cx));
             node.write(cx, |i| {
                 if let ItemMut::Rule(CssRule::Style(s)) = i {
-                    s.set_selector_text_in(&v, outer.as_ref());
+                    s.set_selector_text_in(&v, outer.as_ref().map_or(RuleContext::Sheet, Inside::context));
                 }
             });
             UNDEF
@@ -1243,6 +1264,11 @@ fn register_rules(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
             sv(rt, &t)
         })
         .obj(rt, reg);
+    Cls::new(cx, "CSSScopeRule")
+        .parent(group)
+        .getter("start", |cx, rt, call| scope_limit(cx, rt, call, false))
+        .getter("end", |cx, rt, call| scope_limit(cx, rt, call, true))
+        .obj(rt, reg);
     Cls::new(cx, "CSSLayerBlockRule")
         .parent(group)
         .getter("name", |cx, rt, call| {
@@ -1256,6 +1282,18 @@ fn register_rules(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
     register_statements(cx, rt, reg, rule);
     register_descriptors(cx, rt, reg, rule);
     Ok(())
+}
+
+/// `start` y `end` de `CSSScopeRule`: su lista de selectores, o `null` si no la lleva.
+fn scope_limit(cx: &Cx, rt: &mut Runtime, call: &CallInfo, end: bool) -> HostResult {
+    let text = of_rule(cx, rt, call, None, |r| match r {
+        CssRule::Scope(s) => Some(if end { &s.end } else { &s.start }.as_ref().map(rsm_css::SelectorList::to_css)),
+        _ => None,
+    })?;
+    match text {
+        Some(t) => sv(rt, &t),
+        None => Ok(Value::NULL),
+    }
 }
 
 /// `@layer a, b;`, `@import` y `@namespace`.
@@ -1276,9 +1314,8 @@ fn register_statements(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg, rule: rsm_j
                 values.push(rt.string(n)?);
             }
             let a = array(rt, &values)?;
-            let g = rt.global_object();
-            let object = get(cx, rt, g, "Object")?;
-            let freeze = get(cx, rt, object, "freeze")?;
+            // El de antes de la pagina: el de la ventana puede ser suyo y veria la lista.
+            let freeze = cx.misc(rt, "freeze");
             crate::bind::call(cx, rt, freeze, Value::UNDEFINED, &[a])?;
             cx.slot_set(rt, call.this, "nameList", a)?;
             Ok(a)

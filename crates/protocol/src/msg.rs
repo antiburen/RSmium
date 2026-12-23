@@ -113,6 +113,10 @@ wire_enum! {
             data_blocked: bool,
             /// Funciones que la politica de permisos le concede (`frame_features`).
             features: u32,
+            /// Agente del documento: los documentos de una pestana con el mismo numero pueden
+            /// compartir entorno JavaScript (mismo origen y aislamiento, en el mismo proceso). Lo
+            /// decide solo el navegador; el renderer no tiene como proponerlo.
+            agent: u64,
         },
         /// Hubo un refresco del monitor despues de un `FrameRequest`.
         FrameTick = 31 { page: PageId },
@@ -156,6 +160,8 @@ wire_enum! {
         PictureInPicture = 70 { page: PageId, doc: DocumentId, player: PlayerId, event: PipEvent, width: u32, height: u32 },
         /// Lo elegido en el menu contextual de un medio, para el marco que lo abrio.
         MediaMenu = 71 { page: PageId, action: MediaMenuAction },
+        /// Lo pulsado en los controles de multimedia del sistema, para el marco que los lleva.
+        MediaButton = 72 { page: PageId, button: MediaButton, position_ms: u64 },
         /// El marco `frame` del documento termino de cargar (bien o mal: no se dice cual).
         FrameLoaded = 61 { page: PageId, doc: DocumentId, frame: u32 },
         /// `postMessage` de otra ventana. `origin` lo pone el navegador: es el del documento
@@ -165,6 +171,12 @@ wire_enum! {
         WindowState = 68 { page: PageId, doc: DocumentId, state: WindowState },
         /// Mensaje para el puerto `port` de este documento, enviado desde otra ventana.
         PortMessage = 63 { page: PageId, doc: DocumentId, port: u64, data: Bytes, ports: Vec<(u64, u64)> },
+        /// Trozo de un `FrameMessage` o `PortMessage` grande, que llega despues sin datos. `first`
+        /// empieza otro mensaje: lo que hubiera a medias se descarta.
+        MessagePart = 73 { page: PageId, first: bool, data: Bytes },
+        /// El navegador saco de su cola `bytes` bytes y `messages` mensajes de ventana o puerto de
+        /// este renderer: puede mandar otros tantos (ver `limits::MESSAGE_WINDOW_BYTES`).
+        MessageCredit = 74 { bytes: u64, messages: u32 },
         /// El documento que contiene a este marco dejo de mostrarlo (o volvio a hacerlo).
         FrameRendered = 64 { page: PageId, rendered: bool },
         /// Los marcos de las ventanas ajenas que el documento puede tocar: los nombres, en orden,
@@ -172,9 +184,14 @@ wire_enum! {
         /// `self_index`) y de los de cada marco suyo, por la clave de su elemento.
         FrameTree = 67 {
             page: PageId, doc: DocumentId, self_index: u32, top: Vec<String>, parent: Vec<String>, children: Vec<(u32, Vec<String>)>,
-            /// Ventanas cuyo documento es del mismo origen que el de este: la superior, la que lo
-            /// contiene y los marcos suyos (por clave).
-            same_top: bool, same_parent: bool, same_children: Vec<u32>,
+            /// Ventanas cuyo documento es del mismo agente que el de este (ver
+            /// `ScriptContext::agent`), cada una con su pagina: la superior; la que lo contiene,
+            /// con la clave que su documento dio a este marco; sus hermanos, por posicion entre los
+            /// marcos del padre; los marcos suyos, por clave; y los marcos de estos, por la clave
+            /// del hijo y la posicion.
+            same_top: Option<PageId>, same_parent: Option<(PageId, u32)>,
+            same_siblings: Vec<(u32, PageId)>, same_children: Vec<(u32, PageId)>,
+            same_grandchildren: Vec<(u32, (u32, PageId))>,
         },
         /// Trozo de la corriente de respuestas de IndexedDB para el documento (`ctx` 0) o uno
         /// de sus workers.
@@ -207,6 +224,9 @@ wire_enum! {
         /// La conexion fallo; va seguido de `WsClosed`.
         WsFailed = 103 { page: PageId, doc: DocumentId, socket: u32 },
         WsClosed = 104 { page: PageId, doc: DocumentId, socket: u32, code: u16, reason: String, clean: bool },
+        /// Principio de un mensaje de mas de `limits::MAX_MESSAGE`, en orden; el resto llega en el
+        /// `WsMessage` que lo sigue.
+        WsPart = 105 { page: PageId, doc: DocumentId, socket: u32, data: Bytes },
         /// Rellena el formulario del campo `field` de `doc` con lo que eligio el usuario.
         AutofillFill = 90 { page: PageId, doc: DocumentId, field: u32, values: Vec<(FieldRole, String)> },
         /// Bloque 200-299: modo de prueba y diagnostico. Solo en el modo de prueba (`--prueba`):
@@ -275,8 +295,14 @@ wire_enum! {
             /// navegador aplica la CSP de la respuesta de su script principal (la que conoce); con
             /// uno que no conoce (`blob:`, `data:`), la del documento.
             worker: u32,
+            /// El renderer avisa de lo que consume del cuerpo (`NetRead`): el navegador deja de
+            /// leer de la red por encima de un tope de bytes sin consumir.
+            paced: bool,
         },
         CancelFetch = 19 { page: PageId, request: RequestId },
+        /// Bytes del cuerpo de una peticion `paced` que la pagina ya consumio; `u32::MAX`: lo espera
+        /// entero y ya no hay que frenarlo.
+        NetRead = 74 { page: PageId, request: RequestId, bytes: u32 },
         FontRequest = 20 { file: u32 },
         /// Escribir en el portapapeles. Con `command_id` distinto de 0, la respuesta a un `Edit` de
         /// copiar o cortar (solo se acepta la de ese). Sin el, lo pide un script y hace falta una
@@ -294,7 +320,7 @@ wire_enum! {
             page: PageId, doc: DocumentId, url: String, replace: bool, key: String, id: String, state: Bytes, history_state: Bytes,
         },
         /// `navigation.traverseTo`, `back` y `forward`.
-        HistoryTraverse = 75 { page: PageId, doc: DocumentId, key: String },
+        HistoryTraverse = 80 { page: PageId, doc: DocumentId, key: String },
         /// La pagina cancelo el recorrido que se le pidio.
         HistoryTraverseCanceled = 76 { page: PageId, doc: DocumentId, key: String },
         /// Estado de la Navigation API de la navegacion entre documentos que pide a continuacion.
@@ -324,9 +350,14 @@ wire_enum! {
         /// `requestPointerLock` (`on`; `unadjusted`: sin la aceleracion del sistema) o
         /// `exitPointerLock`. `request` es un numero del documento, distinto de cero.
         PointerLock = 71 { page: PageId, doc: DocumentId, request: u32, on: bool, unadjusted: bool },
+        /// Ctrl+rueda que la pagina no ha cancelado (`InputEvent::Wheel` con `ctrl`, a saltos):
+        /// el navegador da un paso de zoom, como mucho uno por cada rueda que mando.
+        ZoomWheel = 75 { page: PageId, zoom_in: bool },
         /// `requestPictureInPicture` y lo que sigue, para el reproductor `player`; `width` y
         /// `height`, el tamano natural del video.
         PictureInPicture = 70 { page: PageId, doc: DocumentId, player: PlayerId, ask: PipAsk, width: u32, height: u32 },
+        /// Cambio lo que suena en el documento; `None`, ya nada.
+        MediaPanel = 72 { page: PageId, doc: DocumentId, panel: Option<MediaPanelInfo> },
         /// Carga `url` (o `srcdoc`) en el marco `frame` del documento, creandolo si no existia.
         FrameNavigate = 60 {
             page: PageId, doc: DocumentId, frame: u32, url: String, srcdoc: Option<String>, name: String,
@@ -354,6 +385,16 @@ wire_enum! {
         },
         /// Mensaje para un puerto que este documento entrego a otra ventana (o cuyo par recibio).
         PortMessage = 65 { page: PageId, doc: DocumentId, port: u64, data: Bytes, ports: Vec<(u64, u64)> },
+        /// Trozo de un `PostMessage` o `PortMessage` de mas de `limits::MAX_MESSAGE`, que llega
+        /// despues sin datos. Como `ToRenderer::MessagePart`.
+        MessagePart = 73 { page: PageId, doc: DocumentId, first: bool, data: Bytes },
+        /// El `PostMessage`, `PortMessage` o envio de `BroadcastChannel` que sigue, sin datos ni
+        /// puertos, aun espera sitio en la ventana: el navegador decide ya a quien va, y sus datos
+        /// llegan despues en `MessageBody`, aunque entretanto su documento se haya ido.
+        BodyLater = 78 {},
+        /// Los datos del anuncio (`BodyLater`) mas antiguo que no los tiene; los grandes van antes
+        /// en `MessagePart` y aqui van vacios.
+        MessageBody = 79 { page: PageId, doc: DocumentId, data: Bytes },
         /// Nadie queda en este documento al otro lado del puerto `port`.
         PortClose = 66 { page: PageId, doc: DocumentId, port: u64 },
         /// `window.open`, `close`, `focus` y `opener = null`.
@@ -389,6 +430,9 @@ wire_enum! {
         WsClose = 102 { page: PageId, doc: DocumentId, socket: u32, code: Option<u16>, reason: String },
         /// Corta la conexion sin cerrar el protocolo (la pagina se va o la dio por fallida).
         WsAbort = 103 { page: PageId, doc: DocumentId, socket: u32 },
+        /// El documento pide preparar la conexion con el origen de `url` (`<link rel=preconnect>`),
+        /// o solo resolver su nombre (`dns_only`). El navegador pone sus reglas y su tope.
+        Preconnect = 45 { page: PageId, doc: DocumentId, url: String, dns_only: bool },
         /// Respuesta a `Freeze`: `ok` si el documento quedo congelado; si no, sigue como estaba.
         Frozen = 48 { page: PageId, doc: DocumentId, ok: bool },
         /// Respuesta a `BeforeUnload`: `wants` si un oyente pidio confirmar la salida. Decide el
@@ -582,17 +626,19 @@ impl ToRenderer {
             FrameContext { origin, base, name, depth, sandbox, look, .. } => {
                 max_len(origin, limits::MAX_ORIGIN, "origen")?;
                 max_len(base, limits::MAX_URL, "url base")?;
-                max_len(name, limits::MAX_FRAME_NAME, "nombre de marco")?;
+                max_len(name, limits::MAX_WINDOW_NAME, "nombre de marco")?;
                 check(u32::from(*depth) <= limits::MAX_FRAME_DEPTH && *sandbox <= crate::sandbox::ALL && look.is_valid(), "marco")
             }
-            FrameTree { top, parent, children, same_children, .. } => {
+            FrameTree { top, parent, children, same_siblings, same_children, same_grandchildren, .. } => {
                 let ok = |n: &[String]| n.len() <= limits::MAX_FRAMES_PER_DOCUMENT && n.iter().all(|s| s.len() <= limits::MAX_FRAME_NAME);
                 check(
                     ok(top)
                         && ok(parent)
                         && children.len() <= limits::MAX_FRAMES_PER_DOCUMENT
                         && children.iter().all(|c| ok(&c.1))
-                        && same_children.len() <= children.len(),
+                        && same_siblings.len() <= parent.len()
+                        && same_children.len() <= children.len()
+                        && same_grandchildren.len() <= limits::MAX_FRAMES_PER_DOCUMENT,
                     "arbol de marcos",
                 )
             }
@@ -609,6 +655,7 @@ impl ToRenderer {
                 check(data.0.len() <= limits::MAX_MESSAGE && ports.len() <= limits::MAX_MESSAGE_PORTS, "mensaje")
             }
             PortMessage { data, ports, .. } => check(data.0.len() <= limits::MAX_MESSAGE && ports.len() <= limits::MAX_MESSAGE_PORTS, "mensaje"),
+            MessagePart { data, .. } => check(data.0.len() <= limits::MAX_MESSAGE && !data.0.is_empty(), "trozo de mensaje"),
             Gl { data, .. } => check(data.0.len() <= limits::MAX_GL_MESSAGE, "webgl"),
             Idb { data, .. } => check(data.0.len() <= limits::MAX_IDB_CHUNK && !data.0.is_empty(), "indexeddb"),
             Broadcast { channels, data, .. } => {
@@ -621,7 +668,7 @@ impl ToRenderer {
                 max_len(protocol, 1024, "subprotocolo")?;
                 max_len(extensions, 1024, "extensiones")
             }
-            WsMessage { data, .. } => check(data.0.len() <= limits::MAX_WS_MESSAGE, "mensaje de WebSocket"),
+            WsMessage { data, .. } | WsPart { data, .. } => check(data.0.len() <= limits::MAX_MESSAGE, "mensaje de WebSocket"),
             WsClosed { reason, .. } => max_len(reason, limits::MAX_WS_REASON, "motivo de cierre"),
             AutofillFill { values, .. } => check(crate::autofill::valid_fill(values), "autorrelleno"),
             FontData { file, shared } => {
@@ -686,6 +733,11 @@ impl ToBrowser {
                 max_len(message, limits::MAX_DIALOG_TEXT, "dialogo")?;
                 max_len(default_text, limits::MAX_DIALOG_TEXT, "dialogo")
             }
+            MediaPanel { panel: Some(p), .. } => {
+                // Hasta cuatro bytes por cada uno de los 512 caracteres que manda el renderer.
+                check([&p.title, &p.artist, &p.album].into_iter().all(|s| s.len() <= 2048), "panel de medios")?;
+                check(p.position_ms <= p.duration_ms, "panel de medios")
+            }
             ContextMenu { info, .. } => {
                 info.link_url.as_ref().map_or(Ok(()), |u| check_url(u))?;
                 info.src_url.as_ref().map_or(Ok(()), |u| check_url(u))?;
@@ -729,7 +781,7 @@ impl ToBrowser {
             FrameNavigate { url, srcdoc, name, sandbox, look, allow, .. } => {
                 check_url(url)?;
                 check(srcdoc.as_ref().is_none_or(|s| s.len() <= limits::MAX_SRCDOC), "srcdoc")?;
-                max_len(name, limits::MAX_FRAME_NAME, "nombre de marco")?;
+                max_len(name, limits::MAX_WINDOW_NAME, "nombre de marco")?;
                 max_len(allow, limits::MAX_FRAME_ALLOW, "allow")?;
                 check(*sandbox <= crate::sandbox::ALL && look.is_valid(), "sandbox o margenes")
             }
@@ -750,6 +802,8 @@ impl ToBrowser {
                 check(data.0.len() <= limits::MAX_MESSAGE && ports.len() <= limits::MAX_MESSAGE_PORTS, "mensaje")
             }
             PortMessage { data, ports, .. } => check(data.0.len() <= limits::MAX_MESSAGE && ports.len() <= limits::MAX_MESSAGE_PORTS, "mensaje"),
+            MessagePart { data, .. } => check(data.0.len() <= limits::MAX_MESSAGE && !data.0.is_empty(), "trozo de mensaje"),
+            MessageBody { data, .. } => check(data.0.len() <= limits::MAX_MESSAGE, "datos de mensaje"),
             Gl { ctx, data, .. } => check(data.0.len() <= limits::MAX_GL_MESSAGE && (*ctx != 0 || data.0.is_empty()), "webgl"),
             Idb { data, .. } => check(data.0.len() <= limits::MAX_IDB_CHUNK && !data.0.is_empty(), "indexeddb"),
             Broadcast { op, .. } => check(op.is_valid(), "BroadcastChannel"),
@@ -777,7 +831,7 @@ impl ToBrowser {
                     "subprotocolos",
                 )
             }
-            WsSend { data, .. } => check(data.0.len() <= limits::MAX_WS_MESSAGE, "mensaje de WebSocket"),
+            WsSend { data, .. } => check(data.0.len() <= limits::MAX_WS_SEND, "mensaje de WebSocket"),
             WsClose { code, reason, .. } => {
                 check(code.is_none_or(|c| c == 1000 || (3000..=4999).contains(&c)), "codigo de cierre")?;
                 max_len(reason, limits::MAX_WS_REASON, "motivo de cierre")

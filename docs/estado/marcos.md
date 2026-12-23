@@ -1,7 +1,7 @@
 # Marcos (`<iframe>` y `<frame>`)
 
 Funcionan `src`, `srcdoc`, `data:`, `name` y `target`, marcos creados y quitados por script, `loading=lazy`, evento `load`,
-navegación dentro del marco, `postMessage` con clonado estructurado y puertos y buffers transferibles (hasta 4 MiB), vídeo y audio
+navegación dentro del marco, `postMessage` con clonado estructurado y puertos y buffers transferibles (hasta 128 MiB por mensaje; uno mayor lanza `DataCloneError`), vídeo y audio
 (los autoriza un gesto en el propio marco, suenan como la pestaña y se paran si la página oculta el marco), `sandbox`, `referrerpolicy`, `X-Frame-Options`,
 `frame-ancestors` y `frame-src`. Un marco de otro sitio va en otro proceso, distinto también del de las pestañas de ese sitio; los
 del mismo sitio de una página comparten uno. Si el proceso de un marco cae o se cuelga, el marco queda vacío y la pestaña sigue.
@@ -23,9 +23,18 @@ falta `'unsafe-inline'`); si devuelve una cadena, es su contenido. Con `sandbox`
 Un marco con una URL `blob:` de HTML carga como uno `srcdoc`: el navegador solo lo acepta si la URL es del origen de la página, y
 `frame-src 'self'` no la cubre.
 
+Los documentos de una pestaña con el mismo origen exacto y el mismo aislamiento comparten el entorno de JavaScript y se
+alcanzan en la misma tarea, en los dos sentidos: `iframe.contentDocument` y `contentWindow`, `parent`, `top`, `frames[i]`, por
+nombre y `frameElement`, con sus globales y su DOM (cada uno en su realm: `d.body instanceof HTMLElement` es falso desde
+fuera). Lo decide el proceso navegador, y el renderer además no junta documentos cuyo origen no coincida. Un `srcdoc`, o un
+marco con un `src` del mismo origen que aún no cargó, muestra mientras un `about:blank`. Un documento que se va (su marco se
+navega o se quita) deja lo que se tomó de él, pero inerte: ya no sale nada suyo (red, almacenamiento, mensajes,
+temporizadores). Lo que se hace a través de la ventana de otro sigue siendo de quien lo hace: lo que manda sale en su nombre y
+navegarla con `location` pasa por su `sandbox`, su gesto y su base. Compartir entorno ahorra memoria: en compilación de
+pruebas, una página con 20 marcos sencillos del mismo origen ocupa unos 62 MB de renderer en vez de 117.
+
 `frames[i]`, `frames[nombre]` y `window[nombre]` dan las ventanas de los marcos del documento (el nombre de un marco va antes que
-el `id` de un elemento). Una ventana ajena (cualquier marco que no sea un documento inicial en blanco, también uno del mismo
-origen) y su `location` son los objetos de origen cruzado de la norma: sin prototipo, con los marcos por posición o nombre,
+el `id` de un elemento). Una ventana ajena (de otro origen) y su `location` son los objetos de origen cruzado de la norma: sin prototipo, con los marcos por posición o nombre,
 `postMessage`, `location`, `parent`, `top`, `frames`, `closed`, `focus`, `blur`, `close`, `length`, `opener`, `window`, `self`
 y `then`; en `location`, solo escribir `href` y llamar a `replace`; leer, escribir, definir o borrar cualquier otra cosa lanza
 `SecurityError`, y clonarlos, `DataCloneError`. El navegador dice a cada documento cómo se llaman y cuántos son los marcos de
@@ -83,14 +92,25 @@ Pendiente:
   cuenta para reutilizarla.
 
 No soportado o pendiente:
-- Acceso síncrono a marcos del mismo origen que ya cargaron algo (`srcdoc`, `src` del mismo origen): se ven como de otro origen.
+- Entre documentos del mismo origen, lo que Chrome deja y aquí no: un marco con `sandbox="allow-same-origin"` sin
+  `allow-scripts` (se ve como de otro origen), un `srcdoc` dentro de un documento `data:`, y dos documentos con distinto
+  aislamiento (`allow="cross-origin-isolated 'none'"`). Las ventanas de `window.open` no comparten entorno.
+- No hay `WindowProxy`: la ventana que se tomó de un marco antes de que cargara, o de antes de navegarlo, no pasa a ser la
+  del documento nuevo. Un marco que aún carga un `src` de otro origen no muestra el `about:blank`.
+- Cada documento tiene su copia de `localStorage` y de las cookies, leída al cargar: lo que escribe uno no lo ve otro ya
+  cargado (tampoco otra pestaña), aunque sea del mismo origen y lo haga llamando a sus funciones.
+- Llamando a lo de otro documento del mismo origen: los errores de una tarea se notifican en la ventana que la corre, y
+  `open(url, '_self')` o `location.reload()` sobre su ventana cuentan como suyos. `javascript:` y `document.write` no actúan en
+  un documento del mismo origen que ya cargó. Navegar un marco `loading=lazy` que aún no empezó a cargar no hace nada.
 - El documento inicial en blanco no se pinta, ni siquiera lo que se escribe en él (lo que se ve es un `about:blank` vacío
   aparte), no tiene layout (la geometría da ceros), de la red solo descarga los scripts escritos en él, no crea workers y `requestAnimationFrame` no avanza en él. Un nodo de una ventana pasa al documento de
-  otra al insertarlo (`appendChild`, `append`, `adoptNode`...), conservando su objeto, salvo si él o sus descendientes tienen
-  oyentes de eventos, raíz de sombra o estado propio fuera del árbol (elementos personalizados, controles de formulario,
-  scripts de cualquier espacio de nombres salvo MathML, plantillas y su contenido, marcos, lienzos, vídeo y audio), o si
-  en su ventana quedan objetos vivos que los citen (rangos, iteradores, observadores, colecciones, `classList`, `style`,
-  `dataset`...): entonces lanza `NotSupportedError`. Las comprobaciones de la inserción se hacen antes de sacarlo de su
+  otra al insertarlo (`appendChild`, `append`, `adoptNode`...), conservando su objeto y los de su `style`, `classList`,
+  `dataset`, `attributes`, `children` y `childNodes`, y sus oyentes de eventos (un `signal` de esos ya no los quita),
+  salvo si él o sus descendientes tienen raíz de sombra o estado propio fuera del árbol (elementos personalizados,
+  controles de formulario, scripts de cualquier espacio de nombres salvo MathML, plantillas y su contenido, lienzos,
+  marcos que están en un documento, y vídeo o audio que ya hayan cargado o cambiado algo), o si en su ventana quedan
+  otros objetos vivos que los citen (rangos, iteradores,
+  observadores, otras colecciones, un estilo computado, un `Attr`...): entonces lanza `NotSupportedError`. Las comprobaciones de la inserción se hacen antes de sacarlo de su
   documento. Las ventanas cerradas no reciben ni entregan nodos, y los métodos de una ventana ya no atienden objetos de
   una cerrada (ni al revés). `importNode` de un nodo de otra
   ventana tampoco está. Sacar un marco del documento, aunque se vuelva a insertar enseguida, le da una ventana nueva.

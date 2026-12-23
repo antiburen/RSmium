@@ -22,9 +22,13 @@ Mode::Keys
 Options.ignore_method: bool
 Options.ignore_search: bool
 Options.ignore_vary: bool
+Outcome::Batch(Vec<bool>)
 Outcome::Bool(bool)
+Outcome::Entries { entries: Vec<(Request, Option<Response>)>, more: bool }
+Outcome::Failed(Failure)
 Outcome::Handle(u32)
-Outcome::Names(Vec<Vec<u16>>), Entries { entries: Vec<(Request, Option<Response>)>, more: bool }, Batch(Vec<bool>), Failed(Failure), Usage { idb: u64, cache: u64 },
+Outcome::Names(Vec<Vec<u16>>)
+Outcome::Usage { idb: u64, cache: u64 }
 Reply.id: u32
 Reply.outcome: Outcome
 Reply:: fn decode(item: &Item) -> Option<Reply>
@@ -50,7 +54,7 @@ ResponseType::Error
 ResponseType::Opaque
 ResponseType::OpaqueRedirect
 Target::Handle(u32)
-Target::Storage { cache_name: Option<Vec<u16>> },
+Target::Storage { cache_name: Option<Vec<u16>> }
 const MARK_EMBEDDABLE: (&str, &str)
 const MARK_NO_CREDENTIALS: (&str, &str)
 const MAX_BATCH: usize

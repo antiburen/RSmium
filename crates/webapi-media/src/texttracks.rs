@@ -108,6 +108,9 @@ pub struct ShownCue {
     pub id: String,
     pub settings: vtt::Settings,
     pub text: String,
+    /// El momento del video visto por las marcas de tiempo del texto, para `::cue(:past)` y
+    /// `:future`: la ultima alcanzada, o un poco mas si ya se dejo atras. Solo cambia en ellas.
+    pub position: f64,
 }
 
 /// Lo que hay que saber de las pistas de un elemento despues de [`update`].
@@ -256,11 +259,33 @@ fn announce(cx: &Cx, rt: &mut Runtime, media: NodeId, v: Value, t: u64) -> Res<(
     Ok(())
 }
 
-/// Un script metio el `<track>` `el`: como en Chrome, su pista entra desactivada y la seleccion
-/// de `default` llega en una tarea posterior; la lista avisa con `addtrack`.
+/// Un script metio el `<track>` `el` en `parent` o lo saco de el.
 #[doc(hidden)] // interno de rsm-webapi
-pub fn track_inserted(cx: &Cx, rt: &mut Runtime, el: NodeId) -> Res<()> {
-    let Some(media) = media_parent(cx, el) else { return Ok(()) };
+pub fn track_moved(cx: &Cx, rt: &mut Runtime, el: NodeId, parent: NodeId) -> Res<()> {
+    if !media_element(&cx.doc(), parent) {
+        return Ok(());
+    }
+    if media_parent(cx, el) == Some(parent) { track_inserted(cx, rt, el, parent) } else { track_removed(cx, rt, el, parent) }
+}
+
+/// La pista del `<track>` `el` deja la lista de `media`, que avisa con `removetrack`; sus entradas
+/// dejan de estar activas, sin mas avisos. El objeto conserva su modo y sus entradas.
+fn track_removed(cx: &Cx, rt: &mut Runtime, el: NodeId, media: NodeId) -> Res<()> {
+    let list = text_tracks(cx, rt, media)?;
+    let v = element_track(cx, rt, el)?;
+    let t = this::<TrackData>(cx, rt, v)?;
+    data::<TrackData, _>(cx, t, |x| {
+        x.announced = None;
+        x.active.clear();
+    });
+    queue_on(cx, rt, list, "removetrack", Some(v));
+    changed(cx, Some(media));
+    Ok(())
+}
+
+/// Como en Chrome, la pista de un `<track>` que mete un script entra desactivada y la seleccion
+/// de `default` llega en una tarea posterior; la lista avisa con `addtrack`.
+fn track_inserted(cx: &Cx, rt: &mut Runtime, el: NodeId, media: NodeId) -> Res<()> {
     let w = cx.wrap(rt, el)?;
     let fresh = !cx.slot_get(rt, w, "track")?.is_object();
     let v = element_track(cx, rt, el)?;
@@ -584,6 +609,7 @@ fn load(cx: &Cx, rt: &mut Runtime, tv: Value, t: u64, media: NodeId) -> Res<()> 
             keepalive: false,
             destination: Destination::Empty,
             csp_src: crate::csp::media_lists(cx),
+            paced: false,
         };
         cx.host().fetch(request)
     });
@@ -728,6 +754,12 @@ fn set_mode(cx: &Cx, rt: &mut Runtime, t: u64, mode: Mode) -> Res<()> {
 
 // ---- que esta activo ----
 
+/// `now` visto por las marcas de tiempo `marks` de una entrada ([`ShownCue::position`]).
+fn position(marks: &[f64], now: f64) -> f64 {
+    let last = marks.iter().copied().filter(|t| *t <= now).fold(f64::NEG_INFINITY, f64::max);
+    if now > last && last.is_finite() { last.next_up() } else { last }
+}
+
 /// Avanza las pistas del elemento de medios `media` hasta `now` (su posicion, `None` sin datos):
 /// pide los archivos que falten, activa y desactiva entradas con sus eventos (`enter`, `exit`,
 /// `cuechange`) y dice que se ve. `playing`: se llego reproduciendo, no de un salto.
@@ -804,7 +836,18 @@ pub fn update(cx: &Cx, rt: &mut Runtime, media: NodeId, now: Option<f64>, playin
         if mode == Mode::Showing && matches!(kind.as_str(), "subtitles" | "captions") {
             for c in active {
                 let k = key(cx, c);
-                if let Some(s) = data::<CueData, _>(cx, c, |x| ShownCue { id: x.id.clone(), settings: x.settings, text: x.text.clone() }) {
+                let cue = data::<CueData, _>(cx, c, |x| ShownCue { id: x.id.clone(), settings: x.settings, text: x.text.clone(), position: f64::NEG_INFINITY });
+                if let Some(mut s) = cue {
+                    let mut marks = Vec::new();
+                    if s.text.contains('<') {
+                        vtt::cue_times(&vtt::cue_tree(&s.text), &mut marks);
+                    }
+                    for t in &marks {
+                        if *t > now {
+                            state.next = Some(state.next.map_or(*t, |n: f64| n.min(*t)));
+                        }
+                    }
+                    s.position = position(&marks, now);
                     shown.push((k, s));
                 }
             }

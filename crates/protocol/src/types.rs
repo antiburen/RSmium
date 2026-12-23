@@ -77,6 +77,9 @@ wire_enum! {
         Focus = 12 { focused: bool },
         /// Con el puntero bloqueado: cuanto se movio el raton, en pixeles fisicos.
         MouseMotion = 13 { dx: i32, dy: i32, buttons: u8, mods: Modifiers },
+        /// Una tecla multimedia pulsada cuando el sistema ya la entrega por su panel: la pagina
+        /// la ve, pero no actua sobre sus medios (lo haria dos veces).
+        SystemMediaKey = 14 { key: u16, mods: Modifiers },
     }
 }
 
@@ -321,6 +324,29 @@ pub mod media_flags {
 }
 
 wire_unit_enum! {
+    /// Lo pulsado en los controles de multimedia del sistema. `SeekTo` va con su posicion.
+    pub enum MediaButton { Play = 0, Pause = 1, Stop = 2, Next = 3, Previous = 4, SeekTo = 5 }
+}
+
+wire_struct! {
+    /// Lo que suena en un documento, para los controles de multimedia del sistema. Los textos
+    /// son de la pagina: el navegador los limpia antes de ensenarlos.
+    pub struct MediaPanelInfo {
+        pub title: String,
+        pub artist: String,
+        pub album: String,
+        pub playing: bool,
+        pub next: bool,
+        pub previous: bool,
+        pub seek: bool,
+        /// Cero, sin duracion conocida.
+        pub duration_ms: u64,
+        pub position_ms: u64,
+        pub rate_milli: u32,
+    }
+}
+
+wire_unit_enum! {
     /// Lo que se eligio en el menu contextual de un medio.
     pub enum MediaMenuAction { Loop = 0, Controls = 1, PictureInPicture = 2 }
 }
@@ -386,6 +412,9 @@ wire_enum! {
         Popup = 7 { key: u32 },
         /// Otra ventana de su grupo, por el identificador que le dio el navegador (`e.source`).
         Window = 8 { id: u32 },
+        /// Un documento del mismo agente (ver `ScriptContext::agent`), por su pagina: el navegador
+        /// solo lo admite si de verdad comparten agente.
+        Member = 9 { page: PageId },
     }
 }
 

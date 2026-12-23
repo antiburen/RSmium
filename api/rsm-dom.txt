@@ -7,9 +7,12 @@ Attribute.namespace: Option<Atom>
 Attribute.prefix: Option<Atom>
 Attribute.value: Box<str>
 Attribute:: fn new(name: impl Into<Atom>, value: &str) -> Self
+Document.design_mode: bool
+Document.quirks_mode: QuirksMode
 Document:: fn adopted_sheets(&self, root: NodeId) -> &[std::rc::Rc<dyn std::any::Any>]
 Document:: fn adopted_version(&self) -> u64
 Document:: fn ancestors(&self, id: NodeId) -> Ancestors<'_>
+Document:: fn any_in_subtree(&self, top: NodeId, mut pred: impl FnMut(NodeId) -> bool) -> bool
 Document:: fn append(&mut self, parent: NodeId, child: NodeId) -> Result<(), DomError>
 Document:: fn assign_slottables(&mut self, host: NodeId)
 Document:: fn assigned_nodes(&self, slot: NodeId) -> &[NodeId]
@@ -30,6 +33,7 @@ Document:: fn data_mut(&mut self, id: NodeId) -> Option<&mut NodeData>
 Document:: fn descendants(&self, id: NodeId) -> Descendants<'_>
 Document:: fn detach(&mut self, id: NodeId)
 Document:: fn document_element(&self) -> Option<NodeId>
+Document:: fn earlier(&self, a: NodeId, b: NodeId) -> NodeId
 Document:: fn element(&self, id: NodeId) -> Option<&Element>
 Document:: fn element_attr_mut(&mut self, id: NodeId, name: &str) -> Option<&mut Element>
 Document:: fn element_by_id(&self, id: &str) -> Option<NodeId>
@@ -46,6 +50,7 @@ Document:: fn has_outside_form_owners(&self) -> bool
 Document:: fn has_shadow_trees(&self) -> bool
 Document:: fn holds(&self, a: NodeId, n: NodeId) -> bool
 Document:: fn insert_before(&mut self, parent: NodeId, child: NodeId, reference: Option<NodeId>) -> Result<(), DomError>
+Document:: fn is_alone(&self, n: NodeId) -> bool
 Document:: fn is_connected(&self, id: NodeId) -> bool
 Document:: fn is_defined(&self, id: NodeId) -> bool
 Document:: fn is_empty(&self) -> bool
@@ -85,6 +90,7 @@ Document:: fn take_slot_changes(&mut self) -> Vec<NodeId>
 Document:: fn text_content(&self, id: NodeId) -> String
 Document:: fn version(&self) -> u64
 Document:: fn walked(&self) -> u64
+Document:: fn window_named_in(&self, scope: NodeId, name: &str, frames: bool) -> Option<NodeId>
 DomError::HierarchyRequest
 DomError::NotFound
 DomError::StaleNode
@@ -96,9 +102,12 @@ Element:: fn attr(&self, name: &str) -> Option<&str>
 Element:: fn classes(&self) -> impl Iterator<Item = &str>
 Element:: fn id(&self) -> Option<&str>
 Element:: fn is_html(&self, name: &str) -> bool
+Element:: fn is_script(&self) -> bool
+Element:: fn is_style(&self) -> bool
 Element:: fn new(namespace: Namespace, name: impl Into<Atom>) -> Self
 Namespace::Html
 Namespace::MathMl
+Namespace::Other
 Namespace::Svg
 Node.data: NodeData
 Node:: fn as_element(&self) -> Option<&Element>
@@ -138,13 +147,17 @@ enum DomError
 enum Namespace
 enum NodeData
 enum QuirksMode
+hash: struct FastHasher(u64)
+hash: type FastMap<K, V> = HashMap<K, V, BuildHasherDefault<FastHasher>>
 ids: const MAX_INDEXED_IDS: usize
 impl Atom
 impl Attribute
 impl Default for Document
 impl Document
 impl Element
+impl FastHasher
 impl From<&str> for Atom
+impl Hasher for FastHasher
 impl Iterator for Ancestors<'_>
 impl Iterator for Children<'_>
 impl Iterator for Descendants<'_>
@@ -186,6 +199,7 @@ tree: struct Children<'a>
 tree: struct Descendants<'a>
 use atom::{Atom, MAX_ATOM_BYTES, MAX_ATOMS}
 use custom::{CustomState, is_valid_custom_element_name}
+use hash::{FastHasher, FastMap}
 use ids::MAX_INDEXED_IDS
 use shadow::{FlatChildren, ShadowMode, ShadowRoot, can_host_shadow}
 use stamps::{ChildCursor, DEP_CLASS, DEP_HREF, DEP_NAME, DEP_OWNER}

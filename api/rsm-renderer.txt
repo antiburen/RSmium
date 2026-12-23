@@ -11,6 +11,8 @@ GlLink:: fn probe_foreign_videos(&self, page: PageId, doc: DocumentId, until_fou
 GlLink:: fn supported(&self, page: PageId, doc: DocumentId) -> bool
 GlLink:: fn video_pixels(&self, page: PageId, doc: DocumentId, player: u32) -> Option<(u32, u32, Vec<u8>)>
 IpcFontSource:: fn new(count: u32, chan: Arc<Channel>, replies: Arc<FontReplies>) -> IpcFontSource
+fonts: struct FontReplies
+fonts: struct IpcFontSource
 identity: ClientHints::Own
 identity: ClientHints::WithChromium
 identity: const ENV_CLIENT_HINTS: &str
@@ -30,6 +32,7 @@ impl PageEngine for PdfView
 impl PdfView
 impl SharedBytes for Shm
 media: struct Shm(pub SharedMemory)
+mod fonts
 mod identity
 mod media
 mod pdf_view
@@ -37,7 +40,6 @@ mod provisional
 mod renderer
 mod renderer::compositor
 mod renderer::engine
-mod renderer::fonts
 mod renderer::page
 mod renderer::webgl
 pdf_view: const MAX_CACHE_BYTES: usize
@@ -58,8 +60,10 @@ renderer: enum Wake
 renderer: fn channel_limits() -> Limits
 renderer: fn child_main(factory: EngineFactory) -> !
 renderer: use crate::provisional
+renderer::compositor: Msg::AfterFrame(PageId, ToBrowser)
 renderer::compositor: Msg::Browser(ToRenderer)
-renderer::compositor: Msg::Commit { page: PageId, doc: DocumentId, frame: Option<Arc<Frame>>, order: Option<ScrollOrder> }, WantTick(PageId), AfterFrame(PageId, ToBrowser),
+renderer::compositor: Msg::Commit { page: PageId, doc: DocumentId, frame: Option<Arc<Frame>>, order: Option<ScrollOrder> }
+renderer::compositor: Msg::WantTick(PageId)
 renderer::compositor: enum Msg
 renderer::compositor: fn route(m: &ToRenderer) -> Option<bool>
 renderer::compositor: fn spawn(chan: Arc<Channel>, main: wait::Sender<Wake>) -> std::io::Result<(Sender<Msg>, Positions)>
@@ -101,14 +105,17 @@ renderer::engine: EngineHost: fn media_command(&mut self, player: PlayerId, comm
 renderer::engine: EngineHost: fn media_mse(&mut self, player: PlayerId, op: rsm_protocol::MseOp)
 renderer::engine: EngineHost: fn media_open(&mut self, player: PlayerId, url: &str, cors: MediaCors, mime: &str, csp_src: Vec<Vec<String>>)
 renderer::engine: EngineHost: fn media_open_mse(&mut self, player: PlayerId)
+renderer::engine: EngineHost: fn media_panel(&mut self, panel: Option<rsm_protocol::MediaPanelInfo>)
 renderer::engine: EngineHost: fn navigate(&mut self, req: NavigationRequest)
 renderer::engine: EngineHost: fn navigate_frame(&mut self, window: Option<rsm_protocol::WindowRef>, name: &str, req: NavigationRequest)
+renderer::engine: EngineHost: fn net_read(&mut self, id: RequestId, bytes: usize)
 renderer::engine: EngineHost: fn page(&self) -> PageId
 renderer::engine: EngineHost: fn picture_in_picture(&mut self, player: PlayerId, ask: rsm_protocol::PipAsk, width: u32, height: u32)
 renderer::engine: EngineHost: fn pointer_lock(&mut self, id: u32, on: bool, unadjusted: bool)
 renderer::engine: EngineHost: fn port_close(&mut self, port: u64)
 renderer::engine: EngineHost: fn port_message(&mut self, port: u64, data: Vec<u8>, ports: Vec<(u64, u64)>)
 renderer::engine: EngineHost: fn post_message(&mut self, target: rsm_protocol::WindowRef, target_origin: &str, data: Vec<u8>, ports: Vec<(u64, u64)>)
+renderer::engine: EngineHost: fn preconnect(&mut self, url: &str, dns_only: bool)
 renderer::engine: EngineHost: fn reload(&mut self)
 renderer::engine: EngineHost: fn request_animation_frame(&mut self)
 renderer::engine: EngineHost: fn request_permission(&mut self, kind: PermissionKind) -> RequestId
@@ -126,6 +133,7 @@ renderer::engine: EngineHost: fn ws_abort(&mut self, socket: u32)
 renderer::engine: EngineHost: fn ws_close(&mut self, socket: u32, code: Option<u16>, reason: &str)
 renderer::engine: EngineHost: fn ws_open(&mut self, socket: u32, url: &str, protocols: Vec<String>)
 renderer::engine: EngineHost: fn ws_send(&mut self, socket: u32, binary: bool, data: Vec<u8>)
+renderer::engine: EngineHost: fn zoom_wheel(&mut self, zoom_in: bool)
 renderer::engine: EngineInit.environment: Arc<Environment>
 renderer::engine: EngineInit.fonts: Arc<FontDb>
 renderer::engine: EngineInit.height: u32
@@ -140,10 +148,20 @@ renderer::engine: Environment.languages: Vec<String>
 renderer::engine: Environment.pdf_viewer: bool
 renderer::engine: Environment.reduced_motion: bool
 renderer::engine: Environment.time_zone: Vec<(i64, i32)>
-renderer::engine: FetchRequest.body: Option<Vec<u8>>, pub destination: Destination, pub mode: RequestMode, pub credentials: Credentials, pub cache: CacheMode, pub redirect: RedirectMode, pub referrer_policy: ReferrerPolicy, pub csp_src: Vec<Vec<String>>, pub keepalive: bool, pub worker: u32,
+renderer::engine: FetchRequest.body: Option<Vec<u8>>
+renderer::engine: FetchRequest.cache: CacheMode
+renderer::engine: FetchRequest.credentials: Credentials
+renderer::engine: FetchRequest.csp_src: Vec<Vec<String>>
+renderer::engine: FetchRequest.destination: Destination
 renderer::engine: FetchRequest.headers: Vec<(String, String)>
+renderer::engine: FetchRequest.keepalive: bool
 renderer::engine: FetchRequest.method: String
+renderer::engine: FetchRequest.mode: RequestMode
+renderer::engine: FetchRequest.paced: bool
+renderer::engine: FetchRequest.redirect: RedirectMode
+renderer::engine: FetchRequest.referrer_policy: ReferrerPolicy
 renderer::engine: FetchRequest.url: String
+renderer::engine: FetchRequest.worker: u32
 renderer::engine: FrameContext.base: String
 renderer::engine: FrameContext.cookies_blocked: bool
 renderer::engine: FrameContext.depth: u8
@@ -162,9 +180,16 @@ renderer::engine: FrameNavigation.replace: bool
 renderer::engine: FrameNavigation.sandbox: u32
 renderer::engine: FrameNavigation.srcdoc: Option<String>
 renderer::engine: FrameNavigation.url: String
-renderer::engine: NavigationRequest.body: Option<Vec<u8>>, pub content_type: Option<String>, pub disposition: Disposition, pub user_gesture: bool, pub replace: bool, pub form: bool, pub opener: bool, pub referrer_policy: ReferrerPolicy,
+renderer::engine: NavigationRequest.body: Option<Vec<u8>>
+renderer::engine: NavigationRequest.content_type: Option<String>
+renderer::engine: NavigationRequest.disposition: Disposition
+renderer::engine: NavigationRequest.form: bool
 renderer::engine: NavigationRequest.method: String
+renderer::engine: NavigationRequest.opener: bool
+renderer::engine: NavigationRequest.referrer_policy: ReferrerPolicy
+renderer::engine: NavigationRequest.replace: bool
 renderer::engine: NavigationRequest.url: String
+renderer::engine: NavigationRequest.user_gesture: bool
 renderer::engine: PageEngine: fn autofill(&mut self, host: &mut dyn EngineHost, field: u32, values: &[(rsm_protocol::autofill::FieldRole, String)])
 renderer::engine: PageEngine: fn before_unload(&mut self, host: &mut dyn EngineHost) -> bool
 renderer::engine: PageEngine: fn cache_message(&mut self, host: &mut dyn EngineHost, ctx: u32, data: &[u8])
@@ -193,7 +218,10 @@ renderer::engine: PageEngine: fn gpu_ready(&mut self, host: &mut dyn EngineHost)
 renderer::engine: PageEngine: fn history_listed(&mut self, host: &mut dyn EngineHost, history: rsm_protocol::HistoryView)
 renderer::engine: PageEngine: fn idb_message(&mut self, host: &mut dyn EngineHost, ctx: u32, data: &[u8])
 renderer::engine: PageEngine: fn input(&mut self, host: &mut dyn EngineHost, event: &InputEvent)
+renderer::engine: PageEngine: fn lend_agent(&mut self, agent: &mut Option<rsm_webapi::Agent>, page: PageId)
+renderer::engine: PageEngine: fn lend_peer(&mut self)
 renderer::engine: PageEngine: fn load_document(&mut self, host: &mut dyn EngineHost, doc: DocumentId, response: &ResponseHead, secure_context: bool)
+renderer::engine: PageEngine: fn media_button(&mut self, host: &mut dyn EngineHost, button: rsm_protocol::MediaButton, position_ms: u64)
 renderer::engine: PageEngine: fn media_event(&mut self, host: &mut dyn EngineHost, player: PlayerId, event: MediaEvent)
 renderer::engine: PageEngine: fn media_menu(&mut self, host: &mut dyn EngineHost, action: MediaMenuAction)
 renderer::engine: PageEngine: fn memory_bytes(&self) -> usize
@@ -204,6 +232,8 @@ renderer::engine: PageEngine: fn port_message(&mut self, host: &mut dyn EngineHo
 renderer::engine: PageEngine: fn resize(&mut self, host: &mut dyn EngineHost, width: u32, height: u32, scale: f32)
 renderer::engine: PageEngine: fn resource_timing(&mut self, host: &mut dyn EngineHost, id: RequestId, timing: Option<&rsm_protocol::ResourceTiming>, body: Option<&rsm_protocol::BodyTiming>)
 renderer::engine: PageEngine: fn restore_same_document(&mut self, host: &mut dyn EngineHost, url: &str, index: u32, history: rsm_protocol::HistoryView, user: bool, cancelable: bool)
+renderer::engine: PageEngine: fn return_agent(&mut self, agent: &mut Option<rsm_webapi::Agent>)
+renderer::engine: PageEngine: fn return_peer(&mut self, host: &mut dyn EngineHost, now: Instant) -> Option<Instant>
 renderer::engine: PageEngine: fn script_context(&mut self, host: &mut dyn EngineHost, ctx: ScriptContext)
 renderer::engine: PageEngine: fn scrolled(&mut self, host: &mut dyn EngineHost, to: (f32, f32), serial: u32)
 renderer::engine: PageEngine: fn set_color_scheme(&mut self, host: &mut dyn EngineHost, scheme: ColorScheme)
@@ -214,6 +244,7 @@ renderer::engine: PageEngine: fn set_rendered(&mut self, host: &mut dyn EngineHo
 renderer::engine: PageEngine: fn set_screen(&mut self, host: &mut dyn EngineHost, screen: rsm_webapi::ScreenInfo)
 renderer::engine: PageEngine: fn set_visible(&mut self, host: &mut dyn EngineHost, visible: bool)
 renderer::engine: PageEngine: fn set_zoom(&mut self, host: &mut dyn EngineHost, zoom: f32)
+renderer::engine: PageEngine: fn share(&mut self, page: PageId) -> Option<rsm_webapi::Agent>
 renderer::engine: PageEngine: fn stop(&mut self, host: &mut dyn EngineHost)
 renderer::engine: PageEngine: fn stop_find(&mut self, host: &mut dyn EngineHost, action: StopFindAction)
 renderer::engine: PageEngine: fn storage_reply(&mut self, host: &mut dyn EngineHost, id: RequestId, result: &StorageResult)
@@ -254,8 +285,6 @@ renderer::engine: struct ScriptContext
 renderer::engine: trait EngineHost
 renderer::engine: trait PageEngine
 renderer::engine: type EngineFactory = fn(EngineInit) -> Box<dyn PageEngine>
-renderer::fonts: struct FontReplies
-renderer::fonts: struct IpcFontSource
 renderer::page: fn create(init: EngineInit) -> Box<dyn PageEngine>
 renderer::webgl: const ENV_NO_WEBGL2: &str
 renderer::webgl: const ENV_PROBE: &str

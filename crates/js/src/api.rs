@@ -141,17 +141,17 @@ impl ClassBuilder {
     }
     /// Metodo de instancia (en el prototipo). Es enumerable, como en WebIDL.
     pub fn method(mut self, name: &str, arity: u32, f: impl Fn(&mut Runtime, &CallInfo) -> HostResult + 'static) -> Self {
-        self.methods.push((name.into(), arity, Rc::new(f), false));
+        self.push_method(name, arity, Rc::new(f), false);
         self
     }
     /// Metodo estatico (en el constructor).
     pub fn static_method(mut self, name: &str, arity: u32, f: impl Fn(&mut Runtime, &CallInfo) -> HostResult + 'static) -> Self {
-        self.methods.push((name.into(), arity, Rc::new(f), true));
+        self.push_method(name, arity, Rc::new(f), true);
         self
     }
     /// Propiedad con getter en el prototipo.
     pub fn getter(mut self, name: &str, get: impl Fn(&mut Runtime, &CallInfo) -> HostResult + 'static) -> Self {
-        self.accessors.push((name.into(), Some(Rc::new(get)), None));
+        self.push_accessor(name, Rc::new(get), None);
         self
     }
     /// Propiedad con getter y setter en el prototipo.
@@ -161,8 +161,15 @@ impl ClassBuilder {
         get: impl Fn(&mut Runtime, &CallInfo) -> HostResult + 'static,
         set: impl Fn(&mut Runtime, &CallInfo) -> HostResult + 'static,
     ) -> Self {
-        self.accessors.push((name.into(), Some(Rc::new(get)), Some(Rc::new(set))));
+        self.push_accessor(name, Rc::new(get), Some(Rc::new(set)));
         self
+    }
+    // Aparte y sin genericos: cada funcion nativa solo anade su propio codigo.
+    fn push_method(&mut self, name: &str, arity: u32, f: HostFn, is_static: bool) {
+        self.methods.push((name.into(), arity, f, is_static));
+    }
+    fn push_accessor(&mut self, name: &str, get: HostFn, set: Option<HostFn>) {
+        self.accessors.push((name.into(), Some(get), set));
     }
     /// Interceptor de lectura de propiedades con nombre que el objeto no tiene
     /// como propias ni hereda de su prototipo (salvo con [`ClassBuilder::named_properties_first`]).
@@ -491,6 +498,7 @@ impl Runtime {
     // ---- entrada y salida de la maquina ----
     pub(crate) fn enter(&mut self) {
         if self.frames.is_empty() && self.native_depth == 0 {
+            crate::eval::note_stack_base();
             // Los valores entregados antes siguen validos hasta una llamada que ejecute codigo
             // (`leave` suelta los anteriores si la hubo).
             self.entry = (self.runs, self.tmp.len());
@@ -938,7 +946,7 @@ impl Runtime {
         v.as_obj().is_some_and(|o| matches!(self.heap.obj(o).kind, Kind::Array(_)))
     }
 
-    fn api_key(&mut self, name: &str) -> PropKey {
+    pub(crate) fn api_key(&mut self, name: &str) -> PropKey {
         self.key(name)
     }
     /// Lee `obj[name]`.

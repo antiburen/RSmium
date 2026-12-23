@@ -2,7 +2,7 @@
 //! redirecciones y entrega del cuerpo por eventos.
 
 use crate::cache::{self, CacheControl, CachedResponse};
-use crate::client::{Inner, MAX_PREFLIGHT_ENTRIES, PreflightEntry};
+use crate::client::{Abort, Inner, MAX_PREFLIGHT_ENTRIES, PreflightEntry};
 use crate::connect::{self, Stream};
 use crate::cookies::{CookieContext, SameSiteContext};
 use crate::decode::BodyDecoder;
@@ -28,6 +28,10 @@ use std::time::{Duration, Instant};
 const MAX_REDIRECTS: usize = 20;
 /// Trozo maximo que se lee de un archivo local.
 const FILE_CHUNK: usize = 64 * 1024;
+/// El `deadline` de una peticion sin plazo total.
+const NO_DEADLINE: Duration = Duration::from_secs(100 * 365 * 24 * 60 * 60);
+/// Escritura atascada: el otro extremo no recoge nada en este tiempo.
+const WRITE_STALL: Duration = Duration::from_secs(60);
 /// Bytes maximos de la respuesta de un proxy a CONNECT.
 const MAX_PROXY_RESPONSE: usize = 16 * 1024;
 /// ALPN que se ofrece.
@@ -60,7 +64,7 @@ impl Sink {
 /// Punto de entrada desde el hilo de trabajo.
 pub(crate) fn run(inner: Arc<Inner>, req: Request, tx: SyncSender<Event>, cancel: Arc<AtomicBool>) {
     let sink = Sink { tx, cancel: cancel.clone() };
-    let total = req.timeout.unwrap_or(inner.config.total_timeout);
+    let total = req.timeout.or(inner.config.total_timeout).unwrap_or(NO_DEADLINE);
     let ctx = Ctx { cancel, idle: inner.config.read_timeout, deadline: Instant::now() + total };
     let mut f = Fetcher::new(inner.clone(), req, ctx);
     if let Err(e) = f.main(&sink)
@@ -69,6 +73,17 @@ pub(crate) fn run(inner: Arc<Inner>, req: Request, tx: SyncSender<Event>, cancel
         let _ = sink.send(Event::Error(e));
     }
     inner.maybe_persist();
+}
+
+/// Ver [`crate::Client::preconnect`].
+pub(crate) fn preconnect(inner: Arc<Inner>, req: Request, dns_only: bool, abort: Arc<Abort>) {
+    let deadline = Instant::now() + inner.config.preconnect_timeout;
+    let ctx = Ctx { cancel: abort.cancel.clone(), idle: inner.config.read_timeout, deadline };
+    let mut f = Fetcher::new(inner, req, ctx);
+    // El plazo vale tambien para cada espera de la conexion y la negociacion (`Fetcher::limit`).
+    f.upgrade_deadline = Some(deadline);
+    f.abort = Some(abort);
+    let _ = f.prepare(dns_only);
 }
 
 /// Cuerpo de una respuesta en curso.
@@ -200,6 +215,8 @@ struct Fetcher {
     manual_redirect: bool,
     /// Limite del intento de subida a HTTPS en curso.
     upgrade_deadline: Option<Instant>,
+    /// En un `preconnect`, como cortarlo.
+    abort: Option<Arc<Abort>>,
     /// Tiempos para Resource Timing.
     rec: crate::timing::Recorder,
 }
@@ -257,6 +274,7 @@ impl Fetcher {
             security: SecurityInfo::default(),
             manual_redirect: false,
             upgrade_deadline: None,
+            abort: None,
             rec: crate::timing::Recorder::new(),
         }
     }
@@ -325,8 +343,9 @@ impl Fetcher {
         Ok(r)
     }
 
-    /// HSTS, HTTPS primero, contenido mixto y salto de red con vuelta a HTTP si se autorizo.
-    fn http_step(&mut self, original: &Url) -> Result<Resp, NetError> {
+    /// La URL a la que se conecta de verdad por `original` (HSTS y HTTPS primero) y si es una
+    /// subida de HTTPS primero; o por que no se conecta (puerto prohibido, contenido mixto).
+    fn secured(&mut self, original: &Url) -> Result<(Url, bool), NetError> {
         if policy::is_bad_port(original) {
             return Err(NetError::Blocked(BlockReason::BadPort));
         }
@@ -355,6 +374,47 @@ impl Fetcher {
         if url.scheme() == "http" && policy::is_mixed_content(self.req.initiator.as_ref(), self.req.destination, &url) {
             return Err(NetError::Blocked(BlockReason::MixedContent));
         }
+        Ok((url, https_first))
+    }
+
+    /// [`crate::Client::preconnect`] con las mismas reglas que [`Self::http_step`].
+    fn prepare(&mut self, dns_only: bool) -> Result<(), NetError> {
+        let original = self.url.clone();
+        if !matches!(original.scheme(), "http" | "https") {
+            return Ok(());
+        }
+        let (url, _) = self.secured(&original)?;
+        let host = url.host_str().ok_or(NetError::InvalidUrl)?.to_string();
+        let port = url.port_or_default().ok_or(NetError::InvalidUrl)?;
+        if dns_only {
+            // Con proxy, quien resuelve es el.
+            if self.inner.config.proxy.is_none() {
+                let bare = host.trim_start_matches('[').trim_end_matches(']');
+                connect::resolve(bare, port, self.limit(self.inner.config.dns_timeout), &self.ctx.cancel)?;
+            }
+            return Ok(());
+        }
+        let key = PoolKey { https: url.scheme() == "https", host, port, partition: self.partition(&url) };
+        let Some(permit) = self.inner.pool.reserve(&key) else { return Ok(()) };
+        let stream = self.open_stream(&url)?;
+        if self.abort.as_ref().is_some_and(|a| !a.release()) {
+            return Err(NetError::Cancelled);
+        }
+        if stream.tls_info().is_some_and(|t| t.alpn.as_deref() == Some(b"h2")) {
+            let conn = H2Conn::start(stream, self.inner.config.idle_timeout)?;
+            self.inner.pool.add_h2(&key, conn);
+            drop(permit);
+        } else {
+            let mut conn = Conn::new(stream);
+            conn.unused = true;
+            permit.into_lease(conn).release(None, true);
+        }
+        Ok(())
+    }
+
+    /// HSTS, HTTPS primero, contenido mixto y salto de red con vuelta a HTTP si se autorizo.
+    fn http_step(&mut self, original: &Url) -> Result<Resp, NetError> {
+        let (url, https_first) = self.secured(original)?;
         if https_first {
             self.upgrade_deadline = Some(Instant::now() + self.inner.config.https_upgrade_timeout);
         }
@@ -747,7 +807,8 @@ impl Fetcher {
                 Acquired::H1(lease) => self.send_h1(lease, url, method, headers, body),
                 Acquired::Connect(permit) => {
                     let stream = self.open_stream(url)?;
-                    let is_h2 = stream.tls_info().is_some_and(|t| t.alpn.as_deref() == Some(b"h2"));
+                    let is_h2 = stream.tls_info().is_some_and(|t| t.alpn.as_deref() == Some(b"h2"))
+                        || crate::connect::h2_prior_knowledge(stream.tcp().peer_addr().ok());
                     if is_h2 {
                         let conn = H2Conn::start(stream, self.inner.config.idle_timeout)?;
                         self.inner.pool.add_h2(&key, conn.clone());
@@ -789,7 +850,7 @@ impl Fetcher {
         self.rec.connected(connect_start);
         // La conexion puede reutilizarse despues: recupera los plazos normales.
         let _ = tls.tcp().set_read_timeout(Some(cfg.connect_timeout));
-        let _ = tls.tcp().set_write_timeout(Some(cfg.read_timeout));
+        let _ = tls.tcp().set_write_timeout(Some(WRITE_STALL));
         Ok(tls)
     }
 
@@ -804,13 +865,18 @@ impl Fetcher {
             None => (bare.to_string(), port),
         };
         let dns_start = Instant::now();
-        let addrs = connect::resolve(&chost, cport, cfg.dns_timeout, &self.ctx.cancel)?;
+        // Un `preconnect` tiene su plazo tambien para resolver.
+        let dns = if self.abort.is_some() { self.limit(cfg.dns_timeout) } else { cfg.dns_timeout };
+        let addrs = connect::resolve(&chost, cport, dns, &self.ctx.cancel)?;
         self.rec.dns(dns_start);
         let ip_ok = |addr: SocketAddr| proxy.is_some() || self.ip_allowed(addr);
         let tcp = connect::connect(addrs, self.limit(cfg.connect_timeout), &self.ctx.cancel, &ip_ok)?;
         let handshake = self.limit(cfg.connect_timeout);
         let _ = tcp.set_read_timeout(Some(handshake));
         let _ = tcp.set_write_timeout(Some(handshake));
+        if let Some(a) = &self.abort {
+            a.watch(&tcp);
+        }
         let mut tcp = tcp;
         if proxy.is_some() && https {
             proxy_connect(&mut tcp, &url.host_port())?;
@@ -822,6 +888,7 @@ impl Fetcher {
         let Some(mut conn) = lease.conn.take() else { return Err((NetError::ConnectionClosed, true)) };
         let reused = conn.reused;
         conn.received = false;
+        conn.unused = false;
         let mut list: Vec<(String, String)> = headers.iter().map(|(n, v)| (n.to_string(), v.to_string())).collect();
         if !body.is_empty() || matches!(method, Method::Post | Method::Put | Method::Patch) {
             list.push(("content-length".into(), body.len().to_string()));

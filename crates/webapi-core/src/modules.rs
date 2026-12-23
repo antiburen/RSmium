@@ -378,6 +378,7 @@ fn fetch_entry(cx: &Cx, url: &Url, json: bool, options: Rc<Options>, integrity: 
         keepalive: false,
         destination: dest,
         csp_src,
+        paced: false,
     };
     let Some(id) = cx.host().fetch(req) else { return refuse(format!("Failed to fetch module '{}'.", url.as_str())) };
     let entry = push_entry(cx, Load::Loading, depth, json, options);
@@ -714,7 +715,9 @@ fn dynamic_import(cx: &Cx, rt: &mut Runtime, d: DynamicImport) {
     }
 }
 
-pub(crate) fn install(cx: &Cx, rt: &mut Runtime) {
+/// Atiende en el realm activo `import()` e `import.meta` con la ventana `cx`.
+#[doc(hidden)] // para rsm-webapi-frames
+pub fn install(cx: &Cx, rt: &mut Runtime) {
     let c = cx.self_rc();
     rt.set_dynamic_import_hook(move |rt, d| dynamic_import(&c, rt, d));
     let c = cx.self_rc();

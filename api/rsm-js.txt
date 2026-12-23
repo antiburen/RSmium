@@ -56,6 +56,9 @@ Runtime:: fn construct_object(&mut self, f: Value, args: &[Value]) -> Result<Val
 Runtime:: fn create_promise(&mut self) -> Value
 Runtime:: fn create_realm(&mut self) -> Option<RealmId>
 Runtime:: fn current_realm(&self) -> RealmId
+Runtime:: fn define_constant(&mut self, obj: Value, name: &str, value: Value) -> Result<(), JsError>
+Runtime:: fn define_getter(&mut self, obj: Value, name: &str, get: impl Fn(&mut Runtime, &CallInfo) -> HostResult + 'static) -> Result<(), JsError>
+Runtime:: fn define_lazy_property(&mut self, obj: Value, name: &str, enumerable: bool, init: impl Fn(&mut Runtime, &CallInfo) -> HostResult + 'static) -> Result<(), JsError>
 Runtime:: fn define_property(&mut self, obj: Value, name: &str, value: Value, enumerable: bool) -> Result<(), JsError>
 Runtime:: fn delete_property(&mut self, obj: Value, name: &str) -> Result<bool, JsError>
 Runtime:: fn detach_array_buffer(&mut self, v: Value) -> Option<Vec<u8>>
@@ -64,6 +67,7 @@ Runtime:: fn drop_private_holding(&mut self, obj: Value, held: Value) -> usize
 Runtime:: fn enqueue_microtask(&mut self, f: Value)
 Runtime:: fn enter_realm(&mut self, realm: RealmId) -> Option<RealmId>
 Runtime:: fn eval(&mut self, source: &str, name: &str) -> Result<Value, JsError>
+Runtime:: fn eval_internal(&mut self, source: &'static str, name: &str) -> Result<Value, crate::JsError>
 Runtime:: fn eval_utf16(&mut self, source: &[u16], name: &str) -> Result<Value, JsError>
 Runtime:: fn evaluate_module(&mut self, module: ModuleId) -> Result<Value, JsError>
 Runtime:: fn expose_shared_array_buffer(&mut self)
@@ -108,6 +112,7 @@ Runtime:: fn new_host_set(&mut self, owner: Value) -> Value
 Runtime:: fn new_host_slot_key(&mut self) -> Value
 Runtime:: fn object(&mut self) -> Value
 Runtime:: fn on_settled(&mut self, promise: Value, f: impl Fn(&mut Runtime, Result<Value, Value>) + 'static)
+Runtime:: fn own_data_property(&mut self, obj: Value, name: &str) -> Option<Value>
 Runtime:: fn own_property_names(&mut self, obj: Value) -> Result<Vec<String>, JsError>
 Runtime:: fn poll_interrupt(&mut self) -> Result<(), Value>
 Runtime:: fn promise_state(&self, promise: Value) -> Option<Result<Value, Value>>
@@ -130,6 +135,7 @@ Runtime:: fn set_code_for_eval(&mut self, f: crate::runtime::CodeForEval)
 Runtime:: fn set_default_locale(&mut self, tag: &str)
 Runtime:: fn set_dynamic_import_hook(&mut self, f: impl Fn(&mut Runtime, DynamicImport) + 'static)
 Runtime:: fn set_emulates_undefined(&mut self, v: Value)
+Runtime:: fn set_function_length(&mut self, f: Value, length: u32) -> Result<(), JsError>
 Runtime:: fn set_gc_stress(&mut self, on: bool)
 Runtime:: fn set_heap_limit(&mut self, bytes: usize)
 Runtime:: fn set_host_data(&mut self, v: Value, data: u64) -> bool
@@ -146,6 +152,7 @@ Runtime:: fn set_time_budget(&mut self, budget: Option<Duration>)
 Runtime:: fn set_timezone(&mut self, changes: &[(i64, i32)])
 Runtime:: fn set_timezone_offset(&mut self, minutes_east: i32)
 Runtime:: fn settle_async_waits(&mut self) -> bool
+Runtime:: fn shape_interface(&mut self, ctor: Value) -> Result<(), JsError>
 Runtime:: fn shared_array_buffer(&mut self, m: std::sync::Arc<rsm_shmem::SharedMemory>, wasm: bool) -> Value
 Runtime:: fn shared_memory_of(&self, v: Value) -> Option<std::sync::Arc<rsm_shmem::SharedMemory>>
 Runtime:: fn short_ascii<'a>(&mut self, v: Value, buf: &'a mut [u8]) -> Option<&'a str>
@@ -262,6 +269,7 @@ impl std::error::Error for JsError
 impl std::fmt::Display for HeapStats
 impl std::fmt::Display for JsError
 impl std::ops::Deref for HostArgs
+internal: fn internal_compiles(source: &'static str) -> Option<u32>
 modules: DynamicImport.module: Option<ModuleId>
 modules: DynamicImport.module_type: Option<String>
 modules: DynamicImport.promise: Value
@@ -285,6 +293,7 @@ runtime: struct Runtime
 runtime: type CodeForEval = Rc<dyn Fn(&mut Runtime, Value) -> Option<Value>>
 use api::{ BudgetClock, CallInfo, ClassBuilder, ClassId, ErrorKind, ErrorType, HeapStats, HostArgs, HostResult, InterruptHandle, JsError, RealmId, Rooted, ValueType, WasmLoan, WasmLoans }
 use eval::{LazyWork, Prepared, compile_threads, set_compile_thread_init, spawn_background_compile, spawn_compile}
+use internal::internal_compiles
 use modules::{DynamicImport, ModuleId, ModuleRequest}
 use runtime::{CodeForEval, Limits, MAX_REALMS, Runtime}
 use value::Value

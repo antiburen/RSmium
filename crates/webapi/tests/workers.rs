@@ -322,10 +322,18 @@ fn hostil_mensajes_en_bucle() {
     wait_log(&mut w, &sh, &net, &mut served, 1);
     js(&mut w, "f.terminate()");
     pump(&mut w, &sh, &net, &mut served, |w| w.worker_threads() == 0);
-    // La pagina inunda a un worker que no lee: se descartan mensajes con aviso.
-    js(&mut w, "window.g = new Worker('data:text/javascript,for (;;) {}'); for (let i = 0; i < 100; i++) g.postMessage(new ArrayBuffer(1 << 20));");
-    assert!(sh.console.borrow().iter().any(|c| c.1.contains("dropped")));
-    js(&mut w, "g.terminate()");
+    // La pagina inunda a un worker que tarda en leer: no se pierde ninguno.
+    js(
+        &mut w,
+        "window.g = new Worker('data:text/javascript,const t = Date.now(); while (Date.now() - t < 200); let n = 0; onmessage = () => { if (++n === 100) postMessage(n); }'); g.onmessage = e => log.push(e.data); for (let i = 0; i < 100; i++) g.postMessage(new ArrayBuffer(1 << 20));",
+    );
+    wait_log(&mut w, &sh, &net, &mut served, 2);
+    assert_eq!(js(&mut w, "String(log[1])"), "100");
+    // Y uno que nunca lee se puede terminar con todo ello en cola.
+    js(
+        &mut w,
+        "g.terminate(); window.h = new Worker('data:text/javascript,for (;;) {}'); for (let i = 0; i < 100; i++) h.postMessage(new ArrayBuffer(1 << 20)); h.terminate()",
+    );
     pump(&mut w, &sh, &net, &mut served, |w| w.worker_threads() == 0);
 }
 
@@ -531,4 +539,23 @@ fn mensajes_sin_fin_en_un_worker_no_le_quitan_los_temporizadores() {
     );
     assert_eq!(wait_log(&mut w, &sh, &net, &mut served, 5), "t0|i1|i2|listo|eco:hola");
     js(&mut w, "window.w.terminate();");
+}
+
+#[test]
+fn enviar_a_un_worker_no_usa_nada_de_la_pagina() {
+    let (mut w, sh) = window();
+    let net = Net::new();
+    let mut served = 0;
+    js(&mut w, &std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../engine/tests/common/traps.js")).unwrap());
+    js(
+        &mut w,
+        r#"var out = '', src = 'onmessage = e => postMessage(e.data.r.source + e.data.r.flags + e.data.m.size)';
+        var worker = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' }))), post = worker.postMessage;
+        worker.onmessage = e => { out = e.data; };
+        var v = { __proto__: null, r: /a/gi, m: new Map([[1, 2]]), e: new TypeError('x') };
+        spy(); Ap(post, worker, [v]); ''"#,
+    );
+    pump(&mut w, &sh, &net, &mut served, |w| !js(w, "out").is_empty());
+    // Entregar la respuesta consulta `then`: eso lo manda el lenguaje.
+    check(&mut w, "eq(out, 'agi1'); let o = ''; for (let i = 0; i < seen.length; i++) if (seen[i] !== 'Object.prototype.then') o += seen[i] + ' '; eq(o, '');");
 }

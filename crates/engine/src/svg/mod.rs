@@ -4,10 +4,11 @@
 //! Las propiedades de SVG (`fill`, `stroke`, `cx`...) son propiedades CSS de `rsm-css`; los
 //! atributos de presentacion entran en la cascada con especificidad cero.
 //!
-//! No soportado: filtros, `<image>`, `<foreignObject>`, `textPath` y animaciones.
+//! No soportado: filtros, `<foreignObject>`, `textPath` y animaciones.
 
 mod geometry;
 pub(crate) mod hit;
+mod image;
 mod marker;
 mod mask;
 mod path;
@@ -17,6 +18,7 @@ pub(crate) mod sprites;
 mod text;
 
 pub(crate) use geometry::{ctm, geometry, text_chars, viewport_of};
+pub(crate) use image::Pictures;
 pub(crate) use props::parse_color;
 use props::parse_color_in;
 
@@ -224,17 +226,20 @@ struct Renderer<'a> {
     view: (f32, f32),
     /// Pagina a la que pedir los archivos que se citen. `None` dentro de un archivo.
     shared: Option<&'a Shared>,
+    /// Dentro de un archivo que cita la pagina: ella y la URL del archivo, para sus `<image>`.
+    file: Option<(&'a Shared, Rc<str>)>,
+    pics: Pictures,
 }
 
-/// Dibuja el elemento `<svg>` `node` en una caja de `w` x `h` px con el origen en (0, 0).
+/// Dibuja el elemento `<svg>` `node` en una caja de `size` px con el origen en (0, 0).
 pub(crate) fn render(
     doc: &Document,
     styles: Option<(&StyleEngine, &Hidden)>,
     shaper: &TextShaper,
     node: NodeId,
-    w: f32,
-    h: f32,
+    (w, h): (f32, f32),
     shared: Option<&Shared>,
+    pics: &mut Pictures,
 ) -> DisplayList {
     let (styles, hidden) = (styles.map(|s| s.0), styles.map(|s| s.1));
     // Las referencias pueden salir del propio SVG: los iconos se definen a menudo en otro.
@@ -244,10 +249,12 @@ pub(crate) fn render(
     });
     let ids = if refers { Ids::Doc(doc) } else { Ids::None };
     let color = styles.and_then(|s| s.style(node)).map_or(Color::BLACK, |s| util::color(s.resolve_color(&s.text.color)));
-    let mut r = Renderer { doc, styles, hidden, shaper, out: Builder::new(), items: 0, ids, view: (w, h), shared };
+    let pics_in = std::mem::take(pics);
+    let mut r = Renderer { doc, styles, hidden, shaper, out: Builder::new(), items: 0, ids, view: (w, h), shared, file: None, pics: pics_in };
     // El `<svg>` exterior hereda tambien de lo que lo rodea en la pagina.
     let st = r.state_from(node, &State::new(color), true);
     r.viewport(node, &st, w, h, 0);
+    *pics = r.pics;
     r.out.finish()
 }
 
@@ -352,11 +359,16 @@ pub(crate) fn needs_hidden_styles(doc: &Document, n: NodeId) -> bool {
 
 /// Analiza y convierte un archivo SVG.
 pub(crate) fn load(bytes: &[u8], shaper: &TextShaper) -> Option<Standalone> {
+    load_nested(bytes, shaper, 0)
+}
+
+/// Un archivo SVG con `nesting` archivos SVG alrededor.
+fn load_nested(bytes: &[u8], shaper: &TextShaper, nesting: u8) -> Option<Standalone> {
     let (doc, root) = document(bytes)?;
     let size = natural_size(&doc, root);
     let engine = stylesheet(&doc, root);
     let (w, h) = size.concrete();
-    let list = render(&doc, engine.as_ref().map(|e| (&e.0, &e.1)), shaper, root, w, h, None);
+    let list = render(&doc, engine.as_ref().map(|e| (&e.0, &e.1)), shaper, root, (w, h), None, &mut Pictures { nesting, ..Pictures::default() });
     Some(Standalone { size, list })
 }
 
@@ -425,12 +437,19 @@ impl<'a> Renderer<'a> {
     /// Como [`Self::prop`]; con `inherited`, las de SVG valen aunque sean heredadas.
     fn prop_in(&self, n: NodeId, name: &str, inherited: bool) -> Option<String> {
         let e = self.doc.element(n)?;
+        // En `<rect>` y `<image>`, `width` y `height` son propiedades CSS: manda la cascada, que
+        // ya cuenta los atributos.
+        let sized = matches!(name, "width" | "height") && matches!(&*e.name.as_str(), "rect" | "image");
         if let Some(PropertyId::Longhand(id)) = PropertyId::parse(name)
-            && ComputedStyle::svg_bit(id) != 0
+            && (sized || ComputedStyle::svg_bit(id) != 0)
             && let Some(st) = self.computed(n)
-            && (st.declares(id) || inherited && id.is_inherited())
         {
-            return Some(st.get(id).to_css());
+            if sized {
+                return Some(st.get(id).to_css()).filter(|v| v != "auto");
+            }
+            if st.declares(id) || inherited && id.is_inherited() {
+                return Some(st.get(id).to_css());
+            }
         }
         if let Some(s) = e.attr("style")
             && s.contains(name)
@@ -604,13 +623,17 @@ impl<'a> Renderer<'a> {
         }
         let old = self.view;
         self.out.push_clip_rect(Rect::new(0.0, 0.0, w, h));
+        let zoom = self.pics.zoom;
         if let Some(vb) = vb {
-            self.out.push_transform(fit(vb, w, h, self.doc.attr(n, "preserveAspectRatio")));
+            let t = fit(vb, w, h, self.doc.attr(n, "preserveAspectRatio"));
+            self.pics.enter(&t);
+            self.out.push_transform(t);
             self.view = (vb.w, vb.h);
         } else {
             self.view = (w, h);
         }
         self.children(n, st, depth);
+        self.pics.zoom = zoom;
         if vb.is_some() {
             self.out.pop_transform();
         }
@@ -646,7 +669,10 @@ impl<'a> Renderer<'a> {
         }
         self.items += 1;
         let name = e.name.as_str();
-        let drawn = matches!(&*name, "g" | "a" | "svg" | "switch" | "use" | "path" | "rect" | "circle" | "ellipse" | "line" | "polyline" | "polygon" | "text");
+        let drawn = matches!(
+            &*name,
+            "g" | "a" | "svg" | "switch" | "use" | "path" | "rect" | "circle" | "ellipse" | "line" | "polyline" | "polygon" | "text" | "image"
+        );
         if !drawn || self.prop(n, "display").is_some_and(|v| v.trim() == "none") {
             return;
         }
@@ -658,6 +684,7 @@ impl<'a> Renderer<'a> {
         let st = self.state(n, up);
         let t = self.transform(n, computed.as_deref(), &st);
         let moved = !t.is_identity();
+        let zoom = self.pics.enter(&t);
         if moved {
             self.out.push_transform(t);
         }
@@ -686,6 +713,7 @@ impl<'a> Renderer<'a> {
             }
             "use" => self.reference(n, &st, depth),
             "text" => self.text(n, &st),
+            "image" => self.image(n, &st),
             _ => {
                 if st.visible
                     && let Some(p) = self.shape(n, &st)
@@ -707,6 +735,7 @@ impl<'a> Renderer<'a> {
         if moved {
             self.out.pop_transform();
         }
+        self.pics.zoom = zoom;
     }
 
     /// Transformacion propia: la de las hojas (con su origen) o, si no hay, el atributo.
@@ -717,7 +746,7 @@ impl<'a> Renderer<'a> {
         let m = s.effects.transform.to_matrix(self.view.0, self.view.1);
         let o = &s.effects.transform_origin;
         let (x, y) = if s.effects.transform_box == TransformBox::FillBox {
-            let b = self.shape(n, st).map(|p| p.bounds()).unwrap_or_default();
+            let b = self.own_box(n, st).unwrap_or_default();
             (b.x + o.x.resolve(b.w), b.y + o.y.resolve(b.h))
         } else {
             (o.x.as_px().unwrap_or(0.0), o.y.as_px().unwrap_or(0.0))
@@ -745,11 +774,13 @@ impl<'a> Renderer<'a> {
                 ids: Ids::Doc(&sprite.doc),
                 view: self.view,
                 shared: None,
+                file: self.shared.map(|s| (s, sprite.url.clone())),
+                pics: std::mem::take(&mut self.pics),
             };
             if let Some(target) = r.ids.get(id) {
                 r.instance(target, st, size, depth);
             }
-            (self.out, self.items) = (r.out, r.items);
+            (self.out, self.items, self.pics) = (r.out, r.items, r.pics);
         }
         self.out.pop_transform();
     }
@@ -858,7 +889,7 @@ impl<'a> Renderer<'a> {
         self.doc.element(c).filter(|e| e.name == *"clipPath")?;
         let mut t = self.own_transform(c);
         if self.doc.attr(c, "clipPathUnits") == Some("objectBoundingBox") {
-            let b = self.shape(target, st).map(|p| p.bounds())?;
+            let b = self.own_box(target, st)?;
             t = Transform::new(b.w, 0.0, 0.0, b.h, b.x, b.y).pre(&t);
         }
         let mut out = Path::new();

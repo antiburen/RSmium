@@ -9,6 +9,10 @@
 //! queda en `false`; un certificado revocado es siempre un error.
 
 mod ffi;
+#[cfg(feature = "pruebas")]
+mod test_root;
+#[cfg(feature = "pruebas")]
+pub use test_root::set_test_root;
 
 use std::ffi::c_void;
 use std::fmt;
@@ -28,6 +32,20 @@ const RECORD_SLACK: usize = 2048 + 1024;
 const READ_CHUNK: usize = 32 * 1024;
 /// Tiempo maximo acumulado para descargar OCSP/CRL/intermedios al validar.
 const REVOCATION_TIMEOUT_MS: u32 = 2500;
+/// Opciones con las que se construye la cadena de una conexion.
+const CHAIN_FLAGS: u32 = ffi::CERT_CHAIN_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT | ffi::CERT_CHAIN_REVOCATION_ACCUMULATIVE_TIMEOUT | ffi::CERT_CHAIN_CACHE_END_CERT;
+/// Las de [`prepare_verifier`]: nada de raices de Windows Update ni de emisores por AIA, la
+/// revocacion solo con lo que ya hay en el equipo, y sin guardar el certificado en la cache del motor
+/// de cadenas. Sin `CERT_CHAIN_CACHE_ONLY_URL_RETRIEVAL`: con ella no se prepara la descarga de URL,
+/// que es lo que cuesta; el certificado no lleva ninguna.
+const PREPARE_FLAGS: u32 = ffi::CERT_CHAIN_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT
+    | ffi::CERT_CHAIN_REVOCATION_CHECK_CACHE_ONLY
+    | ffi::CERT_CHAIN_DISABLE_AUTH_ROOT_AUTO_UPDATE
+    | ffi::CERT_CHAIN_DISABLE_AIA;
+/// Certificado de juguete para [`prepare_verifier`]: lo firma un emisor que no existe (las claves se
+/// tiraron al generarlo), asi que ninguna validacion puede aceptarlo. Sin AIA ni CRL.
+const PREPARE_CERT: &[u8] = include_bytes!("tls/calentar.bin");
+const PREPARE_NAME: &str = "calentar.invalid";
 /// Longitud maxima del nombre del servidor.
 const MAX_SERVER_NAME: usize = 255;
 /// Longitud maxima de un nombre leido de un certificado (en caracteres UTF-16).
@@ -212,7 +230,12 @@ fn acquire_credentials() -> Result<Credentials, TlsError> {
         cMappers: 0,
         aphMappers: ptr::null_mut(),
         dwSessionLifespan: 0,
-        dwFlags: ffi::SCH_CRED_MANUAL_CRED_VALIDATION | ffi::SCH_CRED_NO_DEFAULT_CREDS | ffi::SCH_USE_STRONG_CRYPTO,
+        // Con validacion manual Schannel no comprueba nada: el indicador de revocacion solo hace que pida la
+        // respuesta OCSP grapada, que queda en el certificado y con la que la cadena no pregunta fuera.
+        dwFlags: ffi::SCH_CRED_MANUAL_CRED_VALIDATION
+            | ffi::SCH_CRED_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT
+            | ffi::SCH_CRED_NO_DEFAULT_CREDS
+            | ffi::SCH_USE_STRONG_CRYPTO,
         cTlsParameters: 1,
         pTlsParameters: &mut params,
     };
@@ -429,7 +452,7 @@ fn validate(ctx: &mut SecHandle, server_name: &str) -> Result<(Vec<CertificateIn
         return Err(TlsError::Protocol("el servidor no presento certificado"));
     }
     let cert = CertGuard(raw);
-    validate_cert(&cert, server_name)
+    validate_cert(&cert, server_name, CHAIN_FLAGS)
 }
 
 /// Almacen de certificados en memoria; se cierra al soltarse.
@@ -457,6 +480,18 @@ pub const MAX_CERT_DER: usize = 64 * 1024;
 /// uso `serverAuth`, nombre `server_name`, revocacion con fallo suave. Devuelve la cadena construida
 /// (hoja primero) y si la revocacion quedo comprobada.
 pub fn verify_chain(server_name: &str, chain: &[Vec<u8>]) -> Result<(Vec<CertificateInfo>, bool), TlsError> {
+    check_chain(server_name, chain, CHAIN_FLAGS)
+}
+
+/// La primera cadena que construye un proceso paga la preparacion de CryptoAPI (con el equipo
+/// cargado, cientos de milisegundos de espera), sea del sitio que sea. Llamada al arrancar desde un
+/// hilo de fondo, no la paga la primera conexion. Construye una que no puede ser de confianza, sin
+/// nada que pedir a la red, y descarta el resultado: las validaciones de despues no cambian.
+pub fn prepare_verifier() {
+    let _ = check_chain(PREPARE_NAME, &[PREPARE_CERT.to_vec()], PREPARE_FLAGS);
+}
+
+fn check_chain(server_name: &str, chain: &[Vec<u8>], flags: u32) -> Result<(Vec<CertificateInfo>, bool), TlsError> {
     if chain.is_empty() || chain.len() > MAX_CHAIN || chain.iter().any(|c| c.is_empty() || c.len() > MAX_CERT_DER) {
         return Err(TlsError::Protocol("cadena de certificados no valida"));
     }
@@ -494,18 +529,27 @@ pub fn verify_chain(server_name: &str, chain: &[Vec<u8>]) -> Result<(Vec<Certifi
         return Err(TlsError::Protocol("el servidor no presento certificado"));
     }
     let cert = CertGuard(leaf);
-    let r = validate_cert(&cert, server_name);
+    let r = validate_cert(&cert, server_name, flags);
     drop(cert);
     drop(store);
     r
 }
 
 /// Construye y comprueba la cadena de `cert` (con los intermedios de su almacen) para `server_name`.
-fn validate_cert(cert: &CertGuard, server_name: &str) -> Result<(Vec<CertificateInfo>, bool), TlsError> {
+fn validate_cert(cert: &CertGuard, server_name: &str, flags: u32) -> Result<(Vec<CertificateInfo>, bool), TlsError> {
     let leaf = certificate_info(cert.0).map(Box::new);
 
     let server_auth = b"1.3.6.1.5.5.7.3.1\0";
     let mut usages = [server_auth.as_ptr()];
+    // El motor de cadena del sistema (nulo) y su plazo; con `pruebas`, quiza el de la raiz de prueba.
+    let (engine, timeout) = (ptr::null_mut(), REVOCATION_TIMEOUT_MS);
+    #[cfg(feature = "pruebas")]
+    let test_engine = test_root::Engine::new();
+    #[cfg(feature = "pruebas")]
+    let (engine, timeout) = match &test_engine {
+        Some(e) => (e.0, test_root::TEST_TIMEOUT_MS),
+        None => (engine, timeout),
+    };
     let para = ffi::CERT_CHAIN_PARA {
         cbSize: size_of::<ffi::CERT_CHAIN_PARA>() as u32,
         RequestedUsage: ffi::CERT_USAGE_MATCH {
@@ -516,7 +560,7 @@ fn validate_cert(cert: &CertGuard, server_name: &str) -> Result<(Vec<Certificate
             dwType: ffi::USAGE_MATCH_TYPE_AND,
             Usage: ffi::CERT_ENHKEY_USAGE { cUsageIdentifier: 0, rgpszUsageIdentifier: ptr::null_mut() },
         },
-        dwUrlRetrievalTimeout: REVOCATION_TIMEOUT_MS,
+        dwUrlRetrievalTimeout: timeout,
         fCheckRevocationFreshnessTime: 0,
         dwRevocationFreshnessTime: 0,
         pftCacheResync: ptr::null_mut(),
@@ -524,18 +568,7 @@ fn validate_cert(cert: &CertGuard, server_name: &str) -> Result<(Vec<Certificate
     let mut chain_ptr: *const ffi::CERT_CHAIN_CONTEXT = ptr::null();
     // SAFETY: `cert` es valido; su almacen contiene los intermedios enviados por el servidor.
     // `para` y `usages` viven durante la llamada. La cadena se libera con la guarda.
-    let ok = unsafe {
-        ffi::CertGetCertificateChain(
-            ptr::null_mut(),
-            cert.0,
-            ptr::null(),
-            (*cert.0).hCertStore,
-            &para,
-            ffi::CERT_CHAIN_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT | ffi::CERT_CHAIN_REVOCATION_ACCUMULATIVE_TIMEOUT | ffi::CERT_CHAIN_CACHE_END_CERT,
-            ptr::null_mut(),
-            &mut chain_ptr,
-        )
-    };
+    let ok = unsafe { ffi::CertGetCertificateChain(engine, cert.0, ptr::null(), (*cert.0).hCertStore, &para, flags, ptr::null_mut(), &mut chain_ptr) };
     if ok == 0 || chain_ptr.is_null() {
         return Err(TlsError::InvalidCertificate { code: last_error(), cert: leaf });
     }

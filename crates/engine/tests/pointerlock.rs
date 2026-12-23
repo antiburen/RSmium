@@ -142,3 +142,21 @@ fn removing_the_locked_element_releases_it_and_shadow_roots_retarget() {
     assert_eq!(t.js("take() + '|' + document.pointerLockElement"), "change null|null");
     assert_eq!(t.js("['onpointerlockchange' in document, 'onpointerlockerror' in document, 'webkitRequestPointerLock' in a].join()"), "true,true,false");
 }
+
+#[test]
+fn locking_drops_the_pointer_capture_and_refuses_a_new_one() {
+    let mut t = scripted();
+    t.js("a.addEventListener('pointerdown', () => a.setPointerCapture(1)); a.addEventListener('lostpointercapture', () => log.push('lost')); 0");
+    t.move_to(10, 10);
+    let mods = Modifiers::default();
+    t.input(InputEvent::MouseDown { button: MouseButton::Left, x: 10, y: 10, clicks: 1, mods });
+    t.input(InputEvent::MouseMove { x: 12, y: 10, left: true, mods });
+    assert_eq!(t.js("take(); a.hasPointerCapture(1)"), "true");
+    t.js("ask(a); 0");
+    browser(&mut t, LOCKED);
+    assert_eq!(t.js("a.hasPointerCapture(1)"), "false");
+    t.input(InputEvent::MouseMotion { dx: 1, dy: 1, left: true, mods });
+    assert_eq!(t.js("take().split(';').filter(x => x === 'lost').length"), "1");
+    assert_eq!(t.js("try { a.setPointerCapture(1); 'no' } catch (e) { e.name }"), "InvalidStateError");
+    assert_eq!(t.js("a.hasPointerCapture(1)"), "false");
+}

@@ -295,7 +295,7 @@ fn through_pump(ct: &'static str, body: &'static [u8]) -> (String, Vec<u8>, Opti
     let page: p::PageId = 1;
     // El canal sigue vivo hasta leerlo todo (al cerrarlo se pierde lo que quede en cola).
     let sender = chan.clone();
-    let pumping = std::thread::spawn(move || rsm_host::host::broker::pump(client().fetch(req), sender, (page, 7), None, None, None, &Default::default()));
+    let pumping = std::thread::spawn(move || rsm_host::host::broker::pump(client().fetch(req), sender, (page, 7), None, None, None, &Default::default(), None));
     let (mut class, mut got) = (None, Vec::new());
     let error;
     loop {
@@ -378,7 +378,7 @@ fn blocked_download_is_cancelled() {
     let (a, b) = rsm_sys::ipc::Channel::pair().unwrap();
     let chan = std::sync::Arc::new(a.spawn(|_| {}).unwrap());
     let sender = chan.clone();
-    let pumping = std::thread::spawn(move || rsm_host::host::broker::pump(client().fetch(req), sender, (1, 9), None, None, None, &Default::default()));
+    let pumping = std::thread::spawn(move || rsm_host::host::broker::pump(client().fetch(req), sender, (1, 9), None, None, None, &Default::default(), None));
     let mut seen = Vec::new();
     loop {
         let m = p::ToRenderer::decode(&b.recv().unwrap()).unwrap();
@@ -433,7 +433,7 @@ fn pump_pieces(pieces: Vec<Vec<u8>>, gate: Option<std::sync::mpsc::Receiver<()>>
     let (a, b) = rsm_sys::ipc::Channel::pair().unwrap();
     let chan = std::sync::Arc::new(a.spawn(|_| {}).unwrap());
     let sender = chan.clone();
-    std::thread::spawn(move || rsm_host::host::broker::pump(client().fetch(req), sender, (1, 5), None, None, None, &Default::default()));
+    std::thread::spawn(move || rsm_host::host::broker::pump(client().fetch(req), sender, (1, 5), None, None, None, &Default::default(), None));
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         while let Ok(m) = b.recv() {
@@ -512,4 +512,79 @@ fn joined_data_goes_before_the_error() {
         }
     }
     assert_eq!(body, b"uno dos tres");
+}
+
+/// De un cuerpo que el renderer no consume no se le entrega mas que el tope y el servidor deja de
+/// poder escribir; segun avisa de lo consumido, llega el resto.
+#[test]
+fn a_body_nobody_reads_stops_at_its_cap() {
+    use rsm_host::host::broker::{Pace, UNREAD_PER_REQUEST};
+    use std::io::{Read, Write};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    const TOTAL: usize = 64 << 20;
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let written = std::sync::Arc::new(AtomicUsize::new(0));
+    let w = written.clone();
+    std::thread::spawn(move || {
+        let Some(mut s) = l.incoming().flatten().next() else { return };
+        let mut b = [0u8; 4096];
+        let _ = s.read(&mut b);
+        let head = format!("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {TOTAL}\r\nConnection: close\r\n\r\n");
+        if s.write_all(head.as_bytes()).is_err() {
+            return;
+        }
+        let chunk = vec![b'x'; 64 << 10];
+        for _ in 0..TOTAL / chunk.len() {
+            if s.write_all(&chunk).is_err() {
+                return;
+            }
+            w.fetch_add(chunk.len(), Ordering::SeqCst);
+        }
+        let _ = s.read(&mut b);
+    });
+    let doc = local_doc(port);
+    let req = no_cors(&doc, &format!("http://127.0.0.1:{port}/grande"), "GET", &[]).unwrap();
+    let (a, b) = rsm_sys::ipc::Channel::pair().unwrap();
+    let chan = std::sync::Arc::new(a.spawn(|_| {}).unwrap());
+    let sender = chan.clone();
+    let pace = Pace::new(Default::default());
+    let theirs = Some(pace.clone());
+    let pumping = std::thread::spawn(move || rsm_host::host::broker::pump(client().fetch(req), sender, (1, 3), None, None, None, &Default::default(), theirs));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let reading = std::thread::spawn(move || {
+        while let Ok(m) = b.recv() {
+            let m = p::ToRenderer::decode(&m).unwrap();
+            let end = matches!(m, p::ToRenderer::NetEnd { .. });
+            if tx.send(m).is_err() || end {
+                break;
+            }
+        }
+    });
+    let size = |m: &p::ToRenderer| match m {
+        p::ToRenderer::NetData { data, .. } => data.0.len(),
+        _ => 0,
+    };
+    // Sin avisar de nada: hasta que deja de llegar.
+    let mut got = size(&rx.recv_timeout(Duration::from_secs(30)).expect("la cabecera"));
+    while let Ok(m) = rx.recv_timeout(Duration::from_millis(500)) {
+        got += size(&m);
+    }
+    assert!(got <= UNREAD_PER_REQUEST, "{got} bytes sin consumir");
+    assert!(written.load(Ordering::SeqCst) < TOTAL / 2, "el servidor escribio {} de {TOTAL}", written.load(Ordering::SeqCst));
+    // Avisando de lo consumido llega entero.
+    pace.consumed(got);
+    loop {
+        let m = rx.recv_timeout(Duration::from_secs(30)).expect("el resto del cuerpo");
+        pace.consumed(size(&m));
+        got += size(&m);
+        if let p::ToRenderer::NetEnd { error, .. } = m {
+            assert_eq!(error, None);
+            break;
+        }
+    }
+    assert_eq!(got, TOTAL);
+    pumping.join().unwrap();
+    reading.join().unwrap();
+    drop(chan);
 }

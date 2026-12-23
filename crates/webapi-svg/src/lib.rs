@@ -5,6 +5,8 @@
 #![forbid(unsafe_code)]
 #![doc(test(attr(forbid(unsafe_code))))]
 
+mod matrix;
+
 use rsm_dom::{Namespace, NodeId};
 use rsm_js::{CallInfo, HostResult, Runtime, Value};
 use rsm_webapi_core::bind::*;
@@ -45,9 +47,8 @@ fn get_point_at_length(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult
 }
 
 fn point(cx: &Cx, rt: &mut Runtime, x: f64, y: f64) -> Res<Value> {
-    let g = rt.global_object();
-    let c = rt.get_property(g, "DOMPoint").map_err(|e| cx.jerr(e))?;
-    rt.construct_object(c, &[Value::number(x), Value::number(y)]).map_err(|e| cx.jerr(e))
+    let f = cx.misc(rt, "domPoint");
+    rt.call_raw(f, Value::UNDEFINED, &[Value::number(x), Value::number(y)])
 }
 
 /// `getCTM()` y `getScreenCTM()`.
@@ -56,9 +57,8 @@ fn get_ctm(cx: &Cx, rt: &mut Runtime, call: &CallInfo, screen: bool) -> HostResu
     let Some((near, outer)) = cx.with_host(|h, d| h.svg_ctm(d, n)) else { return Ok(Value::NULL) };
     let values: Vec<Value> = (if screen { outer } else { near }).iter().map(|v| Value::number(*v)).collect();
     let values = array(rt, &values)?;
-    let g = rt.global_object();
-    let c = rt.get_property(g, "DOMMatrix").map_err(|e| cx.jerr(e))?;
-    rt.construct_object(c, &[values]).map_err(|e| cx.jerr(e))
+    let f = cx.misc(rt, "domMatrix");
+    rt.call_raw(f, Value::UNDEFINED, &[values])
 }
 
 pub fn graphics(c: Cls) -> Cls {
@@ -143,6 +143,7 @@ pub fn text_content(c: Cls) -> Cls {
 
 /// Define las clases de valores de SVG y sus propiedades en los elementos.
 pub fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
+    matrix::install(cx, rt)?;
     let element = |cx: &Cx, rt: &mut Runtime, v: Value| -> Res<NodeId> {
         match cx.node_of(rt, v).filter(|n| cx.doc().element(*n).is_some_and(|e| e.namespace == Namespace::Svg)) {
             Some(n) => Ok(n),

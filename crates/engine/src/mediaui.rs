@@ -3,7 +3,9 @@
 //!
 //! Teclado con el foco en el elemento: Espacio o Intro reproducen o paran, izquierda y derecha
 //! saltan 5 s, arriba y abajo cambian el volumen, Inicio y Fin van a los extremos, M silencia,
-//! F alterna la pantalla completa y Escape sale de ella.
+//! F alterna la pantalla completa y Escape sale de ella. En un video con subtitulos, C abre su
+//! menu; con el abierto, arriba, abajo, Inicio y Fin senalan una fila, Intro o Espacio la eligen y
+//! Escape, C o Tab lo cierran. El navegador no tiene aun apoyo a lectores de pantalla.
 
 use crate::controls::{self, label};
 use crate::host::{Host, Key};
@@ -229,7 +231,8 @@ pub(crate) fn paint(p: &mut Painter, n: NodeId, st: &ComputedStyle, r: LRect, fu
             }
             Part::Choice(i) => {
                 let q = p.snap(b);
-                p.rec.rect(q, Color::rgba(28, 28, 28, 235));
+                let back = if m.highlight == Some(i) { Color::rgba(88, 88, 88, 245) } else { Color::rgba(28, 28, 28, 235) };
+                p.rec.rect(q, back);
                 let (name, chosen) = match i.checked_sub(1).map(|k| m.choices.get(usize::from(k))) {
                     Some(Some(c)) if c.name.is_empty() => (CAPTIONS_UNKNOWN.get().to_string(), c.showing),
                     Some(Some(c)) => (c.name.clone(), c.showing),
@@ -341,6 +344,31 @@ impl Doc {
         self.view.canvas.stale |= changed;
     }
 
+    /// La fila del menu que senala el teclado y, sin ninguna, la de la pista que se ve.
+    fn captions_row(&self, n: NodeId) -> u8 {
+        let media = self.view.shared.media.borrow();
+        let Some(m) = media.get(n) else { return 0 };
+        m.highlight.unwrap_or_else(|| m.choices.iter().position(|c| c.showing).map_or(0, |i| i as u8 + 1))
+    }
+
+    /// Mueve la fila senalada entre las que caben en el video.
+    fn captions_move(&mut self, n: NodeId, key: Key) {
+        let row = self.captions_row(n);
+        let Some(r) = self.media_box(n) else { return };
+        let mut media = self.view.shared.media.borrow_mut();
+        let rows = media.get(n).map_or(0, |m| parts(r, m, true).iter().filter(|p| matches!(p.0, Part::Choice(_))).count());
+        let Some(last) = rows.checked_sub(1).map(|l| l as u8) else { return };
+        let to = match key {
+            Key::Up => row.saturating_sub(1),
+            Key::Down => row.saturating_add(1),
+            Key::Home => 0,
+            _ => last,
+        };
+        media.highlight(n, to.min(last));
+        drop(media);
+        self.view.canvas.stale = true;
+    }
+
     /// El boton de pantalla completa (o la tecla F) de un video: entra o sale. Con scripts lo
     /// hace la ventana, como `requestFullscreen`; sin ellos, el motor.
     fn fullscreen_from_controls(&mut self, host: &mut dyn Host, n: NodeId) {
@@ -412,9 +440,24 @@ impl Doc {
                 e.set_volume((e.volume + d).clamp(0.0, 1.0), e.muted && d < 0.0, true, clock);
             }
         };
-        let choosing = self.view.shared.media.borrow().get(n).is_some_and(|m| m.choosing);
+        let video = self.dom.doc().element(n).is_some_and(|e| e.is_html("video"));
+        let (choosing, captions) = self.view.shared.media.borrow().get(n).map_or((false, false), |m| (m.choosing, video && !m.choices.is_empty()));
         match key {
             Key::Escape if choosing => self.captions_menu(n, Some(false)),
+            Key::Up | Key::Down | Key::Home | Key::End if choosing => self.captions_move(n, key),
+            Key::Space | Key::Enter if choosing => {
+                let row = self.captions_row(n);
+                self.media_click(host, n, Part::Choice(row));
+            }
+            // Con el menu abierto no se salta por el video.
+            Key::Left | Key::Right if choosing => {}
+            Key::Other if vk == u16::from(b'C') && captions => {
+                self.captions_menu(n, None);
+                if !choosing {
+                    let row = self.captions_row(n);
+                    self.view.shared.media.borrow_mut().highlight(n, row);
+                }
+            }
             Key::Space | Key::Enter => self.media_click(host, n, Part::Play),
             Key::Left => self.media_user(n, jump(-SEEK_STEP)),
             Key::Right => self.media_user(n, jump(SEEK_STEP)),
@@ -427,7 +470,7 @@ impl Doc {
                 }
             }),
             Key::Other if vk == u16::from(b'M') => self.media_click(host, n, Part::Mute),
-            Key::Other if vk == u16::from(b'F') && self.dom.doc().element(n).is_some_and(|e| e.is_html("video")) => self.media_click(host, n, Part::Full),
+            Key::Other if vk == u16::from(b'F') && video => self.media_click(host, n, Part::Full),
             _ => return false,
         }
         let now = self.now();

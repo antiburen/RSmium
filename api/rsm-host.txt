@@ -15,14 +15,18 @@ CacheHub:: fn set_waker(&mut self, w: Wake)
 CacheHub:: fn tick(&mut self)
 CacheHub:: fn usage(&self, incognito: bool) -> SharedUsage
 CacheHub:: fn with_incognito_quota(q: Quota) -> CacheHub
-CoordHub:: fn broadcast(&mut self, c: Client, key: &Key, op: BroadcastOp) -> Result<(), String>
+CoordHub:: fn broadcast(&mut self, c: Client, key: &Key, op: BroadcastOp, held: Option<Held>) -> Result<(), String>
+CoordHub:: fn forget_sender(&mut self, sender: u32)
 CoordHub:: fn gone(&mut self, f: impl Fn(&Client) -> bool)
 CoordHub:: fn has_out(&self) -> bool
 CoordHub:: fn locks(&mut self, c: Client, key: &Key, op: LockOp) -> Result<(), String>
 CoordHub:: fn new() -> CoordHub
 CoordHub:: fn pending_of(&self, host: u32) -> u64
+CoordHub:: fn post(&mut self, from: u32, targets: Vec<(Client, Vec<u32>)>, data: Vec<u8>, held: Option<Held>)
+CoordHub:: fn refuse_lock(&mut self, c: Client, id: u32)
 CoordHub:: fn returned(&mut self, c: Client, bytes: u64)
 CoordHub:: fn take_out(&mut self) -> Vec<Out>
+CoordHub:: fn targets(&mut self, c: Client, channel: u32) -> Vec<(Client, Vec<u32>)>
 DocContext:: fn features(&self) -> u32
 DocContext:: fn may_become(&self, url: &Url) -> bool
 DocContext:: fn network_url(&self) -> Option<Url>
@@ -153,11 +157,16 @@ Mixer:: fn set_tracks(&self, player: u32, audio: bool, video: bool)
 Mixer:: fn set_volume(&self, player: u32, volume: f32, muted: bool)
 NetLog:: fn begin(self: &Arc<Self>, method: &str, url: &str, initiator: String, destination: String) -> Entry
 NetLog:: fn create(path: &Path) -> std::io::Result<Arc<NetLog>>
+Pace:: fn consumed(&self, bytes: usize)
+Pace:: fn new(process: Arc<AtomicUsize>) -> Arc<Pace>
+Pace:: fn release(&self)
+Processes:: fn agent_of(&self, page: PageId) -> Option<u64>
 Processes:: fn autofill_fill(&mut self, page: PageId, doc: DocumentId, field: u32, origin: &Origin, values: Vec<(FieldRole, String)>) -> bool
 Processes:: fn background_at_create(&self, page: PageId) -> Option<bool>
 Processes:: fn before_unload(&mut self, top: PageId) -> bool
 Processes:: fn bind_window(&mut self, window: u32, tab: u64)
 Processes:: fn broadcast_pending(&self, page: PageId) -> u64
+Processes:: fn clear_on_exit(&mut self, net: &NetContext)
 Processes:: fn clipboard_read_reply(&mut self, top: PageId, id: RequestId, result: Result<Contents, ClipboardStatus>)
 Processes:: fn clipboard_write_reply(&mut self, (page, doc, request): (PageId, DocumentId, u32), status: ClipboardStatus)
 Processes:: fn close_page(&mut self, page: PageId)
@@ -182,6 +191,7 @@ Processes:: fn find(&mut self, page: PageId, find_id: u32, text: &str, forward: 
 Processes:: fn forget_retired(&mut self, incognito: bool)
 Processes:: fn frame_leave_answer(&mut self, top: PageId, go: bool)
 Processes:: fn frame_pages(&self, top: PageId) -> Vec<(PageId, u8, String)>
+Processes:: fn frame_relatives(&self, page: PageId) -> FrameRelatives
 Processes:: fn freeze(&mut self, page: PageId)
 Processes:: fn fullscreen_reply(&mut self, top: PageId, granted: bool)
 Processes:: fn gl_layers(&self, page: PageId) -> Vec<(u32, rsm_protocol::GlRect)>
@@ -190,12 +200,14 @@ Processes:: fn has_page(&self, page: PageId) -> bool
 Processes:: fn history_listed(&mut self, page: PageId, doc: DocumentId, history: rsm_protocol::HistoryView)
 Processes:: fn hold_input(&mut self, page: PageId)
 Processes:: fn in_background(&self, page: PageId) -> bool
-Processes:: fn input(&mut self, page: PageId, event: InputEvent)
+Processes:: fn input(&mut self, page: PageId, mut event: InputEvent)
 Processes:: fn keep_waiting(&mut self, page: PageId, out: &mut Vec<PageEvent>)
 Processes:: fn keepalive_in_flight(&self) -> usize
 Processes:: fn kill_page_renderer(&mut self, page: PageId, reason: GoneReason, out: &mut Vec<PageEvent>)
 Processes:: fn load_document(&mut self, page: PageId, head: &rsm_net::ResponseHead, referrer: String, history_length: u32) -> Option<DocumentId>
+Processes:: fn media_button(&mut self, frame: PageId, button: MediaButton, position_ms: u64)
 Processes:: fn media_menu(&mut self, frame: PageId, action: MediaMenuAction)
+Processes:: fn media_panel(&self, is_tab: impl Fn(PageId) -> bool) -> Option<MediaPanelSource>
 Processes:: fn memory_report(&self) -> Vec<ProcessInfo>
 Processes:: fn new(cfg: HostConfig, fonts: Arc<fonts::FontShare>, waker: Waker) -> Processes
 Processes:: fn page_at(&self, top: PageId, x: i32, y: i32) -> (PageId, (i32, i32))
@@ -224,6 +236,7 @@ Processes:: fn release_pointer(&mut self, top: PageId) -> bool
 Processes:: fn resize(&mut self, page: PageId, width: u32, height: u32, scale: f32)
 Processes:: fn restore_canceled(&mut self, page: PageId, url: &Url)
 Processes:: fn restore_same_document(&mut self, page: PageId, doc: DocumentId, url: &Url, index: u32, history: rsm_protocol::HistoryView, by: Traversal) -> bool
+Processes:: fn retiring_count(&self) -> usize
 Processes:: fn set_clipboard_permission(&mut self, page: PageId, decided: Option<bool>)
 Processes:: fn set_color_scheme(&mut self, dark: bool)
 Processes:: fn set_delivery(&mut self, page: PageId, test: TestDelivery)
@@ -233,6 +246,7 @@ Processes:: fn set_navigation_kind(&mut self, page: PageId, kind: u32)
 Processes:: fn set_notification_permission(&mut self, page: PageId, decided: Option<bool>)
 Processes:: fn set_pdf_viewer(&mut self, permissions: &mut Vec<(String, u32)>, on: bool)
 Processes:: fn set_queue_limits(&mut self, limit: usize, total_limit: usize)
+Processes:: fn set_system_media_keys(&mut self, on: bool)
 Processes:: fn set_tab_muted(&mut self, top: PageId, muted: bool)
 Processes:: fn set_tab_screen(&mut self, top: PageId, screen: Rect, avail: Rect, window: Rect)
 Processes:: fn set_visible(&mut self, page: PageId, visible: bool)
@@ -250,6 +264,7 @@ Processes:: fn thaw(&mut self, page: PageId)
 Processes:: fn top_of(&self, page: PageId) -> PageId
 Processes:: fn videos(&self, page: PageId) -> &[rsm_protocol::VideoRect]
 Processes:: fn wait(&self, timeout: Duration)
+Processes:: fn waited_notices(&self) -> u64
 Processes:: fn window_closed(&mut self, window: u32)
 Processes:: fn window_tab(&self, window: u32) -> Option<u64>
 ScriptPolicy:: fn allows(&self, url: &Url) -> bool
@@ -293,11 +308,17 @@ coord: Client.page: PageId
 coord: Key.incognito: bool
 coord: Key.origin: Origin
 coord: Key.partition: String
-coord: Out::Message { to: Client, channels: Vec<u32>, data: Arc<Vec<u8>> }, Lock { to: Client, event: LockEvent },
+coord: Out::Lock { to: Client, event: LockEvent }
+coord: Out::Message { to: Client, channels: Vec<u32>, data: Arc<Vec<u8>>, from: u32, held: Option<Held> }
 coord: enum Out
 coord: struct Client
 coord: struct CoordHub
 coord: struct Key
+coord: type Held = Arc<dyn std::any::Any + Send + Sync>
+delivery: TestDelivery::NoFrameTrees
+delivery: TestDelivery::Normal
+delivery: TestDelivery::Stalled
+delivery: enum TestDelivery
 embed: fn embedding_allowed(headers: &[(&str, &str)], url: &Url, ancestors: &[Origin]) -> Result<(), &'static str>
 embed: fn frame_src_allowed(policies: &[String], own: &Url, target: &Url) -> bool
 embed: fn object_src_allowed(policies: &[String], own: &Url, target: &Url) -> bool
@@ -308,8 +329,10 @@ frames::pip: PipVideo.width: u32
 frames::pip: struct PipVideo
 frames::storage_access: const ACCESS_KIND: u32
 frames::storage_access: const ACCESS_PREFIX: &str
+frames::storage_access: const CLEAR_ON_EXIT_KEY: &str
 frames::storage_access: const EXCEPTION_KIND: u32
 frames::storage_access: const EXCEPTION_PREFIX: &str
+frames::storage_access: const RULE_CLEAR_KIND: u32
 frames::storage_access: const RULE_KIND: u32
 frames::storage_access: const RULE_PREFIX: &str
 frames::storage_access: const THIRD_PARTY_ALLOW: u32
@@ -317,12 +340,14 @@ frames::storage_access: const THIRD_PARTY_BLOCK: u32
 frames::storage_access: const THIRD_PARTY_BLOCK_INCOGNITO: u32
 frames::storage_access: const THIRD_PARTY_KEY: &str
 frames::storage_access: fn apply_third_party(permissions: &[(String, u32)], jar: &CookieJar, incognito: bool)
+frames::storage_access: fn clear_on_exit_setting(permissions: &[(String, u32)]) -> bool
 frames::storage_access: fn is_cookie_setting(key: &str) -> bool
 frames::storage_access: fn load(permissions: &[(String, u32)], jar: &CookieJar)
 frames::storage_access: fn parse_site(s: &str) -> Option<Site>
 frames::storage_access: fn remember_access(permissions: &mut Vec<(String, u32)>, embedded: &Site, top: &Site, decision: Option<bool>)
 frames::storage_access: fn remember_exception(permissions: &mut Vec<(String, u32)>, site: &Site, allow: bool)
-frames::storage_access: fn remember_rule(permissions: &mut Vec<(String, u32)>, host: &str, rule: Option<bool>)
+frames::storage_access: fn remember_rule(permissions: &mut Vec<(String, u32)>, host: &str, rule: Option<SiteRule>)
+frames::storage_access: fn set_clear_on_exit_setting(permissions: &mut Vec<(String, u32)>, on: bool)
 frames::storage_access: fn set_third_party_setting(permissions: &mut Vec<(String, u32)>, v: u32)
 frames::storage_access: fn third_party_setting(permissions: &[(String, u32)]) -> u32
 graphics::gpu: AdapterInfo.description: String
@@ -333,8 +358,14 @@ graphics::gpu: AdapterInfo.dxva_hevc: bool
 graphics::gpu: AdapterInfo.dxva_vp9: (u32, u32)
 graphics::gpu: AdapterInfo.dxva_vp9_10: (u32, u32)
 graphics::gpu: AdapterInfo.vendor: u32
+graphics::gpu: GpuConfig.crash_window: Option<Duration>
 graphics::gpu: GpuConfig.enabled: bool
-graphics::gpu: GpuConfig.launch_args: Option<Vec<OsString>>, pub launch_env: Vec<(OsString, OsString)>, pub start_stall: Option<Duration>, pub start_cpu_limit: Option<Duration>, pub crash_window: Option<Duration>, pub extra_blocklist: Vec<(u32, Option<u32>, Option<u64>)>, pub incognito: bool,
+graphics::gpu: GpuConfig.extra_blocklist: Vec<(u32, Option<u32>, Option<u64>)>
+graphics::gpu: GpuConfig.incognito: bool
+graphics::gpu: GpuConfig.launch_args: Option<Vec<OsString>>
+graphics::gpu: GpuConfig.launch_env: Vec<(OsString, OsString)>
+graphics::gpu: GpuConfig.start_cpu_limit: Option<Duration>
+graphics::gpu: GpuConfig.start_stall: Option<Duration>
 graphics::gpu: GpuStatus::Idle
 graphics::gpu: GpuStatus::Off
 graphics::gpu: GpuStatus::Running(AdapterInfo)
@@ -364,6 +395,7 @@ host: GoneReason::LaunchFailed(String)
 host: GoneReason::OutOfMemory
 host: GoneReason::UserKilled
 host: HostConfig.autofill_loopback_http: bool
+host: HostConfig.first_paint_hold: Duration
 host: HostConfig.freeze_timeout: Duration
 host: HostConfig.gpu: gpu::GpuConfig
 host: HostConfig.hang_cap: Duration
@@ -380,7 +412,8 @@ host: HostConfig.media: media::MediaConfig
 host: HostConfig.memory_limit: usize
 host: HostConfig.message_burst: u32
 host: HostConfig.message_rate: u32
-host: HostConfig.net_log: Option<Arc<crate::netlog::NetLog>>, pub first_paint_hold: Duration, pub passkeys: Option<Arc<dyn rsm_sys::webauthn::Authenticator>>,
+host: HostConfig.net_log: Option<Arc<crate::netlog::NetLog>>
+host: HostConfig.passkeys: Option<Arc<dyn rsm_sys::webauthn::Authenticator>>
 host: HostConfig.ping_interval: Duration
 host: HostConfig.popups_without_gesture: bool
 host: HostConfig.soft_memory_limit: u64
@@ -388,19 +421,58 @@ host: HostConfig.user_activation: Duration
 host: NetContext.client: Client
 host: NetContext.incognito: bool
 host: NetContext.storage: Arc<LocalStorage>
+host: PageEvent::Audible { page: PageId, audible: bool }
+host: PageEvent::AutofillFocus { page: PageId, frame: PageId, doc: DocumentId, field: Option<rsm_protocol::autofill::AutofillField>, origin: Origin }
+host: PageEvent::BeforeUnload { page: PageId, ask: bool, frame: bool }
+host: PageEvent::Clipboard { page: PageId, data: rsm_sys::window::clipboard::Contents, reply: Option<(PageId, DocumentId, u32)> }
+host: PageEvent::CloseWindow { page: PageId, window: u32 }
+host: PageEvent::ContextMenu { page: PageId, frame: PageId, info: ContextMenuInfo }
 host: PageEvent::Cursor { page: PageId, cursor: Cursor }
+host: PageEvent::Dialog { page: PageId, dialog: u32, kind: DialogKind, message: String, default_text: String, origin: String, embedded: bool }
+host: PageEvent::Download { page: PageId, url: Url }
 host: PageEvent::Favicon { page: PageId, image: Arc<rsm_gfx::Image> }
+host: PageEvent::FindResult { page: PageId, find_id: u32, matches: u32, active: u32, final_update: bool }
+host: PageEvent::FocusWindow { page: PageId, window: u32 }
+host: PageEvent::FormSubmitted { page: PageId, origin: Origin, url: Url, form: rsm_protocol::autofill::SubmittedForm, incognito: bool }
 host: PageEvent::Frame { page: PageId, damage: Vec<Rect> }
+host: PageEvent::Frozen { page: PageId, ok: bool }
+host: PageEvent::FullscreenEnded { page: PageId }
+host: PageEvent::FullscreenRequest { page: PageId, origin: String }
+host: PageEvent::GlFrame { page: PageId }
+host: PageEvent::Gone { page: PageId, reason: GoneReason }
+host: PageEvent::HistoryGo { page: PageId, delta: i32 }
+host: PageEvent::HistoryTraverse { page: PageId, key: String }
+host: PageEvent::HistoryTraverseCanceled { page: PageId, key: String }
 host: PageEvent::HoverLink { page: PageId, url: Option<Url> }
+host: PageEvent::LoadState { page: PageId, state: LoadState, progress: f32 }
 host: PageEvent::Navigate { page: PageId, nav: Box<PageNavigation> }
+host: PageEvent::NavigationState { page: PageId, state: Vec<u8> }
+host: PageEvent::PasskeyRequest { page: PageId, token: u64 }
+host: PageEvent::Permission { page: PageId, request: RequestId, kind: PermissionKind, origin: Origin }
+host: PageEvent::PictureInPictureRequest { page: PageId }
+host: PageEvent::PointerLockEnded { page: PageId, by_page: bool }
+host: PageEvent::PointerLockRequest { page: PageId, origin: String, unadjusted: bool }
+host: PageEvent::PopupBlocked { page: PageId, url: Url }
+host: PageEvent::Reload { page: PageId }
+host: PageEvent::SameDocument { page: PageId, url: Url, replace: bool, key: String, id: String, state: Vec<u8>, history_state: Vec<u8> }
+host: PageEvent::StorageAccess { page: PageId, frame: PageId, request: RequestId, origin: Origin }
+host: PageEvent::TextInput { page: PageId, editable: bool, caret: Rect }
 host: PageEvent::Title { page: PageId, title: String }
-host: PageEvent::Window { page: PageId, window: u32, nav: Option<Box<PageNavigation>>, features: Option<rsm_protocol::PopupFeatures> }, CloseWindow { page: PageId, window: u32 }, FocusWindow { page: PageId, window: u32 }, PopupBlocked { page: PageId, url: Url }, Dialog { page: PageId, dialog: u32, kind: DialogKind, message: String, default_text: String, origin: String, embedded: bool }, ContextMenu { page: PageId, frame: PageId, info: ContextMenuInfo }, LoadState { page: PageId, state: LoadState, progress: f32 }, FindResult { page: PageId, find_id: u32, matches: u32, active: u32, final_update: bool }, Permission { page: PageId, request: RequestId, kind: PermissionKind, origin: Origin }, PasskeyRequest { page: PageId, token: u64 }, StorageAccess { page: PageId, frame: PageId, request: RequestId, origin: Origin }, Clipboard { page: PageId, data: rsm_sys::window::clipboard::Contents, reply: Option<(PageId, DocumentId, u32)> }, SameDocument { page: PageId, url: Url, replace: bool, key: String, id: String, state: Vec<u8>, history_state: Vec<u8> }, HistoryTraverse { page: PageId, key: String }, HistoryTraverseCanceled { page: PageId, key: String }, NavigationState { page: PageId, state: Vec<u8> }, TextInput { page: PageId, editable: bool, caret: Rect }, Unresponsive { page: PageId, hung: bool }, HistoryGo { page: PageId, delta: i32 }, Reload { page: PageId }, Download { page: PageId, url: Url }, Gone { page: PageId, reason: GoneReason }, Frozen { page: PageId, ok: bool }, BeforeUnload { page: PageId, ask: bool, frame: bool }, Audible { page: PageId, audible: bool }, VideoFrame { page: PageId }, GlFrame { page: PageId }, FullscreenRequest { page: PageId, origin: String }, FullscreenEnded { page: PageId }, PointerLockRequest { page: PageId, origin: String, unadjusted: bool }, PictureInPictureRequest { page: PageId }, PointerLockEnded { page: PageId, by_page: bool }, AutofillFocus { page: PageId, frame: PageId, doc: DocumentId, field: Option<rsm_protocol::autofill::AutofillField>, origin: Origin }, FormSubmitted { page: PageId, origin: Origin, url: Url, form: rsm_protocol::autofill::SubmittedForm, incognito: bool },
-host: PageNavigation.body: Option<Vec<u8>>, pub content_type: Option<String>, pub disposition: Disposition, pub user_gesture: bool, pub replace: bool, pub form_check: Option<rsm_net::RedirectCheck>,
+host: PageEvent::Unresponsive { page: PageId, hung: bool }
+host: PageEvent::VideoFrame { page: PageId }
+host: PageEvent::Window { page: PageId, window: u32, nav: Option<Box<PageNavigation>>, features: Option<rsm_protocol::PopupFeatures> }
+host: PageEvent::ZoomWheel { page: PageId, zoom_in: bool }
+host: PageNavigation.body: Option<Vec<u8>>
+host: PageNavigation.content_type: Option<String>
+host: PageNavigation.disposition: Disposition
+host: PageNavigation.form_check: Option<rsm_net::RedirectCheck>
 host: PageNavigation.initiator: Origin
 host: PageNavigation.method: String
 host: PageNavigation.referrer: Url
 host: PageNavigation.referrer_policy: Option<rsm_net::ReferrerPolicy>
+host: PageNavigation.replace: bool
 host: PageNavigation.url: Url
+host: PageNavigation.user_gesture: bool
 host: PageOptions.height: u32
 host: PageOptions.key: SiteKey
 host: PageOptions.net: NetContext
@@ -413,6 +485,14 @@ host: ProcessInfo.pid: u32
 host: ProcessInfo.private_bytes: u64
 host: ProcessInfo.site: String
 host: ProcessInfo.working_set: u64
+host: Processes.cache: crate::cache::CacheHub
+host: Processes.coord: crate::coord::CoordHub
+host: Processes.gpu: gpu::GpuHost
+host: Processes.gpu_incognito: gpu::GpuHost
+host: Processes.idb: crate::idb::IdbHub
+host: Processes.media: media::MediaHub
+host: Processes.scripts: scripts::ScriptPolicy
+host: Processes.violations: Vec<String>
 host: SiteKey.incognito: bool
 host: SiteKey.isolated: bool
 host: SiteKey.site: String
@@ -429,24 +509,28 @@ host: struct ProcessInfo
 host: struct Processes
 host: struct SiteKey
 host: struct Traversal
+host: use crate::delivery::TestDelivery
 host: use crate::embed
 host: use crate::frames::pip::PipVideo
 host: use crate::frames::storage_access
 host: use crate::graphics::gpu
 host: use crate::network::{broker, scripts}
 host: use crate::playback::{gpu_memory, media, mixer}
-host: use delivery::TestDelivery
-host::delivery: TestDelivery::NoFrameTrees
-host::delivery: TestDelivery::Normal
-host::delivery: TestDelivery::Stalled
-host::delivery: enum TestDelivery
+host: use media_panel::{MediaPanelSource, clean_shown}
 host::fonts: FontShare.db: Arc<FontDb>
-host::fonts: FontShare.index: Arc<Vec<u8>>, pub files: u32,
+host::fonts: FontShare.files: u32
+host::fonts: FontShare.index: Arc<Vec<u8>>
 host::fonts: FontShare.source: Arc<DirSource>
 host::fonts: const UI_FONT_BUDGET: usize
 host::fonts: struct FontServer
 host::fonts: struct FontShare
 host::isolation: use rsm_net::isolation::Isolation
+host::media_panel: MediaPanelSource.frame: PageId
+host::media_panel: MediaPanelSource.incognito: bool
+host::media_panel: MediaPanelSource.info: MediaPanelInfo
+host::media_panel: MediaPanelSource.page: PageId
+host::media_panel: fn clean_shown(s: &str) -> String
+host::media_panel: struct MediaPanelSource
 host::passkeys::fake: const CANCEL: u8
 host::passkeys::fake: const HANG: u8
 host::passkeys::fake: const REGISTERED: [u8; 4]
@@ -457,6 +541,7 @@ idb: struct IdbHub
 impl Authenticator for Fake
 impl CacheHub
 impl CoordHub
+impl Credit
 impl Default for CacheHub
 impl Default for HostConfig
 impl Default for IdbHub
@@ -479,6 +564,7 @@ impl IdbHub
 impl MediaHub
 impl Mixer
 impl NetLog
+impl Pace
 impl Processes
 impl ScriptPolicy
 impl SharedUsage
@@ -512,6 +598,8 @@ network::broker: Reject::Policy(&'static str)
 network::broker: const MAX_FETCHES_PER_PAGE: usize
 network::broker: const MAX_FETCH_THREADS_PER_PAGE: usize
 network::broker: const MAX_FETCH_THREADS_PER_RENDERER: usize
+network::broker: const UNREAD_PER_PROCESS: usize
+network::broker: const UNREAD_PER_REQUEST: usize
 network::broker: enum Reject
 network::broker: fn build_request(doc: &DocContext, url: &str, method: &str, headers: &[(String, String)], body: Option<Vec<u8>>, dest: p::Destination, mode: p::RequestMode, credentials: p::Credentials, cache: p::CacheMode, redirect: p::RedirectMode, referrer: p::ReferrerPolicy) -> Result<Request, Reject>
 network::broker: fn destination(d: p::Destination) -> Destination
@@ -521,9 +609,10 @@ network::broker: fn form_navigation(method: &str, content_type: Option<&str>, bo
 network::broker: fn is_pdf_mime(content_type: &str) -> bool
 network::broker: fn mime_essence(content_type: &str) -> String
 network::broker: fn opaque_content_class(content_type: &str) -> String
-network::broker: fn pump(fetch: Fetch, chan: Arc<AsyncChannel>, (page, request): (p::PageId, p::RequestId), csp: Option<Arc<std::sync::Mutex<Option<String>>>>, worker: Option<crate::csp::WorkerSlot>, mut log: Option<crate::netlog::Entry>, gone: &Mutex<bool>)
+network::broker: fn pump(fetch: Fetch, chan: Arc<AsyncChannel>, (page, request): (p::PageId, p::RequestId), csp: Option<Arc<std::sync::Mutex<Option<String>>>>, worker: Option<crate::csp::WorkerSlot>, mut log: Option<crate::netlog::Entry>, gone: &Mutex<bool>, pace: Option<Arc<Pace>>)
 network::broker: fn to_document_head(h: &rsm_net::ResponseHead) -> p::ResponseHead
 network::broker: struct DocContext
+network::broker: struct Pace
 network::scripts: ScriptPolicy.enabled: bool
 network::scripts: ScriptPolicy.languages: Vec<String>
 network::scripts: ScriptPolicy.passkeys: bool
@@ -553,8 +642,11 @@ playback::media: GpuCaps.vp9_10: Option<(u32, u32)>
 playback::media: HubEvent::Audible { page: PageId, audible: bool }
 playback::media: HubEvent::Formats(Formats)
 playback::media: HubEvent::Frame { page: PageId }
-playback::media: MediaConfig.launch_args: Option<Vec<OsString>>, pub extensions: bool, pub start_stall: Option<Duration>, pub start_cpu_limit: Option<Duration>,
+playback::media: MediaConfig.extensions: bool
+playback::media: MediaConfig.launch_args: Option<Vec<OsString>>
 playback::media: MediaConfig.null_audio: bool
+playback::media: MediaConfig.start_cpu_limit: Option<Duration>
+playback::media: MediaConfig.start_stall: Option<Duration>
 playback::media: const MAX_AUDIO_OUTPUTS_PER_PAGE: usize
 playback::media: const MAX_PLAYERS_PER_PAGE: usize
 playback::media: enum HubEvent

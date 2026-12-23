@@ -11,6 +11,7 @@ use rsm_dom::{Document, NodeId};
 use rsm_html::Parser;
 use rsm_js::{Runtime, Value};
 use rsm_url::Url;
+use rsm_webapi_core::global::Install;
 use std::cell::{Ref, RefCell, RefMut};
 use std::rc::Rc;
 use std::time::Duration;
@@ -19,6 +20,14 @@ use std::time::Duration;
 #[doc(hidden)]
 pub struct HeldMessage(Vec<crate::worker::Item>);
 
+/// Ejecuta `f` con el realm de un documento activo, si no es ya el de la ventana.
+fn in_document<R>(rt: &mut Runtime, realm: Option<rsm_js::RealmId>, f: impl FnOnce(&mut Runtime) -> R) -> R {
+    match realm {
+        Some(r) => crate::blank::in_realm(rt, r, f),
+        None => f(rt),
+    }
+}
+
 /// `nombre: mensaje` de un error de JS.
 fn error_text(rt: &mut Runtime, e: Value) -> String {
     let name = rt.get_property(e, "name").and_then(|n| rt.value_to_string(n)).unwrap_or_default();
@@ -26,13 +35,82 @@ fn error_text(rt: &mut Runtime, e: Value) -> String {
     format!("{name}: {message}")
 }
 
+/// El `Runtime` de una ventana: el suyo o, en un agente, el que le presten en cada llamada.
+struct Slot(Option<Box<Runtime>>);
+
+impl std::ops::Deref for Slot {
+    type Target = Runtime;
+    fn deref(&self) -> &Runtime {
+        self.0.as_deref().expect("el runtime del agente solo falta entre llamadas")
+    }
+}
+
+impl std::ops::DerefMut for Slot {
+    fn deref_mut(&mut self) -> &mut Runtime {
+        self.0.as_deref_mut().expect("el runtime del agente solo falta entre llamadas")
+    }
+}
+
+/// Lo mas que crece el monton de un agente, por muchos documentos que tenga, y lo que anade cada
+/// uno ademas del primero.
+const AGENT_HEAP_MAX: usize = 1 << 30;
+const AGENT_HEAP_PER_DOCUMENT: usize = 64 << 20;
+/// Bytes que se cuentan por nodo del arbol de un documento retirado que aun se conserva.
+const RETIRED_NODE_BYTES: usize = 256;
+
+/// El `Runtime` que comparten los documentos de un agente (los de una pestana con el mismo origen
+/// y aislamiento, segun el navegador) y cuales son. Entre llamadas lo guarda el integrador; para
+/// cada una lo presta a la ventana que la atiende ([`Window::lend`]), y los arboles de las demas
+/// tienen que estar prestados a las suyas mientras tanto.
+pub struct Agent {
+    rt: Option<Box<Runtime>>,
+    registry: Rc<rsm_webapi_core::agent::Registry>,
+    /// El valor de terminacion del runtime, para instalar las demas ventanas.
+    terminate: Value,
+    heap: usize,
+}
+
+impl Agent {
+    /// Documentos vivos del agente.
+    pub fn documents(&self) -> usize {
+        self.registry.live().len()
+    }
+
+    /// El limite de monton que toca: el del primer documento, mas un tanto por cada otro, menos
+    /// lo que ocupan los arboles de los retirados que aun se conservan.
+    fn heap_limit(&self) -> usize {
+        let more = self.documents().saturating_sub(1).saturating_mul(AGENT_HEAP_PER_DOCUMENT);
+        let kept: usize = self.registry.retired().iter().map(|m| m.cx.doc.try_borrow().map_or(0, |d| d.get().len())).sum();
+        let all = self.heap.saturating_add(more).min(AGENT_HEAP_MAX.max(self.heap));
+        all.saturating_sub(kept.saturating_mul(RETIRED_NODE_BYTES)).max(self.heap / 4)
+    }
+}
+
+/// Una ventana en un agente, o lo que se dio para ella si no cupo (ver [`Window::new_in`]).
+pub type NewIn = Result<Window, (Box<dyn Host>, Parser)>;
+
 /// Contexto de una pagina: `Runtime`, documento y objetos del DOM.
 pub struct Window {
-    rt: Runtime,
+    rt: Slot,
     cx: Rc<Cx>,
     /// Plazo de cada tarea (el de las opciones), y el que rige ahora (el aviso al cortar lo dice).
     task_limit: Duration,
     budget: Duration,
+    /// El limite de monton de sus opciones.
+    heap: usize,
+    /// Lo que se vio del runtime al devolverlo: recolecciones, bytes y plazo de la espera de
+    /// `Atomics.waitAsync` mas proxima.
+    seen: (u64, usize),
+    waits: Option<f64>,
+}
+
+impl Drop for Window {
+    fn drop(&mut self) {
+        // En un agente, una ventana que se suelta queda fuera e inerte.
+        if rsm_webapi_core::agent::of(&self.cx).is_some() {
+            rsm_webapi_core::agent::orphan(&self.cx);
+        }
+    }
 }
 
 impl Window {
@@ -76,16 +154,143 @@ impl Window {
         };
         // El mismo idioma que anuncia `navigator.language`, no el del sistema.
         rt.set_default_locale(o.languages.first().map_or("en-US", |s| s.as_str()));
-        let cx = crate::global::install(&mut rt, host, &o, doc, worker.is_some(), None)?;
-        let mut w = Window { rt, cx, task_limit: o.task_time_limit, budget: o.task_time_limit };
+        let cx = crate::global::install(&mut rt, host, &o, doc, worker.is_some(), Install::First)?;
+        let mut w = Window::around(Slot(Some(Box::new(rt))), cx, &o);
         if let Some(link) = worker {
             crate::worker::setup_scope(&w.cx, &mut w.rt, &before, link).map_err(|v| w.rt.to_js_error(v).to_string())?;
             rsm_webapi_perf::observer::for_worker(&w.cx, &mut w.rt).map_err(|v| w.rt.to_js_error(v).to_string())?;
         }
-        crate::canvas::hide_if_unsupported(&w.cx, &mut w.rt).map_err(|v| w.rt.to_js_error(v).to_string())?;
-        crate::webgl::hide_if_unsupported(&w.cx, &mut w.rt).map_err(|v| w.rt.to_js_error(v).to_string())?;
-        crate::subtle::hide_if_insecure(&w.cx, &mut w.rt).map_err(|v| w.rt.to_js_error(v).to_string())?;
+        w.hide_unsupported()?;
         Ok(w)
+    }
+
+    fn around(rt: Slot, cx: Rc<Cx>, o: &WindowOptions) -> Window {
+        Window { rt, cx, task_limit: o.task_time_limit, budget: o.task_time_limit, heap: o.limits.heap_bytes, seen: (0, 0), waits: None }
+    }
+
+    /// Quita lo que esta ventana no puede ofrecer.
+    fn hide_unsupported(&mut self) -> Result<(), String> {
+        crate::canvas::hide_if_unsupported(&self.cx, &mut self.rt).map_err(|v| self.rt.to_js_error(v).to_string())?;
+        crate::webgl::hide_disabled(&self.cx, &mut self.rt).map_err(|v| self.rt.to_js_error(v).to_string())?;
+        crate::subtle::hide_if_insecure(&self.cx, &mut self.rt).map_err(|v| self.rt.to_js_error(v).to_string())
+    }
+
+    // ---- agente ----
+
+    /// Pone en un agente la ventana, que tiene su propio runtime, como el documento de la pagina
+    /// `page`: entrega el runtime, que desde ahora hay que prestarle. `None` si ya esta en uno.
+    pub fn share(&mut self, page: u32) -> Option<Agent> {
+        if rsm_webapi_core::agent::of(&self.cx).is_some() {
+            return None;
+        }
+        let rt = self.rt.0.take()?;
+        let registry = Rc::new(rsm_webapi_core::agent::Registry::default());
+        registry.join(page, &self.cx);
+        self.seen = (rt.gc_count(), rt.memory_usage());
+        Some(Agent { rt: Some(rt), registry, terminate: self.cx.hp().terminate, heap: self.heap })
+    }
+
+    /// Como [`Window::with_parser`], para otro documento de `agent`: en un realm nuevo de su
+    /// runtime, que queda prestado a esta ventana. Si no puede ser (el agente no tiene el
+    /// runtime o no caben mas realms) devuelve lo que se le dio, para una ventana aparte.
+    pub fn new_in(agent: &mut Agent, page: u32, host: Box<dyn Host>, o: WindowOptions, parser: Parser) -> Result<NewIn, String> {
+        let Some(mut rt) = agent.rt.take() else { return Ok(Err((host, parser))) };
+        let Some(realm) = rt.create_realm() else {
+            agent.rt = Some(rt);
+            return Ok(Err((host, parser)));
+        };
+        rt.enter_realm(realm);
+        let doc = DocSlot::Parsing(Box::new(parser));
+        let cx = match crate::global::install(&mut rt, host, &o, doc, false, Install::Member(agent.terminate)) {
+            Ok(cx) => cx,
+            Err(e) => {
+                rt.remove_realm(realm);
+                agent.rt = Some(rt);
+                return Err(e);
+            }
+        };
+        cx.page.borrow_mut().scripts.parsing = true;
+        agent.registry.join(page, &cx);
+        let mut w = Window::around(Slot(Some(rt)), cx, &o);
+        w.heap = agent.heap;
+        w.prepare(agent);
+        if let Err(e) = w.hide_unsupported() {
+            agent.rt = w.rt.0.take();
+            return Err(e);
+        }
+        Ok(Ok(w))
+    }
+
+    /// Lo que el runtime compartido toma de la ventana que lo tiene.
+    fn prepare(&mut self, agent: &Agent) {
+        let (limit, hook) = (agent.heap_limit(), crate::trusted::code_for_eval(&self.cx));
+        let budget = self.budget;
+        let Some(rt) = self.rt.0.as_deref_mut() else { return };
+        if let Some(realm) = self.cx.realm.get() {
+            rt.enter_realm(realm);
+        }
+        rt.set_heap_limit(limit);
+        rt.set_time_budget(Some(budget));
+        rt.set_code_for_eval(hook);
+    }
+
+    /// Presta a la ventana el runtime de su agente, para una llamada. Sin efecto si no es de
+    /// `agent` o el runtime ya esta prestado.
+    pub fn lend(&mut self, agent: &mut Agent) {
+        if self.rt.0.is_none() && self.is_of(agent) {
+            self.rt.0 = agent.rt.take();
+            self.prepare(agent);
+        }
+    }
+
+    /// Devuelve el runtime a su agente.
+    pub fn unlend(&mut self, agent: &mut Agent) {
+        if agent.rt.is_some() || !self.is_of(agent) {
+            return;
+        }
+        if let Some(rt) = self.rt.0.as_deref() {
+            self.seen = (rt.gc_count(), rt.memory_usage() / agent.documents().max(1));
+            self.waits = rt.async_wait_timeout().map(|d| self.cx.now() + d.as_secs_f64() * 1000.0);
+        }
+        agent.rt = self.rt.0.take();
+    }
+
+    fn is_of(&self, agent: &Agent) -> bool {
+        rsm_webapi_core::agent::of(&self.cx).is_some_and(|x| Rc::ptr_eq(&x.0, &agent.registry))
+    }
+
+    /// Comparte su runtime con otros documentos (o los ha compartido).
+    pub fn is_shared(&self) -> bool {
+        rsm_webapi_core::agent::of(&self.cx).is_some()
+    }
+
+    /// Su marco se quito del documento del agente que la contenia: no hace nada hasta que se
+    /// descarte (ver [`Window::revive`]).
+    pub fn is_detached(&self) -> bool {
+        self.cx.dead.get()
+    }
+
+    /// Devuelve la vida a una ventana apartada, para sus oyentes de salida.
+    pub fn revive(&mut self) {
+        rsm_webapi_core::agent::revive(&self.cx);
+    }
+
+    /// Saca del agente a la ventana, que tiene que tener el runtime prestado y su arbol: desde
+    /// ahora es inerte, y ambos duran mientras algo del agente alcance sus objetos.
+    pub fn retire(&mut self) {
+        if let Some(rt) = self.rt.0.as_deref_mut()
+            && rsm_webapi_core::agent::of(&self.cx).is_some()
+        {
+            rsm_webapi_core::agent::retire(&self.cx, rt);
+        }
+    }
+
+    /// Las ventanas cuyo mantenimiento toca tras una tarea de esta: ella y el resto de su agente.
+    fn documents(&self) -> Vec<(Rc<Cx>, Option<rsm_js::RealmId>)> {
+        match rsm_webapi_core::agent::of(&self.cx) {
+            Some((registry, _)) => registry.live().into_iter().filter(|m| !m.cx.dead.get()).map(|m| (m.cx, Some(m.realm))).collect(),
+            None => vec![(self.cx.clone(), None)],
+        }
     }
 
     /// Ejecuta `f` como una entrada al motor (una tarea): los valores creados
@@ -108,6 +313,10 @@ impl Window {
 
     #[track_caller]
     fn run_untimed<R: 'static>(&mut self, f: impl FnOnce(&Cx, &mut Runtime) -> R + 'static) -> Option<R> {
+        // Una ventana retirada no vuelve a correr nada; en un agente, sin el runtime tampoco.
+        if self.cx.dead.get() || self.rt.0.is_none() {
+            return None;
+        }
         if self.rt.js_profiling() {
             // Con el perfil, el tiempo de Rust de cada clase de tarea va a la linea que la lanza.
             let at = std::panic::Location::caller();
@@ -116,8 +325,11 @@ impl Window {
         let out: Rc<RefCell<Option<R>>> = Rc::new(RefCell::new(None));
         let o2 = out.clone();
         let cx2 = self.cx.clone();
+        let documents = self.documents();
         *self.cx.job.borrow_mut() = Some(Box::new(move |rt: &mut Runtime| {
-            crate::custom::catch_up(&cx2, rt);
+            for (c, realm) in &documents {
+                in_document(rt, *realm, |rt| crate::custom::catch_up(c, rt));
+            }
             let r = f(&cx2, rt);
             *o2.borrow_mut() = Some(r);
             // Punto de control de microtareas dentro del mismo presupuesto.
@@ -127,8 +339,10 @@ impl Window {
                     let _ = crate::events::report_exception(&cx2, rt, v);
                 }
             }
-            crate::idb::after_task(&cx2, rt);
-            rsm_webapi_cache::after_task(&cx2);
+            for (c, realm) in &documents {
+                in_document(rt, *realm, |rt| crate::idb::after_task(c, rt));
+                rsm_webapi_cache::after_task(c);
+            }
             crate::eventloop::task_ended();
         }));
         let t = self.cx.hp().trampoline.get(&self.rt);
@@ -154,22 +368,45 @@ impl Window {
             *self.cx.job.borrow_mut() = Some(Box::new(move |rt: &mut Runtime| {
                 for r in roots {
                     let p = r.get(rt);
-                    let _ = crate::events::unhandled_rejection(&cx, rt, p);
+                    // Cada una, a la ventana del realm de su promesa.
+                    let owner = rsm_webapi_core::agent::of(&cx).and_then(|(a, _)| a.window(rt.realm_of(p)?));
+                    match owner {
+                        Some((_, other)) if !Rc::ptr_eq(&other, &cx) => {
+                            let realm = other.realm.get();
+                            in_document(rt, realm, |rt| {
+                                let _ = crate::events::unhandled_rejection(&other, rt, p);
+                            });
+                        }
+                        _ => {
+                            let _ = crate::events::unhandled_rejection(&cx, rt, p);
+                        }
+                    }
                 }
             }));
             let t = self.cx.hp().trampoline.get(&self.rt);
             let _ = self.rt.call_function(t, Value::UNDEFINED, &[]);
             self.cx.terminated.set(false);
         }
-        crate::worker::retain(&self.cx, &mut self.rt);
-        rsm_webapi_frames::blank::prune(&self.cx, &mut self.rt);
-        self.cx.collect(&mut self.rt);
-        // Cada una con su realm activo: las raices que cree al recolectar son suyas.
-        for c in crate::blank::descendants(&self.cx) {
-            crate::blank::in_realm(&mut self.rt, c.realm, |rt| c.cx.collect(rt));
+        for (c, realm) in self.documents() {
+            // Cada una con su realm activo: las raices que cree al recolectar son suyas.
+            in_document(&mut self.rt, realm, |rt| {
+                crate::worker::retain(&c, rt);
+                rsm_webapi_frames::blank::prune(&c, rt);
+                c.collect(rt);
+            });
+            for k in crate::blank::descendants(&c) {
+                crate::blank::in_realm(&mut self.rt, k.realm, |rt| k.cx.collect(rt));
+            }
+            crate::canvas::flush(&c);
+            in_document(&mut self.rt, realm, |rt| crate::webgl::flush(&c, rt));
         }
-        crate::canvas::flush(&self.cx);
-        crate::webgl::flush(&self.cx, &mut self.rt);
+        if let Some((registry, _)) = rsm_webapi_core::agent::of(&self.cx) {
+            for realm in registry.take_orphans() {
+                self.rt.remove_realm(realm);
+            }
+            // Lo que el recolector ya solto de los retirados.
+            registry.released(&self.rt.take_released_realms());
+        }
     }
 
     // ---- documento ----
@@ -282,6 +519,15 @@ impl Window {
         crate::scripts::mark_parser_inserted(&self.cx, node);
         self.run(move |cx, rt| crate::scripts::prepare(cx, rt, node, true).unwrap_or(crate::ScriptOutcome::Continue)).unwrap_or(crate::ScriptOutcome::Continue)
     }
+    /// Espacios de nombres y prefijos de los elementos que creo el analizador XML.
+    pub fn set_xml_extras(&mut self, list: Vec<rsm_html::XmlExtra>) {
+        let mut s = self.cx.s.borrow_mut();
+        for e in list {
+            let x = s.node_extra.entry(e.node).or_default();
+            x.other_ns = e.namespace;
+            x.prefix = e.prefix;
+        }
+    }
     /// Hay algun `MutationObserver` registrado: solo entonces anota el parser sus inserciones.
     pub fn has_mutation_observers(&self) -> bool {
         rsm_webapi_core::mutation::any_observer(&self.cx)
@@ -373,6 +619,13 @@ impl Window {
         }
         self.set_ready_state("complete", Vec::new());
         self.run(|cx, rt| {
+            // Un `.svg` suelto: su `<svg>` raiz recibe `load` antes que la ventana.
+            if cx.page.borrow().content_type == "image/svg+xml" {
+                let root = cx.doc().document_element();
+                if let Some(r) = root {
+                    crate::events::fire(cx, rt, crate::events::Tgt::Node(r), "load", false, false, true)?;
+                }
+            }
             let g = rt.global_object();
             let doc = cx.doc().root();
             let dv = cx.wrap(rt, doc)?;
@@ -388,7 +641,9 @@ impl Window {
             Ok::<(), Value>(())
         });
         // Las funciones compiladas por adelantado que la carga no uso ya no compensan su memoria.
-        self.rt.drop_precompiled();
+        if let Some(rt) = self.rt.0.as_deref_mut() {
+            rt.drop_precompiled();
+        }
     }
     /// Scripts (bloqueantes, diferidos, asincronos o en orden) aun sin ejecutar.
     pub fn pending_scripts(&self) -> usize {
@@ -576,7 +831,14 @@ impl Window {
     /// Proximo instante (reloj de [`Host::now`]) en el que hay trabajo: 0 si hay
     /// tareas ya listas, `None` si no hay nada pendiente.
     pub fn next_wakeup(&self) -> Option<f64> {
-        let waits = self.rt.async_wait_timeout();
+        if self.cx.dead.get() {
+            return None;
+        }
+        // Sin el runtime (de un agente), el plazo de sus esperas es el visto al devolverlo.
+        let waits = match self.rt.0.as_deref() {
+            Some(rt) => rt.async_wait_timeout(),
+            None => self.waits.map(|at| Duration::from_secs_f64(((at - self.cx.now()) / 1000.0).clamp(0.0, 1e9))),
+        };
         if crate::worker::has_pending(&self.cx)
             || crate::canvas::has_fresh_frames(&self.cx)
             || crate::scripts::has_compiled(&self.cx)
@@ -598,6 +860,9 @@ impl Window {
     /// Ejecuta como mucho `max` tareas listas (cada una con su presupuesto de
     /// tiempo y su punto de control de microtareas). Devuelve cuantas corrio.
     pub fn run_tasks(&mut self, max: usize) -> usize {
+        if self.cx.dead.get() || self.rt.0.is_none() {
+            return 0;
+        }
         // Lo que mandaron los workers (red, mensajes, errores) entra como tareas.
         let pumped =
             crate::worker::pump(&self.cx) | crate::canvas::has_fresh_frames(&self.cx) | crate::scripts::pump_compiled(&self.cx) | crate::subtle::pump(&self.cx);
@@ -652,7 +917,9 @@ impl Window {
     /// Cambios de hora de la zona del usuario (como [`Runtime::set_timezone`]), tambien para
     /// los workers que cree la pagina.
     pub fn set_timezone(&mut self, changes: &[(i64, i32)]) {
-        self.rt.set_timezone(changes);
+        if let Some(rt) = self.rt.0.as_deref_mut() {
+            rt.set_timezone(changes);
+        }
         *self.cx.wk.time_zone.borrow_mut() = changes.to_vec();
     }
     /// Hay callbacks de `requestAnimationFrame` pendientes.
@@ -670,23 +937,34 @@ impl Window {
     /// Cambio [`crate::Host::gl_layers`], o el anfitrion no pudo poner la capa de los `<canvas>`
     /// `refused`: los lienzos WebGL que la dejan vuelven a entregar su imagen en el acto.
     pub fn gl_layers_changed(&mut self, refused: &[NodeId]) {
-        crate::webgl::refuse_layers(&self.cx, &mut self.rt, refused);
+        if let Some(rt) = self.rt.0.as_deref_mut() {
+            crate::webgl::refuse_layers(&self.cx, rt, refused);
+        }
     }
     /// El proceso de GPU acaba de arrancar: se presentan los lienzos WebGL que quedaron pendientes.
     pub fn present_webgl(&mut self) {
-        crate::webgl::flush(&self.cx, &mut self.rt);
+        if let Some(rt) = self.rt.0.as_deref_mut() {
+            crate::webgl::flush(&self.cx, rt);
+        }
     }
     /// Hay callbacks de `requestIdleCallback` pendientes.
     pub fn wants_idle(&self) -> bool {
         !self.cx.page.borrow().ev.idle.is_empty()
     }
-    /// Nodos cuyos oyentes de la rueda pueden cancelar el desplazamiento.
-    pub fn wheel_blockers(&self) -> Vec<NodeId> {
+    /// Oyentes que pueden cancelar la rueda: los elementos que los tienen, y `None` si hay uno
+    /// de la ventana, el documento, `<html>` o `<body>`, que mandan en todo el viewport.
+    pub fn wheel_blockers(&self) -> Vec<Option<NodeId>> {
         let s = self.cx.s.borrow();
         let blocks = |l: &crate::cx::Listener| !l.passive && matches!(&*l.ty, "wheel" | "mousewheel");
         let keys = s.listeners.iter().filter(|(_, v)| v.iter().any(blocks)).map(|(k, _)| *k);
-        let mut nodes: Vec<NodeId> = keys.filter_map(|k| s.wraps.get(crate::cx::unpack(k).2 as usize).filter(|w| w.data == k)?.node).collect();
+        let found: Vec<Option<Option<NodeId>>> =
+            keys.map(|k| if k == 0 { Some(None) } else { s.wraps.get(crate::cx::unpack(k).2 as usize).filter(|w| w.data == k)?.node.map(Some) }).collect();
+        drop(s);
+        let d = self.cx.doc();
+        let whole = [Some(d.root()), d.document_element(), crate::document::body_of(&d, d.root())];
+        let mut nodes: Vec<Option<NodeId>> = found.into_iter().flatten().map(|n| n.filter(|n| !whole.contains(&Some(*n)))).collect();
         nodes.sort_unstable();
+        nodes.dedup();
         nodes
     }
     /// Hay algun oyente de uno de esos eventos.
@@ -747,7 +1025,9 @@ impl Window {
     }
     fn set_budget(&mut self, budget: Duration) {
         self.budget = budget;
-        self.rt.set_time_budget(Some(budget));
+        if let Some(rt) = self.rt.0.as_deref_mut() {
+            rt.set_time_budget(Some(budget));
+        }
     }
     /// Tiene oyentes de `beforeunload` (tambien `onbeforeunload`).
     pub fn has_before_unload_listeners(&self) -> bool {
@@ -778,7 +1058,8 @@ impl Window {
             || rsm_webapi_coord::busy(&self.cx)
             || rsm_webapi_audio::running(&self.cx)
             || rsm_webapi_credentials::busy(&self.cx);
-        unload || self.worker_threads() > 0 || self.cx.idb.busy.get() || areas
+        // Con el runtime compartido, el documento no se puede congelar aparte.
+        unload || self.is_shared() || self.worker_threads() > 0 || self.cx.idb.busy.get() || areas
     }
     /// Antes de descartar la pagina, como Chrome: `pagehide` (sin `persisted`), `visibilitychange`
     /// a `hidden` si se veia y `unload`, en una sola tarea con `budget` en total. Despues el
@@ -858,6 +1139,10 @@ impl Window {
     /// Un elemento termino de cargar su recurso (`img`, `link`, `style`, `iframe`...):
     /// dispara `load` o `error` y resuelve `img.decode()`.
     pub fn element_loaded(&mut self, node: NodeId, ok: bool) {
+        // Un marco que ya cargo una vez no vuelve a mostrar su documento inicial.
+        if self.cx.doc().element(node).is_some_and(rsm_webapi_core::frames::hosts_frame) {
+            self.cx.page.borrow_mut().frame.loaded.insert(node);
+        }
         self.run(move |cx, rt| {
             crate::eventloop::settle_decodes(cx, rt, node, ok);
             if ok
@@ -1024,9 +1309,15 @@ impl Window {
         });
     }
 
-    /// El usuario pide `action` con una tecla multimedia. `false` si la pagina no la atiende.
-    pub fn media_session_action(&mut self, action: &'static str) -> bool {
-        self.run(move |cx, rt| rsm_webapi_media::session::run_action(cx, rt, action)).unwrap_or(false)
+    /// El usuario pide `action` con una tecla multimedia o desde los controles del sistema
+    /// (`seek_time`, los segundos de `seekto`). `false` si la pagina no la atiende.
+    pub fn media_session_action(&mut self, action: &'static str, seek_time: Option<f64>) -> bool {
+        self.run(move |cx, rt| rsm_webapi_media::session::run_action(cx, rt, action, seek_time)).unwrap_or(false)
+    }
+
+    /// Lo que `navigator.mediaSession` dice de lo que suena.
+    pub fn media_session_info(&mut self) -> Option<crate::SessionInfo> {
+        self.run(|cx, rt| rsm_webapi_media::session::info(cx, rt).ok().flatten()).flatten()
     }
 
     /// Lo que pasa con la ventana flotante del video `node`.
@@ -1056,6 +1347,12 @@ impl Window {
     /// ejecuta ademas la activacion (enlaces, envios, casillas, etiquetas...).
     pub fn dispatch_event(&mut self, target: Option<NodeId>, event: crate::TrustedEvent) -> bool {
         self.dispatch_queued(target, event, 0.0)
+    }
+    /// Antes de un evento de puntero del usuario (`event`): aplica la captura pedida con
+    /// `setPointerCapture`, con sus avisos, y dice que elemento la tiene. Con `release` la suelta,
+    /// como toca tras `pointerup`.
+    pub fn pointer_capture(&mut self, event: crate::TrustedEvent, release: bool) -> Option<NodeId> {
+        self.run(move |cx, rt| rsm_webapi_dom::pointer::process(cx, rt, &event, release).ok().flatten()).flatten()
     }
     /// Como [`Window::dispatch_event`], con los ms que el evento espero antes de llegar aqui
     /// (Event Timing los cuenta como retraso de entrada).
@@ -1203,13 +1500,15 @@ impl Window {
 
     /// Recolecciones del heap JS hechas hasta ahora.
     pub fn gc_count(&self) -> u64 {
-        self.rt.gc_count()
+        self.rt.0.as_deref().map_or(self.seen.0, Runtime::gc_count)
     }
     /// Recoleccion completa del heap JS y liberacion de los nodos que ya no
     /// alcanza nadie.
     pub fn collect_garbage(&mut self) {
-        self.rt.collect_garbage();
-        self.cx.collect(&mut self.rt);
+        if let Some(rt) = self.rt.0.as_deref_mut() {
+            rt.collect_garbage();
+            self.cx.collect(rt);
+        }
     }
     /// Nodos vivos en la arena (incluidos los separados).
     pub fn node_count(&self) -> usize {
@@ -1223,13 +1522,18 @@ impl Window {
     pub fn host_object_count(&self) -> usize {
         self.cx.s.borrow().objs.len()
     }
+    /// Huecos de la tabla de esos objetos: su maximo hasta ahora, porque no encoge.
+    pub fn host_object_slots(&self) -> usize {
+        self.cx.s.borrow().objs.items.len()
+    }
     /// Hilos de workers de esta pagina que aun no han terminado.
     pub fn worker_threads(&self) -> usize {
         crate::worker::live_threads(&self.cx)
     }
     /// Bytes estimados del heap JS.
     pub fn js_heap_bytes(&self) -> usize {
-        self.rt.memory_usage()
+        // La de un agente se reparte entre sus documentos.
+        self.rt.0.as_deref().map_or(self.seen.1, Runtime::memory_usage)
     }
 }
 
@@ -1267,11 +1571,12 @@ const AREAS: crate::areas::Areas = crate::areas::Areas {
     media_document: rsm_webapi_media::pip::document,
     media_shadow_root: rsm_webapi_media::pip::shadow_root,
     media_track_element: rsm_webapi_media::texttracks::track_element,
-    media_track_inserted: rsm_webapi_media::texttracks::track_inserted,
+    media_track_moved: rsm_webapi_media::texttracks::track_moved,
     media_session: rsm_webapi_media::session::navigator_session,
     media_audio_ctor: crate::media::audio_ctor,
     is_media_source: crate::mse::is_media_source,
     cites_node: |o, cites| crate::media::cites_node(o, cites) || rsm_webapi_cssom::cites_node(o, cites) || rsm_webapi_dom::traversal::cites_node(o, cites),
+    moved_to: rsm_webapi_cssom::moved_to,
     cssom_register: rsm_webapi_cssom::register,
     cssom_install: rsm_webapi_cssom::install,
     style_mixin: rsm_webapi_cssom::style_mixin,
@@ -1325,6 +1630,10 @@ const AREAS: crate::areas::Areas = crate::areas::Areas {
     serialize_children: rsm_webapi_dom::markup::serialize_children,
     serialize_outer: rsm_webapi_dom::markup::serialize_outer,
     parse_xml_fragment: rsm_webapi_dom::markup::parse_xml_fragment,
+    dom_element: rsm_webapi_dom::element_members,
+    aria_internals: rsm_webapi_dom::aria::internals_members,
+    dom_register: rsm_webapi_dom::register,
+    dom_members: rsm_webapi_dom::dom_members,
 };
 
 /// El tipo (y si es cancelable) de un evento del usuario que cuenta para Event Timing.

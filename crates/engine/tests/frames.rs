@@ -383,7 +383,8 @@ fn frameset_divides_the_window_between_its_frames() {
     assert_eq!(t.js("[length, frames[0] === document.querySelector('frame').contentWindow, document.querySelector('frame').contentWindow !== null, menu === frames[0], String(document.querySelector('frame'))].join()"), "3,true,true,true,[object HTMLFrameElement]");
     assert_eq!(
         t.js("const f = document.querySelector('frame'); f.noResize = true; [f.name, f.src, f.getAttribute('noresize'), f.contentDocument].join()"),
-        "menu,https://example.test/dir/menu.html,,"
+        // Hasta que carga, el documento inicial en blanco (mismo origen), como en Chrome.
+        "menu,https://example.test/dir/menu.html,,[object HTMLDocument]"
     );
     t.js("window.cargas = []; for (const f of document.querySelectorAll('frame')) f.addEventListener('load', () => cargas.push(f.name || 'sin'));");
     for k in t.host.frame_loads.iter().map(|f| f.0).collect::<Vec<_>>() {
@@ -485,4 +486,13 @@ fn frameset_borders_can_be_dragged() {
     assert_ne!(t.host.cursors.last(), Some(&Cursor::ResizeEW));
     drag(&mut t, (203, 300), (303, 300));
     assert_eq!(t.rect("a"), [0.0, 0.0, 200.0, 600.0]);
+}
+
+#[test]
+fn an_iframe_name_reaches_the_host_whole() {
+    // Un reproductor incrustado lee su configuracion de `window.name`.
+    let mut t = Test::composited();
+    let long = "n".repeat(3000);
+    open(&mut t, &format!("<!DOCTYPE html><iframe src='/a' name='{long}'></iframe>"));
+    assert_eq!(t.host.frame_loads[0].1.name, long);
 }

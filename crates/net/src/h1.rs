@@ -53,13 +53,22 @@ pub(crate) struct Conn {
     /// Ha llegado algo desde que se puso a falso (al mandar una peticion).
     pub received: bool,
     pub idle_since: Instant,
+    /// Abierta de antemano (`preconnect`) y sin ninguna peticion todavia.
+    pub unused: bool,
 }
 
 impl Conn {
     pub(crate) fn new(stream: Stream) -> Conn {
         // Lecturas cortas para poder comprobar la cancelacion.
         stream.set_read_timeout(Some(crate::connect::POLL));
-        Conn { stream, buf: vec![0; READ_BUF], pos: 0, len: 0, reused: false, received: false, idle_since: Instant::now() }
+        Conn { stream, buf: vec![0; READ_BUF], pos: 0, len: 0, reused: false, received: false, idle_since: Instant::now(), unused: false }
+    }
+
+    /// Ya no sirve estando en reposo. Una con TLS que aun no llevo nada puede tener sin leer lo
+    /// que el servidor manda tras negociar (los tickets de TLS 1.3): solo se da por perdida si se
+    /// cerro.
+    pub(crate) fn is_stale(&self) -> bool {
+        if self.unused && self.stream.tls_info().is_some() { self.stream.is_closed() } else { self.stream.is_stale() }
     }
 
     fn available(&self) -> &[u8] {
