@@ -573,9 +573,13 @@ impl Code {
             });
             size_of::<RareCode>() + size_of_val(&*r.children) + extra
         });
-        let tables = self
-            .compiled()
-            .map_or(0, |b| size_of_val(&*b.ops) + size_of_val(&*b.keys) + b.pos.len() + b.ics.get().map_or(0, |v| v.len() * size_of::<IcPair>()));
+        // Las instrucciones y posiciones de un guion del navegador son del proceso, no de quien
+        // lo carga: ver [`Source::own_bytes`].
+        let shared = self.consts.source.shared.is_some();
+        let tables = self.compiled().map_or(0, |b| {
+            let code = if shared { 0 } else { size_of_val(&*b.ops) + b.pos.len() };
+            code + size_of_val(&*b.keys) + b.ics.get().map_or(0, |v| v.len() * size_of::<IcPair>())
+        });
         let lazy = self.lazy.as_ref().map_or(0, |l| size_of_val(&*l.vars));
         size_of_val(self) + 24 + size_of_val(&*self.upvals) + lazy + tables + rare
     }
@@ -635,6 +639,11 @@ impl Source {
             i += 1;
         }
         Source { name: name.into(), referrer: None, module: None, text: SrcText::new(text), lines: lines.into(), pre: None, shared: None }
+    }
+    /// Lo que ocupan el texto y las lineas en la memoria de este runtime. Los de un guion del
+    /// navegador los guarda el proceso una vez para todos: no se apuntan a ninguno.
+    pub fn own_bytes(&self) -> usize {
+        if self.shared.is_some() { 0 } else { self.text.bytes() + self.lines.len() * 4 }
     }
     /// Linea y columna, ambas desde 1.
     pub fn line_col(&self, pos: u32) -> (u32, u32) {
@@ -3114,7 +3123,7 @@ impl Heap {
                 let src = &c.consts.source;
                 bytes += size_of::<UnitData>() + c.consts.consts.len() * 8;
                 if sources.insert(Rc::as_ptr(src) as usize) {
-                    bytes += src.text.bytes() + src.lines.len() * 4;
+                    bytes += src.own_bytes();
                 }
             }
             bytes += c.bytes();
@@ -3246,7 +3255,7 @@ impl Heap {
                 st.code.1 += size_of::<UnitData>() + c.consts.consts.len() * 8;
                 let src = &c.consts.source;
                 if sources.insert(Rc::as_ptr(src) as usize) {
-                    st.code.1 += src.text.bytes() + src.lines.len() * 4;
+                    st.code.1 += src.own_bytes();
                 }
             }
         }

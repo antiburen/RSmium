@@ -759,6 +759,7 @@ global: WindowOptions.navigation: crate::host::NavigationTiming
 global: WindowOptions.origin: Option<String>
 global: WindowOptions.pdf_viewer: bool
 global: WindowOptions.referrer: String
+global: WindowOptions.sandboxed_origin: bool
 global: WindowOptions.task_time_limit: Duration
 global: WindowOptions.time_origin: f64
 global: WindowOptions.url: String
@@ -1157,6 +1158,7 @@ page: PageState.pointer_lock: crate::pointerlock::PointerLockState
 page: PageState.popovers: Vec<NodeId>
 page: PageState.ready_state: &'static str
 page: PageState.referrer: String
+page: PageState.sandboxed_origin: bool
 page: PageState.scripts: crate::scripts::ScriptState
 page: PageState.scroll_restoration_manual: bool
 page: PageState.storage_access: (u32, std::collections::HashMap<u32, rsm_js::Rooted>)

@@ -131,3 +131,31 @@ fn un_guion_muy_hondo_compila_en_hilos_de_pila_pequena() {
     }
     assert_eq!(internal_compiles(src), Some(1));
 }
+
+/// El texto y las instrucciones de un guion del navegador son del proceso: no se apuntan en la
+/// memoria de cada runtime que lo carga, como si lo de la pagina.
+#[test]
+fn lo_compartido_no_cuenta_en_cada_runtime() {
+    static BIG: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let src: &'static str = BIG.get_or_init(|| {
+        let body = "let s = 0; for (let i = 0; i < n; i++) { s += i * 2; s ^= s << 3; } return s;";
+        let fns: String = (0..50).map(|k| format!("function f{k}(n) {{ {body} }} f{k}(1);\n")).collect();
+        format!("(function () {{\n{fns}return f0;\n}})()\n//{}", "-".repeat(100_000))
+    });
+    let used = |r: &mut Runtime| {
+        r.collect_garbage();
+        (r.memory_usage(), r.heap_stats().code.1)
+    };
+    let mut a = rt();
+    let before = used(&mut a);
+    install(&mut a, src, "f");
+    let shared = used(&mut a);
+    let mut b = rt();
+    let start = used(&mut b);
+    let v = b.eval(src, "prueba").unwrap();
+    let g = b.global_object();
+    b.set_property(g, "f", v).unwrap();
+    let own = used(&mut b);
+    let (shared, own) = ((shared.0 - before.0, shared.1 - before.1), (own.0 - start.0, own.1 - start.1));
+    assert!(shared.0 + 100_000 <= own.0 && shared.1 + 100_000 <= own.1, "interno {shared:?}, propio {own:?}");
+}
