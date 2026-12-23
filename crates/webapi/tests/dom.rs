@@ -1301,7 +1301,12 @@ fn consultas_por_clase_tras_cambios_al_azar() {
         "#,
     );
     // En tareas cortas: cada una tiene su presupuesto, tambien recogiendo en cada punto seguro.
-    for tanda in 0..300 {
+    // Con `RSM_JS_ESTRES` se recoge en cada uno, que es cientos de veces mas lento: menos tareas.
+    let stress = std::env::var_os("RSM_JS_ESTRES").is_some();
+    if stress {
+        w.runtime().set_gc_stress(true);
+    }
+    for tanda in 0..if stress { 30 } else { 300 } {
         assert_eq!(js(&mut w, "cambia(8)"), "", "tanda {tanda}");
     }
 }
