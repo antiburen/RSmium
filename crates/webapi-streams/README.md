@@ -15,12 +15,15 @@ Chrome. Leer un cuerpo sin mirar `body` (`fetch().text()`, `json()`, `Blob.text(
 `rsm-codec`, `rsm-js`, `rsm-webapi-core`.
 
 ## Interfaz publica
-`install`, para rsm-webapi; los topes `MAX_CODEC_BYTES` y `MAX_CODECS`.
+`install` e `install_late`, para rsm-webapi; los topes `MAX_CODEC_BYTES` y `MAX_CODECS`.
 
 ## Invariantes de seguridad
-- Los algoritmos estan en JavaScript (`streams.js`). Las primitivas (`Promise`, `WeakMap`, las vistas...) se toman
-  al instalar, antes de que corra la pagina (`intrinsics.rs`): cambiar `Promise.prototype.then` o
-  `WeakMap.prototype.get` no deja ver el estado interno. `MessageChannel` y `Response` se toman al primer uso.
+- Los algoritmos estan en JavaScript (`streams.js`), que se evalua con la pagina ya en marcha. Las primitivas
+  (`Promise`, `WeakMap`, las vistas, `MessagePort`, `Response`...) se toman antes de que corra (`intrinsics.rs`;
+  lo que se instala despues de los flujos, con `install_late`). Los objetos internos no tienen prototipo, las
+  listas internas tampoco, y las promesas internas se escuchan y se cumplen sin consultar `Promise.prototype` ni
+  `Object.prototype`: ni un accesor ni un iterador que ponga la pagina ven transformadores, trozos o puertos. Lo
+  prueba `crates/engine/tests/streams_internal.rs`; lo nuevo que se anada entra ahi.
 - Un flujo transferido por `postMessage` se queda en su realm, bloqueado y canalizado a un `MessagePort`; al
   otro lado solo llegan copias de los trozos (clonado estructurado).
 - Lo nativo es lo minimo: separar un `ArrayBuffer` y comprimir o descomprimir. Un flujo de compresion acumula,

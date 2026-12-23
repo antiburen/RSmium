@@ -120,6 +120,13 @@ pub fn install(cx: &Rc<cx::Cx>, rt: &mut Runtime) -> cx::Res<()> {
     Ok(())
 }
 
+/// Toma las primitivas que se instalan despues que los flujos (`Response`, `MessagePort`): tambien
+/// antes de que corra la pagina.
+pub fn install_late(cx: &Rc<cx::Cx>, rt: &mut Runtime) -> cx::Res<()> {
+    let intrinsics = cx.misc(rt, "streamIntrinsics");
+    intrinsics::capture_late(cx, rt, intrinsics)
+}
+
 /// Evalua `streams.js` la primera vez que hace falta (en el realm de la ventana o el worker),
 /// guarda lo que el nucleo usa de el y devuelve sus enganches.
 fn load(cx: &Rc<cx::Cx>, rt: &mut Runtime) -> cx::Res<Value> {

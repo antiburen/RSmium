@@ -1265,6 +1265,7 @@ const AREAS: crate::areas::Areas = crate::areas::Areas {
     webgl_is_global: crate::webgl::is_global,
     lazy_is_global: |n| crate::idb::is_global(n) || rsm_webapi_coord::is_global(n),
     lazy_install: |cx, rt| {
+        rsm_webapi_streams::install_late(cx, rt)?;
         crate::idb::install(cx, rt)?;
         rsm_webapi_coord::install(cx, rt)
     },

@@ -22,13 +22,31 @@
   const then = I.then, define = Object.defineProperty, gopd = Object.getOwnPropertyDescriptor, proto = Object.getPrototypeOf;
   const create = Object.create, ownKeys = I.ownKeys, symAsync = Symbol.asyncIterator;
   const U8 = Uint8Array, AB = ArrayBuffer, DV = DataView;
+  const { reflectDefine, charCodeAt, slice, textDecode, textEncode, decoderEncoding, decoderFatal, decoderIgnoreBom, register } = I;
+  const { MessageChannel: Channel, port1, port2, portPost, portClose, setOnMessage, eventData } = I;
+  const { Response: Resp, resText, resArrayBuffer, resJson, resBlob, resBytes, resFormData } = I;
+
+  // Listas internas sin prototipo: ni un setter ni un iterador que ponga la pagina en
+  // `Array.prototype` o en `Object.prototype` ve lo que se guarda en ellas.
+  const list = () => Object.setPrototypeOf([], null);
   const { taTag, taBuffer, taOffset, taBytes, taSet, dvBuffer, dvOffset, dvBytes, abBytes } = I;
   const { AbortController: AbortCtl, abortCtl, ctlSignal, sigAborted, sigReason, listen, unlisten } = I;
   const { TextDecoder: Decoder, TextEncoder: Encoder, FinalizationRegistry: Finalization } = I;
 
   // ---- Promesas ----
   const noop = () => {};
-  const upon = (p, ok, bad) => apply(then, p, [ok, bad]);
+  const NONE = { __proto__: null, value: undefined, configurable: true };
+  const THEN = { __proto__: null, value: then, configurable: true };
+  // `then` sin preguntar a la pagina: con un `constructor` propio mientras dura la llamada no se
+  // consultan `Promise.prototype` ni `Symbol.species` (las promesas visibles quedan como estaban).
+  const upon = (p, ok, bad) => {
+    if (gopd(p, 'constructor') !== undefined || !reflectDefine(p, 'constructor', NONE)) return apply(then, p, [ok, bad]);
+    const out = apply(then, p, [ok, bad]);
+    delete p.constructor;
+    return out;
+  };
+  // Para una promesa que la pagina no ve y con la que se cumple otra: tampoco se le pide su `then`.
+  const sealed = p => { define(p, 'constructor', NONE); define(p, 'then', THEN); return p; };
   const resolved = v => new P(r => r(v));
   const rejected = e => new P((_, r) => r(e));
   const handled = p => { upon(p, undefined, noop); return p; };
@@ -46,7 +64,8 @@
   // ---- Conversiones de WebIDL ----
   const isObject = o => o !== null && (typeof o === 'object' || typeof o === 'function');
   const dict = (o, what) => {
-    if (o === undefined || o === null) return {};
+    // Sin prototipo: un miembro que no se da no se lee de `Object.prototype`.
+    if (o === undefined || o === null) return { __proto__: null };
     if (!isObject(o)) throw new TE(`${what} is not an object`);
     return o;
   };
@@ -97,7 +116,7 @@
 
   // ---- Colas ----
   class Queue {
-    constructor() { this.items = []; this.head = 0; this.total = 0; }
+    constructor() { this.items = list(); this.head = 0; this.total = 0; }
     get length() { return this.items.length - this.head; }
     push(value) { this.items[this.items.length] = value; }
     peek() { return this.items[this.head]; }
@@ -349,7 +368,7 @@
       this.cancel = null;
       this.auto = undefined;
       this.byobRequest = null;
-      this.pending = [];
+      this.pending = list();
     }
     desiredSize() { return this.s.state === 'errored' ? null : this.s.state === 'closed' ? 0 : this.hwm - this.queue.total; }
     shouldPull() {
@@ -372,7 +391,7 @@
       q.view = null;
       this.byobRequest = null;
     }
-    clearPending() { this.invalidate(); this.pending = []; }
+    clearPending() { this.invalidate(); this.pending = list(); }
     request() {
       if (this.byobRequest === null && this.pending.length > 0) {
         const d = this.pending[0];
@@ -412,7 +431,7 @@
       return ready;
     }
     fillFromPending() {
-      const filled = [];
+      const filled = list();
       while (this.pending.length > 0 && this.queue.total > 0) {
         const d = this.pending[0];
         if (this.fillFromQueue(d)) { this.shiftPending(); filled[filled.length] = d; }
@@ -537,7 +556,7 @@
       if (s.state === 'closed') {
         if (d.reader === 'none') this.shiftPending();
         if (hasByobReader(s)) {
-          const filled = [];
+          const filled = list();
           while (filled.length < intoRequests(s)) filled[filled.length] = this.shiftPending();
           for (let i = 0; i < filled.length; i++) commit(s, filled[i]);
         }
@@ -580,7 +599,9 @@
       if (this.pending.length > 0) {
         const d = this.pending[0];
         d.reader = 'none';
-        this.pending = [d];
+        const only = list();
+        only[0] = d;
+        this.pending = only;
       }
     }
   }
@@ -641,13 +662,13 @@
     const cancel1 = reason => {
       c1 = true;
       r1 = reason;
-      if (c2) cancelled.resolve(cancelStream(s, [r1, r2]));
+      if (c2) cancelled.resolve(sealed(cancelStream(s, [r1, r2])));
       return cancelled.promise;
     };
     const cancel2 = reason => {
       c2 = true;
       r2 = reason;
-      if (c1) cancelled.resolve(cancelStream(s, [r1, r2]));
+      if (c1) cancelled.resolve(sealed(cancelStream(s, [r1, r2])));
       return cancelled.promise;
     };
     b1 = createReadable(null, pull, cancel1);
@@ -675,7 +696,7 @@
       } catch (e) {
         b1.controller.fail(e);
         b2.controller.fail(e);
-        cancelled.resolve(cancelStream(s, e));
+        cancelled.resolve(sealed(cancelStream(s, e)));
         return null;
       }
     };
@@ -766,13 +787,13 @@
     const cancel1 = reason => {
       c1 = true;
       r1 = reason;
-      if (c2) cancelled.resolve(cancelStream(s, [r1, r2]));
+      if (c2) cancelled.resolve(sealed(cancelStream(s, [r1, r2])));
       return cancelled.promise;
     };
     const cancel2 = reason => {
       c2 = true;
       r2 = reason;
-      if (c1) cancelled.resolve(cancelStream(s, [r1, r2]));
+      if (c1) cancelled.resolve(sealed(cancelStream(s, [r1, r2])));
       return cancelled.promise;
     };
     b1 = createByteReadable(pull1, cancel1);
@@ -797,7 +818,7 @@
     const result = deferred();
     const writesDone = () => {
       const old = currentWrite;
-      return upon(old, () => (old !== currentWrite ? writesDone() : undefined));
+      return upon(old, () => (old !== currentWrite ? sealed(writesDone()) : undefined));
     };
     const finalize = (isError, error) => {
       releaseWriter(writer);
@@ -819,7 +840,7 @@
     const aborted = () => {
       const error = apply(sigReason, signal, []);
       shutdown(() => {
-        const actions = [];
+        const actions = list();
         if (!preventAbort) actions[actions.length] = () => (dest.state === 'writable' ? abortStream(dest, error) : resolved(undefined));
         if (!preventCancel) actions[actions.length] = () => (source.state === 'readable' ? cancelStream(source, error) : resolved(undefined));
         const all = deferred();
@@ -833,7 +854,7 @@
       if (apply(sigAborted, signal, [])) { aborted(); return result.promise; }
       apply(listen, signal, ['abort', aborted]);
     }
-    const read = () => new P((ok, bad) => {
+    const read = () => sealed(new P((ok, bad) => {
         readerRead(reader, {
           // Una microtarea despues: `enqueue` no llama a `write` en su misma pila.
           chunk: chunk => microtask(() => {
@@ -843,10 +864,10 @@
           close: () => ok(true),
           error: bad,
         });
-      });
+      }));
     // Como Chrome, sin contrapresion se lee en el acto.
     const step = () => {
-      if (shuttingDown) return resolved(true);
+      if (shuttingDown) return sealed(resolved(true));
       return dest.state === 'writable' && !dest.backpressure ? read() : upon(writer.ready.promise, read);
     };
     const loop = () => new P((ok, bad) => {
@@ -1528,7 +1549,7 @@
       if (!t.backpressure) return performTransform(c, chunk);
       return upon(t.change.promise, () => {
         if (t.writable.state === 'erroring') throw t.writable.error;
-        return performTransform(c, chunk);
+        return sealed(performTransform(c, chunk));
       });
     };
     const close = () => finishWith(c, () => c.flush(cobj), finish => {
@@ -1586,6 +1607,7 @@
       const readableHwm = highWaterMark(rs, 0), readableSize = sizeOf(rs);
       const writableHwm = highWaterMark(ws, 1), writableSize = sizeOf(ws);
       const started = deferred();
+      sealed(started.promise);
       let t;
       t = newTransform(this, started.promise, writableHwm, writableSize, readableHwm, readableSize, {
         transform: transform === undefined
@@ -1635,7 +1657,7 @@
 
   // ======== Texto y compresion: parejas sobre un TransformStream ========
   const PAIR = new WeakMap();
-  const pair = (o, transformer, extra) => PAIR.set(o, { t: new TransformStream(transformer), ...extra });
+  const pair = (o, transformer, extra) => PAIR.set(o, { __proto__: null, t: new TransformStream(transformer), ...extra });
   const side = (o, map) => {
     const x = PAIR.get(o);
     if (x === undefined || !map.has(o)) throw new TE('Illegal invocation');
@@ -1646,18 +1668,19 @@
     constructor(label = 'utf-8', options = undefined) {
       const dec = new Decoder(label, options);
       pair(this, {
+        __proto__: null,
         transform(chunk, c) {
           if (chunk === undefined) throw new TE('The provided value is not of type \'(ArrayBuffer or ArrayBufferView)\'');
-          const s = dec.decode(chunk, { stream: true });
+          const s = apply(textDecode, dec, [chunk, { __proto__: null, stream: true }]);
           if (s) c.enqueue(s);
         },
-        flush(c) { const s = dec.decode(); if (s) c.enqueue(s); },
-      }, { dec });
+        flush(c) { const s = apply(textDecode, dec, []); if (s) c.enqueue(s); },
+      }, { __proto__: null, dec });
       DEC.add(this);
     }
-    get encoding() { return side(this, DEC).dec.encoding; }
-    get fatal() { return side(this, DEC).dec.fatal; }
-    get ignoreBOM() { return side(this, DEC).dec.ignoreBOM; }
+    get encoding() { return apply(decoderEncoding, side(this, DEC).dec, []); }
+    get fatal() { return apply(decoderFatal, side(this, DEC).dec, []); }
+    get ignoreBOM() { return apply(decoderIgnoreBom, side(this, DEC).dec, []); }
     get readable() { return side(this, DEC).t.readable; }
     get writable() { return side(this, DEC).t.writable; }
   }
@@ -1666,14 +1689,15 @@
       const enc = new Encoder();
       let held = '';
       pair(this, {
+        __proto__: null,
         transform(chunk, c) {
           let s = held + `${chunk}`;
           held = '';
-          const last = s.charCodeAt(s.length - 1);
-          if (last >= 0xd800 && last <= 0xdbff) { held = s.slice(-1); s = s.slice(0, -1); }
-          if (s) c.enqueue(enc.encode(s));
+          const last = apply(charCodeAt, s, [s.length - 1]);
+          if (last >= 0xd800 && last <= 0xdbff) { held = apply(slice, s, [-1]); s = apply(slice, s, [0, -1]); }
+          if (s) c.enqueue(apply(textEncode, enc, [s]));
         },
-        flush(c) { if (held) c.enqueue(enc.encode(held)); },
+        flush(c) { if (held) c.enqueue(apply(textEncode, enc, [held])); },
       });
       ENC.add(this);
     }
@@ -1687,8 +1711,11 @@
     const f = `${format}`;
     const id = native.codecNew(f, decompress);
     if (id === 0) throw new TE(`Failed to construct '${name}': Unsupported compression format: '${f}'`);
-    const give = (c, out) => { if (out.byteLength > 0) c.enqueue(new U8(out)); };
-    pair(self, {
+    const give = (c, out) => { if (bufferLength(out) > 0) c.enqueue(new U8(out)); };
+    // El codec vive lo que el transformador (lo tienen los dos extremos), no lo que el objeto de
+    // la pagina: con solo `readable` y `writable` a mano sigue sirviendo.
+    const transformer = {
+      __proto__: null,
       transform(chunk, c) {
         const v = viewOf(chunk);
         let bytes;
@@ -1708,8 +1735,9 @@
         native.codecFree(id);
       },
       cancel() { native.codecFree(id); },
-    });
-    if (forget) forget.register(self, id);
+    };
+    pair(self, transformer);
+    if (forget) apply(register, forget, [transformer, id]);
     set.add(self);
   };
   class CompressionStream {
@@ -1734,8 +1762,11 @@
     WritableStream, WritableStreamDefaultController, WritableStreamDefaultWriter,
   };
   const enumerable = (o, skip) => {
-    for (const k of ownKeys(o)) {
-      if (typeof k !== 'string' || skip.includes(k)) continue;
+    const keys = ownKeys(o);
+    next: for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      if (typeof k !== 'string') continue;
+      for (let j = 0; j < skip.length; j++) if (skip[j] === k) continue next;
       const d = Object.setPrototypeOf(gopd(o, k), null);
       d.enumerable = true;
       define(o, k, d);
@@ -1753,15 +1784,18 @@
   define(ReadableStream.prototype, symAsync, { __proto__: null, value: ReadableStream.prototype.values, writable: true, configurable: true, enumerable: false });
 
   // ---- Transferencia: cada extremo del flujo habla con el otro por un `MessagePort` ----
-  // Los metodos del puerto se toman al usarlos la primera vez (un realm puede recibir sin haber enviado).
-  let portPost, portClose;
   const channel = () => {
-    const c = new g.MessageChannel();
-    return [c.port1, c.port2];
+    const c = new Channel(), ends = list();
+    ends[0] = apply(port1, c, []);
+    ends[1] = apply(port2, c, []);
+    return ends;
   };
-  const shut = port => apply(portClose || (portClose = g.MessagePort.prototype.close), port, []);
-  const send = (port, type, value) => {
-    apply(portPost || (portPost = g.MessagePort.prototype.postMessage), port, [{ __proto__: null, type, value }]);
+  const shut = port => apply(portClose, port, []);
+  const send = (port, type, value) => { apply(portPost, port, [{ __proto__: null, type, value }]); };
+  const listenPort = (port, message, error) => {
+    apply(setOnMessage, port, [e => { message(apply(eventData, e, [])); }]);
+    // No hay atributo `onmessageerror`: asignarlo llamaria a un setter que la pagina pusiera.
+    apply(listen, port, ['messageerror', error]);
   };
   // Si el valor no se puede clonar, el otro lado recibe el fallo.
   const sendOrFail = (port, type, value) => {
@@ -1778,13 +1812,12 @@
   const readableFromPort = port => {
     const s = createReadable(noop, () => { send(port, 'pull'); return resolved(undefined); }, reason => giveUp(port, reason), 0);
     const c = s.controller, open = () => s.state === 'readable' && !c.closeRequested;
-    port.onmessage = ({ data }) => {
+    listenPort(port, data => {
       if (data.type === 'chunk') { if (open()) c.enqueue(data.value); return; }
       if (data.type === 'close') { if (open()) c.close(); }
       else c.fail(data.value);
       shut(port);
-    };
-    port.onmessageerror = () => { c.fail(new TE('The stream chunk could not be read')); shut(port); };
+    }, () => { c.fail(new TE('The stream chunk could not be read')); shut(port); });
     return s;
   };
   const writableFromPort = port => {
@@ -1799,22 +1832,21 @@
     };
     const close = () => { send(port, 'close'); shut(port); return resolved(undefined); };
     const s = createWritable(noop, write, close, reason => giveUp(port, reason), 1, () => 1);
-    port.onmessage = ({ data }) => {
+    listenPort(port, data => {
       if (data.type === 'error') s.controller.errorIfNeeded(data.value);
       release();
-    };
-    port.onmessageerror = () => { s.controller.errorIfNeeded(new TE('The stream could not be read')); shut(port); };
+    }, () => { s.controller.errorIfNeeded(new TE('The stream could not be read')); shut(port); });
     return s;
   };
   const exportReadable = s => {
-    const [here, there] = channel();
-    handled(pipe(s, writableFromPort(here), false, false, false, undefined));
-    return there;
+    const ends = channel();
+    handled(pipe(s, writableFromPort(ends[0]), false, false, false, undefined));
+    return ends[1];
   };
   const exportWritable = s => {
-    const [here, there] = channel();
-    handled(pipe(readableFromPort(here), s, false, false, false, undefined));
-    return there;
+    const ends = channel();
+    handled(pipe(readableFromPort(ends[0]), s, false, false, false, undefined));
+    return ends[1];
   };
   // Lo que usa el clonado estructurado. Formas: 1 de lectura, 2 de escritura, 3 de transformacion.
   const transfers = {
@@ -1843,29 +1875,39 @@
   };
 
   // ---- Lo que usa el anfitrion (cuerpos de `fetch`, `Response`, `Blob`) ----
-  const readAll = async stream => {
-    const reader = acquireDefault(slots(RS, stream)), parts = [];
+  // El flujo entero. La promesa y la caja `{ v }` con la que se cumple no llegan a la pagina:
+  // selladas, ni un `then` de `Object.prototype` ni un `constructor` de `Promise.prototype` las ve.
+  const readAll = stream => {
+    const reader = acquireDefault(slots(RS, stream)), parts = list();
     let n = 0;
-    for (;;) {
-      const out = deferred();
-      readerRead(reader, { chunk: value => out.resolve({ value, done: false }), close: () => out.resolve({ done: true }), error: out.reject });
-      const x = await out.promise;
-      if (x.done) break;
-      const v = viewOf(x.value);
-      if (v === null || v.name !== 'Uint8Array') throw new TE('Response body stream chunk is not a Uint8Array');
-      parts[parts.length] = new U8(v.buffer, v.offset, v.length);
-      n += v.length;
-    }
-    releaseReader(reader);
-    const out = new U8(n);
-    let o = 0;
-    for (let i = 0; i < parts.length; i++) {
-      apply(taSet, out, [parts[i], o]);
-      o += apply(taBytes, parts[i], []);
-    }
-    return out;
+    return sealed(new P((ok, bad) => {
+      const join = () => {
+        releaseReader(reader);
+        const out = new U8(n);
+        let o = 0;
+        for (let i = 0; i < parts.length; i++) {
+          apply(taSet, out, [parts[i], o]);
+          o += apply(taBytes, parts[i], []);
+        }
+        ok({ __proto__: null, v: out });
+      };
+      const chunk = value => {
+        const v = viewOf(value);
+        if (v === null || v.name !== 'Uint8Array') { bad(new TE('Response body stream chunk is not a Uint8Array')); return; }
+        parts[parts.length] = new U8(v.buffer, v.offset, v.length);
+        n += v.length;
+        // Una microtarea por trozo: con muchos ya en cola no se anidan las llamadas.
+        upon(resolved(undefined), step);
+      };
+      const step = () => {
+        try {
+          readerRead(reader, { __proto__: null, chunk, close: () => { try { join(); } catch (e) { bad(e); } }, error: bad });
+        } catch (e) { bad(e); }
+      };
+      step();
+    }));
   };
-  let Resp = null;
+  const bodyReaders = { __proto__: null, text: resText, arrayBuffer: resArrayBuffer, json: resJson, blob: resBlob, bytes: resBytes, formData: resFormData };
   return {
     classes,
     streamTransfer: transfers,
@@ -1893,11 +1935,11 @@
     },
     tee: stream => tee(slots(RS, stream)),
     // Para Cache Storage (`read_boxed`): los bytes en una caja sin prototipo.
-    boxStream: async stream => ({ __proto__: null, v: (await readAll(stream)).buffer }),
+    boxStream: stream => sealed(upon(readAll(stream), box => ({ __proto__: null, v: apply(taBuffer, box.v, []) }))),
     consumeStream: (stream, method, headers) => {
-      Resp = Resp || g.Response;
-      const f = Resp.prototype[method];
-      return upon(readAll(stream), bytes => apply(f, new Resp(bytes, { headers }), []));
+      const f = bodyReaders[method];
+      // La del `Response` de dentro solo sirve para cumplir la que ve la pagina.
+      return upon(readAll(stream), box => sealed(apply(f, new Resp(box.v, { __proto__: null, headers }), [])));
     },
   };
 })

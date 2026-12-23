@@ -43,7 +43,31 @@ const VALUES: &[(&str, &str)] = &[
     ("TextDecoder", "TextDecoder"),
     ("TextEncoder", "TextEncoder"),
     ("FinalizationRegistry", "FinalizationRegistry"),
+    ("register", "FinalizationRegistry.prototype.register"),
+    ("reflectDefine", "Reflect.defineProperty"),
+    ("charCodeAt", "String.prototype.charCodeAt"),
+    ("slice", "String.prototype.slice"),
+    ("textDecode", "TextDecoder.prototype.decode"),
+    ("textEncode", "TextEncoder.prototype.encode"),
 ];
+
+/// Lo que se instala despues que los flujos: se toma con [`capture_late`], tambien antes de la pagina.
+const LATE: &[(&str, &str)] = &[
+    ("MessageChannel", "MessageChannel"),
+    ("portPost", "MessagePort.prototype.postMessage"),
+    ("portClose", "MessagePort.prototype.close"),
+    ("Response", "Response"),
+    ("resText", "Response.prototype.text"),
+    ("resArrayBuffer", "Response.prototype.arrayBuffer"),
+    ("resJson", "Response.prototype.json"),
+    ("resBlob", "Response.prototype.blob"),
+    ("resBytes", "Response.prototype.bytes"),
+    ("resFormData", "Response.prototype.formData"),
+];
+const LATE_GETTERS: &[(&str, &str, &str)] =
+    &[("port1", "MessageChannel.prototype", "port1"), ("port2", "MessageChannel.prototype", "port2"), ("eventData", "MessageEvent.prototype", "data")];
+/// Lo mismo, con el accesor de escritura.
+const LATE_SETTERS: &[(&str, &str, &str)] = &[("setOnMessage", "MessagePort.prototype", "onmessage")];
 
 /// Nombre, ruta del objeto y propiedad cuyo accesor de lectura se toma.
 const GETTERS: &[(&str, &str, &str)] = &[
@@ -57,6 +81,9 @@ const GETTERS: &[(&str, &str, &str)] = &[
     ("ctlSignal", "AbortController.prototype", "signal"),
     ("sigAborted", "AbortSignal.prototype", "aborted"),
     ("sigReason", "AbortSignal.prototype", "reason"),
+    ("decoderEncoding", "TextDecoder.prototype", "encoding"),
+    ("decoderFatal", "TextDecoder.prototype", "fatal"),
+    ("decoderIgnoreBom", "TextDecoder.prototype", "ignoreBOM"),
 ];
 
 const VIEWS: [&str; 13] = [
@@ -83,22 +110,39 @@ fn path(cx: &cx::Cx, rt: &mut Runtime, path: &str) -> cx::Res<Value> {
     Ok(v)
 }
 
-/// El objeto de primitivas que recibe la factoria de `streams.js`.
-pub(crate) fn capture(cx: &cx::Cx, rt: &mut Runtime) -> cx::Res<Value> {
-    let out = rt.object();
-    let keep = rt.root(out);
-    for (name, from) in VALUES {
+/// Nombre, objeto y propiedad de cada accesor, y si se toma su `get` o su `set`.
+type Accessors<'a> = (&'a [(&'a str, &'a str, &'a str)], &'a str);
+
+/// Pone en `out` los valores de `values` y los accesores de `accessors`.
+fn take(cx: &cx::Cx, rt: &mut Runtime, out: Value, values: &[(&str, &str)], accessors: &[Accessors]) -> cx::Res<()> {
+    for (name, from) in values {
         let v = path(cx, rt, from)?;
         bind::define(cx, rt, out, name, v)?;
     }
     let gopd = path(cx, rt, "Object.getOwnPropertyDescriptor")?;
-    for (name, from, property) in GETTERS {
-        let object = path(cx, rt, from)?;
-        let property = rt.string(property).map_err(|e| cx.jerr(e))?;
-        let descriptor = bind::call(cx, rt, gopd, Value::UNDEFINED, &[object, property])?;
-        let v = bind::get(cx, rt, descriptor, "get")?;
-        bind::define(cx, rt, out, name, v)?;
+    for (list, kind) in accessors {
+        for (name, from, property) in *list {
+            let object = path(cx, rt, from)?;
+            let property = rt.string(property).map_err(|e| cx.jerr(e))?;
+            let descriptor = bind::call(cx, rt, gopd, Value::UNDEFINED, &[object, property])?;
+            let v = bind::get(cx, rt, descriptor, kind)?;
+            bind::define(cx, rt, out, name, v)?;
+        }
     }
+    Ok(())
+}
+
+/// Anade al objeto de [`capture`] lo que se instala despues de los flujos.
+pub(crate) fn capture_late(cx: &cx::Cx, rt: &mut Runtime, out: Value) -> cx::Res<()> {
+    take(cx, rt, out, LATE, &[(LATE_GETTERS, "get"), (LATE_SETTERS, "set")])
+}
+
+/// El objeto de primitivas que recibe la factoria de `streams.js`.
+pub(crate) fn capture(cx: &cx::Cx, rt: &mut Runtime) -> cx::Res<Value> {
+    let out = rt.object();
+    let keep = rt.root(out);
+    take(cx, rt, out, VALUES, &[(GETTERS, "get")])?;
+    let gopd = path(cx, rt, "Object.getOwnPropertyDescriptor")?;
     // El accesor de `Symbol.toStringTag` de las vistas: su clave es un simbolo.
     let (proto, tag) = (path(cx, rt, "Uint8Array.prototype.__proto__")?, path(cx, rt, "Symbol.toStringTag")?);
     let descriptor = bind::call(cx, rt, gopd, Value::UNDEFINED, &[proto, tag])?;

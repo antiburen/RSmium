@@ -2,3 +2,4 @@
 const MAX_CODECS: usize
 const MAX_CODEC_BYTES: usize
 fn install(cx: &Rc<cx::Cx>, rt: &mut Runtime) -> cx::Res<()>
+fn install_late(cx: &Rc<cx::Cx>, rt: &mut Runtime) -> cx::Res<()>
