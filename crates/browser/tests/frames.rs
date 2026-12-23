@@ -994,6 +994,68 @@ fn csp_sandbox_rules_the_tab_document_and_its_popups() {
     assert!(p.violations.is_empty(), "{:?}", p.violations);
 }
 
+/// El clic en un marco en blanco llega a su documento, y desde el se abren ventanas como desde la
+/// pagina: un gesto, una ventana, con el origen y el aislamiento (CSP) de la pagina; con
+/// `noopener`, sin `opener`.
+#[test]
+fn a_clicked_blank_frame_opens_popups_as_its_page() {
+    let a = Site::start("127.0.0.1");
+    a.page(
+        "/emergente",
+        "<!DOCTYPE html><title>espera</title><script>if (opener) { opener.postMessage('con', '*'); } else document.title = 'sin opener';</script>",
+    );
+    let body = "<!DOCTYPE html><title>espera</title><body style='margin:0'><iframe style='display:block;border:0;width:200px;height:100px'></iframe><script>
+        const w = document.querySelector('iframe').contentWindow;
+        w.document.body.style.margin = '0';
+        w.document.body.innerHTML = '<div style=\"width:100px;height:100px;background:red\"></div>';
+        w.document.addEventListener('click', e => {
+            w.open('/emergente', '_blank', e.clientX > 100 ? 'noopener' : '');
+            w.open('/emergente?otra');
+            open('/emergente?de-la-pagina');
+        });
+        addEventListener('message', e => document.title = 'mensaje ' + e.data + ' ' + e.origin);
+        </script>";
+    a.page("/", body);
+    a.page_with("/aislada", "Content-Security-Policy: sandbox allow-scripts allow-same-origin allow-popups\r\n", body);
+    let windows = |s: &Seen| {
+        let one = |e: &PageEvent| match e {
+            PageEvent::Window { window, nav, .. } => Some((*window, nav.clone().unwrap())),
+            _ => None,
+        };
+        s.events.iter().filter_map(one).collect::<Vec<_>>()
+    };
+    let blocked = |s: &Seen| s.events.iter().filter(|e| matches!(e, PageEvent::PopupBlocked { .. })).count();
+    for (path, isolated) in [("/", false), ("/aislada", true)] {
+        let net = net();
+        let mut p = processes("engine_child_entry", vec![]);
+        let mut seen = Seen::default();
+        // En una pestana: sin ella no hay ventana que abra otras.
+        let page = load_in_tab(&mut p, &net, &a.url(path), 1);
+        wait_pixel(&mut p, &mut seen, page, 10, 10, RED);
+        for (tab, x) in [(1u64, 20), (2, 150)] {
+            seen.events.clear();
+            seen.titles.clear();
+            click(&mut p, page, x, 20);
+            let all = |_: &Processes, s: &Seen| windows(s).len() + blocked(s) >= 3;
+            assert!(pump(&mut p, &mut seen, Duration::from_secs(40), all), "{:?} {:#?}", seen.events, p.console(page));
+            let opened = windows(&seen);
+            assert_eq!((opened.len(), blocked(&seen)), (1, 2), "{:?}", seen.events);
+            let (window, nav) = opened[0].clone();
+            assert_eq!((nav.url.as_str(), nav.initiator.serialize()), (a.url("/emergente").as_str(), a.base.clone()));
+            assert_eq!((nav.referrer.as_str(), nav.sandbox != 0), (a.url(path).as_str(), isolated));
+            // La aislada no puede cargarse aqui sin que la aplicacion le ponga su aislamiento.
+            if isolated {
+                continue;
+            }
+            p.bind_window(window, tab + 1);
+            load_in_tab(&mut p, &net, nav.url.as_str(), tab + 1);
+            let want = if x < 100 { format!("mensaje con {}", a.base) } else { "sin opener".to_string() };
+            wait_title(&mut p, &mut seen, &want);
+        }
+        assert!(p.violations.is_empty(), "{:?}", p.violations);
+    }
+}
+
 /// Marcos del mismo sitio en el mismo proceso; navegar dentro de un marco, por nombre y
 /// quitarlo del documento.
 #[test]

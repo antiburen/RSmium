@@ -18,9 +18,21 @@ blanco al `history` de la página para navegar.
 
 Ese documento tiene estilo y geometría propios y **se ve** en el hueco de su elemento (recortado a la caja de contenido, con sus
 esquinas, transformaciones, opacidad y filtros; transparente salvo fondo propio o un `color-scheme` distinto, como en Chrome;
-también uno dentro de otro). **Todavía no recibe entrada**: ni ratón, ni foco, ni teclado. Tampoco se ven sus imágenes ni el
+también uno dentro de otro). Tampoco se ven sus imágenes ni el
 contenido de sus `<link>`, no carga fuentes web ni se desplaza con la rueda. Al cambiar el `src` del marco desaparece en el acto
 (Chrome deja lo anterior hasta que llega el documento nuevo). Los marcos vacíos u ocultos no tienen vista.
+
+**Recibe el ratón**: mover, pulsar, soltar, `click` y menú contextual van a su documento con sus coordenadas, con `:hover`,
+`:active`, cursor y `mouseover/out/enter/leave` en cada documento al cruzar el borde; la página ve el puntero sobre el
+`<iframe>` y nada más. El gesto del usuario es de toda la familia (la página y sus documentos en blanco) y consumirlo lo
+consume en todos: una pulsación, una ventana. **Todavía no**: la rueda (la atiende la página), su scroll y sus barras, el
+arrastre fuera del hueco, navegar con sus enlaces y formularios, el foco, el teclado, los controles de formulario, la
+selección y la edición. En estos documentos no actúa el autorrelleno ni se guarda el texto de sus formularios.
+
+`window.open` desde él sale por la página (su origen, su CSP, su `referrerPolicy` y su gesto). Con `sandbox` en el elemento
+necesita `allow-popups` y `allow-popups-to-escape-sandbox`, como un marco cargado, y además las ventanas emergentes de quien
+lo contiene. Diferencias con Chrome: el `opener` de la ventana es la página, no el marco; la ventana no llega a él con
+`postMessage`, ni él a ella (`close()` y `focus()` sí).
 
 En ese documento en blanco funcionan `document.open()`, `write()` y `close()`: se vacía (con sus oyentes), lo escrito se analiza
 y sus scripts corren en el acto en la ventana del marco (los externos los pide la página), y al cerrar llegan en el acto `load`
@@ -112,8 +124,9 @@ No soportado o pendiente:
   como en Chrome. `window.close()` sí mira el `sandbox` de quien llama (`closed` no cambia hasta que se cierra), pero
   `parent.emergente.close()` desde un marco aislado no. `javascript:` no actúa en un documento del mismo
   origen que ya cargó. Navegar un marco `loading=lazy` que aún no empezó a cargar no hace nada.
-- El documento inicial en blanco no se pinta, ni siquiera lo que se escribe en él (lo que se ve es un `about:blank` vacío
-  aparte), no tiene layout (la geometría da ceros), no crea workers y `requestAnimationFrame` no avanza en él. De la red
+- Un `Event` creado con el constructor de una ventana no se puede despachar en un nodo de un documento en blanco ni al revés
+  (`dispatchEvent` lanza `TypeError`; en Chrome funciona).
+- El documento inicial en blanco no crea workers y `requestAnimationFrame` no avanza en él. De la red
   descarga sus scripts, sus imágenes y sus hojas, con la CSP heredada (de una imagen, `src` o el primero de `srcset`, sin
   `sizes` ni `<picture>`; las hojas dan `load` pero no se aplican; sin fuentes ni medios). Salen como las de
   la página (los mismos esquemas), por turnos: como mucho 64 en vuelo, sin dejar detrás las de la página ni retrasar su

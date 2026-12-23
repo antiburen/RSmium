@@ -568,6 +568,7 @@ host: Host: fn idb_send(&mut self, ctx: u32, data: Vec<u8>)
 host: Host: fn image_bitmap(&mut self, doc: &Document, node: NodeId) -> Option<crate::ImageSource>
 host: Host: fn image_changed(&mut self, doc: &Document, node: NodeId, forced: bool)
 host: Host: fn image_state(&mut self, doc: &Document, node: NodeId) -> ImageState
+host: Host: fn input_frame(&mut self, open: Option<&Document>) -> Option<u32>
 host: Host: fn interaction_state(&self, node: NodeId) -> rsm_css::StateFlags
 host: Host: fn intersection(&mut self, doc: &Document, target: NodeId, root: Option<NodeId>, margin: RootMargin) -> Option<Intersection>
 host: Host: fn media_action(&mut self, doc: &Document, node: NodeId, action: MediaAction) -> bool

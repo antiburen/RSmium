@@ -158,12 +158,14 @@ pub fn transient_activation(cx: &Cx) -> bool {
     pg.user_activation || pg.last_activation.is_some_and(|t| t.elapsed() < ACTIVATION_EXPIRY)
 }
 
-/// Consume la activacion transitoria (`window.open`): la persistente sigue.
+/// Consume la activacion transitoria (`window.open`) de toda la familia (ver `blank::family`): un
+/// gesto no vale una vez por documento. La persistente sigue.
 #[doc(hidden)] // interno de rsm-webapi
 pub fn consume_activation(cx: &Cx) {
-    let mut pg = cx.page.borrow_mut();
-    pg.user_activation = false;
-    pg.last_activation = None;
+    for c in crate::blank::family(cx) {
+        let mut pg = c.page.borrow_mut();
+        (pg.user_activation, pg.last_activation) = (false, None);
+    }
 }
 
 /// URL del documento.

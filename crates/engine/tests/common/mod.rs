@@ -59,6 +59,7 @@ pub struct Fake {
     pub links: Vec<Option<String>>,
     pub navigations: Vec<NavigationRequest>,
     pub menus: Vec<ContextMenu>,
+    pub window_ops: Vec<WindowOp>,
     pub states: Vec<LoadState>,
     pub finds: Vec<(u32, u32, u32)>,
     pub warnings: Vec<String>,
@@ -241,6 +242,9 @@ impl Host for Fake {
     }
     fn navigate(&mut self, req: NavigationRequest) {
         self.navigations.push(req);
+    }
+    fn window_op(&mut self, op: WindowOp, _: Option<ReferrerPolicy>) {
+        self.window_ops.push(op);
     }
     fn context_menu(&mut self, menu: ContextMenu) {
         self.menus.push(menu);

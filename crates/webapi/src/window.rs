@@ -102,7 +102,11 @@ pub struct Window {
     /// `Atomics.waitAsync` mas proxima.
     seen: (u64, usize),
     waits: Option<f64>,
+    /// El documento en blanco al que va la entrada (ver `aim`).
+    aim: Option<(Rc<Cx>, rsm_js::RealmId)>,
 }
+
+mod aim;
 
 impl Drop for Window {
     fn drop(&mut self) {
@@ -169,7 +173,7 @@ impl Window {
     }
 
     fn around(rt: Slot, cx: Rc<Cx>, o: &WindowOptions) -> Window {
-        Window { rt, cx, task_limit: o.task_time_limit, budget: o.task_time_limit, heap: o.limits.heap_bytes, seen: (0, 0), waits: None }
+        Window { rt, cx, task_limit: o.task_time_limit, budget: o.task_time_limit, heap: o.limits.heap_bytes, seen: (0, 0), waits: None, aim: None }
     }
 
     /// Quita lo que esta ventana no puede ofrecer.
@@ -1453,13 +1457,16 @@ impl Window {
     /// `setPointerCapture`, con sus avisos, y dice que elemento la tiene. Con `release` la suelta,
     /// como toca tras `pointerup`.
     pub fn pointer_capture(&mut self, event: crate::TrustedEvent, release: bool) -> Option<NodeId> {
-        self.run(move |cx, rt| rsm_webapi_dom::pointer::process(cx, rt, &event, release).ok().flatten()).flatten()
+        self.run_aimed(None, move |cx, rt| rsm_webapi_dom::pointer::process(cx, rt, &event, release).ok().flatten()).flatten()
     }
     /// Como [`Window::dispatch_event`], con los ms que el evento espero antes de llegar aqui
     /// (Event Timing los cuenta como retraso de entrada).
     pub fn dispatch_queued(&mut self, target: Option<NodeId>, event: crate::TrustedEvent, queued: f64) -> bool {
-        self.run(move |cx, rt| {
-            let timing = input_timing(&event).and_then(|(ty, cancelable)| {
+        // Event Timing solo en la ventana: sus entradas esperan a que se pinte, y eso solo se le dice
+        // a ella.
+        let timed = self.aim.is_none();
+        self.run_aimed(true, move |cx, rt| {
+            let timing = input_timing(&event).filter(|_| timed).and_then(|(ty, cancelable)| {
                 let entry = rsm_webapi_perf::input::dispatching(cx, rt, ty, queued).ok()??;
                 Some((entry, cancelable))
             });

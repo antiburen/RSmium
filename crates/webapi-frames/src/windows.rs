@@ -35,7 +35,33 @@ pub(crate) struct WindowsState {
 }
 
 pub(crate) fn is_closed(cx: &Cx, r: &WindowRef) -> bool {
-    with(cx, |s| s.windows.closed.contains(r))
+    with(cx, |s| s.windows.closed.contains(r)) || matches!(r, WindowRef::Popup(_)) && with(&owner(cx), |s| s.windows.closed.contains(r))
+}
+
+pub(crate) fn block_popups(cx: &Cx) {
+    with(cx, |s| s.windows.popups_blocked = true);
+}
+
+/// La ventana por la que sale lo de `cx`: ella o, en un documento en blanco, la que contiene a
+/// todos los de su familia. Sus claves de ventanas emergentes son las que conoce el navegador.
+fn owner(cx: &Cx) -> Rc<Cx> {
+    let mut top = cx.self_rc();
+    while let Some((p, _)) = rsm_webapi_core::blank::up(&top) {
+        top = p;
+    }
+    top
+}
+
+/// Ni ella ni ninguna de las que la contienen tiene las ventanas emergentes bloqueadas.
+fn popups_allowed(cx: &Cx) -> bool {
+    let mut at = Some(cx.self_rc());
+    while let Some(c) = at {
+        if with(&c, |s| s.windows.popups_blocked) {
+            return false;
+        }
+        at = rsm_webapi_core::blank::up(&c).map(|p| p.0);
+    }
+    true
 }
 
 fn mark_closed(cx: &Cx, r: WindowRef) {
@@ -234,21 +260,22 @@ pub fn open(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
             return Ok(Value::NULL);
         }
     };
-    if with(cx, |s| s.windows.popups_blocked) {
+    if !popups_allowed(cx) {
         cx.console(ConsoleLevel::Warn, "Blocked opening a window: the document is sandboxed without 'allow-popups'.");
         return Ok(Value::NULL);
     }
     let (noopener, noreferrer, features) = parse_features(&features);
     let noopener = noopener || noreferrer;
     let name: String = if lower == "_blank" { String::new() } else { target.chars().take(256).collect() };
-    let known = with(cx, |s| {
+    let owner = owner(cx);
+    let known = with(&owner, |s| {
         let w = &s.windows;
         let same = |o: &&(u32, String)| o.1 == name && !w.closed.contains(&WindowRef::Popup(o.0));
         w.opened.iter().filter(|_| !noopener && !name.is_empty()).find(same).map(|o| o.0)
     });
-    let gesture = with(cx, |s| s.windows.unblocked) || rsm_webapi_core::page::transient_activation(cx);
+    let gesture = with(&owner, |s| s.windows.unblocked) || rsm_webapi_core::page::transient_activation(cx);
     let key = known.unwrap_or_else(|| {
-        with(cx, |s| {
+        with(&owner, |s| {
             s.windows.next_key = s.windows.next_key.wrapping_add(1);
             s.windows.next_key
         })
@@ -265,7 +292,7 @@ pub fn open(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         return Ok(Value::NULL);
     }
     if known.is_none() {
-        with(cx, |s| {
+        with(&owner, |s| {
             let opened = &mut s.windows.opened;
             if opened.len() >= REMEMBERED {
                 opened.remove(0);

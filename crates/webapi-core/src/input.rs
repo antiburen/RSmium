@@ -138,10 +138,13 @@ pub fn dispatch_trusted(cx: &Cx, rt: &mut Runtime, target: Option<NodeId>, ev: &
         || matches!(ev, TrustedEvent::Mouse { kind, .. } | TrustedEvent::Pointer { kind, .. } if matches!(kind.as_str(), "mousedown" | "pointerdown" | "click" | "pointerup" | "mouseup"));
     let prev = cx.page.borrow().user_activation;
     if user {
-        let mut pg = cx.page.borrow_mut();
-        pg.user_activation = true;
-        pg.last_activation = Some(std::time::Instant::now());
-        pg.has_been_active = true;
+        // El gesto es de toda la familia: la pagina y sus documentos en blanco.
+        let now = Some(std::time::Instant::now());
+        for c in crate::blank::family(cx) {
+            let mut pg = c.page.borrow_mut();
+            (pg.last_activation, pg.has_been_active) = (now, true);
+        }
+        cx.page.borrow_mut().user_activation = true;
     }
     let (class, ty, bubbles, cancelable) = match ev {
         TrustedEvent::Mouse { kind, .. } => {

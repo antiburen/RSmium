@@ -1616,6 +1616,13 @@ pub trait Host {
     /// Cambio algo en un documento en blanco de un marco (o en uno de dentro): puede haber que
     /// pintarlo.
     fn frame_content_changed(&mut self) {}
+    /// En un documento en blanco: su numero ([`FrameStep::document`]). Con `open`, su arbol, le
+    /// hace antes la vista si no la tiene: la entrada la necesita aunque no dibuje nada. `None` si
+    /// no es un documento en blanco o no la puede tener.
+    fn input_frame(&mut self, open: Option<&Document>) -> Option<u32> {
+        let _ = open;
+        None
+    }
     /// Llama a `f` con la vista del documento en blanco al final de `chain`, si la hay.
     fn frame_view(&mut self, chain: &[FrameStep], f: &mut dyn FnMut(&mut dyn FrameView)) {
         let _ = (chain, f);

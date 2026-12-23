@@ -91,6 +91,7 @@ impl Doc {
             script_options: script,
             frames: Default::default(),
             peer: None,
+            levels: Vec::new(),
             csp,
             csp_report_only,
             csp_policies,
