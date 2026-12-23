@@ -1537,6 +1537,7 @@ impl Processes {
     }
 
     pub fn input(&mut self, page: PageId, mut event: InputEvent) {
+        event.fit();
         if let InputEvent::Key { key, pressed: true, mods, .. } = event
             && self.system_media_keys
             && (0xB0..=0xB3).contains(&key)

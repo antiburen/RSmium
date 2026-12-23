@@ -520,6 +520,22 @@ fn check_timing(t: &ResourceTiming) -> Result<(), DecodeError> {
     max_len(&t.next_hop_protocol, 16, "protocolo")
 }
 
+impl InputEvent {
+    /// Deja el texto y el cursor de una composicion como los admite el renderer: el sistema puede dar
+    /// uno mas largo, o un cursor en medio de un caracter.
+    pub fn fit(&mut self) {
+        let cut = |text: &mut String| text.truncate(text.floor_char_boundary(limits::MAX_INPUT_TEXT));
+        match self {
+            InputEvent::Text { text } | InputEvent::ImeCommit { text } => cut(text),
+            InputEvent::ImePreedit { text, cursor } => {
+                cut(text);
+                *cursor = cursor.map(|c| text.floor_char_boundary(c as usize) as u32);
+            }
+            _ => {}
+        }
+    }
+}
+
 fn check_input(e: &InputEvent) -> Result<(), DecodeError> {
     match e {
         InputEvent::Text { text } | InputEvent::ImeCommit { text } => max_len(text, limits::MAX_INPUT_TEXT, "texto"),
