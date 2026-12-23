@@ -1272,7 +1272,11 @@ fn hostile_main() -> ! {
             let get = |(page, doc): (u32, u64), request: u32| {
                 send(&fetch(page, doc, request, &held, vec![]));
             };
-            (1..=4).for_each(|i| get(docs[0], i));
+            // Una pagina no pasa de la mitad de los hilos de red: los 4 se ocupan entre dos.
+            for i in 1..=2 {
+                get(docs[0], i);
+                get(docs[1], i);
+            }
             for &(page, doc) in &docs[..2] {
                 for request in 100..100 + FLOOD {
                     get((page, doc), request);
@@ -2806,7 +2810,8 @@ fn a_page_cannot_mix_profiles() {
 
 /// Pedir y cancelar sin parar no crea hilos sin limite: cada peticion cuenta en los de su pagina y
 /// en los de su renderer hasta que su hilo acaba, tambien cancelada; al acabar, se puede volver a
-/// pedir. Los 4 hilos de red de la prueba se quedan con peticiones que el servidor no contesta, asi
+/// pedir. Los 4 hilos de red de la prueba se quedan con peticiones (dos de cada una de las dos
+/// primeras paginas) que el servidor no contesta, asi
 /// que ninguna cancelada acaba hasta que las suelta (NORMAS, regla 9).
 #[test]
 fn cancelled_fetches_count_until_their_threads_end() {
@@ -2864,15 +2869,15 @@ fn cancelled_fetches_count_until_their_threads_end() {
         }
     };
     let (page, renderer) = (MAX_FETCH_THREADS_PER_PAGE as u32, MAX_FETCH_THREADS_PER_RENDERER as u32);
-    // La primera llega a su tope con las 4 colgadas; la segunda, al del renderer; la tercera ya no
-    // tiene sitio.
-    let want = [FLOOD - (page - 4), FLOOD - (renderer - page), 1];
+    // La primera llega a su tope con sus 2 colgadas; la segunda, con las suyas, al del renderer; la
+    // tercera ya no tiene sitio.
+    let want = [FLOOD - (page - 2), FLOOD - (renderer - page - 2), 1];
     let refused = said(&mut p, "rechazadas");
     assert!(refused.contains(&format!("rechazadas {want:?}")), "{refused}");
     let both = (MAX_FETCH_THREADS_PER_PAGE, MAX_FETCH_THREADS_PER_RENDERER);
     assert_eq!(p.fetch_threads(pages[0]), both);
     assert_eq!(p.fetch_threads(pages[2]), (0, MAX_FETCH_THREADS_PER_RENDERER));
-    assert_eq!(p.page_fetches(pages[0]), 4, "las canceladas ya no estan en curso");
+    assert_eq!(p.page_fetches(pages[0]), 2, "las canceladas ya no estan en curso");
     open.store(true, Ordering::SeqCst);
     let end = Instant::now() + Duration::from_secs(300);
     while p.fetch_threads(pages[0]).1 > 0 {
