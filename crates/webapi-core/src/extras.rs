@@ -11,6 +11,7 @@ use crate::cx::{Cx, Res};
 use crate::events::{self, Tgt};
 use crate::host::{Destination, FetchRequest};
 use crate::obj::ObjData;
+use rsm_dom::NodeId;
 use rsm_js::{CallInfo, HostResult, Runtime, Value};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
