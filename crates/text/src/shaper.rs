@@ -239,10 +239,10 @@ impl TextShaper {
         self.db.match_families_for(&style.families, &style.query, style.lang.as_deref()).or_else(|| self.default_face(style))
     }
 
-    /// La cara de cuando no esta ninguna de las familias pedidas: la «serif» del idioma.
+    /// La cara de cuando no esta ninguna de las familias pedidas: la de por defecto del idioma.
     fn default_face(&self, style: &TextStyle) -> Option<u32> {
-        let serif = self.db.match_families_for(&[FamilyName::Serif], &style.query, style.lang.as_deref());
-        serif.or_else(|| self.db.default_face(&style.query))
+        let standard = self.db.match_families_for(&[FamilyName::Standard], &style.query, style.lang.as_deref());
+        standard.or_else(|| self.db.default_face(&style.query))
     }
 
     /// Metricas de la fuente principal.

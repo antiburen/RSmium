@@ -908,6 +908,70 @@ fn stylesheets_for_other_media_load_and_switch() {
     assert_eq!(t.logs(), ["b"]);
 }
 
+/// Que retrasa `load`, medido contra Chrome en loopback: cada caso pide algo que no llega nunca, y
+/// el documento queda en `interactive` si la carga lo espera.
+#[test]
+fn what_delays_the_window_load() {
+    const FAR: &str = "<div style='height:20000px'></div>";
+    const FONT: &str = "<style>@font-face{font-family:F;src:url(a.woff2)}p{font-family:F}</style>";
+    let waits = [
+        "<img src=a.png>",
+        "<script async src=a.js></script>",
+        "<script defer src=a.js></script>",
+        "<script>var s = document.createElement('script'); s.src = 'a.js'; document.head.append(s)</script>",
+        "<script type=module src=a.mjs></script>",
+        "<iframe src=a.html></iframe>",
+        "<link rel=stylesheet href=a.css>",
+        "<link rel=stylesheet media=print href=a.css>",
+        "<style>@import 'a.css';</style>",
+        "<script>new Image().src = 'a.png'</script>",
+        "<svg><image width=10 height=10 href=a.png></image></svg>",
+        "<object data=a.png type=image/png></object>",
+        "<input type=image src=a.png>",
+        "<video poster=a.png></video>",
+        // Lo que se pide al maquetar lo que se ve.
+        "<style>@font-face{font-family:F;src:url(a.woff2)}p{font-family:F}</style><p>texto</p>",
+        "<style>div{width:9px;height:9px;background:url(a.png)}</style><div></div>",
+    ];
+    let does_not_wait = [
+        "<link rel=preload as=script href=a.js>",
+        "<link rel=preload as=style href=a.css>",
+        "<link rel=preload as=image href=a.png>",
+        "<link rel=preload as=font crossorigin href=a.woff2>",
+        "<link rel=preload as=fetch href=a.txt>",
+        "<link rel=prefetch href=a.js>",
+        "<link rel=modulepreload href=a.mjs>",
+        "<link rel=icon href=a.png>",
+        &format!("{FONT}<div>texto</div>"),
+        &format!("{FONT}<p style='display:none'>texto</p>"),
+        "<style>div{display:none;background:url(a.png)}</style><div></div>",
+        &format!("{FAR}<img loading=lazy src=a.png>"),
+        &format!("{FAR}<iframe loading=lazy src=a.html></iframe>"),
+        "<img loading=lazy width=20 height=20 src=a.png>",
+        "<link rel=stylesheet disabled href=a.css>",
+        "<script>fetch('a.txt')</script>",
+        "<script>var x = new XMLHttpRequest(); x.open('GET', 'a.txt'); x.send()</script>",
+        "<script>navigator.sendBeacon('a.txt', 'x')</script>",
+        "<script>import('./a.mjs')</script>",
+        "<video preload=none src=a.mp4></video>",
+        "<video><track default src=a.vtt></video>",
+    ];
+    let state = |markup: &str| {
+        let mut t = Test::scripted();
+        for name in ["a.js", "a.mjs", "a.css", "a.png", "a.woff2", "a.html", "a.txt", "a.mp4", "a.vtt"] {
+            t.host.stalled.push(format!("https://example.test/dir/{name}"));
+        }
+        t.load_pending(&format!("<!DOCTYPE html><body>{markup}"));
+        t.js("document.readyState")
+    };
+    for markup in waits {
+        assert_eq!(state(markup), "interactive", "{markup}");
+    }
+    for markup in does_not_wait {
+        assert_eq!(state(markup), "complete", "{markup}");
+    }
+}
+
 /// Poner a un `<link>` el valor que ya tiene no vuelve a pedirlo ni a avisar con `load`: la receta
 /// `rel=preload onload="this.rel='stylesheet'"` avisa dos veces (la precarga y la hoja) y para.
 #[test]

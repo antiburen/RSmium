@@ -385,7 +385,7 @@ pub(crate) struct View {
     /// Veces que se leyo de nuevo la hoja de un `<style>` que cambio un script.
     pub style_installs: u64,
     /// Ya hubo una pasada completa: los avisos del DOM sirven de algo.
-    laid_out: bool,
+    pub(crate) laid_out: bool,
     check_fonts: bool,
     /// Caras creadas con `new FontFace(...)`; `true` si estan en `document.fonts`.
     script_faces: Vec<(Rc<rsm_css::FontFaceRule>, bool)>,

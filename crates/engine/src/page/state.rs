@@ -24,8 +24,9 @@ impl Doc {
 
     /// Recursos de los que depende que la carga se de por terminada.
     pub(crate) fn busy(&self) -> bool {
-        // Un `fetch` de la pagina (una espera larga, por ejemplo) no retrasa `load`.
-        let waiting = |f: &Fetch| !matches!(f, Fetch::Script(_, false, _));
+        // Como en Chrome, ni un `fetch` de la pagina (una espera larga, por ejemplo), ni una precarga
+        // (`rel=preload`: quien la use pide lo suyo), ni el icono retrasan `load`.
+        let waiting = |f: &Fetch| !matches!(f, Fetch::Script(_, false, _) | Fetch::Preload(_) | Fetch::Icon);
         // Los `load` de imagenes y hojas que faltan por avisar van antes que el de la ventana.
         self.fetches.values().any(waiting)
             || self.queue.iter().any(|q| waiting(&q.1))
@@ -38,7 +39,13 @@ impl Doc {
     }
 
     pub(crate) fn report(&mut self, host: &mut dyn Host) {
-        let done = self.parsed && !self.busy();
+        let mut done = self.parsed && !self.busy();
+        // Como en Chrome, las fuentes y las imagenes de fondo de lo que se ve retrasan `load`: se
+        // piden al maquetar, asi que se maqueta antes de dar la primera carga por terminada.
+        if done && !self.failed && !self.view.laid_out {
+            self.prepare(host, self.now());
+            done = !self.busy();
+        }
         let state = if self.failed && self.parsed {
             LoadState::Failed
         } else if done {

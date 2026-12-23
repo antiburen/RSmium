@@ -1,6 +1,6 @@
 //! Puente con `rsm-text`: estilos de fuente resueltos y metricas como las usa Chrome.
 
-use rsm_css::values::{FontFamily, FontKerning, FontOpticalSizing, FontStyle as CssFontStyle, FontVariantCaps, GenericFamily, Spacing};
+use rsm_css::values::{FontFamily, FontKerning, FontOpticalSizing, FontStyle as CssFontStyle, FontVariantCaps, GenericFamily, Locale, Spacing};
 use rsm_css::{Font as CssFont, FontMetrics, FontMetricsProvider};
 use rsm_text::{FamilyName, Font, FontQuery, FontStyle, Synthesis, Tag, TextShaper, TextStyle};
 use std::collections::HashMap;
@@ -126,6 +126,7 @@ fn family(f: &FontFamily) -> FamilyName {
     match f {
         FontFamily::Named(n) => FamilyName::Named(n.to_string()),
         FontFamily::Generic(g) => match g {
+            G::Standard => FamilyName::Standard,
             G::Serif => FamilyName::Serif,
             G::SansSerif => FamilyName::SansSerif,
             G::Monospace => FamilyName::Monospace,
@@ -186,7 +187,11 @@ pub fn text_style(f: &CssFont, lang: Option<&str>) -> TextStyle {
             .collect(),
         letter_spacing: letter,
         word_spacing: f.word_spacing.resolve(0.0, size),
-        lang: lang.map(str::to_string),
+        // El del elemento (`lang`) antes que el del documento.
+        lang: match &f.webkit_locale {
+            Locale::Lang(l) => Some(l.to_string()),
+            Locale::Auto => lang.map(str::to_string),
+        },
     }
 }
 

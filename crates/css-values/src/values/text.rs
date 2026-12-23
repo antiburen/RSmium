@@ -14,7 +14,7 @@ pub enum FontFamily {
 }
 
 super::keywords::keywords! {
-    GenericFamily { Serif = "serif", SansSerif = "sans-serif", Monospace = "monospace",
+    GenericFamily { Standard = "-webkit-standard", Serif = "serif", SansSerif = "sans-serif", Monospace = "monospace",
         Cursive = "cursive", Fantasy = "fantasy", SystemUi = "system-ui", UiSerif = "ui-serif",
         UiSansSerif = "ui-sans-serif",
         UiMonospace = "ui-monospace", UiRounded = "ui-rounded", Math = "math",
@@ -56,6 +56,8 @@ impl CssValue for FontFamily {
     fn write(&self, out: &mut String) {
         match self {
             Self::Named(n) => write_string(n, out),
+            // La de por defecto, que no es `serif`: Chrome la nombra asi en el valor calculado.
+            Self::Generic(GenericFamily::Standard) => out.push_str("\"Times New Roman\""),
             Self::Generic(g) => out.push_str(g.as_str()),
         }
     }
@@ -544,6 +546,29 @@ impl CssValue for ListStyleType {
             Self::None => out.push_str("none"),
             Self::Named(i) => i.write(out),
             Self::Text(s) => write_string(s, out),
+        }
+    }
+}
+
+/// `-webkit-locale`: el idioma del elemento, que pone el atributo `lang` y con el que se eligen
+/// las fuentes de las genericas y de los ideogramas.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Locale {
+    Auto,
+    Lang(Rc<str>),
+}
+
+impl CssValue for Locale {
+    fn parse(p: &mut Parser, _: &Ctx) -> Option<Self> {
+        if p.keyword("auto") {
+            return Some(Self::Auto);
+        }
+        p.string().map(|s| Self::Lang(s.into()))
+    }
+    fn write(&self, out: &mut String) {
+        match self {
+            Self::Auto => out.push_str("auto"),
+            Self::Lang(l) => write_string(l, out),
         }
     }
 }

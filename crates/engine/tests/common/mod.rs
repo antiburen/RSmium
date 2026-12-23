@@ -48,6 +48,8 @@ pub struct Fake {
     /// Cabeceras de mas de la respuesta de una URL.
     pub resource_headers: std::collections::HashMap<String, Vec<(String, String)>>,
     pub cancelled: Vec<RequestId>,
+    /// URL que se piden y no se contestan nunca.
+    pub stalled: Vec<String>,
     /// Origenes de `preconnect` y `dns-prefetch`: (origen, solo DNS, sin credenciales).
     pub preconnects: Vec<(String, bool, bool)>,
     pub titles: Vec<String>,
@@ -568,6 +570,22 @@ impl Test {
     }
 
     pub fn load_as(&mut self, url: &str, content_type: &str, body: &[u8]) -> &mut Self {
+        self.send_document(url, content_type, body);
+        self.settle()
+    }
+
+    /// Como `load`, sin esperar a que la carga termine: para la que depende de algo que no llega.
+    pub fn load_pending(&mut self, html: &str) -> &mut Self {
+        self.send_document("https://example.test/dir/page.html", "text/html; charset=utf-8", html.as_bytes());
+        for _ in 0..8 {
+            self.serve();
+            self.tick(0);
+            self.paint();
+        }
+        self
+    }
+
+    fn send_document(&mut self, url: &str, content_type: &str, body: &[u8]) {
         let mut h = head(url, content_type);
         h.headers = self.headers.clone();
         self.host.doc_url = url.into();
@@ -579,7 +597,6 @@ impl Test {
         self.page.set_manual_clock(self.now);
         self.page.document_data(&mut self.host, body);
         self.page.document_end(&mut self.host, false);
-        self.settle()
     }
 
     /// Responde a las peticiones pendientes. Devuelve cuantas atendio.
@@ -589,7 +606,7 @@ impl Test {
             let (id, req) = self.host.requests[self.host.served].clone();
             self.host.served += 1;
             n += 1;
-            if self.host.cancelled.contains(&id) {
+            if self.host.cancelled.contains(&id) || self.host.stalled.contains(&req.url) {
                 continue;
             }
             let to = self.host.redirects.get(&req.url).cloned();

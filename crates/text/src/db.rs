@@ -136,6 +136,8 @@ pub struct FaceInfo {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum FamilyName {
     Named(String),
+    /// La de quien no pide ninguna (o ninguna que este): depende del idioma.
+    Standard,
     Serif,
     SansSerif,
     Monospace,
@@ -153,6 +155,7 @@ impl FamilyName {
     /// Interpreta un nombre de familia CSS (las genericas sin comillas).
     pub fn parse(s: &str) -> FamilyName {
         match s.trim().to_ascii_lowercase().as_str() {
+            "-webkit-standard" => FamilyName::Standard,
             "serif" => FamilyName::Serif,
             "sans-serif" => FamilyName::SansSerif,
             "monospace" => FamilyName::Monospace,
@@ -169,25 +172,29 @@ impl FamilyName {
         }
     }
     /// Familias reales de la generica para un idioma: Chrome para Windows tiene fuentes por
-    /// escritura (arabe, japones, chino, coreano, cirilico, griego) que cambian algunas genericas.
-    /// Medido contra Chrome; lo que no cambia es [`FamilyName::windows_families`].
+    /// escritura (arabe, devanagari, japones, chino, coreano, cirilico, griego) que cambian algunas
+    /// genericas. Medido contra Chrome; lo que no cambia es [`FamilyName::windows_families`].
     pub fn windows_families_for(&self, lang: Option<&str>) -> &'static [&'static str] {
+        use FamilyName::{Cursive, Monospace, SansSerif, Serif, Standard};
         let lang = lang.unwrap_or("").to_ascii_lowercase();
         let primary = lang.split(['-', '_']).next().unwrap_or("");
-        let hant = primary == "zh" && ["-tw", "-hk", "-mo", "-hant"].iter().any(|s| lang.contains(s));
-        let mono = matches!(self, FamilyName::Monospace);
-        let sans = matches!(self, FamilyName::SansSerif);
-        let serif = matches!(self, FamilyName::Serif);
+        let cjk = matches!(self, Standard | Serif | SansSerif | Monospace | Cursive);
+        let text = matches!(self, Standard | Serif | SansSerif);
         match primary {
-            "ar" | "fa" if sans => &["Segoe UI"],
-            "ar" | "fa" if mono => &["Courier New"],
-            "ja" if sans || serif => &["Meiryo", "Yu Gothic"],
-            "ja" if mono => &["MS Gothic"],
-            "zh" if hant && (sans || serif || mono) => &["Microsoft JhengHei", "PMingLiU"],
-            "zh" if sans => &["Microsoft YaHei"],
-            "zh" if mono => &["NSimSun"],
-            "ko" if sans || serif || mono => &["Malgun Gothic", "Gulim"],
-            "ru" | "uk" | "be" | "bg" | "mk" | "sr" | "kk" | "ky" | "tg" | "mn" | "el" if mono => &["Courier New"],
+            "zh" | "yue" if cjk && traditional_han(&lang) => &["Microsoft JhengHei", "PMingLiU"],
+            "zh" => match self {
+                Standard | SansSerif | Cursive => &["Microsoft YaHei"],
+                Serif => &["SimSun"],
+                Monospace => &["NSimSun"],
+                _ => self.windows_families(),
+            },
+            "ko" if cjk => &["Malgun Gothic", "Gulim"],
+            "ja" if text => &["Meiryo", "Yu Gothic"],
+            "ja" if *self == Monospace => &["MS Gothic"],
+            "hi" | "mr" | "ne" if text => &["Nirmala UI"],
+            "ar" | "fa" | "syr" if *self == SansSerif => &["Segoe UI"],
+            "ur" if text => &["Segoe UI"],
+            "ar" | "fa" | "syr" | "ur" | "ru" | "uk" | "be" | "bg" | "mk" | "sr" | "kk" | "ky" | "tg" | "mn" | "el" if *self == Monospace => &["Courier New"],
             _ => self.windows_families(),
         }
     }
@@ -196,7 +203,7 @@ impl FamilyName {
     pub fn windows_families(&self) -> &'static [&'static str] {
         match self {
             FamilyName::Named(_) => &[],
-            FamilyName::Serif => &["Times New Roman"],
+            FamilyName::Standard | FamilyName::Serif => &["Times New Roman"],
             FamilyName::SansSerif => &["Arial"],
             FamilyName::SystemUi => &["Segoe UI"],
             FamilyName::Monospace => &["Consolas", "Courier New"],
@@ -629,7 +636,8 @@ impl FontDb {
 
     /// Cara que puede dibujar `c` cuando la lista principal no puede (fallback por caracter).
     pub fn fallback(&self, c: char, q: &FontQuery, lang: Option<&str>) -> Option<u32> {
-        let key = (c as u32, q.cache_key());
+        // Los ideogramas dependen del idioma, que entra en la clave.
+        let key = (c as u32, q.cache_key() | han_language(lang) << 24);
         if let Some(r) = self.fallback.lock().ok().and_then(|m| m.get(&key).copied()) {
             return r;
         }
@@ -776,6 +784,22 @@ pub fn is_emoji_presentation(c: u32) -> bool {
         || matches!(c, 0x231A | 0x231B | 0x23E9..=0x23EC | 0x23F0 | 0x23F3 | 0x25FD | 0x25FE | 0x2614 | 0x2615 | 0x2648..=0x2653 | 0x267F | 0x2693 | 0x26A1 | 0x26AA | 0x26AB | 0x26BD | 0x26BE | 0x26C4 | 0x26C5 | 0x26CE | 0x26D4 | 0x26EA | 0x26F2 | 0x26F3 | 0x26F5 | 0x26FA | 0x26FD | 0x2705 | 0x270A | 0x270B | 0x2728 | 0x274C | 0x274E | 0x2753..=0x2755 | 0x2757 | 0x2795..=0x2797 | 0x27B0 | 0x27BF | 0x2B1B | 0x2B1C | 0x2B50 | 0x2B55)
 }
 
+/// El chino de `lang` (en minusculas) se escribe en caracteres tradicionales.
+fn traditional_han(lang: &str) -> bool {
+    lang.starts_with("yue") || lang.contains("hant") || (!lang.contains("hans") && ["-tw", "-hk", "-mo"].iter().any(|s| lang.contains(s)))
+}
+
+/// Que fuentes de ideogramas tocan con `lang`: japones, coreano, chino tradicional u otro.
+fn han_language(lang: Option<&str>) -> u32 {
+    let lang = lang.unwrap_or("").to_ascii_lowercase();
+    match lang.split(['-', '_']).next().unwrap_or("") {
+        "ja" => 1,
+        "ko" => 2,
+        "zh" | "yue" if traditional_han(&lang) => 3,
+        _ => 0,
+    }
+}
+
 /// Familias de fallback por escritura (equivalencias de Chrome en Windows).
 pub fn script_fallback_families(sc: Script, lang: Option<&str>) -> &'static [&'static str] {
     let lang = lang.unwrap_or("").to_ascii_lowercase();
@@ -788,17 +812,12 @@ pub fn script_fallback_families(sc: Script, lang: Option<&str>) -> &'static [&'s
         b"Hira" | b"Kana" => &["Yu Gothic", "Yu Gothic UI", "Meiryo", "MS Gothic"],
         b"Hang" => &["Malgun Gothic"],
         b"Bopo" => &["Microsoft JhengHei"],
-        b"Hani" => {
-            if lang.starts_with("ja") {
-                &["Yu Gothic", "Meiryo", "MS Gothic", "Microsoft YaHei"]
-            } else if lang.starts_with("ko") {
-                &["Malgun Gothic", "Microsoft YaHei"]
-            } else if lang.starts_with("zh-tw") || lang.starts_with("zh-hk") || lang.contains("hant") {
-                &["Microsoft JhengHei", "PMingLiU", "Microsoft YaHei"]
-            } else {
-                &["Microsoft YaHei", "SimSun", "Yu Gothic", "Malgun Gothic"]
-            }
-        }
+        b"Hani" => match han_language(Some(&lang)) {
+            1 => &["Yu Gothic", "Meiryo", "MS Gothic", "Microsoft YaHei"],
+            2 => &["Malgun Gothic", "Microsoft YaHei"],
+            3 => &["Microsoft JhengHei", "PMingLiU", "Microsoft YaHei"],
+            _ => &["Microsoft YaHei", "SimSun", "Yu Gothic", "Malgun Gothic"],
+        },
         b"Ethi" | b"Tfng" | b"Nkoo" | b"Vaii" | b"Adlm" => &["Ebrima"],
         b"Geor" | b"Armn" => &["Segoe UI", "Sylfaen"],
         b"Tibt" => &["Microsoft Himalaya"],
