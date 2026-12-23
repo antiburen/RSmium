@@ -138,6 +138,7 @@ app: App.s: Shared
 app: App.test: Option<crate::testmode::Runner>
 app: App.windows: Vec<BrowserWindow>
 app: ClosedTab.incognito: bool
+app: ClosedTab.post: bool
 app: ClosedTab.url: String
 app: Download.cancel: Option<Canceller>
 app: Download.id: u64
@@ -196,6 +197,7 @@ app::nav: ErrorKind::Cert { kind: CertErrorKind, cert: Option<Box<CertificateInf
 app::nav: ErrorKind::Crashed(crate::host::GoneReason)
 app::nav: ErrorKind::HttpWarning
 app::nav: ErrorKind::Net { code: &'static str, message: String }
+app::nav: ErrorKind::Resubmit
 app::nav: ErrorKind::Unsupported(String)
 app::nav: Input::Search(String)
 app::nav: Input::Url(Url)
@@ -692,6 +694,7 @@ dialogs: PageDialog.origin: String
 dialogs: PageDialog.page: PageId
 dialogs: struct PageDialog
 fn main_entry()
+history: EntryState.declined: bool
 history: EntryState.form: Option<Arc<FormState>>
 history: EntryState.group: u64
 history: EntryState.history_state: Vec<u8>
@@ -699,7 +702,9 @@ history: EntryState.id: String
 history: EntryState.key: String
 history: EntryState.no_store: bool
 history: EntryState.origin: Option<Origin>
+history: EntryState.saved: Option<Arc<crate::repost::Saved>>
 history: EntryState.scroll: (f32, f32)
+history: EntryState.sent: Option<Arc<crate::repost::Sent>>
 history: EntryState.skip: bool
 history: EntryState.state: Vec<u8>
 history: EntryState.visited: i64

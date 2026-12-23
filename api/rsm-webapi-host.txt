@@ -829,6 +829,7 @@ host: SharedWorkerRequest.module: bool
 host: SharedWorkerRequest.name: String
 host: SharedWorkerRequest.peer: u64
 host: SharedWorkerRequest.port: u64
+host: SharedWorkerRequest.source: Option<Vec<u8>>
 host: SharedWorkerRequest.url: String
 host: SheetInfo.disabled: bool
 host: SheetInfo.href: Option<String>

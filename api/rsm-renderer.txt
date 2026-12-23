@@ -260,7 +260,7 @@ renderer::engine: PageEngine: fn share(&mut self, page: PageId) -> Option<rsm_we
 renderer::engine: PageEngine: fn shared_worker_connect(&mut self, host: &mut dyn EngineHost, port: u64, peer: u64)
 renderer::engine: PageEngine: fn shared_worker_error(&mut self, host: &mut dyn EngineHost, id: u32, message: &str)
 renderer::engine: PageEngine: fn start_service_worker(&mut self, host: &mut dyn EngineHost, url: &str, module: bool, start: &[u8])
-renderer::engine: PageEngine: fn start_shared_worker(&mut self, host: &mut dyn EngineHost, url: &str, name: &str, module: bool, credentials: &str)
+renderer::engine: PageEngine: fn start_shared_worker(&mut self, host: &mut dyn EngineHost, url: &str, name: &str, module: bool, credentials: &str, source: Option<Vec<u8>>)
 renderer::engine: PageEngine: fn stop(&mut self, host: &mut dyn EngineHost)
 renderer::engine: PageEngine: fn stop_find(&mut self, host: &mut dyn EngineHost, action: StopFindAction)
 renderer::engine: PageEngine: fn storage_reply(&mut self, host: &mut dyn EngineHost, id: RequestId, result: &StorageResult)

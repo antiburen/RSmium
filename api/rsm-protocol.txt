@@ -331,6 +331,7 @@ limits: const MAX_VISITED_URL: usize
 limits: const MAX_WINDOW_MESSAGE: usize
 limits: const MAX_WINDOW_NAME: usize
 limits: const MAX_WORKER_NAME: usize
+limits: const MAX_WORKER_SOURCE: usize
 limits: const MAX_WS_MESSAGE: usize
 limits: const MAX_WS_PROTOCOLS: usize
 limits: const MAX_WS_REASON: usize
@@ -471,7 +472,7 @@ msg: ToBrowser::ScrollPosition = 38 { page: PageId, doc: DocumentId, x: f32, y: 
 msg: ToBrowser::ServiceWorker = 600 { page: PageId, doc: DocumentId, ctx: u32, data: Bytes }
 msg: ToBrowser::SessionStorage = 39 { page: PageId, doc: DocumentId, op: StorageOp }
 msg: ToBrowser::SetCookie = 14 { page: PageId, doc: DocumentId, line: String }
-msg: ToBrowser::SharedWorker = 700 { page: PageId, doc: DocumentId, id: u32, url: String, name: String, module: bool, credentials: Credentials, port: u64, peer: u64, csp_src: Vec<Vec<String>> }
+msg: ToBrowser::SharedWorker = 700 { page: PageId, doc: DocumentId, id: u32, url: String, name: String, module: bool, credentials: Credentials, port: u64, peer: u64, csp_src: Vec<Vec<String>>, source: Option<Bytes> }
 msg: ToBrowser::SharedWorkerClosed = 701 { page: PageId, doc: DocumentId, failed: bool }
 msg: ToBrowser::Storage = 15 { page: PageId, doc: DocumentId, request: RequestId, op: StorageOp }
 msg: ToBrowser::TextInputState = 23 { page: PageId, editable: bool, caret: Rect }
@@ -545,7 +546,7 @@ msg: ToRenderer::SharedWorkerConnect = 701 { page: PageId, doc: DocumentId, port
 msg: ToRenderer::SharedWorkerError = 702 { page: PageId, doc: DocumentId, id: u32, message: String }
 msg: ToRenderer::Shutdown = 28 {}
 msg: ToRenderer::StartServiceWorker = 601 { page: PageId, doc: DocumentId, url: String, module: bool, start: Bytes }
-msg: ToRenderer::StartSharedWorker = 700 { page: PageId, doc: DocumentId, url: String, name: String, module: bool, credentials: Credentials }
+msg: ToRenderer::StartSharedWorker = 700 { page: PageId, doc: DocumentId, url: String, name: String, module: bool, credentials: Credentials, source: Option<Bytes> }
 msg: ToRenderer::Stop = 18 { page: PageId }
 msg: ToRenderer::StopFind = 16 { page: PageId, action: StopFindAction }
 msg: ToRenderer::StorageReply = 24 { page: PageId, request: RequestId, result: StorageResult }

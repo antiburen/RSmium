@@ -217,6 +217,7 @@ profile: SessionEntry.history_state: Bytes
 profile: SessionEntry.id: String
 profile: SessionEntry.key: String
 profile: SessionEntry.origin: Option<String>
+profile: SessionEntry.post: bool
 profile: SessionEntry.scroll: (f32, f32)
 profile: SessionEntry.skip: bool
 profile: SessionEntry.state: Bytes

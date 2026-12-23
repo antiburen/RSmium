@@ -887,6 +887,7 @@ limits: const MAX_SELECTOR_BYTES: usize
 limits: const MAX_TASKS: usize
 limits: const MAX_TIMERS: usize
 limits: const MAX_WINDOW_MESSAGE: usize
+limits: const MAX_WORKER_SOURCE: usize
 limits: const TIMER_NESTING: u32
 limits: const TIMER_RESOLUTION_MS: f64
 limits: use crate::domcore::{MAX_DEPTH, MAX_NODES}
@@ -1536,6 +1537,6 @@ worker: use shared::fire_connect
 worker::service: const SERVICE_WORKER_ID: u32
 worker::service: fn shared_connect(cx: &Cx, port: u64, peer: u64)
 worker::service: fn start_service_worker(cx: &Cx, rt: &mut Runtime, url: &str, module: bool, start: Vec<u8>) -> bool
-worker::service: fn start_shared_worker(cx: &Cx, rt: &mut Runtime, url: &str, name: &str, module: bool, credentials: &str) -> bool
+worker::service: fn start_shared_worker(cx: &Cx, rt: &mut Runtime, url: &str, name: &str, module: bool, credentials: &str, source: Option<Vec<u8>>) -> bool
 worker::service: fn sw_to_worker(cx: &Cx, id: u32, data: &[u8])
 worker::shared: fn fire_connect(cx: &Cx, rt: &mut Runtime, id: u64, peer: u64) -> Res<()>

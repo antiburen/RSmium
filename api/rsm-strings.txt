@@ -164,6 +164,7 @@ const NEW_TAB: &Text
 const NEW_WINDOW: &Text
 const NOT_SECURE: &Text
 const OK: &Text
+const OPEN_ADDRESS: &Text
 const OPEN_AUDIO_TAB: &Text
 const OPEN_IMAGE_TAB: &Text
 const OPEN_LINK_INCOGNITO: &Text
@@ -242,9 +243,15 @@ const REDO: &Text
 const RELOAD: &Text
 const REMOVE: &Text
 const REOPEN_CLOSED: &Text
+const RESEND: &Text
+const RESEND_FORM: &Text
+const RESEND_TITLE: &Text
 const RESET: &Text
 const RESET_BUTTON: &Text
 const RESET_PERMISSIONS: &Text
+const RESUBMIT_ASK_TEXT: &Text
+const RESUBMIT_TEXT: &Text
+const RESUBMIT_TITLE: &Text
 const RESUME: &Text
 const SAVE_AS: &Text
 const SEARCH_HISTORY: &Text
@@ -345,6 +352,7 @@ fn percent(value: f32) -> String
 fn permission_short(k: u32) -> String
 fn pointer_locked_by(origin: &str) -> String
 fn pw_imported(added: usize, skipped: usize) -> String
+fn resend_text(site: &str) -> String
 fn search_for(text: &str, engine: &str) -> String
 fn search_with(engine: &str) -> String
 fn set_lang(l: Lang)

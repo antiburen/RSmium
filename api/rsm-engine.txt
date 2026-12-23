@@ -93,7 +93,7 @@ Page:: fn shared(&self) -> bool
 Page:: fn shared_worker_connect(&mut self, host: &mut dyn Host, port: u64, peer: u64)
 Page:: fn shared_worker_error(&mut self, host: &mut dyn Host, id: u32, message: &str)
 Page:: fn start_service_worker(&mut self, host: &mut dyn Host, url: &str, module: bool, start: &[u8])
-Page:: fn start_shared_worker(&mut self, host: &mut dyn Host, url: &str, name: &str, module: bool, credentials: &str)
+Page:: fn start_shared_worker(&mut self, host: &mut dyn Host, url: &str, name: &str, module: bool, credentials: &str, source: Option<Vec<u8>>)
 Page:: fn starts_at_entry(&mut self, index: u32)
 Page:: fn stop(&mut self, host: &mut dyn Host)
 Page:: fn stop_find(&mut self, host: &mut dyn Host, action: StopFind)

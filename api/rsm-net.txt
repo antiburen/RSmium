@@ -32,6 +32,7 @@ Client:: fn fetch(&self, request: Request) -> Fetch
 Client:: fn fetch_for(&self, group: u64, request: Request) -> Fetch
 Client:: fn flush(&self) -> Result<(), NetError>
 Client:: fn hsts(&self) -> &HstsStore
+Client:: fn loads_as_is(&self, url: &rsm_url::Url) -> bool
 Client:: fn new(config: Config) -> Result<Client, NetError>
 Client:: fn preconnect(&self, request: Request, dns_only: bool) -> Preconnect
 Client:: fn retry_pending(&self)
@@ -85,6 +86,7 @@ Fetch:: fn canceller(&self) -> Canceller
 Fetch:: fn collect(mut self) -> Result<(ResponseHead, Vec<u8>, Headers), NetError>
 Fetch:: fn recv(&mut self) -> Option<Event>
 Fetch:: fn recv_timeout(&mut self, d: Duration) -> Result<Option<Event>, ()>
+Fetch:: fn stored(head: ResponseHead, body: &[u8]) -> Fetch
 Fetch:: fn try_recv(&mut self) -> Option<Event>
 Headers:: fn append(&mut self, name: &str, value: &str) -> bool
 Headers:: fn byte_size(&self) -> usize
@@ -514,6 +516,7 @@ response: ResponseHead.credentials: bool
 response: ResponseHead.embeddable: bool
 response: ResponseHead.from_cache: bool
 response: ResponseHead.headers: Headers
+response: ResponseHead.posted: bool
 response: ResponseHead.referrer: Option<String>
 response: ResponseHead.referrer_policy: Option<crate::request::ReferrerPolicy>
 response: ResponseHead.remote_addr: Option<SocketAddr>
