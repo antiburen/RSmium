@@ -531,6 +531,24 @@ fn default_passive(cx: &Cx, rt: &Runtime, key: u64, ty: &str) -> bool {
     n == d.root() || d.document_element() == Some(n) || crate::document::body_of(&d, d.root()) == Some(n)
 }
 
+/// `document.open()`: la ventana, el documento y sus nodos se quedan sin oyentes.
+#[doc(hidden)] // para rsm-webapi-frames
+pub fn erase_listeners(cx: &Cx) {
+    let d = cx.doc();
+    let mut s = cx.s.borrow_mut();
+    let mut keys = vec![0];
+    for n in std::iter::once(d.root()).chain(d.descendants(d.root())) {
+        if let Some(w) = s.wraps.get(n.index()).filter(|w| w.node == Some(n)) {
+            keys.push(w.data);
+        }
+    }
+    for k in keys {
+        for l in s.listeners.remove(&k).unwrap_or_default() {
+            l.removed.set(true);
+        }
+    }
+}
+
 /// Quita un oyente por id (de una senal abortada).
 pub(crate) fn remove_listener_id(cx: &Cx, key: u64, id: u64) {
     let mut s = cx.s.borrow_mut();

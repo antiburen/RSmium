@@ -161,10 +161,11 @@ impl Window {
             self.cx.terminated.set(false);
         }
         crate::worker::retain(&self.cx, &mut self.rt);
-        crate::blank::prune(&self.cx, &mut self.rt);
+        rsm_webapi_frames::blank::prune(&self.cx, &mut self.rt);
         self.cx.collect(&mut self.rt);
+        // Cada una con su realm activo: las raices que cree al recolectar son suyas.
         for c in crate::blank::descendants(&self.cx) {
-            c.cx.collect(&mut self.rt);
+            crate::blank::in_realm(&mut self.rt, c.realm, |rt| c.cx.collect(rt));
         }
         crate::canvas::flush(&self.cx);
         crate::webgl::flush(&self.cx, &mut self.rt);
@@ -303,6 +304,13 @@ impl Window {
     pub fn has_blocking_script(&self) -> bool {
         crate::scripts::has_blocking(&self.cx)
     }
+    /// El marco del elemento `node` tiene una URL `javascript:`: la ejecuta en su documento en
+    /// blanco, en una tarea. Con `again`, porque se volvio a poner `src`.
+    pub fn javascript_frame(&mut self, node: NodeId, again: bool) {
+        self.run(move |cx, rt| {
+            let _ = rsm_webapi_frames::javascript::frame(cx, rt, node, again);
+        });
+    }
     /// Ejecuta el script bloqueante si esta listo.
     pub fn run_blocking_script(&mut self) {
         self.run(|cx, rt| {
@@ -427,6 +435,11 @@ impl Window {
         }
         let ct = head.headers.iter().find(|h| h.0.eq_ignore_ascii_case("content-type")).map(|h| h.1.clone());
         let final_url = head.redirected.then_some(head.url.as_str()).filter(|u| !u.is_empty());
+        // Un script que pidio por esta la ventana en blanco de un marco.
+        if let Some(c) = crate::blank::forwarded(&self.cx, id, false) {
+            crate::scripts::fetch_head(&c.cx, id, head.status, ct.as_deref(), final_url);
+            return;
+        }
         if crate::scripts::fetch_head(&self.cx, id, head.status, ct.as_deref(), final_url)
             || crate::modules::fetch_head(&self.cx, id, head)
             || rsm_webapi_media::texttracks::fetch_head(&self.cx, id, head)
@@ -492,6 +505,10 @@ impl Window {
         if crate::worker::route_data(&self.cx, id, data) {
             return;
         }
+        if let Some(c) = crate::blank::forwarded(&self.cx, id, false) {
+            crate::scripts::fetch_data(&c.cx, id, data);
+            return;
+        }
         if crate::scripts::fetch_data(&self.cx, id, data)
             || crate::modules::fetch_data(&self.cx, id, data)
             || rsm_webapi_media::texttracks::fetch_data(&self.cx, id, data)
@@ -506,6 +523,17 @@ impl Window {
     /// Fin de una respuesta (`ok` falso: error de red, abortada o bloqueada).
     pub fn fetch_finished(&mut self, id: crate::RequestId, ok: bool) {
         if crate::worker::route_done(&self.cx, id, ok) {
+            return;
+        }
+        if let Some(c) = crate::blank::forwarded(&self.cx, id, true) {
+            // Si el marco ya no esta, lo que pidio no corre.
+            if !crate::blank::is_retired(&c.cx) {
+                self.run(move |_, rt| {
+                    crate::blank::in_realm(rt, c.realm, |rt| {
+                        let _ = crate::scripts::fetch_done(&c.cx, rt, id, ok).and_then(|_| rsm_webapi_frames::written::resume(&c.cx, rt));
+                    });
+                });
+            }
             return;
         }
         self.run(move |cx, rt| {
@@ -856,7 +884,7 @@ impl Window {
     }
     /// Lo que el navegador dice de esta ventana y de las que conoce.
     pub fn window_state(&mut self, state: crate::WindowState) {
-        crate::windows::state(&self.cx, state);
+        rsm_webapi_frames::windows::state(&self.cx, state);
     }
     /// Mensaje de otra ventana (`postMessage`). `origin` es el del remitente segun el
     /// navegador y `data`, lo que serializo [`Host::post_message`] en su ventana.
@@ -864,7 +892,7 @@ impl Window {
     pub fn message_from(&mut self, source: crate::WindowRef, origin: &str, data: &[u8], ports: &[(u64, u64)]) {
         let (origin, items) = (origin.to_string(), crate::worker::import(&self.cx, data, ports));
         self.run(move |cx, rt| {
-            let _ = crate::frames::receive(cx, rt, source, &origin, items);
+            let _ = rsm_webapi_frames::frames::receive(cx, rt, source, &origin, items);
         });
     }
     /// Respuestas de IndexedDB del navegador (ver [`Host::idb_send`]): `ctx` 0 es esta ventana;
@@ -938,7 +966,7 @@ impl Window {
     /// [`crate::Host::fullscreen`]) o, con `id` cero, saco de ella al documento.
     pub fn fullscreen_reply(&mut self, id: u32, on: bool) {
         self.run(move |cx, rt| {
-            let _ = crate::fullscreen::reply(cx, rt, id, on);
+            let _ = rsm_webapi_fullscreen::reply(cx, rt, id, on);
         });
     }
 
@@ -946,14 +974,14 @@ impl Window {
     /// pide, con el permiso del navegador.
     pub fn frame_fullscreen(&mut self, node: NodeId, on: bool) {
         self.run(move |cx, rt| {
-            let _ = crate::fullscreen::frame_element(cx, rt, node, on);
+            let _ = rsm_webapi_fullscreen::frame_element(cx, rt, node, on);
         });
     }
 
     /// El usuario pulso el boton de pantalla completa de los controles del video `node`.
     pub fn fullscreen_from_controls(&mut self, node: NodeId) {
         self.run(move |cx, rt| {
-            let _ = crate::fullscreen::from_controls(cx, rt, node);
+            let _ = rsm_webapi_fullscreen::from_controls(cx, rt, node);
         });
     }
 
@@ -1229,6 +1257,25 @@ const AREAS: crate::areas::Areas = crate::areas::Areas {
     svg_geometry: rsm_webapi_svg::geometry,
     svg_text_content: rsm_webapi_svg::text_content,
     svg_install: rsm_webapi_svg::install,
+    frames_register: rsm_webapi_frames::frames::register,
+    document_open: rsm_webapi_frames::written::open,
+    document_close: rsm_webapi_frames::written::close,
+    content_window: rsm_webapi_frames::frames::content_window,
+    content_document: rsm_webapi_frames::blank::content_document,
+    is_window_proxy: rsm_webapi_frames::frames::is_proxy,
+    window_top: rsm_webapi_frames::frames::top,
+    window_parent: rsm_webapi_frames::frames::parent,
+    window_opener: rsm_webapi_frames::windows::opener,
+    set_window_opener: rsm_webapi_frames::windows::set_opener,
+    window_closing: rsm_webapi_frames::windows::closing,
+    window_close: rsm_webapi_frames::windows::close,
+    window_open: rsm_webapi_frames::windows::open,
+    fullscreen_element: rsm_webapi_fullscreen::element_extras,
+    fullscreen_video: rsm_webapi_fullscreen::video_extras,
+    fullscreen_document: rsm_webapi_fullscreen::document_extras,
+    fullscreen_after_remove: rsm_webapi_fullscreen::after_remove,
+    fullscreen_run_events: rsm_webapi_fullscreen::run_events,
+    fullscreen_shadow_element: rsm_webapi_fullscreen::shadow_element,
     traversal_register: rsm_webapi_dom::traversal::register,
     create_tree_walker: rsm_webapi_dom::traversal::create_tree_walker,
     create_node_iterator: rsm_webapi_dom::traversal::create_node_iterator,

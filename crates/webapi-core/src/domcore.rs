@@ -344,7 +344,7 @@ pub(crate) fn remove(cx: &Cx, rt: &mut Runtime, node: NodeId, suppress: bool) ->
     let was_connected = is_connected(&cx.doc(), node);
     cx.doc_mut().detach(node);
     if was_connected {
-        crate::fullscreen::after_remove(cx);
+        (crate::areas::areas().fullscreen_after_remove)(cx);
     }
     {
         let main_root = cx.doc().root();
@@ -546,6 +546,13 @@ pub(crate) fn char_data(doc: &Document, n: NodeId) -> Option<String> {
 }
 
 /// `textContent` (setter) y equivalentes: reemplaza los hijos por un texto.
+/// Quita todos los hijos del documento (los pasos de `document.open()`).
+#[doc(hidden)] // para rsm-webapi-frames
+pub fn clear_document(cx: &Cx, rt: &mut Runtime) -> Res<()> {
+    let root = cx.doc().root();
+    replace_all(cx, rt, None, root)
+}
+
 pub(crate) fn string_replace_all(cx: &Cx, rt: &mut Runtime, parent: NodeId, text: &str) -> Res<()> {
     let node = if text.is_empty() {
         None

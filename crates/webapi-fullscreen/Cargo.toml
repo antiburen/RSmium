@@ -1,0 +1,15 @@
+[package]
+name = "rsm-webapi-fullscreen"
+description = "Fullscreen API para los scripts"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+rsm-dom.workspace = true
+rsm-js.workspace = true
+rsm-webapi-core.workspace = true
+
+[lints]
+workspace = true

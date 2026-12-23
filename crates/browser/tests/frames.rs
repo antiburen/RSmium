@@ -1160,6 +1160,24 @@ fn hostile_main() -> ! {
             allow: String::new(),
             allowfullscreen: false,
         });
+        if scenario == "blob_ajeno" {
+            // Un `blob:` de otro origen (el del marco) con el contenido que quiera.
+            let origin = Url::parse(&target).unwrap().origin().serialize();
+            send(&ToBrowser::FrameNavigate {
+                page,
+                doc,
+                frame: 8,
+                url: format!("blob:{origin}/0000"),
+                srcdoc: Some("<script>console.log('suplantado')</script>".into()),
+                name: "falso".into(),
+                sandbox: 0,
+                referrer_policy: ReferrerPolicy::Default,
+                replace: true,
+                look: Default::default(),
+                allow: String::new(),
+                allowfullscreen: false,
+            });
+        }
         // "hambre...", "parpadeo": el marco no se ve (como el de inicio de sesion de YouTube) y va
         // en segundo plano.
         let hidden = matches!(scenario.as_str(), "hambre" | "hambre_arranque" | "parpadeo");
@@ -2247,5 +2265,79 @@ fn navigation_timing_tells_redirects_and_reloads() {
         p.document_end(page, doc, None);
         let mut seen = Seen::default();
         assert!(pump(&mut p, &mut seen, Duration::from_secs(120), |_, s| s.title() == want), "{:?}", seen.titles);
+    }
+}
+
+/// Lo que escribe `document.write` en un marco en blanco, una URL `javascript:` y un `blob:` de
+/// HTML: corren con el origen de la pagina.
+#[test]
+fn written_javascript_and_blob_frames_run_with_the_pages_origin() {
+    let a = Site::start("127.0.0.1");
+    a.page_with("/ext.js", "Content-Type: text/javascript\r\n", "parent.dicho('externo ' + (parent === top));");
+    a.page(
+        "/",
+        "<!DOCTYPE html><title>espera</title><body><script>
+        let dichos = [];
+        function dicho(x) { dichos.push(x); document.title = dichos.slice().sort().join(' | ') + ' | n=' + dichos.length; }
+        addEventListener('message', e => dicho(e.data + ' visto=' + (e.origin === origin)));
+        const add = (name, src) => { const f = document.createElement('iframe'); f.name = name; if (src !== undefined) f.src = src; document.body.appendChild(f); return f; };
+        const w = add('escrito');
+        const d = w.contentDocument;
+        d.write('<scr' + 'ipt src=\"/ext.js\"></scr' + 'ipt><scr' + 'ipt>parent.dicho(\"escrito \" + (parent === top))</scr' + 'ipt>');
+        d.close();
+        add('js', \"javascript:'<p id=j></p><scr'+'ipt>parent.dicho(\\\\'javascript \\\\' + location.href)</scr'+'ipt>'\").onload = () => dicho('carga js');
+        const html = '<p>blob</p><scr' + 'ipt>parent.postMessage(\"blob \" + location.protocol + \" \" + origin.startsWith(\"http:\"), \"*\")</scr' + 'ipt>';
+        const url = URL.createObjectURL(new Blob([html], { type: 'text/html' }));
+        add('blob', url).onload = () => URL.revokeObjectURL(url);
+        </script>",
+    );
+    let net = net();
+    let mut p = processes("engine_child_entry", vec![]);
+    let mut seen = Seen::default();
+    let page = load(&mut p, &net, &a.url("/"));
+    pump_progress(&mut p, &mut seen, page, Duration::from_secs(40), |_, s| s.title().contains("n=5"));
+    let t = seen.title().to_string();
+    for want in ["blob blob: true visto=true", "escrito true", "externo true", "javascript about:blank", "carga js", "n=5"] {
+        assert!(t.contains(want), "{want}: {t}; consola: {:#?}", p.console(page));
+    }
+    // `load` una sola vez: lo da el navegador, no el cierre del documento escrito.
+    assert_eq!(t.matches("carga js").count(), 1, "{t}");
+    assert!(p.frame_pages(page).iter().any(|f| f.2.starts_with("blob:")), "{:?}", p.frame_pages(page));
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+}
+
+/// Un renderer que pide cargar en un marco un `blob:` de otro origen no consigue ningun
+/// documento: el navegador compara el origen de la URL con el de la pagina.
+#[test]
+fn hostile_renderers_cannot_load_blob_documents_of_another_origin() {
+    let (mut p, page, _a, _b) = hostile("blob_ajeno");
+    let mut seen = Seen::default();
+    assert!(console_has(&mut p, &mut seen, page, "cargado 8"), "{:#?}", p.console(page));
+    // El marco legitimo que pidio a la vez si carga.
+    assert!(pump_progress(&mut p, &mut seen, page, Duration::from_secs(30), |p, _| !p.frame_pages(page).is_empty()));
+    assert!(p.frame_pages(page).iter().all(|f| !f.2.starts_with("blob:")), "{:?}", p.frame_pages(page));
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+}
+
+/// Un marco `blob:` pasa por `frame-src`: `'self'` no lo cubre y `blob:` si.
+#[test]
+fn blob_frames_follow_frame_src() {
+    let a = Site::start("127.0.0.1");
+    let page = "<!DOCTYPE html><title>espera</title><body><script>
+        addEventListener('message', e => { document.title = e.data; });
+        const f = document.createElement('iframe');
+        f.onload = () => setTimeout(() => { if (document.title === 'espera') document.title = 'sin documento'; }, 0);
+        f.src = URL.createObjectURL(new Blob(['<scr' + 'ipt>parent.postMessage(\"cargado\", \"*\")</scr' + 'ipt>'], { type: 'text/html' }));
+        document.body.appendChild(f);
+        </script>";
+    a.page_with("/no", "Content-Security-Policy: frame-src 'self'\r\n", page);
+    a.page_with("/si", "Content-Security-Policy: frame-src blob:\r\n", page);
+    let net = net();
+    for (path, want) in [("/no", "sin documento"), ("/si", "cargado")] {
+        let mut p = processes("engine_child_entry", vec![]);
+        let mut seen = Seen::default();
+        load(&mut p, &net, &a.url(path));
+        wait_title(&mut p, &mut seen, want);
+        assert_eq!(p.frame_pages(1).len(), usize::from(path == "/si"), "{path}: {:#?}", p.console(1));
     }
 }

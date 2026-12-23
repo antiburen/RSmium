@@ -81,6 +81,10 @@ impl Input {
         self.markers.pop();
     }
 
+    pub(crate) fn marker_count(&self) -> usize {
+        self.markers.len()
+    }
+
     pub(crate) fn has_marker(&self) -> bool {
         !self.markers.is_empty()
     }

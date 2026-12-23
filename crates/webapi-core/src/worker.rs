@@ -704,7 +704,8 @@ fn queue_port_incoming(cx: &Cx, target: u64, items: Vec<Item>) {
 
 /// Prepara un mensaje que sale hacia otra ventana (`from`: el worker que lo manda, o 0): los
 /// puertos que lleva dejan de estar aqui.
-pub(crate) fn export(cx: &Cx, from: u32, items: &[Item], max: usize) -> Result<crate::message::Encoded, &'static str> {
+#[doc(hidden)] // para rsm-webapi-frames
+pub fn export(cx: &Cx, from: u32, items: &[Item], max: usize) -> Result<crate::message::Encoded, &'static str> {
     let (data, ports) = crate::message::encode(items, max)?;
     let mut outside = cx.wk.outside.borrow_mut();
     let mut slot = cx.wk.parent.borrow_mut();

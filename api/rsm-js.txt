@@ -124,6 +124,7 @@ Runtime:: fn set_default_locale(&mut self, tag: &str)
 Runtime:: fn set_dynamic_import_hook(&mut self, f: impl Fn(&mut Runtime, DynamicImport) + 'static)
 Runtime:: fn set_emulates_undefined(&mut self, v: Value)
 Runtime:: fn set_gc_stress(&mut self, on: bool)
+Runtime:: fn set_heap_limit(&mut self, bytes: usize)
 Runtime:: fn set_host_data(&mut self, v: Value, data: u64) -> bool
 Runtime:: fn set_host_extra_bytes(&mut self, v: Value, bytes: u32) -> bool
 Runtime:: fn set_host_slot(&mut self, o: Value, key: Value, v: Value) -> bool
@@ -146,6 +147,7 @@ Runtime:: fn stack_trace(&mut self) -> String
 Runtime:: fn strict_equals(&mut self, a: Value, b: Value) -> bool
 Runtime:: fn string(&mut self, s: &str) -> Result<Value, JsError>
 Runtime:: fn string_utf16(&mut self, s: &[u16]) -> Result<Value, JsError>
+Runtime:: fn take_released_realms(&mut self) -> Vec<RealmId>
 Runtime:: fn take_timeout_trace(&mut self) -> String
 Runtime:: fn take_unhandled_rejections(&mut self) -> Vec<Value>
 Runtime:: fn to_boolean(&self, v: Value) -> bool

@@ -487,3 +487,21 @@ fn stopping_the_record_frees_undelivered_removals() {
     assert!(p.take_insertions().is_empty());
     assert_eq!(p.document().len() + 3, held, "VIEJO, <i> y su texto siguen vivos");
 }
+
+#[test]
+fn a_script_created_parser_writes_until_closed() {
+    let mut p = Parser::script_created(Document::new(), opts());
+    assert!(p.write("<p id=a>uno</p><script>x</script><p>"));
+    let ParseEvent::Script(_) = p.run() else { panic!("script") };
+    // Dentro del script escrito se puede escribir y cerrar: el fin llega despues.
+    assert!(p.write("<b>dentro</b>"));
+    p.close_written();
+    assert_eq!(p.insertion_depth(), 2);
+    assert_eq!(p.run(), ParseEvent::InsertionPoint);
+    assert!(!p.is_done());
+    p.script_finished();
+    assert_eq!(p.run(), ParseEvent::Done);
+    assert!(p.is_done() && !p.write("tarde"));
+    let doc = p.into_document();
+    assert_eq!(html_of(&doc), r#"<html><head></head><body><p id="a">uno</p><script>x</script><b>dentro</b><p></p></body></html>"#);
+}

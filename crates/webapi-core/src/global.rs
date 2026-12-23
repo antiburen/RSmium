@@ -385,8 +385,8 @@ pub fn install(rt: &mut Runtime, host: Box<dyn Host>, o: &WindowOptions, doc: Do
     crate::shadow::install(&cx, rt);
     crate::shadow::install_members(&cx, rt).map_err(|v| rt.to_js_error(v).to_string())?;
     crate::extras::install(&cx, rt).map_err(|v| rt.to_js_error(v).to_string())?;
-    // Los ganchos de modulos son de todo el runtime: los documentos en blanco de los marcos, que
-    // comparten el de quien los contiene y no descargan nada, no los sustituyen.
+    // Los documentos en blanco de los marcos no descargan nada: sin ganchos propios, sus
+    // `import()` los atienden los de la pagina, que es la primera que los puso en el runtime.
     if !blank {
         crate::modules::install(&cx, rt);
     }
@@ -495,7 +495,7 @@ fn setup_global(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
     let c2 = cx.clone();
     let is_host = rt.new_function("", 1, move |rt, call| {
         let v = call.arg(0);
-        Ok(Value::boolean(c2.obj_data(rt, v).is_some() || c2.node_of(rt, v).is_some() || crate::frames::is_proxy(&c2, rt, v)))
+        Ok(Value::boolean(c2.obj_data(rt, v).is_some() || c2.node_of(rt, v).is_some() || (crate::areas::areas().is_window_proxy)(&c2, rt, v)))
     });
     let det = rt.new_function("", 1, move |rt, call| {
         rt.detach_array_buffer(call.arg(0));
