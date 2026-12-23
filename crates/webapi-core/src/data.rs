@@ -1080,11 +1080,12 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         })
         .method("encodeInto", 2, |cx, rt, call| {
             let s = arg_str(cx, rt, call, 0)?;
-            // `[AllowShared] Uint8Array destination`: puede ser una vista sobre un SharedArrayBuffer.
             if rt.typed_array_type(call.arg(1)) != Some("Uint8Array") {
                 return Err(cx.type_error(rt, "Failed to execute 'encodeInto' on 'TextEncoder': parameter 2 is not of type 'Uint8Array'."));
             }
-            let cap = rt.allow_shared_len(call.arg(1)).unwrap_or(0);
+            // Web IDL dice `[AllowShared]`, pero Chrome no admite aqui memoria compartida.
+            reject_shared(cx, rt, call.arg(1), "Failed to execute 'encodeInto' on 'TextEncoder'")?;
+            let cap = rt.buffer_bytes(call.arg(1)).map_or(0, <[u8]>::len);
             let mut n = 0;
             let mut read = 0;
             for c in s.chars() {
@@ -1140,9 +1141,10 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             let input = if call.arg(0).is_undefined() {
                 Vec::new()
             } else {
-                // `AllowSharedBufferSource`: los de un SharedArrayBuffer se copian antes de decodificar.
-                match rt.allow_shared_bytes(call.arg(0)) {
-                    Some(b) => b.into_owned(),
+                // Web IDL dice `AllowSharedBufferSource`, pero Chrome no admite aqui memoria compartida.
+                reject_shared(cx, rt, call.arg(0), "Failed to execute 'decode' on 'TextDecoder'")?;
+                match rt.buffer_bytes(call.arg(0)) {
+                    Some(b) => b.to_vec(),
                     None => {
                         return Err(cx.type_error(
                             rt,

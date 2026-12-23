@@ -226,6 +226,8 @@ pub(crate) struct HostClass {
     index_get: Option<IndexGet>,
     index_set: Option<IndexSet>,
     index_len: Option<IndexLen>,
+    /// Los accesores de la clase aun sin funciones (ver `lazy`).
+    pub lazy: Vec<crate::lazy::LazyAccessor>,
     pub finalizer: Option<Box<dyn FnMut(u64)>>,
     /// Realm donde se registro ([`crate::runtime::DEAD_REALM`] si ese realm se solto).
     pub realm: u16,
@@ -262,6 +264,7 @@ impl HostClass {
         self.index_get = None;
         self.index_set = None;
         self.index_len = None;
+        self.lazy = Vec::new();
     }
 }
 
@@ -1436,7 +1439,7 @@ impl Runtime {
     }
 
     // ---- funciones y clases del anfitrion ----
-    fn host_fn_object(&mut self, name: &str, arity: u32, f: HostFn, ctor: bool) -> ObjId {
+    pub(crate) fn host_fn_object(&mut self, name: &str, arity: u32, f: HostFn, ctor: bool) -> ObjId {
         let i = match self.free_host_fns.pop() {
             Some(i) => {
                 self.host_fns[i as usize] = Some(f);
@@ -1526,18 +1529,6 @@ impl Runtime {
             let k = self.key(&n);
             self.def(if is_static { ctor } else { proto }, k, Value::obj(func), A_WEC);
         }
-        for (n, get, set) in b.accessors {
-            let g = match get {
-                Some(f) => Value::obj(self.host_fn_object(&format!("get {n}"), 0, f, false)),
-                None => Value::UNDEFINED,
-            };
-            let s = match set {
-                Some(f) => Value::obj(self.host_fn_object(&format!("set {n}"), 1, f, false)),
-                None => Value::UNDEFINED,
-            };
-            let k = self.key(&n);
-            let _ = self.define(proto, k, Desc::accessor(g, s, A_E | A_C));
-        }
         let (g, k) = (self.global, self.key(&name));
         self.def(g, k, Value::obj(ctor), A_WC);
         let entry = HostClass {
@@ -1550,6 +1541,7 @@ impl Runtime {
             index_get: b.index_get,
             index_set: b.index_set,
             index_len: b.index_len,
+            lazy: Vec::new(),
             finalizer: b.finalizer,
             realm: self.heap.realm,
             movable: b.movable,
@@ -1561,11 +1553,15 @@ impl Runtime {
             Some(slot) => *slot = entry,
             None => self.classes.push(entry),
         }
+        // Despues de guardar la clase: los accesores quedan pendientes en ella.
+        for (n, get, set) in b.accessors {
+            self.class_accessor(id, proto, &n, get, set);
+        }
         ClassId(id)
     }
     /// Los ganchos de una clase (propiedades con nombre e indices) corren en el realm de la
     /// clase, como sus metodos: lo que creen es de ese realm y no del de quien pregunta.
-    fn enter_class_realm(&mut self, class: u32) -> Option<u16> {
+    pub(crate) fn enter_class_realm(&mut self, class: u32) -> Option<u16> {
         let r = self.class_ref(class)?.realm;
         if r == crate::runtime::DEAD_REALM || r == self.heap.realm || !matches!(self.realms.get(r as usize), Some(crate::runtime::RealmSlot::Parked(_))) {
             return None;

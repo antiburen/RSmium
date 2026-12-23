@@ -198,6 +198,7 @@ mod heap;
 mod host_links;
 mod interp;
 mod intl;
+mod lazy;
 mod modules;
 mod object;
 mod ops;

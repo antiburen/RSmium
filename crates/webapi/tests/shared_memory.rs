@@ -61,6 +61,8 @@ fn sin_aislamiento_la_memoria_compartida_no_sale_del_hilo() {
           try {{ f(); }} catch (e) {{ eq(e.name + ' ' + e.message, 'DataCloneError SharedArrayBuffer transfer requires self.crossOriginIsolated.'); return; }}
           assert(false, 'sale del hilo: ' + f);
         }};
+        // Un modulo no lleva memoria, aunque importe una compartida: se clona, como en Chrome.
+        eq(WebAssembly.Module.imports(structuredClone(new WebAssembly.Module(bytes)))[0].name, 'mem');
         for (const v of [m, m.buffer, new Uint8Array(m.buffer), {{ a: [m] }}]) {{
           refused(() => structuredClone(v));
           refused(() => postMessage(v, '*'));
@@ -280,31 +282,31 @@ fn quien_recibe_sin_aislamiento_rechaza_lo_compartido() {
         let e = r.expect_err(what);
         assert!(e.contains("DataCloneError"), "{what}: {e}");
     };
-    // Sin aislar: ni el SharedArrayBuffer, ni la memoria, ni el modulo que usa memoria compartida.
+    // Sin aislar: ni el SharedArrayBuffer ni la memoria.
     let (mut b, _sb) = window();
-    for x in ["sab", "mem", "mod"] {
+    for x in ["sab", "mem"] {
         refused(a.clone_to_for_tests(&mut b, x, None), x);
     }
     // El area de WebAssembly lo comprueba por su cuenta, aunque el nucleo lo dejara pasar.
-    for x in ["mem", "mod"] {
-        refused(a.clone_to_for_tests(&mut b, x, Some(true)), x);
-    }
+    refused(a.clone_to_for_tests(&mut b, "mem", Some(true)), "mem");
     // Y el nucleo por la suya, aunque el area del receptor se crea aislada.
     let (mut c, _sc) = isolated();
-    for x in ["sab", "mem", "mod"] {
+    for x in ["sab", "mem"] {
         refused(a.clone_to_for_tests(&mut c, x, Some(false)), x);
     }
-    // Aislado llega todo; un modulo sin memoria compartida, tambien a quien no lo esta.
+    // Aislado llega todo; los modulos, usen o no memoria compartida, tambien a quien no lo esta.
     for x in ["sab", "mem", "mod", "plain"] {
         a.clone_to_for_tests(&mut c, x, None).unwrap_or_else(|e| panic!("{x}: {e}"));
     }
-    a.clone_to_for_tests(&mut b, "plain", None).expect("modulo");
+    for x in ["plain", "mod"] {
+        a.clone_to_for_tests(&mut b, x, None).unwrap_or_else(|e| panic!("{x}: {e}"));
+    }
     assert_eq!(js(&mut b, "String(got instanceof WebAssembly.Module)"), "true");
     assert_eq!(js(&mut c, "String(got instanceof WebAssembly.Module)"), "true");
 }
 
-/// Vistas sobre un `SharedArrayBuffer` en las API (Web IDL): con `[AllowShared]` se copian sus bytes;
-/// sin el, `TypeError`. Nunca se tratan como vacias, como texto o como un objeto cualquiera.
+/// Vistas sobre un `SharedArrayBuffer` en las API, como Chrome (que no siempre sigue `[AllowShared]` de
+/// Web IDL): cada una copia sus bytes o da `TypeError`; ninguna las trata como vacias.
 #[test]
 fn las_api_con_vistas_compartidas() {
     let (mut w, sh) = isolated();
@@ -314,30 +316,36 @@ fn las_api_con_vistas_compartidas() {
         const sab = new SharedArrayBuffer(16);
         const v = new Uint8Array(sab);
         v.set([104, 105, 106, 107]);
-        // [AllowShared]: TextDecoder, TextEncoder.encodeInto e IndexedDB (claves).
-        eq(new TextDecoder().decode(v.subarray(0, 4)), 'hijk');
-        eq(new TextDecoder().decode(new DataView(sab, 1, 2)), 'ij');
-        eq(new TextDecoder().decode(sab).length, 16);
+        // Chrome no admite memoria compartida en TextDecoder ni en encodeInto.
+        for (const x of [v.subarray(0, 4), new DataView(sab, 1, 2), sab]) {
+          throws(() => new TextDecoder().decode(x), 'TypeError');
+        }
         const d = new Uint8Array(new SharedArrayBuffer(8));
-        const r = new TextEncoder().encodeInto('abc', d.subarray(2, 7));
-        eq(r.read, 3); eq(r.written, 3); eq(d.join(), '0,0,97,98,99,0,0,0');
-        eq(new TextEncoder().encodeInto('abc', d.subarray(6)).written, 2);
-        eq(d.join(), '0,0,97,98,99,0,97,98');
+        throws(() => new TextEncoder().encodeInto('abc', d.subarray(2, 7)), 'TypeError');
+        eq(d.join(), '0,0,0,0,0,0,0,0');
         throws(() => new TextEncoder().encodeInto('abc', new Int32Array(4)), 'TypeError');
+        // IndexedDB (claves) si.
         eq(indexedDB.cmp(v.subarray(0, 4), new Uint8Array([104, 105, 106, 107])), 0);
         eq(indexedDB.cmp(sab, v.slice()), 0);
         eq(indexedDB.cmp(new DataView(sab, 0, 1), new Uint8Array([104])), 0);
-        // Sin [AllowShared]: TypeError, tambien con el propio SharedArrayBuffer.
+        // Estas dan TypeError, tambien con el propio SharedArrayBuffer.
         for (const x of [v, new DataView(sab), sab]) {
           throws(() => new Blob([x]), 'TypeError');
           throws(() => new File([x], 'f'), 'TypeError');
-          throws(() => new Response(x), 'TypeError');
-          throws(() => new Request('https://example.test/', { method: 'POST', body: x }), 'TypeError');
           throws(() => navigator.sendBeacon('https://example.test/b', x), 'TypeError');
           const xhr = new XMLHttpRequest();
           xhr.open('POST', 'https://example.test/');
           throws(() => xhr.send(x), 'TypeError');
           throws(() => new WebSocket('wss://example.test/').send(x), 'TypeError');
+        }
+        // WebAssembly: una vista tipada vale (se copia); un DataView o el SharedArrayBuffer, no.
+        eq(WebAssembly.validate(v), false);
+        throws(() => new WebAssembly.Module(v), 'CompileError');
+        const wm = new Uint8Array(new SharedArrayBuffer(8));
+        wm.set([0, 97, 115, 109, 1, 0, 0, 0]);
+        eq(WebAssembly.validate(wm), true);
+        eq(WebAssembly.Module.exports(new WebAssembly.Module(wm)).length, 0);
+        for (const x of [new DataView(sab), sab]) {
           throws(() => WebAssembly.validate(x), 'TypeError');
           throws(() => new WebAssembly.Module(x), 'TypeError');
         }
@@ -377,16 +385,26 @@ fn las_api_con_vistas_compartidas() {
             const s = new TextDecoderStream();
             const wr = s.writable.getWriter();
             const rd = s.readable.getReader();
-            wr.write(x);
-            log.push((await rd.read()).value);
+            rd.read().catch(() => {});
+            try { await wr.write(x); log.push('sin error'); } catch (e) { log.push(e.name); }
           }
-          for (const p of [() => crypto.subtle.digest('SHA-256', v), () => crypto.subtle.digest('SHA-256', sab), () => fetch('https://example.test/', { method: 'POST', body: v })]) {
+          // Los cuerpos de Request y Response copian la vista al crearse; el SharedArrayBuffer va como texto.
+          const view = v.subarray(0, 2), body = new Response(view);
+          v[0] = 65;
+          log.push(await body.text());
+          v[0] = 104;
+          log.push(await new Request('https://example.test/', { method: 'POST', body: new DataView(sab, 2, 2) }).text());
+          log.push(await new Response(sab).text());
+          const wm = new Uint8Array(new SharedArrayBuffer(8));
+          wm.set([0, 97, 115, 109, 1, 0, 0, 0]);
+          log.push(Object.keys(await WebAssembly.instantiate(wm)).join());
+          for (const p of [() => crypto.subtle.digest('SHA-256', v), () => crypto.subtle.digest('SHA-256', sab), () => crypto.subtle.importKey('raw', v, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign'])]) {
             try { await p(); log.push('sin error'); } catch (e) { log.push(e.name); }
           }
         })();
         "#,
     );
-    assert_eq!(wait_log(&mut w, &sh, 5), "hi|hijk|TypeError|TypeError|TypeError");
+    assert_eq!(wait_log(&mut w, &sh, 9), "TypeError|TypeError|hi|jk|[object SharedArrayBuffer]|module,instance|TypeError|TypeError|TypeError");
 }
 
 /// Un hilo del renderer tiene varias paginas: cada una clona sus propios objetos de WebAssembly, tambien
