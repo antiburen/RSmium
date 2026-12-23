@@ -12,7 +12,7 @@ App:: fn navigate(&mut self, w: usize, t: usize, url: Url, tr: Transition, req: 
 App:: fn new_tab(&mut self, w: usize, at: usize, select: bool) -> usize
 App:: fn open_window(&mut self, el: &EventLoop, incognito: bool, urls: Vec<String>) -> Option<usize>
 App:: fn reload(&mut self, w: usize, t: usize, hard: bool)
-App:: fn save(&mut self, force_session: bool)
+App:: fn save(&mut self)
 App:: fn window_event(&mut self, el: &EventLoop, w: usize, ev: WindowEvent)
 AutofillState:: fn close_suggest(&mut self)
 AutofillState:: fn open(dir: Option<&std::path::Path>, test: bool) -> AutofillState

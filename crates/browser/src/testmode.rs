@@ -29,6 +29,8 @@
 //! paginas en este modo; nunca el del sistema),
 //! `memoria <archivo>`, `informe <archivo>`, `titulo <archivo>`, `gpu <archivo>` (estado del proceso de GPU y como
 //! presenta cada ventana), `gpu_matar` (lo termina como si fallara), `descartar <pestana>`, `cerrar_ventana`, `salir`.
+//! `orden fijar` fija (o suelta) la pestana activa; `pestanas <archivo>` anota las de cada ventana
+//! y `esperar_sesion <s> <pestanas>` espera a que la sesion guardada sea esa (de cada pestana la consulta o el host, `^` fijada y `*` activa).
 //! Gestor de contrasenas: `autorrelleno <fila>` y `contrasenas <orden>` (ver [`passwords`]); el
 //! dialogo de credenciales de Windows nunca se muestra: `contrasenas reautenticar si|no`.
 //! El dialogo de salida (`beforeunload`) tampoco: lo contesta `salida salir|cancelar` (por
@@ -155,6 +157,8 @@ pub struct Runner {
     leave_log: Option<PathBuf>,
     /// `esperar_permiso`: hasta que la pestana tenga estas preguntas de permiso, o el tope.
     wait_permission: Option<(usize, Instant)>,
+    /// `esperar_sesion`: hasta que la sesion guardada se describa asi.
+    wait_session: Option<(String, Instant)>,
     /// `esperar_colgada` y `esperar_respuesta`: si la pestana activa debe quedar avisada o no.
     wait_hung: Option<(bool, Instant)>,
     /// Mayor hueco entre dos pasos (la interfaz bloqueada), desde la ultima orden `gpu`.
@@ -211,6 +215,7 @@ impl Runner {
             wait_menu: None,
             leave_log: None,
             wait_permission: None,
+            wait_session: None,
             wait_hung: None,
             last_step: None,
             max_gap: Duration::ZERO,
@@ -643,6 +648,18 @@ impl Runner {
                 return true;
             }
         }
+        if let Some((want, limit)) = &self.wait_session {
+            let saved = app.s.profile.session.iter().map(|w| describe_tabs(w.tabs.iter().map(|t| (t.url.clone(), t.pinned)), w.active as usize));
+            let saved = saved.collect::<Vec<_>>().join(" | ");
+            if saved != *want && now < *limit {
+                return false;
+            }
+            let missing = (saved != *want).then(|| format!("la sesion guardada es {saved:?}, no {want:?}"));
+            self.wait_session = None;
+            if missing.is_some_and(|m| self.gave_up(&m)) {
+                return true;
+            }
+        }
         if let Some((n, limit)) = self.wait_permission {
             let w = self.window.min(app.windows.len().saturating_sub(1));
             let asked = app.windows.get(w).is_some_and(|x| usize::from(x.tab().permission.is_some()) + x.tab().permission_queue.len() >= n);
@@ -970,6 +987,7 @@ impl Runner {
                         "volver" => Some(Cmd::Back),
                         "salir_navegador" => Some(Cmd::Exit),
                         "nueva_ventana" => Some(Cmd::NewWindow),
+                        "fijar" => Some(Cmd::PinTab(app.windows[w].active)),
                         "recargar" => Some(Cmd::Reload),
                         "permitir" => Some(Cmd::PermissionReply(true)),
                         "bloquear" => Some(Cmd::PermissionReply(false)),
@@ -1096,6 +1114,23 @@ impl Runner {
                     let lines = app.windows[w].tab().page.map(|p| app.s.procs.console(p)).unwrap_or_default();
                     let _ =
                         std::fs::OpenOptions::new().create(true).append(true).open(path).and_then(|mut f| lines.iter().try_for_each(|l| writeln!(f, "{l}")));
+                }
+                "pestanas" => {
+                    // Las ventanas abiertas, como `describe_tabs`.
+                    let path = self.path(rest);
+                    let line = app.windows.iter().map(|x| {
+                        let tabs = x.tabs.iter().filter_map(|t| Some((t.url()?.as_str().to_string(), t.pinned)));
+                        format!("{}{}", if x.incognito { "incognito: " } else { "" }, describe_tabs(tabs, x.active))
+                    });
+                    let line = line.collect::<Vec<_>>().join(" | ");
+                    let _ = std::fs::OpenOptions::new().create(true).append(true).open(path).and_then(|mut f| writeln!(f, "{line}"));
+                }
+                "esperar_sesion" => {
+                    // `esperar_sesion <s> <pestanas>`: a que la sesion guardada sea esa.
+                    let (secs, want) = rest.split_once(' ').unwrap_or(("180", rest));
+                    let secs = secs.parse::<u64>().unwrap_or(180).clamp(1, 600);
+                    self.wait_session = Some((want.to_string(), now + Duration::from_secs(secs)));
+                    return false;
                 }
                 "informe" => {
                     let path = self.path(rest);
@@ -1253,6 +1288,16 @@ fn simulate(app: &mut App, w: usize, what: &str) {
         win.tab_mut().hung = true;
     }
     win.redraw();
+}
+
+/// Las pestanas de una ventana, cortas: de cada una su consulta (o el host si no tiene), con `^`
+/// delante la fijada y `*` detras la activa.
+fn describe_tabs(tabs: impl Iterator<Item = (String, bool)>, active: usize) -> String {
+    let names = tabs.enumerate().map(|(i, (url, pinned))| {
+        let name = rsm_url::Url::parse(&url).ok().and_then(|u| u.query().or(u.host_str()).map(str::to_string)).unwrap_or(url);
+        format!("{}{name}{}", if pinned { "^" } else { "" }, if i == active { "*" } else { "" })
+    });
+    names.collect::<Vec<_>>().join(" ")
 }
 
 /// Ordenes del gestor de contrasenas: `reautenticar si|no`, `burbuja guardar|nunca|ahora_no`,

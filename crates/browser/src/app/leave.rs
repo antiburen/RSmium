@@ -156,7 +156,7 @@ impl App {
 
     /// Sale ya.
     pub(super) fn quit_now(&mut self) {
-        self.save(true);
+        self.save();
         self.exiting = true;
     }
 

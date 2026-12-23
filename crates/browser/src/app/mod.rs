@@ -292,7 +292,6 @@ pub struct App {
     pub s: Shared,
     pub test: Option<crate::testmode::Runner>,
     fast_timer: Option<TimerId>,
-    session_dirty: bool,
     last_save: Instant,
     last_mem: Instant,
     low_mem: Option<rsm_sys::system::LowMemoryMonitor>,
@@ -506,7 +505,6 @@ pub fn run(opts: Options, started: Instant) -> i32 {
         s,
         test: None,
         fast_timer: None,
-        session_dirty: false,
         last_save: Instant::now(),
         last_mem: Instant::now(),
         low_mem: rsm_sys::system::LowMemoryMonitor::new().ok(),
@@ -752,7 +750,7 @@ impl App {
         }
         if self.last_save.elapsed() > Duration::from_secs(5) {
             self.last_save = Instant::now();
-            self.save(false);
+            self.save();
         }
         if self.last_mem.elapsed() > Duration::from_secs(5) {
             self.last_mem = Instant::now();
@@ -779,7 +777,7 @@ impl App {
         }
     }
 
-    pub fn save(&mut self, force_session: bool) {
+    pub fn save(&mut self) {
         self.s.profile.save();
         self.s.procs.idb.flush();
         self.s.procs.cache.flush();
@@ -787,10 +785,12 @@ impl App {
         if let Some(items) = self.s.normal.storage.take_dirty() {
             self.s.profile.save_storage(items);
         }
-        if self.session_dirty || force_session {
-            self.session_dirty = false;
+        // La sesion es la de las ventanas normales. Sin ninguna abierta no se toca: queda la de la
+        // ultima que hubo, aunque sigan las de incognito (como Chrome). Se compara con la
+        // guardada y asi entra todo lo que cambie (pestana activa, orden, tamano...).
+        if self.windows.iter().any(|w| !w.incognito) {
             let sess = self.session();
-            if !sess.is_empty() || force_session {
+            if sess != self.s.profile.session {
                 self.s.profile.save_session(sess);
             }
         }
@@ -800,21 +800,20 @@ impl App {
         self.windows
             .iter()
             .filter(|w| !w.incognito)
-            .map(|w| {
+            .filter_map(|w| {
                 let size = w.win.outer_rect();
-                SessionWindow {
-                    tabs: w.tabs.iter().filter_map(|t| t.url().map(|u| SessionTab { url: u.as_str().into(), title: t.title(), pinned: t.pinned })).collect(),
-                    active: w.active as u32,
-                    bounds: (size.x, size.y),
-                    size: (size.width, size.height),
-                    maximized: w.maximized,
-                }
+                let kept =
+                    w.tabs.iter().enumerate().filter_map(|(i, t)| Some((i, SessionTab { url: t.url()?.as_str().into(), title: t.title(), pinned: t.pinned })));
+                let (at, tabs): (Vec<usize>, Vec<SessionTab>) = kept.unzip();
+                // Sin pestanas (se cerro la ultima) la ventana no vuelve.
+                let active = at.iter().position(|&i| i >= w.active).unwrap_or(at.len().checked_sub(1)?) as u32;
+                Some(SessionWindow { tabs, active, bounds: (size.x, size.y), size: (size.width, size.height), maximized: w.maximized })
             })
             .collect()
     }
 
     fn shutdown(&mut self) {
-        self.save(true);
+        self.save();
         self.s.procs.cache.flush_wait();
         let _ = self.s.normal.client.flush();
         // Lo que quede a medias no sobrevive a la sesion: se cancela y se borra el temporal.
@@ -892,8 +891,20 @@ impl App {
             let t = self.new_tab(w, i, i == 0);
             self.go(w, t, u);
         }
-        self.session_dirty = true;
         Some(w)
+    }
+
+    /// La ventana normal nueva que pide el usuario. Sin ninguna abierta (quedan de incognito) y con
+    /// «continuar donde lo dejaste», vuelve la ultima sesion, como Chrome.
+    fn new_window(&mut self, el: &EventLoop) {
+        let none = self.windows.iter().all(|w| w.incognito);
+        if none && self.s.profile.settings.startup == profile::STARTUP_CONTINUE && !self.s.profile.session.is_empty() {
+            for sw in &self.s.profile.session.clone() {
+                self.restore_window(el, sw);
+            }
+        } else {
+            self.open_window(el, false, Vec::new());
+        }
     }
 
     fn restore_window(&mut self, el: &EventLoop, sw: &SessionWindow) {
@@ -937,7 +948,7 @@ impl App {
         }
         if !self.windows[w].incognito && self.windows.iter().filter(|x| !x.incognito).count() == 1 {
             // Ultima ventana normal: se guarda su sesion.
-            self.save(true);
+            self.save();
         }
         let win = self.windows.remove(w);
         for t in &win.tabs {
@@ -966,7 +977,6 @@ impl App {
             // Su proceso de GPU tambien: la proxima sesion de incognito empieza con uno nuevo.
             self.s.procs.gpu_incognito.shutdown();
         }
-        self.session_dirty = true;
     }
 
     fn drop_tab_resources(&mut self, t: &Tab) {
@@ -1002,7 +1012,6 @@ impl App {
             self.activate_tab(w, at);
         }
         self.windows[w].redraw();
-        self.session_dirty = true;
         at
     }
 
@@ -1074,7 +1083,6 @@ impl App {
         let next = if i < win.active { win.active - 1 } else { win.active };
         let next = next.min(win.tabs.len() - 1);
         self.activate_tab(w, next);
-        self.session_dirty = true;
     }
 
     fn discard_one(&mut self) {
@@ -1163,7 +1171,6 @@ impl App {
             win.win.set_title(&title);
         }
         win.redraw();
-        self.session_dirty = true;
     }
 
     pub fn navigate(&mut self, w: usize, t: usize, url: Url, tr: Transition, req: Option<Request>) {
@@ -1291,7 +1298,6 @@ impl App {
                 tab.index = Some(j);
                 tab.loading = tab.nav.is_some();
                 self.windows[w].redraw();
-                self.session_dirty = true;
                 return;
             }
         }
@@ -1558,7 +1564,6 @@ impl App {
             win.win.set_title(&win.tabs[t].window_title());
         }
         win.redraw();
-        self.session_dirty = true;
         self.prune_bfcache();
     }
 
@@ -1702,7 +1707,6 @@ impl App {
                     win.win.set_title(&win.tabs[t].window_title());
                 }
                 win.damage_strip();
-                self.session_dirty = true;
             }
             PageEvent::Favicon { image, .. } => {
                 if let Some(en) = self.windows[w].tabs[t].entry_mut() {
@@ -1856,9 +1860,7 @@ impl App {
                 self.navigate_internal(w, t, Internal::NewTab, Transition::Typed);
                 self.windows[w].focus_omnibox(Some(String::new()));
             }
-            Cmd::NewWindow => {
-                self.open_window(el, false, Vec::new());
-            }
+            Cmd::NewWindow => self.new_window(el),
             Cmd::NewIncognito => {
                 self.open_window(el, true, Vec::new());
             }
@@ -2092,7 +2094,6 @@ impl App {
                         win.active = at.min(win.tabs.len() - 1);
                     }
                     win.redraw();
-                    self.session_dirty = true;
                 }
             }
             Cmd::DuplicateTab(i) => {
@@ -2239,7 +2240,6 @@ impl App {
             win.active = to;
         }
         win.redraw();
-        self.session_dirty = true;
     }
 
     fn setting(&mut self, c: SettingChange) {
@@ -2470,7 +2470,7 @@ impl App {
             }
         }
         let _ = ctx.client.flush();
-        self.save(false);
+        self.save();
     }
 }
 

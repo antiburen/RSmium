@@ -127,6 +127,9 @@ No soportado o pendiente:
   la misma llamada (antes de que vuelva `location.href = ...`).
 - Otra pestaña no ve los cambios de `localStorage` hasta recargar (no hay evento `storage`).
 - Los enlaces visitados no se guardan entre sesiones.
+- «Continuar donde lo dejaste» vuelve con las ventanas y sus pestañas (URL, título, fijadas, orden y activa), no con su
+  historial, scroll, formularios ni cookies de sesión. Al arrancar con una URL en la línea de órdenes no se restaura
+  (Chrome restaura y además la abre).
 - Accesibilidad con lector de pantalla (UIA) e información emergente.
 - Arrastrar pestañas entre ventanas; carpetas y edición de marcadores.
 - `blob:` y esquemas externos como `mailto:`.

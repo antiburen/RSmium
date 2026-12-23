@@ -140,7 +140,6 @@ impl App {
             win.win.set_title(&win.tabs[t].window_title());
         }
         win.redraw();
-        self.session_dirty = true;
         self.prune_bfcache();
         true
     }
