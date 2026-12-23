@@ -40,4 +40,6 @@ with `RSM_TEST262_DIR` (minimums in `pruebas/minimos.txt`). Smoke: `-p rsm-js --
 ## Key files
 `src/interp.rs`, `src/fast.rs`,
 `src/heap.rs`, `src/runtime.rs`, `src/api.rs`, `src/builtins/`, `src/intl/`,
-`src/modules.rs`. test262 runner: `examples/test262.rs`.
+`src/modules.rs`, `src/lazy.rs` (host class accessors create their two functions on first read: the slot
+holds a pending cell, and `Runtime::own` is the only place that reads an accessor pair). test262 runner:
+`examples/test262.rs`.

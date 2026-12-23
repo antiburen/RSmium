@@ -197,6 +197,7 @@ mod fast;
 mod heap;
 mod interp;
 mod intl;
+mod lazy;
 mod modules;
 mod object;
 mod ops;
