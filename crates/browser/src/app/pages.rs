@@ -555,6 +555,7 @@ fn error(g: &mut Pg, w: &BrowserWindow, e: &ErrorKind) {
         ErrorKind::HttpWarning => (Icon::Warning, t.warning, s::HTTP_TITLE.into(), s::http_text(&host), "HTTPS_UPGRADE_FAILED".into()),
         ErrorKind::Crashed(r) => (Icon::SadPage, t.text_dim, s::CRASH_TITLE.into(), s::crash_text(r), String::new()),
         ErrorKind::Unsupported(sch) => (Icon::Info, t.text_dim, s::UNSUPPORTED_TITLE.into(), s::unsupported_text(sch), "ERR_UNKNOWN_URL_SCHEME".into()),
+        ErrorKind::Resubmit => (Icon::Info, t.text_dim, s::RESUBMIT_TITLE.into(), crate::repost::explain(w.tab()).into(), String::new()),
     };
     g.p.icon(icon, g.r(x, top, 56.0, 56.0), col);
     let mut y = top + 80.0;
@@ -591,6 +592,11 @@ fn error(g: &mut Pg, w: &BrowserWindow, e: &ErrorKind) {
             g.button(b, s::CONTINUE_HTTP, PageAction::ContinueHttp, false);
         }
         ErrorKind::Unsupported(_) => {}
+        ErrorKind::Resubmit => {
+            let (label, action) = crate::repost::button(w.tab());
+            let b = g.r(x, y, 210.0, 36.0);
+            g.button(b, label, action, true);
+        }
         _ => {
             let b = g.r(x, y, 150.0, 36.0);
             g.button(b, s::RELOAD, PageAction::Reload, true);

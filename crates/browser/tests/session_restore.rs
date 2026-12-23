@@ -9,7 +9,7 @@ use rsm_sys::sandbox;
 use rsmium::app::{ChildLaunch, Options};
 use rsmium::profile::Profile;
 use std::io::{Read, Write};
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -83,6 +83,11 @@ fn server() -> (u16, Asked) {
         origin === 'null' ? 'opaco' : 'sitio', history.state ? history.state.p : '-', location.pathname.split('/').pop()].join('_') } \
         onpopstate = function () { ver('pop') }; ver('carga')</script>";
     const POSTS: &str = "<!doctype html><title>publica</title><form method=post action='/?enviado'><input name=a value=1></form>";
+    // Las respuestas a `/?enviado` y a `/?r-...`; estas ponen en el titulo si son opacas y lo que
+    // ven en las cookies.
+    const RECEIVED: &str = "<!doctype html><title>recibido</title>";
+    const RESULT: &str = "<!doctype html><title>recibido</title><script>document.title = \
+        'r_' + (origin === 'null' ? 'opaco' : document.cookie || 'nada')</script>";
     // Un campo arriba a la izquierda dentro de un arbol en sombra. En el titulo, lo que tiene.
     const SHADOW: &str = "<!doctype html><title>sombra</title><body style='margin:0'><x-campo><template shadowrootmode=open>\
         <input name=q style='position:absolute;left:0;top:0;width:300px;height:30px'></template></x-campo><script>\
@@ -102,6 +107,7 @@ fn server() -> (u16, Asked) {
             std::thread::spawn(move || {
                 let mut buf = Vec::new();
                 let mut b = [0u8; 4096];
+                let mut served = 0;
                 loop {
                     while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
                         match s.read(&mut b) {
@@ -109,14 +115,37 @@ fn server() -> (u16, Asked) {
                             Ok(n) => buf.extend_from_slice(&b[..n]),
                         }
                     }
+                    // `/?r-corta` en una conexion reutilizada: el cliente la repite en otra, como
+                    // Chrome. Se cierra sin apuntarla, para contar los intentos.
+                    if served > 0 && buf.starts_with(b"POST /?r-corta ") {
+                        return;
+                    }
+                    served += 1;
                     // Una peticion con cuerpo se apunta con su metodo y cierra la conexion: el cuerpo no se lee.
                     let post = buf.starts_with(b"POST ");
-                    if let Some(q) = String::from_utf8_lossy(&buf).split_whitespace().nth(1).and_then(|p| p.strip_prefix("/?")) {
-                        log.lock().unwrap().push(if post { format!("POST {q}") } else { q.to_string() });
+                    let query = String::from_utf8_lossy(&buf).split_whitespace().nth(1).and_then(|p| p.strip_prefix("/?")).map(str::to_string);
+                    if let Some(q) = query {
+                        let line = match q.as_str() {
+                            "r-eco" if post => echo(&mut s, &mut buf),
+                            _ if post => format!("POST {q}"),
+                            _ => q,
+                        };
+                        log.lock().unwrap().push(line);
+                    }
+                    // `/?r-corta` cierra sin contestar.
+                    if buf.starts_with(b"POST /?r-corta ") {
+                        return;
                     }
                     let asks = |path: &str| buf.starts_with(format!("GET {path} ").as_bytes());
                     // Una cookie de sesion.
-                    let set = if asks("/galleta/poner") {
+                    let sent = |q: &str| buf.starts_with(format!("POST /?{q} ").as_bytes());
+                    let set = if sent("r-galleta") {
+                        "Set-Cookie: c=envio; Path=/\r\nConnection: close\r\n"
+                    } else if sent("r-caja") {
+                        "Content-Security-Policy: sandbox allow-scripts\r\nConnection: close\r\n"
+                    } else if sent("r-nostore") {
+                        "Cache-Control: no-store\r\nConnection: close\r\n"
+                    } else if asks("/galleta/poner") {
                         "Set-Cookie: sesion=abc; Path=/\r\n"
                     } else if asks("/formulario/privado") {
                         "Cache-Control: no-store\r\n"
@@ -128,7 +157,11 @@ fn server() -> (u16, Asked) {
                     } else {
                         ""
                     };
-                    let body = if asks("/galleta/ver") {
+                    let body = if sent("enviado") {
+                        RECEIVED
+                    } else if post && buf.starts_with(b"POST /?r-") {
+                        RESULT
+                    } else if asks("/galleta/ver") {
                         COOKIE
                     } else if asks("/almacen/poner") {
                         STORE
@@ -153,9 +186,25 @@ fn server() -> (u16, Asked) {
                     } else {
                         PAGE
                     };
+                    // `/?r-grande` pasa de lo que se guarda de una respuesta.
+                    let filler = if sent("r-grande") { format!("<!--{}-->", "x".repeat(2 << 20)) } else { String::new() };
+                    // `/?salta303` y `/?salta307` redirigen a `/?llegada`.
+                    let jump = ["303", "307"].into_iter().find(|code| buf.starts_with(format!("POST /?salta{code} ").as_bytes()));
                     buf.clear();
-                    let out = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n{set}Content-Length: {}\r\n\r\n{body}", body.len());
-                    if s.write_all(out.as_bytes()).is_err() || post {
+                    let out = match jump {
+                        Some(code) => format!("HTTP/1.1 {code} Sigue\r\nLocation: /?llegada\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
+                        None => {
+                            let length = body.len() + filler.len();
+                            format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n{set}Content-Length: {length}\r\n\r\n{body}{filler}")
+                        }
+                    };
+                    if s.write_all(out.as_bytes()).is_err() {
+                        return;
+                    }
+                    if post {
+                        // El cuerpo se lee antes de cerrar: cerrar con datos sin leer corta la respuesta.
+                        let _ = s.shutdown(std::net::Shutdown::Write);
+                        let _ = std::io::copy(&mut s, &mut std::io::sink());
                         return;
                     }
                 }
@@ -163,6 +212,25 @@ fn server() -> (u16, Asked) {
         }
     });
     (port, asked)
+}
+
+/// La peticion de `/?r-eco` en una linea: con su `Origin`, sus cookies y el cuerpo entero.
+fn echo(s: &mut TcpStream, buf: &mut Vec<u8>) -> String {
+    let end = buf.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+    let head = String::from_utf8_lossy(&buf[..end]).into_owned();
+    let field = |name: &str| {
+        let value = head.lines().filter_map(|l| l.split_once(": ")).find(|(n, _)| n.eq_ignore_ascii_case(name));
+        value.map(|(_, v)| v.to_string()).unwrap_or_default()
+    };
+    let length: usize = field("content-length").parse().unwrap_or(0);
+    let mut chunk = [0u8; 4096];
+    while buf.len() < end + length {
+        match s.read(&mut chunk) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+        }
+    }
+    format!("POST r-eco origin={} cookie={} body={}", field("origin"), field("cookie"), String::from_utf8_lossy(&buf[end..]))
 }
 
 /// Un perfil propio y el servidor de sus paginas.
@@ -904,23 +972,222 @@ fn a_reload_that_comes_back_sandboxed_gets_none_of_the_state_of_the_old_document
     b.remove();
 }
 
-/// Recargar o duplicar lo que llego de enviar un formulario pide la direccion: nunca vuelve a enviarlo.
+/// Lo que llego de enviar un formulario no se vuelve a pedir: ni reenviandolo ni con un GET, que puede
+/// ser otra pagina. Se ve que no se ha reenviado, con la direccion como titulo.
 #[test]
-fn reloading_or_duplicating_the_answer_to_a_form_does_not_send_it_again() {
+fn the_answer_to_a_form_is_never_requested_again() {
     if sandbox::is_sandboxed_child() {
         return;
     }
     let b = Browser::new("envio");
-    b.run(
-        &[
-            format!("navegar http://127.0.0.1:{}/publica\nesperar_carga\nesperar_titulo publica 180\n", b.port),
-            "js document.forms[0].submit()\nesperar_titulo lista 180\n".into(),
-            "tecla f5\nesperar 300\nesperar_carga\njs document.title = 'recargada'\nesperar_titulo recargada 180\n".into(),
-            "orden duplicar\nesperar 300\nesperar_carga\njs document.title = 'copia'\nesperar_titulo copia 180\nsalir\n".into(),
-        ]
-        .concat(),
-    );
-    assert_eq!(b.take_asked(), ["POST enviado", "enviado", "enviado"]);
+    // La pagina de reenvio tiene de titulo su direccion, sin el esquema.
+    let held = format!("esperar_titulo 127.0.0.1:{}/?enviado 180\n", b.port);
+    // Con pulsaciones, para que atras no se salte lo que anade la pagina.
+    let send = "clic 200 300\njs document.forms[0].submit()\nesperar_titulo recibido 180\n";
+    let publica = format!("navegar http://127.0.0.1:{}/publica\nesperar_carga\nesperar_titulo publica 180\n", b.port);
+    let first = [
+        "orden inicio_continuar\n",
+        &publica,
+        send,
+        // La recarga que pide la pagina pregunta; tras un «no», las suyas se ignoran, tambien despues
+        // de ir a un fragmento. El usuario puede volver a pedirlo.
+        "js location.reload()\nesperar_dialogo 120\nreloj 500\ntecla escape\n",
+        "js location.reload()\njs document.title = 'sigue'\nesperar_titulo sigue 180\n",
+        "clic 200 300\njs location.hash = 'abajo'; document.title = 'fragmento'\nesperar_titulo fragmento 180\n",
+        "js location.reload()\njs document.title = 'sigue2'\nesperar_titulo sigue2 180\n",
+        "tecla f5\nesperar_dialogo 120\nreloj 500\ntecla escape\n",
+        // A otra entrada y vuelta (el documento sigue vivo), y duplicada: la guardada. Sin pedir nada.
+        &b.go("otra"),
+        "tecla alt+left\nesperar_titulo sigue2 180\n",
+        // Esta es del mismo documento: sigue vivo (la pestana ensena el titulo que tenia la entrada).
+        "tecla alt+left\njs document.title = 'viva'\nesperar_titulo viva 180\n",
+        "tecla alt+left\nesperar_titulo publica 180\ntecla alt+right\nesperar_titulo viva 180\n",
+        "orden duplicar\nesperar_carga\nesperar_titulo recibido 180\n",
+        // Cerrar la copia la suelta: reabierta, ya no esta.
+        "tecla ctrl+w\ntecla ctrl+shift+t\nesperar_carga\n",
+        &held,
+        "tecla ctrl+w\nesperar_titulo viva 180\n",
+        "salir\n",
+    ];
+    b.run(&first.concat());
+    let sent = |b: &Browser| b.take_asked().into_iter().filter(|q| q.contains("enviado")).collect::<Vec<_>>();
+    assert_eq!(sent(&b), ["POST enviado"]);
+    // Restaurada tampoco se pide.
+    b.run(&[held.as_str(), "salir\n"].concat());
+    assert!(sent(&b).is_empty());
+    // Lo que la pagina convierte con `pushState` es otra entrada: esa se pide como cualquiera.
+    let pushed = [
+        &publica,
+        send,
+        "js history.pushState(null, '', '/?otra'); document.title = 'puesta'\nesperar_titulo puesta 180\ntecla f5\nesperar_titulo lista 180\nsalir\n",
+    ];
+    b.run(&pushed.concat());
+    assert_eq!(b.take_asked().into_iter().filter(|q| q.contains("otra")).count(), 1);
+    b.remove();
+}
+
+/// Volver a la respuesta de un formulario, o duplicarla, la ensena sin mandar nada: la guardada, con
+/// sus cabeceras, y las cookies que puso no se vuelven a poner. Lo que no se guarda (`no-store`, lo
+/// muy grande, lo borrado con los datos) se ve que no se ha reenviado.
+#[test]
+fn the_kept_answer_to_a_form_is_shown_again_without_sending_it() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let b = Browser::new("guardada");
+    let send = |q: &str, title: &str| {
+        format!(
+            "navegar http://127.0.0.1:{}/publica\nesperar_carga\nesperar_titulo publica 180\nclic 200 300\n\
+             js document.forms[0].action = '/?{q}'; document.forms[0].submit()\nesperar_titulo {title} 180\n",
+            b.port
+        )
+    };
+    // Con otro titulo antes de duplicar, para que el de la copia diga lo que ha cargado ella.
+    let copy = "js document.title = 'marca'\nesperar_titulo marca 180\norden duplicar\n";
+    let held = |q: &str| format!("esperar_titulo 127.0.0.1:{}/?{q} 180\n", b.port);
+    let script = [
+        send("r-galleta", "r_c=envio"),
+        "js document.cookie = 'c=despues'; document.title = 'puesta'\nesperar_titulo puesta 180\n".into(),
+        b.go("a"),
+        b.go("b"),
+        b.go("c"),
+        // Tres atras de golpe: la cache de ida y vuelta ya no la tiene.
+        "js history.go(-3)\nesperar_titulo r_c=despues 180\n".into(),
+        "js document.cookie = 'c=copia'\n".into(),
+        copy.into(),
+        "esperar_titulo r_c=copia 180\n".into(),
+        // Recargar no es volver: no se ensena la guardada, se pregunta.
+        "tecla f5\nesperar_dialogo 120\nreloj 500\ntecla escape\n".into(),
+        // Sus cabeceras rigen como al llegar.
+        send("r-caja", "r_opaco"),
+        copy.into(),
+        "esperar_titulo r_opaco 180\n".into(),
+        send("r-nostore", "r_"),
+        copy.into(),
+        held("r-nostore"),
+        // El boton de esa pagina pregunta y, con un si, lo reenvia.
+        "reloj 500\nclic 255 364\nesperar_dialogo 120\nreloj 500\ntecla enter\nesperar_titulo r_ 180\n".into(),
+        send("r-grande", "r_"),
+        copy.into(),
+        held("r-grande"),
+        send("r-caja", "r_opaco"),
+        "orden borrar_datos\n".into(),
+        copy.into(),
+        held("r-caja"),
+        "salir\n".into(),
+    ];
+    b.run(&script.concat());
+    let posts: Vec<String> = b.take_asked().into_iter().filter(|q| q.contains("r-")).collect();
+    assert_eq!(posts, ["POST r-galleta", "POST r-caja", "POST r-nostore", "POST r-nostore", "POST r-grande", "POST r-caja"]);
+    b.remove();
+}
+
+/// Un 303 deja el envio en un GET: su respuesta se vuelve a pedir como cualquiera. Un 307 lo repite:
+/// recargar pregunta, y reenviar manda lo mismo a la primera direccion.
+#[test]
+fn a_redirected_form_is_held_only_when_the_redirect_keeps_the_post() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let b = Browser::new("redirigido");
+    let send = |how: &str| {
+        format!(
+            "navegar http://127.0.0.1:{}/publica\nesperar_carga\nesperar_titulo publica 180\n\
+             js document.forms[0].action = '/?salta{how}'; document.forms[0].submit()\nesperar_titulo lista 180\n",
+            b.port
+        )
+    };
+    b.run(&[send("303"), "tecla f5\nesperar 300\nesperar_carga\njs document.title = 'recargada'\nesperar_titulo recargada 180\nsalir\n".into()].concat());
+    assert_eq!(b.take_asked(), ["POST salta303", "llegada", "llegada"]);
+    let again =
+        "js document.title = 'marca'\nesperar_titulo marca 180\ntecla f5\nesperar_dialogo 120\nreloj 500\ntecla enter\nesperar_titulo lista 180\nsalir\n";
+    b.run(&[send("307"), again.into()].concat());
+    assert_eq!(b.take_asked(), ["POST salta307", "POST llegada", "POST salta307", "POST llegada"]);
+    b.remove();
+}
+
+/// Recargar lo que llego de un formulario pregunta; solo con «Reenviar» se manda, y va lo mismo que
+/// la primera vez. Las recargas que pida la pagina abren como mucho una pregunta, y ninguna tras un
+/// «no». Nada de lo enviado queda en el perfil.
+#[test]
+fn a_form_is_sent_again_only_when_the_user_says_so() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let b = Browser::new("reenvio");
+    let publica = format!("navegar http://127.0.0.1:{}/publica\nesperar_carga\nesperar_titulo publica 180\n", b.port);
+    let ask = "tecla f5\nesperar_dialogo 120\nreloj 500\n";
+    let loops = "js n = 0; setInterval(function () { location.reload(); document.title = ++n > 20 ? 'muchas' : 'pocas' }, 5)\nesperar_titulo muchas 180\n";
+    let more = "js n = 0; document.title = 'pocas'\nesperar_titulo muchas 180\n";
+    let script = [
+        "orden inicio_continuar\n",
+        &publica,
+        "js document.cookie = 's=1'; var f = document.forms[0]; var i = document.createElement('input'); i.type = 'hidden'; \
+         i.name = 'c'; i.value = 'muy-secreto'; f.appendChild(i); f.action = '/?r-eco'; f.submit()\nesperar_titulo r_s=1 180\n",
+        // Que no.
+        ask,
+        "tecla escape\n",
+        loops,
+        "informe tras_no.txt\n",
+        // Que si: el usuario puede volver a pedirlo.
+        ask,
+        "tecla enter\nesperar_titulo r_s=1 180\n",
+        // La pagina que se recarga sola: una pregunta.
+        loops,
+        "esperar_dialogo 120\ninforme en_bucle.txt\nreloj 500\ntecla escape\n",
+        more,
+        "informe tras_bucle.txt\nsalir\n",
+    ];
+    b.run(&script.concat());
+    let sent = |b: &Browser| b.take_asked().into_iter().filter(|q| q.contains("r-eco")).collect::<Vec<_>>();
+    let line = format!("POST r-eco origin=http://127.0.0.1:{} cookie=s=1 body=a=1&c=muy-secreto", b.port);
+    assert_eq!(sent(&b), [line.clone(), line]);
+    let asking = |name: &str| std::fs::read_to_string(b.dir.join(name)).unwrap().contains("dialogo=true");
+    assert_eq!([asking("tras_no.txt"), asking("en_bucle.txt"), asking("tras_bucle.txt")], [false, true, false]);
+    // Restaurada no hay nada que reenviar: ni pregunta ni pide.
+    let held = format!("esperar_titulo 127.0.0.1:{}/?r-eco 180\n", b.port);
+    b.run(&[held.as_str(), "tecla f5\n", &held, "informe restaurada.txt\nsalir\n"].concat());
+    assert!(sent(&b).is_empty());
+    assert!(!asking("restaurada.txt"));
+    let mut dirs = vec![b.dir.join("perfil")];
+    let mut files = 0;
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+                continue;
+            }
+            files += 1;
+            let data = std::fs::read(&path).unwrap();
+            assert!(!data.windows(11).any(|w| w == b"muy-secreto"), "{}", path.display());
+        }
+    }
+    assert!(files > 0);
+    b.remove();
+}
+
+/// El envio que fallo sin respuesta tambien se puede reenviar, y solo preguntando.
+#[test]
+fn a_form_that_got_no_answer_is_sent_again_only_when_the_user_says_so() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let b = Browser::new("sin_respuesta");
+    let ask = "tecla f5\nesperar_dialogo 120\nreloj 500\n";
+    let script = [
+        &format!("navegar http://127.0.0.1:{}/publica\nesperar_carga\nesperar_titulo publica 180\n", b.port),
+        "js document.forms[0].action = '/?r-corta'; document.forms[0].submit()\nesperar_titulo 127.0.0.1 180\nesperar_carga\n",
+        ask,
+        "tecla escape\n",
+        ask,
+        "tecla enter\nesperar_carga\n",
+        // Fallado otra vez, sigue preguntando.
+        ask,
+        "tecla escape\nsalir\n",
+    ];
+    b.run(&script.concat());
+    assert_eq!(b.take_asked().into_iter().filter(|q| q.contains("r-")).collect::<Vec<_>>(), ["POST r-corta", "POST r-corta"]);
     b.remove();
 }
 

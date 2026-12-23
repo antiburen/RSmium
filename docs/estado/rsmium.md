@@ -198,8 +198,11 @@ No soportado o pendiente:
 - Arrastrar pestañas entre ventanas; carpetas y edición de marcadores.
 - `blob:` y esquemas externos como `mailto:`.
 - Imprimir, guardar página, ver código fuente y herramientas de desarrollo.
-- Volver a una página enviada por POST la pide por GET, como recargarla o duplicar su pestaña: el formulario nunca se
-  reenvía (Chrome enseña la respuesta guardada en caché o pide confirmar el reenvío).
+- Una página que llegó al enviar un formulario (POST) no se vuelve a pedir. Volver a ella o duplicar su pestaña enseña
+  la respuesta guardada en memoria (hasta 2 MiB cada una y 16 MiB entre todas; no con `no-store` ni `Clear-Site-Data`).
+  Recargarla, también por la propia página, pregunta antes de reenviar lo mismo (guardado en memoria, hasta 2 MiB cada
+  envío y 8 MiB entre todos); tras un «no», las recargas que pida la página se ignoran. Reabierta, restaurada o sin nada
+  guardado, dice que el formulario no se ha reenviado. Los topes van aparte en incógnito y nada de esto va a disco.
 - Una tarea de script larga (compilar y ejecutar un script grande) no se interrumpe: la entrada espera a que acabe.
 - `localStorage` y los permisos se borran enteros, sin intervalo de tiempo. IndexedDB se borra por el último cambio de cada
   origen (entero el origen si cambió dentro del intervalo).

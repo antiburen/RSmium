@@ -1099,6 +1099,7 @@ impl Fetcher {
         ResponseHead {
             url: self.url.clone(),
             url_list: self.url_list.clone(),
+            posted: self.method == Method::Post,
             status: resp.status,
             status_text: resp.reason.clone(),
             headers: resp.headers.clone(),

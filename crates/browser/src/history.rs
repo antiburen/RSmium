@@ -46,6 +46,12 @@ pub struct EntryState {
     /// `document sequence number` de Chrome. Se guarda: al volver a cargar el documento de una,
     /// las demas vuelven a ser suyas.
     pub group: u64,
+    /// La respuesta, si llego al enviar un formulario (ver `repost`). Solo en memoria.
+    pub saved: Option<Arc<crate::repost::Saved>>,
+    /// Lo que se envio para recibirlo, para reenviarlo si el usuario quiere. Solo en memoria.
+    pub sent: Option<Arc<crate::repost::Sent>>,
+    /// El usuario dijo que no a reenviarlo: las recargas que pida este documento se ignoran.
+    pub declined: bool,
 }
 
 /// Las entradas de una pestana. Lo que se guarda de ellas en disco solo se rehace cuando sus
@@ -231,7 +237,13 @@ impl Tab {
             _ if self.entries.iter().any(|e| e.state.key == state.key) => state.key.clear(),
             _ => {}
         }
-        Entry { url, title, favicon: self.favicon().cloned(), post: false, doc: current.and_then(|e| e.doc), state }
+        // Como en Chrome, ir a un fragmento conserva que llego de un envio; `pushState` y
+        // `replaceState` no.
+        let post = current.is_some_and(|c| c.post && url.fragment().is_some() && c.url.without_fragment() == url.without_fragment());
+        state.saved = current.filter(|_| post).and_then(|c| c.state.saved.clone());
+        state.sent = current.filter(|_| post).and_then(|c| c.state.sent.clone());
+        state.declined = current.is_some_and(|c| c.state.declined);
+        Entry { url, title, favicon: self.favicon().cloned(), post, doc: current.and_then(|e| e.doc), state }
     }
 
     /// Guarda el estado de la navegacion que pide la pagina actual, para la entrada que cree.

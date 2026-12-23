@@ -48,6 +48,8 @@ pub struct ResponseHead {
     pub url: Url,
     /// Todas las URL recorridas, la primera es la pedida.
     pub url_list: Vec<Url>,
+    /// La peticion que la trajo fue un POST (tras las redirecciones: 301, 302 y 303 lo dejan en GET).
+    pub posted: bool,
     pub status: u16,
     pub status_text: String,
     /// Cabeceras tal como llegaron (filtrar para scripts es cosa del integrador segun `response_type`).
@@ -139,6 +141,20 @@ pub struct Fetch {
 }
 
 impl Fetch {
+    /// Una respuesta ya recibida y guardada, para volver a entregarla como si llegara: su cabecera,
+    /// el cuerpo (descomprimido) y el fin. No sale nada a la red.
+    pub fn stored(head: ResponseHead, body: &[u8]) -> Fetch {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let size = body.len() as u64;
+        let timing = crate::timing::BodyTiming { encoded_body_size: size, decoded_body_size: size, ..Default::default() };
+        let _ = tx.send(Event::Head(Box::new(head)));
+        for chunk in body.chunks(64 << 10) {
+            let _ = tx.send(Event::Data(chunk.to_vec()));
+        }
+        let _ = tx.send(Event::Done { trailers: Headers::new(), timing });
+        Fetch { rx, cancel: Arc::default(), finished: false }
+    }
+
     /// Siguiente evento, bloqueando. `None` cuando ya no hay mas.
     pub fn recv(&mut self) -> Option<Event> {
         if self.finished {

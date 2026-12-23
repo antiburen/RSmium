@@ -566,6 +566,12 @@ impl Client {
         }
     }
 
+    /// Una navegacion a `url` se pediria hoy tal cual: ni HSTS ni HTTPS primero la cambian.
+    pub fn loads_as_is(&self, url: &rsm_url::Url) -> bool {
+        let host = url.host_str().unwrap_or("").to_ascii_lowercase();
+        url.scheme() != "http" || !self.inner.hsts.is_known(&host) && (self.inner.is_http_allowed(&host) || crate::fetch::is_https_first_exempt(&host))
+    }
+
     /// Retira la autorizacion de HTTP para `host`.
     pub fn revoke_http(&self, host: &str) {
         if let Ok(mut g) = self.inner.http_allowed.lock() {

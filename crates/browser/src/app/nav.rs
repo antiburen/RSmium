@@ -310,6 +310,8 @@ pub enum ErrorKind {
     HttpWarning,
     Crashed(crate::host::GoneReason),
     Unsupported(String),
+    /// La entrada llego de enviar un formulario: no se vuelve a pedir (ver `repost`).
+    Resubmit,
 }
 
 pub fn error_kind(e: &NetError, url: &Url, hsts: bool) -> ErrorKind {

@@ -462,6 +462,19 @@ pub const HTTP_TITLE: &Text = &Text::new("La conexión con este sitio no es segu
 pub const CRASH_TITLE: &Text =
     &Text::new("¡Vaya! Se ha producido un error al mostrar esta página", "Aw, Snap! Something went wrong while displaying this webpage");
 pub const UNSUPPORTED_TITLE: &Text = &Text::new("No se puede abrir esta dirección", "This address can't be opened");
+pub const RESUBMIT_TITLE: &Text = &Text::new("El formulario no se ha vuelto a enviar", "The form was not sent again");
+pub const RESUBMIT_TEXT: &Text = &Text::new(
+    "Esta página llegó al enviar un formulario. No se vuelve a pedir, para no repetir lo que hiciste (por ejemplo, un pedido o un pago). Si lo necesitas, vuelve al formulario y envíalo de nuevo.",
+    "This page came from sending a form. It is not requested again, so that what you did (an order or a payment, for example) is not repeated. If you need to, go back to the form and send it again.",
+);
+pub const RESUBMIT_ASK_TEXT: &Text = &Text::new(
+    "Esta página llegó al enviar un formulario. No se vuelve a enviar sin preguntarte, para no repetir lo que hiciste (por ejemplo, un pedido o un pago).",
+    "This page came from sending a form. It is not sent again without asking you, so that what you did (an order or a payment, for example) is not repeated.",
+);
+pub const RESEND_TITLE: &Text = &Text::new("¿Reenviar el formulario?", "Send the form again?");
+pub const RESEND: &Text = &Text::new("Reenviar", "Send again");
+pub const RESEND_FORM: &Text = &Text::new("Reenviar el formulario", "Send the form again");
+pub const OPEN_ADDRESS: &Text = &Text::new("Abrir la dirección", "Open the address");
 pub const BACK_TO_SAFETY: &Text = &Text::new("Volver a seguridad", "Back to safety");
 pub const ADVANCED: &Text = &Text::new("Configuración avanzada", "Advanced");
 pub const HIDE_DETAILS: &Text = &Text::new("Ocultar detalles", "Hide details");
@@ -783,6 +796,13 @@ pub const ALL: &[(&str, &Text)] = &[
     ("HTTP_TITLE", HTTP_TITLE),
     ("CRASH_TITLE", CRASH_TITLE),
     ("UNSUPPORTED_TITLE", UNSUPPORTED_TITLE),
+    ("RESUBMIT_TITLE", RESUBMIT_TITLE),
+    ("RESUBMIT_TEXT", RESUBMIT_TEXT),
+    ("RESUBMIT_ASK_TEXT", RESUBMIT_ASK_TEXT),
+    ("RESEND_TITLE", RESEND_TITLE),
+    ("RESEND", RESEND),
+    ("RESEND_FORM", RESEND_FORM),
+    ("OPEN_ADDRESS", OPEN_ADDRESS),
     ("BACK_TO_SAFETY", BACK_TO_SAFETY),
     ("ADVANCED", ADVANCED),
     ("HIDE_DETAILS", HIDE_DETAILS),
@@ -969,6 +989,15 @@ pub fn pointer_locked_by(origin: &str) -> String {
     tr(format!("{origin} controla el ratón"), format!("{origin} has your mouse pointer"))
 }
 pub const POINTER_EXIT: &Text = &Text::new("Pulsa Esc para recuperarlo", "Press Esc to get it back");
+
+pub fn resend_text(site: &str) -> String {
+    tr(
+        format!(
+            "Para volver a cargar esta página hay que enviar otra vez a {site} lo que rellenaste. Lo que eso hiciera, como un pedido o un pago, puede repetirse."
+        ),
+        format!("Reloading this page sends what you entered to {site} again. Anything it did, such as an order or a payment, may happen again."),
+    )
+}
 
 pub fn page_says(origin: &str) -> String {
     tr(format!("{origin} dice"), format!("{origin} says"))

@@ -172,8 +172,11 @@ fn entry_from(e: &SessionEntry, url: Url) -> Entry {
         form: None,
         no_store: false,
         group: e.group,
+        saved: None,
+        sent: None,
+        declined: false,
     };
-    Entry { url, title: e.title.clone(), favicon: None, post: false, doc: None, state }
+    Entry { url, title: e.title.clone(), favicon: None, post: e.post, doc: None, state }
 }
 
 /// Las entradas de alrededor de la actual. `room`: lo que queda del tope; `forgotten`: los
@@ -211,6 +214,7 @@ fn back_of(tab: &Tab, room: &mut usize, forgotten: impl Fn(&str) -> bool) -> Opt
             skip: e.state.skip,
             visited: e.state.visited,
             group: e.state.group,
+            post: e.post,
         });
     }
     current.map(|c| (entries, c))
@@ -435,6 +439,7 @@ mod tests {
             skip: false,
             visited,
             group: 0,
+            post: false,
         }
     }
 

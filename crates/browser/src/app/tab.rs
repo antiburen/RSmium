@@ -98,7 +98,7 @@ pub struct Entry {
     pub url: Url,
     pub title: String,
     pub favicon: Option<Arc<rsm_gfx::Image>>,
-    /// Cuerpo de un POST (al volver se repite como GET; ver ESTADO).
+    /// Llego de enviar un formulario (POST): no se vuelve a pedir (ver `repost`).
     pub post: bool,
     /// Documento que la creo: volver a otra entrada del mismo documento no lo recarga.
     pub doc: Option<(PageId, DocumentId)>,
@@ -141,6 +141,12 @@ pub struct NavInFlight {
     pub(crate) held: Option<(Box<rsm_net::ResponseHead>, String)>,
     /// Banderas `sandbox` del documento que la pidio: sin `allow-downloads` no descarga nada.
     pub(crate) sandbox: u32,
+    /// Envia un formulario con POST.
+    pub(crate) post: bool,
+    /// La respuesta a un envio: la que se anota o la guardada que se repite (ver `repost`).
+    pub(crate) keep: Option<crate::repost::Keep>,
+    /// La peticion, si envia un formulario (ver `repost`).
+    pub(crate) sent: Option<Arc<rsm_net::Request>>,
 }
 
 /// Un sitio ya hizo su descarga automatica en esta pestana y pide otra sin gesto del usuario:
@@ -328,6 +334,9 @@ impl Tab {
     }
 
     pub fn title(&self) -> String {
+        if let Some(url) = self.held_title() {
+            return url;
+        }
         match self.entry() {
             Some(e) if !e.title.trim().is_empty() => e.title.clone(),
             Some(e) => match Internal::from_url(&e.url) {

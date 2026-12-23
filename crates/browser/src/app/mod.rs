@@ -82,6 +82,8 @@ impl Download {
 pub struct ClosedTab {
     pub incognito: bool,
     pub url: String,
+    /// Llego de enviar un formulario.
+    pub post: bool,
 }
 
 /// Video por hardware que anuncia cada proceso de GPU (normal, incognito): si ya se sabe (arranco
@@ -124,7 +126,7 @@ pub struct Shared {
     /// pestanas: las que abre una pagina no le dan descargas gratis de nuevo.
     pub auto_downloads: [Vec<String>; 2],
     /// Gesto de la proxima navegacion de una pagina, ya gastado o no (ver `PageEvent::Navigate`).
-    next_nav_gesture: Option<bool>,
+    pub(crate) next_nav_gesture: Option<bool>,
     /// Decisiones de permisos tomadas en incognito (solo `permissions`): en memoria hasta que se
     /// cierra la ultima ventana de incognito.
     pub(crate) incog_permissions: profile::Settings,
@@ -1089,7 +1091,7 @@ impl App {
         let tab = win.tabs.remove(i);
         let incog = win.incognito;
         if let Some(u) = tab.url().filter(|u| Internal::from_url(u) != Some(Internal::NewTab)) {
-            self.s.closed.push(ClosedTab { incognito: incog, url: u.as_str().into() });
+            self.s.closed.push(ClosedTab { incognito: incog, url: u.as_str().into(), post: tab.entry().is_some_and(|e| e.post) });
             if self.s.closed.len() > MAX_CLOSED {
                 self.s.closed.remove(0);
             }
@@ -1141,7 +1143,7 @@ impl App {
     // Navegacion
     // --------------------------------------------------------------------------------------
 
-    fn cancel_nav(&mut self, w: usize, t: usize) {
+    pub(crate) fn cancel_nav(&mut self, w: usize, t: usize) {
         if let Some(n) = self.windows[w].tabs[t].nav.take() {
             if let Some(c) = n.cancel {
                 c.cancel();
@@ -1207,6 +1209,7 @@ impl App {
             let sch = url.scheme().to_string();
             return self.show_error(w, t, url, ErrorKind::Unsupported(sch), tr);
         }
+        let Ok(saved) = self.stored_response(w, t, &url, tr, req.as_ref()) else { return };
         self.cancel_nav(w, t);
         // Lo que escribe el usuario no hereda el estado que pidio la pagina.
         if matches!(tr, Transition::Typed | Transition::Generated) {
@@ -1219,6 +1222,8 @@ impl App {
         let mut r = req.unwrap_or_else(|| Request::navigate(url.clone()));
         let initiator = r.initiator.as_ref().map(|o| o.serialize());
         let idempotent = matches!(r.method, rsm_net::Method::Get | rsm_net::Method::Head) && r.body.is_empty();
+        let post = r.method == rsm_net::Method::Post;
+        let sent = crate::repost::resendable(&r);
         // Cada pulsacion del usuario vale para una navegacion con gesto, como en Chrome (el
         // proceso navegador da por buena cualquiera en los segundos siguientes): las demas de la
         // misma pulsacion son de la pagina. La interfaz siempre es del usuario.
@@ -1227,7 +1232,10 @@ impl App {
         if tr == Transition::Reload {
             r.cache = rsm_net::CacheMode::NoCache;
         }
-        let fetch = self.s.ctx(incog).client.fetch(r);
+        let fetch = match &saved {
+            Some(crate::repost::Keep::Replay(s, _)) => s.fetch(&url),
+            _ => self.s.ctx(incog).client.fetch(r),
+        };
         let nav_id = self.s.id();
         let cancel = fetch.canceller();
         let tab_id = self.windows[w].tabs[t].id;
@@ -1259,6 +1267,9 @@ impl App {
             initiator,
             held: None,
             sandbox: 0,
+            post,
+            keep: saved,
+            sent,
         });
         tab.loading = true;
         tab.progress = 0.05;
@@ -1397,9 +1408,9 @@ impl App {
             AppMsg::NavData { tab, nav, data } => {
                 self.s.in_flight.fetch_sub(data.len().min(self.s.in_flight.load(std::sync::atomic::Ordering::Acquire)), std::sync::atomic::Ordering::AcqRel);
                 if let Some((w, t)) = self.find_tab(tab)
-                    && let Some(n) = &self.windows[w].tabs[t].nav
+                    && let Some(n) = &mut self.windows[w].tabs[t].nav
                     && n.id == nav
-                    && let Some((page, doc)) = n.doc
+                    && let Some((page, doc)) = crate::repost::received(n, &data)
                     && !self.s.procs.document_data(page, doc, &data)
                 {
                     self.cancel_nav(w, t);
@@ -1409,10 +1420,12 @@ impl App {
                 if let Some((w, t)) = self.find_tab(tab) {
                     let tb = &mut self.windows[w].tabs[t];
                     if tb.nav.as_ref().is_some_and(|n| n.id == nav) {
-                        let n = tb.nav.take();
-                        if let Some((page, doc)) = n.and_then(|n| n.doc) {
+                        if let Some(n) = tb.nav.take()
+                            && let Some((page, doc)) = n.doc
+                        {
                             self.s.procs.document_timing(page, doc, &timing);
                             self.s.procs.document_end(page, doc, None);
+                            self.keep_response(w, t, (page, doc), n.keep);
                         } else {
                             tb.loading = false;
                         }
@@ -1442,6 +1455,8 @@ impl App {
                 let hsts = n.url.host_str().is_some_and(|h| self.s.ctx(incog).client.hsts().is_known(h));
                 let kind = nav::error_kind(&error, &n.url, hsts);
                 self.show_error(w, t, n.url, kind, n.transition);
+                self.windows[w].tabs[t].mark_sent(n.post, n.sent, n.sandbox);
+                self.trim_kept(incog);
             }
             AppMsg::DlProgress { id, received, total } => {
                 if let Some(d) = self.s.downloads.iter_mut().find(|d| d.id == id) {
@@ -1588,7 +1603,7 @@ impl App {
         });
         self.s.procs.set_navigation_kind(page, kind);
         // La entrada nueva, antes de cargar: el documento ve el historial desde el principio.
-        let mut entry = Entry { url: head.url.clone(), title: String::new(), favicon: None, post: false, doc: None, state: Default::default() };
+        let mut entry = Entry { url: head.url.clone(), title: String::new(), favicon: None, post: head.posted, doc: None, state: Default::default() };
         // Con un origen opaco (`sandbox`, el visor de PDF) no comparte nada con las demas entradas.
         entry.state.origin = self.s.procs.opaque_document(page, &head).then(rsm_url::Origin::new_opaque);
         {
@@ -1629,6 +1644,7 @@ impl App {
         }
         let no_store = head.headers.get_list("cache-control").iter().any(|d| d.trim().eq_ignore_ascii_case("no-store"));
         entry.state.no_store = no_store;
+        crate::repost::answered(tb.nav.as_mut(), &head, &mut entry.state);
         tb.commit_entry(entry, tr, replace);
         tb.cacheable = matches!(url.scheme(), "http" | "https") && !no_store;
         tb.view = View::Web;
@@ -1741,6 +1757,9 @@ impl App {
             return;
         };
         // Lo que la pagina pide para la pestana entera pasa antes por `beforeunload`.
+        if self.windows[w].tabs[t].ignores_reload(&e) {
+            return;
+        }
         let leaves = match &e {
             PageEvent::Navigate { nav, .. } => nav.disposition == rsm_protocol::Disposition::CurrentTab,
             PageEvent::HistoryGo { .. } | PageEvent::HistoryTraverse { .. } | PageEvent::Reload { .. } => true,
@@ -2012,7 +2031,7 @@ impl App {
                     let n = self.windows[w].tabs.len();
                     let t = self.new_tab(w, n, true);
                     if let Ok(u) = Url::parse(&ct.url) {
-                        self.navigate(w, t, u, Transition::Typed, None);
+                        self.reopen(w, t, u, ct.post);
                     }
                 }
             }
@@ -2243,7 +2262,7 @@ impl App {
                     // La copia queda despues del original, que no se mueve.
                     let (before, copy) = self.windows[w].tabs.split_at_mut(t);
                     copy[0].duplicate_from(&before[i]);
-                    self.reload(w, t, false);
+                    self.load_copy(w, t);
                 }
             }
             Cmd::ReloadTab(i) => self.reload(w, i, false),
@@ -2563,6 +2582,7 @@ impl App {
         let since = profile::now().saturating_sub(secs);
         // Las paginas congeladas guardan copias de cookies y almacenamiento.
         self.evict_all_bfcache();
+        self.drop_saved(incognito);
         if flags & 1 != 0 && !incognito {
             self.s.profile.history.clear_since(since);
             self.s.profile.dirty_history = true;
