@@ -604,15 +604,20 @@ impl<'a> Painter<'a> {
         let (bx, gutter, border) = (f.bx, f.gutter, f.border);
         let viewport = f.flags & frag_flag::VIEWPORT != 0;
         let r = self.border_box(i);
-        let st = &self.l.tree.b(bx).style;
+        let lbox = self.l.tree.b(bx);
+        // El `<summary>` del navegador no es un elemento: el contorno de su `<details>` lo rodea a el.
+        let summary = lbox.part == Part::Summary;
+        let owner = if summary { lbox.parent } else { bx };
+        let st = &self.l.tree.b(owner).style;
         let visible = viewport || st.inherited.visibility == Visibility::Visible;
-        let outline = !viewport && st.surround.outline_style != OutlineStyle::None;
+        let outline =
+            !viewport && st.surround.outline_style != OutlineStyle::None && (summary || !lbox.raw.iter().any(|&c| self.l.tree.b(c).part == Part::Summary));
         if visible && (gutter.0 > 0.0 || gutter.1 > 0.0) {
             let r = Rect::new(r.x + border.l, r.y + border.t, r.w - border.hor(), r.h - border.ver());
             self.push(PaintKind::Scrollbars, r, bx, i);
         }
         if visible && outline {
-            self.push(PaintKind::Outline, r, bx, i);
+            self.push(PaintKind::Outline, r, owner, i);
         }
     }
 

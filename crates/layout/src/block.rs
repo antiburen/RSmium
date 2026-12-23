@@ -126,6 +126,7 @@ impl Bfc {
 }
 
 /// Zona de contenido en la que se coloca el flujo, en coordenadas de la caja de borde.
+#[derive(Clone, Copy)]
 struct Area {
     x: f32,
     y: f32,
@@ -191,6 +192,20 @@ impl Engine<'_> {
         g
     }
 
+    /// Quirks 3.7: un `<body>` en flujo y de alto automatico llena a `<html>`.
+    fn fills_html(&self, b: u32) -> bool {
+        let x = self.t.b(b);
+        self.quirks && self.t.body == Some(b) && !x.is(FLOAT | OOF | INLINE_LEVEL | ITEM) && x.style.layout.height == Size::Auto
+    }
+
+    /// Alto de borde minimo de ese `<body>`; `cb_h` es el que le ofrece `<html>`.
+    pub fn body_fill(&self, b: u32, cs: &Constraint) -> Option<f32> {
+        if cs.h.is_some() || !self.fills_html(b) {
+            return None;
+        }
+        Some((cs.cb_h? - margins(&self.t.b(b).style, cs.cb_w).used().ver()).max(0.0))
+    }
+
     /// Alto de borde impuesto o especificado.
     pub fn spec_height(&self, b: u32, cs: &Constraint) -> Option<f32> {
         cs.h.or_else(|| self.definite_height(b, cs.cb_w, cs.cb_h))
@@ -212,8 +227,10 @@ impl Engine<'_> {
             (None, Some(r)) => Some(self.ratio_height(b, &st, w, r, cs.cb_w)),
             _ => None,
         };
+        let fill = self.body_fill(b, cs);
         let cb_h = match definite.or(by_ratio) {
             Some(h) => Some(inner_h(h)),
+            None if fill.is_some() => fill.map(inner_h),
             None if self.quirks && flags & CELL == 0 => cs.cb_h,
             None => None,
         };
@@ -261,7 +278,17 @@ impl Engine<'_> {
                 let free = st.layout.min_height == Size::Auto && !self.scrolls(b);
                 self.clamp_height(b, if free { r.max(auto_h) } else { r }, cs.cb_w, cs.cb_h)
             }
-            _ => self.clamp_height(b, auto_h, cs.cb_w, cs.cb_h),
+            _ => {
+                // Los margenes de los hijos que salen por el `<body>` tambien ocupan sitio.
+                let fill = fill.map_or(0.0, |fill| {
+                    let m = margins(&st, cs.cb_w).used();
+                    let (mut top, mut bottom) = (Strut::default(), end);
+                    self.top_strut(b, cs.cb_w, false, &mut top);
+                    bottom.add(m.b);
+                    fill - (top.sum() - m.t) - (bottom.sum() - m.b)
+                });
+                self.clamp_height(b, auto_h.max(fill), cs.cb_w, cs.cb_h)
+            }
         };
         if h != auto_h && collapse_bottom {
             end = Strut::default();
@@ -437,6 +464,15 @@ impl Engine<'_> {
 
     /// Coloca un hijo de bloque en flujo.
     fn flow_block(&mut self, c: u32, pst: &ComputedStyle, a: &Area, bfc: &mut Bfc, f: &mut Flow) {
+        // En quirks, los porcentajes de los hijos de `<html>` salen de lo que este ofrece, no de lo
+        // que acabe midiendo con ellos.
+        let offered;
+        let a = if self.quirks && self.t.b(c).host == self.t.root {
+            offered = Area { cb_h: Some(self.root_fill), ..*a };
+            &offered
+        } else {
+            a
+        };
         let st = self.st(c);
         let x = self.t.b(c);
         let (is_bfc, empty) = (x.is(BFC), x.is(EMPTY) && !x.is(BFC) && self.collapses_now(c, a.w, a.cb_h));
@@ -661,7 +697,7 @@ impl Engine<'_> {
     fn collapses_now(&self, b: u32, cb_w: f32, cb_h: Option<f32>) -> bool {
         let l = &self.t.b(b).style.layout;
         let zero = |s: &Size| self.height_value(b, s, cb_w, cb_h).is_none_or(|h| h <= 0.0);
-        zero(&l.height) && zero(&l.min_height)
+        zero(&l.height) && zero(&l.min_height) && !self.fills_html(b)
     }
 
     /// Todos los margenes de una caja que se atraviesa.

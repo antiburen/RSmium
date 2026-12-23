@@ -70,6 +70,8 @@ pub(crate) struct InputState {
     pub snap_after: Option<(Instant, NodeId, (f32, f32))>,
     /// Parte de los controles de un medio sobre la que se pulso.
     media: Option<(NodeId, Part)>,
+    /// El `<details>` cuyo `<summary>` del navegador se esta activando con el teclado.
+    summary_key: Option<NodeId>,
     /// El medio sobre el que se abrio el ultimo menu contextual.
     pub context_media: Option<NodeId>,
     drag: Drag,
@@ -591,7 +593,9 @@ impl Doc {
         self.view.set_active(doc, Some(h.element));
         // El foco va al primer ancestro que lo admite; una etiqueta lo cede a su control.
         let chain: Vec<NodeId> = std::iter::once(h.element).chain(doc.ancestors(h.element)).collect();
-        let target = chain.iter().copied().find(|n| self.focusable(*n));
+        // El `<summary>` que pone el navegador enfoca su `<details>`; el resto de este, no.
+        let summary = (h.part == rsm_layout::Part::Summary).then_some(h.element);
+        let target = chain.iter().copied().find(|n| self.focusable(*n) || (summary == Some(*n) && self.bare_details(*n)));
         let label = chain.iter().copied().find_map(|n| labeled(doc, n));
         self.focus(target, false);
         if self.input.media.is_some() {
@@ -857,8 +861,18 @@ impl Doc {
         }
     }
 
-    /// El raton esta sobre el `<summary>` que el navegador pone a ese `<details>`.
+    /// Un `<details>` sin `<summary>`, al que el navegador pone uno.
+    fn bare_details(&self, n: NodeId) -> bool {
+        let doc = self.dom.doc();
+        let is = |n: NodeId, name: &str| doc.element(n).is_some_and(|e| e.is_html(name));
+        is(n, "details") && !doc.children(n).any(|c| is(c, "summary"))
+    }
+
+    /// El clic va al `<summary>` que el navegador pone a ese `<details>`: por el raton o el teclado.
     pub(crate) fn on_default_summary(&self, details: NodeId) -> bool {
+        if let Some(key) = self.input.summary_key {
+            return key == details;
+        }
         let Some((x, y)) = self.input.mouse else { return false };
         self.view.hit_test(self.dom.doc(), x, y).is_some_and(|h| h.element == details && h.part == rsm_layout::Part::Summary)
     }
@@ -926,7 +940,7 @@ impl Doc {
                 return;
             }
             // Con scripts no se llega aqui: lo hace `dispatch`.
-            if e.is_html("details") && !keyboard && self.on_default_summary(n) {
+            if e.is_html("details") && (!keyboard || self.input.summary_key.is_some()) && self.on_default_summary(n) {
                 self.toggle_details(n);
                 return;
             }
@@ -1373,11 +1387,13 @@ impl Doc {
                     return;
                 }
                 (None, Key::Enter) | (None, Key::Space)
-                    if doc.element(n).is_some_and(|e| e.is_html("summary")) || (key == Key::Enter && self.link_of(n).is_some()) =>
+                    if doc.element(n).is_some_and(|e| e.is_html("summary")) || self.bare_details(n) || (key == Key::Enter && self.link_of(n).is_some()) =>
                 {
+                    self.input.summary_key = self.bare_details(n).then_some(n);
                     if self.dispatch(n, DomEvent::Mouse { kind: "click", x: 0.0, y: 0.0, button: 0, clicks: 1 }) {
                         self.activate(host, n, mods, true);
                     }
+                    self.input.summary_key = None;
                     return;
                 }
                 _ => {}
@@ -1430,7 +1446,7 @@ impl Doc {
         let index = |n: NodeId| doc.attr(n, "tabindex").and_then(|t| trim(t).parse::<i32>().ok()).unwrap_or(0);
         let mut order: Vec<(i32, usize, NodeId)> = Vec::new();
         for (i, n) in doc.descendants(doc.root()).enumerate() {
-            if doc.element(n).is_none() || !self.focusable(n) || index(n) < 0 {
+            if doc.element(n).is_none() || !(self.focusable(n) || self.bare_details(n)) || index(n) < 0 {
                 continue;
             }
             // De cada grupo de botones de opcion solo se visita el marcado.

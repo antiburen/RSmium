@@ -521,3 +521,13 @@ fn an_empty_child_of_a_box_without_area_scrolls_nothing() {
     assert_eq!(area("sized"), (50.0, 2000.0));
     assert_eq!(area("padded"), (4.0, 2004.0));
 }
+
+/// El `<summary>` que pone el navegador no es un elemento: el contorno de su `<details>` (el del
+/// foco) lo rodea solo a el.
+#[test]
+fn the_outline_of_a_bare_details_surrounds_its_summary() {
+    let p = page("<div style=\"width:200px\"><details open style=\"outline:2px solid\">uno<br>dos</details></div>");
+    let rings: Vec<Rect> = p.layout.paint().iter().filter(|i| matches!(i.kind, PaintKind::Outline)).map(|i| i.rect).collect();
+    assert_eq!((rings.len(), rings[0].w, rings[0].y), (1, 200.0, 0.0));
+    assert!(rings[0].h < 30.0, "solo la linea del summary: {rings:?}");
+}

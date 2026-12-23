@@ -516,7 +516,8 @@ impl Engine<'_> {
         }
         let inner = |h: f32| (h - e.ver() - gutter.1).max(0.0);
         let ih = spec.map(inner);
-        let least = self.clamp_height(b, 0.0, cs.cb_w, cs.cb_h);
+        let fill = self.body_fill(b, cs).unwrap_or(0.0);
+        let least = self.clamp_height(b, fill, cs.cb_w, cs.cb_h);
         let least = (least > e.ver() && ih.is_none()).then(|| inner(least));
         let normal = (self.sub_gap(b, true), self.sub_gap(b, false));
         let col_gap = st.flex.column_gap.resolve(normal.1, iw);
@@ -623,7 +624,7 @@ impl Engine<'_> {
         let content = bare.unwrap_or_else(|| total(&rows, row_gap));
         let h = match cs.h.or(spec) {
             Some(h) => h.max(e.ver()),
-            None => self.clamp_height(b, content + e.ver() + gutter.1, cs.cb_w, cs.cb_h),
+            None => self.clamp_height(b, (content + e.ver() + gutter.1).max(fill), cs.cb_w, cs.cb_h),
         };
         let area_h = inner(h);
         // Si los factores no suman 1, las pistas solo toman su parte del alto que resulta.
