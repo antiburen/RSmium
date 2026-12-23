@@ -31,7 +31,7 @@ const BACKDROP_REACH: i32 = 128;
 
 /// Regla que sigue un grupo de la lista cuando se desplaza el documento.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum Space {
+pub enum Space {
     /// Se mueve con el.
     Document,
     Fixed,
@@ -44,7 +44,7 @@ pub(crate) enum Space {
 
 /// `PushTransform` de la lista cuya traslacion depende del desplazamiento.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Move {
+pub struct Move {
     pub item: u32,
     pub space: u16,
     pub parent: u16,
@@ -52,7 +52,7 @@ pub(crate) struct Move {
 
 /// Zona donde la rueda es cosa de la pagina, donde estaba al grabar.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct OwnWheel {
+pub struct OwnWheel {
     pub rect: IRect,
     pub space: Space,
     /// Ejes de los que se ocupa: (horizontal, vertical).
@@ -79,27 +79,27 @@ pub struct Frame {
     pub list: Arc<DisplayList>,
     pub width: u32,
     pub height: u32,
-    pub(crate) marks: Vec<Mark>,
+    pub marks: Vec<Mark>,
     /// Huecos de los marcos del documento.
-    pub(crate) slots: Vec<Slot>,
-    pub(crate) spaces: Vec<Space>,
-    pub(crate) moves: Vec<Move>,
+    pub slots: Vec<Slot>,
+    pub spaces: Vec<Space>,
+    pub moves: Vec<Move>,
     /// Desplazamiento con el que se grabo.
-    pub(crate) scroll: (f32, f32),
+    pub scroll: (f32, f32),
     /// Posiciones alcanzables: (minima, maxima) de cada eje.
-    pub(crate) range: [(f32, f32); 2],
+    pub range: [(f32, f32); 2],
     /// Parte del viewport que se desplaza: todo menos las barras.
-    pub(crate) area: IRect,
+    pub area: IRect,
     /// Zona que abarca la lista, en las coordenadas del viewport al grabar.
-    pub(crate) cover: IRect,
+    pub cover: IRect,
     /// Solo la pagina puede desplazar.
-    pub(crate) rigid: bool,
-    pub(crate) own_wheel: Vec<OwnWheel>,
+    pub rigid: bool,
+    pub own_wheel: Vec<OwnWheel>,
     /// Huecos por los que se ven videos.
-    pub(crate) videos: Vec<crate::display::Hole>,
+    pub videos: Vec<crate::display::Hole>,
     /// Pixeles fisicos por px CSS.
-    pub(crate) scale: f32,
-    pub(crate) reduced_motion: bool,
+    pub scale: f32,
+    pub reduced_motion: bool,
 }
 
 impl Frame {
@@ -165,7 +165,7 @@ impl Frame {
     }
 
     /// La lista abarca lo que se ve con ese desplazamiento.
-    pub(crate) fn covers(&self, at: (f32, f32), margin: f32) -> bool {
+    pub fn covers(&self, at: (f32, f32), margin: f32) -> bool {
         let one = |to: f32, from: f32, (lo, hi): (f32, f32), len: i32, (a, b): (i32, i32)| {
             let reach = |v: f32| v.clamp(lo, hi.max(lo)) - from;
             reach(to - margin) >= a as f32 - 1.0 && reach(to + margin) + len as f32 <= b as f32 + 1.0
@@ -247,7 +247,7 @@ pub struct Composition {
 /// Video que el anfitrion compone por debajo de la pagina, donde esta es transparente.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct VideoLayer {
-    /// Reproductor, como en [`crate::host::Host::media_open`].
+    /// Reproductor, como en `Host::media_open` del motor.
     pub player: u32,
     /// Donde va el fotograma entero, en pixeles del viewport.
     pub dest: IRect,
@@ -273,7 +273,7 @@ pub struct GlPlace {
 
 impl Composition {
     /// Anade lo que cambio despues, cuando esta composicion aun no se ha pintado.
-    pub(crate) fn merge(&mut self, next: Composition) {
+    pub fn merge(&mut self, next: Composition) {
         if let Some((dx, dy, a)) = next.scroll {
             self.damage = self.damage.iter().map(|r| r.intersect(&a).translate(dx, dy).union(r)).collect();
             self.scroll = Some(self.scroll.map_or((dx, dy, a), |s| (s.0 + dx, s.1 + dy, a)));
@@ -385,7 +385,7 @@ impl Composer {
         self.frame.as_ref().map(|f| (f.width, f.height))
     }
 
-    pub(crate) fn has_shown(&self) -> bool {
+    pub fn has_shown(&self) -> bool {
         self.shown.is_some()
     }
 

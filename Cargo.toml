@@ -40,6 +40,7 @@ rsm-gfx = { path = "crates/gfx" }
 rsm-layout = { path = "crates/layout" }
 rsm-canvas = { path = "crates/canvas" }
 rsm-anim = { path = "crates/anim" }
+rsm-compose = { path = "crates/compose" }
 rsm-editing = { path = "crates/editing" }
 rsm-svg = { path = "crates/svg" }
 rsm-engine = { path = "crates/engine" }

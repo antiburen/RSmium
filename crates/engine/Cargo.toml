@@ -23,6 +23,7 @@ rsm-anim.workspace = true
 rsm-editing.workspace = true
 rsm-strings.workspace = true
 rsm-svg.workspace = true
+rsm-compose.workspace = true
 
 [dev-dependencies]
 # Cuenta lo que se copia de memoria compartida (tests/webgl.rs).

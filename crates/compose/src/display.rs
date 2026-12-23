@@ -98,7 +98,7 @@ impl Hash {
 /// Hueco de un marco (`<iframe>`) en la lista: donde va su contenido, que pinta otro
 /// documento. Lo que se grabe despues de `mark` queda por encima.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Slot {
+pub struct Slot {
     pub key: u32,
     /// Caja de contenido en el dispositivo, tal como se grabo.
     pub rect: IRect,
@@ -110,7 +110,7 @@ pub(crate) struct Slot {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Mark {
+pub struct Mark {
     pub hash: u64,
     /// Posicion en el dispositivo del punto al que se refiere la huella.
     pub at: (f32, f32),
@@ -153,7 +153,7 @@ enum Open {
     Joined,
 }
 
-pub(crate) struct Recorder {
+pub struct Recorder {
     b: Builder,
     marks: Vec<Mark>,
     slots: Vec<Slot>,
@@ -179,7 +179,7 @@ pub(crate) struct Recorder {
 }
 
 /// Lista terminada con sus marcas.
-pub(crate) struct Recorded {
+pub struct Recorded {
     pub list: Arc<DisplayList>,
     pub marks: Vec<Mark>,
     pub slots: Vec<Slot>,
@@ -192,7 +192,7 @@ pub(crate) struct Recorded {
 /// Hueco transparente por el que se ve un video, o un lienzo WebGL (`gl`), que el anfitrion
 /// compone por debajo.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Hole {
+pub struct Hole {
     /// Reproductor, o contexto WebGL si `gl`.
     pub player: u32,
     pub gl: bool,
@@ -371,7 +371,7 @@ impl Recorder {
 
     /// Anota el hueco del marco `key`, que ocupa `r` en las coordenadas actuales.
     pub fn frame_slot(&mut self, key: u32, r: &Rect) {
-        if !r.is_finite() || self.slots.len() >= crate::limits::MAX_FRAMES {
+        if !r.is_finite() || self.slots.len() >= crate::MAX_FRAMES {
             return;
         }
         let d = self.ctm().map_rect(r);
@@ -685,7 +685,7 @@ impl Recorder {
 
 /// Zonas del dispositivo que difieren entre lo pintado y lo nuevo, si los pixeles de `area`
 /// se desplazan antes `by`. Las marcas llegan ya en su posicion de cada fotograma.
-pub(crate) fn damage(old: &[Mark], new: &[Mark], by: (i32, i32), area: IRect) -> Vec<IRect> {
+pub fn damage(old: &[Mark], new: &[Mark], by: (i32, i32), area: IRect) -> Vec<IRect> {
     let moved = |m: &Mark| if by == (0, 0) { m.bounds } else { m.bounds.translate(by.0, by.1).union(&outside(m.bounds, area)) };
     let delta = (by.0 as f32, by.1 as f32);
     let place = |a: &Mark, b: &Mark| (b.at.0 - a.at.0 - delta.0).abs() < 0.01 && (b.at.1 - a.at.1 - delta.1).abs() < 0.01;

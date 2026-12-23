@@ -1,0 +1,147 @@
+# Interfaz publica de rsm-compose (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+Composer:: fn animate(&mut self, now: Instant)
+Composer:: fn commit(&mut self, frame: Arc<Frame>, order: Option<ScrollOrder>, now: Instant)
+Composer:: fn compose(&mut self) -> Option<Composition>
+Composer:: fn dirty(&self) -> bool
+Composer:: fn forget(&mut self)
+Composer:: fn frames(&self) -> Vec<PlacedFrame>
+Composer:: fn gl_layers(&self) -> Vec<GlPlace>
+Composer:: fn gliding(&self) -> bool
+Composer:: fn has_shown(&self) -> bool
+Composer:: fn order(&mut self, o: ScrollOrder, now: Instant)
+Composer:: fn position(&self) -> ((f32, f32), u32)
+Composer:: fn reset(&mut self)
+Composer:: fn size(&self) -> Option<(u32, u32)>
+Composer:: fn videos(&self) -> Vec<VideoLayer>
+Composer:: fn wheel(&mut self, x: i32, y: i32, by: (f32, f32), smooth: bool, now: Instant) -> bool
+Composer:: fn wheel_listener(&self, x: i32, y: i32) -> bool
+Composition:: fn merge(&mut self, next: Composition)
+Frame:: fn covers(&self, at: (f32, f32), margin: f32) -> bool
+Frame:: fn memory(&self) -> usize
+Frame:: fn still(list: Arc<DisplayList>, width: u32, height: u32) -> Frame
+Recorder:: fn backdrop(&mut self, r: Rect, radii: Radii, filters: Vec<Filter>)
+Recorder:: fn border(&mut self, r: Rect, radii: Radii, sides: [BorderSide; 4])
+Recorder:: fn clip_to_view(&self, r: &Rect) -> Rect
+Recorder:: fn depth(&self) -> usize
+Recorder:: fn embed(&mut self, list: &DisplayList, dest: Rect, scale: (f32, f32), id: u64)
+Recorder:: fn fill_path(&mut self, p: Path, rule: FillRule, paint: impl Into<Paint>)
+Recorder:: fn finish(mut self) -> Recorded
+Recorder:: fn frame_slot(&mut self, key: u32, r: &Rect)
+Recorder:: fn gl_hole(&mut self, ctx: u32, opaque: bool, dest: Rect, frame: Rect, radii: Radii) -> bool
+Recorder:: fn glyphs(&mut self, font: &Font, size: f32, synthesis: Synthesis, color: Color, glyphs: Vec<GlyphInstance>, area: Rect)
+Recorder:: fn hole(&mut self, player: u32, dest: Rect, frame: Rect, radii: Radii) -> bool
+Recorder:: fn image(&mut self, img: &Arc<Image>, src: Rect, dest: Rect, quality: ImageQuality)
+Recorder:: fn join(&mut self)
+Recorder:: fn new(view: Rect, port: Rect, background: Color) -> Self
+Recorder:: fn plain(&self) -> bool
+Recorder:: fn pop(&mut self)
+Recorder:: fn pop_to(&mut self, depth: usize)
+Recorder:: fn push_clip(&mut self, r: Rect, radii: Radii)
+Recorder:: fn push_clip_path(&mut self, p: Path, rule: FillRule)
+Recorder:: fn push_filter(&mut self, graph: Graph, r: Rect)
+Recorder:: fn push_layer(&mut self, opacity: f32, blend: BlendMode, filters: Vec<Filter>)
+Recorder:: fn push_space(&mut self, s: Space)
+Recorder:: fn push_transform(&mut self, t: Transform)
+Recorder:: fn rect(&mut self, r: Rect, p: impl Into<Paint>)
+Recorder:: fn rounded_rect(&mut self, r: Rect, radii: Radii, p: impl Into<Paint>)
+Recorder:: fn shadow(&mut self, r: Rect, radii: Radii, offset: Point, blur: f32, spread: f32, color: Color, inset: bool)
+Recorder:: fn stroke_path(&mut self, p: Path, s: Stroke, color: Color)
+Recorder:: fn visible(&self, r: &Rect) -> bool
+compose: Composition.damage: Vec<IRect>
+compose: Composition.frame: Arc<Frame>
+compose: Composition.moves: Vec<(u32, Point)>
+compose: Composition.origin: Point
+compose: Composition.scroll: Option<(i32, i32, IRect)>
+compose: Composition.skip: Vec<(u32, u32)>
+compose: Frame.area: IRect
+compose: Frame.cover: IRect
+compose: Frame.height: u32
+compose: Frame.list: Arc<DisplayList>
+compose: Frame.marks: Vec<Mark>
+compose: Frame.moves: Vec<Move>
+compose: Frame.own_wheel: Vec<OwnWheel>
+compose: Frame.range: [(f32, f32); 2]
+compose: Frame.reduced_motion: bool
+compose: Frame.rigid: bool
+compose: Frame.scale: f32
+compose: Frame.scroll: (f32, f32)
+compose: Frame.slots: Vec<Slot>
+compose: Frame.spaces: Vec<Space>
+compose: Frame.videos: Vec<crate::display::Hole>
+compose: Frame.width: u32
+compose: GlPlace.after: u8
+compose: GlPlace.area: IRect
+compose: GlPlace.backdrop: u32
+compose: GlPlace.ctx: u32
+compose: GlPlace.dest: IRect
+compose: Move.item: u32
+compose: Move.parent: u16
+compose: Move.space: u16
+compose: OwnWheel.axes: (bool, bool)
+compose: OwnWheel.listener: bool
+compose: OwnWheel.rect: IRect
+compose: OwnWheel.space: Space
+compose: PlacedFrame.clip: IRect
+compose: PlacedFrame.covers: Vec<IRect>
+compose: PlacedFrame.key: u32
+compose: PlacedFrame.rect: IRect
+compose: ScrollOrder.by: Option<(f32, f32)>
+compose: ScrollOrder.glide: Option<Duration>
+compose: ScrollOrder.serial: u32
+compose: ScrollOrder.to: (f32, f32)
+compose: Space::Document
+compose: Space::Fixed
+compose: Space::Sticky(Sticky, f32)
+compose: Space::Thumb(bool, f32, f32)
+compose: VideoLayer.area: IRect
+compose: VideoLayer.dest: IRect
+compose: VideoLayer.player: u32
+compose: enum Space
+compose: struct Composer
+compose: struct Composition
+compose: struct Frame
+compose: struct GlPlace
+compose: struct Move
+compose: struct OwnWheel
+compose: struct PlacedFrame
+compose: struct ScrollOrder
+compose: struct VideoLayer
+const MAX_FRAMES: usize
+display: Hole.area: IRect
+display: Hole.backdrop: u32
+display: Hole.dest: Rect
+display: Hole.gl: bool
+display: Hole.player: u32
+display: Hole.space: u16
+display: Mark.at: (f32, f32)
+display: Mark.backdrop: bool
+display: Mark.bounds: IRect
+display: Mark.hash: u64
+display: Mark.items: (u32, u32)
+display: Mark.size: Option<(f32, f32)>
+display: Mark.space: u16
+display: Recorded.list: Arc<DisplayList>
+display: Recorded.marks: Vec<Mark>
+display: Recorded.moves: Vec<Move>
+display: Recorded.rigid: bool
+display: Recorded.slots: Vec<Slot>
+display: Recorded.spaces: Vec<Space>
+display: Recorded.videos: Vec<Hole>
+display: Recorder.rigid: bool
+display: Slot.clip: IRect
+display: Slot.key: u32
+display: Slot.mark: u32
+display: Slot.rect: IRect
+display: Slot.space: u16
+display: fn damage(old: &[Mark], new: &[Mark], by: (i32, i32), area: IRect) -> Vec<IRect>
+display: struct Hole
+display: struct Mark
+display: struct Recorded
+display: struct Recorder
+display: struct Slot
+impl Composer
+impl Composition
+impl Frame
+impl Recorder
+mod display
+use compose::*

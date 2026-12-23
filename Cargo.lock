@@ -61,6 +61,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "rsm-compose"
+version = "0.1.0"
+dependencies = [
+ "rsm-gfx",
+ "rsm-layout",
+ "rsm-text",
+]
+
+[[package]]
 name = "rsm-coord"
 version = "0.1.0"
 dependencies = [
@@ -132,6 +141,7 @@ dependencies = [
  "rsm-cache",
  "rsm-canvas",
  "rsm-codec",
+ "rsm-compose",
  "rsm-css",
  "rsm-dom",
  "rsm-editing",
