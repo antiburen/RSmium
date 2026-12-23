@@ -98,13 +98,16 @@ fn connect(staple: Staple, online: OcspStatus) -> (Verdict, usize) {
         faults: Faults { staple, ..Faults::default() },
         http_reply: Some(REPLY.to_vec()),
     };
-    let (addr, _server) = server::spawn(setup);
+    let (addr, server) = server::spawn(setup);
     set_test_root(&root);
     let client = Client::new(Config::default()).unwrap();
     let url = Url::parse(&format!("https://{addr}/")).unwrap();
     let verdict = match client.fetch(Request::get(url)).recv() {
         Some(Event::Error(NetError::Certificate { kind: CertErrorKind::Revoked, .. })) => Verdict::Revoked,
-        Some(Event::Error(e)) => panic!("{e:?}"),
+        Some(Event::Error(e)) => {
+            drop(client);
+            panic!("{e:?}; el servidor: {:?}", server.join())
+        }
         Some(_) => Verdict::Accepted,
         None => panic!("sin eventos"),
     };

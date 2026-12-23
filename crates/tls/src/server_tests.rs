@@ -94,6 +94,16 @@ fn local_retry_a_p256_y_sin_compat() {
     round_trip(cfg, e.setup(Faults::default()), b"y");
 }
 
+/// Cada Windows pone primero la clave que quiere: el servidor pide otra si no entiende ninguna.
+#[test]
+fn local_clave_de_un_grupo_que_el_servidor_no_entiende() {
+    let e = env();
+    let mut cfg = e.config();
+    cfg.groups = vec![NamedGroup::SECP384R1, NamedGroup::X25519, NamedGroup::SECP256R1];
+    let info = round_trip(cfg, e.setup(Faults::default()), b"z");
+    assert_eq!(info.group, NamedGroup::SECP256R1);
+}
+
 #[test]
 fn local_mensaje_grande_y_byte_a_byte() {
     let e = env();
