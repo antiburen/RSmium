@@ -273,7 +273,7 @@
       const dec = new g.TextDecoder(label, options);
       const t = new TransformStream({
         transform(chunk, c) {
-          // `AllowSharedBufferSource`: tambien un SharedArrayBuffer. Lo demas lo rechaza `decode`,
+          // Lo que no es un buffer (o es memoria compartida, como en Chrome) lo rechaza `decode`,
           // que solo da por buena la ausencia de datos.
           if (chunk === undefined) throw new TE('The provided value is not of type \'(ArrayBuffer or ArrayBufferView)\'');
           const s = dec.decode(chunk, { stream: true });

@@ -222,9 +222,12 @@ pub(crate) fn extract_body(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<(Vec<u8>,
     if let Some(b) = data::blob_of(cx, rt, v) {
         return Ok((b.bytes.to_vec(), if b.ty.is_empty() { None } else { Some(b.ty) }));
     }
-    data::reject_shared(cx, rt, v, "Failed to read the body")?;
-    if let Some(b) = rt.buffer_bytes(v) {
-        return Ok((b.to_vec(), None));
+    // Como Chrome, que aqui se aparta de Web IDL: de una vista sobre memoria compartida se copian los
+    // bytes, y un `SharedArrayBuffer` a secas es un objeto cualquiera (va como texto).
+    if (!rt.is_shared_source(v) || rt.typed_array_type(v).is_some())
+        && let Some(b) = rt.allow_shared_bytes(v)
+    {
+        return Ok((b.into_owned(), None));
     }
     if let Some(entries) = data::form_data_entries(cx, rt, v) {
         let mut r = [0u8; 12];
@@ -1514,6 +1517,7 @@ fn xhr_send(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let method = with_xhr(cx, d, |r| r.method.clone()).unwrap_or_default();
     let mut body = None;
     if !call.arg(0).is_nullish() && !matches!(method.as_str(), "GET" | "HEAD") {
+        data::reject_shared(cx, rt, call.arg(0), "Failed to execute 'send' on 'XMLHttpRequest'")?;
         let (b, ct) = extract_body(cx, rt, call.arg(0))?;
         with_xhr(cx, d, |r| {
             if let Some(ct) = ct
