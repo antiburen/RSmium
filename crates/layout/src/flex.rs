@@ -164,6 +164,7 @@ impl Engine<'_> {
         }
         let inner = |h: f32| (h - e.ver() - gutter.1).max(0.0);
         let ih = spec.map(inner);
+        let fill = self.body_fill(b, cs).unwrap_or(0.0);
         let cb_h = if cs.soft { self.definite_height(b, cs.cb_w, cs.cb_h).map(inner) } else { ih };
         let gaps = (st.flex.column_gap.resolve(0.0, iw), st.flex.row_gap.resolve(0.0, ih.unwrap_or(0.0)));
         let (main_gap, cross_gap) = if ax.row { gaps } else { (gaps.1, gaps.0) };
@@ -203,7 +204,7 @@ impl Engine<'_> {
                 items[r.clone()].iter().map(|i| i.hypothetical() + i.mm).sum::<f32>() + g
             };
             let content = self.contained_height(b).unwrap_or_else(|| lines.iter().map(total).fold(0.0, f32::max));
-            let h = content + e.ver() + gutter.1;
+            let h = (content + e.ver() + gutter.1).max(fill);
             inner(self.clamp_height(b, h, cs.cb_w, cs.cb_h))
         });
         for l in &lines {
@@ -251,6 +252,7 @@ impl Engine<'_> {
                 Some(c) => c,
                 None => {
                     let h = self.contained_height(b).filter(|_| ax.row).unwrap_or(sizes[0]) + e.ver() + gutter.1;
+                    let h = h.max(fill);
                     inner(self.clamp_height(b, h, cs.cb_w, cs.cb_h))
                 }
             };
@@ -258,7 +260,7 @@ impl Engine<'_> {
         let gap_sum = cross_gap * (lines.len().max(1) - 1) as f32;
         let used: f32 = sizes.iter().sum::<f32>() + gap_sum;
         let tall = self.contained_height(b).filter(|_| ax.row).unwrap_or(used);
-        let cross_size = cross.unwrap_or_else(|| inner(self.clamp_height(b, tall + e.ver() + gutter.1, cs.cb_w, cs.cb_h)));
+        let cross_size = cross.unwrap_or_else(|| inner(self.clamp_height(b, (tall + e.ver() + gutter.1).max(fill), cs.cb_w, cs.cb_h)));
         let mut free = cross_size - used;
         let content = st.flex.align_content;
         let (mut at, mut between) = (0.0, 0.0);

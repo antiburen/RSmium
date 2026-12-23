@@ -317,6 +317,9 @@ impl Engine<'_> {
             self.used_width(root, avail, false, (vw, Some(vh)))
         };
         let mut h = self.definite_height(root, vw, Some(vh));
+        if self.quirks {
+            self.root_fill = (h.unwrap_or(vh - u.ver()) - self.edges(root, vw).ver()).max(0.0);
+        }
         if h.is_none() && self.quirks && self.t.b(root).kind == Kind::Block {
             h = Some((vh - u.ver()).max(0.0));
             let id = self.layout(root, &Constraint::new(w, vw, Some(vh)));

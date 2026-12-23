@@ -360,3 +360,39 @@ fn details_summary_is_always_there_and_first() {
         assert_eq!(t.rect("a")[3], 20.0, "se cierra: {scripted}");
     }
 }
+
+/// El `<summary>` del navegador se alcanza con Tab (o con un clic) y se abre y cierra con Intro y
+/// Espacio.
+#[test]
+fn default_summary_works_with_the_keyboard() {
+    for scripted in [false, true] {
+        let mut t = if scripted { Test::scripted() } else { Test::new() };
+        t.load(
+            "<!DOCTYPE html><body style='margin:0;font:16px/20px Arial'><a href=#x>x</a>\
+             <details id=a style='margin-top:10px'>texto<br>mas</details><a href=#y id=y>y</a>",
+        );
+        let h = |t: &mut Test| t.rect("a")[3];
+        t.key(Key::Tab).key(Key::Tab).key(Key::Enter);
+        assert_eq!(h(&mut t), 60.0, "Intro abre: {scripted}");
+        t.key(Key::Space);
+        assert_eq!(h(&mut t), 20.0, "Espacio cierra: {scripted}");
+        // El contenido no se enfoca: detras del `<summary>` va el enlace, y antes de este, el.
+        t.key(Key::Enter).key(Key::Tab).key_with(Key::Tab, SHIFT).key(Key::Enter);
+        assert_eq!(h(&mut t), 20.0, "{scripted}");
+        // Un clic lo enfoca; uno en el contenido, no.
+        t.click(20, 40);
+        t.key(Key::Enter);
+        assert_eq!(h(&mut t), 20.0, "{scripted}");
+        t.key(Key::Enter).click(20, 75);
+        t.key(Key::Enter);
+        assert_eq!(h(&mut t), 60.0, "{scripted}");
+    }
+    let mut t = Test::scripted();
+    t.load(
+        "<!DOCTYPE html><details id=a>texto</details><script>\
+         a.onclick = e => { console.log(e.target.id, document.activeElement.id); e.preventDefault(); };</script>",
+    );
+    t.key(Key::Tab).key(Key::Enter);
+    assert_eq!(t.js("a.open"), "false");
+    assert_eq!(t.logs(), ["a a"]);
+}

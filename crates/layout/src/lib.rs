@@ -297,6 +297,7 @@ impl Layout {
             vh: self.viewport.1,
             bar: self.bar,
             quirks,
+            root_fill: 0.0,
             kept_bars,
             budget,
             stats: LayoutStats::default(),
