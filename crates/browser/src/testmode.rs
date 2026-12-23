@@ -907,6 +907,10 @@ impl Runner {
                     // prefijo (lo pone la pagina cuando termina), sin depender de la carga de la maquina.
                     // Con `avance`, los segundos cuentan desde el ultimo cambio de titulo: una pagina
                     // que va dejando en el titulo lo que avanza no se corta por ir lenta, solo si se para.
+                    // Un titulo con espacios se leeria como un prefijo con otro plazo: se dice.
+                    if args.get(1).is_some_and(|a| a.parse::<u64>().is_err()) || args.get(2).is_some_and(|a| *a != "avance") {
+                        return self.gave_up("el prefijo no puede llevar espacios");
+                    }
                     let secs = args.get(1).and_then(|a| a.parse::<u64>().ok()).unwrap_or(180).clamp(1, 600);
                     let span = Duration::from_secs(secs);
                     self.wait_title = Some((args.first().copied().unwrap_or("").to_string(), now + span));
