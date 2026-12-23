@@ -118,7 +118,6 @@ impl Runtime {
             Some(s) => s,
             None => self.compile_internal(source, name)?,
         };
-        self.charge(shared.text.len())?;
         let (unit, code) = shared.root.parts();
         let (id, code) = self.load_unit(unit, Rc::new(shared.source(name)), false, None, Some(code))?;
         let f = self.make_closure(id, code, Box::default());
