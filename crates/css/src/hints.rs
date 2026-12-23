@@ -23,6 +23,11 @@ fn dimension(v: &str, allow_zero: bool) -> Option<String> {
 /// relativa a la fuente. Lo demas (`auto`, negativos, basura) no genera nada.
 fn svg_length(v: &str) -> Option<String> {
     let v = v.trim();
+    // `calc()` y compania los comprueba despues el analizador de CSS.
+    let math = ["calc(", "min(", "max(", "clamp("].iter().any(|f| v.get(..f.len()).is_some_and(|s| s.eq_ignore_ascii_case(f)));
+    if math && v.ends_with(')') && !v.contains([';', '{', '}', '!']) {
+        return Some(v.to_string());
+    }
     let v = v.strip_prefix('+').unwrap_or(v);
     let mut digits = v.bytes().take_while(|b| b.is_ascii_digit() || *b == b'.').count();
     // Con exponente (`1e2`); la `e` de `em` y `ex` es de la unidad.

@@ -303,7 +303,7 @@ impl WebFonts {
             match s {
                 CssSource::Local(name) => {
                     if let Some(info) = base.family_faces(name).first().and_then(|id| base.face(*id)) {
-                        let info = describe(info.clone(), &f.rule);
+                        let info = describe(info.clone(), &f.rule, None);
                         f.state = State::Ready { info: Box::new(info), data: None, key: rsm_text::font::fresh_key() };
                         return None;
                     }
@@ -390,9 +390,10 @@ impl WebFonts {
                 color: font.has_color_glyphs(),
                 variable: font.is_variable(),
                 unicode_ranges: [0; 4],
+                system: None,
             };
             self.bytes += font.data_bytes();
-            let info = describe(info, &f.rule);
+            let info = describe(info, &f.rule, Some(&font));
             f.state = State::Ready { info: Box::new(info), data: Some(font.data().clone()), key: rsm_text::font::fresh_key() };
             changed = true;
         }
@@ -491,19 +492,26 @@ fn block(d: FontDisplay) -> Duration {
 }
 
 /// Datos de la cara segun los descriptores de la regla, que mandan sobre los del archivo.
-fn describe(info: FaceInfo, r: &FontFaceRule) -> FaceInfo {
+fn describe(info: FaceInfo, r: &FontFaceRule, font: Option<&Font>) -> FaceInfo {
+    // Sin el descriptor (`auto`), una fuente variable ofrece todo su eje, como en Chrome.
+    let range = |name: &str, tag: &[u8; 4], ruled: (f32, f32)| {
+        let declared = r.descriptors.iter().any(|(n, v)| n.eq_ignore_ascii_case(name) && !v.trim().eq_ignore_ascii_case("auto"));
+        let axis = font.and_then(|f| f.axes().iter().find(|a| a.tag == rsm_text::Tag(*tag)));
+        axis.filter(|_| !declared).map_or(ruled, |a| (a.min, a.max))
+    };
     FaceInfo {
         family: r.family.to_string(),
         families: vec![r.family.to_string()],
         full_name: String::new(),
         postscript_name: String::new(),
-        weight: r.weight,
-        stretch: r.stretch,
+        weight: range("font-weight", b"wght", r.weight),
+        stretch: range("font-stretch", b"wdth", r.stretch),
         style: match r.style {
             rsm_css::values::FontStyle::Normal => FontStyle::Normal,
             rsm_css::values::FontStyle::Italic => FontStyle::Italic,
             rsm_css::values::FontStyle::Oblique(_) => FontStyle::Oblique,
         },
+        system: None,
         ..info
     }
 }

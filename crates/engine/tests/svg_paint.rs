@@ -301,3 +301,25 @@ fn an_svg_file_only_shows_the_images_it_carries() {
     let p = with_images("<img src=f.svg style='display:block'>", &[("https://example.test/dir/f.svg", "image/svg+xml", file.into_bytes())]);
     assert_eq!([p.at(20, 20), p.at(60, 20), p.at(100, 20)], [RED, BLUE, WHITE]);
 }
+
+/// `calc()` y compania en el ancho y el alto de un `<rect>`, por hoja, por `style` o por atributo,
+/// y en su posicion.
+#[test]
+fn rect_sizes_accept_calc() {
+    let p = Picture::of(
+        "<style>.a { width: calc(50% - 10px); height: calc(2em + 8px); font-size: 16px }</style>
+         <svg width=200 height=200>
+           <rect class=a fill=red />
+           <rect y=50 style='width:min(80px, 100%);height:calc(10px * 3)' fill=blue />
+           <rect x='calc(100% - 20px)' y=100 width='max(10px, 5%)' height='calc(5% + 10px)' fill=lime />
+         </svg>",
+    );
+    assert_eq!(p.at(88, 38), RED);
+    assert_eq!(p.at(92, 10), WHITE);
+    assert_eq!(p.at(10, 42), WHITE);
+    assert_eq!(p.at(78, 78), BLUE);
+    assert_eq!(p.at(82, 60), WHITE);
+    assert_eq!(p.at(185, 118), LIME);
+    assert_eq!(p.at(192, 110), WHITE);
+    assert_eq!(p.at(185, 122), WHITE);
+}

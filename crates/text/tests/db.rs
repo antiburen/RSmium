@@ -4,7 +4,7 @@
 use rsm_text::db::{FamilyName, FontDb, FontQuery, FontStyle, decode_index, encode_index};
 use rsm_text::glyph::{GlyphCache, GlyphRenderOptions, Synthesis};
 use rsm_text::raster::Rasterizer;
-use rsm_text::{TextShaper, TextStyle};
+use rsm_text::{Tag, TextShaper, TextStyle};
 use std::sync::{Arc, OnceLock};
 
 /// Dice que la prueba (o parte de ella) se omite. Por `stderr` directo: lo de `println!` y
@@ -59,6 +59,20 @@ fn css_matching() {
     assert_eq!(db.face(serif).unwrap().family, "Times New Roman");
     let mono = db.match_families(&[FamilyName::parse("monospace")], &FontQuery::default()).unwrap();
     assert_eq!(db.face(mono).unwrap().family, "Consolas");
+    // Las del sistema no siguen CSS Fonts 4, como en Chrome: con 500 gana el seminegrita.
+    if db.match_family("Segoe UI", &q(400.0, FontStyle::Normal)).is_some() {
+        let weight = |family: &str, w: f32| db.face(db.match_family(family, &q(w, FontStyle::Normal)).unwrap()).unwrap().weight.0;
+        assert_eq!(weight("Segoe UI", 500.0), 600.0);
+        assert_eq!(weight("Segoe UI", 450.0), 400.0);
+        assert_eq!(weight("system-ui", 800.0), 900.0);
+    }
+    // La fuente variable del sistema se reparte en sus tamanos, y con 500 da la instancia de 600.
+    if let Some(id) = db.match_family("Segoe UI Variable Text", &q(500.0, FontStyle::Normal)) {
+        assert!(db.match_family("Segoe UI Variable", &q(500.0, FontStyle::Normal)).is_none());
+        let (font, _) = db.instance(id, &q(500.0, FontStyle::Normal)).unwrap();
+        assert_eq!(font.axis_value(Tag(*b"wght")).map(f32::round), Some(600.0));
+        assert_eq!(font.axis_value(Tag(*b"opsz")).map(|v| (v * 2.0).round()), Some(21.0));
+    }
     // Sintesis de negrita con una cara sin negrita.
     if let Some(g) = db.match_family("Gabriola", &q(700.0, FontStyle::Normal)) {
         let (_, s) = db.instance(g, &q(700.0, FontStyle::Normal)).unwrap();

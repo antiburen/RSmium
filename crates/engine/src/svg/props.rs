@@ -1,6 +1,7 @@
 //! Lectura de valores sueltos de atributos de SVG: colores y longitudes.
 
 use crate::util;
+use rsm_css::values::AutoLength;
 use rsm_css::{AbsColor, DeclarationBlock, ParseOptions, PropertyValue, Value};
 use rsm_gfx::Color;
 use std::borrow::Cow;
@@ -64,6 +65,9 @@ fn scheme(s: &str, dark: bool) -> Cow<'_, str> {
 /// Longitud en px; los porcentajes se refieren a `base`.
 pub(crate) fn length(s: &str, base: f32, em: f32) -> Option<f32> {
     let s = util::trim(s);
+    if s.ends_with(')') {
+        return math(s, base);
+    }
     let end = s.find(|c: char| (c.is_ascii_alphabetic() && !matches!(c, 'e' | 'E')) || c == '%').unwrap_or(s.len());
     let (mut num, mut unit) = (&s[..end], &s[end..]);
     if num.ends_with(['e', 'E']) {
@@ -85,6 +89,19 @@ pub(crate) fn length(s: &str, base: f32, em: f32) -> Option<f32> {
     };
     let v = v * k;
     v.is_finite().then(|| v.clamp(-1e7, 1e7))
+}
+
+/// `calc()`, `min()`, `max()` o `clamp()` (tambien el `width` calculado de un `<rect>`): los
+/// analiza el CSS, con una propiedad que admite negativos.
+fn math(s: &str, base: f32) -> Option<f32> {
+    if s.contains([';', '}']) {
+        return None;
+    }
+    let block = DeclarationBlock::parse(&format!("margin-left:{s}"), &ParseOptions::default());
+    match &block.declarations().first()?.value {
+        Value::Parsed(PropertyValue::margin_left(AutoLength::Length(l))) => Some(l.resolve(base).clamp(-1e7, 1e7)),
+        _ => None,
+    }
 }
 
 /// Numero entre 0 y 1, o porcentaje.

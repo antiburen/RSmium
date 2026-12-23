@@ -24,6 +24,7 @@ pub mod glyph;
 pub mod raster;
 pub mod shape;
 pub mod shaper;
+mod system;
 pub mod unicode;
 
 pub use db::{FaceInfo, FamilyName, FontDb, FontQuery, FontSource, FontStyle};
@@ -31,3 +32,4 @@ pub use font::{Font, FontBytes, FontError, Tag};
 pub use glyph::{GlyphCache, GlyphMask, GlyphRenderOptions, Synthesis};
 pub use shape::ShapedGlyph;
 pub use shaper::{ShapedRun, TextShaper, TextStyle, VMetrics};
+pub use system::SystemFace;

@@ -48,6 +48,7 @@ fn paint_only(id: LonghandId) -> bool {
                 | L::box_shadow
                 | L::mix_blend_mode
                 | L::isolation
+                | L::clip
                 | L::clip_path
                 | L::user_select
                 | L::touch_action

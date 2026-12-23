@@ -6,7 +6,7 @@ use crate::classify::{has_transform, is_scroller};
 use crate::engine::margins;
 use crate::fragment::{Frag, ItemKind, frag_flag};
 use crate::geom::{Affine, Rect};
-use crate::paint::{Anchor, PaintItem, PaintKind, transform_of};
+use crate::paint::{Anchor, PaintItem, PaintKind, clip_rect, transform_of};
 use crate::positioned::relative_offset;
 use crate::tree::{Kind, NONE, Part, flag::*};
 use rsm_css::values::*;
@@ -770,6 +770,8 @@ impl Layout {
         // Recortes abiertos que dejan fuera el punto.
         let mut outside = 0usize;
         let mut clips: Vec<bool> = Vec::new();
+        // Y lo mismo con los grupos, que recortan si su caja tiene `clip`.
+        let mut groups: Vec<bool> = Vec::new();
         for i in self.paint() {
             let at = spaces.last().copied().flatten();
             match i.kind {
@@ -789,6 +791,17 @@ impl Layout {
                 }
                 PaintKind::PopClip => {
                     outside -= usize::from(clips.pop().unwrap_or(false));
+                    continue;
+                }
+                PaintKind::PushLayer => {
+                    let shown = (i.bx != NONE).then(|| clip_rect(&self.tree.b(i.bx).style, i.rect)).flatten();
+                    let out = shown.is_some_and(|r| !at.is_some_and(|p| r.contains(p.0, p.1)));
+                    groups.push(out);
+                    outside += usize::from(out);
+                    continue;
+                }
+                PaintKind::PopLayer => {
+                    outside -= usize::from(groups.pop().unwrap_or(false));
                     continue;
                 }
                 _ => {}

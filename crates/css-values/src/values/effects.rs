@@ -1,7 +1,7 @@
 //! Sombras, transformaciones, filtros, recortes y tiempos de animacion.
 
 use super::image::extent_keyword;
-use super::{CssValue, Extent, Ident, Pair, Point, UrlRef, keywords::BgBox, mix};
+use super::{AutoLength, CssValue, Extent, Ident, Pair, Point, UrlRef, keywords::BgBox, mix};
 use crate::calc::*;
 use crate::color::Color;
 use crate::context::Ctx;
@@ -712,6 +712,45 @@ pub enum BasicShape {
         evenodd: bool,
         points: Vec<(LengthPercentage, LengthPercentage)>,
     },
+}
+
+/// `clip`: `auto` o el trozo que se ve de una caja posicionada, como distancias desde arriba a la
+/// izquierda de su borde: arriba, derecha, abajo e izquierda.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Clip {
+    Auto,
+    Rect(Box<[AutoLength; 4]>),
+}
+
+impl CssValue for Clip {
+    fn parse(p: &mut Parser, cx: &Ctx) -> Option<Self> {
+        if p.keyword("auto") {
+            return Some(Self::Auto);
+        }
+        let (name, mut f) = p.any_function()?;
+        if !name.eq_ignore_ascii_case("rect") {
+            return None;
+        }
+        let f = &mut f;
+        let side = |f: &mut Parser| AutoLength::parse(f, cx).filter(|v| !matches!(v, AutoLength::Length(LengthPercentage::Percent(_))));
+        let top = side(f)?;
+        // Con comas en todos los huecos o en ninguno (la forma antigua).
+        let commas = f.comma();
+        let right = side(f)?;
+        let next = |f: &mut Parser| if commas && !f.comma() { None } else { side(f) };
+        let sides = [top, right, next(f)?, next(f)?];
+        f.finish()?;
+        Some(Self::Rect(Box::new(sides)))
+    }
+    fn write(&self, out: &mut String) {
+        let Self::Rect(sides) = self else { return out.push_str("auto") };
+        out.push_str("rect(");
+        for (i, s) in sides.iter().enumerate() {
+            out.push_str(if i > 0 { ", " } else { "" });
+            s.write(out);
+        }
+        out.push(')');
+    }
 }
 
 #[derive(Clone, PartialEq, Debug)]

@@ -219,7 +219,10 @@ impl TextShaper {
         let (mut f, s) = self.db.instance(face, &style.query)?;
         if !style.variations.is_empty() && f.is_variable() {
             let mut vals: Vec<(Tag, f32)> = f.axes().iter().filter_map(|a| f.axis_value(a.tag).map(|v| (a.tag, v))).collect();
-            vals.extend_from_slice(&style.variations);
+            // Una familia que fija su tamano optico no lo cambia por el de la letra
+            // (`font-optical-sizing: auto`), como en Chrome.
+            let pinned = self.db.face(face).and_then(|i| i.system.as_ref()?.opsz).is_some();
+            vals.extend(style.variations.iter().filter(|(t, v)| !(pinned && *t == Tag(*b"opsz") && *v == style.size)));
             f = f.with_variations(&vals);
         }
         if let Ok(mut m) = self.fonts.lock() {
@@ -233,7 +236,13 @@ impl TextShaper {
 
     /// Cara principal para un estilo (primera familia disponible o la de defecto).
     pub fn primary_face(&self, style: &TextStyle) -> Option<u32> {
-        self.db.match_families_for(&style.families, &style.query, style.lang.as_deref()).or_else(|| self.db.default_face(&style.query))
+        self.db.match_families_for(&style.families, &style.query, style.lang.as_deref()).or_else(|| self.default_face(style))
+    }
+
+    /// La cara de cuando no esta ninguna de las familias pedidas: la «serif» del idioma.
+    fn default_face(&self, style: &TextStyle) -> Option<u32> {
+        let serif = self.db.match_families_for(&[FamilyName::Serif], &style.query, style.lang.as_deref());
+        serif.or_else(|| self.db.default_face(&style.query))
     }
 
     /// Metricas de la fuente principal.
@@ -260,7 +269,7 @@ impl TextShaper {
                 }
             }
         }
-        if let Some(d) = self.db.default_face(&style.query)
+        if let Some(d) = self.default_face(style)
             && !v.contains(&d)
         {
             v.push(d);

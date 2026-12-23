@@ -383,3 +383,32 @@ fn hidden_back_faces_are_not_painted() {
     assert_eq!(at(120, 70), WHITE, "sin transformacion propia se oculta con su padre");
     assert_eq!(at(170, 70), GREEN, "con ella decide su cara");
 }
+
+/// `clip` deja ver solo su rectangulo de una caja posicionada (lo usan para ocultar a la vista los
+/// enlaces de «saltar al contenido»), tampoco recibe clics fuera de el, y a las demas no les hace
+/// nada.
+#[test]
+fn clip_shows_only_its_rectangle_of_a_positioned_box() {
+    let mut t = Test::scripted();
+    t.load(
+        "<!DOCTYPE html><body style='margin:0'><style>div{width:40px;height:40px;background:red}</style>
+         <div id=hidden style='position:absolute;left:0;top:0;background:blue;clip:rect(0, 0, 0, 0)'></div>
+         <div id=part style='position:absolute;left:100px;top:0;clip:rect(10px 30px auto auto)'><div style='background:blue;height:20px'></div></div>
+         <div id=flow style='clip:rect(0, 0, 0, 0)'></div>",
+    );
+    let at = |t: &mut Test, x: u32, y: u32| t.js(&format!("var e = document.elementFromPoint({x}, {y}); e.id || e.parentNode.id || e.nodeName"));
+    assert_eq!(at(&mut t, 20, 20), "flow");
+    assert_eq!(at(&mut t, 105, 30), "part");
+    assert_eq!(at(&mut t, 135, 30), "BODY");
+    let computed = t.js("[getComputedStyle(part).clip, getComputedStyle(flow).clip, getComputedStyle(document.body).clip].join('|')");
+    assert_eq!(computed, "rect(10px, 30px, auto, auto)|rect(0px, 0px, 0px, 0px)|auto");
+    let list = t.paint();
+    let p = raster(&list, 800, 600);
+    let px = |x: u32, y: u32| pixel(&p, 800, x, y);
+    // El que esta en el flujo (debajo del oculto, en el mismo sitio) se ve entero.
+    assert!(near(px(20, 20), RED), "{:?}", px(20, 20));
+    assert!(near(px(105, 15), BLUE), "{:?}", px(105, 15));
+    assert!(near(px(105, 30), RED), "{:?}", px(105, 30));
+    assert!(near(px(105, 5), WHITE), "{:?}", px(105, 5));
+    assert!(near(px(135, 15), WHITE), "{:?}", px(135, 15));
+}

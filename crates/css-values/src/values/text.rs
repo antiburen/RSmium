@@ -15,8 +15,8 @@ pub enum FontFamily {
 
 super::keywords::keywords! {
     GenericFamily { Serif = "serif", SansSerif = "sans-serif", Monospace = "monospace",
-        Cursive = "cursive", Fantasy = "fantasy", SystemUi = "system-ui" | "-apple-system"
-            | "blinkmacsystemfont", UiSerif = "ui-serif", UiSansSerif = "ui-sans-serif",
+        Cursive = "cursive", Fantasy = "fantasy", SystemUi = "system-ui", UiSerif = "ui-serif",
+        UiSansSerif = "ui-sans-serif",
         UiMonospace = "ui-monospace", UiRounded = "ui-rounded", Math = "math",
         Emoji = "emoji", Fangsong = "fangsong" }
     CursorKind { Auto = "auto", Default = "default", None = "none",

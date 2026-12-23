@@ -7,6 +7,7 @@
 use crate::font::reader::*;
 use crate::font::{self, Font, FontBytes, Tag, name};
 use crate::glyph::Synthesis;
+use crate::system::{self, SystemFace};
 use crate::unicode::{self, Script};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -127,6 +128,8 @@ pub struct FaceInfo {
     pub variable: bool,
     /// Bits ulUnicodeRange de OS/2.
     pub unicode_ranges: [u32; 4],
+    /// Cara del sistema, que se elige como lo hace Chrome en Windows; `None` en las de una pagina.
+    pub system: Option<SystemFace>,
 }
 
 /// Familia pedida por CSS.
@@ -155,8 +158,9 @@ impl FamilyName {
             "monospace" => FamilyName::Monospace,
             "cursive" => FamilyName::Cursive,
             "fantasy" => FamilyName::Fantasy,
-            "system-ui" | "-apple-system" | "blinkmacsystemfont" => FamilyName::SystemUi,
-            "emoji" => FamilyName::Emoji,
+            // «-apple-system», «BlinkMacSystemFont» y «emoji» no son genericas en Chrome para
+            // Windows: son nombres que no estan.
+            "system-ui" => FamilyName::SystemUi,
             "math" => FamilyName::Math,
             "ui-serif" => FamilyName::UiSerif,
             "ui-sans-serif" => FamilyName::UiSansSerif,
@@ -171,9 +175,9 @@ impl FamilyName {
         let lang = lang.unwrap_or("").to_ascii_lowercase();
         let primary = lang.split(['-', '_']).next().unwrap_or("");
         let hant = primary == "zh" && ["-tw", "-hk", "-mo", "-hant"].iter().any(|s| lang.contains(s));
-        let mono = matches!(self, FamilyName::Monospace | FamilyName::UiMonospace);
+        let mono = matches!(self, FamilyName::Monospace);
         let sans = matches!(self, FamilyName::SansSerif);
-        let serif = matches!(self, FamilyName::Serif | FamilyName::UiSerif);
+        let serif = matches!(self, FamilyName::Serif);
         match primary {
             "ar" | "fa" if sans => &["Segoe UI"],
             "ar" | "fa" if mono => &["Courier New"],
@@ -192,13 +196,14 @@ impl FamilyName {
     pub fn windows_families(&self) -> &'static [&'static str] {
         match self {
             FamilyName::Named(_) => &[],
-            FamilyName::Serif | FamilyName::UiSerif => &["Times New Roman"],
+            FamilyName::Serif => &["Times New Roman"],
             FamilyName::SansSerif => &["Arial"],
-            FamilyName::UiSansSerif | FamilyName::SystemUi => &["Segoe UI"],
-            FamilyName::Monospace | FamilyName::UiMonospace => &["Consolas", "Courier New"],
+            FamilyName::SystemUi => &["Segoe UI"],
+            FamilyName::Monospace => &["Consolas", "Courier New"],
             FamilyName::Cursive => &["Comic Sans MS"],
             FamilyName::Fantasy => &["Impact"],
-            FamilyName::Emoji => &["Segoe UI Emoji"],
+            // Chrome no tiene estas genericas en Windows.
+            FamilyName::UiSerif | FamilyName::UiSansSerif | FamilyName::UiMonospace | FamilyName::Emoji => &[],
             FamilyName::Math => &["Cambria Math", "Cambria"],
         }
     }
@@ -225,7 +230,7 @@ impl FontQuery {
 }
 
 /// Lee solo directorio y tablas pequenas de una cara.
-fn index_face(src: &dyn FontSource, file: u32, face_off: u64, index: u32) -> Option<FaceInfo> {
+fn index_face(src: &dyn FontSource, file: u32, face_off: u64, index: u32, out: &mut Vec<FaceInfo>) -> Option<()> {
     let hdr = src.read(file, face_off, 12)?;
     let n = u16_at(&hdr, 4)? as usize;
     if n > 512 {
@@ -302,7 +307,7 @@ fn index_face(src: &dyn FontSource, file: u32, face_off: u64, index: u32) -> Opt
     if lower_fam.contains("italic") && style == FontStyle::Normal && names.subfamily.to_ascii_lowercase().contains("italic") {
         style = FontStyle::Italic;
     }
-    Some(FaceInfo {
+    let face = FaceInfo {
         file,
         index,
         family: names.family,
@@ -316,7 +321,13 @@ fn index_face(src: &dyn FontSource, file: u32, face_off: u64, index: u32) -> Opt
         color: has_colr,
         variable,
         unicode_ranges: ranges,
-    })
+        system: Some(SystemFace::default()),
+    };
+    match fvar {
+        Some(fv) => out.extend(system::faces(face, &name_t, &fv)),
+        None => out.push(face),
+    }
+    Some(())
 }
 
 /// Indexa un archivo (todas sus caras si es coleccion).
@@ -328,17 +339,13 @@ pub fn index_file(src: &dyn FontSource, file: u32) -> Vec<FaceInfo> {
             let n = u32_at(&h, 8).unwrap_or(0).min(font::MAX_COLLECTION_FACES);
             let Some(offs) = src.read(file, 12, n as usize * 4) else { return v };
             for i in 0..n {
-                if let Some(o) = u32_at(&offs, i as usize * 4)
-                    && let Some(fi) = index_face(src, file, o as u64, i)
-                {
-                    v.push(fi);
+                if let Some(o) = u32_at(&offs, i as usize * 4) {
+                    index_face(src, file, o as u64, i, &mut v);
                 }
             }
         }
         Some([0, 1, 0, 0]) | Some([b'O', b'T', b'T', b'O']) | Some([b't', b'r', b'u', b'e']) => {
-            if let Some(fi) = index_face(src, file, 0, 0) {
-                v.push(fi);
-            }
+            index_face(src, file, 0, 0, &mut v);
         }
         _ => {}
     }
@@ -437,8 +444,12 @@ impl FontDb {
         };
         let src = MemSource(data.clone());
         let mut out = Vec::new();
-        for mut fi in index_file(&src, 0) {
+        // De una pagina llega una cara por cara, sin lo que se hace con las del sistema.
+        let mut faces = index_file(&src, 0);
+        faces.dedup_by_key(|f| f.index);
+        for mut fi in faces {
             fi.file = file;
+            fi.system = None;
             if let Some(f) = family {
                 fi.families.insert(0, f.to_string());
                 fi.family = f.to_string();
@@ -461,6 +472,8 @@ impl FontDb {
 
     /// Seleccion CSS Fonts 4 (5.2) dentro de una familia.
     pub fn match_family(&self, family: &str, q: &FontQuery) -> Option<u32> {
+        // Chrome entiende «system-ui» tambien entre comillas.
+        let family = if family.eq_ignore_ascii_case("system-ui") { "Segoe UI" } else { family };
         let cands = self.family_faces(family);
         select(&self.faces, cands, q)
     }
@@ -578,8 +591,19 @@ impl FontDb {
         let mut synth = Synthesis::default();
         for a in f.axes() {
             match &a.tag.0 {
-                b"wght" => vals.push((a.tag, q.weight.clamp(a.min, a.max))),
-                b"wdth" => vals.push((a.tag, q.stretch.clamp(a.min, a.max))),
+                // La de una pagina no pasa de lo que declara su regla; la del sistema, a su instancia.
+                b"wght" => {
+                    let wanted = match &info.system {
+                        Some(s) => system::nearest_weight(q.weight, &s.weights).unwrap_or(q.weight),
+                        None => q.weight.max(info.weight.0).min(info.weight.1),
+                    };
+                    vals.push((a.tag, wanted.clamp(a.min, a.max)));
+                }
+                b"opsz" => vals.extend(info.system.as_ref().and_then(|s| s.opsz).map(|v| (a.tag, v.clamp(a.min, a.max)))),
+                b"wdth" => {
+                    let wanted = if info.system.is_some() { q.stretch } else { q.stretch.max(info.stretch.0).min(info.stretch.1) };
+                    vals.push((a.tag, wanted.clamp(a.min, a.max)));
+                }
                 b"ital" if q.style == FontStyle::Italic => vals.push((a.tag, 1.0f32.clamp(a.min, a.max))),
                 b"slnt" if q.style != FontStyle::Normal => vals.push((a.tag, (-14.0f32).clamp(a.min, a.max))),
                 _ => {}
@@ -587,7 +611,8 @@ impl FontDb {
         }
         let f = if vals.is_empty() { f } else { f.with_variations(&vals) };
         let has_wght = f.axes().iter().any(|a| a.tag == Tag(*b"wght"));
-        if q.weight >= 600.0 && info.weight.1 < 600.0 && !has_wght {
+        // La negrita que la regla de una pagina no ofrece se simula aunque la fuente tenga el eje.
+        if q.weight >= 600.0 && info.weight.1 < 600.0 && (!has_wght || info.system.is_none()) {
             synth.bold = true;
         }
         let slant_axis = f.axes().iter().any(|a| a.tag == Tag(*b"ital") || a.tag == Tag(*b"slnt"));
@@ -725,10 +750,21 @@ fn select(faces: &[FaceInfo], cands: &[u32], q: &FontQuery) -> Option<u32> {
     let style = order.iter().find(|s| c1.iter().any(|id| get(id).is_some_and(|f| f.style == **s)))?;
     let c2: Vec<u32> = c1.into_iter().filter(|id| get(id).is_some_and(|f| f.style == *style)).collect();
     // 3. Peso.
-    let wk = |f: &FaceInfo| dist_key(q.weight, f.weight, 400.0, 500.0);
+    // Con las del sistema mandan la distancia y despues el lado; con las de una pagina, el tramo y
+    // despues la distancia.
+    let system = c2.iter().all(|id| get(id).is_some_and(|f| f.system.is_some()));
+    let wk = |f: &FaceInfo| {
+        let Some(own) = f.system.as_ref().filter(|_| system) else {
+            let (range, distance) = dist_key(q.weight, f.weight, 400.0, 500.0);
+            return (f32::from(range), distance);
+        };
+        let v = system::nearest_weight(q.weight, &own.weights).unwrap_or_else(|| q.weight.clamp(f.weight.0, f.weight.1));
+        let (distance, side) = system::weight_order(q.weight, v);
+        (distance, f32::from(side))
+    };
     c2.iter().copied().min_by(|a, b| {
-        let (ka, kb) = (get(a).map(wk).unwrap_or((9, 0.0)), get(b).map(wk).unwrap_or((9, 0.0)));
-        ka.0.cmp(&kb.0).then(ka.1.total_cmp(&kb.1)).then(a.cmp(b))
+        let (ka, kb) = (get(a).map(wk).unwrap_or((1e9, 0.0)), get(b).map(wk).unwrap_or((1e9, 0.0)));
+        ka.0.total_cmp(&kb.0).then(ka.1.total_cmp(&kb.1)).then(a.cmp(b))
     })
 }
 
@@ -883,6 +919,8 @@ fn unicode_range_bit(c: u32) -> Option<u32> {
 const INDEX_MAGIC: &[u8; 4] = b"RSFI";
 /// Longitud maxima de una cadena del indice.
 const MAX_STR: usize = 1024;
+/// Maximo de pesos con nombre de una cara del indice.
+const MAX_WEIGHTS: usize = 64;
 
 fn put_str(out: &mut Vec<u8>, s: &str) {
     let b = &s.as_bytes()[..s.len().min(MAX_STR)];
@@ -917,6 +955,21 @@ pub fn encode_index(faces: &[FaceInfo]) -> Vec<u8> {
         o.push(f.monospace as u8 | (f.color as u8) << 1 | (f.variable as u8) << 2);
         for r in f.unicode_ranges {
             o.extend_from_slice(&r.to_le_bytes());
+        }
+        // Lo propio de las del sistema: 0 si no lo es; si lo es, 1 o 2 (con tamano optico).
+        match &f.system {
+            None => o.push(0),
+            Some(s) => {
+                o.push(1 + u8::from(s.opsz.is_some()));
+                if let Some(v) = s.opsz {
+                    o.extend_from_slice(&v.to_le_bytes());
+                }
+                let n = s.weights.len().min(MAX_WEIGHTS);
+                o.push(n as u8);
+                for w in s.weights.iter().take(n) {
+                    o.extend_from_slice(&w.to_le_bytes());
+                }
+            }
         }
     }
     o
@@ -997,6 +1050,15 @@ pub fn decode_index(d: &[u8]) -> Option<Vec<FaceInfo>> {
         for x in &mut ur {
             *x = r.u32()?;
         }
+        let system = match r.u8()? {
+            0 => None,
+            kind @ 1..=2 => {
+                let opsz = if kind == 2 { Some(r.f32()?) } else { None };
+                let weights = (0..r.u8()?).map(|_| r.f32()).collect::<Option<Vec<f32>>>()?;
+                Some(SystemFace { weights, opsz })
+            }
+            _ => return None,
+        };
         v.push(FaceInfo {
             file,
             index,
@@ -1011,6 +1073,7 @@ pub fn decode_index(d: &[u8]) -> Option<Vec<FaceInfo>> {
             color: fl & 2 != 0,
             variable: fl & 4 != 0,
             unicode_ranges: ur,
+            system,
         });
     }
     if r.p != d.len() {

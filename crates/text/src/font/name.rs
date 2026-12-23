@@ -82,3 +82,27 @@ pub fn parse(t: &[u8]) -> Names {
     }
     out
 }
+
+/// El nombre con este identificador, en ingles de EE. UU. si lo hay.
+pub fn lookup(t: &[u8], id: u16) -> Option<String> {
+    let count = u16_at(t, 2)? as usize;
+    let str_off = u16_at(t, 4)? as usize;
+    let mut found = None;
+    for i in 0..count.min(MAX_RECORDS) {
+        let r = 6 + i * 12;
+        if u16_at(t, r + 6)? != id {
+            continue;
+        }
+        let (pid, lang) = (u16_at(t, r)?, u16_at(t, r + 4)?);
+        let (len, off) = (u16_at(t, r + 8)? as usize, u16_at(t, r + 10)? as usize);
+        let text = slice(t, str_off + off, len).and_then(|raw| decode(pid, raw));
+        if let Some(text) = text.filter(|s| !s.trim().is_empty()) {
+            let text = text.trim().to_string();
+            if (pid, lang) == (3, 0x409) {
+                return Some(text);
+            }
+            found.get_or_insert(text);
+        }
+    }
+    found
+}

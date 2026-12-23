@@ -140,6 +140,7 @@ fn stacks(st: &ComputedStyle, flags: u32, kind: Kind) -> bool {
         || e.mix_blend_mode != BlendMode::Normal
         || e.isolation == Isolation::Isolate
         || e.clip_path != ClipPath::None
+        || clips(st)
         || masked(st)
         || (atomic && (has_transform(st) || e.perspective != AutoLength::Auto))
         || (atomic && crate::engine::containment(st).any(Contain::LAYOUT | Contain::PAINT))
@@ -163,6 +164,23 @@ fn stacks(st: &ComputedStyle, flags: u32, kind: Kind) -> bool {
         })
 }
 
+/// `clip` solo recorta a una caja posicionada fuera de flujo.
+fn clips(st: &ComputedStyle) -> bool {
+    st.effects.clip != Clip::Auto && matches!(st.layout.position, Position::Absolute | Position::Fixed)
+}
+
+/// El trozo que `clip` deja ver de una caja cuya caja de borde es `r`, si la recorta.
+pub fn clip_rect(st: &ComputedStyle, r: Rect) -> Option<Rect> {
+    let Clip::Rect(sides) = &st.effects.clip else { return None };
+    if !clips(st) {
+        return None;
+    }
+    let [top, right, bottom, left] = &**sides;
+    let (top, left) = (top.resolve(0.0).unwrap_or(0.0), left.resolve(0.0).unwrap_or(0.0));
+    let (right, bottom) = (right.resolve(0.0).unwrap_or(r.w), bottom.resolve(0.0).unwrap_or(r.h));
+    Some(Rect::new(r.x + left, r.y + top, (right - left).max(0.0), (bottom - top).max(0.0)))
+}
+
 /// Tiene alguna mascara.
 pub fn masked(st: &ComputedStyle) -> bool {
     st.mask.mask_image.iter().any(|i| *i != Image::None)
@@ -181,6 +199,7 @@ fn effects(st: &ComputedStyle) -> bool {
         || !e.backdrop_filter.is_empty()
         || e.mix_blend_mode != BlendMode::Normal
         || e.clip_path != ClipPath::None
+        || clips(st)
         || masked(st)
 }
 

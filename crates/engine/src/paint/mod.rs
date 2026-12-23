@@ -448,9 +448,14 @@ impl<'a> Painter<'a> {
             self.rec.backdrop(q, outer_radii(st, r, self.s), behind);
         }
         let blend = blend_mode(e.mix_blend_mode);
+        let shown = rsm_layout::clip_rect(st, r);
+        if shown.is_some_and(|c| c.w <= 0.0 || c.h <= 0.0) {
+            return false;
+        }
         let clip = match &e.clip_path {
             ClipPath::Shape(s, reference) => Some(self.shape(s, st, r, *reference)),
-            _ => None,
+            // El rectangulo de `clip`, como un trazado mas.
+            _ => shown.map(|c| (Path::rect(self.snap(c)), FillRule::NonZero)),
         };
         // Una capa se cierra con un solo `pop`: el recorte va dentro de una capa neutra.
         let group = e.opacity.0 < 1.0 || blend != BlendMode::Normal || !filters.is_empty() || e.isolation == Isolation::Isolate || rsm_layout::masked(st);
@@ -991,6 +996,7 @@ fn mask_is_clip(st: &ComputedStyle) -> bool {
         && e.mix_blend_mode == rsm_css::values::BlendMode::Normal
         && e.isolation != Isolation::Isolate
         && e.clip_path == ClipPath::None
+        && e.clip == Clip::Auto
         && rsm_layout::masked(st)
         && boxes::opaque_mask(st)
 }

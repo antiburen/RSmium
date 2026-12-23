@@ -873,6 +873,28 @@ fn stylesheets_for_other_media_load_and_switch() {
     assert_eq!(t.logs(), ["b"]);
 }
 
+/// Poner a un `<link>` el valor que ya tiene no vuelve a pedirlo ni a avisar con `load`: la receta
+/// `rel=preload onload="this.rel='stylesheet'"` avisa dos veces (la precarga y la hoja) y para.
+#[test]
+fn a_link_given_the_same_value_does_not_load_again() {
+    let mut t = Test::scripted();
+    t.resource("https://example.test/dir/a.css", "text/css", "#p{width:7px}");
+    t.resource("https://example.test/dir/b.css", "text/css", "#p{height:9px}");
+    t.load(
+        "<!DOCTYPE html><style>#p{display:block;width:3px;height:3px}</style>\
+         <script>var a = 0, b = 0</script>\
+         <link rel=preload as=style href=a.css onload=\"a++; if (a < 9) this.rel = 'stylesheet'\">\
+         <link rel=stylesheet media=all href=b.css \
+          onload=\"b++; if (b < 9) { this.media = 'all'; this.setAttribute('href', 'b.css'); this.rel = this.rel }\">\
+         <p id=p>x</p>",
+    );
+    for _ in 0..8 {
+        t.tick(10).paint();
+    }
+    assert_eq!(t.rect("p")[2..], [7.0, 9.0]);
+    assert_eq!(t.js("a + ' ' + b"), "2 1");
+}
+
 /// Un componente llena su arbol de sombra antes de conectarse: al conectar el anfitrion, sus
 /// `<style>`, `<link>`, `<img>` y `<script>` (tambien los de sombras anidadas) se activan.
 #[test]

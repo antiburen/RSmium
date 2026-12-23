@@ -446,6 +446,7 @@ properties! {
         box_shadow "box-shadow": List<Shadow> = List::empty();
         mix_blend_mode "mix-blend-mode": BlendMode = BlendMode::Normal;
         isolation "isolation": Isolation = Isolation::Auto;
+        clip "clip": Clip = Clip::Auto;
         clip_path "clip-path": ClipPath = ClipPath::None;
         will_change "will-change": WillChange = WillChange(Rc::new([]));
     }
