@@ -59,7 +59,7 @@ pub(super) struct TextLayout {
 }
 
 /// Un caracter para los scripts, en unidades UTF-16.
-pub(crate) struct CharBox {
+pub struct CharBox {
     pub start: Point,
     pub end: Point,
     pub extent: Rect,

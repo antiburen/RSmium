@@ -5,7 +5,7 @@ interaction, forms, CSS animations, media and scripts. It knows nothing about pr
 
 ## Allowed dependencies
 The renderer crates: `rsm-url`, `rsm-dom`, `rsm-html`, `rsm-css`, `rsm-image`, `rsm-text`,
-`rsm-gfx`, `rsm-layout`, `rsm-js`, `rsm-webapi`, `rsm-media`, `rsm-strings` (visible text of the controls). Never
+`rsm-gfx`, `rsm-layout`, `rsm-js`, `rsm-webapi`, `rsm-media`, `rsm-svg`, `rsm-strings` (visible text of the controls). Never
 `rsm-sys`, `rsm-net` or the protocol.
 
 ## Public interface
@@ -28,4 +28,5 @@ Smoke: `--test lifecycle` and `--test scripts`.
 
 ## Key files
 `src/page.rs`, `src/view.rs`, `src/paint/`, `src/script.rs`, `src/scripted.rs`, `src/input.rs`,
-`src/forms.rs`, `src/images.rs`, `src/fonts.rs`, `src/svg/`, `src/media.rs`, `src/host.rs`.
+`src/forms.rs`, `src/images.rs`, `src/fonts.rs`, `src/svg.rs` (what `rsm-svg` takes from the page), `src/media.rs`,
+`src/host.rs`.
