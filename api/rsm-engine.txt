@@ -47,6 +47,7 @@ Page:: fn frame_message(&mut self, host: &mut dyn Host, source: WindowRef, origi
 Page:: fn frame_tree(&mut self, tree: FrameTree)
 Page:: fn freeze(&mut self, host: &mut dyn Host) -> bool
 Page:: fn fullscreen_reply(&mut self, host: &mut dyn Host, id: u32, on: bool)
+Page:: fn gpu_ready(&mut self, host: &mut dyn Host)
 Page:: fn has_before_unload_listeners(&self) -> bool
 Page:: fn idb_message(&mut self, host: &mut dyn Host, ctx: u32, data: &[u8])
 Page:: fn idle(&self) -> bool

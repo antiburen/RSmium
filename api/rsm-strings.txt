@@ -317,6 +317,7 @@ fn http_text(host: &str) -> String
 fn lang() -> Lang
 fn omnibox_placeholder(engine: &str) -> String
 fn page_says(origin: &str) -> String
+fn percent(value: f32) -> String
 fn permission_short(k: u32) -> String
 fn pw_imported(added: usize, skipped: usize) -> String
 fn search_for(text: &str, engine: &str) -> String

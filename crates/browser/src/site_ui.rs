@@ -170,7 +170,7 @@ pub fn paint_zoom_bubble(p: &mut P, w: &BrowserWindow, t: &Theme, l: &Layout) {
     p.shadow(r, 10.0, 18.0, t.shadow);
     p.rrect(r, 10.0, t.menu);
     p.hit(r, Hit::Overlay);
-    let percent = format!("{} %", (w.tab().zoom * 100.0).round());
+    let percent = s::percent((w.tab().zoom * 100.0).round());
     p.text_in(&percent, Rect::new(r.x + 16.0, r.y, 60.0, r.h), 14.0, t.text, true, Align::Left);
     for (k, (icon, h)) in [(Icon::ZoomOut, Hit::ZoomOut), (Icon::ZoomIn, Hit::ZoomIn)].into_iter().enumerate() {
         let b = Rect::new(r.x + 80.0 + k as f32 * 34.0, r.y + 13.0, 30.0, 30.0);

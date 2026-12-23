@@ -231,7 +231,12 @@ pub fn rule_host(input: &str) -> Option<String> {
     let s = input.trim().trim_start_matches("[*.]").trim_start_matches("*.");
     let url = if s.contains("://") { Url::parse(s) } else { Url::parse(&format!("http://{s}")) };
     let url = url.ok().filter(|u| matches!(u.scheme(), "http" | "https"))?;
-    canonical_host(&url).filter(|h| !h.is_empty() && !h.contains('*'))
+    canonical_host(&url).map(|h| rule_key(&h)).filter(|h| !h.is_empty() && !h.contains('*'))
+}
+
+/// Clave de una regla: en minusculas y sin el punto final (`ejemplo.com.` es el mismo sitio).
+fn rule_key(host: &str) -> String {
+    host.trim_end_matches('.').to_ascii_lowercase()
 }
 
 /// Almacen de cookies compartible entre hilos.
@@ -285,14 +290,15 @@ impl CookieJar {
 
     /// Pone (o con `None` quita) la regla propia de `host`.
     pub fn set_site_rule(&self, host: &str, rule: Option<bool>) {
+        let host = rule_key(host);
         let mut map = guard(&self.rules);
         match rule {
-            Some(allow) if map.len() < MAX_EXCEPTIONS || map.contains_key(host) => {
-                map.insert(host.to_ascii_lowercase(), allow);
+            Some(allow) if map.len() < MAX_EXCEPTIONS || map.contains_key(&host) => {
+                map.insert(host, allow);
             }
             Some(_) => {}
             None => {
-                map.remove(host);
+                map.remove(&host);
             }
         }
     }
@@ -317,16 +323,17 @@ impl CookieJar {
     /// La regla que rige para `host`: la del dominio mas concreto que la tenga y, en el mismo, la
     /// propia antes que la heredada. Una IP solo casa consigo misma.
     pub fn site_rule(&self, host: &str) -> Option<bool> {
+        let key = rule_key(host);
         let parent = guard(&self.inherited).clone();
         let own = guard(&self.rules);
         let parent = parent.as_ref().map(|p| guard(p));
-        let mut domain = host;
+        let mut domain = key.as_str();
         loop {
             if let Some(rule) = own.get(domain).or_else(|| parent.as_ref().and_then(|p| p.get(domain))) {
                 return Some(*rule);
             }
             match domain.split_once('.') {
-                Some((_, rest)) if !is_ip_host(host) => domain = rest,
+                Some((_, rest)) if !is_ip_host(&key) => domain = rest,
                 _ => return None,
             }
         }
@@ -995,6 +1002,21 @@ mod tests {
         jar.set_site_rule("www.example.com", None);
         jar.set_site_rule("example.com", None);
         assert_eq!(jar.cookie_header(&ctx).as_deref(), Some("a=1"));
+    }
+
+    #[test]
+    fn a_trailing_dot_or_capitals_do_not_escape_a_rule() {
+        let jar = CookieJar::new(true);
+        jar.set_site_rule("Example.COM.", Some(false));
+        assert_eq!(jar.site_rules(), [("example.com".to_string(), false)]);
+        let url = Url::parse("https://www.example.com./").unwrap();
+        let top = Site::from_url(&url);
+        let ctx = CookieContext { url: &url, top_level_site: &top, same_site: SameSiteContext::SameSite, http_api: true, storage_access: false };
+        assert_eq!(jar.store_response(&ctx, ["a=1"].into_iter()), 0);
+        assert_eq!(jar.site_rule("example.com."), Some(false));
+        assert_eq!(rule_host("https://Example.com./x").as_deref(), Some("example.com"));
+        jar.set_site_rule("example.com.", None);
+        assert_eq!(jar.site_rules(), []);
     }
 
     #[test]

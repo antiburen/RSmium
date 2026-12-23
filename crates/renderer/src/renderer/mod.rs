@@ -736,9 +736,16 @@ impl Process {
                 return true;
             }
             T::MediaFormats { formats } => {
+                let ready = |f: &[String]| f.iter().any(|s| s == rsm_media::mime::GPU_READY);
+                // El proceso de GPU acaba de arrancar: lo que quedo sin presentar sale ahora.
+                let arrived = ready(formats) && !ready(&self.formats);
                 self.formats = formats.clone();
                 for p in self.pages.values_mut() {
                     p.engine.set_media_formats(formats);
+                    if arrived {
+                        p.engine.gpu_ready(&mut p.ctx);
+                        Self::flush(&self.chan, &mut p.ctx);
+                    }
                 }
                 return true;
             }

@@ -25,7 +25,7 @@ mod storage_out;
 use crate::keepalive;
 use crate::network::sockets;
 pub use crate::network::{broker, scripts};
-pub use crate::playback::{media, mixer};
+pub use crate::playback::{gpu_memory, media, mixer};
 
 use crate::inbox::{Inbox, Waker};
 use crate::storage::LocalStorage;

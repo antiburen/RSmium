@@ -134,7 +134,7 @@ fn processes(entry: &str, env: Vec<(OsString, OsString)>) -> Processes {
     // hostiles que duermen para siempre, que solo se cierran en el, y sin alcance para el que gira,
     // que tiene que cerrarse por la CPU que gasta.
     let cap = match env.iter().find(|(k, _)| k == "RSM_HOSTIL").and_then(|(_, v)| v.to_str()) {
-        Some("colgado" | "parpadeo") => 8,
+        Some("colgado" | "parpadeo" | "esperando") => 8,
         Some("bucle") => 3600,
         _ => 60,
     };
@@ -1333,6 +1333,15 @@ fn hostile_main() -> ! {
                 std::process::exit(9);
             }
             "colgado" => std::thread::sleep(Duration::from_secs(120)),
+            // "esperando": no contesta al latido en mas que el tope, pero dice cada poco que
+            // espera algo del navegador (un proceso de GPU que arranca).
+            "esperando" => {
+                for _ in 0..24 {
+                    std::thread::sleep(Duration::from_millis(500));
+                    send(&ToBrowser::Waited {});
+                }
+                send(&post(page, WindowRef::Parent {}, "*", "sigo aqui"));
+            }
             "parpadeo" => std::thread::sleep(Duration::from_secs(120)),
             // "hambre_arranque": solo se prueba el arranque; despues no responde.
             "hambre_arranque" => std::thread::sleep(Duration::from_secs(120)),
@@ -1660,6 +1669,19 @@ fn a_frame_starved_of_cpu_is_not_closed() {
     let mut seen = Seen::default();
     let said = |p: &Processes| p.console(page).iter().any(|l| l.contains("sigo aqui"));
     pump_progress(&mut p, &mut seen, page, Duration::from_secs(60), |p, _| said(p) || frame_lost(p, page));
+    assert!(!frame_lost(&p, page), "{:#?}", p.console(page));
+    assert!(said(&p), "{:#?}", p.console(page));
+    assert_eq!(p.frame_pages(page).len(), 1);
+}
+
+/// El proceso de un marco, el unico al que se sigue mandando latidos, que dice estar esperando
+/// algo del navegador no se cierra aunque pase el tope sin contestar.
+#[test]
+fn a_frame_waiting_for_the_browser_is_not_closed() {
+    let (mut p, page, _a, _b) = hostile("esperando");
+    let mut seen = Seen::default();
+    let said = |p: &Processes| p.console(page).iter().any(|l| l.contains("sigo aqui"));
+    pump(&mut p, &mut seen, Duration::from_secs(600), |p, _| said(p) || frame_lost(p, page));
     assert!(!frame_lost(&p, page), "{:#?}", p.console(page));
     assert!(said(&p), "{:#?}", p.console(page));
     assert_eq!(p.frame_pages(page).len(), 1);

@@ -690,7 +690,7 @@ pub fn paint_site_info(p: &mut P, w: &BrowserWindow, sh: &Shared, t: &Theme, l: 
         yy += 40.0;
     }
     if (tab.zoom - 1.0).abs() > 0.001 {
-        p.text_in(&format!("{} {} %", s::ZOOM, (tab.zoom * 100.0).round()), Rect::new(x + 50.0, yy, 120.0, 32.0), 13.0, t.text, false, Align::Left);
+        p.text_in(&format!("{} {}", s::ZOOM, s::percent((tab.zoom * 100.0).round())), Rect::new(x + 50.0, yy, 120.0, 32.0), 13.0, t.text, false, Align::Left);
         site_button(p, w, t, Rect::new(x + 180.0, yy + 1.0, 130.0, 30.0), s::RESET, Hit::BubbleAction(2));
         yy += 40.0;
     }

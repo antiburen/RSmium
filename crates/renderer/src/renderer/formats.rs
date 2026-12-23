@@ -40,6 +40,11 @@ impl Gate {
         self.latest.lock().unwrap_or_else(|p| p.into_inner())
     }
 
+    /// Lo ultimo anunciado dice que el proceso de GPU ya no esta arrancando. No espera.
+    pub fn ready(&self) -> bool {
+        self.lock().as_ref().is_some_and(|n| n.iter().any(|s| s == rsm_media::mime::GPU_READY))
+    }
+
     pub fn deliver(&self, names: &[String]) {
         *self.lock() = Some(names.to_vec());
         self.changed.notify_all();

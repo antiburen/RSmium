@@ -903,7 +903,7 @@ impl BrowserWindow {
             let row = Rect::new(x, yy, w, 32.0);
             if it.zoom_row {
                 p.text_in(&it.label, Rect::new(row.x + 44.0, row.y, 80.0, row.h), 13.0, t.text, false, Align::Left);
-                let z = format!("{} %", (self.tab().zoom * 100.0).round());
+                let z = s::percent((self.tab().zoom * 100.0).round());
                 let bx = row.right() - 160.0;
                 for (k, (ic, h)) in [(Icon::ZoomOut, Hit::ZoomOut), (Icon::ZoomIn, Hit::ZoomIn)].into_iter().enumerate() {
                     let br = Rect::new(bx + k as f32 * 84.0, row.y + 1.0, 30.0, 30.0);

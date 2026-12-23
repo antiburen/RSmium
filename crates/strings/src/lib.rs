@@ -879,7 +879,13 @@ pub fn tp_exception(host: &str) -> String {
 }
 
 pub fn site_rule(host: &str, allow: bool) -> String {
-    if allow { tr(format!("Permitir {host}"), format!("Allow {host}")) } else { tr(format!("Bloquear {host}"), format!("Block {host}")) }
+    let state = if allow { COOKIES_ALLOWED.get() } else { COOKIES_BLOCKED.get() };
+    format!("{host}: {state}")
+}
+
+/// Un tanto por ciento: el ingles no separa el signo.
+pub fn percent(value: f32) -> String {
+    tr(format!("{value} %"), format!("{value}%"))
 }
 
 pub fn site_cookies(state: &str) -> String {

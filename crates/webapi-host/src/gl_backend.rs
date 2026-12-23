@@ -47,6 +47,12 @@ pub trait WebGlBackend {
     fn post(&mut self, cmds: &[u8]) -> bool {
         self.submit(cmds)
     }
+    /// El proceso de GPU ya no esta arrancando: lo que se le envie no espera su arranque. Mientras
+    /// sea falso, el final de una tarea no presenta el lienzo (se queda pendiente) y lo que no
+    /// pide respuesta se acumula en el renderer.
+    fn ready(&self) -> bool {
+        true
+    }
     /// Rectangulo del destino de lectura actual (tras ejecutar lo enviado).
     fn read_pixels(&mut self, x: i32, y: i32, w: u32, h: u32) -> Option<GlPixels>;
     /// Imagen del lienzo por defecto, para componer (RGBA8). Sin `preserveDrawingBuffer`, el
@@ -92,12 +98,18 @@ pub trait WebGlBackend {
 pub struct RemoteGl {
     send: Box<dyn FnMut(&[u8]) -> Option<Vec<u8>>>,
     post: Option<Box<dyn FnMut(&[u8]) -> bool>>,
+    ready: Option<Box<dyn Fn() -> bool>>,
     layer: Option<u32>,
 }
 
 impl RemoteGl {
     pub fn new(send: Box<dyn FnMut(&[u8]) -> Option<Vec<u8>>>) -> RemoteGl {
-        RemoteGl { send, post: None, layer: None }
+        RemoteGl { send, post: None, ready: None, layer: None }
+    }
+    /// Con una forma de saber si el proceso de GPU ya arranco ([`WebGlBackend::ready`]).
+    pub fn with_ready(mut self, ready: Box<dyn Fn() -> bool>) -> RemoteGl {
+        self.ready = Some(ready);
+        self
     }
     /// Con una forma de enviar ordenes sin esperar su respuesta ([`WebGlBackend::post`]).
     pub fn with_post(mut self, post: Box<dyn FnMut(&[u8]) -> bool>) -> RemoteGl {
@@ -197,6 +209,9 @@ impl WebGlBackend for RemoteGl {
     }
     fn layer(&self) -> Option<u32> {
         self.layer
+    }
+    fn ready(&self) -> bool {
+        self.ready.as_ref().is_none_or(|r| r())
     }
     fn snapshot(&mut self) -> bool {
         matches!(self.ask(&remote::Request::Snapshot), Some(remote::Reply::Ok))
