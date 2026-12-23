@@ -41,6 +41,8 @@ pub enum Outcome {
     Cancel,
     /// `intercept()`: se hace dentro del documento.
     Intercept,
+    /// `intercept()` con `precommitHandler`: el cambio lo hace `navigation.js` cuando cumplan.
+    Deferred,
 }
 
 /// Una navegacion que se anuncia antes de hacerla.
@@ -61,6 +63,26 @@ pub struct Announce<'a> {
     pub source: Option<NodeId>,
     /// Los pares de un envio `POST` (`formData`).
     pub form: Option<&'a [(String, String)]>,
+    /// Lo que hara falta si el cambio se aplaza (`precommitHandler`).
+    pub held: Held<'a>,
+}
+
+/// Lo que un cambio aplazado necesita y no esta en el evento.
+#[derive(Clone, Copy)]
+pub struct Held<'a> {
+    /// La entrada de un recorrido, entre las del documento.
+    pub index: u32,
+    /// A un fragmento: `popstate` al hacerlo.
+    pub popstate: bool,
+    /// `history.state` de `pushState`, y su forma serializada.
+    pub value: Value,
+    pub bytes: &'a [u8],
+}
+
+impl Default for Held<'_> {
+    fn default() -> Self {
+        Held { index: 0, popstate: false, value: Value::NULL, bytes: &[] }
+    }
 }
 
 impl Announce<'_> {
@@ -78,6 +100,7 @@ impl Announce<'_> {
             state: &[],
             source: None,
             form: None,
+            held: Held::default(),
         }
     }
 }
@@ -271,6 +294,7 @@ pub fn traverse_announce(cx: &Cx, rt: &mut Runtime, url: &str, index: u32, list:
     a.can_intercept = true;
     a.state = &entry.state;
     a.destination = Some(entry.clone());
+    a.held.index = index;
     let outcome = announce(cx, rt, &a)?;
     if outcome == Outcome::Cancel {
         cx.host().history_command(HistoryCommand::CancelTraverse { key: entry.key.clone() });
@@ -304,6 +328,22 @@ pub fn traversed(cx: &Cx, rt: &mut Runtime, url: &str, index: u32, list: Option<
     if !intercepted {
         hash_changed(cx, &old, &new);
     }
+    Ok(())
+}
+
+/// El usuario deja el documento desde la interfaz hacia la entrada `key`: `navigate`, sin
+/// poder impedirlo. De una entrada que no ve (de otro origen) no se entera.
+pub fn leaving(cx: &Cx, rt: &mut Runtime, key: &str) -> Res<()> {
+    ensure(cx);
+    let entry = cx.page.borrow().history.slots().iter().map(|s| &s.entry).find(|e| e.key == key && !e.same_document).cloned();
+    let Some(entry) = entry else { return Ok(()) };
+    let url = entry.url.clone();
+    let mut a = Announce::new(NavKind::Traverse, &url);
+    a.user_initiated = true;
+    a.cancelable = false;
+    a.state = &entry.state;
+    a.destination = Some(entry.clone());
+    announce(cx, rt, &a)?;
     Ok(())
 }
 

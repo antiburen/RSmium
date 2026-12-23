@@ -717,6 +717,9 @@ pub enum HistoryCommand {
     Traverse { key: String },
     /// `preventDefault()` de un recorrido: la pestaña se queda donde estaba.
     CancelTraverse { key: String },
+    /// Un recorrido que esperaba a `precommitHandler` ya se hizo en el documento: la entrada
+    /// `index` de las suyas.
+    Traversed { url: String, index: u32 },
     /// Estado de la Navigation API de la navegacion entre documentos que se pide a continuacion.
     NavigationState { state: Vec<u8> },
     /// Desplazamiento pendiente de un recorrido o una navegacion interceptada.

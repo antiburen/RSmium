@@ -1513,6 +1513,9 @@ impl PageEngine for Engine {
     fn restore_same_document(&mut self, host: &mut dyn EngineHost, url: &str, index: u32, history: rsm_protocol::HistoryView, user: bool, cancelable: bool) {
         self.page.traverse(&mut Bridge(host), url, index, Some(history_list(history)), user, cancelable);
     }
+    fn traversal_leaving(&mut self, host: &mut dyn EngineHost, key: &str) {
+        self.page.leaving(&mut Bridge(host), key);
+    }
     fn history_listed(&mut self, host: &mut dyn EngineHost, history: rsm_protocol::HistoryView) {
         self.page.history_listed(&mut Bridge(host), history_list(history));
     }

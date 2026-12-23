@@ -1362,6 +1362,13 @@ impl Processes {
         }
     }
 
+    /// El usuario deja el documento `doc` desde la interfaz hacia la entrada `key`, de otro.
+    pub fn traversal_leaving(&mut self, page: PageId, doc: DocumentId, key: String) {
+        if self.pages.get(&page).is_some_and(|p| p.doc == doc) {
+            self.send_page(page, ToRenderer::TraversalLeaving { page, doc, key });
+        }
+    }
+
     /// Las entradas cambiaron sin recorrerlas (el documento vuelve de la cache de ida y vuelta).
     pub fn history_listed(&mut self, page: PageId, doc: DocumentId, history: rsm_protocol::HistoryView) {
         if self.pages.get(&page).is_some_and(|p| p.doc == doc) {

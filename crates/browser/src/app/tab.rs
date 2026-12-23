@@ -130,6 +130,8 @@ pub struct NavInFlight {
     /// La pidio el usuario (interfaz, o la pagina con una pulsacion suya aun sin gastar): si acaba
     /// en descarga, no cuenta como descarga automatica.
     pub gesture: bool,
+    /// La pidio una pagina (no la interfaz) y no es recarga ni recorrido.
+    pub(crate) from_page: bool,
     /// Pulsacion (pestana, `input_seq`) durante la que la pidio una pagina, con gesto o sin el.
     pub click: Option<(u64, u64)>,
     /// Origen del documento que la pidio (para las descargas automaticas de un sitio).
@@ -220,6 +222,9 @@ pub struct Tab {
     pub download_prompt: Option<DownloadPrompt>,
     /// Pulsaciones del usuario en la pagina (raton, teclas, texto): cada una es un gesto nuevo.
     pub input_seq: u64,
+    /// El usuario hizo algo en el documento actual desde que llego o desde el ultimo atras o
+    /// adelante de la interfaz (ver `page_adds_entry`).
+    pub(crate) activated: bool,
     /// Pulsacion (valor de `input_seq`) que ya se gasto en una navegacion con gesto.
     pub download_gesture: Option<u64>,
     /// Pulsacion (valor de `input_seq`) que ya dio una descarga, con gesto o gratis.
@@ -278,6 +283,7 @@ impl Tab {
             address_space: rsm_net::AddressSpace::Public,
             download_prompt: None,
             input_seq: 0,
+            activated: false,
             download_gesture: None,
             download_click: None,
             scroll: 0.0,
@@ -357,12 +363,13 @@ impl Tab {
         Some((d.0, d.1, (j - first) as u32))
     }
 
+    /// Si atras (o adelante) de la interfaz llevan a alguna parte: lo que se salta no cuenta.
     pub fn can_back(&self) -> bool {
-        self.index.is_some_and(|i| i > 0)
+        self.interface_target(-1).is_some()
     }
 
     pub fn can_forward(&self) -> bool {
-        self.index.is_some_and(|i| i + 1 < self.entries.len())
+        self.interface_target(1).is_some()
     }
 
     pub fn is_internal(&self) -> Option<Internal> {
@@ -386,6 +393,11 @@ impl Tab {
     pub fn commit_entry(&mut self, mut e: Entry, transition: Transition, replace: bool) {
         self.prepare_entry(&mut e, transition, replace);
         (self.pending_state, self.pending_traversal) = (None, None);
+        // Con otro documento, lo que el usuario hizo en el anterior no vale.
+        let current = self.index.and_then(|i| self.entries.get(i)).and_then(|c| c.doc);
+        if e.doc.is_none() || current != e.doc {
+            self.activated = false;
+        }
         crate::history::place(&mut self.entries, &mut self.index, e, transition, replace);
         self.trim_states();
     }

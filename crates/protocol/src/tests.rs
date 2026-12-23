@@ -179,6 +179,7 @@ fn samples_to_renderer() -> Vec<ToRenderer> {
             cancelable: true,
         },
         ToRenderer::HistoryList { page: 1, doc: 9, history: history_view() },
+        ToRenderer::TraversalLeaving { page: 1, doc: 9, key: "k".into() },
         ToRenderer::SetColorScheme { scheme: ColorScheme::Light },
         ToRenderer::Ping { seq: 5 },
         ToRenderer::Shutdown {},

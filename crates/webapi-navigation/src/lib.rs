@@ -15,6 +15,7 @@ use std::rc::Rc;
 pub mod document;
 #[doc(hidden)]
 pub mod history;
+mod location;
 
 use history::{Announce, Commit, NavKind, Outcome};
 
@@ -26,6 +27,7 @@ const CLASSES: &[&str] = &[
     "NavigationCurrentEntryChangeEvent",
     "NavigationDestination",
     "NavigationHistoryEntry",
+    "NavigationPrecommitController",
     "NavigationTransition",
 ];
 
@@ -173,6 +175,9 @@ fn announce(cx: &cx::Cx, rt: &mut Runtime, a: &Announce) -> cx::Res<Outcome> {
         None => Value::NULL,
     };
     let keep_form = rt.root(form);
+    let keep_value = rt.root(a.held.value);
+    let bytes = buffer_or_undefined(cx, rt, a.held.bytes)?;
+    let keep_bytes = rt.root(bytes);
     let args = [
         kind_number(a.kind),
         url,
@@ -185,12 +190,17 @@ fn announce(cx: &cx::Cx, rt: &mut Runtime, a: &Announce) -> cx::Res<Outcome> {
         state,
         source,
         form,
+        number(u64::from(a.held.index)),
+        Value::boolean(a.held.popstate),
+        a.held.value,
+        bytes,
     ];
     let r = bind::call(cx, rt, f, module, &args)?;
-    drop((keep_url, keep_key, keep_state, keep_source, keep_form));
+    drop((keep_url, keep_key, keep_state, keep_source, keep_form, keep_value, keep_bytes));
     Ok(match r.as_number().unwrap_or(0.0) as u32 {
         1 => Outcome::Cancel,
         2 => Outcome::Intercept,
+        3 => Outcome::Deferred,
         _ => Outcome::Proceed,
     })
 }
@@ -351,10 +361,12 @@ const NATIVES: &[(&str, Native)] = &[
         let url = url_arg(cx, rt, call, 1)?;
         let state = state_bytes(rt, call.arg(2));
         let scroll = call.arg(3) == Value::TRUE;
+        // Lo de un `pushState` aplazado.
+        let held = (!call.arg(5).is_nullish() || !call.arg(6).is_undefined()).then(|| (state_bytes(rt, call.arg(6)), call.arg(5)));
         let (history_state, history_value) = match kind {
             // Al recargar, `history.state` se conserva.
             NavKind::Reload => (cx.page.borrow().history.current().history_state.clone(), history::state_value(cx, rt)?),
-            _ => (Vec::new(), Value::NULL),
+            _ => held.unwrap_or((Vec::new(), Value::NULL)),
         };
         let old = page::doc_url(cx);
         let commit = Commit { kind, url: url.clone(), state, history_state, history_value, scroll };
@@ -363,8 +375,35 @@ const NATIVES: &[(&str, Native)] = &[
         if scroll {
             history::popstate(cx, rt, Value::NULL)?;
             history::hash_changed(cx, &old, &url);
+        } else if call.arg(4) == Value::TRUE {
+            history::popstate(cx, rt, Value::NULL)?;
         }
         Ok(Value::UNDEFINED)
+    }),
+    // El recorrido aplazado, ya hecho: la copia del documento y la vista del motor.
+    ("traversed", |cx, rt, call| {
+        let url = text(cx, rt, call, 0)?;
+        let index = call.arg(1).as_number().unwrap_or(0.0) as u32;
+        history::traversed(cx, rt, &url, index, None)?;
+        cx.host().history_command(HistoryCommand::Traversed { url, index });
+        Ok(Value::UNDEFINED)
+    }),
+    ("cancelTraverse", |cx, rt, call| {
+        let key = text(cx, rt, call, 0)?;
+        cx.host().history_command(HistoryCommand::CancelTraverse { key });
+        Ok(Value::UNDEFINED)
+    }),
+    // Mensaje, fichero, linea y columna de `navigateerror`, como Chrome.
+    ("describe", |cx, rt, call| {
+        let (error, own) = (call.arg(0), call.arg(1) == Value::TRUE);
+        let (message, source, line, column) = location::describe(cx, rt, error, own);
+        let message = string(cx, rt, &message)?;
+        let keep = rt.root(message);
+        let source = string(cx, rt, &source)?;
+        let keep_source = rt.root(source);
+        let out = rt.array(&[message, source, number(u64::from(line)), number(u64::from(column))]).map_err(|e| cx.jerr(e));
+        drop((keep, keep_source));
+        out
     }),
     ("cross", |cx, rt, call| {
         let url = text(cx, rt, call, 0)?;

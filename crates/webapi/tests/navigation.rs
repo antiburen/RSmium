@@ -216,7 +216,8 @@ fn failed_handler_reports_navigateerror_and_a_new_navigation_aborts_the_previous
         "#,
     );
     settle(&mut w);
-    assert_eq!(js(&mut w, "log.join(' ')"), "error:Uncaught AbortError: Navigation was aborted b:AbortError");
+    // Como Chrome, el abandono no lleva texto (el error va en `e.error`).
+    assert_eq!(js(&mut w, "log.join(' ')"), "error:Uncaught  b:AbortError");
 }
 
 #[test]

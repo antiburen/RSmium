@@ -397,6 +397,8 @@ pub trait PageEngine {
     fn cookies_reply(&mut self, host: &mut dyn EngineHost, id: RequestId, cookies: &str) {}
     fn storage_reply(&mut self, host: &mut dyn EngineHost, id: RequestId, result: &StorageResult) {}
     fn restore_same_document(&mut self, host: &mut dyn EngineHost, url: &str, index: u32, history: rsm_protocol::HistoryView, user: bool, cancelable: bool) {}
+    /// El usuario deja el documento desde la interfaz hacia la entrada `key` de su historial.
+    fn traversal_leaving(&mut self, host: &mut dyn EngineHost, key: &str) {}
     /// Las entradas del historial cambiaron sin recorrerlas.
     fn history_listed(&mut self, host: &mut dyn EngineHost, history: rsm_protocol::HistoryView) {}
     /// Cache de ida y vuelta: `true` si el documento admite quedarse congelado.

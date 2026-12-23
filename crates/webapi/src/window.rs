@@ -1127,6 +1127,14 @@ impl Window {
             .and_then(Result::ok)
             .unwrap_or(Outcome::Proceed)
     }
+    /// El usuario deja el documento desde la interfaz hacia la entrada `key` (ver
+    /// [`history::leaving`]).
+    pub fn history_leaving(&mut self, key: &str) {
+        let key = key.to_string();
+        self.run(move |cx, rt| {
+            let _ = history::leaving(cx, rt, &key);
+        });
+    }
     /// El historial volvio a la entrada `index` de este documento (0, la que lo cargo), con `url`.
     pub fn history_traversed(&mut self, url: &str, index: u32, list: Option<HistoryList>) {
         let url = url.to_string();
