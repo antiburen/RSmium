@@ -8,8 +8,11 @@ Keyframe:: fn key_text(&self) -> String
 Keyframe:: fn parse(text: &str, options: &ParseOptions) -> Option<Keyframe>
 StyleEngine:: fn add_sheet(&mut self, sheet: Rc<StyleSheet>, origin: Origin) -> SheetId
 StyleEngine:: fn admit_style_attr(&mut self, node: NodeId, text: Option<&str>)
+StyleEngine:: fn animates_pseudos(&self) -> bool
 StyleEngine:: fn attribute_changed(&mut self, doc: &Document, node: NodeId, name: &str, old: Option<&str>)
+StyleEngine:: fn base_pseudo_style(&self, node: NodeId, pseudo: PseudoElement) -> Option<Rc<ComputedStyle>>
 StyleEngine:: fn base_style(&self, node: NodeId) -> Option<Rc<ComputedStyle>>
+StyleEngine:: fn computed_pseudo_style(&mut self, doc: &Document, state: &dyn ElementState, node: NodeId, pseudo: PseudoElement, extra: &Rc<DeclarationBlock>) -> Option<Rc<ComputedStyle>>
 StyleEngine:: fn computed_style(&mut self, doc: &Document, state: &dyn ElementState, node: NodeId, extra: Option<&Rc<DeclarationBlock>>) -> Option<Rc<ComputedStyle>>
 StyleEngine:: fn cue_style(&self, doc: &Document, state: &dyn ElementState, video: NodeId, node: &crate::cue::CueTarget, parent: &Rc<ComputedStyle>) -> Rc<ComputedStyle>
 StyleEngine:: fn depends_on_layout(&self, doc: &Document, node: NodeId) -> bool
@@ -25,6 +28,7 @@ StyleEngine:: fn new(device: Device) -> Self
 StyleEngine:: fn node_inserted(&mut self, doc: &Document, node: NodeId)
 StyleEngine:: fn node_removed(&mut self, doc: &Document, parent: NodeId, node: NodeId, prev: Option<NodeId>, next: Option<NodeId>)
 StyleEngine:: fn pseudo_style(&self, node: NodeId, pseudo: PseudoElement) -> Option<Rc<ComputedStyle>>
+StyleEngine:: fn pseudos(&self, node: NodeId) -> impl Iterator<Item = PseudoElement> + '_
 StyleEngine:: fn referenced_images(&self) -> Vec<UrlRef>
 StyleEngine:: fn register_property(&mut self, registration: Registration) -> bool
 StyleEngine:: fn registry(&self) -> Rc<Registry>
@@ -36,6 +40,7 @@ StyleEngine:: fn restyled_since(&self, since: u64) -> Option<&[NodeId]>
 StyleEngine:: fn set_adopted_sheets(&mut self, sheets: Vec<Rc<StyleSheet>>)
 StyleEngine:: fn set_animated(&mut self, node: NodeId, values: Option<Rc<[PropertyValue]>>) -> bool
 StyleEngine:: fn set_animated_custom(&mut self, node: NodeId, values: Option<Rc<[AnimatedCustom]>>) -> bool
+StyleEngine:: fn set_animated_pseudo(&mut self, node: NodeId, pseudo: PseudoElement, values: Option<Rc<[PropertyValue]>>, custom: Option<Rc<[AnimatedCustom]>>) -> bool
 StyleEngine:: fn set_container_size(&mut self, node: NodeId, size: Option<(f32, f32)>)
 StyleEngine:: fn set_device(&mut self, device: Device)
 StyleEngine:: fn set_extra_hint(&mut self, node: NodeId, prop: &'static str, value: Option<String>)
@@ -46,6 +51,7 @@ StyleEngine:: fn set_style_gate<'t>(&mut self, on: bool, admitted: impl IntoIter
 StyleEngine:: fn set_url_resolver(&mut self, resolver: UrlResolver)
 StyleEngine:: fn sheet(&self, id: SheetId) -> Option<&Rc<StyleSheet>>
 StyleEngine:: fn sheet_mut(&mut self, id: SheetId) -> Option<&mut StyleSheet>
+StyleEngine:: fn starting_pseudo_style(&mut self, doc: &Document, state: &dyn ElementState, node: NodeId, pseudo: PseudoElement) -> Option<Rc<ComputedStyle>>
 StyleEngine:: fn starting_style(&mut self, doc: &Document, state: &dyn ElementState, node: NodeId) -> Option<Rc<ComputedStyle>>
 StyleEngine:: fn state_changed(&mut self, doc: &Document, node: NodeId, changed: StateFlags)
 StyleEngine:: fn style(&self, node: NodeId) -> Option<Rc<ComputedStyle>>

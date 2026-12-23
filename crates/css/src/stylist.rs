@@ -1,11 +1,12 @@
 //! Indice de reglas activas: por id, clase y etiqueta, con capas, dependencias para la
 //! invalidacion y filtro de ancestros.
 
-use crate::declaration::DeclarationBlock;
+use crate::declaration::{DeclId, DeclarationBlock};
 use crate::device::Device;
 use crate::limits::MAX_IMPORT_DEPTH;
 use crate::matching::{Names, StateFlags};
 use crate::media::ContainerCondition;
+use crate::properties::LonghandId;
 use crate::registered::Registration;
 use crate::scope::ScopeDef;
 use crate::selector::*;
@@ -986,6 +987,8 @@ pub(crate) struct Stylist {
     pub relative_containers: bool,
     /// Hay reglas de `@starting-style`.
     pub has_starting: bool,
+    /// Alguna regla de un pseudoelemento declara transiciones o animaciones.
+    pub moves_pseudos: bool,
     pub keyframes: HashMap<Rc<str>, Rc<KeyframesRule>>,
     pub font_faces: Vec<Rc<FontFaceRule>>,
     /// Reglas `@property`, de menor a mayor prioridad.
@@ -1173,6 +1176,9 @@ impl Stylist {
                 scope = def.parent;
             }
             self.has_pseudo_rules |= sel.pseudo_element.is_some();
+            let motion = LonghandId::transition_property.index()..=LonghandId::animation_composition.index();
+            self.moves_pseudos |=
+                sel.pseudo_element.is_some() && block.declarations().iter().any(|d| matches!(d.id, DeclId::Longhand(id) if motion.contains(&id.index())));
             walk.rule_layers.push((self.rules.len(), layer));
             let mut hashes = sel.ancestor_hashes();
             crate::scope::root_hashes(&self.scopes, walk.scope, sel, &mut hashes);

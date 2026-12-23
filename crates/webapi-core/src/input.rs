@@ -81,12 +81,15 @@ pub enum TrustedEvent {
         kind: String,
         name: String,
         elapsed: f64,
+        /// `::before` y demas si pasa a un pseudoelemento; vacio si es al propio elemento.
+        pseudo: String,
     },
     /// `transitionrun`, `transitionstart`, `transitionend` o `transitioncancel`; `elapsed` en segundos.
     Transition {
         kind: String,
         property: String,
         elapsed: f64,
+        pseudo: String,
     },
     /// Cualquier otro (`scroll`, `change`, `select`, `scrollend`...).
     Simple {
@@ -210,15 +213,15 @@ pub fn dispatch_trusted(cx: &Cx, rt: &mut Runtime, target: Option<NodeId>, ev: &
                 e.set_str("inputType", Some(input_type.as_str().into()));
                 e.set_num("isComposing", *is_composing as u8 as f64);
             }
-            TrustedEvent::Animation { name, elapsed, .. } => {
+            TrustedEvent::Animation { name, elapsed, pseudo, .. } => {
                 e.set_str("animationName", Some(name.as_str().into()));
                 e.set_num("elapsedTime", *elapsed);
-                e.set_str("pseudoElement", Some("".into()));
+                e.set_str("pseudoElement", Some(pseudo.as_str().into()));
             }
-            TrustedEvent::Transition { property, elapsed, .. } => {
+            TrustedEvent::Transition { property, elapsed, pseudo, .. } => {
                 e.set_str("propertyName", Some(property.as_str().into()));
                 e.set_num("elapsedTime", *elapsed);
-                e.set_str("pseudoElement", Some("".into()));
+                e.set_str("pseudoElement", Some(pseudo.as_str().into()));
             }
             TrustedEvent::Simple { .. } => {}
         }
