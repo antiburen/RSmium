@@ -28,6 +28,7 @@ Client:: fn close_idle_connections(&self)
 Client:: fn config(&self) -> &Config
 Client:: fn cookies(&self) -> &CookieJar
 Client:: fn fetch(&self, request: Request) -> Fetch
+Client:: fn fetch_for(&self, group: u64, request: Request) -> Fetch
 Client:: fn flush(&self) -> Result<(), NetError>
 Client:: fn hsts(&self) -> &HstsStore
 Client:: fn new(config: Config) -> Result<Client, NetError>
