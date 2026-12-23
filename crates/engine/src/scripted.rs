@@ -514,7 +514,7 @@ impl Doc {
         }
         for e in std::mem::take(&mut self.view.anims.events) {
             if self.dom.doc().is_connected(e.node) {
-                self.dispatch(e.node, DomEvent::Anim { kind: e.kind, name: e.name, elapsed: e.elapsed });
+                self.dispatch(e.node, DomEvent::Anim { kind: e.kind, name: e.name, elapsed: e.elapsed, pseudo: e.pseudo });
             }
         }
         self.drain(host);

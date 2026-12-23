@@ -23,7 +23,7 @@ use rsm_css::values::{
 };
 use rsm_css::{
     AnimatedCustom, ComputedStyle, DeclId, DeclarationBlock, ElementState, Keyframe, KeyframesRule, LonghandId, ParseOptions, PropertyId, PropertyValue,
-    Registry, StyleEngine, interpolate,
+    PseudoElement, Registry, StyleEngine, interpolate,
 };
 use rsm_dom::{Document, NodeId};
 use rsm_webapi_host::host::ScriptAnimation;
@@ -90,6 +90,14 @@ struct Scripted {
     anim: Animation,
 }
 
+/// Lo que se anima: un elemento o uno de sus pseudoelementos.
+type Key = (NodeId, Option<PseudoElement>);
+
+struct Before {
+    style: Rc<ComputedStyle>,
+    pseudos: Vec<(PseudoElement, Rc<ComputedStyle>)>,
+}
+
 #[derive(Default)]
 struct Target {
     transitions: HashMap<LonghandId, Transition>,
@@ -110,6 +118,8 @@ struct Sample {
 #[doc(hidden)] // interno de rsm-engine
 pub struct Event {
     pub node: NodeId,
+    /// El pseudoelemento de `node` al que pasa, si no es a el.
+    pub pseudo: Option<PseudoElement>,
     pub kind: &'static str,
     pub name: Rc<str>,
     pub elapsed: f32,
@@ -118,16 +128,18 @@ pub struct Event {
 #[derive(Default)]
 #[doc(hidden)] // interno de rsm-engine
 pub struct Animations {
-    targets: HashMap<NodeId, Target>,
-    /// Estilo anterior de cada elemento con estilo (el "before-change style" de CSS Transitions).
-    before: HashMap<NodeId, Rc<ComputedStyle>>,
+    targets: HashMap<Key, Target>,
+    /// Estilo anterior de cada elemento con estilo (el "before-change style" de CSS Transitions)
+    /// y el de sus pseudoelementos.
+    before: HashMap<NodeId, Before>,
     /// Elementos a los que se impusieron valores en la ultima pasada.
     applied: HashSet<NodeId>,
     applied_custom: HashSet<NodeId>,
-    /// Elementos con transiciones o animaciones declaradas en su estilo.
-    animated: HashSet<NodeId>,
-    /// Nombres de `animation-name` sin `@keyframes`, por elemento: empiezan cuando lleguen.
-    waiting: HashMap<NodeId, Vec<Rc<str>>>,
+    applied_pseudo: HashSet<(NodeId, PseudoElement)>,
+    /// Los que tienen transiciones o animaciones declaradas en su estilo.
+    animated: HashSet<Key>,
+    /// Nombres de `animation-name` sin `@keyframes`: empiezan cuando lleguen.
+    waiting: HashMap<Key, Vec<Rc<str>>>,
     /// Elementos que miro la ultima deteccion (para las pruebas).
     pub checked: usize,
     /// Veces que se resolvieron los fotogramas clave de una animacion de CSS (para las pruebas).
@@ -156,16 +168,14 @@ impl Animations {
     /// estilos) si se sabe cuales: los demas conservan su estilo, su estado anterior y sus
     /// animaciones. En YouTube recorrer el documento entero tras cada pasada se notaba.
     pub fn detect_in(&mut self, doc: &Document, styles: &mut StyleEngine, state: &dyn ElementState, now: Instant, changed: Option<Vec<NodeId>>) {
-        let initial = ComputedStyle::initial();
-        let shown = |s: &Rc<ComputedStyle>| s.layout.display != Display::None;
         let (nodes, mut old) = match changed {
             Some(mut v) => {
                 // Un cambio de `@keyframes` no recalcula a quien las usa: se miran los que tienen
                 // una regla que ya no es la suya o esperaban una que ha llegado.
                 let replaced = |a: &Animation| a.source.as_ref().is_some_and(|(r, _)| !styles.keyframes(&a.name).is_some_and(|k| Rc::ptr_eq(&k, r)));
-                v.extend(self.targets.iter().filter(|(_, t)| t.animations.iter().any(replaced)).map(|(n, _)| *n));
+                v.extend(self.targets.iter().filter(|(_, t)| t.animations.iter().any(replaced)).map(|(k, _)| k.0));
                 let arrived = |names: &[Rc<str>]| names.iter().any(|x| styles.keyframes(x).is_some());
-                v.extend(self.waiting.iter().filter(|(_, names)| arrived(names)).map(|(n, _)| *n));
+                v.extend(self.waiting.iter().filter(|(_, names)| arrived(names)).map(|(k, _)| k.0));
                 v.sort_unstable();
                 v.dedup();
                 (v, None)
@@ -177,64 +187,105 @@ impl Animations {
             }
         };
         self.checked = nodes.len();
+        // Sin reglas que las muevan, los pseudoelementos no se miran: la mayoria de las paginas
+        // no paga nada por ellos.
+        let track = styles.animates_pseudos();
         for n in nodes {
             let prev = match &mut old {
                 Some(m) => m.remove(&n),
                 None => self.before.remove(&n),
             };
-            self.animated.remove(&n);
-            self.waiting.remove(&n);
+            let (prev, prev_pseudos) = prev.map_or((None, Vec::new()), |b| (Some(b.style), b.pseudos));
             // Como en Blink, empezar y cambiar animaciones y transiciones se decide con el estilo
             // sin sus valores animados.
-            let Some(st) = styles.base_style(n) else { continue };
+            let style = styles.base_style(n);
+            let pseudos: Vec<(PseudoElement, Rc<ComputedStyle>)> = match &style {
+                Some(_) if track => styles.pseudos(n).filter_map(|p| Some((p, styles.base_pseudo_style(n, p)?))).collect(),
+                _ => Vec::new(),
+            };
+            let keys = [None].into_iter().chain(prev_pseudos.iter().chain(&pseudos).map(|p| Some(p.0)));
+            if !self.animated.is_empty() {
+                keys.clone().for_each(|p| _ = self.animated.remove(&(n, p)));
+            }
+            if !self.waiting.is_empty() {
+                keys.for_each(|p| _ = self.waiting.remove(&(n, p)));
+            }
+            let Some(st) = style else { continue };
+            let element_shown = st.layout.display != Display::None;
+            // Los de un elemento que no se mostraba no tenian estilo del que partir.
+            let was_shown = prev.as_ref().is_some_and(|p| p.layout.display != Display::None);
+            self.consider(doc, styles, state, ((n, None), &st), (prev, true), now);
+            for (p, st) in &pseudos {
+                let prev = prev_pseudos.iter().find(|x| x.0 == *p && was_shown).map(|x| x.1.clone());
+                self.consider(doc, styles, state, ((n, Some(*p)), st), (prev, element_shown), now);
+            }
             // El estilo anterior se guarda de todos: una transicion puede declararse en el
             // mismo cambio que la provoca (`.abierto{height:300px;transition:height .3s}`).
-            self.before.insert(n, st.clone());
-            if Rc::ptr_eq(&st.animation, &initial.animation) {
-                continue;
-            }
-            let a = &st.animation;
-            // Lo que deja de mostrarse no transiciona (y cancela lo que tuviera), salvo que sea
-            // el propio `display` el que transicione hacia `none`.
-            if a.transition_duration.iter().zip(0..).any(|(d, i)| d.0 + a.transition_delay.cycle(i).map_or(0.0, |t| t.0) > 0.0)
-                && (shown(&st) || self.leaving(n, prev.as_ref().filter(|p| shown(p)).is_some(), a))
-            {
-                // Un elemento nuevo o que no se mostraba no tiene estilo anterior: parte, si lo
-                // hay, del de `@starting-style`.
-                let old = match prev.filter(shown) {
-                    Some(old) => Some(old),
-                    None if shown(&st) && styles.has_starting_styles() => styles.starting_style(doc, state, n).filter(shown),
-                    None => None,
-                };
-                if let Some(old) = old
-                    && !Rc::ptr_eq(&old, &st)
-                {
-                    self.transition(n, old.clone(), &st, now);
-                    self.transition_custom(n, &old, &st, &styles.registry(), now);
-                }
-                self.animated.insert(n);
-            }
-            if a.animation_name.iter().any(|x| *x != AnimationName::None) {
-                self.animate(doc, styles, state, n, &st, now);
-                self.animated.insert(n);
-            }
+            self.before.insert(n, Before { style: st, pseudos });
         }
         let (events, animated) = (&mut self.events, &self.animated);
-        self.targets.retain(|n, t| {
-            if !animated.contains(n) {
+        self.targets.retain(|&(node, pseudo), t| {
+            if !animated.contains(&(node, pseudo)) {
                 for (id, x) in &t.transitions {
-                    events.push(Event { node: *n, kind: "transitioncancel", name: id.name().into(), elapsed: x.active(now) });
+                    events.push(Event { node, pseudo, kind: "transitioncancel", name: id.name().into(), elapsed: x.active(now) });
                 }
                 for (name, x) in &t.custom_transitions {
-                    events.push(Event { node: *n, kind: "transitioncancel", name: name.clone(), elapsed: x.active(now) });
+                    events.push(Event { node, pseudo, kind: "transitioncancel", name: name.clone(), elapsed: x.active(now) });
                 }
                 for a in t.animations.iter().filter(|a| !a.over) {
-                    events.push(Event { node: *n, kind: "animationcancel", name: a.name.clone(), elapsed: a.active(now) });
+                    events.push(Event { node, pseudo, kind: "animationcancel", name: a.name.clone(), elapsed: a.active(now) });
                 }
                 return false;
             }
             !t.transitions.is_empty() || !t.custom_transitions.is_empty() || !t.animations.is_empty()
         });
+    }
+
+    /// Inicia y cambia lo que pida el estilo `st` de `key`, que antes era `prev`. `within` dice
+    /// si lo que lo contiene se muestra.
+    fn consider(
+        &mut self,
+        doc: &Document,
+        styles: &mut StyleEngine,
+        state: &dyn ElementState,
+        (key, st): (Key, &Rc<ComputedStyle>),
+        (prev, within): (Option<Rc<ComputedStyle>>, bool),
+        now: Instant,
+    ) {
+        if Rc::ptr_eq(&st.animation, &ComputedStyle::initial().animation) {
+            return;
+        }
+        let shown = |s: &Rc<ComputedStyle>| s.layout.display != Display::None;
+        let visible = within && shown(st);
+        let a = &st.animation;
+        // Lo que deja de mostrarse no transiciona (y cancela lo que tuviera), salvo que sea
+        // el propio `display` el que transicione hacia `none`.
+        if a.transition_duration.iter().zip(0..).any(|(d, i)| d.0 + a.transition_delay.cycle(i).map_or(0.0, |t| t.0) > 0.0)
+            && (visible || self.leaving(key, within && prev.as_ref().filter(|p| shown(p)).is_some(), a))
+        {
+            // Un elemento nuevo o que no se mostraba no tiene estilo anterior: parte, si lo
+            // hay, del de `@starting-style`.
+            let old = match prev.filter(shown) {
+                Some(old) => Some(old),
+                None if visible && styles.has_starting_styles() => match key.1 {
+                    None => styles.starting_style(doc, state, key.0),
+                    Some(p) => styles.starting_pseudo_style(doc, state, key.0, p),
+                }
+                .filter(shown),
+                None => None,
+            };
+            if let Some(old) = old
+                && !Rc::ptr_eq(&old, st)
+            {
+                self.transition(key, old.clone(), st, now);
+                self.transition_custom(key, &old, st, &styles.registry(), now);
+            }
+            self.animated.insert(key);
+        }
+        if a.animation_name.iter().any(|x| *x != AnimationName::None) {
+            self.animate(doc, styles, state, key, st, now);
+            self.animated.insert(key);
+        }
     }
 
     /// Elementos animados que ya no estan en el documento. Quitarlos puede no recalcular ningun
@@ -244,7 +295,14 @@ impl Animations {
         if styles.has_starting_styles() {
             self.before.retain(|n, _| doc.is_connected(*n));
         }
-        self.targets.keys().copied().filter(|n| !doc.is_connected(*n)).collect()
+        let mut gone: Vec<NodeId> = self.targets.keys().map(|k| k.0).filter(|n| !doc.is_connected(*n)).collect();
+        gone.sort_unstable();
+        gone.dedup();
+        // Los de sus pseudoelementos, que ya no se sabra cuales eran.
+        if !gone.is_empty() {
+            self.animated.retain(|k| k.1.is_none() || gone.binary_search(&k.0).is_err());
+        }
+        gone
     }
 
     fn total(&self) -> usize {
@@ -291,7 +349,7 @@ impl Animations {
                 })
                 .collect(),
         };
-        let mut frames = frames(doc, styles, state, n, &base, &rule);
+        let mut frames = frames(doc, styles, state, (n, None), &base, &rule);
         // Sin curva propia, cada tramo es lineal (en CSS seria la de la animacion).
         let linear = Easing::Linear;
         for f in &mut frames {
@@ -328,8 +386,8 @@ impl Animations {
 
     /// Si `n`, que pasa a `display: none`, sigue mostrandose mientras dura la transicion de
     /// `display` (con `allow-discrete`): la que ya corre, o la que empieza si se mostraba.
-    fn leaving(&self, n: NodeId, was_shown: bool, a: &rsm_css::Animation) -> bool {
-        if self.targets.get(&n).is_some_and(|t| t.transitions.contains_key(&LonghandId::display)) {
+    fn leaving(&self, key: Key, was_shown: bool, a: &rsm_css::Animation) -> bool {
+        if self.targets.get(&key).is_some_and(|t| t.transitions.contains_key(&LonghandId::display)) {
             return true;
         }
         let index = a.transition_property.iter().enumerate().rev().find(|(_, p)| match p {
@@ -340,18 +398,19 @@ impl Animations {
         was_shown && index.is_some_and(|(i, _)| a.transition_behavior.cycle(i) == Some(&TransitionBehavior::AllowDiscrete))
     }
 
-    fn transition(&mut self, n: NodeId, old: Rc<ComputedStyle>, new: &Rc<ComputedStyle>, now: Instant) {
+    fn transition(&mut self, key: Key, old: Rc<ComputedStyle>, new: &Rc<ComputedStyle>, now: Instant) {
+        let (node, pseudo) = key;
         let a = &new.animation;
         let room = MAX_ANIMATIONS.saturating_sub(self.total());
         let changed = old.diff(new);
-        let t = self.targets.entry(n).or_default();
+        let t = self.targets.entry(key).or_default();
         // Lo que ya no cambia de destino sigue su curso; lo demas se cancela desde donde iba.
         let mut cancelled: HashMap<LonghandId, Transition> = HashMap::new();
         for (id, x) in std::mem::take(&mut t.transitions) {
             if new.get(id) == x.to {
                 t.transitions.insert(id, x);
             } else {
-                self.events.push(Event { node: n, kind: "transitioncancel", name: id.name().into(), elapsed: x.active(now) });
+                self.events.push(Event { node, pseudo, kind: "transitioncancel", name: id.name().into(), elapsed: x.active(now) });
                 cancelled.insert(id, x);
             }
         }
@@ -382,16 +441,17 @@ impl Animations {
             let easing = a.transition_timing_function.cycle(i).cloned().unwrap_or(Easing::EASE);
             let mut x = Transition { reverse_from: from.clone(), from, to, start: now, delay, duration, easing, started: false, shortening: 1.0 };
             x.reverse(running, now);
-            self.events.push(Event { node: n, kind: "transitionrun", name: id.name().into(), elapsed: (-x.delay).clamp(0.0, x.duration) });
+            self.events.push(Event { node, pseudo, kind: "transitionrun", name: id.name().into(), elapsed: (-x.delay).clamp(0.0, x.duration) });
             t.transitions.insert(id, x);
         }
     }
 
     /// Las de propiedades personalizadas: las nombradas en `transition-property` y, con `all`,
     /// las registradas.
-    fn transition_custom(&mut self, n: NodeId, old: &ComputedStyle, new: &ComputedStyle, registry: &Registry, now: Instant) {
+    fn transition_custom(&mut self, key: Key, old: &ComputedStyle, new: &ComputedStyle, registry: &Registry, now: Instant) {
+        let (node, pseudo) = key;
         let a = &new.animation;
-        let t = self.targets.entry(n).or_default();
+        let t = self.targets.entry(key).or_default();
         // Que entrada de `transition-property` manda en cada una: la ultima que la nombra.
         let mut listed: HashMap<Rc<str>, usize> = HashMap::new();
         if !Rc::ptr_eq(&old.custom, &new.custom) || !t.custom_transitions.is_empty() {
@@ -411,7 +471,7 @@ impl Animations {
             if listed.contains_key(&name) && new.custom.get(&name) == x.to.as_ref() {
                 t.custom_transitions.insert(name, x);
             } else {
-                self.events.push(Event { node: n, kind: "transitioncancel", name: name.clone(), elapsed: x.active(now) });
+                self.events.push(Event { node, pseudo, kind: "transitioncancel", name: name.clone(), elapsed: x.active(now) });
                 cancelled.insert(name, x);
             }
         }
@@ -434,21 +494,22 @@ impl Animations {
             let easing = a.transition_timing_function.cycle(i).cloned().unwrap_or(Easing::EASE);
             let mut x = Transition { reverse_from: from.clone(), from, to, start: now, delay, duration, easing, started: false, shortening: 1.0 };
             x.reverse(running, now);
-            self.events.push(Event { node: n, kind: "transitionrun", name: name.clone(), elapsed: (-x.delay).clamp(0.0, x.duration) });
+            self.events.push(Event { node, pseudo, kind: "transitionrun", name: name.clone(), elapsed: (-x.delay).clamp(0.0, x.duration) });
             t.custom_transitions.insert(name, x);
         }
     }
 
-    fn animate(&mut self, doc: &Document, styles: &mut StyleEngine, state: &dyn ElementState, n: NodeId, st: &Rc<ComputedStyle>, now: Instant) {
+    fn animate(&mut self, doc: &Document, styles: &mut StyleEngine, state: &dyn ElementState, key: Key, st: &Rc<ComputedStyle>, now: Instant) {
+        let (node, pseudo) = key;
         let a = st.animation.clone();
         let room = MAX_ANIMATIONS.saturating_sub(self.total());
-        let mut old = std::mem::take(&mut self.targets.entry(n).or_default().animations);
+        let mut old = std::mem::take(&mut self.targets.entry(key).or_default().animations);
         let mut list = Vec::new();
         for (i, name) in a.animation_name.iter().enumerate().take(room.min(64)) {
             let AnimationName::Name(name) = name else { continue };
             let Some(rule) = styles.keyframes(&name.0) else {
-                if self.waiting.len() < MAX_ANIMATIONS || self.waiting.contains_key(&n) {
-                    self.waiting.entry(n).or_default().push(name.0.clone());
+                if self.waiting.len() < MAX_ANIMATIONS || self.waiting.contains_key(&key) {
+                    self.waiting.entry(key).or_default().push(name.0.clone());
                 }
                 continue;
             };
@@ -470,7 +531,7 @@ impl Animations {
                 Some(f) => f,
                 None => {
                     self.resolved += 1;
-                    frames(doc, styles, state, n, st, &rule)
+                    frames(doc, styles, state, key, st, &rule)
                 }
             };
             list.push(Animation {
@@ -499,9 +560,9 @@ impl Animations {
         }
         // Las que salieron de `animation-name` sin acabar se cancelan.
         for o in old.iter().filter(|o| !o.over) {
-            self.events.push(Event { node: n, kind: "animationcancel", name: o.name.clone(), elapsed: o.active(now) });
+            self.events.push(Event { node, pseudo, kind: "animationcancel", name: o.name.clone(), elapsed: o.active(now) });
         }
-        if let Some(t) = self.targets.get_mut(&n) {
+        if let Some(t) = self.targets.get_mut(&key) {
             t.animations = list;
         }
     }
@@ -516,7 +577,7 @@ impl Animations {
         for s in &mut self.scripted {
             s.anim.sample(now, &registry, scripted.entry(s.node).or_default());
         }
-        for (n, t) in &mut self.targets {
+        for (&(node, pseudo), t) in &mut self.targets {
             let mut out = Sample::default();
             for a in &mut t.animations {
                 let was = a.over;
@@ -525,17 +586,17 @@ impl Animations {
                 let active_len = a.duration * a.count;
                 if !a.started && (local >= 0.0 || a.over) {
                     a.started = true;
-                    self.events.push(Event { node: *n, kind: "animationstart", name: a.name.clone(), elapsed: (-a.delay).clamp(0.0, active_len.max(0.0)) });
+                    self.events.push(Event { node, pseudo, kind: "animationstart", name: a.name.clone(), elapsed: (-a.delay).clamp(0.0, active_len.max(0.0)) });
                 }
                 if !a.over && a.duration > 0.0 && local > 0.0 {
                     let turn = (local / a.duration).floor();
                     if turn > a.turn {
                         a.turn = turn;
-                        self.events.push(Event { node: *n, kind: "animationiteration", name: a.name.clone(), elapsed: turn * a.duration });
+                        self.events.push(Event { node, pseudo, kind: "animationiteration", name: a.name.clone(), elapsed: turn * a.duration });
                     }
                 }
                 if a.over && !was {
-                    self.events.push(Event { node: *n, kind: "animationend", name: a.name.clone(), elapsed: active_len.max(0.0) });
+                    self.events.push(Event { node, pseudo, kind: "animationend", name: a.name.clone(), elapsed: active_len.max(0.0) });
                 }
             }
             // Una transicion en curso queda por encima de las animaciones.
@@ -543,11 +604,11 @@ impl Animations {
                 let elapsed = x.elapsed(now);
                 if !x.started && elapsed >= x.delay {
                     x.started = true;
-                    self.events.push(Event { node: *n, kind: "transitionstart", name: id.name().into(), elapsed: (-x.delay).clamp(0.0, x.duration) });
+                    self.events.push(Event { node, pseudo, kind: "transitionstart", name: id.name().into(), elapsed: (-x.delay).clamp(0.0, x.duration) });
                 }
                 let done = elapsed >= x.delay + x.duration;
                 if done {
-                    self.events.push(Event { node: *n, kind: "transitionend", name: id.name().into(), elapsed: x.duration });
+                    self.events.push(Event { node, pseudo, kind: "transitionend", name: id.name().into(), elapsed: x.duration });
                 } else {
                     out.values.insert(*id, x.value(now));
                 }
@@ -557,37 +618,47 @@ impl Animations {
                 let elapsed = x.elapsed(now);
                 if !x.started && elapsed >= x.delay {
                     x.started = true;
-                    self.events.push(Event { node: *n, kind: "transitionstart", name: name.clone(), elapsed: (-x.delay).clamp(0.0, x.duration) });
+                    self.events.push(Event { node, pseudo, kind: "transitionstart", name: name.clone(), elapsed: (-x.delay).clamp(0.0, x.duration) });
                 }
                 let done = elapsed >= x.delay + x.duration;
                 if done {
-                    self.events.push(Event { node: *n, kind: "transitionend", name: name.clone(), elapsed: x.duration });
+                    self.events.push(Event { node, pseudo, kind: "transitionend", name: name.clone(), elapsed: x.duration });
                 } else {
                     out.custom.insert(name.clone(), x.custom_value(&registry, name, now));
                 }
                 !done
             });
-            if let Some(s) = scripted.remove(n) {
-                out.values.extend(s.values);
-                out.custom.extend(s.custom);
+            match pseudo {
+                None => {
+                    if let Some(s) = scripted.remove(&node) {
+                        out.values.extend(s.values);
+                        out.custom.extend(s.custom);
+                    }
+                    changed |= impose(styles, &mut self.applied, node, out.values);
+                    changed |= impose_custom(styles, &mut self.applied_custom, node, out.custom);
+                }
+                Some(p) => changed |= impose_pseudo(styles, &mut self.applied_pseudo, (node, p), out),
             }
-            changed |= impose(styles, &mut self.applied, *n, out.values);
-            changed |= impose_custom(styles, &mut self.applied_custom, *n, out.custom);
         }
         for (n, out) in scripted {
             changed |= impose(styles, &mut self.applied, n, out.values);
             changed |= impose_custom(styles, &mut self.applied_custom, n, out.custom);
         }
         let live: HashSet<NodeId> = self.scripted.iter().map(|s| s.node).collect();
-        let gone: Vec<NodeId> = self.applied.iter().copied().filter(|n| !self.targets.contains_key(n) && !live.contains(n)).collect();
+        let gone: Vec<NodeId> = self.applied.iter().copied().filter(|n| !self.targets.contains_key(&(*n, None)) && !live.contains(n)).collect();
         for n in gone {
             self.applied.remove(&n);
             changed |= styles.set_animated(n, None);
         }
-        let gone: Vec<NodeId> = self.applied_custom.iter().copied().filter(|n| !self.targets.contains_key(n) && !live.contains(n)).collect();
+        let gone: Vec<NodeId> = self.applied_custom.iter().copied().filter(|n| !self.targets.contains_key(&(*n, None)) && !live.contains(n)).collect();
         for n in gone {
             self.applied_custom.remove(&n);
             changed |= styles.set_animated_custom(n, None);
+        }
+        let gone: Vec<(NodeId, PseudoElement)> = self.applied_pseudo.iter().copied().filter(|k| !self.targets.contains_key(&(k.0, Some(k.1)))).collect();
+        for k in gone {
+            self.applied_pseudo.remove(&k);
+            changed |= styles.set_animated_pseudo(k.0, k.1, None, None);
         }
         // Sin scripts nadie recoge los avisos.
         if self.events.len() > MAX_ANIMATIONS {
@@ -627,6 +698,19 @@ fn impose_custom(styles: &mut StyleEngine, applied: &mut HashSet<NodeId>, n: Nod
     v.sort_unstable();
     applied.insert(n);
     styles.set_animated_custom(n, Some(v.into()))
+}
+
+/// Como [`impose`] e [`impose_custom`] a la vez, sobre un pseudoelemento.
+fn impose_pseudo(styles: &mut StyleEngine, applied: &mut HashSet<(NodeId, PseudoElement)>, key: (NodeId, PseudoElement), out: Sample) -> bool {
+    if out.values.is_empty() && out.custom.is_empty() {
+        return applied.remove(&key) && styles.set_animated_pseudo(key.0, key.1, None, None);
+    }
+    let mut values: Vec<PropertyValue> = out.values.into_values().collect();
+    values.sort_unstable_by_key(|p| p.id());
+    let mut custom: Vec<AnimatedCustom> = out.custom.into_iter().collect();
+    custom.sort_unstable();
+    applied.insert(key);
+    styles.set_animated_pseudo(key.0, key.1, (!values.is_empty()).then(|| values.into()), (!custom.is_empty()).then(|| custom.into()))
 }
 
 impl<V: Clone + PartialEq> Transition<V> {
@@ -771,12 +855,16 @@ impl Animation {
     }
 }
 
-/// Valores de los fotogramas clave para un elemento. A los extremos que falten se les da el
-/// valor propio del elemento.
-fn frames(doc: &Document, styles: &mut StyleEngine, state: &dyn ElementState, n: NodeId, base: &ComputedStyle, rule: &KeyframesRule) -> Vec<Frame> {
+/// Valores de los fotogramas clave para un elemento o pseudoelemento. A los extremos que falten
+/// se les da su valor propio.
+fn frames(doc: &Document, styles: &mut StyleEngine, state: &dyn ElementState, key: Key, base: &ComputedStyle, rule: &KeyframesRule) -> Vec<Frame> {
     let mut out: Vec<Frame> = Vec::new();
     for k in rule.frames.iter().take(256) {
-        let Some(st) = styles.computed_style(doc, state, n, Some(&k.block)) else { continue };
+        let st = match key.1 {
+            None => styles.computed_style(doc, state, key.0, Some(&k.block)),
+            Some(p) => styles.computed_pseudo_style(doc, state, key.0, p, &k.block),
+        };
+        let Some(st) = st else { continue };
         let mut easing = None;
         let mut ids = Vec::new();
         let mut custom: Vec<AnimatedCustom> = Vec::new();
@@ -905,9 +993,71 @@ mod tests {
             a.detect_in(&doc, &mut s, &NoState, t, Some(vec![n]));
             assert!(!a.apply(&mut s, t), "mismo instante, mismos valores");
         }
-        assert!(a.targets[&n].transitions.is_empty());
+        assert!(a.targets[&(n, None)].transitions.is_empty());
         assert!((s.style(n).unwrap().effects.opacity.0 - 0.38).abs() < 0.01);
         assert_eq!(s.base_style(n).unwrap().effects.opacity.0, 1.0);
+    }
+
+    /// Las de `::before` y `::after` son suyas: su estilo, sus avisos y su cancelacion cuando
+    /// dejan de generar caja.
+    #[test]
+    fn pseudo_elements_animate_on_their_own() {
+        use PseudoElement::{After, Before};
+        let (mut doc, mut s, n, mut a) = setup(
+            "@keyframes k{from{opacity:.2} to{opacity:.8}} #a::before{content:'b';animation:k 1s linear infinite}
+             #a::after{content:'a';transition:opacity 1s linear} #a.x::after{opacity:0} #a.y::before{content:none}",
+        );
+        let t0 = Instant::now();
+        a.detect(&doc, &mut s, &NoState, t0);
+        let shown = |doc: &Document, s: &mut StyleEngine, p| {
+            s.restyle(doc, &NoState);
+            (s.pseudo_style(n, p).unwrap().effects.opacity.0, s.base_pseudo_style(n, p).unwrap().effects.opacity.0)
+        };
+        assert!(a.apply(&mut s, t0 + Duration::from_millis(500)));
+        let (now, base) = shown(&doc, &mut s, Before);
+        assert!((now - 0.5).abs() < 0.01 && base == 1.0, "{now} {base}");
+        assert_eq!(s.style(n).unwrap().effects.opacity.0, 1.0, "el elemento no se mueve");
+        assert!(!a.apply(&mut s, t0 + Duration::from_millis(500)), "mismo instante, mismos valores");
+
+        doc.set_attr(n, "class", "x");
+        s.attribute_changed(&doc, n, "class", None);
+        s.restyle(&doc, &NoState);
+        a.detect_in(&doc, &mut s, &NoState, t0, Some(vec![n]));
+        a.apply(&mut s, t0 + Duration::from_millis(250));
+        let (now, base) = shown(&doc, &mut s, After);
+        assert!((now - 0.75).abs() < 0.01 && base == 0.0, "{now} {base}");
+
+        doc.set_attr(n, "class", "y");
+        s.attribute_changed(&doc, n, "class", None);
+        s.restyle(&doc, &NoState);
+        a.detect_in(&doc, &mut s, &NoState, t0, Some(vec![n]));
+        a.apply(&mut s, t0 + Duration::from_millis(300));
+        s.restyle(&doc, &NoState);
+        assert!(s.pseudo_style(n, Before).is_none());
+        let seen: Vec<(Option<PseudoElement>, &str)> = a.events.iter().map(|e| (e.pseudo, e.kind)).collect();
+        for want in [(Some(Before), "animationstart"), (Some(Before), "animationcancel"), (Some(After), "transitionrun"), (Some(After), "transitionstart")] {
+            assert!(seen.contains(&want), "{want:?} en {seen:?}");
+        }
+        assert!(seen.iter().all(|e| e.0.is_some()), "{seen:?}");
+    }
+
+    #[test]
+    fn a_pseudo_of_an_element_shown_again_starts_over() {
+        let (mut doc, mut s, n, mut a) = setup("#a::after{content:'a';transition:opacity 1s linear} @starting-style{#a::after{opacity:0}} #a.x{display:none}");
+        let t0 = Instant::now();
+        a.detect(&doc, &mut s, &NoState, t0);
+        a.apply(&mut s, t0 + Duration::from_secs(2));
+        let t1 = t0 + Duration::from_secs(3);
+        for class in ["x", ""] {
+            doc.set_attr(n, "class", class);
+            s.attribute_changed(&doc, n, "class", None);
+            s.restyle(&doc, &NoState);
+            a.detect_in(&doc, &mut s, &NoState, t1, Some(vec![n]));
+        }
+        a.apply(&mut s, t1 + Duration::from_millis(250));
+        s.restyle(&doc, &NoState);
+        let now = s.pseudo_style(n, PseudoElement::After).unwrap().effects.opacity.0;
+        assert!((now - 0.25).abs() < 0.01, "{now}");
     }
 
     #[test]

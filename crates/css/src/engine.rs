@@ -43,6 +43,9 @@ pub struct RestyleStats {
     pub rules_matched: usize,
 }
 
+/// Un pseudoelemento y su estilo.
+type PseudoStyle = (PseudoElement, Rc<ComputedStyle>);
+
 struct ElementData {
     style: Rc<ComputedStyle>,
     /// Con valores animados propios o heredados, el estilo sin ellos (el "base computed style"
@@ -51,7 +54,10 @@ struct ElementData {
     base: Option<Rc<ComputedStyle>>,
     /// Estilo con los enlaces visitados a la vista. Solo sirve para pintar colores.
     visited: Option<Rc<ComputedStyle>>,
-    pseudos: Vec<(PseudoElement, Rc<ComputedStyle>)>,
+    pseudos: Vec<PseudoStyle>,
+    /// Como `base`, el de cada pseudoelemento que lo tenga distinto o este animado. Aparte, y
+    /// casi siempre sin nada: una porcion, para engordar poco cada elemento.
+    pseudo_base: Box<[PseudoStyle]>,
     stamp: u32,
     /// En esa pasada se recalculo tambien todo su subarbol.
     forced: bool,
@@ -184,6 +190,7 @@ pub struct StyleEngine {
     containers: FastMap<NodeId, (f32, f32)>,
     animated: FastMap<NodeId, Rc<[PropertyValue]>>,
     animated_custom: FastMap<NodeId, Rc<[AnimatedCustom]>>,
+    animated_pseudo: FastMap<(NodeId, PseudoElement), Animated>,
     /// Atributos de presentacion que pone el motor (los bordes arrastrados de un `<frameset>`).
     extra_hints: FastMap<NodeId, Vec<(&'static str, String)>>,
     /// Con la CSP del documento restringiendo los atributos `style`: el texto admitido de cada
@@ -296,6 +303,9 @@ struct Pass<'a> {
     matched_starting: bool,
     animated: &'a FastMap<NodeId, Rc<[PropertyValue]>>,
     animated_custom: &'a FastMap<NodeId, Rc<[AnimatedCustom]>>,
+    animated_pseudo: &'a FastMap<(NodeId, PseudoElement), Animated>,
+    /// Una declaracion de mas sobre un pseudoelemento (un fotograma clave que se resuelve).
+    pseudo_extra: Option<(PseudoElement, Rc<DeclarationBlock>)>,
     extra_hints: &'a FastMap<NodeId, Vec<(&'static str, String)>>,
     style_gate: &'a Option<StyleGate>,
     filter: AncestorFilter,
@@ -310,6 +320,13 @@ struct Pass<'a> {
     root_base_font: Option<Rc<Font>>,
     stats: RestyleStats,
     names: Names,
+}
+
+/// Los valores que las animaciones imponen a un pseudoelemento.
+#[derive(Clone, Default)]
+struct Animated {
+    values: Option<Rc<[PropertyValue]>>,
+    custom: Option<Rc<[AnimatedCustom]>>,
 }
 
 /// Estilos de los que hereda un elemento.
@@ -677,9 +694,12 @@ impl<'a> Pass<'a> {
             own.extend(author(b.clone(), true, 1));
         }
         let container = if self.containers.is_empty() { (None, None) } else { self.container(data, node, None).map_or((None, None), |c| (c.1, c.2)) };
+        // Lo mismo sobre uno de sus pseudoelementos.
+        let pseudo_extra: Option<(PseudoElement, Vec<Applied>)> = self.pseudo_extra.as_ref().map(|(p, b)| (*p, author(b.clone(), true, 1).collect()));
         // Con una declaracion de mas (un fotograma clave que se resuelve), sin sus valores animados.
-        let animated = if extra_block.is_some() { None } else { self.animated.get(&node).cloned() };
-        let animated_custom = if extra_block.is_some() { None } else { self.animated_custom.get(&node).cloned() };
+        let plain = extra_block.is_some() || pseudo_extra.is_some();
+        let animated = if plain { None } else { self.animated.get(&node).cloned() };
+        let animated_custom = if plain { None } else { self.animated_custom.get(&node).cloned() };
         let moving = animated.is_some() || animated_custom.is_some();
         let root_font = self.root_font.clone();
         let is_root = parents.style.is_none();
@@ -742,6 +762,7 @@ impl<'a> Pass<'a> {
         }
 
         let mut pseudos = Vec::new();
+        let mut pseudo_base = Vec::new();
         if self.matched.iter().any(|m| m.0.is_some()) {
             for pseudo in PseudoElement::ALL {
                 // Solo se calculan los pseudoelementos que el elemento puede tener.
@@ -756,10 +777,18 @@ impl<'a> Pass<'a> {
                 if !applies || !self.matched.iter().any(|m| m.0 == Some(pseudo)) {
                     continue;
                 }
-                let applied = self.applied(Some(pseudo), &[]);
+                let extra = pseudo_extra.as_ref().filter(|x| x.0 == pseudo);
+                let applied = self.applied(Some(pseudo), extra.map_or(&[], |x| &x.1));
+                let running = if plain || self.animated_pseudo.is_empty() { None } else { self.animated_pseudo.get(&(node, pseudo)).cloned() };
                 let root_font = self.root_font.clone();
-                let input =
-                    ElementInput { parent: Some(&style), root_font: root_font.as_ref(), container, animated: None, animated_custom: None, pseudo: true };
+                let mut input = ElementInput {
+                    parent: Some(&style),
+                    root_font: root_font.as_ref(),
+                    container,
+                    animated: running.as_ref().and_then(|a| a.values.as_deref()),
+                    animated_custom: running.as_ref().and_then(|a| a.custom.as_deref()),
+                    pseudo: true,
+                };
                 let mut ps = self.style_from(&applied, &input, false);
                 // El telon se pinta justo debajo de su elemento, en la capa superior.
                 if pseudo == PseudoElement::Backdrop {
@@ -772,7 +801,21 @@ impl<'a> Pass<'a> {
                 declared_indep |= self.scratch.declared_indep;
                 // Sin contenido, `::before` y `::after` no generan caja.
                 let generated = matches!(pseudo, PseudoElement::Before | PseudoElement::After);
-                if !generated || matches!(ps.misc.content, Content::Items(_)) {
+                if !generated || extra.is_some() || matches!(ps.misc.content, Content::Items(_)) {
+                    // Como el del elemento: el estilo sin animaciones, propias o heredadas.
+                    if running.is_some() || base.is_some() {
+                        input.parent = base.as_ref().or(Some(&style));
+                        input.animated = None;
+                        input.animated_custom = None;
+                        input.root_font = root_base.as_ref().or(input.root_font);
+                        let mut b = self.style_from(&applied, &input, false);
+                        if pseudo == PseudoElement::Backdrop {
+                            lift(&mut b);
+                        }
+                        if running.is_some() || *b != *ps {
+                            pseudo_base.push((pseudo, b));
+                        }
+                    }
                     pseudos.push((pseudo, ps));
                 }
             }
@@ -801,7 +844,7 @@ impl<'a> Pass<'a> {
         } else {
             None
         };
-        ElementData { style, base, visited, pseudos, stamp: 0, forced: false, parent_dep, var_refs, own_vars, declared_indep }
+        ElementData { style, base, visited, pseudos, pseudo_base: pseudo_base.into(), stamp: 0, forced: false, parent_dep, var_refs, own_vars, declared_indep }
     }
 }
 
@@ -886,6 +929,7 @@ fn takes_inherited(d: &ElementData, (vars, indep, pure): &InheritChange, stamp: 
     let parent_dep = d.parent_dep && !*pure;
     // Con animaciones hay que rehacer tambien el estilo base.
     d.base.is_none()
+        && d.pseudo_base.is_empty()
         && !d.var_refs.intersects(vars)
         && d.declared_indep & indep == 0
         && (indep == 0 || d.visited.is_none())
@@ -920,6 +964,7 @@ impl StyleEngine {
             containers: FastMap::default(),
             animated: FastMap::default(),
             animated_custom: FastMap::default(),
+            animated_pseudo: FastMap::default(),
             extra_hints: FastMap::default(),
             style_gate: None,
             gate_sweep: false,
@@ -1710,6 +1755,28 @@ impl StyleEngine {
         true
     }
 
+    /// Como [`Self::set_animated`] y [`Self::set_animated_custom`] a la vez, sobre un
+    /// pseudoelemento.
+    pub fn set_animated_pseudo(
+        &mut self,
+        node: NodeId,
+        pseudo: PseudoElement,
+        values: Option<Rc<[PropertyValue]>>,
+        custom: Option<Rc<[AnimatedCustom]>>,
+    ) -> bool {
+        let old = self.animated_pseudo.get(&(node, pseudo));
+        if old.and_then(|a| a.values.as_deref()) == values.as_deref() && old.and_then(|a| a.custom.as_deref()) == custom.as_deref() {
+            return false;
+        }
+        if values.is_none() && custom.is_none() {
+            self.animated_pseudo.remove(&(node, pseudo));
+        } else {
+            self.animated_pseudo.insert((node, pseudo), Animated { values, custom });
+        }
+        self.mark(node, false);
+        true
+    }
+
     /// Las propiedades registradas que valen ahora.
     pub fn set_url_resolver(&mut self, resolver: UrlResolver) {
         self.url_resolver = Some(resolver);
@@ -1816,6 +1883,7 @@ impl StyleEngine {
             self.containers.retain(|n, _| doc.get(*n).is_some());
             self.animated.retain(|n, _| doc.get(*n).is_some());
             self.animated_custom.retain(|n, _| doc.get(*n).is_some());
+            self.animated_pseudo.retain(|k, _| doc.get(k.0).is_some());
             self.data.retain(|n, _| doc.get(*n).is_some());
             self.needs_sweep = false;
         }
@@ -1866,6 +1934,8 @@ impl StyleEngine {
             matched_starting: false,
             animated: &self.animated,
             animated_custom: &self.animated_custom,
+            animated_pseudo: &self.animated_pseudo,
+            pseudo_extra: None,
             extra_hints: &self.extra_hints,
             style_gate: &self.style_gate,
             filter: AncestorFilter::default(),
@@ -2160,6 +2230,18 @@ impl StyleEngine {
         self.data.get(&node).map(|d| d.base.as_ref().unwrap_or(&d.style).clone())
     }
 
+    /// Los pseudoelementos de `node` que tienen estilo propio.
+    pub fn pseudos(&self, node: NodeId) -> impl Iterator<Item = PseudoElement> + '_ {
+        self.data.get(&node).into_iter().flat_map(|d| d.pseudos.iter().map(|p| p.0))
+    }
+
+    /// Como [`StyleEngine::base_style`], de un pseudoelemento con estilo propio.
+    pub fn base_pseudo_style(&self, node: NodeId, pseudo: PseudoElement) -> Option<Rc<ComputedStyle>> {
+        let d = self.data.get(&node)?;
+        let base = d.pseudo_base.iter().find(|p| p.0 == pseudo);
+        base.or_else(|| d.pseudos.iter().find(|p| p.0 == pseudo)).map(|p| p.1.clone())
+    }
+
     /// Estilo de un pseudoelemento. `::before` y `::after` solo existen si generan contenido;
     /// `::marker` siempre que el elemento sea un elemento de lista.
     pub fn pseudo_style(&self, node: NodeId, pseudo: PseudoElement) -> Option<Rc<ComputedStyle>> {
@@ -2218,7 +2300,26 @@ impl StyleEngine {
         node: NodeId,
         extra: Option<&Rc<DeclarationBlock>>,
     ) -> Option<Rc<ComputedStyle>> {
-        self.one_off_style(doc, state, node, extra, false)
+        self.one_off_style(doc, state, node, None, extra, false)
+    }
+
+    /// Como [`StyleEngine::computed_style`], de un pseudoelemento con `extra` encima y sin
+    /// animaciones: para resolver un fotograma clave.
+    pub fn computed_pseudo_style(
+        &mut self,
+        doc: &Document,
+        state: &dyn ElementState,
+        node: NodeId,
+        pseudo: PseudoElement,
+        extra: &Rc<DeclarationBlock>,
+    ) -> Option<Rc<ComputedStyle>> {
+        self.one_off_style(doc, state, node, Some(pseudo), Some(extra), false)
+    }
+
+    /// Alguna hoja declara transiciones o animaciones en pseudoelementos: sin ninguna, no hay
+    /// que mirar los suyos.
+    pub fn animates_pseudos(&self) -> bool {
+        self.stylist.as_ref().is_some_and(|s| s.moves_pseudos) || self.scoped.built.values().any(|s| s.moves_pseudos)
     }
 
     /// Hay reglas de `@starting-style` en alguna hoja.
@@ -2230,7 +2331,12 @@ impl StyleEngine {
     /// con las reglas de `@starting-style`, heredando del padre sin animaciones. `None` si no le
     /// alcanza ninguna.
     pub fn starting_style(&mut self, doc: &Document, state: &dyn ElementState, node: NodeId) -> Option<Rc<ComputedStyle>> {
-        self.one_off_style(doc, state, node, None, true)
+        self.one_off_style(doc, state, node, None, None, true)
+    }
+
+    /// Como [`StyleEngine::starting_style`], de un pseudoelemento.
+    pub fn starting_pseudo_style(&mut self, doc: &Document, state: &dyn ElementState, node: NodeId, pseudo: PseudoElement) -> Option<Rc<ComputedStyle>> {
+        self.one_off_style(doc, state, node, Some(pseudo), None, true)
     }
 
     fn one_off_style(
@@ -2238,11 +2344,13 @@ impl StyleEngine {
         doc: &Document,
         state: &dyn ElementState,
         node: NodeId,
+        pseudo: Option<PseudoElement>,
         extra: Option<&Rc<DeclarationBlock>>,
         starting: bool,
     ) -> Option<Rc<ComputedStyle>> {
         doc.element(node)?;
-        if extra.is_none()
+        if pseudo.is_none()
+            && extra.is_none()
             && !starting
             && let Some(d) = self.data.get(&node)
         {
@@ -2300,6 +2408,8 @@ impl StyleEngine {
             matched_starting: false,
             animated: &self.animated,
             animated_custom: &self.animated_custom,
+            animated_pseudo: &self.animated_pseudo,
+            pseudo_extra: None,
             extra_hints: &self.extra_hints,
             style_gate: &self.style_gate,
             filter: AncestorFilter::default(),
@@ -2328,10 +2438,14 @@ impl StyleEngine {
             let e = doc.element(n)?;
             let block = extra.filter(|_| n == node);
             pass.starting = starting && n == node;
-            let d = pass.compute(&self.data, n, e, &parents, block);
+            pass.pseudo_extra = pseudo.zip(block).map(|(p, b)| (p, b.clone()));
+            let d = pass.compute(&self.data, n, e, &parents, block.filter(|_| pseudo.is_none()));
             parents.style = Some(d.style.clone());
             parents.base = d.base;
-            result = Some(d.style);
+            result = match pseudo.filter(|_| n == node) {
+                Some(p) => d.pseudos.into_iter().find(|x| x.0 == p).map(|x| x.1),
+                None => Some(d.style),
+            };
         }
         for cx in [&pass.cx, &pass.cx_visited] {
             for (p, bits) in cx.take_sibling_parents() {
@@ -2385,6 +2499,8 @@ impl StyleEngine {
             matched_starting: false,
             animated: &self.animated,
             animated_custom: &self.animated_custom,
+            animated_pseudo: &self.animated_pseudo,
+            pseudo_extra: None,
             extra_hints: &self.extra_hints,
             style_gate: &self.style_gate,
             filter: AncestorFilter::default(),
@@ -2480,6 +2596,7 @@ impl StyleEngine {
             add(&d.style);
             d.visited.iter().for_each(&mut add);
             d.pseudos.iter().for_each(|p| add(&p.1));
+            d.pseudo_base.iter().for_each(|p| add(&p.1));
         }
         (self.data.len(), bytes)
     }

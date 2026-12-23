@@ -12,6 +12,7 @@ anim: Event.elapsed: f32
 anim: Event.kind: &'static str
 anim: Event.name: Rc<str>
 anim: Event.node: NodeId
+anim: Event.pseudo: Option<PseudoElement>
 anim: struct Animations
 anim: struct Event
 impl Animations

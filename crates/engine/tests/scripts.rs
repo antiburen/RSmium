@@ -289,6 +289,40 @@ fn class_triggered_transitions_fire_events() {
     assert_eq!(t.js("String(fin)"), "1");
 }
 
+/// Un indicador de carga hecho con `::after` se mueve en pantalla, y los avisos de lo que pasa en
+/// un pseudoelemento llegan a su elemento con `pseudoElement`.
+#[test]
+fn pseudo_elements_animate_and_transition() {
+    let mut t = Test::scripted();
+    t.load(
+        "<!DOCTYPE html><style>@keyframes corre{to{transform:translateX(200px)}} body{margin:0;background:white}
+         #d::after{content:'';display:block;width:40px;height:40px;background:red;animation:corre 200s linear}
+         #e::before{content:'';display:block;width:100px;height:10px;background:blue;transition:width 100ms linear} #e.a::before{width:300px}</style>
+         <div id=d></div><div id=e></div>
+         <script>var d = document.getElementById('d'), e = document.getElementById('e'), log = [];
+         for (const k of ['animationstart', 'transitionrun', 'transitionend']) document.body.addEventListener(k, ev => log.push(ev.type + ':' + ev.target.id + ':' + ev.pseudoElement));</script>",
+    );
+    let red = |t: &mut Test| {
+        let p = raster(&t.paint(), 800, 60);
+        (0..800).find(|x| pixel(&p, 800, *x, 20) == (255, 0, 0)).expect("se pinta")
+    };
+    let start = red(&mut t);
+    assert_eq!(start, 0);
+    // El reloj de la prueba solo avanza con `tick`: un cuarto de los 200 s.
+    t.tick(20).tick(50_000).tick(1);
+    let moved = red(&mut t);
+    assert!((45..=60).contains(&moved), "{moved}");
+    let after = "getComputedStyle(d, '::after').transform";
+    assert!(t.js(after).starts_with("translate(5"), "{}", t.js(after));
+    t.js("e.className = 'a'");
+    t.tick(20).tick(130).tick(20);
+    assert_eq!(t.js("getComputedStyle(e, '::before').width"), "300px");
+    let log = t.js("log.join(' ')");
+    for want in ["animationstart:d:::after", "transitionrun:e:::before", "transitionend:e:::before"] {
+        assert!(log.contains(want), "{want} en {log}");
+    }
+}
+
 /// Menus como el de apple.com: esperan `transitionend` de una propiedad concreta y `animationend`
 /// de una animacion por su nombre, y se cancelan al cambiar de opinion.
 ///
