@@ -308,10 +308,10 @@ fn set_timer(cx: &Cx, rt: &mut Runtime, call: &CallInfo, repeat: bool) -> HostRe
         handler
     } else {
         // Cadena de codigo: se evalua como script si la CSP lo permite.
-        if !crate::scripts::eval_allowed(cx) {
+        let src = to_str(cx, rt, handler)?;
+        if crate::csp::check_eval(cx, || src.clone()).is_some() {
             return num(0.0);
         }
-        let src = to_str(cx, rt, handler)?;
         let s = rt.string(&src)?;
         let f = cx.misc(rt, "evalTimer");
         call_fn(cx, rt, f, &[s])?

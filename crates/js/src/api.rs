@@ -782,6 +782,27 @@ impl Runtime {
     pub fn code_for_eval_hook(&self) -> Option<crate::runtime::CodeForEval> {
         self.code_for_eval.clone()
     }
+    /// HostEnsureCanCompileStrings del realm activo: `f` recibe el codigo (una cadena) antes de que
+    /// `eval`, `Function` o uno de sus parientes lo compilen; si devuelve un mensaje, se lanza un
+    /// `EvalError` con el. No afecta a lo que compila el anfitrion (scripts y modulos).
+    pub fn set_compile_guard(&mut self, f: crate::runtime::CompileGuard) {
+        self.compile_guard = Some(f);
+    }
+    /// `Function` y un `eval` indirecto del realm activo que no consultan al guardian, para los
+    /// guiones del anfitrion (manejadores en linea, temporizadores ya admitidos). No estan en
+    /// ningun global: quien los pida no debe dejarlos al alcance de la pagina.
+    pub fn unguarded_compilers(&mut self) -> Result<(Value, Value), JsError> {
+        self.api_room(1024)?;
+        Ok(self.make_unguarded_compilers())
+    }
+    /// Pregunta al guardian del realm activo si `code` se puede compilar.
+    pub(crate) fn check_compile(&mut self, code: Value) -> Res<()> {
+        let Some(guard) = self.compile_guard.clone() else { return Ok(()) };
+        match guard(self, code) {
+            Some(message) => Err(self.err(crate::runtime::ErrKind::Eval, &message)),
+            None => Ok(()),
+        }
+    }
     /// Codigo de `x` para `eval`: la propia cadena, el de un objeto con codigo o `None`.
     pub(crate) fn code_for_eval(&mut self, x: Value) -> Option<crate::value::StrId> {
         if let Some(s) = x.as_str() {

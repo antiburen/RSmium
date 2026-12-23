@@ -3167,3 +3167,32 @@ fn what_is_kept_from_a_frame_does_not_reach_a_cross_origin_successor() {
     assert_eq!(seen.title(), "fin del primero|false|del primero|undefined|true|null|SecurityError", "{:#?}", p.console(page));
     assert!(p.violations.is_empty(), "{:?}", p.violations);
 }
+
+/// Un marco `srcdoc` o en blanco hereda la politica de quien lo escribe: sin 'unsafe-eval' tampoco
+/// compila cadenas, ni desde dentro ni llamado desde fuera.
+#[test]
+fn inherited_policy_refuses_eval() {
+    let a = Site::start("127.0.0.1");
+    a.page_with(
+        "/",
+        "Content-Security-Policy: script-src 'nonce-abc'\r\n",
+        "<!DOCTYPE html><title>espera</title><script nonce=abc>
+         const tried = f => { try { f(); return 'ran'; } catch (e) { return e.name; } };
+         addEventListener('message', e => {
+           const blank = document.createElement('iframe');
+           document.body.append(blank);
+           document.title = [e.data, tried(() => e.source.eval('1')), tried(() => e.source.Function('return 1')), tried(() => blank.contentWindow.eval('1'))].join();
+         });
+         addEventListener('load', () => {
+           const f = document.createElement('iframe');
+           f.srcdoc = \"<script nonce=abc>let r = 'ran'; try { eval('1'); } catch (e) { r = e.name; } parent.postMessage(r, '*')<\\/script>\";
+           document.body.append(f);
+         });
+         </script><body>",
+    );
+    let mut p = processes("engine_child_entry", vec![]);
+    let mut seen = Seen::default();
+    let page = load(&mut p, &net(), &a.url("/"));
+    assert!(pump_progress(&mut p, &mut seen, page, Duration::from_secs(30), |_, s| s.title().contains(',')), "{:#?}", p.console(page));
+    assert_eq!(seen.title(), "EvalError,EvalError,EvalError,EvalError");
+}

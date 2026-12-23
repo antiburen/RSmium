@@ -191,6 +191,7 @@ pub(crate) enum ErrKind {
     Syntax,
     Type,
     Uri,
+    Eval,
 }
 
 pub(crate) struct Frame {
@@ -304,6 +305,8 @@ impl Default for Limits {
     }
 }
 
+/// Ver [`Runtime::set_compile_guard`].
+pub type CompileGuard = Rc<dyn Fn(&mut Runtime, Value) -> Option<String>>;
 /// Ver [`Runtime::set_code_for_eval`].
 pub type CodeForEval = Rc<dyn Fn(&mut Runtime, Value) -> Option<Value>>;
 pub(crate) type HostFn = Rc<dyn Fn(&mut Runtime, &crate::CallInfo) -> Result<Value, Value>>;
@@ -323,6 +326,7 @@ pub(crate) struct RealmState {
     fn_shapes: [Option<ShapeId>; 2],
     regex_shapes: Option<(ShapeId, ShapeId, u32)>,
     grow_proto: ProtoRef,
+    compile_guard: Option<CompileGuard>,
 }
 
 pub(crate) enum RealmSlot {
@@ -350,6 +354,8 @@ pub struct Runtime {
     pub(crate) prof: Option<Box<crate::perfil::Profiler>>,
     /// Texto de un objeto "con codigo" para `eval` (HostGetCodeForEval), del anfitrion.
     pub(crate) code_for_eval: Option<CodeForEval>,
+    /// HostEnsureCanCompileStrings del realm activo.
+    pub(crate) compile_guard: Option<CompileGuard>,
     /// Los mismos, para no repetirlos.
     pub(crate) kept_set: IdSet<u64>,
     /// Bytes por debajo de los que `enter` no repite la recoleccion por falta de memoria: la
@@ -501,6 +507,7 @@ impl Runtime {
             kept: Vec::new(),
             prof: None,
             code_for_eval: None,
+            compile_guard: None,
             kept_set: IdSet::default(),
             pressure_floor: 0,
             runs: 0,
@@ -588,6 +595,7 @@ impl Runtime {
             fn_shapes: std::mem::take(&mut self.fn_shapes),
             regex_shapes: self.regex_shapes.take(),
             grow_proto: self.grow_proto,
+            compile_guard: self.compile_guard.take(),
         }
     }
     fn install_realm(&mut self, st: RealmState) {
@@ -598,6 +606,7 @@ impl Runtime {
         self.typed_ctors = st.typed_ctors;
         self.fn_shapes = st.fn_shapes;
         self.regex_shapes = st.regex_shapes;
+        self.compile_guard = st.compile_guard;
         // Si algun prototipo intrinseco tiene indices, ningun realm usa el camino rapido.
         self.grow_proto = if self.index_protos { ProtoRef::NONE } else { st.grow_proto };
     }
@@ -1207,6 +1216,7 @@ impl Runtime {
             ErrKind::Syntax => P::SyntaxError,
             ErrKind::Type => P::TypeError,
             ErrKind::Uri => P::UriError,
+            ErrKind::Eval => P::EvalError,
         };
         let o = self.new_obj(p, Kind::Error);
         let m = self.str(msg);

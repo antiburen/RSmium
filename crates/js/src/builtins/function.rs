@@ -16,6 +16,18 @@ fn throw_type_error(rt: &mut Runtime, a: Args) -> Res<Value> {
     Err(rt.type_err("'caller', 'callee', and 'arguments' properties may not be accessed on strict mode functions or the arguments objects for calls to them"))
 }
 
+/// Selector del `Function` de [`Runtime::unguarded_compilers`].
+const UNGUARDED: i32 = 4;
+
+impl Runtime {
+    /// Ver [`Runtime::unguarded_compilers`].
+    pub(crate) fn make_unguarded_compilers(&mut self) -> (Value, Value) {
+        let function = self.native_data("Function", 1, function_ctor, UNGUARDED, Value::UNDEFINED);
+        let eval = self.native_fn("eval", 1, super::global::unguarded_eval);
+        (self.keep(Value::obj(function)), self.keep(Value::obj(eval)))
+    }
+}
+
 fn function_ctor(rt: &mut Runtime, a: Args) -> Res<Value> {
     let (kind, _) = rt.fn_data(&a);
     let args = rt.args_vec(&a);
@@ -23,7 +35,7 @@ fn function_ctor(rt: &mut Runtime, a: Args) -> Res<Value> {
         Some((b, p)) => (p, *b),
         None => (&[][..], Value::str(sk(atom::EMPTY))),
     };
-    let f = rt.make_dynamic_function(params, body, kind as u8)?;
+    let f = rt.make_dynamic_function(params, body, kind as u8 & 3, kind & UNGUARDED == 0)?;
     // Con `new` desde una subclase, el prototipo sale de new.target.
     if !a.new_target.is_empty()
         && a.new_target != Value::obj(a.callee)

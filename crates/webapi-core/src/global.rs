@@ -90,7 +90,7 @@ impl Default for WindowOptions {
 
 /// Funciones JS internas. Se capturan las primitivas antes de que corra
 /// ningun script de la pagina, para que esta no pueda interceptarlas.
-const HELPERS: &str = r#"(function () {
+const HELPERS: &str = r#"(function (FunctionC, evalC) {
 'use strict';
 const O = Object, create = O.create, setProto = O.setPrototypeOf, freeze = O.freeze, gopd = O.getOwnPropertyDescriptor, defProp = O.defineProperty;
 const apply = Reflect.apply, ownKeys = Reflect.ownKeys, hasOwn = Object.prototype.hasOwnProperty;
@@ -103,7 +103,7 @@ const DateC = Date, dateValue = Date.prototype.valueOf, RegExpC = RegExp, reTest
 // Las banderas, de una en una: `flags` consulta las demas en el prototipo, que es de la pagina.
 const reFlag = ['hasIndices', 'global', 'ignoreCase', 'multiline', 'dotAll', 'unicode', 'unicodeSets', 'sticky'].map(n => gopd(RegExp.prototype, n).get), LETTERS = 'dgimsuvy';
 const flagsOf = x => { let f = ''; for (let i = 0; i < 8; i++) if (apply(reFlag[i], x, [])) f += LETTERS[i]; return f; };
-const ErrorC = Error, FunctionC = Function, evalC = eval, StringC = String, NumberC = Number, BooleanC = Boolean, BigIntC = BigInt, SymbolC = Symbol;
+const ErrorC = Error, StringC = String, NumberC = Number, BooleanC = Boolean, BigIntC = BigInt, SymbolC = Symbol;
 const ABC = ArrayBuffer, abSlice = ArrayBuffer.prototype.slice, abLen = gopd(ArrayBuffer.prototype, 'byteLength').get;
 const TA = O.getPrototypeOf(Uint8Array), taBuf = gopd(TA.prototype, 'buffer').get, taOff = gopd(TA.prototype, 'byteOffset').get, taLen = gopd(TA.prototype, 'byteLength').get, taLength = gopd(TA.prototype, 'length').get, taTag = gopd(TA.prototype, Symbol.toStringTag).get, taSet = TA.prototype.set;
 const abResizable = gopd(ArrayBuffer.prototype, 'resizable').get, abMax = gopd(ArrayBuffer.prototype, 'maxByteLength').get, isRaw = JSON.isRawJSON;
@@ -276,7 +276,7 @@ return {
   setCloneHooks: (err, host, det, copy, nodet, track) => { cloneError = err; isHost = host; detach = det; cloneHost = copy; noDetach = nodet; tracking = track; DomError = DOMException; },
   bufferLen: b => apply(abLen, b, []),
 };
-})()"#;
+})"#;
 
 const HELPER_NAMES: &[&str] = &[
     "setProto",
@@ -370,6 +370,10 @@ fn install_held(rt: &mut Runtime, host: Box<dyn Host>, o: &WindowOptions, doc: D
         }
     };
     let helpers = rt.eval(HELPERS, "rsm:helpers").map_err(err)?;
+    // Sus `Function` y `eval` no miran la CSP de la pagina: compilan manejadores en linea y
+    // temporizadores que ya pasaron su propia comprobacion.
+    let (function, eval) = rt.unguarded_compilers().map_err(err)?;
+    let helpers = rt.call_function(helpers, Value::UNDEFINED, &[function, eval]).map_err(err)?;
     let helpers = rt.root(helpers);
     let get = |rt: &mut Runtime, name: &str| -> Result<Value, String> {
         let h = helpers.get(rt);

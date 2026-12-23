@@ -43,6 +43,27 @@ pub fn check_sample(cx: &Cx, directive: &'static str, blocked: &str, sample: &st
     verdict.allowed
 }
 
+/// Compilar la cadena `code` (`eval`, `Function` y los temporizadores con cadena): avisa de cada
+/// politica que lo niega, con muestra si la pide, y devuelve la directiva de la primera que bloquea.
+#[doc(hidden)] // interno de rsm-webapi
+pub fn check_eval(cx: &Cx, code: impl FnOnce() -> String) -> Option<String> {
+    if cx.page.borrow().scripts.policies.is_empty() {
+        return None;
+    }
+    let policies = cx.page.borrow().scripts.policies.clone();
+    let mut violated = policies.iter().filter_map(|p| Some((p, p.eval_violation()?))).peekable();
+    violated.peek()?;
+    let code = code();
+    let mut refused = None;
+    for (p, (directive, wants_sample)) in violated {
+        report_sample(cx, "script-src", "eval".to_string(), if wants_sample { &code } else { "" }, p);
+        if p.disposition() == Disposition::Enforce && refused.is_none() {
+            refused = Some(directive);
+        }
+    }
+    refused
+}
+
 /// Fuentes de la directiva `names` de las politicas que bloquean, para que el integrador
 /// compruebe cada redireccion de una peticion (ver [`crate::host::FetchRequest::csp_src`]).
 pub(crate) fn source_lists(cx: &Cx, names: &[&str]) -> Vec<Vec<String>> {

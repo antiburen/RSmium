@@ -651,7 +651,8 @@ impl Runtime {
     }
 
     /// `new Function(...)` y parientes: `kind` 0 normal, 1 generador, 2 async, 3 generador async.
-    pub(crate) fn make_dynamic_function(&mut self, params: &[Value], body: Value, kind: u8) -> Res<Value> {
+    /// `guarded`: antes de analizarlo se pregunta al guardian de compilacion.
+    pub(crate) fn make_dynamic_function(&mut self, params: &[Value], body: Value, kind: u8, guarded: bool) -> Res<Value> {
         let mut text: Vec<u16> = Vec::new();
         let prefix = ["function", "function*", "async function", "async function*"][kind as usize & 3];
         text.extend(format!("({prefix} anonymous(").encode_utf16());
@@ -665,6 +666,14 @@ impl Runtime {
         text.extend("\n) {\n".encode_utf16());
         let brace = text.len() as u32 - 2;
         let b = self.to_str(body)?;
+        if guarded && self.compile_guard.is_some() {
+            // Como Chrome, el guardian ve el texto entero de la funcion, antes de analizarlo.
+            let mut whole = text.clone();
+            whole.extend(b.view().iter());
+            whole.extend("\n})".encode_utf16());
+            let whole = self.new_string(crate::strings::Str::from_u16(&whole));
+            self.check_compile(whole)?;
+        }
         // Los parametros y el cuerpo deben ser validos por separado.
         let mut probe: Vec<u16> = format!("({prefix} anonymous(\n) {{\n").encode_utf16().collect();
         probe.extend(b.view().iter());

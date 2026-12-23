@@ -2394,3 +2394,98 @@ fn intersection_of_a_shape_inside_an_svg_is_clipped_by_its_boxes() {
     frames(&mut t);
     assert_eq!(t.logs(), ["a true 10 20", "b false 300 0", "a true 10 20", "c true 400 20", "d false 280 0", "d false 280 0", "a false 0 0"]);
 }
+
+/// Sin 'unsafe-eval', ni `eval` ni `Function` y los suyos compilan cadenas, como en Chrome:
+/// EvalError y aviso. Los manejadores en linea, los temporizadores ya admitidos y lo que no es
+/// una cadena siguen igual.
+#[test]
+fn sin_unsafe_eval_no_se_compilan_cadenas() {
+    let mut t = Test::scripted();
+    t.load(
+        "<!DOCTYPE html><meta http-equiv=Content-Security-Policy content=\"default-src 'unsafe-inline'\"><script>
+         window.seen = [];
+         document.addEventListener('securitypolicyviolation', e => seen.push([e.effectiveDirective, e.blockedURI, e.disposition, e.sample].join(' ')));
+         const F = function () {}, A = async function () {}, G = function* () {}, AG = async function* () {};
+         const tries = {
+           direct: () => eval('window.ran = 1'),
+           indirect: () => (0, eval)('window.ran = 1'),
+           method: () => window.eval('window.ran = 1'),
+           plain: () => Function('window.ran = 1')(),
+           built: () => new Function('a', 'return a'),
+           ctor: () => F.constructor('window.ran = 1')(),
+           async: () => A.constructor('window.ran = 1')(),
+           generator: () => G.constructor('window.ran = 1')(),
+           asyncGenerator: () => AG.constructor('window.ran = 1')(),
+         };
+         window.out = [];
+         for (const k in tries) try { tries[k](); out.push(k + ' ran'); } catch (e) { out.push(k + ' ' + e.name); }
+         try { eval('1'); } catch (e) { window.message = e.message; }
+         window.same = eval(7) + ' ' + (eval(window) === window);
+         </script><button id=b onclick=\"window.clicked = typeof eval\">x</button>",
+    );
+    assert_eq!(
+        t.js("out.join()"),
+        "direct EvalError,indirect EvalError,method EvalError,plain EvalError,built EvalError,ctor EvalError,async EvalError,generator EvalError,asyncGenerator EvalError"
+    );
+    assert_eq!(t.js("String(window.ran) + ' ' + same"), "undefined 7 true");
+    assert_eq!(
+        t.js("message"),
+        "Evaluating a string as JavaScript violates the following Content Security Policy directive because 'unsafe-eval' is not an allowed source of script: default-src 'unsafe-inline'\".\n"
+    );
+    assert_eq!(t.js("document.getElementById('b').click(); clicked"), "function");
+    t.settle();
+    assert_eq!(t.js("seen.length + ' ' + seen[0] + '|'"), "10 script-src eval enforce |");
+}
+
+/// Con varias politicas basta que una lo niegue; la de solo aviso avisa (con muestra si la pide) y
+/// deja pasar; con 'unsafe-eval' no hay ni aviso. Los temporizadores con cadena, igual.
+#[test]
+fn las_politicas_de_eval_se_suman_y_la_de_aviso_no_bloquea() {
+    let script = "<!DOCTYPE html><script>window.seen = [];
+         document.addEventListener('securitypolicyviolation', e => seen.push(e.disposition + ' [' + e.sample + ']'));
+         setTimeout('window.timer = 1', 0);
+         try { window.out = eval(\"'ran' /* 0123456789012345678901234567890123456789 */\") + Function('a', 'return a')(1); } catch (e) { window.out = e.name; }</script>";
+    for (headers, out, timer, seen) in [
+        (vec![("Content-Security-Policy", "script-src 'unsafe-inline' 'unsafe-eval'")], "ran1", "1", ""),
+        (
+            vec![("Content-Security-Policy", "script-src 'unsafe-inline' 'unsafe-eval'"), ("Content-Security-Policy", "script-src 'unsafe-inline'")],
+            "EvalError",
+            "undefined",
+            "enforce [],enforce []",
+        ),
+        (
+            vec![("Content-Security-Policy-Report-Only", "script-src 'unsafe-inline' 'report-sample'")],
+            "ran1",
+            "1",
+            "report [window.timer = 1],report ['ran' /* 0123456789012345678901234567890],report [(function anonymous(a\n) {\nreturn a\n})]",
+        ),
+    ] {
+        let mut t = Test::scripted();
+        t.headers = headers.iter().map(|(n, v)| (n.to_string(), v.to_string())).collect();
+        t.load(script);
+        t.tick(10).settle();
+        assert_eq!(t.js("out + '|' + window.timer + '|' + seen.join()"), format!("{out}|{timer}|{seen}"), "{headers:?}");
+    }
+}
+
+/// Compilar WebAssembly pide 'wasm-unsafe-eval' (que no deja `eval`) o 'unsafe-eval'.
+#[test]
+fn compilar_wasm_pide_permiso_de_eval() {
+    let script = "<!DOCTYPE html><script>const bytes = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]);
+         const response = () => new Response(bytes, { headers: { 'content-type': 'application/wasm' } });
+         const name = p => p.then(() => 'ran', e => e.name);
+         let sync = 'ran'; try { new WebAssembly.Module(bytes); } catch (e) { sync = e.name; }
+         let text = 'ran'; try { eval('1'); } catch (e) { text = e.name; }
+         Promise.all([sync, text, name(WebAssembly.compile(bytes)), name(WebAssembly.instantiate(bytes)), name(WebAssembly.compileStreaming(response())), name(WebAssembly.instantiateStreaming(response()))])
+           .then(r => window.out = r.join());</script>";
+    for (policy, out) in [
+        ("script-src 'unsafe-inline'", "CompileError,EvalError,CompileError,CompileError,CompileError,CompileError"),
+        ("script-src 'unsafe-inline' 'wasm-unsafe-eval'", "ran,EvalError,ran,ran,ran,ran"),
+    ] {
+        let mut t = Test::scripted();
+        t.headers = vec![("Content-Security-Policy".into(), policy.into())];
+        t.load(script);
+        t.settle();
+        assert_eq!(t.js("out"), out, "{policy}");
+    }
+}
