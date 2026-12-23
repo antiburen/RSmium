@@ -760,7 +760,7 @@ pub fn install(rt: &mut Runtime) -> Result<(), rsm_js::JsError> {
          for (const k of ['escape', 'registerProperty', 'supports']) Object.defineProperty(ns, k, { value: natives[k], writable: true, enumerable: true, configurable: true });\
          Object.defineProperty(ns, Symbol.toStringTag, { value: 'CSS', configurable: true });\
          d(globalThis, 'CSS', ns); })()",
-        "cssom",
+        "rsm:cssom",
     )?;
     Ok(())
 }

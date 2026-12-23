@@ -14,7 +14,8 @@ const MAX_KEYFRAME_TEXT: usize = 64 << 10;
 
 pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
     Cls::new(cx, "RsmAnimHost").static_method("set", 3, set).static_method("frameTime", 0, frame_time).static_method("onFrame", 1, on_frame).plain(rt, reg);
-    rt.eval(include_str!("animations.js"), "rsm:animations").map_err(|e| cx.jerr(e))?;
+    let bind = rt.eval(include_str!("animations.js"), "rsm:animations").map_err(|e| cx.jerr(e))?;
+    cx.set_misc(rt, "animBind", bind);
     Ok(())
 }
 
@@ -28,6 +29,13 @@ fn prop_num(cx: &Cx, rt: &mut Runtime, o: Value, k: &str) -> Res<f32> {
 fn prop_str(cx: &Cx, rt: &mut Runtime, o: Value, k: &str) -> Res<String> {
     let v = prop(cx, rt, o, k)?;
     Ok(opt_str(cx, rt, v)?.unwrap_or_default())
+}
+
+/// Entrega a `animations.js` los globales de la ventana, ya todos puestos y antes de la pagina.
+pub(crate) fn bind_globals(cx: &Cx, rt: &mut Runtime) -> Res<()> {
+    let f = cx.misc(rt, "animBind");
+    rt.call_raw(f, Value::UNDEFINED, &[])?;
+    Ok(())
 }
 
 /// `RsmAnimHost.frameTime()`: instante del fotograma de animacion en curso, o `null` fuera de el.

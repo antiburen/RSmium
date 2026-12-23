@@ -509,3 +509,22 @@ fn mensajes_sin_fin_en_un_worker_no_le_quitan_los_temporizadores() {
     assert_eq!(wait_log(&mut w, &sh, &net, &mut served, 5), "t0|i1|i2|listo|eco:hola");
     js(&mut w, "window.w.terminate();");
 }
+
+#[test]
+fn enviar_a_un_worker_no_usa_nada_de_la_pagina() {
+    let (mut w, sh) = window();
+    let net = Net::new();
+    let mut served = 0;
+    js(&mut w, &std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../engine/tests/common/traps.js")).unwrap());
+    js(
+        &mut w,
+        r#"var out = '', src = 'onmessage = e => postMessage(e.data.r.source + e.data.r.flags + e.data.m.size)';
+        var worker = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' }))), post = worker.postMessage;
+        worker.onmessage = e => { out = e.data; };
+        var v = { __proto__: null, r: /a/gi, m: new Map([[1, 2]]), e: new TypeError('x') };
+        spy(); Ap(post, worker, [v]); ''"#,
+    );
+    pump(&mut w, &sh, &net, &mut served, |w| !js(w, "out").is_empty());
+    // Entregar la respuesta consulta `then`: eso lo manda el lenguaje.
+    check(&mut w, "eq(out, 'agi1'); let o = ''; for (let i = 0; i < seen.length; i++) if (seen[i] !== 'Object.prototype.then') o += seen[i] + ' '; eq(o, '');");
+}

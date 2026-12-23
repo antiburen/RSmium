@@ -94,7 +94,8 @@ fn eventos_redirigidos() {
         document.body.addEventListener('ping', e => seen.push('body:' + e.target.id + ':' + e.composedPath().length));
         r.addEventListener('ping', e => seen.push('root:' + e.target.id));
         b.dispatchEvent(new Event('ping', { bubbles: true, composed: true }));
-        eq(seen.join(), 'root:b,body:host:4');
+        // Desde `body`: el anfitrion, `body`, `html`, el documento y la ventana, como Chrome.
+        eq(seen.join(), 'root:b,body:host:5');
         seen.length = 0;
         b.dispatchEvent(new Event('ping', { bubbles: true }));
         eq(seen.join(), 'root:b', 'sin composed no sale de la sombra');
@@ -231,4 +232,47 @@ fn hojas_construidas_y_adoptadas() {
         "#,
     );
     assert_eq!(js(&mut w, "String(done)"), "true");
+}
+
+#[test]
+fn composed_path_ensena_toda_la_ruta_aunque_nadie_escuche_en_ella() {
+    let (mut w, _) = window_with("<!DOCTYPE html><html><body><div><section><b id=x>x</b></section></div></body></html>", Default::default());
+    check(
+        &mut w,
+        r#"
+        const x = document.getElementById('x'), seen = [];
+        x.addEventListener('ping', e => seen.push(e.composedPath().map(n => n.nodeName || 'window').join(' ')));
+        x.dispatchEvent(new Event('ping'));
+        // Un oyente que se anade mas arriba durante el despacho se llama.
+        x.addEventListener('pong', () => x.parentNode.addEventListener('pong', () => seen.push('arriba')));
+        x.dispatchEvent(new Event('pong', { bubbles: true }));
+        eq(seen.join('|'), 'B SECTION DIV BODY HTML #document window|arriba');
+        "#,
+    );
+}
+
+#[test]
+fn un_nodo_no_cabe_dentro_de_su_propia_sombra_ni_de_su_plantilla() {
+    let (mut w, _) = window_with("<!DOCTYPE html><html><body><section id=s><div id=h><p id=c>c</p></div></section></body></html>", Default::default());
+    check(
+        &mut w,
+        r#"
+        const s = document.getElementById('s'), h = document.getElementById('h'), c = document.getElementById('c');
+        const root = h.attachShadow({ mode: 'open' }), inner = root.appendChild(document.createElement('div'));
+        const t = document.createElement('template'), deep = t.content.appendChild(document.createElement('template'));
+        const wrap = document.createElement('div'), t2 = wrap.appendChild(document.createElement('template'));
+        const range = document.createRange(); range.selectNodeContents(inner);
+        const tries = [() => root.appendChild(h), () => inner.appendChild(h), () => inner.append(s), () => inner.insertBefore(s, null),
+          () => root.replaceChildren(s), () => range.insertNode(h), () => t.content.appendChild(t), () => deep.content.appendChild(t),
+          () => t2.content.appendChild(wrap), () => inner.appendChild(document.body)];
+        const got = tries.map(f => { try { f(); return 'dentro'; } catch (e) { return e.name; } });
+        eq(got.join(), Array(tries.length).fill('HierarchyRequestError').join());
+        eq(s.parentNode, document.body);
+        // Lo que no hace un ciclo si entra: al contenido de otra plantilla y a la sombra de otro.
+        deep.content.appendChild(document.createElement('template'));
+        t.content.appendChild(wrap);
+        inner.appendChild(c);
+        eq(c.parentNode, inner);
+        "#,
+    );
 }

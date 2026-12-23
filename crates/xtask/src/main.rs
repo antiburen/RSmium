@@ -17,6 +17,7 @@ mod corredor;
 mod diff;
 mod ejecucion;
 mod grafo;
+mod guiones;
 mod historial;
 mod json;
 mod minimos;

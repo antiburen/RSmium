@@ -754,8 +754,7 @@ enum Out {
     Obj(GlKind, u32),
 }
 
-const HELPERS_JS: &str =
-    "(() => { 'use strict'; return { f32: b => new Float32Array(b), i32: b => new Int32Array(b), u32: b => new Uint32Array(b), list: (...a) => a }; })()";
+const HELPERS_JS: &str = "(() => { 'use strict'; const F = Float32Array, I = Int32Array, U = Uint32Array; return { f32: b => new F(b), i32: b => new I(b), u32: b => new U(b), list: (...a) => a }; })()";
 
 fn out(cx: &Cx, rt: &mut Runtime, d: u64, o: Out) -> HostResult {
     let typed = |rt: &mut Runtime, name: &str, bytes: Vec<u8>| -> HostResult {

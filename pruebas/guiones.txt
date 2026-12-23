@@ -1,0 +1,50 @@
+# Guiones internos del navegador. Cada nombre `rsm:` de `crates/*/src` tiene aqui una linea: la
+# prueba de trampas (`crates/engine/tests/common/traps.js`) que lo hace correr despues de que la
+# pagina haya cambiado todo lo de fabrica, o por que no lo necesita. Lo comprueba `cargo x
+# comprobar`; una linea sin prueba la senala `cargo x vigilar-pruebas`.
+#
+#   rsm:nombre | archivo | funcion de la prueba
+#   rsm:nombre | - | motivo
+rsm:adopted | crates/engine/tests/internal.rs | las_hojas_adoptadas_no_usan_nada_de_la_pagina
+rsm:animations | crates/engine/tests/internal.rs | las_animaciones_no_usan_nada_de_la_pagina
+rsm:audio | crates/browser/tests/internal.rs | nothing_loaded_late_goes_through_the_page
+rsm:audio-boot | crates/browser/tests/internal.rs | nothing_loaded_late_goes_through_the_page
+rsm:cache | crates/browser/tests/internal.rs | nothing_loaded_late_goes_through_the_page
+rsm:cache-boot | crates/browser/tests/internal.rs | nothing_loaded_late_goes_through_the_page
+rsm:canvas | crates/engine/tests/internal.rs | lienzo_elementos_propios_y_sombras_no_usan_nada_de_la_pagina
+rsm:clipboard | crates/engine/tests/internal.rs | la_pagina_no_se_salta_el_saneado_del_portapapeles
+rsm:clone | crates/webapi/tests/workers.rs | enviar_a_un_worker_no_usa_nada_de_la_pagina
+rsm:coord | crates/browser/tests/internal.rs | nothing_loaded_late_goes_through_the_page
+rsm:coord-boot | crates/browser/tests/internal.rs | nothing_loaded_late_goes_through_the_page
+rsm:ctors | crates/engine/tests/internal.rs | image_option_y_audio_no_usan_nada_de_la_pagina
+rsm:custom | crates/engine/tests/internal.rs | lienzo_elementos_propios_y_sombras_no_usan_nada_de_la_pagina
+rsm:data | crates/engine/tests/internal.rs | la_red_los_datos_y_wasm_no_usan_nada_de_la_pagina
+rsm:datatransfer | crates/engine/tests/internal.rs | la_red_los_datos_y_wasm_no_usan_nada_de_la_pagina
+rsm:editing | crates/engine/tests/editable.rs | los_scripts_internos_no_llaman_a_nada_de_la_pagina
+rsm:eventsource | crates/engine/tests/internal.rs | event_source_no_usa_nada_de_la_pagina
+rsm:fonts | crates/engine/tests/internal.rs | las_fuentes_no_usan_nada_de_la_pagina
+rsm:helpers | crates/engine/tests/internal.rs | el_clonado_estructurado_no_usa_nada_de_la_pagina
+rsm:idb | crates/browser/tests/internal.rs | nothing_loaded_late_goes_through_the_page
+rsm:idb-boot | crates/browser/tests/internal.rs | nothing_loaded_late_goes_through_the_page
+rsm:matrix | crates/engine/tests/internal.rs | las_matrices_no_usan_nada_de_la_pagina
+rsm:net | crates/engine/tests/internal.rs | la_red_los_datos_y_wasm_no_usan_nada_de_la_pagina
+rsm:shadow | crates/engine/tests/internal.rs | lienzo_elementos_propios_y_sombras_no_usan_nada_de_la_pagina
+rsm:streams | crates/engine/tests/internal.rs | la_red_los_datos_y_wasm_no_usan_nada_de_la_pagina
+rsm:svgdom | crates/engine/tests/internal.rs | los_valores_de_svg_no_usan_nada_de_la_pagina
+rsm:wasm | crates/engine/tests/internal.rs | la_red_los_datos_y_wasm_no_usan_nada_de_la_pagina
+rsm:webgl | crates/webapi/tests/webgl.rs | los_numeros_de_webgl_no_usan_nada_de_la_pagina
+rsm:window-own | crates/engine/tests/internal.rs | asignar_un_atributo_de_la_ventana_no_usa_nada_de_la_pagina
+rsm:atributos | - | solo corre al instalar
+rsm:colecciones | - | solo corre al instalar
+rsm:compat | - | solo corre al instalar: captura `defineProperty`
+rsm:cssom | - | al instalar; el iterador recorre la lista con los metodos que ya usa la pagina
+rsm:eval | - | no es un guion interno: evalua lo que pide quien maneja la pagina
+rsm:extras | - | solo corre al instalar: captura `defineProperty`
+rsm:fonts-def | - | solo corre al instalar: captura `defineProperty`
+rsm:frames | - | pendiente: las ventanas de los marcos no tienen aun prueba de trampas
+rsm:names | - | lee los nombres del global antes de la pagina
+rsm:pistas | - | solo corre al instalar
+rsm:plugins | - | solo corre al instalar
+rsm:probe | - | no es un guion interno: un bucle para probar la interrupcion
+rsm:rendimiento | - | solo corre al instalar
+rsm:tiempos | - | no es un guion: origen de un mensaje de consola

@@ -273,3 +273,18 @@ fn webgl_canvas_is_an_image_source() {
         "gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, c2); gl.drawArrays(gl.TRIANGLES, 0, 6); const b = new Uint8Array(4); gl.readPixels(8, 8, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, b); const v = Array.from(b); assert(v[0] <= 1 && v[1] >= 254 && v[2] <= 1 && v[3] >= 254, 'tras presentarlo ' + v);",
     );
 }
+
+#[test]
+fn los_numeros_de_webgl_no_usan_nada_de_la_pagina() {
+    let (mut w, _) = gl_window();
+    js(&mut w, &std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../engine/tests/common/traps.js")).unwrap());
+    js(
+        &mut w,
+        "var get = gl.getParameter, key = gl.COLOR_CLEAR_VALUE, dims = gl.MAX_VIEWPORT_DIMS, mask = gl.COLOR_WRITEMASK, F = Float32Array, I = Int32Array, a, b, m;",
+    );
+    js(&mut w, "spy(); a = Ap(get, gl, [key]); b = Ap(get, gl, [dims]); m = Ap(get, gl, [mask]); ''");
+    check(
+        &mut w,
+        "let o = ''; for (let i = 0; i < seen.length; i++) o += seen[i] + ' '; eq(o, ''); assert(a instanceof F && b instanceof I && m.length === 4);",
+    );
+}

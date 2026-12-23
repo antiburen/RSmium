@@ -543,7 +543,7 @@ fn relative_units() {
 fn font_size_keywords_and_monospace() {
     assert_eq!(computed("font-size: medium", "font-size"), "16px");
     assert_eq!(computed("font-size: xx-large", "font-size"), "32px");
-    assert_eq!(computed("font-size: small", "font-size"), "14.2222px");
+    assert_eq!(computed("font-size: small", "font-size"), "13px");
     assert_eq!(computed("font-size: larger", "font-size"), "19.2px");
     assert_eq!(computed("font-size: smaller", "font-size"), "13.3333px");
     assert_eq!(computed("font-weight: bolder", "font-weight"), "700");

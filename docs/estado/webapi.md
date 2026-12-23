@@ -269,12 +269,16 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
   todos los del conjunto `editing` de web-platform-tests. `undo` y `redo` deshacen en los `contenteditable` lo que hizo
   el usuario o `execCommand`, no lo que un script cambió en el DOM ni lo escrito con `execCommand` en un campo de texto.
   No está `paste` (devuelve `false`). Como en Chrome, no existen `heading`, `increaseFontSize`, `decreaseFontSize`,
-  `insertBrOnReturn`, `insertButton` y demás controles.
+  `insertBrOnReturn`, `insertButton` y demás controles. Al borrar e insertar, los espacios seguidos se escriben
+  alternados con espacios de no separación para que se sigan viendo; quedan casos sin igualar cuando van repartidos
+  entre varios elementos o al juntar bloques.
 - Los scripts internos (`editing.js`, portapapeles, `DataTransfer`, almacenamiento, bloqueos) no llaman a nada que la
   página pueda cambiar: toman las funciones de fábrica al crear la ventana, y las órdenes de edición corren en un realm
   propio. Las listas internas y las animaciones (también las de sombras cerradas) no pasan por los iteradores, `Set` ni
-  `WeakMap` de la página, y los eventos de confianza que piden los scripts solo van a sus propios objetos. `streams.js` y
-  `animations.js` aún buscan otros métodos al usarlos: se pueden interceptar, sin dar datos que la página no tenga.
+  `WeakMap` de la página, y los eventos de confianza que piden los scripts solo van a sus propios objetos. `streams.js`
+  aún busca otros métodos al usarlos: se pueden interceptar, sin dar datos que la página no tenga. Cada script interno
+  está en `pruebas/guiones.txt` con su prueba de trampas o el motivo de no tenerla, y `cargo x comprobar` lo exige; las
+  ventanas de los marcos aún no tienen prueba.
 - Escribir en `contenteditable` y `designMode` (también `plaintext-only`): texto, Intro, Mayús+Intro, borrar (con Ctrl,
   la palabra), deshacer y rehacer, Ctrl+B/I/U, composición con IME y pegar y cortar (el HTML pegado se limpia de lo que
   se ejecuta), con `beforeinput`/`input`, `inputType` y `getTargetRanges()` como Chrome. La selección de `getSelection()`

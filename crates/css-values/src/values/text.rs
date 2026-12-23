@@ -235,19 +235,35 @@ impl CssValue for LineHeight {
     }
 }
 
+/// Los px de las palabras de `font-size`, como Chrome: con los tamanos de fabrica (16, y 13 de ancho
+/// fijo) son los de su tabla, no un multiplo; con otros, el multiplo.
+fn keyword_size(at: usize, base: f32) -> f32 {
+    const DEFAULT: [f32; 8] = [9.0, 10.0, 13.0, 16.0, 18.0, 24.0, 32.0, 48.0];
+    const MONOSPACE: [f32; 8] = [9.0, 10.0, 12.0, 13.0, 16.0, 20.0, 26.0, 39.0];
+    const FACTORS: [f32; 8] = [0.6, 0.75, 8.0 / 9.0, 1.0, 1.2, 1.5, 2.0, 3.0];
+    if base == 16.0 {
+        DEFAULT[at]
+    } else if base == 13.0 {
+        MONOSPACE[at]
+    } else {
+        base * FACTORS[at]
+    }
+}
+
 /// `font-size`: se resuelve siempre a px, respecto a la fuente del padre.
 pub(crate) fn font_size(p: &mut Parser, cx: &Ctx) -> Option<Length> {
     let k = p.attempt(|p| {
         let k = lower(p.ident()?);
-        let factor = match &*k {
-            "xx-small" => 0.6,
-            "x-small" => 0.75,
-            "small" => 8.0 / 9.0,
-            "medium" => 1.0,
-            "large" => 1.2,
-            "x-large" => 1.5,
-            "xx-large" => 2.0,
-            "xxx-large" | "-webkit-xxx-large" => 3.0,
+        // Lugar de la palabra en la escala.
+        let at = match &*k {
+            "xx-small" => 0,
+            "x-small" => 1,
+            "small" => 2,
+            "medium" => 3,
+            "large" => 4,
+            "x-large" => 5,
+            "xx-large" => 6,
+            "xxx-large" | "-webkit-xxx-large" => 7,
             "larger" => return Some(cx.depend().map_or(16.0, |e| e.parent_font.font_size.0) * 1.2),
             "smaller" => {
                 return Some(cx.depend().map_or(16.0, |e| e.parent_font.font_size.0) / 1.2);
@@ -255,7 +271,7 @@ pub(crate) fn font_size(p: &mut Parser, cx: &Ctx) -> Option<Length> {
             _ => return None,
         };
         let base = cx.depend().map_or(16.0, |e| if e.monospace { e.device.default_monospace_size } else { e.device.default_font_size });
-        Some(base * factor)
+        Some(keyword_size(at, base))
     });
     if let Some(v) = k {
         return Some(Length(v));

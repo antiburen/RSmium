@@ -717,7 +717,7 @@ pub(crate) fn install(rt: &mut Runtime) -> Result<(), rsm_js::JsError> {
         "(() => { const A = Array.prototype, d = (o, k, v) => Object.defineProperty(o, k, { value: v, writable: true, configurable: true, enumerable: typeof k === 'string' });\
          const p = DOMTokenList.prototype; d(p, 'forEach', A.forEach); d(p, 'entries', A.entries); d(p, 'keys', A.keys); d(p, 'values', A.values); d(p, Symbol.iterator, A.values);\
          d(NamedNodeMap.prototype, Symbol.iterator, A.values); })()",
-        "atributos",
+        "rsm:atributos",
     )?;
     Ok(())
 }

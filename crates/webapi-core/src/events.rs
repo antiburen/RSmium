@@ -622,29 +622,16 @@ fn event_path(cx: &Cx, rt: &mut Runtime, target: Tgt, target_val: Value, ty: &st
             let main = anc.last().copied().unwrap_or(n) == d.root() || n == d.root();
             (anc, main)
         };
+        // Todos con su envoltorio: `composedPath()` los ensena, tengan oyentes o no, y un oyente puede
+        // anadirse a uno de mas arriba durante el despacho.
         for a in ancestors {
-            let v = node_value_if_needed(cx, rt, a, ty)?;
-            path.push((Tgt::Node(a), v));
+            path.push((Tgt::Node(a), cx.wrap(rt, a)?));
         }
         if reaches_main && ty != "load" {
             path.push((Tgt::Window, rt.global_object()));
         }
     }
     Ok(path)
-}
-
-/// Envoltorio si el nodo puede tener oyentes (o un atributo `on*` para el tipo).
-fn node_value_if_needed(cx: &Cx, rt: &mut Runtime, n: NodeId, ty: &str) -> Res<Value> {
-    if let Some(w) = cx.existing_wrapper(rt, n) {
-        return Ok(w);
-    }
-    let has_attr = {
-        let d = cx.doc();
-        d.element(n).is_some_and(|e| {
-            e.attributes.iter().any(|a| a.namespace.is_none() && a.name.as_str().strip_prefix("on").is_some_and(|x| x.eq_ignore_ascii_case(ty)))
-        })
-    };
-    if has_attr { cx.wrap(rt, n) } else { Ok(Value::UNDEFINED) }
 }
 
 thread_local! {

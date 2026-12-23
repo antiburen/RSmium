@@ -700,7 +700,8 @@ fn finish_request(cx: &Cx, rt: &mut Runtime, req: RequestData, headers: HeadersD
     let sc = cx.c().get("AbortController");
     let ctor = rt.class_constructor(sc);
     let ac = rt.construct_object(ctor, &[]).map_err(|e| cx.jerr(e))?;
-    let own = get(cx, rt, ac, "signal")?;
+    // De su hueco: el lector del prototipo puede ser el de la pagina.
+    let own = cx.slot_get(rt, ac, "signal")?;
     if signal.is_object() {
         if crate::eventloop::signal_aborted(cx, rt, signal) {
             let r = cx.slot_get(rt, signal, "reason")?;

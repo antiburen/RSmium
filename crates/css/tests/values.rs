@@ -349,6 +349,13 @@ fn fonts() {
         ("font-size: 1.5em", "font-size", "24px"),
         ("font-size: calc(1em + 4px)", "font-size", "20px"),
         ("font-size: -1px", "font-size", "16px"),
+        // Las palabras, como la tabla de Chrome con 16 px (y 13 en las de ancho fijo).
+        ("font-size: xx-small", "font-size", "9px"),
+        ("font-size: x-small", "font-size", "10px"),
+        ("font-size: small", "font-size", "13px"),
+        ("font-size: large", "font-size", "18px"),
+        ("font-size: xxx-large", "font-size", "48px"),
+        ("font-family: monospace; font-size: small", "font-size", "12px"),
         ("font-weight: bold", "font-weight", "700"),
         ("font-weight: 350", "font-weight", "350"),
         ("font-weight: 0", "font-weight", "400"),

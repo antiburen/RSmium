@@ -48,7 +48,7 @@ fn traps() -> String {
 /// pagina despues de poner los chivatos lo guardo antes.
 const PAGE: &str = r#"
 var log = '', want = 0;
-const P_ = Promise.prototype.then, setTitle = gopd(Document.prototype, 'title').set, later = setTimeout.bind(window), path = location.pathname.slice(1);
+const P_ = Promise.prototype.then, setTitle = gopd(Document.prototype, 'title').set, later = setTimeout.bind(window), path = location.pathname.slice(1), text = Response.prototype.text;
 const then = (p, f) => { on = false; Ap(P_, p, [f]); on = true; };
 function report() {
   on = false;
@@ -90,7 +90,7 @@ const RUN = {
     then(caches.open('a'), c => {
       step('o');
       then(c.put(at, new Response('x')), () => {
-        then(c.match(at), r => { step('m'); then(r.text(), () => step('t')); });
+        then(c.match(at), r => { step('m'); then(Ap(text, r, []), () => step('t')); });
         then(c.matchAll(), () => step('a'));
         then(c.keys(), () => step('k'));
         then(caches.match(at), () => {
