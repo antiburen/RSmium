@@ -28,7 +28,7 @@
 
 use rsm_dom::{Document, NodeData, NodeId};
 use rsm_js::{RealmId, Runtime, Value};
-use rsm_webapi_core::blank::{Child, adopt, children, close, forward, in_realm, is_blank_frame, is_retired, kid, kid_nodes, up};
+use rsm_webapi_core::blank::{Child, adopt, children, close, forward, frame_sandbox, in_realm, is_blank_frame, is_retired, kid, kid_nodes, renew_sandbox, up};
 use rsm_webapi_core::cx::{Cx, DocSlot, Res};
 use rsm_webapi_core::global::Install;
 use rsm_webapi_host::csp::Policy;
@@ -59,7 +59,7 @@ fn shows_blank(cx: &Cx, n: NodeId) -> bool {
     if cx.page.borrow().sandboxed_origin {
         return false;
     }
-    if e.attr("sandbox").is_some_and(|s| !s.split_ascii_whitespace().any(|t| t.eq_ignore_ascii_case("allow-same-origin"))) {
+    if frame_sandbox(cx, n).is_some_and(|s| !s.split_ascii_whitespace().any(|t| t.eq_ignore_ascii_case("allow-same-origin"))) {
         return false;
     }
     let src = e.attr("src").map(str::trim);
@@ -137,7 +137,8 @@ pub fn child(cx: &Cx, rt: &mut Runtime, n: NodeId) -> Res<Option<Child>> {
     let doc = DocSlot::Owned(Box::new(rsm_html::parse_document("", rsm_html::ParserOptions { scripting: true, ..Default::default() })));
     let me: Rc<RefCell<Weak<Cx>>> = Rc::default();
     let document = NEXT_DOCUMENT.fetch_add(1, Ordering::Relaxed);
-    let sandbox = sandbox_of(cx.doc().element(n).and_then(|e| e.attr("sandbox")));
+    let attribute = frame_sandbox(cx, n);
+    let sandbox = sandbox_of(attribute.as_deref());
     let host = Box::new(BlankHost { up: cx.me.borrow().clone(), me: me.clone(), realm, document, viewed: false });
     let terminate = cx.hp().terminate;
     // Su `import()` lo atiende el documento de verdad que la contiene.
@@ -168,7 +169,7 @@ pub fn child(cx: &Cx, rt: &mut Runtime, n: NodeId) -> Res<Option<Child>> {
         p.scripts.policies = cx.page.borrow().scripts.policies.clone();
         // Aislado sin `allow-scripts`: en el no corre nada, tampoco lo que le escriban o inserten
         // desde fuera. Queda asi aunque despues cambie el atributo.
-        if cx.doc().element(n).and_then(|e| e.attr("sandbox")).is_some_and(|s| !s.split_ascii_whitespace().any(|t| t.eq_ignore_ascii_case("allow-scripts"))) {
+        if attribute.is_some_and(|s| !s.split_ascii_whitespace().any(|t| t.eq_ignore_ascii_case("allow-scripts"))) {
             p.scripts.policies.extend(rsm_webapi_core::CspPolicy::parse_list("script-src 'none'"));
         }
     }
@@ -224,11 +225,11 @@ pub fn prepare_paint(cx: &Cx) {
     }
 }
 
-/// El marco `n` termino de cargar: si ya no muestra su documento inicial, la ventana en blanco se
-/// retira.
+/// El marco `n` termino de cargar (`again`: no es la primera vez): si ya no muestra su documento
+/// inicial, o el que carga se rige por otro `sandbox`, la ventana en blanco se retira.
 #[doc(hidden)] // para rsm-webapi
-pub fn loaded(cx: &Cx, rt: &mut Runtime, n: NodeId) {
-    if kid(cx, n).is_some() && !shows_blank(cx, n) {
+pub fn loaded(cx: &Cx, rt: &mut Runtime, n: NodeId, again: bool) {
+    if renew_sandbox(cx, n, again) || kid(cx, n).is_some() && !shows_blank(cx, n) {
         close(cx, rt, n);
     }
 }

@@ -987,7 +987,8 @@ impl Doc {
             None if disposition == Disposition::CurrentTab => host.navigate_frame(Some(w::WindowRef::Child(crate::frames::key(frame))), "", req),
             None => host.navigate(req),
             Some(t) => {
-                if t == "_self" && disposition == Disposition::CurrentTab {
+                // `_top` es esta pagina si es la pestana.
+                if (t == "_self" || t == "_top" && !self.view.env.subframe) && disposition == Disposition::CurrentTab {
                     self.fire_before_unload(None);
                 }
                 self.go(host, Some(t), req);

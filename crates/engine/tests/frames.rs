@@ -2029,3 +2029,134 @@ fn links_of_a_nested_blank_frame_resolve_from_their_place() {
         assert_eq!(got, expected, "{target}");
     }
 }
+
+/// Carga lo que el motor haya pedido desde la ultima vez.
+fn load_asked(t: &mut Test) {
+    for k in std::mem::take(&mut t.host.frame_loads).into_iter().map(|f| f.0) {
+        t.page.frame_loaded(&mut t.host, k);
+    }
+    t.settle();
+}
+
+/// `make(sandbox)` pone un marco; `runs(f)`, si un guion insertado en su documento corre.
+const SANDBOXING: &str = "var make = sb => { const f = document.createElement('iframe'); if (sb !== null) f.setAttribute('sandbox', sb); document.body.appendChild(f); return f; };
+    var runs = f => { const d = f.contentDocument; if (!d) return 'sin acceso'; window.ran = false; const s = d.createElement('script'); s.textContent = 'parent.ran = true'; d.body.appendChild(s); return window.ran; }; 0";
+
+/// Como en Chrome, al documento inicial lo rige el `sandbox` que habia al insertar el marco, se
+/// cambie el atributo antes o despues de mirarlo.
+#[test]
+fn a_blank_frame_keeps_the_sandbox_it_was_inserted_with() {
+    let mut t = Test::scripted();
+    open_with_frames(&mut t, "<!DOCTYPE html><body><iframe id=parsed sandbox='allow-same-origin'></iframe><script></script>");
+    t.js(SANDBOXING);
+    for (code, expected) in [
+        ("const f = make('allow-same-origin'); f.removeAttribute('sandbox'); runs(f)", "false"),
+        ("const f = make(''); f.removeAttribute('sandbox'); runs(f)", "sin acceso"),
+        ("const f = make(null); f.setAttribute('sandbox', ''); runs(f)", "true"),
+        ("const f = make(null); runs(f); f.setAttribute('sandbox', ''); runs(f)", "true"),
+        ("const f = make('allow-same-origin'); f.sandbox.add('allow-scripts'); runs(f)", "false"),
+        ("const f = make('allow-same-origin'); f.getAttributeNode('sandbox').value = 'allow-same-origin allow-scripts'; runs(f)", "false"),
+        ("const f = make('allow-same-origin'); f.toggleAttribute('sandbox'); runs(f)", "false"),
+        // Vuelto a insertar o movido (que lo vuelve a cargar), el de ahora.
+        ("const f = make(null); runs(f); f.setAttribute('sandbox', ''); f.remove(); document.body.appendChild(f); runs(f)", "sin acceso"),
+        ("const f = make(''); f.setAttribute('sandbox', 'allow-same-origin allow-scripts'); f.remove(); document.body.appendChild(f); runs(f)", "true"),
+        (
+            "const f = make(null); runs(f); f.setAttribute('sandbox', 'allow-same-origin'); document.body.insertBefore(f, document.body.firstChild); runs(f)",
+            "false",
+        ),
+        // `moveBefore` no lo vuelve a cargar.
+        ("const f = make(null); runs(f); f.setAttribute('sandbox', ''); document.body.moveBefore(f, document.body.firstChild); runs(f)", "true"),
+        ("const f = document.getElementById('parsed'); f.removeAttribute('sandbox'); runs(f)", "false"),
+    ] {
+        assert_eq!(t.js(&format!("{{ {code} }}")), expected, "{code}");
+    }
+}
+
+/// Ese `sandbox` vale tambien para sus formularios y sus ventanas.
+#[test]
+fn what_a_blank_frame_may_send_does_not_follow_the_attribute() {
+    let mut t = Test::scripted();
+    open_with_frames(&mut t, "<!DOCTYPE html><body><script></script>");
+    t.js(SANDBOXING);
+    let form = "const d = f.contentDocument; d.body.innerHTML = '<form action=\"https://example.test/s\"></form>'; d.forms[0].submit()";
+    let open = "const w = f.contentWindow.open('https://example.test/w'); String(w === null)";
+    t.js(&format!("{{ const f = make('allow-same-origin'); f.removeAttribute('sandbox'); {form}; 0 }}"));
+    assert_eq!(asked(&mut t), [""; 0]);
+    assert_eq!(
+        t.js(&format!(
+            "{{ const f = make('allow-same-origin'); f.setAttribute('sandbox', 'allow-same-origin allow-popups allow-popups-to-escape-sandbox'); {open} }}"
+        )),
+        "true"
+    );
+    assert_eq!(opened(&mut t), []);
+    // Y al reves: lo que se le quita despues lo conserva.
+    t.js(&format!("{{ const f = make('allow-same-origin allow-forms'); f.setAttribute('sandbox', 'allow-same-origin'); {form}; 0 }}"));
+    assert_eq!(asked(&mut t).len(), 1);
+}
+
+/// Un documento nuevo (`src`, `srcdoc`) toma el `sandbox` de entonces; mientras no llega, sigue el
+/// de antes. Una URL `javascript:` corre en el que hay.
+#[test]
+fn a_blank_frame_that_loads_again_takes_the_sandbox_of_that_moment() {
+    let mut t = Test::scripted();
+    open_with_frames(&mut t, "<!DOCTYPE html><body><script></script>");
+    t.js(SANDBOXING);
+    // Con la primera carga ya hecha.
+    t.js("var a = make(null), b = make('allow-same-origin'), c = make(null), was = [a, b, c].map(f => f.contentDocument); 0");
+    load_asked(&mut t);
+    t.js("a.setAttribute('sandbox', 'allow-same-origin'); a.src = 'about:blank'; b.removeAttribute('sandbox'); b.src = 'about:blank'; \
+          c.setAttribute('sandbox', 'allow-same-origin'); c.src = 'javascript:void 0'; 0");
+    assert_eq!(t.js("[a, b, c].map((f, i) => f.contentDocument === was[i]) + ' ' + [a, b, c].map(runs)"), "true,true,true true,false,true");
+    load_asked(&mut t);
+    assert_eq!(t.js("[a, b, c].map((f, i) => f.contentDocument === was[i]) + ' ' + [a, b, c].map(runs)"), "false,false,true false,true,true");
+    // Tambien cuando lo pide `location`, que no toca el elemento.
+    t.js("var g = make(null); 0");
+    let key = t.host.frame_loads[0].0;
+    load_asked(&mut t);
+    t.js("var old = g.contentDocument; g.setAttribute('sandbox', 'allow-same-origin'); g.contentWindow.location.reload(); 0");
+    assert_eq!(t.js("String(g.contentDocument === old) + runs(g)"), "truetrue");
+    t.page.frame_loaded(&mut t.host, key);
+    t.settle();
+    assert_eq!(t.js("String(g.contentDocument === old) + runs(g)"), "falsefalse");
+    // Antes de la primera: pedir otro documento cuenta, cambiar solo el atributo no.
+    t.js("var d = make(null), e = make(null); d.contentDocument; e.contentDocument; d.setAttribute('sandbox', 'allow-same-origin'); d.src = 'about:blank'; \
+          e.setAttribute('sandbox', 'allow-same-origin'); 0");
+    load_asked(&mut t);
+    assert_eq!(t.js("[runs(d), runs(e)].join()"), "false,true");
+}
+
+/// Los oyentes de `beforeunload` que dispara una navegacion pedida desde un marco en blanco no
+/// pueden navegar, ni por la pagina ni por el marco.
+#[test]
+fn a_beforeunload_listener_cannot_navigate_when_a_blank_frame_leaves_the_page() {
+    for (target, to) in [("_parent", "page"), ("_top", "_top")] {
+        let mut t = linking("", LINK);
+        t.js(&format!(
+            "var times = 0; d.getElementById('l').target = '{target}'; const other = d.createElement('a'); other.href = 'https://example.test/b'; d.body.appendChild(other); \
+             onbeforeunload = () => {{ times++; location.href = 'https://example.test/c'; other.click(); window.open('https://example.test/d'); history.back() }}; 0"
+        ));
+        t.click(10, 10);
+        assert_eq!(asked(&mut t), [format!("{to} https://example.test/a GET CurrentTab gesto opener")]);
+        assert_eq!(t.js("times"), "1", "{target}");
+        assert_eq!(opened(&mut t), [], "{target}");
+    }
+}
+
+/// Lo que deciden las URL `javascript:` (si corren y a que ventana llegan) sale del mismo
+/// `sandbox`, no del atributo de ahora.
+#[test]
+fn javascript_urls_of_a_blank_frame_follow_its_document_not_the_attribute() {
+    let mut t = Test::scripted();
+    open_with_frames(&mut t, "<!DOCTYPE html><body><script></script>");
+    t.js(SANDBOXING);
+    t.js("var ran = [], a = make('allow-same-origin allow-scripts'), b = make('allow-same-origin'); a.contentDocument; b.contentDocument; \
+          a.setAttribute('sandbox', 'allow-same-origin'); b.setAttribute('sandbox', 'allow-same-origin allow-scripts'); \
+          a.src = 'javascript:parent.ran.push(1);void 0'; b.src = 'javascript:parent.ran.push(2);void 0'; 0");
+    load_asked(&mut t);
+    assert_eq!(t.js("ran.join()"), "1");
+    // Sin `allow-top-navigation` al insertarlo, no llega a la pagina aunque luego se le quite todo.
+    t.js("var c = make('allow-same-origin allow-scripts'); c.contentDocument; c.removeAttribute('sandbox'); \
+          const s = c.contentDocument.createElement('script'); s.textContent = \"window.open('javascript:window.top.ran.push(3);void 0', '_top')\"; c.contentDocument.body.appendChild(s); 0");
+    load_asked(&mut t);
+    assert_eq!(t.js("ran.join()"), "1");
+}

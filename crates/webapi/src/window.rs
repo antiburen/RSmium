@@ -1212,11 +1212,9 @@ impl Window {
     /// dispara `load` o `error` y resuelve `img.decode()`.
     pub fn element_loaded(&mut self, node: NodeId, ok: bool) {
         // Un marco que ya cargo una vez no vuelve a mostrar su documento inicial.
-        if self.cx.doc().element(node).is_some_and(rsm_webapi_core::frames::hosts_frame) {
-            self.cx.page.borrow_mut().frame.loaded.insert(node);
-        }
+        let again = self.cx.doc().element(node).is_some_and(rsm_webapi_core::frames::hosts_frame) && !self.cx.page.borrow_mut().frame.loaded.insert(node);
         self.run(move |cx, rt| {
-            rsm_webapi_frames::blank::loaded(cx, rt, node);
+            rsm_webapi_frames::blank::loaded(cx, rt, node, again);
             crate::eventloop::settle_decodes(cx, rt, node, ok);
             if ok
                 && let Ok(element) = cx.wrap(rt, node)

@@ -1247,7 +1247,7 @@ fn submit_form(cx: &Cx, rt: &mut Runtime, form: NodeId, submitter: Option<NodeId
 /// lo contiene.
 fn sandboxed(cx: &Cx) -> bool {
     let Some((p, n)) = crate::blank::up(cx) else { return cx.page.borrow().sandboxed_forms };
-    let attr = p.doc().element(n).and_then(|e| e.attr("sandbox")).map(str::to_string);
+    let attr = crate::blank::frame_sandbox(&p, n);
     attr.is_some_and(|s| !s.split_ascii_whitespace().any(|t| t.eq_ignore_ascii_case("allow-forms"))) || sandboxed(&p)
 }
 

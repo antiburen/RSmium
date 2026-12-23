@@ -315,6 +315,7 @@ blank: fn close(cx: &Cx, rt: &mut Runtime, n: NodeId)
 blank: fn descendants(cx: &Cx) -> Vec<Child>
 blank: fn forward(cx: &Cx, id: RequestId, child: Child)
 blank: fn forwarded(cx: &Cx, id: RequestId, end: bool) -> Option<Child>
+blank: fn frame_sandbox(cx: &Cx, n: NodeId) -> Option<String>
 blank: fn in_realm<R>(rt: &mut Runtime, realm: RealmId, f: impl FnOnce(&mut Runtime) -> R) -> R
 blank: fn is_blank_frame(cx: &Cx) -> bool
 blank: fn is_retired(cx: &Cx) -> bool
@@ -322,6 +323,7 @@ blank: fn kid(cx: &Cx, n: NodeId) -> Option<Child>
 blank: fn kid_nodes(cx: &Cx) -> Vec<NodeId>
 blank: fn note_javascript(cx: &Cx, n: NodeId, url: &str) -> bool
 blank: fn owner_of(cx: &Cx, rt: &Runtime, this: Value) -> Option<(Rc<Cx>, RealmId)>
+blank: fn renew_sandbox(cx: &Cx, n: NodeId, again: bool) -> bool
 blank: fn resource(cx: &Cx, n: NodeId) -> Option<ImageState>
 blank: fn sandbox(cx: &Cx) -> BlankSandbox
 blank: fn set_resource(cx: &Cx, n: NodeId, state: ImageState)
