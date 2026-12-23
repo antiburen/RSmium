@@ -232,3 +232,29 @@ fn hojas_construidas_y_adoptadas() {
     );
     assert_eq!(js(&mut w, "String(done)"), "true");
 }
+
+#[test]
+fn un_nodo_no_cabe_dentro_de_su_propia_sombra_ni_de_su_plantilla() {
+    let (mut w, _) = window_with("<!DOCTYPE html><html><body><section id=s><div id=h><p id=c>c</p></div></section></body></html>", Default::default());
+    check(
+        &mut w,
+        r#"
+        const s = document.getElementById('s'), h = document.getElementById('h'), c = document.getElementById('c');
+        const root = h.attachShadow({ mode: 'open' }), inner = root.appendChild(document.createElement('div'));
+        const t = document.createElement('template'), deep = t.content.appendChild(document.createElement('template'));
+        const wrap = document.createElement('div'), t2 = wrap.appendChild(document.createElement('template'));
+        const range = document.createRange(); range.selectNodeContents(inner);
+        const tries = [() => root.appendChild(h), () => inner.appendChild(h), () => inner.append(s), () => inner.insertBefore(s, null),
+          () => root.replaceChildren(s), () => range.insertNode(h), () => t.content.appendChild(t), () => deep.content.appendChild(t),
+          () => t2.content.appendChild(wrap), () => inner.appendChild(document.body)];
+        const got = tries.map(f => { try { f(); return 'dentro'; } catch (e) { return e.name; } });
+        eq(got.join(), Array(tries.length).fill('HierarchyRequestError').join());
+        eq(s.parentNode, document.body);
+        // Lo que no hace un ciclo si entra: al contenido de otra plantilla y a la sombra de otro.
+        deep.content.appendChild(document.createElement('template'));
+        t.content.appendChild(wrap);
+        inner.appendChild(c);
+        eq(c.parentNode, inner);
+        "#,
+    );
+}

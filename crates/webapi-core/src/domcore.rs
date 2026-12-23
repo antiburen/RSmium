@@ -112,10 +112,10 @@ pub(crate) fn check_pre_insert_in(
     if !matches!(pdata, NodeData::Document | NodeData::DocumentFragment | NodeData::Element(_)) {
         return Some((H, "The parent cannot have children."));
     }
-    if is_inclusive_ancestor(d, node, parent) {
+    // Tambien a traves de las sombras y los contenidos de plantilla.
+    if d.holds(node, parent) {
         return Some((H, "The new child element contains the parent."));
     }
-    // El contenido de una plantilla tampoco puede contener a la propia plantilla.
     if let Some(c) = child
         && parent_of_checked(d, c) != Some(parent)
     {

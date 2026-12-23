@@ -455,3 +455,37 @@ fn wheel_legacy_delta_and_mousewheel() {
     assert_eq!(t.js(made), "100,-40,100,true");
     assert_eq!(t.logs().len(), 3);
 }
+
+/// Texto cuyo tramo de derecha a izquierda no tiene ningun glifo: solo controles de direccion.
+#[test]
+fn bidi_controls_without_glyphs_are_laid_out() {
+    for text in [
+        "&#x202e;",
+        "a&#x202e;<b>&#x202c;</b>b",
+        "&#x2067;&#x2069;",
+        "<bdo dir=rtl>&#x202e;</bdo>x",
+        "<span dir=rtl>&#x200f;</span> <i>&#x202e;</i>",
+        "&#x202e;&#x200b;",
+    ] {
+        for style in ["", "width:0", "white-space:pre-wrap", "direction:rtl", "text-align:justify"] {
+            let mut t = Test::scripted();
+            t.load(&format!("<!DOCTYPE html><p id=p style='{style}'>{text}</p><p id=q>fin</p>")).paint();
+            assert_eq!(t.js("document.getElementById('q').textContent"), "fin", "{text} {style}");
+        }
+    }
+}
+
+/// Un campo mas pequeno que el cursor se puede enfocar y escribir.
+#[test]
+fn a_field_smaller_than_its_caret_takes_text() {
+    for tag in ["input", "textarea"] {
+        for size in ["width:0;height:0", "width:.5px;height:1px", "width:1px;height:3px;line-height:20px"] {
+            let mut t = Test::scripted();
+            t.load(&format!("<!DOCTYPE html><{tag} id=f style='{size};padding:0;border:0'></{tag}>")).paint();
+            t.js("document.getElementById('f').focus()");
+            t.text("hola").key(Key::Left).key_with(Key::Home, Modifiers { ctrl: true, ..Modifiers::default() }).text("y ").key(Key::End);
+            t.paint();
+            assert_eq!(t.js("document.getElementById('f').value"), "y hola", "{tag} {size}");
+        }
+    }
+}

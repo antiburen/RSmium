@@ -151,6 +151,45 @@ impl Document {
         Descendants { doc: self, top: id, next: self.get(id).and_then(|n| n.first_child) }
     }
 
+    /// Si `a` es `n` o lo contiene, contando de quien cuelga cada raiz de sombra y cada contenido de
+    /// `<template>` (el "host-including inclusive ancestor" de DOM): meter `a` dentro de `n` haria
+    /// un ciclo, que ningun recorrido terminaria.
+    pub fn holds(&self, a: NodeId, n: NodeId) -> bool {
+        let mut cur = n;
+        let top = loop {
+            if cur == a {
+                return true;
+            }
+            let mut top = cur;
+            for x in self.ancestors(cur) {
+                if x == a {
+                    return true;
+                }
+                top = x;
+            }
+            match self.shadow_host(top) {
+                Some(h) => cur = h,
+                None => break top,
+            }
+        };
+        if !matches!(self.get(top).map(|n| &n.data), Some(NodeData::DocumentFragment)) {
+            return false;
+        }
+        // Puede ser el contenido de una plantilla, que no sabe cual: se busca bajo `a`.
+        let mut stack = vec![a];
+        while let Some(x) = stack.pop() {
+            if let Some(c) = self.element(x).and_then(|e| e.template_contents) {
+                if c == top {
+                    return true;
+                }
+                stack.push(c);
+            }
+            stack.extend(self.children(x));
+            stack.extend(self.shadow_root(x));
+        }
+        false
+    }
+
     /// Conectado al documento, atravesando los limites de sombra.
     pub fn is_connected(&self, id: NodeId) -> bool {
         if self.shadows.is_empty() {

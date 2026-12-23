@@ -171,10 +171,11 @@ impl Field {
         let c = self.text.caret(self.shown(at));
         let (mut x, mut y) = self.scroll;
         if self.multiline {
-            y = y.clamp((c.1 + self.text.line_height - self.content.h).max(0.0), c.1.max(0.0));
+            // Sin `clamp`: en una caja mas baja que una linea el minimo pasa del maximo, y manda este.
+            y = y.max(c.1 + self.text.line_height - self.content.h).max(0.0).min(c.1.max(0.0));
             y = y.min((self.text.height() - self.content.h).max(0.0));
         } else {
-            x = x.clamp((c.0 + 1.0 - self.content.w).max(0.0), c.0.max(0.0));
+            x = x.max(c.0 + 1.0 - self.content.w).max(0.0).min(c.0.max(0.0));
             x = x.min((self.text.width() + 1.0 - self.content.w).max(0.0));
         }
         (x, y)
