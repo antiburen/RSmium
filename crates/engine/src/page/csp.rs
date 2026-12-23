@@ -30,7 +30,8 @@ fn directive(what: &Fetch, dest: Option<Destination>) -> Option<(&'static str, &
             Destination::Worker => Some(("worker-src", rsm_webapi::CSP_WORKER)),
             Destination::Empty => Some(("connect-src", rsm_webapi::CSP_CONNECT)),
         },
-        Fetch::Script(..) | Fetch::Sprite(_) => None,
+        // La del documento en blanco ya la juzgo la ventana con las suyas.
+        Fetch::Script(..) | Fetch::Sprite(_) | Fetch::Blank(..) => None,
     }
 }
 

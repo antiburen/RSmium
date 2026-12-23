@@ -25,8 +25,9 @@ impl Doc {
     /// Recursos de los que depende que la carga se de por terminada.
     pub(crate) fn busy(&self) -> bool {
         // Como en Chrome, ni un `fetch` de la pagina (una espera larga, por ejemplo), ni una precarga
-        // (`rel=preload`: quien la use pide lo suyo), ni el icono retrasan `load`.
-        let waiting = |f: &Fetch| !matches!(f, Fetch::Script(_, false, _) | Fetch::Preload(_) | Fetch::Icon);
+        // (`rel=preload`: quien la use pide lo suyo), ni el icono, ni lo que pide el documento en blanco de
+        // un marco (que ya esta cargado) retrasan `load`.
+        let waiting = |f: &Fetch| !matches!(f, Fetch::Script(_, false, _) | Fetch::Preload(_) | Fetch::Icon | Fetch::Blank(..));
         // Los `load` de imagenes y hojas que faltan por avisar van antes que el de la ventana.
         self.fetches.values().any(waiting)
             || self.queue.iter().any(|q| waiting(&q.1))

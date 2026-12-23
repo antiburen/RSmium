@@ -52,6 +52,8 @@ pub(crate) enum Outgoing {
 /// Lo que los scripts pidieron y aun no se ha atendido.
 #[derive(Default)]
 pub(crate) struct Queue {
+    /// Algun documento en blanco de un marco tiene recursos por pedir.
+    pub blank: bool,
     pub console: Vec<(ConsoleLevel, String, String, u32)>,
     pub console_dropped: u32,
     /// Con el worker que la pidio (0: el documento).
@@ -1471,6 +1473,9 @@ impl w::Host for Bridge {
         let policies = rsm_webapi::CspPolicy::parse_list(header);
         self.view((), |v, _| v.add_style_csp(doc, &policies));
         self.q.borrow_mut().csp.push(header.to_string());
+    }
+    fn blank_changed(&mut self) {
+        self.q.borrow_mut().blank = true;
     }
     fn resource_element_changed(&mut self, doc: &Document, node: NodeId) {
         if doc.element(node).is_some_and(|e| e.is_style()) {

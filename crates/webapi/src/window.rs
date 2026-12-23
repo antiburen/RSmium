@@ -5,7 +5,7 @@ use crate::cx::{Cx, DocSlot};
 use crate::editing::UserEdit;
 use crate::forms::ControlState;
 use crate::global::WindowOptions;
-use crate::host::{ClipboardData, ClipboardOutcome, Host};
+use crate::host::{BlankLoad, ClipboardData, ClipboardOutcome, Host};
 use rsm_dom::{Document, NodeId};
 use rsm_html::Parser;
 use rsm_js::{Runtime, Value};
@@ -1182,6 +1182,14 @@ impl Window {
             let _ = crate::extras::on_resize(cx, rt);
             let _ = crate::window_api::evaluate_media(cx, rt);
         });
+    }
+    /// Lo que piden los documentos en blanco de los marcos (ver [`Host::blank_changed`]).
+    pub fn blank_loads(&mut self) -> Vec<BlankLoad> {
+        self.run(|cx, rt| rsm_webapi_frames::loads::take(cx, rt)).unwrap_or_default()
+    }
+    /// Termino la peticion `id` de un documento en blanco; `natural`: el tamano de la imagen.
+    pub fn blank_done(&mut self, id: u32, ok: bool, natural: Option<(u32, u32)>) {
+        self.run(move |cx, rt| rsm_webapi_frames::loads::done(cx, rt, id, ok, natural));
     }
     /// Un elemento termino de cargar su recurso (`img`, `link`, `style`, `iframe`...):
     /// dispara `load` o `error` y resuelve `img.decode()`.

@@ -10,6 +10,9 @@ use crate::view::allowed;
 use rsm_css::MediaList;
 use rsm_url::Url;
 
+/// Lo que se guarda de una imagen de un documento en blanco para saber su tamano.
+const MAX_BLANK_HEAD: usize = 1 << 20;
+
 impl Doc {
     pub(crate) fn request(&self, url: &str, destination: Destination, cross_origin: Option<&str>, policy: Option<&str>) -> FetchRequest {
         let (mode, credentials) = match cross_origin.map(|c| trim(c).to_ascii_lowercase()) {
@@ -198,6 +201,16 @@ impl Doc {
         self.launch(host, req, what, csp);
     }
 
+    /// Lo que pide el documento en blanco de un marco, ya juzgado por su CSP: sale por el mismo
+    /// sitio y con los mismos topes que lo de la pagina.
+    pub(crate) fn blank_load(&mut self, host: &mut dyn Host, l: rsm_webapi::BlankLoad) {
+        self.counts.0 += 1;
+        let destination = if l.style { Destination::Style } else { Destination::Image };
+        let req = self.request(&l.url, destination, l.cors.as_deref(), l.referrer_policy.as_deref());
+        let lists = (!l.csp.is_empty()).then_some(l.csp);
+        self.launch(host, req, Fetch::Blank(l.id, l.style), lists);
+    }
+
     /// Pide un recurso ya juzgado por la CSP (sale con `csp`, sus listas).
     fn launch(&mut self, host: &mut dyn Host, req: FetchRequest, what: Fetch, csp: Option<CspLists>) {
         if self.asked.len() < 4096 {
@@ -241,7 +254,7 @@ impl Doc {
             Fetch::Font(_) => Some("css"),
             Fetch::Sprite(_) => Some("other"),
             Fetch::Preload(_) => Some("link"),
-            Fetch::Script(..) | Fetch::Icon => None,
+            Fetch::Script(..) | Fetch::Icon | Fetch::Blank(..) => None,
         };
         let url = req.url.clone();
         let id = match csp {
@@ -318,7 +331,7 @@ impl Doc {
         if !self.fetches.contains_key(&id) && self.preload_event(id, Some(head), None, None) {
             return;
         }
-        if !matches!(self.fetches.get(&id), Some(Fetch::Script(..))) {
+        if !matches!(self.fetches.get(&id), Some(Fetch::Script(..) | Fetch::Blank(..))) {
             let (status, opaque) = (head.status, head.opaque);
             self.js(move |w| w.resource_status(perf_key(id), status, opaque));
         }
@@ -335,7 +348,7 @@ impl Doc {
                 self.view.shared.images.borrow_mut().set_opaque(key, head.opaque);
                 self.buffers.insert(id, (head.clone(), Vec::new()));
             }
-            Some(Fetch::Sheet(_) | Fetch::Icon | Fetch::Sprite(_)) => {
+            Some(Fetch::Sheet(_) | Fetch::Icon | Fetch::Sprite(_) | Fetch::Blank(..)) => {
                 self.buffers.insert(id, (head.clone(), Vec::new()));
             }
             // Del cuerpo no se guarda nada: solo hace falta saber si la respuesta fue buena.
@@ -381,6 +394,13 @@ impl Doc {
                     self.image_changed(&key);
                 }
             }
+            // De la imagen solo hace falta la cabecera, para su tamano: no se pinta.
+            Some(Fetch::Blank(..)) => {
+                if let Some((_, b)) = self.buffers.get_mut(&id) {
+                    let room = MAX_BLANK_HEAD.saturating_sub(b.len());
+                    b.extend_from_slice(&data[..data.len().min(room)]);
+                }
+            }
             Some(Fetch::Preload(_)) => {}
             Some(Fetch::Font(i)) if !self.buffers.contains_key(&id) => self.view.fonts.receive(*i, data),
             Some(Fetch::Font(_)) => {}
@@ -394,7 +414,7 @@ impl Doc {
         }
         let Some(what) = self.fetches.remove(&id) else { return };
         self.counts.1 += 1;
-        if !matches!(what, Fetch::Script(..)) {
+        if !matches!(what, Fetch::Script(..) | Fetch::Blank(..)) {
             self.js(move |w| w.resource_finished(perf_key(id), ok));
         }
         let buffered = self.buffers.remove(&id);
@@ -466,6 +486,15 @@ impl Doc {
                 if let Some((_, bytes)) = buffered.filter(|_| ok) {
                     self.favicon(host, &bytes);
                 }
+            }
+            Fetch::Blank(load, style) => {
+                let answer = buffered.as_ref().filter(|_| ok);
+                let natural = answer.filter(|_| !style).and_then(|b| rsm_image::read_info(&b.1).ok()).map(|i| (i.width, i.height));
+                let ok = answer.is_some_and(|b| match style {
+                    true => b.0.mime() == "text/css",
+                    false => natural.is_some() || b.0.mime() == "image/svg+xml",
+                });
+                self.js(move |w| w.blank_done(load, ok, natural));
             }
             Fetch::Preload(n) => {
                 if self.dom.scripted() {

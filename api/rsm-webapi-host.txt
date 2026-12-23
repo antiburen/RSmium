@@ -367,6 +367,12 @@ history: struct SessionHistory
 host: AudioStream: fn closed(&self) -> bool
 host: AudioStream: fn position(&mut self) -> Option<f64>
 host: AudioStream: fn write(&mut self, samples: &[f32]) -> usize
+host: BlankLoad.cors: Option<String>
+host: BlankLoad.csp: Vec<Vec<String>>
+host: BlankLoad.id: u32
+host: BlankLoad.referrer_policy: Option<String>
+host: BlankLoad.style: bool
+host: BlankLoad.url: String
 host: BodyTiming.decoded_body_size: u64
 host: BodyTiming.encoded_body_size: u64
 host: BodyTiming.response_end: f64
@@ -480,6 +486,7 @@ host: Host: fn audio_position(&mut self, id: u32) -> Option<f64>
 host: Host: fn audio_stream(&mut self, id: u32) -> Option<Box<dyn AudioStream>>
 host: Host: fn audio_thread(&mut self) -> Option<fn()>
 host: Host: fn audio_write(&mut self, id: u32, samples: &[f32]) -> usize
+host: Host: fn blank_changed(&mut self)
 host: Host: fn box_sizes(&mut self, doc: &Document, node: NodeId) -> Option<BoxSizes>
 host: Host: fn cache_send(&mut self, ctx: u32, data: Vec<u8>)
 host: Host: fn can_play_type(&mut self, mime: &str) -> &'static str
@@ -838,6 +845,7 @@ host: enum WindowRef
 host: enum WindowState
 host: enum WsData
 host: enum WsNotice
+host: struct BlankLoad
 host: struct BodyTiming
 host: struct BoxSizes
 host: struct ClipboardData

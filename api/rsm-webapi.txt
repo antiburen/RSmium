@@ -5,6 +5,8 @@ Window:: fn add_csp_report_only(&mut self, header: &str)
 Window:: fn age_user_activation(&mut self, ago: std::time::Duration)
 Window:: fn before_unload(&mut self) -> bool
 Window:: fn before_unload_within(&mut self, budget: Duration) -> bool
+Window:: fn blank_done(&mut self, id: u32, ok: bool, natural: Option<(u32, u32)>)
+Window:: fn blank_loads(&mut self) -> Vec<BlankLoad>
 Window:: fn blocking_script_ready(&self) -> bool
 Window:: fn blocks_back_forward_cache(&self) -> bool
 Window:: fn body_timing(&mut self, id: crate::RequestId, body: &crate::BodyTiming)
