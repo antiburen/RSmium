@@ -206,6 +206,7 @@ page --WebGLRenderingContext (webapi)--> State::apply (webgl) --valid commands--
 | crypto | sys, url | WebCrypto: algorithms, key formats (DER, JWK) and operations; TLS crypto base (`prim`: own SHA-2, HMAC/HKDF, ChaCha20-Poly1305, AES and AES-GCM, X25519, CNG behind the same interface for the rest; `x509`) |
 | tls | crypto | own TLS 1.3 client without I/O plus a blocking stream: records, handshake, key schedule, verifier interface (used by net only behind `own_tls13`, off) |
 | cache-wire | idb | Cache Storage: format of the messages between renderer and browser (the receiver validates) |
+| sw | idb, url | service workers, browser side, without I/O: registrations, job queues, life cycle, clients and messages (not wired up yet) |
 | cache | sys, idb, cache-wire | the browser's Cache Storage: caches per partition, queries, batches, quotas and filling |
 | text | codec | TrueType/CFF, shaping, glyph rasterization |
 | gfx | text | display list and rasterizer |

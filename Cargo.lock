@@ -334,6 +334,14 @@ name = "rsm-strings"
 version = "0.1.0"
 
 [[package]]
+name = "rsm-sw"
+version = "0.1.0"
+dependencies = [
+ "rsm-idb",
+ "rsm-url",
+]
+
+[[package]]
 name = "rsm-sys"
 version = "0.1.0"
 

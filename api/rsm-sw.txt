@@ -1,0 +1,157 @@
+# Interfaz publica de rsm-sw (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+ClientKind:: fn name(self) -> &'static str
+FrameKind:: fn name(self) -> &'static str
+Registry:: fn attached(&mut self, v: VerId, client: Client) -> Option<Item>
+Registry:: fn clear(&mut self, pred: impl Fn(&Key) -> bool)
+Registry:: fn client_added(&mut self, c: Client, key: &Key, info: ClientInfo) -> bool
+Registry:: fn client_cached(&mut self, c: Client, cached: bool)
+Registry:: fn client_focus(&mut self, c: Client, focused: bool, visible: bool)
+Registry:: fn client_gone(&mut self, pred: impl Fn(&Client) -> bool)
+Registry:: fn controller_of(&self, c: &Client) -> Option<VerId>
+Registry:: fn csp(&self, v: VerId) -> &[String]
+Registry:: fn fetched(&mut self, id: u64, result: Option<Fetched>)
+Registry:: fn handle(&mut self, caller: Caller<'_>, it: &Item) -> Result<(), String>
+Registry:: fn has_actions(&self) -> bool
+Registry:: fn is_dirty(&self) -> bool
+Registry:: fn is_empty(&self) -> bool
+Registry:: fn len(&self) -> usize
+Registry:: fn load(&mut self, key: &Key, items: &[Item])
+Registry:: fn new() -> Registry
+Registry:: fn script(&self, v: VerId, url: &str) -> ScriptAnswer
+Registry:: fn script_bytes(&self, key: &Key) -> usize
+Registry:: fn set_timeouts(&mut self, t: Timeouts)
+Registry:: fn set_wall_clock(&mut self, f: fn() -> f64)
+Registry:: fn store_script(&mut self, v: VerId, s: Script) -> bool
+Registry:: fn take_actions(&mut self) -> Vec<Action>
+Registry:: fn take_dirty(&mut self) -> Vec<(Key, Vec<Item>)>
+Registry:: fn tick(&mut self, now: Instant)
+Registry:: fn version_of(&self, client: &Client) -> Option<VerId>
+State:: fn code(self) -> u32
+State:: fn name(self) -> &'static str
+ViaCache:: fn code(self) -> u32
+ViaCache:: fn parse(s: &str) -> Option<ViaCache>
+impl ClientKind
+impl Default for Registry
+impl Default for Timeouts
+impl FrameKind
+impl Registry
+impl State
+impl ViaCache
+mod op
+mod registry
+mod rules
+op: const CLAIM: u32
+op: const CLIENT_GET: u32
+op: const CLIENT_POST: u32
+op: const CONTROLLER: u32
+op: const DISPATCH: u32
+op: const EVALUATED: u32
+op: const EVENT_DONE: u32
+op: const EXITED: u32
+op: const GET_REGISTRATION: u32
+op: const GET_REGISTRATIONS: u32
+op: const MATCH_ALL: u32
+op: const MAX_CLIENT_ID: usize
+op: const MAX_MESSAGE: usize
+op: const MAX_URL: usize
+op: const MESSAGE: u32
+op: const POST: u32
+op: const READY: u32
+op: const REG: u32
+op: const REGISTER: u32
+op: const R_ERROR: u32
+op: const R_OK: u32
+op: const SKIP_WAITING: u32
+op: const START: u32
+op: const STATE: u32
+op: const UNREGISTER: u32
+op: const UPDATE: u32
+op: const UPDATE_FOUND: u32
+op: fn check(it: &Item) -> Result<(), &'static str>
+op: fn code(it: &Item) -> Option<u32>
+op: fn error(req: u32, name: &str, message: &str) -> Item
+op: fn is_sw(code: u32) -> bool
+op: fn ok(req: u32, value: Item) -> Item
+op: fn text(it: &Item) -> Option<String>
+registry: Action::Evict(Client)
+registry: Action::Fetch { id: u64, key: Key, url: Url, referrer: Url, main: bool, no_cache: bool }
+registry: Action::Send(Client, Item)
+registry: Action::Start { version: VerId, key: Key, script: Url, module: bool }
+registry: Action::Stop { version: VerId, client: Option<Client> }
+registry: Caller.client: Client
+registry: Caller.key: &'a Key
+registry: Caller.secure: bool
+registry: Caller.url: &'a Url
+registry: Caller.worker: Option<VerId>
+registry: Fetched.allowed: Option<String>
+registry: Fetched.body: Vec<u8>
+registry: Fetched.content_type: String
+registry: Fetched.csp: Vec<String>
+registry: Fetched.from_cache: bool
+registry: Fetched.status: u16
+registry: Script.body: Arc<Vec<u8>>
+registry: Script.content_type: String
+registry: Script.csp: Vec<String>
+registry: Script.url: String
+registry: ScriptAnswer::Fetch { no_cache: bool }
+registry: ScriptAnswer::Refuse
+registry: ScriptAnswer::Stored(Script)
+registry: State::Activated
+registry: State::Activating
+registry: State::Installed
+registry: State::Installing
+registry: State::Parsed
+registry: State::Redundant
+registry: Timeouts.event: Duration
+registry: Timeouts.idle: Duration
+registry: Timeouts.start_installed: Duration
+registry: Timeouts.start_new: Duration
+registry: ViaCache::All
+registry: ViaCache::Imports
+registry: ViaCache::None
+registry: const MAX_EVENTS_IN_FLIGHT: usize
+registry: const MAX_JOBS: usize
+registry: const MAX_KEY_SCRIPT_BYTES: usize
+registry: const MAX_PENDING_PER_CLIENT: usize
+registry: const MAX_REGISTRATIONS: usize
+registry: const MAX_SCRIPTS: usize
+registry: const MAX_SCRIPT_BYTES: usize
+registry: const MAX_VERSION_BYTES: usize
+registry: enum Action
+registry: enum ScriptAnswer
+registry: enum State
+registry: enum ViaCache
+registry: struct Caller<'a>
+registry: struct Fetched
+registry: struct Registry
+registry: struct Script
+registry: struct Timeouts
+registry: type Key = (String, String)
+registry: type RegId = u64
+registry: type VerId = u64
+registry: use clients::{ClientInfo, ClientKind, FrameKind, MAX_QUEUED_BYTES, MAX_QUEUED_MESSAGES}
+registry::clients: ClientInfo.frame: FrameKind
+registry::clients: ClientInfo.id: String
+registry::clients: ClientInfo.kind: ClientKind
+registry::clients: ClientInfo.secure: bool
+registry::clients: ClientInfo.url: Url
+registry::clients: ClientKind::SharedWorker
+registry::clients: ClientKind::Window
+registry::clients: ClientKind::Worker
+registry::clients: FrameKind::Auxiliary
+registry::clients: FrameKind::Nested
+registry::clients: FrameKind::None
+registry::clients: FrameKind::TopLevel
+registry::clients: const MAX_QUEUED_BYTES: usize
+registry::clients: const MAX_QUEUED_MESSAGES: usize
+registry::clients: enum ClientKind
+registry::clients: enum FrameKind
+registry::clients: struct ClientInfo
+rules: fn best_match<'a>(scopes: impl Iterator<Item = &'a str>, client: &Url) -> Option<usize>
+rules: fn essence(content_type: &str) -> String
+rules: fn is_js_mime(content_type: &str) -> bool
+rules: fn max_scope_allows(scope: &Url, script: &Url, allowed: Option<&str>) -> Result<(), Fail>
+rules: fn scope_url(scope: Option<Url>, script: &Url) -> Result<Url, Fail>
+rules: fn script_url(mut u: Url) -> Result<Url, Fail>
+rules: type Fail = (&'static str, String)
+use registry::{Action, Caller, ClientInfo, ClientKind, Fetched, FrameKind, Key, RegId, Registry, Script, ScriptAnswer, State, Timeouts, VerId, ViaCache}
