@@ -2337,6 +2337,9 @@ impl App {
                     ctx.client.cache().clear_matching(&site);
                     ctx.storage.clear_host(&host);
                     self.forget_tab_data(incog, &host);
+                    // Las paginas congeladas y las respuestas y envios guardados tambien son suyos.
+                    self.evict_all_bfcache();
+                    self.drop_saved_of(incog, &site);
                     self.s.procs.idb.clear(incog, |p, o, _| crate::idb::host_of(p) == host || crate::idb::host_of(o) == host);
                     let h = host.clone();
                     self.s.procs.cache.clear(incog, move |p, o, _| crate::idb::host_of(p) == h || crate::idb::host_of(o) == h);

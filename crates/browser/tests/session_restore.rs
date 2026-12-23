@@ -1082,6 +1082,44 @@ fn the_kept_answer_to_a_form_is_shown_again_without_sending_it() {
     b.remove();
 }
 
+/// «Borrar los datos de este sitio» suelta las respuestas y los envios guardados de ese sitio, y las
+/// paginas congeladas: volver ya no las ensena ni hay nada que reenviar. Las de otro sitio siguen.
+#[test]
+fn clearing_a_sites_data_releases_its_kept_answers_and_sends() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let b = Browser::new("sitio");
+    let send = |host: &str, q: &str, title: &str| {
+        format!(
+            "navegar http://{host}:{}/publica\nesperar_carga\nesperar_titulo publica 180\nclic 200 300\n\
+             js document.forms[0].action = '/?{q}'; document.forms[0].submit()\nesperar_titulo {title} 180\n",
+            b.port
+        )
+    };
+    let held = format!("esperar_titulo 127.0.0.1:{}/?r-galleta 180\n", b.port);
+    let script = [
+        send("127.0.0.1", "r-galleta", "r_c=envio"),
+        b.go("a"),
+        "tecla ctrl+t\n".into(),
+        send("localhost", "r-otro", "r_"),
+        "tecla ctrl+1\norden borrar_sitio\ntecla alt+left\n".into(),
+        held.clone(),
+        "tecla f5\n".into(),
+        held.clone(),
+        "informe borrado.txt\n".into(),
+        // El otro sitio conserva la suya y lo que envio.
+        "tecla ctrl+2\njs document.title = 'marca'\nesperar_titulo marca 180\norden duplicar\nesperar_carga\nesperar_titulo r_ 180\n".into(),
+        "tecla f5\nesperar_dialogo 120\nreloj 500\ntecla escape\nsalir\n".into(),
+    ];
+    b.run(&script.concat());
+    let posts: Vec<String> = b.take_asked().into_iter().filter(|q| q.contains("r-")).collect();
+    assert_eq!(posts, ["POST r-galleta", "POST r-otro"]);
+    let report = std::fs::read_to_string(b.dir.join("borrado.txt")).unwrap();
+    assert!(!report.contains("dialogo=true"), "{report}");
+    b.remove();
+}
+
 /// Un 303 deja el envio en un GET: su respuesta se vuelve a pedir como cualquiera. Un 307 lo repite:
 /// recargar pregunta, y reenviar manda lo mismo a la primera direccion.
 #[test]

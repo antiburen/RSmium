@@ -203,6 +203,7 @@ No soportado o pendiente:
   Recargarla, también por la propia página, pregunta antes de reenviar lo mismo (guardado en memoria, hasta 2 MiB cada
   envío y 8 MiB entre todos); tras un «no», las recargas que pida la página se ignoran. Reabierta, restaurada o sin nada
   guardado, dice que el formulario no se ha reenviado. Los topes van aparte en incógnito y nada de esto va a disco.
+  Borrar datos de navegación lo suelta todo; «Borrar los datos de este sitio», lo que llegó de él o se le envió.
 - Una tarea de script larga (compilar y ejecutar un script grande) no se interrumpe: la entrada espera a que acabe.
 - `localStorage` y los permisos se borran enteros, sin intervalo de tiempo. IndexedDB se borra por el último cambio de cada
   origen (entero el origen si cambió dentro del intervalo).

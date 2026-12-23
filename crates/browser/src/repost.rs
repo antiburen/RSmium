@@ -310,6 +310,17 @@ impl App {
         self.forget(incognito, |e| e.state.saved.is_some() || e.state.sent.is_some(), |e| (e.state.saved, e.state.sent) = (None, None));
     }
 
+    /// «Borrar los datos de este sitio»: se suelta lo que llego de el y lo que se le envio (tambien
+    /// lo que acabo en otro sitio por una redireccion), en la pestana que este.
+    pub(crate) fn drop_saved_of(&mut self, incognito: bool, site: &rsm_net::ClearFilter) {
+        let of = |url: &Url| url.host_str().is_some_and(|h| site.site_matches(h));
+        let held = |e: &Entry| {
+            let sent = e.state.sent.as_ref();
+            (e.state.saved.is_some() || sent.is_some()) && (of(&e.url) || sent.is_some_and(|s| of(&s.request.url)))
+        };
+        self.forget(incognito, held, |e| (e.state.saved, e.state.sent) = (None, None));
+    }
+
     fn forget(&mut self, incognito: bool, which: impl Fn(&Entry) -> bool, what: impl Fn(&mut Entry)) {
         for tab in self.windows.iter_mut().filter(|x| x.incognito == incognito).flat_map(|x| x.tabs.iter_mut()) {
             // Sin tocar las pestanas que no cambian: pedirlas para cambiar rehace lo guardado en disco.

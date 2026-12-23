@@ -1203,6 +1203,8 @@ impl Runner {
                         "terceros_permitir" => Some(Cmd::Page(PageAction::Setting(SettingChange::ThirdPartyCookies(2)))),
                         // El boton de «Borrar datos de navegacion».
                         "borrar_datos" => Some(Cmd::Page(PageAction::DoClear)),
+                        // El de la informacion del sitio de la pestana activa.
+                        "borrar_sitio" => Some(Cmd::ClearSiteData),
                         "inicio_nueva" => Some(Cmd::Page(PageAction::Setting(SettingChange::Startup(crate::profile::STARTUP_NEW_TAB)))),
                         "inicio_continuar" => Some(Cmd::Page(PageAction::Setting(SettingChange::Startup(crate::profile::STARTUP_CONTINUE)))),
                         "guardar_formularios" => Some(Cmd::Page(PageAction::Setting(SettingChange::FormText(true)))),
