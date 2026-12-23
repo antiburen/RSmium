@@ -44,13 +44,13 @@ fn every_applied_at_rule_has_its_interface() {
 fn rule_objects_keep_their_identity_and_lists_are_live() {
     let mut t = page("@media screen { #a { height: 5px } } #a { width: 1px }");
     assert_eq!(
-        t.js("var m = $.cssRules[0], c = m.cssRules[0], l = m.cssRules, top = $.cssRules;
-              [$.cssRules === top, m === top[0], m.cssRules === l, c === l[0], c.parentRule === m, c.parentStyleSheet === $, c.style === c.style, c.style.parentRule === c].join()"),
+        t.js("var m = $.cssRules[0], c = m.cssRules[0], l = m.cssRules, all = $.cssRules;
+              [$.cssRules === all, m === all[0], m.cssRules === l, c === l[0], c.parentRule === m, c.parentStyleSheet === $, c.style === c.style, c.style.parentRule === c].join()"),
         "true,true,true,true,true,true,true,true"
     );
     // Las listas ya entregadas ven las inserciones, y los objetos siguen apuntando a su regla.
     assert_eq!(
-        t.js("$.insertRule('#a { margin-top: 1px }'); [top.length, top[1] === m, m.cssText.startsWith('@media'), top.item(2).cssText].join()"),
+        t.js("$.insertRule('#a { margin-top: 1px }'); [all.length, all[1] === m, m.cssText.startsWith('@media'), all.item(2).cssText].join()"),
         "3,true,true,#a { width: 1px; }"
     );
     assert_eq!(
@@ -59,7 +59,7 @@ fn rule_objects_keep_their_identity_and_lists_are_live() {
     );
     // La quitada deja de pertenecer a la hoja, y sus hijas conservan a su madre.
     assert_eq!(
-        t.js("$.deleteRule(1); [m.parentStyleSheet, m.parentRule, c.parentRule === m, c.parentStyleSheet, l.length, top.length].map(String).join()"),
+        t.js("$.deleteRule(1); [m.parentStyleSheet, m.parentRule, c.parentRule === m, c.parentStyleSheet, l.length, all.length].map(String).join()"),
         "null,null,true,null,2,2"
     );
     assert_eq!(t.js("c.style.height = '9px'; c.cssText + ' ' + getComputedStyle(a).height"), "#a { height: 9px; } 0px");

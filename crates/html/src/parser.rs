@@ -84,6 +84,8 @@ pub struct Parser {
     fallback: Encoding,
     detection: Option<Detection>,
     done: bool,
+    /// `document.close()` de un parser creado por script: al agotarse lo escrito, fin.
+    closing: bool,
 }
 
 impl Parser {
@@ -101,7 +103,28 @@ impl Parser {
             fallback: opts.fallback_encoding,
             detection: opts.detection,
             done: false,
+            closing: false,
         }
+    }
+
+    /// Parser de un documento que abre `document.open()`: escribe en `doc`, que llega sin hijos,
+    /// y tiene punto de insercion hasta [`Parser::close_written`].
+    pub fn script_created(doc: Document, opts: ParserOptions) -> Self {
+        let mut p = Self::new(opts);
+        p.doc = doc;
+        p.input.push_marker();
+        p
+    }
+
+    /// `document.close()`: lo que quede escrito es lo ultimo. El fin se procesa en [`Parser::run`],
+    /// tambien si ahora hay un script escrito esperando o corriendo.
+    pub fn close_written(&mut self) {
+        self.closing = true;
+    }
+
+    /// Puntos de insercion abiertos (el de un parser creado por script y los de sus scripts).
+    pub fn insertion_depth(&self) -> usize {
+        self.input.marker_count()
     }
 
     /// Parser de bytes. `transport_charset` es el parametro `charset` de `Content-Type`.
@@ -324,6 +347,11 @@ impl Parser {
                 return ParseEvent::Done;
             }
             if self.tok.run(&mut self.input) == Run::Starved {
+                if self.closing && self.input.marker_count() == 1 {
+                    self.input.pop_marker();
+                    self.input.finish();
+                    continue;
+                }
                 self.tb.flush_text(&mut self.doc);
                 return if self.input.has_marker() { ParseEvent::InsertionPoint } else { ParseEvent::NeedInput };
             }

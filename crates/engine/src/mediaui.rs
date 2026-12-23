@@ -14,6 +14,7 @@ use rsm_css::ComputedStyle;
 use rsm_dom::{Document, NodeId};
 use rsm_gfx::{Color, FillRule, Path, Point, Radii};
 use rsm_layout::Rect as LRect;
+use rsm_strings::{CAPTIONS_OFF, CAPTIONS_UNKNOWN};
 
 /// Alto de la barra y lado de sus botones, en px CSS.
 pub(crate) const BAR: f32 = 40.0;
@@ -33,10 +34,18 @@ pub(crate) enum Part {
     Full,
     /// La imagen del video.
     Picture,
+    /// El boton de los subtitulos y una fila de su menu: cero, desactivados; luego las pistas.
+    Captions,
+    Choice(u8),
 }
 
-pub(crate) fn has_controls(doc: &Document, n: NodeId, full: bool) -> bool {
-    full || doc.attr(n, "controls").is_some()
+/// Fila del menu de subtitulos y su ancho.
+const ROW: f32 = 28.0;
+const MENU: f32 = 200.0;
+
+/// A pantalla completa siempre; si no, lo que diga el usuario y, sin eso, el atributo.
+pub(crate) fn has_controls(doc: &Document, n: NodeId, full: bool, wanted: Option<bool>) -> bool {
+    full || wanted.unwrap_or_else(|| doc.attr(n, "controls").is_some())
 }
 
 /// Partes de los controles dentro de la caja `r`; las que no caben se omiten.
@@ -54,6 +63,17 @@ pub(crate) fn parts(r: LRect, m: &Media, video: bool) -> Vec<(Part, LRect)> {
     if video && right - left >= h {
         right -= h;
         out.push((Part::Full, button(right)));
+    }
+    if video && !m.choices.is_empty() && right - left >= h {
+        right -= h;
+        out.push((Part::Captions, button(right)));
+        if m.choosing {
+            // Encima de la barra, lo que quepa dentro del video.
+            let rows = (m.choices.len() + 1).min(((r.h - h) / ROW).max(0.0) as usize);
+            let w = MENU.min(r.w - 8.0);
+            let top = bar.y - rows as f32 * ROW;
+            out.extend((0..rows).map(|i| (Part::Choice(i as u8), LRect::new(r.right() - 4.0 - w, top + i as f32 * ROW, w, ROW))));
+        }
     }
     let sound = m.el.ready == 0 || m.el.has_audio;
     if sound && right - left >= h {
@@ -100,7 +120,7 @@ fn polygon(points: &[(f32, f32)]) -> Path {
 /// Los controles de un video se ven: parado, con el raton encima hace poco o con el foco.
 fn shown(p: &Painter, n: NodeId, m: &Media) -> bool {
     let focused = p.v.ui.focus == Some(n) && p.v.ui.focus_visible;
-    m.el.paused || m.touched.is_some() || focused
+    m.el.paused || m.touched.is_some() || focused || m.choosing
 }
 
 /// Como [`shown`], para quien no tiene el elemento prestado.
@@ -198,6 +218,36 @@ pub(crate) fn paint(p: &mut Painter, n: NodeId, st: &ComputedStyle, r: LRect, fu
                 }
             }
             Part::Picture => {}
+            Part::Captions => {
+                let q = p.snap(LRect::new(b.x + b.w / 2.0 - 10.0, b.y + b.h / 2.0 - 7.0, 20.0, 14.0));
+                let on = m.choices.iter().any(|c| c.showing);
+                let (box_ink, text_ink) = if on { (ink, Color::rgb(0, 0, 0)) } else { (dim, ink) };
+                p.rec.rounded_rect(q, Radii::uniform(3.0 * s), box_ink);
+                let mut small = st.clone();
+                small.set(rsm_css::PropertyValue::font_size(rsm_css::values::Length(10.0)));
+                label(p, &small, "CC", b.x + b.w / 2.0 - 7.0, b.y + b.h / 2.0 + 3.5, text_ink);
+            }
+            Part::Choice(i) => {
+                let q = p.snap(b);
+                p.rec.rect(q, Color::rgba(28, 28, 28, 235));
+                let (name, chosen) = match i.checked_sub(1).map(|k| m.choices.get(usize::from(k))) {
+                    Some(Some(c)) if c.name.is_empty() => (CAPTIONS_UNKNOWN.get().to_string(), c.showing),
+                    Some(Some(c)) => (c.name.clone(), c.showing),
+                    Some(None) => continue,
+                    None => (CAPTIONS_OFF.get().to_string(), m.choices.iter().all(|c| !c.showing)),
+                };
+                if chosen {
+                    let (mx, my) = ((b.x + 12.0) * s, cy);
+                    let tick = [(mx - 5.0 * s, my), (mx - 2.0 * s, my + 3.0 * s), (mx + 5.0 * s, my - 4.0 * s), (mx + 4.0 * s, my - 5.0 * s)];
+                    let tick = [tick[0], tick[1], tick[2], tick[3], (mx - 2.0 * s, my + s), (mx - 4.0 * s, my - s)];
+                    p.rec.fill_path(polygon(&tick), FillRule::NonZero, Color::WHITE);
+                }
+                let mut small = st.clone();
+                small.set(rsm_css::PropertyValue::font_size(rsm_css::values::Length(13.0)));
+                p.rec.push_clip(q, Radii::uniform(0.0));
+                label(p, &small, &name, b.x + 24.0, b.y + b.h / 2.0 + 4.5, Color::WHITE);
+                p.rec.pop();
+            }
         }
     }
 }
@@ -215,7 +265,7 @@ impl Doc {
         let n = hit?;
         let m = g.get(n)?;
         let doc = self.dom.doc();
-        if !has_controls(doc, n, self.view.fullscreen_element() == Some(n)) {
+        if !has_controls(doc, n, self.view.fullscreen_element() == Some(n), m.controls) {
             return None;
         }
         let video = doc.element(n)?.is_html("video");
@@ -258,6 +308,8 @@ impl Doc {
     /// Clic en una parte de los controles.
     pub(crate) fn media_click(&mut self, host: &mut dyn Host, n: NodeId, part: Part) {
         match part {
+            // Con el menu abierto, pulsar la imagen solo lo cierra.
+            Part::Picture if self.view.shared.media.borrow().get(n).is_some_and(|m| m.choosing) => self.captions_menu(n, Some(false)),
             Part::Play | Part::Picture => self.media_user(n, |e, m, clock| if e.paused { e.play(m, None, true, clock) } else { e.pause(m, clock) }),
             Part::Mute => self.media_user(n, |e, _, clock| {
                 // Con el volumen a cero, quitar el silencio no se oiria.
@@ -265,8 +317,28 @@ impl Doc {
                 e.set_volume(v, !e.muted, true, clock);
             }),
             Part::Full => self.fullscreen_from_controls(host, n),
+            Part::Captions => self.captions_menu(n, None),
+            Part::Choice(i) => {
+                self.captions_menu(n, Some(false));
+                if self.dom.scripted() {
+                    self.js(move |w| w.choose_text_track(n, usize::from(i).checked_sub(1)));
+                    self.drain(host);
+                }
+            }
             Part::Track | Part::Volume | Part::Time => {}
         }
+    }
+
+    /// Abre o cierra el menu de subtitulos de `n`; sin `open`, lo cambia.
+    fn captions_menu(&mut self, n: NodeId, open: Option<bool>) {
+        let changed = self.view.shared.media.borrow_mut().choosing(n, open);
+        self.view.canvas.stale |= changed;
+    }
+
+    /// Un clic fuera de un video cierra su menu de subtitulos.
+    pub(crate) fn close_captions_menus(&mut self, except: Option<NodeId>) {
+        let changed = self.view.shared.media.borrow_mut().close_menus(except);
+        self.view.canvas.stale |= changed;
     }
 
     /// El boton de pantalla completa (o la tecla F) de un video: entra o sale. Con scripts lo
@@ -281,6 +353,13 @@ impl Doc {
         } else {
             self.pending_full = Some(n);
             host.fullscreen(1, true);
+        }
+    }
+
+    pub(crate) fn pointer_lock_reply(&mut self, host: &mut dyn Host, id: u32, result: u8) {
+        if self.dom.scripted() {
+            self.js(move |w| w.pointer_lock_reply(id, result));
+            self.drain(host);
         }
     }
 
@@ -319,7 +398,7 @@ impl Doc {
     pub(crate) fn media_key(&mut self, host: &mut dyn Host, key: Key, vk: u16) -> bool {
         let full = self.view.fullscreen_element().filter(|n| self.view.shared.media.borrow().get(*n).is_some());
         let Some(n) = full.or(self.view.ui.focus) else { return false };
-        if self.view.shared.media.borrow().get(n).is_none() || !has_controls(self.dom.doc(), n, full == Some(n)) {
+        if !self.view.shared.media.borrow().get(n).is_some_and(|m| has_controls(self.dom.doc(), n, full == Some(n), m.controls)) {
             return false;
         }
         let jump = |d: f64| {
@@ -333,7 +412,9 @@ impl Doc {
                 e.set_volume((e.volume + d).clamp(0.0, 1.0), e.muted && d < 0.0, true, clock);
             }
         };
+        let choosing = self.view.shared.media.borrow().get(n).is_some_and(|m| m.choosing);
         match key {
+            Key::Escape if choosing => self.captions_menu(n, Some(false)),
             Key::Space | Key::Enter => self.media_click(host, n, Part::Play),
             Key::Left => self.media_user(n, jump(-SEEK_STEP)),
             Key::Right => self.media_user(n, jump(SEEK_STEP)),

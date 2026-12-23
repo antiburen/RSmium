@@ -202,8 +202,15 @@ impl GlCtx {
     fn post(&mut self) -> bool {
         self.hand_over(true)
     }
+    /// Enviar no esperara al arranque del proceso de GPU.
+    fn ready(&self) -> bool {
+        self.backend.as_ref().is_none_or(|b| b.ready())
+    }
     fn hand_over(&mut self, no_wait: bool) -> bool {
-        if self.pending.is_empty() || self.lost {
+        // Con el proceso de GPU arrancando, `flush` y `fenceSync` dejan las ordenes aqui: solo cabe
+        // una peticion en camino, y la segunda pararia la pagina. Lo acumulado sigue acotado por
+        // [`FLUSH_BYTES`], que si se pasa espera como cualquier otra entrega.
+        if self.pending.is_empty() || self.lost || (no_wait && !self.ready()) {
             return !self.lost;
         }
         let data = std::mem::take(&mut self.pending);
@@ -355,6 +362,10 @@ pub(super) fn video_gpu_upload(
         if g.lost {
             return true;
         }
+        // Sin proceso de GPU aun, ningun video se decodifica en el: se suben sus pixeles.
+        if !g.ready() {
+            return false;
+        }
         if g.call(Cmd::TexImage2D { target, level, internal, width: w as i32, height: h as i32, format, ty, data: None }).is_err() {
             return true;
         }
@@ -413,6 +424,12 @@ pub fn flush(cx: &Cx, rt: &mut Runtime) {
         let off = with(cx, d, |g| g.offscreen.as_ref().map(|r| r.get(rt))).flatten();
         let shows = off.is_none_or(|o| crate::canvas::has_placeholder(cx, rt, o));
         let out = with(cx, d, |g| {
+            // Con el proceso de GPU arrancando, el final de la tarea no espera por el: el lienzo
+            // queda pendiente y se presenta cuando llega (`Window::present_webgl`). Sus objetos de
+            // sincronizacion tampoco se dan por cumplidos.
+            if !g.lost && !g.ready() {
+                return None;
+            }
             g.x2.tasks += 1;
             g.send();
             if g.layer_retry.is_some_and(|t| g.x2.tasks >= t) {
@@ -454,9 +471,9 @@ pub fn flush(cx: &Cx, rt: &mut Runtime) {
             }
             let newly_lost = g.lost && !g.told;
             let unlayered = matches!(layer, Some(None)) && frame.is_none();
-            (g.canvas, frame.or_else(|| unlayered.then(|| if g.lost { None } else { g.shown.clone() })), layer, newly_lost)
+            Some((g.canvas, frame.or_else(|| unlayered.then(|| if g.lost { None } else { g.shown.clone() })), layer, newly_lost))
         });
-        let Some((canvas, frame, layer, newly_lost)) = out else { continue };
+        let Some((canvas, frame, layer, newly_lost)) = out.flatten() else { continue };
         if let (Some(n), Some(l)) = (canvas, layer) {
             cx.with_host(|h, doc| h.canvas_layer(doc, n, l));
         }

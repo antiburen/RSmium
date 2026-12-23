@@ -466,7 +466,7 @@ impl Doc {
     }
 
     /// Lanza las peticiones que esperaban turno.
-    fn next_queued(&mut self, host: &mut dyn Host) {
+    pub(crate) fn next_queued(&mut self, host: &mut dyn Host) {
         while self.fetches.len() < MAX_FETCHES {
             let Some((req, what, csp)) = self.queue.pop_front() else { break };
             self.launch(host, req, what, csp);

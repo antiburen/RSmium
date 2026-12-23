@@ -86,8 +86,8 @@ pub const MAX_STORES: usize = 10_000;
 pub const MAX_INDEXES: usize = 1000;
 /// Bytes de operaciones en cola de transacciones que aun no empezaron, por cliente.
 pub const MAX_QUEUED_BYTES: usize = 512 << 20;
-/// Con tantos bytes de operaciones detras, una lectura deja de retenerse aunque su renderer no tenga
-/// margen: seguir acumulando lo acercaria a [`MAX_QUEUED_BYTES`] sin que haya dejado de recoger. Lo
+/// Con tantos bytes de operaciones retenidas entre todas las transacciones en marcha de un renderer,
+/// sus lecturas dejan de esperar aunque no tenga margen: seguir acumulando lo acercaria a [`MAX_QUEUED_BYTES`] sin que haya dejado de recoger. Lo
 /// que ella vuelque cuenta como salida sin recoger.
 const HELD_BEHIND: usize = 64 << 20;
 /// Valor maximo de un registro.
@@ -429,6 +429,8 @@ pub struct Backend {
     output_limit: usize,
     /// Transacciones en marcha con operaciones retenidas en su cola por la salida de su renderer.
     stalled: BTreeSet<u64>,
+    /// Bytes en las colas de las transacciones en marcha de cada renderer.
+    held: HashMap<u32, usize>,
     pub(crate) extract: Extractor,
     inject: Option<Injector>,
     pub(crate) disk: Option<Disk>,
@@ -463,6 +465,7 @@ impl Backend {
             backlog: HashMap::new(),
             output_limit: usize::MAX,
             stalled: BTreeSet::new(),
+            held: HashMap::new(),
             extract,
             inject: None,
             disk: None,
@@ -542,7 +545,21 @@ impl Backend {
 
     /// Las lecturas de la transaccion ya no esperan.
     fn may_read(&self, t: &Txn) -> bool {
-        !self.over(t.client.host) || t.queued >= HELD_BEHIND
+        !self.over(t.client.host) || self.held_of(t.client.host) >= HELD_BEHIND
+    }
+
+    fn held_of(&self, host: u32) -> usize {
+        self.held.get(&host).copied().unwrap_or(0)
+    }
+
+    /// Salen `bytes` de la cola de una transaccion en marcha de `host`.
+    fn release_held(&mut self, host: u32, bytes: usize) {
+        if let Some(n) = self.held.get_mut(&host) {
+            *n = n.saturating_sub(bytes);
+            if *n == 0 {
+                self.held.remove(&host);
+            }
+        }
     }
 
     /// Hay operaciones retenidas que [`Backend::resume`] ya puede ejecutar.
@@ -592,6 +609,7 @@ impl Backend {
             if let Some(i) = self.clients.get_mut(&client) {
                 i.queued = i.queued.saturating_sub(size);
             }
+            self.release_held(client.host, size);
             if let Some(l) = opi.into_list() {
                 self.exec(tid, l)?;
             }
@@ -771,8 +789,12 @@ impl Backend {
                     }
                     t.queue.push_back(Item::List(l));
                     t.queued += size;
-                    let behind = t.running && t.queued >= HELD_BEHIND;
+                    let running = t.running;
                     self.clients.get_mut(&client).expect("cliente").queued += size;
+                    if running {
+                        *self.held.entry(client.host).or_default() += size;
+                    }
+                    let behind = running && self.held_of(client.host) >= HELD_BEHIND;
                     // Sin esperar a `resume`: en una vuelta del navegador caben muchos trozos.
                     if behind {
                         self.run_queue(tid)?;
@@ -1100,7 +1122,11 @@ impl Backend {
                 }
             }
             let Some(tid) = start else { return Ok(()) };
-            self.txns.get_mut(&tid).expect("transaccion").running = true;
+            let t = self.txns.get_mut(&tid).expect("transaccion");
+            t.running = true;
+            if t.queued > 0 {
+                *self.held.entry(t.client.host).or_default() += t.queued;
+            }
             self.run_queue(tid)?;
         }
     }
@@ -1112,6 +1138,9 @@ impl Backend {
         if let Some(i) = self.clients.get_mut(&t.client) {
             i.txns.remove(&t.rid);
             i.queued = i.queued.saturating_sub(t.queued);
+        }
+        if t.running {
+            self.release_held(t.client.host, t.queued);
         }
         if let Some(db) = self.origins.get_mut(&t.origin).and_then(|o| o.dbs.get_mut(&t.db)) {
             db.txns.retain(|&x| x != tid);

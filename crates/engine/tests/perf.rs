@@ -67,6 +67,24 @@ fn boxes_that_move_are_scored() {
     assert!(t.errors().is_empty(), "{:?}", t.errors());
 }
 
+/// Las cajas que se comparan son las de cerca de la ventana: tras desplazar lejos sin ningun
+/// layout hay que volver a recogerlas, o un salto alli abajo no se veria.
+#[test]
+fn a_shift_far_down_a_long_page_is_scored() {
+    let mut t = Test::scripted();
+    t.load(&format!(
+        "<!DOCTYPE html><body style='margin:0;height:11000px'>{OBSERVE}<div style='height:9000px'></div><div id=gap></div><div id=box style='width:100px;height:100px;background:green'></div>"
+    ));
+    frame(&mut t);
+    t.js("scrollTo(0, 8800)");
+    frame(&mut t);
+    assert_eq!(t.js("(seen['layout-shift'] || []).length"), "0");
+    t.js("document.getElementById('gap').style.height = '60px'");
+    frame(&mut t);
+    assert_eq!(t.js("seen['layout-shift'].map(e => [e.value.toFixed(4), e.sources[0].node.id, e.sources[0].previousRect.y, e.sources[0].currentRect.y].join(' ')).join('|')"), "0.0025 box 200 260");
+    assert!(t.errors().is_empty(), "{:?}", t.errors());
+}
+
 #[test]
 fn the_first_input_and_the_shift_it_causes() {
     let mut t = Test::scripted();

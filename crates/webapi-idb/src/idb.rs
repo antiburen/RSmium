@@ -72,7 +72,7 @@ pub fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
         .eval(
             "(function (install, names) { 'use strict'; const g = globalThis, dp = Object.defineProperty, p = Object.getPrototypeOf(g); if (p === null || p === Object.prototype) return;\
              for (let i = 0; i < names.length; i++) { const n = names[i]; if (n === 'DOMStringList' && typeof g.DOMStringList === 'function') continue;\
-               dp(p, n, { get() { install(); return g[n]; }, set(v) { dp(g, n, { value: v, writable: true, configurable: true, enumerable: n === 'indexedDB' }); },\
+               dp(p, n, { get() { install(); return g[n]; }, set(v) { dp(g, n, { __proto__: null, value: v, writable: true, configurable: true, enumerable: n === 'indexedDB' }); },\
                  enumerable: n === 'indexedDB', configurable: true }); } })",
             "rsm:idb-boot",
         )
@@ -171,6 +171,7 @@ fn ensure(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
                 Ok(Value::boolean(!o.is_opaque() && !crate::blank::is_blank_frame(cx)))
             }),
         ),
+        ("blocked", 0, Box::new(|cx, _, _| Ok(Value::boolean(cx.page.borrow().data_blocked)))),
         (
             "wake",
             0,
@@ -193,9 +194,11 @@ fn ensure(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
     for (name, arity, f) in fns {
         let c = cx.clone();
         let v = rt.new_function(name, arity, move |rt, call| f(&c, rt, call));
-        rt.set_property(n, name, v).map_err(|e| cx.jerr(e))?;
+        rt.define_property(n, name, v, false).map_err(|e| cx.jerr(e))?;
     }
-    let api = call(cx, rt, init, Value::UNDEFINED, &[n])?;
+    let originals = cx.misc(rt, "originals");
+    let originals = call(cx, rt, originals, Value::UNDEFINED, &[])?;
+    let api = call(cx, rt, init, Value::UNDEFINED, &[n, originals])?;
     for (k, name) in [("receive", "idbReceive"), ("step", "idbStep"), ("cleanup", "idbCleanup"), ("busy", "idbBusy")] {
         let v = get(cx, rt, api, k)?;
         cx.set_misc(rt, name, v);
@@ -247,7 +250,7 @@ fn from_item(cx: &Cx, rt: &mut Runtime, it: &Item) -> Res<Value> {
         Item::Num(n) => Value::number(*n),
         Item::Date(n) => {
             let o = rt.object();
-            rt.set_property(o, "d", Value::number(*n)).map_err(|e| cx.jerr(e))?;
+            rt.define_property(o, "d", Value::number(*n), true).map_err(|e| cx.jerr(e))?;
             o
         }
         Item::Str(s) => rt.string_utf16(s)?,
@@ -281,7 +284,7 @@ fn dispatch(cx: &Rc<Cx>, rt: &mut Runtime, call: &rsm_js::CallInfo) -> Res<Value
     let parents = list_from(cx, rt, call.arg(5), 8)?;
     let mut path = vec![target];
     path.extend(parents);
-    if !crate::events::anyone_listens(cx, rt, &path, &ty) {
+    if !path.iter().all(|&v| crate::events::own_object(cx, rt, v)) || !crate::events::anyone_listens(cx, rt, &path, &ty) {
         return Ok(Value::number(0.0));
     }
     let (ev, d) = crate::events::new_event(cx, rt, class, &ty, bubbles, cancelable)?;

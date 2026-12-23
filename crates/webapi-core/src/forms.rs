@@ -2564,11 +2564,11 @@ pub(crate) fn form_extras(name: &str, c: Cls) -> Cls {
         "HTMLIFrameElement" | "HTMLFrameElement" => c
             .getter("contentDocument", |cx, rt, call| {
                 let n = this_element(cx, rt, call)?;
-                crate::blank::content_document(cx, rt, n)
+                (crate::areas::areas().content_document)(cx, rt, n)
             })
             .getter("contentWindow", |cx, rt, call| {
                 let n = this_element(cx, rt, call)?;
-                crate::frames::content_window(cx, rt, n)
+                (crate::areas::areas().content_window)(cx, rt, n)
             }),
         _ => c,
     }

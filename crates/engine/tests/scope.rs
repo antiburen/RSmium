@@ -142,6 +142,19 @@ fn shadow_trees_scope_from_their_host() {
     );
 }
 
+/// La hoja de un `<link>` en la sombra tiene su propia raiz y no corre la de las que la siguen.
+#[test]
+fn a_linked_sheet_in_a_shadow_tree_has_its_own_root() {
+    let mut t = Test::scripted();
+    t.resource("https://example.test/dir/a.css", "text/css", "@scope { .c { z-index: 1; position: relative } }");
+    t.load(
+        "<!DOCTYPE html><div id=h><template shadowrootmode=open><div><link rel=stylesheet href=a.css><i class=c id=a>a</i></div>\
+         <div><style>@scope { .c { z-index: 2; position: relative } }</style><i class=c id=b>b</i></div><i class=c id=o>o</i></template></div>",
+    );
+    t.settle();
+    assert_eq!(t.js("['a', 'b', 'o'].map(i => getComputedStyle(h.shadowRoot.getElementById(i)).zIndex).join(' ')"), "1 2 auto");
+}
+
 #[test]
 fn entering_and_leaving_a_scope_restyles() {
     let mut t = tree("@scope (.on) to (.off) { .c { z-index: 1 } }");

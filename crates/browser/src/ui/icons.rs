@@ -48,6 +48,10 @@ pub enum Icon {
     Eye,
     /// Cookies de terceros bloqueadas en el sitio.
     EyeOff,
+    Play,
+    Pause,
+    /// Volver a la pestana desde la ventana flotante.
+    BackToTab,
 }
 
 fn stroke(w: f32) -> Stroke {
@@ -243,6 +247,19 @@ pub fn draw(b: &mut Builder, icon: Icon, r: Rect, col: Color) {
                 b.stroke_path(poly(&[(x + 1.2, y - 1.2), (x - 1.2, y + 1.2)], false), t.clone(), col);
             }
             b.stroke_path(arc(10.0, 16.0, 3.0, PI * 1.15, PI * 0.7), t, col);
+        }
+        Icon::Play => {
+            b.fill_path(poly(&[(6.0, 4.0), (16.5, 10.0), (6.0, 16.0)], true), FillRule::NonZero, col);
+        }
+        Icon::Pause => {
+            for x in [5.0, 11.5] {
+                b.fill_path(poly(&[(x, 4.5), (x + 3.5, 4.5), (x + 3.5, 15.5), (x, 15.5)], true), FillRule::NonZero, col);
+            }
+        }
+        Icon::BackToTab => {
+            st(b, poly(&[(9.0, 4.0), (4.0, 4.0), (4.0, 16.0), (16.0, 16.0), (16.0, 11.0)], false));
+            st(b, poly(&[(16.5, 3.5), (10.0, 10.0)], false));
+            st(b, poly(&[(10.0, 5.0), (10.0, 10.0), (15.0, 10.0)], false));
         }
         Icon::Fullscreen => {
             st(b, poly(&[(3.5, 7.5), (3.5, 3.5), (7.5, 3.5)], false));

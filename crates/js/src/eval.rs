@@ -11,6 +11,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::time::Duration;
 
 /// Tamano maximo de un fuente en unidades UTF-16.
 pub(crate) const MAX_SOURCE: usize = 64 << 20;
@@ -40,95 +41,154 @@ const MAX_COMPILE_THREADS: usize = 3;
 thread_local! {
     /// El hilo actual tiene la pila amplia de los auxiliares: compila sin crear otro.
     static BIG_THREAD: Cell<bool> = const { Cell::new(false) };
+    /// El hilo actual atiende los fuentes que alguien espera.
+    static WAITED_THREAD: Cell<bool> = const { Cell::new(false) };
 }
 
 type Job = Box<dyn FnOnce() + Send>;
 
-/// Trabajo pendiente de los hilos de compilacion: lo urgente (fuentes que esperan para
-/// ejecutarse) antes que la compilacion por adelantado de funciones aplazadas.
-#[derive(Default)]
-struct Queues {
-    urgent: VecDeque<Job>,
-    later: VecDeque<Job>,
+/// Un hilo de compilacion que pasa este tiempo sin trabajo termina, y suelta la pila que llego a
+/// usar; se crea otro cuando vuelve a hacer falta.
+const COMPILE_THREAD_IDLE: Duration = Duration::from_secs(10);
+
+/// Una cola de compilacion con sus hilos, que se crean cuando hay trabajo.
+struct Pool {
+    queue: Mutex<Queue>,
+    ready: Condvar,
+    /// Si sus fuentes los espera alguien para ejecutarlos.
+    waited: bool,
+    idle: Duration,
 }
 
-struct Pool {
-    queues: Mutex<Queues>,
-    ready: Condvar,
+struct Queue {
+    jobs: VecDeque<Job>,
+    threads: usize,
+    /// Los hilos que no estan con un trabajo, contando los recien creados.
+    free: usize,
 }
+
+/// Los fuentes que alguien espera, a prioridad normal (como en Chrome, donde compilar en paralelo
+/// a la descarga bloquea al usuario).
+static WAITED: Pool = Pool::new(true, COMPILE_THREAD_IDLE);
+/// Lo que nadie espera (documentos que no se ven y la compilacion por adelantado de funciones
+/// aplazadas): un solo hilo, al que se le puede bajar la prioridad ([`set_compile_thread_init`]).
+static BACKGROUND: Pool = Pool::new(false, COMPILE_THREAD_IDLE);
 
 impl Pool {
-    fn push(&self, job: Job, urgent: bool) -> bool {
-        let Ok(mut q) = self.queues.lock() else { return false };
-        if urgent {
-            q.urgent.push_back(job)
-        } else {
-            q.later.push_back(job)
+    const fn new(waited: bool, idle: Duration) -> Pool {
+        Pool { queue: Mutex::new(Queue { jobs: VecDeque::new(), threads: 0, free: 0 }), ready: Condvar::new(), waited, idle }
+    }
+
+    /// Hilos como mucho. De los dos nucleos que se dejan, uno es del hilo de la pagina y otro del
+    /// resto (el navegador y el proceso de GPU).
+    fn max_threads(&self) -> usize {
+        if !self.waited {
+            return 1;
         }
+        std::thread::available_parallelism().map_or(1, |n| n.get().saturating_sub(2)).clamp(1, MAX_COMPILE_THREADS)
+    }
+
+    /// Crea otro hilo si hay mas trabajos (`pending`) que hilos libres y cabe. Devuelve si queda
+    /// alguno que atienda la cola.
+    fn grow(&'static self, q: &mut Queue, pending: usize) -> bool {
+        if q.free < pending && q.threads < self.max_threads() {
+            let name = if self.waited { "rsm-js-compile" } else { "rsm-js-background" };
+            if std::thread::Builder::new().name(name.into()).stack_size(BIG_STACK).spawn(move || self.work()).is_ok() {
+                q.threads += 1;
+                q.free += 1;
+            }
+        }
+        q.threads > 0
+    }
+
+    /// Encola `job`. Devuelve `false` (sin ejecutarlo) si no hay hilos ni se pueden crear.
+    fn push(&'static self, job: Job) -> bool {
+        let Ok(mut q) = self.queue.lock() else { return false };
+        let pending = q.jobs.len() + 1;
+        if !self.grow(&mut q, pending) {
+            return false;
+        }
+        q.jobs.push_back(job);
         self.ready.notify_one();
         true
     }
-    fn urgent_waiting(&self) -> bool {
-        self.queues.lock().is_ok_and(|q| !q.urgent.is_empty())
+
+    fn has_jobs(&self) -> bool {
+        self.queue.lock().is_ok_and(|q| !q.jobs.is_empty())
     }
+
     fn work(&self) {
+        /// Si un trabajo acaba el hilo con un panico, deja de contarse.
+        struct Counted<'a>(&'a Pool);
+        impl Drop for Counted<'_> {
+            fn drop(&mut self) {
+                if std::thread::panicking()
+                    && let Ok(mut q) = self.0.queue.lock()
+                {
+                    q.threads -= 1;
+                }
+            }
+        }
+        let _counted = Counted(self);
         BIG_THREAD.set(true);
-        if let Some(init) = THREAD_INIT.get() {
+        WAITED_THREAD.set(self.waited);
+        if !self.waited
+            && let Some(init) = THREAD_INIT.get()
+        {
             init();
         }
+        let Ok(mut q) = self.queue.lock() else { return };
         loop {
-            let job = {
-                let Ok(mut q) = self.queues.lock() else { return };
-                loop {
-                    if let Some(j) = q.urgent.pop_front().or_else(|| q.later.pop_front()) {
-                        break j;
-                    }
-                    q = match self.ready.wait(q) {
-                        Ok(q) => q,
-                        Err(_) => return,
-                    };
-                }
-            };
-            job();
+            if let Some(job) = q.jobs.pop_front() {
+                q.free -= 1;
+                drop(q);
+                job();
+                q = match self.queue.lock() {
+                    Ok(q) => q,
+                    Err(_) => return,
+                };
+                q.free += 1;
+                continue;
+            }
+            let Ok((woken, wait)) = self.ready.wait_timeout(q, self.idle) else { return };
+            q = woken;
+            if wait.timed_out() && q.jobs.is_empty() {
+                // Se descuenta sin soltar el cerrojo: quien encole despues crea otro.
+                q.threads -= 1;
+                q.free -= 1;
+                return;
+            }
         }
     }
 }
 
-/// Lo que el integrador quiere hacer al empezar cada hilo de compilacion.
+/// Lo que el integrador quiere hacer al empezar cada hilo de lo que nadie espera.
 static THREAD_INIT: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
 
-/// Fija lo que se ejecuta al empezar cada hilo de compilacion (por ejemplo, bajar su
-/// prioridad). Solo cuenta la primera vez y antes de que se creen los hilos.
+/// Fija lo que se ejecuta al empezar cada hilo de [`spawn_background_compile`] y de la
+/// compilacion por adelantado (por ejemplo, bajar su prioridad). Los hilos de [`spawn_compile`]
+/// no lo ejecutan: un script que alguien espera compilado en un hilo de menos prioridad puede
+/// quedarse segundos sin CPU con el equipo ocupado. Solo cuenta la primera vez.
 pub fn set_compile_thread_init(f: Box<dyn Fn() + Send + Sync>) {
     let _ = THREAD_INIT.set(f);
 }
 
-/// Hilos de compilacion del proceso, que se crean la primera vez.
-fn compile_pool() -> Option<&'static Pool> {
-    static POOL: OnceLock<Pool> = OnceLock::new();
-    static STARTED: OnceLock<bool> = OnceLock::new();
-    let pool = POOL.get_or_init(|| Pool { queues: Mutex::default(), ready: Condvar::new() });
-    let started = STARTED.get_or_init(|| {
-        let n = std::thread::available_parallelism().map_or(1, |n| n.get().saturating_sub(1)).clamp(1, MAX_COMPILE_THREADS);
-        let mut any = false;
-        for i in 0..n {
-            any |= std::thread::Builder::new().name(format!("rsm-js-compile-{i}")).stack_size(BIG_STACK).spawn(move || pool.work()).is_ok();
-        }
-        any
-    });
-    started.then_some(pool)
-}
-
-/// El proceso tiene hilos de compilacion (si no los tenia, intenta crearlos).
+/// El proceso tiene hilos de compilacion (si no tenia ninguno, intenta crear uno).
 pub fn compile_threads() -> bool {
-    compile_pool().is_some()
+    WAITED.queue.lock().is_ok_and(|mut q| WAITED.grow(&mut q, 1))
 }
 
-/// Ejecuta `job` en uno de los hilos de compilacion del proceso, que tienen la pila amplia
-/// del hilo auxiliar y se reutilizan; va por delante de la compilacion por adelantado de
-/// funciones aplazadas. Devuelve `false` (sin ejecutarlo) si no hay hilos.
+/// Ejecuta `job` en un hilo de compilacion, que tiene la pila amplia del hilo auxiliar y se
+/// reutiliza: para un fuente que alguien espera. Devuelve `false` (sin ejecutarlo) si no hay
+/// hilos.
 pub fn spawn_compile(job: Box<dyn FnOnce() + Send>) -> bool {
-    compile_pool().is_some_and(|p| p.push(job, true))
+    WAITED.push(job)
+}
+
+/// Como [`spawn_compile`], para un fuente que nadie esta mirando (un documento en segundo plano o
+/// un marco oculto): no le quita tiempo a lo demas.
+pub fn spawn_background_compile(job: Box<dyn FnOnce() + Send>) -> bool {
+    BACKGROUND.push(job)
 }
 
 /// Ejecuta `f(profundidad de analisis, profundidad de compilacion)`. Los fuentes
@@ -254,17 +314,17 @@ impl Prepared {
 
 impl LazyWork {
     /// Compila las funciones pendientes, de la primera a la ultima y luego las que contienen. En
-    /// un hilo de compilacion, cede el paso a los fuentes que esperan: lo que falte sigue despues.
+    /// un hilo de [`spawn_compile`], cede el paso a los fuentes que esperan: lo que falte sigue
+    /// en el hilo de lo que nadie espera.
     pub fn run(mut self) {
-        let pool = BIG_THREAD.get().then(compile_pool).flatten();
         while let Some(j) = self.jobs.pop_front() {
             if Arc::strong_count(&self.pre) <= 1 || self.pre.lock().map_or(true, |p| p.closed) {
                 return;
             }
-            if let Some(pool) = pool.filter(|p| p.urgent_waiting()) {
+            if WAITED_THREAD.get() && WAITED.has_jobs() {
                 self.jobs.push_front(j);
                 let rest = self;
-                pool.push(Box::new(move || rest.run()), false);
+                BACKGROUND.push(Box::new(move || rest.run()));
                 return;
             }
             let (from, to) = (j.pos as usize, (j.end as usize).min(self.text.len()));
@@ -570,5 +630,41 @@ impl Runtime {
         let inner = &text[1..text.len() - 1];
         let f = self.compile_source(inner, "<function>", Goal::Function(brace - 1), false, None, Box::default())?;
         self.call(Value::obj(f), Value::UNDEFINED, &[])
+    }
+}
+
+#[cfg(test)]
+mod pool_tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    /// Los hilos se crean con el trabajo, no pasan del tope y acaban cuando no lo hay.
+    #[test]
+    fn threads_follow_the_work() {
+        static POOL: Pool = Pool::new(true, Duration::from_millis(1));
+        let threads = || POOL.queue.lock().unwrap().threads;
+        let max = POOL.max_threads();
+        assert_eq!(threads(), 0);
+        for round in 0..3 {
+            let (done, ran) = mpsc::channel();
+            let gate = Arc::new(Mutex::new(()));
+            let closed = gate.lock().unwrap();
+            for i in 0..max + 4 {
+                let (gate, done) = (gate.clone(), done.clone());
+                assert!(POOL.push(Box::new(move || {
+                    drop(gate.lock());
+                    let _ = done.send(i);
+                })));
+                assert_eq!(threads(), max.min(i + 1), "vuelta {round}");
+            }
+            drop(closed);
+            assert_eq!(ran.iter().take(max + 4).count(), max + 4);
+            // El plazo largo solo corta una prueba colgada.
+            let limit = std::time::Instant::now() + Duration::from_secs(60);
+            while threads() > 0 {
+                assert!(std::time::Instant::now() < limit, "los hilos no terminan");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
     }
 }

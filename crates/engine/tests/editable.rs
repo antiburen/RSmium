@@ -759,3 +759,200 @@ fn los_br_de_lo_copiado_como_chrome() {
     edit(&mut t, EditCommand::Copy);
     assert_eq!(last_copy(&t).0, "abc\n");
 }
+
+#[test]
+fn los_scripts_internos_no_llaman_a_nada_de_la_pagina() {
+    // Sin el registro de los demas casos, que es codigo de la pagina.
+    let mut t = Test::scripted();
+    t.load("<!DOCTYPE html><meta charset=utf-8><style>body{margin:0;font:16px/20px monospace}p{margin:0}</style><div id=w></div><button>fuera</button>");
+    t.js(common::TRAPS);
+    // El editable vive en una sombra cerrada: nada de la pagina alcanza sus nodos.
+    t.js("var root = w.attachShadow({ mode: 'closed' }); root.innerHTML = '<div id=h contenteditable><p>ab</p><p>cd</p></div>';
+        var h = root.firstChild, D = document, exec = D.execCommand, qs = D.queryCommandState, qv = D.queryCommandValue, qe = D.queryCommandEnabled;
+        var sel = getSelection(), collapse = sel.collapse, run = (c, v) => Ap(exec, D, [c, false, v]);
+        var seenBefore = [], ranges = InputEvent.prototype.getTargetRanges, IE = InputEvent, SR = StaticRange, view = gopd(UIEvent.prototype, 'view').get, W = window;
+        h.addEventListener('beforeinput', e => { const r = Ap(ranges, e, []); dp(seenBefore, seenBefore.length, { __proto__: null, value: [e instanceof IE, Ap(view, e, []) === W, r.length === 0 || r[0] instanceof SR], writable: true }); });
+        h.focus(); Ap(collapse, sel, [h.firstChild.firstChild, 1]); spy(); ''");
+    // Lo que escribe y pide el usuario.
+    t.text("x");
+    t.key(Key::Enter);
+    t.key(Key::Backspace);
+    t.key(Key::Delete);
+    ctrl(&mut t, b'B');
+    t.text("y");
+    t.key_with(Key::Enter, SHIFT);
+    t.input(InputEvent::ImePreedit { text: "k".into(), cursor: None });
+    t.input(InputEvent::ImeCommit("\u{304b}".into()));
+    t.input(InputEvent::ImeEnd);
+    ctrl(&mut t, b'A');
+    edit(&mut t, EditCommand::Copy);
+    edit(&mut t, EditCommand::Cut);
+    let data = Clipboard { text: Some("uno\ndos".into()), html: Some("<b onclick=x>uno</b><p>dos</p>".into()), image: None };
+    t.page.edit(&mut t.host, EditCommand::Paste, 1, Some(&data));
+    edit(&mut t, EditCommand::Undo);
+    edit(&mut t, EditCommand::Redo);
+    t.settle();
+    // Lo que piden los scripts.
+    for command in [
+        "selectAll",
+        "bold",
+        "italic",
+        "underline",
+        "strikeThrough",
+        "superscript",
+        "subscript",
+        "removeFormat",
+        "justifyCenter",
+        "justifyLeft",
+        "insertUnorderedList",
+        "insertOrderedList",
+        "indent",
+        "outdent",
+        "formatBlock",
+        "insertParagraph",
+        "insertLineBreak",
+        "insertHorizontalRule",
+        "delete",
+        "forwardDelete",
+        "undo",
+        "redo",
+        "copy",
+        "cut",
+        "unlink",
+    ] {
+        t.js(&format!("run('selectAll'); run('{command}', 'h2'); ''"));
+    }
+    t.js("run('selectAll'); run('fontName', 'serif'); run('fontSize', '5'); run('foreColor', '#f00'); run('backColor', '#0f0');
+        run('createLink', 'https://a.test/'); run('insertImage', 'x.png'); run('insertText', 'hola'); run('insertHTML', '<p onclick=x>p</p><i>i</i>');
+        run('defaultParagraphSeparator', 'p'); run('styleWithCSS', 'true'); run('selectAll'); run('bold'); run('foreColor', '#00f');
+        const all = ['bold', 'italic', 'justifyLeft', 'fontName', 'fontSize', 'foreColor', 'backColor', 'formatBlock', 'insertUnorderedList'];
+        for (let i = 0; i < all.length; i++) {
+            const c = all[i];
+            Ap(qs, D, [c]); Ap(qv, D, [c]); Ap(qe, D, [c]);
+        }
+        try { run('noExiste'); } catch (e) {} ''");
+    t.settle();
+    let seen = t.js("on = false; seen.join(' ')");
+    assert_eq!(seen, "");
+    assert_eq!(t.js("String(seenBefore.length > 5 && seenBefore.every(x => x[0] && x[1] && x[2]))"), "true");
+    assert!(t.js("h.innerHTML").contains("hola"), "{}", t.js("h.innerHTML"));
+}
+
+#[test]
+fn los_parrafos_de_lo_copiado_como_chrome() {
+    // Lo que da Chrome: tras cada `<p>` que se deja atras, una linea en blanco.
+    let cases = [
+        ("<p>a</p><p>b</p>", "a\n\nb"),
+        ("a<p>b</p>c", "a\nb\n\nc"),
+        ("<p>a</p>", "a"),
+        ("<p>a</p><p></p><p>b</p>", "a\n\nb"),
+        ("<p>a</p><p><br></p><p>b</p>", "a\n\n\n\nb"),
+        ("<h1>T</h1><p>a</p>", "T\na"),
+        ("<div><p>a</p></div><div>b</div>", "a\n\nb"),
+        ("<p>a<br></p><p>b</p>", "a\n\nb"),
+        ("<p>a</p>b", "a\n\nb"),
+        ("<p>a</p><br>b", "a\n\n\nb"),
+        ("<ul><li><p>a</p></li><li>b</li></ul>", "a\n\nb"),
+        ("<p>a </p> <p> b</p>", "a\n\nb"),
+        ("<p style=display:inline>a</p><p>b</p>", "a\nb"),
+        ("<ul><li>a</li></ul><p>b</p>", "a\nb"),
+        ("<p>a</p><ul><li>b</li></ul>", "a\n\nb"),
+        ("<p>a<span style=display:block>s</span></p><p>b</p>", "a\ns\n\nb"),
+        ("<p><span style=display:none>x</span></p><p>b</p>", "b"),
+        ("<div>a</div><br>", "a\n"),
+        ("<p>a</p><p style=user-select:none>no</p>", "a"),
+        ("<p>a</p><div style=display:none>x</div>", "a"),
+        ("<p>a</p><div style=visibility:hidden>x</div>", "a"),
+        ("<p>a</p><div></div><script>1</script><!-- c -->", "a"),
+        ("<p>a</p><br>", "a\n\n"),
+        ("<p>a</p><input>", "a\n\n"),
+    ];
+    for (html, want) in cases {
+        let mut t = editor(html, "getSelection().selectAllChildren(h)");
+        edit(&mut t, EditCommand::Copy);
+        assert_eq!(last_copy(&t).0, want, "{html}");
+    }
+    // Acabando detras de un bloque, o justo al empezar el siguiente, su salto sale.
+    let cases = [
+        ("<p>a</p><p>b</p>", "h, 0, h, 1", "a\n\n"),
+        ("<p>a</p><p>b</p>", "h, 1, h, 2", "b"),
+        ("<p>a</p><p>b</p>", "h, 0, h.lastChild, 0", "a\n\n"),
+        ("<div>abc<br></div><div>def</div>", "h, 0, h, 1", "abc\n"),
+        ("<div>abc</div><div>def</div>", "h, 0, h, 1", "abc\n"),
+        ("<div>abc</div><div>def</div>", "h.firstChild.firstChild, 1, h.firstChild.firstChild, 3", "bc"),
+        ("a<p>b</p>c", "h, 0, h, 2", "a\nb\n\n"),
+    ];
+    for (html, at, want) in cases {
+        let mut t = editor(html, &format!("getSelection().setBaseAndExtent({at})"));
+        edit(&mut t, EditCommand::Copy);
+        assert_eq!(last_copy(&t).0, want, "{html} {at}");
+    }
+}
+
+#[test]
+fn el_texto_de_la_seleccion_cuenta_los_br() {
+    let mut t = editor("abc<br>def<br>", "getSelection().selectAllChildren(h)");
+    assert_eq!(t.js("JSON.stringify(String(getSelection()))"), "\"abc\\ndef\"");
+    // El de un `Range` es el texto del DOM, como en Chrome.
+    assert_eq!(t.js("String(getSelection().getRangeAt(0))"), "abcdef");
+    t.js("getSelection().setBaseAndExtent(h, 0, h, 2); ''");
+    assert_eq!(t.js("JSON.stringify(String(getSelection()))"), "\"abc\\n\"");
+}
+
+#[test]
+fn las_tablas_de_lo_copiado_como_chrome() {
+    // Lo que da Chrome 141: un tabulador entre celdas, un salto entre filas.
+    let cases = [
+        ("<table><tr><td>a</td><td>b</td></tr></table>", "a\tb"),
+        ("<table><tr><td>a</td><td>b</td></tr><tr><td>c</td><td>d</td></tr></table>", "a\tb\nc\td"),
+        ("x<table><tr><td>a</td><td>b</td></tr></table>y", "x\na\tb\ny"),
+        ("<p>p</p><table><tr><th>h1</th><th>h2</th></tr><tr><td>1</td><td>2</td></tr></table><p>q</p>", "p\n\nh1\th2\n1\t2\nq"),
+        ("<table><tr><td></td><td>b</td></tr><tr><td>c</td><td></td></tr></table>", "b\nc\t"),
+        ("<table><tr><td>a</td><td></td><td>c</td></tr></table>", "a\t\tc"),
+        ("<table><tr></tr><tr><td>a</td></tr></table>", "a"),
+        ("<table><tr><td>a</td><td>b</td></tr><tr><td></td><td>d</td></tr></table>", "a\tb\nd"),
+        ("<table><thead><tr><td>h</td></tr></thead><tbody><tr><td>b</td></tr></tbody><tfoot><tr><td>f</td></tr></tfoot></table>", "h\nb\nf"),
+        ("<table><caption>cap</caption><tr><td>a</td><td>b</td></tr></table>", "cap\na\tb"),
+        ("<table>\n  <tr>\n    <td> a </td>\n    <td> b </td>\n  </tr>\n  <tr>\n    <td>c</td>\n    <td>d</td>\n  </tr>\n</table>", "a\tb\nc\td"),
+        ("<table><tr><td><p>a</p></td><td><p>b</p></td></tr><tr><td><div>c</div></td><td>d<br>e</td></tr></table>", "a\n\nb\n\nc\nd\ne"),
+        ("<table><tr><td>a</td><td style='display:none'>x</td><td>b</td></tr><tr style='display:none'><td>y</td></tr><tr><td>c</td></tr></table>", "a\tb\nc"),
+        ("<table><tr><td><table><tr><td>i</td><td>j</td></tr></table></td><td>b</td></tr></table>", "i\tj\nb"),
+        (
+            "<div style='display:table'><div style='display:table-row'><div style='display:table-cell'>a</div><div style='display:table-cell'>b</div></div><div style='display:table-row'><div style='display:table-cell'>c</div></div></div>",
+            "a\tb\nc",
+        ),
+        ("<span style='display:table-cell'>a</span><span style='display:table-cell'>b</span>", "a\tb"),
+        ("<table style='display:block'><tr style='display:block'><td style='display:inline'>a</td><td style='display:inline'>b</td></tr></table>", "ab"),
+        ("<table><tr><td colspan=2>ab</td></tr><tr><td>c</td><td>d</td></tr></table>", "ab\nc\td"),
+        ("<table><tr><td rowspan=2>r</td><td>b</td></tr><tr><td>c</td></tr></table>", "r\tb\nc"),
+        ("<table><tr><td>a</td><td> </td></tr></table>y", "a\t\ny"),
+        ("<table><tr><td>a</td><td><div>c</div></td></tr></table>", "a\t\nc"),
+        ("<table><tr><td style='visibility:hidden'>h</td><td>b</td></tr></table>", "b"),
+        ("a<table></table>b", "a\nb"),
+    ];
+    for (html, want) in cases {
+        let mut t = editor(html, "getSelection().selectAllChildren(h)");
+        edit(&mut t, EditCommand::Copy);
+        assert_eq!(last_copy(&t).0, want, "{html}");
+    }
+    // Seleccionando de una celda a otra.
+    let two = "<table><tr><td>ab</td><td>cd</td></tr><tr><td>ef</td><td>gh</td></tr></table>";
+    let cases = [
+        (two, "h.querySelectorAll('td')[0].firstChild, 1, h.querySelectorAll('td')[3].firstChild, 1", "b\tcd\nef\tg"),
+        (two, "h.querySelectorAll('td')[0].firstChild, 2, h.querySelectorAll('td')[1].firstChild, 0", "\t"),
+    ];
+    for (html, at, want) in cases {
+        let mut t = editor(html, &format!("getSelection().setBaseAndExtent({at})"));
+        edit(&mut t, EditCommand::Copy);
+        assert_eq!(last_copy(&t).0, want, "{html} {at}");
+    }
+}
+
+/// El blanco entre las filas de una tabla escrita con sangrado no esta en ninguna linea:
+/// seleccionarla pintaba fuera de la lista de cajas y tiraba la pagina.
+#[test]
+fn seleccionar_una_tabla_escrita_con_sangrado_la_pinta() {
+    let mut t = editor("<table>\n  <tr>\n    <td>a</td>\n  </tr>\n</table>", "getSelection().selectAllChildren(h)");
+    t.settle();
+    assert_eq!(t.js("String(getSelection().rangeCount)"), "1");
+}

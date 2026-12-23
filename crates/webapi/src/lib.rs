@@ -37,8 +37,8 @@
 //! crearse; no hay registros con ambito ni elementos asociados a formularios.
 //!
 //! Limitaciones: cada documento cargado en un marco tiene su propia ventana y las demas se
-//! ven como las de otro origen (ver `frames.rs`); solo el documento inicial en blanco de un
-//! marco se ve de verdad, con su DOM y sus globales (ver `blank.rs`);
+//! ven como las de otro origen (ver `rsm-webapi-frames`); solo el documento inicial en blanco de un
+//! marco se ve de verdad, con su DOM y sus globales (ver `rsm-webapi-frames`);
 //! XHR sincrono lanza `InvalidAccessError`; `document.write` solo funciona
 //! durante el analisis; las URL `javascript:` no se navegan; `eval` no se
 //! restringe por CSP (si los temporizadores con cadena); `innerText` es una
@@ -53,8 +53,8 @@
 // Modulos de los crates de debajo con sus rutas de siempre (`crate::cx`...): la fachada
 // reexporta su interfaz publica tal como era antes de la division.
 use rsm_webapi_core::{
-    areas, bind, blank, canvas, csp, custom, cx, data, document, eventloop, events, extras, focus, forms, frames, fullscreen, global, input, message, modules,
-    net, obj, observers, range, scripts, state, websocket, window_api, windows, worker,
+    areas, bind, blank, canvas, csp, custom, cx, data, document, eventloop, events, extras, focus, forms, frames, global, input, message, modules, net, obj,
+    observers, pointerlock, range, scripts, state, websocket, window_api, worker,
 };
 use rsm_webapi_crypto::subtle;
 use rsm_webapi_host::{canvas_api, canvas_path, gl_backend, host};
@@ -67,6 +67,7 @@ pub use rsm_webapi_core::limits;
 mod clipboard;
 mod compat;
 mod editing;
+mod originals;
 mod permissions;
 mod plugins;
 pub use rsm_webapi_host::credentials;
@@ -102,7 +103,7 @@ pub use rsm_webapi_host::csp::{
 };
 pub use rsm_webapi_host::csp::{Disposition as CspDisposition, enforced_lists as csp_enforced_lists, evaluate as csp_evaluate};
 pub use rsm_webapi_media::media::VideoFrame;
-pub use rsm_webapi_media::texttracks::{CueState, ShownCue};
+pub use rsm_webapi_media::texttracks::{CueState, ShownCue, TrackChoice};
 pub use scripts::ScriptOutcome;
 pub use uadata::{UaData, set_ua_data};
 #[doc(hidden)] // solo para pruebas

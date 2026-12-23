@@ -2,6 +2,7 @@
 CallInfo:: fn arg(&self, i: usize) -> Value
 ClassBuilder:: fn accessor(mut self, name: &str, get: impl Fn(&mut Runtime, &CallInfo) -> HostResult + 'static, set: impl Fn(&mut Runtime, &CallInfo) -> HostResult + 'static) -> Self
 ClassBuilder:: fn constructor(mut self, f: impl Fn(&mut Runtime, &CallInfo) -> HostResult + 'static) -> Self
+ClassBuilder:: fn constructor_length(mut self, length: u32) -> Self
 ClassBuilder:: fn error_data(mut self) -> Self
 ClassBuilder:: fn finalizer(mut self, f: impl FnMut(u64) + 'static) -> Self
 ClassBuilder:: fn getter(mut self, name: &str, get: impl Fn(&mut Runtime, &CallInfo) -> HostResult + 'static) -> Self
@@ -78,6 +79,10 @@ Runtime:: fn has_property(&mut self, obj: Value, name: &str) -> Result<bool, JsE
 Runtime:: fn heap_stats(&self) -> HeapStats
 Runtime:: fn host_class_slots(&self) -> usize
 Runtime:: fn host_data(&self, v: Value) -> Option<(ClassId, u64)>
+Runtime:: fn host_link(&mut self, o: Value) -> Value
+Runtime:: fn host_set_insert(&mut self, set: Value, member: Value) -> bool
+Runtime:: fn host_set_remove(&mut self, set: Value, member: Value) -> bool
+Runtime:: fn host_set_take(&mut self, set: Value) -> Vec<Value>
 Runtime:: fn host_slot(&mut self, o: Value, key: Value) -> Value
 Runtime:: fn interrupt_handle(&self) -> InterruptHandle
 Runtime:: fn is_array_value(&self, v: Value) -> bool
@@ -90,6 +95,7 @@ Runtime:: fn label_next_host_call(&mut self, place: String)
 Runtime:: fn lend_more(&mut self, loans: &mut WasmLoans, v: Value) -> Option<usize>
 Runtime:: fn limits(&self) -> &Limits
 Runtime:: fn link_module(&mut self, module: ModuleId) -> Result<(), JsError>
+Runtime:: fn lookup_functions(&mut self, obj: Value, name: &str) -> Result<(Value, Value), JsError>
 Runtime:: fn memory_usage(&self) -> usize
 Runtime:: fn module_namespace(&mut self, module: ModuleId) -> Result<Value, JsError>
 Runtime:: fn module_requests(&self, module: ModuleId) -> Vec<ModuleRequest>
@@ -98,6 +104,7 @@ Runtime:: fn new_error(&mut self, kind: ErrorType, message: &str) -> Value
 Runtime:: fn new_function(&mut self, name: &str, arity: u32, f: impl Fn(&mut Runtime, &CallInfo) -> HostResult + 'static) -> Value
 Runtime:: fn new_host_object(&mut self, class: ClassId, data: u64) -> Value
 Runtime:: fn new_host_object_for(&mut self, info: &CallInfo, class: ClassId, data: u64) -> HostResult
+Runtime:: fn new_host_set(&mut self, owner: Value) -> Value
 Runtime:: fn new_host_slot_key(&mut self) -> Value
 Runtime:: fn object(&mut self) -> Value
 Runtime:: fn on_settled(&mut self, promise: Value, f: impl Fn(&mut Runtime, Result<Value, Value>) + 'static)
@@ -123,8 +130,10 @@ Runtime:: fn set_default_locale(&mut self, tag: &str)
 Runtime:: fn set_dynamic_import_hook(&mut self, f: impl Fn(&mut Runtime, DynamicImport) + 'static)
 Runtime:: fn set_emulates_undefined(&mut self, v: Value)
 Runtime:: fn set_gc_stress(&mut self, on: bool)
+Runtime:: fn set_heap_limit(&mut self, bytes: usize)
 Runtime:: fn set_host_data(&mut self, v: Value, data: u64) -> bool
 Runtime:: fn set_host_extra_bytes(&mut self, v: Value, bytes: u32) -> bool
+Runtime:: fn set_host_link(&mut self, o: Value, to: Value) -> bool
 Runtime:: fn set_host_slot(&mut self, o: Value, key: Value, v: Value) -> bool
 Runtime:: fn set_import_meta_hook(&mut self, f: impl Fn(&mut Runtime, ModuleId, Value) + 'static)
 Runtime:: fn set_index(&mut self, obj: Value, index: u32, value: Value) -> Result<(), JsError>
@@ -145,6 +154,7 @@ Runtime:: fn stack_trace(&mut self) -> String
 Runtime:: fn strict_equals(&mut self, a: Value, b: Value) -> bool
 Runtime:: fn string(&mut self, s: &str) -> Result<Value, JsError>
 Runtime:: fn string_utf16(&mut self, s: &[u16]) -> Result<Value, JsError>
+Runtime:: fn take_released_realms(&mut self) -> Vec<RealmId>
 Runtime:: fn take_timeout_trace(&mut self) -> String
 Runtime:: fn take_unhandled_rejections(&mut self) -> Vec<Value>
 Runtime:: fn to_boolean(&self, v: Value) -> bool
@@ -230,6 +240,7 @@ api: type BudgetClock = fn() -> Option<Duration>
 api: type HostResult = Result<Value, Value>
 eval: fn compile_threads() -> bool
 eval: fn set_compile_thread_init(f: Box<dyn Fn() + Send + Sync>)
+eval: fn spawn_background_compile(job: Box<dyn FnOnce() + Send>) -> bool
 eval: fn spawn_compile(job: Box<dyn FnOnce() + Send>) -> bool
 eval: struct LazyWork
 eval: struct Prepared
@@ -272,7 +283,7 @@ runtime: struct Limits
 runtime: struct Runtime
 runtime: type CodeForEval = Rc<dyn Fn(&mut Runtime, Value) -> Option<Value>>
 use api::{ BudgetClock, CallInfo, ClassBuilder, ClassId, ErrorKind, ErrorType, HeapStats, HostArgs, HostResult, InterruptHandle, JsError, RealmId, Rooted, ValueType, WasmLoan, WasmLoans }
-use eval::{LazyWork, Prepared, compile_threads, set_compile_thread_init, spawn_compile}
+use eval::{LazyWork, Prepared, compile_threads, set_compile_thread_init, spawn_background_compile, spawn_compile}
 use modules::{DynamicImport, ModuleId, ModuleRequest}
 use runtime::{CodeForEval, Limits, MAX_REALMS, Runtime}
 use value::Value

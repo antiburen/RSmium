@@ -186,6 +186,8 @@ fn wipe(buf: &mut [u8])
 hmac: const MAX_HMAC_BITS: u32
 hmac: const MAX_PBKDF2_BYTES: usize
 hmac: const MAX_PBKDF2_WORK: u64
+hmac: const STOPPED: &str
+hmac: fn stoppable<R>(stop: Arc<AtomicBool>, f: impl FnOnce() -> R) -> R
 impl Aead
 impl AeadAlg
 impl Aes
@@ -365,7 +367,7 @@ prim::sig: enum SigAlg
 prim::sig: fn verify(key: &PublicKey, alg: SigAlg, msg: &[u8], sig: &[u8]) -> bool
 rsa: const MAX_GENERATE_BITS: u32
 use alg::{Alg, Member, Normalized, Op, Ty, Value, dictionary}
-use hmac::{MAX_HMAC_BITS, MAX_PBKDF2_BYTES, MAX_PBKDF2_WORK}
+use hmac::{MAX_HMAC_BITS, MAX_PBKDF2_BYTES, MAX_PBKDF2_WORK, STOPPED, stoppable}
 use jwk::Jwk
 use key::{AlgValue, Key, KeyAlgorithm, KeyType, Usage, Usages}
 use ops::{ Format, Generated, KeyData, MAX_KEY_DATA, decrypt, derive_bits, derive_key, digest, encrypt, export_key, generate_key, import_key, sign, unwrap_key, verify, wrap_key }

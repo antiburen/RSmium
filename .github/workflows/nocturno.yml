@@ -60,4 +60,27 @@ jobs:
           # web-platform-tests da por colgado un archivo tras un rato sin avanzar. Con los 16 hilos por
           # omision en 4 procesadores, parte de las pruebas lentas no llegaban a contar.
           RSM_WPT_HILOS: "8"
-        run: cargo x probar nocturno --exigir
+        run: cargo x probar nocturno --exigir --sin-estres
+
+  # El recolector en cada punto seguro multiplica el tiempo de las pruebas del motor: trabajo aparte
+  # para no alargar el otro.
+  estres:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Obtener el código
+        run: |
+          git init -q .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch -q --depth 1 origin "${GITHUB_SHA}"
+          git checkout -q FETCH_HEAD
+      - name: Rust estable
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          rustc -vV
+      - name: Pruebas del motor de JavaScript con el recolector al límite
+        run: cargo x probar estres

@@ -437,33 +437,9 @@ pub fn parse_xml_fragment(cx: &Cx, rt: &mut Runtime, context: NodeId, markup: &s
 
 /// Copia un documento analizado aparte dentro del arbol de la ventana.
 fn import_document(cx: &Cx, src: &Document, info: DocInfo) -> NodeId {
-    let mut d = cx.doc_mut();
-    let doc = d.create(NodeData::Document);
-    let mut templates = Vec::new();
-    let mut stack = vec![(src.root(), doc)];
-    while let Some((s, t)) = stack.pop() {
-        let kids: Vec<NodeId> = src.children(s).collect();
-        for k in kids {
-            let mut data = src.get(k).map(|x| x.data.clone()).unwrap_or(NodeData::DocumentFragment);
-            let tc = if let NodeData::Element(e) = &mut data { e.template_contents.take() } else { None };
-            let c = d.create(data);
-            let _ = d.append(t, c);
-            if let Some(content) = tc {
-                let f = d.create(NodeData::DocumentFragment);
-                if let Some(e) = d.element_mut(c) {
-                    e.template_contents = Some(f);
-                }
-                templates.push((f, c));
-                stack.push((content, f));
-            }
-            stack.push((k, c));
-        }
-    }
-    drop(d);
+    let doc = cx.doc_mut().create(NodeData::Document);
+    domcore::copy_children(cx, src, doc);
     let mut s = cx.s.borrow_mut();
-    for (f, t) in templates {
-        s.template_of.insert(f, t);
-    }
     s.docs.insert(doc, info);
     s.pending_free.push(doc);
     doc

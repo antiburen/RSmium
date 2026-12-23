@@ -178,7 +178,8 @@ fn tracks_of_detached_videos_load_and_reload() {
         </script>",
     );
     run(&mut t, "los dos archivos", |t| titled(t, "fin"));
-    assert_eq!(title(&t), "fin|evento true chapters|2|0|1|1|");
+    // Como Chrome: el `<track>` que mete un script tambien avisa con `addtrack`.
+    assert_eq!(title(&t), "fin|evento true chapters|evento true subtitles|2|0|1|1|");
 }
 
 /// `requestVideoFrameCallback` corre con el siguiente fotograma, una vez, y se puede cancelar.

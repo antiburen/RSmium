@@ -60,7 +60,7 @@ fn len(cx: &Cx, rt: &mut Runtime, a: Value) -> Res<u32> {
 
 fn push(cx: &Cx, rt: &mut Runtime, a: Value, v: Value) -> Res<()> {
     let n = len(cx, rt, a)?;
-    rt.set_index(a, n, v).map_err(|e| cx.jerr(e))
+    rt.define_property(a, &n.to_string(), v, true).map_err(|e| cx.jerr(e))
 }
 
 fn pending_key(id: RequestId) -> String {
@@ -165,7 +165,8 @@ pub fn finished(cx: &Cx, rt: &mut Runtime, id: RequestId, ok: bool) -> Res<()> {
     let end = if ok { cx.slot_get(rt, p, "responseEnd")?.as_number() } else { None };
     let end = end.unwrap_or_else(|| coarse_now(cx).max(start));
     cx.slot_set(rt, e, "responseEnd", Value::number(end))?;
-    cx.slot_set(rt, e, "duration", Value::number(coarse(end - start)))?;
+    // Como Chrome, la resta exacta: `duration === responseEnd - startTime`.
+    cx.slot_set(rt, e, "duration", Value::number(end - start))?;
     if ok {
         let mut keys: Vec<&str> = MARK_NAMES.to_vec();
         keys.extend(["nextHopProtocol", "deliveryType", "responseStatus", "transferSize", "encodedBodySize", "decodedBodySize"]);
@@ -195,7 +196,7 @@ fn limit(cx: &Cx, rt: &mut Runtime) -> Res<u32> {
 /// Entradas de recursos del bufer.
 pub fn entries(cx: &Cx, rt: &mut Runtime) -> Res<Vec<Value>> {
     let buf = global_array(cx, rt, "perfResources")?;
-    list_from(cx, rt, buf, MAX_BUFFER as usize)
+    own_list(cx, rt, buf)
 }
 
 /// `responseEnd` de la ultima entrada de `url` en el bufer, o 0.
@@ -247,7 +248,7 @@ fn buffer_full(cx: &Cx, rt: &mut Runtime) -> Res<()> {
         }
         // Lo que quepa del secundario pasa al bufer, en orden.
         let sec = global_array(cx, rt, "perfSecondary")?;
-        let items = list_from(cx, rt, sec, MAX_BUFFER as usize)?;
+        let items = own_list(cx, rt, sec)?;
         let buf = global_array(cx, rt, "perfResources")?;
         let room = limit(cx, rt)?.saturating_sub(len(cx, rt, buf)?) as usize;
         let moved = room.min(items.len());

@@ -14,19 +14,20 @@ use std::rc::Rc;
 impl Doc {
     /// Posicion de la hoja de un elemento, en el orden en que aparecen.
     pub(crate) fn slot(&mut self, owner: Option<NodeId>, href: Option<String>, media: Option<String>) -> usize {
-        self.view.slots.push(SheetSlot { id: None, loading: true, owner, href, media, source: None });
+        self.view.slots.push(SheetSlot { id: None, loading: true, blocking: true, owner, href, media, source: None, scoped: None });
         self.view.slots.len() - 1
     }
 
     /// Retira las hojas que salieron de un elemento (lo quitaron o cambio su contenido).
     pub(crate) fn drop_sheets(&mut self, owner: NodeId) {
-        let mut changed = false;
+        let (mut changed, mut scoped) = (false, false);
         for i in 0..self.view.slots.len() {
             if self.view.slots[i].owner != Some(owner) {
                 continue;
             }
             let s = &mut self.view.slots[i];
             (s.owner, s.loading) = (None, false);
+            scoped |= s.scoped.take().is_some();
             if let Some(id) = s.id.take() {
                 self.view.styles.remove_sheet(id);
                 changed = true;
@@ -35,6 +36,9 @@ impl Doc {
         }
         if changed {
             self.view.sheets_changed();
+        }
+        if scoped {
+            self.view.shadow_changed();
         }
     }
 
@@ -55,11 +59,49 @@ impl Doc {
         self.next_load
     }
 
+    /// Un script cambio solo el `media` de un `<link>` cuya hoja ya esta o esta llegando: se le
+    /// pone el nuevo sin volver a pedirla ni avisar otra vez con `load`, como Chrome (la receta
+    /// `media=print onload="this.media='all'"` depende de ello). `false` si hay que cargarla.
+    pub(crate) fn retarget_sheet(&mut self, n: NodeId) -> bool {
+        let Some(e) = self.dom.doc().element(n) else { return false };
+        if e.attr("disabled").is_some() || !e.attr("rel").is_some_and(|r| r.split_ascii_whitespace().any(|w| w.eq_ignore_ascii_case("stylesheet"))) {
+            return false;
+        }
+        let media = e.attr("media").map(str::to_string);
+        let Some(url) = e.attr("href").map(trim).filter(|h| !h.is_empty()).and_then(|h| self.base.join(h).ok()) else { return false };
+        let Some(at) = self.view.slots.iter().rposition(|s| s.owner == Some(n)) else { return false };
+        let slot = &mut self.view.slots[at];
+        if slot.href.as_deref() != Some(url.as_str()) || slot.media == media || !(slot.loading || slot.id.is_some() || slot.scoped.is_some()) {
+            return false;
+        }
+        slot.media.clone_from(&media);
+        let list = media.as_deref().map(MediaList::parse_str).unwrap_or_default();
+        if let Some(l) = self.loading.values_mut().find(|l| l.slot == Some(at)) {
+            if let Some(s) = &mut l.sheet {
+                s.media = list.clone();
+            }
+            l.media = media;
+        }
+        if let Some(s) = &mut slot.scoped {
+            Rc::make_mut(s).media = list;
+            self.view.shadow_changed();
+        } else if let Some(s) = slot.id.and_then(|id| self.view.styles.sheet_mut(id)) {
+            s.media = list;
+            self.view.sheets_changed();
+        }
+        true
+    }
+
     pub(crate) fn link(&mut self, host: &mut dyn Host, n: NodeId) {
         let doc = self.dom.doc();
         let Some(e) = doc.element(n) else { return };
         let rel = e.attr("rel").unwrap_or("").to_ascii_lowercase();
         let has = |w: &str| rel.split_ascii_whitespace().any(|r| r == w);
+        // En un arbol de sombra solo cuentan las hojas de estilo, que valen dentro de el.
+        let scoped = doc.containing_shadow_root(n).is_some();
+        if scoped && !has("stylesheet") {
+            return;
+        }
         let Some(url) = e.attr("href").map(trim).filter(|h| !h.is_empty()).and_then(|h| self.base.join(h).ok()).filter(allowed) else { return };
         let (cors, policy) = (e.attr("crossorigin").map(str::to_string), e.attr("referrerpolicy").map(str::to_string));
         if has("modulepreload") {
@@ -87,21 +129,27 @@ impl Doc {
             }
             return self.start(host, req, Fetch::Preload(n));
         }
-        let (style, icon) = (has("stylesheet") && !has("alternate"), has("icon"));
+        let (style, icon) = (has("stylesheet") && !has("alternate"), has("icon") && !scoped);
         let css = e.attr("type").is_none_or(|t| matches!(&*trim(t).to_ascii_lowercase(), "" | "text/css"));
         let disabled = e.attr("disabled").is_some();
         let (media, integrity) = (e.attr("media").map(str::to_string), e.attr("integrity").map(str::to_string));
         let nonce = e.attr("nonce").unwrap_or("").to_string();
         if style {
-            if !css || disabled || self.sheets >= MAX_SHEETS {
+            // Cada componente repetido enlaza la suya: las de sombra tienen su propio tope.
+            let (count, max) = if scoped { (self.scoped_sheets, MAX_SCOPED_SHEETS) } else { (self.sheets, MAX_SHEETS) };
+            if !css || disabled || count >= max {
                 return;
             }
-            // Una hoja que no se aplica a esta pantalla no se descarga ni bloquea.
-            if media.as_deref().is_some_and(|m| !MediaList::parse_str(m).matches(self.view.styles.device())) {
-                return;
+            // Una hoja que no se aplica a esta pantalla se descarga igual, como en Chrome (avisa
+            // con `load`, y la pagina puede cambiar despues su `media`), pero no retiene el pintado.
+            let blocking = media.as_deref().is_none_or(|m| MediaList::parse_str(m).matches(self.view.styles.device()));
+            if scoped {
+                self.scoped_sheets += 1;
+            } else {
+                self.sheets += 1;
             }
-            self.sheets += 1;
             let slot = self.slot(Some(n), Some(url.as_str().to_string()), media.clone());
+            self.view.slots[slot].blocking = blocking;
             let id = self.new_loading(Loading {
                 slot: Some(slot),
                 parent: None,
@@ -188,7 +236,14 @@ impl Doc {
         if let Some(o) = self.view.slots[at].owner.filter(|_| self.dom.scripted() && self.view.slots[at].href.is_some()) {
             self.loads.push((o, sheet.is_some()));
         }
-        if let Some(s) = sheet {
+        let shadow = self.view.slots[at].owner.is_some_and(|o| self.dom.doc().containing_shadow_root(o).is_some());
+        if shadow && let Some(s) = sheet {
+            // Los componentes repetidos comparten la hoja analizada.
+            let href = &self.view.slots[at].href;
+            let same = self.view.slots.iter().filter(|x| x.href == *href).find_map(|x| x.scoped.clone().filter(|p| **p == s));
+            self.view.slots[at].scoped = Some(same.unwrap_or_else(|| Rc::new(s)));
+            self.view.shadow_changed();
+        } else if let Some(s) = sheet {
             let next = self.view.slots[at + 1..].iter().find_map(|s| s.id);
             let owner = self.view.slots[at].owner;
             let styles = &mut self.view.styles;

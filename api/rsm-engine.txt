@@ -47,6 +47,7 @@ Page:: fn frame_message(&mut self, host: &mut dyn Host, source: WindowRef, origi
 Page:: fn frame_tree(&mut self, tree: FrameTree)
 Page:: fn freeze(&mut self, host: &mut dyn Host) -> bool
 Page:: fn fullscreen_reply(&mut self, host: &mut dyn Host, id: u32, on: bool)
+Page:: fn gpu_ready(&mut self, host: &mut dyn Host)
 Page:: fn has_before_unload_listeners(&self) -> bool
 Page:: fn idb_message(&mut self, host: &mut dyn Host, ctx: u32, data: &[u8])
 Page:: fn idle(&self) -> bool
@@ -55,12 +56,15 @@ Page:: fn input(&mut self, host: &mut dyn Host, event: &InputEvent)
 Page:: fn layout_passes(&self) -> u64
 Page:: fn load_document(&mut self, host: &mut dyn Host, head: &ResponseHead, script: Option<ScriptOptions>)
 Page:: fn media_event(&mut self, host: &mut dyn Host, player: u32, update: crate::media::MediaUpdate)
+Page:: fn media_menu(&mut self, host: &mut dyn Host, action: crate::host::MediaMenuAction)
 Page:: fn memory_bytes(&self) -> usize
 Page:: fn new(o: PageOptions) -> Page
 Page:: fn node_rect(&mut self, node: NodeId) -> Option<[f32; 4]>
 Page:: fn observer_passes(&self) -> u64
 Page:: fn paint(&mut self, host: &mut dyn Host) -> Painted
 Page:: fn permission_reply(&mut self, host: &mut dyn Host, id: u32, granted: Option<bool>)
+Page:: fn picture_in_picture(&mut self, host: &mut dyn Host, player: u32, event: crate::host::PictureInPictureEvent, width: u32, height: u32)
+Page:: fn pointer_lock_reply(&mut self, host: &mut dyn Host, id: u32, result: u8)
 Page:: fn port_message(&mut self, host: &mut dyn Host, port: u64, data: &[u8], ports: &[(u64, u64)])
 Page:: fn resize(&mut self, host: &mut dyn Host, width: u32, height: u32, scale: f32)
 Page:: fn resource_timing(&mut self, id: RequestId, t: rsm_webapi::ResourceTiming)
@@ -95,6 +99,7 @@ Page:: fn timer_due(&self) -> Option<Instant>
 Page:: fn unload_document(&mut self, host: &mut dyn Host)
 Page:: fn wheel_seen(&mut self, host: &mut dyn Host, event: &InputEvent)
 Page:: fn window_state(&mut self, host: &mut dyn Host, state: WindowState)
+Page:: fn workers_busy(&self) -> bool
 Page:: fn ws_notice(&mut self, host: &mut dyn Host, socket: u32, notice: rsm_webapi::WsNotice)
 ReferrerPolicy:: fn parse(s: &str) -> Option<ReferrerPolicy>
 ResponseHead:: fn charset(&self) -> Option<String>
@@ -197,11 +202,18 @@ host: ConsoleLevel::Error
 host: ConsoleLevel::Info
 host: ConsoleLevel::Log
 host: ConsoleLevel::Warn
+host: ContextMedia.audio: bool
+host: ContextMedia.controls: bool
+host: ContextMedia.in_pip: bool
+host: ContextMedia.loops: bool
+host: ContextMedia.pip: bool
+host: ContextMedia.url: Option<String>
 host: ContextMenu.editable: bool
 host: ContextMenu.flags: EditFlags
 host: ContextMenu.image_url: Option<String>
 host: ContextMenu.link_text: String
 host: ContextMenu.link_url: Option<String>
+host: ContextMenu.media: Option<ContextMedia>
 host: ContextMenu.selection: String
 host: ContextMenu.x: i32
 host: ContextMenu.y: i32
@@ -313,6 +325,8 @@ host: Host: fn media_open_mse(&mut self, player: u32)
 host: Host: fn media_source(&mut self, player: u32, request: MseRequest)
 host: Host: fn navigate(&mut self, req: NavigationRequest)
 host: Host: fn navigate_frame(&mut self, window: Option<WindowRef>, name: &str, req: NavigationRequest)
+host: Host: fn picture_in_picture(&mut self, player: u32, ask: PictureInPictureAsk, width: u32, height: u32)
+host: Host: fn pointer_lock(&mut self, id: u32, on: bool, unadjusted: bool)
 host: Host: fn port_close(&mut self, port: u64)
 host: Host: fn port_message(&mut self, port: u64, data: Vec<u8>, ports: Vec<(u64, u64)>)
 host: Host: fn post_message(&mut self, target: WindowRef, target_origin: &str, data: Vec<u8>, ports: Vec<(u64, u64)>)
@@ -338,6 +352,7 @@ host: InputEvent::KeyDown { key: Key, vk: u16, mods: Modifiers }
 host: InputEvent::KeyUp { key: Key, vk: u16, mods: Modifiers }
 host: InputEvent::MouseDown { button: MouseButton, x: i32, y: i32, clicks: u8, mods: Modifiers }
 host: InputEvent::MouseLeave
+host: InputEvent::MouseMotion { dx: i32, dy: i32, left: bool, mods: Modifiers }
 host: InputEvent::MouseMove { x: i32, y: i32, left: bool, mods: Modifiers }
 host: InputEvent::MouseUp { button: MouseButton, x: i32, y: i32, mods: Modifiers }
 host: InputEvent::Text(String)
@@ -365,6 +380,9 @@ host: LoadState::Started
 host: MediaCors::Anonymous
 host: MediaCors::None
 host: MediaCors::UseCredentials
+host: MediaMenuAction::Controls
+host: MediaMenuAction::Loop
+host: MediaMenuAction::PictureInPicture
 host: Modifiers.alt: bool
 host: Modifiers.ctrl: bool
 host: Modifiers.meta: bool
@@ -388,6 +406,15 @@ host: PageOptions.width: u32
 host: PageOptions.zoom: f32
 host: Painted.list: Arc<DisplayList>
 host: Painted.scroll: Option<(i32, i32, IRect)>
+host: PictureInPictureAsk::Exit
+host: PictureInPictureAsk::Request
+host: PictureInPictureAsk::Update
+host: PictureInPictureEvent::Closed
+host: PictureInPictureEvent::Entered
+host: PictureInPictureEvent::Left
+host: PictureInPictureEvent::Refused
+host: PictureInPictureEvent::Resized
+host: PictureInPictureEvent::Toggle
 host: RedirectMode::Error
 host: RedirectMode::Follow
 host: RedirectMode::Manual
@@ -413,7 +440,7 @@ host: ResponseHead.url: String
 host: ScriptDialog::Alert
 host: ScriptDialog::Confirm
 host: ScriptDialog::Prompt(&'a str)
-host: ScriptOptions.services: std::rc::Rc<std::cell::RefCell<dyn ScriptServices>>, pub referrer: String, pub languages: Vec<String>, pub cookies_allowed: bool, pub heap_bytes: usize, pub task_time: std::time::Duration, pub budget_clock: Option<rsm_js::BudgetClock>, pub time_origin_ms: f64, pub navigation: rsm_webapi::NavigationTiming, pub cross_origin_isolated: bool, pub time_zone: Vec<TimeChange>, pub budget: PageBudget, pub canvas_noise: bool, pub pdf_viewer: bool, pub audio_thread: Option<fn()>,
+host: ScriptOptions.services: std::rc::Rc<std::cell::RefCell<dyn ScriptServices>>, pub referrer: String, pub languages: Vec<String>, pub cookies_allowed: bool, pub data_blocked: bool, pub heap_bytes: usize, pub task_time: std::time::Duration, pub budget_clock: Option<rsm_js::BudgetClock>, pub time_origin_ms: f64, pub navigation: rsm_webapi::NavigationTiming, pub cross_origin_isolated: bool, pub time_zone: Vec<TimeChange>, pub budget: PageBudget, pub canvas_noise: bool, pub pdf_viewer: bool, pub audio_thread: Option<fn()>,
 host: ScriptServices: fn clipboard_allowed(&mut self, write: bool) -> bool
 host: ScriptServices: fn cookies(&mut self) -> String
 host: ScriptServices: fn decided_media_formats(&mut self) -> Option<rsm_media::mime::Formats>
@@ -423,6 +450,7 @@ host: ScriptServices: fn fullscreen_allowed(&mut self) -> bool
 host: ScriptServices: fn history_length(&mut self) -> u32
 host: ScriptServices: fn passkeys(&mut self) -> bool
 host: ScriptServices: fn permission_state(&mut self, what: Permission) -> Option<bool>
+host: ScriptServices: fn picture_in_picture_allowed(&mut self) -> bool
 host: ScriptServices: fn random_bytes(&mut self, out: &mut [u8])
 host: ScriptServices: fn request_permission(&mut self, what: Permission, id: u32) -> Option<bool>
 host: ScriptServices: fn request_storage_access(&mut self, id: u32) -> Option<bool>
@@ -468,7 +496,10 @@ host: enum InputEvent
 host: enum Key
 host: enum LoadState
 host: enum MediaCors
+host: enum MediaMenuAction
 host: enum MouseButton
+host: enum PictureInPictureAsk
+host: enum PictureInPictureEvent
 host: enum RedirectMode
 host: enum ReferrerPolicy
 host: enum RequestMode
@@ -477,6 +508,7 @@ host: enum StopFind
 host: enum StorageError
 host: enum StorageOp<'a>
 host: enum StorageReply
+host: struct ContextMedia
 host: struct ContextMenu
 host: struct EditFlags
 host: struct FetchRequest
@@ -531,6 +563,7 @@ limits: const MAX_PRELOADS: usize
 limits: const MAX_PRELOAD_BYTES: usize
 limits: const MAX_RANGE_RECT_NODES: usize
 limits: const MAX_RESTART_BYTES: usize
+limits: const MAX_SCOPED_SHEETS: usize
 limits: const MAX_SCRIPT: usize
 limits: const MAX_SCRIPT_FONT_FACES: usize
 limits: const MAX_SHEET: usize

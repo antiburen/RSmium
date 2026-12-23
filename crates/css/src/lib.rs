@@ -17,6 +17,7 @@ use rsm_css_values::{calc, color, context, custom, declaration, device, media, p
 use rsm_selectors::{matching, selector};
 
 mod cascade;
+mod cue;
 mod engine;
 mod hints;
 pub use rsm_css_syntax::limits;
@@ -31,6 +32,7 @@ pub use calc::{CalcNode, LengthPercentage, MathFn};
 pub use cascade::AnimatedCustom;
 pub use color::{AbsColor, Color, ColorMix, ColorSpace, HueMethod};
 pub use context::{FontMetrics, FontMetricsProvider};
+pub use cue::CueTarget;
 pub use custom::CustomMap;
 pub use declaration::{CssWide, DeclId, Declaration, DeclarationBlock, ParseOptions, PropertyId, RawValue, Value};
 pub use device::{Contrast, Device, MediaType};
