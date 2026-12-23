@@ -226,6 +226,8 @@ struct Renderer<'a> {
     view: (f32, f32),
     /// Pagina a la que pedir los archivos que se citen. `None` dentro de un archivo.
     shared: Option<&'a Shared>,
+    /// Dentro de un archivo que cita la pagina: ella y la URL del archivo, para sus `<image>`.
+    file: Option<(&'a Shared, Rc<str>)>,
     pics: Pictures,
 }
 
@@ -248,7 +250,7 @@ pub(crate) fn render(
     let ids = if refers { Ids::Doc(doc) } else { Ids::None };
     let color = styles.and_then(|s| s.style(node)).map_or(Color::BLACK, |s| util::color(s.resolve_color(&s.text.color)));
     let pics_in = std::mem::take(pics);
-    let mut r = Renderer { doc, styles, hidden, shaper, out: Builder::new(), items: 0, ids, view: (w, h), shared, pics: pics_in };
+    let mut r = Renderer { doc, styles, hidden, shaper, out: Builder::new(), items: 0, ids, view: (w, h), shared, file: None, pics: pics_in };
     // El `<svg>` exterior hereda tambien de lo que lo rodea en la pagina.
     let st = r.state_from(node, &State::new(color), true);
     r.viewport(node, &st, w, h, 0);
@@ -435,12 +437,19 @@ impl<'a> Renderer<'a> {
     /// Como [`Self::prop`]; con `inherited`, las de SVG valen aunque sean heredadas.
     fn prop_in(&self, n: NodeId, name: &str, inherited: bool) -> Option<String> {
         let e = self.doc.element(n)?;
+        // En `<rect>` y `<image>`, `width` y `height` son propiedades CSS: manda la cascada, que
+        // ya cuenta los atributos.
+        let sized = matches!(name, "width" | "height") && matches!(&*e.name.as_str(), "rect" | "image");
         if let Some(PropertyId::Longhand(id)) = PropertyId::parse(name)
-            && ComputedStyle::svg_bit(id) != 0
+            && (sized || ComputedStyle::svg_bit(id) != 0)
             && let Some(st) = self.computed(n)
-            && (st.declares(id) || inherited && id.is_inherited())
         {
-            return Some(st.get(id).to_css());
+            if sized {
+                return Some(st.get(id).to_css()).filter(|v| v != "auto");
+            }
+            if st.declares(id) || inherited && id.is_inherited() {
+                return Some(st.get(id).to_css());
+            }
         }
         if let Some(s) = e.attr("style")
             && s.contains(name)
@@ -765,6 +774,7 @@ impl<'a> Renderer<'a> {
                 ids: Ids::Doc(&sprite.doc),
                 view: self.view,
                 shared: None,
+                file: self.shared.map(|s| (s, sprite.url.clone())),
                 pics: std::mem::take(&mut self.pics),
             };
             if let Some(target) = r.ids.get(id) {

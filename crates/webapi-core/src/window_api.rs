@@ -1033,6 +1033,18 @@ fn register_window(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
                 UNDEF
             },
         )
+        .accessor(
+            "status",
+            |cx, rt, _| {
+                let s = cx.page.borrow().window_status.clone();
+                sv(rt, &s)
+            },
+            |cx, rt, call| {
+                let v = arg_str(cx, rt, call, 0)?;
+                cx.page.borrow_mut().window_status = v;
+                UNDEF
+            },
+        )
         .getter("document", |cx, rt, _| {
             let r = cx.doc().root();
             cx.wrap(rt, r)

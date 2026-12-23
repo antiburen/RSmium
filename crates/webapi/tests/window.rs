@@ -28,6 +28,23 @@ fn location_e_historial() {
     assert_eq!(sh.history.borrow().len(), 3);
 }
 
+#[test]
+fn window_status_se_guarda_como_texto() {
+    let (mut w, _) = window();
+    check(
+        &mut w,
+        r#"
+        eq(status, ''); eq('status' in window, true);
+        window.status = 'cargando'; eq(status, 'cargando');
+        status = 5; eq(status, '5');
+        const d = Object.getOwnPropertyDescriptor(window, 'status');
+        eq(typeof d.get, 'function'); eq(typeof d.set, 'function'); eq(d.enumerable, true);
+        const f = document.createElement('iframe'); document.body.appendChild(f);
+        eq(f.contentWindow.status, '', 'cada ventana la suya');
+        "#,
+    );
+}
+
 /// El `vendor` vacio (RSmium no dice ser de Google, aunque anuncie el agente de Chrome), las
 /// barras de la ventana y `navigator.userActivation`, que sigue a los gestos de verdad del usuario.
 #[test]

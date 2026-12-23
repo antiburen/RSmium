@@ -7,9 +7,11 @@ use super::props::length;
 use super::{Renderer, State, SvgSize, fit, load_nested};
 use crate::images::{Status, decode, looks_like_svg, rasterize};
 use crate::util;
+use crate::view::allowed;
 use rsm_css::values::ImageRendering;
 use rsm_dom::NodeId;
 use rsm_gfx::{Image, ImageQuality, Rect, Transform};
+use rsm_url::Url;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -67,7 +69,8 @@ impl Renderer<'_> {
                 None => (None, Source::Missing),
             };
         }
-        let Some((_, bytes)) = self.href_text(n).and_then(util::data_url) else { return (None, Source::Missing) };
+        let Some(href) = self.href_text(n) else { return (None, Source::Missing) };
+        let Some((_, bytes)) = util::data_url(href) else { return self.cited(href) };
         if let Ok(i) = rsm_image::read_info(&bytes) {
             let natural = SvgSize { width: Some(i.width as f32), height: Some(i.height as f32), ratio: None };
             let size = (i.width, i.height);
@@ -81,6 +84,25 @@ impl Renderer<'_> {
         let k = (MAX_NESTED_SIDE / w.max(h).max(1.0)).min(self.pics.zoom.max(1.0));
         let size = ((w * k).round().clamp(1.0, MAX_NESTED_SIDE) as u32, (h * k).round().clamp(1.0, MAX_NESTED_SIDE) as u32);
         (Some(svg.size), rasterize(&svg.list, (w, h), size).map_or(Source::Missing, Source::Data))
+    }
+
+    /// La imagen que cita un archivo de la pagina, con la ruta relativa a el. La primera vez
+    /// queda apuntada para pedirla.
+    fn cited(&self, href: &str) -> (Option<SvgSize>, Source) {
+        let url = self.file.as_ref().filter(|_| !href.is_empty()).and_then(|(shared, file)| {
+            let mut url = Url::parse(file).ok()?.join(href).ok()?;
+            url.set_fragment(None);
+            (url.scheme() != "data" && allowed(&url)).then(|| (*shared, Rc::<str>::from(url.as_str())))
+        });
+        let Some((shared, url)) = url else { return (None, Source::Missing) };
+        let info = shared.images.borrow().info(&url);
+        match info {
+            Some((status, natural)) => (natural, if status == Status::Ready { Source::Page(url) } else { Source::Missing }),
+            None => {
+                shared.sprites.borrow_mut().want_image(&url);
+                (None, Source::Missing)
+            }
+        }
     }
 
     /// Caja de un `<image>`. Un lado sin declarar sale del tamano natural y la proporcion.
@@ -125,7 +147,7 @@ impl Renderer<'_> {
         let pixels = match source {
             Source::Page(key) => {
                 let zoom = self.pics.zoom;
-                self.shared.and_then(|s| s.images.borrow_mut().bitmap(&key, nw * t.a.abs() * zoom, nh * t.d.abs() * zoom))
+                self.shared.or(self.file.as_ref().map(|f| f.0)).and_then(|s| s.images.borrow_mut().bitmap(&key, nw * t.a.abs() * zoom, nh * t.d.abs() * zoom))
             }
             Source::Data(b) => Some(b),
             Source::Missing => None,

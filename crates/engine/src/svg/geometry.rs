@@ -56,7 +56,7 @@ fn chain<'a>(
     let (styles, hidden) = (styles.map(|s| s.0), styles.map(|s| s.1));
     let color = styles.and_then(|s| s.style(nodes[0])).map_or(Color::BLACK, |s| util::color(s.resolve_color(&s.text.color)));
     let pics = super::Pictures::default();
-    let mut r = Renderer { doc, styles, hidden, shaper, out: Builder::new(), items: 0, ids: super::Ids::None, view: viewport, shared, pics };
+    let mut r = Renderer { doc, styles, hidden, shaper, out: Builder::new(), items: 0, ids: super::Ids::None, view: viewport, shared, file: None, pics };
     let mut st = State::new(color);
     let mut out = Vec::with_capacity(nodes.len());
     for a in nodes {

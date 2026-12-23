@@ -908,6 +908,7 @@ page: PageState.time_origin: f64
 page: PageState.url: Url
 page: PageState.user_activation: bool
 page: PageState.window_name: String
+page: PageState.window_status: String
 page: PageState.ws: crate::websocket::WsState
 page: const ACTIVATION_EXPIRY: std::time::Duration
 page: fn base_url(cx: &Cx) -> Url
