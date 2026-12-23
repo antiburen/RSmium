@@ -163,8 +163,9 @@ impl Window {
         crate::worker::retain(&self.cx, &mut self.rt);
         rsm_webapi_frames::blank::prune(&self.cx, &mut self.rt);
         self.cx.collect(&mut self.rt);
+        // Cada una con su realm activo: las raices que cree al recolectar son suyas.
         for c in crate::blank::descendants(&self.cx) {
-            c.cx.collect(&mut self.rt);
+            crate::blank::in_realm(&mut self.rt, c.realm, |rt| c.cx.collect(rt));
         }
         crate::canvas::flush(&self.cx);
         crate::webgl::flush(&self.cx, &mut self.rt);

@@ -385,8 +385,8 @@ pub fn install(rt: &mut Runtime, host: Box<dyn Host>, o: &WindowOptions, doc: Do
     crate::shadow::install(&cx, rt);
     crate::shadow::install_members(&cx, rt).map_err(|v| rt.to_js_error(v).to_string())?;
     crate::extras::install(&cx, rt).map_err(|v| rt.to_js_error(v).to_string())?;
-    // Los ganchos de modulos son de todo el runtime: los documentos en blanco de los marcos, que
-    // comparten el de quien los contiene y no descargan nada, no los sustituyen.
+    // Los documentos en blanco de los marcos no descargan nada: sin ganchos propios, sus
+    // `import()` los atienden los de la pagina, que es la primera que los puso en el runtime.
     if !blank {
         crate::modules::install(&cx, rt);
     }

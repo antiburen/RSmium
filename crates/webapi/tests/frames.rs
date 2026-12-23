@@ -604,3 +604,35 @@ fn nodo_de_un_marco_quitado_sigue_funcionando() {
         "#,
     );
 }
+
+#[test]
+fn los_realms_de_los_marcos_quitados_se_sueltan_tras_usarlos() {
+    // Las raices tienen dueno: las que la ventana del marco crea de si misma (oyentes, nodos
+    // separados, temporizadores, modulos, mensajes) no deben sostener su realm al quitarlo.
+    let (mut w, sh) = window();
+    w.runtime().take_released_realms();
+    js(
+        &mut w,
+        "for (let i = 0; i < 8; i++) {
+           const f = document.createElement('iframe'); document.body.appendChild(f);
+           const win = f.contentWindow, doc = f.contentDocument;
+           win.eval(`const d = document.createElement('div'); d.innerHTML = '<p><b>x</b></p>'; document.body.append(d);
+             d.addEventListener('x', () => d); d.dataset.a = 1; d.classList.add('c'); const p = d.firstChild; d.remove();
+             setTimeout(() => d, 1000); new MutationObserver(() => {}).observe(document.body, { childList: true });
+             document.body.append(document.createElement('span')); queueMicrotask(() => p); Promise.reject(new Error('marco'));
+             parent.postMessage('hola', '*'); window.addEventListener('message', () => d); window.postMessage(1, '*');`);
+           doc.body.addEventListener('y', () => win);
+           doc.body.appendChild(doc.createElement('em')).remove();
+           document.body.append(doc.createElement('i'));
+         }",
+    );
+    w.run_tasks(100);
+    w.collect_garbage();
+    w.run_tasks(100);
+    js(&mut w, "for (const f of [...document.querySelectorAll('iframe')]) f.remove(); document.body.textContent = ''");
+    w.run_tasks(100);
+    w.collect_garbage();
+    js(&mut w, "0");
+    w.collect_garbage();
+    assert_eq!(w.runtime().take_released_realms().len(), 8, "{:?}", errors(&sh));
+}
