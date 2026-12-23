@@ -281,7 +281,7 @@
     disconnect() {
       const n = own(this, 'node');
       const w = "Failed to execute 'disconnect' on 'AudioNode': ";
-      const len = arguments.length, a = arguments[0];
+      const len = arguments.length, a = len ? arguments[0] : undefined;
       if (len === 0) { N.disconnect(n.ctx.id, n.id, -1, -1, -1); return; }
       if (typeof a === 'number' || (len >= 1 && !data(a))) {
         const o = ulong(a);

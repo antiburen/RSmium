@@ -130,7 +130,11 @@ function view(op) {
     close() { (apply(opOf, ops, [this]) || op)(10); },
     focus() { (apply(opOf, ops, [this]) || op)(11); },
     blur() {},
-    postMessage(message) { (apply(opOf, ops, [this]) || op)(5, message, arguments[1], arguments[2], arguments.length); },
+    // Sin mirar `arguments` mas alla de los que hay: lo demas saldria de `Object.prototype`.
+    postMessage(message) {
+      const n = arguments.length;
+      (apply(opOf, ops, [this]) || op)(5, message, n > 1 ? arguments[1] : undefined, n > 2 ? arguments[2] : undefined, n);
+    },
   };
   const props = { __proto__: null };
   for (let i = 0; i < WINDOW_NAMES.length; i++) {

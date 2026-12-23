@@ -188,7 +188,7 @@ const currentEntry = () => (current < 0 ? null : list[current]);
 
 class NavigationActivation {
   #d;
-  constructor(...args) { if (args[0] !== token) throw new TE('Illegal constructor'); this.#d = args[1]; }
+  constructor(...args) { if (args.length < 2 || args[0] !== token) throw new TE('Illegal constructor'); this.#d = args[1]; }
   get from() { return this.#d.from; }
   get entry() { return this.#d.entry; }
   get navigationType() { return this.#d.navigationType; }
@@ -197,7 +197,7 @@ idl(NavigationActivation, 'NavigationActivation');
 
 class NavigationTransition {
   #d;
-  constructor(...args) { if (args[0] !== token) throw new TE('Illegal constructor'); this.#d = args[1]; }
+  constructor(...args) { if (args.length < 2 || args[0] !== token) throw new TE('Illegal constructor'); this.#d = args[1]; }
   get navigationType() { return this.#d.navigationType; }
   get from() { return this.#d.from; }
   get to() { return this.#d.to; }
@@ -209,7 +209,7 @@ idl(NavigationTransition, 'NavigationTransition');
 let destinationData;
 class NavigationDestination {
   #d;
-  constructor(...args) { if (args[0] !== token) throw new TE('Illegal constructor'); this.#d = args[1]; }
+  constructor(...args) { if (args.length < 2 || args[0] !== token) throw new TE('Illegal constructor'); this.#d = args[1]; }
   static { destinationData = v => (v !== null && typeof v === 'object' && #d in v ? v.#d : null); }
   get url() { return this.#d.url; }
   get key() { return this.#d.key; }
@@ -308,7 +308,7 @@ idl(NavigateEvent, 'NavigateEvent');
 // Lo que recibe un `precommitHandler`: cambiar el destino o anadir manejadores antes del cambio.
 class NavigationPrecommitController {
   #o;
-  constructor(...args) { if (args[0] !== token) throw new TE('Illegal constructor'); this.#o = args[1]; }
+  constructor(...args) { if (args.length < 2 || args[0] !== token) throw new TE('Illegal constructor'); this.#o = args[1]; }
   redirect(url, options = undefined) {
     const o = this.#o;
     const what = "Failed to execute 'redirect' on 'NavigationPrecommitController': ";
