@@ -55,6 +55,7 @@ Page:: fn image_count(&self) -> usize
 Page:: fn input(&mut self, host: &mut dyn Host, event: &InputEvent)
 Page:: fn layout_passes(&self) -> u64
 Page:: fn load_document(&mut self, host: &mut dyn Host, head: &ResponseHead, script: Option<ScriptOptions>)
+Page:: fn media_button(&mut self, host: &mut dyn Host, button: crate::host::MediaButton)
 Page:: fn media_event(&mut self, host: &mut dyn Host, player: u32, update: crate::media::MediaUpdate)
 Page:: fn media_menu(&mut self, host: &mut dyn Host, action: crate::host::MediaMenuAction)
 Page:: fn memory_bytes(&self) -> usize
@@ -322,6 +323,7 @@ host: Host: fn media_command(&mut self, player: u32, command: rsm_media::element
 host: Host: fn media_open(&mut self, player: u32, url: &str, cors: MediaCors, mime: &str)
 host: Host: fn media_open_csp(&mut self, player: u32, url: &str, cors: MediaCors, mime: &str, csp_src: Vec<Vec<String>>)
 host: Host: fn media_open_mse(&mut self, player: u32)
+host: Host: fn media_panel(&mut self, panel: Option<MediaPanel>)
 host: Host: fn media_source(&mut self, player: u32, request: MseRequest)
 host: Host: fn navigate(&mut self, req: NavigationRequest)
 host: Host: fn navigate_frame(&mut self, window: Option<WindowRef>, name: &str, req: NavigationRequest)
@@ -377,12 +379,28 @@ host: LoadState::Complete
 host: LoadState::Failed
 host: LoadState::Interactive
 host: LoadState::Started
+host: MediaButton::Next
+host: MediaButton::Pause
+host: MediaButton::Play
+host: MediaButton::Previous
+host: MediaButton::SeekTo(u64)
+host: MediaButton::Stop
 host: MediaCors::Anonymous
 host: MediaCors::None
 host: MediaCors::UseCredentials
 host: MediaMenuAction::Controls
 host: MediaMenuAction::Loop
 host: MediaMenuAction::PictureInPicture
+host: MediaPanel.album: String
+host: MediaPanel.artist: String
+host: MediaPanel.duration_ms: u64
+host: MediaPanel.next: bool
+host: MediaPanel.playing: bool
+host: MediaPanel.position_ms: u64
+host: MediaPanel.previous: bool
+host: MediaPanel.rate_milli: u32
+host: MediaPanel.seek: bool
+host: MediaPanel.title: String
 host: Modifiers.alt: bool
 host: Modifiers.ctrl: bool
 host: Modifiers.meta: bool
@@ -495,6 +513,7 @@ host: enum HashAlg
 host: enum InputEvent
 host: enum Key
 host: enum LoadState
+host: enum MediaButton
 host: enum MediaCors
 host: enum MediaMenuAction
 host: enum MouseButton
@@ -514,6 +533,7 @@ host: struct EditFlags
 host: struct FetchRequest
 host: struct FrameOptions
 host: struct FrameRequest
+host: struct MediaPanel
 host: struct Modifiers
 host: struct NavigationRequest
 host: struct PageOptions

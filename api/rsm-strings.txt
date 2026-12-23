@@ -152,6 +152,7 @@ const LEAVE_RELOAD_TITLE: &Text
 const LEAVE_TEXT: &Text
 const LEAVE_TITLE: &Text
 const MEDIA_CONTROLS: &Text
+const MEDIA_INCOGNITO: &Text
 const MEDIA_LOOP: &Text
 const MULTIPLE_DOWNLOADS: &Text
 const MUTE_TAB: &Text

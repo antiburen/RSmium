@@ -60,6 +60,9 @@
 //! cerrar|volver|play` pulsa un boton suyo, `flotante_tamano <ancho> <alto>` la redimensiona y
 //! `flotante_capturar <archivo.png>` la captura; `esperar_flotante_cuadros <n>` espera a que
 //! le lleguen `n` fotogramas mas, y `esperar_flotante_fin` a que ya no haya ventana.
+//! Panel multimedia de Windows (en las pruebas no se toca el del sistema): `panel_medios
+//! <archivo>` anota lo que ensenaria, `esperar_panel <texto>` espera a que esa linea lo contenga
+//! y `boton_medios play|pause|stop|siguiente|anterior|ir:<ms>` pulsa un boton suyo.
 
 use crate::app::App;
 use crate::app::cmd::{Cmd, MenuItem, PageAction, SettingChange};
@@ -122,6 +125,8 @@ pub struct Runner {
     wait_floating_frames: Option<(u64, Instant)>,
     /// `esperar_flotante_fin`: plazo.
     wait_floating_gone: Option<Instant>,
+    /// `esperar_panel`: texto que espera en lo que ensenaria el panel multimedia y plazo.
+    wait_panel: Option<(String, Instant)>,
     /// `esperar_titulo`: prefijo que espera en el titulo de la pestana activa y plazo.
     wait_title: Option<(String, Instant)>,
     /// `esperar_videos_quietos`: plazo (solo un tope contra cuelgues).
@@ -203,6 +208,7 @@ impl Runner {
             wait_floating: None,
             wait_floating_frames: None,
             wait_floating_gone: None,
+            wait_panel: None,
             wait_title: None,
             wait_abandoned: None,
             wait_unclaimed: None,
@@ -368,6 +374,15 @@ impl Runner {
                 log(&self.base, &format!("plazo agotado: esperar_flotante_cuadros (llegaron {:?})", app.floating.as_ref().map(|f| f.frames)));
             }
             self.wait_floating_frames = None;
+        }
+        if let Some((text, limit)) = &self.wait_panel {
+            if !panel_line(app).contains(text.as_str()) {
+                if now < *limit {
+                    return false;
+                }
+                log(&self.base, &format!("plazo agotado: esperar_panel {text} ({})", panel_line(app)));
+            }
+            self.wait_panel = None;
         }
         if let Some(limit) = self.wait_floating_gone {
             if app.floating.is_some() {
@@ -1107,6 +1122,29 @@ impl Runner {
                     };
                     app.click_floating(b);
                 }
+                "panel_medios" => {
+                    let path = self.path(rest);
+                    let line = panel_line(app) + "\n";
+                    let _ = std::fs::OpenOptions::new().create(true).append(true).open(path).and_then(|mut f| f.write_all(line.as_bytes()));
+                }
+                "esperar_panel" => {
+                    self.wait_panel = Some((rest.to_string(), now + Duration::from_secs(60)));
+                    return false;
+                }
+                "boton_medios" => {
+                    use rsm_sys::window::PanelButton;
+                    let b = match rest {
+                        "play" => Some(PanelButton::Play),
+                        "pause" => Some(PanelButton::Pause),
+                        "stop" => Some(PanelButton::Stop),
+                        "siguiente" => Some(PanelButton::Next),
+                        "anterior" => Some(PanelButton::Previous),
+                        _ => rest.strip_prefix("ir:").and_then(|ms| ms.parse().ok()).map(PanelButton::SeekTo),
+                    };
+                    if let Some(b) = b {
+                        app.media_button(b);
+                    }
+                }
                 "flotante_tamano" => {
                     if let Some(f) = &app.floating {
                         f.resize(num(0) as i32, num(1) as i32);
@@ -1557,6 +1595,17 @@ fn parse_key(s: &str) -> (u16, Modifiers) {
         }
     }
     (key, m)
+}
+
+/// Lo que ensenaria el panel multimedia de Windows, en una linea.
+fn panel_line(app: &App) -> String {
+    match app.media_panel() {
+        Some((window, p, _)) => format!(
+            "panel ventana={window} titulo=\"{}\" artista=\"{}\" album=\"{}\" reproduciendo={} siguiente={} anterior={} saltar={} duracion={} velocidad={} posicion={}",
+            p.title, p.artist, p.album, p.playing, p.next, p.previous, p.seek, p.duration_ms, p.rate_milli, p.position_ms
+        ),
+        None => "sin_panel".into(),
+    }
 }
 
 #[cfg(test)]

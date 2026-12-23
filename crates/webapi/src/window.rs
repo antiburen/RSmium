@@ -1034,9 +1034,15 @@ impl Window {
         });
     }
 
-    /// El usuario pide `action` con una tecla multimedia. `false` si la pagina no la atiende.
-    pub fn media_session_action(&mut self, action: &'static str) -> bool {
-        self.run(move |cx, rt| rsm_webapi_media::session::run_action(cx, rt, action)).unwrap_or(false)
+    /// El usuario pide `action` con una tecla multimedia o desde los controles del sistema
+    /// (`seek_time`, los segundos de `seekto`). `false` si la pagina no la atiende.
+    pub fn media_session_action(&mut self, action: &'static str, seek_time: Option<f64>) -> bool {
+        self.run(move |cx, rt| rsm_webapi_media::session::run_action(cx, rt, action, seek_time)).unwrap_or(false)
+    }
+
+    /// Lo que `navigator.mediaSession` dice de lo que suena.
+    pub fn media_session_info(&mut self) -> Option<crate::SessionInfo> {
+        self.run(|cx, rt| rsm_webapi_media::session::info(cx, rt).ok().flatten()).flatten()
     }
 
     /// Lo que pasa con la ventana flotante del video `node`.

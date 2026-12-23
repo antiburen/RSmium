@@ -1180,6 +1180,9 @@ impl Processes {
         }
         let is = self.tab_audible(top);
         if was != is {
+            if is {
+                self.tab_sounded(top);
+            }
             out.push(PageEvent::Audible { page: top, audible: is });
         }
     }
@@ -1187,6 +1190,12 @@ impl Processes {
     fn tab_audible(&self, top: PageId) -> bool {
         let sounds = |p: PageId| self.pages.get(&p).is_some_and(|p| p.tree.audible);
         sounds(top) || self.frames.values().filter(|f| f.top == top).filter_map(|f| f.page).any(sounds)
+    }
+
+    /// La pagina de la pestana `top` y las de sus marcos, y si el usuario la silencio.
+    pub(crate) fn tab_frames_muted(&self, top: PageId) -> Option<(bool, impl Iterator<Item = PageId>)> {
+        let muted = self.pages.get(&top)?.tree.muted;
+        Some((muted, std::iter::once(top).chain(self.frames.values().filter(move |f| f.top == top).filter_map(|f| f.page))))
     }
 
     /// Silencia una pestana entera, con sus marcos presentes y futuros.

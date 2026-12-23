@@ -280,12 +280,14 @@ Window:: fn set_fullscreen(&self, on: bool)
 Window:: fn set_hit_test(&self, mut cfg: HitTestConfig)
 Window:: fn set_ime_allowed(&self, allowed: bool)
 Window:: fn set_ime_cursor_area(&self, area: Rect)
+Window:: fn set_media_panel(&self, state: Option<&PanelState>) -> io::Result<()>
 Window:: fn set_min_size(&self, w: u32, h: u32)
 Window:: fn set_outer_rect(&self, r: Rect)
 Window:: fn set_title(&self, title: &str)
 Window:: fn show(&self, activate: bool)
 Window:: fn simulate_mouse_move(&self, x: i32, y: i32)
 Window:: fn state(&self) -> SizeState
+Window:: fn take_media_buttons(&self) -> Vec<PanelButton>
 Window:: fn unlock_pointer(&self)
 alloc: fn live() -> usize
 alloc: fn peak() -> usize
@@ -1108,6 +1110,7 @@ window: fn wheel_scroll_lines() -> u32
 window: struct EventLoop
 window: struct EventLoopProxy
 window: struct Window
+window: use media_panel::{PanelButton, PanelState}
 window: use types::*
 window::auth: PromptConfig.auth_package: u32
 window::auth: PromptConfig.caption: Vec<u16>
@@ -1154,6 +1157,24 @@ window::dialog: fn pick_folder(owner: Option<&Window>, title: &str, initial: Opt
 window::dialog: fn save_file(owner: Option<&Window>, title: &str, filters: &[FileFilter], suggested_name: &str) -> io::Result<Option<PathBuf>>
 window::dialog: fn save_file_in(owner: Option<&Window>, title: &str, filters: &[FileFilter], suggested_name: &str, folder: Option<&Path>) -> io::Result<Option<PathBuf>>
 window::dialog: struct FileFilter
+window::media_panel: PanelButton::Next
+window::media_panel: PanelButton::Pause
+window::media_panel: PanelButton::Play
+window::media_panel: PanelButton::Previous
+window::media_panel: PanelButton::SeekTo(u64)
+window::media_panel: PanelButton::Stop
+window::media_panel: PanelState.album: String
+window::media_panel: PanelState.artist: String
+window::media_panel: PanelState.duration_ms: u64
+window::media_panel: PanelState.next: bool
+window::media_panel: PanelState.playing: bool
+window::media_panel: PanelState.position_ms: u64
+window::media_panel: PanelState.previous: bool
+window::media_panel: PanelState.rate_milli: u32
+window::media_panel: PanelState.seek: bool
+window::media_panel: PanelState.title: String
+window::media_panel: enum PanelButton
+window::media_panel: struct PanelState
 window::types: Backdrop::Acrylic
 window::types: Backdrop::Mica
 window::types: Backdrop::MicaAlt

@@ -74,6 +74,7 @@ fn is_control(m: &ToRenderer) -> bool {
         | R::PointerLock { .. }
         | R::PictureInPicture { .. }
         | R::MediaMenu { .. }
+        | R::MediaButton { .. }
         | R::SetColorScheme { .. }
         | R::BeforeUnload { .. }
         // Hay script parado esperandola.
@@ -158,6 +159,7 @@ fn page_of(m: &ToRenderer) -> Option<PageId> {
         | R::PointerLock { page, .. }
         | R::PictureInPicture { page, .. }
         | R::MediaMenu { page, .. }
+        | R::MediaButton { page, .. }
         | R::Freeze { page }
         | R::Thaw { page }
         | R::BeforeUnload { page, .. }

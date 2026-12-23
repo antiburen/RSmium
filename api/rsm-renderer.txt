@@ -100,6 +100,7 @@ renderer::engine: EngineHost: fn media_command(&mut self, player: PlayerId, comm
 renderer::engine: EngineHost: fn media_mse(&mut self, player: PlayerId, op: rsm_protocol::MseOp)
 renderer::engine: EngineHost: fn media_open(&mut self, player: PlayerId, url: &str, cors: MediaCors, mime: &str, csp_src: Vec<Vec<String>>)
 renderer::engine: EngineHost: fn media_open_mse(&mut self, player: PlayerId)
+renderer::engine: EngineHost: fn media_panel(&mut self, panel: Option<rsm_protocol::MediaPanelInfo>)
 renderer::engine: EngineHost: fn navigate(&mut self, req: NavigationRequest)
 renderer::engine: EngineHost: fn navigate_frame(&mut self, window: Option<rsm_protocol::WindowRef>, name: &str, req: NavigationRequest)
 renderer::engine: EngineHost: fn page(&self) -> PageId
@@ -192,6 +193,7 @@ renderer::engine: PageEngine: fn gpu_ready(&mut self, host: &mut dyn EngineHost)
 renderer::engine: PageEngine: fn idb_message(&mut self, host: &mut dyn EngineHost, ctx: u32, data: &[u8])
 renderer::engine: PageEngine: fn input(&mut self, host: &mut dyn EngineHost, event: &InputEvent)
 renderer::engine: PageEngine: fn load_document(&mut self, host: &mut dyn EngineHost, doc: DocumentId, response: &ResponseHead, secure_context: bool)
+renderer::engine: PageEngine: fn media_button(&mut self, host: &mut dyn EngineHost, button: rsm_protocol::MediaButton, position_ms: u64)
 renderer::engine: PageEngine: fn media_event(&mut self, host: &mut dyn EngineHost, player: PlayerId, event: MediaEvent)
 renderer::engine: PageEngine: fn media_menu(&mut self, host: &mut dyn EngineHost, action: MediaMenuAction)
 renderer::engine: PageEngine: fn memory_bytes(&self) -> usize

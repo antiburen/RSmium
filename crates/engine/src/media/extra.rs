@@ -125,7 +125,7 @@ impl Doc {
         }
         match target {
             Some((n, _)) => self.media_act(host, n, action),
-            None => self.dom.scripted() && self.js(move |w| w.media_session_action(action)) == Some(true),
+            None => self.dom.scripted() && self.js(move |w| w.media_session_action(action, None)) == Some(true),
         }
     }
 
@@ -133,7 +133,7 @@ impl Doc {
     /// `mediaSession` y, si no atiende nada, reproducirlo o pararlo. `false` si no hay que hacer
     /// nada.
     pub(super) fn media_act(&mut self, host: &mut dyn Host, n: NodeId, action: &'static str) -> bool {
-        if self.dom.scripted() && self.js(move |w| w.media_session_action(action)) == Some(true) {
+        if self.dom.scripted() && self.js(move |w| w.media_session_action(action, None)) == Some(true) {
             return true;
         }
         let Some(playing) = self.view.shared.media.borrow().get(n).map(|m| !m.el.paused) else { return false };
