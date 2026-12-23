@@ -77,7 +77,10 @@ El tope de 32 registros por origen y particion es una decision nuestra, no de Ch
 - Al arrancar solo se lee de que es cada archivo; el resto, con el primer documento de su particion y origen. Lo que
   quedo en espera se activa entonces.
 - Cada escritura es entera (temporal, a disco y renombrado): un corte deja el archivo anterior o el nuevo, y el
-  temporal a medias se borra al arrancar. Un archivo que no se puede leer se borra y la web vuelve a registrar.
+  temporal a medias se borra al arrancar. Un archivo estropeado se borra y la web vuelve a registrar. Uno que no se
+  puede leer (tomado, o sin descifrar) no se toca: lo nuevo va a otro, de dos vale el ultimo que cambio y el otro se
+  va al borrar el sitio. Limites: si no se lee ni su cabecera y la sesion no ha usado ese sitio, solo lo alcanza
+  «borrar todo»; y el borrado por periodo se lo lleva aunque sea anterior.
 - Lo que cambia se escribe como mucho cada segundo y al salir: un corte puede perder ese ultimo segundo.
 - Cuota: los scripts cuentan con IndexedDB y Cache Storage en la del sitio (512 MiB; 256 MiB en incognito), en los
   dos sentidos, y `navigator.storage.estimate()` los suma. Ademas, 256 MiB por particion y origen.

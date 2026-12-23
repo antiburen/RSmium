@@ -46,7 +46,8 @@ pub struct Disk {
     files: HashMap<OriginKey, FileInfo>,
     /// Los borrados que no se han podido hacer.
     erase: Erase,
-    /// Los que no se leen porque no se sabe si estan borrados.
+    /// Los que no se leen: no se sabe si estan borrados, o no se han podido leer (tomados, sin
+    /// descifrar). No se escribe encima de ellos; se van con un borrado que les alcance.
     hidden: Vec<FileInfo>,
 }
 
@@ -61,6 +62,19 @@ fn fnv(s: &str) -> u64 {
 
 fn mtime(meta: &std::fs::Metadata) -> i64 {
     meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64)
+}
+
+/// El nombre de los archivos de un origen: `<hash>.idb` y, si ese esta ocupado, `<hash>-<n>.idb`.
+fn base_name(ok: &OriginKey) -> String {
+    format!("{:016x}", fnv(&format!("{}\n{}", ok.0, ok.1)))
+}
+
+/// El numero de `name` entre los del origen `base` (0: sin numero); `None` si no es de ellos.
+fn number(name: &str, base: &str) -> Option<u32> {
+    match name.strip_prefix(base)?.strip_suffix(".idb")? {
+        "" => Some(0),
+        rest => rest.strip_prefix('-')?.parse().ok(),
+    }
 }
 
 impl Disk {
@@ -88,23 +102,38 @@ impl Disk {
                 }
                 continue;
             }
-            if let Some(ok) = d.header(&p) {
-                d.keep_newest(ok, FileInfo { path: p, size: meta.len(), modified: mtime(&meta) });
+            let found = FileInfo { path: p, size: meta.len(), modified: mtime(&meta) };
+            match d.header(&found.path) {
+                Some(ok) => d.keep_newest(ok, found),
+                None => d.hidden.push(found),
             }
         }
         d
     }
 
     /// Un origen con dos archivos (se creo otro mientras el primero no se podia leer): vale el
-    /// ultimo que cambio y el otro se borra, para que no reaparezca al borrar el origen.
+    /// ultimo que cambio. El otro queda como esta, sin leer, hasta que se borre el origen.
     fn keep_newest(&mut self, ok: OriginKey, found: FileInfo) {
-        let older = match self.files.get(&ok) {
-            Some(have) if have.modified > found.modified => Some(found),
-            _ => self.files.insert(ok, found),
+        let base = base_name(&ok);
+        // Con la misma hora, el de numero mayor se creo despues.
+        let age = |f: &FileInfo| {
+            let name = f.path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            (std::fs::metadata(&f.path).and_then(|m| m.modified()).ok(), number(name, &base))
         };
-        if let Some(name) = older.and_then(|f| f.path.file_name().and_then(|n| n.to_str()).map(str::to_string)) {
-            self.erase.remove(&name);
+        if self.files.get(&ok).is_none_or(|have| age(have) < age(&found)) {
+            self.files.insert(ok, found);
         }
+    }
+
+    /// Los archivos que hay de un origen, tambien los que no se leen. El nombre los atribuye sin
+    /// abrirlos; uno cuya cabecera diga otro origen no es suyo.
+    fn files_of(&self, ok: &OriginKey) -> Vec<String> {
+        let base = base_name(ok);
+        let Ok(rd) = std::fs::read_dir(&self.dir) else { return Vec::new() };
+        rd.flatten()
+            .filter_map(|e| e.file_name().into_string().ok())
+            .filter(|name| number(name, &base).is_some() && self.header(&self.dir.join(name)).is_none_or(|other| other == *ok))
+            .collect()
     }
 
     /// Borra, de los que no se leen, los que cumplen `pred` (particion, origen, ultimo cambio). Leer
@@ -182,8 +211,21 @@ impl Disk {
         self.files.get(ok).map_or(0, |f| f.modified)
     }
 
-    /// Mutaciones guardadas de un origen.
+    /// Mutaciones guardadas de un origen. Un archivo que existe y no se puede leer se aparta de los
+    /// vigentes: lo que venga despues va a otro y no encima de el.
     pub fn load(&mut self, ok: &OriginKey) -> Option<Vec<Item>> {
+        let read = self.read(ok);
+        if read.is_none()
+            && let Some(f) = self.files.remove(ok)
+        {
+            self.hidden.push(f);
+        }
+        read
+    }
+
+    /// `None`: no hay archivo o no se puede leer. Solo se recorta la cola que un corte dejo a
+    /// medias (longitud o CRC): lo que no se descifra o no se entiende no se toca.
+    fn read(&self, ok: &OriginKey) -> Option<Vec<Item>> {
         let f = self.files.get(ok)?;
         if std::fs::metadata(&f.path).ok()?.len() > MAX_FILE {
             return None;
@@ -203,7 +245,7 @@ impl Disk {
             if len > MAX_RECORD || rsm_codec::crc32(body) != crc {
                 break;
             }
-            let Some(it) = self.unseal(flag, body) else { break };
+            let it = self.unseal(flag, body)?;
             pos += 8 + len;
             if first {
                 if parse_header(&it).as_ref() != Some(ok) {
@@ -212,13 +254,17 @@ impl Disk {
                 first = false;
                 continue;
             }
-            let Some(l) = it.list() else { break };
+            let l = it.list()?;
             if l.first().and_then(Item::u32) != Some(BATCH) {
-                break;
+                return None;
             }
             if let Some(m) = l.get(1).and_then(Item::list) {
                 out.extend(m.iter().cloned());
             }
+        }
+        // Sin cabecera entera no es un corte al final: no se recorta nada.
+        if first {
+            return None;
         }
         if pos < data.len() {
             // Cola rota (corte de luz a mitad de un lote): se queda fuera.
@@ -230,7 +276,7 @@ impl Disk {
     }
 
     fn new_path(&self, ok: &OriginKey) -> PathBuf {
-        let base = format!("{:016x}", fnv(&format!("{}\n{}", ok.0, ok.1)));
+        let base = base_name(ok);
         let mut n = 0;
         loop {
             let name = if n == 0 { format!("{base}.idb") } else { format!("{base}-{n}.idb") };
@@ -299,8 +345,14 @@ impl Disk {
     pub(crate) fn compact(&mut self, ok: &OriginKey, org: &Origin) {
         let muts = snapshot(org);
         if muts.is_empty() {
-            self.remove(ok);
-            return;
+            // La web se ha quedado sin nada. Con mas archivos del origen se deja el vigente vacio:
+            // quitarlo haria volver a otro. Sin vigente no hay nada que tocar.
+            let Some(current) = self.files.get(ok).and_then(|f| f.path.file_name()?.to_str()).map(str::to_string) else { return };
+            if self.files_of(ok).iter().all(|n| *n == current || self.erase.lists(n)) {
+                self.files.remove(ok);
+                self.erase.remove(&current);
+                return;
+            }
         }
         let path = match self.files.get(ok) {
             Some(f) => f.path.clone(),
@@ -320,12 +372,12 @@ impl Disk {
         }
     }
 
+    /// Borra el origen: el archivo vigente y los demas que haya de el.
     pub fn remove(&mut self, ok: &OriginKey) {
-        if let Some(f) = self.files.remove(ok)
-            && let Some(name) = f.path.file_name().and_then(|n| n.to_str())
-        {
-            self.erase.remove(name);
-        }
+        let names = self.files_of(ok);
+        self.files.remove(ok);
+        self.hidden.retain(|f| !f.path.file_name().and_then(|n| n.to_str()).is_some_and(|n| names.iter().any(|x| x == n)));
+        self.erase.remove_all(names.iter().map(String::as_str));
     }
 
     /// Reintenta los borrados que faltan.

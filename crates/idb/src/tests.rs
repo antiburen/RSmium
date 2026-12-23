@@ -532,9 +532,153 @@ fn borrar_todo_alcanza_a_lo_que_no_se_puede_leer() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Dos archivos de un origen: vale el ultimo y el otro se va.
+/// Abre como lo tiene quien no deja ni leerlo.
+#[cfg(windows)]
+fn hold_all(path: &std::path::Path) -> std::fs::File {
+    use std::os::windows::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new().read(true).share_mode(0).open(path).unwrap()
+}
+
+/// Los archivos de IndexedDB de `dir`.
+#[cfg(windows)]
+fn databases(dir: &std::path::Path) -> usize {
+    std::fs::read_dir(dir).unwrap().flatten().filter(|e| e.path().extension().is_some_and(|x| x == "idb")).count()
+}
+
+/// Las bases que ve la web del origen de las pruebas.
+#[cfg(windows)]
+fn names(t: &mut T) -> Item {
+    t.send(A, vec![n(DATABASES as f64), n(9.0)]);
+    t.recv(A)[0][2].clone()
+}
+
+/// El bueno tomado al arrancar: la web crea otro, y el bueno ni se borra ni se toca, hasta que se
+/// borra el origen (tambien tras reiniciar).
+#[cfg(windows)]
 #[test]
-fn de_dos_archivos_de_un_origen_queda_el_ultimo() {
+fn el_archivo_que_no_se_pudo_leer_queda_hasta_borrar_su_origen() {
+    let (dir, good) = saved_dir("sombra");
+    let original = std::fs::read(&good).unwrap();
+    let open = || T::with(Backend::with_disk(extractor(), Disk::open(&dir, Some(Arc::new(Xor)))));
+    let held = hold_all(&good);
+    let mut t = open();
+    open_named(&mut t, A, "otra", 1, 1);
+    t.b.flush();
+    drop(t);
+    drop(held);
+    assert_eq!(databases(&dir), 2);
+    for _ in 0..2 {
+        let mut t = open();
+        assert_eq!(names(&mut t), Item::List(vec![Item::List(vec![Item::str("otra"), n(1.0)])]));
+        t.b.flush();
+        drop(t);
+        assert_eq!(std::fs::read(&good).unwrap(), original, "el bueno sigue en disco");
+    }
+    let mut t = open();
+    t.b.clear(|_, origin, _| origin == "https://otro.test");
+    assert_eq!(databases(&dir), 2, "un borrado de otro sitio no los toca");
+    t.b.clear(|_, origin, _| origin == "https://a.test");
+    assert_eq!(databases(&dir), 0, "borrar el sitio se los lleva a los dos");
+    drop(t);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// El borrado pedido con el bueno aun tomado tambien se cumple.
+#[cfg(windows)]
+#[test]
+fn borrar_el_sitio_alcanza_al_archivo_tomado() {
+    let (dir, good) = saved_dir("tomado-sitio");
+    let held = hold_all(&good);
+    let open = || T::with(Backend::with_disk(extractor(), Disk::open(&dir, Some(Arc::new(Xor)))));
+    let mut t = open();
+    open_named(&mut t, A, "otra", 1, 1);
+    t.b.flush();
+    t.b.clear(|_, origin, _| origin == "https://a.test");
+    drop(t);
+    drop(held);
+    let mut t = open();
+    assert_eq!(names(&mut t), Item::List(vec![]));
+    assert_eq!(databases(&dir), 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Lo que la web borra del vigente no hace volver al que estaba detras.
+#[cfg(windows)]
+#[test]
+fn borrar_la_base_vigente_no_resucita_la_anterior() {
+    let (dir, good) = saved_dir("vaciada");
+    let held = hold_all(&good);
+    let open = || T::with(Backend::with_disk(extractor(), Disk::open(&dir, Some(Arc::new(Xor)))));
+    let mut t = open();
+    open_named(&mut t, A, "otra", 1, 1);
+    t.b.flush();
+    drop(t);
+    drop(held);
+    let mut t = open();
+    t.send(A, vec![n(DELETE_DB as f64), n(1.0), Item::str("otra")]);
+    t.b.flush();
+    drop(t);
+    let mut t = open();
+    assert_eq!(names(&mut t), Item::List(vec![]), "ha vuelto la anterior");
+    assert_eq!(databases(&dir), 2);
+    drop(t);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Cifrado que deja de abrir tras `left` registros.
+#[cfg(windows)]
+struct Flaky(std::sync::atomic::AtomicUsize);
+
+#[cfg(windows)]
+impl Cipher for Flaky {
+    fn seal(&self, p: &[u8]) -> Option<Vec<u8>> {
+        Xor.seal(p)
+    }
+    fn open(&self, s: &[u8]) -> Option<Vec<u8>> {
+        use std::sync::atomic::Ordering::Relaxed;
+        if self.0.load(Relaxed) == 0 {
+            return None;
+        }
+        self.0.fetch_sub(1, Relaxed);
+        Xor.open(s)
+    }
+}
+
+/// Si el descifrado falla a mitad de la carga, el archivo ni se recorta ni se pisa.
+#[cfg(windows)]
+#[test]
+fn sin_descifrar_un_lote_no_se_recorta_ni_se_pisa() {
+    let (dir, good) = saved_dir("descifrado");
+    let original = std::fs::read(&good).unwrap();
+    // Abre la cabecera al arrancar y al cargar; el primer lote ya no.
+    let flaky = Arc::new(Flaky(std::sync::atomic::AtomicUsize::new(2)));
+    let mut t = T::with(Backend::with_disk(extractor(), Disk::open(&dir, Some(flaky))));
+    open_named(&mut t, A, "otra", 1, 1);
+    t.b.flush();
+    assert_eq!(std::fs::read(&good).unwrap(), original, "recortado o pisado");
+    drop(t);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Lo mismo si al cargar no se puede leer el archivo que al arrancar si se leyo.
+#[cfg(windows)]
+#[test]
+fn sin_poder_cargar_no_se_escribe_encima() {
+    let (dir, good) = saved_dir("carga");
+    let original = std::fs::read(&good).unwrap();
+    let mut t = T::with(Backend::with_disk(extractor(), Disk::open(&dir, Some(Arc::new(Xor)))));
+    let held = hold_all(&good);
+    open_named(&mut t, A, "otra", 1, 1);
+    drop(held);
+    t.b.flush();
+    drop(t);
+    assert_eq!(std::fs::read(&good).unwrap(), original, "pisado");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Dos archivos de un origen: vale el ultimo y el otro no se toca.
+#[test]
+fn de_dos_archivos_de_un_origen_vale_el_ultimo() {
     let dir = std::env::temp_dir().join(format!("rsm-idb-dos-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let save = |name: &str| {
@@ -547,11 +691,12 @@ fn de_dos_archivos_de_un_origen_queda_el_ultimo() {
     let aside = dir.join("apartado");
     std::fs::rename(&first, &aside).unwrap();
     save("nueva");
-    // El viejo vuelve, con otro nombre y su fecha.
-    std::fs::rename(&aside, dir.join("0000000000000000.idb")).unwrap();
+    // El viejo vuelve, con el numero siguiente y su fecha.
+    let older = first.with_file_name(format!("{}-1.idb", first.file_stem().unwrap().to_str().unwrap()));
+    std::fs::rename(&aside, &older).unwrap();
     let mut t = T::with(Backend::with_disk(extractor(), Disk::open(&dir, None)));
     t.send(A, vec![n(DATABASES as f64), n(1.0)]);
     assert_eq!(t.recv(A)[0][2], Item::List(vec![Item::List(vec![Item::str("nueva"), n(1.0)])]));
-    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "queda el viejo");
+    assert!(older.exists() && first.exists(), "no se borra ninguno");
     let _ = std::fs::remove_dir_all(&dir);
 }
