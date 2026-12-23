@@ -194,16 +194,18 @@ impl Store {
             }
             MseOp::Frames { track, frames } => {
                 let t = st.tracks.iter_mut().find(|x| x.id == track).ok_or("pista desconocida")?;
+                // Los bytes consumidos se quitan de una vez al final: uno a uno, cada quite moveria
+                // todo lo que queda.
                 let mut added = 0usize;
                 for MseFrame { pts, dts, duration, size, key, discard } in frames {
                     let size = size as usize;
-                    if size > t.pending.len() {
+                    if size > t.pending.len() - added {
                         return Err("muestra sin datos");
                     }
                     if t.frames.len() >= MAX_FRAMES {
                         return Err("demasiadas muestras");
                     }
-                    let data: Box<[u8]> = t.pending.drain(..size).collect();
+                    let data: Box<[u8]> = t.pending[added..added + size].into();
                     added += size;
                     let at = t.frames.partition_point(|f| f.dts <= dts);
                     if at < t.next && t.seek.is_none() {
@@ -212,6 +214,7 @@ impl Store {
                     t.frames.insert(at, Stored { pts, dts, duration, key: key || !t.video, discard, config: t.current, data });
                     t.end_sent = false;
                 }
+                t.pending.drain(..added);
                 st.bytes += added;
                 if st.bytes > MAX_BYTES {
                     return Err("demasiados datos guardados");
@@ -665,6 +668,28 @@ mod tests {
             });
         }
         out
+    }
+
+    /// Un envio de bytes para muchas muestras, en varios mensajes de muestras: cada una se lleva
+    /// los suyos, en orden, y no queda nada.
+    #[test]
+    fn frames_take_their_bytes_in_order() {
+        let store = Store::default();
+        store.apply(MseOp::Tracks { tracks: vec![quality(1, 320)] }).unwrap();
+        store.apply(MseOp::Data { track: 1, data: rsm_protocol::Bytes((0..10).collect()) }).unwrap();
+        let frame = |p: i64, size: u32| MseFrame { pts: p, dts: p, duration: 1, size, key: p == 0, discard: 0 };
+        store.apply(MseOp::Frames { track: 1, frames: vec![frame(0, 3), frame(1, 1)] }).unwrap();
+        assert_eq!(lock(&store.st).tracks[0].pending, [4, 5, 6, 7, 8, 9]);
+        store.apply(MseOp::Frames { track: 1, frames: vec![frame(2, 2), frame(3, 4)] }).unwrap();
+        {
+            let g = lock(&store.st);
+            let t = &g.tracks[0];
+            let data: Vec<&[u8]> = t.frames.iter().map(|f| &f.data[..]).collect();
+            assert_eq!(data, [&[0, 1, 2][..], &[3], &[4, 5], &[6, 7, 8, 9]]);
+            assert!(t.pending.is_empty());
+            assert_eq!(g.bytes, 10);
+        }
+        assert_eq!(store.apply(MseOp::Frames { track: 1, frames: vec![frame(4, 1)] }), Err("muestra sin datos"));
     }
 
     /// YouTube anade por delante otra calidad con su segmento de inicializacion: lo ya anadido

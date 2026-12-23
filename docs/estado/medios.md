@@ -343,8 +343,9 @@ No soportado o pendiente:
 - Qué cargar se decide tras la tarea del script (estado estable): hasta entonces `networkState` es `NETWORK_NO_SOURCE` y
   `currentSrc` está vacío, y `loadstart` llega después.
 - Contrapresión de `MediaSource`, **pendiente**: el renderer frena lo que va al reproductor a 3000 mensajes de golpe y
-  1000 por segundo, por proceso (el navegador admite de un renderer 2000 por segundo y 4096 sin leer). Medido con 4 vídeos,
-  trozos de 100 ms y un salto cada 100 ms: se llegan a pedir 4000 en el primer segundo y el búfer se llena más despacio;
+  1000 por segundo, por proceso (el navegador admite de un renderer 2000 por segundo y 4096 sin leer). Un `appendBuffer`
+  cuesta unos 3 mensajes por pista, traiga los fragmentos que traiga. Medido con 4 vídeos, trozos de un fragmento de 100 ms
+  y un salto cada 100 ms: se llegan a pedir 4000 en el primer segundo y el búfer se llena más despacio;
   añadiendo sin pausa datos ya descargados, sin ritmo, llegaban a 12.200 por segundo y el navegador cerraba la página. Lo
   otro es que el navegador dé crédito para estos mensajes; se hará si un reproductor real lo necesita.
 - En `MediaSource`, un audio cuyos paquetes duran más de lo que dicen sus marcas de tiempo suena entero y el reloj se

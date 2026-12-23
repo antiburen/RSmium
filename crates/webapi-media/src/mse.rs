@@ -29,6 +29,10 @@ const AUDIO_QUOTA: usize = 12 << 20;
 const KEEP_BEHIND: f64 = 10.0;
 /// Muestras recordadas por pista.
 const MAX_FRAMES: usize = 1 << 20;
+/// Bytes a partir de los que las muestras juntadas de una pista salen ya, sin esperar al final del
+/// `appendBuffer`: el reproductor guarda los bytes de un envio hasta que llegan sus muestras, y
+/// admite 64 MiB.
+const BATCH_BYTES: usize = 4 << 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum State {
@@ -510,15 +514,34 @@ impl Batch {
     }
 }
 
+/// Sustituye y manda lo que quede sin mandar de un `appendBuffer`.
+fn flush_batches(cx: &Cx, d: u64, b: u64, batches: &mut Vec<Batch>) {
+    let mut out: Vec<MseRequest> = Vec::new();
+    sb_data(cx, b, |x| {
+        for (t, batch) in x.tracks.iter_mut().zip(batches.iter_mut()) {
+            x.bytes = x.bytes.saturating_sub(batch.flush(t, &mut out));
+        }
+    });
+    batches.clear();
+    let media = ms_data(cx, d, sink_of).flatten();
+    for r in out {
+        send(cx, media, r);
+    }
+}
+
 /// Procesa las muestras de un segmento de medios como el algoritmo de la especificacion: marcas
 /// de tiempo, grupos de muestras seguidas, ventana de anadido y sustitucion de lo que habia.
 /// Devuelve el fin de lo anadido.
-fn take_media(cx: &Cx, d: u64, b: u64, frames: Vec<Frame>, data: &[u8]) -> Result<f64, &'static str> {
+///
+/// Las muestras se juntan en `batches`, una tanda por pista para todos los fragmentos del
+/// `appendBuffer`: un segmento de muchos fragmentos no cuesta un mensaje por cada uno. Salen
+/// antes si empieza otro grupo o pasan de [`BATCH_BYTES`]; el resto, con [`flush_batches`].
+fn take_media(cx: &Cx, d: u64, b: u64, frames: Vec<Frame>, data: &[u8], batches: &mut Vec<Batch>) -> Result<f64, &'static str> {
     let media = ms_data(cx, d, sink_of).flatten();
     let mut out: Vec<MseRequest> = Vec::new();
     let mut highest = 0.0f64;
     sb_data(cx, b, |x| {
-        let mut batches: Vec<Batch> = x.tracks.iter().map(|_| Batch::default()).collect();
+        batches.resize_with(x.tracks.len(), Batch::default);
         // Sin marcas de tiempo cada muestra empieza donde acaba la anterior, que es lo que
         // lleva `timestampOffset` (tambien por las que la ventana descarta, como Chrome).
         let generate = x.parser.kind().generates_timestamps();
@@ -549,7 +572,7 @@ fn take_media(cx: &Cx, d: u64, b: u64, frames: Vec<Frame>, data: &[u8]) -> Resul
                 } else {
                     x.group_end = pts;
                 }
-                for (t, batch) in x.tracks.iter_mut().zip(&mut batches) {
+                for (t, batch) in x.tracks.iter_mut().zip(batches.iter_mut()) {
                     x.bytes = x.bytes.saturating_sub(batch.flush(t, &mut out));
                     t.new_group();
                 }
@@ -595,9 +618,9 @@ fn take_media(cx: &Cx, d: u64, b: u64, frames: Vec<Frame>, data: &[u8]) -> Resul
             t.highest_end = Some(t.highest_end.map_or(end, |h| h.max(end)));
             x.group_end = x.group_end.max(end);
             highest = highest.max(end);
-        }
-        for (t, batch) in x.tracks.iter_mut().zip(&mut batches) {
-            x.bytes = x.bytes.saturating_sub(batch.flush(t, &mut out));
+            if batch.data.len() >= BATCH_BYTES {
+                x.bytes = x.bytes.saturating_sub(batch.flush(t, &mut out));
+            }
         }
     })
     .ok_or("SourceBuffer desaparecido")?;
@@ -610,28 +633,32 @@ fn take_media(cx: &Cx, d: u64, b: u64, frames: Vec<Frame>, data: &[u8]) -> Resul
 /// Quita de una pista lo que se presenta en [start, end) y lo que depende de ello hasta el
 /// siguiente fotograma clave. Devuelve los bytes liberados.
 fn remove_meta(t: &mut TrackState, start: f64, end: f64) -> usize {
+    cut_frames(&mut t.frames, ticks(start), ticks(end))
+}
+
+/// [`remove_meta`] sobre las muestras, ordenadas por `pts` y con los instantes en tics, como quita
+/// el reproductor. Solo recorre desde la primera que puede caer: anadir por el final no toca nada.
+fn cut_frames(frames: &mut Vec<Meta>, start: i64, end: i64) -> usize {
+    let from = frames.partition_point(|f| ticks(f.pts) < start);
+    if from == frames.len() {
+        return 0;
+    }
     let mut freed = 0;
     let mut cut = false;
-    let mut keep = Vec::with_capacity(t.frames.len());
-    // En tics, como quita el reproductor.
-    let (start, end) = (ticks(start), ticks(end));
-    for f in t.frames.drain(..) {
+    for f in frames.split_off(from) {
         let pts = ticks(f.pts);
-        if pts >= start && pts < end {
+        if pts < end {
             cut = true;
             freed += f.size;
             continue;
         }
-        if cut && pts >= end && !f.key {
+        if cut && !f.key {
             freed += f.size;
             continue;
         }
-        if pts >= end {
-            cut = false;
-        }
-        keep.push(f);
+        cut = false;
+        frames.push(f);
     }
-    t.frames = keep;
     freed
 }
 
@@ -701,6 +728,7 @@ fn run_append(cx: &Cx, rt: &mut Runtime, sb: Value, b: u64, generation: u32) -> 
     sb_data(cx, b, |x| x.parser.push(&data));
     let mut failure: Option<&'static str> = None;
     let mut highest = 0.0f64;
+    let mut batches: Vec<Batch> = Vec::new();
     loop {
         let item = {
             let mut s = cx.s.borrow_mut();
@@ -711,21 +739,25 @@ fn run_append(cx: &Cx, rt: &mut Runtime, sb: Value, b: u64, generation: u32) -> 
         };
         match item {
             Ok(None) => break,
-            Ok(Some(Parsed::Init(i))) => match take_init(cx, d, b, i) {
-                Ok(false) => {}
-                // Pasa a `activeSourceBuffers`.
-                Ok(true) => {
-                    sb_data(cx, b, |x| x.active = true);
-                    let ms = ms_value_of(cx, rt, sb)?;
-                    refresh_lists(cx, rt, ms, d, tracks_of(cx, d).len())?;
-                    fire_list(cx, rt, ms, "active", &["addsourcebuffer"])?;
+            Ok(Some(Parsed::Init(i))) => {
+                // Lo anterior va con su configuracion, y antes de los sucesos de la inicializacion.
+                flush_batches(cx, d, b, &mut batches);
+                match take_init(cx, d, b, i) {
+                    Ok(false) => {}
+                    // Pasa a `activeSourceBuffers`.
+                    Ok(true) => {
+                        sb_data(cx, b, |x| x.active = true);
+                        let ms = ms_value_of(cx, rt, sb)?;
+                        refresh_lists(cx, rt, ms, d, tracks_of(cx, d).len())?;
+                        fire_list(cx, rt, ms, "active", &["addsourcebuffer"])?;
+                    }
+                    Err(e) => {
+                        failure = Some(e);
+                        break;
+                    }
                 }
-                Err(e) => {
-                    failure = Some(e);
-                    break;
-                }
-            },
-            Ok(Some(Parsed::Media { frames, data })) => match take_media(cx, d, b, frames, &data) {
+            }
+            Ok(Some(Parsed::Media { frames, data })) => match take_media(cx, d, b, frames, &data, &mut batches) {
                 Ok(h) => highest = highest.max(h),
                 Err(e) => {
                     failure = Some(e);
@@ -738,6 +770,8 @@ fn run_append(cx: &Cx, rt: &mut Runtime, sb: Value, b: u64, generation: u32) -> 
             }
         }
     }
+    // Tambien tras un error: lo anterior a el se ha anadido.
+    flush_batches(cx, d, b, &mut batches);
     sb_data(cx, b, |x| x.updating = false);
     if let Some(why) = failure {
         // Error de anadido: se descarta lo pendiente y el medio termina con error de decodificacion.
@@ -1404,4 +1438,56 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
         });
     crate::events::handler_props(sb, &["updatestart", "update", "updateend", "error", "abort"]).obj(rt, reg);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Lo mismo recorriendo todas las muestras.
+    fn cut_all(frames: &mut Vec<Meta>, start: i64, end: i64) -> usize {
+        let mut freed = 0;
+        let mut cut = false;
+        frames.retain(|f| {
+            let pts = ticks(f.pts);
+            if pts >= start && pts < end {
+                cut = true;
+            } else if !(cut && pts >= end && !f.key) {
+                cut &= pts < end;
+                return true;
+            }
+            freed += f.size;
+            false
+        });
+        freed
+    }
+
+    #[test]
+    fn cutting_from_the_first_affected_frame_gives_the_same_as_walking_all() {
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut random = |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % n
+        };
+        for _ in 0..3000 {
+            let mut at = 0;
+            let frames: Vec<Meta> = (0..random(40))
+                .map(|i| {
+                    // Con repetidos.
+                    at += random(3);
+                    Meta { pts: at as f64 / 10.0, end: (at + 1) as f64 / 10.0, key: random(4) == 0, size: i as usize + 1 }
+                })
+                .collect();
+            let start = random(100) as i64 - 10;
+            let end = start + random(40) as i64 - 5;
+            let (start, end) = (ticks(start as f64 / 10.0), ticks(end as f64 / 10.0));
+            let (mut a, mut b) = (frames.clone(), frames);
+            let freed = cut_frames(&mut a, start, end);
+            assert_eq!(freed, cut_all(&mut b, start, end), "{start} {end}");
+            let pts = |v: &[Meta]| v.iter().map(|f| (ticks(f.pts), f.size)).collect::<Vec<_>>();
+            assert_eq!(pts(&a), pts(&b), "{start} {end}");
+        }
+    }
 }

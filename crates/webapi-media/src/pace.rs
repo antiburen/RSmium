@@ -6,8 +6,11 @@
 //! espera (`updating` sigue en `true`) hasta que haya hueco. Sus temporizadores y fotogramas siguen.
 //!
 //! El cupo es del proceso, como el del navegador: lo comparten sus documentos y sus workers. Un
-//! reproductor real no llega a notarlo (cuatro videos con trozos de 100 ms y saltos continuos
-//! quedan por debajo de 1500 mensajes en su peor segundo, y de 1000 por segundo seguidos).
+//! `appendBuffer` cuesta un mensaje por pista con lo que sustituye y dos con lo que anade (uno por
+//! cada 256 KiB de datos, y otro mas con un segmento de inicializacion), traiga los fragmentos que
+//! traiga; mas si cambia de grupo o
+//! pasa del tope de una tanda. Solo una pagina que anade sin pausa cientos de veces por segundo
+//! llega a esperar.
 
 use crate::cx::{Cx, Res, UNDEF};
 use crate::host::{MseRequest, SendBudget};
