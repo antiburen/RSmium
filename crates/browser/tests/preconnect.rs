@@ -1,5 +1,6 @@
 //! `preconnect` con procesos reales: el `<link>` de la pagina (por el renderer) y la cabecera
-//! `Link` de su respuesta (en el navegador) abren la conexion sin enviar ninguna peticion.
+//! `Link` de su respuesta (en el navegador) abren la conexion sin enviar ninguna peticion, y con
+//! `crossorigin` la conexion es la de las peticiones sin credenciales.
 //!
 //! El mismo binario de prueba hace de renderer (`engine_child_entry`). Servidores solo en
 //! 127.0.0.1.
@@ -51,6 +52,7 @@ fn counter() -> (String, Arc<AtomicUsize>, Arc<AtomicUsize>) {
             std::thread::spawn(move || {
                 if path(&mut s).is_some() {
                     r.fetch_add(1, Ordering::SeqCst);
+                    let _ = s.write_all(b"HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: 0\r\n\r\n");
                 }
             });
         }
@@ -62,28 +64,31 @@ fn counter() -> (String, Arc<AtomicUsize>, Arc<AtomicUsize>) {
 fn link_element_and_header_open_a_connection_without_a_request() {
     let (b, b_conns, b_reqs) = counter();
     let (c, c_conns, c_reqs) = counter();
+    let (d, d_conns, d_reqs) = counter();
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let a = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());
     let page = format!(
         "<!DOCTYPE html><title>espera</title><link rel=preconnect href='{b}/ruta'>
-        <script>fetch('/listo').then(r => r.text()).then(t => document.title = t)</script>"
+        <link rel=preconnect href='{d}' crossorigin>
+        <script>fetch('/listo').then(r => r.text()).then(t => fetch('{d}/x', {{credentials: 'omit'}}).then(() => document.title = t))</script>"
     );
     let header = format!("Link: <{c}/otra>; rel=preconnect\r\n");
-    let (b2, c2) = (b_conns.clone(), c_conns.clone());
+    let (b2, c2, d2) = (b_conns.clone(), c_conns.clone(), d_conns.clone());
     std::thread::spawn(move || {
         for s in l.incoming() {
             let Ok(mut s) = s else { continue };
-            let (page, header, b, c) = (page.clone(), header.clone(), b2.clone(), c2.clone());
+            let (page, header, b, c, d) = (page.clone(), header.clone(), b2.clone(), c2.clone(), d2.clone());
             std::thread::spawn(move || {
                 let Some(p) = path(&mut s) else { return };
                 let (extra, body) = if p == "/listo" {
-                    // No contesta hasta que los dos han visto su conexion (el plazo solo evita que
+                    // No contesta hasta que los tres han visto su conexion (el plazo solo evita que
                     // la prueba se cuelgue).
                     let end = Instant::now() + Duration::from_secs(40);
-                    while (b.load(Ordering::SeqCst) == 0 || c.load(Ordering::SeqCst) == 0) && Instant::now() < end {
+                    let all = || [&b, &c, &d].iter().all(|n| n.load(Ordering::SeqCst) > 0);
+                    while !all() && Instant::now() < end {
                         std::thread::sleep(Duration::from_millis(5));
                     }
-                    let ok = b.load(Ordering::SeqCst) > 0 && c.load(Ordering::SeqCst) > 0;
+                    let ok = all();
                     (String::new(), if ok { "ok".to_string() } else { "sin conexion".to_string() })
                 } else {
                     (header, page)
@@ -125,8 +130,9 @@ fn link_element_and_header_open_a_connection_without_a_request() {
         p.wait(Duration::from_millis(30));
     }
     assert_eq!(title, "ok", "consola: {:#?}", p.console(id));
-    // Una conexion cada uno y ninguna peticion en ellas.
+    // Una conexion cada uno y ninguna peticion en las de B y C; la de D la usa el `fetch` anonimo.
     let n = |a: &Arc<AtomicUsize>| a.load(Ordering::SeqCst);
     assert_eq!([n(&b_conns), n(&b_reqs), n(&c_conns), n(&c_reqs)], [1, 0, 1, 0]);
+    assert_eq!([n(&d_conns), n(&d_reqs)], [1, 1]);
     assert!(p.violations.is_empty(), "{:?}", p.violations);
 }

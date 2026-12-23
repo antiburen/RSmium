@@ -394,7 +394,7 @@ impl Fetcher {
             }
             return Ok(());
         }
-        let key = PoolKey { https: url.scheme() == "https", host, port, partition: self.partition(&url) };
+        let key = PoolKey { https: url.scheme() == "https", host, port, partition: self.partition(&url), credentials: self.include_credentials(&url) };
         let Some(permit) = self.inner.pool.reserve(&key) else { return Ok(()) };
         let stream = self.open_stream(&url)?;
         if self.abort.as_ref().is_some_and(|a| !a.release()) {
@@ -660,7 +660,7 @@ impl Fetcher {
         let request_time = time::now();
         let body = self.body.clone();
         let method = self.method.clone();
-        let mut resp = self.network(url, &method, &send, &body)?;
+        let mut resp = self.network(url, &method, &send, &body, self.include_credentials(url))?;
         let response_time = time::now();
         if let Some(entry) = revalidate
             && resp.status == 304
@@ -757,7 +757,8 @@ impl Fetcher {
             h.append("sec-fetch-mode", "cors");
             h.append("sec-fetch-dest", "empty");
         }
-        let resp = self.network(url, &Method::Options, &h, &Body::Empty)?;
+        // Un preflight nunca lleva credenciales, ni va por una conexion que las haya llevado.
+        let resp = self.network(url, &Method::Options, &h, &Body::Empty, false)?;
         let age = policy::check_preflight(&origin, self.req.credentials, &self.method, &unsafe_h, resp.status, &resp.headers).map_err(NetError::Blocked)?;
         drop(resp);
         if age > 0 {
@@ -785,11 +786,11 @@ impl Fetcher {
         self.inner.is_local_allowed(&init.serialize())
     }
 
-    fn network(&self, url: &Url, method: &Method, headers: &Headers, body: &Body) -> Result<Resp, NetError> {
+    fn network(&self, url: &Url, method: &Method, headers: &Headers, body: &Body, credentials: bool) -> Result<Resp, NetError> {
         let https = url.scheme() == "https";
         let host = url.host_str().ok_or(NetError::InvalidUrl)?.to_string();
         let port = url.port_or_default().ok_or(NetError::InvalidUrl)?;
-        let key = PoolKey { https, host, port, partition: self.partition(url) };
+        let key = PoolKey { https, host, port, partition: self.partition(url), credentials };
         let ip_ok = |addr: SocketAddr| self.ip_allowed(addr);
         let mut last_err = NetError::ConnectionClosed;
         // Como Chrome, una peticion que no se sirvio se repite en otra conexion, sea cual sea su

@@ -19,8 +19,8 @@ red local**: la IP que se ve es la del proxy.
 las reglas de una petición (partición, HSTS, contenido mixto, red local), solo para lo que pide la página y con tope por
 documento (8 conexiones y 16 nombres). Como en Chrome, la CSP no los limita. Van en hilos propios (6 a la vez por cliente,
 sin cola; no se hacen con los hilos de peticiones casi llenos), con plazo de 10 s, y se cortan al irse el documento.
-**Diferencia con Chrome:** las conexiones con credenciales y sin ellas (`crossorigin`) no van separadas, así que un
-servidor puede enlazar por la conexión una petición anónima con otra con cookies.
+Como en Chrome, las conexiones con credenciales y sin ellas no se comparten (tampoco la del preflight), y un
+`preconnect` con `crossorigin` prepara la de las peticiones sin credenciales.
 
 Resource Timing (`timing.rs`): cada respuesta lleva sus tiempos (DNS, conexión, TLS, petición, primer byte, redirecciones)
 y el fin lleva los tamaños (`transferSize` = cuerpo codificado + 300, la constante del estándar; 0 si vino de la caché).

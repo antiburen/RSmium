@@ -203,7 +203,7 @@ pub(crate) struct Doc {
     /// URL ya pedidas por el documento, para no adelantarlas otra vez.
     asked: std::collections::HashSet<Rc<str>>,
     /// Origenes ya dichos al anfitrion para `preconnect` (falso) y `dns-prefetch` (cierto).
-    hinted: std::collections::HashSet<(String, bool)>,
+    hinted: std::collections::HashSet<(String, bool, bool)>,
 }
 
 /// Peticion adelantada y lo que ha llegado de ella.

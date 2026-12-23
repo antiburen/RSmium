@@ -217,6 +217,54 @@ fn preconnect_opens_one_connection_that_the_request_reuses() {
     assert_eq!(srv.conns.load(Ordering::SeqCst), 1);
 }
 
+/// Las conexiones con y sin credenciales no se comparten, y el preflight va por la de sin ellas.
+#[test]
+fn connections_with_and_without_credentials_are_not_shared() {
+    let srv = serve(|s, _, _| {
+        let cors =
+            [("Access-Control-Allow-Origin", "http://pagina.test"), ("Access-Control-Allow-Credentials", "true"), ("Access-Control-Allow-Headers", "x-a")];
+        respond(s, "200 OK", &cors, b"")
+    });
+    let c = http_client();
+    let page = Url::parse("http://pagina.test/").unwrap();
+    let get = |path: &str, credentials, header: bool| {
+        let mut r = from_page(srv.url(path), &page, &page);
+        r.mode = Mode::Cors;
+        r.credentials = credentials;
+        if header {
+            r.headers.append("x-a", "1");
+        }
+        c.fetch(r).collect().unwrap();
+    };
+    get("/a", CredentialsMode::Omit, false);
+    get("/b", CredentialsMode::Include, false);
+    assert_eq!(srv.conns.load(Ordering::SeqCst), 2);
+    // El preflight va por la conexion sin credenciales y la peticion por la de con ellas.
+    get("/c", CredentialsMode::Include, true);
+    assert_eq!((srv.count(), srv.conns.load(Ordering::SeqCst)), (4, 2));
+}
+
+#[test]
+fn a_preconnect_without_credentials_serves_only_requests_without_them() {
+    let srv = serve(|s, _, _| {
+        let cors = [("Access-Control-Allow-Origin", "http://pagina.test"), ("Access-Control-Allow-Credentials", "true")];
+        respond(s, "200 OK", &cors, b"")
+    });
+    let c = http_client();
+    let page = Url::parse("http://pagina.test/").unwrap();
+    let request = |path: &str, credentials| {
+        let mut r = from_page(srv.url(path), &page, &page);
+        r.mode = Mode::Cors;
+        r.credentials = credentials;
+        r
+    };
+    prepared(c.preconnect(request("/", CredentialsMode::SameOrigin), false));
+    c.fetch(request("/a", CredentialsMode::Omit)).collect().unwrap();
+    assert_eq!(srv.conns.load(Ordering::SeqCst), 1);
+    c.fetch(request("/b", CredentialsMode::Include)).collect().unwrap();
+    assert_eq!(srv.conns.load(Ordering::SeqCst), 2);
+}
+
 #[test]
 fn preconnect_keeps_the_partition_and_dns_prefetch_does_not_connect() {
     let srv = serve(|s, _, _| respond(s, "200 OK", &[], b""));

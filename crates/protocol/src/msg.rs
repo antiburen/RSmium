@@ -432,7 +432,7 @@ wire_enum! {
         WsAbort = 103 { page: PageId, doc: DocumentId, socket: u32 },
         /// El documento pide preparar la conexion con el origen de `url` (`<link rel=preconnect>`),
         /// o solo resolver su nombre (`dns_only`). El navegador pone sus reglas y su tope.
-        Preconnect = 45 { page: PageId, doc: DocumentId, url: String, dns_only: bool },
+        Preconnect = 45 { page: PageId, doc: DocumentId, url: String, dns_only: bool, anonymous: bool },
         /// Respuesta a `Freeze`: `ok` si el documento quedo congelado; si no, sigue como estaba.
         Frozen = 48 { page: PageId, doc: DocumentId, ok: bool },
         /// Respuesta a `BeforeUnload`: `wants` si un oyente pidio confirmar la salida. Decide el

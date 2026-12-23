@@ -495,8 +495,8 @@ impl e::Host for Bridge<'_> {
     fn net_read(&mut self, id: e::RequestId, bytes: usize) {
         self.0.net_read(id, bytes);
     }
-    fn preconnect(&mut self, url: &str, dns_only: bool) {
-        self.0.preconnect(url, dns_only);
+    fn preconnect(&mut self, url: &str, dns_only: bool, anonymous: bool) {
+        self.0.preconnect(url, dns_only, anonymous);
     }
     fn set_title(&mut self, title: &str) {
         self.0.set_title(title);

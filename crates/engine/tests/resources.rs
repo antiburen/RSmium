@@ -10,9 +10,12 @@ fn preconnect_and_dns_prefetch_are_told_once_per_origin() {
     let mut t = Test::new();
     t.load(
         "<!DOCTYPE html><link rel=preconnect href=https://cdn.test/a/b><link rel=preconnect href=https://cdn.test>
-        <link rel='DNS-Prefetch' href=//dns.test/x><link rel=preconnect href='data:,x'><link rel=next href=https://otra.test>",
+        <link rel='DNS-Prefetch' href=//dns.test/x><link rel=preconnect href='data:,x'><link rel=next href=https://otra.test>
+        <link rel=preconnect href=https://cdn.test crossorigin><link rel=preconnect href=https://cred.test crossorigin=Use-Credentials>",
     );
-    assert_eq!(t.host.preconnects, [("https://cdn.test".to_string(), false), ("https://dns.test".to_string(), true)]);
+    let got: Vec<_> = t.host.preconnects.iter().map(|(o, dns, anonymous)| (o.as_str(), *dns, *anonymous)).collect();
+    let cdn = "https://cdn.test";
+    assert_eq!(got, [(cdn, false, false), ("https://dns.test", true, false), (cdn, false, true), ("https://cred.test", false, false)]);
     assert!(t.urls().is_empty());
 }
 

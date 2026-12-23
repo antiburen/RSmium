@@ -17,6 +17,9 @@ pub(crate) struct PoolKey {
     pub host: String,
     pub port: u16,
     pub partition: String,
+    /// Con credenciales. Como en Fetch y en Chrome, las conexiones con y sin ellas no se comparten:
+    /// el servidor no puede enlazar por la conexion lo anonimo con lo que lleva cookies.
+    pub credentials: bool,
 }
 
 #[derive(Default)]

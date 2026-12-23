@@ -3044,9 +3044,9 @@ impl Processes {
                     }
                 }
             }
-            B::Preconnect { url, dns_only, .. } => {
+            B::Preconnect { url, dns_only, anonymous, .. } => {
                 if let Some(ctx) = &p.ctx {
-                    p.hints.prepare(&p.net.client, ctx, &url, dns_only);
+                    p.hints.prepare(&p.net.client, ctx, &url, dns_only, anonymous);
                 }
             }
             B::CancelFetch { request, .. } => {

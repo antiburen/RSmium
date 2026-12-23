@@ -105,7 +105,7 @@ fn post(then: Then) -> (Result<u16, NetError>, usize, usize) {
     let c = Client::new(Config { response_timeout: WAIT, read_timeout: WAIT, ..Config::default() }).unwrap();
     c.allow_http("127.0.0.1");
     let conn = H2Conn::start(Stream::Plain(TcpStream::connect(addr).unwrap()), WAIT).unwrap();
-    let key = PoolKey { https: false, host: "127.0.0.1".into(), port: addr.port(), partition: "http://127.0.0.1".into() };
+    let key = PoolKey { https: false, host: "127.0.0.1".into(), port: addr.port(), partition: "http://127.0.0.1".into(), credentials: true };
     c.inner.pool.add_h2(&key, conn);
     let mut r = Request::navigate(Url::parse(&format!("http://{addr}/")).unwrap());
     r.method = Method::Post;

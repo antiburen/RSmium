@@ -332,7 +332,8 @@ impl Executor {
                 self.threads.fetch_sub(1, Ordering::AcqRel);
                 return;
             };
-            (q.job)();
+            // Tambien si entra en panico: las cuentas bajan y el hilo sigue con lo que espere.
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(q.job));
             if let Some(g) = q.group {
                 let mut jobs = self.lock();
                 jobs.grouped -= 1;
@@ -616,5 +617,20 @@ mod tests {
         let c = Config::default();
         assert_eq!(c.total_timeout, None);
         assert!(c.response_timeout >= Duration::from_secs(3600) && c.read_timeout >= Duration::from_secs(3600));
+    }
+
+    /// Un trabajo que entra en panico devuelve su sitio: el siguiente de su grupo corre.
+    #[test]
+    fn a_job_that_panics_gives_its_place_back() {
+        // Dos hilos: un grupo solo puede usar uno.
+        let exec = Arc::new(Executor::new(2, 8));
+        let (tx, rx) = mpsc::channel();
+        let queued = |job: Job| Queued { group: Some(1), cancel: Arc::default(), job };
+        assert!(exec.submit(queued(Box::new(|| panic!("trabajo roto")))).is_ok());
+        assert!(exec.submit(queued(Box::new(move || tx.send(()).unwrap()))).is_ok());
+        // El plazo solo evita que la prueba se cuelgue.
+        assert!(rx.recv_timeout(Duration::from_secs(60)).is_ok(), "el grupo se quedo sin sitio");
+        exec.shutdown.store(true, Ordering::Release);
+        exec.cv.notify_all();
     }
 }

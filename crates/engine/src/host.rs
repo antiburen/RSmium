@@ -505,8 +505,8 @@ pub trait Host {
     }
     /// El documento pide preparar la conexion con `origin` (`<link rel=preconnect>`), o solo
     /// resolver su nombre (`dns_only`, `dns-prefetch`).
-    fn preconnect(&mut self, origin: &str, dns_only: bool) {
-        let _ = (origin, dns_only);
+    fn preconnect(&mut self, origin: &str, dns_only: bool, anonymous: bool) {
+        let _ = (origin, dns_only, anonymous);
     }
     /// Abre el WebSocket `socket` (numero unico en el documento). Lo que llegue de el entra
     /// con [`crate::Page::ws_notice`].

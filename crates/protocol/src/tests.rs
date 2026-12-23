@@ -354,7 +354,7 @@ fn samples_to_browser() -> Vec<ToBrowser> {
         },
         ToBrowser::CancelFetch { page: 1, request: 1 },
         ToBrowser::NetRead { page: 1, request: 1, bytes: 65536 },
-        ToBrowser::Preconnect { page: 1, doc: 2, url: "https://a.example".into(), dns_only: true },
+        ToBrowser::Preconnect { page: 1, doc: 2, url: "https://a.example".into(), dns_only: false, anonymous: true },
         ToBrowser::FontRequest { file: 3 },
         ToBrowser::ClipboardWrite { page: 1, doc: 2, command_id: 7, request: 0, data: ClipboardData { text: Some("x".into()), ..Default::default() } },
         ToBrowser::ClipboardPixels { page: 1, data: Bytes(vec![1; 8]) },
