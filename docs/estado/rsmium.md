@@ -142,7 +142,10 @@ No soportado o pendiente:
 - Los enlaces visitados no se guardan entre sesiones.
 - «Continuar donde lo dejaste» vuelve con las ventanas y sus pestañas (URL, título, fijadas, orden y activa) y, de cada
   una, su atrás y adelante (6 entradas a cada lado, como Chrome) con `history.state`, el estado de la Navigation API y el
-  desplazamiento, en `sesion-historial.bin`, cifrado, con 16 MiB en total; no con el texto de los formularios. El
+  desplazamiento, en `sesion-historial.bin`, cifrado, con 16 MiB en total; no con el texto de los formularios. Cada
+  5 s solo se escribe si algo cambió: el archivo se rehace cuando cambia una entrada y, si solo cambió el
+  desplazamiento, va en uno pequeño (`sesion-desplazamiento.bin`; Chrome escribe, cada 2,5 s, solo la entrada que
+  cambió). El
   desplazamiento vuelve también al recargar y al recorrer el historial, salvo con `history.scrollRestoration = "manual"`.
   Tras restaurar, atrás y adelante entre entradas de un mismo documento lo vuelven a cargar (Chrome no). De los sitios que
   se borran al salir quedan las direcciones sin su estado; borrar el historial de un periodo quita las entradas

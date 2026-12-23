@@ -7,7 +7,7 @@
 use crate::app::App;
 use crate::app::tab::{Entry, Tab, Transition};
 use crate::app::window::BrowserWindow;
-use crate::profile::{self, SessionArea, SessionBack, SessionEntry, SessionTab};
+use crate::profile::{self, SessionArea, SessionBack, SessionEntry, SessionScroll, SessionTab};
 use crate::storage::LocalStorage;
 use rsm_protocol::{Bytes, limits};
 use rsm_url::{Origin, Url};
@@ -25,7 +25,7 @@ const MAX_SAVED: usize = 16 << 20;
 
 /// Lo que habia de una pestana al guardar: mientras no cambie, el archivo no se rehace.
 #[derive(PartialEq, Eq)]
-pub(crate) struct Stamp {
+struct Stamp {
     window: u32,
     tab: u32,
     id: u64,
@@ -34,10 +34,31 @@ pub(crate) struct Stamp {
     origins: Vec<String>,
 }
 
+/// Lo que habia del atras y adelante de una pestana al guardarlo.
+#[derive(PartialEq, Eq)]
+struct BackStamp {
+    window: u32,
+    tab: u32,
+    id: u64,
+    version: u64,
+    index: Option<usize>,
+    /// Que entradas de las que se guardan son de sitios cuyo estado no se guarda.
+    forgotten: u16,
+}
+
+/// Las marcas de lo que hay escrito en disco de las pestanas.
+#[derive(Default)]
+pub(crate) struct Written {
+    storage: Vec<Stamp>,
+    back: Vec<BackStamp>,
+    scrolls: Vec<u64>,
+}
+
 /// Lo guardado de las pestanas, mientras se restauran.
 pub(crate) struct SavedTabs {
     storage: Vec<SessionArea>,
     history: Vec<SessionBack>,
+    scrolls: Vec<SessionScroll>,
 }
 
 impl SavedTabs {
@@ -69,7 +90,17 @@ impl SavedTabs {
             }
         }
         tab.index = Some(current);
+        // El desplazamiento que cambio despues de escribir el historial.
+        if let Some(s) = self.scrolls.iter().find(|s| same(s.window, s.tab, &s.url))
+            && let Some(entry) = tab.entries.get_mut(current)
+        {
+            entry.state.scroll = (finite(s.at.0), finite(s.at.1));
+        }
     }
+}
+
+fn finite(v: f32) -> f32 {
+    if v.is_finite() { v } else { 0.0 }
 }
 
 /// La entrada guardada. Lo que no quepa en los topes de ahora se deja fuera.
@@ -79,7 +110,6 @@ fn entry_from(e: &SessionEntry, url: Url) -> Entry {
     let opaque = origin.as_ref().is_some_and(Origin::is_opaque);
     let name = |n: &String| if n.len() <= limits::MAX_HISTORY_KEY { n.clone() } else { String::new() };
     let state = |s: &Bytes| if !opaque && s.0.len() <= limits::MAX_HISTORY_STATE { s.0.clone() } else { Vec::new() };
-    let finite = |v: f32| if v.is_finite() { v } else { 0.0 };
     let state = crate::history::EntryState {
         key: name(&e.key),
         id: name(&e.id),
@@ -146,7 +176,8 @@ impl Tab {
 impl App {
     /// Lo guardado en disco: se lee solo para restaurar y no se queda en memoria.
     pub(crate) fn saved_tab_data(&self) -> SavedTabs {
-        SavedTabs { storage: self.s.profile.read_session_storage(), history: self.s.profile.read_session_back() }
+        let profile = &self.s.profile;
+        SavedTabs { storage: profile.read_session_storage(), history: profile.read_session_back(), scrolls: profile.read_session_scroll() }
     }
 
     /// Pone al dia lo que hay en disco de las pestanas.
@@ -155,21 +186,49 @@ impl App {
         self.save_tab_history();
     }
 
+    /// Solo se codifica y se escribe lo que cambio: sin cambios, nada; si solo cambio el
+    /// desplazamiento, un archivo pequeno con el de cada entrada actual.
     fn save_tab_history(&mut self) {
-        let mut all = Vec::new();
+        let (mut stamps, mut scrolls, mut tabs) = (Vec::new(), Vec::new(), Vec::new());
         if self.s.profile.settings.startup == profile::STARTUP_CONTINUE {
             let cookies = self.s.normal.client.cookies();
-            let mut room = MAX_SAVED_HISTORY;
-            for (w, (_, tabs)) in self.kept_tabs().into_iter().enumerate() {
-                for (i, tab) in tabs.into_iter().enumerate() {
-                    let Some(url) = tab.url() else { continue };
-                    if let Some((entries, current)) = back_of(tab, &mut room, |h| cookies.clears_on_exit(h)) {
-                        all.push(SessionBack { window: w as u32, tab: i as u32, url: url.as_str().into(), entries, current });
-                    }
+            for (w, (_, kept)) in self.kept_tabs().into_iter().enumerate() {
+                for (i, tab) in kept.into_iter().enumerate() {
+                    let first = tab.index.unwrap_or(0).saturating_sub(SAVED_AROUND);
+                    let saved = tab.entries.iter().skip(first).take(2 * SAVED_AROUND + 1).enumerate();
+                    let forgotten = saved.filter(|(_, e)| e.url.host_str().is_some_and(|h| cookies.clears_on_exit(h))).fold(0, |m, (k, _)| m | 1 << k);
+                    stamps.push(BackStamp { window: w as u32, tab: i as u32, id: tab.id, version: tab.entries.version(), index: tab.index, forgotten });
+                    scrolls.push(tab.entries.scrolls());
+                    tabs.push(tab);
                 }
             }
         }
-        self.s.profile.save_session_back(&all);
+        // Al arrancar no hay marcas: un archivo que ya no toca tener tambien se borra.
+        if stamps != self.written.back || (stamps.is_empty() && self.s.profile.has_session_back()) {
+            let cookies = self.s.normal.client.cookies();
+            let mut room = MAX_SAVED_HISTORY;
+            let all: Vec<SessionBack> = stamps
+                .iter()
+                .zip(&tabs)
+                .filter_map(|(stamp, tab)| {
+                    let url = tab.url()?.as_str().into();
+                    let (entries, current) = back_of(tab, &mut room, |h| cookies.clears_on_exit(h))?;
+                    Some(SessionBack { window: stamp.window, tab: stamp.tab, url, entries, current })
+                })
+                .collect();
+            self.s.profile.save_session_back(&all);
+        } else if scrolls != self.written.scrolls {
+            let at: Vec<SessionScroll> = stamps
+                .iter()
+                .zip(&tabs)
+                .filter_map(|(stamp, tab)| {
+                    let entry = tab.entry()?;
+                    Some(SessionScroll { window: stamp.window, tab: stamp.tab, url: entry.url.as_str().into(), at: entry.state.scroll })
+                })
+                .collect();
+            self.s.profile.save_session_scroll(&at);
+        }
+        (self.written.back, self.written.scrolls) = (stamps, scrolls);
     }
 
     /// Tras borrar el historial desde `since`: lo de ese periodo tampoco queda en el atras y
@@ -239,7 +298,7 @@ impl App {
             }
         }
         // Al arrancar no hay marcas: un archivo que ya no toca tener tambien se borra.
-        if stamps == self.storage_stamps && !(stamps.is_empty() && self.s.profile.has_session_storage()) {
+        if stamps == self.written.storage && !(stamps.is_empty() && self.s.profile.has_session_storage()) {
             return;
         }
         let mut room = MAX_SAVED;
@@ -259,7 +318,7 @@ impl App {
         });
         let areas: Vec<SessionArea> = areas.collect();
         self.s.profile.save_session_storage(&areas);
-        self.storage_stamps = stamps;
+        self.written.storage = stamps;
     }
 }
 
@@ -287,7 +346,7 @@ mod tests {
         let mut entries = vec![saved("data:text/plain,vieja", 100), saved("https://a.test/reciente", 200), saved("https://a.test/actual", 300)];
         entries[1].skip = true;
         let back = SessionBack { window: 0, tab: 0, url: "https://a.test/actual".into(), entries, current: 2 };
-        let data = SavedTabs { storage: Vec::new(), history: vec![back] };
+        let data = SavedTabs { storage: Vec::new(), history: vec![back], scrolls: Vec::new() };
         let session = SessionTab { url: "https://a.test/actual".into(), title: String::new(), pinned: false };
         let mut tab = Tab::new(1);
         data.restore(&mut tab, 0, 0, &session, &Url::parse(&session.url).unwrap());
@@ -304,5 +363,24 @@ mod tests {
         assert!(tab.entry().is_some_and(|e| e.state.visited > 300));
         tab.forget_since(i64::MIN);
         assert_eq!(urls(&tab), ["https://a.test/nueva"]);
+    }
+
+    #[test]
+    fn a_later_scroll_wins_and_scrolling_is_not_a_change_of_the_entries() {
+        let back = SessionBack { window: 0, tab: 0, url: "https://a.test/".into(), entries: vec![saved("https://a.test/", 100)], current: 0 };
+        let later = SessionScroll { window: 0, tab: 0, url: "https://a.test/".into(), at: (0.0, 50.0) };
+        let data = SavedTabs { storage: Vec::new(), history: vec![back], scrolls: vec![later] };
+        let session = SessionTab { url: "https://a.test/".into(), title: String::new(), pinned: false };
+        let mut tab = Tab::new(1);
+        data.restore(&mut tab, 0, 0, &session, &Url::parse(&session.url).unwrap());
+        assert_eq!(tab.entry().map(|e| e.state.scroll), Some((0.0, 50.0)));
+        tab.entries[0].doc = Some((1, 1));
+        let was = (tab.entries.version(), tab.entries.scrolls());
+        // Ni el mismo desplazamiento ni un gesto sin entradas que devolver cambian nada.
+        tab.note_scroll(1, (0.0, 50.0));
+        tab.user_activates();
+        assert_eq!((tab.entries.version(), tab.entries.scrolls()), was);
+        tab.note_scroll(1, (0.0, 80.0));
+        assert_eq!((tab.entries.version(), tab.entries.scrolls()), (was.0, was.1 + 1));
     }
 }

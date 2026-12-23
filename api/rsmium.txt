@@ -296,7 +296,7 @@ app::tab: Tab.dialog: Option<PageDialog>
 app::tab: Tab.download_click: Option<u64>
 app::tab: Tab.download_gesture: Option<u64>
 app::tab: Tab.download_prompt: Option<DownloadPrompt>
-app::tab: Tab.entries: Vec<Entry>
+app::tab: Tab.entries: crate::history::Entries
 app::tab: Tab.find_id: u32
 app::tab: Tab.find_result: (u32, u32)
 app::tab: Tab.held: Option<(Arc<rsm_gfx::Image>, Instant)>
@@ -697,6 +697,7 @@ history: PendingTraversal.key: String
 history: PendingTraversal.to: usize
 history: PendingTraversal.user: bool
 history: const MAX_ENTRIES: usize
+history: struct Entries
 history: struct EntryState
 history: struct PendingTraversal
 identity: UaVariant::Chrome
@@ -711,8 +712,11 @@ identity: use rsm_renderer::identity::{ClientHints, ENV_CLIENT_HINTS, ENV_USER_A
 impl App
 impl AutofillState
 impl BrowserWindow
+impl Deref for Entries
+impl DerefMut for Entries
 impl Download
 impl DownloadPrompt
+impl Entries
 impl Floating
 impl Fonts
 impl Internal

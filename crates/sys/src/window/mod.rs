@@ -697,8 +697,9 @@ pub fn end_loop_owner(name: &str, exe: &Path) -> io::Result<()> {
 }
 
 /// Si hay otro proceso con una ventana principal a la vista, ningun bucle que escuche y un
-/// ejecutable llamado como alguno de `exe_names`: un navegador de una version que no se anunciaba.
-pub fn silent_browser_running(exe_names: &[&str]) -> bool {
+/// ejecutable llamado como alguno de `exes` (o que es ese, si es una ruta): un navegador de una
+/// version que no se anunciaba.
+pub fn silent_browser_running(exes: &[&str]) -> bool {
     let Ok(u) = User32::get() else { return false };
     let listening: Vec<u32> = loops(u, None)
         // SAFETY: solo consulta.
@@ -712,8 +713,22 @@ pub fn silent_browser_running(exe_names: &[&str]) -> bool {
             return false;
         }
         let image = Process::open(pid, ProcessAccess::QueryLimited).and_then(|p| p.image_path());
-        image.is_ok_and(|p| p.file_name().is_some_and(|n| exe_names.iter().any(|x| n.eq_ignore_ascii_case(x))))
+        image.is_ok_and(|p| exes.iter().any(|x| is_exe(&p, x)))
     })
+}
+
+fn is_exe(image: &Path, wanted: &str) -> bool {
+    let whole = wanted.contains(['\\', '/']);
+    let own = if whole { Some(image.as_os_str()) } else { image.file_name() };
+    own.is_some_and(|n| n.eq_ignore_ascii_case(wanted))
+}
+
+#[cfg(test)]
+#[test]
+fn an_executable_is_known_by_its_name_or_by_its_whole_path() {
+    let image = Path::new(r"C:\Programas\RSmium.exe");
+    assert!(is_exe(image, "rsmium.exe") && is_exe(image, r"c:\programas\rsmium.exe"));
+    assert!(!is_exe(image, "mium.exe") && !is_exe(image, r"C:\otra\rsmium.exe"));
 }
 
 // ---------------------------------------------------------------------------------------

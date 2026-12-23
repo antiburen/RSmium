@@ -1164,7 +1164,6 @@ page: PageState.ready_state: &'static str
 page: PageState.referrer: String
 page: PageState.remote_media: bool
 page: PageState.sandboxed_origin: bool
-page: PageState.sandboxed_origin: bool
 page: PageState.scripts: crate::scripts::ScriptState
 page: PageState.scroll_restoration_manual: bool
 page: PageState.storage_access: (u32, std::collections::HashMap<u32, rsm_js::Rooted>)

@@ -190,7 +190,7 @@ pub struct Cached {
 
 pub struct Tab {
     pub id: u64,
-    pub entries: Vec<Entry>,
+    pub entries: crate::history::Entries,
     pub index: Option<usize>,
     pub nav: Option<NavInFlight>,
     pub page: Option<PageId>,
@@ -262,7 +262,7 @@ impl Tab {
         let now = Instant::now();
         Tab {
             id,
-            entries: Vec::new(),
+            entries: Default::default(),
             index: None,
             nav: None,
             page: None,

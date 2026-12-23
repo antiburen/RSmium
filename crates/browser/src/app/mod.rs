@@ -302,9 +302,9 @@ pub struct App {
     pub test: Option<crate::testmode::Runner>,
     fast_timer: Option<TimerId>,
     last_save: Instant,
+    /// Lo que hay escrito en disco de las pestanas (ver `session_store`).
+    pub(crate) written: crate::session_store::Written,
     /// La marca `restaurando` mientras cargan las pestanas recien restauradas.
-    /// Ver `session_store`.
-    pub(crate) storage_stamps: Vec<crate::session_store::Stamp>,
     restoring: Option<PathBuf>,
     last_mem: Instant,
     low_mem: Option<rsm_sys::system::LowMemoryMonitor>,
@@ -406,8 +406,10 @@ pub fn run(opts: Options, started: Instant) -> i32 {
     let request = Launch { incognito: opts.incognito, urls: opts.urls.clone() };
     let forward = opts.test_script.is_none() || opts.handoff_in_test;
     // Las versiones publicadas antes de esta no se anunciaban: con el perfil de siempre se mira si
-    // hay una abierta.
-    let own = std::env::current_exe().ok().and_then(|p| Some(p.file_name()?.to_string_lossy().into_owned()));
+    // hay una abierta. En las pruebas cuenta la ruta entera: otra copia de las mismas pruebas en
+    // marcha se llama igual.
+    let own = std::env::current_exe().ok().and_then(|p| if opts.test_script.is_some() { Some(p) } else { p.file_name().map(PathBuf::from) });
+    let own = own.map(|p| p.to_string_lossy().into_owned());
     let mut older = Vec::new();
     if forward && !opts.custom_profile && (opts.test_script.is_none() || opts.profile_answer.is_some()) {
         older.extend(own.as_deref());
@@ -552,7 +554,7 @@ pub fn run(opts: Options, started: Instant) -> i32 {
         test: None,
         fast_timer: None,
         last_save: Instant::now(),
-        storage_stamps: Vec::new(),
+        written: Default::default(),
         restoring: None,
         last_mem: Instant::now(),
         low_mem: rsm_sys::system::LowMemoryMonitor::new().ok(),
@@ -1869,13 +1871,16 @@ impl App {
             }
             PageEvent::Title { title, .. } => {
                 let tb = &mut self.windows[w].tabs[t];
-                if let Some(en) = tb.entry_mut() {
+                // Una pagina que repite su titulo no rehace lo guardado.
+                if tb.entry().is_some_and(|e| e.title != title)
+                    && let Some(en) = tb.entry_mut()
+                {
                     en.title = title.clone();
-                    if !incog {
-                        let u = en.url.as_str().to_string();
-                        self.s.profile.history.set_title(&u, &title);
-                        self.s.profile.dirty_history = true;
-                    }
+                }
+                if !incog && let Some(en) = tb.entry() {
+                    let u = en.url.as_str().to_string();
+                    self.s.profile.history.set_title(&u, &title);
+                    self.s.profile.dirty_history = true;
                 }
                 let win = &mut self.windows[w];
                 if active {
@@ -1884,8 +1889,9 @@ impl App {
                 win.damage_strip();
             }
             PageEvent::Favicon { image, .. } => {
-                if let Some(en) = self.windows[w].tabs[t].entry_mut() {
-                    en.favicon = Some(image);
+                let tb = &mut self.windows[w].tabs[t];
+                if let Some(i) = tb.index {
+                    tb.entries.set_favicon(i, image);
                 }
                 self.windows[w].damage_strip();
             }
