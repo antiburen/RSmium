@@ -220,6 +220,14 @@ pub struct Areas {
     /// `DataTransfer` (solo en ventanas).
     pub datatransfer_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>,
     pub websocket_register: Register,
+    /// Red (`rsm-webapi-net`): `fetch`, `Request`, `Response`, `Headers` y `XMLHttpRequest`, sus
+    /// clases y lo que se instala en el global, y `navigator.sendBeacon`.
+    pub net_register: Register,
+    pub net_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>,
+    pub send_beacon: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult,
+    /// Cache Storage lee y pide como `fetch`, con la respuesta en una caja.
+    pub net_read_boxed: fn(&Cx, &mut Runtime, Value) -> HostResult,
+    pub net_fetch_boxed: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult,
     /// `EventSource`, despues de `fetch`.
     pub eventsource_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>,
     /// Web Animations, y la entrega de los globales de la ventana ya todos puestos.
@@ -357,6 +365,11 @@ static SIN_AREAS: Areas = Areas {
     datatransfer_install: |_, _| Ok(()),
     websocket_register: |_, _, _| Ok(()),
     eventsource_install: |_, _| Ok(()),
+    net_register: |_, _, _| Ok(()),
+    net_install: |_, _| Ok(()),
+    send_beacon: |_, _, _| Ok(Value::UNDEFINED),
+    net_read_boxed: |_, _, _| Ok(Value::UNDEFINED),
+    net_fetch_boxed: |_, _, _| Ok(Value::UNDEFINED),
     animation_register: |_, _, _| Ok(()),
     animation_bind_globals: |_, _| Ok(()),
     cssom_register: |_, _, _| Ok(()),

@@ -802,7 +802,8 @@ fn new_signal(cx: &Cx, rt: &mut Runtime) -> HostResult {
     cx.new_obj(rt, c, ObjData::Abort(Box::new(AbortData { aborted: false, algos: Vec::new() })))
 }
 /// "signal abort".
-pub(crate) fn signal_abort(cx: &Cx, rt: &mut Runtime, signal: Value, reason: Value) -> Res<()> {
+#[doc(hidden)] // interno de rsm-webapi
+pub fn signal_abort(cx: &Cx, rt: &mut Runtime, signal: Value, reason: Value) -> Res<()> {
     let Some(d) = cx.obj_data(rt, signal) else { return Ok(()) };
     let algos = match cx.s.borrow_mut().objs.get_mut(d) {
         Some(ObjData::Abort(a)) if !a.aborted => {

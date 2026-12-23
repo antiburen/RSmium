@@ -253,6 +253,7 @@ page --WebGLRenderingContext (webapi)--> State::apply (webgl) --valid commands--
 | webapi-credentials | codec, js, webapi-host, webapi-core | passkeys (WebAuthn) for scripts: `navigator.credentials`, `PublicKeyCredential`; the browser decides and talks to the authenticator |
 | webapi-dom | dom, html, js, webapi-core | Loose DOM for scripts: `TreeWalker` and `NodeIterator`, HTML and XML serialization, `DOMParser` and `XMLSerializer`; `ResizeObserver`, `IntersectionObserver` and `DataTransfer` (`datatransfer.js`) |
 | webapi-ws | js, webapi-host, webapi-core | `WebSocket` and `EventSource` (`eventsource.js`) for scripts |
+| webapi-net | url, html, js, webapi-host, webapi-core | `fetch`, `Request`, `Response`, `Headers`, `XMLHttpRequest` and `navigator.sendBeacon` for scripts (their object data and the requests in flight stay in webapi-core) |
 | webapi-svg | dom, js, webapi-host, webapi-core | SVG DOM for scripts: geometry, `getCTM`, text metrics and the animated value classes (`svgdom.js`) |
 | webapi-frames | dom, html, js, url, webapi-host, webapi-core | other windows for scripts: `parent`, `top`, `contentWindow`, cross-origin objects, `postMessage`, `window.open`, `opener` and the initial blank document of frames |
 | webapi-fullscreen | dom, js, webapi-core | Fullscreen API for scripts: requests, events and the `webkit` names |

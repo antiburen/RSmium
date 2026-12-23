@@ -702,7 +702,7 @@ impl Window {
     pub fn fetch_blocked(&mut self, id: crate::RequestId, blocked: &str) {
         let blocked = blocked.to_string();
         self.run(move |cx, rt| {
-            let _ = crate::net::on_blocked(cx, rt, id, &blocked);
+            let _ = rsm_webapi_net::on_blocked(cx, rt, id, &blocked);
         });
     }
 
@@ -727,7 +727,7 @@ impl Window {
         let head = head.clone();
         self.run(move |cx, rt| {
             let _ = rsm_webapi_perf::resource::status(cx, rt, id, head.status, head.response_type == "opaque");
-            let _ = crate::net::on_response(cx, rt, id, &head);
+            let _ = rsm_webapi_net::on_response(cx, rt, id, &head);
         });
     }
     /// Tiempos de Resource Timing de una respuesta (antes de su [`Window::fetch_response`]).
@@ -795,7 +795,7 @@ impl Window {
         }
         let data = data.to_vec();
         self.run(move |cx, rt| {
-            let _ = crate::net::on_data(cx, rt, id, &data);
+            let _ = rsm_webapi_net::on_data(cx, rt, id, &data);
         });
     }
     /// Fin de una respuesta (`ok` falso: error de red, abortada o bloqueada).
@@ -825,7 +825,7 @@ impl Window {
                 && !crate::modules::fetch_done(cx, rt, id, ok).unwrap_or(true)
                 && !rsm_webapi_media::texttracks::fetch_done(cx, rt, id, ok).unwrap_or(true)
             {
-                let _ = crate::net::on_finished(cx, rt, id, ok);
+                let _ = rsm_webapi_net::on_finished(cx, rt, id, ok);
             }
         });
     }
@@ -1152,7 +1152,7 @@ impl Window {
     }
     /// La peticion `id` se abandona por `window.stop()` o el boton de parar.
     pub fn fetch_stopped(&mut self, id: crate::RequestId) {
-        if self.run(move |cx, rt| matches!(rsm_webapi_core::net::on_stopped(cx, rt, id), Ok(true))) != Some(true) {
+        if self.run(move |cx, rt| matches!(rsm_webapi_net::on_stopped(cx, rt, id), Ok(true))) != Some(true) {
             self.fetch_finished(id, false);
         }
     }
@@ -1811,6 +1811,11 @@ const AREAS: crate::areas::Areas = crate::areas::Areas {
     datatransfer_install: rsm_webapi_dom::datatransfer::install,
     websocket_register: rsm_webapi_ws::register,
     eventsource_install: rsm_webapi_ws::eventsource_install,
+    net_register: rsm_webapi_net::register,
+    net_install: rsm_webapi_net::install,
+    send_beacon: rsm_webapi_net::send_beacon,
+    net_read_boxed: rsm_webapi_net::read_boxed,
+    net_fetch_boxed: rsm_webapi_net::fetch_boxed,
     animation_register: rsm_webapi_cssom::animation::register,
     animation_bind_globals: rsm_webapi_cssom::animation::bind_globals,
     create_tree_walker: rsm_webapi_dom::traversal::create_tree_walker,

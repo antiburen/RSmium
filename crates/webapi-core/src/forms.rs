@@ -1023,7 +1023,8 @@ pub(crate) fn state_flags(cx: &Cx, d: &Document, s: &State, n: NodeId) -> u32 {
 
 /// Valor de una entrada del conjunto de datos de un formulario.
 #[derive(Clone)]
-pub(crate) enum Entry {
+#[doc(hidden)] // interno de rsm-webapi
+pub enum Entry {
     Str(String),
     /// Archivo vacio de un `input type=file` sin archivos.
     EmptyFile,
@@ -1095,7 +1096,8 @@ fn entry_str(e: &Entry) -> &str {
 }
 
 /// Cuerpo `multipart/form-data`, con nombres y valores en `enc` (`&#NNNN;` lo que no cabe).
-pub(crate) fn multipart(entries: &[(String, Entry)], boundary: &str, enc: Encoding) -> Vec<u8> {
+#[doc(hidden)] // interno de rsm-webapi
+pub fn multipart(entries: &[(String, Entry)], boundary: &str, enc: Encoding) -> Vec<u8> {
     let esc = |s: &str| s.replace('\n', "%0A").replace('\r', "%0D").replace('"', "%22");
     let mut out = Vec::new();
     for (k, v) in entries {

@@ -9,7 +9,6 @@
 use crate::bind::*;
 use crate::cx::{Cx, Res};
 use crate::events::{self, Tgt};
-use crate::host::{Destination, FetchRequest, Priority};
 use crate::obj::ObjData;
 use rsm_dom::NodeId;
 use rsm_js::{CallInfo, HostResult, Runtime, Value};
@@ -63,83 +62,6 @@ pub fn on_load(cx: &Cx, rt: &mut Runtime) -> Res<()> {
 #[doc(hidden)] // interno de rsm-webapi
 pub fn on_interactive(cx: &Cx) {
     cx.ex.interactive.set(round(cx.now()));
-}
-
-// ---- sendBeacon ----
-
-fn send_beacon(cx: &Cx, rt: &mut Runtime, c: &CallInfo) -> HostResult {
-    need(cx, rt, c, 1, "sendBeacon")?;
-    let s = arg_str(cx, rt, c, 0)?;
-    // Beacon: el parser de URL, siempre en UTF-8 (no la codificacion del documento).
-    let Some(url) = crate::page::resolve_utf8(cx, &s) else {
-        return Err(crate::exc::dom_err(cx, rt, "TypeError", &format!("Failed to execute 'sendBeacon' on 'Navigator': Invalid URL '{s}'.")));
-    };
-    if !matches!(url.scheme(), "http" | "https") {
-        return Err(cx.type_error(rt, "Failed to execute 'sendBeacon' on 'Navigator': Beacons are only supported over HTTP(S)."));
-    }
-    let data = c.arg(1);
-    crate::data::reject_shared(cx, rt, data, "Failed to execute 'sendBeacon' on 'Navigator'")?;
-    // El cuerpo y su tipo, como en `fetch`; un flujo no se puede enviar.
-    let (body, ctype): (Option<Rc<[u8]>>, Option<String>) = if data.is_nullish() {
-        (None, None)
-    } else {
-        let tag = cx.misc(rt, "tagOf");
-        let t = call(cx, rt, tag, Value::UNDEFINED, &[data])?;
-        if to_str(cx, rt, t)? == "[object ReadableStream]" {
-            return Err(cx.type_error(rt, "Failed to execute 'sendBeacon' on 'Navigator': sendBeacon cannot have a ReadableStream body."));
-        }
-        let (bytes, ctype) = crate::net::extract_body(cx, rt, data)?;
-        (Some(bytes.into()), ctype)
-    };
-    let size = body.as_ref().map_or(0, |b| b.len());
-    // Ni sola ni con lo que el documento tiene en vuelo pasa de 64 KiB.
-    if !cx.page.borrow().net.keepalive_fits(size) {
-        return boolean(false);
-    }
-    // CSP `connect-src`: no sale, pero se acepto (como en el estandar, la negativa llega despues).
-    let mark = crate::csp::mark(cx);
-    let allowed = crate::csp::check_connect(cx, &url);
-    crate::csp::locate(cx, rt, mark);
-    if !allowed {
-        return boolean(true);
-    }
-    // Con un tipo fuera de la lista segura de CORS, pide permiso antes (con preflight).
-    let safe = ctype.as_deref().is_none_or(|t| {
-        let essence = t.split(';').next().unwrap_or_default().trim().to_ascii_lowercase();
-        matches!(essence.as_str(), "application/x-www-form-urlencoded" | "multipart/form-data" | "text/plain")
-    });
-    let mut headers = Vec::new();
-    if let Some(t) = ctype {
-        headers.push(("content-type".to_string(), t));
-    }
-    let req = FetchRequest {
-        url: url.as_str().to_string(),
-        method: "POST".into(),
-        headers,
-        body,
-        mode: if safe { "no-cors" } else { "cors" }.into(),
-        credentials: "include".into(),
-        cache: "default".into(),
-        redirect: "follow".into(),
-        referrer_policy: String::new(),
-        integrity: String::new(),
-        keepalive: true,
-        destination: Destination::Empty,
-        csp_src: crate::csp::source_lists(cx, crate::csp::CONNECT),
-        paced: false,
-        priority: Priority::Auto,
-    };
-    // La respuesta no le llega a nadie: la ventana ignora las de peticiones que no conoce. Se
-    // recuerda solo para avisar si una redireccion suya choca con la CSP.
-    let id = cx.host().fetch(req);
-    if let Some(id) = id {
-        let mut p = cx.page.borrow_mut();
-        if p.net.beacons.len() >= crate::net::MAX_BEACONS {
-            p.net.beacons.pop_front();
-        }
-        p.net.beacons.push_back((id, size));
-    }
-    boolean(id.is_some())
 }
 
 // ---- visualViewport ----
@@ -243,7 +165,7 @@ pub(crate) fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
     call(cx, rt, def, Value::UNDEFINED, &[winp, k, g])?;
     let navp = rt.class_prototype(cx.c().get("Navigator"));
     let c5 = cx.clone();
-    let f = rt.new_function("sendBeacon", 1, move |rt, call| send_beacon(&c5, rt, call));
+    let f = rt.new_function("sendBeacon", 1, move |rt, call| (crate::areas::areas().send_beacon)(&c5, rt, call));
     rt.define_property(navp, "sendBeacon", f, false).map_err(|e| cx.jerr(e))?;
     (crate::areas::areas().fonts_install)(cx, rt)?;
     (crate::areas::areas().navigation_install)(cx, rt)?;

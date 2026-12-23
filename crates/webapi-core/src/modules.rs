@@ -758,7 +758,8 @@ fn essence(content_type: &str) -> String {
 }
 
 /// Si `id` es la descarga de un modulo: si es JSON.
-pub(crate) fn transfer_is_json(cx: &Cx, id: RequestId) -> Option<bool> {
+#[doc(hidden)] // interno de rsm-webapi
+pub fn transfer_is_json(cx: &Cx, id: RequestId) -> Option<bool> {
     let p = cx.page.borrow();
     let t = p.scripts.modules.transfers.get(&id)?;
     p.scripts.modules.entries.get(t.entry).map(|e| e.json)

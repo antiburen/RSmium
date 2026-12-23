@@ -158,7 +158,8 @@ fn clip(s: &str) -> String {
 
 /// Fuentes de la directiva `names` de las politicas que bloquean, para que el integrador
 /// compruebe cada redireccion de una peticion (ver [`crate::host::FetchRequest::csp_src`]).
-pub(crate) fn source_lists(cx: &Cx, names: &[&str]) -> Vec<Vec<String>> {
+#[doc(hidden)] // interno de rsm-webapi
+pub fn source_lists(cx: &Cx, names: &[&str]) -> Vec<Vec<String>> {
     rsm_webapi_host::csp::enforced_lists(&cx.page.borrow().scripts.policies, |p| p.effective(names))
 }
 
@@ -178,7 +179,8 @@ pub fn check_connect(cx: &Cx, url: &Url) -> bool {
 
 /// Como [`check_connect`] para el destino de una redireccion desde `requested`: si cambia de
 /// origen, el aviso solo lleva el origen del destino (`blockedURI`), como el estandar.
-pub(crate) fn check_redirect(cx: &Cx, url: &Url, requested: &str) -> bool {
+#[doc(hidden)] // interno de rsm-webapi
+pub fn check_redirect(cx: &Cx, url: &Url, requested: &str) -> bool {
     let doc = crate::page::policy_url(cx);
     let same = Url::parse(requested).is_ok_and(|r| r.origin().same_origin(&url.origin()));
     let blocked = if same { url.as_str().to_string() } else { url.origin().serialize() };
@@ -227,12 +229,14 @@ fn worker_import_allowed(p: &Policy, u: &Url, doc: &Url, redirected: bool) -> bo
 
 /// Aviso de una redireccion que el integrador no siguio por `connect-src`. `blocked` llega del
 /// navegador y solo puede ser un origen: si trae mas (camino, consulta), se queda en su origen.
-pub(crate) fn report_redirect_blocked(cx: &Cx, blocked: &str) {
+#[doc(hidden)] // interno de rsm-webapi
+pub fn report_redirect_blocked(cx: &Cx, blocked: &str) {
     report_blocked_as(cx, blocked, "connect-src", CONNECT);
 }
 
 /// Como [`report_redirect_blocked`] con otra directiva (`names`, la efectiva y sus respaldos).
-pub(crate) fn report_blocked_as(cx: &Cx, blocked: &str, directive: &'static str, names: &[&str]) {
+#[doc(hidden)] // interno de rsm-webapi
+pub fn report_blocked_as(cx: &Cx, blocked: &str, directive: &'static str, names: &[&str]) {
     let Some(url) = rsm_webapi_host::csp::blocked_origin(blocked) else { return };
     let policies = cx.page.borrow().scripts.policies.clone();
     let p = rsm_webapi_host::csp::blocking_policy(&policies, names, &url, &crate::page::policy_url(cx));

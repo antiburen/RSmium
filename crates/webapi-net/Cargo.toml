@@ -1,0 +1,17 @@
+[package]
+name = "rsm-webapi-net"
+description = "Red para scripts: fetch, Request, Response, Headers, XMLHttpRequest y sendBeacon"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+rsm-url.workspace = true
+rsm-html.workspace = true
+rsm-js.workspace = true
+rsm-webapi-host.workspace = true
+rsm-webapi-core.workspace = true
+
+[lints]
+workspace = true

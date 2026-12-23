@@ -436,7 +436,7 @@ fn install_held(rt: &mut Runtime, host: Box<dyn Host>, o: &WindowOptions, doc: D
     crate::attrs::install(rt).map_err(err)?;
     (crate::areas::areas().cssom_install)(rt).map_err(err)?;
     crate::data::install(&cx, rt).map_err(|v| rt.to_js_error(v).to_string())?;
-    crate::net::install(&cx, rt).map_err(|v| rt.to_js_error(v).to_string())?;
+    (crate::areas::areas().net_install)(&cx, rt).map_err(|v| rt.to_js_error(v).to_string())?;
     crate::custom::install(&cx, rt).map_err(|v| rt.to_js_error(v).to_string())?;
     crate::shadow::install(&cx, rt);
     crate::shadow::install_members(&cx, rt).map_err(|v| rt.to_js_error(v).to_string())?;

@@ -93,7 +93,8 @@ fn this_blob(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Res<BlobData> {
 }
 
 /// Promesa ya resuelta (o rechazada).
-pub(crate) fn resolved(cx: &Cx, rt: &mut Runtime, r: Res<Value>) -> HostResult {
+#[doc(hidden)] // interno de rsm-webapi
+pub fn resolved(cx: &Cx, rt: &mut Runtime, r: Res<Value>) -> HostResult {
     let p = rt.create_promise();
     match r {
         Ok(v) => rt.fulfill_promise(p, v).map_err(|e| cx.jerr(e))?,
@@ -103,13 +104,15 @@ pub(crate) fn resolved(cx: &Cx, rt: &mut Runtime, r: Res<Value>) -> HostResult {
     Ok(p)
 }
 /// `Uint8Array` con una copia de los bytes.
-pub(crate) fn uint8(cx: &Cx, rt: &mut Runtime, bytes: &[u8]) -> HostResult {
+#[doc(hidden)] // interno de rsm-webapi
+pub fn uint8(cx: &Cx, rt: &mut Runtime, bytes: &[u8]) -> HostResult {
     let b = rt.array_buffer(bytes).map_err(|e| cx.jerr(e))?;
     let f = cx.misc(rt, "u8");
     call(cx, rt, f, Value::UNDEFINED, &[b])
 }
 /// Texto UTF-8 (con sustitucion y sin BOM inicial).
-pub(crate) fn utf8_decode(b: &[u8]) -> String {
+#[doc(hidden)] // interno de rsm-webapi
+pub fn utf8_decode(b: &[u8]) -> String {
     let b = b.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(b);
     String::from_utf8_lossy(b).into_owned()
 }
@@ -130,27 +133,33 @@ pub fn stream_hook(cx: &Cx, rt: &mut Runtime, name: &str, args: &[Value]) -> Hos
     call(cx, rt, f, Value::UNDEFINED, args)
 }
 /// Crea un `ReadableStream` de bytes alimentado desde Rust: devuelve el flujo.
-pub(crate) fn host_stream(cx: &Cx, rt: &mut Runtime) -> HostResult {
+#[doc(hidden)] // interno de rsm-webapi
+pub fn host_stream(cx: &Cx, rt: &mut Runtime) -> HostResult {
     stream_hook(cx, rt, "hostStream", &[])
 }
 /// El cuerpo de ese flujo aun llega de la peticion `id`: lo que salga hacia quien lee y el que se
 /// cancele se cuentan a la red (`net.rs` pone `netTaken` y `netCancelled`).
-pub(crate) fn host_paced(cx: &Cx, rt: &mut Runtime, s: Value, id: Value) -> Res<()> {
+#[doc(hidden)] // interno de rsm-webapi
+pub fn host_paced(cx: &Cx, rt: &mut Runtime, s: Value, id: Value) -> Res<()> {
     let (taken, cancelled) = (cx.misc(rt, "netTaken"), cx.misc(rt, "netCancelled"));
     stream_hook(cx, rt, "hostPaced", &[s, id, taken, cancelled]).map(|_| ())
 }
 /// Encola un trozo en el flujo; si la pagina ya lo cancelo, se pierde.
-pub(crate) fn stream_enqueue(cx: &Cx, rt: &mut Runtime, s: Value, chunk: Value) -> Res<()> {
+#[doc(hidden)] // interno de rsm-webapi
+pub fn stream_enqueue(cx: &Cx, rt: &mut Runtime, s: Value, chunk: Value) -> Res<()> {
     stream_hook(cx, rt, "hostEnqueue", &[s, chunk]).map(|_| ())
 }
-pub(crate) fn stream_close(cx: &Cx, rt: &mut Runtime, s: Value) -> Res<()> {
+#[doc(hidden)] // interno de rsm-webapi
+pub fn stream_close(cx: &Cx, rt: &mut Runtime, s: Value) -> Res<()> {
     stream_hook(cx, rt, "hostClose", &[s]).map(|_| ())
 }
-pub(crate) fn stream_error(cx: &Cx, rt: &mut Runtime, s: Value, e: Value) -> Res<()> {
+#[doc(hidden)] // interno de rsm-webapi
+pub fn stream_error(cx: &Cx, rt: &mut Runtime, s: Value, e: Value) -> Res<()> {
     stream_hook(cx, rt, "hostError", &[s, e]).map(|_| ())
 }
 /// Si el flujo tiene lector y si ya se leyo o cancelo.
-pub(crate) fn stream_usage(cx: &Cx, rt: &mut Runtime, s: Value) -> Res<(bool, bool)> {
+#[doc(hidden)] // interno de rsm-webapi
+pub fn stream_usage(cx: &Cx, rt: &mut Runtime, s: Value) -> Res<(bool, bool)> {
     let v = stream_hook(cx, rt, "streamState", &[s])?.as_number().unwrap_or(0.0) as u8;
     Ok((v & 1 != 0, v & 2 != 0))
 }
@@ -330,7 +339,8 @@ fn fd_of(cx: &Cx, rt: &Runtime, v: Value) -> Option<u64> {
     let d = cx.obj_data(rt, v)?;
     matches!(cx.s.borrow().objs.get(d), Some(ObjData::FormData(_))).then_some(d)
 }
-pub(crate) fn form_data_entries(cx: &Cx, rt: &Runtime, v: Value) -> Option<Vec<(String, FdValue)>> {
+#[doc(hidden)] // interno de rsm-webapi
+pub fn form_data_entries(cx: &Cx, rt: &Runtime, v: Value) -> Option<Vec<(String, FdValue)>> {
     let d = fd_of(cx, rt, v)?;
     match cx.s.borrow().objs.get(d) {
         Some(ObjData::FormData(f)) => Some(f.entries.clone()),

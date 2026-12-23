@@ -1963,7 +1963,8 @@ pub fn route_done(cx: &Cx, id: RequestId, ok: bool) -> bool {
     route(cx, id, true, |wid| Down::Done(wid, ok))
 }
 /// Aviso, en el documento dueno, de una redireccion de un worker que corto el navegador.
-pub(crate) fn report_blocked(cx: &Cx, id: RequestId, blocked: &str) {
+#[doc(hidden)] // interno de rsm-webapi
+pub fn report_blocked(cx: &Cx, id: RequestId, blocked: &str) {
     let dest = cx.wk.parent.borrow().as_ref().and_then(|p| p.routes.get(&id)).map(|r| r.2);
     if let Some((directive, names)) = dest.map(rsm_webapi_host::csp::destination_directive) {
         crate::csp::report_blocked_as(cx, blocked, directive, names);
@@ -2175,7 +2176,8 @@ pub fn fetch_sync(
 }
 
 /// Respuesta de una peticion que el worker espero bloqueado (XHR sincrono).
-pub(crate) struct BlockingResponse {
+#[doc(hidden)] // interno de rsm-webapi
+pub struct BlockingResponse {
     pub head: Option<ResponseHead>,
     pub body: Vec<u8>,
     pub ok: bool,
@@ -2185,7 +2187,8 @@ pub(crate) struct BlockingResponse {
 /// Peticion que bloquea el hilo del worker hasta que termina, como pide `XMLHttpRequest` sincrono.
 /// Solo espera en el canal propio del worker (la ventana sigue a lo suyo) y como mucho `limit`;
 /// lo demas que llegue mientras tanto queda para el bucle de eventos. `None` fuera de un worker.
-pub(crate) fn fetch_blocking(cx: &Cx, request: crate::host::FetchRequest, limit: Duration, max_bytes: usize) -> Option<BlockingResponse> {
+#[doc(hidden)] // interno de rsm-webapi
+pub fn fetch_blocking(cx: &Cx, request: crate::host::FetchRequest, limit: Duration, max_bytes: usize) -> Option<BlockingResponse> {
     let child = child(cx)?;
     let id = child.next_id();
     child.send(Up::Fetch(id, Box::new(request.into())));

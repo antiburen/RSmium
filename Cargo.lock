@@ -441,6 +441,7 @@ dependencies = [
  "rsm-webapi-idb",
  "rsm-webapi-media",
  "rsm-webapi-navigation",
+ "rsm-webapi-net",
  "rsm-webapi-perf",
  "rsm-webapi-streams",
  "rsm-webapi-svg",
@@ -619,6 +620,17 @@ name = "rsm-webapi-navigation"
 version = "0.1.0"
 dependencies = [
  "rsm-dom",
+ "rsm-js",
+ "rsm-url",
+ "rsm-webapi-core",
+ "rsm-webapi-host",
+]
+
+[[package]]
+name = "rsm-webapi-net"
+version = "0.1.0"
+dependencies = [
+ "rsm-html",
  "rsm-js",
  "rsm-url",
  "rsm-webapi-core",

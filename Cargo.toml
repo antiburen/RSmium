@@ -61,6 +61,7 @@ rsm-webapi-fullscreen = { path = "crates/webapi-fullscreen" }
 rsm-webapi-dom = { path = "crates/webapi-dom" }
 rsm-webapi-navigation = { path = "crates/webapi-navigation" }
 rsm-webapi-ws = { path = "crates/webapi-ws" }
+rsm-webapi-net = { path = "crates/webapi-net" }
 rsm-webapi-perf = { path = "crates/webapi-perf" }
 rsm-webapi-streams = { path = "crates/webapi-streams" }
 rsm-webapi-coord = { path = "crates/webapi-coord" }

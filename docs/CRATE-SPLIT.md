@@ -86,6 +86,10 @@ the core barely names move up above it.
 5. `rsm-webapi-fullscreen` (about 500): the Fullscreen API. The state of the document stays in the core, which style
    matching reads.
 
+**Later (done, move only):** `rsm-webapi-net` (about 2 100): `fetch`, `Request`, `Response`, `Headers`,
+`XMLHttpRequest` and `sendBeacon`. The object data, the requests in flight and the reading of `data:` and `blob:`
+stay in the core (`net.rs`); the core and `rsm-webapi-cache` call it through the hooks.
+
 **Pending issues in their areas (they already existed; found during the phase 0 review, not part of the split):**
 - WebGL: the state of an extension object (`GlExt`) only stores its context, not which extension it is; the
   methods of one extension accept as `this` the object of another extension from the same context.
