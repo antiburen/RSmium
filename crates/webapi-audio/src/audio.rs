@@ -326,7 +326,7 @@ fn ensure(cx: &Rc<Cx>, rt: &mut Runtime, primordials: Value) -> Res<()> {
             deliver(&c, &s);
             r
         });
-        rt.set_property(n, name, v).map_err(|e| cx.jerr(e))?;
+        rt.define_property(n, name, v, false).map_err(|e| cx.jerr(e))?;
     }
     call(cx, rt, init, Value::UNDEFINED, &[n, primordials])?;
     drop((keep, keep_p));
@@ -1348,7 +1348,7 @@ fn prims() -> Vec<(&'static str, u32, Prim)> {
                 // Solo los de `trusted`: nunca marca de confianza un evento que no lo sea.
                 let (target, ev) = (c.arg(0), c.arg(1));
                 let Some(d) = cx.obj_data(rt, ev) else { return Ok(Value::UNDEFINED) };
-                if crate::events::with_event(cx, d, |e| e.trusted) != Some(true) {
+                if crate::events::with_event(cx, d, |e| e.trusted) != Some(true) || !crate::events::own_object(cx, rt, target) {
                     return Ok(Value::UNDEFINED);
                 }
                 let keep = rt.root(ev);
@@ -1363,7 +1363,9 @@ fn prims() -> Vec<(&'static str, u32, Prim)> {
             Box::new(|cx, rt, c, _| {
                 // Evento simple de confianza, creado aqui: nada de la pagina interviene.
                 let ty = to_str(cx, rt, c.arg(1))?;
-                crate::events::fire_at(cx, rt, c.arg(0), &ty, false, false)?;
+                if crate::events::own_object(cx, rt, c.arg(0)) {
+                    crate::events::fire_at(cx, rt, c.arg(0), &ty, false, false)?;
+                }
                 Ok(Value::UNDEFINED)
             }),
         ),

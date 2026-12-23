@@ -195,6 +195,7 @@ mod builtins;
 mod eval;
 mod fast;
 mod heap;
+mod host_links;
 mod idl;
 mod interp;
 mod intl;
@@ -210,7 +211,7 @@ pub use api::{
     BudgetClock, CallInfo, ClassBuilder, ClassId, ErrorKind, ErrorType, HeapStats, HostArgs, HostResult, InterruptHandle, JsError, RealmId, Rooted, ValueType,
     WasmLoan, WasmLoans,
 };
-pub use eval::{LazyWork, Prepared, compile_threads, set_compile_thread_init, spawn_compile};
+pub use eval::{LazyWork, Prepared, compile_threads, set_compile_thread_init, spawn_background_compile, spawn_compile};
 pub use modules::{DynamicImport, ModuleId, ModuleRequest};
 pub use runtime::{CodeForEval, Limits, MAX_REALMS, Runtime};
 pub use value::Value;

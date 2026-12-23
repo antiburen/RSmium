@@ -356,7 +356,7 @@ pub struct Runtime {
     pub(crate) runs: u64,
     /// `runs` y longitud de `tmp` al entrar desde el anfitrion.
     pub(crate) entry: (u64, usize),
-    pub(crate) roots: Vec<(Value, u32)>,
+    pub(crate) roots: Vec<Root>,
     pub(crate) free_roots: Rc<std::cell::RefCell<Vec<u32>>>,
     pub(crate) protos: [ObjId; P::Count as usize],
     pub(crate) global: ObjId,
@@ -432,6 +432,8 @@ pub struct Runtime {
     pub(crate) realms: Vec<RealmSlot>,
     /// Realms retirados que siguen vivos mientras se alcance alguno de sus objetos.
     pub(crate) detached: Vec<u16>,
+    /// Realms soltados que el anfitrion aun no ha recogido (ver [`Runtime::take_released_realms`]).
+    pub(crate) released: Vec<crate::api::RealmId>,
     /// Generacion de cada hueco de `realms` (ver `RealmId`).
     pub(crate) realm_gens: Vec<u16>,
 
@@ -446,6 +448,16 @@ pub struct Runtime {
 }
 
 pub(crate) const TICKS: u32 = 2048;
+
+/// Raiz del anfitrion (ver [`crate::Rooted`]). El dueno es el realm que estaba activo al crearla:
+/// es quien la tiene, apunte a un objeto suyo o de otro. Retirado el dueno, no sostiene nada salvo
+/// que su realm se alcance desde fuera.
+#[derive(Clone, Copy)]
+pub(crate) struct Root {
+    pub(crate) value: Value,
+    pub(crate) owner: u16,
+    pub(crate) used: bool,
+}
 
 #[inline]
 pub(crate) fn sk(k: PropKey) -> StrId {
@@ -534,6 +546,7 @@ impl Runtime {
             modules: Default::default(),
             realms: vec![RealmSlot::Active],
             detached: Vec::new(),
+            released: Vec::new(),
             realm_gens: vec![0],
 
             can_block: true,
@@ -742,8 +755,8 @@ impl Runtime {
         v.as_obj().and_then(|o| self.heap.objs.items.get(o.0 as usize)).map(|x| x.realm)
     }
 
-    /// Un realm retirado vive mientras se alcance alguno de sus objetos desde fuera de el: sus
-    /// raices del anfitrion y sus clases no cuentan, porque el anfitrion suele guardar ahi
+    /// Un realm retirado vive mientras se alcance alguno de sus objetos desde fuera de el: las
+    /// raices que son suyas y sus clases no cuentan, porque el anfitrion suele guardar ahi
     /// funciones que a su vez guardan su estado. Los que nadie alcanza se sueltan aqui.
     fn trace_detached(&mut self) {
         let (want, reached) = self.reach_detached();
@@ -772,9 +785,8 @@ impl Runtime {
             for &r in &new {
                 reached[r as usize] = true;
                 self.mark_realm(r);
-                let roots: Vec<Value> = self.roots.iter().filter(|x| x.1 > 0 && self.value_realm(x.0) == Some(r)).map(|x| x.0).collect();
-                for v in roots {
-                    self.heap.mark(v);
+                for root in self.roots.iter().filter(|x| x.used && x.owner == r) {
+                    self.heap.mark(root.value);
                 }
                 let classes: Vec<(ObjId, ObjId)> = self.classes.iter().filter(|c| c.realm == r).map(|c| (c.proto, c.ctor)).collect();
                 for (p, c) in classes {
@@ -797,13 +809,16 @@ impl Runtime {
         for r in 0..n {
             if want[r] && !reached[r] {
                 self.realms[r] = RealmSlot::Gone;
-                // Las raices a sus objetos (que se barren ahora) pasan a `undefined`.
+                // Las raices suyas y las que apunten a sus objetos (que se barren ahora) pasan a
+                // `undefined`.
                 for i in 0..self.roots.len() {
-                    let (v, n) = self.roots[i];
-                    if n > 0 && self.value_realm(v) == Some(r as u16) {
-                        self.roots[i].0 = Value::UNDEFINED;
+                    let root = self.roots[i];
+                    if root.used && (root.owner == r as u16 || self.value_realm(root.value) == Some(r as u16)) {
+                        self.roots[i].value = Value::UNDEFINED;
                     }
                 }
+                self.released.push(self.realm_id(r as u16));
+                self.modules.forget_realm(r as u16);
                 // Lo que el anfitrion dejo en sus clases (cierres con su estado) se suelta, y
                 // dejan de ser del hueco, que otro realm puede ocupar.
                 for (i, c) in self.classes.iter_mut().enumerate() {
@@ -819,9 +834,10 @@ impl Runtime {
         self.detached.retain(|&r| matches!(realms.get(r as usize), Some(RealmSlot::Parked(_) | RealmSlot::Active)));
     }
 
-    /// El realm se retiro (o se solto): lo que el anfitrion guarda de el no lo sostiene.
-    fn host_root_skipped(&self, r: Option<u16>) -> bool {
-        r.is_some_and(|r| self.detached.contains(&r) || matches!(self.realms.get(r as usize), Some(RealmSlot::Gone)))
+    /// El realm se retiro (o se solto): lo que el anfitrion guarda como suyo no lo sostiene. El
+    /// activo no cuenta: no se puede soltar mientras lo esta, y sus raices deben seguir validas.
+    fn host_root_skipped(&self, r: u16) -> bool {
+        r != self.heap.realm && (self.detached.contains(&r) || matches!(self.realms.get(r as usize), Some(RealmSlot::Gone)))
     }
 
     /// KeepDuringJob: el objetivo de un `WeakRef` sigue vivo hasta que acaba el trabajo.
@@ -879,11 +895,12 @@ impl Runtime {
             }
         }
         // Las raices de un realm retirado solo cuentan si el realm sigue alcanzable (ver
-        // `trace_detached`).
+        // `trace_detached`); las de uno vivo cuentan aunque apunten a objetos de uno retirado.
         let special = precise && (!self.detached.is_empty() || self.realms.iter().any(|r| matches!(r, RealmSlot::Gone)));
-        for &(v, n) in &self.roots {
-            if n > 0 && !(special && self.host_root_skipped(self.value_realm(v))) {
-                self.heap.mark(v);
+        for i in 0..self.roots.len() {
+            let root = self.roots[i];
+            if root.used && !(special && self.host_root_skipped(root.owner)) {
+                self.heap.mark(root.value);
             }
         }
         for &p in &self.protos {
@@ -931,7 +948,7 @@ impl Runtime {
             self.heap.mark(Value::sym(s));
         }
         for c in &self.classes {
-            if c.realm == DEAD_REALM || special && self.host_root_skipped(Some(c.realm)) {
+            if c.realm == DEAD_REALM || special && self.host_root_skipped(c.realm) {
                 continue;
             }
             self.heap.mark(Value::obj(c.proto));

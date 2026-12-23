@@ -76,6 +76,7 @@ impl EventData {
 pub(crate) const EVENT_CLASSES: &[(&str, &str, &[(&str, F)])] = &[
     ("CustomEvent", "Event", &[("detail", F::J)]),
     ("TrackEvent", "Event", &[("track", F::J)]),
+    ("PictureInPictureEvent", "Event", &[("pictureInPictureWindow", F::J)]),
     ("IDBVersionChangeEvent", "Event", &[("oldVersion", F::N), ("newVersion", F::J)]),
     ("UIEvent", "Event", &[("view", F::J), ("detail", F::N), ("sourceCapabilities", F::J)]),
     (
@@ -115,7 +116,11 @@ pub(crate) const EVENT_CLASSES: &[(&str, &str, &[(&str, F)])] = &[
             ("isPrimary", F::B),
         ],
     ),
-    ("WheelEvent", "MouseEvent", &[("deltaX", F::N), ("deltaY", F::N), ("deltaZ", F::N), ("deltaMode", F::N), ("wheelDeltaX", F::N), ("wheelDeltaY", F::N)]),
+    (
+        "WheelEvent",
+        "MouseEvent",
+        &[("deltaX", F::N), ("deltaY", F::N), ("deltaZ", F::N), ("deltaMode", F::N), ("wheelDeltaX", F::N), ("wheelDeltaY", F::N), ("wheelDelta", F::N)],
+    ),
     ("DragEvent", "MouseEvent", &[("dataTransfer", F::J)]),
     ("FocusEvent", "UIEvent", &[("relatedTarget", F::J)]),
     (
@@ -173,6 +178,16 @@ pub(crate) const EVENT_CLASSES: &[(&str, &str, &[(&str, F)])] = &[
         ],
     ),
 ];
+
+/// `ToInt32` de WebIDL, para los miembros `long` de un diccionario.
+fn to_int32(x: f64) -> i32 {
+    if x.is_finite() { x.trunc().rem_euclid(4_294_967_296.0) as u32 as i32 } else { 0 }
+}
+
+/// `wheelDelta`: el eje vertical, o el horizontal si aquel no se movio.
+pub(crate) fn wheel_delta(x: f64, y: f64) -> f64 {
+    if y != 0.0 { y } else { x }
+}
 
 fn members_of(class: &str) -> Vec<(&'static str, F)> {
     // Miembros propios y heredados.
@@ -269,6 +284,9 @@ pub fn event_ctor(class: &'static str, members: &'static str) -> impl Fn(&Cx, &m
                     if name == "promise" && class == "PromiseRejectionEvent" && !v.is_object() {
                         return Err(cx.type_error(rt, "Failed to read the 'promise' property: Required member is undefined."));
                     }
+                    if name == "pictureInPictureWindow" && !v.is_object() {
+                        return Err(cx.type_error(rt, "Failed to read the 'pictureInPictureWindow' property: Required member is undefined."));
+                    }
                     js.push((name, if v.is_undefined() && f == F::J { Value::NULL } else { v }));
                 }
             }
@@ -303,12 +321,22 @@ pub fn event_ctor(class: &'static str, members: &'static str) -> impl Fn(&Cx, &m
             }
         }
         if class == "WheelEvent" {
-            // Sin darlos, los antiguos son los nuevos sin decimales, como en Chrome.
+            // Como Chrome: cada par se rellena desde el otro, y los antiguos son `long`.
             for (old, new) in [("wheelDeltaX", "deltaX"), ("wheelDeltaY", "deltaY")] {
-                if data.num(old) == 0.0 {
-                    data.set_num(old, data.num(new).trunc());
+                let legacy = to_int32(data.num(old));
+                if legacy == 0 {
+                    data.set_num(old, f64::from(data.num(new) as i32));
+                } else {
+                    data.set_num(old, f64::from(legacy));
+                    if data.num(new) == 0.0 {
+                        data.set_num(new, f64::from(legacy.saturating_neg()));
+                    }
                 }
             }
+            data.set_num("wheelDelta", wheel_delta(data.num("wheelDeltaX"), data.num("wheelDeltaY")));
+        }
+        if class == "KeyboardEvent" || class == "MouseEvent" || class == "UIEvent" {
+            // `which` es heredado; se deja en el valor del diccionario.
         }
         let c = cx.c().get(class);
         let v = cx.new_obj_for(rt, call, c, ObjData::Event(Box::new(data)))?;
@@ -614,6 +642,24 @@ fn default_passive(cx: &Cx, rt: &Runtime, key: u64, ty: &str) -> bool {
     n == d.root() || d.document_element() == Some(n) || crate::document::body_of(&d, d.root()) == Some(n)
 }
 
+/// `document.open()`: la ventana, el documento y sus nodos se quedan sin oyentes.
+#[doc(hidden)] // para rsm-webapi-frames
+pub fn erase_listeners(cx: &Cx) {
+    let d = cx.doc();
+    let mut s = cx.s.borrow_mut();
+    let mut keys = vec![0];
+    for n in std::iter::once(d.root()).chain(d.descendants(d.root())) {
+        if let Some(w) = s.wraps.get(n.index()).filter(|w| w.node == Some(n)) {
+            keys.push(w.data);
+        }
+    }
+    for k in keys {
+        for l in s.listeners.remove(&k).unwrap_or_default() {
+            l.removed.set(true);
+        }
+    }
+}
+
 /// Quita un oyente por id (de una senal abortada).
 pub(crate) fn remove_listener_id(cx: &Cx, key: u64, id: u64) {
     let mut s = cx.s.borrow_mut();
@@ -696,6 +742,13 @@ fn dispatch_event(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     boolean(r)
 }
 
+/// Si `v` no es la ventana ni un nodo. Los scripts internos solo piden eventos de confianza para
+/// sus objetos, pero con el `super()` cambiado la pagina elige cual es el objeto.
+#[doc(hidden)] // interno de rsm-webapi
+pub fn own_object(cx: &Cx, rt: &mut Runtime, v: Value) -> bool {
+    !rt.strict_equals(v, rt.global_object()) && cx.node_of(rt, v).is_none()
+}
+
 /// `Tgt` de un objeto JS.
 #[doc(hidden)] // interno de rsm-webapi
 pub fn target_of(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<Tgt> {
@@ -763,7 +816,7 @@ pub fn reported() -> u64 {
 pub fn anyone_listens(cx: &Cx, rt: &mut Runtime, path: &[Value], ty: &str) -> bool {
     for v in path {
         let Some(k) = listener_key(cx, rt, *v) else { return true };
-        if cx.s.borrow().listeners.get(&k).is_some_and(|l| l.iter().any(|x| *x.ty == *ty)) {
+        if cx.s.borrow().listeners.get(&k).is_some_and(|l| l.iter().any(|x| *x.ty == *ty || legacy_type(ty) == Some(&*x.ty))) {
             return true;
         }
     }
@@ -1109,6 +1162,7 @@ pub(crate) const GLOBAL_HANDLERS: &[&str] = &[
     "volumechange",
     "waiting",
     "wheel",
+    "mousewheel",
     "pointerdown",
     "pointermove",
     "pointerup",

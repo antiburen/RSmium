@@ -38,19 +38,26 @@ CookieJar:: fn all(&self) -> Vec<Cookie>
 CookieJar:: fn allow_third_party(&self, top_level_site: &Site, allow: bool)
 CookieJar:: fn blocked_third_parties(&self, top_level_site: &Site) -> Vec<String>
 CookieJar:: fn blocks(&self, ctx: &CookieContext<'_>) -> bool
+CookieJar:: fn blocks_third_party(&self) -> bool
 CookieJar:: fn clear(&self)
 CookieJar:: fn clear_blocked_log(&self)
 CookieJar:: fn clear_matching(&self, filter: &crate::ClearFilter) -> usize
 CookieJar:: fn clear_site(&self, host: &str)
+CookieJar:: fn clear_site_rules(&self)
 CookieJar:: fn clear_storage_access(&self)
 CookieJar:: fn clear_third_party_exceptions(&self)
 CookieJar:: fn cookie_header(&self, ctx: &CookieContext<'_>) -> Option<String>
+CookieJar:: fn inherit_site_rules(&self, parent: &CookieJar)
 CookieJar:: fn is_empty(&self) -> bool
 CookieJar:: fn len(&self) -> usize
 CookieJar:: fn matching(&self, ctx: &CookieContext<'_>) -> Vec<Cookie>
 CookieJar:: fn new(block_third_party: bool) -> CookieJar
+CookieJar:: fn set_block_third_party(&self, block: bool)
 CookieJar:: fn set_from_script(&self, ctx: &CookieContext<'_>, line: &str) -> bool
+CookieJar:: fn set_site_rule(&self, host: &str, rule: Option<bool>)
 CookieJar:: fn set_storage_access(&self, embedded: &Site, top: &Site, decision: Option<bool>)
+CookieJar:: fn site_rule(&self, host: &str) -> Option<bool>
+CookieJar:: fn site_rules(&self) -> Vec<(String, bool)>
 CookieJar:: fn storage_access(&self, embedded: &Site, top: &Site) -> Option<bool>
 CookieJar:: fn storage_access_decisions(&self) -> Vec<(String, String, bool)>
 CookieJar:: fn store_response<'h>(&self, ctx: &CookieContext<'_>, set_cookies: impl Iterator<Item = &'h str>) -> usize
@@ -228,6 +235,7 @@ cookies: enum SameSite
 cookies: enum SameSiteContext
 cookies: fn domain_match(host: &str, domain: &str) -> bool
 cookies: fn path_match(req_path: &str, cookie_path: &str) -> bool
+cookies: fn rule_host(input: &str) -> Option<String>
 cookies: struct Cookie
 cookies: struct CookieContext<'a>
 cookies: struct CookieJar

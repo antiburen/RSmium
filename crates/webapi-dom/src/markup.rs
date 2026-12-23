@@ -1,7 +1,7 @@
 //! Serializacion HTML y XML, analizador XML propio, `DOMParser` y
 //! `XMLSerializer`.
 
-use rsm_dom::{Atom, Attribute, Document, Element, Namespace, NodeData, NodeId, ShadowRoot};
+use rsm_dom::{Atom, Attribute, Document, Element, Namespace, NodeData, NodeId};
 use rsm_js::{Runtime, Value};
 use rsm_webapi_core::bind::*;
 use rsm_webapi_core::cx::{Cx, Res};
@@ -437,44 +437,9 @@ pub fn parse_xml_fragment(cx: &Cx, rt: &mut Runtime, context: NodeId, markup: &s
 
 /// Copia un documento analizado aparte dentro del arbol de la ventana.
 fn import_document(cx: &Cx, src: &Document, info: DocInfo) -> NodeId {
-    let mut d = cx.doc_mut();
-    let doc = d.create(NodeData::Document);
-    let mut templates = Vec::new();
-    let mut stack = vec![(src.root(), doc)];
-    while let Some((s, t)) = stack.pop() {
-        let kids: Vec<NodeId> = src.children(s).collect();
-        for k in kids {
-            let mut data = src.get(k).map(|x| x.data.clone()).unwrap_or(NodeData::DocumentFragment);
-            let tc = if let NodeData::Element(e) = &mut data { e.template_contents.take() } else { None };
-            let c = d.create(data);
-            let _ = d.append(t, c);
-            // Las raices de sombra declarativas (`parseHTMLUnsafe`).
-            if let Some(from) = src.shadow_root(k)
-                && let Some(i) = src.shadow_info(from)
-            {
-                let mut info = ShadowRoot::new(c, i.mode);
-                (info.delegates_focus, info.manual, info.clonable, info.serializable, info.declarative) =
-                    (i.delegates_focus, i.manual, i.clonable, i.serializable, i.declarative);
-                if let Some(to) = d.attach_shadow(c, info) {
-                    stack.push((from, to));
-                }
-            }
-            if let Some(content) = tc {
-                let f = d.create(NodeData::DocumentFragment);
-                if let Some(e) = d.element_mut(c) {
-                    e.template_contents = Some(f);
-                }
-                templates.push((f, c));
-                stack.push((content, f));
-            }
-            stack.push((k, c));
-        }
-    }
-    drop(d);
+    let doc = cx.doc_mut().create(NodeData::Document);
+    domcore::copy_children(cx, src, doc);
     let mut s = cx.s.borrow_mut();
-    for (f, t) in templates {
-        s.template_of.insert(f, t);
-    }
     s.docs.insert(doc, info);
     s.pending_free.push(doc);
     doc

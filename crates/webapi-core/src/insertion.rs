@@ -20,7 +20,11 @@ pub(crate) fn after_insert(cx: &Cx, rt: &mut Runtime, parent: NodeId, nodes: &[N
         crate::forms::options_changed(cx, rt, parent, n);
     }
     // Un `<track>` carga aunque su elemento de medios no este en el documento.
-    if nodes.iter().any(|n| cx.doc().element(*n).is_some_and(|e| e.is_html("track"))) {
+    let tracks: Vec<_> = nodes.iter().copied().filter(|n| cx.doc().element(*n).is_some_and(|e| e.is_html("track"))).collect();
+    if !tracks.is_empty() {
+        for n in tracks {
+            (crate::areas::areas().media_track_inserted)(cx, rt, n)?;
+        }
         cx.with_host(|h, d| h.text_tracks_changed(d, parent));
     }
     if !cx.doc().is_connected(parent) {
@@ -40,7 +44,8 @@ pub(crate) fn after_insert(cx: &Cx, rt: &mut Runtime, parent: NodeId, nodes: &[N
     {
         let d = cx.doc();
         for &n in nodes {
-            for x in std::iter::once(n).chain(d.descendants(n)) {
+            // Con los arboles de sombra: un componente suele llenar el suyo antes de conectarse.
+            for x in d.shadow_including_inclusive_descendants(n) {
                 let Some(e) = d.element(x) else { continue };
                 if e.namespace == Namespace::MathMl {
                     continue;

@@ -4,6 +4,11 @@
 
 Probado con servidores locales hostiles (cabeceras infinitas, bombas de compresión, HTTP/2 malformado).
 
+Conexiones que ya no sirven, como Chrome: una HTTP/2 callada 10 s recibe un PING antes de la petición siguiente y, si no
+contesta ni manda nada en 10 s, se cierra; lo que no sirvió se repite en otra, sea cual sea su método, hasta dos veces:
+tras el PING sin contestar, GOAWAY por encima del último atendido o `REFUSED_STREAM`, y si una conexión reutilizada se
+cierra o se corta (o contesta 408 en HTTP/1.1) sin haber mandado nada de la respuesta.
+
 Protección de red local (como Private Network Access): una petición no llega a una IP más privada que la del documento
 que la pide (pública, privada, loopback), comprobada sobre la IP ya resuelta. El espacio del documento es el de su
 servidor; una respuesta de la caché conserva el que tenía (también en disco); `data:` y `about:blank` heredan el de quien

@@ -10,7 +10,7 @@ use crate::hints::presentational_hints;
 use crate::limits::*;
 use crate::matching::{ElementState, MatchContext, Names, SIB_ADJACENT, SIB_BACKWARD, SIB_FORWARD, StateFlags, VisitedMode};
 use crate::properties::{ComputedStyle, Font, PropertyValue};
-use crate::registered::{Registration, Registry};
+use crate::registered::{Registration, Registry, UrlResolver};
 use crate::selector::PseudoElement;
 use crate::stylesheet::{FontFaceRule, KeyframesRule, StyleSheet};
 use crate::stylist::*;
@@ -216,6 +216,7 @@ pub struct StyleEngine {
     /// `CSS.registerProperty`.
     registry: Rc<Registry>,
     registered: Vec<Rc<Registration>>,
+    url_resolver: Option<UrlResolver>,
 }
 
 /// Numeracion de las pasadas, comun a todos los motores para que no se confundan.
@@ -430,27 +431,32 @@ impl<'a> Pass<'a> {
     fn applied(&self, pseudo: Option<PseudoElement>, extra: &[Applied]) -> Vec<Applied> {
         let mut list: Vec<Applied> = extra.to_vec();
         for &(p, i, stylist, depth) in &self.matched {
-            if p != pseudo {
+            let rule = &stylist.rules[i as usize];
+            // Las de `::cue(...)` son de los trozos de un subtitulo ([`StyleEngine::cue_style`]).
+            if p != pseudo || rule.selector().cue.is_some() {
                 continue;
             }
-            let rule = &stylist.rules[i as usize];
-            for important in [false, true] {
-                if if important { rule.has_important } else { rule.has_normal } {
-                    list.push(Applied {
-                        block: rule.block.clone(),
-                        important,
-                        origin: rule.origin,
-                        layer: rule.layer,
-                        specificity: rule.specificity,
-                        order: rule.order,
-                        attached: false,
-                        depth,
-                    });
-                }
-            }
+            Self::apply(&mut list, rule, depth);
         }
         Applied::sort(&mut list);
         list
+    }
+
+    fn apply(list: &mut Vec<Applied>, rule: &Rule, depth: u8) {
+        for important in [false, true] {
+            if if important { rule.has_important } else { rule.has_normal } {
+                list.push(Applied {
+                    block: rule.block.clone(),
+                    important,
+                    origin: rule.origin,
+                    layer: rule.layer,
+                    specificity: rule.specificity,
+                    order: rule.order,
+                    attached: false,
+                    depth,
+                });
+            }
+        }
     }
 
     fn style_from(&mut self, applied: &[Applied], input: &ElementInput, visited: bool) -> Rc<ComputedStyle> {
@@ -633,6 +639,7 @@ impl<'a> Pass<'a> {
                     PseudoElement::Marker => style.layout.display == Display::ListItem,
                     PseudoElement::Placeholder => e.is_html("input") || e.is_html("textarea"),
                     PseudoElement::FileSelectorButton => e.is_html("input"),
+                    PseudoElement::Cue => e.is_html("video"),
                     PseudoElement::Backdrop => e.is_html("dialog") || e.attr("popover").is_some() || self.state.state(node).contains(StateFlags::FULLSCREEN),
                     _ => true,
                 };
@@ -784,6 +791,7 @@ impl StyleEngine {
             base: base_style(&device, &Registry::default()),
             registry: Rc::default(),
             registered: Vec::new(),
+            url_resolver: None,
             device,
             sheets: Vec::new(),
             next_sheet: 0,
@@ -1017,7 +1025,7 @@ impl StyleEngine {
         if stylist.properties.is_empty() && self.registered.is_empty() && self.registry.is_empty() {
             return;
         }
-        let registry = Registry::new(stylist.properties.iter().chain(&self.registered).cloned());
+        let registry = Registry::new(stylist.properties.iter().chain(&self.registered).cloned(), self.url_resolver.clone());
         if registry != *self.registry {
             self.registry = Rc::new(registry);
             self.base = base_style(&self.device, &self.registry);
@@ -1547,6 +1555,10 @@ impl StyleEngine {
     }
 
     /// Las propiedades registradas que valen ahora.
+    pub fn set_url_resolver(&mut self, resolver: UrlResolver) {
+        self.url_resolver = Some(resolver);
+    }
+
     pub fn registry(&self) -> Rc<Registry> {
         self.registry.clone()
     }
@@ -2123,6 +2135,77 @@ impl StyleEngine {
             }
         }
         result
+    }
+
+    /// El estilo de un trozo de un subtitulo de `video` (`::cue` y `::cue(...)`), hijo de
+    /// `parent`: el de su nodo padre o, para la entrada entera, el que ponga quien pinta.
+    pub fn cue_style(
+        &self,
+        doc: &Document,
+        state: &dyn ElementState,
+        video: NodeId,
+        node: &crate::cue::CueTarget,
+        parent: &Rc<ComputedStyle>,
+    ) -> Rc<ComputedStyle> {
+        let (Some(stylist), Some(e)) = (self.stylist.as_ref(), doc.element(video)) else { return parent.clone() };
+        let initial = ComputedStyle::initial();
+        let var_budget = Cell::new(MAX_PASS_VAR_BYTES);
+        let viewport_used = Cell::new(false);
+        let root = doc.document_element().and_then(|r| self.data.get(&r));
+        let (mut cache, mut inline) = (StyleCache::default(), InlineCache::default());
+        let device = self.unit_device();
+        let root_font = root.map(|d| d.style.font.clone());
+        let mut pass = Pass {
+            doc,
+            stylist,
+            scoped: &self.scoped.built,
+            state,
+            cx: MatchContext::new(doc, state),
+            cx_visited: MatchContext::new(doc, state),
+            env: CascadeEnv {
+                device: &device,
+                initial: &initial,
+                base: &self.base,
+                var_budget: &var_budget,
+                viewport_used: &viewport_used,
+                registry: &self.registry,
+            },
+            quirks: doc.quirks_mode == QuirksMode::Quirks,
+            cache: &mut cache,
+            inline: &mut inline,
+            containers: &self.containers,
+            animated: &self.animated,
+            animated_custom: &self.animated_custom,
+            extra_hints: &self.extra_hints,
+            style_gate: &self.style_gate,
+            filter: AncestorFilter::default(),
+            use_filter: false,
+            scratch: Scratch::default(),
+            candidates: Vec::new(),
+            matched: Vec::new(),
+            root_font: None,
+            root_base_font: None,
+            stats: RestyleStats::default(),
+            names: Names::get(),
+        };
+        pass.match_rules(&self.data, video, e, false);
+        let mut list = Vec::new();
+        for &(pseudo, i, stylist, depth) in &pass.matched {
+            let rule = &stylist.rules[i as usize];
+            let applies = pseudo == Some(PseudoElement::Cue)
+                && match &rule.selector().cue {
+                    // `::cue` sin argumento es la entrada entera.
+                    None => node.tag.is_empty(),
+                    Some(arg) => crate::cue::matches(arg, node),
+                };
+            if applies {
+                Pass::apply(&mut list, rule, depth);
+            }
+        }
+        Applied::sort(&mut list);
+        let input =
+            ElementInput { parent: Some(parent), root_font: root_font.as_ref(), container: (None, None), animated: None, animated_custom: None, pseudo: true };
+        pass.style_from(&list, &input, false)
     }
 
     // --- Recursos ---

@@ -75,6 +75,8 @@ wire_enum! {
         ImeCommit = 10 { text: String },
         ImeEnd = 11 {},
         Focus = 12 { focused: bool },
+        /// Con el puntero bloqueado: cuanto se movio el raton, en pixeles fisicos.
+        MouseMotion = 13 { dx: i32, dy: i32, buttons: u8, mods: Modifiers },
     }
 }
 
@@ -259,6 +261,20 @@ pub mod edit_flags {
     pub const CAN_SELECT_ALL: u8 = 64;
 }
 
+/// Bits de `ContextMenuInfo::media_flags`, de un `<video>` o un `<audio>`.
+pub mod media_flags {
+    pub const LOOP: u8 = 1;
+    pub const CONTROLS: u8 = 2;
+    /// Puede ir a la ventana flotante.
+    pub const PICTURE_IN_PICTURE: u8 = 4;
+    pub const IN_PICTURE_IN_PICTURE: u8 = 8;
+}
+
+wire_unit_enum! {
+    /// Lo que se eligio en el menu contextual de un medio.
+    pub enum MediaMenuAction { Loop = 0, Controls = 1, PictureInPicture = 2 }
+}
+
 wire_struct! {
     /// Contexto del menu contextual que pide la pagina.
     pub struct ContextMenuInfo {
@@ -271,6 +287,7 @@ wire_struct! {
         pub selection: String,
         pub editable: bool,
         pub edit_flags: u8,
+        pub media_flags: u8,
     }
 }
 
@@ -393,6 +410,24 @@ impl WindowRef {
             _ => true,
         }
     }
+}
+
+wire_unit_enum! {
+    /// Como queda una peticion de bloqueo del puntero. `Released` tambien es la orden de soltarlo.
+    pub enum PointerLockResult { Released = 0, Locked = 1, NoGesture = 2, NotFocused = 3, Sandboxed = 4, InUse = 5, Cooldown = 6 }
+}
+
+wire_unit_enum! {
+    /// Que pide un documento sobre la ventana flotante para un video suyo: abrirla, decir que el
+    /// video cambio (otra fuente u otro tamano) o cerrarla.
+    pub enum PipAsk { Exit = 0, Request = 1, Update = 2 }
+}
+
+wire_unit_enum! {
+    /// Lo que el navegador cuenta al documento de la ventana flotante: negada, abierta, con otro
+    /// tamano, cerrada (con `Closed`, ademas, el usuario quiere el video parado) o su boton de
+    /// reproducir y parar.
+    pub enum PipEvent { Refused = 0, Entered = 1, Resized = 2, Left = 3, Closed = 4, Toggle = 5 }
 }
 
 /// Funciones que la politica de permisos da al documento de un marco (`FrameContext`).

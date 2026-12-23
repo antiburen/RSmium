@@ -81,7 +81,7 @@ pub fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
         .eval(
             "(function (install, names, secure) { 'use strict'; const g = globalThis, dp = Object.defineProperty, p = Object.getPrototypeOf(g); if (p === null || p === Object.prototype) return;\
              for (let i = 0; i < names.length; i++) { const n = names[i]; if (!secure && n !== 'BroadcastChannel') continue;\
-               dp(p, n, { get() { const a = install(); return a === undefined ? undefined : a[n]; }, set(v) { dp(g, n, { value: v, writable: true, configurable: true }); }, configurable: true }); }\
+               dp(p, n, { get() { const a = install(); return a === undefined ? undefined : a[n]; }, set(v) { dp(g, n, { __proto__: null, value: v, writable: true, configurable: true }); }, configurable: true }); }\
              if (!secure) return;\
              for (const c of ['Navigator', 'WorkerNavigator']) { const C = g[c]; if (typeof C !== 'function') continue;\
                dp(C.prototype, 'locks', Object.getOwnPropertyDescriptor({ get locks() { const a = install(); return a === undefined ? undefined : a.locks; } }, 'locks')); } })",
@@ -200,9 +200,11 @@ fn ensure(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<Value> {
     for (name, arity, f) in fns {
         let c = cx.clone();
         let v = rt.new_function(name, arity, move |rt, call| f(&c, rt, call));
-        rt.set_property(n, name, v).map_err(|e| cx.jerr(e))?;
+        rt.define_property(n, name, v, false).map_err(|e| cx.jerr(e))?;
     }
-    let api = call(cx, rt, init, Value::UNDEFINED, &[n])?;
+    let originals = cx.misc(rt, "originals");
+    let originals = call(cx, rt, originals, Value::UNDEFINED, &[])?;
+    let api = call(cx, rt, init, Value::UNDEFINED, &[n, originals])?;
     cx.set_misc(rt, "coordApi", api);
     drop(keep);
     Ok(api)

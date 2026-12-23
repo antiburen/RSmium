@@ -38,6 +38,11 @@ const DEFAULT_MAX_CONCURRENT: usize = 100;
 const LOOP_POLL: Duration = Duration::from_millis(20);
 /// Plazo para recibir los SETTINGS iniciales del servidor.
 const SETTINGS_TIMEOUT: Duration = Duration::from_secs(10);
+/// Sin recibir nada durante esto, la peticion siguiente va precedida de un PING (como Chrome).
+const PING_AFTER: Duration = Duration::from_secs(10);
+/// Con un PING sin contestar, el silencio que da la conexion por muerta (como Chrome). Sin esto,
+/// una que se corta sin FIN (NAT, cambio de red) se queda en el pool y cada peticion agota su plazo.
+const PING_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Evento de un flujo hacia la peticion que lo espera.
 pub(crate) enum StreamEvent {
@@ -57,9 +62,27 @@ pub(crate) enum StreamEvent {
 }
 
 enum Cmd {
-    Open { key: u64, headers: Vec<(Vec<u8>, Vec<u8>)>, body: Arc<[u8]>, events: Sender<StreamEvent> },
-    Consumed { key: u64, n: usize },
-    Reset { key: u64 },
+    Open {
+        key: u64,
+        headers: Vec<(Vec<u8>, Vec<u8>)>,
+        body: Arc<[u8]>,
+        events: Sender<StreamEvent>,
+        /// Lo marca el hilo al escribir sus cabeceras.
+        sent: Arc<AtomicBool>,
+    },
+    Consumed {
+        key: u64,
+        n: usize,
+    },
+    Reset {
+        key: u64,
+    },
+    /// Plazos del PING de las pruebas, para no esperar los de verdad.
+    #[cfg(test)]
+    PingPolicy {
+        after: Duration,
+        timeout: Duration,
+    },
 }
 
 struct Shared {
@@ -101,8 +124,9 @@ impl H2Conn {
         let key = self.next_key.fetch_add(1, Ordering::Relaxed);
         let (etx, erx) = mpsc::channel();
         let tx = self.tx.lock().map_err(|_| NetError::ConnectionClosed)?.clone();
-        tx.send(Cmd::Open { key, headers, body, events: etx }).map_err(|_| NetError::ConnectionClosed)?;
-        Ok(H2Stream { key, rx: erx, tx, finished: false, trailers: Headers::new() })
+        let sent = Arc::new(AtomicBool::new(false));
+        tx.send(Cmd::Open { key, headers, body, events: etx, sent: sent.clone() }).map_err(|_| NetError::ConnectionClosed)?;
+        Ok(H2Stream { key, rx: erx, tx, sent, finished: false, trailers: Headers::new() })
     }
 }
 
@@ -111,6 +135,7 @@ pub(crate) struct H2Stream {
     key: u64,
     rx: Receiver<StreamEvent>,
     tx: Sender<Cmd>,
+    sent: Arc<AtomicBool>,
     finished: bool,
     pub trailers: Headers,
 }
@@ -134,7 +159,8 @@ impl H2Stream {
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => {
                     self.finished = true;
-                    return Err(OpenError { error: NetError::ConnectionClosed, retryable: false });
+                    // Pedida cuando el hilo ya acababa: si no llego a mandarse, se puede repetir.
+                    return Err(OpenError { error: NetError::ConnectionClosed, retryable: !self.sent.load(Ordering::Acquire) });
                 }
             }
         }
@@ -232,9 +258,25 @@ struct Worker {
     got_settings: bool,
     started: Instant,
     idle_since: Instant,
+    /// Cuando llego algo del servidor por ultima vez.
+    last_read: Instant,
+    /// El PING que aun no ha contestado.
+    ping_sent: Option<Instant>,
+    ping_after: Duration,
+    ping_timeout: Duration,
+    /// Se cerro por no contestar al PING.
+    dead: bool,
+    /// El otro extremo cerro o corto la conexion (no es un error de protocolo ni de TLS).
+    peer_closed: bool,
     flood_window: Instant,
     flood_count: u32,
     cmds_closed: bool,
+}
+
+/// Errores de E/S que son el otro extremo cerrando o cortando la conexion.
+fn is_disconnect(kind: std::io::ErrorKind) -> bool {
+    use std::io::ErrorKind::*;
+    matches!(kind, UnexpectedEof | ConnectionReset | ConnectionAborted | BrokenPipe | NotConnected)
 }
 
 /// Error de conexion: se envia GOAWAY con el codigo y se cierran todos los flujos.
@@ -268,6 +310,12 @@ impl Worker {
             got_settings: false,
             started: now,
             idle_since: now,
+            last_read: now,
+            ping_sent: None,
+            ping_after: PING_AFTER,
+            ping_timeout: PING_TIMEOUT,
+            dead: false,
+            peer_closed: false,
             flood_window: now,
             flood_count: 0,
             cmds_closed: false,
@@ -302,8 +350,14 @@ impl Worker {
                 let _ = s.events.send(StreamEvent::Error { error: err.clone(), retryable: false });
             }
         } else {
+            // Como Chrome, con cualquier metodo: con la conexion muerta se reintentan todas; si la
+            // cerro el otro extremo, las de una conexion que ya habia recibido algo de el y que no
+            // tienen nada de su respuesta.
+            let closed = self.peer_closed && self.got_settings;
+            let dead = self.dead;
             for (_, s) in self.streams.drain() {
-                let _ = s.events.send(StreamEvent::Error { error: NetError::ConnectionClosed, retryable: false });
+                let retryable = dead || (closed && !s.got_head && s.informational == 0);
+                let _ = s.events.send(StreamEvent::Error { error: NetError::ConnectionClosed, retryable });
             }
         }
         for cmd in self.pending.drain(..) {
@@ -327,7 +381,9 @@ impl Worker {
             self.process_commands()?;
             self.open_pending()?;
             self.send_bodies();
-            self.flush()?;
+            if !self.flush()? {
+                return Ok(());
+            }
             if self.streams.is_empty() && self.pending.is_empty() {
                 let idle = self.idle_since.elapsed() >= self.idle_timeout;
                 if idle || self.cmds_closed || self.goaway_last.is_some() || !self.shared.usable.load(Ordering::Acquire) {
@@ -340,14 +396,24 @@ impl Worker {
             match self.stream.read(&mut buf) {
                 Ok(0) => {
                     // Cierre del servidor: `run` avisa a los flujos que queden.
+                    self.peer_closed = true;
                     return Ok(());
                 }
                 Ok(n) => {
+                    self.last_read = Instant::now();
                     self.rbuf.extend_from_slice(&buf[..n]);
                     self.process_frames()?;
                 }
                 Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut | std::io::ErrorKind::Interrupted) => {}
-                Err(_) => return Ok(()),
+                Err(e) => {
+                    self.peer_closed = is_disconnect(e.kind());
+                    return Ok(());
+                }
+            }
+            // Despues de leer: lo que ya habia llegado cuenta.
+            if self.ping_sent.is_some_and(|sent| sent.max(self.last_read).elapsed() >= self.ping_timeout) {
+                self.dead = true;
+                return Ok(());
             }
         }
     }
@@ -355,8 +421,8 @@ impl Worker {
     fn process_commands(&mut self) -> Result<(), ConnError> {
         loop {
             match self.rx.try_recv() {
-                Ok(Cmd::Open { key, headers, body, events }) => {
-                    self.pending.push_back(Cmd::Open { key, headers, body, events });
+                Ok(open @ Cmd::Open { .. }) => {
+                    self.pending.push_back(open);
                 }
                 Ok(Cmd::Consumed { key, n }) => {
                     if let Some(&id) = self.keys.get(&key) {
@@ -393,6 +459,8 @@ impl Worker {
                         self.pending.retain(|c| !matches!(c, Cmd::Open { key: k, .. } if *k == key));
                     }
                 }
+                #[cfg(test)]
+                Ok(Cmd::PingPolicy { after, timeout }) => (self.ping_after, self.ping_timeout) = (after, timeout),
                 Err(TryRecvError::Empty) => return Ok(()),
                 Err(TryRecvError::Disconnected) => {
                     self.cmds_closed = true;
@@ -420,7 +488,7 @@ impl Worker {
 
     fn open_pending(&mut self) -> Result<(), ConnError> {
         while self.streams.len() < self.peer_max_concurrent && self.goaway_last.is_none() {
-            let Some(Cmd::Open { key, headers, body, events }) = self.pending.pop_front() else { break };
+            let Some(Cmd::Open { key, headers, body, events, sent }) = self.pending.pop_front() else { break };
             if self.next_id > 0x7fff_ffff - 2 {
                 self.shared.usable.store(false, Ordering::Release);
                 let _ = events.send(StreamEvent::Error { error: NetError::ConnectionClosed, retryable: true });
@@ -432,6 +500,11 @@ impl Worker {
             let block = hpack::encode(&refs);
             let is_head = headers.iter().any(|(n, v)| n == b":method" && v == b"HEAD");
             let end_stream = body.is_empty();
+            if self.ping_sent.is_none() && self.last_read.elapsed() >= self.ping_after {
+                frame::write_frame(&mut self.wbuf, frame::PING, 0, 0, &[0; 8]);
+                self.ping_sent = Some(Instant::now());
+            }
+            sent.store(true, Ordering::Release);
             self.write_headers(id, &block, end_stream);
             self.streams.insert(
                 id,
@@ -504,18 +577,20 @@ impl Worker {
         }
     }
 
-    fn flush(&mut self) -> Result<(), ConnError> {
+    /// Escribe lo pendiente. Falso si la conexion ya no lo admite.
+    fn flush(&mut self) -> Result<bool, ConnError> {
         if self.wbuf.len() > MAX_WRITE_BACKLOG {
             return Err(ConnError(ErrorCode::EnhanceYourCalm, "cola de escritura".into()));
         }
         if !self.wbuf.is_empty() {
             let data = std::mem::take(&mut self.wbuf);
-            if self.stream.write_all(&data).and_then(|_| self.stream.flush()).is_err() {
+            if let Err(e) = self.stream.write_all(&data).and_then(|_| self.stream.flush()) {
                 self.shared.usable.store(false, Ordering::Release);
-                return Err(ConnError(ErrorCode::Internal, "escritura".into()));
+                self.peer_closed = is_disconnect(e.kind());
+                return Ok(false);
             }
         }
-        Ok(())
+        Ok(true)
     }
 
     fn count_control(&mut self) -> Result<(), ConnError> {
@@ -595,6 +670,8 @@ impl Worker {
                 self.count_control()?;
                 if h.flags & frame::FLAG_ACK == 0 {
                     frame::write_frame(&mut self.wbuf, frame::PING, frame::FLAG_ACK, 0, p);
+                } else {
+                    self.ping_sent = None;
                 }
                 Ok(())
             }
@@ -992,7 +1069,7 @@ pub(crate) mod tests {
                 if s.read_exact(&mut pre).is_err() {
                     return;
                 }
-                let mut r = ServerReader { buf: Vec::new(), dec: hpack::Decoder::new(4096) };
+                let mut r = ServerReader::new();
                 let mut out = Vec::new();
                 frame::write_frame(&mut out, frame::SETTINGS, 0, 0, &[]);
                 let _ = s.write_all(&out);
@@ -1017,6 +1094,10 @@ pub(crate) mod tests {
     }
 
     impl ServerReader {
+        pub(crate) fn new() -> ServerReader {
+            ServerReader { buf: Vec::new(), dec: hpack::Decoder::new(4096) }
+        }
+
         pub(crate) fn frame(&mut self, s: &mut TcpStream) -> Option<(frame::FrameHeader, Vec<u8>)> {
             loop {
                 if let Some(h) = frame::parse_header(&self.buf) {
@@ -1115,6 +1196,70 @@ pub(crate) mod tests {
         assert_eq!(s2.next_chunk(&ctx).unwrap().unwrap(), b"bb");
         assert!(s2.next_chunk(&ctx).unwrap().is_none());
         assert_eq!(s2.trailers.get("x-t"), Some("1"));
+    }
+
+    /// Contesta `200` sin cuerpo al flujo `id`.
+    fn answer(s: &mut TcpStream, id: u32) {
+        let mut out = Vec::new();
+        frame::write_frame(&mut out, frame::HEADERS, frame::FLAG_END_HEADERS | frame::FLAG_END_STREAM, id, &resp_headers("200", &[]));
+        let _ = s.write_all(&out);
+    }
+
+    /// Una peticion y su estado, o el error y si se puede reintentar. Los plazos solo evitan que
+    /// la prueba cuelgue.
+    fn exchange(c: &H2Conn) -> Result<u16, (NetError, bool)> {
+        let ctx = Ctx { cancel: Arc::new(AtomicBool::new(false)), idle: Duration::from_secs(60), deadline: Instant::now() + Duration::from_secs(60) };
+        let mut st = c.open(req(), Arc::from(&b""[..])).map_err(|e| (e, true))?;
+        st.wait_head(&ctx, Duration::from_secs(60)).map(|r| r.0).map_err(|e| (e.error, e.retryable))
+    }
+
+    fn ping_policy(c: &H2Conn, after: Duration, timeout: Duration) {
+        c.tx.lock().unwrap().send(Cmd::PingPolicy { after, timeout }).unwrap();
+    }
+
+    #[test]
+    fn a_silent_connection_is_found_by_ping_and_its_requests_can_be_retried() {
+        let (done, wait) = mpsc::channel::<()>();
+        // Contesta una peticion y despues ni lee ni escribe, sin cerrar (un corte sin FIN).
+        let addr = h2_server(move |s, r| {
+            let id = r.request(s).unwrap();
+            answer(s, id);
+            let _ = wait.recv_timeout(Duration::from_secs(120));
+        });
+        let c = client(addr);
+        assert_eq!(exchange(&c).unwrap(), 200);
+        ping_policy(&c, Duration::ZERO, Duration::from_millis(200));
+        assert!(matches!(exchange(&c), Err((NetError::ConnectionClosed, true))), "muerta y reintentable");
+        assert!(!c.is_usable(), "no vuelve a salir del pool");
+        drop(done);
+    }
+
+    #[test]
+    fn an_answered_ping_keeps_the_connection() {
+        let (seen, pings) = mpsc::channel();
+        let addr = h2_server(move |s, r| {
+            while let Some((h, p)) = r.frame(s) {
+                if h.kind == frame::HEADERS {
+                    let _ = r.dec.decode(&p, 1 << 20);
+                    let _ = seen.send("peticion");
+                    answer(s, h.stream);
+                } else if h.kind == frame::PING && h.flags & frame::FLAG_ACK == 0 {
+                    let _ = seen.send("ping");
+                    let mut out = Vec::new();
+                    frame::write_frame(&mut out, frame::PING, frame::FLAG_ACK, 0, &p);
+                    let _ = s.write_all(&out);
+                }
+            }
+        });
+        let c = client(addr);
+        assert_eq!(exchange(&c).unwrap(), 200);
+        ping_policy(&c, Duration::ZERO, Duration::from_secs(60));
+        assert_eq!(exchange(&c).unwrap(), 200);
+        // El ACK deja sin PING pendiente: la siguiente manda otro.
+        assert_eq!(exchange(&c).unwrap(), 200);
+        let seen: Vec<&str> = pings.try_iter().collect();
+        assert_eq!(seen, ["peticion", "ping", "peticion", "ping", "peticion"]);
+        assert!(c.is_usable());
     }
 
     fn resp_headers_trailer() -> Vec<u8> {

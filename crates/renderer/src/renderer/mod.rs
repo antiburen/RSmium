@@ -49,6 +49,15 @@ const INPUT_STARVATION: Duration = Duration::from_millis(100);
 const FONT_BUDGET: usize = 48 << 20;
 /// Espera maxima del mensaje `Init`.
 const INIT_TIMEOUT: Duration = Duration::from_secs(30);
+/// Cada cuanto dice el hilo del motor al navegador que sigue parado en algo que este tiene que
+/// darle (ver [`still_waiting`]).
+const WAIT_NOTICE: Duration = Duration::from_millis(500);
+
+/// El hilo del motor sigue esperando una fuente, los formatos de medios o la GPU: el navegador no
+/// lo cuenta como que la pagina no responde.
+fn still_waiting(chan: &Channel) {
+    let _ = chan.send(&ToBrowser::Waited {}.encode());
+}
 
 /// Limites del canal del lado del renderer.
 pub fn channel_limits() -> Limits {
@@ -134,10 +143,6 @@ fn read_browser(chan: &Channel, replies: &fonts::FontReplies, comp: &mpsc::Sende
                 dialogs::on_message(&m);
                 webgl::page_message(&m);
                 let m = match incoming(formats::gate(), m) {
-                    Incoming::Reply(pong) => {
-                        let _ = chan.send(&pong.encode());
-                        continue;
-                    }
                     Incoming::Compositor(m) => {
                         let _ = comp.send(Msg::Browser(m));
                         continue;
@@ -179,7 +184,8 @@ fn run(chan: Arc<Channel>, factory: EngineFactory) -> i32 {
     if chan.send(&ToBrowser::Hello { version: PROTOCOL_VERSION }.encode()).is_err() {
         return 4;
     }
-    // Los scripts se compilan en otros hilos: que no le quiten tiempo al principal.
+    // La compilacion por adelantado, que nadie espera, no le quita tiempo al principal. Los scripts
+    // que alguien espera se compilan a prioridad normal (ver `set_compile_thread_init`).
     rsm_engine::set_compile_thread_init(Box::new(|| {
         let _ = rsm_sys::process::lower_current_thread();
     }));
@@ -197,6 +203,7 @@ fn run(chan: Arc<Channel>, factory: EngineFactory) -> i32 {
     };
     let Ok((comp, positions)) = compositor::spawn(chan.clone(), tx.clone()) else { return 5 };
     webgl::install(chan.clone());
+    formats::install(chan.clone());
     dialogs::install(chan.clone());
     let rcomp = comp.clone();
     let rchan = chan.clone();
@@ -272,7 +279,9 @@ fn drain_done(n: usize, spent: Duration, input_waiting: impl FnOnce() -> bool) -
 /// no se cruzan con las siguientes. Pegar una imagen espera antes a sus trozos.
 fn next(backlog: &mut VecDeque<Wake>) -> Option<Wake> {
     use ToRenderer as T;
-    let input = is_input;
+    // El `Ping` que va detras de una entrada la confirma: se contesta en cuanto ella se atendio,
+    // sin esperar a la red que tuviera delante.
+    let input = |w: &Wake| is_input(w) || matches!(w, Wake::Message(T::Ping { .. }));
     let barrier = |w: &Wake| {
         matches!(
             w,
@@ -299,7 +308,8 @@ fn next(backlog: &mut VecDeque<Wake>) -> Option<Wake> {
 }
 
 fn is_input(w: &Wake) -> bool {
-    matches!(w, Wake::Message(ToRenderer::Input { .. } | ToRenderer::Edit { .. }) | Wake::Wheel(..) | Wake::Scrolled(_))
+    let user = |m: &ToRenderer| matches!(m, ToRenderer::Input { .. } | ToRenderer::Edit { .. } | ToRenderer::MediaMenu { .. });
+    matches!(w, Wake::Message(m) if user(m)) || matches!(w, Wake::Wheel(..) | Wake::Scrolled(_))
 }
 
 /// Mensajes en espera que se miran para adelantar la entrada.
@@ -605,6 +615,12 @@ impl EngineHost for PageCtx {
     fn fullscreen(&mut self, id: u32, on: bool) {
         self.out.push(ToBrowser::Fullscreen { page: self.id, doc: self.doc, request: id, on });
     }
+    fn pointer_lock(&mut self, id: u32, on: bool, unadjusted: bool) {
+        self.out.push(ToBrowser::PointerLock { page: self.id, doc: self.doc, request: id, on, unadjusted });
+    }
+    fn picture_in_picture(&mut self, player: PlayerId, ask: rsm_protocol::PipAsk, width: u32, height: u32) {
+        self.out.push(ToBrowser::PictureInPicture { page: self.id, doc: self.doc, player, ask, width, height });
+    }
     fn frame_fullscreen_exit(&mut self, frame: u32) {
         self.out.push(ToBrowser::FrameFullscreen { page: self.id, doc: self.doc, frame, on: false });
     }
@@ -728,9 +744,16 @@ impl Process {
                 return true;
             }
             T::MediaFormats { formats } => {
+                let ready = |f: &[String]| f.iter().any(|s| s == rsm_media::mime::GPU_READY);
+                // El proceso de GPU acaba de arrancar: lo que quedo sin presentar sale ahora.
+                let arrived = ready(formats) && !ready(&self.formats);
                 self.formats = formats.clone();
                 for p in self.pages.values_mut() {
                     p.engine.set_media_formats(formats);
+                    if arrived {
+                        p.engine.gpu_ready(&mut p.ctx);
+                        Self::flush(&self.chan, &mut p.ctx);
+                    }
                 }
                 return true;
             }
@@ -800,6 +823,7 @@ impl Process {
             | T::Zoom { page, .. }
             | T::Stop { page }
             | T::Edit { page, .. }
+            | T::MediaMenu { page, .. }
             | T::ClipboardPixels { page, .. }
             | T::ClipboardReply { page, .. }
             | T::DialogReply { page, .. }
@@ -825,6 +849,8 @@ impl Process {
             | T::Credentials { page, .. }
             | T::FrameRendered { page, .. }
             | T::Fullscreen { page, .. }
+            | T::PointerLock { page, .. }
+            | T::PictureInPicture { page, .. }
             | T::FrameFullscreen { page, .. }
             | T::WsOpened { page, .. }
             | T::WsMessage { page, .. }
@@ -947,6 +973,9 @@ impl Process {
                 e.frame_context(h, engine::FrameContext { doc, tab, depth, origin, base, sandbox, name, cookies_blocked, look })
             }
             T::Fullscreen { doc, request, on, .. } if doc == h.doc => e.fullscreen_reply(h, request, on),
+            T::PointerLock { doc, request, result, .. } if doc == h.doc => e.pointer_lock_reply(h, request, result as u8),
+            T::MediaMenu { action, .. } => e.media_menu(h, action),
+            T::PictureInPicture { doc, player, event, width, height, .. } if doc == h.doc => e.picture_in_picture(h, player, event, width, height),
             T::FrameFullscreen { doc, frame, on, .. } if doc == h.doc => {
                 e.frame_fullscreen(h, frame, on);
                 if on && h.frame_acks.len() < limits::MAX_FRAMES_PER_DOCUMENT {
@@ -974,6 +1003,7 @@ impl Process {
                 doc,
                 enabled,
                 cookies_allowed,
+                data_blocked,
                 cookies,
                 local,
                 visited,
@@ -993,6 +1023,7 @@ impl Process {
                     doc,
                     enabled,
                     cookies_allowed,
+                    data_blocked,
                     cookies,
                     local,
                     visited,
@@ -1101,8 +1132,6 @@ fn start_document(
 /// Lo que hace el hilo lector con un mensaje del navegador.
 #[derive(Debug, PartialEq)]
 enum Incoming {
-    /// Lo contesta el mismo (un `Ping` mientras el motor espera los formatos).
-    Reply(ToBrowser),
     /// Solo para el compositor.
     Compositor(ToRenderer),
     /// Para el compositor y el motor.
@@ -1114,9 +1143,6 @@ enum Incoming {
 fn incoming(gate: &formats::Gate, m: ToRenderer) -> Incoming {
     if let ToRenderer::MediaFormats { formats } = &m {
         gate.deliver(formats);
-    }
-    if let Some(pong) = formats::answers_ping_with(gate, &m) {
-        return Incoming::Reply(pong);
     }
     match compositor::route(&m) {
         Some(true) => Incoming::Compositor(m),
@@ -1162,6 +1188,7 @@ mod tests {
             Wake::Message(ToRenderer::Input { event: InputEvent::Key { key, .. }, .. }) => format!("k{key}"),
             Wake::Message(ToRenderer::Edit { command_id, .. }) => format!("e{command_id}"),
             Wake::Message(ToRenderer::NetData { .. }) => "net".into(),
+            Wake::Message(ToRenderer::Ping { .. }) => "ping".into(),
             _ => "pixels".into(),
         };
         let order = |list: Vec<Wake>| {
@@ -1170,6 +1197,10 @@ mod tests {
         };
         assert_eq!(order(vec![net(), key(1), edit(1), key(2), edit(2)]), "k1 e1 k2 e2 net");
         assert_eq!(order(vec![net(), pixels(), edit(1), key(1)]), "net pixels e1 k1");
+        // El `Ping` que confirma una entrada va tras ella y por delante de la red.
+        let ping = || msg(ToRenderer::Ping { seq: 1 });
+        assert_eq!(order(vec![net(), key(1), ping()]), "k1 ping net");
+        assert_eq!(order(vec![net(), ping(), key(1)]), "ping k1 net");
     }
 
     /// Cortado el canal con el navegador, el hilo lector termina las esperas de WebGL en curso (no
@@ -1243,27 +1274,16 @@ mod tests {
 
     const PAGE: PageId = 7;
 
-    /// El hilo lector entrega los formatos y, mientras el motor los espera, contesta el mismo los
-    /// `Ping` (el motor no puede); fuera de esa espera los `Ping` van al motor.
+    /// Los formatos que llegan por el canal se entregan a la espera, y los `Ping` van siempre al
+    /// motor: solo el puede decir que la entrada anterior se atendio.
     #[test]
-    fn the_reader_answers_pings_while_the_engine_waits_for_formats() {
-        let g = Arc::new(formats::Gate::new());
+    fn the_reader_delivers_formats_and_leaves_pings_to_the_engine() {
+        let g = formats::Gate::new();
         let ping = || ToRenderer::Ping { seq: 3 };
         assert_eq!(incoming(&g, ping()), Incoming::Engine(ping()));
-        let other = g.clone();
-        let t = std::thread::spawn(move || other.wait_decided(std::time::Duration::from_secs(3600)));
-        while !g.waiting() {
-            std::thread::yield_now();
-        }
-        assert_eq!(incoming(&g, ping()), Incoming::Reply(ToBrowser::Pong { seq: 3 }));
-        assert_eq!(incoming(&g, ToRenderer::Shutdown {}), Incoming::Engine(ToRenderer::Shutdown {}));
-        g.deliver(&[rsm_media::mime::GPU_DECIDED.to_string()]);
-        assert!(t.join().unwrap().is_some_and(|f| f.gpu_decided()));
-        assert_eq!(incoming(&g, ping()), Incoming::Engine(ping()));
-        // Los formatos que llegan por el canal se entregan a la espera.
         let other = formats::Gate::new();
         assert!(matches!(incoming(&other, ToRenderer::MediaFormats { formats: vec![rsm_media::mime::GPU_DECIDED.to_string()] }), Incoming::Engine(_)));
-        assert!(other.wait_decided(std::time::Duration::ZERO).is_some_and(|f| f.gpu_decided()));
+        assert!(other.wait_decided(std::time::Duration::ZERO, std::time::Duration::ZERO, || {}).is_some_and(|f| f.gpu_decided()));
         assert_eq!(incoming(&g, ToRenderer::FrameTick { page: 1 }), Incoming::Compositor(ToRenderer::FrameTick { page: 1 }));
         let shown = || ToRenderer::Visibility { page: 1, visible: true };
         assert_eq!(incoming(&g, shown()), Incoming::Both(shown()));
@@ -1297,6 +1317,7 @@ mod tests {
                 doc,
                 enabled: true,
                 cookies_allowed: true,
+                data_blocked: false,
                 cookies: cookies.into(),
                 local: local.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
                 visited: Vec::new(),

@@ -57,10 +57,10 @@ impl Processes {
             return self.answer(page, doc, request, false);
         };
         p.fullscreen_input = Some(gesture);
-        // El origen que se ensena es el del documento que llena la pantalla; si no tiene uno que
-        // ensenar, el de la pestana.
+        // Como Chrome, se ensena el origen de la pestana, no el del marco que llena la pantalla;
+        // si la pestana no tiene uno que ensenar, el del documento.
         let shown = |id: PageId| self.pages.get(&id).and_then(|p| p.ctx.as_ref()).map(|c| c.origin.serialize()).filter(|o| o != "null");
-        let origin = shown(page).or_else(|| shown(top)).unwrap_or_else(|| "null".into());
+        let origin = shown(top).or_else(|| shown(page)).unwrap_or_else(|| "null".into());
         if let Some(t) = self.pages.get_mut(&top) {
             t.tree.fullscreen.pending = Some(Pending { page, doc, request, approved: false, chain });
         }
@@ -202,9 +202,11 @@ impl Processes {
         true
     }
 
-    /// El documento de `page` cambia o desaparece: si la pantalla completa era suya o de algo que
-    /// tenia dentro, la pestana sale de ella.
+    /// El documento de `page` cambia o desaparece: si la pantalla completa (o el puntero) era
+    /// suyo o de algo que tenia dentro, la pestana sale de ella.
     pub(crate) fn fullscreen_lost(&mut self, page: PageId) {
+        self.pointer_lock_lost(page);
+        self.pip_lost(page);
         let top = self.top_of(page);
         let Some(t) = self.pages.get(&top) else { return };
         let held = t.tree.fullscreen.owner.into_iter().chain(t.tree.fullscreen.pending.as_ref().map(|p| p.page));

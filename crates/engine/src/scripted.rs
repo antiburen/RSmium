@@ -180,7 +180,7 @@ impl Doc {
         };
         let mut released = None;
         if let Some(p) = pointer {
-            let ev = script::trusted(&p, mods, left);
+            let ev = script::moved(script::trusted(&p, mods, left), self.input.movement);
             // Quien tenga la captura del puntero recibe este y los del raton.
             target = self.capture(ev.clone(), false).unwrap_or(target);
             if matches!(p, DomEvent::Mouse { kind: "pointerup", .. }) {
@@ -189,7 +189,7 @@ impl Doc {
             self.js(move |w| w.dispatch_event(Some(target), ev));
         }
         let click = matches!(event, DomEvent::Mouse { kind: "click", .. });
-        let ev = script::trusted(&event, mods, left);
+        let ev = script::moved(script::trusted(&event, mods, left), self.input.movement);
         let go = self.js(move |w| w.dispatch_event(Some(target), ev)).unwrap_or(true);
         // Tras `pointerup` la captura se suelta sola; el clic va a quien la tenia.
         if let Some(ev) = released {
@@ -343,7 +343,9 @@ impl Doc {
     /// Proximo instante en el que los scripts tienen trabajo.
     pub(crate) fn script_wakeup(&self, now: Instant) -> Option<Instant> {
         let s = self.dom.script()?;
-        if !self.loads.is_empty() || !self.view.anims.events.is_empty() {
+        // `drain` da como mucho `MAX_DRAIN_ROUNDS` vueltas: lo que quede en la cola (una ristra de
+        // scripts ya llegados, donde ejecutar uno pide el siguiente) sigue en la vuelta inmediata.
+        if !self.loads.is_empty() || !self.view.anims.events.is_empty() || !s.q.borrow().is_idle() {
             return Some(now);
         }
         let at = s.window.next_wakeup().map(|ms| if ms <= 0.0 { now } else { s.instant(ms).max(now) });
@@ -552,6 +554,9 @@ impl Doc {
         for (id, on) in q.fullscreen {
             host.fullscreen(id, on);
         }
+        for (id, on, unadjusted) in q.pointer_lock {
+            host.pointer_lock(id, on, unadjusted);
+        }
         for op in q.clipboard {
             match op {
                 ClipboardOp::Write(request, data) => host.clipboard_write(0, request, data),
@@ -628,14 +633,21 @@ impl Doc {
             }
         }
         for sid in q.aborts {
-            let id = self.fetches.iter().find(|(_, f)| matches!(f, Fetch::Script(s, ..) if *s == sid)).map(|(id, _)| *id);
+            let of = |f: &Fetch| matches!(f, Fetch::Script(s, ..) if *s == sid);
+            let id = self.fetches.iter().find(|(_, f)| of(f)).map(|(id, _)| *id);
             if let Some(id) = id {
                 self.fetches.remove(&id);
                 if id < RequestId::MAX / 2 {
                     host.cancel_fetch(id);
                 }
+                // Su sitio queda libre: sin esto, lo que esperaba turno no salia hasta que
+                // terminase otra peticion, y si se abortaban todas, nunca.
+                self.next_queued(host);
                 self.resume(host);
                 self.report(host);
+            } else {
+                // Aun esperaba turno: no llega a salir.
+                self.queue.retain(|q| !of(&q.1));
             }
         }
         // Historial y navegacion.
@@ -853,6 +865,7 @@ impl Queue {
             && self.fullscreen.is_empty()
             && self.clipboard.is_empty()
             && self.frame_exits.is_empty()
+            && self.pointer_lock.is_empty()
             && self.console_dropped == 0
             && self.canvases.is_empty()
             && self.canvas_layers.is_empty()

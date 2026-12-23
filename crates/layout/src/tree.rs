@@ -247,6 +247,9 @@ pub(crate) struct Tree {
     pub rebuilt: usize,
     /// El viewport no muestra barras ni se desplaza con la rueda (`<iframe scrolling=no>`).
     pub viewport_hidden: bool,
+    /// Elementos que han tenido `scroll-snap-type`: los unicos que puede haber que volver a
+    /// ajustar.
+    pub snaps: HashSet<NodeId>,
 }
 
 /// Estilo de un `::before` o `::after` que genera caja: con `display: none` no hay ninguna.
@@ -284,6 +287,7 @@ impl Tree {
             body: None,
             rebuilt: 0,
             viewport_hidden: false,
+            snaps: HashSet::new(),
         }
     }
 
@@ -497,6 +501,7 @@ impl Tree {
             self.containers.clear();
             self.loose.clear();
             self.backdrops.clear();
+            self.snaps.clear();
             self.root = NONE;
         }
         self.stamp += 1;
@@ -712,6 +717,9 @@ impl Tree {
         let up_box = frames[sink].bx;
         let stamp = self.stamp;
         let style = styles.style(node);
+        if style.as_ref().is_some_and(|s| s.misc.scroll_snap_type.axis.is_some()) {
+            self.snaps.insert(node);
+        }
         let s = self.slot_entry(node);
         let (old, dirty) = (s.bx, s.dirty);
         let clean = !force && !dirty && !s.kid_dirty && old != NONE && matches!((&s.style, &style), (Some(a), Some(b)) if Rc::ptr_eq(a, b));

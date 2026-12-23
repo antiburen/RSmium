@@ -80,6 +80,18 @@ impl<'a> Numbers<'a> {
 
 /// Trazado del atributo `d`. Ante un error se conserva lo leido hasta ahi.
 pub(crate) fn parse_path(d: &str) -> Path {
+    parse_with_joints(d, &mut Vec::new())
+}
+
+/// Las ordenes de [`parse_path`] que acaban en un punto que no es un vertice del trazado: todas
+/// las curvas de un arco menos la ultima.
+pub(super) fn path_joints(d: &str) -> Vec<usize> {
+    let mut joints = Vec::new();
+    parse_with_joints(d, &mut joints);
+    joints
+}
+
+fn parse_with_joints(d: &str, joints: &mut Vec<usize>) -> Path {
     let mut p = Path::new();
     let mut n = Numbers::new(d);
     let (mut x, mut y) = (0.0f32, 0.0f32);
@@ -179,7 +191,9 @@ pub(crate) fn parse_path(d: &str) -> Path {
                     let (large, sweep) = (n.flag()?, n.flag()?);
                     let (a, b) = n.pair()?;
                     let to = (ox + a, oy + b);
+                    let before = p.verbs.len();
                     arc(&mut p, (x, y), (rx, ry), rot, large, sweep, to);
+                    joints.extend(before..p.verbs.len().saturating_sub(1));
                     (x, y) = to;
                 }
                 b'Z' => {

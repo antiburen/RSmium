@@ -33,9 +33,6 @@ const SHAPED: &[&str] = &[
     "KeyframeEffect",
     "MediaList",
     "Navigator",
-    "ReadableStream",
-    "ReadableStreamDefaultController",
-    "ReadableStreamDefaultReader",
     "SVGAElement",
     "SVGAnimatedEnumeration",
     "SVGAnimatedLength",
@@ -80,15 +77,8 @@ const SHAPED: &[&str] = &[
     "Selection",
     "ShadowRoot",
     "StyleSheetList",
-    "TextDecoderStream",
-    "TextEncoderStream",
-    "TransformStream",
-    "TransformStreamDefaultController",
     "URLSearchParams",
     "WebKitCSSMatrix",
-    "WritableStream",
-    "WritableStreamDefaultController",
-    "WritableStreamDefaultWriter",
 ];
 
 /// Argumentos obligatorios de cada constructor.
@@ -98,7 +88,7 @@ const CONSTRUCTORS: &[(u32, &str)] = &[
         1,
         "AnimationEvent AnimationPlaybackEvent ClipboardEvent CloseEvent CompositionEvent CustomEvent DragEvent ErrorEvent Event EventSource FocusEvent HashChangeEvent InputEvent IntersectionObserver \
          KeyboardEvent KeyframeEffect MediaQueryListEvent MessageEvent MouseEvent MutationObserver Notification PageTransitionEvent PerformanceMark PerformanceObserver PointerEvent PopStateEvent \
-         ProgressEvent ReadableStreamDefaultReader Request ResizeObserver SecurityPolicyViolationEvent StaticRange StorageEvent SubmitEvent ToggleEvent Touch TouchEvent TrackEvent TransitionEvent UIEvent \
+         ProgressEvent Request ResizeObserver SecurityPolicyViolationEvent StaticRange StorageEvent SubmitEvent ToggleEvent Touch TouchEvent TrackEvent TransitionEvent UIEvent \
          URL WebSocket WheelEvent Worker",
     ),
     (2, "File ImageData OffscreenCanvas PromiseRejectionEvent"),
@@ -120,12 +110,7 @@ const OPERATIONS: &[(&str, &str)] = &[
     ("HTMLSelectElement", "add:1"),
     ("Headers", "forEach:1"),
     ("URLSearchParams", "forEach:1"),
-    ("ReadableStreamDefaultController", "enqueue:0"),
     ("Selection", "getRangeAt:1 removeRange:1"),
-    ("TransformStreamDefaultController", "enqueue:0 error:0"),
-    ("WritableStream", "abort:0"),
-    ("WritableStreamDefaultController", "error:0"),
-    ("WritableStreamDefaultWriter", "abort:0 write:0"),
 ];
 /// Y los metodos estaticos.
 const STATICS: &[(&str, &str)] = &[("DOMMatrixReadOnly", "fromMatrix:0"), ("DOMPointReadOnly", "fromPoint:0")];

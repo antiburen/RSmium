@@ -1,6 +1,5 @@
 //! Aplicacion: ventanas, pestanas, navegacion, descargas, perfil y bucle de eventos.
 
-pub mod autofill;
 mod bfcache;
 pub use crate::commands as cmd;
 mod leave;
@@ -8,7 +7,7 @@ mod legacy;
 pub mod nav;
 mod passkeys;
 pub use crate::omnibox;
-mod pages;
+pub(crate) mod pages;
 mod paint;
 pub(crate) mod permissions;
 mod popups;
@@ -19,6 +18,7 @@ pub use crate::dates::{civil as pages_civil, local_civil};
 
 use crate::download_queue::DownloadQueue;
 use crate::host::fonts::FontShare;
+use crate::host::gpu_memory;
 use crate::host::{GoneReason, HostConfig, NetContext, PageEvent, PageOptions, Processes, SiteKey};
 use crate::inbox::{Inbox, Waker};
 use crate::profile::{self, DownloadRecord, Profile, SessionTab, SessionWindow};
@@ -40,6 +40,9 @@ use window::{BrowserWindow, Focus, Overlay};
 /// Presentaciones de lienzos WebGL compuestos por la GPU que pidieron volver a presentar la ventana
 /// (diagnostico: modo de prueba).
 pub(crate) static GL_FRAMES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Veces que una pagina se dio por colgada (diagnostico: modo de prueba).
+pub(crate) static HANGS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Niveles de zoom (como Chrome).
 pub const ZOOM_LEVELS: [f32; 17] = [0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 5.0];
@@ -101,6 +104,11 @@ pub struct Options {
     pub gpu_block_vendor: Option<u32>,
     /// Pruebas: CPU que puede gastar el arranque del proceso de GPU (por omision, la de siempre).
     pub gpu_start_cpu: Option<Duration>,
+    /// Pruebas: cuanto cuentan las caidas de la GPU para desactivarla (por omision, lo de siempre).
+    pub gpu_crash_window: Option<Duration>,
+    /// Pruebas: cuanto se espera a que la pagina confirme la entrada antes de comprobar si
+    /// responde (por omision, lo de siempre).
+    pub input_hang_timeout: Option<Duration>,
     /// `--sin-webgl2`: desactiva WebGL 2 (`getContext('webgl2')` da null).
     pub no_webgl2: bool,
     /// Pruebas: variables de entorno de mas para los renderers.
@@ -218,7 +226,7 @@ pub struct Shared {
     pub first_paint: Option<Duration>,
     pub waker: Waker,
     /// Gestor de contrasenas y direcciones.
-    pub autofill: autofill::AutofillState,
+    pub autofill: crate::autofill_ui::AutofillState,
     /// Origenes que ya hicieron su descarga automatica (sin gesto) desde el ultimo gesto del
     /// usuario hacia ellos, del perfil normal y del de incognito (por separado). Para todas las
     /// pestanas: las que abre una pagina no le dan descargas gratis de nuevo.
@@ -228,6 +236,9 @@ pub struct Shared {
     /// Decisiones de permisos tomadas en incognito (solo `permissions`): en memoria hasta que se
     /// cierra la ultima ventana de incognito.
     pub(crate) incog_permissions: profile::Settings,
+    /// Zoom por sitio elegido en incognito, solo en memoria: lo que no este aqui se hereda del
+    /// perfil normal, al que nunca pasa.
+    incog_zoom: std::collections::HashMap<String, f32>,
     /// Reloj de los plazos de las preguntas y denegaciones.
     pub(crate) clock: crate::question_guard::Clock,
     /// Pulsacion (pestana, `input_seq`) de la que viene la proxima navegacion de una pagina.
@@ -235,6 +246,11 @@ pub struct Shared {
 }
 
 impl Shared {
+    pub(crate) fn zoom_for(&self, incognito: bool, host: &str) -> f32 {
+        let own = self.incog_zoom.get(host).filter(|_| incognito).copied();
+        own.unwrap_or_else(|| self.profile.settings.zoom_for(host))
+    }
+
     pub fn ctx(&self, incognito: bool) -> &NetContext {
         if incognito { self.incog.as_ref().unwrap_or(&self.normal) } else { &self.normal }
     }
@@ -276,15 +292,18 @@ pub struct App {
     pub s: Shared,
     pub test: Option<crate::testmode::Runner>,
     fast_timer: Option<TimerId>,
-    session_dirty: bool,
     last_save: Instant,
     last_mem: Instant,
     low_mem: Option<rsm_sys::system::LowMemoryMonitor>,
     pub exiting: bool,
+    /// Pruebas: el guion acabo porque un paso agoto su espera.
+    script_failed: bool,
     /// Se esta repitiendo una navegacion de la pagina que ya paso por `beforeunload` (ver `leave`).
     leave_replay: bool,
     /// Descargas que esperan plaza.
     pub(crate) waiting: DownloadQueue,
+    /// La ventana flotante de un video, si la hay.
+    pub floating: Option<Box<crate::page_pip::Floating>>,
 }
 
 /// Idiomas que se piden a los sitios en esta sesion: siguen al de la interfaz si lo eligio el
@@ -358,6 +377,7 @@ fn gpu_config(opts: &Options, profile: &Profile) -> crate::host::gpu::GpuConfig 
             c.extra_blocklist.push((v, None, None));
         }
         c.start_cpu_limit = opts.gpu_start_cpu;
+        c.crash_window = opts.gpu_crash_window;
     }
     if let Some(l) = &opts.child_launch {
         c.launch_args = Some(l.gpu.clone());
@@ -402,6 +422,7 @@ pub fn run(opts: Options, started: Instant) -> i32 {
     let client_hints = hints.map(crate::identity::net_client_hints);
     let normal = net_context(&profile, false, user_agent.as_deref(), client_hints.as_ref());
     crate::host::storage_access::load(&profile.settings.permissions, normal.client.cookies());
+    crate::host::storage_access::apply_third_party(&profile.settings.permissions, normal.client.cookies(), false);
     let mut cfg = HostConfig {
         log_console: opts.log_console,
         // En modo de prueba nunca suena nada: el audio va a un sumidero que solo lo mide.
@@ -430,11 +451,15 @@ pub fn run(opts: Options, started: Instant) -> i32 {
     if opts.test_script.is_some() {
         cfg.user_activation = std::time::Duration::from_secs(600);
     }
+    if let Some(limit) = opts.input_hang_timeout {
+        cfg.input_hang_timeout = limit;
+    }
     let mut procs = Processes::new(cfg, fonts.clone(), waker.clone());
     if let Some(d) = &profile.dir {
         procs.idb.open_profile(&d.join("IndexedDB"), true);
         procs.cache.open_profile(&d.join("Cache Storage"), true);
     }
+    procs.media.remember_gpu(profile.dir.as_deref().and_then(gpu_memory::load));
     let languages = crate::locale::navigator_languages(&requested_languages());
     procs.scripts.load(&profile.settings.permissions, &languages);
     let test = opts.test_script.is_some();
@@ -454,6 +479,7 @@ pub fn run(opts: Options, started: Instant) -> i32 {
         auto_downloads: [Vec::new(), Vec::new()],
         next_nav_gesture: None,
         incog_permissions: profile::Settings::default(),
+        incog_zoom: Default::default(),
         clock: Default::default(),
         next_nav_click: None,
         closed: Vec::new(),
@@ -469,20 +495,21 @@ pub fn run(opts: Options, started: Instant) -> i32 {
         started,
         first_paint: None,
         waker,
-        autofill: autofill::AutofillState::open(profile_dir.as_deref(), test),
+        autofill: crate::autofill_ui::AutofillState::open(profile_dir.as_deref(), test),
     };
     let mut app = App {
         leave_replay: false,
         waiting: DownloadQueue::default(),
+        floating: None,
         windows: Vec::new(),
         s,
         test: None,
         fast_timer: None,
-        session_dirty: false,
         last_save: Instant::now(),
         last_mem: Instant::now(),
         low_mem: rsm_sys::system::LowMemoryMonitor::new().ok(),
         exiting: false,
+        script_failed: false,
     };
     for d in app.s.profile.downloads.clone() {
         let mut d = Download { id: d.id, incognito: false, rec: d, cancel: None, validator: None, partial: None, reason: None };
@@ -523,12 +550,22 @@ pub fn run(opts: Options, started: Instant) -> i32 {
     if let Err(e) = &r {
         eprintln!("rsmium: bucle de eventos: {e}");
     }
+    if app.script_failed {
+        return crate::testmode::EXIT_WAIT_EXHAUSTED;
+    }
     i32::from(r.is_err())
 }
 
 impl App {
     fn event(&mut self, el: &EventLoop, ev: Event) {
         match ev {
+            Event::Window { id, event } if self.floating.as_ref().is_some_and(|f| f.id() == id) => {
+                if self.test.is_none()
+                    || !matches!(event, WindowEvent::MouseMove { .. } | WindowEvent::MouseLeave | WindowEvent::MouseDown { .. } | WindowEvent::MouseUp { .. })
+                {
+                    self.floating_event(event);
+                }
+            }
             Event::Window { id, event } => {
                 let Some(w) = self.windows.iter().position(|x| x.win.id() == id) else { return };
                 // En modo de prueba solo cuenta el raton del guion: el del usuario puede estar
@@ -542,6 +579,7 @@ impl App {
             Event::Timer(_) => self.tick(el),
         }
         self.settle_dialogs();
+        self.pip_sync();
         if self.exiting {
             el.exit();
         }
@@ -565,6 +603,11 @@ impl App {
             }
             WindowEvent::ThemeChanged { dark } if self.s.profile.settings.theme == profile::THEME_SYSTEM => self.apply_theme(Some(*dark)),
             WindowEvent::Moved { .. } => self.push_screen(w),
+            WindowEvent::Focused(f) => {
+                for p in self.windows[w].tabs.iter().filter_map(|t| t.page) {
+                    self.s.procs.set_window_focused(p, *f);
+                }
+            }
             _ => {}
         }
         if let WindowEvent::Resized { state, .. } = &ev
@@ -665,17 +708,26 @@ impl App {
         let decoders = [caps(&self.s.procs.gpu), caps(&self.s.procs.gpu_incognito)];
         if self.s.gpu_decoders != decoders {
             self.s.gpu_decoders = decoders;
+            gpu_memory::note(&self.s.procs.media, &self.s.procs.gpu, self.s.profile.dir.as_deref());
             self.s.procs.media.refresh_formats();
         }
         // Cada video, en la GPU solo si el navegador lo compone debajo de una ventana por GPU (la
         // de incognito, en su propio proceso de GPU).
-        let shown: Vec<(rsm_protocol::PageId, rsm_protocol::PlayerId)> = self
+        let mut shown: Vec<(rsm_protocol::PageId, rsm_protocol::PlayerId)> = self
             .windows
             .iter()
             .filter(|w| w.gpu.is_some())
             .filter_map(|w| w.tab().page)
             .flat_map(|page| self.s.procs.videos(page).iter().map(move |v| (page, v.player)))
             .collect();
+        // La ventana flotante lo compone como las demas; sin GPU, necesita los fotogramas.
+        if let Some(f) = &self.floating {
+            let video = (f.video.page, f.video.player);
+            shown.retain(|x| *x != video);
+            if f.has_gpu() {
+                shown.push(video);
+            }
+        }
         self.s.procs.media.reconcile(|page, player| shown.contains(&(page, player)));
     }
 
@@ -698,7 +750,7 @@ impl App {
         }
         if self.last_save.elapsed() > Duration::from_secs(5) {
             self.last_save = Instant::now();
-            self.save(false);
+            self.save();
         }
         if self.last_mem.elapsed() > Duration::from_secs(5) {
             self.last_mem = Instant::now();
@@ -717,6 +769,7 @@ impl App {
         if let Some(mut r) = self.test.take() {
             let done = r.step(self, el);
             if done {
+                self.script_failed = r.exhausted();
                 self.exiting = true;
             } else {
                 self.test = Some(r);
@@ -724,7 +777,7 @@ impl App {
         }
     }
 
-    pub fn save(&mut self, force_session: bool) {
+    pub fn save(&mut self) {
         self.s.profile.save();
         self.s.procs.idb.flush();
         self.s.procs.cache.flush();
@@ -732,10 +785,12 @@ impl App {
         if let Some(items) = self.s.normal.storage.take_dirty() {
             self.s.profile.save_storage(items);
         }
-        if self.session_dirty || force_session {
-            self.session_dirty = false;
+        // La sesion es la de las ventanas normales. Sin ninguna abierta no se toca: queda la de la
+        // ultima que hubo, aunque sigan las de incognito (como Chrome). Se compara con la
+        // guardada y asi entra todo lo que cambie (pestana activa, orden, tamano...).
+        if self.windows.iter().any(|w| !w.incognito) {
             let sess = self.session();
-            if !sess.is_empty() || force_session {
+            if sess != self.s.profile.session {
                 self.s.profile.save_session(sess);
             }
         }
@@ -745,21 +800,20 @@ impl App {
         self.windows
             .iter()
             .filter(|w| !w.incognito)
-            .map(|w| {
+            .filter_map(|w| {
                 let size = w.win.outer_rect();
-                SessionWindow {
-                    tabs: w.tabs.iter().filter_map(|t| t.url().map(|u| SessionTab { url: u.as_str().into(), title: t.title(), pinned: t.pinned })).collect(),
-                    active: w.active as u32,
-                    bounds: (size.x, size.y),
-                    size: (size.width, size.height),
-                    maximized: w.maximized,
-                }
+                let kept =
+                    w.tabs.iter().enumerate().filter_map(|(i, t)| Some((i, SessionTab { url: t.url()?.as_str().into(), title: t.title(), pinned: t.pinned })));
+                let (at, tabs): (Vec<usize>, Vec<SessionTab>) = kept.unzip();
+                // Sin pestanas (se cerro la ultima) la ventana no vuelve.
+                let active = at.iter().position(|&i| i >= w.active).unwrap_or(at.len().checked_sub(1)?) as u32;
+                Some(SessionWindow { tabs, active, bounds: (size.x, size.y), size: (size.width, size.height), maximized: w.maximized })
             })
             .collect()
     }
 
     fn shutdown(&mut self) {
-        self.save(true);
+        self.save();
         self.s.procs.cache.flush_wait();
         let _ = self.s.normal.client.flush();
         // Lo que quede a medias no sobrevive a la sesion: se cancela y se borra el temporal.
@@ -781,7 +835,10 @@ impl App {
 
     fn create_window(&mut self, el: &EventLoop, incognito: bool) -> Option<usize> {
         if incognito && self.s.incog.is_none() {
-            self.s.incog = Some(net_context(&self.s.profile, true, self.s.user_agent.as_deref(), self.s.client_hints.as_ref()));
+            let incog = net_context(&self.s.profile, true, self.s.user_agent.as_deref(), self.s.client_hints.as_ref());
+            incog.client.cookies().inherit_site_rules(self.s.normal.client.cookies());
+            crate::host::storage_access::apply_third_party(&self.s.profile.settings.permissions, incog.client.cookies(), true);
+            self.s.incog = Some(incog);
         }
         let dark = self.s.dark();
         let (dw, dh) = self.s.window_size.unwrap_or((1200, 800));
@@ -834,8 +891,20 @@ impl App {
             let t = self.new_tab(w, i, i == 0);
             self.go(w, t, u);
         }
-        self.session_dirty = true;
         Some(w)
+    }
+
+    /// La ventana normal nueva que pide el usuario. Sin ninguna abierta (quedan de incognito) y con
+    /// «continuar donde lo dejaste», vuelve la ultima sesion, como Chrome.
+    fn new_window(&mut self, el: &EventLoop) {
+        let none = self.windows.iter().all(|w| w.incognito);
+        if none && self.s.profile.settings.startup == profile::STARTUP_CONTINUE && !self.s.profile.session.is_empty() {
+            for sw in &self.s.profile.session.clone() {
+                self.restore_window(el, sw);
+            }
+        } else {
+            self.open_window(el, false, Vec::new());
+        }
     }
 
     fn restore_window(&mut self, el: &EventLoop, sw: &SessionWindow) {
@@ -879,7 +948,7 @@ impl App {
         }
         if !self.windows[w].incognito && self.windows.iter().filter(|x| !x.incognito).count() == 1 {
             // Ultima ventana normal: se guarda su sesion.
-            self.save(true);
+            self.save();
         }
         let win = self.windows.remove(w);
         for t in &win.tabs {
@@ -903,11 +972,11 @@ impl App {
             self.waiting.forget(true);
             self.s.closed.retain(|c| !c.incognito);
             self.s.incog_permissions = Default::default();
+            self.s.incog_zoom.clear();
             self.s.auto_downloads[1].clear();
             // Su proceso de GPU tambien: la proxima sesion de incognito empieza con uno nuevo.
             self.s.procs.gpu_incognito.shutdown();
         }
-        self.session_dirty = true;
     }
 
     fn drop_tab_resources(&mut self, t: &Tab) {
@@ -943,7 +1012,6 @@ impl App {
             self.activate_tab(w, at);
         }
         self.windows[w].redraw();
-        self.session_dirty = true;
         at
     }
 
@@ -952,10 +1020,12 @@ impl App {
         if i >= win.tabs.len() {
             return;
         }
-        for (j, t) in win.tabs.iter().enumerate() {
+        for (j, t) in win.tabs.iter_mut().enumerate() {
             if j != i
                 && let Some(p) = t.page
             {
+                // Al volver no se ensena lo anterior: la entrada ya es para lo nuevo.
+                t.held = None;
                 self.s.procs.set_visible(p, false);
             }
         }
@@ -1013,7 +1083,6 @@ impl App {
         let next = if i < win.active { win.active - 1 } else { win.active };
         let next = next.min(win.tabs.len() - 1);
         self.activate_tab(w, next);
-        self.session_dirty = true;
     }
 
     fn discard_one(&mut self) {
@@ -1102,7 +1171,6 @@ impl App {
             win.win.set_title(&title);
         }
         win.redraw();
-        self.session_dirty = true;
     }
 
     pub fn navigate(&mut self, w: usize, t: usize, url: Url, tr: Transition, req: Option<Request>) {
@@ -1230,7 +1298,6 @@ impl App {
                 tab.index = Some(j);
                 tab.loading = tab.nav.is_some();
                 self.windows[w].redraw();
-                self.session_dirty = true;
                 return;
             }
         }
@@ -1249,7 +1316,7 @@ impl App {
         None
     }
 
-    fn find_page(&self, page: rsm_protocol::PageId) -> Option<(usize, usize)> {
+    pub(crate) fn find_page(&self, page: rsm_protocol::PageId) -> Option<(usize, usize)> {
         for (wi, w) in self.windows.iter().enumerate() {
             if let Some(ti) = w.tabs.iter().position(|t| t.page == Some(page)) {
                 return Some((wi, ti));
@@ -1391,7 +1458,7 @@ impl App {
             SiteKey::for_document(&head.url, &head.headers, incog)
         };
         let host = head.url.host_str().unwrap_or("").to_string();
-        let zoom = self.s.profile.settings.zoom_for(&host);
+        let zoom = self.s.zoom_for(incog, &host);
         let win = &mut self.windows[w];
         let bm = self.s.profile.settings.show_bookmarks_bar;
         win.compute_layout(bm, self.s.profile.settings.show_home_button, self.s.has_downloads(incog));
@@ -1454,6 +1521,9 @@ impl App {
         let tb = &mut win.tabs[t];
         // Con otra pagina, lo ultimo de la anterior sigue a la vista hasta su primer fotograma.
         tb.held = held.filter(|_| old != Some(page)).map(|i| (i, Instant::now()));
+        if tb.held.is_some() {
+            self.s.procs.hold_input(page);
+        }
         tb.page = Some(page);
         tb.audible = false;
         if tb.muted {
@@ -1494,7 +1564,6 @@ impl App {
             win.win.set_title(&win.tabs[t].window_title());
         }
         win.redraw();
-        self.session_dirty = true;
         self.prune_bfcache();
     }
 
@@ -1526,6 +1595,9 @@ impl App {
             | PageEvent::Audible { page, .. }
             | PageEvent::FullscreenEnded { page }
             | PageEvent::FullscreenRequest { page, .. }
+            | PageEvent::PointerLockEnded { page, .. }
+            | PageEvent::PointerLockRequest { page, .. }
+            | PageEvent::PictureInPictureRequest { page }
             | PageEvent::VideoFrame { page }
             | PageEvent::GlFrame { page }
             | PageEvent::Frozen { page, .. }
@@ -1535,6 +1607,10 @@ impl App {
             | PageEvent::PasskeyRequest { page, .. }
             | PageEvent::Gone { page, .. } => *page,
         };
+        // El video de la ventana flotante puede ser de un marco o de una pestana oculta.
+        if let PageEvent::VideoFrame { page } = e {
+            self.pip_frame(page);
+        }
         if let PageEvent::Frozen { ok, .. } = e {
             return self.on_frozen(page, ok);
         }
@@ -1548,6 +1624,12 @@ impl App {
             }
             if let PageEvent::FullscreenRequest { .. } = e {
                 self.s.procs.fullscreen_reply(page, false);
+            }
+            if let PageEvent::PointerLockRequest { .. } = e {
+                self.s.procs.pointer_lock_reply(page, rsm_protocol::PointerLockResult::NotFocused);
+            }
+            if let PageEvent::PictureInPictureRequest { .. } = e {
+                self.s.procs.picture_in_picture_reply(None);
             }
             if let PageEvent::PasskeyRequest { token, .. } = e {
                 self.s.procs.passkey_reply(token, None);
@@ -1600,6 +1682,7 @@ impl App {
                     );
                 }
             }
+            PageEvent::PictureInPictureRequest { .. } => self.pip_request(el, w),
             PageEvent::GlFrame { .. } => {
                 // La imagen nueva ya esta en el proceso de GPU: basta presentar de nuevo.
                 let win = &mut self.windows[w];
@@ -1624,7 +1707,6 @@ impl App {
                     win.win.set_title(&win.tabs[t].window_title());
                 }
                 win.damage_strip();
-                self.session_dirty = true;
             }
             PageEvent::Favicon { image, .. } => {
                 if let Some(en) = self.windows[w].tabs[t].entry_mut() {
@@ -1638,6 +1720,8 @@ impl App {
             }
             PageEvent::FullscreenRequest { page, origin } => self.fullscreen_request(w, t, page, origin),
             PageEvent::FullscreenEnded { page } => self.fullscreen_ended(w, page),
+            PageEvent::PointerLockRequest { page, origin, unadjusted } => self.pointer_request(w, t, page, origin, unadjusted),
+            PageEvent::PointerLockEnded { page, by_page } => self.pointer_ended(w, page, by_page),
             PageEvent::Cursor { cursor, .. } => {
                 self.windows[w].tabs[t].cursor = cursor;
                 if active && self.windows[w].hover == Some(window::Hit::Content) {
@@ -1661,13 +1745,13 @@ impl App {
             PageEvent::Dialog { dialog, kind, message, default_text, origin, embedded, .. } => {
                 self.page_dialog(w, t, page, dialog, kind, &message, &default_text, (origin, embedded))
             }
-            PageEvent::ContextMenu { info, .. } => {
+            PageEvent::ContextMenu { frame, info, .. } => {
                 if !active {
                     return;
                 }
                 let tb = &self.windows[w].tabs[t];
                 let (engine, _) = self.s.profile.settings.engine();
-                let items = cmd::page_menu(&info, tb.can_back(), tb.can_forward(), &engine, incog);
+                let items = cmd::page_menu(&info, frame, tb.can_back(), tb.can_forward(), &engine, incog);
                 let win = &mut self.windows[w];
                 let c = win.layout.content;
                 let (x, y) = (c.x + info.x as f32 / win.scale, c.y + info.y as f32 / win.scale);
@@ -1728,6 +1812,9 @@ impl App {
             PageEvent::Frozen { .. } => {}
             PageEvent::BeforeUnload { ask, frame, .. } => self.on_before_unload(el, w, t, ask, frame),
             PageEvent::Unresponsive { hung, .. } => {
+                if hung {
+                    HANGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
                 self.windows[w].tabs[t].hung = hung;
                 self.windows[w].redraw();
             }
@@ -1773,9 +1860,7 @@ impl App {
                 self.navigate_internal(w, t, Internal::NewTab, Transition::Typed);
                 self.windows[w].focus_omnibox(Some(String::new()));
             }
-            Cmd::NewWindow => {
-                self.open_window(el, false, Vec::new());
-            }
+            Cmd::NewWindow => self.new_window(el),
             Cmd::NewIncognito => {
                 self.open_window(el, true, Vec::new());
             }
@@ -1930,9 +2015,15 @@ impl App {
                 if let Some(p) = page {
                     self.s.procs.set_zoom(p, nz);
                 }
-                if !incog && !host.is_empty() {
-                    self.s.profile.settings.set_zoom(&host, nz);
-                    self.s.profile.dirty_settings = true;
+                if !host.is_empty() {
+                    if incog {
+                        self.s.incog_zoom.insert(host.clone(), nz);
+                    } else {
+                        self.s.profile.settings.set_zoom(&host, nz);
+                        self.s.profile.dirty_settings = true;
+                        // Lo cambiado fuera de incognito vale tambien dentro.
+                        self.s.incog_zoom.remove(&host);
+                    }
                 }
                 // Mismo servidor en otras pestanas. Lo de incognito no pasa a las normales.
                 for win in self.windows.iter_mut().filter(|o| !incog || o.incognito) {
@@ -1949,6 +2040,8 @@ impl App {
             }
             Cmd::Fullscreen => self.toggle_fullscreen(w),
             Cmd::ExitPageFullscreen => self.leave_page_fullscreen(w),
+            Cmd::ReleasePointer => self.release_pointer(w),
+            Cmd::EscapePointer => self.escape_pointer(w),
             // Pasa antes por `leave_first`, que pregunta a las pestanas.
             Cmd::Exit => self.quit_now(),
             Cmd::CloseWindow => {
@@ -1962,6 +2055,7 @@ impl App {
                     self.s.procs.edit(p, e, None);
                 }
             }
+            Cmd::MediaMenu(frame, action) => self.s.procs.media_menu(frame, action),
             Cmd::Paste => {
                 if let Some(p) = page {
                     let contents = self.s.page_clipboard.read(true);
@@ -1980,6 +2074,8 @@ impl App {
                         let tb = self.windows[w].tab_mut();
                         tb.input_seq = tb.input_seq.wrapping_add(1);
                     }
+                    // Que atienda solo se vigila en la ventana que esta en primer plano.
+                    self.s.procs.set_window_focused(p, self.windows[w].focused);
                     self.s.procs.input(p, ev);
                 }
             }
@@ -1998,7 +2094,6 @@ impl App {
                         win.active = at.min(win.tabs.len() - 1);
                     }
                     win.redraw();
-                    self.session_dirty = true;
                 }
             }
             Cmd::DuplicateTab(i) => {
@@ -2056,6 +2151,13 @@ impl App {
             Cmd::WaitHung => {
                 self.windows[w].tab_mut().hung = false;
                 self.windows[w].redraw();
+                if let Some(p) = page {
+                    let mut evs = Vec::new();
+                    self.s.procs.keep_waiting(p, &mut evs);
+                    for e in evs {
+                        self.on_page_event(el, e);
+                    }
+                }
             }
             Cmd::Page(a) => self.page_action(el, w, a),
             Cmd::RemoveHistory(u) => {
@@ -2108,6 +2210,14 @@ impl App {
                     self.reload(w, active, false);
                 }
             }
+            Cmd::SiteCookieRule(allow) => {
+                let url = self.windows[w].tab().url().filter(|u| matches!(u.scheme(), "http" | "https"));
+                if let Some(host) = url.and_then(|u| u.host_str().and_then(rsm_net::cookies::rule_host)) {
+                    // La que ya tiene se quita al pulsarla otra vez.
+                    let own = self.s.ctx(incog).client.cookies().site_rules().into_iter().find(|r| r.0 == host).map(|r| r.1);
+                    self.set_site_rule(incog, &host, (own != Some(allow)).then_some(allow));
+                }
+            }
             Cmd::Autofill(i) => self.autofill_pick(el, w, i),
             Cmd::PasswordBubble(a) => self.password_bubble(w, a),
             Cmd::OpenPopup => {
@@ -2130,7 +2240,6 @@ impl App {
             win.active = to;
         }
         win.redraw();
-        self.session_dirty = true;
     }
 
     fn setting(&mut self, c: SettingChange) {
@@ -2157,6 +2266,14 @@ impl App {
                 self.s.procs.gpu.set_enabled(v);
             }
             SettingChange::Language(v) => crate::locale::set_ui_language(&mut st.permissions, v),
+            SettingChange::ThirdPartyCookies(v) => {
+                use crate::host::storage_access as sa;
+                sa::set_third_party_setting(&mut st.permissions, v);
+                sa::apply_third_party(&st.permissions, self.s.normal.client.cookies(), false);
+                if let Some(incog) = &self.s.incog {
+                    sa::apply_third_party(&st.permissions, incog.client.cookies(), true);
+                }
+            }
         }
         self.s.profile.dirty_settings = true;
         if theme {
@@ -2252,6 +2369,10 @@ impl App {
                 let jar = self.s.ctx(incog).client.cookies();
                 if let Some(site) = key.strip_prefix(sa::EXCEPTION_PREFIX).and_then(sa::parse_site) {
                     jar.allow_third_party(&site, false);
+                } else if let Some(host) = key.strip_prefix(sa::RULE_PREFIX) {
+                    jar.set_site_rule(host, None);
+                    // Las paginas congeladas guardan copias de cookies y almacenamiento.
+                    self.evict_all_bfcache();
                 } else if let Some((e, t)) =
                     key.strip_prefix(sa::ACCESS_PREFIX).and_then(|k| k.split_once(' ')).and_then(|(e, t)| Some((sa::parse_site(e)?, sa::parse_site(t)?)))
                 {
@@ -2264,7 +2385,28 @@ impl App {
                 }
             }
             PageAction::Pw(a) => self.password_action(w, a),
+            PageAction::AddSiteRule(allow) => {
+                if let Some(host) = rsm_net::cookies::rule_host(&self.windows[w].page_ui.site.text) {
+                    self.windows[w].page_ui.site = Default::default();
+                    self.set_site_rule(incog, &host, Some(allow));
+                }
+            }
             PageAction::FocusOmnibox | PageAction::FocusSearch | PageAction::ToggleAdvanced | PageAction::ClearRange(_) | PageAction::ClearFlag(_) => {}
+        }
+    }
+
+    /// Pone o quita la regla de cookies y datos de `host` en el perfil de la ventana. La del
+    /// normal se guarda y la hereda incognito; la de incognito solo vive en su sesion.
+    fn set_site_rule(&mut self, incognito: bool, host: &str, rule: Option<bool>) {
+        self.s.ctx(incognito).client.cookies().set_site_rule(host, rule);
+        if !incognito {
+            crate::host::storage_access::remember_rule(&mut self.s.profile.settings.permissions, host, rule);
+            self.s.profile.dirty_settings = true;
+        }
+        // Las paginas congeladas guardan copias de cookies y almacenamiento.
+        self.evict_all_bfcache();
+        for win in &mut self.windows {
+            win.redraw();
         }
     }
 
@@ -2310,6 +2452,7 @@ impl App {
             // acceso al almacenamiento. No guardan fechas: se borran enteros.
             ctx.client.cookies().clear_third_party_exceptions();
             ctx.client.cookies().clear_storage_access();
+            ctx.client.cookies().clear_site_rules();
             if !incognito {
                 // La preferencia de JavaScript es un ajuste, no un dato de navegacion.
                 crate::host::scripts::ScriptPolicy::reset_site_settings(&mut self.s.profile.settings.permissions);
@@ -2327,7 +2470,7 @@ impl App {
             }
         }
         let _ = ctx.client.flush();
-        self.save(false);
+        self.save();
     }
 }
 

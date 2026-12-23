@@ -33,18 +33,46 @@ pub(crate) struct Geometry {
     kids: Vec<u32>,
     /// Primer fragmento de cada caja.
     of_box: Vec<u32>,
+    /// Si es parcial, lo que se miro de cada caja: [`SKIPPED`], [`ON_PATH`] o [`WHOLE`].
+    within: Vec<u8>,
 }
 
+/// Caja en cuyos fragmentos no se entra.
+const SKIPPED: u8 = 0;
+/// Caja que contiene a una de las buscadas, o que lo es.
+const ON_PATH: u8 = 1;
+/// Caja de la que se quiere todo lo de dentro.
+const WHOLE: u8 = 2;
+
 impl Geometry {
-    fn build(l: &Layout) -> Self {
-        let mut g = Self { placed: Vec::new(), kids: Vec::new(), of_box: vec![NONE; l.tree.boxes.len()] };
+    /// Coloca el arbol de fragmentos. Con `targets`, solo lo que lleva a los fragmentos de esas
+    /// cajas: se entra en los fragmentos de ellas y de las cajas que las contienen, y lo demas
+    /// (que no puede contenerlos) se salta. De las que ademas estan en `whole` se coloca todo lo
+    /// que tienen dentro.
+    pub(crate) fn build(l: &Layout, targets: Option<&[u32]>, whole: &[u32]) -> Self {
+        let mut within = Vec::new();
+        if let Some(targets) = targets {
+            within = vec![SKIPPED; l.tree.boxes.len()];
+            let mut up: Vec<u32> = targets.to_vec();
+            while let Some(b) = up.pop() {
+                if b != NONE && std::mem::replace(&mut within[b as usize], ON_PATH) == SKIPPED {
+                    let x = l.tree.b(b);
+                    up.extend([x.parent, x.host]);
+                }
+            }
+            for &b in whole {
+                within[b as usize] = WHOLE;
+            }
+        }
+        let mut g = Self { placed: Vec::new(), kids: Vec::new(), of_box: vec![NONE; l.tree.boxes.len()], within };
         if l.root == NONE {
             return g;
         }
         let mut last: Vec<u32> = vec![NONE; l.tree.boxes.len()];
-        // (fragmento, padre, x, y, hueco en `kids`)
-        let mut stack = vec![(l.root, NONE, 0.0, 0.0, usize::MAX)];
-        while let Some((frag, parent, x, y, slot)) = stack.pop() {
+        let whole = |g: &Self, frag: u32| g.within.get(l.store.get(frag).bx as usize) == Some(&WHOLE);
+        // (fragmento, padre, x, y, hueco en `kids`, si se quiere todo lo de dentro)
+        let mut stack = vec![(l.root, NONE, 0.0, 0.0, usize::MAX, whole(&g, l.root))];
+        while let Some((frag, parent, x, y, slot, inside)) = stack.pop() {
             let me = g.placed.len() as u32;
             let f = l.store.get(frag);
             let kids = g.kids.len();
@@ -62,7 +90,15 @@ impl Geometry {
             }
             g.kids.resize(kids + f.kids.len(), NONE);
             let each = f.kids.iter().enumerate().rev();
-            stack.extend(each.map(|(i, k)| (k.frag, me, k.x, k.y, kids + i)));
+            if g.within.is_empty() {
+                stack.extend(each.map(|(i, k)| (k.frag, me, k.x, k.y, kids + i, false)));
+            } else {
+                for (i, k) in each {
+                    if inside || g.within[l.store.get(k.frag).bx as usize] != SKIPPED {
+                        stack.push((k.frag, me, k.x, k.y, kids + i, inside || whole(&g, k.frag)));
+                    }
+                }
+            }
         }
         // El ultimo descendiente esta en el subarbol del ultimo hijo.
         for i in (1..g.placed.len()).rev() {
@@ -70,6 +106,11 @@ impl Geometry {
             g.placed[p].end = g.placed[p].end.max(end);
         }
         g
+    }
+
+    /// Tiene todos los fragmentos de esas cajas y sus antecesores.
+    fn covers(&self, targets: &[u32]) -> bool {
+        targets.iter().all(|&b| self.within.get(b as usize).is_some_and(|&w| w != SKIPPED))
     }
 
     pub fn fragments(&self, b: u32) -> impl Iterator<Item = u32> {
@@ -126,8 +167,20 @@ pub struct Hit {
 }
 
 impl Layout {
+    /// La geometria entera.
     pub(crate) fn geo(&self) -> &Geometry {
-        self.geometry.get_or_init(|| Geometry::build(self))
+        self.geometry.get_or_init(|| Geometry::build(self, None, &[]))
+    }
+
+    /// La geometria con la que responder a una consulta sobre esas cajas. La primera tras un
+    /// cambio solo coloca lo que lleva a ellas: recorrer el documento entero en cada una costaba
+    /// mas que el resto de la pasada. Si despues se pregunta por otras, se coloca todo.
+    pub(crate) fn geo_for(&self, targets: &[u32]) -> &Geometry {
+        if let Some(g) = self.geometry.get() {
+            return g;
+        }
+        let first = self.partial.get_or_init(|| Geometry::build(self, Some(targets), &[]));
+        if first.covers(targets) { first } else { self.geo() }
     }
 
     pub(crate) fn frag(&self, placed: u32) -> &Frag {
@@ -153,15 +206,18 @@ impl Layout {
         b.node.and_then(|n| self.scroll.get(&n)).copied().unwrap_or((0.0, 0.0))
     }
 
+    pub(crate) fn frag_in(&self, g: &Geometry, placed: u32) -> &Frag {
+        self.store.get(g.placed[placed as usize].frag)
+    }
+
     /// Posicion de un fragmento respecto a su padre, con desplazamientos y `sticky`.
-    pub(crate) fn offset(&self, i: u32) -> (f32, f32) {
-        let g = self.geo();
+    pub(crate) fn offset(&self, g: &Geometry, i: u32) -> (f32, f32) {
         let p = g.placed[i as usize];
         if p.parent == NONE {
             return (p.x, p.y);
         }
         let f = self.store.get(p.frag);
-        let s = self.sticky(i);
+        let s = self.sticky(g, i);
         let (mut x, mut y) = (p.x + s.0, p.y + s.1);
         if f.flags & frag_flag::FIXED == 0 {
             let d = self.scroll_of(self.store.get(g.placed[p.parent as usize].frag));
@@ -171,8 +227,7 @@ impl Layout {
     }
 
     /// Transformacion de las coordenadas de un fragmento a las del viewport.
-    pub(crate) fn to_viewport(&self, placed: u32) -> Affine {
-        let g = self.geo();
+    pub(crate) fn to_viewport(&self, g: &Geometry, placed: u32) -> Affine {
         let mut m = Affine::IDENTITY;
         let mut i = placed;
         while i != NONE {
@@ -184,7 +239,7 @@ impl Layout {
                     m = transform_of(st, Rect::new(0.0, 0.0, f.w, f.h)).then_outer(m);
                 }
             }
-            let (dx, dy) = self.offset(i);
+            let (dx, dy) = self.offset(g, i);
             m = Affine::translate(dx, dy).then_outer(m);
             i = p.parent;
         }
@@ -192,8 +247,8 @@ impl Layout {
     }
 
     /// Desplazamiento de una caja `position: sticky` con el scroll actual.
-    fn sticky(&self, placed: u32) -> (f32, f32) {
-        let Some((s, at, _)) = self.sticky_rule(placed) else {
+    fn sticky(&self, g: &Geometry, placed: u32) -> (f32, f32) {
+        let Some((s, at, _)) = self.sticky_rule(g, placed) else {
             return (0.0, 0.0);
         };
         (s.x.at(at.0), s.y.at(at.1))
@@ -201,8 +256,7 @@ impl Layout {
 
     /// Como sigue al scroll una caja `position: sticky`: su regla, el desplazamiento actual
     /// del contenedor y si ese contenedor es el documento.
-    pub(crate) fn sticky_rule(&self, placed: u32) -> Option<(Sticky, (f32, f32), bool)> {
-        let g = self.geo();
+    pub(crate) fn sticky_rule(&self, g: &Geometry, placed: u32) -> Option<(Sticky, (f32, f32), bool)> {
         let p = g.placed[placed as usize];
         let f = self.store.get(p.frag);
         let b = self.tree.b(f.bx);
@@ -259,12 +313,11 @@ impl Layout {
         dx
     }
 
-    /// Rectangulos de una caja en linea o de texto: (fragmento, rectangulo local).
-    fn line_rects(&self, b: u32) -> Vec<(u32, Rect)> {
-        let g = self.geo();
+    /// Cajas de linea que reparten una caja en linea o de texto.
+    fn line_hosts(&self, b: u32) -> (u32, Vec<u32>) {
         let host = self.tree.b(b).host;
         if host == NONE {
-            return Vec::new();
+            return (NONE, Vec::new());
         }
         let h = self.tree.b(host);
         // Con bloques dentro de una caja en linea, sus trozos estan en varias anonimas.
@@ -276,9 +329,14 @@ impl Layout {
         } else {
             vec![host]
         };
+        (host, hosts)
+    }
+
+    /// Rectangulos de una caja en linea o de texto: (fragmento, rectangulo local).
+    fn line_rects(&self, g: &Geometry, b: u32, host: u32, hosts: &[u32]) -> Vec<(u32, Rect)> {
         let many = hosts[..] != [host];
         let mut out = Vec::new();
-        for h in hosts {
+        for &h in hosts {
             let x = self.tree.b(h);
             if many && (x.part != Part::Anonymous || !x.is(IFC)) {
                 // Bloque dentro de la caja en linea.
@@ -290,16 +348,16 @@ impl Layout {
                     for i in g.fragments(h) {
                         // Cuenta como una linea de todo el ancho del contenedor.
                         let p = g.placed[i as usize];
-                        let c = self.frag(p.parent).content_box();
+                        let c = self.frag_in(g, p.parent).content_box();
                         let x = c.x + self.inline_shift(h, c.w) - p.x;
                         let own = relative_offset(&self.tree.b(h).style, c.w, None).1;
-                        out.push((i, Rect::new(x, -own, c.w, self.frag(i).h)));
+                        out.push((i, Rect::new(x, -own, c.w, self.frag_in(g, i).h)));
                     }
                 }
                 continue;
             }
             for i in g.fragments(h) {
-                let Some(l) = &self.frag(i).lines else {
+                let Some(l) = &self.frag_in(g, i).lines else {
                     continue;
                 };
                 let own = l.items.iter().filter(|k| k.bx == b && !matches!(k.kind, ItemKind::Extra { .. } | ItemKind::Atomic { .. }));
@@ -309,25 +367,30 @@ impl Layout {
         out
     }
 
-    /// Rectangulos de un nodo con su fragmento, antes de transformar.
-    fn local_rects(&self, node: NodeId) -> Vec<(u32, Rect)> {
-        let Some(b) = self.tree.box_of(node) else {
-            return Vec::new();
-        };
+    /// Rectangulos de un nodo con su fragmento, antes de transformar, y la geometria en la que se
+    /// numeran.
+    fn local_rects(&self, node: NodeId) -> Option<(&Geometry, Vec<(u32, Rect)>)> {
+        let b = self.tree.box_of(node)?;
         if matches!(self.tree.b(b).kind, Kind::Inline | Kind::Text | Kind::Br | Kind::Wbr) && !self.tree.b(b).is(FLOAT | OOF) {
-            return self.line_rects(b);
+            let (host, hosts) = self.line_hosts(b);
+            let mut targets = hosts.clone();
+            targets.push(b);
+            let g = self.geo_for(&targets);
+            return Some((g, self.line_rects(g, b, host, &hosts)));
         }
+        let g = self.geo_for(&[b]);
         let own = |i: u32| {
-            let f = self.frag(i);
+            let f = self.frag_in(g, i);
             (i, Rect::new(0.0, 0.0, f.w, f.h))
         };
-        self.geo().fragments(b).map(own).collect()
+        Some((g, g.fragments(b).map(own).collect()))
     }
 
     /// `getClientRects()`: un rectangulo por fragmento, en coordenadas del viewport. Tambien
     /// sirve para nodos de texto.
     pub fn client_rects(&self, node: NodeId) -> Vec<Rect> {
-        self.local_rects(node).into_iter().map(|(i, r)| self.to_viewport(i).bounds(r)).collect()
+        let Some((g, rects)) = self.local_rects(node) else { return Vec::new() };
+        rects.into_iter().map(|(i, r)| self.to_viewport(g, i).bounds(r)).collect()
     }
 
     /// El nodo genero una caja.
@@ -338,8 +401,9 @@ impl Layout {
     /// Transformacion de las coordenadas de la caja de borde de un nodo a las del viewport, como
     /// [a, b, c, d, e, f].
     pub fn client_transform(&self, node: NodeId) -> Option<[f32; 6]> {
-        let (i, r) = *self.local_rects(node).first()?;
-        let m = Affine::translate(r.x, r.y).then_outer(self.to_viewport(i));
+        let (g, rects) = self.local_rects(node)?;
+        let (i, r) = *rects.first()?;
+        let m = Affine::translate(r.x, r.y).then_outer(self.to_viewport(g, i));
         Some([m.a, m.b, m.c, m.d, m.e, m.f])
     }
 
@@ -353,8 +417,7 @@ impl Layout {
     // --- offset*, client*, scroll* ---
 
     /// Posicion en el documento sin transformaciones ni desplazamientos.
-    fn page_position(&self, i: u32, r: Rect) -> (f32, f32) {
-        let g = self.geo();
+    fn page_position(&self, g: &Geometry, i: u32, r: Rect) -> (f32, f32) {
         let (mut x, mut y) = (r.x, r.y);
         let mut i = i;
         while i != NONE {
@@ -383,21 +446,22 @@ impl Layout {
 
     /// `offsetLeft`, `offsetTop`, `offsetWidth` y `offsetHeight`, sin redondear.
     pub fn offset_rect(&self, doc: &Document, node: NodeId) -> Option<Rect> {
-        let rects = self.local_rects(node);
+        let (g, rects) = self.local_rects(node)?;
         let (first, r) = *rects.first()?;
         let all = rects.iter().map(|(i, r)| {
-            let (x, y) = self.page_position(*i, *r);
+            let (x, y) = self.page_position(g, *i, *r);
             Rect::new(x, y, r.w, r.h)
         });
         let all = all.reduce(Rect::union)?;
-        let (mut x, mut y) = self.page_position(first, r);
+        let (mut x, mut y) = self.page_position(g, first, r);
         let parent = self.offset_parent(doc, node);
         if let Some(p) = parent
             && !doc.element(p).is_some_and(|e| e.is_html("body"))
-            && let Some((i, r)) = self.local_rects(p).first()
+            && let Some((g, rects)) = self.local_rects(p)
+            && let Some((i, r)) = rects.first()
         {
-            let o = self.page_position(*i, *r);
-            let border = self.frag(*i).border;
+            let o = self.page_position(g, *i, *r);
+            let border = self.frag_in(g, *i).border;
             (x, y) = (x - o.0 - border.l, y - o.1 - border.t);
         }
         Some(Rect::new(x, y, all.w, all.h))
@@ -409,8 +473,9 @@ impl Layout {
         if self.tree.b(b).kind == Kind::Inline {
             return None;
         }
-        let i = self.geo().fragments(b).next()?;
-        Some(self.frag(i))
+        let g = self.geo_for(&[b]);
+        let i = g.fragments(b).next()?;
+        Some(self.frag_in(g, i))
     }
 
     fn is_root(&self, node: NodeId) -> bool {
@@ -486,15 +551,15 @@ impl Layout {
 
     /// A que sigue un elemento cuando se desplaza el documento; `None` si se mueve con el.
     pub fn anchor_of(&self, node: NodeId) -> Option<Anchor> {
-        let g = self.geo();
-        let mut i = self.local_rects(node).first()?.0;
+        let (g, rects) = self.local_rects(node)?;
+        let mut i = rects.first()?.0;
         while i != NONE {
             let p = g.placed[i as usize];
             if p.parent != NONE {
                 if self.store.get(p.frag).flags & frag_flag::FIXED != 0 {
                     return Some(Anchor::Fixed);
                 }
-                if let Some((rule, _, true)) = self.sticky_rule(i) {
+                if let Some((rule, _, true)) = self.sticky_rule(g, i) {
                     return Some(Anchor::Sticky(rule));
                 }
             }
@@ -510,7 +575,7 @@ impl Layout {
         let fix = |v: f32| if v.is_finite() { v } else { 0.0 };
         let at = (fix(left).clamp(m.min_left, m.max_left), fix(top).clamp(0.0, m.max_top));
         if self.is_root(node) {
-            self.root_scroll = at;
+            self.put_scroll(node, at);
         } else {
             let scrolls = self.block_frag(node).map(|f| {
                 let b = self.tree.b(f.bx);
@@ -523,14 +588,35 @@ impl Layout {
                 }
                 return (0.0, 0.0);
             }
-            if at == (0.0, 0.0) {
-                self.scroll.remove(&node);
-            } else {
-                self.scroll.insert(node, at);
-            }
+            self.put_scroll(node, at);
         }
         self.painted.take();
         at
+    }
+
+    /// Guarda un desplazamiento que ya esta en su rango, de la raiz o de un contenedor.
+    pub(crate) fn put_scroll(&mut self, node: NodeId, at: (f32, f32)) {
+        if self.is_root(node) {
+            self.root_scroll = at;
+        } else if at == (0.0, 0.0) {
+            self.scroll.remove(&node);
+        } else {
+            self.scroll.insert(node, at);
+        }
+        self.painted.take();
+    }
+
+    /// Como [`Layout::scroll_metrics`], con una geometria ya construida que tiene la caja.
+    pub(crate) fn scroll_metrics_in(&self, g: &Geometry, node: NodeId) -> ScrollMetrics {
+        if self.is_root(node) {
+            return self.scroll_metrics(node);
+        }
+        let Some(i) = self.tree.box_of(node).and_then(|b| g.fragments(b).next()) else {
+            return ScrollMetrics::default();
+        };
+        let f = self.frag_in(g, i);
+        let at = self.scroll.get(&node).copied().unwrap_or_default();
+        self.scroll_metrics_of(f, at, crate::engine::rtl(&self.tree.b(f.bx).style))
     }
 
     /// Devuelve a su rango los desplazamientos tras un cambio de tamano del contenido.
@@ -541,9 +627,28 @@ impl Layout {
             let s = self.root_scroll;
             self.root_scroll = (s.0.clamp(0.0, m.max_left), s.1.clamp(0.0, m.max_top));
         }
-        let all: Vec<(NodeId, (f32, f32))> = self.scroll.iter().map(|(n, s)| (*n, *s)).collect();
-        for (n, s) in all {
-            self.set_scroll(n, s.0, s.1);
+        if !self.scroll.is_empty() {
+            // Una geometria de usar y tirar, solo con lo que lleva a las cajas desplazadas: la de
+            // las consultas queda para quien pregunte despues.
+            let boxes: Vec<u32> = self.scroll.keys().filter_map(|&n| self.tree.box_of(n)).collect();
+            let g = Geometry::build(self, Some(&boxes), &[]);
+            let now: Vec<(NodeId, (f32, f32))> = self.scroll.iter().map(|(n, s)| (*n, *s)).collect();
+            for (n, (x, y)) in now {
+                // Sin caja que medir conserva el que tenia.
+                let frag = self.tree.box_of(n).filter(|&b| self.tree.b(b).kind != Kind::Inline).and_then(|b| g.fragments(b).next());
+                let Some(f) = frag.map(|i| self.frag_in(&g, i)) else {
+                    continue;
+                };
+                let b = self.tree.b(f.bx);
+                let at = (is_scroller(&b.style) && !b.is(OVERFLOW_TO_VIEWPORT)).then(|| {
+                    let m = self.scroll_metrics_of(f, (x, y), crate::engine::rtl(&b.style));
+                    (x.clamp(m.min_left, m.max_left), y.clamp(0.0, m.max_top))
+                });
+                match at.filter(|&at| at != (0.0, 0.0)) {
+                    Some(at) => _ = self.scroll.insert(n, at),
+                    None => _ = self.scroll.remove(&n),
+                }
+            }
         }
         self.resnap();
     }

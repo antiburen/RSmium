@@ -263,10 +263,15 @@ pub(crate) fn insert(cx: &Cx, rt: &mut Runtime, node: NodeId, parent: NodeId, ch
     if nodes.is_empty() {
         return Ok(());
     }
+    // El arbol del que salen los hijos de un fragmento: despues de sacarlos ya no se sabe.
+    let frag_root = is_frag.then(|| cx.tree_root(node));
     if is_frag {
         // Los hijos salen del fragmento (registro de mutacion en el fragmento).
         crate::mutation::queue_child_list(cx, rt, node, &[], &nodes, None, None)?;
         for &n in &nodes {
+            // Como cualquier otro quitado, para los rangos y los iteradores; cada vez es el primero.
+            crate::range::on_remove(cx, n, node, 0);
+            (crate::areas::areas().traversal_on_remove)(cx, rt, n)?;
             cx.doc_mut().detach(n);
         }
     }
@@ -276,7 +281,7 @@ pub(crate) fn insert(cx: &Cx, rt: &mut Runtime, node: NodeId, parent: NodeId, ch
     };
     crate::range::on_insert(cx, parent, child, nodes.len() as u32);
     for &n in &nodes {
-        let old_root = cx.tree_root(n);
+        let old_root = frag_root.unwrap_or_else(|| cx.tree_root(n));
         if cx.doc_mut().insert_before(parent, n, child).is_err() {
             continue;
         }
@@ -289,6 +294,48 @@ pub(crate) fn insert(cx: &Cx, rt: &mut Runtime, node: NodeId, parent: NodeId, ch
     crate::insertion::after_insert(cx, rt, parent, &nodes)?;
     crate::shadow::after_mutation(cx, rt);
     Ok(())
+}
+
+/// Copia los nodos de un documento analizado aparte como hijos de `into`, sin pasos de
+/// insercion ni registros de mutacion: es para documentos que no se pintan ni cargan nada.
+pub fn copy_children(cx: &Cx, src: &Document, into: NodeId) {
+    let mut d = cx.doc_mut();
+    let mut templates = Vec::new();
+    let mut stack = vec![(src.root(), into)];
+    while let Some((s, t)) = stack.pop() {
+        let kids: Vec<NodeId> = src.children(s).collect();
+        for k in kids {
+            let mut data = src.get(k).map(|x| x.data.clone()).unwrap_or(NodeData::DocumentFragment);
+            let tc = if let NodeData::Element(e) = &mut data { e.template_contents.take() } else { None };
+            let c = d.create(data);
+            let _ = d.append(t, c);
+            // Las raices de sombra declarativas (`parseHTMLUnsafe`, `document.write`).
+            if let Some(from) = src.shadow_root(k)
+                && let Some(i) = src.shadow_info(from)
+            {
+                let mut info = rsm_dom::ShadowRoot::new(c, i.mode);
+                (info.delegates_focus, info.manual, info.clonable, info.serializable, info.declarative) =
+                    (i.delegates_focus, i.manual, i.clonable, i.serializable, i.declarative);
+                if let Some(to) = d.attach_shadow(c, info) {
+                    stack.push((from, to));
+                }
+            }
+            if let Some(content) = tc {
+                let f = d.create(NodeData::DocumentFragment);
+                if let Some(e) = d.element_mut(c) {
+                    e.template_contents = Some(f);
+                }
+                templates.push((f, c));
+                stack.push((content, f));
+            }
+            stack.push((k, c));
+        }
+    }
+    drop(d);
+    let mut s = cx.s.borrow_mut();
+    for (f, t) in templates {
+        s.template_of.insert(f, t);
+    }
 }
 
 /// "append".
@@ -313,7 +360,8 @@ pub(crate) fn remove(cx: &Cx, rt: &mut Runtime, node: NodeId, suppress: bool) ->
     let was_connected = is_connected(&cx.doc(), node);
     cx.doc_mut().detach(node);
     if was_connected {
-        crate::fullscreen::after_remove(cx);
+        (crate::areas::areas().fullscreen_after_remove)(cx);
+        crate::pointerlock::after_remove(cx);
     }
     {
         let main_root = cx.doc().root();
@@ -590,6 +638,13 @@ pub(crate) fn char_data(doc: &Document, n: NodeId) -> Option<String> {
 }
 
 /// `textContent` (setter) y equivalentes: reemplaza los hijos por un texto.
+/// Quita todos los hijos del documento (los pasos de `document.open()`).
+#[doc(hidden)] // para rsm-webapi-frames
+pub fn clear_document(cx: &Cx, rt: &mut Runtime) -> Res<()> {
+    let root = cx.doc().root();
+    replace_all(cx, rt, None, root)
+}
+
 pub(crate) fn string_replace_all(cx: &Cx, rt: &mut Runtime, parent: NodeId, text: &str) -> Res<()> {
     let node = if text.is_empty() {
         None

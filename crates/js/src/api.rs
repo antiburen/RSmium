@@ -97,6 +97,7 @@ pub struct ClassBuilder {
     name: String,
     parent: Option<ClassId>,
     ctor: Option<HostFn>,
+    ctor_length: u32,
     methods: Vec<(String, u32, HostFn, bool)>,
     accessors: Vec<(String, Option<HostFn>, Option<HostFn>)>,
     named_get: Option<NamedGet>,
@@ -131,6 +132,11 @@ impl ClassBuilder {
     /// Funcion que atiende `new Clase(...)`. Sin ella, construir lanza TypeError.
     pub fn constructor(mut self, f: impl Fn(&mut Runtime, &CallInfo) -> HostResult + 'static) -> Self {
         self.ctor = Some(Rc::new(f));
+        self
+    }
+    /// El `length` del constructor: los argumentos que exige.
+    pub fn constructor_length(mut self, length: u32) -> Self {
+        self.ctor_length = length;
         self
     }
     /// Metodo de instancia (en el prototipo). Es enumerable, como en WebIDL.
@@ -276,7 +282,7 @@ pub struct Rooted {
 impl Rooted {
     /// Valor protegido. `rt` debe ser el runtime que creo la raiz.
     pub fn get(&self, rt: &Runtime) -> Value {
-        rt.roots.get(self.idx as usize).map_or(Value::UNDEFINED, |r| r.0)
+        rt.roots.get(self.idx as usize).map_or(Value::UNDEFINED, |r| r.value)
     }
 }
 impl Drop for Rooted {
@@ -453,7 +459,7 @@ impl Drop for Runtime {
     fn drop(&mut self) {
         let classes = &mut self.classes;
         for (i, o) in self.heap.objs.items.iter().enumerate() {
-            if let Kind::Host(class, data, _) = o.kind
+            if let Kind::Host(class, data, ..) = o.kind
                 && self.heap.objs.is_live(i as u32)
                 && let Some(f) = classes
                     .get_mut((class & CLASS_INDEX_MASK) as usize)
@@ -516,8 +522,8 @@ impl Runtime {
         let free: Vec<u32> = std::mem::take(&mut *self.free_roots.borrow_mut());
         for i in free {
             if let Some(r) = self.roots.get_mut(i as usize) {
-                r.1 = 0;
-                r.0 = Value::UNDEFINED;
+                r.used = false;
+                r.value = Value::UNDEFINED;
                 self.spare_roots.push(i);
             }
         }
@@ -707,9 +713,10 @@ impl Runtime {
     }
     /// Retira `realm` (como el documento de un marco que se quita): su codigo sigue funcionando
     /// mientras algo de fuera alcance alguno de sus objetos, y cuando nada lo alcanza el
-    /// recolector lo suelta entero. Las raices ([`Runtime::root`]) a objetos suyos y sus clases
-    /// del anfitrion no lo mantienen vivo: si se suelta, esos valores dejan de ser validos y
-    /// llamar a una funcion suya que siguiera a mano lanza TypeError. Devuelve si existia.
+    /// recolector lo suelta entero. Las raices creadas con el activo ([`Runtime::root`]) y sus
+    /// clases del anfitrion no lo mantienen vivo; las creadas con otro realm activo si, aunque
+    /// apunten a un objeto suyo. Si se suelta, sus raices dejan de ser validas y el anfitrion se
+    /// entera con [`Runtime::take_released_realms`]. Devuelve si existia.
     pub fn remove_realm(&mut self, realm: RealmId) -> bool {
         if !self.realm_is_alive(realm) || !self.realm_current_gen(realm) {
             return false;
@@ -718,6 +725,11 @@ impl Runtime {
             self.detached.push(realm.0);
         }
         true
+    }
+    /// Los realms retirados que el recolector ha soltado desde la llamada anterior, para que el
+    /// anfitrion suelte lo que guarde de ellos.
+    pub fn take_released_realms(&mut self) -> Vec<RealmId> {
+        std::mem::take(&mut self.released)
     }
     /// El realm existe y no se ha pedido retirarlo.
     pub fn realm_is_alive(&self, realm: RealmId) -> bool {
@@ -790,7 +802,7 @@ impl Runtime {
             crate::runtime::RealmSlot::Gone => None,
         }
     }
-    fn realm_id(&self, r: u16) -> RealmId {
+    pub(crate) fn realm_id(&self, r: u16) -> RealmId {
         RealmId(r, self.realm_gens.get(r as usize).copied().unwrap_or(0))
     }
     /// El identificador es del realm que ocupa ahora su hueco.
@@ -944,6 +956,25 @@ impl Runtime {
         self.keep(value);
         let k = self.api_key(name);
         let r = self.set_v(obj, k, value, true);
+        self.leave(r)
+    }
+    /// Lo que usaria `obj[name]` sin llamar a nada, propio o heredado: el valor de un dato o el
+    /// `get` de un accesor, y su `set`. Para que el anfitrion tome las funciones de fabrica.
+    pub fn lookup_functions(&mut self, obj: Value, name: &str) -> Result<(Value, Value), JsError> {
+        self.enter();
+        self.keep(obj);
+        let k = self.api_key(name);
+        let r = (|| {
+            let mut next = obj;
+            for _ in 0..64 {
+                let Some(o) = next.as_obj() else { break };
+                if let Some(d) = self.get_own(o, k)? {
+                    return Ok(if d.is_accessor() { (d.get, d.set) } else { (d.value, Value::UNDEFINED) });
+                }
+                next = self.get_proto(o)?;
+            }
+            Ok((Value::UNDEFINED, Value::UNDEFINED))
+        })();
         self.leave(r)
     }
     /// Define una propiedad de datos propia. `enumerable` controla si aparece en `for-in`.
@@ -1402,17 +1433,29 @@ impl Runtime {
         self.call(f, this, args)
     }
 
+    // ---- limites ----
+    /// Cambia el limite del monton (como [`Limits::heap_bytes`]): un agente lo sube segun cuantos
+    /// documentos comparten su runtime. Si se baja por debajo de lo usado, la siguiente reserva
+    /// recolecta y, si no basta, falla con `RangeError`.
+    pub fn set_heap_limit(&mut self, bytes: usize) {
+        self.limits.heap_bytes = bytes;
+        self.heap.base_limit = bytes;
+        self.heap.limit = bytes;
+        self.pressure_floor = 0;
+    }
+
     // ---- raices ----
     /// Protege `v` frente al GC hasta que se suelte la raiz devuelta.
     pub fn root(&mut self, v: Value) -> Rooted {
         self.drain_roots();
+        let root = crate::runtime::Root { value: v, owner: self.heap.realm, used: true };
         let idx = match self.spare_roots.pop() {
             Some(i) => {
-                self.roots[i as usize] = (v, 1);
+                self.roots[i as usize] = root;
                 i
             }
             None => {
-                self.roots.push((v, 1));
+                self.roots.push(root);
                 self.roots.len() as u32 - 1
             }
         };
@@ -1495,9 +1538,12 @@ impl Runtime {
         let name = b.name.clone();
         let ctor_fn: HostFn = match b.ctor {
             Some(f) => f,
-            None => Rc::new(|rt: &mut Runtime, _: &CallInfo| Err(rt.type_err("Illegal constructor"))),
+            None => {
+                let refused = format!("Failed to construct '{name}': Illegal constructor");
+                Rc::new(move |rt: &mut Runtime, call: &CallInfo| Err(rt.type_err(if call.new_target.is_some() { &refused } else { "Illegal constructor" })))
+            }
         };
-        let ctor = self.host_fn_object(&name, 0, ctor_fn, true);
+        let ctor = self.host_fn_object(&name, b.ctor_length, ctor_fn, true);
         self.heap.add_prop(ctor, atom::PROTOTYPE, 0, Value::obj(proto));
         self.def(proto, atom::CONSTRUCTOR, Value::obj(ctor), A_WC);
         self.tag(proto, &name);
@@ -1607,7 +1653,7 @@ impl Runtime {
     /// Clase y dato opaco de un objeto del anfitrion.
     pub fn host_data(&self, v: Value) -> Option<(ClassId, u64)> {
         match self.heap.obj(v.as_obj()?).kind {
-            Kind::Host(c, d, _) if self.class_ref(c).is_some() => Some((ClassId(c), d)),
+            Kind::Host(c, d, ..) if self.class_ref(c).is_some() => Some((ClassId(c), d)),
             _ => None,
         }
     }
@@ -1650,6 +1696,8 @@ impl Runtime {
         }
         let ob = self.heap.obj_mut(o);
         ob.kind = Kind::Host(class.0, data, extra);
+        // El enlace no pasa: retendria el realm de origen.
+        ob.len = 0;
         ob.realm = realm.0;
         true
     }
@@ -1657,7 +1705,7 @@ impl Runtime {
     pub fn set_host_data(&mut self, v: Value, data: u64) -> bool {
         let Some(o) = v.as_obj() else { return false };
         match &mut self.heap.obj_mut(o).kind {
-            Kind::Host(_, d, _) => {
+            Kind::Host(_, d, ..) => {
                 *d = data;
                 true
             }

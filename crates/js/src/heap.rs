@@ -411,7 +411,8 @@ pub(crate) struct Object {
     pub proto: ProtoRef,
     pub slots: Vec<Value>,
     pub kind: Kind,
-    /// Longitud de los arrays.
+    /// Longitud de los arrays. En los objetos del anfitrion, que no la usan, su enlace fuerte a
+    /// otro objeto (`Runtime::set_host_link`): el indice mas uno, o 0.
     pub len: u32,
     pub flags: u8,
     /// Realm en el que se creo; el de una funcion es el que se activa al llamarla.
@@ -822,7 +823,7 @@ pub(crate) struct MapData {
     hashes: Vec<u32>,
     /// Posicion en `entries` o FREE; su longitud es potencia de dos.
     table: Vec<u32>,
-    /// Huecos de `table` ocupados, tambien por entradas ya borradas.
+    /// Huecos de `table` ocupados: los de las entradas vivas.
     used: usize,
     pub live: u32,
     /// Iteradores activos, para reajustarlos al compactar.
@@ -884,8 +885,34 @@ impl MapData {
         self.live += 1;
     }
     pub fn remove(&mut self, i: usize) {
+        self.unlink(i as u32, self.hashes[i]);
         self.entries[i] = (Value::EMPTY, Value::UNDEFINED);
         self.live -= 1;
+    }
+    /// Quita de `table` la entrada `e`, adelantando las que iban detras en la misma cadena. Si su
+    /// hueco se quedara, borrar y volver a poner una clave alargaria la cadena cada vez.
+    fn unlink(&mut self, e: u32, hash: u32) {
+        let mask = self.table.len() - 1;
+        let mut hole = hash as usize & mask;
+        while self.table[hole] != e {
+            hole = (hole + 1) & mask;
+        }
+        let mut i = hole;
+        loop {
+            i = (i + 1) & mask;
+            let next = self.table[i];
+            if next == FREE {
+                break;
+            }
+            // Solo puede ocupar el hueco quien lo tenga entre su sitio y donde esta.
+            let home = self.hashes[next as usize] as usize & mask;
+            if i.wrapping_sub(home) & mask >= i.wrapping_sub(hole) & mask {
+                self.table[hole] = next;
+                hole = i;
+            }
+        }
+        self.table[hole] = FREE;
+        self.used -= 1;
     }
     /// Retira las entradas borradas; devuelve la posicion nueva de cada una antigua.
     pub fn compact(&mut self) -> Vec<u32> {
@@ -1117,7 +1144,8 @@ pub(crate) enum Kind {
     /// Recursos de `using` y de `DisposableStack`.
     Disposer(Box<crate::stdlib::disposable::Disposer>),
     /// clase, dato opaco y bytes que el anfitrion guarda fuera del heap por este objeto (cuentan
-    /// en el heap y en su limite; cabe en el hueco de la variante, sin coste por objeto).
+    /// en el heap y en su limite; cabe en el hueco de la variante, sin coste por objeto). Su
+    /// enlace a otro objeto va en `Object::len`.
     Host(u32, u64, u32),
     /// Espacio de nombres de un modulo.
     Namespace(Box<NamespaceData>),
@@ -1421,7 +1449,13 @@ impl Marks<'_> {
             self.value(v);
         }
         match &ob.kind {
-            Kind::Plain | Kind::Native(..) | Kind::Error | Kind::RawJson | Kind::Date(_) | Kind::Buffer(_) | Kind::Host(..) | Kind::HostFn(_) => {}
+            Kind::Plain | Kind::Native(..) | Kind::Error | Kind::RawJson | Kind::Date(_) | Kind::Buffer(_) | Kind::HostFn(_) => {}
+            // El enlace que le puso su anfitrion (`Runtime::set_host_link`).
+            Kind::Host(..) => {
+                if let Some(o) = ob.len.checked_sub(1) {
+                    self.value(Value::obj(ObjId(o)));
+                }
+            }
             // Las colecciones debiles se resuelven al final del marcado.
             Kind::WeakMap(_) | Kind::WeakSet(_) | Kind::WeakRef(_) => {}
             // Del registro solo se alcanzan la limpieza y los valores; objetivos y testigos no.
@@ -2843,7 +2877,7 @@ impl Heap {
             // Lo mismo que cuenta una completa.
             freed += obj_bytes(o);
             match &o.kind {
-                Kind::Host(class, data, _) => finalize.push((*class, *data)),
+                Kind::Host(class, data, ..) => finalize.push((*class, *data)),
                 Kind::HostFn(f) => finalize.push((u32::MAX, *f as u64)),
                 Kind::Iter(it) => {
                     if let Some(t) = it.target.as_obj() {
@@ -2999,7 +3033,7 @@ impl Heap {
                 }
             }
             match o.kind {
-                Kind::Host(class, data, _) => finalize.push((class, data)),
+                Kind::Host(class, data, ..) => finalize.push((class, data)),
                 Kind::HostFn(i) => finalize.push((u32::MAX, i as u64)),
                 _ => {}
             }

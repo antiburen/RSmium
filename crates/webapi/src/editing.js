@@ -2,23 +2,37 @@
 // sobre los campos de texto y los `contenteditable`. El portapapeles y los eventos de confianza
 // van por `editing.rs` (`N`). Lo que no esta aqui se declara como no admitido (ver
 // docs/estado/webapi.md). Se carga la primera vez que un documento usa una de esas funciones.
-(function (N) {
+//
+// Corre en un realm propio, que la pagina no alcanza: sus `Array`, `String`, `Object`, iteradores
+// y literales son los de fabrica. Del DOM solo usa las funciones de `W` (`originals.rs`), y no lee
+// ni escribe propiedades de los objetos de la pagina por su nombre.
+(function (N, W) {
   'use strict';
-  const g = globalThis, O = Object, apply = Reflect.apply, gopd = O.getOwnPropertyDescriptor;
-  // Metodos y lecturas del DOM, fijados al cargar.
-  const M = (C, name) => { const f = g[C].prototype[name]; return (o, ...a) => apply(f, o, a); };
-  const own = (o, name) => { while (o !== null && gopd(o, name) === undefined) o = O.getPrototypeOf(o); return gopd(o, name); };
-  const G = (C, name) => { const f = own(g[C].prototype, name).get; return o => apply(f, o, []); };
-  const doc = g.document;
+  const O = Object, apply = Reflect.apply;
+  const M = (C, name) => { const f = W[C + '.' + name]; return (o, ...a) => apply(f, o, a); };
+  const G = (C, name) => { const f = W[C + '.' + name]; return o => apply(f, o, []); };
+  const doc = W.document;
   const getSelection = M('Document', 'getSelection');
   const createElement = M('Document', 'createElement'), createText = M('Document', 'createTextNode'), createRange = M('Document', 'createRange');
   const isConnected = G('Node', 'isConnected'), nodeType = G('Node', 'nodeType'), parentNode = G('Node', 'parentNode'), firstChild = G('Node', 'firstChild'), lastChild = G('Node', 'lastChild');
   const nextSibling = G('Node', 'nextSibling'), previousSibling = G('Node', 'previousSibling'), childNodes = G('Node', 'childNodes');
+  const listLength = G('NodeList', 'length');
   const insertBefore = M('Node', 'insertBefore'), appendChild = M('Node', 'appendChild'), removeChild = M('Node', 'removeChild');
   const cloneNode = M('Node', 'cloneNode'), contains = M('Node', 'contains');
   const localName = G('Element', 'localName'), getAttr = M('Element', 'getAttribute'), setAttr = M('Element', 'setAttribute'), removeAttr = M('Element', 'removeAttribute');
-  const isEditable = G('HTMLElement', 'isContentEditable'), styleOf = G('HTMLElement', 'style');
-  const computedStyle = g.getComputedStyle, computed = el => apply(computedStyle, g, [el]);
+  const isEditable = G('HTMLElement', 'isContentEditable'), inlineStyle = G('HTMLElement', 'style');
+  // Una declaracion de estilo, sin sus propiedades por nombre (la pagina las puede redefinir).
+  const getProperty = M('CSSStyleDeclaration', 'getPropertyValue'), setProperty = M('CSSStyleDeclaration', 'setProperty');
+  class Css {
+    constructor(style) { this.style = style; }
+  }
+  for (const name of ['backgroundColor', 'color', 'fontFamily', 'fontSize', 'fontStyle', 'fontWeight', 'textAlign', 'textDecorationLine', 'verticalAlign', 'whiteSpace']) {
+    let css = '';
+    for (const c of name) css += c >= 'A' && c <= 'Z' ? '-' + c.toLowerCase() : c;
+    O.defineProperty(Css.prototype, name, { get() { return getProperty(this.style, css); }, set(value) { setProperty(this.style, css, value); } });
+  }
+  const styleOf = el => new Css(inlineStyle(el));
+  const computedStyle = W.getComputedStyle, computed = el => new Css(apply(computedStyle, W.window, [el]));
   const textData = G('CharacterData', 'data'), insertData = M('CharacterData', 'insertData'), deleteData = M('CharacterData', 'deleteData'), splitText = M('Text', 'splitText');
   const rangeCount = G('Selection', 'rangeCount'), removeAllRanges = M('Selection', 'removeAllRanges');
   const setBaseAndExtent = M('Selection', 'setBaseAndExtent'), selectionText = M('Selection', 'toString');
@@ -27,9 +41,9 @@
   const startC = G('Range', 'startContainer'), startO = G('Range', 'startOffset'), endC = G('Range', 'endContainer'), endO = G('Range', 'endOffset');
   const collapsed = G('Range', 'collapsed'), commonAncestor = G('Range', 'commonAncestorContainer'), deleteContents = M('Range', 'deleteContents');
   const extractContents = M('Range', 'extractContents'), setStart = M('Range', 'setStart'), setEnd = M('Range', 'setEnd'), intersects = M('Range', 'intersectsNode');
-  const templateContent = G('HTMLTemplateElement', 'content'), setHTML = own(g.Element.prototype, 'innerHTML').set;
+  const templateContent = G('HTMLTemplateElement', 'content'), setHTML = W['Element.innerHTML='];
   const cloneContents = M('Range', 'cloneContents'), replaceData = M('CharacterData', 'replaceData'), attributeNames = M('Element', 'getAttributeNames');
-  const setData = own(g.CharacterData.prototype, 'data').set, StaticRange = g.StaticRange, Observer = g.MutationObserver;
+  const setData = W['CharacterData.data='], StaticRange = W.StaticRange, Observer = W.MutationObserver;
   const observe = M('MutationObserver', 'observe'), takeRecords = M('MutationObserver', 'takeRecords'), disconnect = M('MutationObserver', 'disconnect');
   const record_ = name => G('MutationRecord', name), rType = record_('type'), rTarget = record_('target'), rAdded = record_('addedNodes');
   const rRemoved = record_('removedNodes'), rNext = record_('nextSibling'), rName = record_('attributeName'), rOld = record_('oldValue');
@@ -64,9 +78,12 @@
   const isText = n => n !== null && nodeType(n) === 3;
   const nameOf = n => (isElement(n) ? localName(n) : '');
   const isBlock = n => BLOCK[nameOf(n)] === 1;
-  const list = n => { const c = childNodes(n), out = []; for (let i = 0; i < c.length; i++) out[out.length] = c[i]; return out; };
+  const count = n => listLength(childNodes(n));
+  const childAt = (n, i) => (i >= 0 && i < count(n) ? childNodes(n)[i] : undefined);
+  const nodes = l => { const out = [], size = listLength(l); for (let i = 0; i < size; i++) out[i] = l[i]; return out; };
+  const list = n => nodes(childNodes(n));
   const indexOf = n => { let i = 0; for (let x = previousSibling(n); x !== null; x = previousSibling(x)) i++; return i; };
-  const length = n => (isText(n) ? textData(n).length : childNodes(n).length);
+  const length = n => (isText(n) ? textData(n).length : count(n));
   const remove = n => { const p = parentNode(n); if (p !== null) removeChild(p, n); };
   const insertAfter = (n, ref) => insertBefore(parentNode(ref), n, nextSibling(ref));
   const moveChildren = (from, to) => { while (firstChild(from) !== null) appendChild(to, firstChild(from)); };
@@ -214,7 +231,7 @@
     };
     if (collapsed(range)) {
       let at = sn;
-      if (!isText(sn) && childNodes(sn).length > 0) at = childNodes(sn)[so < childNodes(sn).length ? so : so - 1];
+      if (!isText(sn) && count(sn) > 0) at = childAt(sn, so < count(sn) ? so : so - 1);
       points[0] = at;
     } else {
       walk(host);
@@ -239,7 +256,7 @@
       if (offset > 0) return false;
       x = previousSibling(node);
     } else if (offset > 0) {
-      x = childNodes(node)[offset - 1];
+      x = childAt(node, offset - 1);
     }
     for (;;) {
       for (; x !== null; x = previousSibling(x)) {
@@ -257,10 +274,10 @@
     deleteContents(range);
     let node = startC(range), offset = startO(range);
     // Los movimientos cambian el numero de hijos: el punto se recuerda por el nodo que le sigue.
-    const next = !isText(node) && offset < childNodes(node).length ? childNodes(node)[offset] : null;
+    const next = !isText(node) && offset < count(node) ? childAt(node, offset) : null;
     if (a !== b && a !== null && b !== null && contains(host, a) && contains(host, b) && !contains(a, b) && !contains(b, a)) {
       // De un bloque sin nada no se arrastra el `<br>` que le daba altura.
-      if (childNodes(b).length === 1 && nameOf(firstChild(b)) === 'br') remove(firstChild(b));
+      if (count(b) === 1 && nameOf(firstChild(b)) === 'br') remove(firstChild(b));
       moveChildren(b, a);
       remove(b);
     } else if (a === null && b !== null && contains(host, b) && !isBlank(b) && nothingBefore(node, offset, host)) {
@@ -269,7 +286,7 @@
       node = b;
       offset = 0;
     } else if (a === null && b !== null && contains(host, b)) {
-      if (childNodes(b).length === 1 && nameOf(firstChild(b)) === 'br') remove(firstChild(b));
+      if (count(b) === 1 && nameOf(firstChild(b)) === 'br') remove(firstChild(b));
       if (node === b) { node = parentNode(b); offset = indexOf(b); }
       unwrap(b);
     } else if (b === null && a !== null && contains(host, a)) {
@@ -291,7 +308,7 @@
       parent = parentNode(node);
       ref = offset === 0 ? node : offset >= textData(node).length ? nextSibling(node) : splitText(node, offset);
     } else {
-      ref = offset < childNodes(node).length ? childNodes(node)[offset] : null;
+      ref = offset < count(node) ? childAt(node, offset) : null;
     }
     for (const n of nodes) insertBefore(parent, n, ref);
     if (nodes.length > 0) caretAfter(nodes[nodes.length - 1]);
@@ -300,7 +317,7 @@
     const range = current();
     let node = startC(range), offset = startO(range);
     if (!isText(node)) {
-      const kids = childNodes(node);
+      const kids = list(node);
       const before = offset > 0 ? kids[offset - 1] : null, at = offset < kids.length ? kids[offset] : null;
       if (before !== null && isText(before)) { node = before; offset = textData(before).length; }
       else if (at !== null && isText(at)) { node = at; offset = 0; }
@@ -354,7 +371,7 @@
     if (block === null) {
       if (lineEmpty(host, host, true)) {
         let ref = node;
-        if (node === host) ref = offset < childNodes(host).length ? childNodes(host)[offset] : null;
+        if (node === host) ref = offset < count(host) ? childAt(host, offset) : null;
         else while (parentNode(ref) !== host) ref = parentNode(ref);
         const first = make(separator);
         appendChild(first, make('br'));
@@ -371,7 +388,7 @@
       // Texto suelto en el editable: lo que sigue al cursor pasa a un bloque nuevo.
       const el = make(separator);
       if (node === host) {
-        const at = offset < childNodes(host).length ? childNodes(host)[offset] : null;
+        const at = offset < count(host) ? childAt(host, offset) : null;
         const moved = [];
         for (let x = at; x !== null && !isBlock(x); x = nextSibling(x)) moved[moved.length] = x;
         insertBefore(host, el, at);
@@ -392,7 +409,7 @@
       select(el, 0);
       return;
     }
-    setEnd(r, block, childNodes(block).length);
+    setEnd(r, block, count(block));
     const tail = extractContents(r);
     const name = localName(block);
     const next = /^h[1-6]$/.test(name) && isBlank(tail) ? make(separator) : cloneNode(block, false);
@@ -435,8 +452,8 @@
       }
     }
     let other;
-    if (!isText(node) && (back ? offset > 0 : offset < childNodes(node).length)) {
-      other = childNodes(node)[back ? offset - 1 : offset];
+    if (!isText(node) && (back ? offset > 0 : offset < count(node))) {
+      other = childAt(node, back ? offset - 1 : offset);
       while (!ATOMIC[nameOf(other)] && (back ? lastChild(other) : firstChild(other)) !== null) other = back ? lastChild(other) : firstChild(other);
     } else {
       other = step(node, host, back);
@@ -448,10 +465,10 @@
       // En el borde de un bloque se juntan los dos.
       const first = back ? there : here, second = back ? here : there;
       if (first !== null && second !== null) {
-        const end = childNodes(first).length;
+        const end = count(first);
         const br = lastChild(first);
         if (br !== null && nameOf(br) === 'br') remove(br);
-        const at = Math.min(end, childNodes(first).length);
+        const at = Math.min(end, count(first));
         moveChildren(second, first);
         remove(second);
         select(first, at);
@@ -506,7 +523,7 @@
   };
   // El ancestro de `n` por debajo de `host` que cumple `test`.
   const above = (n, host, test) => {
-    for (let el = parentNode(n); el !== null && el !== host; el = parentNode(el)) if (test(el)) return el;
+    for (let el = parentNode(n); el !== null && el !== host && isElement(el); el = parentNode(el)) if (test(el)) return el;
     return null;
   };
   const strip = (texts, host, test) => {
@@ -674,8 +691,8 @@
       let at = startC(range);
       const o = startO(range);
       // Un cursor entre dos bloques no esta en ningun parrafo.
-      if (!isText(at) && o > 0 && o < childNodes(at).length && isBlock(childNodes(at)[o - 1]) && isBlock(childNodes(at)[o])) return [];
-      if (!isText(at) && childNodes(at).length > 0) at = childNodes(at)[o < childNodes(at).length ? o : o - 1];
+      if (!isText(at) && o > 0 && o < count(at) && isBlock(childAt(at, o - 1)) && isBlock(childAt(at, o))) return [];
+      if (!isText(at) && count(at) > 0) at = childAt(at, o < count(at) ? o : o - 1);
       points[0] = at;
     } else {
       walk(host);
@@ -845,7 +862,7 @@
     const { host, range } = c;
     if (command === 'selectall') {
       const root = host !== null ? host : doc.body !== null ? doc.body : doc.documentElement;
-      select(root, 0, root, childNodes(root).length);
+      select(root, 0, root, count(root));
       return true;
     }
     if (command === 'unselect') { removeAllRanges(selection()); return true; }
@@ -978,7 +995,7 @@
     if (r === null || c.host === null) return null;
     let n = startC(r);
     if (!collapsed(r) && isText(n) && startO(r) >= textData(n).length) n = step(n, c.host, false) || n;
-    else if (!isText(n) && childNodes(n).length > startO(r)) n = childNodes(n)[startO(r)];
+    else if (!isText(n) && count(n) > startO(r)) n = childAt(n, startO(r));
     while (!isText(n) && firstChild(n) !== null) n = firstChild(n);
     return n;
   };
@@ -1041,7 +1058,6 @@
   const snapshot = () => { const r = current(); return r === null ? null : [startC(r), startO(r), endC(r), endO(r)]; };
   const samePoints = (a, b) => a !== null && b !== null && a[0] === b[0] && a[1] === b[1] && a[2] === b[2] && a[3] === b[3];
   const restore = at => { if (at !== null && isConnected(at[0]) && isConnected(at[2])) select(at[0], Math.min(at[1], length(at[0])), at[2], Math.min(at[3], length(at[2]))); };
-  const nodes = l => { const out = []; for (let i = 0; i < l.length; i++) out[out.length] = l[i]; return out; };
   const changesOf = records => {
     const out = [];
     for (let i = 0; i < records.length && i < MAX_CHANGES; i++) {
@@ -1203,7 +1219,7 @@
       const p = parentNode(node);
       insertBefore(p, br, offset === 0 ? node : offset >= textData(node).length ? nextSibling(node) : splitText(node, offset));
     } else {
-      const kids = childNodes(node);
+      const kids = list(node);
       if (offset < kids.length && nameOf(kids[offset]) === 'br') return;
       insertBefore(node, br, offset < kids.length ? kids[offset] : null);
     }
@@ -1220,14 +1236,14 @@
       n = p; o = i;
     }
     if (!isText(n)) {
-      let t = o > 0 ? childNodes(n)[o - 1] : null;
+      let t = o > 0 ? childAt(n, o - 1) : null;
       while (t !== null && isElement(t) && !ATOMIC[nameOf(t)] && !isBlock(t)) t = lastChild(t);
       if (t !== null && isText(t)) { n = t; o = textData(t).length; }
     }
     select(n, o);
     // El editable sin nada se queda con un `<br>`.
-    const only = childNodes(host).length === 1 ? firstChild(host) : null;
-    if (only !== null && nameOf(only) === 'div' && attributeNames(only).length === 0 && childNodes(only).length <= 1 && (firstChild(only) === null || nameOf(firstChild(only)) === 'br')) {
+    const only = count(host) === 1 ? firstChild(host) : null;
+    if (only !== null && nameOf(only) === 'div' && attributeNames(only).length === 0 && count(only) <= 1 && (firstChild(only) === null || nameOf(firstChild(only)) === 'br')) {
       remove(only);
       appendChild(host, make('br'));
       select(host, 0);
@@ -1252,7 +1268,7 @@
   // Lo que solo daba altura a la linea vacia del cursor: un `<br>` o un `\n` al final.
   const fillerAt = r => {
     const n = startC(r), o = startO(r);
-    let next = isText(n) ? (o < textData(n).length ? n : nextSibling(n)) : o < childNodes(n).length ? childNodes(n)[o] : null;
+    let next = isText(n) ? (o < textData(n).length ? n : nextSibling(n)) : o < count(n) ? childAt(n, o) : null;
     while (next !== null && isText(next) && textData(next) === '') next = nextSibling(next);
     if (next === null || nextSibling(next) !== null) return null;
     if (nameOf(next) === 'br') return next;
@@ -1288,7 +1304,7 @@
     insertPlain('\n');
     if (lineEmpty(host, blockHere(host), false)) {
       const r = current(), node = startC(r), offset = startO(r);
-      const ref = isText(node) ? (offset >= textData(node).length ? nextSibling(node) : splitText(node, offset)) : childNodes(node)[offset] || null;
+      const ref = isText(node) ? (offset >= textData(node).length ? nextSibling(node) : splitText(node, offset)) : childAt(node, offset) || null;
       insertBefore(isText(node) ? parentNode(node) : node, createText(doc, '\n'), ref);
       select(node, offset);
     }
@@ -1299,7 +1315,9 @@
     for (const c of list(n)) {
       if (isText(c)) continue;
       if (!isElement(c) || DROPPED[localName(c)]) { remove(c); continue; }
-      for (const a of attributeNames(c)) {
+      const names = attributeNames(c);
+      for (let i = 0; i < names.length; i++) {
+        const a = names[i];
         const value = String(getAttr(c, a)).replace(/[\u0000-\u0020]/g, '').toLowerCase();
         if (a.toLowerCase().indexOf('on') === 0 || /^(javascript|vbscript|data:text\/html)/.test(value) || a === 'srcdoc') removeAttr(c, a);
       }

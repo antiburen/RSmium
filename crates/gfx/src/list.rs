@@ -245,6 +245,9 @@ pub enum Filter {
     Opacity(f32),
     Saturate(f32),
     Sepia(f32),
+    /// Para las mascaras de luminancia: el alfa pasa a ser la luminancia del color, ya
+    /// multiplicada por el alfa que habia.
+    LuminanceToAlpha,
 }
 
 /// Glifo colocado (posicion de su origen en la linea base).

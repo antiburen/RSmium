@@ -186,9 +186,11 @@ pub fn dispatch_trusted(cx: &Cx, rt: &mut Runtime, target: Option<NodeId>, ev: &
                 e.set_num("deltaY", *delta_y);
                 e.set_num("deltaZ", *delta_z);
                 e.set_num("deltaMode", *delta_mode as f64);
-                // Como en Chrome, 120 por cada 100 px y al reves.
-                e.set_num("wheelDeltaX", (*delta_x * -1.2).round());
-                e.set_num("wheelDeltaY", (*delta_y * -1.2).round());
+                // Los de antes: 120 por cada 100 px, al reves y sin decimales (`long`), como Chrome.
+                let (x, y) = ((-delta_x * 120.0 / 100.0).trunc() + 0.0, (-delta_y * 120.0 / 100.0).trunc() + 0.0);
+                e.set_num("wheelDeltaX", x);
+                e.set_num("wheelDeltaY", y);
+                e.set_num("wheelDelta", events::wheel_delta(x, y));
             }
             TrustedEvent::Keyboard { key, code, location, repeat, is_composing, modifiers, key_code, char_code, .. } => {
                 e.set_str("key", Some(key.as_str().into()));

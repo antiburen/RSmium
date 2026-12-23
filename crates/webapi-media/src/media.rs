@@ -172,7 +172,7 @@ pub fn element(c: Cls) -> Cls {
     })
     .getter("textTracks", |cx, rt, call| {
         let n = this_media(cx, rt, call)?;
-        crate::texttracks::text_tracks(cx, rt, n)
+        crate::texttracks::text_tracks_of(cx, rt, n)
     })
     .method("addTextTrack", 1, |cx, rt, call| {
         let n = this_media(cx, rt, call)?;
@@ -248,7 +248,7 @@ pub fn run_video_callbacks(cx: &Cx, rt: &mut Runtime, node: NodeId, now: f64, fr
             ("mediaTime", frame.media_time),
             ("presentedFrames", f64::from(frame.presented)),
         ] {
-            rt.set_property(meta, name, Value::number(value)).map_err(|e| cx.jerr(e))?;
+            rt.define_property(meta, name, Value::number(value), true).map_err(|e| cx.jerr(e))?;
         }
         let f = f.get(rt);
         // Un fallo en uno no deja sin llamar a los demas.
@@ -336,6 +336,7 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
     }
     crate::texttracks::register(cx, rt, reg)?;
     crate::session::register(cx, rt, reg)?;
+    crate::pip::register(cx, rt, reg)?;
     let te = reg.get("HTMLTrackElement");
     constants(rt, te, &[("NONE", 0), ("LOADING", 1), ("LOADED", 2), ("ERROR", 3)])?;
 

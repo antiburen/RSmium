@@ -31,6 +31,10 @@ add_completion_callback(function (tests, status) {
 "#;
 
 fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
+    // Las cifras propias de un archivo se piden por su ruta.
+    if dir.is_file() {
+        out.push(dir.to_path_buf());
+    }
     let Ok(rd) = std::fs::read_dir(dir) else { return };
     let mut entries: Vec<_> = rd.flatten().map(|e| e.path()).collect();
     entries.sort();
@@ -273,6 +277,12 @@ fn run_file(root: &Path, path: &Path) -> (usize, usize, String) {
         for c in shared.console.borrow().iter() {
             eprintln!("  consola: {:?} {}", c.0, c.1);
         }
+    }
+    // No usa testharness.js: su arnes escribe los contadores en la pagina. Sus superadas van como
+    // cifra propia.
+    if rel == "html/dom/reflection-original.html" {
+        let passed = w.eval("document.getElementById('passed').textContent", "wpt").unwrap_or_default();
+        println!("SUITE wpt-webapi {rel} {passed}");
     }
     if r.is_empty() {
         return (0, 0, "sin resultados".into());

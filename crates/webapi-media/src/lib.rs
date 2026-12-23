@@ -18,6 +18,8 @@ pub mod media;
 pub mod mse;
 mod mse_parse;
 #[doc(hidden)]
+pub mod pip;
+#[doc(hidden)]
 pub mod session;
 #[doc(hidden)]
 pub mod texttracks;

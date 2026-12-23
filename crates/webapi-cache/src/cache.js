@@ -1,18 +1,19 @@
 // Cache Storage: `CacheStorage` y `Cache` sobre las primitivas de `cache.rs` (N). Los datos viven
 // en el proceso navegador; aqui estan las comprobaciones del estandar, la lectura de los cuerpos y
 // las promesas. Ver `cache.rs` y `rsm-cache-wire` (limites y codigos de respuesta).
-(function (N) {
+// `W` son las funciones de fabrica (`originals.rs`): se carga cuando la pagina ya ha corrido.
+(function (N, W) {
   'use strict';
-  const g = globalThis, O = Object, dp = O.defineProperty, gopd = O.getOwnPropertyDescriptor, apply = Reflect.apply, ownKeys = Reflect.ownKeys, freeze = O.freeze;
-  const TE = TypeError, DOMEx = g.DOMException, PromiseC = Promise, StringC = String;
-  const thenF = PromiseC.prototype.then;
-  const MapC = Map, mGet = MapC.prototype.get, mSet = MapC.prototype.set, mDel = MapC.prototype.delete, mHas = MapC.prototype.has, mForEach = MapC.prototype.forEach, mClear = MapC.prototype.clear;
-  const WM = WeakMap, wmGet = WeakMap.prototype.get, wmSet = WeakMap.prototype.set;
-  const RequestC = g.Request, FR = g.FinalizationRegistry, frRegister = FR.prototype.register;
-  const urlOf = gopd(RequestC.prototype, 'url').get, indexOfF = StringC.prototype.indexOf, sliceF = StringC.prototype.slice;
-  const iterSym = Symbol.iterator, tagSym = Symbol.toStringTag;
+  const g = globalThis, O = W.Object, dp = (o, k, d) => W['Object.defineProperty'](o, k, W['Object.setPrototypeOf'](d, null)), gopd = W['Object.getOwnPropertyDescriptor'], apply = W['Reflect.apply'], ownKeys = W['Reflect.ownKeys'], freeze = W['Object.freeze'];
+  const TE = W.TypeError, DOMEx = W.DOMException, PromiseC = W.Promise, StringC = W.String;
+  const thenF = W['Promise.then'];
+  const MapC = W.Map, mGet = W['Map.get'], mSet = W['Map.set'], mDel = W['Map.delete'], mHas = W['Map.has'], mForEach = W['Map.forEach'], mClear = W['Map.clear'];
+  const WM = W.WeakMap, wmGet = W['WeakMap.get'], wmSet = W['WeakMap.set'];
+  const RequestC = W.Request, FR = W.FinalizationRegistry, frRegister = W['FinalizationRegistry.register'];
+  const urlOf = W['Request.url'], indexOfF = W['String.indexOf'], sliceF = W['String.slice'];
+  const iterSym = W.Symbol.iterator, tagSym = W.Symbol.toStringTag;
   // Arrays internos sin prototipo: un setter que la pagina ponga en Array.prototype no los toca.
-  const nil = () => O.setPrototypeOf([], null);
+  const nil = () => W['Object.setPrototypeOf']([], null);
   const add = (a, x) => { a[a.length] = x; };
   // Array para la pagina, con sus elementos como propios.
   function pub(a, frozen) {
@@ -21,11 +22,14 @@
     return frozen ? freeze(out) : out;
   }
   const ex = (name, msg) => new DOMEx(msg, name);
-  const then = (p, a, b) => apply(thenF, p, [a, b]);
-  // Escucha una promesa interna (`N.readBody`, `N.fetch`), que la pagina no ve. Con `constructor`
-  // propio no se consulta nada de la pagina al escuchar, y se cumple con una caja sin prototipo
-  // (`{ v }`): ningun `then` de la pagina puede cambiar lo que se guarda.
-  const inner = (p, a, b) => { dp(p, 'constructor', { __proto__: null, value: undefined }); then(p, x => a(x.v), b); };
+  // Las promesas internas (nunca salen a la pagina) llevan `then` y `constructor` propios: ni al
+  // escucharlas ni al cumplir otra con ellas se consulta nada que la pagina pueda cambiar.
+  const NONE = { __proto__: null, value: undefined }, THEN = { __proto__: null, value: thenF };
+  const sealed = p => { dp(p, 'constructor', NONE); dp(p, 'then', THEN); return p; };
+  const then = (p, a, b) => sealed(apply(thenF, sealed(p), [a, b]));
+  // Escucha una promesa interna (`N.readBody`, `N.fetch`), que la pagina no ve y que se cumple con
+  // una caja sin prototipo (`{ v }`): ningun `then` de la pagina puede cambiar lo que se guarda.
+  const inner = (p, a, b) => { then(p, x => a(x.v), b); };
   // Promesa con el resultado de `f` (o rechazada con lo que lance).
   const run = f => new PromiseC(res => { res(f()); });
 
@@ -42,7 +46,7 @@
   const KEY = {};
   const D = new WM();
   const own = (o, kind) => { const x = o !== null && typeof o === 'object' ? apply(wmGet, D, [o]) : undefined; if (x === undefined || x.kind !== kind) throw new TE('Illegal invocation'); return x; };
-  const bind = (o, x) => { apply(wmSet, D, [o, x]); return x; };
+  const bind = (o, x) => { W['Object.setPrototypeOf'](x, null); apply(wmSet, D, [o, x]); return x; };
   const illegal = t => { if (t !== KEY) throw new TE('Illegal constructor'); };
   function need(n, got, where, iface) { if (got < n) throw new TE(`Failed to execute '${where}' on '${iface}': ${n} argument${n > 1 ? 's' : ''} required, but only ${got} present.`); }
   function allowed(where, iface) {
@@ -59,12 +63,12 @@
   // Promesa de la respuesta `[codigo, a, b]`; `send(id)` encola la llamada y da `false` si no
   // hace falta (la consulta no puede encontrar nada): entonces la promesa da `null`.
   function call(send) {
-    return new PromiseC((res, rej) => {
+    return sealed(new PromiseC((res, rej) => {
       if (broken) throw ex('UnknownError', 'Cache Storage is not available in this page.');
       const id = newId();
       if (send(id) === false) { res(null); return; }
       apply(mSet, pending, [id, { res, rej }]);
-    });
+    }));
   }
   function want(r, code) {
     if (r === null || r[0] !== code) throw ex('UnknownError', 'Unexpected reply from the browser.');
@@ -382,7 +386,7 @@
   dp(g, 'caches', { get() { return storage; }, enumerable: true, configurable: true });
   const manager = new StorageManager(KEY);
   bind(manager, { kind: 'manager' });
-  const nav = g.navigator, navP = nav !== null && typeof nav === 'object' ? O.getPrototypeOf(nav) : null;
+  const nav = g.navigator, navP = nav !== null && typeof nav === 'object' ? W['Object.getPrototypeOf'](nav) : null;
   if (navP !== null) dp(navP, 'storage', gopd({ get storage() { if (this !== nav) throw new TE('Illegal invocation'); return manager; } }, 'storage'));
   return { receive, broken: fail };
 })

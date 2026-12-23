@@ -390,10 +390,13 @@ dependencies = [
  "rsm-webapi-cssom",
  "rsm-webapi-dom",
  "rsm-webapi-fonts",
+ "rsm-webapi-frames",
+ "rsm-webapi-fullscreen",
  "rsm-webapi-host",
  "rsm-webapi-idb",
  "rsm-webapi-media",
  "rsm-webapi-perf",
+ "rsm-webapi-streams",
  "rsm-webapi-svg",
  "rsm-webapi-wasm",
  "rsm-webapi-webgl",
@@ -511,6 +514,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "rsm-webapi-frames"
+version = "0.1.0"
+dependencies = [
+ "rsm-dom",
+ "rsm-html",
+ "rsm-js",
+ "rsm-url",
+ "rsm-webapi-core",
+ "rsm-webapi-host",
+]
+
+[[package]]
+name = "rsm-webapi-fullscreen"
+version = "0.1.0"
+dependencies = [
+ "rsm-dom",
+ "rsm-js",
+ "rsm-webapi-core",
+]
+
+[[package]]
 name = "rsm-webapi-host"
 version = "0.1.0"
 dependencies = [
@@ -548,6 +572,15 @@ dependencies = [
  "rsm-js",
  "rsm-webapi-core",
  "rsm-webapi-host",
+]
+
+[[package]]
+name = "rsm-webapi-streams"
+version = "0.1.0"
+dependencies = [
+ "rsm-codec",
+ "rsm-js",
+ "rsm-webapi-core",
 ]
 
 [[package]]

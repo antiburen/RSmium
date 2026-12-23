@@ -409,8 +409,7 @@ fn taken_stream(cx: &Cx, rt: &mut Runtime, this: Value) -> Res<Option<(Value, bo
     if !s.is_object() {
         return Ok(None);
     }
-    let locked = cx.slot_get(rt, s, "reader")?.is_object();
-    let disturbed = cx.slot_get(rt, s, "disturbed")? == Value::TRUE;
+    let (locked, disturbed) = data::stream_usage(cx, rt, s)?;
     Ok(Some((s, locked || disturbed)))
 }
 
@@ -448,13 +447,11 @@ fn consume(cx: &Cx, rt: &mut Runtime, this: Value, how: u8) -> HostResult {
     if let Some((s, _)) = taken {
         // Se lee el flujo entero; el resultado sale como el de una respuesta con esos bytes.
         if how == BOXED {
-            let f = cx.misc(rt, "boxStream");
-            return crate::bind::call(cx, rt, f, Value::UNDEFINED, &[s]);
+            return data::stream_hook(cx, rt, "boxStream", &[s]);
         }
-        let f = cx.misc(rt, "consumeStream");
         let m = rt.string(["text", "arrayBuffer", "json", "blob", "bytes", "formData"][usize::from(how.min(5))])?;
         let h = cx.slot_get(rt, this, "headers")?;
-        return crate::bind::call(cx, rt, f, Value::UNDEFINED, &[s, m, h]);
+        return data::stream_hook(cx, rt, "consumeStream", &[s, m, h]);
     }
     match body {
         Body::None => {
@@ -489,7 +486,7 @@ fn body_mixin(c: Cls) -> Cls {
         .getter("bodyUsed", |cx, rt, call| {
             let d = cx.obj_data(rt, call.this).and_then(|d| body_of(cx, d));
             let s = cx.slot_get(rt, call.this, "stream")?;
-            let disturbed = s.is_object() && cx.slot_get(rt, s, "disturbed")? == Value::TRUE;
+            let disturbed = s.is_object() && data::stream_usage(cx, rt, s)?.1;
             boolean(d.is_some_and(|x| x.1) || disturbed)
         })
         .getter("body", |cx, rt, call| {
@@ -674,7 +671,13 @@ fn build_request(cx: &Cx, rt: &mut Runtime, input: Value, init: Value, call_info
                     return Err(cx.type_error(rt, "Failed to construct 'Request': The `duplex` member must be specified for a request with a streaming body"));
                 }
                 req.body = Body::Failed;
-                return finish_request(cx, rt, req, headers, signal, call_info);
+                // `request.body` es el flujo que se dio (Fetch, "extract"): las bibliotecas lo
+                // cancelan para probar si hay cuerpos en flujo (axios, al cargarse).
+                let stream = rt.root(b);
+                let v = finish_request(cx, rt, req, headers, signal, call_info)?;
+                let s = stream.get(rt);
+                cx.slot_set(rt, v, "stream", s)?;
+                return Ok(v);
             }
             let (bytes, ct) = extract_body(cx, rt, b)?;
             if bytes.len() > MAX_BLOB_BYTES {
@@ -1862,8 +1865,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             }
             if let Some((s, _)) = taken {
                 // Ya se tomo `body` sin leerlo: el flujo se bifurca, como dice el estandar.
-                let f = cx.misc(rt, "tee");
-                let pair = crate::bind::call(cx, rt, f, Value::UNDEFINED, &[s])?;
+                let pair = data::stream_hook(cx, rt, "tee", &[s])?;
                 let (a, b) = (get(cx, rt, pair, "0")?, get(cx, rt, pair, "1")?);
                 cx.slot_set(rt, call.this, "stream", a)?;
                 let rd = with_resp(cx, d, |r| ResponseData {
@@ -2236,6 +2238,9 @@ pub(crate) fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
         let (cx, target) = (&*c2, call.arg(0));
         let kind = arg_str(cx, rt, call, 1)?;
         let ty = arg_str(cx, rt, call, 2)?;
+        if !events::own_object(cx, rt, target) {
+            return UNDEF;
+        }
         if kind == "message" {
             let (origin, last) = (arg_str(cx, rt, call, 4)?, arg_str(cx, rt, call, 5)?);
             crate::websocket::fire_message(cx, rt, target, &ty, call.arg(3), &origin, &last)?;

@@ -31,7 +31,12 @@ const FILE_CPU_LIMIT: Duration = Duration::from_secs(300);
 /// en un bucle no acaba nunca.
 const CLOCK_STEP: Duration = Duration::from_micros(20);
 /// Archivos que esperan, sin salir del script, a que el reloj avance: con el manual no acaban nunca.
-const SYSTEM_CLOCK: &[&str] = &["/dom/events/Event-timestamp-safe-resolution.html"];
+const SYSTEM_CLOCK: &[&str] = &[
+    "/dom/events/Event-timestamp-safe-resolution.html",
+    // Espera 50 ms mirando el reloj en una recursion que acumula cadenas: con el reloj a pasos se
+    // queda sin memoria antes.
+    "/longtask-timing/supported-longtask-types.window.html",
+];
 
 #[global_allocator]
 static ALLOCATOR: rsm_sys::alloc::ThreadCounting = rsm_sys::alloc::ThreadCounting;
@@ -90,6 +95,41 @@ fn serve_fullscreen(t: &mut Test) -> usize {
         }
     }
     asked.len()
+}
+
+/// Hace de navegador: concede el bloqueo del puntero tras un gesto, y lo suelta.
+fn serve_pointer_lock(t: &mut Test) {
+    // Lo que se pide al atender una respuesta se atiende en la misma vuelta, con un tope.
+    for _ in 0..8 {
+        let asked = std::mem::take(&mut t.host.pointer_lock);
+        if asked.is_empty() {
+            return;
+        }
+        for (id, on, _) in asked {
+            let active = on && t.page.eval(&mut t.host, "navigator.userActivation.isActive").and_then(|r| r.ok()).is_some_and(|v| v == "true");
+            // `PointerLockResult`: soltado, concedido o sin gesto.
+            let result = match (on, active) {
+                (false, _) => 0,
+                (true, true) => 1,
+                (true, false) => 2,
+            };
+            t.page.pointer_lock_reply(&mut t.host, id, result);
+            // Sus eventos llegan a la pagina antes que la siguiente entrada.
+            t.tick(10);
+        }
+    }
+}
+
+/// Hace de navegador: abre la ventana flotante (del tamano del video) y la cierra cuando se pide.
+fn serve_picture_in_picture(t: &mut Test) {
+    use rsm_engine::host::{PictureInPictureAsk as Ask, PictureInPictureEvent as Event};
+    for (player, ask, width, height) in std::mem::take(&mut t.host.pip) {
+        match ask {
+            Ask::Request => t.page.picture_in_picture(&mut t.host, player, Event::Entered, width, height),
+            Ask::Exit => t.page.picture_in_picture(&mut t.host, player, Event::Left, 0, 0),
+            Ask::Update => {}
+        }
+    }
 }
 
 /// Da los clics que pidio `test_driver`, uno por vuelta.
@@ -310,10 +350,22 @@ fn run_one(root: &Path, url_path: &str, html: Option<&str>, extra: &[(String, St
             break;
         }
         serve(&mut t, &server, &mut served);
+        // Antes que los clics: con el raton aun bloqueado, el clic iria al elemento bloqueado.
+        serve_pointer_lock(&mut t);
         serve_clicks(&mut t);
         serve_fullscreen(&mut t);
+        serve_picture_in_picture(&mut t);
         passkeys.serve(&mut t);
-        t.tick(if i < 100 { 10 } else { 100 });
+        // Con un worker trabajando, el reloj de la pagina no corre mas que el real (1 ms por vuelta):
+        // sus plazos (`step_timeout`) vencian antes de que el hilo arrancara.
+        let step = if t.page.workers_busy() {
+            1
+        } else if i < 100 {
+            10
+        } else {
+            100
+        };
+        t.tick(step);
         if i.is_multiple_of(10) {
             t.paint();
             let now = finished(&mut t);

@@ -54,6 +54,8 @@ eq(new KeyboardEvent('keypress', { charCode: 97, keyCode: 65 }).which, 97); eq(n
 const w1 = new WheelEvent('wheel', { deltaY: 100, deltaX: -3 }); eq(w1.wheelDelta, 100); eq(w1.wheelDeltaX, -3); eq(w1.wheelDeltaY, 100);
 const w2 = new WheelEvent('wheel', { deltaY: -10.7, deltaX: 2.5 }); eq(w2.wheelDelta, -10); eq(w2.wheelDeltaX, 2);
 eq(new WheelEvent('wheel', { deltaY: 10, wheelDeltaY: 55 }).wheelDelta, 55);
+const w3 = new WheelEvent('wheel', { wheelDeltaX: 7.9, wheelDeltaY: -7.9 }); eq([w3.deltaX, w3.deltaY, w3.wheelDeltaX, w3.wheelDelta].join(), '-7,7,7,-7');
+eq(new WheelEvent('wheel', { deltaY: 1e10 }).wheelDelta, 2147483647);
 eq(new PointerEvent('x').altitudeAngle, Math.PI / 2); eq(new MouseEvent('x').fromElement, null);
 const a = document.createElement('a'), b = document.createElement('b'); document.body.append(a, b);
 const over = new MouseEvent('mouseover', { relatedTarget: a }); b.dispatchEvent(over); eq(over.toElement, b); eq(over.fromElement, a);

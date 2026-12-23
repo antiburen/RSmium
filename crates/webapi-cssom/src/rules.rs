@@ -425,7 +425,7 @@ fn fill(cx: &Cx, rt: &mut Runtime, owner: Value, list: Value, a: Value) -> Res<(
     for (k, real) in visible(cx, &sheet, node.as_ref()).into_iter().enumerate() {
         let child = RuleNode::at(sheet.clone(), node.clone(), real);
         let v = wrap_rule(cx, rt, child, sheet_v, parent_v)?;
-        rt.set_index(a, k as u32, v).map_err(|e| cx.jerr(e))?;
+        rt.define_property(a, &(k as u32).to_string(), v, true).map_err(|e| cx.jerr(e))?;
         mirror(cx, rt, owner, list, k as u32, v)?;
     }
     Ok(())
@@ -433,9 +433,9 @@ fn fill(cx: &Cx, rt: &mut Runtime, owner: Value, list: Value, a: Value) -> Res<(
 
 /// `lista[i]` (y `regla[i]` en `@keyframes`).
 fn mirror(cx: &Cx, rt: &mut Runtime, owner: Value, list: Value, i: u32, v: Value) -> Res<()> {
-    rt.set_index(list, i, v).map_err(|e| cx.jerr(e))?;
+    rt.define_property(list, &i.to_string(), v, true).map_err(|e| cx.jerr(e))?;
     if is_keyframes(cx, rt, owner) {
-        rt.set_index(owner, i, v).map_err(|e| cx.jerr(e))?;
+        rt.define_property(owner, &i.to_string(), v, true).map_err(|e| cx.jerr(e))?;
     }
     Ok(())
 }
@@ -480,7 +480,7 @@ fn items(cx: &Cx, rt: &mut Runtime, a: Value, from: usize) -> Res<Vec<Value>> {
 
 /// Pone `v` en la posicion `i` del array y de la lista.
 fn put(cx: &Cx, rt: &mut Runtime, owner: Value, (list, a): (Value, Value), i: usize, v: Value) -> Res<()> {
-    rt.set_index(a, i as u32, v).map_err(|e| cx.jerr(e))?;
+    rt.define_property(a, &(i as u32).to_string(), v, true).map_err(|e| cx.jerr(e))?;
     mirror(cx, rt, owner, list, i as u32, v)
 }
 
@@ -768,7 +768,9 @@ pub fn style_sheets(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     if doc != cx.doc().root() {
         return array(rt, &[]);
     }
-    let infos = cx.with_host(|h, d| h.style_sheets(d));
+    let mut infos = cx.with_host(|h, d| h.style_sheets(d));
+    // Las hojas de los arboles de sombra no son del documento (CSSOM).
+    infos.retain(|i| i.owner.is_none_or(|o| cx.doc().containing_shadow_root(o).is_none()));
     let mut all = Vec::new();
     for i in &infos {
         all.push(sheet_object(cx, rt, i)?);
@@ -777,7 +779,7 @@ pub fn style_sheets(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     let c = cx.c().get("StyleSheetList");
     let l = cx.new_obj(rt, c, ObjData::Plain)?;
     for (i, v) in all.iter().enumerate() {
-        rt.set_index(l, i as u32, *v).map_err(|e| cx.jerr(e))?;
+        rt.define_property(l, &(i as u32).to_string(), *v, true).map_err(|e| cx.jerr(e))?;
     }
     cx.slot_set(rt, l, "a", a)?;
     Ok(l)

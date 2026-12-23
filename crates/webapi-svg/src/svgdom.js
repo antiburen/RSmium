@@ -1,7 +1,7 @@
 // Valores animables de SVG: `SVGAnimatedLength`, numeros, enumeraciones, listas y
 // transformaciones, todos sobre el atributo (leer lo interpreta, escribir lo cambia). Sin
 // animaciones SMIL, `animVal` es lo mismo que `baseVal`, de solo lectura.
-// No soportado: `preserveAspectRatio`, `points` y `marker.orient`.
+// No soportado: `points` y `marker.orient`.
 (viewport, animString) => {
   'use strict';
   const g = globalThis;
@@ -126,6 +126,33 @@
     apply(setAttr, s.el, [s.name, s.values[i]]);
   });
   getter(AnimatedEnum.prototype, 'animVal', function () { return this.baseVal; });
+
+  // --- `preserveAspectRatio` ---
+  const ALIGN = ['', 'none', 'xMinYMin', 'xMidYMin', 'xMaxYMin', 'xMinYMid', 'xMidYMid', 'xMaxYMid', 'xMinYMax', 'xMidYMax', 'xMaxYMax'];
+  const MEET = ['', 'meet', 'slice'];
+  const AspectRatio = iface('SVGPreserveAspectRatio');
+  // `<align> [meet|slice]`; lo que no se entiende es el valor por omision.
+  const aspect = s => {
+    const words = (attr(s.el, 'preserveAspectRatio') || '').trim().split(/[\t\n\f\r ]+/);
+    const align = ALIGN.indexOf(words[0]), meet = words.length > 1 ? MEET.indexOf(words[1]) : 1;
+    return words.length <= 2 && align > 0 && meet > 0 ? [align, meet] : [6, 1];
+  };
+  const aspectPart = (name, index, values, what) => getter(AspectRatio.prototype, name, function () {
+    return aspect(of(this, AspectRatio))[index];
+  }, function (v) {
+    const s = of(this, AspectRatio), i = Number(v) >>> 0;
+    if (s.ro) readOnly();
+    if (i < 1 || i >= values.length) fail('NotSupportedError', 'The ' + what + ' provided (' + i + ') is invalid.');
+    const parts = aspect(s);
+    parts[index] = i;
+    apply(setAttr, s.el, ['preserveAspectRatio', ALIGN[parts[0]] + ' ' + MEET[parts[1]]]);
+  });
+  aspectPart('align', 0, ALIGN, 'alignment');
+  aspectPart('meetOrSlice', 1, MEET, 'meetOrSlice');
+  const aspectConstants = { SVG_PRESERVEASPECTRATIO_UNKNOWN: 0, SVG_MEETORSLICE_UNKNOWN: 0, SVG_MEETORSLICE_MEET: 1, SVG_MEETORSLICE_SLICE: 2 };
+  ALIGN.slice(1).forEach((name, i) => { aspectConstants['SVG_PRESERVEASPECTRATIO_' + name.toUpperCase()] = i + 1; });
+  constants(AspectRatio, aspectConstants);
+  const AnimatedAspectRatio = pair('SVGAnimatedPreserveAspectRatio', (s, ro) => make(AspectRatio, { el: s.el, ro }));
 
   // --- Listas ---
   // El elemento de una lista lleva su texto y sabe en que lista esta; la lista se vuelve a leer
@@ -396,6 +423,9 @@
   enumeration('SVGFilterElement', 'filterUnits', UNIT, 2);
   enumeration('SVGFilterElement', 'primitiveUnits', UNIT, 1);
   enumeration('SVGMarkerElement', 'markerUnits', ['', 'userSpaceOnUse', 'strokeWidth'], 2);
+  for (const n of ['SVGSVGElement', 'SVGSymbolElement', 'SVGMarkerElement', 'SVGPatternElement', 'SVGImageElement', 'SVGViewElement', 'SVGFEImageElement']) {
+    on(n, 'preserveAspectRatio', el => make(AnimatedAspectRatio, { el }));
+  }
   const numbers = (name, prop) => on(name, prop, el => make(AnimatedNumber, { el, name: prop }));
   numbers('SVGGeometryElement', 'pathLength');
   numbers('SVGStopElement', 'offset');

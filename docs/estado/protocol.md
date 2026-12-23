@@ -21,4 +21,9 @@ expulsa, y si se pasa el de todos, el que mas tenga. Un documento cuyos datos no
 expulsar a nadie.
 
 La entrada lleva el documento del ultimo fotograma que el navegador recibio (el que el usuario ve): si el renderer ya
-tiene otro, las teclas, el texto, los botones y la rueda se descartan; el movimiento del raton y el foco no.
+tiene otro, las teclas, el texto, los botones y la rueda se descartan; el movimiento del raton y el foco no. Ese
+descarte dura como mucho 4 s desde que cambia el documento, como en Chrome 159 (`kNewContentRenderingDelay`): si el
+nuevo sigue sin pintar, lo anterior se quita de la vista y la entrada va ya al nuevo. Lo mismo con una pagina nueva en
+cuyo sitio se sigue viendo la anterior. Chrome ademas descarta teclas y clics mientras un documento retiene sus
+fotogramas por recursos que bloquean el pintado, y solo conserva lo anterior entre origenes distintos si hubo gesto
+del usuario; aqui no.

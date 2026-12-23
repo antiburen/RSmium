@@ -316,7 +316,7 @@ fn compute_custom(winners: &[(&Rc<str>, &Value)], input: &CustomInput) -> Custom
                 return registration.computed_initial.clone();
             }
             let Some(element) = element else { return Some(v) };
-            let (v, used) = registration.syntax.compute_for(&v, base, element);
+            let (v, used) = registry.compute(registration, &v, base, element);
             dependent |= used;
             v
         });

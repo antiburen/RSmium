@@ -81,7 +81,7 @@ pub enum PropertyId {
 }
 
 /// Nombres antiguos o con prefijo y la propiedad a la que equivalen.
-const ALIASES: [(&str, &str); 17] = [
+const ALIASES: [(&str, &str); 44] = [
     ("word-wrap", "overflow-wrap"),
     ("grid-gap", "gap"),
     ("grid-row-gap", "row-gap"),
@@ -89,20 +89,47 @@ const ALIASES: [(&str, &str); 17] = [
     ("page-break-before", "break-before"),
     ("page-break-after", "break-after"),
     ("page-break-inside", "break-inside"),
-    ("line-clamp", "-webkit-line-clamp"),
-    ("font-width", "font-stretch"),
     ("-webkit-border-top-left-radius", "border-top-left-radius"),
     ("-webkit-border-top-right-radius", "border-top-right-radius"),
     ("-webkit-border-bottom-left-radius", "border-bottom-left-radius"),
     ("-webkit-border-bottom-right-radius", "border-bottom-right-radius"),
+    ("-webkit-border-start", "border-inline-start"),
+    ("-webkit-border-start-color", "border-inline-start-color"),
+    ("-webkit-border-start-style", "border-inline-start-style"),
+    ("-webkit-border-start-width", "border-inline-start-width"),
     ("-webkit-margin-start", "margin-inline-start"),
-    ("-webkit-margin-end", "margin-inline-end"),
     ("-webkit-padding-start", "padding-inline-start"),
+    ("-webkit-border-end", "border-inline-end"),
+    ("-webkit-border-end-color", "border-inline-end-color"),
+    ("-webkit-border-end-style", "border-inline-end-style"),
+    ("-webkit-border-end-width", "border-inline-end-width"),
+    ("-webkit-margin-end", "margin-inline-end"),
     ("-webkit-padding-end", "padding-inline-end"),
+    ("-webkit-border-before", "border-block-start"),
+    ("-webkit-border-before-color", "border-block-start-color"),
+    ("-webkit-border-before-style", "border-block-start-style"),
+    ("-webkit-border-before-width", "border-block-start-width"),
+    ("-webkit-margin-before", "margin-block-start"),
+    ("-webkit-padding-before", "padding-block-start"),
+    ("-webkit-border-after", "border-block-end"),
+    ("-webkit-border-after-color", "border-block-end-color"),
+    ("-webkit-border-after-style", "border-block-end-style"),
+    ("-webkit-border-after-width", "border-block-end-width"),
+    ("-webkit-margin-after", "margin-block-end"),
+    ("-webkit-padding-after", "padding-block-end"),
+    ("-webkit-logical-width", "inline-size"),
+    ("-webkit-logical-height", "block-size"),
+    ("-webkit-min-logical-width", "min-inline-size"),
+    ("-webkit-min-logical-height", "min-block-size"),
+    ("-webkit-max-logical-width", "max-inline-size"),
+    ("-webkit-max-logical-height", "max-block-size"),
+    ("-webkit-column-break-inside", "break-inside"),
+    ("-webkit-line-break", "line-break"),
+    ("-webkit-text-size-adjust", "text-size-adjust"),
 ];
 
-/// Propiedades que tambien se aceptan con prefijo `-webkit-` (o `-moz-` las marcadas).
-const PREFIXED: [&str; 56] = [
+/// Propiedades que Chrome tambien acepta con prefijo `-webkit-`. Ninguna lo admite con `-moz-`.
+const PREFIXED: [&str; 61] = [
     "align-content",
     "align-items",
     "align-self",
@@ -120,7 +147,6 @@ const PREFIXED: [&str; 56] = [
     "text-emphasis-position",
     "text-emphasis-style",
     "appearance",
-    "backdrop-filter",
     "backface-visibility",
     "background-clip",
     "background-origin",
@@ -143,7 +169,6 @@ const PREFIXED: [&str; 56] = [
     "flex-grow",
     "flex-shrink",
     "flex-wrap",
-    "hyphens",
     "justify-content",
     "mask",
     "mask-clip",
@@ -155,10 +180,17 @@ const PREFIXED: [&str; 56] = [
     "mask-size",
     "order",
     "perspective",
-    "tab-size",
     "transform",
     "transition",
     "user-select",
+    "column-rule-color",
+    "column-rule-style",
+    "column-rule-width",
+    "column-span",
+    "font-feature-settings",
+    "opacity",
+    "text-orientation",
+    "writing-mode",
 ];
 
 impl PropertyId {
@@ -174,9 +206,11 @@ impl PropertyId {
         if let Some(a) = ALIASES.iter().find(|a| a.0 == &*name) {
             return find(a.1);
         }
-        let bare = name.strip_prefix("-webkit-").or_else(|| name.strip_prefix("-moz-"))?;
+        let bare = name.strip_prefix("-webkit-")?;
         let sub = |p: &str| bare.strip_prefix(p).is_some_and(|r| r.starts_with('-'));
-        let known = PREFIXED.contains(&bare) || sub("transform") || sub("transition") || sub("perspective");
+        let known = PREFIXED.contains(&bare)
+            || sub("perspective")
+            || (sub("transform") || sub("transition")) && !matches!(bare, "transform-box" | "transition-behavior");
         if known { find(bare) } else { None }
     }
 

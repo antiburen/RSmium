@@ -10,11 +10,12 @@ use rsm_webapi_core::element::this_element;
 use rsm_webapi_core::exc::dom_err;
 use rsm_webapi_core::input::{TrustedEvent, dispatch_trusted};
 
+use rsm_webapi_core::pointerlock::{CAPTURE_PENDING as PENDING, locked};
+
 /// El id del raton.
 const MOUSE: i32 = 1;
 
 /// Envoltorio del elemento pedido y del que tiene la captura, y si hay algun boton pulsado.
-const PENDING: &str = "pointerPending";
 const CAPTURED: &str = "pointerCaptured";
 const PRESSED: &str = "pointerPressed";
 
@@ -40,7 +41,7 @@ fn set_capture(cx: &Cx, rt: &mut Runtime, c: &CallInfo) -> HostResult {
     if pointer_id(cx, rt, c, "setPointerCapture")? != MOUSE {
         return Err(unknown_pointer(cx, rt, "setPointerCapture"));
     }
-    if !cx.doc().is_connected(el) {
+    if !cx.doc().is_connected(el) || locked(cx) {
         return Err(dom_err(cx, rt, "InvalidStateError", "Failed to execute 'setPointerCapture' on 'Element': InvalidStateError"));
     }
     // Sin botones pulsados no se captura.

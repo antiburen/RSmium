@@ -1,0 +1,25 @@
+# Interfaz publica de rsm-webapi-frames (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+blank: fn child(cx: &Cx, rt: &mut Runtime, n: NodeId) -> Res<Option<Child>>
+blank: fn content_document(cx: &Cx, rt: &mut Runtime, n: NodeId) -> Res<Value>
+blank: fn prune(cx: &Cx, rt: &mut Runtime)
+frames: fn content_window(cx: &Cx, rt: &mut Runtime, n: NodeId) -> HostResult
+frames: fn is_proxy(cx: &Cx, rt: &mut Runtime, v: Value) -> bool
+frames: fn parent(cx: &Cx, rt: &mut Runtime) -> HostResult
+frames: fn receive(cx: &Cx, rt: &mut Runtime, source: WindowRef, origin: &str, items: Option<Vec<rsm_webapi_core::worker::Item>>) -> Res<()>
+frames: fn register(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()>
+frames: fn top(cx: &Cx, rt: &mut Runtime) -> HostResult
+javascript: fn frame(cx: &Cx, rt: &mut Runtime, n: NodeId, again: bool) -> Res<()>
+mod blank
+mod frames
+mod javascript
+mod windows
+mod written
+windows: fn close(cx: &Cx)
+windows: fn closing(cx: &Cx) -> bool
+windows: fn open(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult
+windows: fn opener(cx: &Cx, rt: &mut Runtime) -> HostResult
+windows: fn set_opener(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult
+windows: fn state(cx: &Cx, s: WindowState)
+written: fn close(cx: &Cx, rt: &mut Runtime) -> Res<()>
+written: fn open(cx: &Cx, rt: &mut Runtime) -> Res<bool>
+written: fn resume(cx: &Cx, rt: &mut Runtime) -> Res<()>

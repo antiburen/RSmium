@@ -430,8 +430,9 @@ fn page_cannot_tamper_with_audio_internals() {
 #[test]
 fn not_in_workers_and_lazy() {
     let (mut w, _) = window();
-    // Antes de usarla no hay nada evaluado; los nombres existen y se pueden sustituir.
-    assert_eq!(js(&mut w, "Object.getOwnPropertyNames(window).includes('AudioContext')"), "false");
+    // Antes de usarla no hay nada evaluado (el nombre es un accesor, propio del global como en
+    // Chrome); los nombres existen y se pueden sustituir.
+    assert_eq!(js(&mut w, "typeof Object.getOwnPropertyDescriptor(window, 'AudioContext').get"), "function");
     assert_eq!(js(&mut w, "'AudioContext' in window && typeof webkitAudioContext"), "undefined");
     assert_eq!(js(&mut w, "window.GainNode = 5; GainNode"), "5");
     assert_eq!(js(&mut w, "typeof AudioContext + typeof OfflineAudioContext"), "functionfunction");

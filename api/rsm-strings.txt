@@ -29,6 +29,7 @@ const ALL: &[(&str, &Text)]
 const ALLOW: &Text
 const ALLOWED: &Text
 const ALLOW_HERE: &Text
+const ALLOW_SITE: &Text
 const APP_NAME: &str
 const AUTOFILL: &Text
 const BACK: &Text
@@ -36,6 +37,7 @@ const BACK_TO_SAFETY: &Text
 const BLOCK: &Text
 const BLOCKED: &Text
 const BLOCK_HERE: &Text
+const BLOCK_SITE: &Text
 const BOOKMARKS: &Text
 const BOOKMARKS_EMPTY: &Text
 const BOOKMARKS_EMPTY_BAR: &Text
@@ -44,6 +46,8 @@ const BOOKMARK_MANAGER: &Text
 const BOOKMARK_REMOVED: &Text
 const BOOKMARK_THIS: &Text
 const CANCEL: &Text
+const CAPTIONS_OFF: &Text
+const CAPTIONS_UNKNOWN: &Text
 const CERTIFICATE: &Text
 const CERT_TITLE: &Text
 const CHANGE: &Text
@@ -72,10 +76,14 @@ const CONN_INTERNAL: &Text
 const CONN_SECURE: &Text
 const CONN_SECURE_TEXT: &Text
 const CONTINUE_HTTP: &Text
+const COOKIES_ALLOWED: &Text
+const COOKIES_BLOCKED: &Text
 const COPY: &Text
+const COPY_AUDIO_URL: &Text
 const COPY_IMAGE_URL: &Text
 const COPY_LINK: &Text
 const COPY_PATH: &Text
+const COPY_VIDEO_URL: &Text
 const CRASH_TITLE: &Text
 const CUT: &Text
 const DIALOG_MUTE: &Text
@@ -114,6 +122,7 @@ const FRAME_HUNG: &Text
 const FRAME_HUNG_CLOSED: &Text
 const FRAME_LIMIT: &Text
 const FULLSCREEN_EXIT: &Text
+const FULLSCREEN_POINTER_EXIT: &Text
 const GO_BACK: &Text
 const HANG_KILL: &Text
 const HANG_TEXT: &Text
@@ -140,6 +149,8 @@ const LEAVE_RELOAD: &Text
 const LEAVE_RELOAD_TITLE: &Text
 const LEAVE_TEXT: &Text
 const LEAVE_TITLE: &Text
+const MEDIA_CONTROLS: &Text
+const MEDIA_LOOP: &Text
 const MULTIPLE_DOWNLOADS: &Text
 const MUTE_TAB: &Text
 const NAV_BLOCKED_FRAME: &Text
@@ -149,10 +160,12 @@ const NEW_TAB: &Text
 const NEW_WINDOW: &Text
 const NOT_SECURE: &Text
 const OK: &Text
+const OPEN_AUDIO_TAB: &Text
 const OPEN_IMAGE_TAB: &Text
 const OPEN_LINK_INCOGNITO: &Text
 const OPEN_LINK_TAB: &Text
 const OPEN_LINK_WINDOW: &Text
+const OPEN_VIDEO_TAB: &Text
 const PASSWORDS: &Text
 const PASTE: &Text
 const PDF_DOWNLOAD: &Text
@@ -164,6 +177,8 @@ const PDF_LOADING: &Text
 const PDF_PASSWORD: &Text
 const PDF_TOO_BIG: &Text
 const PIN: &Text
+const PIP_TITLE: &Text
+const POINTER_EXIT: &Text
 const PROTOCOL: &Text
 const PROV_BANNER: &Text
 const PROV_INCOMPLETE: &Text
@@ -243,15 +258,25 @@ const SET_PRIVACY: &Text
 const SET_PRIVACY_TEXT: &Text
 const SET_SEARCH: &Text
 const SET_SEARCH_HINT: &Text
+const SET_SITE_DATA: &Text
+const SET_SITE_DATA_TEXT: &Text
 const SET_STARTUP: &Text
 const SET_SYSTEM: &Text
 const SET_THEME: &Text
+const SET_THIRD_ALLOW: &Text
+const SET_THIRD_ALLOW_TEXT: &Text
+const SET_THIRD_BLOCK: &Text
+const SET_THIRD_INCOGNITO: &Text
 const SET_THIRD_PARTY_NONE: &Text
 const SET_THIRD_PARTY_TEXT: &Text
 const SET_WEBM: &Text
 const SET_WEBM_TEXT: &Text
 const SHOW_ALL_DOWNLOADS: &Text
 const SHOW_BOOKMARKS_BAR: &Text
+const SITE_COOKIES: &Text
+const SITE_COOKIES_DEFAULT: &Text
+const SITE_COOKIES_KEPT: &Text
+const SITE_FIELD_HINT: &Text
 const STARTUP_CONTINUE: &Text
 const STARTUP_NEW_TAB: &Text
 const TAB_NEW_RIGHT: &Text
@@ -274,6 +299,7 @@ const UNPIN: &Text
 const UNSUPPORTED_TITLE: &Text
 const YESTERDAY: &Text
 const ZOOM: &Text
+const ZOOM_RESET: &Text
 enum Lang
 fn about(version: &str) -> String
 fn bytes(n: u64) -> String
@@ -302,13 +328,17 @@ fn http_text(host: &str) -> String
 fn lang() -> Lang
 fn omnibox_placeholder(engine: &str) -> String
 fn page_says(origin: &str) -> String
+fn percent(value: f32) -> String
 fn permission_short(k: u32) -> String
+fn pointer_locked_by(origin: &str) -> String
 fn pw_imported(added: usize, skipped: usize) -> String
 fn search_for(text: &str, engine: &str) -> String
 fn search_with(engine: &str) -> String
 fn set_lang(l: Lang)
 fn set_lang_from_env()
 fn shortcut(keys: &str) -> String
+fn site_cookies(state: &str) -> String
+fn site_rule(host: &str, allow: bool) -> String
 fn storage_access_prompt(top: &str) -> String
 fn tls_version(v: &str) -> String
 fn tp_access(embedded: &str, top: &str, granted: bool) -> String

@@ -41,6 +41,7 @@ Policy:: fn worker_list(&self) -> Option<&[String]>
 RemoteGl:: fn new(send: Box<dyn FnMut(&[u8]) -> Option<Vec<u8>>>) -> RemoteGl
 RemoteGl:: fn with_layer(mut self, ctx: u32) -> RemoteGl
 RemoteGl:: fn with_post(mut self, post: Box<dyn FnMut(&[u8]) -> bool>) -> RemoteGl
+RemoteGl:: fn with_ready(mut self, ready: Box<dyn Fn() -> bool>) -> RemoteGl
 canvas_api: Bitmap.data: Arc<[u8]>
 canvas_api: Bitmap.height: u32
 canvas_api: Bitmap.width: u32
@@ -310,6 +311,7 @@ gl_backend: WebGlBackend: fn peek_frame(&mut self) -> Option<GlPixels>
 gl_backend: WebGlBackend: fn post(&mut self, cmds: &[u8]) -> bool
 gl_backend: WebGlBackend: fn read_buffer(&mut self, _serial: u64, _offset: u32, _len: u32) -> Option<Vec<u8>>
 gl_backend: WebGlBackend: fn read_pixels(&mut self, x: i32, y: i32, w: u32, h: u32) -> Option<GlPixels>
+gl_backend: WebGlBackend: fn ready(&self) -> bool
 gl_backend: WebGlBackend: fn reset(&mut self) -> bool
 gl_backend: WebGlBackend: fn shown_frame(&mut self) -> Option<GlPixels>
 gl_backend: WebGlBackend: fn snapshot(&mut self) -> bool
@@ -474,6 +476,11 @@ host: Host: fn now(&mut self) -> f64
 host: Host: fn offset_box(&mut self, doc: &Document, node: NodeId) -> OffsetBox
 host: Host: fn passkeys(&mut self) -> bool
 host: Host: fn permission_state(&mut self, what: Permission) -> Option<bool>
+host: Host: fn picture_in_picture(&mut self, doc: &Document, node: NodeId, on: bool)
+host: Host: fn picture_in_picture_allowed(&mut self) -> bool
+host: Host: fn picture_in_picture_element(&mut self, doc: &Document, target: Option<NodeId>)
+host: Host: fn pointer_lock(&mut self, id: u32, on: bool, unadjusted: bool)
+host: Host: fn pointer_locked(&mut self, doc: &Document, target: Option<NodeId>)
 host: Host: fn port_close(&mut self, port: u64)
 host: Host: fn port_message(&mut self, port: u64, data: Vec<u8>, ports: Vec<(u64, u64)>)
 host: Host: fn post_message(&mut self, target: WindowRef, target_origin: &str, data: Vec<u8>, ports: Vec<(u64, u64)>)
@@ -614,6 +621,10 @@ host: PaintedContent.rect: [f64; 4]
 host: PaintedContent.size: f64
 host: Permission::ClipboardRead
 host: Permission::Notifications
+host: PipNotice::Entered { width: u32, height: u32 }
+host: PipNotice::Left
+host: PipNotice::Refused
+host: PipNotice::Resized { width: u32, height: u32 }
 host: PopupFeatures.height: Option<u32>
 host: PopupFeatures.left: Option<i32>
 host: PopupFeatures.top: Option<i32>
@@ -731,6 +742,7 @@ host: enum MseCodec
 host: enum MseRequest
 host: enum NamedBase
 host: enum Permission
+host: enum PipNotice
 host: enum ScrollBehavior
 host: enum StorageError
 host: enum StorageKind

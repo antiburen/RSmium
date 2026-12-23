@@ -127,6 +127,7 @@ impl Doc {
             loading: HashMap::new(),
             next_load: 0,
             sheets: 0,
+            scoped_sheets: 0,
             fetches: HashMap::new(),
             script_csp: HashMap::new(),
             queue: VecDeque::new(),
@@ -475,9 +476,11 @@ impl Doc {
                     self.view.set_visited(doc, n);
                 }
             }
-            // Las hojas de los arboles de sombra no son del documento.
-            "link" if doc.containing_shadow_root(n).is_none() => {
+            "link" => {
                 if scripted {
+                    if self.retarget_sheet(n) {
+                        return;
+                    }
                     self.drop_sheets(n);
                 }
                 self.link(host, n)

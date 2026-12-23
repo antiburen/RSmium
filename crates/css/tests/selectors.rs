@@ -362,6 +362,45 @@ fn query_api() {
     assert_eq!(closest(&doc, &NoState, p3, &sel("ul")), None);
 }
 
+/// Con listas largas se descartan selectores por las claves del elemento: el resultado es el de
+/// buscar cada selector por separado.
+#[test]
+fn long_lists_match_the_union_of_their_selectors() {
+    let parts = [
+        "#p1",
+        ".sel",
+        "li:first-child",
+        "[data-x]",
+        "[TITLE]",
+        "span",
+        ".nada, .b.c",
+        ":is(.a, #l3)",
+        "div > p:not(.a)",
+        "ul li + li.sel",
+        "#ul > :last-child",
+        "linearGradient",
+        "foreignobject",
+        "[lang|=es]",
+        ".A",
+    ];
+    let svg = "<svg:svg><svg:linearGradient id=g></svg:linearGradient><svg:foreignObject id=fo></svg:foreignObject></svg:svg>";
+    let mut doc = dom(&TREE.replace("</body>", &format!("{svg}</body>")));
+    for quirks in [rsm_dom::QuirksMode::NoQuirks, rsm_dom::QuirksMode::Quirks] {
+        doc.quirks_mode = quirks;
+        let everything = all(&doc, "*");
+        for from in 0..parts.len() {
+            // Ventanas de la lista, para que cada selector sea a veces el unico que coincide.
+            let chosen: Vec<&str> = parts.iter().cycle().skip(from).take(5).copied().collect();
+            let singles: Vec<Vec<String>> = chosen.iter().map(|s| all(&doc, s)).collect();
+            let union: Vec<String> = everything.iter().filter(|id| singles.iter().any(|m| m.contains(id))).cloned().collect();
+            let list = chosen.join(", ");
+            assert_eq!(all(&doc, &list), union, "{list}");
+            let first = query_selector(&doc, &NoState, doc.root(), &sel(&list)).map(|n| ids(&doc, &[n]).remove(0));
+            assert_eq!(first, union.first().cloned(), "{list}");
+        }
+    }
+}
+
 #[test]
 fn quirks_mode_ignores_case_of_classes_and_ids() {
     let mut doc = dom("<html><p id=Uno class=Azul></p></html>");

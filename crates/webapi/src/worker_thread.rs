@@ -51,6 +51,7 @@ pub(crate) fn thread_main(init: Init) {
         limits: rsm_js::Limits { heap_bytes: init.heap, ..rsm_js::Limits::default() },
         csp: Vec::new(),
         cookies_allowed: false,
+        data_blocked: init.data_blocked,
         time_origin: init.time_origin,
         cross_origin_isolated: init.cross_origin_isolated,
         origin: init.origin,
@@ -230,7 +231,11 @@ fn event_loop(w: &mut crate::Window, child: &Rc<Child>, net_module: bool) {
             continue;
         }
         let precise = wait < rsm_sys::wait::SOON && child.on_screen.load(Ordering::Relaxed);
-        match child.down.recv_timeout(wait, precise) {
+        // Sin nada que hacer en un segundo, no retiene a quien lleve el reloj de la pagina.
+        child.shared.busy.store(wait < Duration::from_secs(1), Ordering::SeqCst);
+        let received = child.down.recv_timeout(wait, precise);
+        child.shared.busy.store(true, Ordering::SeqCst);
+        match received {
             Ok(m) => child.deferred.borrow_mut().push_back(m),
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,

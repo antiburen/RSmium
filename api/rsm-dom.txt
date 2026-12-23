@@ -74,6 +74,7 @@ Document:: fn shadow_info(&self, root: NodeId) -> Option<&ShadowRoot>
 Document:: fn shadow_info_mut(&mut self, root: NodeId) -> Option<&mut ShadowRoot>
 Document:: fn shadow_root(&self, host: NodeId) -> Option<NodeId>
 Document:: fn shadow_roots(&self) -> impl Iterator<Item = NodeId> + '_
+Document:: fn shadow_sheets_version(&self) -> u64
 Document:: fn slot_attribute_changed(&mut self, el: NodeId)
 Document:: fn slot_count(&self) -> usize
 Document:: fn state_stamp(&self) -> u64

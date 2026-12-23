@@ -33,14 +33,30 @@ internas no pasan por el renderer y nunca ejecutan scripts. Lo que los scripts n
 - Zona horaria: tabla de cambios de hora de 40 años antes y después del actual; fuera de ahí, el desplazamiento del extremo.
 - Enlaces visitados: cada sitio solo ve los que él mismo llevó a seguir (por sitio de nivel superior y origen, en memoria).
 - Aleatoriedad y resúmenes: CNG dentro del renderer, comprobado en el sandbox real.
-- Un script colgado se corta a los 20 s, y la consola dice dónde estaba; a los 8 s el navegador ya ofrece esperar o salir
-  (y cierra sin preguntar el proceso que solo aloja marcos). Esos 8 s solo cuentan mientras corre el navegador (no el
-  tiempo dormido ni parado), y pasados se mira si el proceso tuvo CPU: se da por colgado si gastó 8 s sin contestar o
-  no gasta nada; uno sin turno en un equipo saturado tiene más, hasta seis plazos. Lo mismo al esperar que un renderer
-  sin páginas se cierre, que una página se congele o conteste a `beforeunload`, y con el proceso de GPU.
+- Un script colgado se corta a los 20 s, y la consola dice dónde estaba. El aviso «la página no responde» (esperar o
+  salir) es como el de Chrome: solo lo arma lo que el usuario manda (pulsaciones, teclas, rueda, texto) y la página no
+  confirma en 15 s; entonces se pregunta a su hilo principal, con 1 s de plazo. Solo para la pestaña visible de una
+  ventana en primer plano; nunca cierra por su cuenta y se quita solo si la página responde. Lo que la página espera del
+  navegador (una fuente, los formatos de vídeo, la GPU) no cuenta: el renderer lo va diciendo. A las pestañas ocultas no
+  se las vigila; a las de prioridad ociosa se les manda un latido solo para devolverles prioridad si no les llega CPU.
+  Se cierra sin preguntar el proceso que solo aloja marcos, y se avisa del que no saluda al arrancar: en los dos, y al
+  retirar un renderer sin páginas, no gastar CPU no basta (se le da hasta 60 s). Esos plazos solo cuentan mientras corre
+  el navegador (no el tiempo dormido ni parado). Lo mismo al esperar que una página se congele o conteste a
+  `beforeunload`, y con el proceso de GPU.
   Heap de 384 MB por página. Los errores sin capturar llegan a la consola con su traza, como en Chrome.
 
-Cookies de terceros (bloqueadas por defecto), como en Chrome:
+Zoom y cookies por sitio:
+- El zoom se recuerda por host (como Chrome), se ve en la barra y su burbuja lo quita, pone o restablece. El de
+  incógnito hereda el del perfil, vive en memoria y se olvida con su última ventana.
+- Regla por sitio (información del sitio y Configuración): permitir o bloquear sus cookies y datos; vale para el
+  dominio y sus subdominios. Bloqueado, desde la carga siguiente: no se envían ni se guardan cookies (`document.cookie`
+  se lee vacío), `localStorage` y `sessionStorage` lanzan `SecurityError`, IndexedDB falla con `UnknownError` y Cache
+  rechaza con `SecurityError`, también en sus workers. Lo decide el navegador: un renderer que pida no recibe nada. Lo ya
+  guardado no se borra. Incógnito hereda las reglas; las que se ponen en él no se guardan. No cubre `BroadcastChannel`
+  ni Web Locks.
+
+Cookies de terceros (bloqueadas por defecto; en Configuración se puede bloquearlas solo en incógnito o permitirlas),
+como en Chrome:
 - Las particionadas (`Partitioned`, que exigen `Secure`) se aceptan de terceros y solo se ven bajo el mismo sitio de
   nivel superior, por red y en `document.cookie` de los marcos.
 - Excepción por sitio de nivel superior desde la información del sitio o el indicador del omnibox (el ojo, que aparece
@@ -111,6 +127,9 @@ No soportado o pendiente:
   la misma llamada (antes de que vuelva `location.href = ...`).
 - Otra pestaña no ve los cambios de `localStorage` hasta recargar (no hay evento `storage`).
 - Los enlaces visitados no se guardan entre sesiones.
+- «Continuar donde lo dejaste» vuelve con las ventanas y sus pestañas (URL, título, fijadas, orden y activa), no con su
+  historial, scroll, formularios ni cookies de sesión. Al arrancar con una URL en la línea de órdenes no se restaura
+  (Chrome restaura y además la abre).
 - Accesibilidad con lector de pantalla (UIA) e información emergente.
 - Arrastrar pestañas entre ventanas; carpetas y edición de marcadores.
 - `blob:` y esquemas externos como `mailto:`.

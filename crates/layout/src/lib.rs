@@ -147,6 +147,8 @@ pub struct Layout {
     /// Elementos a los que estan ajustados los contenedores con `scroll-snap`.
     snapped: HashMap<NodeId, snap::Snapped>,
     geometry: OnceCell<Geometry>,
+    /// La de una sola consulta: ver `Layout::geo_for`.
+    partial: OnceCell<Geometry>,
     painted: OnceCell<Vec<PaintItem>>,
     container_sizes: HashMap<NodeId, (f32, f32)>,
     stale: bool,
@@ -169,6 +171,7 @@ impl Layout {
             root_scroll: (0.0, 0.0),
             snapped: HashMap::new(),
             geometry: OnceCell::new(),
+            partial: OnceCell::new(),
             painted: OnceCell::new(),
             container_sizes: HashMap::new(),
             stale: true,
@@ -255,6 +258,7 @@ impl Layout {
             return LayoutStats { compared, ..LayoutStats::default() };
         }
         self.geometry.take();
+        self.partial.take();
         self.painted.take();
         self.stale = false;
         let repl = self.replaced.clone();
