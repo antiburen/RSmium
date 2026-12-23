@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 #[doc(hidden)] // interno de rsm-webapi
 pub fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
-    let setup = rt.eval(include_str!("datatransfer.js"), "rsm:datatransfer").map_err(|e| cx.jerr(e))?;
+    let setup = rt.eval_internal(include_str!("datatransfer.js"), "rsm:datatransfer").map_err(|e| cx.jerr(e))?;
     let natives = rsm_webapi_core::deferred::helpers(cx, rt);
     let clip = rt.call_raw(setup, Value::UNDEFINED, &natives)?;
     for (name, key) in [("make", "clipMake"), ("seal", "clipSeal"), ("read", "clipRead"), ("is", "clipIs")] {

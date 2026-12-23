@@ -254,7 +254,7 @@ pub(crate) fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
     call(cx, rt, sp, Value::UNDEFINED, &[winp, wp])?;
     (crate::areas::areas().perf_install)(cx, rt)?;
     let def = rt
-        .eval("(function(){const d=Object.defineProperty;return(o,n,g)=>d(o,n,{__proto__:null,get:g,enumerable:true,configurable:true});})()", "rsm:extras")
+        .eval_internal("(d=>(o,n,g)=>d(o,n,{__proto__:null,get:g,enumerable:true,configurable:true}))(Object.defineProperty)", "rsm:extras")
         .map_err(|e| cx.jerr(e))?;
     let c4 = cx.clone();
     let g = rt.new_function("get visualViewport", 0, move |rt, _| viewport_obj(&c4, rt));

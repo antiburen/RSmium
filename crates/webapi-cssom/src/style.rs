@@ -750,7 +750,7 @@ fn register_declaration(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) {
 
 /// `CSS` como espacio de nombres e iteradores de las listas del CSSOM.
 pub fn install(rt: &mut Runtime) -> Result<(), rsm_js::JsError> {
-    rt.eval(
+    rt.eval_internal(
         "(() => { const d = (o, k, v) => Object.defineProperty(o, k, { value: v, writable: true, configurable: true });\
          for (const C of [StyleSheetList, CSSRuleList, MediaList]) d(C.prototype, Symbol.iterator, Array.prototype.values);\
          d(CSSStyleDeclaration.prototype, Symbol.iterator, Array.prototype.values);\

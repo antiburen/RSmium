@@ -1097,7 +1097,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
 /// Iteradores de `URLSearchParams` y `FormData`, y ayudas de bytes.
 pub(crate) fn install(cx: &Cx, rt: &mut Runtime) -> Res<()> {
     let f = rt
-        .eval(
+        .eval_internal(
             "(() => { 'use strict'; const d = (o, k, v) => Object.defineProperty(o, k, { value: v, writable: true, configurable: true, enumerable: typeof k === 'string' });\
              const apply = Reflect.apply, U8 = Uint8Array, gopd = Object.getOwnPropertyDescriptor, TA = Object.getPrototypeOf(Uint8Array).prototype;\
              const buf = gopd(TA, 'buffer').get, off = gopd(TA, 'byteOffset').get, len = gopd(TA, 'byteLength').get, set = TA.set;\

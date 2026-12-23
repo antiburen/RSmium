@@ -88,7 +88,7 @@ fn by_name(cx: &Cx, rt: &mut Runtime, name: &str, mimes: bool) -> Result<Option<
 /// Las tres listas son iterables: con propiedades indexadas y `length`, WebIDL les da el iterador
 /// de `Array.prototype`.
 pub(crate) fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
-    rt.eval(
+    rt.eval_internal(
         "(() => { const v = Array.prototype.values; for (const C of [PluginArray, MimeTypeArray, Plugin]) Object.defineProperty(C.prototype, Symbol.iterator, { value: v, writable: true, configurable: true }); })()",
         "rsm:plugins",
     )

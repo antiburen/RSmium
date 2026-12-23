@@ -41,9 +41,9 @@ pub fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
     // Lee su cuerpo con un lector de dentro de los flujos (ver `hostReader`).
     let c4 = cx.clone();
     rt.register_function("__rsm_reader", 1, move |rt, call| rsm_webapi_core::data::stream_hook(&c4, rt, "hostReader", &[call.arg(0)]));
-    let src = include_str!("eventsource.js").replace("__RSM_CSP_FETCH_ERROR__", CSP_FETCH_ERROR);
-    let setup = rt.eval(&src, "rsm:eventsource").map_err(|e| cx.jerr(e))?;
-    let natives = rsm_webapi_core::deferred::helpers(cx, rt);
-    rt.call_raw(setup, Value::UNDEFINED, &natives)?;
+    let setup = rt.eval_internal(include_str!("eventsource.js"), "rsm:eventsource").map_err(|e| cx.jerr(e))?;
+    let [later, ran] = rsm_webapi_core::deferred::helpers(cx, rt);
+    let args = [later, ran, sv(rt, CSP_FETCH_ERROR)?];
+    rt.call_raw(setup, Value::UNDEFINED, &args)?;
     Ok(())
 }

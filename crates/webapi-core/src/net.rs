@@ -2279,7 +2279,7 @@ pub(crate) fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
     let c = cx.clone();
     rt.register_function("fetch", 1, move |rt, call| fetch(&c, rt, call));
     let f = rt
-        .eval(
+        .eval_internal(
             "(() => { 'use strict'; const d = (o, k, v) => Object.defineProperty(o, k, { value: v, writable: true, configurable: true, enumerable: typeof k === 'string' }); const apply = Reflect.apply;\
              const p = Headers.prototype, pairs = p.__pairs; delete p.__pairs;\
              const it = function* (k) { const a = apply(pairs, this, []); for (let i = 0; i < a.length; i++) yield k === 0 ? a[i][0] : k === 1 ? a[i][1] : a[i]; };\

@@ -532,7 +532,7 @@ fn navigate(cx: &Cx, target: WindowRef, url: &str, replace: bool) {
 
 #[doc(hidden)] // para rsm-webapi
 pub fn register(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
-    let made = rt.eval(PROXIES, "rsm:frames").map_err(|e| cx.jerr(e))?;
+    let made = rt.eval_internal(PROXIES, "rsm:frames").map_err(|e| cx.jerr(e))?;
     let keep = rt.root(made);
     let view = rt.get_property(made, "view").map_err(|e| cx.jerr(e))?;
     let view = rt.root(view);

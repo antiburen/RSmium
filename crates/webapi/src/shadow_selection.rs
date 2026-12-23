@@ -260,7 +260,7 @@ fn replace(
     let label = if accessor { format!("get {name}") } else { name.to_string() };
     let f = rt.new_function(&label, 0, move |rt, call_| f(&c, rt, call_));
     let keep = rt.root(f);
-    let swap = rt.eval(SWAP, "rsm:editing").map_err(|e| cx.jerr(e))?;
+    let swap = rt.eval_internal(SWAP, "rsm:editing").map_err(|e| cx.jerr(e))?;
     let key = rt.string(name).map_err(|e| cx.jerr(e))?;
     let old = call(cx, rt, swap, Value::UNDEFINED, &[proto, key, f, Value::from(accessor)])?;
     cx.set_misc(rt, original, old);

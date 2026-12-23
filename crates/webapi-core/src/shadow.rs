@@ -516,7 +516,7 @@ return (proto, name, get, set) => defProp(proto, name, { __proto__: null, get, s
 
 /// Miembros de `Element` y `Text` del Shadow DOM.
 pub(crate) fn install_members(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
-    let def = rt.eval(HELPERS, "rsm:shadow").map_err(|e| cx.jerr(e))?;
+    let def = rt.eval_internal(HELPERS, "rsm:shadow").map_err(|e| cx.jerr(e))?;
     let ep = rt.class_prototype(cx.c().get("Element"));
     let c1 = cx.clone();
     let f = rt.new_function("attachShadow", 1, move |rt, call| attach_shadow(&c1, rt, call));
@@ -743,7 +743,7 @@ return {
 
 /// `adoptedStyleSheets` en `Document` y `ShadowRoot`.
 pub(crate) fn install_adopted(cx: &Rc<Cx>, rt: &mut Runtime, def: Value) -> Res<()> {
-    let h = rt.eval(ARRAY_HELPERS, "rsm:adopted").map_err(|e| cx.jerr(e))?;
+    let h = rt.eval_internal(ARRAY_HELPERS, "rsm:adopted").map_err(|e| cx.jerr(e))?;
     let make = get(cx, rt, h, "make")?;
     let reset = get(cx, rt, h, "reset")?;
     cx.set_misc(rt, "observableArray", make);

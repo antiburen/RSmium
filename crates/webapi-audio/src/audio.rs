@@ -304,7 +304,7 @@ pub fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
         }
         Ok(Value::UNDEFINED)
     });
-    let boot = rt.eval(include_str!("audio_boot.js"), "rsm:audio-boot").map_err(|e| cx.jerr(e))?;
+    let boot = rt.eval_internal(include_str!("audio_boot.js"), "rsm:audio-boot").map_err(|e| cx.jerr(e))?;
     let names: Vec<Value> = NAMES.iter().map(|n| rt.string(n)).collect::<Result<_, _>>()?;
     let arr = rt.array(&names)?;
     call(cx, rt, boot, Value::UNDEFINED, &[inst, arr])?;
@@ -314,7 +314,7 @@ pub fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
 /// Evalua `audio.js` y le da las primitivas y los primordiales.
 fn ensure(cx: &Rc<Cx>, rt: &mut Runtime, primordials: Value) -> Res<()> {
     let keep_p = rt.root(primordials);
-    let init = rt.eval(include_str!("audio.js"), "rsm:audio").map_err(|e| cx.jerr(e))?;
+    let init = rt.eval_internal(include_str!("audio.js"), "rsm:audio").map_err(|e| cx.jerr(e))?;
     let n = rt.object();
     let keep = rt.root(n);
     let st = Rc::new(RefCell::new(State::default()));

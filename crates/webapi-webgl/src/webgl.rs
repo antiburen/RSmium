@@ -1475,7 +1475,7 @@ fn draw_instanced(cx: &Cx, rt: &mut Runtime, call: &CallInfo, elements: bool) ->
 
 #[doc(hidden)] // interno de rsm-webapi
 pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
-    let h = rt.eval(HELPERS_JS, "rsm:webgl").map_err(|e| cx.jerr(e))?;
+    let h = rt.eval_internal(HELPERS_JS, "rsm:webgl").map_err(|e| cx.jerr(e))?;
     for (k, name) in [("f32", "gl_f32"), ("i32", "gl_i32"), ("u32", "gl_u32"), ("list", "gl_list")] {
         let v = get(cx, rt, h, k)?;
         cx.set_misc(rt, name, v);

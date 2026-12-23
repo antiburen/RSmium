@@ -36,7 +36,8 @@ Crear y esperar un hilo por fuente costaba de 45 a 135 ms con el equipo cargado,
 real. Con ello la CPU de compilar cuenta en el presupuesto de la tarea (20 s): un script de 4,5 MB gasta 0,24 s.
 
 Guiones del navegador (`Runtime::eval_internal`, solo fuentes estáticas): se analizan y compilan una vez por proceso y
-los runtimes comparten texto, instrucciones y posiciones; cada uno tiene sus constantes, objetos y estado.
+los runtimes comparten texto, instrucciones y posiciones; cada uno tiene sus constantes, objetos y estado. Todos los
+guiones de las ligaduras entran por ahí: una ventana más cuesta unos 14 ms de CPU y un marco en blanco 13 ms (antes 33).
 
 Numeros a texto: los digitos minimos salen de una implementacion propia de Ryu (Adams, PLDI 2018) con las tablas de
 potencias de 5 calculadas al primer uso; se comprueba contra la biblioteca estandar con 200 millones de doubles al azar

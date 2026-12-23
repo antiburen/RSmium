@@ -257,7 +257,7 @@ return {
 
 /// Define las clases en el objeto global.
 pub(crate) fn install(cx: &Cx, rt: &mut Runtime) -> Res<()> {
-    let f = rt.eval(SOURCE, "rsm:matrix").map_err(|e| cx.jerr(e))?;
+    let f = rt.eval_internal(SOURCE, "rsm:matrix").map_err(|e| cx.jerr(e))?;
     let made = rt.call_raw(f, Value::UNDEFINED, &[])?;
     for (k, name) in [("matrix", "domMatrix"), ("point", "domPoint")] {
         let v = rsm_webapi_core::bind::get(cx, rt, made, k)?;

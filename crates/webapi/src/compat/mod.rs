@@ -36,7 +36,7 @@ pub(crate) fn install(cx: &Rc<Cx>, rt: &mut Runtime, worker: bool) -> Res<()> {
 fn install_window(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
     // Se captura antes de que corra ningun script de la pagina.
     let def = rt
-        .eval("(function(){const d=Object.defineProperty;return(o,n,g)=>d(o,n,{__proto__:null,get:g,enumerable:true,configurable:true});})()", "rsm:compat")
+        .eval_internal("(d=>(o,n,g)=>d(o,n,{__proto__:null,get:g,enumerable:true,configurable:true}))(Object.defineProperty)", "rsm:compat")
         .map_err(|e| cx.jerr(e))?;
     let keep = rt.root(def);
     memory::install(cx, rt, def)?;

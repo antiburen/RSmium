@@ -293,7 +293,7 @@ pub(super) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
     // `permission` y `maxActions` son accesores estaticos.
     let ctor = rt.class_constructor(class);
     let def = rt
-        .eval("(function(){const d=Object.defineProperty;return(o,n,g)=>d(o,n,{__proto__:null,get:g,enumerable:true,configurable:true});})()", "rsm:compat")
+        .eval_internal("(d=>(o,n,g)=>d(o,n,{__proto__:null,get:g,enumerable:true,configurable:true}))(Object.defineProperty)", "rsm:compat")
         .map_err(|e| cx.jerr(e))?;
     let keep = rt.root(def);
     super::getter(cx, rt, def, ctor, "permission", |cx, rt, _| {

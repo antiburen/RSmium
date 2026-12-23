@@ -2205,7 +2205,7 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
 
 /// Metodos del elemento, `createImageBitmap` y ayudantes JS.
 pub fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
-    let h = rt.eval(IMAGE_DATA_JS, "rsm:canvas").map_err(|e| cx.jerr(e))?;
+    let h = rt.eval_internal(IMAGE_DATA_JS, "rsm:canvas").map_err(|e| cx.jerr(e))?;
     for name in ["u8c", "u8cLen", "isU8c"] {
         let v = get(cx, rt, h, name)?;
         cx.set_misc(rt, name, v);

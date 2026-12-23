@@ -78,7 +78,7 @@ pub fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
     let c = cx.clone();
     let inst = rt.new_function("", 0, move |rt, _| ensure(&c, rt));
     let boot = rt
-        .eval(
+        .eval_internal(
             "(function (install, names, secure) { 'use strict'; const g = globalThis, dp = Object.defineProperty, p = Object.getPrototypeOf(g); if (p === null || p === Object.prototype) return;\
              for (let i = 0; i < names.length; i++) { const n = names[i]; if (!secure && n !== 'BroadcastChannel') continue;\
                dp(p, n, { get() { const a = install(); return a === undefined ? undefined : a[n]; }, set(v) { dp(g, n, { __proto__: null, value: v, writable: true, configurable: true }); }, configurable: true }); }\
@@ -100,7 +100,7 @@ fn ensure(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<Value> {
     if with(cx, |s| std::mem::replace(&mut s.installed, true)) {
         return Ok(cx.misc(rt, "coordApi"));
     }
-    let init = rt.eval(include_str!("coord.js"), "rsm:coord").map_err(|e| cx.jerr(e))?;
+    let init = rt.eval_internal(include_str!("coord.js"), "rsm:coord").map_err(|e| cx.jerr(e))?;
     let n = rt.object();
     let keep = rt.root(n);
     type Native = Box<dyn Fn(&Rc<Cx>, &mut Runtime, &rsm_js::CallInfo) -> Res<Value>>;

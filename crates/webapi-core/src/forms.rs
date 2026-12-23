@@ -2745,7 +2745,7 @@ pub(crate) fn install_named_constructors(cx: &std::rc::Rc<Cx>, rt: &mut Runtime)
     let opt = rt.new_function("", 4, move |rt, call| option_ctor(&c2, rt, call));
     let c3 = cx.clone();
     let audio = rt.new_function("", 1, move |rt, call| (crate::areas::areas().media_audio_ctor)(&c3, rt, call));
-    let f = rt.eval(
+    let f = rt.eval_internal(
         "(function (mkImage, mkOption, mkAudio) { 'use strict'; const apply = Reflect.apply, TE = TypeError;\
           const d = (name, mk, proto, len) => { const C = { [name]: function () { if (new.target === undefined) throw new TE(\"Failed to construct '\" + name + \"': Please use the 'new' operator.\"); return apply(mk, undefined, arguments); } }[name];\
             Object.defineProperty(C, 'prototype', { value: proto, writable: false }); Object.defineProperty(C, 'length', { value: len });\

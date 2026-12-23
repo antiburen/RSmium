@@ -39,7 +39,7 @@ pub fn register_observers(cx: &Rc<cx::Cx>, rt: &mut Runtime, reg: &mut bind::Reg
 
 /// Lo que se instala en la ventana despues de registrar las clases.
 pub fn install(cx: &Rc<cx::Cx>, rt: &mut Runtime) -> cx::Res<()> {
-    rt.eval(
+    rt.eval_internal(
         "if (typeof EventCounts === 'function') Object.defineProperty(EventCounts.prototype, Symbol.iterator, { value: EventCounts.prototype.entries, writable: true, configurable: true })",
         "rsm:rendimiento",
     )

@@ -17,7 +17,7 @@ pub(crate) fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
     if !rsm_webapi_core::page::secure_context(cx) {
         return Ok(());
     }
-    let init = rt.eval(include_str!("clipboard.js"), "rsm:clipboard").map_err(|e| cx.jerr(e))?;
+    let init = rt.eval_internal(include_str!("clipboard.js"), "rsm:clipboard").map_err(|e| cx.jerr(e))?;
     let natives = rt.object();
     let keep = rt.root(natives);
     native(cx, rt, natives, "check", 1, check)?;

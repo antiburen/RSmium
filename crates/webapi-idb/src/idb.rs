@@ -69,7 +69,7 @@ pub fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
         Ok(Value::UNDEFINED)
     });
     let boot = rt
-        .eval(
+        .eval_internal(
             "(function (install, names) { 'use strict'; const g = globalThis, dp = Object.defineProperty, p = Object.getPrototypeOf(g); if (p === null || p === Object.prototype) return;\
              for (let i = 0; i < names.length; i++) { const n = names[i]; if (n === 'DOMStringList' && typeof g.DOMStringList === 'function') continue;\
                dp(p, n, { get() { install(); return g[n]; }, set(v) { dp(g, n, { __proto__: null, value: v, writable: true, configurable: true, enumerable: n === 'indexedDB' }); },\
@@ -88,7 +88,7 @@ fn ensure(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
     if cx.idb.installed.replace(true) {
         return Ok(());
     }
-    let init = rt.eval(include_str!("idb.js"), "rsm:idb").map_err(|e| cx.jerr(e))?;
+    let init = rt.eval_internal(include_str!("idb.js"), "rsm:idb").map_err(|e| cx.jerr(e))?;
     let n = rt.object();
     let keep = rt.root(n);
     let fns: Vec<(&str, u32, Box<dyn Fn(&Rc<Cx>, &mut Runtime, &rsm_js::CallInfo) -> Res<Value>>)> = vec![
