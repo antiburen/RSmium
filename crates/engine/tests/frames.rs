@@ -383,7 +383,8 @@ fn frameset_divides_the_window_between_its_frames() {
     assert_eq!(t.js("[length, frames[0] === document.querySelector('frame').contentWindow, document.querySelector('frame').contentWindow !== null, menu === frames[0], String(document.querySelector('frame'))].join()"), "3,true,true,true,[object HTMLFrameElement]");
     assert_eq!(
         t.js("const f = document.querySelector('frame'); f.noResize = true; [f.name, f.src, f.getAttribute('noresize'), f.contentDocument].join()"),
-        "menu,https://example.test/dir/menu.html,,"
+        // Hasta que carga, el documento inicial en blanco (mismo origen), como en Chrome.
+        "menu,https://example.test/dir/menu.html,,[object HTMLDocument]"
     );
     t.js("window.cargas = []; for (const f of document.querySelectorAll('frame')) f.addEventListener('load', () => cargas.push(f.name || 'sin'));");
     for k in t.host.frame_loads.iter().map(|f| f.0).collect::<Vec<_>>() {

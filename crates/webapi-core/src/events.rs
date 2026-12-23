@@ -1096,7 +1096,8 @@ fn invoke_listeners(cx: &Cx, rt: &mut Runtime, t: Tgt, tv: Value, ev: Value, d: 
         if l.once && store.is_object() {
             rt.delete_property(store, &l.id.to_string()).map_err(|e| cx.jerr(e))?;
         }
-        if cb.is_nullish() {
+        // El codigo de un documento retirado no corre como oyente, como en los navegadores.
+        if cb.is_nullish() || rt.realm_of(cb).is_some_and(|r| !rt.realm_is_alive(r)) {
             continue;
         }
         with_event(cx, d, |e| e.in_passive = l.passive);

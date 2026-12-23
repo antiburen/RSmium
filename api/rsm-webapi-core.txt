@@ -84,6 +84,14 @@ PageBudget:: fn shared(&self) -> bool
 PageState:: fn new(url: Url) -> PageState
 PageState:: fn origin(&self) -> rsm_url::Origin
 Reg:: fn get(&self, name: &str) -> ClassId
+Registry:: fn is_retired(&self, realm: RealmId) -> bool
+Registry:: fn join(self: &Rc<Self>, page: u32, cx: &Rc<Cx>)
+Registry:: fn live(&self) -> Vec<Member>
+Registry:: fn page(&self, page: u32) -> Option<Member>
+Registry:: fn released(&self, realms: &[RealmId])
+Registry:: fn retired(&self) -> Vec<Member>
+Registry:: fn take_orphans(&self) -> Vec<RealmId>
+Registry:: fn window(&self, realm: RealmId) -> Option<(u32, Rc<Cx>)>
 ScriptState:: fn module_ready(&mut self, g: u32, outcome: Result<ModuleId, Fail>)
 ScriptState:: fn pending_count(&self) -> usize
 ShadowState:: fn forget_root(&self, root: NodeId)
@@ -97,6 +105,17 @@ State:: fn enter_layer(&mut self, n: NodeId)
 Surface:: fn new(budget: Arc<AtomicUsize>, node: Option<NodeId>) -> Surface
 Surface:: fn resize(&mut self, cx: &Cx, w: u32, h: u32)
 Surface:: fn snapshot(&self) -> Option<Bitmap>
+agent: Member.cx: Rc<Cx>
+agent: Member.page: u32
+agent: Member.realm: RealmId
+agent: fn detach(cx: &Cx)
+agent: fn member(cx: &Cx, page: u32) -> Option<Member>
+agent: fn of(cx: &Cx) -> Option<(Rc<Registry>, u32)>
+agent: fn orphan(cx: &Cx)
+agent: fn retire(cx: &Cx, rt: &mut Runtime)
+agent: fn revive(cx: &Cx)
+agent: struct Member
+agent: struct Registry
 areas: Areas.aria_internals: fn(Cls) -> Cls
 areas: Areas.audio_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>
 areas: Areas.cache_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>
@@ -413,6 +432,7 @@ custom: fn scoped(cx: &Cx, rt: &mut Runtime, f: impl FnOnce(&mut Runtime) -> Hos
 custom: struct Ce
 custom: struct CeState
 custom: struct Def
+cx: Cx.agent: crate::agent::AgentLink
 cx: Cx.audio: std::cell::OnceCell<Box<dyn std::any::Any>>
 cx: Cx.blank: crate::blank::Blank
 cx: Cx.cache: std::cell::OnceCell<Box<dyn std::any::Any>>
@@ -422,6 +442,7 @@ cx: Cx.coord: RefCell<Option<Box<dyn std::any::Any>>>
 cx: Cx.credentials: RefCell<Option<Box<dyn std::any::Any>>>
 cx: Cx.crypto: RefCell<Option<Box<dyn std::any::Any>>>
 cx: Cx.cv: crate::canvas::CanvasState
+cx: Cx.dead: Cell<bool>
 cx: Cx.doc: RefCell<DocSlot>
 cx: Cx.ex: crate::extras::Extras
 cx: Cx.fin: Rc<RefCell<Finalized>>
@@ -432,6 +453,7 @@ cx: Cx.idb: crate::areas::IdbState
 cx: Cx.job: RefCell<Option<Box<dyn FnOnce(&mut Runtime)>>>
 cx: Cx.me: RefCell<std::rc::Weak<Cx>>
 cx: Cx.page: RefCell<crate::page::PageState>
+cx: Cx.parked: RefCell<Option<Rc<RefCell<Box<dyn Host>>>>>
 cx: Cx.realm: Cell<Option<rsm_js::RealmId>>
 cx: Cx.reporting: Cell<u32>
 cx: Cx.s: RefCell<State>
@@ -645,6 +667,8 @@ forms: fn set_value_from_user(cx: &Cx, rt: &mut Runtime, n: NodeId, v: &str) -> 
 forms: struct ControlState
 frames: FrameState.base: Option<rsm_url::Url>
 frames: FrameState.depth: u8
+frames: FrameState.forward: Option<u32>
+frames: FrameState.loaded: std::collections::HashSet<NodeId>
 frames: FrameState.origin: Option<rsm_url::Origin>
 frames: FrameState.tree: Option<FrameTree>
 frames: fn frame_key(n: NodeId) -> u32
@@ -659,6 +683,9 @@ fullscreen: FullscreenState.requests: Vec<(u32, NodeId, Option<Rooted>)>
 fullscreen: FullscreenState.stack: Vec<NodeId>
 fullscreen: struct FullscreenState
 geometry: fn dom_rect(cx: &Cx, rt: &mut Runtime, r: Rect) -> HostResult
+global: Install::Blank(Value)
+global: Install::First
+global: Install::Member(Value)
 global: WindowOptions.base_url: Option<String>
 global: WindowOptions.budget: crate::PageBudget
 global: WindowOptions.budget_clock: Option<rsm_js::BudgetClock>
@@ -680,7 +707,8 @@ global: WindowOptions.referrer: String
 global: WindowOptions.task_time_limit: Duration
 global: WindowOptions.time_origin: f64
 global: WindowOptions.url: String
-global: fn install(rt: &mut Runtime, host: Box<dyn Host>, o: &WindowOptions, doc: DocSlot, worker: bool, terminate: Option<Value>) -> Result<Rc<Cx>, String>
+global: enum Install
+global: fn install(rt: &mut Runtime, host: Box<dyn Host>, o: &WindowOptions, doc: DocSlot, worker: bool, join: Install) -> Result<Rc<Cx>, String>
 global: struct WindowOptions
 impl CanvasState
 impl Ce
@@ -709,6 +737,7 @@ impl PageState
 impl PointerLockState
 impl RecData
 impl Reg
+impl Registry
 impl ScriptState
 impl ShadowState
 impl Shared
@@ -773,6 +802,7 @@ message: const MAX_MESSAGE_PORTS: usize
 message: fn decode(data: &[u8], ports: &[(u64, u64)]) -> Option<Vec<Item>>
 message: fn encode(items: &[Item], max: usize) -> Result<Encoded, &'static str>
 message: fn validate(data: &[u8], ports: usize) -> bool
+mod agent
 mod animation
 mod areas
 mod attrs
@@ -834,6 +864,7 @@ modules: enum Fail
 modules: fn fetch_data(cx: &Cx, id: RequestId, data: &[u8]) -> bool
 modules: fn fetch_done(cx: &Cx, rt: &mut Runtime, id: RequestId, ok: bool) -> Res<bool>
 modules: fn fetch_head(cx: &Cx, id: RequestId, head: &ResponseHead) -> bool
+modules: fn install(cx: &Cx, rt: &mut Runtime)
 modules: fn preload(cx: &Cx, rt: &mut Runtime, n: NodeId) -> Res<()>
 modules: fn requests(cx: &Cx) -> Vec<RequestId>
 modules: fn run_worker_main(cx: &Cx, rt: &mut Runtime) -> Res<bool>

@@ -247,6 +247,12 @@ pub struct Cx {
     pub realm: Cell<Option<rsm_js::RealmId>>,
     /// Documentos iniciales `about:blank` de sus marcos y, si esta ventana es uno, quien la contiene.
     pub blank: crate::blank::Blank,
+    /// El agente del que forma parte este documento y su pagina (ver `agent`).
+    pub agent: crate::agent::AgentLink,
+    /// El documento se retiro: nada suyo vuelve a correr ni a salir.
+    pub dead: Cell<bool>,
+    /// El `Host` de un documento apartado, por si vuelve para sus oyentes de salida.
+    pub parked: RefCell<Option<Rc<RefCell<Box<dyn Host>>>>>,
     /// Estado de las otras ventanas que ve esta; lo maneja `rsm-webapi-frames`.
     pub frames: RefCell<Option<Box<dyn std::any::Any>>>,
     pub idb: crate::areas::IdbState,
@@ -301,6 +307,9 @@ impl Cx {
             me: RefCell::new(std::rc::Weak::new()),
             realm: Cell::new(None),
             blank: Default::default(),
+            agent: Default::default(),
+            dead: Cell::new(false),
+            parked: RefCell::new(None),
             idb: Default::default(),
             crypto: RefCell::new(None),
             cache: std::cell::OnceCell::new(),

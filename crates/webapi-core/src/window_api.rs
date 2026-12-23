@@ -252,6 +252,40 @@ fn own_location(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Res<()> {
     Ok(())
 }
 
+/// El documento de otra pagina del agente que esta llamando a algo de `cx`, con la pagina de
+/// `cx`.
+fn foreign_caller(cx: &Cx, rt: &Runtime) -> Option<(u32, Rc<Cx>)> {
+    let caller = rt.caller_realm();
+    if Some(caller) == cx.realm.get() {
+        return None;
+    }
+    let (registry, mine) = crate::agent::of(cx)?;
+    registry.window(caller).filter(|s| s.0 != mine).map(|s| (mine, s.1))
+}
+
+/// La direccion `v` puesta en `location`: relativa a la base de quien la pone.
+fn location_url(cx: &Cx, rt: &Runtime, v: &str) -> Option<Url> {
+    match foreign_caller(cx, rt) {
+        Some((_, sender)) => crate::page::resolve(&sender, v),
+        None => crate::page::resolve(cx, v),
+    }
+}
+
+/// Navega este documento desde su `location`. Si lo pide otro documento del agente es una
+/// navegacion de aquel, con su activacion y su `sandbox`, como cuando es de otro origen: el
+/// navegador decide si puede. Cambiar solo el fragmento sigue siendo cosa de este.
+fn location_navigate(cx: &Cx, rt: &mut Runtime, url: Url, replace: bool) -> Res<()> {
+    if let Some((mine, sender)) = foreign_caller(cx, rt) {
+        let fragment = url.fragment().is_some() && url.without_fragment().as_str() == crate::page::doc_url(cx).without_fragment().as_str();
+        if !fragment && matches!(url.scheme(), "http" | "https" | "about" | "data") {
+            let gesture = crate::page::transient_activation(&sender);
+            sender.host().navigate_window(crate::host::WindowRef::Member(mine), url.as_str(), replace, gesture);
+            return Ok(());
+        }
+    }
+    navigate_to(cx, rt, url, replace, "")
+}
+
 pub(crate) fn loc_part(which: &'static str) -> impl Fn(&Cx, &mut Runtime, &CallInfo) -> HostResult {
     move |cx, rt, call| {
         own_location(cx, rt, call)?;
@@ -276,10 +310,10 @@ pub(crate) fn loc_set(which: &'static str) -> impl Fn(&Cx, &mut Runtime, &CallIn
         let v = arg_str(cx, rt, call, 0)?;
         let mut u = crate::page::doc_url(cx);
         if which == "href" {
-            let Some(n) = crate::page::resolve(cx, &v) else {
+            let Some(n) = location_url(cx, rt, &v) else {
                 return Err(cx.type_error(rt, &format!("Failed to set the 'href' property on 'Location': '{v}' is not a valid URL.")));
             };
-            navigate_to(cx, rt, n, false, "")?;
+            location_navigate(cx, rt, n, false)?;
             return UNDEF;
         }
         match which {
@@ -298,7 +332,7 @@ pub(crate) fn loc_set(which: &'static str) -> impl Fn(&Cx, &mut Runtime, &CallIn
             }
             _ => {}
         }
-        navigate_to(cx, rt, u, false, "")?;
+        location_navigate(cx, rt, u, false)?;
         UNDEF
     }
 }
@@ -632,15 +666,15 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         .method("assign", 1, |cx, rt, call| {
             own_location(cx, rt, call)?;
             let v = arg_str(cx, rt, call, 0)?;
-            let Some(u) = crate::page::resolve(cx, &v) else { return Err(dom_err(cx, rt, "SyntaxError", &format!("'{v}' is not a valid URL."))) };
-            navigate_to(cx, rt, u, false, "")?;
+            let Some(u) = location_url(cx, rt, &v) else { return Err(dom_err(cx, rt, "SyntaxError", &format!("'{v}' is not a valid URL."))) };
+            location_navigate(cx, rt, u, false)?;
             UNDEF
         })
         .method("replace", 1, |cx, rt, call| {
             own_location(cx, rt, call)?;
             let v = arg_str(cx, rt, call, 0)?;
-            let Some(u) = crate::page::resolve(cx, &v) else { return Err(dom_err(cx, rt, "SyntaxError", &format!("'{v}' is not a valid URL."))) };
-            navigate_to(cx, rt, u, true, "")?;
+            let Some(u) = location_url(cx, rt, &v) else { return Err(dom_err(cx, rt, "SyntaxError", &format!("'{v}' is not a valid URL."))) };
+            location_navigate(cx, rt, u, true)?;
             UNDEF
         })
         .method("reload", 0, |cx, rt, call| {
