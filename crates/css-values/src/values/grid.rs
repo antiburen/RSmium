@@ -334,21 +334,24 @@ pub struct NamedArea {
 }
 
 impl GridAreas {
-    /// Una fila de `grid-template-areas`.
+    /// Una fila de `grid-template-areas`, con las reglas de Grid y no las de CSS: cada tanda de
+    /// caracteres de nombre es una celda (tambien `-` o `1a`) y cada tanda de puntos, una vacia.
     pub(crate) fn parse_row(s: &str) -> Option<Vec<Option<Ident>>> {
+        let name = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_' || !c.is_ascii();
         let mut cells = Vec::new();
-        for t in crate::token::tokenize(s).iter() {
-            match &t.token {
-                Token::Whitespace => {}
-                Token::Ident(i) => cells.push(Some(Ident((&**i).into()))),
-                Token::Delim('.') => {
-                    // Varios puntos seguidos forman una sola celda vacia.
-                    let continued = t.start > 0 && s.as_bytes()[t.start as usize - 1] == b'.';
-                    if !continued {
-                        cells.push(None);
-                    }
-                }
-                _ => return None,
+        let mut rest = s;
+        while let Some(c) = rest.chars().next() {
+            if matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0c') {
+                rest = &rest[1..];
+            } else if c == '.' {
+                rest = rest.trim_start_matches('.');
+                cells.push(None);
+            } else if name(c) {
+                let end = rest.find(|c| !name(c)).unwrap_or(rest.len());
+                cells.push(Some(Ident(rest[..end].into())));
+                rest = &rest[end..];
+            } else {
+                return None;
             }
         }
         (!cells.is_empty()).then_some(cells)
