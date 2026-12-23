@@ -6,8 +6,8 @@
 use crate::cx::{Cx, Res};
 use rsm_dom::NodeId;
 use rsm_js::{HostResult, RealmId, Runtime, Value};
-use rsm_webapi_host::host::{ImageState, RequestId};
-use std::cell::RefCell;
+use rsm_webapi_host::host::{BlankSandbox, ImageState, RequestId};
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 
@@ -27,6 +27,8 @@ pub struct Blank {
     /// Peticiones de scripts que hacen las ventanas en blanco por esta, que es quien tiene red:
     /// la respuesta llega aqui y es de ellas.
     forwarded: RefCell<HashMap<RequestId, Child>>,
+    /// En un documento en blanco: el `sandbox` de su elemento cuando se creo.
+    sandbox: Cell<BlankSandbox>,
     /// URL `javascript:` que ya ejecuto cada marco.
     javascript: RefCell<HashMap<NodeId, String>>,
     /// En un documento en blanco: elementos cuyo recurso hay que pedir (`true`: aunque no
@@ -312,6 +314,26 @@ pub fn up(cx: &Cx) -> Option<(Rc<Cx>, NodeId)> {
     let u = cx.blank.up.borrow();
     let (w, n) = u.as_ref()?;
     Some((w.upgrade()?, *n))
+}
+
+/// Apunta el `sandbox` del elemento de `cx`, un documento en blanco recien creado.
+#[doc(hidden)] // para rsm-webapi-frames
+pub fn set_sandbox(cx: &Cx, sandbox: BlankSandbox) {
+    cx.blank.sandbox.set(sandbox);
+}
+
+/// Lo que dejan hacer a `cx` los `sandbox` de los marcos en blanco en los que esta, el suyo y los
+/// de fuera, como quedaron al crearse cada documento. En una ventana de verdad, todo: lo suyo lo
+/// mira quien la atiende.
+#[doc(hidden)] // interno de rsm-webapi
+pub fn sandbox(cx: &Cx) -> BlankSandbox {
+    let mut all = cx.blank.sandbox.get();
+    let mut at = up(cx);
+    while let Some((c, _)) = at {
+        all = all.and(c.blank.sandbox.get());
+        at = up(&c);
+    }
+    all
 }
 
 /// El documento del agente que contiene a este, y su elemento de marco.

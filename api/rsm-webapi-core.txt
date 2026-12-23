@@ -319,7 +319,9 @@ blank: fn kid_nodes(cx: &Cx) -> Vec<NodeId>
 blank: fn note_javascript(cx: &Cx, n: NodeId, url: &str) -> bool
 blank: fn owner_of(cx: &Cx, rt: &Runtime, this: Value) -> Option<(Rc<Cx>, RealmId)>
 blank: fn resource(cx: &Cx, n: NodeId) -> Option<ImageState>
+blank: fn sandbox(cx: &Cx) -> BlankSandbox
 blank: fn set_resource(cx: &Cx, n: NodeId, state: ImageState)
+blank: fn set_sandbox(cx: &Cx, sandbox: BlankSandbox)
 blank: fn take_load(cx: &Cx, id: u32) -> Option<(RealmId, NodeId, String)>
 blank: fn take_resources(cx: &Cx) -> Vec<(NodeId, bool)>
 blank: fn track_load(cx: &Cx, realm: RealmId, n: NodeId, url: &str) -> u32
