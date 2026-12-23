@@ -171,6 +171,9 @@ pub(crate) fn attribute_steps(cx: &Cx, rt: &mut Runtime, el: NodeId, local: &str
                 picture_changed(cx, rt, p)?;
             }
         }
+        // Un `<link>` al que se le pone el valor que ya tenia no se vuelve a pedir ni avisa otra vez,
+        // como en Chrome: `onload="this.rel='stylesheet'"` entraria en bucle y `load` no llegaria.
+        ("link", _) if old == value.as_deref() => {}
         (n, "src" | "href" | "srcset" | "rel" | "media" | "type" | "disabled" | "data") if is_resource(n) && connected => {
             cx.with_host(|h, d| h.resource_element_changed(d, el));
         }
