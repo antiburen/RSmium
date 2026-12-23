@@ -672,6 +672,9 @@ impl App {
         self.windows[w].paint(&self.s);
         if self.s.first_paint.is_none() {
             self.s.first_paint = Some(self.s.started.elapsed());
+            // Lo que cuesta preparar la validacion de certificados, fuera de la primera conexion, y ya
+            // con la ventana pintada. El hilo no se espera; si no arranca, la prepara esa conexion.
+            let _ = std::thread::Builder::new().name("rsm-cert-prepare".into()).spawn(rsm_sys::tls::prepare_verifier);
         }
     }
 
