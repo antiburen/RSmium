@@ -130,6 +130,11 @@ impl Cls {
         self.b = self.b.indexed_getter(move |rt, d, i| get(&c1, rt, d, i)).indexed_length(move |rt, d| len(&c2, rt, d));
         self
     }
+    /// Los indices son propiedades propias que se le ponen: de solo lectura para el script.
+    pub fn own_indices(mut self) -> Self {
+        self.b = self.b.own_indices();
+        self
+    }
     pub fn indexed_setter(mut self, f: impl Fn(&Cx, &mut Runtime, u64, u32, Value) -> Result<bool, Value> + 'static) -> Self {
         let cx = self.cx.clone();
         self.b = self.b.indexed_setter(move |rt, d, i, v| f(&cx, rt, d, i, v));

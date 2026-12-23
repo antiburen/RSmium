@@ -1154,7 +1154,7 @@ pub fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
     let ctor = rt.class_constructor(ms_id);
     rt.define_getter(ctor, "canConstructInDedicatedWorker", |_, _| Ok(Value::TRUE)).map_err(|e| e.value)?;
 
-    let list = Cls::new(cx, "SourceBufferList").parent(reg.get("EventTarget")).getter("length", |cx, rt, call| {
+    let list = Cls::new(cx, "SourceBufferList").parent(reg.get("EventTarget")).own_indices().getter("length", |cx, rt, call| {
         let source = match cx.obj_data(rt, call.this).and_then(|d| cx.s.borrow().objs.get(d).map(|o| o.area::<SbListData>().map(|l| l.source))) {
             Some(Some(s)) => s,
             _ => return Err(cx.type_error(rt, "Illegal invocation")),

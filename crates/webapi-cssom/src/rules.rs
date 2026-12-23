@@ -996,7 +996,7 @@ fn list_item(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
 
 fn register_lists(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) {
     for name in ["StyleSheetList", "CSSRuleList"] {
-        Cls::new(cx, name).getter("length", |cx, rt, call| num(list_length(cx, rt, call.this)?)).method("item", 1, list_item).obj(rt, reg);
+        Cls::new(cx, name).own_indices().getter("length", |cx, rt, call| num(list_length(cx, rt, call.this)?)).method("item", 1, list_item).obj(rt, reg);
     }
     Cls::new(cx, "MediaList")
         .accessor(
@@ -1424,6 +1424,7 @@ fn register_descriptors(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg, rule: rsm_
         .obj(rt, reg);
     Cls::new(cx, "CSSKeyframesRule")
         .parent(rule)
+        .own_indices()
         .accessor(
             "name",
             |cx, rt, call| {

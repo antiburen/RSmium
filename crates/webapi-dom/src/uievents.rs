@@ -230,7 +230,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         touch = slot_getter(touch, "Touch", name);
     }
     touch.obj(rt, reg);
-    let list = Cls::new(cx, "TouchList").method("item", 1, |cx, rt, call| {
+    let list = Cls::new(cx, "TouchList").own_indices().method("item", 1, |cx, rt, call| {
         if !is_a(cx, rt, call.this, "TouchList") {
             return Err(cx.type_error(rt, "Illegal invocation"));
         }

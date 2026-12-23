@@ -49,8 +49,6 @@ pub(super) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             },
             |cx, _, d| strings(cx, d, |s| s.len() as u32).unwrap_or(0),
         )
-        // Escribir en un indice no hace nada.
-        .indexed_setter(|_, _, _, _, _| Ok(true))
         .getter("length", |cx, rt, call| {
             let d = list_of(cx, rt, call.this)?;
             num(strings(cx, d, |s| s.len() as f64).unwrap_or(0.0))

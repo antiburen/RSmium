@@ -22,6 +22,7 @@ Cls:: fn named_setter(mut self, f: impl Fn(&Cx, &mut Runtime, u64, &str, Value) 
 Cls:: fn new(cx: &Rc<Cx>, name: &str) -> Cls
 Cls:: fn node(self, rt: &mut Runtime, reg: &mut Reg) -> ClassId
 Cls:: fn obj(self, rt: &mut Runtime, reg: &mut Reg) -> ClassId
+Cls:: fn own_indices(mut self) -> Self
 Cls:: fn parent(mut self, p: ClassId) -> Self
 Cls:: fn plain(self, rt: &mut Runtime, reg: &mut Reg) -> ClassId
 Cls:: fn static_method(mut self, name: &str, arity: u32, f: impl Hf) -> Self

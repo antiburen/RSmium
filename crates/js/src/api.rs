@@ -111,6 +111,7 @@ pub struct ClassBuilder {
     movable: bool,
     error_data: bool,
     named_first: bool,
+    own_indices: bool,
 }
 
 impl ClassBuilder {
@@ -209,6 +210,12 @@ impl ClassBuilder {
         self.index_set = Some(Rc::new(f));
         self
     }
+    /// Sus indices son propiedades propias que pone el anfitrion (una lista que no lee por
+    /// interceptor): el script no puede crearlos, cambiarlos ni borrarlos, como los de uno.
+    pub fn own_indices(mut self) -> Self {
+        self.own_indices = true;
+        self
+    }
     /// Numero de indices que el interceptor expone a la enumeracion.
     pub fn indexed_length(mut self, f: impl Fn(&mut Runtime, u64) -> u32 + 'static) -> Self {
         self.index_len = Some(Rc::new(f));
@@ -247,6 +254,7 @@ pub(crate) struct HostClass {
     pub movable: bool,
     pub error_data: bool,
     named_first: bool,
+    own_indices: bool,
     /// Generacion del hueco (ver [`ClassId`]).
     pub generation: u32,
 }
@@ -1075,7 +1083,15 @@ impl Runtime {
         self.keep(value);
         let k = self.api_key(name);
         let r = match obj.as_obj() {
-            Some(o) => self.define_or_throw(o, k, Desc::data(value, if enumerable { A_WEC } else { A_WC })),
+            Some(o) => {
+                // El anfitrion si pone los indices de sus objetos.
+                let d = Desc::data(value, if enumerable { A_WEC } else { A_WC });
+                match self.define_ordinary(o, k, d) {
+                    Ok(true) => Ok(()),
+                    Ok(false) => Err(self.type_err("Cannot redefine property")),
+                    Err(e) => Err(e),
+                }
+            }
             None => Err(self.type_err("define_property called on non-object")),
         };
         self.leave(r)
@@ -1114,6 +1130,8 @@ impl Runtime {
         self.keep(obj);
         let k = self.api_key(name);
         let r = match obj.as_obj() {
+            // Y los quita.
+            Some(o) if matches!(k, PropKey::Index(_)) && !matches!(self.own(o, k), Own::None) => self.delete_ordinary(o, k),
             Some(o) => self.delete(o, k),
             None => Ok(true),
         };
@@ -1659,6 +1677,7 @@ impl Runtime {
             realm: self.heap.realm,
             movable: b.movable,
             named_first: b.named_first,
+            own_indices: b.own_indices,
             error_data: b.error_data,
             generation,
         };
@@ -1828,6 +1847,72 @@ impl Runtime {
         }
         r
     }
+    // ---- objetos de plataforma de WebIDL ----
+    // Los indices y nombres que da la interfaz el script no los puede crear, cambiar ni borrar,
+    // salvo por el interceptor de escritura de la clase. Vale para todas sin declarar nada.
+
+    /// La clase tiene propiedades indexadas: las claves de indice son indices y no nombres.
+    pub(crate) fn host_indexed(&self, class: u32) -> bool {
+        self.class_ref(class).is_some_and(|c| c.index_get.is_some() || c.own_indices)
+    }
+    /// Indices que no tienen quien los escriba.
+    pub(crate) fn host_locked_indices(&self, class: u32) -> bool {
+        self.host_indexed(class) && self.class_ref(class).is_some_and(|c| c.index_set.is_none())
+    }
+    /// `[[PreventExtensions]]` de estos objetos siempre falla: no se pueden sellar ni congelar.
+    pub(crate) fn host_unsealable(&self, class: u32) -> bool {
+        self.host_indexed(class) || self.host_hooks(class)
+    }
+    /// El nombre con el que el interceptor con nombre ve `key`: los indices tambien lo son en las
+    /// clases sin propiedades indexadas (`localStorage[0]`, `dataset[0]`).
+    fn host_name(&mut self, class: u32, key: PropKey) -> Option<String> {
+        match key {
+            PropKey::Str(s) => Some(self.s(s).to_string()),
+            PropKey::Index(i) if !self.host_indexed(class) => Some(i.to_string()),
+            _ => None,
+        }
+    }
+    /// El objeto tiene esa propiedad por su interfaz.
+    pub(crate) fn host_supports(&mut self, class: u32, data: u64, o: ObjId, key: PropKey) -> Res<bool> {
+        let indices = matches!(key, PropKey::Index(_)) && self.host_indexed(class);
+        Ok(indices && !matches!(self.own(o, key), Own::None) || self.host_get(class, data, o, key)?.is_some())
+    }
+    /// Atributos de una propiedad de la interfaz. Los indices se enumeran; los nombres, solo si se
+    /// pueden escribir; escribibles son los que tienen interceptor de escritura.
+    pub(crate) fn host_attrs(&self, class: u32, key: PropKey) -> u8 {
+        let Some(c) = self.class_ref(class) else { return A_WEC };
+        match key {
+            PropKey::Index(_) if self.host_indexed(class) => A_E | A_C | if c.index_set.is_some() { A_W } else { 0 },
+            _ if c.named_set.is_some() => A_WEC,
+            _ => A_C,
+        }
+    }
+    /// `[[DefineOwnProperty]]` de lo que es de la interfaz; `None` si `key` es una propiedad
+    /// corriente.
+    pub(crate) fn host_define(&mut self, class: u32, data: u64, o: ObjId, key: PropKey, d: &Desc) -> Res<Option<bool>> {
+        let indices = matches!(key, PropKey::Index(_)) && self.host_indexed(class);
+        let Some(c) = self.class_ref(class) else { return Ok(None) };
+        let (index_set, named_get, named_set) = (c.index_set.is_some(), c.named_get.is_some(), c.named_set.is_some());
+        let value = d.has & H_VALUE != 0;
+        if indices {
+            return Ok(Some(index_set && value && self.host_set(class, data, o, key, d.value)?));
+        }
+        if !(named_get || named_set) || matches!(key, PropKey::Sym(_)) || !matches!(self.own(o, key), Own::None) {
+            return Ok(None);
+        }
+        if value && named_set && self.host_set(class, data, o, key, d.value)? {
+            return Ok(Some(true));
+        }
+        Ok((!named_set && self.host_supports(class, data, o, key)?).then_some(false))
+    }
+    /// Crear `key` como propiedad corriente de `o` chocaria con su interfaz.
+    pub(crate) fn host_rejects_new(&mut self, class: u32, data: u64, o: ObjId, key: PropKey) -> Res<bool> {
+        if matches!(key, PropKey::Index(_)) && self.host_indexed(class) {
+            return Ok(self.host_locked_indices(class));
+        }
+        let read_only_names = self.class_ref(class).is_some_and(|c| c.named_get.is_some() && c.named_set.is_none());
+        Ok(read_only_names && !matches!(key, PropKey::Sym(_)) && self.host_supports(class, data, o, key)?)
+    }
     fn host_get_in(&mut self, class: u32, data: u64, o: ObjId, key: PropKey) -> Res<Option<Value>> {
         let Some(c) = self.class_ref(class) else { return Ok(None) };
         if c.named_get.is_none() && c.index_get.is_none() {
@@ -1836,27 +1921,21 @@ impl Runtime {
         if !matches!(self.own(o, key), Own::None) {
             return Ok(None);
         }
+        // Los indices, lo mas leido, van directos.
+        if let PropKey::Index(i) = key
+            && let Some(f) = self.class_ref(class).and_then(|c| c.index_get.clone())
+        {
+            let r = f(self, data, i)?;
+            return Ok(r.map(|v| self.keep(v)));
+        }
+        let Some(f) = self.class_ref(class).and_then(|c| c.named_get.clone()) else { return Ok(None) };
         // Algoritmo de visibilidad de nombres de WebIDL: sin [LegacyOverrideBuiltIns], lo que
         // tenga la cadena de prototipos tapa a la propiedad con nombre, que ni se consulta.
-        let inherited_first = matches!(key, PropKey::Str(_)) && self.class_ref(class).is_some_and(|c| c.named_get.is_some() && !c.named_first);
-        if inherited_first && self.inherits_key(o, key) {
+        if !self.named_first(class) && !matches!(key, PropKey::Sym(_)) && self.inherits_key(o, key) {
             return Ok(None);
         }
-        let Some(c) = self.class_ref(class) else { return Ok(None) };
-        let r = match key {
-            PropKey::Index(i) => match c.index_get.clone() {
-                Some(f) => f(self, data, i)?,
-                None => None,
-            },
-            PropKey::Str(s) => match c.named_get.clone() {
-                Some(f) => {
-                    let name = self.s(s).to_string();
-                    f(self, data, &name)?
-                }
-                None => None,
-            },
-            PropKey::Sym(_) => None,
-        };
+        let Some(name) = self.host_name(class, key) else { return Ok(None) };
+        let r = f(self, data, &name)?;
         Ok(r.map(|v| self.keep(v)))
     }
     /// Algun prototipo de `o` tiene `key` como propiedad propia (un proxy corta la busqueda,
@@ -1890,37 +1969,35 @@ impl Runtime {
         if !matches!(self.own(o, key), Own::None) {
             return Ok(false);
         }
-        let Some(c) = self.class_ref(class) else { return Ok(false) };
-        match key {
-            PropKey::Index(i) => match c.index_set.clone() {
+        if let PropKey::Index(i) = key
+            && self.host_indexed(class)
+        {
+            return match self.class_ref(class).and_then(|c| c.index_set.clone()) {
                 Some(f) => f(self, data, i, v),
                 None => Ok(false),
-            },
-            PropKey::Str(s) => match c.named_set.clone() {
-                Some(f) => {
-                    let name = self.s(s).to_string();
-                    f(self, data, &name, v)
-                }
-                None => Ok(false),
-            },
-            PropKey::Sym(_) => Ok(false),
+            };
+        }
+        match (self.class_ref(class).and_then(|c| c.named_set.clone()), self.host_name(class, key)) {
+            (Some(f), Some(name)) => f(self, data, &name, v),
+            _ => Ok(false),
         }
     }
-    pub(crate) fn host_delete(&mut self, class: u32, data: u64, key: PropKey) -> Res<bool> {
+    pub(crate) fn host_delete(&mut self, class: u32, data: u64, o: ObjId, key: PropKey) -> Res<bool> {
         let prev = self.enter_class_realm(class);
-        let r = self.host_delete_in(class, data, key);
+        let r = self.host_delete_in(class, data, o, key);
         if let Some(p) = prev {
             let _ = self.switch_realm(p);
         }
         r
     }
-    fn host_delete_in(&mut self, class: u32, data: u64, key: PropKey) -> Res<bool> {
+    fn host_delete_in(&mut self, class: u32, data: u64, o: ObjId, key: PropKey) -> Res<bool> {
         let Some(c) = self.class_ref(class) else { return Ok(true) };
-        match (key, c.named_delete.clone()) {
-            (PropKey::Str(s), Some(f)) => {
-                let name = self.s(s).to_string();
-                f(self, data, &name)
-            }
+        // Sin borrador, un nombre de la interfaz no se borra. Los de `[LegacyOverrideBuiltIns]`
+        // (`form.campo`) dicen que si y siguen ahi, como en Chrome.
+        let fixed = c.named_get.is_some() && c.named_set.is_none() && !c.named_first;
+        match (c.named_delete.clone(), self.host_name(class, key)) {
+            (Some(f), Some(name)) => f(self, data, &name),
+            (None, Some(_)) if fixed => Ok(!self.host_supports(class, data, o, key)?),
             _ => Ok(true),
         }
     }

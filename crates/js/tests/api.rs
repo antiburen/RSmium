@@ -109,6 +109,101 @@ fn interceptores() {
     assert!(!data.borrow().contains_key("x"));
 }
 
+/// Lo que es de la interfaz de un objeto del anfitrion el script no lo crea, cambia ni borra, sin
+/// que la clase declare nada; los valores, los de Chrome 159 para sus colecciones. El anfitrion si.
+#[test]
+fn propiedades_de_interfaz_de_solo_lectura() {
+    let mut rt = runtime();
+    let items = rt.register_class(
+        ClassBuilder::new("Lista")
+            .indexed_getter(|_, _, i| Ok((i < 2).then(|| Value::from(i + 1))))
+            .indexed_length(|_, _| 2)
+            .named_getter(|_, _, k| Ok((k == "uno").then(|| Value::from(1u32)))),
+    );
+    let fixed = rt.register_class(ClassBuilder::new("Fija").own_indices());
+    let (a, b) = (rt.new_host_object(items, 0), rt.new_host_object(fixed, 0));
+    let global = rt.global_object();
+    rt.set_property(global, "a", a).unwrap();
+    rt.set_property(global, "b", b).unwrap();
+    // El anfitrion pone, cambia y quita los indices de los suyos.
+    rt.define_property(b, "0", Value::from(1u32), true).unwrap();
+    rt.define_property(b, "0", Value::from(1u32), true).unwrap();
+    rt.define_property(b, "1", Value::from(2u32), true).unwrap();
+    let probe = "function probe(o, k) {
+            const before = o[k], name = f => { try { return String(f()); } catch (e) { return e.name; } };
+            const d = Object.getOwnPropertyDescriptor(o, k);
+            const out = [d ? [d.writable, d.enumerable, d.configurable].map(Number).join('') : 'no', k in o,
+                name(() => { o[k] = 'zz'; return o[k] === before; }),
+                name(() => { (function () { 'use strict'; o[k] = 'zz'; })(); }),
+                name(() => Reflect.set(o, k, 'zz')),
+                name(() => { Object.defineProperty(o, k, { value: 'yy' }); }),
+                name(() => delete o[k]),
+                name(() => { (function () { 'use strict'; delete o[k]; })(); }),
+                o[k] === before];
+            return out.join();
+        }
+        function whole(o) {
+            const name = f => { try { f(); return 'ok'; } catch (e) { return e.name; } };
+            o.extra = 1;
+            return [Reflect.preventExtensions(o), name(() => Object.freeze(o)), name(() => Object.seal(o)), o.extra, Object.keys(o).join(' ')].join();
+        }";
+    ev_in(&mut rt, probe);
+    // En rango: se ignora, en estricto lanza, y no se borra.
+    let inside = "011,true,true,TypeError,false,TypeError,false,TypeError,true";
+    assert_eq!(ev_in(&mut rt, "probe(a, 0)"), inside);
+    assert_eq!(ev_in(&mut rt, "probe(b, 1)"), inside);
+    // Fuera de rango no se puede crear.
+    for k in ["a, 5", "b, 5", "a, 4294967294"] {
+        assert_eq!(ev_in(&mut rt, &format!("probe({k})")), "no,false,true,TypeError,false,TypeError,true,undefined,true", "{k}");
+    }
+    // Un nombre sin quien lo escriba: ni se enumera, ni se escribe, ni se borra.
+    assert_eq!(ev_in(&mut rt, "probe(a, 'uno')"), "001,true,true,TypeError,false,TypeError,false,TypeError,true");
+    assert_eq!(ev_in(&mut rt, "whole(a)"), "false,TypeError,TypeError,1,0 1 extra");
+    assert_eq!(ev_in(&mut rt, "whole(b)"), "false,TypeError,TypeError,1,0 1 extra");
+    // Ni a traves de quien hereda de ella, aunque el prototipo tenga un setter para el indice.
+    assert_eq!(
+        ev_in(
+            &mut rt,
+            "Object.defineProperty(Object.prototype, 0, { set() { throw new Error('no') }, configurable: true }); var c = Object.create(a); c[0] = 9; var r = [c[0], a[0]].join(); delete Object.prototype[0]; r"
+        ),
+        "1,1"
+    );
+    assert!(rt.delete_property(b, "1").unwrap());
+    assert_eq!(ev_in(&mut rt, "b[1] + ',' + (1 in b)"), "undefined,false");
+}
+
+/// Sin propiedades indexadas, un indice es un nombre mas (`localStorage[0]`, `dataset[0]`), y
+/// `defineProperty` pasa por quien escribe.
+#[test]
+fn indices_que_son_nombres() {
+    let mut rt = runtime();
+    let data: Rc<RefCell<BTreeMap<String, String>>> = Rc::default();
+    let (g, s, d) = (data.clone(), data.clone(), data.clone());
+    let class = rt.register_class(
+        ClassBuilder::new("Almacen")
+            .named_getter(move |rt, _, k| g.borrow().get(k).cloned().map(|v| rt.string(&v).map_err(Value::from)).transpose())
+            .named_setter(move |rt, _, k, v| {
+                let v = rt.value_to_string(v).map_err(|e| e.value)?;
+                s.borrow_mut().insert(k.into(), v);
+                Ok(true)
+            })
+            .named_deleter(move |_, _, k| Ok(d.borrow_mut().remove(k).is_some())),
+    );
+    let o = rt.new_host_object(class, 0);
+    let global = rt.global_object();
+    rt.set_property(global, "a", o).unwrap();
+    assert_eq!(
+        ev_in(
+            &mut rt,
+            "a[0] = 'cero'; Object.defineProperty(a, 'x', { value: 'equis' }); Object.defineProperty(a, 7, { value: 'siete' }); [a[0], a.x, a[7], 0 in a].join()"
+        ),
+        "cero,equis,siete,true"
+    );
+    assert_eq!(data.borrow().iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(","), "0=cero,7=siete,x=equis");
+    assert_eq!(ev_in(&mut rt, "delete a[0]; String(a[0])"), "undefined");
+    assert!(!data.borrow().contains_key("0"));
+}
+
 /// Coleccion de prueba: tiene `dato` elementos (el numero de su dato opaco) y un nombre,
 /// `propio`, que solo aparece si el dato es impar.
 fn coleccion(rt: &mut Runtime, name: &str, first: bool, asked: Rc<RefCell<Vec<String>>>) -> rsm_js::ClassId {
