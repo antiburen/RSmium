@@ -1012,6 +1012,7 @@ impl Runner {
                     out.push_str(&format!("lienzos_gpu {}\n", gl_layers(app)));
                     out.push_str(&format!("presentaciones_lienzo {}\n", crate::app::GL_FRAMES.load(std::sync::atomic::Ordering::Relaxed)));
                     out.push_str(&format!("contextos_gl {}\n", app.s.procs.gpu.gl_contexts()));
+                    out.push_str(&format!("colgadas {}\n", crate::app::HANGS.load(std::sync::atomic::Ordering::Relaxed)));
                     for (i, win) in app.windows.iter().enumerate() {
                         let how = win.gpu.as_ref().map_or("gdi".to_string(), |g| format!("gpu {}", g.pid()));
                         out.push_str(&format!("ventana {i} {} {how}\n", if win.incognito { "incognito" } else { "normal" }));

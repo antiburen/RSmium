@@ -80,6 +80,7 @@ Window:: fn picture_in_picture_notice(&mut self, node: NodeId, notice: crate::Pi
 Window:: fn pointer_lock_reply(&mut self, id: u32, result: u8)
 Window:: fn port_message(&mut self, port: u64, data: &[u8], ports: &[(u64, u64)])
 Window:: fn preload_module(&mut self, link: NodeId)
+Window:: fn present_webgl(&mut self)
 Window:: fn report_csp(&mut self, directive: &str, blocked: &str, original: &str, report_only: bool)
 Window:: fn resized(&mut self)
 Window:: fn resolve_blob_url(&self, url: &str) -> Option<(String, std::rc::Rc<[u8]>)>

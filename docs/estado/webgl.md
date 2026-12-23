@@ -13,6 +13,10 @@ Apéndice A, identificadores reservados, longitud de tokens, anidamiento, recurs
 - Conectado al proceso de GPU (ver `docs/GPU.md`, 5.4). Sin proceso de GPU (o sin el ajuste de aceleración), las
   interfaces de WebGL no existen y `getContext` da null; si el proceso de GPU cae, los contextos se pierden
   (`webglcontextlost`) y la página no se cuelga.
+- Mientras el proceso de GPU arranca, el final de una tarea no presenta los lienzos (salen cuando llega) y la página
+  sigue; solo espera quien pide un dato (`readPixels`, `getError`), sin aviso de «la página no responde» (el hilo lector
+  contesta los `Ping`, como mucho 60 s por arranque). El navegador recuerda qué decodificaba el proceso de GPU y lo
+  anuncia desde el principio en la sesión siguiente (`gpu-formats` en el perfil).
 - Medidas: 98,1 % de los casos de sombreadores extraíbles de la suite de Khronos (los demás dependen de JavaScript de la
   propia prueba) y todo programa enlazado compila en HLSL; escenas propias contra Chrome sin cabeza: 7 de 7 iguales salvo
   5 píxeles de borde como mucho; suite de Khronos de WebGL 1 por la API (WARP): 95,1 % de las comprobaciones y 546 de

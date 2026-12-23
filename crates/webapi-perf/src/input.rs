@@ -53,15 +53,26 @@ const COUNTED: [&str; 36] = [
 /// Eventos esperando su refresco como mucho.
 const MAX_WAITING: u32 = 512;
 
+/// Lo de `Map` que usa este archivo, en el orden en que lo guarda [`register`].
+const MAP: [&str; 9] = ["", "get", "set", "has", "keys", "values", "entries", "forEach", "size"];
+
+/// El `Map` de fabrica (`""`) o un metodo o lector suyo: tomados al crear la ventana, la pagina no
+/// puede cambiarlos.
+fn factory(cx: &Cx, rt: &mut Runtime, name: &str) -> Res<Value> {
+    let list = cx.misc(rt, "perfMap");
+    let i = MAP.iter().position(|m| *m == name).unwrap_or(0);
+    rt.get_index(list, i as u32).map_err(|e| cx.jerr(e))
+}
+
 fn counts(cx: &Cx, rt: &mut Runtime) -> Res<Value> {
     let g = rt.global_object();
     let v = cx.slot_get(rt, g, "perfEventCounts")?;
     if v.is_object() {
         return Ok(v);
     }
-    let m = get(cx, rt, g, "Map")?;
+    let m = factory(cx, rt, "")?;
     let m = rt.construct_object(m, &[]).map_err(|e| cx.jerr(e))?;
-    let set = get(cx, rt, m, "set")?;
+    let set = factory(cx, rt, "set")?;
     for t in COUNTED {
         let k = rt.string(t)?;
         call(cx, rt, set, m, &[k, Value::number(0.0)])?;
@@ -118,9 +129,9 @@ pub fn dispatching(cx: &Cx, rt: &mut Runtime, ty: &str, queued: f64) -> Res<Opti
     }
     let map = counts(cx, rt)?;
     let key = rt.string(ty)?;
-    let get_count = get(cx, rt, map, "get")?;
+    let get_count = factory(cx, rt, "get")?;
     let n = call(cx, rt, get_count, map, &[key])?.as_number().unwrap_or(0.0);
-    let set = get(cx, rt, map, "set")?;
+    let set = factory(cx, rt, "set")?;
     call(cx, rt, set, map, &[key, Value::number(n + 1.0)])?;
     let start = (now - queued.max(0.0)).max(0.0);
     let e = new_entry(cx, rt, "PerformanceEventTiming", ty, "event", start, 0.0)?;
@@ -200,7 +211,7 @@ fn of_map(name: &'static str) -> impl Fn(&Cx, &mut Runtime, &CallInfo) -> HostRe
         if !map.is_object() {
             return Err(cx.type_error(rt, "Illegal invocation"));
         }
-        let f = get(cx, rt, map, name)?;
+        let f = factory(cx, rt, name)?;
         call(cx, rt, f, map, &[c.arg(0)])
     }
 }
@@ -221,6 +232,15 @@ pub(crate) fn event_counts(cx: &Cx, rt: &mut Runtime) -> HostResult {
 
 /// `PerformanceEventTiming` y `EventCounts`.
 pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
+    let g = rt.global_object();
+    let map = get(cx, rt, g, "Map")?;
+    let proto = get(cx, rt, map, "prototype")?;
+    let mut taken = vec![map];
+    for name in &MAP[1..] {
+        taken.push(rt.lookup_functions(proto, name).map_err(|e| cx.jerr(e))?.0);
+    }
+    let taken = rt.array(&taken).map_err(|e| cx.jerr(e))?;
+    cx.set_misc(rt, "perfMap", taken);
     let attributes = ["processingStart", "processingEnd", "cancelable", "target", "interactionId"];
     let mut keys = BASE_KEYS.to_vec();
     keys.extend(["interactionId", "processingStart", "processingEnd", "cancelable"]);
@@ -235,7 +255,8 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             if !map.is_object() {
                 return Err(cx.type_error(rt, "Illegal invocation"));
             }
-            get(cx, rt, map, "size")
+            let size = factory(cx, rt, "size")?;
+            call(cx, rt, size, map, &[])
         })
         .method("entries", 0, of_map("entries"))
         .method("forEach", 1, of_map("forEach"))

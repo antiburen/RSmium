@@ -295,7 +295,7 @@ impl e::ScriptServices for Services {
         super::webgl::link().is_some_and(|l| l.supported(self.gl.0, self.gl.1))
     }
     fn webgl_backend(&mut self) -> Option<Box<dyn rsm_webapi::WebGlBackend>> {
-        Some(super::webgl::link()?.backend(self.gl.0, self.gl.1))
+        Some(super::webgl::link()?.page_backend(self.gl.0, self.gl.1))
     }
     fn video_frame(&mut self, player: u32) -> Option<(u32, u32, Vec<u8>)> {
         super::webgl::link()?.video_pixels(self.gl.0, self.gl.1, player)
@@ -1055,6 +1055,10 @@ impl PageEngine for Engine {
     }
     fn set_media_formats(&mut self, formats: &[String]) {
         self.page.set_media_formats(rsm_media::mime::Formats::new(formats.to_vec()));
+    }
+    fn gpu_ready(&mut self, host: &mut dyn EngineHost) {
+        self.page.gpu_ready(&mut Bridge(host));
+        self.after(host);
     }
     fn script_context(&mut self, _host: &mut dyn EngineHost, ctx: ScriptContext) {
         self.context = Some(ctx);

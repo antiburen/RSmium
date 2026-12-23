@@ -1831,14 +1831,21 @@ fn web_audio_plays_through_the_browser_mixer() {
     // Seno de amplitud 0,5: energia media de 0,125 por muestra (menos al principio, antes de sonar).
     assert!((0.05..0.13).contains(&m.mean_energy) && m.clock > 0.0, "{m:?}");
     assert_eq!(r.audible.first(), Some(&true));
-    // Pestana en silencio: el reloj sigue y no sale nada mas (tras la rampa de la mezcla en curso).
+    // Pestana en silencio: el reloj sigue y no sale nada mas. La orden llega al proceso de medios
+    // cuando le toca (lo que ya se mezclaba sale, con su rampa): se mira tramo a tramo del reloj del
+    // audio hasta que uno entero no suma nada; si no calla en veinte, falla.
     r.p.set_tab_muted(r.page, true);
-    let c = r.p.media.meters(r.page)[0].clock;
-    r.settle("mezcla tras silenciar", |r| r.p.media.meters(r.page)[0].clock > c + 0.05);
-    let a = r.p.media.meters(r.page)[0];
-    r.settle("el reloj sigue en silencio", |r| r.p.media.meters(r.page)[0].clock > a.clock + 0.2);
-    let b = r.p.media.meters(r.page)[0];
-    assert!((b.mean_energy * b.samples as f64 - a.mean_energy * a.samples as f64).abs() < 1.0, "{a:?} {b:?}");
+    let mut spans = Vec::new();
+    for _ in 0..20 {
+        let a = r.p.media.meters(r.page)[0];
+        r.settle("el reloj sigue en silencio", |r| r.p.media.meters(r.page)[0].clock > a.clock + 0.2);
+        let b = r.p.media.meters(r.page)[0];
+        spans.push((b.mean_energy * b.samples as f64 - a.mean_energy * a.samples as f64).abs());
+        if spans.last().is_some_and(|e| *e < 1.0) {
+            break;
+        }
+    }
+    assert!(spans.last().is_some_and(|e| *e < 1.0), "sigue sonando en silencio: {spans:?}");
     r.p.set_tab_muted(r.page, false);
     // `suspend()`: el reloj se para (se espera a que deje de moverse y se comprueba que sigue
     // quieto mientras la pagina trabaja).

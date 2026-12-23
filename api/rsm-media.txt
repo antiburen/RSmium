@@ -105,6 +105,7 @@ Error:: fn message(&self) -> String
 Formats:: fn can_play_type(&self, mime: &str) -> &'static str
 Formats:: fn container(&self, c: Container) -> bool
 Formats:: fn gpu_decided(&self) -> bool
+Formats:: fn gpu_ready(&self) -> bool
 Formats:: fn has(&self, name: &str) -> bool
 Formats:: fn mse_webm(&self, mime: &str) -> bool
 Formats:: fn names(&self) -> &[String]
@@ -515,6 +516,7 @@ mime: Container::Mp4 = 1
 mime: Container::Wav = 4
 mime: Container::WebM = 5
 mime: const GPU_DECIDED: &str
+mime: const GPU_READY: &str
 mime: enum Container
 mime: fn depends_on_gpu(mime: &str) -> bool
 mime: fn essence(mime: &str) -> String

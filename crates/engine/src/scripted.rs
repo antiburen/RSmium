@@ -316,7 +316,9 @@ impl Doc {
     /// Proximo instante en el que los scripts tienen trabajo.
     pub(crate) fn script_wakeup(&self, now: Instant) -> Option<Instant> {
         let s = self.dom.script()?;
-        if !self.loads.is_empty() || !self.view.anims.events.is_empty() {
+        // `drain` da como mucho `MAX_DRAIN_ROUNDS` vueltas: lo que quede en la cola (una ristra de
+        // scripts ya llegados, donde ejecutar uno pide el siguiente) sigue en la vuelta inmediata.
+        if !self.loads.is_empty() || !self.view.anims.events.is_empty() || !s.q.borrow().is_idle() {
             return Some(now);
         }
         let at = s.window.next_wakeup().map(|ms| if ms <= 0.0 { now } else { s.instant(ms).max(now) });

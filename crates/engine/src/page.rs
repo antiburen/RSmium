@@ -758,6 +758,15 @@ impl Page {
         host.invalidate(None);
     }
 
+    /// El proceso de GPU acaba de arrancar: los lienzos WebGL pendientes se presentan, aunque la
+    /// pagina no vuelva a ejecutar nada.
+    pub fn gpu_ready(&mut self, host: &mut dyn Host) {
+        if let Some(d) = &mut self.doc {
+            d.js(|w| w.present_webgl());
+        }
+        self.sync(host);
+    }
+
     /// Formatos de medios que el sistema decodifica de verdad.
     pub fn set_media_formats(&mut self, formats: rsm_media::mime::Formats) {
         if let Some(d) = &mut self.doc {

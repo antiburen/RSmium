@@ -19,6 +19,7 @@ pub use crate::dates::{civil as pages_civil, local_civil};
 
 use crate::download_queue::DownloadQueue;
 use crate::host::fonts::FontShare;
+use crate::host::gpu_memory;
 use crate::host::{GoneReason, HostConfig, NetContext, PageEvent, PageOptions, Processes, SiteKey};
 use crate::inbox::{Inbox, Waker};
 use crate::profile::{self, DownloadRecord, Profile, SessionTab, SessionWindow};
@@ -40,6 +41,9 @@ use window::{BrowserWindow, Focus, Overlay};
 /// Presentaciones de lienzos WebGL compuestos por la GPU que pidieron volver a presentar la ventana
 /// (diagnostico: modo de prueba).
 pub(crate) static GL_FRAMES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Veces que una pagina se dio por colgada (diagnostico: modo de prueba).
+pub(crate) static HANGS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Niveles de zoom (como Chrome).
 pub const ZOOM_LEVELS: [f32; 17] = [0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 5.0];
@@ -437,6 +441,7 @@ pub fn run(opts: Options, started: Instant) -> i32 {
         procs.idb.open_profile(&d.join("IndexedDB"), true);
         procs.cache.open_profile(&d.join("Cache Storage"), true);
     }
+    procs.media.remember_gpu(profile.dir.as_deref().and_then(gpu_memory::load));
     let languages = crate::locale::navigator_languages(&requested_languages());
     procs.scripts.load(&profile.settings.permissions, &languages);
     let test = opts.test_script.is_some();
@@ -676,6 +681,16 @@ impl App {
         let decoders = [caps(&self.s.procs.gpu), caps(&self.s.procs.gpu_incognito)];
         if self.s.gpu_decoders != decoders {
             self.s.gpu_decoders = decoders;
+            // Para la proxima sesion, y por si el proceso de GPU se relanza en esta.
+            let change = gpu_memory::change(&self.s.procs.gpu);
+            match change {
+                gpu_memory::Change::Keep => {}
+                gpu_memory::Change::Forget => self.s.procs.media.remember_gpu(None),
+                gpu_memory::Change::Save(caps) => self.s.procs.media.remember_gpu(Some(caps)),
+            }
+            if let Some(dir) = &self.s.profile.dir {
+                gpu_memory::store(dir, &change);
+            }
             self.s.procs.media.refresh_formats();
         }
         // Cada video, en la GPU solo si el navegador lo compone debajo de una ventana por GPU (la
@@ -1763,6 +1778,9 @@ impl App {
             PageEvent::Frozen { .. } => {}
             PageEvent::BeforeUnload { ask, frame, .. } => self.on_before_unload(el, w, t, ask, frame),
             PageEvent::Unresponsive { hung, .. } => {
+                if hung {
+                    HANGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
                 self.windows[w].tabs[t].hung = hung;
                 self.windows[w].redraw();
             }
