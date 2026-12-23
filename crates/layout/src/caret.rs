@@ -120,6 +120,7 @@ impl Layout {
     /// Rectangulo del cursor en una posicion de un nodo de texto, en el viewport.
     pub fn caret_rect(&self, pos: TextPosition) -> Option<Rect> {
         let b = self.tree.box_of(pos.node).filter(|&b| self.tree.b(b).part == Part::Text)?;
+        let b = self.piece_at(b, pos.offset);
         // Un texto que no llega a ninguna linea (solo espacios entre bloques) no tiene donde estar.
         let host = Some(self.tree.b(b).host).filter(|&h| h != NONE)?;
         let c = self.tree.b(host).inline.as_ref()?;
@@ -160,15 +161,32 @@ impl Layout {
         let Some(b) = self.tree.box_of(node).filter(|&b| self.tree.b(b).part == Part::Text) else {
             return out;
         };
+        if let Some(l) = self.tree.letters.get(&b) {
+            self.piece_rects(l.piece, range.clone(), &mut out);
+        }
+        self.piece_rects(b, range, &mut out);
+        out
+    }
+
+    /// La caja que tiene un byte de un texto: la suya o la de su primera letra.
+    fn piece_at(&self, b: u32, offset: usize) -> u32 {
+        let Some(l) = self.tree.letters.get(&b) else { return b };
+        let host = self.tree.b(b).host;
+        let rest = (host != NONE).then(|| self.tree.b(host).inline.as_ref()).flatten();
+        let first = rest.and_then(|c| c.map.iter().find(|m| m.bx == b));
+        if first.is_none_or(|m| offset < m.dom as usize) { l.piece } else { b }
+    }
+
+    fn piece_rects(&self, b: u32, range: Range<usize>, out: &mut Vec<Rect>) {
         // Un texto que no llega a ninguna linea (solo espacios entre bloques) no tiene donde estar.
         let Some(host) = Some(self.tree.b(b).host).filter(|&h| h != NONE) else {
-            return out;
+            return;
         };
         let Some(c) = self.tree.b(host).inline.as_ref() else {
-            return out;
+            return;
         };
         let (Some(from), Some(to)) = (c.at_dom(b, range.start), c.at_dom(b, range.end)) else {
-            return out;
+            return;
         };
         let g = self.geo_for(&[host]);
         for i in g.fragments(host) {
@@ -194,7 +212,6 @@ impl Layout {
                 }
             }
         }
-        out
     }
 
     /// Posicion del texto mas cercana a un punto del viewport, dentro de lo que hay debajo.
@@ -237,7 +254,10 @@ impl Layout {
                 }
                 for it in l.items_of(line) {
                     let text = matches!(it.kind, ItemKind::Text { .. });
-                    if !text || self.tree.b(it.bx).part != Part::Text {
+                    let b = self.tree.b(it.bx);
+                    // La primera letra de un texto tambien; la de un `::before`, no.
+                    let letter = b.part == Part::FirstLetter && b.node.is_some_and(|n| doc.get(n).is_some_and(|n| n.as_text().is_some()));
+                    if !text || (b.part != Part::Text && !letter) {
                         continue;
                     }
                     let d = (dy, (it.rect.x - x).max(x - it.rect.right()).max(0.0));

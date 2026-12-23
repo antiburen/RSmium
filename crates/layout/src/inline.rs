@@ -3,8 +3,9 @@
 //! que se conserva mientras no cambien el texto ni los estilos.
 
 use crate::engine::Engine;
+use crate::letter::letter_len;
 use crate::limits::MAX_RUN_BYTES;
-use crate::tree::{NONE, SeqKind};
+use crate::tree::{NONE, Part, SeqKind, flag::FLOAT};
 use rsm_css::ComputedStyle;
 use rsm_css::values::*;
 use rsm_text::unicode::bidi::BidiInfo;
@@ -125,6 +126,8 @@ struct Builder {
     in_word: bool,
     /// Lo que se escribe en lugar de cada caracter del texto en curso (`-webkit-text-security`).
     mask: Option<char>,
+    /// Byte del nodo de texto en el que empieza lo que se escribe (tras su primera letra).
+    skipped: usize,
 }
 
 impl Builder {
@@ -138,7 +141,7 @@ impl Builder {
 
     fn push_char(&mut self, c: char, bx: u32, dom: usize) {
         let at = self.c.text.len() as u32;
-        let dom = dom as u32;
+        let dom = (self.skipped + dom) as u32;
         // Oculto, tambien los espacios: solo quedan los saltos conservados.
         let c = match self.mask {
             Some(m) if c != '\n' => m,
@@ -284,21 +287,47 @@ impl Engine<'_> {
 
     fn prepare_inline(&mut self, b: u32) -> InlineContent {
         let base = self.t.b(b).style.clone();
-        let mut w = Builder { c: InlineContent::default(), open: Vec::new(), after_space: true, in_word: false, mask: None };
+        let mut w = Builder { c: InlineContent::default(), open: Vec::new(), after_space: true, in_word: false, mask: None, skipped: 0 };
+        // Las cajas de las primeras letras, que no estan en la secuencia.
+        let mut letters = Vec::new();
         for i in 0..self.t.b(b).seq.len() {
             let s = self.t.b(b).seq[i];
             let x = self.t.b(s.bx);
             let at = w.c.text.len() as u32;
             match s.kind {
-                SeqKind::Text => match (&x.text, x.node) {
-                    (Some(t), _) => w.text(s.bx, t, &x.style),
-                    (None, Some(n)) => {
-                        if let Some(t) = self.doc.get(n).and_then(|n| n.as_text()) {
-                            w.text(s.bx, t, &x.style);
-                        }
+                SeqKind::Text => {
+                    let t = match (&x.text, x.node) {
+                        (Some(t), _) => Some(&**t),
+                        (None, Some(n)) => self.doc.get(n).and_then(|n| n.as_text()),
+                        _ => None,
+                    };
+                    let Some(mut t) = t else { continue };
+                    // El texto de una primera letra flotante, en la caja de esta.
+                    if x.part == Part::FirstLetter {
+                        t = &t[..letter_len(t)];
                     }
-                    _ => {}
-                },
+                    let Some(l) = self.t.letters.get(&s.bx) else {
+                        w.text(s.bx, t, &x.style);
+                        continue;
+                    };
+                    let (letter, piece, n) = (l.bx, l.piece, letter_len(t));
+                    letters.push((letter, piece));
+                    if self.t.b(letter).is(FLOAT) {
+                        w.item(ItemType::Float, letter, at);
+                        w.in_word = t[..n].ends_with(char::is_alphanumeric);
+                    } else {
+                        let me = w.c.items.len() as u32;
+                        w.item(ItemType::Open, letter, at);
+                        w.open.push(me);
+                        w.text(piece, &t[..n], &self.t.b(piece).style);
+                        let end = w.c.text.len() as u32;
+                        w.item(ItemType::Close, letter, end);
+                        w.open.pop();
+                    }
+                    w.skipped = n;
+                    w.text(s.bx, &t[n..], &x.style);
+                    w.skipped = 0;
+                }
                 SeqKind::Open | SeqKind::Reopen => {
                     w.c.text.push_str(bidi_controls(&x.style).0);
                     let me = w.c.items.len() as u32;
@@ -337,6 +366,12 @@ impl Engine<'_> {
             }
         }
         let mut c = w.c;
+        for (letter, piece) in letters {
+            self.t.bm(letter).host = b;
+            if !self.t.b(letter).is(FLOAT) {
+                self.t.bm(piece).host = b;
+            }
+        }
         self.find_breaks(&mut c, &base);
         self.shape_items(&mut c, &base);
         c.text.shrink_to_fit();

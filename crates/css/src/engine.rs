@@ -2175,6 +2175,11 @@ impl StyleEngine {
         implied.then(|| Rc::new(ComputedStyle::inheriting(&d.style, &ComputedStyle::initial())))
     }
 
+    /// Estilo de un pseudoelemento solo si alguna regla lo selecciona.
+    pub fn matched_pseudo_style(&self, node: NodeId, pseudo: PseudoElement) -> Option<Rc<ComputedStyle>> {
+        self.data.get(&node)?.pseudos.iter().find(|p| p.0 == pseudo).map(|p| p.1.clone())
+    }
+
     /// Colores con los que pintar un elemento afectado por `:visited`. `None` si no lo esta.
     /// El alfa es siempre el del estilo normal, para que no revele nada.
     pub fn visited_colors(&self, node: NodeId) -> Option<VisitedColors> {

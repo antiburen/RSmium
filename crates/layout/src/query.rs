@@ -372,11 +372,12 @@ impl Layout {
     fn local_rects(&self, node: NodeId) -> Option<(&Geometry, Vec<(u32, Rect)>)> {
         let b = self.tree.box_of(node)?;
         if matches!(self.tree.b(b).kind, Kind::Inline | Kind::Text | Kind::Br | Kind::Wbr) && !self.tree.b(b).is(FLOAT | OOF) {
-            let (host, hosts) = self.line_hosts(b);
-            let mut targets = hosts.clone();
-            targets.push(b);
+            // Un texto cuya primera letra esta aparte son dos cajas.
+            let boxes = self.tree.letters.get(&b).map(|l| l.piece).into_iter().chain([b]);
+            let lines: Vec<_> = boxes.map(|b| (b, self.line_hosts(b))).collect();
+            let targets: Vec<u32> = lines.iter().flat_map(|(b, (_, hosts))| hosts.iter().chain([b])).copied().collect();
             let g = self.geo_for(&targets);
-            return Some((g, self.line_rects(g, b, host, &hosts)));
+            return Some((g, lines.iter().flat_map(|(b, (host, hosts))| self.line_rects(g, *b, *host, hosts)).collect()));
         }
         let g = self.geo_for(&[b]);
         let own = |i: u32| {
@@ -731,7 +732,12 @@ impl Layout {
         let b = self.tree.b(i.bx);
         let node = b.node?;
         let element = self.item_element(i)?;
-        let part = if b.part == Part::Anonymous && b.parent != NONE { self.tree.b(b.parent).part } else { b.part };
+        let part = match b.part {
+            Part::Anonymous if b.parent != NONE => self.tree.b(b.parent).part,
+            // La primera letra de un texto es parte de el.
+            Part::FirstLetter if b.kind == Kind::Text => Part::Text,
+            p => p,
+        };
         Some(Hit { node, element, part, x: p.0 - i.rect.x, y: p.1 - i.rect.y, scrollbar: i.kind == PaintKind::Scrollbars })
     }
 
@@ -838,7 +844,7 @@ impl Layout {
         let mut b = b;
         while b != NONE {
             let x = self.tree.b(b);
-            if x.part != Part::Text {
+            if !matches!(x.part, Part::Text | Part::FirstLetter) {
                 return x.node;
             }
             b = x.parent;

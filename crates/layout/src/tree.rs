@@ -9,6 +9,7 @@ use crate::fragment::Constraint;
 use crate::generated::Generated;
 use crate::geom::Sides;
 use crate::inline::InlineContent;
+use crate::letter::Letter;
 use crate::limits::{CACHE_ENTRIES, MAX_BOX_DEPTH, MAX_GENERATED};
 use crate::{DefaultText, NaturalSize, ReplacedContent};
 use rsm_css::values::*;
@@ -50,6 +51,8 @@ pub enum Part {
     Backdrop,
     /// El `<summary>` que pone el navegador a un `<details>` que no tiene uno.
     Summary,
+    /// `::first-letter`: la primera letra de un bloque, con su estilo.
+    FirstLetter,
     Anonymous,
 }
 
@@ -179,7 +182,7 @@ pub(crate) struct LBox {
     pub inline: Option<Rc<InlineContent>>,
     pub cache: Option<Box<Cache>>,
     /// Pasada en la que se creo o cambio.
-    touched: u32,
+    pub(crate) touched: u32,
     seen: u32,
 }
 
@@ -224,7 +227,7 @@ pub(crate) struct Tree {
     free: Vec<u32>,
     slots: Vec<Option<Slot>>,
     pub root: u32,
-    stamp: u32,
+    pub(crate) stamp: u32,
     pub natural: HashMap<u32, NaturalSize>,
     /// Bordes colapsados de las celdas y tablas, que deciden sus vecinas.
     pub borders: HashMap<u32, Sides>,
@@ -236,6 +239,11 @@ pub(crate) struct Tree {
     /// `display: contents`, sin caja propia, y los que no llegan a dejar caja), para saber si
     /// cambian.
     loose: HashMap<NodeId, [Option<Rc<ComputedStyle>>; 2]>,
+    /// Estilo `::first-letter` de los elementos que tienen una regla para el.
+    pub letter_styles: HashMap<NodeId, Rc<ComputedStyle>>,
+    /// Primera letra dada a cada caja de texto, y el texto que la tiene de cada bloque.
+    pub letters: HashMap<u32, Letter>,
+    pub letter_of: HashMap<u32, u32>,
     /// Caja `::backdrop` de cada elemento de la capa superior.
     backdrops: HashMap<NodeId, u32>,
     all_dirty: bool,
@@ -292,6 +300,9 @@ impl Tree {
             containers: HashSet::new(),
             lang: None,
             loose: HashMap::new(),
+            letter_styles: HashMap::new(),
+            letters: HashMap::new(),
+            letter_of: HashMap::new(),
             backdrops: HashMap::new(),
             all_dirty: true,
             any_dirty: true,
@@ -454,9 +465,15 @@ impl Tree {
                 .pseudo_style(node, PseudoElement::Marker)
                 .is_none_or(|b| a.font != b.font || a.text.color != b.text.color || a.misc.content != b.misc.content)
         });
+        let letter = match (self.letter_styles.get(&node), styles.matched_pseudo_style(node, PseudoElement::FirstLetter)) {
+            (None, None) => false,
+            (Some(a), Some(b)) => !Rc::ptr_eq(a, &b) && **a != *b,
+            _ => true,
+        };
         let backdrop = self.backdrops.get(&node).map(|&b| &self.b(b).style);
         let wanted = styles.style(node).and_then(|s| shown_backdrop(styles, node, &s));
         marker
+            || letter
             || match (backdrop, wanted) {
                 (None, None) => false,
                 (Some(a), Some(b)) => !Rc::ptr_eq(a, &b) && **a != *b,
@@ -513,6 +530,9 @@ impl Tree {
             self.generated = Generated::default();
             self.containers.clear();
             self.loose.clear();
+            self.letter_styles.clear();
+            self.letters.clear();
+            self.letter_of.clear();
             self.backdrops.clear();
             self.snaps.clear();
             self.root = NONE;
@@ -590,7 +610,7 @@ impl Tree {
         }
     }
 
-    fn alloc(&mut self, b: LBox) -> u32 {
+    pub(crate) fn alloc(&mut self, b: LBox) -> u32 {
         self.rebuilt += 1;
         if let Some(i) = self.free.pop() {
             self.boxes[i as usize] = b;
@@ -600,7 +620,7 @@ impl Tree {
         (self.boxes.len() - 1) as u32
     }
 
-    fn new_box(&self, node: Option<NodeId>, part: Part, kind: Kind, style: Rc<ComputedStyle>) -> LBox {
+    pub(crate) fn new_box(&self, node: Option<NodeId>, part: Part, kind: Kind, style: Rc<ComputedStyle>) -> LBox {
         LBox {
             node,
             part,
@@ -620,7 +640,7 @@ impl Tree {
         }
     }
 
-    fn free_subtree(&mut self, b: u32) {
+    pub(crate) fn free_subtree(&mut self, b: u32) {
         let mut stack = vec![b];
         while let Some(i) = stack.pop() {
             if self.b(i).is(FREE) {
@@ -636,6 +656,14 @@ impl Tree {
             stack.extend(raw.iter().copied().filter(|&c| self.b(c).parent == i));
             stack.extend(flow.iter().copied().filter(|&c| self.is_wrapper(c, i)));
             self.free.push(i);
+            // La primera letra se va con su texto o con el bloque de la regla.
+            if let Some(l) = self.letters.remove(&i) {
+                self.letter_of.remove(&l.block);
+                stack.push(l.bx);
+            }
+            if let Some(l) = self.letter_of.remove(&i).and_then(|t| self.letters.remove(&t)) {
+                stack.push(l.bx);
+            }
             self.natural.remove(&i);
             self.borders.remove(&i);
             self.containers.remove(&i);
@@ -744,6 +772,12 @@ impl Tree {
         // Una caja que se reutiliza conserva sus pseudoelementos (y lo apuntado de ellos).
         if !clean && !self.loose.is_empty() {
             self.loose.remove(&node);
+        }
+        if !clean {
+            match styles.matched_pseudo_style(node, PseudoElement::FirstLetter) {
+                Some(letter) => self.letter_styles.insert(node, letter),
+                None => self.letter_styles.remove(&node),
+            };
         }
         let s = self.slot_entry(node);
         let Some(style) = style.filter(|s| s.layout.display != Display::None) else {
@@ -904,7 +938,7 @@ impl Tree {
     }
 
     /// Cierra una caja: sustituye sus hijos, libera los que ya no estan y rehace `flow`.
-    fn leave(&mut self, b: u32, out: Vec<u32>) {
+    pub(crate) fn leave(&mut self, b: u32, out: Vec<u32>) {
         let stamp = self.stamp;
         for &c in &out {
             let c = self.bm(c);
@@ -918,6 +952,7 @@ impl Tree {
             }
         }
         if self.b(b).kind != Kind::Inline {
+            self.place_letter(b);
             let raw = std::mem::take(&mut self.bm(b).raw);
             self.arrange(b, &raw);
             self.bm(b).raw = raw;

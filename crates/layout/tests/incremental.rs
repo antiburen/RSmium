@@ -85,6 +85,8 @@ struct World {
     root: NodeId,
     /// Estilos entre los que se elige.
     pool: Vec<&'static str>,
+    /// Clases entre las que se elige.
+    classes: &'static [&'static str],
 }
 
 fn elements(doc: &Document, root: NodeId) -> Vec<NodeId> {
@@ -95,10 +97,14 @@ fn elements(doc: &Document, root: NodeId) -> Vec<NodeId> {
 
 impl World {
     fn new() -> Self {
-        let p = page(&format!("{SHEET}<div id=r></div>"));
+        Self::with_sheet("")
+    }
+
+    fn with_sheet(more: &str) -> Self {
+        let p = page(&format!("{SHEET}{more}<div id=r></div>"));
         let root = p.id("r");
         let device = p.styles.device().clone();
-        Self { doc: p.doc, styles: p.styles, layout: p.layout, device, root, pool: STYLES.to_vec() }
+        Self { doc: p.doc, styles: p.styles, layout: p.layout, device, root, pool: STYLES.to_vec(), classes: &["a", "b", "c", "d", "e", "f", ""] }
     }
 
     fn insert(&mut self, rng: &mut Rng) {
@@ -163,7 +169,7 @@ impl World {
             8 => {
                 let e = all[rng.next(all.len())];
                 let old = self.doc.attr(e, "class").map(str::to_string);
-                self.doc.set_attr(e, "class", rng.pick(&["a", "b", "c", "d", "e", "f", ""]));
+                self.doc.set_attr(e, "class", rng.pick(self.classes));
                 self.styles.attribute_changed(&self.doc, e, "class", old.as_deref());
             }
             _ => {
@@ -254,6 +260,18 @@ fn text_wrap_changes_match_fresh_pages() {
         let mut w = World::new();
         w.pool.extend_from_slice(WRAPPING);
         run_with(w, seed * 0x2545_F491_4F6C, 50, 3);
+    }
+}
+
+/// `::first-letter` en linea y flotante, que aparece, desaparece y cambia de texto.
+#[test]
+fn first_letter_changes_match_fresh_pages() {
+    let sheet = "<style>.g::first-letter{font-size:30px}.h::first-letter{float:left;font-size:40px;margin-right:2px}\
+        .g::before{content:'(a) '}.i::first-letter{color:red;text-transform:uppercase}</style>";
+    for seed in 1..=12 {
+        let mut w = World::with_sheet(sheet);
+        w.classes = &["g", "h", "i", "g", "h", "c", "f", ""];
+        run_with(w, seed * 0x6A09_E667, 60, 3);
     }
 }
 

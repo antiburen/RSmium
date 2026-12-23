@@ -826,6 +826,11 @@ impl Layout {
             n += 1;
             stack.extend(self.tree.b(b).raw.iter().rev());
         }
+        // Las cajas de una primera letra no estan entre las hijas de nadie: van con su texto.
+        for (&text, l) in &self.tree.letters {
+            order[l.bx as usize] = order[text as usize];
+            order[l.piece as usize] = order[text as usize];
+        }
         let mut p = Painter { l: self, out: Vec::new(), origin, order, canvas: NONE, transforms: 0, escaped: Default::default(), strays: Vec::new() };
         p.find_strays();
         if self.tree.root != NONE {

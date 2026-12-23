@@ -25,6 +25,7 @@ mod geom;
 mod grid;
 mod grid_place;
 mod inline;
+mod letter;
 pub mod limits;
 mod lines;
 mod multicol;
