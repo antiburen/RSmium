@@ -254,6 +254,11 @@ fn parse_features(features: &str) -> (bool, bool, Option<PopupFeatures>) {
 /// `window.open`.
 #[doc(hidden)] // para rsm-webapi
 pub fn open(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
+    // Como Chrome: un documento que se esta yendo (`beforeunload`, `pagehide`, `unload`) no
+    // abre nada.
+    if cx.page.borrow().leaving.is_some() {
+        return Ok(Value::NULL);
+    }
     let url = opt_str(cx, rt, call.arg(0))?.unwrap_or_default();
     let target = opt_str(cx, rt, call.arg(1))?.filter(|s| !s.is_empty()).unwrap_or_else(|| "_blank".into());
     let features = opt_str(cx, rt, call.arg(2))?.unwrap_or_default();

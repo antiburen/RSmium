@@ -86,6 +86,11 @@ pub fn form_navigation(cx: &Cx, rt: &mut Runtime, url: Url, form: NodeId, pairs:
 /// Una navegacion a un fragmento del propio documento: `history.state` pasa a `null` y el
 /// estado de la Navigation API se conserva.
 pub fn fragment(cx: &Cx, rt: &mut Runtime, url: Url, replace: bool, user: bool, source: Option<NodeId>) -> Res<()> {
+    // Como Chrome: mientras se atiende `beforeunload` no se va a ningun sitio, tampoco a un
+    // fragmento.
+    if cx.page.borrow().leaving == Some("beforeunload") {
+        return Ok(());
+    }
     history::ensure(cx);
     let cur = page::doc_url(cx);
     let state = cx.page.borrow().history.current().entry.state.clone();

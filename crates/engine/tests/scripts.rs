@@ -1431,7 +1431,7 @@ fn preload_uses_document_encoding() {
 }
 
 /// Al retirar el documento: `pagehide` (sin `persisted`), `visibilitychange` y `unload`, en ese
-/// orden y sin `beforeunload` (ese llega al empezar la navegacion). Un oyente que no termina no
+/// orden y sin `beforeunload` (ese lo pide antes el navegador). Un oyente que no termina no
 /// retiene la pagina: el plazo es de los tres juntos y despues el documento ya no ejecuta nada.
 #[test]
 fn unload_fires_in_order_and_cannot_hold_the_page() {

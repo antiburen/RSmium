@@ -118,7 +118,7 @@ fn serve(s: &mut TcpStream, b: u16, log: &Mutex<Vec<String>>) {
                         let host = if param("otro") == "1" { format!("http://127.0.0.2:{b}") } else { String::new() };
                         let sandbox = if param("aislado") == "1" { " sandbox='allow-scripts'" } else { "" };
                         format!(
-                            "<iframe{sandbox} src='{host}/bu?mode={m}&who=marco' style='position:absolute;left:0;top:150px;width:900px;height:300px;border:0'></iframe>"
+                            "<iframe{sandbox} name=m src='{host}/bu?mode={m}&who=marco' style='position:absolute;left:0;top:150px;width:900px;height:300px;border:0'></iframe>"
                         )
                     }
                 };
@@ -328,6 +328,33 @@ fn page_initiated_navigations_ask_only_with_activation() {
     want.push("misma ?push".into());
     want.push(asked.to_string());
     assert_eq!(run("pagina", &script), want);
+}
+
+/// Lo que empieza la pagina ejecuta `beforeunload` una sola vez en cada documento que se deja,
+/// como Chrome, y navegar un marco no lo ejecuta en la pagina.
+#[test]
+fn page_initiated_navigations_run_before_unload_once() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let listened = |name: &str, go: &str| {
+        let s = sites();
+        let a = s.a;
+        let script = format!("navegar http://127.0.0.1:{a}/bu?mode=nada&marco=nada\nesperar_carga\nesperar_titulo listo 120\n{go}salir\n");
+        run(name, &script);
+        let mut log: Vec<String> = s.log.lock().unwrap().iter().filter_map(|l| l.strip_prefix("/log?who=").map(str::to_string)).collect();
+        log.sort();
+        log
+    };
+    // La pagina se va: ella y su marco, una vez cada una (`fin` espera a las dos balizas).
+    let leave = "js setTimeout(() => location.href = '/fin?n=2', 0)\nesperar_titulo fin 120\n";
+    assert_eq!(listened("una-pagina", leave), ["marco", "top"]);
+    // El marco que navega la pagina por su nombre, o el solo: solo el; despues la pagina, que ya
+    // no tiene marco con oyente.
+    let by_name = "js setTimeout(() => window.open('/fin', 'm'), 0)\nesperar_titulo marco 120\n";
+    let by_itself = "js frames[0].postMessage(\"js:location.href = '/fin'\", '*')\nesperar_titulo marco 120\n";
+    assert_eq!(listened("una-nombre", &format!("{by_name}{leave}")), ["marco", "top"]);
+    assert_eq!(listened("una-marco", &format!("{by_itself}{leave}")), ["marco", "top"]);
 }
 
 /// Marcos, como Chrome (medido): el marco que navega, al que navega la pagina, su `src` y

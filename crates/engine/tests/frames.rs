@@ -2137,7 +2137,12 @@ fn a_beforeunload_listener_cannot_navigate_when_a_blank_frame_leaves_the_page() 
         ));
         t.click(10, 10);
         assert_eq!(asked(&mut t), [format!("{to} https://example.test/a GET CurrentTab gesto opener")]);
+        // Lo pide el navegador al recibir la navegacion; el motor no lo dispara por su cuenta.
+        assert_eq!(t.js("times"), "0", "{target}");
+        t.page.before_unload(&mut t.host);
+        t.settle();
         assert_eq!(t.js("times"), "1", "{target}");
+        assert_eq!(asked(&mut t), [""; 0], "{target}");
         assert_eq!(opened(&mut t), [], "{target}");
     }
 }

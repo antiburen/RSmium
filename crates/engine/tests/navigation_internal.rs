@@ -4,6 +4,7 @@
 
 mod common;
 use common::*;
+use rsm_engine::host::WindowState;
 
 /// La lista amplia de chivatos (la misma que usan los scripts internos en `l6-permisos-api`).
 const TRAPS: &str = include_str!("common/traps.js");
@@ -355,15 +356,33 @@ fn navigations_before_load_replace_the_entry() {
     assert_eq!(t.host.entry_log, ["=#h"]);
 }
 
-/// Como en Chrome, lo que un oyente de `beforeunload` intenta (navegar, recargar o recorrer el
-/// historial) no sale: se va a donde ya se iba.
+/// La navegacion que empieza la pagina no dispara aqui `beforeunload`: lo pide el navegador, una
+/// vez. Como en Chrome, lo que un oyente intenta entonces (navegar, recargar, recorrer el
+/// historial, ir a un fragmento) no sale y `window.open` da `null`; despues todo vuelve.
 #[test]
-fn before_unload_listeners_cannot_navigate() {
+fn before_unload_runs_once_and_its_listeners_cannot_navigate() {
     let mut t = Test::scripted();
-    t.load("<!DOCTYPE html><script>addEventListener('beforeunload', () => { history.back(); location.reload(); location.href = 'otra'; })</script>");
+    t.load(
+        "<!DOCTYPE html><script>addEventListener('beforeunload', () => {
+            console.log('abre ' + window.open('/otra'));
+            history.back(); location.reload(); location.hash = 'f'; location.href = '#g'; location.href = 'otra';
+            console.log('fragmento [' + location.hash + ']');
+        });</script>",
+    );
+    // Con las ventanas permitidas, fuera del oyente `window.open` si da una.
+    let unblocked = WindowState::Context { opener: false, script_opened: false, name: String::new(), popups_blocked: false, unblocked: true };
+    t.page.window_state(&mut t.host, unblocked);
+    assert_eq!(t.js("String(window.open('/antes') === null)"), "false");
     t.js("location.href = 'destino'; ''");
     t.settle();
-    let asked: Vec<_> = t.host.navigations.iter().map(|n| n.url.rsplit('/').next().unwrap_or_default()).collect();
-    assert_eq!(asked, ["destino"]);
+    let asked = |t: &Test| t.host.navigations.iter().map(|n| n.url.rsplit('/').next().unwrap_or_default().to_string()).collect::<Vec<_>>();
+    assert_eq!(asked(&t), ["destino"]);
+    assert_eq!(t.logs(), [""; 0]);
+    t.page.before_unload(&mut t.host);
+    t.settle();
+    assert_eq!(t.logs(), ["abre null", "fragmento []"]);
+    assert_eq!(asked(&t), ["destino"]);
     assert_eq!((t.host.history.len(), t.host.reloads), (0, 0));
+    t.js("location.hash = 'h'");
+    assert_eq!(t.js("location.hash"), "#h");
 }

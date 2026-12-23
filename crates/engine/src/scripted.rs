@@ -11,9 +11,9 @@
 //! - La activacion de un clic (enlaces, envios, casillas, etiquetas, `<summary>`) la hace la
 //!   ventana, que es quien conoce el orden que exige el estandar (la casilla cambia antes de
 //!   que corran los oyentes y se deshace si cancelan). El motor no la repite.
-//! - `beforeunload` de lo que empieza la pagina se dispara, pero su respuesta se ignora: no
-//!   retiene al usuario. El de lo que hace el usuario lo pide el navegador (ver
-//!   `Doc::before_unload`), que decide si preguntar.
+//! - `beforeunload` lo pide el navegador, tambien para lo que empieza la pagina (ver
+//!   `Doc::before_unload`): asi corre una vez, en el documento que se deja y en sus marcos, y
+//!   el navegador decide si preguntar. El motor no lo dispara por su cuenta.
 //! - Las hojas de estilo que anade un script van al final del orden de la cascada, no en su
 //!   posicion del documento.
 //!
@@ -363,26 +363,16 @@ impl Doc {
         .unwrap_or(n)
     }
 
-    /// `beforeunload` antes de que el navegador deje el documento (lo que hace el usuario con la
-    /// pestana): sus oyentes tienen [`UNLOAD_BUDGET`]. Verdadero si piden confirmar la salida.
+    /// `beforeunload` antes de que el navegador deje el documento: sus oyentes tienen
+    /// [`UNLOAD_BUDGET`]. Verdadero si piden confirmar la salida. Lo que intentan entonces (ventanas,
+    /// navegaciones y recorridos del historial), como en Chrome, no sale.
     pub(crate) fn before_unload(&mut self, host: &mut dyn Host) -> bool {
-        let wants = self.fire_before_unload(Some(UNLOAD_BUDGET));
-        self.drain(host);
-        wants
-    }
-
-    /// Dispara `beforeunload`. Lo que sus oyentes intentan entonces (ventanas, navegaciones y
-    /// recorridos del historial), como en Chrome, no sale.
-    fn fire_before_unload(&mut self, budget: Option<Duration>) -> bool {
         let Some(q) = self.dom.script().map(|s| s.q.clone()) else { return false };
         let mark = {
             let q = q.borrow();
             (q.navigations.len(), q.window_navs.len(), q.go.len(), q.reload, q.messages.len(), q.history_commands.len(), q.blank_navigations.len())
         };
-        let wants = self.js(move |w| match budget {
-            Some(b) => w.before_unload_within(b),
-            None => w.before_unload(),
-        });
+        let wants = self.js(|w| w.before_unload_within(UNLOAD_BUDGET));
         let mut q = q.borrow_mut();
         q.navigations.truncate(mark.0);
         q.blank_navigations.truncate(mark.6);
@@ -395,6 +385,8 @@ impl Doc {
             at <= mark.4 || !matches!(m, script::Outgoing::Op(w::WindowOp::Open { .. }))
         });
         q.history_commands.truncate(mark.5);
+        drop(q);
+        self.drain(host);
         wants.unwrap_or(false)
     }
 
@@ -988,13 +980,7 @@ impl Doc {
         match to {
             None if disposition == Disposition::CurrentTab => host.navigate_frame(Some(w::WindowRef::Child(crate::frames::key(frame))), "", req),
             None => host.navigate(req),
-            Some(t) => {
-                // `_top` es esta pagina si es la pestana.
-                if (t == "_self" || t == "_top" && !self.view.env.subframe) && disposition == Disposition::CurrentTab {
-                    self.fire_before_unload(None);
-                }
-                self.go(host, Some(t), req);
-            }
+            Some(t) => self.go(host, Some(t), req),
         }
     }
 
@@ -1033,10 +1019,6 @@ impl Doc {
             let method = if n.method.eq_ignore_ascii_case("post") { "POST" } else { "GET" };
             let target = trim(&n.target).to_ascii_lowercase();
             let disposition = self.disposition(n.user_gesture, target == "_blank");
-            if disposition == Disposition::CurrentTab {
-                // La pagina se entera de que se va, pero no puede impedirlo.
-                self.fire_before_unload(None);
-            }
             let body = n.body.filter(|b| b.len() <= MAX_FORM_BODY);
             if method == "POST" && self.view.env.forms_blocked {
                 host.warn("envio de formulario bloqueado: documento aislado sin allow-forms", "");
