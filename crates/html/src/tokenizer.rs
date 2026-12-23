@@ -186,6 +186,11 @@ impl Default for Tokenizer {
     }
 }
 
+/// Byte de un nombre de etiqueta o de atributo que entra en el sin cambios.
+fn plain_name_byte(b: u8) -> bool {
+    matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b':')
+}
+
 fn is_ws(c: char) -> bool {
     matches!(c, '\t' | '\n' | '\x0C' | ' ')
 }
@@ -418,6 +423,10 @@ impl Tokenizer {
             State::AttributeValueSingleQuoted => input.take_run(b"'&", &mut self.attr_value),
             State::Comment => input.take_run(b"<-", &mut self.comment),
             State::ScriptDataEscaped | State::ScriptDataDoubleEscaped => input.take_run(b"<-", &mut self.chars),
+            // En los nombres, lo que se copia tal cual; lo demas (mayusculas tambien) va de uno
+            // en uno.
+            State::TagName => input.take_while(plain_name_byte, &mut self.tag.name),
+            State::AttributeName => input.take_while(plain_name_byte, &mut self.attr_name),
             _ => false,
         }
     }

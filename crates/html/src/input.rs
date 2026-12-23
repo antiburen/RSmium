@@ -189,19 +189,23 @@ impl Input {
     /// Consume una tirada de caracteres que no estan en `stops` (bytes ASCII) y no son CR
     /// ni NUL, anadiendola a `out`. Devuelve si consumio algo.
     pub(crate) fn take_run(&mut self, stops: &[u8], out: &mut String) -> bool {
+        // Los bytes de parada son ASCII, asi que la tirada acaba en un limite de caracter.
+        self.take_while(|b| b != b'\r' && b != 0 && !stops.contains(&b), out)
+    }
+
+    /// Consume y anade a `out` la tirada de bytes que `keep` acepta. No puede aceptar CR ni NUL,
+    /// y ha de aceptar todos los bytes de un caracter de varios o ninguno.
+    pub(crate) fn take_while(&mut self, keep: impl Fn(u8) -> bool, out: &mut String) -> bool {
         if self.skip_lf {
             return false;
         }
-        let idx = self.chunks.len() - 1;
         let Some(c) = self.top() else { return false };
         let bytes = &c.text.as_bytes()[c.pos..];
-        let n = bytes.iter().position(|b| *b == b'\r' || *b == 0 || stops.contains(b)).unwrap_or(bytes.len());
+        let n = bytes.iter().position(|b| !keep(*b)).unwrap_or(bytes.len());
         if n == 0 {
             return false;
         }
-        // Los bytes de parada son ASCII, asi que `n` cae en un limite de caracter.
         out.push_str(&c.text[c.pos..c.pos + n]);
-        let _ = idx;
         self.advance_raw(n);
         true
     }

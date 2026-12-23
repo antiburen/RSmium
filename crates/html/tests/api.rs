@@ -45,7 +45,19 @@ const SAMPLES: &[&str] = &[
     "<script>if (a < b && c) { x = '<!--' + \"<script>\" }</script><style>a>b{}</style><textarea>\n\nq</textarea>",
     "<template><tr><td>t</td></tr></template><select><option>A<option>B</select><!-- c --><?pi data?>",
     "texto con acentos: \u{e1}\u{e9}\u{ed} y emoji \u{1F600} &Aacute; <pre>\nx</pre><plaintext>a<b>",
+    NAMES,
 ];
+
+/// Nombres con tramos que se copian de una vez y con lo que no: mayusculas, NUL, CR y letras de
+/// varios bytes en medio.
+const NAMES: &str = "<DiV ClAsS=A data-x_1:y=2 a\u{f1}o=b c\0d=e q\r\nr></dIv><x-y\u{f1}1 Z=3 z=4>t</X-Y\u{f1}1>";
+
+#[test]
+fn names_are_lowercased_and_kept_whole() {
+    let doc = parse_document(NAMES, opts());
+    let inner: String = doc.children(body(&doc)).map(|n| serialize_outer(&doc, n)).collect();
+    assert_eq!(inner, "<div class=\"A\" data-x_1:y=\"2\" a\u{f1}o=\"b\" c\u{fffd}d=\"e\" q=\"\" r=\"\"></div><x-y\u{f1}1 z=\"3\">t</x-y\u{f1}1>");
+}
 
 #[test]
 fn result_does_not_depend_on_chunking() {
