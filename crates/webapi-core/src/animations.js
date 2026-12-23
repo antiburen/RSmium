@@ -488,7 +488,7 @@
     return f === 'forwards' || f === 'both';
   };
   const list = keep => [...live].filter(o => { const s = A.get(o); return s.effect && E.get(s.effect).target && relevant(s) && keep(E.get(s.effect).target); }).sort((a, b) => A.get(a).n - A.get(b).n);
-  const EP = g.Element.prototype, contains = g.Node.prototype.contains, connected = Object.getOwnPropertyDescriptor(g.Node.prototype, 'isConnected').get;
+  const EP = g.Element.prototype, contains = g.Node.prototype.contains, rootNode = g.Node.prototype.getRootNode;
   def(EP, 'animate', function animate(keyframes, options) {
     if (!(this instanceof g.Element)) throw new TE('Illegal invocation');
     const effect = new KeyframeEffect(this, keyframes, options);
@@ -503,7 +503,7 @@
     return list(t => t === this || (sub && apply(contains, this, [t])));
   });
   const DP = g.Document.prototype;
-  def(DP, 'getAnimations', function getAnimations() { return list(t => t.ownerDocument === this && apply(connected, t, [])); });
+  def(DP, 'getAnimations', function getAnimations() { return list(t => apply(rootNode, t, []) === this); });
   Object.defineProperty(DP, 'timeline', { get() { return timeline; }, configurable: true, enumerable: true });
   for (const [k, v] of Object.entries({ Animation, AnimationEffect, KeyframeEffect, AnimationTimeline, DocumentTimeline, AnimationPlaybackEvent })) def(g, k, v);
 })();

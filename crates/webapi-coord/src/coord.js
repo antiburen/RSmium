@@ -1,17 +1,17 @@
 // BroadcastChannel y Web Locks sobre las primitivas de `lib.rs` (N). Lo compartido vive en el
 // proceso navegador; aqui estan los objetos, las comprobaciones sincronas del estandar y las
 // promesas. Devuelve lo que `lib.rs` llama al llegar novedades.
-(function (N) {
+// `W` son las funciones de fabrica (`originals.rs`): se carga cuando la pagina ya ha corrido.
+(function (N, W) {
   'use strict';
-  const g = globalThis, O = Object, dp = O.defineProperty, gopd = O.getOwnPropertyDescriptor, apply = Reflect.apply, create = O.create;
-  const TE = TypeError, DOMEx = g.DOMException, PromiseC = Promise, StringC = String;
-  const pThen = PromiseC.prototype.then, pResolve = PromiseC.resolve, pReject = PromiseC.reject;
-  const MapC = Map, mGet = MapC.prototype.get, mSet = MapC.prototype.set, mDel = MapC.prototype.delete;
-  const WM = WeakMap, wmGet = WM.prototype.get, wmSet = WM.prototype.set;
-  const ET = g.EventTarget, addEL = ET.prototype.addEventListener, removeEL = ET.prototype.removeEventListener;
-  const AS = g.AbortSignal;
-  const abortedG = AS ? gopd(AS.prototype, 'aborted').get : undefined, reasonG = AS ? gopd(AS.prototype, 'reason').get : undefined;
-  const tagSym = Symbol.toStringTag;
+  const g = globalThis, O = W.Object, dp = W['Object.defineProperty'], gopd = W['Object.getOwnPropertyDescriptor'], apply = W['Reflect.apply'], create = W['Object.create'];
+  const TE = W.TypeError, DOMEx = W.DOMException, PromiseC = W.Promise, StringC = W.String;
+  const pThen = W['Promise.then'], pResolve = W['Promise.resolve'], pReject = W['Promise.reject'];
+  const MapC = W.Map, mGet = W['Map.get'], mSet = W['Map.set'], mDel = W['Map.delete'];
+  const WM = W.WeakMap, wmGet = W['WeakMap.get'], wmSet = W['WeakMap.set'];
+  const ET = W.EventTarget, addEL = W['EventTarget.addEventListener'], removeEL = W['EventTarget.removeEventListener'];
+  const abortedG = W['AbortSignal.aborted'], reasonG = W['AbortSignal.reason'];
+  const tagSym = W.Symbol.toStringTag;
   const mget = (m, k) => apply(mGet, m, [k]), mset = (m, k, v) => apply(mSet, m, [k, v]), mdel = (m, k) => apply(mDel, m, [k]);
   const ex = (name, msg) => new DOMEx(msg, name);
   const resolved = v => apply(pResolve, PromiseC, [v]);
@@ -70,7 +70,9 @@
       }
     }
   }
-  for (const t of ['message', 'messageerror']) {
+  const HANDLED = ['message', 'messageerror'];
+  for (let i = 0; i < HANDLED.length; i++) {
+    const t = HANDLED[i];
     dp(BroadcastChannel.prototype, 'on' + t, {
       get() { return own(this, 'bc').h[t]; },
       set(v) {
@@ -211,15 +213,16 @@
 
   // Los accesores perezosos de `lib.rs` pasan a ser las propiedades de siempre (solo donde los
   // hay: fuera de un contexto seguro no existen las de Web Locks).
-  const P = O.getPrototypeOf(g);
+  const P = W['Object.getPrototypeOf'](g);
   const put = (o, k, v) => { const d = gopd(o, k); if (d !== undefined && d.get !== undefined) dp(o, k, { value: v, writable: true, configurable: true }); };
   if (P !== null) {
     put(P, 'BroadcastChannel', BroadcastChannel);
     put(P, 'LockManager', LockManager);
     put(P, 'Lock', Lock);
   }
-  for (const c of ['Navigator', 'WorkerNavigator']) {
-    const C = g[c];
+  const NAVIGATORS = ['Navigator', 'WorkerNavigator'];
+  for (let i = 0; i < NAVIGATORS.length; i++) {
+    const C = g[NAVIGATORS[i]];
     if (typeof C === 'function' && gopd(C.prototype, 'locks') !== undefined) dp(C.prototype, 'locks', { get() { return locks; }, enumerable: true, configurable: true });
   }
 

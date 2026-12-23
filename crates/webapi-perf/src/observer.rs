@@ -60,7 +60,7 @@ fn append(cx: &Cx, rt: &mut Runtime, o: Value, entry: Value) -> Res<()> {
     let buf = cx.slot_get(rt, o, "buffer")?;
     let n = get(cx, rt, buf, "length")?.as_number().unwrap_or(0.0) as u32;
     if n < 1 << 16 {
-        rt.set_index(buf, n, entry).map_err(|e| cx.jerr(e))?;
+        rt.define_property(buf, &n.to_string(), entry, true).map_err(|e| cx.jerr(e))?;
     }
     Ok(())
 }
