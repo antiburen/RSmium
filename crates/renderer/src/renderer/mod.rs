@@ -601,6 +601,11 @@ impl EngineHost for PageCtx {
             self.out.push(ToBrowser::Cache { page: self.id, doc: self.doc, ctx, data: Bytes(c.to_vec()) });
         }
     }
+    fn service_worker(&mut self, ctx: u32, data: Vec<u8>) {
+        for c in data.chunks(limits::MAX_SW_CHUNK) {
+            self.out.push(ToBrowser::ServiceWorker { page: self.id, doc: self.doc, ctx, data: Bytes(c.to_vec()) });
+        }
+    }
     fn credentials(&mut self, op: rsm_webapi::credentials::CredentialsOp) {
         if let Some(op) = passkeys::to_browser(op) {
             self.out.push(ToBrowser::Credentials { page: self.id, doc: self.doc, op });
@@ -958,6 +963,8 @@ impl Process {
             | T::PortMessage { page, .. }
             | T::Idb { page, .. }
             | T::Cache { page, .. }
+            | T::ServiceWorker { page, .. }
+            | T::StartServiceWorker { page, .. }
             | T::Broadcast { page, .. }
             | T::Locks { page, .. }
             | T::Credentials { page, .. }
@@ -1179,6 +1186,8 @@ impl Process {
             T::WindowState { doc, state, .. } => e.window_state(h, doc, state),
             T::Idb { doc, ctx, data, .. } if doc == h.doc => e.idb_message(h, ctx, &data.0),
             T::Cache { doc, ctx, data, .. } if doc == h.doc => e.cache_message(h, ctx, &data.0),
+            T::ServiceWorker { doc, ctx, data, .. } if doc == h.doc => e.sw_message(h, ctx, &data.0),
+            T::StartServiceWorker { doc, url, module, start, .. } if doc == h.doc => e.start_service_worker(h, &url, module, &start.0),
             T::Broadcast { doc, ctx, channels, data, .. } if doc == h.doc => {
                 let data = joined(&mut p.parts, data);
                 e.coord_event(h, ctx, rsm_webapi::CoordEvent::Message { channels, data: data.0 });

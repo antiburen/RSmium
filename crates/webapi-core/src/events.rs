@@ -1664,6 +1664,7 @@ pub fn report_exception(cx: &Cx, rt: &mut Runtime, v: Value) -> Res<()> {
         return Err(v);
     }
     REPORTED.with(|x| x.set(x.get() + 1));
+    crate::worker::note_uncaught(cx);
     let (mut message, source, line, col, stack) = describe_full(cx, rt, v);
     if !message.starts_with("Uncaught") {
         message = format!("Uncaught {message}");

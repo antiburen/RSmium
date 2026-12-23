@@ -1229,6 +1229,24 @@ impl Window {
             crate::worker::cache_to_worker(&self.cx, ctx, data);
         }
     }
+    /// Corriente de los service workers del navegador (ver [`Host::sw_send`]): `ctx` 0 es esta
+    /// ventana; otro, el hilo de su service worker.
+    pub fn sw_message(&mut self, ctx: u32, data: &[u8]) {
+        if ctx == 0 {
+            let data = data.to_vec();
+            self.run(move |cx, rt| {
+                let _ = rsm_webapi_sw::receive(cx, rt, &data);
+            });
+        } else {
+            crate::worker::sw_to_worker(&self.cx, ctx, data);
+        }
+    }
+    /// La pagina oculta de un service worker arranca su hilo con el script `url`; `start` es el
+    /// primer mensaje que le manda el navegador.
+    pub fn start_service_worker(&mut self, url: &str, module: bool, start: Vec<u8>) {
+        let url = url.to_string();
+        self.run(move |cx, rt| crate::worker::start_service_worker(cx, rt, &url, module, start));
+    }
     /// Novedad de `BroadcastChannel` o Web Locks del navegador (ver [`Host::coord_send`]): `ctx`
     /// 0 es esta ventana; otro, el worker con ese numero.
     pub fn coord_event(&mut self, ctx: u32, ev: crate::host::CoordEvent) {
@@ -1624,6 +1642,11 @@ const AREAS: crate::areas::Areas = crate::areas::Areas {
     cache_install: rsm_webapi_cache::install,
     cache_relay: rsm_webapi_cache::relay_up,
     cache_relay_gone: rsm_webapi_cache::relay_gone,
+    service_install: rsm_webapi_sw::install,
+    service_scope: rsm_webapi_sw::scope,
+    service_receive: rsm_webapi_sw::receive,
+    service_evaluated: rsm_webapi_sw::evaluated,
+    service_exited: rsm_webapi_sw::exited,
     media_element: crate::media::element,
     media_video: |c| rsm_webapi_media::pip::video(crate::media::video(c)),
     media_document: rsm_webapi_media::pip::document,

@@ -2351,6 +2351,7 @@ impl App {
                     self.s.procs.idb.clear(incog, |p, o, _| crate::idb::host_of(p) == host || crate::idb::host_of(o) == host);
                     let h = host.clone();
                     self.s.procs.cache.clear(incog, move |p, o, _| crate::idb::host_of(p) == h || crate::idb::host_of(o) == h);
+                    self.s.procs.clear_service_workers(incog, |p, o| crate::idb::host_of(p) == host || crate::idb::host_of(o) == host);
                     self.forget_site_permissions(incog, &origin);
                 }
             }
@@ -2602,6 +2603,8 @@ impl App {
             self.windows.iter().filter(|w| w.incognito == incognito).flat_map(|w| &w.tabs).for_each(|t| t.storage.clear());
             self.s.procs.idb.clear(incognito, |_, _, modified| modified >= since);
             self.s.procs.cache.clear(incognito, move |_, _, modified| modified >= since);
+            // Sin fechas, como `localStorage`: se van todos.
+            self.s.procs.clear_service_workers(incognito, |_, _| true);
             self.s.procs.forget_retired(incognito);
             if !incognito {
                 self.s.procs.scripts.clear_visited();

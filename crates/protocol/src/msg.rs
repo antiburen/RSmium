@@ -24,6 +24,7 @@ wire_enum! {
     // rango 400..=499: Cache Storage (400..=409) y coordinacion entre pestanas, BroadcastChannel y
     // Web Locks (410..=419)
     // rango 500..=599: claves de acceso (WebAuthn)
+    // rango 600..=609: service workers
     /// Del navegador al renderer.
     pub enum ToRenderer {
         /// Primer mensaje tras `Hello`. `font_index` es el indice de caras de `rsm_text::db::encode_index`.
@@ -213,6 +214,12 @@ wire_enum! {
         /// Trozo de la corriente de respuestas de Cache Storage (formato de `rsm_cache_wire`) para
         /// el documento (`ctx` 0) o uno de sus workers.
         Cache = 400 { page: PageId, doc: DocumentId, ctx: u32, data: Bytes },
+        /// Trozo de la corriente de mensajes de los service workers (`rsm_sw::op`) para el documento
+        /// (`ctx` 0) o el hilo de su service worker.
+        ServiceWorker = 600 { page: PageId, doc: DocumentId, ctx: u32, data: Bytes },
+        /// El documento (la pagina oculta de un service worker) arranca su hilo con el script `url`;
+        /// `start` es el primer mensaje que recibe (`rsm_sw::op::START`).
+        StartServiceWorker = 601 { page: PageId, doc: DocumentId, url: String, module: bool, start: Bytes },
         /// Mensaje de un `BroadcastChannel` del mismo origen y particion para los canales
         /// `channels` del documento (`ctx` 0) o de uno de sus workers (structured clone).
         Broadcast = 410 { page: PageId, doc: DocumentId, ctx: u32, channels: Vec<u32>, data: Bytes },
@@ -255,6 +262,7 @@ wire_enum! {
     // rango 400..=499: Cache Storage (400..=409) y coordinacion entre pestanas, BroadcastChannel y
     // Web Locks (410..=419)
     // rango 500..=599: claves de acceso (WebAuthn)
+    // rango 600..=609: service workers
     /// Del renderer al navegador. Todo se valida como hostil.
     pub enum ToBrowser {
         Hello = 1 { version: u16 },
@@ -432,6 +440,9 @@ wire_enum! {
         Credentials = 500 { page: PageId, doc: DocumentId, op: CredentialsOp },
         /// Termino el worker `ctx` (nunca 0) del documento: se van sus canales, locks y peticiones.
         CoordGone = 412 { page: PageId, doc: DocumentId, ctx: u32 },
+        /// Trozo de la corriente de mensajes de los service workers (`rsm_sw::op`) del documento
+        /// (`ctx` 0) o del hilo de su service worker.
+        ServiceWorker = 600 { page: PageId, doc: DocumentId, ctx: u32, data: Bytes },
         /// Abre el WebSocket `socket` (numero que elige el renderer, unico en la pagina). La
         /// conexion la hace el navegador, que comprueba origen, contenido mixto y red local.
         WsOpen = 100 { page: PageId, doc: DocumentId, socket: u32, url: String, protocols: Vec<String> },
@@ -620,7 +631,21 @@ impl ToRenderer {
                 check(time_zone.len() <= limits::MAX_TIME_CHANGES && time_zone.iter().all(|c| c.1.abs() <= 24 * 60), "zona horaria")?;
                 check(languages.len() <= 32 && languages.iter().all(|l| l.len() <= 64), "idiomas")
             }
-            ScriptContext { cookies, local, session, visited, referrer, history_length, history, navigation, navigation_kind, redirects, features, sandbox, .. } => {
+            ScriptContext {
+                cookies,
+                local,
+                session,
+                visited,
+                referrer,
+                history_length,
+                history,
+                navigation,
+                navigation_kind,
+                redirects,
+                features,
+                sandbox,
+                ..
+            } => {
                 let session = session.items.iter().map(|i| i.0.len() + i.1.len()).sum::<usize>();
                 check(session <= limits::MAX_STORAGE_ITEM, "almacenamiento de sesion")?;
                 check(history.is_valid(), "historial")?;
@@ -680,6 +705,11 @@ impl ToRenderer {
             Locks { event, .. } => check(event.is_valid(), "Web Locks"),
             Credentials { event, .. } => check(event.is_valid(), "claves de acceso"),
             Cache { data, .. } => check(data.0.len() <= limits::MAX_CACHE_CHUNK && !data.0.is_empty(), "cache storage"),
+            ServiceWorker { data, .. } => check(data.0.len() <= limits::MAX_SW_CHUNK && !data.0.is_empty(), "service worker"),
+            StartServiceWorker { url, start, .. } => {
+                max_len(url, limits::MAX_URL, "url")?;
+                check(start.0.len() <= limits::MAX_SW_CHUNK && !start.0.is_empty(), "service worker")
+            }
             WsOpened { protocol, extensions, .. } => {
                 max_len(protocol, 1024, "subprotocolo")?;
                 max_len(extensions, 1024, "extensiones")
@@ -827,6 +857,7 @@ impl ToBrowser {
             Credentials { op, .. } => check(op.is_valid(), "claves de acceso"),
             CoordGone { ctx, .. } => check(*ctx != 0, "worker"),
             Cache { data, .. } => check(data.0.len() <= limits::MAX_CACHE_CHUNK && !data.0.is_empty(), "cache storage"),
+            ServiceWorker { data, .. } => check(data.0.len() <= limits::MAX_SW_CHUNK && !data.0.is_empty(), "service worker"),
             NavigateFrame { name, url, method, body, content_type, window, .. } => {
                 check(window.as_ref().is_none_or(WindowRef::is_valid), "ventana")?;
                 check_url(url)?;

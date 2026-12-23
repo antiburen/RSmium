@@ -33,8 +33,10 @@ pub(crate) fn thread_main(init: Init) {
         deferred: RefCell::default(),
         module: init.module,
         name: init.name,
+        service: init.service.is_some(),
         closing: Cell::new(false),
         started: Cell::new(false),
+        failed: Cell::new(false),
         canvas_budget: init.canvas_budget,
         csp: RefCell::default(),
     });
@@ -81,6 +83,12 @@ pub(crate) fn thread_main(init: Init) {
     if child.closing() {
         return;
     }
+    // El global de un service worker, antes de su script.
+    if let Some(start) = init.service {
+        w.run(move |cx, rt| {
+            let _ = (rsm_webapi_core::areas::areas().service_scope)(&cx.self_rc(), rt, &start);
+        });
+    }
     // Script principal.
     let url = Url::parse(&init.url).ok();
     let credentials = init.credentials;
@@ -109,15 +117,27 @@ pub(crate) fn thread_main(init: Init) {
                     let _ = crate::scripts::run_source(cx, rt, &s, &name);
                 });
                 child.started.set(true);
+                service_evaluated(&mut w, &child);
             }
             Err(Some(msg)) => {
                 child.send(Up::LoadError(msg));
+                if child.service {
+                    w.run(|cx, _| (rsm_webapi_core::areas::areas().service_evaluated)(cx, false));
+                }
                 return;
             }
             Err(None) => return,
         }
     }
     event_loop(&mut w, &child, net_module);
+}
+
+/// Un service worker dice al navegador si su script principal corrio bien.
+fn service_evaluated(w: &mut crate::Window, child: &Child) {
+    if child.service && !child.closing() {
+        let ok = !child.failed.get();
+        w.run(move |cx, _| (rsm_webapi_core::areas::areas().service_evaluated)(cx, ok));
+    }
 }
 
 /// Bucle de eventos del worker.
@@ -183,6 +203,13 @@ fn event_loop(w: &mut crate::Window, child: &Rc<Child>, net_module: bool) {
                 Down::Body(id, b) => w.body_timing(id, &b),
                 Down::Data(id, data) => w.fetch_data(id, &data),
                 Down::Done(id, ok) => w.fetch_finished(id, ok),
+                Down::Sw(data) => {
+                    if !child.started.get() {
+                        held.push_back(Down::Sw(data));
+                        continue;
+                    }
+                    w.queue_task(Box::new(move |cx, rt| (rsm_webapi_core::areas::areas().service_receive)(cx, rt, &data)));
+                }
                 Down::Idb(data) => w.idb_message(0, &data),
                 Down::Cache(data) => w.cache_message(0, &data),
                 Down::Coord(ev) => w.coord_event(0, ev),
@@ -204,6 +231,7 @@ fn event_loop(w: &mut crate::Window, child: &Rc<Child>, net_module: bool) {
             let ran = w.run(|cx, rt| crate::modules::run_worker_main(cx, rt).unwrap_or(true)).unwrap_or(true);
             if ran {
                 child.started.set(true);
+                service_evaluated(w, child);
                 continue;
             }
         }

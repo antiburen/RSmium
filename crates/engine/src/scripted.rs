@@ -804,6 +804,9 @@ impl Doc {
         for (ctx, data) in q.cache {
             host.cache_send(ctx, data);
         }
+        for (ctx, data) in q.sw {
+            host.sw_send(ctx, data);
+        }
         for (ctx, op) in q.coord {
             host.coord_send(ctx, op);
         }
@@ -998,6 +1001,7 @@ impl Queue {
             && self.messages.is_empty()
             && self.idb.is_empty()
             && self.cache.is_empty()
+            && self.sw.is_empty()
             && self.coord.is_empty()
             && self.credentials.is_empty()
             && self.window_navs.is_empty()

@@ -121,6 +121,7 @@ renderer::engine: EngineHost: fn request_animation_frame(&mut self)
 renderer::engine: EngineHost: fn request_permission(&mut self, kind: PermissionKind) -> RequestId
 renderer::engine: EngineHost: fn same_document_navigation(&mut self, update: &rsm_webapi::HistoryUpdate)
 renderer::engine: EngineHost: fn save_document(&mut self)
+renderer::engine: EngineHost: fn service_worker(&mut self, ctx: u32, data: Vec<u8>)
 renderer::engine: EngineHost: fn set_cookie(&mut self, line: &str)
 renderer::engine: EngineHost: fn set_cursor(&mut self, cursor: Cursor)
 renderer::engine: EngineHost: fn set_favicon(&mut self, width: u32, height: u32, rgba: Vec<u8>)
@@ -245,9 +246,11 @@ renderer::engine: PageEngine: fn set_visible(&mut self, host: &mut dyn EngineHos
 renderer::engine: PageEngine: fn set_zoom(&mut self, host: &mut dyn EngineHost, zoom: f32)
 renderer::engine: PageEngine: fn settle(&mut self, host: &mut dyn EngineHost)
 renderer::engine: PageEngine: fn share(&mut self, page: PageId) -> Option<rsm_webapi::Agent>
+renderer::engine: PageEngine: fn start_service_worker(&mut self, host: &mut dyn EngineHost, url: &str, module: bool, start: &[u8])
 renderer::engine: PageEngine: fn stop(&mut self, host: &mut dyn EngineHost)
 renderer::engine: PageEngine: fn stop_find(&mut self, host: &mut dyn EngineHost, action: StopFindAction)
 renderer::engine: PageEngine: fn storage_reply(&mut self, host: &mut dyn EngineHost, id: RequestId, result: &StorageResult)
+renderer::engine: PageEngine: fn sw_message(&mut self, host: &mut dyn EngineHost, ctx: u32, data: &[u8])
 renderer::engine: PageEngine: fn test_eval(&mut self, host: &mut dyn EngineHost, code: &str)
 renderer::engine: PageEngine: fn thaw(&mut self, host: &mut dyn EngineHost)
 renderer::engine: PageEngine: fn tick(&mut self, host: &mut dyn EngineHost, now: Instant) -> Option<Instant>

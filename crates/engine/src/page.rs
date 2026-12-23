@@ -427,6 +427,22 @@ impl Page {
         self.sync(host);
     }
 
+    /// Mensajes de los service workers del navegador para el documento (`ctx` 0) o su hilo.
+    pub fn sw_message(&mut self, host: &mut dyn Host, ctx: u32, data: &[u8]) {
+        if let Some(d) = &mut self.doc {
+            d.js(|w| w.sw_message(ctx, data));
+        }
+        self.sync(host);
+    }
+
+    /// El documento (la pagina oculta de un service worker) arranca su hilo.
+    pub fn start_service_worker(&mut self, host: &mut dyn Host, url: &str, module: bool, start: &[u8]) {
+        if let Some(d) = &mut self.doc {
+            d.js(|w| w.start_service_worker(url, module, start.to_vec()));
+        }
+        self.sync(host);
+    }
+
     /// Novedad de `BroadcastChannel` o Web Locks para el documento (`ctx` 0) o uno de sus workers.
     pub fn coord_event(&mut self, host: &mut dyn Host, ctx: u32, ev: rsm_webapi::CoordEvent) {
         if let Some(d) = &mut self.doc {

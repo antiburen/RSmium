@@ -572,6 +572,7 @@ host: Host: fn scroll_metrics(&mut self, doc: &Document, node: Option<NodeId>) -
 host: Host: fn scroll_relative(&mut self, doc: &Document, node: Option<NodeId>, x: f64, y: f64, behavior: ScrollBehavior)
 host: Host: fn scroll_to(&mut self, doc: &Document, node: Option<NodeId>, x: f64, y: f64, behavior: ScrollBehavior)
 host: Host: fn selection_changed(&mut self, doc: &Document)
+host: Host: fn service_workers(&mut self) -> bool
 host: Host: fn storage_clear(&mut self, kind: StorageKind) -> Result<(), StorageError>
 host: Host: fn storage_get(&mut self, kind: StorageKind, key: &str) -> Result<Option<String>, StorageError>
 host: Host: fn storage_keys(&mut self, kind: StorageKind) -> Result<Vec<String>, StorageError>
@@ -584,6 +585,7 @@ host: Host: fn svg_ctm(&mut self, doc: &Document, node: NodeId) -> Option<(Matri
 host: Host: fn svg_geometry(&mut self, doc: &Document, node: NodeId, at: Option<f64>) -> Option<SvgGeometry>
 host: Host: fn svg_text(&mut self, doc: &Document, node: NodeId) -> Vec<SvgChar>
 host: Host: fn svg_viewport(&mut self, doc: &Document, node: NodeId) -> (f64, f64, f64)
+host: Host: fn sw_send(&mut self, ctx: u32, data: Vec<u8>)
 host: Host: fn text_changed(&mut self, doc: &Document, parent: NodeId)
 host: Host: fn text_tracks_changed(&mut self, doc: &Document, node: NodeId)
 host: Host: fn thread_services(&mut self) -> Option<Arc<dyn ThreadServices>>

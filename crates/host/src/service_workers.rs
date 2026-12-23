@@ -1,0 +1,564 @@
+//! Service workers: el registro de `rsm-sw` de cada perfil unido a los renderers. Cada version en
+//! marcha tiene una pagina oculta del sitio de su script, que no es una pestana: no se pinta, no
+//! abre nada, no sale en ningun aviso a la interfaz y solo puede mandar lo que un service worker
+//! necesita. Todo lo que decide quien es quien (origen, particion, contexto seguro, URL del
+//! cliente) lo pone el navegador.
+
+use crate::frames::storage_access::storage_partition;
+use crate::host::{DocContext, HostMsg, NetContext, PageEvent, PageOptions, Processes, SiteKey};
+use crate::network::broker;
+use rsm_idb::Client;
+use rsm_idb::tlv::{Item, Stream, frame};
+use rsm_net::cookies::SiteRule;
+use rsm_protocol::{
+    Bytes, CacheMode, Credentials, Destination, DocumentId, NetErrorCode, PageId, RedirectMode, ReferrerPolicy, RequestId, RequestMode, ResponseKind,
+    ToBrowser, ToRenderer, limits,
+};
+use rsm_sw::{Action, Caller, Fetched, Key, Registry, Script, ScriptAnswer, VerId, op, rules};
+use rsm_url::{Origin, Site, Url};
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// Hilos de service worker en marcha a la vez (normal e incognito).
+const MAX_RUNNING: usize = 32;
+/// Scripts descargandose a la vez; los demas esperan en cola.
+const MAX_FETCHING: usize = 16;
+/// Grupo de red de sus descargas: no quita sitio a ninguna pestana.
+const NET_GROUP: u64 = u64::MAX;
+/// El hilo de un service worker es siempre el primer worker de su pagina oculta.
+const THREAD: u32 = 1;
+
+const DENIED: &str = "The user denied permission to use Service Worker.";
+
+/// Lo que el navegador sabe de un documento que uso service workers, para correr los de su
+/// particion.
+#[derive(Clone)]
+struct SiteInfo {
+    top_site: Site,
+    top_origin: Origin,
+    address_space: rsm_net::AddressSpace,
+}
+
+struct Profile {
+    reg: Registry,
+    net: NetContext,
+    sites: HashMap<Key, SiteInfo>,
+    streams: HashMap<Client, Stream>,
+}
+
+struct Hidden {
+    incognito: bool,
+    version: VerId,
+    key: Key,
+    script: Url,
+}
+
+/// A quien va una descarga.
+enum Pending {
+    /// Un trabajo del registro (registrar o actualizar).
+    Job { incognito: bool, id: u64 },
+    /// Un script que pide el hilo mientras se instala.
+    Import { incognito: bool, version: VerId, url: String, page: PageId, request: RequestId },
+}
+
+/// El resultado de una descarga.
+pub(crate) enum SwResponse {
+    /// Cabecera y cuerpo entero.
+    Whole(Box<(rsm_net::ResponseHead, Vec<u8>)>),
+    /// Redirigida cuando no se puede (el script principal).
+    Redirected,
+    Failed,
+}
+
+#[derive(Default)]
+pub(crate) struct ServiceWorkers {
+    /// `[normal, incognito]`.
+    profiles: [Option<Box<Profile>>; 2],
+    hidden: HashMap<PageId, Hidden>,
+    fetches: HashMap<u64, Pending>,
+    queued: VecDeque<(u64, rsm_net::Client, rsm_net::Request)>,
+    fetching: usize,
+    next_fetch: u64,
+}
+
+impl ServiceWorkers {
+    /// `page` es la pagina oculta de un service worker.
+    pub(crate) fn is_hidden(&self, page: PageId) -> bool {
+        self.hidden.contains_key(&page)
+    }
+
+    fn registry(&mut self, incognito: bool) -> Option<&mut Registry> {
+        self.profiles[usize::from(incognito)].as_mut().map(|p| &mut p.reg)
+    }
+}
+
+impl Processes {
+    /// Un mensaje de service workers de un documento (`ctx` 0) o del hilo de uno.
+    pub(crate) fn on_service_worker(&mut self, host: u32, page: PageId, doc: DocumentId, ctx: u32, data: &[u8], out: &mut Vec<PageEvent>) {
+        let Some(timeouts) = self.cfg.service_workers.clone() else {
+            return self.violation(host, "service workers sin activar".into(), out);
+        };
+        let Some(p) = self.pages.get(&page) else { return };
+        let Some(c) = p.ctx.as_ref() else { return };
+        let hidden = self.sw.hidden.get(&page);
+        if ctx != if hidden.is_some() { THREAD } else { 0 } {
+            return self.violation(host, "service workers desde un hilo que no puede usarlos".into(), out);
+        }
+        if c.origin.is_opaque() || !c.origin.is_potentially_trustworthy() || !c.top_origin.is_potentially_trustworthy() {
+            return self.violation(host, "service workers desde un origen opaco o un contexto no seguro".into(), out);
+        }
+        // La misma particion que IndexedDB, con la misma funcion.
+        let (key, url, worker) = match hidden {
+            Some(h) => (h.key.clone(), h.script.clone(), Some(h.version)),
+            None => ((storage_partition(c, &p.net), c.origin.serialize()), c.network_url().unwrap_or_else(|| c.url.clone()), None),
+        };
+        let info = SiteInfo { top_site: c.top_site.clone(), top_origin: c.top_origin.clone(), address_space: c.address_space };
+        // Bloqueado al cargarlo, o despues.
+        let ruled = c.network_url().is_some_and(|u| u.host_str().is_some_and(|h| p.net.client.cookies().site_rule(h) == Some(SiteRule::Block)));
+        let (blocked, incognito, net) = (p.data_blocked || ruled, p.net.incognito, p.net.clone());
+        let (csp, own) = (p.tree.csp.clone(), url.clone());
+        let client = Client { host, page, doc, ctx };
+        let profile = self.sw.profiles[usize::from(incognito)].get_or_insert_with(|| {
+            let mut reg = Registry::new();
+            reg.set_timeouts(timeouts);
+            Box::new(Profile { reg, net: net.clone(), sites: HashMap::new(), streams: HashMap::new() })
+        });
+        let Ok(items) = profile.streams.entry(client).or_default().push(data) else {
+            return self.violation(host, "service workers: corriente mal formada".into(), out);
+        };
+        for it in items {
+            let code = op::code(&it).unwrap_or(0);
+            let req = it.list().and_then(|l| l.get(1)).and_then(Item::u32).unwrap_or(0);
+            let promise = matches!(code, op::REGISTER | op::GET_REGISTRATION | op::GET_REGISTRATIONS | op::UNREGISTER | op::UPDATE);
+            // Sitio con los datos bloqueados: ni registra ni ve registros (`ready` no llega nunca).
+            if blocked && (promise || code == op::READY) {
+                if promise && op::check(&it).is_ok() {
+                    self.sw_deliver(client, &op::error(req, "SecurityError", DENIED));
+                }
+                continue;
+            }
+            // La CSP de las cabeceras tambien aqui (`worker-src`).
+            if code == op::REGISTER && op::check(&it).is_ok() {
+                let script = it.list().and_then(|l| l.get(2)).and_then(op::text).and_then(|s| Url::parse(&s).ok());
+                let lists = crate::csp::lists(&csp, Destination::Worker, Vec::new());
+                if script.is_some_and(|s| !crate::csp::allowed(&lists, &s, &own)) {
+                    let m = "Failed to register a ServiceWorker: the script violates the document's Content Security Policy.";
+                    self.sw_deliver(client, &op::error(req, "SecurityError", m));
+                    continue;
+                }
+            }
+            let Some(profile) = self.sw.profiles[usize::from(incognito)].as_mut() else { return };
+            if worker.is_none() {
+                profile.sites.insert(key.clone(), info.clone());
+            }
+            let caller = Caller { client, key: &key, url: &url, secure: true, worker };
+            if let Err(e) = profile.reg.handle(caller, &it) {
+                return self.violation(host, e, out);
+            }
+        }
+        self.sw_run(incognito);
+    }
+
+    /// Un mensaje del registro a un cliente.
+    fn sw_deliver(&mut self, to: Client, it: &Item) {
+        if self.pages.get(&to.page).is_none_or(|p| p.doc != to.doc || p.host != to.host) {
+            return;
+        }
+        let mut bytes = Vec::new();
+        frame(it, &mut bytes);
+        for c in bytes.chunks(limits::MAX_SW_CHUNK) {
+            self.send_page(to.page, ToRenderer::ServiceWorker { page: to.page, doc: to.doc, ctx: to.ctx, data: Bytes(c.to_vec()) });
+        }
+    }
+
+    /// Hace lo que el registro pide.
+    fn sw_run(&mut self, incognito: bool) {
+        // Acotado: un arranque que falla puede pedir otro; lo que quede sale en la vuelta siguiente.
+        for _ in 0..64 {
+            let Some(reg) = self.sw.registry(incognito) else { return };
+            let actions = reg.take_actions();
+            if actions.is_empty() {
+                return;
+            }
+            for a in actions {
+                match a {
+                    Action::Send(to, it) => self.sw_deliver(to, &it),
+                    Action::Start { version, key, script, module } => {
+                        if self.sw_start(incognito, version, key, script, module).is_none()
+                            && let Some(reg) = self.sw.registry(incognito)
+                        {
+                            reg.start_refused(version);
+                        }
+                    }
+                    Action::Stop { version, .. } => {
+                        let pages: Vec<PageId> =
+                            self.sw.hidden.iter().filter(|(_, h)| h.incognito == incognito && h.version == version).map(|(&p, _)| p).collect();
+                        for page in pages {
+                            self.close_page(page);
+                        }
+                    }
+                    Action::Fetch { id, key, url, referrer, main, no_cache } => {
+                        self.sw_fetch_job(incognito, id, &key, (&url, &referrer), (main, no_cache));
+                    }
+                    // Los controladores llegan en la etapa siguiente.
+                    Action::Evict(_) => {}
+                }
+            }
+        }
+    }
+
+    /// El documento con el que el navegador trata al hilo (y sus descargas) de la particion `key`,
+    /// con URL `url`.
+    fn sw_context(&self, incognito: bool, key: &Key, url: &Url) -> Option<DocContext> {
+        let info = self.sw.profiles[usize::from(incognito)].as_ref()?.sites.get(key)?;
+        let origin = url.origin();
+        // Sin particion (la suya es la de su propio sitio) es de primera parte, registrara quien
+        // registrara.
+        let own = Site::from_origin(&origin);
+        let (top_site, top_origin) = if own.serialize() == key.0 { (own, origin.clone()) } else { (info.top_site.clone(), info.top_origin.clone()) };
+        let policy = rsm_net::permissions_policy::Policy::top(&rsm_net::Headers::new(), &origin);
+        Some(DocContext {
+            url: url.clone(),
+            origin,
+            top_site,
+            top_origin,
+            address_space: info.address_space,
+            isolation: Default::default(),
+            policy,
+            sandbox: 0,
+        })
+    }
+
+    /// Arranca el hilo de una version en una pagina oculta. `None`: no se puede.
+    fn sw_start(&mut self, incognito: bool, version: VerId, key: Key, script: Url, module: bool) -> Option<()> {
+        if self.sw.hidden.len() >= MAX_RUNNING || !self.scripts.allows_in(&script, incognito) {
+            return None;
+        }
+        let ctx = self.sw_context(incognito, &key, &script)?;
+        let net = self.sw.profiles[usize::from(incognito)].as_ref()?.net.clone();
+        if script.host_str().is_some_and(|h| net.client.cookies().site_rule(h) == Some(SiteRule::Block)) {
+            return None;
+        }
+        let site = SiteKey::for_frame(&script, &ctx.top_site, incognito);
+        let options = PageOptions { key: site, net: net.clone(), width: 1, height: 1, scale: 1.0, zoom: 1.0, visible: false };
+        let page = self.create_page(options).ok()?;
+        self.sw.hidden.insert(page, Hidden { incognito, version, key, script: script.clone() });
+        let doc = self.next_doc;
+        self.next_doc += 1;
+        let csp = self.sw.registry(incognito).map(|r| r.csp(version).to_vec()).unwrap_or_default();
+        self.set_csp(page, crate::csp::document_headers(csp.iter().map(String::as_str)));
+        let mut context = self.scripts.context(page, doc, &ctx, &net, String::new(), 1);
+        if let ToRenderer::ScriptContext { agent, .. } = &mut context {
+            *agent = doc;
+        }
+        let p = self.pages.get_mut(&page)?;
+        (p.doc, p.ctx) = (doc, Some(ctx));
+        let host = p.host;
+        self.update_priority(host);
+        self.send_page(page, context);
+        let response = rsm_protocol::ResponseHead {
+            url: script.as_str().to_string(),
+            status: 200,
+            status_text: "OK".into(),
+            content_type: "text/html; charset=utf-8".into(),
+            headers: Vec::new(),
+            kind: ResponseKind::Basic,
+            redirected: false,
+        };
+        self.send_page(page, ToRenderer::LoadDocument { page, doc, response, secure_context: true });
+        self.send_page(page, ToRenderer::DocumentEnd { page, doc, error: None });
+        let start = self.sw.registry(incognito).and_then(|r| r.attached(version, Client { host, page, doc, ctx: THREAD }));
+        let Some(start) = start else {
+            self.close_page(page);
+            return Some(());
+        };
+        let mut bytes = Vec::new();
+        frame(&start, &mut bytes);
+        self.send_page(page, ToRenderer::StartServiceWorker { page, doc, url: script.as_str().to_string(), module, start: Bytes(bytes) });
+        Some(())
+    }
+
+    /// Descarga un script para un trabajo del registro: el principal (`main`) o uno importado.
+    fn sw_fetch_job(&mut self, incognito: bool, id: u64, key: &Key, (url, referrer): (&Url, &Url), (main, no_cache): (bool, bool)) {
+        let (mode, credentials, redirect, destination) = if main {
+            (RequestMode::SameOrigin, Credentials::SameOrigin, RedirectMode::Error, Destination::Worker)
+        } else {
+            (RequestMode::NoCors, Credentials::Include, RedirectMode::Follow, Destination::Script)
+        };
+        let request = self.sw_context(incognito, key, referrer).and_then(|ctx| {
+            let cache = if no_cache { CacheMode::NoCache } else { CacheMode::Default };
+            let url = url.as_str();
+            broker::build_request(&ctx, url, "GET", &[], None, destination, mode, credentials, cache, redirect, ReferrerPolicy::Default).ok()
+        });
+        match request {
+            Some(mut r) => {
+                if main {
+                    r.headers.append("service-worker", "script");
+                }
+                self.sw_fetch(incognito, Pending::Job { incognito, id }, r);
+            }
+            None => {
+                if let Some(reg) = self.sw.registry(incognito) {
+                    reg.fetched(id, None);
+                }
+            }
+        }
+    }
+
+    fn sw_fetch(&mut self, incognito: bool, pending: Pending, mut request: rsm_net::Request) {
+        let Some(client) = self.sw.profiles[usize::from(incognito)].as_ref().map(|p| p.net.client.clone()) else { return };
+        request.timeout = Some(Duration::from_secs(300));
+        self.sw.next_fetch += 1;
+        let token = self.sw.next_fetch;
+        self.sw.fetches.insert(token, pending);
+        self.sw.queued.push_back((token, client, request));
+        self.sw_fetch_queued();
+    }
+
+    fn sw_fetch_queued(&mut self) {
+        while self.sw.fetching < MAX_FETCHING {
+            let Some((token, client, request)) = self.sw.queued.pop_front() else { return };
+            let fetch = client.fetch_for(NET_GROUP, request);
+            let inbox = self.inbox.clone();
+            self.sw.fetching += 1;
+            let spawned = std::thread::Builder::new().name("rsm-sw-fetch".into()).stack_size(256 << 10).spawn(move || {
+                let (mut head, mut body, mut done, mut redirected) = (None, Vec::new(), false, false);
+                for ev in fetch {
+                    match ev {
+                        rsm_net::Event::Head(h) => head = Some(*h),
+                        rsm_net::Event::Data(d) if body.len() + d.len() <= rsm_sw::registry::MAX_SCRIPT_BYTES => body.extend_from_slice(&d),
+                        rsm_net::Event::Progress { .. } => {}
+                        rsm_net::Event::Done { .. } => {
+                            done = true;
+                            break;
+                        }
+                        rsm_net::Event::Error(rsm_net::NetError::RedirectNotAllowed) => {
+                            redirected = true;
+                            break;
+                        }
+                        // Error, o mas grande de lo que se admite.
+                        _ => break,
+                    }
+                }
+                let result = match head.filter(|_| done) {
+                    Some(h) => SwResponse::Whole(Box::new((h, body))),
+                    None if redirected => SwResponse::Redirected,
+                    None => SwResponse::Failed,
+                };
+                inbox.push(HostMsg::SwFetched { token, result });
+            });
+            if spawned.is_err() {
+                self.sw_fetched(token, SwResponse::Failed);
+            }
+        }
+    }
+
+    /// Termino una descarga de [`Self::sw_fetch`].
+    pub(crate) fn sw_fetched(&mut self, token: u64, result: SwResponse) {
+        self.sw.fetching = self.sw.fetching.saturating_sub(1);
+        let fetched = match result {
+            SwResponse::Whole(r) => {
+                let (h, body) = *r;
+                Some(Fetched {
+                    status: h.status,
+                    content_type: h.headers.get("content-type").unwrap_or("").to_string(),
+                    allowed: h.headers.get("service-worker-allowed").map(str::to_string),
+                    csp: h.headers.get_all("content-security-policy").map(str::to_string).collect(),
+                    body,
+                    from_cache: h.from_cache,
+                })
+            }
+            // El registro lo distingue por el estado.
+            SwResponse::Redirected => {
+                Some(Fetched { status: 302, content_type: String::new(), allowed: None, csp: Vec::new(), body: Vec::new(), from_cache: false })
+            }
+            SwResponse::Failed => None,
+        };
+        match self.sw.fetches.remove(&token) {
+            Some(Pending::Job { incognito, id }) => {
+                if let Some(reg) = self.sw.registry(incognito) {
+                    reg.fetched(id, fetched);
+                    self.sw_run(incognito);
+                }
+            }
+            Some(Pending::Import { incognito, version, url, page, request }) => {
+                let script = fetched.filter(|f| (200..300).contains(&f.status) && rules::is_js_mime(&f.content_type)).map(|f| Script {
+                    url,
+                    content_type: f.content_type,
+                    body: Arc::new(f.body),
+                    csp: Vec::new(),
+                });
+                let script = script.filter(|s| self.sw.registry(incognito).is_some_and(|r| r.store_script(version, s.clone())));
+                self.sw_script_reply(page, request, script);
+            }
+            None => {}
+        }
+        self.sw_fetch_queued();
+    }
+
+    /// La respuesta a una peticion de script del hilo (`None`: error de red).
+    fn sw_script_reply(&mut self, page: PageId, request: RequestId, script: Option<Script>) {
+        let Some(s) = script else {
+            self.send_page(page, ToRenderer::NetEnd { page, request, error: Some(NetErrorCode::Failed), body: None });
+            return;
+        };
+        let head = rsm_protocol::ResponseHead {
+            url: s.url,
+            status: 200,
+            status_text: "OK".into(),
+            content_type: s.content_type.chars().take(1024).collect(),
+            headers: crate::csp::renderer_headers(s.csp.iter().map(|v| ("content-security-policy", v.as_str()))),
+            kind: ResponseKind::Basic,
+            redirected: false,
+        };
+        self.send_page(page, ToRenderer::NetResponse { page, request, head, timing: crate::timing::no_timing() });
+        for c in s.body.chunks(limits::MAX_DATA_CHUNK) {
+            self.send_page(page, ToRenderer::NetData { page, request, data: Bytes(c.to_vec()) });
+        }
+        let len = s.body.len() as u64;
+        let body = rsm_protocol::BodyTiming { response_end: 0, transfer_size: 0, encoded_body_size: len, decoded_body_size: len };
+        self.send_page(page, ToRenderer::NetEnd { page, request, error: None, body: Some(body) });
+    }
+
+    /// Lo que manda una pagina oculta: solo lo que un service worker necesita, y sus scripts se
+    /// los da el registro. `None`: atendido (o descartado).
+    pub(crate) fn sw_hidden_message(&mut self, page: PageId, m: ToBrowser) -> Option<ToBrowser> {
+        use ToBrowser as B;
+        let Some(h) = self.sw.hidden.get(&page) else { return Some(m) };
+        let (incognito, version) = (h.incognito, h.version);
+        match &m {
+            B::Fetch { request, url, method, destination, mode, credentials, csp_src, worker: THREAD, .. } => {
+                if method != "GET" || !matches!(destination, Destination::Script | Destination::Worker) {
+                    return Some(m);
+                }
+                let request = *request;
+                let url = Url::parse(url).map(|u| u.without_fragment()).ok();
+                let answer = url.as_ref().and_then(|u| Some(self.sw.registry(incognito)?.script(version, u.as_str())));
+                match (answer, url) {
+                    (Some(ScriptAnswer::Stored(s)), _) => self.sw_script_reply(page, request, Some(s)),
+                    (Some(ScriptAnswer::Fetch { no_cache }), Some(url)) => {
+                        let (mode, credentials, destination, csp_src) = (*mode, *credentials, *destination, csp_src.clone());
+                        // Lo que se descarga aun no cuenta en el registro: se acota aqui.
+                        let waiting = self.sw.fetches.values().filter(|p| matches!(p, Pending::Import { page: q, .. } if *q == page)).count();
+                        let outgoing = (waiting < rsm_sw::registry::MAX_SCRIPTS)
+                            .then(|| self.sw_import_request(page, &url, (mode, credentials, destination), no_cache, csp_src));
+                        match outgoing.flatten() {
+                            Some(r) => {
+                                let pending = Pending::Import { incognito, version, url: url.as_str().to_string(), page, request };
+                                self.sw_fetch(incognito, pending, r);
+                            }
+                            None => self.sw_script_reply(page, request, None),
+                        }
+                    }
+                    _ => self.sw_script_reply(page, request, None),
+                }
+                None
+            }
+            B::CancelFetch { .. }
+            | B::NetRead { .. }
+            | B::Idb { .. }
+            | B::Cache { .. }
+            | B::Broadcast { .. }
+            | B::Locks { .. }
+            | B::CoordGone { .. }
+            | B::ServiceWorker { .. }
+            | B::WsOpen { .. }
+            | B::WsSend { .. }
+            | B::WsClose { .. }
+            | B::WsAbort { .. }
+            | B::Console { .. } => Some(m),
+            _ => None,
+        }
+    }
+
+    /// La peticion de un script importado, con la CSP del script principal.
+    fn sw_import_request(
+        &self,
+        page: PageId,
+        url: &Url,
+        (mode, credentials, destination): (RequestMode, Credentials, Destination),
+        no_cache: bool,
+        csp_src: Vec<Vec<String>>,
+    ) -> Option<rsm_net::Request> {
+        let p = self.pages.get(&page)?;
+        let ctx = p.ctx.as_ref()?;
+        let lists = crate::csp::lists(&p.tree.csp, destination, csp_src);
+        if !crate::csp::allowed(&lists, url, &ctx.url) {
+            return None;
+        }
+        let cache = if no_cache { CacheMode::NoCache } else { CacheMode::Default };
+        let url = url.as_str();
+        let redirect = RedirectMode::Follow;
+        let mut r = broker::build_request(ctx, url, "GET", &[], None, destination, mode, credentials, cache, redirect, ReferrerPolicy::Default).ok()?;
+        if !lists.is_empty() {
+            r.redirect_check = Some(crate::csp::redirect_check(lists, ctx.url.clone(), Arc::new(Mutex::new(None))));
+        }
+        Some(r)
+    }
+
+    /// Se van clientes (un documento que cambia, una pagina que se cierra).
+    pub(crate) fn sw_gone(&mut self, gone: impl Fn(&Client) -> bool) {
+        for p in self.sw.profiles.iter_mut().flatten() {
+            p.streams.retain(|c, _| !gone(c));
+            p.reg.client_gone(&gone);
+        }
+    }
+
+    /// Cae un renderer: sus paginas ocultas no son de nadie mas y se van sin aviso.
+    pub(crate) fn sw_host_gone(&mut self, host: u32) {
+        let pages: Vec<PageId> = self.sw.hidden.keys().copied().filter(|p| self.pages.get(p).is_some_and(|x| x.host == host)).collect();
+        for page in pages {
+            self.sw.hidden.remove(&page);
+            self.pages.remove(&page);
+        }
+        self.sw_gone(|c| c.host == host);
+    }
+
+    /// Una pagina se va: si era la de un hilo, deja de estar.
+    pub(crate) fn sw_page_gone(&mut self, page: PageId) {
+        self.sw.hidden.remove(&page);
+        self.sw_gone(|c| c.page == page);
+    }
+
+    /// Plazos (arranque, eventos, inactividad) y lo que haya quedado por hacer.
+    pub(crate) fn sw_tick(&mut self) {
+        let now = Instant::now();
+        for incognito in [false, true] {
+            let Some(reg) = self.sw.registry(incognito) else { continue };
+            reg.tick(now);
+            self.sw_run(incognito);
+        }
+    }
+
+    /// Se cierra el perfil de incognito: sus registros y sus hilos se olvidan.
+    pub(crate) fn sw_close_incognito(&mut self) {
+        self.sw.profiles[1] = None;
+        let pages: Vec<PageId> = self.sw.hidden.iter().filter(|(_, h)| h.incognito).map(|(&p, _)| p).collect();
+        for page in pages {
+            self.close_page(page);
+        }
+    }
+
+    /// Olvida los registros de las particiones y origenes que cumplen `pred`, y para sus hilos: al
+    /// borrar los datos de un sitio, al bloquearlo y con «borrar al cerrar», como IndexedDB y la
+    /// Cache API.
+    pub fn clear_service_workers(&mut self, incognito: bool, pred: impl Fn(&str, &str) -> bool) {
+        let Some(p) = self.sw.profiles[usize::from(incognito)].as_mut() else { return };
+        p.reg.clear(|key| pred(&key.0, &key.1));
+        p.sites.retain(|key, _| !pred(&key.0, &key.1));
+        self.sw_run(incognito);
+    }
+
+    /// Registros que hay en un perfil (diagnostico y pruebas).
+    #[doc(hidden)]
+    pub fn service_worker_registrations(&self, incognito: bool) -> usize {
+        self.sw.profiles[usize::from(incognito)].as_ref().map_or(0, |p| p.reg.len())
+    }
+
+    /// Hilos de service worker en marcha (diagnostico y pruebas).
+    #[doc(hidden)]
+    pub fn service_worker_threads(&self) -> usize {
+        self.sw.hidden.len()
+    }
+}

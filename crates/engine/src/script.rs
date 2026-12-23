@@ -79,6 +79,8 @@ pub(crate) struct Queue {
     pub idb: Vec<(u32, Vec<u8>)>,
     /// Cache Storage: (contexto, bytes). Tampoco se descartan: la pagina ya conto con ellos.
     pub cache: Vec<(u32, Vec<u8>)>,
+    /// Service workers: (contexto, bytes). Tampoco.
+    pub sw: Vec<(u32, Vec<u8>)>,
     /// `BroadcastChannel` y Web Locks: (contexto, orden). Tampoco se descartan (un lock sin
     /// soltar bloquea a otras pestanas).
     pub coord: Vec<(u32, w::CoordOp)>,
@@ -1085,6 +1087,9 @@ impl w::Host for Bridge {
     fn coord_send(&mut self, ctx: u32, op: w::CoordOp) {
         self.q.borrow_mut().coord.push((ctx, op));
     }
+    fn sw_send(&mut self, ctx: u32, data: Vec<u8>) {
+        self.q.borrow_mut().sw.push((ctx, data));
+    }
     fn navigate_window(&mut self, target: w::WindowRef, url: &str, replace: bool, user_gesture: bool) {
         let mut q = self.q.borrow_mut();
         if q.window_navs.len() < 16 {
@@ -1280,6 +1285,9 @@ impl w::Host for Bridge {
     }
     fn webgl2_enabled(&mut self) -> bool {
         self.services(false, |s| s.webgl2_enabled())
+    }
+    fn service_workers(&mut self) -> bool {
+        self.services(false, |s| s.service_workers())
     }
     fn video_player(&mut self, doc: &Document, node: NodeId) -> Option<(u32, u32, u32)> {
         self.view(None, |v, _| {

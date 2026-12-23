@@ -249,6 +249,10 @@ pub trait EngineHost {
     fn cache(&mut self, ctx: u32, data: Vec<u8>) {
         let _ = (ctx, data);
     }
+    /// Corriente de los service workers del documento (`ctx` 0) o de su hilo.
+    fn service_worker(&mut self, ctx: u32, data: Vec<u8>) {
+        let _ = (ctx, data);
+    }
     /// `BroadcastChannel` y Web Locks del documento (`ctx` 0) o de uno de sus workers, ya
     /// validado.
     fn coord(&mut self, ctx: u32, m: CoordMsg) {
@@ -433,6 +437,10 @@ pub trait PageEngine {
     fn idb_message(&mut self, host: &mut dyn EngineHost, ctx: u32, data: &[u8]) {}
     /// Respuestas de Cache Storage para el documento (`ctx` 0).
     fn cache_message(&mut self, host: &mut dyn EngineHost, ctx: u32, data: &[u8]) {}
+    /// Mensajes de los service workers para el documento (`ctx` 0) o su hilo.
+    fn sw_message(&mut self, host: &mut dyn EngineHost, ctx: u32, data: &[u8]) {}
+    /// Arranca el hilo de un service worker en el documento (su pagina oculta).
+    fn start_service_worker(&mut self, host: &mut dyn EngineHost, url: &str, module: bool, start: &[u8]) {}
     /// Novedad de `BroadcastChannel` o Web Locks para el documento (`ctx` 0) o uno de sus workers.
     fn coord_event(&mut self, host: &mut dyn EngineHost, ctx: u32, ev: rsm_webapi::CoordEvent) {}
     /// Respuesta a una peticion de claves de acceso del documento.

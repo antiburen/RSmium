@@ -250,6 +250,8 @@ fn samples_to_renderer() -> Vec<ToRenderer> {
         ToRenderer::MessageCredit { bytes: 1 << 40, messages: 7 },
         ToRenderer::FrameRendered { page: 1, rendered: false },
         ToRenderer::Idb { page: 1, doc: 2, ctx: 3, data: Bytes(vec![1, 0, 0, 0, 1]) },
+        ToRenderer::ServiceWorker { page: 1, doc: 2, ctx: 1, data: Bytes(vec![1, 0, 0, 0, 1]) },
+        ToRenderer::StartServiceWorker { page: 1, doc: 2, url: "https://a.test/sw.js".into(), module: true, start: Bytes(vec![1]) },
         ToRenderer::Gl { ctx: 1, data: Bytes(vec![1, 2, 3]) },
         ToRenderer::WsOpened { page: 1, doc: 2, socket: 3, protocol: "chat".into(), extensions: "permessage-deflate".into() },
         ToRenderer::WsMessage { page: 1, doc: 2, socket: 3, binary: true, data: Bytes(vec![1, 2, 3]) },
@@ -436,6 +438,7 @@ fn samples_to_browser() -> Vec<ToBrowser> {
         ToBrowser::PortClose { page: 1, doc: 2, port: 3 },
         ToBrowser::FrameRendered { page: 1, doc: 2, frame: 3, rendered: true },
         ToBrowser::Idb { page: 1, doc: 2, ctx: 0, data: Bytes(vec![9; 8]) },
+        ToBrowser::ServiceWorker { page: 1, doc: 2, ctx: 0, data: Bytes(vec![9; 8]) },
         ToBrowser::NavigateFrame {
             page: 1,
             doc: 2,

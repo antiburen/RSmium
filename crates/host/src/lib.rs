@@ -28,6 +28,7 @@ mod keepalive;
 pub mod netlog;
 mod network;
 mod playback;
+mod service_workers;
 mod startup;
 pub mod timing;
 mod windows;

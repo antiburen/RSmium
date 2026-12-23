@@ -177,6 +177,7 @@ dependencies = [
  "rsm-profile",
  "rsm-protocol",
  "rsm-strings",
+ "rsm-sw",
  "rsm-sys",
  "rsm-text",
  "rsm-url",
@@ -407,6 +408,7 @@ dependencies = [
  "rsm-webapi-perf",
  "rsm-webapi-streams",
  "rsm-webapi-svg",
+ "rsm-webapi-sw",
  "rsm-webapi-wasm",
  "rsm-webapi-webgl",
  "rsm-webapi-ws",
@@ -611,6 +613,17 @@ version = "0.1.0"
 dependencies = [
  "rsm-dom",
  "rsm-js",
+ "rsm-webapi-core",
+ "rsm-webapi-host",
+]
+
+[[package]]
+name = "rsm-webapi-sw"
+version = "0.1.0"
+dependencies = [
+ "rsm-idb",
+ "rsm-js",
+ "rsm-sw",
  "rsm-webapi-core",
  "rsm-webapi-host",
 ]

@@ -1300,6 +1300,16 @@ pub trait Host {
     fn cache_send(&mut self, ctx: u32, data: Vec<u8>) {
         let _ = (ctx, data);
     }
+    /// Mensajes de los service workers para el navegador (corriente de `rsm_idb::tlv` con los
+    /// codigos de `rsm_sw::op`), como [`Host::idb_send`]. Las respuestas llegan con
+    /// `Window::sw_message`.
+    fn sw_send(&mut self, ctx: u32, data: Vec<u8>) {
+        let _ = (ctx, data);
+    }
+    /// El integrador ofrece service workers a este documento: existe `navigator.serviceWorker`.
+    fn service_workers(&mut self) -> bool {
+        false
+    }
     /// `BroadcastChannel` y Web Locks: orden para el navegador. `ctx` como en
     /// [`Host::idb_send`]; las novedades llegan con [`crate::Window::coord_event`].
     fn coord_send(&mut self, ctx: u32, op: CoordOp) {

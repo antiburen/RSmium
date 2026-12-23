@@ -188,6 +188,11 @@ areas: Areas.permissions_register: Register
 areas: Areas.plugins_register: Register
 areas: Areas.serialize_children: fn(&Cx, NodeId) -> String
 areas: Areas.serialize_outer: fn(&Cx, NodeId) -> String
+areas: Areas.service_evaluated: fn(&Cx, bool)
+areas: Areas.service_exited: fn(&Cx, u32)
+areas: Areas.service_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>
+areas: Areas.service_receive: fn(&Cx, &mut Runtime, &[u8]) -> Res<()>
+areas: Areas.service_scope: fn(&Rc<Cx>, &mut Runtime, &[u8]) -> Res<()>
 areas: Areas.set_window_opener: fn(&Cx, &mut Runtime, &CallInfo) -> HostResult
 areas: Areas.sheet_id: fn(&Cx, &Runtime, Value) -> Option<u64>
 areas: Areas.sheet_owner_mixin: fn(Cls) -> Cls
@@ -473,6 +478,7 @@ cx: Cx.realm: Cell<Option<rsm_js::RealmId>>
 cx: Cx.reporting: Cell<u32>
 cx: Cx.s: RefCell<State>
 cx: Cx.sh: crate::shadow::ShadowState
+cx: Cx.sw: std::cell::OnceCell<Box<dyn std::any::Any>>
 cx: Cx.terminated: Cell<bool>
 cx: Cx.wk: crate::worker::Workers
 cx: DocSlot::Owned(Box<Document>)
@@ -1266,12 +1272,14 @@ worker: Child.closing: Cell<bool>
 worker: Child.csp: RefCell<Vec<crate::csp::Policy>>
 worker: Child.deferred: RefCell<VecDeque<Down>>
 worker: Child.down: wait::Receiver<Down>
+worker: Child.failed: Cell<bool>
 worker: Child.id: u32
 worker: Child.module: bool
 worker: Child.name: String
 worker: Child.next_req: Cell<u64>
 worker: Child.on_screen: Arc<AtomicBool>
 worker: Child.pending: Arc<AtomicUsize>
+worker: Child.service: bool
 worker: Child.services: Arc<dyn ThreadServices>
 worker: Child.shared: Arc<Shared>
 worker: Child.started: Cell<bool>
@@ -1285,6 +1293,7 @@ worker: Down::Head(u64, ResponseHead)
 worker: Down::Idb(Vec<u8>)
 worker: Down::Message(Vec<Item>)
 worker: Down::Port(u64, Vec<Item>)
+worker: Down::Sw(Vec<u8>)
 worker: Down::Terminate
 worker: Down::Timing(u64, crate::host::ResourceTiming)
 worker: Down::Wake
@@ -1320,6 +1329,7 @@ worker: Init.name: String
 worker: Init.on_screen: Arc<AtomicBool>
 worker: Init.origin: Option<String>
 worker: Init.pending: Arc<AtomicUsize>
+worker: Init.service: Option<Vec<u8>>
 worker: Init.services: Arc<dyn ThreadServices>
 worker: Init.shared: Arc<Shared>
 worker: Init.source: Option<Vec<u8>>
@@ -1349,6 +1359,7 @@ worker: Up::LoadError(String)
 worker: Up::Message(Vec<Item>, usize)
 worker: Up::NetRead(u64, usize)
 worker: Up::Port(u64, Vec<Item>, usize)
+worker: Up::Sw(Vec<u8>)
 worker: Up::WsAbort(u64)
 worker: Up::WsClose(u64, Option<u16>, String)
 worker: Up::WsOpen(u64, crate::host::WsOpen)
@@ -1414,3 +1425,7 @@ worker: struct WasmClone
 worker: struct WasmShared
 worker: struct WorkerHost
 worker: struct Workers
+worker: use service::{SERVICE_WORKER_ID, start_service_worker, sw_to_worker}
+worker::service: const SERVICE_WORKER_ID: u32
+worker::service: fn start_service_worker(cx: &Cx, rt: &mut Runtime, url: &str, module: bool, start: Vec<u8>) -> bool
+worker::service: fn sw_to_worker(cx: &Cx, id: u32, data: &[u8])

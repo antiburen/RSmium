@@ -1,0 +1,7 @@
+# Interfaz publica de rsm-webapi-sw (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+sw: fn evaluated(cx: &Cx, ok: bool)
+sw: fn exited(cx: &Cx, ctx: u32)
+sw: fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()>
+sw: fn receive(cx: &Cx, _rt: &mut Runtime, data: &[u8]) -> Res<()>
+sw: fn scope(cx: &Rc<Cx>, rt: &mut Runtime, start: &[u8]) -> Res<()>
+use sw::{evaluated, exited, install, receive, scope}

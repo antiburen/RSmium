@@ -22,7 +22,7 @@ pub use types::*;
 pub use wire::{Bytes, DecodeError};
 
 /// Version del protocolo; ambos extremos deben coincidir.
-pub const PROTOCOL_VERSION: u16 = 48;
+pub const PROTOCOL_VERSION: u16 = 49;
 
 /// Codigo de salida de un renderer al que llego del navegador un mensaje que no puede leer: esta
 /// base mas la etiqueta del mensaje (0 si no se llega a leer). Ver
@@ -125,6 +125,8 @@ pub mod limits {
     pub const MAX_IDB_CHUNK: usize = 4 << 20;
     /// Trozo maximo de la corriente de Cache Storage.
     pub const MAX_CACHE_CHUNK: usize = 4 << 20;
+    /// Trozo de la corriente de los service workers (igual que el de Cache Storage).
+    pub const MAX_SW_CHUNK: usize = 4 << 20;
     /// Bytes de un mensaje de WebSocket que recibe la pagina; entre el navegador y el renderer va
     /// en trozos de [`MAX_MESSAGE`] (`WsPart`).
     pub const MAX_WS_MESSAGE: usize = 128 << 20;

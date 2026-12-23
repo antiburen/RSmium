@@ -1,0 +1,754 @@
+//! Service workers con procesos reales: registro, ciclo de vida, rechazos, hilos colgados, la
+//! opcion apagada y un renderer hostil.
+//!
+//! El mismo binario de prueba hace de renderer (`engine_child_entry`, `hostile_sw_entry`).
+#![forbid(unsafe_code)]
+
+use rsm_idb::tlv::{Item, Stream, frame};
+use rsm_net::cookies::SiteRule;
+use rsm_net::{Client, Config, Proxy, Request};
+use rsm_protocol::{Bytes, ConsoleLevel, ToBrowser, ToRenderer};
+use rsm_sys::sandbox;
+use rsm_url::Url;
+use rsmium::host::fonts::FontShare;
+use rsmium::host::{HostConfig, NetContext, PageEvent, PageOptions, Processes, ServiceWorkerTimeouts, SiteKey};
+use rsmium::storage::LocalStorage;
+use std::collections::HashMap;
+use std::ffi::OsString;
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+#[test]
+fn engine_child_entry() {
+    if sandbox::is_sandboxed_child() {
+        rsmium::renderer::child_main(rsmium::renderer::ENGINE);
+    }
+}
+
+#[test]
+fn hostile_sw_entry() {
+    if sandbox::is_sandboxed_child() {
+        hostile_main();
+    }
+}
+
+// ---- servidor ----
+
+/// Ayudas de las paginas: `run` pone en el titulo lo que devuelve la prueba, `until` espera un
+/// estado y `fails` dice con que error falla un registro.
+const HELPERS: &str = "<!DOCTYPE html><title>empezando</title><script>
+const run = f => f().then(v => { document.title = String(v); }, e => { document.title = 'error ' + e.name + ': ' + e.message; });
+const until = (w, s) => new Promise(res => { const f = () => { if (w.state === s) res(); }; w.addEventListener('statechange', f); f(); });
+const sw = () => navigator.serviceWorker;
+const fails = (url, opts) => sw().register(url, opts).then(() => 'ok', e => e.name);
+const count = async () => (await sw().getRegistrations()).length;
+</script>";
+
+const CICLO: &str = "<script>run(async () => {
+  const r = await sw().register('ciclo.js');
+  const w = r.installing;
+  const log = [w.state];
+  w.addEventListener('statechange', () => log.push(w.state));
+  await until(w, 'activated');
+  const ready = await sw().ready;
+  const got = await sw().getRegistration();
+  const all = await sw().getRegistrations();
+  const before = [log.join(), new URL(r.scope).pathname, new URL(w.scriptURL).pathname, ready === r, got === r, all.length, r.updateViaCache, ready.active === w, sw().controller];
+  const un = await ready.unregister();
+  const after = await sw().getRegistration();
+  return before.concat([un, after]).join('|');
+});</script>";
+
+const ACTUALIZA: &str = "<script>run(async () => {
+  const r = await sw().register('version.js');
+  await until(r.installing, 'activated');
+  const old = r.active;
+  const found = new Promise(res => { r.onupdatefound = () => res(r.installing); });
+  const same = await r.update();
+  const w = await found;
+  await until(w, 'activated');
+  const same2 = await sw().register('version.js');
+  const quiet = await sw().register('vacio.js', { scope: 'otro/' });
+  await until(quiet.installing, 'activated');
+  await quiet.update();
+  return [same === r, w !== old, old.state, r.active === w, same2 === r, quiet.installing, await count()].join('|');
+});</script>";
+
+const ERRORES: &str = "<script>run(async () => {
+  const other = 'http://localhost:PORT/sw/';
+  const out = [
+    await fails('malo.js'), await fails('lanza.js'), await fails('texto.js'), await fails('redir.js'), await fails('falta.js'),
+    await fails('vacio.js', { scope: '/' }), await fails(other + 'vacio.js'), await fails('vacio.js', { scope: other }),
+    await fails('data:text/javascript,'), await fails('vacio.js', { type: 'otro' }), await count(),
+  ];
+  out.push(await fails('permitido.js', { scope: '/' }));
+  const r = await sw().register('falla.js', { scope: 'falla/' });
+  const w = r.installing;
+  await until(w, 'redundant');
+  out.push(w.state, await count());
+  return out.join('|');
+});</script>";
+
+const IMPORTA: &str = "<script>run(async () => {
+  const a = await sw().register('importa.js', { scope: 'a/' });
+  await until(a.installing, 'activated');
+  const b = await sw().register('modulo.js', { scope: 'b/', type: 'module' });
+  await until(b.installing, 'activated');
+  return [a.active.state, b.active.state].join();
+});</script>";
+
+const COLGADO: &str = "<script>run(async () => {
+  const loop = await fails('bucle.js', { scope: 'bucle/' });
+  const r = await sw().register('cuelga.js', { scope: 'cuelga/' });
+  const w = r.installing;
+  await until(w, 'redundant');
+  const ok = await sw().register('vacio.js');
+  await until(ok.installing, 'activated');
+  return [loop, w.state, ok.active.state].join('|');
+});</script>";
+
+/// Muchas versiones y registros quitados: los que nadie guarda se sueltan.
+const SUELTA: &str = "<script>run(async () => {
+  const r = await sw().register('version.js');
+  await until(r.installing, 'activated');
+  const old = [];
+  for (let i = 0; i < 20; i++) {
+    old.push(new WeakRef(r.active));
+    const found = new Promise(res => { r.onupdatefound = () => res(r.installing); });
+    await r.update();
+    await until(await found, 'activated');
+  }
+  for (let i = 0; i < 10; i++) {
+    let q = await sw().register('vacio.js', { scope: 'q/' });
+    await until(q.installing, 'activated');
+    old.push(new WeakRef(q), new WeakRef(q.active));
+    await q.unregister();
+    q = null;
+  }
+  let alive = old.length;
+  for (let k = 0; k < 100 && alive > 4; k++) {
+    for (let j = 0; j < 100; j++) new Array(20000).fill(j);
+    await new Promise(res => setTimeout(res, 10));
+    alive = old.filter(x => x.deref() !== undefined).length;
+  }
+  return alive > 4 ? 'vivos ' + alive + ' de ' + old.length : 'sueltos';
+});</script>";
+
+/// Registra un hilo que se queda instalandose y otro que se activa.
+const DOS: &str = "<script>run(async () => {
+  await sw().register('cuelga.js', { scope: 'cuelga/' });
+  const r = await sw().register('vacio.js');
+  await until(r.installing, 'activated');
+  return 'registrados ' + await count();
+});</script>";
+
+const APAGADO: &str = "<script>run(async () => ['serviceWorker' in navigator, 'serviceWorker' in Navigator.prototype,
+  typeof ServiceWorker, typeof ServiceWorkerContainer, typeof ServiceWorkerRegistration, typeof ServiceWorkerGlobalScope,
+  typeof ExtendableEvent, isSecureContext].join());</script>";
+
+const REGISTRA: &str = "<script>run(async () => {
+  const r = await sw().register('/sw/vacio.js');
+  if (r.installing) await until(r.installing, 'activated');
+  return 'registrado ' + await count();
+});</script>";
+
+const CUENTA: &str = "<script>run(async () => 'hay ' + await count());</script>";
+
+const PROHIBIDO: &str = "<script>run(async () => {
+  let ready = false;
+  sw().ready.then(() => { ready = true; });
+  const out = [await fails('/sw/vacio.js'), await count().catch(e => e.name), await sw().getRegistration().then(() => 'ok', e => e.name)];
+  return out.concat([ready]).join('|');
+});</script>";
+
+const MARCO: &str = "<!DOCTYPE html><script>
+try { navigator.serviceWorker; parent.postMessage('leido', '*'); } catch (e) { parent.postMessage(e.name, '*'); }
+</script>";
+
+const AISLADO: &str = "<script>onmessage = e => { document.title = e.data; };
+addEventListener('load', () => { const f = document.createElement('iframe'); f.sandbox = 'allow-scripts'; f.src = '/sw/marco'; document.body.append(f); });
+</script><body></body>";
+
+const TERCERO: &str = "<script>onmessage = e => { document.title = e.data; };
+addEventListener('load', () => { const f = document.createElement('iframe'); f.src = 'http://localhost:PORT/sw/en-marco'; document.body.append(f); });
+</script><body></body>";
+
+const EN_MARCO: &str = "<script>run(async () => {
+  const r = await sw().register('/sw/vacio.js');
+  await until(r.installing, 'activated');
+  parent.postMessage('marco ' + await count(), '*');
+  return 'hecho';
+});</script>";
+
+/// La pagina cambia todo lo de fabrica (los chivatos de `traps.js`) antes de usar la API por
+/// primera vez; lo que ella usa despues lo guardo antes.
+const TRAMPAS: &str = r#"
+const P_ = Promise.prototype.then, setTitle = gopd(Document.prototype, 'title').set, later = setTimeout.bind(window);
+let log = '';
+const done = () => {
+  on = false;
+  later(() => Ap(setTitle, document, ['fin ' + log + ' seen=' + seen.filter(k => k !== 'Object.prototype.then').join(' ')]), 100);
+};
+const then = (p, f) => { on = false; Ap(P_, p, [f, e => { log += ' error ' + e.name + ': ' + e.message; done(); }]); on = true; };
+addEventListener('load', () => {
+  spy();
+  const c = navigator.serviceWorker;
+  c.oncontrollerchange = null;
+  then(c.register('trampas.js'), r => {
+    log += 'r';
+    const w = r.installing;
+    let over = false;
+    const rest = () => then(c.ready, () => { log += 'y'; then(c.getRegistration(), () => { log += 'g'; then(c.getRegistrations(), () => {
+      log += 'l'; then(r.update(), () => { log += 'u'; then(r.unregister(), () => { log += 'n'; over = true; done(); }); }); }); }); });
+    w.onstatechange = () => {
+      if (w.state === 'installed') log += 'i';
+      if (w.state === 'activated') { log += 'a'; rest(); }
+      // Tras `unregister` es lo que toca; antes, la instalacion fallo.
+      if (w.state === 'redundant' && !over) { log += 'X'; done(); }
+    };
+  });
+});
+"#;
+
+/// El script del hilo: pone los chivatos en su global y la instalacion falla si algo de la API los
+/// toco.
+const SW_TRAMPAS: &str = "
+const Later = setTimeout.bind(self), P = Promise, listen = addEventListener.bind(self);
+spy();
+listen('install', e => {
+  skipWaiting();
+  e.waitUntil(new P((ok, bad) => Later(() => { const n = seen.length; if (n === 0 || (n === 1 && seen[0] === 'Object.prototype.then')) ok(); else bad(); }, 50)));
+});
+onactivate = e => { e.waitUntil(1); };
+";
+
+fn traps() -> String {
+    std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../engine/tests/common/traps.js")).unwrap()
+}
+
+const SW_CICLO: &str = "
+self.addEventListener('install', e => {
+  const ok = self instanceof ServiceWorkerGlobalScope && self instanceof WorkerGlobalScope
+    && registration.scope.endsWith('/sw/') && self.serviceWorker.state === 'installing'
+    && registration.installing === self.serviceWorker && typeof XMLHttpRequest === 'undefined'
+    && typeof Worker === 'undefined' && typeof document === 'undefined' && e instanceof ExtendableEvent && e.isTrusted;
+  e.waitUntil(ok ? new Promise(r => setTimeout(r, 150)).then(() => fetch('dep.js')).then(r => r.text()).then(t => { if (!t) throw 1; })
+    : Promise.reject(new Error('global')));
+});
+onactivate = e => {
+  e.waitUntil(self.serviceWorker.state === 'activating' ? Promise.resolve() : Promise.reject(new Error('estado')));
+};
+";
+
+/// Lo que se sirve y lo que se pidio.
+#[derive(Default)]
+struct Served {
+    /// Peticiones de `version.js`: cada una cambia el script.
+    versions: u32,
+    /// Ruta y si llevaba `Service-Worker: script`.
+    log: Vec<(String, bool)>,
+}
+
+fn server() -> (u16, Arc<Mutex<Served>>) {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let served = Arc::new(Mutex::new(Served::default()));
+    let state = served.clone();
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let Ok(mut s) = s else { continue };
+            let state = state.clone();
+            std::thread::spawn(move || {
+                let mut buf = Vec::new();
+                let mut b = [0u8; 4096];
+                while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match s.read(&mut b) {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => buf.extend_from_slice(&b[..n]),
+                    }
+                }
+                let req = String::from_utf8_lossy(&buf).to_string();
+                let target = req.split_whitespace().nth(1).unwrap_or("/");
+                // Por un proxy llega la URL entera.
+                let path = match target.strip_prefix("http://") {
+                    Some(rest) => rest.find('/').map_or("/", |i| &rest[i..]),
+                    None => target,
+                };
+                let marked = req.to_ascii_lowercase().contains("\r\nservice-worker: script\r\n");
+                state.lock().unwrap().log.push((path.to_string(), marked));
+                let (status, kind, extra, body) = route(path, &state);
+                let body = body.replace("PORT", &port.to_string());
+                let head = format!("HTTP/1.1 {status}\r\nContent-Type: {kind}\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let _ = s.write_all(head.as_bytes());
+                let _ = s.write_all(body.as_bytes());
+            });
+        }
+    });
+    (port, served)
+}
+
+fn route(path: &str, state: &Mutex<Served>) -> (&'static str, &'static str, &'static str, String) {
+    let page = |body: &str| ("200 OK", "text/html; charset=utf-8", "", format!("{HELPERS}{body}"));
+    let js = |body: &str| ("200 OK", "text/javascript", "", body.to_string());
+    match path {
+        "/sw/ciclo" => page(CICLO),
+        "/sw/actualiza" => page(ACTUALIZA),
+        "/sw/errores" => page(ERRORES),
+        "/sw/importa" => page(IMPORTA),
+        "/sw/colgado" => page(COLGADO),
+        "/sw/apagado" => page(APAGADO),
+        "/sw/suelta" => page(SUELTA),
+        "/sw/dos" => page(DOS),
+        "/sw/registra" => page(REGISTRA),
+        "/sw/cuenta" => page(CUENTA),
+        "/sw/prohibido" => page(PROHIBIDO),
+        "/sw/marco" => ("200 OK", "text/html", "", MARCO.to_string()),
+        "/sw/aislado" => page(AISLADO),
+        "/sw/tercero" => page(TERCERO),
+        "/sw/en-marco" => page(EN_MARCO),
+        "/sw/sin-worker" => ("200 OK", "text/html", "Content-Security-Policy: worker-src 'none'\r\n", format!("{HELPERS}{PROHIBIDO}")),
+        "/sw/trampas" => {
+            ("200 OK", "text/html; charset=utf-8", "", format!("<!DOCTYPE html><title>empezando</title><script>{}</script><script>{TRAMPAS}</script>", traps()))
+        }
+        "/sw/trampas.js" => js(&format!("var window = self;\n{}\n{SW_TRAMPAS}", traps())),
+        "/sw/ciclo.js" => js(SW_CICLO),
+        "/sw/dep.js" => js("self.dep = 1;"),
+        "/sw/vacio.js" => js(""),
+        "/sw/version.js" => {
+            let mut s = state.lock().unwrap();
+            s.versions += 1;
+            js(&format!("self.version = {}; addEventListener('install', () => skipWaiting());", s.versions))
+        }
+        "/sw/malo.js" => js("esto no es ( javascript"),
+        "/sw/lanza.js" => js("throw new Error('no');"),
+        "/sw/texto.js" => ("200 OK", "text/plain", "", String::new()),
+        "/sw/redir.js" => ("302 Found", "text/javascript", "Location: /sw/vacio.js\r\n", String::new()),
+        "/sw/permitido.js" => ("200 OK", "text/javascript", "Service-Worker-Allowed: /\r\n", String::new()),
+        "/sw/falla.js" => js("addEventListener('install', e => e.waitUntil(Promise.reject(new Error('no'))));"),
+        "/sw/importa.js" => {
+            js("importScripts('dep.js'); addEventListener('install', e => e.waitUntil(self.dep === 1 ? Promise.resolve() : Promise.reject(1)));")
+        }
+        "/sw/modulo.js" => js("import { v } from './dep.mjs'; addEventListener('install', e => e.waitUntil(v === 2 ? Promise.resolve() : Promise.reject(1)));"),
+        "/sw/dep.mjs" => js("export const v = 2;"),
+        "/sw/bucle.js" => js("for (;;) {}"),
+        "/sw/cuelga.js" => js("addEventListener('install', e => e.waitUntil(new Promise(() => {})));"),
+        _ => ("404 Not Found", "text/plain", "", "no".to_string()),
+    }
+}
+
+// ---- navegador ----
+
+fn fonts() -> Arc<FontShare> {
+    static F: OnceLock<Arc<FontShare>> = OnceLock::new();
+    F.get_or_init(|| Arc::new(FontShare::system())).clone()
+}
+
+/// Contexto de red sin disco; `incognito` cambia el ambito.
+fn net_with(incognito: bool, proxy: Option<u16>) -> NetContext {
+    let proxy = proxy.map(|port| Proxy { host: "127.0.0.1".into(), port });
+    let client = Client::new(Config { incognito: true, proxy, ..Config::default() }).unwrap();
+    client.allow_http("127.0.0.1");
+    client.allow_http("localhost");
+    client.allow_http("inseguro.test");
+    NetContext { client, storage: Arc::new(LocalStorage::new()), incognito }
+}
+
+fn net(incognito: bool) -> NetContext {
+    net_with(incognito, None)
+}
+
+fn config(entry: &str, service_workers: Option<ServiceWorkerTimeouts>, env: Vec<(OsString, OsString)>) -> Processes {
+    let cfg = HostConfig {
+        launch_args: [entry, "--exact", "--test-threads=1", "-q"].iter().map(Into::into).collect(),
+        launch_env: env,
+        ping_interval: Duration::from_millis(300),
+        hang_timeout: Duration::from_secs(5),
+        service_workers,
+        ..HostConfig::default()
+    };
+    Processes::new(cfg, fonts(), Arc::new(|| {}))
+}
+
+/// Las pestanas, sus titulos y los avisos de pagina caida o colgada.
+struct Tabs {
+    p: Processes,
+    /// Las pestanas que abrio la prueba: la interfaz no puede oir hablar de ninguna otra pagina
+    /// (la oculta de un service worker no es una).
+    mine: Vec<u32>,
+    titles: HashMap<u32, String>,
+    trouble: Vec<String>,
+}
+
+impl Tabs {
+    fn new(timeouts: Option<ServiceWorkerTimeouts>) -> Tabs {
+        Tabs { p: config("engine_child_entry", timeouts, Vec::new()), mine: Vec::new(), titles: HashMap::new(), trouble: Vec::new() }
+    }
+
+    fn on() -> Tabs {
+        Tabs::new(Some(ServiceWorkerTimeouts::default()))
+    }
+
+    fn load(&mut self, net: &NetContext, url: &str) -> u32 {
+        let page = load(&mut self.p, net, url);
+        self.mine.push(page);
+        page
+    }
+
+    /// Carga la pagina y devuelve el titulo que pone al terminar (tope de 60 s).
+    fn result(&mut self, net: &NetContext, url: &str) -> String {
+        let page = self.load(net, url);
+        let end = Instant::now() + Duration::from_secs(60);
+        loop {
+            if let Some(t) = self.titles.get(&page).filter(|t| *t != "empezando" && !t.is_empty()) {
+                return t.clone();
+            }
+            assert!(Instant::now() < end, "sin resultado; violaciones: {:?}; consola: {:?}", self.p.violations, self.p.console(page));
+            self.pump();
+        }
+    }
+
+    fn pump(&mut self) {
+        self.p.wait(Duration::from_millis(20));
+        let mut out = Vec::new();
+        self.p.poll(&mut out);
+        for e in out {
+            let text = format!("{e:?}");
+            let about = text.split_once("page: ").and_then(|(_, r)| r.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok());
+            if about.is_some_and(|p: u32| !self.mine.contains(&p)) {
+                self.trouble.push(format!("aviso de una pagina que no es pestana: {text}"));
+            }
+            match e {
+                PageEvent::Title { page, title } => {
+                    self.titles.insert(page, title);
+                }
+                PageEvent::Gone { page, reason } => self.trouble.push(format!("caida {page} {reason:?}")),
+                PageEvent::Unresponsive { page, hung: true } => self.trouble.push(format!("colgada {page}")),
+                _ => {}
+            }
+        }
+    }
+
+    /// Espera a que no quede ningun hilo de service worker (tope de 30 s).
+    fn idle(&mut self) {
+        let end = Instant::now() + Duration::from_secs(30);
+        while self.p.service_worker_threads() != 0 {
+            assert!(Instant::now() < end, "quedan hilos de service worker");
+            self.pump();
+        }
+    }
+
+    fn clean(&self) {
+        assert!(self.p.violations.is_empty(), "{:?}", self.p.violations);
+        assert!(self.trouble.is_empty(), "{:?}", self.trouble);
+    }
+}
+
+fn load(p: &mut Processes, net: &NetContext, url: &str) -> u32 {
+    let (head, body, _) = net.client.fetch(Request::navigate(Url::parse(url).unwrap())).collect().unwrap();
+    let key = SiteKey::for_url(&head.url, net.incognito);
+    let page = p.create_page(PageOptions { key, net: net.clone(), width: 320, height: 200, scale: 1.0, zoom: 1.0, visible: true }).unwrap();
+    let doc = p.load_document(page, &head, String::new(), 1).unwrap();
+    assert!(p.document_data(page, doc, body.as_ref()));
+    p.document_end(page, doc, None);
+    page
+}
+
+/// Los hilos sin eventos se paran pronto; lo demas, como siempre.
+fn quick_idle() -> ServiceWorkerTimeouts {
+    ServiceWorkerTimeouts { idle: Duration::from_millis(500), ..ServiceWorkerTimeouts::default() }
+}
+
+/// Plazos cortos para los hilos colgados, con holgura para una maquina cargada.
+fn short() -> ServiceWorkerTimeouts {
+    let s = Duration::from_secs;
+    ServiceWorkerTimeouts { idle: Duration::from_millis(500), event: s(8), start_new: s(12), start_installed: s(12) }
+}
+
+// ---- pruebas ----
+
+#[test]
+fn register_install_activate_ready_and_unregister() {
+    let (port, served) = server();
+    let mut t = Tabs::new(Some(quick_idle()));
+    let got = t.result(&net(false), &format!("http://127.0.0.1:{port}/sw/ciclo"));
+    assert_eq!(got, "installing,installed,activating,activated|/sw/|/sw/ciclo.js|true|true|1|imports|true||true|");
+    let log = served.lock().unwrap().log.clone();
+    assert!(log.contains(&("/sw/ciclo.js".to_string(), true)), "{log:?}");
+    assert!(log.contains(&("/sw/dep.js".to_string(), false)), "la peticion del propio hilo: {log:?}");
+    // Sin eventos, el hilo se para solo.
+    t.idle();
+    t.clean();
+}
+
+#[test]
+fn update_installs_the_new_version_and_skips_waiting() {
+    let (port, served) = server();
+    let mut t = Tabs::on();
+    let got = t.result(&net(false), &format!("http://127.0.0.1:{port}/sw/actualiza"));
+    assert_eq!(got, "true|true|redundant|true|true||2");
+    assert!(served.lock().unwrap().versions >= 2);
+    t.clean();
+}
+
+#[test]
+fn bad_scripts_scopes_and_origins_are_refused() {
+    let (port, _) = server();
+    let mut t = Tabs::on();
+    let got = t.result(&net(false), &format!("http://127.0.0.1:{port}/sw/errores"));
+    let want = [
+        "TypeError",
+        "TypeError",
+        "SecurityError",
+        "SecurityError",
+        "TypeError",
+        "SecurityError",
+        "SecurityError",
+        "SecurityError",
+        "TypeError",
+        "TypeError",
+        "0",
+        "ok",
+        "redundant",
+        "1",
+    ];
+    assert_eq!(got, want.join("|"));
+    t.clean();
+}
+
+#[test]
+fn imports_and_module_scripts() {
+    let (port, _) = server();
+    let mut t = Tabs::on();
+    assert_eq!(t.result(&net(false), &format!("http://127.0.0.1:{port}/sw/importa")), "activated,activated");
+    t.clean();
+}
+
+#[test]
+fn a_hung_worker_is_cut_without_losing_its_pages() {
+    let (port, _) = server();
+    let mut t = Tabs::new(Some(short()));
+    let got = t.result(&net(false), &format!("http://127.0.0.1:{port}/sw/colgado"));
+    assert_eq!(got, "TypeError|redundant|activated");
+    t.idle();
+    t.clean();
+}
+
+#[test]
+fn without_the_option_nothing_is_exposed() {
+    let (port, _) = server();
+    let mut t = Tabs::new(None);
+    let got = t.result(&net(false), &format!("http://127.0.0.1:{port}/sw/apagado"));
+    assert_eq!(got, "false,false,undefined,undefined,undefined,undefined,undefined,true");
+    t.clean();
+}
+
+#[test]
+fn insecure_contexts_do_not_have_it() {
+    let (port, _) = server();
+    let mut t = Tabs::on();
+    let got = t.result(&net_with(false, Some(port)), "http://inseguro.test/sw/apagado");
+    assert_eq!(got, "false,false,undefined,undefined,undefined,undefined,undefined,false");
+    t.clean();
+}
+
+#[test]
+fn blocked_sites_sandboxed_frames_and_csp_cannot_register() {
+    let (port, served) = server();
+    let mut t = Tabs::on();
+    let a = format!("http://127.0.0.1:{port}");
+    let blocked = net(false);
+    blocked.client.cookies().set_site_rule("127.0.0.1", Some(SiteRule::Block));
+    assert_eq!(t.result(&blocked, &format!("{a}/sw/prohibido")), "SecurityError|SecurityError|SecurityError|false");
+    assert_eq!(t.result(&net(false), &format!("{a}/sw/aislado")), "SecurityError");
+    assert_eq!(t.result(&net(false), &format!("{a}/sw/sin-worker")), "SecurityError|0|ok|false");
+    let log = served.lock().unwrap().log.clone();
+    assert!(!log.iter().any(|(p, _)| p.ends_with(".js")), "nada de esto pide el script: {log:?}");
+    t.clean();
+}
+
+#[test]
+fn third_party_frames_and_incognito_are_partitioned() {
+    let (port, _) = server();
+    let mut t = Tabs::on();
+    let n = net(false);
+    n.client.cookies().set_block_third_party(true);
+    assert_eq!(t.result(&n, &format!("http://127.0.0.1:{port}/sw/tercero")), "marco 1");
+    // El mismo origen en primera parte no ve lo que registro dentro del marco.
+    assert_eq!(t.result(&n, &format!("http://localhost:{port}/sw/cuenta")), "hay 0");
+    let private = net(true);
+    assert_eq!(t.result(&private, &format!("http://localhost:{port}/sw/registra")), "registrado 1");
+    assert_eq!(t.result(&n, &format!("http://localhost:{port}/sw/cuenta")), "hay 0");
+    assert_eq!(t.result(&private, &format!("http://localhost:{port}/sw/cuenta")), "hay 1");
+    t.clean();
+    // Cerrado incognito, no queda nada suyo.
+    t.p.close_profile_requests(true);
+    assert_eq!(t.result(&net(true), &format!("http://localhost:{port}/sw/cuenta")), "hay 0");
+}
+
+#[test]
+fn nothing_of_the_page_or_the_worker_is_used() {
+    let (port, _) = server();
+    let mut t = Tabs::on();
+    let got = t.result(&net(false), &format!("http://127.0.0.1:{port}/sw/trampas"));
+    assert_eq!(got, "fin riayglun seen=");
+    t.clean();
+}
+
+#[test]
+fn replaced_versions_and_removed_registrations_are_released() {
+    let (port, _) = server();
+    let mut t = Tabs::on();
+    assert_eq!(t.result(&net(false), &format!("http://127.0.0.1:{port}/sw/suelta")), "sueltos");
+    t.clean();
+}
+
+/// Borrar los datos del sitio, bloquearlo despues de registrar y «borrar al cerrar» olvidan sus
+/// registros y paran sus hilos, tambien el que aun se instala.
+#[test]
+fn clearing_blocking_and_clear_on_exit_forget_registrations() {
+    let (port, _) = server();
+    // Sin eventos se paran pronto; el que se queda instalandose no.
+    let mut t = Tabs::new(Some(quick_idle()));
+    let url = format!("http://127.0.0.1:{port}/sw/dos");
+    let other = format!("http://localhost:{port}/sw/registra");
+    let n = net(false);
+    assert_eq!(t.result(&n, &other), "registrado 1");
+    let gone = |t: &mut Tabs, what: &str| {
+        t.idle();
+        assert_eq!(t.p.service_worker_registrations(false), 1, "{what}: queda solo el de otro sitio");
+    };
+    // Borrar datos del sitio.
+    assert_eq!(t.result(&n, &url), "registrados 2");
+    assert!(t.p.service_worker_threads() > 0);
+    t.p.clear_service_workers(false, |_, origin| origin.contains("127.0.0.1"));
+    gone(&mut t, "borrar");
+    // Con «borrar al cerrar».
+    n.client.cookies().set_site_rule("127.0.0.1", Some(SiteRule::ClearOnExit));
+    assert_eq!(t.result(&n, &url), "registrados 2");
+    t.p.clear_on_exit(&n);
+    gone(&mut t, "al cerrar");
+    // Bloqueado despues de registrar: las paginas ya cargadas tampoco pueden volver a hacerlo.
+    n.client.cookies().set_site_rule("127.0.0.1", None);
+    assert_eq!(t.result(&n, &url), "registrados 2");
+    n.client.cookies().set_site_rule("127.0.0.1", Some(SiteRule::Block));
+    let jar = n.client.clone();
+    t.p.clear_service_workers(false, |_, origin| jar.cookies().site_rule(rsmium::idb::host_of(origin)) == Some(SiteRule::Block));
+    gone(&mut t, "bloquear");
+    assert_eq!(t.result(&n, &url), "error SecurityError: The user denied permission to use Service Worker.");
+    t.clean();
+}
+
+// ---- renderer hostil ----
+
+fn n(x: u32) -> Item {
+    Item::Num(f64::from(x))
+}
+
+fn message(items: Vec<Item>) -> Vec<u8> {
+    let mut out = Vec::new();
+    frame(&Item::List(items), &mut out);
+    out
+}
+
+fn hostile_main() -> ! {
+    if sandbox::verify_current().is_err() {
+        std::process::exit(2);
+    }
+    let chan = sandbox::child_channel(rsmium::renderer::channel_limits()).unwrap();
+    let scenario = std::env::var("RSM_HOSTIL_SW").unwrap_or_default();
+    let port = std::env::var("RSM_HOSTIL_SW_PORT").unwrap_or_default();
+    let send = |m: &ToBrowser| chan.send(&m.encode()).is_ok();
+    send(&ToBrowser::Hello { version: rsm_protocol::PROTOCOL_VERSION });
+    let (mut page, mut doc) = (0, 0);
+    while let Ok(b) = chan.recv() {
+        match ToRenderer::decode(&b) {
+            Ok(ToRenderer::CreatePage { page: p, .. }) => page = p,
+            Ok(ToRenderer::LoadDocument { doc: d, .. }) => {
+                doc = d;
+                break;
+            }
+            Ok(_) => {}
+            Err(_) => std::process::exit(7),
+        }
+    }
+    let sw = |ctx: u32, data: Vec<u8>| send(&ToBrowser::ServiceWorker { page, doc, ctx, data: Bytes(data) });
+    let report = |text: String| send(&ToBrowser::Console { page, doc, level: ConsoleLevel::Log, message: text, source: String::new(), line: 0 });
+    let register = |script: &str| message(vec![n(300), n(1), Item::str(script), Item::Null, Item::str("classic"), Item::str("imports")]);
+    match scenario.as_str() {
+        "sin_opcion" | "hilo_propio" => {
+            sw(0, register(&format!("http://127.0.0.1:{port}/sw/vacio.js")));
+        }
+        "hilo_ajeno" => {
+            sw(1, message(vec![n(302), n(1)]));
+        }
+        "basura" => {
+            sw(0, vec![5, 0, 0, 0, 99, 1, 2, 3, 4]);
+        }
+        "solo_worker" => {
+            sw(0, message(vec![n(311), n(1), Item::Bool(true)]));
+        }
+        "mal_formado" => {
+            sw(0, message(vec![n(300), n(1), Item::Null]));
+        }
+        "otro_origen" | "csp" => {
+            let host = if scenario == "csp" { "127.0.0.1" } else { "localhost" };
+            sw(0, register(&format!("http://{host}:{port}/sw/vacio.js")));
+            let mut stream = Stream::default();
+            'wait: while let Ok(b) = chan.recv() {
+                if let Ok(ToRenderer::ServiceWorker { data, .. }) = ToRenderer::decode(&b)
+                    && let Some(it) = stream.push(&data.0).unwrap_or_default().first()
+                {
+                    let l = it.list().unwrap_or(&[]);
+                    let code = l.first().and_then(Item::u32).unwrap_or(0);
+                    let name = l.get(2).and_then(|x| match x {
+                        Item::Str(s) => Some(String::from_utf16_lossy(s)),
+                        _ => None,
+                    });
+                    report(format!("respuesta {code} {}", name.unwrap_or_default()));
+                    break 'wait;
+                }
+            }
+        }
+        _ => {}
+    }
+    while chan.recv().is_ok() {}
+    std::process::exit(0);
+}
+
+/// Carga `path` en un renderer hostil y espera a que lo expulsen (`Ok`) o diga algo (`Err`).
+fn hostile(scenario: &str, path: &str) -> Result<String, String> {
+    let (port, served) = server();
+    let env = vec![("RSM_HOSTIL_SW".into(), scenario.into()), ("RSM_HOSTIL_SW_PORT".into(), port.to_string().into())];
+    let timeouts = (scenario != "sin_opcion").then(ServiceWorkerTimeouts::default);
+    let mut p = config("hostile_sw_entry", timeouts, env);
+    let page = load(&mut p, &net(false), &format!("http://127.0.0.1:{port}{path}"));
+    let end = Instant::now() + Duration::from_secs(30);
+    let out = loop {
+        p.wait(Duration::from_millis(20));
+        p.poll(&mut Vec::new());
+        if let Some(v) = p.violations.first() {
+            break Ok(v.clone());
+        }
+        if let Some(line) = p.console(page).into_iter().find(|l| l.contains("respuesta")) {
+            break Err(line);
+        }
+        assert!(Instant::now() < end, "{scenario}: ni expulsion ni respuesta");
+    };
+    assert!(!served.lock().unwrap().log.iter().any(|(path, _)| path.ends_with(".js")), "{scenario}: pidio un script");
+    out
+}
+
+#[test]
+fn a_hostile_renderer_is_refused() {
+    for scenario in ["sin_opcion", "hilo_ajeno", "basura", "solo_worker", "mal_formado"] {
+        let got = hostile(scenario, "/");
+        assert!(got.is_ok(), "{scenario}: {got:?}");
+    }
+    // Lo que el estandar rechaza se contesta, sin pedir nada.
+    for (scenario, path) in [("otro_origen", "/"), ("csp", "/sw/sin-worker")] {
+        let got = hostile(scenario, path);
+        assert!(got.as_ref().is_err_and(|l| l.ends_with("respuesta 351 SecurityError")), "{scenario}: {got:?}");
+    }
+}

@@ -38,6 +38,10 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+mod service;
+pub(crate) use service::note_uncaught;
+pub use service::{SERVICE_WORKER_ID, start_service_worker, sw_to_worker};
+
 /// Workers vivos por pagina como maximo.
 pub const MAX_WORKERS: usize = 16;
 /// Heap de JavaScript de cada worker. Los programas de Emscripten sin WebAssembly reservan de
@@ -923,6 +927,8 @@ pub enum Up {
     Idb(Vec<u8>),
     /// Llamadas de Cache Storage: la ventana las reenvia contandolas con las suyas.
     Cache(Vec<u8>),
+    /// Mensajes de los service workers para el navegador.
+    Sw(Vec<u8>),
     /// `BroadcastChannel` y Web Locks.
     Coord(crate::host::CoordOp),
     /// Del `MediaSource` del worker a su elemento, con los bytes que cuentan en la cola.
@@ -962,6 +968,8 @@ pub enum Down {
     /// Respuestas de IndexedDB.
     Idb(Vec<u8>),
     Cache(Vec<u8>),
+    /// Corriente de los service workers.
+    Sw(Vec<u8>),
     Coord(crate::host::CoordEvent),
     Ws(u64, crate::host::WsNotice),
     /// Una espera de `Atomics.waitAsync` del worker tiene respuesta.
@@ -1083,6 +1091,8 @@ struct Parent {
     idb_users: HashSet<u32>,
     /// Workers que usaron `BroadcastChannel` o Web Locks (lo mismo).
     coord_users: HashSet<u32>,
+    /// El hilo del service worker de esta pagina (si es la oculta de uno).
+    service: Option<u32>,
 }
 impl Drop for Parent {
     fn drop(&mut self) {
@@ -1097,6 +1107,8 @@ impl Drop for Parent {
 #[doc(hidden)] // interno de rsm-webapi
 pub struct Child {
     pub id: u32,
+    /// Es el hilo de un service worker.
+    pub service: bool,
     pub up: Sender<(u32, Up)>,
     pub down: wait::Receiver<Down>,
     pub shared: Arc<Shared>,
@@ -1113,6 +1125,8 @@ pub struct Child {
     pub closing: Cell<bool>,
     /// Ya corrio el script principal: los mensajes pueden entregarse.
     pub started: Cell<bool>,
+    /// El script principal de un service worker tiro una excepcion sin capturar.
+    pub failed: Cell<bool>,
     /// Presupuesto de lienzos de la pagina.
     pub canvas_budget: Arc<AtomicUsize>,
     /// CSP de la respuesta del ultimo [`fetch_sync`] (la del script principal rige el worker).
@@ -1223,6 +1237,8 @@ pub struct Init {
     pub csp: Vec<crate::csp::Policy>,
     /// Fuente ya obtenido (`blob:` y `data:`).
     pub source: Option<Vec<u8>>,
+    /// Es el hilo de un service worker, con su mensaje `START`.
+    pub service: Option<Vec<u8>>,
     pub heap: usize,
     pub up: Sender<(u32, Up)>,
     pub down: wait::Receiver<Down>,
@@ -1238,6 +1254,25 @@ pub struct Init {
     /// El reloj del presupuesto de tiempo de quien lo crea (el de CPU del hilo, con el renderer).
     /// Un worker dedicado no tiene presupuesto por tarea; si algo se lo pone, mide con este reloj.
     pub budget_clock: Option<rsm_js::BudgetClock>,
+}
+
+fn new_parent(cx: &Cx, services: Arc<dyn ThreadServices>) -> Parent {
+    let (tx, rx) = mpsc::channel();
+    Parent {
+        tx,
+        rx,
+        budget: cx.wk.budget.borrow().workers.clone(),
+        pending: Arc::default(),
+        services,
+        workers: HashMap::new(),
+        next: 0,
+        routes: HashMap::new(),
+        ws_routes: HashMap::new(),
+        owners: HashMap::new(),
+        idb_users: HashSet::new(),
+        coord_users: HashSet::new(),
+        service: None,
+    }
 }
 
 fn worker_ctor(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
@@ -1288,23 +1323,7 @@ fn worker_ctor(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         None
     };
     let mut slot = cx.wk.parent.borrow_mut();
-    let p = slot.get_or_insert_with(|| {
-        let (tx, rx) = mpsc::channel();
-        Parent {
-            tx,
-            rx,
-            budget: cx.wk.budget.borrow().workers.clone(),
-            pending: Arc::default(),
-            services: services.clone(),
-            workers: HashMap::new(),
-            next: 0,
-            routes: HashMap::new(),
-            ws_routes: HashMap::new(),
-            owners: HashMap::new(),
-            idb_users: HashSet::new(),
-            coord_users: HashSet::new(),
-        }
-    });
+    let p = slot.get_or_insert_with(|| new_parent(cx, services.clone()));
     // Limites de la pagina.
     let used = p.budget.heap.load(Ordering::SeqCst);
     let heap = WORKER_HEAP_BYTES.min(WORKERS_TOTAL_HEAP_BYTES.saturating_sub(used));
@@ -1340,6 +1359,7 @@ fn worker_ctor(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
         origin: page.frame.origin.as_ref().map(|o| o.serialize()),
         csp: page.scripts.policies.clone(),
         source,
+        service: None,
         heap,
         up: p.tx.clone(),
         down: drx,
@@ -1618,6 +1638,12 @@ pub fn pump(cx: &Cx) -> bool {
                     cx.host().idb_send(id, data);
                 }
             }
+            Up::Sw(data) => {
+                let alive = cx.wk.parent.borrow().as_ref().and_then(|p| p.workers.get(&id)).is_some_and(|h| !h.shared.closing.load(Ordering::SeqCst));
+                if alive {
+                    cx.host().sw_send(id, data);
+                }
+            }
             Up::Cache(data) => {
                 let alive = cx.wk.parent.borrow().as_ref().and_then(|p| p.workers.get(&id)).is_some_and(|h| !h.shared.closing.load(Ordering::SeqCst));
                 if alive {
@@ -1737,6 +1763,9 @@ pub fn pump(cx: &Cx) -> bool {
                     cx.host().idb_send(id, b);
                 }
                 (crate::areas::areas().cache_relay_gone)(cx, id);
+                if cx.wk.parent.borrow().as_ref().is_some_and(|p| p.service == Some(id)) {
+                    (crate::areas::areas().service_exited)(cx, id);
+                }
                 if coord_gone {
                     cx.host().coord_send(id, crate::host::CoordOp::Gone);
                 }
@@ -1932,6 +1961,11 @@ impl Host for WorkerHost {
     fn cache_send(&mut self, _ctx: u32, data: Vec<u8>) {
         if !self.child.closing() {
             self.child.send(Up::Cache(data));
+        }
+    }
+    fn sw_send(&mut self, _ctx: u32, data: Vec<u8>) {
+        if !self.child.closing() {
+            self.child.send(Up::Sw(data));
         }
     }
     fn coord_send(&mut self, ctx: u32, op: crate::host::CoordOp) {
@@ -2317,6 +2351,9 @@ const WORKER_GLOBALS: &[&str] = &[
     "CloseEvent",
     "EventSource",
 ];
+/// Lo que un worker tiene y un service worker no (como en Chrome).
+const NOT_IN_SERVICE_WORKERS: &[&str] = &["DedicatedWorkerGlobalScope", "Worker", "XMLHttpRequest", "XMLHttpRequestEventTarget", "XMLHttpRequestUpload"];
+
 /// Interfaces que solo existen en los workers.
 const WORKER_ONLY: &[&str] = &["WorkerGlobalScope", "DedicatedWorkerGlobalScope", "WorkerNavigator", "WorkerLocation", "OffscreenCanvasRenderingContext2D"];
 
@@ -2417,7 +2454,10 @@ pub fn global_names(rt: &mut Runtime) -> Result<Vec<String>, rsm_js::JsError> {
 #[doc(hidden)] // interno de rsm-webapi
 pub fn setup_scope(cx: &Cx, rt: &mut Runtime, before: &[String], link: Rc<Child>) -> Res<()> {
     let g = rt.global_object();
-    let proto = rt.class_prototype(cx.c().get("DedicatedWorkerGlobalScope"));
+    // El de un service worker es `ServiceWorkerGlobalScope`, que pone su area sobre
+    // `WorkerGlobalScope`.
+    let scope = if link.service { "WorkerGlobalScope" } else { "DedicatedWorkerGlobalScope" };
+    let proto = rt.class_prototype(cx.c().get(scope));
     let f = cx.misc(rt, "setProto");
     call(cx, rt, f, Value::UNDEFINED, &[g, proto])?;
     let now = global_names(rt).map_err(|e| cx.jerr(e))?;
@@ -2430,6 +2470,11 @@ pub fn setup_scope(cx: &Cx, rt: &mut Runtime, before: &[String], link: Rc<Child>
             continue;
         }
         rt.delete_property(g, &name).map_err(|e| cx.jerr(e))?;
+    }
+    if link.service {
+        for name in NOT_IN_SERVICE_WORKERS {
+            rt.delete_property(g, name).map_err(|e| cx.jerr(e))?;
+        }
     }
     // IndexedDB y las demas perezosas, y Cache Storage, se instalan en el prototipo del global, que acaba de cambiar.
     (crate::areas::areas().lazy_install)(&cx.self_rc(), rt)?;

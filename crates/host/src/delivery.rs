@@ -124,6 +124,9 @@ fn is_control(m: &ToRenderer) -> bool {
         | R::StorageReply { .. }
         | R::Idb { .. }
         | R::Cache { .. }
+        // El arranque del hilo va detras de su documento, y sus mensajes en orden.
+        | R::ServiceWorker { .. }
+        | R::StartServiceWorker { .. }
         | R::NetResponse { .. }
         | R::NetData { .. }
         | R::NetBlocked { .. }
@@ -203,6 +206,8 @@ fn page_of(m: &ToRenderer) -> Option<PageId> {
         | R::StorageReply { page, .. }
         | R::Idb { page, .. }
         | R::Cache { page, .. }
+        | R::ServiceWorker { page, .. }
+        | R::StartServiceWorker { page, .. }
         | R::MediaEvent { page, .. }
         | R::NetResponse { page, .. }
         | R::NetData { page, .. }

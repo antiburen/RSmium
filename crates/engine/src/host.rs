@@ -598,6 +598,11 @@ pub trait Host {
     fn cache_send(&mut self, ctx: u32, data: Vec<u8>) {
         let _ = (ctx, data);
     }
+    /// Mensajes de los service workers del documento (`ctx` 0) o de su hilo; las respuestas
+    /// llegan con `Page::sw_message`.
+    fn sw_send(&mut self, ctx: u32, data: Vec<u8>) {
+        let _ = (ctx, data);
+    }
     /// `BroadcastChannel` y Web Locks del documento (`ctx` 0) o de un worker suyo; las
     /// novedades llegan con [`crate::Page::coord_event`].
     fn coord_send(&mut self, ctx: u32, op: rsm_webapi::CoordOp) {
@@ -874,6 +879,10 @@ pub trait ScriptServices {
     }
     /// WebGL 2 activado (oculto por defecto mientras no este completo).
     fn webgl2_enabled(&mut self) -> bool {
+        false
+    }
+    /// El navegador ofrece service workers a este documento.
+    fn service_workers(&mut self) -> bool {
         false
     }
 }

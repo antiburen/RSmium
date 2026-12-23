@@ -295,6 +295,9 @@ impl e::ScriptServices for Services {
     fn passkeys(&mut self) -> bool {
         self.features & p::frame_features::CREDENTIALS != 0
     }
+    fn service_workers(&mut self) -> bool {
+        self.features & p::frame_features::SERVICE_WORKERS != 0
+    }
     fn dialog(&mut self, kind: e::ScriptDialog<'_>, message: &str) -> Option<String> {
         let (kind, default) = match kind {
             e::ScriptDialog::Alert => (p::DialogKind::Alert, ""),
@@ -834,6 +837,9 @@ impl e::Host for Bridge<'_> {
     fn cache_send(&mut self, ctx: u32, data: Vec<u8>) {
         self.0.cache(ctx, data);
     }
+    fn sw_send(&mut self, ctx: u32, data: Vec<u8>) {
+        self.0.service_worker(ctx, data);
+    }
     fn credentials_send(&mut self, op: rsm_webapi::credentials::CredentialsOp) {
         self.0.credentials(op);
     }
@@ -1136,6 +1142,12 @@ impl PageEngine for Engine {
     }
     fn cache_message(&mut self, host: &mut dyn EngineHost, ctx: u32, data: &[u8]) {
         self.page.cache_message(&mut Bridge(host), ctx, data);
+    }
+    fn sw_message(&mut self, host: &mut dyn EngineHost, ctx: u32, data: &[u8]) {
+        self.page.sw_message(&mut Bridge(host), ctx, data);
+    }
+    fn start_service_worker(&mut self, host: &mut dyn EngineHost, url: &str, module: bool, start: &[u8]) {
+        self.page.start_service_worker(&mut Bridge(host), url, module, start);
     }
     fn coord_event(&mut self, host: &mut dyn EngineHost, ctx: u32, ev: rsm_webapi::CoordEvent) {
         self.page.coord_event(&mut Bridge(host), ctx, ev);

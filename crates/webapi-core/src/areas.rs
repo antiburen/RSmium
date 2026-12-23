@@ -77,6 +77,16 @@ pub struct Areas {
     /// Llamadas de Cache Storage del worker `ctx`, que la ventana reenvia; y su final.
     pub cache_relay: fn(&Cx, u32, Vec<u8>),
     pub cache_relay_gone: fn(&Cx, u32),
+    /// `navigator.serviceWorker` en la ventana (si el integrador lo ofrece).
+    pub service_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>,
+    /// El hilo de un service worker: su global y el mensaje `START` del navegador.
+    pub service_scope: fn(&Rc<Cx>, &mut Runtime, &[u8]) -> Res<()>,
+    /// Corriente de los service workers para este contexto.
+    pub service_receive: fn(&Cx, &mut Runtime, &[u8]) -> Res<()>,
+    /// El hilo de un service worker ya ejecuto su script principal (bien o mal).
+    pub service_evaluated: fn(&Cx, bool),
+    /// El hilo `ctx` de un service worker termino por su cuenta.
+    pub service_exited: fn(&Cx, u32),
     pub media_element: fn(Cls) -> Cls,
     pub media_video: fn(Cls) -> Cls,
     /// Los miembros de Picture in Picture de `Document` y de `ShadowRoot`.
@@ -253,6 +263,11 @@ static SIN_AREAS: Areas = Areas {
     cache_install: |_, _| Ok(()),
     cache_relay: |_, _, _| {},
     cache_relay_gone: |_, _| {},
+    service_install: |_, _| Ok(()),
+    service_scope: |_, _, _| Ok(()),
+    service_receive: |_, _, _| Ok(()),
+    service_evaluated: |_, _| {},
+    service_exited: |_, _| {},
     media_element: |c| c,
     media_video: |c| c,
     media_document: |c| c,

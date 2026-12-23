@@ -734,6 +734,10 @@ impl Registry {
         let Some(j) = self.job(qk) else { return };
         let (script, scope) = (j.script.clone().expect("trabajo con script"), j.scope.clone());
         let Some(f) = result else { return self.fail_update(qk, ("TypeError", "An unknown error occurred when fetching the script.".into())) };
+        // Redirigido (no se sigue): como en Chrome y WPT, error de seguridad.
+        if (300..400).contains(&f.status) {
+            return self.fail_update(qk, ("SecurityError", "The script resource is behind a redirect, which is disallowed.".into()));
+        }
         if !(200..300).contains(&f.status) {
             return self.fail_update(qk, ("TypeError", format!("A bad HTTP response code ({}) was received when fetching the script.", f.status)));
         }
@@ -1156,9 +1160,18 @@ impl Registry {
         self.fail_events(v);
     }
 
+    /// El navegador no pudo arrancar el hilo de `v` (tope de procesos o de hilos, scripts
+    /// bloqueados).
+    pub fn start_refused(&mut self, v: VerId) {
+        if self.vers.get(&v).is_some_and(|x| matches!(x.run, Run::Starting(_))) {
+            self.start_failed(v);
+        }
+    }
+
     /// Plazos: eventos que no terminan, arranques que no llegan y hilos sin trabajo.
     pub fn tick(&mut self, now: Instant) {
-        let ids: Vec<VerId> = self.vers.keys().copied().collect();
+        // Solo las que tienen algo que vencer: en reposo no se reserva nada.
+        let ids: Vec<VerId> = self.vers.iter().filter(|(_, x)| !matches!(x.run, Run::Stopped) || !x.events.is_empty()).map(|(&v, _)| v).collect();
         for v in ids {
             let Some(x) = self.vers.get(&v) else { continue };
             // Un evento fuera de plazo cuesta el hilo, y con el los demas eventos.

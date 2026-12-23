@@ -6,8 +6,8 @@ use super::{NetContext, Processes};
 
 impl Processes {
     /// Borra del perfil de `net` lo de los sitios que se borran al cerrar, como Chrome: cookies,
-    /// Client Hints, `localStorage`, IndexedDB y Cache Storage. Sus paginas recien cerradas ya no
-    /// pueden volver a escribirlo. Permisos, ajustes e historial se quedan.
+    /// Client Hints, `localStorage`, IndexedDB, Cache Storage y service workers. Sus paginas recien
+    /// cerradas ya no pueden volver a escribirlo. Permisos, ajustes e historial se quedan.
     pub fn clear_on_exit(&mut self, net: &NetContext) {
         if !net.client.cookies().clears_anything() {
             return;
@@ -18,6 +18,7 @@ impl Processes {
         net.storage.clear_origins(&goes);
         self.closed.forget_origins(net.incognito, &goes);
         self.idb.clear(net.incognito, |_, origin, _| goes(origin));
+        self.clear_service_workers(net.incognito, |_, origin| goes(origin));
         self.cache.clear(net.incognito, move |_, origin, _| goes(origin));
     }
 }
