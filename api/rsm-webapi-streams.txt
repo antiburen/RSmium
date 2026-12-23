@@ -1,0 +1,4 @@
+# Interfaz publica de rsm-webapi-streams (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
+const MAX_CODECS: usize
+const MAX_CODEC_BYTES: usize
+fn install(cx: &Rc<cx::Cx>, rt: &mut Runtime) -> cx::Res<()>

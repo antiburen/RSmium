@@ -1,5 +1,5 @@
 //! Datos: `Blob`, `File`, `FileReader`, `FormData`, `URL`, `URLSearchParams`,
-//! `TextEncoder`, `TextDecoder`, `ReadableStream` basico (el resto de flujos, en `streams.js`), `localStorage` y
+//! `TextEncoder`, `TextDecoder`, los flujos que alimenta el anfitrion, `localStorage` y
 //! `sessionStorage`.
 
 use crate::bind::*;
@@ -8,7 +8,7 @@ use crate::exc::dom_err;
 use crate::host::{StorageError, StorageKind};
 use crate::limits::MAX_BLOB_BYTES;
 use crate::obj::ObjData;
-use rsm_js::{CallInfo, HostResult, Runtime, Value, ValueType};
+use rsm_js::{CallInfo, HostResult, Runtime, Value};
 use rsm_url::{Url, UrlSearchParams};
 use std::rc::Rc;
 
@@ -114,190 +114,38 @@ pub(crate) fn utf8_decode(b: &[u8]) -> String {
     String::from_utf8_lossy(b).into_owned()
 }
 
-// ---- ReadableStream basico ----
+// ---- Flujos ----
+// Los pone rsm-webapi-streams; aqui, los que alimenta el anfitrion (cuerpos).
 
-/// Crea un `ReadableStream` alimentado desde Rust: devuelve el flujo.
+/// Llama a un enganche del area, que se carga si aun no lo estaba. El cuerpo leido sin mirar
+/// `body` (`fetch().text()`) no pasa por aqui.
+pub(crate) fn stream_hook(cx: &Cx, rt: &mut Runtime, name: &str, args: &[Value]) -> HostResult {
+    let mut f = cx.misc(rt, name);
+    if f.is_undefined() {
+        let load = cx.misc(rt, "loadStreams");
+        call(cx, rt, load, Value::UNDEFINED, &[])?;
+        f = cx.misc(rt, name);
+    }
+    call(cx, rt, f, Value::UNDEFINED, args)
+}
+/// Crea un `ReadableStream` de bytes alimentado desde Rust: devuelve el flujo.
 pub(crate) fn host_stream(cx: &Cx, rt: &mut Runtime) -> HostResult {
-    let c = cx.c().get("ReadableStream");
-    let s = cx.new_obj(rt, c, ObjData::Plain)?;
-    init_stream(cx, rt, s)?;
-    Ok(s)
+    stream_hook(cx, rt, "hostStream", &[])
 }
-fn init_stream(cx: &Cx, rt: &mut Runtime, s: Value) -> Res<()> {
-    let q = array(rt, &[])?;
-    cx.slot_set(rt, s, "queue", q)?;
-    let r = array(rt, &[])?;
-    cx.slot_set(rt, s, "reads", r)?;
-    let st = rt.string("readable")?;
-    cx.slot_set(rt, s, "state", st)?;
-    Ok(())
-}
-fn stream_state(cx: &Cx, rt: &mut Runtime, s: Value) -> Res<String> {
-    let v = cx.slot_get(rt, s, "state")?;
-    if v.is_undefined() {
-        return Err(cx.type_error(rt, "Illegal invocation"));
-    }
-    to_str(cx, rt, v)
-}
-fn arr_len(cx: &Cx, rt: &mut Runtime, a: Value) -> Res<u32> {
-    Ok(get(cx, rt, a, "length")?.as_number().unwrap_or(0.0) as u32)
-}
-fn arr_shift(cx: &Cx, rt: &mut Runtime, a: Value) -> Res<Value> {
-    let f = cx.misc(rt, "shift");
-    call(cx, rt, f, Value::UNDEFINED, &[a])
-}
-fn arr_push(cx: &Cx, rt: &mut Runtime, a: Value, v: Value) -> Res<()> {
-    let n = arr_len(cx, rt, a)?;
-    rt.define_property(a, &n.to_string(), v, true).map_err(|e| cx.jerr(e))
-}
-fn read_result(cx: &Cx, rt: &mut Runtime, value: Value, done: bool) -> Res<Value> {
-    let o = rt.object();
-    define(cx, rt, o, "value", value)?;
-    define(cx, rt, o, "done", Value::boolean(done))?;
-    Ok(o)
-}
-/// Encola un trozo en el flujo (o lo entrega a una lectura pendiente).
+/// Encola un trozo en el flujo; si la pagina ya lo cancelo, se pierde.
 pub(crate) fn stream_enqueue(cx: &Cx, rt: &mut Runtime, s: Value, chunk: Value) -> Res<()> {
-    if stream_state(cx, rt, s)? != "readable" || cx.slot_get(rt, s, "closeRequested")? == Value::TRUE {
-        return Err(cx.type_error(rt, "The stream is not in a state that permits enqueue."));
-    }
-    let reads = cx.slot_get(rt, s, "reads")?;
-    if arr_len(cx, rt, reads)? > 0 {
-        let p = arr_shift(cx, rt, reads)?;
-        let r = read_result(cx, rt, chunk, false)?;
-        rt.fulfill_promise(p, r).map_err(|e| cx.jerr(e))?;
-    } else {
-        let q = cx.slot_get(rt, s, "queue")?;
-        arr_push(cx, rt, q, chunk)?;
-    }
-    Ok(())
+    stream_hook(cx, rt, "hostEnqueue", &[s, chunk]).map(|_| ())
 }
 pub(crate) fn stream_close(cx: &Cx, rt: &mut Runtime, s: Value) -> Res<()> {
-    if stream_state(cx, rt, s)? != "readable" {
-        return Ok(());
-    }
-    let q = cx.slot_get(rt, s, "queue")?;
-    if arr_len(cx, rt, q)? > 0 {
-        cx.slot_set(rt, s, "closeRequested", Value::TRUE)?;
-        return Ok(());
-    }
-    finish_close(cx, rt, s)
-}
-fn finish_close(cx: &Cx, rt: &mut Runtime, s: Value) -> Res<()> {
-    let st = rt.string("closed")?;
-    cx.slot_set(rt, s, "state", st)?;
-    let reads = cx.slot_get(rt, s, "reads")?;
-    while arr_len(cx, rt, reads)? > 0 {
-        let p = arr_shift(cx, rt, reads)?;
-        let r = read_result(cx, rt, Value::UNDEFINED, true)?;
-        rt.fulfill_promise(p, r).map_err(|e| cx.jerr(e))?;
-    }
-    let closed = cx.slot_get(rt, s, "closedPromise")?;
-    if closed.is_object() {
-        rt.fulfill_promise(closed, Value::UNDEFINED).map_err(|e| cx.jerr(e))?;
-    }
-    Ok(())
+    stream_hook(cx, rt, "hostClose", &[s]).map(|_| ())
 }
 pub(crate) fn stream_error(cx: &Cx, rt: &mut Runtime, s: Value, e: Value) -> Res<()> {
-    if stream_state(cx, rt, s)? != "readable" {
-        return Ok(());
-    }
-    let st = rt.string("errored")?;
-    cx.slot_set(rt, s, "state", st)?;
-    cx.slot_set(rt, s, "error", e)?;
-    let reads = cx.slot_get(rt, s, "reads")?;
-    while arr_len(cx, rt, reads)? > 0 {
-        let p = arr_shift(cx, rt, reads)?;
-        rt.reject_promise_with(p, e).map_err(|e| cx.jerr(e))?;
-    }
-    let closed = cx.slot_get(rt, s, "closedPromise")?;
-    if closed.is_object() {
-        rt.reject_promise_with(closed, e).map_err(|e| cx.jerr(e))?;
-    }
-    Ok(())
+    stream_hook(cx, rt, "hostError", &[s, e]).map(|_| ())
 }
-fn stream_read(cx: &Cx, rt: &mut Runtime, s: Value) -> HostResult {
-    cx.slot_set(rt, s, "disturbed", Value::TRUE)?;
-    let p = rt.create_promise();
-    match stream_state(cx, rt, s)?.as_str() {
-        "closed" => {
-            let r = read_result(cx, rt, Value::UNDEFINED, true)?;
-            rt.fulfill_promise(p, r).map_err(|e| cx.jerr(e))?;
-        }
-        "errored" => {
-            let e = cx.slot_get(rt, s, "error")?;
-            rt.reject_promise_with(p, e).map_err(|e| cx.jerr(e))?;
-        }
-        _ => {
-            let q = cx.slot_get(rt, s, "queue")?;
-            if arr_len(cx, rt, q)? > 0 {
-                let v = arr_shift(cx, rt, q)?;
-                let r = read_result(cx, rt, v, false)?;
-                rt.fulfill_promise(p, r).map_err(|e| cx.jerr(e))?;
-                if arr_len(cx, rt, q)? == 0 && cx.slot_get(rt, s, "closeRequested")? == Value::TRUE {
-                    finish_close(cx, rt, s)?;
-                }
-            } else {
-                let reads = cx.slot_get(rt, s, "reads")?;
-                arr_push(cx, rt, reads, p)?;
-                pull(cx, rt, s)?;
-            }
-        }
-    }
-    Ok(p)
-}
-fn pull(cx: &Cx, rt: &mut Runtime, s: Value) -> Res<()> {
-    let src = cx.slot_get(rt, s, "source")?;
-    if !src.is_object() || cx.slot_get(rt, s, "pulling")? == Value::TRUE {
-        return Ok(());
-    }
-    let f = get(cx, rt, src, "pull")?;
-    if rt.type_of(f) != ValueType::Function {
-        return Ok(());
-    }
-    let ctl = cx.slot_get(rt, s, "controller")?;
-    cx.slot_set(rt, s, "pulling", Value::TRUE)?;
-    let r = call(cx, rt, f, src, &[ctl]);
-    cx.slot_set(rt, s, "pulling", Value::FALSE)?;
-    if let Err(e) = r {
-        if cx.is_term(e) {
-            return Err(e);
-        }
-        stream_error(cx, rt, s, e)?;
-    }
-    Ok(())
-}
-fn stream_cancel(cx: &Cx, rt: &mut Runtime, s: Value, reason: Value) -> HostResult {
-    cx.slot_set(rt, s, "disturbed", Value::TRUE)?;
-    let state = stream_state(cx, rt, s)?;
-    if state == "errored" {
-        let e = cx.slot_get(rt, s, "error")?;
-        return resolved(cx, rt, Err(e));
-    }
-    if state == "readable" {
-        let q = rt.array(&[])?;
-        cx.slot_set(rt, s, "queue", q)?;
-        finish_close(cx, rt, s)?;
-        let src = cx.slot_get(rt, s, "source")?;
-        if src.is_object() {
-            let f = get(cx, rt, src, "cancel")?;
-            if rt.type_of(f) == ValueType::Function {
-                call(cx, rt, f, src, &[reason])?;
-            }
-        }
-        let on = cx.slot_get(rt, s, "onCancel")?;
-        if rt.type_of(on) == ValueType::Function {
-            call(cx, rt, on, Value::UNDEFINED, &[])?;
-        }
-    }
-    resolved(cx, rt, Ok(Value::UNDEFINED))
-}
-fn reader_stream(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> Res<Value> {
-    let s = cx.slot_get(rt, call.this, "stream")?;
-    if !s.is_object() {
-        return Err(cx.type_error(rt, "This reader has been released."));
-    }
-    Ok(s)
+/// Si el flujo tiene lector y si ya se leyo o cancelo.
+pub(crate) fn stream_usage(cx: &Cx, rt: &mut Runtime, s: Value) -> Res<(bool, bool)> {
+    let v = stream_hook(cx, rt, "streamState", &[s])?.as_number().unwrap_or(0.0) as u8;
+    Ok((v & 1 != 0, v & 2 != 0))
 }
 
 // ---- URL y URLSearchParams ----
@@ -1236,118 +1084,6 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             None => Vec::new(),
         })
         .obj(rt, reg);
-    // ReadableStream y su lector.
-    Cls::new(cx, "ReadableStream")
-        .ctor(|cx, rt, call| {
-            let c = cx.c().get("ReadableStream");
-            let s = cx.new_obj_for(rt, call, c, ObjData::Plain)?;
-            init_stream(cx, rt, s)?;
-            let src = call.arg(0);
-            if src.is_object() {
-                if dict_str(cx, rt, src, "type")?.is_some() {
-                    return Err(cx.range_error(rt, "Byte streams are not supported."));
-                }
-                cx.slot_set(rt, s, "source", src)?;
-                let cc = cx.c().get("ReadableStreamDefaultController");
-                let ctl = cx.new_obj(rt, cc, ObjData::Plain)?;
-                cx.slot_set(rt, ctl, "stream", s)?;
-                cx.slot_set(rt, s, "controller", ctl)?;
-                let start = get(cx, rt, src, "start")?;
-                if rt.type_of(start) == ValueType::Function {
-                    crate::bind::call(cx, rt, start, src, &[ctl])?;
-                }
-            }
-            Ok(s)
-        })
-        .getter("locked", |cx, rt, call| {
-            stream_state(cx, rt, call.this)?;
-            let r = cx.slot_get(rt, call.this, "reader")?;
-            boolean(r.is_object())
-        })
-        .method("getReader", 0, |cx, rt, call| {
-            stream_state(cx, rt, call.this)?;
-            if dict_str(cx, rt, call.arg(0), "mode")?.is_some() {
-                return Err(cx.range_error(rt, "BYOB readers are not supported."));
-            }
-            if cx.slot_get(rt, call.this, "reader")?.is_object() {
-                return Err(cx.type_error(rt, "ReadableStreamDefaultReader constructor can only accept readable streams that are not yet locked to a reader"));
-            }
-            let c = cx.c().get("ReadableStreamDefaultReader");
-            let r = cx.new_obj(rt, c, ObjData::Plain)?;
-            cx.slot_set(rt, r, "stream", call.this)?;
-            cx.slot_set(rt, call.this, "reader", r)?;
-            let p = rt.create_promise();
-            cx.slot_set(rt, call.this, "closedPromise", p)?;
-            match stream_state(cx, rt, call.this)?.as_str() {
-                "closed" => rt.fulfill_promise(p, Value::UNDEFINED).map_err(|e| cx.jerr(e))?,
-                "errored" => {
-                    let e = cx.slot_get(rt, call.this, "error")?;
-                    rt.reject_promise_with(p, e).map_err(|e| cx.jerr(e))?
-                }
-                _ => {}
-            }
-            Ok(r)
-        })
-        .method("cancel", 0, |cx, rt, call| {
-            stream_state(cx, rt, call.this)?;
-            if cx.slot_get(rt, call.this, "reader")?.is_object() {
-                let e = cx.type_error(rt, "Cannot cancel a locked stream");
-                return resolved(cx, rt, Err(e));
-            }
-            stream_cancel(cx, rt, call.this, call.arg(0))
-        })
-        .obj(rt, reg);
-    Cls::new(cx, "ReadableStreamDefaultReader")
-        .method("read", 0, |cx, rt, call| match reader_stream(cx, rt, call) {
-            Ok(s) => stream_read(cx, rt, s),
-            Err(e) => resolved(cx, rt, Err(e)),
-        })
-        .method("releaseLock", 0, |cx, rt, call| {
-            if let Ok(s) = reader_stream(cx, rt, call) {
-                cx.slot_set(rt, s, "reader", Value::UNDEFINED)?;
-                cx.slot_set(rt, call.this, "stream", Value::UNDEFINED)?;
-            }
-            UNDEF
-        })
-        .method("cancel", 0, |cx, rt, call| match reader_stream(cx, rt, call) {
-            Ok(s) => stream_cancel(cx, rt, s, call.arg(0)),
-            Err(e) => resolved(cx, rt, Err(e)),
-        })
-        .getter("closed", |cx, rt, call| match reader_stream(cx, rt, call) {
-            Ok(s) => cx.slot_get(rt, s, "closedPromise"),
-            Err(e) => resolved(cx, rt, Err(e)),
-        })
-        .obj(rt, reg);
-    let ctl = |cx: &Cx, rt: &mut Runtime, call: &CallInfo| -> Res<Value> {
-        let s = cx.slot_get(rt, call.this, "stream")?;
-        if s.is_object() { Ok(s) } else { Err(cx.type_error(rt, "Illegal invocation")) }
-    };
-    Cls::new(cx, "ReadableStreamDefaultController")
-        .method("enqueue", 1, move |cx, rt, call| {
-            let s = ctl(cx, rt, call)?;
-            stream_enqueue(cx, rt, s, call.arg(0))?;
-            UNDEF
-        })
-        .method("close", 0, move |cx, rt, call| {
-            let s = ctl(cx, rt, call)?;
-            if cx.slot_get(rt, s, "closeRequested")? == Value::TRUE || stream_state(cx, rt, s)? != "readable" {
-                return Err(cx.type_error(rt, "The stream is not in a state that permits close."));
-            }
-            stream_close(cx, rt, s)?;
-            UNDEF
-        })
-        .method("error", 0, move |cx, rt, call| {
-            let s = ctl(cx, rt, call)?;
-            stream_error(cx, rt, s, call.arg(0))?;
-            UNDEF
-        })
-        .getter("desiredSize", move |cx, rt, call| {
-            let s = ctl(cx, rt, call)?;
-            let q = cx.slot_get(rt, s, "queue")?;
-            let n = arr_len(cx, rt, q)?;
-            num(1.0 - n as f64)
-        })
-        .obj(rt, reg);
     Ok(())
 }
 
@@ -1357,26 +1093,21 @@ pub(crate) fn install(cx: &Cx, rt: &mut Runtime) -> Res<()> {
         .eval(
             "(() => { 'use strict'; const d = (o, k, v) => Object.defineProperty(o, k, { value: v, writable: true, configurable: true, enumerable: typeof k === 'string' });\
              const apply = Reflect.apply, U8 = Uint8Array, gopd = Object.getOwnPropertyDescriptor, TA = Object.getPrototypeOf(Uint8Array).prototype;\
-             const buf = gopd(TA, 'buffer').get, off = gopd(TA, 'byteOffset').get, len = gopd(TA, 'byteLength').get, set = TA.set, shift = Array.prototype.shift;\
+             const buf = gopd(TA, 'buffer').get, off = gopd(TA, 'byteOffset').get, len = gopd(TA, 'byteLength').get, set = TA.set;\
              for (const C of [URLSearchParams, FormData]) { const p = C.prototype, pairs = p.__pairs; delete p.__pairs;\
                const it = function* (k) { const a = apply(pairs, this, []); for (let i = 0; i < a.length; i++) yield k === 0 ? a[i][0] : k === 1 ? a[i][1] : a[i]; };\
                d(p, 'entries', function () { return apply(it, this, [2]); }); d(p, 'keys', function () { return apply(it, this, [0]); }); d(p, 'values', function () { return apply(it, this, [1]); });\
                d(p, Symbol.iterator, p.entries); d(p, 'forEach', function (cb, thisArg) { const a = apply(pairs, this, []); for (let i = 0; i < a.length; i++) apply(cb, thisArg, [a[i][1], a[i][0], this]); }); }\
-             const RS = ReadableStream.prototype; d(RS, Symbol.asyncIterator, async function* () { const r = this.getReader(); try { for (;;) { const x = await r.read(); if (x.done) return; yield x.value; } } finally { r.releaseLock(); } });\
              return { u8: b => new U8(b), copyBytesPrefix: (dst, src) => { const s = new U8(src); apply(set, new U8(apply(buf, dst, []), apply(off, dst, []), apply(len, dst, [])), [s]); },\
-               shift: a => apply(shift, a, []), hasIterator: o => typeof o[Symbol.iterator] === 'function', box: v => ({ __proto__: null, v }) }; })()",
+               hasIterator: o => typeof o[Symbol.iterator] === 'function', box: v => ({ __proto__: null, v }) }; })()",
             "rsm:data",
         )
         .map_err(|e| cx.jerr(e))?;
-    for name in ["u8", "copyBytesPrefix", "shift", "hasIterator", "box"] {
+    for name in ["u8", "copyBytesPrefix", "hasIterator", "box"] {
         let v = rt.get_property(f, name).map_err(|e| cx.jerr(e))?;
         cx.set_misc(rt, name, v);
     }
-    let h = rt.eval(include_str!("streams.js"), "rsm:streams").map_err(|e| cx.jerr(e))?;
-    for name in ["tee", "consumeStream", "boxStream"] {
-        let v = rt.get_property(h, name).map_err(|e| cx.jerr(e))?;
-        cx.set_misc(rt, name, v);
-    }
+    (crate::areas::areas().streams_install)(&cx.self_rc(), rt)?;
     if !crate::worker::is_worker(cx) {
         let clip = rt.eval(include_str!("datatransfer.js"), "rsm:datatransfer").map_err(|e| cx.jerr(e))?;
         for (name, key) in [("make", "clipMake"), ("seal", "clipSeal"), ("read", "clipRead")] {

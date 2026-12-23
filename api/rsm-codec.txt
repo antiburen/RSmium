@@ -14,6 +14,7 @@ Decoder:: fn new(format: Format, max_output: usize) -> Decoder
 Decoder:: fn set_output_piece(&mut self, bytes: usize)
 Decoder:: fn table_work(&self) -> u64
 Decoder:: fn total_out(&self) -> u64
+Decoder:: fn trailing(&self) -> bool
 Error::ChecksumMismatch
 Error::Corrupt(&'static str)
 Error::OutputLimit

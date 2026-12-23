@@ -31,7 +31,12 @@ const FILE_CPU_LIMIT: Duration = Duration::from_secs(300);
 /// en un bucle no acaba nunca.
 const CLOCK_STEP: Duration = Duration::from_micros(20);
 /// Archivos que esperan, sin salir del script, a que el reloj avance: con el manual no acaban nunca.
-const SYSTEM_CLOCK: &[&str] = &["/dom/events/Event-timestamp-safe-resolution.html"];
+const SYSTEM_CLOCK: &[&str] = &[
+    "/dom/events/Event-timestamp-safe-resolution.html",
+    // Espera 50 ms mirando el reloj en una recursion que acumula cadenas: con el reloj a pasos se
+    // queda sin memoria antes.
+    "/longtask-timing/supported-longtask-types.window.html",
+];
 
 #[global_allocator]
 static ALLOCATOR: rsm_sys::alloc::ThreadCounting = rsm_sys::alloc::ThreadCounting;

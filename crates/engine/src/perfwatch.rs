@@ -21,26 +21,48 @@ const MAX_TRACKED: usize = 20_000;
 const MAX_UNION: usize = 256;
 /// Desde cuantos px CSS cuenta que una caja se haya movido.
 const MOVED: f32 = 3.0;
+/// Hasta donde, fuera de la ventana, se recuerda el sitio de las cajas (como el recorte de
+/// pintado de Chrome). Una pagina muy larga no cuesta mas por tener mas cajas lejos.
+const NEAR: f32 = 4000.0;
 
-/// Donde estaba una caja en el fotograma anterior.
+/// Una caja de la lista de pintura, tal como quedo en el ultimo layout.
 #[derive(Clone, Copy)]
-struct Seen {
+struct Piece {
+    node: NodeId,
     /// En las coordenadas del documento (o de la ventana si esta fija), para que desplazar no
     /// sea moverse.
     at: Rect,
     anchored: bool,
 }
 
+/// De que depende que un fotograma pueda ensenar o mover algo.
+#[derive(Clone, Copy, PartialEq)]
+struct State {
+    /// Cajas colocadas de nuevo: un cambio que solo es de pintura no coloca ninguna.
+    layout: u64,
+    style: u64,
+    scrolls: u64,
+    images: u64,
+    canvases: usize,
+    size: (f32, f32),
+}
+
 #[derive(Default)]
 pub(crate) struct Watch {
-    /// Fotogramas grabados y pasadas de layout ya mirados.
+    /// Fotogramas grabados ya mirados.
     records: u64,
-    layout: u64,
-    size: (f32, f32),
+    state: Option<State>,
     painted: HashSet<NodeId>,
     any: bool,
     contentful: bool,
-    boxes: HashMap<NodeId, Seen>,
+    /// Las cajas del ultimo layout, en el orden de la lista.
+    boxes: Vec<Piece>,
+    /// El desplazamiento con el que se recogieron `boxes`.
+    taken_at: (f32, f32),
+    /// La memoria del layout anterior al anterior, para no pedirla en cada pasada.
+    spare: Vec<Piece>,
+    /// El usuario ya pulso o desplazo: no hay mas candidatos a `largest-contentful-paint`.
+    pub settled: bool,
 }
 
 /// Lo nuevo de un fotograma.
@@ -59,11 +81,21 @@ struct Space {
     transform: Option<Affine>,
 }
 
-/// Lo que ocupa una caja en este fotograma.
-struct Now {
-    /// En las coordenadas de la ventana.
-    rect: Rect,
+/// Lo que ocupa un nodo, juntando sus piezas.
+#[derive(Clone, Copy)]
+struct Whole {
+    at: Rect,
     anchored: bool,
+}
+
+/// Las piezas de cada nodo (todos, o los de `only`).
+fn gather(pieces: &[Piece], only: Option<&HashSet<NodeId>>) -> HashMap<NodeId, Whole> {
+    let mut nodes: HashMap<NodeId, Whole> = HashMap::new();
+    for p in pieces.iter().filter(|p| only.is_none_or(|o| o.contains(&p.node))) {
+        let w = nodes.entry(p.node).or_insert(Whole { at: p.at, anchored: p.anchored });
+        w.at = union(w.at, p.at);
+    }
+    nodes
 }
 
 fn union(a: Rect, b: Rect) -> Rect {
@@ -151,7 +183,7 @@ struct Candidate {
 }
 
 impl Watch {
-    /// Mira el ultimo fotograma grabado; `None` si ya se miro.
+    /// Mira el ultimo fotograma grabado; `None` si ya se miro o no puede traer nada nuevo.
     pub fn observe(&mut self, view: &View, doc: &Document) -> Option<Report> {
         if self.records == view.canvas.records {
             return None;
@@ -159,55 +191,105 @@ impl Watch {
         self.records = view.canvas.records;
         let px = view.env.px();
         let (vw, vh) = (view.env.width as f32 / px, view.env.height as f32 / px);
-        let scroll = view.root_scroll(doc);
+        let now = State {
+            layout: view.boxes_laid_out,
+            style: view.style_gen,
+            scrolls: view.scrolls,
+            images: view.shared.images.borrow().ready,
+            canvases: view.shared.canvases.borrow().len(),
+            size: (vw, vh),
+        };
+        // El cursor que parpadea o un video que avanza vuelven a grabar sin cambiar nada de esto.
+        let before = self.state.replace(now);
+        if before == Some(now) {
+            return None;
+        }
         // Sin layout nuevo nada se ha movido; un cambio de tamano de la ventana no es un salto.
-        let relaid = self.layout != view.layout_passes;
-        let resized = self.size != (vw, vh);
-        (self.layout, self.size) = (view.layout_passes, (vw, vh));
+        let relaid = before.is_none_or(|b| b.layout != now.layout);
+        let resized = before.is_none_or(|b| b.size != now.size);
+        let scroll = view.root_scroll(doc);
+        // Las cajas se recogen tras cada layout, y tambien tras desplazar tanto que las guardadas
+        // ya no cubren lo que se ve.
+        let take = relaid || (scroll.0 - self.taken_at.0).abs() > NEAR / 2.0 || (scroll.1 - self.taken_at.1).abs() > NEAR / 2.0;
         let root = doc.document_element();
         let body = root.and_then(|r| doc.children(r).find(|c| doc.element(*c).is_some_and(|e| e.is_html("body"))));
 
-        let mut boxes: HashMap<NodeId, Now> = HashMap::new();
+        let mut boxes = std::mem::take(&mut self.spare);
+        boxes.clear();
         let mut found: HashMap<NodeId, Candidate> = HashMap::new();
         let mut any = false;
         // Grupos abiertos y cuantos hay que saltarse por ser transparentes.
         let mut open: Vec<Space> = Vec::new();
         let mut hidden = 0usize;
         for i in view.layout.paint() {
-            let opens = matches!(i.kind, PaintKind::PushTransform(_) | PaintKind::PushClip | PaintKind::PushLayer | PaintKind::PushAnchor(_));
-            let closes = matches!(i.kind, PaintKind::PopTransform | PaintKind::PopClip | PaintKind::PopLayer | PaintKind::PopAnchor);
+            let opens = match i.kind {
+                PaintKind::PushTransform(_) | PaintKind::PushClip | PaintKind::PushLayer | PaintKind::PushAnchor(_) => Some(true),
+                PaintKind::PopTransform | PaintKind::PopClip | PaintKind::PopLayer | PaintKind::PopAnchor => Some(false),
+                _ => None,
+            };
             if hidden > 0 {
-                hidden = (hidden + usize::from(opens)) - usize::from(closes);
-                continue;
-            }
-            if opens {
-                if i.kind == PaintKind::PushLayer && view.layout.paint_style(i).is_some_and(|s| s.effects.opacity.0 <= 0.0) {
-                    hidden = 1;
-                } else {
-                    let mut space = open.last().copied().unwrap_or_default();
-                    match i.kind {
-                        PaintKind::PushAnchor(_) => space.anchored = true,
-                        PaintKind::PushTransform(m) => space.transform = Some(space.transform.map_or(m, |t| m.then_outer(t))),
-                        _ => {}
-                    }
-                    open.push(space);
+                match opens {
+                    Some(true) => hidden += 1,
+                    Some(false) => hidden -= 1,
+                    None => {}
                 }
                 continue;
             }
-            if closes {
-                open.pop();
-                continue;
+            match opens {
+                Some(true) => {
+                    if i.kind == PaintKind::PushLayer && view.layout.paint_style(i).is_some_and(|s| s.effects.opacity.0 <= 0.0) {
+                        hidden = 1;
+                    } else {
+                        let mut space = open.last().copied().unwrap_or_default();
+                        match i.kind {
+                            PaintKind::PushAnchor(_) => space.anchored = true,
+                            PaintKind::PushTransform(m) => space.transform = Some(space.transform.map_or(m, |t| m.then_outer(t))),
+                            _ => {}
+                        }
+                        open.push(space);
+                    }
+                    continue;
+                }
+                Some(false) => {
+                    open.pop();
+                    continue;
+                }
+                None => {}
             }
             any = true;
-            if boxes.len() >= MAX_TRACKED || found.len() >= MAX_TRACKED {
-                break;
+            if !matches!(i.kind, PaintKind::Text | PaintKind::Replaced | PaintKind::Box { .. }) || i.rect.w <= 0.0 || i.rect.h <= 0.0 {
+                continue;
             }
-            self.item(view, doc, i, open.last().copied().unwrap_or_default(), (root, body), relaid.then_some(&mut boxes), &mut found);
+            let space = open.last().copied().unwrap_or_default();
+            let shown = space.transform.map_or(i.rect, |t| t.bounds(i.rect));
+            let visible = shown.right() > 0.0 && shown.bottom() > 0.0 && shown.x < vw && shown.y < vh;
+            // Lo transformado no salta (su sitio en el layout no es el que se ve).
+            let far = i.rect.right() < -NEAR || i.rect.bottom() < -NEAR || i.rect.x > vw + NEAR || i.rect.y > vh + NEAR;
+            // Lejos solo se descarta lo que el desplazamiento puede traer: lo aparcado fuera (`left: -9999px`)
+            // entra de un salto y ese salto cuenta.
+            let parked = space.anchored || i.rect.right() + scroll.0 <= 0.0 || i.rect.bottom() + scroll.1 <= 0.0;
+            let tracked = take && (!far || parked) && space.transform.is_none() && boxes.len() < MAX_TRACKED;
+            if !visible && !tracked {
+                continue;
+            }
+            let Some((n, part)) = view.layout.paint_source(i) else { continue };
+            // Los fondos de la raiz y del `<body>` son los de la pagina.
+            if (Some(n) == root || Some(n) == body) && !matches!(i.kind, PaintKind::Text) {
+                continue;
+            }
+            if tracked && matches!(part, Part::Element | Part::Text) {
+                let (dx, dy) = if space.anchored { (0.0, 0.0) } else { scroll };
+                boxes.push(Piece { node: n, at: Rect::new(i.rect.x + dx, i.rect.y + dy, i.rect.w, i.rect.h), anchored: space.anchored });
+            }
+            // Lo que queda fuera de la ventana no se ha pintado todavia.
+            if visible && !self.painted.contains(&n) && found.len() < MAX_TRACKED {
+                self.content(view, doc, i, (n, part), shown, &mut found);
+            }
         }
 
         let mut shift = None;
-        if relaid {
-            if !resized {
+        if take {
+            if relaid && !resized {
                 // Lo que esta dentro de una caja desplazada no se cuenta: desplazar no es saltar.
                 let scrolled = |n: NodeId| {
                     doc.ancestors(n).filter(|a| Some(*a) != root && Some(*a) != body && doc.element(*a).is_some()).any(|a| {
@@ -217,20 +299,17 @@ impl Watch {
                 };
                 shift = self.shift(&boxes, scroll, (vw, vh), scrolled);
             }
-            self.boxes = boxes
-                .into_iter()
-                .map(|(n, b)| {
-                    let (dx, dy) = if b.anchored { (0.0, 0.0) } else { scroll };
-                    (n, Seen { at: Rect::new(b.rect.x + dx, b.rect.y + dy, b.rect.w, b.rect.h), anchored: b.anchored })
-                })
-                .collect();
+            self.spare = std::mem::replace(&mut self.boxes, boxes);
+            self.taken_at = scroll;
+        } else {
+            self.spare = boxes;
         }
 
         let mut contentful = false;
         let mut content = Vec::new();
         let mut largest: Option<PaintedContent> = None;
         for (n, c) in found {
-            // Lo que queda fuera de la ventana (o reducido a nada) no se ha pintado.
+            // Lo reducido a nada no se ha pintado.
             let Some(shown) = clip(c.rect, vw, vh) else { continue };
             contentful = true;
             // Ya anotados, los siguientes fotogramas no vuelven a buscar su bloque.
@@ -248,7 +327,7 @@ impl Watch {
             let painted = PaintedContent { node: n, rect: bits(shown), size, identifier, image: c.image };
             if painted.identifier.is_some() {
                 content.push(painted);
-            } else if largest.as_ref().is_none_or(|l| l.size < painted.size) {
+            } else if !self.settled && largest.as_ref().is_none_or(|l| l.size < painted.size) {
                 largest = Some(painted);
             }
         }
@@ -259,39 +338,14 @@ impl Watch {
         Some(Report { painted: news.then_some((self.any, self.contentful, content)), shift })
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn item(
-        &self,
-        view: &View,
-        doc: &Document,
-        i: &PaintItem,
-        space: Space,
-        (root, body): (Option<NodeId>, Option<NodeId>),
-        boxes: Option<&mut HashMap<NodeId, Now>>,
-        found: &mut HashMap<NodeId, Candidate>,
-    ) {
-        if !matches!(i.kind, PaintKind::Text | PaintKind::Replaced | PaintKind::Box { .. }) || i.rect.w <= 0.0 || i.rect.h <= 0.0 {
-            return;
-        }
-        let Some((n, part)) = view.layout.paint_source(i) else { return };
-        if Some(n) == root || Some(n) == body {
-            // Sus fondos son los de la pagina.
-            if !matches!(i.kind, PaintKind::Text) {
-                return;
-            }
-        }
-        // Lo transformado no salta (su sitio en el layout no es el que se ve).
-        if let Some(boxes) = boxes.filter(|_| space.transform.is_none() && matches!(part, Part::Element | Part::Text)) {
-            let b = boxes.entry(n).or_insert(Now { rect: i.rect, anchored: space.anchored });
-            b.rect = union(b.rect, i.rect);
-        }
-        let shown = space.transform.map_or(i.rect, |t| t.bounds(i.rect));
+    /// Si la pieza `i`, visible en `shown`, es contenido que aun no se habia pintado.
+    fn content(&self, view: &View, doc: &Document, i: &PaintItem, (n, part): (NodeId, Part), shown: Rect, found: &mut HashMap<NodeId, Candidate>) {
         let add = |found: &mut HashMap<NodeId, Candidate>, n: NodeId, image: Option<(String, f64, f64)>, listed: bool| {
             let c = found.entry(n).or_insert(Candidate { rect: shown, image, listed, texts: Vec::new() });
             c.rect = union(c.rect, shown);
         };
         match i.kind {
-            PaintKind::Text if !self.painted.contains(&n) => {
+            PaintKind::Text => {
                 if matches!(doc.get(n).map(|d| &d.data), Some(NodeData::Text(t)) if t.trim().is_empty()) {
                     return;
                 }
@@ -310,7 +364,7 @@ impl Watch {
                     add(found, n, image, listed);
                 }
             }
-            PaintKind::Box { .. } if part == Part::Element && !self.painted.contains(&n) => {
+            PaintKind::Box { .. } if part == Part::Element => {
                 let Some(style) = view.layout.paint_style(i) else { return };
                 let background = style.background.background_image.iter().find_map(|image| {
                     let key = view.shared.resolve(image.url()?)?;
@@ -325,34 +379,38 @@ impl Watch {
         }
     }
 
-    /// Puntuacion de lo que se movio respecto al fotograma anterior: que parte de la ventana
+    /// Puntuacion de lo que se movio respecto al layout anterior: que parte de la ventana
     /// ocupa (antes y despues) por cuanto se movio lo que mas.
-    fn shift(
-        &self,
-        boxes: &HashMap<NodeId, Now>,
-        scroll: (f32, f32),
-        (vw, vh): (f32, f32),
-        ignored: impl Fn(NodeId) -> bool,
-    ) -> Option<(f64, Vec<ShiftedBox>)> {
+    fn shift(&self, boxes: &[Piece], scroll: (f32, f32), (vw, vh): (f32, f32), ignored: impl Fn(NodeId) -> bool) -> Option<(f64, Vec<ShiftedBox>)> {
+        // Lo corriente es que el layout deje todo donde estaba: se compara pieza a pieza y solo
+        // se junta por nodos lo que no cuadra.
+        let aligned = boxes.len() == self.boxes.len() && boxes.iter().zip(&self.boxes).all(|(a, b)| a.node == b.node);
+        let only: Option<HashSet<NodeId>> = aligned.then(|| {
+            boxes.iter().zip(&self.boxes).filter(|(a, b)| a.at.x != b.at.x || a.at.y != b.at.y || a.anchored != b.anchored).map(|(a, _)| a.node).collect()
+        });
+        if only.as_ref().is_some_and(HashSet::is_empty) {
+            return None;
+        }
+        let old = gather(&self.boxes, only.as_ref());
         let mut impact = Vec::new();
         let mut moved = Vec::new();
         let mut distance = 0.0f32;
-        for (n, now) in boxes {
-            let Some(before) = self.boxes.get(n).filter(|b| b.anchored == now.anchored) else { continue };
-            let (dx, dy) = if now.anchored { (0.0, 0.0) } else { scroll };
-            let previous = Rect::new(before.at.x - dx, before.at.y - dy, before.at.w, before.at.h);
-            let (mx, my) = ((now.rect.x - previous.x).abs(), (now.rect.y - previous.y).abs());
+        for (n, now) in gather(boxes, only.as_ref()) {
+            let Some(before) = old.get(&n).filter(|b| b.anchored == now.anchored) else { continue };
+            let (mx, my) = ((now.at.x - before.at.x).abs(), (now.at.y - before.at.y).abs());
             if mx <= MOVED && my <= MOVED {
                 continue;
             }
-            let (was, is) = (clip(previous, vw, vh), clip(now.rect, vw, vh));
-            if (was.is_none() && is.is_none()) || ignored(*n) {
+            let (dx, dy) = if now.anchored { (0.0, 0.0) } else { scroll };
+            let back = |r: Rect| Rect::new(r.x - dx, r.y - dy, r.w, r.h);
+            let (was, is) = (clip(back(before.at), vw, vh), clip(back(now.at), vw, vh));
+            if (was.is_none() && is.is_none()) || ignored(n) {
                 continue;
             }
             distance = distance.max(mx).max(my);
             impact.extend(was.into_iter().chain(is));
             let size = was.map_or(0.0, area) + is.map_or(0.0, area);
-            moved.push((size, *n, was.map_or([0.0; 4], bits), is.map_or([0.0; 4], bits)));
+            moved.push((size, n, was.map_or([0.0; 4], bits), is.map_or([0.0; 4], bits)));
         }
         let view = f64::from(vw) * f64::from(vh);
         if moved.is_empty() || view <= 0.0 {

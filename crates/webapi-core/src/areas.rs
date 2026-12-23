@@ -93,6 +93,8 @@ pub struct Areas {
     pub perf_register: Register,
     pub perf_register_observers: Register,
     pub perf_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>,
+    /// `ReadableStream`, `WritableStream`, `TransformStream` y los suyos, en ventanas y workers.
+    pub streams_install: fn(&Rc<Cx>, &mut Runtime) -> Res<()>,
     /// Empieza una peticion que tendra su entrada de Resource Timing (URL y `initiatorType`).
     pub perf_request: fn(&Cx, &mut Runtime, crate::host::RequestId, &str, &'static str) -> Res<()>,
     /// `securitypolicyviolation`: directiva, lo negado, la politica, la muestra y si es de solo aviso.
@@ -218,6 +220,7 @@ static SIN_AREAS: Areas = Areas {
     perf_register: |_, _, _| Ok(()),
     perf_register_observers: |_, _, _| Ok(()),
     perf_install: |_, _| Ok(()),
+    streams_install: |_, _| Ok(()),
     perf_request: |_, _, _, _, _| Ok(()),
     csp_violation: |_, _, _, _, _, _, _| Ok(()),
     fonts_install: |_, _| Ok(()),

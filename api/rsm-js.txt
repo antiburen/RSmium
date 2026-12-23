@@ -2,6 +2,7 @@
 CallInfo:: fn arg(&self, i: usize) -> Value
 ClassBuilder:: fn accessor(mut self, name: &str, get: impl Fn(&mut Runtime, &CallInfo) -> HostResult + 'static, set: impl Fn(&mut Runtime, &CallInfo) -> HostResult + 'static) -> Self
 ClassBuilder:: fn constructor(mut self, f: impl Fn(&mut Runtime, &CallInfo) -> HostResult + 'static) -> Self
+ClassBuilder:: fn constructor_length(mut self, length: u32) -> Self
 ClassBuilder:: fn error_data(mut self) -> Self
 ClassBuilder:: fn finalizer(mut self, f: impl FnMut(u64) + 'static) -> Self
 ClassBuilder:: fn getter(mut self, name: &str, get: impl Fn(&mut Runtime, &CallInfo) -> HostResult + 'static) -> Self

@@ -924,6 +924,31 @@ fn pending_port_messages_cross_processes_with_the_port() {
     assert!(p.violations.is_empty(), "{:?}", p.violations);
 }
 
+/// Un `ReadableStream` transferido a un marco de otro sitio y devuelto por el: es como hablan los
+/// reproductores con sus marcos.
+#[test]
+fn streams_are_transferred_to_a_frame_in_another_process_and_back() {
+    let (a, b) = (Site::start("127.0.0.1"), Site::start("127.0.0.2"));
+    b.page("/eco", "<!DOCTYPE html><script>onmessage = e => e.source.postMessage(e.data, '*', [e.data]);</script>");
+    a.page(
+        "/",
+        &format!(
+            "<!DOCTYPE html><title>espera</title><iframe id=f src='{}'></iframe><script>
+            onmessage = async e => {{ const r = e.data.getReader(), x = await r.read(), y = await r.read(), z = await r.read(); document.title = [x.value, y.value, z.done].join(); }};
+            f.onload = () => {{ const s = new ReadableStream({{ start(c) {{ c.enqueue('uno'); c.enqueue('dos'); c.close(); }} }}); f.contentWindow.postMessage(s, '*', [s]); }};
+            </script>",
+            b.url("/eco")
+        ),
+    );
+    let mut p = processes("engine_child_entry", vec![]);
+    let mut seen = Seen::default();
+    let page = load(&mut p, &net(), &a.url("/"));
+    pump_progress(&mut p, &mut seen, page, Duration::from_secs(30), |_, s| s.title().contains(','));
+    assert_eq!(seen.title(), "uno,dos,true", "{:#?}", p.console(page));
+    assert_eq!(p.process_count(), 2);
+    assert!(p.violations.is_empty(), "{:?}", p.violations);
+}
+
 /// Los workers de los marcos que comparten proceso con su pagina cuentan para el mismo limite.
 #[test]
 fn workers_in_frames_count_for_their_page() {
