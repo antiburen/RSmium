@@ -137,9 +137,6 @@ app: App.floating: Option<Box<crate::page_pip::Floating>>
 app: App.s: Shared
 app: App.test: Option<crate::testmode::Runner>
 app: App.windows: Vec<BrowserWindow>
-app: ChildLaunch.gpu: Vec<std::ffi::OsString>
-app: ChildLaunch.media: Vec<std::ffi::OsString>
-app: ChildLaunch.renderer: Vec<std::ffi::OsString>
 app: ClosedTab.incognito: bool
 app: ClosedTab.url: String
 app: Download.cancel: Option<Canceller>
@@ -148,32 +145,6 @@ app: Download.incognito: bool
 app: Download.partial: Option<u64>
 app: Download.rec: DownloadRecord
 app: Download.validator: Option<String>
-app: Options.child_launch: Option<ChildLaunch>
-app: Options.client_hints: Option<crate::identity::ClientHints>
-app: Options.custom_profile: bool
-app: Options.gpu_block_vendor: Option<u32>
-app: Options.gpu_crash_window: Option<Duration>
-app: Options.gpu_start_cpu: Option<Duration>
-app: Options.gpu_test: Option<String>
-app: Options.handoff_in_test: bool
-app: Options.incognito: bool
-app: Options.input_hang_timeout: Option<Duration>
-app: Options.lang: Option<rsm_strings::Lang>
-app: Options.log_console: bool
-app: Options.net_log: Option<PathBuf>
-app: Options.no_client_hints: bool
-app: Options.no_gpu: bool
-app: Options.no_webgl2: bool
-app: Options.profile_answer: Option<bool>
-app: Options.profile_dir: Option<PathBuf>
-app: Options.renderer_env: Vec<(std::ffi::OsString, std::ffi::OsString)>
-app: Options.renderer_launch_failures: u32
-app: Options.scale: Option<f32>
-app: Options.test_script: Option<PathBuf>
-app: Options.urls: Vec<String>
-app: Options.user_agent: Option<crate::identity::UaVariant>
-app: Options.window_chrome: Option<bool>
-app: Options.window_size: Option<(u32, u32)>
 app: Shared.auto_downloads: [Vec<String>; 2]
 app: Shared.autofill: crate::autofill_ui::AutofillState
 app: Shared.client_hints: Option<rsm_net::ClientHints>
@@ -202,15 +173,13 @@ app: Shared.window_size: Option<(u32, u32)>
 app: const ZOOM_LEVELS: [f32; 17]
 app: fn choose_language(opt: Option<rsm_strings::Lang>, permissions: &[(String, u32)], windows: &[String]) -> rsm_strings::Lang
 app: fn frame_options(t: &crate::ui::theme::Theme) -> FrameOptions
-app: fn parse_args(args: &[String]) -> Options
 app: fn run(opts: Options, started: Instant) -> i32
 app: struct App
-app: struct ChildLaunch
 app: struct ClosedTab
 app: struct Download
-app: struct Options
 app: struct Shared
 app: type GpuDecoders = [(bool, bool, Option<(u32, u32)>, Option<(u32, u32)>); 2]
+app: use crate::cmdline::{ChildLaunch, Options, parse_args}
 app: use crate::commands as cmd
 app: use crate::dates::{civil as pages_civil, local_civil}
 app: use crate::omnibox
@@ -564,6 +533,38 @@ autofill_ui: enum PwAction
 autofill_ui: fn paint(w: &BrowserWindow, p: &mut Painter<Hit>, sh: &Shared, t: &Theme, c: Rect)
 autofill_ui: struct AutofillState
 autofill_ui: struct Suggest
+cmdline: ChildLaunch.gpu: Vec<std::ffi::OsString>
+cmdline: ChildLaunch.media: Vec<std::ffi::OsString>
+cmdline: ChildLaunch.renderer: Vec<std::ffi::OsString>
+cmdline: Options.child_launch: Option<ChildLaunch>
+cmdline: Options.client_hints: Option<crate::identity::ClientHints>
+cmdline: Options.custom_profile: bool
+cmdline: Options.gpu_block_vendor: Option<u32>
+cmdline: Options.gpu_crash_window: Option<Duration>
+cmdline: Options.gpu_start_cpu: Option<Duration>
+cmdline: Options.gpu_test: Option<String>
+cmdline: Options.handoff_in_test: bool
+cmdline: Options.incognito: bool
+cmdline: Options.input_hang_timeout: Option<Duration>
+cmdline: Options.lang: Option<rsm_strings::Lang>
+cmdline: Options.log_console: bool
+cmdline: Options.net_log: Option<PathBuf>
+cmdline: Options.no_client_hints: bool
+cmdline: Options.no_gpu: bool
+cmdline: Options.no_webgl2: bool
+cmdline: Options.profile_answer: Option<bool>
+cmdline: Options.profile_dir: Option<PathBuf>
+cmdline: Options.renderer_env: Vec<(std::ffi::OsString, std::ffi::OsString)>
+cmdline: Options.renderer_launch_failures: u32
+cmdline: Options.scale: Option<f32>
+cmdline: Options.test_script: Option<PathBuf>
+cmdline: Options.urls: Vec<String>
+cmdline: Options.user_agent: Option<crate::identity::UaVariant>
+cmdline: Options.window_chrome: Option<bool>
+cmdline: Options.window_size: Option<(u32, u32)>
+cmdline: fn parse_args(args: &[String]) -> Options
+cmdline: struct ChildLaunch
+cmdline: struct Options
 commands: Cmd::Autofill(usize)
 commands: Cmd::Back
 commands: Cmd::ClearSiteData
@@ -748,6 +749,7 @@ mod app::nav
 mod app::tab
 mod app::window
 mod autofill_ui
+mod cmdline
 mod commands
 mod history
 mod identity
