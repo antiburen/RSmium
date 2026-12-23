@@ -841,3 +841,170 @@ fn shadow_trees_filled_before_connecting() {
         "7,7;5,5"
     );
 }
+
+/// Despues del primer pintado, lo que le pase a un `<link>` de un arbol de sombra se ve: entra y
+/// carga, cambian `media`, `disabled` o `href`, se mueve a otro arbol y se quita.
+#[test]
+fn shadow_tree_link_changes_after_paint() {
+    let mut t = Test::scripted();
+    t.resource("https://example.test/dir/a.css", "text/css", "p{width:7px}");
+    t.resource("https://example.test/dir/b.css", "text/css", "p{width:9px}");
+    t.load(
+        "<!DOCTYPE html><div id=h></div><div id=k></div><script>
+         const roots = [h, k].map(d => d.attachShadow({ mode: 'open' }));
+         for (const r of roots) r.innerHTML = '<style>p{display:block;margin:0;width:3px}</style><div><p>x</p></div>';
+         const l = document.createElement('link');
+         l.rel = 'stylesheet';
+         l.href = 'a.css';
+         const widths = () => roots.map(r => r.querySelector('p').getBoundingClientRect().width).join(',');
+         </script>",
+    );
+    t.tick(10).paint();
+    assert_eq!(t.js("widths()"), "3,3");
+    let after = |t: &mut Test, change: &str, expected: &str| {
+        t.js(change);
+        t.tick(10).serve();
+        t.tick(10).paint();
+        assert_eq!(t.js("widths()"), expected, "{change}");
+    };
+    after(&mut t, "roots[0].append(l)", "7,3");
+    after(&mut t, "l.media = 'print'", "3,3");
+    after(&mut t, "l.media = 'screen'", "7,3");
+    after(&mut t, "l.disabled = true", "3,3");
+    after(&mut t, "l.disabled = false", "7,3");
+    after(&mut t, "l.href = 'b.css'", "9,3");
+    after(&mut t, "roots[1].append(l)", "3,9");
+    after(&mut t, "l.rel = 'preload'", "3,3");
+    after(&mut t, "l.rel = 'stylesheet'", "3,9");
+    after(&mut t, "l.remove()", "3,3");
+    after(&mut t, "roots[0].querySelector('div').append(l)", "9,3");
+    // Quitar lo que lo contiene tambien lo quita.
+    after(&mut t, "const box = roots[0].querySelector('div'); const p = box.querySelector('p'); roots[0].append(p); box.remove()", "3,3");
+}
+
+#[test]
+fn svg_images_load_like_img_elements() {
+    let mut t = Test::scripted();
+    for name in ["a.png", "det.png", "base.png", "x.png", "inner.png", "b.png"] {
+        t.resource(&format!("https://example.test/dir/{name}"), "image/png", png(40, 20, [255, 0, 0, 255]));
+    }
+    t.resource("https://other.test/o.png", "image/png", png(4, 4, [9, 9, 9, 255]));
+    t.load(
+        "<!DOCTYPE html><body style='margin:0'><svg width=400 height=200 style='display:block'>
+           <image id=a href=a.png x=10 y=10 /><image id=w href=a.png x=10 y=60 width=100 />
+           <image id=c href=a.png x=200 y=0 width=100 height=100 />
+           <image id=bad href=none.png x=0 y=100 width=30 height=30 /><image id=empty href='' width=5 height=5 />
+           <image id=both href=a.png xlink:href=none2.png y=150 /><image id=plain width=5 height=5 />
+           <image id=o href=https://other.test/o.png x=300 />
+           <g style='display:none'><rect id=off width=9 height=9 /><image id=gone href=a.png /></g><defs><image id=kept href=a.png /></defs>
+         </svg><div id=here></div><script>
+         const log = [];
+         const NS = 'http://www.w3.org/2000/svg', X = 'http://www.w3.org/1999/xlink';
+         const $ = id => document.getElementById(id);
+         for (const e of document.querySelectorAll('image'))
+           for (const type of ['load', 'error']) e.addEventListener(type, ev => log.push(e.id + ' ' + type + ' ' + ev.bubbles));
+         const make = () => document.createElementNS(NS, 'image');
+         const det = make(); det.onload = () => log.push('det load'); det.setAttribute('href', 'det.png');
+         const base = make(); base.onload = () => log.push('base load'); base.href.baseVal = 'base.png';
+         const xl = make(); xl.onload = () => log.push('xlink load'); xl.setAttributeNS(X, 'xlink:href', 'x.png');
+         </script>",
+    );
+    t.settle();
+    let mut events: Vec<&str> = Vec::new();
+    let log = t.js("log.sort().join('|')");
+    events.extend(log.split('|'));
+    assert_eq!(
+        events,
+        [
+            "a load false",
+            "bad error false",
+            "base load",
+            "both load false",
+            "c load false",
+            "det load",
+            "empty error false",
+            "gone load false",
+            "kept load false",
+            "o load false",
+            "w load false",
+            "xlink load"
+        ]
+    );
+    assert!(!t.urls().iter().any(|u| u.ends_with("none2.png")), "{:?}", t.urls());
+    let box_of = |t: &mut Test, id: &str| t.js(&format!("{{ const b = $('{id}').getBBox(); [b.x, b.y, b.width, b.height].join() }}"));
+    assert_eq!(box_of(&mut t, "a"), "10,10,40,20");
+    assert_eq!(box_of(&mut t, "w"), "10,60,100,50");
+    assert_eq!(box_of(&mut t, "bad"), "0,100,30,30");
+    assert_eq!(box_of(&mut t, "plain"), "0,0,5,5");
+    // Sin caja con `display: none`; lo que solo esta definido la conserva.
+    assert_eq!([box_of(&mut t, "off"), box_of(&mut t, "gone"), box_of(&mut t, "kept")], ["0,0,0,0", "0,0,0,0", "0,0,40,20"]);
+    assert_eq!(t.js("{ const r = $('w').getBoundingClientRect(); [r.x, r.y, r.width, r.height].join() }"), "10,60,100,50");
+    // Toda la caja recibe el puntero, tambien donde la proporcion deja hueco.
+    assert_eq!(t.js("[[15, 15], [205, 10]].map(p => document.elementFromPoint(...p).id).join()"), "a,c");
+    // `drawImage` la toma a su tamano natural, y la de otro origen ensucia el lienzo.
+    assert_eq!(
+        t.js("var g = document.createElement('canvas').getContext('2d'); g.drawImage($('c'), 0, 0);
+             [g.getImageData(39, 19, 1, 1).data.join(), g.getImageData(60, 60, 1, 1).data.join()].join(' ')"),
+        "255,0,0,255 0,0,0,0"
+    );
+    assert_eq!(t.js("try { g.drawImage($('bad'), 0, 0) } catch (e) { e.name }"), "InvalidStateError");
+    assert_eq!(t.js("g.drawImage($('o'), 0, 0); try { g.getImageData(0, 0, 1, 1); 'leida' } catch (e) { e.name }"), "SecurityError");
+    // Cambiarla vuelve a cargar y avisar; una insertada por marcado, tambien.
+    t.js("log.length = 0; $('a').setAttribute('href', 'b.png');
+         $('here').innerHTML = '<svg><image href=inner.png /></svg>';
+         $('here').querySelector('image').onload = () => log.push('inner load');
+         det.decode().then(() => log.push('decoded'), () => log.push('no'));");
+    t.settle();
+    assert_eq!(t.js("log.sort().join('|')"), "a load false|decoded|inner load");
+    assert_eq!(box_of(&mut t, "a"), "10,10,40,20");
+}
+
+#[test]
+fn images_take_crossorigin_and_referrerpolicy_from_their_element() {
+    let mut t = Test::new();
+    t.load("<!DOCTYPE html><img src=a.png referrerpolicy=no-referrer><svg><image href=b.png referrerpolicy=origin crossorigin /></svg>");
+    let asked: Vec<_> = t.host.requests.iter().map(|r| (r.1.url.rsplit('/').next().unwrap(), r.1.mode, r.1.referrer_policy)).collect();
+    assert_eq!(asked, [("a.png", RequestMode::NoCors, Some(ReferrerPolicy::NoReferrer)), ("b.png", RequestMode::Cors, Some(ReferrerPolicy::Origin))]);
+}
+
+#[test]
+fn svg_images_obey_the_content_security_policy() {
+    let mut t = Test::scripted();
+    t.resource("https://other.test/o.png", "image/png", png(4, 4, [9, 9, 9, 255]));
+    t.load(
+        "<!DOCTYPE html><head><meta http-equiv=Content-Security-Policy content=\"img-src 'self'\"></head>
+         <body><script>var log = []; addEventListener('error', e => log.push('error ' + e.target.tagName), true);
+         document.addEventListener('securitypolicyviolation', e => log.push(e.effectiveDirective));</script>
+         <svg><image href=https://other.test/o.png /></svg>",
+    );
+    t.settle();
+    assert_eq!(t.js("log.sort().join()"), "error image,img-src");
+    assert!(t.urls().is_empty(), "{:?}", t.urls());
+}
+
+#[test]
+fn elements_inside_an_svg_have_client_rects() {
+    let mut t = Test::scripted();
+    t.load(
+        "<!DOCTYPE html><body style='margin:0'><svg width=400 height=200 viewBox='0 0 200 100' style='display:block;margin:5px'>
+           <defs><rect id=hid x=1 y=1 width=2 height=2 /><path id=shape d='M0 0h10v10z' /></defs>
+           <rect id=r x=10 y=20 width=50 height=25 /><g id=g transform='translate(100,0)'><circle id=c cx=10 cy=10 r=5 /></g>
+           <use id=u href=#shape x=20 y=60 /><rect id=none width=9 height=9 style='display:none' />
+           <g id=eg></g><line id=l x1=0 y1=0 x2=0 y2=10 stroke=black stroke-width=4 />
+           <rect id=rot width=10 height=10 transform='translate(150,50) rotate(45)' />
+         </svg>",
+    );
+    t.settle();
+    let rects = "['r','g','c','u','hid','none'].map(i => { const r = document.getElementById(i).getBoundingClientRect(); return [r.x, r.y, r.width, r.height].join() }).join(' ')";
+    assert_eq!(t.js(rects), "25,45,100,50 215,15,20,20 215,15,20,20 45,125,20,20 0,0,0,0 0,0,0,0");
+    assert_eq!(t.js("['r','eg','hid'].map(i => document.getElementById(i).getClientRects().length).join()"), "1,1,0");
+    // La geometria sin el trazo, y la caja que envuelve lo girado.
+    let tight = "['eg','l','rot'].map(i => { const r = document.getElementById(i).getBoundingClientRect(); return [r.x, r.y, r.width, r.height].map(v => v.toFixed(1)).join() }).join(' ')";
+    assert_eq!(t.js(tight), "5.0,5.0,0.0,0.0 5.0,5.0,0.0,20.0 290.9,105.0,28.3,28.3");
+    t.js(
+        "var seen = []; new IntersectionObserver(es => es.forEach(e => seen.push(e.target.id + ':' + e.isIntersecting))).observe(document.getElementById('r'))",
+    );
+    t.tick(20).paint();
+    t.tick(20).paint();
+    assert_eq!(t.js("seen.join()"), "r:true");
+}

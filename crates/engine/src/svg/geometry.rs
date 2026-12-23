@@ -10,7 +10,9 @@ use super::text::CharBox;
 use super::{MAX_DEPTH, Renderer, State, fit, view_box};
 use crate::limits::MAX_SVG_ITEMS;
 use crate::util;
+use crate::view::Shared;
 use rsm_css::StyleEngine;
+use rsm_css::values::Display;
 use rsm_dom::{Document, Namespace, NodeId};
 use rsm_gfx::path::Verb;
 use rsm_gfx::{Builder, Color, Path, Point, Rect, Transform};
@@ -38,6 +40,7 @@ fn chain<'a>(
     shaper: &'a TextShaper,
     node: NodeId,
     viewport: (f32, f32),
+    shared: Option<&'a Shared>,
 ) -> Option<Chain<'a>> {
     doc.element(node).filter(|e| e.namespace == Namespace::Svg)?;
     let mut nodes = vec![node];
@@ -52,7 +55,8 @@ fn chain<'a>(
     nodes.reverse();
     let (styles, hidden) = (styles.map(|s| s.0), styles.map(|s| s.1));
     let color = styles.and_then(|s| s.style(nodes[0])).map_or(Color::BLACK, |s| util::color(s.resolve_color(&s.text.color)));
-    let mut r = Renderer { doc, styles, hidden, shaper, out: Builder::new(), items: 0, ids: super::Ids::None, view: viewport, shared: None };
+    let pics = super::Pictures::default();
+    let mut r = Renderer { doc, styles, hidden, shaper, out: Builder::new(), items: 0, ids: super::Ids::None, view: viewport, shared, pics };
     let mut st = State::new(color);
     let mut out = Vec::with_capacity(nodes.len());
     for a in nodes {
@@ -82,23 +86,42 @@ pub(crate) fn geometry(
     node: NodeId,
     viewport: (f32, f32),
     at: Option<f32>,
+    shared: Option<&Shared>,
 ) -> Option<Geometry> {
-    let (mut r, chain) = chain(doc, styles, shaper, node, viewport)?;
+    let (mut r, chain) = chain(doc, styles, shaper, node, viewport, shared)?;
     // Un `<text>` y sus `tspan` se miden sobre el texto ya colocado.
     if let Some((text, st)) = text_root(&r, &chain) {
         let pts: Vec<Point> = st.map_or_else(Vec::new, |st| r.layout_text(text, st).corners(node).collect());
         return Some(Geometry { bbox: bounds(pts.into_iter(), None), length: 0.0, point: None });
     }
+    // Con `display: none`, suyo o de lo que lo contiene, no hay caja. Lo que solo se define
+    // (`<defs>`, `<symbol>`...) la conserva.
+    let off = chain.iter().any(|c| {
+        let apart = r.doc.element(c.0).is_some_and(|e| matches!(&*e.name.as_str(), "defs" | "symbol" | "clipPath" | "mask" | "marker" | "pattern"));
+        r.prop(c.0, "display").is_some_and(|v| v.trim() == "none") || !apart && r.computed(c.0).is_some_and(|s| s.layout.display == Display::None)
+    });
     let st = chain.last()?.1.clone();
+    let found = |bbox: Option<Rect>| if off { Some(Rect::default()) } else { bbox };
     if let Some(p) = r.shape(node, &st) {
         let lines = flatten(&p);
         let length = lines.iter().map(|l| polyline_length(l)).sum();
         let point = at.and_then(|d| point_at(&lines, d));
-        return Some(Geometry { bbox: bounds(lines.iter().flatten().copied(), None), length, point });
+        return Some(Geometry { bbox: found(bounds(lines.iter().flatten().copied(), None)), length, point });
     }
-    let mut bbox = None;
-    collect(&mut r, node, &st, Transform::IDENTITY, 0, &mut bbox);
-    Some(Geometry { bbox, length: 0.0, point: None })
+    let bbox = match r.doc.element(node).map(|e| e.name.as_str()).as_deref() {
+        Some("image") => r.own_box(node, &st),
+        // Lo que muestra, que es lo que el apunta.
+        Some("use") => {
+            r.ids = super::Ids::Doc(doc);
+            r.object_box(node, &st, 0)
+        }
+        _ => {
+            let mut bbox = None;
+            collect(&mut r, node, &st, Transform::IDENTITY, 0, &mut bbox);
+            bbox
+        }
+    };
+    Some(Geometry { bbox: found(bbox), length: 0.0, point: None })
 }
 
 /// Los caracteres de un `<text>` o `<tspan>`, en unidades de usuario del `<text>`.
@@ -109,7 +132,7 @@ pub(crate) fn text_chars(
     node: NodeId,
     viewport: (f32, f32),
 ) -> Option<Vec<CharBox>> {
-    let (r, chain) = chain(doc, styles, shaper, node, viewport)?;
+    let (r, chain) = chain(doc, styles, shaper, node, viewport, None)?;
     let (text, st) = text_root(&r, &chain)?;
     Some(r.layout_text(text, st?).char_boxes(node))
 }
@@ -123,7 +146,7 @@ pub(crate) fn ctm(
     node: NodeId,
     viewport: (f32, f32),
 ) -> Option<(Transform, Transform)> {
-    let (mut r, chain) = chain(doc, styles, shaper, node, viewport)?;
+    let (mut r, chain) = chain(doc, styles, shaper, node, viewport, None)?;
     let (mut near, mut outer) = (Transform::IDENTITY, Transform::IDENTITY);
     let mut view = viewport;
     // Transformacion del elemento anterior si abre un viewport: debajo se empieza en ella.
@@ -163,7 +186,7 @@ pub(crate) fn viewport_of(
     node: NodeId,
     viewport: (f32, f32),
 ) -> Option<((f32, f32), f32)> {
-    let (_, chain) = chain(doc, styles, shaper, node, viewport)?;
+    let (_, chain) = chain(doc, styles, shaper, node, viewport, None)?;
     let size = chain.len().checked_sub(2).map_or(viewport, |i| chain[i].2);
     Some((size, chain.last()?.1.font_size))
 }
@@ -198,6 +221,12 @@ pub(super) fn collect(r: &mut Renderer, n: NodeId, st: &State, t: Transform, dep
             "text" => {
                 let pts: Vec<Point> = r.layout_text(c, &st).corners(c).map(|q| tc.apply(q)).collect();
                 *out = bounds(pts.into_iter(), *out);
+            }
+            "image" => {
+                if let Some(b) = r.own_box(c, &st) {
+                    let corners = [(b.x, b.y), (b.x + b.w, b.y), (b.x, b.y + b.h), (b.x + b.w, b.y + b.h)];
+                    *out = bounds(corners.into_iter().map(|(x, y)| tc.apply(Point::new(x, y))), *out);
+                }
             }
             _ => {
                 if let Some(p) = r.shape(c, &st) {

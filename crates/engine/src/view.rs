@@ -343,7 +343,8 @@ pub(crate) struct View {
     /// Aviso de validacion junto a un control.
     pub bubble: Option<(NodeId, String)>,
     /// Imagenes y fuentes que hay que pedir.
-    pub want_images: Vec<(Rc<str>, Option<String>)>,
+    /// Imagenes por pedir, con su `crossorigin` y su `referrerpolicy`.
+    pub want_images: Vec<(Rc<str>, Option<String>, Option<String>)>,
     pub want_fonts: Vec<FontRequest>,
     /// Los estilos pueden haber cambiado.
     dirty: bool,
@@ -1184,7 +1185,7 @@ impl View {
     pub fn request_image(&mut self, key: &Rc<str>) {
         let mut images = self.shared.images.borrow_mut();
         if images.add(key, false) {
-            self.want_images.push((key.clone(), None));
+            self.want_images.push((key.clone(), None, None));
         }
         images.hold(key);
     }

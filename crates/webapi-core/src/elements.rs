@@ -1612,6 +1612,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<Hash
         let c = match *name {
             "SVGGeometryElement" => (crate::areas::areas().svg_geometry)(c),
             "SVGTextContentElement" => (crate::areas::areas().svg_text_content)(c),
+            "SVGImageElement" => c.method("decode", 0, crate::eventloop::image_decode),
             _ => c,
         };
         c.node(rt, reg);

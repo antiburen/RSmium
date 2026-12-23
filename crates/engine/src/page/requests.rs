@@ -493,8 +493,8 @@ impl Doc {
 
     /// Lanza lo que la vista quiere cargar: imagenes y fuentes.
     pub(crate) fn start_wanted(&mut self, host: &mut dyn Host) {
-        for (key, cors) in std::mem::take(&mut self.view.want_images) {
-            let req = self.request(&key, Destination::Image, cors.as_deref(), None);
+        for (key, cors, policy) in std::mem::take(&mut self.view.want_images) {
+            let req = self.request(&key, Destination::Image, cors.as_deref(), policy.as_deref());
             self.start(host, req, Fetch::Image(key));
         }
         let sprites = self.view.shared.sprites.borrow_mut().take_wanted();

@@ -44,14 +44,18 @@ impl Renderer<'_> {
                 self.out.push_layer(1.0, BlendMode::Normal, vec![Filter::LuminanceToAlpha]);
             }
             self.out.push_clip_rect(Rect::new(x, y, w, h));
+            let zoom = self.pics.zoom;
             if content_by_box {
-                self.out.push_transform(Transform::new(bbox.w, 0.0, 0.0, bbox.h, bbox.x, bbox.y));
+                let t = Transform::new(bbox.w, 0.0, 0.0, bbox.h, bbox.x, bbox.y);
+                self.pics.enter(&t);
+                self.out.push_transform(t);
             }
             let state = self.inherited_state(mask);
             self.children(mask, &state, depth + 1);
             if content_by_box {
                 self.out.pop_transform();
             }
+            self.pics.zoom = zoom;
             self.out.pop_clip();
             if luminance {
                 self.out.pop_layer();
@@ -61,13 +65,14 @@ impl Renderer<'_> {
     }
 
     /// La caja de la geometria de un elemento (`objectBoundingBox`), en sus unidades.
-    fn object_box(&mut self, n: NodeId, st: &State, depth: usize) -> Option<Rect> {
+    pub(super) fn object_box(&mut self, n: NodeId, st: &State, depth: usize) -> Option<Rect> {
         if let Some(p) = self.shape(n, st) {
             return around(flatten(&p).into_iter().flatten());
         }
         let name = self.doc.element(n)?.name.as_str().to_string();
         match name.as_str() {
             "text" => around(self.layout_text(n, st).corners(n)),
+            "image" => self.own_box(n, st),
             "use" => {
                 let target = self.href(n)?;
                 let offset = Point::new(self.len(n, "x", self.view.0, st.font_size), self.len(n, "y", self.view.1, st.font_size));

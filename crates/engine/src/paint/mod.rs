@@ -835,11 +835,17 @@ impl<'a> Painter<'a> {
         let cached = self.canvas.vectors.get(&n).filter(|c| (c.0, c.1) == key && c.2 == size).map(|c| c.3.clone());
         let list = cached.unwrap_or_else(|| {
             let shaper = self.v.shared.shaper();
-            let l = Arc::new(svg::render(self.doc, Some((&self.v.styles, &self.v.svg_hidden.1)), &shaper, n, r.w, r.h, Some(&self.v.shared)));
+            let mut pics = svg::Pictures { zoom: self.s, ..Default::default() };
+            let l = Arc::new(svg::render(self.doc, Some((&self.v.styles, &self.v.svg_hidden.1)), &shaper, n, (r.w, r.h), Some(&self.v.shared), &mut pics));
+            // Con imagenes puede cambiar sin que cambie el documento (otro fotograma, pixeles que
+            // llegan): se convierte en cada fotograma, que ademas dice que siguen a la vista.
+            let key = if pics.used { (u64::MAX, u64::MAX) } else { key };
             let old = self.canvas.vectors.insert(n, (key.0, key.1, size, l.clone()));
             // Si sale igual, se conserva la anterior para no repintarla.
+            let same =
+                |a: &DisplayList| a.items == l.items && a.images.len() == l.images.len() && a.images.iter().zip(&l.images).all(|(a, b)| Arc::ptr_eq(a, b));
             match old {
-                Some(o) if o.2 == size && o.3.items == l.items => {
+                Some(o) if o.2 == size && same(&o.3) => {
                     self.canvas.vectors.insert(n, (key.0, key.1, size, o.3.clone()));
                     o.3
                 }
