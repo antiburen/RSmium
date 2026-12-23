@@ -133,7 +133,7 @@ fn message(chan: &AsyncChannel, page: PageId, doc: DocumentId, socket: u32, bina
 }
 
 /// Fallo antes de abrir: `WsFailed` y `WsClosed` (1006).
-fn refuse(chan: &AsyncChannel, page: PageId, doc: DocumentId, socket: u32) {
+pub(crate) fn refuse(chan: &AsyncChannel, page: PageId, doc: DocumentId, socket: u32) {
     notify(chan, ToRenderer::WsFailed { page, doc, socket });
     notify(chan, ToRenderer::WsClosed { page, doc, socket, code: 1006, reason: String::new(), clean: false });
 }

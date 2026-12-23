@@ -7,9 +7,10 @@
 //! seguro no son parte de ella: el que pide otros recibe `error`. Dura mientras quede algun
 //! documento conectado.
 
+use crate::csp::WorkerSlot;
 use crate::host::{DocContext, NetContext, PageOptions, Processes, SiteKey};
 use crate::service_workers::blocked;
-use rsm_protocol::{Credentials, Destination, DocumentId, PageId, ToBrowser, ToRenderer};
+use rsm_protocol::{Credentials, Destination, DocumentId, PageId, RequestMode, ToBrowser, ToRenderer};
 use rsm_url::{Origin, Site, Url};
 
 /// Vivos a la vez por particion y origen, y en total: cada uno es un hilo del motor.
@@ -51,6 +52,12 @@ struct Worker {
     page: PageId,
     doc: DocumentId,
     clients: Vec<Connection>,
+    /// `worker-src` de quien lo creo: juzga la descarga del script y sus `import` estaticos.
+    creator: Vec<Vec<String>>,
+    /// La CSP de la respuesta del script, que el navegador lee de ella: rige todo lo demas.
+    csp: WorkerSlot,
+    /// El script ya se pidio: otra peticion igual no cambia la politica.
+    asked: bool,
 }
 
 #[derive(Default)]
@@ -62,6 +69,35 @@ impl SharedWorkers {
     /// `page` es la pagina oculta de un `SharedWorker`.
     pub(crate) fn is_hidden(&self, page: PageId) -> bool {
         self.workers.iter().any(|w| w.page == page)
+    }
+
+    /// Las cabeceras CSP que rigen la pagina oculta `page`: las de la respuesta de su script y,
+    /// mientras no llegan, una que lo niega todo. `None`: no es de un `SharedWorker`.
+    pub(crate) fn policies(&self, page: PageId) -> Option<Vec<String>> {
+        let w = self.workers.iter().find(|w| w.page == page)?;
+        Some(w.csp.policies().unwrap_or_else(|| vec![rsm_webapi::CSP_DENY_ALL.to_string()]))
+    }
+
+    /// Las listas CSP de una peticion de la pagina oculta `page` y, si es la de su script, donde
+    /// dejar la politica de la respuesta. El numero de worker que diga el renderer no cuenta.
+    pub(crate) fn lists(
+        &mut self,
+        page: PageId,
+        (url, destination, mode): (&str, Destination, RequestMode),
+        from_renderer: Vec<Vec<String>>,
+    ) -> Option<(Vec<Vec<String>>, Option<WorkerSlot>)> {
+        let w = self.workers.iter_mut().find(|w| w.page == page)?;
+        if destination != Destination::Worker {
+            let headers = self.policies(page)?;
+            return Some((crate::csp::lists(&headers, destination, from_renderer), None));
+        }
+        // El script o un `import` estatico: los pide quien lo crea, con su `worker-src`.
+        let bare = |u: &str| Url::parse(u).map(|u| u.without_fragment().as_str().to_string()).ok();
+        let main = !w.asked && mode == RequestMode::SameOrigin && bare(url).is_some() && bare(url) == bare(&w.key.url);
+        w.asked |= main;
+        let mut lists = w.creator.clone();
+        lists.extend(from_renderer);
+        Some((lists, main.then(|| w.csp.clone())))
     }
 }
 
@@ -155,7 +191,7 @@ impl Processes {
                     sandbox: 0,
                 };
                 let net = p.net.clone();
-                self.shared_start(key, options, (hidden, &net)).ok_or("no se pudo arrancar")?
+                self.shared_start(key, options, (hidden, &net, lists)).ok_or("no se pudo arrancar")?
             }
         };
         let hidden = self.shared.workers[at].page;
@@ -172,13 +208,14 @@ impl Processes {
     }
 
     /// Crea la pagina oculta y arranca su hilo. Devuelve su posicion.
-    fn shared_start(&mut self, key: Key, options: Options, (ctx, net): (DocContext, &NetContext)) -> Option<usize> {
+    fn shared_start(&mut self, key: Key, options: Options, (ctx, net, creator): (DocContext, &NetContext, Vec<Vec<String>>)) -> Option<usize> {
         let site = SiteKey::for_frame(&ctx.url, &ctx.top_site, key.incognito);
         let url = ctx.url.as_str().to_string();
         let page_options = PageOptions { key: site, net: net.clone(), width: 1, height: 1, scale: 1.0, zoom: 1.0, visible: false };
         let page = self.create_page(page_options).ok()?;
         let name = key.name.clone();
-        self.shared.workers.push(Worker { key, options, page, doc: 0, clients: Vec::new() });
+        let csp = WorkerSlot::new(ctx.origin.clone());
+        self.shared.workers.push(Worker { key, options, page, doc: 0, clients: Vec::new(), creator, csp, asked: false });
         let Some(doc) = self.hidden_document(page, ctx, net, Vec::new()) else {
             self.shared.workers.pop();
             self.close_page(page);

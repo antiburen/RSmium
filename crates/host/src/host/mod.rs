@@ -3068,7 +3068,11 @@ impl Processes {
                 // CSP: las listas de sus cabeceras, que el navegador conoce, mas las que manda el
                 // renderer (las de `<meta>`). Todas solo restringen.
                 let own = ctx.network_url().unwrap_or_else(|| ctx.url.clone());
-                let (lists, slot) = p.tree.workers.lists((p.doc, &p.tree.csp, &own), (worker, &url, destination, mode), csp_src);
+                // La pagina oculta de un `SharedWorker` se rige por la respuesta de su script.
+                let (lists, slot) = match self.shared.is_hidden(page) {
+                    true => self.shared.lists(page, (&url, destination, mode), csp_src).unwrap_or_default(),
+                    false => p.tree.workers.lists((p.doc, &p.tree.csp, &own), (worker, &url, destination, mode), csp_src),
+                };
                 if !lists.is_empty() && Url::parse(&url).is_ok_and(|u| matches!(u.scheme(), "http" | "https") && !crate::csp::allowed(&lists, &u, &own)) {
                     let _ = self.send(host_id, ToRenderer::NetEnd { page, request, error: Some(NetErrorCode::Blocked), body: None });
                     return;
@@ -3150,6 +3154,10 @@ impl Processes {
             B::WsOpen { doc, socket, url, protocols, .. } => {
                 let Some(ctx) = &p.ctx else { return };
                 let Some(h) = self.hosts.get(&host_id) else { return };
+                if self.shared.policies(page).is_some_and(|csp| !crate::csp::socket_allowed(&csp, &url, &ctx.url)) {
+                    sockets::refuse(&h.chan, page, doc, socket);
+                    return;
+                }
                 let verdict = self.sockets.open(h.chan.clone(), &p.net.client, p.net.incognito, ctx, page, doc, socket, &url, protocols);
                 if verdict == sockets::Verdict::Duplicate {
                     self.violation(host_id, format!("WebSocket {socket} repetido"), out);

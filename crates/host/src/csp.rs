@@ -149,6 +149,12 @@ pub(crate) fn allowed(lists: &[Vec<String>], url: &Url, own: &Url) -> bool {
     rsm_webapi::csp_redirect_allowed(lists, url, own)
 }
 
+/// Un WebSocket a `url` contra el `connect-src` de las cabeceras `headers`.
+pub(crate) fn socket_allowed(headers: &[String], url: &str, own: &Url) -> bool {
+    let lists = lists(headers, Destination::Empty, Vec::new());
+    lists.is_empty() || Url::parse(url).is_ok_and(|u| allowed(&lists, &u, own))
+}
+
 /// Comprobacion de las redirecciones de una peticion. Al negar deja en `blocked` solo el origen
 /// del destino.
 pub(crate) fn redirect_check(lists: Vec<Vec<String>>, own: Url, blocked: Arc<Mutex<Option<String>>>) -> rsm_net::RedirectCheck {
@@ -209,6 +215,18 @@ pub struct WorkerSlot {
     coep: Arc<OnceLock<Coep>>,
 }
 
+impl WorkerSlot {
+    /// Para un script que tiene que ser de `origin`.
+    pub(crate) fn new(origin: rsm_url::Origin) -> WorkerSlot {
+        WorkerSlot { origin, csp: Arc::default(), coep: Arc::default() }
+    }
+
+    /// Las cabeceras CSP de la respuesta; `None` mientras no llega una que valga como script.
+    pub(crate) fn policies(&self) -> Option<Vec<String>> {
+        self.csp.lock().ok()?.clone()
+    }
+}
+
 /// Workers de red que el navegador conoce de un documento: su CSP es la de la respuesta de su
 /// script principal, que el navegador recibio (el renderer no puede elegirla). Los que no conoce
 /// (`blob:`, `data:`, o pasado el tope) se juzgan con la del documento, que heredan.
@@ -246,7 +264,7 @@ impl Workers {
             let origin = own.origin();
             let same = mode == rsm_protocol::RequestMode::SameOrigin && Url::parse(url).is_ok_and(|u| u.origin().same_origin(&origin));
             let fresh = same && g.1.len() < MAX_WORKERS && !g.1.contains_key(&worker);
-            let slot = fresh.then(|| WorkerSlot { origin, csp: Arc::default(), coep: Arc::default() });
+            let slot = fresh.then(|| WorkerSlot::new(origin));
             if let Some(s) = &slot {
                 g.1.insert(worker, s.clone());
             }

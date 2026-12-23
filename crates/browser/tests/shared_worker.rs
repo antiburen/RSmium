@@ -4,7 +4,7 @@
 #![forbid(unsafe_code)]
 
 use rsm_net::{Client, Config, Request};
-use rsm_protocol::{Bytes, ConsoleLevel, Credentials, ReferrerPolicy, ToBrowser, ToRenderer};
+use rsm_protocol::{Bytes, CacheMode, ConsoleLevel, Credentials, Destination, RedirectMode, ReferrerPolicy, RequestMode, ToBrowser, ToRenderer};
 use rsm_sys::sandbox;
 use rsm_url::Url;
 use rsmium::host::fonts::FontShare;
@@ -13,7 +13,7 @@ use rsmium::storage::LocalStorage;
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 #[test]
@@ -36,6 +36,7 @@ fn text(s: &str) -> Bytes {
 /// La pagina oculta de un worker: su nombre, su documento y, por cada puerto que le llego, su par.
 struct Fake {
     name: String,
+    url: String,
     doc: u64,
     ports: HashMap<u64, u64>,
 }
@@ -68,8 +69,24 @@ fn fake_main() -> ! {
                     client(&send, page, doc, &url);
                 }
             }
-            ToRenderer::StartSharedWorker { page, doc, name, .. } => {
-                workers.insert(page, Fake { name, doc, ports: HashMap::new() });
+            ToRenderer::StartSharedWorker { page, doc, url, name, .. } => {
+                workers.insert(page, Fake { name, url, doc, ports: HashMap::new() });
+            }
+            // Lo que pide el worker `red` se contesta por sus puertos.
+            ToRenderer::NetEnd { page, request, error, .. } => {
+                if let Some(w) = workers.get(&page) {
+                    w.tell(&send, page, &format!("net {request} {}", if error.is_some() { "no" } else { "si" }));
+                    match request {
+                        1 => _ = send(&w.fetch(page, 2, &w.url, Destination::Worker, 1)),
+                        2 => hostile(&send, page, w),
+                        _ => {}
+                    }
+                }
+            }
+            ToRenderer::WsFailed { page, socket, .. } => {
+                if let Some(w) = workers.get(&page) {
+                    w.tell(&send, page, &format!("ws {socket}"));
+                }
             }
             // El worker termina justo cuando el navegador ya cerro su pagina.
             ToRenderer::ClosePage { page } => {
@@ -89,6 +106,10 @@ fn fake_main() -> ! {
                     }
                     "intruso" => {
                         send(&shared(page, doc, 0, "http://127.0.0.1/w.js", "otro", (1, 2)));
+                    }
+                    // Antes de pedir su script no puede pedir nada.
+                    "red" => {
+                        send(&w.fetch(page, 1, &w.url.replace("w.js?csp", "x?antes"), Destination::Empty, 0));
                     }
                     _ => {}
                 }
@@ -121,6 +142,52 @@ fn fake_main() -> ! {
         }
     }
     std::process::exit(0);
+}
+
+impl Fake {
+    fn tell(&self, send: &impl Fn(&ToBrowser) -> bool, page: u32, what: &str) {
+        for &peer in self.ports.values() {
+            send(&ToBrowser::PortMessage { page, doc: self.doc, port: peer, data: text(what), ports: Vec::new() });
+        }
+    }
+
+    fn fetch(&self, page: u32, request: rsm_protocol::RequestId, url: &str, destination: Destination, worker: u32) -> ToBrowser {
+        ToBrowser::Fetch {
+            page,
+            doc: self.doc,
+            request,
+            url: url.to_string(),
+            method: "GET".into(),
+            headers: Vec::new(),
+            body: None,
+            destination,
+            mode: if destination == Destination::Worker { RequestMode::SameOrigin } else { RequestMode::NoCors },
+            credentials: Credentials::SameOrigin,
+            cache: CacheMode::NoStore,
+            redirect: RedirectMode::Follow,
+            referrer_policy: ReferrerPolicy::Default,
+            keepalive: false,
+            csp_src: Vec::new(),
+            worker,
+            paced: false,
+        }
+    }
+}
+
+/// Un renderer que no cumple la `connect-src 'self'` de la respuesta del script: pide fuera,
+/// dice ser el documento u otro worker, redirige y abre WebSockets. `3` es lo unico permitido.
+fn hostile(send: &impl Fn(&ToBrowser) -> bool, page: u32, w: &Fake) {
+    let own = w.url.replace("w.js?csp", "");
+    let other = own.replace("127.0.0.1", "localhost");
+    for (request, url, worker) in
+        [(3, format!("{own}x?propio"), 1), (4, format!("{other}x?ajeno"), 0), (5, format!("{own}redir"), 1), (6, format!("{other}x?otro"), 99)]
+    {
+        send(&w.fetch(page, request, &url, Destination::Empty, worker));
+    }
+    for (socket, base) in [(1, &other), (2, &own)] {
+        let url = format!("{}ws-{socket}", base.replace("http:", "ws:"));
+        send(&ToBrowser::WsOpen { page, doc: w.doc, socket, url, protocols: Vec::new() });
+    }
 }
 
 fn shared(page: u32, doc: u64, id: u32, url: &str, name: &str, port: (u64, u64)) -> ToBrowser {
@@ -161,10 +228,13 @@ fn client(send: &impl Fn(&ToBrowser) -> bool, page: u32, doc: u64, url: &Url) {
             continue;
         }
         let ports = (1000 + 2 * k, 1001 + 2 * k);
+        // `red`: un script que responde con su propia CSP.
+        let script = if what == "red" { format!("{script}?csp") } else { script.clone() };
+        let name = if what == "red" { "red" } else { name };
         let mut m = shared(page, doc, k as u32, &script, name, ports);
         if let ToBrowser::SharedWorker { url: to, module, credentials, port, peer, csp_src, .. } = &mut m {
             match what {
-                "c" => {}
+                "c" | "red" => {}
                 "module" => *module = true,
                 "include" => *credentials = Credentials::Include,
                 "other" => *to = format!("{}/w.js", origin("localhost")),
@@ -199,13 +269,20 @@ fn client(send: &impl Fn(&ToBrowser) -> bool, page: u32, doc: u64, url: &Url) {
 
 // ---- el navegador ----
 
-/// Sirve paginas vacias. `/p` con `sin-worker` en la consulta lleva `worker-src 'none'`.
-fn server() -> u16 {
+/// Las rutas pedidas.
+type Log = Arc<Mutex<Vec<String>>>;
+
+/// Sirve paginas vacias. `/p` con `sin-worker` en la consulta lleva `worker-src 'none'`, un
+/// script con `csp` lleva `connect-src 'self'` y `/redir` manda a `localhost`.
+fn server() -> (u16, Log) {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = l.local_addr().unwrap().port();
+    let log = Log::default();
+    let seen = log.clone();
     std::thread::spawn(move || {
         for s in l.incoming() {
             let Ok(mut s) = s else { continue };
+            let seen = seen.clone();
             std::thread::spawn(move || {
                 let mut buf = Vec::new();
                 let mut b = [0u8; 4096];
@@ -217,13 +294,20 @@ fn server() -> u16 {
                 }
                 let req = String::from_utf8_lossy(&buf).to_string();
                 let path = req.split_whitespace().nth(1).unwrap_or("/").to_string();
-                let csp = if path.contains("sin-worker") { "Content-Security-Policy: worker-src 'none'\r\n" } else { "" };
-                let head = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n{csp}Content-Length: 1\r\nConnection: close\r\n\r\n ");
+                seen.lock().unwrap().push(path.clone());
+                let redirect = format!("Location: http://localhost:{port}/x?redirigido\r\n");
+                let (status, kind, extra) = match path.as_str() {
+                    "/redir" => ("302 Found", "text/html", redirect.as_str()),
+                    p if p.contains("sin-worker") => ("200 OK", "text/html", "Content-Security-Policy: worker-src 'none'\r\n"),
+                    "/w.js?csp" => ("200 OK", "text/javascript", "Content-Security-Policy: connect-src 'self'\r\n"),
+                    _ => ("200 OK", "text/html", ""),
+                };
+                let head = format!("HTTP/1.1 {status}\r\nContent-Type: {kind}\r\n{extra}Content-Length: 1\r\nConnection: close\r\n\r\n ");
                 let _ = s.write_all(head.as_bytes());
             });
         }
     });
-    port
+    (port, log)
 }
 
 fn net(incognito: bool) -> NetContext {
@@ -241,6 +325,7 @@ fn net(incognito: bool) -> NetContext {
 struct Browser {
     p: Processes,
     port: u16,
+    log: Log,
 }
 
 impl Browser {
@@ -249,7 +334,8 @@ impl Browser {
             HostConfig { launch_args: ["fake_child_entry", "--exact", "--test-threads=1", "-q"].iter().map(Into::into).collect(), ..HostConfig::default() };
         static FONTS: OnceLock<Arc<FontShare>> = OnceLock::new();
         let fonts = FONTS.get_or_init(|| Arc::new(FontShare::system())).clone();
-        Browser { p: Processes::new(cfg, fonts, Arc::new(|| {})), port: server() }
+        let (port, log) = server();
+        Browser { p: Processes::new(cfg, fonts, Arc::new(|| {})), port, log }
     }
 
     fn show(&mut self, page: u32, incognito: bool, host: &str, query: &str) {
@@ -310,6 +396,24 @@ fn replies(p: &Processes, page: u32) -> Vec<String> {
 /// La pagina oculta que contesto: la primera palabra del texto.
 fn who(reply: &str) -> String {
     reply.split(' ').nth(2).unwrap_or("").to_string()
+}
+
+#[test]
+fn the_browser_applies_the_policy_of_the_script_response_itself() {
+    let mut b = Browser::new();
+    let page = b.open("red=x");
+    for end in [" net 1 no", " net 2 si", " net 3 si", " net 4 no", " net 5 no", " net 6 no", " ws 1", " ws 2"] {
+        b.reply(page, end);
+    }
+    // El WebSocket permitido llega al servidor (que no lo es, y falla); lo negado, nunca.
+    let asked = b.log.lock().unwrap().clone();
+    for path in ["/x?propio", "/redir", "/ws-2"] {
+        assert!(asked.iter().any(|p| p == path), "{path}: {asked:?}");
+    }
+    for path in ["/x?antes", "/x?ajeno", "/x?otro", "/x?redirigido", "/ws-1"] {
+        assert!(!asked.iter().any(|p| p == path), "{path}: {asked:?}");
+    }
+    b.clean();
 }
 
 #[test]

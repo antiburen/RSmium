@@ -144,6 +144,64 @@ const BUCLE: &str = "<script>run(async () => {
   return got.join('|');
 });</script>";
 
+/// Lo que un worker intenta contra su propia politica: ninguna de las rutas `no-` debe pedirse.
+const CON_CSP: &str = "
+onconnect = async e => {
+  const port = e.ports[0];
+  const out = [];
+  out.push(await fetch('no-fetch').then(() => 'fetch', x => x.name));
+  out.push(await new Promise(res => {
+    const x = new XMLHttpRequest();
+    x.onload = () => res('xhr');
+    x.onerror = () => res('sin-xhr');
+    x.open('GET', 'no-xhr');
+    x.send();
+  }));
+  out.push(await new Promise(res => {
+    try {
+      const w = new WebSocket('ws://127.0.0.1:PORT/sh/no-ws');
+      w.onopen = () => res('ws');
+      w.onclose = () => res('sin-ws');
+    } catch (x) { res(x.name); }
+  }));
+  out.push(await new Promise(res => {
+    const s = new EventSource('no-es');
+    s.onopen = () => res('es');
+    s.onerror = () => { s.close(); res('sin-es'); };
+  }));
+  try { importScripts('http://localhost:PORT/sh/no-import.js'); out.push('importado'); } catch (x) { out.push(x.name); }
+  out.push(await import('http://localhost:PORT/sh/no-dinamico.mjs').then(() => 'dinamico', x => x.name));
+  try { eval('1'); out.push('eval'); } catch (x) { out.push(x.name); }
+  port.postMessage(out.join());
+};
+";
+
+/// De modulo y con todo negado: su `import` estatico lo pide quien lo crea, y despues nada.
+const CON_CSP_MOD: &str = "
+import { v } from './dep.mjs';
+onconnect = async e => {
+  const out = [v, await fetch('no-mod').then(() => 'fetch', x => x.name)];
+  e.ports[0].postMessage(out.join());
+};
+";
+
+const PIDE: &str = "
+onconnect = async e => e.ports[0].postMessage(await fetch('dato').then(r => r.status, x => x.name));
+";
+
+const CSP: &str = "<script>run(async () => {
+  const out = [await say(new SharedWorker('csp.js').port)];
+  out.push(await say(new SharedWorker('csp-mod.js', { type: 'module' }).port));
+  out.push(await say(new SharedWorker('muchas.js').port));
+  return out.join('|');
+});</script>";
+
+/// La politica del documento no es la del worker.
+const CSP_PAGINA: &str = "<script>run(async () => {
+  const own = await fetch('dato').then(() => 'fetch', x => x.name);
+  return own + '|' + await say(new SharedWorker('pide.js').port);
+});</script>";
+
 /// Ruta y `Sec-Fetch-Dest` de cada peticion.
 type Log = Arc<Mutex<Vec<(String, String)>>>;
 
@@ -194,6 +252,19 @@ fn route(path: &str) -> (&'static str, &'static str, &'static str, String) {
         "/sh/cierra" => page(CIERRA),
         "/sh/bucle" => page(BUCLE),
         "/sh/w.js" => js(W),
+        "/sh/csp" => page(CSP),
+        "/sh/csp-pagina" => ("200 OK", "text/html", "Content-Security-Policy: connect-src 'none'\r\n", format!("{HELPERS}{CSP_PAGINA}")),
+        "/sh/csp.js" => ("200 OK", "text/javascript", "Content-Security-Policy: connect-src 'none'; script-src 'self'\r\n", CON_CSP.to_string()),
+        "/sh/csp-mod.js" => ("200 OK", "text/javascript", "Content-Security-Policy: default-src 'none'\r\n", CON_CSP_MOD.to_string()),
+        // Nueve politicas que lo admiten todo: mas de las que se guardan, se niega.
+        "/sh/muchas.js" => (
+            "200 OK",
+            "text/javascript",
+            "Content-Security-Policy: default-src *,default-src *,default-src *,default-src *,default-src *,default-src *,default-src *,default-src *,default-src *\r\n",
+            PIDE.replace("'dato'", "'no-muchas'"),
+        ),
+        "/sh/pide.js" => js(PIDE),
+        "/sh/dato" => js(""),
         "/sh/malo.js" => js("esto no es ( javascript"),
         "/sh/mod.js" => js("import { v } from './dep.mjs'; onconnect = e => e.ports[0].postMessage(v);"),
         "/sh/dep.mjs" => js("export const v = 'modulo';"),
@@ -341,6 +412,27 @@ fn the_worker_uses_the_network_and_storage_like_any_worker() {
     let (mut t, net) = (Tabs::new(), net());
     let (_, got) = t.result(&net, &format!("http://127.0.0.1:{port}/sh/servicios"));
     assert_eq!(got, "true,guardado,object|difundido");
+    t.clean();
+}
+
+#[test]
+fn the_worker_obeys_the_policy_of_its_own_response() {
+    let (port, log) = server();
+    let (mut t, net) = (Tabs::new(), net());
+    let base = format!("http://127.0.0.1:{port}/sh/");
+    let (_, got) = t.result(&net, &format!("{base}csp"));
+    assert_eq!(got, "TypeError,sin-xhr,sin-ws,sin-es,NetworkError,TypeError,EvalError|modulo,TypeError|TypeError");
+    let asked: Vec<String> = log.lock().unwrap().iter().map(|(p, _)| p.clone()).filter(|p| p.contains("/no-")).collect();
+    assert!(asked.is_empty(), "{asked:?}");
+    t.clean();
+}
+
+#[test]
+fn the_worker_does_not_inherit_the_policy_of_its_documents() {
+    let (port, _) = server();
+    let (mut t, net) = (Tabs::new(), net());
+    let (_, got) = t.result(&net, &format!("http://127.0.0.1:{port}/sh/csp-pagina"));
+    assert_eq!(got, "TypeError|200");
     t.clean();
 }
 

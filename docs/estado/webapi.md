@@ -164,7 +164,9 @@ nombre), también entre pestañas, y se cierra al irse el último, sin los 5 s d
 `SharedWorkerGlobalScope` (`connect`, `name`, `close`), con los límites y la red de un worker dedicado. `error` con otro
 tipo o credenciales para la misma clave, si el script no carga o pasado el tope (16 por origen y sitio de arriba, 32 en
 total, 256 conexiones cada uno). Faltan: scripts `blob:` y `data:` (dan `error` y lo dicen en la consola; Chrome los
-admite), Trusted Types y CSP propias del worker, workers dentro de él y la consola del worker en la de sus documentos.
+admite), workers dentro de él y la consola del worker en la de sus documentos. Rige la CSP de la respuesta de su script, no
+la de sus documentos, en el renderer y en el navegador (que la lee él de la respuesta); los `import` estáticos de un módulo
+los juzga la `worker-src` de quien lo crea, como en Chrome.
 No se comprueba COEP. Si muere su renderer, los puertos quedan mudos.
 
 Bucle de eventos (ventana y workers): como el planificador de Chrome, las tareas se sirven por el orden en que quedan
