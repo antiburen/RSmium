@@ -40,10 +40,20 @@ LPAC (`WIN://NOALLAPPPKG` in the token).
 ## Frames
 The frame tree of each tab exists only in the browser (`rsm-host`, `frames.rs`). A frame's document is just another page of the
 renderer for its site; the process key is site, profile and, if the frame is cross-site, top-level site. Documents
-without network (`srcdoc`, `data:`) go with whoever wrote them. Every loaded document has its own JavaScript runtime; the initial
-blank document of a frame is another realm of its container's runtime (created by `rsm-webapi-frames`; the registry of those
-realms is `rsm-webapi-core/blank.rs`), and each window only
-recognizes as its own the objects of its realm.
+without network (`srcdoc`, `data:`) go with whoever wrote them. Every document is a JavaScript realm with its own window; the
+initial blank document of a frame is a realm of its container's (created by `rsm-webapi-frames`; the registry of those realms
+is `rsm-webapi-core/blank.rs`), and each window only recognizes as its own the objects of its realm.
+
+The browser gives each document an agent (`ScriptContext::agent`): documents of one tab with the same exact origin, the same
+`crossOriginIsolated` and the same process share it, and opaque origins share with nobody. `FrameTree` names, with their pages,
+the windows of a document's own agent; a renderer has no message to ask for one. The documents of an agent share one
+`Runtime`, so they reach each other synchronously: `rsm-renderer/agents.rs` groups the pages (and keeps out a document whose
+origin or isolation does not match, whatever number it was given) and `rsm-webapi-core/agent.rs` keeps which realms are in it.
+A page alone in its agent keeps its own runtime; when a second one joins, the group holds it and lends it to whichever page is
+being served, while the others' trees and views are lent to their windows, because the code that runs may read and change
+them. A document that goes away (navigated or removed) keeps its objects but is inert: its `Host` is swapped for one that does
+nothing, and its realm lives while something reaches it. A message between members still goes through the browser
+(`WindowRef::Member`, only between pages of one agent), which sets its origin.
 
 The browser sets each document's origin, its top-level site and its isolation, and applies the embedding policy
 (`host/embed.rs`) before delivering anything. A renderer names another window with a relative reference that the browser

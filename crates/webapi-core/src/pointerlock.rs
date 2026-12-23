@@ -12,6 +12,14 @@ use crate::exc::dom_err;
 use rsm_dom::NodeId;
 use rsm_js::{CallInfo, HostResult, Rooted, Runtime, Value};
 
+/// Ranura con el elemento que ha pedido la captura del puntero (`setPointerCapture`).
+pub const CAPTURE_PENDING: &str = "pointerPending";
+
+/// El documento tiene el puntero bloqueado.
+pub fn locked(cx: &Cx) -> bool {
+    cx.page.borrow().pointer_lock.target.is_some()
+}
+
 /// Promesas que esperan a la vez a la misma respuesta.
 const MAX_WAITING: usize = 16;
 
@@ -99,6 +107,10 @@ fn changed(cx: &Cx, promises: Vec<Rooted>) {
     crate::eventloop::queue_task(
         cx,
         Box::new(move |cx, rt| {
+            // Bloqueado se suelta la captura; `lostpointercapture` sale con el siguiente evento.
+            if locked(cx) {
+                cx.set_misc(rt, CAPTURE_PENDING, Value::UNDEFINED);
+            }
             fire(cx, rt, "pointerlockchange")?;
             for p in promises {
                 let p = p.get(rt);

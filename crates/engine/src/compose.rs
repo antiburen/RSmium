@@ -57,6 +57,8 @@ pub(crate) struct OwnWheel {
     pub space: Space,
     /// Ejes de los que se ocupa: (horizontal, vertical).
     pub axes: (bool, bool),
+    /// Hay un oyente que puede cancelarla.
+    pub listener: bool,
 }
 
 /// Desplazamiento que pide la pagina.
@@ -389,6 +391,16 @@ impl Composer {
 
     pub fn gliding(&self) -> bool {
         self.glide.is_some()
+    }
+
+    /// Si en (`x`, `y`) hay un oyente que puede cancelar la rueda.
+    pub fn wheel_listener(&self, x: i32, y: i32) -> bool {
+        self.frame.as_ref().is_some_and(|f| {
+            f.own_wheel.iter().filter(|o| o.listener).any(|o| {
+                let d = f.follow(&o.space, self.at);
+                o.rect.translate(d.0, d.1).contains(&IRect::new(x, y, 1, 1))
+            })
+        })
     }
 
     /// La rueda giro sobre (`x`, `y`): `by` son pixeles fisicos hacia abajo y a la derecha.

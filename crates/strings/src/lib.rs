@@ -299,9 +299,12 @@ pub const SET_THIRD_ALLOW_TEXT: &Text = &Text::new(
 );
 pub const SET_SITE_DATA: &Text = &Text::new("Cookies y datos de sitios", "Cookies and site data");
 pub const SET_SITE_DATA_TEXT: &Text = &Text::new(
-    "Permitir deja que un sitio use sus cookies aunque aparezca dentro de otro. Bloquear impide todas sus cookies y datos desde la siguiente carga.",
-    "Allow lets a site use its cookies even inside another one. Block stops all its cookies and data from the next load.",
+    "Permitir deja que un sitio use sus cookies aunque aparezca dentro de otro. Borrar al cerrar, además, borra sus datos al cerrar todas las ventanas. Bloquear impide todas sus cookies y datos desde la siguiente carga.",
+    "Allow lets a site use its cookies even inside another one. Delete on close also deletes its data when you close all windows. Block stops all its cookies and data from the next load.",
 );
+pub const SET_CLEAR_ON_EXIT: &Text = &Text::new("Borrar los datos de los sitios al cerrar todas las ventanas", "Delete site data when you close all windows");
+pub const CLEAR_ON_EXIT_SITE: &Text = &Text::new("Borrar al cerrar", "Delete on close");
+pub const COOKIES_CLEARED: &Text = &Text::new("se borran al cerrar", "deleted on close");
 pub const SITE_FIELD_HINT: &Text = &Text::new("Sitio, por ejemplo ejemplo.com", "Site, for example example.com");
 pub const ALLOW_SITE: &Text = &Text::new("Permitir", "Allow");
 pub const BLOCK_SITE: &Text = &Text::new("Bloquear", "Block");
@@ -656,6 +659,9 @@ pub const ALL: &[(&str, &Text)] = &[
     ("SET_THIRD_ALLOW_TEXT", SET_THIRD_ALLOW_TEXT),
     ("SET_SITE_DATA", SET_SITE_DATA),
     ("SET_SITE_DATA_TEXT", SET_SITE_DATA_TEXT),
+    ("SET_CLEAR_ON_EXIT", SET_CLEAR_ON_EXIT),
+    ("CLEAR_ON_EXIT_SITE", CLEAR_ON_EXIT_SITE),
+    ("COOKIES_CLEARED", COOKIES_CLEARED),
     ("SITE_FIELD_HINT", SITE_FIELD_HINT),
     ("ALLOW_SITE", ALLOW_SITE),
     ("BLOCK_SITE", BLOCK_SITE),
@@ -829,6 +835,7 @@ pub const ALL: &[(&str, &Text)] = &[
     ("CAPTIONS_OFF", CAPTIONS_OFF),
     ("CAPTIONS_UNKNOWN", CAPTIONS_UNKNOWN),
     ("PIP_TITLE", PIP_TITLE),
+    ("MEDIA_INCOGNITO", MEDIA_INCOGNITO),
     ("FULLSCREEN_EXIT", FULLSCREEN_EXIT),
     ("FULLSCREEN_POINTER_EXIT", FULLSCREEN_POINTER_EXIT),
     ("POINTER_EXIT", POINTER_EXIT),
@@ -895,8 +902,7 @@ pub fn tp_exception(host: &str) -> String {
     tr(format!("Permitidas en {host}"), format!("Allowed on {host}"))
 }
 
-pub fn site_rule(host: &str, allow: bool) -> String {
-    let state = if allow { COOKIES_ALLOWED.get() } else { COOKIES_BLOCKED.get() };
+pub fn site_rule(host: &str, state: &str) -> String {
     format!("{host}: {state}")
 }
 
@@ -926,6 +932,8 @@ pub const CAPTIONS_OFF: &Text = &Text::new("Desactivados", "Off");
 pub const CAPTIONS_UNKNOWN: &Text = &Text::new("Desconocido", "Unknown");
 /// Nombre de la ventana flotante de un video.
 pub const PIP_TITLE: &Text = &Text::new("Imagen en imagen", "Picture in picture");
+/// Lo que el panel multimedia de Windows dice de una ventana de incognito (como Chrome).
+pub const MEDIA_INCOGNITO: &Text = &Text::new("Un sitio web está reproduciendo elementos multimedia", "A site is playing media");
 pub const FULLSCREEN_EXIT: &Text = &Text::new("Pulsa Esc para salir", "Press Esc to exit full screen");
 /// A pantalla completa y con el puntero bloqueado a la vez.
 pub const FULLSCREEN_POINTER_EXIT: &Text = &Text::new("Pulsa Esc para salir y recuperar el ratón", "Press Esc to exit full screen and get your pointer back");

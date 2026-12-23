@@ -128,6 +128,21 @@ pub struct BoxSizes {
     pub device_pixel_content_box: (f64, f64),
 }
 
+/// `rootMargin` (arriba, derecha, abajo, izquierda): pixeles mas un porcentaje de la raiz (de su
+/// alto arriba y abajo, de su ancho a los lados, como Chrome).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RootMargin {
+    pub px: [f64; 4],
+    pub percent: [f64; 4],
+}
+
+impl RootMargin {
+    /// Los margenes en pixeles para una raiz de `width` por `height`.
+    pub fn resolve(&self, width: f64, height: f64) -> [f64; 4] {
+        std::array::from_fn(|i| self.px[i] + self.percent[i] / 100.0 * if i % 2 == 0 { height } else { width })
+    }
+}
+
 /// Geometria para `IntersectionObserver`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Intersection {
@@ -512,6 +527,8 @@ pub enum WindowRef {
     Popup(u32),
     /// Otra ventana, por el identificador que le dio el navegador.
     Window(u32),
+    /// Un documento del mismo agente, por su pagina.
+    Member(u32),
 }
 
 /// Tamano y sitio que pide `window.open` para una ventana emergente, en px CSS.
@@ -571,11 +588,14 @@ pub struct FrameTree {
     pub parent: Vec<String>,
     /// Los marcos de cada marco de este documento, por la clave de su elemento.
     pub children: Vec<(u32, Vec<String>)>,
-    /// Ventanas con documento cargado del mismo origen que este: la superior, la que lo contiene
-    /// y marcos suyos, por clave.
-    pub same_top: bool,
-    pub same_parent: bool,
-    pub same_children: Vec<u32>,
+    /// Ventanas cuyo documento es del mismo agente que este, con la pagina de cada una: la
+    /// superior; la que lo contiene, con la clave que su documento dio a este marco; sus
+    /// hermanos, por posicion; los marcos suyos, por clave; y los marcos de estos.
+    pub same_top: Option<u32>,
+    pub same_parent: Option<(u32, u32)>,
+    pub same_siblings: Vec<(u32, u32)>,
+    pub same_children: Vec<(u32, u32)>,
+    pub same_grandchildren: Vec<(u32, (u32, u32))>,
 }
 
 /// Orden de `BroadcastChannel` o de Web Locks de la ventana o de un worker para el navegador
@@ -762,6 +782,20 @@ pub trait AudioStream: Send {
     fn closed(&self) -> bool;
 }
 
+/// Unidad de `Selection.modify`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Granularity {
+    Character,
+    Word,
+    Sentence,
+    Line,
+    Paragraph,
+    LineBoundary,
+    SentenceBoundary,
+    ParagraphBoundary,
+    DocumentBoundary,
+}
+
 pub trait Host {
     // ---- reloj ----
     /// Milisegundos monotonicos desde el inicio de la navegacion.
@@ -888,6 +922,11 @@ pub trait Host {
     fn frame_fullscreen_exit(&mut self, frame: u32) {
         let _ = frame;
     }
+    /// El elemento del marco `frame`, con un documento del mismo agente, salio del documento: ese
+    /// documento ya no hace nada y, si el elemento vuelve, el marco se carga de nuevo.
+    fn frame_removed(&mut self, frame: u32) {
+        let _ = frame;
+    }
     /// La pagina pide bloquear el puntero (`on`; `unadjusted`: sin la aceleracion del sistema) o
     /// soltarlo. La respuesta llega con `Window::pointer_lock_reply(id, ..)`.
     fn pointer_lock(&mut self, id: u32, on: bool, unadjusted: bool) {
@@ -898,6 +937,18 @@ pub trait Host {
         let _ = (doc, target);
     }
     fn element_from_point(&mut self, doc: &Document, x: f64, y: f64) -> Option<NodeId> {
+        let _ = (doc, x, y);
+        None
+    }
+    /// `Selection.modify`: el foco nuevo al mover una unidad el de la seleccion `[ancla, foco]`.
+    fn modify_selection(&mut self, doc: &Document, selection: [(NodeId, u32); 2], extend: bool, forward: bool, unit: Granularity) -> Option<(NodeId, u32)> {
+        let _ = (doc, selection, extend, forward, unit);
+        None
+    }
+    /// Donde caeria el cursor de texto al pulsar en un punto del viewport: nodo y desplazamiento
+    /// en unidades UTF-16. En un campo de texto, el propio campo, el desplazamiento en su valor y
+    /// el rectangulo del cursor.
+    fn caret_from_point(&mut self, doc: &Document, x: f64, y: f64) -> Option<(NodeId, u32, Option<Rect>)> {
         let _ = (doc, x, y);
         None
     }
@@ -927,9 +978,9 @@ pub trait Host {
         let _ = (doc, node);
         (0.0, 0.0, 16.0)
     }
-    /// `root` es `None` para el viewport. `margin` son los margenes ya en px
-    /// (arriba, derecha, abajo, izquierda).
-    fn intersection(&mut self, doc: &Document, target: NodeId, root: Option<NodeId>, margin: [f64; 4]) -> Option<Intersection> {
+    /// `root` es `None` para el viewport. `margin` es el `rootMargin`, con sus porcentajes aun
+    /// sin resolver.
+    fn intersection(&mut self, doc: &Document, target: NodeId, root: Option<NodeId>, margin: RootMargin) -> Option<Intersection> {
         let _ = (doc, target, root, margin);
         None
     }
@@ -1293,10 +1344,6 @@ pub trait Host {
     fn canvas_backend(&mut self) -> Option<Box<dyn crate::CanvasBackend>> {
         None
     }
-    /// Hay WebGL (proceso de GPU disponible). Sin el, las interfaces de WebGL no existen.
-    fn webgl_supported(&mut self) -> bool {
-        false
-    }
     /// Contexto WebGL nuevo (en el proceso de GPU). Sin el, `getContext('webgl')` da null.
     fn webgl_backend(&mut self) -> Option<Box<dyn crate::WebGlBackend>> {
         None
@@ -1418,10 +1465,6 @@ pub trait ThreadServices: Send + Sync {
     fn decode_image(&self, bytes: &[u8]) -> Option<crate::Bitmap> {
         let _ = bytes;
         None
-    }
-    /// Hay WebGL para los workers (como [`Host::webgl_supported`]).
-    fn webgl_supported(&self) -> bool {
-        false
     }
     /// Contexto WebGL nuevo para un `OffscreenCanvas` del worker.
     fn webgl_backend(&self) -> Option<Box<dyn crate::WebGlBackend>> {

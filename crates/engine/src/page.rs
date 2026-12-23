@@ -95,6 +95,8 @@ pub(crate) struct Doc {
     pub input: InputState,
     /// Con lo que se crean los scripts, por si hay que volver a empezar el documento.
     script_options: Option<ScriptOptions>,
+    /// Prestado a su ventana mientras corre otro documento de su agente: el reloj que habia.
+    pub(crate) peer: Option<Option<std::time::Instant>>,
     /// Marcos (`<iframe>`) del documento.
     pub(crate) frames: crate::frames::Frames,
     /// La pagina es un marco: lo que decidio el anfitrion.
@@ -255,6 +257,9 @@ pub struct Page {
     /// Lo que se sabe de la ventana del documento que se va a cargar (ver [`WindowState`]).
     window_context: Option<WindowState>,
     pub(crate) doc: Option<Doc>,
+    /// El agente del documento, prestado por el integrador mientras lo atiende, y la pagina de
+    /// esta en el.
+    agent: Option<(rsm_webapi::Agent, u32)>,
     /// Cuando acabo el ultimo calculo de estilos y layout, y lo que costo.
     laid: Option<(Instant, Duration)>,
 }
@@ -319,6 +324,7 @@ impl Page {
             frame_tree: None,
             window_context: None,
             doc: None,
+            agent: None,
             laid: None,
         }
     }
@@ -442,6 +448,14 @@ impl Page {
         }
     }
 
+    /// Lo pulsado en los controles de multimedia del sistema.
+    pub fn media_button(&mut self, host: &mut dyn Host, button: crate::host::MediaButton) {
+        if let Some(d) = self.doc.as_mut() {
+            d.media_button(host, button);
+        }
+        self.sync(host);
+    }
+
     pub fn pointer_lock_reply(&mut self, host: &mut dyn Host, id: u32, result: u8) {
         if let Some(d) = &mut self.doc {
             d.pointer_lock_reply(host, id, result);
@@ -523,10 +537,68 @@ impl Page {
     /// que hagan sus oyentes es suyo, no del siguiente.
     pub fn unload_document(&mut self, host: &mut dyn Host) {
         if let Some(mut old) = self.doc.take() {
+            // Si su marco ya se quito del documento que lo contenia, revive para despedirse.
+            old.revive();
             old.cancel_all(host);
             old.media_close(host);
             old.unload(host);
+            self.retire(old);
         }
+    }
+
+    /// Saca de su agente la ventana del documento `old`, que ya no se usara mas.
+    fn retire(&mut self, mut old: Doc) {
+        if let Some((agent, _)) = &mut self.agent {
+            old.retire(agent);
+            // La ventana se suelta ya sin el runtime.
+            drop(old);
+        }
+    }
+
+    // ---- agente ----
+
+    /// Pone en un agente el documento actual, como el de la pagina `page`, y entrega su runtime.
+    /// `None` si no ejecuta scripts o ya esta en uno.
+    pub fn share(&mut self, page: u32) -> Option<rsm_webapi::Agent> {
+        self.doc.as_mut()?.dom.script_mut()?.window.share(page)
+    }
+
+    /// Presta el runtime de su agente mientras se atiende algo de esta pagina (`page` en el); se
+    /// recupera con [`Page::return_agent`]. Los documentos que se carguen mientras tanto se crean
+    /// en el. Los demas documentos del agente tienen que tener prestado lo suyo
+    /// ([`Page::lend_peer`]).
+    pub fn lend_agent(&mut self, mut agent: rsm_webapi::Agent, page: u32) {
+        if let Some(s) = self.doc.as_mut().and_then(|d| d.dom.script_mut()) {
+            s.window.lend(&mut agent);
+        }
+        self.agent = Some((agent, page));
+    }
+
+    pub fn return_agent(&mut self) -> Option<rsm_webapi::Agent> {
+        let (mut agent, _) = self.agent.take()?;
+        if let Some(s) = self.doc.as_mut().and_then(|d| d.dom.script_mut()) {
+            s.window.unlend(&mut agent);
+        }
+        Some(agent)
+    }
+
+    /// Deja el documento y la vista a su ventana mientras corre otro documento de su agente.
+    pub fn lend_peer(&mut self) {
+        if let Some(d) = &mut self.doc {
+            d.lend_peer();
+        }
+    }
+
+    /// Los recupera y dice cuando hay que atender lo que ese codigo dejo pedido.
+    pub fn return_peer(&mut self, now: Instant) -> Option<Instant> {
+        let d = self.doc.as_mut()?;
+        d.return_peer();
+        d.script_wakeup(now)
+    }
+
+    /// El documento esta en un agente.
+    pub fn shared(&self) -> bool {
+        self.doc.as_ref().and_then(|d| d.dom.script()).is_some_and(|s| s.window.is_shared())
     }
 
     /// Empieza un documento. `script` permite ejecutar sus scripts; sin el, la pagina se
@@ -534,7 +606,8 @@ impl Page {
     pub fn load_document(&mut self, host: &mut dyn Host, head: &ResponseHead, script: Option<ScriptOptions>) {
         self.unload_document(host);
         host.set_cursor(Cursor::Arrow);
-        let mut d = Doc::new(self.env.clone(), head, script, None, self.clock, self.frame.clone());
+        let agent = self.agent.as_mut().map(|(a, page)| (a, *page));
+        let mut d = Doc::new(self.env.clone(), head, script, None, self.clock, self.frame.clone(), agent);
         d.visited = self.visited.clone();
         self.doc = Some(d);
         self.frame_tree = None;
@@ -555,12 +628,14 @@ impl Page {
 
     /// Un `<meta charset>` tardio: se vuelve a empezar con esa codificacion y lo ya recibido.
     fn restart_with(&mut self, host: &mut dyn Host, enc: Encoding) {
-        let Some(d) = &mut self.doc else { return };
+        let Some(mut d) = self.doc.take() else { return };
         let (head, raw, script) = (d.head(), d.raw.take().unwrap_or_default(), d.script_options.take());
         d.cancel_all(host);
         d.media_close(host);
         d.detach_all_frames(host);
-        let mut n = Doc::new(self.env.clone(), &head, script, Some(enc), self.clock, self.frame.clone());
+        self.retire(d);
+        let agent = self.agent.as_mut().map(|(a, page)| (a, *page));
+        let mut n = Doc::new(self.env.clone(), &head, script, Some(enc), self.clock, self.frame.clone(), agent);
         n.visited = self.visited.clone();
         n.begin(host, &head);
         n.data(host, &raw);

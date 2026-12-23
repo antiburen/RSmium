@@ -280,24 +280,29 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             type_or_null(rt, property_type(&tag, &prop, el_ns.as_deref()))
         })
         .obj(rt, reg);
-    // `eval(trustedScript)` ejecuta su texto. Un enganche por runtime, puesto por la primera
-    // ventana (la de la pagina): los valores de los documentos en blanco de sus marcos, que
-    // comparten el runtime, se buscan en la ventana duena de su realm.
+    // Un enganche por runtime, puesto por la primera ventana: ver [`code_for_eval`].
     if rt.code_for_eval_hook().is_none() {
-        let weak: Weak<Cx> = Rc::downgrade(cx);
-        rt.set_code_for_eval(Rc::new(move |rt, v| {
-            let cx = weak.upgrade()?;
-            let found = match trusted_of(&cx, rt, v) {
-                Some(t) => Some(t),
-                None => rsm_webapi_core::blank::owner_of(&cx, rt, v).and_then(|(owner, _)| trusted_of(&owner, rt, v)),
-            };
-            match found {
-                Some((TrustedKind::Script, s)) => rt.string(&s).ok(),
-                _ => None,
-            }
-        }));
+        rt.set_code_for_eval(code_for_eval(cx));
     }
     Ok(())
+}
+
+/// `eval(trustedScript)` ejecuta su texto, visto desde `cx`: los valores de otras ventanas del
+/// runtime (documentos en blanco de sus marcos, el resto del agente) se buscan en la duena de su
+/// realm. En un runtime compartido se pone el de la ventana que lo tiene prestado.
+pub(crate) fn code_for_eval(cx: &Rc<Cx>) -> rsm_js::CodeForEval {
+    let weak: Weak<Cx> = Rc::downgrade(cx);
+    Rc::new(move |rt, v| {
+        let cx = weak.upgrade()?;
+        let found = match trusted_of(&cx, rt, v) {
+            Some(t) => Some(t),
+            None => rsm_webapi_core::blank::owner_of(&cx, rt, v).and_then(|(owner, _)| trusted_of(&owner, rt, v)),
+        };
+        match found {
+            Some((TrustedKind::Script, s)) => rt.string(&s).ok(),
+            _ => None,
+        }
+    })
 }
 
 /// `emptyHTML` y `emptyScript`: siempre el mismo objeto en cada ventana.

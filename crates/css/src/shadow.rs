@@ -18,7 +18,9 @@ pub(crate) struct Scoped {
     /// Hojas adoptadas por el documento (`document.adoptedStyleSheets`).
     pub document: Vec<Rc<StyleSheet>>,
     pub built: FastMap<NodeId, Rc<Stylist>>,
-    cache: Vec<(Vec<usize>, Rc<Stylist>)>,
+    /// Lo compilado por lista de hojas. Las guarda: asi ninguna otra ocupa su direccion mientras
+    /// sirven de clave.
+    cache: Vec<(Vec<Rc<StyleSheet>>, Rc<Stylist>)>,
 }
 
 fn key(sheets: &[Rc<StyleSheet>]) -> Vec<usize> {
@@ -59,7 +61,7 @@ impl Scoped {
         for r in missing {
             let sheets = &self.sheets[&r];
             let k = key(sheets);
-            let st = match self.cache.iter().find(|c| c.0 == k) {
+            let st = match self.cache.iter().find(|c| key(&c.0) == k) {
                 Some(c) => c.1.clone(),
                 None => {
                     let list: Vec<(Rc<StyleSheet>, Origin)> = sheets.iter().map(|s| (s.clone(), Origin::Author)).collect();
@@ -67,7 +69,7 @@ impl Scoped {
                     if self.cache.len() >= MAX_CACHED_STYLISTS {
                         self.cache.remove(0);
                     }
-                    self.cache.push((k, st.clone()));
+                    self.cache.push((sheets.clone(), st.clone()));
                     st
                 }
             };

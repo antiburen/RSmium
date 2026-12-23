@@ -673,7 +673,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         )
         .getter("defaultView", |cx, rt, call| {
             let doc = this_doc(cx, rt, call)?;
-            Ok(if doc == cx.doc().root() { rt.global_object() } else { Value::NULL })
+            Ok(if doc == cx.doc().root() && !cx.dead.get() { rt.global_object() } else { Value::NULL })
         })
         .accessor(
             "location",
@@ -730,6 +730,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
     let c = (crate::areas::areas().media_document)(c);
     let c = crate::events::handler_props(c, crate::events::GLOBAL_HANDLERS);
     let c = crate::events::handler_props(c, &["readystatechange", "visibilitychange", "DOMContentLoaded_"]);
+    let c = (crate::areas::areas().dom_members)("Document", c);
     let doc_cls = c.node(rt, reg);
     Cls::new(cx, "HTMLDocument").parent(doc_cls).node(rt, reg);
     Cls::new(cx, "XMLDocument").parent(doc_cls).node(rt, reg);

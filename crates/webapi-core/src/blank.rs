@@ -97,6 +97,7 @@ fn drop_child(rt: &mut Runtime, c: Child) {
 
 /// Retira las ventanas de los marcos de esta ventana que han salido del documento.
 pub(crate) fn close_disconnected(cx: &Cx, rt: &mut Runtime) {
+    detach_members(cx);
     let gone: Vec<NodeId> = {
         let kids = cx.blank.kids.borrow();
         if kids.is_empty() {
@@ -107,6 +108,41 @@ pub(crate) fn close_disconnected(cx: &Cx, rt: &mut Runtime) {
     };
     for n in gone {
         close(cx, rt, n);
+    }
+}
+
+/// Los marcos del agente cuyo elemento salio del documento quedan inertes en el acto, como en
+/// los navegadores: el integrador los desecha despues (con sus oyentes de salida).
+fn detach_members(cx: &Cx) {
+    let gone: Vec<(u32, u32)> = {
+        let page = cx.page.borrow();
+        let children = page.frame.tree.as_ref().map_or(&[][..], |t| &t.same_children);
+        if children.is_empty() && page.frame.loaded.is_empty() {
+            return;
+        }
+        let d = cx.doc();
+        // Por la clave y no por la lista que habia al llegar el arbol: entonces el documento
+        // puede no haber estado a mano.
+        let shown = |key: u32| d.node_at(key as usize).is_some_and(|n| d.element(n).is_some_and(crate::frames::hosts_frame) && d.is_connected(n));
+        children.iter().copied().filter(|&(key, _)| !shown(key)).collect()
+    };
+    {
+        let d = cx.doc();
+        cx.page.borrow_mut().frame.loaded.retain(|&n| d.is_connected(n));
+    }
+    for (key, page) in gone {
+        let Some(m) = crate::agent::member(cx, page) else { continue };
+        // Tambien los del agente que cuelgan de el.
+        let below: Vec<u32> = {
+            let own = cx.page.borrow();
+            own.frame.tree.as_ref().map_or_else(Vec::new, |t| t.same_grandchildren.iter().filter(|g| g.0 == key).map(|g| g.1.1).collect())
+        };
+        let inside: Vec<u32> = m.cx.page.borrow().frame.tree.as_ref().map_or_else(Vec::new, |t| t.same_children.iter().map(|x| x.1).collect());
+        for other in below.into_iter().chain(inside).filter_map(|p| crate::agent::member(cx, p)) {
+            crate::agent::detach(&other.cx);
+        }
+        crate::agent::detach(&m.cx);
+        cx.host().frame_removed(key);
     }
 }
 
@@ -174,7 +210,11 @@ fn owner_from(cx: &Cx, rt: &Runtime, this: Value, closed: bool) -> Option<(Rc<Cx
     if root.realm.get() == Some(r) {
         return Some((root, r));
     }
-    descendants(&root).into_iter().find(|c| c.realm == r).map(|c| (c.cx, r))
+    if let Some(c) = descendants(&root).into_iter().find(|c| c.realm == r) {
+        return Some((c.cx, r));
+    }
+    // Otro documento del agente, o uno en blanco suyo.
+    crate::agent::of(&root)?.0.window(r).map(|x| (x.1, r))
 }
 
 /// Ejecuta `f` con la ventana duena de `this` (ver [`owner_of`]) y su realm activo.
@@ -205,9 +245,24 @@ pub fn up(cx: &Cx) -> Option<(Rc<Cx>, NodeId)> {
     Some((w.upgrade()?, *n))
 }
 
-/// `window.frameElement`: el `<iframe>` de quien lo contiene (siempre del mismo origen aqui).
+/// El documento del agente que contiene a este, y su elemento de marco.
+fn member_parent(cx: &Cx) -> Option<(Rc<Cx>, NodeId)> {
+    let (page, key) = cx.page.borrow().frame.tree.as_ref()?.same_parent?;
+    let p = crate::agent::member(cx, page)?.cx;
+    let n = {
+        let d = p.doc();
+        d.shadow_including_inclusive_descendants(d.root())
+            .find(|n| crate::frames::frame_key(*n) == key && d.element(*n).is_some_and(crate::frames::hosts_frame))
+    };
+    n.map(|n| (p, n))
+}
+
+/// `window.frameElement`: el `<iframe>` de quien lo contiene, si es del mismo origen.
 pub(crate) fn frame_element(cx: &Cx, rt: &mut Runtime) -> Res<Value> {
-    let Some((p, n)) = up(cx) else { return Ok(Value::NULL) };
+    if cx.dead.get() {
+        return Ok(Value::NULL);
+    }
+    let Some((p, n)) = up(cx).or_else(|| member_parent(cx)) else { return Ok(Value::NULL) };
     let Some(realm) = p.realm.get() else { return Ok(Value::NULL) };
     in_realm(rt, realm, |rt| p.wrap(rt, n))
 }

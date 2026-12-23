@@ -134,7 +134,7 @@ key: Key::Binary(Vec<u8>)
 key: Key::Date(f64)
 key: Key::Number(f64)
 key: Key::String(Vec<u16>)
-key: KeyPath::Array(Vec<Vec<u16>>),
+key: KeyPath::Array(Vec<Vec<u16>>)
 key: KeyPath::String(Vec<u16>)
 key: Range.lower: Option<Key>
 key: Range.lower_open: bool

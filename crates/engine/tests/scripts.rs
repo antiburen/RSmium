@@ -855,8 +855,9 @@ fn idle_callbacks_and_new_observations_wake_the_page() {
 #[test]
 fn an_idle_callback_timeout_runs_while_messages_never_stop() {
     let mut t = Test::scripted();
+    t.page.set_manual_clock(t.now);
     t.load("<!DOCTYPE html><body>x");
-    run_on_demand(&mut t, 20);
+    frames(&mut t);
     t.js("const c = new MessageChannel(); c.port2.onmessage = () => c.port1.postMessage(0); c.port1.postMessage(0); requestIdleCallback(() => console.log('sin plazo')); requestIdleCallback(d => console.log('plazo ' + d.didTimeout), { timeout: 50 }); 0");
     // Nunca hay reposo: el que no tiene plazo espera; el otro corre al vencer el suyo.
     for _ in 0..8 {
@@ -1017,8 +1018,11 @@ fn script_heap_is_collected_when_the_page_settles() {
         t.tick(1000);
     }
     assert_eq!(t.js("typeof r.deref() + '|' + vivo.length + '|' + vivo[89999].i"), "undefined|90000|89999");
+    // Con la pagina ya cargada: asi no la alcanza la primera recogida normal del arranque, que llega
+    // antes o despues segun lo que ocupe la ventana.
     let mut t = Test::scripted();
-    t.load("<!DOCTYPE html><script>var r = new WeakRef({ a: 1 });</script>");
+    t.load("<!DOCTYPE html>");
+    t.js("var r = new WeakRef({ a: 1 }); ''");
     for _ in 0..8 {
         t.tick(1000);
     }
@@ -2247,4 +2251,69 @@ fn workers_busy_tells_whether_a_worker_still_has_work() {
     assert!(t.page.workers_busy());
     t.js("w.terminate(); 0");
     assert!(wait(&mut t, false), "terminado");
+}
+
+/// Con `root` explicita, su caja de borde o, si recorta, la de relleno sin barras, con los
+/// porcentajes de `rootMargin` sobre ella; las cajas con desbordamiento intermedias recortan y
+/// un absoluto escapa de las que no lo contienen. Lo mismo que Chrome.
+#[test]
+fn intersection_roots_and_clipping_follow_the_containing_blocks() {
+    let mut t = Test::scripted();
+    t.page.set_manual_clock(t.now);
+    t.load(
+        "<!DOCTYPE html><style>body{margin:0} div{height:50px} i{display:block;width:10px;height:10px}
+         #plain,#scroller{width:300px;height:100px;border:10px solid;padding:20px} #scroller{overflow:scroll}</style>
+         <div id=plain><i id=a></i></div><div id=scroller><div style='height:500px'></div><i id=b></i></div>
+         <div style='overflow:hidden'><div style='height:200px'></div><i id=c></i></div>
+         <div style='overflow:hidden'><i id=d style='position:absolute;margin-top:80px'></i></div>
+         <div style='overflow:hidden;position:relative'><i id=e style='position:absolute;top:80px'></i></div>
+         <div style='overflow:hidden'><div></div><i id=f></i></div><div id=other style='height:10px'></div><i id=g></i>",
+    );
+    t.js("function see(id, root, rootMargin) { new IntersectionObserver((l, o) => { const e = l[0], r = e.rootBounds;
+           console.log([id, e.isIntersecting, r.x, r.y, r.width, r.height, e.intersectionRect.height].join(' ')); o.disconnect(); },
+           { root: root && document.getElementById(root), rootMargin }).observe(document.getElementById(id)); }
+         see('a', 'plain', '10%'); see('b', 'scroller'); see('b', 'scroller', '0px 0px 400% 0px'); see('c'); see('c', null, '1000px');
+         see('d'); see('e'); see('f'); see('g', 'other');
+         new IntersectionObserver(l => console.log('b ' + l[0].isIntersecting)).observe(document.getElementById('b')); 0");
+    frames(&mut t);
+    assert_eq!(
+        t.logs(),
+        [
+            "a true -36 -16 432 192 10",
+            "b false 10 170 325 125 0",
+            "b true 10 170 325 625 10",
+            "c false 0 0 800 600 0",
+            "c false -1000 -1000 2800 2600 0",
+            "d true 0 0 800 600 10",
+            "e false 0 0 800 600 0",
+            "f true 0 0 800 600 0",
+            "g false 0 0 0 0 0",
+            "b false",
+        ]
+    );
+    // Al desplazar la caja, lo que escondia se ve: asi cargan las listas con desplazamiento propio.
+    let before = t.logs().len();
+    t.js("document.getElementById('scroller').scrollTop = 1000; 0");
+    frames(&mut t);
+    assert_eq!(t.logs()[before..], ["b true"]);
+}
+
+/// Una forma de un `<svg>` no tiene caja: la recortan su `<svg>` (si recorta) y las cajas de mas
+/// arriba, y su `<svg>` puede ser la raiz. Con una raiz que no lo contiene, todo a cero.
+#[test]
+fn intersection_of_a_shape_inside_an_svg_is_clipped_by_its_boxes() {
+    let mut t = Test::scripted();
+    t.page.set_manual_clock(t.now);
+    t.load(
+        "<!DOCTYPE html><style>body{margin:0} svg{display:block;width:100px;height:100px}</style>
+         <svg id=s><rect id=a x=10 y=10 width=20 height=20 /><rect id=b x=10 y=300 width=20 height=20 /></svg>
+         <svg style='overflow:visible'><rect id=c x=10 y=300 width=20 height=20 /></svg>
+         <div id=box style='height:50px;overflow:hidden'><svg><rect id=d x=10 y=80 width=20 height=20 /></svg></div>",
+    );
+    t.js("function see(id, root) { new IntersectionObserver((l, o) => { const e = l[0];
+           console.log([id, e.isIntersecting, e.boundingClientRect.y, e.intersectionRect.height].join(' ')); o.disconnect(); },
+           { root: root && document.getElementById(root) }).observe(document.getElementById(id)); }
+         see('a'); see('b'); see('a', 's'); see('c'); see('d'); see('d', 'box'); see('a', 'box'); 0");
+    frames(&mut t);
+    assert_eq!(t.logs(), ["a true 10 20", "b false 300 0", "a true 10 20", "c true 400 20", "d false 280 0", "d false 280 0", "a false 0 0"]);
 }

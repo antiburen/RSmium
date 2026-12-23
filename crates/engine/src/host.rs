@@ -305,6 +305,36 @@ pub struct ContextMedia {
     pub in_pip: bool,
 }
 
+/// Lo que suena en el documento, para los controles de multimedia del sistema.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MediaPanel {
+    /// Lo que la pagina pone en `mediaSession.metadata`; vacios si no pone nada.
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub playing: bool,
+    /// Hay «siguiente», «anterior» y se puede saltar.
+    pub next: bool,
+    pub previous: bool,
+    pub seek: bool,
+    /// Cero, sin duracion conocida (directo).
+    pub duration_ms: u64,
+    pub position_ms: u64,
+    pub rate_milli: u32,
+}
+
+/// Lo pulsado en esos controles (ver [`crate::Page::media_button`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaButton {
+    Play,
+    Pause,
+    Stop,
+    Next,
+    Previous,
+    /// Saltar a esos milisegundos.
+    SeekTo(u64),
+}
+
 /// Lo elegido en ese menu (ver [`crate::Page::media_menu`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MediaMenuAction {
@@ -478,6 +508,8 @@ pub trait Host {
     /// Icono RGBA no premultiplicado, de 64x64 como mucho.
     fn set_favicon(&mut self, width: u32, height: u32, rgba: Vec<u8>);
     fn set_cursor(&mut self, cursor: Cursor);
+    /// Ctrl+rueda que la pagina no ha cancelado: el navegador da un paso de zoom.
+    fn wheel_zoom(&mut self, zoom_in: bool);
     fn set_hover_link(&mut self, url: Option<&str>);
     fn navigate(&mut self, req: NavigationRequest);
     fn context_menu(&mut self, menu: ContextMenu);
@@ -597,6 +629,11 @@ pub trait Host {
     fn media_close(&mut self, player: u32) {
         let _ = player;
     }
+    /// Cambio lo que los controles de multimedia del sistema ensenan de este documento (`None`:
+    /// ya nada).
+    fn media_panel(&mut self, panel: Option<MediaPanel>) {
+        let _ = panel;
+    }
     /// El documento pide la pantalla completa (`on`) o la deja. Con `id` distinto de cero se
     /// responde con [`crate::Page::fullscreen_reply`]; cero solo avisa de que la deja.
     fn fullscreen(&mut self, id: u32, on: bool) {
@@ -683,8 +720,6 @@ pub trait ThreadCrypto: Send + Sync {
 
 /// WebGL para los workers (`OffscreenCanvas`): se usa desde sus hilos.
 pub trait ThreadWebGl: Send + Sync {
-    /// Hay WebGL ahora (como [`ScriptServices::webgl_supported`]).
-    fn supported(&self) -> bool;
     /// Contexto nuevo en el proceso de GPU.
     fn backend(&self) -> Option<Box<dyn rsm_webapi::WebGlBackend>>;
     fn webgl2_enabled(&self) -> bool;
@@ -791,7 +826,7 @@ pub trait ScriptServices {
     fn thread_crypto(&mut self) -> Option<Arc<dyn ThreadCrypto>> {
         None
     }
-    /// WebGL para los workers. Sin el, sus interfaces no existen en ellos.
+    /// WebGL para los workers. Sin el, `getContext` da null en ellos.
     fn thread_webgl(&mut self) -> Option<Arc<dyn ThreadWebGl>> {
         None
     }
@@ -801,10 +836,6 @@ pub trait ScriptServices {
     /// saberlo. `None` si no llegan a tiempo (y entonces no se vuelve a esperar).
     fn decided_media_formats(&mut self) -> Option<rsm_media::mime::Formats> {
         None
-    }
-    /// Hay WebGL (proceso de GPU). Sin el, sus interfaces no existen.
-    fn webgl_supported(&mut self) -> bool {
-        false
     }
     /// Contexto WebGL nuevo en el proceso de GPU.
     fn webgl_backend(&mut self) -> Option<Box<dyn rsm_webapi::WebGlBackend>> {

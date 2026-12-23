@@ -18,9 +18,10 @@
 
 use rsm_dom::NodeId;
 use rsm_js::{RealmId, Runtime, Value};
-use rsm_webapi_core::blank::{Child, adopt, children, close, forward, in_realm, is_retired, kid, kid_nodes, up};
+use rsm_webapi_core::blank::{Child, adopt, children, close, forward, in_realm, is_blank_frame, is_retired, kid, kid_nodes, up};
 use rsm_webapi_core::cx::{Cx, DocSlot, Res};
-use rsm_webapi_host::host::{ConsoleLevel, Destination, FetchRequest, Host, RequestId, StorageError, StorageKind};
+use rsm_webapi_core::global::Install;
+use rsm_webapi_host::host::{ConsoleLevel, Destination, FetchRequest, Host, NavigationRequest, RequestId, StorageError, StorageKind, WindowRef};
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 
@@ -36,10 +37,42 @@ fn shows_blank(cx: &Cx, n: NodeId) -> bool {
     if !d.is_connected(n) || e.attr("srcdoc").is_some() {
         return false;
     }
-    let blank = e.attr("src").map(str::trim).is_none_or(|s| s.is_empty() || s.eq_ignore_ascii_case("about:blank") || crate::javascript::url_of(s).is_some());
     // Aislado sin `allow-same-origin`: su origen es opaco y se ve como de otro origen.
-    let isolated = e.attr("sandbox").is_some_and(|s| !s.split_ascii_whitespace().any(|t| t.eq_ignore_ascii_case("allow-same-origin")));
-    blank && !isolated
+    if e.attr("sandbox").is_some_and(|s| !s.split_ascii_whitespace().any(|t| t.eq_ignore_ascii_case("allow-same-origin"))) {
+        return false;
+    }
+    let src = e.attr("src").map(str::trim);
+    let blank =
+        e.attr("srcdoc").is_none() && src.is_none_or(|s| s.is_empty() || s.eq_ignore_ascii_case("about:blank") || crate::javascript::url_of(s).is_some());
+    blank || pending(cx, &d, n)
+}
+
+/// El marco aun carga su primer documento y este sera del mismo origen (`srcdoc`, o un `src`
+/// de ese origen): hasta entonces muestra el inicial, como en los navegadores. Si el `src` es de
+/// otro origen no, para que lo que la pagina guarde de `contentWindow` siga sirviendo (no hay
+/// `WindowProxy`).
+fn pending(cx: &Cx, d: &rsm_dom::Document, n: NodeId) -> bool {
+    let Some(e) = d.element(n) else { return false };
+    if cx.dead.get() || is_blank_frame(cx) || cx.page.borrow().frame.loaded.contains(&n) {
+        return false;
+    }
+    if crate::frames::member_loaded(cx, n) {
+        return false;
+    }
+    if e.attr("srcdoc").is_some() {
+        return true;
+    }
+    let Some(src) = e.attr("src").map(str::trim).filter(|s| !s.is_empty()) else { return false };
+    let page = cx.page.borrow();
+    let base = page.frame.base.as_ref().unwrap_or(&page.url);
+    base.join(src).is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.origin().same_origin(&page.origin()))
+}
+
+/// El documento de `n` con el que se esta, `c`, aun espera al que carga: lo que le manden va
+/// por el navegador al marco.
+fn mark_forward(cx: &Cx, n: NodeId, c: &Child) {
+    let waiting = pending(cx, &cx.doc(), n);
+    c.cx.page.borrow_mut().frame.forward = waiting.then(|| rsm_webapi_core::frames::frame_key(n));
 }
 
 /// Ventana en blanco del marco `n`, creada si hace falta. `None` si el marco no muestra su
@@ -51,6 +84,7 @@ pub fn child(cx: &Cx, rt: &mut Runtime, n: NodeId) -> Res<Option<Child>> {
         return Ok(None);
     }
     if let Some(c) = kid(cx, n) {
+        mark_forward(cx, n, &c);
         return Ok(Some(c));
     }
     if kid_nodes(cx).len() >= MAX_BLANK || cx.page.borrow().frame.depth >= MAX_DEPTH || cx.realm.get().is_none() {
@@ -82,8 +116,14 @@ pub fn child(cx: &Cx, rt: &mut Runtime, n: NodeId) -> Res<Option<Child>> {
     let me: Rc<RefCell<Weak<Cx>>> = Rc::default();
     let host = Box::new(BlankHost { up: cx.me.borrow().clone(), me: me.clone(), realm });
     let terminate = cx.hp().terminate;
+    // Su `import()` lo atiende el documento de verdad que la contiene.
+    let mut owner = cx.self_rc();
+    while let Some((p, _)) = up(&owner) {
+        owner = p;
+    }
     let made = in_realm(rt, realm, |rt| -> Result<Rc<Cx>, String> {
-        let c = rsm_webapi_core::global::install(rt, host, &o, doc, false, Some(terminate))?;
+        let c = rsm_webapi_core::global::install(rt, host, &o, doc, false, Install::Blank(terminate))?;
+        rsm_webapi_core::modules::install(&owner, rt);
         rsm_webapi_core::canvas::hide_if_unsupported(&c, rt).map_err(|v| rt.to_js_error(v).to_string())?;
         Ok(c)
     });
@@ -106,6 +146,7 @@ pub fn child(cx: &Cx, rt: &mut Runtime, n: NodeId) -> Res<Option<Child>> {
     *me.borrow_mut() = c.me.borrow().clone();
     let ch = Child { cx: c, realm };
     adopt(cx, n, ch.clone());
+    mark_forward(cx, n, &ch);
     Ok(Some(ch))
 }
 
@@ -138,6 +179,15 @@ pub(crate) fn top(cx: &Cx, rt: &mut Runtime) -> Option<Res<Value>> {
 /// `iframe.contentDocument`.
 #[doc(hidden)] // para rsm-webapi
 pub fn content_document(cx: &Cx, rt: &mut Runtime, n: NodeId) -> Res<Value> {
+    // El documento del agente que ya cargo en el marco.
+    let key = rsm_webapi_core::frames::frame_key(n);
+    if cx.doc().is_connected(n)
+        && let Some(page) = crate::frames::member_page(cx, &rsm_webapi_host::host::WindowRef::Child(key))
+        && let Some(m) = rsm_webapi_core::agent::member(cx, page)
+    {
+        let root = m.cx.doc().root();
+        return in_realm(rt, m.realm, |rt| m.cx.wrap(rt, root));
+    }
     let Some(c) = child(cx, rt, n)? else { return Ok(Value::NULL) };
     let root = c.cx.doc().root();
     in_realm(rt, c.realm, |rt| c.cx.wrap(rt, root))
@@ -163,6 +213,13 @@ impl BlankHost {
 impl Host for BlankHost {
     fn now(&mut self) -> f64 {
         self.with(0.0, |h| h.now())
+    }
+    /// Navegar el documento inicial de un marco que aun carga es navegar el marco.
+    fn navigate(&mut self, request: NavigationRequest) {
+        let key = self.me.borrow().upgrade().and_then(|cx| cx.page.borrow().frame.forward);
+        if let Some(key) = key.filter(|_| request.method == "GET") {
+            self.with((), |h| h.navigate_window(WindowRef::Child(key), &request.url, request.replace, request.user_gesture));
+        }
     }
     fn random_bytes(&mut self, out: &mut [u8]) {
         let Some(p) = self.up.upgrade() else { return };

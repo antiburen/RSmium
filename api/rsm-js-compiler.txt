@@ -79,6 +79,7 @@ bytecode: FnOut.evals: Vec<EvalSite>
 bytecode: FnOut.flags: u16
 bytecode: FnOut.handlers: Vec<Handler>
 bytecode: FnOut.keys: Vec<u32>
+bytecode: FnOut.lazy: Option<Box<LazyOut>>
 bytecode: FnOut.length: u16
 bytecode: FnOut.name: u32
 bytecode: FnOut.nparams: u16
@@ -87,7 +88,7 @@ bytecode: FnOut.ops: Vec<Op>
 bytecode: FnOut.pos: Vec<u8>
 bytecode: FnOut.rest_reg: R
 bytecode: FnOut.src: (u32, u32)
-bytecode: FnOut.templates: Vec<Vec<(Option<u32>, u32)>>, pub lazy: Option<Box<LazyOut>>,
+bytecode: FnOut.templates: Vec<Vec<(Option<u32>, u32)>>
 bytecode: FnOut.upvals: Vec<UpDesc>
 bytecode: GlobalKind::Const
 bytecode: GlobalKind::Func
@@ -298,7 +299,7 @@ bytecode: Op::Yield(R, R)
 bytecode: Unit.consts: Vec<Const>
 bytecode: Unit.funcs: Vec<FnOut>
 bytecode: Unit.globals: Vec<(u32, GlobalKind)>
-bytecode: Unit.module: Option<Box<ModuleOut>>,
+bytecode: Unit.module: Option<Box<ModuleOut>>
 bytecode: UpDesc.from_reg: bool
 bytecode: UpDesc.idx: u16
 bytecode: const DP_ENUM: u32
@@ -345,6 +346,7 @@ compiler: CScope.sloppy_eval: bool
 compiler: CScope.vars: IdMap<Name, Var>
 compiler: Compiler.annexb: &'a IdSet<N>
 compiler: Compiler.ast: &'a Ast
+compiler: Compiler.base: u32
 compiler: Compiler.fns: Vec<FnState>
 compiler: Compiler.names: &'a Names
 compiler: Compiler.scopes: Vec<CScope>
@@ -365,7 +367,7 @@ compiler: FnState.is_gen: bool
 compiler: FnState.kind: FuncKind
 compiler: FnState.labels: Vec<Name>
 compiler: FnState.loop_labels: Vec<Name>
-compiler: FnState.opt_exits: Vec<Vec<usize>>, checked: Vec<(R, usize)>, nops: bool,
+compiler: FnState.opt_exits: Vec<Vec<usize>>
 compiler: FnState.out: FnOut
 compiler: FnState.strict: bool
 compiler: FnState.top: R

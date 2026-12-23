@@ -221,7 +221,7 @@ fn load(cx: &Rc<cx::Cx>, rt: &mut Runtime) -> cx::Res<Value> {
     let intrinsics = cx.misc(rt, "streamIntrinsics");
     let hooks = bind::call(cx, rt, factory, Value::UNDEFINED, &[native, intrinsics])?;
     cx.set_misc(rt, "streamHooks", hooks);
-    for name in ["hostStream", "hostEnqueue", "hostClose", "hostError", "streamState", "tee", "boxStream", "consumeStream", "streamTransfer"] {
+    for name in ["hostStream", "hostReader", "hostEnqueue", "hostClose", "hostError", "streamState", "tee", "boxStream", "consumeStream", "streamTransfer"] {
         let v = rt.get_property(hooks, name).map_err(|e| cx.jerr(e))?;
         cx.set_misc(rt, name, v);
     }

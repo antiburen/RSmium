@@ -64,7 +64,10 @@ fn new_counts(cx: &Cx, rt: &mut Runtime) -> Res<()> {
     let m = get(cx, rt, g, "Map")?;
     let m = rt.construct_object(m, &[]).map_err(|e| cx.jerr(e))?;
     cx.set_misc(rt, "perfEventCounts", m);
-    for name in ["get", "set", "has", "entries", "keys", "values", "forEach"] {
+    // El lector de `size` esta en `Map.prototype`: se toma ahora, antes de la pagina.
+    let size = rt.lookup_functions(m, "size").map_err(|e| cx.jerr(e))?.0;
+    cx.set_misc(rt, "perfEventCountsSize", size);
+    for name in ["get", "set", "has", "entries", "keys", "values"] {
         let f = get(cx, rt, m, name)?;
         rt.define_property(m, name, f, false).map_err(|e| cx.jerr(e))?;
     }
@@ -211,6 +214,24 @@ fn of_map(name: &'static str) -> impl Fn(&Cx, &mut Runtime, &CallInfo) -> HostRe
     }
 }
 
+/// `forEach` recorre las cuentas aqui: el del `Map` pasaria el propio mapa a la funcion.
+fn for_each(cx: &Cx, rt: &mut Runtime, c: &CallInfo) -> HostResult {
+    let map = cx.slot_get(rt, c.this, "map")?;
+    if !map.is_object() {
+        return Err(cx.type_error(rt, "Illegal invocation"));
+    }
+    if !is_callable(rt, c.arg(0)) {
+        return Err(cx.type_error(rt, "Failed to execute 'forEach' on 'EventCounts': parameter 1 is not a function."));
+    }
+    let read = get(cx, rt, map, "get")?;
+    for ty in COUNTED {
+        let key = rt.string(ty)?;
+        let n = call(cx, rt, read, map, &[key])?;
+        call(cx, rt, c.arg(0), c.arg(1), &[n, key, c.this])?;
+    }
+    Ok(Value::UNDEFINED)
+}
+
 pub(crate) fn event_counts(cx: &Cx, rt: &mut Runtime) -> HostResult {
     let g = rt.global_object();
     let v = cx.slot_get(rt, g, "perfEventCountsObject")?;
@@ -242,10 +263,11 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             if !map.is_object() {
                 return Err(cx.type_error(rt, "Illegal invocation"));
             }
-            get(cx, rt, map, "size")
+            let size = cx.misc(rt, "perfEventCountsSize");
+            call(cx, rt, size, map, &[])
         })
         .method("entries", 0, of_map("entries"))
-        .method("forEach", 1, of_map("forEach"))
+        .method("forEach", 1, for_each)
         .method("get", 1, of_map("get"))
         .method("has", 1, of_map("has"))
         .method("keys", 0, of_map("keys"))

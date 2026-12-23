@@ -90,3 +90,32 @@ fn estado_de_elementos_personalizados() {
         assert_eq!(is_valid_custom_element_name(n), ok, "{n}");
     }
 }
+
+#[test]
+fn los_estilos_y_los_enlaces_mueven_la_version_de_las_hojas() {
+    let mut doc = Document::new();
+    let root = doc.root();
+    let host = el(&mut doc, "div", &[]);
+    doc.append(root, host).unwrap();
+    let sr = doc.attach_shadow(host, ShadowRoot::new(host, ShadowMode::Open)).unwrap();
+    for name in ["style", "link"] {
+        let before = doc.shadow_sheets_version();
+        let sheet = el(&mut doc, name, &[]);
+        let wrapper = el(&mut doc, "div", &[]);
+        doc.append(wrapper, sheet).unwrap();
+        doc.append(sr, wrapper).unwrap();
+        let inserted = doc.shadow_sheets_version();
+        assert_ne!(inserted, before, "{name}");
+        doc.set_attr(sheet, "media", "print");
+        let changed = doc.shadow_sheets_version();
+        assert_ne!(changed, inserted, "{name}");
+        doc.detach(wrapper);
+        assert_ne!(doc.shadow_sheets_version(), changed, "{name}");
+    }
+    // Lo demas no la mueve.
+    let before = doc.shadow_sheets_version();
+    let p = el(&mut doc, "p", &[]);
+    doc.append(sr, p).unwrap();
+    doc.set_attr(p, "class", "x");
+    assert_eq!(doc.shadow_sheets_version(), before);
+}

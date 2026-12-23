@@ -182,6 +182,8 @@ pub trait EngineHost {
     /// Icono RGBA no premultiplicado (maximo 256x256).
     fn set_favicon(&mut self, width: u32, height: u32, rgba: Vec<u8>);
     fn set_cursor(&mut self, cursor: Cursor);
+    /// Ctrl+rueda que la pagina no ha cancelado: el navegador da un paso de zoom.
+    fn zoom_wheel(&mut self, zoom_in: bool);
     fn set_hover_link(&mut self, url: Option<&str>);
     fn navigate(&mut self, req: NavigationRequest);
     fn context_menu(&mut self, info: ContextMenuInfo);
@@ -243,6 +245,8 @@ pub trait EngineHost {
     fn media_open(&mut self, player: PlayerId, url: &str, cors: MediaCors, mime: &str, csp_src: Vec<Vec<String>>);
     fn media_command(&mut self, player: PlayerId, command: MediaCommand);
     fn media_close(&mut self, player: PlayerId);
+    /// Cambio lo que los controles de multimedia del sistema ensenan de este documento.
+    fn media_panel(&mut self, panel: Option<rsm_protocol::MediaPanelInfo>);
     /// Reproductor de un `MediaSource` de la pagina, y lo que este le pasa.
     fn media_open_mse(&mut self, player: PlayerId);
     /// Salida de un `AudioContext`, como reproductor `player`.
@@ -304,6 +308,20 @@ pub trait PageEngine {
     /// Retira el documento actual antes de empezar otro: se llama con `host` aun en nombre del
     /// documento que se va.
     fn unload_document(&mut self, host: &mut dyn EngineHost) {}
+    /// Pone el documento actual en un agente, como el de `page`, y entrega su runtime (ver
+    /// `rsm_engine::Page::share`).
+    fn share(&mut self, page: PageId) -> Option<rsm_webapi::Agent> {
+        None
+    }
+    /// Se queda con el runtime del agente mientras se atiende algo de esta pagina.
+    fn lend_agent(&mut self, agent: &mut Option<rsm_webapi::Agent>, page: PageId) {}
+    fn return_agent(&mut self, agent: &mut Option<rsm_webapi::Agent>) {}
+    /// Deja el documento a su ventana mientras corre otro de su agente.
+    fn lend_peer(&mut self) {}
+    /// Lo recupera y dice cuando hay que atender lo que ese codigo le dejo pedido.
+    fn return_peer(&mut self, host: &mut dyn EngineHost, now: Instant) -> Option<Instant> {
+        None
+    }
     fn load_document(&mut self, host: &mut dyn EngineHost, doc: DocumentId, response: &ResponseHead, secure_context: bool);
     fn document_data(&mut self, host: &mut dyn EngineHost, data: &[u8]);
     fn document_end(&mut self, host: &mut dyn EngineHost, error: Option<NetErrorCode>);
@@ -353,6 +371,8 @@ pub trait PageEngine {
     fn fullscreen_reply(&mut self, host: &mut dyn EngineHost, id: u32, on: bool) {}
     fn pointer_lock_reply(&mut self, host: &mut dyn EngineHost, id: u32, result: u8) {}
     fn media_menu(&mut self, host: &mut dyn EngineHost, action: MediaMenuAction) {}
+    /// Lo pulsado en los controles de multimedia del sistema.
+    fn media_button(&mut self, host: &mut dyn EngineHost, button: rsm_protocol::MediaButton, position_ms: u64) {}
     /// Lo que pasa con la ventana flotante del reproductor `player`.
     fn picture_in_picture(&mut self, host: &mut dyn EngineHost, player: PlayerId, event: rsm_protocol::PipEvent, width: u32, height: u32) {}
     /// El elemento del marco `frame` entra o sale de pantalla completa porque su documento lo

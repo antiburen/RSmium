@@ -98,7 +98,8 @@ pub(crate) fn opener_of(cx: &Cx, rt: &mut Runtime, r: &WindowRef) -> Value {
 
 #[doc(hidden)] // para rsm-webapi
 pub fn closing(cx: &Cx) -> bool {
-    with(cx, |s| s.windows.closing)
+    // La de un documento retirado tambien esta cerrada.
+    cx.dead.get() || with(cx, |s| s.windows.closing)
 }
 
 /// `window.close()`: solo la ventana superior que abrio un script.

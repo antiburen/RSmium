@@ -236,7 +236,16 @@ jwk: Jwk.dq: Option<String>
 jwk: Jwk.e: Option<String>
 jwk: Jwk.ext: Option<bool>
 jwk: Jwk.k: Option<String>
-jwk: Jwk.key_ops: Option<Vec<String>>, pub kty: Option<String>, pub n: Option<String>, pub oth: bool, pub p: Option<String>, pub q: Option<String>, pub qi: Option<String>, pub use_: Option<String>, pub x: Option<String>, pub y: Option<String>,
+jwk: Jwk.key_ops: Option<Vec<String>>
+jwk: Jwk.kty: Option<String>
+jwk: Jwk.n: Option<String>
+jwk: Jwk.oth: bool
+jwk: Jwk.p: Option<String>
+jwk: Jwk.q: Option<String>
+jwk: Jwk.qi: Option<String>
+jwk: Jwk.use_: Option<String>
+jwk: Jwk.x: Option<String>
+jwk: Jwk.y: Option<String>
 jwk: JwkValue::Bool(bool)
 jwk: JwkValue::List(&'a [String])
 jwk: JwkValue::Str(&'a str)
@@ -384,10 +393,13 @@ x509: Certificate.spki: &'a [u8]
 x509: Certificate.subject: &'a [u8]
 x509: Certificate.tbs: &'a [u8]
 x509: Certificate.version: u8
+x509: Extensions.basic_constraints: Option<(bool, Option<u32>)>
 x509: Extensions.dns_names: Vec<&'a [u8]>
-x509: Extensions.eku: Option<Vec<&'a [u8]>>, pub key_usage: Option<u16>, pub basic_constraints: Option<(bool, Option<u32>)>, pub unknown_critical: bool,
+x509: Extensions.eku: Option<Vec<&'a [u8]>>
 x509: Extensions.has_san: bool
 x509: Extensions.ip_addrs: Vec<&'a [u8]>
+x509: Extensions.key_usage: Option<u16>
+x509: Extensions.unknown_critical: bool
 x509: const KU_DIGITAL_SIGNATURE: u16
 x509: const KU_KEY_CERT_SIGN: u16
 x509: const MAX_CERT: usize

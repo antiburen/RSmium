@@ -256,11 +256,11 @@ struct ThreadGl {
 }
 
 impl e::ThreadWebGl for ThreadGl {
-    fn supported(&self) -> bool {
-        super::webgl::link().is_some_and(|l| l.supported(self.gl.0, self.gl.1))
-    }
     fn backend(&self) -> Option<Box<dyn rsm_webapi::WebGlBackend>> {
-        Some(super::webgl::link()?.backend(self.gl.0, self.gl.1))
+        // Sin WebGL, `getContext` da null. La pregunta al navegador se hace aqui, al pedir el primer
+        // contexto: crear la ventana no espera a nadie.
+        let l = super::webgl::link().filter(|l| l.supported(self.gl.0, self.gl.1))?;
+        Some(l.backend(self.gl.0, self.gl.1))
     }
     fn webgl2_enabled(&self) -> bool {
         std::env::var_os(super::webgl::ENV_NO_WEBGL2).is_none()
@@ -291,11 +291,10 @@ impl e::ScriptServices for Services {
     fn decided_media_formats(&mut self) -> Option<rsm_media::mime::Formats> {
         super::formats::wait_decided()
     }
-    fn webgl_supported(&mut self) -> bool {
-        super::webgl::link().is_some_and(|l| l.supported(self.gl.0, self.gl.1))
-    }
     fn webgl_backend(&mut self) -> Option<Box<dyn rsm_webapi::WebGlBackend>> {
-        Some(super::webgl::link()?.page_backend(self.gl.0, self.gl.1))
+        // Como `ThreadGl::backend`.
+        let l = super::webgl::link().filter(|l| l.supported(self.gl.0, self.gl.1))?;
+        Some(l.page_backend(self.gl.0, self.gl.1))
     }
     fn video_frame(&mut self, player: u32) -> Option<(u32, u32, Vec<u8>)> {
         super::webgl::link()?.video_pixels(self.gl.0, self.gl.1, player)
@@ -494,6 +493,9 @@ impl e::Host for Bridge<'_> {
     }
     fn set_favicon(&mut self, width: u32, height: u32, rgba: Vec<u8>) {
         self.0.set_favicon(width, height, rgba);
+    }
+    fn wheel_zoom(&mut self, zoom_in: bool) {
+        self.0.zoom_wheel(zoom_in);
     }
     fn set_cursor(&mut self, c: e::Cursor) {
         use e::Cursor as C;
@@ -726,6 +728,20 @@ impl e::Host for Bridge<'_> {
     fn media_close(&mut self, player: u32) {
         self.0.media_close(player);
     }
+    fn media_panel(&mut self, panel: Option<e::MediaPanel>) {
+        self.0.media_panel(panel.map(|m| p::MediaPanelInfo {
+            title: m.title,
+            artist: m.artist,
+            album: m.album,
+            playing: m.playing,
+            next: m.next,
+            previous: m.previous,
+            seek: m.seek,
+            duration_ms: m.duration_ms,
+            position_ms: m.position_ms,
+            rate_milli: m.rate_milli,
+        }));
+    }
     fn fullscreen(&mut self, id: u32, on: bool) {
         self.0.fullscreen(id, on);
     }
@@ -839,6 +855,7 @@ fn window_ref(w: e::WindowRef) -> p::WindowRef {
         e::WindowRef::Opener => p::WindowRef::Opener {},
         e::WindowRef::Popup(key) => p::WindowRef::Popup { key },
         e::WindowRef::Window(id) => p::WindowRef::Window { id },
+        e::WindowRef::Member(page) => p::WindowRef::Member { page },
         e::WindowRef::Named(base, sel) => {
             use p::window_base as b;
             let (base, id) = match base {
@@ -1125,6 +1142,30 @@ impl PageEngine for Engine {
         }
         self.environment = env;
     }
+    fn share(&mut self, page: p::PageId) -> Option<rsm_webapi::Agent> {
+        self.page.share(page)
+    }
+    fn lend_agent(&mut self, agent: &mut Option<rsm_webapi::Agent>, page: p::PageId) {
+        if let Some(a) = agent.take() {
+            self.page.lend_agent(a, page);
+        }
+    }
+    fn return_agent(&mut self, agent: &mut Option<rsm_webapi::Agent>) {
+        if let Some(a) = self.page.return_agent() {
+            *agent = Some(a);
+        }
+    }
+    fn lend_peer(&mut self) {
+        self.page.lend_peer();
+    }
+    fn return_peer(&mut self, host: &mut dyn EngineHost, now: Instant) -> Option<Instant> {
+        let at = self.page.return_peer(now);
+        // Lo que su ventana pidio a los servicios (almacenamiento, cookies) sale ya. Sin despertar
+        // al bucle: con `at` ya sabe cuando volver, y despertar a todas en cada devolucion no
+        // acabaria nunca.
+        self.flush(host);
+        at
+    }
     fn unload_document(&mut self, host: &mut dyn EngineHost) {
         // Con los servicios aun del documento que se va: sus oyentes ven sus propios datos.
         self.page.unload_document(&mut Bridge(host));
@@ -1329,6 +1370,18 @@ impl PageEngine for Engine {
             p::MediaMenuAction::PictureInPicture => e::MediaMenuAction::PictureInPicture,
         };
         self.page.media_menu(&mut Bridge(host), action);
+    }
+    fn media_button(&mut self, host: &mut dyn EngineHost, button: p::MediaButton, position_ms: u64) {
+        let button = match button {
+            p::MediaButton::Play => e::MediaButton::Play,
+            p::MediaButton::Pause => e::MediaButton::Pause,
+            p::MediaButton::Stop => e::MediaButton::Stop,
+            p::MediaButton::Next => e::MediaButton::Next,
+            p::MediaButton::Previous => e::MediaButton::Previous,
+            p::MediaButton::SeekTo => e::MediaButton::SeekTo(position_ms),
+        };
+        self.page.media_button(&mut Bridge(host), button);
+        self.after(host);
     }
     fn pointer_lock_reply(&mut self, host: &mut dyn EngineHost, id: u32, result: u8) {
         self.page.pointer_lock_reply(&mut Bridge(host), id, result);
@@ -1571,6 +1624,7 @@ fn incoming_ref(r: p::WindowRef) -> Option<e::WindowRef> {
         p::WindowRef::Opener {} => e::WindowRef::Opener,
         p::WindowRef::Popup { key } => e::WindowRef::Popup(key),
         p::WindowRef::Window { id } => e::WindowRef::Window(id),
+        p::WindowRef::Member { page } => e::WindowRef::Member(page),
     })
 }
 

@@ -42,6 +42,7 @@ RemoteGl:: fn new(send: Box<dyn FnMut(&[u8]) -> Option<Vec<u8>>>) -> RemoteGl
 RemoteGl:: fn with_layer(mut self, ctx: u32) -> RemoteGl
 RemoteGl:: fn with_post(mut self, post: Box<dyn FnMut(&[u8]) -> bool>) -> RemoteGl
 RemoteGl:: fn with_ready(mut self, ready: Box<dyn Fn() -> bool>) -> RemoteGl
+RootMargin:: fn resolve(&self, width: f64, height: f64) -> [f64; 4]
 canvas_api: Bitmap.data: Arc<[u8]>
 canvas_api: Bitmap.height: u32
 canvas_api: Bitmap.width: u32
@@ -100,7 +101,7 @@ canvas_api: DrawOp::Image { image: &'a Bitmap, src: [f32; 4], dst: [f32; 4] }
 canvas_api: DrawOp::Stroke { path: &'a CanvasPath, style: &'a StrokeStyle, paint: &'a CanvasPaint }
 canvas_api: DrawOp::Text { text: &'a str, font: &'a FontSpec, x: f32, y: f32, max_width: Option<f32>, anchor: TextAnchor, baseline: TextBaseline, rtl: bool, paint: &'a CanvasPaint, stroke: Option<&'a StrokeStyle> }
 canvas_api: DrawState.alpha: f32
-canvas_api: DrawState.clip: Option<Arc<Vec<(CanvasPath, bool)>>>,
+canvas_api: DrawState.clip: Option<Arc<Vec<(CanvasPath, bool)>>>
 canvas_api: DrawState.filters: Vec<CanvasFilter>
 canvas_api: DrawState.op: CompositeOp
 canvas_api: DrawState.quality: u8
@@ -194,11 +195,12 @@ canvas_path: fn mul(a: &Matrix, b: &Matrix) -> Matrix
 canvas_path: fn parse_svg(d: &str, b: &mut Builder)
 canvas_path: fn transformed(p: &CanvasPath, t: &Matrix) -> CanvasPath
 canvas_path: struct Builder
+credentials: Assertion.attachment: Option<Attachment>
 credentials: Assertion.authenticator_data: Vec<u8>
 credentials: Assertion.client_data_json: Vec<u8>
 credentials: Assertion.credential_id: Vec<u8>
 credentials: Assertion.signature: Vec<u8>
-credentials: Assertion.user_handle: Option<Vec<u8>>, pub attachment: Option<Attachment>,
+credentials: Assertion.user_handle: Option<Vec<u8>>
 credentials: Attachment::Any
 credentials: Attachment::CrossPlatform
 credentials: Attachment::Platform
@@ -334,7 +336,7 @@ host: BoxSizes.content: Rect
 host: BoxSizes.content_box: (f64, f64)
 host: BoxSizes.device_pixel_content_box: (f64, f64)
 host: ClipboardData.html: Option<String>
-host: ClipboardData.png: Option<Vec<u8>>,
+host: ClipboardData.png: Option<Vec<u8>>
 host: ClipboardData.text: Option<String>
 host: ClipboardOutcome::Blocked
 host: ClipboardOutcome::Failed
@@ -372,9 +374,18 @@ host: DigestAlgorithm::Sha1
 host: DigestAlgorithm::Sha256
 host: DigestAlgorithm::Sha384
 host: DigestAlgorithm::Sha512
-host: FetchRequest.body: Option<Rc<[u8]>>, pub mode: String, pub credentials: String, pub cache: String, pub redirect: String, pub referrer_policy: String, pub integrity: String, pub keepalive: bool, pub destination: Destination, pub csp_src: Vec<Vec<String>>,
+host: FetchRequest.body: Option<Rc<[u8]>>
+host: FetchRequest.cache: String
+host: FetchRequest.credentials: String
+host: FetchRequest.csp_src: Vec<Vec<String>>
+host: FetchRequest.destination: Destination
 host: FetchRequest.headers: Vec<(String, String)>
+host: FetchRequest.integrity: String
+host: FetchRequest.keepalive: bool
 host: FetchRequest.method: String
+host: FetchRequest.mode: String
+host: FetchRequest.redirect: String
+host: FetchRequest.referrer_policy: String
 host: FetchRequest.url: String
 host: FontFaceEntry.display: String
 host: FontFaceEntry.family: String
@@ -389,11 +400,22 @@ host: FrameSel::Index(u32)
 host: FrameSel::Name(std::rc::Rc<str>)
 host: FrameTree.children: Vec<(u32, Vec<String>)>
 host: FrameTree.parent: Vec<String>
-host: FrameTree.same_children: Vec<u32>
-host: FrameTree.same_parent: bool
-host: FrameTree.same_top: bool
+host: FrameTree.same_children: Vec<(u32, u32)>
+host: FrameTree.same_grandchildren: Vec<(u32, (u32, u32))>
+host: FrameTree.same_parent: Option<(u32, u32)>
+host: FrameTree.same_siblings: Vec<(u32, u32)>
+host: FrameTree.same_top: Option<u32>
 host: FrameTree.self_index: u32
 host: FrameTree.top: Vec<String>
+host: Granularity::Character
+host: Granularity::DocumentBoundary
+host: Granularity::Line
+host: Granularity::LineBoundary
+host: Granularity::Paragraph
+host: Granularity::ParagraphBoundary
+host: Granularity::Sentence
+host: Granularity::SentenceBoundary
+host: Granularity::Word
 host: Host: fn abort_fetch(&mut self, id: RequestId)
 host: Host: fn alert(&mut self, message: &str)
 host: Host: fn attribute_changed(&mut self, doc: &Document, node: NodeId, name: &str, old: Option<&str>)
@@ -410,6 +432,7 @@ host: Host: fn can_play_type(&mut self, mime: &str) -> &'static str
 host: Host: fn canvas_backend(&mut self) -> Option<Box<dyn crate::CanvasBackend>>
 host: Host: fn canvas_frame(&mut self, doc: &Document, node: NodeId, frame: Option<crate::Bitmap>)
 host: Host: fn canvas_layer(&mut self, doc: &Document, node: NodeId, layer: Option<crate::gl_backend::CanvasLayer>)
+host: Host: fn caret_from_point(&mut self, doc: &Document, x: f64, y: f64) -> Option<(NodeId, u32, Option<Rect>)>
 host: Host: fn client_rects(&mut self, doc: &Document, node: NodeId) -> Vec<Rect>
 host: Host: fn clipboard_allowed(&mut self, write: bool) -> bool
 host: Host: fn clipboard_read(&mut self, request: u32, image: bool) -> bool
@@ -435,6 +458,7 @@ host: Host: fn font_face_status(&mut self, key: usize) -> &'static str
 host: Host: fn font_faces(&mut self, doc: &Document) -> Vec<FontFaceEntry>
 host: Host: fn form_submitted(&mut self, form: NodeId)
 host: Host: fn frame_fullscreen_exit(&mut self, frame: u32)
+host: Host: fn frame_removed(&mut self, frame: u32)
 host: Host: fn fullscreen(&mut self, id: u32, on: bool)
 host: Host: fn fullscreen_allowed(&mut self) -> bool
 host: Host: fn fullscreen_stack(&mut self, doc: &Document, stack: &[NodeId])
@@ -449,12 +473,13 @@ host: Host: fn image_bitmap(&mut self, doc: &Document, node: NodeId) -> Option<c
 host: Host: fn image_changed(&mut self, doc: &Document, node: NodeId, forced: bool)
 host: Host: fn image_state(&mut self, doc: &Document, node: NodeId) -> ImageState
 host: Host: fn interaction_state(&self, node: NodeId) -> rsm_css::StateFlags
-host: Host: fn intersection(&mut self, doc: &Document, target: NodeId, root: Option<NodeId>, margin: [f64; 4]) -> Option<Intersection>
+host: Host: fn intersection(&mut self, doc: &Document, target: NodeId, root: Option<NodeId>, margin: RootMargin) -> Option<Intersection>
 host: Host: fn media_action(&mut self, doc: &Document, node: NodeId, action: MediaAction) -> bool
 host: Host: fn media_matches(&mut self, query: &str) -> bool
 host: Host: fn media_ranges(&mut self, doc: &Document, node: NodeId, kind: MediaRanges) -> Vec<(f64, f64)>
 host: Host: fn media_source(&mut self, doc: &Document, node: NodeId, request: MseRequest)
 host: Host: fn media_state(&mut self, doc: &Document, node: NodeId) -> Option<MediaState>
+host: Host: fn modify_selection(&mut self, doc: &Document, selection: [(NodeId, u32); 2], extend: bool, forward: bool, unit: Granularity) -> Option<(NodeId, u32)>
 host: Host: fn modify_style_sheet(&mut self, id: u64, f: &mut dyn FnMut(&mut rsm_css::StyleSheet)) -> bool
 host: Host: fn mse_webm(&mut self, mime: &str) -> bool
 host: Host: fn navigate(&mut self, request: NavigationRequest)
@@ -512,7 +537,6 @@ host: Host: fn video_tainted(&mut self, doc: &Document, node: NodeId) -> bool
 host: Host: fn viewport(&mut self) -> Viewport
 host: Host: fn webgl2_enabled(&mut self) -> bool
 host: Host: fn webgl_backend(&mut self) -> Option<Box<dyn crate::WebGlBackend>>
-host: Host: fn webgl_supported(&mut self) -> bool
 host: Host: fn window_op(&mut self, op: WindowOp)
 host: Host: fn ws_abort(&mut self, id: WsId)
 host: Host: fn ws_close(&mut self, id: WsId, code: Option<u16>, reason: &str)
@@ -591,9 +615,15 @@ host: NamedBase::Child(u32)
 host: NamedBase::Frame(u32)
 host: NamedBase::Parent
 host: NamedBase::Top
-host: NavigationRequest.body: Option<Vec<u8>>, pub content_type: Option<String>, pub target: String, pub user_gesture: bool, pub replace: bool, pub form: bool, pub source: Option<NodeId>,
+host: NavigationRequest.body: Option<Vec<u8>>
+host: NavigationRequest.content_type: Option<String>
+host: NavigationRequest.form: bool
 host: NavigationRequest.method: String
+host: NavigationRequest.replace: bool
+host: NavigationRequest.source: Option<NodeId>
+host: NavigationRequest.target: String
 host: NavigationRequest.url: String
+host: NavigationRequest.user_gesture: bool
 host: NavigationTiming.body: BodyTiming
 host: NavigationTiming.kind: u8
 host: NavigationTiming.redirects: u32
@@ -632,6 +662,8 @@ host: ResponseHead.response_type: String
 host: ResponseHead.status: u16
 host: ResponseHead.status_text: String
 host: ResponseHead.url: String
+host: RootMargin.percent: [f64; 4]
+host: RootMargin.px: [f64; 4]
 host: ScreenInfo.avail: Rect
 host: ScreenInfo.screen: Rect
 host: ScreenInfo.window: Rect
@@ -686,7 +718,6 @@ host: ThreadServices: fn random_bytes(&self, out: &mut [u8])
 host: ThreadServices: fn wake(&self)
 host: ThreadServices: fn webgl2_enabled(&self) -> bool
 host: ThreadServices: fn webgl_backend(&self) -> Option<Box<dyn crate::WebGlBackend>>
-host: ThreadServices: fn webgl_supported(&self) -> bool
 host: Viewport.device_pixel_ratio: f64
 host: Viewport.height: f64
 host: Viewport.scroll_x: f64
@@ -698,6 +729,7 @@ host: WindowOp::Focus(WindowRef)
 host: WindowOp::Open { key: u32, url: String, name: String, features: Option<PopupFeatures>, noopener: bool, noreferrer: bool, user_gesture: bool }
 host: WindowRef::Child(u32)
 host: WindowRef::Frame(u32)
+host: WindowRef::Member(u32)
 host: WindowRef::Named(NamedBase, FrameSel)
 host: WindowRef::Opener
 host: WindowRef::Parent
@@ -723,6 +755,7 @@ host: enum CoordOp
 host: enum Destination
 host: enum DigestAlgorithm
 host: enum FrameSel
+host: enum Granularity
 host: enum MediaAction
 host: enum MediaNotice
 host: enum MediaRanges
@@ -759,6 +792,7 @@ host: struct PopupFeatures
 host: struct Rect
 host: struct ResourceTiming
 host: struct ResponseHead
+host: struct RootMargin
 host: struct ScreenInfo
 host: struct ScriptAnimation
 host: struct ScrollMetrics
@@ -782,6 +816,7 @@ impl Default for Viewport
 impl Estimator
 impl Policy
 impl RemoteGl
+impl RootMargin
 impl WebGlBackend for RemoteGl
 mod canvas_api
 mod canvas_path

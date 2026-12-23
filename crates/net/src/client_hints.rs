@@ -96,6 +96,12 @@ impl AcceptCh {
         })
     }
 
+    /// Olvida lo que pidieron los origenes cuyo host cumple `goes`.
+    pub fn forget_hosts(&self, goes: impl Fn(&str) -> bool) {
+        let mut st = self.origins.lock().unwrap_or_else(|p| p.into_inner());
+        st.map.retain(|origin, _| !Url::parse(origin).ok().is_some_and(|u| u.host_str().is_some_and(&goes)));
+    }
+
     /// Olvida lo que pidieron los origenes del filtro (por sitio y fecha en que se vio).
     pub fn clear_matching(&self, filter: &crate::ClearFilter) -> usize {
         let mut st = self.origins.lock().unwrap_or_else(|p| p.into_inner());

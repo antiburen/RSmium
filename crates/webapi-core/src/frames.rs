@@ -20,6 +20,12 @@ pub struct FrameState {
     pub base: Option<rsm_url::Url>,
     /// Los marcos de las ventanas ajenas, cuando el navegador ya los ha dicho.
     pub tree: Option<FrameTree>,
+    /// Elementos de marco cuyo documento ya termino de cargar alguna vez: antes, uno con un
+    /// `src` del mismo origen muestra su documento inicial.
+    pub loaded: std::collections::HashSet<NodeId>,
+    /// Este es el documento inicial de un marco que aun carga su `src`: un `postMessage` que
+    /// le llegue va por el navegador al marco de esa clave.
+    pub forward: Option<u32>,
 }
 
 /// Clave con la que el integrador conoce al marco de un elemento.

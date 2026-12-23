@@ -19,9 +19,11 @@ fn a_cross_origin_window_shows_only_what_the_standard_allows() {
         top: names.clone(),
         parent: names,
         children: Vec::new(),
-        same_top: false,
-        same_parent: false,
+        same_top: None,
+        same_parent: None,
+        same_siblings: Vec::new(),
         same_children: Vec::new(),
+        same_grandchildren: Vec::new(),
     });
     check(
         &mut w,

@@ -27,6 +27,7 @@ use std::time::{Duration, Instant};
 
 mod extra;
 mod menu;
+mod panel;
 mod pip;
 
 /// Elementos con estado a la vez; los que pasen de aqui no cargan nada.
@@ -158,6 +159,10 @@ pub(crate) struct Medias {
     resized: Vec<NodeId>,
     /// Salidas de los `AudioContext`, con numeros de reproductor de este mismo espacio.
     pub audio: crate::webaudio::Outputs,
+    /// El medio que ensenan los controles del sistema y lo ultimo que se les conto (y si estaba
+    /// saltando).
+    panel: Option<NodeId>,
+    panel_told: Option<(crate::host::MediaPanel, bool)>,
 }
 
 fn is_media(doc: &Document, n: NodeId) -> bool {

@@ -188,6 +188,8 @@ pub struct State {
     pub pending_free: Vec<NodeId>,
     /// Nodos que un `MutationRecord` aun no envuelto mantiene vivos (cuenta).
     pub pins: FastMap<NodeId, u32>,
+    /// Rutas de los despachos en curso: `composedPath()` ensena sus nodos aunque se hayan quitado.
+    pub(crate) routes: Vec<crate::events::Route>,
     pub objs: Slab,
     /// Contenido de `<template>` -> la plantilla.
     pub template_of: FastMap<NodeId, NodeId>,
@@ -245,6 +247,12 @@ pub struct Cx {
     pub realm: Cell<Option<rsm_js::RealmId>>,
     /// Documentos iniciales `about:blank` de sus marcos y, si esta ventana es uno, quien la contiene.
     pub blank: crate::blank::Blank,
+    /// El agente del que forma parte este documento y su pagina (ver `agent`).
+    pub agent: crate::agent::AgentLink,
+    /// El documento se retiro: nada suyo vuelve a correr ni a salir.
+    pub dead: Cell<bool>,
+    /// El `Host` de un documento apartado, por si vuelve para sus oyentes de salida.
+    pub parked: RefCell<Option<Rc<RefCell<Box<dyn Host>>>>>,
     /// Estado de las otras ventanas que ve esta; lo maneja `rsm-webapi-frames`.
     pub frames: RefCell<Option<Box<dyn std::any::Any>>>,
     pub idb: crate::areas::IdbState,
@@ -273,6 +281,7 @@ impl Cx {
                 root_keeper: Default::default(),
                 pending_free: Vec::new(),
                 pins: Default::default(),
+                routes: Vec::new(),
                 objs: Slab::new(),
                 template_of: Default::default(),
                 listeners: Default::default(),
@@ -298,6 +307,9 @@ impl Cx {
             me: RefCell::new(std::rc::Weak::new()),
             realm: Cell::new(None),
             blank: Default::default(),
+            agent: Default::default(),
+            dead: Cell::new(false),
+            parked: RefCell::new(None),
             idb: Default::default(),
             crypto: RefCell::new(None),
             cache: std::cell::OnceCell::new(),
@@ -665,6 +677,16 @@ impl Cx {
         self.doc().any_in_subtree(top, |n| s.pins.contains_key(&n))
     }
 
+    /// Si la ruta de un despacho en curso pasa por el subarbol.
+    fn on_route(&self, top: NodeId) -> bool {
+        let s = self.s.borrow();
+        if s.routes.is_empty() {
+            return false;
+        }
+        let d = self.doc();
+        s.routes.iter().any(|route| route.iter().any(|&(t, _)| matches!(t, crate::events::Tgt::Node(n) if d.holds(top, n))))
+    }
+
     fn wrappers_in(&self, rt: &Runtime, top: NodeId) -> Vec<Value> {
         let s = self.s.borrow();
         let mut out = Vec::new();
@@ -844,6 +866,11 @@ impl Cx {
                 continue;
             }
             if self.pinned_in(root) {
+                continue;
+            }
+            // En la ruta de un despacho: se vuelve a mirar en la siguiente recogida.
+            if self.on_route(root) {
+                self.s.borrow_mut().pending_free.push(root);
                 continue;
             }
             // Si quedara algun envoltorio vivo (p. ej. un nodo que el parser

@@ -1556,8 +1556,11 @@ pub(crate) fn dialog_details_extras(name: &str, c: Cls) -> Cls {
 
 // ---- img ----
 
-/// Un `<img>` declara alguna imagen.
+/// Un `<img>`, o un `<image>` de SVG, declara alguna imagen.
 pub(crate) fn image_source(d: &rsm_dom::Document, n: NodeId) -> bool {
+    if let Some(e) = d.element(n).filter(|e| e.namespace == rsm_dom::Namespace::Svg) {
+        return e.attributes.iter().any(|a| a.name == *"href" && !a.value.is_empty());
+    }
     get_attr(d, n, "src").is_some_and(|s| !s.is_empty()) || has_attr(d, n, "srcset")
 }
 
@@ -2731,8 +2734,8 @@ pub(crate) fn install_named_constructors(cx: &std::rc::Rc<Cx>, rt: &mut Runtime)
     let c3 = cx.clone();
     let audio = rt.new_function("", 1, move |rt, call| (crate::areas::areas().media_audio_ctor)(&c3, rt, call));
     let f = rt.eval(
-        "(function (mkImage, mkOption, mkAudio) { 'use strict';\
-          const d = (name, mk, proto, len) => { const C = { [name]: function () { if (new.target === undefined) throw new TypeError(\"Failed to construct '\" + name + \"': Please use the 'new' operator.\"); return Reflect.apply(mk, undefined, arguments); } }[name];\
+        "(function (mkImage, mkOption, mkAudio) { 'use strict'; const apply = Reflect.apply, TE = TypeError;\
+          const d = (name, mk, proto, len) => { const C = { [name]: function () { if (new.target === undefined) throw new TE(\"Failed to construct '\" + name + \"': Please use the 'new' operator.\"); return apply(mk, undefined, arguments); } }[name];\
             Object.defineProperty(C, 'prototype', { value: proto, writable: false }); Object.defineProperty(C, 'length', { value: len });\
             Object.defineProperty(globalThis, name, { value: C, writable: true, configurable: true }); };\
           d('Image', mkImage, HTMLImageElement.prototype, 0); d('Option', mkOption, HTMLOptionElement.prototype, 0);\

@@ -374,7 +374,7 @@ pub(crate) fn root_node(cx: &Cx, n: NodeId, composed: bool) -> NodeId {
 }
 
 pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> {
-    let sr = Cls::new(cx, "ShadowRoot")
+    let sr = (crate::areas::areas().dom_members)("ShadowRoot", Cls::new(cx, "ShadowRoot"))
         .parent(reg.get("DocumentFragment"))
         .getter("mode", |cx, rt, c| info_str(cx, rt, c, |i| if i.mode == ShadowMode::Open { "open" } else { "closed" }))
         .getter("slotAssignment", |cx, rt, c| info_str(cx, rt, c, |i| if i.manual { "manual" } else { "named" }))
@@ -388,10 +388,14 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             let h = cx.doc().shadow_host(r);
             cx.wrap_opt(rt, h)
         })
-        .getter("fullscreenElement", |cx, rt, c| {
-            let r = this_root(cx, rt, c)?;
-            (crate::areas::areas().fullscreen_shadow_element)(cx, rt, r)
-        })
+        .accessor(
+            "fullscreenElement",
+            |cx, rt, c| {
+                let r = this_root(cx, rt, c)?;
+                (crate::areas::areas().fullscreen_shadow_element)(cx, rt, r)
+            },
+            |_, _, _| UNDEF,
+        )
         .getter("pointerLockElement", |cx, rt, c| {
             let r = this_root(cx, rt, c)?;
             crate::pointerlock::shadow_element(cx, rt, r)
@@ -581,7 +585,12 @@ fn adopt_root(cx: &Cx, rt: &mut Runtime, c: &CallInfo) -> Res<NodeId> {
 
 /// Nueva lista de hojas adoptadas (desde el setter o desde el array observable).
 fn set_adopted(cx: &Cx, rt: &mut Runtime, root: NodeId, list: Value) -> Res<()> {
-    let items = crate::bind::list_from(cx, rt, list, MAX_ADOPTED)?;
+    // Siempre es un array nuestro: se lee por indice, sin el iterador de la pagina.
+    let len = get(cx, rt, list, "length")?;
+    if to_num(cx, rt, len)? > MAX_ADOPTED as f64 {
+        return Err(cx.range_error(rt, "Sequence too long"));
+    }
+    let items = crate::bind::own_list(cx, rt, list)?;
     let mut ids = Vec::with_capacity(items.len());
     for v in items {
         let Some(id) = (crate::areas::areas().sheet_id)(cx, rt, v) else {
@@ -635,14 +644,16 @@ fn adopted_set(cx: &Cx, rt: &mut Runtime, c: &CallInfo) -> HostResult {
 
 const ARRAY_HELPERS: &str = r#"(function () {
 'use strict';
-const P = Proxy, rset = Reflect.set, rdel = Reflect.deleteProperty, apply = Reflect.apply, push = Array.prototype.push;
+const P = Proxy, rset = Reflect.set, rdef = Reflect.defineProperty, rdel = Reflect.deleteProperty, apply = Reflect.apply;
 const quiet = new WeakSet(), has = WeakSet.prototype.has, add = WeakSet.prototype.add, del = WeakSet.prototype.delete;
 const targets = new WeakMap(), wget = WeakMap.prototype.get, wset = WeakMap.prototype.set;
 return {
   make: onChange => {
     const t = [];
+    // Sin prototipo y definiendo: ni las trampas ni los setters heredados de la pagina ven la lista.
     const p = new P(t, {
-      set(o, k, v, r) { const before = o.slice ? o.length : 0; const ok = rset(o, k, v); if (!apply(has, quiet, [o])) { try { onChange(o); } catch (e) { o.length = before; throw e; } } return ok; },
+      __proto__: null,
+      set(o, k, v) { const before = o.length; const ok = k === 'length' ? rset(o, k, v) : rdef(o, k, { __proto__: null, value: v, writable: true, enumerable: true, configurable: true }); if (!apply(has, quiet, [o])) { try { onChange(o); } catch (e) { o.length = before; throw e; } } return ok; },
       deleteProperty(o, k) { const ok = rdel(o, k); if (!apply(has, quiet, [o])) onChange(o); return ok; },
     });
     apply(wset, targets, [p, t]);
@@ -653,7 +664,7 @@ return {
     if (!t) return;
     apply(add, quiet, [t]);
     t.length = 0;
-    for (let i = 0; i < list.length; i++) apply(push, t, [list[i]]);
+    for (let i = 0; i < list.length; i++) rdef(t, i, { __proto__: null, value: list[i], writable: true, enumerable: true, configurable: true });
     apply(del, quiet, [t]);
   },
 };

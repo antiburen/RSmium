@@ -82,6 +82,9 @@ pub struct Areas {
     pub is_media_source: fn(&ObjData) -> bool,
     /// El estado de area cita el nodo (para `transplant`).
     pub cites_node: fn(&ObjData, &dyn Fn(&NodeId) -> bool) -> bool,
+    /// Si el objeto de area va con su elemento (su `style`), el mismo sobre otro nodo y su
+    /// interfaz (para `transplant`).
+    pub moved_to: fn(&ObjData, NodeId) -> Option<(ObjData, &'static str)>,
     /// Cuerpo del hilo de un worker dedicado (crea su ventana; lo pone la fachada).
     pub worker_main: fn(crate::worker::Init),
     /// Clave de un `CryptoKey` de este realm.
@@ -159,6 +162,13 @@ pub struct Areas {
     pub serialize_children: fn(&Cx, NodeId) -> String,
     pub serialize_outer: fn(&Cx, NodeId) -> String,
     pub parse_xml_fragment: fn(&Cx, &mut Runtime, NodeId, &str) -> Res<NodeId>,
+    /// El reflejo de ARIA y la captura del puntero en `Element`; el reflejo, en `ElementInternals`.
+    pub dom_element: fn(Cls) -> Cls,
+    pub aria_internals: fn(Cls) -> Cls,
+    /// Clases del DOM suelto que van tras las de eventos (`TouchEvent`, XPath...), y los miembros
+    /// que anade a otra clase (las de eventos, `Document`...).
+    pub dom_register: Register,
+    pub dom_members: fn(&str, Cls) -> Cls,
 }
 
 static AREAS: OnceLock<Areas> = OnceLock::new();
@@ -214,6 +224,7 @@ static SIN_AREAS: Areas = Areas {
     media_audio_ctor: |cx, rt, _| Err(cx.type_error(rt, "Illegal constructor")),
     is_media_source: |_| false,
     cites_node: |_, _| false,
+    moved_to: |_, _| None,
     worker_main: |_| {},
     crypto_key_of: |_, _, _| None,
     crypto_wrap_key: |cx, rt, _| Err(cx.type_error(rt, "Illegal invocation")),
@@ -256,6 +267,10 @@ static SIN_AREAS: Areas = Areas {
     serialize_children: |_, _| String::new(),
     serialize_outer: |_, _| String::new(),
     parse_xml_fragment: |cx, rt, _, _| Err(cx.type_error(rt, "Illegal invocation")),
+    dom_element: |c| c,
+    aria_internals: |c| c,
+    dom_register: |_, _, _| Ok(()),
+    dom_members: |_, c| c,
     cssom_register: |_, _, _| Ok(()),
     cssom_install: |_| Ok(()),
     style_mixin: |c| c,

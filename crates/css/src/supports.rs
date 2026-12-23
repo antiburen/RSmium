@@ -8,7 +8,7 @@ use crate::token::{Token, preprocess, tokenize};
 use crate::util::lower;
 
 /// Reglas `@` que se aplican.
-const AT_RULES: [&str; 9] = ["media", "supports", "container", "layer", "import", "namespace", "font-face", "keyframes", "-webkit-keyframes"];
+const AT_RULES: [&str; 10] = ["media", "supports", "scope", "container", "layer", "import", "namespace", "font-face", "keyframes", "-webkit-keyframes"];
 
 /// Evalua una condicion de `@supports`; `None` si no es una condicion.
 pub(crate) fn condition(p: &mut Parser, opts: &ParseOptions) -> Option<bool> {

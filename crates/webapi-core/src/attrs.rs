@@ -23,6 +23,12 @@ fn with_attr<R>(cx: &Cx, a: u64, f: impl FnOnce(&AttrData) -> R) -> Option<R> {
         _ => None,
     }
 }
+/// Elemento, espacio de nombres y nombre local de un `Attr` que sigue puesto.
+#[doc(hidden)] // interno de rsm-webapi
+pub fn attr_place(cx: &Cx, a: u64) -> Option<(NodeId, Option<Atom>, Atom)> {
+    let owner = attr_owner(cx, a)?;
+    with_attr(cx, a, |x| (owner, x.namespace, x.local))
+}
 pub(crate) fn attr_owner(cx: &Cx, a: u64) -> Option<NodeId> {
     with_attr(cx, a, |x| x.owner).flatten().filter(|&o| cx.doc().get(o).is_some())
 }
@@ -78,7 +84,8 @@ fn cache_key(ns: Option<Atom>, local: Atom) -> String {
     }
 }
 /// Objeto `Attr` (siempre el mismo) de un atributo del elemento.
-pub(crate) fn attr_object(cx: &Cx, rt: &mut Runtime, el: NodeId, ns: Option<Atom>, prefix: Option<Atom>, local: Atom) -> HostResult {
+#[doc(hidden)] // interno de rsm-webapi
+pub fn attr_object(cx: &Cx, rt: &mut Runtime, el: NodeId, ns: Option<Atom>, prefix: Option<Atom>, local: Atom) -> HostResult {
     let w = cx.wrap(rt, el)?;
     let cache = cx.slot_obj(rt, w, "attrs")?;
     let key = cache_key(ns, local);
@@ -524,6 +531,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         .getter("specified", |_, _, _| boolean(true))
         .obj(rt, reg);
     Cls::new(cx, "NamedNodeMap")
+        .movable()
         .getter("length", |cx, rt, call| {
             let n = this_map(cx, rt, call)?;
             num(map_len(cx, n) as f64)
@@ -607,6 +615,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         })
         .obj(rt, reg);
     Cls::new(cx, "DOMTokenList")
+        .movable()
         .getter("length", |cx, rt, call| {
             let (el, attr) = this_tokens(cx, rt, call)?;
             num(tokens(cx, el, attr).len() as f64)
@@ -674,6 +683,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         )
         .obj(rt, reg);
     Cls::new(cx, "DOMStringMap")
+        .movable()
         .named_properties_first()
         .named_getter(|cx, rt, d, name| {
             let Some(n) = dataset_el(cx, d) else { return Ok(None) };
@@ -717,7 +727,7 @@ pub(crate) fn install(rt: &mut Runtime) -> Result<(), rsm_js::JsError> {
         "(() => { const A = Array.prototype, d = (o, k, v) => Object.defineProperty(o, k, { value: v, writable: true, configurable: true, enumerable: typeof k === 'string' });\
          const p = DOMTokenList.prototype; d(p, 'forEach', A.forEach); d(p, 'entries', A.entries); d(p, 'keys', A.keys); d(p, 'values', A.values); d(p, Symbol.iterator, A.values);\
          d(NamedNodeMap.prototype, Symbol.iterator, A.values); })()",
-        "atributos",
+        "rsm:atributos",
     )?;
     Ok(())
 }

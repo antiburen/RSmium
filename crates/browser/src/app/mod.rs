@@ -21,6 +21,7 @@ use crate::host::fonts::FontShare;
 use crate::host::gpu_memory;
 use crate::host::{GoneReason, HostConfig, NetContext, PageEvent, PageOptions, Processes, SiteKey};
 use crate::inbox::{Inbox, Waker};
+use crate::instance::{Claim, Launch};
 use crate::profile::{self, DownloadRecord, Profile, SessionTab, SessionWindow};
 use crate::storage::LocalStorage;
 use crate::strings as s;
@@ -116,6 +117,9 @@ pub struct Options {
     /// Pruebas (con la caracteristica `pruebas`): los primeros lanzamientos de renderers que
     /// fallan con un error que el aislamiento no reconoce como pasajero.
     pub renderer_launch_failures: u32,
+    /// Pruebas: este arranque, aun con guion, le pasa lo pedido al navegador que ya tenga el
+    /// perfil.
+    pub handoff_in_test: bool,
     /// `--ua=chrome|propio|minimo` (oculta, para medir): agente de usuario de la red y de las
     /// paginas. Sin ella, el de siempre.
     pub user_agent: Option<crate::identity::UaVariant>,
@@ -387,6 +391,19 @@ fn gpu_config(opts: &Options, profile: &Profile) -> crate::host::gpu::GpuConfig 
 
 /// Ejecuta la aplicacion. Devuelve el codigo de salida.
 pub fn run(opts: Options, started: Instant) -> i32 {
+    let profile_dir = opts.profile_dir.clone().or_else(profile::default_dir);
+    // Un navegador por perfil. Las pruebas por guion nunca hablan con uno ya abierto.
+    let request = Launch { incognito: opts.incognito, urls: opts.urls.clone() };
+    let forward = opts.test_script.is_none() || opts.handoff_in_test;
+    let instance = match profile_dir.as_deref().map(|d| crate::instance::claim(d, &request, forward)) {
+        Some(Claim::Forwarded) => return 0,
+        Some(Claim::Unreachable) => {
+            eprintln!("rsmium: el perfil lo tiene abierto otro navegador que no contesta");
+            return 5;
+        }
+        Some(Claim::Run(guard)) => guard,
+        None => None,
+    };
     let el = match EventLoop::new() {
         Ok(el) => el,
         Err(e) => {
@@ -398,8 +415,10 @@ pub fn run(opts: Options, started: Instant) -> i32 {
     let waker: Waker = Arc::new(move || {
         let _ = proxy.wake();
     });
+    if let Some((_, name)) = &instance {
+        el.listen(name);
+    }
     let fonts = Arc::new(FontShare::system());
-    let profile_dir = opts.profile_dir.clone().or_else(profile::default_dir);
     let profile = match profile_dir.clone() {
         Some(d) => Profile::open(&d),
         None => Profile::memory(),
@@ -529,15 +548,10 @@ pub fn run(opts: Options, started: Instant) -> i32 {
             }
         }
     }
-    // Ventanas iniciales: sesion (sin cargar nada) o pestana nueva; URLs pedidas.
-    let session = if app.s.profile.settings.startup == profile::STARTUP_CONTINUE && opts.urls.is_empty() { app.s.profile.session.clone() } else { Vec::new() };
-    if !session.is_empty() {
-        for sw in &session {
-            app.restore_window(&el, sw);
-        }
-    } else {
-        app.open_window(&el, opts.incognito, opts.urls.clone());
-    }
+    // Lo que la sesion anterior no llegara a borrar (se corto), antes de cargar nada.
+    app.clear_on_exit();
+    // Ventanas iniciales: la sesion (sin cargar nada) o pestana nueva, y lo pedido.
+    app.launch(&el, opts.incognito, opts.urls.clone());
     if app.windows.is_empty() {
         return 3;
     }
@@ -546,6 +560,7 @@ pub fn run(opts: Options, started: Instant) -> i32 {
         let _ = el.set_timer(Duration::from_millis(40));
     }
     let r = el.run(|ev| app.event(&el, ev));
+    el.stop_listening();
     app.shutdown();
     if let Err(e) = &r {
         eprintln!("rsmium: bucle de eventos: {e}");
@@ -577,10 +592,22 @@ impl App {
             }
             Event::Wake => self.pump(el),
             Event::Timer(_) => self.tick(el),
+            // Otro arranque del navegador con este perfil (ver `instance`).
+            Event::Message(data) => {
+                if let Some(r) = Launch::decode(&data)
+                    && !self.exiting
+                    && let Some(w) = self.launch(el, r.incognito, r.urls)
+                    && !self.s.test
+                {
+                    self.windows[w].win.activate();
+                }
+            }
         }
         self.settle_dialogs();
         self.pip_sync();
         if self.exiting {
+            // Lo que llegue ya no se atendera: quien lo envie abrira su propio navegador.
+            el.stop_listening();
             el.exit();
         }
     }
@@ -670,6 +697,9 @@ impl App {
         self.windows[w].paint(&self.s);
         if self.s.first_paint.is_none() {
             self.s.first_paint = Some(self.s.started.elapsed());
+            // Lo que cuesta preparar la validacion de certificados, fuera de la primera conexion, y ya
+            // con la ventana pintada. El hilo no se espera; si no arranca, la prepara esa conexion.
+            let _ = std::thread::Builder::new().name("rsm-cert-prepare".into()).spawn(rsm_sys::tls::prepare_verifier);
         }
     }
 
@@ -797,9 +827,11 @@ impl App {
     }
 
     fn session(&self) -> Vec<SessionWindow> {
-        self.windows
-            .iter()
-            .filter(|w| !w.incognito)
+        let mut normal: Vec<&BrowserWindow> = self.windows.iter().filter(|w| !w.incognito).collect();
+        // La usada por ultima vez, al final: al restaurar queda encima y recibe lo que se abra.
+        normal.sort_by_key(|w| w.focus_seq);
+        normal
+            .into_iter()
             .filter_map(|w| {
                 let size = w.win.outer_rect();
                 let kept =
@@ -814,6 +846,7 @@ impl App {
 
     fn shutdown(&mut self) {
         self.save();
+        self.clear_on_exit();
         self.s.procs.cache.flush_wait();
         let _ = self.s.normal.client.flush();
         // Lo que quede a medias no sobrevive a la sesion: se cancela y se borra el temporal.
@@ -887,23 +920,42 @@ impl App {
             self.navigate_internal(w, t, Internal::NewTab, Transition::Typed);
             self.windows[w].focus_omnibox(Some(String::new()));
         }
-        for (i, u) in urls.iter().enumerate() {
-            let t = self.new_tab(w, i, i == 0);
-            self.go(w, t, u);
-        }
+        self.add_tabs(w, &urls);
         Some(w)
     }
 
-    /// La ventana normal nueva que pide el usuario. Sin ninguna abierta (quedan de incognito) y con
-    /// «continuar donde lo dejaste», vuelve la ultima sesion, como Chrome.
-    fn new_window(&mut self, el: &EventLoop) {
-        let none = self.windows.iter().all(|w| w.incognito);
-        if none && self.s.profile.settings.startup == profile::STARTUP_CONTINUE && !self.s.profile.session.is_empty() {
+    /// Pestanas nuevas al final de la ventana, con la primera delante.
+    fn add_tabs(&mut self, w: usize, urls: &[String]) {
+        for (i, u) in urls.iter().enumerate() {
+            let at = self.windows[w].tabs.len();
+            let t = self.new_tab(w, at, i == 0);
+            self.go(w, t, u);
+        }
+    }
+
+    /// Abre lo que se pide al arrancar, en otro arranque con el navegador abierto o con «Ventana
+    /// nueva», como Chrome, y devuelve la ventana:
+    /// - sin ninguna normal abierta y con «continuar donde lo dejaste», vuelve la ultima sesion, con
+    ///   las direcciones en pestanas nuevas de la ultima ventana usada;
+    /// - con direcciones, en pestanas nuevas de la ultima ventana usada de su clase;
+    /// - si no, en una ventana nueva.
+    fn launch(&mut self, el: &EventLoop, incognito: bool, urls: Vec<String>) -> Option<usize> {
+        let restore = !incognito
+            && self.windows.iter().all(|w| w.incognito)
+            && self.s.profile.settings.startup == profile::STARTUP_CONTINUE
+            && !self.s.profile.session.is_empty();
+        if restore {
             for sw in &self.s.profile.session.clone() {
                 self.restore_window(el, sw);
             }
-        } else {
-            self.open_window(el, false, Vec::new());
+        }
+        let used = self.windows.iter().enumerate().filter(|(_, w)| w.incognito == incognito).max_by_key(|(_, w)| w.focus_seq);
+        match used.map(|(i, _)| i).filter(|_| restore || !urls.is_empty()) {
+            Some(w) => {
+                self.add_tabs(w, &urls);
+                Some(w)
+            }
+            None => self.open_window(el, incognito, urls),
         }
     }
 
@@ -976,6 +1028,10 @@ impl App {
             self.s.auto_downloads[1].clear();
             // Su proceso de GPU tambien: la proxima sesion de incognito empieza con uno nuevo.
             self.s.procs.gpu_incognito.shutdown();
+        }
+        // Sin ventanas normales se acabo su sesion, aunque quede alguna de incognito.
+        if !win.incognito && !self.windows.iter().any(|x| !x.incognito) {
+            self.clear_on_exit();
         }
     }
 
@@ -1573,6 +1629,7 @@ impl App {
             | PageEvent::Title { page, .. }
             | PageEvent::Favicon { page, .. }
             | PageEvent::Cursor { page, .. }
+            | PageEvent::ZoomWheel { page, .. }
             | PageEvent::HoverLink { page, .. }
             | PageEvent::Navigate { page, .. }
             | PageEvent::PopupBlocked { page, .. }
@@ -1730,6 +1787,11 @@ impl App {
                     self.windows[w].win.set_cursor(c);
                 }
             }
+            PageEvent::ZoomWheel { zoom_in, .. } => {
+                if active {
+                    self.exec(el, w, if zoom_in { Cmd::ZoomIn } else { Cmd::ZoomOut });
+                }
+            }
             PageEvent::HoverLink { url, .. } => {
                 self.windows[w].tabs[t].hover_url = url;
                 let win = &mut self.windows[w];
@@ -1860,7 +1922,9 @@ impl App {
                 self.navigate_internal(w, t, Internal::NewTab, Transition::Typed);
                 self.windows[w].focus_omnibox(Some(String::new()));
             }
-            Cmd::NewWindow => self.new_window(el),
+            Cmd::NewWindow => {
+                self.launch(el, false, Vec::new());
+            }
             Cmd::NewIncognito => {
                 self.open_window(el, true, Vec::new());
             }
@@ -2210,14 +2274,7 @@ impl App {
                     self.reload(w, active, false);
                 }
             }
-            Cmd::SiteCookieRule(allow) => {
-                let url = self.windows[w].tab().url().filter(|u| matches!(u.scheme(), "http" | "https"));
-                if let Some(host) = url.and_then(|u| u.host_str().and_then(rsm_net::cookies::rule_host)) {
-                    // La que ya tiene se quita al pulsarla otra vez.
-                    let own = self.s.ctx(incog).client.cookies().site_rules().into_iter().find(|r| r.0 == host).map(|r| r.1);
-                    self.set_site_rule(incog, &host, (own != Some(allow)).then_some(allow));
-                }
-            }
+            Cmd::SiteCookieRule(rule) => self.toggle_site_rule(w, rule),
             Cmd::Autofill(i) => self.autofill_pick(el, w, i),
             Cmd::PasswordBubble(a) => self.password_bubble(w, a),
             Cmd::OpenPopup => {
@@ -2266,6 +2323,7 @@ impl App {
                 self.s.procs.gpu.set_enabled(v);
             }
             SettingChange::Language(v) => crate::locale::set_ui_language(&mut st.permissions, v),
+            SettingChange::ClearOnExit(on) => self.set_clear_on_exit(on),
             SettingChange::ThirdPartyCookies(v) => {
                 use crate::host::storage_access as sa;
                 sa::set_third_party_setting(&mut st.permissions, v);
@@ -2385,28 +2443,13 @@ impl App {
                 }
             }
             PageAction::Pw(a) => self.password_action(w, a),
-            PageAction::AddSiteRule(allow) => {
+            PageAction::AddSiteRule(rule) => {
                 if let Some(host) = rsm_net::cookies::rule_host(&self.windows[w].page_ui.site.text) {
                     self.windows[w].page_ui.site = Default::default();
-                    self.set_site_rule(incog, &host, Some(allow));
+                    self.set_site_rule(incog, &host, Some(rule));
                 }
             }
             PageAction::FocusOmnibox | PageAction::FocusSearch | PageAction::ToggleAdvanced | PageAction::ClearRange(_) | PageAction::ClearFlag(_) => {}
-        }
-    }
-
-    /// Pone o quita la regla de cookies y datos de `host` en el perfil de la ventana. La del
-    /// normal se guarda y la hereda incognito; la de incognito solo vive en su sesion.
-    fn set_site_rule(&mut self, incognito: bool, host: &str, rule: Option<bool>) {
-        self.s.ctx(incognito).client.cookies().set_site_rule(host, rule);
-        if !incognito {
-            crate::host::storage_access::remember_rule(&mut self.s.profile.settings.permissions, host, rule);
-            self.s.profile.dirty_settings = true;
-        }
-        // Las paginas congeladas guardan copias de cookies y almacenamiento.
-        self.evict_all_bfcache();
-        for win in &mut self.windows {
-            win.redraw();
         }
     }
 

@@ -201,6 +201,7 @@ fn samples_to_renderer() -> Vec<ToRenderer> {
             cross_origin_isolated: true,
             data_blocked: true,
             features: frame_features::FULLSCREEN,
+            agent: 7,
         },
         ToRenderer::FrameContext {
             page: 4,
@@ -217,6 +218,7 @@ fn samples_to_renderer() -> Vec<ToRenderer> {
         ToRenderer::Fullscreen { page: 1, doc: 2, request: 3, on: true },
         ToRenderer::PointerLock { page: 1, doc: 2, request: 3, result: PointerLockResult::Locked },
         ToRenderer::PictureInPicture { page: 1, doc: 2, player: 3, event: PipEvent::Entered, width: 4, height: 5 },
+        ToRenderer::MediaButton { page: 1, button: MediaButton::SeekTo, position_ms: 5_000 },
         ToRenderer::FrameFullscreen { page: 1, doc: 2, frame: 3, on: false },
         ToRenderer::FrameLoaded { page: 1, doc: 2, frame: 3 },
         ToRenderer::FrameMessage {
@@ -361,7 +363,25 @@ fn samples_to_browser() -> Vec<ToBrowser> {
         },
         ToBrowser::Fullscreen { page: 1, doc: 2, request: 3, on: true },
         ToBrowser::PointerLock { page: 1, doc: 2, request: 3, on: true, unadjusted: false },
+        ToBrowser::ZoomWheel { page: 1, zoom_in: true },
         ToBrowser::PictureInPicture { page: 1, doc: 2, player: 3, ask: PipAsk::Request, width: 4, height: 5 },
+        ToBrowser::MediaPanel { page: 1, doc: 2, panel: None },
+        ToBrowser::MediaPanel {
+            page: 1,
+            doc: 2,
+            panel: Some(MediaPanelInfo {
+                title: "t".into(),
+                artist: "a".into(),
+                album: "b".into(),
+                playing: true,
+                next: true,
+                previous: false,
+                seek: true,
+                duration_ms: 60_000,
+                position_ms: 1_000,
+                rate_milli: 1000,
+            }),
+        },
         ToBrowser::FrameFullscreen { page: 1, doc: 2, frame: 3, on: true },
         ToBrowser::FrameDetach { page: 1, doc: 2, frame: 3 },
         ToBrowser::FramePlacements {
@@ -644,7 +664,8 @@ fn frame_messages_are_bounded() {
     };
     assert!(nav("ok", 0).validate().is_ok());
     assert!(nav("ok", 7).validate().is_err());
-    assert!(nav(&"n".repeat(limits::MAX_FRAME_NAME + 1), 0).validate().is_err());
+    assert!(nav(&"n".repeat(limits::MAX_WINDOW_NAME), 0).validate().is_ok());
+    assert!(nav(&"n".repeat(limits::MAX_WINDOW_NAME + 1), 0).validate().is_err());
     assert!(nav("ok", sandbox::ALL + 1).validate().is_err());
     let margin = |m: Option<u32>| ToBrowser::FrameNavigate {
         page: 1,
@@ -816,9 +837,11 @@ fn frame_trees_are_bounded() {
         top: names.clone(),
         parent: names,
         children: (0..kids).map(|i| (i as u32, vec!["a".to_string()])).collect(),
-        same_top: true,
-        same_parent: false,
-        same_children: (0..kids.min(1)).map(|i| i as u32).collect(),
+        same_top: Some(1),
+        same_parent: None,
+        same_siblings: Vec::new(),
+        same_children: (0..kids.min(1)).map(|i| (i as u32, 2)).collect(),
+        same_grandchildren: Vec::new(),
     };
     let ok = tree(vec![String::new(), "uno".into()], 2);
     assert!(ok.validate().is_ok());
@@ -826,4 +849,10 @@ fn frame_trees_are_bounded() {
     assert!(tree(vec![String::new(); limits::MAX_FRAMES_PER_DOCUMENT + 1], 0).validate().is_err());
     assert!(tree(vec!["n".repeat(limits::MAX_FRAME_NAME + 1)], 0).validate().is_err());
     assert!(tree(Vec::new(), limits::MAX_FRAMES_PER_DOCUMENT + 1).validate().is_err());
+    // No hay mas hermanos del mismo agente que marcos tiene el padre.
+    let mut extra = tree(vec!["a".into()], 0);
+    if let ToRenderer::FrameTree { same_siblings, .. } = &mut extra {
+        *same_siblings = vec![(0, 2), (1, 3)];
+    }
+    assert!(extra.validate().is_err());
 }

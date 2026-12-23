@@ -1,6 +1,7 @@
 # Interfaz publica de rsm-webapi-cssom (`cargo x api`). Cambiarla es un cambio de contrato: lo revisa el coordinador.
 fn cites_node(data: &ObjData, cites: &dyn Fn(&NodeId) -> bool) -> bool
 fn constructed_sheet(data: &ObjData) -> Option<u64>
+fn moved_to(data: &ObjData, n: NodeId) -> Option<(ObjData, &'static str)>
 rules: fn sheet_of(cx: &Cx, rt: &Runtime, v: Value) -> Option<u64>
 rules: fn sheet_owner_mixin(c: Cls) -> Cls
 rules: fn style_sheets(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult

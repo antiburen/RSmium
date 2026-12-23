@@ -84,7 +84,7 @@ pub fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
                dp(p, n, { get() { const a = install(); return a === undefined ? undefined : a[n]; }, set(v) { dp(g, n, { __proto__: null, value: v, writable: true, configurable: true }); }, configurable: true }); }\
              if (!secure) return;\
              for (const c of ['Navigator', 'WorkerNavigator']) { const C = g[c]; if (typeof C !== 'function') continue;\
-               dp(C.prototype, 'locks', { get() { const a = install(); return a === undefined ? undefined : a.locks; }, enumerable: true, configurable: true }); } })",
+               dp(C.prototype, 'locks', Object.getOwnPropertyDescriptor({ get locks() { const a = install(); return a === undefined ? undefined : a.locks; } }, 'locks')); } })",
             "rsm:coord-boot",
         )
         .map_err(|e| cx.jerr(e))?;
@@ -116,6 +116,8 @@ fn ensure(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<Value> {
                 Ok(Value::number(f64::from(u8::from(linked) | (u8::from(opaque) << 1))))
             }),
         ),
+        // El usuario bloqueo las cookies y datos del sitio.
+        ("blocked", 0, Box::new(|cx, _, _| Ok(Value::boolean(cx.page.borrow().data_blocked)))),
         (
             "open",
             2,

@@ -22,8 +22,11 @@ Alert:: const UNSUPPORTED_CERTIFICATE: Alert = Alert(43)
 Alert:: const UNSUPPORTED_EXTENSION: Alert = Alert(110)
 Alert:: const USER_CANCELED: Alert = Alert(90)
 Alert:: fn name(self) -> &'static str
+Ca:: fn certificate(&self, from: i64, to: i64) -> Vec<u8>
 Ca:: fn issue(&self, leaf: &EcPrivate, dns: &[&str], from: i64, to: i64) -> Vec<u8>
+Ca:: fn issue_with_ocsp(&self, leaf: &EcPrivate, dns: &[&str], from: i64, to: i64, ocsp_url: Option<&str>) -> Vec<u8>
 Ca:: fn new() -> Ca
+Ca:: fn ocsp_response(&self, serial: u8, status: OcspStatus, this_update: i64, next_update: i64) -> Vec<u8>
 Ca:: fn public(&self) -> PublicKey
 CertError:: fn alert(self) -> Alert
 CipherSuite:: const AES_128_GCM_SHA256: CipherSuite = CipherSuite(0x1301)
@@ -56,11 +59,18 @@ TlsStream:: fn get_mut(&mut self) -> &mut S
 TlsStream:: fn get_ref(&self) -> &S
 TlsStream:: fn info(&self) -> Option<&ConnectionInfo>
 TlsStream:: fn shutdown(&mut self) -> io::Result<()>
-client: ClientConfig.alpn: Vec<Vec<u8>>, pub verifier: Arc<dyn CertVerifier>, pub cipher_suites: Vec<CipherSuite>, pub groups: Vec<NamedGroup>, pub compat_mode: bool, pub now: Option<i64>,
-client: ConnectionInfo.alpn: Option<Vec<u8>>, pub peer_chain: Vec<Vec<u8>>, pub verified: VerifiedChain,
+client: ClientConfig.alpn: Vec<Vec<u8>>
+client: ClientConfig.cipher_suites: Vec<CipherSuite>
+client: ClientConfig.compat_mode: bool
+client: ClientConfig.groups: Vec<NamedGroup>
+client: ClientConfig.now: Option<i64>
+client: ClientConfig.verifier: Arc<dyn CertVerifier>
+client: ConnectionInfo.alpn: Option<Vec<u8>>
 client: ConnectionInfo.cipher_suite: CipherSuite
 client: ConnectionInfo.group: NamedGroup
+client: ConnectionInfo.peer_chain: Vec<Vec<u8>>
 client: ConnectionInfo.signature_scheme: u16
+client: ConnectionInfo.verified: VerifiedChain
 client: const KEY_UPDATE_AFTER: u64
 client: const MAX_CHAIN: usize
 client: const MAX_COOKIE: usize
@@ -112,15 +122,50 @@ mod server
 record: const MAX_CIPHERTEXT: usize
 record: const MAX_PLAINTEXT: usize
 schedule: struct CipherSuite(pub u16)
-server: Faults.alpn_override: Option<Vec<u8>>, pub tls12: Option<bool>, pub byte_by_byte: bool, pub tickets: u32, pub key_updates: u32, pub oversize_record: bool, pub late_ccs: bool, pub close_after_hello: bool, pub alert_instead_of_hello: Option<u8>, pub hello_suite: Option<u16>, pub tls12_after_retry: bool, pub alert_after_retry: Option<u8>, pub alert_after_certificate: Option<u8>, pub bad_session_id: bool, pub double_ccs: bool, pub trailing_after_hello: bool, pub trailing_after_finished: bool, pub ee_extra: Option<(u16, Vec<u8>)>, pub empty_handshake_record: bool, pub empty_records: u32, pub cv_scheme: Option<u16>, pub certificate_len: Option<usize>, pub certificate_verify_len: Option<usize>, pub close_after_reply: Option<bool>, pub split_ticket_then_close: bool,
+server: Faults.alert_after_certificate: Option<u8>
+server: Faults.alert_after_retry: Option<u8>
+server: Faults.alert_instead_of_hello: Option<u8>
+server: Faults.alpn_override: Option<Vec<u8>>
 server: Faults.bad_finished: bool
+server: Faults.bad_session_id: bool
 server: Faults.bad_signature: bool
+server: Faults.byte_by_byte: bool
+server: Faults.certificate_len: Option<usize>
+server: Faults.certificate_verify_len: Option<usize>
+server: Faults.close_after_hello: bool
+server: Faults.close_after_reply: Option<bool>
+server: Faults.cv_scheme: Option<u16>
+server: Faults.double_ccs: bool
+server: Faults.ee_extra: Option<(u16, Vec<u8>)>
+server: Faults.empty_handshake_record: bool
+server: Faults.empty_records: u32
+server: Faults.hello_suite: Option<u16>
+server: Faults.key_updates: u32
+server: Faults.late_ccs: bool
+server: Faults.oversize_record: bool
 server: Faults.request_cert: bool
 server: Faults.retry_group: Option<u16>
 server: Faults.second_retry: bool
+server: Faults.split_ticket_then_close: bool
+server: Faults.staple: Option<Vec<u8>>
+server: Faults.tickets: u32
+server: Faults.tls12: Option<bool>
+server: Faults.tls12_after_retry: bool
+server: Faults.trailing_after_finished: bool
+server: Faults.trailing_after_hello: bool
 server: Faults.unoffered_extension: bool
-server: Setup.chain: Vec<Vec<u8>>, pub key: EcPrivate, pub suite: CipherSuite, pub alpn: Vec<Vec<u8>>, pub faults: Faults, pub http_reply: Option<Vec<u8>>,
+server: OcspStatus::Good
+server: OcspStatus::Revoked
+server: OcspStatus::Unknown
+server: Setup.alpn: Vec<Vec<u8>>
+server: Setup.chain: Vec<Vec<u8>>
+server: Setup.faults: Faults
+server: Setup.http_reply: Option<Vec<u8>>
+server: Setup.key: EcPrivate
+server: Setup.suite: CipherSuite
+server: const LEAF_SERIAL: u8
 server: const SAFETY_TIMEOUT: Duration
+server: enum OcspStatus
 server: fn connect(addr: SocketAddr) -> TcpStream
 server: fn serve(s: TcpStream, setup: &Setup) -> Outcome
 server: fn spawn(setup: Setup) -> (SocketAddr, JoinHandle<Outcome>)
@@ -138,7 +183,8 @@ use schedule::CipherSuite
 use stream::TlsStream
 use verify::{CertVerifier, VerifiedChain, check_leaf}
 verify: CertVerifier: fn verify(&self, server_name: &str, chain: &[Vec<u8>], now: i64) -> Result<VerifiedChain, CertError>
-verify: VerifiedChain.chain: Vec<Vec<u8>>, pub revocation_checked: bool,
+verify: VerifiedChain.chain: Vec<Vec<u8>>
+verify: VerifiedChain.revocation_checked: bool
 verify: fn check_leaf(server_name: &str, leaf: &[u8], now: i64) -> Result<(), CertError>
 verify: struct VerifiedChain
 verify: trait CertVerifier: Send + Sync

@@ -1934,6 +1934,16 @@
       return (isLocked(s) ? 1 : 0) | (s.disturbed ? 2 : 0);
     },
     tee: stream => tee(slots(RS, stream)),
+    // Para `EventSource`: una funcion que da el trozo siguiente sin pasar por nada de la pagina.
+    hostReader: stream => {
+      const reader = acquireDefault(slots(RS, stream));
+      return () => sealed(new P((ok, bad) => readerRead(reader, {
+        __proto__: null,
+        chunk: value => ok({ __proto__: null, done: false, value }),
+        close: () => ok({ __proto__: null, done: true }),
+        error: bad,
+      })));
+    },
     // Para Cache Storage (`read_boxed`): los bytes en una caja sin prototipo.
     boxStream: stream => sealed(upon(readAll(stream), box => ({ __proto__: null, v: apply(taBuffer, box.v, []) }))),
     consumeStream: (stream, method, headers) => {

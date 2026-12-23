@@ -25,8 +25,15 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
 /// Instala los atributos en `Navigator`, `Performance` y `window.chrome`, con el realm ya hecho.
 pub(crate) fn install(cx: &Rc<Cx>, rt: &mut Runtime, worker: bool) -> Res<()> {
     if worker {
-        return crate::originals::install(cx, rt);
+        crate::originals::install(cx, rt)?;
+    } else {
+        install_window(cx, rt)?;
     }
+    // Lo ultimo, con todo instalado.
+    crate::idl::apply(cx, rt)
+}
+
+fn install_window(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
     // Se captura antes de que corra ningun script de la pagina.
     let def = rt
         .eval("(function(){const d=Object.defineProperty;return(o,n,g)=>d(o,n,{__proto__:null,get:g,enumerable:true,configurable:true});})()", "rsm:compat")

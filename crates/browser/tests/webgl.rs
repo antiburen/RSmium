@@ -253,6 +253,8 @@ fn run_env(tag: &str, script: &str, gpu_test: Option<&str>, no_gpu: bool, render
     let opts = Options {
         profile_dir: Some(dir.join("perfil")),
         custom_profile: true,
+        // Las pruebas esperan los titulos en espanol, tambien con Windows en otro idioma.
+        lang: rsm_strings::Lang::parse("es"),
         test_script: Some(dir.join("guion.txt")),
         window_size: Some((900, 600)),
         child_launch: Some(ChildLaunch { renderer: args("engine_child_entry"), media: args("media_child_entry"), gpu: args("gpu_child_entry") }),
@@ -532,6 +534,7 @@ fn alpha_canvas_is_a_gpu_layer_over_a_solid_backdrop() {
     }
 }
 
+/// Sin GPU las interfaces estan (como en Chrome) y `getContext` da null.
 #[test]
 fn without_gpu_webgl_does_not_exist() {
     if sandbox::is_sandboxed_child() {
@@ -544,11 +547,11 @@ fn without_gpu_webgl_does_not_exist() {
     );
     let o = run("sin-gpu", &s, None, true);
     assert_eq!(o.code, 0);
-    assert_eq!(o.titles(), vec!["webgl:sin-interfaz".to_string()], "en {:?}\n{}", o.elapsed, o.diagnosis());
+    assert_eq!(o.titles(), vec!["webgl:sin-contexto".to_string()], "en {:?}\n{}", o.elapsed, o.diagnosis());
     // Proceso de GPU sin dispositivo (o en la lista de bloqueo): tampoco.
     let o = run("sin-dispositivo", &format!("esperar_gpu\n{s}"), Some("sin-gpu"), false);
     assert_eq!(o.code, 0);
-    assert_eq!(o.titles(), vec!["webgl:sin-interfaz".to_string()], "en {:?}\n{}", o.elapsed, o.diagnosis());
+    assert_eq!(o.titles(), vec!["webgl:sin-contexto".to_string()], "en {:?}\n{}", o.elapsed, o.diagnosis());
 }
 
 /// WebGL 2 esta activo por defecto; `--sin-webgl2` lo quita (contexto e interfaces).
@@ -1279,12 +1282,12 @@ fn renderer_launch_failures_are_retried_and_recoverable() {
     // Dos fallos: los reintentos los cubren.
     let o = run("fallo-lanzamiento-2", &s, None, true);
     assert_eq!(o.code, 0);
-    assert_eq!(o.titles(), vec!["webgl:sin-interfaz".to_string()]);
+    assert_eq!(o.titles(), vec!["webgl:sin-contexto".to_string()]);
     // Todos los intentos fallan: pagina de error con su titulo; al recargar, ya arranca.
     let s = format!(
         "navegar http://127.0.0.1:{port}/\nesperar_carga\nesperar_titulo ¡Vaya 60\ntitulo titulos.txt\ntecla f5\nesperar_carga\nesperar_titulo webgl: 60\ntitulo titulos.txt\nsalir\n"
     );
     let o = run("fallo-lanzamiento-4", &s, None, true);
     assert_eq!(o.code, 0);
-    assert_eq!(o.titles(), vec![rsmium::strings::CRASH_TITLE.to_string(), "webgl:sin-interfaz".to_string()]);
+    assert_eq!(o.titles(), vec![rsmium::strings::CRASH_TITLE.to_string(), "webgl:sin-contexto".to_string()]);
 }

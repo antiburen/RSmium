@@ -884,10 +884,14 @@
         case 'inserttext': {
           deleteSelection(range, host);
           const lines = value.replace(/\r\n?/g, '\n').split('\n');
+          let last = 0;
           for (let i = 0; i < lines.length && i < 10000; i++) {
             if (i > 0) paragraph(host);
             if (lines[i] !== '') insertPlain(lines[i]);
+            last = lines[i].length;
           }
+          // Los espacios que quedan alrededor se escriben para que se vean, como al teclear.
+          rebalanceCaret(host, last);
           type = 'insertText'; data = value;
           break;
         }
@@ -927,8 +931,10 @@
         case 'forwarddelete': {
           const back = command === 'delete';
           type = back ? 'deleteContentBackward' : 'deleteContentForward';
+          const hidden = hiddenSpaces(host);
           if (!collapsed(range)) deleteSelection(range, host);
           else if (!deleteOne(host, back)) return true;
+          rebalanceCaret(host, 0, hidden);
           break;
         }
         case 'createlink': done = link(value, range, host); type = 'insertLink'; break;
@@ -1177,16 +1183,48 @@
     walk(cloneContents(r));
     return found === null ? true : found;
   };
+  const isSpace = c => c === ' ' || c === '\u00a0';
+  // El texto que precede (`back`) o sigue a `n` en su linea, entrando en los elementos en linea y
+  // saliendo de ellos; `null` si antes hay un salto, un bloque o algo que se ve.
+  const inlineNeighbour = (n, host, back) => {
+    for (let x = n; ;) {
+      let s = back ? previousSibling(x) : nextSibling(x);
+      if (s === null) {
+        x = parentNode(x);
+        if (x === null || x === host || isBlock(x)) return null;
+        continue;
+      }
+      while (isElement(s)) {
+        if (nameOf(s) === 'br' || ATOMIC[nameOf(s)] || isBlock(s) || getAttr(s, 'contenteditable') === 'false') return null;
+        const kids = list(s);
+        if (kids.length === 0) break;
+        s = kids[back ? kids.length - 1 : 0];
+      }
+      if (isText(s) && textData(s) !== '') return preserves(s) ? null : s;
+      x = s;
+    }
+  };
   // Los espacios seguidos alrededor de `offset` se escriben para que se vean: se alternan con
-  // espacios de no separacion, que tambien van al principio y al final de la linea.
-  const rebalance = (node, offset, host) => {
+  // espacios de no separacion, que tambien van al principio y al final de la linea y junto a un
+  // espacio normal del texto de al lado, con el que se juntaria. Cada texto va por separado, como
+  // en Chrome.
+  const rebalance = (node, offset, host, hidden) => {
     if (!isText(node) || preserves(node)) return;
-    const d = textData(node), space = c => c === ' ' || c === '\u00a0';
+    const d = textData(node);
     let a = Math.min(offset, d.length), b = a;
-    while (a > 0 && space(d[a - 1])) a--;
-    while (b < d.length && space(d[b])) b++;
+    while (a > 0 && isSpace(d[a - 1])) a--;
+    while (b < d.length && isSpace(d[b])) b++;
     if (a === b) return;
-    const first = a === 0 && atLineEdge(node, host, true), last = b === d.length && atLineEdge(node, host, false);
+    // Los que ya no se veian antes de borrar se dejan como estan.
+    if (hidden !== null && hidden.node === node && (a === 0 && b <= hidden.head || b === d.length && b - a <= hidden.tail)) return;
+    const must = back => {
+      if (atLineEdge(node, host, back)) return true;
+      const n = inlineNeighbour(node, host, back);
+      if (n === null) return false;
+      const t = textData(n);
+      return t[back ? t.length - 1 : 0] === ' ';
+    };
+    const first = a === 0 && must(true), last = b === d.length && must(false);
     let out = '';
     for (let i = a; i < b; i++) out += (i - a) % 2 === 0 ? '\u00a0' : ' ';
     if (b - a === 1 && !first && !last) out = ' ';
@@ -1199,12 +1237,24 @@
     replaceData(node, a, b - a, out);
     restore(at);
   };
-  const rebalanceCaret = (host, before) => {
+  const rebalanceCaret = (host, before, hidden = null) => {
     const r = current();
     if (r === null || !collapsed(r)) return;
     const node = startC(r), offset = startO(r);
-    if (before > 0 && offset >= before) rebalance(node, offset - before, host);
-    rebalance(node, offset, host);
+    if (before > 0 && offset >= before) rebalance(node, offset - before, host, hidden);
+    rebalance(node, offset, host, hidden);
+  };
+  // Los espacios normales que empiezan o acaban la linea, que no se ven, en el texto del cursor.
+  const hiddenSpaces = host => {
+    const r = current();
+    if (r === null || !isText(startC(r))) return null;
+    const node = startC(r), d = textData(node);
+    let head = 0, tail = 0;
+    while (head < d.length && d[head] === ' ') head++;
+    while (tail < d.length && d[d.length - 1 - tail] === ' ') tail++;
+    if (head > 0 && !atLineEdge(node, host, true)) head = 0;
+    if (tail > 0 && !atLineEdge(node, host, false)) tail = 0;
+    return head + tail > 0 ? { __proto__: null, node, head, tail } : null;
   };
   const blockHere = host => { const r = current(); const b = blockOf(startC(r), host); return b === null ? host : b; };
   // Una linea vacia al final de su bloque necesita un `<br>` para verse.
@@ -1336,6 +1386,7 @@
     const back = type.indexOf('Backward') > 0 || type === 'deleteByCut';
     if (target !== null) select(target[0], target[1], target[2], target[3]);
     let r = current();
+    const hidden = hiddenSpaces(host);
     if (collapsed(r)) {
       if (!deleteOne(host, back)) return false;
     } else {
@@ -1352,7 +1403,7 @@
         pending = any ? { node: startC(r), offset: startO(r), marks } : null;
       }
     }
-    rebalanceCaret(host, 0);
+    rebalanceCaret(host, 0, hidden);
     return true;
   };
   // Un cambio pedido por el usuario: `beforeinput`, la accion si no lo cancelan e `input`.

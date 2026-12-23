@@ -33,13 +33,30 @@ function prog(vs, fs) {
 function px(x, y) { const b = new Uint8Array(4); gl.readPixels(x, y, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, b); return Array.from(b).join(','); }
 "#;
 
+/// Sin GPU las interfaces estan, como en Chrome, y es `getContext` quien da null.
 #[test]
 fn no_backend_no_context() {
     let (mut w, _) = window();
     check(
         &mut w,
-        "eq('WebGLRenderingContext' in window, false); const c = document.createElement('canvas'); eq(c.getContext('webgl'), null); eq(c.getContext('webgl2'), null); assert(c.getContext('2d') === null || typeof c.getContext('2d') === 'object');",
+        "eq(typeof WebGLRenderingContext, 'function'); const c = document.createElement('canvas'); eq(c.getContext('webgl'), null); eq(c.getContext('webgl2'), null); assert(c.getContext('2d') === null || typeof c.getContext('2d') === 'object');",
     );
+}
+
+/// Crear la ventana no llega al proceso de GPU (seria esperarlo antes de la primera pintada): solo
+/// lo hace el primer `getContext` de WebGL, una vez por lienzo.
+#[test]
+fn creating_a_window_does_not_ask_the_gpu() {
+    let shared = std::rc::Rc::new(Shared { webgl: std::cell::Cell::new(true), webgl2: std::cell::Cell::new(true), ..Default::default() });
+    let (mut w, s) =
+        window_with_shared("<!DOCTYPE html><canvas></canvas>", rsm_webapi::WindowOptions { url: "https://example.test/".into(), ..Default::default() }, shared);
+    check(
+        &mut w,
+        "eq(typeof WebGLRenderingContext, 'function'); eq(typeof WebGL2RenderingContext, 'function'); document.querySelector('canvas').getContext('2d');",
+    );
+    assert_eq!(s.gl_backends.get(), 0);
+    check(&mut w, "const c = document.createElement('canvas'); assert(c.getContext('webgl') !== null); eq(c.getContext('webgl'), c.getContext('webgl'));");
+    assert_eq!(s.gl_backends.get(), 1);
 }
 
 #[test]
@@ -271,5 +288,20 @@ fn webgl_canvas_is_an_image_source() {
     check(
         &mut w,
         "gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, c2); gl.drawArrays(gl.TRIANGLES, 0, 6); const b = new Uint8Array(4); gl.readPixels(8, 8, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, b); const v = Array.from(b); assert(v[0] <= 1 && v[1] >= 254 && v[2] <= 1 && v[3] >= 254, 'tras presentarlo ' + v);",
+    );
+}
+
+#[test]
+fn los_numeros_de_webgl_no_usan_nada_de_la_pagina() {
+    let (mut w, _) = gl_window();
+    js(&mut w, &std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../engine/tests/common/traps.js")).unwrap());
+    js(
+        &mut w,
+        "var get = gl.getParameter, key = gl.COLOR_CLEAR_VALUE, dims = gl.MAX_VIEWPORT_DIMS, mask = gl.COLOR_WRITEMASK, F = Float32Array, I = Int32Array, a, b, m;",
+    );
+    js(&mut w, "spy(); a = Ap(get, gl, [key]); b = Ap(get, gl, [dims]); m = Ap(get, gl, [mask]); ''");
+    check(
+        &mut w,
+        "let o = ''; for (let i = 0; i < seen.length; i++) o += seen[i] + ' '; eq(o, ''); assert(a instanceof F && b instanceof I && m.length === 4);",
     );
 }

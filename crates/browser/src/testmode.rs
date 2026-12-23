@@ -21,7 +21,7 @@
 //! aparecido; `tecla <combinacion> repetida` es una tecla mantenida), `esperar_enlace [s]` (a que la
 //! pestana activa ensene el enlace bajo el raton), `esperar_dialogo [s] [pestana]` (a que
 //! la pagina abra un dialogo, en esa pestana o en la activa), `reloj <ms>`
-//! (pinta, para el reloj de las preguntas y denegaciones, y lo adelanta), `rueda <x> <y> <muescas>`, `navegar <texto>`, `ventana <n>`, `capturar <archivo.png>`,
+//! (pinta, para el reloj de las preguntas y denegaciones, y lo adelanta), `rueda <x> <y> <muescas> [ctrl]`, `navegar <texto>`, `ventana <n>`, `capturar <archivo.png>`,
 //! `silenciar <pestana>`, `medios <archivo>` (reloj, nivel de audio y procesos de medios),
 //! `consola <archivo>` (mensajes de consola de la pagina activa), `js <expresion>` (la evalua en el
 //! documento activo y escribe en su consola `[js] resultado` o la excepcion),
@@ -29,8 +29,10 @@
 //! paginas en este modo; nunca el del sistema),
 //! `memoria <archivo>`, `informe <archivo>`, `titulo <archivo>`, `gpu <archivo>` (estado del proceso de GPU y como
 //! presenta cada ventana), `gpu_matar` (lo termina como si fallara), `descartar <pestana>`, `cerrar_ventana`, `salir`.
-//! `orden fijar` fija (o suelta) la pestana activa; `pestanas <archivo>` anota las de cada ventana
-//! y `esperar_sesion <s> <pestanas>` espera a que la sesion guardada sea esa (de cada pestana la consulta o el host, `^` fijada y `*` activa).
+//! `enfocar` cuenta la ventana como la ultima usada; `orden fijar` fija (o suelta) la pestana activa; `pestanas <archivo>` anota las de cada ventana
+//! `esperar_sesion <s> <pestanas>` espera a que la sesion guardada sea esa y `esperar_pestanas`,
+//! a que lo sean las ventanas abiertas (de cada pestana la consulta o el host, `^` fijada y `*`
+//! activa).
 //! Gestor de contrasenas: `autorrelleno <fila>` y `contrasenas <orden>` (ver [`passwords`]); el
 //! dialogo de credenciales de Windows nunca se muestra: `contrasenas reautenticar si|no`.
 //! El dialogo de salida (`beforeunload`) tampoco: lo contesta `salida salir|cancelar` (por
@@ -48,18 +50,26 @@
 //! fallidas y esperando turno (y, en otra linea cada una, las que fallaron con motivo).
 //! `ajustes_cookies <archivo>` anota las excepciones y accesos que la pagina de ajustes de la
 //! pestana activa deja quitar, y `quitar_ajuste_cookies <clave>` quita uno como su boton.
-//! `regla_cookies <sitio> permitir|bloquear` usa el campo de los ajustes; `orden
-//! permitir_cookies_sitio|bloquear_cookies_sitio`, los botones de la informacion del sitio, y
-//! `orden terceros_incognito|terceros_permitir`, el ajuste de cookies de terceros.
+//! `regla_cookies <sitio> permitir|bloquear|borrar` usa el campo de los ajustes; `orden
+//! permitir_cookies_sitio|bloquear_cookies_sitio|borrar_al_salir_sitio`, los botones de la
+//! informacion del sitio; `orden terceros_incognito|terceros_permitir`, el ajuste de cookies de
+//! terceros, y `orden borrar_al_cerrar|no_borrar_al_cerrar`, el de borrar al cerrar. `orden
+//! matar_pagina` termina el renderer de la pagina activa, `guardar` deja en disco lo de la sesion
+//! `esperar_aviso [s]` espera a que un renderer diga que esta parado esperando al navegador y
+//! `esperar_retirados [s]`, a que los que se retiran hayan enviado todo lo suyo.
 //! `pantalla <archivo>` anota si una pagina ocupa la ventana, su origen y si se ve el aviso.
 //! Ventana flotante de un video: `flotante <archivo>` la describe, `flotante_clic
 //! cerrar|volver|play` pulsa un boton suyo, `flotante_tamano <ancho> <alto>` la redimensiona y
 //! `flotante_capturar <archivo.png>` la captura; `esperar_flotante_cuadros <n>` espera a que
 //! le lleguen `n` fotogramas mas, y `esperar_flotante_fin` a que ya no haya ventana.
+//! Panel multimedia de Windows (en las pruebas no se toca el del sistema): `panel_medios
+//! <archivo>` anota lo que ensenaria, `esperar_panel <texto>` espera a que esa linea lo contenga
+//! y `boton_medios play|pause|stop|siguiente|anterior|ir:<ms>` pulsa un boton suyo.
 
 use crate::app::App;
 use crate::app::cmd::{Cmd, MenuItem, PageAction, SettingChange};
 use crate::app::window::{BrowserWindow, Hit, Overlay};
+use rsm_net::cookies::SiteRule;
 use rsm_sys::window::{EventLoop, HitArea, KeyEvent, Modifiers, MouseButton, WindowEvent, vk};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -117,6 +127,8 @@ pub struct Runner {
     wait_floating_frames: Option<(u64, Instant)>,
     /// `esperar_flotante_fin`: plazo.
     wait_floating_gone: Option<Instant>,
+    /// `esperar_panel`: texto que espera en lo que ensenaria el panel multimedia y plazo.
+    wait_panel: Option<(String, Instant)>,
     /// `esperar_titulo`: prefijo que espera en el titulo de la pestana activa y plazo.
     wait_title: Option<(String, Instant)>,
     /// `esperar_videos_quietos`: plazo (solo un tope contra cuelgues).
@@ -157,10 +169,15 @@ pub struct Runner {
     leave_log: Option<PathBuf>,
     /// `esperar_permiso`: hasta que la pestana tenga estas preguntas de permiso, o el tope.
     wait_permission: Option<(usize, Instant)>,
-    /// `esperar_sesion`: hasta que la sesion guardada se describa asi.
-    wait_session: Option<(String, Instant)>,
+    /// `esperar_sesion` y `esperar_pestanas`: hasta que la sesion guardada, o las ventanas
+    /// abiertas, se describan asi.
+    wait_tabs: Option<(String, bool, Instant)>,
     /// `esperar_colgada` y `esperar_respuesta`: si la pestana activa debe quedar avisada o no.
     wait_hung: Option<(bool, Instant)>,
+    /// `esperar_retirados`: hasta que no quede ningun renderer en retirada.
+    wait_retired: Option<Instant>,
+    /// `esperar_aviso`: hasta que algun renderer diga que esta parado esperando al navegador.
+    wait_notice: Option<Instant>,
     /// Mayor hueco entre dos pasos (la interfaz bloqueada), desde la ultima orden `gpu`.
     last_step: Option<Instant>,
     max_gap: Duration,
@@ -194,6 +211,7 @@ impl Runner {
             wait_floating: None,
             wait_floating_frames: None,
             wait_floating_gone: None,
+            wait_panel: None,
             wait_title: None,
             wait_abandoned: None,
             wait_unclaimed: None,
@@ -215,8 +233,10 @@ impl Runner {
             wait_menu: None,
             leave_log: None,
             wait_permission: None,
-            wait_session: None,
+            wait_tabs: None,
             wait_hung: None,
+            wait_notice: None,
+            wait_retired: None,
             last_step: None,
             max_gap: Duration::ZERO,
             window: 0,
@@ -357,6 +377,15 @@ impl Runner {
                 log(&self.base, &format!("plazo agotado: esperar_flotante_cuadros (llegaron {:?})", app.floating.as_ref().map(|f| f.frames)));
             }
             self.wait_floating_frames = None;
+        }
+        if let Some((text, limit)) = &self.wait_panel {
+            if !panel_line(app).contains(text.as_str()) {
+                if now < *limit {
+                    return false;
+                }
+                log(&self.base, &format!("plazo agotado: esperar_panel {text} ({})", panel_line(app)));
+            }
+            self.wait_panel = None;
         }
         if let Some(limit) = self.wait_floating_gone {
             if app.floating.is_some() {
@@ -637,6 +666,26 @@ impl Runner {
             self.wait_until = Some(now + Duration::from_millis(300));
             return false;
         }
+        if let Some(limit) = self.wait_retired {
+            let left = app.s.procs.retiring_count();
+            if left > 0 && now < limit {
+                return false;
+            }
+            self.wait_retired = None;
+            if left > 0 && self.gave_up("sigue algun renderer en retirada") {
+                return true;
+            }
+        }
+        if let Some(limit) = self.wait_notice {
+            let seen = app.s.procs.waited_notices() > 0;
+            if !seen && now < limit {
+                return false;
+            }
+            self.wait_notice = None;
+            if !seen && self.gave_up("ningun renderer aviso de que esperaba") {
+                return true;
+            }
+        }
         if let Some((hung, limit)) = self.wait_hung {
             let w = self.window.min(app.windows.len().saturating_sub(1));
             let have = app.windows.get(w).is_some_and(|x| x.tab().hung);
@@ -648,14 +697,18 @@ impl Runner {
                 return true;
             }
         }
-        if let Some((want, limit)) = &self.wait_session {
-            let saved = app.s.profile.session.iter().map(|w| describe_tabs(w.tabs.iter().map(|t| (t.url.clone(), t.pinned)), w.active as usize));
-            let saved = saved.collect::<Vec<_>>().join(" | ");
-            if saved != *want && now < *limit {
+        if let Some((want, open, limit)) = &self.wait_tabs {
+            let have = if *open {
+                open_tabs(app)
+            } else {
+                let saved = app.s.profile.session.iter().map(|w| describe_tabs(w.tabs.iter().map(|t| (t.url.clone(), t.pinned)), w.active as usize));
+                saved.collect::<Vec<_>>().join(" | ")
+            };
+            if have != *want && now < *limit {
                 return false;
             }
-            let missing = (saved != *want).then(|| format!("la sesion guardada es {saved:?}, no {want:?}"));
-            self.wait_session = None;
+            let missing = (have != *want).then(|| format!("{} {have:?}, no {want:?}", if *open { "hay abiertas" } else { "la sesion guardada es" }));
+            self.wait_tabs = None;
             if missing.is_some_and(|m| self.gave_up(&m)) {
                 return true;
             }
@@ -861,11 +914,25 @@ impl Runner {
                     // prefijo (lo pone la pagina cuando termina), sin depender de la carga de la maquina.
                     // Con `avance`, los segundos cuentan desde el ultimo cambio de titulo: una pagina
                     // que va dejando en el titulo lo que avanza no se corta por ir lenta, solo si se para.
+                    // Un titulo con espacios se leeria como un prefijo con otro plazo: se dice.
+                    if args.get(1).is_some_and(|a| a.parse::<u64>().is_err()) || args.get(2).is_some_and(|a| *a != "avance") {
+                        return self.gave_up("el prefijo no puede llevar espacios");
+                    }
                     let secs = args.get(1).and_then(|a| a.parse::<u64>().ok()).unwrap_or(180).clamp(1, 600);
                     let span = Duration::from_secs(secs);
                     self.wait_title = Some((args.first().copied().unwrap_or("").to_string(), now + span));
                     self.title_progress = (args.get(2) == Some(&"avance")).then(|| (String::new(), span));
                     self.wait_until = Some(now + Duration::from_millis(50));
+                    return false;
+                }
+                "esperar_retirados" => {
+                    let secs = args.first().and_then(|a| a.parse::<u64>().ok()).unwrap_or(180).clamp(1, 600);
+                    self.wait_retired = Some(now + Duration::from_secs(secs));
+                    return false;
+                }
+                "esperar_aviso" => {
+                    let secs = args.first().and_then(|a| a.parse::<u64>().ok()).unwrap_or(180).clamp(1, 600);
+                    self.wait_notice = Some(now + Duration::from_secs(secs));
                     return false;
                 }
                 "esperar_colgada" | "esperar_respuesta" => {
@@ -961,7 +1028,14 @@ impl Runner {
                 "rueda" => app.window_event(
                     el,
                     w,
-                    WindowEvent::Wheel { x: px(num(0)), y: px(num(1)), delta_x: 0.0, delta_y: num(2), precise: false, mods: Modifiers::default() },
+                    WindowEvent::Wheel {
+                        x: px(num(0)),
+                        y: px(num(1)),
+                        delta_x: 0.0,
+                        delta_y: num(2),
+                        precise: false,
+                        mods: Modifiers { ctrl: args.get(3) == Some(&"ctrl"), ..Modifiers::default() },
+                    },
                 ),
                 "navegar" => app.exec(el, w, Cmd::Go(rest.to_string(), false)),
                 "descartar" => {
@@ -971,6 +1045,8 @@ impl Runner {
                     }
                 }
                 "cerrar_ventana" => app.exec(el, w, Cmd::CloseWindow),
+                // Como si Windows le diera el foco (las pruebas no activan ventanas).
+                "enfocar" => app.window_event(el, w, WindowEvent::Focused(true)),
                 "tema" => {
                     let v = match rest {
                         "claro" => crate::profile::THEME_LIGHT,
@@ -993,8 +1069,12 @@ impl Runner {
                         "bloquear" => Some(Cmd::PermissionReply(false)),
                         "cookies_terceros" => Some(Cmd::ToggleThirdPartyCookies),
                         "scripts_sitio" => Some(Cmd::ToggleSiteScripts),
-                        "permitir_cookies_sitio" => Some(Cmd::SiteCookieRule(true)),
-                        "bloquear_cookies_sitio" => Some(Cmd::SiteCookieRule(false)),
+                        "permitir_cookies_sitio" => Some(Cmd::SiteCookieRule(SiteRule::Allow)),
+                        "bloquear_cookies_sitio" => Some(Cmd::SiteCookieRule(SiteRule::Block)),
+                        "borrar_al_salir_sitio" => Some(Cmd::SiteCookieRule(SiteRule::ClearOnExit)),
+                        "borrar_al_cerrar" => Some(Cmd::Page(PageAction::Setting(SettingChange::ClearOnExit(true)))),
+                        "no_borrar_al_cerrar" => Some(Cmd::Page(PageAction::Setting(SettingChange::ClearOnExit(false)))),
+                        "matar_pagina" => Some(Cmd::KillHung),
                         "terceros_incognito" => Some(Cmd::Page(PageAction::Setting(SettingChange::ThirdPartyCookies(1)))),
                         "terceros_permitir" => Some(Cmd::Page(PageAction::Setting(SettingChange::ThirdPartyCookies(2)))),
                         "inicio_continuar" => Some(Cmd::Page(PageAction::Setting(SettingChange::Startup(crate::profile::STARTUP_CONTINUE)))),
@@ -1062,6 +1142,29 @@ impl Runner {
                     };
                     app.click_floating(b);
                 }
+                "panel_medios" => {
+                    let path = self.path(rest);
+                    let line = panel_line(app) + "\n";
+                    let _ = std::fs::OpenOptions::new().create(true).append(true).open(path).and_then(|mut f| f.write_all(line.as_bytes()));
+                }
+                "esperar_panel" => {
+                    self.wait_panel = Some((rest.to_string(), now + Duration::from_secs(60)));
+                    return false;
+                }
+                "boton_medios" => {
+                    use rsm_sys::window::PanelButton;
+                    let b = match rest {
+                        "play" => Some(PanelButton::Play),
+                        "pause" => Some(PanelButton::Pause),
+                        "stop" => Some(PanelButton::Stop),
+                        "siguiente" => Some(PanelButton::Next),
+                        "anterior" => Some(PanelButton::Previous),
+                        _ => rest.strip_prefix("ir:").and_then(|ms| ms.parse().ok()).map(PanelButton::SeekTo),
+                    };
+                    if let Some(b) = b {
+                        app.media_button(b);
+                    }
+                }
                 "flotante_tamano" => {
                     if let Some(f) = &app.floating {
                         f.resize(num(0) as i32, num(1) as i32);
@@ -1118,18 +1221,15 @@ impl Runner {
                 "pestanas" => {
                     // Las ventanas abiertas, como `describe_tabs`.
                     let path = self.path(rest);
-                    let line = app.windows.iter().map(|x| {
-                        let tabs = x.tabs.iter().filter_map(|t| Some((t.url()?.as_str().to_string(), t.pinned)));
-                        format!("{}{}", if x.incognito { "incognito: " } else { "" }, describe_tabs(tabs, x.active))
-                    });
-                    let line = line.collect::<Vec<_>>().join(" | ");
+                    let line = open_tabs(app);
                     let _ = std::fs::OpenOptions::new().create(true).append(true).open(path).and_then(|mut f| writeln!(f, "{line}"));
                 }
-                "esperar_sesion" => {
+                "esperar_sesion" | "esperar_pestanas" => {
                     // `esperar_sesion <s> <pestanas>`: a que la sesion guardada sea esa.
+                    // `esperar_pestanas <s> <pestanas>`: a que las ventanas abiertas sean esas.
                     let (secs, want) = rest.split_once(' ').unwrap_or(("180", rest));
                     let secs = secs.parse::<u64>().unwrap_or(180).clamp(1, 600);
-                    self.wait_session = Some((want.to_string(), now + Duration::from_secs(secs)));
+                    self.wait_tabs = Some((want.to_string(), cmd == "esperar_pestanas", now + Duration::from_secs(secs)));
                     return false;
                 }
                 "informe" => {
@@ -1212,7 +1312,18 @@ impl Runner {
                 "regla_cookies" => {
                     let (site, how) = rest.split_once(' ').unwrap_or((rest, "bloquear"));
                     app.windows[w].page_ui.site = crate::ui::edit::TextEdit::new(site);
-                    app.exec(el, w, Cmd::Page(PageAction::AddSiteRule(how == "permitir")));
+                    let rule = match how {
+                        "permitir" => SiteRule::Allow,
+                        "borrar" => SiteRule::ClearOnExit,
+                        _ => SiteRule::Block,
+                    };
+                    app.exec(el, w, Cmd::Page(PageAction::AddSiteRule(rule)));
+                }
+                "guardar" => {
+                    // Lo de la sesion, ya en disco (para cortarla despues).
+                    app.save();
+                    app.s.procs.cache.flush_wait();
+                    let _ = app.s.normal.client.flush();
                 }
                 "salida" => self.leave.0 = rest != "cancelar",
                 "esperar_salida" => {
@@ -1288,6 +1399,15 @@ fn simulate(app: &mut App, w: usize, what: &str) {
         win.tab_mut().hung = true;
     }
     win.redraw();
+}
+
+/// Las ventanas abiertas, como [`describe_tabs`] y separadas por `|`.
+fn open_tabs(app: &App) -> String {
+    let windows = app.windows.iter().map(|x| {
+        let tabs = x.tabs.iter().filter_map(|t| Some((t.url()?.as_str().to_string(), t.pinned)));
+        format!("{}{}", if x.incognito { "incognito: " } else { "" }, describe_tabs(tabs, x.active))
+    });
+    windows.collect::<Vec<_>>().join(" | ")
 }
 
 /// Las pestanas de una ventana, cortas: de cada una su consulta (o el host si no tiene), con `^`
@@ -1501,6 +1621,17 @@ fn parse_key(s: &str) -> (u16, Modifiers) {
         }
     }
     (key, m)
+}
+
+/// Lo que ensenaria el panel multimedia de Windows, en una linea.
+fn panel_line(app: &App) -> String {
+    match app.media_panel() {
+        Some((window, p, _)) => format!(
+            "panel ventana={window} titulo=\"{}\" artista=\"{}\" album=\"{}\" reproduciendo={} siguiente={} anterior={} saltar={} duracion={} velocidad={} posicion={}",
+            p.title, p.artist, p.album, p.playing, p.next, p.previous, p.seek, p.duration_ms, p.rate_milli, p.position_ms
+        ),
+        None => "sin_panel".into(),
+    }
 }
 
 #[cfg(test)]

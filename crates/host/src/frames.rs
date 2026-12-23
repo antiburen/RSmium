@@ -86,6 +86,8 @@ pub(crate) struct Frame {
     received: usize,
     /// El documento que lo contiene espera el aviso de fin de carga.
     pending_load: bool,
+    /// El documento que habia cuando se pidio esa carga: sus avisos ya no son de ella.
+    replaced: Option<DocumentId>,
     /// Lo que su elemento dice de como se ve (`scrolling`, margenes).
     look: rsm_protocol::FrameLook,
     /// Lo que su elemento concede (`allow`, `allowfullscreen`) a la politica de permisos.
@@ -99,10 +101,16 @@ struct TreeView {
     top: Vec<String>,
     parent: Vec<String>,
     children: Vec<(u32, Vec<String>)>,
-    same_top: bool,
-    same_parent: bool,
-    same_children: Vec<u32>,
+    same_top: Option<PageId>,
+    same_parent: Option<(PageId, u32)>,
+    same_siblings: Vec<(u32, PageId)>,
+    same_children: Vec<(u32, PageId)>,
+    same_grandchildren: Vec<(u32, (u32, PageId))>,
 }
+
+/// Paginas del mismo agente que un documento: la superior, la que lo contiene, sus hermanas y
+/// las de sus marcos (ver [`Processes::frame_relatives`]).
+pub type FrameRelatives = (Option<PageId>, Option<PageId>, Vec<PageId>, Vec<PageId>);
 
 /// Lo que una pagina sabe del arbol: su lugar y sus marcos.
 #[derive(Default)]
@@ -111,6 +119,8 @@ pub(crate) struct Node {
     pub link: Option<FrameId>,
     /// Marcos de su documento.
     pub children: Vec<FrameId>,
+    /// Agente de su documento (ver `Processes::agent_for`).
+    agent: u64,
     /// Lo ultimo que se le dijo de los marcos de las ventanas ajenas, y para que documento.
     sent_tree: Option<(DocumentId, TreeView)>,
     /// Donde los muestra, segun su compositor.
@@ -351,6 +361,14 @@ impl Processes {
 
     // ---- vida de los marcos ----
 
+    /// Se ha pedido cargar otra cosa en el marco: el documento que lo contiene espera su fin.
+    fn expect_load(&mut self, id: FrameId) {
+        let doc = self.frames.get(&id).and_then(|f| f.page).and_then(|p| self.pages.get(&p)).map(|p| p.doc);
+        if let Some(f) = self.frames.get_mut(&id) {
+            (f.pending_load, f.replaced) = (true, doc);
+        }
+    }
+
     fn notify_loaded(&mut self, id: FrameId) {
         let Some(f) = self.frames.get_mut(&id) else { return };
         if !std::mem::take(&mut f.pending_load) {
@@ -455,6 +473,7 @@ impl Processes {
             }
         }
         self.forget_page(top, page);
+        self.sync_frame_trees(top);
         // Solo si se esperaba su carga: un marco ya cargado no vuelve a disparar `load`.
         self.notify_loaded(id);
         if let Some(t) = self.pages.get_mut(&top) {
@@ -467,7 +486,6 @@ impl Processes {
             };
             push_console(t, msg);
         }
-        self.sync_frame_trees(top);
         self.recompose_all(top, out);
         true
     }
@@ -536,6 +554,7 @@ impl Processes {
                         nav: None,
                         received: 0,
                         pending_load: false,
+                        replaced: None,
                         look,
                         container: Container::default(),
                     },
@@ -561,8 +580,8 @@ impl Processes {
             f.container = Container::new(&allow.0, allow.1, &parent_origin, &src);
             f.sandbox = flags;
             f.referrer_policy = policy;
-            f.pending_load = true;
         }
+        self.expect_load(id);
         if created || renamed {
             self.sync_frame_trees(top);
         }
@@ -597,7 +616,7 @@ impl Processes {
     /// Los documentos cuyo contenido llega con la peticion (`srcdoc` y `blob:`): del origen y con
     /// la politica de quien los contiene.
     fn load_written(&mut self, id: FrameId, url: Url, text: String) {
-        let Some((parent, policy)) = self.frames.get(&id).map(|f| (f.parent, f.referrer_policy)) else { return };
+        let Some((parent, top, policy)) = self.frames.get(&id).map(|f| (f.parent, f.top, f.referrer_policy)) else { return };
         let Some(pp) = self.pages.get(&parent) else { return };
         let Some(pctx) = pp.ctx.as_ref() else { return };
         // La politica de quien lo escribio rige tambien para el: si no, un `srcdoc` inyectado
@@ -626,6 +645,7 @@ impl Processes {
         // Ve de quien lo escribio lo que veria otra direccion: su origen, salvo otra politica.
         let referrer = self.referrer_source(parent).and_then(|u| rsm_net::compute_referrer(Some(&u), &ctx.url, broker::referrer_policy(policy)));
         let Some((page, doc)) = self.commit_frame(id, ctx, &headers, (head, referrer), (crate::timing::no_timing(), 0), csp, true) else {
+            self.sync_frame_trees(top);
             return self.notify_loaded(id);
         };
         self.document_data(page, doc, text.as_bytes());
@@ -851,6 +871,8 @@ impl Processes {
         p.pending_edits.clear();
         p.tree.csp = csp;
         p.ctx = Some(ctx);
+        let agent = self.agent_for(top, page);
+        self.set_agent(page, agent);
         let p = self.pages.get(&page)?;
         let mut context = self.scripts.context(page, doc, p.ctx.as_ref()?, &p.net, referrer.unwrap_or_default(), 1);
         // Donde las cookies de terceros estan bloqueadas, el documento solo ve y escribe las
@@ -863,9 +885,19 @@ impl Processes {
             seen = Some(p.net.client.cookies().cookie_header(&cc).unwrap_or_default()).filter(|c| c.len() <= limits::MAX_COOKIE_STRING);
         }
         let opaque = p.ctx.as_ref().is_some_and(|c| c.origin.is_opaque());
-        if let ToRenderer::ScriptContext { enabled: e, cookies_allowed, data_blocked, cookies, time_origin_ms, navigation: timing, redirects: hops, .. } =
-            &mut context
+        if let ToRenderer::ScriptContext {
+            enabled: e,
+            cookies_allowed,
+            data_blocked,
+            cookies,
+            time_origin_ms,
+            navigation: timing,
+            redirects: hops,
+            agent: a,
+            ..
+        } = &mut context
         {
+            *a = agent;
             *hops = redirects;
             *time_origin_ms -= navigation.marks.last().map_or(0, |m| i64::from(*m / 10));
             *timing = navigation;
@@ -875,12 +907,56 @@ impl Processes {
         }
         self.note_data_blocked(page, &context);
         self.send_page(page, context);
-        let name: String = name.chars().take(256).collect();
         self.send_page(page, ToRenderer::FrameContext { page, doc, tab: top, depth, origin, base, sandbox: flags, name, cookies_blocked: third_party, look });
         self.window_frame_document(page, doc, flags);
         let sent = self.send_page(page, ToRenderer::LoadDocument { page, doc, response, secure_context: secure });
         self.sync_frame_trees(top);
         sent.then_some((page, doc))
+    }
+
+    // ---- agentes ----
+
+    /// Agente del documento que `page` acaba de estrenar en la pestana `top`: el de otro documento
+    /// vivo de ella con su mismo origen exacto, su mismo `crossOriginIsolated` y en su mismo
+    /// proceso, o uno nuevo (su numero de documento). Un origen opaco no comparte con nadie. Solo
+    /// cuenta lo que el navegador sabe: el renderer no interviene.
+    fn agent_for(&self, top: PageId, page: PageId) -> u64 {
+        let Some(p) = self.pages.get(&page) else { return 0 };
+        let Some(ctx) = p.ctx.as_ref().filter(|c| !c.origin.is_opaque()) else { return p.doc };
+        let isolated = |c: &DocContext| c.isolation.capability(&c.policy);
+        std::iter::once(top)
+            .chain(self.frames.values().filter(|f| f.top == top).filter_map(|f| f.page))
+            .filter(|other| *other != page)
+            .find_map(|other| {
+                let q = self.pages.get(&other)?;
+                let c = q.ctx.as_ref()?;
+                let same = q.host == p.host && c.origin.same_origin(&ctx.origin) && isolated(c) == isolated(ctx);
+                same.then_some(q.tree.agent)
+            })
+            .unwrap_or(p.doc)
+    }
+
+    pub(crate) fn set_agent(&mut self, page: PageId, agent: u64) {
+        if let Some(p) = self.pages.get_mut(&page) {
+            p.tree.agent = agent;
+        }
+    }
+
+    /// Los dos documentos comparten agente.
+    fn same_agent(&self, a: PageId, b: PageId) -> bool {
+        self.agent_of(a).is_some() && self.agent_of(a) == self.agent_of(b)
+    }
+
+    /// Agente del documento de `page` (diagnostico y pruebas).
+    pub fn agent_of(&self, page: PageId) -> Option<u64> {
+        self.pages.get(&page).filter(|p| p.ctx.is_some()).map(|p| p.tree.agent)
+    }
+
+    /// Paginas del mismo agente que se le han dicho a `page` (diagnostico y pruebas).
+    pub fn frame_relatives(&self, page: PageId) -> FrameRelatives {
+        let Some((_, v)) = self.pages.get(&page).and_then(|p| p.tree.sent_tree.as_ref()) else { return Default::default() };
+        let pages = |list: &[(u32, PageId)]| list.iter().map(|x| x.1).collect();
+        (v.same_top, v.same_parent.map(|x| x.0), pages(&v.same_siblings), pages(&v.same_children))
     }
 
     /// Dice a cada pagina de la pestana `top` cuantos marcos tienen las ventanas ajenas que
@@ -899,9 +975,11 @@ impl Processes {
             if unchanged {
                 continue;
             }
-            let TreeView { self_index, top, parent, children, same_top, same_parent, same_children } = view.clone();
+            let TreeView { self_index, top, parent, children, same_top, same_parent, same_siblings, same_children, same_grandchildren } = view.clone();
+            let message =
+                ToRenderer::FrameTree { page, doc, self_index, top, parent, children, same_top, same_parent, same_siblings, same_children, same_grandchildren };
             // Lo que no sale no se da por dicho: se repite en el siguiente cambio.
-            if self.send_page(page, ToRenderer::FrameTree { page, doc, self_index, top, parent, children, same_top, same_parent, same_children })
+            if self.send_page(page, message)
                 && let Some(p) = self.pages.get_mut(&page)
             {
                 p.tree.sent_tree = Some((doc, view));
@@ -911,19 +989,33 @@ impl Processes {
 
     fn tree_view(&self, top: PageId, page: PageId) -> TreeView {
         let kids = |p: PageId| self.pages.get(&p).map_or(&[][..], |p| p.tree.children.as_slice());
-        let names = |p: PageId| -> Vec<String> { kids(p).iter().map(|c| self.frames.get(c).map_or_else(String::new, |f| f.name.clone())).collect() };
-        let origin = |p: PageId| self.pages.get(&p).and_then(|p| p.ctx.as_ref()).map(|c| &c.origin);
-        let same = |p: PageId| origin(page).zip(origin(p)).is_some_and(|(a, b)| a.same_origin(b));
+        // Un nombre largo lleva datos, no sirve de destino: no viaja en el arbol.
+        let target = |f: &Frame| if f.name.len() <= rsm_protocol::limits::MAX_FRAME_NAME { f.name.clone() } else { String::new() };
+        let names = |p: PageId| -> Vec<String> { kids(p).iter().map(|c| self.frames.get(c).map_or_else(String::new, target)).collect() };
+        let own = self.agent_of(page);
+        let same = |p: PageId| p != page && own.is_some() && self.agent_of(p) == own;
         let mut view = TreeView::default();
         if let Some((id, f)) = self.frame_of(page) {
-            view.same_top = same(top);
-            view.same_parent = same(f.parent);
+            view.same_top = same(top).then_some(top);
+            view.same_parent = same(f.parent).then_some((f.parent, f.key));
             view.top = names(top);
             view.parent = names(f.parent);
             view.self_index = kids(f.parent).iter().position(|c| *c == id).unwrap_or(0) as u32;
+            view.same_siblings =
+                kids(f.parent).iter().enumerate().filter_map(|(i, c)| Some((i as u32, self.frames.get(c)?.page.filter(|p| same(*p))?))).collect();
         }
         view.children = kids(page).iter().filter_map(|c| self.frames.get(c)).map(|f| (f.key, f.page.map_or_else(Vec::new, names))).collect();
-        view.same_children = kids(page).iter().filter_map(|c| self.frames.get(c)).filter(|f| f.page.is_some_and(same)).map(|f| f.key).collect();
+        view.same_children = kids(page).iter().filter_map(|c| self.frames.get(c)).filter_map(|f| Some((f.key, f.page.filter(|p| same(*p))?))).collect();
+        // Los nietos del agente, tambien bajo un hijo de otro origen (`frames[0].frames[0]`).
+        view.same_grandchildren = kids(page)
+            .iter()
+            .filter_map(|c| self.frames.get(c))
+            .filter_map(|f| Some((f.key, f.page?)))
+            .flat_map(|(key, child)| {
+                kids(child).iter().enumerate().filter_map(move |(i, c)| Some((key, (i as u32, self.frames.get(c)?.page.filter(|p| same(*p))?))))
+            })
+            .take(limits::MAX_FRAMES_PER_DOCUMENT)
+            .collect();
         view
     }
 
@@ -1045,8 +1137,12 @@ impl Processes {
 
     /// El documento de un marco cambio de estado de carga: quien lo contiene se entera del fin.
     pub(crate) fn frame_load_state(&mut self, page: PageId, state: LoadState) {
+        // El documento que se va puede volver a decir que termino (cargo algo mas) antes de que
+        // llegue el nuevo: eso no es el fin de la carga pedida.
+        let doc = self.pages.get(&page).map(|p| p.doc);
         if matches!(state, LoadState::Complete | LoadState::Failed)
-            && let Some((id, _)) = self.frame_of(page)
+            && let Some((id, f)) = self.frame_of(page)
+            && (f.replaced.is_none() || f.replaced != doc)
         {
             self.notify_loaded(id);
         }
@@ -1056,6 +1152,8 @@ impl Processes {
     fn resolve(&self, page: PageId, w: &WindowRef) -> Option<PageId> {
         let own = self.frame_of(page);
         match w {
+            // Solo un documento de la misma pestana que comparte agente con quien lo nombra.
+            WindowRef::Member { page: other } => (self.same_agent(page, *other) && self.top_of(*other) == self.top_of(page)).then_some(*other),
             WindowRef::Top {} => Some(own.map_or(page, |f| f.1.top)),
             WindowRef::Parent {} => Some(own.map_or(page, |f| f.1.parent)),
             WindowRef::Child { frame } => self.frames.get(&self.child_frame(page, *frame)?)?.page,
@@ -1119,6 +1217,7 @@ impl Processes {
             WindowRef::Parent {} => self.frame_of(self.frame_of(page)?.1.parent).map(|f| f.0),
             WindowRef::Top {} => None,
             WindowRef::Named { .. } => self.named_frame(page, w),
+            WindowRef::Member { .. } => self.frame_of(self.resolve(page, w)?).map(|f| f.0),
         }
     }
 
@@ -1144,13 +1243,20 @@ impl Processes {
             (Some((_, s)), _) if s.parent == to => WindowRef::Child { frame: s.key },
             // Un hermano con un nombre que no repite ningun otro: por su nombre, como lo busca
             // el destino en `parent.frames`.
-            (Some((_, s)), Some((_, t))) if s.parent == t.parent && !s.name.is_empty() && self.unique_child_name(s.parent, &s.name) => {
+            (Some((_, s)), Some((_, t)))
+                if s.parent == t.parent
+                    && !s.name.is_empty()
+                    && s.name.len() <= rsm_protocol::limits::MAX_FRAME_NAME
+                    && self.unique_child_name(s.parent, &s.name) =>
+            {
                 WindowRef::Named { base: rsm_protocol::window_base::PARENT, id: 0, index: u32::MAX, name: s.name.clone() }
             }
             (Some((id, _)), _) => WindowRef::Frame { id },
         };
         // De otra pestana, como la conoce el destino.
         let source = other.unwrap_or(source);
+        // Dentro del agente el destino alcanza al documento que envia: lo nombra por su pagina.
+        let source = if self.same_agent(page, to) { WindowRef::Member { page } } else { source };
         let (doc, origin) = (dest.doc, from.origin.serialize());
         let Some(ports) = self.ports.translate(page, to, ports) else { return };
         let Some(sender_host) = self.pages.get(&page).map(|p| p.host) else { return };
@@ -1180,6 +1286,9 @@ impl Processes {
         }
         let is = self.tab_audible(top);
         if was != is {
+            if is {
+                self.tab_sounded(top);
+            }
             out.push(PageEvent::Audible { page: top, audible: is });
         }
     }
@@ -1187,6 +1296,12 @@ impl Processes {
     fn tab_audible(&self, top: PageId) -> bool {
         let sounds = |p: PageId| self.pages.get(&p).is_some_and(|p| p.tree.audible);
         sounds(top) || self.frames.values().filter(|f| f.top == top).filter_map(|f| f.page).any(sounds)
+    }
+
+    /// La pagina de la pestana `top` y las de sus marcos, y si el usuario la silencio.
+    pub(crate) fn tab_frames_muted(&self, top: PageId) -> Option<(bool, impl Iterator<Item = PageId>)> {
+        let muted = self.pages.get(&top)?.tree.muted;
+        Some((muted, std::iter::once(top).chain(self.frames.values().filter(move |f| f.top == top).filter_map(|f| f.page))))
     }
 
     /// Silencia una pestana entera, con sus marcos presentes y futuros.
@@ -1251,9 +1366,7 @@ impl Processes {
     /// Navegacion de un marco pedida por su propio documento (`location`, enlaces, envios).
     pub(crate) fn navigate_own_frame(&mut self, page: PageId, source: Source, gesture: bool) {
         let Some((id, _)) = self.frame_of(page) else { return };
-        if let Some(f) = self.frames.get_mut(&id) {
-            f.pending_load = true;
-        }
+        self.expect_load(id);
         self.start_frame_load(id, source, page, gesture);
     }
 
@@ -1303,6 +1416,8 @@ impl Processes {
             Some(w) => match self.resolve_frame(page, w) {
                 Some(f) => To::Frame(f),
                 None if matches!(w, WindowRef::Parent {}) => To::Tab,
+                // La pestana, nombrada por el documento de arriba del agente.
+                None if matches!(w, WindowRef::Member { .. }) && self.resolve(page, w) == Some(top) => To::Tab,
                 None => return,
             },
             None if name.eq_ignore_ascii_case("_top") => To::Tab,
@@ -1413,9 +1528,7 @@ impl Processes {
                     "about" => Source::Blank,
                     _ => return,
                 };
-                if let Some(f) = self.frames.get_mut(&id) {
-                    f.pending_load = true;
-                }
+                self.expect_load(id);
                 self.start_frame_load(id, source, page, gesture);
             }
         }

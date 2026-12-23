@@ -89,9 +89,11 @@ Ref:: fn new(num: u32, generation: u16) -> Ref
 Shading:: fn parse(doc: &Document, o: &Object, res: Option<&Dict>) -> Result<Shading, Error>
 color: ColorSpace::Cmyk
 color: ColorSpace::Gray
-color: ColorSpace::Indexed { base: Box<ColorSpace>, hival: usize, lookup: std::rc::Rc<Vec<u8>> }, Separation { n: usize, alt: Box<ColorSpace>, func: Function, none: bool }, Pattern(Option<Box<ColorSpace>>),
+color: ColorSpace::Indexed { base: Box<ColorSpace>, hival: usize, lookup: std::rc::Rc<Vec<u8>> }
 color: ColorSpace::Lab { white: [f64; 3], range: [f64; 4] }
+color: ColorSpace::Pattern(Option<Box<ColorSpace>>)
 color: ColorSpace::Rgb
+color: ColorSpace::Separation { n: usize, alt: Box<ColorSpace>, func: Function, none: bool }
 color: const COLORSPACE_STEPS: u64
 color: const MAX_COMPONENTS: usize
 color: const MAX_DEPTH: usize
@@ -114,7 +116,7 @@ document: Page.crop_box: [f64; 4]
 document: Page.dict: Dict
 document: Page.id: Option<Ref>
 document: Page.media_box: [f64; 4]
-document: Page.resources: Option<Rc<Object>>,
+document: Page.resources: Option<Rc<Object>>
 document: Page.rotate: i32
 document: const MAX_COPIED_KEYS: usize
 document: const MAX_STREAM_CACHE: usize
@@ -147,7 +149,7 @@ font: FontSource: fn font(&self, family: &str, bold: bool, italic: bool) -> Opti
 font: PdfFont.glyph_matrix: [f64; 6]
 font: PdfFont.type3: Option<Type3>
 font: Type3.matrix: [f64; 6]
-font: Type3.names: Vec<Option<Vec<u8>>>,
+font: Type3.names: Vec<Option<Vec<u8>>>
 font: Type3.procs: Dict
 font: Type3.resources: Option<Object>
 font: const MAX_FONT_BYTES: usize
@@ -158,7 +160,7 @@ font: struct PdfFont
 font: struct Programs(HashMap<Ref, Option<Loaded>>)
 font: struct Type3
 font: trait FontSource
-fontfile: CffInfo.builtin: Option<Box<[u16; 256]>>,
+fontfile: CffInfo.builtin: Option<Box<[u16; 256]>>
 fontfile: CffInfo.cid: bool
 fontfile: CffInfo.glyphs: u16
 fontfile: CffInfo.matrix: [f64; 6]
@@ -168,8 +170,11 @@ fontfile: fn cmap_lookup(cmap: &[u8], off: usize, code: u32) -> Option<u16>
 fontfile: fn cmap_subtable(cmap: &[u8], platform: u16, encoding: u16) -> Option<usize>
 fontfile: fn wrap_cff(cff: &[u8], glyphs: u16) -> Vec<u8>
 fontfile: struct CffInfo
-function: Function::Exponential { domain: [f64; 2], c0: Vec<f64>, c1: Vec<f64>, n: f64, range: Option<Vec<f64>> }, Stitching { domain: [f64; 2], functions: Vec<Rc<Function>>, bounds: Vec<f64>, encode: Vec<f64>, range: Option<Vec<f64>> }, PostScript { domain: Vec<f64>, range: Vec<f64>, code: Rc<[Ps]> }, Array(Vec<Rc<Function>>),
+function: Function::Array(Vec<Rc<Function>>)
+function: Function::Exponential { domain: [f64; 2], c0: Vec<f64>, c1: Vec<f64>, n: f64, range: Option<Vec<f64>> }
+function: Function::PostScript { domain: Vec<f64>, range: Vec<f64>, code: Rc<[Ps]> }
 function: Function::Sampled(Sampled)
+function: Function::Stitching { domain: [f64; 2], functions: Vec<Rc<Function>>, bounds: Vec<f64>, encode: Vec<f64>, range: Option<Vec<f64>> }
 function: Ps::Bool(bool)
 function: Ps::Jump(usize)
 function: Ps::JumpIfFalse(usize)

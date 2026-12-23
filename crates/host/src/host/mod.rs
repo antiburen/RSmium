@@ -7,6 +7,7 @@
 //! malformado o imposible expulsa al renderer.
 
 mod autofill;
+mod clear_on_exit;
 mod clipboard;
 mod coord;
 pub(crate) mod delivery;
@@ -22,6 +23,8 @@ use crate::hang::{self, Silence, Unacked, Verdict};
 pub use delivery::TestDelivery;
 pub mod fonts;
 mod idb;
+mod media_panel;
+pub use media_panel::{MediaPanelSource, clean_shown};
 pub mod isolation;
 pub mod passkeys;
 mod storage_out;
@@ -292,6 +295,11 @@ pub enum PageEvent {
     Cursor {
         page: PageId,
         cursor: Cursor,
+    },
+    /// Un paso de zoom por una Ctrl+rueda que la pagina no se ha quedado.
+    ZoomWheel {
+        page: PageId,
+        zoom_in: bool,
     },
     HoverLink {
         page: PageId,
@@ -625,6 +633,8 @@ pub(crate) struct PageState {
     /// Hilos de sus peticiones, tambien de las canceladas que aun no han acabado.
     fetch_threads: broker::ThreadCount,
     pub(crate) last_input: Option<Instant>,
+    /// Ctrl+ruedas mandadas sin contestar: tope de los pasos de zoom que puede pedir.
+    zoom_wheels: u8,
     /// Pulsacion (su `last_input`) que ya abrio una ventana emergente: cada una abre como mucho
     /// una, como el bloqueador de Chrome.
     pub(crate) popup_input: Option<Instant>,
@@ -653,6 +663,8 @@ pub(crate) struct PageState {
     console: VecDeque<String>,
     /// Lugar de la pagina en el arbol de marcos de su pestana.
     pub(crate) tree: frames::Node,
+    /// Lo que suena en el documento que lo dijo (ver [`Processes::media_panel`]).
+    media_panel: Option<(DocumentId, rsm_protocol::MediaPanelInfo)>,
     /// El documento anterior, para sus ultimas escrituras.
     pub(crate) retired: Option<storage_access::Retired>,
     /// Prioridad (`true`: segundo plano) que tenia su proceso al mandarle la pagina.
@@ -710,6 +722,8 @@ pub struct Processes {
     pub(crate) windows: crate::windows::Windows,
     next_surface: u32,
     next_edit: u32,
+    /// Las pestanas por la ultima vez que empezaron a sonar.
+    sounded: Vec<PageId>,
     last_memory_check: Instant,
     scheme: rsm_protocol::ColorScheme,
     /// Lo que el navegador decide sobre los scripts de las paginas.
@@ -729,6 +743,8 @@ pub struct Processes {
     pub(crate) pip: crate::frames::pip::Pip,
     /// Paginas cerradas cuyo documento aun puede enviar lo de un documento retirado.
     closed: storage_access::ClosedPages,
+    /// Avisos de que se espera algo del navegador ([`ToBrowser::Waited`]) recibidos.
+    waited_notices: u64,
     /// Preguntas de `beforeunload` en curso (ver [`frames::before_unload`]).
     pub(crate) leave: frames::before_unload::BeforeUnload,
     pub media: media::MediaHub,
@@ -810,6 +826,7 @@ impl Processes {
             windows: Default::default(),
             next_surface: 1,
             next_edit: 1,
+            sounded: Vec::new(),
             last_memory_check: Instant::now(),
             scheme: rsm_protocol::ColorScheme::Light,
             scripts: script_policy,
@@ -822,6 +839,7 @@ impl Processes {
             keepalive: keepalive::Keepalive::default(),
             pip: Default::default(),
             closed: Default::default(),
+            waited_notices: 0,
             leave: Default::default(),
             media,
             gpu,
@@ -989,6 +1007,7 @@ impl Processes {
                 fetches: HashMap::new(),
                 fetch_threads: Default::default(),
                 last_input: None,
+                zoom_wheels: 0,
                 popup_input: None,
                 passkey_input: None,
                 fullscreen_input: None,
@@ -1006,6 +1025,7 @@ impl Processes {
                 navigation_kind: 0,
                 console: VecDeque::new(),
                 tree: frames::Node::default(),
+                media_panel: None,
                 retired: None,
                 background_at_create: None,
                 background_window: false,
@@ -1319,10 +1339,15 @@ impl Processes {
         let policy = rsm_net::permissions_policy::Policy::top(&head.headers, &origin);
         p.ctx =
             Some(DocContext { top_site: Site::from_url(&url), top_origin: url.origin(), origin, address_space: head.address_space, url, isolation, policy });
+        self.set_agent(page, doc);
         let response = broker::to_document_head(head);
         // Antes del documento, lo que sus scripts pueden usar con respuesta inmediata.
         let p = self.pages.get(&page)?;
         let mut context = self.scripts.context(page, doc, p.ctx.as_ref()?, &p.net, referrer, history_length);
+        // El documento de la pestana estrena agente: sus marcos anteriores ya no estan.
+        if let ToRenderer::ScriptContext { agent, .. } = &mut context {
+            *agent = doc;
+        }
         if let ToRenderer::ScriptContext { enabled, cookies_allowed, cookies, local, visited, .. } = &mut context
             && pdf
         {
@@ -1454,7 +1479,10 @@ impl Processes {
     }
 
     pub(crate) fn send_input(&mut self, page: PageId, event: InputEvent) {
-        let Some(p) = self.pages.get(&page) else { return };
+        let Some(p) = self.pages.get_mut(&page) else { return };
+        if matches!(event, InputEvent::Wheel { precise: false, mods, .. } if mods.ctrl) {
+            p.zoom_wheels = p.zoom_wheels.saturating_add(1).min(32);
+        }
         // El que ve mientras el actual no pinta; despues, el actual.
         let doc = if p.holding.is_some() { p.shown } else { p.doc };
         // El raton que se va y el cambio de foco no son algo que el usuario espere ver atendido.
@@ -1648,6 +1676,12 @@ impl Processes {
         self.hosts.values().filter(|h| h.retiring.is_none()).count()
     }
 
+    /// Renderers en retirada, que aun pueden enviar lo de sus paginas cerradas (pruebas).
+    #[doc(hidden)]
+    pub fn retiring_count(&self) -> usize {
+        self.hosts.values().filter(|h| h.retiring.is_some()).count()
+    }
+
     /// Se cierra el perfil (la ultima ventana de incognito): corta sus peticiones con
     /// `keepalive` en vuelo, olvida lo que aun podian enviar sus documentos retirados (ver
     /// [`Self::forget_retired`]) y termina ya sus renderers en retirada, que ninguna pagina de una
@@ -1684,6 +1718,13 @@ impl Processes {
         let p = self.pages.get(&page);
         let h = p.and_then(|p| self.hosts.get(&p.host));
         (p.map_or(0, |p| p.fetch_threads.live()), h.map_or(0, |h| h.fetch_threads.live()))
+    }
+
+    /// Avisos recibidos de renderers parados en algo que les da el navegador (diagnostico y
+    /// pruebas).
+    #[doc(hidden)]
+    pub fn waited_notices(&self) -> u64 {
+        self.waited_notices
     }
 
     /// Peticiones con `keepalive` en vuelo (diagnostico y pruebas).
@@ -2028,6 +2069,7 @@ impl Processes {
             }
             // Parado en algo que le tiene que dar el navegador: nada de eso es culpa de la pagina.
             ToBrowser::Waited {} => {
+                self.waited_notices += 1;
                 h.silence = Silence::new(now);
                 if let Some(s) = &mut h.retiring {
                     *s = Silence::new(now);
@@ -2147,6 +2189,7 @@ impl Processes {
             B::FrameReady { page, .. }
             | B::FrameRequest { page }
             | B::CursorChanged { page, .. }
+            | B::ZoomWheel { page, .. }
             | B::FindResult { page, .. }
             | B::CancelFetch { page, .. }
             | B::ClipboardPixels { page, .. }
@@ -2196,6 +2239,7 @@ impl Processes {
             | B::Fullscreen { page, doc, .. }
             | B::PointerLock { page, doc, .. }
             | B::PictureInPicture { page, doc, .. }
+            | B::MediaPanel { page, doc, .. }
             | B::FrameFullscreen { page, doc, .. }
             | B::WsOpen { page, doc, .. }
             | B::WsSend { page, doc, .. }
@@ -2321,6 +2365,7 @@ impl Processes {
             B::Fullscreen { doc, request, on, .. } => return self.on_fullscreen(page, doc, request, on, out),
             B::FrameFullscreen { frame, on, .. } => return self.on_frame_fullscreen(page, frame, on),
             B::PointerLock { doc, request, on, unadjusted, .. } => return self.on_pointer_lock(page, doc, request, on, unadjusted, out),
+            B::MediaPanel { doc, ref panel, .. } => self.set_media_panel(page, doc, panel.clone()),
             B::PictureInPicture { doc, player, ask, width, height, .. } => {
                 return self.on_picture_in_picture((page, doc, player), ask, (width, height), out);
             }
@@ -2407,6 +2452,12 @@ impl Processes {
                 self.note_cursor(page, cursor);
                 if self.pointer_page(top) == page {
                     out.push(PageEvent::Cursor { page: top, cursor });
+                }
+            }
+            B::ZoomWheel { zoom_in, .. } => {
+                if p.zoom_wheels > 0 {
+                    p.zoom_wheels -= 1;
+                    out.push(PageEvent::ZoomWheel { page: top, zoom_in });
                 }
             }
             B::HoverLink { url, .. } => {
@@ -2759,6 +2810,7 @@ impl Processes {
             | B::Fullscreen { .. }
             | B::PointerLock { .. }
             | B::PictureInPicture { .. }
+            | B::MediaPanel { .. }
             | B::FrameFullscreen { .. } => {}
             B::AutofillFocus { .. } | B::FormSubmitted { .. } => {}
         }

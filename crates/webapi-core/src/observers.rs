@@ -5,7 +5,7 @@
 use crate::bind::*;
 use crate::cx::{Cx, Res, UNDEF};
 use crate::exc::dom_err;
-use crate::host::Rect;
+use crate::host::{Rect, RootMargin};
 use crate::obj::ObjData;
 use rsm_dom::NodeId;
 use rsm_js::{CallInfo, HostResult, Runtime, Value, ValueType};
@@ -247,11 +247,15 @@ fn parse_margin(s: &str) -> Option<[String; 4]> {
         _ => [g(0), g(1), g(2), g(3)],
     })
 }
-fn margin_px(m: &[String; 4], w: f64, h: f64) -> [f64; 4] {
-    let one = |s: &str, base: f64| -> f64 {
-        if let Some(p) = s.strip_suffix('%') { p.parse::<f64>().unwrap_or(0.0) * base / 100.0 } else { s.trim_end_matches("px").parse().unwrap_or(0.0) }
-    };
-    [one(&m[0], h), one(&m[1], w), one(&m[2], h), one(&m[3], w)]
+fn root_margin(m: &[String; 4]) -> RootMargin {
+    let mut out = RootMargin::default();
+    for (i, s) in m.iter().enumerate() {
+        match s.strip_suffix('%') {
+            Some(p) => out.percent[i] = p.parse().unwrap_or(0.0),
+            None => out.px[i] = s.trim_end_matches("px").parse().unwrap_or(0.0),
+        }
+    }
+    out
 }
 
 #[doc(hidden)] // interno de rsm-webapi
@@ -263,25 +267,13 @@ pub fn run_intersection(cx: &Cx, rt: &mut Runtime) -> Res<()> {
             Some(ObjData::Observer(o)) => (o.targets.iter().map(|t| (t.node, t.last)).collect::<Vec<_>>(), o.root, o.margin.clone(), o.thresholds.clone()),
             _ => continue,
         };
-        // Los porcentajes de `rootMargin` se miden sobre la raiz; la implicita es el viewport sin
-        // sus barras, como `clientWidth`.
-        let base = match root {
-            None => {
-                let m = cx.with_host(|h, doc| h.scroll_metrics(doc, None));
-                (m.client_width, m.client_height)
-            }
-            Some(_) => {
-                let vp = cx.host().viewport();
-                (vp.width, vp.height)
-            }
-        };
-        let px = margin_px(&margin, base.0, base.1);
+        let margin = root_margin(&margin);
         let mut entries = Vec::new();
         for (n, last) in targets {
             if cx.doc().get(n).is_none() {
                 continue;
             }
-            let info = cx.with_host(|h, doc| h.intersection(doc, n, root, px)).unwrap_or_default();
+            let info = cx.with_host(|h, doc| h.intersection(doc, n, root, margin)).unwrap_or_default();
             let area = |r: &Rect| r.width.max(0.0) * r.height.max(0.0);
             let ba = area(&info.bounding);
             let ratio = if ba > 0.0 {

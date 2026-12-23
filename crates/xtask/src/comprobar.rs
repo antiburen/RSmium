@@ -6,7 +6,7 @@
 use crate::archivos::{self, Entrada};
 use crate::grafo::{self, Grafo};
 use crate::toml::{self, Valor};
-use crate::{api, asignaciones, capas, confinamiento, proceso, protocolo, rust};
+use crate::{api, asignaciones, capas, confinamiento, guiones, proceso, protocolo, rust};
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::Instant;
@@ -350,6 +350,12 @@ pub fn ejecutar(raiz: &Path, op: &Opciones) -> bool {
     let codigo: Vec<(String, String)> =
         lista.iter().filter(|e| asignaciones::se_revisa(&e.rel)).filter_map(|e| Some((e.rel.clone(), std::fs::read_to_string(&e.ruta).ok()?))).collect();
     problemas.extend(asignaciones::comprobar(&codigo, &std::fs::read_to_string(raiz.join(asignaciones::LISTA)).unwrap_or_default()));
+    let pruebas: Vec<(String, String)> = lista
+        .iter()
+        .filter(|e| e.rel.contains("/tests/") && e.rel.ends_with(".rs"))
+        .filter_map(|e| Some((e.rel.clone(), std::fs::read_to_string(&e.ruta).ok()?)))
+        .collect();
+    problemas.extend(guiones::comprobar(&codigo, &pruebas, &std::fs::read_to_string(raiz.join(guiones::LISTA)).unwrap_or_default()));
     match (std::fs::read_to_string(raiz.join(REGLAS)), std::fs::read_to_string(raiz.join(AVISOS))) {
         (Ok(reglas), Ok(avisos)) => problemas.extend(comprobar_avisos(&reglas, &avisos)),
         (Err(e), _) => problemas.push(error(REGLAS, 0, "avisos", e.to_string())),
@@ -660,6 +666,13 @@ mod pruebas {
         let p = comprobar_manifiesto("crates/a/Cargo.toml", malo);
         let reglas: Vec<_> = p.iter().map(|p| (p.regla, p.linea)).collect();
         assert_eq!(reglas, [("dependencias", 4), ("dependencias", 5), ("dependencias", 7), ("dependencias", 9), ("edicion", 1), ("lints", 1)]);
+        // Los ganchos de prueba solo se activan desde las pruebas.
+        let pruebas = |resto: &str| comprobar_manifiesto("crates/a/Cargo.toml", &format!("{bueno}{resto}")).iter().map(|p| p.regla).collect::<Vec<_>>();
+        assert!(pruebas("[features]\npruebas = [\"rsm-b/pruebas\"]\n[dev-dependencies]\nrsm-d = { path = \"../d\", features = [\"pruebas\"] }\n").is_empty());
+        assert_eq!(pruebas("[features]\ndefault = [\"pruebas\"]\n"), ["pruebas"]);
+        assert_eq!(pruebas("[features]\nx = [\"rsm-b/pruebas\"]\n"), ["pruebas"]);
+        assert_eq!(pruebas("[dependencies.rsm-d]\npath = \"../d\"\nfeatures = [\"pruebas\"]\n"), ["pruebas"]);
+        assert_eq!(pruebas("[target.'cfg(windows)'.dependencies]\nrsm-d = { path = \"../d\", features = [\"pruebas\"] }\n"), ["pruebas"]);
         // El crate de unsafe tiene sus propios lints.
         let e = "\nedition.workspace = true\n";
         assert!(comprobar_manifiesto("crates/sys/Cargo.toml", &format!("[package]\nname = \"rsm-sys\"{e}")).is_empty());

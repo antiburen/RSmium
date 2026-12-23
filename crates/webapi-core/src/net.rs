@@ -706,7 +706,8 @@ fn finish_request(cx: &Cx, rt: &mut Runtime, req: RequestData, headers: HeadersD
     let sc = cx.c().get("AbortController");
     let ctor = rt.class_constructor(sc);
     let ac = rt.construct_object(ctor, &[]).map_err(|e| cx.jerr(e))?;
-    let own = get(cx, rt, ac, "signal")?;
+    // De su hueco: el lector del prototipo puede ser el de la pagina.
+    let own = cx.slot_get(rt, ac, "signal")?;
     if signal.is_object() {
         if crate::eventloop::signal_aborted(cx, rt, signal) {
             let r = cx.slot_get(rt, signal, "reason")?;
@@ -2220,8 +2221,8 @@ pub(crate) fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
             "(() => { 'use strict'; const d = (o, k, v) => Object.defineProperty(o, k, { value: v, writable: true, configurable: true, enumerable: typeof k === 'string' }); const apply = Reflect.apply;\
              const p = Headers.prototype, pairs = p.__pairs; delete p.__pairs;\
              const it = function* (k) { const a = apply(pairs, this, []); for (let i = 0; i < a.length; i++) yield k === 0 ? a[i][0] : k === 1 ? a[i][1] : a[i]; };\
-             d(p, 'entries', function () { return apply(it, this, [2]); }); d(p, 'keys', function () { return apply(it, this, [0]); }); d(p, 'values', function () { return apply(it, this, [1]); });\
-             d(p, Symbol.iterator, p.entries); d(p, 'forEach', function (cb, thisArg) { const a = apply(pairs, this, []); for (let i = 0; i < a.length; i++) apply(cb, thisArg, [a[i][1], a[i][0], this]); });\
+             d(p, 'entries', function entries() { return apply(it, this, [2]); }); d(p, 'keys', function keys() { return apply(it, this, [0]); }); d(p, 'values', function values() { return apply(it, this, [1]); });\
+             d(p, Symbol.iterator, p.entries); d(p, 'forEach', function forEach(cb, thisArg) { const a = apply(pairs, this, []); for (let i = 0; i < a.length; i++) apply(cb, thisArg, [a[i][1], a[i][0], this]); });\
              const parse = JSON.parse, str = JSON.stringify, toStr = Object.prototype.toString;\
              return { jsonParse: s => apply(parse, JSON, [s]), jsonStringify: v => apply(str, JSON, [v]), tagOf: v => apply(toStr, v, []) }; })()",
             "rsm:net",
@@ -2259,6 +2260,9 @@ pub(crate) fn install(cx: &Rc<Cx>, rt: &mut Runtime) -> Res<()> {
             None => Ok(Value::NULL),
         }
     });
+    // Lee su cuerpo con un lector de dentro de los flujos (ver `hostReader`).
+    let c4 = cx.clone();
+    rt.register_function("__rsm_reader", 1, move |rt, call| crate::data::stream_hook(&c4, rt, "hostReader", &[call.arg(0)]));
     let src = include_str!("eventsource.js").replace("__RSM_CSP_FETCH_ERROR__", CSP_FETCH_ERROR);
     rt.eval(&src, "rsm:eventsource").map_err(|e| cx.jerr(e))?;
     Ok(())

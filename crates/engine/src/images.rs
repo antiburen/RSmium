@@ -487,7 +487,7 @@ pub(crate) fn looks_like_svg(data: &[u8]) -> bool {
 }
 
 /// Decodifica al tamano pedido: primero con la reduccion del formato y despues exacta.
-fn decode(data: &[u8], natural: (u32, u32), size: (u32, u32)) -> Option<Bitmap> {
+pub(crate) fn decode(data: &[u8], natural: (u32, u32), size: (u32, u32)) -> Option<Bitmap> {
     let fits = |d: u32| natural.0 / d >= size.0 && natural.1 / d >= size.1;
     let denom = [8u8, 4, 2].into_iter().find(|d| fits(u32::from(*d))).unwrap_or(1);
     let img = rsm_image::decode_scaled(data, &LIMITS, denom).ok()?;
@@ -551,7 +551,7 @@ fn shrink(src: &[u8], from: (u32, u32), to: (u32, u32)) -> Vec<u8> {
     out
 }
 
-fn rasterize(list: &DisplayList, natural: (f32, f32), size: (u32, u32)) -> Option<Bitmap> {
+pub(crate) fn rasterize(list: &DisplayList, natural: (f32, f32), size: (u32, u32)) -> Option<Bitmap> {
     let t = Transform::scale(size.0 as f32 / natural.0.max(1e-3), size.1 as f32 / natural.1.max(1e-3));
     let mut b = Builder::new();
     b.push_transform(t);

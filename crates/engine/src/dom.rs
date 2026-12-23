@@ -59,6 +59,14 @@ impl Dom {
         Some(r)
     }
 
+    /// Cambia el documento de sitio entre el motor y la ventana (ver [`Dom::lend`], que lo hace
+    /// para una llamada).
+    pub fn swap(&mut self) {
+        if let Some(s) = &mut self.script {
+            s.window.swap_tree(&mut self.tree);
+        }
+    }
+
     /// Documento modificable: solo sin scripts; con ellos, los cambios son de la ventana.
     pub fn plain_mut(&mut self) -> Option<&mut Document> {
         match self.script {
@@ -131,6 +139,17 @@ pub(crate) struct Lent<T>(Option<Box<T>>);
 impl<T> Lent<T> {
     pub fn new(v: T) -> Self {
         Lent(Some(Box::new(v)))
+    }
+
+    /// Deja el valor en `loan` hasta [`Lent::end`].
+    pub fn begin(&mut self, loan: &Loan<T>) {
+        *loan.borrow_mut() = self.0.take();
+    }
+
+    pub fn end(&mut self, loan: &Loan<T>) {
+        if let Some(v) = loan.borrow_mut().take() {
+            self.0 = Some(v);
+        }
     }
 
     /// Presta el valor a traves de `loan` mientras dura `f`.

@@ -64,10 +64,30 @@ opcional, que vendrá más adelante, podrá recortarlo; por defecto se comporta 
 
 Custom elements: definición, mejora (también de los elementos del parser), reacciones con su pila de colas y la cola de
 respaldo, elementos personalizados integrados (`is`), `:defined`, `disabledFeatures` y `ElementInternals` con
-`shadowRoot` y `states`. Shadow DOM: `attachShadow`, slots con asignación por nombre y manual, `slotchange`,
+`shadowRoot` y `states`. El reflejo de ARIA (`role` y `aria*`, también las referencias a elementos) está en
+`Element` y en `ElementInternals`; no hay árbol de accesibilidad que lo lea (ni `ariaNotify`). Shadow DOM: `attachShadow`, slots con asignación por nombre y manual, `slotchange`,
 `composedPath` y redirección de eventos, `getRootNode({composed})`, hojas construidas (`new CSSStyleSheet`,
 `replace`) y `adoptedStyleSheets`. Los elementos con `id` (y los `embed`, `form`, `img` y `object` con `name`) son
 propiedades de la ventana, por detrás de los globales reales.
+
+Eventos de usuario, como en Chrome: los manejadores `on*` cuelgan de `HTMLElement`, `SVGElement`, `MathMLElement`,
+`Document` y la ventana (no de `Element`); existen `which`, `layerX`/`layerY`, `wheelDelta`, `fromElement`/`toElement`,
+`sourceCapabilities`, `DragEvent` y los tipos antiguos (`webkitAnimationEnd`, `mousewheel`...). La captura del puntero
+(`setPointerCapture`) es real: el motor manda a quien la tiene los eventos del ratón y avisa con `gotpointercapture` y
+`lostpointercapture`; el ratón es el único puntero. Sin pantalla táctil, como Chrome: están `Touch`, `TouchEvent` y
+`TouchList`, sin `ontouchstart` ni `createEvent('TouchEvent')`.
+
+Marcado y árbol: `getHTML` (con las raíces de sombra que se pidan), `setHTMLUnsafe` y `Document.parseHTMLUnsafe`
+(con Shadow DOM declarativo; `DOMParser` e `innerHTML` no lo admiten), y `moveBefore`, que cambia un nodo de sitio sin
+desconectarlo (no pierde el foco, los marcos no se recargan y los elementos personalizados reciben
+`connectedMoveCallback`); no conserva el estado de las animaciones y transiciones CSS. No hay `setHTML` (Sanitizer).
+
+Texto: `caretPositionFromPoint`, `caretRangeFromPoint` y `Selection.modify` (todas sus unidades, sobre las paradas
+visibles del cursor) necesitan la maqueta del motor; en una ventana sin él dan `null` o no hacen nada.
+
+XPath 1.0 (`document.evaluate`, `XPathEvaluator`, `XPathExpression`, `XPathResult`) con analizador propio y topes de
+tamaño (64 KiB), profundidad, nodos y tiempo (cuenta contra el presupuesto del script). No hay contexto en un `Attr`
+suelto ni XSLT.
 
 `document.all` es un `HTMLAllCollection` vivo que emula `undefined` (`typeof` da `"undefined"`, es falso y `== null`), como en
 los navegadores; el saneador de plantillas de Polymer de YouTube lo usa de centinela. No se puede llamar (`document.all(0)`).
@@ -203,9 +223,9 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
   transparencia sobre negro, como Chrome). Con `crossorigin` se da la imagen por limpia si cargó (el motor la pide con CORS).
 - Custom elements: el parser no construye los elementos al crearlos, sino al empezar la siguiente tarea (sus hijos ya
   están analizados cuando corre el constructor); sin registros con ámbito, elementos asociados a formularios
-  (`setFormValue`, validación), reflejo ARIA de `ElementInternals` ni `:state()`.
+  (`setFormValue`, validación) ni `:state()`.
 - Shadow DOM: `delegatesFocus` y la navegación con tabulador no entran en las sombras; las `<link rel=stylesheet>` de un árbol
-  de sombra no se cargan; no se clonan ni serializan raíces de sombra (`clonable`, `getHTML`). Con varios elementos del mismo nombre, la ventana da el primero.
+  de sombra no se cargan; `cloneNode` no copia las raíces de sombra `clonable`. Con varios elementos del mismo nombre, la ventana da el primero.
 - Resource Timing (`rsm-webapi-perf`): entradas `resource` de `fetch()`, XHR, `<script src>`, imágenes, hojas
   (`link`), fuentes y archivos de `<use>`, también en los workers (con sus propios tiempos), con los tiempos y tamaños que
   da la red (opacos sin `Timing-Allow-Origin`, decidido en el navegador), anclados al reloj del documento y acotados entre
@@ -288,12 +308,16 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
   todos los del conjunto `editing` de web-platform-tests. `undo` y `redo` deshacen en los `contenteditable` lo que hizo
   el usuario o `execCommand`, no lo que un script cambió en el DOM ni lo escrito con `execCommand` en un campo de texto.
   No está `paste` (devuelve `false`). Como en Chrome, no existen `heading`, `increaseFontSize`, `decreaseFontSize`,
-  `insertBrOnReturn`, `insertButton` y demás controles.
+  `insertBrOnReturn`, `insertButton` y demás controles. Al borrar e insertar, los espacios seguidos se escriben
+  alternados con espacios de no separación para que se sigan viendo; quedan casos sin igualar cuando van repartidos
+  entre varios elementos o al juntar bloques.
 - Los scripts internos (`editing.js`, portapapeles, `DataTransfer`, almacenamiento, bloqueos) no llaman a nada que la
   página pueda cambiar: toman las funciones de fábrica al crear la ventana, y las órdenes de edición corren en un realm
   propio. Las listas internas y las animaciones (también las de sombras cerradas) no pasan por los iteradores, `Set` ni
-  `WeakMap` de la página, y los eventos de confianza que piden los scripts solo van a sus propios objetos. `streams.js` y
-  `animations.js` aún buscan otros métodos al usarlos: se pueden interceptar, sin dar datos que la página no tenga.
+  `WeakMap` de la página, y los eventos de confianza que piden los scripts solo van a sus propios objetos. `streams.js`
+  aún busca otros métodos al usarlos: se pueden interceptar, sin dar datos que la página no tenga. Cada script interno
+  está en `pruebas/guiones.txt` con su prueba de trampas o el motivo de no tenerla, y `cargo x comprobar` lo exige; las
+  ventanas de los marcos aún no tienen prueba.
 - Escribir en `contenteditable` y `designMode` (también `plaintext-only`): texto, Intro, Mayús+Intro, borrar (con Ctrl,
   la palabra), deshacer y rehacer, Ctrl+B/I/U, composición con IME y pegar y cortar (el HTML pegado se limpia de lo que
   se ejecuta), con `beforeinput`/`input`, `inputType` y `getTargetRanges()` como Chrome. La selección de `getSelection()`
@@ -308,7 +332,7 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
   vertical (con `translate` y `scale`, cursor y pulsación van donde se ve). El deshacer propio es uno por documento y guarda 100 pasos.
 - Documento y globales de otras ventanas (ver Marcos, en rsmium); `document.write` fuera del análisis.
 - Interfaces de SVG: existen las de cada elemento (`SVGPathElement`, `SVGRectElement`, `SVGTextElement`...), con su
-  herencia. Están `getBBox` (con el texto; sin `use` ni `<image>`, y sin las opciones de relleno, trazo o recorte),
+  herencia. Están `getBBox` (con el texto, `use` de la misma página e `<image>`; sin las opciones de relleno, trazo o recorte),
   `getCTM` y `getScreenCTM`, `getTotalLength` y `getPointAtLength` (las curvas se miden sobre una poligonal: diferencias
   por debajo de la milésima), las medidas de `SVGTextContentElement` (`getNumberOfChars`, `getComputedTextLength`,
   `getSubStringLength`, posiciones, caja y giro de cada carácter, `getCharNumAtPosition`) y los valores animables:
@@ -316,9 +340,12 @@ No soportado (las API ausentes faltan de verdad, no son simulacros):
   animaciones de SVG). Las matrices y puntos son `DOMMatrix`, `DOMPoint` y `DOMRect`. Faltan `selectSubString`,
   `points`, `orientType` y `orientAngle` de los marcadores, `isPointInFill`, `isPointInStroke` y las medidas de `textPath`.
 - `DataTransfer` para los objetos que crea un script (`new DataTransfer()`) y los de los eventos del portapapeles: no hay
-  arrastrar y soltar, y `setDragImage` no hace nada.
+  arrastrar y soltar (tampoco `dragstart` del usuario), y `setDragImage` no hace nada.
 - XHR síncrono en la ventana (lanza `InvalidAccessError`: bloquearía la página). En los workers sí: bloquea solo su hilo,
   como mucho 60 s o su `timeout`, sin `loadstart` ni `progress`; un fallo de red lanza `NetworkError`.
+- Las interfaces escritas en JavaScript o con miembros puestos a mano toman la forma de WebIDL al terminar de instalar
+  la ventana (`webapi/src/idl.rs`), con los `length` de la IDL. Faltan los setters de `FontFace`, `NodeRange` y que
+  `Screen` sea un `EventTarget`.
 - La CSP no restringe `eval`. `innerText` sigue los estilos computados (no el layout): no corta por dónde caen las
   líneas ni conoce el orden visual de `thead` y `tfoot`.
 - Límites: 2 millones de nodos por ventana y 4 096 niveles de profundidad al insertar desde scripts.

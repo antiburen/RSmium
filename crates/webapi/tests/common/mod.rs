@@ -51,6 +51,8 @@ pub struct Shared {
     pub webgl: Cell<bool>,
     /// WebGL 2 activado.
     pub webgl2: Cell<bool>,
+    /// Contextos WebGL que se han pedido al `Host`.
+    pub gl_backends: Cell<u32>,
     /// El "proceso de GPU" deja de contestar: los contextos se pierden en su siguiente mensaje.
     pub gl_dead: Cell<bool>,
     /// Ultimo estado de cada animacion de `Element.animate()` que se paso al `Host`.
@@ -166,13 +168,11 @@ impl Host for TestHost {
     fn can_play_type(&mut self, _mime: &str) -> &'static str {
         if self.0.can_play.get() { "probably" } else { "" }
     }
-    fn webgl_supported(&mut self) -> bool {
-        self.0.webgl.get()
-    }
     fn webgl2_enabled(&mut self) -> bool {
         self.0.webgl2.get()
     }
     fn webgl_backend(&mut self) -> Option<Box<dyn WebGlBackend>> {
+        self.0.gl_backends.set(self.0.gl_backends.get() + 1);
         if !self.0.webgl.get() {
             return None;
         }
@@ -232,8 +232,9 @@ impl Host for TestHost {
         let r = self.client_rects(doc, node).first().copied()?;
         Some(BoxSizes { content: r, border_box: (r.width, r.height), content_box: (r.width, r.height), device_pixel_content_box: (r.width, r.height) })
     }
-    fn intersection(&mut self, doc: &Document, target: NodeId, _root: Option<NodeId>, margin: [f64; 4]) -> Option<Intersection> {
+    fn intersection(&mut self, doc: &Document, target: NodeId, _root: Option<NodeId>, margin: rsm_webapi::RootMargin) -> Option<Intersection> {
         let b = self.client_rects(doc, target).first().copied()?;
+        let margin = margin.resolve(1280.0, 720.0);
         let root = Rect { x: -margin[3], y: -margin[0], width: 1280.0 + margin[1] + margin[3], height: 720.0 + margin[0] + margin[2] };
         let x0 = b.x.max(root.x);
         let y0 = b.y.max(root.y);

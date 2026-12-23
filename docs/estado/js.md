@@ -95,6 +95,9 @@ prometen que `Collator` ordene con `emoji`, `eor` o `phonebk` ni que `NumberForm
   los que se sueltan (y los de sus clases del anfitrión) se reutilizan, con una generación que invalida los identificadores
   viejos. Uno retirado sigue funcionando mientras se alcance algo suyo desde fuera y el recolector lo suelta cuando no; lo que
   el anfitrión guarda de él (raíces y clases) no lo mantiene vivo.
+- Para el anfitrión, propiedades perezosas: los accesores de sus clases se crean al leerlos por primera vez, y
+  `define_lazy_property` publica una propiedad de datos cuyo valor crea el anfitrión en la primera lectura; hasta
+  entonces `in`, las claves, borrarla, asignarla o congelar el objeto no la crean.
 
 No soportado o pendiente:
 - Módulos: `import defer`, `import source` y los de texto o bytes. Un módulo vive tanto como el runtime.

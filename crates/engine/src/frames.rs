@@ -167,7 +167,7 @@ impl Doc {
         let req = FrameRequest {
             url: wanted.0.clone(),
             srcdoc: wanted.1.clone(),
-            name: e.attr("name").unwrap_or("").chars().take(256).collect(),
+            name: window_name(e.attr("name").unwrap_or("")),
             // `sandbox` solo es de `<iframe>`: un `<frame>` (o un PDF) no lo tiene ni lo hereda.
             sandbox: e.attr("sandbox").filter(|_| iframe).map(|s| s.chars().take(1024).collect()),
             referrer_policy: e.attr("referrerpolicy").and_then(ReferrerPolicy::parse).or(self.policy),
@@ -195,6 +195,17 @@ impl Doc {
         match self.dom.script().and_then(|s| s.window.resolve_blob_url(&url)) {
             Some((mime, bytes)) if html(&mime) && bytes.len() <= MAX_SRCDOC => (url, Some(String::from_utf8_lossy(&bytes).into_owned())),
             _ => ("about:blank".into(), None),
+        }
+    }
+
+    /// El elemento de un marco con un documento del agente salio del documento: ese marco se
+    /// desecha y, si el elemento volvio, carga de nuevo, como en los navegadores.
+    pub(crate) fn frame_removed(&mut self, host: &mut dyn Host, key_: u32) {
+        let Some(n) = self.frames.node(key_) else { return };
+        self.frames.live.remove(&n);
+        host.frame_detach(key_);
+        if self.dom.doc().is_connected(n) {
+            self.frame_changed(host, n, false);
         }
     }
 
@@ -322,6 +333,15 @@ impl Doc {
         }
         host.navigate(req);
     }
+}
+
+/// El `name` de un marco, entero mientras quepa: un reproductor lee de el su configuracion.
+fn window_name(s: &str) -> String {
+    let mut end = s.len().min(crate::limits::MAX_WINDOW_NAME);
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s[..end].to_string()
 }
 
 /// `marginwidth`/`marginheight`: entero no negativo (lo que sigue a las cifras no cuenta).

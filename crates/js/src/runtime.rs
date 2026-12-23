@@ -1221,7 +1221,7 @@ impl Runtime {
                     let s = v.as_str()?;
                     return Some(self.s(s).to_string());
                 }
-                Own::Acc(..) => return None,
+                Own::Acc(..) | Own::Pending(_) => return None,
                 Own::None => cur = self.heap.obj(cur).proto.as_obj()?,
             }
         }

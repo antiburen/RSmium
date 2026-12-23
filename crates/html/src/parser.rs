@@ -28,11 +28,13 @@ pub struct ParserOptions {
     /// Deteccion por el contenido antes de caer en `fallback_encoding` (como Chrome). Sin ella,
     /// se usa directamente.
     pub detection: Option<Detection>,
+    /// Admitir `<template shadowrootmode>` (`DOMParser` no lo hace).
+    pub declarative_shadow: bool,
 }
 
 impl Default for ParserOptions {
     fn default() -> Self {
-        Self { scripting: true, iframe_srcdoc: false, notifications: true, fallback_encoding: Encoding::Windows1252, detection: None }
+        Self { scripting: true, iframe_srcdoc: false, notifications: true, fallback_encoding: Encoding::Windows1252, detection: None, declarative_shadow: true }
     }
 }
 
@@ -94,6 +96,7 @@ impl Parser {
         let mut tb = TreeBuilder::new(opts.scripting);
         tb.set_iframe_srcdoc(opts.iframe_srcdoc);
         tb.notify = opts.notifications;
+        tb.shadows = opts.declarative_shadow;
         Self {
             doc: Document::new(),
             tok: Tokenizer::new(),

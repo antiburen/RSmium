@@ -101,6 +101,7 @@ caret: struct Stop
 caret: struct Stops
 edit: TextEdit.anchor: usize
 edit: TextEdit.caret: usize
+edit: TextEdit.goal_x: Option<f32>
 edit: fn word_left(text: &str, at: usize) -> usize
 edit: fn word_range(text: &str, at: usize) -> Range<usize>
 edit: fn word_right(text: &str, at: usize) -> usize
@@ -121,6 +122,7 @@ forms: Choice.node: NodeId
 forms: Control.dirty: bool
 forms: Control.edit: TextEdit
 forms: Control.kind: Kind
+forms: Control.scroll: (f32, f32)
 forms: Entry::NoFile
 forms: Entry::Text(String)
 forms: Kind::Area
@@ -137,8 +139,10 @@ forms: Kind::Reset
 forms: Kind::Select
 forms: Kind::Submit
 forms: Kind::Text
-forms: Submission.body: Option<Vec<u8>>, pub content_type: Option<String>, pub target: Option<String>,
+forms: Submission.body: Option<Vec<u8>>
+forms: Submission.content_type: Option<String>
 forms: Submission.method: &'static str
+forms: Submission.target: Option<String>
 forms: Submission.url: String
 forms: enum Entry
 forms: enum Kind

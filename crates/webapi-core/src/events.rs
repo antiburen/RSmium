@@ -32,6 +32,9 @@ pub(crate) enum F {
     Ju,
 }
 
+/// Objetivo y antepasados de un despacho, con el envoltorio de los que ya lo tenian.
+pub(crate) type Route = Rc<Vec<(Tgt, Value)>>;
+
 #[derive(Clone, Default)]
 #[doc(hidden)] // interno de rsm-webapi
 pub struct EventData {
@@ -48,6 +51,8 @@ pub struct EventData {
     pub trusted: bool,
     pub phase: u8,
     pub time: f64,
+    /// La ruta del despacho en curso sobre un nodo, para `composedPath()`.
+    path: Option<Route>,
     pub nums: Vec<(&'static str, f64)>,
     pub strs: Vec<(&'static str, Option<Rc<str>>)>,
 }
@@ -78,7 +83,7 @@ pub(crate) const EVENT_CLASSES: &[(&str, &str, &[(&str, F)])] = &[
     ("TrackEvent", "Event", &[("track", F::J)]),
     ("PictureInPictureEvent", "Event", &[("pictureInPictureWindow", F::J)]),
     ("IDBVersionChangeEvent", "Event", &[("oldVersion", F::N), ("newVersion", F::J)]),
-    ("UIEvent", "Event", &[("view", F::J), ("detail", F::N), ("which", F::N)]),
+    ("UIEvent", "Event", &[("view", F::J), ("detail", F::N), ("sourceCapabilities", F::J)]),
     (
         "MouseEvent",
         "UIEvent",
@@ -121,6 +126,7 @@ pub(crate) const EVENT_CLASSES: &[(&str, &str, &[(&str, F)])] = &[
         "MouseEvent",
         &[("deltaX", F::N), ("deltaY", F::N), ("deltaZ", F::N), ("deltaMode", F::N), ("wheelDeltaX", F::N), ("wheelDeltaY", F::N), ("wheelDelta", F::N)],
     ),
+    ("DragEvent", "MouseEvent", &[("dataTransfer", F::J)]),
     ("FocusEvent", "UIEvent", &[("relatedTarget", F::J)]),
     (
         "KeyboardEvent",
@@ -178,14 +184,14 @@ pub(crate) const EVENT_CLASSES: &[(&str, &str, &[(&str, F)])] = &[
     ),
 ];
 
+/// `ToInt32` de WebIDL, para los miembros `long` de un diccionario.
+fn to_int32(x: f64) -> i32 {
+    if x.is_finite() { x.trunc().rem_euclid(4_294_967_296.0) as u32 as i32 } else { 0 }
+}
+
 /// `wheelDelta`: el eje vertical, o el horizontal si aquel no se movio.
 pub(crate) fn wheel_delta(x: f64, y: f64) -> f64 {
     if y != 0.0 { y } else { x }
-}
-
-/// El tipo antiguo con el que se llama a quien no escucha el nuevo.
-fn legacy_type(ty: &str) -> Option<&'static str> {
-    (ty == "wheel").then_some("mousewheel")
 }
 
 fn members_of(class: &str) -> Vec<(&'static str, F)> {
@@ -204,7 +210,8 @@ fn members_of(class: &str) -> Vec<(&'static str, F)> {
     out
 }
 
-pub(crate) fn event_data(cx: &Cx, rt: &Runtime, v: Value) -> Option<u64> {
+#[doc(hidden)] // interno de rsm-webapi
+pub fn event_data(cx: &Cx, rt: &Runtime, v: Value) -> Option<u64> {
     let d = cx.obj_data(rt, v)?;
     matches!(cx.s.borrow().objs.get(d), Some(ObjData::Event(_))).then_some(d)
 }
@@ -233,7 +240,10 @@ pub fn new_event(cx: &Cx, rt: &mut Runtime, class: &str, ty: &str, bubbles: bool
     Ok((v, d))
 }
 
-fn event_ctor(class: &'static str) -> impl Fn(&Cx, &mut Runtime, &CallInfo) -> HostResult {
+/// Constructor de la clase de evento `class` con el diccionario de `members` (ella misma o, para las
+/// que no estan en la tabla, su padre).
+#[doc(hidden)] // interno de rsm-webapi
+pub fn event_ctor(class: &'static str, members: &'static str) -> impl Fn(&Cx, &mut Runtime, &CallInfo) -> HostResult {
     move |cx, rt, call| {
         if call.new_target.is_none() {
             return Err(cx.type_error(rt, &format!("Failed to construct '{class}': Please use the 'new' operator.")));
@@ -250,7 +260,7 @@ fn event_ctor(class: &'static str) -> impl Fn(&Cx, &mut Runtime, &CallInfo) -> H
         let mut data =
             EventData { ty: ty.into(), bubbles, cancelable, composed, initialized: true, time: crate::window_api::coarse_now(cx), ..Default::default() };
         let mut js: Vec<(&'static str, Value)> = Vec::new();
-        for (name, f) in members_of(class) {
+        for (name, f) in members_of(members) {
             let v = dict_get(cx, rt, dict, name)?;
             match f {
                 F::N => data.nums.push((name, if v.is_undefined() { 0.0 } else { to_num(cx, rt, v)? })),
@@ -260,6 +270,21 @@ fn event_ctor(class: &'static str) -> impl Fn(&Cx, &mut Runtime, &CallInfo) -> H
                 F::J | F::Ju => {
                     if name == "relatedTarget" && !v.is_nullish() && !is_event_target(cx, rt, v) {
                         return Err(cx.type_error(rt, "Failed to read the 'relatedTarget' property: The provided value is not of type 'EventTarget'."));
+                    }
+                    if !v.is_nullish()
+                        && let Some(iface) = match name {
+                            "dataTransfer" => Some("DataTransfer"),
+                            "sourceCapabilities" => Some("InputDeviceCapabilities"),
+                            _ => None,
+                        }
+                        && !is_platform_object(cx, rt, v, iface)
+                    {
+                        return Err(cx.type_error(
+                            rt,
+                            &format!(
+                                "Failed to construct '{class}': Failed to read the '{name}' property from '{class}Init': Failed to convert value to '{iface}'."
+                            ),
+                        ));
                     }
                     if name == "promise" && class == "PromiseRejectionEvent" && !v.is_object() {
                         return Err(cx.type_error(rt, "Failed to read the 'promise' property: Required member is undefined."));
@@ -278,12 +303,39 @@ fn event_ctor(class: &'static str) -> impl Fn(&Cx, &mut Runtime, &CallInfo) -> H
             if dict_get(cx, rt, dict, "height")?.is_undefined() {
                 data.set_num("height", 1.0);
             }
+            // De la inclinacion y los angulos, el juego que no se da sale del otro.
+            let mut given = [false; 4];
+            for (at, name) in given.iter_mut().zip(["tiltX", "tiltY", "altitudeAngle", "azimuthAngle"]) {
+                *at = !dict_get(cx, rt, dict, name)?.is_undefined();
+            }
+            if !given[2] {
+                data.set_num("altitudeAngle", std::f64::consts::FRAC_PI_2);
+            }
+            match (given[0] || given[1], given[2] || given[3]) {
+                (true, false) => {
+                    let (altitude, azimuth) = angles_from_tilt(data.num("tiltX"), data.num("tiltY"));
+                    data.set_num("altitudeAngle", altitude);
+                    data.set_num("azimuthAngle", azimuth);
+                }
+                (false, true) => {
+                    let (x, y) = tilt_from_angles(data.num("altitudeAngle"), data.num("azimuthAngle"));
+                    data.set_num("tiltX", x);
+                    data.set_num("tiltY", y);
+                }
+                _ => {}
+            }
         }
         if class == "WheelEvent" {
-            // Como Chrome: sin valor propio, los antiguos de un evento construido son los nuevos.
+            // Como Chrome: cada par se rellena desde el otro, y los antiguos son `long`.
             for (old, new) in [("wheelDeltaX", "deltaX"), ("wheelDeltaY", "deltaY")] {
-                if data.num(old) == 0.0 {
-                    data.set_num(old, data.num(new));
+                let legacy = to_int32(data.num(old));
+                if legacy == 0 {
+                    data.set_num(old, f64::from(data.num(new) as i32));
+                } else {
+                    data.set_num(old, f64::from(legacy));
+                    if data.num(new) == 0.0 {
+                        data.set_num(new, f64::from(legacy.saturating_neg()));
+                    }
                 }
             }
             data.set_num("wheelDelta", wheel_delta(data.num("wheelDeltaX"), data.num("wheelDeltaY")));
@@ -298,6 +350,66 @@ fn event_ctor(class: &'static str) -> impl Fn(&Cx, &mut Runtime, &CallInfo) -> H
         }
         Ok(v)
     }
+}
+
+/// `altitudeAngle` y `azimuthAngle` de una inclinacion en grados.
+fn angles_from_tilt(tilt_x: f64, tilt_y: f64) -> (f64, f64) {
+    use std::f64::consts::{FRAC_PI_2, PI, TAU};
+    let (x, y) = (tilt_x.to_radians(), tilt_y.to_radians());
+    let flat = tilt_x.abs() == 90.0 || tilt_y.abs() == 90.0;
+    let azimuth = if tilt_x == 0.0 {
+        if tilt_y > 0.0 {
+            FRAC_PI_2
+        } else if tilt_y < 0.0 {
+            3.0 * FRAC_PI_2
+        } else {
+            0.0
+        }
+    } else if tilt_y == 0.0 {
+        if tilt_x < 0.0 { PI } else { 0.0 }
+    } else if flat {
+        0.0
+    } else {
+        (y.tan().atan2(x.tan()) + TAU) % TAU
+    };
+    let altitude = if flat {
+        0.0
+    } else if tilt_x == 0.0 {
+        FRAC_PI_2 - y.abs()
+    } else if tilt_y == 0.0 {
+        FRAC_PI_2 - x.abs()
+    } else {
+        (1.0 / (x.tan().powi(2) + y.tan().powi(2)).sqrt()).atan()
+    };
+    (altitude, azimuth)
+}
+
+/// Y al reves: `tiltX` y `tiltY`, en grados enteros.
+fn tilt_from_angles(altitude: f64, azimuth: f64) -> (f64, f64) {
+    use std::f64::consts::FRAC_PI_2;
+    let (x, y) = if altitude != 0.0 {
+        let t = altitude.tan();
+        ((azimuth.cos() / t).atan(), (azimuth.sin() / t).atan())
+    } else {
+        // Tumbado del todo: solo cuenta hacia donde mira.
+        let sign = |v: f64| if v.abs() < 1e-9 { 0.0 } else { FRAC_PI_2.copysign(v) };
+        (sign(azimuth.cos()), sign(azimuth.sin()))
+    };
+    // `+ 0.0` quita el signo a un cero.
+    (x.to_degrees().round() + 0.0, y.to_degrees().round() + 0.0)
+}
+
+/// `v` es un objeto de la interfaz `iface` (una clase del anfitrion, o `DataTransfer`, que es JS).
+fn is_platform_object(cx: &Cx, rt: &mut Runtime, v: Value, iface: &str) -> bool {
+    let r = if iface == "DataTransfer" {
+        let f = cx.misc(rt, "clipIs");
+        rt.call_raw(f, Value::UNDEFINED, &[v])
+    } else {
+        let p = rt.class_prototype(cx.c().get(iface));
+        let f = cx.misc(rt, "isProtoOf");
+        rt.call_raw(f, p, &[v])
+    };
+    matches!(r, Ok(r) if rt.to_boolean(r))
 }
 
 fn is_event_target(cx: &Cx, rt: &mut Runtime, v: Value) -> bool {
@@ -390,8 +502,19 @@ fn prevent_default(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
 fn composed_path(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
     this_event(cx, rt, call)?;
     let p = cx.slot_get(rt, call.this, "path")?;
-    let dispatching = event_data(cx, rt, call.this).and_then(|d| with_event(cx, d, |e| e.dispatching)).unwrap_or(false);
+    let (dispatching, nodes) = event_data(cx, rt, call.this).and_then(|d| with_event(cx, d, |e| (e.dispatching, e.path.clone()))).unwrap_or((false, None));
     if dispatching && p.is_object() {
+        // El despacho solo envuelve los nodos con oyentes: aqui se ensenan todos.
+        let p = match nodes {
+            Some(nodes) => {
+                let mut all = Vec::with_capacity(nodes.len());
+                for &(t, v) in nodes.iter() {
+                    all.push(if let Tgt::Node(n) = t { cx.wrap(rt, n)? } else { v });
+                }
+                array(rt, &all)?
+            }
+            None => p,
+        };
         if cx.doc().has_shadow_trees() {
             return crate::shadow::visible_path(cx, rt, call.this, p);
         }
@@ -789,11 +912,28 @@ pub fn dispatch(cx: &Cx, rt: &mut Runtime, target: Tgt, target_val: Value, ev: V
     DEPTH.with(|x| x.set(depth));
     if r.is_err() {
         with_event(cx, d, |e| {
+            e.path = None;
             e.dispatching = false;
             e.phase = NONE;
         });
     }
     r
+}
+
+/// Una ruta apuntada como en curso hasta que se suelte.
+struct Held<'a>(&'a Cx);
+
+impl<'a> Held<'a> {
+    fn new(cx: &'a Cx, route: Route) -> Self {
+        cx.s.borrow_mut().routes.push(route);
+        Held(cx)
+    }
+}
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        self.0.s.borrow_mut().routes.pop();
+    }
 }
 
 fn dispatch_inner(cx: &Cx, rt: &mut Runtime, target: Tgt, target_val: Value, ev: Value, d: u64) -> Res<bool> {
@@ -808,12 +948,25 @@ fn dispatch_inner(cx: &Cx, rt: &mut Runtime, target: Tgt, target_val: Value, ev:
         with_event(cx, d, |e| e.composed = true);
     }
     let composed = with_event(cx, d, |e| e.composed).unwrap_or(false);
-    let path = event_path(cx, rt, target, target_val, &ty, composed)?;
+    let path = Rc::new(event_path(cx, rt, target, target_val, &ty, composed)?);
     let vals: Vec<Value> = path.iter().map(|p| p.1).filter(|v| !v.is_undefined()).collect();
     let pv = array(rt, &vals)?;
-    with_event(cx, d, |e| e.dispatching = true);
+    let nodes = matches!(target, Tgt::Node(_)).then(|| path.clone());
+    // Mientras dure el despacho sus nodos no se liberan, tengan envoltorio o no.
+    let _held = nodes.clone().map(|route| Held::new(cx, route));
+    with_event(cx, d, |e| {
+        e.dispatching = true;
+        e.path = nodes;
+    });
     cx.slot_set(rt, ev, "path", pv)?;
     let bubbles = with_event(cx, d, |e| e.bubbles).unwrap_or(false);
+    // Un antepasado sin envoltorio al empezar puede tenerlo ya (un oyente puede anadirle otro).
+    // Solo se busca si desde entonces se ha creado algun envoltorio.
+    let serial = cx.s.borrow().wrap_serial;
+    let current = |rt: &Runtime, (t, v): (Tgt, Value)| match t {
+        Tgt::Node(n) if v.is_undefined() && cx.s.borrow().wrap_serial != serial => (t, cx.existing_wrapper(rt, n).unwrap_or(v)),
+        _ => (t, v),
+    };
     // Objetivo que ve cada punto del camino (redirigido fuera de los arboles de sombra).
     let retarget = |rt: &mut Runtime, i: usize| -> Res<()> {
         if !shadow {
@@ -836,7 +989,7 @@ fn dispatch_inner(cx: &Cx, rt: &mut Runtime, target: Tgt, target_val: Value, ev:
         if with_event(cx, d, |e| e.stop).unwrap_or(true) {
             break;
         }
-        let (t, v) = path[i];
+        let (t, v) = current(rt, path[i]);
         if !v.is_undefined() {
             retarget(rt, i)?;
         }
@@ -848,10 +1001,11 @@ fn dispatch_inner(cx: &Cx, rt: &mut Runtime, target: Tgt, target_val: Value, ev:
         invoke_listeners(cx, rt, t, v, ev, d, &ty, AT_TARGET)?;
     }
     if bubbles {
-        for (i, &(t, v)) in path.iter().enumerate().skip(1) {
+        for (i, &entry) in path.iter().enumerate().skip(1) {
             if with_event(cx, d, |e| e.stop).unwrap_or(true) {
                 break;
             }
+            let (t, v) = current(rt, entry);
             if !v.is_undefined() {
                 retarget(rt, i)?;
             }
@@ -870,6 +1024,7 @@ fn dispatch_inner(cx: &Cx, rt: &mut Runtime, target: Tgt, target_val: Value, ev:
     }
     let canceled = with_event(cx, d, |e| {
         e.dispatching = false;
+        e.path = None;
         e.phase = NONE;
         e.stop = false;
         e.stop_immediate = false;
@@ -894,21 +1049,26 @@ fn invoke_listeners(cx: &Cx, rt: &mut Runtime, t: Tgt, tv: Value, ev: Value, d: 
     };
     // Manejador de atributo aun no registrado (nodos del parser).
     ensure_attribute_handler(cx, rt, t, tv, key, ty)?;
-    let list: Vec<Listener> = match cx.s.borrow().listeners.get(&key) {
-        Some(v) => v.iter().filter(|l| *l.ty == *ty).cloned().collect(),
-        None => Vec::new(),
-    };
+    let listening =
+        |ty: &str| -> Vec<Listener> { cx.s.borrow().listeners.get(&key).map_or_else(Vec::new, |v| v.iter().filter(|l| *l.ty == *ty).cloned().collect()) };
+    let mut list = listening(ty);
+    // Si aqui nadie escucha un evento del navegador, se ofrece con su tipo antiguo.
+    let mut legacy = None;
+    if list.is_empty()
+        && let Some(old) = legacy_type(ty)
+        && with_event(cx, d, |e| e.trusted).unwrap_or(false)
+    {
+        ensure_attribute_handler(cx, rt, t, tv, key, old)?;
+        list = listening(old);
+        legacy = (!list.is_empty()).then_some(old);
+    }
     if list.is_empty() {
-        // Un objeto sin oyentes de `wheel` recibe el evento como `mousewheel`, si los tiene.
-        if let Some(old) = legacy_type(ty)
-            && with_event(cx, d, |e| e.trusted && *e.ty == *ty) == Some(true)
-        {
-            with_event(cx, d, |e| e.ty = old.into());
-            let r = invoke_listeners(cx, rt, t, tv, ev, d, old, phase);
-            with_event(cx, d, |e| e.ty = ty.into());
-            return r;
-        }
         return Ok(());
+    }
+    let current = ty;
+    let ty = legacy.unwrap_or(ty);
+    if let Some(old) = legacy {
+        with_event(cx, d, |e| e.ty = old.into());
     }
     with_event(cx, d, |e| e.phase = phase);
     cx.slot_set(rt, ev, "currentTarget", tv)?;
@@ -936,7 +1096,8 @@ fn invoke_listeners(cx: &Cx, rt: &mut Runtime, t: Tgt, tv: Value, ev: Value, d: 
         if l.once && store.is_object() {
             rt.delete_property(store, &l.id.to_string()).map_err(|e| cx.jerr(e))?;
         }
-        if cb.is_nullish() {
+        // El codigo de un documento retirado no corre como oyente, como en los navegadores.
+        if cb.is_nullish() || rt.realm_of(cb).is_some_and(|r| !rt.realm_is_alive(r)) {
             continue;
         }
         with_event(cx, d, |e| e.in_passive = l.passive);
@@ -966,6 +1127,9 @@ fn invoke_listeners(cx: &Cx, rt: &mut Runtime, t: Tgt, tv: Value, ev: Value, d: 
         if with_event(cx, d, |e| e.stop_immediate).unwrap_or(true) {
             break;
         }
+    }
+    if legacy.is_some() {
+        with_event(cx, d, |e| e.ty = current.into());
     }
     Ok(())
 }
@@ -1005,8 +1169,6 @@ pub(crate) const GLOBAL_HANDLERS: &[&str] = &[
     "ended",
     "error",
     "focus",
-    "focusin",
-    "focusout",
     "formdata",
     "input",
     "invalid",
@@ -1068,7 +1230,29 @@ pub(crate) const GLOBAL_HANDLERS: &[&str] = &[
     "transitionstart",
     "transitionend",
     "transitioncancel",
+    "mousewheel",
+    "webkitAnimationEnd",
+    "webkitAnimationIteration",
+    "webkitAnimationStart",
+    "webkitTransitionEnd",
 ];
+
+/// El tipo de evento del manejador `on<suffix>`: los antiguos con prefijo llevan mayusculas.
+pub(crate) fn handler_type(suffix: &str) -> &str {
+    GLOBAL_HANDLERS.iter().copied().find(|t| t.starts_with("webkit") && t.eq_ignore_ascii_case(suffix)).unwrap_or(suffix)
+}
+
+/// El tipo antiguo con el que se ofrece un evento del navegador a quien solo escucha ese.
+fn legacy_type(ty: &str) -> Option<&'static str> {
+    match ty {
+        "animationend" => Some("webkitAnimationEnd"),
+        "animationiteration" => Some("webkitAnimationIteration"),
+        "animationstart" => Some("webkitAnimationStart"),
+        "transitionend" => Some("webkitTransitionEnd"),
+        "wheel" => Some("mousewheel"),
+        _ => None,
+    }
+}
 /// Manejadores de ventana (`WindowEventHandlers`), reflejados tambien en `<body>`.
 pub(crate) const WINDOW_HANDLERS: &[&str] = &[
     "afterprint",
@@ -1191,7 +1375,10 @@ fn ensure_attribute_handler(cx: &Cx, rt: &mut Runtime, t: Tgt, tv: Value, key: u
                 return Ok(());
             }
             d.element(n).and_then(|e| {
-                e.attributes.iter().find(|a| a.namespace.is_none() && a.name.as_str().strip_prefix("on") == Some(ty)).map(|a| a.value.to_string())
+                e.attributes
+                    .iter()
+                    .find(|a| a.namespace.is_none() && a.name.as_str().strip_prefix("on").is_some_and(|s| handler_type(s) == ty))
+                    .map(|a| a.value.to_string())
             })
         }
         Tgt::Window => {
@@ -1333,11 +1520,11 @@ fn ev_field_str(cx: &Cx, d: u64, k: &str) -> String {
 #[doc(hidden)] // interno de rsm-webapi
 pub fn handler_props(mut c: Cls, types: &'static [&'static str]) -> Cls {
     for &ty in types {
-        let ty: &'static str = ty.trim_end_matches('_');
-        if ty.contains(char::is_uppercase) {
+        // Con `_` al final, un tipo sin propiedad (`DOMContentLoaded`).
+        if ty.ends_with('_') {
             continue;
         }
-        let name: &'static str = Box::leak(format!("on{ty}").into_boxed_str());
+        let name: &'static str = Box::leak(format!("on{}", ty.to_ascii_lowercase()).into_boxed_str());
         c = c.accessor(
             name,
             move |cx, rt, call| {
@@ -1446,6 +1633,7 @@ pub(crate) fn create_event(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostRe
         "storageevent" => "StorageEvent",
         "errorevent" => "ErrorEvent",
         "compositionevent" => "CompositionEvent",
+        "dragevent" => "DragEvent",
         "beforeunloadevent" => "BeforeUnloadEvent",
         "progressevent" => "ProgressEvent",
         "popstateevent" => "PopStateEvent",
@@ -1552,7 +1740,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         .obj(rt, reg);
     let _ = et;
     let ev = Cls::new(cx, "Event")
-        .ctor(event_ctor("Event"))
+        .ctor(event_ctor("Event", "Event"))
         .getter("type", |cx, rt, call| {
             let d = this_event(cx, rt, call)?;
             let t = with_event(cx, d, |e| e.ty.clone()).unwrap_or_else(|| "".into());
@@ -1640,7 +1828,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
         .obj(rt, reg);
     crate::classes::constants(rt, ev, &[("NONE", 0), ("CAPTURING_PHASE", 1), ("AT_TARGET", 2), ("BUBBLING_PHASE", 3)])?;
     for &(name, parent, members) in EVENT_CLASSES {
-        let mut c = Cls::new(cx, name).parent(reg.get(parent)).ctor(event_ctor(name));
+        let mut c = Cls::new(cx, name).parent(reg.get(parent)).ctor(event_ctor(name, name));
         for &(m, f) in members {
             c = match f {
                 F::N => c.getter(m, ev_num(m)),
@@ -1686,7 +1874,7 @@ pub(crate) fn register(cx: &Rc<Cx>, rt: &mut Runtime, reg: &mut Reg) -> Res<()> 
             ),
             _ => c,
         };
-        let id = c.obj(rt, reg);
+        let id = (crate::areas::areas().dom_members)(name, c).obj(rt, reg);
         match name {
             "KeyboardEvent" => crate::classes::constants(
                 rt,
