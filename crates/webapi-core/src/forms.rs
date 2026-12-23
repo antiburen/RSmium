@@ -1192,7 +1192,8 @@ fn submit_form(cx: &Cx, rt: &mut Runtime, form: NodeId, submitter: Option<NodeId
         }
     } else {
         if scheme == "http" || scheme == "https" || scheme == "file" {
-            url.set_search(&encoded);
+            // Con el `?` aunque no haya campos: la consulta queda vacia, no ausente.
+            url.set_search(&format!("?{encoded}"));
         }
         crate::host::NavigationRequest {
             url: url.as_str().to_string(),

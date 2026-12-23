@@ -699,7 +699,8 @@ impl Forms {
             || form_urlencoded::serialize_encoded(pairs.iter().map(|(a, b)| (a.as_str(), b.as_str())), &|s, sink| rsm_encoding::encode_or_fail(enc, s, sink));
         if method != "post" {
             if matches!(url.scheme(), "http" | "https") {
-                url.set_search(&encoded());
+                // Con el `?` aunque no haya campos: la consulta queda vacia, no ausente.
+                url.set_search(&format!("?{}", encoded()));
             }
             return Some(Submission { url: url.into_string(), method: "GET", body: None, content_type: None, target });
         }
