@@ -252,6 +252,7 @@ Processes:: fn set_tab_screen(&mut self, top: PageId, screen: Rect, avail: Rect,
 Processes:: fn set_visible(&mut self, page: PageId, visible: bool)
 Processes:: fn set_window_focused(&mut self, page: PageId, focused: bool)
 Processes:: fn set_zoom(&mut self, page: PageId, factor: f32)
+Processes:: fn shared_worker_count(&self) -> usize
 Processes:: fn shutdown(&mut self)
 Processes:: fn snapshot(&self, page: PageId) -> Option<Vec<u8>>
 Processes:: fn stop(&mut self, page: PageId)

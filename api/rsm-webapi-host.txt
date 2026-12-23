@@ -871,6 +871,7 @@ host: WindowRef::Top
 host: WindowRef::Window(u32)
 host: WindowState::Closed(WindowRef)
 host: WindowState::Context { opener: bool, script_opened: bool, name: String, popups_blocked: bool, unblocked: bool }
+host: WindowState::Location(WindowRef, String)
 host: WsData::Binary(Vec<u8>)
 host: WsData::Text(String)
 host: WsNotice::Binary(Vec<u8>)

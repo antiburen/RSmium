@@ -599,6 +599,7 @@ data: fn new_blob(cx: &Cx, rt: &mut Runtime, b: BlobData) -> HostResult
 data: fn reject_shared(cx: &Cx, rt: &mut Runtime, v: Value, what: &str) -> Res<()>
 data: fn resolve_blob_url(cx: &Cx, url: &str) -> Option<(String, Rc<[u8]>)>
 data: fn stream_hook(cx: &Cx, rt: &mut Runtime, name: &str, args: &[Value]) -> HostResult
+data: fn url_part_value(u: &Url, which: &str) -> String
 data: struct BlobData
 data: struct CodecData
 data: struct FormDataData
