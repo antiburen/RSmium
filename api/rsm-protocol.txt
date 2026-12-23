@@ -305,6 +305,7 @@ limits: const MAX_INPUT_TEXT: usize
 limits: const MAX_LOCK_SNAPSHOT: usize
 limits: const MAX_MESSAGE: usize
 limits: const MAX_MESSAGE_PORTS: usize
+limits: const MAX_META_CSP: usize
 limits: const MAX_ORIGIN: usize
 limits: const MAX_REDIRECTS: u32
 limits: const MAX_REQUEST_BODY: usize
@@ -443,6 +444,7 @@ msg: ToBrowser::MediaOpenMse = 32 { page: PageId, doc: DocumentId, player: Playe
 msg: ToBrowser::MediaPanel = 72 { page: PageId, doc: DocumentId, panel: Option<MediaPanelInfo> }
 msg: ToBrowser::MessageBody = 79 { page: PageId, doc: DocumentId, data: Bytes }
 msg: ToBrowser::MessagePart = 73 { page: PageId, doc: DocumentId, first: bool, data: Bytes }
+msg: ToBrowser::MetaPolicy = 82 { page: PageId, doc: DocumentId, policy: String }
 msg: ToBrowser::Navigate = 8 { page: PageId, doc: DocumentId, url: String, method: String, body: Option<Bytes>, content_type: Option<String>, disposition: Disposition, user_gesture: bool, replace: bool, referrer_policy: ReferrerPolicy, form: bool }
 msg: ToBrowser::NavigateFrame = 64 { page: PageId, doc: DocumentId, window: Option<WindowRef>, name: String, url: String, method: String, body: Option<Bytes>, content_type: Option<String>, user_gesture: bool, replace: bool, form: bool, opener: bool, referrer_policy: ReferrerPolicy }
 msg: ToBrowser::NetRead = 74 { page: PageId, request: RequestId, bytes: u32 }

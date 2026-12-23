@@ -3229,13 +3229,14 @@ const RETIRABLE: &str = "<!DOCTYPE html><body><form id=m></form><script>
     function actua(marca) {
       const intenta = f => { try { const r = f(); if (r && r.then) r.then(null, () => {}); } catch (e) {} };
       const url = que => '/sale?' + que + '-' + marca;
-      intenta(() => fetch(url('fetch')));
-      intenta(() => { const x = new XMLHttpRequest(); x.open('GET', url('xhr')); x.send(); });
+      const salio = que => () => { top.salidas.push(que + '-' + marca); };
+      intenta(() => fetch(url('fetch')).finally(salio('fetch')));
+      intenta(() => { const x = new XMLHttpRequest(); x.open('GET', url('xhr')); x.onloadend = salio('xhr'); x.send(); });
       intenta(() => navigator.sendBeacon(url('beacon'), 'x'));
-      intenta(() => { new Image().src = url('img'); });
-      intenta(() => { const s = document.createElement('script'); s.src = url('script'); document.body.appendChild(s); });
-      intenta(() => import(url('import')));
-      intenta(() => new WebSocket('ws://' + location.host + url('ws')));
+      intenta(() => { const i = new Image(); i.onload = i.onerror = salio('img'); i.src = url('img'); });
+      intenta(() => { const s = document.createElement('script'); s.src = url('script'); s.onload = s.onerror = salio('script'); document.body.appendChild(s); });
+      intenta(() => import(url('import')).finally(salio('import')));
+      intenta(() => { new WebSocket('ws://' + location.host + url('ws')).onclose = salio('ws'); });
       intenta(() => localStorage.setItem('local-' + marca, '1'));
       intenta(() => { document.cookie = 'cookie_' + marca + '=1'; });
       intenta(() => indexedDB.open('idb-' + marca));
@@ -3272,7 +3273,7 @@ fn retire(way: &str) -> (String, Vec<String>) {
         "/",
         &format!(
             "<!DOCTYPE html><title>espera</title><body><script>
-            var relojes = []; const vistos = []; let puertos = 0, cargas = 0, hecho = false;
+            var relojes = [], salidas = []; const vistos = []; let puertos = 0, cargas = 0, hecho = false;
             const apunta = x => {{ vistos.push(x); comprueba(); }};
             let claves;
             onmessage = e => {{ if (e.data && e.data.claves) {{ claves(e.data.claves); return; }} if (e.data === 'puerto') {{ e.ports[0].onmessage = m => apunta(m.data); puertos++; empieza(); return; }} apunta(e.data); }};
@@ -3287,10 +3288,11 @@ fn retire(way: &str) -> (String, Vec<String>) {
               actua('vivo');
               g.contentWindow.navega('vivo');
               // El cerrojo se apunta mientras vive: al irse su documento, se suelta. Se espera
-              // tambien a que el otro marco haya navegado (su carga es la tercera).
+              // tambien a que el otro marco haya navegado (su carga es la tercera) y a que lo que
+              // pidio a la red haya vuelto: `import` y el WebSocket no salen en el mismo turno.
               const vivo = setInterval(async () => {{
                 const tomado = (await navigator.locks.query()).held.some(l => l.name === 'cerrojo-vivo');
-                if (relojes.includes('reloj-vivo') && tomado && cargas > 2 && !vistos.includes('cerrojo-vivo')) {{ clearInterval(vivo); apunta('cerrojo-vivo'); }}
+                if (relojes.includes('reloj-vivo') && tomado && cargas > 2 && ['fetch', 'xhr', 'img', 'script', 'import', 'ws'].every(q => salidas.includes(q + '-vivo')) && !vistos.includes('cerrojo-vivo')) {{ clearInterval(vivo); apunta('cerrojo-vivo'); }}
               }}, 5);
             }}
             function comprueba() {{
