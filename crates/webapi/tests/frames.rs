@@ -546,6 +546,40 @@ fn el_traslado_sujeta_lo_que_lleva_mientras_recoge() {
 }
 
 #[test]
+fn un_traslado_que_se_queda_sin_memoria_deja_los_oyentes_en_su_ventana() {
+    let (mut w, _) = window();
+    w.runtime().register_function("apretar", 0, |rt, _| {
+        // La siguiente reserva del monton ya no cabe: la primera del traslado.
+        rt.set_heap_limit(1);
+        Ok(rsm_js::Value::UNDEFINED)
+    });
+    check(
+        &mut w,
+        r#"
+        const f = document.createElement('iframe'); document.body.appendChild(f);
+        const cd = f.contentDocument;
+        window.visto = [];
+        const b = cd.createElement('b'); cd.body.appendChild(b);
+        b.addEventListener('click', () => visto.push('o'));
+        b.onclick = () => visto.push('h');
+        window.b = b; window.cd = cd; window.destino = document.body;
+        "#,
+    );
+    let r = w.eval("apretar(); destino.appendChild(b)", "prueba.js");
+    w.runtime().set_heap_limit(rsm_js::Limits::default().heap_bytes);
+    assert!(r.is_err(), "el traslado debia fallar: {r:?}");
+    check(
+        &mut w,
+        r#"
+        eq(b.ownerDocument, cd, 'sigue en su documento');
+        b.click(); eq(visto.join(), 'o,h');
+        // Y con memoria se traslada con ellos.
+        document.body.appendChild(b); visto.length = 0; b.click(); eq(visto.join(), 'o,h');
+        "#,
+    );
+}
+
+#[test]
 fn atributos_reemplazables_en_el_propio_global() {
     // Como en los navegadores, `parent`, `self`, `frames` y `length` son accesores propios del
     // global (quantummetric los lee con `getOwnPropertyDescriptor(window, 'parent')`), y
