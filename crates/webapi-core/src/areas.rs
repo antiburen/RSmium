@@ -131,7 +131,10 @@ pub struct Areas {
     /// Navegacion de la pagina en su propia ventana (URL, reemplaza, el enlace): falso si ya esta
     /// hecha (fragmento, interceptada) o cancelada y no hay nada que pedir al navegador.
     pub navigation_to: fn(&Cx, &mut Runtime, &rsm_url::Url, bool, Option<rsm_dom::NodeId>) -> Res<bool>,
-    /// Igual para el envio de un formulario (con sus pares si es `POST`).
+    /// Navegar a una URL `javascript:` (la URL, el destino, quien lo pide si es otra ventana): la
+    /// ejecuta esa ventana, si es del agente.
+    pub javascript_navigation: fn(&Cx, &mut Runtime, &str, &str, Option<&Cx>) -> Res<()>,
+    /// `navigation_to` para el envio de un formulario (con sus pares si es `POST`).
     pub navigation_form: fn(&Cx, &mut Runtime, rsm_url::Url, rsm_dom::NodeId, Option<&[(String, String)]>) -> Res<bool>,
     /// `location.reload()` e `history.go(0)`.
     pub navigation_reload: fn(&Cx, &mut Runtime) -> Res<()>,
@@ -140,7 +143,7 @@ pub struct Areas {
     /// Empieza una peticion que tendra su entrada de Resource Timing (URL y `initiatorType`).
     pub perf_request: fn(&Cx, &mut Runtime, crate::host::RequestId, &str, &'static str) -> Res<()>,
     /// `securitypolicyviolation`: directiva, lo negado, la politica, la muestra y si es de solo aviso.
-    pub csp_violation: fn(&Cx, &mut Runtime, &str, &str, &str, &str, bool) -> Res<()>,
+    pub csp_violation: fn(&Cx, &mut Runtime, &crate::csp::Violation) -> Res<()>,
     /// CSSOM: sus clases (`CSS`, estilos, hojas, reglas) y lo que se ajusta tras registrarlas.
     pub cssom_register: Register,
     pub cssom_install: fn(&mut Runtime) -> Result<(), rsm_js::JsError>,
@@ -300,6 +303,7 @@ static SIN_AREAS: Areas = Areas {
     navigation_install: |_, _| Ok(()),
     navigation_register: |_, _, _| Ok(()),
     navigation_to: |_, _, _, _, _| Ok(true),
+    javascript_navigation: |_, _, _, _, _| Ok(()),
     navigation_form: |_, _, _, _, _| Ok(true),
     window_stop: |_, _| Ok(()),
     navigation_reload: |cx, _| {
@@ -307,7 +311,7 @@ static SIN_AREAS: Areas = Areas {
         Ok(())
     },
     perf_request: |_, _, _, _, _| Ok(()),
-    csp_violation: |_, _, _, _, _, _, _| Ok(()),
+    csp_violation: |_, _, _| Ok(()),
     fonts_install: |_, _| Ok(()),
     audio_install: |_, _| Ok(()),
     svg_graphics: |c| c,

@@ -116,7 +116,10 @@ fn send_beacon(cx: &Cx, rt: &mut Runtime, c: &CallInfo) -> HostResult {
         return boolean(false);
     }
     // CSP `connect-src`: no sale, pero se acepto (como en el estandar, la negativa llega despues).
-    if !crate::csp::check_connect(cx, &url) {
+    let mark = crate::csp::mark(cx);
+    let allowed = crate::csp::check_connect(cx, &url);
+    crate::csp::locate(cx, rt, mark);
+    if !allowed {
         return boolean(true);
     }
     // Con un tipo fuera de la lista segura de CORS, pide permiso antes (con preflight).

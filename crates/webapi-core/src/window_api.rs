@@ -192,10 +192,9 @@ pub fn navigate_to(cx: &Cx, rt: &mut Runtime, url: Url, replace: bool, target: &
 
 /// [`navigate_to`] pedida por `source`, un enlace.
 pub(crate) fn navigate_from(cx: &Cx, rt: &mut Runtime, url: Url, replace: bool, target: &str, source: Option<rsm_dom::NodeId>) -> Res<()> {
+    // No navega: el codigo corre en la ventana de destino, sin evento `navigate` ni historial.
     if url.scheme() == "javascript" {
-        // Las URL javascript: no se ejecutan desde navegaciones.
-        cx.console(ConsoleLevel::Warn, "javascript: URL navigation is not supported");
-        return Ok(());
+        return (crate::areas::areas().javascript_navigation)(cx, rt, url.as_str(), target, None);
     }
     let own = target.is_empty() || target.eq_ignore_ascii_case("_self");
     // En esta ventana decide antes el historial (fragmentos y `navigate`).
@@ -237,6 +236,19 @@ fn foreign_caller(cx: &Cx, rt: &Runtime) -> Option<(u32, Rc<Cx>)> {
     registry.window(caller).filter(|s| s.0 != mine).map(|s| (mine, s.1))
 }
 
+/// Si `cx` es un documento en blanco, el de los que lo contienen que esta llamando.
+fn caller_above(cx: &Cx, rt: &Runtime) -> Option<Rc<Cx>> {
+    let caller = Some(rt.caller_realm());
+    let mut w = crate::blank::up(cx);
+    while let Some((p, _)) = w {
+        if p.realm.get() == caller {
+            return Some(p);
+        }
+        w = crate::blank::up(&p);
+    }
+    None
+}
+
 /// La direccion `v` puesta en `location`: relativa a la base de quien la pone.
 fn location_url(cx: &Cx, rt: &Runtime, v: &str) -> Option<Url> {
     match foreign_caller(cx, rt) {
@@ -249,6 +261,11 @@ fn location_url(cx: &Cx, rt: &Runtime, v: &str) -> Option<Url> {
 /// navegacion de aquel, con su activacion y su `sandbox`, como cuando es de otro origen: el
 /// navegador decide si puede. Cambiar solo el fragmento sigue siendo cosa de este.
 fn location_navigate(cx: &Cx, rt: &mut Runtime, url: Url, replace: bool) -> Res<()> {
+    if url.scheme() == "javascript" {
+        // Decide la politica de quien lo pide, tambien desde fuera de un marco en blanco.
+        let sender = foreign_caller(cx, rt).map(|s| s.1).or_else(|| caller_above(cx, rt));
+        return (crate::areas::areas().javascript_navigation)(cx, rt, url.as_str(), "", sender.as_deref());
+    }
     if let Some((mine, sender)) = foreign_caller(cx, rt) {
         let fragment = url.fragment().is_some() && url.without_fragment().as_str() == crate::page::doc_url(cx).without_fragment().as_str();
         if !fragment && matches!(url.scheme(), "http" | "https" | "about" | "data") {

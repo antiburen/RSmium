@@ -42,6 +42,7 @@ Runtime:: fn buffer_bytes_mut(&mut self, v: Value) -> Option<&mut [u8]>
 Runtime:: fn call_function(&mut self, f: Value, this: Value, args: &[Value]) -> Result<Value, JsError>
 Runtime:: fn call_raw(&mut self, f: Value, this: Value, args: &[Value]) -> HostResult
 Runtime:: fn caller_location(&self) -> Option<(String, u32)>
+Runtime:: fn caller_position(&self) -> Option<(String, u32, u32)>
 Runtime:: fn caller_realm(&self) -> RealmId
 Runtime:: fn can_block(&self) -> bool
 Runtime:: fn check_syntax_of(&mut self, source: &str, name: &str, module: bool) -> Result<(), JsError>

@@ -1,17 +1,20 @@
-//! `<iframe src="javascript:...">`: el codigo corre en el documento en blanco del marco, que es del
-//! origen de quien lo contiene, con la CSP de este; si devuelve una cadena, es su contenido. Nunca
-//! en el documento que se vea en el marco: solo existe la ventana en blanco.
+//! URL `javascript:`. En `<iframe src="javascript:...">` el codigo corre en el documento en blanco
+//! del marco, que es del origen de quien lo contiene, con la CSP de este; nunca en el documento
+//! que se vea en el marco: solo existe la ventana en blanco. Navegar a una (enlace, area,
+//! formulario, `location`, `window.open`) corre el codigo en la ventana de destino, si es del
+//! agente. En los dos casos, si devuelve una cadena, es el contenido.
 //!
-//! No soportado: en un marco que ya muestra otra pagina, el codigo no corre dentro de ella.
+//! No soportado: en una ventana nueva (`_blank`, un nombre que no es de ningun marco) no corre.
 
 use crate::{blank, written};
 use rsm_dom::NodeId;
 use rsm_js::{Runtime, Value};
 use rsm_webapi_core::blank::{kid, note_javascript, up};
 use rsm_webapi_core::csp::{Trusted, requires_trusted, trusted_text};
-use rsm_webapi_core::cx::{Cx, Res};
+use rsm_webapi_core::cx::{Cx, DocSlot, Res};
 use rsm_webapi_core::eventloop;
 use rsm_webapi_core::scripts::javascript_url_allowed;
+use rsm_webapi_host::host::{ConsoleLevel, WindowRef};
 use std::rc::Rc;
 
 /// `src` como URL `javascript:`, si lo es (sin los blancos de alrededor).
@@ -45,17 +48,8 @@ pub fn frame(cx: &Cx, rt: &mut Runtime, n: NodeId, again: bool) -> Res<()> {
         return Ok(());
     }
     let Some(child) = blank::child(cx, rt, n)? else { return Ok(()) };
-    let mut parsed = rsm_url::Url::parse(&url).map(|u| u.as_str().to_string()).unwrap_or(url.clone());
-    // Con Trusted Types, la URL pasa antes por la politica `default` de quien navega ("Location
-    // href"), y tiene que seguir siendo `javascript:`.
-    if requires_trusted(cx) {
-        let v = rt.string(&parsed)?;
-        match trusted_text(cx, rt, v, Trusted::Script, "Location href") {
-            Ok(s) if s.get(..11).is_some_and(|p| p.eq_ignore_ascii_case("javascript:")) => parsed = s,
-            Err(e) if cx.is_term(e) => return Err(e),
-            _ => return Ok(()),
-        }
-    }
+    let parsed = rsm_url::Url::parse(&url).map(|u| u.as_str().to_string()).unwrap_or(url.clone());
+    let Some(parsed) = trusted_url(cx, rt, parsed)? else { return Ok(()) };
     let expected = Rc::as_ptr(&child.cx);
     eventloop::queue_task(&child.cx, Box::new(move |cx, rt| run(cx, rt, expected, &url, &parsed)));
     Ok(())
@@ -67,9 +61,101 @@ fn run(cx: &Cx, rt: &mut Runtime, expected: *const Cx, url: &str, parsed: &str) 
     if !kid(&parent, n).is_some_and(|c| std::ptr::eq(Rc::as_ptr(&c.cx), expected)) || wanted(&parent, n).as_deref() != Some(url) {
         return Ok(());
     }
-    if !javascript_url_allowed(cx, parsed) {
+    // Decide quien contiene al marco, y alli sale el aviso; la del marco solo anade su `sandbox`.
+    if !javascript_url_allowed(&parent, parsed) || !javascript_url_allowed(cx, parsed) {
         return Ok(());
     }
+    evaluate(cx, rt, parsed)
+}
+
+/// Con Trusted Types, la URL pasa antes por la politica `default` de quien navega ("Location
+/// href"), y tiene que seguir siendo `javascript:`. `None`: no se ejecuta.
+fn trusted_url(cx: &Cx, rt: &mut Runtime, url: String) -> Res<Option<String>> {
+    if !requires_trusted(cx) {
+        return Ok(Some(url));
+    }
+    let v = rt.string(&url)?;
+    Ok(match trusted_text(cx, rt, v, Trusted::Script, "Location href") {
+        Ok(s) if url_of(&s).is_some() => Some(s),
+        Err(e) if cx.is_term(e) => return Err(e),
+        _ => None,
+    })
+}
+
+/// Una navegacion a la URL `javascript:` `url` hacia `target`, visto desde `cx`; `initiator` es
+/// quien la pide si es otra ventana (`otra.location`). Como en Chrome: decide la politica de quien
+/// navega (y la del destino) y el codigo corre despues, en una tarea de la ventana de destino.
+#[doc(hidden)] // para rsm-webapi
+pub fn navigation(cx: &Cx, rt: &mut Runtime, url: &str, target: &str, initiator: Option<&Cx>) -> Res<()> {
+    let Some(to) = window_of(cx, rt, target)? else {
+        cx.console(ConsoleLevel::Warn, "javascript: URLs only run in a window that already exists");
+        return Ok(());
+    };
+    let source = initiator.unwrap_or(cx);
+    let Some(url) = trusted_url(source, rt, url.to_string())? else { return Ok(()) };
+    let from = source.me.borrow().clone();
+    // La comprobacion va en la tarea: el aviso sale de donde se pidio navegar.
+    let site = rt.caller_position();
+    eventloop::queue_task(
+        &to,
+        Box::new(move |to, rt| {
+            let Some(from) = from.upgrade().filter(|f| !f.dead.get()) else { return Ok(()) };
+            let mark = rsm_webapi_core::csp::mark(&from);
+            let allowed = javascript_url_allowed(&from, &url);
+            rsm_webapi_core::csp::place(&from, mark, site);
+            // En otra ventana cuenta tambien la suya: un marco aislado sin `allow-scripts`.
+            if !allowed || !std::ptr::eq(Rc::as_ptr(&from), to) && !javascript_url_allowed(to, &url) {
+                return Ok(());
+            }
+            evaluate(to, rt, &url)
+        }),
+    );
+    Ok(())
+}
+
+/// El documento que contiene a este, si es del agente.
+fn parent_of(cx: &Cx) -> Option<Rc<Cx>> {
+    if let Some((p, _)) = up(cx) {
+        return Some(p);
+    }
+    let page = cx.page.borrow().frame.tree.as_ref()?.same_parent?.0;
+    rsm_webapi_core::agent::member(cx, page).map(|m| m.cx)
+}
+
+/// La ventana del agente que `target` nombra desde `cx`; `None` si es una nueva o de otro origen.
+fn window_of(cx: &Cx, rt: &mut Runtime, target: &str) -> Res<Option<Rc<Cx>>> {
+    let own = || Some(cx.self_rc());
+    Ok(match target.to_ascii_lowercase().as_str() {
+        "" | "_self" => own(),
+        "_parent" if cx.page.borrow().frame.depth == 0 => own(),
+        "_parent" => parent_of(cx),
+        "_top" => {
+            let mut w = cx.self_rc();
+            while w.page.borrow().frame.depth > 0 {
+                let Some(p) = parent_of(&w) else { return Ok(None) };
+                w = p;
+            }
+            Some(w)
+        }
+        "_blank" => None,
+        _ if target == cx.page.borrow().window_name => own(),
+        _ => {
+            let frame = {
+                let d = cx.doc();
+                d.descendants(d.root()).find(|n| d.element(*n).is_some_and(|e| rsm_webapi_core::frames::hosts_frame(e) && e.attr("name") == Some(target)))
+            };
+            let Some(n) = frame else { return Ok(None) };
+            let member = crate::frames::member_page(cx, &WindowRef::Child(rsm_webapi_core::frames::frame_key(n)));
+            match member.and_then(|page| rsm_webapi_core::agent::member(cx, page)) {
+                Some(m) => Some(m.cx),
+                None => blank::child(cx, rt, n)?.map(|c| c.cx),
+            }
+        }
+    })
+}
+
+/// Ejecuta el codigo de `url`; si devuelve una cadena, es el documento nuevo, con la misma URL.
+fn evaluate(cx: &Cx, rt: &mut Runtime, parsed: &str) -> Res<()> {
     let code = rsm_url::percent::percent_decode_str(parsed.get(11..).unwrap_or(""));
     let value: Value = match rt.eval(&code, "javascript:") {
         Ok(v) => v,
@@ -79,7 +165,8 @@ fn run(cx: &Cx, rt: &mut Runtime, expected: *const Cx, url: &str, parsed: &str) 
         }
     };
     rsm_webapi_core::scripts::checkpoint(cx, rt)?;
-    if !value.is_string() {
+    // Con el analisis de la red a medias no se sustituye: lo escrito se mezclaria con ella.
+    if !value.is_string() || matches!(&*cx.doc.borrow(), DocSlot::Parsing(p) if !p.is_done()) {
         return Ok(());
     }
     // El resultado es el documento. La URL sigue siendo `about:blank`.
@@ -95,7 +182,7 @@ fn run(cx: &Cx, rt: &mut Runtime, expected: *const Cx, url: &str, parsed: &str) 
     }
     let v = value.get(rt);
     let text = rt.value_to_string(v).map_err(|e| cx.jerr(e))?;
-    if let rsm_webapi_core::cx::DocSlot::Parsing(p) = &mut *cx.doc.borrow_mut() {
+    if let DocSlot::Parsing(p) = &mut *cx.doc.borrow_mut() {
         p.write(&text);
     }
     written::close(cx, rt)

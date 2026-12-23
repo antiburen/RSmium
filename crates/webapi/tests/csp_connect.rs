@@ -333,3 +333,18 @@ fn form_action_and_base_uri() {
     let log = js(&mut w, "log.join('|')");
     assert!(log.starts_with("https://example.test/p") && log.contains("csp:form-action:form-action:https://evil.test/robar"), "{log}");
 }
+
+/// El evento lleva la linea y la columna del guion que provoco el aviso, tambien si la
+/// navegacion a `javascript:` se comprueba despues.
+#[test]
+fn el_aviso_dice_de_que_linea_sale() {
+    let (mut w, _) = page("connect-src 'none'; script-src 'unsafe-inline'");
+    js(&mut w, "addEventListener('securitypolicyviolation', e => log.push(e.blockedURI.split(':')[0] + ' ' + e.lineNumber + ':' + e.columnNumber))");
+    js(&mut w, "\n  fetch('https://evil.test/a').catch(() => {});");
+    js(&mut w, "\n\n try { eval('1'); } catch {}");
+    w.run_tasks(20);
+    let log = js(&mut w, "log.filter(l => !l.startsWith('csp:')).join()");
+    let places: Vec<(&str, &str)> = log.split(',').filter_map(|l| l.split_once(' ')).collect();
+    assert_eq!(places.iter().map(|p| (p.0, p.1.split(':').next().unwrap_or(""))).collect::<Vec<_>>(), [("https", "2"), ("eval", "3")], "{log}");
+    assert!(places.iter().all(|p| p.1.split(':').nth(1).and_then(|c| c.parse::<u32>().ok()).is_some_and(|c| c > 1)), "{log}");
+}

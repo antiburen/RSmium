@@ -540,6 +540,9 @@ impl Server {
                 }
             }
             ("/fetch/api/resources/", "redirect.py") => return Some(self.fetch_redirect(req)),
+            ("/common/security-features/subresource/", "script.py" | "worker.py" | "shared-worker.py" | "static-import.py" | "xhr.py") => {
+                return Some(self.security_subresource(name, req));
+            }
             ("/fetch/api/resources/", "clean-stash.py") => {
                 let taken = q("token").and_then(|t| self.stash.borrow_mut().remove(&t));
                 r.body = if taken.is_some() { b"1".to_vec() } else { b"0".to_vec() };
@@ -982,6 +985,77 @@ impl Server {
             _ => return Some(Reply::new(404, "Not Found")),
         }
         Some(r)
+    }
+
+    /// `common/security-features/subresource/*.py`, los recursos de las pruebas generadas de CSP:
+    /// redirigen, apuntan en el almacen que la peticion llego al servidor (con lo que la prueba
+    /// sabe si la politica la paro) y contestan con el guion de su plantilla.
+    fn security_subresource(&self, name: &str, req: &Request) -> Reply {
+        let q = |n: &str| req.get(n);
+        let u = req.url;
+        if let Some(kind) = q("redirection").filter(|k| k != "no-redirect") {
+            let host = u.host_port();
+            let host = match kind.as_str() {
+                "keep-origin" => host,
+                "swap-origin" => host.strip_prefix("www1.").map_or_else(|| format!("www1.{host}"), str::to_string),
+                _ => return Reply::new(404, "Not Found"),
+            };
+            let query: Vec<&str> = u.query().unwrap_or("").split('&').filter(|p| !p.starts_with("redirection=")).collect();
+            let mut r = Reply::new(301, "Moved Permanently");
+            r.add("Access-Control-Allow-Origin", "*");
+            r.add("Location", format!("{}://{host}{}?{}", u.scheme(), u.path(), query.join("&")));
+            return r;
+        }
+        let mut r = Reply::ok(Vec::new());
+        r.add("Access-Control-Allow-Origin", "*");
+        r.add("Cache-Control", "no-cache; must-revalidate");
+        let key = format!("subresource:{}", q("key").unwrap_or_default());
+        match q("action").as_deref() {
+            Some("put") => {
+                self.stash.borrow_mut().insert(key, q("value").unwrap_or_default());
+                r.add("Content-Type", "text/javascript");
+                r.body = b"{\"status\": \"success\"}".to_vec();
+                return r;
+            }
+            Some("take") => {
+                let taken = self.stash.borrow_mut().remove(&key);
+                let status = if taken.is_some() { "blocked" } else { "allowed" };
+                r.add("Content-Type", "text/javascript");
+                r.body = format!("{{\"status\": \"{status}\"}}").into_bytes();
+                return r;
+            }
+            // Llego la peticion: se borra lo que puso la prueba.
+            Some("purge") => {
+                self.stash.borrow_mut().remove(&key);
+            }
+            _ => {}
+        }
+        let fields: Vec<String> = req.headers.iter().map(|(n, v)| format!("{}: {}", json_string(&n.to_ascii_lowercase()), json_string(v))).collect();
+        let headers = format!("{{{}}}", fields.join(", "));
+        if name == "xhr.py" {
+            r.add("Content-Type", "application/json");
+            r.body = format!("{{\"headers\": {headers}}}").into_bytes();
+            return r;
+        }
+        let template = name.replace(".py", ".js.template");
+        let template = std::fs::read_to_string(self.root.join("common/security-features/subresource/template").join(template)).unwrap_or_default();
+        r.add("Content-Type", "application/javascript");
+        if name == "static-import.py" {
+            let policy = match q("contentSecurityPolicy").as_deref() {
+                Some("script-src-wildcard") => Some("script-src * 'unsafe-inline'"),
+                Some("script-src-self") => Some("script-src 'self' 'unsafe-inline'"),
+                Some("script-src-none") => Some("script-src 'none'"),
+                Some("worker-src-wildcard") => Some("worker-src *"),
+                Some("worker-src-self") => Some("worker-src 'self'"),
+                Some("worker-src-none") => Some("worker-src 'none'"),
+                _ => None,
+            };
+            if let Some(p) = policy {
+                r.add("Content-Security-Policy", p);
+            }
+        }
+        r.body = template.replace("%(headers)s", &headers).replace("%(import_url)s", &q("import_url").unwrap_or_default()).into_bytes();
+        r
     }
 
     /// `fetch/api/resources/redirect.py`: cuenta las redirecciones en el almacen, con consulta

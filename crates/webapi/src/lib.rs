@@ -40,8 +40,7 @@
 //! ven como las de otro origen (ver `rsm-webapi-frames`); solo el documento inicial en blanco de un
 //! marco se ve de verdad, con su DOM y sus globales (ver `rsm-webapi-frames`);
 //! XHR sincrono lanza `InvalidAccessError`; `document.write` solo funciona
-//! durante el analisis; las URL `javascript:` no se navegan; `eval` no se
-//! restringe por CSP (si los temporizadores con cadena); `innerText` es una
+//! durante el analisis; una URL `javascript:` no corre en una ventana nueva; `innerText` es una
 //! aproximacion sin layout; las cadenas del DOM son UTF-8, asi que los
 //! surrogates sueltos en nodos de texto se sustituyen por U+FFFD;
 //! `StyleSheetList` y `CSSRuleList` son fotos del momento, no listas vivas;

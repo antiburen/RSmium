@@ -1301,7 +1301,10 @@ fn worker_ctor(cx: &Cx, rt: &mut Runtime, call: &CallInfo) -> HostResult {
             &format!("Failed to construct 'Worker': Script at '{}' cannot be accessed from origin '{}'.", url.as_str(), origin.serialize()),
         ));
     }
-    if !crate::csp::check(cx, "worker-src", url.as_str(), |p| p.allows_worker(&url, &doc)) {
+    let mark = crate::csp::mark(cx);
+    let allowed = crate::csp::check(cx, "worker-src", url.as_str(), |p| p.allows_worker(&url, &doc));
+    crate::csp::locate(cx, rt, mark);
+    if !allowed {
         return Err(dom_err(
             cx,
             rt,
