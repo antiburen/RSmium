@@ -44,6 +44,8 @@ type Asked = Arc<Mutex<Vec<String>>>;
 
 fn server() -> (u16, Asked) {
     const PAGE: &str = "<!doctype html><title>lista</title>";
+    // Pone en el titulo las cookies que ve.
+    const COOKIE: &str = "<!doctype html><title>galleta</title><script>document.title = 'c_' + (document.cookie || 'ninguna')</script>";
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = l.local_addr().unwrap().port();
     let asked: Asked = Arc::default();
@@ -65,8 +67,12 @@ fn server() -> (u16, Asked) {
                     if let Some(q) = String::from_utf8_lossy(&buf).split_whitespace().nth(1).and_then(|p| p.strip_prefix("/?")) {
                         log.lock().unwrap().push(q.to_string());
                     }
+                    let asks = |path: &str| buf.starts_with(format!("GET {path} ").as_bytes());
+                    // Una cookie de sesion.
+                    let set = if asks("/galleta/poner") { "Set-Cookie: sesion=abc; Path=/\r\n" } else { "" };
+                    let body = if asks("/galleta/ver") { COOKIE } else { PAGE };
                     buf.clear();
-                    let out = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\r\n{PAGE}", PAGE.len());
+                    let out = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n{set}Content-Length: {}\r\n\r\n{body}", body.len());
                     if s.write_all(out.as_bytes()).is_err() {
                         return;
                     }
@@ -529,5 +535,25 @@ fn the_profile_is_not_shared_with_an_older_browser_left_open() {
     std::fs::write(b.dir.join("fin.txt"), b"").unwrap();
     let _ = older.wait();
     assert_eq!((ready, with_it, start()), (true, Some(5), 0));
+    b.remove();
+}
+
+/// Las cookies de sesion pasan a la siguiente sesion solo con «continuar donde lo dejaste», y al
+/// quitar la opcion salen del disco.
+#[test]
+fn session_cookies_come_back_only_with_continue_where_you_left_off() {
+    if sandbox::is_sandboxed_child() {
+        return;
+    }
+    let b = Browser::new("galletas");
+    let go = |path: &str, title: &str| format!("navegar http://127.0.0.1:{}/{path}\nesperar_carga\nesperar_titulo {title} 180\n", b.port);
+    // La pestana que se restaura es la que solo mira.
+    let set_and_see = || go("galleta/poner", "lista") + &go("galleta/ver", "c_sesion=abc");
+    b.run(&["orden inicio_continuar\n".into(), set_and_see(), "salir\n".into()].concat());
+    b.run("esperar_titulo c_sesion=abc 180\nsalir\n");
+    b.run("esperar_titulo c_sesion=abc 180\norden inicio_nueva\nsalir\n");
+    b.run(&[go("galleta/ver", "c_ninguna"), "orden inicio_continuar\n".into(), set_and_see(), "salir\n".into()].concat());
+    b.run(&["esperar_titulo c_sesion=abc 180\norden inicio_nueva\n".into(), set_and_see(), "salir\n".into()].concat());
+    b.run(&[go("galleta/ver", "c_ninguna"), "salir\n".into()].concat());
     b.remove();
 }

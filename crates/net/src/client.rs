@@ -79,6 +79,9 @@ pub struct Config {
     pub memory_cache_bytes: usize,
     pub disk_cache_bytes: u64,
     pub block_third_party_cookies: bool,
+    /// Las cookies de sesion se guardan y vuelven en el siguiente arranque («continuar donde lo
+    /// dejaste»). En incognito no se guarda nada.
+    pub keep_session_cookies: bool,
     pub proxy: Option<Proxy>,
     /// Experimental, apagado: TLS 1.3 con el cliente propio (`rsm-tls`) en lugar de Schannel, que
     /// queda solo para los servidores de TLS 1.2. No lo activa nada del navegador todavia.
@@ -112,6 +115,7 @@ impl Default for Config {
             memory_cache_bytes: 32 << 20,
             disk_cache_bytes: 256 << 20,
             block_third_party_cookies: true,
+            keep_session_cookies: false,
             proxy: None,
             own_tls13: false,
         }
@@ -402,6 +406,7 @@ impl Client {
             }
         }
         let cookies = CookieJar::new(config.block_third_party_cookies);
+        cookies.set_keep_session(config.keep_session_cookies);
         let hsts = HstsStore::new();
         if let Some(dir) = &persist_dir {
             // Un archivo ilegible (otro usuario, corrupto) no impide arrancar: se empieza de cero.

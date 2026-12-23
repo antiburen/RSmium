@@ -62,6 +62,7 @@ CookieJar:: fn new(block_third_party: bool) -> CookieJar
 CookieJar:: fn set_block_third_party(&self, block: bool)
 CookieJar:: fn set_clear_by_default(&self, on: bool)
 CookieJar:: fn set_from_script(&self, ctx: &CookieContext<'_>, line: &str) -> bool
+CookieJar:: fn set_keep_session(&self, on: bool)
 CookieJar:: fn set_site_rule(&self, host: &str, rule: Option<SiteRule>)
 CookieJar:: fn set_storage_access(&self, embedded: &Site, top: &Site, decision: Option<bool>)
 CookieJar:: fn site_rule(&self, host: &str) -> Option<SiteRule>
@@ -189,6 +190,7 @@ client: Config.dns_timeout: Duration
 client: Config.https_upgrade_timeout: Duration
 client: Config.idle_timeout: Duration
 client: Config.incognito: bool
+client: Config.keep_session_cookies: bool
 client: Config.max_body_bytes: u64
 client: Config.max_connections_per_host: usize
 client: Config.max_idle_connections: usize
